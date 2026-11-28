@@ -5,7 +5,7 @@ import { useEffect, useRef } from "react";
 import type { Net } from "../model/connectivity.ts";
 import { junctions } from "../model/connectivity.ts";
 import { addWires, moveSelection } from "../model/edit.ts";
-import { drawPart, partBox, partPins, type Colors, type Env } from "../model/symbols.ts";
+import { drawPart, partBox, partPins, toWorld as partToWorld, type Colors, type Env } from "../model/symbols.ts";
 import { snap, type Cell, type Part, type Wire } from "../model/types.ts";
 import { actions, derived, simData, useApp } from "../store.ts";
 import { traceColor } from "../ui/colors.ts";
@@ -254,9 +254,11 @@ export function SchematicCanvas() {
         ctx.fill();
       }
 
+      const wireAt = (p: { x: number; y: number }) =>
+        cell.wires.some((w) => p.x >= Math.min(w.x1, w.x2) - 1 && p.x <= Math.max(w.x1, w.x2) + 1 && p.y >= Math.min(w.y1, w.y2) - 1 && p.y <= Math.max(w.y1, w.y2) + 1);
       // Parts.
       for (const part of cell.parts) {
-        drawPart(ctx, part, env, colors, selParts.has(part.id) ? colors.select : colors.ink);
+        drawPart(ctx, part, env, colors, selParts.has(part.id) ? colors.select : colors.ink, part.kind === "pin" && wireAt(partToWorld(part, part.dir === "out" ? 17 : -17, 0)));
       }
 
       // Probe markers: a dot in the trace colour on each plotted net.

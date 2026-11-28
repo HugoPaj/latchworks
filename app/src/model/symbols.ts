@@ -166,7 +166,11 @@ function text(c: C2D, part: Part, lx: number, ly: number, s: string, color: stri
   c.fillText(s, p.x, p.y);
 }
 
-export function drawPart(c: C2D, part: Part, env: Env, col: Colors, ink = col.ink) {
+/**
+ * `nameAbove` moves a pin's name from beside the flag to above it; the canvas asks for
+ * that when a wire runs where the name would otherwise be.
+ */
+export function drawPart(c: C2D, part: Part, env: Env, col: Colors, ink = col.ink, nameAbove = false) {
   c.save();
   c.translate(part.x, part.y);
   c.rotate((part.rot * Math.PI) / 2);
@@ -278,9 +282,7 @@ export function drawPart(c: C2D, part: Part, env: Env, col: Colors, ink = col.in
       break;
     }
     case "label":
-      // Net label: a small square on the wire, name beside it.
-      c.fillStyle = ink === col.ink ? col.accent : ink;
-      c.fillRect(-2, -2, 4, 4);
+      // A wire name is only text sitting on the wire, as in Virtuoso.
       break;
     case "block": {
       const cell = env.project.cells.find((x) => x.id === part.cell);
@@ -316,10 +318,11 @@ export function drawPart(c: C2D, part: Part, env: Env, col: Colors, ink = col.in
       text(c, part, 0, -21, supplyNetName(part.supply, env.pdk).toUpperCase(), ink, 10, "500");
       break;
     case "pin":
-      text(c, part, part.dir === "out" ? 17 : -17, 0, part.name || "?", ink, 10, "500");
+      if (nameAbove) text(c, part, part.dir === "out" ? 6 : -6, -11, part.name || "?", ink, 10, "500", "center");
+      else text(c, part, part.dir === "out" ? 17 : -17, 0, part.name || "?", ink, 10, "500");
       break;
     case "label":
-      text(c, part, 0, -10, part.name || "?", col.accent, 10, "500");
+      text(c, part, 0, -8, part.name || "?", ink === col.ink ? col.wire ?? col.accent : ink, 10, "500", "center");
       break;
     case "block": {
       const cell = env.project.cells.find((x) => x.id === part.cell);
