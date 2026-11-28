@@ -40,11 +40,54 @@ export interface Wire {
   y2: number;
 }
 
+/** A frequency range: `points` per decade or octave, or in total for "lin". */
+export interface FrequencyRange {
+  scale: "dec" | "oct" | "lin";
+  points: number;
+  start: number;
+  stop: number;
+}
+
+/** What a DC sweep steps: the name of a source ("V1", or "supply_<key>" for a supply), or "temp". */
+export interface DcRange {
+  source: string;
+  start: number;
+  stop: number;
+  step: number;
+}
+
+/** Simulator settings; a missing entry keeps the simulator's default. */
+export interface SimOptionSettings {
+  reltol?: number;
+  abstol?: number;
+  vntol?: number;
+  gmin?: number;
+  method?: "trap" | "gear";
+  /** Largest time step of the transient analysis, in seconds. */
+  maxStep?: number;
+}
+
 export interface SimSettings {
   tran: boolean;
   stop: number;
   step: number;
   op: boolean;
+  /** DC sweep of a source or of temperature, optionally nested in a second sweep. */
+  dc?: { on: boolean; second?: { on: boolean } & DcRange } & DcRange;
+  /** Small-signal frequency response; `input` is the source that gets the 1 V stimulus. */
+  ac?: { on: boolean; input: string } & FrequencyRange;
+  /** Noise at net `output`, referred to source `input`. */
+  noise?: { on: boolean; output: string; input: string } & FrequencyRange;
+  /**
+   * Repeats every analysis while stepping one quantity: "temp", a source name (its DC
+   * value) or "<part>.<parameter>" for a device parameter.
+   */
+  sweep?: { on: boolean; target: string; start: number; stop: number; count: number; scale: "lin" | "log" };
+  /** Repeats every analysis with random manufacturing variation. */
+  mc?: { on: boolean; runs: number; seed: number };
+  /** Temperature in °C; the PDK's default when left out. */
+  temperature?: number;
+  options?: SimOptionSettings;
 }
 
 export interface Cell {

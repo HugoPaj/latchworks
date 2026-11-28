@@ -11,8 +11,12 @@ export interface PdkInfo {
 export interface PlotData {
   name: string;
   vars: { name: string; type: string }[];
-  /** One array per variable. */
+  /** One array per variable. For complex plots (AC analysis), the real parts. */
   data: number[][];
+  /** Imaginary parts, present only for complex plots. */
+  imag?: number[][];
+  /** Which point of a parameter sweep, temperature sweep or Monte Carlo run this plot is. */
+  run?: { index: number; value: number; label: string };
 }
 
 export type SimOutput =

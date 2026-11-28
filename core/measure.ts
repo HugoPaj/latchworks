@@ -180,3 +180,122 @@ export function delays(time: Num, a: Num, b: Num, from = -Infinity, to = Infinit
   }
   return out;
 }
+
+// ---------- frequency response (AC analysis) ----------
+
+/** Magnitude in dB and phase in degrees of a complex response. The phase is unwrapped: it
+ * continues past ±180° instead of jumping, so phase lag can be read directly. */
+export function bode(re: Num, im: Num): { db: number[]; phase: number[] } {
+  const db: number[] = [];
+  const phase: number[] = [];
+  let previous = 0;
+  for (let i = 0; i < re.length; i++) {
+    const mag = Math.hypot(re[i], im[i]);
+    db.push(20 * Math.log10(Math.max(mag, 1e-300)));
+    let p = mag === 0 ? previous : (Math.atan2(im[i], re[i]) * 180) / Math.PI;
+    if (i > 0) p -= 360 * Math.round((p - previous) / 360);
+    phase.push(p);
+    previous = p;
+  }
+  return { db, phase };
+}
+
+/** Value of y at frequency f, interpolating linearly against log(frequency). */
+export function valueAtLog(freq: Num, y: Num, f: number): number {
+  const n = freq.length;
+  if (f <= freq[0]) return y[0];
+  if (f >= freq[n - 1]) return y[n - 1];
+  let lo = 0;
+  let hi = n - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (freq[mid] <= f) lo = mid;
+    else hi = mid;
+  }
+  return y[lo] + ((y[hi] - y[lo]) * Math.log(f / freq[lo])) / Math.log(freq[hi] / freq[lo]);
+}
+
+/** First frequency at which y passes `level` in the given direction; log-frequency interpolation. */
+function firstCrossing(freq: Num, y: Num, level: number, direction: "down" | "up"): number | null {
+  for (let i = 1; i < freq.length; i++) {
+    const a = y[i - 1] - level;
+    const b = y[i] - level;
+    const hit = direction === "down" ? a > 0 && b <= 0 : a < 0 && b >= 0;
+    if (hit) return freq[i - 1] * (freq[i] / freq[i - 1]) ** (a / (a - b));
+  }
+  return null;
+}
+
+/** Half power: 10·log10(2) dB below the low-frequency gain. */
+export const HALF_POWER_DB = 10 * Math.log10(2);
+
+export interface AcMeasures {
+  /** Gain at the lowest simulated frequency, dB. */
+  lowGain: number;
+  /** Frequency where the gain has fallen 3.01 dB (half power) below `lowGain`. */
+  bandwidth: number | null;
+  /** Frequency where the gain falls through 0 dB. */
+  unityFreq: number | null;
+  /** 180° minus the phase lag accumulated since low frequency, at `unityFreq`. */
+  phaseMargin: number | null;
+  /** Frequency where the accumulated phase lag reaches 180°. */
+  phaseCrossFreq: number | null;
+  /** How far the gain is below 0 dB at `phaseCrossFreq`. */
+  gainMargin: number | null;
+}
+
+/**
+ * Stability and bandwidth figures from a gain (dB) and unwrapped phase (degrees) curve.
+ * Phase lag is counted from the low-frequency phase rounded to a multiple of 180°, so an
+ * inverting and a non-inverting response give the same margins.
+ */
+export function acMeasures(freq: Num, db: Num, phase: Num): AcMeasures | null {
+  if (freq.length < 2) return null;
+  const lowGain = db[0];
+  const reference = Math.round(phase[0] / 180) * 180;
+  const lag = Array.from(phase, (p) => reference - p);
+  const unityFreq = lowGain > 0 ? firstCrossing(freq, db, 0, "down") : null;
+  const phaseCrossFreq = firstCrossing(freq, lag, 180, "up");
+  return {
+    lowGain,
+    bandwidth: firstCrossing(freq, db, lowGain - HALF_POWER_DB, "down"),
+    unityFreq,
+    phaseMargin: unityFreq === null ? null : 180 - valueAtLog(freq, lag, unityFreq),
+    phaseCrossFreq,
+    gainMargin: phaseCrossFreq === null ? null : -valueAtLog(freq, db, phaseCrossFreq),
+  };
+}
+
+// ---------- noise ----------
+
+/**
+ * RMS noise between two frequencies from a spectral density in V/√Hz (or A/√Hz). The
+ * power density is taken as a power law between neighbouring points, which is exact for
+ * white and 1/f noise however coarsely the frequencies are spaced.
+ */
+export function integrateNoise(freq: Num, density: Num, from = -Infinity, to = Infinity): number {
+  const n = freq.length;
+  if (n < 2) return 0;
+  from = Math.max(from, freq[0]);
+  to = Math.min(to, freq[n - 1]);
+  if (!(to > from)) return 0;
+  let power = 0;
+  for (let i = 1; i < n; i++) {
+    const f1 = freq[i - 1];
+    const f2 = freq[i];
+    if (f2 <= from || f1 >= to || !(f2 > f1)) continue;
+    const s1 = density[i - 1] ** 2;
+    const s2 = density[i] ** 2;
+    const a = Math.max(f1, from);
+    const b = Math.min(f2, to);
+    if (s1 > 0 && s2 > 0 && f1 > 0) {
+      // S(f) = s1·(f/f1)^k
+      const k = Math.log(s2 / s1) / Math.log(f2 / f1);
+      power += Math.abs(k + 1) < 1e-9 ? s1 * f1 * Math.log(b / a) : ((s1 * f1) / (k + 1)) * ((b / f1) ** (k + 1) - (a / f1) ** (k + 1));
+    } else {
+      const at = (f: number) => s1 + ((s2 - s1) * (f - f1)) / (f2 - f1);
+      power += ((at(a) + at(b)) / 2) * (b - a);
+    }
+  }
+  return Math.sqrt(power);
+}

@@ -1,4 +1,4 @@
-// Reader for ngspice binary raw files (real-valued plots).
+// Reader for ngspice binary raw files (real plots, and complex ones from AC analysis).
 
 use serde_json::{json, Value};
 
@@ -17,9 +17,11 @@ pub fn parse(buf: &[u8]) -> Result<Vec<Value>, String> {
         let field = |key: &str| -> String {
             lines.iter().find_map(|l| l.strip_prefix(key).and_then(|r| r.strip_prefix(':'))).map(|s| s.trim().to_string()).unwrap_or_default()
         };
-        if !field("Flags").split_whitespace().any(|f| f == "real") {
+        let complex = field("Flags").split_whitespace().any(|f| f == "complex");
+        if !complex && !field("Flags").split_whitespace().any(|f| f == "real") {
             return Err(format!("Unsupported result type: {}", field("Flags")));
         }
+        let width = if complex { 16 } else { 8 };
         let n_vars: usize = field("No. Variables").parse().map_err(|_| "Bad result file header")?;
         let n_points: usize = field("No. Points").parse().map_err(|_| "Bad result file header")?;
         let start_vars = lines.iter().position(|l| l.starts_with("Variables:")).ok_or("Bad result file header")? + 1;
@@ -32,19 +34,28 @@ pub fn parse(buf: &[u8]) -> Result<Vec<Value>, String> {
             })
             .collect();
         let start = m + marker.len();
-        let end = start + n_vars * n_points * 8;
+        let end = start + n_vars * n_points * width;
         if end > buf.len() {
             return Err("The result file is incomplete".into());
         }
         let mut data = vec![Vec::with_capacity(n_points); n_vars];
+        // Imaginary parts, only for complex plots (AC analysis).
+        let mut imag = vec![Vec::with_capacity(if complex { n_points } else { 0 }); n_vars];
         let mut off = start;
         for _ in 0..n_points {
-            for column in data.iter_mut() {
-                column.push(f64::from_le_bytes(buf[off..off + 8].try_into().unwrap()));
-                off += 8;
+            for v in 0..n_vars {
+                data[v].push(f64::from_le_bytes(buf[off..off + 8].try_into().unwrap()));
+                if complex {
+                    imag[v].push(f64::from_le_bytes(buf[off + 8..off + 16].try_into().unwrap()));
+                }
+                off += width;
             }
         }
-        plots.push(json!({ "name": field("Plotname"), "vars": vars, "data": data }));
+        if complex {
+            plots.push(json!({ "name": field("Plotname"), "vars": vars, "data": data, "imag": imag }));
+        } else {
+            plots.push(json!({ "name": field("Plotname"), "vars": vars, "data": data }));
+        }
         pos = end;
     }
     if plots.is_empty() {

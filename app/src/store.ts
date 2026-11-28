@@ -2,17 +2,18 @@
 // marks results stale and schedules autosave.
 
 import { create } from "zustand";
-import { buildNetlist } from "../../core/netlist.ts";
 import type { Pdk } from "../../core/pdk.ts";
 import { backend, type PdkInfo, type PlotData } from "./bridge.ts";
 import { runChecks, type Issue } from "./model/checks.ts";
-import { toCircuit } from "./model/circuit.ts";
+import { simProblems } from "./model/analyses.ts";
+import { plotKind, resultSets, traceVariable, type ResultSet } from "./model/results.ts";
+import { planRuns, runPlan, type Plan, type SweepInfo } from "./model/run.ts";
 import { connectivity, type Connectivity } from "./model/connectivity.ts";
 import * as ops from "./model/edit.ts";
 import { friendlyError, type Friendly } from "./model/errors.ts";
 import { fromFiles, toFiles } from "./model/files.ts";
 import type { Env } from "./model/symbols.ts";
-import { defaultSim, uid, type Cell, type Part, type Project } from "./model/types.ts";
+import { defaultSim, uid, type Cell, type Part, type Project, type SimSettings } from "./model/types.ts";
 
 export type Tool =
   | { type: "select" }
@@ -31,6 +32,12 @@ export interface SimState {
   seconds: number;
   /** The drawing changed since these results were computed. */
   stale: boolean;
+  /** What the runs stepped through, when the results come from a sweep or Monte Carlo. */
+  sweep?: SweepInfo | null;
+  /** The settings these results were computed with. */
+  ran?: SimSettings | null;
+  /** While running several runs: how many have finished. */
+  progress?: { done: number; total: number } | null;
 }
 
 export type Modal = null | "shortcuts" | "commands" | "new-project" | "new-cell" | "about" | "sim-setup" | "netlist";
@@ -402,32 +409,41 @@ export const actions = {
       }
       return;
     }
-    if (!d.cell.sim.tran && !d.cell.sim.op) return actions.toast("Turn on at least one analysis in the simulation settings.");
-    let netlist = "";
-    try {
-      netlist = buildNetlist(toCircuit(d.cell, d.env).circuit, d.env.pdk, { corner: s.project.corner });
-    } catch (e) {
-      const message = (e as Error).message;
-      set({ sim: { ...emptySim, status: "error", cellId: d.cell.id, error: { title: message, hint: "Fix this in the drawing, then simulate again.", log: "" } }, bottomTab: "waves", bottomOpen: true });
+    const problems = simProblems(d.cell, d.env.pdk);
+    if (problems.length) {
+      if (quiet) return;
+      actions.toast(problems[0].message);
+      set({ modal: "sim-setup" });
       return;
     }
-    const project = s.project;
-    set({ sim: { ...s.sim, status: "running", cellId: d.cell.id, error: null, netlist } });
+    let plan: Plan;
     try {
-      const out = await (await backend()).simulate(project.pdk.id, netlist);
+      plan = planRuns(d.cell, d.env, { corner: s.project.corner });
+    } catch (e) {
+      const message = (e as Error).message;
+      set({ sim: { ...emptySim, status: "error", cellId: d.cell.id, error: { title: message, hint: "Fix this in the drawing or in the simulation settings, then simulate again.", log: "" } }, bottomTab: "waves", bottomOpen: true });
+      return;
+    }
+    const netlist = plan.runs[0].netlist;
+    const project = s.project;
+    const ran = d.cell.sim;
+    const many = plan.runs.length > 1;
+    set({ sim: { ...s.sim, status: "running", cellId: d.cell.id, error: null, netlist, progress: many ? { done: 0, total: plan.runs.length } : null } });
+    try {
+      const out = await runPlan(project.pdk.id, plan, { onProgress: (done, total) => many && set((st) => ({ sim: { ...st.sim, progress: { done, total } } })) });
       const stale = get().project !== project;
       if (!out.ok) {
-        set({ sim: { ...emptySim, status: "error", cellId: d.cell.id, netlist, log: out.log, error: { ...friendlyError(out.message, out.log), log: out.log || out.message }, stale }, bottomTab: "waves", bottomOpen: true });
+        set({ sim: { ...emptySim, status: "error", cellId: d.cell.id, netlist: out.netlist || netlist, log: out.log, error: { ...friendlyError(out.message, out.log), log: out.log || out.message }, stale }, bottomTab: "waves", bottomOpen: true });
         return;
       }
       // First run: show the pins, which is what a beginner wants to see.
       const names = new Set(out.plots.flatMap((p) => p.vars.map((v) => v.name)));
-      let traces = get().traces.filter((t) => names.has(`v(${t})`));
+      let traces = get().traces.filter((t) => names.has(traceVariable(t)));
       if (traces.length === 0) {
         traces = d.cell.parts.filter((p) => p.kind === "pin" && p.name && names.has(`v(${p.name})`)).sort((a, b) => (a.dir === b.dir ? a.y - b.y : a.dir === "in" ? -1 : 1)).map((p) => p.name);
         traces = [...new Set(traces)];
       }
-      set({ sim: { status: "done", cellId: d.cell.id, plots: out.plots, error: null, netlist, log: out.log, seconds: out.seconds, stale }, traces, bottomTab: "waves", bottomOpen: true });
+      set({ sim: { status: "done", cellId: d.cell.id, plots: out.plots, error: null, netlist, log: out.log, seconds: out.seconds, stale, sweep: out.sweep, ran, progress: null }, traces, bottomTab: "waves", bottomOpen: true });
     } catch (e) {
       set({ sim: { ...emptySim, status: "error", cellId: d.cell.id, netlist, error: { ...friendlyError(String(e), ""), log: String(e) } }, bottomTab: "waves", bottomOpen: true });
     }
@@ -445,7 +461,14 @@ export const actions = {
 /** Results of the transient / operating-point analysis for the open cell. */
 export function simData(s: State) {
   if (s.sim.cellId !== s.cellId || s.sim.status !== "done") return { tran: null, op: null };
-  const tran = s.sim.plots.find((p) => p.vars[0]?.name === "time") ?? null;
-  const op = s.sim.plots.find((p) => p.vars[0]?.name !== "time" && p.data[0]?.length === 1) ?? null;
+  // With a sweep or Monte Carlo these are the first run's.
+  const tran = s.sim.plots.find((p) => plotKind(p) === "tran") ?? null;
+  const op = s.sim.plots.find((p) => plotKind(p) === "op") ?? null;
   return { tran, op };
+}
+
+/** Every analysis result of the open cell, grouped for the viewer. */
+export function simResults(s: State): ResultSet[] {
+  if (s.sim.cellId !== s.cellId || s.sim.status !== "done") return [];
+  return resultSets(s.sim.plots, s.sim.sweep ?? null, s.sim.ran ?? null);
 }
