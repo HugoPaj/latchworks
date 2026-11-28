@@ -9,20 +9,46 @@ export interface PdkParam {
   max?: number;
   step?: number;
   integer?: boolean;
+  /** When the models only exist at certain values, the allowed ones (shown as a list). */
+  choices?: number[];
 }
+
+/** What a device is. It decides the symbol and which checks apply, never the models. */
+export type DeviceKind = "nmos" | "pmos" | "resistor" | "capacitor" | "diode" | "npn" | "pnp";
+
+export type PinRole =
+  | "drain" | "gate" | "source" | "bulk"
+  | "plus" | "minus"
+  | "anode" | "cathode"
+  | "collector" | "base" | "emitter" | "substrate";
 
 export interface PdkDevice {
   id: string;
-  kind: "nmos" | "pmos";
+  kind: DeviceKind;
   label: string;
   description: string;
   /** Supply domain this device belongs to; key of Pdk.supplies. */
   supply: string;
-  pins: { name: string; role: "drain" | "gate" | "source" | "bulk" }[];
+  pins: { name: string; role: PinRole }[];
   params: Record<string, PdkParam>;
   /** SPICE line template. {name}, {pin.<pin>}, or {<expression over params>}. */
   spice: string;
-  ratings: { vgsMax: number; vdsMax: number };
+  /** Voltage limits. Transistors give vgsMax and vdsMax; other devices give vMax. */
+  ratings: { vgsMax?: number; vdsMax?: number; vMax?: number };
+  /** Model sets (keys of simulator.ngspice.modelSets) a netlist needs when it uses this device. */
+  models?: string[];
+  /** Text shown beside the symbol, with {param} placeholders, e.g. "{w}/{l}". */
+  display?: string;
+}
+
+/** Model files that are only read when a device that needs them is in the circuit. */
+export interface PdkModelSet {
+  /** Other sets that must be read first. */
+  requires?: string[];
+  /** Netlist lines for every corner. "{models}" is the folder of the installed model files. */
+  lines?: string[];
+  /** Extra netlist lines per corner id. */
+  corners?: Record<string, string[]>;
 }
 
 export interface PdkPlugin {
@@ -72,16 +98,58 @@ export interface Pdk {
       init: string[];
       plugins: PdkPlugin[];
       corners: Record<string, { label: string; lines: string[] }>;
+      /** Optional: model files read only by the circuits that use them. See PdkDevice.models. */
+      modelSets?: Record<string, PdkModelSet>;
       defaultCorner: string;
       temperature: { default: number; min: number; max: number };
     };
   };
   /** Optional mapping used by the xschem exporter. */
-  xschem?: { cornerCode: string; devices: Record<string, { symbol: string; attrs: string }> };
+  xschem?: {
+    cornerCode: string;
+    /**
+     * Per device id: the symbol, its attribute text ({expression} over the parameters, or
+     * {net.<pin>} for the net on a pin), and where the symbol's pins are when they are not
+     * in the usual place for that kind of device.
+     */
+    devices: Record<string, { symbol: string; attrs: string; pins?: Record<string, [number, number]> }>;
+  };
   rules: {
     bulk: Record<string, { mustConnectTo: "ground" | "supply"; fix: string }>;
   };
   sources: PdkSource[];
+}
+
+/** The highest voltage a device is rated for across any two of its pins. */
+export function ratedVoltage(dev: PdkDevice): number {
+  return Math.max(dev.ratings.vgsMax ?? 0, dev.ratings.vdsMax ?? 0, dev.ratings.vMax ?? 0);
+}
+
+export const isMos = (dev: PdkDevice | undefined): boolean => dev?.kind === "nmos" || dev?.kind === "pmos";
+
+/** Text for a device's key values, from its `display` template (or W/L when it has both). */
+export function deviceSummary(dev: PdkDevice, params: Record<string, number> | undefined): string {
+  const value = (k: string) => String(params?.[k] ?? dev.params[k]?.default ?? "");
+  if (dev.display) return dev.display.replace(/\{(\w+)\}/g, (_, k: string) => value(k));
+  return dev.params.w && dev.params.l ? `${value("w")}/${value("l")}` : "";
+}
+
+/** Netlist lines of the model sets the given devices need, each set once, dependencies first. */
+export function modelSetLines(pdk: Pdk, deviceIds: Iterable<string>, corner: string): string[] {
+  const sets = pdk.simulator.ngspice.modelSets ?? {};
+  const done = new Set<string>();
+  const lines: string[] = [];
+  const add = (name: string, trail: string[]) => {
+    if (done.has(name)) return;
+    const set = sets[name];
+    if (!set) throw new Error(`PDK "${pdk.id}" has no model set "${name}"`);
+    if (trail.includes(name)) throw new Error(`PDK "${pdk.id}": model set "${name}" requires itself`);
+    for (const r of set.requires ?? []) add(r, [...trail, name]);
+    done.add(name);
+    lines.push(...(set.lines ?? []), ...(set.corners?.[corner] ?? []));
+  };
+  for (const id of deviceIds) for (const name of findDevice(pdk, id).models ?? []) add(name, []);
+  return lines;
 }
 
 export function findDevice(pdk: Pdk, ref: string): PdkDevice {

@@ -1,10 +1,11 @@
 // Live design checks. Rules and limits come from the PDK package; every issue says how to fix it.
 
 import { resolveValue } from "../../../core/netlist.ts";
+import { isMos, ratedVoltage, type PdkDevice } from "../../../core/pdk.ts";
 import { connectivity, type Connectivity, type Net } from "./connectivity.ts";
 import { usedCells } from "./circuit.ts";
 import { partPins, supplyNetName, type Env } from "./symbols.ts";
-import type { Cell, Part } from "./types.ts";
+import { isElectrical, isPassive, isSource, type Cell, type Part, type Wave } from "./types.ts";
 
 export interface Issue {
   id: string;
@@ -22,10 +23,28 @@ export interface Issue {
 
 const PIN_WORD: Record<string, string> = { d: "drain", g: "gate", s: "source", b: "bulk", p: "plus", n: "minus" };
 
-function pinWord(part: Part, pin: string): string {
-  if (part.kind === "device" || part.kind === "vsource") return PIN_WORD[pin] ?? pin;
+function pinWord(part: Part, pin: string, dev?: PdkDevice): string {
+  if (dev) return dev.pins.find((p) => p.name === pin)?.role ?? pin;
+  if (part.kind === "res" || part.kind === "cap" || part.kind === "ind") return pin === "p" ? "top end" : "bottom end";
+  if (part.kind === "device" || isSource(part.kind)) return PIN_WORD[pin] ?? pin;
   return `"${pin}"`;
 }
+
+/** The highest level a source reaches, in its own unit. */
+function wavePeak(w: Wave, resolve: (v: number | { supply: string }) => number): number {
+  switch (w.type) {
+    case "dc":
+      return resolve(w.v);
+    case "pulse":
+      return Math.max(resolve(w.v1), resolve(w.v2));
+    case "sine":
+      return resolve(w.offset) + Math.abs(w.amplitude);
+    case "pwl":
+      return Math.max(0, ...w.points.map((p) => p[1]));
+  }
+}
+
+const what = (dev: PdkDevice) => (isMos(dev) || dev.kind === "npn" || dev.kind === "pnp" ? "transistor" : dev.kind);
 
 export function runChecks(cell: Cell, env: Env, conn: Connectivity = connectivity(cell, env)): Issue[] {
   const { pdk } = env;
@@ -34,7 +53,9 @@ export function runChecks(cell: Cell, env: Env, conn: Connectivity = connectivit
     const first = cell.parts.find((p) => p.id === i.parts[0]);
     issues.push({ wires: [], at: first ? { x: first.x, y: first.y } : null, ...i });
   };
-  const electrical = cell.parts.filter((p) => p.kind === "device" || p.kind === "vsource" || p.kind === "block");
+  const electrical = cell.parts.filter((p) => isElectrical(p.kind));
+  const deviceOf = (part: Part) => (part.kind === "device" ? pdk.devices.find((d) => d.id === part.device) : undefined);
+  const roleOf = (part: Part, pin: string) => deviceOf(part)?.pins.find((x) => x.name === pin)?.role;
   if (cell.parts.length === 0) return issues;
 
   // Missing ground.
@@ -69,7 +90,13 @@ export function runChecks(cell: Cell, env: Env, conn: Connectivity = connectivit
   const drives = (net: Net) =>
     net.isGround ||
     net.supply !== null ||
-    net.pins.some((p) => p.part.kind === "vsource" || (p.part.kind === "device" && (p.pin === "d" || p.pin === "s")) || p.part.kind === "block");
+    net.pins.some((p) => {
+      if (isSource(p.part.kind) || p.part.kind === "res" || p.part.kind === "ind" || p.part.kind === "block") return true;
+      if (p.part.kind !== "device") return false;
+      // Gates, bulks and capacitor plates pass no steady current, so they cannot hold a net at a voltage.
+      const role = roleOf(p.part, p.pin);
+      return role !== undefined && role !== "gate" && role !== "bulk" && role !== "substrate" && deviceOf(p.part)?.kind !== "capacitor";
+    });
 
   // Floating pins, and bulks on the wrong net.
   for (const part of electrical) {
@@ -78,7 +105,7 @@ export function runChecks(cell: Cell, env: Env, conn: Connectivity = connectivit
       push({
         id: `nodev-${part.id}`,
         severity: "error",
-        title: `${part.name} is a transistor that ${pdk.manifest.name} does not have`,
+        title: `${part.name} is a device that ${pdk.manifest.name} does not have`,
         fix: "Delete it and place one from the parts list.",
         parts: [part.id],
       });
@@ -88,13 +115,13 @@ export function runChecks(cell: Cell, env: Env, conn: Connectivity = connectivit
       const net = conn.byPin.get(`${part.id}.${pin.name}`)!;
       const alone = net.pins.length === 1 && net.wires.length === 0;
       const role = dev?.pins.find((p) => p.name === pin.name)?.role;
-      const rule = role === "bulk" && dev ? pdk.rules.bulk[dev.kind] : undefined;
+      const rule = role === "bulk" && dev && isMos(dev) ? pdk.rules.bulk[dev.kind] : undefined;
       const wantGround = rule?.mustConnectTo === "ground";
       if (alone || (net.pins.length === 1 && net.wires.length > 0)) {
         push({
           id: `float-${part.id}-${pin.name}`,
           severity: "error",
-          title: `The ${pinWord(part, pin.name)} of ${part.name} is not connected`,
+          title: `The ${pinWord(part, pin.name, dev)} of ${part.name} is not connected`,
           fix: rule ? rule.fix : "Draw a wire from this pin (press W), or delete the part.",
           parts: [part.id],
           at: { x: pin.x, y: pin.y },
@@ -123,7 +150,7 @@ export function runChecks(cell: Cell, env: Env, conn: Connectivity = connectivit
   // Nets that only reach gates: nothing sets their voltage.
   for (const net of conn.nets) {
     if (drives(net)) continue;
-    const gates = net.pins.filter((p) => p.part.kind === "device" && p.pin === "g");
+    const gates = net.pins.filter((p) => p.part.kind === "device" && roleOf(p.part, p.pin) === "gate");
     if (gates.length === 0 || (net.pins.length === 1 && net.wires.length === 0)) continue;
     if (net.pins.length === 1) continue; // already reported as not connected
     const input = net.pins.find((p) => p.part.kind === "pin");
@@ -185,20 +212,43 @@ export function runChecks(cell: Cell, env: Env, conn: Connectivity = connectivit
     }
     const w = part.wave;
     if (!w || !n.isGround) continue;
-    const vmax = w.type === "dc" ? resolveValue(w.v, pdk) : Math.max(resolveValue(w.v1, pdk), resolveValue(w.v2, pdk));
+    const vmax = wavePeak(w, (v) => resolveValue(v, pdk));
     netVolts.set(p, Math.max(netVolts.get(p) ?? 0, vmax));
+  }
+
+  // Sources and ideal parts: values the simulator cannot use.
+  for (const part of cell.parts) {
+    if (isSource(part.kind) && part.wave) {
+      const w = part.wave;
+      if (w.type === "sine" && !(w.freq > 0)) {
+        push({ id: `wave-${part.id}`, severity: "error", title: `The frequency of ${part.name} is ${w.freq} Hz`, fix: "Give the sine source a frequency above zero.", parts: [part.id] });
+      }
+      if (w.type === "pwl" && (w.points.length === 0 || w.points.some((pt, i) => i > 0 && !(pt[0] > w.points[i - 1][0])))) {
+        push({
+          id: `wave-${part.id}`,
+          severity: "error",
+          title: w.points.length === 0 ? `${part.name} has no points` : `The points of ${part.name} are not in time order`,
+          fix: "List the points of a piecewise-linear source as time and value pairs, each later than the one before.",
+          parts: [part.id],
+        });
+      }
+    }
+    if (isPassive(part.kind) && part.value !== undefined && !(part.value > 0)) {
+      push({ id: `value-${part.id}`, severity: "error", title: `The value of ${part.name} is ${part.value}`, fix: "Give it a value above zero.", parts: [part.id] });
+    }
   }
   for (const [net, volts] of netVolts) {
     for (const pin of net.pins) {
       const dev = pin.part.kind === "device" ? pdk.devices.find((d) => d.id === pin.part.device) : undefined;
       if (!dev) continue;
-      const limit = Math.max(dev.ratings.vgsMax, dev.ratings.vdsMax);
+      const limit = ratedVoltage(dev);
+      if (!(limit > 0)) continue;
       if (volts > limit * 1.0001) {
         push({
           id: `overv-${pin.part.id}-${net.name}`,
           severity: "warning",
           title: `${pin.part.name} is rated for ${limit} V but ${net.name.toUpperCase()} reaches ${Number(volts.toPrecision(4))} V`,
-          fix: `Lower the voltage to ${pdk.supplies[dev.supply]?.nominal ?? limit} V, or use a higher-voltage transistor.`,
+          fix: `Lower the voltage to ${pdk.supplies[dev.supply]?.nominal ?? limit} V, or use a higher-voltage ${what(dev)}.`,
           parts: [pin.part.id],
           at: { x: pin.x, y: pin.y },
         });
@@ -217,6 +267,14 @@ export function runChecks(cell: Cell, env: Env, conn: Connectivity = connectivit
           severity: "error",
           title: `${def.label} of ${part.name} is ${v} ${def.unit}`,
           fix: `It must be between ${def.min} and ${def.max} ${def.unit} for ${dev!.label}.`,
+          parts: [part.id],
+        });
+      } else if (def.choices && !def.choices.includes(v)) {
+        push({
+          id: `param-${part.id}-${name}`,
+          severity: "error",
+          title: `${def.label} of ${part.name} is ${v} ${def.unit}`,
+          fix: `${dev!.label} is only modelled at ${def.choices.join(", ")} ${def.unit}.`,
           parts: [part.id],
         });
       }

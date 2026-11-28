@@ -5,9 +5,18 @@ export type Volt = number | { supply: string };
 
 export type Wave =
   | { type: "dc"; v: Volt }
-  | { type: "pulse"; v1: Volt; v2: Volt; delay: number; rise: number; fall: number; width: number; period: number };
+  | { type: "pulse"; v1: Volt; v2: Volt; delay: number; rise: number; fall: number; width: number; period: number }
+  /** offset + amplitude * sin(2 pi freq (t - delay) + phase), decaying by `damping` per second; phase in degrees. */
+  | { type: "sine"; offset: Volt; amplitude: number; freq: number; delay: number; damping: number; phase: number }
+  /** Piecewise linear: [time, value] points in rising time order. */
+  | { type: "pwl"; points: [number, number][] };
 
-export type PartKind = "device" | "vsource" | "gnd" | "vdd" | "pin" | "label" | "block";
+export type PartKind = "device" | "vsource" | "isource" | "res" | "cap" | "ind" | "gnd" | "vdd" | "pin" | "label" | "block";
+
+/** Parts that end up in the netlist (everything except ground, supply, pins and labels). */
+export const isElectrical = (kind: PartKind): boolean => kind === "device" || kind === "vsource" || kind === "isource" || kind === "res" || kind === "cap" || kind === "ind" || kind === "block";
+export const isSource = (kind: PartKind): boolean => kind === "vsource" || kind === "isource";
+export const isPassive = (kind: PartKind): boolean => kind === "res" || kind === "cap" || kind === "ind";
 
 export interface Part {
   id: string;
@@ -22,8 +31,12 @@ export interface Part {
   /** device: PDK device id. */
   device?: string;
   params?: Record<string, number>;
-  /** vsource */
+  /** vsource, isource (for a current source the levels are amperes) */
   wave?: Wave;
+  /** vsource, isource: small-signal stimulus for AC analysis; phase in degrees. */
+  ac?: { mag: number; phase: number };
+  /** res (ohm), cap (farad), ind (henry) */
+  value?: number;
   /** vdd: key of the PDK supply. */
   supply?: string;
   /** pin */

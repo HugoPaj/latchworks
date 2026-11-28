@@ -43,6 +43,12 @@ model licence; Latchworks does not charge for it. We gratefully acknowledge the 
 developers. The unmodified Verilog-A source is in the IHP Open PDK repository under
 `ihp-sg13g2/libs.tech/verilog-a/psp103`.
 
+**R3_CMC resistor model** (compiled into `r3_cmc.osdi`, used by the IHP SG13G2 polysilicon
+resistors) — Educational Community License 2.0 — Copyright (c) 2020 Silicon Integration
+Initiative, Inc. The R3_CMC standard was developed by the Silicon Integration Initiative's
+Compact Model Coalition (http://www.si2.org/cmc). The unmodified Verilog-A source is in the
+IHP Open PDK repository under `ihp-sg13g2/libs.tech/verilog-a/r3_cmc`.
+
 Exact versions and checksums of every downloaded file are recorded in
 `pdks/*/sources.lock.json` and `tools/engines.lock.json`.
 

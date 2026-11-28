@@ -10,12 +10,13 @@ import { trace } from "../core/rawfile.ts";
 import { valueAt } from "../core/measure.ts";
 import { runChecks } from "../app/src/model/checks.ts";
 import { toCircuit } from "../app/src/model/circuit.ts";
-import { removeSelection, updatePart } from "../app/src/model/edit.ts";
-import { inverterCell, nand2BenchCell, nand2Cell } from "../app/src/model/examples.ts";
+import type { Pdk, PdkDevice } from "../core/pdk.ts";
+import { addPart, copySelection, paste, removeSelection, updatePart } from "../app/src/model/edit.ts";
+import { emptyCell, inverterCell, nand2BenchCell, nand2Cell } from "../app/src/model/examples.ts";
 import { fromFiles, toFiles } from "../app/src/model/files.ts";
-import type { Env } from "../app/src/model/symbols.ts";
-import type { Cell, Project } from "../app/src/model/types.ts";
-import { exportXschem } from "../app/src/model/xschem.ts";
+import { partPins, type Env } from "../app/src/model/symbols.ts";
+import type { Cell, Part, Project, Wave } from "../app/src/model/types.ts";
+import { exportXschem, xschemSkipped } from "../app/src/model/xschem.ts";
 
 const ids = process.env.LATCHWORKS_PDKS ? process.env.LATCHWORKS_PDKS.split(",") : listPdkIds();
 const ns = 1e-9;
@@ -144,5 +145,264 @@ test("xschem export uses each PDK's own symbols", () => {
     assert.match(files["bench.sch"], /C \{nand2\.sym\}/);
     assert.match(files["nand2.sym"], /name=a dir=in/);
     assert.match(files["nand2.sch"], /^v \{xschem version=/);
+  }
+});
+
+// ---------- the full device and source set ----------
+//
+// Each circuit is built the way a drawing is: parts are placed, and every pin gets a ground
+// symbol, a supply symbol or a net label. It must pass the live checks and then simulate.
+
+type Net = string; // "0" = ground, "vdd" / "vdd:<supply>" = a supply symbol, anything else = a label
+interface Placed {
+  proto: Omit<Part, "id" | "name" | "x" | "y" | "rot" | "flip"> & { name?: string };
+  nets: Record<string, Net>;
+}
+
+function drawing(env: Env, name: string, placed: Placed[], sim: Partial<Cell["sim"]> = {}): Cell {
+  let cell: Cell = { ...emptyCell(name), sim: { ...emptyCell(name).sim, ...sim } };
+  placed.forEach((item, i) => {
+    const r = addPart(cell, { rot: 0, flip: false, x: i * 200, y: 0, ...item.proto });
+    cell = r.cell;
+    const pins = partPins(r.part, env);
+    assert.deepEqual(Object.keys(item.nets).sort(), pins.map((p) => p.name).sort(), `${name}: every pin of ${r.part.name} is given a net`);
+    for (const pin of pins) {
+      const net = item.nets[pin.name];
+      if (net === "0") cell = addPart(cell, { kind: "gnd", rot: 0, flip: false, x: pin.x, y: pin.y }).cell;
+      else if (net.startsWith("vdd")) cell = addPart(cell, { kind: "vdd", supply: net.split(":")[1] ?? env.pdk.defaultSupply, rot: 0, flip: false, x: pin.x, y: pin.y }).cell;
+      else cell = addPart(cell, { kind: "label", name: net, rot: 0, flip: false, x: pin.x, y: pin.y }).cell;
+    }
+  });
+  return cell;
+}
+
+function simulateDrawing(cell: Cell, env: Env) {
+  assert.deepEqual(runChecks(cell, env).map((i) => `${i.severity}: ${i.title}`), [], `${env.pdk.id}/${cell.name}: the drawing has no issues`);
+  const netlist = buildNetlist(toCircuit(cell, env).circuit, env.pdk);
+  const plots = runNetlist(netlist, loadPdk(env.pdk.id)).plots;
+  const tran = plots.find((p) => p.variables[0].name === "time");
+  const op = plots.find((p) => p.variables[0].name !== "time");
+  return {
+    netlist,
+    op: (net: string) => trace(op!, `v(${net})`)[0],
+    at: (net: string, when: number) => valueAt(trace(tran!, "time"), trace(tran!, `v(${net})`), when),
+  };
+}
+
+const opOnly = { tran: false, op: true };
+const pinNames = (dev: PdkDevice) => Object.fromEntries(dev.pins.map((p) => [p.role, p.name])) as Record<string, string>;
+const first = (pdk: Pdk, kind: PdkDevice["kind"], skip: string[] = []) => pdk.devices.find((d) => d.kind === kind && !skip.includes(d.id));
+const supplyNet = (pdk: Pdk, key: string) => (key === pdk.defaultSupply ? "vdd" : `vdd:${key}`);
+const step = (period = 20 * ns): Wave => ({ type: "pulse", v1: 0, v2: { supply: "default" }, delay: 1 * ns, rise: 0.1 * ns, fall: 0.1 * ns, width: period / 2, period });
+
+for (const id of ids) {
+  const setup = () => {
+    const { env } = projectOf(id, []);
+    return { env, pdk: env.pdk, vdd: env.pdk.supplies[env.pdk.defaultSupply].nominal };
+  };
+
+  test(`every other transistor flavour conducts on ${id}`, () => {
+    const { env, pdk } = setup();
+    const others = pdk.devices.filter((d) => (d.kind === "nmos" || d.kind === "pmos") && !Object.values(pdk.defaultDevices).includes(d.id));
+    assert.ok(others.length >= 2, `${id} offers more than the two default transistors`);
+    for (const dev of others) {
+      const pin = pinNames(dev);
+      const v = pdk.supplies[dev.supply].nominal;
+      const rail = supplyNet(pdk, dev.supply);
+      const n = dev.kind === "nmos";
+      // Switched fully on, with a 100 kohm load to the other rail: the drain is pulled almost all the way.
+      const cell = drawing(env, `on_${dev.id}`, [
+        { proto: { kind: "device", device: dev.id }, nets: { [pin.drain]: "x", [pin.gate]: n ? rail : "0", [pin.source]: n ? "0" : rail, [pin.bulk]: n ? "0" : rail } },
+        { proto: { kind: "res", value: 100e3 }, nets: { p: n ? rail : "x", n: n ? "x" : "0" } },
+      ], opOnly);
+      const x = simulateDrawing(cell, env).op("x");
+      assert.ok(n ? x < 0.3 * v : x > 0.7 * v, `${id}/${dev.id}: drain at ${x} V of ${v} V`);
+    }
+  });
+
+  test(`a PDK resistor against an ideal one divides the supply on ${id}`, () => {
+    const { env, pdk, vdd } = setup();
+    for (const dev of pdk.devices.filter((d) => d.kind === "resistor")) {
+      const pin = pinNames(dev);
+      const nets: Record<string, Net> = { [pin.plus]: "vdd", [pin.minus]: "mid" };
+      // The well under a p-type diffusion resistor is tied high, everything else low.
+      if (pin.substrate) nets[pin.substrate] = /well under it; connect it to the supply/.test(dev.description) ? "vdd" : "0";
+      const cell = drawing(env, `div_${dev.id}`, [{ proto: { kind: "device", device: dev.id, name: "R?" }, nets }, { proto: { kind: "res", value: 1e3 }, nets: { p: "mid", n: "0" } }], opOnly);
+      const r = simulateDrawing(cell, env);
+      assert.match(r.netlist, /^RR2 mid 0 1000$/m);
+      const mid = r.op("mid");
+      const ohms = (1e3 * (vdd - mid)) / mid;
+      assert.ok(mid > 0.001 * vdd && mid < 0.999 * vdd && ohms > 5 && ohms < 1e6, `${id}/${dev.id}: ${ohms} ohm (mid at ${mid} V)`);
+    }
+  });
+
+  test(`a PDK capacitor slows an RC step on ${id}`, () => {
+    const { env, pdk, vdd } = setup();
+    const dev = first(pdk, "capacitor")!;
+    const pin = pinNames(dev);
+    const nets: Record<string, Net> = { [pin.plus]: "out", [pin.minus]: "0" };
+    if (pin.substrate) nets[pin.substrate] = "0";
+    const cell = drawing(env, "rc", [
+      { proto: { kind: "vsource", wave: step() }, nets: { p: "in", n: "0" } },
+      { proto: { kind: "res", value: 10e3 }, nets: { p: "in", n: "out" } },
+      { proto: { kind: "device", device: dev.id, name: "C?" }, nets },
+    ]);
+    const r = simulateDrawing(cell, env);
+    assert.ok(r.at("in", 1.3 * ns) > 0.99 * vdd, "the input has stepped");
+    const early = r.at("out", 1.3 * ns);
+    assert.ok(early > 0.02 * vdd && early < 0.7 * vdd, `${id}/${dev.id}: the output lags the input (${early} V at 1.3 ns)`);
+    assert.ok(r.at("out", 10 * ns) > 0.95 * vdd, "and then settles");
+  });
+
+  test(`diodes and bipolar transistors conduct on ${id}`, () => {
+    const { env, pdk, vdd } = setup();
+    for (const dev of pdk.devices.filter((d) => d.kind === "diode")) {
+      const pin = pinNames(dev);
+      const cell = drawing(env, `fwd_${dev.id}`, [
+        { proto: { kind: "isource", wave: { type: "dc", v: 1e-6 } }, nets: { p: "vdd", n: "a" } },
+        { proto: { kind: "device", device: dev.id, name: "D?" }, nets: { [pin.anode]: "a", [pin.cathode]: "0" } },
+      ], opOnly);
+      const r = simulateDrawing(cell, env);
+      assert.match(r.netlist, /^II1 vdd a dc 0\.000001$/m);
+      const a = r.op("a");
+      assert.ok(a > 0.1 && a < 1.2, `${id}/${dev.id}: ${a} V forward at 1 uA`);
+    }
+    for (const dev of pdk.devices.filter((d) => d.kind === "pnp")) {
+      const pin = pinNames(dev);
+      // Diode-connected, as in a bandgap reference.
+      const cell = drawing(env, `veb_${dev.id}`, [
+        { proto: { kind: "isource", wave: { type: "dc", v: 10e-6 } }, nets: { p: "vdd", n: "e" } },
+        { proto: { kind: "device", device: dev.id, name: "Q?" }, nets: { [pin.emitter]: "e", [pin.base]: "0", [pin.collector]: "0" } },
+      ], opOnly);
+      const e = simulateDrawing(cell, env).op("e");
+      assert.ok(e > 0.4 && e < 1, `${id}/${dev.id}: emitter-base ${e} V at 10 uA`);
+    }
+    for (const dev of pdk.devices.filter((d) => d.kind === "npn")) {
+      const pin = pinNames(dev);
+      const nets: Record<string, Net> = { [pin.collector]: "c", [pin.base]: "b", [pin.emitter]: "0" };
+      if (pin.substrate) nets[pin.substrate] = "0";
+      // 1 uA into the base and a 20 kohm collector load: any useful current gain pulls the collector down.
+      const cell = drawing(env, `gain_${dev.id}`, [
+        { proto: { kind: "isource", wave: { type: "dc", v: 1e-6 } }, nets: { p: "vdd", n: "b" } },
+        { proto: { kind: "res", value: 20e3 }, nets: { p: "vdd", n: "c" } },
+        { proto: { kind: "device", device: dev.id, name: "Q?" }, nets },
+      ], opOnly);
+      const r = simulateDrawing(cell, env);
+      const gain = (vdd - r.op("c")) / 20e3 / 1e-6;
+      assert.ok(r.op("b") > 0.4 && r.op("b") < 1.1 && gain > 5, `${id}/${dev.id}: base at ${r.op("b")} V, current gain about ${gain}`);
+    }
+  });
+
+  test(`sine, piecewise-linear and current sources and ideal parts simulate on ${id}`, () => {
+    const { env, vdd } = setup();
+    const half = vdd / 2;
+    const cell = drawing(env, "sources", [
+      // 100 MHz sine around mid-supply: period 10 ns.
+      { proto: { kind: "vsource", wave: { type: "sine", offset: half, amplitude: half / 2, freq: 100e6, delay: 0, damping: 0, phase: 0 }, ac: { mag: 1, phase: 0 } }, nets: { p: "s", n: "0" } },
+      { proto: { kind: "res", value: 1e3 }, nets: { p: "s", n: "0" } },
+      { proto: { kind: "vsource", wave: { type: "pwl", points: [[0, 0], [2 * ns, 0], [4 * ns, vdd], [8 * ns, vdd], [10 * ns, half]] } }, nets: { p: "w", n: "0" } },
+      { proto: { kind: "res", value: 1e3 }, nets: { p: "w", n: "0" } },
+      // 100 uA pulsed into 1 kohm: 0.1 V.
+      { proto: { kind: "isource", wave: { type: "pulse", v1: 0, v2: 100e-6, delay: 1 * ns, rise: 0.1 * ns, fall: 0.1 * ns, width: 10 * ns, period: 20 * ns } }, nets: { p: "0", n: "i" } },
+      { proto: { kind: "res", value: 1e3 }, nets: { p: "i", n: "0" } },
+      // A step through 1 uH into 1 kohm (time constant 1 ns), and through 1 kohm into 1 pF.
+      { proto: { kind: "vsource", wave: step() }, nets: { p: "in", n: "0" } },
+      { proto: { kind: "ind", value: 1e-6 }, nets: { p: "in", n: "lr" } },
+      { proto: { kind: "res", value: 1e3 }, nets: { p: "lr", n: "0" } },
+      { proto: { kind: "res", value: 1e3 }, nets: { p: "in", n: "rc" } },
+      { proto: { kind: "cap", value: 1e-12 }, nets: { p: "rc", n: "0" } },
+    ], { stop: 20 * ns, step: 10e-12 });
+    const r = simulateDrawing(cell, env);
+    assert.match(r.netlist, /^VV1 s 0 ac 1 0 sin\(/m);
+    assert.match(r.netlist, /^LL1 in lr 0\.000001$/m);
+    const near = (got: number, want: number, tol: number, what: string) => assert.ok(Math.abs(got - want) < tol, `${id}: ${what} is ${got}, expected ${want}`);
+    near(r.at("s", 2.5 * ns), half * 1.5, 0.01 * vdd, "sine peak");
+    near(r.at("s", 7.5 * ns), half * 0.5, 0.01 * vdd, "sine trough");
+    near(r.at("s", 10 * ns), half, 0.01 * vdd, "sine after one period");
+    near(r.at("w", 1 * ns), 0, 0.01 * vdd, "pwl before the ramp");
+    near(r.at("w", 3 * ns), half, 0.01 * vdd, "pwl half way up the ramp");
+    near(r.at("w", 6 * ns), vdd, 0.01 * vdd, "pwl plateau");
+    near(r.at("w", 15 * ns), half, 0.01 * vdd, "pwl holds its last value");
+    near(r.at("i", 0.5 * ns), 0, 1e-3, "current source before the pulse");
+    near(r.at("i", 5 * ns), 0.1, 1e-3, "100 uA into 1 kohm");
+    // One time constant after the step (which is centred on 1.05 ns): 63 %.
+    near(r.at("lr", 2.05 * ns), 0.632 * vdd, 0.04 * vdd, "inductor after one time constant");
+    near(r.at("rc", 2.05 * ns), 0.632 * vdd, 0.04 * vdd, "capacitor after one time constant");
+    near(r.at("lr", 9 * ns), vdd, 0.01 * vdd, "inductor settled");
+  });
+}
+
+test("checks cover the new parts: bad values, sizes without a model, over-voltage", () => {
+  const { env } = projectOf("sky130", []);
+  const titles = (cell: Cell) => runChecks(cell, env).map((i) => i.title);
+  const res = (params?: Record<string, number>, top = "vdd") =>
+    drawing(env, "c", [{ proto: { kind: "device", device: "res_xhigh_po", name: "R?", params }, nets: { p: top, n: "mid", b: "0" } }, { proto: { kind: "res", value: 1e3 }, nets: { p: "mid", n: "0" } }]);
+  assert.deepEqual(titles(res()), []);
+  assert.ok(titles(res({ w: 1 })).some((t) => /Width of R1 is 1 um/.test(t)), "a width without a model is reported");
+  const fix = runChecks(res({ w: 1 }), env).find((i) => i.id.startsWith("param-"))!.fix;
+  assert.match(fix, /only modelled at 0\.35, 0\.69, 1\.41, 2\.85, 5\.73 um/);
+
+  // An unconnected end is named by what it is.
+  const wired = drawing(env, "c", [{ proto: { kind: "device", device: "pnp_05v5_W3p40L3p40", name: "Q?" }, nets: { e: "e", b: "0", c: "0" } }]);
+  const open = removeSelection(wired, wired.parts.filter((p) => p.kind === "label").map((p) => p.id), []);
+  assert.ok(titles(open).includes("The emitter of Q1 is not connected"), titles(open).join("; "));
+
+  // A 1.8 V varactor on the 3.3 V supply.
+  const hot = drawing(env, "c", [{ proto: { kind: "device", device: "cap_var_lvt", name: "C?" }, nets: { p: "vdd:io", n: "0", b: "0" } }, { proto: { kind: "res", value: 1e3 }, nets: { p: "vdd:io", n: "0" } }]);
+  assert.ok(titles(hot).some((t) => /C1 is rated for 1\.95 V but VDD_IO reaches 3\.3 V/.test(t)), titles(hot).join("; "));
+
+  const src = (wave: Wave) => drawing(env, "c", [{ proto: { kind: "vsource", wave }, nets: { p: "a", n: "0" } }, { proto: { kind: "res", value: 0 }, nets: { p: "a", n: "0" } }]);
+  const bad = titles(src({ type: "pwl", points: [[0, 0], [2e-9, 1], [1e-9, 0]] }));
+  assert.ok(bad.includes("The points of V1 are not in time order") && bad.includes("The value of R1 is 0"), bad.join("; "));
+  assert.ok(titles(src({ type: "sine", offset: 0, amplitude: 1, freq: 0, delay: 0, damping: 0, phase: 0 })).includes("The frequency of V1 is 0 Hz"));
+  // A net that only reaches a gate and a capacitor has nothing to set its voltage.
+  const gateOnly = drawing(env, "c", [
+    { proto: { kind: "device", device: "nfet_01v8" }, nets: { d: "vdd", g: "x", s: "0", b: "0" } },
+    { proto: { kind: "cap", value: 1e-12 }, nets: { p: "x", n: "0" } },
+  ]);
+  assert.ok(runChecks(gateOnly, env).some((i) => i.id === "undriven-x"));
+});
+
+test("new parts get names by kind and keep them when copied", () => {
+  const { env } = projectOf("sky130", []);
+  const cell = drawing(env, "n", [
+    { proto: { kind: "res", value: 1 }, nets: { p: "a", n: "0" } },
+    { proto: { kind: "cap", value: 1 }, nets: { p: "a", n: "0" } },
+    { proto: { kind: "ind", value: 1 }, nets: { p: "a", n: "0" } },
+    { proto: { kind: "isource", wave: { type: "dc", v: 1 } }, nets: { p: "a", n: "0" } },
+    { proto: { kind: "device", device: "pnp_05v5_W3p40L3p40", name: "Q?" }, nets: { e: "a", b: "0", c: "0" } },
+    { proto: { kind: "device", device: "diode_pw2nd_05v5", name: "D?" }, nets: { a: "0", k: "a" } },
+  ]);
+  const named = cell.parts.filter((p) => !["gnd", "label"].includes(p.kind));
+  assert.deepEqual(named.map((p) => p.name), ["R1", "C1", "L1", "I1", "Q1", "D1"]);
+  const pasted = paste(cell, copySelection(cell, named.map((p) => p.id), []), 0, 200);
+  assert.deepEqual(pasted.cell.parts.filter((p) => pasted.parts.includes(p.id)).map((p) => p.name), ["R2", "C2", "L2", "I2", "Q2", "D2"]);
+});
+
+test("xschem export places resistors, capacitors, bipolars and the ideal parts", () => {
+  for (const id of ids) {
+    const { env } = projectOf(id, []);
+    const pdk = env.pdk;
+    const mapped = (kind: PdkDevice["kind"]) => pdk.devices.find((d) => d.kind === kind && pdk.xschem?.devices[d.id]);
+    const res = mapped("resistor")!;
+    const pnp = mapped("pnp")!;
+    const rp = pinNames(res);
+    const qp = pinNames(pnp);
+    const rnets: Record<string, Net> = { [rp.plus]: "vdd", [rp.minus]: "mid" };
+    if (rp.substrate) rnets[rp.substrate] = "0";
+    const cell = drawing(env, "x", [
+      { proto: { kind: "device", device: res.id, name: "R?" }, nets: rnets },
+      { proto: { kind: "device", device: pnp.id, name: "Q?" }, nets: { [qp.emitter]: "mid", [qp.base]: "0", [qp.collector]: "0" } },
+      { proto: { kind: "cap", value: 2e-12 }, nets: { p: "mid", n: "0" } },
+      { proto: { kind: "isource", wave: { type: "sine", offset: 1e-6, amplitude: 1e-6, freq: 1e6, delay: 0, damping: 0, phase: 0 }, ac: { mag: 1, phase: 0 } }, nets: { p: "vdd", n: "mid" } },
+    ]);
+    const sch = exportXschem(cell, { ...env, project: { ...env.project, cells: [cell] } })["x.sch"];
+    assert.ok(sch.includes(`C {${pdk.xschem!.devices[res.id].symbol}}`), `${id}: resistor symbol`);
+    assert.ok(sch.includes(`C {${pdk.xschem!.devices[pnp.id].symbol}}`), `${id}: PNP symbol`);
+    assert.match(sch, /C \{devices\/capa\.sym\} .* \{name=C1 value=2e-12 m=1\}/);
+    assert.match(sch, /C \{devices\/isource\.sym\} .* \{name=I1 value="ac 1 0 sin\(0\.000001 0\.000001 1000000 0 0 0\)"\}/);
+    // IHP's resistor symbol has no body pin: the substrate net is written as an attribute.
+    if (id === "ihp-sg13g2") assert.match(sch, /body=GND/);
+    assert.deepEqual(xschemSkipped(cell, env), []);
   }
 });

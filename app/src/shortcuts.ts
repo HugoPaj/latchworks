@@ -1,10 +1,11 @@
 // One list of commands drives the keyboard, the shortcut sheet and the command palette.
 
-import type { Pdk } from "../../core/pdk.ts";
+import type { Pdk, PdkDevice } from "../../core/pdk.ts";
+import { DEVICE_LETTER } from "./model/symbols.ts";
 import { backend } from "./bridge.ts";
 import { buildNetlist } from "../../core/netlist.ts";
 import { toCircuit } from "./model/circuit.ts";
-import { exportXschem } from "./model/xschem.ts";
+import { exportXschem, xschemSkipped } from "./model/xschem.ts";
 import type { Part } from "./model/types.ts";
 import type { IconName } from "./ui/Icon.tsx";
 import { actions, derived, pdkOf, useApp, type Tool } from "./store.ts";
@@ -27,9 +28,35 @@ export interface Command {
 
 type Proto = Extract<Tool, { type: "place" }>["proto"];
 
-export function protoFor(kind: "nmos" | "pmos" | "dc" | "pulse" | "gnd" | "vdd" | "in" | "out" | "label", pdk: Pdk): Proto {
+export type PlaceKind = "nmos" | "pmos" | "dc" | "pulse" | "sine" | "pwl" | "idc" | "ipulse" | "isine" | "ipwl" | "res" | "cap" | "ind" | "gnd" | "vdd" | "in" | "out" | "label";
+
+/** A PDK device ready to place, named by its kind (M1, R1, C1, D1, Q1). */
+export function deviceProto(dev: PdkDevice): Proto {
+  return { rot: 0, flip: false, kind: "device", device: dev.id, name: `${DEVICE_LETTER[dev.kind]}?` };
+}
+
+export function protoFor(kind: PlaceKind, pdk: Pdk): Proto {
   const base = { rot: 0 as const, flip: false };
+  const nominal = pdk.supplies[pdk.defaultSupply].nominal;
   switch (kind) {
+    case "sine":
+      return { ...base, kind: "vsource", wave: { type: "sine", offset: nominal / 2, amplitude: nominal / 2, freq: 100e6, delay: 0, damping: 0, phase: 0 } };
+    case "pwl":
+      return { ...base, kind: "vsource", wave: { type: "pwl", points: [[0, 0], [1e-9, 0], [2e-9, nominal], [6e-9, nominal], [7e-9, 0]] } };
+    case "idc":
+      return { ...base, kind: "isource", wave: { type: "dc", v: 10e-6 } };
+    case "ipulse":
+      return { ...base, kind: "isource", wave: { type: "pulse", v1: 0, v2: 10e-6, delay: 0, rise: 100e-12, fall: 100e-12, width: 5e-9, period: 10e-9 } };
+    case "isine":
+      return { ...base, kind: "isource", wave: { type: "sine", offset: 5e-6, amplitude: 5e-6, freq: 100e6, delay: 0, damping: 0, phase: 0 } };
+    case "ipwl":
+      return { ...base, kind: "isource", wave: { type: "pwl", points: [[0, 0], [1e-9, 0], [2e-9, 10e-6], [6e-9, 10e-6], [7e-9, 0]] } };
+    case "res":
+      return { ...base, kind: "res", value: 1e3 };
+    case "cap":
+      return { ...base, kind: "cap", value: 1e-12 };
+    case "ind":
+      return { ...base, kind: "ind", value: 1e-9 };
     case "nmos":
     case "pmos":
       return { ...base, kind: "device", device: pdk.defaultDevices[kind] };
@@ -83,7 +110,12 @@ export async function exportXschemFiles() {
     const files = exportXschem(d.cell, d.env);
     const prefixed = Object.fromEntries(Object.entries(files).map(([k, v]) => [`export/xschem/${k}`, v]));
     await (await backend()).writeProject(s.dir, prefixed);
-    actions.toast(`xschem files written to export/xschem in the project folder (${Object.keys(files).length} files).`);
+    const skipped = xschemSkipped(d.cell, d.env);
+    actions.toast(
+      skipped.length
+        ? `xschem files written, but ${d.env.pdk.manifest.name}'s xschem library has no symbol for ${skipped.join(", ")}; ${skipped.length === 1 ? "it was" : "they were"} left out.`
+        : `xschem files written to export/xschem in the project folder (${Object.keys(files).length} files).`,
+    );
   } catch (e) {
     actions.toast(`Could not export: ${(e as Error).message}`);
   }
@@ -114,6 +146,15 @@ export const commands: Command[] = [
   { id: "pmos", group: "Place", label: "PMOS transistor", short: "PMOS", icon: "pmos", hint: "Place the standard p-channel transistor", keys: "P", match: plain("p"), run: () => placeKind("pmos") },
   { id: "pulse", group: "Place", label: "Pulse source", short: "Pulse", icon: "pulse", hint: "A square-wave voltage source", keys: "U", match: plain("u"), run: () => placeKind("pulse") },
   { id: "dc", group: "Place", label: "DC voltage source", short: "DC", icon: "dc", hint: "A constant voltage source", keys: "V", match: plain("v"), run: () => placeKind("dc") },
+  { id: "sine", group: "Place", label: "Sine voltage source", short: "Sine", icon: "sine", hint: "A sine-wave voltage source", run: () => placeKind("sine") },
+  { id: "pwl", group: "Place", label: "Piecewise-linear voltage source", short: "PWL", icon: "pwl", hint: "A voltage that follows a list of time and value points", run: () => placeKind("pwl") },
+  { id: "idc", group: "Place", label: "DC current source", short: "Current", icon: "isource", hint: "A constant current source, for biasing", run: () => placeKind("idc") },
+  { id: "ipulse", group: "Place", label: "Pulse current source", short: "I Pulse", icon: "isource", hint: "A square-wave current source", run: () => placeKind("ipulse") },
+  { id: "isine", group: "Place", label: "Sine current source", short: "I Sine", icon: "isource", hint: "A sine-wave current source", run: () => placeKind("isine") },
+  { id: "ipwl", group: "Place", label: "Piecewise-linear current source", short: "I PWL", icon: "isource", hint: "A current that follows a list of time and value points", run: () => placeKind("ipwl") },
+  { id: "res", group: "Place", label: "Resistor (ideal)", short: "Resistor", icon: "res", hint: "An ideal resistor; process resistors are under All Devices", run: () => placeKind("res") },
+  { id: "cap", group: "Place", label: "Capacitor (ideal)", short: "Capacitor", icon: "cap", hint: "An ideal capacitor, for example a load", keys: "C", match: plain("c"), run: () => placeKind("cap") },
+  { id: "ind", group: "Place", label: "Inductor (ideal)", short: "Inductor", icon: "ind", hint: "An ideal inductor", run: () => placeKind("ind") },
   { id: "vdd", group: "Place", label: "Supply (VDD)", short: "Supply", icon: "vdd", hint: "The supply net; its voltage is provided automatically", keys: "D", match: plain("d"), run: () => placeKind("vdd") },
   { id: "gnd", group: "Place", label: "Ground", short: "Ground", icon: "gnd", hint: "The 0 V reference", keys: "G", match: plain("g"), run: () => placeKind("gnd") },
   { id: "wire", group: "Place", label: "Wire", short: "Wire", icon: "wire", hint: "Click pin to pin; click to add corners", keys: "W", match: plain("w"), run: () => actions.setTool({ type: "wire" }) },
