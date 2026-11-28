@@ -167,8 +167,8 @@ function text(c: C2D, part: Part, lx: number, ly: number, s: string, color: stri
 }
 
 /**
- * `nameAbove` moves a pin's name from beside the flag to above it; the canvas asks for
- * that when a wire runs where the name would otherwise be.
+ * `nameAbove` draws a pin as its name alone, above the wire, like a wire name; the canvas
+ * asks for that when a wire runs through the place where the flag and name would be.
  */
 export function drawPart(c: C2D, part: Part, env: Env, col: Colors, ink = col.ink, nameAbove = false) {
   c.save();
@@ -261,6 +261,7 @@ export function drawPart(c: C2D, part: Part, env: Env, col: Colors, ink = col.in
     case "pin": {
       // A small solid flag whose point (input) or back (output) sits on the connection,
       // with the name written beside it, as in Virtuoso and xschem.
+      if (nameAbove) break;
       c.beginPath();
       if (part.dir === "out") {
         c.moveTo(0, -4);
@@ -318,7 +319,7 @@ export function drawPart(c: C2D, part: Part, env: Env, col: Colors, ink = col.in
       text(c, part, 0, -21, supplyNetName(part.supply, env.pdk).toUpperCase(), ink, 10, "500");
       break;
     case "pin":
-      if (nameAbove) text(c, part, part.dir === "out" ? 6 : -6, -11, part.name || "?", ink, 10, "500", "center");
+      if (nameAbove) text(c, part, part.dir === "out" ? 10 : -10, -8, part.name || "?", ink, 10, "500", "center");
       else text(c, part, part.dir === "out" ? 17 : -17, 0, part.name || "?", ink, 10, "500");
       break;
     case "label":
