@@ -219,7 +219,10 @@ async function installPdk(pdk: LoadedPdk): Promise<void> {
     mkdirSync(dirname(out), { recursive: true });
     const source = join(pdk.dataDir, "src", plugin.source);
     console.log(`${pdk.id}: compiling plug-in ${plugin.id} for ${platform}...`);
-    const log = run(openvaf, [...plugin.compilerArgs, "-o", out, source], { cwd: dirname(source) });
+    // On Windows OpenVAF links through MinGW gcc, which it only selects when MSYSTEM is set;
+    // otherwise it calls a bare `ld` with gcc-style flags and fails.
+    const env = process.platform === "win32" ? { ...process.env, MSYSTEM: process.env.MSYSTEM ?? "UCRT64" } : process.env;
+    const log = run(openvaf, [...plugin.compilerArgs, "-o", out, source], { cwd: dirname(source), env });
     if (!existsSync(out)) throw new Error(`OpenVAF produced no output for ${plugin.id}\n${log}`);
     console.log(`${pdk.id}: built ${out} (${statSync(out).size} bytes)`);
   }
