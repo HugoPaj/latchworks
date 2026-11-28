@@ -13,8 +13,12 @@ Latchworks runs ngspice as a separate, unmodified program. On Windows the offici
 source archive with the options listed in `tools/setup.ts`. The GPL-licensed `table.cm`
 code model is not included.
 
-On Windows, Microsoft Visual C++ runtime DLLs may be placed next to ngspice, as allowed by
-the Visual Studio redistribution terms.
+On Windows, the libraries that the official ngspice package ships next to the program are
+included unchanged: **libsndfile** (LGPL-2.1, https://libsndfile.github.io/libsndfile/),
+**libsamplerate** (BSD 2-Clause, https://libsndfile.github.io/libsamplerate/) and the
+**LLVM OpenMP runtime** `libomp140` (Apache-2.0 with LLVM exception, distributed by
+Microsoft). Microsoft Visual C++ runtime DLLs that these need are placed next to them, as
+allowed by the Visual Studio redistribution terms.
 
 ## Process design kits (transistor models)
 

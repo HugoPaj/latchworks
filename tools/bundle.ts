@@ -31,16 +31,25 @@ if (process.platform === "win32") {
   for (const f of readdirSync(dirname(exe))) {
     if (f.toLowerCase().endsWith(".dll")) cpSync(join(dirname(exe), f), join(binOut, f));
   }
-  const dump = spawnSync("objdump", ["-p", exe], { encoding: "utf8", maxBuffer: 1 << 26 });
-  const imports = [...(dump.stdout ?? "").matchAll(/DLL Name:\s*(\S+)/g)].map((m) => m[1]);
-  console.log(`ngspice imports: ${imports.join(", ") || "(objdump not available)"}`);
   const system32 = join(process.env.SystemRoot ?? "C:\\Windows", "System32");
-  for (const dll of imports) {
-    if (!/^(vcruntime|msvcp|vcomp|concrt)\d/i.test(dll) || existsSync(join(binOut, dll))) continue;
-    const src = join(system32, dll);
-    if (!existsSync(src)) throw new Error(`ngspice needs ${dll}, which was not found in ${system32}`);
-    cpSync(src, join(binOut, dll));
-    console.log(`bundled runtime ${dll}`);
+  const importsOf = (file: string): string[] => {
+    const dump = spawnSync("objdump", ["-p", file], { encoding: "utf8", maxBuffer: 1 << 26 });
+    if (dump.status !== 0) throw new Error(`objdump failed on ${file}: ${dump.error?.message ?? dump.stderr}`);
+    return [...dump.stdout.matchAll(/DLL Name:\s*(\S+)/g)].map((m) => m[1]);
+  };
+  // Follow imports through every bundled file until no new runtime DLL turns up.
+  const queue = readdirSync(binOut);
+  for (let i = 0; i < queue.length; i++) {
+    const imports = importsOf(join(binOut, queue[i]));
+    console.log(`${queue[i]} imports: ${imports.join(", ")}`);
+    for (const dll of imports) {
+      if (!/^(vcruntime|msvcp|vcomp|concrt)\d/i.test(dll) || existsSync(join(binOut, dll))) continue;
+      const src = join(system32, dll);
+      if (!existsSync(src)) throw new Error(`${queue[i]} needs ${dll}, which was not found in ${system32}`);
+      cpSync(src, join(binOut, dll));
+      queue.push(dll);
+      console.log(`bundled runtime ${dll}`);
+    }
   }
 }
 mkdirSync(join(out, "ngspice", "scripts"), { recursive: true });
