@@ -171,6 +171,22 @@ over-voltage check.
 
   The runner adds `osdi '<data>/plugins/<os>-<cpu>/psp103.osdi'` to the init file. A
   plug-in is a native shared library, so there is one build per OS and CPU.
+- `monteCarlo` (optional) declares that the bundled models describe manufacturing
+  variation and how to switch it on. Leave it out when they do not: the Monte Carlo tab
+  then says so in plain language instead of offering a run that would fail.
+
+```json
+"monteCarlo": {
+  "varies": "transistor mismatch (threshold voltage and current factor), at the selected corner",
+  "replace": [["mc_mm_switch=0", "mc_mm_switch=1"]]
+}
+```
+
+  `varies` is shown to the user. `replace` is a list of text substitutions applied to
+  the selected corner's lines (SKY130 flips its mismatch switch this way); `lines`
+  replaces the corner's lines altogether (GF180MCU and IHP SG13G2 select their
+  statistical model libraries this way). Each run gets `.options seed=<n>`, so a run
+  can be reproduced.
 
 ### Design-check rules
 

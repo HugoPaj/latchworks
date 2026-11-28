@@ -1,11 +1,15 @@
-// Waveform viewer: overlay or stacked lanes, two cursors, zoom and pan, PNG and CSV export.
+// Result viewer for every analysis: transient, DC sweep, AC (gain and phase), noise and
+// swept operating points. Overlay or stacked lanes, linear or logarithmic axes, families
+// of curves for sweeps and Monte Carlo, two cursors, zoom and pan, PNG and CSV export.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { backend, type PlotData } from "../bridge.ts";
+import { backend } from "../bridge.ts";
+import { RESULT_LABEL, resultSets, type ResultKind } from "../model/results.ts";
 import { actions, simData, useApp } from "../store.ts";
 import { traceColor } from "./colors.ts";
-import { eng } from "./format.ts";
-import { delays, stats, valueAt } from "../../../core/measure.ts";
+import { addableVariables, buildLanes, fmtValue, measure, type Curve, type Lane } from "./waveview.ts";
+import { valueAt } from "../../../core/measure.ts";
+import "./analyses.css";
 
 const LEFT = 66;
 const RIGHT = 18;
@@ -13,21 +17,20 @@ const TOP = 22;
 const BOTTOM = 28;
 const LANE_GAP = 10;
 const FONT = "Inter, system-ui, sans-serif";
+/** Up to this many families each get their own colour and a legend entry. */
+const MAX_LEGEND = 12;
+/** Value labels at the cursors and pointer are drawn for at most this many curves. */
+const MAX_LABELS = 8;
 
-function column(plot: PlotData, net: string): number[] | null {
-  const i = plot.vars.findIndex((v) => v.name === `v(${net})`);
-  return i < 0 ? null : plot.data[i];
-}
-
-/** Index of the last time point at or before t. */
-function indexAt(time: number[], t: number): number {
+/** Index of the last point at or before x. */
+function indexAt(xs: number[], x: number): number {
   let lo = 0;
-  let hi = time.length - 1;
-  if (t <= time[0]) return 0;
-  if (t >= time[hi]) return hi;
+  let hi = xs.length - 1;
+  if (x <= xs[0]) return 0;
+  if (x >= xs[hi]) return hi;
   while (hi - lo > 1) {
     const mid = (lo + hi) >> 1;
-    if (time[mid] <= t) lo = mid;
+    if (xs[mid] <= x) lo = mid;
     else hi = mid;
   }
   return lo;
@@ -59,7 +62,30 @@ function ticks(lo: number, hi: number, count: number): Ticks {
   return { step, major, minor };
 }
 
-const PREFIX: [number, string][] = [[1e9, "G"], [1e6, "M"], [1e3, "k"], [1, ""], [1e-3, "m"], [1e-6, "µ"], [1e-9, "n"], [1e-12, "p"], [1e-15, "f"], [1e-18, "a"]];
+/**
+ * Ticks for a logarithmic axis, in log10 coordinates. Zoomed out: one major tick per
+ * decade (or every few decades) with minor ticks at 2..9. Zoomed inside a decade: ordinary
+ * 1/2/5 ticks on the exponent would be meaningless, so the caller falls back to `inside`.
+ */
+function logTicks(lo: number, hi: number, count: number): Ticks & { inside: boolean } {
+  const decades = hi - lo;
+  if (decades < 1.2) return { ...ticks(lo, hi, count), inside: true };
+  const every = Math.max(1, Math.ceil(decades / Math.max(1, count)));
+  const major: number[] = [];
+  const minor: number[] = [];
+  for (let k = Math.floor(lo); k <= Math.ceil(hi); k++) {
+    if (k >= lo - 1e-9 && k <= hi + 1e-9) (k % every === 0 ? major : minor).push(k);
+    if (every === 1) for (let d = 2; d <= 9; d++) {
+      const v = k + Math.log10(d);
+      if (v >= lo && v <= hi) minor.push(v);
+    }
+  }
+  return { step: every, major, minor, inside: false };
+}
+
+const PREFIX: [number, string][] = [[1e12, "T"], [1e9, "G"], [1e6, "M"], [1e3, "k"], [1, ""], [1e-3, "m"], [1e-6, "µ"], [1e-9, "n"], [1e-12, "p"], [1e-15, "f"], [1e-18, "a"]];
+/** Units written with SI prefixes; the others (dB, degrees, °C, µm, counts) are plain numbers. */
+const SI = new Set(["s", "Hz", "V", "A", "V/√Hz"]);
 
 /**
  * Formats axis labels for one axis: every label uses the same prefix and as many decimals
@@ -67,28 +93,34 @@ const PREFIX: [number, string][] = [[1e9, "G"], [1e6, "M"], [1e3, "k"], [1, ""],
  */
 function axisFormat(lo: number, hi: number, step: number, unit: string): (v: number) => string {
   const ref = Math.max(Math.abs(lo), Math.abs(hi));
-  const [scale, prefix] = PREFIX.find(([s]) => ref >= s * 0.9999) ?? PREFIX[PREFIX.length - 1];
+  const [scale, prefix] = SI.has(unit) ? PREFIX.find(([s]) => ref >= s * 0.9999) ?? PREFIX[PREFIX.length - 1] : [1, ""];
   const dec = Math.max(0, Math.min(12, Math.ceil(-Math.log10(step / scale) - 1e-9)));
-  return (v) => `${(v / scale).toFixed(dec)} ${prefix}${unit}`;
+  const tail = unit === "°" ? "°" : unit || prefix ? ` ${prefix}${unit}` : "";
+  return (v) => `${(v / scale).toFixed(dec)}${tail}`;
 }
 
+/** Label of a decade tick: 10^k written with its prefix, "1 kHz". */
+const decadeLabel = (k: number, unit: string) => fmtValue(10 ** k, unit, 3);
+
 interface Hover {
-  t: number;
   x: number;
-  y: number;
 }
+
+/** Colour of a family among n: a ramp from blue through green to red. */
+const familyColor = (k: number, n: number) => `hsl(${Math.round(225 - (225 * k) / Math.max(1, n - 1))} 78% 55%)`;
 
 export function Waveforms() {
   const sim = useApp((s) => s.sim);
   const traces = useApp((s) => s.traces);
   const theme = useApp((s) => s.theme);
-  const tran = useApp((s) => simData(s).tran);
+  const mine = useApp((s) => s.sim.cellId === s.cellId && s.sim.status === "done");
   const op = useApp((s) => simData(s).op);
   const dir = useApp((s) => s.dir);
   const cellName = useApp((s) => s.project?.cells.find((c) => c.id === s.cellId)?.name ?? "waves");
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [stacked, setStacked] = useState(true);
   const [points, setPoints] = useState(false);
+  const [view, setView] = useState<ResultKind | null>(null);
   const [range, setRange] = useState<[number, number] | null>(null);
   const [cursors, setCursors] = useState<{ a: number | null; b: number | null }>({ a: null, b: null });
   const [hover, setHover] = useState<Hover | null>(null);
@@ -96,20 +128,49 @@ export function Waveforms() {
   const [details, setDetails] = useState(false);
   const [size, setSize] = useState({ w: 0, h: 0 });
 
-  const time = tran?.data[0] ?? null;
-  const full: [number, number] = time ? [time[0], time[time.length - 1]] : [0, 1];
-  const [t0, t1] = range ?? full;
-  const shown = useMemo(() => (tran ? traces.map((n) => ({ net: n, v: column(tran, n) })).filter((x) => x.v) as { net: string; v: number[] }[] : []), [tran, traces]);
-  const available = useMemo(() => (tran ? tran.vars.map((v) => /^v\(([^.)]+)\)$/.exec(v.name)?.[1]).filter((n): n is string => !!n && !traces.includes(n)) : []), [tran, traces]);
+  const sets = useMemo(() => (mine ? resultSets(sim.plots, sim.sweep ?? null, sim.ran ?? null) : []), [mine, sim.plots, sim.sweep, sim.ran]);
+  const set = sets.find((s) => s.kind === view) ?? sets[0] ?? null;
+  const lanes = useMemo(() => (set ? buildLanes(set, traces, stacked) : []), [set, traces, stacked]);
+  const curves = useMemo(() => lanes.flatMap((l) => l.curves), [lanes]);
+  const xLog = !!set?.x.log;
+  const xUnit = set?.x.unit ?? "";
+
+  // The x range of everything that could be shown, so the axis does not jump when signals change.
+  const full = useMemo<[number, number]>(() => {
+    if (!set) return [0, 1];
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const f of set.families) {
+      if (!f.x.length) continue;
+      const a = f.x[0];
+      const b = f.x[f.x.length - 1];
+      lo = Math.min(lo, a, b);
+      hi = Math.max(hi, a, b);
+    }
+    if (!Number.isFinite(lo)) return [0, 1];
+    if (xLog) return [Math.log10(Math.max(lo, 1e-300)), Math.log10(Math.max(hi, 1e-300))];
+    return hi > lo ? [lo, hi] : [lo - 0.5, hi + 0.5];
+  }, [set, xLog]);
+  const [x0, x1] = range ?? full;
+  /** Plot coordinate -> real value. */
+  const real = (x: number) => (xLog ? 10 ** x : x);
+  const xText = (x: number, digits = 6) => fmtValue(real(x), xUnit, digits);
+
+  const families = set?.families.length ?? 1;
+  const colour = (c: Curve) => (families > 1 && families <= MAX_LEGEND ? familyColor(c.family, families) : traceColor(c.signal));
+  const alpha = families > MAX_LEGEND ? 0.4 : 1;
 
   // Measurements cover the span between the cursors when both are set, otherwise what is visible.
   const both = cursors.a !== null && cursors.b !== null && cursors.a !== cursors.b;
-  const m0 = both ? Math.min(cursors.a!, cursors.b!) : t0;
-  const m1 = both ? Math.max(cursors.a!, cursors.b!) : t1;
-  const measured = useMemo(() => (time ? shown.map((s) => stats(time, s.v, m0, m1)) : []), [time, shown, m0, m1]);
-  const delay = useMemo(() => (time && shown.length >= 2 ? delays(time, shown[0].v, shown[1].v, m0, m1) : []), [time, shown, m0, m1]);
+  const m0 = both ? Math.min(cursors.a!, cursors.b!) : x0;
+  const m1 = both ? Math.max(cursors.a!, cursors.b!) : x1;
+  const scope = both ? "between A and B" : range ? "visible range" : "whole run";
+  const table = useMemo(() => (set && curves.length ? measure(set, lanes, real(m0), real(m1), scope) : null), [set, lanes, curves, m0, m1, scope]);
 
-  useEffect(() => setRange(null), [tran]);
+  useEffect(() => {
+    setRange(null);
+    setCursors({ a: null, b: null });
+  }, [set?.kind, sim.plots]);
 
   useEffect(() => {
     const el = canvasRef.current;
@@ -117,12 +178,12 @@ export function Waveforms() {
     const ro = new ResizeObserver(() => setSize({ w: el.clientWidth, h: el.clientHeight }));
     ro.observe(el);
     return () => ro.disconnect();
-  }, [tran !== null]);
+  }, [set !== null]);
 
   // ---------- drawing ----------
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas || !time) return;
+    if (!canvas || !set) return;
     const css = getComputedStyle(document.documentElement);
     const col = (n: string) => css.getPropertyValue(n).trim();
     const dpr = window.devicePixelRatio || 1;
@@ -142,42 +203,38 @@ export function Waveforms() {
     const pw = w - LEFT - RIGHT;
     const ph = h - TOP - BOTTOM;
     if (pw < 40 || ph < 30) return;
-    const xOf = (t: number) => LEFT + ((t - t0) / (t1 - t0)) * pw;
+    const xOf = (x: number) => LEFT + ((x - x0) / (x1 - x0)) * pw;
     const px = (v: number) => Math.round(v) + 0.5;
-    const hline = (y: number, x0: number, x1: number) => {
+    const hline = (y: number, a: number, b: number) => {
       c.beginPath();
-      c.moveTo(x0, px(y));
-      c.lineTo(x1, px(y));
+      c.moveTo(a, px(y));
+      c.lineTo(b, px(y));
       c.stroke();
     };
-    const vline = (x: number, y0: number, y1: number) => {
+    const vline = (x: number, a: number, b: number) => {
       c.beginPath();
-      c.moveTo(px(x), y0);
-      c.lineTo(px(x), y1);
+      c.moveTo(px(x), a);
+      c.lineTo(px(x), b);
       c.stroke();
     };
 
-    const lanes = stacked ? shown.map((s) => [s]) : shown.length ? [shown] : [];
     const count = Math.max(1, lanes.length);
     const laneH = (ph - LANE_GAP * (count - 1)) / count;
     const laneTop = (i: number) => TOP + i * (laneH + LANE_GAP);
-    const xt = ticks(t0, t1, Math.max(2, Math.floor(pw / 96)));
-    const xfmt = axisFormat(t0, t1, xt.step, "s");
+    const wantX = Math.max(2, Math.floor(pw / 96));
+    const xl = xLog ? logTicks(x0, x1, wantX) : null;
+    const xt: Ticks = xl ?? ticks(x0, x1, wantX);
+    // Inside one decade of a log axis, label the real values with enough digits to tell them apart.
+    const xfmt = xl ? (xl.inside ? (v: number) => fmtValue(10 ** v, xUnit, 4) : (v: number) => decadeLabel(v, xUnit)) : axisFormat(x0, x1, xt.step, xUnit);
     c.lineWidth = 1;
-
-    const first = indexAt(time, t0);
-    const last = Math.min(time.length - 1, indexAt(time, t1) + 1);
-    const visible = last - first + 1;
-    const dense = visible > pw * 3;
-    const sparse = points || visible < pw / 7;
 
     const laneScale: { top: number; yOf: (v: number) => number }[] = [];
     for (let li = 0; li < count; li++) {
-      const lane = lanes[li] ?? [];
+      const lane: Lane | undefined = lanes[li];
       const y0 = laneTop(li);
       let lo = Infinity;
       let hi = -Infinity;
-      for (const s of lane) for (const v of s.v) {
+      for (const s of lane?.curves ?? []) for (const v of s.y) {
         if (v < lo) lo = v;
         if (v > hi) hi = v;
       }
@@ -190,50 +247,62 @@ export function Waveforms() {
         lo -= d;
         hi += d;
       }
-      const yt = ticks(lo, hi, Math.max(1, Math.floor(laneH / 20)));
+      const wantY = Math.max(1, Math.floor(laneH / 20));
+      const yl = lane?.log ? logTicks(lo, hi, wantY) : null;
+      const yt: Ticks = yl ?? ticks(lo, hi, wantY);
       const pad = Math.max((hi - lo) * 0.06, ((hi - lo) / laneH) * 6);
+      const unit = lane?.unit ?? "V";
+      const yfmt = yl ? (yl.inside ? (v: number) => fmtValue(10 ** v, unit, 3) : (v: number) => decadeLabel(v, unit)) : axisFormat(lo, hi, yt.step, unit);
       lo -= pad;
       hi += pad;
       const yOf = (v: number) => y0 + laneH - ((v - lo) / (hi - lo)) * laneH;
       laneScale.push({ top: y0, yOf });
-      const yfmt = axisFormat(lo + pad, hi - pad, yt.step, "V");
+      const inLane = (v: number) => v >= lo && v <= hi;
 
       // Grid: minor lines faint, major lines stronger, zero line strongest.
       c.strokeStyle = grid;
       c.globalAlpha = 0.3;
       for (const t of xt.minor) vline(xOf(t), y0, y0 + laneH);
-      for (const v of yt.minor) hline(yOf(v), LEFT, LEFT + pw);
+      for (const v of yt.minor) if (inLane(v)) hline(yOf(v), LEFT, LEFT + pw);
       c.globalAlpha = 1;
       for (const t of xt.major) vline(xOf(t), y0, y0 + laneH);
-      for (const v of yt.major) hline(yOf(v), LEFT, LEFT + pw);
-      if (lo < 0 && hi > 0) {
+      for (const v of yt.major) if (inLane(v)) hline(yOf(v), LEFT, LEFT + pw);
+      if (!lane?.log && lo < 0 && hi > 0) {
         c.strokeStyle = dim;
         c.globalAlpha = 0.55;
         hline(yOf(0), LEFT, LEFT + pw);
         c.globalAlpha = 1;
       }
 
-      // Voltage axis.
+      // Value axis.
       c.strokeStyle = dim;
       c.fillStyle = dim;
       c.font = `10.5px ${FONT}`;
       c.textAlign = "right";
       c.textBaseline = "middle";
-      for (const v of yt.minor) hline(yOf(v), LEFT - 3, LEFT);
+      for (const v of yt.minor) if (inLane(v)) hline(yOf(v), LEFT - 3, LEFT);
       for (const v of yt.major) {
+        if (!inLane(v)) continue;
         hline(yOf(v), LEFT - 5, LEFT);
         c.fillText(yfmt(v), LEFT - 8, Math.round(yOf(v)) + 0.5);
       }
 
-      // Traces: every simulator time point is drawn. When there are more points than
-      // pixels, each pixel column shows the full min-max range, so no peak is lost.
+      // Curves: every simulator point is drawn. When there are more points than pixels,
+      // each pixel column shows the full min-max range, so no peak is lost.
       c.save();
       c.beginPath();
       c.rect(LEFT, y0, pw + 1, laneH + 1);
       c.clip();
-      for (const s of lane) {
-        const colour = traceColor(traces.indexOf(s.net));
-        c.strokeStyle = colour;
+      for (const s of lane?.curves ?? []) {
+        if (s.x.length === 0) continue;
+        const first = indexAt(s.x, x0);
+        const last = Math.min(s.x.length - 1, indexAt(s.x, x1) + 1);
+        const visible = last - first + 1;
+        const dense = visible > pw * 3;
+        const sparse = points || visible < pw / 7;
+        const stroke = colour(s);
+        c.strokeStyle = stroke;
+        c.globalAlpha = alpha;
         c.lineWidth = 1.4;
         c.lineJoin = "bevel";
         c.lineCap = "butt";
@@ -257,38 +326,39 @@ export function Waveforms() {
             c.lineTo(x, yOf(leave));
           };
           for (let i = first; i <= last; i++) {
-            const x = Math.floor(xOf(time[i]));
+            const x = Math.floor(xOf(s.x[i]));
             if (x !== colX) {
               flush();
               colX = x;
-              mn = mx = enter = s.v[i];
+              mn = mx = enter = s.y[i];
             }
-            if (s.v[i] < mn) mn = s.v[i];
-            if (s.v[i] > mx) mx = s.v[i];
-            leave = s.v[i];
+            if (s.y[i] < mn) mn = s.y[i];
+            if (s.y[i] > mx) mx = s.y[i];
+            leave = s.y[i];
           }
           flush();
         } else {
           for (let i = first; i <= last; i++) {
-            const x = xOf(time[i]);
-            const y = yOf(s.v[i]);
+            const x = xOf(s.x[i]);
+            const y = yOf(s.y[i]);
             if (i === first) c.moveTo(x, y);
             else c.lineTo(x, y);
           }
         }
         c.stroke();
         if (sparse && !dense) {
-          c.fillStyle = colour;
+          c.fillStyle = stroke;
           for (let i = first; i <= last; i++) {
             c.beginPath();
-            c.arc(xOf(time[i]), yOf(s.v[i]), 2, 0, Math.PI * 2);
+            c.arc(xOf(s.x[i]), yOf(s.y[i]), 2, 0, Math.PI * 2);
             c.fill();
           }
         }
+        c.globalAlpha = 1;
       }
       c.restore();
 
-      // Frame and legend.
+      // Frame and legend: the lane's title, then one name per signal.
       c.strokeStyle = frame;
       c.lineWidth = 1;
       c.strokeRect(LEFT + 0.5, Math.round(y0) + 0.5, pw, Math.round(laneH));
@@ -296,20 +366,28 @@ export function Waveforms() {
       c.textAlign = "left";
       c.textBaseline = "top";
       let lx = LEFT + 7;
-      for (const s of lane) {
-        const name = s.net.toUpperCase();
-        const tw = c.measureText(name).width;
+      const tag = (text: string, fill: string) => {
+        const tw = c.measureText(text).width;
         c.fillStyle = sheet;
         c.globalAlpha = 0.85;
         c.fillRect(lx - 3, y0 + 4, tw + 6, 14);
         c.globalAlpha = 1;
-        c.fillStyle = traceColor(traces.indexOf(s.net));
-        c.fillText(name, lx, y0 + 6);
+        c.fillStyle = fill;
+        c.fillText(text, lx, y0 + 6);
         lx += tw + 12;
+      };
+      const named = new Set<number>();
+      const title = lane?.title ?? "";
+      const single = new Set((lane?.curves ?? []).map((s) => s.signal)).size === 1;
+      if (title && !(single && set.kind !== "ac")) tag(title, dim);
+      for (const s of lane?.curves ?? []) {
+        if (named.has(s.signal)) continue;
+        named.add(s.signal);
+        tag(s.label.replace(/ (gain|phase)$/, ""), families > 1 && families <= MAX_LEGEND ? ink : traceColor(s.signal));
       }
     }
 
-    // Time axis under the last lane.
+    // X axis under the last lane.
     const axisY = TOP + ph;
     c.strokeStyle = dim;
     c.fillStyle = dim;
@@ -317,44 +395,51 @@ export function Waveforms() {
     c.textBaseline = "top";
     c.textAlign = "center";
     for (const t of xt.minor) vline(xOf(t), axisY, axisY + 3);
+    let lastRight = -Infinity;
     for (const t of xt.major) {
       const x = xOf(t);
       vline(x, axisY, axisY + 5);
       const label = xfmt(t);
       const half = c.measureText(label).width / 2;
-      c.fillText(label, Math.max(half + 2, Math.min(w - half - 2, Math.round(x))), axisY + 9);
+      const at = Math.max(half + 2, Math.min(w - half - 2, Math.round(x)));
+      if (at - half < lastRight + 6) continue;
+      lastRight = at + half;
+      c.fillText(label, at, axisY + 9);
     }
 
     // Zoom selection.
     if (band) {
-      const x0 = xOf(Math.max(t0, Math.min(band[0], band[1])));
-      const x1 = xOf(Math.min(t1, Math.max(band[0], band[1])));
+      const a = xOf(Math.max(x0, Math.min(band[0], band[1])));
+      const b = xOf(Math.min(x1, Math.max(band[0], band[1])));
       c.fillStyle = col("--accent");
       c.globalAlpha = 0.14;
-      c.fillRect(x0, TOP, x1 - x0, ph);
+      c.fillRect(a, TOP, b - a, ph);
       c.globalAlpha = 0.9;
       c.strokeStyle = col("--accent");
-      vline(x0, TOP, TOP + ph);
-      vline(x1, TOP, TOP + ph);
+      vline(a, TOP, TOP + ph);
+      vline(b, TOP, TOP + ph);
       c.globalAlpha = 1;
     }
 
-    const valueLabels = (t: number, x: number, flip: boolean) => {
+    const valueLabels = (at: number, x: number, flip: boolean) => {
       c.font = `600 10.5px ${FONT}`;
       c.textBaseline = "middle";
+      let drawn = 0;
       lanes.forEach((lane, li) => {
-        for (const s of lane) {
-          const v = valueAt(time, s.v, t);
+        for (const s of lane.curves) {
+          if (drawn >= MAX_LABELS || s.x.length === 0 || at < s.x[0] || at > s.x[s.x.length - 1]) continue;
+          drawn++;
+          const v = valueAt(s.x, s.y, at);
           const y = laneScale[li].yOf(v);
-          const colour = traceColor(traces.indexOf(s.net));
+          const stroke = colour(s);
           c.beginPath();
           c.arc(px(x), y, 3, 0, Math.PI * 2);
           c.fillStyle = sheet;
           c.fill();
-          c.strokeStyle = colour;
+          c.strokeStyle = stroke;
           c.lineWidth = 1.5;
           c.stroke();
-          const label = eng(v, "V", 5);
+          const label = fmtValue(lane.log ? 10 ** v : v, s.unit, 5);
           const tw = c.measureText(label).width;
           const left = flip ? x - tw - 14 : x + 8;
           const ly = Math.max(laneScale[li].top + 9, Math.min(laneScale[li].top + laneH - 9, y - 10));
@@ -362,7 +447,7 @@ export function Waveforms() {
           c.globalAlpha = 0.9;
           c.fillRect(left - 3, ly - 8, tw + 6, 16);
           c.globalAlpha = 1;
-          c.fillStyle = colour;
+          c.fillStyle = stroke;
           c.textAlign = "left";
           c.fillText(label, left, ly);
         }
@@ -372,7 +457,7 @@ export function Waveforms() {
 
     // Cursors.
     for (const [key, t] of [["A", cursors.a], ["B", cursors.b]] as const) {
-      if (t === null || t < t0 || t > t1) continue;
+      if (t === null || t < x0 || t > x1) continue;
       const x = xOf(t);
       c.strokeStyle = ink;
       c.setLineDash(key === "A" ? [] : [5, 3]);
@@ -390,15 +475,15 @@ export function Waveforms() {
       c.fillText(key, Math.round(x) + 0.5, TOP - 8.5);
     }
 
-    // Pointer read-out: time on the axis, and the value of every signal at that time.
-    if (hover && !band && hover.t >= t0 && hover.t <= t1) {
-      const x = xOf(hover.t);
+    // Pointer read-out: the x value on the axis, and the value of every curve there.
+    if (hover && !band && hover.x >= x0 && hover.x <= x1) {
+      const x = xOf(hover.x);
       c.strokeStyle = dim;
       c.setLineDash([2, 3]);
       vline(x, TOP, TOP + ph);
       c.setLineDash([]);
-      valueLabels(hover.t, x, x > LEFT + pw - 90);
-      const fine = axisFormat(t0, t1, xt.step / 1000, "s")(hover.t);
+      valueLabels(hover.x, x, x > LEFT + pw - 90);
+      const fine = xLog ? fmtValue(10 ** hover.x, xUnit, 5) : axisFormat(x0, x1, xt.step / 1000, xUnit)(hover.x);
       c.font = `600 10.5px ${FONT}`;
       const tw = c.measureText(fine).width + 10;
       const bx = Math.max(LEFT, Math.min(LEFT + pw - tw, x - tw / 2));
@@ -411,14 +496,14 @@ export function Waveforms() {
       c.textBaseline = "middle";
       c.fillText(fine, bx + tw / 2, axisY + 14.5);
     }
-  }, [time, shown, traces, stacked, points, t0, t1, cursors, hover, band, theme, size]);
+  }, [set, lanes, points, x0, x1, cursors, hover, band, theme, size]);
 
   // ---------- interaction ----------
   const fracAt = (clientX: number) => {
     const r = canvasRef.current!.getBoundingClientRect();
     return (clientX - r.left - LEFT) / (r.width - LEFT - RIGHT);
   };
-  const timeAt = (clientX: number) => t0 + Math.max(0, Math.min(1, fracAt(clientX))) * (t1 - t0);
+  const xAt = (clientX: number) => x0 + Math.max(0, Math.min(1, fracAt(clientX))) * (x1 - x0);
   const clampRange = (a: number, b: number): [number, number] | null => {
     const whole = full[1] - full[0];
     const span = Math.max(Math.min(b - a, whole), whole * 1e-9);
@@ -430,7 +515,7 @@ export function Waveforms() {
   /** The cursor whose line is within a few pixels of the pointer. */
   const cursorNear = (clientX: number): "a" | "b" | null => {
     const r = canvasRef.current!.getBoundingClientRect();
-    const xOf = (t: number) => r.left + LEFT + ((t - t0) / (t1 - t0)) * (r.width - LEFT - RIGHT);
+    const xOf = (t: number) => r.left + LEFT + ((t - x0) / (x1 - x0)) * (r.width - LEFT - RIGHT);
     let best: "a" | "b" | null = null;
     let dist = 6;
     for (const k of ["a", "b"] as const) {
@@ -447,18 +532,18 @@ export function Waveforms() {
 
   useEffect(() => {
     const el = canvasRef.current;
-    if (!el || !time) return;
+    if (!el || !set) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
         // Pan.
-        const d = ((e.shiftKey ? e.deltaY || e.deltaX : e.deltaX) / (el.clientWidth - LEFT - RIGHT)) * (t1 - t0);
-        if (range) setRange(clampRange(t0 + d, t1 + d));
+        const d = ((e.shiftKey ? e.deltaY || e.deltaX : e.deltaX) / (el.clientWidth - LEFT - RIGHT)) * (x1 - x0);
+        if (range) setRange(clampRange(x0 + d, x1 + d));
         return;
       }
-      const at = timeAt(e.clientX);
+      const at = xAt(e.clientX);
       const k = Math.exp(e.deltaY * 0.0015);
-      setRange(clampRange(at - (at - t0) * k, at + (t1 - at) * k));
+      setRange(clampRange(at - (at - x0) * k, at + (x1 - at) * k));
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
@@ -468,18 +553,28 @@ export function Waveforms() {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const blob: Blob | null = await new Promise((r) => canvas.toBlob(r, "image/png"));
-    if (blob) await (await backend()).saveFile(`${cellName}-waveforms.png`, new Uint8Array(await blob.arrayBuffer()), dir ?? undefined);
+    if (blob) await (await backend()).saveFile(`${cellName}-${set?.kind ?? "waveforms"}.png`, new Uint8Array(await blob.arrayBuffer()), dir ?? undefined);
   }
+  /** One row per simulator point, in real units; with several families, each row names its family. */
   async function exportCsv() {
-    if (!time) return;
-    const rows = [["time_s", ...shown.map((s) => s.net)].join(",")];
-    for (let i = 0; i < time.length; i++) rows.push([time[i], ...shown.map((s) => s.v[i])].join(","));
-    await (await backend()).saveFile(`${cellName}-waveforms.csv`, rows.join("\n") + "\n", dir ?? undefined);
+    if (!set || !curves.length) return;
+    const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+    const xName = `${slug(set.x.name)}${set.x.unit ? `_${slug(set.x.unit === "°C" ? "degC" : set.x.unit === "µm" ? "um" : set.x.unit)}` : ""}`;
+    const many = set.families.length > 1;
+    const columns = curves.filter((c) => c.family === curves[0].family);
+    const rows = [[...(many ? [slug(set.familyName ?? "family")] : []), xName, ...columns.map((c) => `${slug(c.label)}_${slug(c.unit === "°" ? "deg" : c.unit === "V/√Hz" ? "v_per_rthz" : c.unit)}`)].join(",")];
+    for (let f = 0; f < set.families.length; f++) {
+      const mineOf = curves.filter((c) => c.family === f);
+      if (!mineOf.length) continue;
+      const label = set.families[f].label.replace(/,/g, ";");
+      for (let i = 0; i < mineOf[0].rx.length; i++) rows.push([...(many ? [label] : []), mineOf[0].rx[i], ...mineOf.map((c) => c.ry[i])].join(","));
+    }
+    await (await backend()).saveFile(`${cellName}-${set.kind === "tran" ? "waveforms" : set.kind}.csv`, rows.join("\n") + "\n", dir ?? undefined);
   }
 
   // The ribbon and the File menu export through here.
   const exporters = useRef({ png: exportPng, csv: exportCsv, ready: false });
-  exporters.current = { png: exportPng, csv: exportCsv, ready: !!tran && !!time };
+  exporters.current = { png: exportPng, csv: exportCsv, ready: !!set };
   useEffect(() => {
     const onExport = (e: Event) => {
       if (!exporters.current.ready) return;
@@ -506,8 +601,16 @@ export function Waveforms() {
       </div>
     );
   }
-  if (sim.status === "running" && !tran) return <div className="wave-empty"><p className="muted">Simulating…</p></div>;
-  if (!tran || !time) {
+  if (sim.status === "running" && !set) {
+    const p = sim.progress;
+    return (
+      <div className="wave-empty">
+        <p className="muted">{p ? `Simulating… ${p.done} of ${p.total} runs` : "Simulating…"}</p>
+        {p && <div className="wave-progress"><div style={{ width: `${(100 * p.done) / p.total}%` }} /></div>}
+      </div>
+    );
+  }
+  if (!set) {
     return (
       <div className="wave-empty">
         {op ? (
@@ -519,88 +622,107 @@ export function Waveforms() {
     );
   }
 
-  const dt = cursors.a !== null && cursors.b !== null ? cursors.b - cursors.a : null;
-  const at = (v: number[], t: number | null) => (t !== null ? eng(valueAt(time, v, t), "V", 5) : "–");
-  const num = (v: number | null | undefined, unit: string) => (v === null || v === undefined ? "–" : eng(v, unit, 4));
-  const rows: [string, string, (i: number) => string][] = [
-    ["Min", "Lowest value", (i) => num(measured[i]?.min, "V")],
-    ["Max", "Highest value", (i) => num(measured[i]?.max, "V")],
-    ["Pk-Pk", "Highest minus lowest", (i) => (measured[i] ? num(measured[i]!.max - measured[i]!.min, "V") : "–")],
-    ["Mean", "Time-weighted average", (i) => num(measured[i]?.mean, "V")],
-    ["RMS", "Root mean square", (i) => num(measured[i]?.rms, "V")],
-    ["Freq", "From the 50 % rising crossings", (i) => (measured[i]?.period ? num(1 / measured[i]!.period!, "Hz") : "–")],
-    ["Period", "From the 50 % rising crossings", (i) => num(measured[i]?.period, "s")],
-    ["Duty", "Share of a period above 50 %", (i) => (measured[i]?.duty != null ? `${(measured[i]!.duty! * 100).toFixed(2)} %` : "–")],
-    ["Rise", "10 % to 90 %, first rising edge", (i) => num(measured[i]?.rise, "s")],
-    ["Fall", "90 % to 10 %, first falling edge", (i) => num(measured[i]?.fall, "s")],
-  ];
-  const arrow = (d: "rise" | "fall") => (d === "rise" ? "↑" : "↓");
+  const dx = cursors.a !== null && cursors.b !== null ? real(cursors.b) - real(cursors.a) : null;
+  const rows = curves.slice(0, 12);
+  const valueOf = (c: Curve, at: number | null) => {
+    if (at === null || c.x.length === 0 || at < c.x[0] || at > c.x[c.x.length - 1]) return null;
+    const v = valueAt(c.x, c.y, at);
+    return lanes.find((l) => l.curves.includes(c))?.log ? 10 ** v : v;
+  };
+  const rowName = (c: Curve) => (families > 1 && c.familyLabel ? `${c.label} · ${c.familyLabel}` : c.label);
+  const addable = addableVariables(set, traces);
+  const removable = set.kind !== "noise";
+  const running = sim.status === "running" ? sim.progress : null;
   return (
     <div className="waves">
       <div className="wave-side">
-        <div className="wave-tools">
-          <div className="seg" role="group" aria-label="Layout">
-            <button className={stacked ? "on" : ""} onClick={() => setStacked(true)} title="One lane per signal">Stacked</button>
-            <button className={!stacked ? "on" : ""} onClick={() => setStacked(false)} title="All signals on one axis">Overlay</button>
-          </div>
-          <button className="ghost" onClick={() => setRange(null)} title="Show the whole simulation (double-click the plot)">Fit</button>
-          <button className={`ghost${points ? " on" : ""}`} onClick={() => setPoints(!points)} title="Mark every time point the simulator calculated" aria-pressed={points}>Points</button>
-        </div>
-        <table className="trace-table">
-          <thead>
-            <tr><th>Signal</th><th>A</th><th>B</th><th>B − A</th><th /></tr>
-          </thead>
-          <tbody>
-            {shown.map((s) => (
-              <tr key={s.net}>
-                <td><span className="chip" style={{ background: traceColor(traces.indexOf(s.net)) }} />{s.net.toUpperCase()}</td>
-                <td>{at(s.v, cursors.a)}</td>
-                <td>{at(s.v, cursors.b)}</td>
-                <td>{cursors.a !== null && cursors.b !== null ? eng(valueAt(time, s.v, cursors.b) - valueAt(time, s.v, cursors.a), "V", 5) : "–"}</td>
-                <td><button className="x" title="Remove from plot" onClick={() => actions.toggleTrace(s.net)}>×</button></td>
-              </tr>
+        {sets.length > 1 && (
+          <div className="wave-views" role="tablist" aria-label="Analysis">
+            {sets.map((s) => (
+              <button key={s.kind} role="tab" aria-selected={s === set} className={s === set ? "on" : ""} onClick={() => setView(s.kind)}>{RESULT_LABEL[s.kind]}</button>
             ))}
-            <tr className="time-row">
-              <td>Time</td>
-              <td>{cursors.a !== null ? eng(cursors.a, "s", 6) : "click"}</td>
-              <td>{cursors.b !== null ? eng(cursors.b, "s", 6) : "Shift + click"}</td>
-              <td>{dt !== null ? eng(dt, "s", 6) : "–"}</td>
-              <td />
-            </tr>
-          </tbody>
-        </table>
-        {dt !== null && dt !== 0 && <div className="cursor-read"><span>1/Δt</span>{eng(1 / Math.abs(dt), "Hz", 6)}</div>}
-        {shown.length === 0 && <p className="muted small">Double-click a wire in the drawing to plot it, or pick a signal below.</p>}
-        {available.length > 0 && (
+          </div>
+        )}
+        <div className="wave-tools">
+          {set.kind !== "ac" && (
+            <div className="seg" role="group" aria-label="Layout">
+              <button className={stacked ? "on" : ""} onClick={() => setStacked(true)} title="One lane per signal">Stacked</button>
+              <button className={!stacked ? "on" : ""} onClick={() => setStacked(false)} title="All signals on one axis">Overlay</button>
+            </div>
+          )}
+          <button className="ghost" onClick={() => setRange(null)} title="Show the whole simulation (double-click the plot)">Fit</button>
+          <button className={`ghost${points ? " on" : ""}`} onClick={() => setPoints(!points)} title="Mark every point the simulator calculated" aria-pressed={points}>Points</button>
+        </div>
+        {sets.length === 1 && set.kind !== "tran" && <p className="muted small"><b>{RESULT_LABEL[set.kind]}</b> against {set.x.name.toLowerCase()}</p>}
+        <div className="trace-scroll">
+          <table className="trace-table">
+            <thead>
+              <tr><th>Signal</th><th>A</th><th>B</th><th>B − A</th><th /></tr>
+            </thead>
+            <tbody>
+              {rows.map((c) => {
+                const a = valueOf(c, cursors.a);
+                const b = valueOf(c, cursors.b);
+                const first = !rows.some((o) => o !== c && o.signal === c.signal && rows.indexOf(o) < rows.indexOf(c));
+                return (
+                  <tr key={c.key}>
+                    <td><span className="chip" style={{ background: colour(c) }} />{rowName(c)}</td>
+                    <td>{fmtValue(a, c.unit, 5)}</td>
+                    <td>{fmtValue(b, c.unit, 5)}</td>
+                    <td>{a !== null && b !== null ? fmtValue(b - a, c.unit, 5) : "–"}</td>
+                    <td>{removable && first && <button className="x" title="Remove from plot" onClick={() => actions.toggleTrace(traces[c.signal])}>×</button>}</td>
+                  </tr>
+                );
+              })}
+              <tr className="time-row">
+                <td>{set.x.name}</td>
+                <td>{cursors.a !== null ? xText(cursors.a) : "click"}</td>
+                <td>{cursors.b !== null ? xText(cursors.b) : "Shift + click"}</td>
+                <td>{dx !== null ? fmtValue(dx, xUnit, 6) : "–"}</td>
+                <td />
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        {curves.length > rows.length && <p className="muted small">Showing {rows.length} of {curves.length} curves in this table.</p>}
+        {set.kind === "tran" && dx !== null && dx !== 0 && <div className="cursor-read"><span>1/Δt</span>{fmtValue(1 / Math.abs(dx), "Hz", 6)}</div>}
+        {set.kind !== "tran" && xLog && cursors.a !== null && cursors.b !== null && cursors.a !== cursors.b && <div className="cursor-read"><span>B/A</span>{`${Number((10 ** (cursors.b - cursors.a)).toPrecision(5))} × (${Number((cursors.b - cursors.a).toFixed(3))} decades)`}</div>}
+        {curves.length === 0 && <p className="muted small">Double-click a wire in the drawing to plot it, or pick a signal below.</p>}
+        {addable.length > 0 && (
           <select className="add-signal" value="" onChange={(e) => e.target.value && actions.toggleTrace(e.target.value)} aria-label="Add signal">
             <option value="">+ Add signal…</option>
-            {available.map((n) => <option key={n} value={n}>{n.toUpperCase()}</option>)}
+            {addable.map((v) => <option key={v.trace} value={v.trace}>{v.label}</option>)}
           </select>
         )}
-        {shown.length > 0 && (
+        {families > 1 && (
+          <div className="wave-legend">
+            <b>{set.familyName ?? "Runs"}</b>
+            {families <= MAX_LEGEND ? set.families.map((f, k) => <span key={k}><i style={{ background: familyColor(k, families) }} />{f.label}</span>) : <span>{families} curves per signal, drawn in the signal's colour</span>}
+          </div>
+        )}
+        {table && (
           <>
             <div className="meas-head">
               <b>Measurements</b>
-              <span>{both ? "between A and B" : range ? "visible range" : "whole run"}</span>
+              <span>{table.scope}</span>
             </div>
-            <table className="trace-table meas">
-              <thead>
-                <tr><th />{shown.map((s) => <th key={s.net} style={{ color: traceColor(traces.indexOf(s.net)) }}>{s.net.toUpperCase()}</th>)}</tr>
-              </thead>
-              <tbody>
-                {rows.map(([name, tip, get]) => (
-                  <tr key={name} title={tip}><td>{name}</td>{shown.map((s, i) => <td key={s.net}>{get(i)}</td>)}</tr>
-                ))}
-              </tbody>
-            </table>
-            {delay.length > 0 && (
+            <div className="trace-scroll">
+              <table className="trace-table meas">
+                <thead>
+                  <tr><th />{table.columns.map((col) => <th key={col.curve.key} style={{ color: colour(col.curve) }}>{col.label}</th>)}</tr>
+                </thead>
+                <tbody>
+                  {table.rows.map((r) => (
+                    <tr key={r.name} title={r.tip}><td>{r.name}</td>{r.cells.map((cell, i) => <td key={i}>{cell}</td>)}</tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {table.extra.length > 0 && (
               <table className="trace-table meas">
                 <tbody>
-                  {delay.map((d) => (
-                    <tr key={d.from} title="Between the 50 % crossings of the first two signals">
-                      <td>Delay {shown[0].net.toUpperCase()}{arrow(d.from)} → {shown[1].net.toUpperCase()}{arrow(d.to)}</td>
-                      <td>{eng(d.time, "s", 4)}</td>
-                    </tr>
+                  {table.extra.map((x) => (
+                    <tr key={x.name} title={x.tip}><td>{x.name}</td><td>{x.value}</td></tr>
                   ))}
                 </tbody>
               </table>
@@ -612,26 +734,26 @@ export function Waveforms() {
           <button className="ghost" onClick={exportCsv}>Export CSV</button>
         </div>
         <p className="muted small">Drag to zoom · wheel zooms · Shift + wheel pans · drag a cursor to move it</p>
-        {sim.stale && <p className="stale">The drawing changed. Simulate again to update.</p>}
+        {running && <p className="stale">Simulating… {running.done} of {running.total} runs</p>}
+        {sim.stale && !running && <p className="stale">The drawing changed. Simulate again to update.</p>}
       </div>
       <canvas
         ref={canvasRef}
         className="wave-canvas"
         onPointerDown={(e) => {
           if (e.button !== 0) return;
-          drag.current = { x: e.clientX, t: timeAt(e.clientX), moved: false, cursor: e.shiftKey ? null : cursorNear(e.clientX) };
+          drag.current = { x: e.clientX, t: xAt(e.clientX), moved: false, cursor: e.shiftKey ? null : cursorNear(e.clientX) };
           e.currentTarget.setPointerCapture(e.pointerId);
         }}
         onPointerMove={(e) => {
-          const r = e.currentTarget.getBoundingClientRect();
           const f = fracAt(e.clientX);
           const d = drag.current;
           e.currentTarget.style.cursor = d?.cursor || (!d && cursorNear(e.clientX)) ? "ew-resize" : "crosshair";
-          setHover(f < 0 || f > 1 ? null : { t: timeAt(e.clientX), x: e.clientX - r.left, y: e.clientY - r.top });
+          setHover(f < 0 || f > 1 ? null : { x: xAt(e.clientX) });
           if (!d) return;
           if (Math.abs(e.clientX - d.x) > 3) d.moved = true;
           if (!d.moved) return;
-          const t = timeAt(e.clientX);
+          const t = xAt(e.clientX);
           if (d.cursor) setCursors((c) => ({ ...c, [d.cursor!]: t }));
           else setBand([d.t, t]);
         }}
@@ -640,7 +762,7 @@ export function Waveforms() {
           drag.current = null;
           setBand(null);
           if (!d) return;
-          const t = timeAt(e.clientX);
+          const t = xAt(e.clientX);
           if (!d.moved) setCursors((c) => (e.shiftKey ? { ...c, b: t } : { ...c, a: t }));
           else if (!d.cursor && t !== d.t) setRange(clampRange(Math.min(d.t, t), Math.max(d.t, t)));
         }}

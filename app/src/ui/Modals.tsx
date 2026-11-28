@@ -5,7 +5,7 @@ import { commands } from "../shortcuts.ts";
 import { buildNetlist } from "../../../core/netlist.ts";
 import { toCircuit } from "../model/circuit.ts";
 import { actions, derived, useApp } from "../store.ts";
-import { NumberField } from "./Fields.tsx";
+import { SimSetupBody } from "./SimSetup.tsx";
 
 function Shell(props: { title: string; children: React.ReactNode; wide?: boolean }) {
   return (
@@ -123,24 +123,9 @@ function SimSetup() {
   useApp((s) => s.project);
   const d = derived();
   if (!d) return null;
-  const sim = d.cell.sim;
-  const setSim = (patch: Partial<typeof sim>) => actions.edit((c) => ({ ...c, sim: { ...c.sim, ...patch } }), "sim");
   return (
-    <Shell title={`Analyses for “${d.cell.name}”`}>
-      <label className="check"><input type="checkbox" checked={sim.tran} onChange={(e) => setSim({ tran: e.target.checked })} /><b>Transient</b>: how the circuit behaves over time</label>
-      {sim.tran && (
-        <div className="indent">
-          <NumberField label="Simulate for" mode="eng" unit="s" value={sim.stop} min={1e-12} onChange={(stop) => setSim({ stop, step: Math.min(sim.step, stop / 50) })} />
-          <NumberField label="Time step" mode="eng" unit="s" value={sim.step} min={1e-15} max={sim.stop} onChange={(step) => setSim({ step })} />
-          <p className="muted small">Type times like <b>40n</b> or <b>10p</b>.</p>
-        </div>
-      )}
-      <label className="check"><input type="checkbox" checked={sim.op} onChange={(e) => setSim({ op: e.target.checked })} /><b>DC operating point</b>: the resting voltage of every net</label>
-      <p className="muted small">Operating-point voltages are written on the nets in the drawing.</p>
-      <div className="dialog-foot">
-        <button className="ghost" onClick={() => useApp.setState({ modal: null })}>Close</button>
-        <button className="primary" onClick={() => (useApp.setState({ modal: null }), void actions.simulate())}>Simulate</button>
-      </div>
+    <Shell title={`Simulation settings for “${d.cell.name}”`} wide>
+      <SimSetupBody />
     </Shell>
   );
 }

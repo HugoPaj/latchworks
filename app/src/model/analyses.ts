@@ -15,7 +15,12 @@ export const ANALYSIS_LABEL: Record<AnalysisId, string> = {
   noise: "Noise",
 };
 
-const round2 = (v: number) => Number(v.toPrecision(2));
+/** A tab of the simulation settings dialog. */
+export type SetupTab = AnalysisId | "sweep" | "mc" | "options";
+/** The tab the settings dialog shows when it next opens; the ribbon sets it. */
+export const setupOpen: { tab: SetupTab | null } = { tab: null };
+
+const round2 =(v: number) => Number(v.toPrecision(2));
 
 export const defaultDc = (source: string, vdd: number): NonNullable<SimSettings["dc"]> => ({ on: true, source, start: 0, stop: vdd, step: round2(vdd / 100) });
 export const defaultAc = (input: string): NonNullable<SimSettings["ac"]> => ({ on: true, input, scale: "dec", points: 20, start: 1, stop: 10e9 });
