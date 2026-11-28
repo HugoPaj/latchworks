@@ -13,6 +13,7 @@ import { Properties } from "../ui/Properties.tsx";
 import { Ribbon } from "../ui/Ribbon.tsx";
 import { TitleBar } from "../ui/TitleBar.tsx";
 import { Tutorial } from "../ui/Tutorial.tsx";
+import { Compare } from "../ui/Compare.tsx";
 import { Waveforms } from "../ui/Waveforms.tsx";
 
 const TOOL_HINT: Record<string, string> = {
@@ -105,6 +106,7 @@ export function Editor() {
         </main>
       </div>
       <Modals />
+      <Compare />
     </div>
   );
 }

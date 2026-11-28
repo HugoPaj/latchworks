@@ -8,6 +8,7 @@ import { exportXschem } from "./model/xschem.ts";
 import type { Part } from "./model/types.ts";
 import type { IconName } from "./ui/Icon.tsx";
 import { actions, derived, pdkOf, useApp, type Tool } from "./store.ts";
+import { keepVersionNow } from "./versions.ts";
 
 export interface Command {
   id: string;
@@ -132,6 +133,8 @@ export const commands: Command[] = [
   { id: "paste", group: "Edit", label: "Paste", short: "Paste", icon: "paste", keys: "Ctrl+V", match: ctrl("v"), run: () => actions.paste() },
   { id: "duplicate", group: "Edit", label: "Duplicate", short: "Duplicate", icon: "duplicate", keys: "Ctrl+D", match: ctrl("d"), run: actions.duplicate },
   { id: "all", group: "Edit", label: "Select all", short: "Select All", icon: "selectAll", keys: "Ctrl+A", match: ctrl("a"), run: actions.selectAll },
+  { id: "compare", group: "Edit", label: "Compare with an earlier version", short: "Compare", icon: "compare", hint: "See what changed against a kept version, the git history or another file", run: () => useApp.setState({ modal: "compare" }) },
+  { id: "keep-version", group: "Edit", label: "Keep this version (to compare with later)", short: "Keep Version", icon: "keepVersion", hint: "Record the schematic as it is now; versions are also kept automatically", run: () => void keepVersionNow() },
   {
     id: "escape",
     group: "Edit",

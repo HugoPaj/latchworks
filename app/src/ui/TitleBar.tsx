@@ -45,6 +45,9 @@ export function TitleBar() {
             {cell && <button role="menuitem" onClick={() => (close(), setRenaming(cell.id))}><span className="menu-grow">Rename “{cell.name}”</span></button>}
             {cell && project.cells.length > 1 && <button role="menuitem" className="danger" onClick={() => (close(), actions.deleteCell(cell.id))}><span className="menu-grow">Delete “{cell.name}”</span></button>}
             <hr />
+            <MenuItem id="compare" close={close} label="Compare with an earlier version…" />
+            <MenuItem id="keep-version" close={close} label="Keep this version" />
+            <hr />
             <MenuItem id="export-spice" close={close} label="Export SPICE netlist…" />
             <MenuItem id="export-xschem" close={close} label="Export xschem files (.sch / .sym)" />
             <MenuItem id="export-png" close={close} label="Export waveforms as PNG…" />

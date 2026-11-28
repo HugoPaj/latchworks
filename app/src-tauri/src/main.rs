@@ -7,6 +7,7 @@
 mod datapath_bench;
 mod raw;
 mod sim;
+mod versions;
 
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -163,7 +164,7 @@ fn main() {
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![list_pdks, simulate, default_projects_dir, read_project, write_project, write_file, smoke_config, smoke_done])
+        .invoke_handler(tauri::generate_handler![list_pdks, simulate, default_projects_dir, read_project, write_project, write_file, smoke_config, smoke_done, versions::snapshot, versions::list_versions, versions::read_version, versions::read_text_file])
         .run(tauri::generate_context!())
         .expect("error while running Latchworks");
 }

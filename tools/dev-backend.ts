@@ -1,7 +1,8 @@
 // Development stand-in for the Rust backend, so the UI can run in a plain browser.
 // Same operations as app/src-tauri, implemented with the Node engine code.
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -12,6 +13,63 @@ import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
 const port = Number(process.env.LATCHWORKS_API_PORT ?? 5174);
 
 type Handler = (args: any) => unknown;
+
+// ---------- versions of a cell: local snapshots and git history ----------
+
+const historyDir = (dir: string, key: string) => {
+  if (!/^[A-Za-z0-9_-]+$/.test(key)) throw new Error("Bad history key");
+  return join(dir, ".latchworks", "history", key);
+};
+
+function git(dir: string, args: string[]): string | null {
+  const r = spawnSync("git", ["-C", dir, ...args], { encoding: "utf8", maxBuffer: 64 << 20 });
+  return r.status === 0 ? r.stdout : null;
+}
+
+function versionHandlers(): Record<string, Handler> {
+  return {
+    /** Writes a snapshot unless the newest one already has this content; keeps the newest `keep`. */
+    snapshot: ({ dir, key, text, keep }) => {
+      const folder = historyDir(dir, key);
+      mkdirSync(folder, { recursive: true });
+      const names = readdirSync(folder).filter((f) => /^\d+\.json$/.test(f)).sort((a, b) => parseInt(a) - parseInt(b));
+      const newest = names[names.length - 1];
+      if (newest && readFileSync(join(folder, newest), "utf8") === text) return false;
+      writeFileSync(join(folder, `${Date.now()}.json`), text);
+      for (const old of names.slice(0, Math.max(0, names.length + 1 - keep))) rmSync(join(folder, old));
+      return true;
+    },
+    listVersions: ({ dir, file, key }) => {
+      const folder = historyDir(dir, key);
+      const snapshots = existsSync(folder)
+        ? readdirSync(folder).filter((f) => /^\d+\.json$/.test(f)).map((name) => ({ name, at: parseInt(name) })).sort((a, b) => b.at - a.at)
+        : [];
+      // One record per commit that touched the file, following renames: header line, then the path it had.
+      const log = git(dir, ["log", "--follow", "-n", "60", "--format=%x1e%H%x1f%aI%x1f%an%x1f%s", "--name-only", "--", file]);
+      const root = log === null ? null : git(dir, ["rev-parse", "--show-toplevel"]);
+      const commits =
+        log === null || root === null
+          ? null
+          : log.split("\x1e").filter((r) => r.trim()).map((record) => {
+              const [head, ...rest] = record.split("\n");
+              const [sha, at, author, subject] = head.split("\x1f");
+              return { sha, at, author, subject, path: rest.find((l) => l.trim())?.trim() ?? "" };
+            });
+      return { snapshots, commits };
+    },
+    readVersion: ({ dir, key, snapshot, commit, path }) => {
+      if (snapshot) {
+        if (!/^\d+\.json$/.test(snapshot)) throw new Error("Bad snapshot name");
+        return readFileSync(join(historyDir(dir, key), snapshot), "utf8");
+      }
+      if (!/^[0-9a-f]{7,40}$/.test(commit) || String(path).startsWith("-") || String(path).includes("..")) throw new Error("Bad version");
+      const text = git(dir, ["show", `${commit}:${path}`]);
+      if (text === null) throw new Error("Could not read that version from the git history.");
+      return text;
+    },
+    readTextFile: ({ path }) => readFileSync(path, "utf8"),
+  };
+}
 
 const handlers: Record<string, Handler> = {
   listPdks: () =>
@@ -56,6 +114,7 @@ const handlers: Record<string, Handler> = {
     }
     return null;
   },
+  ...versionHandlers(),
 };
 
 createServer((req, res) => {

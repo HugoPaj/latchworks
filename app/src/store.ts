@@ -33,7 +33,7 @@ export interface SimState {
   stale: boolean;
 }
 
-export type Modal = null | "shortcuts" | "commands" | "new-project" | "new-cell" | "about" | "sim-setup" | "netlist";
+export type Modal = null | "shortcuts" | "commands" | "new-project" | "new-cell" | "about" | "sim-setup" | "netlist" | "compare";
 
 export type RibbonTab = "draw" | "edit" | "simulate" | "view" | "export" | "help";
 
