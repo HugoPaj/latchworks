@@ -65,6 +65,23 @@ for (const id of ids) {
   });
 }
 
+test("DC operating point gives one resting voltage per net", () => {
+  for (const id of ids) {
+    const cell = inverterCell(loadPdk(id));
+    const { env } = projectOf(id, [{ ...cell, sim: { ...cell.sim, tran: false, op: true } }]);
+    const netlist = buildNetlist(toCircuit(env.project.cells[0], env).circuit, env.pdk);
+    assert.match(netlist, /^\.op$/m);
+    assert.doesNotMatch(netlist, /^\.tran/m);
+    const plots = runNetlist(netlist, loadPdk(id)).plots;
+    assert.equal(plots.length, 1);
+    assert.equal(plots[0].points, 1);
+    // The pulse source rests at 0 V, so the inverter output rests at the supply.
+    const vdd = env.pdk.supplies[env.pdk.defaultSupply].nominal;
+    assert.ok(Math.abs(trace(plots[0], "v(out)")[0] - vdd) < 0.01 * vdd, `${id}: out rests at VDD`);
+    assert.ok(Math.abs(trace(plots[0], "v(in)")[0]) < 0.01 * vdd, `${id}: in rests at 0`);
+  }
+});
+
 test("checks explain what is wrong and how to fix it", () => {
   const pdk = loadPdk("sky130");
   const good = inverterCell(pdk);

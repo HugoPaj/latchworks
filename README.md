@@ -11,6 +11,8 @@ macOS and Linux are built and tested by GitHub Actions on every push; download t
 from the latest run of the **Build and test** workflow. Layout, synthesis and
 place-and-route are later phases.
 
+![The editor with a simulated inverter](docs/screenshots/editor-light.png)
+
 ## What it does today
 
 - **Pick a process in plain language.** SKY130, GF180MCU and IHP SG13G2 are all inside
@@ -31,12 +33,17 @@ place-and-route are later phases.
 - **A five-minute tutorial**: build an inverter and simulate it, on whichever PDK you picked.
 - Light and dark themes, undo/redo, a shortcut sheet (`?`) and a command finder (`Ctrl+K`).
 
+| Choosing a process | Dark theme |
+|---|---|
+| ![PDK picker](docs/screenshots/pdk-picker.png) | ![Dark theme](docs/screenshots/editor-dark.png) |
+
 ## How it is checked
 
 Every push, on Windows Server 2025, Ubuntu 24.04 and macOS (Apple silicon):
 
-1. `npm run test:engine`: a NAND2, the tutorial inverter and a NAND2 used as a block are
-   netlisted and simulated with each PDK package, and the waveforms are checked.
+1. `npm run test:engine`: a NAND2, the tutorial inverter (transient and operating
+   point) and a NAND2 used as a block are netlisted and simulated with each PDK package,
+   and the waveforms are checked.
 2. The installer is built, **installed**, and the installed app is run twice: an engine
    self-test, and a check in the real window that creates a project per PDK, simulates,
    saves and re-opens it.
