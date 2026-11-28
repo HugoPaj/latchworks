@@ -70,3 +70,16 @@ bash test/run-e2e.sh   # drives the tutorial with a headless Chrome on every PDK
 
 `app/src/bridge.ts` is the only file that talks to a backend; it uses the Rust
 commands inside the desktop app and the local server in a browser.
+
+## Measuring speed
+
+```
+npm run bench               # ngspice: start-up, model load, 10 to 5 000 transistors, a 2M-point run
+npm run bench:editor        # the editor's own work on 1 000 and 10 000 part sheets
+cd app && bash test/run-scale.sh 1000 10000   # frame times of the real UI in a headless Chrome
+node tools/scale-snapshot.ts    # fingerprint of nets, checks and netlists; must not change after a speed fix
+```
+
+`npm run test:engine` includes `test/scale.test.ts`, which fails when an editor operation
+or a 1 000-transistor simulation becomes slow in kind (budgets are far above the measured
+times), and CI runs the UI check at 1 000 parts with a 100 ms frame budget.

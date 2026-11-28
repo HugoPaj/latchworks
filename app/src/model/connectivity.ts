@@ -35,48 +35,86 @@ export interface Connectivity {
 
 const key = (x: number, y: number) => `${x},${y}`;
 
-function onSegment(px: number, py: number, w: { x1: number; y1: number; x2: number; y2: number }): boolean {
-  if (w.x1 === w.x2) return px === w.x1 && py >= Math.min(w.y1, w.y2) && py <= Math.max(w.y1, w.y2);
-  if (w.y1 === w.y2) return py === w.y1 && px >= Math.min(w.x1, w.x2) && px <= Math.max(w.x1, w.x2);
-  return false;
+type Seg = { id: string; x1: number; y1: number; x2: number; y2: number };
+
+/**
+ * Wires bucketed by the row or column they run along, so "which wires pass through this
+ * point" looks at a handful of wires instead of all of them. A wire passes through a point
+ * when it is horizontal or vertical and the point lies on it, ends included.
+ */
+function wireIndex(wires: Seg[]): (px: number, py: number, each: (w: Seg) => void) => void {
+  // A bucket is one row (or column) cut into stretches of SPAN, so a long row shared by
+  // many wires is not scanned end to end. A wire is listed in every stretch it crosses.
+  const SPAN = 256;
+  const vertical = new Map<number, Map<number, Seg[]>>();
+  const horizontal = new Map<number, Map<number, Seg[]>>();
+  const put = (map: Map<number, Map<number, Seg[]>>, line: number, a: number, b: number, w: Seg) => {
+    let row = map.get(line);
+    if (!row) map.set(line, (row = new Map()));
+    for (let c = Math.floor(Math.min(a, b) / SPAN); c <= Math.floor(Math.max(a, b) / SPAN); c++) {
+      const list = row.get(c);
+      if (list) list.push(w);
+      else row.set(c, [w]);
+    }
+  };
+  for (const w of wires) {
+    if (w.x1 === w.x2) put(vertical, w.x1, w.y1, w.y2, w);
+    else if (w.y1 === w.y2) put(horizontal, w.y1, w.x1, w.x2, w);
+  }
+  return (px, py, each) => {
+    const v = vertical.get(px)?.get(Math.floor(py / SPAN));
+    if (v) for (const w of v) if (py >= Math.min(w.y1, w.y2) && py <= Math.max(w.y1, w.y2)) each(w);
+    const h = horizontal.get(py)?.get(Math.floor(px / SPAN));
+    if (h) for (const w of h) if (px >= Math.min(w.x1, w.x2) && px <= Math.max(w.x1, w.x2)) each(w);
+  };
 }
 
 export function connectivity(cell: Cell, env: Env): Connectivity {
-  const parent = new Map<string, string>();
-  const find = (k: string): string => {
+  // Union-find over the points of the drawing. Points get small integer ids, so the
+  // bookkeeping below is array reads instead of string lookups.
+  const columns = new Map<number, Map<number, number>>();
+  const parent: number[] = [];
+  const node = (x: number, y: number): number => {
+    let column = columns.get(x);
+    if (!column) columns.set(x, (column = new Map()));
+    let id = column.get(y);
+    if (id === undefined) {
+      id = parent.length;
+      parent.push(id);
+      column.set(y, id);
+    }
+    return id;
+  };
+  const find = (k: number): number => {
     let r = k;
-    while (parent.get(r) !== r) r = parent.get(r)!;
+    while (parent[r] !== r) r = parent[r];
     let c = k;
-    while (parent.get(c) !== r) {
-      const next = parent.get(c)!;
-      parent.set(c, r);
+    while (parent[c] !== r) {
+      const next = parent[c];
+      parent[c] = r;
       c = next;
     }
     return r;
   };
-  const add = (k: string) => {
-    if (!parent.has(k)) parent.set(k, k);
-  };
-  const union = (a: string, b: string) => {
-    add(a);
-    add(b);
+  const union = (a: number, b: number) => {
     const ra = find(a);
     const rb = find(b);
-    if (ra !== rb) parent.set(ra, rb);
+    if (ra !== rb) parent[ra] = rb;
   };
 
   const pins: NetPin[] = [];
   for (const part of cell.parts) {
     for (const p of partPins(part, env)) {
       pins.push({ part, pin: p.name, x: p.x, y: p.y });
-      add(key(p.x, p.y));
+      node(p.x, p.y);
     }
   }
-  for (const w of cell.wires) union(key(w.x1, w.y1), key(w.x2, w.y2));
+  for (const w of cell.wires) union(node(w.x1, w.y1), node(w.x2, w.y2));
   // A pin or a wire end lying on another wire joins it (T junction).
+  const wiresAt = wireIndex(cell.wires);
   const points = [...pins.map((p) => [p.x, p.y]), ...cell.wires.flatMap((w) => [[w.x1, w.y1], [w.x2, w.y2]])];
   for (const [px, py] of points) {
-    for (const w of cell.wires) if (onSegment(px, py, w)) union(key(px, py), key(w.x1, w.y1));
+    wiresAt(px, py, (w) => union(node(px, py), node(w.x1, w.y1)));
   }
 
   // Names: same name means same net, even when not drawn connected.
@@ -91,18 +129,18 @@ export function connectivity(cell: Cell, env: Env): Connectivity {
     }
     return null;
   };
-  const firstByName = new Map<string, string>();
+  const firstByName = new Map<string, number>();
   for (const p of pins) {
     const n = nameOf(p);
     if (!n) continue;
-    const k = key(p.x, p.y);
+    const k = node(p.x, p.y);
     const first = firstByName.get(n.name);
-    if (first) union(first, k);
+    if (first !== undefined) union(first, k);
     else firstByName.set(n.name, k);
   }
 
-  const groups = new Map<string, Net>();
-  const netAt = (k: string): Net => {
+  const groups = new Map<number, Net>();
+  const netAt = (k: number): Net => {
     const r = find(k);
     let net = groups.get(r);
     if (!net) {
@@ -114,12 +152,12 @@ export function connectivity(cell: Cell, env: Env): Connectivity {
   const byPin = new Map<string, Net>();
   const byWire = new Map<string, Net>();
   for (const p of pins) {
-    const net = netAt(key(p.x, p.y));
+    const net = netAt(node(p.x, p.y));
     net.pins.push(p);
     byPin.set(`${p.part.id}.${p.pin}`, net);
   }
   for (const w of cell.wires) {
-    const net = netAt(key(w.x1, w.y1));
+    const net = netAt(node(w.x1, w.y1));
     net.wires.push(w.id);
     byWire.set(w.id, net);
   }
@@ -142,16 +180,18 @@ export function connectivity(cell: Cell, env: Env): Connectivity {
   }
   // Automatic names, stable for a given drawing: ordered by top-left-most point.
   const used = new Set(nets.filter((n) => n.named).map((n) => n.name));
+  const wireById = new Map(cell.wires.map((w) => [w.id, w]));
   const anchor = (net: Net) => {
     const pts = net.pins.map((p) => [p.y, p.x]);
     for (const id of net.wires) {
-      const w = cell.wires.find((x) => x.id === id)!;
+      const w = wireById.get(id)!;
       pts.push([w.y1, w.x1], [w.y2, w.x2]);
     }
     pts.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
     return pts[0] ?? [0, 0];
   };
-  const unnamed = nets.filter((n) => !n.named).sort((a, b) => anchor(a)[0] - anchor(b)[0] || anchor(a)[1] - anchor(b)[1]);
+  const anchors = new Map(nets.filter((n) => !n.named).map((n) => [n, anchor(n)]));
+  const unnamed = [...anchors.keys()].sort((a, b) => anchors.get(a)![0] - anchors.get(b)![0] || anchors.get(a)![1] - anchors.get(b)![1]);
   let i = 1;
   for (const net of unnamed) {
     while (used.has(`n${i}`)) i++;
@@ -159,11 +199,15 @@ export function connectivity(cell: Cell, env: Env): Connectivity {
     used.add(net.name);
   }
 
+  const pinAt = new Set(pins.map((p) => node(p.x, p.y)));
   const dangling: Connectivity["dangling"] = [];
   for (const w of cell.wires) {
     for (const [x, y] of [[w.x1, w.y1], [w.x2, w.y2]]) {
-      const touchesPin = pins.some((p) => p.x === x && p.y === y);
-      const touchesWire = cell.wires.some((o) => o.id !== w.id && onSegment(x, y, o));
+      const touchesPin = pinAt.has(node(x, y));
+      let touchesWire = false;
+      wiresAt(x, y, (o) => {
+        if (o.id !== w.id) touchesWire = true;
+      });
       if (!touchesPin && !touchesWire) dangling.push({ wire: w.id, x, y });
     }
   }
@@ -173,14 +217,25 @@ export function connectivity(cell: Cell, env: Env): Connectivity {
 
 /** Points where three or more wire ends / pins meet, drawn as junction dots. */
 export function junctions(cell: Cell): { x: number; y: number }[] {
-  const count = new Map<string, number>();
+  // Wire ends per point, in the order the points first appear.
+  const count = new Map<string, { x: number; y: number; n: number }>();
+  const end = (x: number, y: number) => {
+    const k = key(x, y);
+    const c = count.get(k);
+    if (c) c.n++;
+    else count.set(k, { x, y, n: 1 });
+  };
   for (const w of cell.wires) {
-    for (const k of [key(w.x1, w.y1), key(w.x2, w.y2)]) count.set(k, (count.get(k) ?? 0) + 1);
+    end(w.x1, w.y1);
+    end(w.x2, w.y2);
   }
   const out: { x: number; y: number }[] = [];
-  for (const [k, n] of count) {
-    const [x, y] = k.split(",").map(Number);
-    const through = cell.wires.filter((w) => onSegment(x, y, w) && !(w.x1 === x && w.y1 === y) && !(w.x2 === x && w.y2 === y)).length;
+  const wiresAt = wireIndex(cell.wires);
+  for (const { x, y, n } of count.values()) {
+    let through = 0;
+    wiresAt(x, y, (w) => {
+      if (!(w.x1 === x && w.y1 === y) && !(w.x2 === x && w.y2 === y)) through++;
+    });
     if (n + through * 2 >= 3) out.push({ x, y });
   }
   return out;

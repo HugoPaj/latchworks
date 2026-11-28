@@ -90,6 +90,12 @@ jobs:
         working-directory: app
         run: bash test/run-e2e.sh ../results/e2e
 
+      - name: Check the editor stays responsive on a 1 000-part sheet (Linux)
+        if: runner.os == 'Linux'
+        working-directory: app
+        # Frames take about 4 ms on a desktop; the budget only catches a change of kind.
+        run: SCALE_BUDGET_MS=100 bash test/run-scale.sh 1000
+
       - name: Upload installers
         if: always()
         uses: actions/upload-artifact@v4

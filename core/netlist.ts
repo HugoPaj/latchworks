@@ -58,6 +58,13 @@ export interface NetlistOptions {
   temperature?: number;
   /** Absolute folder of the installed model files. Left as "{models}" when omitted. */
   modelsDir?: string;
+  /**
+   * What the simulator writes to the result file. "nets" keeps the voltage of every net
+   * of the top level and the current of every source; "all" also keeps every node inside
+   * every device model and block. Default: "nets" for transient and operating-point runs
+   * (several times less data on PDKs whose device models have internal nodes), "all" otherwise.
+   */
+  save?: "nets" | "all";
 }
 
 export function resolveValue(v: Value, pdk: Pdk): number {
@@ -107,6 +114,20 @@ function instanceLine(inst: Instance, pdk: Pdk, net: (n: string) => string): str
   return deviceLine(inst, pdk, net);
 }
 
+/** `.save` lines for the top-level nets and source currents, a few per line. */
+function saveLines(circuit: Circuit, net: (n: string) => string): string[] {
+  const names = new Set<string>();
+  for (const inst of circuit.instances) {
+    const nets = "block" in inst ? inst.nets : Object.values(inst.conn);
+    for (const n of nets) if (net(n) !== "0") names.add(`v(${net(n)})`);
+    if ("source" in inst) names.add(`i(V${inst.id})`);
+  }
+  const all = [...names];
+  const lines: string[] = [];
+  for (let i = 0; i < all.length; i += 12) lines.push(`.save ${all.slice(i, i + 12).join(" ")}`);
+  return lines;
+}
+
 export function buildNetlist(circuit: Circuit, pdk: Pdk, opts: NetlistOptions = {}): string {
   const sim = pdk.simulator.ngspice;
   const cornerId = opts.corner ?? sim.defaultCorner;
@@ -125,6 +146,7 @@ export function buildNetlist(circuit: Circuit, pdk: Pdk, opts: NetlistOptions = 
     lines.push(`.ends ${sub.name}`);
   }
   for (const inst of circuit.instances) lines.push(instanceLine(inst, pdk, net));
+  if ((opts.save ?? (circuit.analyses.every((a) => a.type === "tran" || a.type === "op") ? "nets" : "all")) === "nets") lines.push(...saveLines(circuit, net));
   for (const a of circuit.analyses) {
     lines.push(a.type === "tran" ? `.tran ${fmt(a.step)} ${fmt(a.stop)}` : ".op");
   }

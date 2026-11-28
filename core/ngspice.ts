@@ -10,6 +10,8 @@ import { cacheRoot, modelsDir, platformKey, pluginPath, type LoadedPdk } from ".
 import { parseRaw, type Plot } from "./rawfile.ts";
 
 export const NGSPICE_VERSION = "47";
+/** A run is stopped after this long. Large circuits legitimately take many minutes. */
+export const RUN_LIMIT_SECONDS = 3600;
 
 export function findNgspice(): string {
   if (process.env.LATCHWORKS_NGSPICE) return process.env.LATCHWORKS_NGSPICE;
@@ -68,7 +70,7 @@ export function runNetlist(source: string, pdk: LoadedPdk, opts: { keepDir?: boo
       cwd: dir,
       env: { ...process.env, SPICE_SCRIPTS: dir },
       encoding: "utf8",
-      timeout: 300_000,
+      timeout: RUN_LIMIT_SECONDS * 1000,
       windowsHide: true,
     });
     const seconds = (performance.now() - started) / 1000;
