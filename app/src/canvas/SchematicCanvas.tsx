@@ -118,9 +118,11 @@ export function SchematicCanvas() {
         x1 = Math.min(x1, wr.x1, wr.x2); y1 = Math.min(y1, wr.y1, wr.y2); x2 = Math.max(x2, wr.x1, wr.x2); y2 = Math.max(y2, wr.y1, wr.y2);
       }
       const pad = 70;
-      v.zoom = Math.max(0.5, Math.min(2.2, Math.min(w / (x2 - x1 + pad * 2), h / (y2 - y1 + pad * 2))));
+      // Keep clear of the floating view bar along the bottom edge.
+      const usable = Math.max(120, h - 52);
+      v.zoom = Math.max(0.5, Math.min(2.2, Math.min(w / (x2 - x1 + pad * 2), usable / (y2 - y1 + pad * 2))));
       v.x = (x1 + x2) / 2 - w / v.zoom / 2;
-      v.y = (y1 + y2) / 2 - h / v.zoom / 2;
+      v.y = (y1 + y2) / 2 - usable / v.zoom / 2;
     }
 
     // ---------- hit testing ----------
@@ -184,7 +186,16 @@ export function SchematicCanvas() {
       }
       if (s.viewRequest.n !== lastViewRequest) {
         lastViewRequest = s.viewRequest.n;
-        fit(view(), s.viewRequest.at);
+        const factor = s.viewRequest.zoom;
+        if (factor) {
+          // Zoom in or out around the middle of the sheet.
+          const vw = view();
+          const cx = vw.x + w / vw.zoom / 2;
+          const cy = vw.y + h / vw.zoom / 2;
+          vw.zoom = Math.max(0.3, Math.min(5, vw.zoom * factor));
+          vw.x = cx - w / vw.zoom / 2;
+          vw.y = cy - h / vw.zoom / 2;
+        } else fit(view(), s.viewRequest.at);
       }
       const v = view();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -197,6 +208,7 @@ export function SchematicCanvas() {
       const gx0 = Math.floor(v.x / step) * step;
       const gy0 = Math.floor(v.y / step) * step;
       ctx.fillStyle = colors.grid;
+      if (s.grid)
       for (let gx = gx0; gx < v.x + w / v.zoom; gx += step) {
         for (let gy = gy0; gy < v.y + h / v.zoom; gy += step) {
           ctx.fillRect((gx - v.x) * v.zoom - 0.75, (gy - v.y) * v.zoom - 0.75, 1.5, 1.5);

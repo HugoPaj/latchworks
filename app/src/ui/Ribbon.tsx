@@ -1,0 +1,229 @@
+// The ribbon: every function of the editor, grouped by task, with names under the icons.
+// Buttons are views of the command list in shortcuts.ts, so the ribbon, the keyboard and
+// the command search always agree.
+
+import { canUseAsBlock } from "../model/edit.ts";
+import { cellPorts } from "../model/symbols.ts";
+import { command, startPlacing } from "../shortcuts.ts";
+import { actions, derived, useApp, type RibbonTab } from "../store.ts";
+import { Dropdown } from "./Dropdown.tsx";
+import { Icon } from "./Icon.tsx";
+
+type Special = "devices" | "blocks" | "corner";
+interface Group {
+  label: string;
+  items: (string | { special: Special })[];
+}
+
+const TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
+  {
+    id: "draw",
+    label: "Draw",
+    groups: [
+      { label: "Transistors", items: ["nmos", "pmos", { special: "devices" }] },
+      { label: "Sources", items: ["pulse", "dc"] },
+      { label: "Power", items: ["vdd", "gnd"] },
+      { label: "Connect", items: ["wire", "label", "in", "out"] },
+      { label: "Hierarchy", items: [{ special: "blocks" }, "new-cell"] },
+    ],
+  },
+  {
+    id: "edit",
+    label: "Edit",
+    groups: [
+      { label: "Tool", items: ["select"] },
+      { label: "Clipboard", items: ["copy", "paste", "duplicate"] },
+      { label: "Arrange", items: ["rotate", "flip"] },
+      { label: "Selection", items: ["all", "delete"] },
+      { label: "History", items: ["undo", "redo"] },
+    ],
+  },
+  {
+    id: "simulate",
+    label: "Simulate",
+    groups: [
+      { label: "Run", items: ["simulate", "autorun"] },
+      { label: "Setup", items: ["sim-setup", { special: "corner" }] },
+      { label: "Results", items: ["probe", "waves", "checks"] },
+      { label: "Inspect", items: ["netlist"] },
+    ],
+  },
+  {
+    id: "view",
+    label: "View",
+    groups: [
+      { label: "Zoom", items: ["fit", "zoom-in", "zoom-out"] },
+      { label: "Show", items: ["grid", "browser", "bottom"] },
+      { label: "Appearance", items: ["theme"] },
+    ],
+  },
+  {
+    id: "export",
+    label: "Export",
+    groups: [
+      { label: "Schematic", items: ["export-spice", "export-xschem"] },
+      { label: "Waveforms", items: ["export-png", "export-csv"] },
+    ],
+  },
+  { id: "help", label: "Help", groups: [{ label: "Learn", items: ["tutorial", "shortcuts"] }, { label: "Latchworks", items: ["about"] }] },
+];
+
+function Button({ id }: { id: string }) {
+  const c = command(id);
+  const tool = useApp((s) => s.tool);
+  const flags = useApp((s) => `${s.autoRun}|${s.grid}|${s.browserOpen}|${s.bottomOpen}|${s.tutorial}|${s.past.length > 0}|${s.future.length > 0}|${s.selection.parts.length + s.selection.wires.length > 0}|${!!s.clip}|${s.sim.status}`);
+  const [autoRun, grid, browser, bottom, tutorial, canUndo, canRedo, hasSel, hasClip, simStatus] = flags.split("|");
+  const pdk = derived()?.env.pdk;
+  const placing = tool.type === "place" ? tool.proto : null;
+
+  const active =
+    (id === "select" && tool.type === "select") ||
+    (id === "wire" && tool.type === "wire") ||
+    (id === "probe" && tool.type === "probe") ||
+    (id === "nmos" && placing?.kind === "device" && placing.device === pdk?.defaultDevices.nmos) ||
+    (id === "pmos" && placing?.kind === "device" && placing.device === pdk?.defaultDevices.pmos) ||
+    (id === "pulse" && placing?.kind === "vsource" && placing.wave?.type === "pulse") ||
+    (id === "dc" && placing?.kind === "vsource" && placing.wave?.type === "dc") ||
+    (id === "vdd" && placing?.kind === "vdd") ||
+    (id === "gnd" && placing?.kind === "gnd") ||
+    (id === "label" && placing?.kind === "label") ||
+    (id === "in" && placing?.kind === "pin" && placing.dir === "in") ||
+    (id === "out" && placing?.kind === "pin" && placing.dir === "out") ||
+    (id === "autorun" && autoRun === "true") ||
+    (id === "grid" && grid === "true") ||
+    (id === "browser" && browser === "true") ||
+    (id === "bottom" && bottom === "true") ||
+    (id === "tutorial" && tutorial === "true");
+  const disabled =
+    (id === "undo" && canUndo !== "true") ||
+    (id === "redo" && canRedo !== "true") ||
+    (id === "paste" && hasClip !== "true") ||
+    (["copy", "duplicate", "delete"].includes(id) && hasSel !== "true") ||
+    (["rotate", "flip"].includes(id) && hasSel !== "true" && !placing) ||
+    (id === "simulate" && simStatus === "running");
+
+  return (
+    <button
+      className={`rb-btn${active ? " on" : ""}${id === "simulate" ? " run" : ""}`}
+      data-tut-id={`rb-${id}`}
+      disabled={disabled}
+      aria-pressed={active || undefined}
+      title={`${c.label}${c.keys ? `  (${c.keys})` : ""}${c.hint ? `\n${c.hint}` : ""}`}
+      onClick={c.run}
+    >
+      <Icon name={c.icon ?? "about"} />
+      <span>{id === "simulate" && simStatus === "running" ? "Running…" : c.short}</span>
+    </button>
+  );
+}
+
+function Devices() {
+  const tool = useApp((s) => s.tool);
+  const pdk = derived()?.env.pdk;
+  if (!pdk) return null;
+  const placing = tool.type === "place" ? tool.proto.device : undefined;
+  return (
+    <Dropdown className="rb-btn" title={`Every transistor in ${pdk.manifest.name}`} button={<><Icon name="chip" /><span>All Devices <Icon name="down" size={10} /></span></>}>
+      {(close) => (
+        <>
+          <p className="menu-title">{pdk.manifest.name} devices</p>
+          {pdk.devices.map((dev) => (
+            <button key={dev.id} role="menuitem" className={placing === dev.id ? "on" : ""} onClick={() => (startPlacing({ kind: "device", device: dev.id, rot: 0, flip: false }), close())}>
+              <Icon name={dev.kind === "pmos" ? "pmos" : "nmos"} size={18} />
+              <span className="menu-two"><b>{dev.label}</b><small>{dev.description}</small></span>
+            </button>
+          ))}
+        </>
+      )}
+    </Dropdown>
+  );
+}
+
+function Blocks() {
+  const project = useApp((s) => s.project);
+  useApp((s) => s.cellId);
+  const d = derived();
+  if (!d || !project) return null;
+  const blocks = project.cells.filter((c) => canUseAsBlock(d.cell, c, d.env));
+  return (
+    <Dropdown className="rb-btn" title="Place another schematic of this project as a block" button={<><Icon name="block" /><span>Insert Block <Icon name="down" size={10} /></span></>}>
+      {(close) => (
+        <>
+          <p className="menu-title">Schematics with pins</p>
+          {blocks.map((c) => (
+            <button key={c.id} role="menuitem" onClick={() => (startPlacing({ kind: "block", cell: c.id, rot: 0, flip: false }), close())}>
+              <Icon name="block" size={18} />
+              <span className="menu-two"><b>{c.name}</b><small>{cellPorts(c).map((p) => p.name).join(", ")}</small></span>
+            </button>
+          ))}
+          {blocks.length === 0 && <p className="menu-note">Nothing to insert yet. Any other schematic that has input or output pins appears here, with a symbol made for you.</p>}
+        </>
+      )}
+    </Dropdown>
+  );
+}
+
+function Corner() {
+  const project = useApp((s) => s.project);
+  const pdk = derived()?.env.pdk;
+  if (!project || !pdk) return null;
+  const corners = pdk.simulator.ngspice.corners;
+  return (
+    <Dropdown className="rb-btn" title="Process corner: how fast or slow the manufactured transistors turn out" button={<><Icon name="corner" /><span>{corners[project.corner]?.label ?? "Corner"} <Icon name="down" size={10} /></span></>}>
+      {(close) => (
+        <>
+          <p className="menu-title">Process corner</p>
+          {Object.entries(corners).map(([k, c]) => (
+            <button key={k} role="menuitem" className={k === project.corner ? "on" : ""} onClick={() => (actions.setCorner(k), close())}>
+              <span className="menu-check">{k === project.corner && <Icon name="check" size={12} />}</span>
+              {c.label}
+            </button>
+          ))}
+        </>
+      )}
+    </Dropdown>
+  );
+}
+
+
+export function Ribbon() {
+  const tab = useApp((s) => s.ribbonTab);
+  const current = TABS.find((t) => t.id === tab) ?? TABS[0];
+  return (
+    <div className="ribbon">
+      <Dropdown className="workspace" title="Workspace" button={<><Icon name="schematic" size={26} /><b>Schematic</b><small>Workspace <Icon name="down" size={9} /></small></>}>
+        {() => (
+          <>
+            <p className="menu-title">Workspaces</p>
+            <button role="menuitem" className="on"><span className="menu-check"><Icon name="check" size={12} /></span>Schematic and simulation</button>
+            <button role="menuitem" disabled><span className="menu-check" />Layout (planned)</button>
+            <button role="menuitem" disabled><span className="menu-check" />Digital flow (planned)</button>
+          </>
+        )}
+      </Dropdown>
+      <div className="rb-main">
+        <div className="rb-tabs" role="tablist">
+          {TABS.map((t) => (
+            <button key={t.id} role="tab" aria-selected={t.id === tab} className={`rb-tab${t.id === tab ? " on" : ""}`} onClick={() => useApp.setState({ ribbonTab: t.id })}>{t.label}</button>
+          ))}
+          <span className="spacer" />
+          <button className="rb-search" title="Search commands (Ctrl+K)" onClick={() => useApp.setState({ modal: "commands" })}>
+            <Icon name="search" size={13} /> Search commands <kbd>Ctrl K</kbd>
+          </button>
+        </div>
+        <div className="rb-groups" role="tabpanel">
+          {current.groups.map((g) => (
+            <div className="rb-group" key={g.label}>
+              <div className="rb-items">
+                {g.items.map((it) =>
+                  typeof it === "string" ? <Button key={it} id={it} /> : it.special === "devices" ? <Devices key="devices" /> : it.special === "blocks" ? <Blocks key="blocks" /> : <Corner key="corner" />,
+                )}
+              </div>
+              <div className="rb-label">{g.label}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}

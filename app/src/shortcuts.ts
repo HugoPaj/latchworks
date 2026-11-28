@@ -6,12 +6,18 @@ import { buildNetlist } from "../../core/netlist.ts";
 import { toCircuit } from "./model/circuit.ts";
 import { exportXschem } from "./model/xschem.ts";
 import type { Part } from "./model/types.ts";
+import type { IconName } from "./ui/Icon.tsx";
 import { actions, derived, pdkOf, useApp, type Tool } from "./store.ts";
 
 export interface Command {
   id: string;
-  group: "Place" | "Edit" | "View" | "Simulate" | "File";
+  group: "Place" | "Edit" | "View" | "Simulate" | "File" | "Help";
   label: string;
+  /** Short name under the ribbon button. */
+  short?: string;
+  icon?: IconName;
+  /** One line shown when the pointer rests on the ribbon button. */
+  hint?: string;
   /** Shown to the user, e.g. "Ctrl+Z". */
   keys?: string;
   /** Matches a KeyboardEvent. */
@@ -83,49 +89,49 @@ export async function exportXschemFiles() {
   }
 }
 
-export const commands: Command[] = [
-  { id: "nmos", group: "Place", label: "NMOS transistor", keys: "N", match: plain("n"), run: () => placeKind("nmos") },
-  { id: "pmos", group: "Place", label: "PMOS transistor", keys: "P", match: plain("p"), run: () => placeKind("pmos") },
-  { id: "wire", group: "Place", label: "Wire", keys: "W", match: plain("w"), run: () => actions.setTool({ type: "wire" }) },
-  { id: "gnd", group: "Place", label: "Ground", keys: "G", match: plain("g"), run: () => placeKind("gnd") },
-  { id: "vdd", group: "Place", label: "Supply (VDD)", keys: "D", match: plain("d"), run: () => placeKind("vdd") },
-  { id: "pulse", group: "Place", label: "Pulse source", keys: "U", match: plain("u"), run: () => placeKind("pulse") },
-  { id: "dc", group: "Place", label: "DC voltage source", keys: "V", match: plain("v"), run: () => placeKind("dc") },
-  { id: "in", group: "Place", label: "Input pin", keys: "I", match: plain("i"), run: () => placeKind("in") },
-  { id: "out", group: "Place", label: "Output pin", keys: "O", match: plain("o"), run: () => placeKind("out") },
-  { id: "label", group: "Place", label: "Net label", keys: "L", match: plain("l"), run: () => placeKind("label") },
+/** Asks the waveform viewer (when it is showing results) to export what it shows. */
+function exportWaves(kind: "png" | "csv") {
+  useApp.setState({ bottomTab: "waves", bottomOpen: true });
+  setTimeout(() => {
+    const handled = !window.dispatchEvent(new CustomEvent("latchworks:export-waves", { detail: kind, cancelable: true }));
+    if (!handled) actions.toast("Simulate first: there are no waveforms to export yet.");
+  }, 60);
+}
 
-  { id: "undo", group: "Edit", label: "Undo", keys: "Ctrl+Z", match: ctrl("z"), run: actions.undo },
-  { id: "redo", group: "Edit", label: "Redo", keys: "Ctrl+Shift+Z", match: (e) => ctrl("z", true)(e) || ctrl("y")(e), run: actions.redo },
-  {
-    id: "rotate",
-    group: "Edit",
-    label: "Rotate",
-    keys: "R",
-    match: plain("r"),
-    run: () => {
-      const t = useApp.getState().tool;
-      if (t.type === "place") actions.setTool({ type: "place", proto: { ...t.proto, rot: ((t.proto.rot + 1) % 4) as Part["rot"] } });
-      else actions.transform("rotate");
-    },
-  },
-  {
-    id: "flip",
-    group: "Edit",
-    label: "Mirror left/right",
-    keys: "M",
-    match: plain("m"),
-    run: () => {
-      const t = useApp.getState().tool;
-      if (t.type === "place") actions.setTool({ type: "place", proto: { ...t.proto, flip: !t.proto.flip } });
-      else actions.transform("flip");
-    },
-  },
-  { id: "delete", group: "Edit", label: "Delete", keys: "Del", match: (e) => e.key === "Delete" || e.key === "Backspace", run: actions.deleteSelection },
-  { id: "copy", group: "Edit", label: "Copy", keys: "Ctrl+C", match: ctrl("c"), run: actions.copy },
-  { id: "paste", group: "Edit", label: "Paste", keys: "Ctrl+V", match: ctrl("v"), run: () => actions.paste() },
-  { id: "duplicate", group: "Edit", label: "Duplicate", keys: "Ctrl+D", match: ctrl("d"), run: actions.duplicate },
-  { id: "all", group: "Edit", label: "Select all", keys: "Ctrl+A", match: ctrl("a"), run: actions.selectAll },
+const rotate = () => {
+  const t = useApp.getState().tool;
+  if (t.type === "place") actions.setTool({ type: "place", proto: { ...t.proto, rot: ((t.proto.rot + 1) % 4) as Part["rot"] } });
+  else actions.transform("rotate");
+};
+const mirror = () => {
+  const t = useApp.getState().tool;
+  if (t.type === "place") actions.setTool({ type: "place", proto: { ...t.proto, flip: !t.proto.flip } });
+  else actions.transform("flip");
+};
+
+export const commands: Command[] = [
+  { id: "nmos", group: "Place", label: "NMOS transistor", short: "NMOS", icon: "nmos", hint: "Place the standard n-channel transistor", keys: "N", match: plain("n"), run: () => placeKind("nmos") },
+  { id: "pmos", group: "Place", label: "PMOS transistor", short: "PMOS", icon: "pmos", hint: "Place the standard p-channel transistor", keys: "P", match: plain("p"), run: () => placeKind("pmos") },
+  { id: "pulse", group: "Place", label: "Pulse source", short: "Pulse", icon: "pulse", hint: "A square-wave voltage source", keys: "U", match: plain("u"), run: () => placeKind("pulse") },
+  { id: "dc", group: "Place", label: "DC voltage source", short: "DC", icon: "dc", hint: "A constant voltage source", keys: "V", match: plain("v"), run: () => placeKind("dc") },
+  { id: "vdd", group: "Place", label: "Supply (VDD)", short: "Supply", icon: "vdd", hint: "The supply net; its voltage is provided automatically", keys: "D", match: plain("d"), run: () => placeKind("vdd") },
+  { id: "gnd", group: "Place", label: "Ground", short: "Ground", icon: "gnd", hint: "The 0 V reference", keys: "G", match: plain("g"), run: () => placeKind("gnd") },
+  { id: "wire", group: "Place", label: "Wire", short: "Wire", icon: "wire", hint: "Click pin to pin; click to add corners", keys: "W", match: plain("w"), run: () => actions.setTool({ type: "wire" }) },
+  { id: "label", group: "Place", label: "Net label", short: "Label", icon: "label", hint: "Name a net; equal names are connected", keys: "L", match: plain("l"), run: () => placeKind("label") },
+  { id: "in", group: "Place", label: "Input pin", short: "Input", icon: "pinIn", hint: "An input of this schematic", keys: "I", match: plain("i"), run: () => placeKind("in") },
+  { id: "out", group: "Place", label: "Output pin", short: "Output", icon: "pinOut", hint: "An output of this schematic", keys: "O", match: plain("o"), run: () => placeKind("out") },
+  { id: "new-cell", group: "Place", label: "New schematic", short: "New Sheet", icon: "sheet", hint: "Add a schematic to this project", run: () => useApp.setState({ modal: "new-cell" }) },
+
+  { id: "select", group: "Edit", label: "Select and move", short: "Select", icon: "select", hint: "Click to select, drag to move, drag on empty space to box-select", run: () => actions.setTool({ type: "select" }) },
+  { id: "undo", group: "Edit", label: "Undo", short: "Undo", icon: "undoBig", keys: "Ctrl+Z", match: ctrl("z"), run: actions.undo },
+  { id: "redo", group: "Edit", label: "Redo", short: "Redo", icon: "redoBig", keys: "Ctrl+Shift+Z", match: (e) => ctrl("z", true)(e) || ctrl("y")(e), run: actions.redo },
+  { id: "rotate", group: "Edit", label: "Rotate", short: "Rotate", icon: "rotate", hint: "Rotate the selection, or the part being placed", keys: "R", match: plain("r"), run: rotate },
+  { id: "flip", group: "Edit", label: "Mirror left/right", short: "Mirror", icon: "mirror", keys: "M", match: plain("m"), run: mirror },
+  { id: "delete", group: "Edit", label: "Delete", short: "Delete", icon: "trash", keys: "Del", match: (e) => e.key === "Delete" || e.key === "Backspace", run: actions.deleteSelection },
+  { id: "copy", group: "Edit", label: "Copy", short: "Copy", icon: "copy", keys: "Ctrl+C", match: ctrl("c"), run: actions.copy },
+  { id: "paste", group: "Edit", label: "Paste", short: "Paste", icon: "paste", keys: "Ctrl+V", match: ctrl("v"), run: () => actions.paste() },
+  { id: "duplicate", group: "Edit", label: "Duplicate", short: "Duplicate", icon: "duplicate", keys: "Ctrl+D", match: ctrl("d"), run: actions.duplicate },
+  { id: "all", group: "Edit", label: "Select all", short: "Select All", icon: "selectAll", keys: "Ctrl+A", match: ctrl("a"), run: actions.selectAll },
   {
     id: "escape",
     group: "Edit",
@@ -140,23 +146,40 @@ export const commands: Command[] = [
     },
   },
 
-  { id: "simulate", group: "Simulate", label: "Simulate", keys: "F5", match: (e) => e.key === "F5" || ((e.ctrlKey || e.metaKey) && e.key === "Enter"), run: () => void actions.simulate() },
-  { id: "probe", group: "Simulate", label: "Probe: click nets to plot them", keys: "T", match: plain("t"), run: () => actions.setTool({ type: "probe" }) },
-  { id: "autorun", group: "Simulate", label: "Re-run after every change (on/off)", run: () => useApp.setState((s) => ({ autoRun: !s.autoRun })) },
+  { id: "simulate", group: "Simulate", label: "Simulate", short: "Simulate", icon: "run", hint: "Run the analyses and plot the results", keys: "F5", match: (e) => e.key === "F5" || ((e.ctrlKey || e.metaKey) && e.key === "Enter"), run: () => void actions.simulate() },
+  { id: "autorun", group: "Simulate", label: "Live: re-run after every change (on/off)", short: "Live", icon: "live", hint: "Simulate again after every change", run: () => useApp.setState((s) => ({ autoRun: !s.autoRun })) },
+  { id: "sim-setup", group: "Simulate", label: "Analyses: transient and operating point", short: "Analyses", icon: "setup", hint: "Choose what to simulate and for how long", run: () => useApp.setState({ modal: "sim-setup" }) },
+  { id: "probe", group: "Simulate", label: "Probe: click nets to plot them", short: "Probe", icon: "probe", hint: "Click wires to add them to the plot", keys: "T", match: plain("t"), run: () => actions.setTool({ type: "probe" }) },
+  { id: "checks", group: "Simulate", label: "Show design checks", short: "Checks", icon: "checks", hint: "List what is wrong and how to fix it", run: () => useApp.setState({ bottomTab: "checks", bottomOpen: true }) },
+  { id: "waves", group: "Simulate", label: "Show waveforms", short: "Waveforms", icon: "waves", run: () => useApp.setState({ bottomTab: "waves", bottomOpen: true }) },
+  { id: "netlist", group: "Simulate", label: "View the SPICE netlist and simulator log", short: "Netlist", icon: "netlist", hint: "See exactly what is sent to the simulator", run: () => useApp.setState({ modal: "netlist" }) },
 
-  { id: "fit", group: "View", label: "Zoom to fit", keys: "F", match: plain("f"), run: () => actions.zoomTo() },
-  { id: "theme", group: "View", label: "Switch light / dark theme", run: () => actions.setTheme(useApp.getState().theme === "dark" ? "light" : "dark") },
-  { id: "bottom", group: "View", label: "Show / hide the bottom panel", keys: "B", match: plain("b"), run: () => useApp.setState((s) => ({ bottomOpen: !s.bottomOpen })) },
-  { id: "shortcuts", group: "View", label: "Keyboard shortcuts", keys: "?", match: (e) => e.key === "?", run: () => useApp.setState({ modal: "shortcuts" }) },
-  { id: "commands", group: "View", label: "Find a command", keys: "Ctrl+K", match: ctrl("k"), run: () => useApp.setState({ modal: "commands" }) },
+  { id: "fit", group: "View", label: "Zoom to fit", short: "Fit", icon: "fit", keys: "F", match: plain("f"), run: () => actions.zoomTo() },
+  { id: "zoom-in", group: "View", label: "Zoom in", short: "Zoom In", icon: "zoomIn", keys: "+", match: (e) => !e.ctrlKey && !e.metaKey && (e.key === "+" || e.key === "="), run: () => actions.zoomBy(1.25) },
+  { id: "zoom-out", group: "View", label: "Zoom out", short: "Zoom Out", icon: "zoomOut", keys: "-", match: (e) => !e.ctrlKey && !e.metaKey && e.key === "-", run: () => actions.zoomBy(0.8) },
+  { id: "grid", group: "View", label: "Show / hide the grid", short: "Grid", icon: "grid", run: () => useApp.setState((s) => ({ grid: !s.grid })) },
+  { id: "browser", group: "View", label: "Show / hide the browser", short: "Browser", icon: "panelLeft", run: () => useApp.setState((s) => ({ browserOpen: !s.browserOpen })) },
+  { id: "bottom", group: "View", label: "Show / hide the results panel", short: "Results", icon: "panelBottom", keys: "B", match: plain("b"), run: () => useApp.setState((s) => ({ bottomOpen: !s.bottomOpen })) },
+  { id: "theme", group: "View", label: "Switch light / dark theme", short: "Theme", icon: "theme", run: () => actions.setTheme(useApp.getState().theme === "dark" ? "light" : "dark") },
+  { id: "commands", group: "View", label: "Search commands", keys: "Ctrl+K", match: ctrl("k"), run: () => useApp.setState({ modal: "commands" }) },
 
   { id: "save", group: "File", label: "Save (changes are saved automatically)", keys: "Ctrl+S", match: ctrl("s"), run: () => actions.toast("Saved. Latchworks saves every change automatically.") },
-  { id: "new-cell", group: "File", label: "New schematic", run: () => useApp.setState({ modal: "new-cell" }) },
-  { id: "export-spice", group: "File", label: "Export SPICE netlist", run: () => void exportSpice() },
-  { id: "export-xschem", group: "File", label: "Export for xschem (.sch / .sym)", run: () => void exportXschemFiles() },
+  { id: "export-spice", group: "File", label: "Export SPICE netlist", short: "SPICE", icon: "export", hint: "Save the netlist of this schematic", run: () => void exportSpice() },
+  { id: "export-xschem", group: "File", label: "Export for xschem (.sch / .sym)", short: "xschem", icon: "schematic", hint: "Write .sch and .sym files into the project folder", run: () => void exportXschemFiles() },
+  { id: "export-png", group: "File", label: "Export waveforms as PNG image", short: "Plot PNG", icon: "image", run: () => exportWaves("png") },
+  { id: "export-csv", group: "File", label: "Export waveforms as CSV data", short: "Plot CSV", icon: "table", run: () => exportWaves("csv") },
   { id: "close", group: "File", label: "Close project", run: actions.closeProject },
-  { id: "about", group: "File", label: "About Latchworks and licences", run: () => useApp.setState({ modal: "about" }) },
+
+  { id: "tutorial", group: "Help", label: "Guided tour: build and simulate an inverter", short: "Guided Tour", icon: "tutorial", hint: "A five-minute walk through the editor", run: () => useApp.setState((s) => ({ tutorial: !s.tutorial })) },
+  { id: "shortcuts", group: "Help", label: "Keyboard shortcuts", short: "Shortcuts", icon: "keyboard", keys: "?", match: (e) => e.key === "?", run: () => useApp.setState({ modal: "shortcuts" }) },
+  { id: "about", group: "Help", label: "About Latchworks and licences", short: "About", icon: "about", run: () => useApp.setState({ modal: "about" }) },
 ];
+
+export const command = (id: string): Command => {
+  const c = commands.find((x) => x.id === id);
+  if (!c) throw new Error(`No command "${id}"`);
+  return c;
+};
 
 export function installShortcuts(): () => void {
   const onKey = (e: KeyboardEvent) => {

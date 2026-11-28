@@ -1,12 +1,14 @@
-// Small line icons, drawn here so they look the same on every operating system.
+// Line icons, drawn here so they look the same on every operating system.
+// SMALL icons sit on a 16 px grid (chrome); TOOL icons on a 24 px grid (ribbon, browser).
 
-const PATHS = {
+const SMALL = {
   back: "M10 3 5 8l5 5M5 8h8",
   undo: "M6 3 3 6l3 3M3 6h6.5a3.5 3.5 0 0 1 0 7H6",
   redo: "m10 3 3 3-3 3M13 6H6.5a3.5 3.5 0 0 0 0 7H10",
   play: "M5 3v10l8-5z",
   down: "m4 6 4 4 4-4",
   up: "m4 10 4-4 4 4",
+  right: "m6 4 4 4-4 4",
   more: "M3.5 8h.01M8 8h.01M12.5 8h.01",
   plus: "M8 3v10M3 8h10",
   check: "m3.5 8.5 3 3 6-7",
@@ -15,15 +17,74 @@ const PATHS = {
   sun: "M8 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM8 1v1.5M8 13.5V15M1 8h1.5M13.5 8H15M3 3l1 1M12 12l1 1M3 13l1-1M12 4l1-1",
   moon: "M13.5 9.5A6 6 0 0 1 6.5 2.5a6 6 0 1 0 7 7z",
   help: "M6 6a2 2 0 1 1 3 1.7c-.7.4-1 .8-1 1.6M8 12h.01",
+  home: "M2.5 7.5 8 3l5.5 4.5M4 6.5V13h8V6.5",
+  save: "M3 3h8l2 2v8H3zM5.5 3v3.5h5V3M5.5 13V9.5h5V13",
 } as const;
 
-export type IconName = keyof typeof PATHS;
+const TOOL = {
+  nmos: "M3 12h5M8 7v10M11 6v12M11 8h6V3M11 16h6v5",
+  pmos: "M2 12h2.5M7.5 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0zM8.5 7v10M11.5 6v12M11.5 8h6V3M11.5 16h6v5",
+  wire: "M4 19v-7h16V5M4 19h.01M20 5h.01",
+  gnd: "M12 3v8M5 11h14M8 15h8M11 19h2",
+  vdd: "M12 21V8M6 8h12M12 8V4",
+  pulse: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM7 14.5h3v-5h4v5h3",
+  dc: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 6.5v4M10 8.5h4M10 15.5h4",
+  pinIn: "M3 7h9l4 5-4 5H3zM16 12h5",
+  pinOut: "M8 7h9l4 5-4 5H8zM8 12H3",
+  label: "M4 12l7-7h9v9l-7 7zM16 8.5h.01",
+  block: "M6 5h12v14H6zM2 9h4M2 15h4M18 12h4",
+  sheet: "M6 3h8l4 4v14H6zM14 3v4h4M12 11v6M9 14h6",
+  select: "M5 3l14 8-6 2-2 6z",
+  rotate: "M20 12a8 8 0 1 1-2.3-5.7M20 4v4h-4",
+  mirror: "M12 3v18M9 7l-6 5 6 5zM15 7l6 5-6 5z",
+  duplicate: "M9 9h11v11H9zM5 15H4V4h11v1",
+  trash: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6",
+  copy: "M8 8h12v12H8zM4 16V4h12",
+  paste: "M8 5H6v15h12V5h-2M9 3h6v4H9z",
+  selectAll: "M4 8V4h4M10 4h4M16 4h4v4M20 10v4M20 16v4h-4M14 20h-4M8 20H4v-4M4 14v-4",
+  undoBig: "M9 5 4 10l5 5M4 10h10a5 5 0 0 1 0 10h-3",
+  redoBig: "m15 5 5 5-5 5M20 10H10a5 5 0 0 0 0 10h3",
+  run: "M7 4v16l13-8z",
+  live: "M13 2 4 14h7l-1 8 9-12h-7z",
+  probe: "M12 2v5M12 17v5M2 12h5M17 12h5M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z",
+  setup: "M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1M15 4v4M9 10v4M17 16v4",
+  corner: "M4 17a8 8 0 1 1 16 0M12 17l4-6M4 20h16",
+  netlist: "M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6",
+  checks: "M4 6l2 2 3-4M4 14l2 2 3-4M12 7h8M12 15h8",
+  waves: "M3 15h4V8h5v7h4V8h5",
+  fit: "M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5M9 9h6v6H9z",
+  zoomIn: "M10.5 18a7.5 7.5 0 1 0 0-15 7.5 7.5 0 0 0 0 15zM16 16l5 5M10.5 7.5v6M7.5 10.5h6",
+  zoomOut: "M10.5 18a7.5 7.5 0 1 0 0-15 7.5 7.5 0 0 0 0 15zM16 16l5 5M7.5 10.5h6",
+  grid: "M4 4h16v16H4zM9.3 4v16M14.7 4v16M4 9.3h16M4 14.7h16",
+  panelLeft: "M4 5h16v14H4zM9 5v14",
+  panelBottom: "M4 5h16v14H4zM4 14h16",
+  theme: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 3v18M12 7l5 5-5 5",
+  export: "M12 15V4M8 8l4-4 4 4M5 14v6h14v-6",
+  image: "M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15 9h.01",
+  table: "M4 5h16v14H4zM4 10h16M4 15h16M10 5v14",
+  tutorial: "M2 9l10-5 10 5-10 5zM6 11.5V16c2 2 10 2 12 0v-4.5",
+  keyboard: "M3 7h18v10H3zM7 11h.01M11 11h.01M15 11h.01M8 14h8",
+  about: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 11v6M12 7.5h.01",
+  eye: "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z",
+  eyeOff: "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM4 4l16 16",
+  folder: "M3 6h6l2 2h10v11H3z",
+  chip: "M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4",
+  schematic: "M3 12h5M8 7v10M11 6v12M11 8h5V3M11 16h5v5M16 12h5",
+  folderOpen: "M3 19V6h6l2 2h8v3M3 19l3-8h16l-3 8z",
+} as const;
 
-export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
-  const filled = name === "play";
+export type IconName = keyof typeof SMALL | keyof typeof TOOL;
+
+const FILLED: IconName[] = ["play", "run"];
+
+export function Icon({ name, size }: { name: IconName; size?: number }) {
+  const small = name in SMALL;
+  const d = small ? SMALL[name as keyof typeof SMALL] : TOOL[name as keyof typeof TOOL];
+  const box = small ? 16 : 24;
+  const px = size ?? box;
   return (
-    <svg className="ico" width={size} height={size} viewBox="0 0 16 16" fill={filled ? "currentColor" : "none"} stroke="currentColor" strokeWidth={name === "more" ? 2.2 : 1.5} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d={PATHS[name]} />
+    <svg className="ico" width={px} height={px} viewBox={`0 0 ${box} ${box}`} fill={FILLED.includes(name) ? "currentColor" : "none"} stroke="currentColor" strokeWidth={name === "more" ? 2.2 : small ? 1.5 : 1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d={d} />
     </svg>
   );
 }

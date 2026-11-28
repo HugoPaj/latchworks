@@ -1,17 +1,19 @@
-// Main screen: palette, sheet, properties, and the bottom panel with checks and waveforms.
+// Main screen: title row, ribbon, browser, the sheet with its floating panels, and the
+// results dock (checks and waveforms).
 
 import { useEffect, useRef, useState } from "react";
 import { SchematicCanvas } from "../canvas/SchematicCanvas.tsx";
-import { installShortcuts } from "../shortcuts.ts";
+import { command, installShortcuts } from "../shortcuts.ts";
 import { useApp } from "../store.ts";
+import { Browser } from "../ui/Browser.tsx";
 import { Checks, useIssues } from "../ui/Checks.tsx";
+import { Icon } from "../ui/Icon.tsx";
 import { Modals } from "../ui/Modals.tsx";
-import { Palette } from "../ui/Palette.tsx";
 import { Properties } from "../ui/Properties.tsx";
-import { TopBar } from "../ui/TopBar.tsx";
+import { Ribbon } from "../ui/Ribbon.tsx";
+import { TitleBar } from "../ui/TitleBar.tsx";
 import { Tutorial } from "../ui/Tutorial.tsx";
 import { Waveforms } from "../ui/Waveforms.tsx";
-import { Icon } from "../ui/Icon.tsx";
 
 const TOOL_HINT: Record<string, string> = {
   wire: "Wire: click to start, click to add corners, click a pin or wire to finish. Esc to stop.",
@@ -19,14 +21,41 @@ const TOOL_HINT: Record<string, string> = {
   place: "Click on the sheet to place. R rotates, M mirrors, Shift-click places several. Esc to cancel.",
 };
 
+/** Small floating bar for the view controls used all the time. */
+function ViewBar() {
+  const tool = useApp((s) => s.tool);
+  const grid = useApp((s) => s.grid);
+  const item = (id: string, on = false) => {
+    const c = command(id);
+    return (
+      <button key={id} className={`icon${on ? " on" : ""}`} title={`${c.label}${c.keys ? `  (${c.keys})` : ""}`} aria-label={c.label} onClick={c.run}>
+        <Icon name={c.icon!} size={17} />
+      </button>
+    );
+  };
+  return (
+    <div className="viewbar" role="toolbar" aria-label="View">
+      {item("select", tool.type === "select")}
+      {item("wire", tool.type === "wire")}
+      {item("probe", tool.type === "probe")}
+      <span className="tb-sep" />
+      {item("zoom-out")}
+      {item("zoom-in")}
+      {item("fit")}
+      {item("grid", grid)}
+    </div>
+  );
+}
+
 export function Editor() {
   const bottomTab = useApp((s) => s.bottomTab);
   const bottomOpen = useApp((s) => s.bottomOpen);
+  const browserOpen = useApp((s) => s.browserOpen);
   const tutorial = useApp((s) => s.tutorial);
   const tool = useApp((s) => s.tool);
   const simStatus = useApp((s) => s.sim.status);
   const issues = useIssues();
-  const [height, setHeight] = useState(280);
+  const [height, setHeight] = useState(270);
   const drag = useRef<{ y: number; h: number } | null>(null);
   useEffect(() => installShortcuts(), []);
 
@@ -35,16 +64,19 @@ export function Editor() {
 
   return (
     <div className="editor">
-      <TopBar />
+      <TitleBar />
+      <Ribbon />
       <div className="work">
-        <Palette />
+        {browserOpen && <Browser />}
         <main className="center">
-          <div className="sheet-wrap">
+          <div className="sheet-wrap card">
             <SchematicCanvas />
             {TOOL_HINT[tool.type] && <div className="tool-hint">{TOOL_HINT[tool.type]}</div>}
             {tutorial && <Tutorial />}
+            <Properties />
+            <ViewBar />
           </div>
-          <div className="bottom" style={{ height: bottomOpen ? height : 34 }}>
+          <div className="bottom card" style={{ height: bottomOpen ? height : 36 }}>
             <div
               className="bottom-bar"
               onPointerDown={(e) => {
@@ -52,26 +84,25 @@ export function Editor() {
                 drag.current = { y: e.clientY, h: height };
                 e.currentTarget.setPointerCapture(e.pointerId);
               }}
-              onPointerMove={(e) => drag.current && setHeight(Math.max(120, Math.min(window.innerHeight - 220, drag.current.h + drag.current.y - e.clientY)))}
+              onPointerMove={(e) => drag.current && setHeight(Math.max(120, Math.min(window.innerHeight - 320, drag.current.h + drag.current.y - e.clientY)))}
               onPointerUp={() => (drag.current = null)}
             >
+              <button className={`btab${bottomTab === "waves" && bottomOpen ? " on" : ""}`} onClick={() => useApp.setState({ bottomTab: "waves", bottomOpen: true })}>
+                <Icon name="waves" size={15} /> Waveforms
+                {simStatus === "error" && <span className="count error">!</span>}
+              </button>
               <button className={`btab${bottomTab === "checks" && bottomOpen ? " on" : ""}`} onClick={() => useApp.setState({ bottomTab: "checks", bottomOpen: true })}>
-                Checks
+                <Icon name="checks" size={15} /> Checks
                 {errors > 0 && <span className="count error">{errors}</span>}
                 {warnings > 0 && <span className="count warn">{warnings}</span>}
                 {issues.length === 0 && <span className="count ok"><Icon name="check" size={11} /></span>}
               </button>
-              <button className={`btab${bottomTab === "waves" && bottomOpen ? " on" : ""}`} onClick={() => useApp.setState({ bottomTab: "waves", bottomOpen: true })}>
-                Waveforms
-                {simStatus === "error" && <span className="count error">!</span>}
-              </button>
               <span className="spacer" />
-              <button className="icon small" title={bottomOpen ? "Hide panel (B)" : "Show panel (B)"} onClick={() => useApp.setState({ bottomOpen: !bottomOpen })}><Icon name={bottomOpen ? "down" : "up"} size={13} /></button>
+              <button className="icon small" title={bottomOpen ? "Hide results (B)" : "Show results (B)"} onClick={() => useApp.setState({ bottomOpen: !bottomOpen })}><Icon name={bottomOpen ? "down" : "up"} size={13} /></button>
             </div>
             {bottomOpen && <div className="bottom-body">{bottomTab === "checks" ? <Checks /> : <Waveforms />}</div>}
           </div>
         </main>
-        <Properties />
       </div>
       <Modals />
     </div>

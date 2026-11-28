@@ -2,16 +2,24 @@
 
 # Latchworks
 
-A beginner-friendly IC design app for open-source PDKs: draw a transistor-level
-circuit, press Simulate, see the waveforms. Its own UI, with ngspice running invisibly
-underneath. No Docker, no Linux desktop, no terminal. Free and open source (Apache-2.0).
+An integrated-circuit design tool for open-source PDKs, meant to replace the
+xschem/ngspice-in-a-container workflow (and the Cadence-style experience it imitates)
+with one modern desktop app: schematic capture, design checks, simulation and waveforms.
+Its own UI, with ngspice running invisibly underneath. No Docker, no Linux desktop, no
+terminal. Free and open source (Apache-2.0).
 
 **Status:** first working version (schematic to waveform). Installers for Windows,
 macOS and Linux are built and tested by GitHub Actions on every push; download them
 from the latest run of the **Build and test** workflow. Layout, synthesis and
 place-and-route are later phases.
 
-![The editor with a simulated inverter](docs/screenshots/editor-light.png)
+![The editor with a simulated inverter](docs/screenshots/editor-dark.png)
+
+The interface follows the pattern of current CAD tools: a title row with the File menu
+and one tab per schematic, a ribbon that holds every function in named groups (Draw,
+Edit, Simulate, View, Export, Help), a browser tree of the project (schematics,
+transistors, sources, pins, nets), floating properties, and a results dock. Every ribbon
+button is also a keyboard shortcut and an entry in the command search (`Ctrl+K`).
 
 ## What it does today
 
@@ -30,12 +38,22 @@ place-and-route are later phases.
   for you.
 - **Plain files.** A project is a normal folder of readable JSON that records the PDK
   and its version. Export a SPICE netlist or xschem `.sch`/`.sym` files.
-- **A five-minute tutorial**: build an inverter and simulate it, on whichever PDK you picked.
-- Light and dark themes, undo/redo, a shortcut sheet (`?`) and a command finder (`Ctrl+K`).
+- **See what the simulator sees.** The generated SPICE netlist and the ngspice log are one
+  click away (Simulate → Netlist).
+- **Browser.** Jump to any part, select a net, or plot it with the eye icon.
+- Light and dark themes, undo/redo, a shortcut sheet (`?`), and an optional five-minute
+  guided tour (Help → Guided Tour) for people new to the tool.
 
-| Choosing a process | Dark theme |
+| Choosing a process | Light theme |
 |---|---|
-| ![PDK picker](docs/screenshots/pdk-picker.png) | ![Dark theme](docs/screenshots/editor-dark.png) |
+| ![PDK picker](docs/screenshots/pdk-picker.png) | ![Light theme](docs/screenshots/editor-light.png) |
+
+### Not there yet
+
+Compared with a full schematic environment, the device library is still small: each PDK
+package lists its two core MOSFETs, and the only sources are DC and pulse voltage. No
+resistors, capacitors, current sources, AC or DC-sweep analyses, measurements or
+parameter sweeps yet. Layout, synthesis and place-and-route are later phases.
 
 ## How it is checked
 
@@ -47,8 +65,8 @@ Every push, on Windows Server 2025, Ubuntu 24.04 and macOS (Apple silicon):
 2. The installer is built, **installed**, and the installed app is run twice: an engine
    self-test, and a check in the real window that creates a project per PDK, simulates,
    saves and re-opens it.
-3. On Linux, a headless browser also clicks through the tutorial with the mouse and
-   keyboard on each PDK.
+3. On Linux, a headless browser also builds and simulates an inverter with the mouse and
+   keyboard on each PDK, and clicks through the ribbon, the browser and the netlist viewer.
 
 Not checked automatically: how the window looks on Windows and macOS (only that it
 works), and opening the xschem export in xschem itself.

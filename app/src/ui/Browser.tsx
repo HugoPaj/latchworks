@@ -1,0 +1,119 @@
+// The browser: everything in the project as a tree. Click to select and jump to a part,
+// use the eye to plot a net.
+
+import { useState, type ReactNode } from "react";
+import { actions, derived, useApp } from "../store.ts";
+import { Icon, type IconName } from "./Icon.tsx";
+
+function Folder(props: { label: string; icon?: IconName; count?: number; open?: boolean; children: ReactNode }) {
+  const [open, setOpen] = useState(props.open ?? false);
+  return (
+    <>
+      <button className="tree-row folder" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <Icon name={open ? "down" : "right"} size={11} />
+        <Icon name={props.icon ?? "folder"} size={15} />
+        <span className="tree-name">{props.label}</span>
+        {props.count !== undefined && <span className="tree-count">{props.count}</span>}
+      </button>
+      {open && <div className="tree-kids">{props.children}</div>}
+    </>
+  );
+}
+
+export function Browser() {
+  const project = useApp((s) => s.project);
+  const cellId = useApp((s) => s.cellId);
+  const selection = useApp((s) => s.selection);
+  const traces = useApp((s) => s.traces);
+  const d = derived();
+  if (!d || !project) return null;
+  const { pdk } = d.env;
+  const parts = d.cell.parts;
+  const selected = new Set(selection.parts);
+  const pick = (id: string) => {
+    const p = parts.find((x) => x.id === id);
+    if (!p) return;
+    actions.setTool({ type: "select" });
+    actions.select([id]);
+    actions.zoomTo({ x: p.x, y: p.y });
+  };
+  const row = (id: string, icon: IconName, name: string, detail?: string) => (
+    <button key={id} className={`tree-row${selected.has(id) ? " on" : ""}`} onClick={() => pick(id)}>
+      <span className="tree-indent" />
+      <Icon name={icon} size={15} />
+      <span className="tree-name">{name}</span>
+      {detail && <span className="tree-detail">{detail}</span>}
+    </button>
+  );
+  const kindOf = (id?: string) => pdk.devices.find((x) => x.id === id);
+  const devices = parts.filter((p) => p.kind === "device");
+  const sources = parts.filter((p) => p.kind === "vsource");
+  const pins = parts.filter((p) => p.kind === "pin");
+  const blocks = parts.filter((p) => p.kind === "block");
+  const nets = d.conn.nets.filter((n) => n.pins.length + n.wires.length > 1 || n.named);
+  const wireSel = new Set(selection.wires);
+
+  return (
+    <aside className="browser card" aria-label="Browser">
+      <div className="card-head">
+        <b>Browser</b>
+        <span className="muted small">{parts.length} {parts.length === 1 ? "part" : "parts"}</span>
+      </div>
+      <div className="tree">
+        <div className="tree-row root"><Icon name="folderOpen" size={15} /><span className="tree-name">{project.name}</span></div>
+        <Folder label="Process" icon="chip">
+          <div className="tree-kv"><span>PDK</span><b>{pdk.manifest.name}</b></div>
+          <div className="tree-kv"><span>Node</span><b>{pdk.manifest.node}</b></div>
+          <div className="tree-kv"><span>Supply</span><b>{pdk.supplies[pdk.defaultSupply].nominal} V</b></div>
+          <div className="tree-kv"><span>Version</span><b>{project.pdk.version}</b></div>
+        </Folder>
+        <Folder label="Schematics" count={project.cells.length} open>
+          {project.cells.map((c) => (
+            <button key={c.id} className={`tree-row${c.id === cellId ? " current" : ""}`} onClick={() => actions.openCell(c.id)}>
+              <span className="tree-indent" />
+              <Icon name="schematic" size={15} />
+              <span className="tree-name">{c.name}</span>
+              {c.id === cellId && <span className="tree-detail">open</span>}
+            </button>
+          ))}
+        </Folder>
+        <Folder label="Transistors" count={devices.length} open>
+          {devices.map((p) => row(p.id, kindOf(p.device)?.kind === "pmos" ? "pmos" : "nmos", p.name, `${p.params?.w ?? kindOf(p.device)?.params.w?.default ?? ""}/${p.params?.l ?? kindOf(p.device)?.params.l?.default ?? ""}`))}
+        </Folder>
+        <Folder label="Sources" count={sources.length} open>
+          {sources.map((p) => row(p.id, p.wave?.type === "pulse" ? "pulse" : "dc", p.name, p.wave?.type === "pulse" ? "pulse" : "DC"))}
+        </Folder>
+        {blocks.length > 0 && (
+          <Folder label="Blocks" count={blocks.length} open>
+            {blocks.map((p) => row(p.id, "block", p.name, project.cells.find((c) => c.id === p.cell)?.name))}
+          </Folder>
+        )}
+        <Folder label="Pins" count={pins.length} open>
+          {pins.map((p) => row(p.id, p.dir === "out" ? "pinOut" : "pinIn", p.name || "unnamed", p.dir === "out" ? "output" : "input"))}
+        </Folder>
+        <Folder label="Nets" count={nets.length} open>
+          {nets.map((n) => {
+            const plotted = traces.includes(n.name);
+            return (
+              <div key={n.name} className={`tree-row split${n.wires.length > 0 && n.wires.every((w) => wireSel.has(w)) ? " on" : ""}`}>
+                <button
+                  className="tree-eye"
+                  disabled={n.isGround}
+                  title={n.isGround ? "Ground is always 0 V" : plotted ? "Remove from the plot" : "Plot this net"}
+                  aria-label={plotted ? `Remove ${n.name} from the plot` : `Plot ${n.name}`}
+                  onClick={() => actions.toggleTrace(n.name)}
+                >
+                  <Icon name={plotted ? "eye" : "eyeOff"} size={15} />
+                </button>
+                <button className="tree-main" onClick={() => (actions.setTool({ type: "select" }), actions.select([], n.wires))}>
+                  <span className="tree-name">{n.isGround ? "ground" : n.name.toUpperCase()}</span>
+                  <span className="tree-detail">{n.pins.length} {n.pins.length === 1 ? "pin" : "pins"}</span>
+                </button>
+              </div>
+            );
+          })}
+        </Folder>
+      </div>
+    </aside>
+  );
+}

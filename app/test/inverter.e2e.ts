@@ -46,7 +46,7 @@ const dir = mkdtempSync(join(tmpdir(), "latchworks-e2e-"));
 const pdk = process.env.PDK_CARD ?? "SKY130";
 
 await page.goto("http://localhost:5173/");
-await page.getByText("Start the 5-minute tutorial").click();
+await page.getByText("Take the guided tour").click();
 await page.locator(".pdk-card", { hasText: pdk }).first().click();
 await shot("1-picker");
 await page.locator(".new-form .grow input").fill(dir);
@@ -89,7 +89,8 @@ const issues = await page.locator(".checks li").count();
 await shot("4-wired");
 assert.equal(issues, 0, "no design-check issues on the finished inverter");
 
-await page.keyboard.press("F5");
+// The tour has brought the Simulate tab forward; use the ribbon button.
+await page.locator('[data-tut-id="rb-simulate"]').click();
 await page.locator(".wave-canvas").waitFor({ timeout: 30_000 });
 await page.locator(".tut-done").waitFor();
 await shot("5-simulated");
@@ -106,6 +107,27 @@ const result = await state<{ traces: string[]; ok: boolean; detail: string }>(`(
 }`);
 assert.deepEqual(result.traces, ["a", "y"]);
 assert.ok(result.ok, `output is the inverse of the input: ${result.detail}`);
+
+// Ribbon: tabs switch, toggles and tools respond to the mouse.
+await page.getByRole("tab", { name: "View" }).click();
+await page.locator('[data-tut-id="rb-grid"]').click();
+assert.equal(await state<boolean>("(s) => s.grid"), false);
+await page.locator('[data-tut-id="rb-grid"]').click();
+await page.getByRole("tab", { name: "Draw" }).click();
+await page.locator('[data-tut-id="rb-nmos"]').click();
+assert.equal(await state<string>("(s) => s.tool.type"), "place");
+await page.keyboard.press("Escape");
+// Browser: the eye next to a net takes it off the plot and puts it back.
+await page.getByRole("button", { name: "Remove a from the plot" }).click();
+assert.deepEqual(await state<string[]>("(s) => s.traces"), ["y"]);
+await page.getByRole("button", { name: "Plot a", exact: true }).click();
+assert.deepEqual(await state<string[]>("(s) => s.traces"), ["y", "a"]);
+// Netlist viewer.
+await page.keyboard.press("Control+k");
+await page.keyboard.type("netlist");
+await page.keyboard.press("Enter");
+assert.match((await page.locator("pre.log").textContent()) ?? "", /\.tran /);
+await page.keyboard.press("Escape");
 
 // Undo and redo.
 const before = await state<number>("(s, c) => c.parts.length");

@@ -33,7 +33,9 @@ export interface SimState {
   stale: boolean;
 }
 
-export type Modal = null | "shortcuts" | "commands" | "new-project" | "new-cell" | "about";
+export type Modal = null | "shortcuts" | "commands" | "new-project" | "new-cell" | "about" | "sim-setup" | "netlist";
+
+export type RibbonTab = "draw" | "edit" | "simulate" | "view" | "export" | "help";
 
 interface State {
   pdks: PdkInfo[];
@@ -57,8 +59,11 @@ interface State {
   tutorial: boolean;
   saveState: "saved" | "saving" | "unsaved" | "error";
   toast: string | null;
-  /** Bumped to ask the canvas to zoom to fit / to a point. */
-  viewRequest: { n: number; at?: { x: number; y: number } };
+  /** Bumped to ask the canvas to zoom to fit, to a point, or in/out by a factor. */
+  viewRequest: { n: number; at?: { x: number; y: number }; zoom?: number };
+  ribbonTab: RibbonTab;
+  grid: boolean;
+  browserOpen: boolean;
 }
 
 const emptySim: SimState = { status: "idle", cellId: null, plots: [], error: null, netlist: "", log: "", seconds: 0, stale: false };
@@ -94,6 +99,9 @@ export const useApp = create<State>(() => ({
   saveState: "saved",
   toast: null,
   viewRequest: { n: 0 },
+  ribbonTab: "draw",
+  grid: true,
+  browserOpen: true,
 }));
 
 const get = useApp.getState;
@@ -185,6 +193,8 @@ export const actions = {
     try {
       localStorage.setItem("latchworks.theme", theme);
     } catch {}
+    // Before any component redraws, so canvases read the new colours.
+    document.documentElement.dataset.theme = theme;
     set({ theme });
   },
 
@@ -425,6 +435,10 @@ export const actions = {
 
   zoomTo(at?: { x: number; y: number }) {
     set((s) => ({ viewRequest: { n: s.viewRequest.n + 1, at } }));
+  },
+
+  zoomBy(factor: number) {
+    set((s) => ({ viewRequest: { n: s.viewRequest.n + 1, zoom: factor } }));
   },
 };
 

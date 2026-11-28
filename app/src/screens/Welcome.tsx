@@ -136,19 +136,15 @@ export function Welcome() {
           </div>
           <div>
             <h1>Latchworks</h1>
-            <p className="lead">Draw a transistor circuit. See what it does.</p>
+            <p className="lead">Integrated-circuit design for open-source PDKs. Schematic, checks, simulation and waveforms in one place.</p>
           </div>
           <button className="icon theme" title="Switch theme" onClick={() => actions.setTheme(theme === "dark" ? "light" : "dark")}><Icon name={theme === "dark" ? "sun" : "moon"} /></button>
         </div>
         {bootError && <p className="form-error">Latchworks could not start its engine: {bootError}</p>}
         <div className="start-cards">
-          <button className="start primary-card" onClick={() => setMode("tutorial")}>
-            <b>Start the 5-minute tutorial</b>
-            <span>Build an inverter and simulate it, step by step.</span>
-          </button>
-          <button className="start" onClick={() => setMode("new")}>
+          <button className="start primary-card" onClick={() => setMode("new")}>
             <b>New project</b>
-            <span>Pick a process and start with an empty sheet.</span>
+            <span>Pick a process and start a design.</span>
           </button>
           {canBrowseFolders ? (
             <button className="start" onClick={browse}>
@@ -161,6 +157,10 @@ export function Welcome() {
               <span className="field-input"><input placeholder="Folder path" value={path} onChange={(e) => setPath(e.target.value)} onKeyDown={(e) => e.key === "Enter" && path && open(path)} /><button className="ghost" disabled={!path} onClick={() => open(path)}>Open</button></span>
             </div>
           )}
+          <button className="start" onClick={() => setMode("tutorial")}>
+            <b>Take the guided tour</b>
+            <span>New here? Build and simulate an inverter in five minutes.</span>
+          </button>
         </div>
         {error && <p className="form-error">{error}</p>}
         {list.length > 0 && (

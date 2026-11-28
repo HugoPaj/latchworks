@@ -1,4 +1,4 @@
-// Right panel: properties of the selection, edited with typed fields and the PDK's limits.
+// Floating panel: properties of the selection, edited with typed fields and the PDK's limits.
 
 import type { Pdk } from "../../../core/pdk.ts";
 import { updatePart } from "../model/edit.ts";
@@ -178,28 +178,17 @@ export function Properties() {
       </>
     ) : null;
   } else {
-    const sim = d.cell.sim;
-    const setSim = (patch: Partial<typeof sim>) => actions.edit((c) => ({ ...c, sim: { ...c.sim, ...patch } }), "sim");
-    body = (
-      <>
-        <h3>Simulation</h3>
-        <label className="check"><input type="checkbox" checked={sim.tran} onChange={(e) => setSim({ tran: e.target.checked })} />Over time (transient)</label>
-        {sim.tran && (
-          <>
-            <NumberField label="Simulate for" mode="eng" unit="s" value={sim.stop} min={1e-12} onChange={(stop) => setSim({ stop, step: Math.min(sim.step, stop / 50) })} />
-            <NumberField label="Time step" mode="eng" unit="s" value={sim.step} min={1e-15} max={sim.stop} onChange={(step) => setSim({ step })} />
-          </>
-        )}
-        <label className="check"><input type="checkbox" checked={sim.op} onChange={(e) => setSim({ op: e.target.checked })} />Steady state (DC operating point)</label>
-        <p className="muted small">The operating point writes the resting voltage on every net.</p>
-        <h3 className="gap">Process</h3>
-        <div className="kv"><span>PDK</span><b>{pdk.manifest.name}</b></div>
-        <div className="kv"><span>Node</span><b>{pdk.manifest.node}</b></div>
-        <div className="kv"><span>Supply</span><b>{pdk.supplies[pdk.defaultSupply].nominal} V</b></div>
-        <div className="kv"><span>Version</span><b>{project.pdk.version}</b></div>
-        <p className="muted small">Select a part or a wire to edit it.</p>
-      </>
-    );
+    return null;
   }
-  return <aside className="props" aria-label="Properties">{body}</aside>;
+  if (!body) return null;
+  return (
+    <aside className="props card" aria-label="Properties">
+      <div className="card-head">
+        <b>Properties</b>
+        <button className="x" title="Close (Esc)" aria-label="Close properties" onClick={() => actions.select([], [])}>×</button>
+      </div>
+      <div className="props-body">{body}</div>
+    </aside>
+  );
+
 }

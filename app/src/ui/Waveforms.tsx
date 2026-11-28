@@ -271,6 +271,19 @@ export function Waveforms() {
     await (await backend()).saveFile(`${cellName}-waveforms.csv`, rows.join("\n") + "\n", dir ?? undefined);
   }
 
+  // The ribbon and the File menu export through here.
+  const exporters = useRef({ png: exportPng, csv: exportCsv, ready: false });
+  exporters.current = { png: exportPng, csv: exportCsv, ready: !!tran && !!time };
+  useEffect(() => {
+    const onExport = (e: Event) => {
+      if (!exporters.current.ready) return;
+      e.preventDefault();
+      void exporters.current[(e as CustomEvent<"png" | "csv">).detail]();
+    };
+    window.addEventListener("latchworks:export-waves", onExport);
+    return () => window.removeEventListener("latchworks:export-waves", onExport);
+  }, []);
+
   if (sim.status === "error" && sim.error) {
     return (
       <div className="wave-empty">
