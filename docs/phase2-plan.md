@@ -1,5 +1,7 @@
 # Phase 2 plan (MVP), for approval
 
+> Approved and built. This is the plan as written before the work; the README describes what exists.
+
 Nothing here is built yet. The engine layer from the spike (`core/`, `pdks/`) is the
 foundation it sits on.
 

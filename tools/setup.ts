@@ -151,7 +151,9 @@ async function installNgspice(): Promise<void> {
     // the autotools files (which would need automake installed).
     const noRegen = ["ACLOCAL=:", "AUTOCONF=:", "AUTOMAKE=:", "AUTOHEADER=:", "MAKEINFO=:"];
     run("make", ["-j8", ...noRegen], { cwd: build });
-    run("make", ["install-strip", ...noRegen], { cwd: build });
+    run("make", ["install", ...noRegen], { cwd: build });
+    // Smaller download. (macOS `strip` refuses some of ngspice's files, so Linux only.)
+    if (process.platform === "linux") run("strip", [join(dir, "bin", "ngspice")]);
     rmSync(src, { recursive: true, force: true });
   }
   console.log(`ngspice ${NGSPICE_VERSION}: installed to ${dir}`);

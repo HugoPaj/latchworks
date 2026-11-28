@@ -1,0 +1,72 @@
+# Building Latchworks
+
+The installers are built by GitHub Actions ([`.github/workflows/build.yml`](../.github/workflows/build.yml))
+on Windows, macOS and Linux. Every run also installs the result and checks that it
+simulates on all three PDKs, so the workflow file is the exact, tested recipe. This
+page explains the same steps for building on your own machine.
+
+## What you need
+
+All systems: [Node.js](https://nodejs.org) 24 or newer and [Rust](https://rustup.rs) (stable).
+
+| System | Also needed |
+|---|---|
+| Windows 10/11 | Microsoft C++ Build Tools (for Rust), 7-Zip on the PATH, and MinGW-w64 `gcc` on the PATH (only used to link the IHP simulator plug-in). WebView2 is part of Windows 11. |
+| macOS 11+ | Xcode command line tools (`xcode-select --install`). |
+| Linux | A C toolchain, `bison`, `flex`, the LLVM 18 runtime, and the WebKitGTK 4.1 development files. Ubuntu 24.04: `sudo apt install build-essential bison flex libllvm18 libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf`. |
+
+## Steps
+
+```
+npm run setup            # ngspice, PDK model files, simulator plug-ins (checksum-pinned)
+npm test                 # unit tests
+npm run test:engine      # simulations on every PDK package
+
+cd app
+npm ci
+node ../tools/bundle.ts  # copy ngspice and the PDK packages into app/src-tauri/resources
+npx tauri build          # installers appear in app/src-tauri/target/release/bundle/
+```
+
+`npm run setup` downloads into `~/.cache/latchworks` (`%USERPROFILE%\.cache\latchworks`
+on Windows; override with `LATCHWORKS_CACHE`):
+
+- **Windows:** the official ngspice 47 build is downloaded and unpacked.
+- **macOS and Linux:** ngspice 47 is compiled from the official source archive, with
+  options chosen so the program needs only the system's standard libraries. This takes
+  a few minutes the first time.
+- The IHP plug-in is compiled with OpenVAF-Reloaded, which is downloaded for the
+  current system.
+
+What comes out:
+
+| System | Installer | Notes |
+|---|---|---|
+| Windows | `bundle/nsis/Latchworks_<version>_x64-setup.exe` | Installs for the current user, no administrator rights. Not code-signed yet, so Windows SmartScreen shows "Windows protected your PC": choose **More info**, then **Run anyway**. |
+| macOS | `bundle/dmg/Latchworks_<version>_aarch64.dmg` | Built for the Mac it is built on (Apple silicon in CI). Not notarised yet: the first time, right-click the app and choose **Open**, or run `xattr -dr com.apple.quarantine /Applications/Latchworks.app`. |
+| Linux | `bundle/deb/*.deb`, `bundle/rpm/*.rpm`, `bundle/appimage/*.AppImage` | Built on Ubuntu 24.04, so they need glibc 2.39 or newer and WebKitGTK 4.1. |
+
+## Checking a build
+
+```
+node tools/ci-check.ts <path to the latchworks program>
+```
+
+runs the two checks CI runs: `latchworks --selftest <report.json>` (the bundled ngspice
+simulates a NAND2 with every bundled PDK, no window), and a window check where the real
+app creates a project per PDK, builds an inverter and a NAND2 block test bench,
+simulates them, and saves and re-opens the project. On Linux without a display, wrap
+it in `xvfb-run -a`.
+
+## Working on the app
+
+```
+cd app
+npm run backend    # terminal 1: small local server that runs ngspice from ~/.cache/latchworks
+npm run dev        # terminal 2: the UI at http://localhost:5173 in any browser
+npx tauri dev      # or: the UI in the real desktop window (after `node ../tools/bundle.ts`)
+bash test/run-e2e.sh   # drives the tutorial with a headless Chrome on every PDK
+```
+
+`app/src/bridge.ts` is the only file that talks to a backend; it uses the Rust
+commands inside the desktop app and the local server in a browser.
