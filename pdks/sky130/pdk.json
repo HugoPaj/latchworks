@@ -264,6 +264,10 @@
         "default": 27,
         "min": -40,
         "max": 125
+      },
+      "monteCarlo": {
+        "varies": "device mismatch, at the selected corner",
+        "replace": [["mc_mm_switch=0", "mc_mm_switch=1"]]
       }
     }
   },

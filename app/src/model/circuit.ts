@@ -1,6 +1,7 @@
 // Schematic cell -> PDK-agnostic circuit for the netlister, including blocks as subcircuits.
 
 import type { BlockInstance, Circuit, DeviceInstance, Instance, SourceInstance, Subcircuit, Value } from "../../../core/netlist.ts";
+import { toAnalyses } from "./analyses.ts";
 import { connectivity, type Connectivity } from "./connectivity.ts";
 import { cellPorts, supplyNetName, type Env } from "./symbols.ts";
 import type { Cell, Volt } from "./types.ts";
@@ -67,9 +68,10 @@ export function toCircuit(cell: Cell, env: Env): { circuit: Circuit; conn: Conne
     top.push({ id: `supply_${key}`, source: "voltage", conn: { p: supplyNetName(key, env.pdk), n: "0" }, dc: { supply: key } });
   }
 
-  const analyses: Circuit["analyses"] = [];
-  if (cell.sim.op) analyses.push({ type: "op" });
-  if (cell.sim.tran) analyses.push({ type: "tran", step: cell.sim.step, stop: cell.sim.stop });
+  const { analyses, options, acInput } = toAnalyses(cell.sim);
+  // The AC analysis puts a 1 V small-signal stimulus on its input source, unless the
+  // source already carries one of its own.
+  const stimulated = acInput ? top.map((i) => ("source" in i && i.id === acInput && !i.ac ? { ...i, ac: { mag: 1, phase: 0 } } : i)) : top;
 
   return {
     conn,
@@ -79,8 +81,9 @@ export function toCircuit(cell: Cell, env: Env): { circuit: Circuit; conn: Conne
       ground: "0",
       globals: [...supplies].map((k) => supplyNetName(k, env.pdk)),
       subcircuits,
-      instances: top,
+      instances: stimulated,
       analyses,
+      ...(options ? { options } : {}),
     },
   };
 }

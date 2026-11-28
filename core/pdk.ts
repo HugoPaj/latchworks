@@ -74,6 +74,12 @@ export interface Pdk {
       corners: Record<string, { label: string; lines: string[] }>;
       defaultCorner: string;
       temperature: { default: number; min: number; max: number };
+      /**
+       * How to switch the models to statistical (Monte Carlo) mode; absent when the
+       * bundled models cannot do it. `lines` replace the corner's lines (the run is then
+       * not tied to the selected corner); `replace` is applied to whichever lines are used.
+       */
+      monteCarlo?: { varies: string; lines?: string[]; replace?: [string, string][] };
     };
   };
   /** Optional mapping used by the xschem exporter. */

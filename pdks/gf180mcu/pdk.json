@@ -238,6 +238,13 @@
         "default": 27,
         "min": -40,
         "max": 125
+      },
+      "monteCarlo": {
+        "varies": "process and device mismatch, around the typical process (the corner is not used)",
+        "lines": [
+          ".param sw_stat_global=1 sw_stat_mismatch=1 mc_skew=3 res_mc_skew=3 cap_mc_skew=3 fnoicor=0",
+          ".lib \"{models}/sm141064.spice\" statistical"
+        ]
       }
     }
   },

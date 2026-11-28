@@ -5,6 +5,7 @@ import { backend } from "./bridge.ts";
 import { buildNetlist } from "../../core/netlist.ts";
 import { toCircuit } from "./model/circuit.ts";
 import { exportXschem } from "./model/xschem.ts";
+import { setupOpen, type SetupTab } from "./model/analyses.ts";
 import type { Part } from "./model/types.ts";
 import type { IconName } from "./ui/Icon.tsx";
 import { actions, derived, pdkOf, useApp, type Tool } from "./store.ts";
@@ -60,6 +61,11 @@ function placeKind(kind: Parameters<typeof protoFor>[0]) {
   if (pdk) startPlacing(protoFor(kind, pdk));
 }
 
+/** Opens the simulation settings on one tab. */
+function openSetup(tab: SetupTab) {
+  setupOpen.tab = tab;
+  useApp.setState({ modal: "sim-setup" });
+}
 const plain = (key: string) => (e: KeyboardEvent) => !e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === key;
 const ctrl = (key: string, shift = false) => (e: KeyboardEvent) => (e.ctrlKey || e.metaKey) && e.shiftKey === shift && e.key.toLowerCase() === key;
 
@@ -151,7 +157,13 @@ export const commands: Command[] = [
 
   { id: "simulate", group: "Simulate", label: "Simulate", short: "Simulate", icon: "run", hint: "Run the analyses and plot the results", keys: "F5", match: (e) => e.key === "F5" || ((e.ctrlKey || e.metaKey) && e.key === "Enter"), run: () => void actions.simulate() },
   { id: "autorun", group: "Simulate", label: "Live: re-run after every change (on/off)", short: "Live", icon: "live", hint: "Simulate again after every change", run: () => useApp.setState((s) => ({ autoRun: !s.autoRun })) },
-  { id: "sim-setup", group: "Simulate", label: "Analyses: transient and operating point", short: "Analyses", icon: "setup", hint: "Choose what to simulate and for how long", run: () => useApp.setState({ modal: "sim-setup" }) },
+  { id: "sim-setup", group: "Simulate", label: "Analyses: choose what to simulate", short: "Analyses", icon: "setup", hint: "Choose the analyses to run and set each one up", run: () => useApp.setState({ modal: "sim-setup" }) },
+  { id: "sim-dc", group: "Simulate", label: "DC sweep: step a source or the temperature", short: "DC sweep", icon: "simDc", hint: "Step a source or the temperature and plot the result", run: () => openSetup("dc") },
+  { id: "sim-ac", group: "Simulate", label: "AC: gain and phase against frequency", short: "AC", icon: "simAc", hint: "Gain and phase against frequency", run: () => openSetup("ac") },
+  { id: "sim-noise", group: "Simulate", label: "Noise: noise density against frequency", short: "Noise", icon: "simNoise", hint: "Noise at an output against frequency", run: () => openSetup("noise") },
+  { id: "sim-sweep", group: "Simulate", label: "Parameter sweep: repeat the analyses over a range", short: "Sweep", icon: "simSweep", hint: "Repeat the analyses while stepping a device size, a source or the temperature", run: () => openSetup("sweep") },
+  { id: "sim-mc", group: "Simulate", label: "Monte Carlo: repeat with random process variation", short: "Monte Carlo", icon: "simMc", hint: "Repeat the analyses with random process variation", run: () => openSetup("mc") },
+  { id: "sim-options", group: "Simulate", label: "Simulator options: tolerances and integration method", short: "Options", icon: "simOptions", hint: "Tolerances, integration method and time step limit", run: () => openSetup("options") },
   { id: "probe", group: "Simulate", label: "Probe: click nets to plot them", short: "Probe", icon: "probe", hint: "Click wires to add them to the plot", keys: "T", match: plain("t"), run: () => actions.setTool({ type: "probe" }) },
   { id: "checks", group: "Simulate", label: "Show design checks", short: "Checks", icon: "checks", hint: "List what is wrong and how to fix it", run: () => useApp.setState({ bottomTab: "checks", bottomOpen: true }) },
   { id: "waves", group: "Simulate", label: "Show waveforms", short: "Waveforms", icon: "waves", run: () => useApp.setState({ bottomTab: "waves", bottomOpen: true }) },

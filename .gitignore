@@ -1,8 +1,8 @@
-node_modules/
+node_modules
 .cache/
 results/
 *.raw
-app/src-tauri/resources/
+app/src-tauri/resources
 app/src-tauri/target/
 app/src-tauri/gen/
-app/dist/
+app/dist

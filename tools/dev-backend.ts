@@ -90,7 +90,7 @@ const handlers: Record<string, Handler> = {
         ok: true,
         seconds: r.seconds,
         log: r.log,
-        plots: r.plots.map((p) => ({ name: p.name, vars: p.variables, data: p.data.map((d) => Array.from(d)) })),
+        plots: r.plots.map((p) => ({ name: p.name, vars: p.variables, data: p.data.map((d) => Array.from(d)), ...(p.imag ? { imag: p.imag.map((d) => Array.from(d)) } : {}) })),
       };
     } catch (e) {
       if (e instanceof SimulationError) return { ok: false, message: e.message, log: e.log };

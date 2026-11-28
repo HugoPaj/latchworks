@@ -1,12 +1,14 @@
-// Parser for ngspice binary raw files (real-valued plots).
+// Parser for ngspice binary raw files (real plots, and complex ones from AC analysis).
 
 export interface Plot {
   title: string;
   name: string;
   variables: { name: string; type: string }[];
   points: number;
-  /** One Float64Array per variable, in the order of `variables`. */
+  /** One Float64Array per variable, in the order of `variables`. For complex plots, the real parts. */
   data: Float64Array[];
+  /** Imaginary parts, present only for complex plots (AC analysis). */
+  imag?: Float64Array[];
 }
 
 export function parseRaw(buf: Buffer): Plot[] {
@@ -21,7 +23,9 @@ export function parseRaw(buf: Buffer): Plot[] {
       return line ? line.slice(key.length + 1).trim() : "";
     };
     const flags = field("Flags");
-    if (!/\breal\b/.test(flags)) throw new Error(`Unsupported raw file flags: ${flags}`);
+    const complex = /\bcomplex\b/.test(flags);
+    if (!complex && !/\breal\b/.test(flags)) throw new Error(`Unsupported raw file flags: ${flags}`);
+    const width = complex ? 16 : 8;
     const nVars = Number(field("No. Variables"));
     const nPoints = Number(field("No. Points"));
     const varStart = header.findIndex((l) => l.startsWith("Variables:"));
@@ -30,14 +34,18 @@ export function parseRaw(buf: Buffer): Plot[] {
       return { name: name.toLowerCase(), type };
     });
     const start = marker + "Binary:\n".length;
-    const end = start + nVars * nPoints * 8;
+    const end = start + nVars * nPoints * width;
     if (end > buf.length) throw new Error("Raw file is truncated");
     const data = variables.map(() => new Float64Array(nPoints));
+    const imag = complex ? variables.map(() => new Float64Array(nPoints)) : undefined;
     let off = start;
     for (let p = 0; p < nPoints; p++) {
-      for (let v = 0; v < nVars; v++, off += 8) data[v][p] = buf.readDoubleLE(off);
+      for (let v = 0; v < nVars; v++, off += width) {
+        data[v][p] = buf.readDoubleLE(off);
+        if (imag) imag[v][p] = buf.readDoubleLE(off + 8);
+      }
     }
-    plots.push({ title: field("Title"), name: field("Plotname"), variables, points: nPoints, data });
+    plots.push({ title: field("Title"), name: field("Plotname"), variables, points: nPoints, data, ...(imag ? { imag } : {}) });
     pos = end;
   }
   if (plots.length === 0) throw new Error("No plots found in raw file");

@@ -205,6 +205,41 @@ assert.equal(await cellText("Period"), "10 ns");
   await page.getByRole("tab", { name: "Draw" }).click();
 }
 
+// AC analysis: bias the input at half the supply, switch AC on in the settings dialog
+// (opened on its tab from the ribbon) and read the gain and phase plot.
+{
+  await page.evaluate(`(() => {
+    const { useApp, actions } = window.latchworks;
+    const s = useApp.getState();
+    const plot = s.sim.plots.find(p => p.vars[0].name === "time");
+    const vdd = Math.max(...plot.data[plot.vars.findIndex(v => v.name === "v(a)")]);
+    actions.edit(c => ({ ...c, parts: c.parts.map(p => p.kind === "vsource" ? { ...p, wave: { type: "dc", v: Number((vdd / 2).toFixed(3)) } } : p) }), "e2e");
+  })()`);
+  await page.getByRole("tab", { name: "Simulate" }).click();
+  await page.locator('[data-tut-id="rb-sim-ac"]').click();
+  await page.locator(".sim-enable input").check();
+  assert.equal(await state<boolean>("(s, c) => c.sim.ac.on"), true);
+  await page.locator(".sim-grid input").first().waitFor();
+  await shot("9-ac-setup");
+  await page.locator(".dialog-foot .primary").click();
+  const acTab = page.locator(".wave-views button", { hasText: /^AC$/ });
+  await acTab.waitFor({ timeout: 30_000 });
+  await acTab.click();
+  const gain = await cellText("Low-freq gain");
+  const bandwidth = await cellText("−3 dB bandwidth");
+  assert.match(gain, /^-?[\d.]+ dB$/, `low-frequency gain is a figure in dB: ${gain}`);
+  assert.match(bandwidth, /Hz$/, `the bandwidth is a frequency: ${bandwidth}`);
+  const ac = await state<{ complex: boolean; points: number; first: number; last: number }>(`(s) => {
+    const p = s.sim.plots.find(p => p.name === "AC Analysis");
+    return { complex: !!p.imag, points: p.data[0].length, first: p.data[0][0], last: p.data[0][p.data[0].length - 1] };
+  }`);
+  assert.ok(ac.complex && ac.points > 100 && ac.first === 1 && Math.abs(ac.last / 10e9 - 1) < 1e-9, `AC data is complex from 1 Hz to 10 GHz: ${JSON.stringify(ac)}`);
+  const box = (await page.locator(".wave-canvas").boundingBox())!;
+  await page.locator(".wave-canvas").click({ position: { x: box.width * 0.5, y: 80 } });
+  await page.mouse.move(box.x + box.width * 0.7, box.y + box.height * 0.4);
+  await shot("10-ac");
+}
+
 // The project is saved as readable files in the chosen folder.
 await page.waitForTimeout(1200);
 const folder = join(dir, "my-first-inverter");
