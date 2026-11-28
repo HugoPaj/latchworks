@@ -2,8 +2,12 @@
 // use the eye to plot a net.
 
 import { useState, type ReactNode } from "react";
+import { deviceSummary } from "../../../core/pdk.ts";
+import { passiveSummary, PASSIVE_DEFAULT, waveSummary } from "../model/symbols.ts";
+import { isPassive, isSource } from "../model/types.ts";
 import { actions, derived, useApp } from "../store.ts";
 import { Icon, type IconName } from "./Icon.tsx";
+import { DEVICE_ICON } from "./Ribbon.tsx";
 
 /** Rows shown in a folder before "Show all": a sheet can hold thousands of parts and nets. */
 const FOLDER_ROWS = 200;
@@ -62,8 +66,16 @@ export function Browser() {
     </button>
   );
   const kindOf = (id?: string) => pdk.devices.find((x) => x.id === id);
-  const devices = parts.filter((p) => p.kind === "device");
-  const sources = parts.filter((p) => p.kind === "vsource");
+  const isTransistor = (id?: string) => ["nmos", "pmos", "npn", "pnp"].includes(kindOf(id)?.kind ?? "nmos");
+  const devices = parts.filter((p) => p.kind === "device" && isTransistor(p.device));
+  // Resistors, capacitors and diodes: the PDK's own and the ideal ones, together.
+  const passives = parts.filter((p) => (p.kind === "device" && !isTransistor(p.device)) || isPassive(p.kind));
+  const sources = parts.filter((p) => isSource(p.kind));
+  const deviceRow = (p: (typeof parts)[number]) => {
+    const dev = kindOf(p.device);
+    return row(p.id, dev ? DEVICE_ICON[dev.kind] : "nmos", p.name, dev ? deviceSummary(dev, p.params) : "missing");
+  };
+  const sourceIcon = (p: (typeof parts)[number]): IconName => (p.kind === "isource" ? "isource" : p.wave?.type === "pulse" ? "pulse" : p.wave?.type === "sine" ? "sine" : p.wave?.type === "pwl" ? "pwl" : "dc");
   const pins = parts.filter((p) => p.kind === "pin");
   const blocks = parts.filter((p) => p.kind === "block");
   const nets = d.conn.nets.filter((n) => n.pins.length + n.wires.length > 1 || n.named);
@@ -94,10 +106,17 @@ export function Browser() {
           ))}
         </Folder>
         <Folder label="Transistors" count={devices.length} open>
-          {devices.map((p) => row(p.id, kindOf(p.device)?.kind === "pmos" ? "pmos" : "nmos", p.name, `${p.params?.w ?? kindOf(p.device)?.params.w?.default ?? ""}/${p.params?.l ?? kindOf(p.device)?.params.l?.default ?? ""}`))}
+          {devices.map(deviceRow)}
         </Folder>
+        {passives.length > 0 && (
+          <Folder label="Passives and diodes" count={passives.length} open>
+            {passives.map((p) =>
+              p.kind === "device" ? deviceRow(p) : row(p.id, p.kind as "res" | "cap" | "ind", p.name, passiveSummary(p.kind as "res" | "cap" | "ind", p.value ?? PASSIVE_DEFAULT[p.kind as "res" | "cap" | "ind"])),
+            )}
+          </Folder>
+        )}
         <Folder label="Sources" count={sources.length} open>
-          {sources.map((p) => row(p.id, p.wave?.type === "pulse" ? "pulse" : "dc", p.name, p.wave?.type === "pulse" ? "pulse" : "DC"))}
+          {sources.map((p) => row(p.id, sourceIcon(p), p.name, waveSummary(p.wave, pdk, p.kind === "isource" ? "A" : "V")))}
         </Folder>
         {blocks.length > 0 && (
           <Folder label="Blocks" count={blocks.length} open>

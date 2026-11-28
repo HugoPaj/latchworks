@@ -1,10 +1,10 @@
 // Schematic cell -> PDK-agnostic circuit for the netlister, including blocks as subcircuits.
 
-import type { BlockInstance, Circuit, DeviceInstance, Instance, SourceInstance, Subcircuit, Value } from "../../../core/netlist.ts";
+import type { BlockInstance, Circuit, DeviceInstance, Instance, PassiveInstance, SourceInstance, Subcircuit, Value } from "../../../core/netlist.ts";
 import { toAnalyses } from "./analyses.ts";
 import { connectivity, type Connectivity } from "./connectivity.ts";
-import { cellPorts, supplyNetName, type Env } from "./symbols.ts";
-import type { Cell, Volt } from "./types.ts";
+import { cellPorts, PASSIVE_DEFAULT, supplyNetName, type Env } from "./symbols.ts";
+import { isSource, type Cell, type Volt } from "./types.ts";
 
 const value = (v: Volt): Value => v;
 
@@ -27,15 +27,26 @@ function instances(cell: Cell, env: Env, conn: Connectivity, withSources: boolea
   for (const part of cell.parts) {
     if (part.kind === "device") {
       const dev = env.pdk.devices.find((d) => d.id === part.device);
-      if (!dev) throw new Error(`${part.name} uses a transistor that ${env.pdk.manifest.name} does not have.`);
+      if (!dev) throw new Error(`${part.name} uses a device that ${env.pdk.manifest.name} does not have.`);
       const inst: DeviceInstance = { id: part.name, device: dev.id, conn: {}, params: part.params };
       for (const pin of dev.pins) inst.conn[pin.name] = netOf(part.id, pin.name);
       out.push(inst);
-    } else if (part.kind === "vsource" && withSources) {
+    } else if (isSource(part.kind) && withSources) {
       const w = part.wave ?? { type: "dc", v: 0 };
-      const inst: SourceInstance = { id: part.name, source: "voltage", conn: { p: netOf(part.id, "p"), n: netOf(part.id, "n") } };
+      const inst: SourceInstance = { id: part.name, source: part.kind === "isource" ? "current" : "voltage", conn: { p: netOf(part.id, "p"), n: netOf(part.id, "n") } };
       if (w.type === "dc") inst.dc = value(w.v);
-      else inst.pulse = { v1: value(w.v1), v2: value(w.v2), delay: w.delay, rise: w.rise, fall: w.fall, width: w.width, period: w.period };
+      else if (w.type === "pulse") inst.pulse = { v1: value(w.v1), v2: value(w.v2), delay: w.delay, rise: w.rise, fall: w.fall, width: w.width, period: w.period };
+      else if (w.type === "sine") inst.sine = { offset: value(w.offset), amplitude: w.amplitude, freq: w.freq, delay: w.delay, damping: w.damping, phase: w.phase };
+      else inst.pwl = w.points;
+      if (part.ac && part.ac.mag !== 0) inst.ac = { mag: part.ac.mag, phase: part.ac.phase };
+      out.push(inst);
+    } else if (part.kind === "res" || part.kind === "cap" || part.kind === "ind") {
+      const inst: PassiveInstance = {
+        id: part.name,
+        passive: part.kind === "res" ? "r" : part.kind === "cap" ? "c" : "l",
+        conn: { p: netOf(part.id, "p"), n: netOf(part.id, "n") },
+        value: part.value ?? PASSIVE_DEFAULT[part.kind],
+      };
       out.push(inst);
     } else if (part.kind === "block") {
       const child = env.project.cells.find((c) => c.id === part.cell)!;

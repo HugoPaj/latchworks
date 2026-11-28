@@ -6,7 +6,7 @@ import type { Net } from "../model/connectivity.ts";
 import { junctions } from "../model/connectivity.ts";
 import { addWires, moveSelection } from "../model/edit.ts";
 import { drawPart, partBox, partPins, toWorld as partToWorld, type Box, type Colors, type Env } from "../model/symbols.ts";
-import { snap, type Cell, type Part, type Wire } from "../model/types.ts";
+import { isElectrical, snap, type Cell, type Part, type Wire } from "../model/types.ts";
 import { actions, derived, simData, useApp } from "../store.ts";
 import { traceColor } from "../ui/colors.ts";
 import { drawPresence } from "../collab/presence.ts";
@@ -376,7 +376,7 @@ export function SchematicCanvas() {
       // Pins: open ones are shown as hollow squares so loose ends are obvious.
       if (!dragging) {
         for (const part of cell.parts) {
-          if (part.kind !== "device" && part.kind !== "vsource" && part.kind !== "block") continue;
+          if (!isElectrical(part.kind)) continue;
           const b = boxOf(part, env);
           if (!inView(b.x1, b.y1, b.x2, b.y2)) continue;
           for (const p of pinsOf(part, env)) {

@@ -4,12 +4,23 @@
 
 import { canUseAsBlock } from "../model/edit.ts";
 import { cellPorts } from "../model/symbols.ts";
-import { command, startPlacing } from "../shortcuts.ts";
+import type { DeviceKind } from "../../../core/pdk.ts";
+import { command, deviceProto, startPlacing } from "../shortcuts.ts";
 import { actions, derived, useApp, type RibbonTab } from "../store.ts";
 import { Dropdown } from "./Dropdown.tsx";
-import { Icon } from "./Icon.tsx";
+import { Icon, type IconName } from "./Icon.tsx";
 
-type Special = "devices" | "blocks" | "corner";
+type Special = "devices" | "sources" | "blocks" | "corner";
+
+/** Icon and menu heading for each kind of PDK device. */
+export const DEVICE_ICON: Record<DeviceKind, IconName> = { nmos: "nmos", pmos: "pmos", resistor: "res", capacitor: "cap", diode: "diode", npn: "npn", pnp: "pnp" };
+const DEVICE_GROUPS: { title: string; kinds: DeviceKind[] }[] = [
+  { title: "Transistors (MOS)", kinds: ["nmos", "pmos"] },
+  { title: "Bipolar transistors", kinds: ["npn", "pnp"] },
+  { title: "Resistors", kinds: ["resistor"] },
+  { title: "Capacitors", kinds: ["capacitor"] },
+  { title: "Diodes", kinds: ["diode"] },
+];
 interface Group {
   label: string;
   items: (string | { special: Special })[];
@@ -21,7 +32,9 @@ const TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
     label: "Draw",
     groups: [
       { label: "Transistors", items: ["nmos", "pmos", { special: "devices" }] },
-      { label: "Sources", items: ["pulse", "dc"] },
+      { label: "Passives", items: ["res", "cap", "ind"] },
+      // Current sources and the piecewise-linear source are in the All Sources menu, so the tab fits one row.
+      { label: "Sources", items: ["pulse", "dc", "sine", { special: "sources" }] },
       { label: "Power", items: ["vdd", "gnd"] },
       { label: "Connect", items: ["wire", "label", "in", "out"] },
       { label: "Hierarchy", items: [{ special: "blocks" }, "new-cell"] },
@@ -87,6 +100,8 @@ function Button({ id }: { id: string }) {
     (id === "pmos" && placing?.kind === "device" && placing.device === pdk?.defaultDevices.pmos) ||
     (id === "pulse" && placing?.kind === "vsource" && placing.wave?.type === "pulse") ||
     (id === "dc" && placing?.kind === "vsource" && placing.wave?.type === "dc") ||
+    (id === "sine" && placing?.kind === "vsource" && placing.wave?.type === "sine") ||
+    ((id === "res" || id === "cap" || id === "ind") && placing?.kind === id) ||
     (id === "vdd" && placing?.kind === "vdd") ||
     (id === "gnd" && placing?.kind === "gnd") ||
     (id === "label" && placing?.kind === "label") ||
@@ -126,15 +141,49 @@ function Devices() {
   if (!pdk) return null;
   const placing = tool.type === "place" ? tool.proto.device : undefined;
   return (
-    <Dropdown className="rb-btn" title={`Every transistor in ${pdk.manifest.name}`} button={<><Icon name="chip" /><span>All Devices <Icon name="down" size={10} /></span></>}>
+    <Dropdown className="rb-btn" title={`Every device in ${pdk.manifest.name}: transistors, resistors, capacitors, diodes`} button={<><Icon name="chip" /><span>All Devices <Icon name="down" size={10} /></span></>}>
+      {(close) => (
+        <div className="menu-scroll">
+          {DEVICE_GROUPS.map((group) => {
+            const devices = pdk.devices.filter((dev) => group.kinds.includes(dev.kind));
+            if (devices.length === 0) return null;
+            return (
+              <div key={group.title}>
+                <p className="menu-title">{group.title} · {pdk.manifest.name}</p>
+                {devices.map((dev) => (
+                  <button key={dev.id} role="menuitem" title={dev.description} className={placing === dev.id ? "on" : ""} onClick={() => (startPlacing(deviceProto(dev)), close())}>
+                    <Icon name={DEVICE_ICON[dev.kind]} size={18} />
+                    <span className="menu-two"><b>{dev.label}</b><small>{dev.description}</small></span>
+                  </button>
+                ))}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </Dropdown>
+  );
+}
+
+function Sources() {
+  const items: [string, string[]][] = [["Voltage sources", ["dc", "pulse", "sine", "pwl"]], ["Current sources", ["idc", "ipulse", "isine", "ipwl"]]];
+  return (
+    <Dropdown className="rb-btn" title="Every kind of voltage and current source" button={<><Icon name="pwl" /><span>All Sources <Icon name="down" size={10} /></span></>}>
       {(close) => (
         <>
-          <p className="menu-title">{pdk.manifest.name} devices</p>
-          {pdk.devices.map((dev) => (
-            <button key={dev.id} role="menuitem" className={placing === dev.id ? "on" : ""} onClick={() => (startPlacing({ kind: "device", device: dev.id, rot: 0, flip: false }), close())}>
-              <Icon name={dev.kind === "pmos" ? "pmos" : "nmos"} size={18} />
-              <span className="menu-two"><b>{dev.label}</b><small>{dev.description}</small></span>
-            </button>
+          {items.map(([title, ids]) => (
+            <div key={title}>
+              <p className="menu-title">{title}</p>
+              {ids.map((id) => {
+                const c = command(id);
+                return (
+                  <button key={id} role="menuitem" onClick={() => (c.run(), close())}>
+                    <Icon name={c.icon ?? "dc"} size={18} />
+                    <span className="menu-two"><b>{c.label}</b><small>{c.hint}</small></span>
+                  </button>
+                );
+              })}
+            </div>
           ))}
         </>
       )}
@@ -219,7 +268,7 @@ export function Ribbon() {
             <div className="rb-group" key={g.label}>
               <div className="rb-items">
                 {g.items.map((it) =>
-                  typeof it === "string" ? <Button key={it} id={it} /> : it.special === "devices" ? <Devices key="devices" /> : it.special === "blocks" ? <Blocks key="blocks" /> : <Corner key="corner" />,
+                  typeof it === "string" ? <Button key={it} id={it} /> : it.special === "devices" ? <Devices key="devices" /> : it.special === "sources" ? <Sources key="sources" /> : it.special === "blocks" ? <Blocks key="blocks" /> : <Corner key="corner" />,
                 )}
               </div>
               <div className="rb-label">{g.label}</div>

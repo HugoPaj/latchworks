@@ -3,7 +3,10 @@
 import { cellPorts, partPins, type Env } from "./symbols.ts";
 import { cleanName, uid, type Cell, type Part, type Wire } from "./types.ts";
 
-export function nextName(cell: Cell, kind: Part["kind"], dir?: "in" | "out"): string {
+const PREFIX: Partial<Record<Part["kind"], string>> = { device: "M", vsource: "V", isource: "I", res: "R", cap: "C", ind: "L", block: "X" };
+
+/** `letters` overrides the usual first letter(s), e.g. "Q" for a bipolar transistor. */
+export function nextName(cell: Cell, kind: Part["kind"], dir?: "in" | "out", letters?: string): string {
   const taken = new Set(cell.parts.map((p) => p.name.toLowerCase()));
   if (kind === "pin") {
     const pool = dir === "out" ? ["y", "z", "q"] : ["a", "b", "c", "d", "e"];
@@ -14,13 +17,15 @@ export function nextName(cell: Cell, kind: Part["kind"], dir?: "in" | "out"): st
   if (kind === "label") {
     for (let i = 1; ; i++) if (!taken.has(`net${i}`)) return `net${i}`;
   }
-  const prefix = kind === "device" ? "M" : kind === "vsource" ? "V" : kind === "block" ? "X" : "";
+  const prefix = letters || (PREFIX[kind] ?? "");
   if (!prefix) return "";
   for (let i = 1; ; i++) if (!taken.has(`${prefix}${i}`.toLowerCase())) return `${prefix}${i}`;
 }
 
+/** A name such as "R?" asks for the next free name that starts with those letters (R1, R2, ...). */
 export function addPart(cell: Cell, proto: Omit<Part, "id" | "name"> & { name?: string }): { cell: Cell; part: Part } {
-  const part: Part = { ...proto, id: uid("p"), name: proto.name || nextName(cell, proto.kind, proto.dir) };
+  const letters = proto.name && /^[A-Za-z]+\?$/.test(proto.name) ? proto.name.slice(0, -1) : undefined;
+  const part: Part = { ...proto, id: uid("p"), name: letters ? nextName(cell, proto.kind, proto.dir, letters) : proto.name || nextName(cell, proto.kind, proto.dir) };
   return { cell: { ...cell, parts: [...cell.parts, part] }, part };
 }
 
@@ -124,7 +129,9 @@ export function paste(cell: Cell, clip: Clip, dx: number, dy: number): { cell: C
   const parts: string[] = [];
   for (const src of clip.parts) {
     const keepName = src.kind === "label" || src.kind === "gnd" || src.kind === "vdd";
-    const r = addPart(next, { ...src, x: src.x + dx, y: src.y + dy, name: keepName ? src.name : undefined });
+    // A copy keeps the letters of the original's name (Q1 -> Q2) and takes the next free number.
+    const numbered = /^[A-Za-z]+\d+$/.test(src.name) && src.kind !== "pin";
+    const r = addPart(next, { ...src, x: src.x + dx, y: src.y + dy, name: keepName ? src.name : numbered ? src.name.replace(/\d+$/, "?") : undefined });
     next = r.cell;
     parts.push(r.part.id);
   }

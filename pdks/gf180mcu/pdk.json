@@ -186,6 +186,1952 @@
         "vgsMax": 3.63,
         "vdsMax": 3.63
       }
+    },
+    {
+      "id": "nfet_05v0",
+      "kind": "nmos",
+      "label": "NMOS 5 V",
+      "description": "Thick-oxide n-channel transistor for the 5 V supply.",
+      "supply": "hv",
+      "pins": [
+        {
+          "name": "d",
+          "role": "drain"
+        },
+        {
+          "name": "g",
+          "role": "gate"
+        },
+        {
+          "name": "s",
+          "role": "source"
+        },
+        {
+          "name": "b",
+          "role": "bulk"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 0.5,
+          "min": 0.3,
+          "max": 100,
+          "step": 0.01
+        },
+        "l": {
+          "label": "Length",
+          "unit": "um",
+          "default": 0.6,
+          "min": 0.6,
+          "max": 50,
+          "step": 0.01
+        },
+        "nf": {
+          "label": "Fingers",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 64,
+          "step": 1,
+          "integer": true
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 1000,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.d} {pin.g} {pin.s} {pin.b} nfet_05v0 L={l}u W={w}u nf={nf} ad={int((nf+1)/2)*w/nf*0.18}p as={int((nf+2)/2)*w/nf*0.18}p pd={2*int((nf+1)/2)*(w/nf+0.18)}u ps={2*int((nf+2)/2)*(w/nf+0.18)}u nrd={0.18/w} nrs={0.18/w} sa=0 sb=0 sd=0 m={m}",
+      "ratings": {
+        "vgsMax": 5.5,
+        "vdsMax": 5.5
+      }
+    },
+    {
+      "id": "pfet_05v0",
+      "kind": "pmos",
+      "label": "PMOS 5 V",
+      "description": "Thick-oxide p-channel transistor for the 5 V supply.",
+      "supply": "hv",
+      "pins": [
+        {
+          "name": "d",
+          "role": "drain"
+        },
+        {
+          "name": "g",
+          "role": "gate"
+        },
+        {
+          "name": "s",
+          "role": "source"
+        },
+        {
+          "name": "b",
+          "role": "bulk"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 1,
+          "min": 0.3,
+          "max": 100,
+          "step": 0.01
+        },
+        "l": {
+          "label": "Length",
+          "unit": "um",
+          "default": 0.5,
+          "min": 0.5,
+          "max": 50,
+          "step": 0.01
+        },
+        "nf": {
+          "label": "Fingers",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 64,
+          "step": 1,
+          "integer": true
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 1000,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.d} {pin.g} {pin.s} {pin.b} pfet_05v0 L={l}u W={w}u nf={nf} ad={int((nf+1)/2)*w/nf*0.18}p as={int((nf+2)/2)*w/nf*0.18}p pd={2*int((nf+1)/2)*(w/nf+0.18)}u ps={2*int((nf+2)/2)*(w/nf+0.18)}u nrd={0.18/w} nrs={0.18/w} sa=0 sb=0 sd=0 m={m}",
+      "ratings": {
+        "vgsMax": 5.5,
+        "vdsMax": 5.5
+      }
+    },
+    {
+      "id": "nfet_06v0",
+      "kind": "nmos",
+      "label": "NMOS 6 V",
+      "description": "Thick-oxide n-channel transistor drawn for 6 V operation.",
+      "supply": "hv",
+      "pins": [
+        {
+          "name": "d",
+          "role": "drain"
+        },
+        {
+          "name": "g",
+          "role": "gate"
+        },
+        {
+          "name": "s",
+          "role": "source"
+        },
+        {
+          "name": "b",
+          "role": "bulk"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 0.5,
+          "min": 0.3,
+          "max": 100,
+          "step": 0.01
+        },
+        "l": {
+          "label": "Length",
+          "unit": "um",
+          "default": 0.7,
+          "min": 0.7,
+          "max": 50,
+          "step": 0.01
+        },
+        "nf": {
+          "label": "Fingers",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 64,
+          "step": 1,
+          "integer": true
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 1000,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.d} {pin.g} {pin.s} {pin.b} nfet_06v0 L={l}u W={w}u nf={nf} ad={int((nf+1)/2)*w/nf*0.18}p as={int((nf+2)/2)*w/nf*0.18}p pd={2*int((nf+1)/2)*(w/nf+0.18)}u ps={2*int((nf+2)/2)*(w/nf+0.18)}u nrd={0.18/w} nrs={0.18/w} sa=0 sb=0 sd=0 m={m}",
+      "ratings": {
+        "vgsMax": 6.6,
+        "vdsMax": 6.6
+      }
+    },
+    {
+      "id": "pfet_06v0",
+      "kind": "pmos",
+      "label": "PMOS 6 V",
+      "description": "Thick-oxide p-channel transistor drawn for 6 V operation.",
+      "supply": "hv",
+      "pins": [
+        {
+          "name": "d",
+          "role": "drain"
+        },
+        {
+          "name": "g",
+          "role": "gate"
+        },
+        {
+          "name": "s",
+          "role": "source"
+        },
+        {
+          "name": "b",
+          "role": "bulk"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 1,
+          "min": 0.3,
+          "max": 100,
+          "step": 0.01
+        },
+        "l": {
+          "label": "Length",
+          "unit": "um",
+          "default": 0.55,
+          "min": 0.55,
+          "max": 50,
+          "step": 0.01
+        },
+        "nf": {
+          "label": "Fingers",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 64,
+          "step": 1,
+          "integer": true
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 1000,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.d} {pin.g} {pin.s} {pin.b} pfet_06v0 L={l}u W={w}u nf={nf} ad={int((nf+1)/2)*w/nf*0.18}p as={int((nf+2)/2)*w/nf*0.18}p pd={2*int((nf+1)/2)*(w/nf+0.18)}u ps={2*int((nf+2)/2)*(w/nf+0.18)}u nrd={0.18/w} nrs={0.18/w} sa=0 sb=0 sd=0 m={m}",
+      "ratings": {
+        "vgsMax": 6.6,
+        "vdsMax": 6.6
+      }
+    },
+    {
+      "id": "nfet_06v0_nvt",
+      "kind": "nmos",
+      "label": "NMOS 6 V native",
+      "description": "Native (near-zero threshold) thick-oxide n-channel transistor.",
+      "supply": "hv",
+      "pins": [
+        {
+          "name": "d",
+          "role": "drain"
+        },
+        {
+          "name": "g",
+          "role": "gate"
+        },
+        {
+          "name": "s",
+          "role": "source"
+        },
+        {
+          "name": "b",
+          "role": "bulk"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 1,
+          "min": 0.8,
+          "max": 100,
+          "step": 0.01
+        },
+        "l": {
+          "label": "Length",
+          "unit": "um",
+          "default": 1.8,
+          "min": 1.8,
+          "max": 50,
+          "step": 0.01
+        },
+        "nf": {
+          "label": "Fingers",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 64,
+          "step": 1,
+          "integer": true
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 1000,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.d} {pin.g} {pin.s} {pin.b} nfet_06v0_nvt L={l}u W={w}u nf={nf} ad={int((nf+1)/2)*w/nf*0.18}p as={int((nf+2)/2)*w/nf*0.18}p pd={2*int((nf+1)/2)*(w/nf+0.18)}u ps={2*int((nf+2)/2)*(w/nf+0.18)}u nrd={0.18/w} nrs={0.18/w} sa=0 sb=0 sd=0 m={m}",
+      "ratings": {
+        "vgsMax": 6.6,
+        "vdsMax": 6.6
+      }
+    },
+    {
+      "id": "npolyf_u",
+      "kind": "resistor",
+      "label": "N+ poly resistor (about 310 ohm/sq)",
+      "description": "Unsilicided N+ polysilicon resistor, about 310 ohm per square. B is the well or substrate under it.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "p",
+          "role": "plus"
+        },
+        {
+          "name": "n",
+          "role": "minus"
+        },
+        {
+          "name": "b",
+          "role": "substrate"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 1,
+          "min": 0.8,
+          "max": 100,
+          "step": 0.01
+        },
+        "l": {
+          "label": "Length",
+          "unit": "um",
+          "default": 10,
+          "min": 1,
+          "max": 2000,
+          "step": 0.01
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 1000,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.p} {pin.n} {pin.b} npolyf_u r_width={w}u r_length={l}u m={m}",
+      "ratings": {
+        "vMax": 6.6
+      },
+      "models": [
+        "res"
+      ],
+      "display": "{w}/{l}"
+    },
+    {
+      "id": "ppolyf_u",
+      "kind": "resistor",
+      "label": "P+ poly resistor (about 350 ohm/sq)",
+      "description": "Unsilicided P+ polysilicon resistor, about 350 ohm per square. B is the well or substrate under it.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "p",
+          "role": "plus"
+        },
+        {
+          "name": "n",
+          "role": "minus"
+        },
+        {
+          "name": "b",
+          "role": "substrate"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 1,
+          "min": 0.8,
+          "max": 100,
+          "step": 0.01
+        },
+        "l": {
+          "label": "Length",
+          "unit": "um",
+          "default": 10,
+          "min": 1,
+          "max": 2000,
+          "step": 0.01
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 1000,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.p} {pin.n} {pin.b} ppolyf_u r_width={w}u r_length={l}u m={m}",
+      "ratings": {
+        "vMax": 6.6
+      },
+      "models": [
+        "res"
+      ],
+      "display": "{w}/{l}"
+    },
+    {
+      "id": "ppolyf_u_1k",
+      "kind": "resistor",
+      "label": "High-value poly resistor (1 kohm/sq)",
+      "description": "High-resistance polysilicon, about 1000 ohm per square. B is the well or substrate under it.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "p",
+          "role": "plus"
+        },
+        {
+          "name": "n",
+          "role": "minus"
+        },
+        {
+          "name": "b",
+          "role": "substrate"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 1,
+          "min": 1,
+          "max": 100,
+          "step": 0.01
+        },
+        "l": {
+          "label": "Length",
+          "unit": "um",
+          "default": 10,
+          "min": 1,
+          "max": 2000,
+          "step": 0.01
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 1000,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.p} {pin.n} {pin.b} ppolyf_u_1k r_width={w}u r_length={l}u m={m}",
+      "ratings": {
+        "vMax": 6.6
+      },
+      "models": [
+        "res"
+      ],
+      "display": "{w}/{l}"
+    },
+    {
+      "id": "ppolyf_u_2k",
+      "kind": "resistor",
+      "label": "High-value poly resistor (2 kohm/sq)",
+      "description": "High-resistance polysilicon, about 2000 ohm per square. B is the well or substrate under it.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "p",
+          "role": "plus"
+        },
+        {
+          "name": "n",
+          "role": "minus"
+        },
+        {
+          "name": "b",
+          "role": "substrate"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 1,
+          "min": 1,
+          "max": 100,
+          "step": 0.01
+        },
+        "l": {
+          "label": "Length",
+          "unit": "um",
+          "default": 10,
+          "min": 1,
+          "max": 2000,
+          "step": 0.01
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 1000,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.p} {pin.n} {pin.b} ppolyf_u_2k r_width={w}u r_length={l}u m={m}",
+      "ratings": {
+        "vMax": 6.6
+      },
+      "models": [
+        "res"
+      ],
+      "display": "{w}/{l}"
+    },
+    {
+      "id": "ppolyf_u_3k",
+      "kind": "resistor",
+      "label": "High-value poly resistor (3 kohm/sq)",
+      "description": "High-resistance polysilicon, about 3000 ohm per square. B is the well or substrate under it.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "p",
+          "role": "plus"
+        },
+        {
+          "name": "n",
+          "role": "minus"
+        },
+        {
+          "name": "b",
+          "role": "substrate"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 1,
+          "min": 1,
+          "max": 100,
+          "step": 0.01
+        },
+        "l": {
+          "label": "Length",
+          "unit": "um",
+          "default": 10,
+          "min": 1,
+          "max": 2000,
+          "step": 0.01
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 1000,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.p} {pin.n} {pin.b} ppolyf_u_3k r_width={w}u r_length={l}u m={m}",
+      "ratings": {
+        "vMax": 6.6
+      },
+      "models": [
+        "res"
+      ],
+      "display": "{w}/{l}"
+    },
+    {
+      "id": "npolyf_s",
+      "kind": "resistor",
+      "label": "N+ poly resistor, silicided (about 7 ohm/sq)",
+      "description": "Silicided N+ polysilicon, about 7 ohm per square, for small values. B is the well or substrate under it.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "p",
+          "role": "plus"
+        },
+        {
+          "name": "n",
+          "role": "minus"
+        },
+        {
+          "name": "b",
+          "role": "substrate"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 1,
+          "min": 0.8,
+          "max": 100,
+          "step": 0.01
+        },
+        "l": {
+          "label": "Length",
+          "unit": "um",
+          "default": 10,
+          "min": 1,
+          "max": 2000,
+          "step": 0.01
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 1000,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.p} {pin.n} {pin.b} npolyf_s r_width={w}u r_length={l}u m={m}",
+      "ratings": {
+        "vMax": 6.6
+      },
+      "models": [
+        "res"
+      ],
+      "display": "{w}/{l}"
+    },
+    {
+      "id": "ppolyf_s",
+      "kind": "resistor",
+      "label": "P+ poly resistor, silicided (about 7 ohm/sq)",
+      "description": "Silicided P+ polysilicon, about 7 ohm per square, for small values. B is the well or substrate under it.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "p",
+          "role": "plus"
+        },
+        {
+          "name": "n",
+          "role": "minus"
+        },
+        {
+          "name": "b",
+          "role": "substrate"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 1,
+          "min": 0.8,
+          "max": 100,
+          "step": 0.01
+        },
+        "l": {
+          "label": "Length",
+          "unit": "um",
+          "default": 10,
+          "min": 1,
+          "max": 2000,
+          "step": 0.01
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 1000,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.p} {pin.n} {pin.b} ppolyf_s r_width={w}u r_length={l}u m={m}",
+      "ratings": {
+        "vMax": 6.6
+      },
+      "models": [
+        "res"
+      ],
+      "display": "{w}/{l}"
+    },
+    {
+      "id": "nplus_u",
+      "kind": "resistor",
+      "label": "N+ diffusion resistor (about 85 ohm/sq)",
+      "description": "Unsilicided N+ diffusion resistor. B is the p-substrate under it; connect it to ground.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "p",
+          "role": "plus"
+        },
+        {
+          "name": "n",
+          "role": "minus"
+        },
+        {
+          "name": "b",
+          "role": "substrate"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 1,
+          "min": 0.4,
+          "max": 100,
+          "step": 0.01
+        },
+        "l": {
+          "label": "Length",
+          "unit": "um",
+          "default": 10,
+          "min": 1,
+          "max": 2000,
+          "step": 0.01
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 1000,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.p} {pin.n} {pin.b} nplus_u r_width={w}u r_length={l}u m={m}",
+      "ratings": {
+        "vMax": 6.6
+      },
+      "models": [
+        "res"
+      ],
+      "display": "{w}/{l}"
+    },
+    {
+      "id": "pplus_u",
+      "kind": "resistor",
+      "label": "P+ diffusion resistor (about 185 ohm/sq)",
+      "description": "Unsilicided P+ diffusion resistor. B is the n-well under it; connect it to the supply.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "p",
+          "role": "plus"
+        },
+        {
+          "name": "n",
+          "role": "minus"
+        },
+        {
+          "name": "b",
+          "role": "substrate"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 1,
+          "min": 0.4,
+          "max": 100,
+          "step": 0.01
+        },
+        "l": {
+          "label": "Length",
+          "unit": "um",
+          "default": 10,
+          "min": 1,
+          "max": 2000,
+          "step": 0.01
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 1000,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.p} {pin.n} {pin.b} pplus_u r_width={w}u r_length={l}u m={m}",
+      "ratings": {
+        "vMax": 6.6
+      },
+      "models": [
+        "res"
+      ],
+      "display": "{w}/{l}"
+    },
+    {
+      "id": "nplus_s",
+      "kind": "resistor",
+      "label": "N+ diffusion resistor, silicided (about 7 ohm/sq)",
+      "description": "Silicided N+ diffusion resistor for small values. B is the p-substrate under it; connect it to ground.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "p",
+          "role": "plus"
+        },
+        {
+          "name": "n",
+          "role": "minus"
+        },
+        {
+          "name": "b",
+          "role": "substrate"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 1,
+          "min": 0.4,
+          "max": 100,
+          "step": 0.01
+        },
+        "l": {
+          "label": "Length",
+          "unit": "um",
+          "default": 10,
+          "min": 1,
+          "max": 2000,
+          "step": 0.01
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 1000,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.p} {pin.n} {pin.b} nplus_s r_width={w}u r_length={l}u m={m}",
+      "ratings": {
+        "vMax": 6.6
+      },
+      "models": [
+        "res"
+      ],
+      "display": "{w}/{l}"
+    },
+    {
+      "id": "pplus_s",
+      "kind": "resistor",
+      "label": "P+ diffusion resistor, silicided (about 7 ohm/sq)",
+      "description": "Silicided P+ diffusion resistor for small values. B is the n-well under it; connect it to the supply.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "p",
+          "role": "plus"
+        },
+        {
+          "name": "n",
+          "role": "minus"
+        },
+        {
+          "name": "b",
+          "role": "substrate"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 1,
+          "min": 0.4,
+          "max": 100,
+          "step": 0.01
+        },
+        "l": {
+          "label": "Length",
+          "unit": "um",
+          "default": 10,
+          "min": 1,
+          "max": 2000,
+          "step": 0.01
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 1000,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.p} {pin.n} {pin.b} pplus_s r_width={w}u r_length={l}u m={m}",
+      "ratings": {
+        "vMax": 6.6
+      },
+      "models": [
+        "res"
+      ],
+      "display": "{w}/{l}"
+    },
+    {
+      "id": "nwell",
+      "kind": "resistor",
+      "label": "N-well resistor (about 1 kohm/sq)",
+      "description": "N-well resistor, about 1000 ohm per square, strongly voltage dependent. B is the p-substrate under it; connect it to ground.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "p",
+          "role": "plus"
+        },
+        {
+          "name": "n",
+          "role": "minus"
+        },
+        {
+          "name": "b",
+          "role": "substrate"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 2,
+          "min": 2,
+          "max": 100,
+          "step": 0.01
+        },
+        "l": {
+          "label": "Length",
+          "unit": "um",
+          "default": 20,
+          "min": 2,
+          "max": 2000,
+          "step": 0.01
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 1000,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.p} {pin.n} {pin.b} nwell r_width={w}u r_length={l}u m={m}",
+      "ratings": {
+        "vMax": 6.6
+      },
+      "models": [
+        "res"
+      ],
+      "display": "{w}/{l}"
+    },
+    {
+      "id": "cap_mim_2f0_m4m5_noshield",
+      "kind": "capacitor",
+      "label": "MIM capacitor 2 fF/um2",
+      "description": "Metal-insulator-metal capacitor between metal 4 and metal 5, 2 fF per square micron.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "p",
+          "role": "plus"
+        },
+        {
+          "name": "n",
+          "role": "minus"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 10,
+          "min": 5,
+          "max": 100,
+          "step": 0.01
+        },
+        "l": {
+          "label": "Length",
+          "unit": "um",
+          "default": 10,
+          "min": 5,
+          "max": 100,
+          "step": 0.01
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 1000,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.p} {pin.n} cap_mim_2f0_m4m5_noshield c_width={w}u c_length={l}u m={m}",
+      "ratings": {
+        "vMax": 6.6
+      },
+      "models": [
+        "mim"
+      ],
+      "display": "{w}x{l}"
+    },
+    {
+      "id": "cap_mim_1f5_m4m5_noshield",
+      "kind": "capacitor",
+      "label": "MIM capacitor 1.5 fF/um2",
+      "description": "Metal-insulator-metal capacitor between metal 4 and metal 5, 1.5 fF per square micron.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "p",
+          "role": "plus"
+        },
+        {
+          "name": "n",
+          "role": "minus"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 10,
+          "min": 5,
+          "max": 100,
+          "step": 0.01
+        },
+        "l": {
+          "label": "Length",
+          "unit": "um",
+          "default": 10,
+          "min": 5,
+          "max": 100,
+          "step": 0.01
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 1000,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.p} {pin.n} cap_mim_1f5_m4m5_noshield c_width={w}u c_length={l}u m={m}",
+      "ratings": {
+        "vMax": 6.6
+      },
+      "models": [
+        "mim"
+      ],
+      "display": "{w}x{l}"
+    },
+    {
+      "id": "cap_mim_1f0_m4m5_noshield",
+      "kind": "capacitor",
+      "label": "MIM capacitor 1 fF/um2",
+      "description": "Metal-insulator-metal capacitor between metal 4 and metal 5, 1 fF per square micron.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "p",
+          "role": "plus"
+        },
+        {
+          "name": "n",
+          "role": "minus"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 10,
+          "min": 5,
+          "max": 100,
+          "step": 0.01
+        },
+        "l": {
+          "label": "Length",
+          "unit": "um",
+          "default": 10,
+          "min": 5,
+          "max": 100,
+          "step": 0.01
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 1000,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.p} {pin.n} cap_mim_1f0_m4m5_noshield c_width={w}u c_length={l}u m={m}",
+      "ratings": {
+        "vMax": 6.6
+      },
+      "models": [
+        "mim"
+      ],
+      "display": "{w}x{l}"
+    },
+    {
+      "id": "diode_nd2ps_03v3",
+      "kind": "diode",
+      "label": "Diode N+ to substrate (3.3 V)",
+      "description": "N+ diffusion in the p-substrate. The anode is the substrate, so it normally goes to ground.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "a",
+          "role": "anode"
+        },
+        {
+          "name": "k",
+          "role": "cathode"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 1,
+          "min": 0.45,
+          "max": 100,
+          "step": 0.01
+        },
+        "l": {
+          "label": "Length",
+          "unit": "um",
+          "default": 1,
+          "min": 0.45,
+          "max": 100,
+          "step": 0.01
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 1000,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "D{name} {pin.a} {pin.k} diode_nd2ps_03v3 area={w*l}p pj={2*(w+l)}u m={m}",
+      "ratings": {
+        "vMax": 3.63
+      },
+      "models": [
+        "diode"
+      ],
+      "display": "{w}x{l}"
+    },
+    {
+      "id": "diode_pd2nw_03v3",
+      "kind": "diode",
+      "label": "Diode P+ to n-well (3.3 V)",
+      "description": "P+ diffusion in an n-well. The cathode is the n-well.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "a",
+          "role": "anode"
+        },
+        {
+          "name": "k",
+          "role": "cathode"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 1,
+          "min": 0.45,
+          "max": 100,
+          "step": 0.01
+        },
+        "l": {
+          "label": "Length",
+          "unit": "um",
+          "default": 1,
+          "min": 0.45,
+          "max": 100,
+          "step": 0.01
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 1000,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "D{name} {pin.a} {pin.k} diode_pd2nw_03v3 area={w*l}p pj={2*(w+l)}u m={m}",
+      "ratings": {
+        "vMax": 3.63
+      },
+      "models": [
+        "diode"
+      ],
+      "display": "{w}x{l}"
+    },
+    {
+      "id": "diode_nd2ps_06v0",
+      "kind": "diode",
+      "label": "Diode N+ to substrate (6 V)",
+      "description": "Thick-oxide-area N+ diffusion in the p-substrate. The anode is the substrate, so it normally goes to ground.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "a",
+          "role": "anode"
+        },
+        {
+          "name": "k",
+          "role": "cathode"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 1,
+          "min": 0.45,
+          "max": 100,
+          "step": 0.01
+        },
+        "l": {
+          "label": "Length",
+          "unit": "um",
+          "default": 1,
+          "min": 0.45,
+          "max": 100,
+          "step": 0.01
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 1000,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "D{name} {pin.a} {pin.k} diode_nd2ps_06v0 area={w*l}p pj={2*(w+l)}u m={m}",
+      "ratings": {
+        "vMax": 6.6
+      },
+      "models": [
+        "diode"
+      ],
+      "display": "{w}x{l}"
+    },
+    {
+      "id": "diode_pd2nw_06v0",
+      "kind": "diode",
+      "label": "Diode P+ to n-well (6 V)",
+      "description": "Thick-oxide-area P+ diffusion in an n-well. The cathode is the n-well.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "a",
+          "role": "anode"
+        },
+        {
+          "name": "k",
+          "role": "cathode"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 1,
+          "min": 0.45,
+          "max": 100,
+          "step": 0.01
+        },
+        "l": {
+          "label": "Length",
+          "unit": "um",
+          "default": 1,
+          "min": 0.45,
+          "max": 100,
+          "step": 0.01
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 1000,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "D{name} {pin.a} {pin.k} diode_pd2nw_06v0 area={w*l}p pj={2*(w+l)}u m={m}",
+      "ratings": {
+        "vMax": 6.6
+      },
+      "models": [
+        "diode"
+      ],
+      "display": "{w}x{l}"
+    },
+    {
+      "id": "diode_nw2ps_03v3",
+      "kind": "diode",
+      "label": "Diode n-well to substrate (3.3 V)",
+      "description": "The n-well itself against the p-substrate. The anode is the substrate, so it normally goes to ground.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "a",
+          "role": "anode"
+        },
+        {
+          "name": "k",
+          "role": "cathode"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 1,
+          "min": 0.45,
+          "max": 100,
+          "step": 0.01
+        },
+        "l": {
+          "label": "Length",
+          "unit": "um",
+          "default": 1,
+          "min": 0.45,
+          "max": 100,
+          "step": 0.01
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 1000,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "D{name} {pin.a} {pin.k} diode_nw2ps_03v3 area={w*l}p pj={2*(w+l)}u m={m}",
+      "ratings": {
+        "vMax": 3.63
+      },
+      "models": [
+        "diode"
+      ],
+      "display": "{w}x{l}"
+    },
+    {
+      "id": "diode_nw2ps_06v0",
+      "kind": "diode",
+      "label": "Diode n-well to substrate (6 V)",
+      "description": "The n-well itself against the p-substrate, 6 V area. The anode is the substrate, so it normally goes to ground.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "a",
+          "role": "anode"
+        },
+        {
+          "name": "k",
+          "role": "cathode"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 1,
+          "min": 0.45,
+          "max": 100,
+          "step": 0.01
+        },
+        "l": {
+          "label": "Length",
+          "unit": "um",
+          "default": 1,
+          "min": 0.45,
+          "max": 100,
+          "step": 0.01
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 1000,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "D{name} {pin.a} {pin.k} diode_nw2ps_06v0 area={w*l}p pj={2*(w+l)}u m={m}",
+      "ratings": {
+        "vMax": 6.6
+      },
+      "models": [
+        "diode"
+      ],
+      "display": "{w}x{l}"
+    },
+    {
+      "id": "sc_diode",
+      "kind": "diode",
+      "label": "Schottky diode",
+      "description": "Metal-to-n-well Schottky diode with a low forward voltage.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "a",
+          "role": "anode"
+        },
+        {
+          "name": "k",
+          "role": "cathode"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 1,
+          "min": 0.45,
+          "max": 100,
+          "step": 0.01
+        },
+        "l": {
+          "label": "Length",
+          "unit": "um",
+          "default": 1,
+          "min": 0.45,
+          "max": 100,
+          "step": 0.01
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 1000,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "D{name} {pin.a} {pin.k} sc_diode area={w*l}p pj={2*(w+l)}u m={m}",
+      "ratings": {
+        "vMax": 6.6
+      },
+      "models": [
+        "diode"
+      ],
+      "display": "{w}x{l}"
+    },
+    {
+      "id": "npn_10p00x10p00",
+      "kind": "npn",
+      "label": "NPN 10 x 10 um",
+      "description": "Vertical NPN transistor with a 10 x 10 um emitter. S is the p-substrate around it; connect it to ground.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "c",
+          "role": "collector"
+        },
+        {
+          "name": "b",
+          "role": "base"
+        },
+        {
+          "name": "e",
+          "role": "emitter"
+        },
+        {
+          "name": "s",
+          "role": "substrate"
+        }
+      ],
+      "params": {
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 100,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.c} {pin.b} {pin.e} {pin.s} npn_10p00x10p00 m={m}",
+      "ratings": {
+        "vMax": 6.6
+      },
+      "models": [
+        "bjt"
+      ],
+      "display": "x{m}"
+    },
+    {
+      "id": "npn_05p00x05p00",
+      "kind": "npn",
+      "label": "NPN 5 x 5 um",
+      "description": "Vertical NPN transistor with a 5 x 5 um emitter. S is the p-substrate around it; connect it to ground.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "c",
+          "role": "collector"
+        },
+        {
+          "name": "b",
+          "role": "base"
+        },
+        {
+          "name": "e",
+          "role": "emitter"
+        },
+        {
+          "name": "s",
+          "role": "substrate"
+        }
+      ],
+      "params": {
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 100,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.c} {pin.b} {pin.e} {pin.s} npn_05p00x05p00 m={m}",
+      "ratings": {
+        "vMax": 6.6
+      },
+      "models": [
+        "bjt"
+      ],
+      "display": "x{m}"
+    },
+    {
+      "id": "npn_00p54x16p00",
+      "kind": "npn",
+      "label": "NPN 0.54 x 16 um",
+      "description": "Vertical NPN transistor with a 0.54 x 16 um emitter. S is the p-substrate around it; connect it to ground.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "c",
+          "role": "collector"
+        },
+        {
+          "name": "b",
+          "role": "base"
+        },
+        {
+          "name": "e",
+          "role": "emitter"
+        },
+        {
+          "name": "s",
+          "role": "substrate"
+        }
+      ],
+      "params": {
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 100,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.c} {pin.b} {pin.e} {pin.s} npn_00p54x16p00 m={m}",
+      "ratings": {
+        "vMax": 6.6
+      },
+      "models": [
+        "bjt"
+      ],
+      "display": "x{m}"
+    },
+    {
+      "id": "npn_00p54x08p00",
+      "kind": "npn",
+      "label": "NPN 0.54 x 8 um",
+      "description": "Vertical NPN transistor with a 0.54 x 8 um emitter. S is the p-substrate around it; connect it to ground.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "c",
+          "role": "collector"
+        },
+        {
+          "name": "b",
+          "role": "base"
+        },
+        {
+          "name": "e",
+          "role": "emitter"
+        },
+        {
+          "name": "s",
+          "role": "substrate"
+        }
+      ],
+      "params": {
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 100,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.c} {pin.b} {pin.e} {pin.s} npn_00p54x08p00 m={m}",
+      "ratings": {
+        "vMax": 6.6
+      },
+      "models": [
+        "bjt"
+      ],
+      "display": "x{m}"
+    },
+    {
+      "id": "npn_00p54x04p00",
+      "kind": "npn",
+      "label": "NPN 0.54 x 4 um",
+      "description": "Vertical NPN transistor with a 0.54 x 4 um emitter. S is the p-substrate around it; connect it to ground.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "c",
+          "role": "collector"
+        },
+        {
+          "name": "b",
+          "role": "base"
+        },
+        {
+          "name": "e",
+          "role": "emitter"
+        },
+        {
+          "name": "s",
+          "role": "substrate"
+        }
+      ],
+      "params": {
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 100,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.c} {pin.b} {pin.e} {pin.s} npn_00p54x04p00 m={m}",
+      "ratings": {
+        "vMax": 6.6
+      },
+      "models": [
+        "bjt"
+      ],
+      "display": "x{m}"
+    },
+    {
+      "id": "npn_00p54x02p00",
+      "kind": "npn",
+      "label": "NPN 0.54 x 2 um",
+      "description": "Vertical NPN transistor with a 0.54 x 2 um emitter. S is the p-substrate around it; connect it to ground.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "c",
+          "role": "collector"
+        },
+        {
+          "name": "b",
+          "role": "base"
+        },
+        {
+          "name": "e",
+          "role": "emitter"
+        },
+        {
+          "name": "s",
+          "role": "substrate"
+        }
+      ],
+      "params": {
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 100,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.c} {pin.b} {pin.e} {pin.s} npn_00p54x02p00 m={m}",
+      "ratings": {
+        "vMax": 6.6
+      },
+      "models": [
+        "bjt"
+      ],
+      "display": "x{m}"
+    },
+    {
+      "id": "pnp_10p00x10p00",
+      "kind": "pnp",
+      "label": "PNP 10 x 10 um",
+      "description": "Vertical PNP transistor with a 10 x 10 um emitter, the usual choice for bandgap references. Its collector is the p-substrate, so the collector must go to ground.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "c",
+          "role": "collector"
+        },
+        {
+          "name": "b",
+          "role": "base"
+        },
+        {
+          "name": "e",
+          "role": "emitter"
+        }
+      ],
+      "params": {
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 100,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.c} {pin.b} {pin.e} pnp_10p00x10p00 m={m}",
+      "ratings": {
+        "vMax": 6.6
+      },
+      "models": [
+        "bjt"
+      ],
+      "display": "x{m}"
+    },
+    {
+      "id": "pnp_05p00x05p00",
+      "kind": "pnp",
+      "label": "PNP 5 x 5 um",
+      "description": "Vertical PNP transistor with a 5 x 5 um emitter. Its collector is the p-substrate, so the collector must go to ground.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "c",
+          "role": "collector"
+        },
+        {
+          "name": "b",
+          "role": "base"
+        },
+        {
+          "name": "e",
+          "role": "emitter"
+        }
+      ],
+      "params": {
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 100,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.c} {pin.b} {pin.e} pnp_05p00x05p00 m={m}",
+      "ratings": {
+        "vMax": 6.6
+      },
+      "models": [
+        "bjt"
+      ],
+      "display": "x{m}"
+    },
+    {
+      "id": "pnp_10p00x00p42",
+      "kind": "pnp",
+      "label": "PNP 10 x 0.42 um",
+      "description": "Vertical PNP transistor with a 10 x 0.42 um emitter. Its collector is the p-substrate, so the collector must go to ground.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "c",
+          "role": "collector"
+        },
+        {
+          "name": "b",
+          "role": "base"
+        },
+        {
+          "name": "e",
+          "role": "emitter"
+        }
+      ],
+      "params": {
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 100,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.c} {pin.b} {pin.e} pnp_10p00x00p42 m={m}",
+      "ratings": {
+        "vMax": 6.6
+      },
+      "models": [
+        "bjt"
+      ],
+      "display": "x{m}"
+    },
+    {
+      "id": "pnp_05p00x00p42",
+      "kind": "pnp",
+      "label": "PNP 5 x 0.42 um",
+      "description": "Vertical PNP transistor with a 5 x 0.42 um emitter. Its collector is the p-substrate, so the collector must go to ground.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "c",
+          "role": "collector"
+        },
+        {
+          "name": "b",
+          "role": "base"
+        },
+        {
+          "name": "e",
+          "role": "emitter"
+        }
+      ],
+      "params": {
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 100,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.c} {pin.b} {pin.e} pnp_05p00x00p42 m={m}",
+      "ratings": {
+        "vMax": 6.6
+      },
+      "models": [
+        "bjt"
+      ],
+      "display": "x{m}"
     }
   ],
   "simulator": {
@@ -231,6 +2177,84 @@
             ".include \"{models}/design.spice\"",
             ".lib \"{models}/sm141064.spice\" fs"
           ]
+        }
+      },
+      "modelSets": {
+        "res": {
+          "corners": {
+            "typical": [
+              ".lib \"{models}/sm141064.spice\" res_typical"
+            ],
+            "ff": [
+              ".lib \"{models}/sm141064.spice\" res_ff"
+            ],
+            "ss": [
+              ".lib \"{models}/sm141064.spice\" res_ss"
+            ],
+            "sf": [
+              ".lib \"{models}/sm141064.spice\" res_typical"
+            ],
+            "fs": [
+              ".lib \"{models}/sm141064.spice\" res_typical"
+            ]
+          }
+        },
+        "mim": {
+          "corners": {
+            "typical": [
+              ".lib \"{models}/sm141064.spice\" mimcap_typical"
+            ],
+            "ff": [
+              ".lib \"{models}/sm141064.spice\" mimcap_ff"
+            ],
+            "ss": [
+              ".lib \"{models}/sm141064.spice\" mimcap_ss"
+            ],
+            "sf": [
+              ".lib \"{models}/sm141064.spice\" mimcap_typical"
+            ],
+            "fs": [
+              ".lib \"{models}/sm141064.spice\" mimcap_typical"
+            ]
+          }
+        },
+        "diode": {
+          "corners": {
+            "typical": [
+              ".lib \"{models}/sm141064.spice\" diode_typical"
+            ],
+            "ff": [
+              ".lib \"{models}/sm141064.spice\" diode_ff"
+            ],
+            "ss": [
+              ".lib \"{models}/sm141064.spice\" diode_ss"
+            ],
+            "sf": [
+              ".lib \"{models}/sm141064.spice\" diode_typical"
+            ],
+            "fs": [
+              ".lib \"{models}/sm141064.spice\" diode_typical"
+            ]
+          }
+        },
+        "bjt": {
+          "corners": {
+            "typical": [
+              ".lib \"{models}/sm141064.spice\" bjt_typical"
+            ],
+            "ff": [
+              ".lib \"{models}/sm141064.spice\" bjt_ff"
+            ],
+            "ss": [
+              ".lib \"{models}/sm141064.spice\" bjt_ss"
+            ],
+            "sf": [
+              ".lib \"{models}/sm141064.spice\" bjt_typical"
+            ],
+            "fs": [
+              ".lib \"{models}/sm141064.spice\" bjt_typical"
+            ]
+          }
         }
       },
       "defaultCorner": "typical",
@@ -283,6 +2307,340 @@
       "pfet_03v3": {
         "symbol": "symbols/pfet_03v3.sym",
         "attrs": "L={l}u W={w}u nf={nf} m={m} ad={int((nf+1)/2)*w/nf*0.18}p as={int((nf+2)/2)*w/nf*0.18}p pd={2*int((nf+1)/2)*(w/nf+0.18)}u ps={2*int((nf+2)/2)*(w/nf+0.18)}u nrd={0.18/w} nrs={0.18/w} sa=0 sb=0 sd=0 model=pfet_03v3 spiceprefix=X"
+      },
+      "nfet_05v0": {
+        "symbol": "symbols/nfet_05v0.sym",
+        "attrs": "L={l}u W={w}u nf={nf} ad={int((nf+1)/2)*w/nf*0.18}p as={int((nf+2)/2)*w/nf*0.18}p pd={2*int((nf+1)/2)*(w/nf+0.18)}u ps={2*int((nf+2)/2)*(w/nf+0.18)}u nrd={0.18/w} nrs={0.18/w} sa=0 sb=0 sd=0 m={m} model=nfet_05v0 spiceprefix=X"
+      },
+      "nfet_06v0": {
+        "symbol": "symbols/nfet_06v0.sym",
+        "attrs": "L={l}u W={w}u nf={nf} ad={int((nf+1)/2)*w/nf*0.18}p as={int((nf+2)/2)*w/nf*0.18}p pd={2*int((nf+1)/2)*(w/nf+0.18)}u ps={2*int((nf+2)/2)*(w/nf+0.18)}u nrd={0.18/w} nrs={0.18/w} sa=0 sb=0 sd=0 m={m} model=nfet_06v0 spiceprefix=X"
+      },
+      "pfet_06v0": {
+        "symbol": "symbols/pfet_06v0.sym",
+        "attrs": "L={l}u W={w}u nf={nf} ad={int((nf+1)/2)*w/nf*0.18}p as={int((nf+2)/2)*w/nf*0.18}p pd={2*int((nf+1)/2)*(w/nf+0.18)}u ps={2*int((nf+2)/2)*(w/nf+0.18)}u nrd={0.18/w} nrs={0.18/w} sa=0 sb=0 sd=0 m={m} model=pfet_06v0 spiceprefix=X"
+      },
+      "nfet_06v0_nvt": {
+        "symbol": "symbols/nfet_06v0_nvt.sym",
+        "attrs": "L={l}u W={w}u nf={nf} ad={int((nf+1)/2)*w/nf*0.18}p as={int((nf+2)/2)*w/nf*0.18}p pd={2*int((nf+1)/2)*(w/nf+0.18)}u ps={2*int((nf+2)/2)*(w/nf+0.18)}u nrd={0.18/w} nrs={0.18/w} sa=0 sb=0 sd=0 m={m} model=nfet_06v0_nvt spiceprefix=X"
+      },
+      "npolyf_u": {
+        "symbol": "symbols/npolyf_u.sym",
+        "attrs": "W={w}u L={l}u m={m} model=npolyf_u spiceprefix=X",
+        "pins": {
+          "p": [
+            0,
+            -30
+          ],
+          "n": [
+            0,
+            30
+          ],
+          "b": [
+            -20,
+            0
+          ]
+        }
+      },
+      "ppolyf_u": {
+        "symbol": "symbols/ppolyf_u.sym",
+        "attrs": "W={w}u L={l}u m={m} model=ppolyf_u spiceprefix=X",
+        "pins": {
+          "p": [
+            0,
+            -30
+          ],
+          "n": [
+            0,
+            30
+          ],
+          "b": [
+            -20,
+            0
+          ]
+        }
+      },
+      "ppolyf_u_1k": {
+        "symbol": "symbols/ppolyf_u_1k.sym",
+        "attrs": "W={w}u L={l}u m={m} model=ppolyf_u_1k spiceprefix=X",
+        "pins": {
+          "p": [
+            0,
+            -30
+          ],
+          "n": [
+            0,
+            30
+          ],
+          "b": [
+            -20,
+            0
+          ]
+        }
+      },
+      "ppolyf_u_2k": {
+        "symbol": "symbols/ppolyf_u_2k.sym",
+        "attrs": "W={w}u L={l}u m={m} model=ppolyf_u_2k spiceprefix=X",
+        "pins": {
+          "p": [
+            0,
+            -30
+          ],
+          "n": [
+            0,
+            30
+          ],
+          "b": [
+            -20,
+            0
+          ]
+        }
+      },
+      "ppolyf_u_3k": {
+        "symbol": "symbols/ppolyf_u_3k.sym",
+        "attrs": "W={w}u L={l}u m={m} model=ppolyf_u_3k spiceprefix=X",
+        "pins": {
+          "p": [
+            0,
+            -30
+          ],
+          "n": [
+            0,
+            30
+          ],
+          "b": [
+            -20,
+            0
+          ]
+        }
+      },
+      "npolyf_s": {
+        "symbol": "symbols/npolyf_s.sym",
+        "attrs": "W={w}u L={l}u m={m} model=npolyf_s spiceprefix=X",
+        "pins": {
+          "p": [
+            0,
+            -30
+          ],
+          "n": [
+            0,
+            30
+          ],
+          "b": [
+            -20,
+            0
+          ]
+        }
+      },
+      "ppolyf_s": {
+        "symbol": "symbols/ppolyf_s.sym",
+        "attrs": "W={w}u L={l}u m={m} model=ppolyf_s spiceprefix=X",
+        "pins": {
+          "p": [
+            0,
+            -30
+          ],
+          "n": [
+            0,
+            30
+          ],
+          "b": [
+            -20,
+            0
+          ]
+        }
+      },
+      "nplus_u": {
+        "symbol": "symbols/nplus_u.sym",
+        "attrs": "W={w}u L={l}u m={m} model=nplus_u spiceprefix=X",
+        "pins": {
+          "p": [
+            0,
+            -30
+          ],
+          "n": [
+            0,
+            30
+          ],
+          "b": [
+            -20,
+            0
+          ]
+        }
+      },
+      "pplus_u": {
+        "symbol": "symbols/pplus_u.sym",
+        "attrs": "W={w}u L={l}u m={m} model=pplus_u spiceprefix=X",
+        "pins": {
+          "p": [
+            0,
+            -30
+          ],
+          "n": [
+            0,
+            30
+          ],
+          "b": [
+            -20,
+            0
+          ]
+        }
+      },
+      "nwell": {
+        "symbol": "symbols/nwell.sym",
+        "attrs": "W={w}u L={l}u m={m} model=nwell spiceprefix=X",
+        "pins": {
+          "p": [
+            0,
+            -30
+          ],
+          "n": [
+            0,
+            30
+          ],
+          "b": [
+            -20,
+            0
+          ]
+        }
+      },
+      "diode_nd2ps_03v3": {
+        "symbol": "symbols/diode_nd2ps_03v3.sym",
+        "attrs": "r_w={w}u r_l={l}u m={m} model=diode_nd2ps_03v3",
+        "pins": {
+          "a": [
+            0,
+            -30
+          ],
+          "k": [
+            0,
+            30
+          ]
+        }
+      },
+      "diode_pd2nw_03v3": {
+        "symbol": "symbols/diode_pd2nw_03v3.sym",
+        "attrs": "r_w={w}u r_l={l}u m={m} model=diode_pd2nw_03v3",
+        "pins": {
+          "a": [
+            0,
+            -30
+          ],
+          "k": [
+            0,
+            30
+          ]
+        }
+      },
+      "diode_nd2ps_06v0": {
+        "symbol": "symbols/diode_nd2ps_06v0.sym",
+        "attrs": "r_w={w}u r_l={l}u m={m} model=diode_nd2ps_06v0",
+        "pins": {
+          "a": [
+            0,
+            -30
+          ],
+          "k": [
+            0,
+            30
+          ]
+        }
+      },
+      "diode_pd2nw_06v0": {
+        "symbol": "symbols/diode_pd2nw_06v0.sym",
+        "attrs": "r_w={w}u r_l={l}u m={m} model=diode_pd2nw_06v0",
+        "pins": {
+          "a": [
+            0,
+            -30
+          ],
+          "k": [
+            0,
+            30
+          ]
+        }
+      },
+      "diode_nw2ps_03v3": {
+        "symbol": "symbols/diode_nw2ps_03v3.sym",
+        "attrs": "r_w={w}u r_l={l}u m={m} model=diode_nw2ps_03v3",
+        "pins": {
+          "a": [
+            0,
+            -30
+          ],
+          "k": [
+            0,
+            30
+          ]
+        }
+      },
+      "diode_nw2ps_06v0": {
+        "symbol": "symbols/diode_nw2ps_06v0.sym",
+        "attrs": "r_w={w}u r_l={l}u m={m} model=diode_nw2ps_06v0",
+        "pins": {
+          "a": [
+            0,
+            -30
+          ],
+          "k": [
+            0,
+            30
+          ]
+        }
+      },
+      "sc_diode": {
+        "symbol": "symbols/sc_diode.sym",
+        "attrs": "r_w={w}u r_l={l}u m={m} model=sc_diode",
+        "pins": {
+          "a": [
+            0,
+            -30
+          ],
+          "k": [
+            0,
+            30
+          ]
+        }
+      },
+      "npn_10p00x10p00": {
+        "symbol": "symbols/npn_10p00x10p00.sym",
+        "attrs": "m={m} model=npn_10p00x10p00 spiceprefix=X"
+      },
+      "npn_05p00x05p00": {
+        "symbol": "symbols/npn_05p00x05p00.sym",
+        "attrs": "m={m} model=npn_05p00x05p00 spiceprefix=X"
+      },
+      "npn_00p54x16p00": {
+        "symbol": "symbols/npn_00p54x16p00.sym",
+        "attrs": "m={m} model=npn_00p54x16p00 spiceprefix=X"
+      },
+      "npn_00p54x08p00": {
+        "symbol": "symbols/npn_00p54x08p00.sym",
+        "attrs": "m={m} model=npn_00p54x08p00 spiceprefix=X"
+      },
+      "npn_00p54x04p00": {
+        "symbol": "symbols/npn_00p54x04p00.sym",
+        "attrs": "m={m} model=npn_00p54x04p00 spiceprefix=X"
+      },
+      "npn_00p54x02p00": {
+        "symbol": "symbols/npn_00p54x02p00.sym",
+        "attrs": "m={m} model=npn_00p54x02p00 spiceprefix=X"
+      },
+      "pnp_10p00x10p00": {
+        "symbol": "symbols/pnp_10p00x10p00.sym",
+        "attrs": "m={m} model=pnp_10p00x10p00 spiceprefix=X"
+      },
+      "pnp_05p00x05p00": {
+        "symbol": "symbols/pnp_05p00x05p00.sym",
+        "attrs": "m={m} model=pnp_05p00x05p00 spiceprefix=X"
+      },
+      "pnp_10p00x00p42": {
+        "symbol": "symbols/pnp_10p00x00p42.sym",
+        "attrs": "m={m} model=pnp_10p00x00p42 spiceprefix=X"
+      },
+      "pnp_05p00x00p42": {
+        "symbol": "symbols/pnp_05p00x00p42.sym",
+        "attrs": "m={m} model=pnp_05p00x00p42 spiceprefix=X"
       }
     }
   }

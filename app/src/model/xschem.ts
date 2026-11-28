@@ -8,18 +8,63 @@ import { evalExpr, fmt } from "../../../core/expr.ts";
 import { resolveValue } from "../../../core/netlist.ts";
 import { connectivity } from "./connectivity.ts";
 import { usedCells } from "./circuit.ts";
-import { cellPorts, deviceKind, localPins, supplyNetName, type Env } from "./symbols.ts";
-import type { Cell, Part } from "./types.ts";
+import type { PdkDevice } from "../../../core/pdk.ts";
+import { cellPorts, localPins, PASSIVE_DEFAULT, supplyNetName, type Env } from "./symbols.ts";
+import { isPassive, isSource, type Cell, type Part, type Wave } from "./types.ts";
 
 const HEADER = "v {xschem version=3.4.5 file_version=1.2}\nG {}\nK {}\nV {}\nS {}\nE {}\n";
 const SCALE = 3;
 
-/** Pin positions of the standard xschem symbols, unrotated. */
-const XS_PINS: Record<string, Record<string, [number, number]>> = {
-  nmos: { d: [20, -30], g: [-20, 0], s: [20, 30], b: [20, 0] },
-  pmos: { d: [20, 30], g: [-20, 0], s: [20, -30], b: [20, 0] },
-  vsource: { p: [0, -30], n: [0, 30] },
+/** Where xschem symbols usually put each pin role, unrotated. A PDK package overrides this per device. */
+const XS_ROLE: Record<PdkDevice["kind"], Record<string, [number, number]>> = {
+  nmos: { drain: [20, -30], gate: [-20, 0], source: [20, 30], bulk: [20, 0] },
+  pmos: { drain: [20, 30], gate: [-20, 0], source: [20, -30], bulk: [20, 0] },
+  resistor: { plus: [0, -30], minus: [0, 30] },
+  capacitor: { plus: [0, -30], minus: [0, 30] },
+  diode: { anode: [0, -30], cathode: [0, 30] },
+  npn: { collector: [20, -30], base: [-20, 0], emitter: [20, 30], substrate: [20, 0] },
+  pnp: { collector: [20, 30], base: [-20, 0], emitter: [20, -30] },
 };
+const TWO_PIN: Record<string, [number, number]> = { p: [0, -30], n: [0, 30] };
+/** xschem's own symbols for the ideal parts. */
+const XS_IDEAL = { vsource: "vsource", isource: "isource", res: "res", cap: "capa", ind: "ind" } as const;
+
+function xsPins(dev: PdkDevice, override?: Record<string, [number, number]>): Record<string, [number, number]> {
+  if (override) return override;
+  const out: Record<string, [number, number]> = {};
+  for (const pin of dev.pins) {
+    const at = XS_ROLE[dev.kind][pin.role];
+    if (at) out[pin.name] = at;
+  }
+  return out;
+}
+
+function sourceValue(w: Wave, ac: Part["ac"], env: Env): string {
+  const { pdk } = env;
+  const r = (v: number | { supply: string }) => resolveValue(v, pdk);
+  const small = ac && ac.mag !== 0 ? `ac ${fmt(ac.mag)} ${fmt(ac.phase)} ` : "";
+  switch (w.type) {
+    case "dc":
+      return small ? `"dc ${fmt(r(w.v))} ${small.trim()}"` : fmt(r(w.v));
+    case "pulse":
+      return `"${small}pulse(${[r(w.v1), r(w.v2), w.delay, w.rise, w.fall, w.width, w.period].map(fmt).join(" ")})"`;
+    case "sine":
+      return `"${small}sin(${[r(w.offset), w.amplitude, w.freq, w.delay, w.damping, w.phase].map(fmt).join(" ")})"`;
+    case "pwl":
+      return `"${small}pwl(${w.points.map(([t, v]) => `${fmt(t)} ${fmt(v)}`).join(" ")})"`;
+  }
+}
+
+/** Names of the parts that the export leaves out because the PDK's xschem library has no symbol for them. */
+export function xschemSkipped(top: Cell, env: Env): string[] {
+  const out: string[] = [];
+  for (const cell of [...usedCells(top, env), top]) {
+    for (const part of cell.parts) {
+      if (part.kind === "device" && !env.pdk.xschem?.devices[part.device ?? ""]) out.push(`${part.name} (${env.pdk.devices.find((d) => d.id === part.device)?.label ?? part.device})`);
+    }
+  }
+  return out;
+}
 
 const esc = (s: string) => s.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
 
@@ -40,17 +85,19 @@ function cellSch(cell: Cell, env: Env, top: boolean): string {
       if (!dev || !map) continue;
       const params: Record<string, number> = {};
       for (const [k, def] of Object.entries(dev.params)) params[k] = part.params?.[k] ?? def.default;
-      const attrs = map.attrs.replace(/\{([^}]+)\}/g, (_, body: string) => fmt(evalExpr(body, params)));
+      const xsNet = (pin: string) => (netOf(part, pin) === "0" ? "GND" : netOf(part, pin));
+      const attrs = map.attrs.replace(/\{([^}]+)\}/g, (_, body: string) => (body.startsWith("net.") ? xsNet(body.slice(4)) : fmt(evalExpr(body, params))));
       out.push(`C {${map.symbol}} ${x} ${y} 0 0 {name=${part.name}\n${attrs}}`);
-      for (const [pin, [px, py]] of Object.entries(XS_PINS[deviceKind(part, pdk)])) label(x + px, y + py, netOf(part, pin));
-    } else if (part.kind === "vsource" && top) {
-      const w = part.wave ?? { type: "dc" as const, v: 0 };
-      const value =
-        w.type === "dc"
-          ? fmt(resolveValue(w.v, pdk))
-          : `"pulse(${[resolveValue(w.v1, pdk), resolveValue(w.v2, pdk), w.delay, w.rise, w.fall, w.width, w.period].map(fmt).join(" ")})"`;
-      out.push(`C {devices/vsource.sym} ${x} ${y} 0 0 {name=${part.name} value=${value} savecurrent=false}`);
-      for (const [pin, [px, py]] of Object.entries(XS_PINS.vsource)) label(x + px, y + py, netOf(part, pin));
+      for (const [pin, [px, py]] of Object.entries(xsPins(dev, map.pins))) label(x + px, y + py, netOf(part, pin));
+    } else if (isSource(part.kind) && top) {
+      const value = sourceValue(part.wave ?? { type: "dc", v: 0 }, part.ac, env);
+      const sym = XS_IDEAL[part.kind as "vsource" | "isource"];
+      out.push(`C {devices/${sym}.sym} ${x} ${y} 0 0 {name=${part.name} value=${value}${part.kind === "vsource" ? " savecurrent=false" : ""}}`);
+      for (const [pin, [px, py]] of Object.entries(TWO_PIN)) label(x + px, y + py, netOf(part, pin));
+    } else if (isPassive(part.kind)) {
+      const kind = part.kind as "res" | "cap" | "ind";
+      out.push(`C {devices/${XS_IDEAL[kind]}.sym} ${x} ${y} 0 0 {name=${part.name} value=${fmt(part.value ?? PASSIVE_DEFAULT[kind])} m=1}`);
+      for (const [pin, [px, py]] of Object.entries(TWO_PIN)) label(x + px, y + py, netOf(part, pin));
     } else if (part.kind === "pin" && part.name) {
       out.push(`C {devices/${part.dir === "out" ? "opin" : "ipin"}.sym} ${x} ${y} 0 0 {name=p${++n} lab=${part.name}}`);
     } else if (part.kind === "block") {

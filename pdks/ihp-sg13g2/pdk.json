@@ -1,7 +1,7 @@
 {
   "format": "latchworks.pdk/0",
   "id": "ihp-sg13g2",
-  "version": "0.4.0",
+  "version": "0.4.0-2",
   "manifest": {
     "name": "IHP SG13G2",
     "foundry": "IHP Microelectronics",
@@ -184,6 +184,699 @@
         "vgsMax": 1.32,
         "vdsMax": 1.32
       }
+    },
+    {
+      "id": "sg13_hv_nmos",
+      "kind": "nmos",
+      "label": "NMOS 3.3 V",
+      "description": "Thick-oxide n-channel transistor for the 3.3 V I/O supply.",
+      "supply": "io",
+      "pins": [
+        {
+          "name": "d",
+          "role": "drain"
+        },
+        {
+          "name": "g",
+          "role": "gate"
+        },
+        {
+          "name": "s",
+          "role": "source"
+        },
+        {
+          "name": "b",
+          "role": "bulk"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 1,
+          "min": 0.3,
+          "max": 10,
+          "step": 0.01
+        },
+        "l": {
+          "label": "Length",
+          "unit": "um",
+          "default": 0.45,
+          "min": 0.45,
+          "max": 10,
+          "step": 0.01
+        },
+        "ng": {
+          "label": "Gates",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 64,
+          "step": 1,
+          "integer": true
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 1000,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.d} {pin.g} {pin.s} {pin.b} sg13_hv_nmos w={w}u l={l}u ng={ng} m={m}",
+      "ratings": {
+        "vgsMax": 3.6,
+        "vdsMax": 3.6
+      },
+      "models": [
+        "moshv"
+      ]
+    },
+    {
+      "id": "sg13_hv_pmos",
+      "kind": "pmos",
+      "label": "PMOS 3.3 V",
+      "description": "Thick-oxide p-channel transistor for the 3.3 V I/O supply.",
+      "supply": "io",
+      "pins": [
+        {
+          "name": "d",
+          "role": "drain"
+        },
+        {
+          "name": "g",
+          "role": "gate"
+        },
+        {
+          "name": "s",
+          "role": "source"
+        },
+        {
+          "name": "b",
+          "role": "bulk"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 2,
+          "min": 0.3,
+          "max": 10,
+          "step": 0.01
+        },
+        "l": {
+          "label": "Length",
+          "unit": "um",
+          "default": 0.4,
+          "min": 0.4,
+          "max": 10,
+          "step": 0.01
+        },
+        "ng": {
+          "label": "Gates",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 64,
+          "step": 1,
+          "integer": true
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 1000,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.d} {pin.g} {pin.s} {pin.b} sg13_hv_pmos w={w}u l={l}u ng={ng} m={m}",
+      "ratings": {
+        "vgsMax": 3.6,
+        "vdsMax": 3.6
+      },
+      "models": [
+        "moshv"
+      ]
+    },
+    {
+      "id": "rsil",
+      "kind": "resistor",
+      "label": "Silicided poly resistor (7 ohm/sq)",
+      "description": "Silicided polysilicon, about 7 ohm per square, for small values. B is the substrate under it; connect it to ground.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "p",
+          "role": "plus"
+        },
+        {
+          "name": "n",
+          "role": "minus"
+        },
+        {
+          "name": "b",
+          "role": "substrate"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 0.5,
+          "min": 0.5,
+          "max": 100,
+          "step": 0.01
+        },
+        "l": {
+          "label": "Length",
+          "unit": "um",
+          "default": 5,
+          "min": 0.5,
+          "max": 2000,
+          "step": 0.01
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 1000,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.p} {pin.n} {pin.b} rsil w={w}u l={l}u m={m}",
+      "ratings": {
+        "vMax": 3.6
+      },
+      "models": [
+        "res"
+      ],
+      "display": "{w}/{l}"
+    },
+    {
+      "id": "rppd",
+      "kind": "resistor",
+      "label": "P+ poly resistor (260 ohm/sq)",
+      "description": "Unsilicided P+ polysilicon, about 260 ohm per square. B is the substrate under it; connect it to ground.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "p",
+          "role": "plus"
+        },
+        {
+          "name": "n",
+          "role": "minus"
+        },
+        {
+          "name": "b",
+          "role": "substrate"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 0.5,
+          "min": 0.5,
+          "max": 100,
+          "step": 0.01
+        },
+        "l": {
+          "label": "Length",
+          "unit": "um",
+          "default": 5,
+          "min": 0.5,
+          "max": 2000,
+          "step": 0.01
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 1000,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.p} {pin.n} {pin.b} rppd w={w}u l={l}u m={m}",
+      "ratings": {
+        "vMax": 3.6
+      },
+      "models": [
+        "res"
+      ],
+      "display": "{w}/{l}"
+    },
+    {
+      "id": "rhigh",
+      "kind": "resistor",
+      "label": "High-value poly resistor (1360 ohm/sq)",
+      "description": "High-resistance polysilicon, about 1360 ohm per square. B is the substrate under it; connect it to ground.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "p",
+          "role": "plus"
+        },
+        {
+          "name": "n",
+          "role": "minus"
+        },
+        {
+          "name": "b",
+          "role": "substrate"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 0.5,
+          "min": 0.5,
+          "max": 100,
+          "step": 0.01
+        },
+        "l": {
+          "label": "Length",
+          "unit": "um",
+          "default": 5,
+          "min": 0.96,
+          "max": 2000,
+          "step": 0.01
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 1000,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.p} {pin.n} {pin.b} rhigh w={w}u l={l}u m={m}",
+      "ratings": {
+        "vMax": 3.6
+      },
+      "models": [
+        "res"
+      ],
+      "display": "{w}/{l}"
+    },
+    {
+      "id": "cap_cmim",
+      "kind": "capacitor",
+      "label": "MIM capacitor 1.5 fF/um2",
+      "description": "Metal-insulator-metal capacitor between metal 5 and top metal 1, 1.5 fF per square micron.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "p",
+          "role": "plus"
+        },
+        {
+          "name": "n",
+          "role": "minus"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 7,
+          "min": 1.14,
+          "max": 1000,
+          "step": 0.01
+        },
+        "l": {
+          "label": "Length",
+          "unit": "um",
+          "default": 7,
+          "min": 1.14,
+          "max": 1000,
+          "step": 0.01
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 1000,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.p} {pin.n} cap_cmim w={w}u l={l}u m={m}",
+      "ratings": {
+        "vMax": 3.6
+      },
+      "models": [
+        "cap"
+      ],
+      "display": "{w}x{l}"
+    },
+    {
+      "id": "dantenna",
+      "kind": "diode",
+      "label": "Diode N+ to substrate",
+      "description": "N+ diffusion in the p-substrate (the antenna diode), meant for reverse bias; its forward path has a large series resistance. The anode is the substrate, so it normally goes to ground.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "a",
+          "role": "anode"
+        },
+        {
+          "name": "k",
+          "role": "cathode"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 0.78,
+          "min": 0.48,
+          "max": 100,
+          "step": 0.01
+        },
+        "l": {
+          "label": "Length",
+          "unit": "um",
+          "default": 0.78,
+          "min": 0.48,
+          "max": 100,
+          "step": 0.01
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 1000,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.a} {pin.k} dantenna w={w}u l={l}u m={m}",
+      "ratings": {
+        "vMax": 3.6
+      },
+      "models": [
+        "dio"
+      ],
+      "display": "{w}x{l}"
+    },
+    {
+      "id": "dpantenna",
+      "kind": "diode",
+      "label": "Diode P+ to n-well",
+      "description": "P+ diffusion in an n-well, meant for reverse bias; its forward path has a large series resistance. The cathode is the n-well.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "a",
+          "role": "anode"
+        },
+        {
+          "name": "k",
+          "role": "cathode"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 0.78,
+          "min": 0.48,
+          "max": 100,
+          "step": 0.01
+        },
+        "l": {
+          "label": "Length",
+          "unit": "um",
+          "default": 0.78,
+          "min": 0.48,
+          "max": 100,
+          "step": 0.01
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 1000,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.a} {pin.k} dpantenna w={w}u l={l}u m={m}",
+      "ratings": {
+        "vMax": 3.6
+      },
+      "models": [
+        "dio"
+      ],
+      "display": "{w}x{l}"
+    },
+    {
+      "id": "npn13G2",
+      "kind": "npn",
+      "label": "SiGe HBT, high speed",
+      "description": "High-speed silicon-germanium bipolar transistor (emitter 0.12 x 0.96 um). Collector-emitter breakdown is about 1.6 V. S is the substrate around it; connect it to ground.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "c",
+          "role": "collector"
+        },
+        {
+          "name": "b",
+          "role": "base"
+        },
+        {
+          "name": "e",
+          "role": "emitter"
+        },
+        {
+          "name": "s",
+          "role": "substrate"
+        }
+      ],
+      "params": {
+        "nx": {
+          "label": "Emitters",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 10,
+          "step": 1,
+          "integer": true
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 100,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.c} {pin.b} {pin.e} {pin.s} npn13G2 Nx={nx} m={m}",
+      "ratings": {
+        "vMax": 1.6
+      },
+      "models": [
+        "hbt"
+      ],
+      "display": "Nx={nx}"
+    },
+    {
+      "id": "npn13G2l",
+      "kind": "npn",
+      "label": "SiGe HBT, high speed, long emitter",
+      "description": "High-speed silicon-germanium bipolar transistor with an emitter length you choose. S is the substrate around it; connect it to ground.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "c",
+          "role": "collector"
+        },
+        {
+          "name": "b",
+          "role": "base"
+        },
+        {
+          "name": "e",
+          "role": "emitter"
+        },
+        {
+          "name": "s",
+          "role": "substrate"
+        }
+      ],
+      "params": {
+        "nx": {
+          "label": "Emitters",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 4,
+          "step": 1,
+          "integer": true
+        },
+        "le": {
+          "label": "Emitter length",
+          "unit": "um",
+          "default": 2.5,
+          "min": 1,
+          "max": 2.5,
+          "step": 0.01
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 100,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.c} {pin.b} {pin.e} {pin.s} npn13G2l Nx={nx} le={le}u m={m}",
+      "ratings": {
+        "vMax": 1.6
+      },
+      "models": [
+        "hbt"
+      ],
+      "display": "Nx={nx}"
+    },
+    {
+      "id": "npn13G2v",
+      "kind": "npn",
+      "label": "SiGe HBT, high voltage",
+      "description": "High-voltage silicon-germanium bipolar transistor (collector-emitter breakdown about 2.4 V), emitter length you choose. S is the substrate around it; connect it to ground.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "c",
+          "role": "collector"
+        },
+        {
+          "name": "b",
+          "role": "base"
+        },
+        {
+          "name": "e",
+          "role": "emitter"
+        },
+        {
+          "name": "s",
+          "role": "substrate"
+        }
+      ],
+      "params": {
+        "nx": {
+          "label": "Emitters",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 8,
+          "step": 1,
+          "integer": true
+        },
+        "le": {
+          "label": "Emitter length",
+          "unit": "um",
+          "default": 2.5,
+          "min": 1,
+          "max": 5,
+          "step": 0.01
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 100,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.c} {pin.b} {pin.e} {pin.s} npn13G2v Nx={nx} le={le}u m={m}",
+      "ratings": {
+        "vMax": 2.4
+      },
+      "models": [
+        "hbt"
+      ],
+      "display": "Nx={nx}"
+    },
+    {
+      "id": "pnpMPA",
+      "kind": "pnp",
+      "label": "PNP (substrate)",
+      "description": "Vertical PNP transistor for bandgap references. Its collector is the p-substrate, so the collector must go to ground.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "c",
+          "role": "collector"
+        },
+        {
+          "name": "b",
+          "role": "base"
+        },
+        {
+          "name": "e",
+          "role": "emitter"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Emitter width",
+          "unit": "um",
+          "default": 1,
+          "min": 0.7,
+          "max": 10,
+          "step": 0.01
+        },
+        "l": {
+          "label": "Emitter length",
+          "unit": "um",
+          "default": 2,
+          "min": 0.7,
+          "max": 10,
+          "step": 0.01
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 100,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.c} {pin.b} {pin.e} pnpMPA a={w*l}p p={2*(w+l)}u m={m}",
+      "ratings": {
+        "vMax": 3.6
+      },
+      "models": [
+        "hbt"
+      ],
+      "display": "{w}x{l}"
     }
   ],
   "simulator": {
@@ -195,6 +888,16 @@
           "id": "psp103",
           "kind": "osdi",
           "source": "verilog-a/psp103/psp103.va",
+          "compilerArgs": [
+            "-D__NGSPICE__",
+            "--target_cpu",
+            "generic"
+          ]
+        },
+        {
+          "id": "r3_cmc",
+          "kind": "osdi",
+          "source": "verilog-a/r3_cmc/r3_cmc.va",
           "compilerArgs": [
             "-D__NGSPICE__",
             "--target_cpu",
@@ -234,6 +937,103 @@
           ]
         }
       },
+      "modelSets": {
+        "moshv": {
+          "corners": {
+            "tt": [
+              ".lib \"{models}/cornerMOShv.lib\" mos_tt"
+            ],
+            "ff": [
+              ".lib \"{models}/cornerMOShv.lib\" mos_ff"
+            ],
+            "ss": [
+              ".lib \"{models}/cornerMOShv.lib\" mos_ss"
+            ],
+            "sf": [
+              ".lib \"{models}/cornerMOShv.lib\" mos_sf"
+            ],
+            "fs": [
+              ".lib \"{models}/cornerMOShv.lib\" mos_fs"
+            ]
+          }
+        },
+        "res": {
+          "corners": {
+            "tt": [
+              ".lib \"{models}/cornerRES.lib\" res_typ"
+            ],
+            "ff": [
+              ".lib \"{models}/cornerRES.lib\" res_bcs"
+            ],
+            "ss": [
+              ".lib \"{models}/cornerRES.lib\" res_wcs"
+            ],
+            "sf": [
+              ".lib \"{models}/cornerRES.lib\" res_typ"
+            ],
+            "fs": [
+              ".lib \"{models}/cornerRES.lib\" res_typ"
+            ]
+          }
+        },
+        "cap": {
+          "corners": {
+            "tt": [
+              ".lib \"{models}/cornerCAP.lib\" cap_typ"
+            ],
+            "ff": [
+              ".lib \"{models}/cornerCAP.lib\" cap_bcs"
+            ],
+            "ss": [
+              ".lib \"{models}/cornerCAP.lib\" cap_wcs"
+            ],
+            "sf": [
+              ".lib \"{models}/cornerCAP.lib\" cap_typ"
+            ],
+            "fs": [
+              ".lib \"{models}/cornerCAP.lib\" cap_typ"
+            ]
+          }
+        },
+        "hbt": {
+          "corners": {
+            "tt": [
+              ".lib \"{models}/cornerHBT.lib\" hbt_typ"
+            ],
+            "ff": [
+              ".lib \"{models}/cornerHBT.lib\" hbt_bcs"
+            ],
+            "ss": [
+              ".lib \"{models}/cornerHBT.lib\" hbt_wcs"
+            ],
+            "sf": [
+              ".lib \"{models}/cornerHBT.lib\" hbt_typ"
+            ],
+            "fs": [
+              ".lib \"{models}/cornerHBT.lib\" hbt_typ"
+            ]
+          }
+        },
+        "dio": {
+          "corners": {
+            "tt": [
+              ".lib \"{models}/cornerDIO.lib\" dio_tt"
+            ],
+            "ff": [
+              ".lib \"{models}/cornerDIO.lib\" dio_ff"
+            ],
+            "ss": [
+              ".lib \"{models}/cornerDIO.lib\" dio_ss"
+            ],
+            "sf": [
+              ".lib \"{models}/cornerDIO.lib\" dio_tt"
+            ],
+            "fs": [
+              ".lib \"{models}/cornerDIO.lib\" dio_tt"
+            ]
+          }
+        }
+      },
       "defaultCorner": "tt",
       "temperature": {
         "default": 27,
@@ -268,7 +1068,32 @@
         "sg13g2_moslv_parm.lib",
         "sg13g2_moslv_stat.lib",
         "sg13g2_moslv_mismatch.lib",
-        "sg13g2_moslv_mod_mismatch.lib"
+        "sg13g2_moslv_mod_mismatch.lib",
+        "cornerMOShv.lib",
+        "sg13g2_moshv_mod.lib",
+        "sg13g2_moshv_parm.lib",
+        "sg13g2_moshv_stat.lib",
+        "sg13g2_moshv_mismatch.lib",
+        "sg13g2_moshv_mod_mismatch.lib",
+        "cornerRES.lib",
+        "resistors_mod.lib",
+        "resistors_stat.lib",
+        "cornerCAP.lib",
+        "capacitors_mod.lib",
+        "capacitors_mod_mismatch.lib",
+        "capacitors_stat.lib",
+        "cornerHBT.lib",
+        "sg13g2_hbt_mod.lib",
+        "sg13g2_hbt_stat.lib",
+        "cornerDIO.lib",
+        "diodes.lib",
+        "sg13g2_esd.lib",
+        "sg13g2_dschottky_nbl1_mod.lib",
+        "sg13g2_dschottky_nbl1_stat.lib",
+        "sg13g2_svaricaphv_mod.lib",
+        "sg13g2_svaricaphv_mod_mismatch.lib",
+        "cap_cmomi.lib",
+        "cap_cmomf.lib"
       ],
       "dest": "models"
     },
@@ -289,6 +1114,17 @@
         "releasenotesPSP103.8.2.txt"
       ],
       "dest": "src/verilog-a/psp103"
+    },
+    {
+      "type": "files",
+      "baseUrl": "https://raw.githubusercontent.com/IHP-GmbH/IHP-Open-PDK/266cbed6138836b16a0e19f3728d1f515007870a/ihp-sg13g2/libs.tech/verilog-a/r3_cmc/",
+      "files": [
+        "r3_cmc.va",
+        "r3_cmc_macros.include",
+        "LICENSE.txt",
+        "NOTICE.txt"
+      ],
+      "dest": "src/verilog-a/r3_cmc"
     }
   ],
   "xschem": {
@@ -301,6 +1137,104 @@
       "sg13_lv_pmos": {
         "symbol": "sg13g2_pr/sg13_lv_pmos.sym",
         "attrs": "l={l}u w={w}u ng={ng} m={m} mm_ok=1 model=sg13_lv_pmos spiceprefix=X"
+      },
+      "sg13_hv_nmos": {
+        "symbol": "sg13g2_pr/sg13_hv_nmos.sym",
+        "attrs": "l={l}u w={w}u ng={ng} m={m} mm_ok=1 model=sg13_hv_nmos spiceprefix=X"
+      },
+      "sg13_hv_pmos": {
+        "symbol": "sg13g2_pr/sg13_hv_pmos.sym",
+        "attrs": "l={l}u w={w}u ng={ng} m={m} mm_ok=1 model=sg13_hv_pmos spiceprefix=X"
+      },
+      "rsil": {
+        "symbol": "sg13g2_pr/rsil.sym",
+        "attrs": "w={w}e-6 l={l}e-6 m={m} mm_ok=1 body={net.b} model=rsil spiceprefix=X",
+        "pins": {
+          "p": [
+            0,
+            -30
+          ],
+          "n": [
+            0,
+            30
+          ]
+        }
+      },
+      "rppd": {
+        "symbol": "sg13g2_pr/rppd.sym",
+        "attrs": "w={w}e-6 l={l}e-6 m={m} mm_ok=1 body={net.b} model=rppd spiceprefix=X",
+        "pins": {
+          "p": [
+            0,
+            -30
+          ],
+          "n": [
+            0,
+            30
+          ]
+        }
+      },
+      "rhigh": {
+        "symbol": "sg13g2_pr/rhigh.sym",
+        "attrs": "w={w}e-6 l={l}e-6 m={m} mm_ok=1 body={net.b} model=rhigh spiceprefix=X",
+        "pins": {
+          "p": [
+            0,
+            -30
+          ],
+          "n": [
+            0,
+            30
+          ]
+        }
+      },
+      "cap_cmim": {
+        "symbol": "sg13g2_pr/cap_cmim.sym",
+        "attrs": "w={w}e-6 l={l}e-6 m={m} mm_ok=1 model=cap_cmim spiceprefix=X"
+      },
+      "dantenna": {
+        "symbol": "sg13g2_pr/dantenna.sym",
+        "attrs": "l={l}u w={w}u model=dantenna spiceprefix=X",
+        "pins": {
+          "a": [
+            0,
+            30
+          ],
+          "k": [
+            0,
+            -30
+          ]
+        }
+      },
+      "dpantenna": {
+        "symbol": "sg13g2_pr/dpantenna.sym",
+        "attrs": "l={l}u w={w}u model=dpantenna spiceprefix=X",
+        "pins": {
+          "a": [
+            0,
+            30
+          ],
+          "k": [
+            0,
+            -30
+          ]
+        }
+      },
+      "npn13G2": {
+        "symbol": "sg13g2_pr/npn13G2.sym",
+        "attrs": "Nx={nx} mm_ok=1 model=npn13G2 spiceprefix=X"
+      },
+      "npn13G2l": {
+        "symbol": "sg13g2_pr/npn13G2l.sym",
+        "attrs": "Nx={nx} El={le} mm_ok=1 model=npn13G2l spiceprefix=X"
+      },
+      "npn13G2v": {
+        "symbol": "sg13g2_pr/npn13G2v.sym",
+        "attrs": "Nx={nx} El={le} mm_ok=1 model=npn13G2v spiceprefix=X"
+      },
+      "pnpMPA": {
+        "symbol": "sg13g2_pr/pnpMPA.sym",
+        "attrs": "w={w}e-6 l={l}e-6 m={m} model=pnpMPA spiceprefix=X"
       }
     }
   }

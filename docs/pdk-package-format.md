@@ -126,6 +126,50 @@ over-voltage check.
   SKY130 takes bare microns, GF180MCU and IHP take `{w}u`.
 - `symbol` (Phase 2) will point at an SVG in `symbols/` with pin anchor points.
 
+#### Kinds of device
+
+`kind` is one of `nmos`, `pmos`, `resistor`, `capacitor`, `diode`, `npn`, `pnp`. It picks
+the symbol and the checks that apply; it says nothing about the models. Each pin has a
+`role`, and the role (not the pin's name) decides where the pin sits on the symbol:
+
+| `kind` | Roles it must have | Optional role |
+|---|---|---|
+| `nmos`, `pmos` | `drain`, `gate`, `source`, `bulk` | |
+| `resistor`, `capacitor` | `plus`, `minus` | `substrate` (the well or substrate under it) |
+| `diode` | `anode`, `cathode` | |
+| `npn`, `pnp` | `collector`, `base`, `emitter` | `substrate` |
+
+A resistor that is a 3-terminal subcircuit and one that is a plain 2-terminal model are
+both `resistor`; the first lists a `substrate` pin and gets a symbol with a third lead.
+
+Further fields, all optional except where noted:
+
+```json
+{
+  "id": "res_xhigh_po",
+  "kind": "resistor",
+  "pins": [ { "name": "p", "role": "plus" }, { "name": "n", "role": "minus" }, { "name": "b", "role": "substrate" } ],
+  "params": {
+    "w": { "label": "Width", "unit": "um", "default": 0.35, "choices": [0.35, 0.69, 1.41, 2.85, 5.73] },
+    "l": { "label": "Length", "unit": "um", "default": 3.5, "min": 0.5, "max": 2000, "step": 0.01 },
+    "m": { "label": "Multiplier", "unit": "", "default": 1, "min": 1, "max": 1000, "step": 1, "integer": true }
+  },
+  "spice": "X{name} {pin.p} {pin.n} {pin.b} sky130_fd_pr__res_xhigh_po w={w} l={l} mult={m} m={m}",
+  "ratings": { "vMax": 5.5 },
+  "models": ["nonfet"],
+  "display": "{w}/{l}"
+}
+```
+
+- `choices` on a parameter: the models exist only at these values. The side panel shows
+  a list instead of a number field, and any other value is refused with the list.
+- `ratings`: transistors give `vgsMax` and `vdsMax`; every other device gives `vMax`, the
+  highest voltage between any two of its pins. The over-voltage check uses the largest.
+- `models`: the model sets (see Simulator setup) a netlist needs when it uses this
+  device. Without it, the device must be covered by the corner's own lines.
+- `display`: the text drawn beside the symbol, with `{param}` placeholders. Without it
+  a device that has `w` and `l` shows `W/L`.
+
 ### Simulator setup
 
 ```json
@@ -159,7 +203,25 @@ over-voltage check.
   listed devices need. SKY130 does: upstream's `sky130.lib.spice` pulls in every device
   of the process and takes 10 to 24 s to load; including only the 1.8 V transistor files
   gives the same waveforms in under 0.1 s and shrinks the package from 52 MB to 9.4 MB.
-  When a package lists more devices, their files are added to these lines.
+- `modelSets` (optional) holds the model files of everything else, read only by the
+  circuits that need them:
+
+```json
+"modelSets": {
+  "nfet_g5v0d10v5": { "lines": [".param sky130_fd_pr__nfet_g5v0d10v5__dlc_rotweak=0"],
+                      "corners": { "tt": [".include \"{models}/.../sky130_fd_pr__nfet_g5v0d10v5__tt.pm3.spice\""], "ff": ["..."] } },
+  "nonfet":         { "requires": ["pfet_01v8"], "lines": ["..."], "corners": { "tt": ["..."] } },
+  "diode_11v0":     { "requires": ["nonfet", "nfet_g5v0d10v5", "pfet_g5v0d10v5"], "lines": ["..."] }
+}
+```
+
+  A device names its sets in `models`. The netlister collects the sets of the devices
+  in the circuit (blocks included), writes each once after the corner's lines, with the
+  sets it `requires` first, then its `lines`, then its `corners[<corner>]` lines. A
+  package with one fast model library does not need this; SKY130 does, because its
+  resistor, capacitor, diode and bipolar models take about 0.7 s to read and its full
+  library 7 s, and an inverter should not pay for either. In SKY130 even the two core
+  transistors are sets, so a circuit of ideal parts reads no transistor models at all.
 - `plugins` lists simulator plug-ins. IHP SG13G2 has one:
 
 ```json
@@ -170,7 +232,8 @@ over-voltage check.
 ```
 
   The runner adds `osdi '<data>/plugins/<os>-<cpu>/psp103.osdi'` to the init file. A
-  plug-in is a native shared library, so there is one build per OS and CPU.
+  plug-in is a native shared library, so there is one build per OS and CPU. IHP SG13G2
+  has a second one, `r3_cmc`, for its polysilicon resistors.
 - `monteCarlo` (optional) declares that the bundled models describe manufacturing
   variation and how to switch it on. Leave it out when they do not: the Monte Carlo tab
   then says so in plain language instead of offering a run that would fail.
@@ -236,6 +299,13 @@ Which symbol of the PDK's own xschem library stands for each device, the attribu
 text to give it (same `{expression}` syntax as the SPICE line), and the model-include
 line to put in the exported schematic's code block.
 
+Two optional things per device. `pins` gives the position of each pin on the xschem
+symbol (`"pins": { "p": [0, -30], "n": [0, 30], "b": [-20, 0] }`) when it is not where
+xschem symbols of that kind usually have it; a pin left out of `pins` gets no label. And
+`{net.<pin>}` in `attrs` stands for the net on a pin, for symbols that take a net as an
+attribute instead of a pin (IHP's resistors: `body={net.b}`). A device without an entry
+is left out of the export, and the app says which.
+
 ## What differs between the three packages
 
 | | SKY130 | GF180MCU | IHP SG13G2 |
@@ -245,15 +315,22 @@ line to put in the exported schematic's code block.
 | Size units on the SPICE line | bare microns (library sets `scale`) | metres with `u` | metres with `u` |
 | Typical corner | `.include` of the 1.8 V transistor files | `.include design.spice` + `.lib sm141064.spice typical` | `.lib cornerMOSlv.lib mos_tt` |
 | Init commands | `ngbehavior=hsa`, `skywaterpdk`, `ng_nomodcheck` | `ngbehavior=hsa`, `ng_nomodcheck` | none |
-| Plug-ins | none (BSIM4 is built in) | none (BSIM4 is built in) | `psp103.osdi` |
-| Installed size | 9.4 MB (five corners) | 0.8 MB | 0.2 MB + plug-in |
+| Model sets | one per transistor family, `nonfet`, `diode_11v0` | `res`, `mim`, `diode`, `bjt` | `moshv`, `res`, `cap`, `hbt`, `dio` |
+| Plug-ins | none (BSIM4 is built in) | none (BSIM4 is built in) | `psp103.osdi`, `r3_cmc.osdi` |
+| Devices listed | 26 | 39 | 14 |
+| Installed size | 28.2 MB (five corners; 9.8 MB before the full device set) | 0.8 MB | 0.4 MB + 1.0 MB of plug-ins |
 
 ## Not in the format yet
 
-- Symbols and pin geometry: the editor draws generic MOSFET symbols from `kind`.
-- Devices beyond the two core MOSFETs: high-voltage MOSFETs, resistors, capacitors,
-  diodes, IHP's HBTs. The format handles them; the packages do not list them yet. IHP
-  needs five more plug-ins for those (`psp103_nqs`, `r3_cmc`, `mosvar`, `cap_cmomi`,
-  `cap_cmomf`).
+- Symbols and pin geometry: the editor draws one generic symbol per `kind`.
+- Devices the packages leave out. SKY130: the 16 V and 20 V extended-drain transistors,
+  ESD and RF transistors, SRAM and flash cells, the metal-finger (vpp) capacitors, metal
+  resistors and inductors. GF180MCU: the MOS capacitors (`cap_nmos_*`, `cap_pmos_*`;
+  ngspice 47 rejects the voltage-dependent expression in their models), the 10 V LDMOS
+  devices, metal resistors and the eFuse. IHP SG13G2: the MOS varactor, the MOM and RF
+  MIM capacitors and the five-terminal HBTs (they need the `mosvar`, `cap_cmomi`,
+  `cap_cmomf` and `psp103_nqs` plug-ins), the Schottky diode and the ESD devices.
+- Voltage and size limits of the devices other than the core transistors were read from
+  the model files and their defaults, not from the design-rule decks.
 - Check rules beyond bulk connection, voltage ratings and parameter limits (for example
   isolated-well devices whose bulk may follow the source).

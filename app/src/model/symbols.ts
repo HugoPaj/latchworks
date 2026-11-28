@@ -1,7 +1,11 @@
 // Symbol geometry (pins, bounding box) and drawing for every kind of part.
 
-import type { Pdk } from "../../../core/pdk.ts";
-import type { Cell, Part, Project } from "./types.ts";
+import { deviceSummary, type DeviceKind, type Pdk, type PdkDevice, type PinRole } from "../../../core/pdk.ts";
+import { eng } from "../ui/format.ts";
+import type { Cell, Part, Project, Wave } from "./types.ts";
+
+/** Value of an ideal resistor (ohm), capacitor (farad) or inductor (henry) that has none set yet. */
+export const PASSIVE_DEFAULT = { res: 1e3, cap: 1e-12, ind: 1e-9 } as const;
 
 export interface Env {
   pdk: Pdk;
@@ -55,18 +59,49 @@ function blockLayout(cell: Cell | undefined) {
   return { pins, h, ins, outs };
 }
 
-export function deviceKind(part: Part, pdk: Pdk): "nmos" | "pmos" {
+export function deviceKind(part: Part, pdk: Pdk): DeviceKind {
   return pdk.devices.find((d) => d.id === part.device)?.kind ?? "nmos";
 }
+
+/** Where each pin role sits on the symbol of each kind of device. The PDK only names the pins. */
+const ROLE_AT: Record<DeviceKind, Partial<Record<PinRole, [number, number]>>> = {
+  nmos: { gate: [-30, 0], drain: [0, -30], source: [0, 30], bulk: [20, 0] },
+  pmos: { gate: [-30, 0], source: [0, -30], drain: [0, 30], bulk: [20, 0] },
+  resistor: { plus: [0, -30], minus: [0, 30], substrate: [20, 0] },
+  capacitor: { plus: [0, -30], minus: [0, 30], substrate: [20, 0] },
+  diode: { anode: [0, -30], cathode: [0, 30] },
+  npn: { base: [-30, 0], collector: [0, -30], emitter: [0, 30], substrate: [20, 0] },
+  pnp: { base: [-30, 0], emitter: [0, -30], collector: [0, 30], substrate: [20, 0] },
+};
+
+function devicePins(dev: PdkDevice): Pin[] {
+  const out: Pin[] = [];
+  for (const pin of dev.pins) {
+    const at = ROLE_AT[dev.kind][pin.role];
+    if (at) out.push({ name: pin.name, x: at[0], y: at[1] });
+  }
+  return out;
+}
+
+const hasRole = (dev: PdkDevice | undefined, role: PinRole) => !!dev?.pins.some((p) => p.role === role);
+const isTwoPin = (kind: DeviceKind) => kind === "resistor" || kind === "capacitor" || kind === "diode";
+
+/** Reference-name letter for each kind of device: M1, R1, C1, D1, Q1. */
+export const DEVICE_LETTER: Record<DeviceKind, string> = { nmos: "M", pmos: "M", resistor: "R", capacitor: "C", diode: "D", npn: "Q", pnp: "Q" };
 
 /** Pins in the symbol's own coordinates. */
 export function localPins(part: Part, env: Env): Pin[] {
   switch (part.kind) {
-    case "device":
-      return deviceKind(part, env.pdk) === "pmos"
-        ? [{ name: "g", x: -30, y: 0 }, { name: "s", x: 0, y: -30 }, { name: "d", x: 0, y: 30 }, { name: "b", x: 20, y: 0 }]
-        : [{ name: "g", x: -30, y: 0 }, { name: "d", x: 0, y: -30 }, { name: "s", x: 0, y: 30 }, { name: "b", x: 20, y: 0 }];
+    case "device": {
+      const dev = env.pdk.devices.find((d) => d.id === part.device);
+      // A device this PDK does not have keeps the transistor outline, so its wires stay put.
+      return dev ? devicePins(dev) : [{ name: "g", x: -30, y: 0 }, { name: "d", x: 0, y: -30 }, { name: "s", x: 0, y: 30 }, { name: "b", x: 20, y: 0 }];
+    }
     case "vsource":
+    case "isource":
+    case "res":
+    case "cap":
+    case "ind":
       return [{ name: "p", x: 0, y: -30 }, { name: "n", x: 0, y: 30 }];
     case "block":
       return blockLayout(env.project.cells.find((c) => c.id === part.cell)).pins;
@@ -77,10 +112,18 @@ export function localPins(part: Part, env: Env): Pin[] {
 
 function localBox(part: Part, env: Env): Box {
   switch (part.kind) {
-    case "device":
+    case "device": {
+      const dev = env.pdk.devices.find((d) => d.id === part.device);
+      if (dev && isTwoPin(dev.kind)) return { x1: -12, y1: -30, x2: hasRole(dev, "substrate") ? 20 : 12, y2: 30 };
       return { x1: -30, y1: -30, x2: 20, y2: 30 };
+    }
     case "vsource":
+    case "isource":
       return { x1: -16, y1: -30, x2: 16, y2: 30 };
+    case "res":
+    case "cap":
+    case "ind":
+      return { x1: -12, y1: -30, x2: 12, y2: 30 };
     case "gnd":
       return { x1: -12, y1: 0, x2: 12, y2: 20 };
     case "vdd":
@@ -120,6 +163,25 @@ export function fmtVolt(v: number | { supply: string }, pdk: Pdk): string {
   const s = pdk.supplies[v.supply === "default" ? pdk.defaultSupply : v.supply];
   return s ? `${s.nominal} V` : "VDD";
 }
+
+/** Short text for a source's value, shown beside its symbol and in the browser. */
+export function waveSummary(w: Wave | undefined, pdk: Pdk, unit: "V" | "A" = "V"): string {
+  const level = (v: number | { supply: string }) => (unit === "V" ? fmtVolt(v, pdk) : eng(typeof v === "number" ? v : 0, "A"));
+  if (!w) return "";
+  switch (w.type) {
+    case "dc":
+      return level(w.v);
+    case "pulse":
+      return `pulse ${level(w.v2)}`;
+    case "sine":
+      return `sin ${eng(w.amplitude, unit)} ${eng(w.freq, "Hz")}`;
+    case "pwl":
+      return `pwl ${w.points.length} pts`;
+  }
+}
+
+const PASSIVE_UNIT = { res: "Ω", cap: "F", ind: "H" } as const;
+export const passiveSummary = (kind: "res" | "cap" | "ind", value: number): string => eng(value, PASSIVE_UNIT[kind]);
 
 export function supplyNetName(key: string | undefined, pdk: Pdk): string {
   const k = !key || key === "default" ? pdk.defaultSupply : key;
@@ -192,9 +254,92 @@ export function drawPart(c: C2D, part: Part, env: Env, col: Colors, ink = col.in
   };
   halo = col.bg;
 
+  const body = () => {
+    c.fillStyle = col.bg;
+    c.fill();
+    c.stroke();
+    c.fillStyle = ink;
+  };
+  // Two-terminal bodies, shared by PDK devices and ideal parts. All sit between y = -16 and 16.
+  const resistor = () => {
+    leads(0, -30, 0, -16);
+    leads(0, 16, 0, 30);
+    line(c, 0, -16, 6, -13.3, -6, -8, 6, -2.7, -6, 2.7, 6, 8, -6, 13.3, 0, 16);
+  };
+  const capacitor = () => {
+    leads(0, -30, 0, -3);
+    leads(0, 3, 0, 30);
+    c.lineWidth = 2;
+    line(c, -10, -3, 10, -3);
+    line(c, -10, 3, 10, 3);
+    c.lineWidth = 1.6;
+  };
+  // The well or substrate under a resistor or capacitor: a bar beside it with its own lead.
+  const under = () => {
+    leads(20, 0, 13, 0);
+    c.lineWidth = 1.3;
+    line(c, 13, -9, 13, 9);
+    c.lineWidth = 1.6;
+  };
+  const arrowHead = (x: number, y: number, dx: number, dy: number, size = 6) => {
+    // Tip at (x, y), pointing along (dx, dy).
+    const n = Math.hypot(dx, dy) || 1;
+    const ux = dx / n;
+    const uy = dy / n;
+    c.beginPath();
+    c.moveTo(x, y);
+    c.lineTo(x - ux * size - uy * size * 0.5, y - uy * size + ux * size * 0.5);
+    c.lineTo(x - ux * size + uy * size * 0.5, y - uy * size - ux * size * 0.5);
+    c.closePath();
+    c.fill();
+  };
+  const dev = part.kind === "device" ? env.pdk.devices.find((d) => d.id === part.device) : undefined;
+  const kind = dev?.kind ?? "nmos";
+
   switch (part.kind) {
     case "device": {
-      const p = deviceKind(part, env.pdk) === "pmos";
+      if (kind === "resistor" || kind === "capacitor") {
+        if (kind === "resistor") resistor();
+        else capacitor();
+        if (hasRole(dev, "substrate")) under();
+        break;
+      }
+      if (kind === "diode") {
+        // Anode on top, so the arrow points down to the cathode bar.
+        leads(0, -30, 0, -6);
+        leads(0, 6, 0, 30);
+        c.beginPath();
+        c.moveTo(-7, -6);
+        c.lineTo(7, -6);
+        c.lineTo(0, 6);
+        c.closePath();
+        body();
+        line(c, -7, 6, 7, 6);
+        break;
+      }
+      if (kind === "npn" || kind === "pnp") {
+        const npn = kind === "npn";
+        leads(-30, 0, -8, 0);
+        leads(0, -16, 0, -30);
+        leads(0, 16, 0, 30);
+        c.lineWidth = 2.2;
+        line(c, -8, -11, -8, 11);
+        c.lineWidth = 1.6;
+        line(c, -8, -5, 0, -16);
+        line(c, -8, 5, 0, 16);
+        // The arrow is on the emitter: leaving the base for an NPN (emitter at the bottom),
+        // entering it for a PNP (emitter on top).
+        if (npn) arrowHead(0, 16, 8, 11);
+        else arrowHead(-5.5, -8.4, -8, 11);
+        if (hasRole(dev, "substrate")) {
+          leads(20, 0, 11, 0);
+          c.lineWidth = 1.3;
+          line(c, 11, -5, 11, 5);
+          c.lineWidth = 1.6;
+        }
+        break;
+      }
+      const p = kind === "pmos";
       leads(-30, 0, p ? -19 : -13, 0);
       leads(0, -18, 0, -30);
       leads(0, 18, 0, 30);
@@ -240,11 +385,45 @@ export function drawPart(c: C2D, part: Part, env: Env, col: Colors, ink = col.in
       c.lineWidth = 1.3;
       if (part.wave?.type === "pulse") {
         line(c, -8, 4, -4, 4, -4, -4, 2, -4, 2, 4, 8, 4);
+      } else if (part.wave?.type === "sine") {
+        c.beginPath();
+        c.moveTo(-8, 0);
+        c.bezierCurveTo(-5, -9, -3, -9, 0, 0);
+        c.bezierCurveTo(3, 9, 5, 9, 8, 0);
+        c.stroke();
+      } else if (part.wave?.type === "pwl") {
+        line(c, -8, 5, -4, -4, 0, 1, 4, -5, 8, 3);
       } else {
         line(c, -3, -6, 3, -6);
         line(c, 0, -9, 0, -3);
         line(c, -3, 7, 3, 7);
       }
+      break;
+    }
+    case "isource": {
+      // The arrow shows the way the current flows through the source: in at plus, out at minus.
+      leads(0, -30, 0, -14);
+      leads(0, 14, 0, 30);
+      c.beginPath();
+      c.arc(0, 0, 14, 0, Math.PI * 2);
+      body();
+      c.lineWidth = 1.3;
+      line(c, 0, -8, 0, 4);
+      arrowHead(0, 9, 0, 1, 6);
+      break;
+    }
+    case "res":
+      resistor();
+      break;
+    case "cap":
+      capacitor();
+      break;
+    case "ind": {
+      leads(0, -30, 0, -16);
+      leads(0, 16, 0, 30);
+      c.beginPath();
+      for (let i = 0; i < 4; i++) c.arc(0, -12 + i * 8, 4, -Math.PI / 2, Math.PI / 2);
+      c.stroke();
       break;
     }
     case "gnd":
@@ -302,19 +481,26 @@ export function drawPart(c: C2D, part: Part, env: Env, col: Colors, ink = col.in
   // Text is drawn upright, whatever the rotation.
   switch (part.kind) {
     case "device": {
-      const dev = env.pdk.devices.find((d) => d.id === part.device);
-      const w = part.params?.w ?? dev?.params.w?.default;
-      const l = part.params?.l ?? dev?.params.l?.default;
-      text(c, part, 26, -9, part.name, ink, 10, "500");
-      if (w !== undefined && l !== undefined) text(c, part, 26, 9, `${w}/${l}`, col.dim, 9);
+      const summary = dev ? deviceSummary(dev, part.params) : "";
+      // Name and key values sit clear of the symbol: further out when it has a pin on that side.
+      const tx = dev && isTwoPin(dev.kind) && !hasRole(dev, "substrate") ? 17 : 26;
+      text(c, part, tx, -9, part.name, ink, 10, "500");
+      if (summary) text(c, part, tx, 9, summary, col.dim, 9);
       break;
     }
-    case "vsource": {
+    case "vsource":
+    case "isource": {
       text(c, part, 20, -7, part.name, ink, 10, "500");
-      const w = part.wave;
-      if (w) text(c, part, 20, 8, w.type === "dc" ? fmtVolt(w.v, env.pdk) : `pulse ${fmtVolt(w.v2, env.pdk)}`, col.dim, 9);
+      const s = waveSummary(part.wave, env.pdk, part.kind === "isource" ? "A" : "V");
+      if (s) text(c, part, 20, 8, s, col.dim, 9);
       break;
     }
+    case "res":
+    case "cap":
+    case "ind":
+      text(c, part, 17, -8, part.name, ink, 10, "500");
+      text(c, part, 17, 8, passiveSummary(part.kind, part.value ?? PASSIVE_DEFAULT[part.kind]), col.dim, 9);
+      break;
     case "vdd":
       text(c, part, 0, -21, supplyNetName(part.supply, env.pdk).toUpperCase(), ink, 10, "500");
       break;
