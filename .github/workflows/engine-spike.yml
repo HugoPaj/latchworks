@@ -47,6 +47,14 @@ jobs:
         run: npm run test:engine
         env:
           LATCHWORKS_PDKS: ihp-sg13g2
+      - name: Plug-in DLL dependencies (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          for f in ~/.cache/latchworks/pdks/*/*/plugins/win32-x64/*.osdi; do
+            echo "$f"; objdump -p "$f" | grep "DLL Name"
+            mkdir -p results/plugins && cp "$f" results/plugins/
+          done
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@v4
