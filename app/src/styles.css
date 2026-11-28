@@ -436,3 +436,22 @@ button.primary.sim { display: inline-flex; align-items: center; gap: 6px; }
 .cmp-pane-label { position: absolute; left: 8px; top: 8px; z-index: 1; padding: 3px 8px; border-radius: 6px; font-size: 11.5px; font-weight: 600; background: var(--panel); border: 1px solid var(--line); color: var(--ink-dim); max-width: calc(100% - 16px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cmp-canvas { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
 .cmp-canvas:active { cursor: grabbing; }
+
+/* ---------- live sessions ---------- */
+.start-cards { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+.tb-share { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 7px; border: 1px solid var(--line); background: var(--panel); font-weight: 600; font-size: 12px; margin-right: 8px; white-space: nowrap; }
+.tb-share:hover { border-color: var(--ink-dim); }
+.live-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--warn); flex: none; }
+.connected .live-dot { background: var(--good); }
+.refused .live-dot { background: var(--error); }
+.people { display: inline-flex; align-items: center; gap: 4px; }
+.person { padding: 1px; border-radius: 50%; border: 2px solid transparent; line-height: 0; background: transparent; }
+.person.following { box-shadow: 0 0 0 2px var(--accent); }
+.avatar { display: inline-grid; place-items: center; border-radius: 50%; color: #fff; font-weight: 700; flex: none; line-height: 1; }
+.share-dialog { width: min(500px, 92vw); }
+.share-status { display: flex; align-items: center; gap: 8px; font-weight: 600; margin: 0 0 8px; }
+.people-list { list-style: none; margin: 0 0 10px; padding: 0; }
+.people-list li { display: flex; align-items: center; gap: 8px; padding: 5px 0; }
+.ghost.small { padding: 3px 9px; font-size: 12px; }
+.ghost.small.on { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+.dialog-foot.left { justify-content: flex-start; margin-top: 8px; }

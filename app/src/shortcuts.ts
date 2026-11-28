@@ -171,6 +171,7 @@ export const commands: Command[] = [
   { id: "export-xschem", group: "File", label: "Export for xschem (.sch / .sym)", short: "xschem", icon: "schematic", hint: "Write .sch and .sym files into the project folder", run: () => void exportXschemFiles() },
   { id: "export-png", group: "File", label: "Export waveforms as PNG image", short: "Plot PNG", icon: "image", run: () => exportWaves("png") },
   { id: "export-csv", group: "File", label: "Export waveforms as CSV data", short: "Plot CSV", icon: "table", run: () => exportWaves("csv") },
+  { id: "share", group: "File", label: "Share: edit together live", short: "Share", icon: "share", hint: "Invite others to edit this project with you, live", run: () => useApp.setState({ modal: "share" }) },
   { id: "close", group: "File", label: "Close project", run: actions.closeProject },
 
   { id: "tutorial", group: "Help", label: "Guided tour: build and simulate an inverter", short: "Guided Tour", icon: "tutorial", hint: "A five-minute walk through the editor", run: () => useApp.setState((s) => ({ tutorial: !s.tutorial })) },

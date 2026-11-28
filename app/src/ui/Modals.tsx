@@ -6,6 +6,7 @@ import { buildNetlist } from "../../../core/netlist.ts";
 import { toCircuit } from "../model/circuit.ts";
 import { actions, derived, useApp } from "../store.ts";
 import { NumberField } from "./Fields.tsx";
+import { ShareDialog } from "../collab/Share.tsx";
 
 function Shell(props: { title: string; children: React.ReactNode; wide?: boolean }) {
   return (
@@ -205,5 +206,6 @@ export function Modals() {
   if (modal === "about") return <About />;
   if (modal === "sim-setup") return <SimSetup />;
   if (modal === "netlist") return <Netlist />;
+  if (modal === "share") return <ShareDialog />;
   return null;
 }

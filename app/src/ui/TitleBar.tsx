@@ -5,6 +5,7 @@ import { command } from "../shortcuts.ts";
 import { actions, pdkOf, useApp } from "../store.ts";
 import { Dropdown } from "./Dropdown.tsx";
 import { Icon } from "./Icon.tsx";
+import { People } from "../collab/Share.tsx";
 
 function MenuItem({ id, close, label }: { id: string; close: () => void; label?: string }) {
   const c = command(id);
@@ -20,15 +21,16 @@ export function TitleBar() {
   const project = useApp((s) => s.project)!;
   const cellId = useApp((s) => s.cellId);
   const theme = useApp((s) => s.theme);
-  const canUndo = useApp((s) => s.past.length > 0);
-  const canRedo = useApp((s) => s.future.length > 0);
+  const canUndo = useApp((s) => (s.sharedUndo ? s.sharedUndo.undo : s.past.length > 0));
+  const canRedo = useApp((s) => (s.sharedUndo ? s.sharedUndo.redo : s.future.length > 0));
+  const hasFolder = useApp((s) => !!s.dir);
   const saveState = useApp((s) => s.saveState);
   const pdks = useApp((s) => s.pdks);
   const [renaming, setRenaming] = useState<string | null>(null);
   const pdk = pdkOf(project, pdks);
   const cell = project.cells.find((c) => c.id === cellId);
   const running = useApp((s) => s.sim.status === "running");
-  const saveText = saveState === "saved" ? "All changes saved" : saveState === "error" ? "Could not save" : "Saving…";
+  const saveText = !hasFolder ? "Not saved on this computer" : saveState === "saved" ? "All changes saved" : saveState === "error" ? "Could not save" : "Saving…";
 
   return (
     <header className="titlebar">
@@ -83,6 +85,7 @@ export function TitleBar() {
       </nav>
       <span className="spacer" />
       <span className={`save ${saveState}`}>{saveText}</span>
+      <People />
       <button className="tb-run" disabled={running} title="Simulate (F5)" onClick={() => void actions.simulate()}><Icon name="play" size={11} /> {running ? "Running…" : "Simulate"}</button>
       <span className="tb-project" title={`Project: ${project.name}`}>{project.name}</span>
       {pdk && <span className="tag accent" title={`${pdk.manifest.name} ${project.pdk.version}, ${pdk.manifest.node}`}>{pdk.manifest.name}</span>}

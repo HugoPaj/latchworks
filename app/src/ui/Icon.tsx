@@ -18,6 +18,7 @@ const SMALL = {
   moon: "M13.5 9.5A6 6 0 0 1 6.5 2.5a6 6 0 1 0 7 7z",
   help: "M6 6a2 2 0 1 1 3 1.7c-.7.4-1 .8-1 1.6M8 12h.01",
   home: "M2.5 7.5 8 3l5.5 4.5M4 6.5V13h8V6.5",
+  people: "M6 7.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM1.5 13.5c0-2.5 2-4 4.5-4s4.5 1.5 4.5 4M10.5 2.8a2.5 2.5 0 0 1 0 4.4M12 9.8c1.5.5 2.5 1.8 2.5 3.7",
   save: "M3 3h8l2 2v8H3zM5.5 3v3.5h5V3M5.5 13V9.5h5V13",
 } as const;
 
@@ -73,6 +74,7 @@ const TOOL = {
   chip: "M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4",
   schematic: "M3 12h5M8 7v10M11 6v12M11 8h5V3M11 16h5v5M16 12h5",
   folderOpen: "M3 19V6h6l2 2h8v3M3 19l3-8h16l-3 8z",
+  share: "M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20c0-3.5 3-6 6.5-6s6.5 2.5 6.5 6M16 4.2a3.5 3.5 0 0 1 0 6.6M18 14.3c2.1.8 3.5 2.8 3.5 5.7",
 } as const;
 
 export type IconName = keyof typeof SMALL | keyof typeof TOOL;

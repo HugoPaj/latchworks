@@ -161,6 +161,10 @@ export function Welcome() {
             <b>Take the guided tour</b>
             <span>New here? Build and simulate an inverter in five minutes.</span>
           </button>
+          <button className="start" onClick={() => useApp.setState({ modal: "share" })}>
+            <b>Join a live session</b>
+            <span>Edit a project together with someone who sent you a link.</span>
+          </button>
         </div>
         {error && <p className="form-error">{error}</p>}
         {list.length > 0 && (

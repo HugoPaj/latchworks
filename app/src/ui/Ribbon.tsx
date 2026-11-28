@@ -64,6 +64,7 @@ const TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
     groups: [
       { label: "Schematic", items: ["export-spice", "export-xschem"] },
       { label: "Waveforms", items: ["export-png", "export-csv"] },
+      { label: "Together", items: ["share"] },
     ],
   },
   { id: "help", label: "Help", groups: [{ label: "Learn", items: ["tutorial", "shortcuts"] }, { label: "Latchworks", items: ["about"] }] },
@@ -72,7 +73,7 @@ const TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
 function Button({ id }: { id: string }) {
   const c = command(id);
   const tool = useApp((s) => s.tool);
-  const flags = useApp((s) => `${s.autoRun}|${s.grid}|${s.browserOpen}|${s.bottomOpen}|${s.tutorial}|${s.past.length > 0}|${s.future.length > 0}|${s.selection.parts.length + s.selection.wires.length > 0}|${!!s.clip}|${s.sim.status}`);
+  const flags = useApp((s) => `${s.autoRun}|${s.grid}|${s.browserOpen}|${s.bottomOpen}|${s.tutorial}|${s.sharedUndo ? s.sharedUndo.undo : s.past.length > 0}|${s.sharedUndo ? s.sharedUndo.redo : s.future.length > 0}|${s.selection.parts.length + s.selection.wires.length > 0}|${!!s.clip}|${s.sim.status}`);
   const [autoRun, grid, browser, bottom, tutorial, canUndo, canRedo, hasSel, hasClip, simStatus] = flags.split("|");
   const pdk = derived()?.env.pdk;
   const placing = tool.type === "place" ? tool.proto : null;
