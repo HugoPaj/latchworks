@@ -142,6 +142,7 @@ kbd {
 }
 .rb-search kbd { margin-left: auto; }
 .rb-search:hover { border-color: var(--ink-dim); color: var(--ink); }
+.rb-main { container-type: inline-size; }
 .rb-groups { display: flex; align-items: stretch; flex-wrap: wrap; row-gap: 4px; padding: 4px 4px 3px; }
 .rb-group { display: flex; flex-direction: column; padding: 0 6px; border-right: 1px solid var(--line); }
 .rb-group:last-child { border-right: 0; }
@@ -159,6 +160,16 @@ kbd {
 .rb-btn.run { background: var(--accent); color: var(--accent-ink); min-width: 74px; font-weight: 650; }
 .rb-btn.run .ico { color: var(--accent-ink); }
 .rb-btn.run:hover:not(:disabled) { background: var(--accent); filter: brightness(1.1); }
+/* Narrower windows: tighten the buttons, then drop to icons with tooltips, so the ribbon stays one row. */
+@container (max-width: 1240px) {
+  .rb-group { padding: 0 3px; }
+  .rb-btn { min-width: 0; padding: 4px 5px; font-size: 11px; }
+}
+@container (max-width: 1060px) {
+  .rb-btn { padding: 4px 8px; }
+  .rb-btn > span { font-size: 0; gap: 0; }
+  .rb-btn.run > span { font-size: 11px; }
+}
 
 /* menus */
 .menu-wrap { position: relative; display: inline-flex; }
