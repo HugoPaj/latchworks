@@ -8,6 +8,9 @@ import { dirname, join } from "node:path";
 import { checkInstalled, runNetlist, SimulationError } from "../core/ngspice.ts";
 import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
 
+// LATCHWORKS_API_PORT lets several checkouts run their own servers side by side.
+const port = Number(process.env.LATCHWORKS_API_PORT ?? 5174);
+
 type Handler = (args: any) => unknown;
 
 const handlers: Record<string, Handler> = {
@@ -70,4 +73,4 @@ createServer((req, res) => {
       res.end((e as Error).message);
     }
   });
-}).listen(5174, "127.0.0.1", () => console.log("dev backend on http://127.0.0.1:5174"));
+}).listen(port, "127.0.0.1", () => console.log(`dev backend on http://127.0.0.1:${port}`));
