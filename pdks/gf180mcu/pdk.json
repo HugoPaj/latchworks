@@ -1,0 +1,265 @@
+{
+  "format": "latchworks.pdk/0",
+  "id": "gf180mcu",
+  "version": "2026.11.17",
+  "manifest": {
+    "name": "GF180MCU",
+    "foundry": "GlobalFoundries",
+    "node": "180 nm CMOS",
+    "licence": "Apache-2.0",
+    "upstream": "https://github.com/fossi-foundation/globalfoundries-pdk-libs-gf180mcu_fd_pr (ad8d90a3)",
+    "summary": "A robust 180 nm process with 3.3 V and 5 V/6 V transistors. Forgiving for analog work and inexpensive to manufacture.",
+    "goodFor": [
+      "Analog and mixed-signal design",
+      "Higher voltages (3.3 V, 5 V)",
+      "Getting a real chip made at low cost"
+    ],
+    "tapeout": {
+      "possible": true,
+      "note": "Yes. wafer.space runs regular low-cost shuttles; Tiny Tapeout has GF180 runs.",
+      "shuttles": [
+        {
+          "name": "wafer.space",
+          "url": "https://wafer.space/"
+        },
+        {
+          "name": "Tiny Tapeout (GF180 runs)",
+          "url": "https://tinytapeout.com/runs"
+        },
+        {
+          "name": "Europractice",
+          "url": "https://europractice-ic.com/"
+        }
+      ]
+    }
+  },
+  "supplies": {
+    "core": {
+      "label": "3.3 V",
+      "nominal": 3.3,
+      "max": 3.63
+    },
+    "hv": {
+      "label": "5 V",
+      "nominal": 5,
+      "max": 5.5
+    }
+  },
+  "defaultSupply": "core",
+  "defaultDevices": {
+    "nmos": "nfet_03v3",
+    "pmos": "pfet_03v3"
+  },
+  "devices": [
+    {
+      "id": "nfet_03v3",
+      "kind": "nmos",
+      "label": "NMOS 3.3 V",
+      "description": "Standard 3.3 V n-channel transistor.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "d",
+          "role": "drain"
+        },
+        {
+          "name": "g",
+          "role": "gate"
+        },
+        {
+          "name": "s",
+          "role": "source"
+        },
+        {
+          "name": "b",
+          "role": "bulk"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 0.5,
+          "min": 0.22,
+          "max": 100,
+          "step": 0.01
+        },
+        "l": {
+          "label": "Length",
+          "unit": "um",
+          "default": 0.28,
+          "min": 0.28,
+          "max": 50,
+          "step": 0.01
+        },
+        "nf": {
+          "label": "Fingers",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 64,
+          "step": 1,
+          "integer": true
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 1000,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.d} {pin.g} {pin.s} {pin.b} nfet_03v3 L={l}u W={w}u nf={nf} ad={int((nf+1)/2)*w/nf*0.18}p as={int((nf+2)/2)*w/nf*0.18}p pd={2*int((nf+1)/2)*(w/nf+0.18)}u ps={2*int((nf+2)/2)*(w/nf+0.18)}u nrd={0.18/w} nrs={0.18/w} sa=0 sb=0 sd=0 m={m}",
+      "ratings": {
+        "vgsMax": 3.63,
+        "vdsMax": 3.63
+      }
+    },
+    {
+      "id": "pfet_03v3",
+      "kind": "pmos",
+      "label": "PMOS 3.3 V",
+      "description": "Standard 3.3 V p-channel transistor.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "d",
+          "role": "drain"
+        },
+        {
+          "name": "g",
+          "role": "gate"
+        },
+        {
+          "name": "s",
+          "role": "source"
+        },
+        {
+          "name": "b",
+          "role": "bulk"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 1,
+          "min": 0.22,
+          "max": 100,
+          "step": 0.01
+        },
+        "l": {
+          "label": "Length",
+          "unit": "um",
+          "default": 0.28,
+          "min": 0.28,
+          "max": 50,
+          "step": 0.01
+        },
+        "nf": {
+          "label": "Fingers",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 64,
+          "step": 1,
+          "integer": true
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 1000,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.d} {pin.g} {pin.s} {pin.b} pfet_03v3 L={l}u W={w}u nf={nf} ad={int((nf+1)/2)*w/nf*0.18}p as={int((nf+2)/2)*w/nf*0.18}p pd={2*int((nf+1)/2)*(w/nf+0.18)}u ps={2*int((nf+2)/2)*(w/nf+0.18)}u nrd={0.18/w} nrs={0.18/w} sa=0 sb=0 sd=0 m={m}",
+      "ratings": {
+        "vgsMax": 3.63,
+        "vdsMax": 3.63
+      }
+    }
+  ],
+  "simulator": {
+    "ngspice": {
+      "minVersion": 42,
+      "init": [
+        "set ngbehavior=hsa",
+        "set ng_nomodcheck"
+      ],
+      "plugins": [],
+      "corners": {
+        "typical": {
+          "label": "Typical",
+          "lines": [
+            ".include \"{models}/design.spice\"",
+            ".lib \"{models}/sm141064.spice\" typical"
+          ]
+        },
+        "ff": {
+          "label": "Fast",
+          "lines": [
+            ".include \"{models}/design.spice\"",
+            ".lib \"{models}/sm141064.spice\" ff"
+          ]
+        },
+        "ss": {
+          "label": "Slow",
+          "lines": [
+            ".include \"{models}/design.spice\"",
+            ".lib \"{models}/sm141064.spice\" ss"
+          ]
+        },
+        "sf": {
+          "label": "Slow NMOS, fast PMOS",
+          "lines": [
+            ".include \"{models}/design.spice\"",
+            ".lib \"{models}/sm141064.spice\" sf"
+          ]
+        },
+        "fs": {
+          "label": "Fast NMOS, slow PMOS",
+          "lines": [
+            ".include \"{models}/design.spice\"",
+            ".lib \"{models}/sm141064.spice\" fs"
+          ]
+        }
+      },
+      "defaultCorner": "typical",
+      "temperature": {
+        "default": 27,
+        "min": -40,
+        "max": 125
+      }
+    }
+  },
+  "rules": {
+    "bulk": {
+      "nmos": {
+        "mustConnectTo": "ground",
+        "fix": "Connect the bulk (B) pin of this NMOS to ground."
+      },
+      "pmos": {
+        "mustConnectTo": "supply",
+        "fix": "Connect the bulk (B) pin of this PMOS to the supply (VDD)."
+      }
+    }
+  },
+  "sources": [
+    {
+      "type": "files",
+      "baseUrl": "https://raw.githubusercontent.com/fossi-foundation/globalfoundries-pdk-libs-gf180mcu_fd_pr/ad8d90a375cc3d2d55e3d7b78f42e96964654e75/models/ngspice/",
+      "files": [
+        "design.spice",
+        "sm141064.spice",
+        "sm141064_mim.spice",
+        "smbb000149.spice"
+      ],
+      "dest": "models"
+    }
+  ]
+}

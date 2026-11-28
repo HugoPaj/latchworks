@@ -1,0 +1,103 @@
+{
+  "format": "latchworks.circuit/0",
+  "name": "nand2",
+  "ground": "gnd",
+  "instances": [
+    {
+      "id": "MP1",
+      "device": "pmos",
+      "conn": {
+        "d": "y",
+        "g": "a",
+        "s": "vdd",
+        "b": "vdd"
+      }
+    },
+    {
+      "id": "MP2",
+      "device": "pmos",
+      "conn": {
+        "d": "y",
+        "g": "b",
+        "s": "vdd",
+        "b": "vdd"
+      }
+    },
+    {
+      "id": "MN1",
+      "device": "nmos",
+      "conn": {
+        "d": "y",
+        "g": "a",
+        "s": "mid",
+        "b": "gnd"
+      }
+    },
+    {
+      "id": "MN2",
+      "device": "nmos",
+      "conn": {
+        "d": "mid",
+        "g": "b",
+        "s": "gnd",
+        "b": "gnd"
+      }
+    },
+    {
+      "id": "DD",
+      "source": "voltage",
+      "conn": {
+        "p": "vdd",
+        "n": "gnd"
+      },
+      "dc": {
+        "supply": "default"
+      }
+    },
+    {
+      "id": "A",
+      "source": "voltage",
+      "conn": {
+        "p": "a",
+        "n": "gnd"
+      },
+      "pulse": {
+        "v1": 0,
+        "v2": {
+          "supply": "default"
+        },
+        "delay": 0,
+        "rise": 1e-10,
+        "fall": 1e-10,
+        "width": 5e-9,
+        "period": 1e-8
+      }
+    },
+    {
+      "id": "B",
+      "source": "voltage",
+      "conn": {
+        "p": "b",
+        "n": "gnd"
+      },
+      "pulse": {
+        "v1": 0,
+        "v2": {
+          "supply": "default"
+        },
+        "delay": 0,
+        "rise": 1e-10,
+        "fall": 1e-10,
+        "width": 1e-8,
+        "period": 2e-8
+      }
+    }
+  ],
+  "analyses": [
+    {
+      "type": "tran",
+      "step": 1e-11,
+      "stop": 4e-8
+    }
+  ]
+}

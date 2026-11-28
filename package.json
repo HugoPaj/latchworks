@@ -1,0 +1,15 @@
+{
+  "name": "latchworks",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "Beginner-friendly IC design app for open-source PDKs",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "setup": "node tools/setup.ts",
+    "test": "node --test test/unit.test.ts",
+    "test:engine": "node --test --test-concurrency=1 test/nand2.test.ts"
+  }
+}

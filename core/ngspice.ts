@@ -1,0 +1,79 @@
+// Runs ngspice headless: one throwaway folder per run holding the netlist and a
+// generated .spiceinit, so no user or system init file can leak in.
+
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { buildInit, buildNetlist, type Circuit, type NetlistOptions } from "./netlist.ts";
+import { cacheRoot, platformKey, pluginPath, type LoadedPdk } from "./pdk.ts";
+import { parseRaw, type Plot } from "./rawfile.ts";
+
+export const NGSPICE_VERSION = "47";
+
+export function findNgspice(): string {
+  if (process.env.LATCHWORKS_NGSPICE) return process.env.LATCHWORKS_NGSPICE;
+  const dir = join(cacheRoot(), "engines", `ngspice-${NGSPICE_VERSION}-${platformKey()}`);
+  const candidates = [join(dir, "bin", "ngspice_con.exe"), join(dir, "bin", "ngspice")];
+  const found = candidates.find(existsSync);
+  if (found) return found;
+  // Fall back to a system ngspice (used on macOS, where Homebrew provides it).
+  if (!spawnSync("ngspice", ["-v"]).error) return "ngspice";
+  throw new Error(`ngspice ${NGSPICE_VERSION} is not installed in ${dir}. Run: npm run setup`);
+}
+
+export interface SimResult {
+  plots: Plot[];
+  netlist: string;
+  log: string;
+  seconds: number;
+}
+
+export class SimulationError extends Error {
+  log: string;
+  netlist: string;
+  constructor(message: string, log: string, netlist: string) {
+    super(message);
+    this.log = log;
+    this.netlist = netlist;
+  }
+}
+
+export function checkInstalled(pdk: LoadedPdk): void {
+  if (!existsSync(join(pdk.dataDir, "models"))) {
+    throw new Error(`Model files for ${pdk.manifest.name} are not installed. Run: npm run setup -- ${pdk.id}`);
+  }
+  for (const plugin of pdk.simulator.ngspice.plugins) {
+    if (!existsSync(pluginPath(pdk, plugin))) {
+      throw new Error(`Simulator plug-in "${plugin.id}" for ${pdk.manifest.name} is not built for ${platformKey()}. Run: npm run setup -- ${pdk.id}`);
+    }
+  }
+}
+
+export function simulate(circuit: Circuit, pdk: LoadedPdk, opts: NetlistOptions & { keepDir?: boolean } = {}): SimResult {
+  checkInstalled(pdk);
+  const netlist = buildNetlist(circuit, pdk, opts);
+  const dir = mkdtempSync(join(tmpdir(), "latchworks-run-"));
+  try {
+    writeFileSync(join(dir, "circuit.cir"), netlist);
+    writeFileSync(join(dir, ".spiceinit"), buildInit(pdk));
+    const started = performance.now();
+    const proc = spawnSync(findNgspice(), ["-b", "-r", "out.raw", "-o", "out.log", "circuit.cir"], {
+      cwd: dir,
+      encoding: "utf8",
+      timeout: 300_000,
+      windowsHide: true,
+    });
+    const seconds = (performance.now() - started) / 1000;
+    const logFile = join(dir, "out.log");
+    const log = (existsSync(logFile) ? readFileSync(logFile, "utf8") : "") + (proc.stdout ?? "") + (proc.stderr ?? "");
+    if (proc.error) throw new SimulationError(`Could not start ngspice: ${proc.error.message}`, log, netlist);
+    const rawFile = join(dir, "out.raw");
+    if (proc.status !== 0 || !existsSync(rawFile)) {
+      throw new SimulationError(`ngspice failed (exit code ${proc.status})`, log, netlist);
+    }
+    return { plots: parseRaw(readFileSync(rawFile)), netlist, log, seconds };
+  } finally {
+    if (!opts.keepDir) rmSync(dir, { recursive: true, force: true });
+  }
+}

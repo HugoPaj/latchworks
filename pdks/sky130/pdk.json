@@ -1,0 +1,262 @@
+{
+  "format": "latchworks.pdk/0",
+  "id": "sky130",
+  "version": "2026.11.20",
+  "manifest": {
+    "name": "SKY130",
+    "foundry": "SkyWater Technology",
+    "node": "130 nm CMOS",
+    "licence": "Apache-2.0",
+    "upstream": "https://github.com/fossi-foundation/open-pdks (sky130A, ciel build 2fdf40d5)",
+    "summary": "The most widely used open PDK. Almost every tutorial, course and example design uses it, so it is the easiest place to start.",
+    "goodFor": [
+      "Learning and following tutorials",
+      "Digital and analog design at 1.8 V",
+      "Tiny Tapeout projects"
+    ],
+    "tapeout": {
+      "possible": true,
+      "note": "Yes. Cheapest through Tiny Tapeout; full-size projects through ChipFoundry.",
+      "shuttles": [
+        {
+          "name": "Tiny Tapeout (SKY130 runs)",
+          "url": "https://tinytapeout.com/runs"
+        },
+        {
+          "name": "ChipFoundry chipIgnite",
+          "url": "https://chipfoundry.io/"
+        }
+      ]
+    }
+  },
+  "supplies": {
+    "core": {
+      "label": "1.8 V core",
+      "nominal": 1.8,
+      "max": 1.95
+    },
+    "io": {
+      "label": "3.3 V / 5 V I/O",
+      "nominal": 3.3,
+      "max": 5.5
+    }
+  },
+  "defaultSupply": "core",
+  "defaultDevices": {
+    "nmos": "nfet_01v8",
+    "pmos": "pfet_01v8"
+  },
+  "devices": [
+    {
+      "id": "nfet_01v8",
+      "kind": "nmos",
+      "label": "NMOS 1.8 V",
+      "description": "Standard 1.8 V n-channel transistor.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "d",
+          "role": "drain"
+        },
+        {
+          "name": "g",
+          "role": "gate"
+        },
+        {
+          "name": "s",
+          "role": "source"
+        },
+        {
+          "name": "b",
+          "role": "bulk"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 1,
+          "min": 0.42,
+          "max": 100,
+          "step": 0.01
+        },
+        "l": {
+          "label": "Length",
+          "unit": "um",
+          "default": 0.15,
+          "min": 0.15,
+          "max": 100,
+          "step": 0.01
+        },
+        "nf": {
+          "label": "Fingers",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 64,
+          "step": 1,
+          "integer": true
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 1000,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.d} {pin.g} {pin.s} {pin.b} sky130_fd_pr__nfet_01v8 L={l} W={w} nf={nf} ad={int((nf+1)/2)*w/nf*0.29} as={int((nf+2)/2)*w/nf*0.29} pd={2*int((nf+1)/2)*(w/nf+0.29)} ps={2*int((nf+2)/2)*(w/nf+0.29)} nrd={0.29/w} nrs={0.29/w} sa=0 sb=0 sd=0 mult={m} m={m}",
+      "ratings": {
+        "vgsMax": 1.95,
+        "vdsMax": 1.95
+      }
+    },
+    {
+      "id": "pfet_01v8",
+      "kind": "pmos",
+      "label": "PMOS 1.8 V",
+      "description": "Standard 1.8 V p-channel transistor.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "d",
+          "role": "drain"
+        },
+        {
+          "name": "g",
+          "role": "gate"
+        },
+        {
+          "name": "s",
+          "role": "source"
+        },
+        {
+          "name": "b",
+          "role": "bulk"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 2,
+          "min": 0.42,
+          "max": 100,
+          "step": 0.01
+        },
+        "l": {
+          "label": "Length",
+          "unit": "um",
+          "default": 0.15,
+          "min": 0.15,
+          "max": 100,
+          "step": 0.01
+        },
+        "nf": {
+          "label": "Fingers",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 64,
+          "step": 1,
+          "integer": true
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 1000,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.d} {pin.g} {pin.s} {pin.b} sky130_fd_pr__pfet_01v8 L={l} W={w} nf={nf} ad={int((nf+1)/2)*w/nf*0.29} as={int((nf+2)/2)*w/nf*0.29} pd={2*int((nf+1)/2)*(w/nf+0.29)} ps={2*int((nf+2)/2)*(w/nf+0.29)} nrd={0.29/w} nrs={0.29/w} sa=0 sb=0 sd=0 mult={m} m={m}",
+      "ratings": {
+        "vgsMax": 1.95,
+        "vdsMax": 1.95
+      }
+    }
+  ],
+  "simulator": {
+    "ngspice": {
+      "minVersion": 42,
+      "init": [
+        "set ngbehavior=hsa",
+        "set skywaterpdk",
+        "set ng_nomodcheck"
+      ],
+      "plugins": [],
+      "corners": {
+        "tt": {
+          "label": "Typical",
+          "lines": [
+            ".lib \"{models}/sky130A/libs.tech/ngspice/sky130.lib.spice\" tt"
+          ]
+        },
+        "ff": {
+          "label": "Fast",
+          "lines": [
+            ".lib \"{models}/sky130A/libs.tech/ngspice/sky130.lib.spice\" ff"
+          ]
+        },
+        "ss": {
+          "label": "Slow",
+          "lines": [
+            ".lib \"{models}/sky130A/libs.tech/ngspice/sky130.lib.spice\" ss"
+          ]
+        },
+        "sf": {
+          "label": "Slow NMOS, fast PMOS",
+          "lines": [
+            ".lib \"{models}/sky130A/libs.tech/ngspice/sky130.lib.spice\" sf"
+          ]
+        },
+        "fs": {
+          "label": "Fast NMOS, slow PMOS",
+          "lines": [
+            ".lib \"{models}/sky130A/libs.tech/ngspice/sky130.lib.spice\" fs"
+          ]
+        }
+      },
+      "defaultCorner": "tt",
+      "temperature": {
+        "default": 27,
+        "min": -40,
+        "max": 125
+      }
+    }
+  },
+  "rules": {
+    "bulk": {
+      "nmos": {
+        "mustConnectTo": "ground",
+        "fix": "Connect the bulk (B) pin of this NMOS to ground."
+      },
+      "pmos": {
+        "mustConnectTo": "supply",
+        "fix": "Connect the bulk (B) pin of this PMOS to the supply (VDD)."
+      }
+    }
+  },
+  "sources": [
+    {
+      "type": "tar.zst",
+      "url": "https://github.com/fossi-foundation/ciel-releases/releases/download/sky130-2fdf40d5736413bb321c31418462aefc17b919b8/common.tar.zst",
+      "include": [
+        "sky130A/libs.tech/ngspice/"
+      ],
+      "dest": "models"
+    },
+    {
+      "type": "tar.zst",
+      "url": "https://github.com/fossi-foundation/ciel-releases/releases/download/sky130-2fdf40d5736413bb321c31418462aefc17b919b8/sky130_fd_pr.tar.zst",
+      "include": [
+        "sky130A/libs.ref/sky130_fd_pr/spice/"
+      ],
+      "dest": "models"
+    }
+  ]
+}

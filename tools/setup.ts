@@ -1,0 +1,240 @@
+// Installs what a simulation needs, with every download pinned by SHA-256:
+//   - the ngspice engine for this OS
+//   - each PDK package's model files
+//   - each PDK package's simulator plug-ins (OSDI), compiled with OpenVAF
+//
+// Usage: node tools/setup.ts [pdk-id ...] [--update-lock] [--skip-engine]
+// This is the developer/CI stand-in for the app's one-click PDK installer.
+
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { gunzipSync, zstdDecompressSync } from "node:zlib";
+import { NGSPICE_VERSION } from "../core/ngspice.ts";
+import { cacheRoot, loadPdk, pdksDir, platformKey, pluginPath, type LoadedPdk } from "../core/pdk.ts";
+
+const args = process.argv.slice(2);
+const updateLock = args.includes("--update-lock");
+const skipEngine = args.includes("--skip-engine");
+const wanted = args.filter((a) => !a.startsWith("--"));
+const root = resolve(import.meta.dirname, "..");
+const platform = platformKey();
+
+// ---------- pinned downloads ----------
+
+type Lock = Record<string, string>;
+
+function readLock(file: string): Lock {
+  return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
+}
+
+async function download(url: string, lockFile: string): Promise<Buffer> {
+  const lock = readLock(lockFile);
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const res = await fetch(url, { redirect: "follow", headers: { "user-agent": "latchworks-setup" } });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const buf = Buffer.from(await res.arrayBuffer());
+      const sha = createHash("sha256").update(buf).digest("hex");
+      if (lock[url] && lock[url] !== sha) {
+        throw new Error(`Checksum mismatch for ${url}\n  expected ${lock[url]}\n  got      ${sha}`);
+      }
+      if (!lock[url]) {
+        if (!updateLock) throw new Error(`${url} is not pinned in ${lockFile}. Re-run with --update-lock after reviewing it.`);
+        lock[url] = sha;
+        writeFileSync(lockFile, JSON.stringify(lock, null, 2) + "\n");
+      }
+      return buf;
+    } catch (e) {
+      lastError = e;
+      if (String(e).includes("Checksum") || String(e).includes("not pinned")) throw e;
+    }
+  }
+  throw new Error(`Download failed: ${url}: ${lastError}`);
+}
+
+// ---------- minimal tar reader (ustar, GNU long names, pax paths) ----------
+
+function untar(tar: Buffer, dest: string, include: (path: string) => boolean): number {
+  let pos = 0;
+  let longName: string | null = null;
+  let count = 0;
+  const text = (from: number, len: number) => {
+    const s = tar.toString("utf8", from, from + len);
+    const nul = s.indexOf("\0");
+    return nul < 0 ? s : s.slice(0, nul);
+  };
+  while (pos + 512 <= tar.length) {
+    if (tar[pos] === 0) break;
+    const size = parseInt(text(pos + 124, 12).trim() || "0", 8);
+    const mode = parseInt(text(pos + 100, 8).trim() || "644", 8);
+    const type = String.fromCharCode(tar[pos + 156] || 48);
+    const prefix = text(pos + 345, 155);
+    let name = longName ?? (prefix ? `${prefix}/${text(pos, 100)}` : text(pos, 100));
+    const body = tar.subarray(pos + 512, pos + 512 + size);
+    pos += 512 + Math.ceil(size / 512) * 512;
+    if (type === "L") {
+      longName = text(pos - Math.ceil(size / 512) * 512, size);
+      continue;
+    }
+    if (type === "x") {
+      const m = /\d+ path=([^\n]+)\n/.exec(body.toString("utf8"));
+      longName = m ? m[1] : null;
+      continue;
+    }
+    longName = null;
+    name = name.replace(/^\.\//, "");
+    if (type !== "0" || name.includes("..") || !include(name)) continue;
+    const out = join(dest, name);
+    mkdirSync(dirname(out), { recursive: true });
+    writeFileSync(out, body);
+    if (mode & 0o111) chmodSync(out, 0o755);
+    count++;
+  }
+  return count;
+}
+
+function run(cmd: string, cmdArgs: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv } = {}): string {
+  const res = spawnSync(cmd, cmdArgs, { encoding: "utf8", ...opts });
+  const out = (res.stdout ?? "") + (res.stderr ?? "");
+  if (res.error || res.status !== 0) {
+    throw new Error(`${cmd} ${cmdArgs.join(" ")} failed (${res.error?.message ?? `exit ${res.status}`})\n${out}`);
+  }
+  return out;
+}
+
+function findFile(dir: string, test: (name: string) => boolean): string | null {
+  for (const entry of readdirSync(dir)) {
+    const full = join(dir, entry);
+    if (statSync(full).isDirectory()) {
+      const hit = findFile(full, test);
+      if (hit) return hit;
+    } else if (test(entry)) return full;
+  }
+  return null;
+}
+
+// ---------- engines ----------
+
+const enginesLock = join(root, "tools", "engines.lock.json");
+const enginesDir = join(cacheRoot(), "engines");
+
+async function installNgspice(): Promise<void> {
+  const dir = join(enginesDir, `ngspice-${NGSPICE_VERSION}-${platform}`);
+  if (existsSync(join(dir, "bin"))) return console.log(`ngspice ${NGSPICE_VERSION}: already installed`);
+  const sf = `https://downloads.sourceforge.net/project/ngspice/ng-spice-rework/${NGSPICE_VERSION}`;
+  if (process.platform === "win32") {
+    const buf = await download(`${sf}/ngspice-${NGSPICE_VERSION}_64.7z`, enginesLock);
+    const tmp = join(enginesDir, "ngspice-download");
+    rmSync(tmp, { recursive: true, force: true });
+    mkdirSync(tmp, { recursive: true });
+    writeFileSync(join(tmp, "ngspice.7z"), buf);
+    run("7z", ["x", "-y", "ngspice.7z"], { cwd: tmp });
+    renameSync(join(tmp, "Spice64"), dir);
+    rmSync(tmp, { recursive: true, force: true });
+  } else if (process.platform === "linux") {
+    const buf = await download(`${sf}/ngspice-${NGSPICE_VERSION}.tar.gz`, enginesLock);
+    const src = join(enginesDir, "ngspice-src");
+    rmSync(src, { recursive: true, force: true });
+    untar(gunzipSync(buf), src, () => true);
+    const build = join(src, `ngspice-${NGSPICE_VERSION}`, "build");
+    mkdirSync(build, { recursive: true });
+    console.log("ngspice: building from source (a few minutes)...");
+    run("sh", ["../configure", `--prefix=${dir}`, "--with-x=no", "--enable-xspice", "--enable-osdi", "--enable-klu", "--disable-debug", "--with-readline=no"], { cwd: build });
+    run("make", ["-j8"], { cwd: build });
+    run("make", ["install"], { cwd: build });
+    rmSync(src, { recursive: true, force: true });
+  } else {
+    return console.log("ngspice: on macOS install it with `brew install ngspice`; it is picked up from PATH.");
+  }
+  console.log(`ngspice ${NGSPICE_VERSION}: installed to ${dir}`);
+}
+
+const OPENVAF_TAG = "v24.0.2mob";
+const OPENVAF_ASSET: Record<string, string> = {
+  "linux-x64": "linux-x86_64.tar.gz",
+  "darwin-arm64": "macos-aarch64.tar.gz",
+  "darwin-x64": "macos-x86_64.tar.gz",
+  "win32-x64": "windows-x86_64-ucrt.zip",
+};
+
+async function installOpenvaf(): Promise<string> {
+  const dir = join(enginesDir, `openvaf-${OPENVAF_TAG}-${platform}`);
+  const isExe = (n: string) => n === "openvaf-r" || n === "openvaf-r.exe";
+  if (existsSync(dir)) {
+    const hit = findFile(dir, isExe);
+    if (hit) return hit;
+  }
+  const asset = OPENVAF_ASSET[platform];
+  if (!asset) throw new Error(`No OpenVAF build is published for ${platform}`);
+  const url = `https://github.com/OpenVAF/OpenVAF-Reloaded/releases/download/${OPENVAF_TAG}/openvaf-r-${OPENVAF_TAG}-${asset}`;
+  const buf = await download(url, enginesLock);
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  if (asset.endsWith(".zip")) {
+    writeFileSync(join(dir, "openvaf.zip"), buf);
+    run(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe"), ["-xf", "openvaf.zip"], { cwd: dir });
+    rmSync(join(dir, "openvaf.zip"));
+  } else {
+    untar(gunzipSync(buf), dir, () => true);
+  }
+  const exe = findFile(dir, isExe);
+  if (!exe) throw new Error(`OpenVAF archive did not contain openvaf-r (${url})`);
+  if (process.platform !== "win32") chmodSync(exe, 0o755);
+  console.log(`OpenVAF ${OPENVAF_TAG}: installed to ${dir}`);
+  return exe;
+}
+
+// ---------- PDK packages ----------
+
+async function installPdk(pdk: LoadedPdk): Promise<void> {
+  const lockFile = join(pdk.packageDir, "sources.lock.json");
+  const stamp = join(pdk.dataDir, ".installed");
+  if (existsSync(stamp)) {
+    console.log(`${pdk.id}: model files already installed`);
+  } else {
+    for (const src of pdk.sources) {
+      const dest = join(pdk.dataDir, src.dest);
+      if (src.type === "tar.zst") {
+        const buf = await download(src.url!, lockFile);
+        const n = untar(zstdDecompressSync(buf, { maxOutputLength: 2 ** 31 - 1 }), dest, (p) => src.include!.some((i) => p.startsWith(i)));
+        console.log(`${pdk.id}: ${n} files from ${src.url!.split("/").pop()}`);
+      } else {
+        mkdirSync(dest, { recursive: true });
+        for (const f of src.files!) writeFileSync(join(dest, f), await download(src.baseUrl + f, lockFile));
+        console.log(`${pdk.id}: ${src.files!.length} files from ${src.baseUrl}`);
+      }
+    }
+    writeFileSync(stamp, new Date().toISOString() + "\n");
+  }
+  for (const plugin of pdk.simulator.ngspice.plugins) {
+    const out = pluginPath(pdk, plugin);
+    if (existsSync(out)) {
+      console.log(`${pdk.id}: plug-in ${plugin.id} already built for ${platform}`);
+      continue;
+    }
+    const openvaf = await installOpenvaf();
+    mkdirSync(dirname(out), { recursive: true });
+    const source = join(pdk.dataDir, "src", plugin.source);
+    console.log(`${pdk.id}: compiling plug-in ${plugin.id} for ${platform}...`);
+    const log = run(openvaf, [...plugin.compilerArgs, "-o", out, source], { cwd: dirname(source) });
+    if (!existsSync(out)) throw new Error(`OpenVAF produced no output for ${plugin.id}\n${log}`);
+    console.log(`${pdk.id}: built ${out} (${statSync(out).size} bytes)`);
+  }
+}
+
+const ids = wanted.length ? wanted : readdirSync(pdksDir()).filter((d) => existsSync(join(pdksDir(), d, "pdk.json")));
+mkdirSync(enginesDir, { recursive: true });
+if (!skipEngine) await installNgspice();
+let failed = false;
+for (const id of ids) {
+  try {
+    await installPdk(loadPdk(id));
+  } catch (e) {
+    failed = true;
+    console.error(`${id}: SETUP FAILED\n${(e as Error).message}`);
+  }
+}
+process.exit(failed ? 1 : 0);

@@ -1,0 +1,284 @@
+{
+  "format": "latchworks.pdk/0",
+  "id": "ihp-sg13g2",
+  "version": "0.4.0",
+  "manifest": {
+    "name": "IHP SG13G2",
+    "foundry": "IHP Microelectronics",
+    "node": "130 nm SiGe BiCMOS",
+    "licence": "Apache-2.0 (transistor models: PSP 103.8.2 under the NXP / CEA-Leti licence)",
+    "upstream": "https://github.com/IHP-GmbH/IHP-Open-PDK (v.0.4.0, 266cbed6)",
+    "summary": "A fast European 130 nm process with very high-speed bipolar transistors. Actively developed and backed by regular open shuttles.",
+    "goodFor": [
+      "Getting a real chip made",
+      "RF and high-speed analog",
+      "Low-voltage (1.2 V) logic"
+    ],
+    "tapeout": {
+      "possible": true,
+      "note": "Yes. IHP runs open-source shuttles several times a year; Tiny Tapeout has IHP runs.",
+      "shuttles": [
+        {
+          "name": "IHP Open-Silicon MPW",
+          "url": "https://dk.ihp-microelectronics.com/OpenSourceRequest.php"
+        },
+        {
+          "name": "Tiny Tapeout (IHP runs)",
+          "url": "https://tinytapeout.com/runs"
+        }
+      ]
+    }
+  },
+  "supplies": {
+    "core": {
+      "label": "1.2 V core",
+      "nominal": 1.2,
+      "max": 1.32
+    },
+    "io": {
+      "label": "3.3 V I/O",
+      "nominal": 3.3,
+      "max": 3.6
+    }
+  },
+  "defaultSupply": "core",
+  "defaultDevices": {
+    "nmos": "sg13_lv_nmos",
+    "pmos": "sg13_lv_pmos"
+  },
+  "devices": [
+    {
+      "id": "sg13_lv_nmos",
+      "kind": "nmos",
+      "label": "NMOS 1.2 V",
+      "description": "Low-voltage 1.2 V n-channel transistor.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "d",
+          "role": "drain"
+        },
+        {
+          "name": "g",
+          "role": "gate"
+        },
+        {
+          "name": "s",
+          "role": "source"
+        },
+        {
+          "name": "b",
+          "role": "bulk"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 0.5,
+          "min": 0.15,
+          "max": 10,
+          "step": 0.01
+        },
+        "l": {
+          "label": "Length",
+          "unit": "um",
+          "default": 0.13,
+          "min": 0.13,
+          "max": 10,
+          "step": 0.01
+        },
+        "ng": {
+          "label": "Fingers",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 64,
+          "step": 1,
+          "integer": true
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 1000,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.d} {pin.g} {pin.s} {pin.b} sg13_lv_nmos w={w}u l={l}u ng={ng} m={m}",
+      "ratings": {
+        "vgsMax": 1.32,
+        "vdsMax": 1.32
+      }
+    },
+    {
+      "id": "sg13_lv_pmos",
+      "kind": "pmos",
+      "label": "PMOS 1.2 V",
+      "description": "Low-voltage 1.2 V p-channel transistor.",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "d",
+          "role": "drain"
+        },
+        {
+          "name": "g",
+          "role": "gate"
+        },
+        {
+          "name": "s",
+          "role": "source"
+        },
+        {
+          "name": "b",
+          "role": "bulk"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 1,
+          "min": 0.15,
+          "max": 10,
+          "step": 0.01
+        },
+        "l": {
+          "label": "Length",
+          "unit": "um",
+          "default": 0.13,
+          "min": 0.13,
+          "max": 10,
+          "step": 0.01
+        },
+        "ng": {
+          "label": "Fingers",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 64,
+          "step": 1,
+          "integer": true
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 1000,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.d} {pin.g} {pin.s} {pin.b} sg13_lv_pmos w={w}u l={l}u ng={ng} m={m}",
+      "ratings": {
+        "vgsMax": 1.32,
+        "vdsMax": 1.32
+      }
+    }
+  ],
+  "simulator": {
+    "ngspice": {
+      "minVersion": 44,
+      "init": [],
+      "plugins": [
+        {
+          "id": "psp103",
+          "kind": "osdi",
+          "source": "verilog-a/psp103/psp103.va",
+          "compilerArgs": [
+            "-D__NGSPICE__",
+            "--target_cpu",
+            "generic"
+          ]
+        }
+      ],
+      "corners": {
+        "tt": {
+          "label": "Typical",
+          "lines": [
+            ".lib \"{models}/cornerMOSlv.lib\" mos_tt"
+          ]
+        },
+        "ff": {
+          "label": "Fast",
+          "lines": [
+            ".lib \"{models}/cornerMOSlv.lib\" mos_ff"
+          ]
+        },
+        "ss": {
+          "label": "Slow",
+          "lines": [
+            ".lib \"{models}/cornerMOSlv.lib\" mos_ss"
+          ]
+        },
+        "sf": {
+          "label": "Slow NMOS, fast PMOS",
+          "lines": [
+            ".lib \"{models}/cornerMOSlv.lib\" mos_sf"
+          ]
+        },
+        "fs": {
+          "label": "Fast NMOS, slow PMOS",
+          "lines": [
+            ".lib \"{models}/cornerMOSlv.lib\" mos_fs"
+          ]
+        }
+      },
+      "defaultCorner": "tt",
+      "temperature": {
+        "default": 27,
+        "min": -40,
+        "max": 125
+      }
+    }
+  },
+  "rules": {
+    "bulk": {
+      "nmos": {
+        "mustConnectTo": "ground",
+        "fix": "Connect the bulk (B) pin of this NMOS to ground."
+      },
+      "pmos": {
+        "mustConnectTo": "supply",
+        "fix": "Connect the bulk (B) pin of this PMOS to the supply (VDD)."
+      }
+    }
+  },
+  "sources": [
+    {
+      "type": "files",
+      "baseUrl": "https://raw.githubusercontent.com/IHP-GmbH/IHP-Open-PDK/266cbed6138836b16a0e19f3728d1f515007870a/ihp-sg13g2/libs.tech/ngspice/models/",
+      "files": [
+        "cornerMOSlv.lib",
+        "sg13g2_moslv_mod.lib",
+        "sg13g2_moslv_parm.lib",
+        "sg13g2_moslv_stat.lib",
+        "sg13g2_moslv_mismatch.lib",
+        "sg13g2_moslv_mod_mismatch.lib"
+      ],
+      "dest": "models"
+    },
+    {
+      "type": "files",
+      "baseUrl": "https://raw.githubusercontent.com/IHP-GmbH/IHP-Open-PDK/266cbed6138836b16a0e19f3728d1f515007870a/ihp-sg13g2/libs.tech/verilog-a/psp103/",
+      "files": [
+        "psp103.va",
+        "Common103_macrodefs.include",
+        "JUNCAP200_InitModel.include",
+        "JUNCAP200_macrodefs.include",
+        "JUNCAP200_parlist.include",
+        "JUNCAP200_varlist.include",
+        "PSP103_macrodefs.include",
+        "PSP103_module.include",
+        "PSP103_parlist.include",
+        "PSP103_scaling.include",
+        "releasenotesPSP103.8.2.txt"
+      ],
+      "dest": "src/verilog-a/psp103"
+    }
+  ]
+}
