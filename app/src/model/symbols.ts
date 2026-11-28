@@ -86,7 +86,7 @@ function localBox(part: Part, env: Env): Box {
     case "vdd":
       return { x1: -12, y1: -20, x2: 12, y2: 0 };
     case "pin":
-      return part.dir === "out" ? { x1: 0, y1: -9, x2: 38, y2: 9 } : { x1: -38, y1: -9, x2: 0, y2: 9 };
+      return part.dir === "out" ? { x1: 0, y1: -7, x2: 30, y2: 7 } : { x1: -30, y1: -7, x2: 0, y2: 7 };
     case "label":
       return { x1: -6, y1: -16, x2: 6, y2: 4 };
     case "block": {
@@ -255,31 +255,32 @@ export function drawPart(c: C2D, part: Part, env: Env, col: Colors, ink = col.in
       line(c, -10, -12, 10, -12);
       break;
     case "pin": {
-      const s = part.dir === "out" ? 1 : -1;
-      leads(0, 0, s * 8, 0);
+      // A small solid flag whose point (input) or back (output) sits on the connection,
+      // with the name written beside it, as in Virtuoso and xschem.
       c.beginPath();
       if (part.dir === "out") {
-        c.moveTo(8, -8);
-        c.lineTo(30, -8);
-        c.lineTo(38, 0);
-        c.lineTo(30, 8);
-        c.lineTo(8, 8);
+        c.moveTo(0, -4);
+        c.lineTo(8, -4);
+        c.lineTo(12, 0);
+        c.lineTo(8, 4);
+        c.lineTo(0, 4);
       } else {
-        c.moveTo(-38, -8);
-        c.lineTo(-16, -8);
-        c.lineTo(-8, 0);
-        c.lineTo(-16, 8);
-        c.lineTo(-38, 8);
+        c.moveTo(-12, -4);
+        c.lineTo(-4, -4);
+        c.lineTo(0, 0);
+        c.lineTo(-4, 4);
+        c.lineTo(-12, 4);
       }
       c.closePath();
-      c.fillStyle = col.bg;
+      c.lineWidth = 1;
       c.fill();
       c.stroke();
       break;
     }
     case "label":
-      c.strokeStyle = ink === col.ink ? col.accent : ink;
-      line(c, 0, 0, 0, -6);
+      // Net label: a small square on the wire, name beside it.
+      c.fillStyle = ink === col.ink ? col.accent : ink;
+      c.fillRect(-2, -2, 4, 4);
       break;
     case "block": {
       const cell = env.project.cells.find((x) => x.id === part.cell);
@@ -301,29 +302,29 @@ export function drawPart(c: C2D, part: Part, env: Env, col: Colors, ink = col.in
       const dev = env.pdk.devices.find((d) => d.id === part.device);
       const w = part.params?.w ?? dev?.params.w?.default;
       const l = part.params?.l ?? dev?.params.l?.default;
-      text(c, part, 26, -9, part.name, ink, 10, "600");
+      text(c, part, 26, -9, part.name, ink, 10, "500");
       if (w !== undefined && l !== undefined) text(c, part, 26, 9, `${w}/${l}`, col.dim, 9);
       break;
     }
     case "vsource": {
-      text(c, part, 20, -7, part.name, ink, 10, "600");
+      text(c, part, 20, -7, part.name, ink, 10, "500");
       const w = part.wave;
       if (w) text(c, part, 20, 8, w.type === "dc" ? fmtVolt(w.v, env.pdk) : `pulse ${fmtVolt(w.v2, env.pdk)}`, col.dim, 9);
       break;
     }
     case "vdd":
-      text(c, part, 0, -21, supplyNetName(part.supply, env.pdk).toUpperCase(), ink, 10, "600");
+      text(c, part, 0, -21, supplyNetName(part.supply, env.pdk).toUpperCase(), ink, 10, "500");
       break;
     case "pin":
-      text(c, part, part.dir === "out" ? 20 : -23, 0.5, part.name || "?", ink, 9, "600", "center");
+      text(c, part, part.dir === "out" ? 17 : -17, 0, part.name || "?", ink, 10, "500");
       break;
     case "label":
-      text(c, part, 0, -13, part.name || "?", col.accent, 10, "600");
+      text(c, part, 0, -10, part.name || "?", col.accent, 10, "500");
       break;
     case "block": {
       const cell = env.project.cells.find((x) => x.id === part.cell);
       const { pins, h } = blockLayout(cell);
-      text(c, part, 0, -h / 2 - 9, `${part.name}  ${cell?.name ?? "missing block"}`, ink, 10, "600");
+      text(c, part, 0, -h / 2 - 9, `${part.name}  ${cell?.name ?? "missing block"}`, ink, 10, "500");
       for (const p of pins) text(c, part, p.x < 0 ? -BLOCK_HALF_W + 5 : BLOCK_HALF_W - 5, p.y, p.name, col.dim, 9, "500", "inward");
       break;
     }

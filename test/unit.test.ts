@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { evalExpr, fmt } from "../core/expr.ts";
-import { crossings, lowIntervals, valueAt } from "../core/measure.ts";
+import { crossings, delays, lowIntervals, stats, valueAt } from "../core/measure.ts";
 import { buildInit, buildNetlist, type Circuit } from "../core/netlist.ts";
 import { loadPdk, modelsDir } from "../core/pdk-node.ts";
 import { parseRaw, trace } from "../core/rawfile.ts";
@@ -63,4 +63,41 @@ test("raw file parser and measurements", () => {
   assert.equal(valueAt(t, y, 0.25), 0.75);
   assert.deepEqual(crossings(t, y, 0.5).map((c) => [c.time, c.direction]), [[0.5, "fall"], [1.5, "rise"]]);
   assert.deepEqual(lowIntervals(t, y, 0.5), [[0.5, 1.5]]);
+});
+
+test("measurements are exact for known waveforms", () => {
+  const close = (a: number | null, b: number, tol = 1e-12) => assert.ok(a !== null && Math.abs(a - b) <= tol * Math.max(1, Math.abs(b)), `${a} != ${b}`);
+  // Trapezoid 0..1 V: 1 ns rise, 3 ns high, 2 ns fall, 4 ns low; period 10 ns; unevenly sampled.
+  const t: number[] = [];
+  const v: number[] = [];
+  for (let k = 0; k < 4; k++) {
+    const o = k * 10e-9;
+    t.push(o, o + 1e-9, o + 2.3e-9, o + 4e-9, o + 6e-9, o + 7.1e-9);
+    v.push(0, 1, 1, 1, 0, 0);
+  }
+  t.push(40e-9);
+  v.push(0);
+  const s = stats(t, v)!;
+  close(s.min, 0);
+  close(s.max, 1);
+  close(s.mean, 0.45); // (0.5 + 3 + 1) / 10
+  close(s.rms, Math.sqrt((1 / 3 + 3 + 2 / 3) / 10));
+  close(s.period, 10e-9);
+  close(s.rise, 0.8e-9);
+  close(s.fall, 1.6e-9);
+  close(s.duty, 0.45); // 50 % crossings at 0.5 ns and 5 ns
+  // A window that does not fall on time points is interpolated at both ends.
+  const w = stats(t, v, 0.25e-9, 0.75e-9)!;
+  close(w.min, 0.25);
+  close(w.max, 0.75);
+  close(w.mean, 0.5);
+  assert.equal(w.period, null);
+  // Inverted copy delayed by 0.2 ns.
+  const t2 = [0, 1e-9, 1.2e-9, 2.2e-9, 5e-9, 5.2e-9, 6.2e-9, 10e-9];
+  const a = [0, 1, 1, 1, 1, 1, 0, 0].map((_, i) => valueAt([0, 1e-9, 5.2e-9, 6.2e-9, 10e-9], [0, 1, 1, 0, 0], t2[i]));
+  const b = t2.map((x) => 1 - valueAt([0, 1e-9, 5.2e-9, 6.2e-9, 10e-9], [0, 1, 1, 0, 0], x - 0.2e-9));
+  const d = delays(t2, a, b);
+  assert.deepEqual(d.map((x) => [x.from, x.to]), [["rise", "fall"], ["fall", "rise"]]);
+  close(d[0].time, 0.2e-9, 1e-9);
+  close(d[1].time, 0.2e-9, 1e-9);
 });

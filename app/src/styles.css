@@ -248,7 +248,7 @@ button.tree-row:hover, .tree-row.split:hover { background: var(--bg); }
 
 /* ---------- waveforms ---------- */
 .waves { flex: 1; display: flex; min-width: 0; }
-.wave-side { width: 232px; flex: none; padding: 8px 10px; border-right: 1px solid var(--line); overflow-y: auto; }
+.wave-side { width: 292px; flex: none; padding: 8px 10px; border-right: 1px solid var(--line); overflow-y: auto; }
 .wave-tools { display: flex; gap: 6px; margin: 4px 0 8px; }
 .wave-tools .ghost { padding: 4px 8px; font-size: 12px; }
 .seg { display: flex; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
@@ -258,6 +258,13 @@ button.tree-row:hover, .tree-row.split:hover { background: var(--bg); }
 .trace-table th { text-align: left; font-weight: 600; color: var(--ink-dim); font-size: 10px; padding: 2px 4px; }
 .trace-table td { padding: 3px 4px; white-space: nowrap; }
 .chip { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 6px; }
+.trace-table .time-row td { border-top: 1px solid var(--line); color: var(--ink-dim); padding-top: 5px; }
+.trace-table.meas td { text-align: right; }
+.trace-table.meas th:not(:first-child) { text-align: right; }
+.trace-table.meas td:first-child { text-align: left; color: var(--ink-dim); }
+.meas-head { display: flex; align-items: baseline; justify-content: space-between; margin: 10px 0 2px; font-size: 12px; }
+.meas-head span { color: var(--ink-dim); font-size: 11px; }
+.wave-tools .ghost.on { background: var(--accent-soft); color: var(--accent); }
 .add-signal { width: 100%; margin: 6px 0; font-size: 12px; }
 .cursor-read { margin: 8px 0; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--ink-dim); }
 .cursor-read span { display: inline-block; width: 16px; font-weight: 700; color: var(--ink); }

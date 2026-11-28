@@ -148,6 +148,23 @@ await page.locator(".tut-done .primary").click();
 await page.locator(".wave-canvas").click({ position: { x: 300, y: 80 } });
 await shot("7-dark");
 
+// Waveform viewer: the measured period is the source period, and dragging zooms in.
+const cellText = (row: string) => page.locator(".trace-table.meas tr", { hasText: row }).first().locator("td").nth(1).innerText();
+assert.equal(await cellText("Period"), "10 ns");
+{
+  const box = (await page.locator(".wave-canvas").boundingBox())!;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(box.x + box.width * 0.3, y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.34, y, { steps: 4 });
+  await page.mouse.up();
+  await page.mouse.move(box.x + box.width * 0.6, y);
+  await shot("8-zoomed");
+  assert.equal(await page.locator(".meas-head span").innerText(), "visible range");
+  await page.locator(".wave-canvas").dblclick({ position: { x: 300, y: 80 } });
+  assert.equal(await page.locator(".meas-head span").innerText(), "whole run");
+}
+
 // The project is saved as readable files in the chosen folder.
 await page.waitForTimeout(1200);
 const folder = join(dir, "my-first-inverter");

@@ -270,7 +270,7 @@ export function SchematicCanvas() {
           const mx = longest.x1 + (longest.x2 - longest.x1) / 3;
           const my = longest.y1 + (longest.y2 - longest.y1) / 3;
           ctx.beginPath();
-          ctx.arc(mx, my, 4, 0, Math.PI * 2);
+          ctx.arc(mx, my, 3, 0, Math.PI * 2);
           ctx.fillStyle = traceColor(i);
           ctx.fill();
           ctx.strokeStyle = colors.bg;
