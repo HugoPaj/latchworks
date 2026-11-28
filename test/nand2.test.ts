@@ -11,7 +11,7 @@ import { test } from "node:test";
 import { crossings, lowIntervals, range, valueAt } from "../core/measure.ts";
 import { type Circuit } from "../core/netlist.ts";
 import { findNgspice, simulate, SimulationError } from "../core/ngspice.ts";
-import { loadPdk, pdksDir, platformKey } from "../core/pdk.ts";
+import { loadPdk, pdksDir, platformKey } from "../core/pdk-node.ts";
 import { trace } from "../core/rawfile.ts";
 
 const root = resolve(import.meta.dirname, "..");

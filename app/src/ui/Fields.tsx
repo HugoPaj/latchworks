@@ -1,0 +1,103 @@
+// Small form controls used by the properties panel.
+
+import { useEffect, useState } from "react";
+import { eng, parseEng } from "./format.ts";
+
+/** Number entry with a unit. Accepts engineering suffixes ("5n"); commits on Enter or blur. */
+export function NumberField(props: {
+  label: string;
+  value: number;
+  unit?: string;
+  /** "plain" shows the number as is (e.g. microns); "eng" shows 5 ns style. */
+  mode?: "plain" | "eng";
+  min?: number;
+  max?: number;
+  step?: number;
+  integer?: boolean;
+  onChange: (v: number) => void;
+  disabled?: boolean;
+}) {
+  const show = (v: number) => (props.mode === "eng" ? eng(v, props.unit, 6) : String(v));
+  const [text, setText] = useState(show(props.value));
+  const [bad, setBad] = useState<string | null>(null);
+  useEffect(() => {
+    setText(show(props.value));
+    setBad(null);
+  }, [props.value, props.unit]);
+
+  const commit = () => {
+    let v = parseEng(text);
+    if (v === null) return setBad("Not a number");
+    if (props.integer) v = Math.round(v);
+    if (props.min !== undefined && v < props.min) return setBad(`Minimum is ${show(props.min)}`);
+    if (props.max !== undefined && v > props.max) return setBad(`Maximum is ${show(props.max)}`);
+    setBad(null);
+    if (v !== props.value) props.onChange(v);
+    else setText(show(v));
+  };
+  const nudge = (dir: number) => {
+    if (!props.step) return;
+    const v = Number((props.value + dir * props.step).toPrecision(10));
+    if ((props.min === undefined || v >= props.min) && (props.max === undefined || v <= props.max)) props.onChange(v);
+  };
+
+  return (
+    <label className={`field${bad ? " bad" : ""}`}>
+      <span className="field-label">{props.label}</span>
+      <span className="field-input">
+        <input
+          value={text}
+          disabled={props.disabled}
+          onChange={(e) => setText(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+            if (e.key === "ArrowUp") (e.preventDefault(), nudge(1));
+            if (e.key === "ArrowDown") (e.preventDefault(), nudge(-1));
+          }}
+          inputMode="decimal"
+        />
+        {props.mode !== "eng" && props.unit && <span className="unit">{props.unit === "um" ? "µm" : props.unit}</span>}
+      </span>
+      {bad ? (
+        <span className="field-note bad">{bad}</span>
+      ) : (
+        props.min !== undefined && props.max !== undefined && props.mode !== "eng" && <span className="field-note">{props.min} to {props.max}{props.unit ? ` ${props.unit === "um" ? "µm" : props.unit}` : ""}</span>
+      )}
+    </label>
+  );
+}
+
+export function TextField(props: { label: string; value: string; onChange: (v: string) => void; autoFocus?: boolean; note?: string }) {
+  const [text, setText] = useState(props.value);
+  useEffect(() => setText(props.value), [props.value]);
+  return (
+    <label className="field">
+      <span className="field-label">{props.label}</span>
+      <span className="field-input">
+        <input
+          value={text}
+          autoFocus={props.autoFocus}
+          onFocus={(e) => props.autoFocus && e.target.select()}
+          onChange={(e) => setText(e.target.value)}
+          onBlur={() => text !== props.value && props.onChange(text)}
+          onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
+        />
+      </span>
+      {props.note && <span className="field-note">{props.note}</span>}
+    </label>
+  );
+}
+
+export function SelectField<T extends string>(props: { label: string; value: T; options: { value: T; label: string }[]; onChange: (v: T) => void }) {
+  return (
+    <label className="field">
+      <span className="field-label">{props.label}</span>
+      <span className="field-input">
+        <select value={props.value} onChange={(e) => props.onChange(e.target.value as T)}>
+          {props.options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+        </select>
+      </span>
+    </label>
+  );
+}

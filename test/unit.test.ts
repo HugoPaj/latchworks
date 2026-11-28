@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { evalExpr, fmt } from "../core/expr.ts";
 import { crossings, lowIntervals, valueAt } from "../core/measure.ts";
 import { buildInit, buildNetlist, type Circuit } from "../core/netlist.ts";
-import { loadPdk } from "../core/pdk.ts";
+import { loadPdk, modelsDir } from "../core/pdk-node.ts";
 import { parseRaw, trace } from "../core/rawfile.ts";
 
 test("expressions", () => {
@@ -29,7 +29,8 @@ const inverter: Circuit = {
 test("the same circuit netlists differently per PDK package", () => {
   const sky = buildNetlist(inverter, loadPdk("sky130"));
   assert.match(sky, /^XMN y a 0 0 sky130_fd_pr__nfet_01v8 L=0\.15 W=0\.5 nf=1 ad=0\.145 /m);
-  assert.match(sky, /^\.lib ".*sky130\.lib\.spice" tt$/m);
+  assert.match(sky, /^\.include "\{models\}\/.*nfet_01v8__tt\.pm3\.spice"$/m);
+  assert.match(buildNetlist(inverter, loadPdk("sky130"), { modelsDir: "/m" }), /^\.include "\/m\/sky130A/m);
   assert.match(sky, /^VDD vdd 0 dc 1\.8$/m);
   const gf = buildNetlist(inverter, loadPdk("gf180mcu"), { corner: "ss" });
   assert.match(gf, /^XMN y a 0 0 nfet_03v3 L=0\.28u W=0\.5u nf=1 ad=0\.09p /m);
@@ -37,7 +38,7 @@ test("the same circuit netlists differently per PDK package", () => {
   assert.match(gf, /^VDD vdd 0 dc 3\.3$/m);
   const ihp = loadPdk("ihp-sg13g2");
   assert.match(buildNetlist(inverter, ihp), /^XMN y a 0 0 sg13_lv_nmos w=0\.5u l=0\.13u ng=1 m=1$/m);
-  assert.match(buildInit(ihp), /^osdi '.*psp103\.osdi'$/m);
+  assert.match(buildInit(ihp, ["C:\\data\\psp103.osdi"]), /^osdi '.*psp103\.osdi'$/m);
 });
 
 test("parameter limits and missing pins are reported in plain language", () => {

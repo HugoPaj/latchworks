@@ -1,10 +1,6 @@
 // PDK package: types and loader. See docs/pdk-package-format.md.
 // Nothing outside a package may name a specific PDK, device or model file.
 
-import { readFileSync, existsSync } from "node:fs";
-import { homedir } from "node:os";
-import { join, resolve } from "node:path";
-
 export interface PdkParam {
   label: string;
   unit: string;
@@ -56,8 +52,12 @@ export interface Pdk {
     node: string;
     licence: string;
     upstream: string;
+    /** Credits the licences of the bundled models ask for; shown in the About dialog. */
+    acknowledgements?: string[];
     summary: string;
     goodFor: string[];
+    /** Which of the picker's questions this PDK answers: "learning", "tapeout", "analog". */
+    intents?: string[];
     tapeout: { possible: boolean; note: string; shuttles: { name: string; url: string }[] };
   };
   supplies: Record<string, { label: string; nominal: number; max: number }>;
@@ -76,38 +76,12 @@ export interface Pdk {
       temperature: { default: number; min: number; max: number };
     };
   };
+  /** Optional mapping used by the xschem exporter. */
+  xschem?: { cornerCode: string; devices: Record<string, { symbol: string; attrs: string }> };
   rules: {
     bulk: Record<string, { mustConnectTo: "ground" | "supply"; fix: string }>;
   };
   sources: PdkSource[];
-}
-
-export interface LoadedPdk extends Pdk {
-  /** Folder holding pdk.json. */
-  packageDir: string;
-  /** Folder holding the fetched model files and compiled plug-ins. */
-  dataDir: string;
-}
-
-export function cacheRoot(): string {
-  return resolve(process.env.LATCHWORKS_CACHE ?? join(homedir(), ".cache", "latchworks"));
-}
-
-export function platformKey(): string {
-  return `${process.platform}-${process.arch}`;
-}
-
-export function pdksDir(): string {
-  return resolve(import.meta.dirname, "..", "pdks");
-}
-
-export function loadPdk(id: string): LoadedPdk {
-  const packageDir = join(pdksDir(), id);
-  const file = join(packageDir, "pdk.json");
-  if (!existsSync(file)) throw new Error(`No PDK package named "${id}" (looked for ${file})`);
-  const pdk = JSON.parse(readFileSync(file, "utf8")) as Pdk;
-  if (pdk.id !== id) throw new Error(`PDK package folder "${id}" declares id "${pdk.id}"`);
-  return { ...pdk, packageDir, dataDir: join(cacheRoot(), "pdks", pdk.id, pdk.version) };
 }
 
 export function findDevice(pdk: Pdk, ref: string): PdkDevice {
@@ -115,8 +89,4 @@ export function findDevice(pdk: Pdk, ref: string): PdkDevice {
   const dev = pdk.devices.find((d) => d.id === id);
   if (!dev) throw new Error(`PDK "${pdk.id}" has no device "${ref}"`);
   return dev;
-}
-
-export function pluginPath(pdk: LoadedPdk, plugin: PdkPlugin): string {
-  return join(pdk.dataDir, "plugins", platformKey(), `${plugin.id}.osdi`);
 }

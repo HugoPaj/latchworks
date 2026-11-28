@@ -1,7 +1,7 @@
 {
   "format": "latchworks.pdk/0",
   "id": "sky130",
-  "version": "2026.11.20",
+  "version": "2026.11.20-1",
   "manifest": {
     "name": "SKY130",
     "foundry": "SkyWater Technology",
@@ -27,7 +27,10 @@
           "url": "https://chipfoundry.io/"
         }
       ]
-    }
+    },
+    "intents": [
+      "learning"
+    ]
   },
   "supplies": {
     "core": {
@@ -193,31 +196,66 @@
         "tt": {
           "label": "Typical",
           "lines": [
-            ".lib \"{models}/sky130A/libs.tech/ngspice/sky130.lib.spice\" tt"
+            ".param mc_mm_switch=0 mc_pr_switch=0",
+            ".option scale=1.0u",
+            ".include \"{models}/sky130A/libs.tech/ngspice/parameters/lod.spice\"",
+            ".param lv_dlc_rotweak=0 sky130_fd_pr__nfet_01v8__dlc_rotweak=0 sky130_fd_pr__pfet_01v8__dlc_rotweak=0",
+            ".include \"{models}/sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__nfet_01v8__tt.pm3.spice\"",
+            ".include \"{models}/sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__nfet_01v8__mismatch.corner.spice\"",
+            ".include \"{models}/sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__pfet_01v8__tt.corner.spice\"",
+            ".include \"{models}/sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__pfet_01v8__mismatch.corner.spice\""
           ]
         },
         "ff": {
           "label": "Fast",
           "lines": [
-            ".lib \"{models}/sky130A/libs.tech/ngspice/sky130.lib.spice\" ff"
+            ".param mc_mm_switch=0 mc_pr_switch=0",
+            ".option scale=1.0u",
+            ".include \"{models}/sky130A/libs.tech/ngspice/parameters/lod.spice\"",
+            ".param lv_dlc_rotweak=0 sky130_fd_pr__nfet_01v8__dlc_rotweak=0 sky130_fd_pr__pfet_01v8__dlc_rotweak=0",
+            ".include \"{models}/sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__nfet_01v8__ff.pm3.spice\"",
+            ".include \"{models}/sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__nfet_01v8__mismatch.corner.spice\"",
+            ".include \"{models}/sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__pfet_01v8__ff.corner.spice\"",
+            ".include \"{models}/sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__pfet_01v8__mismatch.corner.spice\""
           ]
         },
         "ss": {
           "label": "Slow",
           "lines": [
-            ".lib \"{models}/sky130A/libs.tech/ngspice/sky130.lib.spice\" ss"
+            ".param mc_mm_switch=0 mc_pr_switch=0",
+            ".option scale=1.0u",
+            ".include \"{models}/sky130A/libs.tech/ngspice/parameters/lod.spice\"",
+            ".param lv_dlc_rotweak=0 sky130_fd_pr__nfet_01v8__dlc_rotweak=0 sky130_fd_pr__pfet_01v8__dlc_rotweak=0",
+            ".include \"{models}/sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__nfet_01v8__ss.pm3.spice\"",
+            ".include \"{models}/sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__nfet_01v8__mismatch.corner.spice\"",
+            ".include \"{models}/sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__pfet_01v8__ss.corner.spice\"",
+            ".include \"{models}/sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__pfet_01v8__mismatch.corner.spice\""
           ]
         },
         "sf": {
           "label": "Slow NMOS, fast PMOS",
           "lines": [
-            ".lib \"{models}/sky130A/libs.tech/ngspice/sky130.lib.spice\" sf"
+            ".param mc_mm_switch=0 mc_pr_switch=0",
+            ".option scale=1.0u",
+            ".include \"{models}/sky130A/libs.tech/ngspice/parameters/lod.spice\"",
+            ".param lv_dlc_rotweak=0 sky130_fd_pr__nfet_01v8__dlc_rotweak=0 sky130_fd_pr__pfet_01v8__dlc_rotweak=0",
+            ".include \"{models}/sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__nfet_01v8__sf.pm3.spice\"",
+            ".include \"{models}/sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__nfet_01v8__mismatch.corner.spice\"",
+            ".include \"{models}/sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__pfet_01v8__sf.corner.spice\"",
+            ".include \"{models}/sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__pfet_01v8__mismatch.corner.spice\""
           ]
         },
         "fs": {
           "label": "Fast NMOS, slow PMOS",
           "lines": [
-            ".lib \"{models}/sky130A/libs.tech/ngspice/sky130.lib.spice\" fs"
+            ".param mc_mm_switch=0 mc_pr_switch=0",
+            ".option scale=1.0u",
+            ".include \"{models}/sky130A/libs.tech/ngspice/parameters/lod.spice\"",
+            ".param lv_dlc_rotweak=0 sky130_fd_pr__nfet_01v8__dlc_rotweak=0 sky130_fd_pr__pfet_01v8__dlc_rotweak=0",
+            ".include \"{models}/sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__nfet_01v8__fs.pm3.spice\"",
+            ".include \"{models}/sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__nfet_01v8__mismatch.corner.spice\"",
+            ".include \"{models}/sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__pfet_01v8__fs.corner.spice\"",
+            ".include \"{models}/sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__pfet_01v8__mismatch.corner.spice\""
           ]
         }
       },
@@ -246,7 +284,7 @@
       "type": "tar.zst",
       "url": "https://github.com/fossi-foundation/ciel-releases/releases/download/sky130-2fdf40d5736413bb321c31418462aefc17b919b8/common.tar.zst",
       "include": [
-        "sky130A/libs.tech/ngspice/"
+        "sky130A/libs.tech/ngspice/parameters/lod.spice"
       ],
       "dest": "models"
     },
@@ -254,9 +292,38 @@
       "type": "tar.zst",
       "url": "https://github.com/fossi-foundation/ciel-releases/releases/download/sky130-2fdf40d5736413bb321c31418462aefc17b919b8/sky130_fd_pr.tar.zst",
       "include": [
-        "sky130A/libs.ref/sky130_fd_pr/spice/"
+        "sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__nfet_01v8__tt.pm3.spice",
+        "sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__pfet_01v8__tt.pm3.spice",
+        "sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__pfet_01v8__tt.corner.spice",
+        "sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__nfet_01v8__ff.pm3.spice",
+        "sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__pfet_01v8__ff.pm3.spice",
+        "sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__pfet_01v8__ff.corner.spice",
+        "sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__nfet_01v8__ss.pm3.spice",
+        "sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__pfet_01v8__ss.pm3.spice",
+        "sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__pfet_01v8__ss.corner.spice",
+        "sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__nfet_01v8__sf.pm3.spice",
+        "sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__pfet_01v8__sf.pm3.spice",
+        "sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__pfet_01v8__sf.corner.spice",
+        "sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__nfet_01v8__fs.pm3.spice",
+        "sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__pfet_01v8__fs.pm3.spice",
+        "sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__pfet_01v8__fs.corner.spice",
+        "sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__nfet_01v8__mismatch.corner.spice",
+        "sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__pfet_01v8__mismatch.corner.spice"
       ],
       "dest": "models"
     }
-  ]
+  ],
+  "xschem": {
+    "cornerCode": ".lib $::SKYWATER_MODELS/sky130.lib.spice {corner}",
+    "devices": {
+      "nfet_01v8": {
+        "symbol": "sky130_fd_pr/nfet_01v8.sym",
+        "attrs": "L={l} W={w} nf={nf} mult={m} ad={int((nf+1)/2)*w/nf*0.29} as={int((nf+2)/2)*w/nf*0.29} pd={2*int((nf+1)/2)*(w/nf+0.29)} ps={2*int((nf+2)/2)*(w/nf+0.29)} nrd={0.29/w} nrs={0.29/w} sa=0 sb=0 sd=0 model=nfet_01v8 spiceprefix=X"
+      },
+      "pfet_01v8": {
+        "symbol": "sky130_fd_pr/pfet_01v8.sym",
+        "attrs": "L={l} W={w} nf={nf} mult={m} ad={int((nf+1)/2)*w/nf*0.29} as={int((nf+2)/2)*w/nf*0.29} pd={2*int((nf+1)/2)*(w/nf+0.29)} ps={2*int((nf+2)/2)*(w/nf+0.29)} nrd={0.29/w} nrs={0.29/w} sa=0 sb=0 sd=0 model=pfet_01v8 spiceprefix=X"
+      }
+    }
+  }
 }

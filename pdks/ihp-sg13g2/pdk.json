@@ -8,6 +8,9 @@
     "node": "130 nm SiGe BiCMOS",
     "licence": "Apache-2.0 (transistor models: PSP 103.8.2 under the NXP / CEA-Leti licence)",
     "upstream": "https://github.com/IHP-GmbH/IHP-Open-PDK (v.0.4.0, 266cbed6)",
+    "acknowledgements": [
+      "The transistors use the PSP 103.8.2 model (with JUNCAP 200.6.2), co-developed by NXP Semiconductors and CEA-Leti, earlier with Delft University of Technology and Arizona State University. The model is free of charge; Latchworks does not charge for it."
+    ],
     "summary": "A fast European 130 nm process with very high-speed bipolar transistors. Actively developed and backed by regular open shuttles.",
     "goodFor": [
       "Getting a real chip made",
@@ -27,7 +30,10 @@
           "url": "https://tinytapeout.com/runs"
         }
       ]
-    }
+    },
+    "intents": [
+      "tapeout"
+    ]
   },
   "supplies": {
     "core": {
@@ -280,5 +286,18 @@
       ],
       "dest": "src/verilog-a/psp103"
     }
-  ]
+  ],
+  "xschem": {
+    "cornerCode": ".lib cornerMOSlv.lib mos_{corner}",
+    "devices": {
+      "sg13_lv_nmos": {
+        "symbol": "sg13g2_pr/sg13_lv_nmos.sym",
+        "attrs": "l={l}u w={w}u ng={ng} m={m} mm_ok=1 model=sg13_lv_nmos spiceprefix=X"
+      },
+      "sg13_lv_pmos": {
+        "symbol": "sg13g2_pr/sg13_lv_pmos.sym",
+        "attrs": "l={l}u w={w}u ng={ng} m={m} mm_ok=1 model=sg13_lv_pmos spiceprefix=X"
+      }
+    }
+  }
 }

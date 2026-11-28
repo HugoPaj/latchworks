@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildInit, buildNetlist, type Circuit, type NetlistOptions } from "./netlist.ts";
-import { cacheRoot, platformKey, pluginPath, type LoadedPdk } from "./pdk.ts";
+import { cacheRoot, modelsDir, platformKey, pluginPath, type LoadedPdk } from "./pdk-node.ts";
 import { parseRaw, type Plot } from "./rawfile.ts";
 
 export const NGSPICE_VERSION = "47";
@@ -17,8 +17,6 @@ export function findNgspice(): string {
   const candidates = [join(dir, "bin", "ngspice_con.exe"), join(dir, "bin", "ngspice")];
   const found = candidates.find(existsSync);
   if (found) return found;
-  // Fall back to a system ngspice (used on macOS, where Homebrew provides it).
-  if (!spawnSync("ngspice", ["-v"]).error) return "ngspice";
   throw new Error(`ngspice ${NGSPICE_VERSION} is not installed in ${dir}. Run: npm run setup`);
 }
 
@@ -51,15 +49,24 @@ export function checkInstalled(pdk: LoadedPdk): void {
 }
 
 export function simulate(circuit: Circuit, pdk: LoadedPdk, opts: NetlistOptions & { keepDir?: boolean } = {}): SimResult {
+  const netlist = buildNetlist(circuit, pdk, { ...opts, modelsDir: modelsDir(pdk) });
+  return runNetlist(netlist, pdk, opts);
+}
+
+/** Runs a finished netlist; any "{models}" placeholder is filled in. */
+export function runNetlist(source: string, pdk: LoadedPdk, opts: { keepDir?: boolean } = {}): SimResult {
   checkInstalled(pdk);
-  const netlist = buildNetlist(circuit, pdk, opts);
+  const netlist = source.replaceAll("{models}", modelsDir(pdk));
   const dir = mkdtempSync(join(tmpdir(), "latchworks-run-"));
   try {
     writeFileSync(join(dir, "circuit.cir"), netlist);
-    writeFileSync(join(dir, ".spiceinit"), buildInit(pdk));
+    writeFileSync(join(dir, ".spiceinit"), buildInit(pdk, pdk.simulator.ngspice.plugins.map((p) => pluginPath(pdk, p))));
+    // Our own empty system init file: the stock one loads code models we do not ship.
+    writeFileSync(join(dir, "spinit"), "* latchworks\n");
     const started = performance.now();
     const proc = spawnSync(findNgspice(), ["-b", "-r", "out.raw", "-o", "out.log", "circuit.cir"], {
       cwd: dir,
+      env: { ...process.env, SPICE_SCRIPTS: dir },
       encoding: "utf8",
       timeout: 300_000,
       windowsHide: true,

@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Starts the development servers, then drives the UI with a headless browser on every PDK.
+# Usage (from app/): bash test/run-e2e.sh [screenshots folder]
+set -euo pipefail
+out="${1:-../results/e2e}"
+mkdir -p "$out"
+node ../tools/dev-backend.ts > "$out/backend.log" 2>&1 &
+backend=$!
+npx vite > "$out/vite.log" 2>&1 &
+vite=$!
+trap 'kill $backend $vite 2>/dev/null || true' EXIT
+for _ in $(seq 60); do
+  curl -sf -o /dev/null http://localhost:5173/ && curl -sf -o /dev/null -X POST -H 'content-type: application/json' -d '{}' http://127.0.0.1:5174/api/listPdks && break
+  sleep 0.5
+done
+for card in "SKY130" "GF180MCU" "IHP SG13G2"; do
+  dir="$out/${card// /_}"
+  mkdir -p "$dir"
+  PDK_CARD="$card" node test/inverter.e2e.ts "$dir"
+done

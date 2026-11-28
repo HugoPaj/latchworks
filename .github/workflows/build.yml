@@ -1,0 +1,110 @@
+name: Build and test
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            bundles: nsis
+          - os: ubuntu-24.04
+            bundles: deb,rpm,appimage
+          - os: macos-latest
+            bundles: app,dmg
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri
+      - name: Cache engines and PDK data
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/latchworks
+          key: latchworks-2-${{ matrix.os }}-${{ hashFiles('tools/engines.lock.json', 'tools/setup.ts', 'pdks/**') }}
+      - name: Linux build prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bison flex libllvm18 libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xvfb rpm libfuse2t64
+
+      # ---- engine and PDK packages ----
+      - name: Unit tests
+        run: npm test
+      - name: Install ngspice, PDK model files and simulator plug-ins
+        run: node tools/setup.ts
+      - name: Simulator tests (NAND2, inverter drawing, NAND2 block) on every PDK
+        run: npm run test:engine
+
+      # ---- desktop app ----
+      - name: Install app dependencies
+        working-directory: app
+        run: npm ci
+      - name: Assemble bundled resources
+        run: node tools/bundle.ts
+      - name: Build installers
+        working-directory: app
+        run: npx tauri build --bundles ${{ matrix.bundles }}
+
+      # ---- prove the installed app works ----
+      - name: Install and check (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem app/src-tauri/target/release/bundle/nsis/*.exe | Select-Object -First 1
+          Write-Host "Installing $($installer.FullName) ($([math]::Round($installer.Length / 1MB, 1)) MB)"
+          Start-Process -FilePath $installer.FullName -ArgumentList "/S" -Wait
+          $exe = Join-Path $env:LOCALAPPDATA "Latchworks\latchworks.exe"
+          Get-ChildItem (Join-Path $env:LOCALAPPDATA "Latchworks") | Format-Table Name, Length
+          Get-ChildItem (Join-Path $env:LOCALAPPDATA "Latchworks\resources\ngspice\bin") | Format-Table Name, Length
+          node tools/ci-check.ts $exe results
+      - name: Install and check (Linux)
+        if: runner.os == 'Linux'
+        env:
+          WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+          WEBKIT_DISABLE_COMPOSITING_MODE: "1"
+        run: |
+          sudo dpkg -i app/src-tauri/target/release/bundle/deb/*.deb || sudo apt-get install -f -y
+          ldd /usr/lib/Latchworks/resources/ngspice/bin/ngspice
+          xvfb-run -a -s "-screen 0 1440x900x24" node tools/ci-check.ts /usr/bin/latchworks results
+      - name: Check the app bundle (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          app=app/src-tauri/target/release/bundle/macos/Latchworks.app
+          otool -L "$app/Contents/Resources/resources/ngspice/bin/ngspice"
+          codesign -dv "$app" 2>&1 | head -5 || true
+          node tools/ci-check.ts "$app/Contents/MacOS/latchworks" results
+
+      - name: Drive the UI with a headless browser on every PDK (Linux)
+        if: runner.os == 'Linux'
+        working-directory: app
+        run: bash test/run-e2e.sh ../results/e2e
+
+      - name: Upload installers
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: latchworks-${{ matrix.os }}
+          path: |
+            app/src-tauri/target/release/bundle/nsis/*.exe
+            app/src-tauri/target/release/bundle/deb/*.deb
+            app/src-tauri/target/release/bundle/rpm/*.rpm
+            app/src-tauri/target/release/bundle/appimage/*.AppImage
+            app/src-tauri/target/release/bundle/dmg/*.dmg
+          if-no-files-found: warn
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: results-${{ matrix.os }}
+          path: results/

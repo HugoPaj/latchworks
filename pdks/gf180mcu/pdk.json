@@ -31,7 +31,11 @@
           "url": "https://europractice-ic.com/"
         }
       ]
-    }
+    },
+    "intents": [
+      "tapeout",
+      "analog"
+    ]
   },
   "supplies": {
     "core": {
@@ -261,5 +265,18 @@
       ],
       "dest": "models"
     }
-  ]
+  ],
+  "xschem": {
+    "cornerCode": ".include $::180MCU_MODELS/design.ngspice\n.lib $::180MCU_MODELS/sm141064.ngspice {corner}",
+    "devices": {
+      "nfet_03v3": {
+        "symbol": "symbols/nfet_03v3.sym",
+        "attrs": "L={l}u W={w}u nf={nf} m={m} ad={int((nf+1)/2)*w/nf*0.18}p as={int((nf+2)/2)*w/nf*0.18}p pd={2*int((nf+1)/2)*(w/nf+0.18)}u ps={2*int((nf+2)/2)*(w/nf+0.18)}u nrd={0.18/w} nrs={0.18/w} sa=0 sb=0 sd=0 model=nfet_03v3 spiceprefix=X"
+      },
+      "pfet_03v3": {
+        "symbol": "symbols/pfet_03v3.sym",
+        "attrs": "L={l}u W={w}u nf={nf} m={m} ad={int((nf+1)/2)*w/nf*0.18}p as={int((nf+2)/2)*w/nf*0.18}p pd={2*int((nf+1)/2)*(w/nf+0.18)}u ps={2*int((nf+2)/2)*(w/nf+0.18)}u nrd={0.18/w} nrs={0.18/w} sa=0 sb=0 sd=0 model=pfet_03v3 spiceprefix=X"
+      }
+    }
+  }
 }

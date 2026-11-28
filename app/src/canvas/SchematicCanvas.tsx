@@ -1,0 +1,575 @@
+// The schematic sheet: Canvas2D rendering and all pointer interaction.
+// It draws straight from the store, outside React's render cycle, so editing stays smooth.
+
+import { useEffect, useRef } from "react";
+import type { Net } from "../model/connectivity.ts";
+import { junctions } from "../model/connectivity.ts";
+import { addWires, moveSelection } from "../model/edit.ts";
+import { drawPart, partBox, partPins, type Colors, type Env } from "../model/symbols.ts";
+import { snap, type Cell, type Part, type Wire } from "../model/types.ts";
+import { actions, derived, simData, useApp } from "../store.ts";
+import { traceColor } from "../ui/colors.ts";
+
+interface View {
+  x: number;
+  y: number;
+  zoom: number;
+}
+
+const views = new Map<string, View>();
+
+type Mode =
+  | { type: "idle" }
+  | { type: "pan"; sx: number; sy: number; vx: number; vy: number }
+  | { type: "box"; x0: number; y0: number; x1: number; y1: number; add: boolean }
+  | { type: "drag"; x0: number; y0: number; dx: number; dy: number; moved: boolean }
+  | { type: "wire"; x: number; y: number; vertFirst: boolean; fromSelect: boolean };
+
+function cssColors(): Colors & { grid: string; wire: string; select: string; error: string; warn: string; panel: string } {
+  const s = getComputedStyle(document.documentElement);
+  const v = (n: string) => s.getPropertyValue(n).trim();
+  return {
+    ink: v("--ink"),
+    dim: v("--ink-dim"),
+    accent: v("--accent"),
+    pin: v("--pin"),
+    bg: v("--sheet"),
+    good: v("--good"),
+    grid: v("--grid"),
+    wire: v("--wire"),
+    select: v("--select"),
+    error: v("--error"),
+    warn: v("--warn"),
+    panel: v("--panel"),
+  };
+}
+
+function distToWire(px: number, py: number, w: Wire): number {
+  const dx = w.x2 - w.x1;
+  const dy = w.y2 - w.y1;
+  const len2 = dx * dx + dy * dy;
+  const t = len2 === 0 ? 0 : Math.max(0, Math.min(1, ((px - w.x1) * dx + (py - w.y1) * dy) / len2));
+  return Math.hypot(px - (w.x1 + t * dx), py - (w.y1 + t * dy));
+}
+
+function route(x0: number, y0: number, x1: number, y1: number, vertFirst: boolean): Omit<Wire, "id">[] {
+  if (x0 === x1 || y0 === y1) return [{ x1: x0, y1: y0, x2: x1, y2: y1 }];
+  const cx = vertFirst ? x0 : x1;
+  const cy = vertFirst ? y1 : y0;
+  return [
+    { x1: x0, y1: y0, x2: cx, y2: cy },
+    { x1: cx, y1: cy, x2: x1, y2: y1 },
+  ];
+}
+
+export function SchematicCanvas() {
+  const ref = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    const canvas = ref.current!;
+    const ctx = canvas.getContext("2d")!;
+    let mode: Mode = { type: "idle" };
+    let mouse = { x: 0, y: 0, inside: false };
+    let spaceDown = false;
+    let colors = cssColors();
+    let frame = 0;
+    let lastViewRequest = useApp.getState().viewRequest.n;
+    let lastCell = "";
+
+    const view = (): View => {
+      const id = useApp.getState().cellId;
+      let v = views.get(id);
+      if (!v) {
+        v = { x: 0, y: 0, zoom: 1.6 };
+        views.set(id, v);
+        fit(v);
+      }
+      return v;
+    };
+    const size = () => ({ w: canvas.clientWidth, h: canvas.clientHeight });
+    // For automated UI tests: where a sheet coordinate is on screen.
+    (window as unknown as { latchworksView?: () => View }).latchworksView = () => ({ ...view() });
+    const toWorld = (sx: number, sy: number) => {
+      const v = view();
+      return { x: sx / v.zoom + v.x, y: sy / v.zoom + v.y };
+    };
+
+    function fit(v: View, at?: { x: number; y: number }) {
+      const d = derived();
+      const { w, h } = size();
+      if (at) {
+        v.zoom = Math.max(v.zoom, 1.8);
+        v.x = at.x - w / v.zoom / 2;
+        v.y = at.y - h / v.zoom / 2;
+        return;
+      }
+      if (!d || (d.cell.parts.length === 0 && d.cell.wires.length === 0)) {
+        v.zoom = 1.6;
+        v.x = -w / v.zoom / 2;
+        v.y = -h / v.zoom / 2;
+        return;
+      }
+      let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity;
+      for (const p of d.cell.parts) {
+        const b = partBox(p, d.env);
+        x1 = Math.min(x1, b.x1); y1 = Math.min(y1, b.y1); x2 = Math.max(x2, b.x2); y2 = Math.max(y2, b.y2);
+      }
+      for (const wr of d.cell.wires) {
+        x1 = Math.min(x1, wr.x1, wr.x2); y1 = Math.min(y1, wr.y1, wr.y2); x2 = Math.max(x2, wr.x1, wr.x2); y2 = Math.max(y2, wr.y1, wr.y2);
+      }
+      const pad = 70;
+      v.zoom = Math.max(0.5, Math.min(2.2, Math.min(w / (x2 - x1 + pad * 2), h / (y2 - y1 + pad * 2))));
+      v.x = (x1 + x2) / 2 - w / v.zoom / 2;
+      v.y = (y1 + y2) / 2 - h / v.zoom / 2;
+    }
+
+    // ---------- hit testing ----------
+
+    function hitPin(cell: Cell, env: Env, x: number, y: number, tol: number) {
+      let best: { part: Part; pin: string; x: number; y: number; d: number } | null = null;
+      for (const part of cell.parts) {
+        for (const p of partPins(part, env)) {
+          const d = Math.hypot(p.x - x, p.y - y);
+          if (d <= tol && (!best || d < best.d)) best = { part, pin: p.name, x: p.x, y: p.y, d };
+        }
+      }
+      return best;
+    }
+    function hitPart(cell: Cell, env: Env, x: number, y: number): Part | null {
+      for (let i = cell.parts.length - 1; i >= 0; i--) {
+        const b = partBox(cell.parts[i], env);
+        if (x >= b.x1 - 4 && x <= b.x2 + 4 && y >= b.y1 - 4 && y <= b.y2 + 4) return cell.parts[i];
+      }
+      return null;
+    }
+    function hitWire(cell: Cell, x: number, y: number, tol: number): Wire | null {
+      let best: Wire | null = null;
+      let bd = tol;
+      for (const w of cell.wires) {
+        const d = distToWire(x, y, w);
+        if (d <= bd) {
+          bd = d;
+          best = w;
+        }
+      }
+      return best;
+    }
+
+    /** The cell as it should be drawn right now (including an in-progress drag). */
+    function shownCell(): { cell: Cell; env: Env } | null {
+      const d = derived();
+      if (!d) return null;
+      if (mode.type === "drag" && mode.moved) {
+        const sel = useApp.getState().selection;
+        return { cell: moveSelection(d.cell, d.env, sel.parts, sel.wires, mode.dx, mode.dy), env: d.env };
+      }
+      return { cell: d.cell, env: d.env };
+    }
+
+    // ---------- drawing ----------
+
+    function draw() {
+      frame = 0;
+      const s = useApp.getState();
+      const d = derived(s);
+      const dpr = window.devicePixelRatio || 1;
+      const { w, h } = size();
+      if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+        canvas.width = Math.round(w * dpr);
+        canvas.height = Math.round(h * dpr);
+      }
+      if (s.cellId !== lastCell) {
+        lastCell = s.cellId;
+        mode = { type: "idle" };
+      }
+      if (s.viewRequest.n !== lastViewRequest) {
+        lastViewRequest = s.viewRequest.n;
+        fit(view(), s.viewRequest.at);
+      }
+      const v = view();
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = colors.bg;
+      ctx.fillRect(0, 0, w, h);
+      if (!d) return;
+
+      // Grid dots.
+      const step = v.zoom < 0.9 ? 40 : 20;
+      const gx0 = Math.floor(v.x / step) * step;
+      const gy0 = Math.floor(v.y / step) * step;
+      ctx.fillStyle = colors.grid;
+      for (let gx = gx0; gx < v.x + w / v.zoom; gx += step) {
+        for (let gy = gy0; gy < v.y + h / v.zoom; gy += step) {
+          ctx.fillRect((gx - v.x) * v.zoom - 0.75, (gy - v.y) * v.zoom - 0.75, 1.5, 1.5);
+        }
+      }
+
+      ctx.setTransform(dpr * v.zoom, 0, 0, dpr * v.zoom, -v.x * v.zoom * dpr, -v.y * v.zoom * dpr);
+      const shown = shownCell()!;
+      const cell = shown.cell;
+      const env = shown.env;
+      const dragging = mode.type === "drag" && mode.moved;
+      const conn = d.conn;
+      const selParts = new Set(s.selection.parts);
+      const selWires = new Set(s.selection.wires);
+      const world = toWorld(mouse.x, mouse.y);
+
+      // Net under the pointer (or of the selected wire) is highlighted as a whole.
+      let hotNet: Net | null = null;
+      if (!dragging && mouse.inside && mode.type === "idle" && (s.tool.type === "select" || s.tool.type === "probe")) {
+        const hw = hitWire(cell, world.x, world.y, 5 / v.zoom);
+        if (hw) hotNet = conn.byWire.get(hw.id) ?? null;
+      }
+
+      // Wires.
+      ctx.lineCap = "round";
+      for (const wr of cell.wires) {
+        const net = dragging ? undefined : conn.byWire.get(wr.id);
+        const traceIdx = net ? s.traces.indexOf(net.name) : -1;
+        const selected = selWires.has(wr.id);
+        ctx.strokeStyle = selected ? colors.select : traceIdx >= 0 ? traceColor(traceIdx) : colors.wire;
+        ctx.lineWidth = selected || (net && net === hotNet) ? 2.8 : traceIdx >= 0 ? 2.2 : 1.6;
+        ctx.beginPath();
+        ctx.moveTo(wr.x1, wr.y1);
+        ctx.lineTo(wr.x2, wr.y2);
+        ctx.stroke();
+      }
+      ctx.fillStyle = colors.wire;
+      for (const j of junctions(cell)) {
+        ctx.beginPath();
+        ctx.arc(j.x, j.y, 3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Parts.
+      for (const part of cell.parts) {
+        drawPart(ctx, part, env, colors, selParts.has(part.id) ? colors.select : colors.ink);
+      }
+
+      // Pins: open ones are shown as hollow squares so loose ends are obvious.
+      if (!dragging) {
+        for (const part of cell.parts) {
+          if (part.kind !== "device" && part.kind !== "vsource" && part.kind !== "block") continue;
+          for (const p of partPins(part, env)) {
+            const net = conn.byPin.get(`${part.id}.${p.name}`);
+            const open = !net || net.pins.length === 1;
+            if (!open) continue;
+            ctx.strokeStyle = colors.error;
+            ctx.lineWidth = 1.2;
+            ctx.strokeRect(p.x - 3, p.y - 3, 6, 6);
+          }
+        }
+      }
+
+      // Issue markers.
+      if (!dragging) {
+        for (const issue of d.issues) {
+          // Open pins already show a red square; a ring on top would only add noise.
+          if (!issue.at || issue.id.startsWith("float-")) continue;
+          ctx.strokeStyle = issue.severity === "error" ? colors.error : colors.warn;
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath();
+          ctx.arc(issue.at.x, issue.at.y, 9, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+      }
+
+      // Operating-point voltages, written on each net.
+      const { op } = simData(s);
+      if (op && !dragging && !s.sim.stale) {
+        ctx.font = "600 9px Inter, system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        for (const net of conn.nets) {
+          if (net.isGround || net.wires.length === 0) continue;
+          const idx = op.vars.findIndex((x) => x.name === `v(${net.name})`);
+          if (idx < 0) continue;
+          const longest = net.wires.map((id) => cell.wires.find((x) => x.id === id)!).sort((a, b) => Math.hypot(b.x2 - b.x1, b.y2 - b.y1) - Math.hypot(a.x2 - a.x1, a.y2 - a.y1))[0];
+          const tx = (longest.x1 + longest.x2) / 2;
+          const ty = (longest.y1 + longest.y2) / 2 - 9;
+          const label = `${op.data[idx][0].toFixed(3)} V`;
+          const tw = ctx.measureText(label).width + 8;
+          ctx.fillStyle = colors.panel;
+          ctx.beginPath();
+          ctx.roundRect(tx - tw / 2, ty - 7, tw, 14, 4);
+          ctx.fill();
+          ctx.fillStyle = colors.good;
+          ctx.fillText(label, tx, ty);
+        }
+      }
+
+      // Tool feedback.
+      const sx = snap(world.x);
+      const sy = snap(world.y);
+      if (s.tool.type === "place" && mouse.inside) {
+        ctx.globalAlpha = 0.6;
+        drawPart(ctx, { ...s.tool.proto, id: "ghost", name: s.tool.proto.name ?? "", x: sx, y: sy } as Part, env, colors, colors.accent);
+        ctx.globalAlpha = 1;
+      }
+      const pinTol = 7 / Math.min(v.zoom, 1.5);
+      const hot = mouse.inside && mode.type !== "drag" && mode.type !== "box" && s.tool.type !== "place" ? hitPin(cell, env, world.x, world.y, pinTol) : null;
+      if (hot) {
+        ctx.fillStyle = colors.accent;
+        ctx.beginPath();
+        ctx.arc(hot.x, hot.y, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      if (mode.type === "wire") {
+        const ex = hot ? hot.x : sx;
+        const ey = hot ? hot.y : sy;
+        ctx.strokeStyle = colors.accent;
+        ctx.lineWidth = 1.8;
+        for (const seg of route(mode.x, mode.y, ex, ey, mode.vertFirst)) {
+          ctx.beginPath();
+          ctx.moveTo(seg.x1, seg.y1);
+          ctx.lineTo(seg.x2, seg.y2);
+          ctx.stroke();
+        }
+      } else if (s.tool.type === "wire" && mouse.inside && !hot) {
+        ctx.strokeStyle = colors.accent;
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(sx - 3, sy - 3, 6, 6);
+      }
+      if (mode.type === "box") {
+        ctx.fillStyle = colors.select + "22";
+        ctx.strokeStyle = colors.select;
+        ctx.lineWidth = 1 / v.zoom;
+        const bx = Math.min(mode.x0, mode.x1), by = Math.min(mode.y0, mode.y1);
+        ctx.fillRect(bx, by, Math.abs(mode.x1 - mode.x0), Math.abs(mode.y1 - mode.y0));
+        ctx.strokeRect(bx, by, Math.abs(mode.x1 - mode.x0), Math.abs(mode.y1 - mode.y0));
+      }
+
+      // Name of the net under the pointer.
+      if (hotNet && mode.type === "idle") {
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        const label = hotNet.isGround ? "ground" : hotNet.name.toUpperCase();
+        ctx.font = "600 11px Inter, system-ui, sans-serif";
+        const tw = ctx.measureText(label).width + 12;
+        ctx.fillStyle = colors.ink;
+        ctx.beginPath();
+        ctx.roundRect(mouse.x + 12, mouse.y + 12, tw, 20, 5);
+        ctx.fill();
+        ctx.fillStyle = colors.bg;
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        ctx.fillText(label, mouse.x + 18, mouse.y + 22);
+      }
+
+      canvas.style.cursor =
+        mode.type === "pan" ? "grabbing" : spaceDown ? "grab" : s.tool.type === "place" || s.tool.type === "wire" || mode.type === "wire" || hot ? "crosshair" : s.tool.type === "probe" ? "cell" : "default";
+    }
+
+    const redraw = () => {
+      if (!frame) frame = requestAnimationFrame(draw);
+    };
+
+    // ---------- pointer ----------
+
+    const local = (e: PointerEvent | WheelEvent | MouseEvent) => {
+      const r = canvas.getBoundingClientRect();
+      return { x: e.clientX - r.left, y: e.clientY - r.top };
+    };
+
+    function finishWire(fromSelect: boolean) {
+      mode = { type: "idle" };
+      if (fromSelect) actions.setTool({ type: "select" });
+    }
+
+    function onDown(e: PointerEvent) {
+      canvas.focus();
+      const p = local(e);
+      mouse = { ...p, inside: true };
+      const s = useApp.getState();
+      const d = derived(s);
+      if (!d) return;
+      const v = view();
+      const w = toWorld(p.x, p.y);
+      if (e.button === 1 || e.button === 2 || spaceDown) {
+        mode = { type: "pan", sx: p.x, sy: p.y, vx: v.x, vy: v.y };
+        canvas.setPointerCapture(e.pointerId);
+        return redraw();
+      }
+      if (e.button !== 0) return;
+      const pinTol = 7 / Math.min(v.zoom, 1.5);
+      const pin = hitPin(d.cell, d.env, w.x, w.y, pinTol);
+      const sx = pin ? pin.x : snap(w.x);
+      const sy = pin ? pin.y : snap(w.y);
+
+      if (s.tool.type === "place") {
+        actions.place({ ...s.tool.proto, x: snap(w.x), y: snap(w.y) });
+        if (!e.shiftKey) actions.setTool({ type: "select" });
+        return redraw();
+      }
+
+      if (mode.type === "wire") {
+        const segs = route(mode.x, mode.y, sx, sy, mode.vertFirst);
+        actions.edit((c) => addWires(c, segs));
+        const onWire = !!hitWire(d.cell, sx, sy, 0.5);
+        const same = sx === mode.x && sy === mode.y;
+        if (pin || onWire || same) finishWire(mode.fromSelect);
+        else mode = { ...mode, x: sx, y: sy, vertFirst: segs.length === 2 ? !mode.vertFirst : mode.vertFirst };
+        return redraw();
+      }
+
+      if (s.tool.type === "wire" || (s.tool.type === "select" && pin && !e.shiftKey)) {
+        // Leave a pin in the direction it points.
+        const vertFirst = pin ? Math.abs(pin.y - pin.part.y) > Math.abs(pin.x - pin.part.x) : false;
+        mode = { type: "wire", x: sx, y: sy, vertFirst, fromSelect: s.tool.type === "select" };
+        actions.select([], []);
+        return redraw();
+      }
+
+      if (s.tool.type === "probe") {
+        const wire = hitWire(d.cell, w.x, w.y, 6 / v.zoom);
+        const net = pin ? d.conn.byPin.get(`${pin.part.id}.${pin.pin}`) : wire ? d.conn.byWire.get(wire.id) : undefined;
+        if (net) actions.toggleTrace(net.name);
+        return redraw();
+      }
+
+      const part = hitPart(d.cell, d.env, w.x, w.y);
+      const wire = part ? null : hitWire(d.cell, w.x, w.y, 5 / v.zoom);
+      if (part || wire) {
+        const inSel = part ? s.selection.parts.includes(part.id) : s.selection.wires.includes(wire!.id);
+        if (e.shiftKey) {
+          const parts = part ? (inSel ? s.selection.parts.filter((x) => x !== part.id) : [...s.selection.parts, part.id]) : s.selection.parts;
+          const wires = wire ? (inSel ? s.selection.wires.filter((x) => x !== wire.id) : [...s.selection.wires, wire.id]) : s.selection.wires;
+          actions.select(parts, wires);
+        } else if (!inSel) {
+          actions.select(part ? [part.id] : [], wire ? [wire.id] : []);
+        }
+        mode = { type: "drag", x0: w.x, y0: w.y, dx: 0, dy: 0, moved: false };
+        canvas.setPointerCapture(e.pointerId);
+      } else {
+        if (!e.shiftKey) actions.select([], []);
+        mode = { type: "box", x0: w.x, y0: w.y, x1: w.x, y1: w.y, add: e.shiftKey };
+        canvas.setPointerCapture(e.pointerId);
+      }
+      redraw();
+    }
+
+    function onMove(e: PointerEvent) {
+      const p = local(e);
+      mouse = { ...p, inside: true };
+      const v = view();
+      const w = toWorld(p.x, p.y);
+      if (mode.type === "pan") {
+        v.x = mode.vx - (p.x - mode.sx) / v.zoom;
+        v.y = mode.vy - (p.y - mode.sy) / v.zoom;
+      } else if (mode.type === "drag") {
+        const dx = snap(w.x - mode.x0);
+        const dy = snap(w.y - mode.y0);
+        mode = { ...mode, dx, dy, moved: mode.moved || dx !== 0 || dy !== 0 };
+      } else if (mode.type === "box") {
+        mode = { ...mode, x1: w.x, y1: w.y };
+      }
+      redraw();
+    }
+
+    function onUp(e: PointerEvent) {
+      const s = useApp.getState();
+      const d = derived(s);
+      if (mode.type === "drag") {
+        const m = mode;
+        mode = { type: "idle" };
+        if (m.moved && d) actions.edit((c) => moveSelection(c, d.env, s.selection.parts, s.selection.wires, m.dx, m.dy));
+      } else if (mode.type === "box" && d) {
+        const x1 = Math.min(mode.x0, mode.x1), x2 = Math.max(mode.x0, mode.x1);
+        const y1 = Math.min(mode.y0, mode.y1), y2 = Math.max(mode.y0, mode.y1);
+        if (x2 - x1 > 3 || y2 - y1 > 3) {
+          const parts = d.cell.parts.filter((pt) => {
+            const b = partBox(pt, d.env);
+            return b.x1 >= x1 && b.x2 <= x2 && b.y1 >= y1 && b.y2 <= y2;
+          }).map((pt) => pt.id);
+          const wires = d.cell.wires.filter((wr) => Math.min(wr.x1, wr.x2) >= x1 && Math.max(wr.x1, wr.x2) <= x2 && Math.min(wr.y1, wr.y2) >= y1 && Math.max(wr.y1, wr.y2) <= y2).map((wr) => wr.id);
+          actions.select(mode.add ? [...new Set([...s.selection.parts, ...parts])] : parts, mode.add ? [...new Set([...s.selection.wires, ...wires])] : wires);
+        }
+        mode = { type: "idle" };
+      } else if (mode.type === "pan") {
+        mode = { type: "idle" };
+      }
+      if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+      redraw();
+    }
+
+    function onDouble(e: MouseEvent) {
+      const d = derived();
+      if (!d) return;
+      const p = local(e);
+      const w = toWorld(p.x, p.y);
+      if (mode.type === "wire") return finishWire(mode.fromSelect), redraw();
+      const part = hitPart(d.cell, d.env, w.x, w.y);
+      if (part?.kind === "block" && part.cell) return actions.openCell(part.cell);
+      const wire = part ? null : hitWire(d.cell, w.x, w.y, 6 / view().zoom);
+      const net = wire ? d.conn.byWire.get(wire.id) : undefined;
+      if (net) actions.toggleTrace(net.name);
+    }
+
+    function onWheel(e: WheelEvent) {
+      e.preventDefault();
+      const p = local(e);
+      const v = view();
+      const before = toWorld(p.x, p.y);
+      v.zoom = Math.max(0.3, Math.min(5, v.zoom * Math.exp(-e.deltaY * 0.0015)));
+      v.x = before.x - p.x / v.zoom;
+      v.y = before.y - p.y / v.zoom;
+      redraw();
+    }
+
+    function onKey(e: KeyboardEvent) {
+      if (e.code === "Space" && !(e.target instanceof HTMLInputElement)) {
+        spaceDown = e.type === "keydown";
+        redraw();
+      }
+      if (e.type === "keydown" && (e.key === "Escape" || e.key === "Enter") && mode.type === "wire") {
+        finishWire(mode.fromSelect);
+        e.stopPropagation();
+        redraw();
+      }
+    }
+
+    const leave = () => {
+      mouse.inside = false;
+      redraw();
+    };
+    const noMenu = (e: Event) => e.preventDefault();
+    const onTheme = () => {
+      colors = cssColors();
+      redraw();
+    };
+
+    canvas.addEventListener("pointerdown", onDown);
+    canvas.addEventListener("pointermove", onMove);
+    canvas.addEventListener("pointerup", onUp);
+    canvas.addEventListener("pointerleave", leave);
+    canvas.addEventListener("dblclick", onDouble);
+    canvas.addEventListener("wheel", onWheel, { passive: false });
+    canvas.addEventListener("contextmenu", noMenu);
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("keyup", onKey, true);
+    const ro = new ResizeObserver(redraw);
+    ro.observe(canvas);
+    const unsub = useApp.subscribe((s, prev) => {
+      if (s.theme !== prev.theme) requestAnimationFrame(onTheme);
+      if (s.tool.type !== "wire" && s.tool.type !== "select" && mode.type === "wire") mode = { type: "idle" };
+      redraw();
+    });
+    redraw();
+    return () => {
+      unsub();
+      ro.disconnect();
+      canvas.removeEventListener("pointerdown", onDown);
+      canvas.removeEventListener("pointermove", onMove);
+      canvas.removeEventListener("pointerup", onUp);
+      canvas.removeEventListener("pointerleave", leave);
+      canvas.removeEventListener("dblclick", onDouble);
+      canvas.removeEventListener("wheel", onWheel);
+      canvas.removeEventListener("contextmenu", noMenu);
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("keyup", onKey, true);
+      if (frame) cancelAnimationFrame(frame);
+    };
+  }, []);
+
+  return <canvas ref={ref} className="sheet" tabIndex={0} aria-label="Schematic" />;
+}

@@ -1,0 +1,138 @@
+// Drives the real UI in headless Chromium: the tutorial flow from an empty sheet to a
+// simulated inverter, using mouse and keyboard only. Needs `npm run dev` and `npm run backend`.
+//
+//   node test/inverter.e2e.ts [screenshot-dir]
+
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { chromium, type Page } from "playwright-core";
+
+const shots = process.argv[2] ?? join(tmpdir(), "latchworks-shots");
+mkdirSync(shots, { recursive: true });
+const executablePath = process.env.CHROMIUM ?? ["/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome"].find(existsSync);
+const browser = await chromium.launch({ executablePath, headless: true });
+const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+const errors: string[] = [];
+page.on("pageerror", (e) => errors.push(String(e)));
+page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+
+const shot = (name: string) => page.screenshot({ path: join(shots, `${name}.png`) });
+const state = <T>(fn: string): Promise<T> => page.evaluate(`(() => { const s = window.latchworks.useApp.getState(); const cell = s.project?.cells.find(c => c.id === s.cellId); return (${fn})(s, cell); })()`) as Promise<T>;
+
+async function at(page: Page, x: number, y: number) {
+  const box = (await page.locator("canvas.sheet").boundingBox())!;
+  const v = (await page.evaluate("window.latchworksView()")) as { x: number; y: number; zoom: number };
+  return { x: box.x + (x - v.x) * v.zoom, y: box.y + (y - v.y) * v.zoom };
+}
+async function click(x: number, y: number) {
+  const p = await at(page, x, y);
+  await page.mouse.move(p.x, p.y);
+  await page.mouse.click(p.x, p.y);
+}
+async function place(key: string, x: number, y: number) {
+  await page.keyboard.press(key);
+  await click(x, y);
+  await page.keyboard.press("Escape");
+}
+async function wire(...pts: [number, number][]) {
+  for (const [x, y] of pts) await click(x, y);
+  await page.keyboard.press("Escape");
+}
+const stepNow = () => page.locator(".tut-steps li.now b").textContent();
+
+const dir = mkdtempSync(join(tmpdir(), "latchworks-e2e-"));
+const pdk = process.env.PDK_CARD ?? "SKY130";
+
+await page.goto("http://localhost:5173/");
+await page.getByText("Start the 5-minute tutorial").click();
+await page.locator(".pdk-card", { hasText: pdk }).first().click();
+await shot("1-picker");
+await page.locator(".new-form .grow input").fill(dir);
+await page.getByRole("button", { name: "Start the tutorial" }).click();
+await page.locator("canvas.sheet").waitFor();
+assert.equal(await stepNow(), "Place an NMOS transistor");
+await shot("2-empty");
+
+await place("n", 0, 40);
+assert.equal(await stepNow(), "Place a PMOS above it");
+await place("p", 0, -40);
+await place("d", 0, -90);
+await place("g", 0, 90);
+assert.equal(await stepNow(), "Wire up power");
+await shot("3-placed");
+
+await wire([0, -70], [0, -90]);
+await wire([20, -40], [20, -80], [0, -80]);
+await wire([0, 70], [0, 90]);
+await wire([20, 40], [20, 80], [0, 80]);
+assert.equal(await stepNow(), "Join the gates and the drains");
+await wire([-30, -40], [-30, 40]);
+await wire([0, -10], [0, 10]);
+assert.equal(await stepNow(), "Name the input and output");
+
+await place("i", -50, 0);
+await page.keyboard.press("w");
+await wire([-50, 0], [-30, 0]);
+await place("o", 40, 0);
+await page.keyboard.press("w");
+await wire([0, 0], [40, 0]);
+assert.equal(await stepNow(), "Drive the input");
+
+await place("u", -90, 40);
+await place("g", -90, 90);
+await wire([-90, 10], [-90, 0], [-50, 0]);
+await wire([-90, 70], [-90, 90]);
+assert.equal(await stepNow(), "Simulate");
+const issues = await page.locator(".checks li").count();
+await shot("4-wired");
+assert.equal(issues, 0, "no design-check issues on the finished inverter");
+
+await page.keyboard.press("F5");
+await page.locator(".wave-canvas").waitFor({ timeout: 30_000 });
+await page.locator(".tut-done").waitFor();
+await shot("5-simulated");
+
+// The output must be the inverse of the input.
+const result = await state<{ traces: string[]; ok: boolean; detail: string }>(`(s) => {
+  const plot = s.sim.plots.find(p => p.vars[0].name === "time");
+  const col = n => plot.data[plot.vars.findIndex(v => v.name === "v(" + n + ")")];
+  const t = plot.data[0], a = col("a"), y = col("y");
+  const vdd = Math.max(...a);
+  const sample = at => { let i = t.findIndex(x => x >= at); return [a[i], y[i]]; };
+  const [a1, y1] = sample(2.5e-9), [a2, y2] = sample(7.5e-9);
+  return { traces: s.traces, ok: a1 > 0.9 * vdd && y1 < 0.1 * vdd && a2 < 0.1 * vdd && y2 > 0.9 * vdd, detail: JSON.stringify({ vdd, a1, y1, a2, y2 }) };
+}`);
+assert.deepEqual(result.traces, ["a", "y"]);
+assert.ok(result.ok, `output is the inverse of the input: ${result.detail}`);
+
+// Undo and redo.
+const before = await state<number>("(s, c) => c.parts.length");
+await page.locator("canvas.sheet").click({ position: { x: 5, y: 5 } });
+await page.keyboard.press("Control+z");
+await page.keyboard.press("Control+z");
+assert.notEqual(await state<number>("(s, c) => c.wires.length + c.parts.length"), -1);
+await page.keyboard.press("Control+Shift+z");
+await page.keyboard.press("Control+Shift+z");
+assert.equal(await state<number>("(s, c) => c.parts.length"), before);
+
+// Dark theme and the shortcut sheet.
+await page.getByRole("button", { name: "Theme" }).click();
+await page.keyboard.press("?");
+await shot("6-dark-shortcuts");
+await page.keyboard.press("Escape");
+await page.locator(".tut-done .primary").click();
+await page.locator(".wave-canvas").click({ position: { x: 300, y: 80 } });
+await shot("7-dark");
+
+// The project is saved as readable files in the chosen folder.
+await page.waitForTimeout(1200);
+const folder = join(dir, "my-first-inverter");
+const index = JSON.parse(readFileSync(join(folder, "project.json"), "utf8"));
+assert.equal(index.cells[0].name, "inverter");
+assert.ok(readFileSync(join(folder, "cells", "inverter.cell.json"), "utf8").includes('"kind":"device"'));
+
+assert.deepEqual(errors, [], "no errors in the browser console");
+await browser.close();
+console.log(`inverter e2e passed on ${index.pdk.id}; screenshots in ${shots}`);

@@ -12,7 +12,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync
 import { dirname, join, resolve } from "node:path";
 import { gunzipSync, zstdDecompressSync } from "node:zlib";
 import { NGSPICE_VERSION } from "../core/ngspice.ts";
-import { cacheRoot, loadPdk, pdksDir, platformKey, pluginPath, type LoadedPdk } from "../core/pdk.ts";
+import { cacheRoot, loadPdk, pdksDir, platformKey, pluginPath, type LoadedPdk } from "../core/pdk-node.ts";
 
 const args = process.argv.slice(2);
 const updateLock = args.includes("--update-lock");
@@ -134,20 +134,25 @@ async function installNgspice(): Promise<void> {
     run("7z", ["x", "-y", "ngspice.7z"], { cwd: tmp });
     renameSync(join(tmp, "Spice64"), dir);
     rmSync(tmp, { recursive: true, force: true });
-  } else if (process.platform === "linux") {
+  } else {
+    // Linux and macOS: build from source with as few shared-library dependencies as possible,
+    // so the binary can be bundled with the app. (FFTW and OpenMP are not needed. ngspice 47 does not compile with XSPICE disabled.)
     const buf = await download(`${sf}/ngspice-${NGSPICE_VERSION}.tar.gz`, enginesLock);
     const src = join(enginesDir, "ngspice-src");
     rmSync(src, { recursive: true, force: true });
     untar(gunzipSync(buf), src, () => true);
     const build = join(src, `ngspice-${NGSPICE_VERSION}`, "build");
     mkdirSync(build, { recursive: true });
+    // configure links libsndfile/libsamplerate whenever it finds them and has no switch for it.
+    const noAudio = ["ac_cv_lib_sndfile_sf_command=no", "ac_cv_lib_samplerate_src_process=no", "ac_cv_header_sndfile_h=no", "ac_cv_header_samplerate_h=no"];
     console.log("ngspice: building from source (a few minutes)...");
-    run("sh", ["../configure", `--prefix=${dir}`, "--with-x=no", "--enable-xspice", "--enable-osdi", "--enable-klu", "--disable-debug", "--with-readline=no"], { cwd: build });
-    run("make", ["-j8"], { cwd: build });
-    run("make", ["install"], { cwd: build });
+    run("sh", ["../configure", `--prefix=${dir}`, "--with-x=no", "--enable-osdi", "--enable-klu", "--disable-debug", "--with-readline=no", "--with-fftw3=no", "--disable-openmp", ...noAudio], { cwd: build });
+    // Our tar extraction does not keep file times, so stop make from trying to regenerate
+    // the autotools files (which would need automake installed).
+    const noRegen = ["ACLOCAL=:", "AUTOCONF=:", "AUTOMAKE=:", "AUTOHEADER=:", "MAKEINFO=:"];
+    run("make", ["-j8", ...noRegen], { cwd: build });
+    run("make", ["install-strip", ...noRegen], { cwd: build });
     rmSync(src, { recursive: true, force: true });
-  } else {
-    return console.log("ngspice: on macOS install it with `brew install ngspice`; it is picked up from PATH.");
   }
   console.log(`ngspice ${NGSPICE_VERSION}: installed to ${dir}`);
 }

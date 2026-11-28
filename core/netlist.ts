@@ -1,7 +1,8 @@
 // Circuit (PDK-agnostic) + PDK package -> ngspice netlist and init file.
+// Pure: runs in the UI and in Node.
 
 import { evalExpr, fmt } from "./expr.ts";
-import { findDevice, pluginPath, type LoadedPdk } from "./pdk.ts";
+import { findDevice, type Pdk } from "./pdk.ts";
 
 /** A number, or a value derived from one of the PDK's supplies. */
 export type Value = number | { supply: string; scale?: number };
@@ -22,23 +23,44 @@ export interface SourceInstance {
   pulse?: { v1: Value; v2: Value; delay: number; rise: number; fall: number; width: number; period: number };
 }
 
+export interface BlockInstance {
+  id: string;
+  /** Name of a subcircuit in Circuit.subcircuits. */
+  block: string;
+  /** Nets, in the order of the subcircuit's ports. */
+  nets: string[];
+}
+
+export type Instance = DeviceInstance | SourceInstance | BlockInstance;
+
+export interface Subcircuit {
+  name: string;
+  ports: string[];
+  instances: (DeviceInstance | BlockInstance)[];
+}
+
+export type Analysis = { type: "tran"; step: number; stop: number } | { type: "op" };
+
 export interface Circuit {
   format: string;
   name: string;
   /** Name of the net that is ground; netlisted as node 0. */
   ground: string;
-  instances: (DeviceInstance | SourceInstance)[];
-  analyses: ({ type: "tran"; step: number; stop: number } | { type: "op" })[];
+  /** Nets shared by every level of hierarchy (supplies). */
+  globals?: string[];
+  subcircuits?: Subcircuit[];
+  instances: Instance[];
+  analyses: Analysis[];
 }
 
 export interface NetlistOptions {
   corner?: string;
   temperature?: number;
+  /** Absolute folder of the installed model files. Left as "{models}" when omitted. */
+  modelsDir?: string;
 }
 
-const posix = (p: string) => p.replace(/\\/g, "/");
-
-function resolveValue(v: Value, pdk: LoadedPdk): number {
+export function resolveValue(v: Value, pdk: Pdk): number {
   if (typeof v === "number") return v;
   const key = v.supply === "default" ? pdk.defaultSupply : v.supply;
   const supply = pdk.supplies[key];
@@ -46,7 +68,7 @@ function resolveValue(v: Value, pdk: LoadedPdk): number {
   return supply.nominal * (v.scale ?? 1);
 }
 
-function deviceLine(inst: DeviceInstance, pdk: LoadedPdk, net: (n: string) => string): string {
+function deviceLine(inst: DeviceInstance, pdk: Pdk, net: (n: string) => string): string {
   const dev = findDevice(pdk, inst.device);
   const params: Record<string, number> = {};
   for (const [name, def] of Object.entries(dev.params)) {
@@ -69,7 +91,7 @@ function deviceLine(inst: DeviceInstance, pdk: LoadedPdk, net: (n: string) => st
   });
 }
 
-function sourceLine(inst: SourceInstance, pdk: LoadedPdk, net: (n: string) => string): string {
+function sourceLine(inst: SourceInstance, pdk: Pdk, net: (n: string) => string): string {
   const head = `V${inst.id} ${net(inst.conn.p)} ${net(inst.conn.n)}`;
   if (inst.pulse) {
     const p = inst.pulse;
@@ -79,20 +101,30 @@ function sourceLine(inst: SourceInstance, pdk: LoadedPdk, net: (n: string) => st
   return `${head} dc ${fmt(resolveValue(inst.dc ?? 0, pdk))}`;
 }
 
-export function buildNetlist(circuit: Circuit, pdk: LoadedPdk, opts: NetlistOptions = {}): string {
+function instanceLine(inst: Instance, pdk: Pdk, net: (n: string) => string): string {
+  if ("source" in inst) return sourceLine(inst, pdk, net);
+  if ("block" in inst) return `X${inst.id} ${inst.nets.map(net).join(" ")} ${inst.block}`;
+  return deviceLine(inst, pdk, net);
+}
+
+export function buildNetlist(circuit: Circuit, pdk: Pdk, opts: NetlistOptions = {}): string {
   const sim = pdk.simulator.ngspice;
   const cornerId = opts.corner ?? sim.defaultCorner;
   const corner = sim.corners[cornerId];
   if (!corner) throw new Error(`PDK "${pdk.id}" has no corner "${cornerId}"`);
   const net = (n: string) => (n === circuit.ground ? "0" : n);
-  const models = posix(`${pdk.dataDir}/models`);
 
   const lines = [`* ${circuit.name} | ${pdk.id} ${pdk.version} | corner ${cornerId}`];
-  for (const l of corner.lines) lines.push(l.replaceAll("{models}", models));
+  for (const l of corner.lines) lines.push(opts.modelsDir ? l.replaceAll("{models}", opts.modelsDir) : l);
   lines.push(`.temp ${fmt(opts.temperature ?? sim.temperature.default)}`);
-  for (const inst of circuit.instances) {
-    lines.push("source" in inst ? sourceLine(inst, pdk, net) : deviceLine(inst, pdk, net));
+  const globals = (circuit.globals ?? []).filter((g) => g !== circuit.ground);
+  if (globals.length) lines.push(`.global ${globals.join(" ")}`);
+  for (const sub of circuit.subcircuits ?? []) {
+    lines.push(`.subckt ${sub.name} ${sub.ports.join(" ")}`);
+    for (const inst of sub.instances) lines.push(instanceLine(inst, pdk, net));
+    lines.push(`.ends ${sub.name}`);
   }
+  for (const inst of circuit.instances) lines.push(instanceLine(inst, pdk, net));
   for (const a of circuit.analyses) {
     lines.push(a.type === "tran" ? `.tran ${fmt(a.step)} ${fmt(a.stop)}` : ".op");
   }
@@ -101,9 +133,8 @@ export function buildNetlist(circuit: Circuit, pdk: LoadedPdk, opts: NetlistOpti
 }
 
 /** Contents of the per-run .spiceinit: PDK settings and simulator plug-ins. */
-export function buildInit(pdk: LoadedPdk): string {
-  const sim = pdk.simulator.ngspice;
-  const lines = ["* generated by latchworks", "set filetype=binary", ...sim.init];
-  for (const plugin of sim.plugins) lines.push(`osdi '${posix(pluginPath(pdk, plugin))}'`);
+export function buildInit(pdk: Pdk, pluginPaths: string[]): string {
+  const lines = ["* generated by latchworks", "set filetype=binary", ...pdk.simulator.ngspice.init];
+  for (const p of pluginPaths) lines.push(`osdi '${p.replace(/\\/g, "/")}'`);
   return lines.join("\n") + "\n";
 }

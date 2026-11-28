@@ -1,0 +1,86 @@
+// Assembles everything the desktop app ships with into app/src-tauri/resources:
+// the simulator, every PDK package with its model files and compiled plug-ins,
+// the self-test circuits and the licence notices. Run `npm run setup` first.
+//
+//   node tools/bundle.ts
+
+import { spawnSync } from "node:child_process";
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { buildNetlist, type Circuit } from "../core/netlist.ts";
+import { checkInstalled, findNgspice } from "../core/ngspice.ts";
+import { listPdkIds, loadPdk, pluginPath } from "../core/pdk-node.ts";
+
+const root = resolve(import.meta.dirname, "..");
+const out = join(root, "app", "src-tauri", "resources");
+rmSync(out, { recursive: true, force: true });
+mkdirSync(out, { recursive: true });
+
+// ---------- simulator ----------
+
+const exe = findNgspice();
+const binOut = join(out, "ngspice", "bin");
+mkdirSync(binOut, { recursive: true });
+const exeName = process.platform === "win32" ? "ngspice_con.exe" : "ngspice";
+cpSync(exe, join(binOut, exeName));
+if (process.platform !== "win32") chmodSync(join(binOut, exeName), 0o755);
+
+if (process.platform === "win32") {
+  // DLLs that ship next to ngspice, plus any Visual C++ runtime DLLs it imports, so the app
+  // works on a machine that never had the Visual C++ redistributable installed.
+  for (const f of readdirSync(dirname(exe))) {
+    if (f.toLowerCase().endsWith(".dll")) cpSync(join(dirname(exe), f), join(binOut, f));
+  }
+  const dump = spawnSync("objdump", ["-p", exe], { encoding: "utf8", maxBuffer: 1 << 26 });
+  const imports = [...(dump.stdout ?? "").matchAll(/DLL Name:\s*(\S+)/g)].map((m) => m[1]);
+  console.log(`ngspice imports: ${imports.join(", ") || "(objdump not available)"}`);
+  const system32 = join(process.env.SystemRoot ?? "C:\\Windows", "System32");
+  for (const dll of imports) {
+    if (!/^(vcruntime|msvcp|vcomp|concrt)\d/i.test(dll) || existsSync(join(binOut, dll))) continue;
+    const src = join(system32, dll);
+    if (!existsSync(src)) throw new Error(`ngspice needs ${dll}, which was not found in ${system32}`);
+    cpSync(src, join(binOut, dll));
+    console.log(`bundled runtime ${dll}`);
+  }
+}
+mkdirSync(join(out, "ngspice", "scripts"), { recursive: true });
+writeFileSync(join(out, "ngspice", "scripts", "spinit"), "* latchworks: nothing to load\n");
+
+// ---------- PDK packages ----------
+
+const nand2 = JSON.parse(readFileSync(join(root, "examples", "nand2.circuit.json"), "utf8")) as Circuit;
+const ids = listPdkIds();
+mkdirSync(join(out, "selftest"), { recursive: true });
+for (const id of ids) {
+  const pdk = loadPdk(id);
+  checkInstalled(pdk);
+  mkdirSync(join(out, "pdks", id), { recursive: true });
+  cpSync(join(pdk.packageDir, "pdk.json"), join(out, "pdks", id, "pdk.json"));
+  cpSync(join(pdk.dataDir, "models"), join(out, "pdk-data", id, "models"), {
+    recursive: true,
+    filter: (src) => !src.endsWith(".installed"),
+  });
+  for (const plugin of pdk.simulator.ngspice.plugins) {
+    const dest = join(out, "pdk-data", id, "plugins", `${plugin.id}.osdi`);
+    mkdirSync(dirname(dest), { recursive: true });
+    cpSync(pluginPath(pdk, plugin), dest);
+  }
+  // Reference circuit for `latchworks --selftest`; the app fills in {models}.
+  writeFileSync(join(out, "selftest", `${id}.cir`), buildNetlist(nand2, pdk));
+}
+writeFileSync(join(out, "pdks", "index.json"), JSON.stringify(ids) + "\n");
+
+mkdirSync(join(out, "licenses"), { recursive: true });
+cpSync(join(root, "THIRD-PARTY-NOTICES.md"), join(out, "licenses", "THIRD-PARTY-NOTICES.md"));
+cpSync(join(root, "LICENSE"), join(out, "licenses", "LICENSE"));
+
+function size(dir: string): number {
+  let n = 0;
+  for (const e of readdirSync(dir)) {
+    const full = join(dir, e);
+    n += statSync(full).isDirectory() ? size(full) : statSync(full).size;
+  }
+  return n;
+}
+for (const d of readdirSync(out)) console.log(`${d.padEnd(10)} ${(size(join(out, d)) / 1e6).toFixed(2)} MB`);
+console.log(`bundled ${ids.join(", ")} into ${out}`);

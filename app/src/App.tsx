@@ -1,0 +1,20 @@
+import { useEffect } from "react";
+import { Editor } from "./screens/Editor.tsx";
+import { Welcome } from "./screens/Welcome.tsx";
+import { actions, useApp } from "./store.ts";
+
+export function App() {
+  const project = useApp((s) => s.project);
+  const theme = useApp((s) => s.theme);
+  const toast = useApp((s) => s.toast);
+  useEffect(() => void actions.boot(), []);
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+  }, [theme]);
+  return (
+    <>
+      {project ? <Editor /> : <Welcome />}
+      {toast && <div className="toast" role="status">{toast}</div>}
+    </>
+  );
+}
