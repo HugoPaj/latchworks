@@ -9,7 +9,7 @@
   },
   "scripts": {
     "setup": "node tools/setup.ts",
-    "test": "node --test test/unit.test.ts",
+    "test": "node --test test/unit.test.ts test/diff.test.ts",
     "test:engine": "node --test --test-concurrency=1 test/nand2.test.ts test/app.test.ts",
     "bundle": "node tools/bundle.ts"
   },

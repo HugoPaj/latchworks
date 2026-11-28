@@ -165,6 +165,46 @@ assert.equal(await cellText("Period"), "10 ns");
   assert.equal(await page.locator(".meas-head span").innerText(), "whole run");
 }
 
+// Compare: keep a version, change the drawing, see what changed, and go back.
+{
+  const drawing = () => state<string>("(s, c) => JSON.stringify([c.parts, c.wires])");
+  const kept = await drawing();
+  await page.getByRole("tab", { name: "Edit" }).click();
+  await page.locator('[data-tut-id="rb-keep-version"]').click();
+  await page.getByText("Version kept").waitFor();
+  await page.evaluate(`window.latchworks.actions.edit((c) => ({
+    ...c,
+    parts: c.parts.map((p) => (p.name === "M2" ? { ...p, params: { ...p.params, w: 4 } } : p.name === "V1" ? { ...p, x: p.x - 60 } : p)),
+    wires: c.wires.slice(1),
+  }))`);
+  await page.locator('[data-tut-id="rb-compare"]').click();
+  const summary = page.locator(".cmp-summary b");
+  await page.locator(".cmp-item").first().waitFor();
+  assert.match(await summary.innerText(), /^2 parts changed, 1 wire removed, connectivity changed$/);
+  assert.match(await page.locator(".cmp-item", { hasText: "M2" }).first().innerText(), /values changed[\s\S]*params\.w: .* → 4/);
+  assert.match(await page.locator(".cmp-item", { hasText: "V1" }).first().innerText(), /moved, rewired/);
+  assert.equal(await page.locator(".cmp-canvas").count(), 2);
+  await page.locator(".cmp-item", { hasText: "M2" }).first().click();
+  await shot("9-compare-side");
+  await page.locator(".cmp").getByRole("button", { name: "Overlay" }).click();
+  assert.equal(await page.locator(".cmp-canvas").count(), 1);
+  await page.waitForTimeout(200);
+  await shot("10-compare-overlay");
+  await page.evaluate(`window.latchworks.actions.setTheme("light")`);
+  await page.locator(".cmp").getByRole("button", { name: "Side by side" }).click();
+  await page.waitForTimeout(200);
+  await shot("11-compare-light");
+  await page.evaluate(`window.latchworks.actions.setTheme("dark")`);
+  // The project folder is not a git repository, so no git history is offered.
+  assert.equal(await page.locator('.cmp-with optgroup[label="Git history"]').count(), 0);
+  assert.ok((await page.locator('.cmp-with optgroup[label="Kept versions"] option').count()) >= 1);
+  await page.getByRole("button", { name: "Restore this version" }).click();
+  await page.getByRole("button", { name: "Restore", exact: true }).click();
+  await page.locator(".cmp").waitFor({ state: "detached" });
+  assert.equal(await drawing(), kept, "restoring brings the kept drawing back");
+  await page.getByRole("tab", { name: "Draw" }).click();
+}
+
 // The project is saved as readable files in the chosen folder.
 await page.waitForTimeout(1200);
 const folder = join(dir, "my-first-inverter");

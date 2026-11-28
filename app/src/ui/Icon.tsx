@@ -38,6 +38,8 @@ const TOOL = {
   rotate: "M20 12a8 8 0 1 1-2.3-5.7M20 4v4h-4",
   mirror: "M12 3v18M9 7l-6 5 6 5zM15 7l6 5-6 5z",
   duplicate: "M9 9h11v11H9zM5 15H4V4h11v1",
+  compare: "M3 5h7v14H3zM14 5h7v14h-7zM14 12h7M5.5 9.5h2M5.5 14.5h2",
+  keepVersion: "M12 7v5l3 2M4.5 12a7.5 7.5 0 1 0 2.3-5.4M4 4v3.5h3.5",
   trash: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6",
   copy: "M8 8h12v12H8zM4 16V4h12",
   paste: "M8 5H6v15h12V5h-2M9 3h6v4H9z",

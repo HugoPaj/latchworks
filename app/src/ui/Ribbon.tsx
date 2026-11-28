@@ -36,6 +36,7 @@ const TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
       { label: "Arrange", items: ["rotate", "flip"] },
       { label: "Selection", items: ["all", "delete"] },
       { label: "History", items: ["undo", "redo"] },
+      { label: "Versions", items: ["compare", "keep-version"] },
     ],
   },
   {
