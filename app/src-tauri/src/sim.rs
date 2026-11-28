@@ -11,6 +11,9 @@ use std::time::{Duration, Instant};
 
 static RUN: AtomicU64 = AtomicU64::new(0);
 
+/// A run is stopped after this long. Large circuits legitimately take many minutes.
+const RUN_LIMIT: Duration = Duration::from_secs(3600);
+
 /// Windows resource paths arrive as `\\?\C:\...`, which ngspice cannot open.
 pub fn plain_path(p: &Path) -> PathBuf {
     let s = p.to_string_lossy();
@@ -120,7 +123,7 @@ fn run_in(dir: &Path, exe: &Path, root: &Path, netlist: &str, init: &str) -> Val
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break Some(s),
-            Ok(None) if started.elapsed() > Duration::from_secs(300) => {
+            Ok(None) if started.elapsed() > RUN_LIMIT => {
                 let _ = child.kill();
                 break None;
             }

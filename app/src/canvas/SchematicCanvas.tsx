@@ -5,7 +5,7 @@ import { useEffect, useRef } from "react";
 import type { Net } from "../model/connectivity.ts";
 import { junctions } from "../model/connectivity.ts";
 import { addWires, moveSelection } from "../model/edit.ts";
-import { drawPart, partBox, partPins, toWorld as partToWorld, type Colors, type Env } from "../model/symbols.ts";
+import { drawPart, partBox, partPins, toWorld as partToWorld, type Box, type Colors, type Env } from "../model/symbols.ts";
 import { snap, type Cell, type Part, type Wire } from "../model/types.ts";
 import { actions, derived, simData, useApp } from "../store.ts";
 import { traceColor } from "../ui/colors.ts";
@@ -62,6 +62,49 @@ function route(x0: number, y0: number, x1: number, y1: number, vertFirst: boolea
   ];
 }
 
+// ---------- cached geometry ----------
+// Parts, wires and cells are never changed in place, so what is derived from one can be
+// kept for as long as that object lives. On a sheet with thousands of parts this is the
+// difference between recomputing every box and pin on every pointer move and not.
+
+/** What a part's geometry was worked out against; a block's also depends on the cell it shows. */
+type Basis = { pdk: Env["pdk"]; project: Env["project"] };
+const fresh = (part: Part, basis: Basis, env: Env) => basis.pdk === env.pdk && (part.kind !== "block" || basis.project === env.project);
+
+const boxes = new WeakMap<Part, Basis & { box: Box }>();
+/** partBox, remembered per part. */
+function boxOf(part: Part, env: Env): Box {
+  const hit = boxes.get(part);
+  if (hit && fresh(part, hit, env)) return hit.box;
+  const box = partBox(part, env);
+  boxes.set(part, { pdk: env.pdk, project: env.project, box });
+  return box;
+}
+
+const pinLists = new WeakMap<Part, Basis & { pins: ReturnType<typeof partPins> }>();
+/** partPins, remembered per part. */
+function pinsOf(part: Part, env: Env) {
+  const hit = pinLists.get(part);
+  if (hit && fresh(part, hit, env)) return hit.pins;
+  const pins = partPins(part, env);
+  pinLists.set(part, { pdk: env.pdk, project: env.project, pins });
+  return pins;
+}
+
+const junctionLists = new WeakMap<Cell, { x: number; y: number }[]>();
+function junctionsOf(cell: Cell) {
+  let list = junctionLists.get(cell);
+  if (!list) junctionLists.set(cell, (list = junctions(cell)));
+  return list;
+}
+
+const wireMaps = new WeakMap<Cell, Map<string, Wire>>();
+function wireOf(cell: Cell, id: string): Wire | undefined {
+  let map = wireMaps.get(cell);
+  if (!map) wireMaps.set(cell, (map = new Map(cell.wires.map((w) => [w.id, w]))));
+  return map.get(id);
+}
+
 export function SchematicCanvas() {
   const ref = useRef<HTMLCanvasElement>(null);
 
@@ -111,7 +154,7 @@ export function SchematicCanvas() {
       }
       let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity;
       for (const p of d.cell.parts) {
-        const b = partBox(p, d.env);
+        const b = boxOf(p, d.env);
         x1 = Math.min(x1, b.x1); y1 = Math.min(y1, b.y1); x2 = Math.max(x2, b.x2); y2 = Math.max(y2, b.y2);
       }
       for (const wr of d.cell.wires) {
@@ -130,7 +173,10 @@ export function SchematicCanvas() {
     function hitPin(cell: Cell, env: Env, x: number, y: number, tol: number) {
       let best: { part: Part; pin: string; x: number; y: number; d: number } | null = null;
       for (const part of cell.parts) {
-        for (const p of partPins(part, env)) {
+        // Pins sit on or near the symbol's box; skip parts that are nowhere near the pointer.
+        const b = boxOf(part, env);
+        if (x < b.x1 - tol - 40 || x > b.x2 + tol + 40 || y < b.y1 - tol - 40 || y > b.y2 + tol + 40) continue;
+        for (const p of pinsOf(part, env)) {
           const d = Math.hypot(p.x - x, p.y - y);
           if (d <= tol && (!best || d < best.d)) best = { part, pin: p.name, x: p.x, y: p.y, d };
         }
@@ -139,7 +185,7 @@ export function SchematicCanvas() {
     }
     function hitPart(cell: Cell, env: Env, x: number, y: number): Part | null {
       for (let i = cell.parts.length - 1; i >= 0; i--) {
-        const b = partBox(cell.parts[i], env);
+        const b = boxOf(cell.parts[i], env);
         if (x >= b.x1 - 4 && x <= b.x2 + 4 && y >= b.y1 - 4 && y <= b.y2 + 4) return cell.parts[i];
       }
       return null;
@@ -163,10 +209,16 @@ export function SchematicCanvas() {
       if (!d) return null;
       if (mode.type === "drag" && mode.moved) {
         const sel = useApp.getState().selection;
-        return { cell: moveSelection(d.cell, d.env, sel.parts, sel.wires, mode.dx, mode.dy), env: d.env };
+        // The dragged copy only changes when the pointer crosses a grid line.
+        if (!dragged || dragged.from !== d.cell || dragged.sel !== sel || dragged.dx !== mode.dx || dragged.dy !== mode.dy) {
+          dragged = { from: d.cell, sel, dx: mode.dx, dy: mode.dy, cell: moveSelection(d.cell, d.env, sel.parts, sel.wires, mode.dx, mode.dy) };
+        }
+        return { cell: dragged.cell, env: d.env };
       }
+      dragged = null;
       return { cell: d.cell, env: d.env };
     }
+    let dragged: { from: Cell; sel: unknown; dx: number; dy: number; cell: Cell } | null = null;
 
     // ---------- drawing ----------
 
@@ -237,18 +289,44 @@ export function SchematicCanvas() {
       // different colour, so the drawing stays calm.
       ctx.lineCap = "round";
       ctx.lineJoin = "round";
+      // Only what is in view is drawn. The margin leaves room for names and values
+      // written beside a symbol whose box is just off screen.
+      const MARGIN = 120;
+      const vx1 = v.x - MARGIN, vy1 = v.y - MARGIN, vx2 = v.x + w / v.zoom + MARGIN, vy2 = v.y + h / v.zoom + MARGIN;
+      const inView = (x1: number, y1: number, x2: number, y2: number) => x2 >= vx1 && x1 <= vx2 && y2 >= vy1 && y1 <= vy2;
+      const wireInView = (wr: Wire) => inView(Math.min(wr.x1, wr.x2), Math.min(wr.y1, wr.y2), Math.max(wr.x1, wr.x2), Math.max(wr.y1, wr.y2));
+      // Plain wires go to the screen as one path; selected and highlighted ones follow.
+      const special: Wire[] = [];
+      const visible: Wire[] = [];
+      ctx.strokeStyle = colors.wire;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
       for (const wr of cell.wires) {
+        if (!wireInView(wr)) continue;
+        visible.push(wr);
         const net = dragging ? undefined : conn.byWire.get(wr.id);
+        if (selWires.has(wr.id) || (net && net === hotNet)) {
+          special.push(wr);
+          continue;
+        }
+        ctx.moveTo(wr.x1, wr.y1);
+        ctx.lineTo(wr.x2, wr.y2);
+      }
+      ctx.stroke();
+      for (const wr of special) {
         const selected = selWires.has(wr.id);
         ctx.strokeStyle = selected ? colors.select : colors.wire;
-        ctx.lineWidth = selected ? 2.2 : net && net === hotNet ? 2.4 : 1.6;
+        ctx.lineWidth = selected ? 2.2 : 2.4;
         ctx.beginPath();
         ctx.moveTo(wr.x1, wr.y1);
         ctx.lineTo(wr.x2, wr.y2);
         ctx.stroke();
       }
       ctx.fillStyle = colors.wire;
-      for (const j of junctions(cell)) {
+      // While dragging, the drawing changes on every grid step: work the dots out from
+      // the wires in view only. Otherwise they are remembered for the whole sheet.
+      for (const j of dragging ? junctions({ ...cell, wires: visible }) : junctionsOf(cell)) {
+        if (!inView(j.x, j.y, j.x, j.y)) continue;
         ctx.beginPath();
         ctx.arc(j.x, j.y, 2.4, 0, Math.PI * 2);
         ctx.fill();
@@ -258,6 +336,8 @@ export function SchematicCanvas() {
         cell.wires.some((w) => p.x >= Math.min(w.x1, w.x2) - 1 && p.x <= Math.max(w.x1, w.x2) + 1 && p.y >= Math.min(w.y1, w.y2) - 1 && p.y <= Math.max(w.y1, w.y2) + 1);
       // Parts.
       for (const part of cell.parts) {
+        const b = boxOf(part, env);
+        if (!inView(b.x1, b.y1, b.x2, b.y2)) continue;
         drawPart(ctx, part, env, colors, selParts.has(part.id) ? colors.select : colors.ink, part.kind === "pin" && wireAt(partToWorld(part, part.dir === "out" ? 17 : -17, 0)));
       }
 
@@ -266,7 +346,7 @@ export function SchematicCanvas() {
         s.traces.forEach((name, i) => {
           const net = conn.nets.find((n) => n.name === name);
           if (!net || net.wires.length === 0) return;
-          const longest = net.wires.map((id) => cell.wires.find((x) => x.id === id)).filter((x) => !!x).sort((a, b) => Math.hypot(b.x2 - b.x1, b.y2 - b.y1) - Math.hypot(a.x2 - a.x1, a.y2 - a.y1))[0];
+          const longest = net.wires.map((id) => wireOf(cell, id)).filter((x) => !!x).sort((a, b) => Math.hypot(b.x2 - b.x1, b.y2 - b.y1) - Math.hypot(a.x2 - a.x1, a.y2 - a.y1))[0];
           if (!longest) return;
           // A third of the way along, so the marker rarely lands on a junction.
           const mx = longest.x1 + (longest.x2 - longest.x1) / 3;
@@ -285,7 +365,9 @@ export function SchematicCanvas() {
       if (!dragging) {
         for (const part of cell.parts) {
           if (part.kind !== "device" && part.kind !== "vsource" && part.kind !== "block") continue;
-          for (const p of partPins(part, env)) {
+          const b = boxOf(part, env);
+          if (!inView(b.x1, b.y1, b.x2, b.y2)) continue;
+          for (const p of pinsOf(part, env)) {
             const net = conn.byPin.get(`${part.id}.${p.name}`);
             const open = !net || net.pins.length === 1;
             if (!open) continue;
@@ -300,7 +382,7 @@ export function SchematicCanvas() {
       if (!dragging) {
         for (const issue of d.issues) {
           // Open pins already show a red square; a ring on top would only add noise.
-          if (!issue.at || issue.id.startsWith("float-")) continue;
+          if (!issue.at || issue.id.startsWith("float-") || !inView(issue.at.x, issue.at.y, issue.at.x, issue.at.y)) continue;
           ctx.strokeStyle = issue.severity === "error" ? colors.error : colors.warn;
           ctx.lineWidth = 1.5;
           ctx.setLineDash([3, 3]);
@@ -321,7 +403,7 @@ export function SchematicCanvas() {
           if (net.isGround || net.wires.length === 0) continue;
           const idx = op.vars.findIndex((x) => x.name === `v(${net.name})`);
           if (idx < 0) continue;
-          const longest = net.wires.map((id) => cell.wires.find((x) => x.id === id)!).sort((a, b) => Math.hypot(b.x2 - b.x1, b.y2 - b.y1) - Math.hypot(a.x2 - a.x1, a.y2 - a.y1))[0];
+          const longest = net.wires.map((id) => wireOf(cell, id)!).sort((a, b) => Math.hypot(b.x2 - b.x1, b.y2 - b.y1) - Math.hypot(a.x2 - a.x1, a.y2 - a.y1))[0];
           const tx = (longest.x1 + longest.x2) / 2;
           const ty = (longest.y1 + longest.y2) / 2 - 9;
           const label = `${op.data[idx][0].toFixed(3)} V`;
@@ -396,8 +478,16 @@ export function SchematicCanvas() {
         mode.type === "pan" ? "grabbing" : spaceDown ? "grab" : s.tool.type === "place" || s.tool.type === "wire" || mode.type === "wire" || hot ? "crosshair" : s.tool.type === "probe" ? "cell" : "default";
     }
 
+    // Speed tests set window.latchworksFrames = [] and read back how long each draw took.
+    const timedDraw = () => {
+      const log = (window as unknown as { latchworksFrames?: number[] }).latchworksFrames;
+      if (!log) return draw();
+      const t = performance.now();
+      draw();
+      log.push(performance.now() - t);
+    };
     const redraw = () => {
-      if (!frame) frame = requestAnimationFrame(draw);
+      if (!frame) frame = requestAnimationFrame(timedDraw);
     };
 
     // ---------- pointer ----------
@@ -514,7 +604,7 @@ export function SchematicCanvas() {
         const y1 = Math.min(mode.y0, mode.y1), y2 = Math.max(mode.y0, mode.y1);
         if (x2 - x1 > 3 || y2 - y1 > 3) {
           const parts = d.cell.parts.filter((pt) => {
-            const b = partBox(pt, d.env);
+            const b = boxOf(pt, d.env);
             return b.x1 >= x1 && b.x2 <= x2 && b.y1 >= y1 && b.y2 <= y2;
           }).map((pt) => pt.id);
           const wires = d.cell.wires.filter((wr) => Math.min(wr.x1, wr.x2) >= x1 && Math.max(wr.x1, wr.x2) <= x2 && Math.min(wr.y1, wr.y2) >= y1 && Math.max(wr.y1, wr.y2) <= y2).map((wr) => wr.id);

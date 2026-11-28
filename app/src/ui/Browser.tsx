@@ -5,8 +5,14 @@ import { useState, type ReactNode } from "react";
 import { actions, derived, useApp } from "../store.ts";
 import { Icon, type IconName } from "./Icon.tsx";
 
+/** Rows shown in a folder before "Show all": a sheet can hold thousands of parts and nets. */
+const FOLDER_ROWS = 200;
+
 function Folder(props: { label: string; icon?: IconName; count?: number; open?: boolean; children: ReactNode }) {
   const [open, setOpen] = useState(props.open ?? false);
+  const [all, setAll] = useState(false);
+  const rows = Array.isArray(props.children) ? props.children : null;
+  const hidden = rows && !all && rows.length > FOLDER_ROWS ? rows.length - FOLDER_ROWS : 0;
   return (
     <>
       <button className="tree-row folder" aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -15,7 +21,17 @@ function Folder(props: { label: string; icon?: IconName; count?: number; open?: 
         <span className="tree-name">{props.label}</span>
         {props.count !== undefined && <span className="tree-count">{props.count}</span>}
       </button>
-      {open && <div className="tree-kids">{props.children}</div>}
+      {open && (
+        <div className="tree-kids">
+          {hidden ? rows!.slice(0, FOLDER_ROWS) : props.children}
+          {hidden > 0 && (
+            <button className="tree-row" onClick={() => setAll(true)}>
+              <span className="tree-indent" />
+              <span className="tree-detail">Show all {rows!.length} ({hidden} more)</span>
+            </button>
+          )}
+        </div>
+      )}
     </>
   );
 }

@@ -10,7 +10,9 @@
   "scripts": {
     "setup": "node tools/setup.ts",
     "test": "node --test test/unit.test.ts",
-    "test:engine": "node --test --test-concurrency=1 test/nand2.test.ts test/app.test.ts",
+    "test:engine": "node --test --test-concurrency=1 test/nand2.test.ts test/app.test.ts test/scale.test.ts",
+    "bench": "node --max-old-space-size=8192 tools/bench.ts",
+    "bench:editor": "node tools/bench-editor.ts",
     "bundle": "node tools/bundle.ts"
   },
   "license": "Apache-2.0"
