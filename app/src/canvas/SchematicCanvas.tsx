@@ -9,6 +9,8 @@ import { drawPart, partBox, partPins, toWorld as partToWorld, type Colors, type 
 import { snap, type Cell, type Part, type Wire } from "../model/types.ts";
 import { actions, derived, simData, useApp } from "../store.ts";
 import { traceColor } from "../ui/colors.ts";
+import { drawPresence } from "../collab/presence.ts";
+import { reportPointer, useCollab } from "../collab/session.ts";
 
 interface View {
   x: number;
@@ -195,6 +197,16 @@ export function SchematicCanvas() {
           vw.zoom = Math.max(0.3, Math.min(5, vw.zoom * factor));
           vw.x = cx - w / vw.zoom / 2;
           vw.y = cy - h / vw.zoom / 2;
+        } else if (s.viewRequest.pan) {
+          // Scroll just enough to bring the point well inside the sheet; the zoom stays.
+          const vw = view();
+          const at = s.viewRequest.pan;
+          const mx = (w / vw.zoom) * 0.15;
+          const my = (h / vw.zoom) * 0.15;
+          if (at.x < vw.x + mx || at.x > vw.x + w / vw.zoom - mx || at.y < vw.y + my || at.y > vw.y + h / vw.zoom - my) {
+            vw.x = at.x - w / vw.zoom / 2;
+            vw.y = at.y - h / vw.zoom / 2;
+          }
         } else fit(view(), s.viewRequest.at);
       }
       const v = view();
@@ -334,6 +346,9 @@ export function SchematicCanvas() {
           ctx.fillText(label, tx, ty);
         }
       }
+
+      // Other people in a live session: what they have selected and where they point.
+      drawPresence(ctx, cell, env, s.cellId, v.zoom);
 
       // Tool feedback.
       const sx = snap(world.x);
@@ -499,6 +514,7 @@ export function SchematicCanvas() {
       } else if (mode.type === "box") {
         mode = { ...mode, x1: w.x, y1: w.y };
       }
+      reportPointer(w);
       redraw();
     }
 
@@ -566,6 +582,7 @@ export function SchematicCanvas() {
 
     const leave = () => {
       mouse.inside = false;
+      reportPointer(null);
       redraw();
     };
     const noMenu = (e: Event) => e.preventDefault();
@@ -590,9 +607,11 @@ export function SchematicCanvas() {
       if (s.tool.type !== "wire" && s.tool.type !== "select" && mode.type === "wire") mode = { type: "idle" };
       redraw();
     });
+    const unsubPeople = useCollab.subscribe(redraw);
     redraw();
     return () => {
       unsub();
+      unsubPeople();
       ro.disconnect();
       canvas.removeEventListener("pointerdown", onDown);
       canvas.removeEventListener("pointermove", onMove);

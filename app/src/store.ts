@@ -33,7 +33,7 @@ export interface SimState {
   stale: boolean;
 }
 
-export type Modal = null | "shortcuts" | "commands" | "new-project" | "new-cell" | "about" | "sim-setup" | "netlist";
+export type Modal = null | "shortcuts" | "commands" | "new-project" | "new-cell" | "about" | "sim-setup" | "netlist" | "share";
 
 export type RibbonTab = "draw" | "edit" | "simulate" | "view" | "export" | "help";
 
@@ -59,8 +59,10 @@ interface State {
   tutorial: boolean;
   saveState: "saved" | "saving" | "unsaved" | "error";
   toast: string | null;
-  /** Bumped to ask the canvas to zoom to fit, to a point, or in/out by a factor. */
-  viewRequest: { n: number; at?: { x: number; y: number }; zoom?: number };
+  /** Bumped to ask the canvas to zoom to fit, to a point, or in/out by a factor; `pan` scrolls a point into view. */
+  viewRequest: { n: number; at?: { x: number; y: number }; zoom?: number; pan?: { x: number; y: number } };
+  /** Set during a live session, where undo and redo cover only one's own edits. */
+  sharedUndo: { undo: boolean; redo: boolean } | null;
   ribbonTab: RibbonTab;
   grid: boolean;
   browserOpen: boolean;
@@ -99,6 +101,7 @@ export const useApp = create<State>(() => ({
   saveState: "saved",
   toast: null,
   viewRequest: { n: 0 },
+  sharedUndo: null,
   ribbonTab: "draw",
   grid: true,
   browserOpen: true,
@@ -173,9 +176,53 @@ async function saveNow() {
 }
 
 function scheduleSave() {
+  // Someone who joined a session has no folder until they save a copy.
+  if (!get().dir) return;
   set({ saveState: "unsaved" });
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = setTimeout(saveNow, 700);
+}
+
+// ---------- live sessions ----------
+
+/** While a live session runs it applies and undoes edits through the shared document (collab/session.ts). */
+export interface SharedHooks {
+  apply(prev: Project, next: Project, coalesce: boolean): void;
+  undo(): void;
+  redo(): void;
+}
+let shared: SharedHooks | null = null;
+
+export function setSharedHooks(hooks: SharedHooks | null) {
+  shared = hooks;
+  set({ sharedUndo: hooks ? { undo: false, redo: false } : null, past: [], future: [], lastMerge: null });
+}
+
+function afterChange() {
+  scheduleSave();
+  if (get().autoRun) {
+    if (runTimer) clearTimeout(runTimer);
+    runTimer = setTimeout(() => void actions.simulate(true), 500);
+  }
+}
+
+/** The shared document changed, through anyone's edit: show it. */
+export function adoptShared(project: Project, can: { undo: boolean; redo: boolean }) {
+  const s = get();
+  if (!s.project) return;
+  if (project === s.project) return set({ sharedUndo: can });
+  const cell = project.cells.find((c) => c.id === s.cellId) ?? project.cells[0];
+  const parts = new Set(cell.parts.map((p) => p.id));
+  const wires = new Set(cell.wires.map((w) => w.id));
+  const keep = s.selection.parts.every((id) => parts.has(id)) && s.selection.wires.every((id) => wires.has(id));
+  set({
+    project,
+    cellId: cell.id,
+    sharedUndo: can,
+    selection: keep ? s.selection : { parts: s.selection.parts.filter((id) => parts.has(id)), wires: s.selection.wires.filter((id) => wires.has(id)) },
+    sim: s.sim.status === "idle" ? s.sim : { ...s.sim, stale: true },
+  });
+  afterChange();
 }
 
 // ---------- actions ----------
@@ -231,6 +278,24 @@ export const actions = {
     set((s) => ({ viewRequest: { n: s.viewRequest.n + 1 } }));
   },
 
+  /** Show a project received from a live session. It has no folder until a copy is saved. */
+  openShared(project: Project) {
+    if (!pdkOf(project)) throw new Error(`This session uses the PDK "${project.pdk.id}", which is not installed here.`);
+    set({ project, dir: null, cellId: project.cells[0].id, past: [], future: [], selection: { parts: [], wires: [] }, sim: emptySim, traces: [], tool: { type: "select" }, modal: null, tutorial: false, saveState: "saved" });
+    set((s) => ({ viewRequest: { n: s.viewRequest.n + 1 } }));
+  },
+
+  /** Write the project into a folder of one's own and keep saving there. */
+  async saveCopyTo(dir: string) {
+    const project = get().project;
+    if (!project) return;
+    const b = await backend();
+    if (await b.readProject(dir)) throw new Error("That folder already contains a project. Choose another folder.");
+    await b.writeProject(dir, toFiles(project));
+    remember(dir, project);
+    set({ dir, saveState: "saved" });
+  },
+
   closeProject() {
     if (saveTimer) {
       clearTimeout(saveTimer);
@@ -247,6 +312,10 @@ export const actions = {
     if (next === s.project) return;
     const now = Date.now();
     const coalesce = merge && s.lastMerge?.key === merge && now - s.lastMerge.at < 1500;
+    if (shared) {
+      set({ lastMerge: merge ? { key: merge, at: now } : null });
+      return shared.apply(s.project, next, !!coalesce);
+    }
     set({
       project: next,
       past: coalesce ? s.past : [...s.past.slice(-199), s.project],
@@ -254,11 +323,7 @@ export const actions = {
       lastMerge: merge ? { key: merge, at: now } : null,
       sim: s.sim.status === "idle" ? s.sim : { ...s.sim, stale: true },
     });
-    scheduleSave();
-    if (get().autoRun) {
-      if (runTimer) clearTimeout(runTimer);
-      runTimer = setTimeout(() => void actions.simulate(true), 500);
-    }
+    afterChange();
   },
 
   edit(fn: (c: Cell) => Cell, merge?: string) {
@@ -272,6 +337,7 @@ export const actions = {
   },
 
   undo() {
+    if (shared) return shared.undo();
     const s = get();
     const prev = s.past[s.past.length - 1];
     if (!prev || !s.project) return;
@@ -281,6 +347,7 @@ export const actions = {
   },
 
   redo() {
+    if (shared) return shared.redo();
     const s = get();
     const next = s.future[0];
     if (!next || !s.project) return;

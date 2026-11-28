@@ -1,0 +1,207 @@
+// The shared document: a project held in a Yjs document so that edits made by several
+// people at once merge instead of overwriting each other.
+//
+//   project   Y.Map   every field of the project except its cells
+//   cells     Y.Map   cell id -> Y.Map { the cell's own fields, parts: Y.Map, wires: Y.Map }
+//                     parts and wires: id -> Y.Map { one entry per field }
+//
+// Fields are stored as plain JSON values and none of them is known by name here, so part
+// kinds, settings and fields added later are carried without changes to this file.
+// Two people changing different parts both keep their change; different fields of the same
+// part also merge; the same field resolves to the last writer.
+
+import * as Y from "yjs";
+import type { Cell, Project } from "../model/types.ts";
+
+type Json = unknown;
+type Rec = Record<string, Json>;
+
+/** Position among siblings: items are listed by this number, then by id. */
+const ORDER = "~o";
+/** The field names in the order they were written, so saved files keep their key order. */
+const KEYS = "~k";
+
+const PROJECT_CHILDREN = new Set(["cells"]);
+const CELL_CHILDREN = new Set(["parts", "wires"]);
+const NONE = new Set<string>();
+
+function same(a: Json, b: Json): boolean {
+  if (a === b) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+const clone = <T>(v: T): T => (typeof v === "object" && v !== null ? (JSON.parse(JSON.stringify(v)) as T) : v);
+
+/** Writes the fields of `next` that differ from what the map holds. `children` are stored elsewhere. */
+function writeRecord(map: Y.Map<Json>, prev: Rec | null, next: Rec, children: Set<string>) {
+  const keys = Object.keys(next).filter((k) => next[k] !== undefined);
+  for (const k of keys) {
+    if (children.has(k)) continue;
+    if (prev ? !same(prev[k], next[k]) : !map.has(k) || !same(map.get(k), next[k])) map.set(k, clone(next[k]));
+  }
+  for (const k of [...map.keys()]) {
+    if (k.startsWith("~") || children.has(k)) continue;
+    if (next[k] === undefined) map.delete(k);
+  }
+  if (!same(map.get(KEYS), keys)) map.set(KEYS, keys);
+}
+
+function readRecord(map: Y.Map<Json>, child: (key: string) => Json): Rec {
+  const out: Rec = {};
+  const listed = (map.get(KEYS) as string[] | undefined) ?? [];
+  const put = (k: string) => {
+    if (k in out) return;
+    const sub = child(k);
+    if (sub !== undefined) out[k] = sub;
+    else if (map.has(k) && !(map.get(k) instanceof Y.AbstractType)) out[k] = map.get(k);
+  };
+  for (const k of listed) put(k);
+  // Fields another person added at the same time as a change to the key list.
+  for (const k of [...map.keys()].sort()) if (!k.startsWith("~")) put(k);
+  return out;
+}
+
+interface Item {
+  id: string;
+}
+
+function order(map: Y.Map<Json> | undefined): number | undefined {
+  const o = map?.get(ORDER);
+  return typeof o === "number" ? o : undefined;
+}
+
+/**
+ * Brings a keyed collection (cells, parts or wires) in line with `next`. New items get an
+ * order number between their neighbours, so everyone lists them in the same sequence.
+ */
+function writeItems<T extends Item>(
+  maps: Y.Map<Y.Map<Json>>,
+  prev: readonly T[] | undefined,
+  next: readonly T[],
+  write: (map: Y.Map<Json>, prev: T | null, item: T, fresh: boolean) => void,
+) {
+  const before = new Map<string, T>();
+  if (prev) for (const p of prev) before.set(p.id, p);
+  const keep = new Set<string>();
+  for (const n of next) keep.add(n.id);
+  for (const id of [...maps.keys()]) if (!keep.has(id)) maps.delete(id);
+
+  // Order of the nearest following item that already exists, for each position.
+  const following: (number | undefined)[] = new Array(next.length);
+  let ahead: number | undefined;
+  for (let i = next.length - 1; i >= 0; i--) {
+    following[i] = ahead;
+    const o = order(maps.get(next[i].id));
+    if (o !== undefined) ahead = o;
+  }
+  let last: number | undefined;
+  for (let i = 0; i < next.length; i++) {
+    const item = next[i];
+    let map = maps.get(item.id);
+    if (map) {
+      last = order(map) ?? last;
+      const was = before.get(item.id) ?? null;
+      if (was !== item) write(map, was, item, false);
+      continue;
+    }
+    const after = following[i];
+    const at = after === undefined ? (last ?? -1) + 1 : last === undefined ? after - 1 : (last + after) / 2;
+    map = new Y.Map<Json>();
+    map.set(ORDER, at);
+    maps.set(item.id, map);
+    write(map, null, item, true);
+    last = at;
+  }
+}
+
+function sorted(maps: Y.Map<Y.Map<Json>>): [string, Y.Map<Json>][] {
+  return [...maps.entries()].sort((a, b) => (order(a[1]) ?? 0) - (order(b[1]) ?? 0) || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+}
+
+const writeLeaf = (map: Y.Map<Json>, prev: Item | null, item: Item) => writeRecord(map, prev as Rec | null, item as unknown as Rec, NONE);
+
+/** Applies the difference between `prev` and `next` to the document. Call inside a transaction. */
+export function writeProject(doc: Y.Doc, prev: Project | null, next: Project) {
+  writeRecord(doc.getMap<Json>("project"), prev as unknown as Rec | null, next as unknown as Rec, PROJECT_CHILDREN);
+  writeItems<Cell>(doc.getMap<Y.Map<Json>>("cells"), prev?.cells, next.cells, (map, was, cell, fresh) => {
+    if (fresh) {
+      map.set("parts", new Y.Map<Json>());
+      map.set("wires", new Y.Map<Json>());
+    }
+    writeRecord(map, was as unknown as Rec | null, cell as unknown as Rec, CELL_CHILDREN);
+    writeItems(map.get("parts") as Y.Map<Y.Map<Json>>, was?.parts, cell.parts ?? [], writeLeaf);
+    writeItems(map.get("wires") as Y.Map<Y.Map<Json>>, was?.wires, cell.wires ?? [], writeLeaf);
+  });
+}
+
+/**
+ * Reads the document back as a plain project. Objects of cells, parts and wires that did
+ * not change since the last read are the same objects as before, so everything that
+ * caches on object identity (connectivity, checks, drawing) keeps working.
+ */
+export class SharedProject {
+  readonly doc: Y.Doc;
+  private cache = new WeakMap<object, unknown>();
+  private whole: Project | null = null;
+  private observer: (events: Y.YEvent<Y.AbstractType<unknown>>[]) => void;
+
+  constructor(doc: Y.Doc) {
+    this.doc = doc;
+    this.observer = (events) => {
+      this.whole = null;
+      for (const e of events) {
+        let t: Y.AbstractType<unknown> | null = e.target;
+        while (t) {
+          this.cache.delete(t);
+          t = t.parent as Y.AbstractType<unknown> | null;
+        }
+      }
+    };
+    doc.getMap("project").observeDeep(this.observer);
+    doc.getMap("cells").observeDeep(this.observer);
+  }
+
+  destroy() {
+    this.doc.getMap("project").unobserveDeep(this.observer);
+    this.doc.getMap("cells").unobserveDeep(this.observer);
+  }
+
+  /** False until a project has been written or received. */
+  ready(): boolean {
+    return this.doc.getMap("project").has("format") && this.doc.getMap("cells").size > 0;
+  }
+
+  private memo<T>(map: object, build: () => T): T {
+    let v = this.cache.get(map) as T | undefined;
+    if (v === undefined) {
+      v = build();
+      this.cache.set(map, v);
+    }
+    return v;
+  }
+
+  private items(maps: Y.Map<Y.Map<Json>> | undefined): Rec[] {
+    if (!(maps instanceof Y.Map)) return [];
+    return sorted(maps).map(([id, map]) => this.memo(map, () => ({ ...readRecord(map, () => undefined), id })));
+  }
+
+  read(): Project {
+    if (this.whole) return this.whole;
+    const cells = sorted(this.doc.getMap<Y.Map<Json>>("cells")).map(([id, map]) =>
+      this.memo(map, () => {
+        const parts = this.items(map.get("parts") as Y.Map<Y.Map<Json>>);
+        const wires = this.items(map.get("wires") as Y.Map<Y.Map<Json>>);
+        const rec = readRecord(map, (k) => (k === "parts" ? parts : k === "wires" ? wires : undefined));
+        rec.parts ??= parts;
+        rec.wires ??= wires;
+        rec.id = id;
+        return rec as unknown as Cell;
+      }),
+    );
+    const rec = readRecord(this.doc.getMap<Json>("project"), (k) => (k === "cells" ? cells : undefined));
+    rec.cells ??= cells;
+    this.whole = rec as unknown as Project;
+    return this.whole;
+  }
+}

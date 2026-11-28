@@ -8,13 +8,17 @@
     "backend": "node ../tools/dev-backend.ts",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "test": "node --test test/shared.test.ts"
   },
   "dependencies": {
     "@tauri-apps/api": "2.12.5",
     "@tauri-apps/plugin-dialog": "^2",
+    "lib0": "^0.2.120",
     "react": "^19",
     "react-dom": "^19",
+    "y-protocols": "^1.0.7",
+    "yjs": "^13.6.33",
     "zustand": "^5"
   },
   "devDependencies": {

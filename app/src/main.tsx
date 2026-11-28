@@ -1,12 +1,13 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.tsx";
+import { collab, useCollab } from "./collab/session.ts";
 import { actions, useApp } from "./store.ts";
 import "./styles.css";
 
 document.documentElement.dataset.theme = useApp.getState().theme;
 // Exposed for automated UI tests.
-(window as unknown as { latchworks: unknown }).latchworks = { useApp, actions };
+(window as unknown as { latchworks: unknown }).latchworks = { useApp, actions, useCollab, collab };
 createRoot(document.getElementById("root")!).render(<StrictMode><App /></StrictMode>);
 
 // Desktop self-check (see smoke.ts); does nothing unless the app was started for it.

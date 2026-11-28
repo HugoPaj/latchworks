@@ -50,6 +50,14 @@ jobs:
       - name: Install app dependencies
         working-directory: app
         run: npm ci
+      - name: Live editing, shared document tests
+        working-directory: app
+        run: npm test
+      - name: Live editing, relay tests
+        working-directory: relay
+        run: |
+          npm ci
+          npm test
       - name: Assemble bundled resources
         run: node tools/bundle.ts
       - name: Build installers
@@ -89,6 +97,10 @@ jobs:
         if: runner.os == 'Linux'
         working-directory: app
         run: bash test/run-e2e.sh ../results/e2e
+      - name: Two people editing through a relay, in headless browsers (Linux)
+        if: runner.os == 'Linux'
+        working-directory: app
+        run: bash test/run-multiplayer-e2e.sh ../results/multiplayer
 
       - name: Upload installers
         if: always()

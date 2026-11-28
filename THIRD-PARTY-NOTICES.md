@@ -53,6 +53,12 @@ plug-in while the installer is being built. The compiler is not part of the inst
 
 ## Application libraries
 
-Tauri (MIT or Apache-2.0), React (MIT), Zustand (MIT), and the Rust crates and npm packages
+Tauri (MIT or Apache-2.0), React (MIT), Zustand (MIT), Yjs, y-protocols and lib0 (MIT,
+Kevin Jahns and contributors; used for live shared editing), and the Rust crates and npm packages
 they depend on, each under its own licence as recorded in `app/package-lock.json` and
 `app/src-tauri/Cargo.lock`.
+
+## Relay server (not part of the installer)
+
+The optional relay in `relay/` uses **ws** (MIT), **Yjs**, **y-protocols** and **lib0**
+(MIT), as recorded in `relay/package-lock.json`.
