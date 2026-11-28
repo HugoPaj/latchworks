@@ -133,6 +133,8 @@ export interface Colors {
   pin: string;
   bg: string;
   good: string;
+  /** Colour of wires; part leads use it too, so a connection reads as one line. */
+  wire?: string;
 }
 
 type C2D = CanvasRenderingContext2D;
@@ -144,7 +146,10 @@ const line = (c: C2D, ...pts: number[]) => {
   c.stroke();
 };
 
-function text(c: C2D, part: Part, lx: number, ly: number, s: string, color: string, size = 11, weight = "500", mode: "auto" | "center" | "inward" = "auto") {
+/** Sheet colour, painted behind text so wires never strike through it. */
+let halo = "";
+
+function text(c: C2D, part: Part, lx: number, ly: number, s: string, color: string, size = 10, weight = "500", mode: "auto" | "center" | "inward" = "auto") {
   const p = toWorld(part, lx, ly);
   c.fillStyle = color;
   c.font = `${weight} ${size}px Inter, system-ui, sans-serif`;
@@ -152,6 +157,12 @@ function text(c: C2D, part: Part, lx: number, ly: number, s: string, color: stri
   const outward = dx > 0 ? "left" : "right";
   c.textAlign = mode === "center" || Math.abs(dx) < 4 ? "center" : mode === "inward" ? (dx > 0 ? "right" : "left") : outward;
   c.textBaseline = "middle";
+  if (halo) {
+    c.strokeStyle = halo;
+    c.lineWidth = 3.5;
+    c.lineJoin = "round";
+    c.strokeText(s, p.x, p.y);
+  }
   c.fillText(s, p.x, p.y);
 }
 
@@ -166,22 +177,39 @@ export function drawPart(c: C2D, part: Part, env: Env, col: Colors, ink = col.in
   c.lineCap = "round";
   c.lineJoin = "round";
 
+  // Leads take the wire colour (unless the part is highlighted); bodies are filled with
+  // the sheet colour so a wire passing behind a symbol does not show through it.
+  const lead = ink === col.ink ? col.wire ?? ink : ink;
+  const leads = (...pts: number[]) => {
+    c.strokeStyle = lead;
+    c.lineWidth = 1.6;
+    line(c, ...pts);
+    c.strokeStyle = ink;
+  };
+  halo = col.bg;
+
   switch (part.kind) {
     case "device": {
       const p = deviceKind(part, env.pdk) === "pmos";
-      line(c, -30, 0, p ? -19 : -13, 0);
+      leads(-30, 0, p ? -19 : -13, 0);
+      leads(0, -18, 0, -30);
+      leads(0, 18, 0, 30);
+      leads(12, 0, 20, 0);
       if (p) {
         c.beginPath();
         c.arc(-16, 0, 3, 0, Math.PI * 2);
+        c.fillStyle = col.bg;
+        c.fill();
         c.stroke();
+        c.fillStyle = ink;
       }
       c.lineWidth = 2.2;
       line(c, -12, -11, -12, 11);
       line(c, -6, -14, -6, 14);
       c.lineWidth = 1.6;
-      line(c, -6, -10, 0, -10, 0, -30);
-      line(c, -6, 10, 0, 10, 0, 30);
-      line(c, -6, 0, 20, 0);
+      line(c, -6, -10, 0, -10, 0, -18);
+      line(c, -6, 10, 0, 10, 0, 18);
+      line(c, -6, 0, 12, 0);
       // Bulk arrow: towards the channel for NMOS, away from it for PMOS.
       c.beginPath();
       if (p) {
@@ -198,10 +226,12 @@ export function drawPart(c: C2D, part: Part, env: Env, col: Colors, ink = col.in
       break;
     }
     case "vsource": {
-      line(c, 0, -30, 0, -14);
-      line(c, 0, 14, 0, 30);
+      leads(0, -30, 0, -14);
+      leads(0, 14, 0, 30);
       c.beginPath();
       c.arc(0, 0, 14, 0, Math.PI * 2);
+      c.fillStyle = col.bg;
+      c.fill();
       c.stroke();
       c.lineWidth = 1.3;
       if (part.wave?.type === "pulse") {
@@ -214,19 +244,19 @@ export function drawPart(c: C2D, part: Part, env: Env, col: Colors, ink = col.in
       break;
     }
     case "gnd":
-      line(c, 0, 0, 0, 10);
+      leads(0, 0, 0, 10);
       line(c, -11, 10, 11, 10);
       line(c, -7, 14, 7, 14);
       line(c, -3, 18, 3, 18);
       break;
     case "vdd":
-      line(c, 0, 0, 0, -12);
+      leads(0, 0, 0, -12);
       c.lineWidth = 2.2;
       line(c, -10, -12, 10, -12);
       break;
     case "pin": {
       const s = part.dir === "out" ? 1 : -1;
-      line(c, 0, 0, s * 8, 0);
+      leads(0, 0, s * 8, 0);
       c.beginPath();
       if (part.dir === "out") {
         c.moveTo(8, -8);
@@ -242,19 +272,24 @@ export function drawPart(c: C2D, part: Part, env: Env, col: Colors, ink = col.in
         c.lineTo(-38, 8);
       }
       c.closePath();
+      c.fillStyle = col.bg;
+      c.fill();
       c.stroke();
       break;
     }
     case "label":
+      c.strokeStyle = ink === col.ink ? col.accent : ink;
       line(c, 0, 0, 0, -6);
       break;
     case "block": {
       const cell = env.project.cells.find((x) => x.id === part.cell);
       const { pins, h } = blockLayout(cell);
+      for (const p of pins) leads(p.x, p.y, p.x < 0 ? -BLOCK_HALF_W : BLOCK_HALF_W, p.y);
       c.beginPath();
       c.roundRect(-BLOCK_HALF_W, -h / 2, BLOCK_HALF_W * 2, h, 6);
+      c.fillStyle = col.bg;
+      c.fill();
       c.stroke();
-      for (const p of pins) line(c, p.x, p.y, p.x < 0 ? -BLOCK_HALF_W : BLOCK_HALF_W, p.y);
       break;
     }
   }
@@ -266,24 +301,24 @@ export function drawPart(c: C2D, part: Part, env: Env, col: Colors, ink = col.in
       const dev = env.pdk.devices.find((d) => d.id === part.device);
       const w = part.params?.w ?? dev?.params.w?.default;
       const l = part.params?.l ?? dev?.params.l?.default;
-      text(c, part, 26, -14, part.name, ink, 11, "600");
-      if (w !== undefined && l !== undefined) text(c, part, 26, 14, `${w}/${l}`, col.dim, 10);
+      text(c, part, 26, -9, part.name, ink, 10, "600");
+      if (w !== undefined && l !== undefined) text(c, part, 26, 9, `${w}/${l}`, col.dim, 9);
       break;
     }
     case "vsource": {
-      text(c, part, 20, -8, part.name, ink, 11, "600");
+      text(c, part, 20, -7, part.name, ink, 10, "600");
       const w = part.wave;
-      if (w) text(c, part, 20, 8, w.type === "dc" ? fmtVolt(w.v, env.pdk) : `pulse ${fmtVolt(w.v2, env.pdk)}`, col.dim, 10);
+      if (w) text(c, part, 20, 8, w.type === "dc" ? fmtVolt(w.v, env.pdk) : `pulse ${fmtVolt(w.v2, env.pdk)}`, col.dim, 9);
       break;
     }
     case "vdd":
       text(c, part, 0, -21, supplyNetName(part.supply, env.pdk).toUpperCase(), ink, 10, "600");
       break;
     case "pin":
-      text(c, part, part.dir === "out" ? 21 : -24, 0, part.name || "?", ink, 10, "600", "center");
+      text(c, part, part.dir === "out" ? 20 : -23, 0.5, part.name || "?", ink, 9, "600", "center");
       break;
     case "label":
-      text(c, part, 0, -13, part.name || "?", col.accent, 11, "600");
+      text(c, part, 0, -13, part.name || "?", col.accent, 10, "600");
       break;
     case "block": {
       const cell = env.project.cells.find((x) => x.id === part.cell);

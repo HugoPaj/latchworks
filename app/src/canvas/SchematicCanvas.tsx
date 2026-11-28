@@ -232,14 +232,16 @@ export function SchematicCanvas() {
         if (hw) hotNet = conn.byWire.get(hw.id) ?? null;
       }
 
-      // Wires.
+      // Wires: one colour and one weight, the same weight as the symbols. A net under the
+      // pointer is drawn a little heavier; plotted nets get a probe marker instead of a
+      // different colour, so the drawing stays calm.
       ctx.lineCap = "round";
+      ctx.lineJoin = "round";
       for (const wr of cell.wires) {
         const net = dragging ? undefined : conn.byWire.get(wr.id);
-        const traceIdx = net ? s.traces.indexOf(net.name) : -1;
         const selected = selWires.has(wr.id);
-        ctx.strokeStyle = selected ? colors.select : traceIdx >= 0 ? traceColor(traceIdx) : colors.wire;
-        ctx.lineWidth = selected || (net && net === hotNet) ? 2.8 : traceIdx >= 0 ? 2.2 : 1.6;
+        ctx.strokeStyle = selected ? colors.select : colors.wire;
+        ctx.lineWidth = selected ? 2.2 : net && net === hotNet ? 2.4 : 1.6;
         ctx.beginPath();
         ctx.moveTo(wr.x1, wr.y1);
         ctx.lineTo(wr.x2, wr.y2);
@@ -248,13 +250,33 @@ export function SchematicCanvas() {
       ctx.fillStyle = colors.wire;
       for (const j of junctions(cell)) {
         ctx.beginPath();
-        ctx.arc(j.x, j.y, 3, 0, Math.PI * 2);
+        ctx.arc(j.x, j.y, 2.4, 0, Math.PI * 2);
         ctx.fill();
       }
 
       // Parts.
       for (const part of cell.parts) {
         drawPart(ctx, part, env, colors, selParts.has(part.id) ? colors.select : colors.ink);
+      }
+
+      // Probe markers: a dot in the trace colour on each plotted net.
+      if (!dragging) {
+        s.traces.forEach((name, i) => {
+          const net = conn.nets.find((n) => n.name === name);
+          if (!net || net.wires.length === 0) return;
+          const longest = net.wires.map((id) => cell.wires.find((x) => x.id === id)).filter((x) => !!x).sort((a, b) => Math.hypot(b.x2 - b.x1, b.y2 - b.y1) - Math.hypot(a.x2 - a.x1, a.y2 - a.y1))[0];
+          if (!longest) return;
+          // A third of the way along, so the marker rarely lands on a junction.
+          const mx = longest.x1 + (longest.x2 - longest.x1) / 3;
+          const my = longest.y1 + (longest.y2 - longest.y1) / 3;
+          ctx.beginPath();
+          ctx.arc(mx, my, 4, 0, Math.PI * 2);
+          ctx.fillStyle = traceColor(i);
+          ctx.fill();
+          ctx.strokeStyle = colors.bg;
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+        });
       }
 
       // Pins: open ones are shown as hollow squares so loose ends are obvious.
