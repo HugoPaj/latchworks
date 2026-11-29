@@ -200,6 +200,31 @@ assert.match(await sel("note").innerText(), /^Run .* · \d+ runs/);
 assert.equal(await page.locator('[data-specs="note"].stale').count(), 0, "nothing changed since the saved run");
 await shot("s10-reopened");
 
+// ---- Live: an edit that changes the circuit re-runs the table by itself ----
+const before = await page.evaluate(`window.latchworksSpecs.useSpecs.getState().print`);
+await page.evaluate(`(() => { const { useApp, actions } = window.latchworks; useApp.setState({ autoRun: true }); actions.edit((c) => ({ ...c, sim: { ...c.sim, stop: c.sim.stop * 1.2 } })); })()`);
+await page.waitForFunction(`(() => { const s = window.latchworksSpecs.useSpecs.getState(); return s.status === "idle" && s.print !== ${JSON.stringify(before)} && s.runs.length > 0 && s.runs.every(r => r.status === "ok"); })()`, undefined, { timeout: 180_000 });
+await page.evaluate(`window.latchworks.useApp.setState({ autoRun: false, bottomTab: "specs", bottomOpen: true })`);
+await sel("note").waitFor();
+assert.equal(await page.locator('[data-specs="note"].stale').count(), 0, "Live brought the table up to date");
+
+// ---- Stop: no further runs are launched, the ones that finished are kept ----
+const stopped = await page.evaluate(`(async () => {
+  const m = window.latchworksSpecs;
+  m.setMatrix({ temperatures: [-40, -20, 0, 27, 50, 75, 100, 125] });
+  const going = m.runAll();
+  m.stop();
+  await going;
+  return m.useSpecs.getState().runs.map(r => r.status);
+})()`) as string[];
+assert.equal(stopped.length, corners.length * 8);
+assert.ok(stopped.includes("stopped") && stopped.includes("ok"), `some runs finished and the rest were not launched (${[...new Set(stopped)].join(", ")})`);
+assert.ok(!stopped.includes("pending") && !stopped.includes("running"));
+assert.match(await sel("note").innerText(), /stopped early: \d+ not run/);
+await sel("view-runs").click();
+await page.getByText("Stopped before it ran").first().waitFor();
+await shot("s11-stopped");
+
 assert.deepEqual(errors, [], "no errors in the browser console");
 await browser.close();
 console.log(`specs e2e passed on ${pdk}: ${verdict}; ${runs.length} runs; screenshots in ${shots}`);

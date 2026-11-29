@@ -133,11 +133,7 @@ export function Specs() {
           <Icon name="run" size={11} /> Run all
         </button>
       )}
-      {running ? (
-        <span className="specs-progress"><span><i style={{ width: `${(100 * done) / Math.max(1, runs.length)}%` }} /></span>{done} of {runs.length} runs</span>
-      ) : (
-        <span className={`specs-verdict ${summary.tone}`} data-specs="verdict" title={summary.verdict}>{summary.verdict}</span>
-      )}
+      {running && <span className="specs-progress"><span><i style={{ width: `${(100 * done) / Math.max(1, runs.length)}%` }} /></span>{done} of {runs.length} runs</span>}
       <span className="spacer" />
       {measurements.length > 0 && (
         <>
@@ -289,6 +285,11 @@ export function Specs() {
     <div className="specs">
       {bar}
       {mine && state.error && <div className="specs-note error">{state.error}</div>}
+      {!running && (
+        <div className="specs-result">
+          <span className={`specs-verdict ${summary.tone}`} data-specs="verdict">{summary.verdict}</span>
+        </div>
+      )}
       {measurements.length > 0 && runs.length > 0 && !running && (
         <div className={`specs-note${stale ? " stale" : ""}`} data-specs="note">
           {stale && <b>The drawing, the settings or the measurements have changed since these results. {autoRun ? "Re-running…" : "Run again to update them."} </b>}
