@@ -116,6 +116,7 @@ try {
 
   await ana.getByRole("button", { name: "Share" }).click();
   await ana.getByLabel("Your name").fill("Ana");
+  await ana.getByText("Use another relay").click();
   await ana.getByLabel("Relay address").fill(relayUrl);
   await ana.getByRole("button", { name: "Start a session" }).click();
   const link = await ana.getByLabel("Session link").inputValue();

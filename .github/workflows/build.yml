@@ -142,6 +142,10 @@ jobs:
         if: runner.os == 'Linux'
         working-directory: app
         run: bash test/run-multiplayer-e2e.sh ../results/multiplayer
+      - name: An AI agent editing the open project live, in a headless browser (Linux)
+        if: runner.os == 'Linux'
+        working-directory: app
+        run: node test/agent-live.e2e.ts ../results/agent-live
 
       - name: Check the editor stays responsive on a 1 000-part sheet (Linux)
         if: runner.os == 'Linux'
