@@ -1,0 +1,408 @@
+// Track 5A without a simulator: semantic schematic patches, the circuit digest and its analog
+// motif detector, the headless SVG renderers, the experiment sandbox, and the MCP JSON-RPC
+// protocol of tools/mcp-server.ts driven in-process (and over in-memory stdio streams).
+
+import assert from "node:assert/strict";
+import { PassThrough } from "node:stream";
+import { test } from "node:test";
+import { describeCircuit, detectAnalogMotifs, ExperimentManager, formatDigestText, parseQuantity, patchProject, patchSchematic, type PatchOp } from "../core/agent-ops.ts";
+import { renderLayoutSvg, renderPlotSvg, renderSchematicSvg } from "../core/agent-svg.ts";
+import { generateLayoutFromCell, runDrc } from "../core/layout.ts";
+import { loadPdk } from "../core/pdk-node.ts";
+import { toCircuit } from "../app/src/model/circuit.ts";
+import { connectivity } from "../app/src/model/connectivity.ts";
+import { runChecks } from "../app/src/model/checks.ts";
+import { STARTER_TEMPLATES } from "../app/src/model/templates.ts";
+import type { Env } from "../app/src/model/symbols.ts";
+import type { Cell, Project } from "../app/src/model/types.ts";
+import { createMcpServer, handleJsonRpc, parseSessionLink, serveStdio, TOOL_NAMES, type JsonRpcMessage, type McpServer } from "../tools/mcp-server.ts";
+
+const pdk = loadPdk("sky130");
+const empty = (): Project => ({ format: "latchworks.project/0", name: "t5", pdk: { id: pdk.id, version: pdk.version }, corner: pdk.simulator.ngspice.defaultCorner, cells: [] });
+
+const INVERTER: PatchOp[] = [
+  { op: "add_device", name: "MN", device: "nmos", params: { w: 1, l: 0.15 }, connections: { d: "out", g: "in", s: "0" } },
+  { op: "add_device", name: "MP", device: "pmos", params: { w: 2, l: 0.15 }, connections: { d: "out", g: "in", s: "vdd" } },
+  { op: "add_part", kind: "vsource", name: "VIN", props: { dc: 0.9 }, connections: { p: "in", n: "gnd" } },
+  { op: "add_part", kind: "pin", name: "out", props: { dir: "out" } },
+];
+
+function inverterProject() {
+  const r = patchProject(empty(), "inv", INVERTER, pdk);
+  assert.equal(r.ok, true, r.errors.join("; "));
+  return r.project;
+}
+
+/** pin -> net of the named parts. */
+function nets(cell: Cell, project: Project): Record<string, string> {
+  const env: Env = { pdk, project };
+  const conn = connectivity(cell, env);
+  const out: Record<string, string> = {};
+  for (const p of cell.parts) {
+    if (!["device", "vsource", "isource", "res", "cap"].includes(p.kind)) continue;
+    for (const [k, net] of conn.byPin) if (k.startsWith(`${p.id}.`)) out[`${p.name}.${k.slice(p.id.length + 1)}`] = net.name;
+  }
+  return out;
+}
+
+test("parseQuantity reads SI suffixes", () => {
+  assert.equal(parseQuantity("10k"), 1e4);
+  assert.equal(parseQuantity("2.2u"), 2.2e-6);
+  assert.equal(parseQuantity("1meg"), 1e6);
+  assert.equal(parseQuantity("5pF"), 5e-12);
+  assert.equal(parseQuantity(3), 3);
+  assert.equal(parseQuantity("w*2"), null);
+});
+
+test("patchSchematic adds devices by pin→net map with real connectivity and no check issues", () => {
+  const project = inverterProject();
+  const cell = project.cells[0];
+  const n = nets(cell, project);
+  assert.equal(n["MN.d"], "out");
+  assert.equal(n["MP.d"], "out");
+  assert.equal(n["MN.g"], "in");
+  assert.equal(n["MP.g"], "in");
+  assert.equal(n["MN.s"], "0");
+  assert.equal(n["MN.b"], "0", "NMOS body tied to ground automatically");
+  assert.equal(n["MP.s"], "vdd");
+  assert.equal(n["MP.b"], "vdd", "PMOS body tied to the supply automatically");
+  assert.equal(n["VIN.p"], "in");
+  assert.equal(n["VIN.n"], "0");
+  assert.deepEqual(runChecks(cell, { pdk, project }).filter((i) => i.severity === "error"), []);
+  // Parts do not overlap: every device sits on its own spot.
+  const spots = new Set(cell.parts.filter((p) => p.kind === "device" || p.kind === "vsource").map((p) => `${p.x},${p.y}`));
+  assert.equal(spots.size, 3);
+  // The netlist really has the inverter.
+  const circuit = toCircuit(cell, { pdk, project }).circuit;
+  const mn = circuit.instances.find((i) => i.id === "MN") as { conn: Record<string, string> };
+  assert.deepEqual({ d: mn.conn.d, g: mn.conn.g }, { d: "out", g: "in" });
+});
+
+test("connect moves pins onto a net, set_params / set_vars update values, remove_part cleans up", () => {
+  let project = inverterProject();
+  const r1 = patchProject(project, "inv", [
+    { op: "add_part", kind: "res", name: "RL", props: { value: "10k" }, connections: { p: "vdd", n: "x" } },
+    { op: "connect", net: "out", pins: ["RL.n"] },
+    { op: "set_params", name: "MN", params: { w: 4, l: "lmin" } },
+    { op: "set_params", name: "VIN", params: { dc: 0.5, ac: 1 } },
+    { op: "set_vars", vars: { lmin: "0.15" } },
+    { op: "set_vars", vars: { vbias: "0.7" }, scope: "project" },
+  ], pdk);
+  assert.equal(r1.ok, true, r1.errors.join("; "));
+  project = r1.project;
+  const cell = project.cells[0];
+  assert.equal(nets(cell, project)["RL.n"], "out", "the stub label was retargeted");
+  assert.equal(nets(cell, project)["RL.p"], "vdd");
+  const mn = cell.parts.find((p) => p.name === "MN")!;
+  assert.equal(mn.params!.w, 4);
+  assert.equal(mn.paramExprs!.l, "lmin");
+  const vin = cell.parts.find((p) => p.name === "VIN")!;
+  assert.deepEqual(vin.wave, { type: "dc", v: 0.5 });
+  assert.deepEqual(vin.ac, { mag: 1, phase: 0 });
+  assert.equal(cell.params!.lmin, "0.15");
+  assert.equal(project.params!.vbias, "0.7");
+  assert.equal(cell.parts.find((p) => p.name === "RL")!.value, 1e4);
+  assert.ok(r1.touched.parts.length >= 3);
+
+  const before = cell.parts.length;
+  const r2 = patchProject(project, "inv", [{ op: "remove_part", name: "RL" }], pdk);
+  assert.equal(r2.ok, true, r2.errors.join("; "));
+  const after = r2.project.cells[0];
+  assert.ok(!after.parts.some((p) => p.name === "RL"));
+  assert.ok(after.parts.length <= before - 2, "the resistor's stub labels went with it");
+  assert.equal(connectivity(after, { pdk, project: r2.project }).dangling.length, 0, "no dangling stubs left");
+
+  const r3 = patchProject(r2.project, "inv", [{ op: "rename_net", from: "out", to: "vout" }], pdk);
+  assert.equal(r3.ok, true, r3.errors.join("; "));
+  assert.equal(nets(r3.project.cells[0], r3.project)["MN.d"], "vout");
+});
+
+test("atomic rollback: a patch adding check errors or failing ops leaves the cell untouched", () => {
+  const project = inverterProject();
+  const cell = project.cells[0];
+  const env: Env = { pdk, project };
+  const floating = patchSchematic(cell, [{ op: "add_device", device: "nmos", connections: { g: "in" } }], env);
+  assert.equal(floating.ok, false);
+  assert.equal(floating.cell, cell, "the original object comes back");
+  assert.ok(floating.newIssues.some((i) => /drain/.test(i.title)), JSON.stringify(floating.newIssues));
+  assert.match(floating.errors[0], /Nothing was changed/);
+
+  const bad = patchSchematic(cell, [{ op: "add_part", kind: "res", name: "R9", connections: { p: "out", n: "0" } }, { op: "set_params", name: "NOPE", params: { w: 1 } }], env);
+  assert.equal(bad.ok, false);
+  assert.equal(bad.cell, cell);
+  assert.match(bad.errors[0], /No part named "NOPE"/);
+
+  const pin = patchSchematic(cell, [{ op: "connect", net: "x", pins: ["MN.zz"] }], env);
+  assert.equal(pin.ok, false);
+  assert.match(pin.errors[0], /has no pin "zz"/);
+
+  // allowErrors keeps a deliberately unfinished edit.
+  const kept = patchSchematic(cell, [{ op: "add_device", device: "nmos", connections: { g: "in" } }], env, { allowErrors: true });
+  assert.notEqual(kept.cell, cell);
+  assert.equal(kept.cell.parts.filter((p) => p.kind === "device").length, 3);
+});
+
+test("insert_template creates a new cell or replaces the current one", () => {
+  const project = inverterProject();
+  const r = patchProject(project, "inv", [{ op: "insert_template", templateId: "miller_opamp", cellName: "ota" }], pdk);
+  assert.equal(r.ok, true, r.errors.join("; "));
+  const ota = r.project.cells.find((c) => c.name === "ota")!;
+  assert.ok(ota && ota.parts.some((p) => p.kind === "device"));
+  assert.equal(r.project.cells.length, 2);
+  const rep = patchProject(r.project, "ota", [{ op: "insert_template", templateId: "ldo", mode: "replace" }], pdk);
+  assert.equal(rep.ok, true, rep.errors.join("; "));
+  const ldo = rep.project.cells.find((c) => c.name === "ota")!;
+  assert.equal(ldo.id, ota.id, "same cell, new contents");
+  const bad = patchProject(project, "inv", [{ op: "insert_template", templateId: "warp_drive" }], pdk);
+  assert.equal(bad.ok, false);
+  assert.match(bad.errors[0], new RegExp(STARTER_TEMPLATES[0].id));
+});
+
+test("describeCircuit digest and motif detector: inverter, current mirror, differential pair, feedback", () => {
+  const project = inverterProject();
+  const d = describeCircuit(project, project.cells[0], { pdk, project });
+  assert.equal(d.devices.length, 3);
+  assert.ok(d.motifs.some((m) => m.type === "cmos_inverter" && m.devices.includes("MN") && m.devices.includes("MP")));
+  const text = formatDigestText(d);
+  assert.match(text, /MN nfet_01v8 w=1 l=0.15/);
+  assert.match(text, /cmos_inverter/);
+  assert.ok(text.length < 4000, `compact (${text.length} chars)`);
+
+  // A 5-transistor OTA: NMOS diff pair, PMOS mirror load, NMOS tail mirror.
+  const ota = patchProject(empty(), "ota", [
+    { op: "add_device", name: "M1", device: "nmos", params: { w: 4, l: 0.5 }, connections: { d: "x", g: "inp", s: "tail" } },
+    { op: "add_device", name: "M2", device: "nmos", params: { w: 4, l: 0.5 }, connections: { d: "out", g: "inn", s: "tail" } },
+    { op: "add_device", name: "M3", device: "pmos", params: { w: 8, l: 0.5 }, connections: { d: "x", g: "x", s: "vdd" } },
+    { op: "add_device", name: "M4", device: "pmos", params: { w: 8, l: 0.5 }, connections: { d: "out", g: "x", s: "vdd" } },
+    { op: "add_device", name: "M5", device: "nmos", params: { w: 2, l: 1 }, connections: { d: "tail", g: "nb", s: "0" } },
+    { op: "add_device", name: "M6", device: "nmos", params: { w: 2, l: 1 }, connections: { d: "nb", g: "nb", s: "0" } },
+    { op: "add_part", kind: "isource", name: "IB", props: { dc: "20u" }, connections: { p: "vdd", n: "nb" } },
+    { op: "add_part", kind: "vsource", name: "VP", props: { dc: 0.9 }, connections: { p: "inp", n: "0" } },
+    { op: "add_part", kind: "cap", name: "CF", props: { value: "1p" }, connections: { p: "out", n: "inn" } },
+    { op: "add_part", kind: "res", name: "RF", props: { value: "100k" }, connections: { p: "out", n: "inn" } },
+  ], pdk);
+  assert.equal(ota.ok, true, ota.errors.join("; ") + JSON.stringify(ota.newIssues));
+  const od = describeCircuit(ota.project, ota.project.cells[0], { pdk, project: ota.project });
+  const types = od.motifs.map((m) => m.type);
+  const mirror = od.motifs.find((m) => m.type === "current_mirror" && m.devices[0] === "M3");
+  assert.ok(mirror && mirror.devices.includes("M4"), JSON.stringify(od.motifs));
+  assert.ok(od.motifs.some((m) => m.type === "current_mirror" && m.devices[0] === "M6" && m.devices.includes("M5")), "tail mirror");
+  const pair = od.motifs.find((m) => m.type === "diff_pair");
+  assert.ok(pair && pair.devices.slice(0, 2).sort().join() === "M1,M2" && pair.devices.includes("M5"), JSON.stringify(pair));
+  assert.ok(od.motifs.some((m) => m.type === "feedback" && m.devices.includes("RF")), types.join());
+  assert.ok(!types.includes("cmos_inverter"));
+
+  // The detector also works on a hand-written device list.
+  const latch = detectAnalogMotifs([
+    { name: "MA", kind: "nmos", pins: { d: "q", g: "qb", s: "0" } },
+    { name: "MB", kind: "nmos", pins: { d: "qb", g: "q", s: "0" } },
+  ]);
+  assert.ok(latch.some((m) => m.type === "cross_coupled"));
+  const cascode = detectAnalogMotifs([
+    { name: "MI", kind: "nmos", pins: { d: "mid", g: "in", s: "0" } },
+    { name: "MC", kind: "nmos", pins: { d: "out", g: "vb", s: "mid" } },
+  ]);
+  assert.ok(cascode.some((m) => m.type === "cascode" && m.devices.join() === "MI,MC"));
+});
+
+test("headless SVG renderers: schematic, plot and layout", () => {
+  const project = inverterProject();
+  const cell = project.cells[0];
+  const env: Env = { pdk, project };
+  const op = [{ path: "MN", kind: "nmos" as const, values: [["id", 2e-5], ["vgs", 0.9]] as [string, number][], region: "saturation" as const }];
+  const svg = renderSchematicSvg(cell, env, { op, highlightDevices: ["MP"], lint: { findings: [{ id: "x", severity: "error", category: "soa", rule: "soa-dc-vgs", device: "MP", message: "m", fix: "f" }], summary: { errors: 1, warnings: 0, infos: 0, total: 1, byCategory: { soa: 1, matching: 0, bulk: 0, bias: 0, em: 0 } }, checked: { devices: 2, dc: true, transient: false, layout: false } } });
+  assert.match(svg, /^<svg [^>]*viewBox=/);
+  assert.match(svg, /<\/svg>$/);
+  for (const name of ["MN", "MP", "VIN", "out", "1/0.15", "2/0.15"]) assert.ok(svg.includes(`>${name}<`), name);
+  assert.match(svg, /sat 20µA/, "OP badge");
+  assert.match(svg, /stroke-dasharray="5 3"/, "SOA ring");
+  assert.ok((svg.match(/<line /g) ?? []).length > 10);
+
+  const t = Float64Array.from({ length: 200 }, (_, i) => i * 1e-10);
+  const plotSvg = renderPlotSvg(
+    [
+      { name: "Operating Point", vars: [{ name: "v(out)" }], data: [Float64Array.of(1)] },
+      { name: "Transient Analysis", vars: [{ name: "time", type: "time" }, { name: "v(in)", type: "voltage" }, { name: "v(out)", type: "voltage" }], data: [t, t.map((x) => (x > 1e-8 ? 1.8 : 0)), t.map((x) => (x > 1e-8 ? 0 : 1.8))] },
+    ],
+    { signals: ["in", "out", "nope"], title: "inverter step" },
+  );
+  assert.match(plotSvg, /inverter step/);
+  assert.equal((plotSvg.match(/<polyline /g) ?? []).length, 2);
+  assert.match(plotSvg, />v\(out\)</);
+  assert.match(plotSvg, /Time \(s\)/);
+  assert.match(plotSvg, /not in results: nope/);
+  const f = Float64Array.from({ length: 50 }, (_, i) => 10 ** (i / 7));
+  const bodeSvg = renderPlotSvg({ name: "AC Analysis", vars: [{ name: "frequency", type: "frequency" }, { name: "v(out)" }], data: [f, f.map((x) => 100 / (1 + x / 1e3))], imag: [new Float64Array(50), f.map((x) => -(100 * x) / 1e3 / (1 + (x / 1e3) ** 2))] }, { phase: true });
+  assert.match(bodeSvg, /Magnitude \(dB\)/);
+  assert.match(bodeSvg, /Phase \(°\)/);
+  assert.match(bodeSvg, /1kHz/);
+
+  const layout = generateLayoutFromCell(toCircuit(cell, env).circuit, { pdk }, { name: "inv" });
+  const lsvg = renderLayoutSvg(layout, { drc: runDrc(layout) });
+  assert.match(lsvg, /^<svg /);
+  for (const layer of ["DIFF", "POLY", "MET1"]) assert.ok(lsvg.includes(`data-layer="${layer}"`), layer);
+  assert.match(lsvg, />MN</);
+  assert.match(lsvg, /0 DRC/);
+});
+
+test("ExperimentManager: fork → edit → compare → promote", () => {
+  const live = inverterProject();
+  const em = new ExperimentManager((id) => loadPdk(id));
+  em.fork("wide", live, "wider PMOS");
+  assert.throws(() => em.fork("wide", live), /already exists/);
+  const edited = patchProject(em.get("wide").project, "inv", [{ op: "set_params", name: "MP", params: { w: 3.5 } }], pdk);
+  em.update("wide", edited.project);
+  assert.equal(live.cells[0].parts.find((p) => p.name === "MP")!.params!.w, 2, "live untouched");
+  // Spec limits make the comparison rank the two versions.
+  const withSpec = { ...live, cells: [{ ...live.cells[0], specs: { measurements: [{ id: "m1", name: "vout", analysis: "op" as const, kind: "op", signal: "out", min: 0.85, max: 0.95 }], matrix: {} } }] };
+  em.update("wide", { ...edited.project, cells: [{ ...edited.project.cells[0], specs: withSpec.cells[0].specs }] });
+  const c = em.compare(withSpec, "wide", "inv", { vout: 0.42 }, { vout: 0.9 });
+  assert.equal(c.diff.identical, false);
+  assert.ok(c.diff.parts.some((p) => p.name === "MP" && p.fields.some((f) => /params\.w: 2 → 3\.5/.test(f))), JSON.stringify(c.diff));
+  assert.equal(c.metrics[0].passA, false);
+  assert.equal(c.metrics[0].passB, true);
+  assert.deepEqual(c.score, { base: 0, experiment: 1, total: 1 });
+  assert.match(c.verdict, /better/);
+  assert.equal(em.list().length, 1);
+  const promoted = em.promote("wide");
+  assert.equal(promoted.cells[0].parts.find((p) => p.name === "MP")!.params!.w, 3.5);
+  assert.equal(em.drop("wide"), true);
+  assert.throws(() => em.get("wide"), /No experiment/);
+});
+
+// ---------- MCP protocol ----------
+
+let nextId = 1;
+async function rpc(server: McpServer, method: string, params?: unknown) {
+  return (await handleJsonRpc(server, { jsonrpc: "2.0", id: nextId++, method, ...(params !== undefined ? { params } : {}) })) as JsonRpcMessage & { result?: any };
+}
+async function callTool(server: McpServer, name: string, args: Record<string, unknown>) {
+  const r = await rpc(server, "tools/call", { name, arguments: args });
+  assert.ok(r.result, JSON.stringify(r.error));
+  return r.result as { content: { type: string; text?: string }[]; structuredContent?: any; isError?: boolean };
+}
+
+test("MCP in-process: initialize, tools, resources, prompts and errors", async () => {
+  const server = await createMcpServer({ project: inverterProject(), log: () => {} });
+  const init = await rpc(server, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } });
+  assert.equal(init.result.protocolVersion, "2025-06-18");
+  assert.equal(init.result.serverInfo.name, "latchworks");
+  assert.ok(init.result.capabilities.tools && init.result.capabilities.resources && init.result.capabilities.prompts);
+  assert.equal(await handleJsonRpc(server, { jsonrpc: "2.0", method: "notifications/initialized" }), null, "notifications get no answer");
+  assert.deepEqual((await rpc(server, "ping")).result, {});
+  const old = await rpc(server, "initialize", { protocolVersion: "1999-01-01" });
+  assert.equal(old.result.protocolVersion, "2025-06-18", "falls back to the newest version");
+
+  const tools = (await rpc(server, "tools/list")).result.tools as { name: string; description: string; inputSchema: { type: string } }[];
+  const names = tools.map((t) => t.name);
+  for (const n of ["list_pdks", "get_pdk_devices", "describe_circuit", "render_view_svg", "patch_schematic", "set_analyses", "set_specs", "run_sim", "run_specs_matrix", "size_with_gmid", "optimize_circuit", "analyze_sensitivity_and_noise", "run_analog_lint", "generate_and_verify_layout", "edit_layout", "run_digital_flow", "build_tapeout_bundle", "migrate_pdk", "experiment", "diff_versions"]) assert.ok(names.includes(n), n);
+  assert.equal(names.length, 20);
+  assert.deepEqual(TOOL_NAMES, names);
+  for (const t of tools) {
+    assert.equal(t.inputSchema.type, "object", t.name);
+    assert.ok(t.description.length > 40, t.name);
+  }
+
+  // Tools that need no simulator.
+  const pdks = await callTool(server, "list_pdks", {});
+  assert.ok(pdks.structuredContent.pdks.some((p: { id: string }) => p.id === "sky130"));
+  const devs = await callTool(server, "get_pdk_devices", { kind: "nmos" });
+  assert.ok(devs.structuredContent.devices.every((d: { kind: string }) => d.kind === "nmos"));
+  const digest = await callTool(server, "describe_circuit", { cell: "inv" });
+  assert.match(digest.content[0].text!, /cmos_inverter/);
+  const patch = await callTool(server, "patch_schematic", { cell: "inv", ops: [{ op: "add_part", kind: "cap", name: "CL", props: { value: "10f" }, connections: { p: "out", n: "0" } }] });
+  assert.equal(patch.structuredContent.ok, true);
+  assert.ok(server.store.read().cells[0].parts.some((p) => p.name === "CL"));
+  const rejected = await callTool(server, "patch_schematic", { cell: "inv", ops: [{ op: "add_device", device: "nmos", connections: { g: "in" } }] });
+  assert.equal(rejected.structuredContent.ok, false);
+  assert.equal(server.store.read().cells[0].parts.filter((p) => p.kind === "device").length, 2, "rejected patch not saved");
+  const an = await callTool(server, "set_analyses", { cell: "inv", tran: { stop: "20n" }, ac: { input: "VIN", start: 1, stop: "1g" } });
+  assert.deepEqual(an.structuredContent.enabled.sort(), ["ac", "tran"]);
+  assert.equal(server.store.read().cells[0].sim.stop, 2e-8);
+  const specs = await callTool(server, "set_specs", { cell: "inv", upsert: [{ name: "vout", analysis: "op", kind: "op", signal: "out", min: 0.8 }] });
+  assert.equal(specs.structuredContent.specs[0].min, 0.8);
+  const svg = await callTool(server, "render_view_svg", { view: "schematic", cell: "inv", as: "both" });
+  assert.match(svg.content[0].text!, /^<svg /);
+  assert.equal(svg.content[1].type, "image");
+  const fork = await callTool(server, "experiment", { action: "fork", name: "try1" });
+  assert.equal(fork.structuredContent.forked, "try1");
+  await callTool(server, "patch_schematic", { cell: "inv", experiment: "try1", ops: [{ op: "set_params", name: "MP", params: { w: 5 } }] });
+  const diff = await callTool(server, "diff_versions", { cellA: "inv", experimentB: "try1" });
+  assert.ok(diff.structuredContent.parts.some((p: { name: string }) => p.name === "MP"));
+  const cmp = await callTool(server, "experiment", { action: "compare", name: "try1", cell: "inv", simulate: false });
+  assert.match(cmp.structuredContent.diff.summary, /1 part changed/);
+  const mig = await callTool(server, "migrate_pdk", { to: "gf180mcu" });
+  assert.match(mig.structuredContent.result, /dry run/);
+  assert.equal(server.store.read().pdk.id, "sky130");
+
+  // Tool errors are results with isError; unknown tools and methods are protocol errors.
+  const err = await callTool(server, "describe_circuit", { cell: "nope" });
+  assert.equal(err.isError, true);
+  assert.match(err.content[0].text!, /No cell called "nope"/);
+  const noPlot = await callTool(server, "render_view_svg", { view: "plot", cell: "inv" });
+  assert.equal(noPlot.isError, true);
+  assert.match(noPlot.content[0].text!, /run_sim first/);
+  const unknown = await rpc(server, "tools/call", { name: "launch_rockets", arguments: {} });
+  assert.equal(unknown.error?.code, -32602);
+  assert.equal((await rpc(server, "no/such/method")).error?.code, -32601);
+  const invalid = (await handleJsonRpc(server, { jsonrpc: "1.0" } as unknown as JsonRpcMessage)) as JsonRpcMessage;
+  assert.equal(invalid.error?.code, -32600);
+  const batch = (await handleJsonRpc(server, [{ jsonrpc: "2.0", id: "a", method: "ping" }, { jsonrpc: "2.0", method: "notifications/initialized" }])) as JsonRpcMessage[];
+  assert.equal(batch.length, 1);
+  assert.equal(batch[0].id, "a");
+
+  // Resources.
+  const res = (await rpc(server, "resources/list")).result.resources as { uri: string }[];
+  const uris = res.map((r) => r.uri);
+  for (const u of ["latchworks://project/digest", "latchworks://pdks", "latchworks://cell/inv/netlist"]) assert.ok(uris.includes(u), u);
+  const dig = (await rpc(server, "resources/read", { uri: "latchworks://project/digest" })).result.contents[0];
+  assert.equal(dig.mimeType, "text/markdown");
+  assert.match(dig.text, /# inv/);
+  const net = (await rpc(server, "resources/read", { uri: "latchworks://cell/inv/netlist" })).result.contents[0];
+  assert.match(net.text, /xMN|XMN|mn/i);
+  assert.match(net.text, /\.end/i);
+  const pk = JSON.parse((await rpc(server, "resources/read", { uri: "latchworks://pdks" })).result.contents[0].text);
+  assert.ok(pk.pdks.length >= 3);
+  assert.equal((await rpc(server, "resources/read", { uri: "latchworks://nope" })).error?.code, -32002);
+
+  // Prompts.
+  const prompts = (await rpc(server, "prompts/list")).result.prompts as { name: string }[];
+  assert.deepEqual(prompts.map((p) => p.name), ["design-from-spec", "debug-failing-spec", "tapeout-readiness-review"]);
+  const got = (await rpc(server, "prompts/get", { name: "design-from-spec", arguments: { spec: "OTA, 60 dB, 2 pF" } })).result;
+  assert.equal(got.messages[0].role, "user");
+  assert.match(got.messages[0].content.text, /OTA, 60 dB, 2 pF/);
+  assert.match(got.messages[0].content.text, /size_with_gmid/);
+  assert.equal((await rpc(server, "prompts/get", { name: "design-from-spec", arguments: {} })).error?.code, -32602);
+  await server.close();
+});
+
+test("MCP stdio transport: newline-delimited and Content-Length framing", async () => {
+  const server = await createMcpServer({ project: inverterProject(), log: () => {} });
+  const input = new PassThrough();
+  const output = new PassThrough();
+  let out = "";
+  output.on("data", (d) => (out += d));
+  const done = serveStdio(server, input, output);
+  input.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" })}\n`);
+  const body = JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" });
+  input.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body.slice(0, 20)}`);
+  input.write(body.slice(20));
+  input.write("{not json}\n");
+  input.end();
+  await done;
+  const first = out.indexOf("\n");
+  assert.deepEqual(JSON.parse(out.slice(0, first)), { jsonrpc: "2.0", id: 1, result: {} });
+  const m = /Content-Length: (\d+)\r\n\r\n/.exec(out.slice(first + 1))!;
+  assert.ok(m, out.slice(0, 200));
+  const start = first + 1 + m.index + m[0].length;
+  const framed = JSON.parse(Buffer.from(out).subarray(Buffer.byteLength(out.slice(0, start)), Buffer.byteLength(out.slice(0, start)) + Number(m[1])).toString());
+  assert.equal(framed.id, 2);
+  assert.equal(framed.result.tools.length, 20);
+  assert.match(out, /"code":-32700/);
+  await server.close();
+});
+
+test("session links parse like the app's Share dialog", () => {
+  assert.deepEqual(parseSessionLink("ws://127.0.0.1:5245#room_1234.abcdefghijklmnop"), { relay: "ws://127.0.0.1:5245", room: "room_1234", key: "abcdefghijklmnop" });
+  assert.equal(parseSessionLink("http://x#a.b"), null);
+});

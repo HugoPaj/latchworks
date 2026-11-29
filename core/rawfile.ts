@@ -120,7 +120,7 @@ export function scanRawFile(path: string): PlotInfo[] {
     let pos = 0;
     while (pos < size) {
       // Headers are small next to the data, but a plot with thousands of signals has a long one.
-      let chunk = Buffer.alloc(0);
+      let chunk: Buffer = Buffer.alloc(0);
       let marker = -1;
       for (let want = 1 << 16; marker < 0; want *= 4) {
         chunk = readAt(fd, pos, Math.min(want, size - pos));

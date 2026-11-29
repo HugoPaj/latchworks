@@ -1,0 +1,120 @@
+---
+name: latchworks-ic-design
+description: Design, verify and tape out analog/mixed-signal cells in Latchworks through its MCP server (tools/mcp-server.ts). Use when asked to build or fix a schematic, size transistors, meet specs across corners, lay out a cell, or prepare a tapeout bundle on SKY130, GF180MCU or IHP SG13G2.
+---
+
+# Latchworks IC design
+
+You drive a real design: every tool runs the actual netlister, ngspice, layout, DRC/LVS/PEX
+and tapeout engines. Numbers come from simulation, not from you. Never claim a spec passes
+until `run_sim` or `run_specs_matrix` says so.
+
+The server runs in one of two modes:
+
+- **Project folder** (`--project <dir>`): every edit is saved to disk.
+- **Live session** (`--session <link> --name <you>`): you are a participant in someone's
+  open design. They see your cursor and edits as they happen. Say what you are about to
+  change, and make risky changes in an experiment (below), not on the live design.
+
+## The loop
+
+1. **`describe_circuit`.** Read the digest first: devices with W/L and pin→net, nets,
+   detected motifs (mirror, diff pair, cascode, inverter, feedback), check issues, specs and,
+   after a run, operating regions. Use `render_view_svg` (`as: "image"`) when a picture helps.
+2. **`size_with_gmid`.** Pick gm/ID per role: about 5–8 for speed or mirrors, 10–15 for
+   gain or matching, 15–20 for low power. Give `id` and `l`, and get W from live device
+   characterization. Pass `applyTo: ["M1"]` to write it into the schematic.
+3. **`patch_schematic`.** Add devices by pin→net map. You never place coordinates; the
+   tool wires stubs and labels for you. Patches are atomic: if an op fails or adds a check
+   error, nothing changes and you get the reason. Fix the op and retry rather than passing
+   `allowErrors`.
+4. **`set_analyses` / `set_specs`, then `run_sim`.** Check the OP table. Every amplifying
+   device should be `sat`, and nothing should sit in `triode` or `off` by accident. Ask
+   for `signals` to get numbers back, and use custom `measures`
+   (`"tran: tr = rise(out, 0.1, 0.9)"`) for one-off questions.
+5. **`optimize_circuit`.** Only after the topology is right. Bound each knob with the PDK
+   limits (`MP.w`, `R1.value`, `V1.dc`, `var:ibias`), list `corners` to optimize the worst
+   case, and run it in an experiment.
+6. **`run_specs_matrix`.** Run corners × temperature × supply before you call a spec met.
+   Report the worst corner and Cpk, not just the typical value.
+7. **`analyze_sensitivity_and_noise`.** Find which device dominates each spec and the
+   noise, and fix that device, not its neighbours.
+8. **`run_analog_lint`.** Checks the real OP and waveforms for SOA overstress, devices out
+   of saturation, floating gates and headroom. Errors here block tapeout.
+9. **`generate_and_verify_layout`** (`simulate: true`). Generates the layout, then runs DRC,
+   LVS and PEX, and gives pre- vs post-layout spec deltas. Use `edit_layout` (µm) for
+   moves, rotates and routes, then verify again.
+10. **`build_tapeout_bundle`.** Writes a ZIP with GDS, LEF, Liberty, SPICE, CACE YAML and a
+    SHA-256 manifest. It only counts as tapeout-ready when DRC = 0 and LVS is clean.
+
+## Experiments
+
+- Use `experiment {action:"fork", name:"opt"}` and then pass `experiment:"opt"` to any
+  tool. The live design stays as it was.
+- Use `experiment {action:"compare"}` to see the parameter diff and the metric deltas,
+  with a verdict.
+- Use `promote` only when the comparison says it is better and the human agrees, and
+  `drop` dead ends.
+- Use one experiment per idea and name it after the idea (`wider_tail`, `cascode_load`).
+- Use `migrate_pdk {mode:"experiment"}` to try a port to another PDK without touching the
+  original.
+- Use `diff_versions` to show exactly what changed before you ask for a promotion.
+
+## Patch op syntax
+
+```json
+[
+  {"op":"add_device","name":"M1","device":"nmos","params":{"w":2,"l":0.5},"connections":{"d":"x","g":"inp","s":"tail"}},
+  {"op":"add_part","kind":"res","name":"R1","props":{"value":"10k"},"connections":{"p":"out","n":"x"}},
+  {"op":"add_part","kind":"vsource","name":"VB","props":{"dc":0.9},"connections":{"p":"vb","n":"0"}},
+  {"op":"add_part","kind":"pin","name":"out","props":{"dir":"out"}},
+  {"op":"set_params","name":"M1","params":{"w":"4","nf":2}},
+  {"op":"set_vars","vars":{"ibias":"20u"}},
+  {"op":"connect","net":"x","pins":["M2.g","M3.g"]},
+  {"op":"rename_net","from":"x","to":"n1"},
+  {"op":"remove_part","name":"R1"},
+  {"op":"insert_template","templateId":"miller_opamp","mode":"new_cell","cellName":"ota"}
+]
+```
+
+- `device` takes a role (`nmos`, `pmos`, `nmos_lvt`, …) or a PDK device id
+  (`nfet_01v8`). See `get_pdk_devices`.
+- Pin aliases are `d/g/s/b` for MOS, `p/n` or `+/-` for two-terminal parts, and
+  `inp/inn/out` for an op-amp.
+- Ground is `0` (also `gnd`, `vss`). Use `vdd` for the default supply. An unconnected bulk
+  is tied to its rail automatically, with a warning.
+- Quantities accept SI suffixes: `10k`, `2.2u`, `1meg`, `20f`. W and L are in µm.
+
+## PDK quick reference
+
+| PDK | Supplies | Core MOS | Lmin / Wmin (µm) | Corners |
+|---|---|---|---|---|
+| `sky130` | 1.8 V core (max 1.95), 3.3 V I/O | `nfet_01v8` / `pfet_01v8` (+ `_lvt`) | 0.15 / 0.42 | tt, ff, ss, sf, fs |
+| `gf180mcu` | 3.3 V core (max 3.63), 5 V hv | `nfet_03v3` / `pfet_03v3` | 0.28 / 0.22 | typical, ff, ss, sf, fs |
+| `ihp-sg13g2` | 1.2 V core (max 1.32), 3.3 V I/O | `sg13_lv_nmos` / `sg13_lv_pmos` (fingers are `ng`) | 0.13 / 0.15 | tt, ff, ss, sf, fs |
+
+On every PDK, a supply above its max is an SOA error. Use the thick-oxide devices
+(sky130 `*_g5v0d10v5`, gf180 `*_05v0` and `*_06v0`, IHP `sg13_hv_*`) for anything on the
+I/O rail.
+
+## Analog pitfalls to check every time
+
+- **Minimum L.** It gives poor gain and poor matching. Use 2–4× Lmin for mirrors, diff
+  pairs and loads.
+- **Mirror and diff-pair matching.** The paired devices need the same L, the same
+  orientation and the same `nf`.
+- **Headroom.** Add up the V_DSsat of every stack against the supply at the slow corner and
+  the lowest supply, not just at typical.
+- **Floating nodes.** A high-impedance node needs a DC path, such as a CMFB loop or a bias
+  set by feedback. The OP will "converge" anyway, to garbage.
+- **Stability.** Use the `stb` analysis to check phase margin with the real load
+  capacitance. Margins under 45° ring.
+- **Post-layout.** If PEX moves a spec more than its margin, fix the layout (wire length,
+  coupling) before you resize.
+- **Typical isn't the answer.** A design that passes only at tt is not done.
+
+## Reporting back
+
+Lead with pass or fail per spec, giving the worst corner and its value. Then list what you
+changed (part, parameter, from → to) and what is still open. Each open item says what to
+do next.

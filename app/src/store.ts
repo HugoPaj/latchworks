@@ -65,7 +65,8 @@ export type Modal =
   | "pdk-tools"
   | "templates"
   | "verification"
-  | "tapeout";
+  | "tapeout"
+  | "agent";
 
 export type WorkspaceId = "schematic" | "layout" | "digital";
 

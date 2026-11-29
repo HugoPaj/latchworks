@@ -16,6 +16,7 @@ import { SymbolEditorBody } from "./SymbolEditor.tsx";
 import { TapeoutModalBody } from "./TapeoutModal.tsx";
 import { TemplatePickerBody } from "./TemplatePicker.tsx";
 import { VerificationToolsBody } from "./VerificationToolsModal.tsx";
+import { AgentConnectBody } from "./AgentConnectModal.tsx";
 
 function Shell(props: { title: string; children: React.ReactNode; wide?: boolean }) {
   return (
@@ -332,5 +333,6 @@ export function Modals() {
   if (modal === "templates") return <Shell title="Starter Circuit Library" wide><TemplatePickerBody /></Shell>;
   if (modal === "verification") return <Shell title="Analog Verification · Optimizer, Sensitivity & SOA Lint" wide><VerificationToolsBody /></Shell>;
   if (modal === "tapeout") return <Shell title="Tapeout & Ecosystem Export" wide><TapeoutModalBody /></Shell>;
+  if (modal === "agent") return <Shell title="Connect AI Agent (MCP)" wide><AgentConnectBody /></Shell>;
   return null;
 }

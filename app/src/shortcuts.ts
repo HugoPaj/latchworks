@@ -339,6 +339,7 @@ export const commands: Command[] = [
   { id: "import-subckt", group: "File", label: "Import SPICE .subckt library", short: "Import .subckt", icon: "block", hint: "Import standard cells, third-party models or PEX subcircuits", run: () => useApp.setState({ modal: "import-subckt" }) },
   { id: "export-png", group: "File", label: "Export waveforms as PNG image", short: "Plot PNG", icon: "image", run: () => exportWaves("png") },
   { id: "export-csv", group: "File", label: "Export waveforms as CSV data", short: "Plot CSV", icon: "table", run: () => exportWaves("csv") },
+  { id: "agent", group: "File", label: "Connect AI Agent (MCP)", short: "AI Agent", icon: "people", hint: "Let an AI agent work on this design through MCP, live in your session or on the project folder, or copy a context brief for it", run: () => useApp.setState({ modal: "agent" }) },
   { id: "share", group: "File", label: "Share: edit together live", short: "Share", icon: "share", hint: "Invite others to edit this project with you, live", run: () => useApp.setState({ modal: "share" }) },
   { id: "close", group: "File", label: "Close project", run: actions.closeProject },
 

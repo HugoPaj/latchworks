@@ -44,6 +44,7 @@ import { moveMeasurement, openRun, removeMeasurement, runAll, saveMeasurement, s
 import { actions, derived, useApp } from "../store.ts";
 import { eng, parseEng } from "./format.ts";
 import { Icon } from "./Icon.tsx";
+import { copyBrief, openAgentModal } from "./AgentConnectModal.tsx";
 import "./specs.css";
 
 const ANALYSES: ResultKind[] = ["tran", "op", "dc", "ac", "noise", "stb", "sp"];
@@ -173,6 +174,9 @@ export function Specs() {
           <input className="specs-filter" placeholder={view === "summary" ? "Filter measurements" : "Filter runs"} value={text} onChange={(e) => setText(e.target.value)} />
           <button className={`ghost small${failing ? " on" : ""}`} aria-pressed={failing} title="Show only what fails" onClick={() => setFailing(!failing)}>Failing</button>
         </>
+      )}
+      {summary.tone === "fail" && !running && (
+        <button className="ghost small" data-agent="copy-specs" title="Copy a context packet about the failing specs for an AI agent (Shift+click to open the brief)" onClick={(e) => (e.shiftKey ? openAgentModal("brief", "fix-specs") : copyBrief("fix-specs"))}>Ask AI</button>
       )}
       <button className="ghost small" data-specs="conditions" title="Corners, temperatures, supply voltages, sweep points and Monte Carlo runs" onClick={() => setConditions(true)}>
         <Icon name="corner" size={12} /> {conditionText}

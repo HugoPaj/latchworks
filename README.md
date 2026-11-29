@@ -2,16 +2,16 @@
 
 # Latchworks
 
-An integrated-circuit design tool for open-source PDKs, meant to replace the
+An integrated-circuit design suite for open-source PDKs, meant to replace the
 xschem/ngspice-in-a-container workflow (and the Cadence-style experience it imitates)
-with one modern desktop app: schematic capture, design checks, simulation and waveforms.
-Its own UI, with ngspice running invisibly underneath. No Docker, no Linux desktop, no
-terminal. Free and open source (Apache-2.0).
+with one modern desktop app: schematic capture, simulation and verification, layout,
+and tapeout export. Its own UI, with the simulators running invisibly underneath. No
+Docker, no Linux desktop, no terminal, and a headless CLI and MCP server for CI and AI
+agents. Free and open source (Apache-2.0).
 
-**Status:** first working version (schematic to waveform). Installers for Windows,
-macOS and Linux are built and tested by GitHub Actions on every push; download them
-from the latest run of the **Build and test** workflow. Layout, synthesis and
-place-and-route are later phases.
+**Status:** schematic to layout to tapeout bundle works end to end. Installers for
+Windows, macOS and Linux are built and tested by GitHub Actions on every push; download
+them from the latest run of the **Build and test** workflow.
 
 ![The editor with a simulated inverter](docs/screenshots/editor-dark.png)
 
@@ -23,37 +23,53 @@ button is also a keyboard shortcut and an entry in the command search (`Ctrl+K`)
 
 ## What it does today
 
-- **Pick a process in plain language.** SKY130, GF180MCU and IHP SG13G2 are all inside
-  the installer; the picker says what each is good for and whether you can get a chip made.
-- **Draw.** Every device the bundled PDK models can simulate (transistors, resistors,
-  capacitors, diodes, bipolars), ideal R, L and C, voltage and current sources (DC, pulse,
-  sine, piecewise-linear), ground, supply, wires, wire names, input and output pins. Pins
-  snap, nets are named for you, sizes are edited in a side panel that knows the PDK's limits.
-- **Live checks.** Floating gates and bulks, bulk on the wrong net, over-voltage,
-  duplicate pin names, unconnected outputs, missing ground, each with how to fix it.
-- **Simulate with one button** (or after every edit): transient, operating point, DC
-  sweep, AC, noise, parameter and temperature sweeps and Monte Carlo, each set up in a
-  form, with a corner dropdown and a Stop button. Model files and simulator plug-ins are
-  never visible.
-- **Waveforms.** Click a net to plot it; every simulator point is drawn; cursors, drag to
-  zoom, stacked or overlaid traces, gain and phase plots, measurements, PNG and CSV export.
-- **Operating points on the drawing.** Region, currents, voltages and gm beside every
-  device, plus a sortable table.
-- **Specs.** Save measurements with limits and run them across corners, temperatures and
-  supplies in one click; a table shows pass or fail and the worst case.
-- **Compare versions.** See what changed between two versions of a schematic, side by
-  side or overlaid, from kept versions or git history, and tell a move from a rewire.
-- **Work together.** Share a link and edit the same schematic live, with each person's
-  pointer and selection shown. The relay in [`relay/`](relay/README.md) can be self-hosted.
-- **Blocks.** Any schematic with pins can be placed inside another, with a symbol drawn
-  for you.
-- **Plain files.** A project is a normal folder of readable JSON that records the PDK
-  and its version. Export a SPICE netlist or xschem `.sch`/`.sym` files.
-- **See what the simulator sees.** The generated SPICE netlist and the ngspice log are one
-  click away (Simulate → Netlist).
-- **Browser.** Jump to any part, select a net, or plot it with the eye icon.
-- Light and dark themes, undo/redo, a shortcut sheet (`?`), and an optional five-minute
-  guided tour (Help → Guided Tour) for people new to the tool.
+**Capture and structure**
+- **Pick a process in plain language.** SKY130, GF180MCU and IHP SG13G2 are inside the
+  installer; the picker says what each is good for and whether you can get a chip made.
+- **Draw** every device the PDK models can simulate, ideal R/L/C, controlled and
+  behavioural sources, switches, ports, op-amp and transmission-line macros, and Verilog
+  blocks. Sizes are edited in a panel that knows the PDK's limits; parameters can be
+  expressions over design variables.
+- **Hierarchy and buses.** Any schematic with pins becomes a block with a generated
+  symbol (or one you draw); descend and return; buses and iterated instances (`X<3:0>`).
+- **Live checks** with a fix for each: floating gates and bulks, over-voltage, missing
+  ground, unconnected outputs and more.
+
+**Simulate and verify**
+- **One-button simulation** on ngspice, with Xyce and VACASK as alternative engines:
+  transient, operating point, DC, AC, noise, stability (loop gain), S-parameters,
+  sweeps and Monte Carlo, plus Verilog co-simulation for mixed-signal blocks.
+- **Waveforms** with cursors, measurements, gain/phase and Smith plots, PNG/CSV export;
+  **operating points** (region, currents, gm) drawn beside every device.
+- **Specs** across corners × temperatures × supplies × Monte Carlo, with worst case,
+  yield and Cpk, and CACE YAML import/export.
+- **Design assistants:** gm/ID sizing, a sizing optimizer, sensitivity and per-device
+  noise tornado, SOA/EM analog lint, and PDK migration between processes.
+
+**Layout and tapeout**
+- **Interactive layout** generated from the schematic, with editing, rulers, ratsnest,
+  and schematic ⇄ layout cross-probing; **DRC**, **LVS** and **parasitic extraction**
+  with a pre- vs post-layout spec comparison.
+- **Digital RTL → GDS** for small Verilog blocks (synthesis, placement and routing on
+  an abstract cell library; floorplan-accurate, not foundry sign-off).
+- **Export:** SPICE, xschem `.sch`/`.sym` (and import), GDSII, LEF and Liberty
+  abstracts, Touchstone `.s2p`, and a shuttle **tapeout ZIP** bundle.
+
+**Together, and with AI agents**
+- **Live sessions.** Share a link and edit together with everyone's pointer and
+  selection shown; undo is per person. The relay in [`relay/`](relay/README.md) is
+  self-hosted.
+- **MCP server** (`tools/mcp-server.ts`) so Claude, Codex, Cursor or Antigravity can
+  work on a project folder, or **join your live session as a peer** with its own cursor
+  and undo history. Export → Together → AI Agent writes the client config and copies a
+  compact design brief (failing checks and specs, OP warnings, DRC/LVS). See
+  [AGENTS.md](AGENTS.md).
+- **Headless CLI** (`node tools/cli.ts check|sim|verify|export|migrate`) for CI.
+- **Compare versions** from kept versions or git history; **plain files** (a project is
+  a folder of readable JSON that records the PDK and its version).
+
+The ribbon holds every function; each button is also a shortcut and an entry in the
+command search (`Ctrl+K`). Light and dark themes, and an optional guided tour.
 
 | Choosing a process | Light theme |
 |---|---|
@@ -61,14 +77,16 @@ button is also a keyboard shortcut and an entry in the command search (`Ctrl+K`)
 
 ### Not there yet
 
-Layout, synthesis and place-and-route are later phases. There is no hosted relay or
-accounts for live sessions yet: you run the relay yourself. Some PDK devices are left out
-(for example extended-drain, RF and ESD devices); the PDK package files list what is in.
+Layout DRC/LVS/PEX and the digital flow are Latchworks' own implementations, not foundry
+sign-off decks: run Magic/KLayout/Netgen before a real tapeout. There is no hosted relay
+or accounts for live sessions yet: you run the relay yourself. Some PDK devices are left
+out (for example extended-drain, RF and ESD devices); the PDK package files list what is in.
 
 ## How it is checked
 
 Every push, on Windows Server 2025, Ubuntu 24.04 and macOS (Apple silicon):
 
+0. `npm test` (every unit suite) and the app's type-check, tests and web build.
 1. `npm run test:engine`: a NAND2, the tutorial inverter (transient and operating
    point) and a NAND2 used as a block are netlisted and simulated with each PDK package,
    and the waveforms are checked.
@@ -84,6 +102,7 @@ works), and opening the xschem export in xschem itself.
 ## Documents
 
 - [Building from source](docs/building.md) on Windows, macOS and Linux
+- [Developer and AI-agent guide](AGENTS.md)
 - [PDK package format](docs/pdk-package-format.md), with SKY130 as the worked example
 - [Phase 0 research report](docs/phase0-research.md) and the [Phase 2 plan](docs/phase2-plan.md)
 - [Third-party notices](THIRD-PARTY-NOTICES.md)
@@ -104,16 +123,20 @@ than 0.01 %. SKY130 used to take 10 to 24 s because ngspice read the whole model
 library; the package now includes only the files its transistors need, with identical
 results.
 
-## Layout
+## Repository
 
 ```
 app/       the desktop app: React UI (app/src) and Rust backend (app/src-tauri)
-core/      circuit model, netlister, ngspice runner, raw-file reader, measurements
+core/      netlister, simulator runners, raw files, measurements, layout/DRC/LVS/PEX,
+           optimizer, lint, tapeout
 pdks/      one folder per PDK package
-tools/     setup (pinned downloads, plug-in builds), bundling, CI checks, dev backend
+relay/     self-hostable relay for live sessions
+tools/     CLI, MCP server, setup (pinned downloads, plug-in builds), bundling, CI checks
 test/      unit tests and simulator tests
 docs/      reports, plans, build guide
 ```
+
+See [AGENTS.md](AGENTS.md) for how to run each test suite, the CLI and the MCP server.
 
 Nothing in `app/` or `core/` names a PDK: everything a process needs comes from its
 package in `pdks/`.

@@ -5,6 +5,27 @@ on:
   workflow_dispatch:
 
 jobs:
+  # Fast feedback without engines or Rust: unit suites, app type-check, app tests, web build.
+  checks:
+    name: Unit tests and app build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Unit tests
+        run: npm test
+      - name: Install app dependencies
+        working-directory: app
+        run: npm ci
+      - name: Type-check, test and build the app
+        working-directory: app
+        run: |
+          npm run typecheck
+          npm test
+          npm run build
+
   build:
     name: ${{ matrix.os }}
     strategy:
@@ -50,6 +71,9 @@ jobs:
       - name: Install app dependencies
         working-directory: app
         run: npm ci
+      - name: Type-check the app
+        working-directory: app
+        run: npm run typecheck
       - name: Live editing, shared document tests
         working-directory: app
         run: npm test

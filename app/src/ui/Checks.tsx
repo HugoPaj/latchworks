@@ -3,6 +3,7 @@
 import { addPart } from "../model/edit.ts";
 import type { Issue } from "../model/checks.ts";
 import { actions, derived, useApp } from "../store.ts";
+import { copyBrief } from "./AgentConnectModal.tsx";
 
 export function useIssues(): Issue[] {
   useApp((s) => s.project);
@@ -16,6 +17,10 @@ export function Checks() {
   if (empty) return <div className="checks-empty muted">Checks appear here while you draw. Start by placing a transistor from the list on the left.</div>;
   if (issues.length === 0) return <div className="checks-empty good">No problems found. Ready to simulate.</div>;
   return (
+    <>
+    <div className="checks-ai" style={{ display: "flex", justifyContent: "flex-end", padding: "4px 8px 0" }}>
+      <button className="ghost small" data-agent="copy-checks" title="Copy a compact context packet about these issues for an AI agent" onClick={() => copyBrief("general", { checks: true, specs: false, op: true, drc: false })}>Copy for AI</button>
+    </div>
     <ul className="checks">
       {issues.map((issue) => (
         <li key={issue.id} className={issue.severity}>
@@ -46,5 +51,6 @@ export function Checks() {
         </li>
       ))}
     </ul>
+    </>
   );
 }

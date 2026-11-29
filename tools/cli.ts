@@ -357,9 +357,8 @@ function cmdExport(a: Args, io: Io): number {
       writeFileSync(f, generateLef(layout));
       written.push(f);
     } else if (format === "lib") {
-      const circuit = toCircuit(cell, env).circuit;
-      const layout = generateLayoutFromCell(circuit, { pdk });
-      const lib = characterizeLibertyAnalytical({ pdk, cellName: safe(cell.name), circuit, layout });
+      const layout = generateLayoutFromCell(toCircuit(cell, env).circuit, { pdk });
+      const lib = characterizeLibertyAnalytical({ pdk, cellName: safe(cell.name), layout });
       const f = join(out, `${safe(cell.name)}.lib`);
       writeFileSync(f, generateLiberty(lib));
       written.push(f);
