@@ -151,8 +151,8 @@ try {
   const benAt = await at(ben, 60, 20);
   await ben.mouse.move(benAt.x, benAt.y);
   await until("Ana sees Ben's pointer", () => state<boolean>(ana, "(s, c, k) => k.peers.length === 1 && k.peers[0].name === 'Ben' && !!k.peers[0].pointer && Math.abs(k.peers[0].pointer.x - 60) < 2 && Math.abs(k.peers[0].pointer.y - 20) < 2"));
-  await ana.getByRole("button", { name: "Ben" }).waitFor();
-  await ben.getByRole("button", { name: "Ana" }).waitFor();
+  await ana.getByRole("button", { name: "Ben", exact: true }).waitFor();
+  await ben.getByRole("button", { name: "Ana", exact: true }).waitFor();
   // Ben selects the NMOS; Ana sees that selection.
   const m1 = await at(ben, 0, 40);
   await ben.mouse.click(m1.x, m1.y);
@@ -204,7 +204,7 @@ try {
   await until("presence returns after reconnecting", () => state<boolean>(ana, "(s, c, k) => k.peers.length === 1"), 20_000);
 
   // ----- following: Ana's view goes where Ben goes -----
-  await ana.getByRole("button", { name: "Ben" }).click();
+  await ana.getByRole("button", { name: "Ben", exact: true }).click();
   await ben.getByRole("button", { name: "New schematic" }).click();
   await ben.getByPlaceholder("nand2").fill("bias");
   await ben.getByRole("button", { name: "Create", exact: true }).click();
