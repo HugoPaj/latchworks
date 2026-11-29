@@ -55,9 +55,22 @@ await page.evaluate(`(async () => {
 // ---- The ribbon keeps to one row at 1280 px with the Specs group in it ----
 await page.setViewportSize({ width: 1280, height: 800 });
 // The ribbon re-measures after a resize; give it a moment to settle on a density.
-await page.waitForFunction(() => { const e = document.querySelector(".rb-groups"); return !!e && e.scrollWidth <= e.clientWidth + 1; }, null, { timeout: 3000 }).catch(() => {});
+// Wait for the settled state itself: mid-compaction the buttons can wrap to two rows without overflowing.
+await page
+  .waitForFunction(
+    () => {
+      const e = document.querySelector(".rb-groups");
+      if (!e || e.scrollWidth > e.clientWidth + 1) return false;
+      const tops = [...e.querySelectorAll(".rb-btn")].filter((b) => b.getClientRects().length > 0 && !b.closest(".rb-off")).map((b) => b.getBoundingClientRect().top);
+      return tops.length > 0 && Math.max(...tops) - Math.min(...tops) < 8;
+    },
+    null,
+    { timeout: 5000 },
+  )
+  .catch(() => {});
 // One row: every button's top within a few pixels of the first (the Run button has a 1 px margin).
-const tops = await page.locator(".rb-groups .rb-btn").evaluateAll((els) => els.map((e) => e.getBoundingClientRect().top));
+// Only visible buttons: a group's collapsed stand-in stays in the DOM, hidden, while the group fits.
+const tops = await page.locator(".rb-groups .rb-btn").evaluateAll((els) => els.filter((e) => e.getClientRects().length > 0 && !e.closest(".rb-off")).map((e) => e.getBoundingClientRect().top));
 assert.ok(Math.max(...tops) - Math.min(...tops) < 8, `every ribbon button is on one row at 1280 px (tops ${Math.min(...tops)} to ${Math.max(...tops)})`);
 const overflow = await page.locator(".rb-groups").evaluate((e) => e.scrollWidth - e.clientWidth);
 assert.ok(overflow <= 1, `the Simulate tab fits at 1280 px (overflows by ${overflow} px)`);
@@ -67,8 +80,8 @@ await page.setViewportSize({ width: 1440, height: 900 });
 
 // ---- Empty state, then one click on a figure in the waveform panel saves a measurement ----
 await page.locator('[data-tut-id="rb-specs"]').click();
-await page.getByText("No measurements saved yet.").waitFor();
-assert.equal(await sel("verdict").innerText(), "No measurements yet");
+await page.locator(".wave-empty").getByText("No measurements yet", { exact: true }).waitFor();
+assert.equal(await sel("verdict").count(), 0, "no verdict line until there is a measurement");
 await shot("s1-empty");
 
 await page.locator('[data-tut-id="rb-simulate"]').click();

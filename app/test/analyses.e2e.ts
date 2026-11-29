@@ -228,7 +228,14 @@ await bias(halfSupply);
   await shot("a4-dc-current");
   await open("sim-dc");
   await choose("Sweep", "V1");
-  assert.equal(await field("To").locator("input").inputValue(), String(vdd), "back to a voltage range");
+  // The range resets after the choice is applied; wait for it rather than reading it at once.
+  const to = field("To").locator("input");
+  await to.evaluate((el, want) => new Promise<void>((done) => {
+    const t0 = Date.now();
+    const tick = () => ((el as HTMLInputElement).value === want || Date.now() - t0 > 3000 ? done() : setTimeout(tick, 50));
+    tick();
+  }), String(vdd));
+  assert.equal(await to.inputValue(), String(vdd), "back to a voltage range");
   await sec().locator(".sim-check").uncheck();
   await dialog.locator(".dialog-head .x").click();
 }
