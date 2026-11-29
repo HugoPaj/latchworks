@@ -29,7 +29,18 @@ function readLock(file: string): Lock {
   return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
 }
 
+/** Archives already fetched in this run (one archive can feed several destinations). */
+const fetched = new Map<string, Buffer>();
+
 async function download(url: string, lockFile: string): Promise<Buffer> {
+  const again = fetched.get(url);
+  if (again) return again;
+  const buf = await downloadOnce(url, lockFile);
+  fetched.set(url, buf);
+  return buf;
+}
+
+async function downloadOnce(url: string, lockFile: string): Promise<Buffer> {
   const lock = readLock(lockFile);
   let lastError: unknown;
   for (let attempt = 1; attempt <= 3; attempt++) {
@@ -199,10 +210,13 @@ async function installOpenvaf(): Promise<string> {
 async function installPdk(pdk: LoadedPdk): Promise<void> {
   const lockFile = join(pdk.packageDir, "sources.lock.json");
   const stamp = join(pdk.dataDir, ".installed");
-  if (existsSync(stamp)) {
-    console.log(`${pdk.id}: model files already installed`);
+  // A destination added to a package later (the sign-off decks in `tech`) is fetched on its
+  // own, so an existing install of the model files is completed rather than repeated.
+  const wanted = pdk.sources.filter((src) => !existsSync(stamp) || !existsSync(join(pdk.dataDir, src.dest)));
+  if (!wanted.length) {
+    console.log(`${pdk.id}: model files and sign-off decks already installed`);
   } else {
-    for (const src of pdk.sources) {
+    for (const src of wanted) {
       const dest = join(pdk.dataDir, src.dest);
       if (src.type === "tar.zst") {
         const buf = await download(src.url!, lockFile);
@@ -210,7 +224,11 @@ async function installPdk(pdk: LoadedPdk): Promise<void> {
         console.log(`${pdk.id}: ${n} files from ${src.url!.split("/").pop()}`);
       } else {
         mkdirSync(dest, { recursive: true });
-        for (const f of src.files!) writeFileSync(join(dest, f), await download(src.baseUrl + f, lockFile));
+        for (const f of src.files!) {
+          const out = join(dest, f);
+          mkdirSync(dirname(out), { recursive: true });
+          writeFileSync(out, await download(src.baseUrl + f, lockFile));
+        }
         console.log(`${pdk.id}: ${src.files!.length} files from ${src.baseUrl}`);
       }
     }

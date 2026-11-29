@@ -1,12 +1,15 @@
-// Physical layout: a PDK-agnostic data model, a generic open-PDK layer stack with scalable
-// (lambda-based) design rules, a generate-from-source PCell engine with an auto channel
-// router, live DRC, geometric extraction and LVS, and GDSII export.
-// Pure: runs in the UI, in Node and in Tauri. Nothing here names a specific PDK; sizes come
-// from the PDK package (device parameters, smallest gate length) and the circuit.
+// Physical layout: a PDK-agnostic data model on a small set of layout layers, a
+// generate-from-source PCell engine with an auto channel router, live DRC, geometric
+// extraction and LVS, and GDSII export.
+// Pure: runs in the UI, in Node and in Tauri. Nothing here names a specific PDK. The mask
+// layers, GDS numbers, design rules and cut sizes come from the PDK package's `layout`
+// section (docs/pdk-package-format.md); a package without one gets scalable lambda rules
+// and placeholder GDS numbers.
 
 import type { Circuit, DeviceInstance } from "./netlist.ts";
-import { findDevice, type DeviceKind, type Pdk, type PdkDevice, type PinRole } from "./pdk.ts";
+import { findDevice, type DeviceKind, type Pdk, type PdkDevice, type PdkLayout, type PdkMaskLayer, type PinRole } from "./pdk.ts";
 import { boxPoints, readGds, writeGds, type GdsCell, type GdsLibrary } from "./gds.ts";
+import { chipScope, listIds, type ChipScope, type ChipScopeOptions } from "./chip-parts.ts";
 
 // ---------- layers ----------
 
@@ -36,7 +39,10 @@ export interface LayerDef {
   cutRes?: number;
 }
 
-/** A generic open-PDK layer stack. A PDK package can override the GDS numbers at export. */
+/**
+ * The layout layers. The GDS numbers here are placeholders for a PDK package without a
+ * `layout` section; with one, `maskLayer` gives the real mask layer of every shape.
+ */
 export const LAYERS: LayerDef[] = [
   { name: "NWELL", label: "N-well", kind: "well", gds: { layer: 1, datatype: 0 }, pinDatatype: 2, textType: 5, color: "#8fb3d9" },
   { name: "DIFF", label: "Diffusion", kind: "diff", gds: { layer: 2, datatype: 0 }, pinDatatype: 2, textType: 5, color: "#3fae5a", sheetRes: 8, areaCap: 1000 },
@@ -148,18 +154,50 @@ export interface EnclosureRule {
   /** The inner shape must be enclosed by the union of these layers by `value`. */
   outer: LayerName[];
   value: number;
-  /** Only check inner shapes of this kind ("pmos": diffusion of a PMOS gate). */
-  only?: "pmos";
+  /** Needed on two opposite sides (a cut's larger "end" enclosure), when the PDK asks for one. */
+  ends?: number;
+  /** Only check inner shapes of this kind ("pmos": diffusion of a PMOS gate; "tap": well and substrate ties). */
+  only?: "pmos" | "tap";
+  /** Only check inner shapes that overlap this layer (a contact on poly, a contact on diffusion). */
+  where?: LayerName;
   note: string;
 }
 
 export interface DrcRules {
+  /** Routing unit in nm: generated cells put wires, pads and gaps on multiples of it. */
   lambda: number;
   minWidth: Partial<Record<LayerName, number>>;
   minSpacing: Partial<Record<LayerName, number>>;
   minEnclosure: EnclosureRule[];
   /** nm^2 */
   minArea: Partial<Record<LayerName, number>>;
+  /** Cut layers whose cuts must be exactly this size (nm). */
+  cutSize?: Partial<Record<LayerName, number>>;
+  /** Manufacturing grid in nm (5 when absent). */
+  grid?: number;
+  /** "pdk": the PDK package's own rules; "scalable": lambda rules for a package without them. */
+  source?: "pdk" | "scalable";
+  /** PDK device id -> N-well enclosure of its diffusion, for devices that need more than the rule (nm). */
+  deviceWell?: Record<string, number>;
+  /** PDK device id -> spacing from its N-well to any other N-well, for devices that need more than the rule (nm). */
+  deviceWellSpacing?: Record<string, number>;
+  /** Latch-up: the farthest transistor diffusion may be from a tie (see PdkTapDistanceRule). */
+  tapDistance?: TapDistanceRule[];
+}
+
+export interface TapDistanceRule {
+  tie: "well" | "substrate";
+  /** nm, measured from the tie's contacts as a square reach. */
+  value: number;
+  /** Only these PDK device ids; a rule without it covers the others. */
+  devices?: string[];
+  note: string;
+}
+
+/** The tap-distance rule for a device (its own, else the general one); undefined when the PDK has none. */
+export function tapDistanceFor(rules: DrcRules, tie: TapDistanceRule["tie"], device?: string): TapDistanceRule | undefined {
+  const list = (rules.tapDistance ?? []).filter((r) => r.tie === tie);
+  return (device ? list.find((r) => r.devices?.includes(device)) : undefined) ?? list.find((r) => !r.devices);
 }
 
 /** Smallest drawn gate length of the PDK's MOS devices, in nm. */
@@ -174,12 +212,38 @@ function minGateLength(pdk: Pdk): number {
   return Number.isFinite(best) ? best : 180;
 }
 
-/** Scalable design rules from the PDK's smallest gate length (lambda = Lmin / 2). */
+const isLayer = (name: string): name is LayerName => name in LAYER;
+
+/**
+ * The design rules a layout is drawn and checked with: the PDK package's own (`layout.rules`)
+ * or, for a package without them, scalable rules from the smallest gate length (lambda = Lmin / 2).
+ */
 export function deriveRules(pdk: Pdk): DrcRules {
+  const pl = pdk.layout;
+  if (pl) {
+    const pick = (o: Record<string, number> | undefined) => Object.fromEntries(Object.entries(o ?? {}).filter(([k]) => isLayer(k))) as Partial<Record<LayerName, number>>;
+    const cutSize = pick(pl.rules.cut);
+    return {
+      lambda: pl.unit,
+      grid: pl.grid,
+      source: "pdk",
+      minWidth: { ...pick(pl.rules.width), ...cutSize },
+      minSpacing: pick(pl.rules.spacing),
+      minEnclosure: pl.rules.enclosure
+        .filter((r) => isLayer(r.inner) && r.outer.every(isLayer))
+        .map((r) => ({ inner: r.inner as LayerName, outer: r.outer as LayerName[], value: r.value, ...(r.ends !== undefined ? { ends: r.ends } : {}), ...(r.only ? { only: r.only } : {}), ...(r.where && isLayer(r.where) ? { where: r.where } : {}), note: r.note })),
+      minArea: pick(pl.rules.area),
+      cutSize,
+      deviceWell: Object.fromEntries(Object.entries(pl.devices ?? {}).filter(([, d]) => d.well !== undefined).map(([id, d]) => [id, d.well!])),
+      deviceWellSpacing: Object.fromEntries(Object.entries(pl.devices ?? {}).filter(([, d]) => d.wellSpacing !== undefined).map(([id, d]) => [id, d.wellSpacing!])),
+      ...(pl.rules.tapDistance?.length ? { tapDistance: pl.rules.tapDistance.map((r) => ({ tie: r.tie, value: r.value, ...(r.devices ? { devices: [...r.devices] } : {}), note: r.note })) } : {}),
+    };
+  }
   const lam = Math.max(5, Math.floor(minGateLength(pdk) / 2 / 5) * 5);
   const L = (n: number) => n * lam;
   return {
     lambda: lam,
+    source: "scalable",
     minWidth: { NWELL: L(10), DIFF: L(3), POLY: L(2), NIMP: L(2), PIMP: L(2), CONT: L(2), MET1: L(3), VIA1: L(2), MET2: L(3), VIA2: L(2), MET3: L(3), MIM: L(4), RES: L(2) },
     minSpacing: { NWELL: L(9), DIFF: L(3), POLY: L(3), CONT: L(2), MET1: L(3), VIA1: L(3), MET2: L(4), VIA2: L(3), MET3: L(3), MIM: L(4) },
     minEnclosure: [
@@ -321,6 +385,14 @@ class UnionFind {
 
 // ---------- PCell builder ----------
 
+/** A cut is drawn at the PDK's exact size, centred in the slot a cell reserved for it; other layers are unchanged. */
+function cutBox(rules: DrcRules, layer: LayerName, b: Box): Box {
+  const exact = rules.cutSize?.[layer];
+  if (!exact) return b;
+  const mx = snap((b.x1 + b.x2) / 2), my = snap((b.y1 + b.y2) / 2), lo = Math.floor(exact / 2 / 5) * 5;
+  return { x1: mx - lo, y1: my - lo, x2: mx - lo + exact, y2: my - lo + exact };
+}
+
 let shapeCounter = 0;
 export const newShapeId = (prefix = "s") => `${prefix}${(++shapeCounter).toString(36)}`;
 
@@ -345,15 +417,36 @@ class Builder {
   shapes: LayoutRect[] = [];
   columns: Column[] = [];
   lam: number;
+  rules: DrcRules;
   device?: string;
-  constructor(lam: number, device?: string) {
-    this.lam = lam;
+  constructor(rules: DrcRules, device?: string) {
+    this.rules = rules;
+    this.lam = rules.lambda;
     this.device = device;
   }
   r(layer: LayerName, x1: number, y1: number, x2: number, y2: number, net?: string, role?: LayoutRect["role"], device = this.device): LayoutRect {
+    ({ x1, y1, x2, y2 } = cutBox(this.rules, layer, { x1, y1, x2, y2 }));
     const s: LayoutRect = { id: newShapeId(), layer, x1: Math.min(x1, x2), y1: Math.min(y1, y2), x2: Math.max(x1, x2), y2: Math.max(y1, y2), ...(net !== undefined ? { net } : {}), ...(device ? { device } : {}), ...(role ? { role } : {}) };
     this.shapes.push(s);
     return s;
+  }
+  /** The enclosure the rules ask of `inner` inside `outer` (the larger "end" value when there is one), at least `least`. */
+  enc(inner: LayerName, outer: LayerName, least: number, only?: EnclosureRule["only"]): number {
+    let v = least;
+    for (const r of this.rules.minEnclosure) if (r.inner === inner && r.outer.includes(outer) && (!r.only || r.only === only) && (!r.where || r.where === outer)) v = Math.max(v, r.value, r.ends ?? 0);
+    return ceil5(v);
+  }
+  /** A well or substrate tie: diffusion, its implant, a contact and a via 1, centred on (x, y). Returns the diffusion. */
+  tap(x: number, y: number, implant: LayerName, net: string, role: "tap" | "guard" = "tap", via = true) {
+    const lam = this.lam;
+    const cut = this.rules.cutSize?.CONT ?? 2 * lam;
+    const hw = 2 * lam, hh = Math.max(2 * lam, Math.ceil((cut / 2 + this.enc("CONT", "DIFF", lam, "tap")) / 10) * 10);
+    const d = this.r("DIFF", x - hw, y - hh, x + hw, y + hh, net, role);
+    const e = this.enc("DIFF", implant, 2 * lam, "tap");
+    this.r(implant, d.x1 - e, d.y1 - e, d.x2 + e, d.y2 + e, undefined, "implant");
+    this.contactPad(x, y, net);
+    if (via) this.via1(x, y, net);
+    return d;
   }
   /** A column of contacts (or vias) inside a box, keeping the enclosure. */
   cuts(layer: LayerName, b: Box, net?: string) {
@@ -461,9 +554,10 @@ function guardRing(g: Builder, kind: "nmos" | "pmos", net: string, devices: stri
  * gates are tied by poly bars (above for the first gate net, below for the second); drains
  * run on metal-2 buses; every net leaves on its own metal-2 riser at the top edge.
  */
-function mosStrip(lam: number, specs: MosSpec[], order: number[], opts: { dummies: boolean; guard: boolean }): Unit {
+function mosStrip(rules: DrcRules, specs: MosSpec[], order: number[], opts: { dummies: boolean; guard: boolean }): Unit {
   const first = specs[0];
-  const g = new Builder(lam, specs.length === 1 ? first.id : undefined);
+  const lam = rules.lambda;
+  const g = new Builder(rules, specs.length === 1 ? first.id : undefined);
   const kind = first.kind;
   const L = first.L, h = first.wf;
   const sdW = 6 * lam;
@@ -491,7 +585,7 @@ function mosStrip(lam: number, specs: MosSpec[], order: number[], opts: { dummie
   }
 
   // Diffusion height: fit the contacts and the drain buses (dogbone pads when narrow).
-  const need = drains.length > 1 ? 14 * lam : 6 * lam;
+  const need = rules.source === "pdk" ? Math.ceil(((rules.cutSize?.CONT ?? 2 * lam) + 2 * g.enc("CONT", "DIFF", 0)) / 10) * 10 : 6 * lam;
   const ov = h >= need ? 0 : ceil5((need - h) / 2);
   const yBot = -ov, yTop = h + ov;
 
@@ -510,7 +604,7 @@ function mosStrip(lam: number, specs: MosSpec[], order: number[], opts: { dummie
         x += L;
       }
     });
-    g.r("DIFF", x0, 0, x, h, undefined, "channel");
+    g.r("DIFF", x0, 0, x, h, undefined, "channel", first.id);
     x += 3 * lam;
   });
   const Xl = 0, Xr = x - 3 * lam;
@@ -518,9 +612,11 @@ function mosStrip(lam: number, specs: MosSpec[], order: number[], opts: { dummie
   const gap = gates.length > 1 ? 5 * lam : 3 * lam;
   const bar0 = { y1: yTop + gap, y2: yTop + gap + 4 * lam };
   const bar1 = { y1: yBot - gap - 4 * lam, y2: yBot - gap };
-  const railY2 = (gates.length > 1 ? bar1.y1 : yBot) - 3 * lam;
+  // Drain buses: one drain runs across the diffusion; two run above and below it, so the
+  // diffusion keeps its drawn width (no widened source/drain beside a gate).
+  const busY = drains.length > 1 ? [yTop + 3 * lam, yBot - 3 * lam] : [snap((yBot + yTop) / 2)];
+  const railY2 = Math.min((gates.length > 1 ? bar1.y1 : yBot) - 3 * lam, drains.length > 1 ? busY[1] - 5 * lam : Infinity);
   const railY1 = railY2 - 4 * lam;
-  const busY = drains.length > 1 ? [yBot + 3 * lam, yTop - 3 * lam] : [snap((yBot + yTop) / 2)];
 
   // S/D regions: pads, contacts, straps, bus vias
   const pinsFor = (net: string, role: "s" | "d" | "g" | "b") => specs.filter((sp) => sp[role] === net).map((sp) => ({ device: sp.id, pin: sp.pins[role] ?? role }));
@@ -534,8 +630,9 @@ function mosStrip(lam: number, specs: MosSpec[], order: number[], opts: { dummie
     const mid = (r.x1 + r.x2) / 2;
     g.cuts("CONT", { x1: mid - 2 * lam, y1: yBot, x2: mid + 2 * lam, y2: yTop }, r.net);
     const isSource = r.net === source;
-    g.r("MET1", mid - 2 * lam, isSource ? railY1 : yBot, mid + 2 * lam, yTop, r.net, "strap", dev);
     const k = drains.indexOf(r.net);
+    const two = !isSource && drains.length > 1;
+    g.r("MET1", mid - 2 * lam, isSource ? railY1 : two && k === 1 ? busY[1] - 2 * lam : yBot, mid + 2 * lam, two && k === 0 ? busY[0] + 2 * lam : yTop, r.net, "strap", dev);
     if (!isSource && k >= 0) {
       g.r("VIA1", mid - lam, busY[k] - lam, mid + lam, busY[k] + lam, r.net, "via", dev);
     }
@@ -594,21 +691,32 @@ function mosStrip(lam: number, specs: MosSpec[], order: number[], opts: { dummie
   }
 
   const imp: LayerName = kind === "nmos" ? "NIMP" : "PIMP";
-  g.r(imp, Xl - 2 * lam, yBot - 2 * lam, Xr + 2 * lam, yTop + 2 * lam, undefined, "implant");
+  const ie = g.enc("DIFF", imp, 2 * lam);
+  g.r(imp, Xl - ie, yBot - ie, Xr + ie, yTop + ie, undefined, "implant");
 
   const bulk = first.b;
   if (opts.guard) guardRing(g, kind, bulk, specs.map((s) => s.id));
   else {
-    const ty = snap(h / 2 - 2 * lam);
-    g.r("DIFF", rx, ty, rx + 4 * lam, ty + 4 * lam, bulk, "tap");
-    g.r(kind === "nmos" ? "PIMP" : "NIMP", rx - 2 * lam, ty - 2 * lam, rx + 6 * lam, ty + 6 * lam, undefined, "implant");
-    g.contactPad(rx + 2 * lam, ty + 2 * lam, bulk);
-    g.via1(rx + 2 * lam, ty + 2 * lam, bulk);
-    g.column(bulk, rx, ty, specs.map((s) => ({ device: s.id, pin: s.pins.b ?? "b" })));
+    const ty = snap(h / 2), tx = rx + 2 * lam;
+    const tieImp: LayerName = kind === "nmos" ? "PIMP" : "NIMP";
+    g.tap(tx, ty, tieImp, bulk);
+    let colY = ty - 2 * lam;
+    // Latch-up: a long strip whose far end is out of the end tie's reach gets a row of ties
+    // under its source rail, along its whole length, joined to the bulk riser.
+    const reach = tapDistanceFor(rules, kind === "pmos" ? "well" : "substrate", first.device)?.value;
+    const cut = rules.cutSize?.CONT ?? 2 * lam;
+    if (reach !== undefined && tx - cut / 2 - Xl > TIE_REACH_USE * reach) {
+      const sp = ceil5(Math.max(rules.minSpacing.MET1 ?? 3 * lam, 3 * lam));
+      const yc = snap(railY1 - sp - 2 * lam);
+      tieRow(g, Xl, tx + 2 * lam, yc, tieImp, bulk);
+      g.via1(tx, yc, bulk);
+      colY = yc - 2 * lam;
+    }
+    g.column(bulk, rx, colY, specs.map((s) => ({ device: s.id, pin: s.pins.b ?? "b" })));
   }
   if (kind === "pmos") {
     const diff = bboxOf(g.shapes.filter((s) => s.layer === "DIFF"));
-    const wb = grow(diff, 5 * lam);
+    const wb = grow(diff, Math.max(g.enc("DIFF", "NWELL", 5 * lam, "pmos"), ceil5(rules.deviceWell?.[first.device] ?? 0)));
     g.r("NWELL", wb.x1, wb.y1, wb.x2, wb.y2, bulk, "well");
   }
 
@@ -631,18 +739,52 @@ function mosStrip(lam: number, specs: MosSpec[], order: number[], opts: { dummie
   return unit;
 }
 
+/** Ties are added when a strip would use more than this share of the PDK's tap distance (a margin for rounding). */
+export const TIE_REACH_USE = 0.8;
+
+/**
+ * A well or substrate tie centred on (x, y): diffusion, its implant (returned apart, so a
+ * caller can keep other implants off it), a contact and a metal-1 pad. For layouts drawn
+ * outside the device generator (the digital flow's tap cells).
+ */
+export function tieShapes(rules: DrcRules, x: number, y: number, implant: LayerName, net: string, device?: string): { shapes: LayoutRect[]; implant: Box } {
+  const g = new Builder(rules, device);
+  g.tap(x, y, implant, net, "tap", false);
+  return { shapes: g.shapes, implant: bboxOf(g.shapes.filter((s) => s.layer === implant)) };
+}
+
+/**
+ * A row of well or substrate ties centred on y = `yc` from x1 to x2: diffusion with its
+ * implant, contacts along it at the contact pitch (each end kept the tie enclosure in), and a
+ * metal-1 strap over them.
+ */
+function tieRow(g: Builder, x1: number, x2: number, yc: number, implant: LayerName, net: string) {
+  const lam = g.lam;
+  const rules = g.rules;
+  const cut = rules.cutSize?.CONT ?? 2 * lam;
+  const hh = Math.max(2 * lam, Math.ceil((cut / 2 + g.enc("CONT", "DIFF", lam, "tap")) / 10) * 10);
+  g.r("DIFF", x1, yc - hh, x2, yc + hh, net, "tap");
+  const e = g.enc("DIFF", implant, 2 * lam, "tap");
+  g.r(implant, x1 - e, yc - hh - e, x2 + e, yc + hh + e, undefined, "implant");
+  const m = g.enc("CONT", "DIFF", lam, "tap");
+  const pitch = Math.max(4 * lam, ceil5(cut + (rules.minSpacing.CONT ?? 2 * lam)));
+  for (let x = x1 + m + cut / 2; x + cut / 2 <= x2 - m; x += pitch) {
+    const c = snap(x);
+    g.r("CONT", c - lam, yc - lam, c + lam, yc + lam, net, "contact");
+  }
+  g.r("MET1", x1, yc - 2 * lam, x2, yc + 2 * lam, net, "strap");
+}
+
 /** A tap to the substrate (for three- and four-terminal passives and bipolars). */
 function substrateTap(g: Builder, x: number, y: number, net: string, device: string, pin: string) {
   const lam = g.lam;
-  g.r("DIFF", x, y, x + 4 * lam, y + 4 * lam, net, "tap");
-  g.r("PIMP", x - 2 * lam, y - 2 * lam, x + 6 * lam, y + 6 * lam, undefined, "implant");
-  g.contactPad(x + 2 * lam, y + 2 * lam, net);
-  g.via1(x + 2 * lam, y + 2 * lam, net);
+  g.tap(x + 2 * lam, y + 2 * lam, "PIMP", net);
   g.column(net, x, y, [{ device, pin }]);
 }
 
-function resistorUnit(lam: number, id: string, dev: PdkDevice, nets: Record<string, string>, wNm: number, lNm: number, p: Record<string, number>): Unit {
-  const g = new Builder(lam, id);
+function resistorUnit(rules: DrcRules, id: string, dev: PdkDevice, nets: Record<string, string>, wNm: number, lNm: number, p: Record<string, number>): Unit {
+  const g = new Builder(rules, id);
+  const lam = rules.lambda;
   const plus = pinOfRole(dev, "plus")!, minus = pinOfRole(dev, "minus")!, sub = pinOfRole(dev, "substrate");
   const hh = Math.max(wNm, 4 * lam), hw = 4 * lam;
   const by1 = snap((hh - wNm) / 2), by2 = by1 + wNm;
@@ -661,8 +803,9 @@ function resistorUnit(lam: number, id: string, dev: PdkDevice, nets: Record<stri
   return u;
 }
 
-function capacitorUnit(lam: number, id: string, dev: PdkDevice, nets: Record<string, string>, wNm: number, lNm: number, p: Record<string, number>): Unit {
-  const g = new Builder(lam, id);
+function capacitorUnit(rules: DrcRules, id: string, dev: PdkDevice, nets: Record<string, string>, wNm: number, lNm: number, p: Record<string, number>): Unit {
+  const g = new Builder(rules, id);
+  const lam = rules.lambda;
   const plus = pinOfRole(dev, "plus")!, minus = pinOfRole(dev, "minus")!, sub = pinOfRole(dev, "substrate");
   const W = Math.max(wNm, 4 * lam), H = Math.max(lNm, 4 * lam);
   // bottom plate (minus) on metal 2, MIM, top plate (plus) on metal 3
@@ -682,8 +825,9 @@ function capacitorUnit(lam: number, id: string, dev: PdkDevice, nets: Record<str
   return u;
 }
 
-function diodeUnit(lam: number, id: string, dev: PdkDevice, nets: Record<string, string>, wNm: number, lNm: number, p: Record<string, number>): Unit {
-  const g = new Builder(lam, id);
+function diodeUnit(rules: DrcRules, id: string, dev: PdkDevice, nets: Record<string, string>, wNm: number, lNm: number, p: Record<string, number>): Unit {
+  const g = new Builder(rules, id);
+  const lam = rules.lambda;
   const an = pinOfRole(dev, "anode")!, ca = pinOfRole(dev, "cathode")!;
   const W = Math.max(wNm, 4 * lam), H = Math.max(lNm, 4 * lam);
   g.r("DIFF", 0, 0, W, H, nets[an], "sd");
@@ -695,19 +839,23 @@ function diodeUnit(lam: number, id: string, dev: PdkDevice, nets: Record<string,
   g.r("NIMP", kx - 2 * lam, -2 * lam, kx + 6 * lam, H + 2 * lam, undefined, "implant");
   g.cuts("CONT", { x1: kx, y1: 0, x2: kx + 4 * lam, y2: H }, nets[ca]);
   g.r("MET1", kx, 0, kx + 4 * lam, H, nets[ca], "strap");
-  g.r("DIODE", -lam, -lam, kx + 5 * lam, H + lam, undefined, "marker");
+  // A three-terminal diode (an ESD diode's other rail) gets a tie of its own, inside the marker.
+  const sub = pinOfRole(dev, "substrate");
+  g.r("DIODE", -lam, -lam, sub ? kx + 20 * lam : kx + 5 * lam, H + lam, undefined, "marker");
   const vy = snap(H / 2);
   g.via1(snap(W / 2), vy, nets[an]);
   g.via1(kx + 2 * lam, vy, nets[ca]);
   g.column(nets[an], snap(W / 2) - 2 * lam, vy - 2 * lam, [{ device: id, pin: an }]);
   g.column(nets[ca], kx, vy - 2 * lam, [{ device: id, pin: ca }]);
+  if (sub) substrateTap(g, kx + 12 * lam, vy - 2 * lam, nets[sub], id, sub);
   const u = g.finish([]);
   u.devices = [{ id, kind: "diode", device: dev.id, w: W / 1000, l: H / 1000, fingers: 1, m: p.m ?? 1, nets, bbox: bboxOf(u.shapes) }];
   return u;
 }
 
-function bipolarUnit(lam: number, id: string, dev: PdkDevice, nets: Record<string, string>, p: Record<string, number>): Unit {
-  const g = new Builder(lam, id);
+function bipolarUnit(rules: DrcRules, id: string, dev: PdkDevice, nets: Record<string, string>, p: Record<string, number>): Unit {
+  const g = new Builder(rules, id);
+  const lam = rules.lambda;
   const npn = dev.kind === "npn";
   const roles: PinRole[] = ["emitter", "base", "collector"];
   const S = 8 * lam;
@@ -752,7 +900,8 @@ export interface LayoutEnv {
   pdk: Pdk;
 }
 
-function mosSpec(pdk: Pdk, inst: DeviceInstance, dev: PdkDevice, lam: number): MosSpec {
+function mosSpec(pdk: Pdk, inst: DeviceInstance, dev: PdkDevice, rules: DrcRules): MosSpec {
+  const lam = rules.lambda;
   const p = paramsOf(dev, inst);
   const fk = fingerKey(dev);
   const m = Math.max(1, Math.round(p.m ?? 1));
@@ -770,8 +919,8 @@ function mosSpec(pdk: Pdk, inst: DeviceInstance, dev: PdkDevice, lam: number): M
     b: net(pins.b) || (dev.kind === "nmos" ? "0" : ""),
     pins,
     nf,
-    wf: Math.max(snap((wUm * 1000) / (nf / m)), 3 * lam),
-    L: Math.max(snap(lUm * 1000), 2 * lam),
+    wf: Math.max(snap((wUm * 1000) / (nf / m)), rules.source === "pdk" ? rules.minWidth.DIFF ?? 3 * lam : 3 * lam),
+    L: Math.max(snap(lUm * 1000), rules.source === "pdk" ? rules.minWidth.POLY ?? 2 * lam : 2 * lam),
     wUm,
     lUm,
     m,
@@ -829,13 +978,13 @@ export function generateLayoutFromCell(circuit: Circuit, env: LayoutEnv, opts: G
   const notes: string[] = [];
   const mos: MosSpec[] = [];
   const others: { inst: DeviceInstance; dev: PdkDevice }[] = [];
+  const scope = chipScope(circuit);
+  for (const p of scope.chip) notes.push(`${p.id}: no physical layout (${p.what} inside the cell; the chip needs a real one)`);
+  for (const p of scope.testbench) notes.push(`${p.id}: no physical layout (${p.what}, testbench)`);
   for (const inst of circuit.instances) {
-    if (!("device" in inst)) {
-      if ("source" in inst || "passive" in inst || "block" in inst) notes.push(`${inst.id}: no physical layout (ideal or hierarchical part)`);
-      continue;
-    }
+    if (!("device" in inst)) continue;
     const dev = findDevice(pdk, inst.device);
-    if (dev.kind === "nmos" || dev.kind === "pmos") mos.push(mosSpec(pdk, inst, dev, lam));
+    if (dev.kind === "nmos" || dev.kind === "pmos") mos.push(mosSpec(pdk, inst, dev, rules));
     else others.push({ inst, dev });
   }
 
@@ -844,13 +993,13 @@ export function generateLayoutFromCell(circuit: Circuit, env: LayoutEnv, opts: G
   const paired = new Set<string>();
   if (opts.matchPairs) {
     for (const [a, b] of findPairs(mos)) {
-      units.push(mosStrip(lam, [a, b], pairOrder(a.nf, style), { dummies: !!opts.addDummies, guard: !!opts.guardRings }));
+      units.push(mosStrip(rules, [a, b], pairOrder(a.nf, style), { dummies: !!opts.addDummies, guard: !!opts.guardRings }));
       paired.add(a.id);
       paired.add(b.id);
     }
   }
   const rest = mos.filter((s) => !paired.has(s.id)).sort((a, b) => (a.kind === b.kind ? 0 : a.kind === "pmos" ? -1 : 1));
-  for (const sp of rest) units.push(mosStrip(lam, [sp], Array(sp.nf).fill(0), { dummies: !!opts.addDummies, guard: !!opts.guardRings }));
+  for (const sp of rest) units.push(mosStrip(rules, [sp], Array(sp.nf).fill(0), { dummies: !!opts.addDummies, guard: !!opts.guardRings }));
   for (const { inst, dev } of others) {
     const p = paramsOf(dev, inst);
     const nets = Object.fromEntries(dev.pins.map((pin) => [pin.name, inst.conn[pin.name] ?? (pin.role === "substrate" ? circuit.ground : "")]));
@@ -858,10 +1007,10 @@ export function generateLayoutFromCell(circuit: Circuit, env: LayoutEnv, opts: G
     const wNm = Math.max(snap((p.w ?? 1) * 1000), 2 * lam), lNm = Math.max(snap((p.l ?? 1) * 1000), 2 * lam);
     for (let k = 0; k < m; k++) {
       const unitId = inst.id;
-      if (dev.kind === "resistor") units.push(resistorUnit(lam, unitId, dev, nets, wNm, lNm, p));
-      else if (dev.kind === "capacitor") units.push(capacitorUnit(lam, unitId, dev, nets, wNm, lNm, p));
-      else if (dev.kind === "diode") units.push(diodeUnit(lam, unitId, dev, nets, wNm, lNm, p));
-      else units.push(bipolarUnit(lam, unitId, dev, nets, p));
+      if (dev.kind === "resistor") units.push(resistorUnit(rules, unitId, dev, nets, wNm, lNm, p));
+      else if (dev.kind === "capacitor") units.push(capacitorUnit(rules, unitId, dev, nets, wNm, lNm, p));
+      else if (dev.kind === "diode") units.push(diodeUnit(rules, unitId, dev, nets, wNm, lNm, p));
+      else units.push(bipolarUnit(rules, unitId, dev, nets, p));
     }
   }
 
@@ -884,7 +1033,11 @@ export function generateLayoutFromCell(circuit: Circuit, env: LayoutEnv, opts: G
       }
       devices.push({ ...d, bbox: mv(d.bbox) });
     }
-    cursor = bb.x2 + dx + 10 * lam;
+    // Two wells on different nets need the well spacing between them.
+    const next = units[units.indexOf(u) + 1];
+    const wells = u.shapes.some((s) => s.layer === "NWELL") && !!next?.shapes.some((s) => s.layer === "NWELL");
+    const wellGap = wells ? Math.max(rules.minSpacing.NWELL ?? 0, ...[...u.devices, ...next!.devices].map((d) => rules.deviceWellSpacing?.[d.device] ?? 0)) : 0;
+    cursor = bb.x2 + dx + Math.max(10 * lam, ceil5(wellGap));
   }
 
   const terminals: LayoutTerminal[] = [];
@@ -910,7 +1063,7 @@ export function generateLayoutFromCell(circuit: Circuit, env: LayoutEnv, opts: G
       for (const c of sp.cs) {
         const mid = (c.x1 + c.x2) / 2;
         shapes.push({ id: newShapeId(), layer: "MET2", x1: c.x1, y1: 0, x2: c.x2, y2: ty + 4 * lam, net: sp.net, role: "route" });
-        shapes.push({ id: newShapeId(), layer: "VIA2", x1: mid - lam, y1: ty + lam, x2: mid + lam, y2: ty + 3 * lam, net: sp.net, role: "via" });
+        shapes.push({ id: newShapeId(), layer: "VIA2", ...cutBox(rules, "VIA2", { x1: mid - lam, y1: ty + lam, x2: mid + lam, y2: ty + 3 * lam }), net: sp.net, role: "via" });
       }
     }
   }
@@ -1170,8 +1323,10 @@ export function extractLayout(layout: LayoutCell): Extraction {
   let di = 0, qi = 0;
   for (const mk of of("DIODE")) {
     const ds = pieces.filter((p) => p.layer === "DIFF" && inside(p, mk));
-    const an = ds.find((p) => isP(p)), ca = ds.find((p) => !isP(p));
-    devices.push({ id: mk.device ?? `D${++di}`, kind: "diode", w: an ? (an.x2 - an.x1) / 1000 : 0, l: an ? (an.y2 - an.y1) / 1000 : 0, fingers: 1, m: 1, terms: { anode: netOf(an), cathode: netOf(ca) }, bbox: mk, ...(mk.device ? { tag: mk.device } : {}) });
+    // A tie inside the marker is the third terminal of a three-terminal (ESD) diode.
+    const tie = ds.find((p) => p.shape.role === "tap");
+    const an = ds.find((p) => isP(p) && p !== tie), ca = ds.find((p) => !isP(p) && p !== tie);
+    devices.push({ id: mk.device ?? `D${++di}`, kind: "diode", w: an ? (an.x2 - an.x1) / 1000 : 0, l: an ? (an.y2 - an.y1) / 1000 : 0, fingers: 1, m: 1, terms: { anode: netOf(an), cathode: netOf(ca), ...(tie ? { substrate: netOf(tie) } : {}) }, bbox: mk, ...(mk.device ? { tag: mk.device } : {}) });
   }
   for (const mk of of("BJT")) {
     const ds = pieces.filter((p) => p.layer === "DIFF" && inside(p, mk)).sort((a, b) => a.x1 - b.x1);
@@ -1336,7 +1491,7 @@ export function computeRatsnest(layout: LayoutCell, extraction: Extraction = ext
 
 export interface DrcViolation {
   id: string;
-  rule: "width" | "spacing" | "enclosure" | "area";
+  rule: "width" | "spacing" | "enclosure" | "area" | "tap-distance";
   layer: LayerName;
   bbox: Box;
   /** Measured and required values (nm, or nm^2 for area). */
@@ -1424,18 +1579,84 @@ export function runDrc(layout: LayoutCell, rules: DrcRules = layout.rules, opts:
   }
   // enclosure
   const polys = idx("POLY"), pimps = idx("PIMP");
+  const isTie = (s: LayoutRect) => (s.layer === "DIFF" ? s.role === "tap" || s.role === "guard" : idx("DIFF").query(s).some((d) => (d.role === "tap" || d.role === "guard") && overlaps(d, s)));
   for (const rule of rules.minEnclosure) {
     for (const s of byLayer.get(rule.inner) ?? []) {
       if (!inRegion(s)) continue;
       if (rule.only === "pmos" && !isPmosDiff(s, polys, pimps)) continue;
-      const need = grow(s, rule.value);
-      const cover = rule.outer.flatMap((l) => idx(l).query(need));
-      if (covered(need, cover)) continue;
-      // how much enclosure there actually is (0 when not covered at all)
-      let got = 0;
-      for (let e = rule.value - 5; e >= 0; e -= 5) if (covered(grow(s, e), cover)) { got = e; break; }
+      if (rule.only === "tap" && !isTie(s)) continue;
+      if (rule.where && !idx(rule.where).query(s).some((o) => overlaps(o, s))) continue;
+      const ends = rule.ends ?? rule.value;
+      const reach = Math.max(rule.value, ends);
+      const cover = rule.outer.flatMap((l) => idx(l).query(grow(s, reach)));
+      const wide = (ex: number, ey: number): Box => ({ x1: s.x1 - ex, y1: s.y1 - ey, x2: s.x2 + ex, y2: s.y2 + ey });
       const outerNames = rule.outer.map((l) => LAYER[l].label.toLowerCase()).join(" or ");
-      push({ rule: "enclosure", layer: rule.inner, bbox: { x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2 }, value: got, required: rule.value, shapes: [s.id], message: `${rule.note}: ${LAYER[rule.inner].label} needs ${um(rule.value)} of ${outerNames} around it${covered(s, cover) ? ` (has ${um(got)})` : " (it is not covered)"}.`, fix: `Extend the ${outerNames} so it reaches ${um(rule.value)} beyond every edge of this ${LAYER[rule.inner].label.toLowerCase()}.` });
+      if (!covered(grow(s, rule.value), cover)) {
+        // how much enclosure there actually is (0 when not covered at all)
+        let got = 0;
+        for (let e = rule.value - 5; e >= 0; e -= 5) if (covered(grow(s, e), cover)) { got = e; break; }
+        push({ rule: "enclosure", layer: rule.inner, bbox: { x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2 }, value: got, required: rule.value, shapes: [s.id], message: `${rule.note}: ${LAYER[rule.inner].label} needs ${um(rule.value)} of ${outerNames} around it${covered(s, cover) ? ` (has ${um(got)})` : " (it is not covered)"}.`, fix: `Extend the ${outerNames} so it reaches ${um(rule.value)} beyond every edge of this ${LAYER[rule.inner].label.toLowerCase()}.` });
+      } else if (ends > rule.value && !covered(wide(ends, rule.value), cover) && !covered(wide(rule.value, ends), cover)) {
+        push({ rule: "enclosure", layer: rule.inner, bbox: { x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2 }, value: rule.value, required: ends, shapes: [s.id], message: `${rule.note}: ${LAYER[rule.inner].label} needs ${um(ends)} of ${outerNames} on two opposite sides (${um(rule.value)} on the others).`, fix: `Extend the ${outerNames} to ${um(ends)} past this ${LAYER[rule.inner].label.toLowerCase()} on its left and right, or above and below it.` });
+      }
+    }
+  }
+  // latch-up: every transistor diffusion within reach of a tie of its own well (or of the substrate)
+  if (rules.tapDistance?.length) {
+    const diffs = byLayer.get("DIFF") ?? [];
+    const wells = byLayer.get("NWELL") ?? [];
+    const wix = idx("NWELL");
+    const wuf = new UnionFind();
+    const wid = new Map<LayoutRect, number>();
+    for (const w of wells) wid.set(w, wuf.make());
+    for (const a of wells) for (const b of wix.query(a)) if (a !== b && touches(a, b)) wuf.union(wid.get(a)!, wid.get(b)!);
+    /** The N-well island a shape sits in (by its centre), or -1 outside every well. */
+    const wellOf = (s: Box) => {
+      const w = wix.query(s).find((o) => contains(o, cx(s), cy(s)));
+      return w ? wuf.find(wid.get(w)!) : -1;
+    };
+    const cuts = idx("CONT");
+    const tieCuts: (Box & { well: number })[] = [];
+    for (const d of diffs) if (isTie(d)) for (const c of cuts.query(d)) if (overlaps(c, d)) tieCuts.push({ x1: c.x1, y1: c.y1, x2: c.x2, y2: c.y2, well: wellOf(d) });
+    const tix = new SpatialIndex(tieCuts);
+    const deviceOf = new Map(layout.devices.map((d) => [d.id, d]));
+    for (const s of diffs) {
+      if (!inRegion(s) || isTie(s)) continue;
+      // Transistor diffusion only: a MOS device's shapes, or (drawn by hand) diffusion under a gate.
+      const owner = s.device ? deviceOf.get(s.device) : undefined;
+      if (owner ? owner.kind !== "nmos" && owner.kind !== "pmos" : s.role !== "channel" && s.role !== "sd" && !polys.query(s).some((p) => overlaps(p, s))) continue;
+      const well = wellOf(s);
+      const tie = well >= 0 ? "well" : "substrate";
+      const rule = tapDistanceFor(rules, tie, owner?.device);
+      if (!rule) continue;
+      const near = tix.query(grow(s, rule.value)).filter((c) => c.well === well);
+      let rest: Box[] = [s];
+      for (const c of near) rest = rest.flatMap((r) => subtract(r, grow(c, rule.value)));
+      rest = rest.filter((r) => r.x2 > r.x1 && r.y2 > r.y1);
+      if (!rest.length) continue;
+      const far = bboxOf(rest);
+      // Square distance from the uncovered part's farthest corner to the nearest tie of the same well.
+      const corners = [[far.x1, far.y1], [far.x1, far.y2], [far.x2, far.y1], [far.x2, far.y2]];
+      let d = Infinity;
+      for (const c of tieCuts) {
+        if (c.well !== well) continue;
+        const reach = Math.max(...corners.map(([x, y]) => Math.max(Math.max(0, c.x1 - x, x - c.x2), Math.max(0, c.y1 - y, y - c.y2))));
+        d = Math.min(d, reach);
+      }
+      const what = tie === "well" ? "P-diffusion" : "N-diffusion";
+      const tieName = tie === "well" ? "N-well tap" : "substrate tap";
+      push({
+        rule: "tap-distance",
+        layer: "DIFF",
+        bbox: far,
+        value: Number.isFinite(d) ? Math.round(d) : 0,
+        required: rule.value,
+        shapes: [s.id],
+        message: Number.isFinite(d)
+          ? `${rule.note}: this ${what} reaches ${um(Math.round(d))} from the nearest ${tieName}; the most allowed is ${um(rule.value)}.`
+          : `${rule.note}: this ${what} has no ${tieName} ${tie === "well" ? "in its N-well" : "anywhere"}.`,
+        fix: `Add a ${tieName} within ${um(rule.value)} of this diffusion (a row of ties along the device, or a guard ring), or split the device into shorter rows with ties between them.`,
+      });
     }
   }
   // area of connected same-layer groups
@@ -1485,6 +1706,30 @@ export interface LvsReport {
   summary: string;
   counts: { schematicDevices: number; layoutDevices: number; schematicNets: number; layoutNets: number };
   extraction: Extraction;
+  /**
+   * "clean": the layout is the whole chip schematic. "incomplete": every laid-out device
+   * matches, but parts inside the cell (ideal R, C, L, op-amps...) have no layout, so the chip
+   * would lack them. "mismatch": the devices or nets differ. `clean` is true only for "clean".
+   */
+  verdict: "clean" | "incomplete" | "mismatch";
+  /** The devices that were laid out match (the comparison without the parts that have no layout). */
+  devicesMatch: boolean;
+  /** Schematic parts with no layout: those the chip needs, and the testbench around it. */
+  unlaid: ChipScope;
+}
+
+/** How a verdict is shown: badge text, a short status, and its tone. */
+export function lvsVerdictText(r: Pick<LvsReport, "verdict" | "unlaid">): { badge: string; status: string; tone: "good" | "warn" | "bad" } {
+  if (r.verdict === "clean") return { badge: "LVS clean", status: "LVS match", tone: "good" };
+  if (r.verdict === "mismatch") return { badge: "LVS mismatch", status: "LVS mismatch", tone: "bad" };
+  const n = r.unlaid.chip.length;
+  return { badge: "LVS incomplete", status: `LVS: ${n} part${n > 1 ? "s" : ""} without layout`, tone: "warn" };
+}
+
+/** Ideal parts the PDK has devices for, to name in the fix. */
+export function replacementDevices(pdk: Pdk): NonNullable<ChipScopeOptions["replacements"]> {
+  const of = (kind: string) => pdk.devices.filter((d) => d.kind === kind).map((d) => d.id);
+  return { resistor: of("resistor"), capacitor: of("capacitor"), inductor: of("inductor") };
 }
 
 /** The PDK devices of a circuit as LVS sees them (parallel devices combined). */
@@ -1500,7 +1745,7 @@ export function schematicDevices(circuit: Circuit, pdk: Pdk): LvsDevice[] {
     if (dev.kind === "nmos" || dev.kind === "pmos") {
       const fk = fingerKey(dev);
       out.push({ id: inst.id, kind: dev.kind, device: dev.id, w: (p.w ?? 1) * m, l: p.l ?? 0, fingers: Math.max(1, Math.round(fk ? p[fk] : 1)) * m, m: 1, terms });
-    } else out.push({ id: inst.id, kind: dev.kind, device: dev.id, w: p.w ?? 0, l: p.l ?? 0, fingers: 1, m, terms });
+    } else out.push({ id: inst.id, kind: dev.kind, device: dev.id, w: p.w ?? (dev.kind === "diode" ? 1 : 0), l: p.l ?? (dev.kind === "diode" ? 1 : 0), fingers: 1, m, terms }); // a fixed-size diode is drawn 1 x 1 um
   }
   return out;
 }
@@ -1542,6 +1787,8 @@ function closeEnough(a: number, b: number) {
  * them with the circuit's PDK devices (device type, W, L, fingers, multiplier, and the net
  * on every terminal).
  */
+const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
+
 export function runLvs(circuit: Circuit, layout: LayoutCell, env: LayoutEnv): LvsReport {
   const ex = extractLayout(layout);
   const sch = schematicDevices(circuit, env.pdk);
@@ -1628,21 +1875,35 @@ export function runLvs(circuit: Circuit, layout: LayoutCell, env: LayoutEnv): Lv
 
   const missing = [...freeS];
   const extra = [...freeL];
-  const clean = !missing.length && !extra.length && !params.length && !netMis.length;
+  const devicesMatch = !missing.length && !extra.length && !params.length && !netMis.length;
+  const unlaid = chipScope(circuit, { replacements: replacementDevices(env.pdk) });
+  const verdict = !devicesMatch ? "mismatch" : unlaid.chip.length ? "incomplete" : "clean";
+  const clean = verdict === "clean";
   const parts: string[] = [];
   parts.push(`${matched.length} of ${sch.length} schematic devices matched`);
   if (missing.length) parts.push(`${missing.length} missing in layout (${missing.map((d) => d.id).join(", ")})`);
   if (extra.length) parts.push(`${extra.length} extra in layout`);
   if (params.length) parts.push(`${params.length} parameter mismatch${params.length > 1 ? "es" : ""}`);
   if (netMis.length) parts.push(`${netMis.length} net problem${netMis.length > 1 ? "s" : ""}`);
+  if (unlaid.chip.length) parts.push(`${unlaid.chip.length} schematic part${unlaid.chip.length > 1 ? "s" : ""} inside the cell with no layout (${listIds(unlaid.chip)})`);
+  const n = unlaid.chip.length;
+  const summary =
+    verdict === "clean"
+      ? `LVS clean: ${count(sch.length, "device")} and ${count(schNets.size, "net")} match.`
+      : verdict === "incomplete"
+        ? `Laid-out devices match (${count(sch.length, "device")}, ${count(schNets.size, "net")}), but ${n} schematic part${n > 1 ? "s" : ""} inside the cell ${n > 1 ? "have" : "has"} no layout: ${listIds(unlaid.chip)}. Replace ${n > 1 ? "them" : "it"} with PDK devices, or mark ${n > 1 ? "them" : "it"} off-chip if ${n > 1 ? "they are" : "it is"} part of the testbench.`
+        : parts.join("; ") + ".";
   return {
     clean,
+    verdict,
+    devicesMatch,
+    unlaid,
     matchedDevices: matched,
     missingInLayout: missing,
     extraInLayout: extra,
     paramMismatches: params,
     netMismatches: netMis,
-    summary: clean ? `LVS clean: ${sch.length} devices and ${schNets.size} nets match.` : parts.join("; ") + ".",
+    summary,
     counts: { schematicDevices: sch.length, layoutDevices: lay.length, schematicNets: schNets.size, layoutNets: ex.nets.length },
     extraction: ex,
   };
@@ -1651,28 +1912,116 @@ export function runLvs(circuit: Circuit, layout: LayoutCell, env: LayoutEnv): Lv
 // ---------- GDSII ----------
 
 export interface GdsExportOptions {
-  /** Per-layer GDS numbers, e.g. from a PDK package's layer map. */
+  /**
+   * The PDK the layout was drawn for. Its `layout` section gives the mask layers: real GDS
+   * numbers, pin and label purposes, tie diffusion, and the layers derived at export.
+   * Without it the placeholder numbers of `LAYERS` are written.
+   */
+  pdk?: Pdk;
+  /** Per-layer GDS numbers; overrides the PDK's. */
   layerMap?: Partial<Record<LayerName, { layer: number; datatype: number; pinDatatype?: number; textType?: number }>>;
   libName?: string;
-  /** Leave out marker layers (RES/MIM/... are kept; only BOUNDARY is dropped). */
+  /** Leave out the cell boundary. */
   dropBoundary?: boolean;
 }
 
-/** A layout cell as a GDS library (1 nm database unit, 1 µm user unit). */
+const isTieRole = (role: LayoutRect["role"]) => role === "tap" || role === "guard";
+
+/**
+ * The mask layer a layout shape is written to: the PDK's name and GDS numbers, or null when
+ * the PDK has no mask for that layer (an implant the process does not draw, a marker).
+ * A package without a `layout` section gets the placeholder numbers.
+ */
+export function maskLayer(pdk: Pdk | undefined, layer: LayerName, role?: LayoutRect["role"]): PdkMaskLayer | null {
+  const pl = pdk?.layout;
+  if (!pl) {
+    const d = LAYER[layer];
+    return { name: d.label, gds: [d.gds.layer, d.gds.datatype], pin: [d.gds.layer, d.pinDatatype], label: [d.gds.layer, d.textType] };
+  }
+  if (layer === "DIFF" && isTieRole(role) && pl.tap) return pl.tap;
+  return pl.layers[layer] ?? null;
+}
+
+/** "Metal 1 (li1)": the layout layer with the PDK's own name for it. */
+export function layerTitle(pdk: Pdk | undefined, layer: LayerName): string {
+  const m = pdk?.layout ? pdk.layout.layers[layer] : undefined;
+  return m ? `${LAYER[layer].label} (${m.name})` : LAYER[layer].label;
+}
+
+/** Boxes closer than `gap` become one box (their bounding box), until none are. */
+function mergeClose(boxes: Box[], gap: number): Box[] {
+  const out = boxes.map((b) => ({ ...b }));
+  for (let changed = true; changed; ) {
+    changed = false;
+    outer: for (let i = 0; i < out.length; i++)
+      for (let j = i + 1; j < out.length; j++) {
+        const a = out[i], b = out[j];
+        const dx = Math.max(a.x1, b.x1) - Math.min(a.x2, b.x2), dy = Math.max(a.y1, b.y1) - Math.min(a.y2, b.y2);
+        if (dx >= gap || dy >= gap) continue;
+        out[i] = bboxOf([a, b]);
+        out.splice(j, 1);
+        changed = true;
+        break outer;
+      }
+  }
+  return out;
+}
+
+/** Mask shapes a PDK asks for beyond the drawn ones: derived layers and per-device layers. */
+export function derivedMaskShapes(layout: LayoutCell, pl: PdkLayout): { name: string; layer: number; datatype: number; box: Box }[] {
+  const out: { name: string; layer: number; datatype: number; box: Box }[] = [];
+  for (const d of pl.derived ?? []) {
+    if (!isLayer(d.from)) continue;
+    const over = d.over && isLayer(d.over) ? new SpatialIndex(layout.shapes.filter((s) => s.layer === d.over)) : null;
+    const src = layout.shapes.filter((s) => s.layer === d.from && (!over || over.query(s).some((o) => overlaps(o, s))));
+    for (const box of mergeClose(src.map((s) => grow(s, d.grow)), d.merge ?? 0)) out.push({ name: d.name, layer: d.gds[0], datatype: d.gds[1], box });
+  }
+  const seen = new Set<string>();
+  for (const dev of layout.devices) {
+    const extra = pl.devices?.[dev.device]?.layers;
+    if (!extra?.length) continue;
+    const ids = new Set([dev.id, ...(dev.matchedWith ? [dev.matchedWith] : [])]);
+    const active = layout.shapes.filter((s) => s.layer === "DIFF" && !isTieRole(s.role) && s.device !== undefined && ids.has(s.device));
+    if (!active.length) continue;
+    const bb = bboxOf(active);
+    const cell = bboxOf(layout.shapes.filter((s) => (s.layer === "DIFF" || s.layer === "NWELL" || s.layer === "POLY") && inside(s, dev.bbox)));
+    for (const l of extra) {
+      const box = grow(l.around === "cell" ? cell : bb, l.grow);
+      const key = `${l.gds[0]}/${l.gds[1]}:${box.x1},${box.y1},${box.x2},${box.y2}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ name: l.name, layer: l.gds[0], datatype: l.gds[1], box });
+    }
+  }
+  return out;
+}
+
+/** A layout cell as a GDS library (1 nm database unit, 1 µm user unit) on the PDK's mask layers. */
 export function layoutToGds(layout: LayoutCell, opts: GdsExportOptions = {}): GdsLibrary {
-  const map = (l: LayerName) => {
+  const pl = opts.pdk?.layout;
+  const map = (l: LayerName, role?: LayoutRect["role"]) => {
     const o = opts.layerMap?.[l];
-    const d = LAYER[l];
-    return { layer: o?.layer ?? d.gds.layer, datatype: o?.datatype ?? d.gds.datatype, pinDatatype: o?.pinDatatype ?? d.pinDatatype, textType: o?.textType ?? d.textType };
+    const m = maskLayer(opts.pdk, l, role);
+    if (o) return { layer: o.layer, datatype: o.datatype, pin: o.pinDatatype !== undefined ? [o.layer, o.pinDatatype] : m?.pin, label: o.textType !== undefined ? [o.layer, o.textType] : m?.label ?? m?.gds };
+    return m ? { layer: m.gds[0], datatype: m.gds[1], pin: m.pin, label: m.label ?? m.gds } : null;
   };
-  const cell: GdsCell = {
-    name: layout.name.replace(/[^A-Za-z0-9_$]/g, "_") || "top",
-    boxes: [
-      ...layout.shapes.filter((s) => !(opts.dropBoundary && s.layer === "BOUNDARY")).map((s) => ({ layer: map(s.layer).layer, datatype: map(s.layer).datatype, x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2 })),
-      ...layout.pins.map((p) => ({ layer: map(p.layer).layer, datatype: map(p.layer).pinDatatype, x1: p.x1, y1: p.y1, x2: p.x2, y2: p.y2 })),
-    ],
-    texts: layout.labels.map((t) => ({ layer: map(t.layer).layer, texttype: map(t.layer).textType, x: Math.round(t.x), y: Math.round(t.y), text: t.text })),
-  };
+  const boxes: GdsCell["boxes"] = [];
+  for (const s of layout.shapes) {
+    if (opts.dropBoundary && s.layer === "BOUNDARY") continue;
+    const m = map(s.layer, s.role);
+    if (m) boxes.push({ layer: m.layer, datatype: m.datatype, x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2 });
+  }
+  if (pl) for (const d of derivedMaskShapes(layout, pl)) boxes.push({ layer: d.layer, datatype: d.datatype, ...d.box });
+  for (const p of layout.pins) {
+    const m = map(p.layer);
+    if (m?.pin) boxes.push({ layer: m.pin[0], datatype: m.pin[1], x1: p.x1, y1: p.y1, x2: p.x2, y2: p.y2 });
+  }
+  const texts: GdsCell["texts"] = [];
+  for (const t of layout.labels) {
+    const m = map(t.layer);
+    if (m?.label) texts.push({ layer: m.label[0], texttype: m.label[1], x: Math.round(t.x), y: Math.round(t.y), text: t.text });
+  }
+  const cell: GdsCell = { name: layout.name.replace(/[^A-Za-z0-9_$]/g, "_") || "top", boxes, texts };
   return { name: opts.libName ?? `${cell.name}_lib`, userUnit: 0.001, dbUnit: 1e-9, cells: [cell] };
 }
 
@@ -1687,21 +2036,29 @@ export function gdsToLayout(bytes: Uint8Array, pdk: Pdk, opts: GdsExportOptions 
   const cell = lib.cells.find((c) => c.name === opts.cell) ?? lib.cells[lib.cells.length - 1];
   if (!cell) throw new Error("The GDS file has no cells");
   const scale = lib.dbUnit / 1e-9;
-  const lookup = (layer: number, datatype: number, kind: "shape" | "pin" | "text"): LayerName | undefined => {
-    for (const l of LAYERS) {
-      const o = opts.layerMap?.[l.name];
-      const g = o?.layer ?? l.gds.layer;
-      const dt = kind === "shape" ? o?.datatype ?? l.gds.datatype : kind === "pin" ? o?.pinDatatype ?? l.pinDatatype : o?.textType ?? l.textType;
-      if (g === layer && dt === datatype) return l.name;
-    }
-    return undefined;
-  };
+  const table = new Map<string, { layer: LayerName; tie?: boolean }>();
+  for (const l of LAYERS) {
+    const o = opts.layerMap?.[l.name];
+    const m = maskLayer(opts.pdk ?? pdk, l.name);
+    if (!m && !o) continue;
+    const g = o ? [o.layer, o.datatype] : m!.gds;
+    const pinOf = o?.pinDatatype !== undefined ? [o.layer, o.pinDatatype] : m?.pin;
+    const labelOf = o?.textType !== undefined ? [o.layer, o.textType] : m?.label ?? m?.gds;
+    table.set(`shape:${g[0]}/${g[1]}`, { layer: l.name });
+    if (pinOf) table.set(`pin:${pinOf[0]}/${pinOf[1]}`, { layer: l.name });
+    if (labelOf) table.set(`text:${labelOf[0]}/${labelOf[1]}`, { layer: l.name });
+  }
+  const tie = (opts.pdk ?? pdk).layout?.tap;
+  if (tie) table.set(`shape:${tie.gds[0]}/${tie.gds[1]}`, { layer: "DIFF", tie: true });
+  const find = (layer: number, datatype: number, kind: "shape" | "pin" | "text") => table.get(`${kind}:${layer}/${datatype}`);
+  const lookup = (layer: number, datatype: number, kind: "shape" | "pin" | "text"): LayerName | undefined => find(layer, datatype, kind)?.layer;
+  const tieRole = (layer: number, datatype: number): { role?: "tap" } => (find(layer, datatype, "shape")?.tie ? { role: "tap" } : {});
   const shapes: LayoutRect[] = [];
   const pins: LayoutPin[] = [];
   const s = (v: number) => Math.round(v * scale);
   for (const b of cell.boxes ?? []) {
     const l = lookup(b.layer, b.datatype, "shape");
-    if (l) shapes.push({ id: newShapeId("g"), layer: l, x1: s(b.x1), y1: s(b.y1), x2: s(b.x2), y2: s(b.y2) });
+    if (l) shapes.push({ id: newShapeId("g"), layer: l, x1: s(b.x1), y1: s(b.y1), x2: s(b.x2), y2: s(b.y2), ...tieRole(b.layer, b.datatype) });
     else {
       const pl = lookup(b.layer, b.datatype, "pin");
       if (pl) pins.push({ name: "", net: "", layer: pl, x1: s(b.x1), y1: s(b.y1), x2: s(b.x2), y2: s(b.y2) });
@@ -1711,7 +2068,7 @@ export function gdsToLayout(bytes: Uint8Array, pdk: Pdk, opts: GdsExportOptions 
     const l = lookup(p.layer, p.datatype, "shape");
     if (!l) continue;
     const xs = p.points.map((q) => q[0]), ys = p.points.map((q) => q[1]);
-    shapes.push({ id: newShapeId("g"), layer: l, x1: s(Math.min(...xs)), y1: s(Math.min(...ys)), x2: s(Math.max(...xs)), y2: s(Math.max(...ys)) });
+    shapes.push({ id: newShapeId("g"), layer: l, x1: s(Math.min(...xs)), y1: s(Math.min(...ys)), x2: s(Math.max(...xs)), y2: s(Math.max(...ys)), ...tieRole(p.layer, p.datatype) });
   }
   const labels: LayoutLabel[] = [];
   for (const t of cell.texts ?? []) {
@@ -1943,7 +2300,14 @@ function pushViaStack(
   const lam = rules.lambda;
 
   const padHalfFor = (layer: LayerName, cutLayer: LayerName, cutHalf: number): number => {
-    const enc = rules.minEnclosure.find((r) => r.inner === cutLayer && r.outer.includes(layer))?.value ?? lam;
+    // A square pad: the larger "ends" enclosure on every side satisfies two-sided rules too.
+    let enc = 0, found = false;
+    for (const r of rules.minEnclosure) {
+      if (r.inner !== cutLayer || !r.outer.includes(layer) || r.only || (r.where && r.where !== layer)) continue;
+      enc = Math.max(enc, r.value, r.ends ?? 0);
+      found = true;
+    }
+    if (!found) enc = lam;
     const minW = rules.minWidth[layer] ?? 3 * lam;
     const minA = rules.minArea[layer] ?? 0;
     const need = Math.max(cutHalf + enc, minW / 2, Math.sqrt(minA) / 2);
@@ -1956,7 +2320,7 @@ function pushViaStack(
     const l2 = nextIdx === 0 && toLayer === "DIFF" ? "DIFF" : VIA_STACK_ORDER[nextIdx];
     const cut = CUT_BETWEEN[`${l1}|${l2}`];
     if (!cut) continue;
-    const cutW = rules.minWidth[cut] ?? 2 * lam;
+    const cutW = rules.cutSize?.[cut] ?? rules.minWidth[cut] ?? 2 * lam;
     const cutLo = Math.floor(cutW / 2 / gridNm) * gridNm;
     const cutHi = cutW - cutLo;
     const cutHalf = Math.max(cutLo, cutHi);
@@ -2056,6 +2420,9 @@ export function deleteNetRoutes(layout: LayoutCell, net: string): LayoutCell {
   if (shapes.length === layout.shapes.length) return layout;
   return withUpdatedBounds(layout, shapes);
 }
+
+// Building blocks for the editing operations in layout-edit.ts.
+export { cutBox, instanceGroup, pushViaStack, withUpdatedBounds, layerIndexInStack };
 
 /** Measures the horizontal, vertical and Euclidean distance between two layout points (in µm). */
 export function measureRuler(a: { x: number; y: number }, b: { x: number; y: number }): { dx: number; dy: number; dist: number } {

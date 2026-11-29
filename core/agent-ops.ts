@@ -479,6 +479,12 @@ function setParams(d: Draft, name: string, params: Record<string, unknown>) {
   const part = findPart(d.cell, name);
   const patch: Partial<Part> = {};
   const pdk = d.env.pdk;
+  // offChip: testbench only (a load, an external part), for any part without a PDK device.
+  if ("offChip" in params) {
+    if (part.kind === "device" || part.kind === "block") d.warnings.push(`${part.name}: only parts with no layout (ideal R, C, L, sources, op-amps) can be off-chip; ${part.name} is laid out.`);
+    else patch.offChip = params.offChip === true || params.offChip === "true" ? true : undefined;
+    params = Object.fromEntries(Object.entries(params).filter(([k]) => k !== "offChip"));
+  }
   if (part.kind === "device") {
     const dev = pdk.devices.find((x) => x.id === part.device);
     const nums: Record<string, number> = { ...(part.params ?? {}) };

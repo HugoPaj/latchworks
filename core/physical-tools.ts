@@ -4,8 +4,10 @@
 // Do not import this module from browser code: it uses node:child_process.
 
 import { spawnSync } from "node:child_process";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+import type { SignoffJob, SignoffRun, SignoffStepResult } from "./signoff.ts";
 
 export type PhysicalTool = "klayout" | "netgen" | "magic" | "yosys" | "openroad";
 
@@ -44,6 +46,12 @@ export function which(name: string, path = process.env.PATH ?? ""): string | nul
     }
   }
   return null;
+}
+
+/** Where a tool's program is: LATCHWORKS_<TOOL> when set, else the first match on PATH. */
+export function toolPath(name: PhysicalTool, path?: string): string | null {
+  const fromEnv = process.env[TOOLS[name].env];
+  return fromEnv && existsSync(fromEnv) ? fromEnv : which(name, path);
 }
 
 /** Detects one tool: its path (PATH or LATCHWORKS_<TOOL>) and version. Never throws. */
@@ -108,4 +116,44 @@ export function runNativeTool(tool: ToolInfo, args: string[], opts: { cwd?: stri
   if (!tool.available || !tool.path) return { ok: false, code: null, stdout: "", stderr: `${tool.name} is not installed` };
   const r = spawnSync(tool.path, args, { cwd: opts.cwd, encoding: "utf8", timeout: opts.timeoutMs ?? 600_000, windowsHide: true, input: opts.input ?? "" });
   return { ok: !r.error && r.status === 0, code: r.status, stdout: r.stdout ?? "", stderr: (r.stderr ?? "") + (r.error ? `\n${r.error.message}` : "") };
+}
+
+// ---------- sign-off jobs (core/signoff.ts) ----------
+
+/**
+ * Runs a sign-off job: writes its files into a fresh folder, runs each program there and
+ * reads the outputs back. `techDir` is the PDK's installed tech folder ("{tech}" in the
+ * job). Never throws; a missing program or tech folder is reported in the result.
+ */
+export function runSignoffJob(job: SignoffJob, opts: { techDir: string; timeoutMs?: number; path?: string }): SignoffRun {
+  if (!existsSync(opts.techDir)) return { steps: [], outputs: {}, techMissing: true };
+  const tech = opts.techDir.replace(/\\/g, "/");
+  const fill = (s: string) => s.replaceAll("{tech}", tech);
+  const dir = mkdtempSync(join(tmpdir(), `latchworks-${job.check}-`));
+  const steps: SignoffStepResult[] = [];
+  const outputs: Record<string, string> = {};
+  try {
+    for (const f of job.files) {
+      if (!/^[A-Za-z0-9_.$-]+$/.test(f.name)) continue;
+      writeFileSync(join(dir, f.name), f.base64 !== undefined ? Buffer.from(f.base64, "base64") : (f.text ?? ""));
+    }
+    for (const step of job.steps) {
+      const program = toolPath(step.tool, opts.path);
+      if (!program) {
+        steps.push({ tool: step.tool, code: null, stdout: "", stderr: "", missing: true });
+        break;
+      }
+      const env = { ...process.env, ...Object.fromEntries(Object.entries(step.env ?? {}).map(([k, v]) => [k, fill(v)])) };
+      const r = spawnSync(program, step.args.map(fill), { cwd: dir, env, encoding: "utf8", timeout: opts.timeoutMs ?? 600_000, windowsHide: true, input: "", maxBuffer: 64 * 1024 * 1024 });
+      steps.push({ tool: step.tool, code: r.status, stdout: r.stdout ?? "", stderr: (r.stderr ?? "") + (r.error ? `\n${r.error.message}` : "") });
+      if (r.error) break;
+    }
+    for (const name of job.outputs) {
+      const f = join(dir, name);
+      if (/^[A-Za-z0-9_.$-]+$/.test(name) && existsSync(f)) outputs[name] = readFileSync(f, "utf8");
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  return { steps, outputs };
 }

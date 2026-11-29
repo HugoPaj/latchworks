@@ -114,6 +114,21 @@ const TOOL = {
   schematic: "M3 12h5M8 7v10M11 6v12M11 8h5V3M11 16h5v5M16 12h5",
   folderOpen: "M3 19V6h6l2 2h8v3M3 19l3-8h16l-3 8z",
   share: "M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20c0-3.5 3-6 6.5-6s6.5 2.5 6.5 6M16 4.2a3.5 3.5 0 0 1 0 6.6M18 14.3c2.1.8 3.5 2.8 3.5 5.7",
+  // layout drawing and arranging
+  rect: "M4 6h16v12H4z",
+  polygon: "M4 4h9v6h7v10H4z",
+  path: "M3 17h8V7h10",
+  via: "M5 5h14v14H5zM9 9h6v6H9zM5 5l4 4M19 5l-4 4M5 19l4-4M19 19l-4-4",
+  stretch: "M4 6h9v12H4zM13 12h8M18 9l3 3-3 3",
+  alignLeft: "M4 3v18M8 6h10v4H8zM8 14h6v4H8z",
+  alignRight: "M20 3v18M6 6h10v4H6zM10 14h6v4h-6z",
+  alignTop: "M3 4h18M6 8h4v10H6zM14 8h4v6h-4z",
+  alignBottom: "M3 20h18M6 6h4v10H6zM14 10h4v6h-4z",
+  alignHCenter: "M12 3v18M6 6h12v4H6zM8 14h8v4H8z",
+  alignVCenter: "M3 12h18M6 6h4v12H6zM14 8h4v8h-4z",
+  distributeX: "M3 4v16M21 4v16M9 7h6v10H9z",
+  distributeY: "M4 3h16M4 21h16M7 9h10v6H7z",
+  array: "M4 4h4v4H4zM10 4h4v4h-4zM16 4h4v4h-4zM4 10h4v4H4zM10 10h4v4h-4zM16 10h4v4h-4z",
 } as const;
 
 export type IconName = keyof typeof SMALL | keyof typeof TOOL;

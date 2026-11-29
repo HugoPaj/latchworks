@@ -15,7 +15,6 @@ import {
   generateLayoutFromCell,
   LAYERS,
   moveLayoutInstance,
-  newShapeId,
   rotateLayoutInstance,
   runDrc,
   runLvs,
@@ -26,11 +25,30 @@ import {
   type GenerateOptions,
   type LayerName,
   type LayoutCell,
-  type LayoutRect,
   type LvsReport,
   type RatsnestLine,
   type RouteSegmentOptions,
 } from "../../../core/layout.ts";
+import {
+  addPath as addPathCore,
+  addPolygon as addPolygonCore,
+  addRectangle,
+  alignItems,
+  arrayItems,
+  defaultArrayPitch,
+  defaultPathWidth,
+  distributeItems,
+  gridNm,
+  placeVia as placeViaCore,
+  selectionItems,
+  shapesInside,
+  stretchShapes,
+  type AlignMode,
+  type Edge,
+  type EditResult,
+  type LayoutItem,
+} from "../../../core/layout-edit.ts";
+import { buildSignoffJob, readSignoffRun, signoffChecks, type SignoffCheck, type SignoffReport } from "../../../core/signoff.ts";
 import { comparePrePost, extractParasiticSubckt, parsePexStats, type PexResult, type PexStats, type PrePostComparison } from "../../../core/pex.ts";
 import { backend } from "../bridge.ts";
 import { useSpecs } from "../specs-run.ts";
@@ -40,7 +58,22 @@ import { clearHighlight, highlightNetAndDevice } from "./crossprobe.ts";
 import { cellPorts } from "./symbols.ts";
 import type { CellView } from "./types.ts";
 
-export type LayoutTool = "select" | "move" | "route" | "ruler" | "rect";
+export type LayoutTool = "select" | "move" | "route" | "ruler" | "rect" | "polygon" | "path" | "via" | "stretch";
+
+/** Settings of the drawing tools and the Array dialog. */
+export interface LayoutDrawOptions {
+  /** Via tool: the two layers the stack joins. */
+  viaFrom: LayerName;
+  viaTo: LayerName;
+  /** Path tool: width as a multiple of the layer's minimum width. */
+  pathScale: number;
+  /** Array dialog: open, rows, columns and pitch in nm (0: from the selection's size and spacing). */
+  arrayOpen: boolean;
+  rows: number;
+  cols: number;
+  pitchX: number;
+  pitchY: number;
+}
 export type LayoutDrawer = "drc" | "lvs" | "pex" | "export";
 
 export interface LayoutPt {
@@ -101,7 +134,21 @@ export interface LayoutState {
   /** Bumped to ask the canvas to zoom to a box (or fit when absent). */
   zoomRequest: { n: number; box?: Box };
   hoverViolation: string | null;
+  /** Results of the PDK's own decks (Magic, KLayout, Netgen), with the layout each ran on. */
+  signoff: Partial<Record<SignoffCheck, SignoffResult>>;
+  /** Checks running now. */
+  signoffBusy: SignoffCheck[];
+  draw: LayoutDrawOptions;
+  /** Points clicked so far with the Polygon or Path tool. */
+  draft: LayoutPt[];
   error: string | null;
+}
+
+export interface SignoffResult {
+  report: SignoffReport;
+  cellId: string;
+  /** The layout the deck ran on; a different object now means the result is out of date. */
+  layout: LayoutCell;
 }
 
 const allVisible = Object.fromEntries(LAYERS.map((l) => [l.name, l.name !== "BOUNDARY"])) as Record<LayerName, boolean>;
@@ -134,6 +181,10 @@ export const useLayout = create<LayoutState>(() => ({
   drawerOpen: true,
   zoomRequest: { n: 0 },
   hoverViolation: null,
+  signoff: {},
+  signoffBusy: [],
+  draw: { viaFrom: "MET1", viaTo: "MET2", pathScale: 1, arrayOpen: false, rows: 1, cols: 2, pitchX: 0, pitchY: 0 },
+  draft: [],
   error: null,
 }));
 
@@ -206,6 +257,46 @@ const boxOf = (ids: string[], layout: LayoutCell): Box | null => {
   };
 };
 
+/**
+ * Runs one editing operation on the open layout as a single undoable step: records history,
+ * selects what it made (or keeps the selection), clears the stale LVS result and re-runs live DRC.
+ * An operation that throws shows its message (which says what to do) instead.
+ */
+function applyEdit(fn: (layout: LayoutCell) => LayoutCell | EditResult, opts: { select?: "added" | "keep" } = {}): boolean {
+  const layout = currentLayout();
+  if (!layout) {
+    actions.toast("Generate the layout first (Layout tab, Generate), then edit it.");
+    return false;
+  }
+  try {
+    const out = fn(layout);
+    const next = "layout" in out && "added" in out ? out.layout : (out as LayoutCell);
+    if (next === layout) return false;
+    putLayout(next);
+    const added = "added" in out ? (out as EditResult).added : null;
+    set({ lvs: null, error: null, ...(opts.select !== "keep" && added?.length ? { selected: added, selectedInstance: null } : {}) });
+    if (get().liveDrc) layoutActions.runDrcNow();
+    return true;
+  } catch (e) {
+    fail(e);
+    return false;
+  }
+}
+
+/** The net already on `layer` at a point (a generated name like net3 counts as none). */
+function netAt(layout: LayoutCell, p: LayoutPt, layers: LayerName[]): string | undefined {
+  const { ex } = layoutExtraction(layout);
+  const hit = ex.pieces.find((q) => layers.includes(q.layer) && p.x >= q.box.x1 && p.x <= q.box.x2 && p.y >= q.box.y1 && p.y <= q.box.y2);
+  return hit && !/^net\d+$/.test(hit.net) ? hit.net : undefined;
+}
+
+/** What the selection stands for: drawn shapes, and whole devices for any device shape selected. */
+export function selectedItems(s: LayoutState = get()): LayoutItem[] {
+  const layout = currentLayout(s);
+  if (!layout) return [];
+  return selectionItems(layout, s.selected, s.selectedInstance && !s.selected.length ? [s.selectedInstance] : []);
+}
+
 /** Nominal spec results of the current cell, by measurement name. */
 function specMetrics(): Record<string, number> | null {
   const cell = currentCell();
@@ -246,7 +337,33 @@ export const layoutActions = {
   },
 
   setTool(tool: LayoutTool) {
-    set({ tool });
+    set({ tool, draft: [] });
+  },
+
+  /** Adds a corner to the polygon or path being drawn; each step is kept horizontal or vertical. */
+  addDraftPoint(p: LayoutPt) {
+    const d = get().draft;
+    const last = d[d.length - 1];
+    const q = last ? (Math.abs(p.x - last.x) >= Math.abs(p.y - last.y) ? { x: p.x, y: last.y } : { x: last.x, y: p.y }) : p;
+    if (last && last.x === q.x && last.y === q.y) return;
+    set({ draft: [...d, q] });
+  },
+
+  undoDraftPoint() {
+    set({ draft: get().draft.slice(0, -1) });
+  },
+
+  cancelDraft() {
+    if (get().draft.length) set({ draft: [] });
+  },
+
+  /** Finishes the polygon (closing it) or path being drawn. */
+  finishDraft() {
+    const { draft, tool } = get();
+    if (!draft.length) return;
+    set({ draft: [] });
+    if (tool === "polygon") layoutActions.addPolygon(draft);
+    else if (tool === "path") layoutActions.addPath(draft);
   },
   setActiveLayer(layer: LayerName) {
     set({ activeLayer: layer, visible: { ...get().visible, [layer]: true } });
@@ -287,7 +404,7 @@ export const layoutActions = {
   moveInstance(instId: string, dx: number, dy: number) {
     const layout = currentLayout();
     if (!layout) return;
-    const next = moveLayoutInstance(layout, instId, dx, dy);
+    const next = moveLayoutInstance(layout, instId, dx, dy, { gridUm: gridNm(layout) / 1000 });
     if (next === layout) return;
     putLayout(next);
     set({ selectedInstance: instId, lvs: null });
@@ -299,7 +416,7 @@ export const layoutActions = {
     const layout = currentLayout();
     const target = instId ?? get().selectedInstance ?? get().highlightedDevice;
     if (!layout || !target) return;
-    const next = rotateLayoutInstance(layout, target);
+    const next = rotateLayoutInstance(layout, target, { gridUm: gridNm(layout) / 1000 });
     if (next === layout) return;
     putLayout(next);
     set({ selectedInstance: target, lvs: null });
@@ -311,7 +428,7 @@ export const layoutActions = {
     const layout = currentLayout();
     const target = instId ?? get().selectedInstance ?? get().highlightedDevice;
     if (!layout || !target) return;
-    const next = flipLayoutInstance(layout, target, axis);
+    const next = flipLayoutInstance(layout, target, axis, { gridUm: gridNm(layout) / 1000 });
     if (next === layout) return;
     putLayout(next);
     set({ selectedInstance: target, lvs: null });
@@ -325,7 +442,7 @@ export const layoutActions = {
     const list = Array.isArray(segments) ? segments : [segments];
     let next = layout;
     for (const seg of list) {
-      next = addRouteSegment(next, seg);
+      next = addRouteSegment(next, { gridUm: gridNm(layout) / 1000, ...seg });
     }
     if (next === layout) return;
     putLayout(next);
@@ -346,15 +463,95 @@ export const layoutActions = {
 
   /** Draws a rectangle on the active layer (manual layout editing). */
   addRect(box: Box, layer: LayerName = get().activeLayer, net?: string) {
+    applyEdit((l) => addRectangle(l, layer, box, { net }));
+  },
+
+  /** Draws a rectilinear polygon on the active layer (stored as the rectangles that cover it). */
+  addPolygon(points: LayoutPt[], layer: LayerName = get().activeLayer) {
+    applyEdit((l) => addPolygonCore(l, layer, points, { net: netAt(l, points[0], [layer]) }));
+  },
+
+  /** Draws a path (the layer's minimum width times the set factor) through the points on the active layer. */
+  addPath(points: LayoutPt[], layer: LayerName = get().activeLayer) {
+    const k = get().draw.pathScale;
+    applyEdit((l) => addPathCore(l, layer, points, { width: defaultPathWidth(l, layer) * k, net: points.length ? netAt(l, points[0], [layer]) ?? netAt(l, points[points.length - 1], [layer]) : undefined }));
+  },
+
+  /** Places a via stack between the Via tool's two layers at a point; it takes the net found there. */
+  placeVia(at: LayoutPt) {
+    const { viaFrom, viaTo } = get().draw;
+    applyEdit((l) => placeViaCore(l, at, viaFrom, viaTo, { net: netAt(l, at, [viaFrom, viaTo]) }));
+  },
+
+  setDraw(patch: Partial<LayoutDrawOptions>) {
+    set({ draw: { ...get().draw, ...patch } });
+  },
+
+  /** Moves one edge of the given shapes (or the selection) by `delta` nm. */
+  stretch(ids: string[], edge: Edge, delta: number) {
+    let skipped = 0;
+    const ok = applyEdit((l) => {
+      const r = stretchShapes(l, ids, edge, delta);
+      skipped = r.skipped.length;
+      if (!r.stretched.length && r.skipped.length) throw new Error("Cuts keep the PDK's exact size, so they cannot be stretched. Stretch the metal around them, or place more cuts with the Via tool.");
+      return r.layout;
+    }, { select: "keep" });
+    if (ok && skipped) actions.toast(`${skipped} cut${skipped > 1 ? "s were" : " was"} left at the exact size; the other shapes were stretched.`);
+  },
+
+  /** Selects every visible shape entirely inside a box (Shift adds to the selection). */
+  selectArea(box: Box, add = false) {
     const layout = currentLayout();
     if (!layout) return;
-    const x1 = Math.round(Math.min(box.x1, box.x2) / 5) * 5, x2 = Math.round(Math.max(box.x1, box.x2) / 5) * 5;
-    const y1 = Math.round(Math.min(box.y1, box.y2) / 5) * 5, y2 = Math.round(Math.max(box.y1, box.y2) / 5) * 5;
-    if (x2 <= x1 || y2 <= y1) return;
-    const rect: LayoutRect = { id: newShapeId("u"), layer, x1, y1, x2, y2, role: "user", ...(net ? { net } : {}) };
-    putLayout({ ...layout, shapes: [...layout.shapes, rect] });
-    set({ selected: [rect.id], lvs: null });
-    if (get().liveDrc) layoutActions.runDrcNow({ x1, y1, x2, y2 });
+    const ids = shapesInside(layout, box, get().visible);
+    const next = add ? [...new Set([...get().selected, ...ids])] : ids;
+    const items = selectionItems(layout, next);
+    const inst = items.find((i) => i.kind === "instance")?.id ?? null;
+    set({ selected: next, selectedInstance: inst });
+  },
+
+  /** Aligns the selected shapes and instances. */
+  align(mode: AlignMode) {
+    const items = selectedItems();
+    applyEdit((l) => alignItems(l, items, mode), { select: "keep" });
+  },
+
+  /** Spreads the selected shapes and instances with equal gaps along x or y. */
+  distribute(axis: "x" | "y") {
+    const items = selectedItems();
+    applyEdit((l) => distributeItems(l, items, axis), { select: "keep" });
+  },
+
+  /** Opens the Array dialog with a pitch from the selection's size and spacing. */
+  openArray() {
+    const layout = currentLayout();
+    const items = selectedItems();
+    if (!layout || !items.some((i) => i.kind === "shape")) {
+      actions.toast("Select drawn shapes to array first (drag a box around a via or wire). Device instances come from the schematic: raise their m or fingers there.");
+      return;
+    }
+    const p = defaultArrayPitch(layout, items);
+    set({ draw: { ...get().draw, arrayOpen: true, pitchX: p.x, pitchY: p.y } });
+  },
+
+  /** Copies the selected shapes into rows x columns at the Array dialog's pitch. */
+  arraySelection(rows = get().draw.rows, cols = get().draw.cols, pitchX = get().draw.pitchX, pitchY = get().draw.pitchY) {
+    const items = selectedItems();
+    let skipped = 0;
+    const ok = applyEdit((l) => {
+      const r = arrayItems(l, items, rows, cols, pitchX, pitchY);
+      skipped = r.skippedInstances.length;
+      return r;
+    }, { select: "keep" });
+    if (ok) {
+      set({ draw: { ...get().draw, rows, cols, pitchX, pitchY, arrayOpen: false } });
+      actions.toast(`Arrayed ${rows} x ${cols}.${skipped ? ` ${skipped} device instance${skipped > 1 ? "s were" : " was"} not copied: add devices in the schematic (or raise m) and regenerate.` : ""}`);
+    }
+  },
+
+  grid(): number {
+    const layout = currentLayout();
+    return layout ? gridNm(layout) : 5;
   },
 
   /** A wire of the active layer's routing width from a to b (horizontal or vertical). */
@@ -499,6 +696,57 @@ export const layoutActions = {
     }
   },
 
+  /**
+   * Runs the PDK's own decks on the layout: one check, every DRC deck ("drc"), or all of
+   * them. Results join the built-in DRC list; LVS results show in the LVS panel.
+   */
+  async runSignoff(which: SignoffCheck | "drc" | "all" = "all") {
+    const layout = currentLayout();
+    if (!layout) {
+      actions.toast("Generate the layout first (Layout tab, Generate), then run the sign-off checks.");
+      return;
+    }
+    let job: { circuit: ReturnType<typeof schematicCircuit>["circuit"]; pdk: ReturnType<typeof schematicCircuit>["env"]["pdk"] };
+    try {
+      const { circuit, env } = schematicCircuit();
+      job = { circuit, pdk: env.pdk };
+    } catch (e) {
+      fail(e);
+      return;
+    }
+    const all = signoffChecks(job.pdk);
+    const checks = all.filter((c) => which === "all" || (which === "drc" ? c.kind === "drc" : c.check === which));
+    if (!checks.length) {
+      actions.toast(
+        all.length
+          ? `The ${job.pdk.manifest.name} package has no deck for that check. Its sign-off checks are: ${all.map((c) => c.title).join(", ")}.`
+          : `The ${job.pdk.manifest.name} package declares no sign-off decks. Use the built-in DRC and LVS, or add a "layout.signoff" section to its pdk.json.`,
+      );
+      return;
+    }
+    const cellId = useApp.getState().cellId;
+    set({ drawer: checks.every((c) => c.kind === "lvs") ? "lvs" : "drc", drawerOpen: true });
+    const api = await backend();
+    for (const c of checks) {
+      if (get().signoffBusy.includes(c.check)) continue;
+      set({ signoffBusy: [...get().signoffBusy, c.check] });
+      try {
+        const built = buildSignoffJob(c.check, { pdk: job.pdk, layout, circuit: job.circuit });
+        const report = readSignoffRun(built, await api.runSignoff(built));
+        set({ signoff: { ...get().signoff, [c.check]: { report, cellId, layout } } });
+        actions.toast(report.fix ? `${report.summary} ${report.fix}` : report.summary);
+      } catch (e) {
+        fail(e);
+      } finally {
+        set({ signoffBusy: get().signoffBusy.filter((x) => x !== c.check) });
+      }
+    }
+  },
+
+  clearSignoff() {
+    set({ signoff: {} });
+  },
+
   /** Extracts parasitics and stores the result as the cell's "extracted" view. */
   extractPexToCellView() {
     const layout = currentLayout();
@@ -543,7 +791,8 @@ export const layoutActions = {
 
   exportGdsBytes(): Uint8Array | null {
     const layout = currentLayout();
-    return layout ? exportGds(layout) : null;
+    // The PDK's real mask layers and datatypes; generic numbers only when the package has no layer map.
+    return layout ? exportGds(layout, { pdk: derived()?.env.pdk }) : null;
   },
 
   async downloadGds() {

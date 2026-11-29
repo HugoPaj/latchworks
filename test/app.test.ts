@@ -177,7 +177,9 @@ function drawing(env: Env, name: string, placed: Placed[], sim: Partial<Cell["si
 }
 
 function simulateDrawing(cell: Cell, env: Env) {
-  assert.deepEqual(runChecks(cell, env).map((i) => `${i.severity}: ${i.title}`), [], `${env.pdk.id}/${cell.name}: the drawing has no issues`);
+  // These drawings measure a part on the bench, so their ideal loads are expected to have no layout.
+  const issues = runChecks(cell, env).filter((i) => i.id !== "no-layout");
+  assert.deepEqual(issues.map((i) => `${i.severity}: ${i.title}`), [], `${env.pdk.id}/${cell.name}: the drawing has no issues`);
   const netlist = buildNetlist(toCircuit(cell, env).circuit, env.pdk);
   const plots = runNetlist(netlist, loadPdk(env.pdk.id)).plots;
   const tran = plots.find((p) => p.variables[0].name === "time");
@@ -260,7 +262,8 @@ for (const id of ids) {
       const pin = pinNames(dev);
       const cell = drawing(env, `fwd_${dev.id}`, [
         { proto: { kind: "isource", wave: { type: "dc", v: 1e-6 } }, nets: { p: "vdd", n: "a" } },
-        { proto: { kind: "device", device: dev.id, name: "D?" }, nets: { [pin.anode]: "a", [pin.cathode]: "0" } },
+        // A three-terminal (ESD) diode's third pin goes to ground for this forward test.
+        { proto: { kind: "device", device: dev.id, name: "D?" }, nets: { [pin.anode]: "a", [pin.cathode]: "0", ...(pin.substrate ? { [pin.substrate]: "0" } : {}) } },
       ], opOnly);
       const r = simulateDrawing(cell, env);
       assert.match(r.netlist, /^II1 vdd a dc 0\.000001$/m);
@@ -334,7 +337,7 @@ for (const id of ids) {
 
 test("checks cover the new parts: bad values, sizes without a model, over-voltage", () => {
   const { env } = projectOf("sky130", []);
-  const titles = (cell: Cell) => runChecks(cell, env).map((i) => i.title);
+  const titles = (cell: Cell) => runChecks(cell, env).filter((i) => i.id !== "no-layout").map((i) => i.title);
   const res = (params?: Record<string, number>, top = "vdd") =>
     drawing(env, "c", [{ proto: { kind: "device", device: "res_xhigh_po", name: "R?", params }, nets: { p: top, n: "mid", b: "0" } }, { proto: { kind: "res", value: 1e3 }, nets: { p: "mid", n: "0" } }]);
   assert.deepEqual(titles(res()), []);

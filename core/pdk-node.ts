@@ -135,6 +135,11 @@ export function deleteCustomPdk(id: string): boolean {
   return true;
 }
 
+/** Where the PDK's sign-off decks are installed ("{tech}" in a sign-off job). */
+export function techDir(pdk: LoadedPdk): string {
+  return join(pdk.dataDir, "tech").replace(/\\/g, "/");
+}
+
 export function modelsDir(pdk: LoadedPdk): string {
   return join(pdk.dataDir, "models").replace(/\\/g, "/");
 }

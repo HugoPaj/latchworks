@@ -97,6 +97,140 @@ export interface PdkSource {
   dest: string;
 }
 
+/** One mask layer of the PDK: its own name and its GDS numbers. */
+export interface PdkMaskLayer {
+  /** The PDK's name for the layer ("li1", "Metal1"), shown beside the generic one. */
+  name: string;
+  /** GDS layer and datatype of drawn shapes. */
+  gds: [number, number];
+  /** GDS layer and datatype of pin shapes; pins are left out when absent. */
+  pin?: [number, number];
+  /** GDS layer and texttype of labels; `gds` is used when absent. */
+  label?: [number, number];
+}
+
+/** "The inner layer must sit this far inside the outer layers", in nm. */
+export interface PdkEnclosureRule {
+  inner: string;
+  /** Enclosed by the union of these layers. */
+  outer: string[];
+  /** Needed on every side. */
+  value: number;
+  /** Needed on two opposite sides (the larger "end" enclosure of a cut), when the PDK asks for one. */
+  ends?: number;
+  /** Only inner shapes of this kind ("pmos": diffusion under a PMOS gate; "tap": well and substrate ties, and the contacts on them). */
+  only?: "pmos" | "tap";
+  /** Only inner shapes that overlap this layout layer (a contact on poly, a contact on diffusion). */
+  where?: string;
+  note: string;
+}
+
+/**
+ * Latch-up: how far transistor diffusion may be from a tie, in nm. "well": P-diffusion in an
+ * N-well to an N-well tap in the same well; "substrate": N-diffusion outside wells to a
+ * substrate tap. Measured from the tie's contacts, as a square reach (the way Magic grows it).
+ */
+export interface PdkTapDistanceRule {
+  tie: "well" | "substrate";
+  value: number;
+  /** Only these device ids (the rule for higher-voltage devices); a rule without it covers the rest. */
+  devices?: string[];
+  note: string;
+}
+
+/** A mask layer the exporter draws around shapes of a layout layer (for example the nitride cut over poly contacts). */
+export interface PdkDerivedLayer {
+  name: string;
+  gds: [number, number];
+  /** Layout layer whose shapes it follows. */
+  from: string;
+  /** Only shapes that overlap this layout layer. */
+  over?: string;
+  /** How far it reaches past each shape, nm. */
+  grow: number;
+  /** Shapes closer than this are drawn as one, nm. */
+  merge?: number;
+}
+
+/** Extra mask layers one device needs (threshold implants, thick-oxide markers). */
+export interface PdkDeviceLayout {
+  /**
+   * Drawn `grow` nm past the device's transistor diffusion ("active", the default) or past
+   * all of its diffusion, ties, well and poly ("cell").
+   */
+  layers?: { name: string; gds: [number, number]; grow: number; around?: "active" | "cell" }[];
+  /** N-well enclosure of this device's diffusion in nm, when it needs more than the rule for ordinary devices. */
+  well?: number;
+  /** Spacing from this device's N-well to any other N-well in nm, when it needs more than the rule (a high-voltage well). */
+  wellSpacing?: number;
+  /** The generated cell is meant to pass the PDK's own DRC and LVS decks. */
+  signoff?: boolean;
+}
+
+/** Wire parasitics of one layout layer. */
+export interface PdkLayerParasitics {
+  /** Sheet resistance, ohm per square. */
+  sheetRes?: number;
+  /** Capacitance to the substrate, aF per um^2. */
+  areaCap?: number;
+  /** Edge capacitance to the substrate, aF per um of edge. */
+  fringeCap?: number;
+  /** Capacitance to a neighbour on the same layer at minimum spacing, aF per um of parallel run. */
+  couplingCap?: number;
+  /** Cut layers: resistance of one cut, ohm. */
+  cutRes?: number;
+}
+
+/** How one sign-off tool is run for this PDK. Paths are below the installed `tech` folder. */
+export interface PdkSignoffTool {
+  /** Start-up file (Magic's .magicrc, Netgen's setup file) or rule deck (KLayout). */
+  file: string;
+  /** Environment variables for the run; "{tech}" is the installed tech folder. */
+  env?: Record<string, string>;
+  /** KLayout: `-rd name=value` variables; "{gds}", "{report}", "{cell}" and "{tech}" are filled in. */
+  variables?: Record<string, string>;
+  /** Magic: the DRC style to check with. */
+  style?: string;
+}
+
+export interface PdkLayout {
+  /** Manufacturing grid in nm: every exported coordinate is a multiple of it. */
+  grid: number;
+  /** Routing unit in nm: generated cells put wires, pads and gaps on multiples of it. */
+  unit: number;
+  /** Layout layer (NWELL, DIFF, POLY, ...) -> mask layer. Layers left out are not exported. */
+  layers: Record<string, PdkMaskLayer>;
+  /** Mask layer for well and substrate ties, when the PDK draws them apart from transistor diffusion. */
+  tap?: PdkMaskLayer;
+  /** Design rules in nm (area in nm^2), keyed by layout layer. */
+  rules: {
+    width: Record<string, number>;
+    spacing: Record<string, number>;
+    /** Cut layers whose cuts must be exactly this size. */
+    cut?: Record<string, number>;
+    enclosure: PdkEnclosureRule[];
+    area?: Record<string, number>;
+    /** Latch-up: the farthest transistor diffusion may be from a well or substrate tie. */
+    tapDistance?: PdkTapDistanceRule[];
+  };
+  derived?: PdkDerivedLayer[];
+  /** Per device id. */
+  devices?: Record<string, PdkDeviceLayout>;
+  parasitics?: {
+    layers: Record<string, PdkLayerParasitics>;
+    /** Junction capacitance of drawn diffusion, aF per um^2. */
+    junctionCap?: number;
+    /** Where the numbers come from, for the report. */
+    source?: string;
+  };
+  /** The PDK's own decks, run by Magic, KLayout and Netgen when they are installed. */
+  signoff?: {
+    magic?: PdkSignoffTool;
+    klayout?: PdkSignoffTool;
+    netgen?: PdkSignoffTool;
+  };
+}
+
 export interface Pdk {
   format: string;
   id: string;
@@ -153,6 +287,8 @@ export interface Pdk {
   rules: {
     bulk: Record<string, { mustConnectTo: "ground" | "supply"; fix: string }>;
   };
+  /** Physical layout: mask layers, design rules, parasitics and sign-off decks. Optional. */
+  layout?: PdkLayout;
   sources: PdkSource[];
 }
 

@@ -9,16 +9,13 @@
 // of any action at 1 000 parts is slower than that.
 
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chromium } from "playwright-core";
+import { launchBrowser, tempDir } from "./e2e-env.ts";
 import { loadPdk } from "../../core/pdk-node.ts";
 import { inverterSheet } from "../../tools/scale-cells.ts";
 
 const sizes = process.argv.slice(2).map(Number).filter(Boolean);
-const executablePath = process.env.CHROMIUM ?? ["/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome"].find(existsSync);
-const browser = await chromium.launch({ executablePath, headless: true });
+const browser = await launchBrowser();
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
 const errors: string[] = [];
 page.on("pageerror", (e) => errors.push(String(e)));
@@ -26,7 +23,7 @@ page.on("pageerror", (e) => errors.push(String(e)));
 await page.goto(`http://localhost:${process.env.LATCHWORKS_UI_PORT ?? 5173}/`);
 await page.getByText("Guided tour").click();
 await page.locator(".pdk-card", { hasText: "SKY130" }).first().click();
-await page.locator(".new-form .grow input").fill(mkdtempSync(join(tmpdir(), "latchworks-scale-")));
+await page.locator(".new-form .grow input").fill(tempDir("latchworks-scale-"));
 await page.getByRole("button", { name: "Start the tutorial" }).click();
 await page.locator("canvas.sheet").waitFor();
 await page.locator(".tut-card .x, .tutorial .x, [aria-label='Close']").first().click({ timeout: 2000 }).catch(() => {});

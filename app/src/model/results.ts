@@ -6,7 +6,7 @@ import { backend, type PlotData } from "../bridge.ts";
 import type { SweepInfo } from "./run.ts";
 import type { SimSettings } from "./types.ts";
 
-export type ResultKind = "tran" | "dc" | "ac" | "noise" | "op" | "stb" | "sp";
+export type ResultKind = "tran" | "dc" | "ac" | "noise" | "op" | "stb" | "sp" | "hb";
 
 export const RESULT_LABEL: Record<ResultKind, string> = {
   tran: "Transient",
@@ -16,6 +16,7 @@ export const RESULT_LABEL: Record<ResultKind, string> = {
   op: "Operating point",
   stb: "Stability",
   sp: "S-parameters",
+  hb: "Harmonic balance",
 };
 
 /** Which analysis wrote a plot, from the name the simulator gives it. */
@@ -29,6 +30,7 @@ export function plotKind(p: PlotData): ResultKind | "noise-total" | null {
   if (n.startsWith("integrated noise")) return "noise-total";
   if (n.startsWith("stability")) return "stb";
   if (n.startsWith("sp analysis")) return "sp";
+  if (n.startsWith("harmonic balance")) return "hb";
   return null;
 }
 
@@ -123,6 +125,8 @@ export interface ResultSet {
   families: Family[];
   /** Variables present in every family, without the x variable. */
   variables: string[];
+  /** Harmonic balance: the tone frequencies that were run, the fundamental first. */
+  tones?: number[];
 }
 
 /** The variable a trace (a net name, or a literal such as "i(vv1)", "s_2_1", "loop_gain") refers to. */
@@ -258,6 +262,11 @@ export function resultSets(plots: PlotData[], sweep: SweepInfo | null, sim: SimS
 
   const spLog = sim?.sp ? sim.sp.scale !== "lin" : true;
   push("sp", { name: "Frequency", unit: "Hz", log: spLog }, outerName, of("sp").map((p) => ({ label: outerLabel(p), value: p.run?.value ?? null, x: p.data[0], columns: columnsOf(p), ...pendingOf(p) })));
+
+  // Harmonic balance: one-sided peak phasors at DC and every mixing product (core/harmonic-balance.ts).
+  push("hb", { name: "Frequency", unit: "Hz", log: false }, outerName, of("hb").map((p) => ({ label: outerLabel(p), value: p.run?.value ?? null, x: p.data[0], columns: columnsOf(p), ...pendingOf(p) })));
+  const hbSet = sets.find((x) => x.kind === "hb");
+  if (hbSet && sim?.hb) hbSet.tones = sim.hb.f2 ? [sim.hb.f1, sim.hb.f2] : [sim.hb.f1];
 
   const totals = of("noise-total");
   const noiseLog = sim?.noise ? sim.noise.scale !== "lin" : true;

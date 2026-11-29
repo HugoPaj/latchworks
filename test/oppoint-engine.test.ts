@@ -181,7 +181,12 @@ for (const id of ids) {
       for (const [k, v] of Object.entries(got)) if (k !== "region") assert.ok(Number.isFinite(v as number), `${dev.id} ${k} is a number`);
 
       const first = dev.pins[0].name;
-      const fed = Math.abs(r.vec(`i(vs${first})`));
+      const pinOf = (role: string) => dev.pins.find((x) => x.role === role)?.name;
+      // A three-terminal (ESD) diode's well diode shares one of its pins: the diode's own
+      // current is the one at the other pin, the smaller of the two.
+      const fed = dev.kind === "diode" && pinOf("substrate")
+        ? Math.min(Math.abs(r.vec(`i(vs${pinOf("anode")})`)), Math.abs(r.vec(`i(vs${pinOf("cathode")})`)))
+        : Math.abs(r.vec(`i(vs${first})`));
       if (dev.kind === "npn" || dev.kind === "pnp") {
         // Collector current against the collector's source; beta is the ratio of the two currents.
         within(got.ic, fed, 0.01, `${dev.id} ic`);

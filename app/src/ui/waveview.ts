@@ -2,6 +2,7 @@
 // coordinates (log10 where an axis is logarithmic), and the measurement table.
 
 import { acMeasures, bode, delays, integrateNoise, stats } from "../../../core/measure.ts";
+import { dbv, hbAmplitude, hbConversionGain, hbStems, hbThd } from "../../../core/harmonic-balance.ts";
 import { returnLossDb, twoPortMetrics } from "../../../core/rf.ts";
 import { computeFft, evalWaveExpr, sliceEye, waveExprDeps, type FftResult, type WindowKind } from "../../../core/wavemath.ts";
 import { isUserVariable, traceVariable, variableLabel, variableUnit, type ResultSet } from "../model/results.ts";
@@ -49,6 +50,7 @@ export function shownVariables(set: ResultSet, traces: string[]): string[] {
   if (set.kind === "sp" && picked.length === 0) {
     return set.variables.filter((v) => /^s_\d+_\d+$/.test(v));
   }
+  if (set.kind === "hb" && picked.length === 0) return set.variables.filter((v) => /^v\([^.)]+\)$/.test(v)).slice(0, 4);
   return picked;
 }
 
@@ -110,6 +112,16 @@ export function buildLanes(set: ResultSet, traces: string[], stacked: boolean): 
       }
       const base = { signal: s, family: f, familyLabel: fam.label, x, rx };
       const label = variableLabel(name);
+      if (set.kind === "hb" && col.im) {
+        // A spectrum: one stem per tone, its peak amplitude in dBV.
+        const im = col.im;
+        const level = Array.from(col.re, (r, i) => dbv(Math.hypot(r, im[i])));
+        const top = Math.max(...level);
+        const floor = Math.max(Math.min(...level), top - 120) - 10;
+        const st = hbStems(rx, level.map((v) => Math.max(v, floor)), floor);
+        curves.push({ ...base, x: st.x, rx: st.x, key: `${name}|${f}`, label, unit: "dBV", role: "value", y: st.y, ry: st.y });
+        return;
+      }
       if (isComplexPlot && col.im && name !== "nf" && name !== "nfmin") {
         const b = bode(col.re, col.im);
         const db = Float64Array.from(b.db);
@@ -302,6 +314,37 @@ export function measure(set: ResultSet, lanes: Lane[], from: number, to: number,
     row("Phase margin", "180° minus the phase lag accumulated since low frequency, at the unity-gain frequency", m.map((x) => fmtValue(x?.phaseMargin, "°")));
     row("Gain margin", "How far the gain is below 0 dB where the accumulated phase lag reaches 180°", m.map((x) => fmtValue(x?.gainMargin, "dB")));
     row("at", "Frequency where the accumulated phase lag reaches 180°", m.map((x) => fmtValue(x?.phaseCrossFreq, "Hz")));
+    return table;
+  }
+
+  if (set.kind === "hb") {
+    // Read from the phasors, not the stems drawn from them.
+    table.scope = "harmonic balance";
+    const shown = all.slice(0, MAX_COLUMNS);
+    table.columns = shown.map((c) => ({ label: name(c), curve: c }));
+    const f0 = set.tones?.[0] ?? null;
+    const signals = shown.map((c) => {
+      const fam = set.families[c.family];
+      const col = fam?.columns.get(c.key.slice(0, c.key.lastIndexOf("|")));
+      return fam && col?.im ? { freq: fam.x, re: col.re, im: col.im } : null;
+    });
+    const at = (sg: (typeof signals)[number], f: number | null) => (sg && f !== null ? hbAmplitude(sg, f) : null);
+    row("DC", "Average value", signals.map((sg) => fmtValue(at(sg, 0), "V")));
+    row("Fundamental", f0 !== null ? `Peak amplitude at ${fmtValue(f0, "Hz")}` : "Peak amplitude at the first tone", signals.map((sg) => fmtValue(at(sg, f0), "V")));
+    row("Fund. level", "The same in dB relative to 1 V peak", signals.map((sg) => {
+      const a = at(sg, f0);
+      return a === null ? "–" : `${Number(dbv(a).toFixed(2))} dBV`;
+    }));
+    row("THD", "Harmonics 2, 3, … of the fundamental against the fundamental", signals.map((sg) => {
+      const t = sg && f0 !== null ? hbThd(sg, f0) : null;
+      return t ? `${Number((100 * t.ratio).toPrecision(4))} %` : "–";
+    }));
+    const f2 = set.tones?.[1];
+    if (f0 !== null && f2 !== undefined && signals.length >= 2 && signals[0]) {
+      const fIf = Math.abs(f2 - f0);
+      const g = signals.slice(1).map((sg) => (sg ? hbConversionGain(sg, fIf, signals[0]!, f0) : null));
+      table.extra.push(...g.map((v, i) => ({ name: `Conversion gain ${table.columns[i + 1].label}`, tip: `${table.columns[i + 1].label} at ${fmtValue(fIf, "Hz")} over ${table.columns[0].label} at ${fmtValue(f0, "Hz")}`, value: fmtValue(v, "dB") })));
+    }
     return table;
   }
 

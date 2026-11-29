@@ -484,6 +484,20 @@ function PartProps({ part, pdk }: { part: Part; pdk: Pdk }) {
   );
 }
 
+/** For a part with no PDK device: whether it is part of the testbench (no layout asked for) or of the chip. */
+function OffChipField({ part }: { part: Part }) {
+  if (!isElectrical(part.kind) || part.kind === "device" || part.kind === "block" || part.kind === "extsubckt") return null;
+  return (
+    <label className="check" data-prop="off-chip">
+      <input type="checkbox" checked={!!part.offChip} onChange={(e) => actions.edit((c) => updatePart(c, part.id, { offChip: e.target.checked || undefined }))} />
+      Off chip (testbench only)
+      <span className="muted small">
+        {part.offChip ? " Layout, LVS and tapeout do not ask for it." : " Ideal parts inside the cell have no layout: LVS reports them until they are PDK devices or marked off chip."}
+      </span>
+    </label>
+  );
+}
+
 export function Properties() {
   const selection = useApp((s) => s.selection);
   const project = useApp((s) => s.project);
@@ -517,6 +531,7 @@ export function Properties() {
     body = part ? (
       <>
         <PartProps part={part} pdk={pdk} />
+        <OffChipField part={part} />
         <OpSection part={part} />
         <div className="row">
           <button className="ghost" onClick={() => actions.transform("rotate")} title="R">Rotate</button>

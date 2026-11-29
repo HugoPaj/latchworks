@@ -15,6 +15,8 @@ export interface ParasiticTech {
   layers?: Partial<Record<LayerName, { sheetRes?: number; areaCap?: number; fringeCap?: number; couplingCap?: number; cutRes?: number }>>;
   /** Junction capacitance of drawn diffusion (aF/µm²). */
   junctionCap?: number;
+  /** Where the numbers come from; written into the netlist header. */
+  source?: string;
 }
 
 export interface PexOptions {
@@ -22,6 +24,7 @@ export interface PexOptions {
   ports?: string[];
   /** Subcircuit name; `<layout>_pex` when left out. */
   name?: string;
+  /** Overrides the PDK package's `layout.parasitics`; generic estimates are used when neither exists. */
   tech?: ParasiticTech;
   /** Couple wires up to this many minimum spacings apart (default 3). */
   couplingRange?: number;
@@ -72,7 +75,8 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
   const ex = lvs.extraction;
   const ground = circuit.ground;
   const lam = layout.lambda;
-  const tech = opts.tech;
+  // The PDK package's own numbers (from its extraction deck) unless the caller overrides them.
+  const tech: ParasiticTech | undefined = opts.tech ?? (pdk.layout?.parasitics as ParasiticTech | undefined);
   const name = opts.name ?? `${layout.name.replace(/[^A-Za-z0-9_]/g, "_")}_pex`;
   const minCap = opts.minCap ?? 1e-18;
 
@@ -123,15 +127,27 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
   // Capacitance to ground per net (aF)
   const cNet = new Map<string, number>();
   const addC = (net: string, aF: number) => cNet.set(net, (cNet.get(net) ?? 0) + aF);
+  const channels = pieces.filter((p) => p.layer === "DIFF" && p.channel);
+  const active = layout.shapes.filter((s) => s.layer === "DIFF" && s.role !== "tap" && s.role !== "guard");
   for (const p of pieces) {
     if (!WIRES.includes(p.layer)) continue;
     const t = layerTech(tech, p.layer);
     const wUm = (p.box.x2 - p.box.x1) / 1000, hUm = (p.box.y2 - p.box.y1) / 1000;
-    addC(p.net, wUm * hUm * t.areaCap + 2 * (wUm + hUm) * t.fringeCap);
+    let area = wUm * hUm, edge = 2 * (wUm + hUm);
+    // Poly over a channel is the gate: the MOS model already holds its area and edge
+    // (overlap) capacitance, so only field poly counts here.
+    if (p.layer === "POLY")
+      for (const c of active) {
+        const o = { x1: Math.max(p.box.x1, c.x1), y1: Math.max(p.box.y1, c.y1), x2: Math.min(p.box.x2, c.x2), y2: Math.min(p.box.y2, c.y2) };
+        if (o.x2 <= o.x1 || o.y2 <= o.y1) continue;
+        area -= ((o.x2 - o.x1) * (o.y2 - o.y1)) / 1e6;
+        const onEdge = (o.x1 === p.box.x1 ? o.y2 - o.y1 : 0) + (o.x2 === p.box.x2 ? o.y2 - o.y1 : 0) + (o.y1 === p.box.y1 ? o.x2 - o.x1 : 0) + (o.y2 === p.box.y2 ? o.x2 - o.x1 : 0);
+        edge -= onEdge / 1000;
+      }
+    addC(p.net, Math.max(0, area) * t.areaCap + Math.max(0, edge) * t.fringeCap);
   }
   // Junction capacitance of diffusion the device models do not count (dogbone pads)
   const cj = tech?.junctionCap ?? LAYER.DIFF.areaCap ?? 0;
-  const channels = pieces.filter((p) => p.layer === "DIFF" && p.channel);
   for (const p of pieces) {
     if (p.layer !== "DIFF" || p.channel) continue;
     const ch = channels.filter((c) => ovl(c.box, p.box) > 0);
@@ -230,6 +246,17 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
       if ("l" in dev.params) params.l = round(d.l);
       if (fk) params[fk] = d.fingers;
       if ("m" in dev.params) params.m = 1;
+      // A device wider than the model allows in one instance (a 40-finger pass device): the
+      // same fingers as `m` parallel copies, each within the limit.
+      const wMax = dev.params.w?.max;
+      if (wMax && "w" in dev.params && "m" in dev.params && d.w > wMax && d.fingers > 1) {
+        let k = 1;
+        for (let n = 2; n <= d.fingers; n++) if (d.fingers % n === 0 && d.w / n <= wMax) { k = n; break; }
+        if (k === 1) k = d.fingers;
+        params.w = round(d.w / k);
+        if (fk) params[fk] = d.fingers / k;
+        params.m = k;
+      }
     } else if (d.kind === "resistor" || d.kind === "capacitor" || d.kind === "diode") {
       if ("w" in dev.params) params.w = round(d.w);
       if ("l" in dev.params) params.l = round(d.l);
@@ -251,6 +278,7 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
   const head = [
     `* Latchworks post-layout extraction of ${layout.name} (${pdk.id})`,
     `* ${lvs.summary}`,
+    `* Wire parasitics: ${tech?.source ?? (tech ? "values given by the caller" : "generic estimates, because this PDK package has no layout.parasitics section")}`,
     `* ${instances.filter((i) => "passive" in i && i.passive === "r").length} parasitic resistors, ${instances.filter((i) => "passive" in i && i.passive === "c").length} parasitic capacitors`,
     `${PEX_DEVICES_TAG} ${[...new Set(instances.filter((i): i is DeviceInstance => "device" in i).map((i) => i.device))].join(" ")}`,
   ];

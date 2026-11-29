@@ -6,7 +6,7 @@ import type { Pdk } from "../../core/pdk.ts";
 import { waveExprDeps } from "../../core/wavemath.ts";
 import { backend, CHANGED_ON_DISK, type PdkInfo, type PlotData } from "./bridge.ts";
 import { runChecks, type Issue } from "./model/checks.ts";
-import { simProblems, sourceUnit } from "./model/analyses.ts";
+import { simEngine, simProblems, sourceUnit } from "./model/analyses.ts";
 import { fetchColumns, plotKind, resultIds, resultSets, traceVariable, unfetched, type ResultSet } from "./model/results.ts";
 import { planRuns, runControl, runPlan, type Plan, type RunControl, type SweepInfo } from "./model/run.ts";
 import { connectivity, type Connectivity } from "./model/connectivity.ts";
@@ -250,6 +250,9 @@ let runTimer: ReturnType<typeof setTimeout> | null = null;
  */
 let onDisk: { dir: string; project: Project } | null = null;
 
+/** The open project's folder as last read or written here (crash recovery keeps it as the base). */
+export const savedProject = (): { dir: string; project: Project } | null => onDisk;
+
 const sameFiles = (a: Project, b: Project) => {
   const fa = toFiles(a);
   const fb = toFiles(b);
@@ -407,6 +410,17 @@ export const actions = {
     remember(dir, project);
     onDisk = { dir, project };
     set({ dir, saveState: "saved" });
+  },
+
+  /** Write the open project to its folder now; says in plain words what happened. */
+  async flushSave(): Promise<string> {
+    const { project, dir } = get();
+    if (!project) return "No project is open, so there is nothing to save.";
+    if (!dir) return "This project has no folder yet (it came from a live session). Reload the window and use Save a copy.";
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = null;
+    await saveNow();
+    return get().saveState === "saved" ? `Saved ${project.name} to ${dir}. You can reload the window now.` : `Could not save to ${dir}. Copy the error details; unsaved changes are offered for recovery when the project opens again.`;
   },
 
   /** Show the start screen over the open project; `null` goes back to the project. */
@@ -742,7 +756,7 @@ export const actions = {
     }
     let plan: Plan;
     try {
-      plan = planRuns(d.cell, d.env, { corner: s.project.corner, engine: "ngspice" }); // the app ships ngspice only
+      plan = planRuns(d.cell, d.env, { corner: s.project.corner, engine: simEngine(d.cell.sim) }); // ngspice unless the settings choose another engine the backend has
     } catch (e) {
       const message = (e as Error).message;
       set({ sim: { ...emptySim, status: "error", cellId: d.cell.id, error: { title: message, hint: "Fix this in the drawing or in the simulation settings, then simulate again.", log: "" } }, bottomTab: "waves", bottomOpen: true });

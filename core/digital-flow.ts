@@ -8,7 +8,7 @@
 import { parseVerilog, type ParsedVerilog } from "./verilog.ts";
 import type { Pdk } from "./pdk.ts";
 import { validateGds, type GdsLibrary } from "./gds.ts";
-import { bboxOf, deriveRules, exportGds, extractLayout, layoutToGds, newShapeId, runDrc, type DrcViolation, type LayerName, type LayoutCell, type LayoutLabel, type LayoutPin, type LayoutRect, type LvsReport } from "./layout.ts";
+import { bboxOf, deriveRules, exportGds, extractLayout, layoutToGds, newShapeId, runDrc, tapDistanceFor, TIE_REACH_USE, tieShapes, type DrcViolation, type LayerName, type LayoutCell, type LayoutLabel, type LayoutPin, type LayoutRect, type LvsReport } from "./layout.ts";
 
 // ---------- standard cells ----------
 
@@ -594,12 +594,24 @@ export function runDigitalFlow(verilog: string, pdk: Pdk, opts: DigitalFlowOptio
   const aspect = opts.aspect ?? 1;
   const rowSites = Math.max(8, Math.ceil(Math.sqrt((totalSites * (H + 30 * lam) * aspect) / site)));
   const placed: Placed[] = [];
-  let row = 0, col = 0;
+  // Tap cells (a substrate tie and a well tie, as real flows insert them): at the start of every
+  // row and often enough that no cell is farther from one than the PDK's latch-up distance allows.
+  const reach = Math.min(tapDistanceFor(rules, "substrate")?.value ?? Infinity, tapDistanceFor(rules, "well")?.value ?? Infinity);
+  const probe = tieShapes(rules, 0, 0, "PIMP", vssNet);
+  const tapSites = Math.max(1, Math.ceil((probe.implant.x2 - probe.implant.x1) / site));
+  const tapEvery = Number.isFinite(reach) ? Math.max(tapSites + 1, Math.floor((TIE_REACH_USE * reach) / site)) : Infinity;
+  const taps: { x: number; row: number }[] = [];
+  let row = 0, col = 0, afterTap = 0;
   for (const g of order) {
     const def = STD_CELLS[g.type];
     if (col + def.sites > rowSites && col > 0) {
       row++;
       col = 0;
+    }
+    if (Number.isFinite(tapEvery) && (col === 0 || col + def.sites - afterTap > tapEvery)) {
+      taps.push({ x: col * site, row });
+      col += tapSites;
+      afterTap = col;
     }
     const pinX: Record<string, number> = {};
     [...def.inputs, ...def.outputs].forEach((p, k) => (pinX[p] = (col + k) * site + 2 * lam));
@@ -607,7 +619,7 @@ export function runDigitalFlow(verilog: string, pdk: Pdk, opts: DigitalFlowOptio
     col += def.sites;
   }
   const rows = row + 1;
-  const rowWidth = Math.max(...placed.map((p) => p.x + p.def.sites * site));
+  const rowWidth = Math.max(...placed.map((p) => p.x + p.def.sites * site), ...taps.map((t) => t.x + tapSites * site));
 
   // nets -> pins
   type PinRef = { x: number; row: number; net: string };
@@ -673,8 +685,17 @@ export function runDigitalFlow(verilog: string, pdk: Pdk, opts: DigitalFlowOptio
     R("MET1", -12 * lam, y0, rowWidth, y0 + 4 * lam, vssNet, "rail");
     R("MET1", railLeft, y0 + H - 4 * lam, rowWidth, y0 + H, vddNet, "rail");
     R("NWELL", -5 * lam, y0 + 20 * lam, rowWidth + 5 * lam, y0 + 40 * lam, vddNet, "well");
-    R("NIMP", -2 * lam, y0 + 5 * lam, rowWidth + 2 * lam, y0 + 15 * lam, undefined, "implant");
-    R("PIMP", -2 * lam, y0 + 23 * lam, rowWidth + 2 * lam, y0 + 33 * lam, undefined, "implant");
+    // The implant bands stop at the tap cells, whose ties take the opposite implant.
+    const gaps = taps.filter((t) => t.row === r).map((t) => [t.x, t.x + tapSites * site]).sort((a, b) => a[0] - b[0]);
+    let from = -2 * lam;
+    for (const [g1, g2] of [...gaps, [rowWidth + 2 * lam, rowWidth + 2 * lam]]) {
+      // A sliver at a row end (beside a tap cell, with no cell in it) is left out.
+      if (g1 - from >= Math.max(rules.minWidth.NIMP ?? 0, rules.minWidth.PIMP ?? 0, 4 * lam)) {
+        R("NIMP", from, y0 + 5 * lam, g1, y0 + 15 * lam, undefined, "implant");
+        R("PIMP", from, y0 + 23 * lam, g1, y0 + 33 * lam, undefined, "implant");
+      }
+      from = Math.max(from, g2);
+    }
     // rail vias to the power spines
     for (const [x, net, yy] of [[-10 * lam, vssNet, y0 + 2 * lam], [-22 * lam, vddNet, y0 + H - 2 * lam]] as const) {
       R("VIA1", x - lam, yy - lam, x + lam, yy + lam, net, "via");
@@ -688,6 +709,13 @@ export function runDigitalFlow(verilog: string, pdk: Pdk, opts: DigitalFlowOptio
   pins.push({ name: vddNet, net: vddNet, layer: "MET2", x1: -24 * lam, y1: 0, x2: -20 * lam, y2: 4 * lam });
   labels.push({ text: vssNet, layer: "MET2", x: -10 * lam, y: 2 * lam }, { text: vddNet, layer: "MET2", x: -22 * lam, y: 2 * lam });
 
+  // tap cells: the substrate tie strapped down to the ground rail, the well tie up to the supply rail
+  for (const t of taps) {
+    const y0 = rowY[t.row], x = t.x + Math.round((tapSites * site) / 2 / lam) * lam;
+    for (const [y, implant, net] of [[y0 + 10 * lam, "PIMP", vssNet], [y0 + 28 * lam, "NIMP", vddNet]] as const) shapes.push(...tieShapes(rules, x, y, implant, net).shapes);
+    R("MET1", x - 2 * lam, y0, x + 2 * lam, y0 + 10 * lam, vssNet, "strap");
+    R("MET1", x - 2 * lam, y0 + 28 * lam, x + 2 * lam, y0 + H, vddNet, "strap");
+  }
   // cells
   for (const p of placed) {
     const y0 = rowY[p.row];
@@ -758,8 +786,8 @@ export function runDigitalFlow(verilog: string, pdk: Pdk, opts: DigitalFlowOptio
   const ex = extractLayout(layout);
   const opens = ex.opens.map((o) => o.label).filter((l) => (pinsOf.get(l)?.length ?? 0) > 1);
   const shorts = ex.shorts.map((s) => s.labels);
-  const gdsLibrary = layoutToGds(layout);
-  const gds = exportGds(layout);
+  const gdsLibrary = layoutToGds(layout, { pdk });
+  const gds = exportGds(layout, { pdk });
   const a = analyze(nl, pdk, lam, opts);
   const dieArea = ((bbox.x2 - bbox.x1) / 1000) * ((bbox.y2 - bbox.y1) / 1000);
   const stats: FlowStats = { cellCount: nl.gates.length, byType: a.byType, transistors: a.transistors, cellArea: a.cellArea, dieArea, utilization: a.cellArea / dieArea, criticalPathPs: a.criticalPathPs, criticalPath: a.criticalPath, fmaxMHz: a.fmaxMHz, power: a.power, tauPs: a.tauPs };

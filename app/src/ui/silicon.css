@@ -63,6 +63,7 @@
 .si-badge { display: inline-block; font-weight: 600; font-size: 12px; border-radius: 6px; padding: 2px 9px; }
 .si-badge.good { background: var(--good-soft); color: var(--good); }
 .si-badge.bad { background: var(--error-soft); color: var(--error); }
+.si-badge.warn { background: var(--warn-soft); color: var(--warn); }
 .si-good { color: var(--good); }
 .si-bad { color: var(--error); }
 .si-warn { color: var(--warn); }
@@ -109,3 +110,17 @@
 /* Digital workspace before its first run. */
 .si-empty-state { margin: auto; display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 24px; text-align: center; }
 .si-empty-state p { margin: 0; max-width: 360px; color: var(--ink-dim); }
+
+/* Sign-off checks (the PDK's own decks) */
+.si-signoff { display: flex; flex-direction: column; gap: 6px; }
+.si-signoff-row { border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; background: var(--panel); display: flex; flex-direction: column; gap: 4px; }
+.si-signoff-head { display: flex; align-items: center; gap: 8px; }
+.si-signoff-title { font-weight: 600; font-size: 12.5px; }
+.si-signoff-fix { color: var(--warn); }
+
+/* layout drawing tools: hints that wrap, and the Array dialog over the canvas */
+.si-route-hint[data-layout="tool-hint"] { white-space: normal; max-width: min(720px, 90%); text-align: center; }
+.si-dialog { position: absolute; right: 12px; top: 44px; z-index: 6; width: 300px; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 8px; }
+.si-form { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; }
+.si-form label { display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
+.si-form input { width: 100%; }

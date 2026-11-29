@@ -13,11 +13,13 @@ const SUFFIX: Record<string, number> = { g: 1e9, meg: 1e6, k: 1e3, m: 1e-3, u: 1
 
 /** Accepts "5n", "5 ns", "100p", "1.8", "1.8V", "2e-9". Returns null when it is not a number. */
 export function parseEng(text: string): number | null {
-  const m = /^\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)\s*(meg|[gkmuµnpf])?\s*[a-zΩ]*\s*$/i.exec(text.replace(",", "."));
+  const m = /^\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)\s*(meg|[gkmuµnpf])?\s*([a-zΩ]*)\s*$/i.exec(text.replace(",", "."));
   if (!m) return null;
   const n = Number(m[1]);
   if (!Number.isFinite(n)) return null;
-  // "M" alone is ambiguous in SPICE; here capital M means mega only as "meg", lower m is milli.
-  const suffix = m[2] ? (m[2].toLowerCase() === "meg" ? "meg" : m[2] === "µ" ? "µ" : m[2].toLowerCase()) : "";
+  // "M" alone is ambiguous in SPICE, so a bare "M" or "m" is milli and "meg" is mega. A
+  // capital M before a unit ("1 MHz", "2 MΩ") is mega, as eng() writes it.
+  const mega = m[2] === "M" && m[3] !== "";
+  const suffix = m[2] ? (mega || m[2].toLowerCase() === "meg" ? "meg" : m[2] === "µ" ? "µ" : m[2].toLowerCase()) : "";
   return suffix ? n * SUFFIX[suffix] : n;
 }

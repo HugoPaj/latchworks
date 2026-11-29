@@ -25,12 +25,15 @@ import { Specs, SpecsTab } from "../ui/Specs.tsx";
 import { Waveforms } from "../ui/Waveforms.tsx";
 import { panelActions, useDrag, usePanels } from "../ui/panels.ts";
 import { MaxButton } from "../ui/MaxButton.tsx";
+import { PanelBoundary } from "../ui/ErrorBoundary.tsx";
 
 const TOOL_HINT: Record<string, string> = {
   wire: "Wire: click to start, click to add corners, click a pin or wire to finish. Esc to stop.",
   probe: "Probe: click a wire or pin to add it to the plot. Esc to stop.",
   place: "Click on the sheet to place. R rotates, M mirrors, Shift-click places several. Esc to cancel.",
 };
+
+const RESULT_TAB_LABEL: Record<string, string> = { waves: "waveforms", checks: "checks", op: "operating point", specs: "specs" };
 
 /** Small floating bar for the view controls used all the time. */
 function ViewBar() {
@@ -126,24 +129,24 @@ export function Editor() {
 
   return (
     <div className="editor">
-      <TitleBar />
-      <Ribbon />
+      <PanelBoundary panel="titlebar" label="title bar"><TitleBar /></PanelBoundary>
+      <PanelBoundary panel="ribbon" label="ribbon"><Ribbon /></PanelBoundary>
       {workspace === "layout" ? (
         <div className="work" style={{ flex: 1, minHeight: 0 }}>
-          <LayoutWorkspace onBack={() => actions.setWorkspace("schematic")} />
+          <PanelBoundary panel="layout" label="layout workspace" className="center"><LayoutWorkspace onBack={() => actions.setWorkspace("schematic")} /></PanelBoundary>
         </div>
       ) : workspace === "digital" ? (
         <div className="work" style={{ flex: 1, minHeight: 0 }}>
-          <DigitalWorkspace onBack={() => actions.setWorkspace("schematic")} />
+          <PanelBoundary panel="digital" label="digital workspace" className="center"><DigitalWorkspace onBack={() => actions.setWorkspace("schematic")} /></PanelBoundary>
         </div>
       ) : (
       <div className={`work${max ? ` max-${max}` : ""}`} style={{ ["--browser-w" as string]: `${browserWidth}px` }}>
-        {browserOpen && <Browser />}
+        {browserOpen && <PanelBoundary panel="browser" label="browser" className="browser"><Browser /></PanelBoundary>}
         {browserOpen && !max && <div className="splitter splitter-x" role="separator" aria-orientation="vertical" aria-label="Resize the browser" {...dragBrowser} onDoubleClick={() => panelActions.setBrowserWidth(248)} />}
         <main className="center">
           <div className={splitLayout ? "split-panes" : "sheet-wrap card"} style={splitLayout ? undefined : { flex: 1 }}>
             <div className={splitLayout ? "sheet-wrap card split-pane" : "sheet-wrap"} style={splitLayout ? undefined : { position: "absolute", inset: 0 }}>
-              <SchematicCanvas />
+              <PanelBoundary panel="schematic" label="schematic drawing" className="sheet"><SchematicCanvas /></PanelBoundary>
               {hierarchyStack.length > 0 && project && (
                 <div className="hier-bar" role="navigation" aria-label="Hierarchy">
                   {hierarchyStack.map((frame, i) => {
@@ -160,14 +163,14 @@ export function Editor() {
                 </div>
               )}
               {(hints || tutorial) && TOOL_HINT[tool.type] && <div className="tool-hint">{TOOL_HINT[tool.type]}</div>}
-              {tutorial && <Tutorial />}
-              <Properties />
-              <OpLegend />
-              <ViewBar />
+              {tutorial && <PanelBoundary panel="tutorial" label="tutorial" className="panel-crash-float"><Tutorial /></PanelBoundary>}
+              <PanelBoundary panel="properties" label="properties" className="panel-crash-float"><Properties /></PanelBoundary>
+              <PanelBoundary panel="op-legend" label="operating-point legend" className="panel-crash-float"><OpLegend /></PanelBoundary>
+              <PanelBoundary panel="viewbar" label="view bar" className="panel-crash-float"><ViewBar /></PanelBoundary>
             </div>
             {splitLayout && (
               <div className="card split-pane" data-layout="split-pane">
-                <LayoutWorkspace compact />
+                <PanelBoundary panel="layout-split" label="split layout"><LayoutWorkspace compact /></PanelBoundary>
               </div>
             )}
           </div>
@@ -196,13 +199,19 @@ export function Editor() {
               {bottomOpen && <MaxButton id="results" label="results" small />}
               {max !== "results" && <button className="icon small" title={bottomOpen ? "Hide results (B)" : "Show results (B)"} onClick={() => useApp.setState({ bottomOpen: !bottomOpen })}><Icon name={bottomOpen ? "down" : "up"} size={13} /></button>}
             </div>
-            {bottomOpen && <div className="bottom-body">{bottomTab === "checks" ? <Checks /> : bottomTab === "op" ? <OpTable /> : bottomTab === "specs" ? <Specs /> : <Waveforms />}</div>}
+            {bottomOpen && (
+              <div className="bottom-body">
+                <PanelBoundary key={bottomTab} panel={bottomTab} label={RESULT_TAB_LABEL[bottomTab] ?? "results"}>
+                  {bottomTab === "checks" ? <Checks /> : bottomTab === "op" ? <OpTable /> : bottomTab === "specs" ? <Specs /> : <Waveforms />}
+                </PanelBoundary>
+              </div>
+            )}
           </div>
         </main>
       </div>
       )}
-      <Modals />
-      <Compare />
+      <PanelBoundary panel="dialogs" label="dialog" className="panel-crash-float"><Modals /></PanelBoundary>
+      <PanelBoundary panel="compare" label="compare" className="panel-crash-float"><Compare /></PanelBoundary>
     </div>
   );
 }

@@ -26,6 +26,63 @@ jobs:
           npm test
           npm run build
 
+  # The built-in DRC, LVS and PEX against Magic, KLayout and Netgen on every PDK's own decks
+  # (tools/correlation.ts, published as docs/correlation.md). Fails when a verdict differs or a
+  # capacitance ratio leaves its tolerance, unless the difference is listed with its reason.
+  correlation:
+    name: Correlation with Magic, KLayout and Netgen
+    runs-on: ubuntu-24.04
+    env:
+      MAGIC_VERSION: 8.3.709
+      NETGEN_VERSION: 1.5.272
+      KLAYOUT_VERSION: 0.30.14
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Cache PDK data
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/latchworks
+          key: latchworks-correlation-${{ hashFiles('tools/setup.ts', 'pdks/**') }}
+      - name: Cache Magic and Netgen builds
+        id: signoff-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/signoff
+          key: signoff-ubuntu-24.04-magic-${{ env.MAGIC_VERSION }}-netgen-${{ env.NETGEN_VERSION }}
+      - name: Build prerequisites and KLayout ${{ env.KLAYOUT_VERSION }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential m4 csh tcl-dev tk-dev libx11-dev libcairo2-dev
+          curl -fsSL -o /tmp/klayout.deb "https://www.klayout.org/downloads/Ubuntu-24/klayout_${KLAYOUT_VERSION}-1_amd64.deb"
+          sudo apt-get install -y /tmp/klayout.deb
+          klayout -b -v
+      - name: Build Magic ${{ env.MAGIC_VERSION }} and Netgen ${{ env.NETGEN_VERSION }}
+        if: steps.signoff-cache.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch "$MAGIC_VERSION" https://github.com/RTimothyEdwards/magic /tmp/magic
+          (cd /tmp/magic && ./configure --prefix="$HOME/signoff" --with-tcl=/usr/lib/tcl8.6 --with-tk=/usr/lib/tk8.6 --without-opengl && make -j"$(nproc)" && make install)
+          git clone --depth 1 --branch "$NETGEN_VERSION" https://github.com/RTimothyEdwards/netgen /tmp/netgen
+          (cd /tmp/netgen && ./configure --prefix="$HOME/signoff" --with-tcl=/usr/lib/tcl8.6 --with-tk=/usr/lib/tk8.6 && make -j"$(nproc)" && make install)
+      - name: Put the tools on PATH
+        run: |
+          echo "$HOME/signoff/bin" >> "$GITHUB_PATH"
+          "$HOME/signoff/bin/magic" --version
+      - name: Install the PDKs and their sign-off decks
+        run: node tools/setup.ts --skip-engine
+      - name: Correlate the built-in checks with the decks
+        run: node tools/correlation.ts --out results/correlation.md
+      - name: Upload the table
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: correlation
+          path: results/correlation.md
+          if-no-files-found: ignore
+
   build:
     name: ${{ matrix.os }}
     strategy:

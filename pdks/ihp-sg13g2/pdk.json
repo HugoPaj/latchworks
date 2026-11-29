@@ -773,6 +773,226 @@
       }
     },
     {
+      "id": "diodevdd_2kv",
+      "kind": "diode",
+      "label": "ESD diode to VDD, 2 kV",
+      "description": "Pad ESD diode from the pad up to the I/O supply (2 kV HBM), with the n-well to substrate diode. Anode to the pad, cathode to VDD, the third pin to ground (VSS).",
+      "supply": "io",
+      "pins": [
+        {
+          "name": "pad",
+          "role": "anode"
+        },
+        {
+          "name": "vdd",
+          "role": "cathode"
+        },
+        {
+          "name": "vss",
+          "role": "substrate"
+        }
+      ],
+      "params": {
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 100,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.vdd} {pin.pad} {pin.vss} lw_diodevdd_2kv m={m}",
+      "ratings": {
+        "vMax": 3.6
+      },
+      "models": [
+        "esd"
+      ],
+      "display": "2 kV",
+      "op": {
+        "elements": {
+          "d": "d.{x}.diodevdd_2kv",
+          "w": "d.{x}.dsub_2kv"
+        },
+        "values": {
+          "v": "v_pad - v_vdd",
+          "i": "d_id",
+          "p": "(v_pad - v_vdd) * d_id",
+          "iwell": "w_id"
+        },
+        "units": {
+          "iwell": "A"
+        }
+      }
+    },
+    {
+      "id": "diodevdd_4kv",
+      "kind": "diode",
+      "label": "ESD diode to VDD, 4 kV",
+      "description": "Pad ESD diode from the pad up to the I/O supply (4 kV HBM), with the n-well to substrate diode. Anode to the pad, cathode to VDD, the third pin to ground (VSS).",
+      "supply": "io",
+      "pins": [
+        {
+          "name": "pad",
+          "role": "anode"
+        },
+        {
+          "name": "vdd",
+          "role": "cathode"
+        },
+        {
+          "name": "vss",
+          "role": "substrate"
+        }
+      ],
+      "params": {
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 100,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.vdd} {pin.pad} {pin.vss} lw_diodevdd_4kv m={m}",
+      "ratings": {
+        "vMax": 3.6
+      },
+      "models": [
+        "esd"
+      ],
+      "display": "4 kV",
+      "op": {
+        "elements": {
+          "d": "d.{x}.diodevdd_4kv",
+          "w": "d.{x}.dsub_4kv"
+        },
+        "values": {
+          "v": "v_pad - v_vdd",
+          "i": "d_id",
+          "p": "(v_pad - v_vdd) * d_id",
+          "iwell": "w_id"
+        },
+        "units": {
+          "iwell": "A"
+        }
+      }
+    },
+    {
+      "id": "diodevss_2kv",
+      "kind": "diode",
+      "label": "ESD diode to VSS, 2 kV",
+      "description": "Pad ESD diode from ground up to the pad (2 kV HBM), with the n-well to substrate diode. Anode to ground (VSS), cathode to the pad, the third pin to the I/O supply (VDD).",
+      "supply": "io",
+      "pins": [
+        {
+          "name": "vss",
+          "role": "anode"
+        },
+        {
+          "name": "pad",
+          "role": "cathode"
+        },
+        {
+          "name": "vdd",
+          "role": "substrate"
+        }
+      ],
+      "params": {
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 100,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.vdd} {pin.pad} {pin.vss} lw_diodevss_2kv m={m}",
+      "ratings": {
+        "vMax": 3.6
+      },
+      "models": [
+        "esd"
+      ],
+      "display": "2 kV",
+      "op": {
+        "elements": {
+          "d": "d.{x}.diodevss_2kv",
+          "w": "d.{x}.dsub_2kv"
+        },
+        "values": {
+          "v": "v_vss - v_pad",
+          "i": "d_id",
+          "p": "(v_vss - v_pad) * d_id",
+          "iwell": "w_id"
+        },
+        "units": {
+          "iwell": "A"
+        }
+      }
+    },
+    {
+      "id": "diodevss_4kv",
+      "kind": "diode",
+      "label": "ESD diode to VSS, 4 kV",
+      "description": "Pad ESD diode from ground up to the pad (4 kV HBM), with the n-well to substrate diode. Anode to ground (VSS), cathode to the pad, the third pin to the I/O supply (VDD).",
+      "supply": "io",
+      "pins": [
+        {
+          "name": "vss",
+          "role": "anode"
+        },
+        {
+          "name": "pad",
+          "role": "cathode"
+        },
+        {
+          "name": "vdd",
+          "role": "substrate"
+        }
+      ],
+      "params": {
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 100,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.vdd} {pin.pad} {pin.vss} lw_diodevss_4kv m={m}",
+      "ratings": {
+        "vMax": 3.6
+      },
+      "models": [
+        "esd"
+      ],
+      "display": "4 kV",
+      "op": {
+        "elements": {
+          "d": "d.{x}.diodevss_4kv",
+          "w": "d.{x}.dsub_4kv"
+        },
+        "values": {
+          "v": "v_vss - v_pad",
+          "i": "d_id",
+          "p": "(v_vss - v_pad) * d_id",
+          "iwell": "w_id"
+        },
+        "units": {
+          "iwell": "A"
+        }
+      }
+    },
+    {
       "id": "npn13G2",
       "kind": "npn",
       "label": "SiGe HBT, high speed",
@@ -1201,6 +1421,29 @@
               ".lib \"{models}/cornerDIO.lib\" dio_tt"
             ]
           }
+        },
+        "esd": {
+          "requires": [
+            "dio"
+          ],
+          "lines": [
+            ".subckt lw_diodevdd_2kv rail pad gnd_rail m=1",
+            "diodevdd_2kv pad rail diodevdd_mod area=35 pj=58.08 m={m}",
+            "dsub_2kv gnd_rail rail dsub_2kv_mod area=224.9559 pj=81.12 m={m}",
+            ".ends",
+            ".subckt lw_diodevdd_4kv rail pad gnd_rail m=1",
+            "diodevdd_4kv pad rail diodevdd_mod area=70 pj=116.2 m={m}",
+            "dsub_4kv gnd_rail rail dsub_4kv_mod area=381.0339 pj=90.32 m={m}",
+            ".ends",
+            ".subckt lw_diodevss_2kv rail pad gnd_rail m=1",
+            "diodevss_2kv gnd_rail pad diodevss_mod area=35 pj=58.08 m={m}",
+            "dsub_2kv gnd_rail rail dsub_2kv_mod area=224.9559 pj=81.12 m={m}",
+            ".ends",
+            ".subckt lw_diodevss_4kv rail pad gnd_rail m=1",
+            "diodevss_4kv gnd_rail pad diodevss_mod area=70 pj=116.2 m={m}",
+            "dsub_4kv gnd_rail rail dsub_4kv_mod area=381.0339 pj=90.32 m={m}",
+            ".ends"
+          ]
         }
       },
       "defaultCorner": "tt",
@@ -1226,6 +1469,328 @@
       "pmos": {
         "mustConnectTo": "supply",
         "fix": "Connect the bulk (B) pin of this PMOS to the supply (VDD)."
+      }
+    }
+  },
+  "layout": {
+    "grid": 5,
+    "unit": 100,
+    "layers": {
+      "NWELL": {
+        "name": "NWell",
+        "gds": [
+          31,
+          0
+        ]
+      },
+      "DIFF": {
+        "name": "Activ",
+        "gds": [
+          1,
+          0
+        ]
+      },
+      "POLY": {
+        "name": "GatPoly",
+        "gds": [
+          5,
+          0
+        ],
+        "pin": [
+          5,
+          2
+        ],
+        "label": [
+          5,
+          25
+        ]
+      },
+      "PIMP": {
+        "name": "pSD",
+        "gds": [
+          14,
+          0
+        ]
+      },
+      "CONT": {
+        "name": "Cont",
+        "gds": [
+          6,
+          0
+        ]
+      },
+      "MET1": {
+        "name": "Metal1",
+        "gds": [
+          8,
+          0
+        ],
+        "pin": [
+          8,
+          2
+        ],
+        "label": [
+          8,
+          25
+        ]
+      },
+      "VIA1": {
+        "name": "Via1",
+        "gds": [
+          19,
+          0
+        ]
+      },
+      "MET2": {
+        "name": "Metal2",
+        "gds": [
+          10,
+          0
+        ],
+        "pin": [
+          10,
+          2
+        ],
+        "label": [
+          10,
+          25
+        ]
+      },
+      "VIA2": {
+        "name": "Via2",
+        "gds": [
+          29,
+          0
+        ]
+      },
+      "MET3": {
+        "name": "Metal3",
+        "gds": [
+          30,
+          0
+        ],
+        "pin": [
+          30,
+          2
+        ],
+        "label": [
+          30,
+          25
+        ]
+      },
+      "BOUNDARY": {
+        "name": "prBoundary",
+        "gds": [
+          189,
+          4
+        ]
+      }
+    },
+    "rules": {
+      "width": {
+        "NWELL": 620,
+        "DIFF": 150,
+        "POLY": 130,
+        "PIMP": 310,
+        "MET1": 160,
+        "MET2": 200,
+        "MET3": 200
+      },
+      "spacing": {
+        "NWELL": 1800,
+        "DIFF": 210,
+        "POLY": 180,
+        "PIMP": 310,
+        "CONT": 180,
+        "MET1": 180,
+        "VIA1": 220,
+        "MET2": 210,
+        "VIA2": 220,
+        "MET3": 210
+      },
+      "cut": {
+        "CONT": 160,
+        "VIA1": 190,
+        "VIA2": 190
+      },
+      "enclosure": [
+        {
+          "inner": "CONT",
+          "outer": [
+            "DIFF",
+            "POLY"
+          ],
+          "value": 70,
+          "note": "A contact must land on diffusion or poly (Cnt.c, Cnt.d)"
+        },
+        {
+          "inner": "CONT",
+          "outer": [
+            "MET1"
+          ],
+          "value": 0,
+          "ends": 50,
+          "note": "Metal 1 must cover every contact (M1.c)"
+        },
+        {
+          "inner": "VIA1",
+          "outer": [
+            "MET1"
+          ],
+          "value": 10,
+          "ends": 50,
+          "note": "Metal 1 must cover every via 1 (V1.c)"
+        },
+        {
+          "inner": "VIA1",
+          "outer": [
+            "MET2"
+          ],
+          "value": 5,
+          "ends": 50,
+          "note": "Metal 2 must cover every via 1 (M2.c)"
+        },
+        {
+          "inner": "VIA2",
+          "outer": [
+            "MET2"
+          ],
+          "value": 5,
+          "ends": 50,
+          "note": "Metal 2 must cover every via 2 (Vn.c)"
+        },
+        {
+          "inner": "VIA2",
+          "outer": [
+            "MET3"
+          ],
+          "value": 5,
+          "ends": 50,
+          "note": "Metal 3 must cover every via 2 (Mn.c)"
+        },
+        {
+          "inner": "DIFF",
+          "only": "pmos",
+          "outer": [
+            "PIMP"
+          ],
+          "value": 180,
+          "note": "P+ diffusion needs pSD around it (pSD.c)"
+        },
+        {
+          "inner": "DIFF",
+          "only": "pmos",
+          "outer": [
+            "NWELL"
+          ],
+          "value": 310,
+          "note": "PMOS diffusion must sit inside an N-well (NW.c)"
+        }
+      ],
+      "area": {
+        "MET1": 90000,
+        "MET2": 144000,
+        "MET3": 144000
+      },
+      "tapDistance": [
+        { "tie": "well", "value": 20000, "note": "P-diffusion must be within 20 µm of an N-well tie (LU.a)" },
+        { "tie": "substrate", "value": 20000, "note": "N-diffusion must be within 20 µm of a substrate tie (LU.b)" }
+      ]
+    },
+    "devices": {
+      "sg13_lv_nmos": {
+        "signoff": true
+      },
+      "sg13_lv_pmos": {
+        "signoff": true
+      },
+      "sg13_hv_nmos": {
+        "layers": [
+          {
+            "name": "ThickGateOx",
+            "gds": [
+              44,
+              0
+            ],
+            "grow": 270,
+            "around": "cell"
+          }
+        ],
+        "signoff": true
+      },
+      "sg13_hv_pmos": {
+        "layers": [
+          {
+            "name": "ThickGateOx",
+            "gds": [
+              44,
+              0
+            ],
+            "grow": 270,
+            "around": "cell"
+          }
+        ],
+        "well": 620,
+        "signoff": true
+      }
+    },
+    "parasitics": {
+      "source": "ihp-sg13g2 Magic extraction deck, nominal corner; gate poly sheet resistance and junction capacitance from the device models",
+      "layers": {
+        "POLY": {
+          "sheetRes": 7,
+          "areaCap": 87.433,
+          "fringeCap": 44.537,
+          "couplingCap": 74.7
+        },
+        "CONT": {
+          "cutRes": 17
+        },
+        "MET1": {
+          "sheetRes": 0.11,
+          "areaCap": 35.015,
+          "fringeCap": 39.585,
+          "couplingCap": 233.6
+        },
+        "VIA1": {
+          "cutRes": 9
+        },
+        "MET2": {
+          "sheetRes": 0.088,
+          "areaCap": 18.18,
+          "fringeCap": 34.798,
+          "couplingCap": 231.5
+        },
+        "VIA2": {
+          "cutRes": 9
+        },
+        "MET3": {
+          "sheetRes": 0.088,
+          "areaCap": 11.994,
+          "fringeCap": 31.352,
+          "couplingCap": 228.4
+        }
+      },
+      "junctionCap": 976
+    },
+    "signoff": {
+      "magic": {
+        "file": "magic/ihp-sg13g2.magicrc",
+        "style": "drc(full)"
+      },
+      "klayout": {
+        "file": "klayout/drc/ihp-sg13g2.drc",
+        "variables": {
+          "input": "{gds}",
+          "report": "{report}",
+          "topcell": "{cell}",
+          "log": "drc.log",
+          "run_mode": "flat",
+          "drc_json": "{tech}/klayout/drc/rule_decks/sg13g2_tech_default.json"
+        }
+      },
+      "netgen": {
+        "file": "netgen/ihp-sg13g2_setup.tcl"
       }
     }
   },
@@ -1296,6 +1861,91 @@
         "NOTICE.txt"
       ],
       "dest": "src/verilog-a/r3_cmc"
+    },
+    {
+      "type": "files",
+      "baseUrl": "https://raw.githubusercontent.com/IHP-GmbH/IHP-Open-PDK/266cbed6138836b16a0e19f3728d1f515007870a/ihp-sg13g2/libs.tech/magic/",
+      "files": [
+        "ihp-sg13g2-bjt.tcl",
+        "ihp-sg13g2-cap.tcl",
+        "ihp-sg13g2-cifin.tech",
+        "ihp-sg13g2-cifout.tech",
+        "ihp-sg13g2-dio.tcl",
+        "ihp-sg13g2-drc.tech",
+        "ihp-sg13g2-extract.tech",
+        "ihp-sg13g2-fet.tcl",
+        "ihp-sg13g2-fix.tcl",
+        "ihp-sg13g2-GDS.tech",
+        "ihp-sg13g2-ind.tcl",
+        "ihp-sg13g2.magicrc",
+        "ihp-sg13g2-misc.tcl",
+        "ihp-sg13g2-pad.tcl",
+        "ihp-sg13g2-res.tcl",
+        "ihp-sg13g2.tcl",
+        "ihp-sg13g2.tech",
+        "ihp-sg13g2-util.tcl",
+        "ihp-sg13g2-var.tcl",
+        "ihp-sg13g2-via.tcl"
+      ],
+      "dest": "tech/magic"
+    },
+    {
+      "type": "files",
+      "baseUrl": "https://raw.githubusercontent.com/IHP-GmbH/IHP-Open-PDK/266cbed6138836b16a0e19f3728d1f515007870a/ihp-sg13g2/libs.tech/netgen/",
+      "files": [
+        "ihp-sg13g2_setup.tcl"
+      ],
+      "dest": "tech/netgen"
+    },
+    {
+      "type": "files",
+      "baseUrl": "https://raw.githubusercontent.com/IHP-GmbH/IHP-Open-PDK/266cbed6138836b16a0e19f3728d1f515007870a/ihp-sg13g2/libs.tech/klayout/tech/drc/",
+      "files": [
+        "ihp-sg13g2.drc",
+        "rule_decks/antenna.drc",
+        "rule_decks/beol/5_16_metal1.drc",
+        "rule_decks/beol/5_17_metaln.drc",
+        "rule_decks/beol/5_18_metalnfiller.drc",
+        "rule_decks/beol/5_19_via1.drc",
+        "rule_decks/beol/5_20_vian.drc",
+        "rule_decks/beol/5_21_topvia1.drc",
+        "rule_decks/beol/5_22_topmetal1.drc",
+        "rule_decks/beol/5_23_topmetal1filler.drc",
+        "rule_decks/beol/5_24_topvia2.drc",
+        "rule_decks/beol/5_25_topmetal2.drc",
+        "rule_decks/beol/5_26_topmetal2filler.drc",
+        "rule_decks/beol/5_27_passiv.drc",
+        "rule_decks/beol/6_10_sealring.drc",
+        "rule_decks/beol/6_11_mim.drc",
+        "rule_decks/beol/6_9_copperpillar.drc",
+        "rule_decks/beol/6_9_pad.drc",
+        "rule_decks/beol/6_9_solderbump.drc",
+        "rule_decks/beol/7_3_metalslits.drc",
+        "rule_decks/beol/9_1_lbe.drc",
+        "rule_decks/density.drc",
+        "rule_decks/feol/5_10_psd.drc",
+        "rule_decks/feol/5_14_cont.drc",
+        "rule_decks/feol/5_15_contbar.drc",
+        "rule_decks/feol/5_1_nwell.drc",
+        "rule_decks/feol/5_2_pwellblock.drc",
+        "rule_decks/feol/5_3_nbulay.drc",
+        "rule_decks/feol/5_5_activ.drc",
+        "rule_decks/feol/5_6_activfiller.drc",
+        "rule_decks/feol/5_7_thickgateox.drc",
+        "rule_decks/feol/5_8_gatpoly.drc",
+        "rule_decks/feol/5_9_gatpolyfiller.drc",
+        "rule_decks/feol/6_1_npnsubstratetie.drc",
+        "rule_decks/feol/6_7_schottkydiode.drc",
+        "rule_decks/feol/7_2_latchup.drc",
+        "rule_decks/forbidden/3_2_forbidden.drc",
+        "rule_decks/geometry/3_1_offgrid.drc",
+        "rule_decks/geometry/3_2_angle.drc",
+        "rule_decks/layers_def.drc",
+        "rule_decks/pin/7_4_pin.drc",
+        "rule_decks/sg13g2_maximal.drc",
+        "rule_decks/sg13g2_tech_default.json"
+      ],
+      "dest": "tech/klayout/drc"
     }
   ],
   "xschem": {

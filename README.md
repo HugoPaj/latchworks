@@ -71,6 +71,8 @@ It follows the pattern of current CAD tools:
 - **One-button simulation** on ngspice, with Xyce and VACASK as alternative engines:
   transient, operating point, DC, AC, noise, stability (loop gain), S-parameters,
   sweeps and Monte Carlo, plus Verilog co-simulation for mixed-signal blocks.
+  **Harmonic balance** (spectrum, fundamental, THD, conversion gain) is offered when the
+  chosen engine has it: Xyce, in the browser build and the CLI.
 - **Waveforms** with cursors, measurements, FFT, eye and XY views, gain/phase and Smith
   plots, PNG/CSV export;
   **operating points** (region, currents, gm) drawn beside every device.
@@ -80,9 +82,23 @@ It follows the pattern of current CAD tools:
   noise tornado, SOA/EM analog lint, and PDK migration between processes.
 
 **Layout and tapeout**
-- **Layout workspace:** layout generated from the schematic, with editing, rulers, ratsnest,
-  and schematic ⇄ layout cross-probing; **DRC**, **LVS** and **parasitic extraction**
-  with a pre- vs post-layout spec comparison.
+- **Layout workspace:** layout generated from the schematic on the PDK's real mask layers
+  and design rules, with editing (rectangles, polygons, paths, via stacks, stretch, align,
+  distribute and arrays, all snapped to the PDK grid and undoable), rulers, ratsnest and
+  schematic ⇄ layout cross-probing;
+  live **DRC**, **LVS** and **parasitic extraction** (the PDK's own sheet resistances and
+  capacitances) with a pre- vs post-layout spec comparison. Ties are placed along long
+  devices to meet the PDK's latch-up distance, which DRC checks. LVS is **incomplete**, not
+  clean, while ideal parts inside the cell (R, C, L, op-amps) have no layout; it lists them
+  with what to do. Sources, probes and loads on the cell's pins are the testbench, and any
+  other part can be marked **Off chip** in its properties.
+- **Foundry sign-off from the ribbon:** Verify → Sign-off runs the PDK's own decks in
+  Magic, KLayout and Netgen when they are installed, and lists their violations beside
+  the built-in ones, each with its place and a fix. The generated transistor cells are
+  clean in those decks on SKY130, GF180MCU and IHP SG13G2. The
+  [correlation table](docs/correlation.md) compares the built-in DRC, LVS and PEX with
+  Magic, KLayout and Netgen on every starter circuit and on deliberately broken layouts,
+  disagreements included; CI reruns it.
 - **Digital flow workspace:** RTL → GDS for small Verilog blocks (synthesis, placement and routing on
   an abstract cell library; floorplan-accurate, not foundry sign-off).
 - **Export:** SPICE, xschem `.sch`/`.sym` (and import), GDSII, LEF and Liberty
@@ -98,16 +114,27 @@ It follows the pattern of current CAD tools:
   needed), and Export → Together → AI Agent writes the client config and copies a
   compact design brief (failing checks and specs, OP warnings, DRC/LVS). See
   [AGENTS.md](AGENTS.md).
-- **Headless CLI** (`node tools/cli.ts check|sim|verify|export|migrate`) for CI.
+- **Headless CLI** (`node tools/cli.ts check|sim|verify|signoff|export|migrate`) for CI.
 - **Compare versions** from kept versions or git history; **plain files** (a project is
   a folder of readable JSON that records the PDK and its version).
+- **Crash recovery:** changes that have not reached the project folder are kept aside until
+  they do; after a crash the next start offers to recover or discard them, and a panel that
+  fails to draw shows a notice with "Reload this panel" instead of taking the window down.
 
 ### Not there yet
 
-Layout DRC/LVS/PEX and the digital flow are Latchworks' own implementations, not foundry
-sign-off decks: run Magic/KLayout/Netgen before a real tapeout. There is no hosted relay
+Foundry sign-off covers the transistors: resistors, capacitors, diodes and bipolars are
+drawn as placeholders (the app says so on every layout that has one), so use the
+foundry's cells for those. Magic, KLayout and Netgen are not bundled; the app runs the
+copies you have installed. GF180MCU has sign-off DRC but no sign-off LVS yet. Antenna,
+density and fill are chip-level steps Latchworks does not do, and the digital flow uses
+an abstract cell library, not a foundry one. There is no hosted relay
 or accounts for live sessions yet: you run the relay yourself. Some PDK devices are left
-out (for example extended-drain, RF and ESD devices); the PDK package files list what is in.
+out (for example extended-drain and RF devices, and ESD devices on GF180MCU, whose pinned
+models have none); the PDK package files list what is in. The layout editor has no
+hierarchy editing (placing or descending into sub-cells) yet. Harmonic balance is
+checked against the output format Xyce documents, not yet against a real Xyce run, and
+the desktop app runs the bundled ngspice only.
 
 ## How it is checked
 
@@ -131,6 +158,7 @@ works), and opening the xschem export in xschem itself.
 - [Building from source](docs/building.md) on Windows, macOS and Linux
 - [Developer and AI-agent guide](AGENTS.md)
 - [PDK package format](docs/pdk-package-format.md), with SKY130 as the worked example
+- [Correlation of the built-in DRC, LVS and PEX with Magic, KLayout and Netgen](docs/correlation.md) (`node tools/correlation.ts`)
 - [Phase 0 research report](docs/phase0-research.md) and the [Phase 2 plan](docs/phase2-plan.md)
 - [Third-party notices](THIRD-PARTY-NOTICES.md)
 

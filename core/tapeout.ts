@@ -4,6 +4,7 @@
 // Pure and dependency-free: the ZIP writer/reader (STORE, CRC-32) and SHA-256 are written
 // here so the bundle is built identically, and synchronously, in Node and in the browser.
 
+import { chipCircuit } from "./chip-parts.ts";
 import { runTapeoutPrecheck, SHUTTLE_TEMPLATES, type PrecheckResult, type ShuttleTemplate } from "./digital-flow.ts";
 import { layoutArea, layoutToGds, runDrc, type DrcViolation, type GdsExportOptions, type LayoutCell, type LvsReport } from "./layout.ts";
 import { writeGds } from "./gds.ts";
@@ -318,9 +319,9 @@ export interface TapeoutBundleResult {
 
 const safe = (s: string) => s.replace(/[^A-Za-z0-9_.-]/g, "_") || "design";
 
-/** The schematic of a circuit as a single `.subckt` (model includes and testbench left out). */
+/** The schematic of a circuit as a single `.subckt` (model includes and the testbench left out: sources, probes, loads, off-chip parts). */
 export function circuitToSpiceSubckt(circuit: Circuit, pdk: Pdk, ports: string[], name = circuit.name): string {
-  const dut = circuit.instances.filter((i) => !("source" in i) && !("port" in i)) as Subcircuit["instances"];
+  const dut = chipCircuit(circuit).instances as Subcircuit["instances"];
   const sub: Subcircuit = { name: safe(name), ports: ports.filter((p) => p !== circuit.ground), instances: dut };
   const deck = buildNetlist({ ...circuit, name: safe(name), subcircuits: [...(circuit.subcircuits ?? []), sub], instances: [], analyses: [] }, pdk);
   const lines = deck.split("\n");
@@ -463,7 +464,7 @@ export function buildTapeoutBundle(input: TapeoutBundleInput): TapeoutBundleResu
     kinds[path] = kind;
   };
 
-  const gds = writeGds(layoutToGds(layout, input.gdsOptions));
+  const gds = writeGds(layoutToGds(layout, { pdk: input.pdk, ...input.gdsOptions }));
   const drc = input.drc ?? runDrc(layout);
   const precheck = runTapeoutPrecheck({ template, layout, gds, drc, ...(input.lvs ? { lvs: input.lvs } : {}), ...(input.designPorts ? { designPorts: input.designPorts } : {}) });
 

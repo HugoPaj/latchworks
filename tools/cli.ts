@@ -11,13 +11,15 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { exportGds, generateLayoutFromCell } from "../core/layout.ts";
+import { exportGds, generateLayoutFromCell, runDrc, runLvs } from "../core/layout.ts";
 import { characterizeLibertyAnalytical, generateLef, generateLiberty } from "../core/macro-char.ts";
 import { acMeasures, bode } from "../core/measure.ts";
 import { buildNetlist } from "../core/netlist.ts";
 import { runNetlist } from "../core/ngspice.ts";
 import { migrateProjectPdk } from "../core/pdk-migrate.ts";
-import { listPdkIds, loadPdk, type LoadedPdk } from "../core/pdk-node.ts";
+import { listPdkIds, loadPdk, techDir, type LoadedPdk } from "../core/pdk-node.ts";
+import { runSignoffJob } from "../core/physical-tools.ts";
+import { buildSignoffJob, readSignoffRun, signoffChecks, signoffCoverageNote, type SignoffReport } from "../core/signoff.ts";
 import type { Plot } from "../core/rawfile.ts";
 import { runOnEngine, SIMULATOR_ENGINES, type SimulatorEngine } from "../core/simulators.ts";
 import type { StabilityNetlists } from "../core/netlist.ts";
@@ -186,6 +188,7 @@ const USAGE = `Latchworks CLI
   check   <projectDir> [--cell name] [--json]
   sim     <projectDir> [--cell name] [--corner id] [--engine ${SIMULATOR_ENGINES.join("|")}] [--json]
   verify  <projectDir> [--cell name] [--json]
+  signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen] [--json]
   export  <projectDir> --format spice|xschem|cace --out <dir> [--cell name]
   migrate <projectDir> --to <pdkId> --out <dir> [--no-scale-voltages] [--keep-widths]
 `;
@@ -234,18 +237,20 @@ async function cmdSim(a: Args, io: Io): Promise<number> {
   const corner = typeof a.flags.corner === "string" ? a.flags.corner : project.corner;
   if (!pdk.simulator.ngspice.corners[corner]) throw new UsageError(`${pdk.manifest.name} has no corner "${corner}". Corners: ${Object.keys(pdk.simulator.ngspice.corners).join(", ")}.`);
   const cells = typeof a.flags.cell === "string" ? pickCells(project, a.flags.cell) : [project.cells[0]];
-  const report: { cell: string; ok: boolean; seconds?: number; runs?: number; figures?: Record<string, number>; measurements?: Record<string, Measured>; message?: string; warnings?: string[] }[] = [];
+  const report: { cell: string; ok: boolean; engine?: SimulatorEngine; seconds?: number; runs?: number; figures?: Record<string, number>; measurements?: Record<string, Measured>; message?: string; warnings?: string[] }[] = [];
   let failed = false;
   let missingEngine = false;
   for (const cell of cells) {
     try {
-      const plan = planRuns(cell, env, { corner });
+      // --engine wins; otherwise the engine the cell's settings choose.
+      const cellEngine: SimulatorEngine = typeof a.flags.engine === "string" ? engine : (cell.sim.engine ?? "ngspice");
+      const plan = planRuns(cell, env, { corner, engine: cellEngine });
       const runs: HeadlessRun[] = [];
-      for (const planned of plan.runs) runs.push(await runPlannedHeadless(planned, pdk, engine));
+      for (const planned of plan.runs) runs.push(await runPlannedHeadless(planned, pdk, cellEngine));
       const plots = runs.flatMap((r, i) => r.plots.map((p) => (plan.runs[i].run ? { ...p, run: plan.runs[i].run } : p)));
       const ms = cell.specs?.measurements ?? [];
       const measurements = ms.length ? measureAll(ms, contextOf(plots, cell.sim, sourcesFor(cell, env))) : undefined;
-      report.push({ cell: cell.name, ok: true, seconds: runs.reduce((s, r) => s + r.seconds, 0), runs: runs.length, figures: quickFigures(runs[0].plots), ...(measurements ? { measurements } : {}), warnings: [...new Set(runs.flatMap((r) => r.warnings))] });
+      report.push({ cell: cell.name, ok: true, ...(cellEngine !== engine ? { engine: cellEngine } : {}), seconds: runs.reduce((s, r) => s + r.seconds, 0), runs: runs.length, figures: quickFigures(runs[0].plots), ...(measurements ? { measurements } : {}), warnings: [...new Set(runs.flatMap((r) => r.warnings))] });
     } catch (e) {
       failed = true;
       if ((e as { install?: boolean }).install) missingEngine = true;
@@ -259,7 +264,7 @@ async function cmdSim(a: Args, io: Io): Promise<number> {
         io.out.push(`${r.cell}: FAILED — ${r.message}`);
         continue;
       }
-      io.out.push(`${r.cell}: ${r.runs} ${r.runs === 1 ? "run" : "runs"} on ${engine} (${pdk.manifest.name}, corner ${corner}) in ${r.seconds!.toFixed(2)} s`);
+      io.out.push(`${r.cell}: ${r.runs} ${r.runs === 1 ? "run" : "runs"} on ${r.engine ?? engine} (${pdk.manifest.name}, corner ${corner}) in ${r.seconds!.toFixed(2)} s`);
       for (const w of r.warnings ?? []) io.out.push(`  note: ${w}`);
       for (const [k, v] of Object.entries(r.figures ?? {})) io.out.push(`  ${k.padEnd(28)} ${Number(v.toPrecision(5))}`);
       const ms = cells.find((c) => c.name === r.cell)?.specs?.measurements ?? [];
@@ -278,6 +283,54 @@ function sourcesFor(cell: Cell, env: Env) {
   const node = (n: string) => (n === circuit.ground ? "0" : n.toLowerCase());
   for (const inst of circuit.instances) if ("source" in inst && inst.source === "voltage") out[inst.id.toLowerCase()] = { p: node(inst.conn.p), n: node(inst.conn.n) };
   return out;
+}
+
+/**
+ * Physical sign-off of each cell's generated layout: the built-in DRC and LVS, then the PDK's
+ * own decks in Magic, KLayout and Netgen. Exit 1 on a violation or a deck that stopped,
+ * 2 when a program or the decks are not installed (and nothing else failed).
+ */
+function cmdSignoff(a: Args, io: Io): number {
+  const { project, pdk, env } = load(a.dir);
+  const all = signoffChecks(pdk);
+  const want = typeof a.flags.check === "string" ? a.flags.check : null;
+  if (want && !all.some((c) => c.check === want)) throw new UsageError(`The ${pdk.manifest.name} package has no "${want}" check. Its sign-off checks: ${all.map((c) => c.check).join(", ") || "none (add a layout.signoff section to its pdk.json)"}.`);
+  const checks = all.filter((c) => !want || c.check === want);
+  const cells = pickCells(project, a.flags.cell);
+  const out: { cell: string; devices: number; builtin: { drc: number; lvs: boolean; lvsVerdict: string; lvsSummary: string; noLayout: { id: string; what: string; fix: string }[] }; note: string | null; reports: SignoffReport[] }[] = [];
+  let failing = false, missing = false;
+  for (const cell of cells) {
+    const { circuit } = toCircuit(cell, env);
+    const layout = generateLayoutFromCell(circuit, { pdk });
+    if (!layout.devices.length) continue;
+    const drc = runDrc(layout);
+    const lvs = runLvs(circuit, layout, { pdk });
+    const reports = checks.map((c) => {
+      const job = buildSignoffJob(c.check, { pdk, layout, circuit });
+      return readSignoffRun(job, runSignoffJob(job, { techDir: techDir(pdk) }));
+    });
+    if (drc.length || !lvs.clean || reports.some((r) => r.status === "failed" || (r.status === "ran" && !r.clean))) failing = true;
+    if (reports.some((r) => r.status === "missing")) missing = true;
+    const note = signoffCoverageNote(pdk, layout);
+    out.push({ cell: cell.name, devices: layout.devices.length, builtin: { drc: drc.length, lvs: lvs.clean, lvsVerdict: lvs.verdict, lvsSummary: lvs.summary, noLayout: lvs.unlaid.chip.map((p) => ({ id: p.id, what: p.what, fix: p.fix })) }, note, reports });
+    if (!a.flags.json) {
+      io.out.push(`${cell.name}: ${layout.devices.length} devices`);
+      io.out.push(`  Built-in DRC: ${drc.length ? `${drc.length} violation${drc.length > 1 ? "s" : ""}` : "clean"}`);
+      for (const v of drc.slice(0, 10)) io.out.push(`    ${v.message} ${v.fix}`);
+      io.out.push(`  Built-in LVS: ${lvs.summary}`);
+      for (const p of lvs.unlaid.chip) io.out.push(`    ${p.id} (${p.what}) has no layout. ${p.fix}`);
+      for (const r of reports) {
+        io.out.push(`  ${r.summary}${r.fix ? ` ${r.fix}` : ""}`);
+        for (const v of r.findings.slice(0, 10)) io.out.push(`    ${v.rule}: ${v.message}${v.bbox ? ` at (${(v.bbox.x1 / 1000).toFixed(3)}, ${(v.bbox.y1 / 1000).toFixed(3)}) µm` : ""}. ${v.fix}`);
+        if (r.findings.length > 10) io.out.push(`    and ${r.findings.length - 10} more; use --json for all of them`);
+      }
+      if (note) io.out.push(`  Note: ${note}`);
+    }
+  }
+  if (!out.length) throw new UsageError("No cell has devices to lay out. Draw a schematic with transistors first.");
+  if (!checks.length && !a.flags.json) io.out.push(`The ${pdk.manifest.name} package declares no sign-off decks, so only the built-in checks ran.`);
+  if (a.flags.json) io.out.push(JSON.stringify({ ok: !failing && !missing, pdk: pdk.id, cells: out.map((c) => ({ ...c, reports: c.reports.map(({ log: _log, ...r }) => r) })) }, null, 2));
+  return failing ? 1 : missing ? 2 : 0;
 }
 
 async function cmdVerify(a: Args, io: Io): Promise<number> {
@@ -351,7 +404,7 @@ function cmdExport(a: Args, io: Io): number {
     } else if (format === "gds") {
       const layout = generateLayoutFromCell(toCircuit(cell, env).circuit, { pdk });
       const f = join(out, `${safe(cell.name)}.gds`);
-      writeFileSync(f, exportGds(layout));
+      writeFileSync(f, exportGds(layout, { pdk }));
       written.push(f);
     } else if (format === "lef") {
       const layout = generateLayoutFromCell(toCircuit(cell, env).circuit, { pdk });
@@ -425,6 +478,7 @@ export async function runCli(argv: string[]): Promise<{ code: number; stdout: st
       if (a.cmd === "check") code = cmdCheck(a, io);
       else if (a.cmd === "sim") code = await cmdSim(a, io);
       else if (a.cmd === "verify") code = await cmdVerify(a, io);
+      else if (a.cmd === "signoff") code = cmdSignoff(a, io);
       else if (a.cmd === "export") code = cmdExport(a, io);
       else if (a.cmd === "migrate") code = cmdMigrate(a, io);
       else throw new UsageError(`Unknown command "${a.cmd}".\n\n${USAGE}`);

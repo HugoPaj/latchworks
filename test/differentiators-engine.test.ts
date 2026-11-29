@@ -190,7 +190,9 @@ test("CLI: check, sim, verify and export on a project folder; useful exit codes"
 
   const check = await runCli(["check", dir]);
   assert.equal(check.code, 0, check.stdout);
-  assert.match(check.stdout, /0 errors, 0 warnings in 2 cells/);
+  // The only warning: the Miller op-amp's ideal CC and RZ will have no layout (a warning does not fail the check).
+  assert.match(check.stdout, /0 errors, 1 warnings in 2 cells/);
+  assert.match(check.stdout, /2 ideal parts inside the cell will have no layout: CC, RZ\n\s+Before layout, replace them with PDK devices/);
   const checkJson = JSON.parse((await runCli(["check", dir, "--json"])).stdout);
   assert.equal(checkJson.ok, true);
   assert.equal(checkJson.pdk, "sky130");

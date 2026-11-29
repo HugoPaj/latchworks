@@ -1,0 +1,264 @@
+// Layout that a foundry can read: each PDK package's layer map, rules and parasitics, and
+// the sign-off jobs that run the PDK's own decks in Magic, KLayout and Netgen. No tool is
+// needed here: the parsers are checked against outputs captured from the real programs
+// (test/fixtures/signoff), and a missing program must be reported with what to install.
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { readGds } from "../core/gds.ts";
+import { deriveRules, exportGds, generateLayoutFromCell, layerTitle, LAYERS, maskLayer, runDrc, runLvs, type LayoutCell } from "../core/layout.ts";
+import type { Circuit } from "../core/netlist.ts";
+import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
+import type { Pdk } from "../core/pdk.ts";
+import { extractParasiticSubckt } from "../core/pex.ts";
+import { runSignoffJob } from "../core/physical-tools.ts";
+import { buildSignoffJob, parseKlayoutReport, parseNetgenReport, readSignoffRun, signoffChecks, signoffCoverageNote, unprovenDevices, type SignoffJob, type SignoffRun } from "../core/signoff.ts";
+import { inverterCell } from "../app/src/model/examples.ts";
+import { toCircuit } from "../app/src/model/circuit.ts";
+import type { Project } from "../app/src/model/types.ts";
+
+const PDKS = listPdkIds().map((id) => loadPdk(id));
+const fixture = (name: string) => readFileSync(new URL(`./fixtures/signoff/${name}`, import.meta.url), "utf8");
+
+function inverter(pdk: Pdk): { circuit: Circuit; layout: LayoutCell } {
+  const project: Project = { format: "latchworks.project/0", name: "t", pdk: { id: pdk.id, version: pdk.version }, corner: pdk.simulator.ngspice.defaultCorner, cells: [] };
+  const cell = inverterCell(pdk);
+  project.cells.push(cell);
+  const circuit = toCircuit(cell, { pdk, project }).circuit;
+  return { circuit, layout: generateLayoutFromCell(circuit, { pdk }) };
+}
+
+const ok = (job: SignoffJob, outputs: Record<string, string>): SignoffRun => ({ steps: job.steps.map((s) => ({ tool: s.tool, code: 0, stdout: "", stderr: "" })), outputs });
+
+// ---------- the package's layout section ----------
+
+for (const pdk of PDKS) {
+  test(`[${pdk.id}] the package's layout section is complete and consistent`, () => {
+    const L = pdk.layout!;
+    assert.ok(L, "every bundled PDK has a layout section");
+    const names = new Set(LAYERS.map((l) => l.name as string));
+    for (const k of Object.keys(L.layers)) assert.ok(names.has(k), `layer ${k}`);
+    // the layers every transistor needs are mapped to a real mask layer, and no two share one
+    for (const k of ["NWELL", "DIFF", "POLY", "PIMP", "CONT", "MET1", "VIA1", "MET2", "VIA2", "MET3"]) assert.ok(L.layers[k], `${k} is mapped`);
+    const seen = new Map<string, string>();
+    for (const [k, m] of Object.entries(L.layers)) {
+      const key = m.gds.join("/");
+      assert.ok(!seen.has(key), `${k} and ${seen.get(key)} share GDS ${key}`);
+      seen.set(key, k);
+      assert.ok(m.name.length > 0 && m.gds.every((n) => Number.isInteger(n) && n >= 0 && n < 65536));
+    }
+    // rules: on the manufacturing grid, and every rule names known layers
+    for (const group of [L.rules.width, L.rules.spacing, L.rules.cut ?? {}]) {
+      for (const [k, v] of Object.entries(group)) {
+        assert.ok(names.has(k), `rule layer ${k}`);
+        assert.equal(v % L.grid, 0, `${k} = ${v} nm is on the ${L.grid} nm grid`);
+      }
+    }
+    for (const e of L.rules.enclosure) {
+      assert.ok(names.has(e.inner) && e.outer.every((o) => names.has(o)), `enclosure ${e.inner}`);
+      assert.ok(e.note.length > 3, "an enclosure rule says what it is, for the violation message");
+    }
+    assert.equal(L.unit % L.grid, 0);
+    for (const id of Object.keys(L.devices ?? {})) assert.ok(pdk.devices.some((d) => d.id === id), `device ${id} exists`);
+    // parasitics for every wiring layer, with their source
+    assert.ok(L.parasitics?.source, "says where the parasitics come from");
+    for (const k of ["POLY", "MET1", "MET2", "MET3"]) {
+      const p = L.parasitics!.layers[k];
+      assert.ok(p && p.sheetRes! > 0 && p.areaCap! > 0 && p.fringeCap! > 0 && p.couplingCap! > 0, `${k} parasitics`);
+    }
+    for (const k of ["CONT", "VIA1", "VIA2"]) assert.ok(L.parasitics!.layers[k]?.cutRes! > 0, `${k} resistance`);
+    assert.ok(L.parasitics!.junctionCap! > 100);
+    // the default transistors are proven against the foundry decks
+    for (const id of [pdk.defaultDevices.nmos, pdk.defaultDevices.pmos]) assert.equal(L.devices?.[id]?.signoff, true, `${id} is sign-off proven`);
+    // the decks are installed by setup: a source writes into tech/
+    assert.ok(signoffChecks(pdk).length >= 1);
+    assert.ok(pdk.sources.some((s) => s.dest === "tech" || s.dest.startsWith("tech/")), "the decks are a setup source");
+  });
+
+  test(`[${pdk.id}] GDS is written on the PDK's mask layers and reads back`, () => {
+    const { layout } = inverter(pdk);
+    const L = pdk.layout!;
+    assert.equal(layout.rules.source, "pdk");
+    assert.deepEqual(runDrc(layout), []);
+    const lib = readGds(exportGds(layout, { pdk }));
+    const boxes = lib.cells[0].boxes!;
+    const on = (g: [number, number]) => boxes.filter((b) => b.layer === g[0] && b.datatype === g[1]).length;
+    for (const k of ["DIFF", "POLY", "CONT", "MET1", "NWELL"]) {
+      const drawn = layout.shapes.filter((s) => s.layer === k && maskLayer(pdk, s.layer, s.role) === L.layers[k]).length;
+      assert.equal(on(L.layers[k].gds), drawn, `${k} on ${L.layers[k].name}`);
+    }
+    // nothing is written on a layer the package does not declare
+    const declared = new Set<string>();
+    for (const m of [...Object.values(L.layers), ...(L.tap ? [L.tap] : [])]) for (const g of [m.gds, m.pin, m.label]) if (g) declared.add(g.join("/"));
+    for (const d of L.derived ?? []) declared.add(d.gds.join("/"));
+    for (const dev of Object.values(L.devices ?? {})) for (const x of dev.layers ?? []) declared.add(x.gds.join("/"));
+    for (const b of boxes) assert.ok(declared.has(`${b.layer}/${b.datatype}`), `GDS ${b.layer}/${b.datatype} is a declared mask layer`);
+    for (const t of lib.cells[0].texts ?? []) assert.ok(declared.has(`${t.layer}/${t.texttype}`), `label on ${t.layer}/${t.texttype}`);
+    // every cut has the exact size the foundry asks for
+    const cut = deriveRules(pdk).cutSize!;
+    for (const s of layout.shapes) if (s.layer === "CONT" || s.layer === "VIA1" || s.layer === "VIA2") assert.deepEqual([s.x2 - s.x1, s.y2 - s.y1], [cut[s.layer], cut[s.layer]], `${s.layer} size`);
+    assert.match(layerTitle(pdk, "MET1"), new RegExp(L.layers.MET1.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  });
+
+  test(`[${pdk.id}] sign-off jobs point at the package's decks`, () => {
+    const { circuit, layout } = inverter(pdk);
+    for (const c of signoffChecks(pdk)) {
+      const job = buildSignoffJob(c.check, { pdk, layout, circuit });
+      assert.equal(job.pdkId, pdk.id);
+      assert.deepEqual(job.steps.map((s) => s.tool), c.tools);
+      assert.ok(job.steps.every((s) => [...s.args, ...Object.values(s.env ?? {})].some((a) => a.includes("{tech}"))), "each step uses the installed tech folder");
+      assert.ok(job.files.some((f) => f.name.endsWith(".gds") && f.base64 && f.base64.length > 100), "the GDS goes with the job");
+      assert.ok(job.files.every((f) => /^[A-Za-z0-9_.$-]+$/.test(f.name)) && job.outputs.every((f) => /^[A-Za-z0-9_.$-]+$/.test(f)), "plain file names only");
+      if (c.kind === "lvs") {
+        const sch = job.files.find((f) => f.name.endsWith(".spice"))!.text!;
+        assert.match(sch, /\.subckt /i);
+        assert.ok(!/^V\d/im.test(sch), "ideal sources are not part of the LVS netlist");
+      }
+    }
+    assert.equal(unprovenDevices(pdk, layout).length, 0);
+    assert.equal(signoffCoverageNote(pdk, layout), null);
+  });
+}
+
+test("devices without foundry-proven geometry are named, with what to do", () => {
+  const pdk = PDKS[0];
+  const { layout } = inverter(pdk);
+  const other = pdk.devices.find((d) => !pdk.layout!.devices?.[d.id]?.signoff)!;
+  const mixed = { ...layout, devices: [...layout.devices, { ...layout.devices[0], id: "X9", device: other.id }] };
+  assert.deepEqual(unprovenDevices(pdk, mixed), [other.label]);
+  assert.match(signoffCoverageNote(pdk, mixed)!, /placeholder.*foundry's own cell before tapeout/);
+  assert.match(signoffCoverageNote({ ...pdk, layout: undefined }, layout)!, /no layout section.*pdk\.json/);
+  assert.throws(() => buildSignoffJob("drc-magic", { pdk: { ...pdk, layout: undefined }, layout }), /no deck for this check/);
+});
+
+// ---------- reading the tools' outputs ----------
+
+test("Magic DRC output: violations with their place, rule name and a fix", () => {
+  const pdk = loadPdk("sky130");
+  const { layout } = inverter(pdk);
+  const job = buildSignoffJob("drc-magic", { pdk, layout });
+  const out = job.outputs[0];
+  const clean = readSignoffRun(job, ok(job, { [out]: fixture("magic-clean.txt") }));
+  assert.deepEqual([clean.status, clean.clean, clean.findings.length], ["ran", true, 0]);
+  assert.match(clean.summary, /DRC with Magic: clean/);
+  const bad = readSignoffRun(job, ok(job, { [out]: fixture("magic-spacing.txt") }));
+  assert.deepEqual([bad.status, bad.clean, bad.findings.length], ["ran", false, 2]);
+  assert.equal(bad.findings[0].rule, "li.3");
+  assert.deepEqual(bad.findings[0].bbox, { x1: 0, y1: 4170, x2: 3600, y2: 4320 });
+  assert.match(bad.findings[0].message, /spacing < 0\.17um/);
+  assert.match(bad.findings[0].fix, /Move the two shapes apart.*run the check again/);
+  assert.match(bad.summary, /2 violations/);
+});
+
+test("KLayout report database: one finding per item, described by its rule", () => {
+  assert.deepEqual(parseKlayoutReport(fixture("klayout-clean.lyrdb")), []);
+  const f = parseKlayoutReport(fixture("klayout-spacing.lyrdb"));
+  assert.equal(f.length, 1);
+  assert.equal(f[0].rule, "li.3");
+  assert.equal(f[0].tool, "klayout");
+  assert.deepEqual(f[0].bbox, { x1: 0, y1: 4320, x2: 3600, y2: 4340 });
+  assert.match(f[0].message, /min\. li spacing.*0\.17um \(li\.3\)/);
+  assert.match(f[0].fix, /Move the two shapes apart/);
+  // escaped text and polygons
+  const xml = `<report-database><categories><category><name>M1.a</name><description>M1.a : width &lt; 0.16 &amp; more</description></category></categories><items><item><category>M1.a</category><values><value>polygon: (1.5,2;1.5,3;-0.25,3)</value></values></item></items></report-database>`;
+  const p = parseKlayoutReport(xml)[0];
+  assert.equal(p.message, "width < 0.16 & more (M1.a)");
+  assert.deepEqual(p.bbox, { x1: -250, y1: 2000, x2: 1500, y2: 3000 });
+});
+
+test("Netgen report: a match, and a size difference named in plain words", () => {
+  const good = parseNetgenReport(fixture("netgen-match.txt"));
+  assert.deepEqual([good.done, good.clean, good.findings.length], [true, true, 0]);
+  const bad = parseNetgenReport(fixture("netgen-width.txt"));
+  assert.equal(bad.done, true);
+  assert.equal(bad.clean, false, "property errors are not a match");
+  assert.equal(bad.findings.length, 1);
+  assert.match(bad.findings[0].message, /\bw\b/i);
+  assert.match(bad.findings[0].message, /1\b.*\b2\b/);
+  assert.ok(bad.findings[0].fix.length > 20);
+  assert.deepEqual(parseNetgenReport("Netgen 1.5\nReading netlist").done, false, "a report that stops early is not a result");
+});
+
+test("a deck that did not finish is never reported as clean", () => {
+  const pdk = loadPdk("sky130");
+  const { circuit, layout } = inverter(pdk);
+  const magic = buildSignoffJob("drc-magic", { pdk, layout });
+  const klayout = buildSignoffJob("drc-klayout", { pdk, layout });
+  const lvs = buildSignoffJob("lvs-netgen", { pdk, layout, circuit });
+
+  // the program is not installed
+  const missing = readSignoffRun(magic, { steps: [{ tool: "magic", code: null, stdout: "", stderr: "", missing: true }], outputs: {} });
+  assert.deepEqual([missing.status, missing.clean], ["missing", false]);
+  assert.match(missing.fix!, /Install Magic.*LATCHWORKS_MAGIC.*built-in check needs no installation/);
+  // the decks are not installed
+  const noTech = readSignoffRun(magic, { steps: [], outputs: {}, techMissing: true });
+  assert.equal(noTech.status, "missing");
+  assert.match(noTech.fix!, /npm run setup/);
+  // the deck crashed but left a clean-looking report behind
+  const crashed = readSignoffRun(klayout, { steps: [{ tool: "klayout", code: 1, stdout: "", stderr: "undefined method" }], outputs: { [klayout.outputs[0]]: fixture("klayout-clean.lyrdb") } });
+  assert.deepEqual([crashed.status, crashed.clean], ["failed", false]);
+  assert.match(crashed.fix!, /update the tool/);
+  assert.match(crashed.log, /undefined method/);
+  // Magic stopped before the end marker
+  const cut = readSignoffRun(magic, ok(magic, { [magic.outputs[0]]: "style\tdrc(full)\n" }));
+  assert.deepEqual([cut.status, cut.clean], ["failed", false]);
+  // KLayout wrote nothing
+  assert.equal(readSignoffRun(klayout, ok(klayout, {})).status, "failed");
+  // LVS: only the first program ran, or no netlist came out
+  assert.equal(readSignoffRun(lvs, { steps: [{ tool: "magic", code: 0, stdout: "", stderr: "" }], outputs: {} }).status, "failed");
+  assert.equal(readSignoffRun(lvs, ok(lvs, { "lvs.txt": fixture("netgen-match.txt") })).status, "failed");
+  const match = readSignoffRun(lvs, ok(lvs, Object.fromEntries(lvs.outputs.map((o) => [o, o.endsWith(".spice") ? fixture("layout.spice") : fixture("netgen-match.txt")]))));
+  assert.deepEqual([match.status, match.clean], ["ran", true]);
+  assert.match(match.summary, /the layout matches the schematic/);
+});
+
+test("running a job without the program or the decks says so (and never throws)", () => {
+  const pdk = loadPdk("sky130");
+  const { layout } = inverter(pdk);
+  const job = buildSignoffJob("drc-magic", { pdk, layout });
+  const noTech = runSignoffJob(job, { techDir: join(tmpdir(), "latchworks-no-such-tech") });
+  assert.equal(noTech.techMissing, true);
+  const saved = process.env.LATCHWORKS_MAGIC;
+  delete process.env.LATCHWORKS_MAGIC;
+  try {
+    const run = runSignoffJob(job, { techDir: tmpdir(), path: "" });
+    assert.equal(run.steps[0].missing, true);
+    assert.equal(readSignoffRun(job, run).status, "missing");
+  } finally {
+    if (saved !== undefined) process.env.LATCHWORKS_MAGIC = saved;
+  }
+});
+
+// ---------- parasitics from the package ----------
+
+for (const pdk of PDKS) {
+  test(`[${pdk.id}] extraction uses the package's parasitics`, () => {
+    const { circuit, layout } = inverter(pdk);
+    assert.equal(runLvs(circuit, layout, { pdk }).clean, true);
+    const real = extractParasiticSubckt(circuit, layout, { pdk });
+    assert.ok(real.spice.includes(`* Wire parasitics: ${pdk.layout!.parasitics!.source}`), "the netlist says where the numbers come from");
+    const generic = extractParasiticSubckt(circuit, layout, { pdk: { ...pdk, layout: undefined } });
+    assert.match(generic.spice, /generic estimates, because this PDK package has no layout\.parasitics/);
+    assert.notEqual(real.stats.totalC, generic.stats.totalC);
+    assert.notEqual(real.stats.totalR, generic.stats.totalR);
+    // the capacitance of a net follows the package's numbers: doubling them doubles the wire part
+    const P = pdk.layout!.parasitics!;
+    const twice = { ...P, layers: Object.fromEntries(Object.entries(P.layers).map(([k, v]) => [k, { ...v, areaCap: 2 * (v.areaCap ?? 0), fringeCap: 2 * (v.fringeCap ?? 0), couplingCap: 2 * (v.couplingCap ?? 0) }])), junctionCap: 2 * (P.junctionCap ?? 0) };
+    const doubled = extractParasiticSubckt(circuit, layout, { pdk }, { tech: twice });
+    const cOf = (r: typeof real, net: string) => r.nets.find((n) => n.net === net)!.c;
+    assert.ok(Math.abs(cOf(doubled, "out") / cOf(real, "out") - 2) < 1e-6, "ground capacitance scales with the package's values");
+    assert.match(doubled.spice, /\* Wire parasitics: /);
+  });
+}
+
+// ---------- no PDK is named in the engine ----------
+
+test("the layout engine and the sign-off core name no PDK, tool deck or layer of one", () => {
+  for (const f of ["core/layout.ts", "core/signoff.ts", "core/pex.ts", "core/physical-tools.ts", "app/src-tauri/src/signoff.rs"]) {
+    const text = readFileSync(new URL(`../${f}`, import.meta.url), "utf8");
+    assert.ok(!/sky130|gf180|sg13g2|ihp-|licon|mcon\b|GatPoly|nsdm|psdm/i.test(text), `${f} is PDK-agnostic`);
+  }
+});

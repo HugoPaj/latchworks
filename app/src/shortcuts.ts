@@ -329,6 +329,7 @@ export const commands: Command[] = [
   { id: "sim-noise", group: "Simulate", label: "Noise: noise density against frequency", short: "Noise", icon: "simNoise", hint: "Noise at an output against frequency", run: () => openSetup("noise") },
   { id: "sim-stb", group: "Simulate", label: "Stability: loop gain and phase margin (Tian)", short: "Stability", icon: "simStb", hint: "Open-loop gain and phase margin around an iprobe without breaking DC bias", run: () => openSetup("stb") },
   { id: "sim-sp", group: "Simulate", label: "S-parameters: RF S-matrix, Smith chart and stability K", short: "S-Params", icon: "simSp", hint: "S11, S21, Smith chart, Rollett K and noise figure", run: () => openSetup("sp") },
+  { id: "sim-hb", group: "Simulate", label: "Harmonic balance: periodic steady state, spectrum and THD (Xyce)", short: "Harm. bal.", icon: "simAc", hint: "Spectrum, fundamental, THD and conversion gain; needs an engine with harmonic balance", run: () => openSetup("hb") },
   { id: "sim-sweep", group: "Simulate", label: "Parameter sweep: repeat the analyses over a range", short: "Sweep", icon: "simSweep", hint: "Repeat the analyses while stepping a device size, a source or the temperature", run: () => openSetup("sweep") },
   { id: "sim-mc", group: "Simulate", label: "Monte Carlo: repeat with random process variation", short: "Monte Carlo", icon: "simMc", hint: "Repeat the analyses with random process variation", run: () => openSetup("mc") },
   { id: "sim-vars", group: "Simulate", label: "Design variables (.param)", short: "Variables", icon: "setup", hint: "Define project and sheet variables usable in device sizes and expressions", run: () => openSetup("vars") },
@@ -389,12 +390,30 @@ export const commands: Command[] = [
   { id: "lay-m3", group: "Layout", label: "Route on metal 3", short: "Metal 3", icon: "layers", keys: "3", run: () => inLayout(() => layoutActions.setActiveLayer("MET3")) },
   { id: "lay-rotate", group: "Layout", label: "Rotate the selected instance 90°", short: "Rotate", icon: "rotate", keys: "T", run: () => inLayout(() => layoutActions.rotateInstance()) },
   { id: "lay-flip", group: "Layout", label: "Flip the selected instance", short: "Flip", icon: "mirror", keys: "F", run: () => inLayout(() => layoutActions.flipInstance(undefined, "x")) },
+  { id: "lay-rect", group: "Layout", label: "Draw a rectangle on the active layer", short: "Rectangle", icon: "rect", keys: "B", hint: "Drag a box; on a cut layer it is filled with exact-size cuts at the minimum spacing", run: () => inLayout(() => layoutActions.setTool("rect")) },
+  { id: "lay-polygon", group: "Layout", label: "Draw a rectilinear polygon on the active layer", short: "Polygon", icon: "polygon", keys: "Shift+P", hint: "Click the corners, Enter or double-click closes it. Stored as the rectangles that cover it", run: () => inLayout(() => layoutActions.setTool("polygon")) },
+  { id: "lay-path", group: "Layout", label: "Draw a path on the active layer", short: "Path", icon: "path", keys: "P", hint: "Click the points, Enter or double-click ends it. One rectangle per segment, at the width set in Via & Path options", run: () => inLayout(() => layoutActions.setTool("path")) },
+  { id: "lay-via", group: "Layout", label: "Place a via stack between two layers", short: "Via", icon: "via", keys: "O", hint: "Click to place exact-size cuts with the PDK's enclosures between the layers set in Via & Path options", run: () => inLayout(() => layoutActions.setTool("via")) },
+  { id: "lay-stretch", group: "Layout", label: "Stretch an edge of the selected shapes", short: "Stretch", icon: "stretch", keys: "S", hint: "Drag an edge; every selected shape moves the same edge. Cuts keep their exact size", run: () => inLayout(() => layoutActions.setTool("stretch")) },
+  { id: "lay-align-left", group: "Layout", label: "Align the selection on the left", short: "Left", icon: "alignLeft", run: () => inLayout(() => layoutActions.align("left")) },
+  { id: "lay-align-hcenter", group: "Layout", label: "Align the selection on a vertical centre line", short: "Centre", icon: "alignHCenter", run: () => inLayout(() => layoutActions.align("hcenter")) },
+  { id: "lay-align-right", group: "Layout", label: "Align the selection on the right", short: "Right", icon: "alignRight", run: () => inLayout(() => layoutActions.align("right")) },
+  { id: "lay-align-top", group: "Layout", label: "Align the selection at the top", short: "Top", icon: "alignTop", run: () => inLayout(() => layoutActions.align("top")) },
+  { id: "lay-align-vcenter", group: "Layout", label: "Align the selection on a horizontal centre line", short: "Middle", icon: "alignVCenter", run: () => inLayout(() => layoutActions.align("vcenter")) },
+  { id: "lay-align-bottom", group: "Layout", label: "Align the selection at the bottom", short: "Bottom", icon: "alignBottom", run: () => inLayout(() => layoutActions.align("bottom")) },
+  { id: "lay-distribute-x", group: "Layout", label: "Distribute the selection with equal horizontal gaps", short: "Space H", icon: "distributeX", run: () => inLayout(() => layoutActions.distribute("x")) },
+  { id: "lay-distribute-y", group: "Layout", label: "Distribute the selection with equal vertical gaps", short: "Space V", icon: "distributeY", run: () => inLayout(() => layoutActions.distribute("y")) },
+  { id: "lay-array", group: "Layout", label: "Array the selected shapes (rows x columns)", short: "Array", icon: "array", hint: "Copy the selected wires, vias and rectangles into rows and columns at a pitch", run: () => inLayout(() => layoutActions.openArray()) },
+  { id: "lay-delete", group: "Layout", label: "Delete the selected shapes", short: "Delete", icon: "trash", keys: "Del", run: () => inLayout(() => layoutActions.deleteSelected()) },
   { id: "lay-undo", group: "Layout", label: "Undo (layout)", short: "Undo", icon: "undoBig", run: () => inLayout(() => layoutActions.undo()) },
   { id: "lay-redo", group: "Layout", label: "Redo (layout)", short: "Redo", icon: "redoBig", run: () => inLayout(() => layoutActions.redo()) },
   { id: "lay-fit", group: "Layout", label: "Zoom the layout to fit", short: "Fit", icon: "fit", run: () => inLayout(() => layoutActions.zoomTo()) },
   { id: "lay-ratsnest", group: "Layout", label: "Show unrouted connections (ratsnest)", short: "Ratsnest", icon: "ratsnest", run: () => inLayout(() => layoutActions.setShowRatsnest(!useLayout.getState().showRatsnest)) },
   { id: "lay-clear-rulers", group: "Layout", label: "Clear measurement rulers", short: "Clear Rulers", icon: "trash", run: () => inLayout(() => layoutActions.clearRulers()) },
   { id: "lay-drc", group: "Layout", label: "Run design rule check (DRC)", short: "Run DRC", icon: "drc", run: () => inLayout(() => (layoutActions.runDrcNow(), layoutActions.openDrawer("drc"))) },
+  { id: "lay-signoff", group: "Layout", label: "Run every sign-off check with the PDK's own decks (Magic, KLayout, Netgen)", short: "Sign-off", icon: "drc", run: () => inLayout(() => void layoutActions.runSignoff("all")) },
+  { id: "lay-signoff-drc", group: "Layout", label: "Sign-off DRC: the foundry rule decks in Magic and KLayout", short: "Foundry DRC", icon: "drc", run: () => inLayout(() => void layoutActions.runSignoff("drc")) },
+  { id: "lay-signoff-lvs", group: "Layout", label: "Sign-off LVS: extract with Magic, compare with Netgen", short: "Foundry LVS", icon: "compare", run: () => inLayout(() => void layoutActions.runSignoff("lvs-netgen")) },
   { id: "lay-lvs", group: "Layout", label: "Run layout versus schematic (LVS)", short: "Run LVS", icon: "compare", run: () => inLayout(() => (layoutActions.runLvsNow(), layoutActions.openDrawer("lvs"))) },
   { id: "lay-pex", group: "Layout", label: "Extract parasitics to an \u201cextracted\u201d view", short: "Extract PEX", icon: "pex", run: () => inLayout(() => (layoutActions.extractPexToCellView(), layoutActions.openDrawer("pex"))) },
   { id: "lay-pex-import", group: "Layout", label: "Import a PEX SPICE netlist", short: "Import PEX", icon: "netlist", run: () => inLayout(() => (void layoutActions.importPexSpice(), layoutActions.openDrawer("pex"))) },
@@ -432,14 +451,21 @@ export async function openProjectDialog() {
   }
 }
 
+/** Keys that work in the layout workspace too (the rest belong to the schematic editor). */
+const LAYOUT_GLOBAL_KEYS = new Set(["commands", "save", "shortcuts", "new-project", "open-project", "preferences", "simulate"]);
+
 export function installShortcuts(): () => void {
   const onKey = (e: KeyboardEvent) => {
     const target = e.target as HTMLElement | null;
     const typing = target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable);
     const s = useApp.getState();
     if (!s.project || s.backstage) return;
+    // The layout workspace (or the layout pane of the split view, when it has focus) handles its
+    // own keys; schematic keys there would edit the hidden schematic (Ctrl+Z undoing a wire).
+    const inLayout = s.workspace === "layout" || !!(document.activeElement as HTMLElement | null)?.closest?.('[data-layout="workspace"]');
     for (const cmd of commands) {
       if (!cmd.match?.(e)) continue;
+      if (inLayout && !LAYOUT_GLOBAL_KEYS.has(cmd.id)) continue;
       // While typing, only Escape and Ctrl-combos that are not text editing keys apply.
       if (typing && !(cmd.id === "escape" || cmd.id === "simulate" || cmd.id === "commands" || cmd.id === "save")) return;
       if (s.modal && cmd.id !== "escape") return;

@@ -1,0 +1,4 @@
+style	drc(full)
+rule	Local interconnect spacing < 0.17um (li.3)	0.0	4.169999906793237	3.5999999195337296	4.3199999034404755
+rule	Local interconnect spacing < 0.17um (li.3)	0.0	4.339999902993441	3.5999999195337296	4.489999899640679
+done

@@ -112,6 +112,8 @@ export function collectBriefInput(task: BriefTask, include?: Partial<BriefInclud
     lvs: lvs
       ? {
           clean: lvs.clean,
+          verdict: lvs.verdict,
+          noLayout: lvs.unlaid.chip.map((p) => ({ id: p.id, what: p.what, fix: p.fix })),
           summary: lvs.summary,
           missing: lvs.missingInLayout.length,
           extra: lvs.extraInLayout.length,

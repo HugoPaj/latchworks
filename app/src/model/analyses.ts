@@ -3,7 +3,7 @@
 
 import type { Analysis, SimOptions } from "../../../core/netlist.ts";
 import type { Pdk } from "../../../core/pdk.ts";
-import type { SimulatorEngine } from "../../../core/simulators.ts";
+import { ENGINE_CAPABILITIES, type SimulatorEngine } from "../../../core/simulators.ts";
 import type { Cell, SimSettings } from "./types.ts";
 
 export type SimulatorId = SimulatorEngine;
@@ -19,7 +19,7 @@ export function simEngine(sim: SimSettings): SimulatorId {
   return sim.engine ?? "ngspice";
 }
 
-export type AnalysisId = "tran" | "op" | "dc" | "ac" | "noise" | "stb" | "sp";
+export type AnalysisId = "tran" | "op" | "dc" | "ac" | "noise" | "stb" | "sp" | "hb";
 
 export const ANALYSIS_LABEL: Record<AnalysisId, string> = {
   tran: "Transient",
@@ -29,7 +29,11 @@ export const ANALYSIS_LABEL: Record<AnalysisId, string> = {
   noise: "Noise",
   stb: "Stability",
   sp: "S-parameters",
+  hb: "Harmonic balance",
 };
+
+/** Whether the engine can run harmonic balance (Xyce can; the bundled ngspice 47 has neither .hb nor .pss). */
+export const engineHasHb = (engine: SimulatorId) => ENGINE_CAPABILITIES[engine]?.harmonicBalance ?? false;
 
 /** A tab of the simulation settings dialog. */
 export type SetupTab = AnalysisId | "sweep" | "mc" | "vars" | "options";
@@ -47,6 +51,7 @@ export const defaultSweep = (pdk: Pdk): NonNullable<SimSettings["sweep"]> => {
   const t = pdk.simulator.ngspice.temperature;
   return { on: true, target: "temp", start: t.min, stop: t.max, count: 5, scale: "lin" };
 };
+export const defaultHb = (): NonNullable<SimSettings["hb"]> => ({ on: true, f1: 1e6, harmonics: 7 });
 export const defaultMc = (): NonNullable<SimSettings["mc"]> => ({ on: true, runs: 20, seed: 1 });
 
 /** Most runs one press of Simulate may start. */
@@ -61,6 +66,7 @@ export function enabledAnalyses(sim: SimSettings): AnalysisId[] {
   if (sim.noise?.on) out.push("noise");
   if (sim.stb?.on) out.push("stb");
   if (sim.sp?.on) out.push("sp");
+  if (sim.hb?.on) out.push("hb");
   return out;
 }
 
@@ -77,12 +83,16 @@ export function toAnalyses(sim: SimSettings): { analyses: Analysis[]; options?: 
   if (sim.noise?.on) analyses.push({ type: "noise", output: sim.noise.output, input: sim.noise.input, scale: sim.noise.scale, points: sim.noise.points, start: sim.noise.start, stop: sim.noise.stop });
   if (sim.sp?.on) analyses.push({ type: "sp", doNoise: !!sim.sp.doNoise, scale: sim.sp.scale, points: sim.sp.points, start: sim.sp.start, stop: sim.sp.stop });
   if (sim.stb?.on) analyses.push({ type: "stb", probe: sim.stb.probe, scale: sim.stb.scale, points: sim.stb.points, start: sim.stb.start, stop: sim.stb.stop });
+  if (sim.hb?.on) analyses.push({ type: "hb", tones: hbTones(sim.hb), harmonics: Math.round(sim.hb.harmonics) });
   const { maxStep: _maxStep, ...rest } = sim.options ?? {};
   const options = Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== undefined && v !== null)) as SimOptions;
   // The simulator also wants a small-signal value on the source that noise is referred to.
   const acInput = (sim.ac?.on && sim.ac.input) || (sim.noise?.on && sim.noise.input) || null;
   return { analyses, options: Object.keys(options).length ? options : undefined, acInput, engine: simEngine(sim) };
 }
+
+/** The tone frequencies of a harmonic balance run: the fundamental, then the second tone when there is one. */
+export const hbTones = (hb: NonNullable<SimSettings["hb"]>) => (hb.f2 ? [hb.f1, hb.f2] : [hb.f1]);
 
 export interface Choice {
   value: string;
@@ -204,6 +214,19 @@ export function simProblems(cell: Cell, pdk: Pdk, projectParams?: Record<string,
     const ports = cell.parts.filter((p) => p.kind === "port");
     if (ports.length < 2) out.push({ tab: "sp", message: "S-parameters: place at least two RF ports (Port 1 and Port 2) in the drawing." });
     frequency("sp", sim.sp, "S-parameters");
+  }
+  if (sim.hb?.on) {
+    const hb = sim.hb;
+    const engine = simEngine(sim);
+    if (!engineHasHb(engine)) {
+      out.push({ tab: "hb", message: `Harmonic balance: ${engine === "ngspice" ? "the bundled ngspice has no harmonic balance (and no .pss)" : `${engine} has no harmonic balance`}. Choose Xyce under Advanced → Engine, or turn harmonic balance off and take an FFT of a long transient.` });
+    }
+    if (!(hb.f1 > 0)) out.push({ tab: "hb", message: "Harmonic balance: the fundamental frequency must be above zero." });
+    if (hb.f2 !== undefined && !(hb.f2 > 0)) out.push({ tab: "hb", message: "Harmonic balance: the second tone must be above zero, or left empty for a single tone." });
+    if (hb.f2 !== undefined && hb.f2 === hb.f1) out.push({ tab: "hb", message: "Harmonic balance: the two tones are the same frequency. Change one, or leave the second empty." });
+    if (!(Number.isInteger(hb.harmonics) && hb.harmonics >= 1 && hb.harmonics <= 64)) out.push({ tab: "hb", message: "Harmonic balance: harmonics must be a whole number from 1 to 64 (7 is usual)." });
+    const others = enabledAnalyses(sim).filter((a) => a !== "hb");
+    if (others.length) out.push({ tab: "hb", message: `Harmonic balance runs on its own: turn off ${others.map((a) => ANALYSIS_LABEL[a]).join(", ")}, or run them in another pass.` });
   }
   if (sim.temperature !== undefined && (sim.temperature < temp.min || sim.temperature > temp.max)) {
     out.push({ tab: "options", message: `Temperature: ${pdk.manifest.name} is characterised from ${temp.min} °C to ${temp.max} °C.` });

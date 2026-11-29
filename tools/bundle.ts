@@ -74,6 +74,8 @@ for (const id of ids) {
     recursive: true,
     filter: (src) => !src.endsWith(".installed"),
   });
+  // Sign-off decks (Magic, KLayout, Netgen), for PDKs that ship them.
+  if (existsSync(join(pdk.dataDir, "tech"))) cpSync(join(pdk.dataDir, "tech"), join(out, "pdk-data", id, "tech"), { recursive: true });
   for (const plugin of pdk.simulator.ngspice.plugins) {
     const dest = join(out, "pdk-data", id, "plugins", `${plugin.id}.osdi`);
     mkdirSync(dirname(dest), { recursive: true });

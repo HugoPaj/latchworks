@@ -7,6 +7,8 @@ mod agent_link;
 #[cfg(test)]
 mod datapath_bench;
 mod raw;
+mod recovery;
+mod signoff;
 mod sim;
 mod versions;
 mod wire;
@@ -57,6 +59,19 @@ async fn result_columns(result: u64, plot: usize, vars: Vec<usize>) -> Result<ta
 #[tauri::command]
 fn release_results(results: Vec<u64>) {
     sim::release_results(&results);
+}
+
+/// Magic, KLayout and Netgen, when they are installed on this computer.
+#[tauri::command]
+async fn detect_physical_tools() -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(signoff::detect).await.map_err(|e| e.to_string())
+}
+
+/// Runs one sign-off job (a foundry deck) and returns the programs' outputs.
+#[tauri::command]
+async fn run_signoff(app: tauri::AppHandle, job: signoff::Job) -> Result<Value, String> {
+    let root = resources_root(&app)?;
+    tauri::async_runtime::spawn_blocking(move || signoff::run(&root, &job)).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -438,6 +453,8 @@ fn main() {
             release_results,
             cancel_jobs,
             job_progress,
+            detect_physical_tools,
+            run_signoff,
             default_projects_dir,
             mcp_launcher,
             read_project,
@@ -449,6 +466,9 @@ fn main() {
             versions::list_versions,
             versions::read_version,
             versions::read_text_file,
+            recovery::write_recovery,
+            recovery::list_recovery,
+            recovery::clear_recovery,
             agent_link::agent_link_send,
             agent_link::agent_link_close,
             agent_link::agent_link_project,

@@ -97,7 +97,9 @@ const unitText = (u: string) => (u === "um" ? "µm" : u);
 export function planRuns(cell: Cell, env: Env, opts: RunOptions): Plan {
   const sim = opts.sim ?? cell.sim;
   const engine: SimulatorId = opts.engine ?? simEngine(sim);
-  const subject = sim === cell.sim ? cell : { ...cell, sim };
+  // The settings are checked against the engine that will run them (harmonic balance needs one that has it).
+  const checked = engine === simEngine(sim) ? sim : { ...sim, engine };
+  const subject = checked === cell.sim ? cell : { ...cell, sim: checked };
   const problems = simProblems(subject, env.pdk, env.project.params);
   if (problems.length) throw new Error(problems[0].message);
   const { circuit } = toCircuit(subject, env);

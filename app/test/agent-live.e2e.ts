@@ -11,19 +11,17 @@
 
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { chromium } from "playwright-core";
+import { launchBrowser, shotsDir, tempDir } from "./e2e-env.ts";
 import { createTemplateCell } from "../src/model/templates.ts";
 import type { Project } from "../src/model/types.ts";
 import { loadPdk } from "../../core/pdk-node.ts";
 import { writeProjectDir } from "../../tools/cli.ts";
 
-const shots = process.argv[2] ?? join(tmpdir(), "latchworks-shots");
-mkdirSync(shots, { recursive: true });
+const shots = shotsDir();
 const root = join(import.meta.dirname, "..", "..");
-const work = mkdtempSync(join(tmpdir(), "latchworks-agent-e2e-"));
+const work = tempDir("latchworks-agent-e2e-");
 const liveDir = join(work, "live");
 const uiPort = process.env.LATCHWORKS_UI_PORT ?? "5183";
 const apiPort = process.env.LATCHWORKS_API_PORT ?? "5184";
@@ -52,8 +50,7 @@ const project: Project = { format: "latchworks.project/0", name: "miller amp", p
 writeProjectDir(dir, project);
 const original = readFileSync(cellFile, "utf8");
 
-const executablePath = process.env.CHROMIUM ?? ["/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome"].find(existsSync);
-const browser = await chromium.launch({ executablePath, headless: true });
+const browser = await launchBrowser();
 const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
 await context.grantPermissions(["clipboard-read", "clipboard-write"]);
 let page = await context.newPage();

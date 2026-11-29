@@ -3,11 +3,12 @@
 // ratsnest flylines and rulers, cross-probe with Schematic & Waveforms, and run DRC / LVS / PEX.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { writeGds } from "../../../core/gds.ts";
 import {
   LAYER,
   LAYERS,
-  layoutToGds,
+  layerTitle,
+  lvsVerdictText,
+  maskLayer,
   measureRuler,
   type Box,
   type DrcViolation,
@@ -16,8 +17,10 @@ import {
   type LayoutDevice,
   type RouteSegmentOptions,
 } from "../../../core/layout.ts";
+import { nearestEdge, type Edge } from "../../../core/layout-edit.ts";
 import { formatParasitic } from "../../../core/pex.ts";
-import { backend, type PhysicalToolAction, type PhysicalToolInfo, type PhysicalToolName, type RunPhysicalToolResult } from "../bridge.ts";
+import type { Pdk } from "../../../core/pdk.ts";
+import { SIGNOFF_TOOL_INFO, signoffChecks, signoffCoverageNote, type SignoffCheckInfo, type SignoffFinding } from "../../../core/signoff.ts";
 import {
   clearHighlight,
   highlightDevice,
@@ -37,10 +40,11 @@ import {
   layoutExtraction,
   useLayout,
   type LayoutDrawer,
+  type LayoutDrawOptions,
   type LayoutPt,
   type LayoutTool,
 } from "../model/layout-store.ts";
-import { actions, useApp } from "../store.ts";
+import { actions, derived, useApp } from "../store.ts";
 import { Icon } from "../ui/Icon.tsx";
 import "../ui/silicon.css";
 
@@ -95,7 +99,9 @@ type DragState =
   | { kind: "pan"; sx: number; sy: number; ov: View }
   | { kind: "move"; instId: string; x0: number; y0: number; dx: number; dy: number; moved: boolean }
   | { kind: "rect"; x: number; y: number; cx: number; cy: number }
-  | { kind: "ruler"; a: LayoutPt; b: LayoutPt };
+  | { kind: "ruler"; a: LayoutPt; b: LayoutPt }
+  | { kind: "area"; a: LayoutPt; b: LayoutPt; add: boolean; sx: number; sy: number; moved: boolean }
+  | { kind: "stretch"; ids: string[]; edge: Edge; x0: number; y0: number; d: number };
 
 export interface LayoutCanvasProps {
   layout: LayoutCell | null;
@@ -105,6 +111,18 @@ export interface LayoutCanvasProps {
   activeRoute?: ActiveRoute | null;
   setActiveRoute?: React.Dispatch<React.SetStateAction<ActiveRoute | null>>;
 }
+
+/** What each drawing tool does, shown at the bottom of the canvas while it is active. */
+const TOOL_HINT: Partial<Record<LayoutTool, (layer: LayerName, d: LayoutDrawOptions) => string>> = {
+  select: () => "Select: click a shape or device · drag on empty space to select an area (Shift adds) · middle or right drag pans",
+  rect: (l) => LAYER[l].kind === "cut"
+    ? `Rectangle on ${LAYER[l].label}: drag an area; it is filled with exact-size cuts at the minimum spacing`
+    : `Rectangle on ${LAYER[l].label}: drag from corner to corner`,
+  polygon: (l) => `Polygon on ${LAYER[l].label}: click the corners (each step horizontal or vertical) · Enter or double-click closes it · Backspace removes a corner · stored as the rectangles that cover it`,
+  path: (l, d) => `Path on ${LAYER[l].label}, ${d.pathScale === 1 ? "minimum width" : `${d.pathScale} x minimum width`}: click the points · Enter or double-click ends it · one rectangle per segment`,
+  via: (_l, d) => `Via: click to place a stack from ${LAYER[d.viaFrom].label} to ${LAYER[d.viaTo].label} (change it under Via & Path)`,
+  stretch: () => "Stretch: drag an edge of a selected shape; every selected shape moves the same edge · cuts keep their exact size",
+};
 
 /** Canvas2D view of a layout: pan / zoom, GDS layers, ratsnest, rulers, DRC markers, interactive editing. */
 export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiveRoute: setExtRoute }: LayoutCanvasProps) {
@@ -123,7 +141,9 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
   const theme = useApp((s) => s.theme);
   const visible = readOnly ? (Object.fromEntries(LAYERS.map((l) => [l.name, l.name !== "BOUNDARY"])) as Record<LayerName, boolean>) : st.visible;
   const tool: LayoutTool = readOnly ? "select" : st.tool;
+  const draft = st.draft;
   const drc = readOnly ? [] : st.drc;
+  const foundry = useMemo(() => (readOnly ? [] : freshFindings(st.signoff, layout)), [readOnly, st.signoff, layout]);
   const ratsnest = useMemo(() => (layout && !readOnly && st.showRatsnest ? layoutExtraction(layout).ratsnest : []), [layout, readOnly, st.showRatsnest]);
   const netOfShape = useMemo(() => (layout ? layoutExtraction(layout).ex.netOfShape : new Map<string, string>()), [layout]);
 
@@ -165,7 +185,19 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [layout, size.w, size.h]);
 
-  const snapW = (v: number) => Math.round(v / 10) * 10;
+  // Clicks snap to twice the PDK's manufacturing grid; the edit itself lands on the grid.
+  const snapStep = 2 * (layout?.rules.grid && layout.rules.grid > 0 ? layout.rules.grid : 5);
+  const snapW = (v: number) => Math.round(v / snapStep) * snapStep;
+
+  // Lets browser tests and scripts turn layout coordinates into screen positions.
+  useEffect(() => {
+    if (readOnly) return;
+    const w = window as unknown as { latchworksLayoutView?: () => (View & { left: number; top: number }) | null };
+    w.latchworksLayoutView = () => {
+      const r = canvas.current?.getBoundingClientRect();
+      return view && r ? { ...view, left: r.left, top: r.top } : null;
+    };
+  }, [view, readOnly]);
 
   // draw
   useEffect(() => {
@@ -369,6 +401,18 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
       g.restore();
     }
 
+    // Findings of the foundry decks (same marker, dashed)
+    for (const v of foundry) {
+      if (!v.bbox) continue;
+      const a = toScreen(view, v.bbox.x1, v.bbox.y2);
+      const w = Math.max(6, (v.bbox.x2 - v.bbox.x1) * view.scale), h = Math.max(6, (v.bbox.y2 - v.bbox.y1) * view.scale);
+      g.strokeStyle = cssVar("--error", "#d1343f");
+      g.lineWidth = st.hoverViolation === v.id ? 3 : 1.6;
+      g.setLineDash([5, 3]);
+      g.strokeRect(a.x - 2, a.y - 2, w + 4, h + 4);
+      g.setLineDash([]);
+    }
+
     // DRC markers
     for (const v of drc) {
       const a = toScreen(view, v.bbox.x1, v.bbox.y2);
@@ -493,6 +537,77 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
       if (drag?.kind === "ruler") drawRuler(drag.a, drag.b, true);
     }
 
+    // Area select preview
+    if (drag?.kind === "area" && drag.moved) {
+      const a = toScreen(view, drag.a.x, drag.a.y), b = toScreen(view, drag.b.x, drag.b.y);
+      g.save();
+      g.strokeStyle = cssVar("--select", "#e0660b");
+      g.fillStyle = cssVar("--select", "#e0660b");
+      g.globalAlpha = 0.08;
+      g.fillRect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(b.x - a.x), Math.abs(b.y - a.y));
+      g.globalAlpha = 1;
+      g.lineWidth = 1;
+      g.setLineDash([4, 3]);
+      g.strokeRect(Math.min(a.x, b.x) + 0.5, Math.min(a.y, b.y) + 0.5, Math.abs(b.x - a.x), Math.abs(b.y - a.y));
+      g.restore();
+    }
+
+    // Stretch preview: the shapes with the dragged edge moved
+    if (drag?.kind === "stretch" && drag.d) {
+      g.save();
+      g.setLineDash([5, 3]);
+      g.lineWidth = 1.5;
+      for (const s of layout.shapes) {
+        if (!drag.ids.includes(s.id) || LAYER[s.layer].kind === "cut") continue;
+        const b = { x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2 };
+        if (drag.edge === "left") b.x1 += drag.d;
+        else if (drag.edge === "right") b.x2 += drag.d;
+        else if (drag.edge === "bottom") b.y1 += drag.d;
+        else b.y2 += drag.d;
+        const a = toScreen(view, Math.min(b.x1, b.x2), Math.max(b.y1, b.y2));
+        g.strokeStyle = LAYER[s.layer].color;
+        g.fillStyle = LAYER[s.layer].color;
+        g.globalAlpha = 0.3;
+        g.fillRect(a.x, a.y, Math.abs(b.x2 - b.x1) * view.scale, Math.abs(b.y2 - b.y1) * view.scale);
+        g.globalAlpha = 1;
+        g.strokeRect(a.x, a.y, Math.abs(b.x2 - b.x1) * view.scale, Math.abs(b.y2 - b.y1) * view.scale);
+      }
+      g.restore();
+    }
+
+    // Polygon / path being drawn, with a rubber band to the cursor
+    if (!readOnly && draft.length && (tool === "polygon" || tool === "path")) {
+      const pts = [...draft];
+      if (cursor) {
+        const last = pts[pts.length - 1];
+        const c = { x: snapW(cursor.x), y: snapW(cursor.y) };
+        pts.push(Math.abs(c.x - last.x) >= Math.abs(c.y - last.y) ? { x: c.x, y: last.y } : { x: last.x, y: c.y });
+      }
+      g.save();
+      g.strokeStyle = LAYER[st.activeLayer].color;
+      g.globalAlpha = 0.85;
+      g.lineWidth = tool === "path" ? Math.max(2, (layout.rules.minWidth[st.activeLayer] ?? 3 * layout.lambda) * st.draw.pathScale * view.scale) : 2;
+      g.lineCap = "square";
+      g.beginPath();
+      pts.forEach((p, i) => {
+        const q = toScreen(view, p.x, p.y);
+        if (i) g.lineTo(q.x, q.y);
+        else g.moveTo(q.x, q.y);
+      });
+      g.stroke();
+      if (tool === "polygon" && pts.length > 2) {
+        const a = toScreen(view, pts[pts.length - 1].x, pts[pts.length - 1].y), b = toScreen(view, pts[0].x, pts[0].y);
+        g.setLineDash([5, 4]);
+        g.lineWidth = 1.5;
+        g.beginPath();
+        g.moveTo(a.x, a.y);
+        g.lineTo(b.x, a.y);
+        g.lineTo(b.x, b.y);
+        g.stroke();
+      }
+      g.restore();
+    }
+
     // Rect drag preview
     if (drag?.kind === "rect") {
       const a = toScreen(view, drag.x, drag.y), b = toScreen(view, drag.cx, drag.cy);
@@ -516,8 +631,12 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
     st.hoverViolation,
     st.activeLayer,
     st.rulers,
+    st.draw.pathScale,
+    draft,
+    tool,
     cp,
     drc,
+    foundry,
     ratsnest,
     drag,
     activeRoute,
@@ -619,6 +738,40 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
       return;
     }
 
+    // Polygon and path tools: each click adds a corner
+    if (tool === "polygon" || tool === "path") {
+      layoutActions.addDraftPoint({ x, y });
+      return;
+    }
+
+    // Via tool: one click places a stack
+    if (tool === "via") {
+      layoutActions.placeVia({ x, y });
+      return;
+    }
+
+    // Stretch tool: grab the edge of a selected shape (or of the shape under the cursor)
+    if (tool === "stretch" && layout) {
+      const reach = 8 / view.scale;
+      const pick = (ids: string[]) => {
+        for (const s of layout.shapes) {
+          if (!ids.includes(s.id) || !visible[s.layer]) continue;
+          const edge = nearestEdge(s, w, reach);
+          if (edge) return { s, edge };
+        }
+        return null;
+      };
+      const hitId = hitShape(w.x, w.y);
+      const found = pick(st.selected) ?? (hitId ? pick([hitId]) : null);
+      if (found) {
+        const ids = st.selected.includes(found.s.id) ? st.selected : [found.s.id];
+        if (ids !== st.selected) layoutActions.select(ids, null);
+        setDrag({ kind: "stretch", ids, edge: found.edge, x0: x, y0: y, d: 0 });
+      } else if (hitId) layoutActions.select([hitId], null);
+      else layoutActions.select([], null);
+      return;
+    }
+
     // Ruler tool
     if (tool === "ruler") {
       setDrag({ kind: "ruler", a: { x, y }, b: { x, y } });
@@ -651,7 +804,8 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
         layoutActions.select([], null);
         clearHighlight();
       }
-      setDrag({ kind: "pan", sx, sy, ov: view });
+      // Dragging on empty space selects everything inside the box (middle or right button pans).
+      setDrag({ kind: "area", a: { x: w.x, y: w.y }, b: { x: w.x, y: w.y }, add: e.shiftKey, sx, sy, moved: false });
       return;
     }
 
@@ -709,6 +863,14 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
       setDrag({ ...drag, b: { x: snapW(w.x), y: snapW(w.y) } });
       return;
     }
+    if (drag?.kind === "area") {
+      setDrag({ ...drag, b: { x: w.x, y: w.y }, moved: drag.moved || Math.hypot(sx - drag.sx, sy - drag.sy) > 4 });
+      return;
+    }
+    if (drag?.kind === "stretch") {
+      setDrag({ ...drag, d: drag.edge === "left" || drag.edge === "right" ? snapW(w.x) - drag.x0 : snapW(w.y) - drag.y0 });
+      return;
+    }
     const v = hitViolation(w.x, w.y);
     if (v) {
       setHover({ sx, sy, text: `${v.message}\n${v.fix}` });
@@ -724,6 +886,8 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
     if (drag.kind === "rect") layoutActions.addRect({ x1: drag.x, y1: drag.y, x2: drag.cx, y2: drag.cy });
     else if (drag.kind === "move" && drag.moved) layoutActions.moveInstance(drag.instId, drag.dx, drag.dy);
     else if (drag.kind === "ruler") layoutActions.addRuler(drag.a, drag.b);
+    else if (drag.kind === "area" && drag.moved) layoutActions.selectArea({ x1: Math.min(drag.a.x, drag.b.x), y1: Math.min(drag.a.y, drag.b.y), x2: Math.max(drag.a.x, drag.b.x), y2: Math.max(drag.a.y, drag.b.y) }, drag.add);
+    else if (drag.kind === "stretch" && drag.d) layoutActions.stretch(drag.ids, drag.edge, drag.d);
     setDrag(null);
   };
 
@@ -731,6 +895,7 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
     if (tool === "route" && activeRoute) {
       commitActiveRoute(activeRoute);
     }
+    if (tool === "polygon" || tool === "path") layoutActions.finishDraft();
   };
 
   const onWheel = (e: React.WheelEvent) => {
@@ -745,6 +910,8 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
   const cursorCss =
     drag?.kind === "pan"
       ? "grabbing"
+      : drag?.kind === "stretch"
+        ? drag.edge === "left" || drag.edge === "right" ? "ew-resize" : "ns-resize"
       : drag?.kind === "move"
         ? "move"
         : tool === "move"
@@ -778,6 +945,7 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
             : `Route (${st.activeLayer}): click to start · 1/2/3 switches MET1/MET2/MET3`}
         </div>
       )}
+      {!readOnly && TOOL_HINT[tool] && <div className="si-route-hint" data-layout="tool-hint">{TOOL_HINT[tool]!(st.activeLayer, st.draw)}</div>}
       {cursor && layout && <div className="si-coords">{fmtUm(cursor.x)}, {fmtUm(cursor.y)}</div>}
     </div>
   );
@@ -785,9 +953,62 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
 
 // ---------- panels ----------
 
+/** The PDK of the open project (stable while the project and PDK list do not change). */
+function usePdk(): Pdk | null {
+  return useApp((s) => derived(s)?.env.pdk ?? null);
+}
+
+type SignoffMap = ReturnType<typeof useLayout.getState>["signoff"];
+
+/** Foundry-deck findings that belong to exactly this layout (not an older edit of it). */
+function freshFindings(signoff: SignoffMap, layout: LayoutCell | null): SignoffFinding[] {
+  if (!layout) return [];
+  return Object.values(signoff).flatMap((r) => (r && r.layout === layout ? r.report.findings : []));
+}
+
+/** One line per sign-off check: its state, what to do next, and the tool's own output. */
+function SignoffChecks({ layout, checks }: { layout: LayoutCell; checks: SignoffCheckInfo[] }) {
+  const signoff = useLayout((s) => s.signoff);
+  const busy = useLayout((s) => s.signoffBusy);
+  const cellId = useApp((s) => s.cellId);
+  return (
+    <div className="si-signoff" data-layout="signoff">
+      {checks.map((c) => {
+        const r = signoff[c.check]?.cellId === cellId ? signoff[c.check] : undefined;
+        const running = busy.includes(c.check);
+        const stale = !!r && r.layout !== layout;
+        const rep = r?.report;
+        const state = running ? "Running…" : !rep ? "Not run" : stale ? "Out of date" : rep.status === "ran" ? (rep.clean ? "Clean" : `${rep.findings.length} ${c.kind === "lvs" ? "difference" : "violation"}${rep.findings.length === 1 ? "" : "s"}`) : rep.status === "missing" ? "Not installed" : "Stopped";
+        const tone = running || !rep || stale ? "" : rep.status === "ran" && rep.clean ? "good" : "bad";
+        return (
+          <div key={c.check} className="si-signoff-row" data-check={c.check}>
+            <div className="si-signoff-head">
+              <span className="si-signoff-title">{c.title}</span>
+              <span className={`si-badge ${tone}`}>{state}</span>
+              <span className="spacer" />
+              <button className="ghost small" disabled={running} onClick={() => void layoutActions.runSignoff(c.check)}>{rep ? "Run again" : "Run"}</button>
+            </div>
+            {!rep && !running && <div className="muted small">Runs the foundry's own {c.kind === "lvs" ? "extraction and comparison" : "rule deck"} with {c.tools.map((t) => SIGNOFF_TOOL_INFO[t].label).join(" and ")} on this computer.</div>}
+            {stale && !running && <div className="muted small">The layout changed after this ran. Run it again to see the current result.</div>}
+            {rep?.fix && !stale && <div className="small si-signoff-fix">{rep.fix}</div>}
+            {rep && rep.log && (rep.status !== "ran" || !rep.clean) && <details className="si-details"><summary>Tool output</summary><pre className="si-pre">{rep.log.slice(-20000)}</pre></details>}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 function LayerPalette() {
   const visible = useLayout((s) => s.visible);
   const active = useLayout((s) => s.activeLayer);
+  const pdk = usePdk();
+  // With a PDK layer map: the PDK's own layer name and mask numbers; a layer it has no mask for says so.
+  const tip = (name: LayerName, label: string) => {
+    if (!pdk?.layout) return `Draw on ${label} (generic GDS ${LAYER[name].gds.layer}/${LAYER[name].gds.datatype}; this PDK package has no layer map)`;
+    const m = maskLayer(pdk, name);
+    return m ? `Draw on ${label}: ${m.name}, GDS ${m.gds[0]}/${m.gds[1]}` : `${label} has no mask of its own in this PDK; it is not written to the GDS file`;
+  };
   return (
     <div className="si-section">
       <div className="si-head">
@@ -799,9 +1020,9 @@ function LayerPalette() {
       <div className="si-layers" role="list">
         {LAYERS.map((l) => (
           <div key={l.name} className={`si-layer${active === l.name ? " on" : ""}${visible[l.name] ? "" : " hidden"}`} role="listitem">
-            <button className="si-layer-pick" onClick={() => layoutActions.setActiveLayer(l.name)} title={`Draw on ${l.label} (GDS ${l.gds.layer}/${l.gds.datatype})`}>
+            <button className="si-layer-pick" onClick={() => layoutActions.setActiveLayer(l.name)} title={tip(l.name, l.label)}>
               <i style={{ background: l.color }} />
-              <span>{l.label}</span>
+              <span>{pdk ? layerTitle(pdk, l.name) : l.label}</span>
             </button>
             <button className="si-eye" aria-pressed={visible[l.name]} title={visible[l.name] ? `Hide ${l.label}` : `Show ${l.label}`} onClick={() => layoutActions.setLayerVisible(l.name, !visible[l.name])}>
               <Icon name={visible[l.name] ? "eye" : "eyeOff"} size={14} />
@@ -817,30 +1038,70 @@ function DrcPanel({ layout }: { layout: LayoutCell }) {
   const drc = useLayout((s) => s.drc);
   const live = useLayout((s) => s.liveDrc);
   const hover = useLayout((s) => s.hoverViolation);
-  const byRule = useMemo(() => {
-    const m = new Map<string, DrcViolation[]>();
-    for (const v of drc) m.set(`${v.rule} · ${LAYER[v.layer].label}`, [...(m.get(`${v.rule} · ${LAYER[v.layer].label}`) ?? []), v]);
+  const signoff = useLayout((s) => s.signoff);
+  const busy = useLayout((s) => s.signoffBusy);
+  const pdk = usePdk();
+  const checks = useMemo(() => (pdk ? signoffChecks(pdk).filter((c) => c.kind === "drc") : []), [pdk]);
+  const foundry = useMemo(() => freshFindings(signoff, layout).filter((v) => v.check !== "lvs-netgen"), [signoff, layout]);
+  const coverage = useMemo(() => (pdk ? signoffCoverageNote(pdk, layout) : null), [pdk, layout]);
+  // One list: the built-in engine's violations and the foundry decks', grouped by rule and source.
+  const groups = useMemo(() => {
+    const m = new Map<string, { id: string; message: string; fix: string; bbox?: Box }[]>();
+    const add = (k: string, row: { id: string; message: string; fix: string; bbox?: Box }) => m.set(k, [...(m.get(k) ?? []), row]);
+    for (const v of drc) add(`${v.rule} · ${pdk ? layerTitle(pdk, v.layer) : LAYER[v.layer].label} · built-in`, v);
+    for (const v of foundry) add(`${v.rule} · ${SIGNOFF_TOOL_INFO[v.tool].label}`, v);
     return [...m.entries()];
-  }, [drc]);
+  }, [drc, foundry, pdk]);
+  const total = drc.length + foundry.length;
+  const fromPackage = layout.rules.source === "pdk";
   return (
     <div className="si-panel" data-layout="drc">
       <div className="si-bar">
-        <span className={`si-badge ${drc.length ? "bad" : "good"}`}>{drc.length ? `${drc.length} violation${drc.length > 1 ? "s" : ""}` : "DRC clean"}</span>
+        <span className={`si-badge ${total ? "bad" : "good"}`}>{total ? `${total} violation${total > 1 ? "s" : ""}` : "DRC clean"}</span>
         <span className="spacer" />
         <label className="si-check inline"><input type="checkbox" checked={live} onChange={(e) => layoutActions.setLiveDrc(e.target.checked)} /> Live</label>
         <button className="ghost small" onClick={() => layoutActions.runDrcNow()}>Run DRC</button>
+        {checks.length > 0 && <button className="primary small" data-layout="run-signoff-drc" disabled={busy.length > 0} onClick={() => void layoutActions.runSignoff("drc")}>{busy.length ? "Running…" : "Run foundry DRC"}</button>}
       </div>
-      <p className="muted small">Rules scale with λ = {layout.lambda} nm (half the smallest gate length): width, spacing, enclosure and area.</p>
-      {!drc.length && <p className="si-ok">Every shape meets the width, spacing, enclosure and area rules.</p>}
-      {byRule.map(([rule, list]) => (
+      <p className="muted small">
+        {fromPackage
+          ? `Built-in check: the ${pdk?.manifest.name ?? "PDK"} package's width, spacing, enclosure and area rules, on a ${layout.rules.grid ?? 5} nm grid. It runs as you edit; the foundry decks below are the sign-off.`
+          : `Built-in check with scalable rules (λ = ${layout.lambda} nm), because this PDK package has no layout section. Good for a first look, not for a foundry.`}
+      </p>
+      {coverage && <p className="small si-signoff-fix">{coverage}</p>}
+      {checks.length > 0 && <SignoffChecks layout={layout} checks={checks} />}
+      {!total && <p className="si-ok">Every shape meets the built-in width, spacing, enclosure and area rules{checks.some((c) => signoff[c.check]?.layout === layout && signoff[c.check]?.report.clean) ? ", and the foundry decks that ran found nothing" : ""}.</p>}
+      {groups.map(([rule, list]) => (
         <div key={rule} className="si-group">
           <div className="si-group-head">{rule} <span className="muted">({list.length})</span></div>
           {list.slice(0, 200).map((v) => (
-            <button key={v.id} className={`si-row${hover === v.id ? " hot" : ""}`} onMouseEnter={() => layoutActions.hoverViolation(v.id)} onMouseLeave={() => layoutActions.hoverViolation(null)} onClick={() => layoutActions.zoomTo(v.bbox)}>
+            <button key={v.id} className={`si-row${hover === v.id ? " hot" : ""}`} onMouseEnter={() => layoutActions.hoverViolation(v.id)} onMouseLeave={() => layoutActions.hoverViolation(null)} onClick={() => v.bbox && layoutActions.zoomTo(v.bbox)}>
               <span>{v.message}</span>
               <span className="muted small">{v.fix}</span>
             </button>
           ))}
+          {list.length > 200 && <div className="muted small">Showing the first 200 of {list.length}. Fix these and run the check again to see the rest.</div>}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** Sign-off LVS (Magic extraction compared by Netgen), under the built-in LVS result. */
+function SignoffLvs({ layout }: { layout: LayoutCell }) {
+  const signoff = useLayout((s) => s.signoff);
+  const pdk = usePdk();
+  const checks = useMemo(() => (pdk ? signoffChecks(pdk).filter((c) => c.kind === "lvs") : []), [pdk]);
+  if (!checks.length) return pdk?.layout ? <p className="muted small">The {pdk.manifest.name} package has no sign-off LVS deck; the built-in LVS above is the only comparison.</p> : null;
+  const findings = freshFindings(signoff, layout).filter((v) => v.check === "lvs-netgen");
+  return (
+    <div className="si-panel" data-layout="signoff-lvs">
+      <div className="si-group-head">Sign-off LVS</div>
+      <SignoffChecks layout={layout} checks={checks} />
+      {findings.map((v) => (
+        <div key={v.id} className="si-row">
+          <span>{v.message}</span>
+          <span className="muted small">{v.fix}</span>
         </div>
       ))}
     </div>
@@ -866,7 +1127,7 @@ function LvsPanel() {
   return (
     <div className="si-panel" data-layout="lvs">
       <div className="si-bar">
-        <span className={`si-badge ${lvs.clean ? "good" : "bad"}`}>{lvs.clean ? "LVS clean" : "LVS mismatch"}</span>
+        <span className={`si-badge ${lvsVerdictText(lvs).tone}`} data-lvs-verdict={lvs.verdict}>{lvsVerdictText(lvs).badge}</span>
         <span className="spacer" />
         <button className="ghost small" onClick={() => layoutActions.runLvsNow()}>Run again</button>
       </div>
@@ -891,8 +1152,16 @@ function LvsPanel() {
           })}
           {lvs.missingInLayout.map((d) => <tr key={`m${d.id}`} className="bad" onClick={() => layoutActions.probe(null, d.id)}><td>{d.id}</td><td>—</td><td>{d.kind}</td><td><span className="si-bad">missing in layout</span></td></tr>)}
           {lvs.extraInLayout.map((d) => <tr key={`e${d.id}`} className="bad" onClick={() => { const b = devBox(d.id); if (b) layoutActions.zoomTo(b); }}><td>—</td><td>{d.id}</td><td>{d.kind}</td><td><span className="si-bad">extra in layout</span></td></tr>)}
+          {lvs.unlaid.chip.map((p) => <tr key={`u${p.id}`} className="warn" data-lvs-unlaid={p.id}><td>{p.id}</td><td>—</td><td>{p.what}</td><td><span className="si-warn">no layout</span></td></tr>)}
         </tbody>
       </table>
+      {lvs.unlaid.chip.length > 0 && (
+        <div className="si-group" data-layout="lvs-unlaid">
+          <div className="si-group-head">Inside the cell, with no layout</div>
+          {lvs.unlaid.chip.map((p) => <div key={p.id} className="si-line"><b>{p.id}</b> ({p.what}): {p.fix}</div>)}
+        </div>
+      )}
+      {lvs.unlaid.testbench.length > 0 && <p className="muted small">Testbench, not on the chip: {lvs.unlaid.testbench.map((p) => p.id).join(", ")}.</p>}
       {lvs.paramMismatches.length > 0 && (
         <div className="si-group">
           <div className="si-group-head">Parameter mismatches</div>
@@ -981,100 +1250,60 @@ function PexPanel() {
   );
 }
 
-function bytesToBase64(bytes: Uint8Array): string {
-  let out = "";
-  const step = 0x8000;
-  for (let i = 0; i < bytes.length; i += step) {
-    out += String.fromCharCode(...bytes.subarray(i, Math.min(bytes.length, i + step)));
-  }
-  return btoa(out);
-}
-
 function ExportPanel({ layout, onBack }: { layout: LayoutCell; onBack?: () => void }) {
-  const pdkId = useApp((s) => s.project?.pdk.id ?? "sky130");
-  const pex = useLayout((s) => s.pex);
-  const [tools, setTools] = useState<Record<PhysicalToolName, PhysicalToolInfo> | null>(null);
-  const [busyTool, setBusyTool] = useState<string | null>(null);
-  const [signoff, setSignoff] = useState<RunPhysicalToolResult | null>(null);
-
-  useEffect(() => {
-    let active = true;
-    void backend()
-      .then((b) => b.detectPhysicalTools())
-      .then((t) => { if (active) setTools(t); })
-      .catch(() => {});
-    return () => { active = false; };
-  }, []);
-
-  const runNative = async (tool: PhysicalToolName, action: PhysicalToolAction) => {
-    setBusyTool(`${tool}:${action}`);
-    try {
-      const gdsBytes = writeGds(layoutToGds(layout));
-      const res = await (await backend()).runPhysicalTool({
-        tool,
-        action,
-        pdkId,
-        cellName: layout.name,
-        gdsBase64: bytesToBase64(gdsBytes),
-        ...(pex?.spice ? { spice: pex.spice } : {}),
-      });
-      setSignoff(res);
-      actions.toast(res.ok ? `${tool} ${action.toUpperCase()} finished` : `${tool}: ${res.available ? "failed" : "not installed"}`);
-    } catch (e) {
-      setSignoff({ ok: false, tool, available: false, findings: [], log: e instanceof Error ? e.message : String(e) });
-    } finally {
-      setBusyTool(null);
+  const pdk = usePdk();
+  const signoff = useLayout((s) => s.signoff);
+  const busy = useLayout((s) => s.signoffBusy);
+  const checks = useMemo(() => (pdk ? signoffChecks(pdk) : []), [pdk]);
+  const coverage = useMemo(() => (pdk ? signoffCoverageNote(pdk, layout) : null), [pdk, layout]);
+  // What is written: each layout layer's mask in this PDK (by role: ties can have their own layer).
+  const rows = useMemo(() => {
+    const m = new Map<string, { layer: LayerName; name: string; gds: string; n: number; written: boolean }>();
+    for (const s of layout.shapes) {
+      const mask = pdk?.layout ? maskLayer(pdk, s.layer, s.role) : null;
+      const row = pdk?.layout
+        ? mask
+          ? { name: mask.name, gds: `${mask.gds[0]}/${mask.gds[1]}`, written: true }
+          : { name: "not a mask in this PDK", gds: "—", written: false }
+        : { name: "generic", gds: `${LAYER[s.layer].gds.layer}/${LAYER[s.layer].gds.datatype}`, written: true };
+      const k = `${s.layer}|${row.name}`;
+      const cur = m.get(k);
+      if (cur) cur.n++;
+      else m.set(k, { layer: s.layer, ...row, n: 1 });
     }
-  };
-
-  const counts = useMemo(() => {
-    const m = new Map<LayerName, number>();
-    for (const s of layout.shapes) m.set(s.layer, (m.get(s.layer) ?? 0) + 1);
-    return [...m.entries()];
-  }, [layout]);
+    return [...m.values()];
+  }, [layout, pdk]);
+  const derivedLayers = pdk?.layout?.derived ?? [];
+  const passed = checks.filter((c) => signoff[c.check]?.layout === layout && signoff[c.check]?.report.clean).length;
   const w = (layout.bbox.x2 - layout.bbox.x1) / 1000, h = (layout.bbox.y2 - layout.bbox.y1) / 1000;
   return (
     <div className="si-panel" data-layout="export">
       <button className="primary small" data-layout="export-gds" onClick={() => void layoutActions.downloadGds()}>Export GDSII (.gds)</button>
       <p className="small">{layout.name}: {w.toFixed(2)} × {h.toFixed(2)} µm, {layout.shapes.length} shapes, {layout.labels.length} labels, {layout.pins.length} pins. 1 nm database unit.</p>
-      <table className="si-table">
-        <thead><tr><th>Layer</th><th className="num">GDS</th><th className="num">Shapes</th></tr></thead>
-        <tbody>{counts.map(([l, n]) => <tr key={l}><td><i className="si-swatch" style={{ background: LAYER[l].color }} /> {LAYER[l].label}</td><td className="num">{LAYER[l].gds.layer}/{LAYER[l].gds.datatype}</td><td className="num">{n}</td></tr>)}</tbody>
+      <table className="si-table" data-layout="layer-map">
+        <thead><tr><th>Layer</th><th>Mask layer</th><th className="num">GDS</th><th className="num">Shapes</th></tr></thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={`${r.layer}|${r.name}`} className={r.written ? "" : "warn"}><td><i className="si-swatch" style={{ background: LAYER[r.layer].color }} /> {LAYER[r.layer].label}</td><td>{r.name}</td><td className="num">{r.gds}</td><td className="num">{r.n}</td></tr>
+          ))}
+          {derivedLayers.map((d) => <tr key={d.name}><td className="muted">derived</td><td>{d.name}</td><td className="num">{d.gds[0]}/{d.gds[1]}</td><td className="num">—</td></tr>)}
+        </tbody>
       </table>
-      <p className="muted small">The generic layer numbers can be remapped to a PDK's own layer map when it ships one.</p>
-      <div className="si-group" data-layout="native-tools">
-        <div className="si-group-head">Native signoff tools</div>
-        <p className="muted small">Run locally installed foundry tools directly against the exported GDSII and SPICE netlist.</p>
-        <div className="si-bar">
-          {(["klayout", "magic", "netgen"] as PhysicalToolName[]).map((t) => {
-            const info = tools?.[t];
-            const action: PhysicalToolAction = t === "netgen" ? "lvs" : "drc";
-            return (
-              <button
-                key={t}
-                className="ghost small"
-                disabled={busyTool !== null}
-                title={info?.available ? `${info.path ?? t}${info.version ? ` (${info.version})` : ""}` : `${t} not detected on PATH`}
-                onClick={() => void runNative(t, action)}
-              >
-                {busyTool === `${t}:${action}` ? "Running…" : `${t} ${action.toUpperCase()}`}
-                {info ? (info.available ? " ✓" : " ·") : ""}
-              </button>
-            );
-          })}
-        </div>
-        {signoff && (
-          <div className="si-line">
-            <span className={`si-badge ${signoff.ok ? "good" : signoff.available ? "bad" : ""}`}>
-              {signoff.tool}: {signoff.ok ? "pass" : signoff.available ? `${signoff.findings.length || 1} issue(s)` : "not installed"}
-            </span>
-            {signoff.findings.slice(0, 10).map((f, i) => (
-              <div key={i} className="small muted">{f.rule}: {f.message}</div>
-            ))}
-            {signoff.log && <details className="si-details"><summary>Tool log</summary><pre className="si-pre">{signoff.log}</pre></details>}
+      <p className="muted small">
+        {pdk?.layout
+          ? `Written with the ${pdk.manifest.name} package's layer map: real mask layers and datatypes, pin and label purposes, and the layers the foundry derives (for example around poly contacts).`
+          : `This PDK package has no layer map, so generic layer numbers are written. Add a "layout" section to its pdk.json before sending this file anywhere.`}
+      </p>
+      {coverage && <p className="small si-signoff-fix">{coverage}</p>}
+      {checks.length > 0 && (
+        <div className="si-group" data-layout="signoff-summary">
+          <div className="si-group-head">Sign-off <span className="muted">({passed} of {checks.length} clean on this layout)</span></div>
+          <div className="si-bar">
+            <button className="ghost small" disabled={busy.length > 0} onClick={() => void layoutActions.runSignoff("all")}>{busy.length ? "Running…" : "Run every sign-off check"}</button>
           </div>
-        )}
-      </div>
+          <SignoffChecks layout={layout} checks={checks} />
+        </div>
+      )}
       {onBack && <button className="ghost small" onClick={onBack}>Back to schematic</button>}
     </div>
   );
@@ -1085,7 +1314,37 @@ const TOOLS: [LayoutTool, string, string][] = [
   ["move", "Move", "Drag instances on grid with live ratsnest (M)"],
   ["route", "Route", "Click-to-route Manhattan metal with auto-vias (R)"],
   ["ruler", "Ruler", "Measure Δx, Δy and distance in µm (K)"],
+  ["rect", "Rect", "Draw a rectangle on the active layer (B)"],
+  ["path", "Path", "Draw a path on the active layer (P)"],
+  ["via", "Via", "Place a via stack (O)"],
+  ["stretch", "Stretch", "Stretch an edge of the selected shapes (S)"],
 ];
+
+/** Rows, columns and pitch for arraying the selected shapes. */
+function ArrayDialog() {
+  const d = useLayout((s) => s.draw);
+  const [rows, setRows] = useState(String(d.rows));
+  const [cols, setCols] = useState(String(d.cols));
+  const [px, setPx] = useState(String(d.pitchX / 1000));
+  const [py, setPy] = useState(String(d.pitchY / 1000));
+  const apply = () => layoutActions.arraySelection(Number(rows), Number(cols), Math.round(Number(px) * 1000), Math.round(Number(py) * 1000));
+  return (
+    <div className="si-dialog" data-layout="array-dialog" onKeyDown={(e) => e.key === "Enter" && apply()}>
+      <div className="si-group-head">Array the selected shapes</div>
+      <p className="muted small">Copies the selected wires, vias and rectangles; the original stays at the bottom left. The pitch starts at the selection's size plus the minimum spacing.</p>
+      <div className="si-form">
+        <label>Rows <input type="number" min={1} step={1} value={rows} onChange={(e) => setRows(e.target.value)} data-field="rows" /></label>
+        <label>Columns <input type="number" min={1} step={1} value={cols} onChange={(e) => setCols(e.target.value)} data-field="cols" /></label>
+        <label>Pitch X (µm) <input type="number" step={0.005} value={px} onChange={(e) => setPx(e.target.value)} data-field="pitch-x" /></label>
+        <label>Pitch Y (µm) <input type="number" step={0.005} value={py} onChange={(e) => setPy(e.target.value)} data-field="pitch-y" /></label>
+      </div>
+      <div className="si-bar">
+        <button className="primary small" data-layout="array-apply" onClick={apply}>Array</button>
+        <button className="ghost small" onClick={() => layoutActions.setDraw({ arrayOpen: false })}>Cancel</button>
+      </div>
+    </div>
+  );
+}
 
 const QUICK_LAYERS: [LayerName, string, string][] = [
   ["MET1", "M1", "Metal 1 (1)"],
@@ -1114,6 +1373,7 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
   const undoOk = useLayout(canUndo);
   const redoOk = useLayout(canRedo);
   const error = useLayout((s) => s.error);
+  const arrayOpen = useLayout((s) => s.draw.arrayOpen);
   const selection = useApp((s) => s.selection);
   const cp = useCrossProbe();
 
@@ -1184,8 +1444,22 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
         }
       }
 
+      // A polygon or path being drawn: Enter finishes, Backspace drops the last corner, Escape cancels.
+      const draft = useLayout.getState().draft;
+      if (draft.length) {
+        if (e.key === "Enter") { e.preventDefault(); layoutActions.finishDraft(); return; }
+        if (e.key === "Backspace") { e.preventDefault(); layoutActions.undoDraftPoint(); return; }
+        if (e.key === "Escape") { e.preventDefault(); layoutActions.cancelDraft(); return; }
+      }
+      if (useLayout.getState().draw.arrayOpen && e.key === "Escape") { layoutActions.setDraw({ arrayOpen: false }); return; }
+
       if (e.key === "Delete" || e.key === "Backspace") layoutActions.deleteSelected();
       else if (e.key === "Escape") { layoutActions.setTool("select"); layoutActions.select([], null); clearHighlight(); }
+      else if (low === "p" && e.shiftKey) layoutActions.setTool("polygon");
+      else if (low === "p") layoutActions.setTool("path");
+      else if (low === "b") layoutActions.setTool("rect");
+      else if (low === "o") layoutActions.setTool("via");
+      else if (low === "s") layoutActions.setTool("stretch");
       else if (low === "v") layoutActions.setTool("select");
       else if (low === "m") layoutActions.setTool("move");
       else if (low === "r") layoutActions.setTool("route");
@@ -1262,7 +1536,7 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
         ) : layout && (
           <span className="si-status">
             {drcCount ? `${drcCount} DRC ${drcCount === 1 ? "error" : "errors"}` : "DRC clean"}
-            {lvs ? ` · LVS ${lvs.clean ? "match" : "mismatch"}` : ""}
+            {lvs ? ` · ${lvsVerdictText(lvs).status}` : ""}
             {ratsnestCount > 0 ? ` · ${ratsnestCount} unrouted` : ""}
           </span>
         )}
@@ -1284,7 +1558,10 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
         )}
         <main className="si-main">
           {layout ? (
-            <LayoutCanvas layout={layout} activeRoute={activeRoute} setActiveRoute={setActiveRoute} />
+            <>
+              <LayoutCanvas layout={layout} activeRoute={activeRoute} setActiveRoute={setActiveRoute} />
+              {arrayOpen && <ArrayDialog />}
+            </>
           ) : (
             <div className="si-empty-state">
               <p>No layout for <b>{cellName}</b> yet. Generate it from the schematic.</p>
@@ -1300,7 +1577,7 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
               <button title="Hide panel" onClick={() => layoutActions.toggleDrawer()}>×</button>
             </div>
             {drawer === "drc" && <DrcPanel layout={layout} />}
-            {drawer === "lvs" && <LvsPanel />}
+            {drawer === "lvs" && <><LvsPanel /><SignoffLvs layout={layout} /></>}
             {drawer === "pex" && <PexPanel />}
             {drawer === "export" && <ExportPanel layout={layout} onBack={onBack} />}
           </aside>

@@ -327,7 +327,7 @@ function millerOpamp(pdk: Pdk, name: string): Cell {
   const rz = s.put(530, 190, { kind: "res", name: "RZ", value: 2e3 }, { p: "cz", n: "out" }, { rot: 3 });
   s.wire(pt(420, 190), cc.at("p"));
   s.wire(rz.at("n"), pt(640, 190));
-  const cl = s.put(720, 260, { kind: "cap", name: "CL", value: 2e-12 }, { p: "out", n: "0" });
+  const cl = s.put(720, 260, { kind: "cap", name: "CL", value: 2e-12, offChip: true }, { p: "out", n: "0" });
   s.wire(pt(640, 230), cl.at("p"), pt(800, 230));
   s.gnd(cl.at("n"));
   s.label(pt(800, 230), "out");
@@ -433,7 +433,7 @@ function foldedCascode(pdk: Pdk, name: string): Cell {
   s.wire(pt(L, 330), pt(L - 50, 330), pt(L - 50, 540), pt(C, 540), pt(C, 490));
   s.gnd(m9.at("source"));
   s.gnd(m10.at("source"));
-  const cl = s.put(R + 80, 310, { kind: "cap", name: "CL", value: 1e-12 }, { p: "out", n: "0" });
+  const cl = s.put(R + 80, 310, { kind: "cap", name: "CL", value: 1e-12, offChip: true }, { p: "out", n: "0" });
   s.wire(pt(R, 270), pt(R + 80, 270), cl.at("p"));
   s.wire(pt(R + 80, 270), pt(R + 120, 270));
   s.label(pt(R + 120, 270), "out");
@@ -470,7 +470,8 @@ function ringVco(pdk: Pdk, name: string): Cell {
     // Gates tied, input from the left; drains tied, output to the right.
     s.wire(mp.at("gate"), mn.at("gate"));
     s.wire(mp.at("drain"), mn.at("drain"));
-    const c = s.put(x + 70, 220, { kind: "cap", name: `C${i + 1}`, value: 5e-15 }, { p: outNet, n: "0" });
+    // Stage load standing in for wiring: marked off-chip, since the layout's own parasitics replace it.
+    const c = s.put(x + 70, 220, { kind: "cap", name: `C${i + 1}`, value: 5e-15, offChip: true }, { p: outNet, n: "0" });
     s.gnd(c.at("n"));
     const next = i + 1 < nodes.length ? x + step - 30 : x + 110;
     s.wire(pt(x, 160), pt(x + 70, 160), c.at("p"));
@@ -530,8 +531,8 @@ function strongArm(pdk: Pdk, name: string): Cell {
   s.wire(m9.at("drain"), pt(L - 120, 300), pt(L, 300));
   s.wire(m10.at("drain"), pt(R + 120, 300), pt(R, 300));
   // Output load capacitors and names.
-  const cn = s.put(L - 60, 200, { kind: "cap", name: "CN", value: 5e-15 }, { p: "outn", n: "0" });
-  const cp = s.put(R + 60, 210, { kind: "cap", name: "CP", value: 5e-15 }, { p: "outp", n: "0" });
+  const cn = s.put(L - 60, 200, { kind: "cap", name: "CN", value: 5e-15, offChip: true }, { p: "outn", n: "0" });
+  const cp = s.put(R + 60, 210, { kind: "cap", name: "CP", value: 5e-15, offChip: true }, { p: "outp", n: "0" });
   s.wire(pt(L - 60, 150), cn.at("p"));
   s.wire(pt(R + 60, 170), cp.at("p"));
   s.gnd(cn.at("n"));
@@ -603,13 +604,13 @@ function ldo(pdk: Pdk, name: string): Cell {
   // Load: output capacitor with its ESR, the swept load current and a resistive load.
   s.wire(pt(320, 200), pt(660, 200));
   s.label(pt(660, 200), "vout");
-  const cl = s.put(420, 250, { kind: "cap", name: "CL", value: 100e-12 }, { p: "vout", n: "esr" });
+  const cl = s.put(420, 250, { kind: "cap", name: "CL", value: 100e-12, offChip: true }, { p: "vout", n: "esr" });
   const resr = s.put(420, 330, { kind: "res", name: "RESR", value: 0.1 }, { p: "esr", n: "0" });
   s.wire(pt(420, 200), cl.at("p"));
   s.wire(cl.at("n"), resr.at("p"));
   s.gnd(resr.at("n"));
   const iload = s.put(520, 250, { kind: "isource", name: "ILOAD", wave: dcV(0.5e-3) }, { p: "vout", n: "0" });
-  const rl = s.put(620, 250, { kind: "res", name: "RL", value: r3(vout / 0.5e-3) }, { p: "vout", n: "0" });
+  const rl = s.put(620, 250, { kind: "res", name: "RL", value: r3(vout / 0.5e-3), offChip: true }, { p: "vout", n: "0" });
   for (const x of [iload, rl]) {
     s.wire(pt(x.at("p").x, 200), x.at("p"));
     s.gnd(x.at("n"));

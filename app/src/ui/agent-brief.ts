@@ -260,6 +260,10 @@ export interface BriefDrc {
 
 export interface BriefLvs {
   clean: boolean;
+  /** "incomplete": the laid-out devices match, but parts inside the cell have no layout. */
+  verdict?: "clean" | "incomplete" | "mismatch";
+  /** Parts inside the cell with no layout, with what to do. */
+  noLayout?: { id: string; what: string; fix: string }[];
   summary: string;
   missing?: number;
   extra?: number;
@@ -381,13 +385,15 @@ export function buildAgentBrief(input: AgentBriefInput): string {
 
   if (inc.drc && (input.drc || input.lvs)) {
     const drc = input.drc ?? [];
-    L.push("", `## Layout: DRC ${drc.length ? `${drc.length} violation${drc.length === 1 ? "" : "s"}` : input.drc ? "clean" : "not run"}; LVS ${input.lvs ? (input.lvs.clean ? "clean" : "mismatch") : "not run"}`);
+    const lvsWord = !input.lvs ? "not run" : input.lvs.clean ? "clean" : input.lvs.verdict === "incomplete" ? "incomplete (parts without layout)" : "mismatch";
+    L.push("", `## Layout: DRC ${drc.length ? `${drc.length} violation${drc.length === 1 ? "" : "s"}` : input.drc ? "clean" : "not run"}; LVS ${lvsWord}`);
     L.push(...capped(drc, max, (v) => `- DRC ${v.rule} on ${v.layer}: ${v.message}`));
     if (input.lvs && !input.lvs.clean) {
       const lv = input.lvs;
       const counts = [lv.missing && `${lv.missing} missing in layout`, lv.extra && `${lv.extra} extra in layout`, lv.params && `${lv.params} parameter mismatches`, lv.nets && `${lv.nets} net mismatches`].filter(Boolean).join(", ");
       L.push(`- LVS: ${lv.summary}${counts ? ` (${counts})` : ""}`);
       L.push(...capped(lv.details ?? [], max, (d) => `  - ${d}`));
+      L.push(...capped(lv.noLayout ?? [], max, (p) => `  - ${p.id} (${p.what}) has no layout: ${p.fix}`));
     }
   }
 

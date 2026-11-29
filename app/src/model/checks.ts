@@ -2,7 +2,8 @@
 
 import { expandBusExpr, parseIteratedName, sliceBusForInstance } from "../../../core/bus.ts";
 import { evalExpr } from "../../../core/expr.ts";
-import { resolveValue } from "../../../core/netlist.ts";
+import { chipScope } from "../../../core/chip-parts.ts";
+import { resolveValue, type Instance } from "../../../core/netlist.ts";
 import { isMos, ratedVoltage, type PdkDevice } from "../../../core/pdk.ts";
 import { evalParamExpr } from "../../../core/subckt.ts";
 import { parseVerilog } from "../../../core/verilog.ts";
@@ -49,6 +50,48 @@ function wavePeak(w: Wave, resolve: (v: number | { supply: string }) => number):
 }
 
 const what = (dev: PdkDevice) => (isMos(dev) || dev.kind === "npn" || dev.kind === "pnp" ? "transistor" : dev.kind);
+
+/** The part kinds the flat layout generator draws or treats as laid out elsewhere (blocks). */
+const instanceOf = (p: Part): Instance => {
+  const base = { id: p.name, conn: {} };
+  if (p.kind === "device" || p.kind === "block" || p.kind === "extsubckt") return { ...base, device: p.device ?? p.kind } as Instance;
+  if (p.kind === "vsource" || p.kind === "isource") return { ...base, source: p.kind === "vsource" ? "voltage" : "current" } as Instance;
+  if (p.kind === "port") return { ...base, port: 1, z0: 50 } as Instance;
+  if (p.kind === "iprobe") return { ...base, probe: true } as Instance;
+  if (isPassive(p.kind)) return { ...base, passive: p.kind === "res" ? "r" : p.kind === "cap" ? "c" : "l", value: 0 } as Instance;
+  if (p.kind === "opamp") return { ...base, opamp: true, gain: 1, gbw: 1 } as Instance;
+  return { ...base, behavioral: "voltage", expr: "0" } as Instance;
+};
+
+/**
+ * Parts with no PDK device that sit inside the cell, among its transistors (core/chip-parts.ts
+ * decides: sources, probes, loads on pins and parts marked off chip are the testbench).
+ */
+function idealChipParts(cell: Cell, conn: Connectivity): Part[] {
+  const electrical = cell.parts.filter((p) => isElectrical(p.kind));
+  if (!electrical.some((p) => p.kind === "device") || !electrical.some((p) => p.kind !== "device" && p.kind !== "block" && p.kind !== "extsubckt")) return [];
+  const netName = (n: Net) => (n.isGround ? "0" : n.name);
+  const nets = [...new Set(conn.byPin.values())];
+  const instances = electrical.map((p) => instanceOf(p) as Instance & { conn: Record<string, string> });
+  const byId = new Map(electrical.map((p, i) => [p.id, instances[i]]));
+  for (const net of nets)
+    for (const x of net.pins) {
+      const inst = byId.get(x.part.id);
+      if (inst) inst.conn[x.pin] = netName(net);
+    }
+  const scope = chipScope({
+    format: "latchworks.circuit/0",
+    name: cell.name,
+    ground: "0",
+    globals: nets.filter((n) => n.supply !== null).map(netName),
+    ports: nets.filter((n) => n.pins.some((x) => x.part.kind === "pin")).map(netName),
+    offChip: electrical.filter((p) => p.offChip).map((p) => p.name),
+    instances,
+    analyses: [],
+  });
+  const ids = new Set(scope.chip.map((c) => c.id));
+  return electrical.filter((p) => ids.has(p.name));
+}
 
 export function runChecks(cell: Cell, env: Env, conn: Connectivity = connectivity(cell, env)): Issue[] {
   const { pdk } = env;
@@ -389,6 +432,19 @@ export function runChecks(cell: Cell, env: Env, conn: Connectivity = connectivit
     usedCells(cell, env);
   } catch (e) {
     push({ id: "blocks", severity: "error", title: (e as Error).message, fix: "Delete the block and place it again.", parts: cell.parts.filter((p) => p.kind === "block").map((p) => p.id) });
+  }
+
+  // Ideal parts inside a cell that also has PDK devices: the layout will not hold them.
+  const noLayout = idealChipParts(cell, conn);
+  if (noLayout.length) {
+    const n = noLayout.length;
+    push({
+      id: "no-layout",
+      severity: "warning",
+      title: `${n} ideal part${n > 1 ? "s" : ""} inside the cell will have no layout: ${noLayout.map((p) => p.name).slice(0, 5).join(", ")}${n > 5 ? ` and ${n - 5} more` : ""}`,
+      fix: "Before layout, replace them with PDK devices (resistor, capacitor) or with a circuit of transistors. If one is part of the testbench (a load, an external part), select it and tick Off chip in the panel on the right.",
+      parts: noLayout.map((p) => p.id),
+    });
   }
 
   // Duplicate reference names would collide in the netlist.

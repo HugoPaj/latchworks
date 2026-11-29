@@ -138,7 +138,7 @@ the symbol and the checks that apply; it says nothing about the models. Each pin
 |---|---|---|
 | `nmos`, `pmos` | `drain`, `gate`, `source`, `bulk` | |
 | `resistor`, `capacitor` | `plus`, `minus` | `substrate` (the well or substrate under it) |
-| `diode` | `anode`, `cathode` | |
+| `diode` | `anode`, `cathode` | `substrate` (the third terminal of an ESD diode pair: its far rail) |
 | `npn`, `pnp` | `collector`, `base`, `emitter` | `substrate` |
 
 A resistor that is a 3-terminal subcircuit and one that is a plain 2-terminal model are
@@ -333,6 +333,107 @@ Checks read rules plus `supplies[].max` and `devices[].ratings`. Each rule carri
 own fix text. Phase 2 extends this section (for example isolated-well devices where
 the bulk may follow the source).
 
+### Layout (`layout`)
+
+Everything physical about the process. With this section the layout workspace draws on the
+PDK's real mask layers, checks the PDK's real rules, extracts with the PDK's parasitics and
+can run the foundry's own decks. Without it a package still works: layouts use scalable
+rules and generic layer numbers, and the app says they are not for a foundry.
+
+The layout engine keeps its own layer names (`NWELL`, `DIFF`, `POLY`, `NIMP`, `PIMP`,
+`CONT`, `MET1`, `VIA1`, `MET2`, `VIA2`, `MET3`, `MIM`, `RES`, `GUARD`, `DIODE`, `BJT`,
+`BOUNDARY`); the package maps them onto the process. `MET1` is the first wiring layer
+above the contact, whatever the foundry calls it (SKY130 maps it to `li1`, so `MET2` is
+the foundry's metal 1).
+
+```json
+"layout": {
+  "grid": 5,
+  "unit": 90,
+  "layers": {
+    "DIFF": { "name": "diff", "gds": [65, 20] },
+    "MET1": { "name": "li1", "gds": [67, 20], "pin": [67, 16], "label": [67, 5] },
+    "BOUNDARY": { "name": "prBoundary", "gds": [235, 4] }
+  },
+  "tap": { "name": "tap", "gds": [65, 44] },
+  "rules": {
+    "width":   { "POLY": 150 },
+    "spacing": { "POLY": 210 },
+    "cut":     { "CONT": 170, "VIA1": 170, "VIA2": 150 },
+    "enclosure": [
+      { "inner": "CONT", "outer": ["DIFF", "POLY"], "value": 0, "note": "A contact must land on diffusion or poly" },
+      { "inner": "CONT", "where": "DIFF", "outer": ["DIFF"], "value": 40, "ends": 60, "note": "Diffusion must surround every contact (licon.5)" },
+      { "inner": "CONT", "only": "tap", "outer": ["DIFF"], "value": 0, "ends": 120, "note": "A tie must reach past its contact (licon.7)" }
+    ],
+    "area": { "MET1": 56100 },
+    "tapDistance": [
+      { "tie": "well", "value": 15000, "note": "P-diffusion must be within 15 µm of an N-well tap (LU.3)" },
+      { "tie": "substrate", "value": 15000, "note": "N-diffusion must be within 15 µm of a substrate tap (LU.2)" }
+    ]
+  },
+  "derived": [
+    { "name": "npc", "gds": [95, 20], "from": "CONT", "over": "POLY", "grow": 100, "merge": 270 }
+  ],
+  "devices": {
+    "nfet_01v8":      { "signoff": true },
+    "nfet_01v8_lvt":  { "layers": [{ "name": "lvtn", "gds": [125, 44], "grow": 180 }], "signoff": true },
+    "pfet_g5v0d10v5": { "layers": [{ "name": "hvi", "gds": [75, 20], "grow": 180, "around": "cell" }], "wellSpacing": 2000, "signoff": true }
+  },
+  "parasitics": {
+    "source": "sky130A Magic extraction deck, nominal corner",
+    "layers": {
+      "MET1": { "sheetRes": 12.8, "areaCap": 36.888, "fringeCap": 35.149, "couplingCap": 87.5 },
+      "CONT": { "cutRes": 152 }
+    },
+    "junctionCap": 1040
+  },
+  "signoff": {
+    "magic":   { "file": "sky130A/libs.tech/magic/sky130A.magicrc", "env": { "PDK_ROOT": "{tech}" }, "style": "drc(full)" },
+    "klayout": { "file": "sky130A/libs.tech/klayout/drc/sky130A_mr.drc", "variables": { "input": "{gds}", "report": "{report}", "topcell": "{cell}" } },
+    "netgen":  { "file": "sky130A/libs.tech/netgen/sky130A_setup.tcl" }
+  }
+}
+```
+
+All lengths are in nanometres and areas in nm².
+
+| Key | Meaning |
+|---|---|
+| `grid` | Manufacturing grid. Every exported coordinate is a multiple of it. |
+| `unit` | Routing unit: generated cells put wires, pads and gaps on multiples of it. Choose it so that two units hold a contact with its metal enclosure. |
+| `layers` | Layout layer → mask layer: the foundry's name, `gds` `[layer, datatype]`, and optionally the `pin` and `label` purposes. A layout layer left out is not written (IHP has no N+ implant mask, so `NIMP` is left out there). |
+| `tap` | The mask layer for well and substrate ties, when the process draws them on a layer of their own. |
+| `rules.width`, `rules.spacing`, `rules.area` | Minimum width, spacing and area per layout layer. |
+| `rules.cut` | Cut layers whose cuts must be exactly this size. Generated cells and the router draw them at that size. |
+| `rules.enclosure` | `outer` must surround `inner` by `value`. `ends` is a larger value needed on two opposite sides. `where` limits the rule to cuts that land on that layer; `only` limits it to PMOS diffusion (`"pmos"`) or to ties (`"tap"`). `note` is the sentence the violation shows, so write it for a person and include the foundry's rule name. |
+| `rules.tapDistance` | Latch-up: how far (`value`, nm) any point of transistor diffusion may be from a tie. `tie` is `"well"` (P-diffusion to an N-well tie in the same well) or `"substrate"` (N-diffusion to a substrate tie). `devices` limits a rule to those device ids (thick-oxide transistors often have a shorter limit); the rule without `devices` covers the rest. The generator places ties along long devices to meet it and the built-in DRC checks it. `note` names the foundry rule. |
+| `derived` | Mask layers the foundry wants but nobody draws: `grow` nm around every `from` shape (only those over `over`), merging shapes closer than `merge`. |
+| `devices.<id>.layers` | Extra mask layers for one device (threshold implants, thick-oxide markers), `grow` nm around its transistor diffusion, or around the whole device with `"around": "cell"`. |
+| `devices.<id>.well`, `wellSpacing` | N-well enclosure and well-to-well spacing when this device needs more than the general rule (high-voltage wells). |
+| `devices.<id>.signoff` | The generated cell for this device passes the foundry's DRC and LVS decks. Set it only after running them: the app warns about every device in a layout that lacks it. |
+| `parasitics.layers` | Per layout layer: `sheetRes` (Ω/sq), `areaCap` (aF/µm²), `fringeCap` (aF/µm of edge), `couplingCap` (aF/µm to a neighbour at minimum spacing); cut layers give `cutRes` (Ω per cut). |
+| `parasitics.junctionCap` | Junction capacitance of drawn diffusion the device model does not count (aF/µm²). |
+| `parasitics.source` | Where the numbers come from; written into every extracted netlist. |
+| `signoff.magic` | Magic's start-up file, the environment it needs and the DRC `style`. Used for DRC and to extract the netlist for LVS. |
+| `signoff.klayout` | The KLayout DRC deck and its `-rd` variables. `{gds}`, `{report}`, `{cell}` and `{tech}` are filled in. |
+| `signoff.netgen` | Netgen's setup file. LVS needs both `magic` and `netgen`. |
+
+Paths under `signoff` are relative to the package's installed `tech` folder, which a
+`sources` entry with `"dest": "tech"` (or `tech/...`) fills. `{tech}` stands for that
+folder. The programs themselves are not bundled: Latchworks runs `magic`, `klayout` and
+`netgen` from the PATH (or from `LATCHWORKS_MAGIC`, `LATCHWORKS_KLAYOUT`,
+`LATCHWORKS_NETGEN`) and says what to install when one is missing.
+
+A check is offered when its deck is declared: Magic DRC, KLayout DRC, and LVS (Magic
+extraction compared by Netgen). They run from the layout workspace (**Verify → Sign-off**),
+from `node tools/cli.ts signoff <projectDir>`, and from the MCP tool
+`generate_and_verify_layout` with `signoff: true`. A deck that stops early is reported as
+stopped, never as clean.
+
+To prove a new device, lay it out alone and with its neighbours, run every deck, and only
+then set `signoff: true`. `test/signoff-engine.test.ts` runs the decks on every package
+when the programs are installed.
+
 ### Sources
 
 ```json
@@ -349,6 +450,11 @@ the bulk may follow the source).
 Where the model files come from, pinned to an immutable upstream revision and to a
 SHA-256 in `sources.lock.json`. A download that does not match is refused. `include`
 entries are path prefixes inside the archive.
+
+A `"type": "files"` source lists single files under a `baseUrl`; a file may be in a
+sub-folder (`rule_decks/metal.rb`). `dest` is `models` for model files and `tech` (or a
+folder below it) for the sign-off decks of the `layout` section. Adding a destination to
+a package later only downloads what is missing.
 
 ### xschem export
 
@@ -384,19 +490,34 @@ is left out of the export, and the app says which.
 | Init commands | `ngbehavior=hsa`, `skywaterpdk`, `ng_nomodcheck` | `ngbehavior=hsa`, `ng_nomodcheck` | none |
 | Model sets | one per transistor family, `nonfet`, `diode_11v0` | `res`, `mim`, `diode`, `bjt` | `moshv`, `res`, `cap`, `hbt`, `dio` |
 | Plug-ins | none (BSIM4 is built in) | none (BSIM4 is built in) | `psp103.osdi`, `r3_cmc.osdi` |
-| Devices listed | 26 | 39 | 14 |
+| Devices listed | 28 | 39 | 18 |
+| First wiring layer (`MET1`) | `li1` (local interconnect) | `Metal1` | `Metal1` |
+| Ties | own layer (`tap`) | on `COMP` | on `Activ` |
+| N+ implant mask | `nsdm` | `Nplus` | none (N is the default) |
+| Sign-off decks | Magic DRC, KLayout DRC, Netgen LVS | KLayout DRC (all but density) | Magic DRC, KLayout DRC, Netgen LVS |
+| Foundry-proven devices | 1.8 V and 5 V MOS (7) | 3.3, 5 and 6 V MOS (6) | LV and HV MOS (4) |
 | Installed size | 28.2 MB (five corners; 9.8 MB before the full device set) | 0.8 MB | 0.4 MB + 1.0 MB of plug-ins |
 
 ## Not in the format yet
 
+- Foundry geometry for passives, diodes, bipolars and MIM capacitors: the layout engine
+  draws a placeholder for them, and no package marks them `signoff`. Use the foundry's
+  own cell for those before tapeout.
+- Sign-off LVS for GF180MCU (its open decks have KLayout LVS only, which is not wired up),
+  and antenna, density and fill checks on any PDK: those are chip-level steps.
 - Symbols and pin geometry: the editor draws one generic symbol per `kind`.
 - Devices the packages leave out. SKY130: the 16 V and 20 V extended-drain transistors,
-  ESD and RF transistors, SRAM and flash cells, the metal-finger (vpp) capacitors, metal
+  RF transistors, SRAM and flash cells, the metal-finger (vpp) capacitors, metal
   resistors and inductors. GF180MCU: the MOS capacitors (`cap_nmos_*`, `cap_pmos_*`;
   ngspice 47 rejects the voltage-dependent expression in their models), the 10 V LDMOS
   devices, metal resistors and the eFuse. IHP SG13G2: the MOS varactor, the MOM and RF
   MIM capacitors and the five-terminal HBTs (they need the `mosvar`, `cap_cmomi`,
-  `cap_cmomf` and `psp103_nqs` plug-ins), the Schottky diode and the ESD devices.
+  `cap_cmomf` and `psp103_nqs` plug-ins) and the Schottky diode. GF180MCU has no ESD
+  devices: its pinned models (`sm141064.spice`) have none. The ESD devices that are in
+  (SKY130 `esd_nfet_g5v0d10v5` and `esd_pfet_g5v0d10v5`, IHP SG13G2 `diodevdd_2kv`,
+  `diodevdd_4kv`, `diodevss_2kv`, `diodevss_4kv`) simulate but are not `signoff`. The IHP
+  diode pairs are wrapped in model-set subcircuits with renamed ports, because a port
+  named `VDD` would join the netlist's `.global vdd`.
 - Voltage and size limits of the devices other than the core transistors were read from
   the model files and their defaults, not from the design-rule decks.
 - Check rules beyond bulk connection, voltage ratings and parameter limits (for example

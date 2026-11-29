@@ -4,6 +4,7 @@
 import { plainLauncherPath } from "./ui/agent-brief.ts";
 import type { GmidSizing, GmidTable } from "../../core/gmid.ts";
 import type { Pdk } from "../../core/pdk.ts";
+import type { SignoffJob, SignoffRun } from "../../core/signoff.ts";
 import type { SimulatorEngine, SimulatorInfo } from "../../core/simulators.ts";
 import { decodeFrame, type FrameColumn, type ResultHeader } from "../../core/wire.ts";
 
@@ -175,6 +176,12 @@ export interface Backend {
   detectPhysicalTools(): Promise<Record<PhysicalToolName, PhysicalToolInfo>>;
   /** Runs a native physical signoff tool in an isolated temp directory. */
   runPhysicalTool(req: RunPhysicalToolRequest): Promise<RunPhysicalToolResult>;
+  /**
+   * Runs one sign-off job (the PDK's own deck in Magic, KLayout or Netgen) and returns the
+   * programs' outputs for `readSignoffRun`. Never rejects: a missing program or missing
+   * decks are reported in the result.
+   */
+  runSignoff(job: SignoffJob): Promise<SignoffRun>;
   /** Fetches columns of a large result that were not sent with it; resolves to the plot with them filled in. */
   columns(plot: PlotData, vars: number[]): Promise<PlotData>;
   /** Tells the backend that these large results are no longer shown, so it can delete them. */
@@ -195,6 +202,11 @@ export interface Backend {
   readVersion(dir: string, key: string, version: { snapshot: string } | { commit: string; path: string }): Promise<string>;
   /** Lets the user choose a file and returns its text; null when cancelled. */
   pickTextFile(title: string, startAt?: string): Promise<{ name: string; text: string } | null>;
+  /** Crash-recovery snapshots of unsaved changes (model/recovery.ts), kept outside the project folders. */
+  writeRecovery(key: string, text: string): Promise<void>;
+  /** Every stored snapshot's text. */
+  listRecovery(): Promise<string[]>;
+  clearRecovery(key: string): Promise<void>;
   /** AI agents on this computer (collab/agent-link.ts); absent where the backend cannot host them. */
   agentLink?(): AgentLinkBackend | null;
 }
@@ -281,8 +293,11 @@ async function tauriBackend(): Promise<Backend> {
       }
     },
     simulate: async (pdkId, netlist, job, engine) => {
-      const payload = engine && engine !== "ngspice" ? { pdkId, netlist, job: job ?? null, engine } : { pdkId, netlist, job: job ?? null };
-      return decodeResult(await invoke<ArrayBuffer>("simulate", payload));
+      // The desktop backend runs the bundled ngspice only; other engines run through the Node backend.
+      if (engine && engine !== "ngspice") {
+        return { ok: false, message: `This desktop build runs the bundled ngspice only, not ${engine}. Choose ngspice under Simulate → Analyses → Advanced → Engine, or run Latchworks in the browser (npm run backend) or the CLI with --engine ${engine}.`, log: "" };
+      }
+      return decodeResult(await invoke<ArrayBuffer>("simulate", { pdkId, netlist, job: job ?? null }));
     },
     characterizeGmid: async (req) => {
       try {
@@ -293,7 +308,7 @@ async function tauriBackend(): Promise<Backend> {
     },
     detectPhysicalTools: async () => {
       try {
-        return await invoke<Record<PhysicalToolName, PhysicalToolInfo>>("detect_physical_tools");
+        return { ...UNAVAILABLE_PHYSICAL_TOOLS, ...(await invoke<Partial<Record<PhysicalToolName, PhysicalToolInfo>>>("detect_physical_tools")) };
       } catch {
         return { ...UNAVAILABLE_PHYSICAL_TOOLS };
       }
@@ -311,6 +326,13 @@ async function tauriBackend(): Promise<Backend> {
         };
       }
     },
+    runSignoff: async (job) => {
+      try {
+        return await invoke<SignoffRun>("run_signoff", { job });
+      } catch (e) {
+        return { steps: [{ tool: job.steps[0]?.tool ?? "magic", code: null, stdout: "", stderr: String((e as Error)?.message ?? e) }], outputs: {} };
+      }
+    },
     columns: async (plot, vars) => withColumns(plot, await invoke<ArrayBuffer>("result_columns", { result: plot.pending!.result, plot: plot.pending!.plot, vars })),
     release: (results) => invoke("release_results", { results }),
     cancel: (jobs) => invoke("cancel_jobs", { jobs }),
@@ -322,6 +344,9 @@ async function tauriBackend(): Promise<Backend> {
     },
     readProject: (dir) => invoke("read_project", { dir }),
     writeProject: (dir, files) => invoke("write_project", { dir, files }),
+    writeRecovery: (key, text) => invoke("write_recovery", { key, text }),
+    listRecovery: () => invoke("list_recovery"),
+    clearRecovery: (key) => invoke("clear_recovery", { key }),
     saveFile: async (suggestedName, content, startAt) => {
       const path = await dialog.save({ defaultPath: startAt ? `${startAt}/${suggestedName}` : suggestedName });
       if (!path) return false;
@@ -376,6 +401,13 @@ function httpBackend(): Backend {
     characterizeGmid: (req) => call("characterizeGmid", req),
     detectPhysicalTools: () => call("detectPhysicalTools", {}),
     runPhysicalTool: (req) => call("runPhysicalTool", req),
+    runSignoff: async (job) => {
+      try {
+        return (await call("runSignoff", { job })) as SignoffRun;
+      } catch (e) {
+        return { steps: [{ tool: job.steps[0]?.tool ?? "magic", code: null, stdout: "", stderr: String((e as Error)?.message ?? e) }], outputs: {} };
+      }
+    },
     columns: async (plot, vars) => withColumns(plot, await binary("columns", { result: plot.pending!.result, plot: plot.pending!.plot, vars })),
     release: (results) => call("release", { results }),
     cancel: (jobs) => call("cancel", { jobs }),
@@ -385,6 +417,9 @@ function httpBackend(): Backend {
     pickFolder: async (title, startAt) => (await import("./ui/folder-picker.ts")).requestFolder(title, startAt),
     readProject: (dir) => call("readProject", { dir }),
     writeProject: (dir, files) => call("writeProject", { dir, files }),
+    writeRecovery: (key, text) => call("writeRecovery", { key, text }),
+    listRecovery: () => call("listRecovery", {}),
+    clearRecovery: (key) => call("clearRecovery", { key }),
     saveFile: async (suggestedName, content) => {
       const blob = new Blob([content as BlobPart]);
       const a = document.createElement("a");

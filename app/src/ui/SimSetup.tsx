@@ -4,14 +4,17 @@ import { useEffect, useRef, useState } from "react";
 import {
   defaultAc,
   defaultDc,
+  defaultHb,
   defaultMc,
   defaultNoise,
   defaultSp,
   defaultStb,
   defaultSweep,
   enabledAnalyses,
+  engineHasHb,
   probeChoices,
   setupOpen,
+  simEngine,
   simProblems,
   sourceChoices,
   sweepChoices,
@@ -19,6 +22,8 @@ import {
 } from "../model/analyses.ts";
 import { cellDesignVars } from "../model/circuit.ts";
 import type { DcRange, FrequencyRange, SimOptionSettings, SimSettings } from "../model/types.ts";
+import { backend } from "../bridge.ts";
+import type { SimulatorInfo } from "../../../core/simulators.ts";
 import { actions, derived, useApp } from "../store.ts";
 import { NumberField, SelectField } from "./Fields.tsx";
 import { Icon } from "./Icon.tsx";
@@ -36,6 +41,7 @@ const TABS: { id: Tab; label: string; about: string; group: string }[] = [
   { id: "noise", label: "Noise", about: "Noise density at one net against frequency, and its total.", group: "Analyses" },
   { id: "stb", label: "Stability", about: "Loop gain and phase margin around an iprobe (Tian-Middlebrook) without breaking DC bias.", group: "Analyses" },
   { id: "sp", label: "S-parameters", about: "RF scattering parameters (S11, S21, Smith chart, Rollett K) and optional noise figure.", group: "Analyses" },
+  { id: "hb", label: "Harmonic balance", about: "Periodic steady state in the frequency domain (Xyce): spectrum, fundamental, THD and conversion gain.", group: "Analyses" },
   { id: "sweep", label: "Parameter sweep", about: "Repeats every analysis above while stepping one quantity.", group: "Repeat" },
   { id: "mc", label: "Monte Carlo", about: "Repeats every analysis above with random manufacturing variation.", group: "Repeat" },
   { id: "vars", label: "Variables (.param)", about: "Design variables and expressions usable in device sizes, passives, and parameterized blocks.", group: "Settings" },
@@ -172,6 +178,18 @@ export function SimSetupBody() {
   const [expanded, setExpanded] = useState({ vars: start === "vars", options: start === "options" });
   const onMount = useRef<(() => void) | null>(null);
   useEffect(() => onMount.current?.(), []);
+  // The engines this backend can run (the desktop app: the bundled ngspice).
+  const [engines, setEngines] = useState<SimulatorInfo[] | null>(null);
+  useEffect(() => {
+    let live = true;
+    void backend()
+      .then((b) => b.listSimulators())
+      .then((list) => live && setEngines(list))
+      .catch(() => live && setEngines([]));
+    return () => {
+      live = false;
+    };
+  }, []);
   const d = derived();
   if (!d) return null;
   const { cell } = d;
@@ -207,6 +225,7 @@ export function SimSetupBody() {
     noise: !!sim.noise?.on,
     stb: !!sim.stb?.on,
     sp: !!sim.sp?.on,
+    hb: !!sim.hb?.on,
     sweep: !!sim.sweep?.on,
     mc: !!sim.mc?.on,
     vars: Object.keys({ ...(d.env.project.params ?? {}), ...(cell.params ?? {}) }).length > 0,
@@ -218,6 +237,12 @@ export function SimSetupBody() {
   const noiseV = sim.noise ?? defaultNoise(firstOutput, sim.ac?.input || firstSource);
   const stbV = sim.stb ?? defaultStb(firstProbe);
   const spV = sim.sp ?? defaultSp();
+  const hbV = sim.hb ?? defaultHb();
+  const engine = simEngine(sim);
+  const engineChoices = [
+    ...(engines ?? []).filter((e) => e.available || e.id === engine).map((e) => ({ value: e.id, label: `${e.label}${e.available ? "" : " (not installed)"}${e.capabilities.harmonicBalance ? " · harmonic balance" : ""}` })),
+    ...((engines ?? []).some((e) => e.id === engine) ? [] : [{ value: engine, label: engine === "ngspice" ? "ngspice (bundled)" : `${engine} (not available here)` }]),
+  ];
   const sweepV = sim.sweep ?? defaultSweep(pdk);
   const mcV = sim.mc ?? defaultMc();
   const toggle = (id: Tab, value: boolean) => {
@@ -228,6 +253,7 @@ export function SimSetupBody() {
     else if (id === "noise") setSim({ noise: { ...(sim.noise ?? defaultNoise(firstOutput, sim.ac?.input || firstSource)), on: value } });
     else if (id === "stb") setSim({ stb: { ...(sim.stb ?? defaultStb(firstProbe)), on: value } });
     else if (id === "sp") setSim({ sp: { ...(sim.sp ?? defaultSp()), on: value } });
+    else if (id === "hb") setSim({ hb: { ...(sim.hb ?? defaultHb()), on: value } });
     else if (id === "sweep") setSim({ sweep: { ...(sim.sweep ?? defaultSweep(pdk)), on: value } });
     else if (id === "mc") setSim({ mc: { ...(sim.mc ?? defaultMc()), on: value } });
   };
@@ -308,6 +334,25 @@ export function SimSetupBody() {
             <>
               <CheckRow label="Noise" text="Compute the noise figure" checked={!!spV.doNoise} onChange={(v) => setSim({ sp: { ...spV, doNoise: v } })} />
               <Frequency value={spV} onChange={(patch) => setSim({ sp: { ...spV, ...patch } })} />
+            </>
+          )}
+
+          {tab === "hb" && (
+            <>
+              {!engineHasHb(engine) && (
+                <p className="notice" data-sim="hb-engine">
+                  {engine === "ngspice" ? "The bundled ngspice has no harmonic balance (and no .pss)." : `${engine} has no harmonic balance.`}{" "}
+                  {(engines ?? []).some((e) => e.available && e.capabilities.harmonicBalance)
+                    ? "Choose Xyce under Advanced → Engine."
+                    : "Install Xyce (xyce.sandia.gov) and run Latchworks in the browser with npm run backend, then choose it under Advanced → Engine. Until then, take an FFT of a long transient."}
+                </p>
+              )}
+              <div className="sim-grid">
+                <NumberField label="Fundamental" mode="eng" unit="Hz" value={hbV.f1} min={1e-3} onChange={(f1) => setSim({ hb: { ...hbV, f1 } })} />
+                <OptionalNumber label="Second tone" unit="Hz" value={hbV.f2} placeholder="none (one tone)" note="For a mixer: the LO or RF tone" onChange={(f2) => setSim({ hb: { ...hbV, f2 } })} />
+                <NumberField label="Harmonics" value={hbV.harmonics} integer min={1} max={64} onChange={(harmonics) => setSim({ hb: { ...hbV, harmonics } })} />
+              </div>
+              <p className="muted small">Sine sources at these frequencies drive the circuit. The spectrum, fundamental, THD and conversion gain appear under Waveforms.</p>
             </>
           )}
 
@@ -433,6 +478,7 @@ export function SimSetupBody() {
 
           {tab === "options" && (
             <>
+              <SelectField label="Engine" value={engine} options={engineChoices} onChange={(id) => setSim({ engine: id === "ngspice" ? undefined : (id as SimSettings["engine"]) })} />
               <OptionalNumber label="Temperature" unit="°C" value={sim.temperature} placeholder={`${temp.default}`} onChange={(temperature) => setSim({ temperature })} />
               <CheckRow label="Pin currents" text="Save them" checked={!!sim.pinCurrents} onChange={(v) => setSim({ pinCurrents: v || undefined })} />
               <div className="sim-grid">

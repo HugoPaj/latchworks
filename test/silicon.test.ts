@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fromGdsReal, readGds, toGdsReal, validateGds, writeGds, type GdsLibrary } from "../core/gds.ts";
-import { computeFlightlines, deriveRules, exportGds, extractLayout, gdsToLayout, generateLayoutFromCell, layoutToGds, runDrc, runLvs, type LayoutCell, type LayoutRect } from "../core/layout.ts";
+import { bboxOf, computeFlightlines, deriveRules, exportGds, extractLayout, gdsToLayout, generateLayoutFromCell, layoutToGds, maskLayer, runDrc, runLvs, tapDistanceFor, type LayoutCell, type LayoutRect } from "../core/layout.ts";
 import type { Circuit } from "../core/netlist.ts";
 import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
 import type { Pdk, PdkDevice } from "../core/pdk.ts";
@@ -135,12 +135,16 @@ for (const pdk of PDKS) {
     assert.ok(lay.shapes.some((s) => s.layer === "NIMP") && lay.shapes.some((s) => s.layer === "PIMP"));
     assert.deepEqual(new Set(lay.labels.map((l) => l.text)), new Set(["in", "out", "vdd", "0"]));
     // binary GDS out and back in: same geometry, still LVS clean
-    const bytes = exportGds(lay);
+    const bytes = exportGds(lay, { pdk });
     const lib = readGds(bytes);
     assert.equal(lib.cells[0].name, "inverter");
-    assert.equal(lib.cells[0].boxes!.length, lay.shapes.length + lay.pins.length);
+    // every drawn shape that has a mask layer in this PDK is written, and read back onto its layout layer
+    const masked = lay.shapes.filter((s) => maskLayer(pdk, s.layer, s.role));
+    assert.ok(lib.cells[0].boxes!.length >= masked.length);
     const back = gdsToLayout(bytes, pdk);
-    assert.equal(back.shapes.length, lay.shapes.length);
+    assert.equal(back.shapes.length, masked.length);
+    // without a PDK the generic layer numbers are written, one box per shape and pin
+    assert.equal(readGds(exportGds(lay)).cells[0].boxes!.length, lay.shapes.length + lay.pins.length);
     const first = lay.shapes.find((s) => s.layer === "POLY")!;
     assert.ok(back.shapes.some((s) => s.layer === "POLY" && s.x1 === first.x1 && s.y1 === first.y1 && s.x2 === first.x2 && s.y2 === first.y2), "exact coordinates survive");
     assert.equal(runLvs(circuit, back, { pdk }).clean, true, "LVS is purely geometric (no generator tags needed)");
@@ -190,12 +194,24 @@ for (const pdk of PDKS) {
   });
 }
 
-test("lambda-scaled rules follow each PDK's smallest gate length", () => {
+test("design rules come from each PDK package; a package without them gets scalable rules", () => {
   for (const pdk of PDKS) {
     const r = deriveRules(pdk);
+    const L = pdk.layout!;
+    assert.equal(r.source, "pdk");
+    assert.equal(r.lambda, L.unit);
+    assert.equal(r.minWidth.POLY, L.rules.width.POLY);
+    assert.equal(r.minSpacing.MET1, L.rules.spacing.MET1);
+    // the narrowest gate the rules allow is the shortest transistor of the PDK
     const lmin = Math.min(...pdk.devices.filter((d) => d.kind === "nmos" || d.kind === "pmos").map((d) => (d.params.l.min ?? d.params.l.default) * 1000));
-    assert.ok(2 * r.lambda <= lmin && 2 * r.lambda > lmin - 10, `${pdk.id}: lambda ${r.lambda} for Lmin ${lmin}`);
-    assert.equal(r.minWidth.POLY, 2 * r.lambda);
+    assert.ok(r.minWidth.POLY! <= lmin + 1e-6, `${pdk.id}: poly ${r.minWidth.POLY} for Lmin ${lmin}`);
+    // every cut has an exact size, and the routing unit leaves room for it
+    for (const cut of ["CONT", "VIA1", "VIA2"] as const) assert.ok(r.cutSize![cut]! <= 2 * r.lambda, `${pdk.id} ${cut}`);
+    // without the section: lambda rules from the shortest gate
+    const s = deriveRules({ ...pdk, layout: undefined });
+    assert.equal(s.source, "scalable");
+    assert.ok(2 * s.lambda <= lmin && 2 * s.lambda > lmin - 10, `${pdk.id}: lambda ${s.lambda} for Lmin ${lmin}`);
+    assert.equal(s.minWidth.POLY, 2 * s.lambda);
   }
 });
 
@@ -212,13 +228,13 @@ test("DRC catches width, spacing, enclosure and area violations with a plain-lan
     { id: "same1", layer: "MET2", x1: 40 * lam, y1: y, x2: 44 * lam, y2: y + 40 * lam, net: "d" },
     { id: "same2", layer: "MET2", x1: 45 * lam, y1: y, x2: 49 * lam, y2: y + 40 * lam, net: "d" },
     { id: "bare", layer: "CONT", x1: 60 * lam, y1: y, x2: 62 * lam, y2: y + 2 * lam },
-    { id: "speck", layer: "MET3", x1: 80 * lam, y1: y, x2: 83 * lam, y2: y + 3 * lam, net: "e" },
+    { id: "speck", layer: "MET3", x1: 80 * lam, y1: y, x2: 82 * lam, y2: y + 2 * lam, net: "e" },
   ]);
   const v = runDrc(bad);
   const find = (rule: string, id: string) => v.find((x) => x.rule === rule && x.shapes.includes(id));
   assert.ok(find("width", "thin"), "too narrow");
   const sp = find("spacing", "near1")!;
-  assert.ok(sp && sp.shapes.includes("near2") && sp.value === lam && sp.required === 4 * lam);
+  assert.ok(sp && sp.shapes.includes("near2") && sp.value === lam && sp.required === lay.rules.minSpacing.MET2);
   assert.match(sp.message, /nets b and c/);
   assert.match(sp.fix, /Move them apart/);
   assert.ok(!v.some((x) => x.rule === "spacing" && x.shapes.includes("same1")), "same net is not a spacing error");
@@ -392,7 +408,7 @@ for (const pdk of PDKS) {
     assert.equal(status.gds, "pass");
     assert.equal(status.name, "pass");
     const w = (r.layout.bbox.x2 - r.layout.bbox.x1) / 1000, h = (r.layout.bbox.y2 - r.layout.bbox.y1) / 1000;
-    assert.equal(status.area, w <= tt.dieWidth && h <= tt.dieHeight ? "pass" : "fail");
+    assert.equal(status.area, (w <= tt.dieWidth && h <= tt.dieHeight) || (h <= tt.dieWidth && w <= tt.dieHeight) ? "pass" : "fail");
     assert.equal(pc.pass, status.area === "pass");
   });
 }
@@ -438,5 +454,84 @@ test("layout, GDS, PEX and tool bridge stay PDK-agnostic", () => {
     const src = readFileSync(new URL(`../core/${f}`, import.meta.url), "utf8").toLowerCase();
     for (const id of PDKS.map((p) => p.id.toLowerCase())) assert.ok(!src.includes(id), `${f} mentions ${id}`);
     for (const word of ["sky130", "gf180", "sg13", "nfet_", "pfet_"]) assert.ok(!src.includes(word), `${f} mentions ${word}`);
+  }
+});
+
+// ---------- latch-up: tap distance ----------
+
+/** One wide transistor: `nf` fingers of 2 µm each. */
+function wideCircuit(pdk: Pdk, kind: "nmos" | "pmos", nf: number): Circuit {
+  const d = byKind(pdk, kind);
+  const fk = fingerKey(d);
+  const bulk = kind === "pmos" ? "vdd" : "0";
+  return {
+    format: "latchworks.circuit/0",
+    name: "wide",
+    ground: "0",
+    instances: [mos("M1", d, "out", "in", bulk, bulk, { w: 2 * nf, ...(fk ? { [fk]: nf } : {}) })],
+    analyses: [],
+  };
+}
+
+test("every PDK package gives the latch-up tap distance for well and substrate ties", () => {
+  for (const pdk of PDKS) {
+    const rules = deriveRules(pdk);
+    for (const tie of ["well", "substrate"] as const) {
+      const r = tapDistanceFor(rules, tie);
+      assert.ok(r && r.value >= 10_000 && r.value <= 30_000, `${pdk.id}: a ${tie} tap distance`);
+      assert.match(r!.note, /\(([A-Z]+\.[0-9a-z.]+|DF\.1[34]_LV)\)$/, `${pdk.id}: the rule names the foundry rule`);
+    }
+  }
+  // A device with its own rule (GF180MCU's 5 V / 6 V devices) gets it; the others get the general one.
+  const gf = deriveRules(loadPdk("gf180mcu"));
+  assert.equal(tapDistanceFor(gf, "well", "pfet_06v0")?.value, 15_000);
+  assert.equal(tapDistanceFor(gf, "well", "pfet_03v3")?.value, 20_000);
+});
+
+test("the built-in DRC flags transistor diffusion out of a tie's reach, with a fix", () => {
+  for (const pdk of PDKS) {
+    for (const kind of ["pmos", "nmos"] as const) {
+      const layout = generateLayoutFromCell(wideCircuit(pdk, kind, 40), { pdk });
+      assert.deepEqual(runDrc(layout).map((v) => v.message), [], `${pdk.id} ${kind}: the generated 40-finger device is clean`);
+      // Remove every tie but the one at the far right end: the left end is now out of reach.
+      const ties = layout.shapes.filter((s) => s.layer === "DIFF" && s.role === "tap");
+      const end = ties.reduce((a, b) => (b.x2 - b.x1 < a.x2 - a.x1 ? b : a));
+      const cut = layout.shapes.filter((s) => s.layer === "DIFF" && s.role === "tap" && s !== end);
+      const without = withShapes(layout, layout.shapes.filter((s) => !cut.includes(s) && !(s.layer === "CONT" && cut.some((t) => s.x1 >= t.x1 && s.x2 <= t.x2 && s.y1 >= t.y1 && s.y2 <= t.y2))));
+      const v = runDrc(without).filter((x) => x.rule === "tap-distance");
+      assert.equal(v.length, 1, `${pdk.id} ${kind}: one finding for the strip`);
+      const rule = tapDistanceFor(layout.rules, kind === "pmos" ? "well" : "substrate")!;
+      assert.ok(v[0].value > rule.value && v[0].required === rule.value);
+      assert.ok(v[0].message.startsWith(rule.note) && /reaches .* µm from the nearest (N-well|substrate) tap/.test(v[0].message), v[0].message);
+      assert.match(v[0].fix, /^Add a (N-well|substrate) tap within .* µm of this diffusion/);
+      assert.ok(v[0].bbox.x1 < end.x1, "the finding marks the far end");
+      // No tie at all: said plainly.
+      const none = withShapes(layout, without.shapes.filter((s) => s !== end));
+      assert.match(runDrc(none).find((x) => x.rule === "tap-distance")!.message, /has no (N-well|substrate) tap/);
+    }
+  }
+});
+
+test("a wide device gets a row of ties along it, joined to its bulk; a short one keeps its single tie", () => {
+  for (const pdk of PDKS) {
+    for (const kind of ["pmos", "nmos"] as const) {
+      const wide = generateLayoutFromCell(wideCircuit(pdk, kind, 40), { pdk });
+      const ties = wide.shapes.filter((s) => s.layer === "DIFF" && s.role === "tap");
+      const channel = bboxOf(wide.shapes.filter((s) => s.layer === "DIFF" && (s.role === "channel" || s.role === "sd")));
+      const row = ties.find((t) => t.x1 <= channel.x1 && t.x2 >= channel.x2);
+      assert.ok(row, `${pdk.id} ${kind}: a tie row spans the whole strip`);
+      assert.ok(row!.y2 < channel.y1, "under the transistor");
+      assert.equal(row!.net, kind === "pmos" ? "vdd" : "0", "on the bulk net");
+      const cuts = wide.shapes.filter((s) => s.layer === "CONT" && s.x1 >= row!.x1 && s.x2 <= row!.x2 && s.y1 >= row!.y1 && s.y2 <= row!.y2);
+      assert.ok(cuts.length > 20, "contacted along its length");
+      if (kind === "pmos") {
+        const well = wide.shapes.find((s) => s.layer === "NWELL")!;
+        assert.ok(row!.x1 >= well.x1 && row!.x2 <= well.x2 && row!.y1 >= well.y1, "the N-well holds the row");
+      }
+      // Built-in LVS sees one device with its bulk joined.
+      assert.ok(runLvs(wideCircuit(pdk, kind, 40), wide, { pdk }).clean, `${pdk.id} ${kind}: LVS clean`);
+      const short = generateLayoutFromCell(wideCircuit(pdk, kind, 2), { pdk });
+      assert.equal(short.shapes.filter((s) => s.layer === "DIFF" && s.role === "tap").length, 1, `${pdk.id} ${kind}: two fingers need one tie`);
+    }
   }
 });

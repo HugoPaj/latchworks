@@ -4,6 +4,7 @@
 import { evalExpr, fmt } from "./expr.ts";
 import { opPlan } from "./oppoint.ts";
 import { findDevice, modelSetLines, type Pdk } from "./pdk.ts";
+import { buildHarmonicBalanceDirective } from "./simulators.ts";
 import { compileVerilogSubckt, parseVerilog } from "./verilog.ts";
 
 /** A number, or a value derived from one of the PDK's supplies. */
@@ -183,7 +184,9 @@ export type Analysis =
   | ({ type: "ac" } & FrequencySweep)
   | ({ type: "noise"; output: string; reference?: string; input: string } & FrequencySweep)
   | ({ type: "sp"; doNoise?: boolean } & FrequencySweep)
-  | ({ type: "stb"; probe: string } & FrequencySweep);
+  | ({ type: "stb"; probe: string } & FrequencySweep)
+  /** Harmonic balance (engines with that capability, see core/simulators.ts): one tone, or two for a mixer. */
+  | { type: "hb"; tones: number[]; harmonics: number; startupPeriods?: number };
 
 /** Simulator settings; anything left out keeps the simulator's (or the PDK's) default. */
 export interface SimOptions {
@@ -208,6 +211,10 @@ export interface Circuit {
   rawSubckts?: string[];
   instances: Instance[];
   analyses: Analysis[];
+  /** The cell's ports (its pins), when it declares them: a part on ports and supplies only is a load, not a chip part. */
+  ports?: string[];
+  /** Ids of parts marked off-chip: testbench only, so the layout, LVS and tapeout do not ask for them. */
+  offChip?: string[];
   options?: SimOptions;
   /** Initial conditions (.ic v(net)=value) for transient / DC convergence. */
   ic?: { net: string; value: number }[];
@@ -528,6 +535,9 @@ function analysisLine(a: Analysis, circuit: Circuit, net: (n: string) => string)
     case "stb":
       // Handled by buildStabilityNetlists (two AC passes at the same operating point).
       return null;
+    case "hb":
+      // Xyce syntax: ngspice has no harmonic balance, and the planner only offers it on engines that do.
+      return buildHarmonicBalanceDirective(a.tones.map((freq) => ({ freq, harmonics: a.harmonics })), { startupPeriods: a.startupPeriods }).join("\n");
   }
 }
 

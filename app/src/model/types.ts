@@ -107,6 +107,11 @@ export interface Part {
   view?: string;
   /** extsubckt: id of the imported ExternalSubckt in project.libraries. */
   subcktId?: string;
+  /**
+   * Testbench only, not on the chip (a load, an external part): the layout, LVS and the
+   * tapeout precheck do not ask for it. For parts with no PDK device (ideal R, C, L, sources...).
+   */
+  offChip?: boolean;
 }
 
 export interface Wire {
@@ -162,6 +167,12 @@ export interface SimSettings {
   /** RF S-parameters (.sp) between RF `port` parts. */
   sp?: { on: boolean; doNoise?: boolean } & FrequencyRange;
   /**
+   * Periodic steady state by harmonic balance, on an engine that has it (Xyce). `f1` is the
+   * fundamental; a second tone `f2` makes it a two-tone run (a mixer's LO and RF).
+   * Sinusoidal sources at these frequencies drive the circuit.
+   */
+  hb?: { on: boolean; f1: number; f2?: number; harmonics: number };
+  /**
    * Repeats every analysis while stepping one quantity: "temp", a source name (its DC
    * value) or "<part>.<parameter>" for a device parameter.
    */
@@ -191,7 +202,7 @@ export type SupplyLevel = "min" | "nom" | "max";
 export interface Measurement {
   id: string;
   name: string;
-  analysis: "tran" | "dc" | "ac" | "noise" | "op" | "stb" | "sp";
+  analysis: "tran" | "dc" | "ac" | "noise" | "op" | "stb" | "sp" | "hb";
   /** Key of a kind in model/specs.ts, e.g. "rise", "delay", "bandwidth", "expr". */
   kind: string;
   /** A net name, or a literal variable such as "i(vv1)"; for current and power, a source name. */

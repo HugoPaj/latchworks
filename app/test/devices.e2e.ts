@@ -6,15 +6,11 @@
 //   node test/devices.e2e.ts [screenshot-dir]
 
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chromium } from "playwright-core";
+import { launchBrowser, shotsDir, tempDir } from "./e2e-env.ts";
 
-const shots = process.argv[2] ?? join(tmpdir(), "latchworks-shots");
-mkdirSync(shots, { recursive: true });
-const executablePath = process.env.CHROMIUM ?? ["/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome"].find(existsSync);
-const browser = await chromium.launch({ executablePath, headless: true });
+const shots = shotsDir();
+const browser = await launchBrowser();
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
 const errors: string[] = [];
 page.on("pageerror", (e) => errors.push(String(e)));
@@ -47,7 +43,7 @@ async function wire(...pts: [number, number][]) {
 }
 const names = () => state<string[]>("(s, c) => c.parts.map(p => p.name)");
 
-const dir = mkdtempSync(join(tmpdir(), "latchworks-e2e-"));
+const dir = tempDir("latchworks-e2e-");
 const pdk = process.env.PDK_CARD ?? "SKY130";
 
 await page.goto(`http://localhost:${process.env.LATCHWORKS_UI_PORT ?? 5173}/`);

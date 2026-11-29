@@ -23,7 +23,7 @@ import { compileVerilogSubckt, parseVerilog } from "../../../core/verilog.ts";
 import { toAnalyses } from "./analyses.ts";
 import { connectivity, type Connectivity } from "./connectivity.ts";
 import { cellPorts, DEFAULT_VERILOG, PASSIVE_DEFAULT, supplyNetName, type Env } from "./symbols.ts";
-import { isControlled, isSource, type Cell, type Part, type Volt } from "./types.ts";
+import { isControlled, isElectrical, isSource, type Cell, type Part, type Volt } from "./types.ts";
 
 const value = (v: Volt): Value => v;
 
@@ -398,6 +398,13 @@ function buildInstances(
   return out;
 }
 
+/** The cell's ports and its parts marked off-chip, for telling chip parts from the testbench (core/chip-parts.ts). */
+function cellScope(cell: Cell): Pick<Circuit, "ports" | "offChip"> {
+  const ports = expandedCellPorts(cell).flatMap((p) => p.spicePorts);
+  const offChip = cell.parts.filter((p) => p.offChip && isElectrical(p.kind)).map((p) => p.name);
+  return { ...(ports.length ? { ports } : {}), ...(offChip.length ? { offChip } : {}) };
+}
+
 export function toCircuit(cell: Cell, env: Env): { circuit: Circuit; conn: Connectivity } {
   const conn = connectivity(cell, env);
   const { values: topVars, errors } = cellDesignVars(cell, env);
@@ -441,6 +448,7 @@ export function toCircuit(cell: Cell, env: Env): { circuit: Circuit; conn: Conne
       ...(ctx.rawSubckts.length ? { rawSubckts: ctx.rawSubckts } : {}),
       instances: stimulated,
       analyses,
+      ...cellScope(cell),
       ...(options ? { options } : {}),
       ...(cell.sim.ic?.length ? { ic: cell.sim.ic.filter((x) => x.net).map((x) => ({ net: spiceNetName(x.net), value: x.value })) } : {}),
       ...(cell.sim.nodeset?.length ? { nodeset: cell.sim.nodeset.filter((x) => x.net).map((x) => ({ net: spiceNetName(x.net), value: x.value })) } : {}),

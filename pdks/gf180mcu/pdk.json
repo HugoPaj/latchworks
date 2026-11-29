@@ -2721,6 +2721,364 @@
       }
     }
   },
+  "layout": {
+    "grid": 5,
+    "unit": 140,
+    "layers": {
+      "NWELL": {
+        "name": "Nwell",
+        "gds": [
+          21,
+          0
+        ]
+      },
+      "DIFF": {
+        "name": "COMP",
+        "gds": [
+          22,
+          0
+        ]
+      },
+      "POLY": {
+        "name": "Poly2",
+        "gds": [
+          30,
+          0
+        ],
+        "label": [
+          30,
+          10
+        ]
+      },
+      "NIMP": {
+        "name": "Nplus",
+        "gds": [
+          32,
+          0
+        ]
+      },
+      "PIMP": {
+        "name": "Pplus",
+        "gds": [
+          31,
+          0
+        ]
+      },
+      "CONT": {
+        "name": "Contact",
+        "gds": [
+          33,
+          0
+        ]
+      },
+      "MET1": {
+        "name": "Metal1",
+        "gds": [
+          34,
+          0
+        ],
+        "label": [
+          34,
+          10
+        ]
+      },
+      "VIA1": {
+        "name": "Via1",
+        "gds": [
+          35,
+          0
+        ]
+      },
+      "MET2": {
+        "name": "Metal2",
+        "gds": [
+          36,
+          0
+        ],
+        "label": [
+          36,
+          10
+        ]
+      },
+      "VIA2": {
+        "name": "Via2",
+        "gds": [
+          38,
+          0
+        ]
+      },
+      "MET3": {
+        "name": "Metal3",
+        "gds": [
+          42,
+          0
+        ],
+        "label": [
+          42,
+          10
+        ]
+      },
+      "BOUNDARY": {
+        "name": "PR_bndry",
+        "gds": [
+          0,
+          0
+        ]
+      }
+    },
+    "rules": {
+      "width": {
+        "NWELL": 860,
+        "DIFF": 220,
+        "POLY": 180,
+        "NIMP": 400,
+        "PIMP": 400,
+        "MET1": 230,
+        "MET2": 280,
+        "MET3": 280
+      },
+      "spacing": {
+        "NWELL": 1400,
+        "DIFF": 280,
+        "POLY": 240,
+        "NIMP": 400,
+        "PIMP": 400,
+        "CONT": 250,
+        "MET1": 230,
+        "VIA1": 260,
+        "MET2": 280,
+        "VIA2": 260,
+        "MET3": 280
+      },
+      "cut": {
+        "CONT": 220,
+        "VIA1": 260,
+        "VIA2": 260
+      },
+      "enclosure": [
+        {
+          "inner": "CONT",
+          "outer": [
+            "DIFF",
+            "POLY"
+          ],
+          "value": 70,
+          "note": "A contact must land on diffusion or poly (CO.3, CO.4)"
+        },
+        {
+          "inner": "CONT",
+          "outer": [
+            "MET1"
+          ],
+          "value": 5,
+          "ends": 60,
+          "note": "Metal 1 must cover every contact (CO.6)"
+        },
+        {
+          "inner": "VIA1",
+          "outer": [
+            "MET1"
+          ],
+          "value": 0,
+          "ends": 60,
+          "note": "Metal 1 must cover every via 1 (V1.3)"
+        },
+        {
+          "inner": "VIA1",
+          "outer": [
+            "MET2"
+          ],
+          "value": 10,
+          "ends": 60,
+          "note": "Metal 2 must cover every via 1 (V1.4)"
+        },
+        {
+          "inner": "VIA2",
+          "outer": [
+            "MET2"
+          ],
+          "value": 0,
+          "ends": 60,
+          "note": "Metal 2 must cover every via 2 (V2.3)"
+        },
+        {
+          "inner": "VIA2",
+          "outer": [
+            "MET3"
+          ],
+          "value": 10,
+          "ends": 60,
+          "note": "Metal 3 must cover every via 2 (V2.4)"
+        },
+        {
+          "inner": "DIFF",
+          "outer": [
+            "NIMP",
+            "PIMP"
+          ],
+          "value": 160,
+          "note": "Diffusion needs an implant around it (NP.5, PP.5)"
+        },
+        {
+          "inner": "DIFF",
+          "only": "pmos",
+          "outer": [
+            "NWELL"
+          ],
+          "value": 430,
+          "note": "PMOS diffusion must sit inside an N-well (DF.7)"
+        }
+      ],
+      "area": {
+        "MET1": 144400,
+        "MET2": 144400,
+        "MET3": 144400
+      },
+      "tapDistance": [
+        { "tie": "well", "value": 20000, "note": "P-diffusion must be within 20 µm of an N-well tap (DF.13_LV)" },
+        { "tie": "substrate", "value": 20000, "note": "N-diffusion must be within 20 µm of a substrate tap (DF.14_LV)" },
+        { "tie": "well", "value": 15000, "devices": ["pfet_05v0", "pfet_06v0"], "note": "P-diffusion of a 5 V / 6 V device must be within 15 µm of an N-well tap (DF.13_MV)" },
+        { "tie": "substrate", "value": 15000, "devices": ["nfet_05v0", "nfet_06v0", "nfet_06v0_nvt"], "note": "N-diffusion of a 5 V / 6 V device must be within 15 µm of a substrate tap (DF.14_MV)" }
+      ]
+    },
+    "devices": {
+      "nfet_03v3": {
+        "signoff": true
+      },
+      "pfet_03v3": {
+        "signoff": true
+      },
+      "nfet_05v0": {
+        "layers": [
+          {
+            "name": "Dualgate",
+            "gds": [
+              55,
+              0
+            ],
+            "grow": 400,
+            "around": "cell"
+          },
+          {
+            "name": "V5_XTOR",
+            "gds": [
+              112,
+              1
+            ],
+            "grow": 400,
+            "around": "cell"
+          }
+        ],
+        "signoff": true
+      },
+      "pfet_05v0": {
+        "layers": [
+          {
+            "name": "Dualgate",
+            "gds": [
+              55,
+              0
+            ],
+            "grow": 400,
+            "around": "cell"
+          },
+          {
+            "name": "V5_XTOR",
+            "gds": [
+              112,
+              1
+            ],
+            "grow": 400,
+            "around": "cell"
+          }
+        ],
+        "signoff": true
+      },
+      "nfet_06v0": {
+        "layers": [
+          {
+            "name": "Dualgate",
+            "gds": [
+              55,
+              0
+            ],
+            "grow": 400,
+            "around": "cell"
+          }
+        ],
+        "signoff": true
+      },
+      "pfet_06v0": {
+        "layers": [
+          {
+            "name": "Dualgate",
+            "gds": [
+              55,
+              0
+            ],
+            "grow": 400,
+            "around": "cell"
+          }
+        ],
+        "signoff": true
+      }
+    },
+    "parasitics": {
+      "source": "gf180mcuD Magic extraction deck, nominal corner; junction capacitance from the 3.3 V MOS models",
+      "layers": {
+        "DIFF": {
+          "sheetRes": 6.3
+        },
+        "POLY": {
+          "sheetRes": 7.3,
+          "areaCap": 110.67,
+          "fringeCap": 50.695,
+          "couplingCap": 70.6
+        },
+        "CONT": {
+          "cutRes": 6.3
+        },
+        "MET1": {
+          "sheetRes": 0.09,
+          "areaCap": 29.304,
+          "fringeCap": 40.002,
+          "couplingCap": 128.4
+        },
+        "VIA1": {
+          "cutRes": 4.5
+        },
+        "MET2": {
+          "sheetRes": 0.09,
+          "areaCap": 15.016,
+          "fringeCap": 33.938,
+          "couplingCap": 115.6
+        },
+        "VIA2": {
+          "cutRes": 4.5
+        },
+        "MET3": {
+          "sheetRes": 0.09,
+          "areaCap": 10.094,
+          "fringeCap": 30.707,
+          "couplingCap": 116.5
+        }
+      },
+      "junctionCap": 955
+    },
+    "signoff": {
+      "klayout": {
+        "file": "klayout/drc/gf180mcu.drc",
+        "variables": {
+          "input": "{gds}",
+          "report": "{report}",
+          "topcell": "{cell}",
+          "variant": "D",
+          "run_mode": "flat",
+          "decks": "all,-density"
+        }
+      }
+    }
+  },
   "sources": [
     {
       "type": "files",
@@ -2732,6 +3090,60 @@
         "smbb000149.spice"
       ],
       "dest": "models"
+    },
+    {
+      "type": "files",
+      "baseUrl": "https://raw.githubusercontent.com/fossi-foundation/globalfoundries-pdk-libs-gf180mcu_fd_pv/0df548b2ba5a255b6a914b107d89bd7ed1063a39/klayout/drc/",
+      "files": [
+        "connectivity.rb",
+        "generic_layers.rb",
+        "gf180mcu.drc",
+        "helper.rb",
+        "options.rb",
+        "rule_decks/antenna.rb",
+        "rule_decks/comp.rb",
+        "rule_decks/contact.rb",
+        "rule_decks/cup.rb",
+        "rule_decks/density.rb",
+        "rule_decks/dnwell.rb",
+        "rule_decks/drc_bjt.rb",
+        "rule_decks/dualgate.rb",
+        "rule_decks/dummy_comp.rb",
+        "rule_decks/dummy_exclude.rb",
+        "rule_decks/dummy_metal.rb",
+        "rule_decks/dummy_poly2.rb",
+        "rule_decks/efuse.rb",
+        "rule_decks/esd.rb",
+        "rule_decks/geom.rb",
+        "rule_decks/guard_ring.rb",
+        "rule_decks/hres.rb",
+        "rule_decks/ldnmos.rb",
+        "rule_decks/ldpmos.rb",
+        "rule_decks/lres.rb",
+        "rule_decks/lvpwell.rb",
+        "rule_decks/lvs_bjt.rb",
+        "rule_decks/mcell.rb",
+        "rule_decks/metal.rb",
+        "rule_decks/metaltop_30k.rb",
+        "rule_decks/metaltop.rb",
+        "rule_decks/mim_a.rb",
+        "rule_decks/mim_b.rb",
+        "rule_decks/mslot.rb",
+        "rule_decks/nat.rb",
+        "rule_decks/nplus.rb",
+        "rule_decks/nwell.rb",
+        "rule_decks/otp_mk.rb",
+        "rule_decks/poly2.rb",
+        "rule_decks/pplus.rb",
+        "rule_decks/pres.rb",
+        "rule_decks/sab.rb",
+        "rule_decks/sram_3p3.rb",
+        "rule_decks/sram_5p0.rb",
+        "rule_decks/via.rb",
+        "rule_decks/ymtp_mk.rb",
+        "rule_framework.rb"
+      ],
+      "dest": "tech/klayout/drc"
     }
   ],
   "xschem": {

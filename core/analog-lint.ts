@@ -123,7 +123,9 @@ const EM_BASE: Partial<Record<LayerName, number>> = { MET1: 1.0, MET2: 1.0, MET3
 
 /** Coarser nodes use thicker metal: scale the limits by λ relative to a 75 nm λ node (×0.5…×2). */
 export function emLimitsFor(layout: LayoutCell | null | undefined, overrides?: Partial<Record<LayerName, number>>): Partial<Record<LayerName, number>> {
-  const lam = layout?.lambda ?? layout?.rules?.lambda ?? 75;
+  // Scales with the process feature size (half the narrowest gate poly), not the routing unit.
+  const poly = layout?.rules?.minWidth?.POLY;
+  const lam = poly ? poly / 2 : (layout?.lambda ?? layout?.rules?.lambda ?? 75);
   const k = Math.min(2, Math.max(0.5, lam / 75));
   const out: Partial<Record<LayerName, number>> = {};
   for (const [layer, j] of Object.entries(EM_BASE) as [LayerName, number][]) out[layer] = j * k;

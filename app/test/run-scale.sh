@@ -8,7 +8,7 @@ node ../tools/dev-backend.ts > "$log/backend.log" 2>&1 &
 backend=$!
 npx vite > "$log/vite.log" 2>&1 &
 vite=$!
-trap 'kill $backend $vite 2>/dev/null || true' EXIT
+trap 'kill $backend $vite 2>/dev/null || true; rm -rf "$log"' EXIT
 for _ in $(seq 60); do
   curl -sf -o /dev/null http://localhost:$LATCHWORKS_UI_PORT/ && curl -sf -o /dev/null -X POST -H 'content-type: application/json' -d '{}' http://127.0.0.1:$LATCHWORKS_API_PORT/api/listPdks && break
   sleep 0.5

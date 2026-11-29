@@ -2,19 +2,20 @@
 // Same operations as app/src-tauri, implemented with the Node engine code.
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { characterizeGmidNgspice, sizeFromGmidNgspice, type GmidOptions } from "../core/gmid.ts";
 import { checkInstalled, startRun, type Run } from "../core/ngspice.ts";
-import { deleteCustomPdk, isBundledPdk, listPdkIds, loadPdk, saveCustomPdk, type LoadedPdk } from "../core/pdk-node.ts";
+import { deleteCustomPdk, isBundledPdk, listPdkIds, loadPdk, saveCustomPdk, techDir, type LoadedPdk } from "../core/pdk-node.ts";
 import {
   detectPhysicalTools,
   detectTool,
   PHYSICAL_TOOLS,
   runNativeTool,
+  runSignoffJob,
   type PhysicalTool,
 } from "../core/physical-tools.ts";
 import { lastSweepValue, scanRawFile, type PlotInfo } from "../core/rawfile.ts";
@@ -39,7 +40,11 @@ const stoppedEarly = new Set<string>();
 const results = new Map<number, { dir: string; rawFile: string; plots: PlotInfo[] }>();
 let lastResult = 0;
 const cleanUp = () => {
-  for (const run of jobs.values()) run.cancel();
+  // A run still going when the backend stops would otherwise leave its folder behind.
+  for (const run of jobs.values()) {
+    run.cancel();
+    rmSync(run.dir, { recursive: true, force: true });
+  }
   for (const r of results.values()) rmSync(r.dir, { recursive: true, force: true });
 };
 process.on("exit", cleanUp);
@@ -297,6 +302,14 @@ function versionHandlers(): Record<string, Handler> {
   };
 }
 
+/** Where crash-recovery snapshots are kept; LATCHWORKS_RECOVERY_DIR moves it (tests). */
+const recoveryDir = () => process.env.LATCHWORKS_RECOVERY_DIR || join(homedir(), ".latchworks", "recovery");
+
+function recoveryFile(key: unknown): string {
+  if (typeof key !== "string" || !/^[A-Za-z0-9]{1,64}$/.test(key)) throw new Error("Bad recovery key");
+  return join(recoveryDir(), `${key}.json`);
+}
+
 export const handlers: Record<string, Handler> = {
   listPdks: () => listPdkIds().map((id) => pdkInfoOf(loadPdk(id))),
   saveCustomPdk: ({ json }) => pdkInfoOf(saveCustomPdk(String(json ?? ""))),
@@ -330,6 +343,16 @@ export const handlers: Record<string, Handler> = {
   },
   detectPhysicalTools: () => detectPhysicalTools(),
   runPhysicalTool: (args) => executePhysicalTool(args ?? {}),
+  // One sign-off job (a foundry deck in Magic, KLayout or Netgen), built by core/signoff.ts.
+  runSignoff: ({ job }) => {
+    let dir: string;
+    try {
+      dir = techDir(loadPdk(String(job?.pdkId ?? "")));
+    } catch {
+      return { steps: [], outputs: {}, techMissing: true };
+    }
+    return runSignoffJob(job, { techDir: dir });
+  },
   // Results travel as binary messages (core/wire.ts). `job` names the run so it can be
   // watched and stopped while this request is still open.
   simulate: async ({ pdkId, netlist, job, engine }) => {
@@ -467,6 +490,30 @@ export const handlers: Record<string, Handler> = {
       writeFileSync(out, text);
     }
     seen(dir);
+    return null;
+  },
+  // Crash-recovery snapshots (app/src/model/recovery.ts), outside the project folders.
+  // Mirrors app/src-tauri/src/recovery.rs.
+  writeRecovery: ({ key, text }) => {
+    const file = recoveryFile(key);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(`${file}.tmp`, String(text));
+    renameSync(`${file}.tmp`, file);
+    return null;
+  },
+  listRecovery: () => {
+    const dir = recoveryDir();
+    if (!existsSync(dir)) return [];
+    return readdirSync(dir).filter((f) => f.endsWith(".json")).flatMap((f) => {
+      try {
+        return [readFileSync(join(dir, f), "utf8")];
+      } catch {
+        return [];
+      }
+    });
+  },
+  clearRecovery: ({ key }) => {
+    rmSync(recoveryFile(key), { force: true });
     return null;
   },
   ...agentHandlers,

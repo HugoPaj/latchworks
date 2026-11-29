@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -138,8 +138,9 @@ test("limits: room size, message size and message rate", async () => {
   }
 });
 
-test("with --data, rooms and their keys survive a restart; nothing readable is logged", async () => {
+test("with --data, rooms and their keys survive a restart; nothing readable is logged", async (t) => {
   const data = mkdtempSync(join(tmpdir(), "latchworks-relay-"));
+  t.after(() => rmSync(data, { recursive: true, force: true }));
   let r = await relay("--data", data);
   const a = client(r.url, ROOM, KEY);
   await a.whenSynced;

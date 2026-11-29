@@ -10,6 +10,7 @@ import type { Pdk } from "../../../core/pdk.ts";
 import { twoPortMetrics } from "../../../core/rf.ts";
 import { cpk, crossingTime, delayBetween, distribution, meanProduct, overshoot, settlingTime, slewRate } from "../../../core/specmath.ts";
 import { computeFft } from "../../../core/wavemath.ts";
+import { hbAmplitude, hbConversionGain, hbThd } from "../../../core/harmonic-balance.ts";
 import type { PlotData } from "../bridge.ts";
 import { toCircuit } from "./circuit.ts";
 import { opPoint, RESULT_LABEL, resultSets, traceVariable, variableLabel, variableUnit, type ResultKind, type ResultSet } from "./results.ts";
@@ -42,7 +43,7 @@ export interface KindDef {
   unit: string;
 }
 
-const ALL: ResultKind[] = ["tran", "dc", "ac", "noise", "op", "stb", "sp"];
+const ALL: ResultKind[] = ["tran", "dc", "ac", "noise", "op", "stb", "sp", "hb"];
 
 export const KINDS: KindDef[] = [
   { id: "min", label: "Minimum", about: "The lowest value.", analyses: ["tran", "dc"], signal: "net", window: true, unit: "signal" },
@@ -80,12 +81,15 @@ export const KINDS: KindDef[] = [
   { id: "sp_nf", label: "Noise figure at", about: "RF noise figure (NF) at one frequency.", analyses: ["sp"], signal: null, at: { label: "Frequency", unit: "x" }, unit: "dB" },
   { id: "noise", label: "Integrated noise", about: "RMS noise over a frequency range.", analyses: ["noise"], signal: "noise", window: true, unit: "V" },
   { id: "noise_at", label: "Noise density at", about: "Noise density at one frequency.", analyses: ["noise"], signal: "noise", at: { label: "Frequency", unit: "x" }, unit: "V/√Hz" },
+  { id: "hb_fund", label: "Fundamental (HB)", about: "Peak amplitude at the fundamental tone of a harmonic balance run.", analyses: ["hb"], signal: "net", unit: "V" },
+  { id: "hb_thd", label: "THD (HB)", about: "Harmonics 2, 3, … of the fundamental against the fundamental, from harmonic balance.", analyses: ["hb"], signal: "net", unit: "%" },
+  { id: "hb_conv", label: "Conversion gain (HB)", about: "Output tone (the signal, at the frequency given; |f2 − f1| when left empty) over the input tone (the reference, at f1).", analyses: ["hb"], signal: "net", reference: true, at: { label: "Output frequency", unit: "x" }, unit: "dB" },
   { id: "expr", label: "Expression", about: "A calculation over other measurements and signals.", analyses: ALL, signal: null, unit: "" },
 ];
 
 export const kindOf = (id: string): KindDef | undefined => KINDS.find((k) => k.id === id);
 
-const X_UNIT: Record<ResultKind, string> = { tran: "s", dc: "V", ac: "Hz", noise: "Hz", op: "", stb: "Hz", sp: "Hz" };
+const X_UNIT: Record<ResultKind, string> = { tran: "s", dc: "V", ac: "Hz", noise: "Hz", op: "", stb: "Hz", sp: "Hz", hb: "Hz" };
 
 /** Unit a measurement's value is in. */
 export function unitOf(m: Measurement): string {
@@ -254,6 +258,33 @@ function measureOne(m: Measurement, ctx: EvalContext): Measured {
       }
     }
     return Number.isFinite(minK) ? { value: minK, marks: [at] } : none("Rollett K could not be computed.");
+  }
+
+  if (m.analysis === "hb") {
+    const f1 = set.tones?.[0];
+    if (f1 === undefined) return none("The harmonic balance result does not say which tones ran. Simulate again.");
+    const phasor = (s: string | undefined) => {
+      const c = s ? column(set, traceVariable(s)) : null;
+      return c?.im ? { freq: c.x, re: c.re, im: c.im } : null;
+    };
+    if (!m.signal) return none("Choose a signal.");
+    const out = phasor(m.signal);
+    if (!out) return none(`${sig(m.signal)} is not in the harmonic balance results.`);
+    if (m.kind === "hb_fund") {
+      const a = hbAmplitude(out, f1);
+      return a === null ? none("The result has no tone at the fundamental.") : { value: a, marks: [f1] };
+    }
+    if (m.kind === "hb_thd") {
+      const t = hbThd(out, f1);
+      return t ? { value: 100 * t.ratio, marks: [f1] } : none("Raise the number of harmonics to 2 or more: there is no second harmonic to compare.");
+    }
+    const f2 = set.tones?.[1];
+    const fOut = m.at ?? (f2 !== undefined ? Math.abs(f2 - f1) : f1);
+    if (!m.reference) return none("Choose the input signal as the reference.");
+    const input = phasor(m.reference);
+    if (!input) return none(`${sig(m.reference)} is not in the harmonic balance results.`);
+    const g = hbConversionGain(out, fOut, input, f1);
+    return g === null ? none(`The result has no tone at ${formatValue(fOut, "Hz")}. Enter a mixing product that ran (e.g. |f2 − f1|).`) : { value: g, marks: [fOut] };
   }
 
   const wantSignal = m.analysis === "stb" ? m.signal || "loop_gain" : m.signal;
@@ -563,6 +594,7 @@ export function specSim(cell: Cell, r: ResolvedMatrix): SimSettings {
   if (ms.some((m) => m.analysis === "tran")) sim.tran = true;
   if (ms.some((m) => m.analysis === "stb") && sim.stb) sim.stb = { ...sim.stb, on: true };
   if (ms.some((m) => m.analysis === "sp") && sim.sp) sim.sp = { ...sim.sp, on: true };
+  if (ms.some((m) => m.analysis === "hb") && sim.hb) sim.hb = { ...sim.hb, on: true };
   sim.sweep = r.sweep && !r.mc && cell.sim.sweep ? { ...cell.sim.sweep, on: true } : cell.sim.sweep ? { ...cell.sim.sweep, on: false } : undefined;
   sim.mc = r.mc > 0 ? { on: true, runs: Math.max(2, r.mc), seed: cell.sim.mc?.seed ?? 1 } : cell.sim.mc ? { ...cell.sim.mc, on: false } : undefined;
   return sim;

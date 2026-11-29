@@ -5,6 +5,7 @@
 // and running an engine needs Node: those parts load node modules on demand, so this file
 // can be imported by UI code without pulling in the file system.
 
+import { parseXyceHbFd } from "./harmonic-balance.ts";
 import type { Pdk } from "./pdk.ts";
 
 /** A result plot, as core/rawfile.ts reads it (declared here so this file stays free of Node types). */
@@ -171,7 +172,7 @@ const ngspiceAdapter: SimulatorAdapter = {
   capabilities: NGSPICE_CAPS,
   adaptNetlist(netlist, opts = {}) {
     const warnings: string[] = [];
-    if (opts.hb) warnings.push("ngspice has no harmonic balance; run a long transient and take an FFT instead, or choose Xyce.");
+    if (opts.hb || /^\.hb\s/im.test(netlist)) warnings.push("ngspice has no harmonic balance; run a long transient and take an FFT instead, or choose Xyce.");
     return { engine: "ngspice", netlist, warnings };
   },
   async detect() {
@@ -234,12 +235,21 @@ function xycePort(line: string): string | null {
   return `P${m[1]} ${m[2]} ${m[3]} port=${num} z0=${z0}`;
 }
 
+/**
+ * Harmonic balance output: Xyce writes the frequency-domain solution as a text table,
+ * `<netlist>.HB.FD.prn` (and the time domain as `.HB.TD.prn`), read by core/harmonic-balance.ts.
+ */
+const HB_PRINT = ".print hb v(*)";
+/** The frequency-domain table Xyce writes for `circuit.cir`. */
+export const XYCE_HB_FD_FILE = "circuit.cir.HB.FD.prn";
+
 export function adaptForXyce(netlist: string, opts: AdaptOptions = {}): AdaptedNetlist {
   const warnings: string[] = [];
   const lines = joinContinuations(netlist);
   const out: string[] = [];
   const prints: string[] = [];
   let hasSp = false;
+  let hasHb = false;
   let sawEnd = false;
   let inControl = false;
   for (const raw of lines) {
@@ -265,6 +275,16 @@ export function adaptForXyce(netlist: string, opts: AdaptOptions = {}): AdaptedN
     if (low.startsWith(".save") || low.startsWith(".probe")) continue; // Xyce writes every node to the raw file.
     if (low.startsWith(".temp")) {
       out.push(`.options device temp=${line.split(/\s+/)[1]}`);
+      continue;
+    }
+    if (low.startsWith(".options hbint")) {
+      out.push(line); // already Xyce's (core/netlist.ts writes harmonic balance in Xyce syntax)
+      continue;
+    }
+    if (low.startsWith(".hb ")) {
+      out.push(line);
+      hasHb = true;
+      prints.push(HB_PRINT);
       continue;
     }
     if (low.startsWith(".option")) {
@@ -317,9 +337,9 @@ export function adaptForXyce(netlist: string, opts: AdaptOptions = {}): AdaptedN
     }
     out.push(raw);
   }
-  if (opts.hb) {
+  if (opts.hb && !hasHb) {
     out.push(...buildHarmonicBalanceDirective(opts.hb.tones, opts.hb));
-    prints.push(".print hb format=raw v(*)");
+    prints.push(HB_PRINT);
   }
   if (hasSp) warnings.push("S-parameters are written as a Touchstone file next to the netlist (circuit.cir.s2p).");
   out.push(...[...new Set(prints)], ".end", "");
@@ -574,6 +594,8 @@ async function runExternal(
   pdk: Pdk,
   opts: SimRunOptions,
   rawName: string,
+  /** Further results written as other files (Xyce's harmonic balance table); with any, the raw file may be missing. */
+  extra?: (read: (name: string) => string | null) => Plot[],
 ): Promise<SimRunResult> {
   const { cp, fs, os, path } = await nodeModules();
   const { modelsDir } = await pdkNodeModule();
@@ -593,12 +615,24 @@ async function runExternal(
     const log = (proc.stdout ?? "") + (proc.stderr ?? "");
     if (proc.error) return { ok: false, engine, message: `Could not start ${engine}: ${proc.error.message}`, log, netlist, warnings: adapted.warnings };
     const raw = path.join(dir, rawName);
-    if (proc.status !== 0 || !fs.existsSync(raw)) {
+    let more: Plot[] = [];
+    if (proc.status === 0 && extra) {
+      try {
+        more = extra((name) => {
+          const file = path.join(dir, name);
+          return fs.existsSync(file) ? new TextDecoder().decode(fs.readFileSync(file)) : null;
+        });
+      } catch (e) {
+        return { ok: false, engine, message: `${engine} wrote a result file Latchworks could not read: ${(e as Error).message}`, log, netlist, warnings: adapted.warnings };
+      }
+    }
+    if (proc.status !== 0 || (!fs.existsSync(raw) && !more.length)) {
       return { ok: false, engine, message: `${engine} failed (exit code ${proc.status})`, log, netlist, warnings: adapted.warnings };
     }
     let plots: Plot[] = [];
     try {
-      plots = parseRaw(fs.readFileSync(raw));
+      if (fs.existsSync(raw)) plots = parseRaw(fs.readFileSync(raw));
+      plots.push(...more);
     } catch (e) {
       return { ok: false, engine, message: `${engine} wrote a result file Latchworks could not read: ${(e as Error).message}`, log, netlist, warnings: adapted.warnings };
     }
@@ -630,7 +664,12 @@ const xyceAdapter: SimulatorAdapter = {
     if (threads > 1 && !mpirun) adapted.warnings.push("Multi-core Xyce needs MPI (mpirun); running on one core.");
     const command = mpirun ?? found.command;
     const args = (_dir: string) => (mpirun ? ["-np", String(threads), found.command!, "-r", "out.raw", "circuit.cir"] : ["-r", "out.raw", "circuit.cir"]);
-    return runExternal("xyce", command, args, adapted, pdk, opts, "out.raw");
+    const hb = /^\.hb\s/im.test(adapted.netlist);
+    return runExternal("xyce", command, args, adapted, pdk, opts, "out.raw", hb ? (read) => {
+      const fd = read(XYCE_HB_FD_FILE);
+      if (fd === null) throw new Error(`Xyce wrote no ${XYCE_HB_FD_FILE}. Check that this Xyce build has harmonic balance (Xyce 7.6 or later), or turn harmonic balance off.`);
+      return [parseXyceHbFd(fd)];
+    } : undefined);
   },
 };
 
@@ -658,6 +697,9 @@ const vacaskAdapter: SimulatorAdapter = {
 };
 
 export const SIMULATORS: Record<SimulatorEngine, SimulatorAdapter> = { ngspice: ngspiceAdapter, xyce: xyceAdapter, vacask: vacaskAdapter };
+
+/** What each engine can do, without loading anything (for the settings checks in the UI). */
+export const ENGINE_CAPABILITIES: Record<SimulatorEngine, SimulatorCapabilities> = { ngspice: NGSPICE_CAPS, xyce: xyceAdapter.capabilities, vacask: vacaskAdapter.capabilities };
 
 export function simulatorAdapter(id: string): SimulatorAdapter {
   const a = SIMULATORS[id as SimulatorEngine];

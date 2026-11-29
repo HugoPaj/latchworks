@@ -6,14 +6,13 @@
 
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { chromium, type Page } from "playwright-core";
+import type { Page } from "playwright-core";
+import { launchBrowser, shotsDir, tempDir } from "./e2e-env.ts";
 
-const shots = process.argv[2] ?? join(tmpdir(), "latchworks-shots");
-mkdirSync(shots, { recursive: true });
+const shots = shotsDir();
 const uiPort = process.env.LATCHWORKS_UI_PORT ?? "5173";
 const relayPort = process.env.LATCHWORKS_RELAY_PORT ?? "5245";
 const relayUrl = `ws://localhost:${relayPort}`;
@@ -38,8 +37,7 @@ async function stopRelay() {
   });
 }
 
-const executablePath = process.env.CHROMIUM ?? ["/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome"].find(existsSync);
-const browser = await chromium.launch({ executablePath, headless: true });
+const browser = await launchBrowser();
 const errors: string[] = [];
 
 async function person(): Promise<Page> {
@@ -103,7 +101,7 @@ try {
 
   // ----- Ana makes a project and shares it -----
   const ana = await person();
-  const anaDir = join(mkdtempSync(join(tmpdir(), "latchworks-mp-")), "shared-amp");
+  const anaDir = join(tempDir("latchworks-mp-"), "shared-amp");
   await ana.getByText("New project").click();
   await ana.locator(".pdk-card", { hasText: "SKY130" }).first().click();
   await ana.locator(".new-form .field input").first().fill("shared-amp");
@@ -233,7 +231,7 @@ try {
 
   // ----- everyone can keep their own copy as ordinary project files -----
   await ben.locator(".tb-share").click();
-  const benDir = join(mkdtempSync(join(tmpdir(), "latchworks-mp-")), "bens-copy");
+  const benDir = join(tempDir("latchworks-mp-"), "bens-copy");
   await ben.getByLabel("Folder for your copy").fill(benDir);
   await ben.getByRole("button", { name: "Save a copy" }).click();
   await until("Ben's copy is written", async () => existsSync(join(benDir, "project.json")));

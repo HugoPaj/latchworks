@@ -1,7 +1,7 @@
 {
   "format": "latchworks.pdk/0",
   "id": "sky130",
-  "version": "2026.11.20-2",
+  "version": "2026.11.20-3",
   "manifest": {
     "name": "SKY130",
     "foundry": "SkyWater Technology",
@@ -788,6 +788,180 @@
       ],
       "op": {
         "element": "m.{x}.msky130_fd_pr__nfet_05v0_nvt",
+        "values": {
+          "id": "id",
+          "vgs": "vgs",
+          "vds": "vds",
+          "vth": "vth",
+          "vov": "vgs - vth",
+          "vdsat": "vdsat",
+          "gm": "gm",
+          "gds": "gds",
+          "gmb": "gmbs",
+          "gm_id": "gm / id"
+        }
+      }
+    },
+    {
+      "id": "esd_nfet_g5v0d10v5",
+      "kind": "nmos",
+      "label": "ESD NMOS 5 V",
+      "description": "Thick-oxide n-channel ESD clamp for 3.3 V / 5 V pads: gate, source and bulk to ground, drain to the pad. The models exist only at the drawn widths listed, with L = 0.55 um and one finger; use m for more.",
+      "supply": "io",
+      "pins": [
+        {
+          "name": "d",
+          "role": "drain"
+        },
+        {
+          "name": "g",
+          "role": "gate"
+        },
+        {
+          "name": "s",
+          "role": "source"
+        },
+        {
+          "name": "b",
+          "role": "bulk"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 17.5,
+          "min": 17.5,
+          "max": 50.99,
+          "choices": [
+            17.5,
+            19.5,
+            21.5,
+            23.5,
+            26.5,
+            30.25,
+            40.31,
+            50.99
+          ]
+        },
+        "l": {
+          "label": "Length",
+          "unit": "um",
+          "default": 0.55,
+          "min": 0.55,
+          "max": 0.55,
+          "choices": [
+            0.55
+          ]
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 1000,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.d} {pin.g} {pin.s} {pin.b} sky130_fd_pr__esd_nfet_g5v0d10v5 L={l} W={w} nf=1 ad={w*0.29} as={w*0.29} pd={2*(w+0.29)} ps={2*(w+0.29)} nrd={0.29/w} nrs={0.29/w} sa=0 sb=0 sd=0 mult={m} m={m}",
+      "ratings": {
+        "vgsMax": 5.5,
+        "vdsMax": 5.5
+      },
+      "models": [
+        "esd_nfet_g5v0d10v5"
+      ],
+      "display": "{w}/{l}",
+      "op": {
+        "element": "m.{x}.msky130_fd_pr__esd_nfet_g5v0d10v5",
+        "values": {
+          "id": "id",
+          "vgs": "vgs",
+          "vds": "vds",
+          "vth": "vth",
+          "vov": "vgs - vth",
+          "vdsat": "vdsat",
+          "gm": "gm",
+          "gds": "gds",
+          "gmb": "gmbs",
+          "gm_id": "gm / id"
+        }
+      }
+    },
+    {
+      "id": "esd_pfet_g5v0d10v5",
+      "kind": "pmos",
+      "label": "ESD PMOS 5 V",
+      "description": "Thick-oxide p-channel ESD clamp for 3.3 V / 5 V pads: gate, source and bulk to the I/O supply, drain to the pad. The models exist only at the drawn widths listed, with L = 0.55 um and one finger; use m for more.",
+      "supply": "io",
+      "pins": [
+        {
+          "name": "d",
+          "role": "drain"
+        },
+        {
+          "name": "g",
+          "role": "gate"
+        },
+        {
+          "name": "s",
+          "role": "source"
+        },
+        {
+          "name": "b",
+          "role": "bulk"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 14.5,
+          "min": 14.5,
+          "max": 26.5,
+          "choices": [
+            14.5,
+            15.5,
+            16.5,
+            17.5,
+            19.5,
+            21.5,
+            23.5,
+            26.5
+          ]
+        },
+        "l": {
+          "label": "Length",
+          "unit": "um",
+          "default": 0.55,
+          "min": 0.55,
+          "max": 0.55,
+          "choices": [
+            0.55
+          ]
+        },
+        "m": {
+          "label": "Multiplier",
+          "unit": "",
+          "default": 1,
+          "min": 1,
+          "max": 1000,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.d} {pin.g} {pin.s} {pin.b} sky130_fd_pr__esd_pfet_g5v0d10v5 L={l} W={w} nf=1 ad={w*0.29} as={w*0.29} pd={2*(w+0.29)} ps={2*(w+0.29)} nrd={0.29/w} nrs={0.29/w} sa=0 sb=0 sd=0 mult={m} m={m}",
+      "ratings": {
+        "vgsMax": 5.5,
+        "vdsMax": 5.5
+      },
+      "models": [
+        "esd_pfet_g5v0d10v5"
+      ],
+      "display": "{w}/{l}",
+      "op": {
+        "element": "m.{x}.msky130_fd_pr__esd_pfet_g5v0d10v5",
         "values": {
           "id": "id",
           "vgs": "vgs",
@@ -2188,6 +2362,50 @@
             ".include \"{models}/sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__diode_pw2nd_11v0.model.spice\"",
             ".include \"{models}/sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__diode_pd2nw_11v0.model.spice\""
           ]
+        },
+        "esd_nfet_g5v0d10v5": {
+          "lines": [
+            ".param sky130_fd_pr__esd_nfet_g5v0d10v5__dlc_rotweak=0"
+          ],
+          "corners": {
+            "tt": [
+              ".include \"{models}/sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__esd_nfet_g5v0d10v5__tt.corner.spice\""
+            ],
+            "ff": [
+              ".include \"{models}/sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__esd_nfet_g5v0d10v5__ff.corner.spice\""
+            ],
+            "ss": [
+              ".include \"{models}/sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__esd_nfet_g5v0d10v5__ss.corner.spice\""
+            ],
+            "sf": [
+              ".include \"{models}/sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__esd_nfet_g5v0d10v5__sf.corner.spice\""
+            ],
+            "fs": [
+              ".include \"{models}/sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__esd_nfet_g5v0d10v5__fs.corner.spice\""
+            ]
+          }
+        },
+        "esd_pfet_g5v0d10v5": {
+          "lines": [
+            ".param sky130_fd_pr__esd_pfet_g5v0d10v5__dlc_rotweak=0"
+          ],
+          "corners": {
+            "tt": [
+              ".include \"{models}/sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__esd_pfet_g5v0d10v5__tt.corner.spice\""
+            ],
+            "ff": [
+              ".include \"{models}/sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__esd_pfet_g5v0d10v5__ff.corner.spice\""
+            ],
+            "ss": [
+              ".include \"{models}/sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__esd_pfet_g5v0d10v5__ss.corner.spice\""
+            ],
+            "sf": [
+              ".include \"{models}/sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__esd_pfet_g5v0d10v5__sf.corner.spice\""
+            ],
+            "fs": [
+              ".include \"{models}/sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__esd_pfet_g5v0d10v5__fs.corner.spice\""
+            ]
+          }
         }
       },
       "defaultCorner": "tt",
@@ -2216,6 +2434,439 @@
       "pmos": {
         "mustConnectTo": "supply",
         "fix": "Connect the bulk (B) pin of this PMOS to the supply (VDD)."
+      }
+    }
+  },
+  "layout": {
+    "grid": 5,
+    "unit": 90,
+    "layers": {
+      "NWELL": {
+        "name": "nwell",
+        "gds": [
+          64,
+          20
+        ],
+        "pin": [
+          64,
+          16
+        ],
+        "label": [
+          64,
+          5
+        ]
+      },
+      "DIFF": {
+        "name": "diff",
+        "gds": [
+          65,
+          20
+        ]
+      },
+      "POLY": {
+        "name": "poly",
+        "gds": [
+          66,
+          20
+        ],
+        "pin": [
+          66,
+          16
+        ],
+        "label": [
+          66,
+          5
+        ]
+      },
+      "NIMP": {
+        "name": "nsdm",
+        "gds": [
+          93,
+          44
+        ]
+      },
+      "PIMP": {
+        "name": "psdm",
+        "gds": [
+          94,
+          20
+        ]
+      },
+      "CONT": {
+        "name": "licon1",
+        "gds": [
+          66,
+          44
+        ]
+      },
+      "MET1": {
+        "name": "li1",
+        "gds": [
+          67,
+          20
+        ],
+        "pin": [
+          67,
+          16
+        ],
+        "label": [
+          67,
+          5
+        ]
+      },
+      "VIA1": {
+        "name": "mcon",
+        "gds": [
+          67,
+          44
+        ]
+      },
+      "MET2": {
+        "name": "met1",
+        "gds": [
+          68,
+          20
+        ],
+        "pin": [
+          68,
+          16
+        ],
+        "label": [
+          68,
+          5
+        ]
+      },
+      "VIA2": {
+        "name": "via",
+        "gds": [
+          68,
+          44
+        ]
+      },
+      "MET3": {
+        "name": "met2",
+        "gds": [
+          69,
+          20
+        ],
+        "pin": [
+          69,
+          16
+        ],
+        "label": [
+          69,
+          5
+        ]
+      },
+      "BOUNDARY": {
+        "name": "prBoundary",
+        "gds": [
+          235,
+          4
+        ]
+      }
+    },
+    "tap": {
+      "name": "tap",
+      "gds": [
+        65,
+        44
+      ]
+    },
+    "rules": {
+      "width": {
+        "NWELL": 840,
+        "DIFF": 150,
+        "POLY": 150,
+        "NIMP": 380,
+        "PIMP": 380,
+        "MET1": 170,
+        "MET2": 140,
+        "MET3": 140
+      },
+      "spacing": {
+        "NWELL": 1270,
+        "DIFF": 270,
+        "POLY": 210,
+        "NIMP": 380,
+        "PIMP": 380,
+        "CONT": 170,
+        "MET1": 170,
+        "VIA1": 190,
+        "MET2": 140,
+        "VIA2": 170,
+        "MET3": 140
+      },
+      "cut": {
+        "CONT": 170,
+        "VIA1": 170,
+        "VIA2": 150
+      },
+      "enclosure": [
+        {
+          "inner": "CONT",
+          "outer": [
+            "DIFF",
+            "POLY"
+          ],
+          "value": 0,
+          "note": "A contact must land on diffusion or poly"
+        },
+        {
+          "inner": "CONT",
+          "where": "DIFF",
+          "outer": [
+            "DIFF"
+          ],
+          "value": 40,
+          "ends": 60,
+          "note": "Diffusion must surround every contact (licon.5)"
+        },
+        {
+          "inner": "CONT",
+          "only": "tap",
+          "outer": [
+            "DIFF"
+          ],
+          "value": 0,
+          "ends": 120,
+          "note": "A tie must reach past its contact (licon.7)"
+        },
+        {
+          "inner": "CONT",
+          "where": "POLY",
+          "outer": [
+            "POLY"
+          ],
+          "value": 50,
+          "ends": 80,
+          "note": "Poly must surround every contact (licon.8)"
+        },
+        {
+          "inner": "CONT",
+          "outer": [
+            "MET1"
+          ],
+          "value": 0,
+          "ends": 80,
+          "note": "Local interconnect must cover every contact (li.5)"
+        },
+        {
+          "inner": "VIA1",
+          "outer": [
+            "MET1"
+          ],
+          "value": 0,
+          "note": "Local interconnect must cover every mcon (ct.4)"
+        },
+        {
+          "inner": "VIA1",
+          "outer": [
+            "MET2"
+          ],
+          "value": 30,
+          "ends": 60,
+          "note": "Metal 1 must cover every mcon (m1.4, m1.5)"
+        },
+        {
+          "inner": "VIA2",
+          "outer": [
+            "MET2"
+          ],
+          "value": 55,
+          "ends": 85,
+          "note": "Metal 1 must cover every via (via.4a, via.5a)"
+        },
+        {
+          "inner": "VIA2",
+          "outer": [
+            "MET3"
+          ],
+          "value": 55,
+          "ends": 85,
+          "note": "Metal 2 must cover every via (m2.4, m2.5)"
+        },
+        {
+          "inner": "DIFF",
+          "outer": [
+            "NIMP",
+            "PIMP"
+          ],
+          "value": 125,
+          "note": "Diffusion needs an implant around it (nsd.5, psd.5)"
+        },
+        {
+          "inner": "DIFF",
+          "only": "pmos",
+          "outer": [
+            "NWELL"
+          ],
+          "value": 180,
+          "note": "PMOS diffusion must sit inside an N-well (diff/tap.8)"
+        }
+      ],
+      "area": {
+        "MET1": 56100,
+        "MET2": 83000,
+        "MET3": 67600
+      },
+      "tapDistance": [
+        { "tie": "well", "value": 15000, "note": "P-diffusion must be within 15 µm of an N-well tap (LU.3)" },
+        { "tie": "substrate", "value": 15000, "note": "N-diffusion must be within 15 µm of a substrate tap (LU.2)" }
+      ]
+    },
+    "derived": [
+      {
+        "name": "npc",
+        "gds": [
+          95,
+          20
+        ],
+        "from": "CONT",
+        "over": "POLY",
+        "grow": 100,
+        "merge": 270
+      }
+    ],
+    "devices": {
+      "nfet_01v8": {
+        "signoff": true
+      },
+      "pfet_01v8": {
+        "signoff": true
+      },
+      "nfet_01v8_lvt": {
+        "layers": [
+          {
+            "name": "lvtn",
+            "gds": [
+              125,
+              44
+            ],
+            "grow": 180
+          }
+        ],
+        "signoff": true
+      },
+      "pfet_01v8_lvt": {
+        "layers": [
+          {
+            "name": "lvtn",
+            "gds": [
+              125,
+              44
+            ],
+            "grow": 180
+          }
+        ],
+        "signoff": true
+      },
+      "pfet_01v8_hvt": {
+        "layers": [
+          {
+            "name": "hvtp",
+            "gds": [
+              78,
+              44
+            ],
+            "grow": 180
+          }
+        ],
+        "signoff": true
+      },
+      "nfet_g5v0d10v5": {
+        "layers": [
+          {
+            "name": "hvi",
+            "gds": [
+              75,
+              20
+            ],
+            "grow": 180,
+            "around": "cell"
+          }
+        ],
+        "signoff": true
+      },
+      "pfet_g5v0d10v5": {
+        "layers": [
+          {
+            "name": "hvi",
+            "gds": [
+              75,
+              20
+            ],
+            "grow": 180,
+            "around": "cell"
+          }
+        ],
+        "wellSpacing": 2000,
+        "signoff": true
+      }
+    },
+    "parasitics": {
+      "source": "sky130A Magic extraction deck, nominal corner; junction capacitance from the 1.8 V MOS models (mean of NMOS and PMOS)",
+      "layers": {
+        "DIFF": {
+          "sheetRes": 120
+        },
+        "POLY": {
+          "sheetRes": 48.2,
+          "areaCap": 105.86,
+          "fringeCap": 47.175,
+          "couplingCap": 72.9
+        },
+        "CONT": {
+          "cutRes": 152
+        },
+        "MET1": {
+          "sheetRes": 12.8,
+          "areaCap": 36.888,
+          "fringeCap": 35.149,
+          "couplingCap": 87.5
+        },
+        "VIA1": {
+          "cutRes": 9.3
+        },
+        "MET2": {
+          "sheetRes": 0.125,
+          "areaCap": 26.009,
+          "fringeCap": 36.253,
+          "couplingCap": 111.7
+        },
+        "VIA2": {
+          "cutRes": 4.5
+        },
+        "MET3": {
+          "sheetRes": 0.125,
+          "areaCap": 18.43,
+          "fringeCap": 32.926,
+          "couplingCap": 111.7
+        }
+      },
+      "junctionCap": 1040
+    },
+    "signoff": {
+      "magic": {
+        "file": "sky130A/libs.tech/magic/sky130A.magicrc",
+        "env": {
+          "PDK_ROOT": "{tech}"
+        },
+        "style": "drc(full)"
+      },
+      "klayout": {
+        "file": "sky130A/libs.tech/klayout/drc/sky130A_mr.drc",
+        "variables": {
+          "input": "{gds}",
+          "report": "{report}",
+          "topcell": "{cell}",
+          "feol": "true",
+          "beol": "true",
+          "offgrid": "true"
+        }
+      },
+      "netgen": {
+        "file": "sky130A/libs.tech/netgen/sky130A_setup.tcl"
       }
     }
   },
@@ -2355,9 +3006,31 @@
         "sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__res_xhigh_po_1p41.model.spice",
         "sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__res_xhigh_po_2p85.model.spice",
         "sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__res_xhigh_po_5p73.model.spice",
-        "sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__res_xhigh_po__base.model.spice"
+        "sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__res_xhigh_po__base.model.spice",
+        "sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__esd_nfet_g5v0d10v5.pm3.spice",
+        "sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__esd_nfet_g5v0d10v5__tt.corner.spice",
+        "sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__esd_nfet_g5v0d10v5__ff.corner.spice",
+        "sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__esd_nfet_g5v0d10v5__ss.corner.spice",
+        "sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__esd_nfet_g5v0d10v5__sf.corner.spice",
+        "sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__esd_nfet_g5v0d10v5__fs.corner.spice",
+        "sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__esd_pfet_g5v0d10v5.pm3.spice",
+        "sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__esd_pfet_g5v0d10v5__tt.corner.spice",
+        "sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__esd_pfet_g5v0d10v5__ff.corner.spice",
+        "sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__esd_pfet_g5v0d10v5__ss.corner.spice",
+        "sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__esd_pfet_g5v0d10v5__sf.corner.spice",
+        "sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__esd_pfet_g5v0d10v5__fs.corner.spice"
       ],
       "dest": "models"
+    },
+    {
+      "type": "tar.zst",
+      "url": "https://github.com/fossi-foundation/ciel-releases/releases/download/sky130-2fdf40d5736413bb321c31418462aefc17b919b8/common.tar.zst",
+      "include": [
+        "sky130A/libs.tech/magic/sky130A",
+        "sky130A/libs.tech/netgen/sky130A_setup.tcl",
+        "sky130A/libs.tech/klayout/drc/sky130A_mr.drc"
+      ],
+      "dest": "tech"
     }
   ],
   "xschem": {

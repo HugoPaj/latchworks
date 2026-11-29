@@ -2,14 +2,20 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.tsx";
 import { collab, startAgentLink, useCollab } from "./collab/session.ts";
+import { layoutActions, useLayout } from "./model/layout-store.ts";
 import { actions, useApp } from "./store.ts";
 import { opActions, opView, useOp } from "./opstate.ts";
+import { AppBoundary } from "./ui/ErrorBoundary.tsx";
+import { injectPanelCrash } from "./ui/panel-error.ts";
+import { startRecoveryJournal, useRecovery } from "./recovery-journal.ts";
 import "./styles.css";
 
 document.documentElement.dataset.theme = useApp.getState().theme;
 // Exposed for automated UI tests.
-(window as unknown as { latchworks: unknown }).latchworks = { useApp, actions, useCollab, collab, useOp, opActions, opView };
-createRoot(document.getElementById("root")!).render(<StrictMode><App /></StrictMode>);
+(window as unknown as { latchworks: unknown }).latchworks = { useApp, actions, useCollab, collab, useOp, opActions, opView, useLayout, layoutActions, crashPanel: injectPanelCrash, useRecovery };
+createRoot(document.getElementById("root")!).render(<StrictMode><AppBoundary save={actions.flushSave}><App /></AppBoundary></StrictMode>);
+// Unsaved changes survive a crash of the window (recovery-journal.ts).
+startRecoveryJournal();
 // AI agents on this computer can attach to the open project (collab/agent-link.ts).
 void startAgentLink().catch((e) => console.warn("AI agents on this computer cannot connect:", e));
 

@@ -7,3 +7,5 @@ app/src-tauri/target/
 app/src-tauri/gen/
 app/dist
 .claude/
+# promo film workspace (local only)
+video/

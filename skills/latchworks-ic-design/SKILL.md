@@ -47,9 +47,17 @@ Make risky changes in an experiment (below), not on the live design.
    of saturation, floating gates and headroom. Errors here block tapeout.
 9. **`generate_and_verify_layout`** (`simulate: true`). Generates the layout, then runs DRC,
    LVS and PEX, and gives pre- vs post-layout spec deltas. Use `edit_layout` (µm) for
-   moves, rotates and routes, then verify again.
+   moves, rotates and routes, then verify again. LVS verdict `incomplete` means ideal parts
+   inside the cell have no layout (`lvs.noLayout`, each with a fix): replace them with PDK
+   devices, or, if one is testbench (a load), set `{offChip:true}` with `patch_schematic`.
+   Before tapeout add `signoff: true`: it runs the PDK's own decks (Magic DRC, KLayout DRC,
+   Netgen LVS) when those programs are installed, and returns each violation with its
+   place and a fix. A check reported as `missing` did not run; tell the user what to
+   install rather than calling the layout clean. `signoffNote` names devices whose shape
+   is a placeholder, not the foundry's.
 10. **`build_tapeout_bundle`.** Writes a ZIP with GDS, LEF, Liberty, SPICE, CACE YAML and a
-    SHA-256 manifest. It only counts as tapeout-ready when DRC = 0 and LVS is clean.
+    SHA-256 manifest. It only counts as tapeout-ready when DRC = 0, LVS is clean and
+    every sign-off check ran clean.
 
 ## Experiments
 

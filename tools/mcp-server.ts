@@ -34,7 +34,9 @@ import { acMeasures, bode } from "../core/measure.ts";
 import { buildNetlist, type Circuit, type Instance } from "../core/netlist.ts";
 import { optimizeCircuit, worstCaseMetrics, type OptObjective, type OptParam, type OptSpecConstraint } from "../core/optimizer.ts";
 import { migrateProjectPdk } from "../core/pdk-migrate.ts";
-import { isBundledPdk, listPdkIds, loadPdk, type LoadedPdk } from "../core/pdk-node.ts";
+import { isBundledPdk, listPdkIds, loadPdk, techDir, type LoadedPdk } from "../core/pdk-node.ts";
+import { runSignoffJob } from "../core/physical-tools.ts";
+import { buildSignoffJob, readSignoffRun, signoffChecks, signoffCoverageNote } from "../core/signoff.ts";
 import { comparePrePost, extractParasiticSubckt } from "../core/pex.ts";
 import { analyzeDeviceNoise, buildTornadoRows, runSensitivity } from "../core/sensitivity.ts";
 import { SIMULATOR_ENGINES, type SimulatorEngine } from "../core/simulators.ts";
@@ -543,7 +545,7 @@ const TOOLS: ToolDef[] = [
     title: "Patch schematic",
     description: [
       "Semantic, netlist-first schematic editing: never give coordinates. Ops run in order; parts are auto-placed on free grid spots, wired with stubs + net labels (nets named 0/gnd become ground, vdd/vdd_<supply> become supply symbols), beautified and design-checked. Atomic by default: if the patch adds new check errors nothing changes.",
-      'Ops: {op:"add_device", name?, device:"nmos"|"pmos"|<pdk id>, params:{w,l,nf,m} (µm), connections:{d:"out",g:"in",s:"0",b:"0"}} · {op:"add_part", kind:"res|cap|ind|vsource|isource|vdd|gnd|pin|label|iprobe|port|opamp|verilog|block", name?, props:{value:"10k"|dc:1.8|"vdd"|ac:1|pulse:{v1,v2,period,...}|sine:{...}|dir:"in|out|inout|power|ground"|cell:"child"}, connections:{p:"out",n:"0"}} · {op:"remove_part", name} · {op:"set_params", name, params:{w:2,l:0.5}|{value:"2p"}|{dc:0.9,ac:1}} · {op:"set_vars", vars:{wn:"2"}, scope:"cell"|"project"} · {op:"connect", net:"out", pins:["M1.d","M2.d"]} (moves those pins onto the net) · {op:"rename_net", from, to} · {op:"insert_template", templateId, cellName?, mode:"new_cell"|"replace"}.',
+      'Ops: {op:"add_device", name?, device:"nmos"|"pmos"|<pdk id>, params:{w,l,nf,m} (µm), connections:{d:"out",g:"in",s:"0",b:"0"}} · {op:"add_part", kind:"res|cap|ind|vsource|isource|vdd|gnd|pin|label|iprobe|port|opamp|verilog|block", name?, props:{value:"10k"|dc:1.8|"vdd"|ac:1|pulse:{v1,v2,period,...}|sine:{...}|dir:"in|out|inout|power|ground"|cell:"child"}, connections:{p:"out",n:"0"}} · {op:"remove_part", name} · {op:"set_params", name, params:{w:2,l:0.5}|{value:"2p"}|{dc:0.9,ac:1}|{offChip:true} (offChip: a testbench part, such as a load, that the chip does not need)} · {op:"set_vars", vars:{wn:"2"}, scope:"cell"|"project"} · {op:"connect", net:"out", pins:["M1.d","M2.d"]} (moves those pins onto the net) · {op:"rename_net", from, to} · {op:"insert_template", templateId, cellName?, mode:"new_cell"|"replace"}.',
       `Templates: ${STARTER_TEMPLATES.map((x) => x.id).join(", ")}. Pin names: d/g/s/b (MOS), p/n (two-terminal, also +/-), inp/inn/out (opamp).`,
     ].join("\n"),
     inputSchema: S.obj(
@@ -1002,7 +1004,7 @@ const TOOLS: ToolDef[] = [
   {
     name: "generate_and_verify_layout",
     title: "Layout + DRC/LVS/PEX",
-    description: "Schematic → PCell layout (optional common-centroid/interdigitated matched pairs, dummies, guard rings) → DRC → LVS → parasitic extraction (per-net R/C). With simulate=true also runs the specs pre- and post-layout (PEX netlist in place of the devices) and reports the deltas.",
+    description: "Schematic → PCell layout on the PDK's real mask layers and rules (optional common-centroid/interdigitated matched pairs, dummies, guard rings) → DRC → LVS → parasitic extraction (per-net R/C, from the PDK package's numbers). LVS verdict \"incomplete\" means the laid-out devices match but parts inside the cell (ideal R, C, L, op-amps) have no layout: lvs.noLayout lists them with the fix (use a PDK device, or set the part off-chip with patch_schematic if it is testbench). signoff=true also runs the foundry decks in Magic/KLayout/Netgen. With simulate=true also runs the specs pre- and post-layout (PEX netlist in place of the devices) and reports the deltas.",
     inputSchema: S.obj({
       cell: CELL,
       experiment: EXPERIMENT,
@@ -1012,6 +1014,7 @@ const TOOLS: ToolDef[] = [
       ports: S.arr({ type: "string" }, "Pin nets (default: cell pins, supplies and nets that reach sources)."),
       pex: S.bool("Extract parasitics (default true)."),
       simulate: S.bool("Pre- vs post-layout spec comparison (default false)."),
+      signoff: S.bool("Also run the PDK's own foundry decks (Magic DRC, KLayout DRC, Netgen LVS) when those programs are installed (default false)."),
     }),
     async run(server, a) {
       const t = target(server, a);
@@ -1027,7 +1030,18 @@ const TOOLS: ToolDef[] = [
         cell: cell.name,
         layout: { devices: layout.devices.length, shapes: layout.shapes.length, widthUm: (layout.bbox.x2 - layout.bbox.x1) / 1000, heightUm: (layout.bbox.y2 - layout.bbox.y1) / 1000, ports: layout.ports, notes: layout.notes },
         drc: { clean: drc.length === 0, violations: drc.length, first: drc.slice(0, 6).map((v) => `${v.rule} ${v.layer}: ${v.message}`) },
-        lvs: { clean: lvs.clean, summary: lvs.summary, missing: lvs.missingInLayout.map((d) => d.id), extra: lvs.extraInLayout.map((d) => d.id), params: lvs.paramMismatches.slice(0, 5), nets: lvs.netMismatches.slice(0, 5).map((n) => n.message) },
+        lvs: {
+          clean: lvs.clean,
+          verdict: lvs.verdict,
+          summary: lvs.summary,
+          missing: lvs.missingInLayout.map((d) => d.id),
+          extra: lvs.extraInLayout.map((d) => d.id),
+          params: lvs.paramMismatches.slice(0, 5),
+          nets: lvs.netMismatches.slice(0, 5).map((n) => n.message),
+          // Parts inside the cell the chip needs but the layout cannot hold (ideal R, C, L, op-amps), with what to do.
+          noLayout: lvs.unlaid.chip.map((p) => ({ id: p.id, what: p.what, fix: p.fix })),
+          testbench: lvs.unlaid.testbench.map((p) => p.id),
+        },
       };
       if (a.pex ?? true) {
         const pexPorts = layout.ports.filter((p) => p !== "0");
@@ -1048,6 +1062,20 @@ const TOOLS: ToolDef[] = [
             out.prePost = { error: (e as Error).message };
           }
         }
+      }
+      if (a.signoff) {
+        // The foundry's own decks; a program that is not installed is reported with what to install.
+        let dir = "";
+        try {
+          dir = techDir(loadPdk(t.pdk.id));
+        } catch {}
+        out.signoff = signoffChecks(t.pdk).map((c) => {
+          const job = buildSignoffJob(c.check, { pdk: t.pdk, layout, circuit });
+          const r = readSignoffRun(job, runSignoffJob(job, { techDir: dir }));
+          return { check: c.check, status: r.status, clean: r.clean, summary: r.summary, ...(r.fix ? { fix: r.fix } : {}), findings: r.findings.slice(0, 12).map((v) => ({ rule: v.rule, message: v.message, ...(v.bbox ? { atUm: [v.bbox.x1 / 1000, v.bbox.y1 / 1000, v.bbox.x2 / 1000, v.bbox.y2 / 1000] } : {}), fix: v.fix })), ...(r.findings.length > 12 ? { more: r.findings.length - 12 } : {}) };
+        });
+        const note = signoffCoverageNote(t.pdk, layout);
+        if (note) out.signoffNote = note;
       }
       presence(server, cell, [], "probe");
       return { json: out };
@@ -1100,7 +1128,7 @@ const TOOLS: ToolDef[] = [
       const byNet: Record<string, number> = {};
       for (const r of rats) byNet[r.net] = (byNet[r.net] ?? 0) + 1;
       const pick = L.devices.find((d) => d.id === a.device);
-      return { json: { op: a.op, ...(pick ? { device: { id: pick.id, bbox_um: [pick.bbox.x1, pick.bbox.y1, pick.bbox.x2, pick.bbox.y2].map((v) => v / 1000) } } : {}), drc: { violations: drc.length, first: drc.slice(0, 5).map((v) => v.message) }, lvs: { clean: lvs.clean, summary: lvs.summary }, unrouted: { connections: rats.length, byNet }, bbox_um: [L.bbox.x1, L.bbox.y1, L.bbox.x2, L.bbox.y2].map((v) => v / 1000) } };
+      return { json: { op: a.op, ...(pick ? { device: { id: pick.id, bbox_um: [pick.bbox.x1, pick.bbox.y1, pick.bbox.x2, pick.bbox.y2].map((v) => v / 1000) } } : {}), drc: { violations: drc.length, first: drc.slice(0, 5).map((v) => v.message) }, lvs: { clean: lvs.clean, verdict: lvs.verdict, summary: lvs.summary }, unrouted: { connections: rats.length, byNet }, bbox_um: [L.bbox.x1, L.bbox.y1, L.bbox.x2, L.bbox.y2].map((v) => v / 1000) } };
     },
   },
   {
@@ -1754,7 +1782,11 @@ export async function createMcpServer(opts: McpServerOptions = {}): Promise<McpS
     appLookedAt: 0,
     tools: TOOLS,
     async close() {
-      server.live?.close();
+      // Cleared first, so the link closing does not send a closed server back to the folder
+      // (which would write the project there again).
+      const was = server.live;
+      server.live = null;
+      was?.close();
     },
   };
   // The app has the project open: edit it there rather than behind its back. Over stdio this

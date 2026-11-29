@@ -85,7 +85,7 @@ test("Xyce adaptation: S-parameter ports and harmonic balance", () => {
   assert.match(a.netlist, /^\.lin sparcalc=1 format=touchstone2$/m);
   assert.doesNotMatch(a.netlist, /^\.tran/m, "the transient is replaced by harmonic balance");
   assert.match(a.netlist, /^\.hb 1000000000$/m);
-  assert.match(a.netlist, /^\.print hb format=raw v\(\*\)$/m);
+  assert.match(a.netlist, /^\.print hb v\(\*\)$/m);
   assert.ok(a.warnings.some((w) => /Noise figure/.test(w)));
   // ngspice itself cannot do HB and says so.
   assert.ok(SIMULATORS.ngspice.adaptNetlist(nl, { hb: { tones: [1e9] } }).warnings.some((w) => /harmonic balance/i.test(w)));
@@ -440,7 +440,13 @@ for (const id of ids) {
       const env = envOf(project, pdk);
       const issues = runChecks(cell, env);
       assert.deepEqual(issues.filter((i) => i.severity === "error").map((i) => i.title), [], `${t.id}: no errors`);
-      assert.deepEqual(issues.map((i) => i.title), [], `${t.id}: no warnings either`);
+      // The only warning: ideal parts inside the cell that the layout will not hold (the loads are off chip).
+      const noLayout: Record<string, string[]> = { miller_opamp: ["CC", "RZ"], ldo: ["U1", "R1", "R2"], bandgap: ["R1", "R2", "U1"], rf_lna: ["LS", "LD", "RD", "CD", "COUT", "CIN", "LG", "CEX", "RB"] };
+      const want = noLayout[cell.name] ?? [];
+      assert.deepEqual(issues.filter((i) => i.id !== "no-layout").map((i) => i.title), [], `${t.id}: no other warnings`);
+      const warned = issues.find((i) => i.id === "no-layout");
+      assert.deepEqual(warned ? warned.parts.map((p) => cell.parts.find((x) => x.id === p)!.name).sort() : [], [...want].sort(), `${t.id}: ideal parts inside the cell`);
+      if (warned) assert.match(warned.fix, /PDK devices.*Off chip/s, "the fix says what to do");
       assert.deepEqual(simProblems(cell, pdk, project.params), [], `${t.id}: simulation settings are complete`);
       const plan = planRuns(cell, env, { corner: project.corner });
       assert.equal(plan.runs.length, 1);

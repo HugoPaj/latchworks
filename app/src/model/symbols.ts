@@ -186,7 +186,7 @@ const ROLE_AT: Record<DeviceKind, Partial<Record<PinRole, [number, number]>>> = 
   pmos: { gate: [-30, 0], source: [0, -30], drain: [0, 30], bulk: [20, 0] },
   resistor: { plus: [0, -30], minus: [0, 30], substrate: [20, 0] },
   capacitor: { plus: [0, -30], minus: [0, 30], substrate: [20, 0] },
-  diode: { anode: [0, -30], cathode: [0, 30] },
+  diode: { anode: [0, -30], cathode: [0, 30], substrate: [20, 0] },
   npn: { base: [-30, 0], collector: [0, -30], emitter: [0, 30], substrate: [20, 0] },
   pnp: { base: [-30, 0], emitter: [0, -30], collector: [0, 30], substrate: [20, 0] },
 };
@@ -566,6 +566,8 @@ export function drawPart(c: C2D, part: Part, env: Env, col: Colors, ink = col.in
         c.closePath();
         body();
         line(c, -7, 6, 7, 6);
+        // A third terminal (ESD diodes: the other rail, through the well diode).
+        if (hasRole(dev, "substrate")) under();
         break;
       }
       if (kind === "npn" || kind === "pnp") {
