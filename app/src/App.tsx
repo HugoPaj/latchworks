@@ -7,13 +7,15 @@ export function App() {
   const project = useApp((s) => s.project);
   const theme = useApp((s) => s.theme);
   const toast = useApp((s) => s.toast);
+  const backstage = useApp((s) => s.backstage);
   useEffect(() => void actions.boot(), []);
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
   return (
     <>
-      {project ? <Editor /> : <Welcome />}
+      {project && <Editor />}
+      {(!project || backstage) && <Welcome />}
       {toast && <div className="toast" role="status">{toast}</div>}
     </>
   );

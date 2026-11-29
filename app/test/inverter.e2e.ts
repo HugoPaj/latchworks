@@ -46,7 +46,7 @@ const dir = mkdtempSync(join(tmpdir(), "latchworks-e2e-"));
 const pdk = process.env.PDK_CARD ?? "SKY130";
 
 await page.goto(`http://localhost:${process.env.LATCHWORKS_UI_PORT ?? 5173}/`);
-await page.getByText("Take the guided tour").click();
+await page.getByText("Guided tour").click();
 await page.locator(".pdk-card", { hasText: pdk }).first().click();
 await shot("1-picker");
 await page.locator(".new-form .grow input").fill(dir);

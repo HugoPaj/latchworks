@@ -14,6 +14,7 @@ import * as ops from "./model/edit.ts";
 import { friendlyError, type Friendly } from "./model/errors.ts";
 import { fromFiles, toFiles } from "./model/files.ts";
 import type { Env } from "./model/symbols.ts";
+import { createTemplateCell } from "./model/templates.ts";
 import { defaultSim, uid, type Cell, type CellView, type CustomSymbol, type ExternalSubckt, type Part, type Project, type SimSettings } from "./model/types.ts";
 
 export type Tool =
@@ -99,6 +100,8 @@ interface State {
   bottomTab: "checks" | "waves" | "op" | "specs";
   bottomOpen: boolean;
   modal: Modal;
+  /** The start screen shown over an open project (Home, File > New, Preferences), or null. */
+  backstage: BackstagePage | null;
   tutorial: boolean;
   saveState: "saved" | "saving" | "unsaved" | "error";
   toast: string | null;
@@ -110,6 +113,23 @@ interface State {
   ribbonTab: RibbonTab;
   grid: boolean;
   browserOpen: boolean;
+}
+
+export type BackstagePage = "start" | "new" | "prefs";
+
+/** A user preference kept in this browser / app profile. */
+export function readPref(key: string): string {
+  try {
+    return localStorage.getItem(`latchworks.pref.${key}`) ?? "";
+  } catch {
+    return "";
+  }
+}
+export function writePref(key: string, value: string) {
+  try {
+    if (value) localStorage.setItem(`latchworks.pref.${key}`, value);
+    else localStorage.removeItem(`latchworks.pref.${key}`);
+  } catch {}
 }
 
 const emptySim: SimState = { status: "idle", cellId: null, plots: [], error: null, netlist: "", log: "", seconds: 0, stale: false };
@@ -142,11 +162,12 @@ export const useApp = create<State>(() => ({
   clip: null,
   sim: emptySim,
   traces: [],
-  autoRun: false,
+  autoRun: readPref("autoRun") === "1",
   theme: savedTheme(),
   bottomTab: "checks",
   bottomOpen: true,
   modal: null,
+  backstage: null,
   tutorial: false,
   saveState: "saved",
   toast: null,
@@ -200,6 +221,13 @@ export function recents(): Recent[] {
   } catch {
     return [];
   }
+}
+
+/** Drop a project from the recent list (the folder itself is left alone). */
+export function forgetRecent(dir: string) {
+  try {
+    localStorage.setItem("latchworks.recent", JSON.stringify(recents().filter((r) => r.dir !== dir)));
+  } catch {}
 }
 
 function remember(dir: string, project: Project) {
@@ -305,12 +333,15 @@ export const actions = {
     if (message) setTimeout(() => get().toast === message && set({ toast: null }), 4500);
   },
 
-  async createProject(name: string, dir: string, pdkId: string, tutorial: boolean) {
+  /** A new project in `dir`. `template` starts it from a starter circuit; `tutorial` from an empty "inverter" sheet with the guided tour. */
+  async createProject(name: string, dir: string, pdkId: string, opts: { tutorial?: boolean; template?: string } = {}) {
+    const tutorial = !!opts.tutorial;
     const info = get().pdks.find((p) => p.pdk.id === pdkId);
-    if (!info) throw new Error("Pick a PDK first.");
+    if (!info) throw new Error("Pick a process (PDK) first.");
     const b = await backend();
     if (await b.readProject(dir)) throw new Error("That folder already contains a project. Choose another folder or open it instead.");
-    const cell: Cell = { id: uid("c"), name: tutorial ? "inverter" : "main", parts: [], wires: [], sim: defaultSim() };
+    actions.closeProject();
+    const cell: Cell = opts.template && !tutorial ? createTemplateCell(opts.template, info.pdk) : { id: uid("c"), name: tutorial ? "inverter" : "main", parts: [], wires: [], sim: defaultSim() };
     const project: Project = {
       format: "latchworks.project/0",
       name,
@@ -321,6 +352,7 @@ export const actions = {
     await b.writeProject(dir, toFiles(project));
     remember(dir, project);
     set({ project, dir, cellId: cell.id, past: [], future: [], selection: { parts: [], wires: [] }, sim: emptySim, traces: [], tool: { type: "select" }, modal: null, tutorial, saveState: "saved", bottomTab: "checks" });
+    if (opts.template && !tutorial) set((s) => ({ viewRequest: { n: s.viewRequest.n + 1 } }));
   },
 
   async openProject(dir: string) {
@@ -328,6 +360,7 @@ export const actions = {
     if (!files) throw new Error("That folder does not contain a Latchworks project (no project.json).");
     const project = fromFiles(files);
     if (!pdkOf(project)) throw new Error(`This project uses the PDK "${project.pdk.id}", which is not installed.`);
+    actions.closeProject();
     remember(dir, project);
     set({ project, dir, cellId: project.cells[0].id, past: [], future: [], selection: { parts: [], wires: [] }, sim: emptySim, traces: [], tool: { type: "select" }, modal: null, tutorial: false, saveState: "saved" });
     set((s) => ({ viewRequest: { n: s.viewRequest.n + 1 } }));
@@ -351,12 +384,17 @@ export const actions = {
     set({ dir, saveState: "saved" });
   },
 
+  /** Show the start screen over the open project; `null` goes back to the project. */
+  showBackstage(page: BackstagePage | null = "start") {
+    set({ backstage: page, modal: null });
+  },
+
   closeProject() {
     if (saveTimer) {
       clearTimeout(saveTimer);
       void saveNow();
     }
-    set({ project: null, dir: null, tutorial: false, sim: emptySim });
+    set({ project: null, dir: null, tutorial: false, sim: emptySim, backstage: null });
   },
 
   /** Replace the whole project (undoable). `merge` coalesces rapid edits of the same kind. */
@@ -756,4 +794,9 @@ useApp.subscribe((s, prev) => {
   const kept = new Set(resultIds(s.sim.plots));
   const gone = resultIds(prev.sim.plots).filter((id) => !kept.has(id));
   if (gone.length) void backend().then((api) => api.release(gone)).catch(() => {});
+});
+
+// "Live: re-run after every change" is a preference: it stays as the user left it.
+useApp.subscribe((s, prev) => {
+  if (s.autoRun !== prev.autoRun) writePref("autoRun", s.autoRun ? "1" : "");
 });

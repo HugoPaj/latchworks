@@ -123,7 +123,7 @@ try {
 
   // ----- Ben joins with the link -----
   const ben = await person();
-  await ben.getByText("Join a live session").click();
+  await ben.getByRole("button", { name: "Join live session", exact: true }).click();
   await ben.getByLabel("Your name").fill("Ben");
   await ben.getByLabel("Session link").fill(link);
   await ben.getByRole("button", { name: "Join", exact: true }).click();
@@ -134,7 +134,7 @@ try {
 
   // A wrong key is refused, in words.
   const stranger = await person();
-  await stranger.getByText("Join a live session").click();
+  await stranger.getByRole("button", { name: "Join live session", exact: true }).click();
   await stranger.getByLabel("Session link").fill(link.slice(0, -4) + "XXXX");
   await stranger.getByRole("button", { name: "Join", exact: true }).click();
   await stranger.getByText("This link does not match the session").waitFor();

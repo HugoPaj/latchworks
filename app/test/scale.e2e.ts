@@ -24,7 +24,7 @@ const errors: string[] = [];
 page.on("pageerror", (e) => errors.push(String(e)));
 
 await page.goto(`http://localhost:${process.env.LATCHWORKS_UI_PORT ?? 5173}/`);
-await page.getByText("Take the guided tour").click();
+await page.getByText("Guided tour").click();
 await page.locator(".pdk-card", { hasText: "SKY130" }).first().click();
 await page.locator(".new-form .grow input").fill(mkdtempSync(join(tmpdir(), "latchworks-scale-")));
 await page.getByRole("button", { name: "Start the tutorial" }).click();

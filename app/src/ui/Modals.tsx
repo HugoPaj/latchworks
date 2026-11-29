@@ -1,4 +1,4 @@
-// Dialogs: shortcut sheet, command palette, new schematic, about.
+// Dialogs: shortcut sheet, command palette, new cell, about.
 
 import { useMemo, useState } from "react";
 import { commands } from "../shortcuts.ts";
@@ -7,6 +7,7 @@ import { parseSpiceSubckts } from "../../../core/subckt.ts";
 import { toCircuit } from "../model/circuit.ts";
 import { uid, type ExternalSubckt } from "../model/types.ts";
 import { importXschem } from "../model/xschem.ts";
+import { STARTER_TEMPLATES } from "../model/templates.ts";
 import { actions, derived, useApp } from "../store.ts";
 import { ShareDialog } from "../collab/Share.tsx";
 import { GmidAssistantBody } from "./GmidAssistant.tsx";
@@ -14,7 +15,7 @@ import { PdkToolsBody } from "./PdkToolsModal.tsx";
 import { SimSetupBody } from "./SimSetup.tsx";
 import { SymbolEditorBody } from "./SymbolEditor.tsx";
 import { TapeoutModalBody } from "./TapeoutModal.tsx";
-import { TemplatePickerBody } from "./TemplatePicker.tsx";
+import { NewCellDialog } from "./NewCell.tsx";
 import { VerificationToolsBody } from "./VerificationToolsModal.tsx";
 import { AgentConnectBody } from "./AgentConnectModal.tsx";
 
@@ -100,33 +101,6 @@ function CommandPalette() {
         </div>
       </div>
     </div>
-  );
-}
-
-function NewCell() {
-  const [name, setName] = useState("");
-  const [error, setError] = useState("");
-  const create = () => {
-    try {
-      actions.addCell(name);
-      useApp.setState({ modal: null });
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  };
-  return (
-    <Shell title="New schematic">
-      <p className="muted">A project can hold several schematics. One with input and output pins can be placed inside another as a block, for example a NAND2 inside a larger logic cell.</p>
-      <label className="field">
-        <span className="field-label">Name</span>
-        <span className="field-input"><input autoFocus value={name} placeholder="nand2" onChange={(e) => (setName(e.target.value), setError(""))} onKeyDown={(e) => e.key === "Enter" && name.trim() && create()} /></span>
-        {error && <span className="field-note bad">{error}</span>}
-      </label>
-      <div className="dialog-foot">
-        <button className="ghost" onClick={() => useApp.setState({ modal: null })}>Cancel</button>
-        <button className="primary" disabled={!name.trim()} onClick={create}>Create</button>
-      </div>
-    </Shell>
   );
 }
 
@@ -320,7 +294,7 @@ export function Modals() {
   const modal = useApp((s) => s.modal);
   if (modal === "shortcuts") return <Shortcuts />;
   if (modal === "commands") return <CommandPalette />;
-  if (modal === "new-cell") return <NewCell />;
+  if (modal === "new-cell") return <NewCellDialog />;
   if (modal === "about") return <About />;
   if (modal === "sim-setup") return <SimSetup />;
   if (modal === "netlist") return <Netlist />;
@@ -330,7 +304,7 @@ export function Modals() {
   if (modal === "import-subckt") return <ImportSubcktModal />;
   if (modal === "gmid") return <Shell title="gm/ID Transistor Sizing Assistant" wide><GmidAssistantBody /></Shell>;
   if (modal === "pdk-tools") return <Shell title="PDK Migration & Custom PDKs" wide><PdkToolsBody /></Shell>;
-  if (modal === "templates") return <Shell title="Starter Circuit Library" wide><TemplatePickerBody /></Shell>;
+  if (modal === "templates") return <NewCellDialog template={STARTER_TEMPLATES[0].id} />;
   if (modal === "verification") return <Shell title="Analog Verification · Optimizer, Sensitivity & SOA Lint" wide><VerificationToolsBody /></Shell>;
   if (modal === "tapeout") return <Shell title="Tapeout & Ecosystem Export" wide><TapeoutModalBody /></Shell>;
   if (modal === "agent") return <Shell title="Connect AI Agent (MCP)" wide><AgentConnectBody /></Shell>;

@@ -42,12 +42,16 @@ export function TitleBar() {
         <svg viewBox="0 0 32 32" width="20" height="20"><rect x="1" y="1" width="30" height="30" rx="8" fill="var(--accent)" /><path d="M8 16h5m0-6v12m3-12v12m0-9h4v-5m-4 11h4v5" stroke="#fff" strokeWidth="2.2" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>
       </span>
       <b className="app-name">Latchworks</b>
-      <button className="icon" title="Back to projects" aria-label="Back to projects" onClick={actions.closeProject}><Icon name="home" /></button>
+      <button className="icon" title="Home: recent projects, new project, preferences" aria-label="Home" onClick={() => actions.showBackstage("start")}><Icon name="home" /></button>
       <span className="tb-sep" />
       <Dropdown className="tb-menu" button="File">
         {(close) => (
           <>
-            <MenuItem id="new-cell" close={close} label="New schematic…" />
+            <MenuItem id="home" close={close} label="Home" />
+            <MenuItem id="new-project" close={close} label="New project…" />
+            <MenuItem id="open-project" close={close} label="Open project…" />
+            <hr />
+            <MenuItem id="new-cell" close={close} label="New cell…" />
             {cell && <button role="menuitem" onClick={() => (close(), setRenaming(cell.id))}><span className="menu-grow">Rename “{cell.name}”</span></button>}
             {cell && project.cells.length > 1 && <button role="menuitem" className="danger" onClick={() => (close(), actions.deleteCell(cell.id))}><span className="menu-grow">Delete “{cell.name}”</span></button>}
             <hr />
@@ -59,6 +63,7 @@ export function TitleBar() {
             <MenuItem id="export-png" close={close} label="Export waveforms as PNG…" />
             <MenuItem id="export-csv" close={close} label="Export waveforms as CSV…" />
             <hr />
+            <MenuItem id="preferences" close={close} label="Preferences…" />
             <MenuItem id="about" close={close} />
             <MenuItem id="close" close={close} />
           </>

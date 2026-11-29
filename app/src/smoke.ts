@@ -33,7 +33,7 @@ export async function runSmoke(dir: string): Promise<{ ok: boolean; results: unk
     try {
       const vdd = pdk.supplies[pdk.defaultSupply].nominal;
       const folder = `${dir}/${pdk.id}`;
-      await actions.createProject(`Smoke ${pdk.id}`, folder, pdk.id, false);
+      await actions.createProject(`Smoke ${pdk.id}`, folder, pdk.id);
       actions.edit((c) => inverterCell(pdk, c));
       await simulated();
       const inv = [sample("out", 2.5e-9), sample("out", 7.5e-9)];

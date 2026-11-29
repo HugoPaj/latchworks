@@ -2,7 +2,7 @@
 
 import type { Pdk, PdkDevice } from "../../core/pdk.ts";
 import { DEFAULT_VERILOG, DEVICE_LETTER } from "./model/symbols.ts";
-import { backend } from "./bridge.ts";
+import { backend, canBrowseFolders } from "./bridge.ts";
 import { buildNetlist } from "../../core/netlist.ts";
 import { toCircuit } from "./model/circuit.ts";
 import { exportXschem, xschemAnalyses, xschemSkipped } from "./model/xschem.ts";
@@ -341,6 +341,10 @@ export const commands: Command[] = [
   { id: "export-csv", group: "File", label: "Export waveforms as CSV data", short: "Plot CSV", icon: "table", run: () => exportWaves("csv") },
   { id: "agent", group: "File", label: "Connect AI Agent (MCP)", short: "AI Agent", icon: "people", hint: "Let an AI agent work on this design through MCP, live in your session or on the project folder, or copy a context brief for it", run: () => useApp.setState({ modal: "agent" }) },
   { id: "share", group: "File", label: "Share: edit together live", short: "Share", icon: "share", hint: "Invite others to edit this project with you, live", run: () => useApp.setState({ modal: "share" }) },
+  { id: "home", group: "File", label: "Home: start page", short: "Home", icon: "home", hint: "Recent projects, new project, starter circuits", run: () => actions.showBackstage("start") },
+  { id: "new-project", group: "File", label: "New project", keys: "Ctrl+N", match: ctrl("n"), run: () => actions.showBackstage("new") },
+  { id: "open-project", group: "File", label: "Open project", keys: "Ctrl+O", match: ctrl("o"), run: () => void openProjectDialog() },
+  { id: "preferences", group: "File", label: "Preferences", keys: "Ctrl+,", match: (e) => (e.ctrlKey || e.metaKey) && e.key === ",", run: () => actions.showBackstage("prefs") },
   { id: "close", group: "File", label: "Close project", run: actions.closeProject },
 
   { id: "tutorial", group: "Help", label: "Guided tour: build and simulate an inverter", short: "Guided Tour", icon: "tutorial", hint: "A five-minute walk through the editor", run: () => useApp.setState((s) => ({ tutorial: !s.tutorial })) },
@@ -354,12 +358,24 @@ export const command = (id: string): Command => {
   return c;
 };
 
+/** Pick a project folder and open it; problems show as a toast. Without a folder picker (browser), go to the start page, which takes a path. */
+export async function openProjectDialog() {
+  if (!canBrowseFolders) return actions.showBackstage("start");
+  const dir = await (await backend()).pickFolder("Open a Latchworks project folder");
+  if (!dir) return;
+  try {
+    await actions.openProject(dir);
+  } catch (e) {
+    actions.toast((e as Error).message);
+  }
+}
+
 export function installShortcuts(): () => void {
   const onKey = (e: KeyboardEvent) => {
     const target = e.target as HTMLElement | null;
     const typing = target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable);
     const s = useApp.getState();
-    if (!s.project) return;
+    if (!s.project || s.backstage) return;
     for (const cmd of commands) {
       if (!cmd.match?.(e)) continue;
       // While typing, only Escape and Ctrl-combos that are not text editing keys apply.
