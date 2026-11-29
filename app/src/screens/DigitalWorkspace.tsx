@@ -1,9 +1,9 @@
 // Digital RTL-to-GDS workspace: pick a shuttle, write Verilog, synthesize / place / route it
 // to a standard-cell layout and GDSII, then run the tapeout precheck.
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { runDigitalFlow, runTapeoutPrecheck, SHUTTLE_TEMPLATES, shuttleOffered, type DigitalFlowResult, type PrecheckResult } from "../../../core/digital-flow.ts";
-import { backend } from "../bridge.ts";
+import { backend, type PhysicalToolInfo, type PhysicalToolName, type RunPhysicalToolResult } from "../bridge.ts";
 import { actions, pdkOf, useApp } from "../store.ts";
 import { LayoutCanvas } from "./LayoutWorkspace.tsx";
 import "../ui/silicon.css";
@@ -22,6 +22,38 @@ export function DigitalWorkspace({ onBack }: { onBack?: () => void }) {
   const [precheck, setPrecheck] = useState<PrecheckResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [nativeTools, setNativeTools] = useState<Record<PhysicalToolName, PhysicalToolInfo> | null>(null);
+  const [nativeBusy, setNativeBusy] = useState<PhysicalToolName | null>(null);
+  const [nativeResult, setNativeResult] = useState<RunPhysicalToolResult | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void backend()
+      .then((b) => b.detectPhysicalTools())
+      .then((t) => { if (active) setNativeTools(t); })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
+
+  const runNativeDigital = async (tool: "yosys" | "openroad") => {
+    if (!pdk) return;
+    setNativeBusy(tool);
+    try {
+      const res = await (await backend()).runPhysicalTool({
+        tool,
+        action: "synth",
+        pdkId: pdk.id,
+        cellName: result?.module ?? "top",
+        verilog: source,
+      });
+      setNativeResult(res);
+      actions.toast(res.ok ? `${tool} finished` : `${tool}: ${res.available ? "failed" : "not installed"}`);
+    } catch (e) {
+      setNativeResult({ ok: false, tool, available: false, findings: [], log: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setNativeBusy(null);
+    }
+  };
 
   const offered = useMemo(() => (pdk ? Object.fromEntries(SHUTTLE_TEMPLATES.map((t) => [t.id, shuttleOffered(t, pdk)])) : {}), [pdk]);
 
@@ -143,6 +175,32 @@ export function DigitalWorkspace({ onBack }: { onBack?: () => void }) {
                 <details className="si-details"><summary>{result.warnings.length} warning{result.warnings.length > 1 ? "s" : ""}</summary>{result.warnings.map((w, i) => <div key={i} className="muted small">{w}</div>)}</details>
               )}
               <details className="si-details"><summary>Flow log</summary>{result.log.map((l, i) => <div key={i} className="small">{l}</div>)}</details>
+              <div className="si-group-head">Native RTL-to-GDS tools</div>
+              <div className="si-bar">
+                {(["yosys", "openroad"] as const).map((t) => {
+                  const info = nativeTools?.[t];
+                  return (
+                    <button
+                      key={t}
+                      className="ghost small"
+                      disabled={nativeBusy !== null}
+                      title={info?.available ? `${info.path ?? t}${info.version ? ` (${info.version})` : ""}` : `${t} not detected on PATH`}
+                      onClick={() => void runNativeDigital(t)}
+                    >
+                      {nativeBusy === t ? "Running…" : t}
+                      {info ? (info.available ? " ✓" : " ·") : ""}
+                    </button>
+                  );
+                })}
+              </div>
+              {nativeResult && (
+                <div className="si-line">
+                  <span className={`si-badge ${nativeResult.ok ? "good" : nativeResult.available ? "bad" : ""}`}>
+                    {nativeResult.tool}: {nativeResult.ok ? "pass" : nativeResult.available ? "failed" : "not installed"}
+                  </span>
+                  {nativeResult.log && <details className="si-details"><summary>Native tool log</summary><pre className="si-pre">{nativeResult.log}</pre></details>}
+                </div>
+              )}
             </div>
           </aside>
         )}

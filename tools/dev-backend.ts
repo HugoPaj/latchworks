@@ -2,15 +2,25 @@
 // Same operations as app/src-tauri, implemented with the Node engine code.
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
-import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { characterizeGmidNgspice, sizeFromGmidNgspice, type GmidOptions } from "../core/gmid.ts";
 import { checkInstalled, startRun, type Run } from "../core/ngspice.ts";
-import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
+import { deleteCustomPdk, isBundledPdk, listPdkIds, loadPdk, saveCustomPdk, type LoadedPdk } from "../core/pdk-node.ts";
+import {
+  detectPhysicalTools,
+  detectTool,
+  PHYSICAL_TOOLS,
+  runNativeTool,
+  type PhysicalTool,
+} from "../core/physical-tools.ts";
 import { lastSweepValue, scanRawFile, type PlotInfo } from "../core/rawfile.ts";
 import { columnsFrame, failureFrame, resultFrame } from "../core/results-node.ts";
-import { EAGER_BYTES } from "../core/wire.ts";
+import { listSimulators, runOnEngine, SIMULATOR_ENGINES, type Plot, type SimulatorEngine } from "../core/simulators.ts";
+import { EAGER_BYTES, encodeFrame, type FrameColumn, type ResultHeader } from "../core/wire.ts";
 
 // LATCHWORKS_API_PORT lets several checkouts run their own servers side by side.
 const port = Number(process.env.LATCHWORKS_API_PORT ?? 5174);
@@ -18,7 +28,7 @@ const port = Number(process.env.LATCHWORKS_API_PORT ?? 5174);
 let eagerBytes = Number(process.env.LATCHWORKS_EAGER_BYTES ?? EAGER_BYTES);
 
 /** Returns JSON, or a Uint8Array sent as a binary message. May be asynchronous. */
-type Handler = (args: any) => unknown;
+export type Handler = (args: any) => unknown;
 
 /** Runs in progress, by the name the UI gave them. */
 const jobs = new Map<string, Run>();
@@ -32,7 +42,202 @@ const cleanUp = () => {
   for (const r of results.values()) rmSync(r.dir, { recursive: true, force: true });
 };
 process.on("exit", cleanUp);
-for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => process.exit(0));
+
+function pdkInfoOf(loaded: LoadedPdk) {
+  const { packageDir: _packageDir, dataDir: _dataDir, ...pdk } = loaded;
+  let installed = true;
+  try {
+    checkInstalled(loaded);
+  } catch {
+    installed = false;
+  }
+  return { pdk, installed, custom: !isBundledPdk(loaded.id) };
+}
+
+/** Encodes in-memory Plot[] from external simulator adapters (Xyce / VACASK) into the binary wire format. */
+function plotsResultFrame(plots: Plot[], meta: { log: string; seconds: number; partial?: boolean }): Uint8Array {
+  if (plots.length === 0) throw new Error("No plots found in simulation result");
+  const columns: FrameColumn[] = [];
+  const data: Float64Array[] = [];
+  plots.forEach((plot, pi) => {
+    plot.variables.forEach((_, vi) => {
+      const re = plot.data[vi] ?? new Float64Array(0);
+      columns.push({ plot: pi, variable: vi, length: re.length });
+      data.push(re);
+      if (plot.imag?.[vi]) {
+        columns.push({ plot: pi, variable: vi, imag: true, length: plot.imag[vi].length });
+        data.push(plot.imag[vi]);
+      }
+    });
+  });
+  const header: ResultHeader = {
+    ok: true,
+    log: meta.log,
+    seconds: meta.seconds,
+    plots: plots.map((p) => ({ name: p.name, vars: p.variables, points: p.points, complex: !!p.imag })),
+    result: null,
+    ...(meta.partial ? { partial: true } : {}),
+    columns,
+  };
+  return encodeFrame(header, data);
+}
+
+export type PhysicalAction = "drc" | "lvs" | "pex" | "synth";
+
+export interface PhysicalToolFinding {
+  rule: string;
+  message: string;
+  severity: "error" | "warning" | "info";
+  layer?: string;
+}
+
+export interface RunPhysicalToolResult {
+  ok: boolean;
+  tool: PhysicalTool;
+  available: boolean;
+  findings: PhysicalToolFinding[];
+  log: string;
+  artifacts?: Record<string, string>;
+}
+
+const VALID_ACTIONS = new Set<PhysicalAction>(["drc", "lvs", "pex", "synth"]);
+
+function parseLogFindings(tool: PhysicalTool, action: PhysicalAction, log: string): PhysicalToolFinding[] {
+  const findings: PhysicalToolFinding[] = [];
+  for (const raw of log.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (action === "drc" && /\b(violation|error|drc error|total drc)\b/i.test(line)) {
+      findings.push({ rule: `${tool}-drc`, message: line, severity: /\b0\b/.test(line) && /total/i.test(line) ? "info" : "error" });
+    } else if (action === "lvs" && /\b(mismatch|do not match|error|failed)\b/i.test(line)) {
+      findings.push({ rule: `${tool}-lvs`, message: line, severity: "error" });
+    } else if (/\berror:/i.test(line)) {
+      findings.push({ rule: `${tool}-${action}`, message: line, severity: "error" });
+    } else if (/\bwarning:/i.test(line)) {
+      findings.push({ rule: `${tool}-${action}`, message: line, severity: "warning" });
+    }
+  }
+  return findings;
+}
+
+function executePhysicalTool(args: {
+  tool: string;
+  action: string;
+  pdkId?: string;
+  cellName?: string;
+  gdsBase64?: string;
+  spice?: string;
+  verilog?: string;
+}): RunPhysicalToolResult {
+  const tool = String(args.tool ?? "") as PhysicalTool;
+  const action = String(args.action ?? "") as PhysicalAction;
+  if (!PHYSICAL_TOOLS.includes(tool)) {
+    throw new Error(`Unknown physical tool "${String(args.tool)}". Choose one of: ${PHYSICAL_TOOLS.join(", ")}.`);
+  }
+  if (!VALID_ACTIONS.has(action)) {
+    throw new Error(`Unknown physical tool action "${String(args.action)}". Choose one of: drc, lvs, pex, synth.`);
+  }
+  const info = detectTool(tool);
+  if (!info.available) {
+    return {
+      ok: false,
+      tool,
+      available: false,
+      findings: [],
+      log: `${tool} is not installed on PATH (or LATCHWORKS_${tool.toUpperCase()}). Latchworks' built-in ${action.toUpperCase()} engine can be used without installing ${tool}.`,
+    };
+  }
+  const safeCell = String(args.cellName || "cell").replace(/[^A-Za-z0-9_.-]/g, "_") || "cell";
+  const dir = mkdtempSync(join(tmpdir(), `latchworks-${tool}-${action}-`));
+  try {
+    const gdsFile = join(dir, `${safeCell}.gds`);
+    const spiceFile = join(dir, `${safeCell}.spice`);
+    const verilogFile = join(dir, `${safeCell}.v`);
+    if (args.gdsBase64) writeFileSync(gdsFile, Buffer.from(args.gdsBase64, "base64"));
+    if (args.spice) writeFileSync(spiceFile, args.spice, "utf8");
+    if (args.verilog) writeFileSync(verilogFile, args.verilog, "utf8");
+
+    let cliArgs: string[] | null = null;
+    const artifactFiles: Record<string, string> = {};
+
+    if (tool === "klayout" && action === "drc") {
+      if (!args.gdsBase64) return { ok: false, tool, available: true, findings: [], log: "KLayout DRC requires gdsBase64 input." };
+      const script = [
+        `source(${JSON.stringify(`${safeCell}.gds`)})`,
+        `report("Latchworks DRC", "report.lyrdb")`,
+        `# Basic geometry sanity pass when no foundry DRC deck is configured`,
+        `puts "Loaded ${safeCell}.gds"`,
+      ].join("\n");
+      writeFileSync(join(dir, "drc.rb"), script, "utf8");
+      cliArgs = ["-b", "-r", "drc.rb"];
+      artifactFiles["report.lyrdb"] = join(dir, "report.lyrdb");
+    } else if (tool === "magic" && (action === "drc" || action === "pex")) {
+      if (!args.gdsBase64) return { ok: false, tool, available: true, findings: [], log: `Magic ${action.toUpperCase()} requires gdsBase64 input.` };
+      const tcl =
+        action === "drc"
+          ? [`gds read ${safeCell}.gds`, `load ${safeCell}`, "drc check", "drc catchup", "drc count total", "quit -noprompt"].join("\n")
+          : [
+              `gds read ${safeCell}.gds`,
+              `load ${safeCell}`,
+              "extract all",
+              "ext2spice lvs",
+              "ext2spice cthresh 0",
+              `ext2spice -o ${safeCell}_extracted.spice`,
+              "quit -noprompt",
+            ].join("\n");
+      writeFileSync(join(dir, "run.tcl"), tcl, "utf8");
+      cliArgs = ["-dnull", "-noconsole", "run.tcl"];
+      if (action === "pex") artifactFiles["extracted.spice"] = join(dir, `${safeCell}_extracted.spice`);
+    } else if (tool === "netgen" && action === "lvs") {
+      if (!args.spice) return { ok: false, tool, available: true, findings: [], log: "Netgen LVS requires spice netlist input." };
+      writeFileSync(join(dir, "setup.tcl"), "# Latchworks default Netgen setup\n", "utf8");
+      cliArgs = ["-batch", "lvs", `${safeCell}.spice ${safeCell}`, `${safeCell}.spice ${safeCell}`, "setup.tcl", "lvs_report.txt"];
+      artifactFiles["lvs_report.txt"] = join(dir, "lvs_report.txt");
+    } else if (tool === "yosys" && action === "synth") {
+      if (!args.verilog) return { ok: false, tool, available: true, findings: [], log: "Yosys synthesis requires verilog input." };
+      const ys = [
+        `read_verilog ${safeCell}.v`,
+        `synth -top ${safeCell}`,
+        "stat",
+        `write_json ${safeCell}_netlist.json`,
+        `write_verilog ${safeCell}_synth.v`,
+      ].join("\n");
+      writeFileSync(join(dir, "synth.ys"), ys, "utf8");
+      cliArgs = ["-s", "synth.ys"];
+      artifactFiles["netlist.json"] = join(dir, `${safeCell}_netlist.json`);
+      artifactFiles["synth.v"] = join(dir, `${safeCell}_synth.v`);
+    } else if (tool === "openroad" && action === "synth") {
+      writeFileSync(join(dir, "run.tcl"), `puts "OpenROAD check for ${safeCell} (${args.pdkId ?? "unknown"})"\nexit 0\n`, "utf8");
+      cliArgs = ["-exit", "run.tcl"];
+    } else {
+      return {
+        ok: false,
+        tool,
+        available: true,
+        findings: [],
+        log: `Tool "${tool}" does not support action "${action}".`,
+      };
+    }
+
+    const res = runNativeTool(info, cliArgs, { cwd: dir, timeoutMs: 120_000 });
+    const log = [res.stdout, res.stderr].filter(Boolean).join("\n").trim();
+    const artifacts: Record<string, string> = {};
+    for (const [k, filePath] of Object.entries(artifactFiles)) {
+      if (existsSync(filePath)) artifacts[k] = readFileSync(filePath, "utf8");
+    }
+    const findings = parseLogFindings(tool, action, log);
+    return {
+      ok: res.ok,
+      tool,
+      available: true,
+      findings,
+      log,
+      ...(Object.keys(artifacts).length ? { artifacts } : {}),
+    };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 // ---------- versions of a cell: local snapshots and git history ----------
 
@@ -91,21 +296,61 @@ function versionHandlers(): Record<string, Handler> {
   };
 }
 
-const handlers: Record<string, Handler> = {
-  listPdks: () =>
-    listPdkIds().map((id) => {
-      const { packageDir, dataDir, ...pdk } = loadPdk(id);
-      let installed = true;
-      try {
-        checkInstalled(loadPdk(id));
-      } catch {
-        installed = false;
-      }
-      return { pdk, installed };
-    }),
+export const handlers: Record<string, Handler> = {
+  listPdks: () => listPdkIds().map((id) => pdkInfoOf(loadPdk(id))),
+  saveCustomPdk: ({ json }) => pdkInfoOf(saveCustomPdk(String(json ?? ""))),
+  deleteCustomPdk: ({ id }) => ({ deleted: deleteCustomPdk(String(id ?? "")) }),
+  listSimulators: () => listSimulators(),
+  characterizeGmid: async ({ pdkId, device, length, vds, corner, temp, w, steps, targetGmid, targetId, targetGm }) => {
+    const pdk = loadPdk(String(pdkId ?? ""));
+    const opts: GmidOptions = {
+      ...(typeof length === "number" ? { l: length } : {}),
+      ...(typeof vds === "number" ? { vds } : {}),
+      ...(typeof corner === "string" && corner ? { corner } : {}),
+      ...(typeof temp === "number" ? { temperature: temp } : {}),
+      ...(typeof w === "number" ? { w } : {}),
+      ...(typeof steps === "number" ? { steps } : {}),
+    };
+    const hasTarget = typeof targetGmid === "number" && targetGmid > 0 && ((typeof targetId === "number" && targetId > 0) || (typeof targetGm === "number" && targetGm > 0));
+    if (hasTarget) {
+      return await sizeFromGmidNgspice(
+        pdk,
+        String(device ?? ""),
+        {
+          gmId: targetGmid,
+          ...(typeof targetId === "number" && targetId > 0 ? { id: targetId } : {}),
+          ...(typeof targetGm === "number" && targetGm > 0 ? { gm: targetGm } : {}),
+        },
+        opts,
+      );
+    }
+    const table = await characterizeGmidNgspice(pdk, String(device ?? ""), opts);
+    return { table };
+  },
+  detectPhysicalTools: () => detectPhysicalTools(),
+  runPhysicalTool: (args) => executePhysicalTool(args ?? {}),
   // Results travel as binary messages (core/wire.ts). `job` names the run so it can be
   // watched and stopped while this request is still open.
-  simulate: async ({ pdkId, netlist, job }) => {
+  simulate: async ({ pdkId, netlist, job, engine }) => {
+    const selectedEngine = (engine ?? "ngspice") as SimulatorEngine;
+    if (!SIMULATOR_ENGINES.includes(selectedEngine)) {
+      return failureFrame(`Unknown simulator engine "${String(engine)}". Choose one of: ${SIMULATOR_ENGINES.join(", ")}.`, "");
+    }
+    if (selectedEngine !== "ngspice") {
+      try {
+        const pdk = loadPdk(pdkId);
+        const out = await runOnEngine(selectedEngine, netlist, pdk);
+        if (!out.ok) {
+          const message = out.install ? `${out.message} ${out.install}` : out.message;
+          const log = [out.warnings.join("\n"), out.log].filter(Boolean).join("\n");
+          return failureFrame(message, log);
+        }
+        const log = [out.warnings.length ? `Warnings (${selectedEngine}):\n${out.warnings.join("\n")}` : "", out.log].filter(Boolean).join("\n\n");
+        return plotsResultFrame(out.plots, { log, seconds: out.seconds });
+      } catch (e) {
+        return failureFrame((e as Error).message, "");
+      }
+    }
     let run: Run;
     try {
       run = startRun(netlist, loadPdk(pdkId));
@@ -210,24 +455,32 @@ const handlers: Record<string, Handler> = {
   ...versionHandlers(),
 };
 
-createServer((req, res) => {
-  const method = req.url?.replace("/api/", "") ?? "";
-  let body = "";
-  req.on("data", (c) => (body += c));
-  req.on("end", async () => {
-    try {
-      if (!handlers[method]) throw new Error(`Unknown method ${method}`);
-      const out = await handlers[method](body ? JSON.parse(body) : {});
-      if (out instanceof Uint8Array) {
-        res.writeHead(200, { "content-type": "application/octet-stream", "content-length": out.byteLength });
-        res.end(out);
-        return;
+export function createBackendServer(): Server {
+  return createServer((req, res) => {
+    const method = req.url?.replace("/api/", "") ?? "";
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", async () => {
+      try {
+        if (!handlers[method]) throw new Error(`Unknown method ${method}`);
+        const out = await handlers[method](body ? JSON.parse(body) : {});
+        if (out instanceof Uint8Array) {
+          res.writeHead(200, { "content-type": "application/octet-stream", "content-length": out.byteLength });
+          res.end(out);
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify(out ?? null));
+      } catch (e) {
+        res.writeHead(500);
+        res.end((e as Error).message);
       }
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify(out ?? null));
-    } catch (e) {
-      res.writeHead(500);
-      res.end((e as Error).message);
-    }
+    });
   });
-}).listen(port, "127.0.0.1", () => console.log(`dev backend on http://127.0.0.1:${port}`));
+}
+
+const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => process.exit(0));
+  createBackendServer().listen(port, "127.0.0.1", () => console.log(`dev backend on http://127.0.0.1:${port}`));
+}

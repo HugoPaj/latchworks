@@ -3,16 +3,15 @@
 // starts as an instant EKV estimate and can be replaced by a real ngspice characterisation
 // with the PDK's own models.
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   buildAnalyticalGmidTable,
-  buildGmidBench,
   clampParam,
-  gmidTableFromPlot,
   inversionRegion,
   mosDevices,
   sizeFromGmid,
   usableBranch,
+  type GmidSizing,
   type GmidTable,
 } from "../../../core/gmid.ts";
 import type { Pdk, PdkDevice } from "../../../core/pdk.ts";
@@ -22,6 +21,22 @@ import { actions, derived, useApp } from "../store.ts";
 import { eng } from "./format.ts";
 
 const REGION_LABEL = { weak: "weak inversion", moderate: "moderate inversion", strong: "strong inversion" } as const;
+
+/** In-memory cache of live ngspice gm/ID tables keyed by (pdkId, device, length, vds, corner). */
+const gmidTableCache = new Map<string, GmidTable>();
+const MAX_GMID_CACHE = 64;
+
+function gmidCacheKey(pdkId: string, device: string, length: number, vds: number, corner: string): string {
+  return `${pdkId}|${device}|${length.toPrecision(6)}|${vds.toPrecision(4)}|${corner}`;
+}
+
+function cacheGmidTable(key: string, table: GmidTable) {
+  if (gmidTableCache.size >= MAX_GMID_CACHE) {
+    const first = gmidTableCache.keys().next().value;
+    if (first !== undefined) gmidTableCache.delete(first);
+  }
+  gmidTableCache.set(key, table);
+}
 
 function lengthLimits(dev: PdkDevice): { min: number; max: number } {
   const l = dev.params.l;
@@ -90,21 +105,111 @@ export function GmidAssistantBody(props: { onClose?: () => void } = {}) {
   const [deviceId, setDeviceId] = useState<string>(() => selected?.device ?? pdk?.defaultDevices.nmos ?? devices[0]?.id ?? "");
   const dev = devices.find((x) => x.id === deviceId) ?? devices[0];
   const limits = dev ? lengthLimits(dev) : { min: 0.15, max: 10 };
+  const devVdd = pdk && dev ? (pdk.supplies[dev.supply]?.nominal ?? pdk.supplies[pdk.defaultSupply].nominal) : 1.8;
+  const defaultVds = Number((devVdd / 2).toPrecision(3));
   const [l, setL] = useState<number>(() => selected?.params?.l ?? Math.max(limits.min, Math.min(limits.max, 2 * limits.min)));
+  const [vds, setVds] = useState<number>(defaultVds);
   const [gmId, setGmId] = useState(15);
   const [mode, setMode] = useState<"id" | "gm">("id");
   const [value, setValue] = useState(10); // µA or µS
   const [table, setTable] = useState<GmidTable | null>(null);
+  const [verifiedSizing, setVerifiedSizing] = useState<GmidSizing | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [fallbackNote, setFallbackNote] = useState<string | null>(null);
+  const reqSeq = useRef(0);
+
+  useEffect(() => {
+    setVds(defaultVds);
+  }, [dev?.id, defaultVds]);
 
   const lUsed = dev ? clampParam(dev.params.l, l) : l;
-  // The instant estimate follows the device and length; a characterisation replaces it until either changes.
-  const analytical = useMemo(() => (pdk && dev ? buildAnalyticalGmidTable(pdk, dev.id, lUsed) : null), [pdk, dev, lUsed]);
-  useEffect(() => setTable(null), [deviceId, lUsed]);
+  const vdsUsed = Math.min(devVdd, Math.max(0.05, Number.isFinite(vds) ? vds : defaultVds));
+  const corner = d?.env.project.corner ?? pdk?.simulator.ngspice.defaultCorner ?? "tt";
+  const cacheKey = pdk && dev ? gmidCacheKey(pdk.id, dev.id, lUsed, vdsUsed, corner) : "";
+
+  // Analytical EKV estimate is always ready immediately and acts as an automatic graceful fallback.
+  const analytical = useMemo(() => (pdk && dev ? buildAnalyticalGmidTable(pdk, dev.id, lUsed, { vds: vdsUsed }) : null), [pdk, dev, lUsed, vdsUsed]);
+
+  const runCharacterize = useCallback(
+    async (opts: { force?: boolean; refine?: boolean } = {}) => {
+      if (!pdk || !dev) return;
+      const key = gmidCacheKey(pdk.id, dev.id, lUsed, vdsUsed, corner);
+      if (!opts.force && !opts.refine) {
+        const cached = gmidTableCache.get(key);
+        if (cached) {
+          setTable(cached);
+          setVerifiedSizing(null);
+          setFallbackNote(null);
+          return;
+        }
+      }
+      const seq = ++reqSeq.current;
+      setBusy(true);
+      setFallbackNote(null);
+      try {
+        const api = await backend();
+        const res = await api.characterizeGmid({
+          pdkId: pdk.id,
+          device: dev.id,
+          length: lUsed,
+          vds: vdsUsed,
+          corner,
+          ...(opts.refine ? { targetGmid: gmId, ...(mode === "id" ? { targetId: value * 1e-6 } : { targetGm: value * 1e-6 }) } : {}),
+        });
+        if (seq !== reqSeq.current) return;
+        if (!res?.table) {
+          setTable(null);
+          setVerifiedSizing(null);
+          setFallbackNote("Backend live ngspice characterization is unavailable; using EKV analytical fallback.");
+          return;
+        }
+        cacheGmidTable(key, res.table);
+        setTable(res.table);
+        setVerifiedSizing(res.sizing ?? null);
+      } catch (e) {
+        if (seq !== reqSeq.current) return;
+        setTable(null);
+        setVerifiedSizing(null);
+        setFallbackNote(`Live ngspice unavailable (${(e as Error).message}); using analytical fallback.`);
+      } finally {
+        if (seq === reqSeq.current) setBusy(false);
+      }
+    },
+    [pdk, dev, lUsed, vdsUsed, corner, gmId, mode, value],
+  );
+
+  // Load cached live ngspice table immediately when device/L/VDS/corner changes, or auto-characterize cleanly.
+  useEffect(() => {
+    setVerifiedSizing(null);
+    if (!cacheKey) {
+      setTable(null);
+      return;
+    }
+    const cached = gmidTableCache.get(cacheKey);
+    if (cached) {
+      setTable(cached);
+      setFallbackNote(null);
+      return;
+    }
+    setTable(null);
+    const timer = setTimeout(() => {
+      void runCharacterize();
+    }, 220);
+    return () => {
+      clearTimeout(timer);
+      reqSeq.current++;
+    };
+  }, [cacheKey]);
+
   const active = table ?? analytical;
+  const isLive = active?.source === "ngspice";
 
   const sizing = useMemo(() => {
+    if (verifiedSizing && isLive && Math.abs(verifiedSizing.gmId - gmId) < 0.05) {
+      const targetVal = value * 1e-6;
+      const matchesTarget = mode === "id" ? Math.abs(verifiedSizing.id - targetVal) / Math.max(targetVal, 1e-12) < 0.05 : Math.abs(verifiedSizing.gm - targetVal) / Math.max(targetVal, 1e-12) < 0.05;
+      if (matchesTarget) return verifiedSizing;
+    }
     if (!active || !pdk) return null;
     try {
       const target = mode === "id" ? { gmId, id: value * 1e-6 } : { gmId, gm: value * 1e-6 };
@@ -112,41 +217,10 @@ export function GmidAssistantBody(props: { onClose?: () => void } = {}) {
     } catch (e) {
       return { error: (e as Error).message };
     }
-  }, [active, pdk, gmId, mode, value]);
+  }, [active, pdk, gmId, mode, value, verifiedSizing, isLive]);
 
   if (!d || !pdk) return <p className="muted">Open a project first.</p>;
   if (!dev) return <p className="muted">{pdk.manifest.name} has no MOS transistors to size.</p>;
-
-  const characterize = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      const api = await backend();
-      const runAt = async (w?: number) => {
-        const bench = buildGmidBench(pdk, dev.id, { l: lUsed, ...(w ? { w } : {}), corner: d.env.project.corner });
-        const out = await api.simulate(pdk.id, bench.netlist);
-        if (!out.ok) throw new Error(out.message);
-        const dc = out.plots.find((p) => p.name.toLowerCase().startsWith("dc")) ?? out.plots[0];
-        return { bench, table: gmidTableFromPlot(pdk, dev.id, bench, dc) };
-      };
-      let { bench, table: tbl } = await runAt();
-      // Refine once at the solved device width so narrow-width effects match ngspice within ~2 %.
-      try {
-        const target = mode === "id" ? { gmId, id: value * 1e-6 } : { gmId, gm: value * 1e-6 };
-        const est = sizeFromGmid(tbl, target, pdk);
-        if (Math.abs(est.w - bench.w) / Math.max(bench.w, 1e-6) > 0.25) {
-          tbl = (await runAt(est.w)).table;
-        }
-      } catch {
-        // Keep the initial characterisation table if target is out of range.
-      }
-      setTable(tbl);
-    } catch (e) {
-      setError(`Characterisation failed: ${(e as Error).message}`);
-    } finally {
-      setBusy(false);
-    }
-  };
 
   const branch = active ? usableBranch(active) : [];
   const ok = sizing && !("error" in sizing) ? sizing : null;
@@ -167,7 +241,7 @@ export function GmidAssistantBody(props: { onClose?: () => void } = {}) {
 
   return (
     <div className="gmid-assistant">
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: "0 12px" }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "0 12px" }}>
         <label className="field">
           <span className="field-label">Transistor</span>
           <span className="field-input">
@@ -185,6 +259,14 @@ export function GmidAssistantBody(props: { onClose?: () => void } = {}) {
             <span className="unit">µm</span>
           </span>
           <span className="field-note">{limits.min} to {limits.max} µm{lUsed !== l ? ` (uses ${lUsed})` : ""}</span>
+        </label>
+        <label className="field">
+          <span className="field-label">Drain bias V<sub>DS</sub></span>
+          <span className="field-input">
+            <input type="number" min={0.05} max={devVdd} step={0.05} value={vds} onChange={(e) => setVds(Number(e.target.value) || defaultVds)} />
+            <span className="unit">V</span>
+          </span>
+          <span className="field-note">0.05 to {devVdd} V</span>
         </label>
       </div>
 
@@ -213,13 +295,31 @@ export function GmidAssistantBody(props: { onClose?: () => void } = {}) {
         </label>
       </div>
 
-      <div className="row-between" style={{ marginTop: 10 }}>
-        <span className="muted small">
-          {active?.source === "ngspice" ? `Characterised with ngspice (${active.corner}, VDS = ${active.vds} V)` : "Instant EKV estimate — characterise for the PDK's real models"}
+      <div className="row-between" style={{ marginTop: 10, gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <span
+            style={{
+              fontSize: 11,
+              fontWeight: 650,
+              padding: "2px 8px",
+              borderRadius: 999,
+              background: isLive ? "rgba(16, 185, 129, 0.16)" : "var(--warn-soft)",
+              color: isLive ? "#10b981" : "var(--warn)",
+            }}
+          >
+            {busy ? "Characterising…" : isLive ? "Live ngspice" : "Analytical fallback"}
+          </span>
+          <span className="muted small">
+            {isLive
+              ? `Corner ${active.corner}, VDS = ${active.vds} V, Wref = ${active.wRef} µm`
+              : "EKV analytical estimate"}
+          </span>
         </span>
-        <button className="ghost small" disabled={busy} onClick={() => void characterize()}>{busy ? "Characterising…" : "Characterise with ngspice"}</button>
+        <button className="ghost small" disabled={busy} onClick={() => void runCharacterize({ force: true, refine: true })}>
+          {busy ? "Characterising…" : isLive ? "Refine with ngspice" : "Characterise with ngspice"}
+        </button>
       </div>
-      {error && <p className="form-error">{error}</p>}
+      {fallbackNote && <p className="muted small" style={{ marginTop: 4 }}>{fallbackNote}</p>}
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 10, marginTop: 8 }}>
         <MiniPlot title="gm/ID vs ID/W" xs={branch.map((p) => p.idPerW)} ys={branch.map((p) => p.gmId)} xLabel="ID/W (A/µm)" yLabel="gm/ID (1/V)" logX marker={ok ? { x: ok.idPerW, y: ok.gmId } : null} />

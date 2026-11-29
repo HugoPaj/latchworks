@@ -1,9 +1,13 @@
-// Node-only: locating and loading PDK packages and their installed data.
+// Node-only: locating, loading and persisting PDK packages and their installed data.
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import type { Pdk, PdkPlugin } from "./pdk.ts";
+import { validateCustomPdk } from "./pdk-migrate.ts";
+
+const BUNDLED_PDK_IDS = ["sky130", "gf180mcu", "ihp-sg13g2"] as const;
+const SAFE_PDK_ID = /^[a-z0-9][a-z0-9._-]*$/;
 
 export interface LoadedPdk extends Pdk {
   /** Folder holding pdk.json. */
@@ -24,17 +28,98 @@ export function pdksDir(): string {
   return resolve(import.meta.dirname, "..", "pdks");
 }
 
+export function customPdksDir(): string {
+  return resolve(process.env.LATCHWORKS_CUSTOM_PDKS_DIR || join(homedir(), ".latchworks", "pdks"));
+}
+
+function assertSafePdkId(id: string): string {
+  if (typeof id !== "string" || !SAFE_PDK_ID.test(id) || id.includes("..") || id.includes("/") || id.includes("\\")) {
+    throw new Error(`Invalid PDK id "${String(id)}": use lower-case letters, digits, '.', '_' or '-', with no path separators.`);
+  }
+  return id;
+}
+
+function safeChildDir(root: string, id: string): string {
+  assertSafePdkId(id);
+  const base = resolve(root);
+  const target = resolve(base, id);
+  const rel = relative(base, target);
+  if (!rel || rel.startsWith("..") || rel.includes("/") || rel.includes("\\")) {
+    throw new Error(`Invalid PDK id "${id}": path escapes PDKs directory.`);
+  }
+  return target;
+}
+
+export function isBundledPdk(id: string): boolean {
+  if (!SAFE_PDK_ID.test(id)) return false;
+  return (BUNDLED_PDK_IDS as readonly string[]).includes(id) || existsSync(join(pdksDir(), id, "pdk.json"));
+}
+
+export function listCustomPdkIds(): string[] {
+  const dir = customPdksDir();
+  if (!existsSync(dir)) return [];
+  const out: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const id = entry.name;
+    if (!SAFE_PDK_ID.test(id) || id.includes("..") || isBundledPdk(id)) continue;
+    const file = join(dir, id, "pdk.json");
+    if (!existsSync(file)) continue;
+    try {
+      const checked = validateCustomPdk(readFileSync(file, "utf8"));
+      if (checked.ok && checked.pdk.id === id) out.push(id);
+    } catch {
+      // Ignore malformed custom PDKs so one broken file never breaks the app.
+    }
+  }
+  return out.sort();
+}
+
 export function listPdkIds(): string[] {
-  return ["sky130", "gf180mcu", "ihp-sg13g2"].filter((d) => existsSync(join(pdksDir(), d, "pdk.json")));
+  const bundled = BUNDLED_PDK_IDS.filter((d) => existsSync(join(pdksDir(), d, "pdk.json")));
+  return [...bundled, ...listCustomPdkIds()];
 }
 
 export function loadPdk(id: string): LoadedPdk {
-  const packageDir = join(pdksDir(), id);
-  const file = join(packageDir, "pdk.json");
-  if (!existsSync(file)) throw new Error(`No PDK package named "${id}" (looked for ${file})`);
-  const pdk = JSON.parse(readFileSync(file, "utf8")) as Pdk;
-  if (pdk.id !== id) throw new Error(`PDK package folder "${id}" declares id "${pdk.id}"`);
-  return { ...pdk, packageDir, dataDir: join(cacheRoot(), "pdks", pdk.id, pdk.version) };
+  assertSafePdkId(id);
+  const bundledDir = safeChildDir(pdksDir(), id);
+  const bundledFile = join(bundledDir, "pdk.json");
+  if (existsSync(bundledFile)) {
+    const pdk = JSON.parse(readFileSync(bundledFile, "utf8")) as Pdk;
+    if (pdk.id !== id) throw new Error(`PDK package folder "${id}" declares id "${pdk.id}"`);
+    return { ...pdk, packageDir: bundledDir, dataDir: join(cacheRoot(), "pdks", pdk.id, pdk.version) };
+  }
+  const customDir = safeChildDir(customPdksDir(), id);
+  const customFile = join(customDir, "pdk.json");
+  if (existsSync(customFile)) {
+    const checked = validateCustomPdk(readFileSync(customFile, "utf8"));
+    if (!checked.ok) throw new Error(`Custom PDK "${id}" is invalid: ${checked.errors.join("; ")}`);
+    if (checked.pdk.id !== id) throw new Error(`Custom PDK folder "${id}" declares id "${checked.pdk.id}"`);
+    return { ...checked.pdk, packageDir: customDir, dataDir: join(cacheRoot(), "pdks", checked.pdk.id, checked.pdk.version) };
+  }
+  throw new Error(`No PDK package named "${id}" (looked for ${bundledFile} and ${customFile})`);
+}
+
+/** Validates and persists a custom pdk.json into the custom PDKs directory so it survives reload. */
+export function saveCustomPdk(pdkJson: string): LoadedPdk {
+  const checked = validateCustomPdk(pdkJson);
+  if (!checked.ok) throw new Error(`Invalid custom PDK: ${checked.errors.join("; ")}`);
+  const id = assertSafePdkId(checked.pdk.id);
+  if (isBundledPdk(id)) throw new Error(`Cannot overwrite bundled PDK "${id}". Choose a different id.`);
+  const targetDir = safeChildDir(customPdksDir(), id);
+  mkdirSync(targetDir, { recursive: true });
+  writeFileSync(join(targetDir, "pdk.json"), JSON.stringify(checked.pdk, null, 2) + "\n", "utf8");
+  return loadPdk(id);
+}
+
+/** Deletes a persisted custom PDK by id. Refuses bundled PDKs and unsafe ids. */
+export function deleteCustomPdk(id: string): boolean {
+  assertSafePdkId(id);
+  if (isBundledPdk(id)) throw new Error(`Cannot delete bundled PDK "${id}".`);
+  const targetDir = safeChildDir(customPdksDir(), id);
+  if (!existsSync(targetDir)) return false;
+  rmSync(targetDir, { recursive: true, force: true });
+  return true;
 }
 
 export function modelsDir(pdk: LoadedPdk): string {

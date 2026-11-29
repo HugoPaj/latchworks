@@ -2,8 +2,20 @@
 // It draws straight from the store, outside React's render cycle, so editing stays smooth.
 
 import { useEffect, useRef } from "react";
+import { busWidth, isBusName } from "../../../core/bus.ts";
 import type { Net } from "../model/connectivity.ts";
 import { junctions } from "../model/connectivity.ts";
+import {
+  clearHighlight,
+  getCrossProbeState,
+  highlightDevice,
+  highlightNet,
+  isDeviceHighlighted,
+  isNetHighlighted,
+  requestPlotSignal,
+  subscribeCrossProbe,
+  useCrossProbe,
+} from "../model/crossprobe.ts";
 import { addWires, moveSelection } from "../model/edit.ts";
 import { drawPart, partBox, partPins, toWorld as partToWorld, type Box, type Colors, type Env } from "../model/symbols.ts";
 import { isElectrical, snap, type Cell, type Part, type Wire } from "../model/types.ts";
@@ -117,8 +129,105 @@ function wireOf(cell: Cell, id: string): Wire | undefined {
 /** Where the operating-point text of each device goes; worked out once per drawing, run and mode. */
 let annotationCache: { cell: Cell; view: OpView; mode: AnnotateMode; pdk: Env["pdk"]; list: Annotation[] } | null = null;
 
+interface BusRipper {
+  x: number;
+  y: number;
+  /** Unit direction of the tap wire leaving the bus. */
+  dx: number;
+  dy: number;
+}
+
+/**
+ * Detects bus ripper / tap points where a single-bit or sub-bus wire branches off a wider bus.
+ */
+function findBusRippers(cell: Cell, conn: { byWire: Map<string, Net> }): BusRipper[] {
+  const rippers: BusRipper[] = [];
+  const seen = new Set<string>();
+  const wireWidth = new Map<string, number>();
+
+  // Map each wire to its effective bus width (combining net width and local tap labels).
+  const labelsByPt = new Map<string, Part[]>();
+  for (const p of cell.parts) {
+    if ((p.kind === "label" || p.kind === "pin") && p.name) {
+      const k = `${p.x},${p.y}`;
+      const list = labelsByPt.get(k);
+      if (list) list.push(p);
+      else labelsByPt.set(k, [p]);
+    }
+  }
+
+  for (const wr of cell.wires) {
+    const net = conn.byWire.get(wr.id);
+    let w = net?.width ?? 1;
+    // If a wire endpoint sits on an explicit narrow bit-tap label (e.g. DATA[0] or A<2>), treat this branch as narrow.
+    const endLabs = [...(labelsByPt.get(`${wr.x1},${wr.y1}`) ?? []), ...(labelsByPt.get(`${wr.x2},${wr.y2}`) ?? [])];
+    if (endLabs.length) {
+      const explicitNarrow = endLabs
+        .map((p) => (isBusName(p.name) ? busWidth(p.name) : 1))
+        .filter((lw) => lw < w);
+      if (explicitNarrow.length) w = Math.min(...explicitNarrow);
+    }
+    wireWidth.set(wr.id, w);
+  }
+
+  const onSeg = (px: number, py: number, s: Wire) => {
+    if (s.x1 === s.x2 && px === s.x1 && py >= Math.min(s.y1, s.y2) && py <= Math.max(s.y1, s.y2)) return true;
+    if (s.y1 === s.y2 && py === s.y1 && px >= Math.min(s.x1, s.x2) && px <= Math.max(s.x1, s.x2)) return true;
+    return false;
+  };
+
+  const busWires = cell.wires.filter((wr) => (wireWidth.get(wr.id) ?? 1) > 1);
+  if (!busWires.length) return rippers;
+
+  const busEndCounts = new Map<string, number>();
+  for (const b of busWires) {
+    for (const [x, y] of [[b.x1, b.y1], [b.x2, b.y2]]) {
+      const k = `${x},${y}`;
+      busEndCounts.set(k, (busEndCounts.get(k) ?? 0) + 1);
+    }
+  }
+
+  for (const tap of cell.wires) {
+    const tw = wireWidth.get(tap.id) ?? 1;
+    for (const [ex, ey, ox, oy] of [
+      [tap.x1, tap.y1, tap.x2, tap.y2],
+      [tap.x2, tap.y2, tap.x1, tap.y1],
+    ]) {
+      const len = Math.hypot(ox - ex, oy - ey);
+      if (len < 1) continue;
+      const dx = (ox - ex) / len;
+      const dy = (oy - ey) / len;
+      for (const bus of busWires) {
+        if (bus.id === tap.id) continue;
+        const bw = wireWidth.get(bus.id) ?? 1;
+        if (!onSeg(ex, ey, bus)) continue;
+        // Branching off a wider bus, OR perpendicular T-tap from a bus trunk toward a bit/pin.
+        const isWiderBus = bw > tw;
+        const busHoriz = bus.y1 === bus.y2;
+        const tapHoriz = tap.y1 === tap.y2;
+        const isInteriorT =
+          busHoriz !== tapHoriz &&
+          !((ex === bus.x1 && ey === bus.y1) || (ex === bus.x2 && ey === bus.y2));
+        const farLabels = labelsByPt.get(`${ox},${oy}`) ?? [];
+        const farNarrow = farLabels.some((p) => busWidth(p.name) < bw);
+        if (isWiderBus || (isInteriorT && farNarrow)) {
+          const key = `${ex},${ey},${Math.round(dx)},${Math.round(dy)}`;
+          if (!seen.has(key)) {
+            seen.add(key);
+            rippers.push({ x: ex, y: ey, dx, dy });
+          }
+          break;
+        }
+      }
+    }
+  }
+  return rippers;
+}
+
 export function SchematicCanvas() {
   const ref = useRef<HTMLCanvasElement>(null);
+  // Subscribe React lifecycle to cross-probe state as well as imperative canvas redraws.
+  useCrossProbe();
 
   useEffect(() => {
     const canvas = ref.current!;
@@ -318,7 +427,10 @@ export function SchematicCanvas() {
       const inView = (x1: number, y1: number, x2: number, y2: number) => x2 >= vx1 && x1 <= vx2 && y2 >= vy1 && y1 <= vy2;
       const wireInView = (wr: Wire) => inView(Math.min(wr.x1, wr.x2), Math.min(wr.y1, wr.y2), Math.max(wr.x1, wr.x2), Math.max(wr.y1, wr.y2));
       // Plain wires go to the screen as one path; bus wires (>1 bit), selected and highlighted ones follow.
+      const cp = getCrossProbeState();
+      const haloColor = s.theme === "dark" ? "#38bdf8" : "#2563eb";
       const special: Wire[] = [];
+      const cpLitWires: Wire[] = [];
       const busWires: { wr: Wire; width: number }[] = [];
       const visible: Wire[] = [];
       ctx.strokeStyle = colors.wire;
@@ -328,6 +440,7 @@ export function SchematicCanvas() {
         if (!wireInView(wr)) continue;
         visible.push(wr);
         const net = dragging ? undefined : conn.byWire.get(wr.id);
+        if (net && isNetHighlighted(cp, net.name)) cpLitWires.push(wr);
         if (selWires.has(wr.id) || (net && net === hotNet)) {
           special.push(wr);
           continue;
@@ -340,33 +453,88 @@ export function SchematicCanvas() {
         ctx.lineTo(wr.x2, wr.y2);
       }
       ctx.stroke();
+
+      // Cross-probe glowing net halo
+      if (cpLitWires.length) {
+        ctx.save();
+        ctx.strokeStyle = haloColor;
+        ctx.shadowColor = haloColor;
+        ctx.shadowBlur = 10;
+        ctx.lineWidth = 4.2;
+        ctx.globalAlpha = 0.85;
+        ctx.beginPath();
+        for (const wr of cpLitWires) {
+          ctx.moveTo(wr.x1, wr.y1);
+          ctx.lineTo(wr.x2, wr.y2);
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
+
       if (busWires.length) {
         ctx.strokeStyle = colors.wire;
-        ctx.lineWidth = 2.8;
+        ctx.lineWidth = 3.2;
         ctx.beginPath();
         for (const { wr } of busWires) {
           ctx.moveTo(wr.x1, wr.y1);
           ctx.lineTo(wr.x2, wr.y2);
         }
         ctx.stroke();
-        // Draw diagonal bus-width slash on longer bus segments.
-        ctx.lineWidth = 1.2;
+        // Draw diagonal bus-width slash and bit-count tag on longer bus segments.
+        ctx.lineWidth = 1.3;
         ctx.beginPath();
         for (const { wr } of busWires) {
           if (Math.hypot(wr.x2 - wr.x1, wr.y2 - wr.y1) >= 40) {
             const mx = (wr.x1 + wr.x2) / 2;
             const my = (wr.y1 + wr.y2) / 2;
-            ctx.moveTo(mx - 4, my + 4);
-            ctx.lineTo(mx + 4, my - 4);
+            ctx.moveTo(mx - 4.5, my + 4.5);
+            ctx.lineTo(mx + 4.5, my - 4.5);
           }
         }
         ctx.stroke();
+        ctx.font = "600 8.5px Inter, system-ui, sans-serif";
+        ctx.fillStyle = colors.wire;
+        ctx.textAlign = "left";
+        ctx.textBaseline = "bottom";
+        for (const { wr, width } of busWires) {
+          if (Math.hypot(wr.x2 - wr.x1, wr.y2 - wr.y1) >= 60) {
+            const mx = (wr.x1 + wr.x2) / 2;
+            const my = (wr.y1 + wr.y2) / 2;
+            ctx.fillText(`${width}`, mx + 4, my - 3);
+          }
+        }
+        // Diagonal bus ripper / tap chevron markers where a single-bit or sub-bus branches off a wider bus.
+        const rippers = findBusRippers(cell, conn);
+        if (rippers.length) {
+          ctx.save();
+          ctx.strokeStyle = colors.wire;
+          ctx.lineWidth = 2.0;
+          ctx.beginPath();
+          for (const rp of rippers) {
+            if (!inView(rp.x, rp.y, rp.x, rp.y)) continue;
+            // Perpendicular to tap direction (along the bus axis)
+            const px = -rp.dy;
+            const py = rp.dx;
+            // Diagonal 45° ripper strut from the bus onto the tap wire
+            const ax = rp.x - px * 5;
+            const ay = rp.y - py * 5;
+            const bx = rp.x + rp.dx * 7;
+            const by = rp.y + rp.dy * 7;
+            ctx.moveTo(ax, ay);
+            ctx.lineTo(bx, by);
+            // Companion chevron tick
+            ctx.moveTo(rp.x + px * 5, rp.y + py * 5);
+            ctx.lineTo(bx, by);
+          }
+          ctx.stroke();
+          ctx.restore();
+        }
       }
       for (const wr of special) {
         const selected = selWires.has(wr.id);
         const net = dragging ? undefined : conn.byWire.get(wr.id);
         ctx.strokeStyle = selected ? colors.select : colors.wire;
-        ctx.lineWidth = (net && net.width > 1 ? 3.2 : selected ? 2.2 : 2.4);
+        ctx.lineWidth = (net && net.width > 1 ? 3.4 : selected ? 2.2 : 2.4);
         ctx.beginPath();
         ctx.moveTo(wr.x1, wr.y1);
         ctx.lineTo(wr.x2, wr.y2);
@@ -384,11 +552,25 @@ export function SchematicCanvas() {
 
       const wireAt = (p: { x: number; y: number }) =>
         cell.wires.some((w) => p.x >= Math.min(w.x1, w.x2) - 1 && p.x <= Math.max(w.x1, w.x2) + 1 && p.y >= Math.min(w.y1, w.y2) - 1 && p.y <= Math.max(w.y1, w.y2) + 1);
-      // Parts.
+      // Parts (with cross-probe glowing halo for highlighted devices).
       for (const part of cell.parts) {
         const b = boxOf(part, env);
         if (!inView(b.x1, b.y1, b.x2, b.y2)) continue;
-        drawPart(ctx, part, env, colors, selParts.has(part.id) ? colors.select : colors.ink, part.kind === "pin" && wireAt(partToWorld(part, part.dir === "out" ? 17 : -17, 0)));
+        const cpHit = isDeviceHighlighted(cp, part.name) || ((part.kind === "label" || part.kind === "pin") && isNetHighlighted(cp, part.name));
+        if (cpHit) {
+          ctx.save();
+          ctx.fillStyle = haloColor + "24";
+          ctx.strokeStyle = haloColor;
+          ctx.shadowColor = haloColor;
+          ctx.shadowBlur = 12;
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.roundRect(b.x1 - 6, b.y1 - 6, b.x2 - b.x1 + 12, b.y2 - b.y1 + 12, 6);
+          ctx.fill();
+          ctx.stroke();
+          ctx.restore();
+        }
+        drawPart(ctx, part, env, colors, selParts.has(part.id) ? colors.select : cpHit ? haloColor : colors.ink, part.kind === "pin" && wireAt(partToWorld(part, part.dir === "out" ? 17 : -17, 0)));
       }
 
       // Probe markers: a dot in the trace colour on each plotted net.
@@ -718,7 +900,8 @@ export function SchematicCanvas() {
             }
           }
           if (curVar) {
-            actions.toggleTrace(curVar);
+            highlightDevice(pin.part.name);
+            requestPlotSignal(curVar);
             return redraw();
           }
           if (e.shiftKey && !d.cell.sim.pinCurrents) {
@@ -728,8 +911,48 @@ export function SchematicCanvas() {
         }
         const wire = hitWire(d.cell, w.x, w.y, 6 / v.zoom);
         const net = pin ? d.conn.byPin.get(`${pin.part.id}.${pin.pin}`) : wire ? d.conn.byWire.get(wire.id) : undefined;
-        if (net) actions.probeNet(net.name);
+        if (net) {
+          highlightNet(net.name);
+          actions.probeNet(net.name);
+        }
         return redraw();
+      }
+
+      // Shift+click on a device pin/terminal or wire immediately cross-probes into Waveforms!
+      if (e.shiftKey && s.tool.type === "select") {
+        if (pin) {
+          let sig: string | null = null;
+          if (pin.part.kind === "vsource" || pin.part.kind === "iprobe" || pin.part.kind === "port") {
+            sig = `i(v${pin.part.name.toLowerCase()})`;
+          } else if (pin.part.kind === "device") {
+            const dev = d.env.pdk.devices.find((x) => x.id === pin.part.device);
+            const idx = dev ? dev.pins.findIndex((p) => p.name === pin.pin) : -1;
+            const pinCur = idx >= 0 ? `i(x${pin.part.name.toLowerCase()}:${idx + 1})` : null;
+            const vars = new Set(s.sim.plots.flatMap((p) => p.vars.map((v) => v.name.toLowerCase())));
+            if (pinCur && vars.has(pinCur)) sig = pinCur;
+            else {
+              const net = d.conn.byPin.get(`${pin.part.id}.${pin.pin}`);
+              sig = net && !net.isGround ? `v(${net.name})` : pinCur;
+            }
+          } else {
+            const net = d.conn.byPin.get(`${pin.part.id}.${pin.pin}`);
+            if (net && !net.isGround) sig = `v(${net.name})`;
+          }
+          if (sig) {
+            if (isElectrical(pin.part.kind) && pin.part.name) highlightDevice(pin.part.name);
+            requestPlotSignal(sig);
+            return redraw();
+          }
+        }
+        const shiftWire = hitWire(d.cell, w.x, w.y, 6 / v.zoom);
+        if (shiftWire && !hitPart(d.cell, d.env, w.x, w.y)) {
+          const net = d.conn.byWire.get(shiftWire.id);
+          if (net && !net.isGround) {
+            highlightNet(net.name);
+            requestPlotSignal(`v(${net.name})`);
+            return redraw();
+          }
+        }
       }
 
       const part = hitPart(d.cell, d.env, w.x, w.y);
@@ -743,10 +966,24 @@ export function SchematicCanvas() {
         } else if (!inSel) {
           actions.select(part ? [part.id] : [], wire ? [wire.id] : []);
         }
+        // Broadcast selection to Virtuoso XL cross-probe (Layout & Waveforms)
+        if (part) {
+          if (part.kind === "label" || part.kind === "pin") {
+            if (part.name) highlightNet(part.name, e.shiftKey);
+          } else if (part.name) {
+            highlightDevice(part.name, e.shiftKey);
+          }
+        } else if (wire) {
+          const net = d.conn.byWire.get(wire.id);
+          if (net) highlightNet(net.name, e.shiftKey);
+        }
         mode = { type: "drag", x0: w.x, y0: w.y, dx: 0, dy: 0, moved: false };
         canvas.setPointerCapture(e.pointerId);
       } else {
-        if (!e.shiftKey) actions.select([], []);
+        if (!e.shiftKey) {
+          actions.select([], []);
+          clearHighlight();
+        }
         mode = { type: "box", x0: w.x, y0: w.y, x1: w.x, y1: w.y, add: e.shiftKey };
         canvas.setPointerCapture(e.pointerId);
       }
@@ -863,11 +1100,13 @@ export function SchematicCanvas() {
     });
     const unsubPeople = useCollab.subscribe(redraw);
     const unsubOp = useOp.subscribe(redraw);
+    const unsubCrossProbe = subscribeCrossProbe(redraw);
     redraw();
     return () => {
       unsub();
       unsubPeople();
       unsubOp();
+      unsubCrossProbe();
       ro.disconnect();
       canvas.removeEventListener("pointerdown", onDown);
       canvas.removeEventListener("pointermove", onMove);

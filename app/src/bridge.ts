@@ -1,13 +1,109 @@
 // The only file that talks to the backend. Inside the desktop app it calls Rust;
 // in a plain browser (development) it calls tools/dev-backend.ts over HTTP.
 
+import type { GmidSizing, GmidTable } from "../../core/gmid.ts";
 import type { Pdk } from "../../core/pdk.ts";
+import type { SimulatorEngine, SimulatorInfo } from "../../core/simulators.ts";
 import { decodeFrame, type FrameColumn, type ResultHeader } from "../../core/wire.ts";
+
+export type { SimulatorEngine, SimulatorInfo };
+export type SimulatorId = SimulatorEngine;
 
 export interface PdkInfo {
   pdk: Pdk;
   installed: boolean;
+  /** True for user-installed custom PDKs persisted on disk. */
+  custom?: boolean;
 }
+
+export interface CharacterizeGmidRequest {
+  pdkId: string;
+  device: string;
+  length?: number;
+  vds?: number;
+  corner?: string;
+  temp?: number;
+  w?: number;
+  steps?: number;
+  targetGmid?: number;
+  targetId?: number;
+  targetGm?: number;
+}
+
+export interface CharacterizeGmidResponse {
+  table: GmidTable;
+  sizing?: GmidSizing;
+}
+
+export type PhysicalToolName = "klayout" | "magic" | "netgen" | "yosys" | "openroad";
+export type PhysicalToolAction = "drc" | "lvs" | "pex" | "synth";
+
+export interface PhysicalToolInfo {
+  name: PhysicalToolName;
+  available: boolean;
+  version: string | null;
+  path: string | null;
+  role: string;
+}
+
+export interface RunPhysicalToolRequest {
+  tool: PhysicalToolName;
+  action: PhysicalToolAction;
+  pdkId: string;
+  cellName: string;
+  gdsBase64?: string;
+  spice?: string;
+  verilog?: string;
+}
+
+export interface PhysicalToolFinding {
+  rule: string;
+  message: string;
+  severity: "error" | "warning" | "info";
+  layer?: string;
+}
+
+export interface RunPhysicalToolResult {
+  ok: boolean;
+  tool: PhysicalToolName;
+  available: boolean;
+  findings: PhysicalToolFinding[];
+  log: string;
+  artifacts?: Record<string, string>;
+}
+
+const DEFAULT_SIMULATORS: SimulatorInfo[] = [
+  {
+    id: "ngspice",
+    label: "ngspice 47 (bundled)",
+    description: "The bundled open-source SPICE engine with OSDI Verilog-A models. Always available.",
+    capabilities: { harmonicBalance: false, multiCore: false, osdi: true, sparam: true, noise: true },
+    available: true,
+    version: "47",
+  },
+  {
+    id: "xyce",
+    label: "Xyce (Sandia)",
+    description: "Massively parallel SPICE engine with harmonic balance. Uses MPI for multi-core runs when available.",
+    capabilities: { harmonicBalance: true, multiCore: true, osdi: false, sparam: true, noise: true },
+    available: false,
+  },
+  {
+    id: "vacask",
+    label: "VACASK",
+    description: "Modern Verilog-A-native SPICE engine (OSDI device models, Spectre-like netlists).",
+    capabilities: { harmonicBalance: false, multiCore: true, osdi: true, sparam: false, noise: true },
+    available: false,
+  },
+];
+
+const UNAVAILABLE_PHYSICAL_TOOLS: Record<PhysicalToolName, PhysicalToolInfo> = {
+  klayout: { name: "klayout", available: false, version: null, path: null, role: "DRC / layout viewing" },
+  netgen: { name: "netgen", available: false, version: null, path: null, role: "LVS" },
+  magic: { name: "magic", available: false, version: null, path: null, role: "DRC / PEX" },
+  yosys: { name: "yosys", available: false, version: null, path: null, role: "Synthesis" },
+  openroad: { name: "openroad", available: false, version: null, path: null, role: "Place and route" },
+};
 
 export interface PlotData {
   name: string;
@@ -78,8 +174,20 @@ export function withColumns(plot: PlotData, buffer: ArrayBuffer): PlotData {
 
 export interface Backend {
   listPdks(): Promise<PdkInfo[]>;
+  /** Validates and persists a custom pdk.json on disk so it survives reload. */
+  saveCustomPdk(json: string): Promise<PdkInfo>;
+  /** Deletes a persisted custom PDK by id. */
+  deleteCustomPdk(id: string): Promise<{ deleted: boolean }>;
+  /** Lists all supported simulator engines with availability and capabilities. */
+  listSimulators(): Promise<SimulatorInfo[]>;
   /** `job` names the run so `progress` and `cancel` can refer to it while it is going. */
-  simulate(pdkId: string, netlist: string, job?: string): Promise<SimOutput>;
+  simulate(pdkId: string, netlist: string, job?: string, engine?: SimulatorEngine): Promise<SimOutput>;
+  /** Runs live ngspice gm/ID characterization (and optional width-refinement sizing) on the backend. */
+  characterizeGmid(req: CharacterizeGmidRequest): Promise<CharacterizeGmidResponse | null>;
+  /** Detects native physical signoff tools (KLayout, Magic, Netgen, Yosys, OpenROAD) on PATH. */
+  detectPhysicalTools(): Promise<Record<PhysicalToolName, PhysicalToolInfo>>;
+  /** Runs a native physical signoff tool in an isolated temp directory. */
+  runPhysicalTool(req: RunPhysicalToolRequest): Promise<RunPhysicalToolResult>;
   /** Fetches columns of a large result that were not sent with it; resolves to the plot with them filled in. */
   columns(plot: PlotData, vars: number[]): Promise<PlotData>;
   /** Tells the backend that these large results are no longer shown, so it can delete them. */
@@ -115,7 +223,58 @@ async function tauriBackend(): Promise<Backend> {
   const dialog = await import("@tauri-apps/plugin-dialog");
   return {
     listPdks: () => invoke("list_pdks"),
-    simulate: async (pdkId, netlist, job) => decodeResult(await invoke<ArrayBuffer>("simulate", { pdkId, netlist, job: job ?? null })),
+    saveCustomPdk: async (json) => {
+      try {
+        return await invoke<PdkInfo>("save_custom_pdk", { json });
+      } catch (e) {
+        throw new Error(`Could not persist custom PDK in this desktop build: ${(e as Error).message}`);
+      }
+    },
+    deleteCustomPdk: async (id) => {
+      try {
+        return await invoke<{ deleted: boolean }>("delete_custom_pdk", { id });
+      } catch (e) {
+        throw new Error(`Could not delete custom PDK in this desktop build: ${(e as Error).message}`);
+      }
+    },
+    listSimulators: async () => {
+      try {
+        return await invoke<SimulatorInfo[]>("list_simulators");
+      } catch {
+        return DEFAULT_SIMULATORS;
+      }
+    },
+    simulate: async (pdkId, netlist, job, engine) => {
+      const payload = engine && engine !== "ngspice" ? { pdkId, netlist, job: job ?? null, engine } : { pdkId, netlist, job: job ?? null };
+      return decodeResult(await invoke<ArrayBuffer>("simulate", payload));
+    },
+    characterizeGmid: async (req) => {
+      try {
+        return await invoke<CharacterizeGmidResponse>("characterize_gmid", { req });
+      } catch {
+        return null;
+      }
+    },
+    detectPhysicalTools: async () => {
+      try {
+        return await invoke<Record<PhysicalToolName, PhysicalToolInfo>>("detect_physical_tools");
+      } catch {
+        return { ...UNAVAILABLE_PHYSICAL_TOOLS };
+      }
+    },
+    runPhysicalTool: async (req) => {
+      try {
+        return await invoke<RunPhysicalToolResult>("run_physical_tool", { req });
+      } catch (e) {
+        return {
+          ok: false,
+          tool: req.tool,
+          available: false,
+          findings: [],
+          log: `Native physical tool execution is not available in this desktop build (${(e as Error).message}).`,
+        };
+      }
+    },
     columns: async (plot, vars) => withColumns(plot, await invoke<ArrayBuffer>("result_columns", { result: plot.pending!.result, plot: plot.pending!.plot, vars })),
     release: (results) => invoke("release_results", { results }),
     cancel: (jobs) => invoke("cancel_jobs", { jobs }),
@@ -158,7 +317,13 @@ function httpBackend(): Backend {
   };
   return {
     listPdks: () => call("listPdks", {}),
-    simulate: async (pdkId, netlist, job) => decodeResult(await binary("simulate", { pdkId, netlist, job })),
+    saveCustomPdk: (json) => call("saveCustomPdk", { json }),
+    deleteCustomPdk: (id) => call("deleteCustomPdk", { id }),
+    listSimulators: () => call("listSimulators", {}),
+    simulate: async (pdkId, netlist, job, engine) => decodeResult(await binary("simulate", { pdkId, netlist, job, ...(engine ? { engine } : {}) })),
+    characterizeGmid: (req) => call("characterizeGmid", req),
+    detectPhysicalTools: () => call("detectPhysicalTools", {}),
+    runPhysicalTool: (req) => call("runPhysicalTool", req),
     columns: async (plot, vars) => withColumns(plot, await binary("columns", { result: plot.pending!.result, plot: plot.pending!.plot, vars })),
     release: (results) => call("release", { results }),
     cancel: (jobs) => call("cancel", { jobs }),

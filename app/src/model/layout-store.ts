@@ -1,19 +1,57 @@
-// Layout workspace state: one LayoutCell per schematic cell, the drawing tool, DRC / LVS /
-// PEX results and the net / device cross-probed with the schematic. Kept apart from the
-// document store: layouts are generated from (and checked against) the schematic.
+// Layout workspace state: one LayoutCell per schematic cell, interactive editing tools
+// (select, move, route, ruler, rect), undo/redo history, live DRC / LVS / PEX results,
+// and Virtuoso XL cross-probing with the schematic and waveforms.
 
 import { create } from "zustand";
-import { computeFlightlines, extractLayout, exportGds, generateLayoutFromCell, LAYERS, newShapeId, runDrc, runLvs, type Box, type DrcViolation, type Extraction, type Flightline, type GenerateOptions, type LayerName, type LayoutCell, type LayoutRect, type LvsReport } from "../../../core/layout.ts";
+import {
+  addRouteSegment,
+  computeFlightlines,
+  computeRatsnest,
+  deleteLayoutShape,
+  deleteNetRoutes as deleteNetRoutesCore,
+  exportGds,
+  extractLayout,
+  flipLayoutInstance,
+  generateLayoutFromCell,
+  LAYERS,
+  moveLayoutInstance,
+  newShapeId,
+  rotateLayoutInstance,
+  runDrc,
+  runLvs,
+  type Box,
+  type DrcViolation,
+  type Extraction,
+  type Flightline,
+  type GenerateOptions,
+  type LayerName,
+  type LayoutCell,
+  type LayoutRect,
+  type LvsReport,
+  type RatsnestLine,
+  type RouteSegmentOptions,
+} from "../../../core/layout.ts";
 import { comparePrePost, extractParasiticSubckt, parsePexStats, type PexResult, type PexStats, type PrePostComparison } from "../../../core/pex.ts";
 import { backend } from "../bridge.ts";
 import { useSpecs } from "../specs-run.ts";
 import { actions, currentCell, derived, useApp } from "../store.ts";
 import { toCircuit } from "./circuit.ts";
+import { clearHighlight, highlightNetAndDevice } from "./crossprobe.ts";
 import { cellPorts } from "./symbols.ts";
 import type { CellView } from "./types.ts";
 
-export type LayoutTool = "select" | "rect" | "route" | "measure";
+export type LayoutTool = "select" | "move" | "route" | "ruler" | "rect";
 export type LayoutDrawer = "drc" | "lvs" | "pex" | "export";
+
+export interface LayoutPt {
+  x: number;
+  y: number;
+}
+
+export interface LayoutRuler {
+  a: LayoutPt;
+  b: LayoutPt;
+}
 
 export interface LayoutGenOptions {
   addDummies: boolean;
@@ -22,16 +60,22 @@ export interface LayoutGenOptions {
   route: boolean;
 }
 
+const MAX_HISTORY = 50;
+
 export interface LayoutState {
   /** Layout of each schematic cell, by cell id. */
   layouts: Record<string, LayoutCell>;
-  /** Undo history of manual edits, per cell. */
+  /** Undo history of manual edits, per cell (capped at 50). */
   past: Record<string, LayoutCell[]>;
+  /** Redo history of undone edits, per cell (capped at 50). */
+  future: Record<string, LayoutCell[]>;
   activeLayer: LayerName;
   visible: Record<LayerName, boolean>;
   tool: LayoutTool;
   /** Selected shape ids. */
   selected: string[];
+  /** Selected device instance id (for Move / Rotate / Flip). */
+  selectedInstance: string | null;
   drc: DrcViolation[];
   drcAt: string | null;
   liveDrc: boolean;
@@ -39,7 +83,11 @@ export interface LayoutState {
   /** Cross-probe: highlighted net / device, shared with the schematic selection. */
   highlightedNet: string | null;
   highlightedDevice: string | null;
+  showRatsnest: boolean;
+  /** Alias kept in sync with showRatsnest. */
   showFlightlines: boolean;
+  /** Persistent measurement rulers in nm coordinates. */
+  rulers: LayoutRuler[];
   gen: LayoutGenOptions;
   pex: PexResult | null;
   /** Statistics of an imported external PEX netlist. */
@@ -61,17 +109,21 @@ const allVisible = Object.fromEntries(LAYERS.map((l) => [l.name, l.name !== "BOU
 export const useLayout = create<LayoutState>(() => ({
   layouts: {},
   past: {},
+  future: {},
   activeLayer: "MET1",
   visible: allVisible,
   tool: "select",
   selected: [],
+  selectedInstance: null,
   drc: [],
   drcAt: null,
   liveDrc: true,
   lvs: null,
   highlightedNet: null,
   highlightedDevice: null,
+  showRatsnest: true,
   showFlightlines: true,
+  rulers: [],
   gen: { addDummies: false, matchPairs: "common-centroid", guardRings: false, route: true },
   pex: null,
   pexImported: null,
@@ -94,14 +146,29 @@ export function currentLayout(s: LayoutState = get()): LayoutCell | null {
   return s.layouts[id] ?? null;
 }
 
-// Extraction and flightlines are cached on the layout object.
-let exCache: { layout: LayoutCell; ex: Extraction; fl: Flightline[] } | null = null;
-export function layoutExtraction(layout: LayoutCell): { ex: Extraction; flightlines: Flightline[] } {
+export function canUndo(s: LayoutState = get()): boolean {
+  const id = useApp.getState().cellId;
+  return (s.past[id]?.length ?? 0) > 0;
+}
+
+export function canRedo(s: LayoutState = get()): boolean {
+  const id = useApp.getState().cellId;
+  return (s.future[id]?.length ?? 0) > 0;
+}
+
+// Extraction, flightlines and ratsnest are cached on the layout object identity.
+let exCache: { layout: LayoutCell; ex: Extraction; fl: Flightline[]; rn: RatsnestLine[] } | null = null;
+export function layoutExtraction(layout: LayoutCell): { ex: Extraction; flightlines: Flightline[]; ratsnest: RatsnestLine[] } {
   if (!exCache || exCache.layout !== layout) {
     const ex = extractLayout(layout);
-    exCache = { layout, ex, fl: computeFlightlines(layout, ex) };
+    exCache = {
+      layout,
+      ex,
+      fl: computeFlightlines(layout, ex),
+      rn: computeRatsnest(layout, ex),
+    };
   }
-  return { ex: exCache.ex, flightlines: exCache.fl };
+  return { ex: exCache.ex, flightlines: exCache.fl, ratsnest: exCache.rn };
 }
 
 function schematicCircuit() {
@@ -114,9 +181,11 @@ function putLayout(layout: LayoutCell, record = true) {
   const id = useApp.getState().cellId;
   const s = get();
   const prev = s.layouts[id];
+  if (prev === layout) return;
   set({
     layouts: { ...s.layouts, [id]: layout },
-    past: record && prev ? { ...s.past, [id]: [...(s.past[id] ?? []).slice(-49), prev] } : s.past,
+    past: record && prev ? { ...s.past, [id]: [...(s.past[id] ?? []).slice(-(MAX_HISTORY - 1)), prev] } : s.past,
+    future: record ? { ...s.future, [id]: [] } : s.future,
   });
 }
 
@@ -129,7 +198,12 @@ function fail(e: unknown) {
 const boxOf = (ids: string[], layout: LayoutCell): Box | null => {
   const shapes = layout.shapes.filter((s) => ids.includes(s.id));
   if (!shapes.length) return null;
-  return { x1: Math.min(...shapes.map((s) => s.x1)), y1: Math.min(...shapes.map((s) => s.y1)), x2: Math.max(...shapes.map((s) => s.x2)), y2: Math.max(...shapes.map((s) => s.y2)) };
+  return {
+    x1: Math.min(...shapes.map((s) => s.x1)),
+    y1: Math.min(...shapes.map((s) => s.y1)),
+    x2: Math.max(...shapes.map((s) => s.x2)),
+    y2: Math.max(...shapes.map((s) => s.y2)),
+  };
 };
 
 /** Nominal spec results of the current cell, by measurement name. */
@@ -163,7 +237,7 @@ export const layoutActions = {
       const layout = generateLayoutFromCell(circuit, { pdk: env.pdk }, opts);
       if (!layout.devices.length) throw new Error("This schematic has no PDK devices to lay out (ideal sources and behavioural parts have no layout).");
       putLayout(layout);
-      set({ selected: [], lvs: null, pex: null, error: null, zoomRequest: { n: get().zoomRequest.n + 1 } });
+      set({ selected: [], selectedInstance: null, lvs: null, pex: null, error: null, zoomRequest: { n: get().zoomRequest.n + 1 } });
       layoutActions.runDrcNow();
       actions.toast(`Generated ${layout.devices.length} device${layout.devices.length > 1 ? "s" : ""} (${layout.shapes.length} shapes).`);
     } catch (e) {
@@ -183,8 +257,12 @@ export const layoutActions = {
   setAllLayersVisible(on: boolean) {
     set({ visible: Object.fromEntries(LAYERS.map((l) => [l.name, on])) as Record<LayerName, boolean> });
   },
+  setShowRatsnest(on: boolean) {
+    set({ showRatsnest: on, showFlightlines: on });
+  },
   toggleFlightlines() {
-    set({ showFlightlines: !get().showFlightlines });
+    const next = !get().showRatsnest;
+    set({ showRatsnest: next, showFlightlines: next });
   },
   setLiveDrc(on: boolean) {
     set({ liveDrc: on });
@@ -203,6 +281,69 @@ export const layoutActions = {
     if (get().hoverViolation !== id) set({ hoverViolation: id });
   },
 
+  // ---------- interactive editing ----------
+
+  /** Moves a device instance by `(dx, dy)` nm snapped to grid, recording undo and re-running live DRC. */
+  moveInstance(instId: string, dx: number, dy: number) {
+    const layout = currentLayout();
+    if (!layout) return;
+    const next = moveLayoutInstance(layout, instId, dx, dy);
+    if (next === layout) return;
+    putLayout(next);
+    set({ selectedInstance: instId, lvs: null });
+    if (get().liveDrc) layoutActions.runDrcNow();
+  },
+
+  /** Rotates a device instance 90° clockwise around its grid-snapped center. */
+  rotateInstance(instId?: string) {
+    const layout = currentLayout();
+    const target = instId ?? get().selectedInstance ?? get().highlightedDevice;
+    if (!layout || !target) return;
+    const next = rotateLayoutInstance(layout, target);
+    if (next === layout) return;
+    putLayout(next);
+    set({ selectedInstance: target, lvs: null });
+    if (get().liveDrc) layoutActions.runDrcNow();
+  },
+
+  /** Mirrors a device instance across its center axis (`"x"` or `"y"`). */
+  flipInstance(instId?: string, axis: "x" | "y" = "x") {
+    const layout = currentLayout();
+    const target = instId ?? get().selectedInstance ?? get().highlightedDevice;
+    if (!layout || !target) return;
+    const next = flipLayoutInstance(layout, target, axis);
+    if (next === layout) return;
+    putLayout(next);
+    set({ selectedInstance: target, lvs: null });
+    if (get().liveDrc) layoutActions.runDrcNow();
+  },
+
+  /** Commits one or more Manhattan route segments (with automatic PDK via stacks) in a single undoable step. */
+  commitRoute(segments: RouteSegmentOptions | RouteSegmentOptions[]) {
+    const layout = currentLayout();
+    if (!layout) return;
+    const list = Array.isArray(segments) ? segments : [segments];
+    let next = layout;
+    for (const seg of list) {
+      next = addRouteSegment(next, seg);
+    }
+    if (next === layout) return;
+    putLayout(next);
+    set({ lvs: null });
+    if (get().liveDrc) layoutActions.runDrcNow();
+  },
+
+  /** Deletes all route/via shapes for a given net without removing device PCells. */
+  deleteNetRoutes(net: string) {
+    const layout = currentLayout();
+    if (!layout) return;
+    const next = deleteNetRoutesCore(layout, net);
+    if (next === layout) return;
+    putLayout(next);
+    set({ lvs: null });
+    if (get().liveDrc) layoutActions.runDrcNow();
+  },
+
   /** Draws a rectangle on the active layer (manual layout editing). */
   addRect(box: Box, layer: LayerName = get().activeLayer, net?: string) {
     const layout = currentLayout();
@@ -212,23 +353,19 @@ export const layoutActions = {
     if (x2 <= x1 || y2 <= y1) return;
     const rect: LayoutRect = { id: newShapeId("u"), layer, x1, y1, x2, y2, role: "user", ...(net ? { net } : {}) };
     putLayout({ ...layout, shapes: [...layout.shapes, rect] });
-    set({ selected: [rect.id] });
+    set({ selected: [rect.id], lvs: null });
     if (get().liveDrc) layoutActions.runDrcNow({ x1, y1, x2, y2 });
   },
 
-  /** A wire of the active layer's minimum width from a to b (horizontal or vertical). */
-  addWire(a: { x: number; y: number }, b: { x: number; y: number }) {
+  /** A wire of the active layer's routing width from a to b (horizontal or vertical). */
+  addWire(a: LayoutPt, b: LayoutPt) {
     const layout = currentLayout();
     if (!layout) return;
     const layer = get().activeLayer;
-    const w = layout.rules.minWidth[layer] ?? 3 * layout.lambda;
-    const horizontal = Math.abs(b.x - a.x) >= Math.abs(b.y - a.y);
-    const box: Box = horizontal ? { x1: a.x, y1: a.y - w / 2, x2: b.x, y2: a.y + w / 2 } : { x1: a.x - w / 2, y1: a.y, x2: a.x + w / 2, y2: b.y };
-    if (horizontal ? box.x1 === box.x2 : box.y1 === box.y2) return;
-    // the wire carries the net it starts on
     const { ex } = layoutExtraction(layout);
     const start = ex.pieces.find((p) => p.layer === layer && a.x >= p.box.x1 && a.x <= p.box.x2 && a.y >= p.box.y1 && a.y <= p.box.y2);
-    layoutActions.addRect(box, layer, start && !/^net\d+$/.test(start.net) ? start.net : undefined);
+    const net = start && !/^net\d+$/.test(start.net) ? start.net : "";
+    layoutActions.commitRoute({ net, layer, points: [a, b] });
   },
 
   deleteSelected() {
@@ -236,9 +373,21 @@ export const layoutActions = {
     const sel = get().selected;
     if (!layout || !sel.length) return;
     const region = boxOf(sel, layout);
-    putLayout({ ...layout, shapes: layout.shapes.filter((s) => !sel.includes(s.id)) });
-    set({ selected: [] });
+    let next = layout;
+    for (const id of sel) next = deleteLayoutShape(next, id);
+    if (next === layout) return;
+    putLayout(next);
+    set({ selected: [], lvs: null });
     if (get().liveDrc && region) layoutActions.runDrcNow(region);
+  },
+
+  addRuler(a: LayoutPt, b: LayoutPt) {
+    if (a.x === b.x && a.y === b.y) return;
+    set({ rulers: [...get().rulers, { a, b }] });
+  },
+
+  clearRulers() {
+    if (get().rulers.length) set({ rulers: [] });
   },
 
   undo() {
@@ -246,27 +395,59 @@ export const layoutActions = {
     const s = get();
     const stack = s.past[id] ?? [];
     if (!stack.length) return;
-    set({ layouts: { ...s.layouts, [id]: stack[stack.length - 1] }, past: { ...s.past, [id]: stack.slice(0, -1) }, selected: [] });
+    const cur = s.layouts[id];
+    const prev = stack[stack.length - 1];
+    set({
+      layouts: { ...s.layouts, [id]: prev },
+      past: { ...s.past, [id]: stack.slice(0, -1) },
+      future: cur ? { ...s.future, [id]: [cur, ...(s.future[id] ?? [])].slice(0, MAX_HISTORY) } : s.future,
+      selected: [],
+      lvs: null,
+    });
     if (get().liveDrc) layoutActions.runDrcNow();
   },
 
-  /** Select shapes, and cross-probe their net / device to the schematic. */
-  select(ids: string[]) {
-    set({ selected: ids });
+  redo() {
+    const id = useApp.getState().cellId;
+    const s = get();
+    const stack = s.future[id] ?? [];
+    if (!stack.length) return;
+    const cur = s.layouts[id];
+    const next = stack[0];
+    set({
+      layouts: { ...s.layouts, [id]: next },
+      past: cur ? { ...s.past, [id]: [...(s.past[id] ?? []).slice(-(MAX_HISTORY - 1)), cur] } : s.past,
+      future: { ...s.future, [id]: stack.slice(1) },
+      selected: [],
+      lvs: null,
+    });
+    if (get().liveDrc) layoutActions.runDrcNow();
+  },
+
+  /** Select shapes (and optional device instance), and cross-probe their net / device to the schematic. */
+  select(ids: string[], instanceId?: string | null) {
     const layout = currentLayout();
     const shape = layout?.shapes.find((s) => s.id === ids[0]);
-    if (!layout || !shape) {
+    const inst = instanceId !== undefined
+      ? instanceId
+      : shape?.device ?? (shape && layout ? layout.devices.find((d) => shape.x1 >= d.bbox.x1 && shape.x2 <= d.bbox.x2 && shape.y1 >= d.bbox.y1 && shape.y2 <= d.bbox.y2)?.id ?? null : null);
+    set({ selected: ids, selectedInstance: inst });
+    if (!layout || (!shape && !inst)) {
       set({ highlightedNet: null, highlightedDevice: null });
+      clearHighlight();
       return;
     }
     const { ex } = layoutExtraction(layout);
-    const net = ex.netOfShape.get(shape.id) ?? shape.net ?? null;
-    layoutActions.probe(net && !/^net\d+$/.test(net) ? net : shape.net ?? null, shape.device ?? null);
+    const rawNet = shape ? (ex.netOfShape.get(shape.id) ?? shape.net ?? null) : null;
+    const net = rawNet && !/^net\d+$/.test(rawNet) ? rawNet : shape?.net ?? null;
+    layoutActions.probe(net, inst ?? shape?.device ?? null);
   },
 
-  /** Highlight a net and/or device here and select the matching part in the schematic. */
+  /** Highlight a net and/or device here, broadcast via crossprobe, and select matching part in schematic. */
   probe(net: string | null, device: string | null) {
-    set({ highlightedNet: net, highlightedDevice: device });
+    set({ highlightedNet: net, highlightedDevice: device, ...(device ? { selectedInstance: device } : {}) });
+    if (net || device) highlightNetAndDevice(net, device);
+    else clearHighlight();
     if (device) {
       const cell = currentCell();
       const part = cell?.parts.find((p) => p.name === device);
@@ -280,7 +461,10 @@ export const layoutActions = {
     const cell = currentCell(app);
     const id = app.selection.parts[0];
     const part = id ? cell?.parts.find((p) => p.id === id) : undefined;
-    if (part && part.name !== get().highlightedDevice) set({ highlightedDevice: part.name });
+    if (part && part.name !== get().highlightedDevice) {
+      set({ highlightedDevice: part.name, selectedInstance: part.name });
+      highlightNetAndDevice(null, part.name);
+    }
   },
 
   /** DRC of the whole layout, or only around `region` (incremental). */

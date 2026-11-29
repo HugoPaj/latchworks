@@ -3,7 +3,7 @@
 //   node tools/cli.ts check   <projectDir> [--cell name] [--json]
 //   node tools/cli.ts sim     <projectDir> [--cell name] [--corner id] [--engine ngspice|xyce|vacask] [--json]
 //   node tools/cli.ts verify  <projectDir> [--cell name] [--json]
-//   node tools/cli.ts export  <projectDir> --format spice|xschem|cace|gds --out <dir> [--cell name]
+//   node tools/cli.ts export  <projectDir> --format spice|xschem|cace|gds|lef|lib|tapeout --out <dir> [--cell name] [--shuttle id]
 //   node tools/cli.ts migrate <projectDir> --to <pdkId> --out <dir> [--no-scale-voltages] [--keep-widths]
 //
 // Exit codes: 0 success, 1 a check, spec or simulation failed, 2 bad usage or setup.
@@ -12,6 +12,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { exportGds, generateLayoutFromCell } from "../core/layout.ts";
+import { characterizeLibertyAnalytical, generateLef, generateLiberty } from "../core/macro-char.ts";
 import { acMeasures, bode } from "../core/measure.ts";
 import { buildNetlist } from "../core/netlist.ts";
 import { runNetlist } from "../core/ngspice.ts";
@@ -21,6 +22,7 @@ import type { Plot } from "../core/rawfile.ts";
 import { runOnEngine, SIMULATOR_ENGINES, type SimulatorEngine } from "../core/simulators.ts";
 import type { StabilityNetlists } from "../core/netlist.ts";
 import { tianLoopGain } from "../core/stability.ts";
+import { buildTapeoutBundle } from "../core/tapeout.ts";
 import type { PlotData } from "../app/src/bridge.ts";
 import { runChecks, type Issue } from "../app/src/model/checks.ts";
 import { toCircuit } from "../app/src/model/circuit.ts";
@@ -324,7 +326,9 @@ function cmdExport(a: Args, io: Io): number {
   const { project, pdk, env } = load(a.dir);
   const format = a.flags.format;
   const out = a.flags.out;
-  if (format !== "spice" && format !== "xschem" && format !== "cace" && format !== "gds") throw new UsageError("--format must be spice, xschem, cace or gds.");
+  if (format !== "spice" && format !== "xschem" && format !== "cace" && format !== "gds" && format !== "lef" && format !== "lib" && format !== "tapeout") {
+    throw new UsageError("--format must be spice, xschem, cace, gds, lef, lib or tapeout.");
+  }
   if (typeof out !== "string") throw new UsageError("--out <dir> is required.");
   mkdirSync(out, { recursive: true });
   const cells = pickCells(project, a.flags.cell);
@@ -346,6 +350,32 @@ function cmdExport(a: Args, io: Io): number {
       const layout = generateLayoutFromCell(toCircuit(cell, env).circuit, { pdk });
       const f = join(out, `${safe(cell.name)}.gds`);
       writeFileSync(f, exportGds(layout));
+      written.push(f);
+    } else if (format === "lef") {
+      const layout = generateLayoutFromCell(toCircuit(cell, env).circuit, { pdk });
+      const f = join(out, `${safe(cell.name)}.lef`);
+      writeFileSync(f, generateLef(layout));
+      written.push(f);
+    } else if (format === "lib") {
+      const circuit = toCircuit(cell, env).circuit;
+      const layout = generateLayoutFromCell(circuit, { pdk });
+      const lib = characterizeLibertyAnalytical({ pdk, cellName: safe(cell.name), circuit, layout });
+      const f = join(out, `${safe(cell.name)}.lib`);
+      writeFileSync(f, generateLiberty(lib));
+      written.push(f);
+    } else if (format === "tapeout") {
+      const circuit = toCircuit(cell, env).circuit;
+      const layout = generateLayoutFromCell(circuit, { pdk });
+      const shuttle = typeof a.flags.shuttle === "string" ? a.flags.shuttle : pdk.id === "ihp-sg13g2" ? "ihp-mpw" : "tinytapeout";
+      const bundle = buildTapeoutBundle({
+        shuttle,
+        pdk,
+        layout,
+        circuit,
+        ...(cell.specs?.measurements.length ? { caceYaml: toCaceYaml(cell, pdk) } : {}),
+      });
+      const f = join(out, `${safe(cell.name)}-tapeout-${bundle.manifest.shuttle.id}.zip`);
+      writeFileSync(f, bundle.zipBytes);
       written.push(f);
     } else {
       if (!cell.specs?.measurements.length && typeof a.flags.cell !== "string") continue;

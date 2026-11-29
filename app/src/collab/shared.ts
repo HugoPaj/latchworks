@@ -21,9 +21,13 @@ const ORDER = "~o";
 /** The field names in the order they were written, so saved files keep their key order. */
 const KEYS = "~k";
 
-const PROJECT_CHILDREN = new Set(["cells"]);
-const CELL_CHILDREN = new Set(["parts", "wires"]);
+const PROJECT_CHILDREN = new Set(["cells", "params", "libraries"]);
+const CELL_CHILDREN = new Set(["parts", "wires", "sim", "params", "symbol", "views", "specs"]);
+const SPECS_CHILDREN = new Set(["measurements", "matrix"]);
 const NONE = new Set<string>();
+
+const isPlainObject = (v: unknown): v is Rec => typeof v === "object" && v !== null && !Array.isArray(v);
+const isItemArray = (v: unknown): v is Item[] => Array.isArray(v) && v.every((x) => isPlainObject(x) && typeof x.id === "string");
 
 function same(a: Json, b: Json): boolean {
   if (a === b) return true;
@@ -121,15 +125,72 @@ function sorted(maps: Y.Map<Y.Map<Json>>): [string, Y.Map<Json>][] {
 
 const writeLeaf = (map: Y.Map<Json>, prev: Item | null, item: Item) => writeRecord(map, prev as Rec | null, item as unknown as Rec, NONE);
 
+function writeNestedRecord(parent: Y.Map<Json>, key: string, prev: unknown, next: unknown, children: Set<string> = NONE): Y.Map<Json> | null {
+  if (next === undefined) {
+    if (parent.has(key)) parent.delete(key);
+    return null;
+  }
+  if (!isPlainObject(next)) {
+    if (!same(prev, next) || parent.get(key) instanceof Y.AbstractType) parent.set(key, clone(next));
+    return null;
+  }
+  let sub = parent.get(key);
+  if (!(sub instanceof Y.Map)) {
+    sub = new Y.Map<Json>();
+    parent.set(key, sub);
+    writeRecord(sub as Y.Map<Json>, null, next, children);
+    return sub as Y.Map<Json>;
+  }
+  if (prev !== next) writeRecord(sub as Y.Map<Json>, isPlainObject(prev) ? prev : null, next, children);
+  return sub as Y.Map<Json>;
+}
+
+function writeNestedItems(parent: Y.Map<Json>, key: string, prev: unknown, next: unknown) {
+  if (next === undefined) {
+    if (parent.has(key)) parent.delete(key);
+    return;
+  }
+  if (!isItemArray(next)) {
+    if (!same(prev, next) || parent.get(key) instanceof Y.AbstractType) parent.set(key, clone(next));
+    return;
+  }
+  let sub = parent.get(key);
+  if (!(sub instanceof Y.Map)) {
+    sub = new Y.Map<Y.Map<Json>>();
+    parent.set(key, sub);
+    writeItems(sub as Y.Map<Y.Map<Json>>, undefined, next, writeLeaf);
+    return;
+  }
+  if (prev !== next) writeItems(sub as Y.Map<Y.Map<Json>>, isItemArray(prev) ? prev : undefined, next, writeLeaf);
+}
+
+function writeSpecs(parent: Y.Map<Json>, prev: unknown, next: unknown) {
+  const prevRec = isPlainObject(prev) ? prev : null;
+  const nextRec = isPlainObject(next) ? next : null;
+  const sub = writeNestedRecord(parent, "specs", prev, next, SPECS_CHILDREN);
+  if (sub && nextRec) {
+    writeNestedItems(sub, "measurements", prevRec?.measurements, nextRec.measurements);
+    writeNestedRecord(sub, "matrix", prevRec?.matrix, nextRec.matrix);
+  }
+}
+
 /** Applies the difference between `prev` and `next` to the document. Call inside a transaction. */
 export function writeProject(doc: Y.Doc, prev: Project | null, next: Project) {
-  writeRecord(doc.getMap<Json>("project"), prev as unknown as Rec | null, next as unknown as Rec, PROJECT_CHILDREN);
+  const projMap = doc.getMap<Json>("project");
+  writeRecord(projMap, prev as unknown as Rec | null, next as unknown as Rec, PROJECT_CHILDREN);
+  writeNestedRecord(projMap, "params", prev?.params, next.params);
+  writeNestedItems(projMap, "libraries", prev?.libraries, next.libraries);
   writeItems<Cell>(doc.getMap<Y.Map<Json>>("cells"), prev?.cells, next.cells, (map, was, cell, fresh) => {
     if (fresh) {
       map.set("parts", new Y.Map<Json>());
       map.set("wires", new Y.Map<Json>());
     }
     writeRecord(map, was as unknown as Rec | null, cell as unknown as Rec, CELL_CHILDREN);
+    writeNestedRecord(map, "sim", was?.sim, cell.sim);
+    writeNestedRecord(map, "params", was?.params, cell.params);
+    writeNestedRecord(map, "symbol", was?.symbol, cell.symbol);
+    writeNestedItems(map, "views", was?.views, cell.views);
+    writeSpecs(map, was?.specs, cell.specs);
     writeItems(map.get("parts") as Y.Map<Y.Map<Json>>, was?.parts, cell.parts ?? [], writeLeaf);
     writeItems(map.get("wires") as Y.Map<Y.Map<Json>>, was?.wires, cell.wires ?? [], writeLeaf);
   });
@@ -186,20 +247,57 @@ export class SharedProject {
     return sorted(maps).map(([id, map]) => this.memo(map, () => ({ ...readRecord(map, () => undefined), id })));
   }
 
+  private nestedRecord(val: unknown): Rec | undefined {
+    if (!(val instanceof Y.Map)) return undefined;
+    return this.memo(val, () => readRecord(val as Y.Map<Json>, () => undefined));
+  }
+
+  private nestedItems(val: unknown): Rec[] | undefined {
+    if (!(val instanceof Y.Map)) return undefined;
+    return this.memo(val, () => this.items(val as Y.Map<Y.Map<Json>>));
+  }
+
+  private nestedSpecs(val: unknown): Rec | undefined {
+    if (!(val instanceof Y.Map)) return undefined;
+    return this.memo(val, () => {
+      const m = val as Y.Map<Json>;
+      return readRecord(m, (k) => {
+        if (k === "measurements") return this.nestedItems(m.get("measurements"));
+        if (k === "matrix") return this.nestedRecord(m.get("matrix"));
+        return undefined;
+      });
+    });
+  }
+
   read(): Project {
     if (this.whole) return this.whole;
     const cells = sorted(this.doc.getMap<Y.Map<Json>>("cells")).map(([id, map]) =>
       this.memo(map, () => {
         const parts = this.items(map.get("parts") as Y.Map<Y.Map<Json>>);
         const wires = this.items(map.get("wires") as Y.Map<Y.Map<Json>>);
-        const rec = readRecord(map, (k) => (k === "parts" ? parts : k === "wires" ? wires : undefined));
+        const rec = readRecord(map, (k) => {
+          if (k === "parts") return parts;
+          if (k === "wires") return wires;
+          if (k === "sim") return this.nestedRecord(map.get("sim"));
+          if (k === "params") return this.nestedRecord(map.get("params"));
+          if (k === "symbol") return this.nestedRecord(map.get("symbol"));
+          if (k === "views") return this.nestedItems(map.get("views"));
+          if (k === "specs") return this.nestedSpecs(map.get("specs"));
+          return undefined;
+        });
         rec.parts ??= parts;
         rec.wires ??= wires;
         rec.id = id;
         return rec as unknown as Cell;
       }),
     );
-    const rec = readRecord(this.doc.getMap<Json>("project"), (k) => (k === "cells" ? cells : undefined));
+    const projMap = this.doc.getMap<Json>("project");
+    const rec = readRecord(projMap, (k) => {
+      if (k === "cells") return cells;
+      if (k === "params") return this.nestedRecord(projMap.get("params"));
+      if (k === "libraries") return this.nestedItems(projMap.get("libraries"));
+      return undefined;
+    });
     rec.cells ??= cells;
     this.whole = rec as unknown as Project;
     return this.whole;

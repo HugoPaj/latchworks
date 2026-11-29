@@ -3,7 +3,21 @@
 
 import type { Analysis, SimOptions } from "../../../core/netlist.ts";
 import type { Pdk } from "../../../core/pdk.ts";
+import type { SimulatorEngine } from "../../../core/simulators.ts";
 import type { Cell, SimSettings } from "./types.ts";
+
+export type SimulatorId = SimulatorEngine;
+
+declare module "./types.ts" {
+  interface SimSettings {
+    /** Simulator engine ("ngspice" when omitted). */
+    engine?: SimulatorEngine;
+  }
+}
+
+export function simEngine(sim: SimSettings): SimulatorId {
+  return sim.engine ?? "ngspice";
+}
 
 export type AnalysisId = "tran" | "op" | "dc" | "ac" | "noise" | "stb" | "sp";
 
@@ -50,8 +64,8 @@ export function enabledAnalyses(sim: SimSettings): AnalysisId[] {
   return out;
 }
 
-/** The analyses and simulator options for the netlister. `acInput` is the source that gets the small-signal stimulus. */
-export function toAnalyses(sim: SimSettings): { analyses: Analysis[]; options?: SimOptions; acInput: string | null } {
+/** The analyses, simulator options, and selected engine for the netlister. `acInput` is the source that gets the small-signal stimulus. */
+export function toAnalyses(sim: SimSettings): { analyses: Analysis[]; options?: SimOptions; acInput: string | null; engine: SimulatorId } {
   const analyses: Analysis[] = [];
   if (sim.op) analyses.push({ type: "op" });
   if (sim.tran) analyses.push({ type: "tran", step: sim.step, stop: sim.stop, ...(sim.options?.maxStep ? { maxStep: sim.options.maxStep } : {}), ...(sim.uic ? { uic: true } : {}) });
@@ -67,7 +81,7 @@ export function toAnalyses(sim: SimSettings): { analyses: Analysis[]; options?: 
   const options = Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== undefined && v !== null)) as SimOptions;
   // The simulator also wants a small-signal value on the source that noise is referred to.
   const acInput = (sim.ac?.on && sim.ac.input) || (sim.noise?.on && sim.noise.input) || null;
-  return { analyses, options: Object.keys(options).length ? options : undefined, acInput };
+  return { analyses, options: Object.keys(options).length ? options : undefined, acInput, engine: simEngine(sim) };
 }
 
 export interface Choice {

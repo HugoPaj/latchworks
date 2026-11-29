@@ -5,7 +5,7 @@
 import { buildNetlist, buildStabilityNetlists, withValue, type NetlistOptions, type StabilityNetlists } from "../../../core/netlist.ts";
 import { tianLoopGain } from "../../../core/stability.ts";
 import { backend, type PlotData } from "../bridge.ts";
-import { simProblems, sweepChoices, sweepValues } from "./analyses.ts";
+import { simEngine, simProblems, sweepChoices, sweepValues, type SimulatorId } from "./analyses.ts";
 import { toCircuit } from "./circuit.ts";
 import { column, imagColumn, plotKind, resultIds } from "./results.ts";
 import type { Env } from "./symbols.ts";
@@ -17,6 +17,8 @@ export interface RunOptions {
   temperature?: number;
   /** Settings to use instead of the cell's own. */
   sim?: SimSettings;
+  /** Simulator engine override ("ngspice" when omitted). */
+  engine?: SimulatorId;
   onProgress?: (done: number, total: number) => void;
   /** Checked between runs; return true to stop. */
   cancelled?: () => boolean;
@@ -82,6 +84,8 @@ export interface PlannedRun {
 export interface Plan {
   runs: PlannedRun[];
   sweep: SweepInfo | null;
+  /** Simulator engine to execute this plan on ("ngspice" by default). */
+  engine?: SimulatorId;
 }
 
 const unitText = (u: string) => (u === "um" ? "µm" : u);
@@ -92,6 +96,7 @@ const unitText = (u: string) => (u === "um" ? "µm" : u);
  */
 export function planRuns(cell: Cell, env: Env, opts: RunOptions): Plan {
   const sim = opts.sim ?? cell.sim;
+  const engine: SimulatorId = opts.engine ?? simEngine(sim);
   const subject = sim === cell.sim ? cell : { ...cell, sim };
   const problems = simProblems(subject, env.pdk, env.project.params);
   if (problems.length) throw new Error(problems[0].message);
@@ -108,6 +113,7 @@ export function planRuns(cell: Cell, env: Env, opts: RunOptions): Plan {
     const runs = Math.round(sim.mc.runs);
     const seed = Math.max(1, Math.round(sim.mc.seed));
     return {
+      engine,
       sweep: { kind: "mc", target: "run", label: "Monte Carlo run", unit: "", values: Array.from({ length: runs }, (_, i) => i + 1) },
       runs: Array.from({ length: runs }, (_, i) => ({
         ...make(circuit, { ...base, monteCarlo: { seed: seed + i } }),
@@ -121,6 +127,7 @@ export function planRuns(cell: Cell, env: Env, opts: RunOptions): Plan {
     const unit = unitText(choice.unit);
     const values = sweepValues(sim.sweep);
     return {
+      engine,
       sweep: { kind: "sweep", target, label: choice.label, unit, values },
       runs: values.map((value, index) => {
         if (target === "temp") return { ...make(circuit, { ...base, temperature: value }), run: { index, value, label: `${Number(value.toPrecision(6))}${unit ? ` ${unit}` : ""}` } };
@@ -141,7 +148,7 @@ export function planRuns(cell: Cell, env: Env, opts: RunOptions): Plan {
       }),
     };
   }
-  return { sweep: null, runs: [make(circuit, base)] };
+  return { engine, sweep: null, runs: [make(circuit, base)] };
 }
 
 export type RunOutcome =
@@ -196,7 +203,7 @@ export async function runPlan(pdkId: string, plan: Plan, opts: Pick<RunOptions, 
         active.add(job);
         control?.jobs.add(job);
         try {
-          return await api.simulate(pdkId, netlist, job);
+          return await api.simulate(pdkId, netlist, job, plan.engine);
         } finally {
           active.delete(job);
           control?.jobs.delete(job);

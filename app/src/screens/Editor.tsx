@@ -5,6 +5,8 @@ import { useEffect, useRef, useState } from "react";
 import { SchematicCanvas } from "../canvas/SchematicCanvas.tsx";
 import { command, installShortcuts } from "../shortcuts.ts";
 import { actions, useApp } from "../store.ts";
+import { onProbeSignal, toggleSplitLayout, useCrossProbe } from "../model/crossprobe.ts";
+import { traceVariable } from "../model/results.ts";
 import { layoutActions } from "../model/layout-store.ts";
 import { LayoutWorkspace } from "./LayoutWorkspace.tsx";
 import { DigitalWorkspace } from "./DigitalWorkspace.tsx";
@@ -31,6 +33,7 @@ const TOOL_HINT: Record<string, string> = {
 function ViewBar() {
   const tool = useApp((s) => s.tool);
   const grid = useApp((s) => s.grid);
+  const splitLayout = useCrossProbe().splitLayout;
   const item = (id: string, on = false) => {
     const c = command(id);
     return (
@@ -49,6 +52,15 @@ function ViewBar() {
       {item("zoom-in")}
       {item("fit")}
       {item("grid", grid)}
+      <span className="tb-sep" />
+      <button
+        className={`ghost small${splitLayout ? " on" : ""}`}
+        title="Toggle side-by-side Schematic + Layout split view for Virtuoso XL cross-probing"
+        aria-pressed={splitLayout}
+        onClick={() => toggleSplitLayout()}
+      >
+        Split Layout
+      </button>
     </div>
   );
 }
@@ -64,13 +76,41 @@ export function Editor() {
   const workspace = useApp((s) => s.workspace);
   const project = useApp((s) => s.project);
   const cellId = useApp((s) => s.cellId);
+  const splitLayout = useCrossProbe().splitLayout;
   const issues = useIssues();
   const [height, setHeight] = useState(270);
   const drag = useRef<{ y: number; h: number } | null>(null);
   useEffect(() => installShortcuts(), []);
   useEffect(() => {
-    if (workspace === "layout") layoutActions.syncFromSchematic();
-  }, [workspace]);
+    if (workspace === "layout" || splitLayout) layoutActions.syncFromSchematic();
+  }, [workspace, splitLayout]);
+  useEffect(() => {
+    return onProbeSignal((rawSignal) => {
+      const s = useApp.getState();
+      // When Waveforms is already mounted and open, let Waveforms handle it directly.
+      if (s.workspace === "schematic" && s.bottomOpen && s.bottomTab === "waves") return;
+      const target = rawSignal.trim();
+      if (!target) return;
+      const low = target.toLowerCase();
+      const bareNet = /^v\(([^)]+)\)$/i.exec(target)?.[1]?.trim();
+      const vars = s.sim.plots.flatMap((p) => p.vars.map((v) => v.name));
+      const matched =
+        vars.find((v) => v.toLowerCase() === low) ??
+        (bareNet ? vars.find((v) => v.toLowerCase() === `v(${bareNet.toLowerCase()})`) : undefined) ??
+        vars.find((v) => v.toLowerCase() === `v(${low})`);
+      const toStore = matched
+        ? (/^v\(([^)]+)\)$/i.exec(matched)?.[1] ?? matched)
+        : (bareNet ?? target);
+      if (!toStore || toStore === "0") return;
+      const targetVar = traceVariable(toStore).toLowerCase();
+      const exists = s.traces.some((t) => t.toLowerCase() === toStore.toLowerCase() || traceVariable(t).toLowerCase() === targetVar);
+      useApp.setState({
+        ...(exists ? {} : { traces: [...s.traces, toStore] }),
+        bottomTab: "waves",
+        bottomOpen: true,
+      });
+    });
+  }, []);
 
   const errors = issues.filter((i) => i.severity === "error").length;
   const warnings = issues.length - errors;
@@ -91,28 +131,35 @@ export function Editor() {
       <div className="work">
         {browserOpen && <Browser />}
         <main className="center">
-          <div className="sheet-wrap card">
-            <SchematicCanvas />
-            {hierarchyStack.length > 0 && project && (
-              <div className="hier-bar" role="navigation" aria-label="Hierarchy">
-                {hierarchyStack.map((frame, i) => {
-                  const c = project.cells.find((x) => x.id === frame.cellId);
-                  return (
-                    <span key={`${frame.cellId}-${i}`} className="hier-seg">
-                      <button className="ghost small" onClick={() => actions.ascendHierarchy(i)}>{c?.name ?? "cell"}</button>
-                      <span className="muted">› {frame.instanceName} ›</span>
-                    </span>
-                  );
-                })}
-                <b>{project.cells.find((x) => x.id === cellId)?.name ?? ""}</b>
-                <button className="ghost small" onClick={() => actions.ascendHierarchy()}>↑ Ascend</button>
+          <div className={splitLayout ? "split-panes" : "sheet-wrap card"} style={splitLayout ? undefined : { flex: 1 }}>
+            <div className={splitLayout ? "sheet-wrap card split-pane" : "sheet-wrap"} style={splitLayout ? undefined : { position: "absolute", inset: 0 }}>
+              <SchematicCanvas />
+              {hierarchyStack.length > 0 && project && (
+                <div className="hier-bar" role="navigation" aria-label="Hierarchy">
+                  {hierarchyStack.map((frame, i) => {
+                    const c = project.cells.find((x) => x.id === frame.cellId);
+                    return (
+                      <span key={`${frame.cellId}-${i}`} className="hier-seg">
+                        <button className="ghost small" onClick={() => actions.ascendHierarchy(i)}>{c?.name ?? "cell"}</button>
+                        <span className="muted">› {frame.instanceName} ›</span>
+                      </span>
+                    );
+                  })}
+                  <b>{project.cells.find((x) => x.id === cellId)?.name ?? ""}</b>
+                  <button className="ghost small" onClick={() => actions.ascendHierarchy()}>↑ Ascend</button>
+                </div>
+              )}
+              {TOOL_HINT[tool.type] && <div className="tool-hint">{TOOL_HINT[tool.type]}</div>}
+              {tutorial && <Tutorial />}
+              <Properties />
+              <OpLegend />
+              <ViewBar />
+            </div>
+            {splitLayout && (
+              <div className="card split-pane" data-layout="split-pane">
+                <LayoutWorkspace compact />
               </div>
             )}
-            {TOOL_HINT[tool.type] && <div className="tool-hint">{TOOL_HINT[tool.type]}</div>}
-            {tutorial && <Tutorial />}
-            <Properties />
-            <OpLegend />
-            <ViewBar />
           </div>
           <div className="bottom card" style={{ height: bottomOpen ? height : 36 }}>
             <div

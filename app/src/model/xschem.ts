@@ -10,8 +10,8 @@ import { sweepValues, toAnalyses } from "./analyses.ts";
 import { connectivity } from "./connectivity.ts";
 import { usedCells } from "./circuit.ts";
 import type { Pdk, PdkDevice } from "../../../core/pdk.ts";
-import { cellPorts, localPins, partPins, PASSIVE_DEFAULT, supplyNetName, type Env } from "./symbols.ts";
-import { defaultSim, isPassive, isSource, snap, uid, type Cell, type Part, type Project, type Wave, type Wire } from "./types.ts";
+import { cellPorts, localPins, partBox, partPins, PASSIVE_DEFAULT, supplyNetName, type Box, type Env } from "./symbols.ts";
+import { defaultSim, GRID, isElectrical, isPassive, isSource, snap, uid, type Cell, type Part, type Project, type Wave, type Wire } from "./types.ts";
 
 const HEADER = "v {xschem version=3.4.5 file_version=1.2}\nG {}\nK {}\nV {}\nS {}\nE {}\n";
 const SCALE = 3;
@@ -408,12 +408,176 @@ function parseXschemSourceValue(raw: string | undefined): { wave: Wave; ac?: { m
   return { wave: { type: "dc", v }, ...(ac ? { ac } : {}) };
 }
 
+export interface BeautifyOptions {
+  /** Optional environment for exact symbol bounding boxes & pin locations. */
+  env?: Env;
+  /** Schematic grid step in sheet units (default `GRID = 10`). */
+  grid?: number;
+  /** Maximum distance (in sheet units) to snap a floating label onto a wire (default 200). */
+  maxLabelSnapDist?: number;
+}
+
+export interface XschemImportOptions {
+  /** Auto-beautify imported schematics (snap grid, merge colinear wires, align floating labels). Default true. */
+  beautify?: boolean;
+}
+
+/**
+ * Cleans up a schematic cell:
+ * 1. Snaps all off-grid part positions and wire endpoints to the schematic grid.
+ * 2. Merges redundant colinear touching/overlapping wire segments (preserving connectivity).
+ * 3. Aligns floating net labels onto their nearest wire endpoint or segment without overlapping part boxes.
+ */
+export function beautifySchematic(cell: Cell, opts: BeautifyOptions = {}): Cell {
+  const grid = opts.grid && opts.grid > 0 ? opts.grid : GRID;
+  const snapG = (v: number) => Math.round(v / grid) * grid;
+  const maxLabelDist = opts.maxLabelSnapDist ?? 200;
+
+  // 1. Snap parts and wires to grid; drop zero-length wires.
+  const snappedParts: Part[] = cell.parts.map((p) => ({
+    ...p,
+    x: snapG(p.x),
+    y: snapG(p.y),
+  }));
+  const snappedWires: Wire[] = [];
+  for (const w of cell.wires) {
+    const x1 = snapG(w.x1), y1 = snapG(w.y1), x2 = snapG(w.x2), y2 = snapG(w.y2);
+    if (x1 === x2 && y1 === y2) continue;
+    snappedWires.push({ ...w, x1, y1, x2, y2 });
+  }
+
+  // 2. Merge redundant colinear touching/overlapping horizontal and vertical wire segments.
+  const horizByY = new Map<number, { id: string; lo: number; hi: number }[]>();
+  const vertByX = new Map<number, { id: string; lo: number; hi: number }[]>();
+  const diagonal: Wire[] = [];
+
+  for (const w of snappedWires) {
+    if (w.y1 === w.y2) {
+      const lo = Math.min(w.x1, w.x2), hi = Math.max(w.x1, w.x2);
+      const row = horizByY.get(w.y1);
+      if (row) row.push({ id: w.id, lo, hi });
+      else horizByY.set(w.y1, [{ id: w.id, lo, hi }]);
+    } else if (w.x1 === w.x2) {
+      const lo = Math.min(w.y1, w.y2), hi = Math.max(w.y1, w.y2);
+      const col = vertByX.get(w.x1);
+      if (col) col.push({ id: w.id, lo, hi });
+      else vertByX.set(w.x1, [{ id: w.id, lo, hi }]);
+    } else {
+      diagonal.push(w);
+    }
+  }
+
+  const mergedWires: Wire[] = [...diagonal];
+  for (const [y, segs] of horizByY) {
+    segs.sort((a, b) => a.lo - b.lo || a.hi - b.hi);
+    let cur = { ...segs[0] };
+    for (let i = 1; i < segs.length; i++) {
+      const s = segs[i];
+      if (s.lo <= cur.hi) {
+        cur.hi = Math.max(cur.hi, s.hi);
+      } else {
+        mergedWires.push({ id: cur.id, x1: cur.lo, y1: y, x2: cur.hi, y2: y });
+        cur = { ...s };
+      }
+    }
+    mergedWires.push({ id: cur.id, x1: cur.lo, y1: y, x2: cur.hi, y2: y });
+  }
+  for (const [x, segs] of vertByX) {
+    segs.sort((a, b) => a.lo - b.lo || a.hi - b.hi);
+    let cur = { ...segs[0] };
+    for (let i = 1; i < segs.length; i++) {
+      const s = segs[i];
+      if (s.lo <= cur.hi) {
+        cur.hi = Math.max(cur.hi, s.hi);
+      } else {
+        mergedWires.push({ id: cur.id, x1: x, y1: cur.lo, x2: x, y2: cur.hi });
+        cur = { ...s };
+      }
+    }
+    mergedWires.push({ id: cur.id, x1: x, y1: cur.lo, x2: x, y2: cur.hi });
+  }
+
+  // 3. Align floating net labels onto their nearest wire endpoint/segment without overlapping part boxes.
+  if (mergedWires.length === 0) {
+    return { ...cell, parts: snappedParts, wires: mergedWires };
+  }
+
+  const partBoxes: Box[] = [];
+  const pinSet = new Set<string>();
+  for (const p of snappedParts) {
+    if (!isElectrical(p.kind)) continue;
+    if (opts.env) {
+      partBoxes.push(partBox(p, opts.env));
+      for (const pin of partPins(p, opts.env)) pinSet.add(`${snapG(pin.x)},${snapG(pin.y)}`);
+    } else {
+      partBoxes.push({ x1: p.x - 20, y1: p.y - 20, x2: p.x + 20, y2: p.y + 20 });
+    }
+  }
+
+  const strictlyInsideBox = (x: number, y: number) =>
+    partBoxes.some((b) => x > b.x1 && x < b.x2 && y > b.y1 && y < b.y2);
+
+  const onWire = (x: number, y: number) =>
+    mergedWires.some((w) => {
+      if (w.y1 === w.y2) return y === w.y1 && x >= Math.min(w.x1, w.x2) && x <= Math.max(w.x1, w.x2);
+      if (w.x1 === w.x2) return x === w.x1 && y >= Math.min(w.y1, w.y2) && y <= Math.max(w.y1, w.y2);
+      return (x === w.x1 && y === w.y1) || (x === w.x2 && y === w.y2);
+    });
+
+  const alignedParts = snappedParts.map((p) => {
+    if (p.kind !== "label") return p;
+    // Keep labels intentionally attached directly to a device pin.
+    if (pinSet.has(`${p.x},${p.y}`)) return p;
+    // Already cleanly on a wire and outside part bodies.
+    if (onWire(p.x, p.y) && !strictlyInsideBox(p.x, p.y)) return p;
+
+    let bestClear: { x: number; y: number; d: number } | null = null;
+    let bestAny: { x: number; y: number; d: number } | null = null;
+
+    const consider = (cx: number, cy: number) => {
+      const d = Math.hypot(cx - p.x, cy - p.y);
+      if (d > maxLabelDist) return;
+      if (!bestAny || d < bestAny.d) bestAny = { x: cx, y: cy, d };
+      if (!strictlyInsideBox(cx, cy) && (!bestClear || d < bestClear.d)) {
+        bestClear = { x: cx, y: cy, d };
+      }
+    };
+
+    for (const w of mergedWires) {
+      consider(w.x1, w.y1);
+      consider(w.x2, w.y2);
+      if (w.y1 === w.y2) {
+        const lo = Math.min(w.x1, w.x2), hi = Math.max(w.x1, w.x2);
+        const px = Math.max(lo, Math.min(hi, snapG(p.x)));
+        consider(px, w.y1);
+        // Sample grid points along segment if closest point is inside a part box
+        if (strictlyInsideBox(px, w.y1)) {
+          for (let gx = lo; gx <= hi; gx += grid) consider(gx, w.y1);
+        }
+      } else if (w.x1 === w.x2) {
+        const lo = Math.min(w.y1, w.y2), hi = Math.max(w.y1, w.y2);
+        const py = Math.max(lo, Math.min(hi, snapG(p.y)));
+        consider(w.x1, py);
+        if (strictlyInsideBox(w.x1, py)) {
+          for (let gy = lo; gy <= hi; gy += grid) consider(w.x1, gy);
+        }
+      }
+    }
+
+    const chosen = bestClear ?? bestAny;
+    if (!chosen) return p;
+    return { ...p, x: (chosen as { x: number; y: number }).x, y: (chosen as { x: number; y: number }).y };
+  });
+
+  return { ...cell, parts: alignedParts, wires: mergedWires };
+}
+
 /**
  * Imports one or more xschem `.sch` (and optional `.sym`) files into Latchworks cells.
  * Recognizes PDK devices from `pdk.xschem.devices`, ideal passives/sources, pins, net labels,
  * wires, `.param`/simulation commands, and hierarchical sub-schematics.
  */
-export function importXschem(files: Record<string, string>, pdk: Pdk): XschemImportResult {
+export function importXschem(files: Record<string, string>, pdk: Pdk, opts: XschemImportOptions = {}): XschemImportResult {
   const warnings: string[] = [];
   const schEntries = Object.entries(files).filter(([k]) => k.toLowerCase().endsWith(".sch"));
   if (schEntries.length === 0) throw new Error("No .sch files found to import.");
@@ -632,5 +796,10 @@ export function importXschem(files: Record<string, string>, pdk: Pdk): XschemImp
     }
   }
 
-  return { cells: [...cellByBase.values()], warnings };
+  const shouldBeautify = opts.beautify ?? true;
+  const cells = [...cellByBase.values()].map((cell) => (shouldBeautify ? beautifySchematic(cell, { env: tempEnv }) : cell));
+  return { cells, warnings };
 }
+
+/** Alias for `importXschem` (with auto-beautify enabled by default). */
+export const importXschemSchematic = importXschem;

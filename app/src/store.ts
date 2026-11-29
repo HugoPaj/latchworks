@@ -63,7 +63,9 @@ export type Modal =
   | "import-subckt"
   | "gmid"
   | "pdk-tools"
-  | "templates";
+  | "templates"
+  | "verification"
+  | "tapeout";
 
 export type WorkspaceId = "schematic" | "layout" | "digital";
 

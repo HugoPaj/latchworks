@@ -4,7 +4,8 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { backend } from "../bridge.ts";
-import { RESULT_LABEL, resultSets, variableLabel, type ResultKind, type ResultSet } from "../model/results.ts";
+import { RESULT_LABEL, resultSets, traceVariable, variableLabel, type ResultKind, type ResultSet } from "../model/results.ts";
+import { clearHighlight, highlightDevice, highlightNet, onProbeSignal, parseTraceTarget } from "../model/crossprobe.ts";
 import { actions, simData, useApp } from "../store.ts";
 import { traceColor } from "./colors.ts";
 import { addableVariables, buildEyeLanes, buildFftView, buildLanes, buildXyLanes, fmtValue, measure, measureFft, requiredVariables, shownVariables, type Curve, type Lane } from "./waveview.ts";
@@ -324,6 +325,7 @@ export function Waveforms() {
   const [band, setBand] = useState<[number, number] | null>(null);
   const [details, setDetails] = useState(false);
   const [size, setSize] = useState({ w: 0, h: 0 });
+  const pinnedTraceRef = useRef<string | null>(null);
 
   // Which drawn sources are current sources, so that a sweep of one reads in amperes.
   const currentSources = useApp((s) => (s.project?.cells.find((c) => c.id === s.cellId)?.parts ?? []).filter((p) => p.kind === "isource").map((p) => p.name).join("\n"));
@@ -470,6 +472,33 @@ export function Waveforms() {
     const at = takeMarks(set?.kind, sim.plots)?.map((v) => (xLog ? Math.log10(Math.max(v, 1e-300)) : v));
     if (at?.length) setCursors({ a: at[0], b: at[1] ?? null });
   }, [set?.kind, sim.plots]);
+
+  // Virtuoso XL cross-probe: when Schematic or Layout probes a signal, enable that trace in Waveforms.
+  useEffect(() => {
+    return onProbeSignal((rawSignal) => {
+      const target = rawSignal.trim();
+      if (!target) return;
+      const low = target.toLowerCase();
+      const bareNet = /^v\(([^)]+)\)$/i.exec(target)?.[1]?.trim();
+      const vars = set?.variables ?? sim.plots.flatMap((p) => p.vars.map((v) => v.name));
+      const matched =
+        vars.find((v) => v.toLowerCase() === low) ??
+        (bareNet ? vars.find((v) => v.toLowerCase() === `v(${bareNet.toLowerCase()})`) : undefined) ??
+        vars.find((v) => v.toLowerCase() === `v(${low})`);
+      const toStore = matched
+        ? (/^v\(([^)]+)\)$/i.exec(matched)?.[1] ?? matched)
+        : (bareNet ?? target);
+      if (!toStore || toStore === "0") return;
+      const cur = useApp.getState().traces;
+      const targetVar = traceVariable(toStore).toLowerCase();
+      const exists = cur.some((t) => t.toLowerCase() === toStore.toLowerCase() || traceVariable(t).toLowerCase() === targetVar);
+      useApp.setState({
+        ...(exists ? {} : { traces: [...cur, toStore] }),
+        bottomTab: "waves",
+        bottomOpen: true,
+      });
+    });
+  }, [set, sim.plots]);
 
   useEffect(() => {
     const el = canvasRef.current;
@@ -1062,13 +1091,29 @@ export function Waveforms() {
                   const a = valueOf(c, cursors.a);
                   const b = valueOf(c, cursors.b);
                   const first = !rows.some((o) => o !== c && o.signal === c.signal && rows.indexOf(o) < rows.indexOf(c));
+                  const traceVar = shown[c.signal] ?? traces[c.signal] ?? c.label;
+                  const probeRow = (pin: boolean) => {
+                    const target = parseTraceTarget(traceVar);
+                    if (pin) pinnedTraceRef.current = traceVar;
+                    if (target.device) highlightDevice(target.device);
+                    else if (target.net) highlightNet(target.net);
+                  };
                   return (
-                    <tr key={c.key}>
+                    <tr
+                      key={c.key}
+                      style={{ cursor: "pointer" }}
+                      title="Hover or click to highlight this net/device on Schematic and Layout"
+                      onMouseEnter={() => probeRow(false)}
+                      onMouseLeave={() => {
+                        if (!pinnedTraceRef.current) clearHighlight();
+                      }}
+                      onClick={() => probeRow(true)}
+                    >
                       <td><span className="chip" style={{ background: colour(c) }} />{rowName(c)}</td>
                       <td>{fmtValue(a, c.unit, 5)}</td>
                       <td>{fmtValue(b, c.unit, 5)}</td>
                       <td>{a !== null && b !== null ? fmtValue(b - a, c.unit, 5) : "–"}</td>
-                      <td>{removable && first && traces[c.signal] && <button className="x" title="Remove from plot" onClick={() => actions.toggleTrace(traces[c.signal])}>×</button>}</td>
+                      <td>{removable && first && traces[c.signal] && <button className="x" title="Remove from plot" onClick={(e) => { e.stopPropagation(); actions.toggleTrace(traces[c.signal]); }}>×</button>}</td>
                     </tr>
                   );
                 })}

@@ -1,6 +1,7 @@
 // Simulation settings: one tab per analysis, each with only the inputs that analysis needs.
 
 import { useEffect, useState } from "react";
+import { backend, type SimulatorInfo } from "../bridge.ts";
 import {
   defaultAc,
   defaultDc,
@@ -13,11 +14,13 @@ import {
   enabledAnalyses,
   probeChoices,
   setupOpen,
+  simEngine,
   simProblems,
   sourceChoices,
   sweepChoices,
   sweepValues,
   type AnalysisId,
+  type SimulatorId,
 } from "../model/analyses.ts";
 import { cellDesignVars } from "../model/circuit.ts";
 import type { DcRange, FrequencyRange, SimOptionSettings, SimSettings } from "../model/types.ts";
@@ -25,6 +28,36 @@ import { actions, derived, useApp } from "../store.ts";
 import { NumberField, SelectField } from "./Fields.tsx";
 import { eng, parseEng } from "./format.ts";
 import "./analyses.css";
+
+const FALLBACK_SIMULATORS: SimulatorInfo[] = [
+  {
+    id: "ngspice",
+    label: "ngspice",
+    description: "Bundled open-source SPICE engine with OSDI Verilog-A models.",
+    capabilities: { harmonicBalance: false, multiCore: false, osdi: true, sparam: true, noise: true },
+    available: true,
+  },
+  {
+    id: "xyce",
+    label: "Xyce",
+    description: "Sandia parallel SPICE engine with Harmonic Balance (.hb) support.",
+    capabilities: { harmonicBalance: true, multiCore: true, osdi: false, sparam: true, noise: true },
+    available: false,
+  },
+  {
+    id: "vacask",
+    label: "VACASK",
+    description: "Verilog-A-native SPICE engine with OSDI models and multi-threading.",
+    capabilities: { harmonicBalance: false, multiCore: true, osdi: true, sparam: false, noise: true },
+    available: false,
+  },
+];
+
+const ENGINE_SHORT_LABEL: Record<SimulatorId, string> = {
+  ngspice: "ngspice",
+  xyce: "Xyce",
+  vacask: "VACASK",
+};
 
 type Tab = AnalysisId | "sweep" | "mc" | "vars" | "options";
 
@@ -141,11 +174,26 @@ export function SimSetupBody() {
     setupOpen.tab = null;
     return first;
   });
+  const [simulators, setSimulators] = useState<SimulatorInfo[]>(FALLBACK_SIMULATORS);
+  useEffect(() => {
+    let alive = true;
+    void backend()
+      .then((api) => api.listSimulators())
+      .then((list) => {
+        if (alive && Array.isArray(list) && list.length) setSimulators(list);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
   const d = derived();
   if (!d) return null;
   const { cell } = d;
   const pdk = d.env.pdk;
   const sim = cell.sim;
+  const currentEngine = simEngine(sim);
+  const activeSimInfo = simulators.find((s) => s.id === currentEngine);
   const setSim = (patch: Partial<SimSettings>) => actions.edit((c) => ({ ...c, sim: { ...c.sim, ...patch } }), "sim");
 
   const sources = sourceChoices(cell, pdk);
@@ -206,6 +254,76 @@ export function SimSetupBody() {
   let group = "";
   return (
     <>
+      <div
+        style={{
+          marginBottom: 12,
+          padding: "8px 10px",
+          borderRadius: "var(--radius)",
+          border: "1px solid var(--line)",
+          background: "var(--sheet)",
+        }}
+      >
+        <div className="row-between" style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          <span className="small" style={{ fontWeight: 600 }}>Simulator engine</span>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }} role="radiogroup" aria-label="Simulator engine">
+            {simulators.map((engInfo) => {
+              const selected = currentEngine === engInfo.id;
+              return (
+                <button
+                  key={engInfo.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  title={engInfo.description}
+                  onClick={() => setSim({ engine: engInfo.id === "ngspice" ? undefined : engInfo.id })}
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 6,
+                    padding: "4px 9px",
+                    borderRadius: 6,
+                    fontSize: 12,
+                    fontWeight: selected ? 650 : 500,
+                    border: `1px solid ${selected ? "var(--accent)" : "var(--line)"}`,
+                    background: selected ? "var(--accent-soft)" : "var(--panel)",
+                    color: selected ? "var(--accent)" : "var(--ink)",
+                    cursor: "pointer",
+                  }}
+                >
+                  <span>{ENGINE_SHORT_LABEL[engInfo.id] ?? engInfo.label}</span>
+                  <span
+                    style={{
+                      fontSize: 10,
+                      padding: "1px 5px",
+                      borderRadius: 999,
+                      fontWeight: 600,
+                      background: engInfo.available ? "rgba(16, 185, 129, 0.16)" : "rgba(148, 163, 184, 0.18)",
+                      color: engInfo.available ? "#10b981" : "var(--ink-dim)",
+                    }}
+                  >
+                    {engInfo.available ? "Installed" : "Not installed"}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+        {currentEngine === "xyce" && (
+          <p className="muted small" style={{ margin: "6px 0 0" }}>
+            Xyce adapts the netlist automatically and supports massively parallel MPI runs and Harmonic Balance (<code>.hb</code>) steady-state RF analysis.
+          </p>
+        )}
+        {currentEngine === "vacask" && (
+          <p className="muted small" style={{ margin: "6px 0 0" }}>
+            VACASK adapts the netlist to Spectre-like syntax with multi-threaded execution and compiled OSDI Verilog-A device models.
+          </p>
+        )}
+        {activeSimInfo && !activeSimInfo.available && (
+          <p className="field-note bad" style={{ margin: "6px 0 0" }}>
+            {activeSimInfo.install ?? `${activeSimInfo.label} is not installed on this machine.`}
+          </p>
+        )}
+      </div>
       <div className="sim-setup">
         <nav className="sim-tabs" aria-label="Analyses">
           {TABS.map((t) => {
@@ -470,6 +588,7 @@ export function SimSetupBody() {
       <div className="dialog-foot">
         <span className="sim-summary muted small">
           {enabledAnalyses(sim).length === 0 ? "Nothing to run" : `${enabledAnalyses(sim).length} ${enabledAnalyses(sim).length === 1 ? "analysis" : "analyses"}${runs > 1 ? ` × ${runs} runs` : ""}`}
+          {currentEngine !== "ngspice" && ` · ${ENGINE_SHORT_LABEL[currentEngine]}`}
           {problems.length > 0 && here.length === 0 && <span className="form-error"> · {problems[0].message}</span>}
         </span>
         <button className="ghost" onClick={() => useApp.setState({ modal: null })}>Close</button>

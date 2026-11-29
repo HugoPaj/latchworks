@@ -13,7 +13,9 @@ import { GmidAssistantBody } from "./GmidAssistant.tsx";
 import { PdkToolsBody } from "./PdkToolsModal.tsx";
 import { SimSetupBody } from "./SimSetup.tsx";
 import { SymbolEditorBody } from "./SymbolEditor.tsx";
+import { TapeoutModalBody } from "./TapeoutModal.tsx";
 import { TemplatePickerBody } from "./TemplatePicker.tsx";
+import { VerificationToolsBody } from "./VerificationToolsModal.tsx";
 
 function Shell(props: { title: string; children: React.ReactNode; wide?: boolean }) {
   return (
@@ -328,5 +330,7 @@ export function Modals() {
   if (modal === "gmid") return <Shell title="gm/ID Transistor Sizing Assistant" wide><GmidAssistantBody /></Shell>;
   if (modal === "pdk-tools") return <Shell title="PDK Migration & Custom PDKs" wide><PdkToolsBody /></Shell>;
   if (modal === "templates") return <Shell title="Starter Circuit Library" wide><TemplatePickerBody /></Shell>;
+  if (modal === "verification") return <Shell title="Analog Verification · Optimizer, Sensitivity & SOA Lint" wide><VerificationToolsBody /></Shell>;
+  if (modal === "tapeout") return <Shell title="Tapeout & Ecosystem Export" wide><TapeoutModalBody /></Shell>;
   return null;
 }

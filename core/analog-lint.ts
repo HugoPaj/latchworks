@@ -1,0 +1,629 @@
+// Safe-operating-area (SOA) and analog tapeout linter: gate-oxide / junction overstress in
+// the DC operating point and in transient peaks, current-mirror and differential-pair
+// matching, bulk ties and floating gates, self-biased loops without a startup path, and
+// electromigration current density of the routed metal.
+//
+// PDK-agnostic: voltage limits come from each device's ratings and supply domain in the
+// PDK package; nothing here names a specific PDK. Pure: runs in the UI and in Node.
+
+import { LAYER, type LayerName, type LayoutCell } from "./layout.ts";
+import { resolveValue, type Circuit, type DeviceInstance, type SourceInstance } from "./netlist.ts";
+import { opPlan, readOp, type OpValues } from "./oppoint.ts";
+import { findDevice, type Pdk, type PdkDevice } from "./pdk.ts";
+import { flattenCircuit, type FlatDevice } from "./sensitivity.ts";
+import type { PlotLike } from "./optimizer.ts";
+
+export type LintSeverity = "error" | "warning" | "info";
+export type LintCategory = "soa" | "matching" | "bulk" | "bias" | "em";
+
+export interface AnalogLintFinding {
+  /** Stable id: category, rule and subject. */
+  id: string;
+  severity: LintSeverity;
+  category: LintCategory;
+  /** Rule key, e.g. "soa-dc-vgs", "mirror-l". */
+  rule: string;
+  /** Device path ("M1", "B1/M2") the finding is about. */
+  device?: string;
+  /** Other devices involved (matched group members). */
+  devices?: string[];
+  net?: string;
+  value?: number;
+  limit?: number;
+  unit?: string;
+  message: string;
+  fix: string;
+}
+
+export interface AnalogLintReport {
+  findings: AnalogLintFinding[];
+  summary: {
+    errors: number;
+    warnings: number;
+    infos: number;
+    total: number;
+    byCategory: Record<LintCategory, number>;
+  };
+  /** What was checked, so an empty report can say why. */
+  checked: { devices: number; dc: boolean; transient: boolean; layout: boolean };
+}
+
+export interface LintTransient {
+  time: ArrayLike<number>;
+  /** Flattened net name -> voltage waveform (same length as time). */
+  nets: Record<string, ArrayLike<number>>;
+}
+
+export interface AnalogLintOptions {
+  /** Fraction of the rated voltage that gives a warning (default 1.0). */
+  warnFraction?: number;
+  /** Fraction of the rated voltage that gives an error (default 1.1). */
+  errorFraction?: number;
+  /** Electromigration limits per metal layer, mA per µm of width (overrides the defaults). */
+  emLimits?: Partial<Record<LayerName, number>>;
+  /** Extra nets to treat as supply rails. */
+  supplyNets?: string[];
+  /** Nets driven from outside the circuit (cell ports), never "floating". */
+  ports?: string[];
+  /** Largest width ratio inside a current mirror before it is reported (default 20). */
+  maxMirrorRatio?: number;
+}
+
+export interface AnalogLintInput {
+  circuit: Circuit;
+  pdk: Pdk;
+  /** Device operating points (core/oppoint.ts readOp). */
+  op?: OpValues[] | null;
+  /** DC operating point voltage of each flattened net ("0" is ground). */
+  netVoltages?: Record<string, number> | null;
+  transient?: LintTransient | null;
+  layout?: LayoutCell | null;
+  /** Current a net's metal carries (A); derived from the operating point when left out. */
+  netCurrents?: Record<string, number>;
+  /** Current through each device (A), by path; read from `op` when left out. */
+  deviceCurrents?: Record<string, number>;
+  options?: AnalogLintOptions;
+}
+
+// ---------- helpers ----------
+
+interface Mos {
+  flat: FlatDevice;
+  path: string;
+  dev: PdkDevice;
+  kind: "nmos" | "pmos";
+  d: string;
+  g: string;
+  s: string;
+  b: string | null;
+  w: number;
+  l: number;
+  nf: number;
+  m: number;
+}
+
+const lc = (s: string) => s.toLowerCase();
+const fmtV = (v: number) => `${Number(v.toPrecision(3))} V`;
+
+function pinNet(flat: FlatDevice, dev: PdkDevice, role: string): string | null {
+  const pin = dev.pins.find((p) => p.role === role);
+  return pin ? flat.nets[pin.name] ?? null : null;
+}
+
+function param(inst: DeviceInstance, dev: PdkDevice, keys: string[], fallback: number): number {
+  for (const k of keys) {
+    const v = inst.params?.[k] ?? dev.params[k]?.default;
+    if (v !== undefined && Number.isFinite(v)) return v;
+  }
+  return fallback;
+}
+
+/** Default EM limits (mA/µm of metal width) at the reference node, before technology scaling. */
+const EM_BASE: Partial<Record<LayerName, number>> = { MET1: 1.0, MET2: 1.0, MET3: 2.0 };
+
+/** Coarser nodes use thicker metal: scale the limits by λ relative to a 75 nm λ node (×0.5…×2). */
+export function emLimitsFor(layout: LayoutCell | null | undefined, overrides?: Partial<Record<LayerName, number>>): Partial<Record<LayerName, number>> {
+  const lam = layout?.lambda ?? layout?.rules?.lambda ?? 75;
+  const k = Math.min(2, Math.max(0.5, lam / 75));
+  const out: Partial<Record<LayerName, number>> = {};
+  for (const [layer, j] of Object.entries(EM_BASE) as [LayerName, number][]) out[layer] = j * k;
+  return { ...out, ...(overrides ?? {}) };
+}
+
+// ---------- main entry ----------
+
+export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
+  const { circuit, pdk } = input;
+  const o = input.options ?? {};
+  const warnF = o.warnFraction ?? 1.0;
+  const errF = o.errorFraction ?? 1.1;
+  const findings: AnalogLintFinding[] = [];
+  const add = (f: Omit<AnalogLintFinding, "id"> & { id?: string }) => {
+    const id = f.id ?? `${f.category}-${f.rule}-${f.device ?? f.net ?? findings.length}`;
+    if (findings.some((x) => x.id === id)) return;
+    findings.push({ ...f, id });
+  };
+
+  const flat = flattenCircuit(circuit);
+  const mos: Mos[] = [];
+  const others: { flat: FlatDevice; dev: PdkDevice }[] = [];
+  for (const f of flat) {
+    if (!("device" in f.inst)) continue;
+    const inst = f.inst as DeviceInstance;
+    let dev: PdkDevice;
+    try {
+      dev = findDevice(pdk, inst.device);
+    } catch {
+      continue;
+    }
+    if (dev.kind === "nmos" || dev.kind === "pmos") {
+      const d = pinNet(f, dev, "drain");
+      const g = pinNet(f, dev, "gate");
+      const s = pinNet(f, dev, "source");
+      if (!d || !g || !s) continue;
+      mos.push({
+        flat: f,
+        path: f.path,
+        dev,
+        kind: dev.kind,
+        d,
+        g,
+        s,
+        b: pinNet(f, dev, "bulk"),
+        w: param(inst, dev, ["w"], 1),
+        l: param(inst, dev, ["l"], 1),
+        nf: param(inst, dev, ["nf", "ng"], 1),
+        m: param(inst, dev, ["m"], 1),
+      });
+    } else others.push({ flat: f, dev });
+  }
+
+  // Supply rails: nets held by a DC voltage source against ground, plus ground itself.
+  const railV = new Map<string, number>([["0", 0]]);
+  for (const f of flat) {
+    if (!("source" in f.inst)) continue;
+    const src = f.inst as SourceInstance;
+    if (src.source !== "voltage" || src.pulse || src.sine || src.pwl) continue;
+    const p = f.nets.p;
+    const n = f.nets.n;
+    if (n !== "0" || !p) continue;
+    try {
+      railV.set(p, resolveValue(src.dc ?? 0, pdk));
+    } catch {
+      // unknown supply key: not a rail
+    }
+  }
+  for (const n of o.supplyNets ?? []) if (!railV.has(lc(n))) railV.set(lc(n), input.netVoltages?.[lc(n)] ?? NaN);
+  const isRail = (n: string) => railV.has(n);
+  const railValues = [...railV.values()].filter(Number.isFinite);
+  const lowest = railValues.length ? Math.min(...railValues) : 0;
+  const highest = railValues.length ? Math.max(...railValues) : 0;
+
+  const nv = input.netVoltages ?? null;
+  const vOf = (net: string | null): number | undefined => {
+    if (!net) return undefined;
+    if (net === "0") return 0;
+    const v = nv?.[net] ?? nv?.[lc(net)] ?? railV.get(net);
+    return v !== undefined && Number.isFinite(v) ? v : undefined;
+  };
+  const opBy = new Map((input.op ?? []).map((x) => [lc(x.path), Object.fromEntries(x.values) as Record<string, number>]));
+
+  // ---------- SOA: DC operating point ----------
+  const level = (v: number, lim: number): LintSeverity | null => (v > errF * lim ? "error" : v > warnF * lim ? "warning" : null);
+  const domainMax = (dev: PdkDevice) => pdk.supplies[dev.supply]?.max ?? pdk.supplies[pdk.defaultSupply]?.max ?? Infinity;
+  let dcChecked = false;
+  for (const t of mos) {
+    const vgsLim = t.dev.ratings.vgsMax ?? domainMax(t.dev);
+    const vdsLim = t.dev.ratings.vdsMax ?? domainMax(t.dev);
+    const vd = vOf(t.d);
+    const vg = vOf(t.g);
+    const vs = vOf(t.s);
+    const vb = vOf(t.b);
+    const op = opBy.get(lc(t.path));
+    const pairs: { key: string; label: string; v: number | undefined; lim: number; what: string }[] = [
+      { key: "vgs", label: "|VGS|", v: vg !== undefined && vs !== undefined ? Math.abs(vg - vs) : op?.vgs !== undefined ? Math.abs(op.vgs) : undefined, lim: vgsLim, what: "gate oxide" },
+      { key: "vgd", label: "|VGD|", v: vg !== undefined && vd !== undefined ? Math.abs(vg - vd) : undefined, lim: vgsLim, what: "gate oxide (drain side)" },
+      { key: "vgb", label: "|VGB|", v: vg !== undefined && vb !== undefined ? Math.abs(vg - vb) : undefined, lim: vgsLim, what: "gate oxide (to the well)" },
+      { key: "vds", label: "|VDS|", v: vd !== undefined && vs !== undefined ? Math.abs(vd - vs) : op?.vds !== undefined ? Math.abs(op.vds) : undefined, lim: vdsLim, what: "drain-source (hot-carrier / punch-through)" },
+    ];
+    for (const p of pairs) {
+      if (p.v === undefined) continue;
+      dcChecked = true;
+      const sev = level(p.v, p.lim);
+      if (!sev) continue;
+      add({
+        severity: sev,
+        category: "soa",
+        rule: `soa-dc-${p.key}`,
+        device: t.path,
+        value: p.v,
+        limit: p.lim,
+        unit: "V",
+        message: `${t.path} (${t.dev.label}): ${p.label} = ${fmtV(p.v)} in the operating point exceeds the ${p.what} rating of ${fmtV(p.lim)}${sev === "error" ? ` by more than ${Math.round((errF - 1) * 100)} %` : ""}.`,
+        fix: `Use a device rated for this voltage (e.g. a thick-oxide / I/O device of the ${pdk.manifest.name} PDK), or add a cascode / reduce the bias so ${p.label} stays below ${fmtV(p.lim)}.`,
+      });
+    }
+  }
+  for (const x of others) {
+    const lim = x.dev.ratings.vMax ?? domainMax(x.dev);
+    const nets = x.dev.pins.map((p) => x.flat.nets[p.name]).filter(Boolean) as string[];
+    let worst = 0;
+    for (let i = 0; i < nets.length; i++) {
+      for (let j = i + 1; j < nets.length; j++) {
+        const a = vOf(nets[i]);
+        const b = vOf(nets[j]);
+        if (a !== undefined && b !== undefined) {
+          dcChecked = true;
+          worst = Math.max(worst, Math.abs(a - b));
+        }
+      }
+    }
+    const sev = level(worst, lim);
+    if (sev) {
+      add({ severity: sev, category: "soa", rule: "soa-dc-vmax", device: x.flat.path, value: worst, limit: lim, unit: "V", message: `${x.flat.path} (${x.dev.label}) sees ${fmtV(worst)} across its terminals; it is rated for ${fmtV(lim)}.`, fix: `Pick a ${x.dev.kind} with a higher voltage rating or split the voltage across series devices.` });
+    }
+  }
+
+  // ---------- SOA: transient peaks ----------
+  const tr = input.transient ?? null;
+  let tranChecked = false;
+  if (tr && tr.time.length) {
+    const at =(net: string | null, i: number): number | undefined => {
+      if (net === "0") return 0;
+      const w = net ? tr.nets[net] ?? tr.nets[lc(net)] : undefined;
+      if (w) return w[i];
+      const r = net ? railV.get(net) : undefined;
+      return r !== undefined && Number.isFinite(r) ? r : undefined;
+    };
+    const peak = (a: string | null, b: string | null) => {
+      let best = -Infinity;
+      let when = 0;
+      for (let i = 0; i < tr.time.length; i++) {
+        const va = at(a, i);
+        const vb = at(b, i);
+        if (va === undefined || vb === undefined) return null;
+        const d = Math.abs(va - vb);
+        if (d > best) {
+          best = d;
+          when = tr.time[i];
+        }
+      }
+      return Number.isFinite(best) ? { v: best, t: when } : null;
+    };
+    for (const t of mos) {
+      const vgsLim = t.dev.ratings.vgsMax ?? domainMax(t.dev);
+      const vdsLim = t.dev.ratings.vdsMax ?? domainMax(t.dev);
+      const pairs: [string, string, string | null, string | null, number][] = [
+        ["vgs", "|VGS|", t.g, t.s, vgsLim],
+        ["vgd", "|VGD|", t.g, t.d, vgsLim],
+        ["vgb", "|VGB|", t.g, t.b, vgsLim],
+        ["vds", "|VDS|", t.d, t.s, vdsLim],
+      ];
+      for (const [key, label, a, b, lim] of pairs) {
+        const pk = peak(a, b);
+        if (!pk) continue;
+        tranChecked = true;
+        const sev = level(pk.v, lim);
+        if (!sev) continue;
+        add({
+          severity: sev,
+          category: "soa",
+          rule: `soa-tran-${key}`,
+          device: t.path,
+          value: pk.v,
+          limit: lim,
+          unit: "V",
+          message: `${t.path} (${t.dev.label}): ${label} peaks at ${fmtV(pk.v)} at t = ${Number(pk.t.toPrecision(3))} s during the transient, above the ${fmtV(lim)} rating.`,
+          fix: `Limit the overshoot (slower edges, series resistance, clamp diode) or use a device rated above ${fmtV(pk.v)}.`,
+        });
+      }
+    }
+    for (const x of others) {
+      const lim = x.dev.ratings.vMax ?? domainMax(x.dev);
+      const nets = x.dev.pins.map((p) => x.flat.nets[p.name]).filter(Boolean) as string[];
+      for (let i = 0; i < nets.length; i++) {
+        for (let j = i + 1; j < nets.length; j++) {
+          const pk = peak(nets[i], nets[j]);
+          if (!pk) continue;
+          tranChecked = true;
+          const sev = level(pk.v, lim);
+          if (sev) add({ severity: sev, category: "soa", rule: "soa-tran-vmax", device: x.flat.path, value: pk.v, limit: lim, unit: "V", message: `${x.flat.path} (${x.dev.label}) peaks at ${fmtV(pk.v)} during the transient; rated ${fmtV(lim)}.`, fix: "Reduce the swing across this device or choose a higher-voltage device." });
+        }
+      }
+    }
+  }
+
+  // ---------- matching: mirrors and differential pairs ----------
+  const maxRatio = o.maxMirrorRatio ?? 20;
+  const groups = new Map<string, Mos[]>();
+  for (const t of mos) {
+    if (isRail(t.g)) continue;
+    const k = `mirror|${t.kind}|${t.g}|${t.s}`;
+    groups.set(k, [...(groups.get(k) ?? []), t]);
+  }
+  for (const [k, g] of groups) {
+    if (g.length < 2) continue;
+    if (!g.some((t) => t.d === t.g)) continue; // a mirror has a diode-connected reference
+    const names = g.map((t) => t.path);
+    const net = k.split("|")[2];
+    const ls = new Set(g.map((t) => t.l));
+    if (ls.size > 1) {
+      add({ id: `matching-mirror-l-${net}`, severity: "warning", category: "matching", rule: "mirror-l", net, devices: names, device: names[0], message: `Current mirror on gate net ${net} (${names.join(", ")}) mixes channel lengths ${[...ls].join(" / ")} µm; the copy ratio then depends on channel-length modulation and process.`, fix: "Use one channel length for every device of the mirror and set the ratio with W, fingers or the multiplier." });
+    }
+    const flavours = new Set(g.map((t) => t.dev.id));
+    if (flavours.size > 1) {
+      add({ id: `matching-mirror-flavour-${net}`, severity: "warning", category: "matching", rule: "mirror-flavour", net, devices: names, device: names[0], message: `Current mirror on ${net} mixes device flavours (${[...flavours].join(", ")}); their thresholds do not track.`, fix: "Use the same device type for all mirror transistors." });
+    }
+    const totals = g.map((t) => t.w * t.m);
+    const ratio = Math.max(...totals) / Math.max(Math.min(...totals), 1e-30);
+    if (ratio > maxRatio) {
+      add({ id: `matching-mirror-ratio-${net}`, severity: "warning", category: "matching", rule: "mirror-ratio", net, devices: names, device: names[0], value: ratio, limit: maxRatio, message: `Current mirror on ${net} has a ${Number(ratio.toPrecision(3))}:1 width ratio; large ratios amplify mismatch and layout gradients.`, fix: `Keep mirror ratios under ${maxRatio}:1 or cascade two mirror stages.` });
+    }
+    const fw = new Set(g.map((t) => Number((t.w / Math.max(t.nf, 1)).toPrecision(4))));
+    if (fw.size > 1 && ls.size === 1) {
+      add({ id: `matching-mirror-finger-${net}`, severity: "info", category: "matching", rule: "mirror-finger", net, devices: names, device: names[0], message: `Mirror devices on ${net} use different finger widths (${[...fw].join(" / ")} µm); unit-cell layout matches better.`, fix: "Build every mirror device from the same unit finger (equal W/nf) and vary the finger count." });
+    }
+  }
+  const tails = new Map<string, Mos[]>();
+  for (const t of mos) {
+    if (isRail(t.s)) continue;
+    const k = `${t.kind}|${t.s}`;
+    tails.set(k, [...(tails.get(k) ?? []), t]);
+  }
+  for (const [k, g] of tails) {
+    const pairs = g.filter((t) => t.d !== t.g);
+    const gates = new Set(pairs.map((t) => t.g));
+    const drains = new Set(pairs.map((t) => t.d));
+    if (pairs.length < 2 || gates.size < 2 || drains.size < 2) continue;
+    const net = k.split("|")[1];
+    const names = pairs.map((t) => t.path);
+    const sizes = new Set(pairs.map((t) => `${t.w * t.m}/${t.l}`));
+    const flav = new Set(pairs.map((t) => t.dev.id));
+    if (sizes.size > 1 || flav.size > 1) {
+      add({ id: `matching-diffpair-${net}`, severity: "warning", category: "matching", rule: "diffpair-size", net, devices: names, device: names[0], message: `Differential pair on tail net ${net} (${names.join(", ")}) is not matched: ${[...sizes].join(" vs ")} µm${flav.size > 1 ? `, flavours ${[...flav].join(", ")}` : ""}. This sets a systematic input offset.`, fix: "Make both input devices identical (same device, W, L, fingers, multiplier) and lay them out common-centroid." });
+    }
+  }
+
+  // ---------- bulk ties ----------
+  for (const t of mos) {
+    if (!t.b) continue;
+    const rule = pdk.rules.bulk[t.kind];
+    const want = rule?.mustConnectTo ?? (t.kind === "nmos" ? "ground" : "supply");
+    const vb = vOf(t.b);
+    if (want === "ground") {
+      const ok = t.b === "0" || (isRail(t.b) && (railV.get(t.b) ?? NaN) <= lowest + 1e-9);
+      if (!ok) {
+        add({ severity: t.b === t.s ? "warning" : "warning", category: "bulk", rule: "bulk-nmos", device: t.path, net: t.b, ...(vb !== undefined ? { value: vb } : {}), message: `${t.path}: the NMOS bulk is on ${t.b === t.s ? "its own source" : `net ${t.b}`}, not on ground / the lowest rail. On a shared p-substrate this forward-biases or shorts the substrate unless the device sits in an isolated well.`, fix: rule?.fix ?? "Tie the NMOS bulk to ground (the lowest rail)." });
+      }
+    } else {
+      const vMaxSD = Math.max(vOf(t.s) ?? -Infinity, vOf(t.d) ?? -Infinity);
+      const onRail = isRail(t.b) && t.b !== "0";
+      const highEnough = !onRail ? false : !Number.isFinite(vMaxSD) || (railV.get(t.b) ?? highest) >= vMaxSD - 1e-6;
+      if (onRail && highEnough) continue;
+      if (t.b === t.s) {
+        add({ severity: "info", category: "bulk", rule: "bulk-pmos-source", device: t.path, net: t.b, message: `${t.path}: the PMOS n-well is tied to its own source; this removes body effect but needs a separate well (more area, extra well capacitance on ${t.s}).`, fix: "Fine when intended; otherwise tie the bulk to the highest supply rail." });
+      } else {
+        add({ severity: "warning", category: "bulk", rule: "bulk-pmos", device: t.path, net: t.b, ...(vb !== undefined ? { value: vb } : {}), message: `${t.path}: the PMOS bulk is on ${t.b === "0" ? "ground" : `net ${t.b}`}, not on the highest rail; the drain/source junctions can forward-bias.`, fix: rule?.fix ?? "Tie the PMOS bulk to VDD (the highest rail)." });
+      }
+    }
+  }
+
+  // ---------- floating gates ----------
+  const ports = new Set((o.ports ?? []).map(lc));
+  const hasSources = flat.some((f) => "source" in f.inst || "port" in f.inst);
+  const drivers = new Map<string, number>();
+  const mark = (n: string | undefined) => n && drivers.set(n, (drivers.get(n) ?? 0) + 1);
+  for (const f of flat) {
+    if ("device" in f.inst) {
+      let dev: PdkDevice | null = null;
+      try {
+        dev = findDevice(pdk, (f.inst as DeviceInstance).device);
+      } catch {
+        dev = null;
+      }
+      for (const p of dev?.pins ?? []) {
+        if (p.role === "gate" || p.role === "bulk" || p.role === "substrate") continue;
+        if (dev?.kind === "capacitor") continue;
+        mark(f.nets[p.name]);
+      }
+    } else if ("passive" in f.inst) {
+      if ((f.inst as { passive: string }).passive !== "c") for (const n of Object.values(f.nets)) mark(n);
+    } else if ("opamp" in f.inst) mark(f.nets.out);
+    else if ("controlled" in f.inst || "behavioral" in f.inst || "switch" in f.inst) {
+      mark(f.nets.p);
+      mark(f.nets.n);
+    } else for (const n of Object.values(f.nets)) mark(n);
+  }
+  for (const t of mos) {
+    if (t.g === "0" || isRail(t.g) || ports.has(t.g) || drivers.has(t.g)) continue;
+    add({ severity: hasSources ? "error" : "info", category: "bias", rule: "floating-gate", device: t.path, net: t.g, message: `${t.path}: gate net ${t.g} is not driven by anything (only gates or capacitors connect to it). Its voltage is undefined, set by leakage and charge.`, fix: "Connect the gate to a bias, a signal source or a defined node; tie unused devices off to their source rail." });
+  }
+
+  // ---------- startup risk of self-biased loops ----------
+  const biasNets = new Set(mos.filter((t) => t.d === t.g).map((t) => t.g));
+  const edges = new Map<string, Set<string>>();
+  for (const t of mos) {
+    if (!biasNets.has(t.g) || !biasNets.has(t.d) || t.d === t.g) continue;
+    edges.set(t.g, new Set([...(edges.get(t.g) ?? []), t.d]));
+  }
+  const loops: string[][] = [];
+  const seenLoop = new Set<string>();
+  for (const startNet of biasNets) {
+    // Depth-first search for a cycle back to startNet.
+    const stack: { net: string; path: string[] }[] = [{ net: startNet, path: [startNet] }];
+    while (stack.length) {
+      const { net, path } = stack.pop()!;
+      for (const nx of edges.get(net) ?? []) {
+        if (nx === startNet && path.length >= 2) {
+          const key = [...path].sort().join("|");
+          if (!seenLoop.has(key)) {
+            seenLoop.add(key);
+            loops.push(path);
+          }
+        } else if (!path.includes(nx) && path.length < 6) stack.push({ net: nx, path: [...path, nx] });
+      }
+    }
+  }
+  for (const loop of loops) {
+    const nets = new Set(loop);
+    const members = new Set(mos.filter((t) => nets.has(t.g) && (nets.has(t.d) || !isRail(t.s))).map((t) => t.path));
+    let startup = false;
+    for (const f of flat) {
+      if (members.has(f.path)) continue;
+      const touching = Object.entries(f.nets).filter(([, n]) => nets.has(n));
+      if (!touching.length) continue;
+      if ("device" in f.inst) {
+        const t = mos.find((x) => x.path === f.path);
+        // A transistor whose gate is outside the loop injecting into a loop net, or any other device.
+        if (t) {
+          if ((nets.has(t.d) || nets.has(t.s)) && !nets.has(t.g)) startup = true;
+        } else startup = true;
+      } else startup = true;
+      if (startup) break;
+    }
+    if (!startup) {
+      const devs = mos.filter((t) => nets.has(t.g)).map((t) => t.path);
+      add({ id: `bias-startup-${[...loop].sort().join("-")}`, severity: "warning", category: "bias", rule: "startup", net: loop[0], devices: devs, device: devs[0], message: `Self-biased loop through ${loop.join(" → ")} → ${loop[0]} (${devs.join(", ")}) has a stable zero-current state and no startup path; the bias can power up dead.`, fix: "Add a startup circuit: a transistor or resistor that injects current into a loop gate net at power-up and turns off once the loop conducts." });
+    }
+  }
+
+  // ---------- electromigration ----------
+  let layoutChecked = false;
+  if (input.layout) {
+    const devI: Record<string, number> = { ...(input.deviceCurrents ?? {}) };
+    if (!input.deviceCurrents) {
+      for (const x of input.op ?? []) {
+        const v = Object.fromEntries(x.values) as Record<string, number>;
+        const i = v.id ?? v.ids ?? v.i ?? v.ic;
+        if (i !== undefined && Number.isFinite(i)) devI[x.path] = Math.abs(i);
+      }
+    }
+    const netI = new Map<string, number>();
+    if (input.netCurrents) for (const [n, i] of Object.entries(input.netCurrents)) netI.set(lc(n), Math.abs(i));
+    else {
+      // Rails carry the sum of the device currents they feed; signal nets the largest one.
+      const sumOnRail = new Map<string, number>();
+      for (const f of flat) {
+        const i = devI[f.path] ?? devI[lc(f.path)];
+        if (i === undefined) continue;
+        for (const n of new Set(Object.values(f.nets))) {
+          if (isRail(n)) sumOnRail.set(n, (sumOnRail.get(n) ?? 0) + i);
+          else netI.set(n, Math.max(netI.get(n) ?? 0, i));
+        }
+      }
+      for (const [n, i] of sumOnRail) netI.set(n, Math.max(netI.get(n) ?? 0, i));
+      // Ground shapes in a layout are named after the circuit's ground net, or gnd / vss / 0.
+      const g = sumOnRail.get("0");
+      if (g !== undefined) for (const alias of ["0", "gnd", "vss", lc(circuit.ground)]) netI.set(alias, Math.max(netI.get(alias) ?? 0, g));
+    }
+    const limits = emLimitsFor(input.layout, o.emLimits);
+    const worst = new Map<string, { shape: string; layer: LayerName; width: number; cap: number; i: number }>();
+    for (const s of input.layout.shapes) {
+      if (!s.net) continue;
+      const j = limits[s.layer];
+      if (j === undefined || LAYER[s.layer]?.kind !== "metal") continue;
+      if (s.role === "contact" || s.role === "via" || s.role === "marker") continue;
+      const i = netI.get(lc(s.net));
+      if (i === undefined || i <= 0) continue;
+      layoutChecked = true;
+      const widthUm = Math.min(Math.abs(s.x2 - s.x1), Math.abs(s.y2 - s.y1)) / 1000;
+      const cap = widthUm * j * 1e-3; // A
+      const prev = worst.get(lc(s.net));
+      if (!prev || cap / i < prev.cap / prev.i) worst.set(lc(s.net), { shape: s.id, layer: s.layer, width: widthUm, cap, i });
+    }
+    for (const [net, w] of worst) {
+      const use = w.i / w.cap;
+      const sev: LintSeverity | null = use > 1 ? "error" : use > 0.8 ? "warning" : null;
+      if (!sev) continue;
+      const jmA = limits[w.layer]!;
+      const need = (w.i * 1e3) / jmA;
+      add({
+        id: `em-width-${net}`,
+        severity: sev,
+        category: "em",
+        rule: "em-width",
+        net,
+        value: w.i,
+        limit: w.cap,
+        unit: "A",
+        message: `Net ${net} carries ${Number((w.i * 1e3).toPrecision(3))} mA through a ${Number(w.width.toPrecision(3))} µm ${LAYER[w.layer].label} trace (shape ${w.shape}); the ${jmA.toFixed(2)} mA/µm electromigration limit allows ${Number((w.cap * 1e3).toPrecision(3))} mA.`,
+        fix: `Widen the ${LAYER[w.layer].label} route on ${net} to at least ${Number((need * 1.25).toPrecision(3))} µm (25 % margin), strap it on a second layer, or move it to a thicker metal.`,
+      });
+    }
+  }
+
+  const order: Record<LintSeverity, number> = { error: 0, warning: 1, info: 2 };
+  findings.sort((a, b) => order[a.severity] - order[b.severity] || a.category.localeCompare(b.category) || (a.device ?? a.net ?? "").localeCompare(b.device ?? b.net ?? ""));
+  const byCategory: Record<LintCategory, number> = { soa: 0, matching: 0, bulk: 0, bias: 0, em: 0 };
+  for (const f of findings) byCategory[f.category]++;
+  return {
+    findings,
+    summary: {
+      errors: findings.filter((f) => f.severity === "error").length,
+      warnings: findings.filter((f) => f.severity === "warning").length,
+      infos: findings.filter((f) => f.severity === "info").length,
+      total: findings.length,
+      byCategory,
+    },
+    checked: { devices: mos.length + others.length, dc: dcChecked, transient: tranChecked, layout: layoutChecked },
+  };
+}
+
+// ---------- building the input from simulator results ----------
+
+function plotVars(p: PlotLike): string[] {
+  return (p.variables ?? p.vars ?? []).map((v) => v.name);
+}
+
+/** ngspice vector name -> flattened net ("v(xb1.n3)" -> "b1/n3"); null when not a net voltage. */
+export function vectorToNet(vector: string): string | null {
+  const m = /^v\(([^@#()]+)\)$/i.exec(vector.trim());
+  const name = m ? m[1] : /^[a-z_][\w.]*$/i.test(vector) && !/^(time|frequency)$/i.test(vector) ? vector : null;
+  if (!name || name.includes("#")) return null;
+  const segs = name.toLowerCase().split(".");
+  if (segs.length === 1) return segs[0];
+  if (!segs.slice(0, -1).every((s) => s.startsWith("x"))) return null;
+  return [...segs.slice(0, -1).map((s) => s.slice(1)), segs[segs.length - 1]].join("/");
+}
+
+/**
+ * Lint input from a run's plots: device operating points and net voltages from the operating
+ * point, and net waveforms from the first transient analysis.
+ */
+export function lintInputFromPlots(circuit: Circuit, pdk: Pdk, plots: PlotLike[]): Pick<AnalogLintInput, "op" | "netVoltages" | "transient"> {
+  const opPlot = plots.find((p) => /operating point/i.test(p.name) || (plots.length === 1 && p.data.every((c) => c.length === 1)));
+  let op: OpValues[] | null = null;
+  let netVoltages: Record<string, number> | null = null;
+  if (opPlot) {
+    const names = plotVars(opPlot).map(lc);
+    const lookup = (v: string) => {
+      const i = names.indexOf(lc(v));
+      return i < 0 ? undefined : opPlot.data[i][0];
+    };
+    try {
+      op = readOp(opPlan(circuit, pdk).entries, lookup);
+    } catch {
+      op = null;
+    }
+    netVoltages = {};
+    names.forEach((n, i) => {
+      const net = vectorToNet(n);
+      if (net && opPlot.data[i].length) netVoltages![net] = opPlot.data[i][0];
+    });
+  }
+  let transient: LintTransient | null = null;
+  const tran = plots.find((p) => /transient/i.test(p.name));
+  if (tran) {
+    const names = plotVars(tran).map(lc);
+    const ti = names.indexOf("time");
+    if (ti >= 0 && tran.data[ti].length) {
+      const nets: Record<string, ArrayLike<number>> = {};
+      names.forEach((n, i) => {
+        const net = vectorToNet(n);
+        if (net && i !== ti && tran.data[i].length === tran.data[ti].length) nets[net] = tran.data[i];
+      });
+      transient = { time: tran.data[ti], nets };
+    }
+  }
+  return { op, netVoltages, transient };
+}

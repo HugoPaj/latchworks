@@ -1,10 +1,17 @@
 /* Layout (silicon) and digital RTL-to-GDS workspaces. Uses the theme tokens of styles.css. */
 
-.silicon { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--bg); color: var(--ink); }
+.silicon { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--bg); color: var(--ink); outline: none; }
+.silicon.compact { border-radius: 10px; overflow: hidden; }
 .silicon .spacer { flex: 1; }
 
-.si-toolbar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: var(--panel); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.si-toolbar { display: flex; align-items: center; gap: 6px; padding: 6px 10px; background: var(--panel); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
 .si-toolbar .ghost.on { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+.si-metal-seg button { display: inline-flex; align-items: center; gap: 4px; }
+.si-swatch-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.si-route-hint { position: absolute; left: 50%; top: 10px; transform: translateX(-50%); background: var(--ink); color: var(--sheet); font-size: 11px; padding: 4px 10px; border-radius: 999px; pointer-events: none; white-space: nowrap; z-index: 4; opacity: 0.92; }
+
+.split-panes { flex: 1; display: flex; gap: 8px; min-height: 0; min-width: 0; }
+.split-pane { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; position: relative; }
 .si-title { font-size: 13px; margin-right: 6px; white-space: nowrap; }
 .si-field { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-dim); }
 .si-field select, .si-field input { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); padding: 3px 6px; font-size: 12px; color: var(--ink); }

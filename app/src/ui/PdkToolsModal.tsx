@@ -146,9 +146,23 @@ function MigrateTab(props: { close: () => void }) {
 function CustomTab(props: { close: () => void }) {
   const [text, setText] = useState("");
   const [checked, setChecked] = useState<{ ok: true; pdk: Pdk } | { ok: false; errors: string[] } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [status, setStatus] = useState<{ kind: "ok" | "err"; message: string } | null>(null);
   const dir = useApp((s) => s.dir);
+  const pdks = useApp((s) => s.pdks);
+  const activePdkId = useApp((s) => s.project?.pdk.id ?? null);
+  const customPdks = pdks.filter((p) => p.custom);
 
-  const validate = (t = text) => setChecked(t.trim() ? validateCustomPdk(t) : null);
+  const refreshPdks = async () => {
+    const list = await (await backend()).listPdks();
+    useApp.setState({ pdks: list });
+  };
+
+  const validate = (t = text) => {
+    setStatus(null);
+    setChecked(t.trim() ? validateCustomPdk(t) : null);
+  };
   const loadPreset = (id: string) => {
     const t = presetJson(id);
     setText(t);
@@ -160,18 +174,88 @@ function CustomTab(props: { close: () => void }) {
     setText(t);
     validate(t);
   };
-  const save = async () => {
+  const install = async () => {
+    if (!checked?.ok) return;
+    setBusy(true);
+    setStatus(null);
+    try {
+      const json = JSON.stringify(checked.pdk, null, 2) + "\n";
+      const api = await backend();
+      const saved = await api.saveCustomPdk(json);
+      await refreshPdks();
+      const msg = `Installed custom PDK "${saved.pdk.manifest.name}" (${saved.pdk.id}). It will persist across reloads.`;
+      setStatus({ kind: "ok", message: msg });
+      actions.toast(msg);
+    } catch (e) {
+      setStatus({ kind: "err", message: `Could not install custom PDK: ${(e as Error).message}` });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const exportCopy = async () => {
     if (!checked?.ok) return;
     const json = JSON.stringify(checked.pdk, null, 2) + "\n";
-    if (await (await backend()).saveFile(`${checked.pdk.id}.pdk.json`, json, dir ?? undefined)) actions.toast("pdk.json saved. Put it in pdks/<id>/pdk.json and run setup to install its models.");
+    if (await (await backend()).saveFile(`${checked.pdk.id}.pdk.json`, json, dir ?? undefined)) {
+      actions.toast(`Downloaded ${checked.pdk.id}.pdk.json.`);
+    }
+  };
+  const removeCustom = async (id: string, name: string) => {
+    setDeletingId(id);
+    setStatus(null);
+    try {
+      const api = await backend();
+      const res = await api.deleteCustomPdk(id);
+      await refreshPdks();
+      const msg = res.deleted ? `Deleted custom PDK "${name}" (${id}).` : `Custom PDK "${id}" was already removed.`;
+      setStatus({ kind: "ok", message: msg });
+      actions.toast(msg);
+    } catch (e) {
+      setStatus({ kind: "err", message: `Could not delete custom PDK: ${(e as Error).message}` });
+    } finally {
+      setDeletingId(null);
+    }
   };
 
   const pdk = checked?.ok ? checked.pdk : null;
   return (
     <div>
+      {customPdks.length > 0 && (
+        <div style={{ marginBottom: 12 }}>
+          <h4 style={{ margin: "0 0 6px" }}>Installed custom PDKs ({customPdks.length})</h4>
+          <table className="trace-table" style={{ width: "100%" }}>
+            <thead>
+              <tr><th>Name</th><th>ID</th><th>Node</th><th>Version</th><th /></tr>
+            </thead>
+            <tbody>
+              {customPdks.map((item) => {
+                const inUse = item.pdk.id === activePdkId;
+                return (
+                  <tr key={item.pdk.id}>
+                    <td><b>{item.pdk.manifest.name}</b></td>
+                    <td className="small"><code>{item.pdk.id}</code></td>
+                    <td className="small">{item.pdk.manifest.node}</td>
+                    <td className="small">{item.pdk.version}</td>
+                    <td style={{ textAlign: "right" }}>
+                      <button
+                        className="ghost small"
+                        disabled={inUse || deletingId === item.pdk.id}
+                        title={inUse ? "Currently used by the open project" : `Remove ${item.pdk.manifest.name}`}
+                        onClick={() => void removeCustom(item.pdk.id, item.pdk.manifest.name)}
+                      >
+                        {deletingId === item.pdk.id ? "Deleting…" : inUse ? "In use" : "Delete"}
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
       <p className="muted small" style={{ marginTop: 0 }}>
-        Paste or open a <code>pdk.json</code> from a foundry, university or your own process. It is checked against the Latchworks package format before it can be
-        installed. Or start from a template:
+        Paste or open a <code>pdk.json</code> from a foundry, university or your own process. It is validated against the Latchworks package format and
+        saved to your local custom PDKs directory so it survives reload. Or start from a template:
       </p>
       <div className="row" style={{ flexWrap: "wrap", margin: "8px 0" }}>
         {Object.values(COMMUNITY_PDK_PRESETS).map((p) => (
@@ -187,9 +271,15 @@ function CustomTab(props: { close: () => void }) {
       <label className="field">
         <span className="field-label">pdk.json</span>
         <span className="field-input">
-          <textarea className="points" rows={9} spellCheck={false} value={text} placeholder='{ "format": "latchworks.pdk/0", "id": "my-pdk", ... }' onChange={(e) => (setText(e.target.value), setChecked(null))} />
+          <textarea className="points" rows={9} spellCheck={false} value={text} placeholder='{ "format": "latchworks.pdk/0", "id": "my-pdk", ... }' onChange={(e) => (setText(e.target.value), setChecked(null), setStatus(null))} />
         </span>
       </label>
+
+      {status && (
+        <p className={status.kind === "err" ? "form-error" : "small"} style={status.kind === "ok" ? { color: "#10b981", margin: "6px 0" } : undefined}>
+          {status.message}
+        </p>
+      )}
 
       {checked && !checked.ok && (
         <div>
@@ -239,7 +329,8 @@ function CustomTab(props: { close: () => void }) {
       <div className="dialog-foot">
         <button className="ghost" onClick={props.close}>Close</button>
         <button className="ghost" disabled={!text.trim()} onClick={() => validate()}>Validate</button>
-        <button className="primary" disabled={!pdk} onClick={() => void save()}>Save pdk.json</button>
+        <button className="ghost" disabled={!pdk} onClick={() => void exportCopy()}>Download JSON</button>
+        <button className="primary" disabled={!pdk || busy} onClick={() => void install()}>{busy ? "Installing…" : "Save / Install Custom PDK"}</button>
       </div>
     </div>
   );

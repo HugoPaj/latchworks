@@ -1226,7 +1226,9 @@ export interface Flightline {
 /** Ratsnest: for every net, a minimum spanning tree between its physically separate parts. */
 export function computeFlightlines(layout: LayoutCell, extraction: Extraction = extractLayout(layout)): Flightline[] {
   const out: Flightline[] = [];
-  const pieceAt = (t: LayoutTerminal) => extraction.pieces.find((p) => p.layer === t.layer && contains(p.box, t.x, t.y - 1));
+  const pieceAt = (t: LayoutTerminal) =>
+    extraction.pieces.find((p) => p.layer === t.layer && contains(p.box, t.x, t.y)) ??
+    extraction.pieces.find((p) => p.layer === t.layer && contains(p.box, t.x, t.y - 1));
   const byNet = new Map<string, { x: number; y: number; part: string }[]>();
   for (const t of layout.terminals) {
     const part = pieceAt(t)?.net ?? `${t.device}.${t.pin}`;
@@ -1253,6 +1255,78 @@ export function computeFlightlines(layout: LayoutCell, extraction: Extraction = 
       if (!best) break;
       inTree.add(best.k);
       out.push({ net, x1: best.a.x, y1: best.a.y, x2: best.b.x, y2: best.b.y });
+    }
+  }
+  return out;
+}
+
+export interface RatsnestLine {
+  net: string;
+  from: { x: number; y: number };
+  to: { x: number; y: number };
+}
+
+/**
+ * Unrouted ratsnest flylines across terminals, pins and metal shapes.
+ * Uses extracted geometric connected components and a minimum spanning tree per net.
+ */
+export function computeRatsnest(layout: LayoutCell, extraction: Extraction = extractLayout(layout)): RatsnestLine[] {
+  const out: RatsnestLine[] = [];
+  const pieceAt = (layer: LayerName, x: number, y: number) =>
+    extraction.pieces.find((p) => p.layer === layer && contains(p.box, x, y)) ??
+    extraction.pieces.find((p) => p.layer === layer && contains(p.box, x, y - 1));
+
+  const byNet = new Map<string, { x: number; y: number; part: string }[]>();
+  const addAnchor = (net: string, x: number, y: number, part: string) => {
+    if (!net) return;
+    const list = byNet.get(net);
+    if (list) list.push({ x, y, part });
+    else byNet.set(net, [{ x, y, part }]);
+  };
+
+  for (const t of layout.terminals) {
+    const part = pieceAt(t.layer, t.x, t.y)?.net ?? `term:${t.device}.${t.pin}`;
+    addAnchor(t.net, t.x, t.y, part);
+  }
+  for (const pin of layout.pins) {
+    const px = cx(pin), py = cy(pin);
+    const part = pieceAt(pin.layer, px, py)?.net ?? `pin:${pin.name}:${px},${py}`;
+    addAnchor(pin.net, px, py, part);
+  }
+  // Include explicitly-netted routing shapes for nets that have no terminals (e.g. hand-drawn layouts).
+  for (const s of layout.shapes) {
+    if (!s.net || !ROUTING.includes(s.layer)) continue;
+    if (layout.terminals.some((t) => t.net === s.net)) continue;
+    const part = extraction.netOfShape.get(s.id) ?? `shape:${s.id}`;
+    addAnchor(s.net, cx(s), cy(s), part);
+  }
+
+  for (const [net, pts] of byNet) {
+    const parts = new Map<string, { x: number; y: number }[]>();
+    for (const p of pts) {
+      const list = parts.get(p.part);
+      if (list) list.push({ x: p.x, y: p.y });
+      else parts.set(p.part, [{ x: p.x, y: p.y }]);
+    }
+    if (parts.size < 2) continue;
+    const groups = [...parts.values()];
+    const inTree = new Set([0]);
+    while (inTree.size < groups.length) {
+      let best: { d: number; a: { x: number; y: number }; b: { x: number; y: number }; k: number } | null = null;
+      for (const i of inTree) {
+        for (let k = 0; k < groups.length; k++) {
+          if (inTree.has(k)) continue;
+          for (const a of groups[i]) {
+            for (const b of groups[k]) {
+              const d = Math.hypot(a.x - b.x, a.y - b.y);
+              if (!best || d < best.d) best = { d, a, b, k };
+            }
+          }
+        }
+      }
+      if (!best) break;
+      inTree.add(best.k);
+      out.push({ net, from: { x: best.a.x, y: best.a.y }, to: { x: best.b.x, y: best.b.y } });
     }
   }
   return out;
@@ -1663,3 +1737,329 @@ export function layoutArea(layout: LayoutCell): number {
 }
 
 export const ROUTING_LAYERS = ROUTING;
+
+// ---------- interactive layout editing ----------
+
+const snapToGrid = (v: number, gridNm: number) => Math.round(v / gridNm) * gridNm || 0;
+const resolveGridNm = (gridUm?: number) => (gridUm && gridUm > 0 ? Math.max(1, Math.round(gridUm * 1000)) : 5);
+
+/** Recomputes cell bbox and updates any BOUNDARY marker shape after geometry edits. */
+function withUpdatedBounds(layout: LayoutCell, shapes: LayoutRect[], extras: Partial<LayoutCell> = {}): LayoutCell {
+  const nonBoundary = shapes.filter((s) => s.layer !== "BOUNDARY");
+  const raw = nonBoundary.length ? grow(bboxOf(nonBoundary), 2 * layout.lambda) : { x1: 0, y1: 0, x2: 0, y2: 0 };
+  const bbox: Box = { x1: snap(raw.x1), y1: snap(raw.y1), x2: snap(raw.x2), y2: snap(raw.y2) };
+  const hasBoundary = shapes.some((s) => s.layer === "BOUNDARY");
+  const nextShapes = hasBoundary
+    ? shapes.map((s) => (s.layer === "BOUNDARY" ? { ...s, ...bbox } : s))
+    : shapes;
+  return { ...layout, ...extras, shapes: nextShapes, bbox };
+}
+
+/** Collects device ids and owned shapes for an instance (including its matched pair partner). */
+function instanceGroup(layout: LayoutCell, instId: string): { dev: LayoutDevice; ids: Set<string>; owned: Set<string> } | null {
+  const dev = layout.devices.find((d) => d.id === instId);
+  if (!dev) return null;
+  const ids = new Set<string>([dev.id]);
+  if (dev.matchedWith) ids.add(dev.matchedWith);
+  const owned = new Set<string>();
+  for (const s of layout.shapes) {
+    if (s.layer === "BOUNDARY") continue;
+    if (s.device && ids.has(s.device)) {
+      owned.add(s.id);
+    } else if (!s.device && s.role !== "route" && s.role !== "user" && s.role !== "cell" && inside(s, dev.bbox)) {
+      owned.add(s.id);
+    }
+  }
+  return { dev, ids, owned };
+}
+
+function normBox(x1: number, y1: number, x2: number, y2: number): Box {
+  return { x1: Math.min(x1, x2), y1: Math.min(y1, y2), x2: Math.max(x1, x2), y2: Math.max(y1, y2) };
+}
+
+/**
+ * Translates a layout instance (its shapes, pins, labels, terminals and bbox) by `(dx, dy)` nm,
+ * snapped to the PDK grid (`gridUm`, default 0.005 µm = 5 nm). Pure: returns a new `LayoutCell`.
+ */
+export function moveLayoutInstance(
+  layout: LayoutCell,
+  instId: string,
+  dx: number,
+  dy: number,
+  opts: { gridUm?: number } = {},
+): LayoutCell {
+  const grp = instanceGroup(layout, instId);
+  if (!grp) return layout;
+  const gridNm = resolveGridNm(opts.gridUm);
+  const sdx = snapToGrid(dx, gridNm);
+  const sdy = snapToGrid(dy, gridNm);
+  if (sdx === 0 && sdy === 0) return layout;
+  const { dev, ids, owned } = grp;
+  const mvBox = (b: Box): Box => ({ x1: b.x1 + sdx, y1: b.y1 + sdy, x2: b.x2 + sdx, y2: b.y2 + sdy });
+
+  const shapes = layout.shapes.map((s) => (owned.has(s.id) ? { ...s, ...mvBox(s) } : s));
+  const labels = layout.labels.map((l) => (contains(dev.bbox, l.x, l.y) ? { ...l, x: l.x + sdx, y: l.y + sdy } : l));
+  const pins = layout.pins.map((p) => (inside(p, dev.bbox) ? { ...p, ...mvBox(p) } : p));
+  const terminals = layout.terminals.map((t) => (ids.has(t.device) ? { ...t, x: t.x + sdx, y: t.y + sdy } : t));
+  const devices = layout.devices.map((d) => (ids.has(d.id) ? { ...d, bbox: mvBox(d.bbox) } : d));
+  return withUpdatedBounds(layout, shapes, { labels, pins, terminals, devices });
+}
+
+/**
+ * Rotates a layout instance by `90° × turns` clockwise around its grid-snapped center.
+ * Preserves all widths, spacings and enclosures exactly on grid.
+ */
+export function rotateLayoutInstance(
+  layout: LayoutCell,
+  instId: string,
+  opts: { turns?: 1 | 2 | 3; gridUm?: number } = {},
+): LayoutCell {
+  const grp = instanceGroup(layout, instId);
+  if (!grp) return layout;
+  const turns = opts.turns ?? 1;
+  const gridNm = resolveGridNm(opts.gridUm);
+  const { dev, ids, owned } = grp;
+  const px = snapToGrid((dev.bbox.x1 + dev.bbox.x2) / 2, gridNm);
+  const py = snapToGrid((dev.bbox.y1 + dev.bbox.y2) / 2, gridNm);
+  const rotPt = (x: number, y: number): { x: number; y: number } => {
+    let rx = x - px, ry = y - py;
+    for (let k = 0; k < turns; k++) {
+      const nx = ry;
+      const ny = -rx;
+      rx = nx;
+      ry = ny;
+    }
+    return { x: snapToGrid(px + rx, gridNm), y: snapToGrid(py + ry, gridNm) };
+  };
+  const rotBox = (b: Box): Box => {
+    const a = rotPt(b.x1, b.y1);
+    const c = rotPt(b.x2, b.y2);
+    return normBox(a.x, a.y, c.x, c.y);
+  };
+
+  const shapes = layout.shapes.map((s) => (owned.has(s.id) ? { ...s, ...rotBox(s) } : s));
+  const labels = layout.labels.map((l) => {
+    if (!contains(dev.bbox, l.x, l.y)) return l;
+    const p = rotPt(l.x, l.y);
+    return { ...l, x: p.x, y: p.y };
+  });
+  const pins = layout.pins.map((p) => (inside(p, dev.bbox) ? { ...p, ...rotBox(p) } : p));
+  const terminals = layout.terminals.map((t) => {
+    if (!ids.has(t.device)) return t;
+    const p = rotPt(t.x, t.y);
+    return { ...t, x: p.x, y: p.y };
+  });
+  const devices = layout.devices.map((d) => (ids.has(d.id) ? { ...d, bbox: rotBox(d.bbox) } : d));
+  return withUpdatedBounds(layout, shapes, { labels, pins, terminals, devices });
+}
+
+/**
+ * Mirrors a layout instance across its grid-snapped center axis (`"x"` mirrors left↔right, `"y"` mirrors top↔bottom).
+ */
+export function flipLayoutInstance(
+  layout: LayoutCell,
+  instId: string,
+  axis: "x" | "y",
+  opts: { gridUm?: number } = {},
+): LayoutCell {
+  const grp = instanceGroup(layout, instId);
+  if (!grp) return layout;
+  const gridNm = resolveGridNm(opts.gridUm);
+  const { dev, ids, owned } = grp;
+  const sumX = snapToGrid(dev.bbox.x1 + dev.bbox.x2, gridNm);
+  const sumY = snapToGrid(dev.bbox.y1 + dev.bbox.y2, gridNm);
+  const flipPt = (x: number, y: number) =>
+    axis === "x"
+      ? { x: snapToGrid(sumX - x, gridNm), y }
+      : { x, y: snapToGrid(sumY - y, gridNm) };
+  const flipBox = (b: Box): Box => {
+    const a = flipPt(b.x1, b.y1);
+    const c = flipPt(b.x2, b.y2);
+    return normBox(a.x, a.y, c.x, c.y);
+  };
+
+  const shapes = layout.shapes.map((s) => (owned.has(s.id) ? { ...s, ...flipBox(s) } : s));
+  const labels = layout.labels.map((l) => {
+    if (!contains(dev.bbox, l.x, l.y)) return l;
+    const p = flipPt(l.x, l.y);
+    return { ...l, x: p.x, y: p.y };
+  });
+  const pins = layout.pins.map((p) => (inside(p, dev.bbox) ? { ...p, ...flipBox(p) } : p));
+  const terminals = layout.terminals.map((t) => {
+    if (!ids.has(t.device)) return t;
+    const p = flipPt(t.x, t.y);
+    return { ...t, x: p.x, y: p.y };
+  });
+  const devices = layout.devices.map((d) => (ids.has(d.id) ? { ...d, bbox: flipBox(d.bbox) } : d));
+  return withUpdatedBounds(layout, shapes, { labels, pins, terminals, devices });
+}
+
+export interface RouteSegmentOptions {
+  net: string;
+  layer: LayerName;
+  points: { x: number; y: number }[];
+  /** Wire width in nm (defaults to a DRC-clean routing width on `layer`). */
+  width?: number;
+  /** If set and different from `layer`, automatically inserts a valid via stack at `points[0]`. */
+  startLayer?: LayerName;
+  /** If set and different from `layer`, automatically inserts a valid via stack at `points[last]`. */
+  endLayer?: LayerName;
+  gridUm?: number;
+}
+
+const VIA_STACK_ORDER: LayerName[] = ["POLY", "MET1", "MET2", "MET3"];
+const CUT_BETWEEN: Record<string, LayerName> = {
+  "DIFF|MET1": "CONT",
+  "MET1|DIFF": "CONT",
+  "POLY|MET1": "CONT",
+  "MET1|POLY": "CONT",
+  "MET1|MET2": "VIA1",
+  "MET2|MET1": "VIA1",
+  "MET2|MET3": "VIA2",
+  "MET3|MET2": "VIA2",
+};
+
+function layerIndexInStack(layer: LayerName): number {
+  if (layer === "DIFF") return 0;
+  return VIA_STACK_ORDER.indexOf(layer);
+}
+
+/** Appends a DRC-clean via stack connecting `fromLayer` to `toLayer` centered at `(x, y)`. */
+function pushViaStack(
+  added: LayoutRect[],
+  x: number,
+  y: number,
+  fromLayer: LayerName,
+  toLayer: LayerName,
+  net: string,
+  rules: DrcRules,
+  gridNm: number,
+) {
+  if (fromLayer === toLayer) return;
+  const a = layerIndexInStack(fromLayer);
+  const b = layerIndexInStack(toLayer);
+  if (a < 0 || b < 0 || a === b) return;
+  const dir = a < b ? 1 : -1;
+  const lam = rules.lambda;
+
+  const padHalfFor = (layer: LayerName, cutLayer: LayerName, cutHalf: number): number => {
+    const enc = rules.minEnclosure.find((r) => r.inner === cutLayer && r.outer.includes(layer))?.value ?? lam;
+    const minW = rules.minWidth[layer] ?? 3 * lam;
+    const minA = rules.minArea[layer] ?? 0;
+    const need = Math.max(cutHalf + enc, minW / 2, Math.sqrt(minA) / 2);
+    return Math.ceil(need / gridNm) * gridNm;
+  };
+
+  for (let i = a; i !== b; i += dir) {
+    const l1 = i === 0 && fromLayer === "DIFF" ? "DIFF" : VIA_STACK_ORDER[i];
+    const nextIdx = i + dir;
+    const l2 = nextIdx === 0 && toLayer === "DIFF" ? "DIFF" : VIA_STACK_ORDER[nextIdx];
+    const cut = CUT_BETWEEN[`${l1}|${l2}`];
+    if (!cut) continue;
+    const cutW = rules.minWidth[cut] ?? 2 * lam;
+    const cutLo = Math.floor(cutW / 2 / gridNm) * gridNm;
+    const cutHi = cutW - cutLo;
+    const cutHalf = Math.max(cutLo, cutHi);
+    const p1 = padHalfFor(l1, cut, cutHalf);
+    const p2 = padHalfFor(l2, cut, cutHalf);
+    added.push({ id: newShapeId("r"), layer: l1, x1: x - p1, y1: y - p1, x2: x + p1, y2: y + p1, net, role: "via" });
+    added.push({ id: newShapeId("v"), layer: cut, x1: x - cutLo, y1: y - cutLo, x2: x + cutHi, y2: y + cutHi, net, role: cut === "CONT" ? "contact" : "via" });
+    added.push({ id: newShapeId("r"), layer: l2, x1: x - p2, y1: y - p2, x2: x + p2, y2: y + p2, net, role: "via" });
+  }
+}
+
+/**
+ * Adds Manhattan routed metal rectangles along `points` on `layer`, and automatically inserts
+ * DRC-clean PDK via stacks (`CONT` / `VIA1` / `VIA2`) whenever `startLayer` or `endLayer` differs from `layer`.
+ */
+export function addRouteSegment(layout: LayoutCell, opts: RouteSegmentOptions): LayoutCell {
+  if (!opts.points.length) return layout;
+  const gridNm = resolveGridNm(opts.gridUm);
+  const pts = opts.points.map((p) => ({ x: snapToGrid(p.x, gridNm), y: snapToGrid(p.y, gridNm) }));
+  const lam = layout.lambda;
+  const defaultW = opts.layer === "POLY"
+    ? Math.max(2 * lam, layout.rules.minWidth.POLY ?? 2 * lam)
+    : Math.max(4 * lam, layout.rules.minWidth[opts.layer] ?? 3 * lam);
+  const w = Math.max(gridNm, snapToGrid(opts.width ?? defaultW, gridNm));
+  const lo = Math.floor(w / 2 / gridNm) * gridNm;
+  const hi = w - lo;
+
+  const added: LayoutRect[] = [];
+  const addOrtho = (a: { x: number; y: number }, b: { x: number; y: number }) => {
+    if (a.x === b.x && a.y === b.y) return;
+    if (a.y === b.y) {
+      added.push({
+        id: newShapeId("r"),
+        layer: opts.layer,
+        x1: Math.min(a.x, b.x) - lo,
+        y1: a.y - lo,
+        x2: Math.max(a.x, b.x) + hi,
+        y2: a.y + hi,
+        net: opts.net,
+        role: "route",
+      });
+    } else if (a.x === b.x) {
+      added.push({
+        id: newShapeId("r"),
+        layer: opts.layer,
+        x1: a.x - lo,
+        y1: Math.min(a.y, b.y) - lo,
+        x2: a.x + hi,
+        y2: Math.max(a.y, b.y) + hi,
+        net: opts.net,
+        role: "route",
+      });
+    } else {
+      // Diagonal input: decompose into an orthogonal L-bend.
+      const elbow = { x: b.x, y: a.y };
+      addOrtho(a, elbow);
+      addOrtho(elbow, b);
+    }
+  };
+
+  for (let i = 0; i + 1 < pts.length; i++) addOrtho(pts[i], pts[i + 1]);
+  if (opts.startLayer && opts.startLayer !== opts.layer) {
+    pushViaStack(added, pts[0].x, pts[0].y, opts.startLayer, opts.layer, opts.net, layout.rules, gridNm);
+  }
+  if (opts.endLayer && opts.endLayer !== opts.layer) {
+    const last = pts[pts.length - 1];
+    pushViaStack(added, last.x, last.y, opts.layer, opts.endLayer, opts.net, layout.rules, gridNm);
+  }
+  if (!added.length) return layout;
+  return withUpdatedBounds(layout, [...layout.shapes, ...added]);
+}
+
+/** Removes a single shape by index or id (preserves the cell BOUNDARY). */
+export function deleteLayoutShape(layout: LayoutCell, shapeIndexOrId: number | string): LayoutCell {
+  let idx = -1;
+  if (typeof shapeIndexOrId === "number") {
+    if (shapeIndexOrId >= 0 && shapeIndexOrId < layout.shapes.length) idx = shapeIndexOrId;
+  } else {
+    idx = layout.shapes.findIndex((s) => s.id === shapeIndexOrId);
+  }
+  if (idx < 0 || layout.shapes[idx].layer === "BOUNDARY") return layout;
+  const shapes = layout.shapes.filter((_, i) => i !== idx);
+  return withUpdatedBounds(layout, shapes);
+}
+
+/** Removes all routing and user-drawn wire/via shapes belonging to `net` without disturbing device PCells. */
+export function deleteNetRoutes(layout: LayoutCell, net: string): LayoutCell {
+  const isRouteShape = (s: LayoutRect) => {
+    if (s.net !== net || s.device || s.layer === "BOUNDARY") return false;
+    if (s.role === "route" || s.role === "user") return true;
+    if (s.role === "via" || s.role === "contact") {
+      return !layout.devices.some((d) => inside(s, d.bbox));
+    }
+    return false;
+  };
+  const shapes = layout.shapes.filter((s) => !isRouteShape(s));
+  if (shapes.length === layout.shapes.length) return layout;
+  return withUpdatedBounds(layout, shapes);
+}
+
+/** Measures the horizontal, vertical and Euclidean distance between two layout points (in µm). */
+export function measureRuler(a: { x: number; y: number }, b: { x: number; y: number }): { dx: number; dy: number; dist: number } {
+  const dx = Math.abs(b.x - a.x) / 1000;
+  const dy = Math.abs(b.y - a.y) / 1000;
+  return { dx, dy, dist: Math.hypot(dx, dy) };
+}

@@ -63,7 +63,7 @@ const TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
       { label: "Analyses", items: ["sim-dc", "sim-ac", "sim-noise", "sim-stb", "sim-sp", "sim-sweep", "sim-mc", "sim-options"] },
       { label: "Results", items: ["probe", "waves", "checks"] },
       { label: "Specs", items: ["specs-run", "specs"] },
-      { label: "Inspect", items: ["gmid", "netlist"] },
+      { label: "Inspect", items: ["gmid", "verification", "netlist"] },
     ],
   },
   {
@@ -83,6 +83,7 @@ const TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
     groups: [
       { label: "Import", items: ["import-xschem", "import-subckt", "pdk-tools"] },
       { label: "Schematic", items: ["export-spice", "export-xschem"] },
+      { label: "Tapeout", items: ["tapeout"] },
       { label: "Waveforms", items: ["export-png", "export-csv"] },
       { label: "Together", items: ["share"] },
     ],
