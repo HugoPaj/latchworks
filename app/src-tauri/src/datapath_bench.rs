@@ -206,7 +206,6 @@ fn datapath() {
     // turned into JSON text); anything else measures the binary messages. One per process,
     // because the peak memory figure is that of the whole process.
     let old = std::env::var("LATCHWORKS_BENCH").map(|v| v == "json").unwrap_or(false);
-    let scratch = Scratch::new("bench");
     if old {
         println!("{:>10} {:>8} {:>9} {:>10} {:>10} {:>10} {:>10}", "points", "signals", "raw MB", "parse s", "to JSON s", "JSON MB", "peak MB");
     } else {
@@ -226,6 +225,8 @@ fn datapath() {
             continue;
         }
         // The simulator leaves the file on disk; the generator's copy is not part of the path.
+        // Releasing a kept result removes its folder, so each size gets its own.
+        let scratch = Scratch::new("bench");
         let file = scratch.raw(&buf);
         drop(buf);
         let t = Instant::now();

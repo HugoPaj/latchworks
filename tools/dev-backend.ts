@@ -22,6 +22,8 @@ type Handler = (args: any) => unknown;
 
 /** Runs in progress, by the name the UI gave them. */
 const jobs = new Map<string, Run>();
+/** Jobs that were told to stop before they had started. */
+const stoppedEarly = new Set<string>();
 /** Large results kept on disk so their signals can be fetched when they are plotted. */
 const results = new Map<number, { dir: string; rawFile: string; plots: PlotInfo[] }>();
 let lastResult = 0;
@@ -111,6 +113,7 @@ const handlers: Record<string, Handler> = {
       return failureFrame((e as Error).message, "");
     }
     if (job) jobs.set(job, run);
+    if (job && stoppedEarly.delete(job)) run.cancel();
     const end = await run.done;
     if (job) jobs.delete(job);
     let keep = false;
@@ -150,7 +153,15 @@ const handlers: Record<string, Handler> = {
     return null;
   },
   cancel: ({ jobs: names }) => {
-    for (const name of names as string[]) jobs.get(name)?.cancel();
+    for (const name of names as string[]) {
+      const run = jobs.get(name);
+      if (run) run.cancel();
+      else {
+        // The request to stop can arrive before the run has been set up.
+        if (stoppedEarly.size > 256) stoppedEarly.clear();
+        stoppedEarly.add(name);
+      }
+    }
     return null;
   },
   /** How far a running job has got: seconds since it started and, once the simulator writes points, the latest sweep value (time for a transient run). */
