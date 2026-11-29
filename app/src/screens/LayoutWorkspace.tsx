@@ -27,8 +27,8 @@ import {
   isNetHighlighted,
   requestPlotSignal,
   toggleSplitLayout,
-  useCrossProbe,
 } from "../model/crossprobe.ts";
+import { useCrossProbe } from "../model/use-crossprobe.ts";
 import {
   canRedo,
   canUndo,

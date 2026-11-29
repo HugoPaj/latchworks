@@ -14,8 +14,8 @@ import {
   isNetHighlighted,
   requestPlotSignal,
   subscribeCrossProbe,
-  useCrossProbe,
 } from "../model/crossprobe.ts";
+import { useCrossProbe } from "../model/use-crossprobe.ts";
 import { addWires, moveSelection } from "../model/edit.ts";
 import { drawPart, partBox, partPins, toWorld as partToWorld, type Box, type Colors, type Env } from "../model/symbols.ts";
 import { isElectrical, snap, type Cell, type Part, type Wire } from "../model/types.ts";

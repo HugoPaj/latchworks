@@ -1,8 +1,6 @@
 // Reactive Virtuoso XL-style cross-probing store connecting Schematic, Layout and Waveforms.
 // Standalone pub/sub module with zero dependency on store.ts.
 
-import { useSyncExternalStore } from "react";
-
 export interface CrossProbeState {
   highlightedDevices: Set<string>;
   highlightedNets: Set<string>;
@@ -34,11 +32,6 @@ export function subscribeCrossProbe(cb: Listener): () => void {
   return () => {
     listeners.delete(cb);
   };
-}
-
-/** React hook subscribing to live cross-probe highlights and split-view state. */
-export function useCrossProbe(): CrossProbeState {
-  return useSyncExternalStore(subscribeCrossProbe, getCrossProbeState, getCrossProbeState);
 }
 
 /** Highlights a device by reference name (e.g. "M1"). Pass `null` to clear device highlights. */
