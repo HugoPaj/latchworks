@@ -6,6 +6,7 @@ const SMALL = {
   undo: "M6 3 3 6l3 3M3 6h6.5a3.5 3.5 0 0 1 0 7H6",
   redo: "m10 3 3 3-3 3M13 6H6.5a3.5 3.5 0 0 0 0 7H10",
   play: "M5 3v10l8-5z",
+  stop: "M4 4h8v8H4z",
   down: "m4 6 4 4 4-4",
   up: "m4 10 4-4 4 4",
   right: "m6 4 4 4-4 4",
@@ -57,6 +58,7 @@ const TOOL = {
   undoBig: "M9 5 4 10l5 5M4 10h10a5 5 0 0 1 0 10h-3",
   redoBig: "m15 5 5 5-5 5M20 10H10a5 5 0 0 0 0 10h3",
   run: "M7 4v16l13-8z",
+  halt: "M6 6h12v12H6z",
   live: "M13 2 4 14h7l-1 8 9-12h-7z",
   probe: "M12 2v5M12 17v5M2 12h5M17 12h5M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z",
   setup: "M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1M15 4v4M9 10v4M17 16v4",
@@ -94,7 +96,7 @@ const TOOL = {
 
 export type IconName = keyof typeof SMALL | keyof typeof TOOL;
 
-const FILLED: IconName[] = ["play", "run"];
+const FILLED: IconName[] = ["play", "run", "stop", "halt"];
 
 export function Icon({ name, size }: { name: IconName; size?: number }) {
   const small = name in SMALL;

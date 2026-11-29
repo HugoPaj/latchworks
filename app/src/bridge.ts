@@ -2,6 +2,7 @@
 // in a plain browser (development) it calls tools/dev-backend.ts over HTTP.
 
 import type { Pdk } from "../../core/pdk.ts";
+import { decodeFrame, type FrameColumn, type ResultHeader } from "../../core/wire.ts";
 
 export interface PdkInfo {
   pdk: Pdk;
@@ -11,21 +12,81 @@ export interface PdkInfo {
 export interface PlotData {
   name: string;
   vars: { name: string; type: string }[];
-  /** One array per variable. For complex plots (AC analysis), the real parts. */
-  data: number[][];
+  /** Number of points of every variable. */
+  points: number;
+  /**
+   * One column per variable, the simulator's own 64-bit values. For complex plots (AC
+   * analysis), the real parts. In a large result a column that has not been fetched yet
+   * is empty; `pending` lists those. Read through the accessors in model/results.ts.
+   */
+  data: Float64Array[];
   /** Imaginary parts, present only for complex plots. */
-  imag?: number[][];
+  imag?: Float64Array[];
   /** Which point of a parameter sweep, temperature sweep or Monte Carlo run this plot is. */
   run?: { index: number; value: number; label: string };
+  /** Large results only: where the columns that were not sent can be fetched from. */
+  pending?: { result: number; plot: number; missing: number[] };
 }
 
 export type SimOutput =
-  | { ok: true; plots: PlotData[]; log: string; seconds: number }
-  | { ok: false; message: string; log: string };
+  | { ok: true; plots: PlotData[]; log: string; seconds: number; /** Stopped part-way: the plots hold what had been calculated. */ partial?: boolean }
+  | { ok: false; message: string; log: string; cancelled?: boolean };
+
+/** How far a running job has got. `value` is the latest sweep value written (time, for a transient run). */
+export interface JobProgress {
+  seconds: number;
+  plot: string | null;
+  value: number | null;
+}
+
+/** Splits a binary result message (core/wire.ts) into plots. */
+export function decodeResult(buffer: ArrayBuffer): SimOutput {
+  const { header, columns } = decodeFrame<ResultHeader & { columns?: FrameColumn[] }>(buffer);
+  if (!header.ok) return header;
+  const plots: PlotData[] = header.plots.map((p, i) => ({
+    name: p.name,
+    vars: p.vars,
+    points: p.points,
+    data: p.vars.map(() => EMPTY),
+    ...(p.complex ? { imag: p.vars.map(() => EMPTY) } : {}),
+    ...(header.result !== null ? { pending: { result: header.result, plot: i, missing: p.vars.map((_, v) => v) } } : {}),
+  }));
+  header.columns.forEach((c, k) => fill(plots[c.plot], c, columns[k]));
+  // Small plots of a large result (an operating point beside a long transient) arrive whole.
+  for (const p of plots) if (p.pending && p.pending.missing.length === 0) delete p.pending;
+  return { ok: true, plots, log: header.log, seconds: header.seconds, ...(header.partial ? { partial: true } : {}) };
+}
+
+const EMPTY = new Float64Array(0);
+
+function fill(plot: PlotData, c: FrameColumn, values: Float64Array) {
+  if (c.imag) plot.imag![c.variable] = values;
+  else {
+    plot.data[c.variable] = values;
+    if (plot.pending) plot.pending.missing = plot.pending.missing.filter((v) => v !== c.variable);
+  }
+}
+
+/** Puts fetched columns into a copy of the plot, leaving the original untouched. */
+export function withColumns(plot: PlotData, buffer: ArrayBuffer): PlotData {
+  const { header, columns } = decodeFrame<{ columns: FrameColumn[] }>(buffer);
+  const next: PlotData = { ...plot, data: [...plot.data], ...(plot.imag ? { imag: [...plot.imag] } : {}), ...(plot.pending ? { pending: { ...plot.pending } } : {}) };
+  header.columns.forEach((c, k) => fill(next, c, columns[k]));
+  if (next.pending && next.pending.missing.length === 0) delete next.pending;
+  return next;
+}
 
 export interface Backend {
   listPdks(): Promise<PdkInfo[]>;
-  simulate(pdkId: string, netlist: string): Promise<SimOutput>;
+  /** `job` names the run so `progress` and `cancel` can refer to it while it is going. */
+  simulate(pdkId: string, netlist: string, job?: string): Promise<SimOutput>;
+  /** Fetches columns of a large result that were not sent with it; resolves to the plot with them filled in. */
+  columns(plot: PlotData, vars: number[]): Promise<PlotData>;
+  /** Tells the backend that these large results are no longer shown, so it can delete them. */
+  release(results: number[]): Promise<void>;
+  /** Stops running jobs; their `simulate` calls then resolve (with partial results where there are any). */
+  cancel(jobs: string[]): Promise<void>;
+  progress(job: string): Promise<JobProgress | null>;
   defaultProjectsDir(): Promise<string>;
   pickFolder(title: string, startAt?: string): Promise<string | null>;
   /** Relative path -> text, or null when the folder holds no project. */
@@ -54,7 +115,11 @@ async function tauriBackend(): Promise<Backend> {
   const dialog = await import("@tauri-apps/plugin-dialog");
   return {
     listPdks: () => invoke("list_pdks"),
-    simulate: (pdkId, netlist) => invoke("simulate", { pdkId, netlist }),
+    simulate: async (pdkId, netlist, job) => decodeResult(await invoke<ArrayBuffer>("simulate", { pdkId, netlist, job: job ?? null })),
+    columns: async (plot, vars) => withColumns(plot, await invoke<ArrayBuffer>("result_columns", { result: plot.pending!.result, plot: plot.pending!.plot, vars })),
+    release: (results) => invoke("release_results", { results }),
+    cancel: (jobs) => invoke("cancel_jobs", { jobs }),
+    progress: (job) => invoke("job_progress", { job }),
     defaultProjectsDir: () => invoke("default_projects_dir"),
     pickFolder: async (title, startAt) => {
       const r = await dialog.open({ directory: true, multiple: false, title, defaultPath: startAt });
@@ -86,9 +151,18 @@ function httpBackend(): Backend {
     if (!res.ok) throw new Error(await res.text());
     return res.json();
   };
+  const binary = async (method: string, args: unknown) => {
+    const res = await fetch(`/api/${method}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(args) });
+    if (!res.ok) throw new Error(await res.text());
+    return res.arrayBuffer();
+  };
   return {
     listPdks: () => call("listPdks", {}),
-    simulate: (pdkId, netlist) => call("simulate", { pdkId, netlist }),
+    simulate: async (pdkId, netlist, job) => decodeResult(await binary("simulate", { pdkId, netlist, job })),
+    columns: async (plot, vars) => withColumns(plot, await binary("columns", { result: plot.pending!.result, plot: plot.pending!.plot, vars })),
+    release: (results) => call("release", { results }),
+    cancel: (jobs) => call("cancel", { jobs }),
+    progress: (job) => call("progress", { job }),
     defaultProjectsDir: () => call("defaultProjectsDir", {}),
     pickFolder: async () => null,
     readProject: (dir) => call("readProject", { dir }),

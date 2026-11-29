@@ -19,4 +19,5 @@ for card in "SKY130" "GF180MCU" "IHP SG13G2"; do
   mkdir -p "$dir"
   PDK_CARD="$card" node test/inverter.e2e.ts "$dir"
   PDK_CARD="$card" node test/devices.e2e.ts "$dir"
+  PDK_CARD="$card" node test/analyses.e2e.ts "$dir"
 done

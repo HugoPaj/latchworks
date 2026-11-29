@@ -5,7 +5,7 @@ import { DEVICE_LETTER } from "./model/symbols.ts";
 import { backend } from "./bridge.ts";
 import { buildNetlist } from "../../core/netlist.ts";
 import { toCircuit } from "./model/circuit.ts";
-import { exportXschem, xschemSkipped } from "./model/xschem.ts";
+import { exportXschem, xschemAnalyses, xschemSkipped } from "./model/xschem.ts";
 import { setupOpen, type SetupTab } from "./model/analyses.ts";
 import type { Part } from "./model/types.ts";
 import type { IconName } from "./ui/Icon.tsx";
@@ -118,10 +118,13 @@ export async function exportXschemFiles() {
     const prefixed = Object.fromEntries(Object.entries(files).map(([k, v]) => [`export/xschem/${k}`, v]));
     await (await backend()).writeProject(s.dir, prefixed);
     const skipped = xschemSkipped(d.cell, d.env);
+    const notExported = xschemAnalyses(d.cell, d.env).notExported;
     actions.toast(
       skipped.length
         ? `xschem files written, but ${d.env.pdk.manifest.name}'s xschem library has no symbol for ${skipped.join(", ")}; ${skipped.length === 1 ? "it was" : "they were"} left out.`
-        : `xschem files written to export/xschem in the project folder (${Object.keys(files).length} files).`,
+        : notExported.length
+          ? `xschem files written, without ${notExported.join(" and ")}. The other analyses are in the file.`
+          : `xschem files written to export/xschem in the project folder (${Object.keys(files).length} files).`,
     );
   } catch (e) {
     actions.toast(`Could not export: ${(e as Error).message}`);
@@ -197,6 +200,7 @@ export const commands: Command[] = [
   },
 
   { id: "simulate", group: "Simulate", label: "Simulate", short: "Simulate", icon: "run", hint: "Run the analyses and plot the results", keys: "F5", match: (e) => e.key === "F5" || ((e.ctrlKey || e.metaKey) && e.key === "Enter"), run: () => void actions.simulate() },
+  { id: "stop-simulation", group: "Simulate", label: "Stop the running simulation", short: "Stop", icon: "halt", hint: "Stop the simulator; a transient run keeps what it had calculated", run: () => actions.stopSimulation() },
   { id: "autorun", group: "Simulate", label: "Live: re-run after every change (on/off)", short: "Live", icon: "live", hint: "Simulate again after every change", run: () => useApp.setState((s) => ({ autoRun: !s.autoRun })) },
   { id: "sim-setup", group: "Simulate", label: "Analyses: choose what to simulate", short: "Analyses", icon: "setup", hint: "Choose the analyses to run and set each one up", run: () => useApp.setState({ modal: "sim-setup" }) },
   { id: "sim-dc", group: "Simulate", label: "DC sweep: step a source or the temperature", short: "DC sweep", icon: "simDc", hint: "Step a source or the temperature and plot the result", run: () => openSetup("dc") },

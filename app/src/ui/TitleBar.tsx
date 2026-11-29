@@ -5,6 +5,7 @@ import { command } from "../shortcuts.ts";
 import { actions, pdkOf, useApp } from "../store.ts";
 import { Dropdown } from "./Dropdown.tsx";
 import { Icon } from "./Icon.tsx";
+import { elapsedText, runReadout } from "./RunStatus.tsx";
 import { People } from "../collab/Share.tsx";
 
 function MenuItem({ id, close, label }: { id: string; close: () => void; label?: string }) {
@@ -30,6 +31,9 @@ export function TitleBar() {
   const pdk = pdkOf(project, pdks);
   const cell = project.cells.find((c) => c.id === cellId);
   const running = useApp((s) => s.sim.status === "running");
+  const stopping = useApp((s) => !!s.sim.stopping);
+  const runTime = useApp((s) => (s.sim.status === "running" ? elapsedText(s.sim.live?.seconds ?? 0) : ""));
+  const runText = useApp((s) => (s.sim.status === "running" ? runReadout(s.sim).detail : ""));
   const saveText = !hasFolder ? "Not saved on this computer" : saveState === "saved" ? "All changes saved" : saveState === "error" ? "Could not save" : "Saving…";
 
   return (
@@ -86,7 +90,11 @@ export function TitleBar() {
       <span className="spacer" />
       <span className={`save ${saveState}`}>{saveText}</span>
       <People />
-      <button className="tb-run" disabled={running} title="Simulate (F5)" onClick={() => void actions.simulate()}><Icon name="play" size={11} /> {running ? "Running…" : "Simulate"}</button>
+      {running ? (
+        <button className="tb-run stop" disabled={stopping} title={`Stop the simulation · ${runText}`} onClick={() => actions.stopSimulation()}><Icon name="stop" size={11} /> {stopping ? "Stopping…" : "Stop"}<span className="tb-run-time">{runTime}</span></button>
+      ) : (
+        <button className="tb-run" title="Simulate (F5)" onClick={() => void actions.simulate()}><Icon name="play" size={11} /> Simulate</button>
+      )}
       <span className="tb-project" title={`Project: ${project.name}`}>{project.name}</span>
       {pdk && <span className="tag accent" title={`${pdk.manifest.name} ${project.pdk.version}, ${pdk.manifest.node}`}>{pdk.manifest.name}</span>}
       <button className="icon" title="Keyboard shortcuts (?)" aria-label="Shortcuts" onClick={command("shortcuts").run}><Icon name="keyboard" size={17} /></button>

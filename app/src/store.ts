@@ -5,9 +5,9 @@ import { create } from "zustand";
 import type { Pdk } from "../../core/pdk.ts";
 import { backend, type PdkInfo, type PlotData } from "./bridge.ts";
 import { runChecks, type Issue } from "./model/checks.ts";
-import { simProblems } from "./model/analyses.ts";
-import { plotKind, resultSets, traceVariable, type ResultSet } from "./model/results.ts";
-import { planRuns, runPlan, type Plan, type SweepInfo } from "./model/run.ts";
+import { simProblems, sourceUnit } from "./model/analyses.ts";
+import { fetchColumns, plotKind, resultIds, resultSets, traceVariable, unfetched, type ResultSet } from "./model/results.ts";
+import { planRuns, runControl, runPlan, type Plan, type RunControl, type SweepInfo } from "./model/run.ts";
 import { connectivity, type Connectivity } from "./model/connectivity.ts";
 import * as ops from "./model/edit.ts";
 import { friendlyError, type Friendly } from "./model/errors.ts";
@@ -38,6 +38,12 @@ export interface SimState {
   ran?: SimSettings | null;
   /** While running several runs: how many have finished. */
   progress?: { done: number; total: number } | null;
+  /** While running: seconds spent and, for a single run, the analysis being written and how far it has got. */
+  live?: { seconds: number; plot: string | null; value: number | null } | null;
+  /** While running: the user asked to stop and the simulator is being stopped. */
+  stopping?: boolean;
+  /** The run was stopped part-way; the plots hold what had been calculated. */
+  partial?: boolean;
 }
 
 export type Modal = null | "shortcuts" | "commands" | "new-project" | "new-cell" | "about" | "sim-setup" | "netlist" | "compare" | "share";
@@ -84,6 +90,11 @@ const savedTheme = (): "light" | "dark" => {
   } catch {}
   return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 };
+
+/** The runs in flight, so that they can be stopped. */
+let activeRun: RunControl | null = null;
+/** Signals being fetched, so that the same ones are not asked for twice. */
+const loading = new Set<string>();
 
 export const useApp = create<State>(() => ({
   pdks: [],
@@ -495,10 +506,23 @@ export const actions = {
     const project = s.project;
     const ran = d.cell.sim;
     const many = plan.runs.length > 1;
-    set({ sim: { ...s.sim, status: "running", cellId: d.cell.id, error: null, netlist, progress: many ? { done: 0, total: plan.runs.length } : null } });
+    set({ sim: { ...s.sim, status: "running", cellId: d.cell.id, error: null, netlist, ran, stopping: false, live: { seconds: 0, plot: null, value: null }, progress: many ? { done: 0, total: plan.runs.length } : null } });
+    const control = runControl();
+    activeRun = control;
+    const before = s.sim;
     try {
-      const out = await runPlan(project.pdk.id, plan, { onProgress: (done, total) => many && set((st) => ({ sim: { ...st.sim, progress: { done, total } } })) });
+      const out = await runPlan(project.pdk.id, plan, {
+        control,
+        onProgress: (done, total) => many && set((st) => ({ sim: { ...st.sim, progress: { done, total } } })),
+        onLive: (live) => get().sim.status === "running" && set((st) => ({ sim: { ...st.sim, live } })),
+      });
       const stale = get().project !== project;
+      if (!out.ok && out.cancelled) {
+        // Stopped before anything was calculated: what was on screen stays.
+        set({ sim: before.status === "running" ? emptySim : { ...before, stale: before.stale || stale, progress: null, live: null, stopping: false } });
+        if (!quiet) actions.toast("Simulation stopped.");
+        return;
+      }
       if (!out.ok) {
         set({ sim: { ...emptySim, status: "error", cellId: d.cell.id, netlist: out.netlist || netlist, log: out.log, error: { ...friendlyError(out.message, out.log), log: out.log || out.message }, stale }, bottomTab: "waves", bottomOpen: true });
         return;
@@ -510,9 +534,39 @@ export const actions = {
         traces = d.cell.parts.filter((p) => p.kind === "pin" && p.name && names.has(`v(${p.name})`)).sort((a, b) => (a.dir === b.dir ? a.y - b.y : a.dir === "in" ? -1 : 1)).map((p) => p.name);
         traces = [...new Set(traces)];
       }
-      set({ sim: { status: "done", cellId: d.cell.id, plots: out.plots, error: null, netlist, log: out.log, seconds: out.seconds, stale, sweep: out.sweep, ran, progress: null }, traces, bottomTab: "waves", bottomOpen: true });
+      set({ sim: { status: "done", cellId: d.cell.id, plots: out.plots, error: null, netlist, log: out.log, seconds: out.seconds, stale, sweep: out.sweep, ran, progress: null, ...(out.partial ? { partial: true } : {}) }, traces, bottomTab: "waves", bottomOpen: true });
     } catch (e) {
       set({ sim: { ...emptySim, status: "error", cellId: d.cell.id, netlist, error: { ...friendlyError(String(e), ""), log: String(e) } }, bottomTab: "waves", bottomOpen: true });
+    } finally {
+      if (activeRun === control) activeRun = null;
+    }
+  },
+
+  /** Stops the running simulation. A transient run keeps what had been calculated; a sweep keeps its finished runs. */
+  stopSimulation() {
+    if (get().sim.status !== "running" || !activeRun) return;
+    set((st) => ({ sim: { ...st.sim, stopping: true } }));
+    activeRun.cancel();
+  },
+
+  /**
+   * Fetches the values of the named variables ("v(out)", "i(vv1)") where a large result
+   * has not sent them yet. Does nothing when they are already here.
+   */
+  async loadSignals(names: string[]) {
+    const plots = get().sim.plots;
+    const want = unfetched(plots, names).filter((n) => !loading.has(n));
+    if (!want.length) return;
+    for (const n of want) loading.add(n);
+    try {
+      const next = await fetchColumns(plots, want);
+      // A newer result may have arrived meanwhile; these values belong to the old one.
+      if (get().sim.plots === plots) set((st) => ({ sim: { ...st.sim, plots: next } }));
+      else if (unfetched(get().sim.plots, want).length) setTimeout(() => void actions.loadSignals(want), 0);
+    } catch (e) {
+      actions.toast(`Could not read the results: ${String(e)}`);
+    } finally {
+      for (const n of want) loading.delete(n);
     }
   },
 
@@ -537,5 +591,14 @@ export function simData(s: State) {
 /** Every analysis result of the open cell, grouped for the viewer. */
 export function simResults(s: State): ResultSet[] {
   if (s.sim.cellId !== s.cellId || s.sim.status !== "done") return [];
-  return resultSets(s.sim.plots, s.sim.sweep ?? null, s.sim.ran ?? null);
+  const cell = s.project?.cells.find((c) => c.id === s.cellId);
+  return resultSets(s.sim.plots, s.sim.sweep ?? null, s.sim.ran ?? null, cell ? (source) => sourceUnit(cell, source) : undefined);
 }
+
+// Large results stay with the backend until nothing shows them any more.
+useApp.subscribe((s, prev) => {
+  if (s.sim.plots === prev.sim.plots) return;
+  const kept = new Set(resultIds(s.sim.plots));
+  const gone = resultIds(prev.sim.plots).filter((id) => !kept.has(id));
+  if (gone.length) void backend().then((api) => api.release(gone)).catch(() => {});
+});

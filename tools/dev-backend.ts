@@ -6,13 +6,33 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { createServer } from "node:http";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { checkInstalled, runNetlist, SimulationError } from "../core/ngspice.ts";
+import { checkInstalled, startRun, type Run } from "../core/ngspice.ts";
 import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
+import { lastSweepValue, scanRawFile, type PlotInfo } from "../core/rawfile.ts";
+import { columnsFrame, failureFrame, resultFrame } from "../core/results-node.ts";
+import { EAGER_BYTES } from "../core/wire.ts";
 
 // LATCHWORKS_API_PORT lets several checkouts run their own servers side by side.
 const port = Number(process.env.LATCHWORKS_API_PORT ?? 5174);
+// LATCHWORKS_EAGER_BYTES lowers the size above which signals are fetched on demand (for tests).
+let eagerBytes = Number(process.env.LATCHWORKS_EAGER_BYTES ?? EAGER_BYTES);
 
+/** Returns JSON, or a Uint8Array sent as a binary message. May be asynchronous. */
 type Handler = (args: any) => unknown;
+
+/** Runs in progress, by the name the UI gave them. */
+const jobs = new Map<string, Run>();
+/** Jobs that were told to stop before they had started. */
+const stoppedEarly = new Set<string>();
+/** Large results kept on disk so their signals can be fetched when they are plotted. */
+const results = new Map<number, { dir: string; rawFile: string; plots: PlotInfo[] }>();
+let lastResult = 0;
+const cleanUp = () => {
+  for (const run of jobs.values()) run.cancel();
+  for (const r of results.values()) rmSync(r.dir, { recursive: true, force: true });
+};
+process.on("exit", cleanUp);
+for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => process.exit(0));
 
 // ---------- versions of a cell: local snapshots and git history ----------
 
@@ -83,19 +103,89 @@ const handlers: Record<string, Handler> = {
       }
       return { pdk, installed };
     }),
-  simulate: ({ pdkId, netlist }) => {
+  // Results travel as binary messages (core/wire.ts). `job` names the run so it can be
+  // watched and stopped while this request is still open.
+  simulate: async ({ pdkId, netlist, job }) => {
+    let run: Run;
     try {
-      const r = runNetlist(netlist, loadPdk(pdkId));
-      return {
-        ok: true,
-        seconds: r.seconds,
-        log: r.log,
-        plots: r.plots.map((p) => ({ name: p.name, vars: p.variables, data: p.data.map((d) => Array.from(d)), ...(p.imag ? { imag: p.imag.map((d) => Array.from(d)) } : {}) })),
-      };
+      run = startRun(netlist, loadPdk(pdkId));
     } catch (e) {
-      if (e instanceof SimulationError) return { ok: false, message: e.message, log: e.log };
-      return { ok: false, message: (e as Error).message, log: "" };
+      return failureFrame((e as Error).message, "");
     }
+    if (job) jobs.set(job, run);
+    if (job && stoppedEarly.delete(job)) run.cancel();
+    const end = await run.done;
+    if (job) jobs.delete(job);
+    let keep = false;
+    try {
+      if (end.error) return failureFrame(end.error, end.log);
+      if (end.timedOut) return failureFrame("The simulation took too long and was stopped", end.log);
+      const stopped = end.cancelled;
+      if (!stopped && (end.status !== 0 || !existsSync(run.rawFile))) return failureFrame(`ngspice failed (exit code ${end.status})`, end.log);
+      // A stopped run keeps what the simulator had written, when that is enough to draw.
+      if (stopped && !(existsSync(run.rawFile) && scanRawFile(run.rawFile).some((p) => p.points >= 2))) return failureFrame("Stopped.", end.log, true);
+      const id = ++lastResult;
+      const out = resultFrame(run.rawFile, { log: end.log, seconds: end.seconds, partial: stopped }, id, eagerBytes);
+      if (out.lazy) {
+        results.set(id, { dir: run.dir, rawFile: run.rawFile, plots: out.plots });
+        keep = true;
+      }
+      return out.frame;
+    } catch (e) {
+      return failureFrame((e as Error).message, end.log);
+    } finally {
+      if (!keep) rmSync(run.dir, { recursive: true, force: true });
+    }
+  },
+  /** Signals of a kept result that were not sent with it. */
+  columns: ({ result, plot, vars }) => {
+    const r = results.get(result);
+    if (!r) throw new Error("That result is no longer available. Simulate again.");
+    return columnsFrame(r.rawFile, r.plots, plot, vars);
+  },
+  /** The UI no longer needs these results. */
+  /** For the tests: results above this many bytes are sent in parts; null restores the normal limit. */
+  setEagerBytes: ({ bytes }) => {
+    eagerBytes = typeof bytes === "number" ? bytes : EAGER_BYTES;
+    return null;
+  },
+  release: ({ results: ids }) => {
+    for (const id of ids as number[]) {
+      const r = results.get(id);
+      if (r) rmSync(r.dir, { recursive: true, force: true });
+      results.delete(id);
+    }
+    return null;
+  },
+  cancel: ({ jobs: names }) => {
+    for (const name of names as string[]) {
+      const run = jobs.get(name);
+      if (run) run.cancel();
+      else {
+        // The request to stop can arrive before the run has been set up.
+        if (stoppedEarly.size > 256) stoppedEarly.clear();
+        stoppedEarly.add(name);
+      }
+    }
+    return null;
+  },
+  /** How far a running job has got: seconds since it started and, once the simulator writes points, the latest sweep value (time for a transient run). */
+  progress: ({ job }) => {
+    const run = jobs.get(job);
+    if (!run) return null;
+    const out: { seconds: number; plot: string | null; value: number | null } = { seconds: (performance.now() - run.started) / 1000, plot: null, value: null };
+    try {
+      if (existsSync(run.rawFile)) {
+        const last = scanRawFile(run.rawFile).at(-1);
+        if (last) {
+          out.plot = last.name;
+          out.value = last.partial ? lastSweepValue(run.rawFile, last) : null;
+        }
+      }
+    } catch {
+      // The file is being written; the next poll will read it.
+    }
+    return out;
   },
   defaultProjectsDir: () => join(homedir(), "Documents", "Latchworks"),
   readProject: ({ dir }) => {
@@ -121,10 +211,15 @@ createServer((req, res) => {
   const method = req.url?.replace("/api/", "") ?? "";
   let body = "";
   req.on("data", (c) => (body += c));
-  req.on("end", () => {
+  req.on("end", async () => {
     try {
       if (!handlers[method]) throw new Error(`Unknown method ${method}`);
-      const out = handlers[method](body ? JSON.parse(body) : {});
+      const out = await handlers[method](body ? JSON.parse(body) : {});
+      if (out instanceof Uint8Array) {
+        res.writeHead(200, { "content-type": "application/octet-stream", "content-length": out.byteLength });
+        res.end(out);
+        return;
+      }
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify(out ?? null));
     } catch (e) {

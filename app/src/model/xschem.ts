@@ -6,6 +6,7 @@
 
 import { evalExpr, fmt } from "../../../core/expr.ts";
 import { resolveValue } from "../../../core/netlist.ts";
+import { sweepValues, toAnalyses } from "./analyses.ts";
 import { connectivity } from "./connectivity.ts";
 import { usedCells } from "./circuit.ts";
 import type { PdkDevice } from "../../../core/pdk.ts";
@@ -68,11 +69,58 @@ export function xschemSkipped(top: Cell, env: Env): string[] {
 
 const esc = (s: string) => s.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
 
+/** Name of a source in xschem's netlist: a drawn source keeps its name, an automatic supply is Vsupply_<key>. */
+const xsSource = (name: string) => (name === "temp" ? "temp" : name.startsWith("supply_") ? `Vsupply_${name.slice("supply_".length)}` : name);
+
+/**
+ * The simulation commands of a cell as they go into the exported schematic: every enabled
+ * analysis, the temperature and simulator options, and a loop for a sweep of the
+ * temperature or of a source. `notExported` lists, in plain words, what xschem's flow has
+ * no equivalent for.
+ */
+export function xschemAnalyses(cell: Cell, env: Env): { lines: string[]; notExported: string[] } {
+  const sim = cell.sim;
+  const { analyses, options } = toAnalyses(sim);
+  const lines: string[] = [];
+  const notExported: string[] = [];
+  const net = (n: string) => (n === "0" ? "0" : n);
+  const range = (r: { source: string; start: number; stop: number; step: number }) => `${xsSource(r.source)} ${fmt(r.start)} ${fmt(r.stop)} ${fmt(r.stop < r.start ? -Math.abs(r.step) : Math.abs(r.step))}`;
+  const frequency = (f: { scale: string; points: number; start: number; stop: number }) => `${f.scale} ${Math.round(f.points)} ${fmt(f.start)} ${fmt(f.stop)}`;
+  if (sim.temperature !== undefined) lines.push(`.temp ${fmt(sim.temperature)}`);
+  const opts = Object.entries(options ?? {}).filter(([, v]) => v !== undefined);
+  if (opts.length) lines.push(`.options ${opts.map(([k, v]) => `${k}=${typeof v === "number" ? fmt(v) : v}`).join(" ")}`);
+  for (const a of analyses) {
+    if (a.type === "op") lines.push(".op");
+    else if (a.type === "tran") lines.push(`.tran ${fmt(a.step)} ${fmt(a.stop)}${a.maxStep ? ` 0 ${fmt(a.maxStep)}` : ""}`);
+    else if (a.type === "dc") lines.push(`.dc ${range(a)}${a.second ? ` ${range(a.second)}` : ""}`);
+    else if (a.type === "ac") lines.push(`.ac ${frequency(a)}`);
+    else if (a.type === "noise") lines.push(`.noise v(${net(a.output)}) ${xsSource(a.input)} ${frequency(a)}`);
+  }
+  if (sim.sweep?.on) {
+    const s = sim.sweep;
+    const values = sweepValues(s).map(fmt).join(" ");
+    const isSourceTarget = s.target !== "temp" && !s.target.includes(".");
+    if (s.target === "temp" || isSourceTarget) {
+      // ngspice repeats the analyses above once per value; each run is kept as its own plot.
+      lines.push(".control", `foreach latchworks_value ${values}`, s.target === "temp" ? "  set temp = $latchworks_value" : `  alter ${xsSource(s.target)} dc = $latchworks_value`, "  run", "end", ".endc");
+    } else {
+      lines.push(`* Parameter sweep of ${s.target} over ${values}: set the value on the part and simulate once per value.`);
+      notExported.push(`the parameter sweep of ${s.target} (a device size cannot be stepped from the simulation commands)`);
+    }
+  }
+  if (sim.mc?.on) {
+    lines.push(`* Monte Carlo, ${sim.mc.runs} runs, seed ${sim.mc.seed}: choose the PDK's statistical models in the corner block and repeat the run.`);
+    notExported.push(`Monte Carlo (${sim.mc.runs} runs)`);
+  }
+  return { lines, notExported };
+}
+
 function cellSch(cell: Cell, env: Env, top: boolean): string {
   const { pdk, project } = env;
   const conn = connectivity(cell, env);
   const netOf = (part: Part, pin: string) => conn.byPin.get(`${part.id}.${pin}`)?.name ?? `nc_${part.name}_${pin}`;
   const out: string[] = [HEADER.trimEnd()];
+  const acInput = top ? toAnalyses(cell.sim).acInput : null;
   let n = 0;
   const label = (x: number, y: number, net: string) => out.push(`C {devices/lab_pin.sym} ${x} ${y} 0 0 {name=l${++n} lab=${net === "0" ? "GND" : net}}`);
 
@@ -90,7 +138,8 @@ function cellSch(cell: Cell, env: Env, top: boolean): string {
       out.push(`C {${map.symbol}} ${x} ${y} 0 0 {name=${part.name}\n${attrs}}`);
       for (const [pin, [px, py]] of Object.entries(xsPins(dev, map.pins))) label(x + px, y + py, netOf(part, pin));
     } else if (isSource(part.kind) && top) {
-      const value = sourceValue(part.wave ?? { type: "dc", v: 0 }, part.ac, env);
+      // The source the AC or noise analysis is driven from gets the small-signal stimulus, as in the editor.
+      const value = sourceValue(part.wave ?? { type: "dc", v: 0 }, part.ac ?? (part.name === acInput ? { mag: 1, phase: 0 } : undefined), env);
       const sym = XS_IDEAL[part.kind as "vsource" | "isource"];
       out.push(`C {devices/${sym}.sym} ${x} ${y} 0 0 {name=${part.name} value=${value}${part.kind === "vsource" ? " savecurrent=false" : ""}}`);
       for (const [pin, [px, py]] of Object.entries(TWO_PIN)) label(x + px, y + py, netOf(part, pin));
@@ -116,12 +165,13 @@ function cellSch(cell: Cell, env: Env, top: boolean): string {
     let i = 0;
     for (const key of supplies) {
       const x = i++ * 160;
-      out.push(`C {devices/vsource.sym} ${x} ${maxY} 0 0 {name=Vsupply_${key} value=${pdk.supplies[key].nominal} savecurrent=false}`);
+      const stimulated = acInput === `supply_${key}`;
+      out.push(`C {devices/vsource.sym} ${x} ${maxY} 0 0 {name=Vsupply_${key} value=${stimulated ? `"dc ${pdk.supplies[key].nominal} ac 1 0"` : pdk.supplies[key].nominal} savecurrent=false}`);
       label(x, maxY - 30, supplyNetName(key, pdk));
       label(x, maxY + 30, "0");
     }
     const corner = (pdk.xschem?.cornerCode ?? "").replaceAll("{corner}", project.corner);
-    const analyses = [cell.sim.op ? ".op" : "", cell.sim.tran ? `.tran ${fmt(cell.sim.step)} ${fmt(cell.sim.stop)}` : ""].filter(Boolean).join("\n");
+    const analyses = xschemAnalyses(cell, env).lines.join("\n");
     out.push(`C {devices/code_shown.sym} ${i * 160 + 200} ${maxY - 60} 0 0 {name=SIMULATION only_toplevel=true value="${esc(`${corner}\n${analyses}\n.save all`)}"}`);
   }
   return out.join("\n") + "\n";

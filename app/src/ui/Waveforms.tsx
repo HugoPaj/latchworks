@@ -7,8 +7,10 @@ import { backend } from "../bridge.ts";
 import { RESULT_LABEL, resultSets, type ResultKind } from "../model/results.ts";
 import { actions, simData, useApp } from "../store.ts";
 import { traceColor } from "./colors.ts";
-import { addableVariables, buildLanes, fmtValue, measure, type Curve, type Lane } from "./waveview.ts";
+import { addableVariables, buildLanes, fmtValue, measure, shownVariables, type Curve, type Lane } from "./waveview.ts";
+import { RunStatus } from "./RunStatus.tsx";
 import { valueAt } from "../../../core/measure.ts";
+import { pyramidOf, walk } from "./envelope.ts";
 import "./analyses.css";
 
 const LEFT = 66;
@@ -23,7 +25,7 @@ const MAX_LEGEND = 12;
 const MAX_LABELS = 8;
 
 /** Index of the last point at or before x. */
-function indexAt(xs: number[], x: number): number {
+function indexAt(xs: ArrayLike<number>, x: number): number {
   let lo = 0;
   let hi = xs.length - 1;
   if (x <= xs[0]) return 0;
@@ -91,12 +93,28 @@ const SI = new Set(["s", "Hz", "V", "A", "V/√Hz"]);
  * Formats axis labels for one axis: every label uses the same prefix and as many decimals
  * as the tick step needs, so neighbouring labels never round to the same text.
  */
-function axisFormat(lo: number, hi: number, step: number, unit: string): (v: number) => string {
+function axisFormat(lo: number, hi: number, step: number, unit: string, allowBase = true): { fmt: (v: number) => string; base: number | null } {
   const ref = Math.max(Math.abs(lo), Math.abs(hi));
-  const [scale, prefix] = SI.has(unit) ? PREFIX.find(([s]) => ref >= s * 0.9999) ?? PREFIX[PREFIX.length - 1] : [1, ""];
+  const tailOf = (prefix: string) => (unit === "°" ? "°" : unit || prefix ? ` ${prefix}${unit}` : "");
+  const pick = (size: number) => (SI.has(unit) ? PREFIX.find(([s]) => size >= s * 0.9999) ?? PREFIX[PREFIX.length - 1] : ([1, ""] as [number, string]));
+  // A range that is tiny next to its values (1.8 V ± 100 nV, a picosecond at one millisecond)
+  // would need labels too long to read or to fit: label the change from a base value
+  // instead, and let the caller show the base once.
+  if (allowBase && step > 0 && ref / step > 2e5) {
+    const base = Math.round((lo + hi) / 2 / step) * step;
+    const [scale, prefix] = pick(Math.max(Math.abs(lo - base), Math.abs(hi - base)));
+    const dec = Math.max(0, Math.min(12, Math.ceil(-Math.log10(step / scale) - 1e-9)));
+    return {
+      base,
+      fmt: (v) => {
+        const text = ((v - base) / scale).toFixed(dec);
+        return Number(text) === 0 ? "0" : `${Number(text) > 0 ? "+" : ""}${text}${tailOf(prefix)}`;
+      },
+    };
+  }
+  const [scale, prefix] = pick(ref);
   const dec = Math.max(0, Math.min(12, Math.ceil(-Math.log10(step / scale) - 1e-9)));
-  const tail = unit === "°" ? "°" : unit || prefix ? ` ${prefix}${unit}` : "";
-  return (v) => `${(v / scale).toFixed(dec)}${tail}`;
+  return { base: null, fmt: (v) => `${(v / scale).toFixed(dec)}${tailOf(prefix)}` };
 }
 
 /** Label of a decade tick: 10^k written with its prefix, "1 kHz". */
@@ -128,7 +146,12 @@ export function Waveforms() {
   const [details, setDetails] = useState(false);
   const [size, setSize] = useState({ w: 0, h: 0 });
 
-  const sets = useMemo(() => (mine ? resultSets(sim.plots, sim.sweep ?? null, sim.ran ?? null) : []), [mine, sim.plots, sim.sweep, sim.ran]);
+  // Which drawn sources are current sources, so that a sweep of one reads in amperes.
+  const currentSources = useApp((s) => (s.project?.cells.find((c) => c.id === s.cellId)?.parts ?? []).filter((p) => p.kind === "isource").map((p) => p.name).join("\n"));
+  const sets = useMemo(() => {
+    const amps = new Set(currentSources.split("\n"));
+    return mine ? resultSets(sim.plots, sim.sweep ?? null, sim.ran ?? null, (source) => (source === "temp" ? "°C" : amps.has(source) ? "A" : "V")) : [];
+  }, [mine, sim.plots, sim.sweep, sim.ran, currentSources]);
   const set = sets.find((s) => s.kind === view) ?? sets[0] ?? null;
   const lanes = useMemo(() => (set ? buildLanes(set, traces, stacked) : []), [set, traces, stacked]);
   const curves = useMemo(() => lanes.flatMap((l) => l.curves), [lanes]);
@@ -167,10 +190,32 @@ export function Waveforms() {
   const scope = both ? "between A and B" : range ? "visible range" : "whole run";
   const table = useMemo(() => (set && curves.length ? measure(set, lanes, real(m0), real(m1), scope) : null), [set, lanes, curves, m0, m1, scope]);
 
+  // A large result arrives without its signal values: fetch those of the signals shown.
+  const wanted = useMemo(() => (set ? shownVariables(set, traces).filter((v) => set.families.some((f) => f.pending?.includes(v))) : []), [set, traces]);
+  useEffect(() => {
+    if (wanted.length) void actions.loadSignals(wanted);
+  }, [wanted]);
+
+  // The view is kept when signal values arrive, and reset when a new result does.
+  const resultKey = sim.plots.length ? `${sim.plots.length}|${sim.seconds}|${sim.plots[0].points}` : "";
   useEffect(() => {
     setRange(null);
     setCursors({ a: null, b: null });
-  }, [set?.kind, sim.plots]);
+  }, [set?.kind, resultKey]);
+
+  // Esc with the keyboard focus in this panel stops a running simulation.
+  const runningNow = sim.status === "running";
+  useEffect(() => {
+    if (!runningNow) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || !(e.target instanceof Element) || !e.target.closest(".waves, .wave-empty")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      actions.stopSimulation();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [runningNow]);
 
   useEffect(() => {
     const el = canvasRef.current;
@@ -225,7 +270,8 @@ export function Waveforms() {
     const xl = xLog ? logTicks(x0, x1, wantX) : null;
     const xt: Ticks = xl ?? ticks(x0, x1, wantX);
     // Inside one decade of a log axis, label the real values with enough digits to tell them apart.
-    const xfmt = xl ? (xl.inside ? (v: number) => fmtValue(10 ** v, xUnit, 4) : (v: number) => decadeLabel(v, xUnit)) : axisFormat(x0, x1, xt.step, xUnit);
+    const xa = xl ? null : axisFormat(x0, x1, xt.step, xUnit);
+    const xfmt = xl ? (xl.inside ? (v: number) => fmtValue(10 ** v, xUnit, 4) : (v: number) => decadeLabel(v, xUnit)) : xa!.fmt;
     c.lineWidth = 1;
 
     const laneScale: { top: number; yOf: (v: number) => number }[] = [];
@@ -234,9 +280,11 @@ export function Waveforms() {
       const y0 = laneTop(li);
       let lo = Infinity;
       let hi = -Infinity;
-      for (const s of lane?.curves ?? []) for (const v of s.y) {
-        if (v < lo) lo = v;
-        if (v > hi) hi = v;
+      // The range of each curve is worked out once and kept (see envelope.ts).
+      for (const s of lane?.curves ?? []) {
+        const r = pyramidOf(s.y);
+        if (r.min < lo) lo = r.min;
+        if (r.max > hi) hi = r.max;
       }
       if (!Number.isFinite(lo)) {
         lo = 0;
@@ -252,9 +300,12 @@ export function Waveforms() {
       const yt: Ticks = yl ?? ticks(lo, hi, wantY);
       const pad = Math.max((hi - lo) * 0.06, ((hi - lo) / laneH) * 6);
       const unit = lane?.unit ?? "V";
-      const yfmt = yl ? (yl.inside ? (v: number) => fmtValue(10 ** v, unit, 3) : (v: number) => decadeLabel(v, unit)) : axisFormat(lo, hi, yt.step, unit);
+      const ya = yl ? null : axisFormat(lo, hi, yt.step, unit);
+      const yfmt = yl ? (yl.inside ? (v: number) => fmtValue(10 ** v, unit, 3) : (v: number) => decadeLabel(v, unit)) : ya!.fmt;
       lo -= pad;
-      hi += pad;
+      // Room above the highest point for the lane's name tags, so that they never cover the curve.
+      const head = laneH >= 70 ? 20 / laneH : 0;
+      hi += Math.max(pad, (head * (hi - lo)) / (1 - head));
       const yOf = (v: number) => y0 + laneH - ((v - lo) / (hi - lo)) * laneH;
       laneScale.push({ top: y0, yOf });
       const inLane = (v: number) => v >= lo && v <= hi;
@@ -325,17 +376,19 @@ export function Waveforms() {
             }
             c.lineTo(x, yOf(leave));
           };
-          for (let i = first; i <= last; i++) {
-            const x = Math.floor(xOf(s.x[i]));
+          walk(s.x, s.y, first, last, pw, (v) => Math.floor(xOf(v)), (x, lo, hi, a, b) => {
             if (x !== colX) {
               flush();
               colX = x;
-              mn = mx = enter = s.y[i];
+              mn = lo;
+              mx = hi;
+              enter = a;
+            } else {
+              if (lo < mn) mn = lo;
+              if (hi > mx) mx = hi;
             }
-            if (s.y[i] < mn) mn = s.y[i];
-            if (s.y[i] > mx) mx = s.y[i];
-            leave = s.y[i];
-          }
+            leave = b;
+          });
           flush();
         } else {
           for (let i = first; i <= last; i++) {
@@ -385,6 +438,8 @@ export function Waveforms() {
         named.add(s.signal);
         tag(s.label.replace(/ (gain|phase)$/, ""), families > 1 && families <= MAX_LEGEND ? ink : traceColor(s.signal));
       }
+      // The axis shows changes from this value (see axisFormat).
+      if (ya && ya.base !== null) tag(`axis: ${fmtValue(ya.base, unit, 10)} +`, dim);
     }
 
     // X axis under the last lane.
@@ -396,6 +451,14 @@ export function Waveforms() {
     c.textAlign = "center";
     for (const t of xt.minor) vline(xOf(t), axisY, axisY + 3);
     let lastRight = -Infinity;
+    if (xa && xa.base !== null) {
+      // The axis shows changes from this value (see axisFormat).
+      const note = `${fmtValue(xa.base, xUnit, 10)} +`;
+      c.textAlign = "left";
+      c.fillText(note, 2, axisY + 9);
+      c.textAlign = "center";
+      lastRight = 2 + c.measureText(note).width;
+    }
     for (const t of xt.major) {
       const x = xOf(t);
       vline(x, axisY, axisY + 5);
@@ -483,7 +546,8 @@ export function Waveforms() {
       vline(x, TOP, TOP + ph);
       c.setLineDash([]);
       valueLabels(hover.x, x, x > LEFT + pw - 90);
-      const fine = xLog ? fmtValue(10 ** hover.x, xUnit, 5) : axisFormat(x0, x1, xt.step / 1000, xUnit)(hover.x);
+      // Where the axis shows changes from a base value, the pointer still reads the full value.
+      const fine = xLog ? fmtValue(10 ** hover.x, xUnit, 5) : xa && xa.base !== null ? fmtValue(hover.x, xUnit, 12) : axisFormat(x0, x1, xt.step / 1000, xUnit, false).fmt(hover.x);
       c.font = `600 10.5px ${FONT}`;
       const tw = c.measureText(fine).width + 10;
       const bx = Math.max(LEFT, Math.min(LEFT + pw - tw, x - tw / 2));
@@ -602,11 +666,9 @@ export function Waveforms() {
     );
   }
   if (sim.status === "running" && !set) {
-    const p = sim.progress;
     return (
-      <div className="wave-empty">
-        <p className="muted">{p ? `Simulating… ${p.done} of ${p.total} runs` : "Simulating…"}</p>
-        {p && <div className="wave-progress"><div style={{ width: `${(100 * p.done) / p.total}%` }} /></div>}
+      <div className="wave-empty" tabIndex={-1} ref={(el) => el?.focus({ preventScroll: true })}>
+        <RunStatus />
       </div>
     );
   }
@@ -632,9 +694,9 @@ export function Waveforms() {
   const rowName = (c: Curve) => (families > 1 && c.familyLabel ? `${c.label} · ${c.familyLabel}` : c.label);
   const addable = addableVariables(set, traces);
   const removable = set.kind !== "noise";
-  const running = sim.status === "running" ? sim.progress : null;
+  const running = sim.status === "running";
   return (
-    <div className="waves">
+    <div className="waves" tabIndex={-1}>
       <div className="wave-side">
         {sets.length > 1 && (
           <div className="wave-views" role="tablist" aria-label="Analysis">
@@ -653,7 +715,7 @@ export function Waveforms() {
           <button className="ghost" onClick={() => setRange(null)} title="Show the whole simulation (double-click the plot)">Fit</button>
           <button className={`ghost${points ? " on" : ""}`} onClick={() => setPoints(!points)} title="Mark every point the simulator calculated" aria-pressed={points}>Points</button>
         </div>
-        {sets.length === 1 && set.kind !== "tran" && <p className="muted small"><b>{RESULT_LABEL[set.kind]}</b> against {set.x.name.toLowerCase()}</p>}
+        {sets.length === 1 && set.kind !== "tran" && <p className="muted small"><b>{RESULT_LABEL[set.kind]}</b> against {/^[A-Z][a-z]+$/.test(set.x.name) ? set.x.name.toLowerCase() : set.x.name === "Monte Carlo run" ? "the run number" : set.x.name}</p>}
         <div className="trace-scroll">
           <table className="trace-table">
             <thead>
@@ -734,7 +796,9 @@ export function Waveforms() {
           <button className="ghost" onClick={exportCsv}>Export CSV</button>
         </div>
         <p className="muted small">Drag to zoom · wheel zooms · Shift + wheel pans · drag a cursor to move it</p>
-        {running && <p className="stale">Simulating… {running.done} of {running.total} runs</p>}
+        {running && <RunStatus compact />}
+        {wanted.length > 0 && <p className="muted small">Reading {wanted.length === 1 ? "the signal" : `${wanted.length} signals`}…</p>}
+        {sim.partial && !running && <p className="stale">{sets.length && sim.sweep ? "Stopped early: only the runs that had finished are shown." : "Stopped early: the results end where the simulation was stopped."}</p>}
         {sim.stale && !running && <p className="stale">The drawing changed. Simulate again to update.</p>}
       </div>
       <canvas

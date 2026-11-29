@@ -8,6 +8,7 @@ mod datapath_bench;
 mod raw;
 mod sim;
 mod versions;
+mod wire;
 
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -29,12 +30,39 @@ fn list_pdks(app: tauri::AppHandle) -> Result<Vec<Value>, String> {
     sim::list_pdks(&resources_root(&app)?)
 }
 
+/// Results are returned as raw bytes (see wire.rs), not as JSON: the signal values reach
+/// the UI as the simulator's own 64-bit floats.
 #[tauri::command]
-async fn simulate(app: tauri::AppHandle, pdk_id: String, netlist: String) -> Result<Value, String> {
+async fn simulate(app: tauri::AppHandle, pdk_id: String, netlist: String, job: Option<String>) -> Result<tauri::ipc::Response, String> {
     let root = resources_root(&app)?;
-    tauri::async_runtime::spawn_blocking(move || sim::simulate(&root, &pdk_id, &netlist))
+    tauri::async_runtime::spawn_blocking(move || sim::simulate(&root, &pdk_id, &netlist, job.as_deref()))
         .await
+        .map(tauri::ipc::Response::new)
         .map_err(|e| e.to_string())
+}
+
+/// Signals of a large result that were not sent with it.
+#[tauri::command]
+async fn result_columns(result: u64, plot: usize, vars: Vec<usize>) -> Result<tauri::ipc::Response, String> {
+    tauri::async_runtime::spawn_blocking(move || sim::result_columns(result, plot, &vars))
+        .await
+        .map_err(|e| e.to_string())?
+        .map(tauri::ipc::Response::new)
+}
+
+#[tauri::command]
+fn release_results(results: Vec<u64>) {
+    sim::release_results(&results);
+}
+
+#[tauri::command]
+fn cancel_jobs(jobs: Vec<String>) {
+    sim::cancel_jobs(&jobs);
+}
+
+#[tauri::command]
+fn job_progress(job: String) -> Value {
+    sim::job_progress(&job)
 }
 
 #[tauri::command]
@@ -136,10 +164,10 @@ fn selftest(report: &str) -> i32 {
                 let id = entry["pdk"]["id"].as_str().unwrap_or("").to_string();
                 let vdd = entry["pdk"]["supplies"][entry["pdk"]["defaultSupply"].as_str().unwrap_or("")]["nominal"].as_f64().unwrap_or(0.0);
                 let netlist = fs::read_to_string(root.join("selftest").join(format!("{id}.cir"))).unwrap_or_default();
-                let out = sim::simulate(&root, &id, &netlist);
-                let (pass, detail) = sim::check_nand2(&out, vdd);
+                let out = sim::simulate(&root, &id, &netlist, None);
+                let (pass, detail, seconds) = sim::check_nand2(&out, vdd);
                 ok &= pass && entry["installed"].as_bool().unwrap_or(false);
-                results.push(json!({ "pdk": id, "installed": entry["installed"], "pass": pass, "detail": detail, "seconds": out["seconds"] }));
+                results.push(json!({ "pdk": id, "installed": entry["installed"], "pass": pass, "detail": detail, "seconds": seconds }));
             }
         }
     }
@@ -164,7 +192,13 @@ fn main() {
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![list_pdks, simulate, default_projects_dir, read_project, write_project, write_file, smoke_config, smoke_done, versions::snapshot, versions::list_versions, versions::read_version, versions::read_text_file])
-        .run(tauri::generate_context!())
-        .expect("error while running Latchworks");
+        .invoke_handler(tauri::generate_handler![list_pdks, simulate, result_columns, release_results, cancel_jobs, job_progress, default_projects_dir, read_project, write_project, write_file, smoke_config, smoke_done, versions::snapshot, versions::list_versions, versions::read_version, versions::read_text_file])
+        .build(tauri::generate_context!())
+        .expect("error while running Latchworks")
+        .run(|_, event| {
+            // Large results are kept on disk while they are shown; do not leave them behind.
+            if let tauri::RunEvent::Exit = event {
+                sim::release_all();
+            }
+        });
 }
