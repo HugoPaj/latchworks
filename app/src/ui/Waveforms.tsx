@@ -7,7 +7,8 @@ import { backend } from "../bridge.ts";
 import { RESULT_LABEL, resultSets, type ResultKind } from "../model/results.ts";
 import { actions, simData, useApp } from "../store.ts";
 import { traceColor } from "./colors.ts";
-import { addableVariables, buildLanes, fmtValue, measure, type Curve, type Lane } from "./waveview.ts";
+import { addableVariables, buildLanes, fmtValue, measure, shownVariables, type Curve, type Lane } from "./waveview.ts";
+import { saveFromViewer, takeMarks, wantedView } from "../specs-run.ts";
 import { valueAt } from "../../../core/measure.ts";
 import "./analyses.css";
 
@@ -170,6 +171,14 @@ export function Waveforms() {
   useEffect(() => {
     setRange(null);
     setCursors({ a: null, b: null });
+  }, [set?.kind, sim.plots]);
+
+  // A run opened from the Specs tab: show the analysis it was measured in, cursors on the measured points.
+  useEffect(() => {
+    const want = wantedView(sim.plots);
+    if (want && want !== set?.kind && view !== want && sets.some((s) => s.kind === want)) return setView(want);
+    const at = takeMarks(set?.kind, sim.plots)?.map((v) => (xLog ? Math.log10(Math.max(v, 1e-300)) : v));
+    if (at?.length) setCursors({ a: at[0], b: at[1] ?? null });
   }, [set?.kind, sim.plots]);
 
   useEffect(() => {
@@ -713,7 +722,7 @@ export function Waveforms() {
                 </thead>
                 <tbody>
                   {table.rows.map((r) => (
-                    <tr key={r.name} title={r.tip}><td>{r.name}</td>{r.cells.map((cell, i) => <td key={i}>{cell}</td>)}</tr>
+                    <tr key={r.name} title={`${r.tip ? `${r.tip}\n` : ""}Click a figure to save it as a measurement`}><td>{r.name}</td>{r.cells.map((cell, i) => <td key={i} className="savable" onClick={() => saveFromViewer({ kind: set.kind, row: r.name, variable: shownVariables(set, traces)[table.columns[i].curve.signal], ...(both ? { from: real(m0), to: real(m1) } : {}) })}>{cell}</td>)}</tr>
                   ))}
                 </tbody>
               </table>
@@ -722,7 +731,7 @@ export function Waveforms() {
               <table className="trace-table meas">
                 <tbody>
                   {table.extra.map((x) => (
-                    <tr key={x.name} title={x.tip}><td>{x.name}</td><td>{x.value}</td></tr>
+                    <tr key={x.name} title={x.tip}><td>{x.name}</td><td className="savable" onClick={() => saveFromViewer({ kind: set.kind, row: x.name })}>{x.value}</td></tr>
                   ))}
                 </tbody>
               </table>

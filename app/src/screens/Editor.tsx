@@ -14,6 +14,7 @@ import { Ribbon } from "../ui/Ribbon.tsx";
 import { TitleBar } from "../ui/TitleBar.tsx";
 import { Tutorial } from "../ui/Tutorial.tsx";
 import { Compare } from "../ui/Compare.tsx";
+import { Specs, SpecsTab } from "../ui/Specs.tsx";
 import { Waveforms } from "../ui/Waveforms.tsx";
 
 const TOOL_HINT: Record<string, string> = {
@@ -98,10 +99,11 @@ export function Editor() {
                 {warnings > 0 && <span className="count warn">{warnings}</span>}
                 {issues.length === 0 && <span className="count ok"><Icon name="check" size={11} /></span>}
               </button>
+              <SpecsTab on={bottomTab === "specs" && bottomOpen} />
               <span className="spacer" />
               <button className="icon small" title={bottomOpen ? "Hide results (B)" : "Show results (B)"} onClick={() => useApp.setState({ bottomOpen: !bottomOpen })}><Icon name={bottomOpen ? "down" : "up"} size={13} /></button>
             </div>
-            {bottomOpen && <div className="bottom-body">{bottomTab === "checks" ? <Checks /> : <Waveforms />}</div>}
+            {bottomOpen && <div className="bottom-body">{bottomTab === "checks" ? <Checks /> : bottomTab === "specs" ? <Specs /> : <Waveforms />}</div>}
           </div>
         </main>
       </div>

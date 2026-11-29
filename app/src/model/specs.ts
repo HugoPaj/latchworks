@@ -469,6 +469,15 @@ function atSupply(pdk: Pdk, level: SupplyLevel): Pdk {
   return { ...pdk, supplies };
 }
 
+/** The voltage sources of a drawing, by lower-case name, with the nets on their pins as the simulator names them. */
+export function sourcesOf(cell: Cell, env: Env): EvalContext["sources"] {
+  const { circuit } = toCircuit(cell, env);
+  const sources: EvalContext["sources"] = {};
+  const node = (n: string) => (n === circuit.ground ? "0" : n.toLowerCase());
+  for (const inst of circuit.instances) if ("source" in inst && inst.source === "voltage") sources[inst.id.toLowerCase()] = { p: node(inst.conn.p), n: node(inst.conn.n) };
+  return sources;
+}
+
 export interface ResolvedMatrix {
   corners: string[];
   temperatures: number[];
@@ -530,10 +539,7 @@ export function planMatrix(cell: Cell, env: Env): MatrixRun[] {
   const nominalSupply: SupplyLevel = r.supplies.includes("nom") ? "nom" : r.supplies[0];
   for (const supply of r.supplies) {
     const at = { ...env, pdk: atSupply(pdk, supply) };
-    const { circuit } = toCircuit({ ...cell, sim }, at);
-    const sources: EvalContext["sources"] = {};
-    const node = (n: string) => (n === circuit.ground ? "0" : n.toLowerCase());
-    for (const inst of circuit.instances) if ("source" in inst && inst.source === "voltage") sources[inst.id.toLowerCase()] = { p: node(inst.conn.p), n: node(inst.conn.n) };
+    const sources = sourcesOf({ ...cell, sim }, at);
     for (const corner of r.corners) {
       for (const temperature of r.temperatures) {
         const plan = planRuns(cell, at, { corner, temperature, sim });
@@ -617,7 +623,8 @@ export function summarise(measurements: Measurement[], runs: RunResult[]): { row
   const done = runs.filter((r) => r.status === "ok");
   const broken = runs.filter((r) => r.status === "failed").length;
   const rows = measurements.map((m): Summary => {
-    const vals = done.map((r) => ({ r, v: r.values[m.id] ?? null }));
+    // A measurement added since the runs has no entry at all: unknown, not failing.
+    const vals = done.filter((r) => m.id in r.values).map((r) => ({ r, v: r.values[m.id] ?? null }));
     const nums = vals.filter((x) => x.v !== null) as { r: RunResult; v: number }[];
     const limited = hasLimits(m);
     let worst: Summary["worst"] = null;
@@ -636,7 +643,7 @@ export function summarise(measurements: Measurement[], runs: RunResult[]): { row
       n: nums.length,
       min: d ? d.min : null,
       max: d ? d.max : null,
-      typ: (done.find((r) => r.nominal) ?? done[0])?.values[m.id] ?? null,
+      typ: (vals.find((x) => x.r.nominal) ?? vals[0])?.v ?? null,
       worst,
       passed: limited ? vals.length - failed : 0,
       failed,
@@ -863,7 +870,9 @@ export function signalChoices(cell: Cell, env: Env): { nets: string[]; sources: 
     // Pins first: they are what people measure.
     const pins = cell.parts.filter((p) => p.kind === "pin" && p.name).map((p) => p.name);
     const ordered = [...new Set([...pins.filter((p) => nets.has(p)), ...[...nets].sort()])];
-    return { nets: ordered, sources };
+    // Supplies first: their current and power are what gets a limit.
+    const supply = (id: string) => (id.startsWith("supply_") ? 0 : 1);
+    return { nets: ordered, sources: [...sources].sort((x, y) => supply(x) - supply(y)) };
   } catch {
     return { nets: [], sources: [] };
   }
@@ -875,7 +884,9 @@ export function fromViewer(v: { kind: ResultKind; row: string; trace?: string; f
   const window = v.from !== undefined && v.to !== undefined ? { from: v.from, to: v.to } : {};
   if (delay && v.kind === "tran") {
     const edge = (a: string) => (a === "↑" ? "rise" : "fall") as "rise" | "fall";
-    return { analysis: "tran", kind: "delay", reference: delay[1].toLowerCase(), refEdge: edge(delay[2]), signal: delay[3].toLowerCase(), edge: edge(delay[4]), ...window };
+    // Labels are as the viewer shows them: "OUT" for a net, "I(V1)" for the current of source V1.
+    const trace = (label: string) => label.toLowerCase().replace(/^i\((.*)\)$/, "i(v$1)");
+    return { analysis: "tran", kind: "delay", reference: trace(delay[1]), refEdge: edge(delay[2]), signal: trace(delay[3]), edge: edge(delay[4]), ...window };
   }
   if (!v.trace) return null;
   const table: Partial<Record<ResultKind, Record<string, string>>> = {

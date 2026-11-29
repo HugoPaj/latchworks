@@ -11,6 +11,7 @@ import type { Part } from "./model/types.ts";
 import type { IconName } from "./ui/Icon.tsx";
 import { actions, derived, pdkOf, useApp, type Tool } from "./store.ts";
 import { keepVersionNow } from "./versions.ts";
+import { runAll as runSpecs, useSpecs } from "./specs-run.ts";
 
 export interface Command {
   id: string;
@@ -208,6 +209,9 @@ export const commands: Command[] = [
   { id: "probe", group: "Simulate", label: "Probe: click nets to plot them", short: "Probe", icon: "probe", hint: "Click wires to add them to the plot", keys: "T", match: plain("t"), run: () => actions.setTool({ type: "probe" }) },
   { id: "checks", group: "Simulate", label: "Show design checks", short: "Checks", icon: "checks", hint: "List what is wrong and how to fix it", run: () => useApp.setState({ bottomTab: "checks", bottomOpen: true }) },
   { id: "waves", group: "Simulate", label: "Show waveforms", short: "Waveforms", icon: "waves", run: () => useApp.setState({ bottomTab: "waves", bottomOpen: true }) },
+  { id: "specs-run", group: "Simulate", label: "Run specs: every measurement at every corner, temperature and supply", short: "Run Specs", icon: "run", hint: "Runs all the saved measurements across the chosen conditions and checks them against their limits", run: () => void runSpecs() },
+  { id: "specs", group: "Simulate", label: "Show specs: saved measurements and pass / fail across corners", short: "Specs", icon: "table", hint: "Saved measurements, their limits, and the results across corners", run: () => useApp.setState({ bottomTab: "specs", bottomOpen: true }) },
+  { id: "specs-add", group: "Simulate", label: "Add a measurement to the specs", short: "Add Measurement", icon: "plus", run: () => { useApp.setState({ bottomTab: "specs", bottomOpen: true }); useSpecs.setState({ editing: "new" }); } },
   { id: "netlist", group: "Simulate", label: "View the SPICE netlist and simulator log", short: "Netlist", icon: "netlist", hint: "See exactly what is sent to the simulator", run: () => useApp.setState({ modal: "netlist" }) },
 
   { id: "fit", group: "View", label: "Zoom to fit", short: "Fit", icon: "fit", keys: "F", match: plain("f"), run: () => actions.zoomTo() },

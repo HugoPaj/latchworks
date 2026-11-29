@@ -103,6 +103,9 @@ const handlers: Record<string, Handler> = {
     const files: Record<string, string> = { "project.json": readFileSync(join(dir, "project.json"), "utf8") };
     const cells = join(dir, "cells");
     if (existsSync(cells)) for (const f of readdirSync(cells)) if (f.endsWith(".json")) files[`cells/${f}`] = readFileSync(join(cells, f), "utf8");
+    // Saved spec results, kept next to the drawings.
+    const results = join(dir, "results");
+    if (existsSync(results)) for (const f of readdirSync(results)) if (f.endsWith(".json")) files[`results/${f}`] = readFileSync(join(results, f), "utf8");
     return files;
   },
   writeProject: ({ dir, files }) => {
