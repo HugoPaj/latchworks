@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://hugopaj.github.io/latchworks/">Website</a> ·
+  <a href="https://latchworks-eda.vercel.app/">Website</a> ·
   <a href="https://github.com/HugoPaj/latchworks/releases/latest">Download</a> ·
   <a href="docs/building.md">Build from source</a> ·
   <a href="AGENTS.md">Developer and AI-agent guide</a>
