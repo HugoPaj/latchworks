@@ -374,7 +374,7 @@ async function main() {
       el.innerHTML = "";
       const strong = document.createElement("strong");
       strong.textContent = count;
-      el.append(strong, " GitHub stars");
+      el.append(strong, n === 1 ? " GitHub star" : " GitHub stars");
     }
   }
 }
