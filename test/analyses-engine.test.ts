@@ -76,7 +76,7 @@ for (const id of ids) {
     // Sweeping temperature itself.
     const t = only(simulate(cell, env, { ...off, dc: { on: true, source: "temp", start: 0, stop: 100, step: 25 } }), "dc");
     assert.equal(t.x.unit, "°C");
-    assert.deepEqual(t.families[0].x.map((v) => Math.round(v)), [0, 25, 50, 75, 100]);
+    assert.deepEqual(Array.from(t.families[0].x, (v) => Math.round(v)), [0, 25, 50, 75, 100]);
   });
 
   test(`AC gain and phase on ${id}`, () => {
@@ -126,7 +126,7 @@ for (const id of ids) {
     const sets = simulate(cell, env, { ...off, op: true, tran: true, stop: 1e-9, step: 1e-11, sweep });
     // Operating points of a sweep come back as one curve against the swept value.
     const op = only(sets, "op");
-    assert.deepEqual(op.families[0].x, [w.default, w.default * 2.5, w.default * 4]);
+    assert.deepEqual(Array.from(op.families[0].x), [w.default, w.default * 2.5, w.default * 4]);
     const y = out(op).re;
     assert.ok(y[0] > y[1] && y[1] > y[2], `a wider NMOS pulls the output lower (${y.join(", ")})`);
     // And every other analysis becomes a family of curves.
@@ -136,7 +136,7 @@ for (const id of ids) {
     assert.ok(tran.familyName?.includes(nmos.name));
 
     const temp = only(simulate(cell, env, { ...off, op: true, sweep: { on: true, target: "temp", start: -40, stop: 125, count: 3, scale: "lin" } }), "op");
-    assert.deepEqual(temp.families[0].x, [-40, 42.5, 125]);
+    assert.deepEqual(Array.from(temp.families[0].x), [-40, 42.5, 125]);
     assert.equal(temp.x.unit, "°C");
     assert.equal(new Set(out(temp).re.map((v) => v.toFixed(6))).size, 3, "temperature changes the operating point");
 
