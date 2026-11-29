@@ -5,7 +5,7 @@ import { DEVICE_LETTER } from "./model/symbols.ts";
 import { backend } from "./bridge.ts";
 import { buildNetlist } from "../../core/netlist.ts";
 import { toCircuit } from "./model/circuit.ts";
-import { exportXschem, xschemSkipped } from "./model/xschem.ts";
+import { exportXschem, xschemAnalyses, xschemSkipped } from "./model/xschem.ts";
 import { setupOpen, type SetupTab } from "./model/analyses.ts";
 import type { Part } from "./model/types.ts";
 import type { IconName } from "./ui/Icon.tsx";
@@ -118,10 +118,13 @@ export async function exportXschemFiles() {
     const prefixed = Object.fromEntries(Object.entries(files).map(([k, v]) => [`export/xschem/${k}`, v]));
     await (await backend()).writeProject(s.dir, prefixed);
     const skipped = xschemSkipped(d.cell, d.env);
+    const notExported = xschemAnalyses(d.cell, d.env).notExported;
     actions.toast(
       skipped.length
         ? `xschem files written, but ${d.env.pdk.manifest.name}'s xschem library has no symbol for ${skipped.join(", ")}; ${skipped.length === 1 ? "it was" : "they were"} left out.`
-        : `xschem files written to export/xschem in the project folder (${Object.keys(files).length} files).`,
+        : notExported.length
+          ? `xschem files written, without ${notExported.join(" and ")}. The other analyses are in the file.`
+          : `xschem files written to export/xschem in the project folder (${Object.keys(files).length} files).`,
     );
   } catch (e) {
     actions.toast(`Could not export: ${(e as Error).message}`);

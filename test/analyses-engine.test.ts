@@ -8,7 +8,9 @@ import { runNetlist } from "../core/ngspice.ts";
 import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
 import type { PlotData } from "../app/src/bridge.ts";
 import { defaultAc, defaultDc, defaultMc, defaultNoise, simProblems } from "../app/src/model/analyses.ts";
+import { addPart } from "../app/src/model/edit.ts";
 import { inverterCell } from "../app/src/model/examples.ts";
+import { exportXschem, xschemAnalyses } from "../app/src/model/xschem.ts";
 import { resultSets, type ResultSet } from "../app/src/model/results.ts";
 import { planRuns } from "../app/src/model/run.ts";
 import type { Env } from "../app/src/model/symbols.ts";
@@ -198,4 +200,60 @@ test("settings mistakes are caught with plain messages", () => {
   assert.match(messages({ ...off, dc: { on: true, source: "temp", start: -200, stop: 100, step: 10 } }).join(), /characterised from -40 °C to 125 °C/);
   assert.match(messages({ ...off, op: true, sweep: { on: true, target: "temp", start: 0, stop: 50, count: 3, scale: "lin" }, mc: defaultMc() }).join(), /cannot run together/);
   assert.match(messages({ ...off, op: true, options: { reltol: 2 } }).join(), /Relative tolerance must be below 1/);
+});
+
+test("the xschem export carries every enabled analysis, and ngspice accepts what it writes", () => {
+  const { cell: base, env, vdd } = amplifier(ids[0]);
+  // A current source on the output, as a second source to sweep.
+  const cell: Cell = addPart(base, { kind: "isource", rot: 0, flip: false, x: 360, y: 180, wave: { type: "dc", v: 0 } }).cell;
+  const temp = env.pdk.simulator.ngspice.temperature;
+  const sim: SimSettings = {
+    tran: true,
+    stop: 20e-9,
+    step: 10e-12,
+    op: true,
+    dc: { on: true, source: "I1", start: -10e-6, stop: 10e-6, step: 1e-6, second: { on: true, source: "temp", start: temp.max, stop: temp.min, step: 50 } },
+    ac: { ...defaultAc("V1"), points: 5, stop: 1e6 },
+    noise: { ...defaultNoise("out", "V1"), points: 5, stop: 1e6 },
+    temperature: 85,
+    options: { reltol: 1e-4, method: "gear", maxStep: 5e-12 },
+    sweep: { on: true, target: "V1", start: 0.2, stop: vdd, count: 3, scale: "lin" },
+  };
+  const { lines, notExported } = xschemAnalyses({ ...cell, sim }, env);
+  assert.deepEqual(notExported, []);
+  for (const want of [".temp 85", ".op", ".tran 1e-11 2e-8 0 5e-12", ".dc I1 -0.00001 0.00001 0.000001 temp", ".ac dec 5 1 1000000", ".noise v(out) V1 dec 5 1 1000000", ".control", "  alter V1 dc = $latchworks_value", "  run", ".endc"]) {
+    assert.ok(lines.some((l) => l.startsWith(want)), `${want} is among:\n${lines.join("\n")}`);
+  }
+  assert.match(lines.find((l) => l.startsWith(".dc"))!, new RegExp(`temp ${temp.max} ${temp.min} -50$`), "a falling sweep steps downwards");
+  assert.match(lines.find((l) => l.startsWith(".options"))!, /reltol=0?\.0001|reltol=1e-0?4/);
+  assert.match(lines.find((l) => l.startsWith(".options"))!, /method=gear/);
+  assert.match(lines.find((l) => l.startsWith("foreach"))!, new RegExp(`^foreach latchworks_value 0\\.2 .* ${vdd}$`));
+
+  // The schematic holds the same commands, and the AC input carries the small-signal stimulus.
+  const sch = exportXschem({ ...cell, sim }, { ...env, project: { ...env.project, cells: [{ ...cell, sim }] } })["inverter.sch"];
+  assert.ok(sch.includes(".noise v(out) V1 dec 5 1 1000000") && sch.includes(".dc I1"), "the analyses are in the code block");
+  assert.match(sch, /name=V1 value="dc [\d.]+ ac 1 0"/);
+  assert.match(sch, /devices\/isource\.sym\} \d+ \d+ 0 0 \{name=I1 value=0\}/);
+
+  // A sweep of the supply names xschem's supply source; device sizes and Monte Carlo are reported, not silently dropped.
+  const supply = `supply_${env.pdk.defaultSupply}`;
+  const more = xschemAnalyses({ ...cell, sim: { ...off, op: true, ac: defaultAc(supply), sweep: { on: true, target: "temp", start: 0, stop: 50, count: 3, scale: "lin" } } }, env);
+  assert.ok(more.lines.includes("  set temp = $latchworks_value") && more.lines.includes("foreach latchworks_value 0 25 50"));
+  const width = xschemAnalyses({ ...cell, sim: { ...off, op: true, sweep: { on: true, target: "M1.w", start: 1, stop: 2, count: 2, scale: "lin" }, mc: defaultMc() } }, env);
+  assert.equal(width.notExported.length, 2);
+  assert.ok(width.lines.every((l) => !l.startsWith(".control")));
+  assert.ok(width.lines.some((l) => l.startsWith("* Parameter sweep of M1.w")) && width.lines.some((l) => l.startsWith("* Monte Carlo")));
+
+  // ngspice runs the commands on a circuit that uses the names xschem gives the sources.
+  const deck = ["* xschem-style names", `V1 in 0 dc ${vdd / 2} ac 1 0`, "I1 out 0 0", "R1 in out 10k", "R2 out 0 10k", "C1 out 0 1p", ...lines, ".end"].join("\n");
+  const ran = runNetlist(deck, loadPdk(ids[0]));
+  const plots = ran.plots.map((p) => p.name);
+  for (const name of ["Transient Analysis", "DC transfer characteristic", "AC Analysis", "Noise Spectral Density Curves", "Operating Point"]) {
+    assert.ok(plots.includes(name), `${name} was run (plots: ${plots.join(", ")})`);
+  }
+  // The loop ran the analyses once per value before the final pass (which is the only one a batch run writes to the file).
+  const passes = (ran.log.match(/No\. of Data Rows/g) ?? []).length;
+  assert.ok(passes >= 4 * 5, `the loop repeated the five analyses for each of the three values, then the final pass (${passes} analyses in the log)`);
+  assert.match(ran.log, new RegExp(`\\bin\\s+${vdd}\\b`), "the last stepped value was applied to V1");
+  assert.doesNotMatch(ran.log, /unknown|unrecognized|syntax error/i);
 });
