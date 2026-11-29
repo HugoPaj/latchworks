@@ -559,6 +559,24 @@ code {
   height: 22px;
 }
 
+.strip-mark-lg svg {
+  width: 28px;
+  height: 28px;
+}
+
+.strip-mark.strip-logos {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  place-items: center;
+  color: var(--fg);
+}
+
+.strip-mark.strip-logos svg {
+  width: 12px;
+  height: 12px;
+}
+
 .strip-meta {
   min-width: 0;
 }
@@ -681,6 +699,63 @@ code {
 
 .rows .fail {
   color: #f87171;
+}
+
+.panel-head .status.bad {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #f87171;
+}
+
+.panel-head .status.bad::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.rows.specs li {
+  justify-content: flex-start;
+  padding: 10px 12px;
+  font-size: 12px;
+}
+
+.rows.specs li > span:first-child {
+  margin-right: auto;
+}
+
+.rows.specs .v {
+  color: var(--fg);
+}
+
+.rows.specs em {
+  font-style: normal;
+  color: var(--fg-dim);
+}
+
+.rows.specs .fail {
+  background: rgba(248, 113, 113, 0.05);
+}
+
+.rows.specs .fail .v {
+  color: #f87171;
+}
+
+.rows.specs .dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.rows.specs .dot.ok { background: var(--ok); }
+.rows.specs .dot.bad { background: #f87171; }
+
+.chip-btn.chip-btn-ai {
+  color: var(--fg);
+  border-color: rgba(217, 119, 87, 0.5);
 }
 
 .panel-actions {
@@ -861,6 +936,63 @@ code {
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--fg-muted);
+}
+
+.prompt-card {
+  margin-top: 20px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.prompt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--fg-dim);
+}
+
+.prompt-logos {
+  display: flex;
+  gap: 8px;
+  color: var(--fg-muted);
+}
+
+.prompt-logos svg {
+  width: 12px;
+  height: 12px;
+}
+
+.prompt-body {
+  position: relative;
+  max-height: 104px;
+  margin: 0;
+  padding: 12px;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--fg-muted);
+  white-space: pre-wrap;
+  -webkit-mask-image: linear-gradient(to bottom, #000 55%, transparent);
+  mask-image: linear-gradient(to bottom, #000 55%, transparent);
+}
+
+.copy-prompt {
+  border: 0;
+  cursor: pointer;
+  font-family: inherit;
+  line-height: inherit;
+}
+
+.copy-prompt.is-copied {
+  background: var(--ok);
+  color: #04210f;
 }
 
 .pitch-actions {

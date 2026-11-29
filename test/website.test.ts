@@ -24,7 +24,7 @@ test("website: every required file exists", () => {
     "assets/icon.svg",
     "assets/editor-dark.png",
     "assets/editor-light.png",
-    "assets/pdk-picker.png",
+    "assets/new-project.png",
   ]) {
     assert.ok(existsSync(join(SITE, f)), `website/${f} is missing`);
   }

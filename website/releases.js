@@ -281,6 +281,17 @@ function initCopy() {
         setTimeout(() => btn.classList.remove("is-copied"), 1400);
         return;
       }
+      const label = btn.querySelector("[data-copy-label]");
+      if (label) {
+        btn.dataset.label ||= label.textContent;
+        label.textContent = "Copied";
+        btn.classList.add("is-copied");
+        setTimeout(() => {
+          label.textContent = btn.dataset.label;
+          btn.classList.remove("is-copied");
+        }, 1600);
+        return;
+      }
       const old = btn.dataset.label || btn.textContent;
       btn.dataset.label = old;
       btn.textContent = "Copied";
