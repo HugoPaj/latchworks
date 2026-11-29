@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chromium } from "playwright-core";
+import { chromium, type Locator } from "playwright-core";
 
 const shots = process.argv[2] ?? join(tmpdir(), "latchworks-shots");
 mkdirSync(shots, { recursive: true });
@@ -49,6 +49,15 @@ async function type(label: string, text: string, nth = 0) {
 const choose = async (label: string, value: string, nth = 0) => {
   await field(label, nth).locator(".select").click();
   await page.locator(`.select-menu [data-value=${JSON.stringify(value)}]`).click();
+};
+/** A field's value once it has had up to 3 s to become `want`: choices apply a render later. */
+const settledValue = async (input: Locator, want: string) => {
+  await input.evaluate((el, want) => new Promise<void>((done) => {
+    const t0 = Date.now();
+    const tick = () => ((el as HTMLInputElement).value === want || Date.now() - t0 > 3000 ? done() : setTimeout(tick, 50));
+    tick();
+  }), want);
+  return input.inputValue();
 };
 /** Opens a drop-down, reads its choices and closes it again. */
 const choices = async (label: string, nth = 0) => {
@@ -212,7 +221,7 @@ await bias(halfSupply);
   await open("sim-dc");
   await choose("Sweep", "I1");
   // Choosing a current source resets the range to currents.
-  assert.equal(await field("To").locator("input").inputValue(), "100 µA");
+  assert.equal(await settledValue(field("To").locator("input"), "100 µA"), "100 µA");
   await type("From", "-20u");
   await type("To", "20u");
   await type("Step", "1u");
@@ -228,14 +237,7 @@ await bias(halfSupply);
   await shot("a4-dc-current");
   await open("sim-dc");
   await choose("Sweep", "V1");
-  // The range resets after the choice is applied; wait for it rather than reading it at once.
-  const to = field("To").locator("input");
-  await to.evaluate((el, want) => new Promise<void>((done) => {
-    const t0 = Date.now();
-    const tick = () => ((el as HTMLInputElement).value === want || Date.now() - t0 > 3000 ? done() : setTimeout(tick, 50));
-    tick();
-  }), String(vdd));
-  assert.equal(await to.inputValue(), String(vdd), "back to a voltage range");
+  assert.equal(await settledValue(field("To").locator("input"), String(vdd)), String(vdd), "back to a voltage range");
   await sec().locator(".sim-check").uncheck();
   await dialog.locator(".dialog-head .x").click();
 }
