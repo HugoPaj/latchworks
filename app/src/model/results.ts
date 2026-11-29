@@ -156,3 +156,12 @@ export function resultSets(plots: PlotData[], sweep: SweepInfo | null, sim: SimS
   }
   return sets;
 }
+
+/** The operating point of a single run: variable name -> value. Null when there is none. */
+export function opPoint(plots: PlotData[]): Map<string, number> | null {
+  const p = plots.find((q) => plotKind(q) === "op");
+  if (!p) return null;
+  const out = new Map<string, number>();
+  p.vars.forEach((v, i) => out.set(v.name, p.data[i][0]));
+  return out;
+}

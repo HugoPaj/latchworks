@@ -103,12 +103,68 @@ export interface SimSettings {
   options?: SimOptionSettings;
 }
 
+/** Which end of each supply's allowed range a run uses. */
+export type SupplyLevel = "min" | "nom" | "max";
+
+/**
+ * A saved measurement: one figure read from one analysis, optionally with limits, which
+ * make it a spec. See model/specs.ts for the kinds and how each is computed.
+ */
+export interface Measurement {
+  id: string;
+  name: string;
+  analysis: "tran" | "dc" | "ac" | "noise" | "op";
+  /** Key of a kind in model/specs.ts, e.g. "rise", "delay", "bandwidth", "expr". */
+  kind: string;
+  /** A net name, or a literal variable such as "i(vv1)"; for current and power, a source name. */
+  signal?: string;
+  /** Delay: the signal that starts the clock. */
+  reference?: string;
+  /** Window on the x axis (seconds, hertz or the swept value); the whole run when left out. */
+  from?: number;
+  to?: number;
+  /** Where to read a value (x), the level a crossing is taken at, or the settling tolerance in percent. */
+  at?: number;
+  edge?: "rise" | "fall" | "either";
+  refEdge?: "rise" | "fall" | "either";
+  /** Which occurrence of the edge, counted from 1. */
+  nth?: number;
+  /** Calculator expression over other measurements (by name) and signals. */
+  expr?: string;
+  /** Unit of an expression's result. */
+  unit?: string;
+  /** Limits, in the measurement's unit. With none set it is reported but never fails. */
+  min?: number;
+  max?: number;
+  target?: number;
+}
+
+/** The conditions a spec run covers; every combination is simulated. */
+export interface SpecMatrix {
+  /** Corner ids; every corner of the PDK when left out. */
+  corners?: string[];
+  /** °C; the PDK's default temperature when left out. */
+  temperatures?: number[];
+  supplies?: SupplyLevel[];
+  /** Also step through the cell's parameter sweep at each condition. */
+  sweep?: boolean;
+  /** Monte Carlo runs at each condition; 0 or absent for none. */
+  mc?: number;
+}
+
+export interface SpecSettings {
+  measurements: Measurement[];
+  matrix: SpecMatrix;
+}
+
 export interface Cell {
   id: string;
   name: string;
   parts: Part[];
   wires: Wire[];
   sim: SimSettings;
+  /** Saved measurements and the conditions they are checked at. */
+  specs?: SpecSettings;
 }
 
 export interface Project {

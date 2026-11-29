@@ -8,6 +8,13 @@ const FUNCS: Record<string, (...a: number[]) => number> = {
   min: Math.min,
   max: Math.max,
   abs: Math.abs,
+  sqrt: Math.sqrt,
+  exp: Math.exp,
+  ln: Math.log,
+  log10: Math.log10,
+  pow: Math.pow,
+  /** A voltage ratio in decibels. */
+  db: (x) => 20 * Math.log10(Math.abs(x)),
 };
 
 export function evalExpr(src: string, vars: Record<string, number>): number {

@@ -1,0 +1,891 @@
+// Saved measurements and specs: what each kind of measurement is and how it is computed
+// from simulation results, the matrix of conditions (corner, temperature, supply, sweep
+// point, Monte Carlo run) a spec run covers, and the pass/fail summary across those runs.
+// Everything here is pure, so the engine tests use the same code as the Specs panel.
+
+import { evalExpr } from "../../../core/expr.ts";
+import { acMeasures, bode, integrateNoise, stats, valueAt, valueAtLog } from "../../../core/measure.ts";
+import type { Pdk } from "../../../core/pdk.ts";
+import { crossingTime, delayBetween, distribution, meanProduct, overshoot, settlingTime, slewRate } from "../../../core/specmath.ts";
+import type { PlotData } from "../bridge.ts";
+import { toCircuit } from "./circuit.ts";
+import { opPoint, RESULT_LABEL, resultSets, traceVariable, variableLabel, variableUnit, type ResultKind, type ResultSet } from "./results.ts";
+import { planRuns } from "./run.ts";
+import type { Env } from "./symbols.ts";
+import type { Cell, Measurement, SimSettings, SpecMatrix, SpecSettings, SupplyLevel } from "./types.ts";
+import { eng } from "../ui/format.ts";
+
+type Num = ArrayLike<number>;
+
+// ---------- kinds ----------
+
+export interface KindDef {
+  id: string;
+  label: string;
+  /** One line for the form: what the figure is. */
+  about: string;
+  analyses: ResultKind[];
+  /** What `signal` chooses: a net or source current, a source (for current and power), a noise curve, or nothing. */
+  signal: "net" | "source" | "noise" | null;
+  reference?: boolean;
+  /** The `at` field: its label and what unit it is in ("x": the x axis, "y": the signal's unit, "%"). */
+  at?: { label: string; unit: "x" | "y" | "%"; fallback?: number };
+  edge?: boolean;
+  refEdge?: boolean;
+  nth?: boolean;
+  window?: boolean;
+  /** Unit of the result: a fixed one, "signal" for the signal's own, or "x" for the x axis. */
+  unit: string;
+}
+
+const ALL: ResultKind[] = ["tran", "dc", "ac", "noise", "op"];
+
+export const KINDS: KindDef[] = [
+  { id: "min", label: "Minimum", about: "The lowest value.", analyses: ["tran", "dc"], signal: "net", window: true, unit: "signal" },
+  { id: "max", label: "Maximum", about: "The highest value.", analyses: ["tran", "dc"], signal: "net", window: true, unit: "signal" },
+  { id: "pkpk", label: "Peak to peak", about: "Highest minus lowest value.", analyses: ["tran", "dc"], signal: "net", window: true, unit: "signal" },
+  { id: "mean", label: "Mean", about: "Time-weighted average.", analyses: ["tran"], signal: "net", window: true, unit: "signal" },
+  { id: "rms", label: "RMS", about: "Root mean square.", analyses: ["tran"], signal: "net", window: true, unit: "signal" },
+  { id: "value", label: "Value at", about: "The value at one time, or at one point of a DC sweep.", analyses: ["tran", "dc"], signal: "net", at: { label: "At", unit: "x" }, unit: "signal" },
+  { id: "cross", label: "Crossing", about: "When (or at which swept value) the signal crosses a level.", analyses: ["tran", "dc"], signal: "net", at: { label: "Level", unit: "y" }, edge: true, nth: true, window: true, unit: "x" },
+  { id: "freq", label: "Frequency", about: "From the 50 % rising crossings.", analyses: ["tran"], signal: "net", window: true, unit: "Hz" },
+  { id: "period", label: "Period", about: "From the 50 % rising crossings.", analyses: ["tran"], signal: "net", window: true, unit: "s" },
+  { id: "duty", label: "Duty cycle", about: "Share of a period spent above 50 %.", analyses: ["tran"], signal: "net", window: true, unit: "%" },
+  { id: "rise", label: "Rise time", about: "10 % to 90 % of the first rising edge.", analyses: ["tran"], signal: "net", window: true, unit: "s" },
+  { id: "fall", label: "Fall time", about: "90 % to 10 % of the first falling edge.", analyses: ["tran"], signal: "net", window: true, unit: "s" },
+  { id: "delay", label: "Delay", about: "From a 50 % crossing of one signal to the next 50 % crossing of another.", analyses: ["tran"], signal: "net", reference: true, edge: true, refEdge: true, nth: true, window: true, unit: "s" },
+  { id: "settle", label: "Settling time", about: "Time for a step response to stay within a tolerance of its final value.", analyses: ["tran"], signal: "net", at: { label: "Tolerance", unit: "%", fallback: 1 }, window: true, unit: "s" },
+  { id: "overshoot", label: "Overshoot", about: "How far a step response goes past its final value, as a share of the step.", analyses: ["tran"], signal: "net", window: true, unit: "%" },
+  { id: "slew", label: "Slew rate", about: "Slope between 10 % and 90 % of the first edge.", analyses: ["tran"], signal: "net", edge: true, window: true, unit: "V/s" },
+  { id: "current", label: "Supply current", about: "Current a source delivers: at rest, or averaged over time.", analyses: ["tran", "op"], signal: "source", window: true, unit: "A" },
+  { id: "power", label: "Average power", about: "Power a source delivers: at rest, or averaged over time.", analyses: ["tran", "op"], signal: "source", window: true, unit: "W" },
+  { id: "op", label: "Resting value", about: "The value at the operating point.", analyses: ["op"], signal: "net", unit: "signal" },
+  { id: "gain", label: "Low-frequency gain", about: "Gain at the lowest simulated frequency.", analyses: ["ac"], signal: "net", unit: "dB" },
+  { id: "bandwidth", label: "−3 dB bandwidth", about: "Where the gain has fallen to half power.", analyses: ["ac"], signal: "net", unit: "Hz" },
+  { id: "ugf", label: "Unity-gain frequency", about: "Where the gain falls through 0 dB.", analyses: ["ac"], signal: "net", unit: "Hz" },
+  { id: "pm", label: "Phase margin", about: "180° minus the phase lag at the unity-gain frequency.", analyses: ["ac"], signal: "net", unit: "°" },
+  { id: "gm", label: "Gain margin", about: "How far the gain is below 0 dB where the phase lag reaches 180°.", analyses: ["ac"], signal: "net", unit: "dB" },
+  { id: "gain_at", label: "Gain at", about: "Gain at one frequency.", analyses: ["ac"], signal: "net", at: { label: "Frequency", unit: "x" }, unit: "dB" },
+  { id: "phase_at", label: "Phase at", about: "Phase at one frequency.", analyses: ["ac"], signal: "net", at: { label: "Frequency", unit: "x" }, unit: "°" },
+  { id: "noise", label: "Integrated noise", about: "RMS noise over a frequency range.", analyses: ["noise"], signal: "noise", window: true, unit: "V" },
+  { id: "noise_at", label: "Noise density at", about: "Noise density at one frequency.", analyses: ["noise"], signal: "noise", at: { label: "Frequency", unit: "x" }, unit: "V/√Hz" },
+  { id: "expr", label: "Expression", about: "A calculation over other measurements and signals.", analyses: ALL, signal: null, unit: "" },
+];
+
+export const kindOf = (id: string): KindDef | undefined => KINDS.find((k) => k.id === id);
+
+const X_UNIT: Record<ResultKind, string> = { tran: "s", dc: "V", ac: "Hz", noise: "Hz", op: "" };
+
+/** Unit a measurement's value is in. */
+export function unitOf(m: Measurement): string {
+  const k = kindOf(m.kind);
+  if (!k) return "";
+  if (m.kind === "expr") return m.unit ?? "";
+  if (k.unit === "signal") return m.signal ? variableUnit(traceVariable(m.signal)) : "V";
+  if (k.unit === "x") return X_UNIT[m.analysis];
+  if (k.unit === "V/s" && m.signal && variableUnit(traceVariable(m.signal)) === "A") return "A/s";
+  return k.unit;
+}
+
+/** Unit of the `at` field of a measurement. */
+export function atUnit(m: Measurement): string {
+  const a = kindOf(m.kind)?.at;
+  if (!a) return "";
+  if (a.unit === "%") return "%";
+  if (a.unit === "x") return X_UNIT[m.analysis];
+  return m.signal ? variableUnit(traceVariable(m.signal)) : "V";
+}
+
+/** "1.234 ns", "45.2 %", "62.1°", "–" for nothing. */
+export function formatValue(v: number | null | undefined, unit: string, digits = 4): string {
+  if (v === null || v === undefined || !Number.isFinite(v)) return "–";
+  if (unit === "%" || unit === "dB") return `${Number(v.toPrecision(digits))} ${unit}`;
+  if (unit === "°") return `${Number(v.toPrecision(digits))}°`;
+  if (unit === "°C") return `${Number(v.toPrecision(digits))} °C`;
+  if (!unit) return String(Number(v.toPrecision(digits)));
+  return eng(v, unit, digits);
+}
+
+const arrow = (e: Measurement["edge"]) => (e === "rise" ? "↑" : e === "fall" ? "↓" : "");
+const sig = (s: string | undefined) => (s ? variableLabel(traceVariable(s)) : "?");
+const src = (s: string | undefined) => (s ? s.replace(/^supply_(.*)$/, "$1 supply").toUpperCase().replace(" SUPPLY", " supply") : "?");
+
+/** One line saying what a measurement measures, e.g. "Delay A↑ → Y↓ · Transient". */
+export function describe(m: Measurement): string {
+  const k = kindOf(m.kind);
+  const where = RESULT_LABEL[m.analysis];
+  if (!k) return `Unknown measurement · ${where}`;
+  if (m.kind === "expr") return `${m.expr || "(empty expression)"} · ${where}`;
+  if (m.kind === "delay") return `Delay ${sig(m.reference)}${arrow(m.refEdge)} → ${sig(m.signal)}${arrow(m.edge)} · ${where}`;
+  const of = k.signal === "source" ? src(m.signal) : k.signal === "noise" ? (m.signal === "inoise_spectrum" ? "input-referred" : "output") : sig(m.signal);
+  let extra = "";
+  if (k.at && m.kind !== "settle") extra = ` ${m.kind === "cross" ? "through" : "at"} ${formatValue(m.at ?? 0, atUnit(m))}`;
+  if (m.kind === "settle") extra = ` to ${m.at ?? 1} %`;
+  if (m.kind === "cross" || m.kind === "slew") extra += arrow(m.edge) ? ` ${arrow(m.edge)}` : "";
+  return `${k.label}${k.at && m.kind !== "settle" && m.kind !== "cross" ? "" : ""} ${k.signal === "noise" ? `(${of})` : `of ${of}`}${extra} · ${where}`.replace(/\s+/g, " ");
+}
+
+/** A name for a new measurement, from what it measures. */
+export function suggestName(m: Measurement, taken: string[]): string {
+  const k = kindOf(m.kind);
+  let base = k ? k.label : "Measurement";
+  if (m.kind === "delay") base = `Delay ${sig(m.reference)}${arrow(m.refEdge)}→${sig(m.signal)}${arrow(m.edge)}`;
+  else if (k?.signal === "net" && m.signal) base = `${k.label} ${sig(m.signal)}`;
+  else if (k?.signal === "source" && m.signal) base = `${k.label} ${src(m.signal)}`;
+  let name = base;
+  for (let i = 2; taken.includes(name); i++) name = `${base} ${i}`;
+  return name;
+}
+
+/** The name a measurement goes by inside expressions: lower case, letters, digits and underscores. */
+export const exprName = (name: string) => name.trim().toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "").replace(/^(\d)/, "_$1");
+
+// ---------- evaluating ----------
+
+export interface EvalContext {
+  sets: ResultSet[];
+  /** The operating point, when that analysis ran. */
+  op: Map<string, number> | null;
+  /** Voltage sources by lower-case name: the nets on their plus and minus pins, as in the netlist. */
+  sources: Record<string, { p: string; n: string }>;
+}
+
+export interface Measured {
+  value: number | null;
+  /** Plain-language reason when there is no value. */
+  why?: string;
+  /** Positions on the x axis where the figure was taken, for the viewer's cursors. */
+  marks?: number[];
+}
+
+const none = (why: string): Measured => ({ value: null, why });
+
+/** Results of one simulator run, ready to be measured. */
+export function contextOf(plots: PlotData[], sim: SimSettings, sources: EvalContext["sources"]): EvalContext {
+  return { sets: resultSets(plots, null, sim), op: opPoint(plots), sources };
+}
+
+function column(set: ResultSet, name: string): { x: Num; re: Num; im?: Num } | null {
+  const f = set.families[0];
+  const c = f?.columns.get(name);
+  return c ? { x: f.x, re: c.re, im: c.im } : null;
+}
+
+const zeros = (n: number) => new Float64Array(n);
+
+/** v(p) − v(n) of a source over an analysis, and the current through it. */
+function sourceCurves(set: ResultSet, ctx: EvalContext, name: string): { x: Num; v: Num; i: Num } | string {
+  const s = ctx.sources[name.toLowerCase()];
+  if (!s) return `Source ${src(name)} is not in the drawing.`;
+  const i = column(set, `i(v${name.toLowerCase()})`);
+  if (!i) return `The current of ${src(name)} was not recorded.`;
+  const node = (n: string) => (n === "0" ? zeros(i.x.length) : column(set, `v(${n})`)?.re ?? null);
+  const p = node(s.p);
+  const n = node(s.n);
+  if (!p || !n) return `The voltage across ${src(name)} was not recorded.`;
+  const v = s.n === "0" ? p : Array.from(p, (a, k) => a - n[k]);
+  return { x: i.x, v, i: i.re };
+}
+
+function measureOne(m: Measurement, ctx: EvalContext): Measured {
+  const k = kindOf(m.kind);
+  if (!k) return none("This kind of measurement is not known to this version of Latchworks.");
+  if (!k.analyses.includes(m.analysis)) return none(`${k.label} cannot be read from the ${RESULT_LABEL[m.analysis].toLowerCase()} analysis.`);
+  const from = m.from ?? -Infinity;
+  const to = m.to ?? Infinity;
+
+  if (m.analysis === "op") {
+    if (!ctx.op) return none("No operating point: turn that analysis on in the simulation settings.");
+    const get = (name: string) => (name === "0" ? 0 : ctx.op!.get(name));
+    if (m.kind === "op") {
+      if (!m.signal) return none("Choose a signal.");
+      const v = get(traceVariable(m.signal));
+      return v === undefined ? none(`${sig(m.signal)} is not in the results.`) : { value: v };
+    }
+    const s = ctx.sources[(m.signal ?? "").toLowerCase()];
+    if (!s) return none(m.signal ? `Source ${src(m.signal)} is not in the drawing.` : "Choose a source.");
+    const i = ctx.op.get(`i(v${m.signal!.toLowerCase()})`);
+    const vp = get(s.p === "0" ? "0" : `v(${s.p})`);
+    const vn = get(s.n === "0" ? "0" : `v(${s.n})`);
+    if (i === undefined || vp === undefined || vn === undefined) return none(`The current of ${src(m.signal)} was not recorded.`);
+    // The simulator counts current into the plus pin; a source that delivers power has it negative.
+    return { value: m.kind === "current" ? -i : -(vp - vn) * i };
+  }
+
+  const set = ctx.sets.find((s) => s.kind === m.analysis);
+  if (!set || !set.families.length) return none(`No ${RESULT_LABEL[m.analysis].toLowerCase()} result: turn that analysis on in the simulation settings.`);
+
+  if (k.signal === "source") {
+    if (!m.signal) return none("Choose a source.");
+    const c = sourceCurves(set, ctx, m.signal);
+    if (typeof c === "string") return none(c);
+    const mean = m.kind === "current" ? meanProduct(c.x, c.i, null, from, to) : meanProduct(c.x, c.v, c.i, from, to);
+    return mean === null ? none("The window is outside the simulated time.") : { value: -mean };
+  }
+
+  if (!m.signal) return none("Choose a signal.");
+  const name = k.signal === "noise" ? m.signal : traceVariable(m.signal);
+  const c = column(set, name);
+  if (!c) return none(`${k.signal === "noise" ? "That noise curve" : sig(m.signal)} is not in the ${RESULT_LABEL[m.analysis].toLowerCase()} results.`);
+  const { x, re } = c;
+
+  if (m.analysis === "ac") {
+    if (!c.im) return none("The AC result has no phase information.");
+    const { db, phase } = bode(re, c.im);
+    if (m.kind === "gain_at" || m.kind === "phase_at") {
+      if (m.at === undefined) return none("Enter the frequency.");
+      if (m.at < x[0] || m.at > x[x.length - 1]) return none("That frequency is outside the simulated range.");
+      return { value: valueAtLog(x, m.kind === "gain_at" ? db : phase, m.at), marks: [m.at] };
+    }
+    const a = acMeasures(x, db, phase);
+    if (!a) return none("The AC analysis has too few points.");
+    if (m.kind === "gain") return { value: a.lowGain, marks: [x[0]] };
+    if (m.kind === "bandwidth") return a.bandwidth === null ? none("The gain never falls 3 dB within the simulated range.") : { value: a.bandwidth, marks: [a.bandwidth] };
+    if (m.kind === "ugf") return a.unityFreq === null ? none("The gain never falls through 0 dB within the simulated range.") : { value: a.unityFreq, marks: [a.unityFreq] };
+    if (m.kind === "pm") return a.phaseMargin === null ? none("The gain never falls through 0 dB, so there is no phase margin to read.") : { value: a.phaseMargin, marks: [a.unityFreq!] };
+    return a.gainMargin === null ? none("The phase lag never reaches 180° within the simulated range.") : { value: a.gainMargin, marks: [a.phaseCrossFreq!] };
+  }
+
+  if (m.analysis === "noise") {
+    if (m.kind === "noise_at") {
+      if (m.at === undefined) return none("Enter the frequency.");
+      if (m.at < x[0] || m.at > x[x.length - 1]) return none("That frequency is outside the simulated range.");
+      // Density follows a power law between points, so interpolate in log-log.
+      const logs = Array.from(re, (d) => Math.log(Math.max(d, 1e-300)));
+      return { value: Math.exp(valueAtLog(x, logs, m.at)), marks: [m.at] };
+    }
+    const lo = Math.max(from, x[0]);
+    const hi = Math.min(to, x[x.length - 1]);
+    if (!(hi > lo)) return none("The frequency range is outside the simulated range.");
+    return { value: integrateNoise(x, re, lo, hi), marks: [lo, hi] };
+  }
+
+  // Transient and DC sweep.
+  const lo = Math.max(from, Math.min(x[0], x[x.length - 1]));
+  const hi = Math.min(to, Math.max(x[0], x[x.length - 1]));
+  if (!(hi > lo)) return none("The window is outside the simulated range.");
+  const window = m.from !== undefined || m.to !== undefined ? [lo, hi] : undefined;
+
+  if (m.kind === "value") {
+    if (m.at === undefined) return none(`Enter where to read the value.`);
+    if (m.at < lo || m.at > hi) return none("That point is outside the simulated range.");
+    return { value: valueAt(x, re, m.at), marks: [m.at] };
+  }
+  if (m.kind === "cross") {
+    if (m.at === undefined) return none("Enter the level.");
+    const t = crossingTime(x, re, m.at, m.edge ?? "either", m.nth ?? 1, lo, hi);
+    return t === null ? none(`${sig(m.signal)} never crosses ${formatValue(m.at, atUnit(m))}${arrow(m.edge) ? ` ${m.edge === "rise" ? "rising" : "falling"}` : ""}${(m.nth ?? 1) > 1 ? ` ${m.nth} times` : ""}.`) : { value: t, marks: [t] };
+  }
+  if (m.kind === "min" || m.kind === "max" || m.kind === "pkpk") {
+    if (m.analysis === "dc") {
+      let mn = Infinity;
+      let mx = -Infinity;
+      let at = [lo, lo];
+      for (let i = 0; i < x.length; i++) {
+        if (x[i] < lo || x[i] > hi) continue;
+        if (re[i] < mn) (mn = re[i]), (at[0] = x[i]);
+        if (re[i] > mx) (mx = re[i]), (at[1] = x[i]);
+      }
+      if (!Number.isFinite(mn)) return none("The window holds no points.");
+      return m.kind === "min" ? { value: mn, marks: [at[0]] } : m.kind === "max" ? { value: mx, marks: [at[1]] } : { value: mx - mn, marks: at };
+    }
+  }
+  if (m.kind === "delay") {
+    if (!m.reference) return none("Choose the signal the delay starts from.");
+    const ref = column(set, traceVariable(m.reference));
+    if (!ref) return none(`${sig(m.reference)} is not in the results.`);
+    const d = delayBetween(x, ref.re, re, { fromEdge: m.refEdge ?? "either", toEdge: m.edge ?? "either", nth: m.nth ?? 1, from: lo, to: hi });
+    return d ? { value: d.time, marks: [d.start, d.end] } : none(`No ${sig(m.reference)}${arrow(m.refEdge)} edge followed by a ${sig(m.signal)}${arrow(m.edge)} edge was found.`);
+  }
+  if (m.kind === "settle") {
+    const s = settlingTime(x, re, (m.at ?? 1) / 100, lo, hi);
+    return s ? { value: s.time, marks: [lo, s.at] } : none(`${sig(m.signal)} does not settle within the window.`);
+  }
+  if (m.kind === "overshoot") {
+    const o = overshoot(x, re, lo, hi);
+    return o ? { value: o.fraction * 100, marks: [o.at] } : none(`${sig(m.signal)} does not change over the window, so there is no step to overshoot.`);
+  }
+  if (m.kind === "slew") {
+    const s = slewRate(x, re, m.edge ?? "either", lo, hi);
+    return s ? { value: s.rate, marks: [s.start, s.end] } : none(`No complete edge of ${sig(m.signal)} was found.`);
+  }
+  const st = stats(x, re, lo, hi);
+  if (!st) return none("The window holds no points.");
+  const wave = (v: number | null, what: string): Measured => (v === null ? none(`${sig(m.signal)} has no ${what} in the window.`) : { value: v, marks: window });
+  switch (m.kind) {
+    case "min":
+      return { value: st.min, marks: window };
+    case "max":
+      return { value: st.max, marks: window };
+    case "pkpk":
+      return { value: st.max - st.min, marks: window };
+    case "mean":
+      return { value: st.mean, marks: window };
+    case "rms":
+      return { value: st.rms, marks: window };
+    case "freq":
+      return wave(st.period ? 1 / st.period : null, "two rising edges");
+    case "period":
+      return wave(st.period, "two rising edges");
+    case "duty":
+      return wave(st.duty === null ? null : st.duty * 100, "full period");
+    case "rise":
+      return wave(st.rise, "complete rising edge");
+    case "fall":
+      return wave(st.fall, "complete falling edge");
+  }
+  return none("This measurement cannot be computed.");
+}
+
+/** Signal functions an expression may call, each reduced to a number before it is evaluated. */
+const SIGNAL_FUNCS: Record<string, (x: Num, y: Num, arg?: number) => number | null> = {
+  vmin: (x, y) => stats(x, y)?.min ?? null,
+  vmax: (x, y) => stats(x, y)?.max ?? null,
+  pp: (x, y) => {
+    const s = stats(x, y);
+    return s ? s.max - s.min : null;
+  },
+  avg: (x, y) => stats(x, y)?.mean ?? null,
+  rms: (x, y) => stats(x, y)?.rms ?? null,
+  initial: (_x, y) => y[0],
+  final: (_x, y) => y[y.length - 1],
+  at: (x, y, arg) => (arg === undefined ? null : valueAt(x, y, arg)),
+};
+
+export const EXPRESSION_HELP =
+  "Use other measurements by name (lower case, spaces as _), numbers, + − * / and ( ). Functions: min, max, abs, sqrt, exp, ln, log10, pow, db. On signals: vmin(y), vmax(y), pp(y), avg(y), rms(y), initial(y), final(y), at(y, 5e-9).";
+
+function measureExpr(m: Measurement, ctx: EvalContext, others: Record<string, number | null>): Measured {
+  const text = (m.expr ?? "").trim();
+  if (!text) return none("Enter an expression.");
+  let failure: string | null = null;
+  const set = ctx.sets.find((s) => s.kind === m.analysis);
+  const number = "[-+]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][-+]?\\d+)?";
+  const call = new RegExp(`\\b(${Object.keys(SIGNAL_FUNCS).join("|")})\\(\\s*([A-Za-z_][\\w#.]*|i\\([\\w#.]+\\))\\s*(?:,\\s*(${number})\\s*)?\\)`, "g");
+  const reduced = text.replace(call, (_all, fn: string, signal: string, arg?: string) => {
+    if (m.analysis === "op") {
+      const v = ctx.op?.get(traceVariable(signal.toLowerCase()));
+      if (v === undefined) failure ??= `${sig(signal)} is not in the operating point.`;
+      return `(${v ?? 0})`;
+    }
+    const c = set ? column(set, traceVariable(signal.toLowerCase())) : null;
+    if (!c) {
+      failure ??= set ? `${sig(signal)} is not in the ${RESULT_LABEL[m.analysis].toLowerCase()} results.` : `No ${RESULT_LABEL[m.analysis].toLowerCase()} result: turn that analysis on in the simulation settings.`;
+      return "(0)";
+    }
+    const v = SIGNAL_FUNCS[fn](c.x, c.re, arg === undefined ? undefined : Number(arg));
+    if (v === null || !Number.isFinite(v)) failure ??= `${fn}(${signal}) has no value.`;
+    return `(${v ?? 0})`;
+  });
+  if (failure) return none(failure);
+  const vars: Record<string, number> = {};
+  for (const [name, v] of Object.entries(others)) if (v !== null) vars[name] = v;
+  try {
+    return { value: evalExpr(reduced, vars) };
+  } catch (e) {
+    const unknown = /Unknown name "([^"]+)"/.exec((e as Error).message);
+    if (unknown && unknown[1] in others) return none(`"${unknown[1]}" has no value in this run.`);
+    if (unknown) return none(`"${unknown[1]}" is not a measurement of this schematic.`);
+    return none((e as Error).message.replace(/ in expression:.*$/, "").replace(/^Cannot parse expression.*$/, "The expression could not be read.").replace(/^Expression is not finite.*$/, "The result is not a finite number.") + (/\.$/.test((e as Error).message) ? "" : "."));
+  }
+}
+
+/** Every measurement of one run. Expressions see the others' values; expressions may use earlier expressions. */
+export function measureAll(measurements: Measurement[], ctx: EvalContext): Record<string, Measured> {
+  const out: Record<string, Measured> = {};
+  const values: Record<string, number | null> = {};
+  for (const m of measurements) {
+    if (m.kind === "expr") continue;
+    out[m.id] = measureOne(m, ctx);
+    values[exprName(m.name)] = out[m.id].value;
+  }
+  for (const m of measurements) {
+    if (m.kind !== "expr") continue;
+    out[m.id] = measureExpr(m, ctx, values);
+    values[exprName(m.name)] = out[m.id].value;
+  }
+  return out;
+}
+
+// ---------- limits ----------
+
+export const hasLimits = (m: Measurement) => m.min !== undefined || m.max !== undefined;
+
+export function passes(m: Measurement, value: number | null): boolean {
+  if (!hasLimits(m)) return true;
+  if (value === null) return false;
+  return (m.min === undefined || value >= m.min) && (m.max === undefined || value <= m.max);
+}
+
+/** How far outside its limits a value is; negative is the margin left inside them. */
+function excess(m: Measurement, value: number): number {
+  const below = m.min === undefined ? -Infinity : m.min - value;
+  const above = m.max === undefined ? -Infinity : value - m.max;
+  return Math.max(below, above);
+}
+
+export function limitsText(m: Measurement): string {
+  const u = unitOf(m);
+  if (m.min !== undefined && m.max !== undefined) return `${formatValue(m.min, u)} … ${formatValue(m.max, u)}`;
+  if (m.min !== undefined) return `≥ ${formatValue(m.min, u)}`;
+  if (m.max !== undefined) return `≤ ${formatValue(m.max, u)}`;
+  return m.target !== undefined ? `target ${formatValue(m.target, u)}` : "";
+}
+
+// ---------- the matrix of runs ----------
+
+export interface MatrixRun {
+  key: string;
+  label: string;
+  corner: string;
+  temperature: number;
+  supply: SupplyLevel;
+  /** Voltage of the PDK's default supply in this run. */
+  supplyVolts: number;
+  /** Sweep point or Monte Carlo run within the condition. */
+  sub?: { kind: "sweep" | "mc"; label: string; value: number };
+  /** The typical condition: default corner, default temperature, nominal supply. */
+  nominal: boolean;
+  netlist: string;
+  /** Settings the run uses, for reading its results. */
+  sim: SimSettings;
+  sources: EvalContext["sources"];
+}
+
+export const SUPPLY_LABEL: Record<SupplyLevel, string> = { min: "Low supply", nom: "Nominal supply", max: "High supply" };
+
+/** Voltage of a supply at a level. Without a stated minimum, 10 % below nominal. */
+export function supplyVolts(pdk: Pdk, key: string, level: SupplyLevel): number {
+  const s = pdk.supplies[key] as { nominal: number; max: number; min?: number };
+  if (level === "nom") return s.nominal;
+  if (level === "max") return s.max;
+  return s.min ?? Number((s.nominal * 0.9).toPrecision(6));
+}
+
+/** The PDK with every supply at the given end of its range. */
+function atSupply(pdk: Pdk, level: SupplyLevel): Pdk {
+  if (level === "nom") return pdk;
+  const supplies = Object.fromEntries(Object.keys(pdk.supplies).map((k) => [k, { ...pdk.supplies[k], nominal: supplyVolts(pdk, k, level) }]));
+  return { ...pdk, supplies };
+}
+
+export interface ResolvedMatrix {
+  corners: string[];
+  temperatures: number[];
+  supplies: SupplyLevel[];
+  sweep: boolean;
+  mc: number;
+}
+
+/** The matrix with its defaults filled in: every corner, the default temperature, nominal supply. */
+export function resolveMatrix(matrix: SpecMatrix | undefined, pdk: Pdk, cell: Cell): ResolvedMatrix {
+  const sim = pdk.simulator.ngspice;
+  const all = Object.keys(sim.corners);
+  const corners = (matrix?.corners ?? all).filter((c) => all.includes(c));
+  const temperatures = [...new Set(matrix?.temperatures?.length ? matrix.temperatures : [cell.sim.temperature ?? sim.temperature.default])].sort((a, b) => a - b);
+  const order: SupplyLevel[] = ["min", "nom", "max"];
+  const supplies = order.filter((l) => (matrix?.supplies?.length ? matrix.supplies : ["nom"]).includes(l));
+  return {
+    corners: corners.length ? corners : [sim.defaultCorner],
+    temperatures,
+    supplies: supplies.length ? supplies : ["nom"],
+    sweep: !!matrix?.sweep && !!cell.sim.sweep,
+    mc: sim.monteCarlo ? Math.max(0, Math.round(matrix?.mc ?? 0)) : 0,
+  };
+}
+
+/** Most runs one spec run may start. */
+export const MAX_SPEC_RUNS = 2000;
+
+/** How many runs a matrix makes, without planning them. */
+export function matrixSize(r: ResolvedMatrix, cell: Cell): number {
+  const per = r.mc > 0 ? r.mc : r.sweep && cell.sim.sweep ? Math.max(1, Math.round(cell.sim.sweep.count)) : 1;
+  return r.corners.length * r.temperatures.length * r.supplies.length * per;
+}
+
+/** The settings a spec run simulates with: the cell's, plus whatever the measurements read. */
+export function specSim(cell: Cell, r: ResolvedMatrix): SimSettings {
+  const ms = cell.specs?.measurements ?? [];
+  const sim: SimSettings = { ...cell.sim };
+  if (ms.some((m) => m.analysis === "op")) sim.op = true;
+  if (ms.some((m) => m.analysis === "tran")) sim.tran = true;
+  sim.sweep = r.sweep && !r.mc && cell.sim.sweep ? { ...cell.sim.sweep, on: true } : cell.sim.sweep ? { ...cell.sim.sweep, on: false } : undefined;
+  sim.mc = r.mc > 0 ? { on: true, runs: Math.max(2, r.mc), seed: cell.sim.mc?.seed ?? 1 } : cell.sim.mc ? { ...cell.sim.mc, on: false } : undefined;
+  return sim;
+}
+
+/**
+ * Every run of a spec run, with its netlist. Throws an Error with a plain-language
+ * message when the drawing or the settings cannot be simulated.
+ */
+export function planMatrix(cell: Cell, env: Env): MatrixRun[] {
+  const pdk = env.pdk;
+  const ng = pdk.simulator.ngspice;
+  const r = resolveMatrix(cell.specs?.matrix, pdk, cell);
+  if (matrixSize(r, cell) > MAX_SPEC_RUNS) throw new Error(`That is ${matrixSize(r, cell).toLocaleString("en")} runs. Choose fewer conditions: at most ${MAX_SPEC_RUNS.toLocaleString("en")} runs at a time.`);
+  const sim = specSim(cell, r);
+  const runs: MatrixRun[] = [];
+  const nominalTemp = r.temperatures.includes(ng.temperature.default) ? ng.temperature.default : r.temperatures[Math.floor((r.temperatures.length - 1) / 2)];
+  const nominalCorner = r.corners.includes(env.project.corner) ? env.project.corner : r.corners.includes(ng.defaultCorner) ? ng.defaultCorner : r.corners[0];
+  const nominalSupply: SupplyLevel = r.supplies.includes("nom") ? "nom" : r.supplies[0];
+  for (const supply of r.supplies) {
+    const at = { ...env, pdk: atSupply(pdk, supply) };
+    const { circuit } = toCircuit({ ...cell, sim }, at);
+    const sources: EvalContext["sources"] = {};
+    for (const inst of circuit.instances) if ("source" in inst && inst.source === "voltage") sources[inst.id.toLowerCase()] = { p: inst.conn.p, n: inst.conn.n };
+    for (const corner of r.corners) {
+      for (const temperature of r.temperatures) {
+        const plan = planRuns(cell, at, { corner, temperature, sim });
+        const parts = [ng.corners[corner]?.label ?? corner, `${temperature} °C`];
+        if (r.supplies.length > 1) parts.push(`${Number(supplyVolts(pdk, pdk.defaultSupply, supply).toPrecision(4))} V`);
+        plan.runs.forEach((p, i) => {
+          const sub = p.run && plan.sweep ? { kind: plan.sweep.kind, label: plan.sweep.kind === "mc" ? p.run.label : `${plan.sweep.label} ${p.run.label}`, value: p.run.value } : undefined;
+          runs.push({
+            key: [corner, temperature, supply, sub ? i : ""].join("|"),
+            label: [...parts, ...(sub ? [sub.label] : [])].join(", "),
+            corner,
+            temperature,
+            supply,
+            supplyVolts: supplyVolts(pdk, pdk.defaultSupply, supply),
+            ...(sub ? { sub } : {}),
+            nominal: corner === nominalCorner && temperature === nominalTemp && supply === nominalSupply && (!sub || i === (plan.sweep?.kind === "mc" ? 0 : Math.floor((plan.runs.length - 1) / 2))),
+            netlist: p.netlist,
+            sim,
+            sources,
+          });
+        });
+      }
+    }
+  }
+  return runs;
+}
+
+// ---------- results across runs ----------
+
+export interface RunResult {
+  key: string;
+  label: string;
+  corner: string;
+  temperature: number;
+  supply: SupplyLevel;
+  supplyVolts: number;
+  sub?: MatrixRun["sub"];
+  nominal: boolean;
+  status: "pending" | "running" | "ok" | "failed" | "stopped";
+  /** Plain-language reason a run failed. */
+  message?: string;
+  seconds?: number;
+  /** Measurement id -> value; null when it could not be measured. */
+  values: Record<string, number | null>;
+  /** Measurement id -> why there is no value. */
+  why?: Record<string, string>;
+}
+
+export const pendingRun = (r: MatrixRun): RunResult => ({ key: r.key, label: r.label, corner: r.corner, temperature: r.temperature, supply: r.supply, supplyVolts: r.supplyVolts, ...(r.sub ? { sub: r.sub } : {}), nominal: r.nominal, status: "pending", values: {} });
+
+/** Fills a run's values from its measured figures. */
+export function finishRun(run: RunResult, measured: Record<string, Measured>, seconds: number): RunResult {
+  const values: Record<string, number | null> = {};
+  const why: Record<string, string> = {};
+  for (const [id, m] of Object.entries(measured)) {
+    values[id] = m.value;
+    if (m.value === null && m.why) why[id] = m.why;
+  }
+  return { ...run, status: "ok", seconds, values, ...(Object.keys(why).length ? { why } : {}) };
+}
+
+export interface Summary {
+  id: string;
+  /** Runs with a value. */
+  n: number;
+  min: number | null;
+  max: number | null;
+  /** Value at the typical condition. */
+  typ: number | null;
+  /** The run furthest outside the limits, or closest to them when all pass. */
+  worst: { key: string; label: string; value: number | null } | null;
+  passed: number;
+  failed: number;
+  status: "pass" | "fail" | "none" | "unknown";
+  /** Monte Carlo and sweeps: spread of the values. */
+  mean: number | null;
+  sigma: number | null;
+}
+
+export function summarise(measurements: Measurement[], runs: RunResult[]): { rows: Summary[]; verdict: string; tone: "pass" | "fail" | "none"; specs: number; passing: number } {
+  const done = runs.filter((r) => r.status === "ok");
+  const broken = runs.filter((r) => r.status === "failed").length;
+  const rows = measurements.map((m): Summary => {
+    const vals = done.map((r) => ({ r, v: r.values[m.id] ?? null }));
+    const nums = vals.filter((x) => x.v !== null) as { r: RunResult; v: number }[];
+    const limited = hasLimits(m);
+    let worst: Summary["worst"] = null;
+    if (limited && vals.length) {
+      const missing = vals.find((x) => x.v === null);
+      if (missing) worst = { key: missing.r.key, label: missing.r.label, value: null };
+      else {
+        const w = nums.reduce((a, b) => (excess(m, b.v) > excess(m, a.v) ? b : a));
+        worst = { key: w.r.key, label: w.r.label, value: w.v };
+      }
+    }
+    const failed = limited ? vals.filter((x) => !passes(m, x.v)).length : 0;
+    const d = distribution(nums.map((x) => x.v));
+    return {
+      id: m.id,
+      n: nums.length,
+      min: d ? d.min : null,
+      max: d ? d.max : null,
+      typ: (done.find((r) => r.nominal) ?? done[0])?.values[m.id] ?? null,
+      worst,
+      passed: limited ? vals.length - failed : 0,
+      failed,
+      status: !vals.length ? "unknown" : !limited ? "none" : failed ? "fail" : "pass",
+      mean: d ? d.mean : null,
+      sigma: d ? d.sigma : null,
+    };
+  });
+  const specs = measurements.filter(hasLimits);
+  const failing = rows.filter((r) => r.status === "fail");
+  const passing = rows.filter((r) => r.status === "pass").length;
+  const tail = broken ? `; ${broken} ${broken === 1 ? "run" : "runs"} failed to simulate` : "";
+  let verdict: string;
+  let tone: "pass" | "fail" | "none" = "none";
+  if (!measurements.length) verdict = "No measurements yet";
+  else if (!done.length) verdict = broken ? `No run finished${tail}` : "Not run yet";
+  else if (!specs.length) verdict = `${measurements.length} ${measurements.length === 1 ? "measurement" : "measurements"} over ${done.length} ${done.length === 1 ? "run" : "runs"}; no limits set${tail}`;
+  else if (!failing.length) {
+    verdict = `${specs.length === 1 ? "The spec passes" : `All ${specs.length} specs pass`} across ${done.length} ${done.length === 1 ? "run" : "runs"}${tail}`;
+    tone = broken ? "fail" : "pass";
+  } else {
+    const name = (id: string) => measurements.find((m) => m.id === id)?.name ?? id;
+    const first = failing.slice(0, 2).map((f) => `${name(f.id)} fails at ${f.worst?.label ?? "every run"}`);
+    const more = failing.length > 2 ? ` and ${failing.length - 2} more` : "";
+    verdict = `${passing} of ${specs.length} specs pass; ${first.join("; ")}${more}${tail}`;
+    tone = "fail";
+  }
+  return { rows, verdict, tone, specs: specs.length, passing };
+}
+
+// ---------- staleness ----------
+
+/** A short hash of a string (cyrb53). */
+export function hashText(s: string): string {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 2654435761);
+    h2 = Math.imul(h2 ^ c, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+}
+
+/** What a measurement's value depends on: everything but its name and limits. */
+const definition = (m: Measurement) => {
+  const { name: _name, min: _min, max: _max, target: _target, ...rest } = m;
+  // An expression reads other measurements by name.
+  return m.kind === "expr" ? { ...rest, name: m.name } : rest;
+};
+
+/**
+ * Identifies what a table of results was computed from: the circuit, the simulation
+ * settings, the conditions and the measurement definitions. Moving parts around or
+ * changing a limit does not change it; anything that could change a value does.
+ */
+export function fingerprint(cell: Cell, env: Env): string {
+  try {
+    const r = resolveMatrix(cell.specs?.matrix, env.pdk, cell);
+    const { circuit } = toCircuit({ ...cell, sim: specSim(cell, r) }, env);
+    const ms = cell.specs?.measurements ?? [];
+    const names = ms.some((m) => m.kind === "expr") ? ms.map((m) => exprName(m.name)) : [];
+    return hashText(JSON.stringify([env.pdk.id, env.pdk.version, circuit, r, ms.map(definition), names]));
+  } catch {
+    return "invalid";
+  }
+}
+
+// ---------- saved results ----------
+
+export interface SavedResults {
+  format: "latchworks.specs/0";
+  cell: string;
+  /** ISO date of the run. */
+  at: string;
+  fingerprint: string;
+  runs: RunResult[];
+}
+
+/** Most runs kept in the saved results file. */
+export const MAX_SAVED_RUNS = 1000;
+
+export const resultsFile = (cell: Cell) => `results/${cell.name.replace(/[^A-Za-z0-9_-]+/g, "_")}.specs.json`;
+
+export function saveResults(cell: Cell, at: string, print: string, runs: RunResult[]): string {
+  const kept = runs.filter((r) => r.status === "ok" || r.status === "failed").slice(0, MAX_SAVED_RUNS);
+  const saved: SavedResults = { format: "latchworks.specs/0", cell: cell.id, at, fingerprint: print, runs: kept };
+  return `{\n  "format": ${JSON.stringify(saved.format)},\n  "cell": ${JSON.stringify(saved.cell)},\n  "at": ${JSON.stringify(at)},\n  "fingerprint": ${JSON.stringify(print)},\n  "runs": [\n${kept.map((r) => `    ${JSON.stringify(r)}`).join(",\n")}\n  ]\n}\n`;
+}
+
+export function loadResults(text: string, cell: Cell): SavedResults | null {
+  try {
+    const s = JSON.parse(text) as SavedResults;
+    if (s.format !== "latchworks.specs/0" || s.cell !== cell.id || !Array.isArray(s.runs)) return null;
+    return s;
+  } catch {
+    return null;
+  }
+}
+
+// ---------- export ----------
+
+const csvCell = (s: string) => (/[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
+
+/** One row per run, one column per measurement, values in base units; then the limits. */
+export function toCsv(measurements: Measurement[], runs: RunResult[], cornerLabel: (id: string) => string): string {
+  const head = ["run", "corner", "temperature_c", "supply_v", "condition", "status", ...measurements.map((m) => `${m.name}${unitOf(m) ? ` (${unitOf(m)})` : ""}`), "all_specs_pass"];
+  const rows = [head.map(csvCell).join(",")];
+  for (const r of runs) {
+    const ok = r.status === "ok";
+    rows.push(
+      [
+        r.label,
+        cornerLabel(r.corner),
+        String(r.temperature),
+        String(r.supplyVolts),
+        r.sub?.label ?? "",
+        ok ? "ok" : r.status === "failed" ? `failed: ${r.message ?? ""}` : r.status,
+        ...measurements.map((m) => (ok && r.values[m.id] != null ? String(r.values[m.id]) : "")),
+        ok ? (measurements.every((m) => passes(m, r.values[m.id] ?? null)) ? "yes" : "no") : "",
+      ]
+        .map(csvCell)
+        .join(","),
+    );
+  }
+  const limit = (pick: (m: Measurement) => number | undefined, name: string) => [name, "", "", "", "", "", ...measurements.map((m) => (pick(m) === undefined ? "" : String(pick(m)))), ""].map(csvCell).join(",");
+  rows.push(limit((m) => m.min, "limit: minimum"), limit((m) => m.max, "limit: maximum"));
+  return rows.join("\n") + "\n";
+}
+
+const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+export interface ReportInfo {
+  project: string;
+  cell: string;
+  pdk: string;
+  at: string;
+  stale: boolean;
+  /** PNG data URL of the schematic, when there is one to show. */
+  image?: string;
+  cornerLabel: (id: string) => string;
+}
+
+/** A report in one HTML file: verdict, summary per measurement, and every run. No scripts, no outside files. */
+export function toHtml(measurements: Measurement[], runs: RunResult[], info: ReportInfo): string {
+  const { rows, verdict, tone } = summarise(measurements, runs);
+  const done = runs.filter((r) => r.status === "ok" || r.status === "failed");
+  const cls = (ok: boolean | null) => (ok === null ? "" : ok ? ' class="pass"' : ' class="fail"');
+  const summary = measurements
+    .map((m, i) => {
+      const s = rows[i];
+      const u = unitOf(m);
+      const status = s.status === "pass" ? "Pass" : s.status === "fail" ? "Fail" : "–";
+      return `<tr><td>${esc(m.name)}</td><td>${esc(describe(m))}</td><td>${esc(limitsText(m))}</td><td>${esc(formatValue(s.typ, u))}</td><td>${esc(formatValue(s.min, u))}</td><td>${esc(formatValue(s.max, u))}</td><td>${s.worst ? `${esc(formatValue(s.worst.value, u))} at ${esc(s.worst.label)}` : ""}</td><td${cls(s.status === "pass" ? true : s.status === "fail" ? false : null)}>${status}</td></tr>`;
+    })
+    .join("\n");
+  const all = done
+    .map((r) => {
+      if (r.status !== "ok") return `<tr><td>${esc(r.label)}</td><td class="fail" colspan="${measurements.length}">Did not simulate: ${esc(r.message ?? "")}</td></tr>`;
+      return `<tr><td>${esc(r.label)}</td>${measurements.map((m) => `<td${cls(hasLimits(m) ? passes(m, r.values[m.id] ?? null) : null)}>${esc(formatValue(r.values[m.id], unitOf(m)))}</td>`).join("")}</tr>`;
+    })
+    .join("\n");
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>${esc(info.cell)} – spec report</title>
+<style>
+body { font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: #1b1f27; margin: 32px auto; max-width: 1100px; padding: 0 20px; }
+h1 { font-size: 22px; margin: 0 0 4px; }
+h2 { font-size: 15px; margin: 28px 0 8px; }
+.meta { color: #6b7280; }
+.verdict { margin: 16px 0; padding: 10px 14px; border-radius: 8px; font-weight: 600; background: #f1f2f5; }
+.verdict.pass { background: #e6f5ec; color: #14804a; }
+.verdict.fail { background: #fdeaec; color: #d1343f; }
+.stale { color: #b7791f; font-weight: 600; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 5px 9px; border-bottom: 1px solid #e2e4e9; white-space: nowrap; }
+th { font-size: 12px; color: #6b7280; }
+td.pass { color: #14804a; }
+td.fail { color: #d1343f; font-weight: 600; background: #fdeaec; }
+img { max-width: 100%; border: 1px solid #e2e4e9; border-radius: 8px; }
+.scroll { overflow-x: auto; }
+</style>
+</head>
+<body>
+<h1>${esc(info.cell)} – spec report</h1>
+<div class="meta">${esc(info.project)} · ${esc(info.pdk)} · run ${esc(info.at)} · ${done.length} ${done.length === 1 ? "run" : "runs"}</div>
+${info.stale ? '<p class="stale">The schematic has changed since these results were computed.</p>' : ""}
+<div class="verdict ${tone}">${esc(verdict)}</div>
+<h2>Summary</h2>
+<div class="scroll"><table>
+<tr><th>Measurement</th><th>What</th><th>Limits</th><th>Typical</th><th>Lowest</th><th>Highest</th><th>Worst case</th><th>Result</th></tr>
+${summary}
+</table></div>
+<h2>Every run</h2>
+<div class="scroll"><table>
+<tr><th>Run</th>${measurements.map((m) => `<th>${esc(m.name)}</th>`).join("")}</tr>
+${all}
+</table></div>
+${info.image ? `<h2>Schematic</h2>\n<img alt="Schematic of ${esc(info.cell)}" src="${info.image}">` : ""}
+</body>
+</html>
+`;
+}
+
+// ---------- defaults and choices ----------
+
+export const emptySpecs = (): SpecSettings => ({ measurements: [], matrix: {} });
+
+/** Signals a measurement can read, from the drawing: net names, then source currents. */
+export function signalChoices(cell: Cell, env: Env): { nets: string[]; sources: string[] } {
+  try {
+    const { circuit } = toCircuit(cell, env);
+    const nets = new Set<string>();
+    const sources: string[] = [];
+    for (const inst of circuit.instances) {
+      const names = "block" in inst ? inst.nets : Object.values(inst.conn);
+      for (const n of names) if (n !== "0" && !n.startsWith("nc_")) nets.add(n);
+      if ("source" in inst && inst.source === "voltage") sources.push(inst.id);
+    }
+    // Pins first: they are what people measure.
+    const pins = cell.parts.filter((p) => p.kind === "pin" && p.name).map((p) => p.name);
+    const ordered = [...new Set([...pins.filter((p) => nets.has(p)), ...[...nets].sort()])];
+    return { nets: ordered, sources };
+  } catch {
+    return { nets: [], sources: [] };
+  }
+}
+
+/** A measurement from a figure in the waveform panel's table; null when that figure has no saved form. */
+export function fromViewer(v: { kind: ResultKind; row: string; trace?: string; from?: number; to?: number }): Omit<Measurement, "id" | "name"> | null {
+  const delay = /^Delay (\S+?)([↑↓]) → (\S+?)([↑↓])/.exec(v.row);
+  const window = v.from !== undefined && v.to !== undefined ? { from: v.from, to: v.to } : {};
+  if (delay && v.kind === "tran") {
+    const edge = (a: string) => (a === "↑" ? "rise" : "fall") as "rise" | "fall";
+    return { analysis: "tran", kind: "delay", reference: delay[1].toLowerCase(), refEdge: edge(delay[2]), signal: delay[3].toLowerCase(), edge: edge(delay[4]), ...window };
+  }
+  if (!v.trace) return null;
+  const table: Partial<Record<ResultKind, Record<string, string>>> = {
+    tran: { Min: "min", Max: "max", "Pk-Pk": "pkpk", Mean: "mean", RMS: "rms", Freq: "freq", Period: "period", Duty: "duty", Rise: "rise", Fall: "fall" },
+    dc: { Min: "min", Max: "max", "Pk-Pk": "pkpk" },
+    ac: { "Low-freq gain": "gain", "−3 dB bandwidth": "bandwidth", "Unity-gain freq": "ugf", "Phase margin": "pm", "Gain margin": "gm" },
+    noise: { "RMS in range": "noise" },
+  };
+  const kind = table[v.kind]?.[v.row];
+  if (!kind) return null;
+  if (v.kind === "ac") return { analysis: "ac", kind, signal: v.trace };
+  if (v.kind === "noise") return { analysis: "noise", kind, signal: v.trace.includes("inoise") ? "inoise_spectrum" : "onoise_spectrum", ...window };
+  return { analysis: v.kind as "tran" | "dc", kind, signal: v.trace, ...window };
+}
