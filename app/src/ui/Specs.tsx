@@ -14,6 +14,7 @@ import {
   exprName,
   fingerprint,
   formatValue,
+  fromCaceYaml,
   hasLimits,
   kindOf,
   KINDS,
@@ -29,9 +30,11 @@ import {
   summarise,
   SUPPLY_LABEL,
   supplyVolts,
+  toCaceYaml,
   toCsv,
   toHtml,
   unitOf,
+  type KindDef,
   type RunResult,
   type Summary,
 } from "../model/specs.ts";
@@ -43,8 +46,8 @@ import { eng, parseEng } from "./format.ts";
 import { Icon } from "./Icon.tsx";
 import "./specs.css";
 
-const ANALYSES: ResultKind[] = ["tran", "op", "dc", "ac", "noise"];
-const PLAIN_UNITS = new Set(["", "%", "dB", "°"]);
+const ANALYSES: ResultKind[] = ["tran", "op", "dc", "ac", "noise", "stb", "sp"];
+const PLAIN_UNITS = new Set(["", "%", "dB", "°", "bits"]);
 
 /** What the table says, for the tab and the panel alike. */
 function useTable() {
@@ -113,15 +116,40 @@ export function Specs() {
     ...(resolved.mc ? [`${resolved.mc} Monte Carlo`] : resolved.sweep ? ["sweep"] : []),
   ].join(" × ");
 
-  const exportAs = async (kind: "csv" | "html") => {
-    if (!finished.length) return actions.toast("Run the specs first: there are no results to export yet.");
+  const exportAs = async (kind: "csv" | "html" | "cace") => {
     const app = useApp.getState();
+    if (kind === "cace") {
+      const yaml = toCaceYaml(cell, pdk, finished.length ? finished : undefined);
+      if (await (await backend()).saveFile(`${cell.name}.cace.yaml`, yaml, app.dir ?? undefined)) actions.toast("CACE datasheet exported.");
+      return;
+    }
+    if (!finished.length) return actions.toast("Run the specs first: there are no results to export yet.");
     const when = state.at ? new Date(state.at).toLocaleString() : "";
     const content =
       kind === "csv"
         ? toCsv(measurements, finished, cornerLabel)
         : toHtml(measurements, finished, { project: app.project?.name ?? "", cell: cell.name, pdk: `${pdk.manifest.name} ${pdk.version}`, at: when, stale, cornerLabel });
     if (await (await backend()).saveFile(`${cell.name}-specs.${kind}`, content, app.dir ?? undefined)) actions.toast(kind === "csv" ? "Spec table exported." : "Spec report exported.");
+  };
+
+  const importCace = () => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = ".yaml,.yml";
+    input.onchange = async () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      try {
+        const parsed = fromCaceYaml(await file.text());
+        if (!parsed.measurements.length) return actions.toast("No CACE parameters found in that file.");
+        for (const m of parsed.measurements) saveMeasurement(m);
+        if (parsed.matrix) setMatrix(parsed.matrix);
+        actions.toast(`Imported ${parsed.measurements.length} ${parsed.measurements.length === 1 ? "spec" : "specs"} from CACE.`);
+      } catch (e) {
+        actions.toast(`Could not import CACE file: ${(e as Error).message}`);
+      }
+    };
+    input.click();
   };
 
   const bar = (
@@ -150,8 +178,10 @@ export function Specs() {
         <Icon name="corner" size={12} /> {conditionText}
       </button>
       <button className="ghost small" data-specs="add" onClick={() => useSpecs.setState({ editing: "new" })}><Icon name="plus" size={12} /> Measurement</button>
+      <button className="ghost small" title="Import specs from a CACE YAML datasheet" onClick={importCace}>Import CACE</button>
       {measurements.length > 0 && (
         <>
+          <button className="ghost small" title="Save as a CACE v2 YAML datasheet" onClick={() => void exportAs("cace")}>CACE</button>
           <button className="ghost small" title="Save the table as a CSV file" onClick={() => void exportAs("csv")}>CSV</button>
           <button className="ghost small" title="Save a report as one HTML file" onClick={() => void exportAs("html")}>Report</button>
         </>
@@ -347,6 +377,7 @@ function Spread({ m, runs, summary }: { m: Measurement; runs: RunResult[]; summa
         <dt>Lowest</dt><dd>{formatValue(summary.min, u)}</dd>
         <dt>Highest</dt><dd>{formatValue(summary.max, u)}</dd>
         {hasLimits(m) && total > 0 && <><dt>Yield</dt><dd className={summary.failed ? "fail" : "pass"}>{Number(((100 * summary.passed) / total).toFixed(1))} % ({summary.passed} of {total})</dd></>}
+        {summary.cpk !== null && <><dt>Cpk</dt><dd className={summary.cpk < 1 ? "fail" : "pass"}>{summary.cpk.toFixed(2)}</dd></>}
         {hasLimits(m) && <><dt>Limits</dt><dd>{limitsText(m)}</dd></>}
       </dl>
     </div>
@@ -424,12 +455,18 @@ function MeasurementForm({ cell, id }: { cell: Cell; id: string }) {
   ];
   const sourceOptions = choices.sources.map((s) => ({ value: s.toLowerCase(), label: sourceName(s) }));
   const noiseOptions = [{ value: "onoise_spectrum", label: "Output noise" }, { value: "inoise_spectrum", label: "Input-referred noise" }];
-  const signalOptions = k?.signal === "source" ? sourceOptions : k?.signal === "noise" ? noiseOptions : netOptions;
+  const stbOptions = [{ value: "loop_gain", label: "Loop gain" }];
+  const portNums = cell.parts.filter((p) => p.kind === "port").map((p) => p.portNum ?? 1).sort((a, b) => a - b);
+  const spNums = portNums.length ? [...new Set(portNums)] : [1, 2];
+  const spOptions = spNums.flatMap((i) => spNums.map((j) => ({ value: `s_${i}_${j}`, label: `S${i}${j}` })));
+  const optionsFor = (analysis: ResultKind, signal: KindDef["signal"] | undefined) =>
+    signal === "source" ? sourceOptions : signal === "noise" ? noiseOptions : analysis === "stb" ? stbOptions : analysis === "sp" ? spOptions : netOptions;
+  const signalOptions = optionsFor(m.analysis, k?.signal);
 
   /** Changing what is measured keeps what still applies and fills in what is newly needed. */
   const retarget = (analysis: ResultKind, kind: string) => {
     const nk = kindOf(kind)!;
-    const options = nk.signal === "source" ? sourceOptions : nk.signal === "noise" ? noiseOptions : netOptions;
+    const options = optionsFor(analysis, nk.signal);
     const keep = nk.signal && options.some((o) => o.value === m.signal) ? m.signal : nk.signal ? options[nk.signal === "net" && nk.reference && options.length > 1 ? 1 : 0]?.value : undefined;
     setM((x) => ({
       id: x.id,

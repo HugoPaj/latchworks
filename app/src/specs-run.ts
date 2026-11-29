@@ -146,7 +146,7 @@ function allCached(cell: Cell): MatrixRun[] | null {
   if (!d) return null;
   try {
     const runs = planMatrix(cell, d.env);
-    return runs.every((r) => cache.has(r.netlist)) ? runs : null;
+    return runs.every((r) => cache.has(r.cacheKey)) ? runs : null;
   } catch {
     return null;
   }
@@ -209,19 +209,19 @@ export async function runAll(quiet = false, planned?: MatrixRun[]) {
         patchRun(r.key, (x) => ({ ...x, status: "stopped" }));
         continue;
       }
-      const hit = cache.get(r.netlist);
+      const hit = cache.get(r.cacheKey);
       if (hit) {
         measure(r, hit.plots, hit.seconds);
         continue;
       }
       patchRun(r.key, (x) => ({ ...x, status: "running" }));
       try {
-        const out = await runPlan(pdkId, { runs: [{ netlist: r.netlist }], sweep: null }, { control: running });
+        const out = await runPlan(pdkId, { runs: [{ netlist: r.netlist, ...(r.stability ? { stability: r.stability } : {}) }], sweep: null }, { control: running });
         if (mine !== generation) return;
         if (running.cancelled && (!out.ok || out.partial)) {
           patchRun(r.key, (x) => ({ ...x, status: "stopped" }));
         } else if (out.ok) {
-          remember(r.netlist, out.plots, out.seconds);
+          remember(r.cacheKey, out.plots, out.seconds);
           measure(r, out.plots, out.seconds);
         } else {
           const f = friendlyError(out.message, out.log);
@@ -326,13 +326,13 @@ export async function openRun(key: string, measurementId?: string) {
     }
   }
   if (!run) return actions.toast("That run is no longer part of the conditions. Run the specs again.");
-  let plots = cache.get(run.netlist)?.plots;
-  let seconds = cache.get(run.netlist)?.seconds ?? 0;
+  let plots = cache.get(run.cacheKey)?.plots;
+  let seconds = cache.get(run.cacheKey)?.seconds ?? 0;
   if (!plots) {
     actions.toast(`Simulating ${run.label}…`);
-    const out = await runPlan(app.project.pdk.id, { runs: [{ netlist: run.netlist }], sweep: null });
+    const out = await runPlan(app.project.pdk.id, { runs: [{ netlist: run.netlist, ...(run.stability ? { stability: run.stability } : {}) }], sweep: null });
     if (!out.ok) return actions.toast(`${run.label}: ${friendlyError(out.message, out.log).title}.`);
-    remember(run.netlist, out.plots, out.seconds);
+    remember(run.cacheKey, out.plots, out.seconds);
     plots = out.plots;
     seconds = out.seconds;
   }

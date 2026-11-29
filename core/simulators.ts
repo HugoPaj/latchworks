@@ -1,0 +1,698 @@
+// Pluggable simulator back-ends. Every Latchworks netlist is written for ngspice (the
+// bundled engine); the other engines get the same netlist adapted to their dialect.
+//
+// The adaptation functions are pure and run anywhere (browser, Node, Tauri). Detecting
+// and running an engine needs Node: those parts load node modules on demand, so this file
+// can be imported by UI code without pulling in the file system.
+
+import type { Pdk } from "./pdk.ts";
+
+/** A result plot, as core/rawfile.ts reads it (declared here so this file stays free of Node types). */
+export interface Plot {
+  title: string;
+  name: string;
+  variables: { name: string; type: string }[];
+  points: number;
+  data: Float64Array[];
+  imag?: Float64Array[];
+}
+
+export type SimulatorEngine = "ngspice" | "xyce" | "vacask";
+
+export const SIMULATOR_ENGINES: SimulatorEngine[] = ["ngspice", "xyce", "vacask"];
+
+export interface SimulatorCapabilities {
+  /** Periodic steady state in the frequency domain (.hb). */
+  harmonicBalance: boolean;
+  /** Can split one run across several cores or processes. */
+  multiCore: boolean;
+  /** Loads compiled Verilog-A (OSDI) device models. */
+  osdi: boolean;
+  /** Small-signal S-parameters between RF ports. */
+  sparam: boolean;
+  /** Small-signal noise analysis. */
+  noise: boolean;
+}
+
+/** One harmonic-balance tone: the fundamental frequency and how many harmonics to keep. */
+export interface HbTone {
+  freq: number;
+  harmonics?: number;
+}
+
+export interface AdaptOptions {
+  /** Harmonic balance: replaces the transient analysis with a .hb run at these tones. */
+  hb?: { tones: (number | HbTone)[]; startupPeriods?: number; method?: "hb" | "tahb" };
+  /** Worker processes/threads to ask the engine for. */
+  threads?: number;
+}
+
+export interface AdaptedNetlist {
+  engine: SimulatorEngine;
+  netlist: string;
+  /** Lines or features that could not be carried over, in plain language. */
+  warnings: string[];
+}
+
+export interface DetectResult {
+  available: boolean;
+  /** Full path or command used to start the engine. */
+  command?: string;
+  version?: string;
+  /** What to do when the engine is not installed. */
+  install?: string;
+}
+
+export interface SimRunOptions extends AdaptOptions {
+  keepDir?: boolean;
+  /** Seconds before the run is stopped. */
+  timeout?: number;
+}
+
+export type SimRunResult =
+  | { ok: true; engine: SimulatorEngine; plots: Plot[]; log: string; seconds: number; netlist: string; warnings: string[] }
+  | { ok: false; engine: SimulatorEngine; message: string; log: string; netlist: string; warnings: string[]; install?: string };
+
+export interface SimulatorAdapter {
+  id: SimulatorEngine;
+  label: string;
+  description: string;
+  capabilities: SimulatorCapabilities;
+  /** Rewrites an ngspice netlist (as written by core/netlist.ts) for this engine. */
+  adaptNetlist(netlist: string, opts?: AdaptOptions): AdaptedNetlist;
+  /** Whether the engine can be started on this machine (Node only). */
+  detect(): Promise<DetectResult>;
+  /** Adapts and runs a netlist (Node only). `pdk` must be a loaded package (core/pdk-node.ts). */
+  run(netlist: string, pdk: Pdk, opts?: SimRunOptions): Promise<SimRunResult>;
+}
+
+// ---------- helpers ----------
+
+/** Joins SPICE continuation lines ("+ ...") onto the line they continue. */
+export function joinContinuations(netlist: string): string[] {
+  const out: string[] = [];
+  for (const raw of netlist.replace(/\r\n/g, "\n").split("\n")) {
+    if (/^\s*\+/.test(raw) && out.length) out[out.length - 1] += " " + raw.replace(/^\s*\+/, "").trim();
+    else out.push(raw);
+  }
+  return out;
+}
+
+const fmtNum = (v: number) => Number(v.toPrecision(12)).toString();
+
+/**
+ * The harmonic-balance directive for Xyce: `.hb f1 [f2 ...]` plus the options that set
+ * the number of harmonics per tone and the transient start-up used for the initial guess.
+ */
+export function buildHarmonicBalanceDirective(tones: (number | HbTone)[], opts: { startupPeriods?: number; method?: "hb" | "tahb" } = {}): string[] {
+  const list = tones.map((t) => (typeof t === "number" ? { freq: t } : t));
+  if (!list.length) throw new Error("Harmonic balance needs at least one tone frequency.");
+  for (const t of list) {
+    if (!(t.freq > 0)) throw new Error(`Harmonic balance tone ${t.freq} Hz: frequencies must be above zero.`);
+    if (t.harmonics !== undefined && !(Number.isInteger(t.harmonics) && t.harmonics >= 1)) throw new Error(`Harmonic balance tone ${t.freq} Hz: harmonics must be a whole number of at least 1.`);
+  }
+  const numfreq = list.map((t) => t.harmonics ?? 7);
+  const opt = [`numfreq=${numfreq.length === 1 ? numfreq[0] : `{${numfreq.join(",")}}`}`];
+  if (opts.startupPeriods !== undefined) opt.push(`startupperiods=${Math.max(0, Math.round(opts.startupPeriods))}`);
+  opt.push(`tahb=${opts.method === "tahb" ? 1 : 0}`);
+  return [`.hb ${list.map((t) => fmtNum(t.freq)).join(" ")}`, `.options hbint ${opt.join(" ")}`];
+}
+
+// ---------- ngspice ----------
+
+const NGSPICE_CAPS: SimulatorCapabilities = { harmonicBalance: false, multiCore: false, osdi: true, sparam: true, noise: true };
+
+// Minimal shapes of the Node modules used here, so the file type-checks without Node types.
+interface SpawnResult {
+  status: number | null;
+  stdout?: string;
+  stderr?: string;
+  error?: Error;
+}
+interface NodeDeps {
+  cp: { spawnSync(cmd: string, args: string[], opts: Record<string, unknown>): SpawnResult };
+  fs: {
+    existsSync(p: string): boolean;
+    statSync(p: string): { isFile(): boolean };
+    mkdtempSync(prefix: string): string;
+    writeFileSync(p: string, data: string): void;
+    readFileSync(p: string): Uint8Array;
+    rmSync(p: string, opts: { recursive: boolean; force: boolean }): void;
+  };
+  os: { tmpdir(): string };
+  path: { join(...parts: string[]): string; delimiter: string };
+}
+interface NodeProcess {
+  env: Record<string, string | undefined>;
+  platform: string;
+}
+const nodeProcess = (): NodeProcess => (globalThis as unknown as { process: NodeProcess }).process;
+
+// Variable specifiers keep bundlers from pulling Node-only modules into the browser build.
+const load = (spec: string): Promise<unknown> => import(/* @vite-ignore */ spec);
+
+async function nodeModules(): Promise<NodeDeps> {
+  const [cp, fs, os, path] = await Promise.all(["node:child_process", "node:fs", "node:os", "node:path"].map(load));
+  return { cp, fs, os, path } as NodeDeps;
+}
+
+interface NgspiceModule {
+  findNgspice(): string;
+  runNetlist(netlist: string, pdk: Pdk, opts?: { keepDir?: boolean }): { plots: Plot[]; log: string; seconds: number; netlist: string };
+}
+const ngspiceModule = () => load("./ngspice.ts") as Promise<NgspiceModule>;
+const pdkNodeModule = () => load("./pdk-node.ts") as Promise<{ modelsDir(pdk: Pdk): string }>;
+const rawModule = () => load("./rawfile.ts") as Promise<{ parseRaw(buf: Uint8Array): Plot[] }>;
+
+const ngspiceAdapter: SimulatorAdapter = {
+  id: "ngspice",
+  label: "ngspice 47 (bundled)",
+  description: "The bundled open-source SPICE engine with OSDI Verilog-A models. Always available.",
+  capabilities: NGSPICE_CAPS,
+  adaptNetlist(netlist, opts = {}) {
+    const warnings: string[] = [];
+    if (opts.hb) warnings.push("ngspice has no harmonic balance; run a long transient and take an FFT instead, or choose Xyce.");
+    return { engine: "ngspice", netlist, warnings };
+  },
+  async detect() {
+    try {
+      const { findNgspice } = await ngspiceModule();
+      return { available: true, command: findNgspice(), version: "47" };
+    } catch (e) {
+      return { available: false, install: (e as Error).message };
+    }
+  },
+  async run(netlist, pdk, opts = {}) {
+    const adapted = this.adaptNetlist(netlist, opts);
+    try {
+      const { runNetlist } = await ngspiceModule();
+      const out = runNetlist(netlist, pdk, { keepDir: opts.keepDir });
+      return { ok: true, engine: "ngspice", plots: out.plots, log: out.log, seconds: out.seconds, netlist: out.netlist, warnings: adapted.warnings };
+    } catch (e) {
+      const err = e as Error & { log?: string; netlist?: string };
+      return { ok: false, engine: "ngspice", message: err.message, log: err.log ?? "", netlist: err.netlist ?? netlist, warnings: adapted.warnings };
+    }
+  },
+};
+
+// ---------- Xyce ----------
+
+const XYCE_INSTALL =
+  "Xyce is not installed (no `Xyce` program on PATH). Install it from https://xyce.sandia.gov/downloads/ " +
+  "(Linux packages, macOS and Windows installers), or build it from https://github.com/Xyce/Xyce, then restart Latchworks. " +
+  "Set LATCHWORKS_XYCE to the program's full path if it is installed somewhere else.";
+
+/** Rewrites one ngspice `.options` line as Xyce option groups. */
+function xyceOptions(line: string, warnings: string[]): string[] {
+  const out: string[] = [];
+  const device: string[] = [];
+  const timeint: string[] = [];
+  const nonlin: string[] = [];
+  for (const kv of line.replace(/^\.options?\s*/i, "").split(/\s+/).filter(Boolean)) {
+    const [k, v] = kv.split("=");
+    const key = k.toLowerCase();
+    if (key === "gmin") device.push(`gmin=${v}`);
+    else if (key === "reltol") timeint.push(`reltol=${v}`);
+    else if (key === "abstol") timeint.push(`abstol=${v}`);
+    else if (key === "vntol") nonlin.push(`deltaxtol=${v}`);
+    else if (key === "method") timeint.push(`method=${v?.toLowerCase() === "gear" ? "gear" : "trap"}`);
+    else if (key === "seed") out.push(`.options sampling seed=${v}`);
+    else warnings.push(`Option ${kv} has no Xyce equivalent and was left out.`);
+  }
+  if (device.length) out.push(`.options device ${device.join(" ")}`);
+  if (timeint.length) out.push(`.options timeint ${timeint.join(" ")}`);
+  if (nonlin.length) out.push(`.options nonlin ${nonlin.join(" ")}`);
+  return out;
+}
+
+/** An ngspice RF port (`V... p n dc 0 ac 1 portnum 1 z0 50`) as a Xyce port (`P... p n port=1 z0=50`). */
+function xycePort(line: string): string | null {
+  const m = /^v(\S+)\s+(\S+)\s+(\S+)\s+(.*)$/i.exec(line);
+  if (!m || !/\bportnum\b/i.test(m[4])) return null;
+  const num = /\bportnum\s*=?\s*(\d+)/i.exec(m[4])?.[1] ?? "1";
+  const z0 = /\bz0\s*=?\s*([^\s]+)/i.exec(m[4])?.[1] ?? "50";
+  return `P${m[1]} ${m[2]} ${m[3]} port=${num} z0=${z0}`;
+}
+
+export function adaptForXyce(netlist: string, opts: AdaptOptions = {}): AdaptedNetlist {
+  const warnings: string[] = [];
+  const lines = joinContinuations(netlist);
+  const out: string[] = [];
+  const prints: string[] = [];
+  let hasSp = false;
+  let sawEnd = false;
+  let inControl = false;
+  for (const raw of lines) {
+    const line = raw.trim();
+    const low = line.toLowerCase();
+    if (inControl) {
+      if (low.startsWith(".endc")) inControl = false;
+      continue;
+    }
+    if (low.startsWith(".control")) {
+      inControl = true;
+      warnings.push("The .control block is ngspice-only and was left out.");
+      continue;
+    }
+    if (!line || line.startsWith("*")) {
+      out.push(raw);
+      continue;
+    }
+    if (low === ".end") {
+      sawEnd = true;
+      continue;
+    }
+    if (low.startsWith(".save") || low.startsWith(".probe")) continue; // Xyce writes every node to the raw file.
+    if (low.startsWith(".temp")) {
+      out.push(`.options device temp=${line.split(/\s+/)[1]}`);
+      continue;
+    }
+    if (low.startsWith(".option")) {
+      out.push(...xyceOptions(line, warnings));
+      continue;
+    }
+    if (low.startsWith(".tran")) {
+      if (opts.hb) continue; // replaced by the harmonic-balance run
+      // ngspice's "uic" is Xyce's "noop": skip the operating point and start from .ic.
+      out.push(line.replace(/\s+uic\b/i, " noop"));
+      prints.push(".print tran format=raw v(*) i(*)");
+      continue;
+    }
+    if (low.startsWith(".ac")) {
+      out.push(line);
+      prints.push(".print ac format=raw v(*) i(*)");
+      continue;
+    }
+    if (low.startsWith(".dc")) {
+      out.push(line);
+      prints.push(".print dc format=raw v(*) i(*)");
+      continue;
+    }
+    if (low.startsWith(".noise")) {
+      out.push(line);
+      prints.push(".print noise inoise onoise");
+      continue;
+    }
+    if (low.startsWith(".op")) {
+      out.push(".op");
+      continue;
+    }
+    if (low.startsWith(".sp ") || low === ".sp") {
+      // Xyce computes S-parameters from an AC sweep with .lin and P ports.
+      // `.sp <scale> <points> <start> <stop> [donoise]`
+      const parts = line.split(/\s+/);
+      const sweep = parts.slice(1, 5);
+      out.push(`.ac ${sweep.join(" ")}`, ".lin sparcalc=1 format=touchstone2");
+      prints.push(".print ac format=raw v(*)");
+      hasSp = true;
+      if (parts[5] === "1") warnings.push("Noise figure from .sp is ngspice-only; Xyce reports the S-parameters without noise.");
+      continue;
+    }
+    if (/^v/i.test(line)) {
+      const port = xycePort(line);
+      if (port) {
+        out.push(port);
+        continue;
+      }
+    }
+    out.push(raw);
+  }
+  if (opts.hb) {
+    out.push(...buildHarmonicBalanceDirective(opts.hb.tones, opts.hb));
+    prints.push(".print hb format=raw v(*)");
+  }
+  if (hasSp) warnings.push("S-parameters are written as a Touchstone file next to the netlist (circuit.cir.s2p).");
+  out.push(...[...new Set(prints)], ".end", "");
+  if (!sawEnd) warnings.push("The netlist had no .end line; one was added.");
+  return { engine: "xyce", netlist: out.join("\n"), warnings };
+}
+
+// ---------- VACASK ----------
+
+const VACASK_INSTALL =
+  "VACASK is not installed (no `vacask` program on PATH). Get it from https://codeberg.org/arpadbuermen/VACASK " +
+  "(release builds for Linux and Windows) and put `vacask` on PATH, or set LATCHWORKS_VACASK to its full path. " +
+  "VACASK only uses compiled Verilog-A (OSDI) device models.";
+
+/** ngspice element letter -> VACASK built-in device. */
+const VACASK_PRIMITIVE: Record<string, { model: string; value?: string; ports: number }> = {
+  r: { model: "resistor", value: "r", ports: 2 },
+  c: { model: "capacitor", value: "c", ports: 2 },
+  l: { model: "inductor", value: "l", ports: 2 },
+  v: { model: "vsource", ports: 2 },
+  i: { model: "isource", ports: 2 },
+  e: { model: "vcvs", value: "gain", ports: 4 },
+  g: { model: "vccs", value: "gain", ports: 4 },
+};
+
+function vacaskSource(name: string, nodes: string[], rest: string, warnings: string[]): string {
+  const params: string[] = [];
+  const dc = /\bdc\s+([^\s]+)/i.exec(rest)?.[1];
+  const ac = /\bac\s+([^\s]+)/i.exec(rest)?.[1];
+  const pulse = /\bpulse\s*\(([^)]*)\)/i.exec(rest)?.[1];
+  const sin = /\bsin\s*\(([^)]*)\)/i.exec(rest)?.[1];
+  const pwl = /\bpwl\s*\(([^)]*)\)/i.exec(rest)?.[1];
+  if (dc) params.push(`dc=${dc}`);
+  else if (/^[-+0-9.]/.test(rest.trim()) && !pulse && !sin && !pwl) params.push(`dc=${rest.trim().split(/\s+/)[0]}`);
+  if (ac) params.push(`mag=${ac}`);
+  if (pulse) {
+    const [v1, v2, td, tr, tf, pw, per] = pulse.trim().split(/[\s,]+/);
+    params.push(`type="pulse"`, `val0=${v1}`, `val1=${v2}`, `delay=${td ?? 0}`, `rise=${tr ?? 0}`, `fall=${tf ?? 0}`, `width=${pw ?? 0}`, `period=${per ?? 0}`);
+  } else if (sin) {
+    const [vo, va, freq, td, theta, phase] = sin.trim().split(/[\s,]+/);
+    params.push(`type="sine"`, `sinedc=${vo}`, `ampl=${va}`, `freq=${freq}`, `delay=${td ?? 0}`, `damp=${theta ?? 0}`, `sinephase=${phase ?? 0}`);
+  } else if (pwl) {
+    params.push(`type="pwl"`, `wave=[${pwl.trim().split(/[\s,]+/).join(", ")}]`);
+  }
+  if (/\bportnum\b/i.test(rest)) warnings.push(`RF port ${name}: VACASK has no S-parameter analysis; it is kept as a plain source.`);
+  return `${name} (${nodes.join(" ")}) ${name[0].toLowerCase() === "i" ? "isource" : "vsource"} ${params.join(" ")}`.trim();
+}
+
+/** `k=v k2={expr}` -> `k=v k2=(expr)`, VACASK's expression syntax. */
+const vacaskParams = (s: string) => s.replace(/\{([^}]*)\}/g, "($1)").replace(/\s*=\s*/g, "=").trim();
+
+function vacaskAnalysis(line: string, index: number, warnings: string[]): string | null {
+  const p = line.split(/\s+/);
+  const kind = p[0].toLowerCase();
+  if (kind === ".op") return `  analysis op${index} op`;
+  if (kind === ".tran") {
+    const [step, stop] = [p[1], p[2]];
+    return `  analysis tran${index} tran step=${step} stop=${stop}${/\buic\b/i.test(line) ? " icmode=\"uic\"" : ""}`;
+  }
+  if (kind === ".ac") {
+    const [scale, points, start, stop] = p.slice(1);
+    const mode = scale.toLowerCase() === "lin" ? "lin" : scale.toLowerCase() === "oct" ? "oct" : "dec";
+    return `  analysis ac${index} ac from=${start} to=${stop} mode="${mode}" points=${points}`;
+  }
+  if (kind === ".dc") {
+    const [src, start, stop, step] = p.slice(1);
+    if (src.toLowerCase() === "temp") return `  sweep temp${index} option="temp" from=${start} to=${stop} step=${step}\n  analysis dc${index} op`;
+    if (p.length > 5) warnings.push("Nested DC sweeps: only the first variable was carried over to VACASK.");
+    return `  sweep s${index} instance="${src}" parameter="dc" from=${start} to=${stop} step=${step}\n  analysis dc${index} op`;
+  }
+  if (kind === ".noise") {
+    const out = /v\(([^)]*)\)/i.exec(line)?.[1] ?? "out";
+    const rest = line.replace(/^.*?v\([^)]*\)\s*/i, "").split(/\s+/);
+    const [input, scale, points, start, stop] = rest;
+    return `  analysis noise${index} noise out="${out}" in="${input}" from=${start} to=${stop} mode="${(scale ?? "dec").toLowerCase()}" points=${points}`;
+  }
+  if (kind === ".sp") {
+    warnings.push("S-parameter analysis (.sp) is not available in VACASK and was left out.");
+    return null;
+  }
+  return null;
+}
+
+export function adaptForVacask(netlist: string, opts: AdaptOptions = {}): AdaptedNetlist {
+  const warnings: string[] = [];
+  const out: string[] = [];
+  const analyses: string[] = [];
+  const globals: string[] = [];
+  const options: string[] = [];
+  let title = "";
+  let inControl = false;
+  for (const raw of joinContinuations(netlist)) {
+    const line = raw.trim();
+    const low = line.toLowerCase();
+    if (!title) {
+      title = line.replace(/^\*\s*/, "") || "circuit";
+      out.push(`// ${title}`, "ground 0");
+      continue;
+    }
+    if (inControl) {
+      if (low.startsWith(".endc")) inControl = false;
+      continue;
+    }
+    if (low.startsWith(".control")) {
+      inControl = true;
+      warnings.push("The .control block is ngspice-only and was left out.");
+      continue;
+    }
+    if (!line) continue;
+    if (line.startsWith("*")) {
+      out.push(`// ${line.slice(1).trim()}`);
+      continue;
+    }
+    if (low === ".end" || low.startsWith(".save") || low.startsWith(".probe")) continue;
+    if (low.startsWith(".lib") || low.startsWith(".include")) {
+      // PDK model libraries are written for ngspice. VACASK reads SPICE files through its
+      // converter; models must be OSDI.
+      const m = /^\.(lib|include)\s+("?)([^"\s]+)\2\s*(\S+)?/i.exec(line);
+      if (m) out.push(m[1].toLowerCase() === "lib" && m[4] ? `include "${m[3]}" section=${m[4]}` : `include "${m[3]}"`);
+      warnings.push(`Model library ${m?.[3] ?? line}: VACASK loads compiled OSDI models only; convert built-in SPICE models with VACASK's ng2vc tool first.`);
+      continue;
+    }
+    if (low.startsWith(".temp")) {
+      options.push(`temp=${line.split(/\s+/)[1]}`);
+      continue;
+    }
+    if (low.startsWith(".option")) {
+      for (const kv of line.replace(/^\.options?\s*/i, "").split(/\s+/).filter(Boolean)) {
+        const [k, v] = kv.split("=");
+        if (["reltol", "abstol", "vntol", "gmin"].includes(k.toLowerCase())) options.push(`${k.toLowerCase()}=${v}`);
+        else warnings.push(`Option ${kv} has no VACASK equivalent and was left out.`);
+      }
+      continue;
+    }
+    if (low.startsWith(".param")) {
+      out.push(`parameters ${vacaskParams(line.replace(/^\.param\s*/i, ""))}`);
+      continue;
+    }
+    if (low.startsWith(".global")) {
+      globals.push(...line.split(/\s+/).slice(1));
+      continue;
+    }
+    if (low.startsWith(".subckt")) {
+      const p = line.split(/\s+/);
+      const at = p.findIndex((x) => x.toLowerCase() === "params:");
+      const ports = (at >= 0 ? p.slice(2, at) : p.slice(2)).filter((x) => !x.includes("="));
+      const params = (at >= 0 ? p.slice(at + 1) : p.slice(2).filter((x) => x.includes("="))).join(" ");
+      out.push(`subckt ${p[1]}(${ports.join(" ")})`);
+      if (params) out.push(`  parameters ${vacaskParams(params)}`);
+      continue;
+    }
+    if (low.startsWith(".ends")) {
+      out.push("ends");
+      continue;
+    }
+    if (low.startsWith(".ic") || low.startsWith(".nodeset")) {
+      const pairs = [...line.matchAll(/v\(([^)]+)\)\s*=\s*([^\s]+)/gi)].map((m) => `"${m[1]}"; ${m[2]}`);
+      options.push(`${low.startsWith(".ic") ? "ic" : "nodeset"}=[${pairs.join("; ")}]`);
+      continue;
+    }
+    if (low.startsWith(".model")) {
+      const p = line.split(/\s+/);
+      out.push(`model ${p[1]} ${p[2]} ${vacaskParams(p.slice(3).join(" ").replace(/[()]/g, " "))}`.trim());
+      continue;
+    }
+    if (low.startsWith(".tran") || low.startsWith(".ac") || low.startsWith(".dc") || low.startsWith(".op") || low.startsWith(".noise") || low.startsWith(".sp")) {
+      if (opts.hb && low.startsWith(".tran")) {
+        warnings.push("VACASK has no harmonic balance in this release; the transient analysis was kept instead.");
+      }
+      const a = vacaskAnalysis(line, analyses.length + 1, warnings);
+      if (a) analyses.push(a);
+      continue;
+    }
+    if (line.startsWith(".")) {
+      warnings.push(`${line.split(/\s+/)[0]} is not supported by VACASK and was left out.`);
+      continue;
+    }
+    // Elements.
+    const letter = low[0];
+    const tokens = line.split(/\s+/);
+    const name = tokens[0];
+    if (letter === "x") {
+      const eq = tokens.findIndex((t, i) => i > 0 && t.includes("="));
+      const head = eq >= 0 ? tokens.slice(1, eq) : tokens.slice(1);
+      const model = head[head.length - 1];
+      const nodes = head.slice(0, -1);
+      const params = eq >= 0 ? vacaskParams(tokens.slice(eq).join(" ")) : "";
+      out.push(`${name} (${nodes.join(" ")}) ${model}${params ? ` ${params}` : ""}`);
+      continue;
+    }
+    if (letter === "v" || letter === "i") {
+      out.push(vacaskSource(name, tokens.slice(1, 3), tokens.slice(3).join(" "), warnings));
+      continue;
+    }
+    const prim = VACASK_PRIMITIVE[letter];
+    if (prim) {
+      const nodes = tokens.slice(1, 1 + prim.ports);
+      const value = tokens[1 + prim.ports];
+      const extra = tokens.slice(2 + prim.ports).join(" ");
+      out.push(`${name} (${nodes.join(" ")}) ${prim.model}${prim.value && value ? ` ${prim.value}=${value.replace(/[{}]/g, "")}` : ""}${extra ? ` ${vacaskParams(extra)}` : ""}`);
+      continue;
+    }
+    if (letter === "m" || letter === "d" || letter === "q" || letter === "n") {
+      const ports = letter === "d" ? 2 : letter === "q" ? 3 : 4;
+      const nodes = tokens.slice(1, 1 + ports);
+      const model = tokens[1 + ports];
+      out.push(`${name} (${nodes.join(" ")}) ${model} ${vacaskParams(tokens.slice(2 + ports).join(" "))}`.trim());
+      continue;
+    }
+    warnings.push(`Element ${name} (${letter.toUpperCase()}) has no VACASK equivalent and was left out.`);
+  }
+  if (globals.length) out.splice(2, 0, `global ${globals.filter((g) => g !== "0").join(" ")}`);
+  out.push("", "control");
+  if (options.length) out.push(`  options ${options.join(" ")}`);
+  if (opts.threads && opts.threads > 1) out.push(`  options nthreads=${Math.round(opts.threads)}`);
+  out.push(...analyses);
+  if (!analyses.length) warnings.push("No analysis could be carried over to VACASK.");
+  out.push("endc", "");
+  return { engine: "vacask", netlist: out.join("\n"), warnings };
+}
+
+// ---------- running an external engine ----------
+
+/** Finds a program on PATH (or at an explicit path). Node only. */
+export async function whichProgram(names: string[], envOverride?: string): Promise<string | null> {
+  const { fs, path } = await nodeModules();
+  const proc = nodeProcess();
+  const override = envOverride ? proc.env[envOverride] : undefined;
+  if (override) return fs.existsSync(override) ? override : null;
+  const exts = proc.platform === "win32" ? ["", ".exe", ".cmd", ".bat"] : [""];
+  for (const dir of (proc.env.PATH ?? "").split(path.delimiter)) {
+    if (!dir) continue;
+    for (const n of names) {
+      for (const ext of exts) {
+        const full = path.join(dir, n + ext);
+        try {
+          if (fs.statSync(full).isFile()) return full;
+        } catch {
+          // not here
+        }
+      }
+    }
+  }
+  return null;
+}
+
+async function runExternal(
+  engine: SimulatorEngine,
+  command: string,
+  args: (dir: string) => string[],
+  adapted: AdaptedNetlist,
+  pdk: Pdk,
+  opts: SimRunOptions,
+  rawName: string,
+): Promise<SimRunResult> {
+  const { cp, fs, os, path } = await nodeModules();
+  const { modelsDir } = await pdkNodeModule();
+  const { parseRaw } = await rawModule();
+  let netlist = adapted.netlist;
+  try {
+    netlist = netlist.replaceAll("{models}", modelsDir(pdk));
+  } catch {
+    // Not a loaded package: leave the placeholder for the engine to report.
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `latchworks-${engine}-`));
+  try {
+    fs.writeFileSync(path.join(dir, "circuit.cir"), netlist);
+    const started = performance.now();
+    const proc = cp.spawnSync(command, args(dir), { cwd: dir, encoding: "utf8", timeout: (opts.timeout ?? 3600) * 1000, windowsHide: true });
+    const seconds = (performance.now() - started) / 1000;
+    const log = (proc.stdout ?? "") + (proc.stderr ?? "");
+    if (proc.error) return { ok: false, engine, message: `Could not start ${engine}: ${proc.error.message}`, log, netlist, warnings: adapted.warnings };
+    const raw = path.join(dir, rawName);
+    if (proc.status !== 0 || !fs.existsSync(raw)) {
+      return { ok: false, engine, message: `${engine} failed (exit code ${proc.status})`, log, netlist, warnings: adapted.warnings };
+    }
+    let plots: Plot[] = [];
+    try {
+      plots = parseRaw(fs.readFileSync(raw));
+    } catch (e) {
+      return { ok: false, engine, message: `${engine} wrote a result file Latchworks could not read: ${(e as Error).message}`, log, netlist, warnings: adapted.warnings };
+    }
+    return { ok: true, engine, plots, log, seconds, netlist, warnings: adapted.warnings };
+  } finally {
+    if (!opts.keepDir) fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const xyceAdapter: SimulatorAdapter = {
+  id: "xyce",
+  label: "Xyce (Sandia)",
+  description: "Massively parallel SPICE engine with harmonic balance. Uses MPI for multi-core runs when available.",
+  capabilities: { harmonicBalance: true, multiCore: true, osdi: false, sparam: true, noise: true },
+  adaptNetlist: adaptForXyce,
+  async detect() {
+    const command = await whichProgram(["Xyce", "xyce"], "LATCHWORKS_XYCE");
+    if (!command) return { available: false, install: XYCE_INSTALL };
+    const { cp } = await nodeModules();
+    const v = cp.spawnSync(command, ["-v"], { encoding: "utf8", timeout: 10_000, windowsHide: true });
+    return { available: true, command, version: (v.stdout || v.stderr || "").trim().split("\n")[0] || undefined };
+  },
+  async run(netlist, pdk, opts = {}) {
+    const adapted = adaptForXyce(netlist, opts);
+    const found = await this.detect();
+    if (!found.available || !found.command) return { ok: false, engine: "xyce", message: "Xyce is not installed.", install: found.install, log: "", netlist: adapted.netlist, warnings: adapted.warnings };
+    const threads = Math.max(1, Math.round(opts.threads ?? 1));
+    const mpirun = threads > 1 ? await whichProgram(["mpirun", "mpiexec"]) : null;
+    if (threads > 1 && !mpirun) adapted.warnings.push("Multi-core Xyce needs MPI (mpirun); running on one core.");
+    const command = mpirun ?? found.command;
+    const args = (_dir: string) => (mpirun ? ["-np", String(threads), found.command!, "-r", "out.raw", "circuit.cir"] : ["-r", "out.raw", "circuit.cir"]);
+    return runExternal("xyce", command, args, adapted, pdk, opts, "out.raw");
+  },
+};
+
+const vacaskAdapter: SimulatorAdapter = {
+  id: "vacask",
+  label: "VACASK",
+  description: "Modern Verilog-A-native SPICE engine (OSDI device models, Spectre-like netlists).",
+  capabilities: { harmonicBalance: false, multiCore: true, osdi: true, sparam: false, noise: true },
+  adaptNetlist: adaptForVacask,
+  async detect() {
+    const command = await whichProgram(["vacask"], "LATCHWORKS_VACASK");
+    if (!command) return { available: false, install: VACASK_INSTALL };
+    const { cp } = await nodeModules();
+    const v = cp.spawnSync(command, ["--version"], { encoding: "utf8", timeout: 10_000, windowsHide: true });
+    return { available: true, command, version: (v.stdout || v.stderr || "").trim().split("\n")[0] || undefined };
+  },
+  async run(netlist, pdk, opts = {}) {
+    const adapted = adaptForVacask(netlist, opts);
+    const found = await this.detect();
+    if (!found.available || !found.command) return { ok: false, engine: "vacask", message: "VACASK is not installed.", install: found.install, log: "", netlist: adapted.netlist, warnings: adapted.warnings };
+    // VACASK writes one raw file per analysis, named after it; the first one is read.
+    const first = /analysis\s+(\S+)/.exec(adapted.netlist)?.[1] ?? "op1";
+    return runExternal("vacask", found.command, () => ["circuit.cir"], adapted, pdk, opts, `${first}.raw`);
+  },
+};
+
+export const SIMULATORS: Record<SimulatorEngine, SimulatorAdapter> = { ngspice: ngspiceAdapter, xyce: xyceAdapter, vacask: vacaskAdapter };
+
+export function simulatorAdapter(id: string): SimulatorAdapter {
+  const a = SIMULATORS[id as SimulatorEngine];
+  if (!a) throw new Error(`Unknown simulator "${id}". Choose one of: ${SIMULATOR_ENGINES.join(", ")}.`);
+  return a;
+}
+
+export interface SimulatorInfo {
+  id: SimulatorEngine;
+  label: string;
+  description: string;
+  capabilities: SimulatorCapabilities;
+  available: boolean;
+  command?: string;
+  version?: string;
+  install?: string;
+}
+
+/** Every engine with what it can do and whether it is installed here. */
+export async function listSimulators(): Promise<SimulatorInfo[]> {
+  return Promise.all(
+    SIMULATOR_ENGINES.map(async (id) => {
+      const a = SIMULATORS[id];
+      let d: DetectResult;
+      try {
+        d = await a.detect();
+      } catch (e) {
+        d = { available: false, install: (e as Error).message };
+      }
+      return { id, label: a.label, description: a.description, capabilities: a.capabilities, ...d };
+    }),
+  );
+}
+
+/** Adapts and runs a netlist on the chosen engine. */
+export function runOnEngine(engine: SimulatorEngine, netlist: string, pdk: Pdk, opts: SimRunOptions = {}): Promise<SimRunResult> {
+  return simulatorAdapter(engine).run(netlist, pdk, opts);
+}

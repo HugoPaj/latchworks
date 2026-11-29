@@ -6,7 +6,7 @@ import { backend, type PlotData } from "../bridge.ts";
 import type { SweepInfo } from "./run.ts";
 import type { SimSettings } from "./types.ts";
 
-export type ResultKind = "tran" | "dc" | "ac" | "noise" | "op";
+export type ResultKind = "tran" | "dc" | "ac" | "noise" | "op" | "stb" | "sp";
 
 export const RESULT_LABEL: Record<ResultKind, string> = {
   tran: "Transient",
@@ -14,6 +14,8 @@ export const RESULT_LABEL: Record<ResultKind, string> = {
   ac: "AC",
   noise: "Noise",
   op: "Operating point",
+  stb: "Stability",
+  sp: "S-parameters",
 };
 
 /** Which analysis wrote a plot, from the name the simulator gives it. */
@@ -25,6 +27,8 @@ export function plotKind(p: PlotData): ResultKind | "noise-total" | null {
   if (n.startsWith("ac analysis")) return "ac";
   if (n.startsWith("noise spectral")) return "noise";
   if (n.startsWith("integrated noise")) return "noise-total";
+  if (n.startsWith("stability")) return "stb";
+  if (n.startsWith("sp analysis")) return "sp";
   return null;
 }
 
@@ -121,29 +125,62 @@ export interface ResultSet {
   variables: string[];
 }
 
-/** The variable a trace (a net name, or a literal such as "i(vv1)") refers to. */
-export const traceVariable = (trace: string) => (/^[a-z_@]+\(.*\)$/.test(trace) || trace.includes("_spectrum") ? trace : `v(${trace})`);
+/** The variable a trace (a net name, or a literal such as "i(vv1)", "s_2_1", "loop_gain") refers to. */
+export const traceVariable = (trace: string) =>
+  trace.startsWith("=") ||
+  /^[a-z_@]+\(.*\)$/.test(trace) ||
+  trace.startsWith("@") ||
+  trace.includes("_spectrum") ||
+  /^s_\d+_\d+$/.test(trace) ||
+  trace === "loop_gain" ||
+  trace === "nf" ||
+  trace === "nfmin"
+    ? trace
+    : `v(${trace})`;
 
 /** Unit of a variable, from its name. */
 export function variableUnit(name: string): string {
   if (name.endsWith("_spectrum")) return "V/√Hz";
+  if (name === "nf" || name === "nfmin") return "dB";
+  if (/^s_\d+_\d+$/.test(name) || name === "loop_gain") return "";
   if (name.startsWith("i(") || name.startsWith("@")) return "A";
   return "V";
 }
 
-/** How a variable is shown: "v(out)" -> "OUT", "i(vv1)" -> "I(V1)". */
+/** How a variable is shown: "v(out)" -> "OUT", "i(vv1)" -> "I(V1)", "s_2_1" -> "S21", "loop_gain" -> "Loop gain". */
 export function variableLabel(name: string): string {
+  if (name.startsWith("=")) return name.slice(1).trim();
   if (name === "onoise_spectrum") return "Output noise";
   if (name === "inoise_spectrum") return "Input-referred noise";
+  if (name === "loop_gain") return "Loop gain";
+  if (name === "nf") return "Noise figure (NF)";
+  if (name === "nfmin") return "Minimum NF (NFmin)";
+  const sp = /^s_(\d+)_(\d+)$/.exec(name);
+  if (sp) return `S${sp[1]}${sp[2]}`;
   const v = /^v\((.*)\)$/.exec(name);
   if (v) return v[1].toUpperCase();
+  const xi = /^i\(x([^:)]+):(\d+)\)$/.exec(name);
+  if (xi) return `I(${xi[1].toUpperCase()}:${xi[2]})`;
+  const pi = /^i\(@([rcl])([^[]+)\[i\]\)$/.exec(name) ?? /^@([rcl])([^[]+)\[i\]$/.exec(name);
+  if (pi) return `I(${pi[2].toUpperCase()})`;
   const i = /^i\(v(.*)\)$/.exec(name);
   if (i) return `I(${i[1].toUpperCase()})`;
   return name.toUpperCase();
 }
 
-/** Variables a user can plot: net voltages and source currents, not model internals. */
-export const isUserVariable = (name: string) => /^v\([^.#@)]+\)$/.test(name) || /^i\(v[^.#)]+\)$/.test(name) || name.endsWith("_spectrum");
+/** Variables a user can plot: net voltages (including probed hierarchical block nets), source/pin currents, S-parameters, loop gain, noise. */
+export const isUserVariable = (name: string) =>
+  /^v\([^.#@)]+\)$/.test(name) ||
+  /^v\((?:x[a-z0-9_]+\.)+[a-z0-9_]+\)$/.test(name) ||
+  /^i\(v[^.#)]+\)$/.test(name) ||
+  /^i\(x[^.#)]+:\d+\)$/.test(name) ||
+  /^i\(@[rcl][^[]+\[i\]\)$/.test(name) ||
+  /^@[rcl][^[]+\[i\]$/.test(name) ||
+  /^s_\d+_\d+$/.test(name) ||
+  name === "loop_gain" ||
+  name === "nf" ||
+  name === "nfmin" ||
+  name.endsWith("_spectrum");
 
 function columnsOf(p: PlotData, from = 0, to = p.points): Map<string, { re: Float64Array; im?: Float64Array }> {
   const whole = from === 0 && to === p.points;
@@ -215,6 +252,12 @@ export function resultSets(plots: PlotData[], sweep: SweepInfo | null, sim: SimS
 
   const acLog = sim?.ac ? sim.ac.scale !== "lin" : true;
   push("ac", { name: "Frequency", unit: "Hz", log: acLog }, outerName, of("ac").map((p) => ({ label: outerLabel(p), value: p.run?.value ?? null, x: p.data[0], columns: columnsOf(p), ...pendingOf(p) })));
+
+  const stbLog = sim?.stb ? sim.stb.scale !== "lin" : true;
+  push("stb", { name: "Frequency", unit: "Hz", log: stbLog }, outerName, of("stb").map((p) => ({ label: outerLabel(p), value: p.run?.value ?? null, x: p.data[0], columns: columnsOf(p), ...pendingOf(p) })));
+
+  const spLog = sim?.sp ? sim.sp.scale !== "lin" : true;
+  push("sp", { name: "Frequency", unit: "Hz", log: spLog }, outerName, of("sp").map((p) => ({ label: outerLabel(p), value: p.run?.value ?? null, x: p.data[0], columns: columnsOf(p), ...pendingOf(p) })));
 
   const totals = of("noise-total");
   const noiseLog = sim?.noise ? sim.noise.scale !== "lin" : true;

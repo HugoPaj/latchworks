@@ -3,6 +3,7 @@
 
 import { create } from "zustand";
 import type { Pdk } from "../../core/pdk.ts";
+import { waveExprDeps } from "../../core/wavemath.ts";
 import { backend, type PdkInfo, type PlotData } from "./bridge.ts";
 import { runChecks, type Issue } from "./model/checks.ts";
 import { simProblems, sourceUnit } from "./model/analyses.ts";
@@ -13,7 +14,7 @@ import * as ops from "./model/edit.ts";
 import { friendlyError, type Friendly } from "./model/errors.ts";
 import { fromFiles, toFiles } from "./model/files.ts";
 import type { Env } from "./model/symbols.ts";
-import { defaultSim, uid, type Cell, type Part, type Project, type SimSettings } from "./model/types.ts";
+import { defaultSim, uid, type Cell, type CellView, type CustomSymbol, type ExternalSubckt, type Part, type Project, type SimSettings } from "./model/types.ts";
 
 export type Tool =
   | { type: "select" }
@@ -46,7 +47,31 @@ export interface SimState {
   partial?: boolean;
 }
 
-export type Modal = null | "shortcuts" | "commands" | "new-project" | "new-cell" | "about" | "sim-setup" | "netlist" | "compare" | "share";
+export type Modal =
+  | null
+  | "shortcuts"
+  | "commands"
+  | "new-project"
+  | "new-cell"
+  | "about"
+  | "sim-setup"
+  | "netlist"
+  | "compare"
+  | "share"
+  | "symbol"
+  | "import-xschem"
+  | "import-subckt"
+  | "gmid"
+  | "pdk-tools"
+  | "templates";
+
+export type WorkspaceId = "schematic" | "layout" | "digital";
+
+export interface HierarchyFrame {
+  cellId: string;
+  /** Instance name of the descended block (e.g. "X1"). */
+  instanceName: string;
+}
 
 export type RibbonTab = "draw" | "edit" | "simulate" | "view" | "export" | "help";
 
@@ -56,6 +81,8 @@ interface State {
   project: Project | null;
   dir: string | null;
   cellId: string;
+  /** Ancestor frames when descended into a block instance for hierarchical editing / probing. */
+  hierarchyStack: HierarchyFrame[];
   past: Project[];
   future: Project[];
   lastMerge: { key: string; at: number } | null;
@@ -76,6 +103,7 @@ interface State {
   viewRequest: { n: number; at?: { x: number; y: number }; zoom?: number; pan?: { x: number; y: number } };
   /** Set during a live session, where undo and redo cover only one's own edits. */
   sharedUndo: { undo: boolean; redo: boolean } | null;
+  workspace: WorkspaceId;
   ribbonTab: RibbonTab;
   grid: boolean;
   browserOpen: boolean;
@@ -102,6 +130,7 @@ export const useApp = create<State>(() => ({
   project: null,
   dir: null,
   cellId: "",
+  hierarchyStack: [],
   past: [],
   future: [],
   lastMerge: null,
@@ -120,6 +149,7 @@ export const useApp = create<State>(() => ({
   toast: null,
   viewRequest: { n: 0 },
   sharedUndo: null,
+  workspace: "schematic",
   ribbonTab: "draw",
   grid: true,
   browserOpen: true,
@@ -252,6 +282,10 @@ export const actions = {
     } catch (e) {
       set({ bootError: (e as Error).message });
     }
+  },
+
+  setWorkspace(workspace: WorkspaceId) {
+    set({ workspace });
   },
 
   setTheme(theme: "light" | "dark") {
@@ -436,8 +470,114 @@ export const actions = {
 
   openCell(id: string) {
     if (get().project?.cells.some((c) => c.id === id)) {
-      set((s) => ({ cellId: id, selection: { parts: [], wires: [] }, tool: { type: "select" }, viewRequest: { n: s.viewRequest.n + 1 } }));
+      set((s) => ({ cellId: id, hierarchyStack: [], selection: { parts: [], wires: [] }, tool: { type: "select" }, viewRequest: { n: s.viewRequest.n + 1 } }));
     }
+  },
+
+  descendBlock(targetCellId: string, instanceName: string) {
+    const s = get();
+    if (!s.project?.cells.some((c) => c.id === targetCellId)) return;
+    set({
+      cellId: targetCellId,
+      hierarchyStack: [...s.hierarchyStack, { cellId: s.cellId, instanceName }],
+      selection: { parts: [], wires: [] },
+      tool: s.tool.type === "probe" ? s.tool : { type: "select" },
+      viewRequest: { n: s.viewRequest.n + 1 },
+    });
+  },
+
+  ascendHierarchy(toDepth?: number) {
+    const s = get();
+    if (s.hierarchyStack.length === 0) return;
+    const idx = toDepth === undefined ? s.hierarchyStack.length - 1 : Math.max(0, Math.min(s.hierarchyStack.length - 1, toDepth));
+    const target = s.hierarchyStack[idx];
+    set({
+      cellId: target.cellId,
+      hierarchyStack: s.hierarchyStack.slice(0, idx),
+      selection: { parts: [], wires: [] },
+      viewRequest: { n: s.viewRequest.n + 1 },
+    });
+  },
+
+  setProjectParams(params: Record<string, string>) {
+    const clean = Object.fromEntries(Object.entries(params).filter(([k]) => k.trim()));
+    actions.editProject((p) => ({ ...p, params: Object.keys(clean).length ? clean : undefined }), "project-params");
+  },
+
+  setCellParams(params: Record<string, string>) {
+    const clean = Object.fromEntries(Object.entries(params).filter(([k]) => k.trim()));
+    actions.edit((c) => ({ ...c, params: Object.keys(clean).length ? clean : undefined }), "cell-params");
+  },
+
+  setCellSymbol(symbol: CustomSymbol | undefined) {
+    actions.edit((c) => ({ ...c, symbol }), "cell-symbol");
+  },
+
+  setCellViews(views: CellView[]) {
+    actions.edit((c) => ({ ...c, views: views.length ? views : undefined }), "cell-views");
+  },
+
+  importLibraries(libs: ExternalSubckt[]) {
+    if (!libs.length) return;
+    actions.editProject((p) => {
+      const existing = p.libraries ?? [];
+      const byName = new Map(existing.map((l) => [l.name.toLowerCase(), l]));
+      for (const lib of libs) byName.set(lib.name.toLowerCase(), lib);
+      return { ...p, libraries: [...byName.values()] };
+    });
+    actions.toast(`Imported ${libs.length} SPICE subcircuit${libs.length === 1 ? "" : "s"}.`);
+  },
+
+  importCells(cells: Cell[]) {
+    if (!cells.length) return;
+    let firstId = "";
+    actions.editProject((p) => {
+      const taken = new Set(p.cells.map((c) => c.name.toLowerCase()));
+      const added: Cell[] = [];
+      for (const c of cells) {
+        let name = c.name;
+        if (taken.has(name.toLowerCase())) {
+          let k = 2;
+          while (taken.has(`${name}_${k}`.toLowerCase())) k++;
+          name = `${name}_${k}`;
+        }
+        taken.add(name.toLowerCase());
+        added.push({ ...c, name });
+      }
+      firstId = added[added.length - 1]?.id ?? "";
+      return { ...p, cells: [...p.cells, ...added] };
+    });
+    if (firstId) actions.openCell(firstId);
+    actions.toast(`Imported ${cells.length} schematic${cells.length === 1 ? "" : "s"} from Xschem.`);
+  },
+
+  /** Probes a net in the current view; when descended into a block, saves & toggles the hierarchical net v(x1.net). */
+  probeNet(netName: string) {
+    if (!netName || netName === "0") return;
+    const s = get();
+    if (s.hierarchyStack.length === 0) {
+      actions.toggleTrace(netName);
+      return;
+    }
+    const rootCellId = s.hierarchyStack[0].cellId;
+    const prefix = s.hierarchyStack.map((f) => `x${f.instanceName.toLowerCase()}`).join(".");
+    const hierNet = `${prefix}.${netName.toLowerCase()}`;
+    const vec = `v(${hierNet})`;
+    // Register hierarchical probe net on the root cell so the next simulation saves it.
+    actions.editProject(
+      (p) => ({
+        ...p,
+        cells: p.cells.map((c) => {
+          if (c.id !== rootCellId) return c;
+          const prev = c.sim.probeNets ?? [];
+          if (prev.includes(hierNet)) return c;
+          return { ...c, sim: { ...c.sim, probeNets: [...prev, hierNet] } };
+        }),
+      }),
+      "probe-net",
+    );
+    actions.toggleTrace(vec);
+    actions.toast(`Probing hierarchical net ${hierNet.toUpperCase()} (re-simulate top cell if not yet saved).`);
   },
 
   addCell(name: string) {
@@ -494,7 +634,7 @@ export const actions = {
       }
       return;
     }
-    const problems = simProblems(d.cell, d.env.pdk);
+    const problems = simProblems(d.cell, d.env.pdk, s.project.params);
     if (problems.length) {
       if (quiet) return;
       actions.toast(problems[0].message);
@@ -536,9 +676,14 @@ export const actions = {
       }
       // First run: show the pins, which is what a beginner wants to see.
       const names = new Set(out.plots.flatMap((p) => p.vars.map((v) => v.name)));
-      let traces = get().traces.filter((t) => names.has(traceVariable(t)));
+      let traces = get().traces.filter((t) => (t.startsWith("=") ? waveExprDeps(t.slice(1)).every((dep) => names.has(dep)) : names.has(traceVariable(t))));
       if (traces.length === 0) {
         traces = d.cell.parts.filter((p) => p.kind === "pin" && p.name && names.has(`v(${p.name})`)).sort((a, b) => (a.dir === b.dir ? a.y - b.y : a.dir === "in" ? -1 : 1)).map((p) => p.name);
+        if (traces.length === 0 && names.has("loop_gain")) traces = ["loop_gain"];
+        if (traces.length === 0) {
+          const sp = [...names].filter((n) => /^s_\d+_\d+$/.test(n));
+          if (sp.length) traces = sp;
+        }
         traces = [...new Set(traces)];
       }
       set({ sim: { status: "done", cellId: d.cell.id, plots: out.plots, error: null, netlist, log: out.log, seconds: out.seconds, stale, sweep: out.sweep, ran, progress: null, ...(out.partial ? { partial: true } : {}) }, traces, bottomTab: "waves", bottomOpen: true });

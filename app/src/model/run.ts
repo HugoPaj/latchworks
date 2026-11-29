@@ -2,11 +2,12 @@
 // temperature sweep or Monte Carlo analysis. Independent of the editor's state, so
 // anything that needs results for a given corner and temperature can call it.
 
-import { buildNetlist, withValue, type NetlistOptions } from "../../../core/netlist.ts";
+import { buildNetlist, buildStabilityNetlists, withValue, type NetlistOptions, type StabilityNetlists } from "../../../core/netlist.ts";
+import { tianLoopGain } from "../../../core/stability.ts";
 import { backend, type PlotData } from "../bridge.ts";
 import { simProblems, sweepChoices, sweepValues } from "./analyses.ts";
 import { toCircuit } from "./circuit.ts";
-import { resultIds } from "./results.ts";
+import { column, imagColumn, plotKind, resultIds } from "./results.ts";
 import type { Env } from "./symbols.ts";
 import type { Cell, SimSettings } from "./types.ts";
 
@@ -70,7 +71,10 @@ export interface SweepInfo {
 }
 
 export interface PlannedRun {
+  /** Main netlist for Tran/OP/DC/AC/Noise/SP; empty when only stability analysis is enabled. */
   netlist: string;
+  /** Two-pass Tian-Middlebrook stability netlists when stability analysis is enabled. */
+  stability?: StabilityNetlists;
   /** Position in the sweep, with the stepped value and how to show it. */
   run?: { index: number; value: number; label: string };
 }
@@ -89,10 +93,16 @@ const unitText = (u: string) => (u === "um" ? "µm" : u);
 export function planRuns(cell: Cell, env: Env, opts: RunOptions): Plan {
   const sim = opts.sim ?? cell.sim;
   const subject = sim === cell.sim ? cell : { ...cell, sim };
-  const problems = simProblems(subject, env.pdk);
+  const problems = simProblems(subject, env.pdk, env.project.params);
   if (problems.length) throw new Error(problems[0].message);
   const { circuit } = toCircuit(subject, env);
-  const base: NetlistOptions = { corner: opts.corner, temperature: opts.temperature ?? sim.temperature };
+  const base: NetlistOptions = { corner: opts.corner, temperature: opts.temperature ?? sim.temperature, pinCurrents: !!sim.pinCurrents };
+  const hasMain = circuit.analyses.some((a) => a.type !== "stb");
+  const stbSpec = sim.stb?.on ? sim.stb : null;
+  const make = (c: typeof circuit, o: NetlistOptions): Pick<PlannedRun, "netlist" | "stability"> => ({
+    netlist: hasMain ? buildNetlist(c, env.pdk, o) : "",
+    ...(stbSpec ? { stability: buildStabilityNetlists(c, env.pdk, stbSpec.probe, stbSpec, o) } : {}),
+  });
 
   if (sim.mc?.on) {
     const runs = Math.round(sim.mc.runs);
@@ -100,25 +110,38 @@ export function planRuns(cell: Cell, env: Env, opts: RunOptions): Plan {
     return {
       sweep: { kind: "mc", target: "run", label: "Monte Carlo run", unit: "", values: Array.from({ length: runs }, (_, i) => i + 1) },
       runs: Array.from({ length: runs }, (_, i) => ({
-        netlist: buildNetlist(circuit, env.pdk, { ...base, monteCarlo: { seed: seed + i } }),
+        ...make(circuit, { ...base, monteCarlo: { seed: seed + i } }),
         run: { index: i, value: i + 1, label: `run ${i + 1}` },
       })),
     };
   }
   if (sim.sweep?.on) {
     const target = sim.sweep.target;
-    const choice = sweepChoices(subject, env.pdk).find((c) => c.value === target)!;
+    const choice = sweepChoices(subject, env.pdk, env.project.params).find((c) => c.value === target)!;
     const unit = unitText(choice.unit);
     const values = sweepValues(sim.sweep);
     return {
       sweep: { kind: "sweep", target, label: choice.label, unit, values },
-      runs: values.map((value, index) => ({
-        netlist: target === "temp" ? buildNetlist(circuit, env.pdk, { ...base, temperature: value }) : buildNetlist(withValue(circuit, target, value), env.pdk, base),
-        run: { index, value, label: `${Number(value.toPrecision(6))}${unit ? ` ${unit}` : ""}` },
-      })),
+      runs: values.map((value, index) => {
+        if (target === "temp") return { ...make(circuit, { ...base, temperature: value }), run: { index, value, label: `${Number(value.toPrecision(6))}${unit ? ` ${unit}` : ""}` } };
+        if (target.startsWith("var:")) {
+          const varName = target.slice(4);
+          const steppedCell: Cell = { ...subject, params: { ...(subject.params ?? {}), [varName]: String(value) } };
+          const steppedEnv: Env = {
+            ...env,
+            project: {
+              ...env.project,
+              params: { ...(env.project.params ?? {}), [varName]: String(value) },
+            },
+          };
+          const steppedCircuit = toCircuit(steppedCell, steppedEnv).circuit;
+          return { ...make(steppedCircuit, base), run: { index, value, label: `${Number(value.toPrecision(6))}${unit ? ` ${unit}` : ""}` } };
+        }
+        return { ...make(withValue(circuit, target, value), base), run: { index, value, label: `${Number(value.toPrecision(6))}${unit ? ` ${unit}` : ""}` } };
+      }),
     };
   }
-  return { sweep: null, runs: [{ netlist: buildNetlist(circuit, env.pdk, base) }] };
+  return { sweep: null, runs: [make(circuit, base)] };
 }
 
 export type RunOutcome =
@@ -168,33 +191,83 @@ export async function runPlan(pdkId: string, plan: Plan, opts: Pick<RunOptions, 
         return;
       }
       const planned = plan.runs[i];
-      const job = `job-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-      active.add(job);
-      control?.jobs.add(job);
-      let out;
-      try {
-        out = await api.simulate(pdkId, planned.netlist, job);
-      } finally {
-        active.delete(job);
-        control?.jobs.delete(job);
+      const runOne = async (netlist: string) => {
+        const job = `job-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+        active.add(job);
+        control?.jobs.add(job);
+        try {
+          return await api.simulate(pdkId, netlist, job);
+        } finally {
+          active.delete(job);
+          control?.jobs.delete(job);
+        }
+      };
+      const where = planned.run ? ` (${plan.sweep?.kind === "mc" ? "Monte Carlo " : `${plan.sweep?.label} = `}${planned.run.label})` : "";
+      const collected: PlotData[] = [];
+      let log = "";
+      let seconds = 0;
+
+      if (planned.netlist) {
+        const out = await runOne(planned.netlist);
+        if (!out.ok && (out.cancelled || stopped())) {
+          failure ??= { ok: false, message: "Stopped.", log: out.log, netlist: planned.netlist, cancelled: true };
+          return;
+        }
+        if (!out.ok) {
+          failure ??= { ok: false, message: out.message, log: (where ? `Failed at${where}\n` : "") + (out.log || out.message), netlist: planned.netlist };
+          return;
+        }
+        if (out.partial && total > 1) {
+          void api.release(resultIds(out.plots));
+          failure ??= { ok: false, message: "Stopped.", log: out.log, netlist: planned.netlist, cancelled: true };
+          return;
+        }
+        if (out.partial) partial = true;
+        collected.push(...out.plots);
+        log = out.log;
+        seconds += out.seconds;
       }
-      if (!out.ok && (out.cancelled || stopped())) {
-        failure ??= { ok: false, message: "Stopped.", log: out.log, netlist: planned.netlist, cancelled: true };
-        return;
+
+      if (planned.stability && !stopped()) {
+        const stb = planned.stability;
+        const [o1, o2] = await Promise.all([runOne(stb.pass1), runOne(stb.pass2)]);
+        for (const [o, nl] of [[o1, stb.pass1], [o2, stb.pass2]] as const) {
+          if (!o.ok && (o.cancelled || stopped())) {
+            failure ??= { ok: false, message: "Stopped.", log: o.log, netlist: nl, cancelled: true };
+            return;
+          }
+          if (!o.ok) {
+            failure ??= { ok: false, message: o.message, log: (where ? `Failed at${where}\n` : "") + (o.log || o.message), netlist: nl };
+            return;
+          }
+        }
+        if (o1.ok && o2.ok) {
+          const p1 = o1.plots.find((p) => plotKind(p) === "ac") ?? o1.plots[0];
+          const p2 = o2.plots.find((p) => plotKind(p) === "ac") ?? o2.plots[0];
+          const vKey = `v(${stb.nodeB})`;
+          const vb1Re = p1 && column(p1, vKey), vb1Im = p1 && imagColumn(p1, vKey);
+          const iv1Re = p1 && column(p1, stb.iInj), iv1Im = p1 && imagColumn(p1, stb.iInj);
+          const vb2Re = p2 && column(p2, vKey), vb2Im = p2 && imagColumn(p2, vKey);
+          const iv2Re = p2 && column(p2, stb.iInj), iv2Im = p2 && imagColumn(p2, stb.iInj);
+          if (!p1 || !vb1Re || !vb1Im || !iv1Re || !iv1Im || !vb2Re || !vb2Im || !iv2Re || !iv2Im) {
+            failure ??= { ok: false, message: "Stability analysis did not return the required AC vectors.", log: o1.log, netlist: stb.pass1 };
+            return;
+          }
+          const t = tianLoopGain({ vbRe: vb1Re, vbIm: vb1Im, ivRe: iv1Re, ivIm: iv1Im }, { vbRe: vb2Re, vbIm: vb2Im, ivRe: iv2Re, ivIm: iv2Im });
+          const freq = p1.data[0];
+          collected.push({
+            name: "Stability Analysis",
+            vars: [{ name: "frequency", type: "frequency" }, { name: "loop_gain", type: "ratio" }],
+            points: freq.length,
+            data: [freq, t.re],
+            imag: [new Float64Array(freq.length), t.im],
+          });
+          if (!log) log = o1.log;
+          seconds += o1.seconds + o2.seconds;
+        }
       }
-      if (!out.ok) {
-        const where = planned.run ? ` (${plan.sweep?.kind === "mc" ? "Monte Carlo " : `${plan.sweep?.label} = `}${planned.run.label})` : "";
-        failure ??= { ok: false, message: out.message, log: (where ? `Failed at${where}\n` : "") + (out.log || out.message), netlist: planned.netlist };
-        return;
-      }
-      // A stopped run of a sweep is dropped; a stopped single run keeps what was calculated.
-      if (out.partial && total > 1) {
-        void api.release(resultIds(out.plots));
-        failure ??= { ok: false, message: "Stopped.", log: out.log, netlist: planned.netlist, cancelled: true };
-        return;
-      }
-      if (out.partial) partial = true;
-      results[i] = { plots: planned.run ? out.plots.map((p) => ({ ...p, run: planned.run })) : out.plots, log: out.log, seconds: out.seconds };
+
+      results[i] = { plots: planned.run ? collected.map((p) => ({ ...p, run: planned.run })) : collected, log, seconds };
       opts.onProgress?.(++done, total);
     }
   };
@@ -215,7 +288,7 @@ export async function runPlan(pdkId: string, plan: Plan, opts: Pick<RunOptions, 
     ok: true,
     plots: finished.flatMap((r) => r.plots),
     sweep: plan.sweep,
-    netlist: plan.runs[0].netlist,
+    netlist: plan.runs[0].netlist || plan.runs[0].stability?.pass1 || "",
     log: finished[0].log,
     seconds: (performance.now() - started) / 1000,
     ...(partial || failure ? { partial: true } : {}),

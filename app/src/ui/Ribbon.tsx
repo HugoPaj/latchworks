@@ -11,7 +11,7 @@ import { Dropdown } from "./Dropdown.tsx";
 import { Icon, type IconName } from "./Icon.tsx";
 import { AnnotateMenu } from "./OperatingPoint.tsx";
 
-type Special = "devices" | "sources" | "blocks" | "corner" | "annotate";
+type Special = "devices" | "sources" | "analog" | "blocks" | "corner" | "annotate";
 
 /** Icon and menu heading for each kind of PDK device. */
 export const DEVICE_ICON: Record<DeviceKind, IconName> = { nmos: "nmos", pmos: "pmos", resistor: "res", capacitor: "cap", diode: "diode", npn: "npn", pnp: "pnp" };
@@ -36,9 +36,10 @@ const TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
       { label: "Passives", items: ["res", "cap", "ind"] },
       // Current sources and the piecewise-linear source are in the All Sources menu, so the tab fits one row.
       { label: "Sources", items: ["pulse", "dc", "sine", { special: "sources" }] },
+      { label: "Analog / RF", items: [{ special: "analog" }] },
       { label: "Power", items: ["vdd", "gnd"] },
-      { label: "Connect", items: ["wire", "label", "in", "out"] },
-      { label: "Hierarchy", items: [{ special: "blocks" }, "new-cell"] },
+      { label: "Connect", items: ["wire", "label", "in", "out", "noconn"] },
+      { label: "Hierarchy", items: [{ special: "blocks" }, "edit-symbol", "templates", "new-cell"] },
     ],
   },
   {
@@ -58,11 +59,11 @@ const TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
     label: "Simulate",
     groups: [
       { label: "Run", items: ["simulate", "autorun"] },
-      { label: "Setup", items: ["sim-setup", { special: "corner" }] },
-      { label: "Analyses", items: ["sim-dc", "sim-ac", "sim-noise", "sim-sweep", "sim-mc", "sim-options"] },
+      { label: "Setup", items: ["sim-setup", "sim-vars", { special: "corner" }] },
+      { label: "Analyses", items: ["sim-dc", "sim-ac", "sim-noise", "sim-stb", "sim-sp", "sim-sweep", "sim-mc", "sim-options"] },
       { label: "Results", items: ["probe", "waves", "checks"] },
       { label: "Specs", items: ["specs-run", "specs"] },
-      { label: "Inspect", items: ["netlist"] },
+      { label: "Inspect", items: ["gmid", "netlist"] },
     ],
   },
   {
@@ -80,6 +81,7 @@ const TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
     id: "export",
     label: "Export",
     groups: [
+      { label: "Import", items: ["import-xschem", "import-subckt", "pdk-tools"] },
       { label: "Schematic", items: ["export-spice", "export-xschem"] },
       { label: "Waveforms", items: ["export-png", "export-csv"] },
       { label: "Together", items: ["share"] },
@@ -196,16 +198,47 @@ function Sources() {
   );
 }
 
+function AnalogRf() {
+  const groups: [string, string[]][] = [
+    ["Probes & RF", ["iprobe", "port", "tline", "balun"]],
+    ["Controlled sources", ["vcvs", "vccs", "ccvs", "cccs"]],
+    ["Behavioral & Mixed-Signal", ["bsource", "vswitch", "opamp", "verilog"]],
+  ];
+  return (
+    <Dropdown className="rb-btn" title="Controlled sources, behavioral blocks, stability & RF primitives, Verilog co-sim" button={<><Icon name="opamp" /><span>Analog / RF <Icon name="down" size={10} /></span></>}>
+      {(close) => (
+        <div className="menu-scroll">
+          {groups.map(([title, ids]) => (
+            <div key={title}>
+              <p className="menu-title">{title}</p>
+              {ids.map((id) => {
+                const c = command(id);
+                return (
+                  <button key={id} role="menuitem" onClick={() => (c.run(), close())}>
+                    <Icon name={c.icon ?? "opamp"} size={18} />
+                    <span className="menu-two"><b>{c.label}</b><small>{c.hint}</small></span>
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+        </div>
+      )}
+    </Dropdown>
+  );
+}
+
 function Blocks() {
   const project = useApp((s) => s.project);
   useApp((s) => s.cellId);
   const d = derived();
   if (!d || !project) return null;
   const blocks = project.cells.filter((c) => canUseAsBlock(d.cell, c, d.env));
+  const libs = project.libraries ?? [];
   return (
-    <Dropdown className="rb-btn" title="Place another schematic of this project as a block" button={<><Icon name="block" /><span>Insert Block <Icon name="down" size={10} /></span></>}>
+    <Dropdown className="rb-btn" title="Place another schematic or imported SPICE .subckt as a block" button={<><Icon name="block" /><span>Insert Block <Icon name="down" size={10} /></span></>}>
       {(close) => (
-        <>
+        <div className="menu-scroll">
           <p className="menu-title">Schematics with pins</p>
           {blocks.map((c) => (
             <button key={c.id} role="menuitem" onClick={() => (startPlacing({ kind: "block", cell: c.id, rot: 0, flip: false }), close())}>
@@ -213,8 +246,29 @@ function Blocks() {
               <span className="menu-two"><b>{c.name}</b><small>{cellPorts(c).map((p) => p.name).join(", ")}</small></span>
             </button>
           ))}
-          {blocks.length === 0 && <p className="menu-note">Nothing to insert yet. Any other schematic that has input or output pins appears here, with a symbol made for you.</p>}
-        </>
+          {blocks.length === 0 && <p className="menu-note">Any other schematic with pins appears here.</p>}
+          {libs.length > 0 && (
+            <>
+              <p className="menu-title">Imported SPICE .subckt libraries</p>
+              {libs.map((lib) => (
+                <button key={lib.id} role="menuitem" onClick={() => (startPlacing({ kind: "extsubckt", subcktId: lib.id, rot: 0, flip: false }), close())}>
+                  <Icon name="block" size={18} />
+                  <span className="menu-two"><b>{lib.name}</b><small>{lib.ports.join(", ")}</small></span>
+                </button>
+              ))}
+            </>
+          )}
+          <p className="menu-title">Special pins</p>
+          {(["inout", "pwrpin", "gndpin"] as const).map((id) => {
+            const c = command(id);
+            return (
+              <button key={id} role="menuitem" onClick={() => (c.run(), close())}>
+                <Icon name={c.icon ?? "pinIn"} size={18} />
+                <span className="menu-two"><b>{c.label}</b><small>{c.hint}</small></span>
+              </button>
+            );
+          })}
+        </div>
       )}
     </Dropdown>
   );
@@ -245,16 +299,28 @@ function Corner() {
 
 export function Ribbon() {
   const tab = useApp((s) => s.ribbonTab);
+  const workspace = useApp((s) => s.workspace);
   const current = TABS.find((t) => t.id === tab) ?? TABS[0];
+  const wsMeta = {
+    schematic: { label: "Schematic", icon: "schematic" as IconName },
+    layout: { label: "Layout", icon: "grid" as IconName },
+    digital: { label: "Digital", icon: "verilog" as IconName },
+  }[workspace];
   return (
     <div className="ribbon">
-      <Dropdown className="workspace" title="Workspace" button={<><Icon name="schematic" size={26} /><b>Schematic</b><small>Workspace <Icon name="down" size={9} /></small></>}>
-        {() => (
+      <Dropdown className="workspace" title="Switch workspace (Schematic / Layout / Digital flow)" button={<><Icon name={wsMeta.icon} size={26} /><b>{wsMeta.label}</b><small>Workspace <Icon name="down" size={9} /></small></>}>
+        {(close) => (
           <>
             <p className="menu-title">Workspaces</p>
-            <button role="menuitem" className="on"><span className="menu-check"><Icon name="check" size={12} /></span>Schematic and simulation</button>
-            <button role="menuitem" disabled><span className="menu-check" />Layout (planned)</button>
-            <button role="menuitem" disabled><span className="menu-check" />Digital flow (planned)</button>
+            <button role="menuitem" className={workspace === "schematic" ? "on" : ""} onClick={() => (actions.setWorkspace("schematic"), close())}>
+              <span className="menu-check">{workspace === "schematic" && <Icon name="check" size={12} />}</span>Schematic and simulation
+            </button>
+            <button role="menuitem" className={workspace === "layout" ? "on" : ""} onClick={() => (actions.setWorkspace("layout"), close())}>
+              <span className="menu-check">{workspace === "layout" && <Icon name="check" size={12} />}</span>Layout (GDSII · DRC · LVS · PEX)
+            </button>
+            <button role="menuitem" className={workspace === "digital" ? "on" : ""} onClick={() => (actions.setWorkspace("digital"), close())}>
+              <span className="menu-check">{workspace === "digital" && <Icon name="check" size={12} />}</span>Digital flow (RTL → GDS)
+            </button>
           </>
         )}
       </Dropdown>
@@ -273,7 +339,19 @@ export function Ribbon() {
             <div className="rb-group" key={g.label}>
               <div className="rb-items">
                 {g.items.map((it) =>
-                  typeof it === "string" ? <Button key={it} id={it} /> : it.special === "devices" ? <Devices key="devices" /> : it.special === "sources" ? <Sources key="sources" /> : it.special === "blocks" ? <Blocks key="blocks" /> : it.special === "annotate" ? <AnnotateMenu key="annotate" /> : <Corner key="corner" />,
+                  typeof it === "string"
+                    ? <Button key={it} id={it} />
+                    : it.special === "devices"
+                      ? <Devices key="devices" />
+                      : it.special === "sources"
+                        ? <Sources key="sources" />
+                        : it.special === "analog"
+                          ? <AnalogRf key="analog" />
+                          : it.special === "blocks"
+                            ? <Blocks key="blocks" />
+                            : it.special === "annotate"
+                              ? <AnnotateMenu key="annotate" />
+                              : <Corner key="corner" />,
                 )}
               </div>
               <div className="rb-label">{g.label}</div>

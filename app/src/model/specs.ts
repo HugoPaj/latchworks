@@ -5,14 +5,18 @@
 
 import { evalExpr } from "../../../core/expr.ts";
 import { acMeasures, bode, integrateNoise, stats, valueAt, valueAtLog } from "../../../core/measure.ts";
+import type { StabilityNetlists } from "../../../core/netlist.ts";
 import type { Pdk } from "../../../core/pdk.ts";
-import { crossingTime, delayBetween, distribution, meanProduct, overshoot, settlingTime, slewRate } from "../../../core/specmath.ts";
+import { twoPortMetrics } from "../../../core/rf.ts";
+import { cpk, crossingTime, delayBetween, distribution, meanProduct, overshoot, settlingTime, slewRate } from "../../../core/specmath.ts";
+import { computeFft } from "../../../core/wavemath.ts";
 import type { PlotData } from "../bridge.ts";
 import { toCircuit } from "./circuit.ts";
 import { opPoint, RESULT_LABEL, resultSets, traceVariable, variableLabel, variableUnit, type ResultKind, type ResultSet } from "./results.ts";
 import { planRuns } from "./run.ts";
 import type { Env } from "./symbols.ts";
 import type { Cell, Measurement, SimSettings, SpecMatrix, SpecSettings, SupplyLevel } from "./types.ts";
+import { uid } from "./types.ts";
 import { eng } from "../ui/format.ts";
 
 type Num = ArrayLike<number>;
@@ -38,7 +42,7 @@ export interface KindDef {
   unit: string;
 }
 
-const ALL: ResultKind[] = ["tran", "dc", "ac", "noise", "op"];
+const ALL: ResultKind[] = ["tran", "dc", "ac", "noise", "op", "stb", "sp"];
 
 export const KINDS: KindDef[] = [
   { id: "min", label: "Minimum", about: "The lowest value.", analyses: ["tran", "dc"], signal: "net", window: true, unit: "signal" },
@@ -57,16 +61,23 @@ export const KINDS: KindDef[] = [
   { id: "settle", label: "Settling time", about: "Time for a step response to stay within a tolerance of its final value.", analyses: ["tran"], signal: "net", at: { label: "Tolerance", unit: "%", fallback: 1 }, window: true, unit: "s" },
   { id: "overshoot", label: "Overshoot", about: "How far a step response goes past its final value, as a share of the step.", analyses: ["tran"], signal: "net", window: true, unit: "%" },
   { id: "slew", label: "Slew rate", about: "Slope between 10 % and 90 % of the first edge.", analyses: ["tran"], signal: "net", edge: true, window: true, unit: "V/s" },
+  { id: "thd", label: "THD (FFT)", about: "Total harmonic distortion (harmonics 2..10 relative to fundamental).", analyses: ["tran"], signal: "net", window: true, unit: "dB" },
+  { id: "snr", label: "SNR (FFT)", about: "Signal-to-noise ratio from the FFT spectrum.", analyses: ["tran"], signal: "net", window: true, unit: "dB" },
+  { id: "sndr", label: "SNDR / SINAD (FFT)", about: "Signal-to-noise-and-distortion ratio from the FFT spectrum.", analyses: ["tran"], signal: "net", window: true, unit: "dB" },
+  { id: "sfdr", label: "SFDR (FFT)", about: "Spurious-free dynamic range from the FFT spectrum.", analyses: ["tran"], signal: "net", window: true, unit: "dB" },
+  { id: "enob", label: "ENOB (FFT)", about: "Effective number of bits: (SNDR − 1.76) / 6.02.", analyses: ["tran"], signal: "net", window: true, unit: "bits" },
   { id: "current", label: "Supply current", about: "Current a source delivers: at rest, or averaged over time.", analyses: ["tran", "op"], signal: "source", window: true, unit: "A" },
   { id: "power", label: "Average power", about: "Power a source delivers: at rest, or averaged over time.", analyses: ["tran", "op"], signal: "source", window: true, unit: "W" },
   { id: "op", label: "Resting value", about: "The value at the operating point.", analyses: ["op"], signal: "net", unit: "signal" },
-  { id: "gain", label: "Low-frequency gain", about: "Gain at the lowest simulated frequency.", analyses: ["ac"], signal: "net", unit: "dB" },
-  { id: "bandwidth", label: "−3 dB bandwidth", about: "Where the gain has fallen to half power.", analyses: ["ac"], signal: "net", unit: "Hz" },
-  { id: "ugf", label: "Unity-gain frequency", about: "Where the gain falls through 0 dB.", analyses: ["ac"], signal: "net", unit: "Hz" },
-  { id: "pm", label: "Phase margin", about: "180° minus the phase lag at the unity-gain frequency.", analyses: ["ac"], signal: "net", unit: "°" },
-  { id: "gm", label: "Gain margin", about: "How far the gain is below 0 dB where the phase lag reaches 180°.", analyses: ["ac"], signal: "net", unit: "dB" },
-  { id: "gain_at", label: "Gain at", about: "Gain at one frequency.", analyses: ["ac"], signal: "net", at: { label: "Frequency", unit: "x" }, unit: "dB" },
-  { id: "phase_at", label: "Phase at", about: "Phase at one frequency.", analyses: ["ac"], signal: "net", at: { label: "Frequency", unit: "x" }, unit: "°" },
+  { id: "gain", label: "Low-frequency gain", about: "Gain at the lowest simulated frequency.", analyses: ["ac", "stb"], signal: "net", unit: "dB" },
+  { id: "bandwidth", label: "−3 dB bandwidth", about: "Where the gain has fallen to half power.", analyses: ["ac", "stb"], signal: "net", unit: "Hz" },
+  { id: "ugf", label: "Unity-gain frequency", about: "Where the gain falls through 0 dB.", analyses: ["ac", "stb"], signal: "net", unit: "Hz" },
+  { id: "pm", label: "Phase margin", about: "180° minus the phase lag at the unity-gain frequency.", analyses: ["ac", "stb"], signal: "net", unit: "°" },
+  { id: "gm", label: "Gain margin", about: "How far the gain is below 0 dB where the phase lag reaches 180°.", analyses: ["ac", "stb"], signal: "net", unit: "dB" },
+  { id: "gain_at", label: "Gain at", about: "Gain at one frequency.", analyses: ["ac", "stb", "sp"], signal: "net", at: { label: "Frequency", unit: "x" }, unit: "dB" },
+  { id: "phase_at", label: "Phase at", about: "Phase at one frequency.", analyses: ["ac", "stb", "sp"], signal: "net", at: { label: "Frequency", unit: "x" }, unit: "°" },
+  { id: "sp_k", label: "Min stability K", about: "Lowest Rollett stability factor K across the frequency sweep (> 1 is unconditionally stable).", analyses: ["sp"], signal: null, unit: "" },
+  { id: "sp_nf", label: "Noise figure at", about: "RF noise figure (NF) at one frequency.", analyses: ["sp"], signal: null, at: { label: "Frequency", unit: "x" }, unit: "dB" },
   { id: "noise", label: "Integrated noise", about: "RMS noise over a frequency range.", analyses: ["noise"], signal: "noise", window: true, unit: "V" },
   { id: "noise_at", label: "Noise density at", about: "Noise density at one frequency.", analyses: ["noise"], signal: "noise", at: { label: "Frequency", unit: "x" }, unit: "V/√Hz" },
   { id: "expr", label: "Expression", about: "A calculation over other measurements and signals.", analyses: ALL, signal: null, unit: "" },
@@ -74,7 +85,7 @@ export const KINDS: KindDef[] = [
 
 export const kindOf = (id: string): KindDef | undefined => KINDS.find((k) => k.id === id);
 
-const X_UNIT: Record<ResultKind, string> = { tran: "s", dc: "V", ac: "Hz", noise: "Hz", op: "" };
+const X_UNIT: Record<ResultKind, string> = { tran: "s", dc: "V", ac: "Hz", noise: "Hz", op: "", stb: "Hz", sp: "Hz" };
 
 /** Unit a measurement's value is in. */
 export function unitOf(m: Measurement): string {
@@ -99,7 +110,7 @@ export function atUnit(m: Measurement): string {
 /** "1.234 ns", "45.2 %", "62.1°", "–" for nothing. */
 export function formatValue(v: number | null | undefined, unit: string, digits = 4): string {
   if (v === null || v === undefined || !Number.isFinite(v)) return "–";
-  if (unit === "%" || unit === "dB") return `${Number(v.toPrecision(digits))} ${unit}`;
+  if (unit === "%" || unit === "dB" || unit === "bits") return `${Number(v.toPrecision(digits))} ${unit}`;
   if (unit === "°") return `${Number(v.toPrecision(digits))}°`;
   if (unit === "°C") return `${Number(v.toPrecision(digits))} °C`;
   if (!unit) return String(Number(v.toPrecision(digits)));
@@ -223,14 +234,37 @@ function measureOne(m: Measurement, ctx: EvalContext): Measured {
     return mean === null ? none("The window is outside the simulated time.") : { value: -mean };
   }
 
-  if (!m.signal) return none("Choose a signal.");
-  const name = k.signal === "noise" ? m.signal : traceVariable(m.signal);
+  if (m.analysis === "sp" && (m.kind === "sp_k" || m.kind === "sp_nf")) {
+    if (m.kind === "sp_nf") {
+      if (m.at === undefined) return none("Enter the frequency.");
+      const nf = column(set, "nf");
+      if (!nf) return none("Noise figure was not calculated: turn on RF noise in S-parameter settings.");
+      if (m.at < nf.x[0] || m.at > nf.x[nf.x.length - 1]) return none("That frequency is outside the simulated range.");
+      return { value: valueAtLog(nf.x, nf.re, m.at), marks: [m.at] };
+    }
+    const s11 = column(set, "s_1_1"), s12 = column(set, "s_1_2"), s21 = column(set, "s_2_1"), s22 = column(set, "s_2_2");
+    if (!s11?.im || !s12?.im || !s21?.im || !s22?.im) return none("Rollett stability K requires a 2-port S-parameter simulation.");
+    const met = twoPortMetrics({ re: s11.re, im: s11.im }, { re: s12.re, im: s12.im }, { re: s21.re, im: s21.im }, { re: s22.re, im: s22.im });
+    let minK = Infinity;
+    let at = s11.x[0];
+    for (let i = 0; i < met.k.length; i++) {
+      if (Number.isFinite(met.k[i]) && met.k[i] < minK) {
+        minK = met.k[i];
+        at = s11.x[i];
+      }
+    }
+    return Number.isFinite(minK) ? { value: minK, marks: [at] } : none("Rollett K could not be computed.");
+  }
+
+  const wantSignal = m.analysis === "stb" ? m.signal || "loop_gain" : m.signal;
+  if (!wantSignal) return none("Choose a signal.");
+  const name = k.signal === "noise" ? wantSignal : traceVariable(wantSignal);
   const c = column(set, name);
-  if (!c) return none(`${k.signal === "noise" ? "That noise curve" : sig(m.signal)} is not in the ${RESULT_LABEL[m.analysis].toLowerCase()} results.`);
+  if (!c) return none(`${k.signal === "noise" ? "That noise curve" : sig(wantSignal)} is not in the ${RESULT_LABEL[m.analysis].toLowerCase()} results.`);
   const { x, re } = c;
 
-  if (m.analysis === "ac") {
-    if (!c.im) return none("The AC result has no phase information.");
+  if (m.analysis === "ac" || m.analysis === "stb" || m.analysis === "sp") {
+    if (!c.im) return none(`The ${RESULT_LABEL[m.analysis]} result has no phase information.`);
     const { db, phase } = bode(re, c.im);
     if (m.kind === "gain_at" || m.kind === "phase_at") {
       if (m.at === undefined) return none("Enter the frequency.");
@@ -238,7 +272,7 @@ function measureOne(m: Measurement, ctx: EvalContext): Measured {
       return { value: valueAtLog(x, m.kind === "gain_at" ? db : phase, m.at), marks: [m.at] };
     }
     const a = acMeasures(x, db, phase);
-    if (!a) return none("The AC analysis has too few points.");
+    if (!a) return none(`The ${RESULT_LABEL[m.analysis]} analysis has too few points.`);
     if (m.kind === "gain") return { value: a.lowGain, marks: [x[0]] };
     if (m.kind === "bandwidth") return a.bandwidth === null ? none("The gain never falls 3 dB within the simulated range.") : { value: a.bandwidth, marks: [a.bandwidth] };
     if (m.kind === "ugf") return a.unityFreq === null ? none("The gain never falls through 0 dB within the simulated range.") : { value: a.unityFreq, marks: [a.unityFreq] };
@@ -308,6 +342,12 @@ function measureOne(m: Measurement, ctx: EvalContext): Measured {
   if (m.kind === "slew") {
     const s = slewRate(x, re, m.edge ?? "either", lo, hi);
     return s ? { value: s.rate, marks: [s.start, s.end] } : none(`No complete edge of ${sig(m.signal)} was found.`);
+  }
+  if (m.kind === "thd" || m.kind === "snr" || m.kind === "sndr" || m.kind === "sfdr" || m.kind === "enob") {
+    const fft = computeFft(x, re, { from: lo, to: hi, window: "hann" });
+    const met = fft?.metrics;
+    const val = met ? met[m.kind] : null;
+    return val === null || !Number.isFinite(val) ? none(`Could not extract ${m.kind.toUpperCase()} from ${sig(m.signal)} in this window.`) : { value: val, marks: window };
   }
   const st = stats(x, re, lo, hi);
   if (!st) return none("The window holds no points.");
@@ -447,6 +487,9 @@ export interface MatrixRun {
   /** The typical condition: default corner, default temperature, nominal supply. */
   nominal: boolean;
   netlist: string;
+  stability?: StabilityNetlists;
+  /** Key used to cache raw results across identical netlists. */
+  cacheKey: string;
   /** Settings the run uses, for reading its results. */
   sim: SimSettings;
   sources: EvalContext["sources"];
@@ -518,6 +561,8 @@ export function specSim(cell: Cell, r: ResolvedMatrix): SimSettings {
   const sim: SimSettings = { ...cell.sim };
   if (ms.some((m) => m.analysis === "op")) sim.op = true;
   if (ms.some((m) => m.analysis === "tran")) sim.tran = true;
+  if (ms.some((m) => m.analysis === "stb") && sim.stb) sim.stb = { ...sim.stb, on: true };
+  if (ms.some((m) => m.analysis === "sp") && sim.sp) sim.sp = { ...sim.sp, on: true };
   sim.sweep = r.sweep && !r.mc && cell.sim.sweep ? { ...cell.sim.sweep, on: true } : cell.sim.sweep ? { ...cell.sim.sweep, on: false } : undefined;
   sim.mc = r.mc > 0 ? { on: true, runs: Math.max(2, r.mc), seed: cell.sim.mc?.seed ?? 1 } : cell.sim.mc ? { ...cell.sim.mc, on: false } : undefined;
   return sim;
@@ -557,6 +602,8 @@ export function planMatrix(cell: Cell, env: Env): MatrixRun[] {
             ...(sub ? { sub } : {}),
             nominal: corner === nominalCorner && temperature === nominalTemp && supply === nominalSupply && (!sub || i === (plan.sweep?.kind === "mc" ? 0 : Math.floor((plan.runs.length - 1) / 2))),
             netlist: p.netlist,
+            ...(p.stability ? { stability: p.stability } : {}),
+            cacheKey: p.stability ? `${p.netlist}\n---\n${p.stability.pass1}\n---\n${p.stability.pass2}` : p.netlist,
             sim,
             sources,
           });
@@ -617,6 +664,8 @@ export interface Summary {
   /** Monte Carlo and sweeps: spread of the values. */
   mean: number | null;
   sigma: number | null;
+  /** Process capability index Cpk relative to spec limits. */
+  cpk: number | null;
 }
 
 export function summarise(measurements: Measurement[], runs: RunResult[]): { rows: Summary[]; verdict: string; tone: "pass" | "fail" | "none"; specs: number; passing: number } {
@@ -650,6 +699,7 @@ export function summarise(measurements: Measurement[], runs: RunResult[]): { row
       status: !vals.length ? "unknown" : !limited ? "none" : failed ? "fail" : "pass",
       mean: d ? d.mean : null,
       sigma: d ? d.sigma : null,
+      cpk: d ? cpk(d.mean, d.sigma, m.min, m.max) : null,
     };
   });
   const specs = measurements.filter(hasLimits);
@@ -893,11 +943,212 @@ export function fromViewer(v: { kind: ResultKind; row: string; trace?: string; f
     tran: { Min: "min", Max: "max", "Pk-Pk": "pkpk", Mean: "mean", RMS: "rms", Freq: "freq", Period: "period", Duty: "duty", Rise: "rise", Fall: "fall" },
     dc: { Min: "min", Max: "max", "Pk-Pk": "pkpk" },
     ac: { "Low-freq gain": "gain", "−3 dB bandwidth": "bandwidth", "Unity-gain freq": "ugf", "Phase margin": "pm", "Gain margin": "gm" },
+    stb: { "Low-freq gain": "gain", "−3 dB bandwidth": "bandwidth", "Unity-gain freq": "ugf", "Phase margin": "pm", "Gain margin": "gm" },
     noise: { "RMS in range": "noise" },
   };
   const kind = table[v.kind]?.[v.row];
   if (!kind) return null;
-  if (v.kind === "ac") return { analysis: "ac", kind, signal: v.trace };
+  if (v.kind === "ac" || v.kind === "stb") return { analysis: v.kind, kind, signal: v.trace };
   if (v.kind === "noise") return { analysis: "noise", kind, signal: v.trace.includes("inoise") ? "inoise_spectrum" : "onoise_spectrum", ...window };
   return { analysis: v.kind as "tran" | "dc", kind, signal: v.trace, ...window };
+}
+
+// ---------- CACE (Circuit Automatic Characterization Engine) YAML interop ----------
+
+const yamlStr = (s: string) => (/[:#\n"'[\]{},]|^\s|\s$/.test(s) ? JSON.stringify(s) : s);
+
+/**
+ * Exports a cell's specs and PVT matrix as a CACE v2 (`cace_format: 5.2`) YAML datasheet,
+ * compatible with the FOSSi / Tiny Tapeout / ChipFoundry CACE ecosystem.
+ */
+export function toCaceYaml(cell: Cell, pdk: Pdk, runs?: RunResult[]): string {
+  const ms = cell.specs?.measurements ?? [];
+  const r = resolveMatrix(cell.specs?.matrix, pdk, cell);
+  const summary = runs?.length ? summarise(ms, runs) : null;
+  const vnom = pdk.supplies[pdk.defaultSupply].nominal;
+  const vlist = r.supplies.map((s) => Number(supplyVolts(pdk, pdk.defaultSupply, s).toPrecision(4)));
+
+  const lines: string[] = [
+    `name: ${yamlStr(cell.name)}`,
+    `description: ${yamlStr(`Latchworks datasheet for ${cell.name}`)}`,
+    `PDK: ${yamlStr(pdk.id)}`,
+    `cace_format: 5.2`,
+    `default_conditions:`,
+    `  vdd:`,
+    `    display: Supply voltage`,
+    `    unit: V`,
+    `    typical: ${vnom}`,
+    `    enumerate: [${vlist.join(", ")}]`,
+    `  temperature:`,
+    `    display: Temperature`,
+    `    unit: °C`,
+    `    typical: ${pdk.simulator.ngspice.temperature.default}`,
+    `    enumerate: [${r.temperatures.join(", ")}]`,
+    `  corner:`,
+    `    display: Process corner`,
+    `    typical: ${pdk.simulator.ngspice.defaultCorner}`,
+    `    enumerate: [${r.corners.join(", ")}]`,
+    `parameters:`,
+  ];
+  for (let i = 0; i < ms.length; i++) {
+    const m = ms[i];
+    const key = exprName(m.name) || `param_${i + 1}`;
+    const u = unitOf(m);
+    const s = summary?.rows[i];
+    lines.push(`  ${key}:`);
+    lines.push(`    display: ${yamlStr(m.name)}`);
+    lines.push(`    description: ${yamlStr(describe(m))}`);
+    if (u) lines.push(`    unit: ${yamlStr(u)}`);
+    lines.push(`    latchworks:`);
+    lines.push(`      analysis: ${m.analysis}`);
+    lines.push(`      kind: ${m.kind}`);
+    if (m.signal) lines.push(`      signal: ${yamlStr(m.signal)}`);
+    if (m.reference) lines.push(`      reference: ${yamlStr(m.reference)}`);
+    if (m.at !== undefined) lines.push(`      at: ${m.at}`);
+    if (m.from !== undefined) lines.push(`      from: ${m.from}`);
+    if (m.to !== undefined) lines.push(`      to: ${m.to}`);
+    if (m.expr) lines.push(`      expr: ${yamlStr(m.expr)}`);
+    if (m.min !== undefined || m.max !== undefined || m.target !== undefined) {
+      lines.push(`    spec:`);
+      if (m.min !== undefined) lines.push(`      minimum: { value: ${m.min} }`);
+      if (m.target !== undefined) lines.push(`      typical: { value: ${m.target} }`);
+      if (m.max !== undefined) lines.push(`      maximum: { value: ${m.max} }`);
+    }
+    if (s && s.n > 0) {
+      lines.push(`    results:`);
+      if (s.typ !== null) lines.push(`      typical: ${s.typ}`);
+      if (s.min !== null) lines.push(`      minimum: ${s.min}`);
+      if (s.max !== null) lines.push(`      maximum: ${s.max}`);
+      if (s.cpk !== null) lines.push(`      cpk: ${Number(s.cpk.toPrecision(4))}`);
+      lines.push(`      status: ${s.status}`);
+    }
+  }
+  return lines.join("\n") + "\n";
+}
+
+const unquoteYaml = (s: string) => {
+  const t = s.trim();
+  if ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'"))) {
+    try {
+      return t.startsWith('"') ? JSON.parse(t) : t.slice(1, -1);
+    } catch {
+      return t.slice(1, -1);
+    }
+  }
+  return t;
+};
+
+/**
+ * Imports parameter definitions & limits from a CACE YAML file (both Latchworks-exported
+ * CACE files and standard CACE v2 datasheets) into Latchworks measurements and matrix hints.
+ */
+export function fromCaceYaml(text: string): { measurements: Measurement[]; matrix?: Partial<SpecMatrix> } {
+  const lines = text.split(/\r?\n/);
+  const measurements: Measurement[] = [];
+  const matrix: Partial<SpecMatrix> = {};
+
+  let section: "root" | "conditions" | "parameters" = "root";
+  let condKey = "";
+  let cur: Partial<Measurement> & { _key?: string } | null = null;
+  let sub: "" | "spec" | "latchworks" = "";
+
+  const flush = () => {
+    if (!cur) return;
+    const analysis = (cur.analysis ?? "tran") as Measurement["analysis"];
+    const kind = cur.kind && kindOf(cur.kind) ? cur.kind : analysis === "ac" || analysis === "stb" ? "gain" : analysis === "op" ? "op" : "max";
+    measurements.push({
+      id: uid("m"),
+      name: cur.name || cur._key || "Imported spec",
+      analysis,
+      kind,
+      ...(cur.signal ? { signal: cur.signal } : {}),
+      ...(cur.reference ? { reference: cur.reference } : {}),
+      ...(cur.at !== undefined ? { at: cur.at } : {}),
+      ...(cur.from !== undefined ? { from: cur.from } : {}),
+      ...(cur.to !== undefined ? { to: cur.to } : {}),
+      ...(cur.expr ? { expr: cur.expr } : {}),
+      ...(cur.unit ? { unit: cur.unit } : {}),
+      ...(cur.min !== undefined ? { min: cur.min } : {}),
+      ...(cur.max !== undefined ? { max: cur.max } : {}),
+      ...(cur.target !== undefined ? { target: cur.target } : {}),
+    });
+    cur = null;
+    sub = "";
+  };
+
+  for (const raw of lines) {
+    if (!raw.trim() || raw.trim().startsWith("#")) continue;
+    const indent = raw.search(/\S/);
+    const trimmed = raw.trim();
+
+    if (indent === 0) {
+      flush();
+      if (trimmed.startsWith("default_conditions:")) section = "conditions";
+      else if (trimmed.startsWith("parameters:") || trimmed.startsWith("electrical_parameters:")) section = "parameters";
+      else section = "root";
+      condKey = "";
+      continue;
+    }
+
+    if (section === "conditions") {
+      if (indent === 2 && trimmed.endsWith(":")) {
+        condKey = trimmed.slice(0, -1).toLowerCase();
+      } else if (indent >= 4 && trimmed.startsWith("enumerate:")) {
+        const arr = /\[([^\]]*)\]/.exec(trimmed)?.[1];
+        if (arr) {
+          const items = arr.split(",").map((x) => unquoteYaml(x)).filter(Boolean);
+          if (condKey === "corner") matrix.corners = items;
+          if (condKey === "temperature") {
+            const nums = items.map(Number).filter(Number.isFinite);
+            if (nums.length) matrix.temperatures = nums;
+          }
+        }
+      }
+      continue;
+    }
+
+    if (section === "parameters") {
+      if (indent === 2 && trimmed.endsWith(":")) {
+        flush();
+        cur = { _key: trimmed.slice(0, -1) };
+        continue;
+      }
+      if (!cur) continue;
+      if (indent === 4) {
+        sub = "";
+        const m = /^([A-Za-z0-9_]+)\s*:\s*(.*)$/.exec(trimmed);
+        if (!m) continue;
+        const [, k, val] = m;
+        if (k === "display" && val) cur.name = unquoteYaml(val);
+        else if (k === "unit" && val) cur.unit = unquoteYaml(val);
+        else if (k === "spec") sub = "spec";
+        else if (k === "latchworks") sub = "latchworks";
+      } else if (indent >= 6) {
+        const m = /^([A-Za-z0-9_]+)\s*:\s*(.*)$/.exec(trimmed);
+        if (!m) continue;
+        const [, k, val] = m;
+        if (sub === "spec") {
+          const numMatch = /value\s*:\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)/.exec(val);
+          const num = numMatch ? Number(numMatch[1]) : Number(val);
+          if (Number.isFinite(num)) {
+            if (k === "minimum") cur.min = num;
+            else if (k === "maximum") cur.max = num;
+            else if (k === "typical") cur.target = num;
+          }
+        } else if (sub === "latchworks") {
+          const s = unquoteYaml(val);
+          if (k === "analysis" && ["tran", "dc", "ac", "noise", "op", "stb", "sp"].includes(s)) cur.analysis = s as Measurement["analysis"];
+          else if (k === "kind") cur.kind = s;
+          else if (k === "signal") cur.signal = s;
+          else if (k === "reference") cur.reference = s;
+          else if (k === "expr") cur.expr = s;
+          else if (k === "at" && Number.isFinite(Number(s))) cur.at = Number(s);
+          else if (k === "from" && Number.isFinite(Number(s))) cur.from = Number(s);
+          else if (k === "to" && Number.isFinite(Number(s))) cur.to = Number(s);
+        }
+      }
+    }
+  }
+  flush();
+  return { measurements, ...(Object.keys(matrix).length ? { matrix } : {}) };
 }

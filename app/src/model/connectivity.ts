@@ -1,7 +1,8 @@
 // Works out the nets of a cell from its geometry: which pins and wires touch.
 
+import { expandBusExpr } from "../../../core/bus.ts";
 import { partPins, supplyNetName, type Env } from "./symbols.ts";
-import { cleanName, type Cell, type Part } from "./types.ts";
+import { cleanNetName, type Cell, type Part } from "./types.ts";
 
 export interface NetPin {
   part: Part;
@@ -17,6 +18,12 @@ export interface Net {
   isGround: boolean;
   /** Key of the PDK supply, if a VDD symbol sits on this net. */
   supply: string | null;
+  /** Bus width (1 for scalar nets, >1 for buses like data[7:0]). */
+  width: number;
+  /** Expanded scalar bit names (e.g. ["data[1]", "data[0]"]). */
+  bits: string[];
+  /** True when a no-connect (×) marker is placed on this net. */
+  noConnect: boolean;
   pins: NetPin[];
   wires: string[];
   /** Different names that ended up on the same net (a short or a naming clash). */
@@ -117,14 +124,25 @@ export function connectivity(cell: Cell, env: Env): Connectivity {
     wiresAt(px, py, (w) => union(node(px, py), node(w.x1, w.y1)));
   }
 
+  // Explicit ground pins (e.g. a block pin named "vss" with dir="ground") stay as local port
+  // nets instead of forcing the net to global node 0.
+  const explicitGroundPins = new Set(
+    cell.parts
+      .filter((p) => p.kind === "pin" && p.dir === "ground" && p.name)
+      .map((p) => cleanNetName(p.name)),
+  );
+
   // Names: same name means same net, even when not drawn connected.
   const nameOf = (p: NetPin): { name: string; ground?: boolean; supply?: string } | null => {
     if (p.part.kind === "gnd") return { name: "0", ground: true };
     if (p.part.kind === "vdd") return { name: supplyNetName(p.part.supply, env.pdk), supply: p.part.supply ?? env.pdk.defaultSupply };
     if (p.part.kind === "pin" || p.part.kind === "label") {
-      const n = cleanName(p.part.name);
+      const n = cleanNetName(p.part.name);
       if (!n) return null;
-      if (n === "gnd" || n === "0" || n === "vss") return { name: "0", ground: true };
+      if (p.part.kind === "pin" && (p.part.dir === "power" || p.part.dir === "ground")) {
+        return { name: n };
+      }
+      if ((n === "gnd" || n === "0" || n === "vss") && !explicitGroundPins.has(n)) return { name: "0", ground: true };
       return { name: n };
     }
     return null;
@@ -144,7 +162,7 @@ export function connectivity(cell: Cell, env: Env): Connectivity {
     const r = find(k);
     let net = groups.get(r);
     if (!net) {
-      net = { name: "", named: false, isGround: false, supply: null, pins: [], wires: [], clashes: [] };
+      net = { name: "", named: false, isGround: false, supply: null, width: 1, bits: [], noConnect: false, pins: [], wires: [], clashes: [] };
       groups.set(r, net);
     }
     return net;
@@ -154,6 +172,7 @@ export function connectivity(cell: Cell, env: Env): Connectivity {
   for (const p of pins) {
     const net = netAt(node(p.x, p.y));
     net.pins.push(p);
+    if (p.part.kind === "noconn") net.noConnect = true;
     byPin.set(`${p.part.id}.${p.pin}`, net);
   }
   for (const w of cell.wires) {
@@ -197,6 +216,16 @@ export function connectivity(cell: Cell, env: Env): Connectivity {
     while (used.has(`n${i}`)) i++;
     net.name = `n${i}`;
     used.add(net.name);
+  }
+  for (const net of nets) {
+    try {
+      const bits = net.isGround ? ["0"] : expandBusExpr(net.name);
+      net.bits = bits.length ? bits : [net.name];
+      net.width = net.bits.length;
+    } catch {
+      net.bits = [net.name];
+      net.width = 1;
+    }
   }
 
   const pinAt = new Set(pins.map((p) => node(p.x, p.y)));

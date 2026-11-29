@@ -9,9 +9,9 @@ import { resolveValue } from "../../../core/netlist.ts";
 import { sweepValues, toAnalyses } from "./analyses.ts";
 import { connectivity } from "./connectivity.ts";
 import { usedCells } from "./circuit.ts";
-import type { PdkDevice } from "../../../core/pdk.ts";
-import { cellPorts, localPins, PASSIVE_DEFAULT, supplyNetName, type Env } from "./symbols.ts";
-import { isPassive, isSource, type Cell, type Part, type Wave } from "./types.ts";
+import type { Pdk, PdkDevice } from "../../../core/pdk.ts";
+import { cellPorts, localPins, partPins, PASSIVE_DEFAULT, supplyNetName, type Env } from "./symbols.ts";
+import { defaultSim, isPassive, isSource, snap, uid, type Cell, type Part, type Project, type Wave, type Wire } from "./types.ts";
 
 const HEADER = "v {xschem version=3.4.5 file_version=1.2}\nG {}\nK {}\nV {}\nS {}\nE {}\n";
 const SCALE = 3;
@@ -91,10 +91,12 @@ export function xschemAnalyses(cell: Cell, env: Env): { lines: string[]; notExpo
   if (opts.length) lines.push(`.options ${opts.map(([k, v]) => `${k}=${typeof v === "number" ? fmt(v) : v}`).join(" ")}`);
   for (const a of analyses) {
     if (a.type === "op") lines.push(".op");
-    else if (a.type === "tran") lines.push(`.tran ${fmt(a.step)} ${fmt(a.stop)}${a.maxStep ? ` 0 ${fmt(a.maxStep)}` : ""}`);
+    else if (a.type === "tran") lines.push(`.tran ${fmt(a.step)} ${fmt(a.stop)}${a.maxStep ? ` 0 ${fmt(a.maxStep)}` : a.uic ? " 0" : ""}${a.uic ? " uic" : ""}`);
     else if (a.type === "dc") lines.push(`.dc ${range(a)}${a.second ? ` ${range(a.second)}` : ""}`);
     else if (a.type === "ac") lines.push(`.ac ${frequency(a)}`);
     else if (a.type === "noise") lines.push(`.noise v(${net(a.output)}) ${xsSource(a.input)} ${frequency(a)}`);
+    else if (a.type === "sp") lines.push(`.sp ${frequency(a)}${a.doNoise ? " 1" : " 0"}`);
+    else if (a.type === "stb") notExported.push("loop stability analysis (Tian two-pass)");
   }
   if (sim.sweep?.on) {
     const s = sim.sweep;
@@ -148,7 +150,10 @@ function cellSch(cell: Cell, env: Env, top: boolean): string {
       out.push(`C {devices/${XS_IDEAL[kind]}.sym} ${x} ${y} 0 0 {name=${part.name} value=${fmt(part.value ?? PASSIVE_DEFAULT[kind])} m=1}`);
       for (const [pin, [px, py]] of Object.entries(TWO_PIN)) label(x + px, y + py, netOf(part, pin));
     } else if (part.kind === "pin" && part.name) {
-      out.push(`C {devices/${part.dir === "out" ? "opin" : "ipin"}.sym} ${x} ${y} 0 0 {name=p${++n} lab=${part.name}}`);
+      const sym = part.dir === "out" ? "opin" : part.dir === "inout" ? "iopin" : "ipin";
+      out.push(`C {devices/${sym}.sym} ${x} ${y} 0 0 {name=p${++n} lab=${part.name}}`);
+    } else if (part.kind === "noconn") {
+      out.push(`C {devices/noconn.sym} ${x} ${y} 0 0 {name=nc${++n}}`);
     } else if (part.kind === "block") {
       const child = project.cells.find((c) => c.id === part.cell);
       if (!child) continue;
@@ -213,4 +218,419 @@ export function exportXschem(top: Cell, env: Env): Record<string, string> {
   files[`${top.name}.sch`] = cellSch(top, env, true);
   if (cellPorts(top).length) files[`${top.name}.sym`] = cellSym(top, env);
   return files;
+}
+
+// ---------- Xschem (.sch / .sym) Importer ----------
+
+export interface XschemImportResult {
+  cells: Cell[];
+  /** Non-fatal notes (e.g. unrecognized symbols skipped). */
+  warnings: string[];
+}
+
+/** Parses a numeric literal with optional SPICE SI suffix (`1.8`, `10k`, `500n`, `2u`, `1meg`). */
+function parseSpiceNum(raw: string | undefined): number | null {
+  if (!raw) return null;
+  const s = raw.trim().replace(/^["']|["']$/g, "");
+  const m = /^([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)\s*(t|g|meg|k|m|u|µ|n|p|f|a)?[a-z]*$/i.exec(s);
+  if (!m) return null;
+  const n = Number(m[1]);
+  if (!Number.isFinite(n)) return null;
+  const mult: Record<string, number> = {
+    t: 1e12, g: 1e9, meg: 1e6, k: 1e3, m: 1e-3, u: 1e-6, "µ": 1e-6, n: 1e-9, p: 1e-12, f: 1e-15, a: 1e-18,
+  };
+  return m[2] ? n * (mult[m[2].toLowerCase()] ?? 1) : n;
+}
+
+/** Parses an xschem brace-delimited attribute block `{name=M1 W=1u L=0.15u ...}` into key/value pairs. */
+function parseXschemAttrs(block: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  let i = 0;
+  const len = block.length;
+  while (i < len) {
+    while (i < len && /\s/.test(block[i])) i++;
+    if (i >= len) break;
+    const eq = block.indexOf("=", i);
+    if (eq < 0) break;
+    const key = block.slice(i, eq).trim();
+    i = eq + 1;
+    let val = "";
+    if (block[i] === '"') {
+      i++;
+      while (i < len && block[i] !== '"') {
+        if (block[i] === "\\" && i + 1 < len) {
+          i++;
+          val += block[i] === "n" ? "\n" : block[i];
+        } else {
+          val += block[i];
+        }
+        i++;
+      }
+      if (block[i] === '"') i++;
+    } else {
+      const start = i;
+      while (i < len && !/\s/.test(block[i])) i++;
+      val = block.slice(start, i);
+    }
+    if (key) out[key] = val;
+  }
+  return out;
+}
+
+/** Extracts top-level xschem records (`C {...} x y rot flip {...}`, `N x1 y1 x2 y2 {...}`). */
+function parseXschemRecords(text: string): {
+  components: { sym: string; x: number; y: number; rot: number; flip: boolean; attrs: Record<string, string> }[];
+  wires: { x1: number; y1: number; x2: number; y2: number; attrs: Record<string, string> }[];
+} {
+  const components: { sym: string; x: number; y: number; rot: number; flip: boolean; attrs: Record<string, string> }[] = [];
+  const wires: { x1: number; y1: number; x2: number; y2: number; attrs: Record<string, string> }[] = [];
+  let i = 0;
+  const len = text.length;
+
+  const readBraced = (): string => {
+    while (i < len && text[i] !== "{") i++;
+    if (i >= len) return "";
+    i++; // skip '{'
+    let depth = 1;
+    const start = i;
+    while (i < len && depth > 0) {
+      if (text[i] === "\\" && i + 1 < len) {
+        i += 2;
+        continue;
+      }
+      if (text[i] === "{") depth++;
+      else if (text[i] === "}") depth--;
+      if (depth > 0) i++;
+    }
+    const content = text.slice(start, i);
+    if (i < len && text[i] === "}") i++;
+    return content;
+  };
+
+  while (i < len) {
+    // Advance to start of line
+    while (i < len && (text[i] === " " || text[i] === "\t" || text[i] === "\r" || text[i] === "\n")) i++;
+    if (i >= len) break;
+    const ch = text[i];
+    if (ch === "C" && /\s/.test(text[i + 1] ?? "")) {
+      i += 2;
+      const sym = readBraced().trim();
+      const restStart = i;
+      const braceIdx = text.indexOf("{", i);
+      const nums = text.slice(restStart, braceIdx >= 0 ? braceIdx : len).trim().split(/\s+/).map(Number);
+      i = braceIdx >= 0 ? braceIdx : len;
+      const attrs = parseXschemAttrs(readBraced());
+      if (nums.length >= 4 && nums.every(Number.isFinite)) {
+        components.push({ sym, x: nums[0], y: nums[1], rot: ((nums[2] % 4) + 4) % 4, flip: nums[3] !== 0, attrs });
+      }
+    } else if (ch === "N" && /\s/.test(text[i + 1] ?? "")) {
+      i += 2;
+      const braceIdx = text.indexOf("{", i);
+      const nlIdx = text.indexOf("\n", i);
+      const endNums = braceIdx >= 0 && (nlIdx < 0 || braceIdx < nlIdx) ? braceIdx : nlIdx >= 0 ? nlIdx : len;
+      const nums = text.slice(i, endNums).trim().split(/\s+/).map(Number);
+      i = endNums;
+      const attrs = text[i] === "{" ? parseXschemAttrs(readBraced()) : {};
+      if (nums.length >= 4 && nums.every(Number.isFinite)) {
+        wires.push({ x1: nums[0], y1: nums[1], x2: nums[2], y2: nums[3], attrs });
+      }
+    } else {
+      // Skip to end of record/line (respecting balanced braces)
+      while (i < len && text[i] !== "\n") {
+        if (text[i] === "{") readBraced();
+        else i++;
+      }
+    }
+  }
+  return { components, wires };
+}
+
+/** Transforms a local xschem pin coordinate by xschem's (rot, flip). */
+function xsPinWorld(cx: number, cy: number, px: number, py: number, rot: number, flip: boolean): [number, number] {
+  let x = flip ? -px : px;
+  let y = py;
+  for (let r = 0; r < rot; r++) [x, y] = [-y, x];
+  return [cx + x, cy + y];
+}
+
+/** Parses an xschem vsource/isource `value=...` string into Latchworks Wave + optional AC. */
+function parseXschemSourceValue(raw: string | undefined): { wave: Wave; ac?: { mag: number; phase: number } } {
+  const s = (raw ?? "0").trim();
+  let ac: { mag: number; phase: number } | undefined;
+  const acm = /\bac\s+([^\s)]+)(?:\s+([^\s)]+))?/i.exec(s);
+  if (acm) {
+    const mag = parseSpiceNum(acm[1]);
+    const phase = parseSpiceNum(acm[2]) ?? 0;
+    if (mag !== null && mag !== 0) ac = { mag, phase };
+  }
+  const pm = /\bpulse\s*\(([^)]+)\)/i.exec(s);
+  if (pm) {
+    const a = pm[1].trim().split(/[\s,]+/).map((t) => parseSpiceNum(t) ?? 0);
+    return {
+      wave: {
+        type: "pulse",
+        v1: a[0] ?? 0,
+        v2: a[1] ?? 1.8,
+        delay: a[2] ?? 0,
+        rise: a[3] ?? 100e-12,
+        fall: a[4] ?? 100e-12,
+        width: a[5] ?? 5e-9,
+        period: a[6] ?? 10e-9,
+      },
+      ...(ac ? { ac } : {}),
+    };
+  }
+  const sm = /\bsin\s*\(([^)]+)\)/i.exec(s);
+  if (sm) {
+    const a = sm[1].trim().split(/[\s,]+/).map((t) => parseSpiceNum(t) ?? 0);
+    return {
+      wave: {
+        type: "sine",
+        offset: a[0] ?? 0,
+        amplitude: a[1] ?? 0.5,
+        freq: a[2] ?? 1e6,
+        delay: a[3] ?? 0,
+        damping: a[4] ?? 0,
+        phase: a[5] ?? 0,
+      },
+      ...(ac ? { ac } : {}),
+    };
+  }
+  const pwlm = /\bpwl\s*\(([^)]+)\)/i.exec(s);
+  if (pwlm) {
+    const nums = pwlm[1].trim().split(/[\s,]+/).map((t) => parseSpiceNum(t) ?? 0);
+    const points: [number, number][] = [];
+    for (let k = 0; k + 1 < nums.length; k += 2) points.push([nums[k], nums[k + 1]]);
+    return { wave: { type: "pwl", points: points.length ? points : [[0, 0]] }, ...(ac ? { ac } : {}) };
+  }
+  const dcm = /\bdc\s+([^\s]+)/i.exec(s);
+  const v = parseSpiceNum(dcm ? dcm[1] : s.split(/\s+/)[0]) ?? 0;
+  return { wave: { type: "dc", v }, ...(ac ? { ac } : {}) };
+}
+
+/**
+ * Imports one or more xschem `.sch` (and optional `.sym`) files into Latchworks cells.
+ * Recognizes PDK devices from `pdk.xschem.devices`, ideal passives/sources, pins, net labels,
+ * wires, `.param`/simulation commands, and hierarchical sub-schematics.
+ */
+export function importXschem(files: Record<string, string>, pdk: Pdk): XschemImportResult {
+  const warnings: string[] = [];
+  const schEntries = Object.entries(files).filter(([k]) => k.toLowerCase().endsWith(".sch"));
+  if (schEntries.length === 0) throw new Error("No .sch files found to import.");
+
+  const baseOf = (path: string) => path.replace(/\\/g, "/").split("/").pop()!.replace(/\.(sch|sym)$/i, "");
+
+  // Index PDK xschem symbols -> device id (both exact path and basename).
+  const devBySym = new Map<string, { dev: PdkDevice; pins?: Record<string, [number, number]> }>();
+  for (const [devId, map] of Object.entries(pdk.xschem?.devices ?? {})) {
+    const dev = pdk.devices.find((d) => d.id === devId);
+    if (!dev) continue;
+    devBySym.set(map.symbol.toLowerCase(), { dev, pins: map.pins });
+    devBySym.set(baseOf(map.symbol).toLowerCase(), { dev, pins: map.pins });
+  }
+
+  // First pass: create stub Cell objects so hierarchical blocks can reference child cell ids.
+  const cellByBase = new Map<string, Cell>();
+  for (const [fname] of schEntries) {
+    const name = baseOf(fname);
+    cellByBase.set(name.toLowerCase(), { id: uid("c"), name, parts: [], wires: [], sim: defaultSim() });
+  }
+
+  // Second pass: populate each cell's parts, wires, and simulation settings.
+  const tempProject: Project = {
+    format: "latchworks.project/0",
+    name: "imported",
+    pdk: { id: pdk.id, version: pdk.version },
+    corner: pdk.simulator.ngspice.defaultCorner,
+    cells: [...cellByBase.values()],
+  };
+  const tempEnv: Env = { pdk, project: tempProject };
+
+  // Parse .sym files to know pin positions of hierarchical blocks when importing label-wired schematics.
+  const symPinMap = new Map<string, Record<string, [number, number]>>();
+  for (const [fname, content] of Object.entries(files)) {
+    if (!fname.toLowerCase().endsWith(".sym")) continue;
+    const pins: Record<string, [number, number]> = {};
+    for (const line of content.split(/\r?\n/)) {
+      const m = /^B\s+5\s+([-+]?\d+(?:\.\d+)?)\s+([-+]?\d+(?:\.\d+)?)\s+([-+]?\d+(?:\.\d+)?)\s+([-+]?\d+(?:\.\d+)?)\s+\{([^}]*)\}/.exec(line.trim());
+      if (!m) continue;
+      const attrs = parseXschemAttrs(m[5]);
+      if (attrs.name) pins[attrs.name] = [(Number(m[1]) + Number(m[3])) / 2, (Number(m[2]) + Number(m[4])) / 2];
+    }
+    symPinMap.set(baseOf(fname).toLowerCase(), pins);
+  }
+
+  // Order: parse cells that do NOT instantiate others first (or simply resolve pins after all parts placed).
+  const deferredPinLabels: { cell: Cell; part: Part; xsPinsMap: Record<string, [number, number]>; cx: number; cy: number; rot: number; flip: boolean }[] = [];
+  const rawLabelsByCell = new Map<Cell, { x: number; y: number; lab: string; used: boolean }[]>();
+
+  for (const [fname, content] of schEntries) {
+    const cell = cellByBase.get(baseOf(fname).toLowerCase())!;
+    const { components, wires: xsWires } = parseXschemRecords(content);
+    const hasWires = xsWires.length > 0;
+    // When importing a label-only xschem export (SCALE=3), divide by 3; for hand-drawn xschem with wires, scale 1:1 snapped to 10.
+    const posScale = hasWires ? 1 : 1 / SCALE;
+    const toLw = (v: number) => snap(v * posScale);
+
+    const labels: { x: number; y: number; lab: string; used: boolean }[] = [];
+    rawLabelsByCell.set(cell, labels);
+    const parts: Part[] = [];
+    const wires: Wire[] = xsWires.map((w) => ({ id: uid("w"), x1: toLw(w.x1), y1: toLw(w.y1), x2: toLw(w.x2), y2: toLw(w.y2) }));
+    const params: Record<string, string> = {};
+
+    for (const comp of components) {
+      const symLow = comp.sym.toLowerCase();
+      const symBase = baseOf(comp.sym).toLowerCase();
+      const lx = toLw(comp.x);
+      const ly = toLw(comp.y);
+      const rot = (comp.rot % 4) as 0 | 1 | 2 | 3;
+      const flip = comp.flip;
+      const name = comp.attrs.name ?? "";
+
+      if (symBase === "lab_pin" || symBase === "lab_wire") {
+        const lab = (comp.attrs.lab ?? "").trim();
+        if (lab) labels.push({ x: comp.x, y: comp.y, lab, used: false });
+        continue;
+      }
+      if (symBase === "gnd") {
+        parts.push({ id: uid("p"), kind: "gnd", x: lx, y: ly, rot, flip, name: "" });
+        continue;
+      }
+      if (symBase === "vdd") {
+        parts.push({ id: uid("p"), kind: "vdd", x: lx, y: ly, rot, flip, name: "", supply: pdk.defaultSupply });
+        continue;
+      }
+      if (symBase === "noconn") {
+        parts.push({ id: uid("p"), kind: "noconn", x: lx, y: ly, rot, flip, name: "" });
+        continue;
+      }
+      if (symBase === "ipin" || symBase === "opin" || symBase === "iopin") {
+        const lab = (comp.attrs.lab ?? name) || "p";
+        const dir = symBase === "opin" ? "out" : symBase === "iopin" ? "inout" : "in";
+        parts.push({ id: uid("p"), kind: "pin", x: lx, y: ly, rot, flip, name: lab, dir });
+        continue;
+      }
+      if (symBase === "code" || symBase === "code_shown" || symBase === "ngspice_get_value") {
+        const code = comp.attrs.value ?? "";
+        for (const rawLine of code.split(/\r?\n/)) {
+          const line = rawLine.trim();
+          const tr = /^\.tran\s+(\S+)\s+(\S+)/i.exec(line);
+          if (tr) {
+            const step = parseSpiceNum(tr[1]);
+            const stop = parseSpiceNum(tr[2]);
+            if (step && stop) {
+              cell.sim.tran = true;
+              cell.sim.step = step;
+              cell.sim.stop = stop;
+            }
+          }
+          if (/^\.op\b/i.test(line)) cell.sim.op = true;
+          const tm = /^\.temp\s+(\S+)/i.exec(line);
+          if (tm) {
+            const tv = parseSpiceNum(tm[1]);
+            if (tv !== null) cell.sim.temperature = tv;
+          }
+          const pm = /^\.param\s+(.+)$/i.exec(line);
+          if (pm) {
+            for (const pair of pm[1].trim().split(/\s+/)) {
+              const eq = pair.indexOf("=");
+              if (eq > 0) params[pair.slice(0, eq)] = pair.slice(eq + 1);
+            }
+          }
+        }
+        continue;
+      }
+      if (symBase === "vsource" || symBase === "isource") {
+        const { wave, ac } = parseXschemSourceValue(comp.attrs.value);
+        const part: Part = {
+          id: uid("p"),
+          kind: symBase,
+          x: lx,
+          y: ly,
+          rot,
+          flip,
+          name: name || (symBase === "vsource" ? "V1" : "I1"),
+          wave,
+          ...(ac ? { ac } : {}),
+        };
+        parts.push(part);
+        deferredPinLabels.push({ cell, part, xsPinsMap: TWO_PIN, cx: comp.x, cy: comp.y, rot, flip });
+        continue;
+      }
+      if (symBase === "res" || symBase === "capa" || symBase === "cap" || symBase === "ind") {
+        const kind = symBase === "res" ? "res" : symBase === "ind" ? "ind" : "cap";
+        const val = parseSpiceNum(comp.attrs.value) ?? PASSIVE_DEFAULT[kind];
+        const part: Part = { id: uid("p"), kind, x: lx, y: ly, rot, flip, name: name || kind[0].toUpperCase() + "1", value: val };
+        parts.push(part);
+        deferredPinLabels.push({ cell, part, xsPinsMap: TWO_PIN, cx: comp.x, cy: comp.y, rot, flip });
+        continue;
+      }
+      const pdkMatch = devBySym.get(symLow) ?? devBySym.get(symBase);
+      if (pdkMatch) {
+        const { dev, pins: xsOverride } = pdkMatch;
+        const devParams: Record<string, number> = {};
+        // Map common xschem attribute names (W, L, nf, mult, m, Nx, le) onto PDK device params.
+        const attrLower: Record<string, string> = {};
+        for (const [k, v] of Object.entries(comp.attrs)) attrLower[k.toLowerCase()] = v;
+        for (const [pk, def] of Object.entries(dev.params)) {
+          const rawVal = attrLower[pk.toLowerCase()] ?? (pk === "m" ? attrLower.mult : undefined);
+          let num = parseSpiceNum(rawVal);
+          if (num !== null) {
+            // Convert metres -> µm when the PDK parameter unit is "um" and value looks like metres (< 1e-3) or came with "u" suffix.
+            if (def.unit === "um" && rawVal && /[unpf]$/i.test(rawVal.trim())) num *= 1e6;
+            devParams[pk] = num;
+          } else {
+            devParams[pk] = def.default;
+          }
+        }
+        const part: Part = { id: uid("p"), kind: "device", device: dev.id, x: lx, y: ly, rot, flip, name: name || "M1", params: devParams };
+        parts.push(part);
+        deferredPinLabels.push({ cell, part, xsPinsMap: xsPins(dev, xsOverride), cx: comp.x, cy: comp.y, rot, flip });
+        continue;
+      }
+      const childCell = cellByBase.get(symBase);
+      if (childCell && childCell !== cell) {
+        const part: Part = { id: uid("p"), kind: "block", cell: childCell.id, x: lx, y: ly, rot, flip, name: name || "X1" };
+        parts.push(part);
+        const symPins = symPinMap.get(symBase);
+        if (symPins) deferredPinLabels.push({ cell, part, xsPinsMap: symPins, cx: comp.x, cy: comp.y, rot, flip });
+        continue;
+      }
+      warnings.push(`${cell.name}: skipped unrecognized xschem symbol "${comp.sym}" (${name || "unnamed"})`);
+    }
+
+    cell.parts = parts;
+    cell.wires = wires;
+    if (Object.keys(params).length) cell.params = params;
+  }
+
+  // Third pass: attach xschem lab_pin labels sitting on xschem component pins directly onto the corresponding Latchworks pins!
+  for (const item of deferredPinLabels) {
+    const labels = rawLabelsByCell.get(item.cell) ?? [];
+    const lwPins = partPins(item.part, tempEnv);
+    for (const [pinName, [px, py]] of Object.entries(item.xsPinsMap)) {
+      const [wx, wy] = xsPinWorld(item.cx, item.cy, px, py, item.rot, item.flip);
+      const hit = labels.find((l) => Math.hypot(l.x - wx, l.y - wy) <= 6);
+      if (!hit) continue;
+      hit.used = true;
+      const lwPin = lwPins.find((p) => p.name.toLowerCase() === pinName.toLowerCase());
+      if (!lwPin) continue;
+      const lab = hit.lab;
+      if (lab.toUpperCase() === "GND" || lab === "0") {
+        item.cell.parts.push({ id: uid("p"), kind: "gnd", x: lwPin.x, y: lwPin.y, rot: 0, flip: false, name: "" });
+      } else {
+        item.cell.parts.push({ id: uid("p"), kind: "label", x: lwPin.x, y: lwPin.y, rot: 0, flip: false, name: lab });
+      }
+    }
+  }
+  // Any remaining standalone labels (e.g. attached to drawn wires) keep their scaled positions.
+  for (const [cell, labels] of rawLabelsByCell.entries()) {
+    const posScale = cell.wires.length > 0 ? 1 : 1 / SCALE;
+    for (const l of labels) {
+      if (l.used) continue;
+      cell.parts.push({ id: uid("p"), kind: "label", x: snap(l.x * posScale), y: snap(l.y * posScale), rot: 0, flip: false, name: l.lab });
+    }
+  }
+
+  return { cells: [...cellByBase.values()], warnings };
 }

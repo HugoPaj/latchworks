@@ -1,0 +1,111 @@
+// Optional bridge to native physical-design tools (Node / CLI / Tauri sidecar only).
+// Latchworks never needs these: DRC, LVS, PEX and the RTL-to-GDS flow all have built-in,
+// zero-Docker engines. When a tool is on PATH it can be offered as a sign-off cross-check.
+// Do not import this module from browser code: it uses node:child_process.
+
+import { spawnSync } from "node:child_process";
+import { existsSync, statSync } from "node:fs";
+import { delimiter, join } from "node:path";
+
+export type PhysicalTool = "klayout" | "netgen" | "magic" | "yosys" | "openroad";
+
+export interface ToolInfo {
+  name: PhysicalTool;
+  available: boolean;
+  version: string | null;
+  path: string | null;
+  /** What Latchworks would use it for. */
+  role: string;
+}
+
+const TOOLS: Record<PhysicalTool, { args: string[]; role: string; env: string }> = {
+  klayout: { args: ["-v"], role: "DRC / layout viewing", env: "LATCHWORKS_KLAYOUT" },
+  netgen: { args: ["-batch", "quit"], role: "LVS", env: "LATCHWORKS_NETGEN" },
+  magic: { args: ["--version"], role: "DRC / PEX", env: "LATCHWORKS_MAGIC" },
+  yosys: { args: ["-V"], role: "Synthesis", env: "LATCHWORKS_YOSYS" },
+  openroad: { args: ["-version"], role: "Place and route", env: "LATCHWORKS_OPENROAD" },
+};
+
+export const PHYSICAL_TOOLS = Object.keys(TOOLS) as PhysicalTool[];
+
+/** Finds an executable on PATH (with Windows extensions). */
+export function which(name: string, path = process.env.PATH ?? ""): string | null {
+  const exts = process.platform === "win32" ? (process.env.PATHEXT ?? ".EXE;.CMD;.BAT").split(";") : [""];
+  for (const dir of path.split(delimiter)) {
+    if (!dir) continue;
+    for (const ext of exts) {
+      const full = join(dir, name + ext.toLowerCase());
+      const fullUpper = join(dir, name + ext);
+      for (const f of [full, fullUpper]) {
+        try {
+          if (existsSync(f) && statSync(f).isFile()) return f;
+        } catch {}
+      }
+    }
+  }
+  return null;
+}
+
+/** Detects one tool: its path (PATH or LATCHWORKS_<TOOL>) and version. Never throws. */
+export function detectTool(name: PhysicalTool, opts: { timeoutMs?: number; path?: string } = {}): ToolInfo {
+  const def = TOOLS[name];
+  const fromEnv = process.env[def.env];
+  const path = fromEnv && existsSync(fromEnv) ? fromEnv : which(name, opts.path);
+  if (!path) return { name, available: false, version: null, path: null, role: def.role };
+  let version: string | null = null;
+  try {
+    const r = spawnSync(path, def.args, { encoding: "utf8", timeout: opts.timeoutMs ?? 5000, windowsHide: true, input: "" });
+    const text = `${r.stdout ?? ""}\n${r.stderr ?? ""}`;
+    const m = /(\d+\.\d+(?:\.\d+)?(?:[-+.][\w.]+)?)/.exec(text);
+    version = m ? m[1] : text.trim().split("\n")[0]?.slice(0, 80) || null;
+    if (r.error) return { name, available: false, version: null, path, role: def.role };
+  } catch {
+    return { name, available: false, version: null, path, role: def.role };
+  }
+  return { name, available: true, version, path, role: def.role };
+}
+
+/** Detects every supported tool. */
+export function detectPhysicalTools(opts: { timeoutMs?: number; path?: string } = {}): Record<PhysicalTool, ToolInfo> {
+  return Object.fromEntries(PHYSICAL_TOOLS.map((t) => [t, detectTool(t, opts)])) as Record<PhysicalTool, ToolInfo>;
+}
+
+export type Engine = "builtin" | PhysicalTool;
+
+export interface EnginePlan {
+  drc: Engine;
+  lvs: Engine;
+  pex: Engine;
+  synthesis: Engine;
+  placeRoute: Engine;
+  /** One line per task: which engine and why. */
+  notes: string[];
+}
+
+/**
+ * Which engine runs each task. Built-in engines are always used unless `preferNative` is
+ * set and a native tool is available; the built-in ones need no installation.
+ */
+export function chooseEngines(tools: Partial<Record<PhysicalTool, ToolInfo>> = {}, opts: { preferNative?: boolean } = {}): EnginePlan {
+  const has = (t: PhysicalTool) => !!opts.preferNative && !!tools[t]?.available;
+  const pick = (task: string, candidates: PhysicalTool[]): Engine => {
+    const t = candidates.find(has);
+    return t ?? "builtin";
+  };
+  const plan = {
+    drc: pick("drc", ["klayout", "magic"]),
+    lvs: pick("lvs", ["netgen"]),
+    pex: pick("pex", ["magic"]),
+    synthesis: pick("synthesis", ["yosys"]),
+    placeRoute: pick("pnr", ["openroad"]),
+  };
+  const notes = Object.entries(plan).map(([task, e]) => (e === "builtin" ? `${task}: Latchworks built-in engine` : `${task}: ${e} ${tools[e]?.version ?? ""} at ${tools[e]?.path}`.trim()));
+  return { ...plan, notes };
+}
+
+/** Runs a native tool in batch mode. Returns its output; never throws. */
+export function runNativeTool(tool: ToolInfo, args: string[], opts: { cwd?: string; timeoutMs?: number; input?: string } = {}): { ok: boolean; code: number | null; stdout: string; stderr: string } {
+  if (!tool.available || !tool.path) return { ok: false, code: null, stdout: "", stderr: `${tool.name} is not installed` };
+  const r = spawnSync(tool.path, args, { cwd: opts.cwd, encoding: "utf8", timeout: opts.timeoutMs ?? 600_000, windowsHide: true, input: opts.input ?? "" });
+  return { ok: !r.error && r.status === 0, code: r.status, stdout: r.stdout ?? "", stderr: (r.stderr ?? "") + (r.error ? `\n${r.error.message}` : "") };
+}

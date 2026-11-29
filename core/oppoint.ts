@@ -5,7 +5,7 @@
 // Pure: runs in the UI and in Node.
 
 import { evalExpr } from "./expr.ts";
-import type { Circuit, DeviceInstance, Instance, PassiveInstance, SourceInstance, Subcircuit } from "./netlist.ts";
+import type { Circuit, DeviceInstance, Instance, PassiveInstance, PortInstance, ProbeInstance, SourceInstance, Subcircuit } from "./netlist.ts";
 import { findDevice, type Pdk, type PdkOp } from "./pdk.ts";
 
 /** What a device is, for labels and for the region of operation. */
@@ -168,7 +168,7 @@ export function opPlan(circuit: Circuit, pdk: Pdk): OpPlan {
       } else if ("passive" in inst) {
         const ideal = IDEAL[(inst as PassiveInstance).passive];
         made = entryFor(path, ideal.kind, undefined, ideal.op, ideal.letter, inst.id, xpath, pinNode, top);
-      } else {
+      } else if ("source" in inst) {
         const src = inst as SourceInstance;
         // A source's branch current flows from p through the source to n; `i` is what it delivers at p.
         const voltage = src.source === "voltage";
@@ -181,6 +181,14 @@ export function opPlan(circuit: Circuit, pdk: Pdk): OpPlan {
           ? [["v", "v_p - v_n"], ["i", "0 - i"], ["p", "(v_p - v_n) * (0 - i)"]]
           : [["i", "i"], ["v", "v_p - v_n"], ["p", "(v_n - v_p) * i"]];
         made = { entry: { path, kind: voltage ? "vsource" : "isource", values, vars }, probe: null };
+      } else if ("probe" in inst || "port" in inst) {
+        const src = inst as ProbeInstance | PortInstance;
+        const vars: Record<string, string> = {
+          v_p: pinNode.p === "0" ? "0" : `v(${pinNode.p})`,
+          v_n: pinNode.n === "0" ? "0" : `v(${pinNode.n})`,
+          i: `i(${elementName("v", src.id, xpath)})`,
+        };
+        made = { entry: { path, kind: "vsource", values: [["v", "v_p - v_n"], ["i", "i"]], vars }, probe: null };
       }
       if (made && made.entry.values.length) {
         entries.push(made.entry);
@@ -238,6 +246,17 @@ export function readOp(entries: OpEntry[], lookup: (vector: string) => number | 
       }
     }
     if (!values.length) continue;
+    // Derive output resistance ro = 1/gds and intrinsic gain gm*ro for transistors when gds > 0.
+    if (e.kind === "nmos" || e.kind === "pmos") {
+      const map = Object.fromEntries(values);
+      if (map.gds !== undefined && Math.abs(map.gds) > 1e-18 && !("ro" in map)) {
+        values.push(["ro", 1 / map.gds]);
+        if (map.gm !== undefined && !("gain" in map)) values.push(["gain", map.gm / map.gds]);
+      }
+      if (map.cgg !== undefined && Math.abs(map.cgg) > 1e-22 && map.gm !== undefined && !("ft" in map)) {
+        values.push(["ft", Math.abs(map.gm) / (2 * Math.PI * Math.abs(map.cgg))]);
+      }
+    }
     const item: OpValues = { path: e.path, kind: e.kind, values, ...(e.device ? { device: e.device } : {}), ...(e.units ? { units: e.units } : {}) };
     if (e.kind === "nmos" || e.kind === "pmos") {
       const region = mosRegion(Object.fromEntries(values));
@@ -252,6 +271,7 @@ export function readOp(entries: OpEntry[], lookup: (vector: string) => number | 
 export function opUnit(key: string, units?: Record<string, string>): string {
   if (units && key in units) return units[key];
   if (key === "gm_id") return "1/V";
+  if (key === "ft") return "Hz";
   if (key === "beta" || key === "gain") return "";
   if (key.startsWith("i")) return "A";
   if (key.startsWith("v")) return "V";

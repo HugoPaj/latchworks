@@ -3,11 +3,17 @@
 import { useMemo, useState } from "react";
 import { commands } from "../shortcuts.ts";
 import { buildNetlist } from "../../../core/netlist.ts";
+import { parseSpiceSubckts } from "../../../core/subckt.ts";
 import { toCircuit } from "../model/circuit.ts";
+import { uid, type ExternalSubckt } from "../model/types.ts";
+import { importXschem } from "../model/xschem.ts";
 import { actions, derived, useApp } from "../store.ts";
-import { NumberField } from "./Fields.tsx";
 import { ShareDialog } from "../collab/Share.tsx";
+import { GmidAssistantBody } from "./GmidAssistant.tsx";
+import { PdkToolsBody } from "./PdkToolsModal.tsx";
 import { SimSetupBody } from "./SimSetup.tsx";
+import { SymbolEditorBody } from "./SymbolEditor.tsx";
+import { TemplatePickerBody } from "./TemplatePicker.tsx";
 
 function Shell(props: { title: string; children: React.ReactNode; wide?: boolean }) {
   return (
@@ -184,6 +190,129 @@ function About() {
   );
 }
 
+function SymbolEditorModal() {
+  useApp((s) => s.project);
+  const d = derived();
+  if (!d) return null;
+  return (
+    <Shell title={`Symbol for “${d.cell.name}”`} wide>
+      <SymbolEditorBody />
+    </Shell>
+  );
+}
+
+function ImportXschemModal() {
+  const [files, setFiles] = useState<Record<string, string>>({});
+  const [paste, setPaste] = useState("");
+  const [pasteName, setPasteName] = useState("imported.sch");
+  const [error, setError] = useState("");
+  const d = derived();
+  if (!d) return null;
+
+  const doImport = () => {
+    try {
+      const bundle: Record<string, string> = { ...files };
+      if (paste.trim()) bundle[pasteName.endsWith(".sch") ? pasteName : `${pasteName}.sch`] = paste;
+      const res = importXschem(bundle, d.env.pdk);
+      actions.importCells(res.cells);
+      if (res.warnings.length) actions.toast(res.warnings[0]);
+      useApp.setState({ modal: null });
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
+  const count = Object.keys(files).length;
+  return (
+    <Shell title="Import Xschem schematics (.sch / .sym)" wide>
+      <p className="muted">Choose one or more <code>.sch</code> and <code>.sym</code> files (e.g. from Tiny Tapeout or IIC-OSIC-TOOLS), or paste a schematic below. PDK devices, wires, pins, labels and hierarchical blocks are converted automatically.</p>
+      <div className="row" style={{ gap: 8, margin: "8px 0" }}>
+        <input
+          type="file"
+          multiple
+          accept=".sch,.sym"
+          onChange={(e) => {
+            const list = Array.from(e.target.files ?? []);
+            Promise.all(list.map(async (f) => [f.name, await f.text()] as const)).then((pairs) => {
+              setFiles(Object.fromEntries(pairs));
+              setError("");
+            });
+          }}
+        />
+        {count > 0 && <span className="muted small">{count} file{count === 1 ? "" : "s"} ready</span>}
+      </div>
+      <label className="field">
+        <span className="field-label">Or paste a .sch file</span>
+        <span className="field-input">
+          <input value={pasteName} onChange={(e) => setPasteName(e.target.value)} placeholder="cell.sch" style={{ marginBottom: 6 }} />
+        </span>
+        <span className="field-input">
+          <textarea className="points" rows={7} value={paste} spellCheck={false} placeholder="v {xschem version=3.4.5 ...}" onChange={(e) => (setPaste(e.target.value), setError(""))} />
+        </span>
+      </label>
+      {error && <p className="form-error">{error}</p>}
+      <div className="dialog-foot">
+        <button className="ghost" onClick={() => useApp.setState({ modal: null })}>Cancel</button>
+        <button className="primary" disabled={count === 0 && !paste.trim()} onClick={doImport}>Import</button>
+      </div>
+    </Shell>
+  );
+}
+
+function ImportSubcktModal() {
+  const [text, setText] = useState("");
+  const [source, setSource] = useState("");
+  const [error, setError] = useState("");
+  const parsed = useMemo(() => (text.trim() ? parseSpiceSubckts(text) : []), [text]);
+
+  const doImport = () => {
+    if (!parsed.length) {
+      setError("No .subckt ... .ends definitions found in the provided SPICE text.");
+      return;
+    }
+    const libs: ExternalSubckt[] = parsed.map((s) => ({
+      id: uid("lib"),
+      name: s.name,
+      ports: s.ports,
+      ...(Object.keys(s.params).length ? { params: s.params } : {}),
+      raw: s.raw,
+      ...(source ? { source } : {}),
+    }));
+    actions.importLibraries(libs);
+    useApp.setState({ modal: null });
+  };
+
+  return (
+    <Shell title="Import SPICE .subckt library" wide>
+      <p className="muted">Import standard cells (SKY130/GF180/IHP stdcells), third-party macromodels, or post-layout extracted SPICE subcircuits. Imported subcircuits appear in the Project Browser under <b>SPICE Libraries</b> ready to place.</p>
+      <div className="row" style={{ gap: 8, margin: "8px 0" }}>
+        <input
+          type="file"
+          accept=".spice,.sp,.cir,.lib,.scs,.net,.txt"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (!f) return;
+            setSource(f.name);
+            void f.text().then((t) => (setText(t), setError("")));
+          }}
+        />
+        {parsed.length > 0 && <span className="muted small">Found {parsed.length} subcircuit{parsed.length === 1 ? "" : "s"}: {parsed.slice(0, 5).map((s) => s.name).join(", ")}{parsed.length > 5 ? "…" : ""}</span>}
+      </div>
+      <label className="field">
+        <span className="field-label">SPICE .subckt definitions</span>
+        <span className="field-input">
+          <textarea className="points" rows={9} value={text} spellCheck={false} placeholder={".subckt my_buf a y vdd vss\n...\n.ends"} onChange={(e) => (setText(e.target.value), setError(""))} />
+        </span>
+      </label>
+      {error && <p className="form-error">{error}</p>}
+      <div className="dialog-foot">
+        <button className="ghost" onClick={() => useApp.setState({ modal: null })}>Cancel</button>
+        <button className="primary" disabled={parsed.length === 0} onClick={doImport}>Import {parsed.length ? `(${parsed.length})` : ""}</button>
+      </div>
+    </Shell>
+  );
+}
+
 export function Modals() {
   const modal = useApp((s) => s.modal);
   if (modal === "shortcuts") return <Shortcuts />;
@@ -193,5 +322,11 @@ export function Modals() {
   if (modal === "sim-setup") return <SimSetup />;
   if (modal === "netlist") return <Netlist />;
   if (modal === "share") return <ShareDialog />;
+  if (modal === "symbol") return <SymbolEditorModal />;
+  if (modal === "import-xschem") return <ImportXschemModal />;
+  if (modal === "import-subckt") return <ImportSubcktModal />;
+  if (modal === "gmid") return <Shell title="gm/ID Transistor Sizing Assistant" wide><GmidAssistantBody /></Shell>;
+  if (modal === "pdk-tools") return <Shell title="PDK Migration & Custom PDKs" wide><PdkToolsBody /></Shell>;
+  if (modal === "templates") return <Shell title="Starter Circuit Library" wide><TemplatePickerBody /></Shell>;
   return null;
 }

@@ -1,14 +1,32 @@
 // Simulation settings: one tab per analysis, each with only the inputs that analysis needs.
 
 import { useEffect, useState } from "react";
-import { defaultAc, defaultDc, defaultMc, defaultNoise, defaultSweep, dcPoints, enabledAnalyses, setupOpen, simProblems, sourceChoices, sweepChoices, sweepValues, type AnalysisId } from "../model/analyses.ts";
+import {
+  defaultAc,
+  defaultDc,
+  defaultMc,
+  defaultNoise,
+  defaultSp,
+  defaultStb,
+  defaultSweep,
+  dcPoints,
+  enabledAnalyses,
+  probeChoices,
+  setupOpen,
+  simProblems,
+  sourceChoices,
+  sweepChoices,
+  sweepValues,
+  type AnalysisId,
+} from "../model/analyses.ts";
+import { cellDesignVars } from "../model/circuit.ts";
 import type { DcRange, FrequencyRange, SimOptionSettings, SimSettings } from "../model/types.ts";
 import { actions, derived, useApp } from "../store.ts";
 import { NumberField, SelectField } from "./Fields.tsx";
 import { eng, parseEng } from "./format.ts";
 import "./analyses.css";
 
-type Tab = AnalysisId | "sweep" | "mc" | "options";
+type Tab = AnalysisId | "sweep" | "mc" | "vars" | "options";
 
 const TABS: { id: Tab; label: string; about: string; group: string }[] = [
   { id: "tran", label: "Transient", about: "How the circuit behaves over time.", group: "Analyses" },
@@ -16,9 +34,12 @@ const TABS: { id: Tab; label: string; about: string; group: string }[] = [
   { id: "dc", label: "DC sweep", about: "Steps a source or the temperature and records every resting voltage and current.", group: "Analyses" },
   { id: "ac", label: "AC", about: "Small-signal gain and phase against frequency.", group: "Analyses" },
   { id: "noise", label: "Noise", about: "Noise density at one net against frequency, and its total.", group: "Analyses" },
+  { id: "stb", label: "Stability", about: "Loop gain and phase margin around an iprobe (Tian-Middlebrook) without breaking DC bias.", group: "Analyses" },
+  { id: "sp", label: "S-parameters", about: "RF scattering parameters (S11, S21, Smith chart, Rollett K) and optional noise figure.", group: "Analyses" },
   { id: "sweep", label: "Parameter sweep", about: "Repeats every analysis above while stepping one quantity.", group: "Repeat" },
   { id: "mc", label: "Monte Carlo", about: "Repeats every analysis above with random manufacturing variation.", group: "Repeat" },
-  { id: "options", label: "Advanced", about: "Temperature and simulator accuracy settings.", group: "Simulator" },
+  { id: "vars", label: "Variables (.param)", about: "Design variables and expressions usable in device sizes, passives, and parameterized blocks.", group: "Simulator" },
+  { id: "options", label: "Advanced", about: "Temperature, initial conditions (.ic / .nodeset), pin currents and tolerances.", group: "Simulator" },
 ];
 
 /** A number that may be left empty, meaning "use the default". */
@@ -84,6 +105,35 @@ function Range(props: { value: DcRange; choices: { value: string; label: string;
   );
 }
 
+function NetHintList(props: { label: string; items: { net: string; value: number }[]; nets: { value: string; label: string }[]; onChange: (items: { net: string; value: number }[]) => void }) {
+  return (
+    <div style={{ marginTop: 10 }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 4 }}>
+        <b style={{ fontSize: 12 }}>{props.label}</b>
+        <button className="link small" disabled={!props.nets.length} onClick={() => props.onChange([...props.items, { net: props.nets[0].value, value: 0 }])}>+ Add net</button>
+      </div>
+      {props.items.map((item, idx) => (
+        <div key={idx} style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 4 }}>
+          <select value={item.net} onChange={(e) => props.onChange(props.items.map((x, k) => (k === idx ? { ...x, net: e.target.value } : x)))}>
+            {props.nets.map((n) => <option key={n.value} value={n.value}>{n.label}</option>)}
+          </select>
+          <input
+            style={{ width: 90 }}
+            defaultValue={item.value}
+            inputMode="decimal"
+            onBlur={(e) => {
+              const v = parseEng(e.target.value);
+              if (v !== null) props.onChange(props.items.map((x, k) => (k === idx ? { ...x, value: v } : x)));
+            }}
+          />
+          <span className="muted small">V</span>
+          <button className="x" title="Remove" onClick={() => props.onChange(props.items.filter((_, k) => k !== idx))}>×</button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function SimSetupBody() {
   useApp((s) => s.project);
   const [tab, setTab] = useState<Tab>(() => {
@@ -99,6 +149,7 @@ export function SimSetupBody() {
   const setSim = (patch: Partial<SimSettings>) => actions.edit((c) => ({ ...c, sim: { ...c.sim, ...patch } }), "sim");
 
   const sources = sourceChoices(cell, pdk);
+  const probes = probeChoices(cell);
   const sweepable = [...sources, { value: "temp", label: "Temperature", unit: "°C" }];
   const unitOfSource = (name: string) => sources.find((s) => s.value === name)?.unit ?? "V";
   /** A fresh range for a source or the temperature, in that quantity's usual span. */
@@ -113,20 +164,35 @@ export function SimSetupBody() {
   const nets = d.conn.nets.filter((n) => !n.isGround).map((n) => ({ value: n.name, label: n.name.toUpperCase() }));
   const firstSource = cell.parts.find((p) => p.kind === "vsource")?.name || sources[0]?.value || "";
   const firstOutput = cell.parts.find((p) => p.kind === "pin" && p.dir === "out")?.name ?? nets[0]?.value ?? "";
+  const firstProbe = probes[0]?.value ?? "";
   const vdd = pdk.supplies[pdk.defaultSupply].nominal;
   const temp = pdk.simulator.ngspice.temperature;
 
-  const on: Record<Tab, boolean> = { tran: sim.tran, op: sim.op, dc: !!sim.dc?.on, ac: !!sim.ac?.on, noise: !!sim.noise?.on, sweep: !!sim.sweep?.on, mc: !!sim.mc?.on, options: false };
+  const on: Record<Tab, boolean> = {
+    tran: sim.tran,
+    op: sim.op,
+    dc: !!sim.dc?.on,
+    ac: !!sim.ac?.on,
+    noise: !!sim.noise?.on,
+    stb: !!sim.stb?.on,
+    sp: !!sim.sp?.on,
+    sweep: !!sim.sweep?.on,
+    mc: !!sim.mc?.on,
+    vars: Object.keys({ ...(d.env.project.params ?? {}), ...(cell.params ?? {}) }).length > 0,
+    options: false,
+  };
   const toggle = (id: Tab, value: boolean) => {
     if (id === "tran") setSim({ tran: value });
     else if (id === "op") setSim({ op: value });
     else if (id === "dc") setSim({ dc: { ...(sim.dc ?? defaultDc(firstSource, vdd)), on: value } });
     else if (id === "ac") setSim({ ac: { ...(sim.ac ?? defaultAc(firstSource)), on: value } });
     else if (id === "noise") setSim({ noise: { ...(sim.noise ?? defaultNoise(firstOutput, sim.ac?.input || firstSource)), on: value } });
+    else if (id === "stb") setSim({ stb: { ...(sim.stb ?? defaultStb(firstProbe)), on: value } });
+    else if (id === "sp") setSim({ sp: { ...(sim.sp ?? defaultSp()), on: value } });
     else if (id === "sweep") setSim({ sweep: { ...(sim.sweep ?? defaultSweep(pdk)), on: value } });
     else if (id === "mc") setSim({ mc: { ...(sim.mc ?? defaultMc()), on: value } });
   };
-  const problems = simProblems(cell, pdk);
+  const problems = simProblems(cell, pdk, d.env.project.params);
   const here = problems.filter((p) => p.tab === tab || (p.tab === "tran" && enabledAnalyses(sim).length === 0));
   const info = TABS.find((t) => t.id === tab)!;
   const options = sim.options ?? {};
@@ -157,7 +223,7 @@ export function SimSetupBody() {
           })}
         </nav>
         <div className="sim-pane">
-          {tab !== "options" ? (
+          {tab !== "options" && tab !== "vars" ? (
             <label className="check sim-enable">
               <input type="checkbox" checked={on[tab]} disabled={tab === "mc" && !canMc} onChange={(e) => toggle(tab, e.target.checked)} />
               <b>{info.label}</b>
@@ -173,6 +239,10 @@ export function SimSetupBody() {
                 <NumberField label="Simulate for" mode="eng" unit="s" value={sim.stop} min={1e-15} onChange={(stop) => setSim({ stop, step: Math.min(sim.step, stop / 50) })} />
                 <NumberField label="Time step" mode="eng" unit="s" value={sim.step} min={1e-18} max={sim.stop} onChange={(step) => setSim({ step })} />
               </div>
+              <label className="check">
+                <input type="checkbox" checked={!!sim.uic} onChange={(e) => setSim({ uic: e.target.checked || undefined })} />
+                Use initial conditions (skip DC operating point; helpful for oscillators)
+              </label>
               <p className="muted small">Type times like <b>40n</b> or <b>10p</b>. The time step is the longest step the simulator may take; it takes shorter ones where the circuit changes quickly.</p>
             </>
           )}
@@ -221,9 +291,33 @@ export function SimSetupBody() {
             </>
           )}
 
+          {tab === "stb" && sim.stb?.on && (
+            <>
+              <SelectField
+                label="Stability probe"
+                value={sim.stb.probe}
+                options={[...(probes.some((p) => p.value === sim.stb!.probe) ? [] : [{ value: sim.stb.probe, label: sim.stb.probe ? `${sim.stb.probe} (missing)` : "Place an iprobe first…" }]), ...probes]}
+                onChange={(probe) => setSim({ stb: { ...sim.stb!, probe } })}
+              />
+              <p className="muted small">Automatically runs two AC passes (voltage + current injection) at the exact closed-loop DC operating point to compute Tian-Middlebrook loop gain, phase margin and gain margin.</p>
+              <Frequency value={sim.stb} onChange={(patch) => setSim({ stb: { ...sim.stb!, ...patch } })} />
+            </>
+          )}
+
+          {tab === "sp" && sim.sp?.on && (
+            <>
+              <label className="check">
+                <input type="checkbox" checked={!!sim.sp.doNoise} onChange={(e) => setSim({ sp: { ...sim.sp!, doNoise: e.target.checked } })} />
+                Also compute RF noise figure (NF, NFmin, Rn)
+              </label>
+              <p className="muted small">Computes S-parameters between all RF ports (Draw → Analog / RF → RF Port) with Bode magnitude/phase, interactive Smith chart and Rollett stability K.</p>
+              <Frequency value={sim.sp} onChange={(patch) => setSim({ sp: { ...sim.sp!, ...patch } })} />
+            </>
+          )}
+
           {tab === "sweep" && sim.sweep?.on && (() => {
             const s = sim.sweep!;
-            const choices = sweepChoices(cell, pdk);
+            const choices = sweepChoices(cell, pdk, d.env.project.params);
             const choice = choices.find((c) => c.value === s.target);
             const unit = choice ? (choice.unit === "um" ? "µm" : choice.unit) : "";
             const values = s.count >= 2 && s.count <= 500 && s.start !== s.stop && (s.scale === "lin" || (s.start > 0 && s.stop > 0)) ? sweepValues(s) : [];
@@ -271,9 +365,87 @@ export function SimSetupBody() {
             )
           )}
 
+          {tab === "vars" && (() => {
+            const { values: evalVals, errors: evalErrs } = cellDesignVars(cell, d.env);
+            const renderTable = (
+              title: string,
+              note: string,
+              map: Record<string, string>,
+              onSave: (next: Record<string, string>) => void,
+            ) => {
+              const rows = Object.entries(map);
+              return (
+                <div style={{ marginTop: 10 }}>
+                  <div className="row-between" style={{ marginBottom: 4 }}>
+                    <b style={{ fontSize: 12 }}>{title}</b>
+                    <button
+                      className="link small"
+                      onClick={() => {
+                        let k = "p1";
+                        for (let i = 1; k in map; i++) k = `p${i}`;
+                        onSave({ ...map, [k]: "1" });
+                      }}
+                    >
+                      + Add variable
+                    </button>
+                  </div>
+                  <p className="muted small" style={{ marginBottom: 6 }}>{note}</p>
+                  {rows.map(([k, v], idx) => (
+                    <div key={`${k}-${idx}`} style={{ display: "flex", gap: 6, alignItems: "center", marginBottom: 4 }}>
+                      <input
+                        style={{ width: 96 }}
+                        defaultValue={k}
+                        placeholder="name"
+                        onBlur={(e) => {
+                          const nk = e.target.value.trim().replace(/[^A-Za-z0-9_]/g, "");
+                          if (!nk || nk === k) return;
+                          const next: Record<string, string> = {};
+                          for (const [ek, ev] of Object.entries(map)) next[ek === k ? nk : ek] = ev;
+                          onSave(next);
+                        }}
+                      />
+                      <span className="muted">=</span>
+                      <input
+                        style={{ flex: 1 }}
+                        value={v}
+                        placeholder="e.g. 2*wn or 100f"
+                        onChange={(e) => onSave({ ...map, [k]: e.target.value })}
+                      />
+                      <span className={`small ${evalErrs[k] ? "form-error" : "muted"}`} style={{ minWidth: 68, textAlign: "right" }}>
+                        {evalErrs[k] ? "error" : k in evalVals ? Number(evalVals[k].toPrecision(4)) : ""}
+                      </span>
+                      <button
+                        className="x"
+                        title="Remove"
+                        onClick={() => {
+                          const next = { ...map };
+                          delete next[k];
+                          onSave(next);
+                        }}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ))}
+                  {rows.length === 0 && <p className="muted small">None defined yet.</p>}
+                </div>
+              );
+            };
+            return (
+              <>
+                {renderTable("Project variables (shared across all schematics)", "Inherited by every cell. Example: wn = 0.5, wp = 2 * wn, cload = 100f.", d.env.project.params ?? {}, actions.setProjectParams)}
+                {renderTable(`Sheet / block parameters (${cell.name})`, "Default parameters for this schematic. Instances of this cell as a block can override them.", cell.params ?? {}, actions.setCellParams)}
+              </>
+            );
+          })()}
+
           {tab === "options" && (
             <>
               <OptionalNumber label="Temperature" unit="°C" value={sim.temperature} placeholder={`${temp.default}`} note={`${temp.min} to ${temp.max} °C. Empty uses ${temp.default} °C.`} onChange={(temperature) => setSim({ temperature })} />
+              <label className="check">
+                <input type="checkbox" checked={!!sim.pinCurrents} onChange={(e) => setSim({ pinCurrents: e.target.checked || undefined })} />
+                Save device pin currents (plot drain, source, gate and passive currents)
+              </label>
               <p className="muted small">Leave a field empty to keep the simulator's default, shown in grey.</p>
               <div className="sim-grid">
                 <OptionalNumber label="Relative tolerance (reltol)" value={options.reltol} placeholder="0.001" note="Smaller is more accurate and slower." onChange={(reltol) => setOption({ reltol })} />
@@ -283,6 +455,8 @@ export function SimSetupBody() {
                 <SelectField label="Integration method" value={options.method ?? ""} options={[{ value: "", label: "Default (trapezoidal)" }, { value: "trap", label: "Trapezoidal" }, { value: "gear", label: "Gear" }]} onChange={(method) => setOption({ method: method === "" ? undefined : method })} />
                 <OptionalNumber label="Largest transient time step" unit="s" value={options.maxStep} placeholder="the time step" onChange={(maxStep) => setOption({ maxStep })} />
               </div>
+              <NetHintList label="Initial conditions (.ic)" items={sim.ic ?? []} nets={nets} onChange={(ic) => setSim({ ic: ic.length ? ic : undefined })} />
+              <NetHintList label="Node bias hints (.nodeset)" items={sim.nodeset ?? []} nets={nets} onChange={(nodeset) => setSim({ nodeset: nodeset.length ? nodeset : undefined })} />
             </>
           )}
 

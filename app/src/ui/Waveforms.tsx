@@ -4,14 +4,17 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { backend } from "../bridge.ts";
-import { RESULT_LABEL, resultSets, type ResultKind } from "../model/results.ts";
+import { RESULT_LABEL, resultSets, variableLabel, type ResultKind, type ResultSet } from "../model/results.ts";
 import { actions, simData, useApp } from "../store.ts";
 import { traceColor } from "./colors.ts";
-import { addableVariables, buildLanes, fmtValue, measure, shownVariables, type Curve, type Lane } from "./waveview.ts";
+import { addableVariables, buildEyeLanes, buildFftView, buildLanes, buildXyLanes, fmtValue, measure, measureFft, requiredVariables, shownVariables, type Curve, type Lane } from "./waveview.ts";
 import { RunStatus } from "./RunStatus.tsx";
 import { saveFromViewer, takeMarks, wantedView } from "../specs-run.ts";
-import { valueAt } from "../../../core/measure.ts";
+import { stats, valueAt } from "../../../core/measure.ts";
+import { gammaToZ, returnLossDb, smithReactanceCircle, smithResistanceCircle, vswr } from "../../../core/rf.ts";
+import { evalWaveExpr, type WindowKind } from "../../../core/wavemath.ts";
 import { pyramidOf, walk } from "./envelope.ts";
+import { eng, parseEng } from "./format.ts";
 import "./analyses.css";
 
 const LEFT = 66;
@@ -128,6 +131,173 @@ interface Hover {
 /** Colour of a family among n: a ramp from blue through green to red. */
 const familyColor = (k: number, n: number) => `hsl(${Math.round(225 - (225 * k) / Math.max(1, n - 1))} 78% 55%)`;
 
+type PlotMode = "default" | "fft" | "eye" | "xy" | "smith";
+
+/** Renders an interactive Smith chart for complex S-parameters on the given Canvas2D context. */
+function drawSmithChart(
+  c: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  set: ResultSet,
+  vars: string[],
+  colors: { sheet: string; ink: string; dim: string; grid: string; frame: string; accent: string },
+  pointer: { x: number; y: number } | null,
+) {
+  c.fillStyle = colors.sheet;
+  c.fillRect(0, 0, w, h);
+  const cx = w / 2;
+  const cy = h / 2;
+  const R = Math.max(40, Math.min(w, h) / 2 - 34);
+  const toX = (re: number) => cx + re * R;
+  const toY = (im: number) => cy - im * R;
+
+  // Clip grid lines inside the unit circle |Gamma| <= 1.
+  c.save();
+  c.beginPath();
+  c.arc(cx, cy, R, 0, Math.PI * 2);
+  c.clip();
+
+  c.strokeStyle = colors.grid;
+  c.lineWidth = 1;
+  // Real axis
+  c.beginPath();
+  c.moveTo(cx - R, cy);
+  c.lineTo(cx + R, cy);
+  c.stroke();
+
+  // Constant resistance circles
+  for (const r of [0.2, 0.5, 1, 2, 5]) {
+    const circ = smithResistanceCircle(r);
+    c.beginPath();
+    c.arc(toX(circ.cx), toY(circ.cy), circ.radius * R, 0, Math.PI * 2);
+    c.stroke();
+  }
+  // Constant reactance circles
+  for (const x of [0.2, 0.5, 1, 2, 5]) {
+    for (const sgn of [1, -1]) {
+      const circ = smithReactanceCircle(sgn * x);
+      c.beginPath();
+      c.arc(toX(circ.cx), toY(circ.cy), circ.radius * R, 0, Math.PI * 2);
+      c.stroke();
+    }
+  }
+  c.restore();
+
+  // Unit circle border and reference labels
+  c.strokeStyle = colors.frame;
+  c.lineWidth = 1.4;
+  c.beginPath();
+  c.arc(cx, cy, R, 0, Math.PI * 2);
+  c.stroke();
+
+  c.fillStyle = colors.dim;
+  c.font = `10px ${FONT}`;
+  c.textAlign = "center";
+  c.textBaseline = "top";
+  for (const r of [0.5, 1, 2]) {
+    const g = (r - 1) / (r + 1);
+    c.fillText(`${r}`, toX(g), cy + 4);
+  }
+  c.textAlign = "right";
+  c.textBaseline = "middle";
+  c.fillText("0 Ω", cx - R - 6, cy);
+  c.textAlign = "left";
+  c.fillText("∞", cx + R + 6, cy);
+  c.textAlign = "center";
+  c.textBaseline = "bottom";
+  c.fillText("+j50 Ω", cx, cy - R - 4);
+  c.textBaseline = "top";
+  c.fillText("−j50 Ω", cx, cy + R + 4);
+
+  // Plot every shown complex S-parameter trajectory
+  const fam = set.families[0];
+  let bestHit: { dist: number; label: string; color: string; freq: number; re: number; im: number; px: number; py: number } | null = null;
+  if (fam) {
+    vars.forEach((name, idx) => {
+      const col = fam.columns.get(name);
+      if (!col?.im || name === "nf" || name === "nfmin") return;
+      const stroke = traceColor(idx);
+      c.strokeStyle = stroke;
+      c.lineWidth = 1.8;
+      c.beginPath();
+      for (let i = 0; i < col.re.length; i++) {
+        const px = toX(col.re[i]);
+        const py = toY(col.im[i]);
+        if (i === 0) c.moveTo(px, py);
+        else c.lineTo(px, py);
+        if (pointer) {
+          const dist = Math.hypot(px - pointer.x, py - pointer.y);
+          if (dist < 18 && (!bestHit || dist < bestHit.dist)) {
+            bestHit = { dist, label: variableLabel(name), color: stroke, freq: fam.x[i], re: col.re[i], im: col.im[i], px, py };
+          }
+        }
+      }
+      c.stroke();
+      // Mark start (circle) and stop (square) frequency
+      if (col.re.length > 0) {
+        c.fillStyle = stroke;
+        c.beginPath();
+        c.arc(toX(col.re[0]), toY(col.im[0]), 3.5, 0, Math.PI * 2);
+        c.fill();
+        const last = col.re.length - 1;
+        c.fillRect(toX(col.re[last]) - 3, toY(col.im[last]) - 3, 6, 6);
+      }
+    });
+  }
+
+  // Legend top-left
+  c.font = `600 10.5px ${FONT}`;
+  c.textAlign = "left";
+  c.textBaseline = "top";
+  let ly = 10;
+  vars.forEach((name, idx) => {
+    if (!fam?.columns.get(name)?.im || name === "nf" || name === "nfmin") return;
+    c.fillStyle = traceColor(idx);
+    c.fillText(`● ${variableLabel(name)}`, 12, ly);
+    ly += 15;
+  });
+
+  // Hover impedance & return-loss readout box
+  if (bestHit) {
+    const hit = bestHit as { label: string; color: string; freq: number; re: number; im: number; px: number; py: number };
+    c.beginPath();
+    c.arc(hit.px, hit.py, 5, 0, Math.PI * 2);
+    c.fillStyle = colors.sheet;
+    c.fill();
+    c.strokeStyle = hit.color;
+    c.lineWidth = 2;
+    c.stroke();
+
+    const z = gammaToZ(hit.re, hit.im, 50);
+    const magDb = 20 * Math.log10(Math.max(Math.hypot(hit.re, hit.im), 1e-300));
+    const ang = (Math.atan2(hit.im, hit.re) * 180) / Math.PI;
+    const rl = returnLossDb(hit.re, hit.im);
+    const swr = vswr(hit.re, hit.im);
+    const lines = [
+      `${hit.label} @ ${fmtValue(hit.freq, "Hz", 4)}`,
+      `|S| = ${magDb.toFixed(2)} dB ∠ ${ang.toFixed(1)}°`,
+      `Z = ${z.re.toFixed(1)} ${z.im >= 0 ? "+" : "−"} j${Math.abs(z.im).toFixed(1)} Ω`,
+      `RL = ${rl.toFixed(2)} dB · VSWR = ${Number.isFinite(swr) ? swr.toFixed(2) : "∞"}`,
+    ];
+    c.font = `600 10.5px ${FONT}`;
+    const boxW = Math.max(...lines.map((l) => c.measureText(l).width)) + 16;
+    const boxH = lines.length * 14 + 10;
+    const bx = w - boxW - 12;
+    const by = 10;
+    c.fillStyle = colors.sheet;
+    c.strokeStyle = colors.frame;
+    c.lineWidth = 1;
+    c.beginPath();
+    c.roundRect(bx, by, boxW, boxH, 6);
+    c.fill();
+    c.stroke();
+    c.fillStyle = colors.ink;
+    c.textAlign = "left";
+    c.textBaseline = "top";
+    lines.forEach((l, k) => c.fillText(l, bx + 8, by + 6 + k * 14));
+  }
+}
+
 export function Waveforms() {
   const sim = useApp((s) => s.sim);
   const traces = useApp((s) => s.traces);
@@ -140,6 +310,14 @@ export function Waveforms() {
   const [stacked, setStacked] = useState(true);
   const [points, setPoints] = useState(false);
   const [view, setView] = useState<ResultKind | null>(null);
+  const [plotMode, setPlotMode] = useState<PlotMode>("default");
+  const [fftWin, setFftWin] = useState<WindowKind>("hann");
+  const [eyePeriod, setEyePeriod] = useState("10n");
+  const [eyeUi, setEyeUi] = useState(2);
+  const [xyVar, setXyVar] = useState("");
+  const [calcExpr, setCalcExpr] = useState("");
+  const [calcErr, setCalcErr] = useState<string | null>(null);
+  const [smithPtr, setSmithPtr] = useState<{ x: number; y: number } | null>(null);
   const [range, setRange] = useState<[number, number] | null>(null);
   const [cursors, setCursors] = useState<{ a: number | null; b: number | null }>({ a: null, b: null });
   const [hover, setHover] = useState<Hover | null>(null);
@@ -154,14 +332,71 @@ export function Waveforms() {
     return mine ? resultSets(sim.plots, sim.sweep ?? null, sim.ran ?? null, (source) => (source === "temp" ? "°C" : amps.has(source) ? "A" : "V")) : [];
   }, [mine, sim.plots, sim.sweep, sim.ran, currentSources]);
   const set = sets.find((s) => s.kind === view) ?? sets[0] ?? null;
-  const lanes = useMemo(() => (set ? buildLanes(set, traces, stacked) : []), [set, traces, stacked]);
+
+  // Clamp plotMode to modes valid for the current analysis kind.
+  const mode: PlotMode = useMemo(() => {
+    if (!set) return "default";
+    if (set.kind === "tran" && (plotMode === "fft" || plotMode === "eye" || plotMode === "xy")) return plotMode;
+    if ((set.kind === "dc" || set.kind === "op") && plotMode === "xy") return "xy";
+    if (set.kind === "sp" && plotMode === "smith") return "smith";
+    return "default";
+  }, [set?.kind, plotMode]);
+
+  const baseLanes = useMemo(() => (set ? buildLanes(set, traces, stacked) : []), [set, traces, stacked]);
+  const shown = useMemo(() => (set ? shownVariables(set, traces) : []), [set, traces]);
+
+  // Auto-pick default XY x-axis variable and Eye period when entering those modes.
+  const effectiveXyVar = xyVar && set?.variables.includes(xyVar) ? xyVar : shown[0] ?? set?.variables[0] ?? "";
+  const parsedEyePeriod = useMemo(() => {
+    const p = parseEng(eyePeriod);
+    if (p && p > 0) return p;
+    const first = baseLanes[0]?.curves[0];
+    const detected = first ? stats(first.rx, first.ry)?.period : null;
+    return detected ?? 10e-9;
+  }, [eyePeriod, baseLanes]);
+
+  const fftData = useMemo(() => {
+    if (!set || mode !== "fft") return null;
+    const f0 = set.families[0]?.x;
+    const from = f0?.length ? f0[0] : -Infinity;
+    const to = f0?.length ? f0[f0.length - 1] : Infinity;
+    return buildFftView(baseLanes, from, to, fftWin);
+  }, [set, mode, baseLanes, fftWin]);
+
+  const xyData = useMemo(() => {
+    if (!set || mode !== "xy" || !effectiveXyVar) return null;
+    return buildXyLanes(set, traces, effectiveXyVar);
+  }, [set, mode, traces, effectiveXyVar]);
+
+  const eyeLanes = useMemo(() => {
+    if (!set || mode !== "eye") return null;
+    const f0 = set.families[0]?.x;
+    const from = f0?.length ? f0[0] : 0;
+    const to = f0?.length ? f0[f0.length - 1] : 0;
+    return buildEyeLanes(baseLanes, parsedEyePeriod, eyeUi, from, to);
+  }, [set, mode, baseLanes, parsedEyePeriod, eyeUi]);
+
+  const lanes = mode === "fft" ? fftData?.lanes ?? [] : mode === "eye" ? eyeLanes ?? [] : mode === "xy" ? xyData?.lanes ?? [] : baseLanes;
   const curves = useMemo(() => lanes.flatMap((l) => l.curves), [lanes]);
-  const xLog = !!set?.x.log;
-  const xUnit = set?.x.unit ?? "";
+  const xLog = mode === "fft" ? true : mode === "eye" || mode === "xy" ? false : !!set?.x.log;
+  const xUnit = mode === "fft" ? "Hz" : mode === "eye" ? "s" : mode === "xy" ? xyData?.xUnit ?? "" : set?.x.unit ?? "";
+  const xAxisName = mode === "fft" ? "Frequency" : mode === "eye" ? "Time (UI)" : mode === "xy" ? xyData?.xName ?? "X" : set?.x.name ?? "";
 
   // The x range of everything that could be shown, so the axis does not jump when signals change.
   const full = useMemo<[number, number]>(() => {
     if (!set) return [0, 1];
+    if (mode === "fft" || mode === "eye" || mode === "xy") {
+      let lo = Infinity;
+      let hi = -Infinity;
+      for (const c of curves) {
+        for (let i = 0; i < c.x.length; i++) {
+          if (c.x[i] < lo) lo = c.x[i];
+          if (c.x[i] > hi) hi = c.x[i];
+        }
+      }
+      if (!Number.isFinite(lo)) return [0, 1];
+      return hi > lo ? [lo, hi] : [lo - 0.5, hi + 0.5];
+    }
     let lo = Infinity;
     let hi = -Infinity;
     for (const f of set.families) {
@@ -174,25 +409,35 @@ export function Waveforms() {
     if (!Number.isFinite(lo)) return [0, 1];
     if (xLog) return [Math.log10(Math.max(lo, 1e-300)), Math.log10(Math.max(hi, 1e-300))];
     return hi > lo ? [lo, hi] : [lo - 0.5, hi + 0.5];
-  }, [set, xLog]);
+  }, [set, mode, curves, xLog]);
   const [x0, x1] = range ?? full;
   /** Plot coordinate -> real value. */
   const real = (x: number) => (xLog ? 10 ** x : x);
   const xText = (x: number, digits = 6) => fmtValue(real(x), xUnit, digits);
 
-  const families = set?.families.length ?? 1;
+  const families = mode === "eye" ? 1 : set?.families.length ?? 1;
   const colour = (c: Curve) => (families > 1 && families <= MAX_LEGEND ? familyColor(c.family, families) : traceColor(c.signal));
-  const alpha = families > MAX_LEGEND ? 0.4 : 1;
+  const alpha = mode === "eye" ? 0.45 : families > MAX_LEGEND ? 0.4 : 1;
 
   // Measurements cover the span between the cursors when both are set, otherwise what is visible.
   const both = cursors.a !== null && cursors.b !== null && cursors.a !== cursors.b;
   const m0 = both ? Math.min(cursors.a!, cursors.b!) : x0;
   const m1 = both ? Math.max(cursors.a!, cursors.b!) : x1;
   const scope = both ? "between A and B" : range ? "visible range" : "whole run";
-  const table = useMemo(() => (set && curves.length ? measure(set, lanes, real(m0), real(m1), scope) : null), [set, lanes, curves, m0, m1, scope]);
+  const table = useMemo(() => {
+    if (!set || !curves.length) return null;
+    if (mode === "fft") return fftData ? measureFft(fftData.results, scope) : null;
+    if (mode === "eye" || mode === "xy") return null;
+    return measure(set, lanes, real(m0), real(m1), scope);
+  }, [set, mode, fftData, lanes, curves, m0, m1, scope]);
 
-  // A large result arrives without its signal values: fetch those of the signals shown.
-  const wanted = useMemo(() => (set ? shownVariables(set, traces).filter((v) => set.families.some((f) => f.pending?.includes(v))) : []), [set, traces]);
+  // A large result arrives without its signal values: fetch those of the signals shown (and calculator deps).
+  const wanted = useMemo(() => {
+    if (!set) return [];
+    const req = requiredVariables(set, traces);
+    if (mode === "xy" && effectiveXyVar && !req.includes(effectiveXyVar)) req.push(effectiveXyVar);
+    return req.filter((v) => set.families.some((f) => f.pending?.includes(v)));
+  }, [set, traces, mode, effectiveXyVar]);
   useEffect(() => {
     if (wanted.length) void actions.loadSignals(wanted);
   }, [wanted]);
@@ -202,7 +447,7 @@ export function Waveforms() {
   useEffect(() => {
     setRange(null);
     setCursors({ a: null, b: null });
-  }, [set?.kind, resultKey]);
+  }, [set?.kind, mode, resultKey]);
 
   // Esc with the keyboard focus in this panel stops a running simulation.
   const runningNow = sim.status === "running";
@@ -252,6 +497,10 @@ export function Waveforms() {
     const dim = col("--ink-dim");
     const grid = col("--grid");
     const frame = col("--line");
+    if (mode === "smith") {
+      drawSmithChart(c, w, h, set, shown, { sheet, ink, dim, grid, frame, accent: col("--accent") }, smithPtr);
+      return;
+    }
     c.fillStyle = sheet;
     c.fillRect(0, 0, w, h);
     const pw = w - LEFT - RIGHT;
@@ -355,10 +604,10 @@ export function Waveforms() {
       c.clip();
       for (const s of lane?.curves ?? []) {
         if (s.x.length === 0) continue;
-        const first = indexAt(s.x, x0);
-        const last = Math.min(s.x.length - 1, indexAt(s.x, x1) + 1);
+        const first = mode === "xy" ? 0 : indexAt(s.x, x0);
+        const last = mode === "xy" ? s.x.length - 1 : Math.min(s.x.length - 1, indexAt(s.x, x1) + 1);
         const visible = last - first + 1;
-        const dense = visible > pw * 3;
+        const dense = mode !== "xy" && visible > pw * 3;
         const sparse = points || visible < pw / 7;
         const stroke = colour(s);
         c.strokeStyle = stroke;
@@ -569,7 +818,7 @@ export function Waveforms() {
       c.textBaseline = "middle";
       c.fillText(fine, bx + tw / 2, axisY + 14.5);
     }
-  }, [set, lanes, points, x0, x1, cursors, hover, band, theme, size]);
+  }, [set, mode, shown, smithPtr, lanes, points, x0, x1, cursors, hover, band, theme, size]);
 
   // ---------- interaction ----------
   const fracAt = (clientX: number) => {
@@ -702,8 +951,43 @@ export function Waveforms() {
   };
   const rowName = (c: Curve) => (families > 1 && c.familyLabel ? `${c.label} · ${c.familyLabel}` : c.label);
   const addable = addableVariables(set, traces);
-  const removable = set.kind !== "noise";
+  const removable = set.kind !== "noise" && set.kind !== "stb";
   const running = sim.status === "running";
+  const modeButtons: [PlotMode, string][] =
+    set.kind === "tran"
+      ? [["default", "Time"], ["fft", "FFT"], ["eye", "Eye"], ["xy", "XY"]]
+      : set.kind === "dc" || set.kind === "op"
+        ? [["default", "Sweep"], ["xy", "XY"]]
+        : set.kind === "sp"
+          ? [["default", "Bode"], ["smith", "Smith"]]
+          : [];
+
+  const submitCalc = () => {
+    const raw = calcExpr.trim();
+    if (!raw) return;
+    const expr = raw.startsWith("=") ? raw.slice(1).trim() : raw;
+    const fam = set.families[0];
+    if (fam) {
+      try {
+        evalWaveExpr(
+          expr,
+          fam.x,
+          (vn) => {
+            const c = fam.columns.get(vn);
+            return c ? { re: c.re, ...(c.im ? { im: c.im } : {}) } : null;
+          },
+          set.x.unit,
+        );
+      } catch (e) {
+        setCalcErr((e as Error).message);
+        return;
+      }
+    }
+    setCalcErr(null);
+    actions.toggleTrace(`=${expr}`);
+    setCalcExpr("");
+  };
+
   return (
     <div className="waves" tabIndex={-1}>
       <div className="wave-side">
@@ -714,56 +998,116 @@ export function Waveforms() {
             ))}
           </div>
         )}
-        <div className="wave-tools">
-          {set.kind !== "ac" && (
-            <div className="seg" role="group" aria-label="Layout">
-              <button className={stacked ? "on" : ""} onClick={() => setStacked(true)} title="One lane per signal">Stacked</button>
-              <button className={!stacked ? "on" : ""} onClick={() => setStacked(false)} title="All signals on one axis">Overlay</button>
+        {modeButtons.length > 0 && (
+          <div className="wave-tools">
+            <div className="seg" role="tablist" aria-label="Plot mode">
+              {modeButtons.map(([id, label]) => (
+                <button key={id} role="tab" aria-selected={mode === id} className={mode === id ? "on" : ""} onClick={() => setPlotMode(id)}>{label}</button>
+              ))}
             </div>
-          )}
-          <button className="ghost" onClick={() => setRange(null)} title="Show the whole simulation (double-click the plot)">Fit</button>
-          <button className={`ghost${points ? " on" : ""}`} onClick={() => setPoints(!points)} title="Mark every point the simulator calculated" aria-pressed={points}>Points</button>
-        </div>
-        {sets.length === 1 && set.kind !== "tran" && <p className="muted small"><b>{RESULT_LABEL[set.kind]}</b> against {/^[A-Z][a-z]+$/.test(set.x.name) ? set.x.name.toLowerCase() : set.x.name === "Monte Carlo run" ? "the run number" : set.x.name}</p>}
-        <div className="trace-scroll">
-          <table className="trace-table">
-            <thead>
-              <tr><th>Signal</th><th>A</th><th>B</th><th>B − A</th><th /></tr>
-            </thead>
-            <tbody>
-              {rows.map((c) => {
-                const a = valueOf(c, cursors.a);
-                const b = valueOf(c, cursors.b);
-                const first = !rows.some((o) => o !== c && o.signal === c.signal && rows.indexOf(o) < rows.indexOf(c));
-                return (
-                  <tr key={c.key}>
-                    <td><span className="chip" style={{ background: colour(c) }} />{rowName(c)}</td>
-                    <td>{fmtValue(a, c.unit, 5)}</td>
-                    <td>{fmtValue(b, c.unit, 5)}</td>
-                    <td>{a !== null && b !== null ? fmtValue(b - a, c.unit, 5) : "–"}</td>
-                    <td>{removable && first && <button className="x" title="Remove from plot" onClick={() => actions.toggleTrace(traces[c.signal])}>×</button>}</td>
-                  </tr>
-                );
-              })}
-              <tr className="time-row">
-                <td>{set.x.name}</td>
-                <td>{cursors.a !== null ? xText(cursors.a) : "click"}</td>
-                <td>{cursors.b !== null ? xText(cursors.b) : "Shift + click"}</td>
-                <td>{dx !== null ? fmtValue(dx, xUnit, 6) : "–"}</td>
-                <td />
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        {curves.length > rows.length && <p className="muted small">Showing {rows.length} of {curves.length} curves in this table.</p>}
-        {set.kind === "tran" && dx !== null && dx !== 0 && <div className="cursor-read"><span>1/Δt</span>{fmtValue(1 / Math.abs(dx), "Hz", 6)}</div>}
-        {set.kind !== "tran" && xLog && cursors.a !== null && cursors.b !== null && cursors.a !== cursors.b && <div className="cursor-read"><span>B/A</span>{`${Number((10 ** (cursors.b - cursors.a)).toPrecision(5))} × (${Number((cursors.b - cursors.a).toFixed(3))} decades)`}</div>}
-        {curves.length === 0 && <p className="muted small">Double-click a wire in the drawing to plot it, or pick a signal below.</p>}
+          </div>
+        )}
+        {mode === "fft" && (
+          <div className="wave-subtools">
+            <span className="muted">Window</span>
+            <select value={fftWin} onChange={(e) => setFftWin(e.target.value as WindowKind)} aria-label="FFT window">
+              <option value="hann">Hann</option>
+              <option value="blackman-harris">Blackman-Harris</option>
+              <option value="rect">Rectangular</option>
+            </select>
+          </div>
+        )}
+        {mode === "eye" && (
+          <div className="wave-subtools">
+            <span className="muted">Period</span>
+            <input value={eyePeriod} onChange={(e) => setEyePeriod(e.target.value)} aria-label="Eye period" title="Unit interval period, e.g. 10n or 1n" />
+            <span className="muted">({eng(parsedEyePeriod, "s")})</span>
+            <select value={eyeUi} onChange={(e) => setEyeUi(Number(e.target.value))} aria-label="Eye UI count">
+              <option value={1}>1 UI</option>
+              <option value={2}>2 UI</option>
+            </select>
+          </div>
+        )}
+        {mode === "xy" && (
+          <div className="wave-subtools">
+            <span className="muted">X axis</span>
+            <select value={effectiveXyVar} onChange={(e) => setXyVar(e.target.value)} aria-label="XY X-axis signal">
+              {set.variables.filter((v) => v.startsWith("v(") || v.startsWith("i(") || v.startsWith("@")).map((v) => (
+                <option key={v} value={v}>{variableLabel(v)}</option>
+              ))}
+            </select>
+          </div>
+        )}
+        {mode !== "smith" && (
+          <div className="wave-tools">
+            {set.kind !== "ac" && set.kind !== "stb" && set.kind !== "sp" && mode === "default" && (
+              <div className="seg" role="group" aria-label="Layout">
+                <button className={stacked ? "on" : ""} onClick={() => setStacked(true)} title="One lane per signal">Stacked</button>
+                <button className={!stacked ? "on" : ""} onClick={() => setStacked(false)} title="All signals on one axis">Overlay</button>
+              </div>
+            )}
+            <button className="ghost" onClick={() => setRange(null)} title="Show the whole simulation (double-click the plot)">Fit</button>
+            <button className={`ghost${points ? " on" : ""}`} onClick={() => setPoints(!points)} title="Mark every point the simulator calculated" aria-pressed={points}>Points</button>
+          </div>
+        )}
+        {sets.length === 1 && set.kind !== "tran" && <p className="muted small"><b>{RESULT_LABEL[set.kind]}</b> against {/^[A-Z][a-z]+$/.test(xAxisName) ? xAxisName.toLowerCase() : xAxisName === "Monte Carlo run" ? "the run number" : xAxisName}</p>}
+        {mode !== "smith" && (
+          <div className="trace-scroll">
+            <table className="trace-table">
+              <thead>
+                <tr><th>Signal</th><th>A</th><th>B</th><th>B − A</th><th /></tr>
+              </thead>
+              <tbody>
+                {rows.map((c) => {
+                  const a = valueOf(c, cursors.a);
+                  const b = valueOf(c, cursors.b);
+                  const first = !rows.some((o) => o !== c && o.signal === c.signal && rows.indexOf(o) < rows.indexOf(c));
+                  return (
+                    <tr key={c.key}>
+                      <td><span className="chip" style={{ background: colour(c) }} />{rowName(c)}</td>
+                      <td>{fmtValue(a, c.unit, 5)}</td>
+                      <td>{fmtValue(b, c.unit, 5)}</td>
+                      <td>{a !== null && b !== null ? fmtValue(b - a, c.unit, 5) : "–"}</td>
+                      <td>{removable && first && traces[c.signal] && <button className="x" title="Remove from plot" onClick={() => actions.toggleTrace(traces[c.signal])}>×</button>}</td>
+                    </tr>
+                  );
+                })}
+                <tr className="time-row">
+                  <td>{xAxisName}</td>
+                  <td>{cursors.a !== null ? xText(cursors.a) : "click"}</td>
+                  <td>{cursors.b !== null ? xText(cursors.b) : "Shift + click"}</td>
+                  <td>{dx !== null ? fmtValue(dx, xUnit, 6) : "–"}</td>
+                  <td />
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        )}
+        {mode !== "smith" && curves.length > rows.length && <p className="muted small">Showing {rows.length} of {curves.length} curves in this table.</p>}
+        {mode === "default" && set.kind === "tran" && dx !== null && dx !== 0 && <div className="cursor-read"><span>1/Δt</span>{fmtValue(1 / Math.abs(dx), "Hz", 6)}</div>}
+        {mode !== "smith" && xLog && cursors.a !== null && cursors.b !== null && cursors.a !== cursors.b && <div className="cursor-read"><span>B/A</span>{`${Number((10 ** (cursors.b - cursors.a)).toPrecision(5))} × (${Number((cursors.b - cursors.a).toFixed(3))} decades)`}</div>}
+        {mode !== "smith" && curves.length === 0 && <p className="muted small">Double-click a wire in the drawing to plot it, or pick a signal below.</p>}
         {addable.length > 0 && (
           <select className="add-signal" value="" onChange={(e) => e.target.value && actions.toggleTrace(e.target.value)} aria-label="Add signal">
             <option value="">+ Add signal…</option>
             {addable.map((v) => <option key={v.trace} value={v.trace}>{v.label}</option>)}
           </select>
+        )}
+        {set.kind !== "noise" && set.kind !== "stb" && (
+          <>
+            <div className="wave-calc">
+              <input
+                value={calcExpr}
+                spellCheck={false}
+                placeholder="fx: outp - outn, deriv(out), v(vdd)*-i(vsupply_core)"
+                aria-label="Waveform calculator expression"
+                onChange={(e) => (setCalcExpr(e.target.value), setCalcErr(null))}
+                onKeyDown={(e) => e.key === "Enter" && submitCalc()}
+              />
+              <button className="ghost small" onClick={submitCalc}>Plot</button>
+            </div>
+            {calcErr && <p className="wave-calc-err">{calcErr}</p>}
+          </>
         )}
         {families > 1 && (
           <div className="wave-legend">
@@ -804,7 +1148,7 @@ export function Waveforms() {
           <button className="ghost" onClick={exportPng}>Export PNG</button>
           <button className="ghost" onClick={exportCsv}>Export CSV</button>
         </div>
-        <p className="muted small">Drag to zoom · wheel zooms · Shift + wheel pans · drag a cursor to move it</p>
+        <p className="muted small">{mode === "smith" ? "Hover over a trace to read impedance (Z), return loss and VSWR · circle = start freq, square = stop freq" : "Drag to zoom · wheel zooms · Shift + wheel pans · drag a cursor to move it"}</p>
         {running && <RunStatus compact />}
         {wanted.length > 0 && <p className="muted small">Reading {wanted.length === 1 ? "the signal" : `${wanted.length} signals`}…</p>}
         {sim.partial && !running && <p className="stale">{sets.length && sim.sweep ? "Stopped early: only the runs that had finished are shown." : "Stopped early: the results end where the simulation was stopped."}</p>}
@@ -814,11 +1158,17 @@ export function Waveforms() {
         ref={canvasRef}
         className="wave-canvas"
         onPointerDown={(e) => {
-          if (e.button !== 0) return;
+          if (e.button !== 0 || mode === "smith") return;
           drag.current = { x: e.clientX, t: xAt(e.clientX), moved: false, cursor: e.shiftKey ? null : cursorNear(e.clientX) };
           e.currentTarget.setPointerCapture(e.pointerId);
         }}
         onPointerMove={(e) => {
+          if (mode === "smith") {
+            const r = e.currentTarget.getBoundingClientRect();
+            setSmithPtr({ x: e.clientX - r.left, y: e.clientY - r.top });
+            e.currentTarget.style.cursor = "crosshair";
+            return;
+          }
           const f = fracAt(e.clientX);
           const d = drag.current;
           e.currentTarget.style.cursor = d?.cursor || (!d && cursorNear(e.clientX)) ? "ew-resize" : "crosshair";
@@ -831,6 +1181,7 @@ export function Waveforms() {
           else setBand([d.t, t]);
         }}
         onPointerUp={(e) => {
+          if (mode === "smith") return;
           const d = drag.current;
           drag.current = null;
           setBand(null);
@@ -839,8 +1190,11 @@ export function Waveforms() {
           if (!d.moved) setCursors((c) => (e.shiftKey ? { ...c, b: t } : { ...c, a: t }));
           else if (!d.cursor && t !== d.t) setRange(clampRange(Math.min(d.t, t), Math.max(d.t, t)));
         }}
-        onPointerLeave={() => setHover(null)}
-        onDoubleClick={() => setRange(null)}
+        onPointerLeave={() => {
+          setHover(null);
+          setSmithPtr(null);
+        }}
+        onDoubleClick={() => mode !== "smith" && setRange(null)}
       />
     </div>
   );

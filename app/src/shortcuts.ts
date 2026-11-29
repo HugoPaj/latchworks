@@ -1,7 +1,7 @@
 // One list of commands drives the keyboard, the shortcut sheet and the command palette.
 
 import type { Pdk, PdkDevice } from "../../core/pdk.ts";
-import { DEVICE_LETTER } from "./model/symbols.ts";
+import { DEFAULT_VERILOG, DEVICE_LETTER } from "./model/symbols.ts";
 import { backend } from "./bridge.ts";
 import { buildNetlist } from "../../core/netlist.ts";
 import { toCircuit } from "./model/circuit.ts";
@@ -32,7 +32,41 @@ export interface Command {
 
 type Proto = Extract<Tool, { type: "place" }>["proto"];
 
-export type PlaceKind = "nmos" | "pmos" | "dc" | "pulse" | "sine" | "pwl" | "idc" | "ipulse" | "isine" | "ipwl" | "res" | "cap" | "ind" | "gnd" | "vdd" | "in" | "out" | "label";
+export type PlaceKind =
+  | "nmos"
+  | "pmos"
+  | "dc"
+  | "pulse"
+  | "sine"
+  | "pwl"
+  | "idc"
+  | "ipulse"
+  | "isine"
+  | "ipwl"
+  | "res"
+  | "cap"
+  | "ind"
+  | "vcvs"
+  | "vccs"
+  | "ccvs"
+  | "cccs"
+  | "bsource"
+  | "vswitch"
+  | "iprobe"
+  | "port"
+  | "opamp"
+  | "tline"
+  | "balun"
+  | "verilog"
+  | "gnd"
+  | "vdd"
+  | "in"
+  | "out"
+  | "inout"
+  | "pwrpin"
+  | "gndpin"
+  | "noconn"
+  | "label";
 
 /** A PDK device ready to place, named by its kind (M1, R1, C1, D1, Q1). */
 export function deviceProto(dev: PdkDevice): Proto {
@@ -61,6 +95,34 @@ export function protoFor(kind: PlaceKind, pdk: Pdk): Proto {
       return { ...base, kind: "cap", value: 1e-12 };
     case "ind":
       return { ...base, kind: "ind", value: 1e-9 };
+    case "vcvs":
+      return { ...base, kind: "vcvs", gain: 1 };
+    case "vccs":
+      return { ...base, kind: "vccs", gain: 1e-3 };
+    case "ccvs":
+      return { ...base, kind: "ccvs", gain: 1e3 };
+    case "cccs":
+      return { ...base, kind: "cccs", gain: 1 };
+    case "bsource":
+      return { ...base, kind: "bsource", behavKind: "voltage", expr: "v(in)" };
+    case "vswitch":
+      return { ...base, kind: "vswitch", vt: nominal / 2, vh: 0.05, ron: 10, roff: 1e9 };
+    case "iprobe":
+      return { ...base, kind: "iprobe" };
+    case "port": {
+      const existing = derived()?.cell.parts.filter((p) => p.kind === "port").map((p) => p.portNum ?? 1) ?? [];
+      let next = 1;
+      while (existing.includes(next)) next++;
+      return { ...base, kind: "port", portNum: next, z0: 50, wave: { type: "dc", v: 0 } };
+    }
+    case "opamp":
+      return { ...base, kind: "opamp", gain: 1e5, gbw: 100e6 };
+    case "tline":
+      return { ...base, kind: "tline", z0: 50, td: 1e-9 };
+    case "balun":
+      return { ...base, kind: "balun", ratio: 1 };
+    case "verilog":
+      return { ...base, kind: "verilog", verilog: DEFAULT_VERILOG };
     case "nmos":
     case "pmos":
       return { ...base, kind: "device", device: pdk.defaultDevices[kind] };
@@ -76,6 +138,14 @@ export function protoFor(kind: PlaceKind, pdk: Pdk): Proto {
       return { ...base, kind: "pin", dir: "in" };
     case "out":
       return { ...base, kind: "pin", dir: "out" };
+    case "inout":
+      return { ...base, kind: "pin", dir: "inout" };
+    case "pwrpin":
+      return { ...base, kind: "pin", dir: "power" };
+    case "gndpin":
+      return { ...base, kind: "pin", dir: "ground" };
+    case "noconn":
+      return { ...base, kind: "noconn" };
     case "label":
       return { ...base, kind: "label" };
   }
@@ -167,12 +237,30 @@ export const commands: Command[] = [
   { id: "res", group: "Place", label: "Resistor (ideal)", short: "Resistor", icon: "res", hint: "An ideal resistor; process resistors are under All Devices", run: () => placeKind("res") },
   { id: "cap", group: "Place", label: "Capacitor (ideal)", short: "Capacitor", icon: "cap", hint: "An ideal capacitor, for example a load", keys: "C", match: plain("c"), run: () => placeKind("cap") },
   { id: "ind", group: "Place", label: "Inductor (ideal)", short: "Inductor", icon: "ind", hint: "An ideal inductor", run: () => placeKind("ind") },
+  { id: "vcvs", group: "Place", label: "Voltage-controlled voltage source (E)", short: "VCVS", icon: "controlled", hint: "Ideal voltage amplifier: Vout = gain · Vin", run: () => placeKind("vcvs") },
+  { id: "vccs", group: "Place", label: "Voltage-controlled current source (G)", short: "VCCS", icon: "controlled", hint: "Ideal transconductor: Iout = gm · Vin", run: () => placeKind("vccs") },
+  { id: "ccvs", group: "Place", label: "Current-controlled voltage source (H)", short: "CCVS", icon: "controlled", hint: "Ideal transresistance amplifier: Vout = rm · Iin", run: () => placeKind("ccvs") },
+  { id: "cccs", group: "Place", label: "Current-controlled current source (F)", short: "CCCS", icon: "controlled", hint: "Ideal current amplifier: Iout = gain · Iin", run: () => placeKind("cccs") },
+  { id: "bsource", group: "Place", label: "Behavioral source (B)", short: "Behavioral", icon: "bsource", hint: "Arbitrary SPICE math expression for voltage or current", run: () => placeKind("bsource") },
+  { id: "vswitch", group: "Place", label: "Voltage-controlled switch (S)", short: "Switch", icon: "vswitch", hint: "Ideal switch controlled by a differential voltage", run: () => placeKind("vswitch") },
+  { id: "iprobe", group: "Place", label: "Loop stability probe (iprobe)", short: "Loop Probe", icon: "iprobe", hint: "Insert in a feedback loop for Tian-Middlebrook stability analysis", run: () => placeKind("iprobe") },
+  { id: "port", group: "Place", label: "RF port (50 Ω)", short: "RF Port", icon: "port", hint: "Matched port for S-parameter (.sp) and RF noise analysis", run: () => placeKind("port") },
+  { id: "opamp", group: "Place", label: "Ideal op-amp", short: "Op-Amp", icon: "opamp", hint: "Single-pole ideal op-amp with configurable DC gain and GBW", run: () => placeKind("opamp") },
+  { id: "tline", group: "Place", label: "Transmission line (T)", short: "T-Line", icon: "tline", hint: "Ideal lossless transmission line (Z0 and delay)", run: () => placeKind("tline") },
+  { id: "balun", group: "Place", label: "Ideal balun / transformer", short: "Balun", icon: "balun", hint: "Broadband single-ended to differential transformer", run: () => placeKind("balun") },
+  { id: "verilog", group: "Place", label: "Verilog digital block (RTL co-sim)", short: "Verilog", icon: "verilog", hint: "Co-simulate Verilog RTL directly alongside analog transistors", run: () => placeKind("verilog") },
   { id: "vdd", group: "Place", label: "Supply (VDD)", short: "Supply", icon: "vdd", hint: "The supply net; its voltage is provided automatically", keys: "D", match: plain("d"), run: () => placeKind("vdd") },
   { id: "gnd", group: "Place", label: "Ground", short: "Ground", icon: "gnd", hint: "The 0 V reference", keys: "G", match: plain("g"), run: () => placeKind("gnd") },
   { id: "wire", group: "Place", label: "Wire", short: "Wire", icon: "wire", hint: "Click pin to pin; click to add corners", keys: "W", match: plain("w"), run: () => actions.setTool({ type: "wire" }) },
   { id: "label", group: "Place", label: "Net label", short: "Label", icon: "label", hint: "Name a net; equal names are connected", keys: "L", match: plain("l"), run: () => placeKind("label") },
   { id: "in", group: "Place", label: "Input pin", short: "Input", icon: "pinIn", hint: "An input of this schematic", keys: "I", match: plain("i"), run: () => placeKind("in") },
   { id: "out", group: "Place", label: "Output pin", short: "Output", icon: "pinOut", hint: "An output of this schematic", keys: "O", match: plain("o"), run: () => placeKind("out") },
+  { id: "inout", group: "Place", label: "Bidirectional pin (inout)", short: "Inout", icon: "pinOut", hint: "A bidirectional port of this schematic", run: () => placeKind("inout") },
+  { id: "pwrpin", group: "Place", label: "Power pin (explicit supply)", short: "Power Pin", icon: "vdd", hint: "An explicit supply port for multi-domain blocks (AVDD/DVDD)", run: () => placeKind("pwrpin") },
+  { id: "gndpin", group: "Place", label: "Ground pin (explicit return)", short: "Ground Pin", icon: "gnd", hint: "An explicit ground port for isolated blocks (AVSS/DVSS)", run: () => placeKind("gndpin") },
+  { id: "noconn", group: "Place", label: "No-connect marker (×)", short: "No-Conn", icon: "trash", hint: "Mark an unused pin as intentionally open", run: () => placeKind("noconn") },
+  { id: "edit-symbol", group: "Place", label: "Edit block symbol / views", short: "Symbol", icon: "block", hint: "Customize the schematic symbol and behavioral / PEX views for this cell", run: () => useApp.setState({ modal: "symbol" }) },
+  { id: "templates", group: "Place", label: "Starter circuit library", short: "Templates", icon: "schematic", hint: "Insert a ready-to-simulate op-amp, VCO, comparator, LDO, bandgap or LNA", run: () => useApp.setState({ modal: "templates" }) },
   { id: "new-cell", group: "Place", label: "New schematic", short: "New Sheet", icon: "sheet", hint: "Add a schematic to this project", run: () => useApp.setState({ modal: "new-cell" }) },
 
   { id: "select", group: "Edit", label: "Select and move", short: "Select", icon: "select", hint: "Click to select, drag to move, drag on empty space to box-select", run: () => actions.setTool({ type: "select" }) },
@@ -208,8 +296,11 @@ export const commands: Command[] = [
   { id: "sim-dc", group: "Simulate", label: "DC sweep: step a source or the temperature", short: "DC sweep", icon: "simDc", hint: "Step a source or the temperature and plot the result", run: () => openSetup("dc") },
   { id: "sim-ac", group: "Simulate", label: "AC: gain and phase against frequency", short: "AC", icon: "simAc", hint: "Gain and phase against frequency", run: () => openSetup("ac") },
   { id: "sim-noise", group: "Simulate", label: "Noise: noise density against frequency", short: "Noise", icon: "simNoise", hint: "Noise at an output against frequency", run: () => openSetup("noise") },
+  { id: "sim-stb", group: "Simulate", label: "Stability: loop gain and phase margin (Tian)", short: "Stability", icon: "simStb", hint: "Open-loop gain and phase margin around an iprobe without breaking DC bias", run: () => openSetup("stb") },
+  { id: "sim-sp", group: "Simulate", label: "S-parameters: RF S-matrix, Smith chart and stability K", short: "S-Params", icon: "simSp", hint: "S11, S21, Smith chart, Rollett K and noise figure", run: () => openSetup("sp") },
   { id: "sim-sweep", group: "Simulate", label: "Parameter sweep: repeat the analyses over a range", short: "Sweep", icon: "simSweep", hint: "Repeat the analyses while stepping a device size, a source or the temperature", run: () => openSetup("sweep") },
   { id: "sim-mc", group: "Simulate", label: "Monte Carlo: repeat with random process variation", short: "Monte Carlo", icon: "simMc", hint: "Repeat the analyses with random process variation", run: () => openSetup("mc") },
+  { id: "sim-vars", group: "Simulate", label: "Design variables (.param)", short: "Variables", icon: "setup", hint: "Define project and sheet variables usable in device sizes and expressions", run: () => openSetup("vars") },
   { id: "sim-options", group: "Simulate", label: "Simulator options: tolerances and integration method", short: "Options", icon: "simOptions", hint: "Tolerances, integration method and time step limit", run: () => openSetup("options") },
   { id: "probe", group: "Simulate", label: "Probe: click nets to plot them", short: "Probe", icon: "probe", hint: "Click wires to add them to the plot", keys: "T", match: plain("t"), run: () => actions.setTool({ type: "probe" }) },
   { id: "checks", group: "Simulate", label: "Show design checks", short: "Checks", icon: "checks", hint: "List what is wrong and how to fix it", run: () => useApp.setState({ bottomTab: "checks", bottomOpen: true }) },
@@ -219,6 +310,11 @@ export const commands: Command[] = [
   { id: "specs-run", group: "Simulate", label: "Run specs: every measurement at every corner, temperature and supply", short: "Run Specs", icon: "run", hint: "Runs all the saved measurements across the chosen conditions and checks them against their limits", run: () => void runSpecs() },
   { id: "specs", group: "Simulate", label: "Show specs: saved measurements and pass / fail across corners", short: "Specs", icon: "table", hint: "Saved measurements, their limits, and the results across corners", run: () => useApp.setState({ bottomTab: "specs", bottomOpen: true }) },
   { id: "specs-add", group: "Simulate", label: "Add a measurement to the specs", short: "Add Measurement", icon: "plus", run: () => { useApp.setState({ bottomTab: "specs", bottomOpen: true }); useSpecs.setState({ editing: "new" }); } },
+  { id: "gmid", group: "Simulate", label: "gm/ID transistor sizing assistant", short: "gm/ID", icon: "opPoint", hint: "Size MOSFET width from target gm/ID, drain current or transconductance", run: () => useApp.setState({ modal: "gmid" }) },
+  { id: "pdk-tools", group: "File", label: "Migrate PDK / Custom PDK", short: "PDK Tools", icon: "chip", hint: "Migrate this project to another PDK or validate a custom pdk.json", run: () => useApp.setState({ modal: "pdk-tools" }) },
+  { id: "workspace-schematic", group: "View", label: "Workspace: Schematic & simulation", short: "Schematic", icon: "schematic", run: () => actions.setWorkspace("schematic") },
+  { id: "workspace-layout", group: "View", label: "Workspace: Layout (GDSII · DRC · LVS · PEX)", short: "Layout", icon: "grid", hint: "Schematic-driven PCells, live DRC, visual LVS, PEX & GDSII export", run: () => actions.setWorkspace("layout") },
+  { id: "workspace-digital", group: "View", label: "Workspace: Digital flow (RTL → GDS)", short: "Digital Flow", icon: "verilog", hint: "Synthesize Verilog RTL to standard-cell GDSII & run shuttle prechecks", run: () => actions.setWorkspace("digital") },
   { id: "netlist", group: "Simulate", label: "View the SPICE netlist and simulator log", short: "Netlist", icon: "netlist", hint: "See exactly what is sent to the simulator", run: () => useApp.setState({ modal: "netlist" }) },
 
   { id: "fit", group: "View", label: "Zoom to fit", short: "Fit", icon: "fit", keys: "F", match: plain("f"), run: () => actions.zoomTo() },
@@ -236,7 +332,9 @@ export const commands: Command[] = [
 
   { id: "save", group: "File", label: "Save (changes are saved automatically)", keys: "Ctrl+S", match: ctrl("s"), run: () => actions.toast("Saved. Latchworks saves every change automatically.") },
   { id: "export-spice", group: "File", label: "Export SPICE netlist", short: "SPICE", icon: "export", hint: "Save the netlist of this schematic", run: () => void exportSpice() },
-  { id: "export-xschem", group: "File", label: "Export for xschem (.sch / .sym)", short: "xschem", icon: "schematic", hint: "Write .sch and .sym files into the project folder", run: () => void exportXschemFiles() },
+  { id: "export-xschem", group: "File", label: "Export for xschem (.sch / .sym)", short: "Export xschem", icon: "schematic", hint: "Write .sch and .sym files into the project folder", run: () => void exportXschemFiles() },
+  { id: "import-xschem", group: "File", label: "Import xschem schematics (.sch / .sym)", short: "Import xschem", icon: "schematic", hint: "Bring existing xschem schematics into this project", run: () => useApp.setState({ modal: "import-xschem" }) },
+  { id: "import-subckt", group: "File", label: "Import SPICE .subckt library", short: "Import .subckt", icon: "block", hint: "Import standard cells, third-party models or PEX subcircuits", run: () => useApp.setState({ modal: "import-subckt" }) },
   { id: "export-png", group: "File", label: "Export waveforms as PNG image", short: "Plot PNG", icon: "image", run: () => exportWaves("png") },
   { id: "export-csv", group: "File", label: "Export waveforms as CSV data", short: "Plot CSV", icon: "table", run: () => exportWaves("csv") },
   { id: "share", group: "File", label: "Share: edit together live", short: "Share", icon: "share", hint: "Invite others to edit this project with you, live", run: () => useApp.setState({ modal: "share" }) },

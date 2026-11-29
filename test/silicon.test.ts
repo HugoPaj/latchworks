@@ -1,0 +1,442 @@
+// Unit tests for Section 3 (closing the loop to silicon): GDSII stream I/O, PCell layout
+// generation from schematics on every PDK, DRC, LVS, parasitic extraction, the digital
+// RTL-to-GDS flow and the tapeout precheck. No simulator needed.
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { fromGdsReal, readGds, toGdsReal, validateGds, writeGds, type GdsLibrary } from "../core/gds.ts";
+import { computeFlightlines, deriveRules, exportGds, extractLayout, gdsToLayout, generateLayoutFromCell, layoutToGds, runDrc, runLvs, type LayoutCell, type LayoutRect } from "../core/layout.ts";
+import type { Circuit } from "../core/netlist.ts";
+import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
+import type { Pdk, PdkDevice } from "../core/pdk.ts";
+import { comparePrePost, extractParasiticSubckt, parsePexStats, parseSpiceNumber, pexDevices } from "../core/pex.ts";
+import { runDigitalFlow, runTapeoutPrecheck, SHUTTLE_TEMPLATES, synthesize } from "../core/digital-flow.ts";
+import { chooseEngines, detectPhysicalTools, PHYSICAL_TOOLS } from "../core/physical-tools.ts";
+import { toCircuit } from "../app/src/model/circuit.ts";
+import { inverterCell } from "../app/src/model/examples.ts";
+import type { Project } from "../app/src/model/types.ts";
+
+const PDKS = listPdkIds().map((id) => loadPdk(id));
+
+// ---------- helpers ----------
+
+const pin = (d: PdkDevice, role: string) => d.pins.find((p) => p.role === role)!.name;
+const fingerKey = (d: PdkDevice) => ["nf", "ng"].find((k) => k in d.params);
+const byKind = (pdk: Pdk, kind: string) => pdk.devices.find((d) => d.id === pdk.defaultDevices[kind]) ?? pdk.devices.find((d) => d.kind === kind)!;
+
+function mos(id: string, d: PdkDevice, D: string, G: string, S: string, B: string, params: Record<string, number> = {}) {
+  return { id, device: d.id, conn: { [pin(d, "drain")]: D, [pin(d, "gate")]: G, [pin(d, "source")]: S, [pin(d, "bulk")]: B }, params };
+}
+
+function inverterCircuit(pdk: Pdk): Circuit {
+  const project: Project = { format: "latchworks.project/0", name: "t", pdk: { id: pdk.id, version: pdk.version }, corner: pdk.simulator.ngspice.defaultCorner, cells: [] };
+  const cell = inverterCell(pdk);
+  project.cells.push(cell);
+  return toCircuit(cell, { pdk, project }).circuit;
+}
+
+/** A 5-transistor OTA plus one of every passive / bipolar kind. */
+function otaCircuit(pdk: Pdk, nf = 2): Circuit {
+  const n = byKind(pdk, "nmos"), p = byKind(pdk, "pmos");
+  const fk = (d: PdkDevice) => (fingerKey(d) ? { [fingerKey(d)!]: nf } : {});
+  const conn = (d: PdkDevice, nets: string[]) => Object.fromEntries(d.pins.map((x, i) => [x.name, nets[i] ?? "0"]));
+  const r = byKind(pdk, "resistor"), c = byKind(pdk, "capacitor"), di = byKind(pdk, "diode"), q = byKind(pdk, "npn");
+  return {
+    format: "latchworks.circuit/0",
+    name: "ota",
+    ground: "0",
+    instances: [
+      mos("M1", n, "x", "inp", "tail", "0", { w: 2, ...fk(n) }),
+      mos("M2", n, "out", "inn", "tail", "0", { w: 2, ...fk(n) }),
+      mos("M3", p, "x", "x", "vdd", "vdd", { w: 4, ...fk(p) }),
+      mos("M4", p, "out", "x", "vdd", "vdd", { w: 4, ...fk(p) }),
+      mos("M5", n, "tail", "bias", "0", "0", { w: 2, ...fk(n) }),
+      { id: "R1", device: r.id, conn: conn(r, ["out", "fb", "0"]) },
+      { id: "C1", device: c.id, conn: conn(c, ["fb", "0", "0"]) },
+      { id: "D1", device: di.id, conn: conn(di, ["0", "bias"]) },
+      { id: "Q1", device: q.id, conn: conn(q, ["vdd", "bias", "0", "0"]) },
+      { id: "V1", source: "voltage", conn: { p: "vdd", n: "0" }, dc: 1.8 },
+    ],
+    analyses: [],
+  };
+}
+
+const withShapes = (l: LayoutCell, shapes: LayoutRect[]): LayoutCell => ({ ...l, shapes });
+
+// ---------- GDSII ----------
+
+test("GDSII excess-64 reals round-trip IEEE doubles exactly where representable", () => {
+  for (const v of [1, -1, 0.5, 0.001, 1e-9, 1e-3, 123456.75, -3.25, 1e10, 0.1, 2 ** -40]) {
+    const back = fromGdsReal(toGdsReal(v));
+    assert.ok(Math.abs(back - v) <= Math.abs(v) * 1e-15, `${v} -> ${back}`);
+  }
+  assert.deepEqual([...toGdsReal(0)], [0, 0, 0, 0, 0, 0, 0, 0]);
+  // 1.0 is 0x41 0x10 0 0 0 0 0 0 in excess-64
+  assert.deepEqual([...toGdsReal(1)], [0x41, 0x10, 0, 0, 0, 0, 0, 0]);
+  // 1e-9 (the classic 1 nm database unit) from the GDSII spec examples
+  assert.deepEqual([...toGdsReal(1e-9)], [0x39, 0x44, 0xb8, 0x2f, 0xa0, 0x9b, 0x5a, 0x54]);
+});
+
+test("GDSII writer and reader round-trip cells, boundaries, paths, texts and references", () => {
+  const lib: GdsLibrary = {
+    name: "testlib",
+    userUnit: 0.001,
+    dbUnit: 1e-9,
+    modified: new Date(2026, 10, 29, 12, 30, 15),
+    cells: [
+      {
+        name: "leaf",
+        boxes: [{ layer: 7, datatype: 0, x1: -150, y1: 20, x2: 450, y2: 1020 }],
+        polygons: [{ layer: 3, datatype: 2, points: [[0, 0], [1000, 0], [1000, 500], [500, 800], [0, 500]] }],
+        paths: [{ layer: 9, datatype: 0, width: 230, pathtype: 2, points: [[0, 0], [5000, 0], [5000, -3000]] }],
+        texts: [{ layer: 7, texttype: 5, x: 100, y: 200, text: "vdd" }],
+      },
+      { name: "top", refs: [{ cell: "leaf", x: 10000, y: -5000 }, { cell: "leaf", x: 0, y: 0, angle: 90, reflect: true, mag: 2 }] },
+    ],
+  };
+  const bytes = writeGds(lib);
+  // HEADER record: length 6, type 0x00, int16, version 600
+  assert.deepEqual([...bytes.slice(0, 6)], [0x00, 0x06, 0x00, 0x02, 0x02, 0x58]);
+  // ENDLIB at the end
+  assert.deepEqual([...bytes.slice(-4)], [0x00, 0x04, 0x04, 0x00]);
+  assert.equal(bytes.length % 2, 0);
+  const back = readGds(bytes);
+  assert.equal(back.name, "testlib");
+  assert.equal(back.userUnit, 0.001);
+  assert.equal(back.dbUnit, 1e-9);
+  assert.equal(back.modified?.getFullYear(), 2026);
+  assert.deepEqual(back.cells.map((c) => c.name), ["leaf", "top"]);
+  const leaf = back.cells[0];
+  assert.deepEqual(leaf.boxes, [{ layer: 7, datatype: 0, x1: -150, y1: 20, x2: 450, y2: 1020 }]);
+  assert.deepEqual(leaf.polygons, [{ layer: 3, datatype: 2, points: [[0, 0], [1000, 0], [1000, 500], [500, 800], [0, 500]] }]);
+  assert.deepEqual(leaf.paths, [{ layer: 9, datatype: 0, width: 230, pathtype: 2, points: [[0, 0], [5000, 0], [5000, -3000]] }]);
+  assert.deepEqual(leaf.texts, [{ layer: 7, texttype: 5, x: 100, y: 200, text: "vdd" }]);
+  assert.deepEqual(back.cells[1].refs, [{ cell: "leaf", x: 10000, y: -5000 }, { cell: "leaf", x: 0, y: 0, angle: 90, mag: 2, reflect: true }]);
+  assert.equal(validateGds(bytes).ok, true);
+  assert.equal(validateGds(bytes.slice(0, bytes.length - 4)).ok, false, "truncated stream is invalid");
+  assert.throws(() => readGds(new Uint8Array([0, 4, 0x05, 0])), /HEADER|ENDLIB/);
+});
+
+// ---------- PCell generation, DRC and LVS ----------
+
+for (const pdk of PDKS) {
+  test(`[${pdk.id}] inverter from the schematic: DRC clean, LVS clean, GDS round trip`, () => {
+    const circuit = inverterCircuit(pdk);
+    const lay = generateLayoutFromCell(circuit, { pdk });
+    assert.equal(lay.devices.length, 2);
+    assert.ok(lay.notes.some((n) => n.startsWith("V1")), "ideal sources are listed as not laid out");
+    assert.deepEqual(runDrc(lay), []);
+    const lvs = runLvs(circuit, lay, { pdk });
+    assert.equal(lvs.clean, true, lvs.summary);
+    assert.equal(lvs.matchedDevices.length, 2);
+    // nwell around the PMOS, implants of both types, labels on every net
+    assert.ok(lay.shapes.some((s) => s.layer === "NWELL"));
+    assert.ok(lay.shapes.some((s) => s.layer === "NIMP") && lay.shapes.some((s) => s.layer === "PIMP"));
+    assert.deepEqual(new Set(lay.labels.map((l) => l.text)), new Set(["in", "out", "vdd", "0"]));
+    // binary GDS out and back in: same geometry, still LVS clean
+    const bytes = exportGds(lay);
+    const lib = readGds(bytes);
+    assert.equal(lib.cells[0].name, "inverter");
+    assert.equal(lib.cells[0].boxes!.length, lay.shapes.length + lay.pins.length);
+    const back = gdsToLayout(bytes, pdk);
+    assert.equal(back.shapes.length, lay.shapes.length);
+    const first = lay.shapes.find((s) => s.layer === "POLY")!;
+    assert.ok(back.shapes.some((s) => s.layer === "POLY" && s.x1 === first.x1 && s.y1 === first.y1 && s.x2 === first.x2 && s.y2 === first.y2), "exact coordinates survive");
+    assert.equal(runLvs(circuit, back, { pdk }).clean, true, "LVS is purely geometric (no generator tags needed)");
+  });
+
+  test(`[${pdk.id}] multi-finger devices, dummies, guard rings, and every passive kind`, () => {
+    for (const nf of [1, 3, 4]) {
+      const circuit = otaCircuit(pdk, nf);
+      const lay = generateLayoutFromCell(circuit, { pdk }, { addDummies: true, guardRings: true });
+      assert.deepEqual(runDrc(lay).map((v) => v.message), [], `nf=${nf}`);
+      const lvs = runLvs(circuit, lay, { pdk });
+      assert.equal(lvs.clean, true, `nf=${nf}: ${lvs.summary}`);
+      const ex = lvs.extraction;
+      const m1 = ex.devices.find((d) => d.tag === "M1")!;
+      assert.equal(m1.fingers, nf, "extracted finger count");
+      assert.ok(Math.abs(m1.w - 2) < 0.02, `extracted W ${m1.w}`);
+      for (const k of ["resistor", "capacitor", "diode", "npn"]) assert.ok(ex.devices.some((d) => d.kind === k), `${k} extracted`);
+      const r1 = ex.devices.find((d) => d.kind === "resistor")!;
+      const rDev = byKind(pdk, "resistor");
+      assert.ok(Math.abs(r1.l - rDev.params.l.default) < 0.01, "resistor body length");
+      // two dummy poly fingers and one guard ring per MOS strip
+      assert.equal(lay.shapes.filter((s) => s.role === "dummy").length, 2 * 5);
+      assert.equal(lay.shapes.filter((s) => s.layer === "GUARD").length, 5);
+      assert.ok(lay.devices.every((d) => d.kind === "nmos" || d.kind === "pmos" ? d.guardRing && d.dummies : true));
+    }
+  });
+
+  test(`[${pdk.id}] matched pairs: common-centroid and interdigitated finger orders`, () => {
+    const circuit = otaCircuit(pdk, 2);
+    const cc = generateLayoutFromCell(circuit, { pdk }, { matchPairs: true });
+    assert.deepEqual(runDrc(cc), []);
+    assert.equal(runLvs(circuit, cc, { pdk }).clean, true);
+    const pairOf = (id: string) => cc.devices.find((d) => d.id === id)!.matchedWith;
+    assert.equal(pairOf("M1"), "M2", "differential pair sharing the tail");
+    assert.equal(pairOf("M3"), "M4", "current mirror sharing gate and source");
+    assert.equal(pairOf("M5"), undefined);
+    const order = (lay: LayoutCell, a: string, b: string) => lay.shapes.filter((s) => s.role === "gate" && (s.device === a || s.device === b)).sort((x, y) => x.x1 - y.x1).map((s) => (s.device === a ? "A" : "B")).join("");
+    assert.equal(order(cc, "M1", "M2"), "ABBA", "common centroid");
+    const id = generateLayoutFromCell(otaCircuit(pdk, 4), { pdk }, { matchPairs: "interdigitated" });
+    assert.equal(order(id, "M1", "M2"), "AABBAABB", "interdigitated in pairs of fingers");
+    assert.deepEqual(runDrc(id), []);
+    assert.equal(runLvs(otaCircuit(pdk, 4), id, { pdk }).clean, true);
+    const cc4 = generateLayoutFromCell(otaCircuit(pdk, 4), { pdk }, { matchPairs: "common-centroid", guardRings: true, addDummies: true });
+    assert.equal(order(cc4, "M3", "M4"), "AABBBBAA");
+    assert.deepEqual(runDrc(cc4), []);
+    assert.equal(runLvs(otaCircuit(pdk, 4), cc4, { pdk }).clean, true);
+  });
+}
+
+test("lambda-scaled rules follow each PDK's smallest gate length", () => {
+  for (const pdk of PDKS) {
+    const r = deriveRules(pdk);
+    const lmin = Math.min(...pdk.devices.filter((d) => d.kind === "nmos" || d.kind === "pmos").map((d) => (d.params.l.min ?? d.params.l.default) * 1000));
+    assert.ok(2 * r.lambda <= lmin && 2 * r.lambda > lmin - 10, `${pdk.id}: lambda ${r.lambda} for Lmin ${lmin}`);
+    assert.equal(r.minWidth.POLY, 2 * r.lambda);
+  }
+});
+
+test("DRC catches width, spacing, enclosure and area violations with a plain-language fix", () => {
+  const pdk = PDKS[0];
+  const lay = generateLayoutFromCell(inverterCircuit(pdk), { pdk });
+  const lam = lay.lambda;
+  const y = lay.bbox.y2 + 100 * lam;
+  const bad = withShapes(lay, [
+    ...lay.shapes,
+    { id: "thin", layer: "MET1", x1: 0, y1: y, x2: lam, y2: y + 40 * lam, net: "a" },
+    { id: "near1", layer: "MET2", x1: 20 * lam, y1: y, x2: 24 * lam, y2: y + 40 * lam, net: "b" },
+    { id: "near2", layer: "MET2", x1: 25 * lam, y1: y, x2: 29 * lam, y2: y + 40 * lam, net: "c" },
+    { id: "same1", layer: "MET2", x1: 40 * lam, y1: y, x2: 44 * lam, y2: y + 40 * lam, net: "d" },
+    { id: "same2", layer: "MET2", x1: 45 * lam, y1: y, x2: 49 * lam, y2: y + 40 * lam, net: "d" },
+    { id: "bare", layer: "CONT", x1: 60 * lam, y1: y, x2: 62 * lam, y2: y + 2 * lam },
+    { id: "speck", layer: "MET3", x1: 80 * lam, y1: y, x2: 83 * lam, y2: y + 3 * lam, net: "e" },
+  ]);
+  const v = runDrc(bad);
+  const find = (rule: string, id: string) => v.find((x) => x.rule === rule && x.shapes.includes(id));
+  assert.ok(find("width", "thin"), "too narrow");
+  const sp = find("spacing", "near1")!;
+  assert.ok(sp && sp.shapes.includes("near2") && sp.value === lam && sp.required === 4 * lam);
+  assert.match(sp.message, /nets b and c/);
+  assert.match(sp.fix, /Move them apart/);
+  assert.ok(!v.some((x) => x.rule === "spacing" && x.shapes.includes("same1")), "same net is not a spacing error");
+  assert.equal(v.filter((x) => x.rule === "enclosure" && x.shapes.includes("bare")).length, 2, "contact needs metal 1 and diffusion/poly");
+  assert.ok(find("area", "speck"), "minimum area");
+  assert.deepEqual(v.find((x) => x.shapes.includes("thin"))!.bbox, { x1: 0, y1: y, x2: lam, y2: y + 40 * lam });
+  // incremental: only the edited region
+  const inc = runDrc(bad, bad.rules, { region: { x1: 0, y1: y, x2: lam, y2: y + 40 * lam } });
+  assert.ok(inc.some((x) => x.shapes.includes("thin")) && !inc.some((x) => x.shapes.includes("speck")));
+  // PMOS diffusion outside its n-well
+  const noWell = withShapes(lay, lay.shapes.filter((s) => s.layer !== "NWELL"));
+  assert.ok(runDrc(noWell).some((x) => x.rule === "enclosure" && /N-well/.test(x.message)));
+});
+
+test("LVS catches missing, resized, shorted and unrouted devices", () => {
+  const pdk = PDKS[0];
+  const circuit = inverterCircuit(pdk);
+  const lay = generateLayoutFromCell(circuit, { pdk });
+  const nmosId = lay.devices.find((d) => d.kind === "nmos")!.id;
+  // missing: delete the NMOS gate
+  const missing = runLvs(circuit, withShapes(lay, lay.shapes.filter((s) => !(s.device === nmosId && s.role === "gate"))), { pdk });
+  assert.equal(missing.clean, false);
+  assert.deepEqual(missing.missingInLayout.map((d) => d.id), [nmosId]);
+  // resized: longer gate
+  const resized = runLvs(circuit, withShapes(lay, lay.shapes.map((s) => (s.device === nmosId && s.role === "gate" ? { ...s, x2: s.x2 + lay.lambda } : s))), { pdk });
+  assert.equal(resized.clean, false);
+  assert.equal(resized.paramMismatches.length, 1);
+  assert.equal(resized.paramMismatches[0].param, "l");
+  assert.ok(resized.paramMismatches[0].layoutValue > resized.paramMismatches[0].schematicValue);
+  // wider device
+  const wide = runLvs(circuit, withShapes(lay, lay.shapes.map((s) => (s.device === nmosId && (s.role === "channel" || s.role === "sd") ? { ...s, y2: s.y2 + 4 * lay.lambda } : s.device === nmosId && s.role === "gate" ? { ...s, y2: s.y2 + 4 * lay.lambda } : s))), { pdk });
+  assert.ok(wide.paramMismatches.some((p) => p.param === "w"), wide.summary);
+  // short: bridge the in and out tracks
+  const a = lay.shapes.find((s) => s.layer === "MET3" && s.net === "out")!, b = lay.shapes.find((s) => s.layer === "MET3" && s.net === "in")!;
+  const shorted = runLvs(circuit, withShapes(lay, [...lay.shapes, { id: "bridge", layer: "MET3", x1: Math.max(a.x1, b.x1), y1: Math.min(a.y1, b.y1), x2: Math.max(a.x1, b.x1) + 4 * lay.lambda, y2: Math.max(a.y2, b.y2) }]), { pdk });
+  assert.equal(shorted.clean, false);
+  assert.ok(shorted.netMismatches.some((n) => n.kind === "short" && n.nets.includes("in") && n.nets.includes("out")));
+  // unrouted: opens, and flightlines show them
+  const open = generateLayoutFromCell(circuit, { pdk }, { route: false });
+  const lvsOpen = runLvs(circuit, open, { pdk });
+  assert.equal(lvsOpen.clean, false);
+  assert.ok(lvsOpen.netMismatches.some((n) => n.kind === "open" && n.nets[0] === "out"));
+  const fl = computeFlightlines(open);
+  assert.ok(fl.length >= 4, `flightlines: ${fl.length}`);
+  assert.ok(fl.every((f) => ["in", "out", "vdd", "0"].includes(f.net)));
+  assert.equal(computeFlightlines(lay).length, 0, "routed layout has no flightlines");
+});
+
+test("extraction tracks every shape's net and cross-probes back to schematic devices", () => {
+  const pdk = PDKS[0];
+  const circuit = otaCircuit(pdk, 2);
+  const lay = generateLayoutFromCell(circuit, { pdk }, { matchPairs: true });
+  const ex = extractLayout(lay);
+  for (const s of lay.shapes) if (s.net && ex.netOfShape.has(s.id) && s.layer.startsWith("MET")) assert.equal(ex.netOfShape.get(s.id), s.net, `${s.id} ${s.layer}`);
+  assert.deepEqual(new Set(ex.devices.filter((d) => d.tag).map((d) => d.tag)), new Set(["M1", "M2", "M3", "M4", "M5", "R1", "C1", "D1", "Q1"]));
+  const gds = layoutToGds(lay);
+  assert.equal(gds.dbUnit, 1e-9);
+  assert.ok(gds.cells[0].texts!.length >= 9);
+});
+
+// ---------- PEX ----------
+
+test("parasitic extraction emits a runnable subcircuit with wire R, ground C and coupling C", () => {
+  for (const pdk of PDKS) {
+    const circuit = inverterCircuit(pdk);
+    const lay = generateLayoutFromCell(circuit, { pdk });
+    const pex = extractParasiticSubckt(circuit, lay, { pdk }, { ports: ["in", "out"] });
+    assert.match(pex.spice, /^\.subckt inverter_pex in out$/m);
+    assert.match(pex.spice, /^\.ends inverter_pex$/m);
+    assert.equal(pex.subckt.ports.join(","), "in,out");
+    assert.ok(pex.stats.resistors >= 6 && pex.stats.capacitors >= 6, JSON.stringify(pex.stats));
+    assert.ok(pex.stats.totalR > 1 && pex.stats.totalR < 1e5);
+    assert.ok(pex.stats.totalC > 1e-16 && pex.stats.totalC < 1e-12, `total C ${pex.stats.totalC}`);
+    assert.ok(pex.stats.couplingCaps > 0 && pex.stats.couplingCaps === pex.coupling.filter((k) => k.a !== "0" && k.b !== "0").length, `${pex.stats.couplingCaps} vs ${JSON.stringify(pex.coupling)}`);
+    assert.equal(pex.stats.devices, 2);
+    const outNet = pex.nets.find((n) => n.net === "out")!;
+    assert.ok(outNet.c > 0 && outNet.r > 0 && outNet.terminals === 2);
+    assert.deepEqual(new Set(pexDevices(pex.spice)), new Set(circuit.instances.filter((i) => "device" in i).map((i) => (i as { device: string }).device)));
+    // round trip through the generic PEX reader
+    const again = parsePexStats(pex.spice);
+    assert.equal(again.resistors, pex.stats.resistors);
+    assert.equal(again.capacitors, pex.stats.capacitors);
+  }
+});
+
+test("PEX statistics of an imported Magic / KLayout style netlist", () => {
+  const spice = `* extracted by magic
+.subckt inv A Y VPWR VGND
+X0 Y A VGND VGND sky_like_nfet w=1 l=0.15
+X1 Y A VPWR VPWR sky_like_pfet w=2 l=0.15
+R0 A A.n1 12.5
+R1 Y Y.n2 r=0.25k
+C0 A VGND 1.5f
+C1 Y VGND 2.25fF
+C2 A Y 0.3f
+C3 Y.n2 A.n1 100a
++
+.ends`;
+  const s = parsePexStats(spice);
+  assert.equal(s.resistors, 2);
+  assert.equal(s.totalR, 262.5);
+  assert.equal(s.capacitors, 4);
+  assert.ok(Math.abs(s.totalC - 4.15e-15) < 1e-21);
+  assert.equal(s.groundCaps, 2);
+  assert.equal(s.couplingCaps, 2);
+  assert.deepEqual(s.coupledNets, [["A", "Y"]]);
+  assert.equal(s.devices, 2);
+  assert.deepEqual(s.subckts, ["inv"]);
+  assert.equal(parseSpiceNumber("1.5meg"), 1.5e6);
+  assert.equal(parseSpiceNumber("4e-15"), 4e-15);
+});
+
+test("pre- vs post-layout comparison: exact deltas and % degradation", () => {
+  const c = comparePrePost({ tpd: 10e-12, gain: 40, power: { value: 1e-3, unit: "W" } }, { tpd: 12.5e-12, gain: 38, power: 1e-3 });
+  const tpd = c.rows.find((r) => r.name === "tpd")!;
+  assert.ok(Math.abs(tpd.delta - 2.5e-12) < 1e-24);
+  assert.ok(Math.abs(tpd.pct - 25) < 1e-9);
+  assert.equal(tpd.worse, true);
+  const gain = c.rows.find((r) => r.name === "gain")!;
+  assert.equal(gain.pct, -5);
+  assert.equal(gain.worse, true, "lower gain is worse");
+  assert.equal(c.rows.find((r) => r.name === "power")!.worse, false);
+  assert.equal(c.worst, "tpd");
+  assert.ok(Math.abs(c.worstPct - 25) < 1e-9);
+  assert.match(c.summary, /2 of 3 measurements degrade/);
+});
+
+// ---------- digital flow and tapeout precheck ----------
+
+test("RTL synthesis maps operators onto standard cells", () => {
+  const nl = synthesize(`module ops(input [3:0] a, input [3:0] b, input s, output [3:0] y, output eq, output lt, output [3:0] p, output n);
+    assign y = s ? a + b : ~(a & b);
+    assign eq = a == b;
+    assign lt = a < b;
+    assign p = a * b;
+    assign n = ~(a[0] | b[0]);
+  endmodule`);
+  const types = new Set(nl.gates.map((g) => g.type));
+  for (const t of ["MUX2", "NAND2", "XNOR2", "AND2", "HA", "FA", "NOR2"]) assert.ok(types.has(t), `uses ${t}`);
+  assert.deepEqual(nl.ports.map((p) => p.name), ["a", "b", "s", "y", "eq", "lt", "p", "n"]);
+  // every output bit is driven
+  const driven = new Set(nl.gates.flatMap((g) => ["Y", "S", "CO", "Q"].map((p) => g.pins[p]).filter(Boolean)));
+  for (const p of nl.ports.filter((p) => p.dir === "out")) for (const b of p.bits) assert.ok(driven.has(b), `${b} driven`);
+  const seq = synthesize(`module c(input clk, input rst_n, output [3:0] q); reg [3:0] r; always @(posedge clk or negedge rst_n) if (!rst_n) r <= 4'd5; else r <= r + 4'd1; assign q = r; endmodule`);
+  assert.equal(seq.gates.filter((g) => g.type === "DFFR").length, 2, "reset-to-0 bits");
+  assert.equal(seq.gates.filter((g) => g.type === "DFFS").length, 2, "reset-to-1 bits (5 = 0101)");
+});
+
+for (const pdk of PDKS) {
+  test(`[${pdk.id}] RTL -> GDS: placed, routed, DRC clean, connected, valid GDSII`, () => {
+    const tt = SHUTTLE_TEMPLATES.find((t) => t.id === "tinytapeout")!;
+    const r = runDigitalFlow(tt.exampleVerilog, pdk, { template: tt });
+    assert.equal(r.module, "tt_um_accumulator");
+    assert.ok(r.stats.cellCount > 20);
+    assert.equal(r.stats.byType.DFFR, 8);
+    assert.ok(r.stats.byType.FA >= 6);
+    assert.deepEqual(r.drc.map((v) => v.message), []);
+    assert.deepEqual(r.connectivity, { clean: true, opens: [], shorts: [] });
+    assert.equal(validateGds(r.gds).ok, true);
+    assert.ok(r.stats.criticalPathPs > 0 && Number.isFinite(r.stats.fmaxMHz));
+    assert.ok(r.stats.power.totalUw > 0);
+    assert.ok(r.stats.dieArea > r.stats.cellArea);
+    // every Tiny Tapeout pin is on the layout
+    for (const p of ["ui_in[0]", "ui_in[7]", "uo_out[3]", "uio_oe[7]", "clk", "rst_n", "ena"]) assert.ok(r.layout.pins.some((x) => x.name === p), p);
+    const pc = runTapeoutPrecheck({ template: tt, layout: r.layout, gds: r.gds, drc: r.drc, lvs: r.connectivity, designPorts: r.netlist.ports.flatMap((p) => p.bits) });
+    const status = Object.fromEntries(pc.items.map((i) => [i.id, i.status]));
+    assert.equal(status.drc, "pass");
+    assert.equal(status.lvs, "pass");
+    assert.equal(status.pins, "pass");
+    assert.equal(status.power, "pass");
+    assert.equal(status.gds, "pass");
+    assert.equal(status.name, "pass");
+    const w = (r.layout.bbox.x2 - r.layout.bbox.x1) / 1000, h = (r.layout.bbox.y2 - r.layout.bbox.y1) / 1000;
+    assert.equal(status.area, w <= tt.dieWidth && h <= tt.dieHeight ? "pass" : "fail");
+    assert.equal(pc.pass, status.area === "pass");
+  });
+}
+
+test("tapeout precheck fails on area, missing pins, missing power, DRC and broken GDS", () => {
+  const pdk = PDKS[0];
+  const caravel = SHUTTLE_TEMPLATES.find((t) => t.id === "caravel")!;
+  const r = runDigitalFlow(caravel.exampleVerilog, pdk, { template: caravel });
+  const ok = runTapeoutPrecheck({ template: caravel, layout: r.layout, gds: r.gds, lvs: r.connectivity, designPorts: r.netlist.ports.flatMap((p) => p.bits) });
+  assert.equal(ok.pass, true, ok.summary);
+  const tiny = { ...caravel, id: "tiny", dieWidth: 5, dieHeight: 5 };
+  assert.equal(runTapeoutPrecheck({ template: tiny, layout: r.layout }).items.find((i) => i.id === "area")!.status, "fail");
+  const tt = SHUTTLE_TEMPLATES.find((t) => t.id === "tinytapeout")!;
+  const wrongIface = runTapeoutPrecheck({ template: tt, layout: r.layout, gds: r.gds });
+  assert.equal(wrongIface.items.find((i) => i.id === "pins")!.status, "fail", "counter4 lacks ui_in / uo_out");
+  assert.equal(wrongIface.items.find((i) => i.id === "power")!.status, "fail", "rails are vccd1/vssd1, not VPWR/VGND");
+  assert.equal(wrongIface.items.find((i) => i.id === "name")!.status, "warn");
+  const drcBad = runTapeoutPrecheck({ template: caravel, layout: { ...r.layout, shapes: [...r.layout.shapes, { id: "x", layer: "MET1", x1: 0, y1: -9000, x2: 10, y2: -8000 }] } });
+  assert.equal(drcBad.items.find((i) => i.id === "drc")!.status, "fail");
+  const gdsBad = runTapeoutPrecheck({ template: caravel, layout: r.layout, gds: r.gds.slice(0, 100) });
+  assert.equal(gdsBad.items.find((i) => i.id === "gds")!.status, "fail");
+  assert.equal(SHUTTLE_TEMPLATES.length, 4);
+});
+
+// ---------- native tools bridge and PDK-agnostic core ----------
+
+test("native tool detection never fails and falls back to built-in engines", () => {
+  const tools = detectPhysicalTools({ path: "", timeoutMs: 1000 });
+  assert.deepEqual(Object.keys(tools).sort(), [...PHYSICAL_TOOLS].sort());
+  for (const t of Object.values(tools)) {
+    assert.equal(t.available, false);
+    assert.equal(t.path, null);
+  }
+  const plan = chooseEngines(tools, { preferNative: true });
+  assert.deepEqual([plan.drc, plan.lvs, plan.pex, plan.synthesis, plan.placeRoute], ["builtin", "builtin", "builtin", "builtin", "builtin"]);
+  const fake = { ...tools, netgen: { ...tools.netgen, available: true, path: "/opt/netgen", version: "1.5" } };
+  assert.equal(chooseEngines(fake, { preferNative: true }).lvs, "netgen");
+  assert.equal(chooseEngines(fake).lvs, "builtin", "built-in unless native is asked for");
+});
+
+test("layout, GDS, PEX and tool bridge stay PDK-agnostic", () => {
+  for (const f of ["gds.ts", "layout.ts", "pex.ts", "physical-tools.ts"]) {
+    const src = readFileSync(new URL(`../core/${f}`, import.meta.url), "utf8").toLowerCase();
+    for (const id of PDKS.map((p) => p.id.toLowerCase())) assert.ok(!src.includes(id), `${f} mentions ${id}`);
+    for (const word of ["sky130", "gf180", "sg13", "nfet_", "pfet_"]) assert.ok(!src.includes(word), `${f} mentions ${word}`);
+  }
+});

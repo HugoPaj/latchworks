@@ -3,16 +3,47 @@
 import { cellPorts, partPins, type Env } from "./symbols.ts";
 import { cleanName, uid, type Cell, type Part, type Wire } from "./types.ts";
 
-const PREFIX: Partial<Record<Part["kind"], string>> = { device: "M", vsource: "V", isource: "I", res: "R", cap: "C", ind: "L", block: "X" };
+const PREFIX: Partial<Record<Part["kind"], string>> = {
+  device: "M",
+  vsource: "V",
+  isource: "I",
+  res: "R",
+  cap: "C",
+  ind: "L",
+  vcvs: "E",
+  vccs: "G",
+  ccvs: "H",
+  cccs: "F",
+  bsource: "B",
+  vswitch: "S",
+  iprobe: "IP",
+  port: "P",
+  opamp: "U",
+  tline: "T",
+  balun: "K",
+  verilog: "VL",
+  extsubckt: "X",
+  block: "X",
+};
 
 /** `letters` overrides the usual first letter(s), e.g. "Q" for a bipolar transistor. */
-export function nextName(cell: Cell, kind: Part["kind"], dir?: "in" | "out", letters?: string): string {
+export function nextName(cell: Cell, kind: Part["kind"], dir?: Part["dir"], letters?: string): string {
   const taken = new Set(cell.parts.map((p) => p.name.toLowerCase()));
   if (kind === "pin") {
-    const pool = dir === "out" ? ["y", "z", "q"] : ["a", "b", "c", "d", "e"];
+    const pool =
+      dir === "out"
+        ? ["y", "z", "q"]
+        : dir === "inout"
+          ? ["io", "io1", "io2"]
+          : dir === "power"
+            ? ["vdd", "avdd", "dvdd"]
+            : dir === "ground"
+              ? ["vss", "avss", "dvss"]
+              : ["a", "b", "c", "d", "e"];
     const free = pool.find((n) => !taken.has(n));
     if (free) return free;
-    for (let i = 1; ; i++) if (!taken.has(`${dir}${i}`)) return `${dir}${i}`;
+    const base = dir ?? "in";
+    for (let i = 1; ; i++) if (!taken.has(`${base}${i}`)) return `${base}${i}`;
   }
   if (kind === "label") {
     for (let i = 1; ; i++) if (!taken.has(`net${i}`)) return `net${i}`;

@@ -2,6 +2,8 @@
 // coordinates (log10 where an axis is logarithmic), and the measurement table.
 
 import { acMeasures, bode, delays, integrateNoise, stats } from "../../../core/measure.ts";
+import { returnLossDb, twoPortMetrics } from "../../../core/rf.ts";
+import { computeFft, evalWaveExpr, sliceEye, waveExprDeps, type FftResult, type WindowKind } from "../../../core/wavemath.ts";
 import { isUserVariable, traceVariable, variableLabel, variableUnit, type ResultSet } from "../model/results.ts";
 import { eng } from "./format.ts";
 
@@ -36,16 +38,36 @@ export interface Lane {
 
 const log10 = (v: number) => Math.log10(Math.max(v, 1e-300));
 
-/** Signals shown for a set: the chosen traces that exist in it; noise always shows its two densities. */
+/** Signals shown for a set: the chosen traces that exist in it; noise/stb/sp have sensible defaults. */
 export function shownVariables(set: ResultSet, traces: string[]): string[] {
   if (set.kind === "noise") return ["onoise_spectrum", "inoise_spectrum"].filter((v) => set.variables.includes(v));
+  if (set.kind === "stb") return set.variables.includes("loop_gain") ? ["loop_gain"] : [];
   const have = new Set(set.variables);
-  return traces.map(traceVariable).filter((v) => have.has(v));
+  const picked = traces
+    .map(traceVariable)
+    .filter((v) => (v.startsWith("=") ? waveExprDeps(v.slice(1)).every((dep) => have.has(dep)) : have.has(v)));
+  if (set.kind === "sp" && picked.length === 0) {
+    return set.variables.filter((v) => /^s_\d+_\d+$/.test(v));
+  }
+  return picked;
+}
+
+/** Underlying raw simulator variables needed to draw `traces` (expanding calculator expressions). */
+export function requiredVariables(set: ResultSet, traces: string[]): string[] {
+  const out: string[] = [];
+  for (const v of shownVariables(set, traces)) {
+    if (v.startsWith("=")) {
+      for (const dep of waveExprDeps(v.slice(1))) if (!out.includes(dep)) out.push(dep);
+    } else if (!out.includes(v)) {
+      out.push(v);
+    }
+  }
+  return out;
 }
 
 /** Variables that can still be added to the plot. */
 export function addableVariables(set: ResultSet, traces: string[]): { trace: string; label: string }[] {
-  if (set.kind === "noise") return [];
+  if (set.kind === "noise" || set.kind === "stb") return [];
   const shown = new Set(shownVariables(set, traces));
   return set.variables
     .filter((v) => isUserVariable(v) && !shown.has(v))
@@ -55,6 +77,7 @@ export function addableVariables(set: ResultSet, traces: string[]): { trace: str
 export function buildLanes(set: ResultSet, traces: string[], stacked: boolean): Lane[] {
   const vars = shownVariables(set, traces);
   const curves: Curve[] = [];
+  const isComplexPlot = set.kind === "ac" || set.kind === "stb" || set.kind === "sp";
   set.families.forEach((fam, f) => {
     // DC sweeps may run downwards; the viewer wants x ascending.
     const flip = fam.x.length > 1 && fam.x[0] > fam.x[fam.x.length - 1];
@@ -62,36 +85,175 @@ export function buildLanes(set: ResultSet, traces: string[], stacked: boolean): 
     const rx = order(fam.x);
     const x = set.x.log ? rx.map(log10) : rx;
     vars.forEach((name, s) => {
-      const col = fam.columns.get(name);
-      if (!col) return;
+      let col: { re: Float64Array; im?: Float64Array } | undefined;
+      let exprUnit: string | null = null;
+      if (name.startsWith("=")) {
+        try {
+          const ev = evalWaveExpr(
+            name.slice(1),
+            rx,
+            (vn) => {
+              const c = fam.columns.get(vn);
+              return c ? { re: order(c.re), ...(c.im ? { im: order(c.im) } : {}), unit: variableUnit(vn) } : null;
+            },
+            set.x.unit,
+          );
+          col = { re: ev.re, ...(ev.im ? { im: ev.im } : {}) };
+          exprUnit = ev.unit;
+        } catch {
+          return;
+        }
+      } else {
+        const raw = fam.columns.get(name);
+        if (!raw) return;
+        col = { re: order(raw.re), ...(raw.im ? { im: order(raw.im) } : {}) };
+      }
       const base = { signal: s, family: f, familyLabel: fam.label, x, rx };
       const label = variableLabel(name);
-      if (set.kind === "ac" && col.im) {
-        const b = bode(order(col.re), order(col.im));
+      if (isComplexPlot && col.im && name !== "nf" && name !== "nfmin") {
+        const b = bode(col.re, col.im);
         const db = Float64Array.from(b.db);
         const phase = Float64Array.from(b.phase);
         curves.push({ ...base, key: `${name}|${f}|gain`, label: `${label} gain`, unit: "dB", role: "gain", y: db, ry: db });
         curves.push({ ...base, key: `${name}|${f}|phase`, label: `${label} phase`, unit: "°", role: "phase", y: phase, ry: phase });
       } else {
-        const ry = order(col.re);
-        curves.push({ ...base, key: `${name}|${f}`, label, unit: variableUnit(name), role: "value", y: set.kind === "noise" ? ry.map(log10) : ry, ry });
+        const ry = col.re;
+        const unit = exprUnit ?? variableUnit(name);
+        curves.push({ ...base, key: `${name}|${f}`, label, unit, role: "value", y: set.kind === "noise" ? ry.map(log10) : ry, ry });
       }
     });
   });
 
-  if (set.kind === "ac") {
+  if (isComplexPlot) {
+    const gainCurves = curves.filter((c) => c.role === "gain");
+    const phaseCurves = curves.filter((c) => c.role === "phase");
+    const otherCurves = curves.filter((c) => c.role === "value");
     return [
-      { title: "Gain", unit: "dB", log: false, curves: curves.filter((c) => c.role === "gain") },
-      { title: "Phase", unit: "°", log: false, curves: curves.filter((c) => c.role === "phase") },
+      { title: set.kind === "sp" ? "Magnitude" : "Gain", unit: "dB", log: false, curves: gainCurves },
+      { title: "Phase", unit: "°", log: false, curves: phaseCurves },
+      ...(otherCurves.length ? [{ title: "RF Noise", unit: otherCurves[0].unit || "dB", log: false, curves: otherCurves }] : []),
     ].filter((l) => l.curves.length);
   }
   const log = set.kind === "noise";
   if (stacked) {
-    return vars.map((name, s) => ({ title: variableLabel(name), unit: variableUnit(name), log, curves: curves.filter((c) => c.signal === s) })).filter((l) => l.curves.length);
+    return vars.map((name, s) => {
+      const mine = curves.filter((c) => c.signal === s);
+      return { title: variableLabel(name), unit: mine[0]?.unit ?? variableUnit(name), log, curves: mine };
+    }).filter((l) => l.curves.length);
   }
   // Overlay: one lane per unit, so volts and amps never share an axis.
   const units = [...new Set(curves.map((c) => c.unit))];
   return units.map((unit) => ({ title: "", unit, log, curves: curves.filter((c) => c.unit === unit) }));
+}
+
+/** Builds FFT spectrum lanes and spectral metrics (THD, SNR, SNDR, SFDR, ENOB) from transient lanes. */
+export function buildFftView(
+  lanes: Lane[],
+  from: number,
+  to: number,
+  win: WindowKind,
+): { lanes: Lane[]; results: { curve: Curve; fft: FftResult }[] } {
+  const results: { curve: Curve; fft: FftResult }[] = [];
+  const curves: Curve[] = [];
+  for (const lane of lanes) {
+    for (const c of lane.curves) {
+      const fft = computeFft(c.rx, c.ry, { from, to, window: win });
+      if (!fft || fft.freq.length < 2) continue;
+      results.push({ curve: c, fft });
+      // Skip DC bin 0 for log-frequency axis.
+      const rx = fft.freq.subarray(1);
+      const x = rx.map(log10);
+      const ry = fft.db.subarray(1);
+      curves.push({
+        key: `${c.key}|fft`,
+        signal: c.signal,
+        family: c.family,
+        label: c.label,
+        familyLabel: c.familyLabel,
+        unit: "dB",
+        role: "value",
+        x,
+        y: ry,
+        rx,
+        ry,
+      });
+    }
+  }
+  return { lanes: curves.length ? [{ title: `Spectrum (${win})`, unit: "dB", log: false, curves }] : [], results };
+}
+
+/** Builds overlaid eye-diagram lanes from transient lanes. */
+export function buildEyeLanes(lanes: Lane[], period: number, uiCount: number, from: number, to: number): Lane[] {
+  const out: Lane[] = [];
+  for (const lane of lanes) {
+    const curves: Curve[] = [];
+    for (const c of lane.curves.slice(0, 4)) {
+      const slices = sliceEye(c.rx, c.ry, period, { from, to, uiCount });
+      slices.forEach((sl, idx) => {
+        curves.push({
+          key: `${c.key}|eye|${idx}`,
+          signal: c.signal,
+          family: idx,
+          label: c.label,
+          familyLabel: `UI ${idx + 1}`,
+          unit: c.unit,
+          role: "value",
+          x: sl.x,
+          y: sl.y,
+          rx: sl.x,
+          ry: sl.y,
+        });
+      });
+    }
+    if (curves.length) out.push({ title: `${lane.title || "Eye"} (${eng(period, "s")} / UI)`, unit: lane.unit, log: false, curves });
+  }
+  return out;
+}
+
+/** Builds XY lanes plotting every selected signal against `xVar`. */
+export function buildXyLanes(set: ResultSet, traces: string[], xVar: string): { lanes: Lane[]; xName: string; xUnit: string } {
+  const vars = shownVariables(set, traces).filter((v) => v !== xVar);
+  const curves: Curve[] = [];
+  set.families.forEach((fam, f) => {
+    const xCol = fam.columns.get(xVar);
+    if (!xCol) return;
+    vars.forEach((name, s) => {
+      let yCol = fam.columns.get(name);
+      let unit = variableUnit(name);
+      if (name.startsWith("=")) {
+        try {
+          const ev = evalWaveExpr(name.slice(1), fam.x, (vn) => {
+            const c = fam.columns.get(vn);
+            return c ? { re: c.re, ...(c.im ? { im: c.im } : {}), unit: variableUnit(vn) } : null;
+          }, set.x.unit);
+          yCol = { re: ev.re };
+          unit = ev.unit;
+        } catch {
+          return;
+        }
+      }
+      if (!yCol) return;
+      curves.push({
+        key: `${name}|xy|${f}`,
+        signal: s,
+        family: f,
+        label: variableLabel(name),
+        familyLabel: fam.label,
+        unit,
+        role: "value",
+        x: xCol.re,
+        y: yCol.re,
+        rx: xCol.re,
+        ry: yCol.re,
+      });
+    });
+  });
+  const units = [...new Set(curves.map((c) => c.unit))];
+  return {
+    lanes: units.map((unit) => ({ title: "", unit, log: false, curves: curves.filter((c) => c.unit === unit) })),
+    xName: variableLabel(xVar),
+    xUnit: variableUnit(xVar),
+  };
 }
 
 /** A value with its unit: SI prefixes for physical units, plain numbers for dB and degrees. */
@@ -126,7 +288,7 @@ export function measure(set: ResultSet, lanes: Lane[], from: number, to: number,
   const table: MeasureTable = { scope, columns: [], rows: [], extra: [] };
   const row = (n: string, tip: string, cells: string[]) => table.rows.push({ name: n, tip, cells });
 
-  if (set.kind === "ac") {
+  if (set.kind === "ac" || set.kind === "stb") {
     const gains = all.filter((c) => c.role === "gain").slice(0, MAX_COLUMNS);
     table.scope = "whole sweep";
     table.columns = gains.map((c) => ({ label: name(c, c.label.replace(/ gain$/, "")), curve: c }));
@@ -140,6 +302,49 @@ export function measure(set: ResultSet, lanes: Lane[], from: number, to: number,
     row("Phase margin", "180° minus the phase lag accumulated since low frequency, at the unity-gain frequency", m.map((x) => fmtValue(x?.phaseMargin, "°")));
     row("Gain margin", "How far the gain is below 0 dB where the accumulated phase lag reaches 180°", m.map((x) => fmtValue(x?.gainMargin, "dB")));
     row("at", "Frequency where the accumulated phase lag reaches 180°", m.map((x) => fmtValue(x?.phaseCrossFreq, "Hz")));
+    return table;
+  }
+
+  if (set.kind === "sp") {
+    const gains = all.filter((c) => c.role === "gain").slice(0, MAX_COLUMNS);
+    table.scope = "whole sweep";
+    table.columns = gains.map((c) => ({ label: name(c, c.label.replace(/ gain$/, "")), curve: c }));
+    row("Min (dB)", "Lowest magnitude across frequency", gains.map((g) => fmtValue(g.ry.length ? Math.min(...g.ry) : null, "dB")));
+    row("Max (dB)", "Highest magnitude across frequency", gains.map((g) => fmtValue(g.ry.length ? Math.max(...g.ry) : null, "dB")));
+    // 2-port RF metrics from the first family when S11..S22 are present.
+    const fam = set.families[0];
+    const s11 = fam?.columns.get("s_1_1"), s12 = fam?.columns.get("s_1_2"), s21 = fam?.columns.get("s_2_1"), s22 = fam?.columns.get("s_2_2");
+    if (s11?.im && s12?.im && s21?.im && s22?.im) {
+      const rf = twoPortMetrics({ re: s11.re, im: s11.im }, { re: s12.re, im: s12.im }, { re: s21.re, im: s21.im }, { re: s22.re, im: s22.im });
+      const finiteMin = (arr: Float64Array) => {
+        let m = Infinity;
+        for (let i = 0; i < arr.length; i++) if (Number.isFinite(arr[i]) && arr[i] < m) m = arr[i];
+        return Number.isFinite(m) ? m : null;
+      };
+      const finiteMax = (arr: Float64Array) => {
+        let m = -Infinity;
+        for (let i = 0; i < arr.length; i++) if (Number.isFinite(arr[i]) && arr[i] > m) m = arr[i];
+        return Number.isFinite(m) ? m : null;
+      };
+      const minK = finiteMin(rf.k);
+      const minMu = finiteMin(rf.mu);
+      const maxG = finiteMax(rf.gmaxDb);
+      if (minK !== null) table.extra.push({ name: "Min Rollett K", tip: "K > 1 with |Δ| < 1 means unconditionally stable", value: Number(minK.toPrecision(4)).toString() });
+      if (minMu !== null) table.extra.push({ name: "Min stability µ", tip: "µ > 1 is necessary and sufficient for unconditional stability", value: Number(minMu.toPrecision(4)).toString() });
+      if (maxG !== null) table.extra.push({ name: "Max Gmax / MSG", tip: "Maximum available / stable gain", value: fmtValue(maxG, "dB") });
+      let bestRl = -Infinity;
+      for (let i = 0; i < s11.re.length; i++) {
+        const rl = returnLossDb(s11.re[i], s11.im[i]);
+        if (Number.isFinite(rl) && rl > bestRl) bestRl = rl;
+      }
+      if (Number.isFinite(bestRl)) table.extra.push({ name: "Best S11 return loss", tip: "−20·log10(|S11|)", value: fmtValue(bestRl, "dB") });
+    }
+    const nf = fam?.columns.get("nf");
+    if (nf && nf.re.length) {
+      let minNf = Infinity;
+      for (let i = 0; i < nf.re.length; i++) if (Number.isFinite(nf.re[i]) && nf.re[i] < minNf) minNf = nf.re[i];
+      if (Number.isFinite(minNf)) table.extra.push({ name: "Min Noise Figure (NF)", tip: "Lowest RF noise figure over the sweep", value: fmtValue(minNf, "dB") });
+    }
     return table;
   }
 
@@ -218,6 +423,27 @@ export function measure(set: ResultSet, lanes: Lane[], from: number, to: number,
     row("Steepest slope", `Largest change per ${per}, between neighbouring points`, steepest.map((s, i) => (s ? `${fmtValue(s.slope, curves[i].unit)}/${per}` : "–")));
     row("at", "Where the steepest slope is", steepest.map((s) => fmtValue(s?.at, set.x.unit)));
   }
+  return table;
+}
+
+/** Measurement table for FFT spectrum results: Fundamental, THD, SNR, SNDR, SFDR, ENOB. */
+export function measureFft(results: { curve: Curve; fft: FftResult }[], scope: string): MeasureTable | null {
+  const cols = results.slice(0, MAX_COLUMNS);
+  if (!cols.length) return null;
+  const table: MeasureTable = {
+    scope: `FFT · ${scope}`,
+    columns: cols.map((r) => ({ label: r.curve.label, curve: r.curve })),
+    rows: [],
+    extra: [],
+  };
+  const row = (n: string, tip: string, cells: string[]) => table.rows.push({ name: n, tip, cells });
+  row("Fundamental", "Frequency of the strongest tone", cols.map((r) => fmtValue(r.fft.metrics?.fundamentalFreq, "Hz")));
+  row("Fund. level", "Peak amplitude in dB", cols.map((r) => fmtValue(r.fft.metrics?.fundamentalDb, "dB")));
+  row("THD", "Total harmonic distortion (harmonics 2..10)", cols.map((r) => fmtValue(r.fft.metrics?.thd, "dB")));
+  row("SNR", "Signal-to-noise ratio", cols.map((r) => fmtValue(r.fft.metrics?.snr, "dB")));
+  row("SNDR", "Signal-to-noise-and-distortion ratio (SINAD)", cols.map((r) => fmtValue(r.fft.metrics?.sndr, "dB")));
+  row("SFDR", "Spurious-free dynamic range", cols.map((r) => fmtValue(r.fft.metrics?.sfdr, "dB")));
+  row("ENOB", "Effective number of bits: (SNDR − 1.76) / 6.02", cols.map((r) => (r.fft.metrics?.enob != null ? `${r.fft.metrics.enob.toFixed(2)} bits` : "–")));
   return table;
 }
 

@@ -184,6 +184,18 @@ export function distribution(values: number[]): { n: number; mean: number; sigma
   return { n, mean, sigma, min: Math.min(...values), max: Math.max(...values) };
 }
 
+/**
+ * Process capability index Cpk = min((USL - mean)/(3*sigma), (mean - LSL)/(3*sigma)).
+ * Returns null when sigma <= 0 or neither limit is set.
+ */
+export function cpk(mean: number | null, sigma: number | null, min?: number, max?: number): number | null {
+  if (mean === null || sigma === null || !(sigma > 0)) return null;
+  const parts: number[] = [];
+  if (min !== undefined) parts.push((mean - min) / (3 * sigma));
+  if (max !== undefined) parts.push((max - mean) / (3 * sigma));
+  return parts.length ? Math.min(...parts) : null;
+}
+
 /** Counts per bin for a histogram of `bins` equal bins between the lowest and highest value. */
 export function histogram(values: number[], bins: number): { lo: number; hi: number; counts: number[] } | null {
   if (!values.length) return null;

@@ -1,0 +1,726 @@
+// Moving a project from one PDK to another, checking a user-supplied PDK package, and
+// ready-made package templates for processes that are not bundled.
+//
+// Pure: works on the saved document shape (app/src/model/types.ts) and runs anywhere.
+
+import type { Cell, Measurement, Part, Project, Volt, Wave } from "../app/src/model/types.ts";
+import { clampParam } from "./gmid.ts";
+import type { DeviceKind, Pdk, PdkDevice, PdkParam, PinRole } from "./pdk.ts";
+
+// ---------- migration ----------
+
+export interface MigrateOptions {
+  /** Scale fixed source voltages by the ratio of the two default supplies. Default true. */
+  scaleVoltages?: boolean;
+  /** When a minimum-length device moves to a different minimum length, scale W with L. Default true. */
+  preserveAspectRatio?: boolean;
+}
+
+export interface MigrationEntry {
+  /** Cell name. */
+  cell: string;
+  /** Part name (M1, V1, ...) or "project". */
+  part: string;
+  kind: "device" | "supply" | "source" | "corner" | "analysis" | "spec";
+  from: string;
+  to: string;
+  /** What changed, in plain language, e.g. "L 0.15 → 0.13 µm". */
+  changes: string[];
+  severity: "info" | "warning" | "error";
+}
+
+export interface MigrationResult {
+  project: Project;
+  report: MigrationEntry[];
+  warnings: string[];
+}
+
+/** "core" for a device on the default supply, otherwise "io" (any higher-voltage domain). */
+function domainOf(pdk: Pdk, supply: string): "core" | "io" {
+  return supply === pdk.defaultSupply ? "core" : "io";
+}
+
+/** Maps a supply key of one PDK to the matching supply of another: default to default, others by nearest voltage. */
+export function mapSupply(from: Pdk, to: Pdk, key: string | undefined): string {
+  const k = !key || key === "default" ? from.defaultSupply : key;
+  if (k === from.defaultSupply) return to.defaultSupply;
+  const v = from.supplies[k]?.nominal;
+  if (v === undefined) return to.defaultSupply;
+  // The nearest nominal voltage; on a tie prefer a non-default domain (an I/O device stays an I/O device).
+  const keys = [...Object.keys(to.supplies).filter((s) => s !== to.defaultSupply), to.defaultSupply];
+  return keys.reduce((a, b) => (Math.abs(to.supplies[b].nominal - v) < Math.abs(to.supplies[a].nominal - v) - 1e-9 ? b : a));
+}
+
+const tokens = (s: string) => new Set(s.toLowerCase().split(/[^a-z0-9]+/).filter((t) => t && !/^\d+$/.test(t)));
+
+/** The device of `to` that best stands in for `dev` of `from`: same kind, same supply domain, similar flavour. */
+export function matchDevice(from: Pdk, to: Pdk, dev: PdkDevice): PdkDevice | null {
+  const same = to.devices.filter((d) => d.kind === dev.kind);
+  if (!same.length) return null;
+  const target = mapSupply(from, to, dev.supply);
+  if (from.defaultDevices[dev.kind] === dev.id && to.defaultDevices[dev.kind]) {
+    const d = to.devices.find((x) => x.id === to.defaultDevices[dev.kind]);
+    if (d) return d;
+  }
+  const words = tokens(`${dev.id} ${dev.label}`);
+  const score = (d: PdkDevice) => {
+    let s = 0;
+    if (d.supply === target) s += 10;
+    if (to.defaultDevices[d.kind] === d.id) s += 3;
+    for (const t of tokens(`${d.id} ${d.label}`)) if (words.has(t)) s += 1;
+    // Flavours that change behaviour a lot must agree.
+    for (const flavour of ["lvt", "hvt", "nvt", "mim", "var", "poly", "nwell", "high", "pw", "nd", "pd"]) {
+      if (words.has(flavour) !== tokens(`${d.id} ${d.label}`).has(flavour)) s -= 0.5;
+    }
+    if (d.op) s += 0.25;
+    return s;
+  };
+  return same.reduce((a, b) => (score(b) > score(a) ? b : a));
+}
+
+const PARAM_ALIASES: Record<string, string[]> = { nf: ["ng", "nf", "fingers"], ng: ["nf", "ng", "fingers"], m: ["m", "mult"], w: ["w"], l: ["l"] };
+
+const fmtUm = (v: number) => `${Number(v.toPrecision(4))}`;
+
+/** Parameters for the new device from the old one's, clamped to what the new PDK allows. */
+function migrateParams(
+  fromDev: PdkDevice,
+  toDev: PdkDevice,
+  params: Record<string, number> | undefined,
+  preserveAspect: boolean,
+): { params: Record<string, number>; changes: string[]; warnings: string[] } {
+  const old = (name: string): number | undefined => {
+    for (const alias of PARAM_ALIASES[name] ?? [name]) {
+      const v = params?.[alias] ?? fromDev.params[alias]?.default;
+      if (v !== undefined && fromDev.params[alias]) return v;
+    }
+    return undefined;
+  };
+  const out: Record<string, number> = {};
+  const changes: string[] = [];
+  const warnings: string[] = [];
+  const minL = (d: PdkDevice) => (d.params.l?.choices?.length ? Math.min(...d.params.l.choices) : d.params.l?.min);
+  const oldL = old("l");
+  let lScale = 1;
+  if (toDev.params.l && oldL !== undefined) {
+    const fromMin = minL(fromDev);
+    const toMin = minL(toDev);
+    // A minimum-length device stays minimum length; longer ones keep their length.
+    const wanted = fromMin !== undefined && toMin !== undefined && oldL <= fromMin * 1.0001 ? toMin : oldL;
+    const l = clampParam(toDev.params.l, wanted);
+    out.l = l;
+    lScale = l / oldL;
+    if (l !== oldL) changes.push(`L ${fmtUm(oldL)} → ${fmtUm(l)} µm`);
+  }
+  for (const [name, def] of Object.entries(toDev.params)) {
+    if (name === "l") continue;
+    let v = old(name);
+    if (v === undefined) {
+      out[name] = def.default;
+      continue;
+    }
+    if (name === "w" && preserveAspect && lScale !== 1 && (toDev.kind === "nmos" || toDev.kind === "pmos")) v = v * lScale;
+    out[name] = clampParam(def, v);
+  }
+  // Width beyond the new maximum: spread over the multiplier.
+  const wDef = toDev.params.w;
+  const oldW = old("w");
+  if (wDef && oldW !== undefined) {
+    const target = preserveAspect && (toDev.kind === "nmos" || toDev.kind === "pmos") ? oldW * lScale : oldW;
+    const wmax = wDef.choices?.length ? Math.max(...wDef.choices) : wDef.max;
+    if (wmax !== undefined && target > wmax * 1.0001 && toDev.params.m) {
+      const extra = Math.ceil(target / wmax);
+      out.w = clampParam(wDef, target / extra);
+      out.m = clampParam(toDev.params.m, (out.m ?? 1) * extra);
+      changes.push(`W ${fmtUm(oldW)} µm → ${fmtUm(out.w)} µm × ${out.m} (above the ${wmax} µm maximum)`);
+    } else if (out.w !== undefined && Math.abs(out.w - oldW) > 1e-9) {
+      changes.push(`W ${fmtUm(oldW)} → ${fmtUm(out.w)} µm`);
+    }
+    const realised = (out.w ?? 0) * (out.m ?? 1);
+    if (Math.abs(realised - target) / target > 0.05) warnings.push(`W could only be set to ${fmtUm(realised)} µm (wanted ${fmtUm(target)} µm)`);
+  }
+  for (const name of ["nf", "ng", "m"]) {
+    const v = old(name);
+    if (v !== undefined && out[name] !== undefined && out[name] !== v && !changes.some((c) => c.includes("×"))) changes.push(`${toDev.params[name].label} ${v} → ${out[name]}`);
+  }
+  for (const name of Object.keys(fromDev.params)) {
+    const used = Object.values(PARAM_ALIASES).some((a) => a.includes(name)) || toDev.params[name];
+    if (!used && params?.[name] !== undefined) warnings.push(`${fromDev.params[name].label} (${name}) has no counterpart and was dropped`);
+  }
+  return { params: out, changes, warnings };
+}
+
+/** Rewrites a voltage: a supply reference follows the supply map, a number is scaled. */
+function migrateVolt(v: Volt, from: Pdk, to: Pdk, scale: number): Volt {
+  if (typeof v === "number") return Number((v * scale).toPrecision(6));
+  return v.supply === "default" ? v : { supply: mapSupply(from, to, v.supply) };
+}
+
+function migrateWave(w: Wave, from: Pdk, to: Pdk, scale: number): Wave {
+  switch (w.type) {
+    case "dc":
+      return { ...w, v: migrateVolt(w.v, from, to, scale) };
+    case "pulse":
+      return { ...w, v1: migrateVolt(w.v1, from, to, scale), v2: migrateVolt(w.v2, from, to, scale) };
+    case "sine":
+      return { ...w, offset: migrateVolt(w.offset, from, to, scale), amplitude: Number((w.amplitude * scale).toPrecision(6)) };
+    case "pwl":
+      return { ...w, points: w.points.map(([t, v]) => [t, Number((v * scale).toPrecision(6))] as [number, number]) };
+  }
+}
+
+const sameWave = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+/** Corner of the target PDK that plays the same role (typical, fast, slow, skewed). */
+export function mapCorner(from: Pdk, to: Pdk, corner: string): string | null {
+  const toCorners = to.simulator.ngspice.corners;
+  if (toCorners[corner]) return corner;
+  if (corner === from.simulator.ngspice.defaultCorner) return to.simulator.ngspice.defaultCorner;
+  const label = from.simulator.ngspice.corners[corner]?.label.toLowerCase();
+  const byLabel = Object.entries(toCorners).find(([, c]) => c.label.toLowerCase() === label);
+  return byLabel ? byLabel[0] : null;
+}
+
+/** Source names that point at a supply ("supply_<key>") follow the supply map. */
+function mapSupplySource(from: Pdk, to: Pdk, name: string | undefined): string | undefined {
+  if (!name?.startsWith("supply_")) return name;
+  return `supply_${mapSupply(from, to, name.slice(7))}`;
+}
+
+function migrateCell(cell: Cell, from: Pdk, to: Pdk, opts: Required<MigrateOptions>, report: MigrationEntry[], warnings: string[]): Cell {
+  const vFrom = from.supplies[from.defaultSupply].nominal;
+  const vTo = to.supplies[to.defaultSupply].nominal;
+  const scale = opts.scaleVoltages ? vTo / vFrom : 1;
+  const sources = new Set(cell.parts.filter((p) => p.kind === "vsource").map((p) => p.name));
+  const parts = cell.parts.map((part): Part => {
+    if (part.kind === "device") {
+      const fromDev = from.devices.find((d) => d.id === part.device);
+      if (!fromDev) {
+        // Already a device of the target (or unknown): keep it if the target has it.
+        const ok = to.devices.some((d) => d.id === part.device);
+        report.push({ cell: cell.name, part: part.name, kind: "device", from: part.device ?? "?", to: ok ? part.device! : "?", changes: [], severity: ok ? "info" : "error" });
+        if (!ok) warnings.push(`${cell.name}/${part.name}: device "${part.device}" is not in ${from.manifest.name}; it was left as it is.`);
+        return part;
+      }
+      const toDev = matchDevice(from, to, fromDev);
+      if (!toDev) {
+        report.push({ cell: cell.name, part: part.name, kind: "device", from: fromDev.id, to: "—", changes: [`${to.manifest.name} has no ${fromDev.kind}`], severity: "error" });
+        warnings.push(`${cell.name}/${part.name}: ${to.manifest.name} has no ${fromDev.kind}; replace ${part.name} by hand.`);
+        return part;
+      }
+      const m = migrateParams(fromDev, toDev, part.params, opts.preserveAspectRatio);
+      const exprs = part.paramExprs && Object.keys(part.paramExprs).length ? part.paramExprs : undefined;
+      if (exprs) m.warnings.push(`parameter expressions (${Object.keys(exprs).join(", ")}) were kept; check they fit ${toDev.label}`);
+      if (toDev.supply !== mapSupply(from, to, fromDev.supply)) m.warnings.push(`no ${domainOf(from, fromDev.supply)} ${fromDev.kind} in ${to.manifest.name}; ${toDev.label} is used`);
+      report.push({
+        cell: cell.name,
+        part: part.name,
+        kind: "device",
+        from: fromDev.id,
+        to: toDev.id,
+        changes: [...m.changes, ...m.warnings],
+        severity: m.warnings.length ? "warning" : "info",
+      });
+      for (const w of m.warnings) warnings.push(`${cell.name}/${part.name}: ${w}`);
+      return { ...part, device: toDev.id, params: m.params, ...(exprs ? { paramExprs: exprs } : {}) };
+    }
+    if (part.kind === "vdd") {
+      const key = !part.supply || part.supply === "default" ? from.defaultSupply : part.supply;
+      const next = mapSupply(from, to, key);
+      report.push({
+        cell: cell.name,
+        part: part.name || "VDD",
+        kind: "supply",
+        from: `${key} (${from.supplies[key]?.nominal ?? "?"} V)`,
+        to: `${next} (${to.supplies[next].nominal} V)`,
+        changes: [],
+        severity: "info",
+      });
+      return { ...part, supply: next };
+    }
+    if ((part.kind === "vsource" || part.kind === "isource" || part.kind === "port") && part.wave) {
+      // Currents are not voltages: only voltage sources and ports are scaled.
+      const s = part.kind === "isource" ? 1 : scale;
+      const wave = migrateWave(part.wave, from, to, s);
+      if (!sameWave(wave, part.wave)) {
+        report.push({ cell: cell.name, part: part.name, kind: "source", from: JSON.stringify(part.wave), to: JSON.stringify(wave), changes: [`levels × ${Number(s.toPrecision(4))}`], severity: "info" });
+      }
+      return { ...part, wave };
+    }
+    if (part.kind === "opamp" || part.kind === "verilog") {
+      const next: Part = { ...part };
+      if (part.vhigh !== undefined) next.vhigh = migrateVolt(part.vhigh, from, to, scale);
+      if (part.vlow !== undefined) next.vlow = migrateVolt(part.vlow, from, to, scale);
+      if (part.vdd !== undefined) next.vdd = migrateVolt(part.vdd, from, to, scale);
+      return next;
+    }
+    return part;
+  });
+
+  // Analyses that name sources or step voltages.
+  const sim = { ...cell.sim };
+  const scaleRange = <T extends { source: string; start: number; stop: number; step: number }>(r: T): T => {
+    const isVolt = sources.has(r.source) || r.source.startsWith("supply_");
+    const s = isVolt ? scale : 1;
+    return { ...r, source: mapSupplySource(from, to, r.source)!, start: Number((r.start * s).toPrecision(6)), stop: Number((r.stop * s).toPrecision(6)), step: Number((r.step * s).toPrecision(6)) };
+  };
+  if (sim.dc) {
+    sim.dc = { ...scaleRange(sim.dc), ...(sim.dc.second ? { second: scaleRange(sim.dc.second) } : {}) };
+    if (scale !== 1) report.push({ cell: cell.name, part: "DC sweep", kind: "analysis", from: `${cell.sim.dc!.start}..${cell.sim.dc!.stop}`, to: `${sim.dc.start}..${sim.dc.stop}`, changes: [], severity: "info" });
+  }
+  if (sim.ac) sim.ac = { ...sim.ac, input: mapSupplySource(from, to, sim.ac.input)! };
+  if (sim.noise) sim.noise = { ...sim.noise, input: mapSupplySource(from, to, sim.noise.input)! };
+  if (sim.ic) sim.ic = sim.ic.map((x) => ({ ...x, value: Number((x.value * scale).toPrecision(6)) }));
+  if (sim.nodeset) sim.nodeset = sim.nodeset.map((x) => ({ ...x, value: Number((x.value * scale).toPrecision(6)) }));
+  if (sim.temperature !== undefined) {
+    const t = to.simulator.ngspice.temperature;
+    const clamped = Math.min(t.max, Math.max(t.min, sim.temperature));
+    if (clamped !== sim.temperature) warnings.push(`${cell.name}: temperature ${sim.temperature} °C is outside ${to.manifest.name}'s range; set to ${clamped} °C.`);
+    sim.temperature = clamped;
+  }
+  if (sim.sweep?.target.startsWith("supply_")) sim.sweep = { ...sim.sweep, target: mapSupplySource(from, to, sim.sweep.target)! };
+
+  let specs = cell.specs;
+  if (specs) {
+    const measurements = specs.measurements.map((m): Measurement => ({ ...m, signal: mapSupplySource(from, to, m.signal), reference: mapSupplySource(from, to, m.reference) }));
+    const corners = specs.matrix.corners?.map((c) => mapCorner(from, to, c)).filter((c): c is string => !!c);
+    const tRange = to.simulator.ngspice.temperature;
+    const temperatures = specs.matrix.temperatures?.map((t) => Math.min(tRange.max, Math.max(tRange.min, t)));
+    if (specs.matrix.corners && corners && corners.length !== specs.matrix.corners.length) {
+      report.push({ cell: cell.name, part: "specs", kind: "spec", from: specs.matrix.corners.join(", "), to: corners.join(", ") || "(all)", changes: ["corners without a counterpart were dropped"], severity: "warning" });
+    }
+    specs = {
+      measurements,
+      matrix: {
+        ...specs.matrix,
+        ...(corners ? { corners: corners.length ? [...new Set(corners)] : undefined } : {}),
+        ...(temperatures ? { temperatures: [...new Set(temperatures)] } : {}),
+        ...(specs.matrix.mc && !to.simulator.ngspice.monteCarlo ? { mc: 0 } : {}),
+      },
+    };
+  }
+  return { ...cell, parts, sim, ...(specs ? { specs } : {}) };
+}
+
+/**
+ * Moves a whole project to another PDK: every device to its closest counterpart (same
+ * kind and supply domain), sizes clamped to the new limits (W scaled with L for
+ * minimum-length transistors), supplies remapped and fixed voltages scaled by the
+ * ratio of the core supplies.
+ */
+export function migrateProjectPdk(project: Project, fromPdk: Pdk, toPdk: Pdk, opts: MigrateOptions = {}): MigrationResult {
+  const o: Required<MigrateOptions> = { scaleVoltages: opts.scaleVoltages ?? true, preserveAspectRatio: opts.preserveAspectRatio ?? true };
+  const report: MigrationEntry[] = [];
+  const warnings: string[] = [];
+  if (project.pdk.id !== fromPdk.id) warnings.push(`The project says it uses "${project.pdk.id}", not "${fromPdk.id}".`);
+  const cells = project.cells.map((c) => migrateCell(c, fromPdk, toPdk, o, report, warnings));
+  const corner = mapCorner(fromPdk, toPdk, project.corner) ?? toPdk.simulator.ngspice.defaultCorner;
+  report.push({ cell: "", part: "project", kind: "corner", from: project.corner, to: corner, changes: [], severity: "info" });
+  const vf = fromPdk.supplies[fromPdk.defaultSupply].nominal;
+  const vt = toPdk.supplies[toPdk.defaultSupply].nominal;
+  if (o.scaleVoltages && vf !== vt) warnings.push(`Fixed voltages were scaled by ${Number((vt / vf).toPrecision(4))} (${vf} V → ${vt} V core supply). Review bias voltages before simulating.`);
+  return { project: { ...project, pdk: { id: toPdk.id, version: toPdk.version }, corner, cells }, report, warnings };
+}
+
+// ---------- validating a custom PDK package ----------
+
+const KINDS: DeviceKind[] = ["nmos", "pmos", "resistor", "capacitor", "diode", "npn", "pnp"];
+const ROLES: PinRole[] = ["drain", "gate", "source", "bulk", "plus", "minus", "anode", "cathode", "collector", "base", "emitter", "substrate"];
+const REQUIRED_ROLES: Record<DeviceKind, PinRole[]> = {
+  nmos: ["drain", "gate", "source", "bulk"],
+  pmos: ["drain", "gate", "source", "bulk"],
+  resistor: ["plus", "minus"],
+  capacitor: ["plus", "minus"],
+  diode: ["anode", "cathode"],
+  npn: ["collector", "base", "emitter"],
+  pnp: ["collector", "base", "emitter"],
+};
+
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+const isStr = (v: unknown): v is string => typeof v === "string" && v.length > 0;
+
+function checkParam(where: string, p: unknown, errors: string[]) {
+  if (!isObj(p)) return void errors.push(`${where}: must be an object`);
+  if (!isStr(p.label)) errors.push(`${where}.label: text required`);
+  if (typeof p.unit !== "string") errors.push(`${where}.unit: text required (may be empty)`);
+  if (!isNum(p.default)) return void errors.push(`${where}.default: number required`);
+  for (const k of ["min", "max", "step"] as const) if (p[k] !== undefined && !isNum(p[k])) errors.push(`${where}.${k}: must be a number`);
+  if (isNum(p.min) && isNum(p.max) && p.min > p.max) errors.push(`${where}: min ${p.min} is above max ${p.max}`);
+  if (isNum(p.min) && p.default < p.min) errors.push(`${where}: default ${p.default} is below min ${p.min}`);
+  if (isNum(p.max) && p.default > p.max) errors.push(`${where}: default ${p.default} is above max ${p.max}`);
+  if (isNum(p.step) && p.step <= 0) errors.push(`${where}.step: must be above zero`);
+  if (p.integer !== undefined && typeof p.integer !== "boolean") errors.push(`${where}.integer: must be true or false`);
+  if (p.choices !== undefined) {
+    if (!Array.isArray(p.choices) || !p.choices.length || !p.choices.every(isNum)) errors.push(`${where}.choices: a non-empty list of numbers`);
+    else if (!p.choices.includes(p.default)) errors.push(`${where}: default ${p.default} is not one of the choices`);
+  }
+}
+
+/**
+ * Checks a third-party pdk.json against the package format (core/pdk.ts) so it can be
+ * loaded safely: required fields, consistent references between devices, supplies,
+ * corners and model sets, valid SPICE templates. Optional lists are filled in.
+ */
+export function validateCustomPdk(raw: unknown): { ok: true; pdk: Pdk } | { ok: false; errors: string[] } {
+  const errors: string[] = [];
+  let data: unknown = raw;
+  if (typeof raw === "string") {
+    try {
+      data = JSON.parse(raw);
+    } catch (e) {
+      return { ok: false, errors: [`Not valid JSON: ${(e as Error).message}`] };
+    }
+  }
+  if (!isObj(data)) return { ok: false, errors: ["A PDK package must be a JSON object."] };
+  const d = data;
+  if (!isStr(d.format) || !d.format.startsWith("latchworks.pdk/")) errors.push(`format: must be "latchworks.pdk/0"`);
+  if (!isStr(d.id) || !/^[a-z0-9][a-z0-9._-]*$/.test(d.id)) errors.push("id: lower-case letters, digits, '.', '_' or '-', starting with a letter or digit");
+  if (!isStr(d.version)) errors.push("version: text required");
+
+  const m = d.manifest;
+  if (!isObj(m)) errors.push("manifest: object required");
+  else {
+    for (const k of ["name", "foundry", "node", "licence", "upstream", "summary"]) if (!isStr(m[k])) errors.push(`manifest.${k}: text required`);
+    if (!Array.isArray(m.goodFor) || !m.goodFor.every((x) => typeof x === "string")) errors.push("manifest.goodFor: list of text required");
+    if (m.intents !== undefined && (!Array.isArray(m.intents) || !m.intents.every((x) => ["learning", "tapeout", "analog"].includes(x as string)))) errors.push(`manifest.intents: only "learning", "tapeout", "analog"`);
+    if (!isObj(m.tapeout) || typeof m.tapeout.possible !== "boolean" || typeof m.tapeout.note !== "string" || !Array.isArray(m.tapeout.shuttles)) errors.push("manifest.tapeout: { possible, note, shuttles } required");
+  }
+
+  const supplies = isObj(d.supplies) ? d.supplies : null;
+  if (!supplies || !Object.keys(supplies).length) errors.push("supplies: at least one supply required");
+  else {
+    for (const [k, s] of Object.entries(supplies)) {
+      if (!isObj(s) || !isStr(s.label) || !isNum(s.nominal) || !isNum(s.max)) {
+        errors.push(`supplies.${k}: { label, nominal, max } required`);
+        continue;
+      }
+      if (!(s.nominal > 0)) errors.push(`supplies.${k}.nominal: must be above zero`);
+      if (s.max < s.nominal) errors.push(`supplies.${k}: max ${s.max} V is below nominal ${s.nominal} V`);
+      if (s.min !== undefined && (!isNum(s.min) || s.min > s.nominal)) errors.push(`supplies.${k}.min: a number not above nominal`);
+    }
+    if (!isStr(d.defaultSupply) || !(d.defaultSupply in supplies)) errors.push("defaultSupply: must name one of the supplies");
+  }
+
+  const ng = isObj(d.simulator) && isObj(d.simulator.ngspice) ? d.simulator.ngspice : null;
+  const modelSets = ng && isObj(ng.modelSets) ? ng.modelSets : {};
+  let cornerIds: string[] = [];
+  if (!ng) errors.push("simulator.ngspice: object required");
+  else {
+    if (ng.minVersion !== undefined && !isNum(ng.minVersion)) errors.push("simulator.ngspice.minVersion: number");
+    if (ng.init !== undefined && (!Array.isArray(ng.init) || !ng.init.every((x) => typeof x === "string"))) errors.push("simulator.ngspice.init: list of text");
+    if (ng.plugins !== undefined) {
+      if (!Array.isArray(ng.plugins)) errors.push("simulator.ngspice.plugins: list");
+      else
+        ng.plugins.forEach((p, i) => {
+          if (!isObj(p) || !isStr(p.id) || p.kind !== "osdi" || !isStr(p.source) || !Array.isArray(p.compilerArgs)) errors.push(`simulator.ngspice.plugins[${i}]: { id, kind: "osdi", source, compilerArgs } required`);
+          else if (p.source.includes("..")) errors.push(`simulator.ngspice.plugins[${i}].source: must stay inside the package`);
+        });
+    }
+    if (!isObj(ng.corners) || !Object.keys(ng.corners).length) errors.push("simulator.ngspice.corners: at least one corner required");
+    else {
+      cornerIds = Object.keys(ng.corners);
+      for (const [k, c] of Object.entries(ng.corners)) {
+        if (!isObj(c) || !isStr(c.label) || !Array.isArray(c.lines) || !c.lines.every((x) => typeof x === "string")) errors.push(`simulator.ngspice.corners.${k}: { label, lines } required`);
+        else for (const l of c.lines as string[]) if (/^\s*\.(control|shell|system)\b|^\s*!/i.test(l)) errors.push(`simulator.ngspice.corners.${k}: "${l}" runs commands and is not allowed`);
+      }
+    }
+    if (!isStr(ng.defaultCorner) || !cornerIds.includes(ng.defaultCorner)) errors.push("simulator.ngspice.defaultCorner: must name one of the corners");
+    const t = ng.temperature;
+    if (!isObj(t) || !isNum(t.default) || !isNum(t.min) || !isNum(t.max) || t.min > t.default || t.default > t.max) errors.push("simulator.ngspice.temperature: { default, min, max } with min ≤ default ≤ max");
+    for (const [k, set] of Object.entries(modelSets)) {
+      if (!isObj(set)) {
+        errors.push(`simulator.ngspice.modelSets.${k}: object required`);
+        continue;
+      }
+      for (const r of (set.requires as unknown[]) ?? []) if (typeof r !== "string" || !(r in modelSets)) errors.push(`simulator.ngspice.modelSets.${k}.requires: "${String(r)}" is not a model set`);
+      if (isObj(set.corners)) for (const c of Object.keys(set.corners)) if (!cornerIds.includes(c)) errors.push(`simulator.ngspice.modelSets.${k}.corners: "${c}" is not a corner`);
+    }
+    if (ng.monteCarlo !== undefined && (!isObj(ng.monteCarlo) || !isStr(ng.monteCarlo.varies))) errors.push("simulator.ngspice.monteCarlo: { varies, lines?, replace? }");
+  }
+
+  const ids = new Set<string>();
+  if (!Array.isArray(d.devices) || !d.devices.length) errors.push("devices: at least one device required");
+  else
+    d.devices.forEach((dev, i) => {
+      const at = `devices[${i}]${isObj(dev) && isStr(dev.id) ? ` (${dev.id})` : ""}`;
+      if (!isObj(dev)) return void errors.push(`${at}: object required`);
+      if (!isStr(dev.id)) errors.push(`${at}.id: text required`);
+      else if (ids.has(dev.id)) errors.push(`${at}.id: "${dev.id}" is used twice`);
+      else ids.add(dev.id);
+      if (!KINDS.includes(dev.kind as DeviceKind)) return void errors.push(`${at}.kind: one of ${KINDS.join(", ")}`);
+      if (!isStr(dev.label)) errors.push(`${at}.label: text required`);
+      if (typeof dev.description !== "string") errors.push(`${at}.description: text required`);
+      if (!supplies || !isStr(dev.supply) || !(dev.supply in supplies)) errors.push(`${at}.supply: must name one of the supplies`);
+      const pins = Array.isArray(dev.pins) ? dev.pins : [];
+      if (!pins.length) errors.push(`${at}.pins: list required`);
+      const names = new Set<string>();
+      const roles = new Set<string>();
+      for (const p of pins) {
+        if (!isObj(p) || !isStr(p.name) || !ROLES.includes(p.role as PinRole)) {
+          errors.push(`${at}.pins: each pin needs a name and a role (${ROLES.join(", ")})`);
+          continue;
+        }
+        if (names.has(p.name)) errors.push(`${at}.pins: "${p.name}" is used twice`);
+        names.add(p.name);
+        roles.add(p.role as string);
+      }
+      for (const r of REQUIRED_ROLES[dev.kind as DeviceKind]) if (!roles.has(r)) errors.push(`${at}.pins: a ${dev.kind} needs a "${r}" pin`);
+      if (!isObj(dev.params)) errors.push(`${at}.params: object required (may be empty)`);
+      else for (const [k, p] of Object.entries(dev.params)) checkParam(`${at}.params.${k}`, p, errors);
+      if (!isStr(dev.spice)) errors.push(`${at}.spice: template required`);
+      else {
+        if (!dev.spice.includes("{name}")) errors.push(`${at}.spice: must contain {name}`);
+        for (const mm of dev.spice.matchAll(/\{pin\.([^}]+)\}/g)) if (!names.has(mm[1])) errors.push(`${at}.spice: {pin.${mm[1]}} is not one of the pins`);
+        for (const n of names) if (!dev.spice.includes(`{pin.${n}}`)) errors.push(`${at}.spice: pin "${n}" is never connected ({pin.${n}} missing)`);
+        if (/\n/.test(dev.spice)) errors.push(`${at}.spice: must be one line`);
+      }
+      if (!isObj(dev.ratings)) errors.push(`${at}.ratings: object required`);
+      else {
+        const mos = dev.kind === "nmos" || dev.kind === "pmos";
+        if (mos && (!isNum(dev.ratings.vgsMax) || !isNum(dev.ratings.vdsMax))) errors.push(`${at}.ratings: a transistor needs vgsMax and vdsMax`);
+        if (!mos && dev.kind !== "npn" && dev.kind !== "pnp" && dev.ratings.vMax !== undefined && !isNum(dev.ratings.vMax)) errors.push(`${at}.ratings.vMax: number`);
+      }
+      if (dev.models !== undefined) {
+        if (!Array.isArray(dev.models)) errors.push(`${at}.models: list of model set names`);
+        else for (const s of dev.models) if (typeof s !== "string" || !(s in modelSets)) errors.push(`${at}.models: "${String(s)}" is not a model set`);
+      }
+      if (dev.op !== undefined && (!isObj(dev.op) || !isObj(dev.op.values))) errors.push(`${at}.op: { values } required`);
+    });
+
+  if (!isObj(d.defaultDevices)) errors.push("defaultDevices: object required");
+  else {
+    for (const [k, v] of Object.entries(d.defaultDevices)) if (typeof v !== "string" || !ids.has(v)) errors.push(`defaultDevices.${k}: "${String(v)}" is not a device`);
+    const devs = Array.isArray(d.devices) ? (d.devices as Record<string, unknown>[]) : [];
+    for (const k of ["nmos", "pmos"]) if (devs.some((x) => isObj(x) && x.kind === k) && !(k in d.defaultDevices)) errors.push(`defaultDevices.${k}: required when the package has a ${k}`);
+  }
+  if (d.rules !== undefined) {
+    if (!isObj(d.rules) || !isObj(d.rules.bulk)) errors.push("rules: { bulk } required");
+    else for (const [k, r] of Object.entries(d.rules.bulk)) if (!isObj(r) || (r.mustConnectTo !== "ground" && r.mustConnectTo !== "supply") || !isStr(r.fix)) errors.push(`rules.bulk.${k}: { mustConnectTo: "ground" | "supply", fix }`);
+  }
+  if (d.sources !== undefined) {
+    if (!Array.isArray(d.sources)) errors.push("sources: list");
+    else
+      d.sources.forEach((s, i) => {
+        if (!isObj(s) || (s.type !== "tar.zst" && s.type !== "files") || !isStr(s.dest)) return void errors.push(`sources[${i}]: { type: "tar.zst" | "files", dest } required`);
+        const url = (s.url ?? s.baseUrl) as unknown;
+        if (!isStr(url) || !/^https:\/\//.test(url)) errors.push(`sources[${i}]: an https:// url or baseUrl is required`);
+        if ((s.dest as string).includes("..")) errors.push(`sources[${i}].dest: must stay inside the package`);
+        if (s.type === "files" && (!Array.isArray(s.files) || !s.files.length)) errors.push(`sources[${i}].files: list required`);
+      });
+  }
+  if (errors.length) return { ok: false, errors };
+
+  // Fill in the optional lists so the rest of the app can rely on them.
+  const pdk = structuredClone(d) as unknown as Pdk;
+  pdk.simulator.ngspice.init ??= [];
+  pdk.simulator.ngspice.plugins ??= [];
+  pdk.simulator.ngspice.minVersion ??= 44;
+  pdk.rules ??= {
+    bulk: {
+      nmos: { mustConnectTo: "ground", fix: "Connect the bulk (B) pin of this NMOS to ground." },
+      pmos: { mustConnectTo: "supply", fix: "Connect the bulk (B) pin of this PMOS to the supply (VDD)." },
+    },
+  };
+  pdk.sources ??= [];
+  return { ok: true, pdk };
+}
+
+// ---------- package templates ----------
+
+const BULK_RULES: Pdk["rules"] = {
+  bulk: {
+    nmos: { mustConnectTo: "ground", fix: "Connect the bulk (B) pin of this NMOS to ground." },
+    pmos: { mustConnectTo: "supply", fix: "Connect the bulk (B) pin of this PMOS to the supply (VDD)." },
+  },
+};
+
+const MOS_PINS: PdkDevice["pins"] = [
+  { name: "d", role: "drain" },
+  { name: "g", role: "gate" },
+  { name: "s", role: "source" },
+  { name: "b", role: "bulk" },
+];
+
+const p = (label: string, unit: string, def: number, min: number, max: number, step: number, integer = false): PdkParam => ({ label, unit, default: def, min, max, step, ...(integer ? { integer: true } : {}) });
+
+const MOS_OP = (element: string, id = "id"): PdkDevice["op"] => ({
+  element,
+  values: { id, vgs: "vgs", vds: "vds", vth: "vth", vov: "vgs - vth", gm: "gm", gds: "gds", gm_id: `gm / ${id}` },
+});
+
+function corners(labels: Record<string, string>, line: (id: string) => string[]): Pdk["simulator"]["ngspice"]["corners"] {
+  return Object.fromEntries(Object.entries(labels).map(([id, label]) => [id, { label, lines: line(id) }]));
+}
+
+const FIVE_CORNERS = { tt: "Typical", ff: "Fast", ss: "Slow", sf: "Slow NMOS, fast PMOS", fs: "Fast NMOS, slow PMOS" };
+
+const IHP_SG13CMOS5L: Pdk = {
+  format: "latchworks.pdk/0",
+  id: "ihp-sg13cmos5l",
+  version: "0.1.0-template",
+  manifest: {
+    name: "IHP SG13CMOS5L",
+    foundry: "IHP Microelectronics",
+    node: "130 nm CMOS (5 metal)",
+    licence: "Apache-2.0 (transistor models: PSP 103 under the NXP / CEA-Leti licence)",
+    upstream: "https://github.com/IHP-GmbH/IHP-Open-PDK",
+    summary: "The CMOS-only, five-metal variant of IHP's 130 nm process: the SG13G2 transistors without the bipolar module. Template package: check the model URLs against the upstream release before use.",
+    goodFor: ["Low-cost CMOS tape-outs", "Low-voltage (1.2 V) analog and logic", "Teaching with a real open process"],
+    intents: ["tapeout", "analog"],
+    tapeout: { possible: true, note: "Through IHP's open MPW shuttles when the CMOS-only flavour is offered.", shuttles: [{ name: "IHP Open-Silicon MPW", url: "https://dk.ihp-microelectronics.com/OpenSourceRequest.php" }] },
+  },
+  supplies: { core: { label: "1.2 V core", nominal: 1.2, max: 1.32 }, io: { label: "3.3 V I/O", nominal: 3.3, max: 3.6 } },
+  defaultSupply: "core",
+  defaultDevices: { nmos: "sg13_lv_nmos", pmos: "sg13_lv_pmos" },
+  devices: [
+    { id: "sg13_lv_nmos", kind: "nmos", label: "NMOS 1.2 V", description: "Low-voltage 1.2 V n-channel transistor.", supply: "core", pins: MOS_PINS, params: { w: p("Width", "um", 0.5, 0.15, 10, 0.01), l: p("Length", "um", 0.13, 0.13, 10, 0.01), ng: p("Fingers", "", 1, 1, 64, 1, true), m: p("Multiplier", "", 1, 1, 1000, 1, true) }, spice: "X{name} {pin.d} {pin.g} {pin.s} {pin.b} sg13_lv_nmos w={w}u l={l}u ng={ng} m={m}", ratings: { vgsMax: 1.32, vdsMax: 1.32 }, op: MOS_OP("n.{x}.nsg13_lv_nmos", "ids") },
+    { id: "sg13_lv_pmos", kind: "pmos", label: "PMOS 1.2 V", description: "Low-voltage 1.2 V p-channel transistor.", supply: "core", pins: MOS_PINS, params: { w: p("Width", "um", 1, 0.15, 10, 0.01), l: p("Length", "um", 0.13, 0.13, 10, 0.01), ng: p("Fingers", "", 1, 1, 64, 1, true), m: p("Multiplier", "", 1, 1, 1000, 1, true) }, spice: "X{name} {pin.d} {pin.g} {pin.s} {pin.b} sg13_lv_pmos w={w}u l={l}u ng={ng} m={m}", ratings: { vgsMax: 1.32, vdsMax: 1.32 }, op: MOS_OP("n.{x}.nsg13_lv_pmos", "ids") },
+    { id: "sg13_hv_nmos", kind: "nmos", label: "NMOS 3.3 V", description: "Thick-oxide 3.3 V n-channel transistor.", supply: "io", pins: MOS_PINS, params: { w: p("Width", "um", 1, 0.3, 10, 0.01), l: p("Length", "um", 0.45, 0.45, 10, 0.01), ng: p("Gates", "", 1, 1, 64, 1, true), m: p("Multiplier", "", 1, 1, 1000, 1, true) }, spice: "X{name} {pin.d} {pin.g} {pin.s} {pin.b} sg13_hv_nmos w={w}u l={l}u ng={ng} m={m}", ratings: { vgsMax: 3.6, vdsMax: 3.6 }, models: ["moshv"], op: MOS_OP("n.{x}.nsg13_hv_nmos", "ids") },
+    { id: "sg13_hv_pmos", kind: "pmos", label: "PMOS 3.3 V", description: "Thick-oxide 3.3 V p-channel transistor.", supply: "io", pins: MOS_PINS, params: { w: p("Width", "um", 2, 0.3, 10, 0.01), l: p("Length", "um", 0.4, 0.4, 10, 0.01), ng: p("Gates", "", 1, 1, 64, 1, true), m: p("Multiplier", "", 1, 1, 1000, 1, true) }, spice: "X{name} {pin.d} {pin.g} {pin.s} {pin.b} sg13_hv_pmos w={w}u l={l}u ng={ng} m={m}", ratings: { vgsMax: 3.6, vdsMax: 3.6 }, models: ["moshv"], op: MOS_OP("n.{x}.nsg13_hv_pmos", "ids") },
+    { id: "rppd", kind: "resistor", label: "Poly resistor 260 Ω/sq", description: "P+ poly resistor.", supply: "core", pins: [{ name: "p", role: "plus" }, { name: "n", role: "minus" }, { name: "b", role: "substrate" }], params: { w: p("Width", "um", 0.5, 0.5, 100, 0.01), l: p("Length", "um", 5, 0.5, 2000, 0.01), m: p("Multiplier", "", 1, 1, 1000, 1, true) }, spice: "X{name} {pin.p} {pin.n} {pin.b} rppd w={w}e-6 l={l}e-6 m={m}", ratings: { vMax: 3.6 }, models: ["res"], display: "{w}/{l}" },
+    { id: "cap_cmim", kind: "capacitor", label: "MIM capacitor 1.5 fF/um2", description: "Metal-insulator-metal capacitor.", supply: "core", pins: [{ name: "p", role: "plus" }, { name: "n", role: "minus" }], params: { w: p("Width", "um", 7, 1.14, 1000, 0.01), l: p("Length", "um", 7, 1.14, 1000, 0.01), m: p("Multiplier", "", 1, 1, 1000, 1, true) }, spice: "X{name} {pin.p} {pin.n} cap_cmim w={w}u l={l}u m={m}", ratings: { vMax: 3.6 }, models: ["cap"], display: "{w}x{l}" },
+  ],
+  simulator: {
+    ngspice: {
+      minVersion: 44,
+      init: [],
+      plugins: [{ id: "psp103", kind: "osdi", source: "verilog-a/psp103/psp103.va", compilerArgs: ["-D__NGSPICE__", "--target_cpu", "generic"] }],
+      corners: corners(FIVE_CORNERS, (c) => [`.lib "{models}/cornerMOSlv.lib" mos_${c}`]),
+      modelSets: {
+        moshv: { corners: Object.fromEntries(Object.keys(FIVE_CORNERS).map((c) => [c, [`.lib "{models}/cornerMOShv.lib" mos_${c}`]])) },
+        res: { corners: Object.fromEntries(Object.keys(FIVE_CORNERS).map((c) => [c, [`.lib "{models}/cornerRES.lib" res_${c === "ff" ? "bcs" : c === "ss" ? "wcs" : "typ"}`]])) },
+        cap: { corners: Object.fromEntries(Object.keys(FIVE_CORNERS).map((c) => [c, [`.lib "{models}/cornerCAP.lib" cap_${c === "ff" ? "bcs" : c === "ss" ? "wcs" : "typ"}`]])) },
+      },
+      defaultCorner: "tt",
+      temperature: { default: 27, min: -40, max: 125 },
+      monteCarlo: { varies: "process, around the typical process (the corner is not used)", lines: ['.lib "{models}/cornerMOSlv.lib" mos_tt_stat'] },
+    },
+  },
+  rules: BULK_RULES,
+  sources: [
+    {
+      type: "files",
+      baseUrl: "https://raw.githubusercontent.com/IHP-GmbH/IHP-Open-PDK/main/ihp-sg13cmos5l/libs.tech/ngspice/models/",
+      files: ["cornerMOSlv.lib", "cornerMOShv.lib", "cornerRES.lib", "cornerCAP.lib"],
+      dest: "models",
+    },
+  ],
+};
+
+const ASAP7: Pdk = {
+  format: "latchworks.pdk/0",
+  id: "asap7",
+  version: "1.7.0-template",
+  manifest: {
+    name: "ASAP7 (teaching)",
+    foundry: "Arizona State University / ARM (predictive)",
+    node: "7 nm FinFET (predictive)",
+    licence: "BSD-3-Clause",
+    upstream: "https://github.com/The-OpenROAD-Project/asap7",
+    summary: "A predictive 7 nm FinFET process for teaching and research: realistic FinFET behaviour (quantised width in fins) with BSIM-CMG models. It cannot be manufactured. Template package: place the BSIM-CMG model cards in the models folder.",
+    goodFor: ["Learning FinFET design", "Comparing planar and FinFET sizing", "Research on advanced-node circuits"],
+    intents: ["learning"],
+    tapeout: { possible: false, note: "No. ASAP7 is a predictive process that no foundry makes.", shuttles: [] },
+  },
+  supplies: { core: { label: "0.7 V core", nominal: 0.7, max: 0.77 } },
+  defaultSupply: "core",
+  defaultDevices: { nmos: "nmos_rvt", pmos: "pmos_rvt" },
+  devices: (["rvt", "lvt", "slvt"] as const).flatMap((vt) =>
+    (["nmos", "pmos"] as const).map(
+      (kind): PdkDevice => ({
+        id: `${kind}_${vt}`,
+        kind,
+        label: `${kind.toUpperCase()} ${vt.toUpperCase()} FinFET`,
+        description: `${vt === "rvt" ? "Regular" : vt === "lvt" ? "Low" : "Super-low"} threshold ${kind === "nmos" ? "n" : "p"}-channel FinFET; width comes in whole fins.`,
+        supply: "core",
+        pins: MOS_PINS,
+        // Width is quantised: W = nfin × 27 nm effective; "w" mirrors it for sizing tools.
+        params: { w: { label: "Width", unit: "um", default: 0.054, choices: [0.027, 0.054, 0.081, 0.108, 0.135, 0.162, 0.216, 0.27, 0.54, 1.08] }, l: { label: "Length", unit: "um", default: 0.007, choices: [0.007] }, m: p("Multiplier", "", 1, 1, 1000, 1, true) },
+        spice: `N{name} {pin.d} {pin.g} {pin.s} {pin.b} ${kind}_${vt} l={l}u nfin={floor(w/0.027+0.5)} m={m}`,
+        ratings: { vgsMax: 0.77, vdsMax: 0.77 },
+        display: "{w}/{l}",
+        op: MOS_OP(`{element}`, "ids"),
+      }),
+    ),
+  ),
+  simulator: {
+    ngspice: {
+      minVersion: 44,
+      init: [],
+      plugins: [{ id: "bsimcmg", kind: "osdi", source: "verilog-a/bsimcmg/bsimcmg.va", compilerArgs: ["-D__NGSPICE__", "--target_cpu", "generic"] }],
+      corners: corners({ tt: "Typical", ff: "Fast", ss: "Slow" }, (c) => [`.include "{models}/7nm_${c.toUpperCase()}.pm"`]),
+      defaultCorner: "tt",
+      temperature: { default: 25, min: -40, max: 125 },
+    },
+  },
+  rules: BULK_RULES,
+  sources: [{ type: "files", baseUrl: "https://raw.githubusercontent.com/The-OpenROAD-Project/asap7/master/asap7PDK_r1p7/models/hspice/", files: ["7nm_TT.pm", "7nm_FF.pm", "7nm_SS.pm"], dest: "models" }],
+};
+
+const FREEPDK45: Pdk = {
+  format: "latchworks.pdk/0",
+  id: "freepdk45",
+  version: "1.4.0-template",
+  manifest: {
+    name: "FreePDK45 (teaching)",
+    foundry: "NC State University (predictive)",
+    node: "45 nm CMOS (predictive)",
+    licence: "Apache-2.0",
+    upstream: "https://eda.ncsu.edu/freepdk/freepdk45/",
+    summary: "The classic 45 nm teaching process from NC State, with predictive BSIM4 models. Ideal for coursework and comparing results with textbooks; it cannot be manufactured. Template package: place the NCSU model cards in the models folder.",
+    goodFor: ["Coursework and textbook exercises", "Digital and analog teaching", "Quick what-if studies"],
+    intents: ["learning"],
+    tapeout: { possible: false, note: "No. FreePDK45 is a predictive process that no foundry makes.", shuttles: [] },
+  },
+  supplies: { core: { label: "1.1 V core", nominal: 1.1, max: 1.2 } },
+  defaultSupply: "core",
+  defaultDevices: { nmos: "nmos_vtg", pmos: "pmos_vtg" },
+  devices: [
+    ...(["vtg", "vtl", "vth"] as const).flatMap((vt) =>
+      (["nmos", "pmos"] as const).map(
+        (kind): PdkDevice => ({
+          id: `${kind}_${vt}`,
+          kind,
+          label: `${kind.toUpperCase()} ${vt === "vtg" ? "standard" : vt === "vtl" ? "low" : "high"} VT`,
+          description: `${vt === "vtg" ? "Standard" : vt === "vtl" ? "Low" : "High"} threshold ${kind === "nmos" ? "n" : "p"}-channel transistor (BSIM4).`,
+          supply: "core",
+          pins: MOS_PINS,
+          params: { w: p("Width", "um", kind === "nmos" ? 0.09 : 0.18, 0.09, 100, 0.005), l: p("Length", "um", 0.05, 0.05, 10, 0.005), m: p("Multiplier", "", 1, 1, 1000, 1, true) },
+          spice: `M{name} {pin.d} {pin.g} {pin.s} {pin.b} ${kind.toUpperCase()}_${vt.toUpperCase()} W={w}u L={l}u m={m}`,
+          ratings: { vgsMax: 1.2, vdsMax: 1.2 },
+          op: MOS_OP("{element}"),
+        }),
+      ),
+    ),
+  ],
+  simulator: {
+    ngspice: {
+      minVersion: 40,
+      init: ["set ngbehavior=hsa"],
+      plugins: [],
+      corners: corners({ tt: "Typical", ff: "Fast", ss: "Slow" }, (c) => {
+        const dir = c === "tt" ? "models_nom" : `models_${c}`;
+        return ["VTG", "VTL", "VTH"].flatMap((vt) => [`.include "{models}/${dir}/NMOS_${vt}.inc"`, `.include "{models}/${dir}/PMOS_${vt}.inc"`]);
+      }),
+      defaultCorner: "tt",
+      temperature: { default: 27, min: -40, max: 125 },
+    },
+  },
+  rules: BULK_RULES,
+  sources: [],
+};
+
+/** Package templates for processes that are not bundled, ready to export as pdk.json. */
+export const COMMUNITY_PDK_PRESETS: Record<string, Pdk> = {
+  [IHP_SG13CMOS5L.id]: IHP_SG13CMOS5L,
+  [ASAP7.id]: ASAP7,
+  [FREEPDK45.id]: FREEPDK45,
+};
+
+/** A preset as the text of a pdk.json file. */
+export function presetJson(id: string): string {
+  const pdk = COMMUNITY_PDK_PRESETS[id];
+  if (!pdk) throw new Error(`No PDK template called "${id}".`);
+  return JSON.stringify(pdk, null, 2) + "\n";
+}

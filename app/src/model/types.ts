@@ -11,12 +11,41 @@ export type Wave =
   /** Piecewise linear: [time, value] points in rising time order. */
   | { type: "pwl"; points: [number, number][] };
 
-export type PartKind = "device" | "vsource" | "isource" | "res" | "cap" | "ind" | "gnd" | "vdd" | "pin" | "label" | "block";
+export type PartKind =
+  | "device"
+  | "vsource"
+  | "isource"
+  | "res"
+  | "cap"
+  | "ind"
+  | "vcvs"
+  | "vccs"
+  | "ccvs"
+  | "cccs"
+  | "bsource"
+  | "vswitch"
+  | "iprobe"
+  | "port"
+  | "opamp"
+  | "tline"
+  | "balun"
+  | "verilog"
+  | "extsubckt"
+  | "gnd"
+  | "vdd"
+  | "pin"
+  | "label"
+  | "noconn"
+  | "block";
 
-/** Parts that end up in the netlist (everything except ground, supply, pins and labels). */
-export const isElectrical = (kind: PartKind): boolean => kind === "device" || kind === "vsource" || kind === "isource" || kind === "res" || kind === "cap" || kind === "ind" || kind === "block";
+export type PinDir = "in" | "out" | "inout" | "power" | "ground";
+
+/** Parts that end up in the netlist (everything except ground, supply, pins, labels and no-connects). */
+export const isElectrical = (kind: PartKind): boolean =>
+  kind !== "gnd" && kind !== "vdd" && kind !== "pin" && kind !== "label" && kind !== "noconn";
 export const isSource = (kind: PartKind): boolean => kind === "vsource" || kind === "isource";
 export const isPassive = (kind: PartKind): boolean => kind === "res" || kind === "cap" || kind === "ind";
+export const isControlled = (kind: PartKind): boolean => kind === "vcvs" || kind === "vccs" || kind === "ccvs" || kind === "cccs";
 
 export interface Part {
   id: string;
@@ -26,23 +55,58 @@ export interface Part {
   y: number;
   rot: 0 | 1 | 2 | 3;
   flip: boolean;
-  /** Reference name (M1, V1, X1) or, for pins and labels, the net name. */
+  /** Reference name (M1, V1, X1, or iterated Xbuf<3:0>) or, for pins and labels, the net/bus name. */
   name: string;
   /** device: PDK device id. */
   device?: string;
   params?: Record<string, number>;
-  /** vsource, isource (for a current source the levels are amperes) */
+  /** Parameter expressions overriding numeric params, e.g. { w: "2*wn", l: "l_min" }. */
+  paramExprs?: Record<string, string>;
+  /** vsource, isource, port (for a current source the levels are amperes) */
   wave?: Wave;
-  /** vsource, isource: small-signal stimulus for AC analysis; phase in degrees. */
+  /** vsource, isource, port: small-signal stimulus for AC analysis; phase in degrees. */
   ac?: { mag: number; phase: number };
   /** res (ohm), cap (farad), ind (henry) */
   value?: number;
-  /** vdd: key of the PDK supply. */
+  /** Passive value expression referencing design variables, e.g. "c_load" or "2*r_bias". */
+  valueExpr?: string;
+  /** vcvs/vccs/ccvs/cccs/opamp gain. */
+  gain?: number;
+  /** opamp gain-bandwidth product in Hz, and optional output clamp rails. */
+  gbw?: number;
+  vhigh?: Volt;
+  vlow?: Volt;
+  /** bsource: voltage or current, and SPICE expression. */
+  behavKind?: "voltage" | "current";
+  expr?: string;
+  /** vswitch parameters. */
+  vt?: number;
+  vh?: number;
+  ron?: number;
+  roff?: number;
+  /** port: 1-based port number; port & tline: characteristic impedance Z0 in ohms. */
+  portNum?: number;
+  z0?: number;
+  /** tline: propagation delay in seconds. */
+  td?: number;
+  /** balun: turns ratio (V_diff / V_se). */
+  ratio?: number;
+  /** verilog: Verilog module source code and logic supply voltage. */
+  verilog?: string;
+  vdd?: Volt;
+  /** vdd: key of the PDK supply; localSupply keeps it local to a subcircuit instead of global. */
   supply?: string;
-  /** pin */
-  dir?: "in" | "out";
+  localSupply?: boolean;
+  /** pin direction: in, out, inout, power, or ground. */
+  dir?: PinDir;
   /** block: id of the cell it instantiates. */
   cell?: string;
+  /** block / extsubckt: per-instance parameter overrides (e.g. { w: "2", m: "4" }). */
+  blockParams?: Record<string, string>;
+  /** block: active view id ("schematic" when omitted, or one of child.views[].id). */
+  view?: string;
+  /** extsubckt: id of the imported ExternalSubckt in project.libraries. */
+  subcktId?: string;
 }
 
 export interface Wire {
@@ -84,6 +148,8 @@ export interface SimSettings {
   tran: boolean;
   stop: number;
   step: number;
+  /** Transient: start from .ic initial conditions instead of solving DC operating point. */
+  uic?: boolean;
   op: boolean;
   /** DC sweep of a source or of temperature, optionally nested in a second sweep. */
   dc?: { on: boolean; second?: { on: boolean } & DcRange } & DcRange;
@@ -91,6 +157,10 @@ export interface SimSettings {
   ac?: { on: boolean; input: string } & FrequencyRange;
   /** Noise at net `output`, referred to source `input`. */
   noise?: { on: boolean; output: string; input: string } & FrequencyRange;
+  /** Loop stability (Tian-Middlebrook) around an `iprobe` part. */
+  stb?: { on: boolean; probe: string } & FrequencyRange;
+  /** RF S-parameters (.sp) between RF `port` parts. */
+  sp?: { on: boolean; doNoise?: boolean } & FrequencyRange;
   /**
    * Repeats every analysis while stepping one quantity: "temp", a source name (its DC
    * value) or "<part>.<parameter>" for a device parameter.
@@ -100,6 +170,14 @@ export interface SimSettings {
   mc?: { on: boolean; runs: number; seed: number };
   /** Temperature in °C; the PDK's default when left out. */
   temperature?: number;
+  /** Save top-level device pin currents for probing. */
+  pinCurrents?: boolean;
+  /** Initial conditions (.ic v(net)=value). */
+  ic?: { net: string; value: number }[];
+  /** Node bias hints (.nodeset v(net)=value). */
+  nodeset?: { net: string; value: number }[];
+  /** Extra hierarchical internal nets (e.g. "x1.mid") to save for probing. */
+  probeNets?: string[];
   options?: SimOptionSettings;
 }
 
@@ -113,7 +191,7 @@ export type SupplyLevel = "min" | "nom" | "max";
 export interface Measurement {
   id: string;
   name: string;
-  analysis: "tran" | "dc" | "ac" | "noise" | "op";
+  analysis: "tran" | "dc" | "ac" | "noise" | "op" | "stb" | "sp";
   /** Key of a kind in model/specs.ts, e.g. "rise", "delay", "bandwidth", "expr". */
   kind: string;
   /** A net name, or a literal variable such as "i(vv1)"; for current and power, a source name. */
@@ -157,6 +235,51 @@ export interface SpecSettings {
   matrix: SpecMatrix;
 }
 
+/** Vector primitive inside a custom block symbol. */
+export type SymbolShape =
+  | { type: "line"; x1: number; y1: number; x2: number; y2: number }
+  | { type: "rect"; x: number; y: number; w: number; h: number }
+  | { type: "polygon"; points: [number, number][] }
+  | { type: "circle"; cx: number; cy: number; r: number }
+  | { type: "text"; x: number; y: number; text: string };
+
+export type SymbolPreset = "rect" | "opamp" | "buffer" | "inverter" | "mux" | "circle";
+
+/** Custom schematic symbol for a cell when placed as a block. */
+export interface CustomSymbol {
+  preset?: SymbolPreset;
+  /** Half-width and half-height of the symbol body (on the 10 px grid). */
+  halfW: number;
+  halfH: number;
+  /** Custom pin positions (overrides automatic layout for matching port names). */
+  pins: { name: string; x: number; y: number }[];
+  /** Custom vector shapes drawn instead of the default box when present. */
+  shapes: SymbolShape[];
+}
+
+/** Alternate simulation view of a cell (Hierarchy Editor / Multi-View). */
+export interface CellView {
+  id: string;
+  name: string;
+  kind: "behavioral" | "extracted" | "spice";
+  /** Verilog RTL (when kind === "behavioral") or SPICE .subckt text (when kind === "extracted" | "spice"). */
+  code: string;
+  /** Optional explicit subcircuit name inside `code` (defaults to the first `.subckt`). */
+  subckt?: string;
+}
+
+/** Imported external SPICE `.subckt` library entry (stdcells, third-party models, custom IP). */
+export interface ExternalSubckt {
+  id: string;
+  name: string;
+  ports: string[];
+  params?: Record<string, string>;
+  /** Full `.subckt ... .ends` SPICE text. */
+  raw: string;
+  /** Optional source filename or library tag. */
+  source?: string;
+}
+
 export interface Cell {
   id: string;
   name: string;
@@ -165,6 +288,12 @@ export interface Cell {
   sim: SimSettings;
   /** Saved measurements and the conditions they are checked at. */
   specs?: SpecSettings;
+  /** Sheet-level design variables / block default parameters (name -> expression, e.g. "2*wn"). */
+  params?: Record<string, string>;
+  /** Custom symbol used when this cell is instantiated as a block. */
+  symbol?: CustomSymbol;
+  /** Alternate views (behavioral Verilog, post-layout PEX extracted SPICE, etc.). */
+  views?: CellView[];
 }
 
 export interface Project {
@@ -174,6 +303,10 @@ export interface Project {
   corner: string;
   /** What is written beside the devices after an operating-point run; nothing when left out. */
   annotate?: "off" | "region" | "key" | "all";
+  /** Project-wide design variables (.param), inherited by every cell. */
+  params?: Record<string, string>;
+  /** Imported external SPICE .subckt library definitions. */
+  libraries?: ExternalSubckt[];
   cells: Cell[];
 }
 
@@ -191,4 +324,11 @@ export function uid(prefix: string): string {
 /** Net names are lower-case identifiers so they survive SPICE unchanged. */
 export function cleanName(s: string): string {
   return s.trim().toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "");
+}
+
+/** Like cleanName, but preserves bus/vector syntax (`data[7:0]`, `a[3:0],b[1:0]`, `4*vdd`). */
+export function cleanNetName(s: string): string {
+  const t = s.trim().replace(/\s+/g, "").toLowerCase().replace(/</g, "[").replace(/>/g, "]");
+  if (/[[\],*:]/.test(t)) return t.replace(/[^a-z0-9_[\]:,*()]+/g, "");
+  return cleanName(s);
 }

@@ -4,7 +4,10 @@
 import { useEffect, useRef, useState } from "react";
 import { SchematicCanvas } from "../canvas/SchematicCanvas.tsx";
 import { command, installShortcuts } from "../shortcuts.ts";
-import { useApp } from "../store.ts";
+import { actions, useApp } from "../store.ts";
+import { layoutActions } from "../model/layout-store.ts";
+import { LayoutWorkspace } from "./LayoutWorkspace.tsx";
+import { DigitalWorkspace } from "./DigitalWorkspace.tsx";
 import { Browser } from "../ui/Browser.tsx";
 import { Checks, useIssues } from "../ui/Checks.tsx";
 import { Icon } from "../ui/Icon.tsx";
@@ -57,10 +60,17 @@ export function Editor() {
   const tutorial = useApp((s) => s.tutorial);
   const tool = useApp((s) => s.tool);
   const simStatus = useApp((s) => s.sim.status);
+  const hierarchyStack = useApp((s) => s.hierarchyStack);
+  const workspace = useApp((s) => s.workspace);
+  const project = useApp((s) => s.project);
+  const cellId = useApp((s) => s.cellId);
   const issues = useIssues();
   const [height, setHeight] = useState(270);
   const drag = useRef<{ y: number; h: number } | null>(null);
   useEffect(() => installShortcuts(), []);
+  useEffect(() => {
+    if (workspace === "layout") layoutActions.syncFromSchematic();
+  }, [workspace]);
 
   const errors = issues.filter((i) => i.severity === "error").length;
   const warnings = issues.length - errors;
@@ -69,11 +79,35 @@ export function Editor() {
     <div className="editor">
       <TitleBar />
       <Ribbon />
+      {workspace === "layout" ? (
+        <div className="work" style={{ flex: 1, minHeight: 0 }}>
+          <LayoutWorkspace onBack={() => actions.setWorkspace("schematic")} />
+        </div>
+      ) : workspace === "digital" ? (
+        <div className="work" style={{ flex: 1, minHeight: 0 }}>
+          <DigitalWorkspace onBack={() => actions.setWorkspace("schematic")} />
+        </div>
+      ) : (
       <div className="work">
         {browserOpen && <Browser />}
         <main className="center">
           <div className="sheet-wrap card">
             <SchematicCanvas />
+            {hierarchyStack.length > 0 && project && (
+              <div className="hier-bar" role="navigation" aria-label="Hierarchy">
+                {hierarchyStack.map((frame, i) => {
+                  const c = project.cells.find((x) => x.id === frame.cellId);
+                  return (
+                    <span key={`${frame.cellId}-${i}`} className="hier-seg">
+                      <button className="ghost small" onClick={() => actions.ascendHierarchy(i)}>{c?.name ?? "cell"}</button>
+                      <span className="muted">› {frame.instanceName} ›</span>
+                    </span>
+                  );
+                })}
+                <b>{project.cells.find((x) => x.id === cellId)?.name ?? ""}</b>
+                <button className="ghost small" onClick={() => actions.ascendHierarchy()}>↑ Ascend</button>
+              </div>
+            )}
             {TOOL_HINT[tool.type] && <div className="tool-hint">{TOOL_HINT[tool.type]}</div>}
             {tutorial && <Tutorial />}
             <Properties />
@@ -112,6 +146,7 @@ export function Editor() {
           </div>
         </main>
       </div>
+      )}
       <Modals />
       <Compare />
     </div>

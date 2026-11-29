@@ -14,6 +14,9 @@ function cellJson(cell: Cell): string {
     `  "name": ${JSON.stringify(cell.name)},`,
     `  "sim": ${JSON.stringify(cell.sim)},`,
     ...(cell.specs ? [`  "specs": ${JSON.stringify(cell.specs)},`] : []),
+    ...(cell.params && Object.keys(cell.params).length ? [`  "params": ${JSON.stringify(cell.params)},`] : []),
+    ...(cell.symbol ? [`  "symbol": ${JSON.stringify(cell.symbol)},`] : []),
+    ...(cell.views?.length ? [`  "views": ${JSON.stringify(cell.views)},`] : []),
     `  "parts": ${rows(cell.parts)},`,
     `  "wires": ${rows(cell.wires)}`,
     "}",
@@ -29,6 +32,8 @@ export function toFiles(project: Project): Record<string, string> {
     pdk: project.pdk,
     corner: project.corner,
     ...(project.annotate && project.annotate !== "off" ? { annotate: project.annotate } : {}),
+    ...(project.params && Object.keys(project.params).length ? { params: project.params } : {}),
+    ...(project.libraries?.length ? { libraries: project.libraries } : {}),
     cells: project.cells.map((c) => ({ id: c.id, name: c.name, file: fileName(c) })),
   };
   files["project.json"] = JSON.stringify(index, null, 2) + "\n";
@@ -43,8 +48,27 @@ export function fromFiles(files: Record<string, string>): Project {
     const text = files[entry.file];
     if (!text) throw new Error(`The project lists "${entry.name}" but ${entry.file} is missing.`);
     const c = JSON.parse(text);
-    return { id: c.id, name: c.name, parts: c.parts ?? [], wires: c.wires ?? [], sim: { ...defaultSim(), ...c.sim }, ...(c.specs ? { specs: c.specs } : {}) };
+    return {
+      id: c.id,
+      name: c.name,
+      parts: c.parts ?? [],
+      wires: c.wires ?? [],
+      sim: { ...defaultSim(), ...c.sim },
+      ...(c.specs ? { specs: c.specs } : {}),
+      ...(c.params ? { params: c.params } : {}),
+      ...(c.symbol ? { symbol: c.symbol } : {}),
+      ...(c.views ? { views: c.views } : {}),
+    };
   });
   const annotate = ["region", "key", "all"].includes(index.annotate) ? { annotate: index.annotate as Project["annotate"] } : {};
-  return { format: index.format, name: index.name, pdk: index.pdk, corner: index.corner, ...annotate, cells };
+  return {
+    format: index.format,
+    name: index.name,
+    pdk: index.pdk,
+    corner: index.corner,
+    ...annotate,
+    ...(index.params ? { params: index.params } : {}),
+    ...(index.libraries ? { libraries: index.libraries } : {}),
+    cells,
+  };
 }

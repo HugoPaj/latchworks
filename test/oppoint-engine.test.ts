@@ -172,7 +172,12 @@ for (const id of ids) {
       const r = run(pdk, inst);
       const got = r.op.X1;
       assert.ok(got, `${dev.id} has an operating point`);
-      assert.deepEqual(Object.keys(got).filter((k) => k !== "region"), Object.keys(dev.op!.values), `${dev.id}`);
+      const derived = new Set(["region", "ro", "gain", "ft"]);
+      assert.deepEqual(Object.keys(got).filter((k) => !derived.has(k)), Object.keys(dev.op!.values), `${dev.id}`);
+      if ((dev.kind === "nmos" || dev.kind === "pmos") && got.gds > 0) {
+        within(got.ro, 1 / got.gds, 1e-9, `${dev.id} ro`);
+        within(got.gain, got.gm / got.gds, 1e-9, `${dev.id} gain`);
+      }
       for (const [k, v] of Object.entries(got)) if (k !== "region") assert.ok(Number.isFinite(v as number), `${dev.id} ${k} is a number`);
 
       const first = dev.pins[0].name;

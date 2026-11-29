@@ -317,8 +317,9 @@ export function SchematicCanvas() {
       const vx1 = v.x - MARGIN, vy1 = v.y - MARGIN, vx2 = v.x + w / v.zoom + MARGIN, vy2 = v.y + h / v.zoom + MARGIN;
       const inView = (x1: number, y1: number, x2: number, y2: number) => x2 >= vx1 && x1 <= vx2 && y2 >= vy1 && y1 <= vy2;
       const wireInView = (wr: Wire) => inView(Math.min(wr.x1, wr.x2), Math.min(wr.y1, wr.y2), Math.max(wr.x1, wr.x2), Math.max(wr.y1, wr.y2));
-      // Plain wires go to the screen as one path; selected and highlighted ones follow.
+      // Plain wires go to the screen as one path; bus wires (>1 bit), selected and highlighted ones follow.
       const special: Wire[] = [];
+      const busWires: { wr: Wire; width: number }[] = [];
       const visible: Wire[] = [];
       ctx.strokeStyle = colors.wire;
       ctx.lineWidth = 1.6;
@@ -331,14 +332,41 @@ export function SchematicCanvas() {
           special.push(wr);
           continue;
         }
+        if (net && net.width > 1) {
+          busWires.push({ wr, width: net.width });
+          continue;
+        }
         ctx.moveTo(wr.x1, wr.y1);
         ctx.lineTo(wr.x2, wr.y2);
       }
       ctx.stroke();
+      if (busWires.length) {
+        ctx.strokeStyle = colors.wire;
+        ctx.lineWidth = 2.8;
+        ctx.beginPath();
+        for (const { wr } of busWires) {
+          ctx.moveTo(wr.x1, wr.y1);
+          ctx.lineTo(wr.x2, wr.y2);
+        }
+        ctx.stroke();
+        // Draw diagonal bus-width slash on longer bus segments.
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        for (const { wr } of busWires) {
+          if (Math.hypot(wr.x2 - wr.x1, wr.y2 - wr.y1) >= 40) {
+            const mx = (wr.x1 + wr.x2) / 2;
+            const my = (wr.y1 + wr.y2) / 2;
+            ctx.moveTo(mx - 4, my + 4);
+            ctx.lineTo(mx + 4, my - 4);
+          }
+        }
+        ctx.stroke();
+      }
       for (const wr of special) {
         const selected = selWires.has(wr.id);
+        const net = dragging ? undefined : conn.byWire.get(wr.id);
         ctx.strokeStyle = selected ? colors.select : colors.wire;
-        ctx.lineWidth = selected ? 2.2 : 2.4;
+        ctx.lineWidth = (net && net.width > 1 ? 3.2 : selected ? 2.2 : 2.4);
         ctx.beginPath();
         ctx.moveTo(wr.x1, wr.y1);
         ctx.lineTo(wr.x2, wr.y2);
@@ -668,9 +696,39 @@ export function SchematicCanvas() {
       }
 
       if (s.tool.type === "probe") {
+        // Clicking directly on a device/passive/source pin plots its terminal current when available.
+        if (pin && s.sim.status === "done" && s.sim.cellId === s.cellId) {
+          const vars = new Set(s.sim.plots.flatMap((p) => p.vars.map((v) => v.name)));
+          let curVar: string | null = null;
+          if (pin.part.kind === "vsource" || pin.part.kind === "iprobe" || pin.part.kind === "port") {
+            const v = `i(v${pin.part.name.toLowerCase()})`;
+            if (vars.has(v)) curVar = v;
+          } else if (pin.part.kind === "res" || pin.part.kind === "cap" || pin.part.kind === "ind") {
+            const letter = pin.part.kind === "res" ? "r" : pin.part.kind === "cap" ? "c" : "l";
+            const a = `i(@${letter}${pin.part.name.toLowerCase()}[i])`;
+            const b = `@${letter}${pin.part.name.toLowerCase()}[i]`;
+            if (vars.has(a)) curVar = a;
+            else if (vars.has(b)) curVar = b;
+          } else if (pin.part.kind === "device") {
+            const dev = d.env.pdk.devices.find((x) => x.id === pin.part.device);
+            const idx = dev ? dev.pins.findIndex((p) => p.name === pin.pin) : -1;
+            if (idx >= 0) {
+              const v = `i(x${pin.part.name.toLowerCase()}:${idx + 1})`;
+              if (vars.has(v)) curVar = v;
+            }
+          }
+          if (curVar) {
+            actions.toggleTrace(curVar);
+            return redraw();
+          }
+          if (e.shiftKey && !d.cell.sim.pinCurrents) {
+            actions.toast("Enable 'Save device pin currents' in Simulate → Options to plot pin currents.");
+            return redraw();
+          }
+        }
         const wire = hitWire(d.cell, w.x, w.y, 6 / v.zoom);
         const net = pin ? d.conn.byPin.get(`${pin.part.id}.${pin.pin}`) : wire ? d.conn.byWire.get(wire.id) : undefined;
-        if (net) actions.toggleTrace(net.name);
+        if (net) actions.probeNet(net.name);
         return redraw();
       }
 
@@ -747,10 +805,10 @@ export function SchematicCanvas() {
       const w = toWorld(p.x, p.y);
       if (mode.type === "wire") return finishWire(mode.fromSelect), redraw();
       const part = hitPart(d.cell, d.env, w.x, w.y);
-      if (part?.kind === "block" && part.cell) return actions.openCell(part.cell);
+      if (part?.kind === "block" && part.cell) return actions.descendBlock(part.cell, part.name);
       const wire = part ? null : hitWire(d.cell, w.x, w.y, 6 / view().zoom);
       const net = wire ? d.conn.byWire.get(wire.id) : undefined;
-      if (net) actions.toggleTrace(net.name);
+      if (net) actions.probeNet(net.name);
     }
 
     function onWheel(e: WheelEvent) {

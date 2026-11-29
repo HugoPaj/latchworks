@@ -4,7 +4,8 @@
 import { useState, type ReactNode } from "react";
 import { deviceSummary } from "../../../core/pdk.ts";
 import { passiveSummary, PASSIVE_DEFAULT, waveSummary } from "../model/symbols.ts";
-import { isPassive, isSource } from "../model/types.ts";
+import { isControlled, isPassive, isSource } from "../model/types.ts";
+import { startPlacing } from "../shortcuts.ts";
 import { actions, derived, useApp } from "../store.ts";
 import { Icon, type IconName } from "./Icon.tsx";
 import { DEVICE_ICON } from "./Ribbon.tsx";
@@ -73,7 +74,8 @@ export function Browser() {
   const devices = parts.filter((p) => p.kind === "device" && isTransistor(p.device));
   // Resistors, capacitors and diodes: the PDK's own and the ideal ones, together.
   const passives = parts.filter((p) => (p.kind === "device" && !isTransistor(p.device)) || isPassive(p.kind));
-  const sources = parts.filter((p) => isSource(p.kind));
+  const sources = parts.filter((p) => isSource(p.kind) || p.kind === "port");
+  const analogExtras = parts.filter((p) => isControlled(p.kind) || p.kind === "bsource" || p.kind === "vswitch" || p.kind === "iprobe" || p.kind === "opamp" || p.kind === "tline" || p.kind === "balun" || p.kind === "verilog");
   const deviceRow = (p: (typeof parts)[number]) => {
     const dev = kindOf(p.device);
     // After an operating-point run: the region each transistor works in.
@@ -121,15 +123,43 @@ export function Browser() {
           </Folder>
         )}
         <Folder label="Sources" count={sources.length} open>
-          {sources.map((p) => row(p.id, sourceIcon(p), p.name, waveSummary(p.wave, pdk, p.kind === "isource" ? "A" : "V")))}
+          {sources.map((p) =>
+            p.kind === "port"
+              ? row(p.id, "port", p.name, `P${p.portNum ?? 1} · ${p.z0 ?? 50} Ω`)
+              : row(p.id, sourceIcon(p), p.name, waveSummary(p.wave, pdk, p.kind === "isource" ? "A" : "V")),
+          )}
         </Folder>
+        {analogExtras.length > 0 && (
+          <Folder label="Analog / RF / RTL" count={analogExtras.length} open>
+            {analogExtras.map((p) =>
+              row(p.id, isControlled(p.kind) ? "controlled" : (p.kind as IconName), p.name, p.kind.toUpperCase()),
+            )}
+          </Folder>
+        )}
         {blocks.length > 0 && (
           <Folder label="Blocks" count={blocks.length} open>
             {blocks.map((p) => row(p.id, "block", p.name, project.cells.find((c) => c.id === p.cell)?.name))}
           </Folder>
         )}
+        {(project.libraries?.length ?? 0) > 0 && (
+          <Folder label="SPICE Libraries" count={project.libraries!.length} open>
+            {project.libraries!.map((lib) => (
+              <button
+                key={lib.id}
+                className="tree-row"
+                title={`Click to place ${lib.name} (${lib.ports.join(", ")})`}
+                onClick={() => startPlacing({ kind: "extsubckt", subcktId: lib.id, rot: 0, flip: false })}
+              >
+                <span className="tree-indent" />
+                <Icon name="block" size={15} />
+                <span className="tree-name">{lib.name}</span>
+                <span className="tree-detail">{lib.ports.length}p</span>
+              </button>
+            ))}
+          </Folder>
+        )}
         <Folder label="Pins" count={pins.length} open>
-          {pins.map((p) => row(p.id, p.dir === "out" ? "pinOut" : "pinIn", p.name || "unnamed", p.dir === "out" ? "output" : "input"))}
+          {pins.map((p) => row(p.id, p.dir === "out" || p.dir === "inout" ? "pinOut" : p.dir === "power" ? "vdd" : p.dir === "ground" ? "gnd" : "pinIn", p.name || "unnamed", p.dir ?? "in"))}
         </Folder>
         <Folder label="Nets" count={nets.length} open>
           {nets.map((n) => {

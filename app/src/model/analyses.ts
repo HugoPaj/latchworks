@@ -5,7 +5,7 @@ import type { Analysis, SimOptions } from "../../../core/netlist.ts";
 import type { Pdk } from "../../../core/pdk.ts";
 import type { Cell, SimSettings } from "./types.ts";
 
-export type AnalysisId = "tran" | "op" | "dc" | "ac" | "noise";
+export type AnalysisId = "tran" | "op" | "dc" | "ac" | "noise" | "stb" | "sp";
 
 export const ANALYSIS_LABEL: Record<AnalysisId, string> = {
   tran: "Transient",
@@ -13,10 +13,12 @@ export const ANALYSIS_LABEL: Record<AnalysisId, string> = {
   dc: "DC sweep",
   ac: "AC",
   noise: "Noise",
+  stb: "Stability",
+  sp: "S-parameters",
 };
 
 /** A tab of the simulation settings dialog. */
-export type SetupTab = AnalysisId | "sweep" | "mc" | "options";
+export type SetupTab = AnalysisId | "sweep" | "mc" | "vars" | "options";
 /** The tab the settings dialog shows when it next opens; the ribbon sets it. */
 export const setupOpen: { tab: SetupTab | null } = { tab: null };
 
@@ -25,6 +27,8 @@ const round2 =(v: number) => Number(v.toPrecision(2));
 export const defaultDc = (source: string, vdd: number): NonNullable<SimSettings["dc"]> => ({ on: true, source, start: 0, stop: vdd, step: round2(vdd / 100) });
 export const defaultAc = (input: string): NonNullable<SimSettings["ac"]> => ({ on: true, input, scale: "dec", points: 20, start: 1, stop: 10e9 });
 export const defaultNoise = (output: string, input: string): NonNullable<SimSettings["noise"]> => ({ on: true, output, input, scale: "dec", points: 10, start: 1, stop: 1e9 });
+export const defaultStb = (probe: string): NonNullable<SimSettings["stb"]> => ({ on: true, probe, scale: "dec", points: 20, start: 1, stop: 10e9 });
+export const defaultSp = (): NonNullable<SimSettings["sp"]> => ({ on: true, doNoise: false, scale: "dec", points: 20, start: 1e6, stop: 40e9 });
 export const defaultSweep = (pdk: Pdk): NonNullable<SimSettings["sweep"]> => {
   const t = pdk.simulator.ngspice.temperature;
   return { on: true, target: "temp", start: t.min, stop: t.max, count: 5, scale: "lin" };
@@ -41,6 +45,8 @@ export function enabledAnalyses(sim: SimSettings): AnalysisId[] {
   if (sim.dc?.on) out.push("dc");
   if (sim.ac?.on) out.push("ac");
   if (sim.noise?.on) out.push("noise");
+  if (sim.stb?.on) out.push("stb");
+  if (sim.sp?.on) out.push("sp");
   return out;
 }
 
@@ -48,13 +54,15 @@ export function enabledAnalyses(sim: SimSettings): AnalysisId[] {
 export function toAnalyses(sim: SimSettings): { analyses: Analysis[]; options?: SimOptions; acInput: string | null } {
   const analyses: Analysis[] = [];
   if (sim.op) analyses.push({ type: "op" });
-  if (sim.tran) analyses.push({ type: "tran", step: sim.step, stop: sim.stop, ...(sim.options?.maxStep ? { maxStep: sim.options.maxStep } : {}) });
+  if (sim.tran) analyses.push({ type: "tran", step: sim.step, stop: sim.stop, ...(sim.options?.maxStep ? { maxStep: sim.options.maxStep } : {}), ...(sim.uic ? { uic: true } : {}) });
   if (sim.dc?.on) {
     const { source, start, stop, step, second } = sim.dc;
     analyses.push({ type: "dc", source, start, stop, step, ...(second?.on ? { second: { source: second.source, start: second.start, stop: second.stop, step: second.step } } : {}) });
   }
   if (sim.ac?.on) analyses.push({ type: "ac", scale: sim.ac.scale, points: sim.ac.points, start: sim.ac.start, stop: sim.ac.stop });
   if (sim.noise?.on) analyses.push({ type: "noise", output: sim.noise.output, input: sim.noise.input, scale: sim.noise.scale, points: sim.noise.points, start: sim.noise.start, stop: sim.noise.stop });
+  if (sim.sp?.on) analyses.push({ type: "sp", doNoise: !!sim.sp.doNoise, scale: sim.sp.scale, points: sim.sp.points, start: sim.sp.start, stop: sim.sp.stop });
+  if (sim.stb?.on) analyses.push({ type: "stb", probe: sim.stb.probe, scale: sim.stb.scale, points: sim.stb.points, start: sim.stb.start, stop: sim.stb.stop });
   const { maxStep: _maxStep, ...rest } = sim.options ?? {};
   const options = Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== undefined && v !== null)) as SimOptions;
   // The simulator also wants a small-signal value on the source that noise is referred to.
@@ -79,16 +87,25 @@ export function sourceChoices(cell: Cell, pdk: Pdk): Choice[] {
   return out;
 }
 
+/** Loop stability probes (`iprobe`) in the drawing. */
+export function probeChoices(cell: Cell): Choice[] {
+  return cell.parts.filter((p) => p.kind === "iprobe" && p.name).map((p) => ({ value: p.name, label: p.name }));
+}
+
 /** Unit of what a sweep steps: "°C" for the temperature, "A" for a current source, otherwise "V". */
 export function sourceUnit(cell: Cell, source: string): string {
   if (source === "temp") return "°C";
   return cell.parts.some((p) => p.kind === "isource" && p.name === source) ? "A" : "V";
 }
 
-/** Everything a parameter sweep can step: temperature, source values, then each device parameter. */
-export function sweepChoices(cell: Cell, pdk: Pdk): (Choice & { unit: string; min?: number; max?: number })[] {
+/** Everything a parameter sweep can step: temperature, design variables, source values, then each device parameter. */
+export function sweepChoices(cell: Cell, pdk: Pdk, projectParams?: Record<string, string>): (Choice & { unit: string; min?: number; max?: number })[] {
   const t = pdk.simulator.ngspice.temperature;
   const out: (Choice & { unit: string; min?: number; max?: number })[] = [{ value: "temp", label: "Temperature", unit: "°C", min: t.min, max: t.max }];
+  const varNames = [...new Set([...Object.keys(projectParams ?? {}), ...Object.keys(cell.params ?? {})])];
+  for (const v of varNames) {
+    out.push({ value: `var:${v}`, label: `Variable ${v}`, unit: "" });
+  }
   for (const s of sourceChoices(cell, pdk)) out.push(s.unit === "A" ? { value: s.value, label: `${s.value} current`, unit: "A" } : { value: s.value, label: `${s.label} voltage`, unit: "V" });
   for (const p of cell.parts) {
     if (p.kind !== "device") continue;
@@ -117,7 +134,7 @@ export const dcPoints = (r: { start: number; stop: number; step: number }) => (r
  * Problems with the simulation settings, in plain language, keyed by the tab they belong
  * to. Empty when Simulate can run.
  */
-export function simProblems(cell: Cell, pdk: Pdk): { tab: AnalysisId | "sweep" | "mc" | "options"; message: string }[] {
+export function simProblems(cell: Cell, pdk: Pdk, projectParams?: Record<string, string>): { tab: AnalysisId | "sweep" | "mc" | "options"; message: string }[] {
   const sim = cell.sim;
   const out: { tab: AnalysisId | "sweep" | "mc" | "options"; message: string }[] = [];
   const sources = new Set(sourceChoices(cell, pdk).map((s) => s.value));
@@ -163,13 +180,24 @@ export function simProblems(cell: Cell, pdk: Pdk): { tab: AnalysisId | "sweep" |
       out.push({ tab: "noise", message: `Noise and AC run together need the same input source. AC uses ${sim.ac.input}; choose it here too, or run them one at a time.` });
     }
   }
+  if (sim.stb?.on) {
+    const probes = new Set(probeChoices(cell).map((p) => p.value));
+    if (!sim.stb.probe) out.push({ tab: "stb", message: "Stability: place a loop stability probe (iprobe) and choose it here." });
+    else if (!probes.has(sim.stb.probe)) out.push({ tab: "stb", message: `Stability: probe ${sim.stb.probe} is no longer in the drawing. Choose another.` });
+    frequency("stb", sim.stb, "Stability");
+  }
+  if (sim.sp?.on) {
+    const ports = cell.parts.filter((p) => p.kind === "port");
+    if (ports.length < 2) out.push({ tab: "sp", message: "S-parameters: place at least two RF ports (Port 1 and Port 2) in the drawing." });
+    frequency("sp", sim.sp, "S-parameters");
+  }
   if (sim.temperature !== undefined && (sim.temperature < temp.min || sim.temperature > temp.max)) {
     out.push({ tab: "options", message: `Temperature: ${pdk.manifest.name} is characterised from ${temp.min} °C to ${temp.max} °C.` });
   }
   if (sim.sweep?.on && sim.mc?.on) out.push({ tab: "sweep", message: "A parameter sweep and Monte Carlo cannot run together. Turn one of them off." });
   if (sim.sweep?.on) {
     const s = sim.sweep;
-    const choice = sweepChoices(cell, pdk).find((c) => c.value === s.target);
+    const choice = sweepChoices(cell, pdk, projectParams).find((c) => c.value === s.target);
     if (!choice) out.push({ tab: "sweep", message: s.target ? `Sweep: ${s.target} is no longer in the drawing. Choose what to sweep.` : "Sweep: choose what to sweep." });
     if (!(s.count >= 2)) out.push({ tab: "sweep", message: "Sweep: at least two values are needed." });
     else if (s.count > MAX_RUNS) out.push({ tab: "sweep", message: `Sweep: at most ${MAX_RUNS} values.` });
