@@ -1,0 +1,163 @@
+// Compiles the MCP server (tools/mcp-server.ts and everything it imports) into one
+// self-contained executable for this platform, so the desktop app can ship it and users can
+// connect an AI agent without a checkout or Node. tools/bundle.ts runs this as its last step;
+// the executable lands in app/src-tauri/resources/mcp/, next to the bundled ngspice and PDKs,
+// which it finds relative to its own location.
+//
+//   node tools/build-mcp.ts [--out <file>]
+//
+// How: esbuild bundles the TypeScript into one ES module, then Node's single executable
+// application support (`node --build-sea`, Node 26 or later) embeds it into a copy of the
+// running Node binary. Needs `npm ci` in app/ first (esbuild and Yjs come from there).
+
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, join, relative, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const root = resolve(import.meta.dirname, "..");
+const appDir = join(root, "app");
+
+export const MCP_EXECUTABLE = process.platform === "win32" ? "latchworks-mcp.exe" : "latchworks-mcp";
+
+/** Where tools/bundle.ts puts the executable inside the app's resources. */
+export function defaultMcpOutput(): string {
+  return join(appDir, "src-tauri", "resources", "mcp", MCP_EXECUTABLE);
+}
+
+// Node-only modules that core/ loads through computed specifiers (so the browser build never
+// pulls them in). In the executable they are bundled and handed out from this table instead.
+const COMPUTED_SPECIFIERS = ["./ngspice.ts", "./pdk-node.ts", "./rawfile.ts"];
+
+// Runs first in the executable: point core/ at the app's resources, which sit one folder up
+// (resources/mcp/latchworks-mcp next to resources/ngspice, resources/pdks, resources/pdk-data).
+const ENTRY = `
+import { existsSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { main } from "./tools/mcp-server.ts";
+const args = process.argv.slice(2);
+const resources = resolve(dirname(process.execPath), "..");
+process.env.LATCHWORKS_RESOURCES ||= resources;
+process.env.LATCHWORKS_MCP_EXECUTABLE ??= process.execPath;
+if (!existsSync(join(process.env.LATCHWORKS_RESOURCES, "pdks")) && !args.includes("--help") && !args.includes("-h")) {
+  process.stderr.write("[latchworks-mcp] No PDKs found in " + process.env.LATCHWORKS_RESOURCES + ". Start the copy installed with Latchworks (in its resources/mcp folder), or set LATCHWORKS_RESOURCES to the app's resources folder.\\n");
+  process.exit(2);
+}
+await main(args);
+`;
+
+type Esbuild = typeof import("esbuild");
+
+function loadEsbuild(): Esbuild {
+  try {
+    return createRequire(join(appDir, "package.json"))("esbuild") as Esbuild;
+  } catch {
+    throw new Error("esbuild is not installed. Run: cd app && npm ci");
+  }
+}
+
+/** esbuild plugin: static stand-ins for the dynamic imports the executable cannot resolve at run time. */
+function staticImports(): import("esbuild").Plugin {
+  return {
+    name: "latchworks-static-imports",
+    setup(build) {
+      // Yjs from the app's node_modules, bundled once so shared.ts and the protocols share it.
+      build.onLoad({ filter: /[\\/]tools[\\/]mcp-yjs\.ts$/ }, () => ({
+        loader: "ts",
+        resolveDir: appDir,
+        contents: [
+          `import * as Y from "yjs";`,
+          `import * as syncProtocol from "y-protocols/sync";`,
+          `import * as awarenessProtocol from "y-protocols/awareness";`,
+          `import * as encoding from "lib0/encoding";`,
+          `import * as decoding from "lib0/decoding";`,
+          `export async function loadYjs() { return { Y, syncProtocol, awarenessProtocol, encoding, decoding }; }`,
+        ].join("\n"),
+      }));
+      // core/: `import(/* @vite-ignore */ spec)` becomes a lookup in a table of bundled modules.
+      build.onLoad({ filter: /[\\/]core[\\/][^\\/]+\.ts$/ }, (args) => {
+        const source = readFileSync(args.path, "utf8");
+        if (!source.includes("/* @vite-ignore */")) return undefined;
+        const unknown = [...source.matchAll(/(?<!from\s|import\()["'](\.\/[\w.-]+\.ts)["']/g)].map((m) => m[1]).filter((s) => !COMPUTED_SPECIFIERS.includes(s));
+        if (unknown.length) {
+          throw new Error(`${relative(root, args.path)} loads ${unknown.join(", ")} by a computed specifier; add it to COMPUTED_SPECIFIERS in tools/build-mcp.ts.`);
+        }
+        const self = `./${args.path.split(/[\\/]/).pop()}`;
+        const table = COMPUTED_SPECIFIERS.filter((s) => s !== self);
+        const header = table.map((s, i) => `import * as __lw${i} from "${s}";`).join("\n");
+        const lookup = `const __lwModules: Record<string, unknown> = { ${table.map((s, i) => `"${s}": __lw${i}`).join(", ")} };\n`
+          + `const __lwImport = async (spec: string): Promise<any> => __lwModules[spec] ?? import(spec);\n`;
+        return { loader: "ts", contents: `${header}\n${lookup}${source.replaceAll("import(/* @vite-ignore */", "__lwImport(")}` };
+      });
+    },
+  };
+}
+
+/** Bundles the server into one ES module; returns its text. */
+export async function bundleMcpServer(): Promise<string> {
+  const esbuild = loadEsbuild();
+  const result = await esbuild.build({
+    stdin: { contents: ENTRY, loader: "ts", resolveDir: root, sourcefile: "mcp-executable.ts" },
+    bundle: true,
+    platform: "node",
+    format: "esm",
+    target: "node26",
+    write: false,
+    legalComments: "none",
+    // Whitespace and syntax only: names stay, so error messages and anything keyed on a
+    // function or class name read the same as from a checkout.
+    minifyWhitespace: true,
+    minifySyntax: true,
+    // The executable is one module whose import.meta.url is the executable itself; a value no
+    // file URL can match keeps the `if (import.meta.url === argv[1])` entry blocks of cli.ts
+    // and mcp-server.ts from running a second time.
+    define: { "import.meta.url": JSON.stringify("latchworks:mcp-executable") },
+    plugins: [staticImports()],
+    logLevel: "silent",
+  });
+  for (const w of result.warnings) console.warn(`warning: ${w.text}${w.location ? ` (${w.location.file}:${w.location.line})` : ""}`);
+  return result.outputFiles[0].text;
+}
+
+/** Builds the executable at `out` (default: the app's resources). Returns its path. */
+export async function buildMcpExecutable(out = defaultMcpOutput()): Promise<string> {
+  const major = Number(process.versions.node.split(".")[0]);
+  if (major < 26) throw new Error(`Building the MCP server executable needs Node 26 or later (this is ${process.version}). Install Node 26, then run: node tools/build-mcp.ts`);
+  const work = mkdtempSync(join(tmpdir(), "latchworks-mcp-build-"));
+  try {
+    const main = join(work, "mcp-server.mjs");
+    writeFileSync(main, await bundleMcpServer());
+    mkdirSync(dirname(out), { recursive: true });
+    rmSync(out, { force: true });
+    const config = join(work, "sea-config.json");
+    writeFileSync(config, JSON.stringify({ main, mainFormat: "module", output: out, disableExperimentalSEAWarning: true }));
+    const sea = spawnSync(process.execPath, ["--build-sea", config], { encoding: "utf8" });
+    if (sea.status !== 0 || !existsSync(out)) throw new Error(`node --build-sea failed: ${sea.stderr || sea.stdout || sea.error?.message}`);
+    if (process.platform === "darwin") {
+      // Embedding invalidates Node's signature; macOS refuses to run an unsigned arm64 binary.
+      const sign = spawnSync("codesign", ["--sign", "-", "--force", out], { encoding: "utf8" });
+      if (sign.status !== 0) throw new Error(`codesign failed on ${out}: ${sign.stderr}`);
+    }
+    // Smoke test: the executable starts and prints its usage.
+    const help = spawnSync(out, ["--help"], { encoding: "utf8", timeout: 60_000 });
+    if (help.status !== 0 || !help.stderr.includes("Latchworks MCP server")) {
+      throw new Error(`The built MCP server does not start (exit ${help.status}): ${help.stderr || help.error?.message}`);
+    }
+    console.log(`MCP server executable: ${out} (${(statSync(out).size / 1e6).toFixed(1)} MB)`);
+    return out;
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+  const i = process.argv.indexOf("--out");
+  try {
+    await buildMcpExecutable(i > 0 && process.argv[i + 1] ? resolve(process.argv[i + 1]) : undefined);
+  } catch (e) {
+    console.error((e as Error).message);
+    process.exit(2);
+  }
+}

@@ -1,6 +1,8 @@
 // The only file that talks to the backend. Inside the desktop app it calls Rust;
 // in a plain browser (development) it calls tools/dev-backend.ts over HTTP.
 
+import { requestFolder } from "./ui/folder-picker.ts";
+import { plainLauncherPath } from "./ui/agent-brief.ts";
 import type { GmidSizing, GmidTable } from "../../core/gmid.ts";
 import type { Pdk } from "../../core/pdk.ts";
 import type { SimulatorEngine, SimulatorInfo } from "../../core/simulators.ts";
@@ -80,20 +82,6 @@ const DEFAULT_SIMULATORS: SimulatorInfo[] = [
     capabilities: { harmonicBalance: false, multiCore: false, osdi: true, sparam: true, noise: true },
     available: true,
     version: "47",
-  },
-  {
-    id: "xyce",
-    label: "Xyce (Sandia)",
-    description: "Massively parallel SPICE engine with harmonic balance. Uses MPI for multi-core runs when available.",
-    capabilities: { harmonicBalance: true, multiCore: true, osdi: false, sparam: true, noise: true },
-    available: false,
-  },
-  {
-    id: "vacask",
-    label: "VACASK",
-    description: "Modern Verilog-A-native SPICE engine (OSDI device models, Spectre-like netlists).",
-    capabilities: { harmonicBalance: false, multiCore: true, osdi: true, sparam: false, noise: true },
-    available: false,
   },
 ];
 
@@ -329,7 +317,7 @@ function httpBackend(): Backend {
     cancel: (jobs) => call("cancel", { jobs }),
     progress: (job) => call("progress", { job }),
     defaultProjectsDir: () => call("defaultProjectsDir", {}),
-    pickFolder: async () => null,
+    pickFolder: (title, startAt) => requestFolder(title, startAt),
     readProject: (dir) => call("readProject", { dir }),
     writeProject: (dir, files) => call("writeProject", { dir, files }),
     saveFile: async (suggestedName, content) => {
@@ -365,4 +353,34 @@ export function backend(): Promise<Backend> {
   return cached;
 }
 
-export const canBrowseFolders = isTauri;
+
+/**
+ * The Latchworks checkout the dev backend runs from, so the browser build can fill in where
+ * tools/mcp-server.ts lives. Null in the desktop app or when no dev backend answers.
+ */
+export async function devCheckoutPath(): Promise<string | null> {
+  if (isTauri) return null;
+  try {
+    const res = await fetch("/api/checkoutPath", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+    if (!res.ok) return null;
+    const path: unknown = await res.json();
+    return typeof path === "string" && path ? path : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The program AI agent configs start as `<path> mcp ...` to reach the MCP server shipped with
+ * the desktop app: the app itself, or the AppImage file when it runs from one. Null in a plain
+ * browser or a build without the server, where it runs from the checkout with Node instead.
+ */
+export async function bundledMcpServer(): Promise<string | null> {
+  if (!isTauri) return null;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return plainLauncherPath(await invoke<string>("mcp_launcher")) || null;
+  } catch {
+    return null;
+  }
+}

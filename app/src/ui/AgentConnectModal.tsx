@@ -1,7 +1,8 @@
 // Connect an AI agent: MCP client configs (headless project or live session peer), the
 // people and agents in the live session, and a compact design brief to paste into a chat.
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { bundledMcpServer, devCheckoutPath } from "../bridge.ts";
 import { collab, defaultRelay, useCollab } from "../collab/session.ts";
 import { currentLayout, useLayout } from "../model/layout-store.ts";
 import { formatValue, limitsText, summarise, unitOf } from "../model/specs.ts";
@@ -145,7 +146,21 @@ function ConnectTab() {
   const [agentName, setAgentName] = useState(() => stored("latchworks.agent.name", DEFAULT_AGENT_NAME));
   const [relay, setRelay] = useState(defaultRelay);
   const [error, setError] = useState("");
-  const configs = useMemo(() => buildMcpConfigs({ repoPath: repo, projectDir: dir, sessionLink: link || null, mode, agentName }), [repo, dir, link, mode, agentName]);
+  // The desktop app ships the server as one executable; a browser build falls back to a checkout.
+  const [executable, setExecutable] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    void bundledMcpServer().then((path) => live && setExecutable(path));
+    // A browser build runs beside a checkout: fill it in unless the user already chose one.
+    void devCheckoutPath().then((path) => live && path && setRepo((current) => current || path));
+    return () => {
+      live = false;
+    };
+  }, []);
+  const configs = useMemo(
+    () => buildMcpConfigs({ executable, repoPath: repo, projectDir: dir, sessionLink: link || null, mode, agentName }),
+    [executable, repo, dir, link, mode, agentName],
+  );
   const config = configs.find((c) => c.client === client)!;
 
   const start = () => {
@@ -188,13 +203,19 @@ function ConnectTab() {
       )}
       {mode === "project" && !dir && <p className="field-note bad">This project has not been saved to a folder yet; save it first, or use live-peer mode.</p>}
 
-      <label className="field">
-        <span className="field-label">Latchworks checkout</span>
-        <span className="field-input">
-          <input value={repo} spellCheck={false} placeholder="/path/to/latchworks" aria-label="Latchworks checkout" onChange={(e) => (setRepo(e.target.value), keep("latchworks.agent.repo", e.target.value))} />
-        </span>
-        <span className="field-note">The folder holding tools/mcp-server.ts (Node 24 or later).</span>
-      </label>
+      {executable ? (
+        <p className="muted small" data-agent="executable">
+          Starts the MCP server installed with Latchworks (<code>latchworks mcp</code>), so the agent needs no Node or source checkout. Copy the config below into your agent and restart it.
+        </p>
+      ) : (
+        <label className="field">
+          <span className="field-label">Latchworks checkout</span>
+          <span className="field-input">
+            <input value={repo} spellCheck={false} placeholder="/path/to/latchworks" aria-label="Latchworks checkout" onChange={(e) => (setRepo(e.target.value), keep("latchworks.agent.repo", e.target.value))} />
+          </span>
+          <span className="field-note">Enter the folder holding tools/mcp-server.ts (needs Node 24 or later), or use the desktop app, which ships the server ready to run.</span>
+        </label>
+      )}
       {mode === "session" && (
         <label className="field">
           <span className="field-label">Agent name</span>
@@ -212,6 +233,7 @@ function ConnectTab() {
       <p className="muted small" style={{ margin: "0 0 4px" }}>{config.where}</p>
       <pre className="log" data-agent="config" style={{ maxHeight: 220, overflow: "auto", whiteSpace: "pre-wrap", wordBreak: "break-all" }}>{config.snippet}</pre>
       {config.cli && config.cli !== config.snippet && <p className="muted small">Or: <code>{config.cli}</code></p>}
+      {config.note && <p className="field-note bad" data-agent="shell-note">{config.note}</p>}
       <div className="dialog-foot left">
         <button className="primary" onClick={() => void copyText(config.snippet, `${config.label} config copied.`)}>Copy</button>
       </div>

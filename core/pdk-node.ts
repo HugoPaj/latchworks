@@ -16,6 +16,17 @@ export interface LoadedPdk extends Pdk {
   dataDir: string;
 }
 
+/**
+ * The installed desktop app's resources folder (ngspice/, pdks/, pdk-data/, as assembled by
+ * tools/bundle.ts), when this code runs from it: the bundled MCP server sets
+ * LATCHWORKS_RESOURCES before anything else runs, and the Tauri backend honours the same
+ * variable. Null in a checkout, where engines and PDK data come from the setup cache.
+ */
+export function resourcesRoot(): string | null {
+  const dir = process.env.LATCHWORKS_RESOURCES;
+  return dir ? resolve(dir) : null;
+}
+
 export function cacheRoot(): string {
   return resolve(process.env.LATCHWORKS_CACHE ?? join(homedir(), ".cache", "latchworks"));
 }
@@ -25,7 +36,8 @@ export function platformKey(): string {
 }
 
 export function pdksDir(): string {
-  return resolve(import.meta.dirname, "..", "pdks");
+  const res = resourcesRoot();
+  return res ? join(res, "pdks") : resolve(import.meta.dirname, "..", "pdks");
 }
 
 export function customPdksDir(): string {
@@ -87,7 +99,8 @@ export function loadPdk(id: string): LoadedPdk {
   if (existsSync(bundledFile)) {
     const pdk = JSON.parse(readFileSync(bundledFile, "utf8")) as Pdk;
     if (pdk.id !== id) throw new Error(`PDK package folder "${id}" declares id "${pdk.id}"`);
-    return { ...pdk, packageDir: bundledDir, dataDir: join(cacheRoot(), "pdks", pdk.id, pdk.version) };
+    const res = resourcesRoot();
+    return { ...pdk, packageDir: bundledDir, dataDir: res ? join(res, "pdk-data", pdk.id) : join(cacheRoot(), "pdks", pdk.id, pdk.version) };
   }
   const customDir = safeChildDir(customPdksDir(), id);
   const customFile = join(customDir, "pdk.json");
@@ -127,5 +140,8 @@ export function modelsDir(pdk: LoadedPdk): string {
 }
 
 export function pluginPath(pdk: LoadedPdk, plugin: PdkPlugin): string {
+  // The app bundle is built for one platform, so its plug-ins sit directly in plugins/.
+  const res = resourcesRoot();
+  if (res && resolve(pdk.dataDir) === join(res, "pdk-data", pdk.id)) return join(pdk.dataDir, "plugins", `${plugin.id}.osdi`);
   return join(pdk.dataDir, "plugins", platformKey(), `${plugin.id}.osdi`);
 }

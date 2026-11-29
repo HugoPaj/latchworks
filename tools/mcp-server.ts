@@ -45,6 +45,7 @@ import { cellPorts, type Env } from "../app/src/model/symbols.ts";
 import { STARTER_TEMPLATES } from "../app/src/model/templates.ts";
 import { defaultSim, uid, type Cell, type Measurement, type Project, type SimSettings, type SpecMatrix } from "../app/src/model/types.ts";
 import { readProjectDir, runPlannedHeadless, writeProjectDir } from "./cli.ts";
+import { loadYjs } from "./mcp-yjs.ts";
 
 export const SERVER_NAME = "latchworks";
 export const SERVER_VERSION = "0.1.0";
@@ -1449,7 +1450,6 @@ function dirStore(dir: string, fallbackPdk: string): Store {
 
 // ---------- live session (Yjs peer) ----------
 
-const APP_MODULES = new URL("../app/node_modules/", import.meta.url);
 const COLORS = ["#7048e8", "#0ca678", "#e8590c", "#1c7ed6", "#d6336c", "#c2255c", "#5f3dc4", "#2b8a3e"];
 
 /** "ws://host:port#room.key" -> its parts, or null. */
@@ -1461,12 +1461,7 @@ export function parseSessionLink(link: string): { relay: string; room: string; k
 async function connectSession(link: string, name: string, seed: () => Project, log: (s: string) => void): Promise<{ store: Store; live: Live }> {
   const parsed = parseSessionLink(link);
   if (!parsed) throw new Error(`Not a session link: ${link} (expected ws://host:port#room.key).`);
-  // The app's own copies, so shared.ts and the protocols use one Yjs instance.
-  const Y = (await import(new URL("yjs/dist/yjs.mjs", APP_MODULES).href)) as typeof import("yjs");
-  const syncProtocol = (await import(new URL("y-protocols/sync.js", APP_MODULES).href)) as typeof import("y-protocols/sync");
-  const awarenessProtocol = (await import(new URL("y-protocols/awareness.js", APP_MODULES).href)) as typeof import("y-protocols/awareness");
-  const encoding = (await import(new URL("lib0/encoding.js", APP_MODULES).href)) as typeof import("lib0/encoding");
-  const decoding = (await import(new URL("lib0/decoding.js", APP_MODULES).href)) as typeof import("lib0/decoding");
+  const { Y, syncProtocol, awarenessProtocol, encoding, decoding } = await loadYjs();
   const { SharedProject, writeProject } = await import("../app/src/collab/shared.ts");
 
   const doc = new Y.Doc();
@@ -1701,17 +1696,25 @@ export async function serveStdio(server: McpServer, input: NodeJS.ReadableStream
   await queue;
 }
 
-const USAGE = `Latchworks MCP server (JSON-RPC 2.0 over stdio)
+/** How this server is started: `node <checkout>/tools/mcp-server.ts`, or the app's bundled executable. */
+function launchCommand(): string {
+  if (process.env.LATCHWORKS_MCP_EXECUTABLE) return process.env.LATCHWORKS_MCP_EXECUTABLE;
+  return `node ${resolve(import.meta.dirname, "mcp-server.ts")}`;
+}
 
-  node tools/mcp-server.ts [--project <dir>] [--session ws://host:port#room.key] [--name "Latchworks AI"] [--pdk sky130] [--out <dir>]
+const usage = () => `Latchworks MCP server (JSON-RPC 2.0 over stdio)
 
-Claude Code:  claude mcp add latchworks -- node ${resolve(import.meta.dirname, "mcp-server.ts")} --project ./my-chip
+  ${launchCommand()} [--project <dir>] [--session ws://host:port#room.key] [--name "Latchworks AI"] [--pdk sky130] [--out <dir>]
+
+Claude Code:  claude mcp add latchworks -- ${launchCommand()} --project ./my-chip
+In the desktop app, Export → Together → AI Agent builds this config for every supported client.
 `;
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
-  const o = parseArgv(process.argv.slice(2));
+/** Runs the server on stdio with command-line arguments (without the program name). */
+export async function main(argv: string[]): Promise<never> {
+  const o = parseArgv(argv);
   if (o.help) {
-    process.stderr.write(USAGE);
+    process.stderr.write(usage());
     process.exit(0);
   }
   try {
@@ -1725,3 +1728,5 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     process.exit(2);
   }
 }
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) await main(process.argv.slice(2));

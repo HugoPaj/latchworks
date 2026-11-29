@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildInit, buildNetlist, type Circuit, type NetlistOptions } from "./netlist.ts";
-import { cacheRoot, modelsDir, platformKey, pluginPath, type LoadedPdk } from "./pdk-node.ts";
+import { cacheRoot, modelsDir, platformKey, pluginPath, resourcesRoot, type LoadedPdk } from "./pdk-node.ts";
 import { parseRaw, type Plot } from "./rawfile.ts";
 
 export const NGSPICE_VERSION = "47";
@@ -15,6 +15,12 @@ export const RUN_LIMIT_SECONDS = 3600;
 
 export function findNgspice(): string {
   if (process.env.LATCHWORKS_NGSPICE) return process.env.LATCHWORKS_NGSPICE;
+  const res = resourcesRoot();
+  if (res) {
+    const exe = join(res, "ngspice", "bin", process.platform === "win32" ? "ngspice_con.exe" : "ngspice");
+    if (existsSync(exe)) return exe;
+    throw new Error(`The bundled ngspice is missing from ${join(res, "ngspice", "bin")}. Reinstall Latchworks, or set LATCHWORKS_NGSPICE to an ngspice ${NGSPICE_VERSION} executable.`);
+  }
   const dir = join(cacheRoot(), "engines", `ngspice-${NGSPICE_VERSION}-${platformKey()}`);
   const candidates = [join(dir, "bin", "ngspice_con.exe"), join(dir, "bin", "ngspice")];
   const found = candidates.find(existsSync);
@@ -40,12 +46,13 @@ export class SimulationError extends Error {
 }
 
 export function checkInstalled(pdk: LoadedPdk): void {
+  const fix = resourcesRoot() ? "Reinstall Latchworks to restore the bundled PDK files." : `Run: npm run setup -- ${pdk.id}`;
   if (!existsSync(join(pdk.dataDir, "models"))) {
-    throw new Error(`Model files for ${pdk.manifest.name} are not installed. Run: npm run setup -- ${pdk.id}`);
+    throw new Error(`Model files for ${pdk.manifest.name} are not installed in ${pdk.dataDir}. ${fix}`);
   }
   for (const plugin of pdk.simulator.ngspice.plugins) {
     if (!existsSync(pluginPath(pdk, plugin))) {
-      throw new Error(`Simulator plug-in "${plugin.id}" for ${pdk.manifest.name} is not built for ${platformKey()}. Run: npm run setup -- ${pdk.id}`);
+      throw new Error(`Simulator plug-in "${plugin.id}" for ${pdk.manifest.name} is not built for ${platformKey()}. ${fix}`);
     }
   }
 }

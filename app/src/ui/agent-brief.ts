@@ -10,7 +10,12 @@ export type McpClient = "claude-code" | "claude-desktop" | "codex" | "cursor" | 
 export type McpMode = "project" | "session";
 
 export interface McpConfigOptions {
-  /** Folder of the Latchworks checkout (holds tools/mcp-server.ts). */
+  /**
+   * The desktop app's own program (or its AppImage file), which runs the MCP server it ships
+   * as `<executable> mcp ...`. When set, no checkout or Node is needed.
+   */
+  executable?: string | null;
+  /** Folder of the Latchworks checkout (holds tools/mcp-server.ts); used without `executable`. */
   repoPath?: string;
   /** Project folder for headless mode. */
   projectDir?: string | null;
@@ -30,6 +35,8 @@ export interface McpConfig {
   snippet: string;
   /** Equivalent one-line CLI, when the client has one. */
   cli?: string;
+  /** What to watch for when pasting the one-liner, when a path needs a particular shell. */
+  note?: string;
 }
 
 export const MCP_CLIENTS: { id: McpClient; label: string }[] = [
@@ -47,14 +54,39 @@ export const DEFAULT_AGENT_NAME = "AI agent";
 
 const joinPath = (dir: string, rel: string) => `${dir.replace(/[\\/]+$/, "")}/${rel}`;
 
-/** The command line the MCP server is started with: `node`, then these. */
+/** The subcommand of the desktop app that runs its MCP server: `latchworks mcp --project <dir>`. */
+export const MCP_SUBCOMMAND = "mcp";
+
+/** Drops the `\\?\` prefix Windows may put on the app's path; shells and JSON configs want the plain one. */
+export function plainLauncherPath(path: string): string {
+  return path.trim().replace(/^\\\\\?\\/, "");
+}
+
+/**
+ * A folder path without trailing separators (`C:\\ota\\` → `C:\\ota`): a backslash before the
+ * closing quote would swallow it on Windows. A bare root (`/`, `C:\\`) is kept.
+ */
+export function trimTrailingSeparators(path: string): string {
+  const trimmed = path.replace(/[\\/]+$/, "");
+  return trimmed === "" || /^[A-Za-z]:$/.test(trimmed) ? path : trimmed;
+}
+
+/** The program MCP clients start and its arguments. */
+export function mcpServerCommand(opts: McpConfigOptions): { command: string; args: string[] } {
+  const exe = plainLauncherPath(opts.executable ?? "");
+  return { command: exe || "node", args: mcpServerArgs(opts) };
+}
+
+/**
+ * The arguments the MCP server is started with: `mcp` (the app's subcommand) or the script
+ * (when run by `node` from a checkout), then the mode flags.
+ */
 export function mcpServerArgs(opts: McpConfigOptions): string[] {
-  const repo = opts.repoPath?.trim() || REPO_PLACEHOLDER;
-  const args = [joinPath(repo, "tools/mcp-server.ts")];
+  const args = opts.executable?.trim() ? [MCP_SUBCOMMAND] : [joinPath(opts.repoPath?.trim() || REPO_PLACEHOLDER, "tools/mcp-server.ts")];
   if (opts.mode === "session") {
     args.push("--session", opts.sessionLink?.trim() || SESSION_PLACEHOLDER, "--name", opts.agentName?.trim() || DEFAULT_AGENT_NAME);
   } else {
-    args.push("--project", opts.projectDir?.trim() || PROJECT_PLACEHOLDER);
+    args.push("--project", trimTrailingSeparators(opts.projectDir?.trim() || PROJECT_PLACEHOLDER));
   }
   return args;
 }
@@ -65,16 +97,43 @@ export function shellQuote(arg: string): string {
   return `'${arg.replace(/'/g, `'\\''`)}'`;
 }
 
+/**
+ * Quoting that both cmd.exe and PowerShell accept: bare when safe, otherwise double quotes.
+ * A trailing backslash is doubled so it does not escape the closing quote. Neither shell
+ * leaves every character alone inside double quotes; see `windowsShellNote`.
+ */
+export function windowsQuote(arg: string): string {
+  if (arg !== "" && /^[A-Za-z0-9_@+=:,./\\-]+$/.test(arg)) return arg;
+  return `"${arg.replace(/"/g, '\\"').replace(/(\\+)$/, "$1$1")}"`;
+}
+
+/**
+ * Which Windows shell a one-liner with these arguments is safe in. Inside double quotes cmd
+ * still expands `%NAME%` and PowerShell still expands `$name` and backticks and ends the string at `\"`; no quoting works
+ * in both, so the user is told which shell to paste into (or to use the config file).
+ */
+export function windowsShellNote(args: string[]): string | undefined {
+  const percent = args.some((a) => a.includes("%"));
+  const dollar = args.some((a) => /[$`"]/.test(a));
+  if (percent && dollar) return "This line contains % and also $, a backtick or a quote, which cmd and PowerShell each rewrite. Do not paste it; rename the folder or agent, or add the server through your agent's config file instead.";
+  if (percent) return "This line contains %, which cmd would expand. Paste it into PowerShell, not cmd.";
+  if (dollar) return "This line contains $, a backtick or a quote, which PowerShell would rewrite. Paste it into cmd, not PowerShell.";
+  return undefined;
+}
+
 const tomlString = (s: string) => JSON.stringify(s);
 
-function mcpServersJson(args: string[]): string {
-  return JSON.stringify({ mcpServers: { latchworks: { command: "node", args } } }, null, 2);
+function mcpServersJson(command: string, args: string[]): string {
+  return JSON.stringify({ mcpServers: { latchworks: { command, args } } }, null, 2);
 }
 
 export function buildMcpConfigs(opts: McpConfigOptions): McpConfig[] {
-  const args = mcpServerArgs(opts);
-  const line = ["node", ...args].map(shellQuote).join(" ");
-  const json = mcpServersJson(args);
+  const { command, args } = mcpServerCommand(opts);
+  // The app's .exe means the user is on Windows, where the shell is cmd or PowerShell.
+  const windows = /\.exe$/i.test(command);
+  const line = [command, ...args].map(windows ? windowsQuote : shellQuote).join(" ");
+  const note = windows ? windowsShellNote([command, ...args]) : undefined;
+  const json = mcpServersJson(command, args);
   return [
     {
       client: "claude-code",
@@ -83,6 +142,7 @@ export function buildMcpConfigs(opts: McpConfigOptions): McpConfig[] {
       language: "shell",
       snippet: `claude mcp add latchworks -- ${line}`,
       cli: `claude mcp add latchworks -- ${line}`,
+      note,
     },
     {
       client: "claude-desktop",
@@ -96,8 +156,9 @@ export function buildMcpConfigs(opts: McpConfigOptions): McpConfig[] {
       label: "Codex",
       where: "~/.codex/config.toml",
       language: "toml",
-      snippet: `[mcp_servers.latchworks]\ncommand = "node"\nargs = [${args.map(tomlString).join(", ")}]\n`,
+      snippet: `[mcp_servers.latchworks]\ncommand = ${tomlString(command)}\nargs = [${args.map(tomlString).join(", ")}]\n`,
       cli: `codex mcp add latchworks -- ${line}`,
+      note,
     },
     {
       client: "cursor",

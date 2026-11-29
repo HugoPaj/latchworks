@@ -159,6 +159,81 @@ fn installed_resources() -> PathBuf {
     candidates.iter().find(|c| c.join("pdks").join("index.json").is_file()).cloned().unwrap_or_else(|| here.join("resources"))
 }
 
+/// File name of the MCP server executable inside `<resources>/mcp` (tools/build-mcp.ts).
+const MCP_SERVER: &str = if cfg!(windows) { "latchworks-mcp.exe" } else { "latchworks-mcp" };
+
+/// The program an AI agent's config starts as `<launcher> mcp ...`: a path that stays valid
+/// after the app quits and across updates. Inside an AppImage the running program sits in a
+/// temporary mount, so the AppImage file itself is the launcher there.
+fn launcher_path() -> PathBuf {
+    let exe = sim::plain_path(&std::env::current_exe().unwrap_or_default());
+    if let (Some(image), Some(mount)) = (std::env::var_os("APPIMAGE"), std::env::var_os("APPDIR")) {
+        // Only when this program really is the one inside that mount (the variables are also
+        // inherited by anything started from another AppImage).
+        let mount = fs::canonicalize(&mount).unwrap_or_else(|_| PathBuf::from(&mount));
+        if !image.is_empty() && !mount.as_os_str().is_empty() && exe.starts_with(&mount) {
+            return PathBuf::from(image);
+        }
+    }
+    exe
+}
+
+/// The launcher for AI agent configs, when this installation ships the MCP server. A
+/// development build without it gets an error, and the UI falls back to a source checkout.
+#[tauri::command]
+fn mcp_launcher(app: tauri::AppHandle) -> Result<String, String> {
+    let server = resources_root(&app)?.join("mcp").join(MCP_SERVER);
+    if !server.is_file() {
+        return Err(format!("The MCP server is not part of this build ({} is missing). Run: node tools/bundle.ts", server.display()));
+    }
+    Ok(launcher_path().to_string_lossy().into_owned())
+}
+
+/// `latchworks mcp [--project <dir> | --session <link> ...]`: run the MCP server shipped in
+/// the app's resources on this process's stdin and stdout, without opening a window. This is
+/// the stable entry point AI agent configs use; where the server sits inside the app can change.
+fn mcp(args: &[String]) -> i32 {
+    let root = installed_resources();
+    let server = root.join("mcp").join(MCP_SERVER);
+    if !server.is_file() {
+        eprintln!(
+            "[latchworks] The MCP server is missing from this installation (expected {}). Reinstall Latchworks from https://hugopaj.github.io/latchworks/download.html, or set LATCHWORKS_RESOURCES to the app's resources folder.",
+            server.display()
+        );
+        return 2;
+    }
+    let mut cmd = std::process::Command::new(&server);
+    cmd.args(args)
+        .env("LATCHWORKS_RESOURCES", &root)
+        .env("LATCHWORKS_MCP_EXECUTABLE", format!("{} mcp", launcher_path().display()));
+    match run_server(cmd) {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("[latchworks] Could not start the MCP server {}: {e}. Reinstall Latchworks from https://hugopaj.github.io/latchworks/download.html.", server.display());
+            2
+        }
+    }
+}
+
+/// Becomes the server, so the agent's signals and pipes reach it directly; returns only on failure.
+#[cfg(unix)]
+fn run_server(mut cmd: std::process::Command) -> std::io::Result<i32> {
+    use std::os::unix::process::CommandExt;
+    Err(cmd.exec())
+}
+
+/// Runs the server on the inherited stdin, stdout and stderr and waits for it; it stops when
+/// the agent closes stdin. No console window opens for it.
+#[cfg(not(unix))]
+fn run_server(mut cmd: std::process::Command) -> std::io::Result<i32> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    Ok(cmd.status()?.code().unwrap_or(1))
+}
+
 /// `latchworks --selftest <report.json>`: simulate the bundled reference circuits without
 /// opening a window. Used by CI to prove the packaged engine works on each OS.
 fn selftest(report: &str) -> i32 {
@@ -193,6 +268,9 @@ fn main() {
     if args.len() >= 3 && args[1] == "--selftest" {
         std::process::exit(selftest(&args[2]));
     }
+    if args.len() >= 2 && args[1] == "mcp" {
+        std::process::exit(mcp(&args[2..]));
+    }
     if let Ok(file) = std::env::var("LATCHWORKS_UI_SMOKE") {
         // Never hang a CI job: give up if the window has not reported back in time.
         std::thread::spawn(move || {
@@ -203,7 +281,7 @@ fn main() {
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![list_pdks, simulate, result_columns, release_results, cancel_jobs, job_progress, default_projects_dir, read_project, write_project, write_file, smoke_config, smoke_done, versions::snapshot, versions::list_versions, versions::read_version, versions::read_text_file])
+        .invoke_handler(tauri::generate_handler![list_pdks, simulate, result_columns, release_results, cancel_jobs, job_progress, default_projects_dir, mcp_launcher, read_project, write_project, write_file, smoke_config, smoke_done, versions::snapshot, versions::list_versions, versions::read_version, versions::read_text_file])
         .build(tauri::generate_context!())
         .expect("error while running Latchworks")
         .run(|_, event| {

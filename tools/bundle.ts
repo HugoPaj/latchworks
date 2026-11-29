@@ -1,6 +1,7 @@
 // Assembles everything the desktop app ships with into app/src-tauri/resources:
 // the simulator, every PDK package with its model files and compiled plug-ins,
-// the self-test circuits and the licence notices. Run `npm run setup` first.
+// the self-test circuits, the licence notices and the MCP server as one executable
+// (tools/build-mcp.ts). Run `npm run setup` and `cd app && npm ci` first.
 //
 //   node tools/bundle.ts
 
@@ -10,6 +11,10 @@ import { dirname, join, resolve } from "node:path";
 import { buildNetlist, type Circuit } from "../core/netlist.ts";
 import { checkInstalled, findNgspice } from "../core/ngspice.ts";
 import { listPdkIds, loadPdk, pluginPath } from "../core/pdk-node.ts";
+import { buildMcpExecutable } from "./build-mcp.ts";
+
+// Read engines and PDK data from the setup cache, never from a previous bundle.
+delete process.env.LATCHWORKS_RESOURCES;
 
 const root = resolve(import.meta.dirname, "..");
 const out = join(root, "app", "src-tauri", "resources");
@@ -82,6 +87,10 @@ writeFileSync(join(out, "pdks", "index.json"), JSON.stringify(ids) + "\n");
 mkdirSync(join(out, "licenses"), { recursive: true });
 cpSync(join(root, "THIRD-PARTY-NOTICES.md"), join(out, "licenses", "THIRD-PARTY-NOTICES.md"));
 cpSync(join(root, "LICENSE"), join(out, "licenses", "LICENSE"));
+
+// ---------- MCP server ----------
+
+await buildMcpExecutable(join(out, "mcp", process.platform === "win32" ? "latchworks-mcp.exe" : "latchworks-mcp"));
 
 function size(dir: string): number {
   let n = 0;

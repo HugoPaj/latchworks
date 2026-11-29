@@ -30,6 +30,7 @@ Node 24 or later runs the TypeScript directly; there is no build step for `core/
 | App type-check / tests / web build | `cd app && npm ci && npm run typecheck && npm test && npm run build` |
 | App in a browser with a dev backend | `cd app && npm run backend` and `npm run dev` |
 | Desktop app | `cd app && npx tauri dev` |
+| MCP server executable (into app resources, Node 26) | `node tools/build-mcp.ts` |
 
 New unit suites must be added to the `test` script in `package.json`; CI runs exactly that.
 
@@ -54,6 +55,15 @@ Exit codes: 0 success, 1 a check, spec or simulation failed, 2 bad usage or setu
 - **Live peer**: `node tools/mcp-server.ts --session <ws://relay#room.key> --name <agent>`
   joins a running live session as another participant. The people in the session see the
   agent's cursor and edits as they happen, and its undo history stays separate from theirs.
+
+The desktop app ships the server as a single executable at `resources/mcp/latchworks-mcp`
+(`.exe` on Windows) inside its resource folder, and starts it with `latchworks mcp <flags>`
+(`app/src-tauri/src/main.rs`). Client configs point at the app (or the AppImage file), never
+at the executable inside it, so they survive updates and work from an AppImage. The executable
+is built by `node tools/build-mcp.ts`, run by `tools/bundle.ts`; both need **Node 26 or later**
+(for `node --build-sea`) and `cd app && npm ci`, while everything else runs on Node 24. It
+finds the bundled ngspice and PDKs next to it (`LATCHWORKS_RESOURCES` overrides the folder).
+`node tools/mcp-smoke.ts <app> mcp` proves an installed copy works.
 
 In the app, **Export → Together → AI Agent** (or Simulate → Inspect) builds the client config
 for Claude Code, Claude Desktop, Codex, Cursor and Antigravity, can start a live session

@@ -433,6 +433,18 @@ export const handlers: Record<string, Handler> = {
     return out;
   },
   defaultProjectsDir: () => join(homedir(), "Documents", "Latchworks"),
+  /** Sub-folders of a folder, for the in-app folder picker of the browser build. */
+  listFolder: ({ dir }) => {
+    const docs = join(homedir(), "Documents", "Latchworks");
+    const at = resolve(typeof dir === "string" && dir ? dir : existsSync(docs) ? docs : homedir());
+    const folders = readdirSync(at, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && !e.name.startsWith("."))
+      .map((e) => ({ name: e.name, project: existsSync(join(at, e.name, "project.json")) }))
+      .sort((a, b) => Number(b.project) - Number(a.project) || a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true }));
+    return { dir: at, parent: dirname(at) === at ? null : dirname(at), home: homedir(), project: existsSync(join(at, "project.json")), folders };
+  },
+  // The repo this backend runs from: the checkout an AI agent can start tools/mcp-server.ts in.
+  checkoutPath: () => resolve(import.meta.dirname, ".."),
   readProject: ({ dir }) => {
     if (!existsSync(join(dir, "project.json"))) return null;
     const files: Record<string, string> = { "project.json": readFileSync(join(dir, "project.json"), "utf8") };
