@@ -7,6 +7,7 @@ import { existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { chromiumShm, freeMb, pickShm } from "./e2e-env.ts";
 
 test("Chromium's shared memory goes where there is room, or the test says what to do", () => {
@@ -20,14 +21,15 @@ test("Chromium's shared memory goes where there is room, or the test says what t
 });
 
 test("a test's temporary folders are removed when it ends, even when it fails", () => {
-  const script = `import { tempDir, shotsDir } from ${JSON.stringify(join(import.meta.dirname, "e2e-env.ts"))};
+  // A file URL: on Windows a bare absolute path ("D:\\...") is not a valid import.
+  const script = `import { tempDir, shotsDir } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, "e2e-env.ts")).href)};
     console.log(tempDir("latchworks-e2e-envtest-")); console.log(shotsDir(""));
     throw new Error("the test failed");`;
   for (const keep of ["0", "1"]) {
     const r = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", env: { ...process.env, LATCHWORKS_KEEP_E2E: keep } });
     assert.notEqual(r.status, 0);
-    const dirs = r.stdout.trim().split("\n");
-    assert.equal(dirs.length, 2);
+    const dirs = r.stdout.trim().split(/\r?\n/);
+    assert.equal(dirs.length, 2, r.stderr);
     for (const d of dirs) assert.equal(existsSync(d), keep === "1", `${d} ${keep === "1" ? "kept on request" : "removed"}`);
     if (keep === "1") for (const d of dirs) rmSync(d, { recursive: true, force: true });
   }

@@ -451,8 +451,11 @@ await run(`actions.edit(c => ({ ...c, parts: c.parts.map(p => p.name === "V1" ? 
   await page.locator(".tb-run").click();
   await page.locator(".tb-run.stop").click();
   await page.waitForFunction(`window.latchworks.useApp.getState().sim.status !== "running"`, null, { timeout: 30_000 });
-  assert.equal(await state<string>("(s) => s.sim.status"), "done");
-  assert.ok((await state<number>("(s) => s.sim.plots[0].points")) > 100);
+  // Either the previous results are still there, or (on a fast computer) the new run had already
+  // written its first points and those are shown as a partial result. Never an error, never empty.
+  const after = await state<{ status: string; points: number; partial: boolean; error: string | null }>("(s) => ({ status: s.sim.status, points: s.sim.plots[0] ? s.sim.plots[0].points : 0, partial: !!s.sim.partial, error: s.sim.error && s.sim.error.title })");
+  assert.equal(after.status, "done", `stopping at once is not an error: ${after.error}`);
+  assert.ok(after.points > 100 || (after.partial && after.points > 0), `results are still shown: ${JSON.stringify(after)}`);
 }
 
 // ---- 11b. Stop a sweep: every run in flight is stopped at once ----
