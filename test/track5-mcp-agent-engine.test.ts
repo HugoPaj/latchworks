@@ -195,7 +195,7 @@ async function startRelay(): Promise<{ url: string; stop: () => Promise<void> }>
     });
     if (ok) return { url: `ws://127.0.0.1:${port}`, stop: () => new Promise((r) => (child.removeAllListeners("exit"), child.on("exit", () => r()), child.kill("SIGTERM"))) };
   }
-  throw new Error("Could not start the relay.");
+  throw new Error("Could not start the relay. Run `npm ci` in relay/ first.");
 }
 
 /** A minimal app-like peer: handshake, Yjs sync and awareness, as app/src/collab/connection.ts does. */

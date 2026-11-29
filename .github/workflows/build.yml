@@ -21,6 +21,7 @@ jobs:
       - name: Type-check, test and build the app
         working-directory: app
         run: |
+          npm ci
           npm run typecheck
           npm test
           npm run build
@@ -66,6 +67,9 @@ jobs:
       - name: Install app dependencies (the collab and MCP engine tests import yjs from app/)
         working-directory: app
         run: npm ci
+      - name: Install relay dependencies (the MCP live-session test starts a relay)
+        working-directory: relay
+        run: npm ci
       - name: Simulator tests (NAND2, inverter drawing, NAND2 block) on every PDK
         run: npm run test:engine
 
@@ -78,9 +82,7 @@ jobs:
         run: npm test
       - name: Live editing, relay tests
         working-directory: relay
-        run: |
-          npm ci
-          npm test
+        run: npm test
       - name: Assemble bundled resources
         run: node tools/bundle.ts
       - name: Build installers

@@ -229,7 +229,9 @@ test("dev-backend: detectPhysicalTools & runPhysicalTool (unavailable + mock exe
     assert.deepEqual(missing.findings, []);
     assert.match(missing.log, /not installed/i);
 
-    // Mock yosys executable to exercise full temp-dir execution, artifact collection, and cleanup
+    // Mock yosys executable to exercise full temp-dir execution, artifact collection, and cleanup.
+    // The mock is a POSIX shell script, which Windows cannot execute directly.
+    if (process.platform === "win32") return;
     const mockYosys = join(mockDir, "mock-yosys.sh");
     writeFileSync(
       mockYosys,
