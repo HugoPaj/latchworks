@@ -18,9 +18,6 @@ jobs:
           node-version: 24
       - name: Unit tests
         run: npm test
-      - name: Install app dependencies
-        working-directory: app
-        run: npm ci
       - name: Type-check, test and build the app
         working-directory: app
         run: |
@@ -66,13 +63,13 @@ jobs:
         run: npm test
       - name: Install ngspice, PDK model files and simulator plug-ins
         run: node tools/setup.ts
+      - name: Install app dependencies (the collab and MCP engine tests import yjs from app/)
+        working-directory: app
+        run: npm ci
       - name: Simulator tests (NAND2, inverter drawing, NAND2 block) on every PDK
         run: npm run test:engine
 
       # ---- desktop app ----
-      - name: Install app dependencies
-        working-directory: app
-        run: npm ci
       - name: Type-check the app
         working-directory: app
         run: npm run typecheck
