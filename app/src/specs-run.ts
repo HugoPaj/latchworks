@@ -6,7 +6,7 @@ import { backend, type PlotData } from "./bridge.ts";
 import { friendlyError } from "./model/errors.ts";
 import { uid } from "./model/types.ts";
 import type { ResultKind } from "./model/results.ts";
-import { runPlan } from "./model/run.ts";
+import { runControl, runPlan, type RunControl } from "./model/run.ts";
 import {
   contextOf,
   emptySpecs,
@@ -74,6 +74,8 @@ function remember(netlist: string, plots: PlotData[], seconds: number) {
 let matrix = new Map<string, MatrixRun>();
 let marks = new Map<string, Record<string, number[]>>();
 let generation = 0;
+/** Handle on the runs in flight, so Stop ends them instead of waiting for them. */
+let control: RunControl | null = null;
 
 /** Cursor positions waiting for the waveform viewer to pick them up. */
 let pendingMarks: { kind: ResultKind; at: number[]; plots: PlotData[] } | null = null;
@@ -196,6 +198,7 @@ export async function runAll(quiet = false, planned?: MatrixRun[]) {
     patchRun(r.key, (x) => finishRun(x, measured, seconds));
   };
 
+  const running = (control = runControl());
   let next = 0;
   const worker = async () => {
     for (;;) {
@@ -213,9 +216,11 @@ export async function runAll(quiet = false, planned?: MatrixRun[]) {
       }
       patchRun(r.key, (x) => ({ ...x, status: "running" }));
       try {
-        const out = await runPlan(pdkId, { runs: [{ netlist: r.netlist }], sweep: null });
+        const out = await runPlan(pdkId, { runs: [{ netlist: r.netlist }], sweep: null }, { control: running });
         if (mine !== generation) return;
-        if (out.ok) {
+        if (running.cancelled && (!out.ok || out.partial)) {
+          patchRun(r.key, (x) => ({ ...x, status: "stopped" }));
+        } else if (out.ok) {
           remember(r.netlist, out.plots, out.seconds);
           measure(r, out.plots, out.seconds);
         } else {
@@ -234,9 +239,10 @@ export async function runAll(quiet = false, planned?: MatrixRun[]) {
   void persist(cellId);
 }
 
-/** Stops launching further runs; the ones in flight finish. */
+/** Stops the runs in flight and launches no more. */
 export function stop() {
   if (get().status === "running") set({ status: "stopping" });
+  control?.cancel();
 }
 
 // ---------- saved with the project ----------

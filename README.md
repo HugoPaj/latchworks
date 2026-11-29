@@ -25,15 +25,26 @@ button is also a keyboard shortcut and an entry in the command search (`Ctrl+K`)
 
 - **Pick a process in plain language.** SKY130, GF180MCU and IHP SG13G2 are all inside
   the installer; the picker says what each is good for and whether you can get a chip made.
-- **Draw.** PDK transistors, pulse and DC sources, ground, supply, wires, net labels,
-  input and output pins. Pins snap, nets are named for you, sizes are edited in a side
-  panel that knows the PDK's limits.
+- **Draw.** Every device the bundled PDK models can simulate (transistors, resistors,
+  capacitors, diodes, bipolars), ideal R, L and C, voltage and current sources (DC, pulse,
+  sine, piecewise-linear), ground, supply, wires, wire names, input and output pins. Pins
+  snap, nets are named for you, sizes are edited in a side panel that knows the PDK's limits.
 - **Live checks.** Floating gates and bulks, bulk on the wrong net, over-voltage,
   duplicate pin names, unconnected outputs, missing ground, each with how to fix it.
-- **Simulate with one button** (or after every edit): transient and DC operating point,
-  with a corner dropdown. Model files and simulator plug-ins are never visible.
-- **Waveforms.** Click a net to plot it; cursors, zoom, stacked or overlaid traces,
-  PNG and CSV export.
+- **Simulate with one button** (or after every edit): transient, operating point, DC
+  sweep, AC, noise, parameter and temperature sweeps and Monte Carlo, each set up in a
+  form, with a corner dropdown and a Stop button. Model files and simulator plug-ins are
+  never visible.
+- **Waveforms.** Click a net to plot it; every simulator point is drawn; cursors, drag to
+  zoom, stacked or overlaid traces, gain and phase plots, measurements, PNG and CSV export.
+- **Operating points on the drawing.** Region, currents, voltages and gm beside every
+  device, plus a sortable table.
+- **Specs.** Save measurements with limits and run them across corners, temperatures and
+  supplies in one click; a table shows pass or fail and the worst case.
+- **Compare versions.** See what changed between two versions of a schematic, side by
+  side or overlaid, from kept versions or git history, and tell a move from a rewire.
+- **Work together.** Share a link and edit the same schematic live, with each person's
+  pointer and selection shown. The relay in [`relay/`](relay/README.md) can be self-hosted.
 - **Blocks.** Any schematic with pins can be placed inside another, with a symbol drawn
   for you.
 - **Plain files.** A project is a normal folder of readable JSON that records the PDK
@@ -50,10 +61,9 @@ button is also a keyboard shortcut and an entry in the command search (`Ctrl+K`)
 
 ### Not there yet
 
-Compared with a full schematic environment, the device library is still small: each PDK
-package lists its two core MOSFETs, and the only sources are DC and pulse voltage. No
-resistors, capacitors, current sources, AC or DC-sweep analyses, measurements or
-parameter sweeps yet. Layout, synthesis and place-and-route are later phases.
+Layout, synthesis and place-and-route are later phases. There is no hosted relay or
+accounts for live sessions yet: you run the relay yourself. Some PDK devices are left out
+(for example extended-drain, RF and ESD devices); the PDK package files list what is in.
 
 ## How it is checked
 

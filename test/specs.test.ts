@@ -66,32 +66,32 @@ const a = line(grid, A);
 const tran: PlotData = {
   name: "Transient Analysis",
   vars: ["time", "v(a)", "v(y)", "v(s)", "v(vdd)", "v(rail)", "i(vsupply_core)", "i(vload)"].map((name) => ({ name, type: "x" })),
-  data: [grid, a, line(grid, Y), line(grid, S), grid.map(() => 2), a.map((v) => 2 + v), a.map((v) => -1e-3 * v), a.map((v) => -1e-3 * v)],
+  data: [grid, a, line(grid, Y), line(grid, S), grid.map(() => 2), a.map((v) => 2 + v), a.map((v) => -1e-3 * v), a.map((v) => -1e-3 * v)].map((c) => Float64Array.from(c)),
 };
 const op: PlotData = {
   name: "Operating Point",
   vars: ["v(out)", "v(vdd)", "i(vsupply_core)"].map((name) => ({ name, type: "x" })),
-  data: [[0.9], [1.8], [-2e-6]],
+  data: [[0.9], [1.8], [-2e-6]].map((c) => Float64Array.from(c)),
 };
 const sweep = Array.from({ length: 11 }, (_, i) => i / 10);
 const dc: PlotData = {
   name: "DC transfer characteristic",
   vars: ["v-sweep", "v(out)"].map((name) => ({ name, type: "x" })),
-  data: [sweep, sweep.map((x) => 1 - x)],
+  data: [sweep, sweep.map((x) => 1 - x)].map((c) => Float64Array.from(c)),
 };
 // One pole: 100 / (1 + j f / 1 kHz).
 const freq = Array.from({ length: 8 * 50 + 1 }, (_, i) => 10 ** (i / 50));
 const ac: PlotData = {
   name: "AC Analysis",
   vars: ["frequency", "v(out)"].map((name) => ({ name, type: "x" })),
-  data: [freq, freq.map((f) => 100 / (1 + (f / 1e3) ** 2))],
+  data: [freq, freq.map((f) => 100 / (1 + (f / 1e3) ** 2))].map((c) => Float64Array.from(c)),
   imag: [freq.map(() => 0), freq.map((f) => (-100 * (f / 1e3)) / (1 + (f / 1e3) ** 2))],
 };
 const nf = Array.from({ length: 6 * 20 + 1 }, (_, i) => 10 ** (i / 20));
 const noise: PlotData = {
   name: "Noise Spectral Density Curves",
   vars: ["frequency", "onoise_spectrum", "inoise_spectrum"].map((name) => ({ name, type: "x" })),
-  data: [nf, nf.map(() => 1e-6), nf.map((f) => 1e-6 / Math.sqrt(f))],
+  data: [nf, nf.map(() => 1e-6), nf.map((f) => 1e-6 / Math.sqrt(f))].map((c) => Float64Array.from(c)),
 };
 
 const sim: SimSettings = { tran: true, stop: 16, step: 0.1, op: true };
