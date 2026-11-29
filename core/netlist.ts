@@ -2,6 +2,7 @@
 // Pure: runs in the UI and in Node.
 
 import { evalExpr, fmt } from "./expr.ts";
+import { opPlan } from "./oppoint.ts";
 import { findDevice, modelSetLines, type Pdk } from "./pdk.ts";
 
 /** A number, or a value derived from one of the PDK's supplies. */
@@ -111,6 +112,11 @@ export interface NetlistOptions {
    * (several times less data on PDKs whose device models have internal nodes), "all" otherwise.
    */
   save?: "nets" | "all";
+  /**
+   * Keep what is needed to show every device's operating point (see oppoint.ts). On by
+   * default when the run includes an operating-point analysis.
+   */
+  devicePoints?: boolean;
   /** Statistical models with this random seed, for one run of a Monte Carlo analysis. */
   monteCarlo?: { seed: number };
 }
@@ -194,11 +200,14 @@ function saveLines(circuit: Circuit, net: (n: string) => string): string[] {
     for (const n of nets) if (net(n) !== "0") names.add(`v(${net(n)})`);
     if ("source" in inst && inst.source === "voltage") names.add(`i(V${inst.id})`);
   }
-  const all = [...names];
-  const lines: string[] = [];
-  for (let i = 0; i < all.length; i += 12) lines.push(`.save ${all.slice(i, i + 12).join(" ")}`);
-  return lines;
+  return chunked(".save", [...names]);
 }
+
+const chunked = (head: string, all: string[], per = 12): string[] => {
+  const lines: string[] = [];
+  for (let i = 0; i < all.length; i += per) lines.push(`${head} ${all.slice(i, i + per).join(" ")}`);
+  return lines;
+};
 
 /** Name of a source's element in the netlist, as analyses refer to it. */
 export function elementName(inst: SourceInstance): string {
@@ -312,7 +321,17 @@ export function buildNetlist(circuit: Circuit, pdk: Pdk, opts: NetlistOptions = 
     lines.push(`.ends ${sub.name}`);
   }
   for (const inst of circuit.instances) lines.push(instanceLine(inst, pdk, net));
-  if ((opts.save ?? (circuit.analyses.every((a) => a.type === "tran" || a.type === "op") ? "nets" : "all")) === "nets") lines.push(...saveLines(circuit, net));
+  const nets = (opts.save ?? (circuit.analyses.every((a) => a.type === "tran" || a.type === "op") ? "nets" : "all")) === "nets";
+  if (nets) lines.push(...saveLines(circuit, net));
+  // Device operating points: the vectors each device's package asks for, at every depth.
+  if (opts.devicePoints ?? (circuit.analyses.some((a) => a.type === "op") && !circuit.analyses.some((a) => a.type === "tran"))) {
+    const plan = opPlan(circuit, pdk);
+    if (plan.save.length) {
+      if (!nets) lines.push(".save all");
+      lines.push(...chunked(".save", plan.save, 6));
+    }
+    lines.push(...chunked(".probe", plan.probe, 8));
+  }
   for (const a of circuit.analyses) lines.push(analysisLine(a, circuit, net));
   lines.push(".end", "");
   return lines.join("\n");

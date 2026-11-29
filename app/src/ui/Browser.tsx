@@ -8,6 +8,7 @@ import { isPassive, isSource } from "../model/types.ts";
 import { actions, derived, useApp } from "../store.ts";
 import { Icon, type IconName } from "./Icon.tsx";
 import { DEVICE_ICON } from "./Ribbon.tsx";
+import { RegionTag, useOpView } from "./OperatingPoint.tsx";
 
 /** Rows shown in a folder before "Show all": a sheet can hold thousands of parts and nets. */
 const FOLDER_ROWS = 200;
@@ -45,6 +46,7 @@ export function Browser() {
   const cellId = useApp((s) => s.cellId);
   const selection = useApp((s) => s.selection);
   const traces = useApp((s) => s.traces);
+  const opv = useOpView();
   const d = derived();
   if (!d || !project) return null;
   const { pdk } = d.env;
@@ -57,12 +59,13 @@ export function Browser() {
     actions.select([id]);
     actions.zoomTo({ x: p.x, y: p.y });
   };
-  const row = (id: string, icon: IconName, name: string, detail?: string) => (
+  const row = (id: string, icon: IconName, name: string, detail?: string, tag?: ReactNode) => (
     <button key={id} className={`tree-row${selected.has(id) ? " on" : ""}`} onClick={() => pick(id)}>
       <span className="tree-indent" />
       <Icon name={icon} size={15} />
       <span className="tree-name">{name}</span>
       {detail && <span className="tree-detail">{detail}</span>}
+      {tag}
     </button>
   );
   const kindOf = (id?: string) => pdk.devices.find((x) => x.id === id);
@@ -73,7 +76,9 @@ export function Browser() {
   const sources = parts.filter((p) => isSource(p.kind));
   const deviceRow = (p: (typeof parts)[number]) => {
     const dev = kindOf(p.device);
-    return row(p.id, dev ? DEVICE_ICON[dev.kind] : "nmos", p.name, dev ? deviceSummary(dev, p.params) : "missing");
+    // After an operating-point run: the region each transistor works in.
+    const region = opv?.of(p)?.region;
+    return row(p.id, dev ? DEVICE_ICON[dev.kind] : "nmos", p.name, dev ? deviceSummary(dev, p.params) : "missing", region && <span className={opv!.stale ? "stale" : ""}><RegionTag region={region} short /></span>);
   };
   const sourceIcon = (p: (typeof parts)[number]): IconName => (p.kind === "isource" ? "isource" : p.wave?.type === "pulse" ? "pulse" : p.wave?.type === "sine" ? "sine" : p.wave?.type === "pwl" ? "pwl" : "dc");
   const pins = parts.filter((p) => p.kind === "pin");

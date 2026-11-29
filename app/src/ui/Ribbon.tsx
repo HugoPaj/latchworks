@@ -9,8 +9,9 @@ import { command, deviceProto, startPlacing } from "../shortcuts.ts";
 import { actions, derived, useApp, type RibbonTab } from "../store.ts";
 import { Dropdown } from "./Dropdown.tsx";
 import { Icon, type IconName } from "./Icon.tsx";
+import { AnnotateMenu } from "./OperatingPoint.tsx";
 
-type Special = "devices" | "sources" | "blocks" | "corner";
+type Special = "devices" | "sources" | "blocks" | "corner" | "annotate";
 
 /** Icon and menu heading for each kind of PDK device. */
 export const DEVICE_ICON: Record<DeviceKind, IconName> = { nmos: "nmos", pmos: "pmos", resistor: "res", capacitor: "cap", diode: "diode", npn: "npn", pnp: "pnp" };
@@ -69,6 +70,8 @@ const TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
     groups: [
       { label: "Zoom", items: ["fit", "zoom-in", "zoom-out"] },
       { label: "Show", items: ["grid", "browser", "bottom"] },
+      // One menu for everything about the operating point, so the tab stays one row.
+      { label: "Annotate", items: [{ special: "annotate" }] },
       { label: "Appearance", items: ["theme"] },
     ],
   },
@@ -269,7 +272,7 @@ export function Ribbon() {
             <div className="rb-group" key={g.label}>
               <div className="rb-items">
                 {g.items.map((it) =>
-                  typeof it === "string" ? <Button key={it} id={it} /> : it.special === "devices" ? <Devices key="devices" /> : it.special === "sources" ? <Sources key="sources" /> : it.special === "blocks" ? <Blocks key="blocks" /> : <Corner key="corner" />,
+                  typeof it === "string" ? <Button key={it} id={it} /> : it.special === "devices" ? <Devices key="devices" /> : it.special === "sources" ? <Sources key="sources" /> : it.special === "blocks" ? <Blocks key="blocks" /> : it.special === "annotate" ? <AnnotateMenu key="annotate" /> : <Corner key="corner" />,
                 )}
               </div>
               <div className="rb-label">{g.label}</div>

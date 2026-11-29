@@ -22,6 +22,33 @@ export type PinRole =
   | "anode" | "cathode"
   | "collector" | "base" | "emitter" | "substrate";
 
+/**
+ * How a device's operating point is read after a run. See docs/pdk-package-format.md.
+ */
+export interface PdkOp {
+  /**
+   * The simulator element that reports the device's values. "{x}" is the device's own
+   * subcircuit instance ("xm1", or "xb1.xm1" inside a block); "{element}" is the device
+   * itself when its netlist line is a plain SPICE element.
+   */
+  element?: string;
+  /**
+   * For devices made of several elements: alias -> element template. A parameter of one
+   * of them is written "<alias>_<parameter>", e.g. "d1_id".
+   */
+  elements?: Record<string, string>;
+  /** Device pin -> port name of the device's subcircuit, to measure the current into that pin. */
+  terminals?: Record<string, string>;
+  /**
+   * Quantity -> expression, in display order. Names are parameters of `element` (or
+   * "<alias>_<parameter>" with `elements`), "v_<pin>" (voltage on a pin) or "i_<pin>"
+   * (current into a pin listed in `terminals`).
+   */
+  values: Record<string, string>;
+  /** Units for quantities whose key does not follow the naming convention. */
+  units?: Record<string, string>;
+}
+
 export interface PdkDevice {
   id: string;
   kind: DeviceKind;
@@ -39,6 +66,8 @@ export interface PdkDevice {
   models?: string[];
   /** Text shown beside the symbol, with {param} placeholders, e.g. "{w}/{l}". */
   display?: string;
+  /** How to read the operating point; devices without it are not annotated. */
+  op?: PdkOp;
 }
 
 /** Model files that are only read when a device that needs them is in the circuit. */

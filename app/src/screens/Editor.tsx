@@ -9,6 +9,7 @@ import { Browser } from "../ui/Browser.tsx";
 import { Checks, useIssues } from "../ui/Checks.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import { Modals } from "../ui/Modals.tsx";
+import { OpLegend, OpTable } from "../ui/OperatingPoint.tsx";
 import { Properties } from "../ui/Properties.tsx";
 import { Ribbon } from "../ui/Ribbon.tsx";
 import { TitleBar } from "../ui/TitleBar.tsx";
@@ -75,6 +76,7 @@ export function Editor() {
             {TOOL_HINT[tool.type] && <div className="tool-hint">{TOOL_HINT[tool.type]}</div>}
             {tutorial && <Tutorial />}
             <Properties />
+            <OpLegend />
             <ViewBar />
           </div>
           <div className="bottom card" style={{ height: bottomOpen ? height : 36 }}>
@@ -98,10 +100,13 @@ export function Editor() {
                 {warnings > 0 && <span className="count warn">{warnings}</span>}
                 {issues.length === 0 && <span className="count ok"><Icon name="check" size={11} /></span>}
               </button>
+              <button className={`btab${bottomTab === "op" && bottomOpen ? " on" : ""}`} onClick={() => useApp.setState({ bottomTab: "op", bottomOpen: true })}>
+                <Icon name="opPoint" size={15} /> Operating point
+              </button>
               <span className="spacer" />
               <button className="icon small" title={bottomOpen ? "Hide results (B)" : "Show results (B)"} onClick={() => useApp.setState({ bottomOpen: !bottomOpen })}><Icon name={bottomOpen ? "down" : "up"} size={13} /></button>
             </div>
-            {bottomOpen && <div className="bottom-body">{bottomTab === "checks" ? <Checks /> : <Waveforms />}</div>}
+            {bottomOpen && <div className="bottom-body">{bottomTab === "checks" ? <Checks /> : bottomTab === "op" ? <OpTable /> : <Waveforms />}</div>}
           </div>
         </main>
       </div>
