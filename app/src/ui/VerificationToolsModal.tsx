@@ -17,6 +17,7 @@ import type { Env } from "../model/symbols.ts";
 import type { Cell, Project } from "../model/types.ts";
 import { actions, derived, useApp } from "../store.ts";
 import { eng } from "./format.ts";
+import { Select } from "./Select.tsx";
 
 export type VerificationTab = "optimizer" | "sensitivity" | "soa";
 
@@ -275,10 +276,10 @@ function ParamTable(props: { rows: TunableRow[]; setRows: (r: TunableRow[]) => v
                   <td><input type="number" style={{ width: 72 }} value={r.min} step="any" onChange={(e) => upd(i, { min: Number(e.target.value) })} aria-label={`${r.name} minimum`} /></td>
                   <td><input type="number" style={{ width: 72 }} value={r.max} step="any" onChange={(e) => upd(i, { max: Number(e.target.value) })} aria-label={`${r.name} maximum`} /></td>
                   <td>
-                    <select value={r.scale ?? "linear"} onChange={(e) => upd(i, { scale: e.target.value as "linear" | "log" })} aria-label={`${r.name} scale`}>
+                    <Select value={r.scale ?? "linear"} onChange={(e) => upd(i, { scale: e.target.value as "linear" | "log" })} aria-label={`${r.name} scale`}>
                       <option value="linear">lin</option>
                       <option value="log">log</option>
-                    </select>
+                    </Select>
                   </td>
                 </>
               )}
@@ -346,32 +347,32 @@ function OptimizerTab(props: { cell: Cell; env: Env; rows: TunableRow[]; setRows
         <label className="field">
           <span className="field-label">Objective</span>
           <span className="field-input">
-            <select value={objective} onChange={(e) => setObjective(e.target.value as OptObjectiveKind)}>
+            <Select value={objective} onChange={(e) => setObjective(e.target.value as OptObjectiveKind)}>
               <option value="max-margin">Maximize worst-case spec margin</option>
               <option value="feasibility">Just meet every spec</option>
               <option value="min-value">Minimize a measurement</option>
               <option value="max-value">Maximize a measurement</option>
-            </select>
+            </Select>
           </span>
         </label>
         {(objective === "min-value" || objective === "max-value") && (
           <label className="field">
             <span className="field-label">Measurement</span>
             <span className="field-input">
-              <select value={metric} onChange={(e) => setMetric(e.target.value)}>
+              <Select value={metric} onChange={(e) => setMetric(e.target.value)}>
                 {measurements.map((m) => <option key={m.id} value={m.name}>{m.name}</option>)}
-              </select>
+              </Select>
             </span>
           </label>
         )}
         <label className="field">
           <span className="field-label">Method</span>
           <span className="field-input">
-            <select value={method} onChange={(e) => setMethod(e.target.value as typeof method)}>
+            <Select value={method} onChange={(e) => setMethod(e.target.value as typeof method)}>
               <option value="hybrid">Hybrid (Latin hypercube + simplex + Powell)</option>
               <option value="nelder-mead">Nelder–Mead simplex</option>
               <option value="powell">Powell (coordinate)</option>
-            </select>
+            </Select>
           </span>
         </label>
         <label className="field">
@@ -509,9 +510,9 @@ function SensitivityTab(props: { cell: Cell; env: Env; rows: TunableRow[]; setRo
           <label className="field" style={{ margin: 0, flex: 1 }}>
             <span className="field-label">Metric</span>
             <span className="field-input">
-              <select value={metric} onChange={(e) => setMetric(e.target.value)}>
+              <Select value={metric} onChange={(e) => setMetric(e.target.value)}>
                 {sens.metrics.map((m) => <option key={m} value={m}>{m}</option>)}
-              </select>
+              </Select>
             </span>
           </label>
         )}
@@ -529,17 +530,17 @@ function SensitivityTab(props: { cell: Cell; env: Env; rows: TunableRow[]; setRo
         <label className="field">
           <span className="field-label">Output net</span>
           <span className="field-input">
-            <select value={out} onChange={(e) => setOut(e.target.value)}>
+            <Select value={out} onChange={(e) => setOut(e.target.value)}>
               {choices.nets.map((n) => <option key={n} value={n}>{n}</option>)}
-            </select>
+            </Select>
           </span>
         </label>
         <label className="field">
           <span className="field-label">Input source</span>
           <span className="field-input">
-            <select value={inp} onChange={(e) => setInp(e.target.value)}>
+            <Select value={inp} onChange={(e) => setInp(e.target.value)}>
               {choices.sources.map((n) => <option key={n} value={n}>{n}</option>)}
-            </select>
+            </Select>
           </span>
         </label>
         <label className="field">

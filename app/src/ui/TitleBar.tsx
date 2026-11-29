@@ -1,9 +1,11 @@
-// Title row: app, File menu, save, undo/redo, one tab per schematic, and the quiet controls.
+// Title row: the mark (home), the project and its process, the File menu, one tab per
+// schematic, and on the right only sharing and Simulate. Undo/redo live in the Edit tab.
 
 import { useState } from "react";
 import { command } from "../shortcuts.ts";
 import { actions, pdkOf, useApp } from "../store.ts";
 import { Dropdown } from "./Dropdown.tsx";
+import { Logo } from "./Logo.tsx";
 import { Icon } from "./Icon.tsx";
 import { elapsedText, runReadout } from "./RunStatus.tsx";
 import { People } from "../collab/Share.tsx";
@@ -21,9 +23,6 @@ function MenuItem({ id, close, label }: { id: string; close: () => void; label?:
 export function TitleBar() {
   const project = useApp((s) => s.project)!;
   const cellId = useApp((s) => s.cellId);
-  const theme = useApp((s) => s.theme);
-  const canUndo = useApp((s) => (s.sharedUndo ? s.sharedUndo.undo : s.past.length > 0));
-  const canRedo = useApp((s) => (s.sharedUndo ? s.sharedUndo.redo : s.future.length > 0));
   const hasFolder = useApp((s) => !!s.dir);
   const saveState = useApp((s) => s.saveState);
   const pdks = useApp((s) => s.pdks);
@@ -38,11 +37,13 @@ export function TitleBar() {
 
   return (
     <header className="titlebar">
-      <span className="app-mark" aria-hidden>
-        <svg viewBox="0 0 32 32" width="20" height="20"><rect x="1" y="1" width="30" height="30" rx="8" fill="var(--mark)" /><path d="M8 16h5m0-6v12m3-12v12m0-9h4v-5m-4 11h4v5" stroke="var(--mark-ink)" strokeWidth="2.2" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>
+      <button className="app-mark" title="Home: recent projects, new project, preferences" aria-label="Home" onClick={() => actions.showBackstage("start")}>
+        <Logo size={20} />
+      </button>
+      <span className="tb-project" title={pdk ? `${project.name} · ${pdk.manifest.name} ${project.pdk.version}, ${pdk.manifest.node}` : project.name}>
+        <b>{project.name}</b>
+        {pdk && <span>{pdk.manifest.name}</span>}
       </span>
-      <b className="app-name">Latchworks</b>
-      <button className="icon" title="Home: recent projects, new project, preferences" aria-label="Home" onClick={() => actions.showBackstage("start")}><Icon name="home" /></button>
       <span className="tb-sep" />
       <Dropdown className="tb-menu" button="File">
         {(close) => (
@@ -69,10 +70,6 @@ export function TitleBar() {
           </>
         )}
       </Dropdown>
-      <button className={`icon save-${saveState}`} title={`${saveText}. Latchworks saves every change into the project folder.`} aria-label="Save" onClick={command("save").run}><Icon name="save" /></button>
-      <button className="icon" title="Undo (Ctrl+Z)" disabled={!canUndo} onClick={actions.undo} aria-label="Undo"><Icon name="undo" /></button>
-      <button className="icon" title="Redo (Ctrl+Shift+Z)" disabled={!canRedo} onClick={actions.redo} aria-label="Redo"><Icon name="redo" /></button>
-      <span className="tb-sep" />
       <nav className="tabs" aria-label="Schematics">
         {project.cells.map((c) =>
           renaming === c.id ? (
@@ -93,19 +90,13 @@ export function TitleBar() {
         <button className="icon small" title="New schematic" aria-label="New schematic" data-tut-id="new-cell" onClick={command("new-cell").run}><Icon name="plus" size={13} /></button>
       </nav>
       <span className="spacer" />
-      <span className={`save ${saveState}`}>{saveText}</span>
+      {saveState !== "saved" || !hasFolder ? <span className={`save ${saveState}`} title="Latchworks saves every change into the project folder.">{saveText}</span> : null}
       <People />
       {running ? (
         <button className="tb-run stop" disabled={stopping} title={`Stop the simulation · ${runText}`} onClick={() => actions.stopSimulation()}><Icon name="stop" size={11} /> {stopping ? "Stopping…" : "Stop"}<span className="tb-run-time">{runTime}</span></button>
       ) : (
         <button className="tb-run" title="Simulate (F5)" onClick={() => void actions.simulate()}><Icon name="play" size={11} /> Simulate</button>
       )}
-      <span className="tb-project" title={`Project: ${project.name}`}>{project.name}</span>
-      {pdk && <span className="tag accent" title={`${pdk.manifest.name} ${project.pdk.version}, ${pdk.manifest.node}`}>{pdk.manifest.name}</span>}
-      <button className="icon" title="Keyboard shortcuts (?)" aria-label="Shortcuts" onClick={command("shortcuts").run}><Icon name="keyboard" size={17} /></button>
-      <button className="icon" title={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"} aria-label="Theme" onClick={command("theme").run}><Icon name={theme === "dark" ? "sun" : "moon"} /></button>
-      <button className="icon" title="About Latchworks" aria-label="About" onClick={command("about").run}><Icon name="help" /></button>
-      <span className="tb-version">v{__APP_VERSION__}</span>
     </header>
   );
 }

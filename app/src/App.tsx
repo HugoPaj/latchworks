@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { Editor } from "./screens/Editor.tsx";
 import { Welcome } from "./screens/Welcome.tsx";
+import { FolderPicker } from "./ui/FolderPicker.tsx";
 import { actions, useApp } from "./store.ts";
 
 export function App() {
@@ -16,6 +17,7 @@ export function App() {
     <>
       {project && <Editor />}
       {(!project || backstage) && <Welcome />}
+      <FolderPicker />
       {toast && <div className="toast" role="status">{toast}</div>}
     </>
   );

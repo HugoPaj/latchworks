@@ -104,6 +104,7 @@ await shot("d3-placed");
 const body = () => page.locator(".props-body");
 const field = (label: string) => page.locator(".props-body .field", { has: page.locator(".field-label", { hasText: label }) }).first().locator("input, select, textarea");
 await click(260, 20); // the PWL source
+await page.keyboard.press("q"); // properties open when asked for, then follow the selection
 await body().getByText("Points (time").waitFor();
 await field("Points").fill("0 0\n1n 0.5\n3n 0.2");
 await field("Points").blur();

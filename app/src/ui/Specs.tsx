@@ -46,6 +46,7 @@ import { eng, parseEng } from "./format.ts";
 import { Icon } from "./Icon.tsx";
 import { copyBrief, openAgentModal } from "./AgentConnectModal.tsx";
 import "./specs.css";
+import { Select as Picker } from "./Select.tsx";
 
 const ANALYSES: ResultKind[] = ["tran", "op", "dc", "ac", "noise", "stb", "sp"];
 const PLAIN_UNITS = new Set(["", "%", "dB", "°", "bits"]);
@@ -71,8 +72,8 @@ export function SpecsTab({ on }: { on: boolean }) {
   const done = runs.filter((r) => r.status !== "pending" && r.status !== "running").length;
   const failing = summary.rows.filter((r) => r.status === "fail").length;
   return (
-    <button className={`btab${on ? " on" : ""}`} data-specs="tab" onClick={() => useApp.setState({ bottomTab: "specs", bottomOpen: true })}>
-      <Icon name="table" size={15} /> Specs
+    <button className={`btab${on ? " on" : ""}`} data-specs="tab" title="Specs" onClick={() => useApp.setState({ bottomTab: "specs", bottomOpen: true })}>
+      <Icon name="table" size={15} /><span className="btab-label">Specs</span>
       {state.status !== "idle" && runs.length > 0 ? (
         <span className="count warn">{done}/{runs.length}</span>
       ) : summary.tone === "fail" ? (
@@ -159,7 +160,7 @@ export function Specs() {
         <button className="ghost small danger" data-specs="stop" disabled={state.status === "stopping"} onClick={stop}>{state.status === "stopping" ? "Stopping…" : "Stop"}</button>
       ) : (
         <button className="primary small" data-specs="run" disabled={!measurements.length} title={`Run every measurement at ${size} ${size === 1 ? "condition" : "conditions"}`} onClick={() => void runAll()}>
-          <Icon name="run" size={11} /> Run all
+          <Icon name="play" size={11} /> Run all
         </button>
       )}
       {running && <span className="specs-progress"><span><i style={{ width: `${(100 * done) / Math.max(1, runs.length)}%` }} /></span>{done} of {runs.length} runs</span>}
@@ -197,11 +198,8 @@ export function Specs() {
   if (!measurements.length) {
     body = (
       <div className="wave-empty">
-        <p><b>No measurements saved yet.</b></p>
-        <p className="muted">
-          A measurement is a figure read from a simulation, such as a delay, a gain or the supply current. Give it limits and it becomes a spec: Latchworks then runs it at every corner, temperature and supply voltage and tells you where it fails.
-        </p>
-        <p className="muted">Add one here, or click any figure in the waveform panel's table to save it.</p>
+        <p><b>No measurements yet</b></p>
+        <p className="muted">Save a gain, delay or current, give it limits, and it is checked at every corner.</p>
         <button className="primary small" onClick={() => useSpecs.setState({ editing: "new" })}><Icon name="plus" size={11} /> Add a measurement</button>
       </div>
     );
@@ -319,17 +317,20 @@ export function Specs() {
     <div className="specs">
       {bar}
       {mine && state.error && <div className="specs-note error">{state.error}</div>}
-      {!running && (
+      {!running && measurements.length > 0 && (
+        // One line: the verdict, with when and how it was run beside it rather than beneath.
         <div className="specs-result">
           <span className={`specs-verdict ${summary.tone}`} data-specs="verdict">{summary.verdict}</span>
-        </div>
-      )}
-      {measurements.length > 0 && runs.length > 0 && !running && (
-        <div className={`specs-note${stale ? " stale" : ""}`} data-specs="note">
-          {stale && <b>The drawing, the settings or the measurements have changed since these results. {autoRun ? "Re-running…" : "Run again to update them."} </b>}
-          Run {state.at ? new Date(state.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : ""} · {finished.length} {finished.length === 1 ? "run" : "runs"}
-          {seconds > 0 ? ` · ${seconds < 10 ? seconds.toFixed(1) : Math.round(seconds)} s of simulation` : ""}
-          {runs.some((r) => r.status === "stopped") ? ` · stopped early: ${runs.filter((r) => r.status === "stopped").length} not run` : ""}
+          {runs.length > 0 && (
+            <span className={`specs-note${stale ? " stale" : ""}`} data-specs="note">
+              {stale && <b>The drawing, the settings or the measurements have changed since these results. {autoRun ? "Re-running…" : "Run again to update them."} </b>}
+              <span className="specs-when">
+                Run {state.at ? new Date(state.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : ""} · {finished.length} {finished.length === 1 ? "run" : "runs"}
+                {seconds > 0 ? ` · ${seconds < 10 ? seconds.toFixed(1) : Math.round(seconds)} s of simulation` : ""}
+                {runs.some((r) => r.status === "stopped") ? ` · stopped early: ${runs.filter((r) => r.status === "stopped").length} not run` : ""}
+              </span>
+            </span>
+          )}
         </div>
       )}
       {body}
@@ -422,9 +423,9 @@ function Select<T extends string>(props: { label: string; value: T; options: { v
     <label className="field">
       <span className="field-label">{props.label}</span>
       <span className="field-input">
-        <select value={props.value} data-specs={props.name} onChange={(e) => props.onChange(e.target.value as T)}>
+        <Picker value={props.value} data-specs={props.name} onChange={(e) => props.onChange(e.target.value as T)}>
           {props.options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-        </select>
+        </Picker>
       </span>
     </label>
   );

@@ -5,15 +5,18 @@
 
 import { useEffect, useMemo, useState } from "react";
 import type { Pdk } from "../../../core/pdk.ts";
-import { backend, canBrowseFolders, type PdkInfo } from "../bridge.ts";
+import { backend, type PdkInfo } from "../bridge.ts";
 import { createTemplateCell, STARTER_TEMPLATES } from "../model/templates.ts";
 import type { Cell } from "../model/types.ts";
 import { defaultRelay } from "../collab/session.ts";
 import type { SimulatorInfo } from "../bridge.ts";
+import { panelActions, usePanels } from "../ui/panels.ts";
 import { actions, forgetRecent, readPref, recents, useApp, writePref, type Recent } from "../store.ts";
 import { CellThumb } from "../ui/CellThumb.tsx";
+import { Logo } from "../ui/Logo.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import { Modals } from "../ui/Modals.tsx";
+import { Select } from "../ui/Select.tsx";
 
 type Page = { kind: "start" } | { kind: "new"; template: string | null; tutorial: boolean } | { kind: "prefs" };
 
@@ -55,15 +58,6 @@ function ago(at: number): string {
   if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
   if (s < 2 * 86400) return "Yesterday";
   return new Date(at).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
-}
-
-function Logo({ size }: { size: number }) {
-  return (
-    <svg viewBox="0 0 32 32" width={size} height={size} aria-hidden>
-      <rect x="1" y="1" width="30" height="30" rx="8" fill="var(--mark)" />
-      <path d="M8 16h5m0-6v12m3-12v12m0-9h4v-5m-4 11h4v5" stroke="var(--mark-ink)" strokeWidth="2.2" fill="none" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
 }
 
 // ---------- New project ----------
@@ -113,115 +107,106 @@ function NewProject(props: { template: string | null; tutorial: boolean; onCance
   };
   const ready = !busy && !!pdkId && !!name.trim() && !!base;
 
+  const browse = async () => {
+    const picked = await (await backend()).pickFolder("Choose where to keep the project", base);
+    if (picked) setBase(picked);
+  };
+  const thumb = chosen && pdk ? cells.get(chosen.id) : undefined;
+
   return (
-    <div className="bs-page new-project">
+    <div className={`bs-page new-project${props.tutorial ? " tour" : ""}`}>
       <header className="bs-head">
         <h1>{props.tutorial ? "Guided tour" : "New project"}</h1>
         <p className="muted">
           {props.tutorial
             ? "Build an inverter on an empty sheet and simulate it, with each step explained. About five minutes."
-            : "Choose a starting point and the process the design targets. The project is an ordinary folder you can put under version control."}
+            : "Pick a starting point and the process your chip is made in."}
         </p>
       </header>
 
-      <div className={`np-grid${props.tutorial ? " single" : ""}`}>
+      <div className="np-layout">
         {!props.tutorial && (
-          <section className="np-col">
-            <h4>Start from</h4>
-            <div className="np-list" role="listbox" aria-label="Start from">
-              <button role="option" aria-selected={template === BLANK} className={`np-item${template === BLANK ? " on" : ""}`} onClick={() => pick(BLANK)}>
-                <Icon name="sheet" size={16} />
-                <span><b>Blank project</b><small>One empty schematic</small></span>
-              </button>
-              <div className="np-group">Starter circuits</div>
-              {STARTER_TEMPLATES.map((t) => (
-                <button key={t.id} role="option" aria-selected={template === t.id} className={`np-item${template === t.id ? " on" : ""}`} onClick={() => pick(t.id)}>
-                  <Icon name="schematic" size={16} />
-                  <span><b>{t.name}</b><small>{t.category}</small></span>
+          <section className="np-card np-start">
+            <h3>Start from</h3>
+            <div className="np-body">
+              <div className="np-preview">
+                <div className="thumb-frame">
+                  {thumb && pdk ? <CellThumb cell={thumb} pdk={pdk} width={260} height={120} /> : <Icon name="sheet" size={26} />}
+                </div>
+                <p className="small muted">{chosen ? chosen.description : "One empty schematic called “main”. Add cells and test benches as you go."}</p>
+              </div>
+              <div className="np-list" role="listbox" aria-label="Start from">
+                <button role="option" aria-selected={template === BLANK} className={`np-item${template === BLANK ? " on" : ""}`} onClick={() => pick(BLANK)}>
+                  <Icon name="sheet" size={15} />
+                  <span><b>Blank project</b></span>
                 </button>
-              ))}
+                {STARTER_TEMPLATES.map((t) => (
+                  <button key={t.id} role="option" aria-selected={template === t.id} className={`np-item${template === t.id ? " on" : ""}`} onClick={() => pick(t.id)}>
+                    <Icon name="schematic" size={15} />
+                    <span><b>{t.name}</b></span>
+                    <small>{t.category}</small>
+                  </button>
+                ))}
+              </div>
             </div>
           </section>
         )}
 
-        <section className="np-col">
-          <h4>Process (PDK)</h4>
-          {pdks.length === 0 && <p className="muted">Loading the installed processes…</p>}
-          <div className="pdk-table" role="radiogroup" aria-label="Process">
-            {pdks.map(({ pdk: p, installed }) => {
-              const m = p.manifest;
-              return (
-                <button key={p.id} role="radio" aria-checked={pdkId === p.id} className={`pdk-card${pdkId === p.id ? " on" : ""}`} disabled={!installed} onClick={() => setPdkId(p.id)}>
-                  <span className="radio" aria-hidden />
-                  <span className="pdk-main">
-                    <b>{m.name}</b>
-                    <small>{m.foundry} · {m.node} · {p.supplies[p.defaultSupply].nominal} V core</small>
-                  </span>
-                  {!installed ? <span className="tag">Not installed</span> : m.tapeout.possible ? <span className="tag good">Manufacturable</span> : <span className="tag warn">Simulation only</span>}
-                </button>
-              );
-            })}
+        <div className="np-form">
+          <section className="np-card">
+            <h3>Process</h3>
+            <div className="np-body flush">
+              {pdks.length === 0 && <p className="muted pad">Loading the installed processes…</p>}
+              <div className="pdk-table" role="radiogroup" aria-label="Process">
+                {pdks.map(({ pdk: p, installed }) => {
+                  const m = p.manifest;
+                  const on = pdkId === p.id;
+                  return (
+                    <button key={p.id} role="radio" aria-checked={on} className={`pdk-card${on ? " on" : ""}`} disabled={!installed} onClick={() => setPdkId(p.id)}>
+                      <span className="radio" aria-hidden />
+                      <span className="pdk-main">
+                        <span className="pdk-title">
+                          <b>{m.name}</b>
+                          {!installed ? <span className="tag">Not installed</span> : m.tapeout.possible ? <span className="tag">Manufacturable</span> : <span className="tag warn">Simulation only</span>}
+                        </span>
+                        <small>{m.foundry} · {m.node} · {p.supplies[p.defaultSupply].nominal} V core</small>
+                        {on && <span className="pdk-summary">{m.summary}</span>}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </section>
+
+          <section className="np-card">
+            <h3>Project</h3>
+            <div className="np-body new-form">
+              <label className="field">
+                <span className="field-label">Name</span>
+                <span className="field-input"><input value={name} onChange={(e) => (setName(e.target.value), setNameTouched(true))} onKeyDown={(e) => e.key === "Enter" && ready && create()} /></span>
+              </label>
+              <label className="field grow">
+                <span className="field-label">Location</span>
+                <span className="np-location">
+                  <Icon name="folder" size={15} />
+                  <input value={base} onChange={(e) => setBase(e.target.value)} spellCheck={false} aria-label="Folder that will hold the project" />
+                  <button type="button" onClick={() => void browse()}>Browse</button>
+                </span>
+                <span className="field-note" title={folder}>{folder ? <>Creates <b>{folder}</b></> : "Choose a folder for the project."}</span>
+              </label>
+            </div>
+          </section>
+
+          {error && <p className="form-error">{error}</p>}
+          <div className="np-actions">
+            <button className="ghost" onClick={props.onCancel}>Cancel</button>
+            <button className="primary" disabled={!ready} onClick={create}>
+              {busy ? "Creating…" : props.tutorial ? "Start the tutorial" : "Create project"}
+            </button>
           </div>
-          {pdk && (
-            <div className="pdk-detail">
-              <p>{pdk.manifest.summary}</p>
-              <ul className="chips">{pdk.manifest.goodFor.map((g) => <li key={g}>{g}</li>)}</ul>
-              <p className="muted small">
-                {pdk.manifest.tapeout.possible ? <>Shuttles: {pdk.manifest.tapeout.shuttles.map((s) => s.name).join(", ")}.</> : pdk.manifest.tapeout.note} Licence: {pdk.manifest.licence}.
-              </p>
-            </div>
-          )}
-        </section>
-
-        {!props.tutorial && (
-          <section className="np-col">
-            <h4>Preview</h4>
-            <div className="np-preview">
-              {chosen && pdk && cells.get(chosen.id) ? (
-                <>
-                  <div className="thumb-frame big"><CellThumb cell={cells.get(chosen.id)!} pdk={pdk} width={300} height={190} /></div>
-                  <b>{chosen.name}</b>
-                  <p className="muted small">{chosen.description}</p>
-                  <p className="small"><span className="muted">Set up for: </span>{chosen.analyses.join(", ")}</p>
-                </>
-              ) : (
-                <>
-                  <div className="thumb-frame big empty"><Icon name="sheet" size={28} /></div>
-                  <b>Blank project</b>
-                  <p className="muted small">Opens one empty schematic called “main”. Add more cells, testbenches and starter circuits from the File menu or the ribbon.</p>
-                </>
-              )}
-            </div>
-          </section>
-        )}
-      </div>
-
-      <footer className="np-foot new-form">
-        <label className="field">
-          <span className="field-label">Project name</span>
-          <span className="field-input"><input value={name} onChange={(e) => (setName(e.target.value), setNameTouched(true))} onKeyDown={(e) => e.key === "Enter" && ready && create()} /></span>
-        </label>
-        <label className="field grow">
-          <span className="field-label">Location</span>
-          <span className="field-input">
-            <input value={base} onChange={(e) => setBase(e.target.value)} spellCheck={false} />
-            {canBrowseFolders && (
-              <button className="ghost" onClick={async () => {
-                const picked = await (await backend()).pickFolder("Choose where to keep the project", base);
-                if (picked) setBase(picked);
-              }}>Browse…</button>
-            )}
-          </span>
-          <span className="field-note" title={folder}>Creates {folder || "…"}</span>
-        </label>
-        <div className="np-actions">
-          <button className="ghost" onClick={props.onCancel}>Cancel</button>
-          <button className="primary" disabled={!ready} onClick={create}>
-            {busy ? "Creating…" : props.tutorial ? "Start the tutorial" : "Create project"}
-          </button>
         </div>
-      </footer>
-      {error && <p className="form-error">{error}</p>}
+      </div>
     </div>
   );
 }
@@ -229,7 +214,6 @@ function NewProject(props: { template: string | null; tutorial: boolean; onCance
 // ---------- Start page ----------
 
 function RecentTable(props: { list: Recent[]; pdks: PdkInfo[]; current: string | null; open: (dir: string) => void; forget: (dir: string) => void }) {
-  if (props.list.length === 0) return <p className="muted bs-empty">Projects you create or open appear here.</p>;
   return (
     <div className="recent-table" role="table" aria-label="Recent projects">
       <div className="rt-row rt-head" role="row">
@@ -258,57 +242,40 @@ function StartPage(props: { onNew: (template: string | null) => void; onOpen: ()
   const pdks = useApp((s) => s.pdks);
   const [list, setList] = useState(recents);
   const current = useApp((s) => s.dir);
-  const [path, setPath] = useState("");
   const pdk = preferredPdk(pdks);
   const cells = useTemplateCells(pdk);
 
   return (
     <div className="bs-page">
-      <header className="bs-head">
-        <h1>Start</h1>
-        <p className="muted">Create a project, open a recent one, or start from a reference circuit.</p>
-      </header>
-
-      <section className="bs-section">
-        <h2>New</h2>
-        <div className="tiles">
-          <button className="tile on" onClick={() => props.onNew(BLANK)}>
-            <span className="tile-ico"><Icon name="sheet" size={22} /></span>
-            <span><b>New project</b><small>Blank, on the process you choose</small></span>
-            <kbd>Ctrl+N</kbd>
-          </button>
-          {canBrowseFolders ? (
-            <button className="tile" onClick={props.onOpen}>
-              <span className="tile-ico"><Icon name="folder" size={22} /></span>
-              <span><b>Open…</b><small>A Latchworks project folder</small></span>
-              <kbd>Ctrl+O</kbd>
-            </button>
-          ) : (
-            <div className="tile">
-              <span className="tile-ico"><Icon name="folder" size={22} /></span>
-              <span className="grow">
-                <b>Open</b>
-                <span className="field-input"><input placeholder="Project folder path" value={path} onChange={(e) => setPath(e.target.value)} onKeyDown={(e) => e.key === "Enter" && path && props.open(path)} /><button className="ghost" disabled={!path} onClick={() => props.open(path)}>Open</button></span>
-              </span>
-            </div>
-          )}
-          <button className="tile" onClick={joinSession}>
-            <span className="tile-ico"><Icon name="share" size={22} /></span>
-            <span><b>Join live session…</b><small>Edit with someone who sent you a link</small></span>
-          </button>
+      <header className="bs-head start-head">
+        <div>
+          <h1>Start</h1>
+          <p className="muted">Pick up where you left off, or start something new.</p>
         </div>
-        {props.error && <p className="form-error">{props.error}</p>}
-      </section>
+        <div className="start-actions">
+          <button className="ghost" onClick={joinSession}><Icon name="share" size={15} /> Join session</button>
+          <button className="ghost" onClick={props.onOpen}><Icon name="folder" size={15} /> Open</button>
+          <button className="primary" onClick={() => props.onNew(BLANK)}><Icon name="plus" size={15} /> New project</button>
+        </div>
+      </header>
+      {props.error && <p className="form-error">{props.error}</p>}
 
       <section className="bs-section">
         <h2>Recent</h2>
-        <RecentTable list={list} pdks={pdks} current={current} open={props.open} forget={(dir) => (forgetRecent(dir), setList(recents()))} />
+        {list.length === 0 ? (
+          <div className="start-empty">
+            <span className="tile-ico"><Icon name="folder" size={20} /></span>
+            <span><b>No projects yet</b><small className="muted">Create one, open a project folder, or start from a circuit below.</small></span>
+          </div>
+        ) : (
+          <RecentTable list={list} pdks={pdks} current={current} open={props.open} forget={(dir) => (forgetRecent(dir), setList(recents()))} />
+        )}
       </section>
 
       <section className="bs-section">
         <div className="bs-section-head">
           <h2>Starter circuits</h2>
-          {pdk && <span className="muted small">Built for {pdk.manifest.name}. Pick one to start a project from it, sized for your process and ready to simulate.</span>}
+          {pdk && <span className="muted small">Sized for {pdk.manifest.name} and ready to simulate.</span>}
         </div>
         <div className="samples">
           {STARTER_TEMPLATES.map((t) => (
@@ -344,6 +311,7 @@ function Preferences() {
   const theme = useApp((s) => s.theme);
   const autoRun = useApp((s) => s.autoRun);
   const pdks = useApp((s) => s.pdks);
+  const hints = usePanels((s) => s.hints);
   const [dir, setDir] = useState(() => readPref("projectsDir"));
   const [fallbackDir, setFallbackDir] = useState("");
   const [pdk, setPdk] = useState(() => readPref("defaultPdk"));
@@ -383,24 +351,29 @@ function Preferences() {
       </section>
 
       <section className="bs-section pref-group">
+        <h2>Editor</h2>
+        <PrefRow label="Tool hints" note="A line over the sheet explaining the tool in hand: how to place, wire or probe. The guided tour always shows it.">
+          <label className="check"><input type="checkbox" checked={hints} onChange={(e) => panelActions.setHints(e.target.checked)} /> Show hints while placing, wiring and probing</label>
+        </PrefRow>
+      </section>
+
+      <section className="bs-section pref-group">
         <h2>New projects</h2>
         <PrefRow label="Default location" note="Where New project puts its folder. Leave empty for the system default.">
           <span className="field-input">
             <input value={dir} placeholder={fallbackDir} spellCheck={false} onChange={(e) => (setDir(e.target.value), writePref("projectsDir", e.target.value.trim()))} />
-            {canBrowseFolders && (
-              <button className="ghost" onClick={async () => {
-                const picked = await (await backend()).pickFolder("Default folder for new projects", dir || fallbackDir);
-                if (picked) (setDir(picked), writePref("projectsDir", picked));
-              }}>Browse…</button>
-            )}
+            <button className="ghost" onClick={async () => {
+              const picked = await (await backend()).pickFolder("Default folder for new projects", dir || fallbackDir);
+              if (picked) (setDir(picked), writePref("projectsDir", picked));
+            }}>Browse…</button>
           </span>
         </PrefRow>
         <PrefRow label="Default process" note="Preselected in New project and used for the starter circuit previews.">
           <span className="field-input">
-            <select value={pdk} onChange={(e) => (setPdk(e.target.value), writePref("defaultPdk", e.target.value))}>
+            <Select value={pdk} onChange={(e) => (setPdk(e.target.value), writePref("defaultPdk", e.target.value))}>
               <option value="">The one used last</option>
               {pdks.filter((p) => p.installed).map((p) => <option key={p.pdk.id} value={p.pdk.id}>{p.pdk.manifest.name} · {p.pdk.manifest.node}</option>)}
-            </select>
+            </Select>
           </span>
         </PrefRow>
       </section>
@@ -410,10 +383,10 @@ function Preferences() {
         <PrefRow label="Live simulation" note="Re-run the analyses after every change. Same as Simulate › Live in the ribbon.">
           <label className="check"><input type="checkbox" checked={autoRun} onChange={(e) => useApp.setState({ autoRun: e.target.checked })} /> Re-run after every change</label>
         </PrefRow>
-        <PrefRow label="Simulators" note="Pick the engine per cell in Simulate › Setup.">
+        <PrefRow label="Simulator" note="Comes with Latchworks; nothing to install.">
           {sims === null ? <span className="muted">Looking for simulators…</span> : (
             <ul className="sim-list">
-              {sims.map((x) => (
+              {sims.filter((x) => x.id === "ngspice").map((x) => (
                 <li key={x.id}>
                   <span className={`live-dot${x.available ? " ok" : ""}`} />
                   <b>{x.label}</b>
@@ -460,7 +433,6 @@ export function Welcome() {
   });
   const [error, setError] = useState("");
   const bootError = useApp((s) => s.bootError);
-  const theme = useApp((s) => s.theme);
   const modal = useApp((s) => s.modal);
   const pdks = useApp((s) => s.pdks);
   const project = useApp((s) => s.project);
@@ -478,7 +450,6 @@ export function Welcome() {
     }
   };
   const browse = async () => {
-    if (!canBrowseFolders) return setPage({ kind: "start" });
     const dir = await (await backend()).pickFolder("Open a Latchworks project folder");
     if (dir) await open(dir);
   };
@@ -502,7 +473,6 @@ export function Welcome() {
 
   const isNew = page.kind === "new" && !page.tutorial;
   const isTour = page.kind === "new" && page.tutorial;
-  const installed = pdks.filter((p) => p.installed).length;
 
   return (
     <div className={`welcome${project ? " over" : ""}`}>
@@ -511,10 +481,6 @@ export function Welcome() {
         <b className="app-name">Latchworks</b>
         {project && <span className="muted small">· {project.name}</span>}
         <span className="spacer" />
-        <button className="icon" title="Keyboard shortcuts" aria-label="Keyboard shortcuts" onClick={() => useApp.setState({ modal: "shortcuts" })}><Icon name="keyboard" size={17} /></button>
-        <button className="icon" title={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"} aria-label="Theme" onClick={() => actions.setTheme(theme === "dark" ? "light" : "dark")}><Icon name={theme === "dark" ? "sun" : "moon"} /></button>
-        <button className="icon" title="About Latchworks" aria-label="About" onClick={() => useApp.setState({ modal: "about" })}><Icon name="help" /></button>
-        <span className="tb-version">v{__APP_VERSION__}</span>
       </header>
       <div className="backstage">
         <nav className="bs-rail" aria-label="Start">
@@ -522,26 +488,18 @@ export function Welcome() {
             <>
               <button className="bs-item bs-back" onClick={back} title={`Back to ${project.name}`}>
                 <span><Icon name="back" size={14} /> Back to <b>{project.name}</b></span>
-                <kbd>Esc</kbd>
               </button>
               <hr />
             </>
           )}
-          <button className={`bs-item${page.kind === "start" ? " on" : ""}`} onClick={() => setPage({ kind: "start" })}>Start</button>
-          <button className={`bs-item${isNew ? " on" : ""}`} onClick={() => newProject()}>New <kbd>Ctrl+N</kbd></button>
-          <button className="bs-item" onClick={() => void browse()}>Open <kbd>Ctrl+O</kbd></button>
-          <button className="bs-item" onClick={joinSession}>Join live session</button>
+          <button className={`bs-item${page.kind === "start" || isNew ? " on" : ""}`} onClick={() => setPage({ kind: "start" })}>Start</button>
           {project && <button className="bs-item" onClick={actions.closeProject}>Close project</button>}
           <hr />
-          <button className={`bs-item${page.kind === "prefs" ? " on" : ""}`} onClick={() => setPage({ kind: "prefs" })}>Preferences <kbd>Ctrl+,</kbd></button>
-          <button className="bs-item" onClick={() => useApp.setState({ modal: "shortcuts" })}>Keyboard shortcuts</button>
+          <button className={`bs-item${page.kind === "prefs" ? " on" : ""}`} onClick={() => setPage({ kind: "prefs" })}>Preferences</button>
           <button className={`bs-item${isTour ? " on" : ""}`} onClick={() => setPage({ kind: "new", template: null, tutorial: true })}>Guided tour</button>
           <button className="bs-item" onClick={() => useApp.setState({ modal: "about" })}>About and licences</button>
           <span className="spacer" />
-          <div className={`bs-status${bootError ? " bad" : ""}`} title={bootError ?? undefined}>
-            <span className="live-dot" />
-            {bootError ? "Engine did not start" : pdks.length === 0 ? "Starting engine…" : `Engine ready · ${installed} ${installed === 1 ? "process" : "processes"}`}
-          </div>
+          <div className="bs-version">Latchworks v{__APP_VERSION__}</div>
         </nav>
         <main className="bs-main">
           {bootError && <p className="form-error bs-banner">Latchworks could not start its simulation engine: {bootError}. Run <code>npm run setup</code> (or reinstall the app), then restart.</p>}

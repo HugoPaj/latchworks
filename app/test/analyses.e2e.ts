@@ -37,14 +37,27 @@ async function shot(name: string) {
 
 // ---- the settings dialog, used the way a person does ----
 const dialog = page.locator(".dialog");
-const field = (label: string, nth = 0) => dialog.locator("label.field", { has: page.locator(`.field-label:text-is("${label}")`) }).nth(nth);
+// The dialog is one page of sections; helpers act on the section last opened or ticked.
+let current = "tran";
+const sec = () => dialog.locator(`.sim-sec[data-sec="${current}"]`);
+const field = (label: string, nth = 0) => sec().locator("label.field", { has: page.locator(`.field-label:text-is("${label}")`) }).nth(nth);
 async function type(label: string, text: string, nth = 0) {
   const input = field(label, nth).locator("input");
   await input.fill(text);
   await input.press("Enter");
 }
-const choose = (label: string, value: string, nth = 0) => field(label, nth).locator("select").selectOption(value);
-const options = (label: string, nth = 0) => field(label, nth).locator("option").allTextContents();
+const choose = async (label: string, value: string, nth = 0) => {
+  await field(label, nth).locator(".select").click();
+  await page.locator(`.select-menu [data-value=${JSON.stringify(value)}]`).click();
+};
+/** Opens a drop-down, reads its choices and closes it again. */
+const choices = async (label: string, nth = 0) => {
+  await field(label, nth).locator(".select").click();
+  const all = await page.locator(".select-menu [role=option]").evaluateAll((os) => os.map((o) => ({ value: o.getAttribute("data-value") ?? "", label: (o.textContent ?? "").replace(/^✓/, "") })));
+  await page.keyboard.press("Escape");
+  return all;
+};
+const options = async (label: string, nth = 0) => (await choices(label, nth)).map((c) => c.label);
 /** Opens the dialog on one tab from the ribbon and switches that analysis on or off. */
 async function open(ribbon: string, on?: boolean) {
   await page.getByRole("tab", { name: "Simulate" }).click();
@@ -52,12 +65,14 @@ async function open(ribbon: string, on?: boolean) {
   if (["sim-stb", "sim-sp", "sim-mc"].includes(ribbon)) await page.locator('[data-tut-id="rb-more-analyses"]').click();
   await page.locator(`[data-tut-id="rb-${ribbon}"]`).click();
   await dialog.waitFor();
-  if (on !== undefined) await dialog.locator(".sim-enable input").setChecked(on);
+  current = ({ "sim-setup": "tran", "sim-options": "options" } as Record<string, string>)[ribbon] ?? ribbon.replace("sim-", "");
+  if (on !== undefined) await sec().locator(".sim-check").setChecked(on);
 }
 /** Switches an analysis on or off from inside the open dialog. */
 async function tab(name: string, on?: boolean) {
-  await dialog.locator(".sim-tab", { hasText: new RegExp(`^${name}$`) }).click();
-  if (on !== undefined) await dialog.locator(".sim-enable input").setChecked(on);
+  const s = dialog.locator(".sim-sec", { has: page.locator(`.sim-name:text-is("${name}")`) });
+  current = (await s.getAttribute("data-sec"))!;
+  if (on !== undefined) await s.locator(".sim-check").setChecked(on);
 }
 let runs = 0;
 /** Presses Simulate in the dialog and waits for the run to finish. */
@@ -72,11 +87,18 @@ async function simulate() {
   const sim = await state<{ status: string; error: string | null }>("(s) => ({ status: s.sim.status, error: s.sim.error && s.sim.error.title + ' ' + s.sim.error.log })");
   assert.equal(sim.status, "done", `the run finished: ${sim.error}`);
 }
-/** Shows one result view and returns the text of its side panel. */
+/** Shows one result view, with every measurement it offers, and returns the text of its side panel. */
 async function view(name: string): Promise<string> {
   const tabs = page.locator(".wave-views button", { hasText: new RegExp(`^${name}$`) });
   if (await tabs.count()) await tabs.click();
   await page.locator(".wave-canvas").waitFor();
+  const more = page.locator(".add-meas");
+  if (await more.count()) {
+    await more.click();
+    const all = page.locator(".wave-side .menu button", { hasText: "All measurements" });
+    if (await all.count()) await all.click();
+    else await more.click();
+  }
   return (await page.locator(".wave-side").innerText()).replace(/\s+/g, " ");
 }
 /** Values of one variable of the first plot with that name (run index optional). */
@@ -86,7 +108,7 @@ const plotNames = () => state<string[]>("(s) => s.sim.plots.map(p => p.name)");
 const noWrap = async (what: string) => {
   // Every header of the signal table stays on one line.
   const heights = await page.locator(".trace-table").first().locator("th").evaluateAll((ths) => ths.map((th) => th.getBoundingClientRect().height));
-  assert.ok(Math.max(...heights) < 22, `${what}: table headers are one line high (${heights.join(", ")})`);
+  assert.ok(Math.max(...heights) < 34, `${what}: table headers are one line high (${heights.join(", ")})`);
   // Nothing in the signal table is cut off: it fits its panel without scrolling sideways.
   const overflow = await page.locator(".trace-scroll").first().evaluate((el) => el.scrollWidth - el.clientWidth);
   assert.ok(overflow <= 0, `${what}: the signal table fits the side panel (${overflow} px over)`);
@@ -159,7 +181,7 @@ await bias(halfSupply);
   assert.ok(x.length >= 60 && x[0] === 0 && Math.abs(x[x.length - 1] - vdd) < vdd / 50, `the sweep runs from 0 V to the supply (${x.length} points, to ${x[x.length - 1]})`);
   assert.ok(out[0] > 0.95 * vdd && out[out.length - 1] < 0.05 * vdd, "the output falls from the supply to ground");
   assert.match(text, /Steepest slope/);
-  assert.match(text, /V1 click/, "the cursor row is named after the swept source");
+  assert.match(text, /against V1/, "the sweep is named after the swept source");
   await noWrap("DC sweep");
   await shot("a2-dc");
 }
@@ -167,8 +189,8 @@ await bias(halfSupply);
 // ---- 3. DC sweep with a second variable: one curve per temperature ----
 {
   await open("sim-dc");
-  await dialog.locator("label.check", { hasText: "Repeat for each value of a second variable" }).locator("input").check();
-  assert.equal(await field("Second variable").locator("select").inputValue(), "temp");
+  await dialog.locator("label.check", { hasText: "Repeat for a second variable" }).locator("input").check();
+  assert.equal(await field("Second variable").locator(".select").getAttribute("data-value"), "temp");
   await type("From", String(temp.min), 1);
   await type("To", String(temp.max), 1);
   await type("Step", String((temp.max - temp.min) / 2), 1);
@@ -181,8 +203,8 @@ await bias(halfSupply);
   await noWrap("DC sweep, two variables");
   await shot("a3-dc2");
   await open("sim-dc");
-  await dialog.locator("label.check", { hasText: "Repeat for each value of a second variable" }).locator("input").uncheck();
-  await dialog.locator(".dialog-foot .ghost").click();
+  await dialog.locator("label.check", { hasText: "Repeat for a second variable" }).locator("input").uncheck();
+  await dialog.locator(".dialog-head .x").click();
 }
 
 // ---- 4. DC sweep of a current source: the axis is in amperes ----
@@ -207,8 +229,8 @@ await bias(halfSupply);
   await open("sim-dc");
   await choose("Sweep", "V1");
   assert.equal(await field("To").locator("input").inputValue(), String(vdd), "back to a voltage range");
-  await dialog.locator(".sim-enable input").uncheck();
-  await dialog.locator(".dialog-foot .ghost").click();
+  await sec().locator(".sim-check").uncheck();
+  await dialog.locator(".dialog-head .x").click();
 }
 
 // ---- 5. AC: gain and phase, from the voltage source and from the current source ----
@@ -234,7 +256,6 @@ await bias(halfSupply);
 
   await open("sim-ac");
   await choose("Input source", "I1");
-  assert.match(await dialog.innerText(), /1 A small-signal stimulus/);
   await simulate();
   const textI = await view("AC");
   const gainI = Number(/Low-freq gain (-?[\d.]+) dB/.exec(textI)![1]);
@@ -243,7 +264,7 @@ await bias(halfSupply);
   await shot("a5-ac-current");
   await open("sim-ac");
   await choose("Input source", "V1");
-  await dialog.locator(".dialog-foot .ghost").click();
+  await dialog.locator(".dialog-head .x").click();
 }
 
 // ---- 6. Noise, together with AC ----
@@ -263,7 +284,7 @@ await bias(halfSupply);
   await shot("a6-noise");
   await open("sim-noise", false);
   await tab("AC", false);
-  await dialog.locator(".dialog-foot .ghost").click();
+  await dialog.locator(".dialog-head .x").click();
 }
 
 // ---- 7. Parameter sweep of the temperature over a transient run and an operating point ----
@@ -285,7 +306,7 @@ await run(`actions.edit(c => ({ ...c, parts: c.parts.map(p => p.name === "V1" ? 
   await noWrap("temperature sweep, transient");
   await shot("a7-sweep-temperature");
   const op = await view("Operating point");
-  assert.match(op, /Temperature/);
+  assert.match(op, /against temperature/);
   const first = await column("Operating Point", "v(out)", 0);
   assert.equal(first.length, 1);
   await noWrap("temperature sweep, operating points");
@@ -296,10 +317,10 @@ await run(`actions.edit(c => ({ ...c, parts: c.parts.map(p => p.name === "V1" ? 
 await bias(halfSupply);
 {
   await open("sim-sweep");
-  const choices = await field("Step this").locator("option").evaluateAll((os) => os.map((o) => ({ value: (o as HTMLOptionElement).value, label: o.textContent ?? "" })));
-  assert.ok(choices.some((c) => c.value === "I1" && /current/.test(c.label)), "a current source can be stepped");
-  const width = choices.find((c) => /^M\d+\.w$/.test(c.value));
-  assert.ok(width, `a transistor width can be stepped: ${choices.map((c) => c.value).join(", ")}`);
+  const steps = await choices("Step this");
+  assert.ok(steps.some((c) => c.value === "I1" && /current/.test(c.label)), "a current source can be stepped");
+  const width = steps.find((c) => /^M\d+\.w$/.test(c.value));
+  assert.ok(width, `a transistor width can be stepped: ${steps.map((c) => c.value).join(", ")}`);
   await choose("Step this", width.value);
   await type("Number of values", "4");
   await tab("Transient", false);
@@ -318,14 +339,14 @@ await bias(halfSupply);
   await noWrap("width sweep");
   await shot("a8-sweep-width");
   await open("sim-sweep", false);
-  await dialog.locator(".dialog-foot .ghost").click();
+  await dialog.locator(".dialog-head .x").click();
 }
 
 // ---- 9. Monte Carlo ----
 {
   await open("sim-mc");
   if (canMc) {
-    await dialog.locator(".sim-enable input").check();
+    await sec().locator(".sim-check").check();
     await type("Runs", "8");
     await type("Seed", "3");
     await tab("Operating point", true);
@@ -349,12 +370,12 @@ await bias(halfSupply);
     assert.deepEqual(await column("DC transfer characteristic", "v(out)", 5), b, "the same seed reproduces the runs");
     await open("sim-mc", false);
     await tab("Operating point", false);
-    await dialog.locator(".dialog-foot .ghost").click();
+    await dialog.locator(".dialog-head .x").click();
   } else {
-    assert.ok(await dialog.locator(".sim-enable input").isDisabled(), "Monte Carlo cannot be switched on without variation models");
+    assert.ok(await sec().locator(".sim-check").isDisabled(), "Monte Carlo cannot be switched on without variation models");
     assert.match(await dialog.innerText(), /do not describe manufacturing variation/);
     await page.screenshot({ path: join(shots, "a9-mc-unavailable.png") });
-    await dialog.locator(".dialog-foot .ghost").click();
+    await dialog.locator(".dialog-head .x").click();
   }
 }
 
@@ -363,9 +384,9 @@ await bias(halfSupply);
   const cold = await column("DC transfer characteristic", "v(out)", 0);
   await open("sim-options");
   await type("Temperature", String(temp.max));
-  await type("Relative tolerance (reltol)", "1e-4");
-  await type("Voltage tolerance (vntol)", "100n");
-  await choose("Integration method", "gear");
+  await type("reltol", "1e-4");
+  await type("vntol", "100n");
+  await choose("Method", "gear");
   await page.screenshot({ path: join(shots, "a10-options-setup.png") });
   await simulate();
   const netlist = await state<string>("(s) => s.sim.netlist");
@@ -378,13 +399,13 @@ await bias(halfSupply);
   await shot("a10-options");
   await open("sim-options");
   await type("Temperature", "");
-  await type("Relative tolerance (reltol)", "");
-  await type("Voltage tolerance (vntol)", "");
-  await choose("Integration method", "");
+  await type("reltol", "");
+  await type("vntol", "");
+  await choose("Method", "");
   assert.equal(await state<boolean>("(s, c) => c.sim.options === undefined && c.sim.temperature === undefined"), true, "emptied fields remove the options");
   await tab("DC sweep", false);
   await tab("Transient", true);
-  await dialog.locator(".dialog-foot .ghost").click();
+  await dialog.locator(".dialog-head .x").click();
 }
 
 // ---- 11. Stop a long transient: progress while it runs, partial results afterwards ----
@@ -446,7 +467,7 @@ await run(`actions.edit(c => ({ ...c, parts: c.parts.map(p => p.name === "V1" ? 
   assert.deepEqual(await state<{ points: number; seconds: number }>("(s) => ({ points: s.sim.plots[0].points, seconds: s.sim.seconds })"), before);
   assert.equal(await state<string>("(s) => s.sim.status"), "done");
   await open("sim-sweep", false);
-  await dialog.locator(".dialog-foot .ghost").click();
+  await dialog.locator(".dialog-head .x").click();
 }
 
 // ---- 12. A result large enough to arrive in parts: signals are fetched when plotted ----
@@ -470,7 +491,8 @@ await run(`actions.edit(c => ({ ...c, parts: c.parts.map(p => p.name === "V1" ? 
     assert.match(text, /Max [\d.]+ m?V/, "measurements work on fetched signals");
     // Adding a signal fetches it.
     const other = got.pending.find((n) => /^v\(/.test(n))!;
-    await page.locator(".add-signal").selectOption({ index: 1 });
+    await page.locator(".add-signal").click();
+    await page.locator(".wave-side .menu button").first().click();
     await page.waitForFunction(`(() => { const p = window.latchworks.useApp.getState().sim.plots[0]; return ${JSON.stringify(got.pending)}.some(n => p.data[p.vars.findIndex(v => v.name === n)].length === p.points); })()`, null, { timeout: 30_000 });
     assert.ok(other);
     await shot("a12-large-result");

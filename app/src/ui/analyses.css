@@ -1,31 +1,60 @@
 /* Simulation settings dialog and the parts of the result viewer that belong to analyses. */
 
-.sim-setup { display: flex; gap: 16px; min-height: 380px; }
-.sim-tabs { width: 168px; flex: none; border-right: 1px solid var(--line); padding-right: 10px; }
-.sim-tabs .menu-title { padding-left: 4px; margin: 10px 0 2px; }
-.sim-tabs > div:first-child .menu-title { margin-top: 0; }
-.sim-tab { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; padding: 6px 9px; border-radius: 8px; font-weight: 500; color: var(--ink-dim); border: 1px solid transparent; }
-.sim-tab:hover { background: var(--hover); color: var(--ink); }
-.sim-tab.on { background: var(--shell); color: var(--ink); border-color: var(--line); box-shadow: var(--raised-shadow); font-weight: 550; }
-.sim-dot { width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--ink-dim); flex: none; opacity: 0.6; }
-.sim-dot.on { background: var(--accent); border-color: var(--accent); opacity: 1; }
-.sim-dot.bad { background: var(--error); border-color: var(--error); opacity: 1; }
-.sim-pane { flex: 1; min-width: 0; }
-.sim-pane .sim-enable { font-size: 14px; margin: 0 0 2px; }
-.sim-pane > p { margin: 4px 0 8px; }
-.sim-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
-.sim-grid .field { margin: 6px 0; }
-.sim-problems { margin: 12px 0 0; padding: 8px 10px 8px 26px; border-radius: var(--radius); background: var(--error-soft); color: var(--error); font-size: 12px; font-weight: 550; }
-.sim-problems li + li { margin-top: 4px; }
-.sim-summary { margin-right: auto; align-self: center; }
-.sim-summary .form-error { margin: 0; }
+/* One page: three Preferences-style group cards. Ticking an analysis opens its fields under it.
+   Spacing uses 4, 8, 12, 16 and 20 px. */
+.dialog.sim-dialog { width: min(560px, 94vw); max-height: min(640px, 88vh); display: flex; flex-direction: column; overflow: hidden; }
+.dialog.sim-dialog .dialog-head { margin-bottom: 16px; }
+.sim-body { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; margin: 0 -20px; padding: 0 20px; }
+.sim-group { flex: none; background: var(--shell); border: 1px solid var(--line); border-radius: 12px; padding: 0 4px 4px; }
+.sim-group h3 { margin: 0; height: 28px; display: flex; align-items: center; padding: 0 12px; font-size: 12px; font-weight: 500; color: var(--ink-dim); }
+.sim-group-body { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+.sim-sec:first-child > .sim-sec-head { border-radius: 7px 7px 0 0; }
+.sim-sec:last-child > .sim-sec-head:last-child { border-radius: 0 0 7px 7px; }
+.sim-sec + .sim-sec { border-top: 1px solid var(--line); }
+.sim-sec-head { display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; padding: 0 12px; text-align: left; cursor: pointer; }
+label.sim-sec-head:hover, button.sim-sec-head:hover { background: var(--hover); }
+.sim-name { flex: 1; min-width: 0; font-size: 13px; font-weight: 500; color: var(--ink-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sim-sec.on .sim-name, .sim-sec:not(:has(.sim-check)) .sim-name { color: var(--ink); }
+.sim-check { width: 14px; height: 14px; margin: 0; flex: none; accent-color: var(--accent); }
+.sim-bad { width: 6px; height: 6px; border-radius: 50%; background: var(--error); flex: none; }
+.sim-chevron { display: inline-flex; color: var(--ink-faint); }
+
+/* Fields of an open section, aligned under the analysis name. */
+.sim-sec-fields { padding: 4px 12px 12px 34px; }
+.sim-sec:not(:has(.sim-check)) .sim-sec-fields { padding-left: 12px; }
+.sim-grid { display: block; }
+.sim-sec-fields .field, .sim-pair, .sim-row { display: grid; grid-template-columns: 120px minmax(0, 1fr); column-gap: 12px; align-items: center; margin: 0; }
+.sim-sec-fields .field + .field, .sim-sec-fields .field + .sim-pair, .sim-sec-fields .sim-pair + .field, .sim-sec-fields .sim-grid + .field,
+.sim-sec-fields .field + .sim-grid, .sim-sec-fields .sim-grid + .sim-grid, .sim-sec-fields .sim-grid > * + *, .sim-sec-fields .sim-grid + .sim-row,
+.sim-sec-fields .field + .sim-row, .sim-sec-fields .sim-row + .sim-grid, .sim-sec-fields .sim-row + .field, .sim-sec-fields > div + div { margin-top: 8px; }
+.sim-sec-fields .field-label { margin: 0; font-size: 12px; font-weight: 500; color: var(--ink-dim); }
+.sim-sec-fields .field-note { grid-column: 2; margin-top: 4px; }
+.sim-sec-fields .field-note:not(.bad) { display: none; }
+.sim-sec-fields .field-input input, .sim-sec-fields .field-input select, .sim-sec-fields .field-input button.select, .sim-var input, .sim-var select, .sim-var button.select { height: 28px; padding-top: 0; padding-bottom: 0; }
+/* Units sit inside the box, so every input in the column has the same width. */
+.sim-sec-fields .field-input { position: relative; }
+.sim-sec-fields .field-input .unit { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); pointer-events: none; font-size: 12px; color: var(--ink-faint); }
+.sim-sec-fields .field-input:has(.unit) input { padding-right: 32px; }
+.sim-sec-fields .check { margin: 0; font-size: 13px; height: 28px; }
+.sim-pair-inputs { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.sim-pair .field { display: block; flex: 1; min-width: 0; margin: 0; }
+.sim-pair .field .field-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.sim-to { font-size: 12px; color: var(--ink-dim); }
+.sim-sec-fields .notice { margin: 0; }
+
+/* Variables and initial-condition lists: name = value rows. */
+.sim-vars + .sim-vars, .sim-sec-fields .sim-grid + .sim-vars { margin-top: 12px; }
+.sim-vars-head { display: flex; align-items: center; justify-content: space-between; height: 28px; }
+.sim-var { display: flex; align-items: center; gap: 8px; height: 28px; margin-top: 4px; }
+.sim-var-empty { display: none; }
+
+/* Footer: one line on the left, Simulate on the right. A problem jumps to its field. */
+.sim-summary { margin-right: auto; align-self: center; font-size: 12px; color: var(--ink-dim); }
+.sim-problem { color: var(--error); font-weight: 500; text-align: left; padding: 0; }
+.sim-problem:hover { text-decoration: underline; }
 .notice { padding: 9px 12px; border-radius: 9px; background: var(--warn-soft); border: 1px solid color-mix(in srgb, var(--warn) 22%, transparent); color: var(--ink); font-size: 12px; }
 
 /* Result viewer */
-.wave-views { display: flex; flex-wrap: wrap; gap: 4px; margin: 2px 0 8px; }
-.wave-views button { padding: 3px 10px; border-radius: 7px; border: 1px solid var(--line); background: var(--raised); box-shadow: var(--shadow-xs); font-size: 12px; font-weight: 550; color: var(--ink-dim); }
-.wave-views button:hover:not(.on) { color: var(--ink); border-color: var(--line-strong); }
-.wave-views button.on { background: var(--btn); border-color: var(--btn-edge); color: var(--btn-ink); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), var(--shadow-xs); }
 .wave-legend { display: flex; flex-wrap: wrap; gap: 2px 10px; margin: 6px 0; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--ink-dim); }
 .wave-legend b { color: var(--ink); width: 100%; font-size: 11px; }
 .wave-legend span { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
@@ -46,20 +75,23 @@
 .wave-progress.unknown div { width: 30%; animation: run-slide 1.1s ease-in-out infinite alternate; }
 @keyframes run-slide { from { margin-left: 0; } to { margin-left: 70%; } }
 @media (prefers-reduced-motion: reduce) { .wave-progress.unknown div { animation: none; width: 100%; opacity: 0.5; } }
-.tb-run.stop, .rb-btn.run.stop { background: #b9302f; border-color: #8f2221; color: #fff; --btn-stroke: #e07a78; }
-.rb-btn.run.stop .ico { color: #fff; }
-.rb-btn.run.stop:hover:not(:disabled), .tb-run.stop:hover:not(:disabled) { background: #c43a38; }
+.tb-run.stop { background: #b9302f; border-color: #8f2221; color: #fff; --btn-stroke: #e07a78; }
+.tb-run.stop:hover:not(:disabled) { background: #c43a38; }
+.rb-btn.run.stop, .rb-btn.run.stop .ico { color: var(--error); }
+.rb-btn.run.stop:hover:not(:disabled) { background: var(--error-soft); }
 .tb-run-time { font-weight: 500; font-variant-numeric: tabular-nums; opacity: 0.9; min-width: 34px; text-align: right; }
 .waves:focus, .wave-empty:focus { outline: none; }
 
 /* results side panel: wide enough for a signal, two cursor readings and their difference */
 .wave-side .trace-table th { white-space: nowrap; }
 .wave-side .cursor-read span { width: auto; min-width: 16px; margin-right: 6px; }
-.wave-calc { display: flex; gap: 4px; margin: 6px 0 2px; }
-.wave-calc input { flex: 1; min-width: 0; font-family: var(--mono); font-size: 11.5px; padding: 4px 7px; border-radius: 6px; border: 1px solid var(--line); background: var(--sheet); color: var(--ink); }
+.wave-calc { display: flex; align-items: center; gap: 6px; margin: 8px 0 2px; padding: 2px 3px 2px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--sheet); }
+.wave-calc:focus-within { border-color: var(--accent); box-shadow: var(--ring); }
+.wave-calc > span { font-family: var(--mono); font-size: 11.5px; font-style: italic; color: var(--ink-faint); }
+.wave-calc input { flex: 1; min-width: 0; font-family: var(--mono); font-size: 11.5px; padding: 3px 0; border: 0; outline: none; background: none; color: var(--ink); }
 .wave-calc-err { color: var(--error); font-size: 11px; margin: 0 0 4px; }
 .wave-subtools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 4px 0; font-size: 11.5px; }
-.wave-subtools select, .wave-subtools input { font-size: 11.5px; padding: 2px 6px; border-radius: 5px; border: 1px solid var(--line); background: var(--sheet); color: var(--ink); }
+.wave-subtools select, .wave-subtools button.select, .wave-subtools input { font-size: 11.5px; padding: 2px 6px; border-radius: 5px; border: 1px solid var(--line); background: var(--sheet); color: var(--ink); }
 .wave-subtools input { width: 72px; }
 
 .hier-bar {
@@ -92,3 +124,7 @@
   user-select: none;
   touch-action: none;
 }
+
+.wave-empty > .primary { margin-top: 12px; display: inline-flex; align-items: center; gap: 6px; }
+.wave-empty > p + p { margin-top: 3px; }
+

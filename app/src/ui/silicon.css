@@ -2,6 +2,7 @@
 
 .silicon { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--bg); color: var(--ink); outline: none; }
 .silicon.compact { border-radius: 10px; overflow: hidden; }
+.work > .silicon { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--shadow-sm); overflow: hidden; }
 .silicon .spacer { flex: 1; }
 
 .si-toolbar { display: flex; align-items: center; gap: 6px; padding: 6px 10px; background: var(--shell); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
@@ -14,9 +15,10 @@
 .split-pane { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; position: relative; }
 .si-title { font-size: 13px; margin-right: 6px; white-space: nowrap; }
 .si-field { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-dim); }
-.si-field select, .si-field input { border: 1px solid var(--line); border-radius: 7px; background-color: var(--field); padding: 3px 7px; font-size: 12px; color: var(--ink); }
+.si-field select, .si-field button.select, .si-field input { border: 1px solid var(--line); border-radius: 7px; background-color: var(--field); padding: 3px 7px; font-size: 12px; color: var(--ink); }
 .si-field input { width: 70px; }
 .si-probe { font-size: 12px; color: var(--ink-dim); background: var(--accent-soft); border-radius: var(--radius); padding: 3px 8px; }
+.si-status { font-size: 12px; color: var(--ink-dim); white-space: nowrap; margin-left: 10px; }
 
 .si-body { flex: 1; min-height: 0; display: flex; position: relative; }
 .si-left { width: 230px; flex: none; overflow-y: auto; background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; }
@@ -29,7 +31,8 @@
 .si-head { display: flex; align-items: center; gap: 8px; font-size: 11.5px; font-weight: 600; color: var(--ink-dim); }
 .si-check { display: flex; align-items: center; gap: 6px; font-size: 12px; }
 .si-check.inline { display: inline-flex; }
-.si-seg { align-self: flex-start; }
+.si-seg { align-self: stretch; }
+.si-seg button { flex: 1; white-space: nowrap; }
 .wide-btn { margin-top: 4px; }
 
 .si-layers { display: flex; flex-direction: column; gap: 1px; }
@@ -38,7 +41,11 @@
 .si-layer:hover:not(.on) { background: var(--hover); }
 .si-layer-pick { flex: 1; display: flex; align-items: center; gap: 7px; font-size: 12px; text-align: left; padding: 2px 0; }
 .si-layer-pick i, .si-swatch { display: inline-block; width: 14px; height: 10px; border-radius: 2px; opacity: 0.8; flex: none; }
-.si-layer-pick span:nth-child(2) { flex: 1; }
+.si-layer-pick span:nth-child(2) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.si-eye { display: grid; place-items: center; width: 24px; height: 22px; border-radius: 6px; color: var(--ink-faint); opacity: 0; flex: none; }
+.si-layer:hover .si-eye, .si-layer.hidden .si-eye, .si-eye:focus-visible { opacity: 1; }
+.si-eye:hover { color: var(--ink); background: var(--hover); }
+.si-layer.hidden .si-layer-pick { opacity: 0.45; }
 
 .si-canvas { flex: 1; min-width: 0; position: relative; overflow: hidden; }
 .si-canvas canvas { display: block; }
@@ -98,3 +105,7 @@
   .si-left.wide { width: 300px; }
   .si-right { width: 300px; }
 }
+
+/* Digital workspace before its first run. */
+.si-empty-state { margin: auto; display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 24px; text-align: center; }
+.si-empty-state p { margin: 0; max-width: 360px; color: var(--ink-dim); }

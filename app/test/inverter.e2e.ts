@@ -140,7 +140,8 @@ await page.keyboard.press("Control+Shift+z");
 assert.equal(await state<number>("(s, c) => c.parts.length"), before);
 
 // Dark theme and the shortcut sheet.
-await page.getByRole("button", { name: "Theme" }).click();
+await page.getByRole("tab", { name: "View" }).click();
+await page.locator(".rb-btn", { hasText: "Theme" }).click();
 await page.keyboard.press("?");
 await shot("6-dark-shortcuts");
 await page.keyboard.press("Escape");
@@ -160,9 +161,9 @@ assert.equal(await cellText("Period"), "10 ns");
   await page.mouse.up();
   await page.mouse.move(box.x + box.width * 0.6, y);
   await shot("8-zoomed");
-  assert.equal(await page.locator(".meas-head span").innerText(), "visible range");
+  assert.equal(await page.locator(".meas-head span").first().innerText(), "visible range");
   await page.locator(".wave-canvas").dblclick({ position: { x: 300, y: 80 } });
-  assert.equal(await page.locator(".meas-head span").innerText(), "whole run");
+  assert.equal(await page.locator(".meas-head span").first().innerText(), "whole run");
 }
 
 // Compare: keep a version, change the drawing, see what changed, and go back.
@@ -196,8 +197,10 @@ assert.equal(await cellText("Period"), "10 ns");
   await shot("11-compare-light");
   await page.evaluate(`window.latchworks.actions.setTheme("dark")`);
   // The project folder is not a git repository, so no git history is offered.
-  assert.equal(await page.locator('.cmp-with optgroup[label="Git history"]').count(), 0);
-  assert.ok((await page.locator('.cmp-with optgroup[label="Kept versions"] option').count()) >= 1);
+  await page.locator(".cmp-with .select").click();
+  assert.equal(await page.locator('.select-menu [data-group="Git history"]').count(), 0);
+  assert.ok((await page.locator('.select-menu [data-group="Kept versions"]').count()) >= 1);
+  await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Restore this version" }).click();
   await page.getByRole("button", { name: "Restore", exact: true }).click();
   await page.locator(".cmp").waitFor({ state: "detached" });
@@ -217,7 +220,7 @@ assert.equal(await cellText("Period"), "10 ns");
   })()`);
   await page.getByRole("tab", { name: "Simulate" }).click();
   await page.locator('[data-tut-id="rb-sim-ac"]').click();
-  await page.locator(".sim-enable input").check();
+  await page.locator('.sim-sec[data-sec="ac"] .sim-check').check();
   assert.equal(await state<boolean>("(s, c) => c.sim.ac.on"), true);
   await page.locator(".sim-grid input").first().waitFor();
   await shot("9-ac-setup");

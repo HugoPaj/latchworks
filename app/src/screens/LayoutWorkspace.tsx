@@ -41,6 +41,7 @@ import {
   type LayoutTool,
 } from "../model/layout-store.ts";
 import { actions, useApp } from "../store.ts";
+import { Icon } from "../ui/Icon.tsx";
 import "../ui/silicon.css";
 
 // ---------- helpers ----------
@@ -148,13 +149,17 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
       const b = st.zoomRequest.box;
       const pad = Math.max(b.x2 - b.x1, b.y2 - b.y1, 20 * layout.lambda);
       setView(fitView({ x1: b.x1 - pad, y1: b.y1 - pad, x2: b.x2 + pad, y2: b.y2 + pad }, size.w, size.h));
-    } else setView(fitView(layout.bbox, size.w, size.h));
+    } else setView((autoView.current = fitView(layout.bbox, size.w, size.h)));
     lastLayoutName.current = layout.name;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [zoomN, readOnly ? layout : null]);
+  // The view last set by fitting; while the user hasn't panned or zoomed, resizes refit it.
+  const autoView = useRef<View | null>(null);
   useEffect(() => {
-    if (layout && (!view || lastLayoutName.current !== layout.name)) {
-      setView(fitView(layout.bbox, size.w, size.h));
+    if (layout && (!view || view === autoView.current || lastLayoutName.current !== layout.name)) {
+      const v = fitView(layout.bbox, size.w, size.h);
+      autoView.current = v;
+      setView(v);
       lastLayoutName.current = layout.name;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -793,36 +798,17 @@ function LayerPalette() {
       </div>
       <div className="si-layers" role="list">
         {LAYERS.map((l) => (
-          <div key={l.name} className={`si-layer${active === l.name ? " on" : ""}`} role="listitem">
-            <input type="checkbox" checked={visible[l.name]} onChange={(e) => layoutActions.setLayerVisible(l.name, e.target.checked)} title={`Show ${l.label}`} />
+          <div key={l.name} className={`si-layer${active === l.name ? " on" : ""}${visible[l.name] ? "" : " hidden"}`} role="listitem">
             <button className="si-layer-pick" onClick={() => layoutActions.setActiveLayer(l.name)} title={`Draw on ${l.label} (GDS ${l.gds.layer}/${l.gds.datatype})`}>
               <i style={{ background: l.color }} />
               <span>{l.label}</span>
-              <span className="muted small">{l.gds.layer}/{l.gds.datatype}</span>
+            </button>
+            <button className="si-eye" aria-pressed={visible[l.name]} title={visible[l.name] ? `Hide ${l.label}` : `Show ${l.label}`} onClick={() => layoutActions.setLayerVisible(l.name, !visible[l.name])}>
+              <Icon name={visible[l.name] ? "eye" : "eyeOff"} size={14} />
             </button>
           </div>
         ))}
       </div>
-    </div>
-  );
-}
-
-function GenerateOptions() {
-  const gen = useLayout((s) => s.gen);
-  return (
-    <div className="si-section">
-      <div className="si-head"><span>Generate from schematic</span></div>
-      <label className="si-check"><input type="checkbox" checked={gen.addDummies} onChange={(e) => layoutActions.setGen({ addDummies: e.target.checked })} /> Dummy fingers</label>
-      <label className="si-check"><input type="checkbox" checked={!!gen.matchPairs} onChange={(e) => layoutActions.setGen({ matchPairs: e.target.checked ? "common-centroid" : false })} /> Match pairs</label>
-      {gen.matchPairs && (
-        <div className="seg si-seg">
-          <button className={gen.matchPairs === "common-centroid" ? "on" : ""} onClick={() => layoutActions.setGen({ matchPairs: "common-centroid" })}>Common-centroid</button>
-          <button className={gen.matchPairs === "interdigitated" ? "on" : ""} onClick={() => layoutActions.setGen({ matchPairs: "interdigitated" })}>Interdigitated</button>
-        </div>
-      )}
-      <label className="si-check"><input type="checkbox" checked={gen.guardRings} onChange={(e) => layoutActions.setGen({ guardRings: e.target.checked })} /> Guard rings</label>
-      <label className="si-check"><input type="checkbox" checked={gen.route} onChange={(e) => layoutActions.setGen({ route: e.target.checked })} /> Auto-route (metal 3 channel)</label>
-      <button className="primary small wide-btn" data-layout="generate" onClick={() => layoutActions.generateFromSchematic()}>Generate layout</button>
     </div>
   );
 }
@@ -1107,7 +1093,7 @@ const QUICK_LAYERS: [LayerName, string, string][] = [
   ["MET3", "M3", "Metal 3 (3)"],
 ];
 
-const DRAWERS: [LayoutDrawer, string][] = [["drc", "DRC"], ["lvs", "LVS"], ["pex", "PEX / Post-layout"], ["export", "Export"]];
+const DRAWERS: [LayoutDrawer, string][] = [["drc", "DRC"], ["lvs", "LVS"], ["pex", "PEX"], ["export", "Export"]];
 
 /** The layout workspace screen (supports full-screen and compact Split View). */
 export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; compact?: boolean }) {
@@ -1136,22 +1122,18 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
 
   const ratsnestCount = useMemo(() => (layout ? layoutExtraction(layout).ratsnest.length : 0), [layout]);
 
-  const switchRouteLayer = (nextLayer: LayerName) => {
-    layoutActions.setActiveLayer(nextLayer);
+  // Changing metal (keys 1–3 or the ribbon) carries a route in progress onto the new layer with a via.
+  const switchRouteLayer = (nextLayer: LayerName) => layoutActions.setActiveLayer(nextLayer);
+  useEffect(() => {
     setActiveRoute((cur) => {
-      if (!cur || cur.layer === nextLayer) return cur;
+      if (!cur || cur.layer === activeLayer) return cur;
       const lastPt = cur.points[cur.points.length - 1];
       const nextRuns = cur.points.length >= 2
         ? [...cur.runs, { layer: cur.layer, points: cur.points, startLayer: cur.runs.length === 0 ? cur.startLayer : cur.runs[cur.runs.length - 1].layer }]
         : cur.runs;
-      return {
-        ...cur,
-        runs: nextRuns,
-        layer: nextLayer,
-        points: [lastPt],
-      };
+      return { ...cur, runs: nextRuns, layer: activeLayer, points: [lastPt] };
     });
-  };
+  }, [activeLayer]);
 
   useEffect(() => layoutActions.syncFromSchematic(), [selection]);
   useEffect(() => {
@@ -1227,6 +1209,8 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
     <div className={`silicon${compact ? " compact" : ""}`} ref={rootRef} tabIndex={0} data-layout="workspace">
       <div className="si-toolbar">
         <b className="si-title">Layout · {cellName}</b>
+        {compact && (
+          <>
         <div className="seg" role="group" aria-label="Layout tools">
           {TOOLS.map(([id, label, title]) => (
             <button key={id} className={tool === id ? "on" : ""} title={title} onClick={() => layoutActions.setTool(id)}>
@@ -1260,6 +1244,8 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
         <button className="ghost small" onClick={() => layoutActions.zoomTo()} title="Zoom to fit">Fit</button>
         <button className="ghost small" disabled={!undoOk} onClick={() => layoutActions.undo()} title="Undo (Ctrl+Z)">Undo</button>
         <button className="ghost small" disabled={!redoOk} onClick={() => layoutActions.redo()} title="Redo (Ctrl+Shift+Z)">Redo</button>
+          </>
+        )}
         <span className="spacer" />
         {(probeNetLabel || probeDevLabel) && (
           <span className="si-probe">
@@ -1269,21 +1255,16 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
             <button className="link small" onClick={() => { layoutActions.probe(null, null); clearHighlight(); }}>clear</button>
           </span>
         )}
-        <button className="ghost small" disabled={!layout} onClick={() => { layoutActions.runDrcNow(); layoutActions.openDrawer("drc"); }}>
-          DRC {layout ? (drcCount ? `(${drcCount})` : "✓") : ""}
-        </button>
-        {!compact && (
-          <>
-            <button className="ghost small" disabled={!layout} onClick={() => layoutActions.runLvsNow()}>
-              LVS {lvs ? (lvs.clean ? "✓" : "✗") : ""}
-            </button>
-            <button className="ghost small" disabled={!layout} onClick={() => layoutActions.extractPexToCellView()}>Extract PEX</button>
-            <button className="primary small" disabled={!layout} onClick={() => void layoutActions.downloadGds()}>Export GDSII</button>
-            <button className={`ghost small${cp.splitLayout ? " on" : ""}`} onClick={() => { toggleSplitLayout(true); onBack?.(); }} title="Side-by-side Schematic + Layout split view">
-              Split view
-            </button>
-            {onBack && <button className="ghost small" onClick={onBack}>Back to schematic</button>}
-          </>
+        {compact ? (
+          <button className="ghost small" disabled={!layout} onClick={() => { layoutActions.runDrcNow(); layoutActions.openDrawer("drc"); }}>
+            DRC {layout ? (drcCount ? `(${drcCount})` : "✓") : ""}
+          </button>
+        ) : layout && (
+          <span className="si-status">
+            {drcCount ? `${drcCount} DRC ${drcCount === 1 ? "error" : "errors"}` : "DRC clean"}
+            {lvs ? ` · LVS ${lvs.clean ? "match" : "mismatch"}` : ""}
+            {ratsnestCount > 0 ? ` · ${ratsnestCount} unrouted` : ""}
+          </span>
         )}
         {compact && (
           <>
@@ -1297,17 +1278,17 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
       <div className="si-body">
         {!compact && (
           <aside className="si-left">
-            <GenerateOptions />
             <LayerPalette />
             {layout?.notes.length ? <div className="si-section"><div className="si-head"><span>Not laid out</span></div>{layout.notes.map((n, i) => <div key={i} className="muted small">{n}</div>)}</div> : null}
           </aside>
         )}
         <main className="si-main">
-          <LayoutCanvas layout={layout} activeRoute={activeRoute} setActiveRoute={setActiveRoute} />
-          {!layout && (
-            <div className="si-start">
-              <p>Generate the layout of <b>{cellName}</b> from its schematic: PCells for every PDK device, matched pairs, guard rings and a routed channel.</p>
-              <button className="primary" onClick={() => layoutActions.generateFromSchematic()}>Generate layout</button>
+          {layout ? (
+            <LayoutCanvas layout={layout} activeRoute={activeRoute} setActiveRoute={setActiveRoute} />
+          ) : (
+            <div className="si-empty-state">
+              <p>No layout for <b>{cellName}</b> yet. Generate it from the schematic.</p>
+              <button className="primary" data-layout="generate" onClick={() => layoutActions.generateFromSchematic()}>Generate layout</button>
               {error && <p className="si-bad small">{error}</p>}
             </div>
           )}

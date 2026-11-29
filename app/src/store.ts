@@ -77,7 +77,7 @@ export interface HierarchyFrame {
   instanceName: string;
 }
 
-export type RibbonTab = "draw" | "edit" | "simulate" | "view" | "export" | "help";
+export type RibbonTab = "draw" | "edit" | "simulate" | "view" | "export" | "help" | "layout" | "verify" | "layout-export" | "flow";
 
 interface State {
   pdks: PdkInfo[];
@@ -684,7 +684,7 @@ export const actions = {
     }
     let plan: Plan;
     try {
-      plan = planRuns(d.cell, d.env, { corner: s.project.corner });
+      plan = planRuns(d.cell, d.env, { corner: s.project.corner, engine: "ngspice" }); // the app ships ngspice only
     } catch (e) {
       const message = (e as Error).message;
       set({ sim: { ...emptySim, status: "error", cellId: d.cell.id, error: { title: message, hint: "Fix this in the drawing or in the simulation settings, then simulate again.", log: "" } }, bottomTab: "waves", bottomOpen: true });

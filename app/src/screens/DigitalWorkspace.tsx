@@ -1,16 +1,18 @@
 // Digital RTL-to-GDS workspace: pick a shuttle, write Verilog, synthesize / place / route it
 // to a standard-cell layout and GDSII, then run the tapeout precheck.
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { runDigitalFlow, runTapeoutPrecheck, SHUTTLE_TEMPLATES, shuttleOffered, type DigitalFlowResult, type PrecheckResult } from "../../../core/digital-flow.ts";
 import { backend, type PhysicalToolInfo, type PhysicalToolName, type RunPhysicalToolResult } from "../bridge.ts";
 import { actions, pdkOf, useApp } from "../store.ts";
 import { LayoutCanvas } from "./LayoutWorkspace.tsx";
+import { useDigitalFlow } from "../ui/digital-bridge.ts";
 import "../ui/silicon.css";
+import { Select } from "../ui/Select.tsx";
 
 const STATUS_ICON: Record<string, string> = { pass: "✓", fail: "✗", warn: "!", skip: "–" };
 
-export function DigitalWorkspace({ onBack }: { onBack?: () => void }) {
+export function DigitalWorkspace(_props: { onBack?: () => void }) {
   const project = useApp((s) => s.project);
   const pdks = useApp((s) => s.pdks);
   const pdk = pdkOf(project, pdks);
@@ -99,6 +101,15 @@ export function DigitalWorkspace({ onBack }: { onBack?: () => void }) {
     await (await backend()).saveFile(`${result.module}_gates.v`, lines.join("\n"), s.dir ?? undefined);
   };
 
+  // The ribbon's Flow tab runs these; refs keep them current without re-registering.
+  const latest = useRef({ run, download, downloadNetlist });
+  latest.current = { run, download, downloadNetlist };
+  useEffect(() => {
+    useDigitalFlow.setState({ run: () => latest.current.run(), download: () => void latest.current.download(), netlist: () => void latest.current.downloadNetlist() });
+    return () => useDigitalFlow.setState({ run: null, download: null, netlist: null, busy: false, hasResult: false });
+  }, []);
+  useEffect(() => useDigitalFlow.setState({ busy, hasResult: !!result }), [busy, result]);
+
   if (!pdk) return <div className="silicon"><div className="si-start"><p>Open a project to use the digital flow.</p></div></div>;
   const st = result?.stats;
   return (
@@ -107,36 +118,34 @@ export function DigitalWorkspace({ onBack }: { onBack?: () => void }) {
         <b className="si-title">Digital RTL → GDS · {pdk.manifest.name}</b>
         <label className="si-field">
           Shuttle
-          <select value={templateId} onChange={(e) => pickTemplate(e.target.value)} data-digital="template">
+          <Select value={templateId} onChange={(e) => pickTemplate(e.target.value)} data-digital="template"
+            title={`${template.notes}\n${template.dieWidth} × ${template.dieHeight} µm · power ${template.powerNets.join(" / ")}${template.requiredPins.length ? `\nPins: ${template.requiredPins.join(", ")}` : ""}${offered[templateId] ? `\n★ Offered for ${pdk.manifest.name}` : ""}`}>
             {SHUTTLE_TEMPLATES.map((t) => <option key={t.id} value={t.id}>{t.name}{offered[t.id] ? " ★" : ""}</option>)}
-          </select>
+          </Select>
         </label>
         <label className="si-field">
           Clock
           <input type="number" min={1} max={2000} value={clockMHz} onChange={(e) => setClockMHz(Math.max(1, Number(e.target.value) || 1))} /> MHz
         </label>
-        <span className="spacer" />
-        <button className="primary small" data-digital="run" disabled={busy} onClick={run}>{busy ? "Running…" : "Run RTL → GDS flow"}</button>
-        <button className="ghost small" disabled={!result} onClick={() => void download()}>Download GDSII</button>
-        <button className="ghost small" disabled={!result} onClick={() => void downloadNetlist()}>Gate netlist</button>
-        {onBack && <button className="ghost small" onClick={onBack}>Back to schematic</button>}
+        <span className="si-status">Die {template.dieWidth} × {template.dieHeight} µm</span>
       </div>
       <div className="si-body">
         <aside className="si-left wide">
-          <div className="si-section">
-            <div className="si-head"><span>{template.name}</span>{offered[templateId] ? <span className="si-good small">offered for this PDK</span> : null}</div>
-            <p className="muted small">{template.notes}</p>
-            <p className="muted small">{template.dieWidth} × {template.dieHeight} µm · power {template.powerNets.join(" / ")}{template.requiredPins.length ? ` · pins ${template.requiredPins.join(", ")}` : ""}</p>
-          </div>
           <div className="si-section grow">
             <div className="si-head"><span>Verilog RTL</span><span className="spacer" /><button className="link small" onClick={() => setSource(template.exampleVerilog)}>Example</button></div>
-            <textarea className="si-code" spellCheck={false} value={source} onChange={(e) => setSource(e.target.value)} data-digital="source" />
+            <textarea className="si-code" spellCheck={false} wrap="off" value={source} onChange={(e) => setSource(e.target.value)} data-digital="source" />
             {error && <p className="si-bad small">{error}</p>}
           </div>
         </aside>
         <main className="si-main">
-          <LayoutCanvas layout={result?.layout ?? null} readOnly />
-          {!result && <div className="si-start"><p>Synthesize the RTL onto standard cells, place them in rows, route them on metal 1–3 and write GDSII — no external tools needed.</p><button className="primary" onClick={run}>Run RTL → GDS flow</button></div>}
+          {result ? (
+            <LayoutCanvas layout={result.layout} readOnly />
+          ) : (
+            <div className="si-empty-state">
+              <p>Run the flow to synthesize the RTL, place and route it, and write GDSII.</p>
+              <button className="primary" data-digital="run" disabled={busy} onClick={run}>{busy ? "Running…" : "Run flow"}</button>
+            </div>
+          )}
         </main>
         {result && st && (
           <aside className="si-right">

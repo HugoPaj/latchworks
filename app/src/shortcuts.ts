@@ -2,7 +2,7 @@
 
 import type { Pdk, PdkDevice } from "../../core/pdk.ts";
 import { DEFAULT_VERILOG, DEVICE_LETTER } from "./model/symbols.ts";
-import { backend, canBrowseFolders } from "./bridge.ts";
+import { backend } from "./bridge.ts";
 import { buildNetlist } from "../../core/netlist.ts";
 import { toCircuit } from "./model/circuit.ts";
 import { exportXschem, xschemAnalyses, xschemSkipped } from "./model/xschem.ts";
@@ -13,10 +13,14 @@ import { actions, derived, pdkOf, useApp, type Tool } from "./store.ts";
 import { keepVersionNow } from "./versions.ts";
 import { opActions } from "./opstate.ts";
 import { runAll as runSpecs, useSpecs } from "./specs-run.ts";
+import { layoutActions, useLayout } from "./model/layout-store.ts";
+import { toggleSplitLayout } from "./model/crossprobe.ts";
+import { useDigitalFlow } from "./ui/digital-bridge.ts";
+import { panelActions, usePanels } from "./ui/panels.ts";
 
 export interface Command {
   id: string;
-  group: "Place" | "Edit" | "View" | "Simulate" | "File" | "Help";
+  group: "Place" | "Edit" | "View" | "Simulate" | "File" | "Help" | "Layout" | "Digital";
   label: string;
   /** Short name under the ribbon button. */
   short?: string;
@@ -223,6 +227,17 @@ const mirror = () => {
   else actions.transform("flip");
 };
 
+/** Runs a workspace command, switching to that workspace first (for the command palette). */
+const inLayout = (run: () => void) => {
+  if (useApp.getState().workspace !== "layout") actions.setWorkspace("layout");
+  run();
+};
+const inDigital = (run: () => void) => {
+  if (useApp.getState().workspace !== "digital") actions.setWorkspace("digital");
+  // The workspace registers its flow when it mounts.
+  setTimeout(run, 0);
+};
+
 export const commands: Command[] = [
   { id: "nmos", group: "Place", label: "NMOS transistor", short: "NMOS", icon: "nmos", hint: "Place the standard n-channel transistor", keys: "N", match: plain("n"), run: () => placeKind("nmos") },
   { id: "pmos", group: "Place", label: "PMOS transistor", short: "PMOS", icon: "pmos", hint: "Place the standard p-channel transistor", keys: "P", match: plain("p"), run: () => placeKind("pmos") },
@@ -269,6 +284,21 @@ export const commands: Command[] = [
   { id: "rotate", group: "Edit", label: "Rotate", short: "Rotate", icon: "rotate", hint: "Rotate the selection, or the part being placed", keys: "R", match: plain("r"), run: rotate },
   { id: "flip", group: "Edit", label: "Mirror left/right", short: "Mirror", icon: "mirror", keys: "M", match: plain("m"), run: mirror },
   { id: "delete", group: "Edit", label: "Delete", short: "Delete", icon: "trash", keys: "Del", match: (e) => e.key === "Delete" || e.key === "Backspace", run: actions.deleteSelection },
+  {
+    id: "properties",
+    group: "Edit",
+    label: "Properties of the selection",
+    short: "Properties",
+    hint: "Show or hide the properties of what is selected; double-clicking a part opens them too",
+    keys: "Q",
+    match: plain("q"),
+    run: () => {
+      const { selection } = useApp.getState();
+      if (usePanels.getState().props) panelActions.showProps(false);
+      else if (selection.parts.length + selection.wires.length > 0) panelActions.showProps(true);
+      else actions.toast("Nothing is selected. Click a part or a wire, then press Q to see its properties.");
+    },
+  },
   { id: "copy", group: "Edit", label: "Copy", short: "Copy", icon: "copy", keys: "Ctrl+C", match: ctrl("c"), run: actions.copy },
   { id: "paste", group: "Edit", label: "Paste", short: "Paste", icon: "paste", keys: "Ctrl+V", match: ctrl("v"), run: () => actions.paste() },
   { id: "duplicate", group: "Edit", label: "Duplicate", short: "Duplicate", icon: "duplicate", keys: "Ctrl+D", match: ctrl("d"), run: actions.duplicate },
@@ -285,6 +315,7 @@ export const commands: Command[] = [
       const s = useApp.getState();
       if (s.modal) useApp.setState({ modal: null });
       else if (s.tool.type !== "select") actions.setTool({ type: "select" });
+      else if (usePanels.getState().props) panelActions.showProps(false);
       else actions.select([], []);
     },
   },
@@ -347,6 +378,38 @@ export const commands: Command[] = [
   { id: "preferences", group: "File", label: "Preferences", keys: "Ctrl+,", match: (e) => (e.ctrlKey || e.metaKey) && e.key === ",", run: () => actions.showBackstage("prefs") },
   { id: "close", group: "File", label: "Close project", run: actions.closeProject },
 
+  // Layout workspace. Keys are listed for reference; the layout canvas handles them itself.
+  { id: "lay-generate", group: "Layout", label: "Generate layout from the schematic", short: "Generate", icon: "generate", hint: "Place every device with dummies, matching and guard rings as set in the options, and route it", run: () => inLayout(() => layoutActions.generateFromSchematic()) },
+  { id: "lay-select", group: "Layout", label: "Select tool (layout)", short: "Select", icon: "select", keys: "V", run: () => inLayout(() => layoutActions.setTool("select")) },
+  { id: "lay-move", group: "Layout", label: "Move instances", short: "Move", icon: "move", keys: "M", hint: "Drag instances on the grid with a live ratsnest", run: () => inLayout(() => layoutActions.setTool("move")) },
+  { id: "lay-route", group: "Layout", label: "Route metal", short: "Route", icon: "wire", keys: "R", hint: "Click to route Manhattan metal; vias are added when you change layer", run: () => inLayout(() => layoutActions.setTool("route")) },
+  { id: "lay-ruler", group: "Layout", label: "Measure with a ruler", short: "Ruler", icon: "ruler", keys: "K", hint: "Measure Δx, Δy and distance in µm", run: () => inLayout(() => layoutActions.setTool("ruler")) },
+  { id: "lay-m1", group: "Layout", label: "Route on metal 1", short: "Metal 1", icon: "layers", keys: "1", run: () => inLayout(() => layoutActions.setActiveLayer("MET1")) },
+  { id: "lay-m2", group: "Layout", label: "Route on metal 2", short: "Metal 2", icon: "layers", keys: "2", run: () => inLayout(() => layoutActions.setActiveLayer("MET2")) },
+  { id: "lay-m3", group: "Layout", label: "Route on metal 3", short: "Metal 3", icon: "layers", keys: "3", run: () => inLayout(() => layoutActions.setActiveLayer("MET3")) },
+  { id: "lay-rotate", group: "Layout", label: "Rotate the selected instance 90°", short: "Rotate", icon: "rotate", keys: "T", run: () => inLayout(() => layoutActions.rotateInstance()) },
+  { id: "lay-flip", group: "Layout", label: "Flip the selected instance", short: "Flip", icon: "mirror", keys: "F", run: () => inLayout(() => layoutActions.flipInstance(undefined, "x")) },
+  { id: "lay-undo", group: "Layout", label: "Undo (layout)", short: "Undo", icon: "undoBig", run: () => inLayout(() => layoutActions.undo()) },
+  { id: "lay-redo", group: "Layout", label: "Redo (layout)", short: "Redo", icon: "redoBig", run: () => inLayout(() => layoutActions.redo()) },
+  { id: "lay-fit", group: "Layout", label: "Zoom the layout to fit", short: "Fit", icon: "fit", run: () => inLayout(() => layoutActions.zoomTo()) },
+  { id: "lay-ratsnest", group: "Layout", label: "Show unrouted connections (ratsnest)", short: "Ratsnest", icon: "ratsnest", run: () => inLayout(() => layoutActions.setShowRatsnest(!useLayout.getState().showRatsnest)) },
+  { id: "lay-clear-rulers", group: "Layout", label: "Clear measurement rulers", short: "Clear Rulers", icon: "trash", run: () => inLayout(() => layoutActions.clearRulers()) },
+  { id: "lay-drc", group: "Layout", label: "Run design rule check (DRC)", short: "Run DRC", icon: "drc", run: () => inLayout(() => (layoutActions.runDrcNow(), layoutActions.openDrawer("drc"))) },
+  { id: "lay-lvs", group: "Layout", label: "Run layout versus schematic (LVS)", short: "Run LVS", icon: "compare", run: () => inLayout(() => (layoutActions.runLvsNow(), layoutActions.openDrawer("lvs"))) },
+  { id: "lay-pex", group: "Layout", label: "Extract parasitics to an \u201cextracted\u201d view", short: "Extract PEX", icon: "pex", run: () => inLayout(() => (layoutActions.extractPexToCellView(), layoutActions.openDrawer("pex"))) },
+  { id: "lay-pex-import", group: "Layout", label: "Import a PEX SPICE netlist", short: "Import PEX", icon: "netlist", run: () => inLayout(() => (void layoutActions.importPexSpice(), layoutActions.openDrawer("pex"))) },
+  { id: "lay-pre", group: "Layout", label: "Capture pre-layout measurements", short: "Pre-layout", icon: "table", run: () => inLayout(() => (layoutActions.captureMetrics("pre"), layoutActions.openDrawer("pex"))) },
+  { id: "lay-post", group: "Layout", label: "Capture post-layout measurements", short: "Post-layout", icon: "table", run: () => inLayout(() => (layoutActions.captureMetrics("post"), layoutActions.openDrawer("pex"))) },
+  { id: "lay-panel", group: "Layout", label: "Show or hide the checks panel", short: "Checks Panel", icon: "panelBottom", run: () => inLayout(() => layoutActions.toggleDrawer()) },
+  { id: "lay-gds", group: "Layout", label: "Export the layout as GDSII", short: "GDSII", icon: "export", run: () => inLayout(() => void layoutActions.downloadGds()) },
+  { id: "lay-split", group: "Layout", label: "Split view: schematic and layout side by side", short: "Split View", icon: "split", run: () => (toggleSplitLayout(true), actions.setWorkspace("schematic")) },
+  { id: "to-schematic", group: "View", label: "Back to the schematic", short: "Schematic", icon: "schematic", run: () => actions.setWorkspace("schematic") },
+
+  // Digital workspace (the flow itself lives in DigitalWorkspace; see ui/digital-bridge.ts).
+  { id: "dig-run", group: "Digital", label: "Run the RTL to GDS flow", short: "Run Flow", icon: "run", hint: "Synthesize the RTL onto standard cells, place them in rows, route them and write GDSII", run: () => inDigital(() => useDigitalFlow.getState().run?.()) },
+  { id: "dig-gds", group: "Digital", label: "Download the flow's GDSII", short: "GDSII", icon: "export", run: () => inDigital(() => useDigitalFlow.getState().download?.()) },
+  { id: "dig-netlist", group: "Digital", label: "Download the gate-level netlist", short: "Gate Netlist", icon: "netlist", run: () => inDigital(() => useDigitalFlow.getState().netlist?.()) },
+
   { id: "tutorial", group: "Help", label: "Guided tour: build and simulate an inverter", short: "Guided Tour", icon: "tutorial", hint: "A five-minute walk through the editor", run: () => useApp.setState((s) => ({ tutorial: !s.tutorial })) },
   { id: "shortcuts", group: "Help", label: "Keyboard shortcuts", short: "Shortcuts", icon: "keyboard", keys: "?", match: (e) => e.key === "?", run: () => useApp.setState({ modal: "shortcuts" }) },
   { id: "about", group: "Help", label: "About Latchworks and licences", short: "About", icon: "about", run: () => useApp.setState({ modal: "about" }) },
@@ -358,9 +421,8 @@ export const command = (id: string): Command => {
   return c;
 };
 
-/** Pick a project folder and open it; problems show as a toast. Without a folder picker (browser), go to the start page, which takes a path. */
+/** Pick a project folder and open it; problems show as a toast. */
 export async function openProjectDialog() {
-  if (!canBrowseFolders) return actions.showBackstage("start");
   const dir = await (await backend()).pickFolder("Open a Latchworks project folder");
   if (!dir) return;
   try {

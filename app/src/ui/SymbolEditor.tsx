@@ -6,6 +6,7 @@ import { useRef, useState } from "react";
 import { blockLayout, buildSymbolPreset, cellPorts, DEFAULT_VERILOG } from "../model/symbols.ts";
 import { snap, uid, type CellView, type CustomSymbol, type SymbolPreset } from "../model/types.ts";
 import { actions, derived, useApp } from "../store.ts";
+import { Select } from "./Select.tsx";
 
 const PRESETS: { id: SymbolPreset; label: string }[] = [
   { id: "rect", label: "Rectangle" },
@@ -110,14 +111,14 @@ export function SymbolEditorBody() {
                   style={{ width: 150 }}
                   onChange={(e) => setViews((list) => list.map((x, k) => (k === idx ? { ...x, name: e.target.value } : x)))}
                 />
-                <select
+                <Select
                   value={v.kind}
                   onChange={(e) => setViews((list) => list.map((x, k) => (k === idx ? { ...x, kind: e.target.value as CellView["kind"] } : x)))}
                 >
                   <option value="behavioral">Behavioral (Verilog)</option>
                   <option value="extracted">Extracted (PEX SPICE)</option>
                   <option value="spice">SPICE (.subckt)</option>
-                </select>
+                </Select>
                 <button className="x" title="Remove view" onClick={() => setViews((list) => list.filter((_, k) => k !== idx))}>×</button>
               </div>
               <textarea

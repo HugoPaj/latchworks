@@ -2,13 +2,14 @@
 // of every change and whether the circuit is electrically the same.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { backend, canBrowseFolders, type Versions } from "../bridge.ts";
+import { backend, type Versions } from "../bridge.ts";
 import { junctions } from "../model/connectivity.ts";
 import { diffCells, type CellDiff, type PartChange, type WireChange } from "../model/diff.ts";
 import { drawPart, partBox, type Colors, type Env } from "../model/symbols.ts";
 import type { Cell, Part, Wire } from "../model/types.ts";
 import { currentCell, pdkOf, useApp } from "../store.ts";
 import { keepVersionNow, listVersions, load, restore, sourceLabel, when, type Loaded, type Source } from "../versions.ts";
+import { Select } from "./Select.tsx";
 
 type Status = "added" | "removed" | "changed";
 
@@ -261,7 +262,6 @@ function CompareView() {
   const [view, setView] = useState<View | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
   const [confirm, setConfirm] = useState(false);
-  const [folder, setFolder] = useState<string | null>(null);
   const stage = useRef<HTMLDivElement>(null);
   const close = () => useApp.setState({ modal: null });
   const cellId = cell?.id;
@@ -375,7 +375,6 @@ function CompareView() {
         const f = await b.pickTextFile("Choose a schematic file (.cell.json)", dir ?? undefined);
         if (f) setSource({ type: "file", ...f });
       } else if (v === "pick-folder") {
-        if (!canBrowseFolders) return setFolder("");
         const d = await b.pickFolder("Choose a Latchworks project folder", dir ?? undefined);
         if (d) setSource({ type: "folder", dir: d });
       }
@@ -394,7 +393,7 @@ function CompareView() {
         <h2>Compare “{cell.name}”</h2>
         <label className="cmp-with">
           <span>Now, against</span>
-          <select value={value} onChange={(e) => void choose(e.target.value)} aria-label="Version to compare with">
+          <Select value={value} onChange={(e) => void choose(e.target.value)} aria-label="Version to compare with">
             {source && (source.type === "file" || source.type === "folder") && <option value={source.type}>{sourceLabel(source)}</option>}
             <optgroup label="This session">
               <option value="opened">When the project was opened</option>
@@ -414,12 +413,12 @@ function CompareView() {
               <option value="pick-file">Choose a schematic file…</option>
               <option value="pick-folder">Choose another project folder…</option>
             </optgroup>
-          </select>
+          </Select>
         </label>
         {loaded?.choices && loaded.choices.length > 1 && source?.type === "folder" && (
-          <select value={loaded.cell.id} onChange={(e) => setSource({ ...source, cell: e.target.value })} aria-label="Schematic in that project">
+          <Select value={loaded.cell.id} onChange={(e) => setSource({ ...source, cell: e.target.value })} aria-label="Schematic in that project">
             {loaded.choices.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-          </select>
+          </Select>
         )}
         <span className="spacer" />
         <div className="seg" role="group" aria-label="Layout">
@@ -429,21 +428,6 @@ function CompareView() {
         <button className="ghost" onClick={() => (fitted.current = null, setLoaded((l) => (l ? { ...l } : l)))} title="Show both versions completely">Fit</button>
         <button className="x" onClick={close} aria-label="Close">×</button>
       </div>
-
-      {folder !== null && (
-        <form
-          className="cmp-folder"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (folder.trim()) setSource({ type: "folder", dir: folder.trim() });
-            setFolder(null);
-          }}
-        >
-          <input autoFocus value={folder} onChange={(e) => setFolder(e.target.value)} placeholder="Path of the other project folder" aria-label="Project folder" />
-          <button className="primary" type="submit">Compare</button>
-          <button className="ghost" type="button" onClick={() => setFolder(null)}>Cancel</button>
-        </form>
-      )}
 
       <div className="cmp-body">
         <aside className="cmp-side">

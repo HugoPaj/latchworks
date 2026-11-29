@@ -119,10 +119,11 @@ for (const tab of ["Draw", "Edit", "Simulate", "View", "Export", "Help"]) {
   // The ribbon re-measures after a tab change; give it a moment to settle on a density.
   await page.waitForFunction(() => { const e = document.querySelector(".rb-groups"); return !!e && e.scrollWidth <= e.clientWidth + 1; }, null, { timeout: 3000 }).catch(() => {});
   // One row: every button's top within a few pixels of the first (the Run button has a 1 px margin).
-  const tops = await page.locator(".rb-groups .rb-btn").evaluateAll((els) => els.map((e) => e.getBoundingClientRect().top));
+  // Buttons folded into a group's drop-down (or a hidden group) are not drawn; skip them.
+  const tops = await page.locator(".rb-groups .rb-btn").evaluateAll((els) => els.filter((e) => e.getClientRects().length > 0 && !e.closest(".rb-off")).map((e) => e.getBoundingClientRect().top));
   assert.ok(Math.max(...tops) - Math.min(...tops) < 8, `the ${tab} tab is one row at 1280 px (button tops ${Math.min(...tops)} to ${Math.max(...tops)})`);
   const [scrollW, clientW] = await page.locator(".rb-groups").evaluate((el) => [el.scrollWidth, el.clientWidth]);
-  const groups = await page.locator(".rb-group").evaluateAll((els) => els.map((e) => `${e.querySelector(".rb-label")?.textContent}=${Math.round(e.getBoundingClientRect().width)}`).join(" "));
+  const groups = await page.locator(".rb-group").evaluateAll((els) => els.map((e) => `${e.querySelector(".rb-btn")?.textContent}=${Math.round(e.getBoundingClientRect().width)}`).join(" "));
   assert.ok(scrollW <= clientW + 1, `the ${tab} tab fits in 1280 px (needs ${scrollW} px, has ${clientW} px; groups ${groups})`);
 }
 await page.setViewportSize({ width: 1440, height: 900 });
@@ -138,6 +139,8 @@ await annotateMenu(/Key values/);
 
 // ---- Properties: every value, and copy as text ----
 await click(190, 200);
+assert.equal(await page.locator(".props").count(), 0, "selecting a part does not open its properties");
+await page.keyboard.press("q");
 await page.locator(".op-section").waitFor();
 const section = (await page.locator(".op-section").textContent())!;
 for (const k of ["region", "id", "vgs", "vds", "vth", "vov", "vdsat", "gm", "gds", "gm/id"]) assert.ok(section.includes(k), `the properties panel lists ${k}`);
@@ -179,7 +182,7 @@ await page.keyboard.press("Escape");
 await run(`actions.edit(c => ({ ...c, parts: c.parts.map(p => p.name === ${JSON.stringify(mn)} ? { ...p, params: { ...p.params, m: 2 } } : p) }));`);
 assert.equal(await op<boolean>("(v) => v.stale"), true);
 await page.locator(".op-legend .op-note.warn", { hasText: "Out of date" }).waitFor();
-await page.locator(".op-table-bar .stale-note").waitFor();
+await page.locator(".op-table-wrap .stale-note").waitFor();
 await page.mouse.move(5, 5);
 await shot("a8-stale");
 await page.locator(".op-legend").getByRole("button", { name: "Update" }).click();
@@ -212,7 +215,7 @@ await annotateMenu(/All values/);
 
 // ---- Hierarchy: a block's devices, seen on the block's own sheet ----
 await run(`actions.openCell(${JSON.stringify(bench.id)});`);
-await page.locator(".op-legend", { hasText: "Not computed for this schematic yet" }).waitFor();
+assert.equal(await page.locator(".op-legend").count(), 0, "nothing computed for this sheet: no legend in the way");
 await page.keyboard.press("F6");
 await opDone();
 const block = bench.parts.find((p) => p.kind === "block")!;

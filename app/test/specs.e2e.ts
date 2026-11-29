@@ -25,6 +25,11 @@ const shot = (name: string) => page.screenshot({ path: join(shots, `${name}.png`
 const state = <T>(fn: string): Promise<T> => page.evaluate(`(() => { const s = window.latchworks.useApp.getState(); const cell = s.project?.cells.find(c => c.id === s.cellId); return (${fn})(s, cell); })()`) as Promise<T>;
 const specs = <T>(fn: string): Promise<T> => page.evaluate(`(async () => { const m = await import("/src/specs-run.ts"); return (${fn})(m.useSpecs.getState(), m); })()`) as Promise<T>;
 const sel = (name: string) => page.locator(`[data-specs="${name}"]`);
+/** Chooses from one of the form's drop-downs. */
+const pick = async (name: string, value: string) => {
+  await sel(name).click();
+  await page.locator(`.select-menu [data-value=${JSON.stringify(value)}]`).click();
+};
 
 const dir = mkdtempSync(join(tmpdir(), "latchworks-e2e-"));
 const pdk = process.env.PDK_CARD ?? "SKY130";
@@ -94,9 +99,9 @@ await sel("save").click();
 
 // ---- A second measurement from scratch: average power from the supply, with a limit ----
 await sel("add").click();
-await sel("kind").selectOption("power");
+await pick("kind", "power");
 await page.getByText("Power a source delivers").waitFor();
-assert.match(await sel("signal").locator("option:checked").innerText(), / supply$/);
+assert.match(await sel("signal").innerText(), / supply$/);
 await sel("max").fill("1m");
 await sel("max").blur();
 await sel("name").fill("Power");
@@ -162,8 +167,8 @@ await sel("view-runs").click();
 await sel("runs").locator("td.fail").click();
 await page.locator(".trace-table.meas").first().waitFor();
 assert.equal(await state<string>("(s) => s.bottomTab"), "waves");
-const span = await page.locator(".meas-head span").innerText();
-assert.equal(span, "between A and B", "both cursors are placed on the measured points");
+const span = await page.locator(".meas-head span").first().innerText();
+assert.equal(span, "between cursors", "both cursors are placed on the measured points");
 const between = await page.locator(".cursor-read", { hasText: /B.*A|Δ/ }).first().innerText().catch(() => "");
 await shot("s8-run-opened-dark");
 await page.evaluate(`window.latchworks.actions.setTheme("light")`);
@@ -173,8 +178,8 @@ void between;
 // ---- A new measurement after the run needs no simulation: the raw results are still in memory ----
 await sel("tab").click();
 await sel("add").click();
-await sel("kind").selectOption("max");
-await sel("signal").selectOption("out");
+await pick("kind", "max");
+await pick("signal", "out");
 await sel("save").click();
 await page.waitForFunction(`(() => { const s = window.latchworksSpecs.useSpecs.getState(); return s.status === "idle" && s.runs.length > 0 && s.runs.every(r => Object.keys(r.values).length === 3); })()`, undefined, { timeout: 30_000 });
 assert.equal(await page.locator('[data-specs="note"].stale').count(), 0);

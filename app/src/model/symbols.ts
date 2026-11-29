@@ -443,11 +443,47 @@ function text(c: C2D, part: Part, lx: number, ly: number, s: string, color: stri
   c.fillText(s, p.x, p.y);
 }
 
+/** Where a part's name and the line under it (size or value) are written, in symbol coordinates. */
+export interface LabelSpots {
+  name: [number, number];
+  sub: [number, number];
+}
+
 /**
+ * Name and size or value of the parts that carry them beside the symbol, with the place
+ * they are written when nothing is in the way. Null for every other kind of part.
+ */
+export function sideLabels(part: Part, env: Env): { at: LabelSpots; name: string; sub: string } | null {
+  switch (part.kind) {
+    case "device": {
+      const dev = env.pdk.devices.find((d) => d.id === part.device);
+      // Clear of the symbol: further out when it has a pin on that side.
+      const tx = dev && isTwoPin(dev.kind) && !hasRole(dev, "substrate") ? 17 : 26;
+      return { at: { name: [tx, -9], sub: [tx, 9] }, name: part.name, sub: dev ? deviceSummary(dev, part.params) : "" };
+    }
+    case "vsource":
+    case "isource":
+      return { at: { name: [20, -7], sub: [20, 8] }, name: part.name, sub: waveSummary(part.wave, env.pdk, part.kind === "isource" ? "A" : "V") };
+    case "res":
+    case "cap":
+    case "ind":
+      return { at: { name: [17, -8], sub: [17, 8] }, name: part.name, sub: part.valueExpr?.trim() ? part.valueExpr.trim() : passiveSummary(part.kind, part.value ?? PASSIVE_DEFAULT[part.kind]) };
+    case "bsource":
+      return { at: { name: [20, -7], sub: [20, 8] }, name: part.name, sub: `${part.behavKind === "current" ? "I" : "V"}=${(part.expr ?? "0").slice(0, 18)}` };
+    case "port":
+      return { at: { name: [20, -7], sub: [20, 8] }, name: part.name, sub: `${part.z0 ?? 50} Ω` };
+    default:
+      return null;
+  }
+}
+
+/**
+ * `labels` moves the name and size of a part away from where they are written by default;
+ * the canvas passes it when a neighbour or a wire is in the way.
  * `nameAbove` draws a pin as its name alone, above the wire, like a wire name; the canvas
  * asks for that when a wire runs through the place where the flag and name would be.
  */
-export function drawPart(c: C2D, part: Part, env: Env, col: Colors, ink = col.ink, nameAbove = false) {
+export function drawPart(c: C2D, part: Part, env: Env, col: Colors, ink = col.ink, nameAbove = false, labels?: LabelSpots) {
   c.save();
   c.translate(part.x, part.y);
   c.rotate((part.rot * Math.PI) / 2);
@@ -922,27 +958,20 @@ export function drawPart(c: C2D, part: Part, env: Env, col: Colors, ink = col.in
 
   // Text is drawn upright, whatever the rotation.
   switch (part.kind) {
-    case "device": {
-      const summary = dev ? deviceSummary(dev, part.params) : "";
-      // Name and key values sit clear of the symbol: further out when it has a pin on that side.
-      const tx = dev && isTwoPin(dev.kind) && !hasRole(dev, "substrate") ? 17 : 26;
-      text(c, part, tx, -9, part.name, ink, 10, "500");
-      if (summary) text(c, part, tx, 9, summary, col.dim, 9);
-      break;
-    }
+    case "device":
     case "vsource":
-    case "isource": {
-      text(c, part, 20, -7, part.name, ink, 10, "500");
-      const s = waveSummary(part.wave, env.pdk, part.kind === "isource" ? "A" : "V");
-      if (s) text(c, part, 20, 8, s, col.dim, 9);
-      break;
-    }
+    case "isource":
     case "res":
     case "cap":
     case "ind":
-      text(c, part, 17, -8, part.name, ink, 10, "500");
-      text(c, part, 17, 8, part.valueExpr?.trim() ? part.valueExpr.trim() : passiveSummary(part.kind, part.value ?? PASSIVE_DEFAULT[part.kind]), col.dim, 9);
+    case "bsource":
+    case "port": {
+      const side = sideLabels(part, env)!;
+      const at = labels ?? side.at;
+      text(c, part, at.name[0], at.name[1], side.name, ink, 10, "500");
+      if (side.sub) text(c, part, at.sub[0], at.sub[1], side.sub, col.dim, 9);
       break;
+    }
     case "vcvs":
     case "vccs":
     case "ccvs":
@@ -952,10 +981,6 @@ export function drawPart(c: C2D, part: Part, env: Env, col: Colors, ink = col.in
       text(c, part, 0, 24, `${part.kind.toUpperCase()} ${eng(part.gain ?? 1, u)}`, col.dim, 9, "500", "center");
       break;
     }
-    case "bsource":
-      text(c, part, 20, -7, part.name, ink, 10, "500");
-      text(c, part, 20, 8, `${part.behavKind === "current" ? "I" : "V"}=${(part.expr ?? "0").slice(0, 18)}`, col.dim, 9);
-      break;
     case "vswitch":
       text(c, part, 0, -24, part.name, ink, 10, "500", "center");
       text(c, part, 0, 24, `Vt=${eng(part.vt ?? 0.9, "V")}`, col.dim, 9, "500", "center");
@@ -963,10 +988,6 @@ export function drawPart(c: C2D, part: Part, env: Env, col: Colors, ink = col.in
     case "iprobe":
       text(c, part, 0, -17, part.name, ink, 10, "500", "center");
       text(c, part, 0, 17, "loop probe", col.dim, 8.5, "500", "center");
-      break;
-    case "port":
-      text(c, part, 20, -7, part.name, ink, 10, "500");
-      text(c, part, 20, 8, `${part.z0 ?? 50} Ω`, col.dim, 9);
       break;
     case "opamp":
       text(c, part, 0, -26, part.name, ink, 10, "500", "center");

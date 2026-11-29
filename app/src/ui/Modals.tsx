@@ -19,10 +19,10 @@ import { NewCellDialog } from "./NewCell.tsx";
 import { VerificationToolsBody } from "./VerificationToolsModal.tsx";
 import { AgentConnectBody } from "./AgentConnectModal.tsx";
 
-function Shell(props: { title: string; children: React.ReactNode; wide?: boolean }) {
+function Shell(props: { title: string; children: React.ReactNode; wide?: boolean; className?: string }) {
   return (
     <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && useApp.setState({ modal: null })}>
-      <div className={`dialog${props.wide ? " wide" : ""}`} role="dialog" aria-label={props.title}>
+      <div className={`dialog${props.wide ? " wide" : ""}${props.className ? ` ${props.className}` : ""}`} role="dialog" aria-label={props.title}>
         <div className="dialog-head">
           <h2>{props.title}</h2>
           <button className="x" onClick={() => useApp.setState({ modal: null })} aria-label="Close">×</button>
@@ -109,7 +109,7 @@ function SimSetup() {
   const d = derived();
   if (!d) return null;
   return (
-    <Shell title={`Simulation settings for “${d.cell.name}”`} wide>
+    <Shell title="Simulation settings" className="sim-dialog">
       <SimSetupBody />
     </Shell>
   );

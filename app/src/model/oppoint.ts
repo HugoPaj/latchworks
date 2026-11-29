@@ -126,7 +126,10 @@ const KEY: Record<OpKind, string[]> = {
 
 /** A value with its unit: "125.5 µA", "3.79 1/V", "35.8". */
 export function opValueText(key: string, value: number, units?: Record<string, string>, digits = 4): string {
-  return eng(value, opUnit(key, units), digits);
+  const unit = opUnit(key, units);
+  // Smaller than the simulator can resolve: what is left of solving the circuit, not a value.
+  const floor = unit === "V" ? 1e-12 : unit === "A" ? 1e-18 : unit === "W" ? 1e-21 : 0;
+  return eng(Math.abs(value) < floor ? 0 : value, unit, digits);
 }
 
 export interface AnnotationLine {

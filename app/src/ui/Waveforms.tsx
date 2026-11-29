@@ -2,7 +2,7 @@
 // swept operating points. Overlay or stacked lanes, linear or logarithmic axes, families
 // of curves for sweeps and Monte Carlo, two cursors, zoom and pan, PNG and CSV export.
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { backend } from "../bridge.ts";
 import { RESULT_LABEL, resultSets, traceVariable, variableLabel, type ResultKind, type ResultSet } from "../model/results.ts";
 import { clearHighlight, highlightDevice, highlightNet, onProbeSignal, parseTraceTarget } from "../model/crossprobe.ts";
@@ -10,6 +10,8 @@ import { actions, simData, useApp } from "../store.ts";
 import { traceColor } from "./colors.ts";
 import { addableVariables, buildEyeLanes, buildFftView, buildLanes, buildXyLanes, fmtValue, measure, measureFft, requiredVariables, shownVariables, type Curve, type Lane } from "./waveview.ts";
 import { RunStatus } from "./RunStatus.tsx";
+import { Dropdown } from "./Dropdown.tsx";
+import { Icon } from "./Icon.tsx";
 import { saveFromViewer, takeMarks, wantedView } from "../specs-run.ts";
 import { stats, valueAt } from "../../../core/measure.ts";
 import { gammaToZ, returnLossDb, smithReactanceCircle, smithResistanceCircle, vswr } from "../../../core/rf.ts";
@@ -299,6 +301,23 @@ function drawSmithChart(
   }
 }
 
+/** A small choice in the app's own menu: the current value on a button, the options beneath. */
+function Choice<T extends string | number>(props: { value: T; options: { value: T; label: string }[]; onChange: (v: T) => void; label: string }) {
+  return (
+    <Dropdown className="ghost wave-choice" title={props.label} button={<>{props.options.find((o) => o.value === props.value)?.label ?? ""}<Icon name="down" size={12} /></>}>
+      {(close) => props.options.map((o) => (
+        <button key={String(o.value)} role="menuitemradio" aria-checked={o.value === props.value} className={o.value === props.value ? "on" : ""} onClick={() => (close(), props.onChange(o.value))}>{o.label}</button>
+      ))}
+    </Dropdown>
+  );
+}
+const addButton = <><Icon name="plus" size={12} />Add<Icon name="down" size={12} /></>;
+
+/** Measurements shown before any are added. Analyses not listed here show all of theirs. */
+const DEFAULT_MEAS: Partial<Record<ResultKind, string[]>> = { tran: ["Pk-Pk", "Period", "Rise", "Fall"] };
+/** The measurements chosen per view, kept while the app is open. */
+let savedMeas: Record<string, string[] | "all"> = {};
+
 export function Waveforms() {
   const sim = useApp((s) => s.sim);
   const traces = useApp((s) => s.traces);
@@ -311,6 +330,7 @@ export function Waveforms() {
   const [stacked, setStacked] = useState(true);
   const [points, setPoints] = useState(false);
   const [view, setView] = useState<ResultKind | null>(null);
+  const [meas, setMeasState] = useState(savedMeas);
   const [plotMode, setPlotMode] = useState<PlotMode>("default");
   const [fftWin, setFftWin] = useState<WindowKind>("hann");
   const [eyePeriod, setEyePeriod] = useState("10n");
@@ -318,6 +338,7 @@ export function Waveforms() {
   const [xyVar, setXyVar] = useState("");
   const [calcExpr, setCalcExpr] = useState("");
   const [calcErr, setCalcErr] = useState<string | null>(null);
+  const [calcOpen, setCalcOpen] = useState(false);
   const [smithPtr, setSmithPtr] = useState<{ x: number; y: number } | null>(null);
   const [range, setRange] = useState<[number, number] | null>(null);
   const [cursors, setCursors] = useState<{ a: number | null; b: number | null }>({ a: null, b: null });
@@ -425,7 +446,7 @@ export function Waveforms() {
   const both = cursors.a !== null && cursors.b !== null && cursors.a !== cursors.b;
   const m0 = both ? Math.min(cursors.a!, cursors.b!) : x0;
   const m1 = both ? Math.max(cursors.a!, cursors.b!) : x1;
-  const scope = both ? "between A and B" : range ? "visible range" : "whole run";
+  const scope = both ? "between cursors" : range ? "visible range" : "whole run";
   const table = useMemo(() => {
     if (!set || !curves.length) return null;
     if (mode === "fft") return fftData ? measureFft(fftData.results, scope) : null;
@@ -806,11 +827,11 @@ export function Waveforms() {
     };
 
     // Cursors.
-    for (const [key, t] of [["A", cursors.a], ["B", cursors.b]] as const) {
+    for (const [key, t] of [["1", cursors.a], ["2", cursors.b]] as const) {
       if (t === null || t < x0 || t > x1) continue;
       const x = xOf(t);
       c.strokeStyle = ink;
-      c.setLineDash(key === "A" ? [] : [5, 3]);
+      c.setLineDash(key === "1" ? [] : [5, 3]);
       vline(x, TOP, TOP + ph);
       c.setLineDash([]);
       valueLabels(t, x, x > LEFT + pw - 90);
@@ -978,10 +999,14 @@ export function Waveforms() {
     const v = valueAt(c.x, c.y, at);
     return lanes.find((l) => l.curves.includes(c))?.log ? 10 ** v : v;
   };
-  const rowName = (c: Curve) => (families > 1 && c.familyLabel ? `${c.label} · ${c.familyLabel}` : c.label);
+  const grouped = families > 1 && rows.every((c) => !!c.familyLabel);
+  // Measurement columns of a sweep: the signal is named once above its runs.
+  const colSignal = (col: { label: string; curve: Curve }) => (col.curve.familyLabel && col.label.endsWith(` · ${col.curve.familyLabel}`) ? col.label.slice(0, -col.curve.familyLabel.length - 3) : col.label);
+  const colGroups = (cols: { label: string; curve: Curve }[]) => cols.reduce<{ name: string; n: number }[]>((g, col) => (g.length && g[g.length - 1].name === colSignal(col) ? (g[g.length - 1].n++, g) : [...g, { name: colSignal(col), n: 1 }]), []);
   const addable = addableVariables(set, traces);
   const removable = set.kind !== "noise" && set.kind !== "stb";
   const running = sim.status === "running";
+  const canOverlay = set.kind !== "ac" && set.kind !== "stb" && set.kind !== "sp" && mode === "default";
   const modeButtons: [PlotMode, string][] =
     set.kind === "tran"
       ? [["default", "Time"], ["fft", "FFT"], ["eye", "Eye"], ["xy", "XY"]]
@@ -1017,74 +1042,56 @@ export function Waveforms() {
     setCalcExpr("");
   };
 
+  // Cursor columns appear as cursors are placed, so an untouched plot is just a list of names.
+  const hasB = cursors.b !== null;
+  const showA = cursors.a !== null || hasB;
+  const nameSpan = 1 + (showA ? 1 : 0) + (hasB ? 2 : 0);
+  // Measurements: a short list to start with, the rest on request.
+  const measKey = mode === "default" ? set.kind : `${set.kind}:${mode}`;
+  const measDefault = mode === "default" ? DEFAULT_MEAS[set.kind] : undefined;
+  const measChosen = meas[measKey] ?? measDefault ?? "all";
+  const visRows = !table ? [] : measChosen === "all" ? table.rows : table.rows.filter((r) => measChosen.includes(r.name));
+  const hiddenRows = table ? table.rows.filter((r) => !visRows.includes(r)) : [];
+  const chooseMeas = (v: string) => {
+    if (!v) return;
+    const { [measKey]: _, ...others } = savedMeas;
+    savedMeas = v === "-" ? others : { ...savedMeas, [measKey]: v === "*" ? "all" : [...(measChosen === "all" ? [] : measChosen), v] };
+    setMeasState(savedMeas);
+  };
+
   return (
     <div className="waves" tabIndex={-1}>
       <div className="wave-side">
-        {sets.length > 1 && (
-          <div className="wave-views" role="tablist" aria-label="Analysis">
-            {sets.map((s) => (
-              <button key={s.kind} role="tab" aria-selected={s === set} className={s === set ? "on" : ""} onClick={() => setView(s.kind)}>{RESULT_LABEL[s.kind]}</button>
-            ))}
-          </div>
-        )}
-        {modeButtons.length > 0 && (
-          <div className="wave-tools">
-            <div className="seg" role="tablist" aria-label="Plot mode">
-              {modeButtons.map(([id, label]) => (
-                <button key={id} role="tab" aria-selected={mode === id} className={mode === id ? "on" : ""} onClick={() => setPlotMode(id)}>{label}</button>
-              ))}
-            </div>
-          </div>
-        )}
-        {mode === "fft" && (
-          <div className="wave-subtools">
-            <span className="muted">Window</span>
-            <select value={fftWin} onChange={(e) => setFftWin(e.target.value as WindowKind)} aria-label="FFT window">
-              <option value="hann">Hann</option>
-              <option value="blackman-harris">Blackman-Harris</option>
-              <option value="rect">Rectangular</option>
-            </select>
-          </div>
-        )}
-        {mode === "eye" && (
-          <div className="wave-subtools">
-            <span className="muted">Period</span>
-            <input value={eyePeriod} onChange={(e) => setEyePeriod(e.target.value)} aria-label="Eye period" title="Unit interval period, e.g. 10n or 1n" />
-            <span className="muted">({eng(parsedEyePeriod, "s")})</span>
-            <select value={eyeUi} onChange={(e) => setEyeUi(Number(e.target.value))} aria-label="Eye UI count">
-              <option value={1}>1 UI</option>
-              <option value={2}>2 UI</option>
-            </select>
-          </div>
-        )}
-        {mode === "xy" && (
-          <div className="wave-subtools">
-            <span className="muted">X axis</span>
-            <select value={effectiveXyVar} onChange={(e) => setXyVar(e.target.value)} aria-label="XY X-axis signal">
-              {set.variables.filter((v) => v.startsWith("v(") || v.startsWith("i(") || v.startsWith("@")).map((v) => (
-                <option key={v} value={v}>{variableLabel(v)}</option>
-              ))}
-            </select>
-          </div>
-        )}
+        {running && <RunStatus compact />}
+        {sim.partial && !running && <p className="stale">{sets.length && sim.sweep ? "Stopped early: only the runs that had finished are shown." : "Stopped early: the results end where the simulation was stopped."}</p>}
+        {sim.stale && !running && <p className="stale">The drawing changed. Simulate again to update.</p>}
         {mode !== "smith" && (
-          <div className="wave-tools">
-            {set.kind !== "ac" && set.kind !== "stb" && set.kind !== "sp" && mode === "default" && (
-              <div className="seg" role="group" aria-label="Layout">
-                <button className={stacked ? "on" : ""} onClick={() => setStacked(true)} title="One lane per signal">Stacked</button>
-                <button className={!stacked ? "on" : ""} onClick={() => setStacked(false)} title="All signals on one axis">Overlay</button>
-              </div>
+          <div className="wave-head">
+            <b>Signals</b>
+            {set.kind !== "tran" && <span>against {/^[A-Z][a-z]+$/.test(xAxisName) ? xAxisName.toLowerCase() : xAxisName === "Monte Carlo run" ? "the run number" : xAxisName}</span>}
+            <span className="wave-grow" />
+            {wanted.length > 0 && <span>Reading {wanted.length === 1 ? "the signal" : `${wanted.length} signals`}…</span>}
+            {addable.length > 0 && (
+              <Dropdown className="ghost wave-choice add-signal" title="Add a signal to the plot" align="right" button={addButton}>
+                {(close) => addable.map((v) => <button key={v.trace} role="menuitem" onClick={() => (close(), actions.toggleTrace(v.trace))}>{v.label}</button>)}
+              </Dropdown>
             )}
-            <button className="ghost" onClick={() => setRange(null)} title="Show the whole simulation (double-click the plot)">Fit</button>
-            <button className={`ghost${points ? " on" : ""}`} onClick={() => setPoints(!points)} title="Mark every point the simulator calculated" aria-pressed={points}>Points</button>
+            {set.kind !== "noise" && set.kind !== "stb" && (
+              <button className={`ghost wave-fx${calcOpen ? " on" : ""}`} aria-pressed={calcOpen} title="Plot a calculated signal, such as outp - outn" onClick={() => setCalcOpen(!calcOpen)}>fx</button>
+            )}
           </div>
         )}
-        {sets.length === 1 && set.kind !== "tran" && <p className="muted small"><b>{RESULT_LABEL[set.kind]}</b> against {/^[A-Z][a-z]+$/.test(xAxisName) ? xAxisName.toLowerCase() : xAxisName === "Monte Carlo run" ? "the run number" : xAxisName}</p>}
-        {mode !== "smith" && (
+        {mode !== "smith" && rows.length > 0 && (
           <div className="trace-scroll">
             <table className="trace-table">
               <thead>
-                <tr><th>Signal</th><th>A</th><th>B</th><th>B − A</th><th /></tr>
+                <tr>
+                  <th>{grouped ? `Signal / ${set.familyName ?? "run"}` : "Signal"}</th>
+                  {showA && <th><span className="cur" title="Cursor 1: click the plot">1</span></th>}
+                  {hasB && <th><span className="cur two" title="Cursor 2: Shift + click the plot">2</span></th>}
+                  {hasB && <th title="Cursor 2 minus cursor 1">Δ <small>2 − 1</small></th>}
+                  <th />
+                </tr>
               </thead>
               <tbody>
                 {rows.map((c) => {
@@ -1098,81 +1105,104 @@ export function Waveforms() {
                     if (target.device) highlightDevice(target.device);
                     else if (target.net) highlightNet(target.net);
                   };
+                  const probe = {
+                    title: "Hover or click to highlight this net/device on Schematic and Layout",
+                    onMouseEnter: () => probeRow(false),
+                    onMouseLeave: () => {
+                      if (!pinnedTraceRef.current) clearHighlight();
+                    },
+                    onClick: () => probeRow(true),
+                  };
+                  const remove = removable && first && traces[c.signal] && <button className="x" title="Remove from plot" onClick={(e) => { e.stopPropagation(); actions.toggleTrace(traces[c.signal]); }}>×</button>;
+                  // A swept signal is named once, with one line per run beneath it.
                   return (
-                    <tr
-                      key={c.key}
-                      style={{ cursor: "pointer" }}
-                      title="Hover or click to highlight this net/device on Schematic and Layout"
-                      onMouseEnter={() => probeRow(false)}
-                      onMouseLeave={() => {
-                        if (!pinnedTraceRef.current) clearHighlight();
-                      }}
-                      onClick={() => probeRow(true)}
-                    >
-                      <td><span className="chip" style={{ background: colour(c) }} />{rowName(c)}</td>
-                      <td>{fmtValue(a, c.unit, 5)}</td>
-                      <td>{fmtValue(b, c.unit, 5)}</td>
-                      <td>{a !== null && b !== null ? fmtValue(b - a, c.unit, 5) : "–"}</td>
-                      <td>{removable && first && traces[c.signal] && <button className="x" title="Remove from plot" onClick={(e) => { e.stopPropagation(); actions.toggleTrace(traces[c.signal]); }}>×</button>}</td>
-                    </tr>
+                    <Fragment key={c.key}>
+                      {grouped && first && <tr className="sig-row" {...probe}><td colSpan={nameSpan}>{c.label}</td><td>{remove}</td></tr>}
+                      <tr className={grouped ? "run-row" : ""} {...probe}>
+                        <td><span className="chip" style={{ background: colour(c) }} />{grouped ? c.familyLabel : c.label}</td>
+                        {showA && <td>{fmtValue(a, c.unit, 5)}</td>}
+                        {hasB && <td>{fmtValue(b, c.unit, 5)}</td>}
+                        {hasB && <td>{a !== null && b !== null ? fmtValue(b - a, c.unit, 5) : "–"}</td>}
+                        <td>{!grouped && remove}</td>
+                      </tr>
+                    </Fragment>
                   );
                 })}
-                <tr className="time-row">
-                  <td>{xAxisName}</td>
-                  <td>{cursors.a !== null ? xText(cursors.a) : "click"}</td>
-                  <td>{cursors.b !== null ? xText(cursors.b) : "Shift + click"}</td>
-                  <td>{dx !== null ? fmtValue(dx, xUnit, 6) : "–"}</td>
-                  <td />
-                </tr>
+                {showA && (
+                  <tr className="time-row">
+                    <td>{xAxisName}</td>
+                    <td>{cursors.a !== null ? xText(cursors.a, 5) : "–"}</td>
+                    {hasB && <td>{xText(cursors.b!, 5)}</td>}
+                    {hasB && <td>{dx !== null ? fmtValue(dx, xUnit, 5) : "–"}</td>}
+                    <td />
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
         )}
         {mode !== "smith" && curves.length > rows.length && <p className="muted small">Showing {rows.length} of {curves.length} curves in this table.</p>}
         {mode === "default" && set.kind === "tran" && dx !== null && dx !== 0 && <div className="cursor-read"><span>1/Δt</span>{fmtValue(1 / Math.abs(dx), "Hz", 6)}</div>}
-        {mode !== "smith" && xLog && cursors.a !== null && cursors.b !== null && cursors.a !== cursors.b && <div className="cursor-read"><span>B/A</span>{`${Number((10 ** (cursors.b - cursors.a)).toPrecision(5))} × (${Number((cursors.b - cursors.a).toFixed(3))} decades)`}</div>}
-        {mode !== "smith" && curves.length === 0 && <p className="muted small">Double-click a wire in the drawing to plot it, or pick a signal below.</p>}
-        {addable.length > 0 && (
-          <select className="add-signal" value="" onChange={(e) => e.target.value && actions.toggleTrace(e.target.value)} aria-label="Add signal">
-            <option value="">+ Add signal…</option>
-            {addable.map((v) => <option key={v.trace} value={v.trace}>{v.label}</option>)}
-          </select>
-        )}
-        {set.kind !== "noise" && set.kind !== "stb" && (
-          <>
-            <div className="wave-calc">
-              <input
-                value={calcExpr}
-                spellCheck={false}
-                placeholder="fx: outp - outn, deriv(out), v(vdd)*-i(vsupply_core)"
-                aria-label="Waveform calculator expression"
-                onChange={(e) => (setCalcExpr(e.target.value), setCalcErr(null))}
-                onKeyDown={(e) => e.key === "Enter" && submitCalc()}
-              />
-              <button className="ghost small" onClick={submitCalc}>Plot</button>
-            </div>
-            {calcErr && <p className="wave-calc-err">{calcErr}</p>}
-          </>
-        )}
-        {families > 1 && (
+        {mode !== "smith" && xLog && cursors.a !== null && cursors.b !== null && cursors.a !== cursors.b && <div className="cursor-read"><span>2 ÷ 1</span>{`${Number((10 ** (cursors.b - cursors.a)).toPrecision(5))} × (${Number((cursors.b - cursors.a).toFixed(3))} decades)`}</div>}
+        {mode !== "smith" && curves.length === 0 && <p className="wave-none">Nothing plotted yet. Double-click a wire in the drawing{addable.length > 0 ? ", or add a signal above" : ""}.</p>}
+        {mode !== "smith" && curves.length > 0 && !hasB && <p className="wave-tip">{showA ? "Shift + click the plot for a second cursor and the difference." : "Click the plot to read values at a cursor."}</p>}
+        {families > 1 && curves.length > 0 && (!grouped || families > MAX_LEGEND || curves.length > rows.length) && (
           <div className="wave-legend">
             <b>{set.familyName ?? "Runs"}</b>
             {families <= MAX_LEGEND ? set.families.map((f, k) => <span key={k}><i style={{ background: familyColor(k, families) }} />{f.label}</span>) : <span>{families} curves per signal, drawn in the signal's colour</span>}
           </div>
+        )}
+        {set.kind !== "noise" && set.kind !== "stb" && (calcOpen || calcExpr.trim() !== "" || calcErr) && (
+          <>
+            <label className="wave-calc" title={"Plot a calculated signal. Press Enter to add it.\nExamples: outp - outn · deriv(out) · v(vdd)*-i(vsupply_core)"}>
+              <span>fx</span>
+              <input
+                value={calcExpr}
+                spellCheck={false}
+                placeholder="outp - outn, then Enter"
+                autoFocus
+                aria-label="Waveform calculator expression"
+                onChange={(e) => (setCalcExpr(e.target.value), setCalcErr(null))}
+                onKeyDown={(e) => e.key === "Enter" && submitCalc()}
+              />
+              {calcExpr.trim() && <button className="ghost small" onClick={submitCalc}>Plot</button>}
+            </label>
+            {calcErr && <p className="wave-calc-err">{calcErr}</p>}
+          </>
         )}
         {table && (
           <>
             <div className="meas-head">
               <b>Measurements</b>
               <span>{table.scope}</span>
+              <span className="wave-grow" />
+              {(hiddenRows.length > 0 || (measDefault && meas[measKey])) && (
+                <Dropdown className="ghost wave-choice add-meas" title="Add a measurement" align="right" button={addButton}>
+                  {(close) => (
+                    <>
+                      {hiddenRows.map((r) => <button key={r.name} role="menuitem" title={r.tip} onClick={() => (close(), chooseMeas(r.name))}>{r.name}</button>)}
+                      {hiddenRows.length > 0 && (hiddenRows.length > 1 || (measDefault && meas[measKey])) && <hr />}
+                      {hiddenRows.length > 1 && <button role="menuitem" onClick={() => (close(), chooseMeas("*"))}>All measurements</button>}
+                      {measDefault && meas[measKey] && <button role="menuitem" onClick={() => (close(), chooseMeas("-"))}>Back to the short list</button>}
+                    </>
+                  )}
+                </Dropdown>
+              )}
             </div>
             <div className="trace-scroll">
               <table className="trace-table meas">
                 <thead>
-                  <tr><th />{table.columns.map((col) => <th key={col.curve.key} style={{ color: colour(col.curve) }}>{col.label}</th>)}</tr>
+                  {grouped && table.columns.every((col) => !!col.curve.familyLabel) ? (
+                    <>
+                      <tr className="col-groups"><th />{colGroups(table.columns).map((g, i) => <th key={i} colSpan={g.n}>{g.name}</th>)}</tr>
+                      <tr><th />{table.columns.map((col) => <th key={col.curve.key} style={{ color: colour(col.curve) }}>{col.curve.familyLabel}</th>)}</tr>
+                    </>
+                  ) : (
+                    <tr><th />{table.columns.map((col) => <th key={col.curve.key} style={{ color: colour(col.curve) }}>{col.label}</th>)}</tr>
+                  )}
                 </thead>
                 <tbody>
-                  {table.rows.map((r) => (
+                  {visRows.map((r) => (
                     <tr key={r.name} title={`${r.tip ? `${r.tip}\n` : ""}Click a figure to save it as a measurement`}><td>{r.name}</td>{r.cells.map((cell, i) => <td key={i} className="savable" onClick={() => saveFromViewer({ kind: set.kind, row: r.name, variable: shownVariables(set, traces)[table.columns[i].curve.signal], ...(both ? { from: real(m0), to: real(m1) } : {}) })}>{cell}</td>)}</tr>
                   ))}
                 </tbody>
@@ -1189,58 +1219,109 @@ export function Waveforms() {
             )}
           </>
         )}
-        <div className="wave-tools">
-          <button className="ghost" onClick={exportPng}>Export PNG</button>
-          <button className="ghost" onClick={exportCsv}>Export CSV</button>
-        </div>
-        <p className="muted small">{mode === "smith" ? "Hover over a trace to read impedance (Z), return loss and VSWR · circle = start freq, square = stop freq" : "Drag to zoom · wheel zooms · Shift + wheel pans · drag a cursor to move it"}</p>
-        {running && <RunStatus compact />}
-        {wanted.length > 0 && <p className="muted small">Reading {wanted.length === 1 ? "the signal" : `${wanted.length} signals`}…</p>}
-        {sim.partial && !running && <p className="stale">{sets.length && sim.sweep ? "Stopped early: only the runs that had finished are shown." : "Stopped early: the results end where the simulation was stopped."}</p>}
-        {sim.stale && !running && <p className="stale">The drawing changed. Simulate again to update.</p>}
+        <p className="wave-foot">{mode === "smith" ? "Hover over a trace to read impedance (Z), return loss and VSWR · circle = start freq, square = stop freq" : "Drag to zoom · wheel zooms · Shift + wheel pans · drag a cursor to move it"}</p>
       </div>
-      <canvas
-        ref={canvasRef}
-        className="wave-canvas"
-        onPointerDown={(e) => {
-          if (e.button !== 0 || mode === "smith") return;
-          drag.current = { x: e.clientX, t: xAt(e.clientX), moved: false, cursor: e.shiftKey ? null : cursorNear(e.clientX) };
-          e.currentTarget.setPointerCapture(e.pointerId);
-        }}
-        onPointerMove={(e) => {
-          if (mode === "smith") {
-            const r = e.currentTarget.getBoundingClientRect();
-            setSmithPtr({ x: e.clientX - r.left, y: e.clientY - r.top });
-            e.currentTarget.style.cursor = "crosshair";
-            return;
-          }
-          const f = fracAt(e.clientX);
-          const d = drag.current;
-          e.currentTarget.style.cursor = d?.cursor || (!d && cursorNear(e.clientX)) ? "ew-resize" : "crosshair";
-          setHover(f < 0 || f > 1 ? null : { x: xAt(e.clientX) });
-          if (!d) return;
-          if (Math.abs(e.clientX - d.x) > 3) d.moved = true;
-          if (!d.moved) return;
-          const t = xAt(e.clientX);
-          if (d.cursor) setCursors((c) => ({ ...c, [d.cursor!]: t }));
-          else setBand([d.t, t]);
-        }}
-        onPointerUp={(e) => {
-          if (mode === "smith") return;
-          const d = drag.current;
-          drag.current = null;
-          setBand(null);
-          if (!d) return;
-          const t = xAt(e.clientX);
-          if (!d.moved) setCursors((c) => (e.shiftKey ? { ...c, b: t } : { ...c, a: t }));
-          else if (!d.cursor && t !== d.t) setRange(clampRange(Math.min(d.t, t), Math.max(d.t, t)));
-        }}
-        onPointerLeave={() => {
-          setHover(null);
-          setSmithPtr(null);
-        }}
-        onDoubleClick={() => mode !== "smith" && setRange(null)}
-      />
+      <div className="wave-main">
+        <div className="wave-bar wave-toolbar">
+          {sets.length > 1 ? (
+            <div className="seg wave-views" role="tablist" aria-label="Analysis">
+              {sets.map((s) => (
+                <button key={s.kind} role="tab" aria-selected={s === set} className={s === set ? "on" : ""} onClick={() => setView(s.kind)}>{RESULT_LABEL[s.kind]}</button>
+              ))}
+            </div>
+          ) : (
+            <b className="wave-title">{RESULT_LABEL[set.kind]}</b>
+          )}
+          {modeButtons.length > 0 && (
+            <>
+              <span className="wave-label">View</span>
+              <div className="seg" role="tablist" aria-label="Plot mode">
+                {modeButtons.map(([id, label]) => (
+                  <button key={id} role="tab" aria-selected={mode === id} className={mode === id ? "on" : ""} onClick={() => setPlotMode(id)}>{label}</button>
+                ))}
+              </div>
+            </>
+          )}
+          {mode === "fft" && (
+            <div className="wave-subtools">
+              <span className="muted">Window</span>
+              <Choice<WindowKind> label="FFT window" value={fftWin} onChange={setFftWin} options={[{ value: "hann", label: "Hann" }, { value: "blackman-harris", label: "Blackman-Harris" }, { value: "rect", label: "Rectangular" }]} />
+            </div>
+          )}
+          {mode === "eye" && (
+            <div className="wave-subtools">
+              <span className="muted">Period</span>
+              <input value={eyePeriod} onChange={(e) => setEyePeriod(e.target.value)} aria-label="Eye period" title="Unit interval period, e.g. 10n or 1n" />
+              <span className="muted">({eng(parsedEyePeriod, "s")})</span>
+              <Choice label="Eye UI count" value={eyeUi} onChange={setEyeUi} options={[{ value: 1, label: "1 UI" }, { value: 2, label: "2 UI" }]} />
+            </div>
+          )}
+          {mode === "xy" && (
+            <div className="wave-subtools">
+              <span className="muted">X axis</span>
+              <Choice label="XY X-axis signal" value={effectiveXyVar} onChange={setXyVar} options={set.variables.filter((v) => v.startsWith("v(") || v.startsWith("i(") || v.startsWith("@")).map((v) => ({ value: v, label: variableLabel(v) }))} />
+            </div>
+          )}
+          <span className="wave-grow" />
+          {mode !== "smith" && (
+            <>
+              {canOverlay && <button className={`ghost${stacked ? "" : " on"}`} onClick={() => setStacked(!stacked)} aria-pressed={!stacked} title="Draw every signal on one axis instead of one lane each">Overlay</button>}
+              <button className={`ghost${points ? " on" : ""}`} onClick={() => setPoints(!points)} aria-pressed={points} title="Mark every point the simulator calculated">Points</button>
+              <button className="ghost" onClick={() => setRange(null)} disabled={!range} title="Show the whole simulation (or double-click the plot)">Fit</button>
+            </>
+          )}
+          <Dropdown className="ghost wave-icon" title="Export this plot" align="right" button={<Icon name="export" size={15} />}>
+            {(close) => (
+              <>
+                <button role="menuitem" onClick={() => (close(), void exportPng())}>Picture (PNG)</button>
+                <button role="menuitem" disabled={!curves.length} onClick={() => (close(), void exportCsv())}>Data (CSV)</button>
+              </>
+            )}
+          </Dropdown>
+        </div>
+        <canvas
+          ref={canvasRef}
+          className="wave-canvas"
+          onPointerDown={(e) => {
+            if (e.button !== 0 || mode === "smith") return;
+            drag.current = { x: e.clientX, t: xAt(e.clientX), moved: false, cursor: e.shiftKey ? null : cursorNear(e.clientX) };
+            e.currentTarget.setPointerCapture(e.pointerId);
+          }}
+          onPointerMove={(e) => {
+            if (mode === "smith") {
+              const r = e.currentTarget.getBoundingClientRect();
+              setSmithPtr({ x: e.clientX - r.left, y: e.clientY - r.top });
+              e.currentTarget.style.cursor = "crosshair";
+              return;
+            }
+            const f = fracAt(e.clientX);
+            const d = drag.current;
+            e.currentTarget.style.cursor = d?.cursor || (!d && cursorNear(e.clientX)) ? "ew-resize" : "crosshair";
+            setHover(f < 0 || f > 1 ? null : { x: xAt(e.clientX) });
+            if (!d) return;
+            if (Math.abs(e.clientX - d.x) > 3) d.moved = true;
+            if (!d.moved) return;
+            const t = xAt(e.clientX);
+            if (d.cursor) setCursors((c) => ({ ...c, [d.cursor!]: t }));
+            else setBand([d.t, t]);
+          }}
+          onPointerUp={(e) => {
+            if (mode === "smith") return;
+            const d = drag.current;
+            drag.current = null;
+            setBand(null);
+            if (!d) return;
+            const t = xAt(e.clientX);
+            if (!d.moved) setCursors((c) => (e.shiftKey ? { ...c, b: t } : { ...c, a: t }));
+            else if (!d.cursor && t !== d.t) setRange(clampRange(Math.min(d.t, t), Math.max(d.t, t)));
+          }}
+          onPointerLeave={() => {
+            setHover(null);
+            setSmithPtr(null);
+          }}
+          onDoubleClick={() => mode !== "smith" && setRange(null)}
+        />
+      </div>
     </div>
   );
 }

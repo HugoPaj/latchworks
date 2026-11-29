@@ -2,7 +2,7 @@
 // is written beside the devices, the legend on the sheet, the section in the properties
 // panel, the region tags of the browser, and the table of every device.
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { opLabel, opUnit, type OpValues, type Region } from "../../../core/oppoint.ts";
 import { backend } from "../bridge.ts";
 import {
@@ -30,6 +30,7 @@ import { actions, derived, useApp } from "../store.ts";
 import { Dropdown } from "./Dropdown.tsx";
 import { eng } from "./format.ts";
 import { Icon } from "./Icon.tsx";
+import { Select } from "./Select.tsx";
 
 /** The operating point as it applies to the open schematic; re-renders when it changes. */
 export function useOpView(): OpView | null {
@@ -92,8 +93,14 @@ export function OpLegend() {
   const status = useOp((s) => s.status);
   const error = useOp((s) => s.error);
   const view = useOpView();
+  const [dismissed, setDismissed] = useState(false);
+  useEffect(() => {
+    if (status === "running") setDismissed(false);
+  }, [status]);
   const d = derived();
-  if (mode === "off" || !d) return null;
+  // Nothing computed and nothing going on: there is nothing to say, so the sheet stays clear.
+  // The ribbon and F6 compute it. Once shown, it can be put away until the next run.
+  if (mode === "off" || !d || (!view && status !== "running" && !error) || (dismissed && !view?.stale && status !== "running")) return null;
   const corners = d.env.pdk.simulator.ngspice.corners;
   const hasMos = !!view?.all.some((o) => o.region);
   const inBlock = view && view.prefix !== "";
@@ -103,6 +110,7 @@ export function OpLegend() {
         <b>Operating point</b>
         {view && <span className="muted">{cornerText(view, corners)}</span>}
         <button className="link" disabled={status === "running"} onClick={() => void opActions.run()}>{status === "running" ? "Computing…" : view ? "Update" : "Compute"}</button>
+        <button className="x" title="Hide until the next run" aria-label="Hide the operating-point legend" onClick={() => setDismissed(true)}>×</button>
       </div>
       {hasMos && (
         <div className="op-regions">
@@ -116,9 +124,9 @@ export function OpLegend() {
         <p className="op-note">
           From the run of <b>{view.rootName}</b>, where this schematic is block{" "}
           {view.prefixes.length > 1 ? (
-            <select value={view.prefix} aria-label="Which use of this block" onChange={(e) => opActions.pickInstance(cellId, e.target.value)}>
+            <Select value={view.prefix} aria-label="Which use of this block" onChange={(e) => opActions.pickInstance(cellId, e.target.value)}>
               {view.prefixes.map((p) => <option key={p} value={p}>{p.slice(0, -1)}</option>)}
-            </select>
+            </Select>
           ) : (
             <b>{view.prefix.slice(0, -1)}</b>
           )}
@@ -232,19 +240,24 @@ export function OpTable() {
         <div className="seg" role="tablist" aria-label="Kind of device">
           {groups.map((g) => (
             <button key={g} role="tab" aria-selected={g === shown} className={g === shown ? "on" : ""} onClick={() => setGroup(g)}>
-              {OP_GROUP_LABEL[g]} <span className="muted">{view.all.filter((o) => opGroup(o.kind) === g).length}</span>
+              {OP_GROUP_LABEL[g]}<span className="op-count">{view.all.filter((o) => opGroup(o.kind) === g).length}</span>
             </button>
           ))}
         </div>
         <input className="op-filter" type="search" placeholder="Filter by name, type or region" value={filter} onChange={(e) => setFilter(e.target.value)} aria-label="Filter devices" />
-        <span className="muted small">
+        <span className="spacer" />
+        <span className="op-where" title="The run and the corner these values come from">
           {view.rootName} · {cornerText(view, d.env.pdk.simulator.ngspice.corners)}
         </span>
-        {view.stale && <span className="stale-note">Out of date: the drawing or the corner changed since these values were computed.</span>}
-        <span className="spacer" />
-        <button className="ghost" disabled={status === "running"} onClick={() => void opActions.run()}>{status === "running" ? "Computing…" : "Update"}</button>
-        <button className="ghost" onClick={() => void exportCsv()} title="Save this table as CSV, in base units">Export CSV</button>
+        {!view.stale && <button className="ghost" disabled={status === "running"} onClick={() => void opActions.run()}>{status === "running" ? "Computing…" : "Update"}</button>}
+        <button className="ghost with-ico" onClick={() => void exportCsv()} title="Save this table as CSV, in base units"><Icon name="export" size={14} />Export CSV</button>
       </div>
+      {view.stale && (
+        <div className="op-stale stale-note" role="status">
+          <span><b>Out of date.</b> The drawing or the corner changed since these values were computed.</span>
+          <button className="ghost" disabled={status === "running"} onClick={() => void opActions.run()}>{status === "running" ? "Computing…" : "Update"}</button>
+        </div>
+      )}
       <div className="op-table-scroll">
         <table className="op-table">
           <thead>
@@ -271,7 +284,7 @@ export function OpTable() {
                   {shown === "mos" && <td>{o.region && <RegionTag region={o.region} />}</td>}
                   {columns.map((k) => {
                     const v = o.values.find(([key]) => key === k);
-                    return <td key={k} className="num" title={v ? opValueText(k, v[1], o.units, 6) : "Not reported by this device's model"}>{v ? eng(v[1], "") : <span className="muted">–</span>}</td>;
+                    return <td key={k} className="num" title={v ? opValueText(k, v[1], o.units, 6) : "Not reported by this device's model"}>{v ? <span className={v[1] === 0 ? "zero" : ""}>{eng(v[1], "")}</span> : <span className="zero">–</span>}</td>;
                   })}
                 </tr>
               );

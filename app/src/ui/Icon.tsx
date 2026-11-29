@@ -58,8 +58,8 @@ const TOOL = {
   selectAll: "M4 8V4h4M10 4h4M16 4h4v4M20 10v4M20 16v4h-4M14 20h-4M8 20H4v-4M4 14v-4",
   undoBig: "M9 5 4 10l5 5M4 10h10a5 5 0 0 1 0 10h-3",
   redoBig: "m15 5 5 5-5 5M20 10H10a5 5 0 0 0 0 10h3",
-  run: "M7 4v16l13-8z",
-  halt: "M6 6h12v12H6z",
+  run: "M7.5 5.6v12.8a1 1 0 0 0 1.5.86l10.4-6.4a1 1 0 0 0 0-1.72L9 4.74a1 1 0 0 0-1.5.86z",
+  halt: "M7.5 6h9A1.5 1.5 0 0 1 18 7.5v9a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 16.5v-9A1.5 1.5 0 0 1 7.5 6z",
   live: "M13 2 4 14h7l-1 8 9-12h-7z",
   probe: "M12 2v5M12 17v5M2 12h5M17 12h5M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z",
   setup: "M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1M15 4v4M9 10v4M17 16v4",
@@ -90,6 +90,16 @@ const TOOL = {
   grid: "M4 4h16v16H4zM9.3 4v16M14.7 4v16M4 9.3h16M4 14.7h16",
   panelLeft: "M4 5h16v14H4zM9 5v14",
   panelBottom: "M4 5h16v14H4zM4 14h16",
+  split: "M4 5h16v14H4zM12 5v14",
+  maximize: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5",
+  generate: "M3 5h7v7H3zM14 12h7v7h-7zM10 8.5h4.5V12M6.5 12v4.5H14",
+  move: "M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3",
+  ruler: "M3 16 16 3l5 5L8 21zM7.5 11.5l2 2M10.5 8.5l2 2M13.5 5.5l2 2",
+  layers: "M12 3l9 5-9 5-9-5zM3 12.5l9 5 9-5M3 16.5l9 5 9-5",
+  ratsnest: "M5 6a1.5 1.5 0 1 0 .01 0M19 9a1.5 1.5 0 1 0 .01 0M9 19a1.5 1.5 0 1 0 .01 0M6.3 7l11.2 1.8M5.8 7.4l2.6 10.2M18 10.2l-7.8 7.6",
+  drc: "M12 3l8 3v6c0 5-3.6 8-8 9-4.4-1-8-4-8-9V6zM8.5 12l2.5 2.5 4.5-5",
+  pex: "M2 12h4l2-5 3 10 3-10 3 10 2-5h3",
+  restore: "M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5",
   theme: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 3v18M12 7l5 5-5 5",
   export: "M12 15V4M8 8l4-4 4 4M5 14v6h14v-6",
   image: "M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15 9h.01",
@@ -108,7 +118,7 @@ const TOOL = {
 
 export type IconName = keyof typeof SMALL | keyof typeof TOOL;
 
-const FILLED: IconName[] = ["play", "run", "stop", "halt"];
+const FILLED: IconName[] = ["play", "stop"];
 
 export function Icon({ name, size }: { name: IconName; size?: number }) {
   const small = name in SMALL;
@@ -116,7 +126,7 @@ export function Icon({ name, size }: { name: IconName; size?: number }) {
   const box = small ? 16 : 24;
   const px = size ?? box;
   return (
-    <svg className="ico" width={px} height={px} viewBox={`0 0 ${box} ${box}`} fill={FILLED.includes(name) ? "currentColor" : "none"} stroke="currentColor" strokeWidth={name === "more" ? 2.2 : small ? 1.5 : 1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg className="ico" width={px} height={px} viewBox={`0 0 ${box} ${box}`} fill={FILLED.includes(name) ? "currentColor" : "none"} stroke="currentColor" strokeWidth={name === "more" ? 2 : 1.3} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d={d} />
     </svg>
   );

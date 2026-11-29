@@ -131,7 +131,7 @@ export function Tutorial() {
         <div className="tut-done">
           <h4>It works.</h4>
           <p>The plot shows the output going low whenever the input goes high: that is an inverter. Click the plot to place a cursor and read values.</p>
-          <p className="muted small">Next: select the PMOS, change its width in the Properties panel and simulate again, or turn on <b>Live</b> to see the plot update as you edit.</p>
+          <p className="muted small">Next: double-click the PMOS (or select it and press <kbd>Q</kbd>), change its width in the Properties panel and simulate again, or turn on <b>Live</b> to see the plot update as you edit.</p>
           <button className="primary" onClick={() => useApp.setState({ tutorial: false })}>Finish</button>
         </div>
       ) : (

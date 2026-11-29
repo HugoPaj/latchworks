@@ -19,6 +19,7 @@ import { backend } from "../bridge.ts";
 import { updatePart } from "../model/edit.ts";
 import { actions, derived, useApp } from "../store.ts";
 import { eng } from "./format.ts";
+import { Select } from "./Select.tsx";
 
 const REGION_LABEL = { weak: "weak inversion", moderate: "moderate inversion", strong: "strong inversion" } as const;
 
@@ -245,11 +246,11 @@ export function GmidAssistantBody(props: { onClose?: () => void } = {}) {
         <label className="field">
           <span className="field-label">Transistor</span>
           <span className="field-input">
-            <select value={dev.id} onChange={(e) => setDeviceId(e.target.value)}>
+            <Select value={dev.id} onChange={(e) => setDeviceId(e.target.value)}>
               {devices.map((x) => (
                 <option key={x.id} value={x.id}>{x.label} ({x.kind.toUpperCase()})</option>
               ))}
-            </select>
+            </Select>
           </span>
         </label>
         <label className="field">

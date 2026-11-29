@@ -1,7 +1,7 @@
 // Main screen: title row, ribbon, browser, the sheet with its floating panels, and the
 // results dock (checks and waveforms).
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect } from "react";
 import { SchematicCanvas } from "../canvas/SchematicCanvas.tsx";
 import { command, installShortcuts } from "../shortcuts.ts";
 import { actions, useApp } from "../store.ts";
@@ -23,6 +23,8 @@ import { Tutorial } from "../ui/Tutorial.tsx";
 import { Compare } from "../ui/Compare.tsx";
 import { Specs, SpecsTab } from "../ui/Specs.tsx";
 import { Waveforms } from "../ui/Waveforms.tsx";
+import { panelActions, useDrag, usePanels } from "../ui/panels.ts";
+import { MaxButton } from "../ui/MaxButton.tsx";
 
 const TOOL_HINT: Record<string, string> = {
   wire: "Wire: click to start, click to add corners, click a pin or wire to finish. Esc to stop.",
@@ -55,13 +57,15 @@ function ViewBar() {
       {item("grid", grid)}
       <span className="tb-sep" />
       <button
-        className={`ghost small${splitLayout ? " on" : ""}`}
-        title="Toggle side-by-side Schematic + Layout split view for Virtuoso XL cross-probing"
+        className={`icon${splitLayout ? " on" : ""}`}
+        title="Split layout: schematic and layout side by side, cross-probed"
+        aria-label="Split layout"
         aria-pressed={splitLayout}
         onClick={() => toggleSplitLayout()}
       >
-        Split Layout
+        <Icon name="split" size={17} />
       </button>
+      <MaxButton id="sheet" label="drawing" size={17} />
     </div>
   );
 }
@@ -79,8 +83,12 @@ export function Editor() {
   const cellId = useApp((s) => s.cellId);
   const splitLayout = useCrossProbe().splitLayout;
   const issues = useIssues();
-  const [height, setHeight] = useState(270);
-  const drag = useRef<{ y: number; h: number } | null>(null);
+  const height = usePanels((s) => s.resultsHeight);
+  const browserWidth = usePanels((s) => s.browserWidth);
+  const max = usePanels((s) => s.max);
+  const hints = usePanels((s) => s.hints);
+  const dragResults = useDrag("y", () => usePanels.getState().resultsHeight, panelActions.setResultsHeight, true);
+  const dragBrowser = useDrag("x", () => usePanels.getState().browserWidth, panelActions.setBrowserWidth);
   useEffect(() => installShortcuts(), []);
   useEffect(() => {
     if (workspace === "layout" || splitLayout) layoutActions.syncFromSchematic();
@@ -129,8 +137,9 @@ export function Editor() {
           <DigitalWorkspace onBack={() => actions.setWorkspace("schematic")} />
         </div>
       ) : (
-      <div className="work">
+      <div className={`work${max ? ` max-${max}` : ""}`} style={{ ["--browser-w" as string]: `${browserWidth}px` }}>
         {browserOpen && <Browser />}
+        {browserOpen && !max && <div className="splitter splitter-x" role="separator" aria-orientation="vertical" aria-label="Resize the browser" {...dragBrowser} onDoubleClick={() => panelActions.setBrowserWidth(248)} />}
         <main className="center">
           <div className={splitLayout ? "split-panes" : "sheet-wrap card"} style={splitLayout ? undefined : { flex: 1 }}>
             <div className={splitLayout ? "sheet-wrap card split-pane" : "sheet-wrap"} style={splitLayout ? undefined : { position: "absolute", inset: 0 }}>
@@ -150,7 +159,7 @@ export function Editor() {
                   <button className="ghost small" onClick={() => actions.ascendHierarchy()}>↑ Ascend</button>
                 </div>
               )}
-              {TOOL_HINT[tool.type] && <div className="tool-hint">{TOOL_HINT[tool.type]}</div>}
+              {(hints || tutorial) && TOOL_HINT[tool.type] && <div className="tool-hint">{TOOL_HINT[tool.type]}</div>}
               {tutorial && <Tutorial />}
               <Properties />
               <OpLegend />
@@ -162,33 +171,30 @@ export function Editor() {
               </div>
             )}
           </div>
-          <div className="bottom card" style={{ height: bottomOpen ? height : 36 }}>
+          {bottomOpen && !max && <div className="splitter splitter-y" role="separator" aria-orientation="horizontal" aria-label="Resize the results" {...dragResults} onDoubleClick={() => panelActions.setResultsHeight(270)} />}
+          <div className="bottom card" style={{ height: max === "results" ? undefined : bottomOpen ? height : 40 }}>
             <div
               className="bottom-bar"
-              onPointerDown={(e) => {
-                if ((e.target as HTMLElement).closest("button")) return;
-                drag.current = { y: e.clientY, h: height };
-                e.currentTarget.setPointerCapture(e.pointerId);
-              }}
-              onPointerMove={(e) => drag.current && setHeight(Math.max(120, Math.min(window.innerHeight - 320, drag.current.h + drag.current.y - e.clientY)))}
-              onPointerUp={() => (drag.current = null)}
+              {...(max ? {} : dragResults)}
+              onDoubleClick={(e) => !(e.target as HTMLElement).closest("button") && (useApp.setState({ bottomOpen: true }), panelActions.toggleMax("results"))}
             >
-              <button className={`btab${bottomTab === "waves" && bottomOpen ? " on" : ""}`} onClick={() => useApp.setState({ bottomTab: "waves", bottomOpen: true })}>
-                <Icon name="waves" size={15} /> Waveforms
+              <button className={`btab${bottomTab === "waves" && bottomOpen ? " on" : ""}`} title="Waveforms" onClick={() => useApp.setState({ bottomTab: "waves", bottomOpen: true })}>
+                <Icon name="waves" size={15} /><span className="btab-label">Waveforms</span>
                 {simStatus === "error" && <span className="count error">!</span>}
               </button>
-              <button className={`btab${bottomTab === "checks" && bottomOpen ? " on" : ""}`} onClick={() => useApp.setState({ bottomTab: "checks", bottomOpen: true })}>
-                <Icon name="checks" size={15} /> Checks
+              <button className={`btab${bottomTab === "checks" && bottomOpen ? " on" : ""}`} title="Checks" onClick={() => useApp.setState({ bottomTab: "checks", bottomOpen: true })}>
+                <Icon name="checks" size={15} /><span className="btab-label">Checks</span>
                 {errors > 0 && <span className="count error">{errors}</span>}
                 {warnings > 0 && <span className="count warn">{warnings}</span>}
                 {issues.length === 0 && <span className="count ok"><Icon name="check" size={11} /></span>}
               </button>
-              <button className={`btab${bottomTab === "op" && bottomOpen ? " on" : ""}`} onClick={() => useApp.setState({ bottomTab: "op", bottomOpen: true })}>
-                <Icon name="opPoint" size={15} /> Operating point
+              <button className={`btab${bottomTab === "op" && bottomOpen ? " on" : ""}`} title="Operating point" onClick={() => useApp.setState({ bottomTab: "op", bottomOpen: true })}>
+                <Icon name="opPoint" size={15} /><span className="btab-label">Operating point</span>
               </button>
               <SpecsTab on={bottomTab === "specs" && bottomOpen} />
               <span className="spacer" />
-              <button className="icon small" title={bottomOpen ? "Hide results (B)" : "Show results (B)"} onClick={() => useApp.setState({ bottomOpen: !bottomOpen })}><Icon name={bottomOpen ? "down" : "up"} size={13} /></button>
+              {bottomOpen && <MaxButton id="results" label="results" small />}
+              {max !== "results" && <button className="icon small" title={bottomOpen ? "Hide results (B)" : "Show results (B)"} onClick={() => useApp.setState({ bottomOpen: !bottomOpen })}><Icon name={bottomOpen ? "down" : "up"} size={13} /></button>}
             </div>
             {bottomOpen && <div className="bottom-body">{bottomTab === "checks" ? <Checks /> : bottomTab === "op" ? <OpTable /> : bottomTab === "specs" ? <Specs /> : <Waveforms />}</div>}
           </div>

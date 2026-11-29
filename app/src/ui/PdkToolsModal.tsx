@@ -7,6 +7,7 @@ import { COMMUNITY_PDK_PRESETS, migrateProjectPdk, presetJson, validateCustomPdk
 import type { Pdk } from "../../../core/pdk.ts";
 import { backend } from "../bridge.ts";
 import { actions, pdkOf, useApp } from "../store.ts";
+import { Select } from "./Select.tsx";
 
 type Tab = "migrate" | "custom";
 
@@ -63,11 +64,11 @@ function MigrateTab(props: { close: () => void }) {
         <label className="field">
           <span className="field-label">To</span>
           <span className="field-input">
-            <select value={target!.pdk.id} onChange={(e) => setToId(e.target.value)}>
+            <Select value={target!.pdk.id} onChange={(e) => setToId(e.target.value)}>
               {targets.map((t) => (
                 <option key={t.pdk.id} value={t.pdk.id}>{t.pdk.manifest.name} ({t.pdk.manifest.node}){t.installed ? "" : " — models not installed"}</option>
               ))}
-            </select>
+            </Select>
           </span>
         </label>
       </div>

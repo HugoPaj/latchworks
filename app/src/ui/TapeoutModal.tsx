@@ -28,6 +28,7 @@ import { cellPorts } from "../model/symbols.ts";
 import type { Cell } from "../model/types.ts";
 import { useSpecs } from "../specs-run.ts";
 import { actions, currentCell, derived, pdkOf, simResults, useApp } from "../store.ts";
+import { Select } from "./Select.tsx";
 
 type Tab = "bundle" | "macro" | "touchstone";
 
@@ -215,11 +216,11 @@ function BundleTab() {
         <label className="field">
           <span className="field-label">Shuttle</span>
           <span className="field-input">
-            <select value={shuttle} onChange={(e) => (setShuttle(e.target.value), setResult(null))}>
+            <Select value={shuttle} onChange={(e) => (setShuttle(e.target.value), setResult(null))}>
               {SHUTTLES.map((s) => (
                 <option key={s.id} value={s.id}>{s.label}</option>
               ))}
-            </select>
+            </Select>
           </span>
         </label>
         <label className="field">

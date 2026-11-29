@@ -1,7 +1,6 @@
 // Simulation settings: one tab per analysis, each with only the inputs that analysis needs.
 
-import { useEffect, useState } from "react";
-import { backend, type SimulatorInfo } from "../bridge.ts";
+import { useEffect, useRef, useState } from "react";
 import {
   defaultAc,
   defaultDc,
@@ -10,54 +9,22 @@ import {
   defaultSp,
   defaultStb,
   defaultSweep,
-  dcPoints,
   enabledAnalyses,
   probeChoices,
   setupOpen,
-  simEngine,
   simProblems,
   sourceChoices,
   sweepChoices,
-  sweepValues,
   type AnalysisId,
-  type SimulatorId,
 } from "../model/analyses.ts";
 import { cellDesignVars } from "../model/circuit.ts";
 import type { DcRange, FrequencyRange, SimOptionSettings, SimSettings } from "../model/types.ts";
 import { actions, derived, useApp } from "../store.ts";
 import { NumberField, SelectField } from "./Fields.tsx";
+import { Icon } from "./Icon.tsx";
 import { eng, parseEng } from "./format.ts";
 import "./analyses.css";
-
-const FALLBACK_SIMULATORS: SimulatorInfo[] = [
-  {
-    id: "ngspice",
-    label: "ngspice",
-    description: "Bundled open-source SPICE engine with OSDI Verilog-A models.",
-    capabilities: { harmonicBalance: false, multiCore: false, osdi: true, sparam: true, noise: true },
-    available: true,
-  },
-  {
-    id: "xyce",
-    label: "Xyce",
-    description: "Sandia parallel SPICE engine with Harmonic Balance (.hb) support.",
-    capabilities: { harmonicBalance: true, multiCore: true, osdi: false, sparam: true, noise: true },
-    available: false,
-  },
-  {
-    id: "vacask",
-    label: "VACASK",
-    description: "Verilog-A-native SPICE engine with OSDI models and multi-threading.",
-    capabilities: { harmonicBalance: false, multiCore: true, osdi: true, sparam: false, noise: true },
-    available: false,
-  },
-];
-
-const ENGINE_SHORT_LABEL: Record<SimulatorId, string> = {
-  ngspice: "ngspice",
-  xyce: "Xyce",
-  vacask: "VACASK",
-};
+import { Select } from "./Select.tsx";
 
 type Tab = AnalysisId | "sweep" | "mc" | "vars" | "options";
 
@@ -71,8 +38,8 @@ const TABS: { id: Tab; label: string; about: string; group: string }[] = [
   { id: "sp", label: "S-parameters", about: "RF scattering parameters (S11, S21, Smith chart, Rollett K) and optional noise figure.", group: "Analyses" },
   { id: "sweep", label: "Parameter sweep", about: "Repeats every analysis above while stepping one quantity.", group: "Repeat" },
   { id: "mc", label: "Monte Carlo", about: "Repeats every analysis above with random manufacturing variation.", group: "Repeat" },
-  { id: "vars", label: "Variables (.param)", about: "Design variables and expressions usable in device sizes, passives, and parameterized blocks.", group: "Simulator" },
-  { id: "options", label: "Advanced", about: "Temperature, initial conditions (.ic / .nodeset), pin currents and tolerances.", group: "Simulator" },
+  { id: "vars", label: "Variables (.param)", about: "Design variables and expressions usable in device sizes, passives, and parameterized blocks.", group: "Settings" },
+  { id: "options", label: "Advanced", about: "Temperature, initial conditions (.ic / .nodeset), pin currents and tolerances.", group: "Settings" },
 ];
 
 /** A number that may be left empty, meaning "use the default". */
@@ -108,12 +75,41 @@ function OptionalNumber(props: { label: string; value: number | undefined; unit?
   );
 }
 
+/** Two fields on one row under one label: [from] to [to]. The inner labels stay for screen readers. */
+function Pair(props: { label: string; children: [React.ReactNode, React.ReactNode] }) {
+  return (
+    <div className="sim-pair">
+      <span className="field-label">{props.label}</span>
+      <div className="sim-pair-inputs">
+        {props.children[0]}
+        <span className="sim-to">to</span>
+        {props.children[1]}
+      </div>
+    </div>
+  );
+}
+
+/** A checkbox in the same label column as the fields. */
+function CheckRow(props: { label: string; text: string; checked: boolean; onChange: (on: boolean) => void }) {
+  return (
+    <div className="sim-row">
+      <span className="field-label">{props.label}</span>
+      <label className="check">
+        <input type="checkbox" checked={props.checked} onChange={(e) => props.onChange(e.target.checked)} />
+        {props.text}
+      </label>
+    </div>
+  );
+}
+
 function Frequency(props: { value: FrequencyRange; onChange: (patch: Partial<FrequencyRange>) => void }) {
   const f = props.value;
   return (
     <div className="sim-grid">
-      <NumberField label="From" mode="eng" unit="Hz" value={f.start} onChange={(start) => props.onChange({ start })} />
-      <NumberField label="To" mode="eng" unit="Hz" value={f.stop} onChange={(stop) => props.onChange({ stop })} />
+      <Pair label="Frequency">
+        <NumberField label="From" mode="eng" unit="Hz" value={f.start} onChange={(start) => props.onChange({ start })} />
+        <NumberField label="To" mode="eng" unit="Hz" value={f.stop} onChange={(stop) => props.onChange({ stop })} />
+      </Pair>
       <SelectField label="Spacing" value={f.scale} options={[{ value: "dec", label: "Logarithmic, per decade" }, { value: "oct", label: "Logarithmic, per octave" }, { value: "lin", label: "Linear" }]} onChange={(scale) => props.onChange({ scale })} />
       <NumberField label={f.scale === "lin" ? "Points in total" : f.scale === "dec" ? "Points per decade" : "Points per octave"} value={f.points} integer min={1} onChange={(points) => props.onChange({ points })} />
     </div>
@@ -124,32 +120,30 @@ function Range(props: { value: DcRange; choices: { value: string; label: string;
   const r = props.value;
   const unit = r.source === "temp" ? "°C" : (props.choices.find((c) => c.value === r.source)?.unit ?? "V");
   const mode = unit === "A" ? ("eng" as const) : undefined;
-  const n = dcPoints(r);
   return (
-    <>
-      <div className="sim-grid">
-        <SelectField label={props.label} value={r.source} options={[...(props.choices.some((c) => c.value === r.source) ? [] : [{ value: r.source, label: r.source ? `${r.source} (missing)` : "Choose…" }]), ...props.choices]} onChange={(source) => props.onChange({ source })} />
-        <NumberField label="Step" value={r.step} unit={unit} mode={mode} onChange={(step) => props.onChange({ step })} />
+    <div className="sim-grid">
+      <SelectField label={props.label} value={r.source} options={[...(props.choices.some((c) => c.value === r.source) ? [] : [{ value: r.source, label: r.source ? `${r.source} (missing)` : "Choose…", missing: true }]), ...props.choices]} onChange={(source) => props.onChange({ source })} />
+      <Pair label="Range">
         <NumberField label="From" value={r.start} unit={unit} mode={mode} onChange={(start) => props.onChange({ start })} />
         <NumberField label="To" value={r.stop} unit={unit} mode={mode} onChange={(stop) => props.onChange({ stop })} />
-      </div>
-      {n > 0 && r.start !== r.stop && <p className="muted small">{n.toLocaleString("en")} points.</p>}
-    </>
+      </Pair>
+      <NumberField label="Step" value={r.step} unit={unit} mode={mode} onChange={(step) => props.onChange({ step })} />
+    </div>
   );
 }
 
 function NetHintList(props: { label: string; items: { net: string; value: number }[]; nets: { value: string; label: string }[]; onChange: (items: { net: string; value: number }[]) => void }) {
   return (
-    <div style={{ marginTop: 10 }}>
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 4 }}>
-        <b style={{ fontSize: 12 }}>{props.label}</b>
+    <div className="sim-vars">
+      <div className="sim-vars-head">
+        <span className="field-label">{props.label}</span>
         <button className="link small" disabled={!props.nets.length} onClick={() => props.onChange([...props.items, { net: props.nets[0].value, value: 0 }])}>+ Add net</button>
       </div>
       {props.items.map((item, idx) => (
-        <div key={idx} style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 4 }}>
-          <select value={item.net} onChange={(e) => props.onChange(props.items.map((x, k) => (k === idx ? { ...x, net: e.target.value } : x)))}>
+        <div key={idx} className="sim-var">
+          <Select value={item.net} onChange={(e) => props.onChange(props.items.map((x, k) => (k === idx ? { ...x, net: e.target.value } : x)))}>
             {props.nets.map((n) => <option key={n.value} value={n.value}>{n.label}</option>)}
-          </select>
+          </Select>
           <input
             style={{ width: 90 }}
             defaultValue={item.value}
@@ -169,31 +163,20 @@ function NetHintList(props: { label: string; items: { net: string; value: number
 
 export function SimSetupBody() {
   useApp((s) => s.project);
-  const [tab, setTab] = useState<Tab>(() => {
-    const first = setupOpen.tab ?? "tran";
+  // The ribbon opens the dialog on one analysis: it is switched on, scrolled to and focused.
+  const [start] = useState<Tab | null>(() => {
+    const first = setupOpen.tab;
     setupOpen.tab = null;
     return first;
   });
-  const [simulators, setSimulators] = useState<SimulatorInfo[]>(FALLBACK_SIMULATORS);
-  useEffect(() => {
-    let alive = true;
-    void backend()
-      .then((api) => api.listSimulators())
-      .then((list) => {
-        if (alive && Array.isArray(list) && list.length) setSimulators(list);
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, []);
+  const [expanded, setExpanded] = useState({ vars: start === "vars", options: start === "options" });
+  const onMount = useRef<(() => void) | null>(null);
+  useEffect(() => onMount.current?.(), []);
   const d = derived();
   if (!d) return null;
   const { cell } = d;
   const pdk = d.env.pdk;
   const sim = cell.sim;
-  const currentEngine = simEngine(sim);
-  const activeSimInfo = simulators.find((s) => s.id === currentEngine);
   const setSim = (patch: Partial<SimSettings>) => actions.edit((c) => ({ ...c, sim: { ...c.sim, ...patch } }), "sim");
 
   const sources = sourceChoices(cell, pdk);
@@ -229,6 +212,14 @@ export function SimSetupBody() {
     vars: Object.keys({ ...(d.env.project.params ?? {}), ...(cell.params ?? {}) }).length > 0,
     options: false,
   };
+  // What each pane shows; an analysis that is switched off shows its defaults, greyed out.
+  const dcV = sim.dc ?? defaultDc(firstSource, vdd);
+  const acV = sim.ac ?? defaultAc(firstSource);
+  const noiseV = sim.noise ?? defaultNoise(firstOutput, sim.ac?.input || firstSource);
+  const stbV = sim.stb ?? defaultStb(firstProbe);
+  const spV = sim.sp ?? defaultSp();
+  const sweepV = sim.sweep ?? defaultSweep(pdk);
+  const mcV = sim.mc ?? defaultMc();
   const toggle = (id: Tab, value: boolean) => {
     if (id === "tran") setSim({ tran: value });
     else if (id === "op") setSim({ op: value });
@@ -241,8 +232,7 @@ export function SimSetupBody() {
     else if (id === "mc") setSim({ mc: { ...(sim.mc ?? defaultMc()), on: value } });
   };
   const problems = simProblems(cell, pdk, d.env.project.params);
-  const here = problems.filter((p) => p.tab === tab || (p.tab === "tran" && enabledAnalyses(sim).length === 0));
-  const info = TABS.find((t) => t.id === tab)!;
+  const enabled = enabledAnalyses(sim);
   const options = sim.options ?? {};
   const setOption = (patch: Partial<SimOptionSettings>) => {
     const next = Object.fromEntries(Object.entries({ ...options, ...patch }).filter(([, v]) => v !== undefined)) as SimOptionSettings;
@@ -251,200 +241,87 @@ export function SimSetupBody() {
   const runs = sim.mc?.on ? sim.mc.runs : sim.sweep?.on ? sim.sweep.count : 1;
   const canMc = !!pdk.simulator.ngspice.monteCarlo;
 
-  let group = "";
-  return (
+  /** The fields of one section. */
+  const fields = (tab: Tab) => (
     <>
-      <div
-        style={{
-          marginBottom: 12,
-          padding: "8px 10px",
-          borderRadius: "var(--radius)",
-          border: "1px solid var(--line)",
-          background: "var(--sheet)",
-        }}
-      >
-        <div className="row-between" style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-          <span className="small" style={{ fontWeight: 600 }}>Simulator engine</span>
-          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }} role="radiogroup" aria-label="Simulator engine">
-            {simulators.map((engInfo) => {
-              const selected = currentEngine === engInfo.id;
-              return (
-                <button
-                  key={engInfo.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={selected}
-                  title={engInfo.description}
-                  onClick={() => setSim({ engine: engInfo.id === "ngspice" ? undefined : engInfo.id })}
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 6,
-                    padding: "4px 9px",
-                    borderRadius: 6,
-                    fontSize: 12,
-                    fontWeight: selected ? 650 : 500,
-                    border: `1px solid ${selected ? "var(--accent)" : "var(--line)"}`,
-                    background: selected ? "var(--accent-soft)" : "var(--panel)",
-                    color: selected ? "var(--accent)" : "var(--ink)",
-                    cursor: "pointer",
-                  }}
-                >
-                  <span>{ENGINE_SHORT_LABEL[engInfo.id] ?? engInfo.label}</span>
-                  <span
-                    style={{
-                      fontSize: 10,
-                      padding: "1px 5px",
-                      borderRadius: 999,
-                      fontWeight: 600,
-                      background: engInfo.available ? "rgba(16, 185, 129, 0.16)" : "rgba(148, 163, 184, 0.18)",
-                      color: engInfo.available ? "#10b981" : "var(--ink-dim)",
-                    }}
-                  >
-                    {engInfo.available ? "Installed" : "Not installed"}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-        {currentEngine === "xyce" && (
-          <p className="muted small" style={{ margin: "6px 0 0" }}>
-            Xyce adapts the netlist automatically and supports massively parallel MPI runs and Harmonic Balance (<code>.hb</code>) steady-state RF analysis.
-          </p>
-        )}
-        {currentEngine === "vacask" && (
-          <p className="muted small" style={{ margin: "6px 0 0" }}>
-            VACASK adapts the netlist to Spectre-like syntax with multi-threaded execution and compiled OSDI Verilog-A device models.
-          </p>
-        )}
-        {activeSimInfo && !activeSimInfo.available && (
-          <p className="field-note bad" style={{ margin: "6px 0 0" }}>
-            {activeSimInfo.install ?? `${activeSimInfo.label} is not installed on this machine.`}
-          </p>
-        )}
-      </div>
-      <div className="sim-setup">
-        <nav className="sim-tabs" aria-label="Analyses">
-          {TABS.map((t) => {
-            const head = t.group !== group ? ((group = t.group), <p className="menu-title" key={`g-${t.group}`}>{t.group}</p>) : null;
-            const bad = problems.some((p) => p.tab === t.id);
-            return (
-              <div key={t.id}>
-                {head}
-                <button className={`sim-tab${tab === t.id ? " on" : ""}`} onClick={() => setTab(t.id)} aria-current={tab === t.id}>
-                  <span className={`sim-dot${on[t.id] ? " on" : ""}${bad ? " bad" : ""}`} />
-                  {t.label}
-                </button>
-              </div>
-            );
-          })}
-        </nav>
-        <div className="sim-pane">
-          {tab !== "options" && tab !== "vars" ? (
-            <label className="check sim-enable">
-              <input type="checkbox" checked={on[tab]} disabled={tab === "mc" && !canMc} onChange={(e) => toggle(tab, e.target.checked)} />
-              <b>{info.label}</b>
-            </label>
-          ) : (
-            <b className="sim-enable">{info.label}</b>
-          )}
-          <p className="muted small">{info.about}</p>
-
-          {tab === "tran" && sim.tran && (
+          {tab === "tran" && (
             <>
               <div className="sim-grid">
                 <NumberField label="Simulate for" mode="eng" unit="s" value={sim.stop} min={1e-15} onChange={(stop) => setSim({ stop, step: Math.min(sim.step, stop / 50) })} />
                 <NumberField label="Time step" mode="eng" unit="s" value={sim.step} min={1e-18} max={sim.stop} onChange={(step) => setSim({ step })} />
               </div>
-              <label className="check">
-                <input type="checkbox" checked={!!sim.uic} onChange={(e) => setSim({ uic: e.target.checked || undefined })} />
-                Use initial conditions (skip DC operating point; helpful for oscillators)
-              </label>
-              <p className="muted small">Type times like <b>40n</b> or <b>10p</b>. The time step is the longest step the simulator may take; it takes shorter ones where the circuit changes quickly.</p>
+              <CheckRow label="Start" text="Skip the DC operating point" checked={!!sim.uic} onChange={(v) => setSim({ uic: v || undefined })} />
             </>
           )}
 
-          {tab === "op" && sim.op && <p className="muted small">With a parameter sweep or Monte Carlo, the operating point of every run is plotted against the stepped value.</p>}
-
-          {tab === "dc" && sim.dc?.on && (
+          {tab === "dc" && (
             <>
-              <Range label="Sweep" value={sim.dc} choices={sweepable} onChange={(patch) => setSim({ dc: { ...sim.dc!, ...rangePatch(sim.dc!, patch) } })} />
-              <label className="check">
-                <input
-                  type="checkbox"
-                  checked={!!sim.dc.second?.on}
-                  onChange={(e) => {
-                    const other = sim.dc!.source === "temp" ? firstSource : "temp";
-                    const fresh = other === "temp" ? { source: "temp", start: temp.min, stop: temp.max, step: (temp.max - temp.min) / 2 } : { source: other, start: 0, stop: vdd, step: vdd / 4 };
-                    setSim({ dc: { ...sim.dc!, second: { ...(sim.dc!.second ?? fresh), on: e.target.checked } } });
-                  }}
-                />
-                Repeat for each value of a second variable
-              </label>
-              {sim.dc.second?.on && (
-                <div className="indent">
-                  <Range label="Second variable" value={sim.dc.second} choices={sweepable} onChange={(patch) => setSim({ dc: { ...sim.dc!, second: { ...sim.dc!.second!, ...rangePatch(sim.dc!.second!, patch) } } })} />
+              <Range label="Sweep" value={dcV} choices={sweepable} onChange={(patch) => setSim({ dc: { ...dcV, ...rangePatch(dcV, patch) } })} />
+              <CheckRow
+                label="Nested"
+                text="Repeat for a second variable"
+                checked={!!dcV.second?.on}
+                onChange={(v) => {
+                  const other = dcV.source === "temp" ? firstSource : "temp";
+                  const fresh = other === "temp" ? { source: "temp", start: temp.min, stop: temp.max, step: (temp.max - temp.min) / 2 } : { source: other, start: 0, stop: vdd, step: vdd / 4 };
+                  setSim({ dc: { ...dcV, second: { ...(dcV.second ?? fresh), on: v } } });
+                }}
+              />
+              {dcV.second?.on && (
+                <div>
+                  <Range label="Second variable" value={dcV.second} choices={sweepable} onChange={(patch) => setSim({ dc: { ...dcV, second: { ...dcV.second!, ...rangePatch(dcV.second!, patch) } } })} />
                 </div>
               )}
             </>
           )}
 
-          {tab === "ac" && sim.ac?.on && (
+          {tab === "ac" && (
             <>
-              <SelectField label="Input source" value={sim.ac.input} options={[...(sources.some((s) => s.value === sim.ac!.input) ? [] : [{ value: sim.ac.input, label: sim.ac.input ? `${sim.ac.input} (missing)` : "Choose…" }]), ...sources]} onChange={(input) => setSim({ ac: { ...sim.ac!, input } })} />
-              <p className="muted small">{unitOfSource(sim.ac.input) === "A" ? "This source gets a 1 A small-signal stimulus, so every plotted voltage reads as the transimpedance from it, in dB relative to 1 Ω." : "This source gets a 1 V small-signal stimulus, so every plotted voltage reads directly as gain from it."} Its DC value sets the operating point.</p>
-              <Frequency value={sim.ac} onChange={(patch) => setSim({ ac: { ...sim.ac!, ...patch } })} />
+              <SelectField label="Input source" value={acV.input} options={[...(sources.some((s) => s.value === acV.input) ? [] : [{ value: acV.input, label: acV.input ? `${acV.input} (missing)` : "Choose…", missing: true }]), ...sources]} onChange={(input) => setSim({ ac: { ...acV, input } })} />
+              <Frequency value={acV} onChange={(patch) => setSim({ ac: { ...acV, ...patch } })} />
             </>
           )}
 
-          {tab === "noise" && sim.noise?.on && (
+          {tab === "noise" && (
             <>
               <div className="sim-grid">
-                <SelectField label="Output net" value={sim.noise.output} options={[...(nets.some((n) => n.value === sim.noise!.output) ? [] : [{ value: sim.noise.output, label: sim.noise.output ? `${sim.noise.output.toUpperCase()} (missing)` : "Choose…" }]), ...nets]} onChange={(output) => setSim({ noise: { ...sim.noise!, output } })} />
-                <SelectField label="Input source" value={sim.noise.input} options={[...(sources.some((s) => s.value === sim.noise!.input) ? [] : [{ value: sim.noise.input, label: sim.noise.input ? `${sim.noise.input} (missing)` : "Choose…" }]), ...sources]} onChange={(input) => setSim({ noise: { ...sim.noise!, input } })} />
+                <SelectField label="Output net" value={noiseV.output} options={[...(nets.some((n) => n.value === noiseV.output) ? [] : [{ value: noiseV.output, label: noiseV.output ? `${noiseV.output.toUpperCase()} (missing)` : "Choose…", missing: true }]), ...nets]} onChange={(output) => setSim({ noise: { ...noiseV, output } })} />
+                <SelectField label="Input source" value={noiseV.input} options={[...(sources.some((s) => s.value === noiseV.input) ? [] : [{ value: noiseV.input, label: noiseV.input ? `${noiseV.input} (missing)` : "Choose…", missing: true }]), ...sources]} onChange={(input) => setSim({ noise: { ...noiseV, input } })} />
               </div>
-              <p className="muted small">Output noise is what appears at the net. Input-referred noise is the same noise divided by the gain from the input source.</p>
-              <Frequency value={sim.noise} onChange={(patch) => setSim({ noise: { ...sim.noise!, ...patch } })} />
+              <Frequency value={noiseV} onChange={(patch) => setSim({ noise: { ...noiseV, ...patch } })} />
             </>
           )}
 
-          {tab === "stb" && sim.stb?.on && (
+          {tab === "stb" && (
             <>
               <SelectField
                 label="Stability probe"
-                value={sim.stb.probe}
-                options={[...(probes.some((p) => p.value === sim.stb!.probe) ? [] : [{ value: sim.stb.probe, label: sim.stb.probe ? `${sim.stb.probe} (missing)` : "Place an iprobe first…" }]), ...probes]}
-                onChange={(probe) => setSim({ stb: { ...sim.stb!, probe } })}
+                value={stbV.probe}
+                options={[...(probes.some((p) => p.value === stbV.probe) ? [] : [{ value: stbV.probe, label: stbV.probe ? `${stbV.probe} (missing)` : "Place an iprobe first…", missing: true }]), ...probes]}
+                onChange={(probe) => setSim({ stb: { ...stbV, probe } })}
               />
-              <p className="muted small">Automatically runs two AC passes (voltage + current injection) at the exact closed-loop DC operating point to compute Tian-Middlebrook loop gain, phase margin and gain margin.</p>
-              <Frequency value={sim.stb} onChange={(patch) => setSim({ stb: { ...sim.stb!, ...patch } })} />
+              <Frequency value={stbV} onChange={(patch) => setSim({ stb: { ...stbV, ...patch } })} />
             </>
           )}
 
-          {tab === "sp" && sim.sp?.on && (
+          {tab === "sp" && (
             <>
-              <label className="check">
-                <input type="checkbox" checked={!!sim.sp.doNoise} onChange={(e) => setSim({ sp: { ...sim.sp!, doNoise: e.target.checked } })} />
-                Also compute RF noise figure (NF, NFmin, Rn)
-              </label>
-              <p className="muted small">Computes S-parameters between all RF ports (Draw → Analog / RF → RF Port) with Bode magnitude/phase, interactive Smith chart and Rollett stability K.</p>
-              <Frequency value={sim.sp} onChange={(patch) => setSim({ sp: { ...sim.sp!, ...patch } })} />
+              <CheckRow label="Noise" text="Compute the noise figure" checked={!!spV.doNoise} onChange={(v) => setSim({ sp: { ...spV, doNoise: v } })} />
+              <Frequency value={spV} onChange={(patch) => setSim({ sp: { ...spV, ...patch } })} />
             </>
           )}
 
-          {tab === "sweep" && sim.sweep?.on && (() => {
-            const s = sim.sweep!;
+          {tab === "sweep" && (() => {
+            const s = sweepV;
             const choices = sweepChoices(cell, pdk, d.env.project.params);
             const choice = choices.find((c) => c.value === s.target);
             const unit = choice ? (choice.unit === "um" ? "µm" : choice.unit) : "";
-            const values = s.count >= 2 && s.count <= 500 && s.start !== s.stop && (s.scale === "lin" || (s.start > 0 && s.stop > 0)) ? sweepValues(s) : [];
             return (
               <>
                 <SelectField
                   label="Step this"
                   value={s.target}
-                  options={[...(choice ? [] : [{ value: s.target, label: s.target ? `${s.target} (missing)` : "Choose…" }]), ...choices.map((c) => ({ value: c.value, label: c.label }))]}
+                  options={[...(choice ? [] : [{ value: s.target, label: s.target ? `${s.target} (missing)` : "Choose…", missing: true }]), ...choices.map((c) => ({ value: c.value, label: c.label }))]}
                   onChange={(target) => {
                     const c = choices.find((x) => x.value === target);
                     const base = c && target.includes(".") ? cell.parts.find((p) => p.name === target.split(".")[0])?.params?.[target.split(".")[1]] ?? pdk.devices.find((dv) => dv.id === cell.parts.find((p) => p.name === target.split(".")[0])?.device)?.params[target.split(".")[1]]?.default : undefined;
@@ -455,13 +332,13 @@ export function SimSetupBody() {
                   }}
                 />
                 <div className="sim-grid">
-                  <NumberField label="From" value={s.start} unit={unit} mode={unit === "A" ? "eng" : undefined} onChange={(start) => setSim({ sweep: { ...s, start } })} />
-                  <NumberField label="To" value={s.stop} unit={unit} mode={unit === "A" ? "eng" : undefined} onChange={(stop) => setSim({ sweep: { ...s, stop } })} />
+                  <Pair label="Range">
+                    <NumberField label="From" value={s.start} unit={unit} mode={unit === "A" ? "eng" : undefined} onChange={(start) => setSim({ sweep: { ...s, start } })} />
+                    <NumberField label="To" value={s.stop} unit={unit} mode={unit === "A" ? "eng" : undefined} onChange={(stop) => setSim({ sweep: { ...s, stop } })} />
+                  </Pair>
                   <NumberField label="Number of values" value={s.count} integer min={2} max={500} onChange={(count) => setSim({ sweep: { ...s, count } })} />
                   <SelectField label="Spacing" value={s.scale} options={[{ value: "lin", label: "Linear" }, { value: "log", label: "Logarithmic" }]} onChange={(scale) => setSim({ sweep: { ...s, scale } })} />
                 </div>
-                {values.length > 0 && <p className="muted small">Values: {values.slice(0, 8).map((v) => Number(v.toPrecision(4))).join(", ")}{values.length > 8 ? `, … (${values.length} in all)` : ""}{unit ? ` ${unit}` : ""}.</p>}
-                <p className="muted small">Sweeps reach the parts drawn on this sheet; parts inside a block keep their own values.</p>
               </>
             );
           })()}
@@ -469,17 +346,15 @@ export function SimSetupBody() {
           {tab === "mc" && (
             canMc ? (
               <>
-                <p className="small"><b>{pdk.manifest.name}</b> varies: {pdk.simulator.ngspice.monteCarlo!.varies}.</p>
-                {sim.mc?.on && (
+                {(
                   <div className="sim-grid">
-                    <NumberField label="Runs" value={sim.mc.runs} integer min={2} max={500} onChange={(n) => setSim({ mc: { ...sim.mc!, runs: n } })} />
-                    <NumberField label="Seed" value={sim.mc.seed} integer min={1} onChange={(seed) => setSim({ mc: { ...sim.mc!, seed } })} />
+                    <NumberField label="Runs" value={mcV.runs} integer min={2} max={500} onChange={(n) => setSim({ mc: { ...mcV, runs: n } })} />
+                    <NumberField label="Seed" value={mcV.seed} integer min={1} onChange={(seed) => setSim({ mc: { ...mcV, seed } })} />
                   </div>
                 )}
-                {sim.mc?.on && <p className="muted small">The same seed always gives the same runs, so a result can be reproduced. Change it for a different sample.</p>}
               </>
             ) : (
-              <p className="notice">The models that come with {pdk.manifest.name} do not describe manufacturing variation, so Monte Carlo is not available for this process. Corners are: use the corner list in the ribbon.</p>
+              <p className="notice">The models that come with {pdk.manifest.name} do not describe manufacturing variation. Use the corner list in the ribbon instead.</p>
             )
           )}
 
@@ -493,9 +368,9 @@ export function SimSetupBody() {
             ) => {
               const rows = Object.entries(map);
               return (
-                <div style={{ marginTop: 10 }}>
-                  <div className="row-between" style={{ marginBottom: 4 }}>
-                    <b style={{ fontSize: 12 }}>{title}</b>
+                <div className="sim-vars">
+                  <div className="sim-vars-head">
+                    <span className="field-label">{title}</span>
                     <button
                       className="link small"
                       onClick={() => {
@@ -507,9 +382,8 @@ export function SimSetupBody() {
                       + Add variable
                     </button>
                   </div>
-                  <p className="muted small" style={{ marginBottom: 6 }}>{note}</p>
                   {rows.map(([k, v], idx) => (
-                    <div key={`${k}-${idx}`} style={{ display: "flex", gap: 6, alignItems: "center", marginBottom: 4 }}>
+                    <div key={`${k}-${idx}`} className="sim-var" title={note}>
                       <input
                         style={{ width: 96 }}
                         defaultValue={k}
@@ -545,53 +419,110 @@ export function SimSetupBody() {
                       </button>
                     </div>
                   ))}
-                  {rows.length === 0 && <p className="muted small">None defined yet.</p>}
+                  {rows.length === 0 && <p className="sim-var-empty">None yet</p>}
                 </div>
               );
             };
             return (
               <>
-                {renderTable("Project variables (shared across all schematics)", "Inherited by every cell. Example: wn = 0.5, wp = 2 * wn, cload = 100f.", d.env.project.params ?? {}, actions.setProjectParams)}
-                {renderTable(`Sheet / block parameters (${cell.name})`, "Default parameters for this schematic. Instances of this cell as a block can override them.", cell.params ?? {}, actions.setCellParams)}
+                {renderTable("Project", "Shared by every cell. Example: wn = 0.5, wp = 2 * wn.", d.env.project.params ?? {}, actions.setProjectParams)}
+                {renderTable(cell.name, "Defaults for this cell. A block instance can override them.", cell.params ?? {}, actions.setCellParams)}
               </>
             );
           })()}
 
           {tab === "options" && (
             <>
-              <OptionalNumber label="Temperature" unit="°C" value={sim.temperature} placeholder={`${temp.default}`} note={`${temp.min} to ${temp.max} °C. Empty uses ${temp.default} °C.`} onChange={(temperature) => setSim({ temperature })} />
-              <label className="check">
-                <input type="checkbox" checked={!!sim.pinCurrents} onChange={(e) => setSim({ pinCurrents: e.target.checked || undefined })} />
-                Save device pin currents (plot drain, source, gate and passive currents)
-              </label>
-              <p className="muted small">Leave a field empty to keep the simulator's default, shown in grey.</p>
+              <OptionalNumber label="Temperature" unit="°C" value={sim.temperature} placeholder={`${temp.default}`} onChange={(temperature) => setSim({ temperature })} />
+              <CheckRow label="Pin currents" text="Save them" checked={!!sim.pinCurrents} onChange={(v) => setSim({ pinCurrents: v || undefined })} />
               <div className="sim-grid">
-                <OptionalNumber label="Relative tolerance (reltol)" value={options.reltol} placeholder="0.001" note="Smaller is more accurate and slower." onChange={(reltol) => setOption({ reltol })} />
-                <OptionalNumber label="Voltage tolerance (vntol)" unit="V" value={options.vntol} placeholder="1 µV" onChange={(vntol) => setOption({ vntol })} />
-                <OptionalNumber label="Current tolerance (abstol)" unit="A" value={options.abstol} placeholder="1 pA" onChange={(abstol) => setOption({ abstol })} />
-                <OptionalNumber label="Minimum conductance (gmin)" unit="S" value={options.gmin} placeholder="1 pS" onChange={(gmin) => setOption({ gmin })} />
-                <SelectField label="Integration method" value={options.method ?? ""} options={[{ value: "", label: "Default (trapezoidal)" }, { value: "trap", label: "Trapezoidal" }, { value: "gear", label: "Gear" }]} onChange={(method) => setOption({ method: method === "" ? undefined : method })} />
-                <OptionalNumber label="Largest transient time step" unit="s" value={options.maxStep} placeholder="the time step" onChange={(maxStep) => setOption({ maxStep })} />
+                <OptionalNumber label="reltol" value={options.reltol} placeholder="0.001" onChange={(reltol) => setOption({ reltol })} />
+                <OptionalNumber label="vntol" unit="V" value={options.vntol} placeholder="1 µV" onChange={(vntol) => setOption({ vntol })} />
+                <OptionalNumber label="abstol" unit="A" value={options.abstol} placeholder="1 pA" onChange={(abstol) => setOption({ abstol })} />
+                <OptionalNumber label="gmin" unit="S" value={options.gmin} placeholder="1 pS" onChange={(gmin) => setOption({ gmin })} />
+                <SelectField label="Method" value={options.method ?? ""} options={[{ value: "", label: "Default (trapezoidal)" }, { value: "trap", label: "Trapezoidal" }, { value: "gear", label: "Gear" }]} onChange={(method) => setOption({ method: method === "" ? undefined : method })} />
+                <OptionalNumber label="Max time step" unit="s" value={options.maxStep} placeholder="the time step" onChange={(maxStep) => setOption({ maxStep })} />
               </div>
               <NetHintList label="Initial conditions (.ic)" items={sim.ic ?? []} nets={nets} onChange={(ic) => setSim({ ic: ic.length ? ic : undefined })} />
               <NetHintList label="Node bias hints (.nodeset)" items={sim.nodeset ?? []} nets={nets} onChange={(nodeset) => setSim({ nodeset: nodeset.length ? nodeset : undefined })} />
             </>
           )}
 
-          {here.length > 0 && (
-            <ul className="sim-problems">
-              {here.map((p) => <li key={p.message}>{p.message}</li>)}
-            </ul>
-          )}
-        </div>
+    </>
+  );
+  /** Scrolls to a section and puts the cursor in its first (or first wrong) control. */
+  const reveal = (id: Tab) =>
+    requestAnimationFrame(() => {
+      const sec = document.querySelector(`.sim-body [data-sec="${id}"]`);
+      sec?.scrollIntoView({ block: "nearest" });
+      (sec?.querySelector(".field.bad select, .field.bad input, .sim-sec-fields input, .sim-sec-fields select") as HTMLElement | null)?.focus();
+    });
+  onMount.current = () => {
+    if (!start) return;
+    if (start !== "vars" && start !== "options" && !on[start] && !(start === "mc" && !canMc)) toggle(start, true);
+    reveal(start);
+  };
+  const goTo = (id: Tab) => {
+    if (id === "options" || id === "vars") setExpanded((x) => ({ ...x, [id]: true }));
+    reveal(id);
+  };
+
+  const analysisRow = (t: (typeof TABS)[number]) => {
+    const issue = problems.find((p) => p.tab === t.id);
+    const blocked = t.id === "mc" && !canMc;
+    return (
+      <div key={t.id} className={`sim-sec${on[t.id] ? " on" : ""}`} data-sec={t.id}>
+        <label className="sim-sec-head" title={t.about}>
+          <input type="checkbox" className="sim-check" checked={on[t.id]} disabled={blocked} onChange={(e) => toggle(t.id, e.target.checked)} />
+          <span className="sim-name">{t.label}</span>
+          {issue && <span className="sim-bad" title={issue.message} />}
+        </label>
+        {(on[t.id] || blocked) && <div className="sim-sec-fields">{fields(t.id)}</div>}
+      </div>
+    );
+  };
+  const expandRow = (id: "vars" | "options") => {
+    const t = TABS.find((x) => x.id === id)!;
+    const issue = problems.find((p) => p.tab === id);
+    return (
+      <div className={`sim-sec${expanded[id] ? " on" : ""}`} data-sec={id}>
+        <button className="sim-sec-head" aria-expanded={expanded[id]} title={t.about} onClick={() => setExpanded((x) => ({ ...x, [id]: !x[id] }))}>
+          <span className="sim-name">{t.label}</span>
+          {issue && <span className="sim-bad" title={issue.message} />}
+          <span className="sim-chevron"><Icon name={expanded[id] ? "down" : "right"} size={12} /></span>
+        </button>
+        {expanded[id] && <div className="sim-sec-fields">{fields(id)}</div>}
+      </div>
+    );
+  };
+  const group = (name: string, children: React.ReactNode) => (
+    <section className="sim-group">
+      <h3>{name}</h3>
+      <div className="sim-group-body">{children}</div>
+    </section>
+  );
+
+  return (
+    <>
+      <div className="sim-body">
+        {group("Analyses", TABS.filter((t) => t.group === "Analyses").map(analysisRow))}
+        {group("Repeat", TABS.filter((t) => t.group === "Repeat").map(analysisRow))}
+        {group(
+          "Settings",
+          <>
+            {expandRow("vars")}
+            {expandRow("options")}
+          </>,
+        )}
       </div>
       <div className="dialog-foot">
-        <span className="sim-summary muted small">
-          {enabledAnalyses(sim).length === 0 ? "Nothing to run" : `${enabledAnalyses(sim).length} ${enabledAnalyses(sim).length === 1 ? "analysis" : "analyses"}${runs > 1 ? ` × ${runs} runs` : ""}`}
-          {currentEngine !== "ngspice" && ` · ${ENGINE_SHORT_LABEL[currentEngine]}`}
-          {problems.length > 0 && here.length === 0 && <span className="form-error"> · {problems[0].message}</span>}
-        </span>
-        <button className="ghost" onClick={() => useApp.setState({ modal: null })}>Close</button>
+        {problems.length > 0 ? (
+          <button className="sim-summary sim-problem" onClick={() => goTo(problems[0].tab as Tab)}>{problems[0].message}</button>
+        ) : (
+          <span className="sim-summary">
+            {enabled.length === 0 ? "Nothing to run" : `${enabled.length} ${enabled.length === 1 ? "analysis" : "analyses"}${runs > 1 ? ` × ${runs} runs` : ""}`}
+          </span>
+        )}
         <button className="primary" disabled={problems.length > 0} onClick={() => (useApp.setState({ modal: null }), void actions.simulate())}>Simulate</button>
       </div>
     </>

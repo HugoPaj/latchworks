@@ -7,7 +7,8 @@
 .specs-bar .ghost.on { background: var(--accent-soft); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, transparent); box-shadow: none; }
 .specs-bar .primary.small { display: inline-flex; align-items: center; gap: 6px; }
 .specs-bar .seg { flex: none; }
-.specs-result { padding: 7px 10px 2px; flex: none; }
+.specs-result { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; padding: 7px 12px 6px; flex: none; }
+.specs-result .specs-verdict { flex: none; }
 .specs-verdict { display: inline-block; font-weight: 600; font-size: 12.5px; padding: 2px 9px; border-radius: 6px; background: var(--bg); color: var(--ink-dim); }
 .specs-verdict.pass { background: var(--good-soft); color: var(--good); }
 .specs-verdict.fail { background: var(--error-soft); color: var(--error); }
@@ -19,8 +20,10 @@
 .specs-filter.narrow { width: 74px; }
 
 .specs-note { padding: 4px 12px; font-size: 11.5px; color: var(--ink-dim); flex: none; }
-.specs-note.stale { background: var(--warn-soft); color: var(--ink); }
-.specs-note.stale b { color: var(--warn); }
+/* Beside the verdict: when and how it was run, pushed to the right; an out-of-date warning takes the middle. */
+.specs-result .specs-note { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 4px 12px; padding: 0; }
+.specs-when { color: var(--ink-faint); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.specs-note.stale b { margin-right: auto; padding: 2px 9px; border-radius: 6px; background: var(--warn-soft); color: var(--warn); font-size: 12px; font-weight: 600; }
 .specs-note.error { background: var(--error-soft); color: var(--error); font-weight: 600; }
 
 .specs-scroll { flex: 1; min-height: 0; overflow: auto; }

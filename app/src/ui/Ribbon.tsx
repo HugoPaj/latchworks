@@ -11,8 +11,10 @@ import { actions, derived, useApp, type RibbonTab } from "../store.ts";
 import { Dropdown } from "./Dropdown.tsx";
 import { Icon, type IconName } from "./Icon.tsx";
 import { AnnotateMenu } from "./OperatingPoint.tsx";
+import { canRedo as layoutCanRedo, canUndo as layoutCanUndo, layoutActions, useLayout } from "../model/layout-store.ts";
+import { useDigitalFlow } from "./digital-bridge.ts";
 
-type Special = "devices" | "sources" | "analog" | "blocks" | "corner" | "annotate" | "more-analyses";
+type Special = "devices" | "sources" | "analog" | "blocks" | "corner" | "annotate" | "more-analyses" | "layout-options";
 
 /** Icon and menu heading for each kind of PDK device. */
 export const DEVICE_ICON: Record<DeviceKind, IconName> = { nmos: "nmos", pmos: "pmos", resistor: "res", capacitor: "cap", diode: "diode", npn: "npn", pnp: "pnp" };
@@ -28,6 +30,8 @@ interface Group {
   items: (string | { special: Special })[];
 }
 
+const HELP_TAB: { id: RibbonTab; label: string; groups: Group[] } = { id: "help", label: "Help", groups: [{ label: "Learn", items: ["tutorial", "shortcuts"] }, { label: "Latchworks", items: ["about"] }] };
+
 const TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
   {
     id: "draw",
@@ -37,7 +41,7 @@ const TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
       { label: "Passives", items: ["res", "cap", "ind"] },
       // Current sources and the piecewise-linear source are in the All Sources menu, so the tab fits one row.
       { label: "Sources", items: ["pulse", "dc", "sine", { special: "sources" }] },
-      { label: "Analog / RF", items: [{ special: "analog" }] },
+      { label: "Analog", items: [{ special: "analog" }] },
       { label: "Power", items: ["vdd", "gnd"] },
       // No-connect, the symbol editor and templates are in the Insert Block menu, so the tab fits one row.
       { label: "Connect", items: ["wire", "label", "in", "out"] },
@@ -92,14 +96,73 @@ const TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
       { label: "Together", items: ["share", "agent"] },
     ],
   },
-  { id: "help", label: "Help", groups: [{ label: "Learn", items: ["tutorial", "shortcuts"] }, { label: "Latchworks", items: ["about"] }] },
+  HELP_TAB,
 ];
+
+/** Tabs for the layout workspace: nothing here draws schematics. */
+const LAYOUT_TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
+  {
+    id: "layout",
+    label: "Layout",
+    groups: [
+      { label: "Generate", items: ["lay-generate", { special: "layout-options" }] },
+      { label: "Tools", items: ["lay-select", "lay-move", "lay-route", "lay-ruler"] },
+      { label: "Metal", items: ["lay-m1", "lay-m2", "lay-m3"] },
+      { label: "Arrange", items: ["lay-rotate", "lay-flip"] },
+      { label: "History", items: ["lay-undo", "lay-redo"] },
+      { label: "Show", items: ["lay-fit", "lay-ratsnest", "lay-clear-rulers"] },
+    ],
+  },
+  {
+    id: "verify",
+    label: "Verify",
+    groups: [
+      { label: "DRC", items: ["lay-drc"] },
+      { label: "LVS", items: ["lay-lvs"] },
+      { label: "Extraction", items: ["lay-pex", "lay-pex-import"] },
+      { label: "Compare", items: ["lay-pre", "lay-post"] },
+      { label: "Panel", items: ["lay-panel"] },
+    ],
+  },
+  {
+    id: "layout-export",
+    label: "Export",
+    groups: [
+      { label: "Layout", items: ["lay-gds"] },
+      { label: "Schematic", items: ["lay-split", "to-schematic"] },
+    ],
+  },
+  HELP_TAB,
+];
+
+/** Tabs for the digital (RTL to GDS) workspace. */
+const DIGITAL_TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
+  {
+    id: "flow",
+    label: "Flow",
+    groups: [
+      { label: "Run", items: ["dig-run"] },
+      { label: "Output", items: ["dig-gds", "dig-netlist"] },
+      { label: "Schematic", items: ["to-schematic"] },
+    ],
+  },
+  HELP_TAB,
+];
+
+const TABS_BY_WORKSPACE = { schematic: TABS, layout: LAYOUT_TABS, digital: DIGITAL_TABS };
 
 function Button({ id }: { id: string }) {
   const c = command(id);
   const tool = useApp((s) => s.tool);
   const flags = useApp((s) => `${s.autoRun}|${s.grid}|${s.browserOpen}|${s.bottomOpen}|${s.tutorial}|${s.sharedUndo ? s.sharedUndo.undo : s.past.length > 0}|${s.sharedUndo ? s.sharedUndo.redo : s.future.length > 0}|${s.selection.parts.length + s.selection.wires.length > 0}|${!!s.clip}|${s.sim.status}`);
   const [autoRun, grid, browser, bottom, tutorial, canUndo, canRedo, hasSel, hasClip, simStatus] = flags.split("|");
+  const cell = useApp((s) => s.cellId);
+  const lay = useLayout((l) => {
+    return `${l.tool}|${l.activeLayer}|${l.showRatsnest}|${!!l.selectedInstance}|${layoutCanUndo(l)}|${layoutCanRedo(l)}|${!!l.layouts[cell]}|${l.rulers.length > 0}|${l.drawerOpen}`;
+  });
+  const [layTool, layLayer, ratsnest, layInst, layUndo, layRedo, hasLayout, hasRulers, drawerOpen] = lay.split("|");
+  const dig = useDigitalFlow((d) => `${d.busy}|${d.hasResult}|${!!d.run}`);
+  const [digBusy, digResult, digReady] = dig.split("|");
   const pdk = derived()?.env.pdk;
   const placing = tool.type === "place" ? tool.proto : null;
 
@@ -122,8 +185,20 @@ function Button({ id }: { id: string }) {
     (id === "grid" && grid === "true") ||
     (id === "browser" && browser === "true") ||
     (id === "bottom" && bottom === "true") ||
-    (id === "tutorial" && tutorial === "true");
+    (id === "tutorial" && tutorial === "true") ||
+    (id.startsWith("lay-") && ["select", "move", "route", "ruler"].includes(id.slice(4)) && layTool === id.slice(4)) ||
+    (/^lay-m\d$/.test(id) && layLayer === `MET${id.slice(5)}`) ||
+    (id === "lay-ratsnest" && ratsnest === "true") ||
+    (id === "lay-panel" && drawerOpen === "true");
+  const needsLayout = id.startsWith("lay-") && !["lay-generate", "lay-split", "lay-pre", "lay-pex-import"].includes(id);
   const disabled =
+    (needsLayout && hasLayout !== "true") ||
+    (["lay-rotate", "lay-flip"].includes(id) && layInst !== "true") ||
+    (id === "lay-undo" && layUndo !== "true") ||
+    (id === "lay-redo" && layRedo !== "true") ||
+    (id === "lay-clear-rulers" && hasRulers !== "true") ||
+    (id === "dig-run" && (digBusy === "true" || digReady !== "true")) ||
+    (["dig-gds", "dig-netlist"].includes(id) && digResult !== "true") ||
     (id === "undo" && canUndo !== "true") ||
     (id === "redo" && canRedo !== "true") ||
     (id === "paste" && hasClip !== "true") ||
@@ -131,6 +206,7 @@ function Button({ id }: { id: string }) {
     (["rotate", "flip"].includes(id) && hasSel !== "true" && !placing);
   // While a simulation runs, Simulate is the Stop control.
   const stop = id === "simulate" && simStatus === "running";
+  const busy = id === "dig-run" && digBusy === "true";
 
   return (
     <button
@@ -141,8 +217,8 @@ function Button({ id }: { id: string }) {
       title={stop ? "Stop the simulation" : `${c.label}${c.keys ? `  (${c.keys})` : ""}${c.hint ? `\n${c.hint}` : ""}`}
       onClick={stop ? () => actions.stopSimulation() : c.run}
     >
-      <Icon name={stop ? "halt" : (c.icon ?? "about")} />
-      <span>{stop ? "Stop" : c.short}</span>
+      <Icon name={stop ? "halt" : (c.icon ?? "about")} size={22} />
+      <span>{stop ? "Stop" : busy ? "Running…" : c.short}</span>
     </button>
   );
 }
@@ -153,7 +229,7 @@ function Devices() {
   if (!pdk) return null;
   const placing = tool.type === "place" ? tool.proto.device : undefined;
   return (
-    <Dropdown className="rb-btn" title={`Every device in ${pdk.manifest.name}: transistors, resistors, capacitors, diodes`} button={<><Icon name="chip" /><span>All Devices <Icon name="down" size={10} /></span></>}>
+    <Dropdown className="rb-btn" title={`Every device in ${pdk.manifest.name}: transistors, resistors, capacitors, diodes`} button={<><Icon name="chip" size={22} /><span>All Devices <Icon name="down" size={10} /></span></>}>
       {(close) => (
         <div className="menu-scroll">
           {DEVICE_GROUPS.map((group) => {
@@ -180,7 +256,7 @@ function Devices() {
 function Sources() {
   const items: [string, string[]][] = [["Voltage sources", ["dc", "pulse", "sine", "pwl"]], ["Current sources", ["idc", "ipulse", "isine", "ipwl"]]];
   return (
-    <Dropdown className="rb-btn" title="Every kind of voltage and current source" button={<><Icon name="pwl" /><span>All Sources <Icon name="down" size={10} /></span></>}>
+    <Dropdown className="rb-btn" title="Every kind of voltage and current source" button={<><Icon name="pwl" size={22} /><span>All Sources <Icon name="down" size={10} /></span></>}>
       {(close) => (
         <>
           {items.map(([title, ids]) => (
@@ -210,7 +286,7 @@ function AnalogRf() {
     ["Behavioral & Mixed-Signal", ["bsource", "vswitch", "opamp", "verilog"]],
   ];
   return (
-    <Dropdown className="rb-btn" title="Controlled sources, behavioral blocks, stability & RF primitives, Verilog co-sim" button={<><Icon name="opamp" /><span>Analog / RF <Icon name="down" size={10} /></span></>}>
+    <Dropdown className="rb-btn" title="Controlled sources, behavioral blocks, stability & RF primitives, Verilog co-sim" button={<><Icon name="opamp" size={22} /><span>Analog / RF <Icon name="down" size={10} /></span></>}>
       {(close) => (
         <div className="menu-scroll">
           {groups.map(([title, ids]) => (
@@ -241,7 +317,7 @@ function Blocks() {
   const blocks = project.cells.filter((c) => canUseAsBlock(d.cell, c, d.env));
   const libs = project.libraries ?? [];
   return (
-    <Dropdown className="rb-btn" title="Place another schematic or imported SPICE .subckt as a block" button={<><Icon name="block" /><span>Insert Block <Icon name="down" size={10} /></span></>}>
+    <Dropdown className="rb-btn" title="Place another schematic or imported SPICE .subckt as a block" button={<><Icon name="block" size={22} /><span>Insert Block <Icon name="down" size={10} /></span></>}>
       {(close) => (
         <div className="menu-scroll">
           <p className="menu-title">Schematics with pins</p>
@@ -291,7 +367,7 @@ function Blocks() {
 
 function MoreAnalyses() {
   return (
-    <Dropdown className="rb-btn" tutId="rb-more-analyses" title="Stability, S-parameters and Monte Carlo" button={<><Icon name="simMc" /><span>More <Icon name="down" size={10} /></span></>}>
+    <Dropdown className="rb-btn" tutId="rb-more-analyses" title="Stability, S-parameters and Monte Carlo" button={<><Icon name="simMc" size={22} /><span>More <Icon name="down" size={10} /></span></>}>
       {(close) => (
         <>
           <p className="menu-title">More analyses</p>
@@ -316,7 +392,7 @@ function Corner() {
   if (!project || !pdk) return null;
   const corners = pdk.simulator.ngspice.corners;
   return (
-    <Dropdown className="rb-btn" title="Process corner: how fast or slow the manufactured transistors turn out" button={<><Icon name="corner" /><span>{corners[project.corner]?.label ?? "Corner"} <Icon name="down" size={10} /></span></>}>
+    <Dropdown className="rb-btn" title="Process corner: how fast or slow the manufactured transistors turn out" button={<><Icon name="corner" size={22} /><span>{corners[project.corner]?.label ?? "Corner"} <Icon name="down" size={10} /></span></>}>
       {(close) => (
         <>
           <p className="menu-title">Process corner</p>
@@ -332,40 +408,191 @@ function Corner() {
   );
 }
 
+/** How Generate lays out the schematic. Toggles keep the menu open so several can be set. */
+function LayoutOptions() {
+  const gen = useLayout((s) => s.gen);
+  const check = (on: boolean) => <span className="menu-check">{on && <Icon name="check" size={12} />}</span>;
+  return (
+    <Dropdown className="rb-btn" title="How Generate lays out the schematic" button={<><Icon name="setup" size={22} /><span>Options <Icon name="down" size={10} /></span></>}>
+      {() => (
+        <>
+          <p className="menu-title">Generate</p>
+          <button role="menuitemcheckbox" aria-checked={gen.addDummies} onClick={() => layoutActions.setGen({ addDummies: !gen.addDummies })}>{check(gen.addDummies)}Dummy fingers</button>
+          <button role="menuitemcheckbox" aria-checked={gen.guardRings} onClick={() => layoutActions.setGen({ guardRings: !gen.guardRings })}>{check(gen.guardRings)}Guard rings</button>
+          <button role="menuitemcheckbox" aria-checked={gen.route} onClick={() => layoutActions.setGen({ route: !gen.route })}>{check(gen.route)}Auto-route</button>
+          <hr />
+          <p className="menu-title">Matched pairs</p>
+          {([[false, "None"], ["common-centroid", "Common centroid"], ["interdigitated", "Interdigitated"]] as const).map(([v, label]) => (
+            <button key={label} role="menuitemradio" aria-checked={gen.matchPairs === v} onClick={() => layoutActions.setGen({ matchPairs: v })}>{check(gen.matchPairs === v)}{label}</button>
+          ))}
+        </>
+      )}
+    </Dropdown>
+  );
+}
 
 /**
- * Keeps the ribbon on one row whatever the window width and font: measures the groups and
- * steps down from full buttons, to tightened buttons, to icons with tooltips, only as far
- * as the current tab needs.
+ * Keeps the ribbon on one row at any window width, giving up as little as possible at each
+ * step (after SolidCraft's ribbon): buttons tighten; then, one at a time, the last button of
+ * the group showing the most buttons folds into that group's drop-down; a group showing a
+ * single button folds whole. Only when every group is folded do the last groups move into
+ * the "More" flyout. Each step frees about one button, so no large gap opens up.
  */
-function useRibbonDensity(tab: RibbonTab) {
+function useRibbonFit(tab: RibbonTab, sizes: number[]) {
   const ref = useRef<HTMLDivElement>(null);
-  const [density, setDensity] = useState<0 | 1 | 2>(0);
-  const [width, setWidth] = useState(0);
-  const [fontsReady, setFontsReady] = useState(false);
+  const [fit, setFit] = useState<{ tight: boolean; folds: number[]; hidden: number }>({ tight: false, folds: [], hidden: 0 });
+  const key = sizes.join(",");
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => setWidth(Math.round(el.clientWidth)));
-    ro.observe(el);
+    // Every button and drop-down stays in the DOM; classes hide what is folded, so each
+    // arrangement can be measured directly in one pass, with no chain of re-renders.
+    const measure = () => {
+      const cs = getComputedStyle(el);
+      const room = el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) + 1;
+      const groups = [...el.querySelectorAll<HTMLElement>(":scope > .rb-group")];
+      const slots = groups.map((g) => [...g.querySelectorAll<HTMLElement>(":scope > .rb-items > .rb-slot")]);
+      const n = slots.map((x) => x.length);
+      const folds = n.map(() => 0);
+      // A fold is worth having only if it leaves more than one button showing (or none),
+      // and moves at least one plain command (a lone drop-down in a drop-down helps nobody).
+      const valid = (i: number, f: number) => f === 0 || (n[i] - f !== 1 && slots[i].slice(n[i] - f).some((x) => !x.dataset.menu));
+      const step = (i: number, f: number, dir: 1 | -1) => {
+        for (let k = f + dir; k >= 0 && k <= n[i]; k += dir) if (valid(i, k)) return k;
+        return -1;
+      };
+      const setFolds = () =>
+        groups.forEach((g, i) => {
+          g.classList.toggle("has-fold", folds[i] > 0);
+          g.classList.toggle("collapsed", folds[i] > 0 && folds[i] === n[i]);
+          g.querySelectorAll(":scope > .rb-items > .rb-slot").forEach((slot, j) => slot.classList.toggle("folded", j >= n[i] - folds[i]));
+        });
+      const width = () => groups.reduce((a, g) => a + (g.classList.contains("rb-off") ? 0 : g.getBoundingClientRect().width), 0);
+      const done = (tight: boolean, hidden: number) => setFit({ tight, folds: [...folds], hidden });
+
+      groups.forEach((g) => g.classList.remove("rb-off"));
+      el.classList.remove("tight");
+      setFolds();
+      if (width() <= room) return done(false, 0);
+      el.classList.add("tight");
+      if (width() <= room) return done(true, 0);
+      const settle = () => {
+        // A fold can free more than needed; give back what still fits, leftmost groups first.
+        for (let again = true; again; ) {
+          again = false;
+          for (let i = 0; i < n.length; i++) {
+            const back = folds[i] > 0 ? step(i, folds[i], -1) : -1;
+            if (back < 0) continue;
+            const was = folds[i];
+            folds[i] = back;
+            setFolds();
+            if (width() <= room) again = true;
+            else (folds[i] = was), setFolds();
+          }
+        }
+      };
+      for (;;) {
+        // The group showing the most buttons gives one up; the rightmost wins a tie.
+        let pick = -1, next = -1;
+        for (let i = 0; i < n.length; i++) {
+          const k = step(i, folds[i], 1);
+          if (k >= 0 && (pick < 0 || n[i] - folds[i] >= n[pick] - folds[pick])) (pick = i), (next = k);
+        }
+        if (pick < 0) break;
+        folds[pick] = next;
+        setFolds();
+        if (width() <= room) return settle(), done(true, 0);
+      }
+      const w = groups.map((g) => g.getBoundingClientRect().width);
+      const more = el.querySelector<HTMLElement>(":scope > .menu-wrap")?.getBoundingClientRect().width || 48;
+      let used = more, shown = 0;
+      while (shown < w.length && used + w[shown] <= room) used += w[shown++];
+      const hidden = Math.max(1, w.length - shown);
+      groups.forEach((g, i) => g.classList.toggle("rb-off", i >= w.length - hidden));
+      done(true, hidden);
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el.parentElement ?? el);
     // Labels change width when the bundled font replaces the fallback.
-    document.fonts?.ready.then(() => setFontsReady(true));
+    void document.fonts?.ready.then(measure);
     return () => ro.disconnect();
-  }, []);
-  // A new tab, a new width or newly loaded fonts start again from full buttons.
-  useLayoutEffect(() => setDensity(0), [tab, width, fontsReady]);
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (el && density < 2 && el.scrollWidth > el.clientWidth + 1) setDensity((d) => (d + 1) as 0 | 1 | 2);
-  });
-  return { ref, className: ["", " tight", " tight icons"][density] };
+  }, [tab, key]);
+  return { ref, ...fit };
+}
+
+type Item = Group["items"][number];
+const SPECIAL_ICON: Record<Special, IconName> = { devices: "chip", sources: "pwl", analog: "opamp", blocks: "block", corner: "corner", annotate: "opPoint", "more-analyses": "simMc", "layout-options": "setup" };
+const itemIcon = (it: Item): IconName => (typeof it === "string" ? command(it).icon ?? "about" : SPECIAL_ICON[it.special]);
+const itemKey = (it: Item) => (typeof it === "string" ? it : it.special);
+
+function RibbonItem({ it }: { it: Item }) {
+  if (typeof it === "string") return <Button id={it} />;
+  switch (it.special) {
+    case "devices": return <Devices />;
+    case "sources": return <Sources />;
+    case "analog": return <AnalogRf />;
+    case "blocks": return <Blocks />;
+    case "annotate": return <AnnotateMenu />;
+    case "more-analyses": return <MoreAnalyses />;
+    case "layout-options": return <LayoutOptions />;
+    default: return <Corner />;
+  }
+}
+
+/** The drop-down a group's folded buttons move into. Shown only while something is folded. */
+function FoldMenu({ group, folded }: { group: Group; folded: number }) {
+  const items = group.items.slice(group.items.length - folded);
+  return (
+    <span className="rb-fold">
+      <Dropdown className="rb-btn" title={`${group.label}: ${items.map((it) => (typeof it === "string" ? command(it).label : itemKey(it))).join(", ")}`}
+        button={<><Icon name={itemIcon(items[0] ?? group.items[0])} size={22} /><span><span className="rb-fold-name">{group.label}</span> <Icon name="down" size={10} /></span></>}>
+        {(close) => (
+          <div className="rb-fold-menu" onClick={(e) => {
+            const t = e.target as HTMLElement;
+            // Close once a command runs; opening a nested menu keeps this one open.
+            if (t.closest("[role=menuitem]") && !t.closest("[aria-haspopup]")) close();
+          }}>
+            <p className="menu-title">{group.label}</p>
+            {items.map((it) => {
+              if (typeof it !== "string") return <RibbonItem key={itemKey(it)} it={it} />;
+              const c = command(it);
+              return (
+                <button key={it} role="menuitem" onClick={() => c.run()}>
+                  <Icon name={c.icon ?? "about"} size={16} />
+                  <span className="menu-grow">{c.label}</span>
+                  {c.keys && <kbd>{c.keys}</kbd>}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </Dropdown>
+    </span>
+  );
+}
+
+function GroupView({ group, folded = 0, className = "", measured = false }: { group: Group; folded?: number; className?: string; measured?: boolean }) {
+  return (
+    <div className={`rb-group${folded ? " has-fold" : ""}${folded && folded === group.items.length ? " collapsed" : ""}${className}`}>
+      <div className="rb-items">
+        {group.items.map((it, j) => (
+          <span key={itemKey(it)} className={`rb-slot${j >= group.items.length - folded ? " folded" : ""}`} data-menu={typeof it === "string" ? undefined : ""}><RibbonItem it={it} /></span>
+        ))}
+        {measured && <FoldMenu group={group} folded={folded} />}
+      </div>
+    </div>
+  );
 }
 
 export function Ribbon() {
   const tab = useApp((s) => s.ribbonTab);
   const workspace = useApp((s) => s.workspace);
-  const current = TABS.find((t) => t.id === tab) ?? TABS[0];
-  const density = useRibbonDensity(tab);
+  const tabs = TABS_BY_WORKSPACE[workspace];
+  // Each workspace has its own tabs; a tab from another workspace falls back to the first one here.
+  const current = tabs.find((t) => t.id === tab) ?? tabs[0];
+  const density = useRibbonFit(current.id, current.groups.map((g) => g.items.length));
+  const firstHidden = current.groups.length - density.hidden;
   const wsMeta = {
     schematic: { label: "Schematic", icon: "schematic" as IconName },
     layout: { label: "Layout", icon: "grid" as IconName },
@@ -373,57 +600,50 @@ export function Ribbon() {
   }[workspace];
   return (
     <div className="ribbon">
-      <Dropdown className="workspace" title="Switch workspace (Schematic / Layout / Digital flow)" button={<><Icon name={wsMeta.icon} size={26} /><b>{wsMeta.label}</b><small>Workspace <Icon name="down" size={9} /></small></>}>
-        {(close) => (
-          <>
-            <p className="menu-title">Workspaces</p>
-            <button role="menuitem" className={workspace === "schematic" ? "on" : ""} onClick={() => (actions.setWorkspace("schematic"), close())}>
-              <span className="menu-check">{workspace === "schematic" && <Icon name="check" size={12} />}</span>Schematic and simulation
-            </button>
-            <button role="menuitem" className={workspace === "layout" ? "on" : ""} onClick={() => (actions.setWorkspace("layout"), close())}>
-              <span className="menu-check">{workspace === "layout" && <Icon name="check" size={12} />}</span>Layout (GDSII · DRC · LVS · PEX)
-            </button>
-            <button role="menuitem" className={workspace === "digital" ? "on" : ""} onClick={() => (actions.setWorkspace("digital"), close())}>
-              <span className="menu-check">{workspace === "digital" && <Icon name="check" size={12} />}</span>Digital flow (RTL → GDS)
-            </button>
-          </>
-        )}
-      </Dropdown>
       <div className="rb-main">
         <div className="rb-tabs" role="tablist">
-          {TABS.map((t) => (
-            <button key={t.id} role="tab" aria-selected={t.id === tab} className={`rb-tab${t.id === tab ? " on" : ""}`} onClick={() => useApp.setState({ ribbonTab: t.id })}>{t.label}</button>
+          <Dropdown className="workspace" title="Switch workspace (Schematic / Layout / Digital flow)" button={<><Icon name={wsMeta.icon} size={15} /><b>{wsMeta.label}</b><Icon name="down" size={10} /></>}>
+            {(close) => (
+              <>
+                <p className="menu-title">Workspace</p>
+              {([
+                ["schematic", "schematic", "Schematic", "Draw and simulate circuits"],
+                ["layout", "grid", "Layout", "GDSII, DRC, LVS and extraction"],
+                ["digital", "verilog", "Digital", "RTL to GDS flow"],
+              ] as const).map(([id, icon, name, note]) => (
+                <button key={id} role="menuitem" className={workspace === id ? "on" : ""} onClick={() => (actions.setWorkspace(id), close())}>
+                  <Icon name={icon} size={16} />
+                  <span className="menu-two menu-grow"><b>{name}</b><small>{note}</small></span>
+                  <span className="menu-check">{workspace === id && <Icon name="check" size={12} />}</span>
+                </button>
+              ))}
+              </>
+            )}
+          </Dropdown>
+          <span className="rb-tabs-sep" />
+          {tabs.map((t) => (
+            <button key={t.id} role="tab" aria-selected={t.id === current.id} className={`rb-tab${t.id === current.id ? " on" : ""}`} onClick={() => useApp.setState({ ribbonTab: t.id })}>{t.label}</button>
           ))}
           <span className="spacer" />
           <button className="rb-search" title="Search commands (Ctrl+K)" onClick={() => useApp.setState({ modal: "commands" })}>
-            <Icon name="search" size={13} /> Search commands <kbd>Ctrl K</kbd>
+            <Icon name="search" size={13} /><span className="rb-search-text">Search commands</span><kbd>Ctrl K</kbd>
           </button>
         </div>
-        <div ref={density.ref} className={`rb-groups${density.className}`} role="tabpanel">
-          {current.groups.map((g) => (
-            <div className="rb-group" key={g.label}>
-              <div className="rb-items">
-                {g.items.map((it) =>
-                  typeof it === "string"
-                    ? <Button key={it} id={it} />
-                    : it.special === "devices"
-                      ? <Devices key="devices" />
-                      : it.special === "sources"
-                        ? <Sources key="sources" />
-                        : it.special === "analog"
-                          ? <AnalogRf key="analog" />
-                          : it.special === "blocks"
-                            ? <Blocks key="blocks" />
-                            : it.special === "annotate"
-                              ? <AnnotateMenu key="annotate" />
-                              : it.special === "more-analyses"
-                                ? <MoreAnalyses key="more-analyses" />
-                              : <Corner key="corner" />,
-                )}
-              </div>
-              <div className="rb-label">{g.label}</div>
-            </div>
+        <div ref={density.ref} className={`rb-groups${density.tight ? " tight" : ""}`} role="tabpanel">
+          {current.groups.map((g, i) => (
+            <GroupView key={g.label} group={g} folded={density.folds[i] ?? 0} measured
+              className={`${i >= firstHidden ? " rb-off" : ""}${density.hidden > 0 && i === firstHidden - 1 ? " rb-end" : ""}`} />
           ))}
+          {density.hidden > 0 && (
+            <Dropdown className="rb-btn rb-more-btn" align="right" title={`More: ${current.groups.slice(firstHidden).map((g) => g.label).join(", ")}`}
+              button={<><Icon name="more" size={22} /><span>More</span></>}>
+              {() => (
+                <div className="rb-groups rb-flyout">
+                  {current.groups.slice(firstHidden).map((g) => <GroupView key={g.label} group={g} />)}
+                </div>
+              )}
+            </Dropdown>
+          )}
         </div>
       </div>
     </div>

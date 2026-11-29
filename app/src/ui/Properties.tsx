@@ -6,6 +6,7 @@ import { updatePart } from "../model/edit.ts";
 import { fmtVolt, DEFAULT_VERILOG, PASSIVE_DEFAULT } from "../model/symbols.ts";
 import { isControlled, isElectrical, type Part, type Volt, type Wave } from "../model/types.ts";
 import { actions, derived, useApp } from "../store.ts";
+import { panelActions, usePanels } from "./panels.ts";
 import { NumberField, SelectField, TextField } from "./Fields.tsx";
 import { eng, parseEng } from "./format.ts";
 import { OpSection } from "./OperatingPoint.tsx";
@@ -488,10 +489,15 @@ export function Properties() {
   const project = useApp((s) => s.project);
   const traces = useApp((s) => s.traces);
   useApp((s) => s.cellId);
-  const d = derived();
-  if (!d || !project) return null;
-  const { pdk } = d.env;
+  const open = usePanels((s) => s.props);
   const count = selection.parts.length + selection.wires.length;
+  // Open, the panel follows the selection; it closes when nothing is selected any more.
+  useEffect(() => {
+    if (count === 0) panelActions.showProps(false);
+  }, [count]);
+  const d = derived();
+  if (!open || !d || !project) return null;
+  const { pdk } = d.env;
   let body;
 
   if (count > 1) {
@@ -542,7 +548,7 @@ export function Properties() {
     <aside className="props card" aria-label="Properties">
       <div className="card-head">
         <b>Properties</b>
-        <button className="x" title="Close (Esc)" aria-label="Close properties" onClick={() => actions.select([], [])}>×</button>
+        <button className="x" title="Close (Esc)" aria-label="Close properties" onClick={() => panelActions.showProps(false)}>×</button>
       </div>
       <div className="props-body">{body}</div>
     </aside>

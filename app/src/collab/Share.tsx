@@ -1,7 +1,7 @@
 // Live sessions in the interface: the Share dialog, and the people shown in the title row.
 
 import { useEffect, useState } from "react";
-import { backend, canBrowseFolders } from "../bridge.ts";
+import { backend } from "../bridge.ts";
 import { actions, useApp } from "../store.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { collab, defaultRelay, parseLink, useCollab, type Peer } from "./session.ts";
@@ -132,10 +132,10 @@ function SaveCopy() {
       <span className="field-label">Keep a copy on this computer</span>
       <span className="field-input">
         <input value={dir} spellCheck={false} aria-label="Folder for your copy" onChange={(e) => setDir(e.target.value)} />
-        {canBrowseFolders && <button className="ghost" onClick={async () => {
+        <button className="ghost" onClick={async () => {
           const picked = await (await backend()).pickFolder("Choose a folder for your copy", dir);
           if (picked) setDir(picked);
-        }}>Browse…</button>}
+        }}>Browse…</button>
         <button className="ghost" disabled={!dir} onClick={() => void save()}>Save a copy</button>
       </span>
       <span className={`field-note${error ? " bad" : ""}`}>{error || "You joined someone else's session, so nothing is saved here yet. A copy is an ordinary project folder."}</span>

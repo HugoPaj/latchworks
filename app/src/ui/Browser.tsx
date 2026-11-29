@@ -7,6 +7,8 @@ import { passiveSummary, PASSIVE_DEFAULT, waveSummary } from "../model/symbols.t
 import { isControlled, isPassive, isSource } from "../model/types.ts";
 import { startPlacing } from "../shortcuts.ts";
 import { actions, derived, useApp } from "../store.ts";
+import { MaxButton } from "./MaxButton.tsx";
+import { panelActions } from "./panels.ts";
 import { Icon, type IconName } from "./Icon.tsx";
 import { DEVICE_ICON } from "./Ribbon.tsx";
 import { RegionTag, useOpView } from "./OperatingPoint.tsx";
@@ -90,9 +92,12 @@ export function Browser() {
 
   return (
     <aside className="browser card" aria-label="Browser">
-      <div className="card-head">
+      <div className="card-head" onDoubleClick={(e) => !(e.target as HTMLElement).closest("button") && panelActions.toggleMax("browser")}>
         <b>Browser</b>
-        <span className="muted small">{parts.length} {parts.length === 1 ? "part" : "parts"}</span>
+        <span className="card-head-end">
+          <span className="muted small">{parts.length} {parts.length === 1 ? "part" : "parts"}</span>
+          <MaxButton id="browser" label="browser" small />
+        </span>
       </div>
       <div className="tree">
         <div className="tree-row root"><Icon name="folderOpen" size={15} /><span className="tree-name">{project.name}</span></div>

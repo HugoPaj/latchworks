@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { eng, parseEng } from "./format.ts";
+import { Select } from "./Select.tsx";
 
 /** Number entry with a unit. Accepts engineering suffixes ("5n"); commits on Enter or blur. */
 export function NumberField(props: {
@@ -89,14 +90,16 @@ export function TextField(props: { label: string; value: string; onChange: (v: s
   );
 }
 
-export function SelectField<T extends string>(props: { label: string; value: T; options: { value: T; label: string }[]; onChange: (v: T) => void }) {
+/** A select; an option marked `missing` (a value no longer in the drawing, or none chosen yet) outlines the field in red. */
+export function SelectField<T extends string>(props: { label: string; value: T; options: { value: T; label: string; missing?: boolean }[]; onChange: (v: T) => void }) {
+  const missing = props.options.some((o) => o.missing && o.value === props.value);
   return (
-    <label className="field">
+    <label className={`field${missing ? " bad" : ""}`}>
       <span className="field-label">{props.label}</span>
       <span className="field-input">
-        <select value={props.value} onChange={(e) => props.onChange(e.target.value as T)}>
+        <Select value={props.value} onChange={(e) => props.onChange(e.target.value as T)}>
           {props.options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-        </select>
+        </Select>
       </span>
     </label>
   );

@@ -17,16 +17,17 @@ import {
 } from "../model/crossprobe.ts";
 import { useCrossProbe } from "../model/use-crossprobe.ts";
 import { addWires, moveSelection } from "../model/edit.ts";
-import { drawPart, partBox, partPins, toWorld as partToWorld, type Box, type Colors, type Env } from "../model/symbols.ts";
+import { drawPart, partBox, partPins, sideLabels, toWorld as partToWorld, type Box, type Colors, type Env } from "../model/symbols.ts";
 import { isElectrical, snap, type Cell, type Part, type Wire } from "../model/types.ts";
 import { actions, derived, simData, useApp } from "../store.ts";
 import { traceColor } from "../ui/colors.ts";
+import { panelActions } from "../ui/panels.ts";
 import { drawPresence } from "../collab/presence.ts";
 import { reportPointer, useCollab } from "../collab/session.ts";
 import type { Region } from "../../../core/oppoint.ts";
 import { annotateMode, annotationLines, opKindLabel, opRows, REGIONS, regionVar, type AnnotateMode } from "../model/oppoint.ts";
 import { opView, useOp, type OpView } from "../opstate.ts";
-import { annotationFont, drawAnnotations, layoutAnnotations, type Annotation } from "./annotate.ts";
+import { annotationFont, drawAnnotations, layoutAnnotations, placeLabels, type Annotation, type LabelPlace } from "./annotate.ts";
 
 interface View {
   x: number;
@@ -55,7 +56,7 @@ function cssColors(): Colors & { grid: string; wire: string; select: string; err
     good: v("--good"),
     grid: v("--grid"),
     wire: v("--wire"),
-    select: v("--select"),
+    select: v("--sheet-select"),
     error: v("--error"),
     warn: v("--warn"),
     panel: v("--panel"),
@@ -128,6 +129,10 @@ function wireOf(cell: Cell, id: string): Wire | undefined {
 
 /** Where the operating-point text of each device goes; worked out once per drawing, run and mode. */
 let annotationCache: { cell: Cell; view: OpView; mode: AnnotateMode; pdk: Env["pdk"]; list: Annotation[] } | null = null;
+
+/** Where each part's name and size are written, clear of its neighbours; worked out once per drawing. */
+let labelCache: { cell: Cell; pdk: Env["pdk"]; project: Env["project"]; places: Map<Part, LabelPlace> } | null = null;
+const textWidths = new Map<string, number>();
 
 interface BusRipper {
   x: number;
@@ -454,14 +459,12 @@ export function SchematicCanvas() {
       }
       ctx.stroke();
 
-      // Cross-probe glowing net halo
+      // A cross-probed net gets a soft band behind it; the wire itself keeps its colour.
       if (cpLitWires.length) {
         ctx.save();
         ctx.strokeStyle = haloColor;
-        ctx.shadowColor = haloColor;
-        ctx.shadowBlur = 10;
-        ctx.lineWidth = 4.2;
-        ctx.globalAlpha = 0.85;
+        ctx.lineWidth = 5.5;
+        ctx.globalAlpha = 0.2;
         ctx.beginPath();
         for (const wr of cpLitWires) {
           ctx.moveTo(wr.x1, wr.y1);
@@ -552,25 +555,45 @@ export function SchematicCanvas() {
 
       const wireAt = (p: { x: number; y: number }) =>
         cell.wires.some((w) => p.x >= Math.min(w.x1, w.x2) - 1 && p.x <= Math.max(w.x1, w.x2) + 1 && p.y >= Math.min(w.y1, w.y2) - 1 && p.y <= Math.max(w.y1, w.y2) + 1);
-      // Parts (with cross-probe glowing halo for highlighted devices).
+      if (!labelCache || labelCache.cell !== cell || labelCache.pdk !== env.pdk || labelCache.project !== env.project) {
+        const items = [];
+        const others = [];
+        for (const part of cell.parts) {
+          const side = sideLabels(part, env);
+          if (side) items.push({ part, box: boxOf(part, env), ...side });
+          else others.push(boxOf(part, env));
+        }
+        const measure = (text: string, small: boolean) => {
+          const key = `${small ? 9 : 10}${text}`;
+          let width = textWidths.get(key);
+          if (width === undefined) {
+            ctx.font = `500 ${small ? 9 : 10}px Inter, system-ui, sans-serif`;
+            if (textWidths.size > 20000) textWidths.clear();
+            textWidths.set(key, (width = ctx.measureText(text).width));
+          }
+          return width;
+        };
+        labelCache = { cell, pdk: env.pdk, project: env.project, places: placeLabels(items, others, cell.wires, measure) };
+      }
+      const labelPlaces = labelCache.places;
+
+      // Parts. A selected one is drawn in the selection colour inside a hairline frame; one
+      // picked in another view (layout, waveforms) gets the same frame in the probe colour.
+      const hair = 1 / v.zoom;
       for (const part of cell.parts) {
         const b = boxOf(part, env);
         if (!inView(b.x1, b.y1, b.x2, b.y2)) continue;
         const cpHit = isDeviceHighlighted(cp, part.name) || ((part.kind === "label" || part.kind === "pin") && isNetHighlighted(cp, part.name));
-        if (cpHit) {
-          ctx.save();
-          ctx.fillStyle = haloColor + "24";
-          ctx.strokeStyle = haloColor;
-          ctx.shadowColor = haloColor;
-          ctx.shadowBlur = 12;
-          ctx.lineWidth = 2.2;
-          ctx.beginPath();
-          ctx.roundRect(b.x1 - 6, b.y1 - 6, b.x2 - b.x1 + 12, b.y2 - b.y1 + 12, 6);
-          ctx.fill();
-          ctx.stroke();
-          ctx.restore();
+        const selected = selParts.has(part.id);
+        if (selected || cpHit) {
+          ctx.strokeStyle = selected ? colors.select : haloColor;
+          ctx.lineWidth = hair;
+          // Selected: a solid frame. Picked in another view: the same frame, dashed.
+          if (!selected) ctx.setLineDash([4 * hair, 3 * hair]);
+          ctx.strokeRect(b.x1 - 3, b.y1 - 3, b.x2 - b.x1 + 6, b.y2 - b.y1 + 6);
+          ctx.setLineDash([]);
         }
-        drawPart(ctx, part, env, colors, selParts.has(part.id) ? colors.select : cpHit ? haloColor : colors.ink, part.kind === "pin" && wireAt(partToWorld(part, part.dir === "out" ? 17 : -17, 0)));
+        drawPart(ctx, part, env, colors, selected ? colors.select : cpHit ? haloColor : colors.ink, part.kind === "pin" && wireAt(partToWorld(part, part.dir === "out" ? 17 : -17, 0)), labelPlaces.get(part)?.at);
       }
 
       // Probe markers: a dot in the trace colour on each plotted net.
@@ -615,31 +638,44 @@ export function SchematicCanvas() {
         for (const issue of d.issues) {
           // Open pins already show a red square; a ring on top would only add noise.
           if (!issue.at || issue.id.startsWith("float-") || !inView(issue.at.x, issue.at.y, issue.at.x, issue.at.y)) continue;
-          ctx.strokeStyle = issue.severity === "error" ? colors.error : colors.warn;
-          ctx.lineWidth = 1.5;
-          ctx.setLineDash([3, 3]);
+          // A small diamond on the spot itself, so it never covers a name or a value.
+          const { x: ix, y: iy } = issue.at;
           ctx.beginPath();
-          ctx.arc(issue.at.x, issue.at.y, 9, 0, Math.PI * 2);
+          ctx.moveTo(ix, iy - 4.5);
+          ctx.lineTo(ix + 4.5, iy);
+          ctx.lineTo(ix, iy + 4.5);
+          ctx.lineTo(ix - 4.5, iy);
+          ctx.closePath();
+          ctx.fillStyle = issue.severity === "error" ? colors.error : colors.warn;
+          ctx.fill();
+          ctx.strokeStyle = colors.bg;
+          ctx.lineWidth = 1.2;
           ctx.stroke();
-          ctx.setLineDash([]);
         }
       }
 
       // Operating-point voltages, written on each net.
       const { op } = simData(s);
-      if (op && !dragging && !s.sim.stale) {
+      const netNames = cell.parts.filter((p) => p.kind === "label");
+      /** Writes each net's voltage beside its longest wire; returns where, so other text keeps clear. */
+      const voltageChips = (volts: (net: Net) => number | undefined): Box[] => {
+        const boxes: Box[] = [];
         ctx.font = "600 9px Inter, system-ui, sans-serif";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         for (const net of conn.nets) {
           if (net.isGround || net.wires.length === 0) continue;
-          const idx = op.vars.findIndex((x) => x.name === `v(${net.name})`);
-          if (idx < 0) continue;
+          const value = volts(net);
+          if (value === undefined) continue;
           const longest = net.wires.map((id) => wireOf(cell, id)!).sort((a, b) => Math.hypot(b.x2 - b.x1, b.y2 - b.y1) - Math.hypot(a.x2 - a.x1, a.y2 - a.y1))[0];
           const tx = (longest.x1 + longest.x2) / 2;
-          const ty = (longest.y1 + longest.y2) / 2 - 9;
-          const label = `${op.data[idx][0].toFixed(3)} V`;
+          const my = (longest.y1 + longest.y2) / 2;
+          // Above the wire, or below it when the wire's name is written there.
+          const ty = netNames.some((p) => Math.abs(p.x - tx) < 36 && Math.abs(p.y - my) < 4) ? my + 10 : my - 9;
+          const label = `${value.toFixed(3)} V`;
           const tw = ctx.measureText(label).width + 8;
+          boxes.push({ x1: tx - tw / 2, y1: ty - 7, x2: tx + tw / 2, y2: ty + 7 });
+          if (!inView(tx, ty, tx, ty)) continue;
           ctx.fillStyle = colors.panel;
           ctx.beginPath();
           ctx.roundRect(tx - tw / 2, ty - 7, tw, 14, 4);
@@ -647,7 +683,13 @@ export function SchematicCanvas() {
           ctx.fillStyle = colors.good;
           ctx.fillText(label, tx, ty);
         }
-      }
+        return boxes;
+      };
+      const simVolts = op && !dragging && !s.sim.stale;
+      let chips: Box[] = simVolts ? voltageChips((net) => {
+        const idx = op.vars.findIndex((x) => x.name === `v(${net.name})`);
+        return idx < 0 ? undefined : op.data[idx][0];
+      }) : [];
 
       // Operating point of the devices, from the last operating-point run (see opstate.ts):
       // net voltages when the simulation itself has none to show, and each device's values.
@@ -655,34 +697,13 @@ export function SchematicCanvas() {
       const opv = annotate !== "off" && !dragging ? opView(s) : null;
       if (opv) {
         ctx.globalAlpha = opv.stale ? 0.4 : 1;
-        if (!(op && !s.sim.stale)) {
-          ctx.font = "600 9px Inter, system-ui, sans-serif";
-          ctx.textAlign = "center";
-          ctx.textBaseline = "middle";
-          for (const net of conn.nets) {
-            if (net.isGround || net.wires.length === 0) continue;
-            const volts = opv.net(net.name);
-            if (volts === undefined) continue;
-            const longest = net.wires.map((id) => wireOf(cell, id)!).sort((a, b) => Math.hypot(b.x2 - b.x1, b.y2 - b.y1) - Math.hypot(a.x2 - a.x1, a.y2 - a.y1))[0];
-            const tx = (longest.x1 + longest.x2) / 2;
-            const ty = (longest.y1 + longest.y2) / 2 - 9;
-            if (!inView(tx, ty, tx, ty)) continue;
-            const label = `${volts.toFixed(3)} V`;
-            const tw = ctx.measureText(label).width + 8;
-            ctx.fillStyle = colors.panel;
-            ctx.beginPath();
-            ctx.roundRect(tx - tw / 2, ty - 7, tw, 14, 4);
-            ctx.fill();
-            ctx.fillStyle = colors.good;
-            ctx.fillText(label, tx, ty);
-          }
-        }
+        if (!simVolts) chips = voltageChips((net) => opv.net(net.name));
         if (!annotationCache || annotationCache.cell !== cell || annotationCache.view !== opv || annotationCache.mode !== annotate || annotationCache.pdk !== env.pdk) {
           const items = [];
-          const others = [];
+          const others = [...chips];
           for (const part of cell.parts) {
             const found = isElectrical(part.kind) && part.kind !== "block" ? opv.of(part) : undefined;
-            if (found) items.push({ part, box: boxOf(part, env), lines: annotationLines(found, annotate) });
+            if (found) items.push({ part, box: boxOf(part, env), lines: annotationLines(found, annotate), label: labelPlaces.get(part)?.box });
             else others.push(boxOf(part, env));
           }
           const measure = (text: string, bold: boolean) => {
@@ -709,6 +730,16 @@ export function SchematicCanvas() {
       // Seven pixels on screen, but never so far in the drawing that a click on a part's body grabs one of its pins (zoomed far out).
       const pinTol = Math.min(7 / Math.min(v.zoom, 1.5), 8);
       const hot = mouse.inside && mode.type !== "drag" && mode.type !== "box" && s.tool.type !== "place" ? hitPin(cell, env, world.x, world.y, pinTol) : null;
+      // The part a click would pick is framed with a dashed hairline before it is clicked.
+      const overAny = !hot && !dragging && mouse.inside && mode.type === "idle" && s.tool.type === "select" ? hitPart(cell, env, world.x, world.y) : null;
+      if (overAny && !selParts.has(overAny.id)) {
+        const b = boxOf(overAny, env);
+        ctx.strokeStyle = colors.dim;
+        ctx.lineWidth = 1 / v.zoom;
+        ctx.setLineDash([3 / v.zoom, 3 / v.zoom]);
+        ctx.strokeRect(b.x1 - 3, b.y1 - 3, b.x2 - b.x1 + 6, b.y2 - b.y1 + 6);
+        ctx.setLineDash([]);
+      }
       if (hot) {
         ctx.fillStyle = colors.accent;
         ctx.beginPath();
@@ -732,7 +763,7 @@ export function SchematicCanvas() {
         ctx.strokeRect(sx - 3, sy - 3, 6, 6);
       }
       if (mode.type === "box") {
-        ctx.fillStyle = colors.select + "22";
+        ctx.fillStyle = colors.select + "14";
         ctx.strokeStyle = colors.select;
         ctx.lineWidth = 1 / v.zoom;
         const bx = Math.min(mode.x0, mode.x1), by = Math.min(mode.y0, mode.y1);
@@ -757,7 +788,7 @@ export function SchematicCanvas() {
       }
 
       // Every value of the device under the pointer.
-      const overPart = opv && !hotNet && !hot && mouse.inside && mode.type === "idle" && s.tool.type === "select" ? hitPart(cell, env, world.x, world.y) : null;
+      const overPart = opv && !hotNet ? overAny : null;
       const overOp = overPart ? opv!.of(overPart) : undefined;
       if (overPart && overOp) {
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -1043,6 +1074,8 @@ export function SchematicCanvas() {
       if (mode.type === "wire") return finishWire(mode.fromSelect), redraw();
       const part = hitPart(d.cell, d.env, w.x, w.y);
       if (part?.kind === "block" && part.cell) return actions.descendBlock(part.cell, part.name);
+      // The first click of the two selected the part; the second asks for its properties.
+      if (part) return panelActions.showProps(true);
       const wire = part ? null : hitWire(d.cell, w.x, w.y, 6 / view().zoom);
       const net = wire ? d.conn.byWire.get(wire.id) : undefined;
       if (net) actions.probeNet(net.name);
