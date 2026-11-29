@@ -49,8 +49,11 @@ await page.evaluate(`(async () => {
 
 // ---- The ribbon keeps to one row at 1280 px with the Specs group in it ----
 await page.setViewportSize({ width: 1280, height: 800 });
-const tops = await page.locator(".rb-groups .rb-btn").evaluateAll((els) => [...new Set(els.map((e) => Math.round(e.getBoundingClientRect().top)))]);
-assert.equal(tops.length, 1, `every ribbon button is on one row at 1280 px (tops: ${tops.join(", ")})`);
+// The ribbon re-measures after a resize; give it a moment to settle on a density.
+await page.waitForFunction(() => { const e = document.querySelector(".rb-groups"); return !!e && e.scrollWidth <= e.clientWidth + 1; }, null, { timeout: 3000 }).catch(() => {});
+// One row: every button's top within a few pixels of the first (the Run button has a 1 px margin).
+const tops = await page.locator(".rb-groups .rb-btn").evaluateAll((els) => els.map((e) => e.getBoundingClientRect().top));
+assert.ok(Math.max(...tops) - Math.min(...tops) < 8, `every ribbon button is on one row at 1280 px (tops ${Math.min(...tops)} to ${Math.max(...tops)})`);
 const overflow = await page.locator(".rb-groups").evaluate((e) => e.scrollWidth - e.clientWidth);
 assert.ok(overflow <= 1, `the Simulate tab fits at 1280 px (overflows by ${overflow} px)`);
 await page.locator('[data-tut-id="rb-specs-run"]').waitFor();

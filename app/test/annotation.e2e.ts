@@ -116,6 +116,8 @@ await page.keyboard.press("Escape");
 await page.setViewportSize({ width: 1280, height: 800 });
 for (const tab of ["Draw", "Edit", "Simulate", "View", "Export", "Help"]) {
   await page.getByRole("tab", { name: tab }).click();
+  // The ribbon re-measures after a tab change; give it a moment to settle on a density.
+  await page.waitForFunction(() => { const e = document.querySelector(".rb-groups"); return !!e && e.scrollWidth <= e.clientWidth + 1; }, null, { timeout: 3000 }).catch(() => {});
   // One row: every button's top within a few pixels of the first (the Run button has a 1 px margin).
   const tops = await page.locator(".rb-groups .rb-btn").evaluateAll((els) => els.map((e) => e.getBoundingClientRect().top));
   assert.ok(Math.max(...tops) - Math.min(...tops) < 8, `the ${tab} tab is one row at 1280 px (button tops ${Math.min(...tops)} to ${Math.max(...tops)})`);
