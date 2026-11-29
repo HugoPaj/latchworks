@@ -118,8 +118,8 @@ for (const tab of ["Draw", "Edit", "Simulate", "View", "Export", "Help"]) {
   await page.getByRole("tab", { name: tab }).click();
   const tops = await page.locator(".rb-groups .rb-btn").evaluateAll((els) => [...new Set(els.map((e) => Math.round(e.getBoundingClientRect().top)))]);
   assert.equal(tops.length, 1, `the ${tab} tab is one row at 1280 px`);
-  const fits = await page.locator(".rb-groups").evaluate((el) => el.scrollWidth <= el.clientWidth + 1);
-  assert.ok(fits, `the ${tab} tab fits in 1280 px`);
+  const [scrollW, clientW] = await page.locator(".rb-groups").evaluate((el) => [el.scrollWidth, el.clientWidth]);
+  assert.ok(scrollW <= clientW + 1, `the ${tab} tab fits in 1280 px (needs ${scrollW} px, has ${clientW} px)`);
 }
 await page.setViewportSize({ width: 1440, height: 900 });
 await annotateMenu(/Key values/);

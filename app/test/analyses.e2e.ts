@@ -48,6 +48,8 @@ const options = (label: string, nth = 0) => field(label, nth).locator("option").
 /** Opens the dialog on one tab from the ribbon and switches that analysis on or off. */
 async function open(ribbon: string, on?: boolean) {
   await page.getByRole("tab", { name: "Simulate" }).click();
+  // Stability, S-parameters and Monte Carlo sit in the ribbon's More menu.
+  if (["sim-stb", "sim-sp", "sim-mc"].includes(ribbon)) await page.locator('[data-tut-id="rb-more-analyses"]').click();
   await page.locator(`[data-tut-id="rb-${ribbon}"]`).click();
   await dialog.waitFor();
   if (on !== undefined) await dialog.locator(".sim-enable input").setChecked(on);

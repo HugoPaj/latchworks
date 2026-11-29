@@ -11,7 +11,7 @@ import { Dropdown } from "./Dropdown.tsx";
 import { Icon, type IconName } from "./Icon.tsx";
 import { AnnotateMenu } from "./OperatingPoint.tsx";
 
-type Special = "devices" | "sources" | "analog" | "blocks" | "corner" | "annotate";
+type Special = "devices" | "sources" | "analog" | "blocks" | "corner" | "annotate" | "more-analyses";
 
 /** Icon and menu heading for each kind of PDK device. */
 export const DEVICE_ICON: Record<DeviceKind, IconName> = { nmos: "nmos", pmos: "pmos", resistor: "res", capacitor: "cap", diode: "diode", npn: "npn", pnp: "pnp" };
@@ -38,8 +38,9 @@ const TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
       { label: "Sources", items: ["pulse", "dc", "sine", { special: "sources" }] },
       { label: "Analog / RF", items: [{ special: "analog" }] },
       { label: "Power", items: ["vdd", "gnd"] },
-      { label: "Connect", items: ["wire", "label", "in", "out", "noconn"] },
-      { label: "Hierarchy", items: [{ special: "blocks" }, "edit-symbol", "templates", "new-cell"] },
+      // No-connect, the symbol editor and templates are in the Insert Block menu, so the tab fits one row.
+      { label: "Connect", items: ["wire", "label", "in", "out"] },
+      { label: "Hierarchy", items: [{ special: "blocks" }, "new-cell"] },
     ],
   },
   {
@@ -60,10 +61,12 @@ const TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
     groups: [
       { label: "Run", items: ["simulate", "autorun"] },
       { label: "Setup", items: ["sim-setup", "sim-vars", { special: "corner" }] },
-      { label: "Analyses", items: ["sim-dc", "sim-ac", "sim-noise", "sim-stb", "sim-sp", "sim-sweep", "sim-mc", "sim-options"] },
+      // Stability, S-parameters and Monte Carlo share one menu, and the AI agent lives under
+      // Export → Together, so the tab fits one row at 1280 px.
+      { label: "Analyses", items: ["sim-dc", "sim-ac", "sim-noise", "sim-sweep", { special: "more-analyses" }, "sim-options"] },
       { label: "Results", items: ["probe", "waves", "checks"] },
       { label: "Specs", items: ["specs-run", "specs"] },
-      { label: "Inspect", items: ["gmid", "verification", "agent", "netlist"] },
+      { label: "Inspect", items: ["gmid", "verification", "netlist"] },
     ],
   },
   {
@@ -260,7 +263,7 @@ function Blocks() {
             </>
           )}
           <p className="menu-title">Special pins</p>
-          {(["inout", "pwrpin", "gndpin"] as const).map((id) => {
+          {(["inout", "pwrpin", "gndpin", "noconn"] as const).map((id) => {
             const c = command(id);
             return (
               <button key={id} role="menuitem" onClick={() => (c.run(), close())}>
@@ -269,7 +272,38 @@ function Blocks() {
               </button>
             );
           })}
+          <p className="menu-title">This cell</p>
+          {(["edit-symbol", "templates"] as const).map((id) => {
+            const c = command(id);
+            return (
+              <button key={id} role="menuitem" onClick={() => (c.run(), close())}>
+                <Icon name={c.icon ?? "block"} size={18} />
+                <span className="menu-two"><b>{c.label}</b><small>{c.hint}</small></span>
+              </button>
+            );
+          })}
         </div>
+      )}
+    </Dropdown>
+  );
+}
+
+function MoreAnalyses() {
+  return (
+    <Dropdown className="rb-btn" tutId="rb-more-analyses" title="Stability, S-parameters and Monte Carlo" button={<><Icon name="simMc" /><span>More <Icon name="down" size={10} /></span></>}>
+      {(close) => (
+        <>
+          <p className="menu-title">More analyses</p>
+          {(["sim-stb", "sim-sp", "sim-mc"] as const).map((id) => {
+            const c = command(id);
+            return (
+              <button key={id} role="menuitem" data-tut-id={`rb-${id}`} onClick={() => (c.run(), close())}>
+                <Icon name={c.icon ?? "simMc"} size={18} />
+                <span className="menu-two"><b>{c.label}</b><small>{c.hint}</small></span>
+              </button>
+            );
+          })}
+        </>
       )}
     </Dropdown>
   );
@@ -352,6 +386,8 @@ export function Ribbon() {
                             ? <Blocks key="blocks" />
                             : it.special === "annotate"
                               ? <AnnotateMenu key="annotate" />
+                              : it.special === "more-analyses"
+                                ? <MoreAnalyses key="more-analyses" />
                               : <Corner key="corner" />,
                 )}
               </div>
