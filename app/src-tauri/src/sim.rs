@@ -1,15 +1,49 @@
 // Runs ngspice headless. Each run gets a throwaway folder holding the netlist and a
 // generated .spiceinit, so no init file from the user's machine can leak in.
 
-use crate::raw;
+use crate::{raw, wire};
 use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 static RUN: AtomicU64 = AtomicU64::new(0);
+
+/// A run in progress, so that it can be watched and stopped.
+struct Job {
+    stop: AtomicBool,
+    raw_file: PathBuf,
+    started: Instant,
+}
+
+/// A large result whose signals are fetched as they are needed. Its folder is kept until released.
+struct Kept {
+    dir: PathBuf,
+    raw_file: PathBuf,
+    plots: Vec<raw::PlotInfo>,
+}
+
+#[derive(Default)]
+struct Shared {
+    jobs: HashMap<String, Arc<Job>>,
+    /// Jobs that were told to stop before they had started.
+    stopped_early: HashSet<String>,
+    results: HashMap<u64, Kept>,
+    last_result: u64,
+}
+
+fn shared() -> MutexGuard<'static, Shared> {
+    static SHARED: OnceLock<Mutex<Shared>> = OnceLock::new();
+    SHARED.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn eager_bytes() -> u64 {
+    std::env::var("LATCHWORKS_EAGER_BYTES").ok().and_then(|v| v.parse().ok()).unwrap_or(wire::EAGER_BYTES)
+}
 
 /// A run is stopped after this long. Large circuits legitimately take many minutes.
 const RUN_LIMIT: Duration = Duration::from_secs(3600);
@@ -55,11 +89,13 @@ fn ngspice_exe(root: &Path) -> Option<PathBuf> {
     ["ngspice_con.exe", "ngspice"].iter().map(|n| bin.join(n)).find(|p| p.is_file())
 }
 
-fn fail(message: impl Into<String>, log: impl Into<String>) -> Value {
-    json!({ "ok": false, "message": message.into(), "log": log.into() })
+fn fail(message: impl Into<String>, log: impl Into<String>) -> Vec<u8> {
+    wire::failure(message, log, false)
 }
 
-pub fn simulate(root: &Path, pdk_id: &str, netlist: &str) -> Value {
+/// Runs a netlist and returns the result as a binary message (see wire.rs). `job` names
+/// the run so that `job_progress` and `cancel_jobs` can refer to it while it is going.
+pub fn simulate(root: &Path, pdk_id: &str, netlist: &str, job: Option<&str>) -> Vec<u8> {
     let pdk = match read_pdk(root, pdk_id) {
         Ok(p) => p,
         Err(e) => return fail(e, ""),
@@ -83,14 +119,153 @@ pub fn simulate(root: &Path, pdk_id: &str, netlist: &str) -> Value {
     if let Err(e) = fs::create_dir_all(&dir) {
         return fail(format!("Could not create a working folder: {e}"), "");
     }
-    let result = run_in(&dir, &exe, root, &netlist, &init);
-    let _ = fs::remove_dir_all(&dir);
+    let state = Arc::new(Job { stop: AtomicBool::new(false), raw_file: dir.join("out.raw"), started: Instant::now() });
+    if let Some(name) = job {
+        let mut all = shared();
+        if all.stopped_early.remove(name) {
+            state.stop.store(true, Ordering::Relaxed);
+        }
+        all.jobs.insert(name.to_string(), state.clone());
+    }
+    let (result, keep) = run_in(&dir, &exe, root, &netlist, &init, &state);
+    if let Some(name) = job {
+        shared().jobs.remove(name);
+    }
+    if !keep {
+        let _ = fs::remove_dir_all(&dir);
+    }
     result
 }
 
-fn run_in(dir: &Path, exe: &Path, root: &Path, netlist: &str, init: &str) -> Value {
+/// The message for what a run wrote, and whether its folder must be kept for later requests.
+pub(crate) fn result_frame(dir: &Path, raw_file: &Path, log: String, seconds: f64, partial: bool, limit: u64) -> Result<(Vec<u8>, bool), String> {
+    let plots = raw::scan(raw_file)?;
+    if plots.is_empty() {
+        return Err("The simulator produced no results".into());
+    }
+    let lazy = plots.iter().map(|p| p.bytes()).sum::<u64>() > limit;
+    // Small plots (an operating point beside a long transient) always go whole.
+    let wanted: Vec<Vec<usize>> = plots.iter().map(|p| if lazy && p.bytes() > wire::SMALL_PLOT_BYTES.min(limit) { vec![0] } else { (0..p.vars.len()).collect() }).collect();
+    let id = if lazy {
+        let mut all = shared();
+        all.last_result += 1;
+        Some(all.last_result)
+    } else {
+        None
+    };
+    let mut header = json!({
+        "ok": true,
+        "log": log,
+        "seconds": seconds,
+        "plots": plots.iter().map(|p| json!({ "name": p.name, "vars": p.vars.iter().map(|(n, t)| json!({ "name": n, "type": t })).collect::<Vec<_>>(), "points": p.points, "complex": p.complex })).collect::<Vec<_>>(),
+        "result": id,
+        "columns": column_list(&plots, &wanted),
+    });
+    if partial {
+        header["partial"] = Value::Bool(true);
+    }
+    let frame = fill(raw_file, &plots, &wanted, &header)?;
+    if let Some(id) = id {
+        shared().results.insert(id, Kept { dir: dir.to_path_buf(), raw_file: raw_file.to_path_buf(), plots });
+    }
+    Ok((frame, lazy))
+}
+
+/// The `columns` entry of a header: per chosen variable the real parts, then the imaginary parts.
+fn column_list(plots: &[raw::PlotInfo], wanted: &[Vec<usize>]) -> Vec<Value> {
+    let mut out = Vec::new();
+    for (pi, vars) in wanted.iter().enumerate() {
+        for v in vars {
+            out.push(json!({ "plot": pi, "variable": v, "length": plots[pi].points }));
+            if plots[pi].complex {
+                out.push(json!({ "plot": pi, "variable": v, "imag": true, "length": plots[pi].points }));
+            }
+        }
+    }
+    out
+}
+
+fn fill(raw_file: &Path, plots: &[raw::PlotInfo], wanted: &[Vec<usize>], header: &Value) -> Result<Vec<u8>, String> {
+    let total: usize = wanted.iter().enumerate().map(|(pi, vars)| vars.len() * plots[pi].column_bytes()).sum();
+    let (mut frame, mut at) = wire::frame(header, total);
+    for (pi, vars) in wanted.iter().enumerate() {
+        let n = vars.len() * plots[pi].column_bytes();
+        raw::copy_columns(raw_file, &plots[pi], vars, &mut frame[at..at + n])?;
+        at += n;
+    }
+    Ok(frame)
+}
+
+/// Signals of a kept result that were not sent with it.
+pub fn result_columns(result: u64, plot: usize, vars: &[usize]) -> Result<Vec<u8>, String> {
+    let (raw_file, plots) = {
+        let all = shared();
+        let kept = all.results.get(&result).ok_or("That result is no longer available. Simulate again.")?;
+        (kept.raw_file.clone(), kept.plots.clone())
+    };
+    if plot >= plots.len() {
+        return Err("No such plot in the result".into());
+    }
+    let wanted: Vec<Vec<usize>> = (0..plots.len()).map(|i| if i == plot { vars.to_vec() } else { Vec::new() }).collect();
+    fill(&raw_file, &plots, &wanted, &json!({ "ok": true, "columns": column_list(&plots, &wanted) }))
+}
+
+/// The UI no longer shows these results: delete their folders.
+pub fn release_results(ids: &[u64]) {
+    let gone: Vec<Kept> = {
+        let mut all = shared();
+        ids.iter().filter_map(|id| all.results.remove(id)).collect()
+    };
+    for kept in gone {
+        let _ = fs::remove_dir_all(kept.dir);
+    }
+}
+
+/// Deletes every kept result; called when the app closes.
+pub fn release_all() {
+    let ids: Vec<u64> = shared().results.keys().copied().collect();
+    release_results(&ids);
+}
+
+/// Stops running jobs. Their `simulate` calls then return, with what had been calculated where there is any.
+pub fn cancel_jobs(names: &[String]) {
+    let mut all = shared();
+    for name in names {
+        match all.jobs.get(name) {
+            Some(job) => job.stop.store(true, Ordering::Relaxed),
+            None => {
+                // The request to stop can arrive before the run has been set up.
+                if all.stopped_early.len() > 256 {
+                    all.stopped_early.clear();
+                }
+                all.stopped_early.insert(name.clone());
+            }
+        }
+    }
+}
+
+/// How far a running job has got: seconds since it started and, once the simulator writes
+/// points, the analysis and its latest sweep value (time, for a transient run).
+pub fn job_progress(name: &str) -> Value {
+    let Some(job) = shared().jobs.get(name).cloned() else { return Value::Null };
+    let mut out = json!({ "seconds": job.started.elapsed().as_secs_f64(), "plot": null, "value": null });
+    if let Some(last) = raw::scan(&job.raw_file).ok().and_then(|mut plots| plots.pop()) {
+        out["value"] = if last.partial { json!(raw::last_sweep_value(&job.raw_file, &last)) } else { Value::Null };
+        out["plot"] = json!(last.name);
+    }
+    out
+}
+
+fn run_in(dir: &Path, exe: &Path, root: &Path, netlist: &str, init: &str, job: &Job) -> (Vec<u8>, bool) {
+    match run_checked(dir, exe, root, netlist, init, job) {
+        Ok(done) => done,
+        Err(frame) => (frame, false),
+    }
+}
+
+fn run_checked(dir: &Path, exe: &Path, root: &Path, netlist: &str, init: &str, job: &Job) -> Result<(Vec<u8>, bool), Vec<u8>> {
     if let Err(e) = fs::write(dir.join("circuit.cir"), netlist).and_then(|_| fs::write(dir.join(".spiceinit"), init)) {
-        return fail(format!("Could not write the netlist: {e}"), "");
+        return Err(fail(format!("Could not write the netlist: {e}"), ""));
     }
     #[cfg(unix)]
     {
@@ -118,13 +293,21 @@ fn run_in(dir: &Path, exe: &Path, root: &Path, netlist: &str, init: &str) -> Val
     let started = Instant::now();
     let mut child = match cmd.spawn() {
         Ok(c) => c,
-        Err(e) => return fail(format!("Could not start the simulator: {e}"), ""),
+        Err(e) => return Err(fail(format!("Could not start the simulator: {e}"), "")),
     };
+    let mut stopped = false;
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break Some(s),
+            Ok(None) if job.stop.load(Ordering::Relaxed) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                stopped = true;
+                break None;
+            }
             Ok(None) if started.elapsed() > RUN_LIMIT => {
                 let _ = child.kill();
+                let _ = child.wait();
                 break None;
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(15)),
@@ -133,37 +316,45 @@ fn run_in(dir: &Path, exe: &Path, root: &Path, netlist: &str, init: &str) -> Val
     };
     let seconds = started.elapsed().as_secs_f64();
     let log = fs::read_to_string(dir.join("out.log")).unwrap_or_default();
-    let Some(status) = status else {
-        return fail("The simulation took too long and was stopped", log);
-    };
     let raw_file = dir.join("out.raw");
+    if stopped {
+        // A stopped run keeps what the simulator had written, when that is enough to draw.
+        let drawable = raw::scan(&raw_file).map(|plots| plots.iter().any(|p| p.points >= 2)).unwrap_or(false);
+        if !drawable {
+            return Err(wire::failure("Stopped.", log, true));
+        }
+        return result_frame(dir, &raw_file, log.clone(), seconds, true, eager_bytes()).map_err(|e| fail(e, log));
+    }
+    let Some(status) = status else {
+        return Err(fail("The simulation took too long and was stopped", log));
+    };
     if !status.success() || !raw_file.is_file() {
-        return fail(format!("ngspice failed ({status})"), log);
+        return Err(fail(format!("ngspice failed ({status})"), log));
     }
-    match fs::read(&raw_file).map_err(|e| e.to_string()).and_then(|buf| raw::parse(&buf)) {
-        Ok(plots) => json!({ "ok": true, "plots": plots, "log": log, "seconds": seconds }),
-        Err(e) => fail(e, log),
-    }
+    result_frame(dir, &raw_file, log.clone(), seconds, false, eager_bytes()).map_err(|e| fail(e, log))
 }
 
 /// Used by the self-test: a NAND2 output must be low at 2.5 ns and high at 7.5 ns.
-pub fn check_nand2(out: &Value, vdd: f64) -> (bool, String) {
+/// Returns whether it passed, a description, and the run time.
+pub fn check_nand2(frame: &[u8], vdd: f64) -> (bool, String, f64) {
+    let (out, columns) = match wire::decode(frame) {
+        Ok(v) => v,
+        Err(e) => return (false, e, 0.0),
+    };
     if out["ok"] != true {
-        return (false, format!("{} | {}", out["message"].as_str().unwrap_or(""), out["log"].as_str().unwrap_or("").lines().rev().take(6).collect::<Vec<_>>().join(" / ")));
+        return (false, format!("{} | {}", out["message"].as_str().unwrap_or(""), out["log"].as_str().unwrap_or("").lines().rev().take(6).collect::<Vec<_>>().join(" / ")), 0.0);
     }
-    let plot = &out["plots"][0];
-    let vars = plot["vars"].as_array().cloned().unwrap_or_default();
+    let vars = out["plots"][0]["vars"].as_array().cloned().unwrap_or_default();
     let col = |name: &str| -> Vec<f64> {
-        vars.iter()
-            .position(|v| v["name"] == name)
-            .and_then(|i| plot["data"][i].as_array().cloned())
+        let index = vars.iter().position(|v| v["name"] == name).map(|i| i as u64);
+        out["columns"]
+            .as_array()
+            .and_then(|list| list.iter().position(|c| c["plot"] == 0 && c["variable"].as_u64() == index && c["imag"] != true))
+            .map(|k| columns[k].clone())
             .unwrap_or_default()
-            .iter()
-            .filter_map(|v| v.as_f64())
-            .collect()
     };
     let (t, y) = (col("time"), col("v(y)"));
     let at = |when: f64| t.iter().position(|x| *x >= when).and_then(|i| y.get(i).copied()).unwrap_or(f64::NAN);
     let (low, high) = (at(2.5e-9), at(7.5e-9));
-    (low < 0.05 * vdd && high > 0.95 * vdd, format!("{} points, Y(2.5ns)={low:.4} V, Y(7.5ns)={high:.4} V", t.len()))
+    (low < 0.05 * vdd && high > 0.95 * vdd, format!("{} points, Y(2.5ns)={low:.4} V, Y(7.5ns)={high:.4} V", t.len()), out["seconds"].as_f64().unwrap_or(0.0))
 }
