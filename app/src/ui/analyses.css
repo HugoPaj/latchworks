@@ -50,3 +50,7 @@
 .rb-btn.run.stop:hover:not(:disabled) { background: var(--error); }
 .tb-run-time { font-weight: 500; font-variant-numeric: tabular-nums; opacity: 0.9; min-width: 34px; text-align: right; }
 .waves:focus, .wave-empty:focus { outline: none; }
+
+/* results side panel: wide enough for a signal, two cursor readings and their difference */
+.wave-side .trace-table th { white-space: nowrap; }
+.wave-side .cursor-read span { width: auto; min-width: 16px; margin-right: 6px; }

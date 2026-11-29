@@ -15,7 +15,7 @@ import { EAGER_BYTES } from "../core/wire.ts";
 // LATCHWORKS_API_PORT lets several checkouts run their own servers side by side.
 const port = Number(process.env.LATCHWORKS_API_PORT ?? 5174);
 // LATCHWORKS_EAGER_BYTES lowers the size above which signals are fetched on demand (for tests).
-const eagerBytes = Number(process.env.LATCHWORKS_EAGER_BYTES ?? EAGER_BYTES);
+let eagerBytes = Number(process.env.LATCHWORKS_EAGER_BYTES ?? EAGER_BYTES);
 
 /** Returns JSON, or a Uint8Array sent as a binary message. May be asynchronous. */
 type Handler = (args: any) => unknown;
@@ -144,6 +144,11 @@ const handlers: Record<string, Handler> = {
     return columnsFrame(r.rawFile, r.plots, plot, vars);
   },
   /** The UI no longer needs these results. */
+  /** For the tests: results above this many bytes are sent in parts; null restores the normal limit. */
+  setEagerBytes: ({ bytes }) => {
+    eagerBytes = typeof bytes === "number" ? bytes : EAGER_BYTES;
+    return null;
+  },
   release: ({ results: ids }) => {
     for (const id of ids as number[]) {
       const r = results.get(id);

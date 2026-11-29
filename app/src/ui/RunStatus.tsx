@@ -21,7 +21,10 @@ export function runReadout(sim: SimState): { text: string; detail: string; fract
   // ngspice names the plot it is writing; for a transient run its sweep value is the simulated time.
   if (live && live.value !== null && stop > 0 && /^transient/i.test(live.plot ?? "")) {
     const fraction = Math.min(1, Math.max(0, live.value / stop));
-    return { text: "Simulating…", detail: `${eng(live.value, "s", 3)} of ${eng(stop, "s", 3)} (${Math.floor(fraction * 100)} %) · ${time}`, fraction };
+    const percent = fraction * 100;
+    // Early in a long run a whole-number percentage would sit at 0 for minutes.
+    const share = percent >= 10 ? String(Math.floor(percent)) : percent >= 1 ? (Math.floor(percent * 10) / 10).toFixed(1) : (Math.floor(percent * 100) / 100).toFixed(2);
+    return { text: "Simulating…", detail: `${eng(live.value, "s", 3)} of ${eng(stop, "s", 3)} (${share} %) · ${time}`, fraction };
   }
   const what = live?.plot ? `${live.plot.replace(/ Analysis$/i, "").toLowerCase()} · ` : "";
   return { text: "Simulating…", detail: `${what}${time}`, fraction: null };

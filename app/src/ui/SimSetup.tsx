@@ -66,17 +66,18 @@ function Frequency(props: { value: FrequencyRange; onChange: (patch: Partial<Fre
   );
 }
 
-function Range(props: { value: DcRange; choices: { value: string; label: string }[]; label: string; onChange: (patch: Partial<DcRange>) => void }) {
+function Range(props: { value: DcRange; choices: { value: string; label: string; unit?: string }[]; label: string; onChange: (patch: Partial<DcRange>) => void }) {
   const r = props.value;
-  const unit = r.source === "temp" ? "°C" : "V";
+  const unit = r.source === "temp" ? "°C" : (props.choices.find((c) => c.value === r.source)?.unit ?? "V");
+  const mode = unit === "A" ? ("eng" as const) : undefined;
   const n = dcPoints(r);
   return (
     <>
       <div className="sim-grid">
         <SelectField label={props.label} value={r.source} options={[...(props.choices.some((c) => c.value === r.source) ? [] : [{ value: r.source, label: r.source ? `${r.source} (missing)` : "Choose…" }]), ...props.choices]} onChange={(source) => props.onChange({ source })} />
-        <NumberField label="Step" value={r.step} unit={unit} onChange={(step) => props.onChange({ step })} />
-        <NumberField label="From" value={r.start} unit={unit} onChange={(start) => props.onChange({ start })} />
-        <NumberField label="To" value={r.stop} unit={unit} onChange={(stop) => props.onChange({ stop })} />
+        <NumberField label="Step" value={r.step} unit={unit} mode={mode} onChange={(step) => props.onChange({ step })} />
+        <NumberField label="From" value={r.start} unit={unit} mode={mode} onChange={(start) => props.onChange({ start })} />
+        <NumberField label="To" value={r.stop} unit={unit} mode={mode} onChange={(stop) => props.onChange({ stop })} />
       </div>
       {n > 0 && r.start !== r.stop && <p className="muted small">{n.toLocaleString("en")} points.</p>}
     </>
@@ -98,9 +99,19 @@ export function SimSetupBody() {
   const setSim = (patch: Partial<SimSettings>) => actions.edit((c) => ({ ...c, sim: { ...c.sim, ...patch } }), "sim");
 
   const sources = sourceChoices(cell, pdk);
-  const sweepable = [...sources, { value: "temp", label: "Temperature" }];
+  const sweepable = [...sources, { value: "temp", label: "Temperature", unit: "°C" }];
+  const unitOfSource = (name: string) => sources.find((s) => s.value === name)?.unit ?? "V";
+  /** A fresh range for a source or the temperature, in that quantity's usual span. */
+  const spanFor = (source: string) => (source === "temp" ? { start: temp.min, stop: temp.max, step: (temp.max - temp.min) / 20 } : unitOfSource(source) === "A" ? { start: 0, stop: 100e-6, step: 1e-6 } : { start: 0, stop: vdd, step: Number((vdd / 100).toPrecision(2)) });
+  /** Choosing a variable of another kind (volts, amperes, °C) resets the range, which would otherwise be meaningless. */
+  const rangePatch = (current: DcRange, patch: Partial<DcRange>): Partial<DcRange> => {
+    if (patch.source === undefined || patch.source === current.source) return patch;
+    const was = current.source === "temp" ? "°C" : unitOfSource(current.source);
+    const now = patch.source === "temp" ? "°C" : unitOfSource(patch.source);
+    return was === now ? patch : { ...patch, ...spanFor(patch.source) };
+  };
   const nets = d.conn.nets.filter((n) => !n.isGround).map((n) => ({ value: n.name, label: n.name.toUpperCase() }));
-  const firstSource = cell.parts.find((p) => p.kind === "vsource")?.name ?? sources[0]?.value ?? "";
+  const firstSource = cell.parts.find((p) => p.kind === "vsource")?.name || sources[0]?.value || "";
   const firstOutput = cell.parts.find((p) => p.kind === "pin" && p.dir === "out")?.name ?? nets[0]?.value ?? "";
   const vdd = pdk.supplies[pdk.defaultSupply].nominal;
   const temp = pdk.simulator.ngspice.temperature;
@@ -170,7 +181,7 @@ export function SimSetupBody() {
 
           {tab === "dc" && sim.dc?.on && (
             <>
-              <Range label="Sweep" value={sim.dc} choices={sweepable} onChange={(patch) => setSim({ dc: { ...sim.dc!, ...patch } })} />
+              <Range label="Sweep" value={sim.dc} choices={sweepable} onChange={(patch) => setSim({ dc: { ...sim.dc!, ...rangePatch(sim.dc!, patch) } })} />
               <label className="check">
                 <input
                   type="checkbox"
@@ -185,7 +196,7 @@ export function SimSetupBody() {
               </label>
               {sim.dc.second?.on && (
                 <div className="indent">
-                  <Range label="Second variable" value={sim.dc.second} choices={sweepable} onChange={(patch) => setSim({ dc: { ...sim.dc!, second: { ...sim.dc!.second!, ...patch } } })} />
+                  <Range label="Second variable" value={sim.dc.second} choices={sweepable} onChange={(patch) => setSim({ dc: { ...sim.dc!, second: { ...sim.dc!.second!, ...rangePatch(sim.dc!.second!, patch) } } })} />
                 </div>
               )}
             </>
@@ -194,7 +205,7 @@ export function SimSetupBody() {
           {tab === "ac" && sim.ac?.on && (
             <>
               <SelectField label="Input source" value={sim.ac.input} options={[...(sources.some((s) => s.value === sim.ac!.input) ? [] : [{ value: sim.ac.input, label: sim.ac.input ? `${sim.ac.input} (missing)` : "Choose…" }]), ...sources]} onChange={(input) => setSim({ ac: { ...sim.ac!, input } })} />
-              <p className="muted small">This source gets a 1 V small-signal stimulus, so every plotted voltage reads directly as gain from it. Its DC value sets the operating point.</p>
+              <p className="muted small">{unitOfSource(sim.ac.input) === "A" ? "This source gets a 1 A small-signal stimulus, so every plotted voltage reads as the transimpedance from it, in dB relative to 1 Ω." : "This source gets a 1 V small-signal stimulus, so every plotted voltage reads directly as gain from it."} Its DC value sets the operating point.</p>
               <Frequency value={sim.ac} onChange={(patch) => setSim({ ac: { ...sim.ac!, ...patch } })} />
             </>
           )}
@@ -227,12 +238,13 @@ export function SimSetupBody() {
                     const base = c && target.includes(".") ? cell.parts.find((p) => p.name === target.split(".")[0])?.params?.[target.split(".")[1]] ?? pdk.devices.find((dv) => dv.id === cell.parts.find((p) => p.name === target.split(".")[0])?.device)?.params[target.split(".")[1]]?.default : undefined;
                     if (target === "temp") setSim({ sweep: { ...s, target, start: temp.min, stop: temp.max } });
                     else if (base !== undefined) setSim({ sweep: { ...s, target, start: base, stop: Math.min(base * 4, c?.max ?? base * 4) } });
+                    else if (c?.unit === "A") setSim({ sweep: { ...s, target, start: 10e-6, stop: 100e-6 } });
                     else setSim({ sweep: { ...s, target, start: 0, stop: vdd } });
                   }}
                 />
                 <div className="sim-grid">
-                  <NumberField label="From" value={s.start} unit={unit} onChange={(start) => setSim({ sweep: { ...s, start } })} />
-                  <NumberField label="To" value={s.stop} unit={unit} onChange={(stop) => setSim({ sweep: { ...s, stop } })} />
+                  <NumberField label="From" value={s.start} unit={unit} mode={unit === "A" ? "eng" : undefined} onChange={(start) => setSim({ sweep: { ...s, start } })} />
+                  <NumberField label="To" value={s.stop} unit={unit} mode={unit === "A" ? "eng" : undefined} onChange={(stop) => setSim({ sweep: { ...s, stop } })} />
                   <NumberField label="Number of values" value={s.count} integer min={2} max={500} onChange={(count) => setSim({ sweep: { ...s, count } })} />
                   <SelectField label="Spacing" value={s.scale} options={[{ value: "lin", label: "Linear" }, { value: "log", label: "Logarithmic" }]} onChange={(scale) => setSim({ sweep: { ...s, scale } })} />
                 </div>

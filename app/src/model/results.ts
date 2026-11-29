@@ -160,15 +160,25 @@ function pendingOf(p: PlotData): { pending?: string[] } {
   return names.length ? { pending: names } : {};
 }
 
+/** What a swept source is measured in, when the caller does not say: temperature in °C, sources in volts. */
 const sweepUnit = (source: string) => (source === "temp" ? "°C" : "V");
+/** The same, read from how the simulator typed the swept variable of a DC plot. */
+const typeUnit = (type: string | undefined) => (type === "current" ? "A" : type === "voltage" ? "V" : /temp/i.test(type ?? "") ? "°C" : null);
 const sweepName = (source: string) => (source === "temp" ? "Temperature" : source.startsWith("supply_") ? "Supply" : source.toUpperCase());
 const short = (v: number) => String(Number(v.toPrecision(6)));
+/** A stepped value for a legend: "0.9 V", "27 °C", "20 µA". */
+function fmtSweep(v: number, unit: string): string {
+  if (unit !== "A" || v === 0) return `${short(v)} ${unit}`;
+  const steps: [number, string][] = [[1, ""], [1e-3, "m"], [1e-6, "µ"], [1e-9, "n"], [1e-12, "p"], [1e-15, "f"]];
+  const [scale, prefix] = steps.find(([s]) => Math.abs(v) >= s * 0.9999) ?? steps[steps.length - 1];
+  return `${short(v / scale)} ${prefix}${unit}`;
+}
 
 /**
  * Groups the plots of one Simulate press into result sets. `sweep` describes the outer
  * sweep or Monte Carlo runs, when there were any; `sim` are the settings that were run.
  */
-export function resultSets(plots: PlotData[], sweep: SweepInfo | null, sim: SimSettings | null): ResultSet[] {
+export function resultSets(plots: PlotData[], sweep: SweepInfo | null, sim: SimSettings | null, unitOf: (source: string) => string = sweepUnit): ResultSet[] {
   const sets: ResultSet[] = [];
   const of = (kind: ResultKind | "noise-total") => plots.filter((p) => plotKind(p) === kind);
   const outerName = sweep ? sweep.label : null;
@@ -193,13 +203,14 @@ export function resultSets(plots: PlotData[], sweep: SweepInfo | null, sim: SimS
       starts.forEach((from, k) => {
         const to = starts[k + 1] ?? x.length;
         const value = second ? second.start + k * (second.stop < second.start ? -second.step : second.step) : p.run?.value ?? null;
-        const inner = second ? `${short(value!)} ${sweepUnit(second.source)}` : "";
+        const inner = second ? fmtSweep(value!, unitOf(second.source)) : "";
         families.push({ label: [outerLabel(p), inner].filter(Boolean).join(", "), value, x: x.subarray(from, to), columns: columnsOf(p, from, to), ...pendingOf(p) });
       });
     }
     const src = sim?.dc?.source ?? "";
     const names = [outerName, second ? sweepName(second.source) : null].filter(Boolean).join(", ");
-    push("dc", { name: sweepName(src), unit: sweepUnit(src), log: false }, names || null, families);
+    // The simulator says whether the swept variable is a voltage, a current or the temperature.
+    push("dc", { name: sweepName(src), unit: typeUnit(dc[0].vars[0]?.type) ?? unitOf(src), log: false }, names || null, families);
   }
 
   const acLog = sim?.ac ? sim.ac.scale !== "lin" : true;

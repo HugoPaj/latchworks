@@ -65,22 +65,31 @@ export function toAnalyses(sim: SimSettings): { analyses: Analysis[]; options?: 
 export interface Choice {
   value: string;
   label: string;
+  /** For a source: "V" for a voltage source or supply, "A" for a current source. */
+  unit?: string;
 }
 
 /** Sources an analysis can sweep or use as its input: the drawn ones, then the automatic supplies. */
 export function sourceChoices(cell: Cell, pdk: Pdk): Choice[] {
-  const out: Choice[] = cell.parts.filter((p) => p.kind === "vsource").map((p) => ({ value: p.name, label: p.name }));
+  const out: Choice[] = cell.parts.filter((p) => p.kind === "vsource" && p.name).map((p) => ({ value: p.name, label: p.name, unit: "V" }));
+  for (const p of cell.parts) if (p.kind === "isource" && p.name) out.push({ value: p.name, label: `${p.name} (current)`, unit: "A" });
   const supplies = new Set<string>();
   for (const p of cell.parts) if (p.kind === "vdd") supplies.add(!p.supply || p.supply === "default" ? pdk.defaultSupply : p.supply);
-  for (const key of supplies) out.push({ value: `supply_${key}`, label: `${pdk.supplies[key]?.label ?? key} supply` });
+  for (const key of supplies) out.push({ value: `supply_${key}`, label: `${pdk.supplies[key]?.label ?? key} supply`, unit: "V" });
   return out;
+}
+
+/** Unit of what a sweep steps: "°C" for the temperature, "A" for a current source, otherwise "V". */
+export function sourceUnit(cell: Cell, source: string): string {
+  if (source === "temp") return "°C";
+  return cell.parts.some((p) => p.kind === "isource" && p.name === source) ? "A" : "V";
 }
 
 /** Everything a parameter sweep can step: temperature, source values, then each device parameter. */
 export function sweepChoices(cell: Cell, pdk: Pdk): (Choice & { unit: string; min?: number; max?: number })[] {
   const t = pdk.simulator.ngspice.temperature;
   const out: (Choice & { unit: string; min?: number; max?: number })[] = [{ value: "temp", label: "Temperature", unit: "°C", min: t.min, max: t.max }];
-  for (const s of sourceChoices(cell, pdk)) out.push({ value: s.value, label: `${s.label} voltage`, unit: "V" });
+  for (const s of sourceChoices(cell, pdk)) out.push(s.unit === "A" ? { value: s.value, label: `${s.value} current`, unit: "A" } : { value: s.value, label: `${s.label} voltage`, unit: "V" });
   for (const p of cell.parts) {
     if (p.kind !== "device") continue;
     const dev = pdk.devices.find((d) => d.id === p.device);

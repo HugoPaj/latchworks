@@ -5,7 +5,7 @@ import { create } from "zustand";
 import type { Pdk } from "../../core/pdk.ts";
 import { backend, type PdkInfo, type PlotData } from "./bridge.ts";
 import { runChecks, type Issue } from "./model/checks.ts";
-import { simProblems } from "./model/analyses.ts";
+import { simProblems, sourceUnit } from "./model/analyses.ts";
 import { fetchColumns, plotKind, resultIds, resultSets, traceVariable, unfetched, type ResultSet } from "./model/results.ts";
 import { planRuns, runControl, runPlan, type Plan, type RunControl, type SweepInfo } from "./model/run.ts";
 import { connectivity, type Connectivity } from "./model/connectivity.ts";
@@ -591,7 +591,8 @@ export function simData(s: State) {
 /** Every analysis result of the open cell, grouped for the viewer. */
 export function simResults(s: State): ResultSet[] {
   if (s.sim.cellId !== s.cellId || s.sim.status !== "done") return [];
-  return resultSets(s.sim.plots, s.sim.sweep ?? null, s.sim.ran ?? null);
+  const cell = s.project?.cells.find((c) => c.id === s.cellId);
+  return resultSets(s.sim.plots, s.sim.sweep ?? null, s.sim.ran ?? null, cell ? (source) => sourceUnit(cell, source) : undefined);
 }
 
 // Large results stay with the backend until nothing shows them any more.
