@@ -328,7 +328,9 @@ function Spread({ m, runs, summary }: { m: Measurement; runs: RunResult[]; summa
       <svg viewBox={`0 0 ${W} ${H + 22}`} width={W} role="img" aria-label={`Histogram of ${m.name}`}>
         {h.counts.map((c, i) => {
           const a = h.lo + i * bw;
-          const ok = !hasLimits(m) || passes(m, a + bw / 2);
+          // A bin is red as soon as one run in it is outside the limits.
+          const last = i === bins - 1;
+          const ok = values.every((v) => v < a || (last ? v > a + bw : v >= a + bw) || passes(m, v));
           const height = top ? (c / top) * (H - 10) : 0;
           return <rect key={i} x={x(a) + 0.5} y={H - height} width={Math.max(1, x(a + bw) - x(a) - 1)} height={height} className={hasLimits(m) ? (ok ? "pass" : "fail") : ""}><title>{`${formatValue(a, u)} to ${formatValue(a + bw, u)}: ${c} ${c === 1 ? "run" : "runs"}`}</title></rect>;
         })}
