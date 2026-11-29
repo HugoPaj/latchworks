@@ -424,6 +424,27 @@ await run(`actions.edit(c => ({ ...c, parts: c.parts.map(p => p.name === "V1" ? 
   assert.ok((await state<number>("(s) => s.sim.plots[0].points")) > 100);
 }
 
+// ---- 11b. Stop a sweep: every run in flight is stopped at once ----
+{
+  const before = await state<{ points: number; seconds: number }>("(s) => ({ points: s.sim.plots[0].points, seconds: s.sim.seconds })");
+  await open("sim-sweep", true);
+  await choose("Step this", "temp");
+  await type("Number of values", "6");
+  await dialog.locator(".dialog-foot .primary").click();
+  await page.locator(".tb-run.stop").waitFor();
+  await page.waitForFunction(`(() => { const s = window.latchworks.useApp.getState().sim; return s.progress && s.progress.total === 6 && s.live && s.live.seconds > 1; })()`, null, { timeout: 30_000 });
+  assert.match(await page.locator(".run-status").innerText(), /0 of 6 runs · [\d.]+ s/);
+  const started = Date.now();
+  await page.locator(".run-status .run-stop").click();
+  await page.waitForFunction(`window.latchworks.useApp.getState().sim.status !== "running"`, null, { timeout: 30_000 });
+  assert.ok(Date.now() - started < 10_000, "the runs stop promptly");
+  // No run had finished, so the earlier results stay on screen.
+  assert.deepEqual(await state<{ points: number; seconds: number }>("(s) => ({ points: s.sim.plots[0].points, seconds: s.sim.seconds })"), before);
+  assert.equal(await state<string>("(s) => s.sim.status"), "done");
+  await open("sim-sweep", false);
+  await dialog.locator(".dialog-foot .ghost").click();
+}
+
 // ---- 12. A result large enough to arrive in parts: signals are fetched when plotted ----
 {
   await backend("setEagerBytes", { bytes: 20_000 });
@@ -462,6 +483,33 @@ await run(`actions.edit(c => ({ ...c, parts: c.parts.map(p => p.name === "V1" ? 
   } finally {
     await backend("setEagerBytes", { bytes: null });
   }
+}
+
+// Zoomed all the way out, a click on a transistor selects it; it does not start a wire from one of its pins.
+{
+  await page.getByRole("tab", { name: "Draw" }).click();
+  await page.keyboard.press("Escape");
+  await run(`actions.zoomBy(0.01);`);
+  await page.waitForTimeout(250);
+  const v = (await page.evaluate("window.latchworksView()")) as { x: number; y: number; zoom: number };
+  assert.ok(v.zoom < 0.31, `zoomed out as far as it goes (${v.zoom})`);
+  const box = (await page.locator("canvas.sheet").boundingBox())!;
+  const on = (x: number, y: number) => ({ x: box.x + (x - v.x) * v.zoom, y: box.y + (y - v.y) * v.zoom });
+  const wires = await state<number>("(s, c) => c.wires.length");
+  for (const name of ["M1", "M2", "V1"]) {
+    const part = await state<{ id: string; x: number; y: number }>(`(s, c) => { const p = c.parts.find(p => p.name === "${name}"); return { id: p.id, x: p.x, y: p.y }; }`);
+    const at = on(part.x, part.y);
+    await page.mouse.move(at.x, at.y);
+    await page.mouse.click(at.x, at.y);
+    assert.deepEqual(await state<string[]>("(s) => s.selection.parts"), [part.id], `a click on ${name} selects it`);
+    // Had a wire been started, this second click would draw it.
+    const away = on(part.x + 300, part.y - 200);
+    await page.mouse.move(away.x, away.y);
+    await page.mouse.click(away.x, away.y);
+    await page.keyboard.press("Escape");
+    assert.equal(await state<number>("(s, c) => c.wires.length"), wires, `no wire was drawn from ${name}`);
+  }
+  await run(`actions.zoomTo();`);
 }
 
 // The ribbon stays on one row at a 1280 px wide window.

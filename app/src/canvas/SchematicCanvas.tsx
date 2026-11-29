@@ -440,7 +440,8 @@ export function SchematicCanvas() {
         drawPart(ctx, { ...s.tool.proto, id: "ghost", name: s.tool.proto.name ?? "", x: sx, y: sy } as Part, env, colors, colors.accent);
         ctx.globalAlpha = 1;
       }
-      const pinTol = 7 / Math.min(v.zoom, 1.5);
+      // Seven pixels on screen, but never so far in the drawing that a click on a part's body grabs one of its pins (zoomed far out).
+      const pinTol = Math.min(7 / Math.min(v.zoom, 1.5), 8);
       const hot = mouse.inside && mode.type !== "drag" && mode.type !== "box" && s.tool.type !== "place" ? hitPin(cell, env, world.x, world.y, pinTol) : null;
       if (hot) {
         ctx.fillStyle = colors.accent;
@@ -532,7 +533,8 @@ export function SchematicCanvas() {
         return redraw();
       }
       if (e.button !== 0) return;
-      const pinTol = 7 / Math.min(v.zoom, 1.5);
+      // Seven pixels on screen, but never so far in the drawing that a click on a part's body grabs one of its pins (zoomed far out).
+      const pinTol = Math.min(7 / Math.min(v.zoom, 1.5), 8);
       const pin = hitPin(d.cell, d.env, w.x, w.y, pinTol);
       const sx = pin ? pin.x : snap(w.x);
       const sy = pin ? pin.y : snap(w.y);
