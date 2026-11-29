@@ -11,6 +11,10 @@ import { actions, derived, simData, useApp } from "../store.ts";
 import { traceColor } from "../ui/colors.ts";
 import { drawPresence } from "../collab/presence.ts";
 import { reportPointer, useCollab } from "../collab/session.ts";
+import type { Region } from "../../../core/oppoint.ts";
+import { annotateMode, annotationLines, opKindLabel, opRows, REGIONS, regionVar, type AnnotateMode } from "../model/oppoint.ts";
+import { opView, useOp, type OpView } from "../opstate.ts";
+import { annotationFont, drawAnnotations, layoutAnnotations, type Annotation } from "./annotate.ts";
 
 interface View {
   x: number;
@@ -27,7 +31,7 @@ type Mode =
   | { type: "drag"; x0: number; y0: number; dx: number; dy: number; moved: boolean }
   | { type: "wire"; x: number; y: number; vertFirst: boolean; fromSelect: boolean };
 
-function cssColors(): Colors & { grid: string; wire: string; select: string; error: string; warn: string; panel: string } {
+function cssColors(): Colors & { grid: string; wire: string; select: string; error: string; warn: string; panel: string; line: string; opText: string; region: Record<Region, string> } {
   const s = getComputedStyle(document.documentElement);
   const v = (n: string) => s.getPropertyValue(n).trim();
   return {
@@ -43,6 +47,9 @@ function cssColors(): Colors & { grid: string; wire: string; select: string; err
     error: v("--error"),
     warn: v("--warn"),
     panel: v("--panel"),
+    line: v("--line"),
+    opText: v("--op-ink"),
+    region: Object.fromEntries(REGIONS.map((r) => [r, v(regionVar(r))])) as Record<Region, string>,
   };
 }
 
@@ -106,6 +113,9 @@ function wireOf(cell: Cell, id: string): Wire | undefined {
   if (!map) wireMaps.set(cell, (map = new Map(cell.wires.map((w) => [w.id, w]))));
   return map.get(id);
 }
+
+/** Where the operating-point text of each device goes; worked out once per drawing, run and mode. */
+let annotationCache: { cell: Cell; view: OpView; mode: AnnotateMode; pdk: Env["pdk"]; list: Annotation[] } | null = null;
 
 export function SchematicCanvas() {
   const ref = useRef<HTMLCanvasElement>(null);
@@ -429,6 +439,52 @@ export function SchematicCanvas() {
         }
       }
 
+      // Operating point of the devices, from the last operating-point run (see opstate.ts):
+      // net voltages when the simulation itself has none to show, and each device's values.
+      const annotate = annotateMode(s.project);
+      const opv = annotate !== "off" && !dragging ? opView(s) : null;
+      if (opv) {
+        ctx.globalAlpha = opv.stale ? 0.4 : 1;
+        if (!(op && !s.sim.stale)) {
+          ctx.font = "600 9px Inter, system-ui, sans-serif";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          for (const net of conn.nets) {
+            if (net.isGround || net.wires.length === 0) continue;
+            const volts = opv.net(net.name);
+            if (volts === undefined) continue;
+            const longest = net.wires.map((id) => wireOf(cell, id)!).sort((a, b) => Math.hypot(b.x2 - b.x1, b.y2 - b.y1) - Math.hypot(a.x2 - a.x1, a.y2 - a.y1))[0];
+            const tx = (longest.x1 + longest.x2) / 2;
+            const ty = (longest.y1 + longest.y2) / 2 - 9;
+            if (!inView(tx, ty, tx, ty)) continue;
+            const label = `${volts.toFixed(3)} V`;
+            const tw = ctx.measureText(label).width + 8;
+            ctx.fillStyle = colors.panel;
+            ctx.beginPath();
+            ctx.roundRect(tx - tw / 2, ty - 7, tw, 14, 4);
+            ctx.fill();
+            ctx.fillStyle = colors.good;
+            ctx.fillText(label, tx, ty);
+          }
+        }
+        if (!annotationCache || annotationCache.cell !== cell || annotationCache.view !== opv || annotationCache.mode !== annotate || annotationCache.pdk !== env.pdk) {
+          const items = [];
+          const others = [];
+          for (const part of cell.parts) {
+            const found = isElectrical(part.kind) && part.kind !== "block" ? opv.of(part) : undefined;
+            if (found) items.push({ part, box: boxOf(part, env), lines: annotationLines(found, annotate) });
+            else others.push(boxOf(part, env));
+          }
+          const measure = (text: string, bold: boolean) => {
+            ctx.font = annotationFont(bold);
+            return ctx.measureText(text).width;
+          };
+          annotationCache = { cell, view: opv, mode: annotate, pdk: env.pdk, list: layoutAnnotations(items, others, cell.wires, measure) };
+        }
+        drawAnnotations(ctx, annotationCache.list, { halo: colors.bg, text: colors.opText, region: colors.region }, inView);
+        ctx.globalAlpha = 1;
+      }
+
       // Other people in a live session: what they have selected and where they point.
       drawPresence(ctx, cell, env, s.cellId, v.zoom);
 
@@ -487,6 +543,54 @@ export function SchematicCanvas() {
         ctx.textAlign = "left";
         ctx.textBaseline = "middle";
         ctx.fillText(label, mouse.x + 18, mouse.y + 22);
+      }
+
+      // Every value of the device under the pointer.
+      const overPart = opv && !hotNet && !hot && mouse.inside && mode.type === "idle" && s.tool.type === "select" ? hitPart(cell, env, world.x, world.y) : null;
+      const overOp = overPart ? opv!.of(overPart) : undefined;
+      if (overPart && overOp) {
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        const rows = opRows(overOp);
+        const dev = overOp.device ? env.pdk.devices.find((x) => x.id === overOp.device) : undefined;
+        const title = `${overPart.name}  ${dev?.label ?? opKindLabel(overOp.kind)}`;
+        const note = opv!.stale ? "out of date" : "";
+        ctx.font = "600 11px Inter, system-ui, sans-serif";
+        const kw = Math.max(...rows.map(([k]) => ctx.measureText(k).width));
+        const vw = Math.max(...rows.map(([, val]) => ctx.measureText(val).width));
+        const bw = Math.max(kw + vw + 34, ctx.measureText(title).width + 20, note ? ctx.measureText(note).width + 20 : 0);
+        const bh = 26 + rows.length * 16 + (note ? 16 : 0) + 4;
+        const bx = Math.max(6, Math.min(w - bw - 6, mouse.x + 16));
+        const by = Math.max(6, Math.min(h - bh - 6, mouse.y + 16));
+        ctx.fillStyle = colors.panel;
+        ctx.strokeStyle = colors.line;
+        ctx.lineWidth = 1;
+        ctx.shadowColor = "rgba(0, 0, 0, 0.22)";
+        ctx.shadowBlur = 14;
+        ctx.shadowOffsetY = 4;
+        ctx.beginPath();
+        ctx.roundRect(bx, by, bw, bh, 7);
+        ctx.fill();
+        ctx.shadowColor = "transparent";
+        ctx.stroke();
+        ctx.textBaseline = "middle";
+        ctx.textAlign = "left";
+        ctx.fillStyle = colors.ink;
+        ctx.fillText(title, bx + 10, by + 14);
+        ctx.font = "500 11px Inter, system-ui, sans-serif";
+        rows.forEach(([k, val], i) => {
+          const y = by + 34 + i * 16;
+          ctx.textAlign = "left";
+          ctx.fillStyle = colors.dim;
+          ctx.fillText(k, bx + 10, y);
+          ctx.textAlign = "right";
+          ctx.fillStyle = k === "region" && overOp.region ? colors.region[overOp.region] : colors.ink;
+          ctx.fillText(val, bx + bw - 10, y);
+        });
+        if (note) {
+          ctx.textAlign = "left";
+          ctx.fillStyle = colors.warn;
+          ctx.fillText(note, bx + 10, by + 34 + rows.length * 16);
+        }
       }
 
       canvas.style.cursor =
@@ -698,10 +802,12 @@ export function SchematicCanvas() {
       redraw();
     });
     const unsubPeople = useCollab.subscribe(redraw);
+    const unsubOp = useOp.subscribe(redraw);
     redraw();
     return () => {
       unsub();
       unsubPeople();
+      unsubOp();
       ro.disconnect();
       canvas.removeEventListener("pointerdown", onDown);
       canvas.removeEventListener("pointermove", onMove);

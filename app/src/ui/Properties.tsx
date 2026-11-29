@@ -8,6 +8,7 @@ import { isElectrical, type Part, type Volt, type Wave } from "../model/types.ts
 import { actions, derived, useApp } from "../store.ts";
 import { NumberField, SelectField, TextField } from "./Fields.tsx";
 import { eng, parseEng } from "./format.ts";
+import { OpSection } from "./OperatingPoint.tsx";
 
 function VoltField(props: { label: string; value: Volt; pdk: Pdk; onChange: (v: Volt) => void }) {
   const linked = typeof props.value !== "number";
@@ -258,6 +259,7 @@ export function Properties() {
     body = part ? (
       <>
         <PartProps part={part} pdk={pdk} />
+        <OpSection part={part} />
         <div className="row">
           <button className="ghost" onClick={() => actions.transform("rotate")} title="R">Rotate</button>
           <button className="ghost" onClick={() => actions.transform("flip")} title="M">Mirror</button>

@@ -170,6 +170,71 @@ Further fields, all optional except where noted:
 - `display`: the text drawn beside the symbol, with `{param}` placeholders. Without it
   a device that has `w` and `l` shows `W/L`.
 
+#### Operating point (`op`)
+
+After an operating-point run the editor writes each device's region, currents and
+voltages beside it, in the properties panel and in a table. What can be read from a
+device, and from which simulator vectors, is declared here; the editor knows no model
+or element name of any PDK. A device without `op` simply shows nothing.
+
+```json
+"op": {
+  "element": "m.{x}.msky130_fd_pr__nfet_01v8",
+  "values": {
+    "id": "id", "vgs": "vgs", "vds": "vds", "vth": "vth", "vov": "vgs - vth",
+    "vdsat": "vdsat", "gm": "gm", "gds": "gds", "gmb": "gmbs", "gm_id": "gm / id"
+  }
+}
+```
+
+- `element`: the simulator's name of the element that carries the device's values, in
+  lower case. `{x}` stands for the device's own subcircuit instance with the blocks above
+  it (`xm1`, or `xb1.xm1` for M1 inside block B1), so the template above becomes
+  `m.xb1.xm1.msky130_fd_pr__nfet_01v8`. For a device whose `spice` line is a plain
+  element rather than a subcircuit, write `"{element}"`: the editor fills in the element
+  itself (`dd1`, or `d.xb1.dd1` inside a block).
+- `elements`: for a device made of several elements, a map of alias to template. A
+  parameter of one of them is written `<alias>_<parameter>`:
+  `"elements": { "d1": "d.{x}.d1", "d2": "d.{x}.d2" }` with `"i": "d1_id + d2_id"`.
+- `terminals`: device pin to the name of the subcircuit port it connects to, for devices
+  whose current is only known at their terminals (process resistors):
+  `"terminals": { "p": "r0", "n": "r1" }`. The current into pin `p` is then `i_p`. It is
+  measured with the simulator's `.probe`, which works for devices drawn at the top level
+  only; inside a block, quantities that need `i_<pin>` are left out.
+- `values`: quantity to expression, in the order they are shown. An expression may use
+  parameters of `element` by name (`id`, `gm`: whatever the model reports for
+  `@element[name]`), `<alias>_<parameter>`, `v_<pin>` (the voltage on a pin), `i_<pin>`,
+  numbers, `+ - * / ( )` and `abs`, `min`, `max`.
+- `units` (optional): quantity to unit, where the name does not say it. Without it the
+  first letter decides: `i…` A, `v…` V, `g…` S, `p…` W, `r…` Ω, `c…` F; `gm_id` is 1/V and
+  `beta` has none.
+
+Rules the editor relies on:
+
+- **Report magnitudes in the device's own polarity.** BSIM and PSP already give a
+  p-channel device's `vgs`, `vds`, `vth` and `id` as positive numbers when it conducts;
+  the editor labels them `vsg`, `vsd` and `|vth|`. For a bipolar transistor write
+  `"ic": "abs(ic)"` and `"vce": "v_e - v_c"` for a PNP.
+- **MOSFETs** get a region when they report `vgs`, `vth`, `vds`, `vdsat` and `id` under
+  exactly these names: below threshold it is *subthreshold* (1 nA or more) or *cutoff*;
+  above, *triode* when `vds < vdsat`, otherwise *saturation*.
+- **Only what the model reports, or what follows from it exactly.** `vov = vgs - vth`
+  and `gm / id` are exact; an estimated quantity does not belong here. When a vector is
+  missing from a result, or an expression is not a finite number at that bias, the
+  quantity is left out and nothing is shown in its place.
+- Quantity names used by the editor for the short "key values" form: `id vgs vds gm`
+  (MOSFET), `ic vbe vce` (bipolar), `v i` (resistor, diode), `v` (capacitor).
+
+To find the names for a new package, run an operating point with `.save all` and
+`.probe I(X1)` on one instance and read the vector names from the result, or ask the
+simulator with `show <element>`. The engine tests (`test/oppoint-engine.test.ts`) then
+check every device of the package: each declared quantity must be read, the drain
+current must equal the current of the source feeding the device, and `gm` must equal
+the slope of the drain current between two operating points.
+
+Ideal resistors, capacitors, inductors and sources are plain SPICE elements and need no
+declaration.
+
 ### Simulator setup
 
 ```json
