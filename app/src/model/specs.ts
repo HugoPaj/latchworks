@@ -167,7 +167,7 @@ export function contextOf(plots: PlotData[], sim: SimSettings, sources: EvalCont
 
 function column(set: ResultSet, name: string): { x: Num; re: Num; im?: Num } | null {
   const f = set.families[0];
-  const c = f?.columns.get(name);
+  const c = f?.columns.get(name) ?? f?.columns.get(name.toLowerCase());
   return c ? { x: f.x, re: c.re, im: c.im } : null;
 }
 
@@ -196,7 +196,7 @@ function measureOne(m: Measurement, ctx: EvalContext): Measured {
 
   if (m.analysis === "op") {
     if (!ctx.op) return none("No operating point: turn that analysis on in the simulation settings.");
-    const get = (name: string) => (name === "0" ? 0 : ctx.op!.get(name));
+    const get = (name: string) => (name === "0" ? 0 : ctx.op!.get(name) ?? ctx.op!.get(name.toLowerCase()));
     if (m.kind === "op") {
       if (!m.signal) return none("Choose a signal.");
       const v = get(traceVariable(m.signal));
@@ -532,7 +532,8 @@ export function planMatrix(cell: Cell, env: Env): MatrixRun[] {
     const at = { ...env, pdk: atSupply(pdk, supply) };
     const { circuit } = toCircuit({ ...cell, sim }, at);
     const sources: EvalContext["sources"] = {};
-    for (const inst of circuit.instances) if ("source" in inst && inst.source === "voltage") sources[inst.id.toLowerCase()] = { p: inst.conn.p, n: inst.conn.n };
+    const node = (n: string) => (n === circuit.ground ? "0" : n.toLowerCase());
+    for (const inst of circuit.instances) if ("source" in inst && inst.source === "voltage") sources[inst.id.toLowerCase()] = { p: node(inst.conn.p), n: node(inst.conn.n) };
     for (const corner of r.corners) {
       for (const temperature of r.temperatures) {
         const plan = planRuns(cell, at, { corner, temperature, sim });
@@ -856,7 +857,7 @@ export function signalChoices(cell: Cell, env: Env): { nets: string[]; sources: 
     const sources: string[] = [];
     for (const inst of circuit.instances) {
       const names = "block" in inst ? inst.nets : Object.values(inst.conn);
-      for (const n of names) if (n !== "0" && !n.startsWith("nc_")) nets.add(n);
+      for (const n of names) if (n !== "0" && n !== circuit.ground && !n.startsWith("nc_")) nets.add(n);
       if ("source" in inst && inst.source === "voltage") sources.push(inst.id);
     }
     // Pins first: they are what people measure.
