@@ -1,28 +1,29 @@
 /* Latchworks website. Hand-written, no framework. */
 
 :root {
-  --bg: #000;
-  --bg-elev: #0a0a0a;
-  --bg-card: #0d0d0d;
-  --fg: #f5f5f5;
-  --fg-muted: #a3a3a3;
+  --bg: #ffffff;
+  --bg-elev: #f6f6f5;
+  --bg-card: #ffffff;
+  --fg: #0a0a0a;
+  --fg-muted: #525252;
   --fg-dim: #737373;
-  --border: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.14);
-  --accent: oklch(0.571 0.21 264);
-  --accent-hover: oklch(0.62 0.2 264);
-  --accent-text: oklch(0.72 0.15 264);
-  --ok: #4ade80;
-  --warn: #f5b041;
-  --amber: #e3a945;
-  --cream: #dad5c8;
+  --border: rgba(0, 0, 0, 0.08);
+  --border-strong: rgba(0, 0, 0, 0.14);
+  --accent: oklch(0.55 0.21 264);
+  --accent-hover: oklch(0.5 0.21 264);
+  --accent-text: oklch(0.5 0.2 264);
+  --ok: #16a34a;
+  --bad: #dc2626;
+  --warn: #b7791f;
+  --amber: #c27c0e;
+  --cream: #6b6355;
   --radius: 14px;
   --radius-sm: 10px;
-  --shadow: 0 12px 32px -16px rgba(0, 0, 0, 0.65);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 12px 32px -16px rgba(0, 0, 0, 0.14);
   --font: "Inter", "Inter Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, "JetBrains Mono", Consolas, monospace;
   --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
-  color-scheme: dark;
+  color-scheme: light;
 }
 
 *,
@@ -107,7 +108,7 @@ code {
 
 .u {
   text-decoration: underline;
-  text-decoration-color: rgba(255, 255, 255, 0.3);
+  text-decoration-color: rgba(0, 0, 0, 0.3);
   text-underline-offset: 3px;
   transition: color 0.18s, text-decoration-color 0.18s;
 }
@@ -252,7 +253,7 @@ code {
 .btn-ghost:hover {
   color: var(--fg);
   border-color: var(--border-strong);
-  background: rgba(255, 255, 255, 0.02);
+  background: rgba(0, 0, 0, 0.02);
 }
 
 .btn-lg {
@@ -294,8 +295,8 @@ code {
   inset: 0;
   pointer-events: none;
   background-image:
-    linear-gradient(90deg, rgba(255, 255, 255, 0.02) 1px, transparent 1px),
-    linear-gradient(rgba(255, 255, 255, 0.02) 1px, transparent 1px);
+    linear-gradient(90deg, rgba(0, 0, 0, 0.02) 1px, transparent 1px),
+    linear-gradient(rgba(0, 0, 0, 0.02) 1px, transparent 1px);
   background-size: 48px 48px;
   background-position: center top;
   -webkit-mask-image: linear-gradient(to bottom, #000 40%, transparent 95%);
@@ -431,7 +432,7 @@ code {
   border-radius: 12px;
   overflow: hidden;
   background: var(--bg-elev);
-  box-shadow: 0 40px 100px -40px rgba(0, 0, 0, 0.9);
+  box-shadow: 0 40px 100px -40px rgba(0, 0, 0, 0.22);
 }
 
 .hero-preview img {
@@ -543,7 +544,7 @@ code {
 }
 
 .strip-cell:hover {
-  background: rgba(255, 255, 255, 0.024);
+  background: rgba(0, 0, 0, 0.02);
 }
 
 .strip-mark {
@@ -698,14 +699,14 @@ code {
 }
 
 .rows .fail {
-  color: #f87171;
+  color: var(--bad);
 }
 
 .panel-head .status.bad {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  color: #f87171;
+  color: var(--bad);
 }
 
 .panel-head .status.bad::before {
@@ -736,11 +737,11 @@ code {
 }
 
 .rows.specs .fail {
-  background: rgba(248, 113, 113, 0.05);
+  background: rgba(220, 38, 38, 0.05);
 }
 
 .rows.specs .fail .v {
-  color: #f87171;
+  color: var(--bad);
 }
 
 .rows.specs .dot {
@@ -751,7 +752,7 @@ code {
 }
 
 .rows.specs .dot.ok { background: var(--ok); }
-.rows.specs .dot.bad { background: #f87171; }
+.rows.specs .dot.bad { background: var(--bad); }
 
 .chip-btn.chip-btn-ai {
   color: var(--fg);
@@ -792,13 +793,13 @@ code {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #333;
+  background: #d4d4d4;
 }
 
 .connector span {
   width: 1px;
   height: 30px;
-  background: #333;
+  background: #d4d4d4;
 }
 
 .action {
@@ -813,7 +814,7 @@ code {
   padding: 10px 16px;
   border-radius: 8px;
   background: var(--fg);
-  color: #000;
+  color: #fff;
   font-size: 13px;
   font-weight: 600;
 }
@@ -829,8 +830,8 @@ code {
   font-weight: 600;
   padding: 2px 6px;
   border-radius: 4px;
-  background: rgba(0, 0, 0, 0.1);
-  color: #333;
+  background: rgba(255, 255, 255, 0.16);
+  color: #e5e5e5;
 }
 
 /* terminal + pitch */
@@ -856,14 +857,14 @@ code {
   gap: 6px;
   padding: 12px 14px;
   border-bottom: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.015);
+  background: var(--bg-elev);
 }
 
 .term-bar i {
   width: 9px;
   height: 9px;
   border-radius: 50%;
-  background: #2a2a2a;
+  background: #dcdcdc;
 }
 
 .term-bar span {
@@ -992,7 +993,7 @@ code {
 
 .copy-prompt.is-copied {
   background: var(--ok);
-  color: #04210f;
+  color: #fff;
 }
 
 .pitch-actions {
@@ -1135,7 +1136,7 @@ code {
 
 .channel button[aria-pressed="true"] {
   color: var(--fg);
-  background: rgba(255, 255, 255, 0.12);
+  background: rgba(0, 0, 0, 0.07);
 }
 
 .head-meta {
@@ -1229,13 +1230,13 @@ code {
   padding: 13.6px 16px;
   border: 1px solid var(--border);
   border-radius: 10px;
-  background: rgba(255, 255, 255, 0.02);
+  background: rgba(0, 0, 0, 0.02);
   transition: border-color 0.18s, background 0.18s;
 }
 
 .dl-card:hover {
   border-color: var(--border-strong);
-  background: rgba(255, 255, 255, 0.04);
+  background: rgba(0, 0, 0, 0.035);
 }
 
 .dl-card img {
