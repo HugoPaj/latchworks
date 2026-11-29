@@ -116,10 +116,12 @@ await page.keyboard.press("Escape");
 await page.setViewportSize({ width: 1280, height: 800 });
 for (const tab of ["Draw", "Edit", "Simulate", "View", "Export", "Help"]) {
   await page.getByRole("tab", { name: tab }).click();
-  const tops = await page.locator(".rb-groups .rb-btn").evaluateAll((els) => [...new Set(els.map((e) => Math.round(e.getBoundingClientRect().top)))]);
-  assert.equal(tops.length, 1, `the ${tab} tab is one row at 1280 px`);
+  // One row: every button's top within a few pixels of the first (the Run button has a 1 px margin).
+  const tops = await page.locator(".rb-groups .rb-btn").evaluateAll((els) => els.map((e) => e.getBoundingClientRect().top));
+  assert.ok(Math.max(...tops) - Math.min(...tops) < 8, `the ${tab} tab is one row at 1280 px (button tops ${Math.min(...tops)} to ${Math.max(...tops)})`);
   const [scrollW, clientW] = await page.locator(".rb-groups").evaluate((el) => [el.scrollWidth, el.clientWidth]);
-  assert.ok(scrollW <= clientW + 1, `the ${tab} tab fits in 1280 px (needs ${scrollW} px, has ${clientW} px)`);
+  const groups = await page.locator(".rb-group").evaluateAll((els) => els.map((e) => `${e.querySelector(".rb-label")?.textContent}=${Math.round(e.getBoundingClientRect().width)}`).join(" "));
+  assert.ok(scrollW <= clientW + 1, `the ${tab} tab fits in 1280 px (needs ${scrollW} px, has ${clientW} px; groups ${groups})`);
 }
 await page.setViewportSize({ width: 1440, height: 900 });
 await annotateMenu(/Key values/);

@@ -4,9 +4,9 @@
 .sim-tabs { width: 168px; flex: none; border-right: 1px solid var(--line); padding-right: 10px; }
 .sim-tabs .menu-title { padding-left: 4px; margin: 10px 0 2px; }
 .sim-tabs > div:first-child .menu-title { margin-top: 0; }
-.sim-tab { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; padding: 6px 8px; border-radius: var(--radius); font-weight: 550; color: var(--ink-dim); }
-.sim-tab:hover { background: var(--bg); }
-.sim-tab.on { background: var(--accent-soft); color: var(--accent); }
+.sim-tab { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; padding: 6px 9px; border-radius: 8px; font-weight: 500; color: var(--ink-dim); border: 1px solid transparent; }
+.sim-tab:hover { background: var(--hover); color: var(--ink); }
+.sim-tab.on { background: var(--shell); color: var(--ink); border-color: var(--line); box-shadow: var(--raised-shadow); font-weight: 550; }
 .sim-dot { width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--ink-dim); flex: none; opacity: 0.6; }
 .sim-dot.on { background: var(--accent); border-color: var(--accent); opacity: 1; }
 .sim-dot.bad { background: var(--error); border-color: var(--error); opacity: 1; }
@@ -19,17 +19,18 @@
 .sim-problems li + li { margin-top: 4px; }
 .sim-summary { margin-right: auto; align-self: center; }
 .sim-summary .form-error { margin: 0; }
-.notice { padding: 8px 10px; border-radius: var(--radius); background: var(--warn-soft); color: var(--ink); font-size: 12px; }
+.notice { padding: 9px 12px; border-radius: 9px; background: var(--warn-soft); border: 1px solid color-mix(in srgb, var(--warn) 22%, transparent); color: var(--ink); font-size: 12px; }
 
 /* Result viewer */
 .wave-views { display: flex; flex-wrap: wrap; gap: 4px; margin: 2px 0 8px; }
-.wave-views button { padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line); font-size: 12px; font-weight: 600; color: var(--ink-dim); }
-.wave-views button.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.wave-views button { padding: 3px 10px; border-radius: 7px; border: 1px solid var(--line); background: var(--raised); box-shadow: var(--shadow-xs); font-size: 12px; font-weight: 550; color: var(--ink-dim); }
+.wave-views button:hover:not(.on) { color: var(--ink); border-color: var(--line-strong); }
+.wave-views button.on { background: var(--btn); border-color: var(--btn-edge); color: var(--btn-ink); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), var(--shadow-xs); }
 .wave-legend { display: flex; flex-wrap: wrap; gap: 2px 10px; margin: 6px 0; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--ink-dim); }
 .wave-legend b { color: var(--ink); width: 100%; font-size: 11px; }
 .wave-legend span { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .wave-legend i { width: 10px; height: 3px; border-radius: 2px; display: inline-block; }
-.wave-progress { height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; width: 220px; margin: 10px auto 0; }
+.wave-progress { height: 4px; border-radius: 2px; background: var(--shell); box-shadow: inset 0 0 0 1px var(--line); overflow: hidden; width: 220px; margin: 10px auto 0; }
 .wave-progress div { height: 100%; background: var(--accent); transition: width 0.15s; }
 .trace-scroll { overflow-x: auto; }
 
@@ -40,14 +41,14 @@
 .run-status-line b { color: var(--ink); margin-right: 4px; }
 .run-status-line span { color: var(--ink-dim); min-width: 0; }
 .run-status .wave-progress { width: 100%; margin: 6px 0 0; }
-.run-stop { flex: none; padding: 3px 12px; border-radius: 6px; border: 1px solid var(--error); color: var(--error); font-weight: 650; font-size: 12px; }
+.run-stop { flex: none; padding: 3px 12px; border-radius: 8px; border: 1px solid var(--error); color: var(--error); font-weight: 650; font-size: 12px; }
 .run-stop:hover:not(:disabled) { background: var(--error-soft); }
 .wave-progress.unknown div { width: 30%; animation: run-slide 1.1s ease-in-out infinite alternate; }
 @keyframes run-slide { from { margin-left: 0; } to { margin-left: 70%; } }
 @media (prefers-reduced-motion: reduce) { .wave-progress.unknown div { animation: none; width: 100%; opacity: 0.5; } }
-.tb-run.stop, .rb-btn.run.stop { background: var(--error); color: #fff; }
+.tb-run.stop, .rb-btn.run.stop { background: #b9302f; border-color: #8f2221; color: #fff; --btn-stroke: #e07a78; }
 .rb-btn.run.stop .ico { color: #fff; }
-.rb-btn.run.stop:hover:not(:disabled) { background: var(--error); }
+.rb-btn.run.stop:hover:not(:disabled), .tb-run.stop:hover:not(:disabled) { background: #c43a38; }
 .tb-run-time { font-weight: 500; font-variant-numeric: tabular-nums; opacity: 0.9; min-width: 34px; text-align: right; }
 .waves:focus, .wave-empty:focus { outline: none; }
 
@@ -70,10 +71,10 @@
   align-items: center;
   gap: 6px;
   padding: 4px 10px;
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--panel);
   border: 1px solid var(--line);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);
+  box-shadow: var(--shadow);
   font-size: 12px;
 }
 .hier-seg { display: inline-flex; align-items: center; gap: 4px; }
@@ -82,7 +83,7 @@
   justify-content: center;
   background: var(--sheet);
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 10px;
   padding: 8px;
 }
 .sym-svg {

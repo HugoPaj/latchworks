@@ -60,8 +60,8 @@ function ago(at: number): string {
 function Logo({ size }: { size: number }) {
   return (
     <svg viewBox="0 0 32 32" width={size} height={size} aria-hidden>
-      <rect x="1" y="1" width="30" height="30" rx="8" fill="var(--accent)" />
-      <path d="M8 16h5m0-6v12m3-12v12m0-9h4v-5m-4 11h4v5" stroke="#fff" strokeWidth="2.2" fill="none" strokeLinecap="round" strokeLinejoin="round" />
+      <rect x="1" y="1" width="30" height="30" rx="8" fill="var(--mark)" />
+      <path d="M8 16h5m0-6v12m3-12v12m0-9h4v-5m-4 11h4v5" stroke="var(--mark-ink)" strokeWidth="2.2" fill="none" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }

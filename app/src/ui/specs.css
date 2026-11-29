@@ -4,18 +4,18 @@
 .specs-bar { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--line); flex: none; min-width: 0; }
 .specs-bar .spacer { flex: 1; }
 .specs-bar .ghost.small, .specs-form .ghost.small { padding: 4px 8px; font-size: 12px; white-space: nowrap; display: inline-flex; align-items: center; gap: 5px; }
-.specs-bar .ghost.on { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+.specs-bar .ghost.on { background: var(--accent-soft); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, transparent); box-shadow: none; }
 .specs-bar .primary.small { display: inline-flex; align-items: center; gap: 6px; }
 .specs-bar .seg { flex: none; }
 .specs-result { padding: 7px 10px 2px; flex: none; }
-.specs-verdict { display: inline-block; font-weight: 600; font-size: 12.5px; padding: 3px 10px; border-radius: 999px; background: var(--bg); color: var(--ink-dim); }
+.specs-verdict { display: inline-block; font-weight: 600; font-size: 12.5px; padding: 2px 9px; border-radius: 6px; background: var(--bg); color: var(--ink-dim); }
 .specs-verdict.pass { background: var(--good-soft); color: var(--good); }
 .specs-verdict.fail { background: var(--error-soft); color: var(--error); }
 .specs-progress { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--ink-dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.specs-progress > span { width: 160px; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.specs-progress > span { width: 160px; height: 4px; border-radius: 2px; background: var(--shell); box-shadow: inset 0 0 0 1px var(--line); overflow: hidden; }
 .specs-progress i { display: block; height: 100%; background: var(--accent); transition: width 0.15s; }
-.specs-filter { width: 150px; padding: 4px 8px; border-radius: var(--radius); border: 1px solid var(--line); background: var(--sheet); font-size: 12px; user-select: text; }
-.specs-filter:focus { border-color: var(--accent); outline: none; }
+.specs-filter { width: 150px; padding: 4px 9px; border-radius: 8px; border: 1px solid var(--line); background: var(--field); box-shadow: var(--shadow-xs); font-size: 12px; user-select: text; }
+.specs-filter:focus { border-color: var(--accent); outline: none; box-shadow: var(--ring); }
 .specs-filter.narrow { width: 74px; }
 
 .specs-note { padding: 4px 12px; font-size: 11.5px; color: var(--ink-dim); flex: none; }
@@ -25,7 +25,7 @@
 
 .specs-scroll { flex: 1; min-height: 0; overflow: auto; }
 .specs-table { border-collapse: collapse; font-size: 12.5px; font-variant-numeric: tabular-nums; min-width: 100%; }
-.specs-table th { position: sticky; top: 0; z-index: 1; background: var(--panel); text-align: left; font-size: 10.5px; font-weight: 600; color: var(--ink-dim); padding: 5px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.specs-table th { position: sticky; top: 0; z-index: 1; background: var(--shell); text-align: left; font-size: 11px; font-weight: 500; color: var(--ink-dim); padding: 5px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
 .specs-table th button { font: inherit; color: inherit; }
 .specs-table th button:hover { color: var(--ink); }
 .specs-table th small { font-weight: 500; opacity: 0.8; }
@@ -42,15 +42,15 @@
 .specs-table tr:hover td.tools .icon { opacity: 1; }
 .specs-table.runs td:first-child, .specs-table.runs th:first-child { position: sticky; left: 0; background: var(--panel); z-index: 2; }
 .specs-table.runs th:first-child { z-index: 3; }
-.specs-tag { margin-left: 7px; font-size: 9.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; padding: 1px 5px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
+.specs-tag { margin-left: 7px; font-size: 10px; font-weight: 600; padding: 1px 6px; border-radius: 5px; background: var(--accent-soft); color: var(--accent); }
 .specs-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; border: 1.5px solid var(--ink-dim); opacity: 0.5; }
 .specs-dot.pass { background: var(--good); border-color: var(--good); opacity: 1; }
 .specs-dot.fail { background: var(--error); border-color: var(--error); opacity: 1; }
 
 .specs-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin: 4px 0 8px; }
-.specs-chips > button:not(.link) { padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); font-size: 12px; font-weight: 600; color: var(--ink-dim); }
-.specs-chips > button:not(.link):hover { border-color: var(--ink-dim); }
-.specs-chips > button.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.specs-chips > button:not(.link) { padding: 3px 10px; border-radius: 7px; border: 1px solid var(--line); background: var(--raised); box-shadow: var(--shadow-xs); font-size: 12px; font-weight: 550; color: var(--ink-dim); }
+.specs-chips > button:not(.link):hover { border-color: var(--line-strong); }
+.specs-chips > button.on { background: var(--btn); border-color: var(--btn-edge); color: var(--btn-ink); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16); }
 .specs-chips > button small { font-weight: 500; opacity: 0.8; }
 .specs-chips .link { font-size: 12px; margin-left: 6px; }
 .specs-inline { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-dim); }

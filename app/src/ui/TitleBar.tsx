@@ -39,7 +39,7 @@ export function TitleBar() {
   return (
     <header className="titlebar">
       <span className="app-mark" aria-hidden>
-        <svg viewBox="0 0 32 32" width="20" height="20"><rect x="1" y="1" width="30" height="30" rx="8" fill="var(--accent)" /><path d="M8 16h5m0-6v12m3-12v12m0-9h4v-5m-4 11h4v5" stroke="#fff" strokeWidth="2.2" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>
+        <svg viewBox="0 0 32 32" width="20" height="20"><rect x="1" y="1" width="30" height="30" rx="8" fill="var(--mark)" /><path d="M8 16h5m0-6v12m3-12v12m0-9h4v-5m-4 11h4v5" stroke="var(--mark-ink)" strokeWidth="2.2" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>
       </span>
       <b className="app-name">Latchworks</b>
       <button className="icon" title="Home: recent projects, new project, preferences" aria-label="Home" onClick={() => actions.showBackstage("start")}><Icon name="home" /></button>

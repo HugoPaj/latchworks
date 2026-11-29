@@ -2,6 +2,7 @@
 // Buttons are views of the command list in shortcuts.ts, so the ribbon, the keyboard and
 // the command search always agree.
 
+import { useLayoutEffect, useRef, useState } from "react";
 import { canUseAsBlock } from "../model/edit.ts";
 import { cellPorts } from "../model/symbols.ts";
 import type { DeviceKind } from "../../../core/pdk.ts";
@@ -332,10 +333,39 @@ function Corner() {
 }
 
 
+/**
+ * Keeps the ribbon on one row whatever the window width and font: measures the groups and
+ * steps down from full buttons, to tightened buttons, to icons with tooltips, only as far
+ * as the current tab needs.
+ */
+function useRibbonDensity(tab: RibbonTab) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [density, setDensity] = useState<0 | 1 | 2>(0);
+  const [width, setWidth] = useState(0);
+  const [fontsReady, setFontsReady] = useState(false);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setWidth(Math.round(el.clientWidth)));
+    ro.observe(el);
+    // Labels change width when the bundled font replaces the fallback.
+    document.fonts?.ready.then(() => setFontsReady(true));
+    return () => ro.disconnect();
+  }, []);
+  // A new tab, a new width or newly loaded fonts start again from full buttons.
+  useLayoutEffect(() => setDensity(0), [tab, width, fontsReady]);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (el && density < 2 && el.scrollWidth > el.clientWidth + 1) setDensity((d) => (d + 1) as 0 | 1 | 2);
+  });
+  return { ref, className: ["", " tight", " tight icons"][density] };
+}
+
 export function Ribbon() {
   const tab = useApp((s) => s.ribbonTab);
   const workspace = useApp((s) => s.workspace);
   const current = TABS.find((t) => t.id === tab) ?? TABS[0];
+  const density = useRibbonDensity(tab);
   const wsMeta = {
     schematic: { label: "Schematic", icon: "schematic" as IconName },
     layout: { label: "Layout", icon: "grid" as IconName },
@@ -369,7 +399,7 @@ export function Ribbon() {
             <Icon name="search" size={13} /> Search commands <kbd>Ctrl K</kbd>
           </button>
         </div>
-        <div className="rb-groups" role="tabpanel">
+        <div ref={density.ref} className={`rb-groups${density.className}`} role="tabpanel">
           {current.groups.map((g) => (
             <div className="rb-group" key={g.label}>
               <div className="rb-items">
