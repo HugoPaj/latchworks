@@ -61,7 +61,10 @@ const names = (page: Page) => state<string[]>(page, "(s, cell) => cell.parts.map
 async function at(page: Page, x: number, y: number) {
   const box = (await page.locator("canvas.sheet").boundingBox())!;
   const v = (await page.evaluate("window.latchworksView()")) as { x: number; y: number; zoom: number };
-  return { x: box.x + (x - v.x) * v.zoom, y: box.y + (y - v.y) * v.zoom };
+  const p = { x: box.x + (x - v.x) * v.zoom, y: box.y + (y - v.y) * v.zoom };
+  // A point off the visible sheet would click the ribbon or a panel instead, and fail much later.
+  assert.ok(p.x >= box.x && p.x <= box.x + box.width && p.y >= box.y && p.y <= box.y + box.height, `sheet point (${x}, ${y}) is on the visible canvas`);
+  return p;
 }
 async function place(page: Page, key: string, x: number, y: number) {
   await page.keyboard.press(key);
@@ -123,7 +126,7 @@ try {
 
   // ----- Ben joins with the link -----
   const ben = await person();
-  await ben.getByRole("button", { name: "Join live session", exact: true }).click();
+  await ben.getByRole("button", { name: "Join session", exact: true }).click();
   await ben.getByLabel("Your name").fill("Ben");
   await ben.getByLabel("Session link").fill(link);
   await ben.getByRole("button", { name: "Join", exact: true }).click();
@@ -134,13 +137,19 @@ try {
 
   // A wrong key is refused, in words.
   const stranger = await person();
-  await stranger.getByRole("button", { name: "Join live session", exact: true }).click();
+  await stranger.getByRole("button", { name: "Join session", exact: true }).click();
   await stranger.getByLabel("Session link").fill(link.slice(0, -4) + "XXXX");
   await stranger.getByRole("button", { name: "Join", exact: true }).click();
   await stranger.getByText("This link does not match the session").waitFor();
   await stranger.context().close();
 
   // ----- edits appear on both sides -----
+  // The checks panel opens below the sheet; close it and centre the view on both sides so every
+  // point placed is on screen.
+  for (const page of [ana, ben]) {
+    await page.evaluate("window.latchworks.useApp.setState({ bottomOpen: false }); window.latchworks.actions.zoomTo({ x: 0, y: 0 })");
+    await page.evaluate("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))");
+  }
   await place(ben, "g", 0, 100);
   await until("Ana sees Ben's ground", async () => (await names(ana)).length === 3);
   await place(ana, "d", 0, -100);
