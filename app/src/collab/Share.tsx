@@ -3,10 +3,13 @@
 import { useEffect, useState } from "react";
 import { backend } from "../bridge.ts";
 import { actions, useApp } from "../store.ts";
+import { openAgentModal } from "../ui/AgentConnectModal.tsx";
+import { hostLocalRelay } from "../bridge.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { collab, defaultRelay, parseLink, useCollab, type Peer } from "./session.ts";
 
 const STATUS: Record<string, string> = {
+  local: "AI agents on this computer are editing with you. Nothing leaves this computer.",
   connecting: "Connecting…",
   connected: "Connected",
   offline: "Offline. Your changes are kept and will be merged when the connection returns.",
@@ -30,6 +33,7 @@ export function People() {
   if (status === "off" || joining) {
     return <button className="tb-share" title="Share: edit this project together, live" onClick={open}><Icon name="people" size={15} /> Share</button>;
   }
+  const local = status === "local";
   const where = (p: Peer) => cells?.find((c) => c.id === p.cell)?.name;
   return (
     <span className="people" role="group" aria-label="People in this session">
@@ -46,8 +50,8 @@ export function People() {
           <Avatar name={p.name} color={p.color} />
         </button>
       ))}
-      <button className={`tb-share live ${status}`} title={STATUS[status]} onClick={open}>
-        <span className="live-dot" aria-hidden /> {status === "connected" ? (peers.length ? `${peers.length + 1} here` : "Sharing") : status === "connecting" ? "Connecting…" : "Offline"}
+      <button className={`tb-share live ${local ? "connected" : status}`} title={STATUS[status]} onClick={local ? () => openAgentModal("peers") : open}>
+        <span className="live-dot" aria-hidden /> {local ? (peers.length ? `${peers.length === 1 ? peers[0].name : `${peers.length} agents`} editing` : "Agent session") : status === "connected" ? (peers.length ? `${peers.length + 1} here` : "Sharing") : status === "connecting" ? "Connecting…" : "Offline"}
       </button>
     </span>
   );
@@ -97,7 +101,7 @@ function JoinForm({ name }: { name: string }) {
       <label className="field">
         <span className="field-label">Session link</span>
         <span className="field-input">
-          <input value={link} spellCheck={false} placeholder="wss://relay.example.com#room.key" aria-label="Session link" onChange={(e) => (setLink(e.target.value), setError(""))} onKeyDown={(e) => e.key === "Enter" && parseLink(link) && !busy && void join()} />
+          <input value={link} spellCheck={false} placeholder="ws://192.168.1.20:5245#room.key" aria-label="Session link" onChange={(e) => (setLink(e.target.value), setError(""))} onKeyDown={(e) => e.key === "Enter" && parseLink(link) && !busy && void join()} />
           <button className="primary small" disabled={!parseLink(link) || busy} onClick={() => void join()}>{busy ? "Joining…" : "Join"}</button>
         </span>
         {error && <span className="field-note bad">{error}</span>}
@@ -156,34 +160,56 @@ export function ShareDialog() {
   const [relay, setRelay] = useState(defaultRelay);
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
+  const [hosting, setHosting] = useState(false);
   const setName = (v: string) => {
     setNameState(v);
     collab.setName(v.trim());
   };
 
-  if (status === "off" || joining) {
-    const start = () => {
+  if (status === "off" || status === "local" || joining) {
+    const start = (url = relay) => {
       setError("");
       try {
-        collab.start(relay, name.trim());
+        collab.start(url, name.trim());
       } catch (e) {
         setError((e as Error).message);
       }
+    };
+    const host = async () => {
+      setHosting(true);
+      setError("");
+      try {
+        const url = await hostLocalRelay();
+        setRelay(url);
+        start(url);
+      } catch (e) {
+        setError((e as Error).message);
+      }
+      setHosting(false);
     };
     return (
       <Shell title={project ? "Edit together" : "Join a live session"}>
         <p className="muted">{project ? "Work on this project with other people at the same time. Everyone sees each other's changes and pointers as they happen." : "Open a project that someone is sharing, and edit it with them."}</p>
         <NameField name={name} setName={setName} />
+        {status === "local" && <p className="muted small">{STATUS.local} Starting a session also lets people on other computers in.</p>}
         {project && (
           <>
-            <label className="field">
-              <span className="field-label">Relay address</span>
-              <span className="field-input"><input value={relay} spellCheck={false} placeholder="wss://relay.example.com" aria-label="Relay address" onChange={(e) => (setRelay(e.target.value), setError(""))} /></span>
-              <span className={`field-note${error ? " bad" : ""}`}>{error || "The relay passes edits between people. Anyone can run one: see the relay folder of the Latchworks source."}</span>
-            </label>
             <div className="dialog-foot left">
-              <button className="primary" disabled={!relay.trim()} onClick={start}>Start a session</button>
+              <button className="primary" disabled={hosting} onClick={() => void host()}>{hosting ? "Starting…" : "Host a session from this computer"}</button>
             </div>
+            <p className="muted small">People on your network join with the link it gives you. (Windows may ask to let Latchworks through the firewall.)</p>
+            <details>
+              <summary className="small">Use another relay (for people outside your network)</summary>
+              <label className="field">
+                <span className="field-label">Relay address</span>
+                <span className="field-input">
+                  <input value={relay} spellCheck={false} placeholder="wss://relay.your-lab.org" aria-label="Relay address" onChange={(e) => (setRelay(e.target.value), setError(""))} />
+                  <button className="ghost" disabled={!relay.trim()} onClick={() => start()}>Start a session</button>
+                </span>
+                <span className="field-note">The relay passes edits between people. Anyone can run one: see the relay folder of the Latchworks source.</span>
+              </label>
+            </details>
+            {error && <p className="field-note bad">{error}</p>}
             <h4>Or join someone else's</h4>
           </>
         )}

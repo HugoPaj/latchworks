@@ -999,3 +999,10 @@ button.primary.sim { display: inline-flex; align-items: center; gap: 6px; }
 .checks-bar .ghost { margin-left: auto; }
 .ghost.with-ico { display: inline-flex; align-items: center; gap: 6px; }
 .ghost.with-ico .ico { color: var(--ink-dim); }
+
+/* Connect AI agent */
+.agent-quick h4 { margin: 10px 0 6px; }
+.copy-line { display: flex; align-items: flex-start; gap: 8px; }
+.copy-line pre { flex: 1; margin: 0; white-space: pre-wrap; word-break: break-all; max-height: 140px; overflow: auto; }
+.agent-more { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 8px; }
+.agent-more > summary { cursor: pointer; font-weight: 550; font-size: 12.5px; color: var(--ink); }

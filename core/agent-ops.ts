@@ -17,7 +17,7 @@ import { enabledAnalyses } from "../app/src/model/analyses.ts";
 import { STARTER_TEMPLATES, createTemplateCell, freeCellName } from "../app/src/model/templates.ts";
 import { cellPorts, localPins, partBox, partPins, supplyNetName, type Box, type Env } from "../app/src/model/symbols.ts";
 import { beautifySchematic } from "../app/src/model/xschem.ts";
-import { cleanNetName, defaultSim, uid, type Cell, type Part, type PartKind, type Project, type Volt, type Wave } from "../app/src/model/types.ts";
+import { cleanNetName, defaultSim, uid, type Cell, type Part, type PartKind, type Project, type Volt, type Wave, type Wire } from "../app/src/model/types.ts";
 
 export type { Issue };
 
@@ -73,8 +73,12 @@ export interface PatchOptions {
   atomic?: boolean;
   /** Keep the patch even when it introduces new check errors (default false). */
   allowErrors?: boolean;
-  /** Run the schematic beautifier after the edit (default true). */
-  beautify?: boolean;
+  /**
+   * Tidy what the patch drew (default true): only the nets and parts it added, moved or
+   * connected, so untouched wires keep their exact form and order. "all" beautifies the whole
+   * sheet (snap, merge colinear wires, align labels), which can rewrite every wire.
+   */
+  beautify?: boolean | "all";
 }
 
 export interface CompactIssue {
@@ -683,6 +687,60 @@ function netSignature(cell: Cell, env: Env): string {
   return rows.sort().join("\n");
 }
 
+const wireKey = (w: Wire) => `${w.x1},${w.y1},${w.x2},${w.y2}`;
+const partKey = (p: Part) => `${p.x},${p.y},${p.rot},${p.flip}`;
+
+/**
+ * Beautifies only what a patch drew. Wires and parts the patch did not add, move or connect
+ * to stay byte-for-byte as they were and keep their order, so a one-value edit is a one-value
+ * diff in a git-tracked project (and in a live session). Nets the patch touched are tidied:
+ * their wires are snapped and merged, and labels the patch placed are aligned. A patch that
+ * changed no geometry at all (set_params, set_vars) is returned unchanged.
+ */
+export function beautifyChanged(before: Cell, next: Cell, touchedParts: Set<string>, env: Env, opts: { all?: boolean } = {}): Cell {
+  if (opts.all) {
+    const pretty = beautifySchematic(next, { env });
+    return netSignature(pretty, env) === netSignature(next, env) ? pretty : next;
+  }
+  const oldWires = new Map(before.wires.map((w) => [w.id, wireKey(w)]));
+  const oldParts = new Map(before.parts.map((p) => [p.id, partKey(p)]));
+  const newWires = next.wires.filter((w) => oldWires.get(w.id) !== wireKey(w));
+  const movedParts = next.parts.filter((p) => oldParts.get(p.id) !== partKey(p));
+  const removedWires = before.wires.some((w) => !next.wires.some((x) => x.id === w.id));
+  if (!newWires.length && !movedParts.length && !removedWires) return next;
+
+  // The nets the patch drew on: those of new or changed wires, and of every pin of a part it
+  // added, moved or connected.
+  const conn = connectivity(next, env);
+  const nets = new Set<unknown>();
+  for (const w of newWires) nets.add(conn.byWire.get(w.id));
+  const changedParts = new Set([...movedParts.map((p) => p.id), ...[...touchedParts].filter((id) => !oldParts.has(id) || movedParts.some((p) => p.id === id))]);
+  for (const p of next.parts) if (changedParts.has(p.id)) for (const pin of localPins(p, env)) nets.add(conn.byPin.get(`${p.id}.${pin.name}`));
+  nets.delete(undefined);
+  const affected = (w: Wire) => nets.has(conn.byWire.get(w.id));
+
+  // Tidy a sheet holding only the affected wires, then put the untouched ones back as they were.
+  const sub: Cell = { ...next, wires: next.wires.filter(affected) };
+  const pretty = beautifySchematic(sub, { env });
+  const prettyParts = new Map(pretty.parts.map((p) => [p.id, p]));
+  const prettyWires = new Map(pretty.wires.map((w) => [w.id, w]));
+  const wires: Wire[] = [];
+  for (const w of next.wires) {
+    if (!affected(w)) wires.push(w);
+    else if (prettyWires.has(w.id)) {
+      // Keep a wire the beautifier left in place as it was written (direction included).
+      const p = prettyWires.get(w.id)!;
+      const same = (p.x1 === w.x1 && p.y1 === w.y1 && p.x2 === w.x2 && p.y2 === w.y2) || (p.x1 === w.x2 && p.y1 === w.y2 && p.x2 === w.x1 && p.y2 === w.y1);
+      wires.push(same ? w : p);
+      prettyWires.delete(w.id);
+    }
+  }
+  wires.push(...prettyWires.values());
+  const parts = next.parts.map((p) => (changedParts.has(p.id) ? (prettyParts.get(p.id) ?? p) : p));
+  const out: Cell = { ...next, parts, wires };
+  return netSignature(out, env) === netSignature(next, env) ? out : next;
+}
+
 /**
  * Applies semantic operations to a cell. Ops run in order on a draft; the draft is
  * beautified (only when that keeps every pin on its net) and checked. With `atomic`
@@ -720,8 +778,7 @@ export function patchSchematic(cell: Cell, ops: PatchOp[], env: Env, options: Pa
   const env2 = envWith(d);
   if (options.beautify ?? true) {
     try {
-      const pretty = beautifySchematic(next, { env: env2 });
-      if (netSignature(pretty, env2) === netSignature(next, env2)) next = pretty;
+      next = beautifyChanged(cell, next, d.touchedParts, env2, { all: options.beautify === "all" });
     } catch {}
   }
   const envNext: Env = { ...env2, project: { ...env2.project, cells: [...env2.project.cells.map((c) => (c.id === next.id ? next : c)), ...d.createdCells] } };

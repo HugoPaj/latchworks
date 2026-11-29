@@ -1,7 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.tsx";
-import { collab, useCollab } from "./collab/session.ts";
+import { collab, startAgentLink, useCollab } from "./collab/session.ts";
 import { actions, useApp } from "./store.ts";
 import { opActions, opView, useOp } from "./opstate.ts";
 import "./styles.css";
@@ -10,18 +10,21 @@ document.documentElement.dataset.theme = useApp.getState().theme;
 // Exposed for automated UI tests.
 (window as unknown as { latchworks: unknown }).latchworks = { useApp, actions, useCollab, collab, useOp, opActions, opView };
 createRoot(document.getElementById("root")!).render(<StrictMode><App /></StrictMode>);
+// AI agents on this computer can attach to the open project (collab/agent-link.ts).
+void startAgentLink().catch((e) => console.warn("AI agents on this computer cannot connect:", e));
 
 // Desktop self-check (see smoke.ts); does nothing unless the app was started for it.
 if ("__TAURI_INTERNALS__" in window) {
   void (async () => {
     const { invoke } = await import("@tauri-apps/api/core");
-    const dir = await invoke<string | null>("smoke_config");
-    if (!dir) return;
+    const config = await invoke<{ dir: string; mode: string } | null>("smoke_config");
+    if (!config) return;
     let report: unknown;
     try {
       await actions.boot();
-      const { runSmoke } = await import("./smoke.ts");
-      report = { ...(await runSmoke(dir)), bootError: useApp.getState().bootError, userAgent: navigator.userAgent };
+      const { runSmoke, runAgentSmoke } = await import("./smoke.ts");
+      const result = config.mode === "agent" ? await runAgentSmoke(config.dir) : await runSmoke(config.dir);
+      report = { ...result, bootError: useApp.getState().bootError, userAgent: navigator.userAgent };
     } catch (e) {
       report = { ok: false, error: String(e) };
     }

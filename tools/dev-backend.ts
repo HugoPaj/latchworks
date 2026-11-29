@@ -21,6 +21,7 @@ import { lastSweepValue, scanRawFile, type PlotInfo } from "../core/rawfile.ts";
 import { columnsFrame, failureFrame, resultFrame } from "../core/results-node.ts";
 import { listSimulators, runOnEngine, SIMULATOR_ENGINES, type Plot, type SimulatorEngine } from "../core/simulators.ts";
 import { EAGER_BYTES, encodeFrame, type FrameColumn, type ResultHeader } from "../core/wire.ts";
+import { agentHandlers, changedBehindOurBack, hostRelay, seen, subscribe } from "./dev-agent-link.ts";
 
 // LATCHWORKS_API_PORT lets several checkouts run their own servers side by side.
 const port = Number(process.env.LATCHWORKS_API_PORT ?? 5174);
@@ -447,6 +448,7 @@ export const handlers: Record<string, Handler> = {
   checkoutPath: () => resolve(import.meta.dirname, ".."),
   readProject: ({ dir }) => {
     if (!existsSync(join(dir, "project.json"))) return null;
+    seen(dir);
     const files: Record<string, string> = { "project.json": readFileSync(join(dir, "project.json"), "utf8") };
     const cells = join(dir, "cells");
     if (existsSync(cells)) for (const f of readdirSync(cells)) if (f.endsWith(".json")) files[`cells/${f}`] = readFileSync(join(cells, f), "utf8");
@@ -456,20 +458,26 @@ export const handlers: Record<string, Handler> = {
     return files;
   },
   writeProject: ({ dir, files }) => {
+    if (changedBehindOurBack(dir)) throw new Error("CHANGED_ON_DISK: another program changed the project folder; reloading it before saving.");
     for (const [rel, text] of Object.entries(files as Record<string, string>)) {
       if (rel.includes("..")) throw new Error("Bad path");
       const out = join(dir, rel);
+      if (existsSync(out) && readFileSync(out, "utf8") === text) continue;
       mkdirSync(dirname(out), { recursive: true });
       writeFileSync(out, text);
     }
+    seen(dir);
     return null;
   },
+  ...agentHandlers,
+  hostRelay: () => hostRelay(),
   ...versionHandlers(),
 };
 
 export function createBackendServer(): Server {
   return createServer((req, res) => {
     const method = req.url?.replace("/api/", "") ?? "";
+    if (method === "agentEvents") return subscribe(res);
     let body = "";
     req.on("data", (c) => (body += c));
     req.on("end", async () => {

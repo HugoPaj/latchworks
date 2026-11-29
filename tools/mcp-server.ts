@@ -1,10 +1,16 @@
 // Latchworks MCP server: lets any MCP-capable AI agent design, simulate, optimize, lay out
 // and tape out ICs with Latchworks' real engines. Zero dependencies beyond the repo.
 //
-//   node tools/mcp-server.ts --project <dir>                       headless project folder
+//   node tools/mcp-server.ts --project <dir>                       the project in that folder
 //   node tools/mcp-server.ts --session ws://host:port#room.key     live multiplayer peer (Yjs)
-//   node tools/mcp-server.ts                                       in-memory scratch project
-//   options: --name "Latchworks AI"  --pdk sky130 (new projects)  --out <dir> (tapeout files)
+//   node tools/mcp-server.ts                                       the project open in the app, else a scratch project
+//   options: --name "Latchworks AI"  --pdk sky130 (new projects)  --out <dir> (tapeout files)  --no-app
+//
+// When the Latchworks desktop app on this computer has the project open, the server attaches
+// to it (tools/app-link.ts) and edits it live, like a person in a live session: changes show
+// up in the window at once and the app's undo takes them back. When the app is not running
+// (or has another project open) it reads and writes the folder, and the app reloads the
+// folder when it notices. It keeps looking for the app, so opening it later works too.
 //
 // Transport: JSON-RPC 2.0 over stdio, newline-delimited or Content-Length framed (auto-detected
 // per message, answered in the same framing). Logs go to stderr only.
@@ -14,7 +20,7 @@
 // shows up live in everyone's editor, and it publishes its presence (name, colour, cursor and
 // selection on the parts it edits) over the Awareness protocol.
 
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -45,6 +51,7 @@ import { cellPorts, type Env } from "../app/src/model/symbols.ts";
 import { STARTER_TEMPLATES } from "../app/src/model/templates.ts";
 import { defaultSim, uid, type Cell, type Measurement, type Project, type SimSettings, type SpecMatrix } from "../app/src/model/types.ts";
 import { readProjectDir, runPlannedHeadless, writeProjectDir } from "./cli.ts";
+import { AppSocket, findApp, type AppInstance } from "./app-link.ts";
 import { loadYjs } from "./mcp-yjs.ts";
 
 export const SERVER_NAME = "latchworks";
@@ -68,10 +75,15 @@ export interface McpServerOptions {
   outDir?: string;
   /** Diagnostics sink (default: stderr). */
   log?: (line: string) => void;
+  /**
+   * Attach to the Latchworks app on this computer when it has the project open (default:
+   * false here, true from the command line unless --no-app).
+   */
+  appLink?: boolean;
 }
 
 interface Store {
-  kind: "memory" | "project" | "session";
+  kind: "memory" | "project" | "session" | "app";
   read(): Project;
   write(next: Project): void;
 }
@@ -87,8 +99,10 @@ interface Runtime {
 interface Live {
   doc: import("yjs").Doc;
   awareness: import("y-protocols/awareness").Awareness;
-  ws: WebSocket;
+  ws: SocketLike;
   room: string;
+  /** Called once when the connection drops after it was established. */
+  onClosed?: () => void;
   presence(cellId: string, partIds: string[], tool?: string): void;
   close(): void;
 }
@@ -101,6 +115,8 @@ export interface McpServer {
   live: Live | null;
   /** True once the client sent `initialize`. */
   initialized: boolean;
+  /** When the server last looked for the app (it looks at most once a second). */
+  appLookedAt: number;
   tools: ToolDef[];
   close(): Promise<void>;
 }
@@ -537,13 +553,14 @@ const TOOLS: ToolDef[] = [
         ops: S.arr(S.obj({ op: S.str("add_device | add_part | remove_part | set_params | set_vars | connect | rename_net | insert_template") }, ["op"]), "Operations, applied in order."),
         atomic: S.bool("Roll everything back on new check errors or failed ops (default true)."),
         allowErrors: S.bool("Keep the patch even if it adds check errors (default false)."),
+        beautifyAll: S.bool("Also tidy wires the patch did not touch: snap, merge colinear segments, align labels on the whole sheet (default false; it can rewrite every wire, which makes large diffs)."),
       },
       ["ops"],
     ),
     run(server, a) {
       const t = target(server, a);
       if (!Array.isArray(a.ops)) throw new ToolError("ops must be a list of operations.");
-      const res = patchProject(t.project, a.cell ?? (t.project.cells[0]?.name || "top"), a.ops as PatchOp[], t.pdk, { atomic: a.atomic, allowErrors: a.allowErrors, createIfMissing: true });
+      const res = patchProject(t.project, a.cell ?? (t.project.cells[0]?.name || "top"), a.ops as PatchOp[], t.pdk, { atomic: a.atomic, allowErrors: a.allowErrors, beautify: a.beautifyAll === true ? "all" : true, createIfMissing: true });
       const changed = res.project !== t.project;
       if (changed) {
         t.save(res.project);
@@ -1371,6 +1388,9 @@ async function dispatch(server: McpServer, method: string, params: any): Promise
   switch (method) {
     case "initialize": {
       server.initialized = true;
+      // Without --name, people see the agent by the name of its client ("Claude", "Codex", ...).
+      server.opts.name ??= agentNameOf(params.clientInfo);
+      await ensureAppLink(server);
       const asked = typeof params.protocolVersion === "string" ? params.protocolVersion : PROTOCOLS[0];
       return {
         protocolVersion: PROTOCOLS.includes(asked) ? asked : PROTOCOLS[0],
@@ -1391,6 +1411,7 @@ async function dispatch(server: McpServer, method: string, params: any): Promise
     case "tools/list":
       return { tools: server.tools.map((t) => ({ name: t.name, title: t.title, description: t.description, inputSchema: t.inputSchema })) };
     case "tools/call": {
+      await ensureAppLink(server);
       const tool = server.tools.find((t) => t.name === params.name);
       if (!tool) throw new RpcError(-32602, `Unknown tool "${params.name}". Tools: ${server.tools.map((t) => t.name).join(", ")}.`);
       try {
@@ -1406,6 +1427,7 @@ async function dispatch(server: McpServer, method: string, params: any): Promise
     case "resources/templates/list":
       return { resourceTemplates: [{ uriTemplate: "latchworks://cell/{name}/netlist", name: "Cell netlist", mimeType: "text/x-spice" }, { uriTemplate: "latchworks://cell/{name}/schematic.svg", name: "Cell schematic", mimeType: "image/svg+xml" }] };
     case "resources/read":
+      await ensureAppLink(server);
       if (typeof params.uri !== "string") throw new RpcError(-32602, "resources/read needs a uri.");
       return { contents: [await readResource(server, params.uri)] };
     case "prompts/list":
@@ -1429,6 +1451,22 @@ function memoryStore(project: Project): Store {
   return { kind: "memory", read: () => p, write: (n) => void (p = n) };
 }
 
+/** Names, sizes and times of the project's files: changes when anyone else writes them. */
+function folderSignature(abs: string): string {
+  const rows: string[] = [];
+  const add = (rel: string) => {
+    try {
+      const st = statSync(join(abs, rel));
+      rows.push(`${rel}:${st.size}:${st.mtimeMs}`);
+    } catch {}
+  };
+  add("project.json");
+  try {
+    for (const name of readdirSync(join(abs, "cells")).sort()) if (name.endsWith(".json")) add(`cells/${name}`);
+  } catch {}
+  return rows.join("|");
+}
+
 function dirStore(dir: string, fallbackPdk: string): Store {
   const abs = resolve(dir);
   let p: Project;
@@ -1438,12 +1476,22 @@ function dirStore(dir: string, fallbackPdk: string): Store {
     p = newProject(fallbackPdk);
     writeProjectDir(abs, p);
   }
+  let seen = folderSignature(abs);
   return {
     kind: "project",
-    read: () => p,
+    // Someone else (the app, git, an editor) may have changed the folder since: read it again.
+    read: () => {
+      const now = folderSignature(abs);
+      if (now !== seen && existsSync(join(abs, "project.json"))) {
+        p = readProjectDir(abs);
+        seen = now;
+      }
+      return p;
+    },
     write: (n) => {
       p = n;
       writeProjectDir(abs, n);
+      seen = folderSignature(abs);
     },
   };
 }
@@ -1458,9 +1506,39 @@ export function parseSessionLink(link: string): { relay: string; room: string; k
   return m ? { relay: m[1], room: m[2], key: m[3] } : null;
 }
 
+/** What a live session needs of a connection: a browser WebSocket, or an AppSocket to the app. */
+interface SocketLike {
+  readyState: number;
+  binaryType: string;
+  onopen: (() => void) | null;
+  onmessage: ((e: { data: string | ArrayBuffer }) => void) | null;
+  onclose: (() => void) | null;
+  onerror: ((e: never) => void) | null;
+  send(data: string | Uint8Array): void;
+  close(): void;
+}
+
 async function connectSession(link: string, name: string, seed: () => Project, log: (s: string) => void): Promise<{ store: Store; live: Live }> {
   const parsed = parseSessionLink(link);
   if (!parsed) throw new Error(`Not a session link: ${link} (expected ws://host:port#room.key).`);
+  return joinPeer(() => new WebSocket(parsed.relay) as unknown as SocketLike, { t: "hello", v: 1, room: parsed.room, key: parsed.key }, { where: parsed.relay, room: parsed.room, kind: "session" }, name, seed, log);
+}
+
+/** Joins the project open in the Latchworks app on this computer. */
+async function connectApp(app: AppInstance, projectDir: string | undefined, name: string, log: (s: string) => void): Promise<{ store: Store; live: Live }> {
+  // findApp matched the folders with links and short names resolved: send the app's own spelling.
+  void projectDir;
+  return joinPeer(() => new AppSocket(app.port), { t: "hello", v: 1, key: app.key, project: app.project, name }, { where: `the Latchworks app (process ${app.pid})`, room: "app", kind: "app" }, name, null, log);
+}
+
+const REFUSALS: Record<string, string> = {
+  "wrong-key": "the key does not match",
+  "other-project": "the app has a different project open",
+  "no-project": "the app has no project open",
+  "project-closed": "the project was closed",
+};
+
+async function joinPeer(open: () => SocketLike, hello: Record<string, unknown>, at: { where: string; room: string; kind: "session" | "app" }, name: string, seed: (() => Project) | null, log: (s: string) => void): Promise<{ store: Store; live: Live }> {
   const { Y, syncProtocol, awarenessProtocol, encoding, decoding } = await loadYjs();
   const { SharedProject, writeProject } = await import("../app/src/collab/shared.ts");
 
@@ -1468,7 +1546,7 @@ async function connectSession(link: string, name: string, seed: () => Project, l
   const shared = new SharedProject(doc);
   const awareness = new awarenessProtocol.Awareness(doc);
   const REMOTE = "remote";
-  const ws = new WebSocket(parsed.relay);
+  const ws = open();
   ws.binaryType = "arraybuffer";
   let accepted = false;
   let synced = false;
@@ -1491,8 +1569,8 @@ async function connectSession(link: string, name: string, seed: () => Project, l
   });
   const waiters: (() => void)[] = [];
   const wake = () => waiters.splice(0).forEach((f) => f());
-  ws.onopen = () => ws.send(JSON.stringify({ t: "hello", v: 1, room: parsed.room, key: parsed.key }));
-  ws.onmessage = (e: MessageEvent) => {
+  ws.onopen = () => ws.send(JSON.stringify(hello));
+  ws.onmessage = (e) => {
     if (typeof e.data === "string") {
       let msg: { t?: string; reason?: string } = {};
       try {
@@ -1524,40 +1602,66 @@ async function connectSession(link: string, name: string, seed: () => Project, l
       awarenessProtocol.applyAwarenessUpdate(awareness, decoding.readVarUint8Array(dec), REMOTE);
     }
   };
+  let live: Live | null = null;
   ws.onclose = () => {
     if (!synced) {
       refused ||= "closed";
       wake();
-    } else log("session: relay connection closed");
+    } else {
+      log(`${at.kind === "app" ? "app" : "session"}: connection to ${at.where} closed${refused ? ` (${REFUSALS[refused] ?? refused})` : ""}`);
+      live?.onClosed?.();
+    }
   };
   ws.onerror = () => {};
+  const discard = () => {
+    awareness.destroy();
+    shared.destroy();
+    try {
+      ws.close();
+    } catch {}
+    doc.destroy();
+  };
   await new Promise<void>((resolveWait, reject) => {
-    const timer = setTimeout(() => reject(new Error(`Could not join ${parsed.relay} (no answer in 10 s).`)), 10_000);
+    const timer = setTimeout(() => {
+      try {
+        ws.close();
+      } catch {}
+      reject(new Error(`Could not join ${at.where} (no answer in 10 s).`));
+    }, 10_000);
     const check = () => {
       if (synced) (clearTimeout(timer), resolveWait());
-      else if (refused) (clearTimeout(timer), reject(new Error(`The relay refused the session: ${refused}.`)));
+      else if (refused) (clearTimeout(timer), reject(new Error(`${at.kind === "app" ? "The app" : "The relay"} refused the connection: ${REFUSALS[refused] ?? refused}.`)));
       else waiters.push(check);
     };
     check();
+  }).catch((e) => {
+    discard();
+    throw e;
   });
   // Someone else's project arrives with the first sync; an empty room gets ours.
-  if (!shared.ready()) doc.transact(() => writeProject(doc, null, seed()), "agent");
+  if (!shared.ready()) {
+    if (!seed) {
+      discard();
+      throw new Error(`${at.where} sent no project.`);
+    }
+    doc.transact(() => writeProject(doc, null, seed()), "agent");
+  }
   const color = COLORS[doc.clientID % COLORS.length];
   awareness.setLocalState({ name, color, cell: shared.read().cells[0]?.id ?? "", pointer: null, selection: { parts: [], wires: [] }, tool: "select", agent: true });
   const beat = setInterval(() => ws.readyState === 1 && ws.send('{"t":"ping"}'), 25_000);
   beat.unref?.();
-  log(`session: joined room ${parsed.room} as "${name}" (client ${doc.clientID})`);
+  log(at.kind === "app" ? `app: editing the project open in ${at.where} live, as "${name}"` : `session: joined room ${at.room} as "${name}" (client ${doc.clientID})`);
 
   const store: Store = {
-    kind: "session",
+    kind: at.kind,
     read: () => shared.read(),
     write: (next) => doc.transact(() => writeProject(doc, shared.read(), next), "agent"),
   };
-  const live: Live = {
+  live = {
     doc,
     awareness,
     ws,
-    room: parsed.room,
+    room: at.room,
     presence(cellId, partIds, tool = "place") {
       const cell = shared.read().cells.find((c) => c.id === cellId);
       let pointer: { x: number; y: number } | null = null;
@@ -1581,6 +1685,49 @@ async function connectSession(link: string, name: string, seed: () => Project, l
   return { store, live };
 }
 
+/**
+ * Looks for the app with this server's project open and, when it is there, switches to
+ * editing it live. When the app goes away the server goes back to the folder.
+ */
+export async function ensureAppLink(server: McpServer): Promise<void> {
+  const o = server.opts;
+  if (!o.appLink || o.session || o.project || server.live) return;
+  const now = Date.now();
+  if (now - server.appLookedAt < 1000) return;
+  server.appLookedAt = now;
+  const app = findApp(o.projectDir);
+  if (!app) return;
+  const log = o.log ?? (() => {});
+  try {
+    const { store, live } = await connectApp(app, o.projectDir, o.name ?? DEFAULT_NAME, log);
+    server.store = store;
+    server.live = live;
+    live.onClosed = () => {
+      if (server.live !== live) return;
+      live.close();
+      server.live = null;
+      // Back to the folder, which the app has been saving: read it afresh.
+      const dir = o.projectDir ?? app.project;
+      server.store = dir ? dirStore(dir, o.pdk ?? "sky130") : memoryStore(store.read());
+      server.appLookedAt = Date.now();
+      log(`working on ${dir ? `the folder ${resolve(dir)}` : "a copy in memory"} until the app has the project open again`);
+    };
+  } catch (e) {
+    log(`app: ${(e as Error).message} Working on the folder instead.`);
+  }
+}
+
+const DEFAULT_NAME = "Latchworks AI";
+
+/** A friendly name for the MCP client that started this server. */
+export function agentNameOf(clientInfo: unknown): string | undefined {
+  const info = (clientInfo ?? {}) as { name?: unknown; title?: unknown };
+  const name = `${typeof info.title === "string" ? info.title : ""} ${typeof info.name === "string" ? info.name : ""}`;
+  for (const [re, friendly] of [[/claude/i, "Claude"], [/codex/i, "Codex"], [/cursor/i, "Cursor"], [/antigravity|gemini/i, "Gemini"], [/copilot|vscode/i, "Copilot"]] as const) if (re.test(name)) return friendly;
+  const plain = (typeof info.title === "string" && info.title.trim()) || (typeof info.name === "string" && info.name.trim());
+  return plain ? plain.slice(0, 40) : undefined;
+}
+
 // ---------- server ----------
 
 /** Creates a server over a project folder, an in-memory project, or a live session. */
@@ -1592,10 +1739,10 @@ export async function createMcpServer(opts: McpServerOptions = {}): Promise<McpS
   let live: Live | null = null;
   if (opts.session) {
     const seed = () => opts.project ?? (opts.projectDir && existsSync(join(resolve(opts.projectDir), "project.json")) ? readProjectDir(resolve(opts.projectDir)) : newProject(pdkId));
-    const s = await connectSession(opts.session, opts.name ?? "Latchworks AI", seed, log);
+    const s = await connectSession(opts.session, opts.name ?? DEFAULT_NAME, seed, log);
     store = s.store;
     live = s.live;
-  } else if (opts.projectDir) store = dirStore(opts.projectDir, pdkId);
+  } else if (opts.projectDir) store = lazyStore(() => dirStore(opts.projectDir!, pdkId));
   else store = memoryStore(opts.project ?? newProject(pdkId));
   const server: McpServer = {
     opts: o,
@@ -1604,12 +1751,27 @@ export async function createMcpServer(opts: McpServerOptions = {}): Promise<McpS
     runtime: new Map(),
     live,
     initialized: false,
+    appLookedAt: 0,
     tools: TOOLS,
     async close() {
-      live?.close();
+      server.live?.close();
     },
   };
+  // The app has the project open: edit it there rather than behind its back. Over stdio this
+  // waits for `initialize`, which says what to call the agent.
+  if (opts.name) await ensureAppLink(server);
   return server;
+}
+
+/** A folder store opened on first use, so a server that attaches to the app never creates files. */
+function lazyStore(open: () => Store): Store {
+  let s: Store | null = null;
+  const get = () => (s ??= open());
+  return {
+    kind: "project",
+    read: () => get().read(),
+    write: (n) => get().write(n),
+  };
 }
 
 /** Tool names, for documentation and tests. */
@@ -1618,8 +1780,10 @@ export { detectAnalogMotifs };
 
 // ---------- stdio transport ----------
 
-function parseArgv(argv: string[]): McpServerOptions & { help?: boolean } {
-  const o: McpServerOptions & { help?: boolean } = {};
+type Argv = McpServerOptions & { help?: boolean; relay?: boolean; port?: number; host?: string; exitWithStdin?: boolean };
+
+function parseArgv(argv: string[]): Argv {
+  const o: Argv = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const [k, inline] = a.startsWith("--") ? a.slice(2).split(/=(.*)/s, 2) : [a, undefined];
@@ -1629,8 +1793,14 @@ function parseArgv(argv: string[]): McpServerOptions & { help?: boolean } {
     else if (k === "name") o.name = val();
     else if (k === "pdk") o.pdk = val();
     else if (k === "out") o.outDir = val();
+    else if (k === "no-app") o.appLink = false;
+    else if (k === "relay") o.relay = true;
+    else if (k === "port") o.port = Number(val());
+    else if (k === "host") o.host = val();
+    else if (k === "exit-with-stdin") o.exitWithStdin = true;
     else if (k === "help" || k === "h") o.help = true;
   }
+  o.appLink ??= true;
   return o;
 }
 
@@ -1702,24 +1872,67 @@ function launchCommand(): string {
   return `node ${resolve(import.meta.dirname, "mcp-server.ts")}`;
 }
 
-const usage = () => `Latchworks MCP server (JSON-RPC 2.0 over stdio)
+const usage = () => `Latchworks MCP server: lets an AI agent (Claude Code, Codex, Cursor, ...) design with Latchworks.
+It speaks MCP (JSON-RPC 2.0) on stdin and stdout; your agent starts it, you do not run it yourself.
 
-  ${launchCommand()} [--project <dir>] [--session ws://host:port#room.key] [--name "Latchworks AI"] [--pdk sky130] [--out <dir>]
+Usage:
+  ${launchCommand()} [--project <dir>] [--name <agent name>] [options]
 
-Claude Code:  claude mcp add latchworks -- ${launchCommand()} --project ./my-chip
-In the desktop app, Export → Together → AI Agent builds this config for every supported client.
+  --project <dir>   The project folder to work on. When the Latchworks app has it open, edits
+                    appear live in the app window (and its undo takes them back); otherwise the
+                    folder is read and written directly, and the app reloads it.
+                    Without --project: the project open in the app, else a scratch project.
+  --name <name>     Name shown in the app's Live peers list (default: your agent's, e.g. "Claude").
+  --session <link>  Join a remote live session instead: ws://host:port#room.key.
+  --no-app          Never attach to the running app; work on the folder only.
+  --pdk <id>        PDK of a new project (default sky130).
+  --out <dir>       Where tapeout bundles and GDS files go.
+  --relay [--host 0.0.0.0] [--port 5245]
+                    Host a relay for live sessions on this computer instead.
+  --help            Show this help.
+
+Claude Code:  claude mcp add latchworks -- ${launchCommand()} --project ./my-chip --name Claude
+In the app, the "Connect AI agent" dialog gives the exact command for this computer.
 `;
+
+/**
+ * `--relay`: host a relay for live sessions instead (relay/relay.js), e.g. for the app's "Host a
+ * relay on this computer" button, which passes --exit-with-stdin so the relay stops with the app.
+ */
+async function hostRelay(o: Argv): Promise<never> {
+  try {
+    const { startRelay } = await import("../relay/relay.js");
+    const relay = await startRelay({ port: Number.isFinite(o.port) ? o.port : 5245, host: o.host ?? "127.0.0.1" });
+    process.stdout.write(`Latchworks relay listening on ${relay.url}\n`);
+    const stop = async () => {
+      await relay.close();
+      process.exit(0);
+    };
+    process.on("SIGINT", stop);
+    process.on("SIGTERM", stop);
+    if (o.exitWithStdin) {
+      process.stdin.on("end", stop);
+      process.stdin.on("close", stop);
+      process.stdin.resume();
+    }
+    return await new Promise<never>(() => {});
+  } catch (e) {
+    process.stderr.write(`[latchworks-mcp] Could not host a relay: ${(e as Error).message}\n`);
+    process.exit(2);
+  }
+}
 
 /** Runs the server on stdio with command-line arguments (without the program name). */
 export async function main(argv: string[]): Promise<never> {
   const o = parseArgv(argv);
   if (o.help) {
-    process.stderr.write(usage());
+    process.stdout.write(usage());
     process.exit(0);
   }
+  if (o.relay) return hostRelay(o);
   try {
     const server = await createMcpServer(o);
-    server.opts.log?.(`ready (${server.store.kind}${o.projectDir ? ` ${resolve(o.projectDir)}` : ""}${o.session ? ` ${parseSessionLink(o.session)?.room}` : ""}), ${server.tools.length} tools`);
+    server.opts.log?.(`ready (${server.live && server.store.kind === "app" ? "live in the app" : server.store.kind}${o.projectDir ? ` ${resolve(o.projectDir)}` : ""}${o.session ? ` ${parseSessionLink(o.session)?.room}` : ""}), ${server.tools.length} tools`);
     await serveStdio(server);
     await server.close();
     process.exit(0);

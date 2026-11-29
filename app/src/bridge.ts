@@ -195,7 +195,45 @@ export interface Backend {
   readVersion(dir: string, key: string, version: { snapshot: string } | { commit: string; path: string }): Promise<string>;
   /** Lets the user choose a file and returns its text; null when cancelled. */
   pickTextFile(title: string, startAt?: string): Promise<{ name: string; text: string } | null>;
+  /** AI agents on this computer (collab/agent-link.ts); absent where the backend cannot host them. */
+  agentLink?(): AgentLinkBackend | null;
 }
+
+/** What the backend reports about agents on this computer. */
+export type AgentLinkEvent =
+  | { conn: number; kind: "open"; name?: string | null; project?: string | null }
+  | { conn: number; kind: "text"; text: string }
+  | { conn: number; kind: "bin"; data: Uint8Array }
+  | { conn: number; kind: "close" };
+
+export interface AgentLinkBackend {
+  /** Agent connections and messages, and changes other programs made to the open project's folder. */
+  listen(onAgent: (e: AgentLinkEvent) => void, onFolderChanged: (dir: string) => void): Promise<void>;
+  /** The project folder this window has open (null on the start screen), so agents can find it. */
+  project(dir: string | null): Promise<void>;
+  send(conn: number, data: string | Uint8Array): void;
+  close(conn: number, reason: string): void;
+}
+
+/** Error text of a save refused because another program changed the folder first. */
+export const CHANGED_ON_DISK = "CHANGED_ON_DISK";
+
+export function toBase64(bytes: Uint8Array): string {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+export function fromBase64(text: string): Uint8Array {
+  const s = atob(text);
+  const out = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+  return out;
+}
+
+type RawAgentEvent = { conn: number; kind: "open" | "text" | "bin" | "close"; name?: string | null; project?: string | null; text?: string; data?: string };
+const agentEvent = (e: RawAgentEvent): AgentLinkEvent =>
+  e.kind === "bin" ? { conn: e.conn, kind: "bin", data: fromBase64(e.data ?? "") } : e.kind === "text" ? { conn: e.conn, kind: "text", text: e.text ?? "" } : e.kind === "open" ? { conn: e.conn, kind: "open", name: e.name, project: e.project } : { conn: e.conn, kind: "close" };
 
 export interface Versions {
   snapshots: { name: string; at: number }[];
@@ -208,7 +246,18 @@ const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window
 async function tauriBackend(): Promise<Backend> {
   const { invoke } = await import("@tauri-apps/api/core");
   const dialog = await import("@tauri-apps/plugin-dialog");
+  const agentLink: AgentLinkBackend = {
+    async listen(onAgent, onFolderChanged) {
+      const { listen } = await import("@tauri-apps/api/event");
+      await listen<RawAgentEvent>("agent-link", (e) => onAgent(agentEvent(e.payload)));
+      await listen<{ dir: string }>("project-files-changed", (e) => onFolderChanged(e.payload.dir));
+    },
+    project: (dir) => invoke("agent_link_project", { dir }),
+    send: (conn, data) => void invoke("agent_link_send", typeof data === "string" ? { conn, text: data } : { conn, data: toBase64(data) }).catch(() => {}),
+    close: (conn, reason) => void invoke("agent_link_close", { conn, reason }).catch(() => {}),
+  };
   return {
+    agentLink: () => agentLink,
     listPdks: () => invoke("list_pdks"),
     saveCustomPdk: async (json) => {
       try {
@@ -297,12 +346,28 @@ function httpBackend(): Backend {
     if (!res.ok) throw new Error(await res.text());
     return res.json();
   };
+  // The dev backend (tools/dev-backend.ts) hosts agents like the desktop app, with its events
+  // on a server-sent event stream. Messages go out one at a time, in order.
+  let outbox = Promise.resolve();
+  const post = (method: string, args: unknown) => void (outbox = outbox.then(() => call(method, args)).catch(() => {}));
+  const agentLink: AgentLinkBackend = {
+    async listen(onAgent, onFolderChanged) {
+      if (typeof EventSource === "undefined") return;
+      const events = new EventSource("/api/agentEvents");
+      events.addEventListener("agent-link", (e) => onAgent(agentEvent(JSON.parse((e as MessageEvent).data))));
+      events.addEventListener("project-files-changed", (e) => onFolderChanged(JSON.parse((e as MessageEvent).data).dir));
+    },
+    project: (dir) => call("agentLinkProject", { dir }),
+    send: (conn, data) => post("agentLinkSend", typeof data === "string" ? { conn, text: data } : { conn, data: toBase64(data) }),
+    close: (conn, reason) => post("agentLinkClose", { conn, reason }),
+  };
   const binary = async (method: string, args: unknown) => {
     const res = await fetch(`/api/${method}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(args) });
     if (!res.ok) throw new Error(await res.text());
     return res.arrayBuffer();
   };
   return {
+    agentLink: () => agentLink,
     listPdks: () => call("listPdks", {}),
     saveCustomPdk: (json) => call("saveCustomPdk", { json }),
     deleteCustomPdk: (id) => call("deleteCustomPdk", { id }),
@@ -368,6 +433,20 @@ export async function devCheckoutPath(): Promise<string | null> {
   } catch {
     return null;
   }
+}
+
+/**
+ * Starts (or reuses) a relay on this computer that others on its network can reach, and
+ * returns its address, e.g. ws://192.168.1.20:5245. It stops when the app does.
+ */
+export async function hostLocalRelay(): Promise<string> {
+  if (isTauri) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke<string>("host_relay");
+  }
+  const res = await fetch("/api/hostRelay", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
 }
 
 /**

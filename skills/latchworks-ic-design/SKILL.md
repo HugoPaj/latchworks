@@ -9,12 +9,16 @@ You drive a real design: every tool runs the actual netlister, ngspice, layout, 
 and tapeout engines. Numbers come from simulation, not from you. Never claim a spec passes
 until `run_sim` or `run_specs_matrix` says so.
 
-The server runs in one of two modes:
+The server runs in one of these modes:
 
-- **Project folder** (`--project <dir>`): every edit is saved to disk.
+- **Project folder** (`--project <dir>`): when the Latchworks app has that project open, you
+  edit it live in the person's window (they see each change at once and can undo it);
+  otherwise every edit is saved to the folder and the app picks it up. Either way, say what
+  you are about to change.
 - **Live session** (`--session <link> --name <you>`): you are a participant in someone's
-  open design. They see your cursor and edits as they happen. Say what you are about to
-  change, and make risky changes in an experiment (below), not on the live design.
+  open design through a relay. They see your cursor and edits as they happen.
+
+Make risky changes in an experiment (below), not on the live design.
 
 ## The loop
 

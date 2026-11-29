@@ -53,6 +53,8 @@ export function writeProjectDir(dir: string, project: Project): string[] {
   const files = toFiles(project);
   for (const [name, text] of Object.entries(files)) {
     const path = join(dir, name);
+    // Unchanged files are left alone, so their times stay put and watchers see only real edits.
+    if (existsSync(path) && readFileSync(path, "utf8") === text) continue;
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, text);
   }

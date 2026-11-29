@@ -95,6 +95,20 @@ function staticImports(): import("esbuild").Plugin {
   };
 }
 
+/** The relay (relay/relay.js) gets the app's Yjs, so the executable holds one copy of it. */
+function oneYjs(): import("esbuild").Plugin {
+  return {
+    name: "latchworks-one-yjs",
+    setup(build) {
+      build.onResolve({ filter: /^(yjs|y-protocols|lib0)(\/|$)/ }, async (args) => {
+        if (args.resolveDir.startsWith(appDir) || args.pluginData === "one-yjs") return undefined;
+        const r = await build.resolve(args.path, { resolveDir: appDir, kind: args.kind, pluginData: "one-yjs" });
+        return r.errors.length ? undefined : { path: r.path };
+      });
+    },
+  };
+}
+
 /** Bundles the server into one ES module; returns its text. */
 export async function bundleMcpServer(): Promise<string> {
   const esbuild = loadEsbuild();
@@ -114,7 +128,11 @@ export async function bundleMcpServer(): Promise<string> {
     // file URL can match keeps the `if (import.meta.url === argv[1])` entry blocks of cli.ts
     // and mcp-server.ts from running a second time.
     define: { "import.meta.url": JSON.stringify("latchworks:mcp-executable") },
-    plugins: [staticImports()],
+    plugins: [staticImports(), oneYjs()],
+    // ws (in the relay) loads these speed-ups when installed and works without them.
+    external: ["bufferutil", "utf-8-validate"],
+    // ws is CommonJS and requires Node's own modules; an ES module bundle has no `require`.
+    banner: { js: `import { createRequire as __lwCreateRequire } from "node:module"; const require = __lwCreateRequire(process.execPath);` },
     logLevel: "silent",
   });
   for (const w of result.warnings) console.warn(`warning: ${w.text}${w.location ? ` (${w.location.file}:${w.location.line})` : ""}`);
@@ -142,7 +160,7 @@ export async function buildMcpExecutable(out = defaultMcpOutput()): Promise<stri
     }
     // Smoke test: the executable starts and prints its usage.
     const help = spawnSync(out, ["--help"], { encoding: "utf8", timeout: 60_000 });
-    if (help.status !== 0 || !help.stderr.includes("Latchworks MCP server")) {
+    if (help.status !== 0 || !help.stdout.includes("Latchworks MCP server")) {
       throw new Error(`The built MCP server does not start (exit ${help.status}): ${help.stderr || help.error?.message}`);
     }
     console.log(`MCP server executable: ${out} (${(statSync(out).size / 1e6).toFixed(1)} MB)`);

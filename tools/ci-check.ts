@@ -1,12 +1,15 @@
 // Proves a built (or installed) Latchworks works on this machine:
 //   1. `--selftest`: the bundled ngspice simulates a NAND2 with every bundled PDK;
 //   2. the real window starts, builds and simulates circuits through the UI code,
-//      saves and re-opens a project.
+//      saves and re-opens a project;
+//   3. an AI agent edits a project open in the window live: the check starts
+//      `<program> mcp --project <folder>` the way the app's setup command does, and the window
+//      sees the edit, undoes it and saves both.
 //
 //   node tools/ci-check.ts <path to the latchworks program> [output folder]
 
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const exe = resolve(process.argv[2] ?? "");
@@ -41,4 +44,73 @@ const selftest = join(out, `selftest-${process.platform}.json`);
 check("engine self-test", ["--selftest", selftest], base, selftest);
 const smoke = join(out, `window-${process.platform}.json`);
 check("window self-check", [], { ...base, LATCHWORKS_UI_SMOKE: smoke }, smoke);
+await agentCheck();
 process.exit(failed ? 1 : 0);
+
+async function agentCheck() {
+  const started = Date.now();
+  const report = join(out, `agent-${process.platform}.json`);
+  const live = join(out, "live");
+  rmSync(report, { force: true });
+  rmSync(live, { recursive: true, force: true });
+  const env = { ...base, LATCHWORKS_UI_SMOKE: report, LATCHWORKS_UI_SMOKE_MODE: "agent", LATCHWORKS_LIVE_DIR: live };
+  const app = spawn(exe, [], { env, stdio: "ignore" });
+  const exited = new Promise<number | null>((r) => app.once("exit", (code) => r(code)));
+  const notes: string[] = [];
+  let agentLog = "";
+  try {
+    // The window advertises the project it has open.
+    let project = "";
+    for (const end = Date.now() + 120_000; !project && Date.now() < end; await new Promise((r) => setTimeout(r, 250))) {
+      for (const f of existsSync(live) ? readdirSync(live).filter((n) => n.endsWith(".json")) : []) {
+        try {
+          const j = JSON.parse(readFileSync(join(live, f), "utf8"));
+          if (typeof j.project === "string" && j.project.includes("agent project")) project = j.project;
+        } catch {}
+      }
+    }
+    if (!project) throw new Error("the window never advertised its project");
+    notes.push(`project: ${project}`);
+    // The agent, started as Claude Code starts it.
+    const agent = spawn(exe, ["mcp", "--project", project], { env, stdio: ["pipe", "pipe", "pipe"] });
+    agent.stderr.on("data", (d) => (agentLog += d));
+    let buf = "";
+    const replies = new Map<number, (m: any) => void>();
+    agent.stdout.on("data", (d) => {
+      buf += d;
+      for (let nl = buf.indexOf("\n"); nl >= 0; nl = buf.indexOf("\n")) {
+        const m = JSON.parse(buf.slice(0, nl));
+        buf = buf.slice(nl + 1);
+        replies.get(m.id)?.(m);
+      }
+    });
+    const rpc = (id: number, method: string, params: unknown) =>
+      new Promise<any>((ok, fail) => {
+        const t = setTimeout(() => fail(new Error(`no answer to ${method}`)), 90_000);
+        replies.set(id, (m) => (clearTimeout(t), ok(m)));
+        agent.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+      });
+    await rpc(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "claude-code", version: "ci" } });
+    const res = await rpc(2, "tools/call", { name: "patch_schematic", arguments: { cell: "miller_opamp", ops: [{ op: "set_params", name: "CC", params: { value: "2p" } }] } });
+    notes.push(`patch_schematic: ${JSON.stringify(res.result?.content?.[0]?.text ?? res.error).slice(0, 200)}`);
+    // The window undoes the edit and reports; the agent stays connected until then.
+    const code = await Promise.race([exited, new Promise<null>((r) => setTimeout(() => r(null), 150_000))]);
+    agent.stdin.end();
+    notes.push(`window exit: ${code}`);
+  } catch (e) {
+    notes.push(String((e as Error).message ?? e));
+    app.kill();
+  }
+  const text = existsSync(report) ? readFileSync(report, "utf8") : "";
+  let ok = false;
+  try {
+    ok = JSON.parse(text).ok === true;
+  } catch {}
+  console.log(`--- agent live edit: ${ok ? "PASS" : "FAIL"} (${((Date.now() - started) / 1000).toFixed(1)} s)`);
+  console.log(text || "(no report written)");
+  console.log(notes.join("\n"));
+  if (!ok) {
+    console.log(agentLog);
+    failed = true;
+  }
+}

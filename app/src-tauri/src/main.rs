@@ -3,6 +3,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agent_link;
 #[cfg(test)]
 mod datapath_bench;
 mod raw;
@@ -14,7 +15,10 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tauri::Manager;
+
+type Link<'a> = tauri::State<'a, Option<Arc<agent_link::AgentLink>>>;
 
 /// Folder holding ngspice, the PDK packages and their model data.
 fn resources_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
@@ -72,11 +76,15 @@ fn default_projects_dir(app: tauri::AppHandle) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn read_project(dir: String) -> Result<Option<BTreeMap<String, String>>, String> {
+fn read_project(link: Link<'_>, dir: String) -> Result<Option<BTreeMap<String, String>>, String> {
     let dir = Path::new(&dir);
     let index = dir.join("project.json");
     if !index.exists() {
         return Ok(None);
+    }
+    // Taken before reading: a change made while reading shows up as a change next time.
+    if let Some(link) = link.inner() {
+        link.seen(dir, agent_link::signature(dir));
     }
     let mut files = BTreeMap::new();
     files.insert("project.json".to_string(), fs::read_to_string(&index).map_err(|e| e.to_string())?);
@@ -102,17 +110,34 @@ fn read_project(dir: String) -> Result<Option<BTreeMap<String, String>>, String>
     Ok(Some(files))
 }
 
+/// Prefix of the error a save gets when another program changed the folder since the window
+/// last read it; the window then merges those changes (store.ts) and saves again.
+const CHANGED_ON_DISK: &str = "CHANGED_ON_DISK";
+
 #[tauri::command]
-fn write_project(dir: String, files: BTreeMap<String, String>) -> Result<(), String> {
+fn write_project(link: Link<'_>, dir: String, files: BTreeMap<String, String>) -> Result<(), String> {
+    let root = Path::new(&dir);
+    if let Some(link) = link.inner() {
+        if link.changed_behind_our_back(root) {
+            return Err(format!("{CHANGED_ON_DISK}: another program changed the project folder; reloading it before saving."));
+        }
+    }
     for (rel, text) in files {
         if rel.split(['/', '\\']).any(|part| part == "..") || Path::new(&rel).is_absolute() {
             return Err(format!("Refusing to write outside the project folder: {rel}"));
         }
-        let out = Path::new(&dir).join(&rel);
+        let out = root.join(&rel);
+        // Unchanged files keep their times, so git and folder watchers see only real edits.
+        if fs::read_to_string(&out).is_ok_and(|old| old == text) {
+            continue;
+        }
         if let Some(parent) = out.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("Could not create {}: {e}", parent.display()))?;
         }
         fs::write(&out, text).map_err(|e| format!("Could not write {}: {e}", out.display()))?;
+    }
+    if let Some(link) = link.inner() {
+        link.seen(root, agent_link::signature(root));
     }
     Ok(())
 }
@@ -126,13 +151,15 @@ fn smoke_dir() -> PathBuf {
     std::env::temp_dir().join(format!("latchworks-smoke-{}", std::process::id()))
 }
 
-/// Folder for the window self-check, when the app was started with LATCHWORKS_UI_SMOKE.
+/// Folder and kind of the window self-check, when the app was started with LATCHWORKS_UI_SMOKE
+/// (LATCHWORKS_UI_SMOKE_MODE=agent: wait for an AI agent to edit a project live, tools/ci-check.ts).
 #[tauri::command]
-fn smoke_config() -> Option<String> {
+fn smoke_config() -> Option<Value> {
     std::env::var("LATCHWORKS_UI_SMOKE").ok()?;
     let dir = smoke_dir();
     let _ = fs::remove_dir_all(&dir);
-    Some(dir.to_string_lossy().replace('\\', "/"))
+    let mode = std::env::var("LATCHWORKS_UI_SMOKE_MODE").unwrap_or_default();
+    Some(json!({ "dir": dir.to_string_lossy().replace('\\', "/"), "mode": mode }))
 }
 
 #[tauri::command]
@@ -187,6 +214,75 @@ fn mcp_launcher(app: tauri::AppHandle) -> Result<String, String> {
         return Err(format!("The MCP server is not part of this build ({} is missing). Run: node tools/bundle.ts", server.display()));
     }
     Ok(launcher_path().to_string_lossy().into_owned())
+}
+
+/// The relay this app hosts for live sessions with other computers (Share → Host a relay).
+static RELAY: std::sync::Mutex<Option<(std::process::Child, String)>> = std::sync::Mutex::new(None);
+
+/// This computer's address on its network, as others would reach it (no packet is sent).
+fn lan_address() -> String {
+    std::net::UdpSocket::bind(("0.0.0.0", 0))
+        .and_then(|s| s.connect(("192.0.2.1", 9)).map(|_| s))
+        .and_then(|s| s.local_addr())
+        .map(|a| a.ip().to_string())
+        .unwrap_or_else(|_| "127.0.0.1".into())
+}
+
+fn start_relay(server: &Path, root: &Path, port: u16) -> Result<(std::process::Child, u16), String> {
+    use std::io::BufRead;
+    let mut cmd = std::process::Command::new(server);
+    cmd.args(["--relay", "--host", "0.0.0.0", "--port", &port.to_string(), "--exit-with-stdin"])
+        .env("LATCHWORKS_RESOURCES", root)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("Could not start the relay: {e}"))?;
+    let stdout = child.stdout.take().ok_or("The relay has no output")?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let _ = std::io::BufReader::new(stdout).read_line(&mut line);
+        let _ = tx.send(line);
+    });
+    let line = rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap_or_default();
+    let port = line.trim().rsplit(':').next().and_then(|p| p.parse::<u16>().ok());
+    match port {
+        Some(p) if line.contains("listening") => Ok((child, p)),
+        _ => {
+            let _ = child.kill();
+            Err(format!("The relay did not start{}", if line.is_empty() { String::new() } else { format!(": {}", line.trim()) }))
+        }
+    }
+}
+
+/// Hosts a relay on this computer (port 5245, or any free one), reachable from its network.
+/// Returns the address to start a session on. It stops when the app does.
+#[tauri::command]
+async fn host_relay(app: tauri::AppHandle) -> Result<String, String> {
+    let root = resources_root(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut relay = RELAY.lock().unwrap();
+        if let Some((child, url)) = relay.as_mut() {
+            if matches!(child.try_wait(), Ok(None)) {
+                return Ok(url.clone());
+            }
+        }
+        let server = root.join("mcp").join(MCP_SERVER);
+        if !server.is_file() {
+            return Err(format!("This build has no relay ({} is missing). Run: node tools/bundle.ts", server.display()));
+        }
+        let (child, port) = start_relay(&server, &root, 5245).or_else(|_| start_relay(&server, &root, 0))?;
+        let url = format!("ws://{}:{port}", lan_address());
+        *relay = Some((child, url.clone()));
+        Ok(url)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// `latchworks mcp [--project <dir> | --session <link> ...]`: run the MCP server shipped in
@@ -263,12 +359,62 @@ fn selftest(report: &str) -> i32 {
     if ok { 0 } else { 1 }
 }
 
+/// A program built for the Windows GUI subsystem has no console of its own: borrow the one it
+/// was started from, so `--help` and `mcp --help` print there. Pipes (an agent, a script
+/// capturing output) are left as they are.
+#[cfg(windows)]
+fn use_parent_console() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetStdHandle(which: u32) -> *mut core::ffi::c_void;
+        fn AttachConsole(process: u32) -> i32;
+    }
+    const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+    unsafe {
+        let out = GetStdHandle(STD_OUTPUT_HANDLE);
+        if out.is_null() || out as isize == -1 {
+            AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+#[cfg(not(windows))]
+fn use_parent_console() {}
+
+fn help() -> String {
+    format!(
+        "Latchworks {}: analog and mixed-signal IC design on open PDKs.
+
+Usage:
+  latchworks                         Open the app.
+  latchworks mcp [options]           Run the MCP server that lets an AI agent (Claude Code, Codex,
+                                     Cursor, ...) work on your design. Your agent starts it; see
+                                     `latchworks mcp --help`, or Connect AI agent in the app.
+  latchworks --selftest <report>     Simulate the bundled reference circuits and exit.
+  latchworks --help                  Show this help.
+  latchworks --version               Show the version.
+",
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.len() >= 2 && matches!(args[1].as_str(), "--help" | "-h" | "/?" | "help") {
+        use_parent_console();
+        print!("{}", help());
+        std::process::exit(0);
+    }
+    if args.len() >= 2 && matches!(args[1].as_str(), "--version" | "-V") {
+        use_parent_console();
+        println!("latchworks {}", env!("CARGO_PKG_VERSION"));
+        std::process::exit(0);
+    }
     if args.len() >= 3 && args[1] == "--selftest" {
         std::process::exit(selftest(&args[2]));
     }
     if args.len() >= 2 && args[1] == "mcp" {
+        use_parent_console();
         std::process::exit(mcp(&args[2..]));
     }
     if let Ok(file) = std::env::var("LATCHWORKS_UI_SMOKE") {
@@ -281,13 +427,45 @@ fn main() {
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![list_pdks, simulate, result_columns, release_results, cancel_jobs, job_progress, default_projects_dir, mcp_launcher, read_project, write_project, write_file, smoke_config, smoke_done, versions::snapshot, versions::list_versions, versions::read_version, versions::read_text_file])
+        .setup(|app| {
+            app.manage(agent_link::start(app.handle()));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            list_pdks,
+            simulate,
+            result_columns,
+            release_results,
+            cancel_jobs,
+            job_progress,
+            default_projects_dir,
+            mcp_launcher,
+            read_project,
+            write_project,
+            write_file,
+            smoke_config,
+            smoke_done,
+            versions::snapshot,
+            versions::list_versions,
+            versions::read_version,
+            versions::read_text_file,
+            agent_link::agent_link_send,
+            agent_link::agent_link_close,
+            agent_link::agent_link_project,
+            host_relay
+        ])
         .build(tauri::generate_context!())
         .expect("error while running Latchworks")
-        .run(|_, event| {
+        .run(|app, event| {
             // Large results are kept on disk while they are shown; do not leave them behind.
             if let tauri::RunEvent::Exit = event {
                 sim::release_all();
+                if let Some((mut child, _)) = RELAY.lock().unwrap().take() {
+                    let _ = child.kill();
+                }
+                if let Some(Some(link)) = app.try_state::<Option<Arc<agent_link::AgentLink>>>().as_deref() {
+                    link.forget();
+                }
             }
         });
 }

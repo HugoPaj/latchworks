@@ -8,8 +8,10 @@
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import { create } from "zustand";
+import { backend, type AgentLinkBackend, type AgentLinkEvent } from "../bridge.ts";
 import type { Project } from "../model/types.ts";
 import { actions, adoptShared, setSharedHooks, useApp } from "../store.ts";
+import { AgentHub, describeEdit, samePath } from "./agent-link.ts";
 import { Connection, type LinkStatus } from "./connection.ts";
 import { SharedProject, writeProject } from "./shared.ts";
 
@@ -25,11 +27,24 @@ export interface Peer {
   selection: { parts: string[]; wires: string[] };
   /** What they are doing: "select", "wire", "probe" or "place". */
   tool: string;
+  /** An AI agent (an MCP server) rather than a person. */
+  agent: boolean;
+}
+
+/** One edit an agent made, as shown in the Live peers list. */
+export interface AgentChange {
+  name: string;
+  color: string;
+  text: string;
+  at: number;
 }
 
 interface CollabState {
-  /** "off" when no session is running. */
-  status: "off" | LinkStatus;
+  /**
+   * "off" when no session is running; "local" while only AI agents on this computer share the
+   * project (no relay); otherwise the state of the link to the relay.
+   */
+  status: "off" | "local" | LinkStatus;
   /** The link to give to others. */
   link: string;
   /** Everyone else in the session. */
@@ -39,6 +54,12 @@ interface CollabState {
   following: number | null;
   /** True while waiting for someone else's project to arrive. */
   joining: boolean;
+  /** AI agents on this computer connected to the open project (names). */
+  agents: { conn: number; name: string }[];
+  /** The latest edits made by agents, newest first. */
+  agentChanges: AgentChange[];
+  /** False in a build that cannot accept agents on this computer (a plain browser). */
+  agentLink: boolean;
 }
 
 /** Distinct in both themes, and distinct from the selection and wire colours. */
@@ -64,6 +85,9 @@ export const useCollab = create<CollabState>(() => ({
   me: { name: stored("latchworks.collab.name", ""), color: COLORS[0] },
   following: null,
   joining: false,
+  agents: [],
+  agentChanges: [],
+  agentLink: false,
 }));
 
 /** The relay offered in the Share dialog: the last one used, else the configured one, else a local one while developing. */
@@ -90,7 +114,10 @@ interface Live {
   doc: Y.Doc;
   shared: SharedProject;
   awareness: Awareness;
-  connection: Connection;
+  /** The relay; null while only agents on this computer share the project. */
+  connection: Connection | null;
+  /** AI agents on this computer; created when the first one connects. */
+  hub: AgentHub | null;
   undo: Y.UndoManager;
   stop: (() => void)[];
   /** True once the editor shows this document; before that, changes to it must not touch the open project. */
@@ -116,6 +143,7 @@ function readPeers() {
       pointer: state.pointer && typeof state.pointer.x === "number" ? { x: state.pointer.x, y: state.pointer.y } : null,
       selection: { parts: Array.isArray(sel.parts) ? sel.parts : [], wires: Array.isArray(sel.wires) ? sel.wires : [] },
       tool: String(state.tool ?? "select"),
+      agent: state.agent === true,
     });
   });
   peers.sort((a, b) => a.id - b.id);
@@ -143,7 +171,7 @@ function follow() {
   else if (peer.pointer && peer.cell === app.cellId) useApp.setState((s) => ({ viewRequest: { n: s.viewRequest.n + 1, pan: peer.pointer! } }));
 }
 
-function begin(relay: string, room: string, key: string, name: string, initial: Project | null): Live {
+function begin(relay: string | null, room: string, key: string, name: string, initial: Project | null): Live {
   const doc = new Y.Doc();
   const shared = new SharedProject(doc);
   if (initial) doc.transact(() => writeProject(doc, null, initial), "start");
@@ -152,12 +180,18 @@ function begin(relay: string, room: string, key: string, name: string, initial: 
   const app = useApp.getState();
   awareness.setLocalState({ name: name || "Guest", color, cell: app.cellId, pointer: null, selection: app.selection, tool: app.tool.type });
   const undo = new Y.UndoManager([doc.getMap("project"), doc.getMap("cells")], { trackedOrigins: new Set([LOCAL]), captureTimeout: 0 });
-  const connection = new Connection(relay, room, key, doc, awareness, (status) => useCollab.setState({ status }));
+  const connection = relay ? new Connection(relay, room, key, doc, awareness, (status) => useCollab.setState({ status })) : null;
   const stop: (() => void)[] = [];
+  const l: Live = { doc, shared, awareness, connection, hub: null, undo, stop, shown: false };
 
   // Any change to the document, from anyone, becomes the project on screen.
-  const onDoc = () => {
-    if (live?.doc === doc && live.shown && shared.ready() && useApp.getState().project) adoptShared(shared.read(), can());
+  let shown: Project | null = null;
+  const onDoc = (tr: Y.Transaction) => {
+    if (live?.doc !== doc || !live.shown || !shared.ready() || !useApp.getState().project) return;
+    const next = shared.read();
+    if (l.hub?.isAgent(tr.origin) && shown && next !== shown) noteAgentChange(l, tr.origin.name, shown, next);
+    shown = next;
+    adoptShared(next, can());
   };
   doc.on("afterTransaction", onDoc);
   const onStack = () => live?.doc === doc && useApp.setState({ sharedUndo: can() });
@@ -176,9 +210,9 @@ function begin(relay: string, room: string, key: string, name: string, initial: 
   );
 
   store("latchworks.collab.name", name);
-  store("latchworks.collab.relay", relay);
-  useCollab.setState({ status: connection.status, link: `${relay}#${room}.${key}`, peers: [], me: { name: name || "Guest", color }, following: null });
-  return { doc, shared, awareness, connection, undo, stop, shown: false };
+  if (relay) store("latchworks.collab.relay", relay);
+  useCollab.setState({ status: connection ? connection.status : "local", link: relay ? `${relay}#${room}.${key}` : "", peers: [], me: { name: name || "Guest", color }, following: null });
+  return l;
 }
 
 function hook(l: Live) {
@@ -206,7 +240,18 @@ export const collab = {
     const project = useApp.getState().project;
     if (!project) throw new Error("Open a project first.");
     relay = relay.trim().replace(/\/+$/, "");
-    if (!/^wss?:\/\/[^#\s]+$/.test(relay)) throw new Error("The relay address should look like wss://relay.example.com or ws://localhost:5245.");
+    if (!/^wss?:\/\/[^#\s]+$/.test(relay)) throw new Error("The relay address should look like ws://192.168.1.20:5245 or wss://relay.your-lab.org.");
+    // Agents on this computer are already sharing the document: open it to the relay too.
+    if (live && !live.connection) {
+      const l = live;
+      const room = token(16);
+      const key = token(32);
+      l.connection = new Connection(relay, room, key, l.doc, l.awareness, (status) => useCollab.setState({ status }));
+      store("latchworks.collab.relay", relay);
+      if (name.trim()) collab.setName(name.trim());
+      useCollab.setState({ status: l.connection.status, link: `${relay}#${room}.${key}` });
+      return useCollab.getState().link;
+    }
     if (live) leave();
     hook(begin(relay, token(16), token(32), name.trim(), project));
     return useCollab.getState().link;
@@ -215,13 +260,13 @@ export const collab = {
   /** Join someone's session and open their project. */
   async join(link: string, name: string): Promise<void> {
     const parts = parseLink(link);
-    if (!parts) throw new Error("That is not a session link. It looks like wss://relay.example.com#room.key.");
+    if (!parts) throw new Error("That is not a session link. It looks like ws://host:5245#room.key.");
     if (live) leave();
     const l = begin(parts.relay, parts.room, parts.key, name.trim(), null);
     live = l;
     useCollab.setState({ joining: true });
     try {
-      await l.connection.whenSynced(12_000);
+      await l.connection!.whenSynced(12_000);
       if (!l.shared.ready()) throw new Error("That session has ended, or the link is wrong.");
       actions.openShared(l.shared.read());
     } catch (e) {
@@ -256,12 +301,13 @@ function leave() {
   live = null;
   for (const f of l.stop) f();
   setSharedHooks(null);
-  l.connection.destroy();
+  l.hub?.destroy();
+  l.connection?.destroy();
   l.undo.destroy();
   l.shared.destroy();
   l.awareness.destroy();
   l.doc.destroy();
-  useCollab.setState({ status: "off", link: "", peers: [], following: null, joining: false });
+  useCollab.setState({ status: "off", link: "", peers: [], following: null, joining: false, agents: [] });
 }
 
 let lastPointer = 0;
@@ -280,4 +326,69 @@ export function reportPointer(at: { x: number; y: number } | null) {
   const wait = 50 - (Date.now() - lastPointer);
   if (wait <= 0) send();
   else pending ??= setTimeout(send, wait);
+}
+
+// ---------- AI agents on this computer ----------
+
+let agentLink: AgentLinkBackend | null = null;
+
+/**
+ * Lets MCP servers on this computer attach to the open project (agent-link.ts). Called once
+ * when the app starts; does nothing in a build without a backend for it.
+ */
+export async function startAgentLink() {
+  if (agentLink) return;
+  const b = await backend();
+  const link = b.agentLink?.() ?? null;
+  if (!link) return;
+  agentLink = link;
+  await link.listen(onAgentEvent, (dir) => void actions.reloadFromDisk(dir));
+  useCollab.setState({ agentLink: true });
+  // Advertise the open project, and follow it as projects open and close.
+  let advertised: string | null | undefined;
+  const advertise = () => {
+    const s = useApp.getState();
+    const dir = s.project && s.dir ? s.dir : null;
+    if (dir !== advertised) {
+      advertised = dir;
+      void link.project(dir);
+    }
+  };
+  useApp.subscribe(advertise);
+  advertise();
+}
+
+function onAgentEvent(e: AgentLinkEvent) {
+  const link = agentLink!;
+  if (e.kind === "open") {
+    const { project, dir } = useApp.getState();
+    if (!project || !dir) return link.close(e.conn, "no-project");
+    if (e.project && !samePath(e.project, dir)) return link.close(e.conn, "other-project");
+    // A live session gives the agent a shared document; start one just for this computer.
+    if (!live) hook(begin(null, "", "", useCollab.getState().me.name === "Guest" ? "" : useCollab.getState().me.name, project));
+    const l = live!;
+    l.hub ??= new AgentHub(l.doc, l.awareness, { send: (c, d) => link.send(c, d), close: (c, r) => link.close(c, r) }, () => {
+      useCollab.setState({ agents: l.hub!.list().map((p) => ({ conn: p.conn, name: p.name })) });
+    });
+    const peer = l.hub.add(e.conn, { name: e.name ?? undefined, project: e.project });
+    // Agents on this computer work for the person at it: Ctrl+Z takes their edits back too.
+    l.undo.trackedOrigins.add(peer);
+    actions.toast(`${peer.name} connected. Its edits appear here as it makes them; Ctrl+Z undoes them.`);
+  } else if (e.kind === "bin") live?.hub?.receive(e.conn, e.data);
+  else if (e.kind === "close") {
+    const peer = live?.hub?.list().find((p) => p.conn === e.conn);
+    live?.hub?.remove(e.conn);
+    if (peer) {
+      live?.undo.trackedOrigins.delete(peer);
+      actions.toast(`${peer.name} disconnected.`);
+    }
+  }
+}
+
+function noteAgentChange(l: Live, name: string, prev: Project, next: Project) {
+  const text = describeEdit(prev, next);
+  const agentId = [...l.awareness.getStates().entries()].find(([id, st]) => id !== l.doc.clientID && st?.name === name)?.[0];
+  const color = useCollab.getState().peers.find((p) => p.id === agentId)?.color ?? COLORS[1];
+  useCollab.setState((s) => ({ agentChanges: [{ name, color, text, at: Date.now() }, ...s.agentChanges].slice(0, 20) }));
+  actions.toast(`${name}: ${text}`);
 }

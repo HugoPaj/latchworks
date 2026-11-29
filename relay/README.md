@@ -16,9 +16,13 @@ npm ci
 node server.js --host 0.0.0.0 --port 5245 --data ./rooms
 ```
 
-In Latchworks, choose **Share**, enter the relay address (`ws://your-host:5245`, or
-`wss://relay.example.com` behind TLS) and start a session. Send the link it shows to the
-people you want to work with; they choose **Join a live session** and paste it.
+In Latchworks, choose **Share**, open **Use another relay**, enter the relay address
+(`ws://your-host:5245`, or a `wss://` address behind TLS) and start a session. Send the link
+it shows to the people you want to work with; they choose **Join a live session** and paste it.
+
+On one network you do not need to run this yourself: **Share → Host a session from this
+computer** starts the same relay inside the app (`latchworks mcp --relay`). The relay code is
+`relay.js`; `server.js` is its command line.
 
 ## Options
 

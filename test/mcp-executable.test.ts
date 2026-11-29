@@ -3,13 +3,14 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { findNgspice } from "../core/ngspice.ts";
 import { listPdkIds, loadPdk, pdksDir, pluginPath, resourcesRoot } from "../core/pdk-node.ts";
-import { buildMcpConfigs, mcpServerArgs, mcpServerCommand, MCP_CLIENTS, plainLauncherPath, shellQuote, trimTrailingSeparators, windowsQuote, windowsShellNote } from "../app/src/ui/agent-brief.ts";
+import { buildMcpConfigs, claudeCodeSetup, mcpServerArgs, mcpServerCommand, MCP_CLIENTS, plainLauncherPath, shellQuote, STARTER_PROMPT, trimTrailingSeparators, windowsQuote, windowsShellNote } from "../app/src/ui/agent-brief.ts";
+import { agentNameOf } from "../tools/mcp-server.ts";
 
 const DIR = "/home/me/My Designs/ota";
 const LINK = "wss://relay.example.com#abcdefgh12.0123456789abcdefXYZ";
@@ -157,6 +158,65 @@ test("buildMcpConfigs: the one-liner reaches the program intact through this pla
     rmSync(dir, { recursive: true, force: true });
   }
   assert.ok(ran > 0, "at least one shell ran the one-liner");
+});
+
+test("claudeCodeSetup: one user-scoped line per shell; PowerShell and Git Bash on Windows", () => {
+  const posix = claudeCodeSetup({ executable: "/opt/Latchworks.AppImage", projectDir: "/home/ada/My Chips/ota/" });
+  assert.deepEqual(posix, [{ shell: "bash", label: "Terminal", command: "claude mcp add --scope user latchworks -- /opt/Latchworks.AppImage mcp --project '/home/ada/My Chips/ota'" }]);
+  const exe = "C:\\Users\\Ada Lovelace\\AppData\\Local\\Latchworks\\latchworks.exe";
+  const win = claudeCodeSetup({ executable: `\\\\?\\${exe}`, projectDir: "D:\\chips\\my ota\\" });
+  assert.deepEqual(win.map((l) => l.label), ["PowerShell", "Git Bash"]);
+  assert.equal(win[0].command, `claude mcp add --scope user latchworks -- "${exe}" mcp --project "D:\\chips\\my ota"`);
+  assert.equal(win[1].command, `claude mcp add --scope user latchworks -- '${exe}' mcp --project 'D:\\chips\\my ota'`);
+  assert.equal(win[0].note, undefined);
+  assert.match(claudeCodeSetup({ executable: exe, projectDir: "C:\\$money\\ota" })[0].note!, /Git Bash/);
+  assert.equal(STARTER_PROMPT, "Use the latchworks tools to describe the open circuit.");
+});
+
+test("claudeCodeSetup: each line reaches the program intact through the shells installed here", () => {
+  const dir = mkdtempSync(join(tmpdir(), "latchworks-argv-"));
+  const echo = join(dir, "argv.mjs");
+  writeFileSync(echo, "process.stdout.write(JSON.stringify(process.argv.slice(2)));");
+  const win = process.platform === "win32";
+  const exe = win ? "C:\\Users\\Ada Lovelace\\AppData\\Local\\Latchworks\\latchworks.exe" : "/opt/My Apps/Latchworks.AppImage";
+  const project = win ? "C:\\Users\\Ada Lovelace\\My Chips\\(v2) & more\\ota" : "/home/ada/My Chips/(v2) & more/$HOME/100%";
+  const gitBash = ["C:\\Program Files\\Git\\bin\\bash.exe"].find((p) => win && existsSync(p));
+  const run: Record<string, (line: string) => ReturnType<typeof spawnSync>> = {
+    powershell: (line) => spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(`& ${line}`, "utf16le").toString("base64")], { encoding: "utf8" }),
+    pwsh: (line) => spawnSync("pwsh.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(`& ${line}`, "utf16le").toString("base64")], { encoding: "utf8" }),
+    bash: (line) => spawnSync(gitBash ?? "sh", ["-c", line], { encoding: "utf8" }),
+  };
+  let ran = 0;
+  try {
+    for (const l of claudeCodeSetup({ executable: exe, projectDir: project })) {
+      const quote = l.shell === "bash" ? shellQuote : windowsQuote;
+      const line = l.command.replace(/^claude mcp add --scope user latchworks --/, `${quote(process.execPath.replaceAll("\\", "/"))} ${quote(echo.replaceAll("\\", "/"))}`);
+      for (const name of l.shell === "bash" ? ["bash"] : ["powershell", "pwsh"]) {
+        if (name === "bash" && win && !gitBash) continue;
+        const r = run[name](line);
+        if (r.error && (r.error as NodeJS.ErrnoException).code === "ENOENT") continue;
+        let got: string[] = [];
+        try {
+          got = JSON.parse(String(r.stdout));
+        } catch {
+          assert.fail(`${name} did not run: ${line}\n${r.stderr || r.error?.message}`);
+        }
+        assert.deepEqual(got, [exe, "mcp", "--project", project], `${name}: ${line}`);
+        ran++;
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  assert.ok(ran > 0, "at least one shell ran a setup line");
+});
+
+test("agentNameOf: the agent is named after its MCP client", () => {
+  assert.equal(agentNameOf({ name: "claude-code", version: "2.0.0" }), "Claude");
+  assert.equal(agentNameOf({ name: "codex-mcp-client" }), "Codex");
+  assert.equal(agentNameOf({ name: "cursor-vscode" }), "Cursor");
+  assert.equal(agentNameOf({ name: "my-bot" }), "my-bot");
+  assert.equal(agentNameOf(undefined), undefined);
 });
 
 test("buildMcpConfigs: without an executable (browser build) the checkout and node are used as before", () => {

@@ -4,7 +4,7 @@
 import { create } from "zustand";
 import type { Pdk } from "../../core/pdk.ts";
 import { waveExprDeps } from "../../core/wavemath.ts";
-import { backend, type PdkInfo, type PlotData } from "./bridge.ts";
+import { backend, CHANGED_ON_DISK, type PdkInfo, type PlotData } from "./bridge.ts";
 import { runChecks, type Issue } from "./model/checks.ts";
 import { simProblems, sourceUnit } from "./model/analyses.ts";
 import { fetchColumns, plotKind, resultIds, resultSets, traceVariable, unfetched, type ResultSet } from "./model/results.ts";
@@ -12,6 +12,8 @@ import { planRuns, runControl, runPlan, type Plan, type RunControl, type SweepIn
 import { connectivity, type Connectivity } from "./model/connectivity.ts";
 import * as ops from "./model/edit.ts";
 import { friendlyError, type Friendly } from "./model/errors.ts";
+import { describeEdit, mergeProjects } from "./collab/agent-link.ts";
+import { samePath } from "./collab/paths.ts";
 import { fromFiles, toFiles } from "./model/files.ts";
 import type { Env } from "./model/symbols.ts";
 import { createTemplateCell } from "./model/templates.ts";
@@ -242,15 +244,35 @@ function remember(dir: string, project: Project) {
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let runTimer: ReturnType<typeof setTimeout> | null = null;
 
-async function saveNow() {
+/**
+ * The project as its folder holds it (last read or written here). Changes other programs make
+ * to the folder are merged against it, so neither side's edits are lost.
+ */
+let onDisk: { dir: string; project: Project } | null = null;
+
+const sameFiles = (a: Project, b: Project) => {
+  const fa = toFiles(a);
+  const fb = toFiles(b);
+  const keys = Object.keys(fa);
+  return keys.length === Object.keys(fb).length && keys.every((k) => fa[k] === fb[k]);
+};
+
+async function saveNow(retry = true) {
   const { project, dir } = get();
   if (!project || !dir) return;
   set({ saveState: "saving" });
   try {
     await (await backend()).writeProject(dir, toFiles(project));
+    onDisk = { dir, project };
     if (get().project === project) set({ saveState: "saved" });
   } catch (e) {
-    set({ saveState: "error", toast: `Could not save: ${(e as Error).message}` });
+    const message = (e as Error).message ?? String(e);
+    // Another program changed the folder since we last read it: take its changes in first.
+    if (retry && message.includes(CHANGED_ON_DISK)) {
+      await actions.reloadFromDisk(dir);
+      return saveNow(false);
+    }
+    set({ saveState: "error", toast: `Could not save: ${message}` });
   }
 }
 
@@ -351,6 +373,7 @@ export const actions = {
     };
     await b.writeProject(dir, toFiles(project));
     remember(dir, project);
+    onDisk = { dir, project };
     set({ project, dir, cellId: cell.id, past: [], future: [], selection: { parts: [], wires: [] }, sim: emptySim, traces: [], tool: { type: "select" }, modal: null, tutorial, saveState: "saved", bottomTab: "checks" });
     if (opts.template && !tutorial) set((s) => ({ viewRequest: { n: s.viewRequest.n + 1 } }));
   },
@@ -362,6 +385,7 @@ export const actions = {
     if (!pdkOf(project)) throw new Error(`This project uses the PDK "${project.pdk.id}", which is not installed.`);
     actions.closeProject();
     remember(dir, project);
+    onDisk = { dir, project };
     set({ project, dir, cellId: project.cells[0].id, past: [], future: [], selection: { parts: [], wires: [] }, sim: emptySim, traces: [], tool: { type: "select" }, modal: null, tutorial: false, saveState: "saved" });
     set((s) => ({ viewRequest: { n: s.viewRequest.n + 1 } }));
   },
@@ -381,6 +405,7 @@ export const actions = {
     if (await b.readProject(dir)) throw new Error("That folder already contains a project. Choose another folder.");
     await b.writeProject(dir, toFiles(project));
     remember(dir, project);
+    onDisk = { dir, project };
     set({ dir, saveState: "saved" });
   },
 
@@ -394,7 +419,40 @@ export const actions = {
       clearTimeout(saveTimer);
       void saveNow();
     }
+    onDisk = null;
     set({ project: null, dir: null, tutorial: false, sim: emptySim, backstage: null });
+  },
+
+  /**
+   * Another program (an AI agent working on the folder, git, an editor) changed the open
+   * project's files: bring them in. Unsaved edits made here are merged with them, never
+   * dropped; the update is one undo step.
+   */
+  async reloadFromDisk(changedDir?: string) {
+    const { project, dir } = get();
+    if (!project || !dir || (changedDir && !samePath(changedDir, dir))) return;
+    let disk: Project;
+    try {
+      const files = await (await backend()).readProject(dir);
+      if (!files) return;
+      disk = fromFiles(files);
+    } catch (e) {
+      actions.toast(`The project folder changed, but it could not be read: ${(e as Error).message}`);
+      return;
+    }
+    const now = get();
+    if (now.dir !== dir || !now.project) return;
+    const base = onDisk?.dir === dir ? onDisk.project : null;
+    onDisk = { dir, project: disk };
+    if (base && sameFiles(base, disk)) return;
+    const ours = now.project;
+    const unsaved = !base || !sameFiles(base, ours);
+    const next = base && unsaved ? mergeProjects(base, ours, disk) : disk;
+    if (sameFiles(next, ours)) return;
+    if (!next.cells.length) return;
+    actions.editProject(() => next);
+    if (!next.cells.some((c) => c.id === get().cellId)) set({ cellId: next.cells[0].id, selection: { parts: [], wires: [] } });
+    actions.toast(`Updated from the project folder (changed outside the app): ${describeEdit(ours, next)}.${unsaved && base ? " Merged with your unsaved changes." : ""} Ctrl+Z undoes it.`);
   },
 
   /** Replace the whole project (undoable). `merge` coalesces rapid edits of the same kind. */

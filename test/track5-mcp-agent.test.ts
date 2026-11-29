@@ -406,3 +406,30 @@ test("session links parse like the app's Share dialog", () => {
   assert.deepEqual(parseSessionLink("ws://127.0.0.1:5245#room_1234.abcdefghijklmnop"), { relay: "ws://127.0.0.1:5245", room: "room_1234", key: "abcdefghijklmnop" });
   assert.equal(parseSessionLink("http://x#a.b"), null);
 });
+
+// ---------- minimal diffs ----------
+
+test("patch_schematic set_params leaves every wire and other part exactly as it was", async () => {
+  const { createTemplateCell } = await import("../app/src/model/templates.ts");
+  const cell = createTemplateCell("miller_opamp", pdk, "miller_opamp");
+  // Hand-drawn wires: one drawn right-to-left, and a straight run split in two segments.
+  const w0 = cell.wires[0];
+  const messy: Cell = {
+    ...cell,
+    wires: [{ ...w0, x1: w0.x2, y1: w0.y2, x2: w0.x1, y2: w0.y1 }, ...cell.wires.slice(1), { id: "wsplitA", x1: 2000, y1: 2000, x2: 2040, y2: 2000 }, { id: "wsplitB", x1: 2040, y1: 2000, x2: 2080, y2: 2000 }],
+  };
+  const project: Project = { ...empty(), cells: [messy] };
+  const cap = messy.parts.find((p) => p.kind === "cap")!;
+  const r = patchProject(project, "miller_opamp", [{ op: "set_params", name: cap.name, params: { value: "2p" } }], pdk);
+  assert.equal(r.ok, true, r.errors.join("; "));
+  assert.deepEqual(r.cell.wires, messy.wires, "wires are untouched, in order and direction");
+  for (const p of r.cell.parts) if (p.id !== cap.id) assert.deepEqual(p, messy.parts.find((q) => q.id === p.id));
+  assert.equal(r.cell.parts.find((p) => p.id === cap.id)!.value, 2e-12);
+
+  // A patch that draws keeps the unrelated wires verbatim too; "all" still tidies the sheet.
+  const add = patchProject(project, "miller_opamp", [{ op: "add_part", kind: "res", name: "RX", props: { value: "1k" }, connections: { p: "rx_a", n: "0" } }], pdk);
+  assert.equal(add.ok, true, add.errors.join("; "));
+  for (const w of messy.wires) assert.deepEqual(add.cell.wires.find((x) => x.id === w.id), w, `wire ${w.id} untouched`);
+  const all = patchProject(project, "miller_opamp", [{ op: "set_params", name: cap.name, params: { value: "2p" } }], pdk, { beautify: "all" });
+  assert.ok(!all.cell.wires.some((w) => w.id === "wsplitB"), "beautify: all merges the split run");
+});

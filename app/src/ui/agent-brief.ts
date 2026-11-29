@@ -177,6 +177,43 @@ export function buildMcpConfigs(opts: McpConfigOptions): McpConfig[] {
   ];
 }
 
+// ---------- one-step Claude Code setup ----------
+
+/** What to ask the agent first, once it is connected. */
+export const STARTER_PROMPT = "Use the latchworks tools to describe the open circuit.";
+
+export interface SetupCommand {
+  shell: "powershell" | "bash";
+  /** "PowerShell", "Git Bash" or "Terminal". */
+  label: string;
+  command: string;
+  /** When this shell would rewrite part of the line. */
+  note?: string;
+}
+
+/**
+ * The one line that connects Claude Code to Latchworks, for each shell the user may paste it
+ * into. User scope, so it works from whatever folder Claude Code is started in. The server
+ * edits the project live while the app has it open, and the folder otherwise.
+ */
+export function claudeCodeSetup(opts: { executable?: string | null; repoPath?: string; projectDir?: string | null }): SetupCommand[] {
+  const { command, args } = mcpServerCommand({ ...opts, mode: "project" });
+  const head = "claude mcp add --scope user latchworks --";
+  const bash = { shell: "bash" as const, label: "Terminal", command: `${head} ${[command, ...args].map(shellQuote).join(" ")}` };
+  const windows = /\.exe$/i.test(command) || [command, ...args].some((a) => /^[A-Za-z]:\\/.test(a));
+  if (!windows) return [bash];
+  const all = [command, ...args];
+  return [
+    {
+      shell: "powershell",
+      label: "PowerShell",
+      command: `${head} ${all.map(windowsQuote).join(" ")}`,
+      ...(all.some((a) => /[$`"]/.test(a)) ? { note: "A path here contains $, a backtick or a quote, which PowerShell would rewrite. Use the Git Bash line instead." } : {}),
+    },
+    { ...bash, label: "Git Bash" },
+  ];
+}
+
 // ---------- the context packet ----------
 
 export type BriefTask = "fix-specs" | "optimize" | "soa-tapeout" | "layout-pex" | "general";
