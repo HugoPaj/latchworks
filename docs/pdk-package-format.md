@@ -87,7 +87,9 @@ sets `tapeout.possible` to `false` and the picker labels it "cannot be manufactu
 
 Circuits refer to supplies by role (`{ "supply": "default" }`), never by voltage. That
 is why the same NAND2 file runs at 1.8 V, 3.3 V and 1.2 V. `max` feeds the
-over-voltage check.
+over-voltage check. An optional `min` states the lowest voltage the supply is specified
+for; spec runs use `min`, `nominal` and `max` as the low, nominal and high supply, taking
+10 % under nominal when `min` is left out.
 
 ### Devices
 

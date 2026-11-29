@@ -21,4 +21,5 @@ for card in "SKY130" "GF180MCU" "IHP SG13G2"; do
   PDK_CARD="$card" node test/devices.e2e.ts "$dir"
   PDK_CARD="$card" node test/analyses.e2e.ts "$dir"
   PDK_CARD="$card" node test/annotation.e2e.ts "$dir"
+  PDK_CARD="$card" node test/specs.e2e.ts "$dir"
 done

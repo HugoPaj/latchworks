@@ -12,6 +12,7 @@ import type { IconName } from "./ui/Icon.tsx";
 import { actions, derived, pdkOf, useApp, type Tool } from "./store.ts";
 import { keepVersionNow } from "./versions.ts";
 import { opActions } from "./opstate.ts";
+import { runAll as runSpecs, useSpecs } from "./specs-run.ts";
 
 export interface Command {
   id: string;
@@ -215,6 +216,9 @@ export const commands: Command[] = [
   { id: "waves", group: "Simulate", label: "Show waveforms", short: "Waveforms", icon: "waves", run: () => useApp.setState({ bottomTab: "waves", bottomOpen: true }) },
   { id: "op-run", group: "Simulate", label: "Operating point: compute and write the values beside the devices", short: "Op Point", icon: "opPoint", hint: "Region, currents, voltages and gm of every device at DC", keys: "F6", match: (e) => e.key === "F6", run: opActions.compute },
   { id: "op-table", group: "Simulate", label: "Operating point: table of all devices", short: "OP Table", icon: "table", hint: "Sort and export every device's operating point", run: opActions.showTable },
+  { id: "specs-run", group: "Simulate", label: "Run specs: every measurement at every corner, temperature and supply", short: "Run Specs", icon: "run", hint: "Runs all the saved measurements across the chosen conditions and checks them against their limits", run: () => void runSpecs() },
+  { id: "specs", group: "Simulate", label: "Show specs: saved measurements and pass / fail across corners", short: "Specs", icon: "table", hint: "Saved measurements, their limits, and the results across corners", run: () => useApp.setState({ bottomTab: "specs", bottomOpen: true }) },
+  { id: "specs-add", group: "Simulate", label: "Add a measurement to the specs", short: "Add Measurement", icon: "plus", run: () => { useApp.setState({ bottomTab: "specs", bottomOpen: true }); useSpecs.setState({ editing: "new" }); } },
   { id: "netlist", group: "Simulate", label: "View the SPICE netlist and simulator log", short: "Netlist", icon: "netlist", hint: "See exactly what is sent to the simulator", run: () => useApp.setState({ modal: "netlist" }) },
 
   { id: "fit", group: "View", label: "Zoom to fit", short: "Fit", icon: "fit", keys: "F", match: plain("f"), run: () => actions.zoomTo() },

@@ -61,6 +61,7 @@ const TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
       { label: "Setup", items: ["sim-setup", { special: "corner" }] },
       { label: "Analyses", items: ["sim-dc", "sim-ac", "sim-noise", "sim-sweep", "sim-mc", "sim-options"] },
       { label: "Results", items: ["probe", "waves", "checks"] },
+      { label: "Specs", items: ["specs-run", "specs"] },
       { label: "Inspect", items: ["netlist"] },
     ],
   },

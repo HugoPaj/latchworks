@@ -66,7 +66,7 @@ interface State {
   traces: string[];
   autoRun: boolean;
   theme: "light" | "dark";
-  bottomTab: "checks" | "waves" | "op";
+  bottomTab: "checks" | "waves" | "op" | "specs";
   bottomOpen: boolean;
   modal: Modal;
   tutorial: boolean;

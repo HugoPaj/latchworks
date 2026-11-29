@@ -88,6 +88,17 @@ fn read_project(dir: String) -> Result<Option<BTreeMap<String, String>>, String>
             }
         }
     }
+    // Saved spec results, kept next to the drawings.
+    if let Ok(entries) = fs::read_dir(dir.join("results")) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".json") {
+                if let Ok(text) = fs::read_to_string(entry.path()) {
+                    files.insert(format!("results/{name}"), text);
+                }
+            }
+        }
+    }
     Ok(Some(files))
 }
 

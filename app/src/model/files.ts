@@ -13,6 +13,7 @@ function cellJson(cell: Cell): string {
     `  "id": ${JSON.stringify(cell.id)},`,
     `  "name": ${JSON.stringify(cell.name)},`,
     `  "sim": ${JSON.stringify(cell.sim)},`,
+    ...(cell.specs ? [`  "specs": ${JSON.stringify(cell.specs)},`] : []),
     `  "parts": ${rows(cell.parts)},`,
     `  "wires": ${rows(cell.wires)}`,
     "}",
@@ -42,7 +43,7 @@ export function fromFiles(files: Record<string, string>): Project {
     const text = files[entry.file];
     if (!text) throw new Error(`The project lists "${entry.name}" but ${entry.file} is missing.`);
     const c = JSON.parse(text);
-    return { id: c.id, name: c.name, parts: c.parts ?? [], wires: c.wires ?? [], sim: { ...defaultSim(), ...c.sim } };
+    return { id: c.id, name: c.name, parts: c.parts ?? [], wires: c.wires ?? [], sim: { ...defaultSim(), ...c.sim }, ...(c.specs ? { specs: c.specs } : {}) };
   });
   const annotate = ["region", "key", "all"].includes(index.annotate) ? { annotate: index.annotate as Project["annotate"] } : {};
   return { format: index.format, name: index.name, pdk: index.pdk, corner: index.corner, ...annotate, cells };

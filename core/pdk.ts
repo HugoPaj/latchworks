@@ -115,7 +115,8 @@ export interface Pdk {
     intents?: string[];
     tapeout: { possible: boolean; note: string; shuttles: { name: string; url: string }[] };
   };
-  supplies: Record<string, { label: string; nominal: number; max: number }>;
+  /** `min` is optional: the lowest voltage the supply is specified for (specs run at it; 10 % under nominal when left out). */
+  supplies: Record<string, { label: string; nominal: number; max: number; min?: number }>;
   defaultSupply: string;
   /** Which device a generic "nmos"/"pmos" resolves to. */
   defaultDevices: Record<string, string>;
