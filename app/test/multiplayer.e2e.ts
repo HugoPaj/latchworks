@@ -88,7 +88,13 @@ async function until(what: string, check: () => Promise<boolean>, ms = 8000) {
     if (await check()) return;
     await new Promise((r) => setTimeout(r, 60));
   }
-  throw new Error(`Timed out waiting for: ${what}`);
+  // Leave what each page showed, and what went wrong in it, for whoever reads the CI log.
+  let i = 0;
+  for (const page of browser.contexts().flatMap((c) => c.pages())) {
+    await page.screenshot({ path: join(shots, `timeout-${++i}.png`) }).catch(() => {});
+    console.log(`page ${i}: ${(await page.locator(".field-note.bad, .toast").allInnerTexts().catch(() => [])).join(" | ")}`);
+  }
+  throw new Error(`Timed out waiting for: ${what}${errors.length ? `\nbrowser errors: ${errors.join("\n")}` : ""}`);
 }
 const converged = (a: Page, b: Page, what: string) => until(what, async () => (await projectJson(a)) === (await projectJson(b)));
 
