@@ -17,11 +17,14 @@ export interface Curve {
   unit: string;
   role: "value" | "gain" | "phase";
   /** Plot coordinates: log10 of the value where the axis is logarithmic. Ascending in x. */
-  x: number[];
-  y: number[];
-  /** The same points in real units, for measurements and export. */
-  rx: number[];
-  ry: number[];
+  x: Float64Array;
+  y: Float64Array;
+  /**
+   * The same points in real units, for measurements and export. Where no conversion is
+   * needed these are the result's own arrays, not copies.
+   */
+  rx: Float64Array;
+  ry: Float64Array;
 }
 
 export interface Lane {
@@ -55,7 +58,7 @@ export function buildLanes(set: ResultSet, traces: string[], stacked: boolean): 
   set.families.forEach((fam, f) => {
     // DC sweeps may run downwards; the viewer wants x ascending.
     const flip = fam.x.length > 1 && fam.x[0] > fam.x[fam.x.length - 1];
-    const order = <T,>(a: T[]) => (flip ? [...a].reverse() : a);
+    const order = (a: Float64Array) => (flip ? Float64Array.from(a).reverse() : a);
     const rx = order(fam.x);
     const x = set.x.log ? rx.map(log10) : rx;
     vars.forEach((name, s) => {
@@ -64,7 +67,9 @@ export function buildLanes(set: ResultSet, traces: string[], stacked: boolean): 
       const base = { signal: s, family: f, familyLabel: fam.label, x, rx };
       const label = variableLabel(name);
       if (set.kind === "ac" && col.im) {
-        const { db, phase } = bode(order(col.re), order(col.im));
+        const b = bode(order(col.re), order(col.im));
+        const db = Float64Array.from(b.db);
+        const phase = Float64Array.from(b.phase);
         curves.push({ ...base, key: `${name}|${f}|gain`, label: `${label} gain`, unit: "dB", role: "gain", y: db, ry: db });
         curves.push({ ...base, key: `${name}|${f}|phase`, label: `${label} phase`, unit: "°", role: "phase", y: phase, ry: phase });
       } else {

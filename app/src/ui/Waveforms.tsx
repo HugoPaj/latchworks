@@ -9,6 +9,7 @@ import { actions, simData, useApp } from "../store.ts";
 import { traceColor } from "./colors.ts";
 import { addableVariables, buildLanes, fmtValue, measure, type Curve, type Lane } from "./waveview.ts";
 import { valueAt } from "../../../core/measure.ts";
+import { pyramidOf, walk } from "./envelope.ts";
 import "./analyses.css";
 
 const LEFT = 66;
@@ -23,7 +24,7 @@ const MAX_LEGEND = 12;
 const MAX_LABELS = 8;
 
 /** Index of the last point at or before x. */
-function indexAt(xs: number[], x: number): number {
+function indexAt(xs: ArrayLike<number>, x: number): number {
   let lo = 0;
   let hi = xs.length - 1;
   if (x <= xs[0]) return 0;
@@ -234,9 +235,11 @@ export function Waveforms() {
       const y0 = laneTop(li);
       let lo = Infinity;
       let hi = -Infinity;
-      for (const s of lane?.curves ?? []) for (const v of s.y) {
-        if (v < lo) lo = v;
-        if (v > hi) hi = v;
+      // The range of each curve is worked out once and kept (see envelope.ts).
+      for (const s of lane?.curves ?? []) {
+        const r = pyramidOf(s.y);
+        if (r.min < lo) lo = r.min;
+        if (r.max > hi) hi = r.max;
       }
       if (!Number.isFinite(lo)) {
         lo = 0;
@@ -325,17 +328,19 @@ export function Waveforms() {
             }
             c.lineTo(x, yOf(leave));
           };
-          for (let i = first; i <= last; i++) {
-            const x = Math.floor(xOf(s.x[i]));
+          walk(s.x, s.y, first, last, pw, (v) => Math.floor(xOf(v)), (x, lo, hi, a, b) => {
             if (x !== colX) {
               flush();
               colX = x;
-              mn = mx = enter = s.y[i];
+              mn = lo;
+              mx = hi;
+              enter = a;
+            } else {
+              if (lo < mn) mn = lo;
+              if (hi > mx) mx = hi;
             }
-            if (s.y[i] < mn) mn = s.y[i];
-            if (s.y[i] > mx) mx = s.y[i];
-            leave = s.y[i];
-          }
+            leave = b;
+          });
           flush();
         } else {
           for (let i = first; i <= last; i++) {

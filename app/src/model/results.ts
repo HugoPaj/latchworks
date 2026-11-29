@@ -2,7 +2,7 @@
 // list of families (one per sweep point, Monte Carlo run or second DC variable) sharing
 // the same signals.
 
-import type { PlotData } from "../bridge.ts";
+import { backend, type PlotData } from "../bridge.ts";
 import type { SweepInfo } from "./run.ts";
 import type { SimSettings } from "./types.ts";
 
@@ -28,13 +28,85 @@ export function plotKind(p: PlotData): ResultKind | "noise-total" | null {
   return null;
 }
 
+// ---------- reading plots ----------
+//
+// Signal values are Float64Arrays holding exactly what the simulator wrote. In a large
+// result only the first signal of each plot (time, frequency or the swept value) arrives
+// with the result; the others are fetched when something asks for them. Code outside this
+// file should read plots through these functions rather than indexing `plot.data`.
+
+/** Position of a variable in a plot, or -1. Names are lower case, as the simulator writes them: "v(out)", "i(vv1)". */
+export const variableIndex = (p: PlotData, name: string) => p.vars.findIndex((v) => v.name === name);
+
+/** True when the values of variable `index` are here (always, except in large results). */
+export const isFetched = (p: PlotData, index: number) => !p.pending || !p.pending.missing.includes(index);
+
+/** Values of a variable; null when the plot has no such variable or its values have not been fetched yet (see `fetchColumns`). */
+export function column(p: PlotData, name: string): Float64Array | null {
+  const i = variableIndex(p, name);
+  return i >= 0 && isFetched(p, i) ? p.data[i] : null;
+}
+
+/** Imaginary parts of a variable of a complex (AC) plot, under the same rules as `column`. */
+export function imagColumn(p: PlotData, name: string): Float64Array | null {
+  const i = variableIndex(p, name);
+  return i >= 0 && p.imag && isFetched(p, i) ? p.imag[i] : null;
+}
+
+/** The plot's first variable: time, frequency or the swept value. Always present. */
+export const sweepColumn = (p: PlotData): Float64Array => p.data[0];
+
+/** First value of a variable, e.g. a node voltage of an operating point; null when absent or not fetched. */
+export function scalar(p: PlotData, name: string): number | null {
+  const c = column(p, name);
+  return c && c.length ? c[0] : null;
+}
+
+/** Names among `names` whose values are not here yet in at least one of the plots. */
+export function unfetched(plots: PlotData[], names: Iterable<string>): string[] {
+  return [...names].filter((n) =>
+    plots.some((p) => {
+      const i = variableIndex(p, n);
+      return i >= 0 && !isFetched(p, i);
+    }),
+  );
+}
+
+/**
+ * Fetches the named variables wherever they are missing. Resolves to the same array when
+ * nothing was missing, otherwise to a new array in which the affected plots are replaced
+ * by copies holding the values; the originals are not changed.
+ */
+export async function fetchColumns(plots: PlotData[], names: Iterable<string>): Promise<PlotData[]> {
+  const want = [...names];
+  const jobs: Promise<void>[] = [];
+  const next = [...plots];
+  let api: Awaited<ReturnType<typeof backend>> | null = null;
+  for (let k = 0; k < plots.length; k++) {
+    const p = plots[k];
+    if (!p.pending) continue;
+    const vars = want.map((n) => variableIndex(p, n)).filter((i) => i >= 0 && !isFetched(p, i));
+    if (!vars.length) continue;
+    api ??= await backend();
+    jobs.push(api.columns(p, [...new Set(vars)]).then((filled) => void (next[k] = filled)));
+  }
+  if (!jobs.length) return plots;
+  await Promise.all(jobs);
+  return next;
+}
+
+/** Ids under which the backend keeps the large results among these plots. */
+export const resultIds = (plots: PlotData[]) => [...new Set(plots.flatMap((p) => (p.pending ? [p.pending.result] : [])))];
+
 export interface Family {
   /** Text for the legend, e.g. "85 °C" or "run 3"; empty when there is only one family. */
   label: string;
   value: number | null;
-  x: number[];
-  /** Variable name (as the simulator writes it, lower case) -> values. */
-  columns: Map<string, { re: number[]; im?: number[] }>;
+  x: Float64Array;
+  /** Variable name (as the simulator writes it, lower case) -> values. Holds the variables whose values are here. */
+  columns: Map<string, { re: Float64Array; im?: Float64Array }>;
+  /** Large results: variables that exist but whose values have not been fetched yet. */
+  pending?: string[];
   /** Noise only: the simulator's own totals over the whole frequency range. */
   totals?: Record<string, number>;
 }
@@ -73,12 +145,19 @@ export function variableLabel(name: string): string {
 /** Variables a user can plot: net voltages and source currents, not model internals. */
 export const isUserVariable = (name: string) => /^v\([^.#)]+\)$/.test(name) || /^i\(v[^.#)]+\)$/.test(name) || name.endsWith("_spectrum");
 
-function columnsOf(p: PlotData, from = 0, to = p.data[0]?.length ?? 0): Map<string, { re: number[]; im?: number[] }> {
-  const whole = from === 0 && to === (p.data[0]?.length ?? 0);
-  const cut = (a: number[]) => (whole ? a : a.slice(from, to));
-  const out = new Map<string, { re: number[]; im?: number[] }>();
-  for (let i = 1; i < p.vars.length; i++) out.set(p.vars[i].name, { re: cut(p.data[i]), ...(p.imag ? { im: cut(p.imag[i]) } : {}) });
+function columnsOf(p: PlotData, from = 0, to = p.points): Map<string, { re: Float64Array; im?: Float64Array }> {
+  const whole = from === 0 && to === p.points;
+  // A view, not a copy: the values stay where the result message put them.
+  const cut = (a: Float64Array) => (whole ? a : a.subarray(from, to));
+  const out = new Map<string, { re: Float64Array; im?: Float64Array }>();
+  for (let i = 1; i < p.vars.length; i++) if (isFetched(p, i)) out.set(p.vars[i].name, { re: cut(p.data[i]), ...(p.imag ? { im: cut(p.imag[i]) } : {}) });
   return out;
+}
+
+/** Variables of a plot whose values have not been fetched; nothing when there are none. */
+function pendingOf(p: PlotData): { pending?: string[] } {
+  const names = p.pending ? p.pending.missing.filter((i) => i > 0).map((i) => p.vars[i].name) : [];
+  return names.length ? { pending: names } : {};
 }
 
 const sweepUnit = (source: string) => (source === "temp" ? "°C" : "V");
@@ -94,12 +173,13 @@ export function resultSets(plots: PlotData[], sweep: SweepInfo | null, sim: SimS
   const of = (kind: ResultKind | "noise-total") => plots.filter((p) => plotKind(p) === kind);
   const outerName = sweep ? sweep.label : null;
   const outerLabel = (p: PlotData) => p.run?.label ?? "";
-  const common = (families: Family[]) => (families.length ? [...families[0].columns.keys()].filter((v) => families.every((f) => f.columns.has(v))) : []);
+  const has = (f: Family, v: string) => f.columns.has(v) || !!f.pending?.includes(v);
+  const common = (families: Family[]) => (families.length ? [...families[0].columns.keys(), ...(families[0].pending ?? [])].filter((v) => families.every((f) => has(f, v))) : []);
   const push = (kind: ResultKind, x: ResultSet["x"], familyName: string | null, families: Family[]) => {
     if (families.length) sets.push({ kind, x, familyName: families.length > 1 ? familyName : null, families, variables: common(families) });
   };
 
-  push("tran", { name: "Time", unit: "s", log: false }, outerName, of("tran").map((p) => ({ label: outerLabel(p), value: p.run?.value ?? null, x: p.data[0], columns: columnsOf(p) })));
+  push("tran", { name: "Time", unit: "s", log: false }, outerName, of("tran").map((p) => ({ label: outerLabel(p), value: p.run?.value ?? null, x: p.data[0], columns: columnsOf(p), ...pendingOf(p) })));
 
   // DC sweep: a second swept variable makes the first restart; each pass is a family.
   const dc = of("dc");
@@ -114,7 +194,7 @@ export function resultSets(plots: PlotData[], sweep: SweepInfo | null, sim: SimS
         const to = starts[k + 1] ?? x.length;
         const value = second ? second.start + k * (second.stop < second.start ? -second.step : second.step) : p.run?.value ?? null;
         const inner = second ? `${short(value!)} ${sweepUnit(second.source)}` : "";
-        families.push({ label: [outerLabel(p), inner].filter(Boolean).join(", "), value, x: x.slice(from, to), columns: columnsOf(p, from, to) });
+        families.push({ label: [outerLabel(p), inner].filter(Boolean).join(", "), value, x: x.subarray(from, to), columns: columnsOf(p, from, to), ...pendingOf(p) });
       });
     }
     const src = sim?.dc?.source ?? "";
@@ -123,7 +203,7 @@ export function resultSets(plots: PlotData[], sweep: SweepInfo | null, sim: SimS
   }
 
   const acLog = sim?.ac ? sim.ac.scale !== "lin" : true;
-  push("ac", { name: "Frequency", unit: "Hz", log: acLog }, outerName, of("ac").map((p) => ({ label: outerLabel(p), value: p.run?.value ?? null, x: p.data[0], columns: columnsOf(p) })));
+  push("ac", { name: "Frequency", unit: "Hz", log: acLog }, outerName, of("ac").map((p) => ({ label: outerLabel(p), value: p.run?.value ?? null, x: p.data[0], columns: columnsOf(p), ...pendingOf(p) })));
 
   const totals = of("noise-total");
   const noiseLog = sim?.noise ? sim.noise.scale !== "lin" : true;
@@ -133,7 +213,7 @@ export function resultSets(plots: PlotData[], sweep: SweepInfo | null, sim: SimS
     outerName,
     of("noise").map((p, i) => {
       const t = totals.find((q) => (q.run?.index ?? 0) === (p.run?.index ?? 0)) ?? totals[i];
-      const family: Family = { label: outerLabel(p), value: p.run?.value ?? null, x: p.data[0], columns: columnsOf(p) };
+      const family: Family = { label: outerLabel(p), value: p.run?.value ?? null, x: p.data[0], columns: columnsOf(p), ...pendingOf(p) };
       // The totals are written as v(onoise_total) and v(inoise_total).
       if (t) family.totals = Object.fromEntries(t.vars.map((v, k) => [v.name.replace(/^v\((.*)\)$/, "$1"), t.data[k][0]]));
       return family;
@@ -144,13 +224,13 @@ export function resultSets(plots: PlotData[], sweep: SweepInfo | null, sim: SimS
   const op = of("op");
   if (op.length > 1 && sweep) {
     const names = op[0].vars.map((v) => v.name).filter((n) => op.every((p) => p.vars.some((v) => v.name === n)));
-    const columns = new Map<string, { re: number[] }>();
-    for (const n of names) columns.set(n, { re: op.map((p) => p.data[p.vars.findIndex((v) => v.name === n)][0]) });
+    const columns = new Map<string, { re: Float64Array }>();
+    for (const n of names) columns.set(n, { re: Float64Array.from(op, (p) => scalar(p, n) ?? NaN) });
     sets.push({
       kind: "op",
       x: { name: sweep.label, unit: sweep.unit, log: false },
       familyName: null,
-      families: [{ label: "", value: null, x: op.map((p) => p.run?.value ?? 0), columns }],
+      families: [{ label: "", value: null, x: Float64Array.from(op, (p) => p.run?.value ?? 0), columns }],
       variables: names,
     });
   }

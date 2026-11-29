@@ -1,7 +1,7 @@
 // Runs ngspice headless: one throwaway folder per run holding the netlist and a
 // generated .spiceinit, so no user or system init file can leak in.
 
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -85,4 +85,69 @@ export function runNetlist(source: string, pdk: LoadedPdk, opts: { keepDir?: boo
   } finally {
     if (!opts.keepDir) rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/** A run that can be watched and stopped. The folder is the caller's to remove. */
+export interface Run {
+  dir: string;
+  rawFile: string;
+  netlist: string;
+  /** `performance.now()` when the simulator was started. */
+  started: number;
+  /** Stops the simulator; `done` then resolves with `cancelled` set. */
+  cancel(): void;
+  done: Promise<{ status: number | null; cancelled: boolean; timedOut: boolean; log: string; seconds: number; error?: string }>;
+}
+
+/**
+ * Starts ngspice without waiting for it. The result file grows while the simulator works,
+ * so progress can be read from it and a stopped run still leaves what was calculated.
+ */
+export function startRun(source: string, pdk: LoadedPdk): Run {
+  checkInstalled(pdk);
+  const netlist = source.replaceAll("{models}", modelsDir(pdk));
+  const dir = mkdtempSync(join(tmpdir(), "latchworks-run-"));
+  writeFileSync(join(dir, "circuit.cir"), netlist);
+  writeFileSync(join(dir, ".spiceinit"), buildInit(pdk, pdk.simulator.ngspice.plugins.map((p) => pluginPath(pdk, p))));
+  writeFileSync(join(dir, "spinit"), "* latchworks\n");
+  const started = performance.now();
+  let cancelled = false;
+  let timedOut = false;
+  const child = spawn(findNgspice(), ["-b", "-r", "out.raw", "-o", "out.log", "circuit.cir"], {
+    cwd: dir,
+    env: { ...process.env, SPICE_SCRIPTS: dir },
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  let output = "";
+  child.stdout?.on("data", (d) => (output += d));
+  child.stderr?.on("data", (d) => (output += d));
+  const timer = setTimeout(() => {
+    timedOut = true;
+    child.kill();
+  }, RUN_LIMIT_SECONDS * 1000);
+  const done = new Promise<Awaited<Run["done"]>>((resolve) => {
+    let settled = false;
+    const finish = (status: number | null, error?: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const logFile = join(dir, "out.log");
+      const log = (existsSync(logFile) ? readFileSync(logFile, "utf8") : "") + output;
+      resolve({ status, cancelled, timedOut, log, seconds: (performance.now() - started) / 1000, error });
+    };
+    child.on("error", (e) => finish(null, `Could not start ngspice: ${e.message}`));
+    child.on("close", (code) => finish(code));
+  });
+  return {
+    dir,
+    rawFile: join(dir, "out.raw"),
+    netlist,
+    started,
+    cancel: () => {
+      cancelled = true;
+      child.kill();
+    },
+    done,
+  };
 }
