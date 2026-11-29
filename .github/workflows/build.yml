@@ -2,6 +2,8 @@ name: Build and test
 
 on:
   push:
+    tags: ["v*"]
+    branches: ["**"]
   workflow_dispatch:
 
 jobs:
@@ -150,3 +152,34 @@ jobs:
         with:
           name: results-${{ matrix.os }}
           path: results/
+
+  # Cutting a v* tag publishes the installers from every OS as a GitHub Release, which the
+  # website's download buttons read from the releases/latest API.
+  release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [checks, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download installers
+        uses: actions/download-artifact@v4
+        with:
+          pattern: latchworks-*
+          path: dist
+          merge-multiple: true
+      - name: List installers
+        run: find dist -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \) -exec ls -lh {} \;
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/**/*.exe
+            dist/**/*.dmg
+            dist/**/*.deb
+            dist/**/*.rpm
+            dist/**/*.AppImage
+          fail_on_unmatched_files: false
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
