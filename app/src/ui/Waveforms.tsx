@@ -7,7 +7,8 @@ import { backend } from "../bridge.ts";
 import { RESULT_LABEL, resultSets, type ResultKind } from "../model/results.ts";
 import { actions, simData, useApp } from "../store.ts";
 import { traceColor } from "./colors.ts";
-import { addableVariables, buildLanes, fmtValue, measure, type Curve, type Lane } from "./waveview.ts";
+import { addableVariables, buildLanes, fmtValue, measure, shownVariables, type Curve, type Lane } from "./waveview.ts";
+import { RunStatus } from "./RunStatus.tsx";
 import { valueAt } from "../../../core/measure.ts";
 import { pyramidOf, walk } from "./envelope.ts";
 import "./analyses.css";
@@ -168,10 +169,32 @@ export function Waveforms() {
   const scope = both ? "between A and B" : range ? "visible range" : "whole run";
   const table = useMemo(() => (set && curves.length ? measure(set, lanes, real(m0), real(m1), scope) : null), [set, lanes, curves, m0, m1, scope]);
 
+  // A large result arrives without its signal values: fetch those of the signals shown.
+  const wanted = useMemo(() => (set ? shownVariables(set, traces).filter((v) => set.families.some((f) => f.pending?.includes(v))) : []), [set, traces]);
+  useEffect(() => {
+    if (wanted.length) void actions.loadSignals(wanted);
+  }, [wanted]);
+
+  // The view is kept when signal values arrive, and reset when a new result does.
+  const resultKey = sim.plots.length ? `${sim.plots.length}|${sim.seconds}|${sim.plots[0].points}` : "";
   useEffect(() => {
     setRange(null);
     setCursors({ a: null, b: null });
-  }, [set?.kind, sim.plots]);
+  }, [set?.kind, resultKey]);
+
+  // Esc with the keyboard focus in this panel stops a running simulation.
+  const runningNow = sim.status === "running";
+  useEffect(() => {
+    if (!runningNow) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || !(e.target instanceof Element) || !e.target.closest(".waves, .wave-empty")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      actions.stopSimulation();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [runningNow]);
 
   useEffect(() => {
     const el = canvasRef.current;
@@ -607,11 +630,9 @@ export function Waveforms() {
     );
   }
   if (sim.status === "running" && !set) {
-    const p = sim.progress;
     return (
-      <div className="wave-empty">
-        <p className="muted">{p ? `Simulating… ${p.done} of ${p.total} runs` : "Simulating…"}</p>
-        {p && <div className="wave-progress"><div style={{ width: `${(100 * p.done) / p.total}%` }} /></div>}
+      <div className="wave-empty" tabIndex={-1} ref={(el) => el?.focus({ preventScroll: true })}>
+        <RunStatus />
       </div>
     );
   }
@@ -637,9 +658,9 @@ export function Waveforms() {
   const rowName = (c: Curve) => (families > 1 && c.familyLabel ? `${c.label} · ${c.familyLabel}` : c.label);
   const addable = addableVariables(set, traces);
   const removable = set.kind !== "noise";
-  const running = sim.status === "running" ? sim.progress : null;
+  const running = sim.status === "running";
   return (
-    <div className="waves">
+    <div className="waves" tabIndex={-1}>
       <div className="wave-side">
         {sets.length > 1 && (
           <div className="wave-views" role="tablist" aria-label="Analysis">
@@ -739,7 +760,9 @@ export function Waveforms() {
           <button className="ghost" onClick={exportCsv}>Export CSV</button>
         </div>
         <p className="muted small">Drag to zoom · wheel zooms · Shift + wheel pans · drag a cursor to move it</p>
-        {running && <p className="stale">Simulating… {running.done} of {running.total} runs</p>}
+        {running && <RunStatus compact />}
+        {wanted.length > 0 && <p className="muted small">Reading {wanted.length === 1 ? "the signal" : `${wanted.length} signals`}…</p>}
+        {sim.partial && !running && <p className="stale">{sets.length && sim.sweep ? "Stopped early: only the runs that had finished are shown." : "Stopped early: the results end where the simulation was stopped."}</p>}
         {sim.stale && !running && <p className="stale">The drawing changed. Simulate again to update.</p>}
       </div>
       <canvas

@@ -52,6 +52,8 @@ export function decodeResult(buffer: ArrayBuffer): SimOutput {
     ...(header.result !== null ? { pending: { result: header.result, plot: i, missing: p.vars.map((_, v) => v) } } : {}),
   }));
   header.columns.forEach((c, k) => fill(plots[c.plot], c, columns[k]));
+  // Small plots of a large result (an operating point beside a long transient) arrive whole.
+  for (const p of plots) if (p.pending && p.pending.missing.length === 0) delete p.pending;
   return { ok: true, plots, log: header.log, seconds: header.seconds, ...(header.partial ? { partial: true } : {}) };
 }
 

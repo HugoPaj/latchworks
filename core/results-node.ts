@@ -1,7 +1,7 @@
 // Turns a result file on disk into the binary messages of core/wire.ts.
 
 import { readRawColumns, scanRawFile, type PlotInfo } from "./rawfile.ts";
-import { EAGER_BYTES, encodeFrame, type FrameColumn, type ResultHeader } from "./wire.ts";
+import { EAGER_BYTES, SMALL_PLOT_BYTES, encodeFrame, type FrameColumn, type ResultHeader } from "./wire.ts";
 
 const plotBytes = (p: PlotInfo) => p.points * p.variables.length * (p.complex ? 16 : 8);
 
@@ -33,7 +33,8 @@ export function resultFrame(rawFile: string, meta: { log: string; seconds: numbe
   const plots = scanRawFile(rawFile);
   if (plots.length === 0) throw new Error("No plots found in raw file");
   const lazy = plots.reduce((n, p) => n + plotBytes(p), 0) > eagerBytes;
-  const { columns, data } = collect(rawFile, plots, (p) => (lazy ? [0] : p.variables.map((_, i) => i)));
+  // Small plots (an operating point beside a long transient) always go whole.
+  const { columns, data } = collect(rawFile, plots, (p) => (lazy && plotBytes(p) > Math.min(SMALL_PLOT_BYTES, eagerBytes) ? [0] : p.variables.map((_, i) => i)));
   const header: ResultHeader = {
     ok: true,
     log: meta.log,

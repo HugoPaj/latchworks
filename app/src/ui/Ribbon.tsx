@@ -117,20 +117,21 @@ function Button({ id }: { id: string }) {
     (id === "redo" && canRedo !== "true") ||
     (id === "paste" && hasClip !== "true") ||
     (["copy", "duplicate", "delete"].includes(id) && hasSel !== "true") ||
-    (["rotate", "flip"].includes(id) && hasSel !== "true" && !placing) ||
-    (id === "simulate" && simStatus === "running");
+    (["rotate", "flip"].includes(id) && hasSel !== "true" && !placing);
+  // While a simulation runs, Simulate is the Stop control.
+  const stop = id === "simulate" && simStatus === "running";
 
   return (
     <button
-      className={`rb-btn${active ? " on" : ""}${id === "simulate" ? " run" : ""}`}
+      className={`rb-btn${active ? " on" : ""}${id === "simulate" ? " run" : ""}${stop ? " stop" : ""}`}
       data-tut-id={`rb-${id}`}
       disabled={disabled}
       aria-pressed={active || undefined}
-      title={`${c.label}${c.keys ? `  (${c.keys})` : ""}${c.hint ? `\n${c.hint}` : ""}`}
-      onClick={c.run}
+      title={stop ? "Stop the simulation" : `${c.label}${c.keys ? `  (${c.keys})` : ""}${c.hint ? `\n${c.hint}` : ""}`}
+      onClick={stop ? () => actions.stopSimulation() : c.run}
     >
-      <Icon name={c.icon ?? "about"} />
-      <span>{id === "simulate" && simStatus === "running" ? "Running…" : c.short}</span>
+      <Icon name={stop ? "halt" : (c.icon ?? "about")} />
+      <span>{stop ? "Stop" : c.short}</span>
     </button>
   );
 }

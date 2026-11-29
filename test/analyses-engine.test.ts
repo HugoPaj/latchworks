@@ -34,7 +34,7 @@ function simulate(cell: Cell, env: Env, sim: SimSettings): ResultSet[] {
   const plan = planRuns(subject, env, { corner: env.project.corner });
   const pdk = loadPdk(env.pdk.id);
   const plots: PlotData[] = plan.runs.flatMap((r) =>
-    runNetlist(r.netlist, pdk).plots.map((p) => ({ name: p.name, vars: p.variables, data: p.data.map((d) => Array.from(d)), ...(p.imag ? { imag: p.imag.map((d) => Array.from(d)) } : {}), ...(r.run ? { run: r.run } : {}) })),
+    runNetlist(r.netlist, pdk).plots.map((p) => ({ name: p.name, vars: p.variables, points: p.points, data: p.data, ...(p.imag ? { imag: p.imag } : {}), ...(r.run ? { run: r.run } : {}) })),
   );
   return resultSets(plots, plan.sweep, sim);
 }

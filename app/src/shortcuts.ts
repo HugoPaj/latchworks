@@ -197,6 +197,7 @@ export const commands: Command[] = [
   },
 
   { id: "simulate", group: "Simulate", label: "Simulate", short: "Simulate", icon: "run", hint: "Run the analyses and plot the results", keys: "F5", match: (e) => e.key === "F5" || ((e.ctrlKey || e.metaKey) && e.key === "Enter"), run: () => void actions.simulate() },
+  { id: "stop-simulation", group: "Simulate", label: "Stop the running simulation", short: "Stop", icon: "halt", hint: "Stop the simulator; a transient run keeps what it had calculated", run: () => actions.stopSimulation() },
   { id: "autorun", group: "Simulate", label: "Live: re-run after every change (on/off)", short: "Live", icon: "live", hint: "Simulate again after every change", run: () => useApp.setState((s) => ({ autoRun: !s.autoRun })) },
   { id: "sim-setup", group: "Simulate", label: "Analyses: choose what to simulate", short: "Analyses", icon: "setup", hint: "Choose the analyses to run and set each one up", run: () => useApp.setState({ modal: "sim-setup" }) },
   { id: "sim-dc", group: "Simulate", label: "DC sweep: step a source or the temperature", short: "DC sweep", icon: "simDc", hint: "Step a source or the temperature and plot the result", run: () => openSetup("dc") },

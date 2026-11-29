@@ -90,27 +90,32 @@ export function walk(
   feed: (column: number, lo: number, hi: number, enter: number, leave: number) => void,
 ): void {
   const pyr = pyramidOf(y);
-  // The largest blocks that still leave a couple of blocks per pixel column.
+  // The largest blocks worth trying: about one per pixel column.
   const perColumn = (last - first + 1) / Math.max(1, pixels);
-  let level = -1;
-  while (level + 1 < pyr.levels.length && (pyr.block << (level + 1)) * 2 <= perColumn) level++;
-  if (level < 0) {
+  let top = -1;
+  while (top + 1 < pyr.levels.length && pyr.block << (top + 1) <= perColumn) top++;
+  if (top < 0) {
     for (let i = first; i <= last; i++) feed(columnOf(x[i]), y[i], y[i], y[i], y[i]);
     return;
   }
-  const size = pyr.block << level;
-  const { mn, mx } = pyr.levels[level];
   for (let i = first; i <= last; ) {
-    if (i % size === 0 && i + size - 1 <= last) {
-      const column = columnOf(x[i]);
-      if (column === columnOf(x[i + size - 1])) {
+    const column = columnOf(x[i]);
+    // The largest block that starts here, ends in range and lies in this one column.
+    let taken = false;
+    if (i % pyr.block === 0) {
+      for (let level = top; level >= 0; level--) {
+        const size = pyr.block << level;
+        if (i % size !== 0 || i + size - 1 > last || columnOf(x[i + size - 1]) !== column) continue;
         const b = i / size;
-        feed(column, mn[b], mx[b], y[i], y[i + size - 1]);
+        feed(column, pyr.levels[level].mn[b], pyr.levels[level].mx[b], y[i], y[i + size - 1]);
         i += size;
-        continue;
+        taken = true;
+        break;
       }
     }
-    feed(columnOf(x[i]), y[i], y[i], y[i], y[i]);
-    i++;
+    if (!taken) {
+      feed(column, y[i], y[i], y[i], y[i]);
+      i++;
+    }
   }
 }

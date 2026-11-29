@@ -97,3 +97,6 @@ export function decodeFrame<H extends { columns?: FrameColumn[] }>(buffer: Array
  * signal is plotted or measured.
  */
 export const EAGER_BYTES = 48 << 20;
+
+/** In a large result, plots up to this many bytes of values still go whole (an operating point beside a long transient). */
+export const SMALL_PLOT_BYTES = 64 << 10;
