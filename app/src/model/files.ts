@@ -27,6 +27,7 @@ export function toFiles(project: Project): Record<string, string> {
     name: project.name,
     pdk: project.pdk,
     corner: project.corner,
+    ...(project.annotate && project.annotate !== "off" ? { annotate: project.annotate } : {}),
     cells: project.cells.map((c) => ({ id: c.id, name: c.name, file: fileName(c) })),
   };
   files["project.json"] = JSON.stringify(index, null, 2) + "\n";
@@ -43,5 +44,6 @@ export function fromFiles(files: Record<string, string>): Project {
     const c = JSON.parse(text);
     return { id: c.id, name: c.name, parts: c.parts ?? [], wires: c.wires ?? [], sim: { ...defaultSim(), ...c.sim } };
   });
-  return { format: index.format, name: index.name, pdk: index.pdk, corner: index.corner, cells };
+  const annotate = ["region", "key", "all"].includes(index.annotate) ? { annotate: index.annotate as Project["annotate"] } : {};
+  return { format: index.format, name: index.name, pdk: index.pdk, corner: index.corner, ...annotate, cells };
 }

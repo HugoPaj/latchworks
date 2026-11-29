@@ -116,6 +116,8 @@ export interface Project {
   name: string;
   pdk: { id: string; version: string };
   corner: string;
+  /** What is written beside the devices after an operating-point run; nothing when left out. */
+  annotate?: "off" | "region" | "key" | "all";
   cells: Cell[];
 }
 

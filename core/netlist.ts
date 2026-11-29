@@ -324,7 +324,7 @@ export function buildNetlist(circuit: Circuit, pdk: Pdk, opts: NetlistOptions = 
   const nets = (opts.save ?? (circuit.analyses.every((a) => a.type === "tran" || a.type === "op") ? "nets" : "all")) === "nets";
   if (nets) lines.push(...saveLines(circuit, net));
   // Device operating points: the vectors each device's package asks for, at every depth.
-  if (opts.devicePoints ?? circuit.analyses.some((a) => a.type === "op")) {
+  if (opts.devicePoints ?? (circuit.analyses.some((a) => a.type === "op") && !circuit.analyses.some((a) => a.type === "tran"))) {
     const plan = opPlan(circuit, pdk);
     if (plan.save.length) {
       if (!nets) lines.push(".save all");

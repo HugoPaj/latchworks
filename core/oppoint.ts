@@ -33,6 +33,11 @@ export interface OpPlan {
   save: string[];
   /** Arguments for `.probe`: devices whose pin currents are measured at their terminals. */
   probe: string[];
+  /**
+   * Every net of every sheet and the vector holding its voltage. `scope` is the path of
+   * the block the net is drawn in ("" for the top level, "B1" or "B1/B2" inside blocks).
+   */
+  nets: { scope: string; net: string; vector: string }[];
 }
 
 export interface OpValues {
@@ -126,13 +131,20 @@ function entryFor(path: string, kind: OpKind, device: string | undefined, op: Pd
 export function opPlan(circuit: Circuit, pdk: Pdk): OpPlan {
   const entries: OpEntry[] = [];
   const probe: string[] = [];
+  const nets = new Map<string, { scope: string; net: string; vector: string }>();
   const subs = new Map<string, Subcircuit>((circuit.subcircuits ?? []).map((s) => [s.name, s]));
   const globals = new Set(circuit.globals ?? []);
   const isGround = (n: string) => n === circuit.ground || n === "0";
 
   const walk = (instances: Instance[], names: string[], xpath: string, node: (n: string) => string) => {
     const top = names.length === 0;
+    const scope = names.join("/");
+    const seen = (n: string) => {
+      const at = node(n);
+      if (at !== "0" && !nets.has(`${scope}\n${n}`)) nets.set(`${scope}\n${n}`, { scope, net: n, vector: `v(${at})` });
+    };
     for (const inst of instances) {
+      for (const n of "block" in inst ? inst.nets : Object.values(inst.conn)) seen(n);
       const path = [...names, inst.id].join("/");
       if ("block" in inst) {
         const sub = subs.get(inst.block);
@@ -179,8 +191,9 @@ export function opPlan(circuit: Circuit, pdk: Pdk): OpPlan {
   walk(circuit.instances, [], "", (n) => (isGround(n) ? "0" : n.toLowerCase()));
 
   const save = new Set<string>();
+  for (const n of nets.values()) save.add(n.vector);
   for (const e of entries) for (const v of Object.values(e.vars)) if (v !== "0") save.add(v);
-  return { entries, save: [...save], probe };
+  return { entries, save: [...save], probe, nets: [...nets.values()] };
 }
 
 /** Region of operation of a MOSFET from its own values, all in the device's polarity. */
@@ -217,9 +230,11 @@ export function readOp(entries: OpEntry[], lookup: (vector: string) => number | 
     for (const [key, expr] of e.values) {
       if (!expressionNames(expr).every((n) => n in vars)) continue;
       try {
-        values.push([key, evalExpr(expr, vars)]);
+        // Not a finite number at this bias (for example a ratio with a zero current): left out.
+        const v = evalExpr(expr, vars);
+        if (Number.isFinite(v)) values.push([key, v]);
       } catch {
-        // Not a finite number at this bias (for example a ratio with a zero current): leave it out.
+        // An expression the package got wrong reads as "not available", never as a made-up value.
       }
     }
     if (!values.length) continue;

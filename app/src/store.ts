@@ -60,7 +60,7 @@ interface State {
   traces: string[];
   autoRun: boolean;
   theme: "light" | "dark";
-  bottomTab: "checks" | "waves";
+  bottomTab: "checks" | "waves" | "op";
   bottomOpen: boolean;
   modal: Modal;
   tutorial: boolean;
@@ -455,6 +455,13 @@ export const actions = {
 
   setCorner(corner: string) {
     actions.editProject((p) => ({ ...p, corner }));
+  },
+
+  /** What is written beside the devices after an operating-point run. A view choice kept with the project: results stay current. */
+  setAnnotate(annotate: NonNullable<Project["annotate"]>) {
+    const sim = get().sim;
+    actions.editProject((p) => ({ ...p, annotate }));
+    if (!shared && get().sim !== sim) set({ sim });
   },
 
   // ----- simulation -----

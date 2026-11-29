@@ -71,7 +71,7 @@ export function variableLabel(name: string): string {
 }
 
 /** Variables a user can plot: net voltages and source currents, not model internals. */
-export const isUserVariable = (name: string) => /^v\([^.#)]+\)$/.test(name) || /^i\(v[^.#)]+\)$/.test(name) || name.endsWith("_spectrum");
+export const isUserVariable = (name: string) => /^v\([^.#@)]+\)$/.test(name) || /^i\(v[^.#)]+\)$/.test(name) || name.endsWith("_spectrum");
 
 function columnsOf(p: PlotData, from = 0, to = p.data[0]?.length ?? 0): Map<string, { re: number[]; im?: number[] }> {
   const whole = from === 0 && to === (p.data[0]?.length ?? 0);
@@ -155,4 +155,36 @@ export function resultSets(plots: PlotData[], sweep: SweepInfo | null, sim: SimS
     });
   }
   return sets;
+}
+
+// ---------- reading plots ----------
+// Code outside the result viewer reads plots through these, so it does not depend on how
+// the values are stored.
+
+/** Position of a variable in a plot, or -1. Names are as the simulator writes them, in lower case. */
+export function plotIndex(p: PlotData, name: string): number {
+  return p.vars.findIndex((v) => v.name === name);
+}
+
+/** How many points a plot has. */
+export function plotLength(p: PlotData): number {
+  return p.data[0]?.length ?? 0;
+}
+
+/** One value of a variable (the first point unless `at` is given), or undefined when the plot does not have it. */
+export function plotValue(p: PlotData, name: string, at = 0): number | undefined {
+  const i = plotIndex(p, name);
+  if (i < 0) return undefined;
+  const v = p.data[i]?.[at];
+  return typeof v === "number" ? v : undefined;
+}
+
+/** A function that looks up the first value of variables of one plot, quickly, for many names. */
+export function plotLookup(p: PlotData): (name: string) => number | undefined {
+  const index = new Map(p.vars.map((v, i) => [v.name, i]));
+  return (name) => {
+    const i = index.get(name);
+    const v = i === undefined ? undefined : p.data[i]?.[0];
+    return typeof v === "number" ? v : undefined;
+  };
 }
