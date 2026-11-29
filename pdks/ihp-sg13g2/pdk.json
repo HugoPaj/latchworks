@@ -117,6 +117,21 @@
       "ratings": {
         "vgsMax": 1.32,
         "vdsMax": 1.32
+      },
+      "op": {
+        "element": "n.{x}.nsg13_lv_nmos",
+        "values": {
+          "id": "ids",
+          "vgs": "vgs",
+          "vds": "vds",
+          "vth": "vth",
+          "vov": "vgs - vth",
+          "vdsat": "vdss",
+          "gm": "gm",
+          "gds": "gds",
+          "gmb": "gmb",
+          "gm_id": "gm / ids"
+        }
       }
     },
     {
@@ -183,6 +198,21 @@
       "ratings": {
         "vgsMax": 1.32,
         "vdsMax": 1.32
+      },
+      "op": {
+        "element": "n.{x}.nsg13_lv_pmos",
+        "values": {
+          "id": "ids",
+          "vgs": "vgs",
+          "vds": "vds",
+          "vth": "vth",
+          "vov": "vgs - vth",
+          "vdsat": "vdss",
+          "gm": "gm",
+          "gds": "gds",
+          "gmb": "gmb",
+          "gm_id": "gm / ids"
+        }
       }
     },
     {
@@ -252,7 +282,22 @@
       },
       "models": [
         "moshv"
-      ]
+      ],
+      "op": {
+        "element": "n.{x}.nsg13_hv_nmos",
+        "values": {
+          "id": "ids",
+          "vgs": "vgs",
+          "vds": "vds",
+          "vth": "vth",
+          "vov": "vgs - vth",
+          "vdsat": "vdss",
+          "gm": "gm",
+          "gds": "gds",
+          "gmb": "gmb",
+          "gm_id": "gm / ids"
+        }
+      }
     },
     {
       "id": "sg13_hv_pmos",
@@ -321,7 +366,22 @@
       },
       "models": [
         "moshv"
-      ]
+      ],
+      "op": {
+        "element": "n.{x}.nsg13_hv_pmos",
+        "values": {
+          "id": "ids",
+          "vgs": "vgs",
+          "vds": "vds",
+          "vth": "vth",
+          "vov": "vgs - vth",
+          "vdsat": "vdss",
+          "gm": "gm",
+          "gds": "gds",
+          "gmb": "gmb",
+          "gm_id": "gm / ids"
+        }
+      }
     },
     {
       "id": "rsil",
@@ -377,7 +437,19 @@
       "models": [
         "res"
       ],
-      "display": "{w}/{l}"
+      "display": "{w}/{l}",
+      "op": {
+        "terminals": {
+          "p": "1",
+          "n": "2"
+        },
+        "values": {
+          "v": "v_p - v_n",
+          "i": "i_p",
+          "p": "(v_p - v_n) * i_p",
+          "r": "(v_p - v_n) / i_p"
+        }
+      }
     },
     {
       "id": "rppd",
@@ -433,7 +505,19 @@
       "models": [
         "res"
       ],
-      "display": "{w}/{l}"
+      "display": "{w}/{l}",
+      "op": {
+        "terminals": {
+          "p": "1",
+          "n": "2"
+        },
+        "values": {
+          "v": "v_p - v_n",
+          "i": "i_p",
+          "p": "(v_p - v_n) * i_p",
+          "r": "(v_p - v_n) / i_p"
+        }
+      }
     },
     {
       "id": "rhigh",
@@ -489,7 +573,19 @@
       "models": [
         "res"
       ],
-      "display": "{w}/{l}"
+      "display": "{w}/{l}",
+      "op": {
+        "terminals": {
+          "p": "1",
+          "n": "2"
+        },
+        "values": {
+          "v": "v_p - v_n",
+          "i": "i_p",
+          "p": "(v_p - v_n) * i_p",
+          "r": "(v_p - v_n) / i_p"
+        }
+      }
     },
     {
       "id": "cap_cmim",
@@ -541,7 +637,12 @@
       "models": [
         "cap"
       ],
-      "display": "{w}x{l}"
+      "display": "{w}x{l}",
+      "op": {
+        "values": {
+          "v": "v_p - v_n"
+        }
+      }
     },
     {
       "id": "dantenna",
@@ -593,7 +694,19 @@
       "models": [
         "dio"
       ],
-      "display": "{w}x{l}"
+      "display": "{w}x{l}",
+      "op": {
+        "elements": {
+          "d1": "d.{x}.d1",
+          "d2": "d.{x}.d2",
+          "d3": "d.{x}.d3"
+        },
+        "values": {
+          "v": "v_a - v_k",
+          "i": "d1_id + d2_id + d3_id",
+          "p": "(v_a - v_k) * (d1_id + d2_id + d3_id)"
+        }
+      }
     },
     {
       "id": "dpantenna",
@@ -645,7 +758,19 @@
       "models": [
         "dio"
       ],
-      "display": "{w}x{l}"
+      "display": "{w}x{l}",
+      "op": {
+        "elements": {
+          "d1": "d.{x}.d1",
+          "d2": "d.{x}.d2",
+          "d3": "d.{x}.d3"
+        },
+        "values": {
+          "v": "v_a - v_k",
+          "i": "d1_id + d2_id + d3_id",
+          "p": "(v_a - v_k) * (d1_id + d2_id + d3_id)"
+        }
+      }
     },
     {
       "id": "npn13G2",
@@ -698,7 +823,18 @@
       "models": [
         "hbt"
       ],
-      "display": "Nx={nx}"
+      "display": "Nx={nx}",
+      "op": {
+        "element": "q.{x}.qnpn13g2",
+        "values": {
+          "ic": "abs(ic)",
+          "ib": "abs(ib)",
+          "vbe": "vbe",
+          "vce": "v_c - v_e",
+          "gm": "gm",
+          "beta": "abs(ic) / abs(ib)"
+        }
+      }
     },
     {
       "id": "npn13G2l",
@@ -759,7 +895,18 @@
       "models": [
         "hbt"
       ],
-      "display": "Nx={nx}"
+      "display": "Nx={nx}",
+      "op": {
+        "element": "q.{x}.qnpn13g2l",
+        "values": {
+          "ic": "abs(ic)",
+          "ib": "abs(ib)",
+          "vbe": "vbe",
+          "vce": "v_c - v_e",
+          "gm": "gm",
+          "beta": "abs(ic) / abs(ib)"
+        }
+      }
     },
     {
       "id": "npn13G2v",
@@ -820,7 +967,18 @@
       "models": [
         "hbt"
       ],
-      "display": "Nx={nx}"
+      "display": "Nx={nx}",
+      "op": {
+        "element": "q.{x}.qnpn13g2v",
+        "values": {
+          "ic": "abs(ic)",
+          "ib": "abs(ib)",
+          "vbe": "vbe",
+          "vce": "v_c - v_e",
+          "gm": "gm",
+          "beta": "abs(ic) / abs(ib)"
+        }
+      }
     },
     {
       "id": "pnpMPA",
@@ -876,7 +1034,18 @@
       "models": [
         "hbt"
       ],
-      "display": "{w}x{l}"
+      "display": "{w}x{l}",
+      "op": {
+        "element": "q.{x}.qpnpmpa",
+        "values": {
+          "ic": "abs(ic)",
+          "ib": "abs(ib)",
+          "vbe": "vbe",
+          "vce": "v_e - v_c",
+          "gm": "gm",
+          "beta": "abs(ic) / abs(ib)"
+        }
+      }
     }
   ],
   "simulator": {
@@ -1042,7 +1211,9 @@
       },
       "monteCarlo": {
         "varies": "process, around the typical process (the corner is not used)",
-        "lines": [".lib \"{models}/cornerMOSlv.lib\" mos_tt_stat"]
+        "lines": [
+          ".lib \"{models}/cornerMOSlv.lib\" mos_tt_stat"
+        ]
       }
     }
   },

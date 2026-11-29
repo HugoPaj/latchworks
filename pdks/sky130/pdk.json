@@ -117,7 +117,22 @@
       },
       "models": [
         "nfet_01v8"
-      ]
+      ],
+      "op": {
+        "element": "m.{x}.msky130_fd_pr__nfet_01v8",
+        "values": {
+          "id": "id",
+          "vgs": "vgs",
+          "vds": "vds",
+          "vth": "vth",
+          "vov": "vgs - vth",
+          "vdsat": "vdsat",
+          "gm": "gm",
+          "gds": "gds",
+          "gmb": "gmbs",
+          "gm_id": "gm / id"
+        }
+      }
     },
     {
       "id": "pfet_01v8",
@@ -186,7 +201,22 @@
       },
       "models": [
         "pfet_01v8"
-      ]
+      ],
+      "op": {
+        "element": "m.{x}.msky130_fd_pr__pfet_01v8",
+        "values": {
+          "id": "id",
+          "vgs": "vgs",
+          "vds": "vds",
+          "vth": "vth",
+          "vov": "vgs - vth",
+          "vdsat": "vdsat",
+          "gm": "gm",
+          "gds": "gds",
+          "gmb": "gmbs",
+          "gm_id": "gm / id"
+        }
+      }
     },
     {
       "id": "nfet_01v8_lvt",
@@ -255,7 +285,22 @@
       },
       "models": [
         "nfet_01v8_lvt"
-      ]
+      ],
+      "op": {
+        "element": "m.{x}.msky130_fd_pr__nfet_01v8_lvt",
+        "values": {
+          "id": "id",
+          "vgs": "vgs",
+          "vds": "vds",
+          "vth": "vth",
+          "vov": "vgs - vth",
+          "vdsat": "vdsat",
+          "gm": "gm",
+          "gds": "gds",
+          "gmb": "gmbs",
+          "gm_id": "gm / id"
+        }
+      }
     },
     {
       "id": "pfet_01v8_lvt",
@@ -324,7 +369,22 @@
       },
       "models": [
         "pfet_01v8_lvt"
-      ]
+      ],
+      "op": {
+        "element": "m.{x}.msky130_fd_pr__pfet_01v8_lvt",
+        "values": {
+          "id": "id",
+          "vgs": "vgs",
+          "vds": "vds",
+          "vth": "vth",
+          "vov": "vgs - vth",
+          "vdsat": "vdsat",
+          "gm": "gm",
+          "gds": "gds",
+          "gmb": "gmbs",
+          "gm_id": "gm / id"
+        }
+      }
     },
     {
       "id": "pfet_01v8_hvt",
@@ -393,7 +453,22 @@
       },
       "models": [
         "pfet_01v8_hvt"
-      ]
+      ],
+      "op": {
+        "element": "m.{x}.msky130_fd_pr__pfet_01v8_hvt",
+        "values": {
+          "id": "id",
+          "vgs": "vgs",
+          "vds": "vds",
+          "vth": "vth",
+          "vov": "vgs - vth",
+          "vdsat": "vdsat",
+          "gm": "gm",
+          "gds": "gds",
+          "gmb": "gmbs",
+          "gm_id": "gm / id"
+        }
+      }
     },
     {
       "id": "nfet_g5v0d10v5",
@@ -462,7 +537,22 @@
       },
       "models": [
         "nfet_g5v0d10v5"
-      ]
+      ],
+      "op": {
+        "element": "m.{x}.msky130_fd_pr__nfet_g5v0d10v5",
+        "values": {
+          "id": "id",
+          "vgs": "vgs",
+          "vds": "vds",
+          "vth": "vth",
+          "vov": "vgs - vth",
+          "vdsat": "vdsat",
+          "gm": "gm",
+          "gds": "gds",
+          "gmb": "gmbs",
+          "gm_id": "gm / id"
+        }
+      }
     },
     {
       "id": "pfet_g5v0d10v5",
@@ -531,7 +621,22 @@
       },
       "models": [
         "pfet_g5v0d10v5"
-      ]
+      ],
+      "op": {
+        "element": "m.{x}.msky130_fd_pr__pfet_g5v0d10v5",
+        "values": {
+          "id": "id",
+          "vgs": "vgs",
+          "vds": "vds",
+          "vth": "vth",
+          "vov": "vgs - vth",
+          "vdsat": "vdsat",
+          "gm": "gm",
+          "gds": "gds",
+          "gmb": "gmbs",
+          "gm_id": "gm / id"
+        }
+      }
     },
     {
       "id": "nfet_03v3_nvt",
@@ -597,7 +702,22 @@
       },
       "models": [
         "nfet_03v3_nvt"
-      ]
+      ],
+      "op": {
+        "element": "m.{x}.msky130_fd_pr__nfet_03v3_nvt",
+        "values": {
+          "id": "id",
+          "vgs": "vgs",
+          "vds": "vds",
+          "vth": "vth",
+          "vov": "vgs - vth",
+          "vdsat": "vdsat",
+          "gm": "gm",
+          "gds": "gds",
+          "gmb": "gmbs",
+          "gm_id": "gm / id"
+        }
+      }
     },
     {
       "id": "nfet_05v0_nvt",
@@ -665,7 +785,22 @@
       },
       "models": [
         "nfet_05v0_nvt"
-      ]
+      ],
+      "op": {
+        "element": "m.{x}.msky130_fd_pr__nfet_05v0_nvt",
+        "values": {
+          "id": "id",
+          "vgs": "vgs",
+          "vds": "vds",
+          "vth": "vth",
+          "vov": "vgs - vth",
+          "vdsat": "vdsat",
+          "gm": "gm",
+          "gds": "gds",
+          "gmb": "gmbs",
+          "gm_id": "gm / id"
+        }
+      }
     },
     {
       "id": "res_high_po",
@@ -725,7 +860,19 @@
       "models": [
         "nonfet"
       ],
-      "display": "{w}/{l}"
+      "display": "{w}/{l}",
+      "op": {
+        "terminals": {
+          "p": "r0",
+          "n": "r1"
+        },
+        "values": {
+          "v": "v_p - v_n",
+          "i": "i_p",
+          "p": "(v_p - v_n) * i_p",
+          "r": "(v_p - v_n) / i_p"
+        }
+      }
     },
     {
       "id": "res_xhigh_po",
@@ -785,7 +932,19 @@
       "models": [
         "nonfet"
       ],
-      "display": "{w}/{l}"
+      "display": "{w}/{l}",
+      "op": {
+        "terminals": {
+          "p": "r0",
+          "n": "r1"
+        },
+        "values": {
+          "v": "v_p - v_n",
+          "i": "i_p",
+          "p": "(v_p - v_n) * i_p",
+          "r": "(v_p - v_n) / i_p"
+        }
+      }
     },
     {
       "id": "res_generic_po",
@@ -837,7 +996,16 @@
       "models": [
         "nonfet"
       ],
-      "display": "{w}/{l}"
+      "display": "{w}/{l}",
+      "op": {
+        "element": "{element}",
+        "values": {
+          "v": "v_p - v_n",
+          "i": "i",
+          "p": "(v_p - v_n) * i",
+          "r": "(v_p - v_n) / i"
+        }
+      }
     },
     {
       "id": "res_generic_nd",
@@ -893,7 +1061,19 @@
       "models": [
         "nonfet"
       ],
-      "display": "{w}/{l}"
+      "display": "{w}/{l}",
+      "op": {
+        "terminals": {
+          "p": "t1",
+          "n": "t2"
+        },
+        "values": {
+          "v": "v_p - v_n",
+          "i": "i_p",
+          "p": "(v_p - v_n) * i_p",
+          "r": "(v_p - v_n) / i_p"
+        }
+      }
     },
     {
       "id": "res_generic_pd",
@@ -949,7 +1129,19 @@
       "models": [
         "nonfet"
       ],
-      "display": "{w}/{l}"
+      "display": "{w}/{l}",
+      "op": {
+        "terminals": {
+          "p": "t1",
+          "n": "t2"
+        },
+        "values": {
+          "v": "v_p - v_n",
+          "i": "i_p",
+          "p": "(v_p - v_n) * i_p",
+          "r": "(v_p - v_n) / i_p"
+        }
+      }
     },
     {
       "id": "cap_mim_m3_1",
@@ -1001,7 +1193,12 @@
       "models": [
         "nonfet"
       ],
-      "display": "{w}x{l}"
+      "display": "{w}x{l}",
+      "op": {
+        "values": {
+          "v": "v_p - v_n"
+        }
+      }
     },
     {
       "id": "cap_mim_m3_2",
@@ -1053,7 +1250,12 @@
       "models": [
         "nonfet"
       ],
-      "display": "{w}x{l}"
+      "display": "{w}x{l}",
+      "op": {
+        "values": {
+          "v": "v_p - v_n"
+        }
+      }
     },
     {
       "id": "cap_var_lvt",
@@ -1109,7 +1311,12 @@
       "models": [
         "nonfet"
       ],
-      "display": "{w}x{l}"
+      "display": "{w}x{l}",
+      "op": {
+        "values": {
+          "v": "v_p - v_n"
+        }
+      }
     },
     {
       "id": "cap_var_hvt",
@@ -1165,7 +1372,12 @@
       "models": [
         "nonfet"
       ],
-      "display": "{w}x{l}"
+      "display": "{w}x{l}",
+      "op": {
+        "values": {
+          "v": "v_p - v_n"
+        }
+      }
     },
     {
       "id": "diode_pw2nd_05v5",
@@ -1217,7 +1429,16 @@
       "models": [
         "nonfet"
       ],
-      "display": "{w}x{l}"
+      "display": "{w}x{l}",
+      "op": {
+        "element": "{element}",
+        "values": {
+          "v": "vd",
+          "i": "id",
+          "p": "vd * id",
+          "gd": "gd"
+        }
+      }
     },
     {
       "id": "diode_pd2nw_05v5",
@@ -1269,7 +1490,16 @@
       "models": [
         "nonfet"
       ],
-      "display": "{w}x{l}"
+      "display": "{w}x{l}",
+      "op": {
+        "element": "{element}",
+        "values": {
+          "v": "vd",
+          "i": "id",
+          "p": "vd * id",
+          "gd": "gd"
+        }
+      }
     },
     {
       "id": "diode_pw2nd_11v0",
@@ -1321,7 +1551,16 @@
       "models": [
         "diode_11v0"
       ],
-      "display": "{w}x{l}"
+      "display": "{w}x{l}",
+      "op": {
+        "element": "{element}",
+        "values": {
+          "v": "vd",
+          "i": "id",
+          "p": "vd * id",
+          "gd": "gd"
+        }
+      }
     },
     {
       "id": "diode_pd2nw_11v0",
@@ -1373,7 +1612,16 @@
       "models": [
         "diode_11v0"
       ],
-      "display": "{w}x{l}"
+      "display": "{w}x{l}",
+      "op": {
+        "element": "{element}",
+        "values": {
+          "v": "vd",
+          "i": "id",
+          "p": "vd * id",
+          "gd": "gd"
+        }
+      }
     },
     {
       "id": "npn_05v5_W1p00L1p00",
@@ -1417,7 +1665,18 @@
       "models": [
         "nonfet"
       ],
-      "display": "x{m}"
+      "display": "x{m}",
+      "op": {
+        "element": "q.{x}.qsky130_fd_pr__npn_05v5_w1p00l1p00",
+        "values": {
+          "ic": "abs(ic)",
+          "ib": "abs(ib)",
+          "vbe": "vbe",
+          "vce": "v_c - v_e",
+          "gm": "gm",
+          "beta": "abs(ic) / abs(ib)"
+        }
+      }
     },
     {
       "id": "npn_05v5_W1p00L2p00",
@@ -1461,7 +1720,18 @@
       "models": [
         "nonfet"
       ],
-      "display": "x{m}"
+      "display": "x{m}",
+      "op": {
+        "element": "q.{x}.qsky130_fd_pr__npn_05v5_w1p00l2p00",
+        "values": {
+          "ic": "abs(ic)",
+          "ib": "abs(ib)",
+          "vbe": "vbe",
+          "vce": "v_c - v_e",
+          "gm": "gm",
+          "beta": "abs(ic) / abs(ib)"
+        }
+      }
     },
     {
       "id": "pnp_05v5_W0p68L0p68",
@@ -1501,7 +1771,18 @@
       "models": [
         "nonfet"
       ],
-      "display": "x{m}"
+      "display": "x{m}",
+      "op": {
+        "element": "q.{x}.qsky130_fd_pr__pnp_05v5_w0p68l0p68",
+        "values": {
+          "ic": "abs(ic)",
+          "ib": "abs(ib)",
+          "vbe": "vbe",
+          "vce": "v_e - v_c",
+          "gm": "gm",
+          "beta": "abs(ic) / abs(ib)"
+        }
+      }
     },
     {
       "id": "pnp_05v5_W3p40L3p40",
@@ -1541,7 +1822,18 @@
       "models": [
         "nonfet"
       ],
-      "display": "x{m}"
+      "display": "x{m}",
+      "op": {
+        "element": "q.{x}.qsky130_fd_pr__pnp_05v5_w3p40l3p40",
+        "values": {
+          "ic": "abs(ic)",
+          "ib": "abs(ib)",
+          "vbe": "vbe",
+          "vce": "v_e - v_c",
+          "gm": "gm",
+          "beta": "abs(ic) / abs(ib)"
+        }
+      }
     }
   ],
   "simulator": {
@@ -1906,7 +2198,12 @@
       },
       "monteCarlo": {
         "varies": "device mismatch, at the selected corner",
-        "replace": [["mc_mm_switch=0", "mc_mm_switch=1"]]
+        "replace": [
+          [
+            "mc_mm_switch=0",
+            "mc_mm_switch=1"
+          ]
+        ]
       }
     }
   },
