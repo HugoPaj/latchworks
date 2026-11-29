@@ -1,39 +1,31 @@
 name: Website
 
+# The site is hosted on Vercel (https://latchworks-eda.vercel.app/), which deploys on its own.
+# This workflow only checks the pages before they go out.
+
 on:
   push:
     branches: [master]
     paths:
       - "website/**"
+      - "test/website.test.ts"
       - ".github/workflows/website.yml"
+  pull_request:
+    paths:
+      - "website/**"
+      - "test/website.test.ts"
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
-
-concurrency:
-  group: pages
-  cancel-in-progress: true
 
 jobs:
-  deploy:
-    name: Deploy to GitHub Pages
+  check:
+    name: Check the website
     runs-on: ubuntu-24.04
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: Check the website
-        run: node --test test/website.test.ts
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: website
-      - id: deployment
-        uses: actions/deploy-pages@v4
+      - run: node --test test/website.test.ts

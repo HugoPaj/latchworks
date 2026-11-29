@@ -1,7 +1,6 @@
 // The only file that talks to the backend. Inside the desktop app it calls Rust;
 // in a plain browser (development) it calls tools/dev-backend.ts over HTTP.
 
-import { requestFolder } from "./ui/folder-picker.ts";
 import { plainLauncherPath } from "./ui/agent-brief.ts";
 import type { GmidSizing, GmidTable } from "../../core/gmid.ts";
 import type { Pdk } from "../../core/pdk.ts";
@@ -317,7 +316,8 @@ function httpBackend(): Backend {
     cancel: (jobs) => call("cancel", { jobs }),
     progress: (job) => call("progress", { job }),
     defaultProjectsDir: () => call("defaultProjectsDir", {}),
-    pickFolder: (title, startAt) => requestFolder(title, startAt),
+    // Loaded on demand: the picker pulls in zustand, which the headless test runs don't install.
+    pickFolder: async (title, startAt) => (await import("./ui/folder-picker.ts")).requestFolder(title, startAt),
     readProject: (dir) => call("readProject", { dir }),
     writeProject: (dir, files) => call("writeProject", { dir, files }),
     saveFile: async (suggestedName, content) => {
