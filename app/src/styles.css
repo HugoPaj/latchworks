@@ -270,7 +270,7 @@ button.tree-row:hover, .tree-row.split:hover { background: var(--bg); }
 
 /* ---------- waveforms ---------- */
 .waves { flex: 1; display: flex; min-width: 0; }
-.wave-side { width: 364px; flex: none; padding: 8px 10px; border-right: 1px solid var(--line); overflow-y: auto; }
+.wave-side { width: max-content; min-width: 364px; max-width: 50%; flex: none; padding: 8px 10px; border-right: 1px solid var(--line); overflow-y: auto; }
 .wave-tools { display: flex; gap: 6px; margin: 4px 0 8px; }
 .wave-tools .ghost { padding: 4px 8px; font-size: 12px; }
 .seg { display: flex; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }

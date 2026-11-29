@@ -61,9 +61,11 @@ let runs = 0;
 /** Presses Simulate in the dialog and waits for the run to finish. */
 async function simulate() {
   assert.equal(await dialog.locator(".sim-problems li").count(), 0, `no problems listed: ${(await dialog.locator(".sim-problems").allTextContents()).join(" ")}`);
-  const before = await state<number>("(s) => s.sim.seconds");
+  // A finished run replaces the list of plots, so wait for a new list (two runs can take
+  // exactly the same time, so the elapsed time is not a safe signal).
+  await page.evaluate("window.__plotsBefore = window.latchworks.useApp.getState().sim.plots");
   await dialog.locator(".dialog-foot .primary").click();
-  await page.waitForFunction(`(() => { const s = window.latchworks.useApp.getState().sim; return s.status !== "running" && (s.status === "error" || s.seconds !== ${before} || ${runs} === 0); })()`, null, { timeout: 180_000 });
+  await page.waitForFunction(`(() => { const s = window.latchworks.useApp.getState().sim; return s.status !== "running" && (s.status === "error" || s.plots !== window.__plotsBefore); })()`, null, { timeout: 180_000 });
   runs++;
   const sim = await state<{ status: string; error: string | null }>("(s) => ({ status: s.sim.status, error: s.sim.error && s.sim.error.title + ' ' + s.sim.error.log })");
   assert.equal(sim.status, "done", `the run finished: ${sim.error}`);
