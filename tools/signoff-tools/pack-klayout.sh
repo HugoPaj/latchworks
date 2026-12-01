@@ -59,7 +59,8 @@ mkdir -p "$out/lib/ruby-gems"
 ruby -e '
   skip = %w[rbs typeprof debug rake test-unit minitest power_assert repl_type_completor rdoc]
   Gem::Specification.each do |s|
-    next if s.default_gem? || s.base_dir != Gem.default_dir || skip.include?(s.name)
+    # The gems that come with this Ruby (Homebrew keeps them in its Cellar, outside Gem.default_dir), none installed later.
+    next if s.default_gem? || !s.full_gem_path.start_with?(RbConfig::CONFIG["rubylibprefix"]) || skip.include?(s.name)
     s.full_require_paths.each { |d| puts d if File.directory?(d) }
   end' | tr -d '\r' | while read -r d; do
   [ "$(uname -s)" = Linux ] || d=$(cygpath -u "$d" 2>/dev/null || echo "$d")

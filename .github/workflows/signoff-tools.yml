@@ -145,10 +145,8 @@ jobs:
           RBA::Layout.new.read("smoke.gds")
           source("smoke.gds")
           hits = input(1, 0).space(0.1.um).count
-          require "set"
-          require "json"
-          require "logger"
-          require "optparse"
+          # Every library the three PDKs' decks require (grep -rh "^ *require " <tech>/), and optparse.
+          %w[time logger etc json pathname tmpdir set optparse fileutils].each { |l| require l }
           v = RBA::Application.instance.version.split(".").map(&:to_i)
           raise "version #{v}" unless v[1] > 0
           puts "space violations: #{hits}, #{$mode}"
@@ -162,6 +160,10 @@ jobs:
           rubylib=$(sed -n 's/.*"RUBYLIB": "\([^"]*\)".*/\1/p' "$dir/klayout/tool.json")
           script="$PWD/smoke.drc"
           [ "$RUNNER_OS" = Windows ] && script=$(cygpath -m "$script")
+          # The build's Ruby out of sight, as on a user's computer.
+          if [ "$RUNNER_OS" != Windows ]; then
+            for d in /usr/lib/ruby /opt/homebrew/Cellar/ruby /opt/homebrew/lib/ruby; do [ -d "$d" ] && sudo mv "$d" "$d.hidden"; done; true
+          fi
           RUBYLIB="${rubylib//\{dir\}/$k}" PATH="/usr/bin:/bin" "$dir/klayout/strmrun" -v mode=smoke "$script"
 
       - name: Archive
@@ -301,6 +303,15 @@ jobs:
       - name: Install the PDK, its decks and the packed tools
         shell: bash
         run: node tools/setup.ts --skip-engine --skip-avt --signoff-tools-from signoff-archives ${{ matrix.pdk }}
+      # A user has no Ruby: hide the runner's, so the packed KLayout finds only its own libraries.
+      - name: Hide the system Ruby
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          for d in /usr/lib/ruby /opt/homebrew/Cellar/ruby /opt/homebrew/lib/ruby /usr/local/lib/ruby; do
+            [ -d "$d" ] && sudo mv "$d" "$d.hidden" && echo "hid $d"
+          done
+          true
       # Diagnostic (temporary): what Magic extracts on Windows for a diode Netgen finds a different area on.
       - name: Extract one SKY130 diode (diagnostic)
         if: matrix.platform == 'win32-x64' && matrix.pdk == 'sky130'

@@ -25,6 +25,8 @@ function withEnv(vars: Record<string, string | undefined>, fn: () => void) {
 test("KLayout's batch arguments become strmrun's; Windows paths become Cygwin paths", () => {
   assert.deepEqual(strmrunArgs(["-b", "-r", "/t/deck.drc", "-rd", "input=x.gds", "-rd", "report=r.lyrdb"]), ["-v", "input=x.gds", "-v", "report=r.lyrdb", "/t/deck.drc"]);
   assert.deepEqual(strmrunArgs(["-b", "-r", "C:/t/sg13g2.lvs", "-rd=run_mode=deep"]), ["-v", "run_mode=deep", "C:/t/sg13g2.lvs"]);
+  // Decks glob from their own folder: the script's path has forward slashes.
+  assert.deepEqual(strmrunArgs(["-b", "-r", "C:\\t\\drc\\gf180mcu.drc"]), ["C:/t/drc/gf180mcu.drc"]);
   assert.equal(cygwinPath("C:\\Users\\a b\\tech/sky130A.magicrc"), "/cygdrive/c/Users/a b/tech/sky130A.magicrc");
   assert.equal(cygwinPath("d:/x"), "/cygdrive/d/x");
   assert.equal(cygwinPath("layout.spice inv"), "layout.spice inv");

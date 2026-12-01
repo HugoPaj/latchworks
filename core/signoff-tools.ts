@@ -79,7 +79,9 @@ export function bundledTool(name: string, root = signoffToolsDir()): ToolLaunch 
 
 /**
  * KLayout's batch arguments (`-b -r <script> -rd name=value ...`) for strmrun, which takes
- * `-v name=value ... <script>`. Anything else is passed on before the script.
+ * `-v name=value ... <script>`. Anything else is passed on before the script. The script's path
+ * is given with forward slashes: decks build glob patterns from their own folder (GF180MCU's
+ * `Dir[File.join(__dir__, ...)]`), and Ruby's glob matches nothing on a path with backslashes.
  */
 export function strmrunArgs(args: string[]): string[] {
   const vars: string[] = [];
@@ -88,7 +90,7 @@ export function strmrunArgs(args: string[]): string[] {
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === "-b" || a === "-zz" || a === "-nc" || a === "-rx") continue;
-    if (a === "-r" && i + 1 < args.length) script = args[++i];
+    if (a === "-r" && i + 1 < args.length) script = args[++i].replace(/\\/g, "/");
     else if (a === "-rd" && i + 1 < args.length) vars.push("-v", args[++i]);
     else if (a.startsWith("-rd=")) vars.push("-v", a.slice(4));
     else other.push(a);

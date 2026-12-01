@@ -83,6 +83,12 @@ git clone -q --depth 1 --branch "$MAGIC_VERSION" https://github.com/RTimothyEdwa
   [ "$os" = cygwin ] && sed -i 's/^extern char \*sbrk();$//' utils/runstats.c
   ./configure --prefix="$work/magic-install" --with-tcl="$tclconfig" --without-tk --without-x \
     --without-opengl --without-cairo --disable-readline
+  # Magic 8.3.709 turns on an experimental allocator by default (SUPPORT_DIRECT_MALLOC, "expected
+  # to uncover issues"), which drops its long-standing deferred free. With it, the Cygwin build
+  # extracts a SKY130 diode's area without one of its tiles (0.765 µm² for 1 µm²) where Linux
+  # does not: the classic allocator gives the same results on every OS.
+  perl -pi -e 's/^(FEATURE_FLAGS \+= -DSUPPORT_(DIRECT_MALLOC|REMOVE_MALLOC_LEGACY))/# $1/' defs.mak
+  if grep -q '^FEATURE_FLAGS += -DSUPPORT' defs.mak; then echo "SUPPORT_* allocator flags still set in defs.mak" >&2; exit 1; fi
   make -j"$jobs" || make
   make install
 )
