@@ -192,6 +192,8 @@ jobs:
           t=$(mktemp -d)
           cd "$t"
           exe=; [ "$RUNNER_OS" = Windows ] && exe=.exe
+          # macOS has no `timeout`: perl's alarm does the same.
+          timeout() { local s=$1; shift; perl -e 'alarm shift; exec @ARGV' "$s" "$@"; }
           printf 'box 0 0 10 10\nputs "MAGIC-SMOKE-OK"\nquit -noprompt\n' > m.tcl
           CAD_ROOT="$root/magic" TCL_LIBRARY="$root/tcl/lib/tcl8.6" PATH="$root/tcl/bin:$PATH" \
             timeout 120 "$root/magic/magic/tcl/magicdnull$exe" -nowrapper -dnull -noconsole m.tcl | tee m.log
