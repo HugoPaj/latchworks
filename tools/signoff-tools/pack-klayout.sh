@@ -103,6 +103,23 @@ case "$(uname -s)" in
     ;;
 esac
 
+# Loaded by strmrun before each script (patched in by signoff-tools.yml): what klayout -b
+# offers and strmrun has not, as far as the decks use it.
+cat > "$out/lib/klayout_batch_prelude.rb" <<EOF
+module RBA
+  unless const_defined?(:Application)
+    # The application object of klayout -b, as far as decks ask for it: no window, no events.
+    class Application
+      def self.instance; @instance ||= new; end
+      def version; "KLayout $KLAYOUT_VERSION"; end
+      def process_events; end
+      def main_window; nil; end
+      def is_editable?; false; end
+      def get_config(_name); nil; end
+    end
+  end
+end
+EOF
 cat > "$out/tool.json" <<EOF
 {
   "tool": "klayout",
@@ -110,7 +127,7 @@ cat > "$out/tool.json" <<EOF
   "program": "strmrun$exe",
   "args": [],
   "argStyle": "strmrun",
-  "env": { "RUBYLIB": "{dir}/lib/ruby$sep{dir}/$arch$sep{dir}/lib/ruby-gems" },
+  "env": { "RUBYLIB": "{dir}/lib$sep{dir}/lib/ruby$sep{dir}/$arch$sep{dir}/lib/ruby-gems" },
   "ruby": "$rubyver"
 }
 EOF

@@ -92,7 +92,7 @@ jobs:
           path: |
             out
             klayout-src/LICENSE
-          key: klayout-${{ env.KLAYOUT_VERSION }}-${{ matrix.platform }}-build2
+          key: klayout-${{ env.KLAYOUT_VERSION }}-${{ matrix.platform }}-build3
 
       - name: Get the KLayout source
         if: steps.cache.outputs.cache-hit != 'true'
@@ -103,10 +103,11 @@ jobs:
           # them whenever Qt is off.
           perl -0pi -e 's/!equals\(HAVE_PYTHON, "0"\) \{/PYTHON = python3\n  !equals(HAVE_QT, "1") {/' klayout-src/src/klayout.pri
           grep -n 'PYTHON = python3' klayout-src/src/klayout.pri
-          # Decks ask RBA::Application for KLayout's version (GF180MCU's DRC), which the batch
-          # runner has not got: give it one that answers as klayout -b does.
-          perl -0pi -e 's/(  std::string script = tl::absolute_file_path \(data.script\);)/  ruby.eval_string ("module RBA; unless const_defined?(:Application); class Application; def self.instance; \@instance ||= new; end; def version; \x27KLayout $ENV{KLAYOUT_VERSION}\x27; end; def is_editable?; false; end; end; end; end");\n\n$1/' klayout-src/src/buddies/src/bd/strmrun.cc
-          grep -n 'class Application' klayout-src/src/buddies/src/bd/strmrun.cc
+          # Before the script, the batch runner loads klayout_batch_prelude.rb from RUBYLIB when
+          # there is one: the pack's stands in for what klayout -b has and strmrun has not
+          # (RBA::Application, which GF180MCU's DRC asks for the version).
+          perl -0pi -e 's/(  std::string script = tl::absolute_file_path \(data.script\);)/  ruby.eval_string ("begin; require \x27klayout_batch_prelude\x27; rescue LoadError; end");\n\n$1/' klayout-src/src/buddies/src/bd/strmrun.cc
+          grep -n 'klayout_batch_prelude' klayout-src/src/buddies/src/bd/strmrun.cc
 
       - name: Build
         if: steps.cache.outputs.cache-hit != 'true'
@@ -126,7 +127,7 @@ jobs:
           path: |
             out
             klayout-src/LICENSE
-          key: klayout-${{ env.KLAYOUT_VERSION }}-${{ matrix.platform }}-build2
+          key: klayout-${{ env.KLAYOUT_VERSION }}-${{ matrix.platform }}-build3
 
       - name: Pack with Ruby and the libraries it needs
         run: KLAYOUT_SRC="$PWD/klayout-src" bash tools/signoff-tools/pack-klayout.sh out pack
@@ -141,6 +142,7 @@ jobs:
           top.shapes(l1).insert(RBA::Box.new(150, 0, 250, 1000))
           # Through a GDS file, as the decks get their input (needs the stream plug-ins).
           ly.write("smoke.gds")
+          RBA::Layout.new.read("smoke.gds")
           source("smoke.gds")
           hits = input(1, 0).space(0.1.um).count
           require "set"
