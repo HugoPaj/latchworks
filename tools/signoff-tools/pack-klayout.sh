@@ -65,7 +65,9 @@ ruby -e '
   end' | tr -d '\r' | while read -r d; do
   [ "$(uname -s)" = Linux ] || d=$(cygpath -u "$d" 2>/dev/null || echo "$d")
   echo "bundled gem library: $d"
-  cp -R "$d/." "$out/lib/ruby-gems/"
+  # Homebrew installs them read-only, and gems share file names (gem.build_complete).
+  cp -Rf "$d/." "$out/lib/ruby-gems/"
+  chmod -R u+w "$out/lib/ruby-gems"
 done
 # Debug symbols are not shipped; copied files may be read-only (relocation writes them).
 find "$out" -name '*.dSYM' -prune -exec rm -rf {} +
