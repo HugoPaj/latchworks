@@ -79,7 +79,6 @@
   <main id="main">
     <!-- ================= HERO ================= -->
     <section class="hero" aria-labelledby="hero-title">
-      <div class="hero-grid" aria-hidden="true"></div>
       <div class="container hero-inner">
         <div class="hero-float" aria-hidden="true">
           <span class="mark m1"><span class="mark-card"><svg><use href="#i-skywater"/></svg></span></span>
@@ -139,26 +138,28 @@
     <section class="sec" aria-labelledby="s2-title">
       <div class="container split">
         <div class="split-visual" aria-hidden="true">
-          <div class="panel">
-            <div class="panel-head">
-              <svg><use href="#i-wave"/></svg>
-              <span>Two-stage amplifier</span>
-              <span class="status bad">3 of 4 pass</span>
-            </div>
-            <div class="panel-meta"><span>SKY130</span><span>hot · cold · every supply</span><span>1.2 s</span></div>
-            <ul class="rows specs">
-              <li><span>Strong enough</span><span class="v">71.8 dB</span><i class="dot ok"></i></li>
-              <li><span>Fast enough</span><span class="v">13.4 MHz</span><i class="dot ok"></i></li>
-              <li><span>Stays stable</span><span class="v">63°</span><i class="dot ok"></i></li>
-              <li class="fail"><span>Accurate enough</span><span class="v">4.7 mV <em>/ 3 mV</em></span><i class="dot bad"></i></li>
-            </ul>
-            <div class="panel-actions">
-              <span class="chip-btn">View graphs</span>
-              <span class="chip-btn chip-btn-ai"><svg><use href="#i-claude"/></svg>Fix with AI</span>
+          <div class="tile" data-in="0">
+            <div class="tile-stack">
+              <div class="tile-card">
+                <div class="tile-top"><span class="tile-dot"></span><b>Typical chip</b><span class="m">27 °C · 1.8 V</span></div>
+                <div class="tile-wave">
+                  <svg viewBox="0 0 300 120" preserveAspectRatio="none" aria-hidden="true">
+                    <defs>
+                      <linearGradient id="wave-ink" x1="0" x2="1"><stop offset="0" stop-color="#5b7cf0"/><stop offset="0.55" stop-color="#8b6cf0"/><stop offset="1" stop-color="#d77fb3"/></linearGradient>
+                      <linearGradient id="wave-fade" x1="0" x2="1"><stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset="0.08" stop-color="#fff"/><stop offset="0.92" stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
+                      <mask id="wave-mask"><rect width="300" height="120" fill="url(#wave-fade)"/></mask>
+                    </defs>
+                    <g mask="url(#wave-mask)">
+                      <path class="band" d="M0.0 53.6L2.5 48.6L5.0 43.8L7.5 38.7L10.0 33.6L12.5 29.0L15.0 25.1L17.5 21.9L20.0 19.4L22.5 17.8L25.0 16.1L27.5 14.6L30.0 14.0L32.5 14.4L35.0 15.6L37.5 17.8L40.0 20.9L42.5 24.7L45.0 29.3L47.5 34.5L50.0 40.2L52.5 46.3L55.0 52.7L57.5 59.2L60.0 65.8L62.5 72.2L65.0 78.4L67.5 83.1L70.0 87.3L72.5 91.0L75.0 94.1L77.5 95.8L80.0 96.0L82.5 95.4L85.0 94.1L87.5 92.2L90.0 89.5L92.5 86.3L95.0 82.5L97.5 78.3L100.0 73.7L102.5 68.9L105.0 63.8L107.5 58.7L110.0 53.6L112.5 48.6L115.0 43.8L117.5 38.7L120.0 33.6L122.5 29.0L125.0 25.1L127.5 21.9L130.0 19.4L132.5 17.8L135.0 16.1L137.5 14.6L140.0 14.0L142.5 14.4L145.0 15.6L147.5 17.8L150.0 20.9L152.5 24.7L155.0 29.3L157.5 34.5L160.0 40.2L162.5 46.3L165.0 52.7L167.5 59.2L170.0 65.8L172.5 72.2L175.0 78.4L177.5 83.1L180.0 87.3L182.5 91.0L185.0 94.1L187.5 95.8L190.0 96.0L192.5 95.4L195.0 94.1L197.5 92.2L200.0 89.5L202.5 86.3L205.0 82.5L207.5 78.3L210.0 73.7L212.5 68.9L215.0 63.8L217.5 58.7L220.0 53.6L222.5 48.6L225.0 43.8L227.5 38.7L230.0 33.6L232.5 29.0L235.0 25.1L237.5 21.9L240.0 19.4L242.5 17.8L245.0 16.1L247.5 14.6L250.0 14.0L252.5 14.4L255.0 15.6L257.5 17.8L260.0 20.9L262.5 24.7L265.0 29.3L267.5 34.5L270.0 40.2L272.5 46.3L275.0 52.7L277.5 59.2L280.0 65.8L282.5 72.2L285.0 78.4L287.5 83.1L290.0 87.3L292.5 91.0L295.0 94.1L297.5 95.8L300.0 96.0L300.0 103.9L297.5 102.2L295.0 100.6L292.5 98.1L290.0 94.9L287.5 91.0L285.0 86.4L282.5 81.3L280.0 76.2L277.5 71.4L275.0 66.4L272.5 61.3L270.0 56.2L267.5 51.1L265.0 46.3L262.5 41.7L260.0 37.5L257.5 33.7L255.0 30.5L252.5 27.8L250.0 25.9L247.5 24.6L245.0 24.0L242.5 24.2L240.0 25.9L237.5 29.0L235.0 32.7L232.5 36.9L230.0 41.6L227.5 47.8L225.0 54.2L222.5 60.8L220.0 67.3L217.5 73.7L215.0 79.8L212.5 85.5L210.0 90.7L207.5 95.3L205.0 99.1L202.5 102.2L200.0 104.4L197.5 105.6L195.0 106.0L192.5 105.4L190.0 103.9L187.5 102.2L185.0 100.6L182.5 98.1L180.0 94.9L177.5 91.0L175.0 86.4L172.5 81.3L170.0 76.2L167.5 71.4L165.0 66.4L162.5 61.3L160.0 56.2L157.5 51.1L155.0 46.3L152.5 41.7L150.0 37.5L147.5 33.7L145.0 30.5L142.5 27.8L140.0 25.9L137.5 24.6L135.0 24.0L132.5 24.2L130.0 25.9L127.5 29.0L125.0 32.7L122.5 36.9L120.0 41.6L117.5 47.8L115.0 54.2L112.5 60.8L110.0 67.3L107.5 73.7L105.0 79.8L102.5 85.5L100.0 90.7L97.5 95.3L95.0 99.1L92.5 102.2L90.0 104.4L87.5 105.6L85.0 106.0L82.5 105.4L80.0 103.9L77.5 102.2L75.0 100.6L72.5 98.1L70.0 94.9L67.5 91.0L65.0 86.4L62.5 81.3L60.0 76.2L57.5 71.4L55.0 66.4L52.5 61.3L50.0 56.2L47.5 51.1L45.0 46.3L42.5 41.7L40.0 37.5L37.5 33.7L35.0 30.5L32.5 27.8L30.0 25.9L27.5 24.6L25.0 24.0L22.5 24.2L20.0 25.9L17.5 29.0L15.0 32.7L12.5 36.9L10.0 41.6L7.5 47.8L5.0 54.2L2.5 60.8L0.0 67.3Z"/>
+                      <path class="tt" pathLength="1" d="M0.0 60.0L2.5 54.2L5.0 48.4L7.5 43.0L10.0 37.8L12.5 33.2L15.0 29.0L17.5 25.5L20.0 22.7L22.5 20.7L25.0 19.4L27.5 19.0L30.0 19.4L32.5 20.7L35.0 22.7L37.5 25.5L40.0 29.0L42.5 33.2L45.0 37.8L47.5 43.0L50.0 48.4L52.5 54.2L55.0 60.0L57.5 65.8L60.0 71.6L62.5 77.0L65.0 82.2L67.5 86.8L70.0 91.0L72.5 94.5L75.0 97.3L77.5 99.3L80.0 100.6L82.5 101.0L85.0 100.6L87.5 99.3L90.0 97.3L92.5 94.5L95.0 91.0L97.5 86.8L100.0 82.2L102.5 77.0L105.0 71.6L107.5 65.8L110.0 60.0L112.5 54.2L115.0 48.4L117.5 43.0L120.0 37.8L122.5 33.2L125.0 29.0L127.5 25.5L130.0 22.7L132.5 20.7L135.0 19.4L137.5 19.0L140.0 19.4L142.5 20.7L145.0 22.7L147.5 25.5L150.0 29.0L152.5 33.2L155.0 37.8L157.5 43.0L160.0 48.4L162.5 54.2L165.0 60.0L167.5 65.8L170.0 71.6L172.5 77.0L175.0 82.2L177.5 86.8L180.0 91.0L182.5 94.5L185.0 97.3L187.5 99.3L190.0 100.6L192.5 101.0L195.0 100.6L197.5 99.3L200.0 97.3L202.5 94.5L205.0 91.0L207.5 86.8L210.0 82.2L212.5 77.0L215.0 71.6L217.5 65.8L220.0 60.0L222.5 54.2L225.0 48.4L227.5 43.0L230.0 37.8L232.5 33.2L235.0 29.0L237.5 25.5L240.0 22.7L242.5 20.7L245.0 19.4L247.5 19.0L250.0 19.4L252.5 20.7L255.0 22.7L257.5 25.5L260.0 29.0L262.5 33.2L265.0 37.8L267.5 43.0L270.0 48.4L272.5 54.2L275.0 60.0L277.5 65.8L280.0 71.6L282.5 77.0L285.0 82.2L287.5 86.8L290.0 91.0L292.5 94.5L295.0 97.3L297.5 99.3L300.0 100.6"/>
+                    </g>
+                  </svg>
+                  <span class="tile-play" aria-hidden="true"><svg><use href="#i-play"/></svg></span>
+                </div>
+              </div>
+              <ul class="tile-rows"><li style="--i:0"><span>Slow chip, hot</span><span class="m">125 °C</span><i><svg viewBox="0 0 10 10"><path d="M2 5.2l2 2 4-4.4"/></svg></i></li><li style="--i:1"><span>Fast chip, cold</span><span class="m">−40 °C</span><i><svg viewBox="0 0 10 10"><path d="M2 5.2l2 2 4-4.4"/></svg></i></li><li style="--i:2"><span>Low supply</span><span class="m">1.62 V</span><i><svg viewBox="0 0 10 10"><path d="M2 5.2l2 2 4-4.4"/></svg></i></li><li class="more" style="--i:3"><span class="plus"><svg viewBox="0 0 10 10"><path d="M5 1.5v7M1.5 5h7"/></svg></span><span>12 more conditions</span><span class="m">all pass</span></li></ul>
             </div>
           </div>
-          <div class="connector"><i></i><span></span><i></i></div>
-          <div class="action"><span><svg><use href="#i-play"/></svg>Simulate</span></div>
         </div>
         <div class="split-copy">
           <h2 id="s2-title">One button to see how your circuit behaves.</h2>
@@ -177,22 +178,10 @@
     <section class="sec" aria-labelledby="s3-title">
       <div class="container split reverse">
         <div class="split-visual" aria-hidden="true">
-          <div class="panel">
-            <div class="panel-head">
-              <svg><use href="#i-box"/></svg>
-              <span>Ready to manufacture</span>
-              <span class="status">All checks pass</span>
-            </div>
-            <div class="panel-meta"><span>my-chip.zip</span><span>for Tiny Tapeout</span></div>
-            <ul class="rows">
-              <li><span>Follows the factory rules</span><span class="r pass">✓</span></li>
-              <li><span>Layout matches the drawing</span><span class="r pass">✓</span></li>
-              <li><span>Goals still pass after layout</span><span class="r pass">✓</span></li>
-              <li><span>Datasheet</span><span class="r pass">✓</span></li>
-            </ul>
-            <div class="panel-actions">
-              <span class="chip-btn">Open layout</span>
-              <span class="chip-btn"><svg><use href="#i-box"/></svg>Export package</span>
+          <div class="tile tile-warm" data-in="0">
+            <div class="tile-stack">
+              <div class="tile-card tile-chip"><svg class="lay" viewBox="0 0 13000 7800" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><g class="l" style="--i:0" fill="#8fd19c" fill-opacity="0.9"><rect x="1920" y="4290" width="8860" height="2000"/><rect x="11770" y="5080" width="360" height="420"/></g><g class="l" style="--i:1" fill="#ec6461" fill-opacity="0.88"><rect x="2460" y="3660" width="500" height="2810"/><rect x="3500" y="3660" width="500" height="2810"/><rect x="4540" y="3660" width="500" height="2810"/><rect x="5580" y="3660" width="500" height="2810"/><rect x="6620" y="3660" width="500" height="2810"/><rect x="7660" y="3660" width="500" height="2810"/><rect x="8700" y="3660" width="500" height="2810"/><rect x="9740" y="3660" width="500" height="2810"/><rect x="1560" y="3660" width="8680" height="360"/></g><g class="l" style="--i:2" fill="#1f2433" fill-opacity="0.9"><rect x="2105" y="5925" width="170" height="170"/><rect x="2105" y="5565" width="170" height="170"/><rect x="2105" y="5205" width="170" height="170"/><rect x="2105" y="4845" width="170" height="170"/><rect x="2105" y="4485" width="170" height="170"/><rect x="3145" y="5925" width="170" height="170"/><rect x="3145" y="5565" width="170" height="170"/><rect x="3145" y="5205" width="170" height="170"/><rect x="3145" y="4845" width="170" height="170"/><rect x="3145" y="4485" width="170" height="170"/><rect x="4185" y="5925" width="170" height="170"/><rect x="4185" y="5565" width="170" height="170"/><rect x="4185" y="5205" width="170" height="170"/><rect x="4185" y="4845" width="170" height="170"/><rect x="4185" y="4485" width="170" height="170"/><rect x="5225" y="5925" width="170" height="170"/><rect x="5225" y="5565" width="170" height="170"/><rect x="5225" y="5205" width="170" height="170"/><rect x="5225" y="4845" width="170" height="170"/><rect x="5225" y="4485" width="170" height="170"/><rect x="6265" y="5925" width="170" height="170"/><rect x="6265" y="5565" width="170" height="170"/><rect x="6265" y="5205" width="170" height="170"/><rect x="6265" y="4845" width="170" height="170"/><rect x="6265" y="4485" width="170" height="170"/><rect x="7305" y="5925" width="170" height="170"/><rect x="7305" y="5565" width="170" height="170"/><rect x="7305" y="5205" width="170" height="170"/><rect x="7305" y="4845" width="170" height="170"/><rect x="7305" y="4485" width="170" height="170"/><rect x="8345" y="5925" width="170" height="170"/><rect x="8345" y="5565" width="170" height="170"/><rect x="8345" y="5205" width="170" height="170"/><rect x="8345" y="4845" width="170" height="170"/><rect x="8345" y="4485" width="170" height="170"/><rect x="9385" y="5925" width="170" height="170"/><rect x="9385" y="5565" width="170" height="170"/><rect x="9385" y="5205" width="170" height="170"/><rect x="9385" y="4845" width="170" height="170"/><rect x="9385" y="4485" width="170" height="170"/><rect x="10425" y="5925" width="170" height="170"/><rect x="10425" y="5565" width="170" height="170"/><rect x="10425" y="5205" width="170" height="170"/><rect x="10425" y="4845" width="170" height="170"/><rect x="10425" y="4485" width="170" height="170"/><rect x="1655" y="3755" width="170" height="170"/><rect x="11865" y="5205" width="170" height="170"/></g><g class="l" style="--i:2" fill="#5b82f0" fill-opacity="0.42" stroke="#3f67e0" stroke-width="26"><rect x="2010" y="4290" width="360" height="2630"/><rect x="3050" y="4290" width="360" height="2000"/><rect x="4090" y="4290" width="360" height="2630"/><rect x="5130" y="4290" width="360" height="2000"/><rect x="6170" y="4290" width="360" height="2630"/><rect x="7210" y="4290" width="360" height="2000"/><rect x="8250" y="4290" width="360" height="2630"/><rect x="9290" y="4290" width="360" height="2000"/><rect x="10330" y="4290" width="360" height="2630"/><rect x="1560" y="3660" width="360" height="360"/><rect x="1560" y="3660" width="360" height="360"/><rect x="840" y="6560" width="9850" height="360"/><rect x="840" y="6560" width="360" height="360"/><rect x="11770" y="5110" width="360" height="360"/><rect x="11770" y="5110" width="360" height="360"/></g><g class="l" style="--i:3" fill="#1f2433" fill-opacity="0.85"><rect x="3145" y="5205" width="170" height="170"/><rect x="5225" y="5205" width="170" height="170"/><rect x="7305" y="5205" width="170" height="170"/><rect x="9385" y="5205" width="170" height="170"/><rect x="1655" y="3755" width="170" height="170"/><rect x="935" y="6655" width="170" height="170"/><rect x="11865" y="5205" width="170" height="170"/></g><g class="l" style="--i:3" fill="#a57ae8" fill-opacity="0.42" stroke="#8b5cdb" stroke-width="26"><rect x="1560" y="3660" width="360" height="360"/><rect x="840" y="6560" width="360" height="360"/><rect x="3050" y="5110" width="8360" height="360"/><rect x="11770" y="5110" width="360" height="360"/><rect x="1560" y="3300" width="360" height="720"/><rect x="840" y="3300" width="360" height="3620"/><rect x="11050" y="3300" width="360" height="2170"/><rect x="11770" y="3300" width="360" height="2170"/><rect x="11050" y="690" width="360" height="2610"/><rect x="840" y="2580" width="360" height="720"/><rect x="11770" y="2580" width="360" height="720"/><rect x="1560" y="60" width="360" height="3240"/></g><g class="l" style="--i:3" fill="#1f2433" fill-opacity="0.85"><rect x="11155" y="795" width="150" height="150"/><rect x="945" y="2685" width="150" height="150"/><rect x="11875" y="2685" width="150" height="150"/><rect x="1665" y="165" width="150" height="150"/></g><g class="l" style="--i:3" fill="#38b3ae" fill-opacity="0.42" stroke="#24918c" stroke-width="26"><rect x="-200" y="690" width="11610" height="360"/><rect x="-200" y="2580" width="12330" height="360"/><rect x="-200" y="60" width="2120" height="360"/></g></svg></div>
+              <div class="tile-pill"><span class="tile-dot"></span><b>my-chip.zip</b><span class="m">Ready to order</span><span class="tile-go"><svg viewBox="0 0 16 16"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5"/></svg></span></div>
             </div>
           </div>
         </div>
@@ -211,43 +200,52 @@
 
     <!-- ================= AI + TOGETHER ================= -->
     <section class="sec" id="ai" aria-labelledby="s4-title">
-      <div class="container">
-        <div class="sec-head center">
-          <h2 id="s4-title">Design with an AI,<br>side by side.</h2>
-        </div>
-        <div class="open-grid">
-          <div class="term" aria-hidden="true">
-            <div class="term-bar"><i></i><i></i><i></i><span>my-chip · live session</span></div>
-            <div class="term-body">
-              <div><span class="t-p">›</span><span class="t-c">Add a part and connect it to the input</span></div>
-              <div class="t-o"><span class="t-ok">✓</span> Done, the drawing is updated</div>
-              <div><span class="t-p">›</span><span class="t-c">Test it in every condition</span></div>
-              <div class="t-o"><span class="t-ok">✓</span> 11 of 12 goals pass</div>
-              <div><span class="t-p">›</span><span class="t-c">Tune it until everything passes</span></div>
-              <div class="t-o"><span class="t-ok">✓</span> 12 of 12 goals pass · <span class="t-l">see what changed</span></div>
-              <div><span class="t-p">›</span><span class="cursor-blink"></span></div>
+      <div class="container split">
+        <div class="split-visual" aria-hidden="true">
+          <div class="tile tile-mint">
+            <div class="tile-stack">
+              <div class="tile-card tile-live"><svg class="live" viewBox="-4 0 424 220">
+                  <g class="w">
+                    <path d="M70 30H290"/><path d="M150 30L150 44L157 48L143 54L157 60L143 66L157 72L150 76L150 108"/>
+                    <path d="M150 100V118H140M150 160V142H140M150 160V190M70 190H290"/><path class="b" d="M140 114V146"/><path class="b" d="M133 117V143"/><path d="M40 130H133"/>
+                    <path d="M150 100H260V138"/><path class="b" d="M248 138H272M248 146H272"/><path d="M260 146V190"/>
+                    <circle class="j" cx="150" cy="100" r="2.6"/><circle class="j" cx="260" cy="100" r="2.6"/>
+                    <circle class="port" cx="36" cy="130" r="3.5"/>
+                  </g>
+                  <g class="t"><text x="34" y="122" text-anchor="end">in</text><text x="164" y="62">R1</text><text x="158" y="134">M1</text><text x="80" y="24">VDD</text><text x="80" y="205">GND</text><text x="246" y="132" class="nm" text-anchor="end">C1</text>
+                    <text x="182" y="62" data-off="2700-20800">10k</text><text class="new" x="182" y="62" data-on="2700-20800">12k</text>
+                    <text x="246" y="146" text-anchor="end" data-off="9700-20800">2 pF</text><text class="new" x="246" y="146" text-anchor="end" data-on="9700-20800">1.5 pF</text></g>
+                  <path class="nw" pathLength="1" d="M260 100H326"/>
+                  <g class="fx" data-on="6000-20800"><circle class="np" cx="330" cy="100" r="3.5"/><text class="t2" x="330" y="90" text-anchor="middle">out</text></g>
+                  <g class="w fx" data-on="13600-20800"><path d="M290 190H310"/><circle class="j" cx="310" cy="100" r="2.6"/><circle class="j" cx="290" cy="190" r="2.6"/></g>
+                  <g class="w r2" data-on="11400-20800"><path d="M0 0V30L7 34L-7 40L7 46L-7 52L7 58L0 62V90"/><text class="t2" x="11" y="44">R2</text><text class="t2" x="11" y="56">50k</text></g>
+                  <g class="sel" data-on="1900-3800"><rect x="136" y="42" width="74" height="38" fill="none" stroke="#e8590c" stroke-width="1.2" stroke-dasharray="4 3"/><rect x="136" y="27" width="47" height="15" rx="4" fill="#e8590c"/><text x="141" y="37.5">Claude</text></g>
+                  <g class="sel" data-on="8900-11000"><rect x="200" y="120" width="76" height="34" fill="none" stroke="#e8590c" stroke-width="1.2" stroke-dasharray="4 3"/><rect x="200" y="105" width="47" height="15" rx="4" fill="#e8590c"/><text x="205" y="115.5">Claude</text></g>
+                  <g class="probe fx" data-on="15700-18600"><rect x="232" y="74" width="70" height="17" rx="4"/><text x="238" y="86">out 0.91 V</text></g>
+                  <g class="cur c-you"><path d="M0 0L0 15L4 11.5L10.5 11Z" fill="#1c7ed6" stroke="#fff" stroke-width="1" stroke-linejoin="round"/><g class="lb lb-def"><rect x="11" y="14" width="28" height="15" rx="4" fill="#1c7ed6"/><text x="16" y="24.5">You</text></g></g>
+                  <g class="cur c-claude"><path d="M0 0L0 15L4 11.5L10.5 11Z" fill="#e8590c" stroke="#fff" stroke-width="1" stroke-linejoin="round"/><g class="lb lb-def"><rect x="11" y="14" width="47" height="15" rx="4" fill="#e8590c"/><text x="16" y="24.5">Claude</text></g><g class="lb" data-on="15000-18200"><rect x="11" y="14" width="108" height="15" rx="4" fill="#e8590c"/><text x="16" y="24.5">Claude · probing</text></g></g>
+                  <g class="cur c-codex"><path d="M0 0L0 15L4 11.5L10.5 11Z" fill="#7048e8" stroke="#fff" stroke-width="1" stroke-linejoin="round"/><g class="lb lb-def"><rect x="11" y="14" width="40" height="15" rx="4" fill="#7048e8"/><text x="16" y="24.5">Codex</text></g><g class="lb" data-on="3600-6200"><rect x="11" y="14" width="95" height="15" rx="4" fill="#7048e8"/><text x="16" y="24.5">Codex · wiring</text></g><g class="lb" data-on="11200-13700"><rect x="11" y="14" width="102" height="15" rx="4" fill="#7048e8"/><text x="16" y="24.5">Codex · placing</text></g></g>
+                </svg></div>
+              <div class="tile-pill"><span class="tile-avs"><span style="--c:#e8590c"><svg><use href="#i-claude"/></svg></span><span style="--c:#7048e8"><svg><use href="#i-openai"/></svg></span><span class="av-you" style="--c:#1c7ed6"><svg viewBox="0 0 16 16"><circle cx="8" cy="5.5" r="2.6" fill="#fff"/><path d="M3 13.5c.6-2.6 2.6-4 5-4s4.4 1.4 5 4z" fill="#fff"/></svg></span></span><b>my-chip</b><span class="m"><span class="n2">2 people editing</span><span class="n3">3 people editing</span></span></div>
             </div>
           </div>
-          <div class="pitch">
-            <ul class="checklist">
-              <li><svg class="check" aria-hidden="true"><use href="#i-check"/></svg><span><b>Connect your AI.</b> Claude, Codex, Cursor or Antigravity, in one click.</span></li>
-              <li><svg class="check" aria-hidden="true"><use href="#i-check"/></svg><span><b>Watch it work.</b> It edits your open design live, with its own cursor. Ctrl+Z takes any change back.</span></li>
-              <li><svg class="check" aria-hidden="true"><use href="#i-check"/></svg><span><b>Invite your team.</b> Share a link and design together in real time.</span></li>
-            </ul>
-            <p class="pitch-meta">Free and open source · Apache-2.0</p>
-            <div class="prompt-card">
-              <div class="prompt-head"><span>Paste this into your AI</span><span class="prompt-logos" aria-hidden="true"><svg><use href="#i-claude"/></svg><svg><use href="#i-openai"/></svg><svg><use href="#i-gemini"/></svg><svg><use href="#i-cursor"/></svg></span></div>
-              <pre class="prompt-body" id="ai-prompt">Connect yourself to Latchworks so you can design chips with me.
+        </div>
+        <div class="split-copy">
+          <h2 id="s4-title">Design with an AI,<br>side by side.</h2>
+          <ul class="checklist ai-list">
+            <li><svg class="check" aria-hidden="true"><use href="#i-check"/></svg><span><b>Connect your AI.</b> Claude, Codex, Cursor or Antigravity, in one click.</span></li>
+            <li><svg class="check" aria-hidden="true"><use href="#i-check"/></svg><span><b>Watch it work.</b> It edits your open design live, with its own cursor. Ctrl+Z takes any change back.</span></li>
+            <li><svg class="check" aria-hidden="true"><use href="#i-check"/></svg><span><b>Invite your team.</b> Share a link and design together in real time.</span></li>
+          </ul>
+          <pre id="ai-prompt" hidden>Connect yourself to Latchworks so you can design chips with me.
 
 1. Check that the Latchworks app is installed. If not, send me to https://latchworks-eda.vercel.app/download.html and wait. Its MCP server ships inside the app, with nothing else to install.
 2. Ask me to open my project in Latchworks, go to Export → Together → AI Agent, and paste here what it shows: the command for Claude Code, or your config under "Other agents".
 3. Install exactly what I paste. It starts the server with `latchworks mcp --project &lt;my project folder&gt;`, which edits the design live in my open window.
 4. Read https://github.com/HugoPaj/latchworks/blob/master/skills/latchworks-ic-design/SKILL.md and follow it whenever you work on my design.</pre>
-            </div>
-            <div class="pitch-actions">
-              <button type="button" class="btn btn-primary copy-prompt" data-copy="ai-prompt"><svg aria-hidden="true"><use href="#i-copy"/></svg><span data-copy-label>Copy setup prompt</span></button>
-              <a class="btn-plain" href="https://github.com/HugoPaj/latchworks/blob/master/skills/latchworks-ic-design/SKILL.md">Read the AI guide <svg class="arrow" aria-hidden="true"><use href="#i-arrow"/></svg></a>
-            </div>
+          <div class="pitch-actions">
+            <button type="button" class="btn btn-primary copy-prompt" data-copy="ai-prompt"><svg aria-hidden="true"><use href="#i-copy"/></svg><span data-copy-label>Copy setup prompt</span></button>
+            <a class="btn-plain" href="https://github.com/HugoPaj/latchworks/blob/master/skills/latchworks-ic-design/SKILL.md">Read the AI guide <svg class="arrow" aria-hidden="true"><use href="#i-arrow"/></svg></a>
           </div>
         </div>
       </div>
@@ -282,5 +280,107 @@
       </nav>
     </div>
   </footer>
+  <script>
+    (() => {
+      const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+      for (const el of document.querySelectorAll('.tile[data-in]')) {
+        if (still) { el.dataset.in = '1'; continue; }
+        new IntersectionObserver(([e], o) => {
+          if (e.isIntersecting) { el.dataset.in = '1'; o.disconnect(); }
+        }, { threshold: 0.4 }).observe(el);
+      }
+
+      // Live session tile: agents' cursors on one timeline, your cursor on your mouse.
+      const svg = document.querySelector('.live');
+      if (!svg) return;
+      const card = svg.closest('.tile-live');
+      const $ = (s) => svg.querySelector(s);
+      const LOOP = 22000, SPEED = 1.8; // timeline in ms below; plays 1.8x faster
+      // Each path: [time ms, x, y] waypoints on a loop. A time-scaled cubic Hermite spline
+      // runs through them, so the cursors glide continuously and never stop dead.
+      const paths = {
+        claude: [[0, 90, 170], [900, 150, 122], [1700, 198, 67], [2300, 201, 65], [2900, 199, 68], [3500, 202, 66], [4400, 180, 110],
+          [5600, 120, 150], [6800, 112, 96], [8000, 196, 126], [8800, 240, 149], [9400, 242, 151], [10000, 239, 148], [10700, 244, 150],
+          [11600, 262, 112], [12800, 214, 70], [13900, 220, 80], [15000, 262, 101], [15700, 264, 99], [16500, 262, 102], [17300, 265, 100],
+          [18200, 250, 130], [19300, 210, 150], [20400, 130, 182]],
+        codex: [[0, 318, 196], [1200, 342, 168], [2400, 300, 150], [3400, 263, 104], [3800, 260, 100], [4500, 282, 100], [5250, 304, 100],
+          [6000, 326, 100], [6600, 336, 114], [7500, 320, 150], [8600, 292, 176], [9800, 250, 182], [10800, 270, 160], [11400, 284, 150],
+          [12200, 296, 140], [13000, 306, 133], [13600, 310, 130], [14200, 320, 142], [15200, 342, 170], [16600, 302, 190], [18000, 262, 172],
+          [19400, 300, 205], [20800, 334, 206]],
+      };
+      const at = (p, t) => {
+        const n = p.length;
+        const pt = (i) => { const k = ((i % n) + n) % n, lap = Math.floor(i / n); return [p[k][0] + lap * LOOP, p[k][1], p[k][2]]; };
+        let i = n - 1;
+        for (let j = 0; j < n; j++) if (p[j][0] <= t) i = j;
+        const a = pt(i - 1), b = pt(i), c = pt(i + 1), d = pt(i + 2);
+        const dt = c[0] - b[0], u = (t - b[0]) / dt, u2 = u * u, u3 = u2 * u;
+        const h00 = 2 * u3 - 3 * u2 + 1, h10 = u3 - 2 * u2 + u, h01 = -2 * u3 + 3 * u2, h11 = u3 - u2;
+        const tan = (q0, q2, k) => ((q2[k] - q0[k]) / (q2[0] - q0[0])) * dt;
+        return [1, 2].map((k) => h00 * b[k] + h10 * tan(a, c, k) + h01 * c[k] + h11 * tan(b, d, k));
+      };
+      const put = (g, x, y) => g.setAttribute('transform', `translate(${x.toFixed(1)} ${y.toFixed(1)})`);
+      const show = (n, on) => (n.style.opacity = on ? '1' : '0');
+      // Everything that comes and goes says when: data-on / data-off="from-to" in timeline ms.
+      const span = (s) => { const [a, b] = s.split('-').map(Number); return (t) => t >= a && t < b; };
+      const timed = [...svg.querySelectorAll('[data-on], [data-off]')].map((n) => ({ n, on: n.dataset.on && span(n.dataset.on), off: n.dataset.off && span(n.dataset.off) }));
+      const claude = $('.c-claude'), codex = $('.c-codex'), you = $('.c-you'), wire = $('.nw'), r2 = $('.r2');
+      const defaults = [...svg.querySelectorAll('.lb-def')];
+
+      // Size every name tag to its text, as the app does (measureText + 10 px).
+      const fit = () => svg.querySelectorAll('.lb, .sel').forEach((g) => {
+        const tx = g.querySelector('text'), rect = [...g.querySelectorAll('rect')].pop();
+        if (tx && rect) rect.setAttribute('width', (tx.getComputedTextLength() + 10).toFixed(1));
+      });
+      fit();
+      document.fonts?.ready.then(fit);
+
+      const frame = (t) => {
+        for (const { n, on, off } of timed) show(n, on ? on(t) : !off(t));
+        // A cursor shows its plain name unless one of its "doing" labels is up.
+        for (const d of defaults) show(d, ![...d.parentNode.querySelectorAll('.lb:not(.lb-def)')].some((l) => l.style.opacity === '1'));
+
+        const [cx, cy] = at(paths.claude, t);
+        put(claude, cx, cy);
+        const [dx, dy] = at(paths.codex, t);
+        put(codex, dx, dy);
+
+        // The new wire ends exactly where Codex's pointer is.
+        const drawn = t < 3800 ? 0 : t < 6000 ? (dx - 260) / 66 : 1;
+        wire.style.strokeDashoffset = String(1 - Math.max(0, Math.min(1, drawn)));
+        wire.style.opacity = t >= 3800 && t < 20800 ? '1' : '0';
+        wire.classList.toggle('done', t >= 7000);
+
+        // R2 rides under Codex's pointer while it is being placed, then stays put.
+        const carrying = t < 13600;
+        put(r2, carrying ? dx : 310, carrying ? dy - 30 : 100);
+        r2.classList.toggle('ghost', carrying);
+      };
+
+      // You: only while your own pointer is over the card, and exactly on it.
+      const tile = card.closest('.tile');
+      card.addEventListener('pointermove', (e) => {
+        const m = svg.getScreenCTM();
+        if (!m) return;
+        const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(m.inverse());
+        put(you, p.x, p.y);
+        if (!tile.classList.contains('with-you')) tile.classList.add('with-you');
+      });
+      card.addEventListener('pointerleave', () => tile.classList.remove('with-you'));
+      if (still) { frame(19000); return; }
+      let start = 0, running = false;
+      const tick = (now) => {
+        if (!running) return;
+        if (!start) start = now;
+        frame(((now - start) * SPEED) % LOOP);
+        requestAnimationFrame(tick);
+      };
+      new IntersectionObserver(([e]) => {
+        if (e.isIntersecting && !running) { running = true; start = 0; requestAnimationFrame(tick); }
+        else if (!e.isIntersecting) running = false;
+      }).observe(svg);
+      frame(0);
+    })();
+  </script>
 </body>
 </html>
