@@ -160,6 +160,28 @@ test("Magic DRC output: violations with their place, rule name and a fix", () =>
   assert.match(bad.summary, /2 violations/);
 });
 
+test("a Magic DRC run that loaded no rules and read no layout fails instead of passing", () => {
+  const pdk = loadPdk("sky130");
+  const { layout } = inverter(pdk);
+  const job = buildSignoffJob("drc-magic", { pdk, layout });
+  // Captured from Magic 8.3.709 with the tech folder on a path with a space: it exits 0,
+  // reports no errors and writes an output, having checked nothing.
+  const broken = JSON.parse(fixture("magic-no-rules.json")) as { code: number; stdout: string; stderr: string; output: string };
+  const run: SignoffRun = { steps: [{ tool: "magic", code: broken.code, stdout: broken.stdout, stderr: broken.stderr }], outputs: { [job.outputs[0]]: broken.output } };
+  const r = readSignoffRun(job, run);
+  assert.deepEqual([r.status, r.clean], ["failed", false]);
+  assert.match(r.summary, /Magic checked nothing: it found no sky130A-cifout, sky130A-cifin, sky130A-drc, sky130A-extract next to the PDK's tech file/);
+  assert.match(r.summary, /could not read the layout/);
+  assert.match(r.summary, /DRC style "drc\(full\)"/);
+  assert.match(r.fix!, /npm run setup sky130.*run the check again/);
+  // The same output with a clean log, but another style than the job asked for, fails too.
+  const style = readSignoffRun(job, ok(job, { [job.outputs[0]]: "style\tdefault\ndone\n" }));
+  assert.deepEqual([style.status, style.clean], ["failed", false]);
+  assert.match(style.summary, /checked with the DRC style "default" instead of "drc\(full\)"/);
+  // A good run's log and output pass as before.
+  assert.equal(readSignoffRun(job, { ...ok(job, { [job.outputs[0]]: fixture("magic-clean.txt") }), steps: [{ tool: "magic", code: 0, stdout: "Loading \"drc.tcl\" from command line.\nWarning: Calma reading is not undoable!  I hope that's OK.\n", stderr: "" }] }).status, "ran");
+});
+
 test("KLayout report database: one finding per item, described by its rule", () => {
   assert.deepEqual(parseKlayoutReport(fixture("klayout-clean.lyrdb")), []);
   const f = parseKlayoutReport(fixture("klayout-spacing.lyrdb"));
@@ -259,7 +281,8 @@ test("a deck that did not finish is never reported as clean", () => {
   // the program is not installed
   const missing = readSignoffRun(magic, { steps: [{ tool: "magic", code: null, stdout: "", stderr: "", missing: true }], outputs: {} });
   assert.deepEqual([missing.status, missing.clean], ["missing", false]);
-  assert.match(missing.fix!, /Install Magic.*LATCHWORKS_MAGIC.*built-in check needs no installation/);
+  assert.match(missing.summary, /Magic was not found; this copy of Latchworks does not include it/);
+  assert.match(missing.fix!, /Reinstall Latchworks.*npm run setup.*install Magic.*LATCHWORKS_MAGIC.*built-in check needs no installation/);
   // the decks are not installed
   const noTech = readSignoffRun(magic, { steps: [], outputs: {}, techMissing: true });
   assert.equal(noTech.status, "missing");
@@ -289,13 +312,18 @@ test("running a job without the program or the decks says so (and never throws)"
   const noTech = runSignoffJob(job, { techDir: join(tmpdir(), "latchworks-no-such-tech") });
   assert.equal(noTech.techMissing, true);
   const saved = process.env.LATCHWORKS_MAGIC;
+  const savedTools = process.env.LATCHWORKS_SIGNOFF_TOOLS;
   delete process.env.LATCHWORKS_MAGIC;
+  // A build without the bundled tools.
+  process.env.LATCHWORKS_SIGNOFF_TOOLS = "";
   try {
     const run = runSignoffJob(job, { techDir: tmpdir(), path: "" });
     assert.equal(run.steps[0].missing, true);
     assert.equal(readSignoffRun(job, run).status, "missing");
   } finally {
     if (saved !== undefined) process.env.LATCHWORKS_MAGIC = saved;
+    if (savedTools === undefined) delete process.env.LATCHWORKS_SIGNOFF_TOOLS;
+    else process.env.LATCHWORKS_SIGNOFF_TOOLS = savedTools;
   }
 });
 

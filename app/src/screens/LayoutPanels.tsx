@@ -34,7 +34,7 @@ export function SignoffChecks({ layout, checks }: { layout: LayoutCell; checks: 
         const count = (n: number) => `${n} ${c.kind === "lvs" ? "difference" : "violation"}${n === 1 ? "" : "s"}`;
         const found = !rep ? "" : theirs ? `${rep.findings.length - theirs ? count(rep.findings.length - theirs) : "None"} in your layout, ${theirs} inside the foundry's cells` : count(rep.findings.length);
         // Clean with the findings the package records inside the foundry's cells: a pass, and it says how many are the foundry's.
-        const state = running ? "Running…" : !rep ? "Not run" : stale ? "Out of date" : rep.status === "ran" ? (rep.clean ? (theirs ? `Clean · ${theirs} the foundry's own` : "Clean") : found) : rep.status === "missing" ? "Not installed" : "Stopped";
+        const state = running ? "Running…" : !rep ? "Not run" : stale ? "Out of date" : rep.status === "ran" ? (rep.clean ? (theirs ? `Clean · ${theirs} the foundry's own` : "Clean") : found) : rep.status === "missing" ? "Not found" : "Stopped";
         const tone = running || !rep || stale ? "" : rep.status === "ran" && rep.clean ? "good" : "bad";
         return (
           <div key={c.check} className="si-signoff-row" data-check={c.check}>
@@ -44,7 +44,7 @@ export function SignoffChecks({ layout, checks }: { layout: LayoutCell; checks: 
               <span className="spacer" />
               <button className="ghost small" disabled={running} onClick={() => void layoutActions.runSignoff(c.check)}>{rep ? "Run again" : "Run"}</button>
             </div>
-            {!rep && !running && <div className="muted small">Runs the foundry's own {c.kind === "lvs" ? "extraction and comparison" : "rule deck"} with {c.tools.map((t) => SIGNOFF_TOOL_INFO[t].label).join(" and ")} on this computer.</div>}
+            {!rep && !running && <div className="muted small">Runs the foundry's own {c.kind === "lvs" ? "extraction and comparison" : "rule deck"} with {c.tools.map((t) => SIGNOFF_TOOL_INFO[t].label).join(" and ")}, included with Latchworks, on this computer.</div>}
             {stale && !running && <div className="muted small">The layout changed after this ran. Run it again to see the current result.</div>}
             {rep?.fix && !stale && <div className="small si-signoff-fix">{rep.fix}</div>}
             {rep?.note && !stale && <div className="small muted" data-signoff-note={c.check}>{rep.note}</div>}

@@ -501,7 +501,12 @@ test("tapeout precheck fails on area, missing pins, missing power, DRC and broke
 // ---------- native tools bridge and PDK-agnostic core ----------
 
 test("native tool detection never fails and falls back to built-in engines", () => {
+  // Nothing on PATH and no bundled sign-off tools.
+  const saved = process.env.LATCHWORKS_SIGNOFF_TOOLS;
+  process.env.LATCHWORKS_SIGNOFF_TOOLS = "";
   const tools = detectPhysicalTools({ path: "", timeoutMs: 1000 });
+  if (saved === undefined) delete process.env.LATCHWORKS_SIGNOFF_TOOLS;
+  else process.env.LATCHWORKS_SIGNOFF_TOOLS = saved;
   assert.deepEqual(Object.keys(tools).sort(), [...PHYSICAL_TOOLS].sort());
   for (const t of Object.values(tools)) {
     assert.equal(t.available, false);

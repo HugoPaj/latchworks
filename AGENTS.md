@@ -88,10 +88,42 @@ decks are installed by `npm run setup` into `<pdk data>/tech` and bundled into
 `resources/pdk-data/<id>/tech` (foundry cell files over 1 MB, such as the IHP pad library,
 as Brotli `<file>.br`, unpacked by `readTechFile` in `core/pdk-node.ts` and by
 `read_pdk_cell_file` in `app/src-tauri/src/sim.rs`, and checked against the package's pinned
-`subset[].sha256`; `test/packed-cells.test.ts`); the programs are the user's own (`magic`, `klayout`,
-`netgen` on PATH, or `LATCHWORKS_MAGIC` / `LATCHWORKS_KLAYOUT` / `LATCHWORKS_NETGEN`).
+`subset[].sha256`; `test/packed-cells.test.ts`). The programs ship with the app on every OS
+(`resources/signoff/<tool>/`, each with a `tool.json`: program, leading arguments, variables,
+`argStyle: "strmrun"` to turn KLayout's `-b -r -rd` into strmrun's `-v ... <script>`, and
+`paths: "cygwin"` to hand Cygwin paths to the Windows Magic and Netgen); `core/signoff-tools.ts`
+reads them (`bundledTool`, `launchCommand`) for `runSignoffJob`, and `bundled_tool` /
+`launch_command` in `signoff.rs` for the desktop app. A tool is found as `LATCHWORKS_MAGIC` /
+`LATCHWORKS_KLAYOUT` / `LATCHWORKS_NETGEN`, else the bundled copy (`LATCHWORKS_SIGNOFF_TOOLS`
+moves or, empty, hides the folder; in a checkout the setup cache's
+`engines/signoff-tools-v1-<platform>`), else PATH. Magic and Netgen split search paths at
+spaces, so when the tech folder's path has one (a Windows account "First Last"), their steps
+reach it as `tech` in the job folder: real folders down to Magic's rc file, its folder's files
+copied (IHP's rc file finds itself with `file normalize`, which follows links), every other
+folder linked (junctions on Windows) or copied (`techNeedsLink`, `placeTech`; `place_tech` in
+`signoff.rs`), and `magicLoadProblem` fails a Magic run whose log
+shows it loaded no rules or no layout (Magic still exits 0 and reports nothing then;
+`test/fixtures/signoff/magic-no-rules.json`, and the "space in its path" engine test). `.github/workflows/signoff-tools.yml` (run
+by hand) builds them: KLayout 0.30.14 batch-only with its Ruby (`tools/signoff-tools/pack-klayout.sh`),
+Magic 8.3.709 and Netgen 1.5.272 headless on one Tcl 8.6 (`tools/signoff-tools/build-magic-netgen.sh`;
+Windows under Cygwin), made relocatable (`macos-relocate.sh` on macOS), and runs every PDK's
+decks with them per OS. The bundled KLayout is `strmrun`, patched to load
+`klayout_batch_prelude.rb` (written by `pack-klayout.sh`) before each script: a stand-in for
+`RBA::Application` (version, `process_events`; anything else raises, naming the method) and, on
+Windows, glob patterns with forward slashes. Its `compare` job runs `tools/compare-klayout.ts`,
+which runs every PDK's KLayout decks on the same layouts (clean ones and ones the decks must
+flag) with the bundled copy and with KLayout's own `klayout -b` of the same version, and fails
+on any difference in status, cleanliness or findings per rule. Magic is built with
+`-fno-strict-aliasing` (without it the Windows build extracts devices without their first
+tile). Its archives are the `signoff-tools-v1` prerelease, pinned in
+`tools/engines.lock.json` and installed by `npm run setup`. A new build goes into a new release
+(`-v2`), never over the old one. `tools/bundle.ts` copies them (signing every Mach-O with
+`APPLE_SIGNING_IDENTITY`, ad hoc by default) and writes an inverter job per DRC/LVS deck into
+`resources/selftest/signoff`, which `latchworks --selftest-signoff` runs and `tools/ci-check.ts`
+reads back clean in each installed app.
 
-`npm test` checks the parsers against captured tool outputs (`test/fixtures/signoff`).
+`npm test` checks the parsers against captured tool outputs (`test/fixtures/signoff`) and the
+bundled-tool start-up (`test/signoff-tools.test.ts`).
 `test/signoff-engine.test.ts` (in `npm run test:engine`) and `app/test/signoff.e2e.ts` run
 the real decks and skip a check whose program is missing; `LATCHWORKS_SIGNOFF_REQUIRED=1`
 and `SIGNOFF_REQUIRED=1` make that a failure. Mark a device `signoff: true` in a package

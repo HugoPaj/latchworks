@@ -15,6 +15,9 @@
 // Select PDKs with LATCHWORKS_PDKS=sky130,gf180mcu (default: all packages).
 
 import assert from "node:assert/strict";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { flipLayoutInstance, generateLayoutFromCell, moveLayoutInstance, rotateLayoutInstance, runDrc, runLvs } from "../core/layout.ts";
 import { flipRef, rotateRef } from "../core/layout-hierarchy.ts";
@@ -102,6 +105,58 @@ for (const id of ids) {
       assert.ok(hit!.fix.length > 20 && hit!.rule.length > 0);
     });
   }
+}
+
+// Magic and Netgen from a tech folder whose path has a space (a Windows user named "First
+// Last"): the same inverter is clean and the same errors are caught as from the usual folder.
+// Magic splits its search paths at spaces; without the job's own link it loads no rules and
+// reports a clean run, and the reader fails that run.
+for (const id of ids) {
+  const pdk = loadPdk(id);
+  const checks = signoffChecks(pdk).filter((c) => c.tools.some((t) => t === "magic" || t === "netgen") && c.kind !== "density");
+  if (!checks.length) continue;
+  const project: Project = { format: "latchworks.project/0", name: "t", pdk: { id: pdk.id, version: pdk.version }, corner: pdk.simulator.ngspice.defaultCorner, cells: [] };
+  const cell = inverterCell(pdk);
+  project.cells.push(cell);
+  const circuit = toCircuit(cell, { pdk, project }).circuit;
+  const layout = generateLayoutFromCell(circuit, { pdk });
+  const lam = layout.lambda, y = layout.bbox.y2 + 20 * lam;
+  const broken = { ...layout, shapes: [...layout.shapes, { id: "ea", layer: "MET1" as const, x1: 0, y1: y, x2: 40 * lam, y2: y + 4 * lam, net: "ea" }, { id: "eb", layer: "MET1" as const, x1: 0, y1: y + 4 * lam + 20, x2: 40 * lam, y2: y + 8 * lam + 20, net: "eb" }] };
+  const wider: Circuit = { ...circuit, instances: circuit.instances.map((i) => ("device" in i && i.device === pdk.defaultDevices.nmos ? { ...i, params: { ...i.params, w: Number(i.params?.w ?? 1) * 2 } } : i)) };
+  const absent = [...new Set(checks.flatMap((c) => c.tools))].filter((t) => !toolPath(t));
+  test(`[${id}] Magic and Netgen from a tech folder with a space in its path`, { skip: absent.length && !required ? `${absent.join(", ")} not installed` : false, timeout: 900_000 }, () => {
+    const root = mkdtempSync(join(tmpdir(), "latchworks space-"));
+    try {
+      // A copy, not a link: a rc file that finds its folder with `file normalize` would follow a
+      // link back to the installed folder and miss the problem.
+      const spaced = join(root, "First Last", "tech");
+      mkdirSync(dirname(spaced), { recursive: true });
+      cpSync(techDir(pdk), spaced, { recursive: true, dereference: true });
+      for (const c of checks) {
+        const read = (l: LayoutCell, circ: Circuit) => {
+          const job = buildSignoffJob(c.check, { pdk, layout: l, circuit: circ });
+          return readSignoffRun(job, runSignoffJob(job, { techDir: spaced }));
+        };
+        const rep = read(layout, circuit);
+        assert.equal(rep.status, "ran", `${c.check}: ${rep.summary} ${rep.fix ?? ""}\n${rep.log.slice(-3000)}`);
+        assert.deepEqual(rep.findings.map((f) => `${f.rule}: ${f.message}`), [], `${c.check}: ${rep.summary}`);
+        assert.equal(rep.clean, true, c.check);
+        if (c.kind === "drc") {
+          const flagged = read(broken, circuit);
+          assert.equal(flagged.status, "ran", `${c.check}: ${flagged.summary}`);
+          assert.ok(flagged.findings.some((f) => f.bbox && f.bbox.y1 >= y - 10 && f.bbox.y2 <= y + 8 * lam + 30), `${c.check}: the spacing error is caught (${flagged.summary})`);
+        }
+        if (c.kind === "lvs") {
+          const differs = read(layout, wider);
+          assert.equal(differs.status, "ran", `${c.check}: ${differs.summary}`);
+          assert.equal(differs.clean, false, `${c.check}: the wider schematic transistor is seen`);
+        }
+      }
+      assert.ok(existsSync(techDir(pdk)), "the tech folder is left alone");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 }
 
 /**

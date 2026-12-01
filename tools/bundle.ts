@@ -1,7 +1,11 @@
 // Assembles everything the desktop app ships with into app/src-tauri/resources:
-// the simulator, every PDK package with its model files and compiled plug-ins,
-// the self-test circuits, the licence notices and the MCP server as one executable
-// (tools/build-mcp.ts). Run `npm run setup` and `cd app && npm ci` first.
+// the simulator, every PDK package with its model files and compiled plug-ins, the sign-off
+// programs (KLayout, Magic, Netgen: signoff/), the self-test circuits and sign-off jobs, the
+// licence notices and the MCP server as one executable (tools/build-mcp.ts).
+// Run `npm run setup` and `cd app && npm ci` first.
+//
+// LATCHWORKS_REQUIRE_SIGNOFF_TOOLS=1 makes a missing sign-off tool an error (CI); on macOS
+// APPLE_SIGNING_IDENTITY (default "-", ad hoc) signs every bundled program and library.
 //
 //   node tools/bundle.ts
 
@@ -11,6 +15,12 @@ import { dirname, join, resolve } from "node:path";
 import { buildNetlist, type Circuit } from "../core/netlist.ts";
 import { checkInstalled, findNgspice } from "../core/ngspice.ts";
 import { cacheRoot, listPdkIds, loadPdk, packLargeFiles, pluginPath } from "../core/pdk-node.ts";
+import { BUNDLED_TOOLS, bundledTool, signoffToolsDir } from "../core/signoff-tools.ts";
+import { buildSignoffJob, signoffChecks } from "../core/signoff.ts";
+import { generateLayoutFromCell } from "../core/layout.ts";
+import { toCircuit } from "../core/model/circuit.ts";
+import type { Project } from "../core/model/types.ts";
+import { inverterCell } from "../app/src/model/examples.ts";
 import { buildMcpExecutable } from "./build-mcp.ts";
 
 // Read engines and PDK data from the setup cache, never from a previous bundle.
@@ -60,6 +70,53 @@ if (process.platform === "win32") {
 mkdirSync(join(out, "ngspice", "scripts"), { recursive: true });
 writeFileSync(join(out, "ngspice", "scripts", "spinit"), "* latchworks: nothing to load\n");
 
+// ---------- sign-off programs ----------
+
+const signoffSrc = signoffToolsDir();
+const signoffOut = join(out, "signoff");
+const missingTools = BUNDLED_TOOLS.filter((t) => !bundledTool(t, signoffSrc));
+if (missingTools.length) {
+  const msg = `The sign-off programs ${missingTools.join(", ")} are not installed in ${signoffSrc ?? join(cacheRoot(), "engines")}: run \`npm run setup\`. This build will run the foundry decks only with programs the user installs.`;
+  if (process.env.LATCHWORKS_REQUIRE_SIGNOFF_TOOLS) throw new Error(msg);
+  console.warn(msg);
+}
+if (signoffSrc && missingTools.length < BUNDLED_TOOLS.length) {
+  cpSync(signoffSrc, signoffOut, { recursive: true, filter: (src) => !src.endsWith(".partial") });
+  // Their licences go with the others.
+  if (existsSync(join(signoffOut, "licenses"))) {
+    cpSync(join(signoffOut, "licenses"), join(out, "licenses", "signoff"), { recursive: true });
+    rmSync(join(signoffOut, "licenses"), { recursive: true, force: true });
+  }
+  if (process.platform === "darwin") {
+    // Every program and library is signed with the app's identity, so the app's signature holds.
+    const identity = process.env.APPLE_SIGNING_IDENTITY || "-";
+    const machos: string[] = [];
+    const walk = (dir: string) => {
+      for (const e of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, e.name);
+        if (e.isDirectory()) walk(full);
+        else if (e.isFile()) {
+          // Short files (an empty gem stub) cannot be programs.
+          const bytes = readFileSync(full);
+          const head = bytes.length >= 4 ? bytes.readUInt32BE(0) : 0;
+          if ([0xcffaedfe, 0xcefaedfe, 0xcafebabe, 0xfeedfacf].includes(head)) machos.push(full);
+        }
+      }
+    };
+    walk(signoffOut);
+    for (const f of machos) {
+      const args = ["--force", "--sign", identity, ...(identity === "-" ? [] : ["--timestamp", "--options", "runtime"]), f];
+      const r = spawnSync("codesign", args, { encoding: "utf8" });
+      if (r.status !== 0) throw new Error(`codesign failed on ${f}: ${r.stderr}`);
+    }
+    console.log(`signed ${machos.length} sign-off programs and libraries (${identity === "-" ? "ad hoc" : identity})`);
+  }
+  for (const t of BUNDLED_TOOLS) {
+    const l = bundledTool(t, signoffOut);
+    console.log(`${t}: ${l ? `${l.version} (${l.program})` : "not bundled"}`);
+  }
+}
+
 // ---------- PDK packages ----------
 
 const nand2 = JSON.parse(readFileSync(join(root, "examples", "nand2.circuit.json"), "utf8")) as Circuit;
@@ -87,6 +144,18 @@ for (const id of ids) {
   }
   // Reference circuit for `latchworks --selftest`; the app fills in {models}.
   writeFileSync(join(out, "selftest", `${id}.cir`), buildNetlist(nand2, pdk));
+  // Reference sign-off jobs for `latchworks --selftest-signoff`: an inverter through each DRC and LVS deck.
+  if (existsSync(join(pdk.dataDir, "tech"))) {
+    const project: Project = { format: "latchworks.project/0", name: "selftest", pdk: { id: pdk.id, version: pdk.version }, corner: pdk.simulator.ngspice.defaultCorner, cells: [] };
+    const cell = inverterCell(pdk);
+    project.cells.push(cell);
+    const circuit = toCircuit(cell, { pdk, project }).circuit;
+    const layout = generateLayoutFromCell(circuit, { pdk });
+    mkdirSync(join(out, "selftest", "signoff"), { recursive: true });
+    for (const c of signoffChecks(pdk).filter((c) => c.kind === "drc" || c.kind === "lvs")) {
+      writeFileSync(join(out, "selftest", "signoff", `${id}.${c.check}.json`), JSON.stringify(buildSignoffJob(c.check, { pdk, layout, circuit })));
+    }
+  }
 }
 writeFileSync(join(out, "pdks", "index.json"), JSON.stringify(ids) + "\n");
 

@@ -150,16 +150,18 @@ fn release_results(results: Vec<u64>) {
     sim::release_results(&results);
 }
 
-/// Magic, KLayout, Netgen, Yosys, and OpenROAD, when they are installed on this computer.
+/// Magic, KLayout, Netgen (bundled with the app), Yosys and OpenROAD (when installed).
 #[tauri::command]
-async fn detect_physical_tools() -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(signoff::detect).await.map_err(|e| e.to_string())
+async fn detect_physical_tools(app: tauri::AppHandle) -> Result<Value, String> {
+    let root = resources_root(&app).ok();
+    tauri::async_runtime::spawn_blocking(move || signoff::detect(root.as_deref())).await.map_err(|e| e.to_string())
 }
 
 /// Runs a native physical-design tool (klayout, magic, netgen, yosys, openroad) in an isolated temp directory.
 #[tauri::command]
-async fn run_physical_tool(req: signoff::PhysicalToolReq) -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(move || signoff::run_physical_tool(req))
+async fn run_physical_tool(app: tauri::AppHandle, req: signoff::PhysicalToolReq) -> Result<Value, String> {
+    let root = resources_root(&app).ok();
+    tauri::async_runtime::spawn_blocking(move || signoff::run_physical_tool(root.as_deref(), req))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -518,6 +520,37 @@ fn selftest(report: &str) -> i32 {
     if ok { 0 } else { 1 }
 }
 
+/// `latchworks --selftest-signoff <report.json>`: run the bundled reference sign-off jobs (an
+/// inverter through each PDK's DRC and LVS decks, `resources/selftest/signoff`) with the
+/// bundled KLayout, Magic and Netgen, and write each job with its run. tools/ci-check.ts reads
+/// the runs with the app's own report reader and requires every one to be clean.
+fn selftest_signoff(report: &str) -> i32 {
+    let root = installed_resources();
+    let tools = signoff::detect(Some(&root));
+    let mut ok = ["klayout", "magic", "netgen"].iter().all(|t| tools[*t]["source"] == "bundled");
+    let mut results = Vec::new();
+    let mut files: Vec<PathBuf> = fs::read_dir(root.join("selftest").join("signoff")).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+    files.sort();
+    ok &= !files.is_empty();
+    for f in files {
+        let text = fs::read_to_string(&f).unwrap_or_default();
+        let (Ok(raw), Ok(job)) = (serde_json::from_str::<Value>(&text), serde_json::from_str::<signoff::Job>(&text)) else {
+            ok = false;
+            results.push(json!({ "file": f, "error": "not a sign-off job" }));
+            continue;
+        };
+        let started = std::time::Instant::now();
+        let run = signoff::run(&root, &job);
+        let ran = run["steps"].as_array().is_some_and(|s| !s.is_empty() && s.iter().all(|s| s["code"].is_number() && s["missing"].is_null()));
+        ok &= ran;
+        eprintln!("{}: {} in {:.1} s", f.display(), if ran { "ran" } else { "did not run" }, started.elapsed().as_secs_f64());
+        results.push(json!({ "file": f, "ran": ran, "seconds": started.elapsed().as_secs_f64(), "job": raw, "run": run }));
+    }
+    let text = serde_json::to_string(&json!({ "ok": ok, "resources": root, "tools": tools, "results": results })).unwrap_or_default();
+    let _ = fs::write(report, &text);
+    if ok { 0 } else { 1 }
+}
+
 /// A program built for the Windows GUI subsystem has no console of its own: borrow the one it
 /// was started from, so `--help` and `mcp --help` print there. Pipes (an agent, a script
 /// capturing output) are left as they are.
@@ -550,6 +583,8 @@ Usage:
                                      Cursor, ...) work on your design. Your agent starts it; see
                                      `latchworks mcp --help`, or Connect AI agent in the app.
   latchworks --selftest <report>     Simulate the bundled reference circuits and exit.
+  latchworks --selftest-signoff <report>
+                                     Run the bundled sign-off programs on each PDK's decks and exit.
   latchworks --help                  Show this help.
   latchworks --version               Show the version.
 ",
@@ -571,6 +606,9 @@ fn main() {
     }
     if args.len() >= 3 && args[1] == "--selftest" {
         std::process::exit(selftest(&args[2]));
+    }
+    if args.len() >= 3 && args[1] == "--selftest-signoff" {
+        std::process::exit(selftest_signoff(&args[2]));
     }
     if args.len() >= 2 && args[1] == "mcp" {
         use_parent_console();

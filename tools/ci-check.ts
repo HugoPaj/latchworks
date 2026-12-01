@@ -4,13 +4,16 @@
 //      saves and re-opens a project;
 //   3. an AI agent edits a project open in the window live: the check starts
 //      `<program> mcp --project <folder>` the way the app's setup command does, and the window
-//      sees the edit, undoes it and saves both.
+//      sees the edit, undoes it and saves both;
+//   4. `--selftest-signoff`: the bundled KLayout, Magic and Netgen run an inverter through every
+//      PDK's DRC and LVS decks, and each result, read as the app reads it, is clean.
 //
 //   node tools/ci-check.ts <path to the latchworks program> [output folder]
 
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { readSignoffRun } from "../core/signoff.ts";
 
 const exe = resolve(process.argv[2] ?? "");
 const out = resolve(process.argv[3] ?? "results");
@@ -45,7 +48,37 @@ check("engine self-test", ["--selftest", selftest], base, selftest);
 const smoke = join(out, `window-${process.platform}.json`);
 check("window self-check", [], { ...base, LATCHWORKS_UI_SMOKE: smoke }, smoke);
 await agentCheck();
+signoffCheck();
 process.exit(failed ? 1 : 0);
+
+function signoffCheck() {
+  const started = Date.now();
+  const report = join(out, `signoff-${process.platform}.json`);
+  rmSync(report, { force: true });
+  const res = spawnSync(exe, ["--selftest-signoff", report], { env: base, encoding: "utf8", timeout: 3_600_000, maxBuffer: 1 << 28 });
+  let ok = false;
+  const lines: string[] = [];
+  try {
+    const r = JSON.parse(readFileSync(report, "utf8"));
+    for (const t of ["klayout", "magic", "netgen"]) lines.push(`${t}: ${r.tools[t]?.version ?? "?"} (${r.tools[t]?.source ?? "not found"}) ${r.tools[t]?.path ?? ""}`);
+    ok = r.ok === true && r.results.length > 0;
+    for (const x of r.results) {
+      const rep = readSignoffRun(x.job, x.run);
+      const clean = rep.status === "ran" && rep.clean;
+      ok &&= clean;
+      lines.push(`${x.job.pdkId} ${x.job.check}: ${clean ? "clean" : "NOT CLEAN"} in ${x.seconds.toFixed(1)} s: ${rep.summary}`);
+      if (!clean) lines.push(rep.log.slice(-2000));
+    }
+  } catch (e) {
+    lines.push(`no readable report: ${(e as Error).message}`);
+  }
+  console.log(`--- bundled sign-off decks: ${ok ? "PASS" : "FAIL"} (exit ${res.status ?? res.signal}, ${((Date.now() - started) / 1000).toFixed(1)} s)`);
+  console.log(lines.join("\n"));
+  if (!ok) {
+    console.log(((res.stdout ?? "") + (res.stderr ?? "")).slice(-4000));
+    failed = true;
+  }
+}
 
 async function agentCheck() {
   const started = Date.now();

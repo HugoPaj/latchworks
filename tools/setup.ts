@@ -1,11 +1,14 @@
 // Installs what a simulation needs, with every download pinned by SHA-256:
 //   - the ngspice engine for this OS
+//   - the sign-off programs (KLayout, Magic, Netgen) for this OS, from the signoff-tools
+//     prerelease built by .github/workflows/signoff-tools.yml
 //   - each PDK package's model files
 //   - each PDK package's simulator plug-ins (OSDI), compiled with OpenVAF
 //
 //   - each PDK package's mismatch AVt, measured from its models (tools/measure-avt.ts)
 //
 // Usage: node tools/setup.ts [pdk-id ...] [--update-lock] [--skip-engine] [--skip-avt]
+//          [--skip-signoff-tools] [--signoff-tools-from <folder of .tar.zst archives>]
 // This is the developer/CI stand-in for the app's one-click PDK installer.
 
 import { spawnSync } from "node:child_process";
@@ -15,6 +18,7 @@ import { availableParallelism } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { gunzipSync, zstdDecompressSync } from "node:zlib";
 import { NGSPICE_VERSION } from "../core/ngspice.ts";
+import { BUNDLED_TOOLS, SIGNOFF_TOOLS_RELEASE } from "../core/signoff-tools.ts";
 import { gdsSubset } from "../core/gds.ts";
 import { cacheRoot, loadPdk, pdksDir, platformKey, pluginPath, type LoadedPdk } from "../core/pdk-node.ts";
 import { measurePdk, printReport, writeAvt } from "./measure-avt.ts";
@@ -23,7 +27,10 @@ const args = process.argv.slice(2);
 const updateLock = args.includes("--update-lock");
 const skipEngine = args.includes("--skip-engine");
 const skipAvt = args.includes("--skip-avt");
-const wanted = args.filter((a) => !a.startsWith("--"));
+const skipSignoffTools = args.includes("--skip-signoff-tools");
+const fromIndex = args.indexOf("--signoff-tools-from");
+const signoffToolsFrom = fromIndex >= 0 ? args[fromIndex + 1] : null;
+const wanted = args.filter((a, i) => !a.startsWith("--") && !(fromIndex >= 0 && i === fromIndex + 1));
 const root = resolve(import.meta.dirname, "..");
 const platform = platformKey();
 
@@ -211,6 +218,37 @@ async function installOpenvaf(): Promise<string> {
   return exe;
 }
 
+// ---------- sign-off programs ----------
+
+const SIGNOFF_TOOLS_URL = `https://github.com/HugoPaj/latchworks/releases/download/${SIGNOFF_TOOLS_RELEASE}`;
+/** The archives of one platform, as .github/workflows/signoff-tools.yml names them. */
+const signoffArchives = (p: string) => [`klayout-${p}.tar.zst`, `magic-netgen-${p}.tar.zst`];
+
+async function installSignoffTools(): Promise<void> {
+  const dir = join(enginesDir, `${SIGNOFF_TOOLS_RELEASE}-${platform}`);
+  const complete = () => BUNDLED_TOOLS.every((t) => existsSync(join(dir, t, "tool.json")));
+  if (!signoffToolsFrom && complete()) return console.log(`sign-off tools (${SIGNOFF_TOOLS_RELEASE}): already installed`);
+  const lock = readLock(enginesLock);
+  const files = signoffArchives(platform);
+  if (!signoffToolsFrom && !files.every((f) => lock[`${SIGNOFF_TOOLS_URL}/${f}`]) && !updateLock) {
+    console.log(`sign-off tools: none are published for ${platform}; DRC and LVS with the foundry decks need KLayout, Magic and Netgen installed by hand`);
+    return;
+  }
+  const tmp = `${dir}.partial`;
+  rmSync(tmp, { recursive: true, force: true });
+  mkdirSync(tmp, { recursive: true });
+  for (const f of files) {
+    const buf = signoffToolsFrom ? readFileSync(join(signoffToolsFrom, f)) : await download(`${SIGNOFF_TOOLS_URL}/${f}`, enginesLock);
+    if (signoffToolsFrom) console.log(`${f}: SHA-256 ${createHash("sha256").update(buf).digest("hex")} (from ${signoffToolsFrom}, not checked)`);
+    const n = untar(zstdDecompressSync(buf), tmp, () => true);
+    console.log(`${f}: ${n} files`);
+  }
+  rmSync(dir, { recursive: true, force: true });
+  renameSync(tmp, dir);
+  if (!complete()) throw new Error(`The sign-off tool archives for ${platform} lack a tool.json for one of ${BUNDLED_TOOLS.join(", ")}.`);
+  console.log(`sign-off tools: installed to ${dir}`);
+}
+
 // ---------- PDK packages ----------
 
 const sha256 = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
@@ -316,6 +354,7 @@ async function installPdk(pdk: LoadedPdk): Promise<void> {
 const ids = wanted.length ? wanted : readdirSync(pdksDir()).filter((d) => existsSync(join(pdksDir(), d, "pdk.json")));
 mkdirSync(enginesDir, { recursive: true });
 if (!skipEngine) await installNgspice();
+if (!skipSignoffTools) await installSignoffTools();
 let failed = false;
 for (const id of ids) {
   try {

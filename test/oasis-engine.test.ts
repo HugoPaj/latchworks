@@ -16,13 +16,15 @@ import { exportGds, exportOasis, generateLayoutFromCell } from "../core/layout.t
 import { flipRef, rotateRef } from "../core/layout-hierarchy.ts";
 import { writeOasis } from "../core/oasis.ts";
 import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
-import { toolPath } from "../core/physical-tools.ts";
+import { toolLaunch } from "../core/physical-tools.ts";
+import { launchCommand } from "../core/signoff-tools.ts";
 import { toCircuit } from "../core/model/circuit.ts";
 import { nand2BenchCell, nand2Cell } from "../app/src/model/examples.ts";
 import type { Project } from "../core/model/types.ts";
 import { sampleLibrary } from "./fixtures/oasis-sample.ts";
 
-const klayout = toolPath("klayout");
+// The bundled batch KLayout (strmrun) or the user's own; launchCommand translates the arguments.
+const klayout = toolLaunch("klayout");
 const skip = !klayout && !process.env.LATCHWORKS_SIGNOFF_REQUIRED ? "klayout not installed" : false;
 const dir = mkdtempSync(join(tmpdir(), "latchworks-oasis-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -42,7 +44,8 @@ function compare(name: string, gds: Uint8Array, oas: Uint8Array) {
   writeFileSync(g, gds);
   writeFileSync(o, oas);
   writeFileSync(rb, SCRIPT);
-  const r = spawnSync(klayout!, ["-b", "-rd", `gds=${g}`, "-rd", `oas=${o}`, "-r", rb], { encoding: "utf8", cwd: dir, timeout: 300_000 });
+  const cmd = launchCommand(klayout!, ["-b", "-rd", `gds=${g}`, "-rd", `oas=${o}`, "-r", rb]);
+  const r = spawnSync(cmd.program, cmd.args, { env: cmd.env, encoding: "utf8", cwd: dir, timeout: 300_000 });
   const out = `${r.stdout ?? ""}${r.stderr ?? ""}`;
   assert.equal(r.status, 0, `klayout failed:\n${out}`);
   const cells = Object.fromEntries([...out.matchAll(/^CELL (\S+) (\d+) (\d+)$/gm)].map((m) => [m[1], { shapes: +m[2], insts: +m[3] }]));
