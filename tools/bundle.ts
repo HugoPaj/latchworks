@@ -96,7 +96,9 @@ if (signoffSrc && missingTools.length < BUNDLED_TOOLS.length) {
         const full = join(dir, e.name);
         if (e.isDirectory()) walk(full);
         else if (e.isFile()) {
-          const head = readFileSync(full).subarray(0, 4).readUInt32BE(0);
+          // Short files (an empty gem stub) cannot be programs.
+          const bytes = readFileSync(full);
+          const head = bytes.length >= 4 ? bytes.readUInt32BE(0) : 0;
           if ([0xcffaedfe, 0xcefaedfe, 0xcafebabe, 0xfeedfacf].includes(head)) machos.push(full);
         }
       }
