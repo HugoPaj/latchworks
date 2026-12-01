@@ -354,7 +354,7 @@ pub(crate) fn strmrun_args(args: &[String]) -> Vec<String> {
             "-r" if i + 1 < args.len() => {
                 i += 1;
                 // Forward slashes: decks glob from their own folder, and Ruby's glob
-                // matches nothing on a path with backslashes (GF180MCU's DRC).
+                // matches nothing on a path with backslashes.
                 script = Some(args[i].replace('\\', "/"));
             }
             "-rd" if i + 1 < args.len() => {
@@ -856,8 +856,8 @@ mod tests {
     fn klayout_batch_arguments_become_strmrun_arguments() {
         let a: Vec<String> = ["-b", "-r", "/t/deck.drc", "-rd", "input=x.gds", "-rd", "report=r.lyrdb"].iter().map(|s| s.to_string()).collect();
         assert_eq!(strmrun_args(&a), ["-v", "input=x.gds", "-v", "report=r.lyrdb", "/t/deck.drc"]);
-        let w: Vec<String> = ["-b", "-r", "C:\\t\\drc\\gf180mcu.drc"].iter().map(|s| s.to_string()).collect();
-        assert_eq!(strmrun_args(&w), ["C:/t/drc/gf180mcu.drc"]);
+        let w: Vec<String> = ["-b", "-r", "C:\\t\\drc\\deck.drc"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(strmrun_args(&w), ["C:/t/drc/deck.drc"]);
         assert_eq!(cygwin_path("C:\\Users\\a b\\tech/x.magicrc"), "/cygdrive/c/Users/a b/tech/x.magicrc");
         assert_eq!(cygwin_path("D:/p"), "/cygdrive/d/p");
         assert_eq!(cygwin_path("layout.spice inv"), "layout.spice inv");
