@@ -21,9 +21,12 @@ import { emptyCell, inverterCell } from "../app/src/model/examples.ts";
 import { SHUTTLE_TEMPLATES, runTapeoutPrecheck } from "../core/digital-flow.ts";
 import type { Project } from "../core/model/types.ts";
 import type { Pdk } from "../core/pdk.ts";
+import { provideStandIns } from "./fixtures/foundry-standin.ts";
 
 const sky = loadPdk("sky130");
 const ihp = loadPdk("ihp-sg13g2");
+// The foundry cells' GDS as stand-ins: this suite runs without an installed PDK.
+provideStandIns([sky, ihp]);
 const fixture = (name: string) => readFileSync(new URL(`./fixtures/signoff/${name}`, import.meta.url), "utf8");
 const ESD = "esd_nfet_g5v0d10v5";
 const one = (pdk: Pdk, device: string, conn: Record<string, string>, params: Record<string, number> = {}): Circuit => ({ format: "latchworks.circuit/0", name: "one", ground: "0", instances: [{ id: "X1", device, conn, params }], analyses: [] }) as Circuit;

@@ -16,8 +16,11 @@ import { chooseEngines, detectPhysicalTools, PHYSICAL_TOOLS } from "../core/phys
 import { toCircuit } from "../core/model/circuit.ts";
 import { inverterCell } from "../app/src/model/examples.ts";
 import type { Project } from "../core/model/types.ts";
+import { provideStandIns } from "./fixtures/foundry-standin.ts";
 
 const PDKS = listPdkIds().map((id) => loadPdk(id));
+// The foundry cells' GDS as stand-ins: this suite runs without an installed PDK.
+provideStandIns(PDKS);
 
 // ---------- helpers ----------
 
