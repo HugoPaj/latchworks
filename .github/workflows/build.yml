@@ -36,7 +36,13 @@ jobs:
   # (tools/correlation.ts, published as docs/correlation.md). Fails when a verdict differs or a
   # capacitance ratio leaves its tolerance, unless the difference is listed with its reason.
   correlation:
-    name: Correlation with Magic, KLayout and Netgen
+    # One job per part, side by side: the correlation table with the OASIS round trip, and each
+    # PDK's sign-off tests (in one job they took 24 minutes).
+    name: Magic, KLayout and Netgen (${{ matrix.part }})
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [correlation, sky130, gf180mcu, ihp-sg13g2]
     runs-on: ubuntu-24.04
     env:
       MAGIC_VERSION: 8.3.709
@@ -80,13 +86,19 @@ jobs:
       - name: Install the PDKs and their sign-off decks
         run: node tools/setup.ts --skip-engine
       - name: Correlate the built-in checks with the decks
+        if: matrix.part == 'correlation'
         run: node tools/correlation.ts --out results/correlation.md
-      - name: Run sign-off and OASIS round-trip tests
+      - name: Run the OASIS round-trip tests
+        if: matrix.part == 'correlation'
+        run: node --test test/oasis-engine.test.ts
+      - name: Run the sign-off tests of ${{ matrix.part }}
+        if: matrix.part != 'correlation'
         env:
           LATCHWORKS_SIGNOFF_REQUIRED: "1"
-        run: node --test test/signoff-engine.test.ts test/oasis-engine.test.ts
+          LATCHWORKS_PDKS: ${{ matrix.part }}
+        run: node --test test/signoff-engine.test.ts
       - name: Upload the table
-        if: always()
+        if: always() && matrix.part == 'correlation'
         uses: actions/upload-artifact@v4
         with:
           name: correlation
