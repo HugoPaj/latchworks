@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, join, normalize } from "node:path";
+import { dirname, extname, join, normalize } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 // @ts-ignore plain JS module without type declarations
@@ -21,6 +21,7 @@ test("website: every required file exists", () => {
     "styles.css",
     "releases.js",
     "serve.mjs",
+    "vercel.json",
     "assets/icon.svg",
     "assets/editor-dark.png",
     "assets/editor-light.png",
@@ -28,6 +29,11 @@ test("website: every required file exists", () => {
   ]) {
     assert.ok(existsSync(join(SITE, f)), `website/${f} is missing`);
   }
+});
+
+test("website: Vercel serves clean URLs (/download, not /download.html)", () => {
+  assert.equal(JSON.parse(readFileSync(join(SITE, "vercel.json"), "utf8")).cleanUrls, true);
+  for (const page of PAGES) assert.doesNotMatch(readFileSync(join(SITE, page), "utf8"), /href="[^"]*\.html[#"]/, `${page} links to a .html address`);
 });
 
 test("website: no broken local src/href links and every in-page anchor exists", () => {
@@ -38,7 +44,9 @@ test("website: no broken local src/href links and every in-page anchor exists", 
     for (const ref of refs) {
       if (/^(https?:|mailto:|data:)/.test(ref)) continue;
       const [path, hash] = ref.split("#");
-      const target = path === "" ? page : path === "./" ? "index.html" : normalize(path);
+      let target = path === "" ? page : path === "./" ? "index.html" : normalize(path);
+      // Clean URLs (website/vercel.json): ./download is download.html.
+      if (!extname(target) && !existsSync(join(SITE, target)) && existsSync(join(SITE, target + ".html"))) target += ".html";
       assert.ok(existsSync(join(SITE, target)), `${page}: ${ref} points at a missing file`);
       if (hash) {
         const targetHtml = readFileSync(join(SITE, target), "utf8");
@@ -141,11 +149,11 @@ test("primaryDownload: the hero button links straight to the right installer, el
   assert.equal(primaryDownload(detectPlatform("X11; Linux x86_64"), p).href, p.appimage.url);
 
   const unknown = primaryDownload(detectPlatform("iPhone"), p);
-  assert.equal(unknown.href, "./download.html");
+  assert.equal(unknown.href, "./download");
   assert.equal(unknown.label, "Download Latchworks");
 
   const none = primaryDownload(detectPlatform("Windows NT 10.0"), pickReleaseAssets(null));
-  assert.equal(none.href, "./download.html");
+  assert.equal(none.href, "./download");
   assert.equal(none.direct, false);
   assert.equal(none.label, "Download for Windows");
   assert.match(none.meta, /Pre-release/);
@@ -170,6 +178,7 @@ test("serve.mjs: serves the pages and assets, refuses to leave website/", async 
     const expect: Record<string, string> = {
       "/": "text/html",
       "/download.html": "text/html",
+      "/download": "text/html",
       "/styles.css": "text/css",
       "/releases.js": "text/javascript",
       "/assets/editor-dark.png": "image/png",

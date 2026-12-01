@@ -122,7 +122,7 @@ export function primaryDownload(platform, picked) {
     const meta = [picked.version, `.${ext}`, asset.sizeLabel].filter(Boolean).join(" · ");
     return { href: asset.url, label, meta, direct: true };
   }
-  return { href: "./download.html", label, meta: picked?.available ? "See all installers" : "Pre-release · test builds on GitHub", direct: false };
+  return { href: "./download", label, meta: picked?.available ? "See all installers" : "Pre-release · test builds on GitHub", direct: false };
 }
 
 /** @param {string} iso */

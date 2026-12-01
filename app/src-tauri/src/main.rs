@@ -451,7 +451,7 @@ fn mcp(args: &[String]) -> i32 {
     let server = root.join("mcp").join(MCP_SERVER);
     if !server.is_file() {
         eprintln!(
-            "[latchworks] The MCP server is missing from this installation (expected {}). Reinstall Latchworks from https://latchworks-eda.vercel.app/download.html, or set LATCHWORKS_RESOURCES to the app's resources folder.",
+            "[latchworks] The MCP server is missing from this installation (expected {}). Reinstall Latchworks from https://latchworks-eda.vercel.app/download, or set LATCHWORKS_RESOURCES to the app's resources folder.",
             server.display()
         );
         return 2;
@@ -463,7 +463,7 @@ fn mcp(args: &[String]) -> i32 {
     match run_server(cmd) {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("[latchworks] Could not start the MCP server {}: {e}. Reinstall Latchworks from https://latchworks-eda.vercel.app/download.html.", server.display());
+            eprintln!("[latchworks] Could not start the MCP server {}: {e}. Reinstall Latchworks from https://latchworks-eda.vercel.app/download.", server.display());
             2
         }
     }

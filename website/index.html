@@ -67,7 +67,7 @@
       </a>
       <div class="nav-right">
         <a class="nav-link hide-sm" href="#features">Features</a>
-        <a class="nav-link" href="./download.html">Download</a>
+        <a class="nav-link" href="./download">Download</a>
         <a class="nav-stars" href="https://github.com/HugoPaj/latchworks" aria-label="Latchworks on GitHub">
           <svg aria-hidden="true"><use href="#i-star"/></svg>
           <span data-stars-label>GitHub</span>
@@ -93,7 +93,7 @@
         <p class="hero-sub fade-up" style="--d:.08s">Draw a circuit, test it, turn it into a layout and get it ready to manufacture. The simulator and three chip processes come in the box.</p>
 
         <div class="hero-actions fade-up" style="--d:.16s">
-          <a class="btn btn-primary btn-lg" href="./download.html" data-dl-primary>
+          <a class="btn btn-primary btn-lg" href="./download" data-dl-primary>
             <span data-dl-icon><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 3v12m0 0l-5-5m5 5l5-5M4 21h16"/></svg></span>
             <span data-dl-label>Download Latchworks</span>
           </a>
@@ -102,7 +102,7 @@
             Read the source code
             <svg class="arrow" aria-hidden="true"><use href="#i-arrow"/></svg>
           </a>
-          <p class="hero-also">For Windows, macOS and Linux · <a class="u" href="./download.html">All platforms</a></p>
+          <p class="hero-also">For Windows, macOS and Linux · <a class="u" href="./download">All platforms</a></p>
         </div>
 
         <div class="hero-preview fade-up" style="--d:.28s">
@@ -113,23 +113,29 @@
 
     <!-- ================= IN THE BOX ================= -->
     <section class="sec" id="features" aria-labelledby="s1-title">
-      <div class="container">
-        <div class="sec-head">
-          <h2 id="s1-title">Everything is in the box</h2>
+      <div class="container split reverse">
+        <div class="split-visual" aria-hidden="true">
+          <div class="tile tile-stone">
+            <div class="tile-stack">
+              <div class="tile-card tile-picker">
+                <div class="pk-head">Process</div>
+                <ul>
+                  <li class="on"><span class="pk-radio"></span><span class="pk-logo"><svg><use href="#i-skywater"/></svg></span><span class="pk-text"><b>SKY130</b><span>SkyWater · 130 nm · 1.8 V</span></span></li>
+                  <li><span class="pk-radio"></span><span class="pk-logo"><svg><use href="#i-gf"/></svg></span><span class="pk-text"><b>GF180MCU</b><span>GlobalFoundries · 180 nm · 3.3 V</span></span></li>
+                  <li><span class="pk-radio"></span><span class="pk-logo"><svg><use href="#i-ihp"/></svg></span><span class="pk-text"><b>IHP SG13G2</b><span>IHP · 130 nm SiGe · 1.2 V</span></span></li>
+                </ul>
+              </div>
+              <div class="tile-pill"><span class="pk-plus"><svg viewBox="0 0 10 10"><path d="M5 1.5v7M1.5 5h7"/></svg></span><span>Simulator, sign-off checks and AI included</span></div>
+            </div>
+          </div>
+        </div>
+        <div class="split-copy">
+          <h2 id="s1-title">Everything is in the box.</h2>
           <p>No containers, no setup scripts, nothing to download later. Latchworks comes with the simulator and three open-source chip processes. Pick one in plain language and start drawing.</p>
-        </div>
-        <div class="strip-grid">
-          <div class="strip-cell"><span class="strip-mark"><svg role="img" aria-label="SkyWater"><use href="#i-skywater"/></svg></span><div class="strip-meta"><div class="strip-name">SKY130</div><div class="strip-tag">130 nm · SkyWater</div></div></div>
-          <div class="strip-cell"><span class="strip-mark"><svg role="img" aria-label="GlobalFoundries"><use href="#i-gf"/></svg></span><div class="strip-meta"><div class="strip-name">GF180MCU</div><div class="strip-tag">180 nm · GlobalFoundries</div></div></div>
-          <div class="strip-cell"><span class="strip-mark"><svg role="img" aria-label="IHP"><use href="#i-ihp"/></svg></span><div class="strip-meta"><div class="strip-name">IHP SG13G2</div><div class="strip-tag">130 nm · IHP</div></div></div>
-          <div class="strip-cell"><span class="strip-mark"><svg aria-hidden="true"><use href="#i-wave"/></svg></span><div class="strip-meta"><div class="strip-name">Simulator</div><div class="strip-tag">built in</div></div></div>
-          <div class="strip-cell"><span class="strip-mark strip-logos" role="img" aria-label="Claude, ChatGPT Codex, Gemini and Cursor"><svg aria-hidden="true"><use href="#i-claude"/></svg><svg aria-hidden="true"><use href="#i-openai"/></svg><svg aria-hidden="true"><use href="#i-gemini"/></svg><svg aria-hidden="true"><use href="#i-cursor"/></svg></span><div class="strip-meta"><div class="strip-name">AI agents</div><div class="strip-tag">one-click setup</div></div></div>
-          <div class="strip-cell"><span class="strip-mark strip-mark-lg"><svg role="img" aria-label="Tiny Tapeout"><use href="#i-tinytapeout"/></svg></span><div class="strip-meta"><div class="strip-name">Real chips</div><div class="strip-tag">via Tiny Tapeout</div></div></div>
-        </div>
-        <div class="strip-foot">
-          <span><svg class="check" aria-hidden="true"><use href="#i-check"/></svg>Nothing else to install.</span>
-          <span><svg class="check" aria-hidden="true"><use href="#i-check"/></svg>Switch processes any time.</span>
-          <span><svg class="check" aria-hidden="true"><use href="#i-check"/></svg>Works the same on every computer.</span>
+          <ul class="checklist">
+            <li><svg class="check" aria-hidden="true"><use href="#i-check"/></svg>Switch processes any time</li>
+            <li><svg class="check" aria-hidden="true"><use href="#i-check"/></svg>Works the same on every computer</li>
+          </ul>
         </div>
       </div>
     </section>
@@ -181,7 +187,7 @@
           <div class="tile tile-warm" data-in="0">
             <div class="tile-stack">
               <div class="tile-card tile-chip"><svg class="lay" viewBox="0 0 13000 7800" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><g class="l" style="--i:0" fill="#8fd19c" fill-opacity="0.9"><rect x="1920" y="4290" width="8860" height="2000"/><rect x="11770" y="5080" width="360" height="420"/></g><g class="l" style="--i:1" fill="#ec6461" fill-opacity="0.88"><rect x="2460" y="3660" width="500" height="2810"/><rect x="3500" y="3660" width="500" height="2810"/><rect x="4540" y="3660" width="500" height="2810"/><rect x="5580" y="3660" width="500" height="2810"/><rect x="6620" y="3660" width="500" height="2810"/><rect x="7660" y="3660" width="500" height="2810"/><rect x="8700" y="3660" width="500" height="2810"/><rect x="9740" y="3660" width="500" height="2810"/><rect x="1560" y="3660" width="8680" height="360"/></g><g class="l" style="--i:2" fill="#1f2433" fill-opacity="0.9"><rect x="2105" y="5925" width="170" height="170"/><rect x="2105" y="5565" width="170" height="170"/><rect x="2105" y="5205" width="170" height="170"/><rect x="2105" y="4845" width="170" height="170"/><rect x="2105" y="4485" width="170" height="170"/><rect x="3145" y="5925" width="170" height="170"/><rect x="3145" y="5565" width="170" height="170"/><rect x="3145" y="5205" width="170" height="170"/><rect x="3145" y="4845" width="170" height="170"/><rect x="3145" y="4485" width="170" height="170"/><rect x="4185" y="5925" width="170" height="170"/><rect x="4185" y="5565" width="170" height="170"/><rect x="4185" y="5205" width="170" height="170"/><rect x="4185" y="4845" width="170" height="170"/><rect x="4185" y="4485" width="170" height="170"/><rect x="5225" y="5925" width="170" height="170"/><rect x="5225" y="5565" width="170" height="170"/><rect x="5225" y="5205" width="170" height="170"/><rect x="5225" y="4845" width="170" height="170"/><rect x="5225" y="4485" width="170" height="170"/><rect x="6265" y="5925" width="170" height="170"/><rect x="6265" y="5565" width="170" height="170"/><rect x="6265" y="5205" width="170" height="170"/><rect x="6265" y="4845" width="170" height="170"/><rect x="6265" y="4485" width="170" height="170"/><rect x="7305" y="5925" width="170" height="170"/><rect x="7305" y="5565" width="170" height="170"/><rect x="7305" y="5205" width="170" height="170"/><rect x="7305" y="4845" width="170" height="170"/><rect x="7305" y="4485" width="170" height="170"/><rect x="8345" y="5925" width="170" height="170"/><rect x="8345" y="5565" width="170" height="170"/><rect x="8345" y="5205" width="170" height="170"/><rect x="8345" y="4845" width="170" height="170"/><rect x="8345" y="4485" width="170" height="170"/><rect x="9385" y="5925" width="170" height="170"/><rect x="9385" y="5565" width="170" height="170"/><rect x="9385" y="5205" width="170" height="170"/><rect x="9385" y="4845" width="170" height="170"/><rect x="9385" y="4485" width="170" height="170"/><rect x="10425" y="5925" width="170" height="170"/><rect x="10425" y="5565" width="170" height="170"/><rect x="10425" y="5205" width="170" height="170"/><rect x="10425" y="4845" width="170" height="170"/><rect x="10425" y="4485" width="170" height="170"/><rect x="1655" y="3755" width="170" height="170"/><rect x="11865" y="5205" width="170" height="170"/></g><g class="l" style="--i:2" fill="#5b82f0" fill-opacity="0.42" stroke="#3f67e0" stroke-width="26"><rect x="2010" y="4290" width="360" height="2630"/><rect x="3050" y="4290" width="360" height="2000"/><rect x="4090" y="4290" width="360" height="2630"/><rect x="5130" y="4290" width="360" height="2000"/><rect x="6170" y="4290" width="360" height="2630"/><rect x="7210" y="4290" width="360" height="2000"/><rect x="8250" y="4290" width="360" height="2630"/><rect x="9290" y="4290" width="360" height="2000"/><rect x="10330" y="4290" width="360" height="2630"/><rect x="1560" y="3660" width="360" height="360"/><rect x="1560" y="3660" width="360" height="360"/><rect x="840" y="6560" width="9850" height="360"/><rect x="840" y="6560" width="360" height="360"/><rect x="11770" y="5110" width="360" height="360"/><rect x="11770" y="5110" width="360" height="360"/></g><g class="l" style="--i:3" fill="#1f2433" fill-opacity="0.85"><rect x="3145" y="5205" width="170" height="170"/><rect x="5225" y="5205" width="170" height="170"/><rect x="7305" y="5205" width="170" height="170"/><rect x="9385" y="5205" width="170" height="170"/><rect x="1655" y="3755" width="170" height="170"/><rect x="935" y="6655" width="170" height="170"/><rect x="11865" y="5205" width="170" height="170"/></g><g class="l" style="--i:3" fill="#a57ae8" fill-opacity="0.42" stroke="#8b5cdb" stroke-width="26"><rect x="1560" y="3660" width="360" height="360"/><rect x="840" y="6560" width="360" height="360"/><rect x="3050" y="5110" width="8360" height="360"/><rect x="11770" y="5110" width="360" height="360"/><rect x="1560" y="3300" width="360" height="720"/><rect x="840" y="3300" width="360" height="3620"/><rect x="11050" y="3300" width="360" height="2170"/><rect x="11770" y="3300" width="360" height="2170"/><rect x="11050" y="690" width="360" height="2610"/><rect x="840" y="2580" width="360" height="720"/><rect x="11770" y="2580" width="360" height="720"/><rect x="1560" y="60" width="360" height="3240"/></g><g class="l" style="--i:3" fill="#1f2433" fill-opacity="0.85"><rect x="11155" y="795" width="150" height="150"/><rect x="945" y="2685" width="150" height="150"/><rect x="11875" y="2685" width="150" height="150"/><rect x="1665" y="165" width="150" height="150"/></g><g class="l" style="--i:3" fill="#38b3ae" fill-opacity="0.42" stroke="#24918c" stroke-width="26"><rect x="-200" y="690" width="11610" height="360"/><rect x="-200" y="2580" width="12330" height="360"/><rect x="-200" y="60" width="2120" height="360"/></g></svg></div>
-              <div class="tile-pill"><span class="tile-dot"></span><b>my-chip.zip</b><span class="m">Ready to order</span><span class="tile-go"><svg viewBox="0 0 16 16"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5"/></svg></span></div>
+              <div class="tile-pill"><span class="tile-tt"><svg><use href="#i-tinytapeout"/></svg></span><b>my-chip.zip</b><span class="m">Ready for Tiny Tapeout</span><span class="tile-go"><svg viewBox="0 0 16 16"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5"/></svg></span></div>
             </div>
           </div>
         </div>
@@ -192,7 +198,7 @@
             <li><svg class="check" aria-hidden="true"><use href="#i-check"/></svg>A layout made from your drawing, then yours to edit</li>
             <li><svg class="check" aria-hidden="true"><use href="#i-check"/></svg>Click a wire and it lights up in both views</li>
             <li><svg class="check" aria-hidden="true"><use href="#i-check"/></svg>Write simple logic, get a layout</li>
-            <li><svg class="check" aria-hidden="true"><use href="#i-check"/></svg>One click to export for low-cost chip programs</li>
+            <li><svg class="check" aria-hidden="true"><use href="#i-check"/></svg>One click to export for Tiny Tapeout</li>
           </ul>
         </div>
       </div>
@@ -239,7 +245,7 @@
           </ul>
           <pre id="ai-prompt" hidden>Connect yourself to Latchworks so you can design chips with me.
 
-1. Check that the Latchworks app is installed. If not, send me to https://latchworks-eda.vercel.app/download.html and wait. Its MCP server ships inside the app, with nothing else to install.
+1. Check that the Latchworks app is installed. If not, send me to https://latchworks-eda.vercel.app/download and wait. Its MCP server ships inside the app, with nothing else to install.
 2. Ask me to open my project in Latchworks, go to Export → Together → AI Agent, and paste here what it shows: the command for Claude Code, or your config under "Other agents".
 3. Install exactly what I paste. It starts the server with `latchworks mcp --project &lt;my project folder&gt;`, which edits the design live in my open window.
 4. Read https://github.com/HugoPaj/latchworks/blob/master/skills/latchworks-ic-design/SKILL.md and follow it whenever you work on my design.</pre>
@@ -257,11 +263,11 @@
         <h2 class="display cta-title" id="cta-title">Your next chip starts here.</h2>
         <p class="cta-sub">Latchworks is free and open source. Install it, pick a process, and press Simulate.</p>
         <div class="cta-actions">
-          <a class="btn btn-primary btn-lg" href="./download.html" data-dl-primary>
+          <a class="btn btn-primary btn-lg" href="./download" data-dl-primary>
             <span data-dl-icon></span>
             <span data-dl-label>Download Latchworks</span>
           </a>
-          <a class="btn btn-ghost btn-lg" href="./download.html">Other platforms</a>
+          <a class="btn btn-ghost btn-lg" href="./download">Other platforms</a>
         </div>
       </div>
     </section>
@@ -272,7 +278,7 @@
       <span class="footer-brand"><img src="./assets/icon.svg" alt="" width="18" height="18"><span>© <span data-year>2026</span> Latchworks · Apache-2.0 licensed</span></span>
       <nav class="footer-links" aria-label="Footer">
         <a href="https://github.com/HugoPaj/latchworks">GitHub</a>
-        <a href="./download.html">Download</a>
+        <a href="./download">Download</a>
         <a href="https://github.com/HugoPaj/latchworks/releases">Releases</a>
         <a href="https://github.com/HugoPaj/latchworks/blob/master/skills/latchworks-ic-design/SKILL.md">AI guide</a>
         <a href="https://github.com/HugoPaj/latchworks/blob/master/docs/building.md">Build it yourself</a>

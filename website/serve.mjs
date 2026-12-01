@@ -44,6 +44,11 @@ export function createSiteServer() {
     let file = resolvePath(req.url || "/");
     try {
       if (!file) throw new Error("outside root");
+      // Clean URLs, as on Vercel (website/vercel.json): /download serves download.html.
+      if (!extname(file)) {
+        const page = await stat(file + ".html").catch(() => null);
+        if (page?.isFile()) file += ".html";
+      }
       if ((await stat(file)).isDirectory()) file = join(file, "index.html");
       const body = await readFile(file);
       res.writeHead(200, {
@@ -54,7 +59,7 @@ export function createSiteServer() {
       res.end(req.method === "HEAD" ? undefined : body);
     } catch {
       res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
-      res.end("Not found. Try / or /download.html.\n");
+      res.end("Not found. Try / or /download.\n");
     }
   });
 }
