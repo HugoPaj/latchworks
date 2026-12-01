@@ -336,10 +336,54 @@ jobs:
           LATCHWORKS_PDKS: ${{ matrix.pdk }}
         run: node --test --test-concurrency=1 test/signoff-engine.test.ts
 
+  # The bundled KLayout is strmrun with klayout_batch_prelude.rb standing in for RBA::Application.
+  # Every PDK's KLayout decks run on the same layouts with it and with the full KLayout of the
+  # same version as `klayout -b` (klayout.org's Ubuntu 24 package), including layouts the decks
+  # must flag; any difference in status, cleanliness or findings per rule fails the run.
+  compare:
+    name: Bundled KLayout against klayout -b (linux-x64)
+    needs: [klayout, magic-netgen]
+    if: inputs.parts == 'all'
+    runs-on: ubuntu-24.04
+    env:
+      KLAYOUT_DEB: https://www.klayout.org/downloads/Ubuntu-24/klayout_0.30.14-1_amd64.deb
+      KLAYOUT_DEB_SHA256: 7a9ce3a5001894dc6a4bd61057b7cf8f95e76152e0e754d2c4cf7fa8bcc4ddf0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "*-linux-x64"
+          path: signoff-archives
+          merge-multiple: true
+      - name: Install KLayout ${{ env.KLAYOUT_VERSION }} (full, from klayout.org)
+        run: |
+          curl -fsSL --retry 3 -o klayout.deb "$KLAYOUT_DEB"
+          echo "$KLAYOUT_DEB_SHA256  klayout.deb" | sha256sum -c
+          sudo apt-get update -q
+          sudo apt-get install -y -q ./klayout.deb
+          klayout -v
+      - name: Cache PDK data
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/latchworks/pdks
+          key: latchworks-pdks-compare-${{ hashFiles('tools/setup.ts', 'pdks/**') }}
+      - name: Install the PDKs, their decks and the packed tools
+        run: node tools/setup.ts --skip-engine --skip-avt --signoff-tools-from signoff-archives sky130 gf180mcu ihp-sg13g2
+      - name: Compare every KLayout deck's results
+        run: node tools/compare-klayout.ts --reference "$(command -v klayout)" --json klayout-comparison.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: klayout-comparison
+          path: klayout-comparison.json
+
   publish:
     name: Publish to the prerelease
     if: inputs.publish && inputs.parts == 'all'
-    needs: [decks]
+    needs: [decks, compare]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

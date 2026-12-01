@@ -109,13 +109,22 @@ cat > "$out/lib/klayout_batch_prelude.rb" <<EOF
 module RBA
   unless const_defined?(:Application)
     # The application object of klayout -b, as far as decks ask for it: no window, no events.
+    # Anything else fails loudly, naming what was asked for, so a deck that needs more of it is
+    # seen at once (signoff-tools.yml compares every deck's results with a full klayout -b).
     class Application
       def self.instance; @instance ||= new; end
       def version; "KLayout $KLAYOUT_VERSION"; end
       def process_events; end
       def main_window; nil; end
       def is_editable?; false; end
-      def get_config(_name); nil; end
+      def get_config(name)
+        warn "Latchworks batch KLayout: RBA::Application#get_config(#{name.inspect}) has no configuration here and returns nil"
+        nil
+      end
+      def method_missing(name, *_args)
+        raise NotImplementedError, "RBA::Application##{name} is not available in Latchworks' batch KLayout (strmrun $KLAYOUT_VERSION); only version, process_events, main_window, is_editable? and get_config are"
+      end
+      def respond_to_missing?(_name, _private = false) = false
     end
   end
 end
