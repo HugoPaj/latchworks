@@ -51,13 +51,17 @@ case "$rubyarch" in
   "$rubylib"/*) arch="lib/ruby/${rubyarch#"$rubylib"/}" ;;
   *) cp -R "$rubyarch" "$out/lib/ruby-arch"; arch="lib/ruby-arch" ;;
 esac
-rm -rf "$out/lib/ruby/rdoc" "$out/lib/ruby/bundler" "$out/lib/ruby/rubygems" "$out/lib/ruby/ri"
+# Ruby loads RubyGems at start-up (gem_prelude), so it stays.
+rm -rf "$out/lib/ruby/rdoc" "$out/lib/ruby/bundler" "$out/lib/ruby/ri"
 
 exe=
 sep=:
 case "$(uname -s)" in
   Linux)
-    cp -L "$(ruby -e 'print File.join(RbConfig::CONFIG["libdir"], RbConfig::CONFIG["LIBRUBY_SO"])')" "$out/"
+    # The libruby KLayout was linked with (RbConfig's libdir is wrong on Ubuntu).
+    libruby=$(ldd "$out"/*.so* | awk '/libruby/ { print $3; exit }')
+    [ -f "$libruby" ] || { echo "libruby not found among KLayout's libraries" >&2; exit 1; }
+    cp -L "$libruby" "$out/"
     # libruby's own libraries that are not part of every Linux (libcrypt.so.1 is optional on Fedora).
     for lib in $(ldd "$out"/libruby* | awk '/=> \// { print $3 }'); do
       case "$(basename "$lib")" in libc.so*|libm.so*|libpthread*|libdl*|librt*|ld-linux*) ;; *) cp -L "$lib" "$out/" ;; esac
@@ -67,7 +71,6 @@ case "$(uname -s)" in
     strip --strip-unneeded "$out"/strmrun "$out"/*.so* "$out"/db_plugins/*.so* 2>/dev/null || true
     ;;
   Darwin)
-    cp -L "$(ruby -e 'print File.join(RbConfig::CONFIG["libdir"], RbConfig::CONFIG["LIBRUBY_SO"])')" "$out/"
     bash "$here/macos-relocate.sh" "$out"
     ;;
   MINGW*|MSYS*)

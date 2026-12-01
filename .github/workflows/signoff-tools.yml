@@ -85,9 +85,9 @@ jobs:
         if: runner.os == 'Windows'
         run: echo "QMAKE=$(command -v qmake6 || command -v qmake)" >> "$GITHUB_ENV"
 
-      - name: Cache the KLayout build
+      - name: Restore the KLayout build
         id: cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: |
             out
@@ -111,6 +111,16 @@ jobs:
           jobs=$( (nproc || sysctl -n hw.ncpu) 2>/dev/null || echo 4)
           ./build.sh -qmake "$QMAKE" -without-qt -nopython -nolibgit2 -libexpat -libpng \
             -build "$PWD/../build" -bin "$PWD/../out" -option -j"$jobs"
+
+      # Saved at once, so a later step that fails does not cost the next run the build.
+      - name: Save the KLayout build
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            out
+            klayout-src/LICENSE
+          key: klayout-${{ env.KLAYOUT_VERSION }}-${{ matrix.platform }}-build1
 
       - name: Pack with Ruby and the libraries it needs
         run: KLAYOUT_SRC="$PWD/klayout-src" bash tools/signoff-tools/pack-klayout.sh out pack
