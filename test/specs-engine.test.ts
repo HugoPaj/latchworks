@@ -9,8 +9,8 @@ import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
 import type { PlotData } from "../app/src/bridge.ts";
 import { inverterCell } from "../app/src/model/examples.ts";
 import { contextOf, finishRun, measureAll, pendingRun, planMatrix, summarise, toCsv, type RunResult } from "../app/src/model/specs.ts";
-import type { Env } from "../app/src/model/symbols.ts";
-import type { Cell, Measurement, Project } from "../app/src/model/types.ts";
+import type { Env } from "../core/model/symbols.ts";
+import type { Cell, Measurement, Project } from "../core/model/types.ts";
 
 const ids = process.env.LATCHWORKS_PDKS ? process.env.LATCHWORKS_PDKS.split(",") : listPdkIds();
 

@@ -5,6 +5,9 @@ import { homedir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import type { Pdk, PdkPlugin } from "./pdk.ts";
 import { validateCustomPdk } from "./pdk-migrate.ts";
+import { createHash } from "node:crypto";
+import { brotliCompressSync, brotliDecompressSync, constants as zlibConstants } from "node:zlib";
+import { foundryFileMismatch, PACK_OVER_BYTES, PACKED_SUFFIX, pinnedTechFileSha256, registerFoundryLoader } from "./foundry-cells.ts";
 
 const BUNDLED_PDK_IDS = ["sky130", "gf180mcu", "ihp-sg13g2"] as const;
 const SAFE_PDK_ID = /^[a-z0-9][a-z0-9._-]*$/;
@@ -92,6 +95,84 @@ export function listPdkIds(): string[] {
   return [...bundled, ...listCustomPdkIds()];
 }
 
+/**
+ * A file of an installed package, read as it is or, when only its compressed copy is there
+ * (the desktop app's bundle ships large foundry files as `<file>.br`), unpacked. Null when
+ * neither exists.
+ */
+export function readPackedFile(path: string): Uint8Array | null {
+  if (existsSync(path)) return new Uint8Array(readFileSync(path));
+  if (existsSync(path + PACKED_SUFFIX)) return new Uint8Array(brotliDecompressSync(readFileSync(path + PACKED_SUFFIX), { maxOutputLength: 2 ** 31 - 1 }));
+  return null;
+}
+
+/**
+ * Replaces each file over `overBytes` below `dir` with `<file>.br` (Brotli, quality 11, 16 MB
+ * window), after checking that it unpacks to the same bytes; tools/bundle.ts runs it on each
+ * package's `tech/cells`. Packing the pad library takes about 40 s, so with `cacheDir` the
+ * packed bytes are kept there, keyed by the file's SHA-256, and checked again when reused.
+ */
+export function packLargeFiles(dir: string, cacheDir?: string, overBytes = PACK_OVER_BYTES): { file: string; bytes: number; packed: number }[] {
+  const done: { file: string; bytes: number; packed: number }[] = [];
+  const unpack = (b: Buffer) => {
+    try {
+      return brotliDecompressSync(b, { maxOutputLength: 2 ** 31 - 1 });
+    } catch {
+      return Buffer.alloc(0);
+    }
+  };
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, e.name);
+    if (e.isDirectory()) {
+      done.push(...packLargeFiles(full, cacheDir, overBytes).map((p) => ({ ...p, file: `${e.name}/${p.file}` })));
+      continue;
+    }
+    if (!e.isFile() || e.name.endsWith(PACKED_SUFFIX)) continue;
+    const raw = readFileSync(full);
+    if (raw.length <= overBytes) continue;
+    const cached = cacheDir ? join(cacheDir, createHash("sha256").update(raw).digest("hex") + PACKED_SUFFIX) : null;
+    let packed = cached && existsSync(cached) ? readFileSync(cached) : null;
+    if (!packed || !unpack(packed).equals(raw)) {
+      packed = brotliCompressSync(raw, { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 11, [zlibConstants.BROTLI_PARAM_LGWIN]: 24, [zlibConstants.BROTLI_PARAM_SIZE_HINT]: raw.length } });
+      if (!unpack(packed).equals(raw)) throw new Error(`Packing ${full} did not give back the same bytes. Run the bundle again; if it repeats, report it.`);
+      if (cached) {
+        mkdirSync(cacheDir!, { recursive: true });
+        writeFileSync(cached, packed);
+      }
+    }
+    writeFileSync(full + PACKED_SUFFIX, packed);
+    rmSync(full);
+    done.push({ file: e.name, bytes: raw.length, packed: packed.length });
+  }
+  return done;
+}
+
+/**
+ * A foundry file of a package's tech folder (`cells/...`), unpacked if needed and checked
+ * against the SHA-256 the package pins for it. Null when it is not installed or the path leaves
+ * the tech folder; throws, saying what to do, when the bytes do not match.
+ */
+export function readTechFile(pdk: Pick<LoadedPdk, "id" | "dataDir" | "sources">, file: string): Uint8Array | null {
+  const tech = resolve(pdk.dataDir, "tech");
+  const path = resolve(tech, file);
+  const rel = relative(tech, path);
+  if (!rel || rel.startsWith("..") || resolve(rel) === rel) return null;
+  const bytes = readPackedFile(path);
+  if (!bytes) return null;
+  const want = pinnedTechFileSha256(pdk, file);
+  if (want) {
+    const got = createHash("sha256").update(bytes).digest("hex");
+    if (got !== want) throw new Error(foundryFileMismatch(pdk.id, file, want, got));
+  }
+  return bytes;
+}
+
+/** Lets the GDS exporter read the package's foundry cells (`layout.cells`) from its installed tech folder. */
+function withFoundryCells(pdk: LoadedPdk): LoadedPdk {
+  registerFoundryLoader(pdk.id, (file) => readTechFile(pdk, file));
+  return pdk;
+}
+
 export function loadPdk(id: string): LoadedPdk {
   assertSafePdkId(id);
   const bundledDir = safeChildDir(pdksDir(), id);
@@ -100,7 +181,7 @@ export function loadPdk(id: string): LoadedPdk {
     const pdk = JSON.parse(readFileSync(bundledFile, "utf8")) as Pdk;
     if (pdk.id !== id) throw new Error(`PDK package folder "${id}" declares id "${pdk.id}"`);
     const res = resourcesRoot();
-    return { ...pdk, packageDir: bundledDir, dataDir: res ? join(res, "pdk-data", pdk.id) : join(cacheRoot(), "pdks", pdk.id, pdk.version) };
+    return withFoundryCells({ ...pdk, packageDir: bundledDir, dataDir: res ? join(res, "pdk-data", pdk.id) : join(cacheRoot(), "pdks", pdk.id, pdk.version) });
   }
   const customDir = safeChildDir(customPdksDir(), id);
   const customFile = join(customDir, "pdk.json");
@@ -108,7 +189,7 @@ export function loadPdk(id: string): LoadedPdk {
     const checked = validateCustomPdk(readFileSync(customFile, "utf8"));
     if (!checked.ok) throw new Error(`Custom PDK "${id}" is invalid: ${checked.errors.join("; ")}`);
     if (checked.pdk.id !== id) throw new Error(`Custom PDK folder "${id}" declares id "${checked.pdk.id}"`);
-    return { ...checked.pdk, packageDir: customDir, dataDir: join(cacheRoot(), "pdks", checked.pdk.id, checked.pdk.version) };
+    return withFoundryCells({ ...checked.pdk, packageDir: customDir, dataDir: join(cacheRoot(), "pdks", checked.pdk.id, checked.pdk.version) });
   }
   throw new Error(`No PDK package named "${id}" (looked for ${bundledFile} and ${customFile})`);
 }

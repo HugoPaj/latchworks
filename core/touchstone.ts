@@ -542,17 +542,34 @@ function leastSquares(A: number[][], b: number[]): number[] {
   return x;
 }
 
+export interface ComplexPolePair {
+  /** Real part magnitude α > 0 (poles at s = -α ± jω_0, rad/s). */
+  alpha: number;
+  /** Imaginary part ω_0 > 0 (rad/s). */
+  omega: number;
+  /** Real part `a` of the residue `a + jb` at `-α + jω_0`. */
+  re: number;
+  /** Imaginary part `b` of the residue `a + jb` at `-α + jω_0`. */
+  im: number;
+}
+
 export interface RationalFit {
   /** Constant term. */
   d: number;
   /** Real poles at s = -a_k (rad/s) with residues r_k. */
   poles: number[];
   residues: number[];
+  /** Complex-conjugate pole pairs at s = -α ± jω_0 with residues a ± jb (for resonant networks). */
+  complexPoles?: ComplexPolePair[];
   /** Largest |S_fit - S| over the data. */
   maxError: number;
+  /** Largest |S_fit(jω)| evaluated across the band. */
+  maxMagnitude?: number;
+  /** True when maxMagnitude <= 1 + 1e-4 across the fitted band. */
+  passive?: boolean;
 }
 
-/** Evaluates d + sum r_k / (s + a_k) at frequency f. */
+/** Evaluates d + sum r_k / (s + a_k) + sum [(a+jb)/(s+α-jω_0) + (a-jb)/(s+α+jω_0)] at frequency f. */
 export function evalRationalFit(fit: RationalFit, f: number): Complex {
   const w = 2 * Math.PI * f;
   let re = fit.d, im = 0;
@@ -562,48 +579,267 @@ export function evalRationalFit(fit: RationalFit, f: number): Complex {
     re += (r * a) / den;
     im += (-r * w) / den;
   }
+  for (const cp of fit.complexPoles ?? []) {
+    const dm = cp.alpha * cp.alpha + (w - cp.omega) * (w - cp.omega);
+    const dp = cp.alpha * cp.alpha + (w + cp.omega) * (w + cp.omega);
+    const invSum = 1 / dm + 1 / dp;
+    const invDiff = 1 / dm - 1 / dp;
+    const wMinus = (w - cp.omega) / dm;
+    const wPlus = (w + cp.omega) / dp;
+    re += cp.re * cp.alpha * invSum + cp.im * (wMinus - wPlus);
+    im += -cp.re * (wMinus + wPlus) + cp.im * cp.alpha * invDiff;
+  }
   return { re, im };
 }
 
+function solveRationalSystem(
+  freq: number[],
+  values: Complex[],
+  realPoles: number[],
+  complexSpec: { alpha: number; omega: number }[],
+): RationalFit {
+  const A: number[][] = [];
+  const b: number[] = [];
+  for (let m = 0; m < freq.length; m++) {
+    const w = 2 * Math.PI * freq[m];
+    const re: number[] = [1], im: number[] = [0];
+    for (const a of realPoles) {
+      const den = a * a + w * w;
+      re.push((a * a) / den);
+      im.push((-a * w) / den);
+    }
+    for (const cp of complexSpec) {
+      const dm = cp.alpha * cp.alpha + (w - cp.omega) * (w - cp.omega);
+      const dp = cp.alpha * cp.alpha + (w + cp.omega) * (w + cp.omega);
+      const wMinus = (w - cp.omega) / dm;
+      const wPlus = (w + cp.omega) / dp;
+      re.push(cp.alpha * cp.alpha * (1 / dm + 1 / dp), cp.alpha * (wMinus - wPlus));
+      im.push(-cp.alpha * (wMinus + wPlus), cp.alpha * cp.alpha * (1 / dm - 1 / dp));
+    }
+    A.push(re, im);
+    b.push(values[m].re, values[m].im);
+  }
+  const x = leastSquares(A, b);
+  const residues = realPoles.map((a, k) => x[k + 1] * a);
+  const off = 1 + realPoles.length;
+  const complexPoles: ComplexPolePair[] = complexSpec.map((cp, k) => ({
+    alpha: cp.alpha,
+    omega: cp.omega,
+    re: x[off + 2 * k] * cp.alpha,
+    im: x[off + 2 * k + 1] * cp.alpha,
+  }));
+  const fit: RationalFit = {
+    d: x[0],
+    poles: realPoles,
+    residues,
+    ...(complexPoles.length ? { complexPoles } : {}),
+    maxError: 0,
+    maxMagnitude: 0,
+    passive: true,
+  };
+  let maxErr = 0;
+  let maxMag = Math.abs(fit.d);
+  for (let m = 0; m < freq.length; m++) {
+    const e = evalRationalFit(fit, freq[m]);
+    maxErr = Math.max(maxErr, Math.hypot(e.re - values[m].re, e.im - values[m].im));
+    maxMag = Math.max(maxMag, Math.hypot(e.re, e.im));
+  }
+  fit.maxError = maxErr;
+  fit.maxMagnitude = maxMag;
+  fit.passive = maxMag <= 1 + 1e-4;
+  return fit;
+}
+
+/** Finds up to `limit` local peak frequencies in `freq` where `scores` has local maxima. */
+function detectPeakFreqs(freq: number[], scores: number[], limit = 3): number[] {
+  const peaks: { f: number; score: number }[] = [];
+  for (let i = 1; i < freq.length - 1; i++) {
+    if (freq[i] > 0 && scores[i] >= scores[i - 1] && scores[i] >= scores[i + 1] && (scores[i] > scores[i - 1] || scores[i] > scores[i + 1])) {
+      peaks.push({ f: freq[i], score: scores[i] });
+    }
+  }
+  if (!peaks.length && freq.length >= 3) {
+    let bestIdx = 1;
+    for (let i = 2; i < freq.length - 1; i++) if (scores[i] > scores[bestIdx]) bestIdx = i;
+    if (freq[bestIdx] > 0) peaks.push({ f: freq[bestIdx], score: scores[bestIdx] });
+  }
+  peaks.sort((a, b) => b.score - a.score);
+  return peaks.slice(0, limit).map((p) => p.f);
+}
+
 /**
- * Fits one S-parameter over frequency with a constant plus real stable poles placed log-evenly
- * across (and beyond) the band: a linear least-squares fit that is realizable with R, C and
- * controlled sources, so the model also behaves in transient and DC runs.
+ * Fits one S-parameter over frequency with a constant, stable real poles, and (when resonant
+ * or sharp spectral features are present) complex-conjugate pole pairs placed and refined by
+ * least squares. Realized with R, C, and controlled sources so it runs in AC, transient, and OP.
  */
 export function fitRational(freq: number[], values: Complex[], polesPerDecade = 3): RationalFit {
   const fpos = freq.filter((f) => f > 0);
   if (!fpos.length || values.length < 2) {
     const v = values[0] ?? { re: 0, im: 0 };
-    return { d: v.re, poles: [], residues: [], maxError: Math.hypot(0, v.im) };
+    const mag = Math.hypot(v.re, v.im);
+    return { d: v.re, poles: [], residues: [], maxError: Math.abs(v.im), maxMagnitude: mag, passive: mag <= 1 + 1e-4 };
   }
   const fmin = Math.min(...fpos), fmax = Math.max(...fpos);
   const decades = Math.max(Math.log10(fmax / fmin), 0.5) + 1;
   const maxPoles = Math.max(0, Math.min(2 * values.length - 2, 24));
   const K = Math.min(maxPoles, Math.max(2, Math.round(decades * polesPerDecade)));
   const lo = Math.log10(2 * Math.PI * fmin / 3), hi = Math.log10(2 * Math.PI * fmax * 3);
-  const poles = Array.from({ length: K }, (_, k) => Math.pow(10, K === 1 ? (lo + hi) / 2 : lo + ((hi - lo) * k) / (K - 1)));
-  const A: number[][] = [];
-  const b: number[] = [];
-  // Rows scaled per point so every frequency counts the same.
-  for (let m = 0; m < freq.length; m++) {
-    const w = 2 * Math.PI * freq[m];
-    const re: number[] = [1], im: number[] = [0];
-    for (const a of poles) {
-      const den = a * a + w * w;
-      // Column scaled by a so residues are O(|S|).
-      re.push((a * a) / den);
-      im.push((-a * w) / den);
+  const realPoles = Array.from({ length: K }, (_, k) => Math.pow(10, K === 1 ? (lo + hi) / 2 : lo + ((hi - lo) * k) / (K - 1)));
+
+  let best = solveRationalSystem(freq, values, realPoles, []);
+  if (best.maxError <= 1e-3 || freq.length < 4) return best;
+
+  // Identify resonance / steep transition candidates from data magnitude & real-fit residual.
+  const magScores = values.map((v) => Math.hypot(v.re, v.im));
+  const resScores = freq.map((f, m) => {
+    const e = evalRationalFit(best, f);
+    return Math.hypot(e.re - values[m].re, e.im - values[m].im);
+  });
+  const peakFreqs: number[] = [];
+  for (const f of [...detectPeakFreqs(freq, magScores, 2), ...detectPeakFreqs(freq, resScores, 2)]) {
+    if (!peakFreqs.some((g) => Math.abs(g - f) <= 0.05 * Math.max(f, g))) peakFreqs.push(f);
+  }
+  if (!peakFreqs.length) return best;
+
+  const baseReal = realPoles.filter((_, k) => k % 2 === 0 || realPoles.length <= 6);
+  const maxPairs = Math.min(peakFreqs.length, Math.max(1, Math.floor((2 * values.length - 2 - baseReal.length) / 2)));
+  const candidates = peakFreqs.slice(0, maxPairs);
+  let pairs = candidates.map((f) => ({ alpha: 0.05 * 2 * Math.PI * f, omega: 2 * Math.PI * f }));
+
+  // Coarse damping grid to locate resonant Q, then coordinate refinement on (alpha, omega).
+  for (const zeta of [0.01, 0.03, 0.08, 0.2, 0.4]) {
+    const trial = candidates.map((f) => {
+      const w = 2 * Math.PI * f;
+      return { alpha: zeta * w, omega: w };
+    });
+    if (1 + baseReal.length + 2 * trial.length > 2 * freq.length) continue;
+    const fit = solveRationalSystem(freq, values, baseReal, trial);
+    if (fit.maxError < best.maxError) {
+      best = fit;
+      pairs = trial;
     }
-    A.push(re, im);
-    b.push(values[m].re, values[m].im);
   }
-  const x = leastSquares(A, b);
-  const fit: RationalFit = { d: x[0], poles, residues: poles.map((a, k) => x[k + 1] * a), maxError: 0 };
-  for (let m = 0; m < freq.length; m++) {
-    const e = evalRationalFit(fit, freq[m]);
-    fit.maxError = Math.max(fit.maxError, Math.hypot(e.re - values[m].re, e.im - values[m].im));
+
+  // Coordinate search around the best complex pole pairs.
+  if (best.complexPoles?.length) {
+    let cur = pairs.map((p) => ({ ...p }));
+    for (const step of [0.4, 0.15, 0.05, 0.015]) {
+      for (let idx = 0; idx < cur.length; idx++) {
+        for (const mult of [1 - step, 1 + step]) {
+          for (const field of ["alpha", "omega"] as const) {
+            const next = cur.map((p, k) => (k === idx ? { ...p, [field]: Math.max(1e-3, p[field] * mult) } : p));
+            const fit = solveRationalSystem(freq, values, baseReal, next);
+            if (fit.maxError < best.maxError) {
+              best = fit;
+              cur = next;
+            }
+          }
+        }
+      }
+    }
   }
-  return fit;
+  return best;
+}
+
+/**
+ * Largest singular value ||S||_2 = sqrt(lambda_max(S^H S)) of a complex N×N matrix.
+ * A passive S-matrix satisfies ||S(jω)||_2 <= 1 at all frequencies.
+ */
+export function maxSingularValue(matrix: Complex[][]): number {
+  const n = matrix.length;
+  if (n === 0) return 0;
+  if (n === 1) return Math.hypot(matrix[0][0].re, matrix[0][0].im);
+  // Build Hermitian H = S^H S.
+  const hRe: number[][] = Array.from({ length: n }, () => new Array(n).fill(0));
+  const hIm: number[][] = Array.from({ length: n }, () => new Array(n).fill(0));
+  for (let i = 0; i < n; i++) {
+    for (let j = i; j < n; j++) {
+      let sr = 0, si = 0;
+      for (let k = 0; k < n; k++) {
+        const a = matrix[k][i];
+        const b = matrix[k][j];
+        // conj(a) * b
+        sr += a.re * b.re + a.im * b.im;
+        si += a.re * b.im - a.im * b.re;
+      }
+      hRe[i][j] = sr;
+      hIm[i][j] = si;
+      hRe[j][i] = sr;
+      hIm[j][i] = -si;
+    }
+  }
+  if (n === 2) {
+    const tr = hRe[0][0] + hRe[1][1];
+    const diff = hRe[0][0] - hRe[1][1];
+    const off2 = hRe[0][1] * hRe[0][1] + hIm[0][1] * hIm[0][1];
+    const lmax = 0.5 * (tr + Math.sqrt(Math.max(0, diff * diff + 4 * off2)));
+    return Math.sqrt(Math.max(0, lmax));
+  }
+  // Power iteration on Hermitian PSD matrix H (fallback with Frobenius norm trace bound).
+  // Use 2n×2n real symmetric embedding [[Re(H), -Im(H)], [Im(H), Re(H)]] and Jacobi rotations
+  // so eigenvalues are found reliably even for degenerate singular values.
+  const m = 2 * n;
+  const A: number[][] = Array.from({ length: m }, () => new Array(m).fill(0));
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < n; j++) {
+      A[i][j] = hRe[i][j];
+      A[i][j + n] = -hIm[i][j];
+      A[i + n][j] = hIm[i][j];
+      A[i + n][j + n] = hRe[i][j];
+    }
+  }
+  for (let sweep = 0; sweep < 20; sweep++) {
+    let changed = false;
+    for (let p = 0; p < m - 1; p++) {
+      for (let q = p + 1; q < m; q++) {
+        const apq = A[p][q];
+        if (Math.abs(apq) < 1e-14) continue;
+        changed = true;
+        const tau = (A[q][q] - A[p][p]) / (2 * apq);
+        const t = tau >= 0 ? 1 / (tau + Math.sqrt(1 + tau * tau)) : -1 / (-tau + Math.sqrt(1 + tau * tau));
+        const c = 1 / Math.sqrt(1 + t * t);
+        const s = t * c;
+        const app = A[p][p], aqq = A[q][q];
+        A[p][p] = app - t * apq;
+        A[q][q] = aqq + t * apq;
+        A[p][q] = A[q][p] = 0;
+        for (let r = 0; r < m; r++) {
+          if (r === p || r === q) continue;
+          const arp = A[r][p], arq = A[r][q];
+          A[r][p] = A[p][r] = c * arp - s * arq;
+          A[r][q] = A[q][r] = s * arp + c * arq;
+        }
+      }
+    }
+    if (!changed) break;
+  }
+  let lmax = 0;
+  for (let i = 0; i < m; i++) lmax = Math.max(lmax, A[i][i]);
+  return Math.sqrt(Math.max(0, lmax));
+}
+
+export interface PassivityReport {
+  passive: boolean;
+  maxSigma: number;
+  worstFreq: number;
+  violations: { freq: number; sigma: number }[];
+}
+
+/** Verifies passivity (||S(jω)||_2 <= 1 + tol) across all frequencies of a Touchstone dataset. */
+export function checkTouchstonePassivity(ts: TouchstoneData, tol = 1e-4): PassivityReport {
+  if (ts.parameter !== "S") throw new Error("Passivity check applies to S-parameter data.");
+  let maxSigma = 0;
+  let worstFreq = ts.freq[0] ?? 0;
+  const violations: { freq: number; sigma: number }[] = [];
+  for (let k = 0; k < ts.freq.length; k++) {
+    const s = maxSingularValue(ts.matrix[k]);
+    if (s > maxSigma) {
+      maxSigma = s;
+      worstFreq = ts.freq[k];
+    }
+    if (s > 1 + tol) violations.push({ freq: ts.freq[k], sigma: s });
+  }
+  return { passive: violations.length === 0, maxSigma, worstFreq, violations };
 }
 
 const sp = (v: number) => {
@@ -614,26 +850,105 @@ const sp = (v: number) => {
 export interface SubcktOptions {
   /** Real poles per decade of the fitted band (default 3). */
   polesPerDecade?: number;
+  /** Clamp passive networks whose rational fit ripples slightly above ||S||_2 = 1 (default true). */
+  enforcePassivity?: boolean;
+}
+
+export interface TouchstoneSubcktResult {
+  subckt: string;
+  passive: boolean;
+  maxSigma: number;
+  worstFreq: number;
+  maxError: number;
+  warnings: string[];
 }
 
 /**
- * An ngspice subcircuit with ports p1..pN (referenced to ground) whose S-matrix reproduces
- * the Touchstone data. Each port i is a reference resistor z0 behind a voltage source equal
- * to sum_j S_ij(s) * (V_j + z0 I_j), i.e. b_i = sum_j S_ij a_j. Every S_ij is a rational
- * fit (constant + real poles) realized as RC sections driven by controlled sources, so the
- * model is valid in AC, transient and operating-point analyses. Fit errors are written as
- * comments.
+ * Synthesizes an ngspice subcircuit from Touchstone S-parameters along with passivity and
+ * fit-error diagnostics (`passive`, `maxSigma`, `worstFreq`, `maxError`, `warnings`).
  */
-export function touchstoneToSpiceSubckt(ts: TouchstoneData, subcktName: string, opts: SubcktOptions = {}): string {
+export function synthesizeTouchstoneSubckt(ts: TouchstoneData, subcktName: string, opts: SubcktOptions = {}): TouchstoneSubcktResult {
   if (ts.parameter !== "S") throw new Error("Only S-parameter data can be turned into a SPICE model");
   const n = ts.ports;
   const name = subcktName.replace(/[^A-Za-z0-9_]/g, "_") || "sparam";
   const z0 = ts.z0s ?? Array(n).fill(ts.z0);
   const portNames = Array.from({ length: n }, (_, i) => `p${i + 1}`);
+  const warnings: string[] = [];
+
+  const fits: (RationalFit | null)[][] = Array.from({ length: n }, () => Array(n).fill(null));
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < n; j++) {
+      const vals = ts.matrix.map((m) => m[i][j]);
+      if (vals.every((v) => v.re === 0 && v.im === 0)) continue;
+      fits[i][j] = fitRational(ts.freq, vals, opts.polesPerDecade);
+    }
+  }
+
+  // Evaluate passivity of the rational fit at all data points, DC, and high-frequency asymptote.
+  const inputPassivity = checkTouchstonePassivity(ts, 1e-4);
+  const checkFreqs = [0, ...ts.freq];
+  const measureFitPassivity = () => {
+    let maxS = 0;
+    let wFreq = checkFreqs[0] ?? 0;
+    for (const f of checkFreqs) {
+      const mat: Complex[][] = Array.from({ length: n }, (_, i) =>
+        Array.from({ length: n }, (_, j) => (fits[i][j] ? evalRationalFit(fits[i][j]!, f) : { re: 0, im: 0 })),
+      );
+      const s = maxSingularValue(mat);
+      if (s > maxS) {
+        maxS = s;
+        wFreq = f;
+      }
+    }
+    const dMat: Complex[][] = Array.from({ length: n }, (_, i) =>
+      Array.from({ length: n }, (_, j) => ({ re: fits[i][j]?.d ?? 0, im: 0 })),
+    );
+    const sInf = maxSingularValue(dMat);
+    if (sInf > maxS) {
+      maxS = sInf;
+      wFreq = Infinity;
+    }
+    return { maxS, wFreq };
+  };
+
+  let { maxS: maxSigma, wFreq: worstFreq } = measureFitPassivity();
+  let passive = maxSigma <= 1 + 1e-4;
+  if (!passive) {
+    if (inputPassivity.passive && opts.enforcePassivity !== false) {
+      const scale = 1 / (maxSigma * (1 + 1e-6));
+      for (let i = 0; i < n; i++) {
+        for (let j = 0; j < n; j++) {
+          const fit = fits[i][j];
+          if (!fit) continue;
+          fit.d *= scale;
+          fit.residues = fit.residues.map((r) => r * scale);
+          if (fit.complexPoles) {
+            fit.complexPoles = fit.complexPoles.map((cp) => ({ ...cp, re: cp.re * scale, im: cp.im * scale }));
+          }
+          let err = 0;
+          for (let m = 0; m < ts.freq.length; m++) {
+            const e = evalRationalFit(fit, ts.freq[m]);
+            err = Math.max(err, Math.hypot(e.re - ts.matrix[m][i][j].re, e.im - ts.matrix[m][i][j].im));
+          }
+          fit.maxError = err;
+          fit.passive = true;
+        }
+      }
+      warnings.push(`Non-passive rational fit overshoot (||S||_2 = ${maxSigma.toFixed(4)} at ${Number.isFinite(worstFreq) ? `${worstFreq.toExponential(2)} Hz` : "inf"}) was clamped to enforce passivity.`);
+      const rechecked = measureFitPassivity();
+      maxSigma = rechecked.maxS;
+      worstFreq = rechecked.wFreq;
+      passive = maxSigma <= 1 + 1e-4;
+    } else {
+      warnings.push(`Network is non-passive (||S||_2 = ${maxSigma.toFixed(4)} > 1 at ${Number.isFinite(worstFreq) ? `${worstFreq.toExponential(2)} Hz` : "inf"}); transient runs may diverge without passive termination.`);
+    }
+  }
+
   const lines: string[] = [];
   lines.push(`* ${name}: ${n}-port S-parameter model synthesized by Latchworks from Touchstone data`);
   lines.push(`* ${ts.freq.length} frequencies, ${(ts.freq[0] ?? 0).toExponential(3)} Hz .. ${(ts.freq[ts.freq.length - 1] ?? 0).toExponential(3)} Hz, z0 = ${z0.join(" ")} ohm`);
-  lines.push(`* b_i = sum_j S_ij(s) a_j with each S_ij = d + sum r_k/(s+a_k) (stable real poles)`);
+  lines.push(`* b_i = sum_j S_ij(s) a_j with real and complex-conjugate poles; passive = ${passive} (max ||S||_2 = ${maxSigma.toFixed(4)})`);
+  for (const w of warnings) lines.push(`* WARNING: ${w}`);
   lines.push(`.subckt ${name} ${portNames.join(" ")}`);
   for (let j = 0; j < n; j++) {
     // Sense current into port j and form u_j = V(p_j) + z0_j I_j (= 2 sqrt(z0) a_j).
@@ -645,21 +960,19 @@ export function touchstoneToSpiceSubckt(ts: TouchstoneData, subcktName: string, 
   for (let i = 0; i < n; i++) {
     const terms: string[] = [];
     for (let j = 0; j < n; j++) {
-      const vals = ts.matrix.map((m) => m[i][j]);
-      if (vals.every((v) => v.re === 0 && v.im === 0)) continue;
-      const fit = fitRational(ts.freq, vals, opts.polesPerDecade);
+      const fit = fits[i][j];
+      if (!fit) continue;
       // Unequal reference impedances: V(n_i) = sum_j S_ij sqrt(z0_i / z0_j) u_j.
       const ratio = Math.sqrt(z0[i] / z0[j]);
-      if (ratio !== 1) {
-        fit.d *= ratio;
-        fit.residues = fit.residues.map((r) => r * ratio);
-      }
+      const d = fit.d * ratio;
+      const residues = fit.residues.map((r) => r * ratio);
+      const cpairs = (fit.complexPoles ?? []).map((cp) => ({ ...cp, re: cp.re * ratio, im: cp.im * ratio }));
       worst = Math.max(worst, fit.maxError);
       const tag = `${i + 1}${j + 1}`;
-      lines.push(`* S${tag}: d = ${sp(fit.d)}, ${fit.poles.length} poles, max fit error ${fit.maxError.toExponential(2)}`);
-      if (fit.d !== 0) terms.push(`${sp(fit.d)} * V(u${j + 1})`);
+      lines.push(`* S${tag}: d = ${sp(d)}, ${fit.poles.length} real + ${cpairs.length} complex pole pairs, max fit error ${fit.maxError.toExponential(2)}`);
+      if (d !== 0) terms.push(`${sp(d)} * V(u${j + 1})`);
       fit.poles.forEach((a, k) => {
-        const r = fit.residues[k];
+        const r = residues[k];
         if (r === 0) return;
         // Node x: C = 1/a farad, R = 1 ohm, driven by a current (r/a) u  ->  V(x) = r u / (s + a).
         const x = `x${tag}_${k}`;
@@ -668,10 +981,40 @@ export function touchstoneToSpiceSubckt(ts: TouchstoneData, subcktName: string, 
         lines.push(`C${tag}_${k} ${x} 0 ${sp(1 / a)}`);
         terms.push(`V(${x})`);
       });
+      cpairs.forEach((cp, k) => {
+        if (cp.re === 0 && cp.im === 0) return;
+        // 2-state realization of (2a(s+α) - 2bω) / ((s+α)^2 + ω^2):
+        // (s+α) X1 + ω X2 = u,  (s+α) X2 - ω X1 = 0  => output 2a X1 - 2b X2.
+        const wn = Math.hypot(cp.alpha, cp.omega);
+        const cVal = 1 / wn;
+        const rVal = wn / cp.alpha;
+        const x1 = `xc${tag}_${k}_a`;
+        const x2 = `xc${tag}_${k}_b`;
+        lines.push(`C${tag}_c${k}_1 ${x1} 0 ${sp(cVal)}`);
+        lines.push(`R${tag}_c${k}_1 ${x1} 0 ${sp(rVal)}`);
+        lines.push(`G${tag}_c${k}_in 0 ${x1} u${j + 1} 0 ${sp(cVal)}`);
+        lines.push(`G${tag}_c${k}_12 0 ${x1} ${x2} 0 ${sp(-cp.omega / wn)}`);
+        lines.push(`C${tag}_c${k}_2 ${x2} 0 ${sp(cVal)}`);
+        lines.push(`R${tag}_c${k}_2 ${x2} 0 ${sp(rVal)}`);
+        lines.push(`G${tag}_c${k}_21 0 ${x2} ${x1} 0 ${sp(cp.omega / wn)}`);
+        if (cp.re !== 0) terms.push(`${sp(2 * cp.re)} * V(${x1})`);
+        if (cp.im !== 0) terms.push(`${sp(-2 * cp.im)} * V(${x2})`);
+      });
     }
     lines.push(`Bn${i + 1} n${i + 1} 0 V = ${terms.length ? terms.join(" + ") : "0"}`);
   }
   lines.push(`.ends ${name}`);
   lines.splice(3, 0, `* worst-case fit error |dS| = ${worst.toExponential(2)}`);
-  return lines.join("\n") + "\n";
+  return { subckt: lines.join("\n") + "\n", passive, maxSigma, worstFreq, maxError: worst, warnings };
+}
+
+/**
+ * An ngspice subcircuit with ports p1..pN (referenced to ground) whose S-matrix reproduces
+ * the Touchstone data. Each port i is a reference resistor z0 behind a voltage source equal
+ * to sum_j S_ij(s) * (V_j + z0 I_j), i.e. b_i = sum_j S_ij a_j. Every S_ij is a rational
+ * fit (constant + real + complex-conjugate poles) realized as RC/gyrator sections driven by
+ * controlled sources, so the model is valid in AC, transient and operating-point analyses.
+ */
+export function touchstoneToSpiceSubckt(ts: TouchstoneData, subcktName: string, opts: SubcktOptions = {}): string {
+  return synthesizeTouchstoneSubckt(ts, subcktName, opts).subckt;
 }

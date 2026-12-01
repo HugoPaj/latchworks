@@ -8,7 +8,9 @@
 import { parseVerilog, type ParsedVerilog } from "./verilog.ts";
 import type { Pdk } from "./pdk.ts";
 import { validateGds, type GdsLibrary } from "./gds.ts";
-import { bboxOf, deriveRules, exportGds, extractLayout, layoutToGds, newShapeId, runDrc, tapDistanceFor, TIE_REACH_USE, tieShapes, type DrcViolation, type LayerName, type LayoutCell, type LayoutLabel, type LayoutPin, type LayoutRect, type LvsReport } from "./layout.ts";
+import { bboxOf, cutBox, deriveRules, exportGds, extractLayout, layoutToGds, newShapeId, runDrc, tapDistanceFor, TIE_REACH_USE, tieShapes, type DrcViolation, type LayerName, type LayoutCell, type LayoutLabel, type LayoutPin, type LayoutRect, type LvsReport } from "./layout.ts";
+import { unprovenDeviceReasons } from "./signoff.ts";
+import { checkChipRing } from "./chip-ring.ts";
 
 // ---------- standard cells ----------
 
@@ -627,7 +629,12 @@ export function runDigitalFlow(verilog: string, pdk: Pdk, opts: DigitalFlowOptio
   for (const p of placed) for (const [pin, x] of Object.entries(p.pinX)) {
     const n = p.inst.pins[pin];
     if (!n) continue;
-    pinsOf.set(n, [...(pinsOf.get(n) ?? []), { x, row: p.row, net: n }]);
+    let list = pinsOf.get(n);
+    if (!list) {
+      list = [];
+      pinsOf.set(n, list);
+    }
+    list.push({ x, row: p.row, net: n });
   }
   // spines for multi-row nets, right of the rows
   const spineX = new Map<string, number>();
@@ -677,6 +684,25 @@ export function runDigitalFlow(verilog: string, pdk: Pdk, opts: DigitalFlowOptio
   const labels: LayoutLabel[] = [];
   const pins: LayoutPin[] = [];
   const R = (layer: LayerName, x1: number, y1: number, x2: number, y2: number, net?: string, role?: LayoutRect["role"], device?: string) => shapes.push({ id: newShapeId("d"), layer, x1, y1, x2, y2, ...(net !== undefined ? { net } : {}), ...(role ? { role } : {}), ...(device ? { device } : {}) });
+  const encOf = (inner: LayerName, outer: LayerName): number => {
+    let e = 0;
+    for (const r of rules.minEnclosure) {
+      if (r.inner === inner && r.outer.includes(outer) && !r.only && (!r.where || r.where === outer)) {
+        e = Math.max(e, r.value, r.ends ?? 0);
+      }
+    }
+    const g = rules.grid && rules.grid > 0 ? rules.grid : 5;
+    return Math.ceil(e / g) * g;
+  };
+  const padFor = (cut: { x1: number; y1: number; x2: number; y2: number }, inner: LayerName, outer: LayerName, minBox: { x1: number; y1: number; x2: number; y2: number }) => {
+    const e = encOf(inner, outer);
+    return {
+      x1: Math.min(minBox.x1, cut.x1 - e),
+      y1: Math.min(minBox.y1, cut.y1 - e),
+      x2: Math.max(minBox.x2, cut.x2 + e),
+      y2: Math.max(minBox.y2, cut.y2 + e),
+    };
+  };
 
   // rows: rails, wells, implants
   const railLeft = -26 * lam;
@@ -698,8 +724,12 @@ export function runDigitalFlow(verilog: string, pdk: Pdk, opts: DigitalFlowOptio
     }
     // rail vias to the power spines
     for (const [x, net, yy] of [[-10 * lam, vssNet, y0 + 2 * lam], [-22 * lam, vddNet, y0 + H - 2 * lam]] as const) {
-      R("VIA1", x - lam, yy - lam, x + lam, yy + lam, net, "via");
-      R("MET2", x - 2 * lam, yy - 2 * lam, x + 2 * lam, yy + 2 * lam, net, "via");
+      const v = cutBox(rules, "VIA1", { x1: x - lam, y1: yy - lam, x2: x + lam, y2: yy + lam });
+      const m1 = padFor(v, "VIA1", "MET1", { x1: x - 2 * lam, y1: yy - 2 * lam, x2: x + 2 * lam, y2: yy + 2 * lam });
+      const m2 = padFor(v, "VIA1", "MET2", { x1: x - 2 * lam, y1: yy - 2 * lam, x2: x + 2 * lam, y2: yy + 2 * lam });
+      if (m1.x1 < x - 2 * lam || m1.y1 < yy - 2 * lam || m1.x2 > x + 2 * lam || m1.y2 > yy + 2 * lam) R("MET1", m1.x1, m1.y1, m1.x2, m1.y2, net, "strap");
+      R("VIA1", v.x1, v.y1, v.x2, v.y2, net, "via");
+      R("MET2", m2.x1, m2.y1, m2.x2, m2.y2, net, "via");
     }
   }
   const top = rowY[rows - 1] + H;
@@ -733,9 +763,12 @@ export function runDigitalFlow(verilog: string, pdk: Pdk, opts: DigitalFlowOptio
     for (const [pin, px] of Object.entries(p.pinX)) {
       const n = p.inst.pins[pin];
       const py = y0 + 17 * lam;
-      R("MET1", px, py, px + 4 * lam, py + 4 * lam, n, "strap", p.inst.name);
-      R("VIA1", px + lam, py + lam, px + 3 * lam, py + 3 * lam, n, "via", p.inst.name);
-      R("MET2", px, py, px + 4 * lam, py + 4 * lam, n, "via", p.inst.name);
+      const v = cutBox(rules, "VIA1", { x1: px + lam, y1: py + lam, x2: px + 3 * lam, y2: py + 3 * lam });
+      const m1 = padFor(v, "VIA1", "MET1", { x1: px, y1: py, x2: px + 4 * lam, y2: py + 4 * lam });
+      const m2 = padFor(v, "VIA1", "MET2", { x1: px, y1: py, x2: px + 4 * lam, y2: py + 4 * lam });
+      R("MET1", m1.x1, m1.y1, m1.x2, m1.y2, n, "strap", p.inst.name);
+      R("VIA1", v.x1, v.y1, v.x2, v.y2, n, "via", p.inst.name);
+      R("MET2", m2.x1, m2.y1, m2.x2, m2.y2, n, "via", p.inst.name);
       labels.push({ text: n, layer: "MET2", x: px + 2 * lam, y: py + 2 * lam });
       if (isPin) pins.push({ name: n, net: n, layer: "MET2", x1: px, y1: py, x2: px + 4 * lam, y2: py + 4 * lam });
     }
@@ -747,13 +780,22 @@ export function runDigitalFlow(verilog: string, pdk: Pdk, opts: DigitalFlowOptio
       const ty = trackY(r, tr.t);
       R("MET3", tr.x1, ty, tr.x2, ty + 4 * lam, tr.net, "route");
       for (const p of pinsOf.get(tr.net)!.filter((q) => q.row === r)) {
+        const v = cutBox(rules, "VIA2", { x1: p.x + lam, y1: ty + lam, x2: p.x + 3 * lam, y2: ty + 3 * lam });
+        const m2 = padFor(v, "VIA2", "MET2", { x1: p.x, y1: ty, x2: p.x + 4 * lam, y2: ty + 4 * lam });
+        const m3 = padFor(v, "VIA2", "MET3", { x1: p.x, y1: ty, x2: p.x + 4 * lam, y2: ty + 4 * lam });
         R("MET2", p.x, rowY[r] + 17 * lam, p.x + 4 * lam, ty + 4 * lam, tr.net, "route");
-        R("VIA2", p.x + lam, ty + lam, p.x + 3 * lam, ty + 3 * lam, tr.net, "via");
+        if (m2.x1 < p.x || m2.x2 > p.x + 4 * lam || m2.y2 > ty + 4 * lam) R("MET2", m2.x1, m2.y1, m2.x2, m2.y2, tr.net, "via");
+        if (m3.x1 < tr.x1 || m3.x2 > tr.x2 || m3.y1 < ty || m3.y2 > ty + 4 * lam) R("MET3", m3.x1, m3.y1, m3.x2, m3.y2, tr.net, "via");
+        R("VIA2", v.x1, v.y1, v.x2, v.y2, tr.net, "via");
       }
       const s = spineX.get(tr.net);
       if (s !== undefined) {
-        R("MET2", s, ty, s + 4 * lam, ty + 4 * lam, tr.net, "via");
-        R("VIA2", s + lam, ty + lam, s + 3 * lam, ty + 3 * lam, tr.net, "via");
+        const v = cutBox(rules, "VIA2", { x1: s + lam, y1: ty + lam, x2: s + 3 * lam, y2: ty + 3 * lam });
+        const m2 = padFor(v, "VIA2", "MET2", { x1: s, y1: ty, x2: s + 4 * lam, y2: ty + 4 * lam });
+        const m3 = padFor(v, "VIA2", "MET3", { x1: s, y1: ty, x2: s + 4 * lam, y2: ty + 4 * lam });
+        R("MET2", m2.x1, m2.y1, m2.x2, m2.y2, tr.net, "via");
+        if (m3.x1 < tr.x1 || m3.x2 > tr.x2 || m3.y1 < ty || m3.y2 > ty + 4 * lam) R("MET3", m3.x1, m3.y1, m3.x2, m3.y2, tr.net, "via");
+        R("VIA2", v.x1, v.y1, v.x2, v.y2, tr.net, "via");
       }
     }
   }
@@ -812,6 +854,12 @@ export interface ShuttleTemplate {
   notes: string;
   /** Words that identify this shuttle in a PDK package's list of shuttles. */
   match: RegExp;
+  /**
+   * Who draws the I/O pad ring and the seal ring: "provided" (the shuttle's harness or tile has
+   * them, so the design must not), "required" (the submission is the whole die and must carry
+   * them) or "ask" (depends on the run; check its call).
+   */
+  finishing: { padRing: "provided" | "required" | "ask"; sealRing: "provided" | "required" | "ask" };
   exampleVerilog: string;
 }
 
@@ -864,6 +912,7 @@ export const SHUTTLE_TEMPLATES: ShuttleTemplate[] = [
     topPrefix: "tt_um_",
     url: "https://tinytapeout.com",
     notes: "One tile (about 160 × 100 µm). The top module must be called tt_um_<name> and expose the standard ui_in / uo_out / uio interface.",
+    finishing: { padRing: "provided", sealRing: "provided" },
     match: /tiny\s*tapeout/i,
     exampleVerilog: TT_EXAMPLE,
   },
@@ -876,6 +925,7 @@ export const SHUTTLE_TEMPLATES: ShuttleTemplate[] = [
     powerNets: ["vccd1", "vssd1"],
     url: "https://caravel-harness.readthedocs.io",
     notes: "The user project area of the Caravel harness (about 2.92 × 3.52 mm). Your macro is wrapped in user_project_wrapper and wired to the logic analyser, Wishbone and GPIO.",
+    finishing: { padRing: "provided", sealRing: "provided" },
     match: /caravel|efabless|chipignite|open\s*mpw/i,
     exampleVerilog: GENERIC_EXAMPLE,
   },
@@ -888,6 +938,7 @@ export const SHUTTLE_TEMPLATES: ShuttleTemplate[] = [
     powerNets: ["VDD", "VSS"],
     url: "https://wafer.space",
     notes: "A full wafer.space project slot (about 3.9 × 5.1 mm). Check the current run's exact die size and pad ring before submitting.",
+    finishing: { padRing: "required", sealRing: "ask" },
     match: /wafer\.?\s*space/i,
     exampleVerilog: GENERIC_EXAMPLE,
   },
@@ -900,6 +951,7 @@ export const SHUTTLE_TEMPLATES: ShuttleTemplate[] = [
     powerNets: ["VDD", "VSS"],
     url: "https://github.com/IHP-GmbH/IHP-Open-PDK",
     notes: "A research multi-project-wafer slot (planning size 1 × 1 mm; the run's call sets the real limit).",
+    finishing: { padRing: "required", sealRing: "required" },
     match: /\bihp\b|sg13/i,
     exampleVerilog: GENERIC_EXAMPLE,
   },
@@ -927,7 +979,7 @@ function expandPins(list: string[]): string[] {
 export type CheckStatus = "pass" | "fail" | "warn" | "skip";
 
 export interface PrecheckItem {
-  id: "area" | "drc" | "lvs" | "pins" | "power" | "gds" | "name";
+  id: "area" | "drc" | "lvs" | "pins" | "power" | "gds" | "devices" | "name" | "padring" | "sealring";
   label: string;
   status: CheckStatus;
   detail: string;
@@ -943,12 +995,38 @@ export interface PrecheckResult {
 export interface PrecheckOptions {
   template: ShuttleTemplate | string;
   layout: LayoutCell;
+  pdk?: Pdk;
+  requireLvs?: boolean;
   gds?: Uint8Array;
   drc?: DrcViolation[];
   /** An analog LVS report, or the digital flow's connectivity check. */
   lvs?: LvsReport | { clean: boolean; opens: string[]; shorts: string[][] };
   /** The design's top-level ports (bit names); the layout's pins when left out. */
   designPorts?: string[];
+}
+
+/** The pad ring and seal ring items of the precheck: what the shuttle expects against what the layout has. */
+function finishingItems(template: ShuttleTemplate, L: LayoutCell): PrecheckItem[] {
+  const out: PrecheckItem[] = [];
+  const hasPads = !!L.chip?.pads.length;
+  const ring = hasPads ? checkChipRing(L) : [];
+  const f = template.finishing;
+  if (f.padRing === "provided") {
+    out.push({ id: "padring", label: "No pad ring (the shuttle provides it)", status: hasPads ? "fail" : "pass", detail: hasPads ? `${template.name} provides the pads; remove the pad ring (Layout, Pad Ring, Remove) and submit the core` : `${template.name} wires your design to its own pads` });
+  } else if (hasPads) {
+    out.push({ id: "padring", label: "Pad ring wired to the core", status: ring.length ? "fail" : "pass", detail: ring.length ? `${ring.length} problem${ring.length > 1 ? "s" : ""}, first: ${ring[0].message}` : `${L.chip!.pads.length} pads, every one reaches its core pin` });
+  } else if (f.padRing === "required") {
+    out.push({ id: "padring", label: "Pad ring", status: "fail", detail: `${template.name} takes the whole die and does not supply pads: add the foundry's I/O pads around the core (Layout, Pad Ring; or "padring <project> --save" on the command line, the pad_ring tool with op=generate for an agent), then run the precheck again` });
+  } else {
+    out.push({ id: "padring", label: "Pad ring", status: "warn", detail: `Check whether this ${template.name} run provides the pads; if not, add a pad ring (Layout, Pad Ring)` });
+  }
+  const sealed = !!L.chip?.sealRing;
+  if (f.sealRing === "provided") {
+    out.push({ id: "sealring", label: "No seal ring (the shuttle provides it)", status: sealed ? "fail" : "pass", detail: sealed ? `${template.name} draws the seal ring; generate the pad ring again without one, or remove it` : `${template.name} draws the seal ring around the die` });
+  } else {
+    out.push({ id: "sealring", label: "Seal ring around the die", status: sealed ? "pass" : f.sealRing === "required" ? "fail" : "warn", detail: sealed ? "Drawn from the package's seal ring rules" : f.sealRing === "required" ? `${template.name} does not draw a seal ring: generate the pad ring with the seal ring on (Layout, Pad Ring; or "padring <project> --save" without --no-seal on the command line, pad_ring with sealRing=true for an agent), then run the precheck again` : `Ask the ${template.name} run whether it adds the seal ring; if not, generate the pad ring with the seal ring on` });
+  }
+  return out;
 }
 
 /** Tapeout precheck: area budget, DRC, LVS, pins, power rails and GDSII validity. */
@@ -962,11 +1040,36 @@ export function runTapeoutPrecheck(opts: PrecheckOptions): PrecheckResult {
   items.push({ id: "area", label: "Die area within the shuttle budget", status: fits ? "pass" : "fail", detail: `${w.toFixed(1)} × ${h.toFixed(1)} µm (${((100 * w * h) / (template.dieWidth * template.dieHeight)).toFixed(1)} % of ${template.dieWidth} × ${template.dieHeight} µm)` });
   const drc = opts.drc ?? runDrc(L);
   items.push({ id: "drc", label: "DRC clean", status: drc.length ? "fail" : "pass", detail: drc.length ? `${drc.length} violation${drc.length > 1 ? "s" : ""}, first: ${drc[0].message}` : "No violations" });
-  if (!opts.lvs) items.push({ id: "lvs", label: "LVS clean", status: "skip", detail: "No LVS result given" });
-  else {
+  if (!opts.lvs) {
+    const needLvs = L.devices.length > 0 || !!L.chip || opts.requireLvs === true;
+    items.push({
+      id: "lvs",
+      label: "LVS clean",
+      status: needLvs ? "fail" : "skip",
+      detail: needLvs ? "No LVS result given; run LVS against the schematic before tapeout" : "No LVS result given",
+    });
+  } else {
     const lvs = opts.lvs;
     const detail = "summary" in lvs ? lvs.summary : lvs.clean ? "Every net connected, no shorts" : `${lvs.opens.length} open net(s), ${lvs.shorts.length} short(s)`;
     items.push({ id: "lvs", label: "LVS clean", status: lvs.clean ? "pass" : "fail", detail });
+  }
+  if (opts.pdk) {
+    const placeholder = unprovenDeviceReasons(opts.pdk, L);
+    if (placeholder.length) {
+      items.push({
+        id: "devices",
+        label: "Foundry-proven device geometry",
+        status: "fail",
+        detail: `Placeholder geometry (not foundry-proven): ${placeholder.map((d) => d.label).join(", ")}. Replace with the foundry's own cell before tapeout. Why: ${placeholder.map((d) => `${d.label}: ${d.reason}`).join(" ")}`,
+      });
+    } else if (L.devices.length > 0) {
+      items.push({
+        id: "devices",
+        label: "Foundry-proven device geometry",
+        status: "pass",
+        detail: "Every device geometry is marked foundry-proven",
+      });
+    }
   }
   const pinNames = new Set(L.pins.map((p) => p.name));
   const required = expandPins(template.requiredPins);
@@ -975,10 +1078,25 @@ export function runTapeoutPrecheck(opts: PrecheckOptions): PrecheckResult {
   const missingDesign = design.filter((p) => !pinNames.has(p));
   const missing = [...new Set([...missingReq, ...missingDesign])];
   items.push({ id: "pins", label: required.length ? "Pins match the shuttle interface" : "Every design port has a pin", status: missing.length ? "fail" : "pass", detail: missing.length ? `Missing: ${missing.slice(0, 12).join(", ")}${missing.length > 12 ? ` and ${missing.length - 12} more` : ""}` : `${required.length || design.length || pinNames.size} pins present` });
-  const [pwr, gnd] = template.powerNets;
-  const hasNet = (n: string) => L.pins.some((p) => p.net === n) || L.shapes.some((s) => s.net === n && (s.role === "rail" || s.layer.startsWith("MET")));
-  const pMissing = [pwr, gnd].filter((n) => !hasNet(n));
-  items.push({ id: "power", label: "Power rails present", status: pMissing.length ? "fail" : "pass", detail: pMissing.length ? `No ${pMissing.join(" / ")} rail or pin` : `${pwr} and ${gnd} rails found` });
+  if (L.chip) {
+    // A chip with a pad ring: its supplies come in through the core supply and ground pads.
+    const chip = L.chip;
+    const want = [chip.supply, chip.ground].filter((n): n is string => !!n);
+    const padded = (n: string) => chip.pads.some((p) => p.bond === n);
+    const pMissing = want.filter((n) => !padded(n));
+    items.push({
+      id: "power",
+      label: "Supply and ground pads present",
+      status: !want.length || pMissing.length ? "fail" : "pass",
+      detail: !want.length ? "The chip names no core supply or ground; generate the pad ring again from a core with supply and ground pins" : pMissing.length ? `No pad brings in ${pMissing.join(" / ")}; add a supply or ground pad for it in the Pad Ring dialog` : `${want.join(" and ")} come in through their pads`,
+    });
+  } else {
+    const [pwr, gnd] = template.powerNets;
+    const hasNet = (n: string) => L.pins.some((p) => p.net === n) || L.shapes.some((s) => s.net === n && (s.role === "rail" || s.layer.startsWith("MET")));
+    const pMissing = [pwr, gnd].filter((n) => !hasNet(n));
+    items.push({ id: "power", label: "Power rails present", status: pMissing.length ? "fail" : "pass", detail: pMissing.length ? `No ${pMissing.join(" / ")} rail or pin` : `${pwr} and ${gnd} rails found` });
+  }
+  items.push(...finishingItems(template, L));
   const gds = opts.gds ?? exportGds(L);
   const v = validateGds(gds);
   items.push({ id: "gds", label: "GDSII stream valid", status: v.ok ? "pass" : "fail", detail: v.ok ? `${v.cells} cell${v.cells > 1 ? "s" : ""}, ${v.shapes} shapes, ${v.texts} labels, ${(gds.length / 1024).toFixed(1)} KiB` : v.error ?? "Invalid" });

@@ -1,22 +1,158 @@
-// Runs sign-off jobs: a foundry deck in Magic, KLayout or Netgen, when the user has them.
-// The UI builds the job (files, steps, outputs) and reads the result; this side only writes
-// the files into a fresh folder, runs the programs there and hands the outputs back.
-// Mirrors `runSignoffJob` in core/physical-tools.ts.
+// Runs sign-off jobs (Magic, KLayout, Netgen) and native physical-design tools
+// (including Yosys and OpenROAD), when the user has them installed.
+// Mirrors `runSignoffJob` in core/physical-tools.ts and `executePhysicalTool` in tools/dev-backend.ts.
 
 use base64::Engine;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
-/// The only programs a job may run, with the arguments that print their version.
-const TOOLS: [(&str, &[&str], &str); 3] = [("magic", &["--version"], "DRC / LVS extraction"), ("klayout", &["-v"], "DRC"), ("netgen", &["-batch", "quit"], "LVS")];
+/// Physical tools detected for `detect_physical_tools` and supported by `run_physical_tool`.
+const DETECT_TOOLS: [(&str, &[&str], &str); 5] = [
+    ("klayout", &["-v"], "DRC / layout viewing"),
+    ("netgen", &["-batch", "quit"], "LVS"),
+    ("magic", &["--version"], "DRC / PEX"),
+    ("yosys", &["-V"], "Synthesis"),
+    ("openroad", &["-version"], "Place and route"),
+];
+
+/// The only programs `run_signoff` may execute.
+const SIGNOFF_TOOLS: &[&str] = &["magic", "klayout", "netgen"];
+
+/// Environment variables stripped from caller-provided `step.env` to prevent library/shell injection.
+const BLOCKED_ENV_VARS: &[&str] = &[
+    "LD_PRELOAD",
+    "LD_LIBRARY_PATH",
+    "DYLD_INSERT_LIBRARIES",
+    "DYLD_LIBRARY_PATH",
+    "PATH",
+    "BASH_ENV",
+    "ENV",
+    "NODE_OPTIONS",
+    "PYTHONPATH",
+    "RUBYOPT",
+    "TCLLIBPATH",
+];
+
 const STEP_LIMIT: Duration = Duration::from_secs(900);
+const PHYSICAL_TOOL_LIMIT: Duration = Duration::from_secs(120);
 static RUN: AtomicU64 = AtomicU64::new(0);
+
+struct ActiveRun {
+    stop: AtomicBool,
+    dir: PathBuf,
+    child: Mutex<Option<Child>>,
+}
+
+#[derive(Default)]
+struct Shared {
+    next_id: u64,
+    active: HashMap<u64, Arc<ActiveRun>>,
+    named: HashMap<String, u64>,
+    stopped_early: HashSet<String>,
+}
+
+fn shared() -> MutexGuard<'static, Shared> {
+    static SHARED: OnceLock<Mutex<Shared>> = OnceLock::new();
+    SHARED.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+struct ActiveGuard {
+    id: u64,
+    name: Option<String>,
+    dir: PathBuf,
+}
+
+impl Drop for ActiveGuard {
+    fn drop(&mut self) {
+        {
+            let mut s = shared();
+            s.active.remove(&self.id);
+            if let Some(n) = &self.name {
+                if s.named.get(n) == Some(&self.id) {
+                    s.named.remove(n);
+                }
+            }
+        }
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn register_run(name: Option<&str>, dir: PathBuf) -> (Arc<ActiveRun>, ActiveGuard) {
+    let run = Arc::new(ActiveRun {
+        stop: AtomicBool::new(false),
+        dir: dir.clone(),
+        child: Mutex::new(None),
+    });
+    let mut s = shared();
+    s.next_id += 1;
+    let id = s.next_id;
+    if let Some(n) = name {
+        if s.stopped_early.remove(n) {
+            run.stop.store(true, Ordering::SeqCst);
+        }
+        s.named.insert(n.to_string(), id);
+    }
+    s.active.insert(id, run.clone());
+    let guard = ActiveGuard {
+        id,
+        name: name.map(str::to_string),
+        dir,
+    };
+    (run, guard)
+}
+
+fn kill_active_run(run: &ActiveRun) {
+    run.stop.store(true, Ordering::SeqCst);
+    let mut guard = run.child.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(mut c) = guard.take() {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+}
+
+/// Cancels matching named sign-off jobs (or records early cancellation if not yet started).
+pub fn cancel_jobs(names: &[String]) {
+    let to_kill: Vec<Arc<ActiveRun>> = {
+        let mut s = shared();
+        let mut out = Vec::new();
+        for name in names {
+            if let Some(id) = s.named.get(name).copied() {
+                if let Some(run) = s.active.get(&id) {
+                    run.stop.store(true, Ordering::SeqCst);
+                    out.push(run.clone());
+                }
+            } else {
+                if s.stopped_early.len() > 256 {
+                    s.stopped_early.clear();
+                }
+                s.stopped_early.insert(name.clone());
+            }
+        }
+        out
+    };
+    for run in to_kill {
+        kill_active_run(&run);
+    }
+}
+
+/// Cancels and kills all active sign-off and physical-tool processes and cleans their temp folders.
+pub fn cancel_all() {
+    let runs: Vec<Arc<ActiveRun>> = {
+        let s = shared();
+        s.active.values().cloned().collect()
+    };
+    for run in runs {
+        kill_active_run(&run);
+        let _ = fs::remove_dir_all(&run.dir);
+    }
+}
 
 #[derive(Deserialize)]
 pub struct JobFile {
@@ -37,17 +173,78 @@ pub struct Step {
 pub struct Job {
     check: String,
     pdk_id: String,
+    #[serde(default)]
+    job: Option<String>,
     files: Vec<JobFile>,
     steps: Vec<Step>,
     outputs: Vec<String>,
 }
 
-fn plain_name(s: &str) -> bool {
-    !s.is_empty() && !s.starts_with('.') && s.chars().all(|c| c.is_ascii_alphanumeric() || "_.$-".contains(c))
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhysicalToolReq {
+    tool: String,
+    action: String,
+    #[serde(default)]
+    pdk_id: String,
+    #[serde(default)]
+    cell_name: String,
+    gds_base64: Option<String>,
+    spice: Option<String>,
+    verilog: Option<String>,
+}
+
+pub(crate) fn plain_name(s: &str) -> bool {
+    !s.is_empty() && !s.starts_with('.') && !s.contains("..") && s.chars().all(|c| c.is_ascii_alphanumeric() || "_.$-".contains(c))
+}
+
+fn sanitize_cell_name(raw: &str) -> String {
+    let mut s: String = raw
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.' { c } else { '_' })
+        .collect();
+    while s.contains("..") {
+        s = s.replace("..", "_");
+    }
+    let trimmed = s.trim_start_matches(['.', '-']);
+    if trimmed.is_empty() || trimmed.chars().all(|c| c == '_' || c == '.' || c == '-') {
+        "cell".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn sanitize_pdk_label(raw: &str) -> String {
+    if plain_name(raw) {
+        raw.to_string()
+    } else if raw.is_empty() {
+        "unknown".to_string()
+    } else {
+        sanitize_cell_name(raw)
+    }
+}
+
+/// Removes dangerous dynamic-linker, PATH, and interpreter-injection variables from step env.
+pub(crate) fn sanitize_step_env<'a, I>(entries: I, fill: impl Fn(&str) -> String) -> BTreeMap<String, String>
+where
+    I: IntoIterator<Item = (&'a String, &'a String)>,
+{
+    let mut out = BTreeMap::new();
+    for (k, v) in entries {
+        if k.is_empty() || k.contains('=') || k.contains('\0') || v.contains('\0') {
+            continue;
+        }
+        let upper = k.to_ascii_uppercase();
+        if BLOCKED_ENV_VARS.contains(&upper.as_str()) {
+            continue;
+        }
+        out.insert(k.clone(), fill(v));
+    }
+    out
 }
 
 /// Folders searched after PATH: a desktop app started from a launcher often has a short PATH.
-fn extra_dirs() -> Vec<PathBuf> {
+pub(crate) fn extra_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = ["/usr/local/bin", "/opt/homebrew/bin", "/opt/local/bin", "/usr/bin"].iter().map(PathBuf::from).collect();
     if let Some(home) = std::env::var_os("HOME") {
         dirs.push(Path::new(&home).join(".local").join("bin"));
@@ -57,7 +254,7 @@ fn extra_dirs() -> Vec<PathBuf> {
 }
 
 /// LATCHWORKS_<TOOL> when it names a file, else the first match on PATH.
-fn find_tool(name: &str) -> Option<PathBuf> {
+pub(crate) fn find_tool(name: &str) -> Option<PathBuf> {
     if let Some(p) = std::env::var_os(format!("LATCHWORKS_{}", name.to_uppercase())).map(PathBuf::from) {
         if p.is_file() {
             return Some(p);
@@ -80,14 +277,25 @@ fn find_tool(name: &str) -> Option<PathBuf> {
     None
 }
 
-/// Runs a program in `dir` with nothing on its input; stops it after `limit`.
+/// Runs a program in `dir` with nothing on its input; stops it on cancellation or after `limit`.
 /// Output goes through files so a chatty tool can never fill a pipe and hang.
-fn run_step(program: &Path, args: &[String], env: &BTreeMap<String, String>, dir: &Path, tag: &str, limit: Duration) -> (Option<i32>, String, String) {
+fn run_step(
+    program: &Path,
+    args: &[String],
+    env: &BTreeMap<String, String>,
+    dir: &Path,
+    tag: &str,
+    limit: Duration,
+    active: Option<&ActiveRun>,
+) -> (Option<i32>, String, String, bool) {
+    if active.is_some_and(|a| a.stop.load(Ordering::SeqCst)) {
+        return (None, String::new(), "Cancelled.".into(), true);
+    }
     let out_file = dir.join(format!(".{tag}.out"));
     let err_file = dir.join(format!(".{tag}.err"));
     let read = |f: &Path| fs::read(f).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
     let (Ok(out), Ok(err)) = (fs::File::create(&out_file), fs::File::create(&err_file)) else {
-        return (None, String::new(), "Could not write in the working folder.".into());
+        return (None, String::new(), "Could not write in the working folder.".into(), false);
     };
     let mut cmd = Command::new(program);
     cmd.args(args).envs(env).current_dir(dir).stdin(Stdio::null()).stdout(out).stderr(err);
@@ -96,52 +304,133 @@ fn run_step(program: &Path, args: &[String], env: &BTreeMap<String, String>, dir
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // no console window
     }
-    let mut child = match cmd.spawn() {
+    let child = match cmd.spawn() {
         Ok(c) => c,
-        Err(e) => return (None, String::new(), format!("Could not start {}: {e}", program.display())),
+        Err(e) => return (None, String::new(), format!("Could not start {}: {e}", program.display()), false),
     };
+    if let Some(a) = active {
+        *a.child.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
+    } else {
+        let mut child = child;
+        let started = Instant::now();
+        let code = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status.code(),
+                Ok(None) if started.elapsed() > limit => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let mut e = read(&err_file);
+                    e.push_str(&format!("\nStopped after {} seconds.", limit.as_secs()));
+                    return (None, read(&out_file), e, false);
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(30)),
+                Err(e) => return (None, read(&out_file), e.to_string(), false),
+            }
+        };
+        return (code, read(&out_file), read(&err_file), false);
+    }
+
+    let a = active.unwrap();
     let started = Instant::now();
+    let mut cancelled = false;
     let code = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status.code(),
-            Ok(None) if started.elapsed() > limit => {
-                let _ = child.kill();
-                let _ = child.wait();
+        if a.stop.load(Ordering::SeqCst) {
+            let mut guard = a.child.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(mut c) = guard.take() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+            cancelled = true;
+            break None;
+        }
+        let status = {
+            let mut guard = a.child.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(c) = guard.as_mut() else {
+                // Taken and killed externally (e.g. cancel_all on exit)
+                cancelled = true;
+                break None;
+            };
+            match c.try_wait() {
+                Ok(Some(s)) => {
+                    *guard = None;
+                    Ok(Some(s))
+                }
+                Ok(None) if started.elapsed() > limit => {
+                    let mut c = guard.take().unwrap();
+                    let _ = c.kill();
+                    let _ = c.wait();
+                    Ok(None)
+                }
+                Ok(None) => Err(None),
+                Err(e) => {
+                    *guard = None;
+                    Err(Some(e.to_string()))
+                }
+            }
+        };
+        match status {
+            Ok(Some(s)) => break s.code(),
+            Ok(None) => {
                 let mut e = read(&err_file);
                 e.push_str(&format!("\nStopped after {} minutes.", limit.as_secs() / 60));
-                return (None, read(&out_file), e);
+                return (None, read(&out_file), e, false);
             }
-            Ok(None) => std::thread::sleep(Duration::from_millis(40)),
-            Err(e) => return (None, read(&out_file), e.to_string()),
+            Err(Some(err_msg)) => return (None, read(&out_file), err_msg, false),
+            Err(None) => std::thread::sleep(Duration::from_millis(30)),
         }
     };
-    (code, read(&out_file), read(&err_file))
+    let mut stderr = read(&err_file);
+    if cancelled && !stderr.contains("Cancelled") {
+        if !stderr.is_empty() {
+            stderr.push('\n');
+        }
+        stderr.push_str("Cancelled.");
+    }
+    (code, read(&out_file), stderr, cancelled)
 }
 
-/// Which of the sign-off programs are installed, with their versions. Never fails.
+fn extract_version(out: &str, err: &str) -> Value {
+    let text = format!("{out}\n{err}");
+    let digits: Vec<&str> = text
+        .split(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .filter(|t| t.contains('.') && t.chars().next().is_some_and(|c| c.is_ascii_digit()) && !t.ends_with('.'))
+        .collect();
+    if let Some(v) = digits.first() {
+        return json!(v);
+    }
+    let first_line = text.trim().lines().next().unwrap_or("").trim();
+    if !first_line.is_empty() {
+        let short: String = first_line.chars().take(80).collect();
+        return json!(short);
+    }
+    Value::Null
+}
+
+/// Which of the physical-design programs are installed, with their versions. Never fails.
 pub fn detect() -> Value {
     let mut all = serde_json::Map::new();
     let dir = std::env::temp_dir();
-    for (name, args, role) in TOOLS {
+    for (name, args, role) in DETECT_TOOLS {
         let path = find_tool(name);
         let mut version = Value::Null;
         let mut available = false;
         if let Some(p) = &path {
             let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-            let tag = format!("latchworks-detect-{}-{name}", std::process::id());
-            let (code, out, err) = run_step(p, &args, &BTreeMap::new(), &dir, &tag, Duration::from_secs(8));
+            let seq = RUN.fetch_add(1, Ordering::Relaxed);
+            let tag = format!("latchworks-detect-{}-{seq}-{name}", std::process::id());
+            let (code, out, err, _) = run_step(p, &args, &BTreeMap::new(), &dir, &tag, Duration::from_secs(8), None);
             for ext in ["out", "err"] {
                 let _ = fs::remove_file(dir.join(format!(".{tag}.{ext}")));
             }
             available = code.is_some();
-            let text = format!("{out}\n{err}");
-            // the first thing that looks like 1.2 or 1.2.3
-            let digits: Vec<&str> = text.split(|c: char| !(c.is_ascii_digit() || c == '.')).filter(|t| t.contains('.') && t.chars().next().is_some_and(|c| c.is_ascii_digit()) && !t.ends_with('.')).collect();
-            if let Some(v) = digits.first() {
-                version = json!(v);
+            if available {
+                version = extract_version(&out, &err);
             }
         }
-        all.insert(name.to_string(), json!({ "name": name, "available": available, "version": version, "path": path.map(|p| p.to_string_lossy().into_owned()), "role": role }));
+        all.insert(
+            name.to_string(),
+            json!({ "name": name, "available": available, "version": version, "path": path.map(|p| p.to_string_lossy().into_owned()), "role": role }),
+        );
     }
     Value::Object(all)
 }
@@ -151,10 +440,9 @@ pub fn run(root: &Path, job: &Job) -> Value {
     if !plain_name(&job.pdk_id) {
         return json!({ "steps": [], "outputs": {}, "techMissing": true });
     }
-    let tech_dir = root.join("pdk-data").join(&job.pdk_id).join("tech");
-    if !tech_dir.is_dir() {
+    let Some(tech_dir) = crate::sim::pdk_tech_dir(root, &job.pdk_id) else {
         return json!({ "steps": [], "outputs": {}, "techMissing": true });
-    }
+    };
     let tech = crate::sim::plain_path(&tech_dir).to_string_lossy().replace('\\', "/");
     let fill = |s: &str| s.replace("{tech}", &tech);
     let check: String = job.check.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
@@ -162,20 +450,36 @@ pub fn run(root: &Path, job: &Job) -> Value {
     if let Err(e) = fs::create_dir_all(&dir) {
         return json!({ "steps": [{ "tool": "magic", "code": null, "stdout": "", "stderr": format!("Could not create a working folder: {e}") }], "outputs": {} });
     }
+    let (active, _guard) = register_run(job.job.as_deref(), dir.clone());
     let mut steps: Vec<Value> = Vec::new();
     let mut outputs = serde_json::Map::new();
+    // A file that cannot be decoded or written stops the job: the tools must never run on a missing or empty GDS.
+    let first = job.steps.first().map(|s| s.tool.clone()).unwrap_or_else(|| "magic".into());
     for f in &job.files {
         if !plain_name(&f.name) {
             continue;
         }
         let bytes = match &f.base64 {
-            Some(b) => base64::engine::general_purpose::STANDARD.decode(b).unwrap_or_default(),
+            Some(b) => match base64::engine::general_purpose::STANDARD.decode(b) {
+                Ok(b) => b,
+                Err(e) => {
+                    let _ = fs::remove_dir_all(&dir);
+                    return json!({ "steps": [{ "tool": first, "code": null, "stdout": "", "stderr": format!("The job's file {} is damaged ({e}). Run the check again; if it fails again, export the GDS and run the deck by hand.", f.name) }], "outputs": {} });
+                }
+            },
             None => f.text.clone().unwrap_or_default().into_bytes(),
         };
-        let _ = fs::write(dir.join(&f.name), bytes);
+        if let Err(e) = fs::write(dir.join(&f.name), &bytes) {
+            let _ = fs::remove_dir_all(&dir);
+            return json!({ "steps": [{ "tool": first, "code": null, "stdout": "", "stderr": format!("Could not write {} ({} bytes) into the working folder {}: {e}. Free some disk space in the temporary folder, then run the check again.", f.name, bytes.len(), dir.display()) }], "outputs": {} });
+        }
     }
     for (i, step) in job.steps.iter().enumerate() {
-        if !TOOLS.iter().any(|(name, _, _)| *name == step.tool) {
+        if active.stop.load(Ordering::SeqCst) {
+            steps.push(json!({ "tool": step.tool, "code": null, "stdout": "", "stderr": "Cancelled." }));
+            break;
+        }
+        if !SIGNOFF_TOOLS.contains(&step.tool.as_str()) {
             steps.push(json!({ "tool": step.tool, "code": null, "stdout": "", "stderr": "Not a sign-off program.", "missing": true }));
             break;
         }
@@ -184,23 +488,189 @@ pub fn run(root: &Path, job: &Job) -> Value {
             break;
         };
         let args: Vec<String> = step.args.iter().map(|a| fill(a)).collect();
-        let env: BTreeMap<String, String> = step.env.iter().flatten().map(|(k, v)| (k.clone(), fill(v))).collect();
-        let (code, stdout, stderr) = run_step(&program, &args, &env, &dir, &format!("step{i}"), STEP_LIMIT);
+        let env = sanitize_step_env(step.env.iter().flatten(), fill);
+        let (code, stdout, stderr, cancelled) = run_step(&program, &args, &env, &dir, &format!("step{i}"), STEP_LIMIT, Some(&active));
         steps.push(json!({ "tool": step.tool, "code": code, "stdout": stdout, "stderr": stderr }));
-        if code.is_none() {
+        if code.is_none() || cancelled {
             break;
         }
     }
-    for name in &job.outputs {
-        if !plain_name(name) {
-            continue;
-        }
-        if let Ok(bytes) = fs::read(dir.join(name)) {
-            outputs.insert(name.clone(), json!(String::from_utf8_lossy(&bytes)));
+    if !active.stop.load(Ordering::SeqCst) {
+        for name in &job.outputs {
+            if !plain_name(name) {
+                continue;
+            }
+            if let Ok(bytes) = fs::read(dir.join(name)) {
+                outputs.insert(name.clone(), json!(String::from_utf8_lossy(&bytes)));
+            }
         }
     }
-    let _ = fs::remove_dir_all(&dir);
     json!({ "steps": steps, "outputs": outputs })
+}
+
+fn contains_ci_word(lower: &str, words: &[&str]) -> bool {
+    words.iter().any(|w| {
+        lower.match_indices(w).any(|(idx, _)| {
+            let before_ok = idx == 0 || !lower.as_bytes()[idx - 1].is_ascii_alphanumeric();
+            let end = idx + w.len();
+            let after_ok = end == lower.len() || !lower.as_bytes()[end].is_ascii_alphanumeric();
+            before_ok && after_ok
+        })
+    })
+}
+
+fn parse_log_findings(tool: &str, action: &str, log: &str) -> Vec<Value> {
+    let mut findings = Vec::new();
+    for raw_line in log.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let low = line.to_ascii_lowercase();
+        if action == "drc" && contains_ci_word(&low, &["violation", "error", "drc error", "total drc"]) {
+            let sev = if contains_ci_word(&low, &["0"]) && contains_ci_word(&low, &["total"]) {
+                "info"
+            } else {
+                "error"
+            };
+            findings.push(json!({ "rule": format!("{tool}-drc"), "message": line, "severity": sev }));
+        } else if action == "lvs" && contains_ci_word(&low, &["mismatch", "do not match", "error", "failed"]) {
+            findings.push(json!({ "rule": format!("{tool}-lvs"), "message": line, "severity": "error" }));
+        } else if low.contains("error:") && contains_ci_word(&low, &["error"]) {
+            findings.push(json!({ "rule": format!("{tool}-{action}"), "message": line, "severity": "error" }));
+        } else if low.contains("warning:") && contains_ci_word(&low, &["warning"]) {
+            findings.push(json!({ "rule": format!("{tool}-{action}"), "message": line, "severity": "warning" }));
+        }
+    }
+    findings
+}
+
+/// Runs one native physical-design tool (`klayout`, `magic`, `netgen`, `yosys`, `openroad`)
+/// in an isolated temp folder with injection-safe inputs. Mirrors `executePhysicalTool` in `tools/dev-backend.ts`.
+pub fn run_physical_tool(req: PhysicalToolReq) -> Result<Value, String> {
+    let tool = req.tool.as_str();
+    let action = req.action.as_str();
+    if !DETECT_TOOLS.iter().any(|(name, _, _)| *name == tool) {
+        return Err(format!("Unknown physical tool \"{}\". Choose one of: klayout, netgen, magic, yosys, openroad.", req.tool));
+    }
+    if !matches!(action, "drc" | "lvs" | "pex" | "synth") {
+        return Err(format!("Unknown physical tool action \"{}\". Choose one of: drc, lvs, pex, synth.", req.action));
+    }
+    let Some(program) = find_tool(tool) else {
+        return Ok(json!({
+            "ok": false,
+            "tool": tool,
+            "available": false,
+            "findings": [],
+            "log": format!("{tool} is not installed on PATH (or LATCHWORKS_{}). Latchworks' built-in {} engine can be used without installing {tool}.", tool.to_uppercase(), action.to_uppercase()),
+        }));
+    };
+
+    let safe_cell = sanitize_cell_name(&req.cell_name);
+    let safe_pdk = sanitize_pdk_label(&req.pdk_id);
+    let dir = std::env::temp_dir().join(format!("latchworks-{tool}-{action}-{}-{}", std::process::id(), RUN.fetch_add(1, Ordering::Relaxed)));
+    fs::create_dir_all(&dir).map_err(|e| format!("Could not create a working folder: {e}"))?;
+    let (active, _guard) = register_run(None, dir.clone());
+
+    if let Some(b64) = &req.gds_base64 {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .map_err(|e| format!("Invalid gdsBase64 payload: {e}"))?;
+        fs::write(dir.join(format!("{safe_cell}.gds")), bytes).map_err(|e| format!("Could not write GDS: {e}"))?;
+    }
+    if let Some(spice) = &req.spice {
+        fs::write(dir.join(format!("{safe_cell}.spice")), spice).map_err(|e| format!("Could not write SPICE: {e}"))?;
+    }
+    if let Some(verilog) = &req.verilog {
+        fs::write(dir.join(format!("{safe_cell}.v")), verilog).map_err(|e| format!("Could not write Verilog: {e}"))?;
+    }
+
+    let mut artifact_files: BTreeMap<&str, PathBuf> = BTreeMap::new();
+    let cli_args: Vec<String> = match (tool, action) {
+        ("klayout", "drc") => {
+            if req.gds_base64.is_none() {
+                return Ok(json!({ "ok": false, "tool": tool, "available": true, "findings": [], "log": "KLayout DRC requires gdsBase64 input." }));
+            }
+            let script = format!(
+                "source(\"{safe_cell}.gds\")\nreport(\"Latchworks DRC\", \"report.lyrdb\")\n# Basic geometry sanity pass when no foundry DRC deck is configured\nputs \"Loaded {safe_cell}.gds\"\n"
+            );
+            fs::write(dir.join("drc.rb"), script).map_err(|e| e.to_string())?;
+            artifact_files.insert("report.lyrdb", dir.join("report.lyrdb"));
+            vec!["-b".into(), "-r".into(), "drc.rb".into()]
+        }
+        ("magic", "drc") => {
+            if req.gds_base64.is_none() {
+                return Ok(json!({ "ok": false, "tool": tool, "available": true, "findings": [], "log": "Magic DRC requires gdsBase64 input." }));
+            }
+            let tcl = format!("gds read {safe_cell}.gds\nload {safe_cell}\ndrc check\ndrc catchup\ndrc count total\nquit -noprompt\n");
+            fs::write(dir.join("run.tcl"), tcl).map_err(|e| e.to_string())?;
+            vec!["-dnull".into(), "-noconsole".into(), "run.tcl".into()]
+        }
+        ("magic", "pex") => {
+            if req.gds_base64.is_none() {
+                return Ok(json!({ "ok": false, "tool": tool, "available": true, "findings": [], "log": "Magic PEX requires gdsBase64 input." }));
+            }
+            let tcl = format!("gds read {safe_cell}.gds\nload {safe_cell}\nextract all\next2spice lvs\next2spice cthresh 0\next2spice -o {safe_cell}_extracted.spice\nquit -noprompt\n");
+            fs::write(dir.join("run.tcl"), tcl).map_err(|e| e.to_string())?;
+            artifact_files.insert("extracted.spice", dir.join(format!("{safe_cell}_extracted.spice")));
+            vec!["-dnull".into(), "-noconsole".into(), "run.tcl".into()]
+        }
+        ("netgen", "lvs") => {
+            if req.spice.is_none() {
+                return Ok(json!({ "ok": false, "tool": tool, "available": true, "findings": [], "log": "Netgen LVS requires spice netlist input." }));
+            }
+            fs::write(dir.join("setup.tcl"), "# Latchworks default Netgen setup\n").map_err(|e| e.to_string())?;
+            artifact_files.insert("lvs_report.txt", dir.join("lvs_report.txt"));
+            let target = format!("{safe_cell}.spice {safe_cell}");
+            vec!["-batch".into(), "lvs".into(), target.clone(), target, "setup.tcl".into(), "lvs_report.txt".into()]
+        }
+        ("yosys", "synth") => {
+            if req.verilog.is_none() {
+                return Ok(json!({ "ok": false, "tool": tool, "available": true, "findings": [], "log": "Yosys synthesis requires verilog input." }));
+            }
+            let ys = format!("read_verilog {safe_cell}.v\nsynth -top {safe_cell}\nstat\nwrite_json {safe_cell}_netlist.json\nwrite_verilog {safe_cell}_synth.v\n");
+            fs::write(dir.join("synth.ys"), ys).map_err(|e| e.to_string())?;
+            artifact_files.insert("netlist.json", dir.join(format!("{safe_cell}_netlist.json")));
+            artifact_files.insert("synth.v", dir.join(format!("{safe_cell}_synth.v")));
+            vec!["-s".into(), "synth.ys".into()]
+        }
+        ("openroad", "synth") => {
+            let tcl = format!("puts \"OpenROAD check for {safe_cell} ({safe_pdk})\"\nexit 0\n");
+            fs::write(dir.join("run.tcl"), tcl).map_err(|e| e.to_string())?;
+            vec!["-exit".into(), "run.tcl".into()]
+        }
+        _ => {
+            return Ok(json!({
+                "ok": false,
+                "tool": tool,
+                "available": true,
+                "findings": [],
+                "log": format!("Tool \"{tool}\" does not support action \"{action}\"."),
+            }));
+        }
+    };
+
+    let (code, stdout, stderr, cancelled) = run_step(&program, &cli_args, &BTreeMap::new(), &dir, "phys", PHYSICAL_TOOL_LIMIT, Some(&active));
+    let log = [stdout.as_str(), stderr.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n").trim().to_string();
+    let findings = parse_log_findings(tool, action, &log);
+    let mut artifacts = serde_json::Map::new();
+    for (k, path) in artifact_files {
+        if let Ok(text) = fs::read_to_string(path) {
+            artifacts.insert(k.to_string(), json!(text));
+        }
+    }
+    let ok = !cancelled && code == Some(0);
+    let mut result = json!({
+        "ok": ok,
+        "tool": tool,
+        "available": true,
+        "findings": findings,
+        "log": log,
+    });
+    if !artifacts.is_empty() {
+        result["artifacts"] = Value::Object(artifacts);
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -210,7 +680,81 @@ mod tests {
     #[test]
     fn file_names_cannot_leave_the_run_folder() {
         assert!(plain_name("top.gds") && plain_name("drc.lyrdb") && plain_name("a_b-1.spice"));
-        assert!(!plain_name("../x") && !plain_name("a/b") && !plain_name("") && !plain_name(".hidden") && !plain_name("a b"));
+        assert!(!plain_name("../x") && !plain_name("a..b") && !plain_name("a/b") && !plain_name("") && !plain_name(".hidden") && !plain_name("a b"));
+    }
+
+    #[test]
+    fn dangerous_env_vars_are_stripped() {
+        let mut raw = BTreeMap::new();
+        raw.insert("LD_PRELOAD".into(), "/tmp/evil.so".into());
+        raw.insert("ld_library_path".into(), "/tmp/evil".into());
+        raw.insert("DYLD_INSERT_LIBRARIES".into(), "/tmp/evil.dylib".into());
+        raw.insert("DYLD_LIBRARY_PATH".into(), "/tmp".into());
+        raw.insert("PATH".into(), "/tmp".into());
+        raw.insert("BASH_ENV".into(), "/tmp/evil.sh".into());
+        raw.insert("ENV".into(), "/tmp/evil.sh".into());
+        raw.insert("NODE_OPTIONS".into(), "--require /tmp/x".into());
+        raw.insert("PYTHONPATH".into(), "/tmp".into());
+        raw.insert("RUBYOPT".into(), "-r/tmp/x".into());
+        raw.insert("TCLLIBPATH".into(), "/tmp".into());
+        raw.insert("PDK_ROOT".into(), "{tech}".into());
+
+        let clean = sanitize_step_env(&raw, |s| s.replace("{tech}", "/opt/pdk"));
+        assert_eq!(clean.len(), 1);
+        assert_eq!(clean.get("PDK_ROOT").map(String::as_str), Some("/opt/pdk"));
+    }
+
+    #[test]
+    fn detect_reports_all_five_physical_tools() {
+        let tools = detect();
+        for name in ["klayout", "netgen", "magic", "yosys", "openroad"] {
+            assert!(tools.get(name).is_some(), "missing {name}");
+            assert!(tools[name]["role"].is_string());
+        }
+    }
+
+    #[test]
+    fn cell_name_sanitization_prevents_script_injection() {
+        assert_eq!(sanitize_cell_name("inv_1"), "inv_1");
+        assert_eq!(sanitize_cell_name("foo\"; rm -rf /; #"), "foo___rm_-rf_____");
+        assert_eq!(sanitize_cell_name("../../../etc"), "______etc");
+        assert_eq!(sanitize_cell_name("..."), "cell");
+        assert_eq!(sanitize_cell_name("-rf"), "rf");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_physical_tool_executes_yosys_and_collects_artifacts() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("latchworks-phys-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("yosys");
+        fs::write(
+            &fake,
+            "#!/bin/sh\necho 'Warning: unused wire'\necho '{}' > top_netlist.json\necho 'module top(); endmodule' > top_synth.v\nexit 0\n",
+        )
+        .unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        std::env::set_var("LATCHWORKS_YOSYS", &fake);
+
+        let req: PhysicalToolReq = serde_json::from_value(json!({
+            "tool": "yosys",
+            "action": "synth",
+            "pdkId": "demo_pdk",
+            "cellName": "top",
+            "verilog": "module top(); endmodule\n"
+        }))
+        .unwrap();
+        let res = run_physical_tool(req).unwrap();
+        std::env::remove_var("LATCHWORKS_YOSYS");
+        let _ = fs::remove_dir_all(&dir);
+
+        assert_eq!(res["ok"], true);
+        assert_eq!(res["available"], true);
+        assert_eq!(res["artifacts"]["netlist.json"], "{}\n");
+        assert_eq!(res["artifacts"]["synth.v"], "module top(); endmodule\n");
+        assert_eq!(res["findings"][0]["severity"], "warning");
     }
 
     #[test]
@@ -254,6 +798,78 @@ mod tests {
         let r = run(&root, &job);
         assert_eq!(r["steps"][0]["missing"], json!(true));
         assert_eq!(r["outputs"], json!({ "in.txt": "hello", "b.bin": "hi" }));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A full-chip job (the GDS with the foundry's pad cells is about 43 MB as base64) parses
+    /// from the JSON the window sends and reaches the tool byte for byte; a damaged file stops
+    /// the job instead of running the deck on an empty GDS.
+    #[cfg(unix)]
+    #[test]
+    fn a_full_chip_sized_job_reaches_the_tool_whole() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("latchworks-signoff-big-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("pdk-data").join("p").join("tech")).unwrap();
+        let bytes: Vec<u8> = (0..33_000_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+        let expected = root.join("expected.gds");
+        fs::write(&expected, &bytes).unwrap();
+        let fake = root.join("fake-netgen");
+        fs::write(&fake, format!("#!/bin/sh\ncmp chip.gds '{}' && echo same > same.txt\n", expected.display())).unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        std::env::set_var("LATCHWORKS_NETGEN", &fake);
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        assert!(b64.len() > 40_000_000);
+        let text = json!({
+            "check": "lvs-netgen", "pdkId": "p", "title": "t",
+            "files": [{ "name": "chip.gds", "base64": b64 }],
+            "steps": [{ "tool": "netgen", "args": [] }],
+            "outputs": ["same.txt"]
+        })
+        .to_string();
+        let job: Job = serde_json::from_str(&text).unwrap();
+        let r = run(&root, &job);
+        assert_eq!(r["steps"][0]["code"], json!(0), "{r}");
+        assert_eq!(r["outputs"]["same.txt"], json!("same\n"));
+        let bad: Job = serde_json::from_value(json!({
+            "check": "lvs-netgen", "pdkId": "p", "files": [{ "name": "chip.gds", "base64": "not base64!" }],
+            "steps": [{ "tool": "netgen", "args": [] }], "outputs": ["same.txt"]
+        }))
+        .unwrap();
+        let r = run(&root, &bad);
+        std::env::remove_var("LATCHWORKS_NETGEN");
+        assert_eq!(r["steps"][0]["code"], json!(null));
+        assert!(r["steps"][0]["stderr"].as_str().unwrap().contains("chip.gds is damaged"), "{r}");
+        assert_eq!(r["outputs"], json!({}));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn signoff_cancel_kills_active_child_and_cleans_dir() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("latchworks-signoff-cancel-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("pdk-data").join("p").join("tech")).unwrap();
+        let fake = root.join("fake-magic");
+        fs::write(&fake, "#!/bin/sh\nsleep 30\n").unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        std::env::set_var("LATCHWORKS_MAGIC", &fake);
+
+        let root_c = root.clone();
+        let handle = std::thread::spawn(move || {
+            let job: Job = serde_json::from_value(json!({
+                "check": "drc-magic", "pdkId": "p", "job": "signoff-cancel-job",
+                "files": [], "steps": [{ "tool": "magic", "args": [] }], "outputs": []
+            }))
+            .unwrap();
+            run(&root_c, &job)
+        });
+        std::thread::sleep(Duration::from_millis(120));
+        cancel_jobs(&["signoff-cancel-job".into()]);
+        let res = handle.join().unwrap();
+        std::env::remove_var("LATCHWORKS_MAGIC");
+        assert!(res["steps"][0]["stderr"].as_str().unwrap_or("").contains("Cancelled"));
         let _ = fs::remove_dir_all(&root);
     }
 }

@@ -53,6 +53,7 @@
     {
       "id": "nfet_01v8",
       "kind": "nmos",
+      "mismatch": {"avt":6.81,"measured":"ngspice 47 Monte Carlo of the SKY130 2026.11.20-3 mismatch models: σ(Vgs) of 1000 diode-connected copies at 100 nA·W/L, W/L 1/1, 2/2, 4/4 µm; 5.74–7.56 mV·µm across the sizes"},
       "label": "NMOS 1.8 V",
       "description": "Standard 1.8 V n-channel transistor.",
       "supply": "core",
@@ -137,6 +138,7 @@
     {
       "id": "pfet_01v8",
       "kind": "pmos",
+      "mismatch": {"avt":6.15,"measured":"ngspice 47 Monte Carlo of the SKY130 2026.11.20-3 mismatch models: σ(Vgs) of 1000 diode-connected copies at 100 nA·W/L, W/L 1/1, 2/2, 4/4 µm; 6.03–6.35 mV·µm across the sizes"},
       "label": "PMOS 1.8 V",
       "description": "Standard 1.8 V p-channel transistor.",
       "supply": "core",
@@ -221,6 +223,7 @@
     {
       "id": "nfet_01v8_lvt",
       "kind": "nmos",
+      "mismatch": {"avt":5.49,"measured":"ngspice 47 Monte Carlo of the SKY130 2026.11.20-3 mismatch models: σ(Vgs) of 1000 diode-connected copies at 100 nA·W/L, W/L 1/1, 2/2, 4/4 µm; 5.35–5.68 mV·µm across the sizes"},
       "label": "NMOS 1.8 V low-Vt",
       "description": "Low-threshold 1.8 V n-channel transistor: faster, leaks more.",
       "supply": "core",
@@ -305,6 +308,7 @@
     {
       "id": "pfet_01v8_lvt",
       "kind": "pmos",
+      "mismatch": {"avt":12.26,"measured":"ngspice 47 Monte Carlo of the SKY130 2026.11.20-3 mismatch models: σ(Vgs) of 1000 diode-connected copies at 100 nA·W/L, W/L 1/1, 2/2, 4/4 µm; 12.06–12.62 mV·µm across the sizes"},
       "label": "PMOS 1.8 V low-Vt",
       "description": "Low-threshold 1.8 V p-channel transistor. Shortest length is 0.35 um.",
       "supply": "core",
@@ -389,6 +393,7 @@
     {
       "id": "pfet_01v8_hvt",
       "kind": "pmos",
+      "mismatch": {"avt":5.89,"measured":"ngspice 47 Monte Carlo of the SKY130 2026.11.20-3 mismatch models: σ(Vgs) of 1000 diode-connected copies at 100 nA·W/L, W/L 1/1, 2/2, 4/4 µm; 5.85–5.97 mV·µm across the sizes"},
       "label": "PMOS 1.8 V high-Vt",
       "description": "High-threshold 1.8 V p-channel transistor: slower, leaks less.",
       "supply": "core",
@@ -473,6 +478,7 @@
     {
       "id": "nfet_g5v0d10v5",
       "kind": "nmos",
+      "mismatch": {"avt":8.05,"measured":"ngspice 47 Monte Carlo of the SKY130 2026.11.20-3 mismatch models: σ(Vgs) of 1000 diode-connected copies at 100 nA·W/L, W/L 1/1, 2/2, 4/4 µm; 7.43–8.53 mV·µm across the sizes"},
       "label": "NMOS 5 V",
       "description": "Thick-oxide n-channel transistor for the 3.3 V / 5 V supply.",
       "supply": "io",
@@ -557,6 +563,7 @@
     {
       "id": "pfet_g5v0d10v5",
       "kind": "pmos",
+      "mismatch": {"avt":9.2,"measured":"ngspice 47 Monte Carlo of the SKY130 2026.11.20-3 mismatch models: σ(Vgs) of 1000 diode-connected copies at 100 nA·W/L, W/L 1/1, 2/2, 4/4 µm; 8.12–9.90 mV·µm across the sizes"},
       "label": "PMOS 5 V",
       "description": "Thick-oxide p-channel transistor for the 3.3 V / 5 V supply.",
       "supply": "io",
@@ -722,6 +729,7 @@
     {
       "id": "nfet_05v0_nvt",
       "kind": "nmos",
+      "mismatch": {"avt":4.33,"measured":"ngspice 47 Monte Carlo of the SKY130 2026.11.20-3 mismatch models: σ(Vgs) of 1000 diode-connected copies at 100 nA·W/L, W/L 1/0.9, 1/4, 10/2 µm; 4.00–4.98 mV·µm across the sizes"},
       "label": "NMOS 5 V native",
       "description": "Native (near-zero threshold) thick-oxide n-channel transistor. Modelled only at the listed sizes, and not at every combination of them.",
       "supply": "io",
@@ -806,7 +814,7 @@
       "id": "esd_nfet_g5v0d10v5",
       "kind": "nmos",
       "label": "ESD NMOS 5 V",
-      "description": "Thick-oxide n-channel ESD clamp for 3.3 V / 5 V pads: gate, source and bulk to ground, drain to the pad. The models exist only at the drawn widths listed, with L = 0.55 um and one finger; use m for more.",
+      "description": "Thick-oxide n-channel ESD clamp for 3.3 V / 5 V pads: gate, source and bulk to ground, drain to the pad. The models exist only at the drawn widths listed, with L = 0.55 um and one finger; use m for more. The 30.25, 40.31 and 50.99 um models are not offered: one finger that wide breaks latch-up rule LU.2.",
       "supply": "io",
       "pins": [
         {
@@ -832,17 +840,22 @@
           "unit": "um",
           "default": 17.5,
           "min": 17.5,
-          "max": 50.99,
+          "max": 26.5,
           "choices": [
             17.5,
             19.5,
             21.5,
             23.5,
-            26.5,
-            30.25,
-            40.31,
-            50.99
-          ]
+            26.5
+          ],
+          "withheld": {
+            "values": [
+              30.25,
+              40.31,
+              50.99
+            ],
+            "reason": "the models exist at this width, but its single finger puts the middle of the diffusion farther from the substrate tie than latch-up rule LU.2 allows, so the generated layout fails Magic DRC (and the built-in tap-distance check). For more drive, use one of the offered widths with m (copies side by side)."
+          }
         },
         "l": {
           "label": "Length",
@@ -1164,6 +1177,7 @@
         }
       },
       "spice": "R{name} {pin.p} {pin.n} sky130_fd_pr__res_generic_po w={w} l={l} m={m}",
+      "lvs": "X{name} {pin.p} {pin.n} sky130_fd_pr__res_generic_po w={w} l={l} m={m}",
       "ratings": {
         "vMax": 5.5
       },
@@ -1597,6 +1611,7 @@
         }
       },
       "spice": "D{name} {pin.a} {pin.k} sky130_fd_pr__diode_pw2nd_05v5 area={w*l} pj={2*(w+l)} m={m}",
+      "lvs": "X{name} {pin.a} {pin.k} sky130_fd_pr__diode_pw2nd_05v5 area={w*l*1e12} perim={2*(w+l)*1e6} m={m}",
       "ratings": {
         "vMax": 5.5
       },
@@ -1658,6 +1673,7 @@
         }
       },
       "spice": "D{name} {pin.a} {pin.k} sky130_fd_pr__diode_pd2nw_05v5 area={w*l} pj={2*(w+l)} m={m}",
+      "lvs": "X{name} {pin.a} {pin.k} sky130_fd_pr__diode_pd2nw_05v5 area={w*l*1e12} perim={2*(w+l)*1e6} m={m}",
       "ratings": {
         "vMax": 5.5
       },
@@ -1719,6 +1735,7 @@
         }
       },
       "spice": "D{name} {pin.a} {pin.k} sky130_fd_pr__diode_pw2nd_11v0 area={w*l} pj={2*(w+l)} m={m}",
+      "lvs": "X{name} {pin.a} {pin.k} sky130_fd_pr__diode_pw2nd_11v0 area={w*l*1e12} perim={2*(w+l)*1e6} m={m}",
       "ratings": {
         "vMax": 11
       },
@@ -1780,6 +1797,7 @@
         }
       },
       "spice": "D{name} {pin.a} {pin.k} sky130_fd_pr__diode_pd2nw_11v0 area={w*l} pj={2*(w+l)} m={m}",
+      "lvs": "X{name} {pin.a} {pin.k} sky130_fd_pr__diode_pd2nw_11v0 area={w*l*1e12} perim={2*(w+l)*1e6} m={m}",
       "ratings": {
         "vMax": 11
       },
@@ -2558,6 +2576,79 @@
           5
         ]
       },
+      "VIA3": {
+        "name": "via2",
+        "gds": [
+          69,
+          44
+        ]
+      },
+      "MET4": {
+        "name": "met3",
+        "gds": [
+          70,
+          20
+        ],
+        "pin": [
+          70,
+          16
+        ],
+        "label": [
+          70,
+          5
+        ]
+      },
+      "VIA4": {
+        "name": "via3",
+        "gds": [
+          70,
+          44
+        ]
+      },
+      "MET5": {
+        "name": "met4",
+        "gds": [
+          71,
+          20
+        ],
+        "pin": [
+          71,
+          16
+        ],
+        "label": [
+          71,
+          5
+        ]
+      },
+      "TOPVIA1": {
+        "name": "via4",
+        "gds": [
+          71,
+          44
+        ]
+      },
+      "MIM": {
+        "name": "capm",
+        "gds": [
+          89,
+          44
+        ]
+      },
+      "TOPMETAL1": {
+        "name": "met5",
+        "gds": [
+          72,
+          20
+        ],
+        "pin": [
+          72,
+          16
+        ],
+        "label": [
+          72,
+          5
+        ]
+      },
       "BOUNDARY": {
         "name": "prBoundary",
         "gds": [
@@ -2575,6 +2666,7 @@
     },
     "rules": {
       "width": {
+        "MIM": 1000,
         "NWELL": 840,
         "DIFF": 150,
         "POLY": 150,
@@ -2582,9 +2674,13 @@
         "PIMP": 380,
         "MET1": 170,
         "MET2": 140,
-        "MET3": 140
+        "MET3": 140,
+        "MET4": 300,
+        "MET5": 300,
+        "TOPMETAL1": 1600
       },
       "spacing": {
+        "MIM": 840,
         "NWELL": 1270,
         "DIFF": 270,
         "POLY": 210,
@@ -2595,12 +2691,21 @@
         "VIA1": 190,
         "MET2": 140,
         "VIA2": 170,
-        "MET3": 140
+        "MET3": 140,
+        "VIA3": 200,
+        "MET4": 300,
+        "VIA4": 200,
+        "MET5": 300,
+        "TOPVIA1": 800,
+        "TOPMETAL1": 1600
       },
       "cut": {
         "CONT": 170,
         "VIA1": 170,
-        "VIA2": 150
+        "VIA2": 150,
+        "VIA3": 200,
+        "VIA4": 200,
+        "TOPVIA1": 800
       },
       "enclosure": [
         {
@@ -2687,6 +2792,56 @@
           "note": "Metal 2 must cover every via (m2.4, m2.5)"
         },
         {
+          "inner": "VIA3",
+          "outer": [
+            "MET3"
+          ],
+          "value": 40,
+          "ends": 85,
+          "note": "Metal 2 must cover every via2 (m2.4, via2.5)"
+        },
+        {
+          "inner": "VIA3",
+          "outer": [
+            "MET4"
+          ],
+          "value": 65,
+          "note": "Metal 3 must cover every via2 (m3.4)"
+        },
+        {
+          "inner": "VIA4",
+          "outer": [
+            "MET4"
+          ],
+          "value": 60,
+          "ends": 90,
+          "note": "Metal 3 must cover every via3 (via3.4, via3.5)"
+        },
+        {
+          "inner": "VIA4",
+          "outer": [
+            "MET5"
+          ],
+          "value": 65,
+          "note": "Metal 4 must cover every via3 (m4.4)"
+        },
+        {
+          "inner": "TOPVIA1",
+          "outer": [
+            "MET5"
+          ],
+          "value": 190,
+          "note": "Metal 4 must cover every via4 (via4.4a)"
+        },
+        {
+          "inner": "TOPVIA1",
+          "outer": [
+            "TOPMETAL1"
+          ],
+          "value": 310,
+          "note": "Metal 5 must cover every via4 (m5.4)"
+        },
+        {
           "inner": "DIFF",
           "outer": [
             "NIMP",
@@ -2708,7 +2863,10 @@
       "area": {
         "MET1": 56100,
         "MET2": 83000,
-        "MET3": 67600
+        "MET3": 67600,
+        "MET4": 240000,
+        "MET5": 240000,
+        "TOPMETAL1": 4000000
       },
       "tapDistance": [
         { "tie": "well", "value": 15000, "note": "P-diffusion must be within 15 µm of an N-well tap (LU.3)" },
@@ -2729,6 +2887,27 @@
       }
     ],
     "devices": {
+      "cap_var_hvt": {
+        "signoffNote": "Not drawn yet: a varactor is a gate over an N-well with n+ contacts and the foundry's varactor layers, which the generator has no form for."
+      },
+      "cap_var_lvt": {
+        "signoffNote": "Not drawn yet: a varactor is a gate over an N-well with n+ contacts and the foundry's varactor layers, which the generator has no form for."
+      },
+      "cap_mim_m3_2": {
+        "signoffNote": "Its top plate is the second MIM layer (capm2, between metal 4 and metal 5), and the package maps the layout's one MIM layer to capm; a per-device plate layer is not supported yet."
+      },
+      "res_generic_pd": {
+        "signoffNote": "The generator draws resistor bodies on poly only; a diffusion body (with its own contacts and the deck's marker layers) is not drawn yet, so the decks see no res_generic_pd."
+      },
+      "res_generic_nd": {
+        "signoffNote": "The generator draws resistor bodies on poly only; a diffusion body (with its own contacts and the deck's marker layers) is not drawn yet, so the decks see no res_generic_nd."
+      },
+      "res_xhigh_po": {
+        "signoffNote": "The foundry draws this resistor only in fixed widths with its own long contact heads (Magic recognises only those shapes as xres); the generator does not draw those heads yet."
+      },
+      "res_high_po": {
+        "signoffNote": "The foundry draws this resistor only in fixed widths with its own long contact heads (Magic recognises only those shapes as ppres); the generator does not draw those heads yet."
+      },
       "nfet_01v8": {
         "signoff": true
       },
@@ -2802,6 +2981,124 @@
         ],
         "wellSpacing": 2000,
         "signoff": true
+      },
+      "nfet_05v0_nvt": {
+        "layers": [{ "name": "hvi", "gds": [75, 20], "grow": 180, "around": "cell" }, { "name": "lvtn", "gds": [125, 44], "grow": 180 }],
+        "signoff": true
+      },
+      "nfet_03v3_nvt": {
+        "layers": [{ "name": "hvi", "gds": [75, 20], "grow": 180, "around": "cell" }, { "name": "lvtn", "gds": [125, 44], "grow": 180 }, { "name": "areaid.lvnative", "gds": [81, 60], "grow": 180 }],
+        "signoff": true
+      },
+      "esd_nfet_g5v0d10v5": {
+        "layers": [{ "name": "hvi", "gds": [75, 20], "grow": 180, "around": "cell" }, { "name": "areaid.esd", "gds": [81, 19], "grow": 180, "around": "cell" }],
+        "signoff": true
+      },
+      "esd_pfet_g5v0d10v5": {
+        "layers": [{ "name": "hvi", "gds": [75, 20], "grow": 180, "around": "cell" }, { "name": "areaid.esd", "gds": [81, 19], "grow": 180, "around": "cell" }],
+        "wellSpacing": 2000,
+        "signoff": true
+      },
+      "res_generic_po": {
+        "layers": [{ "name": "poly.res", "gds": [66, 13], "grow": 0, "around": "body" }],
+        "signoff": true
+      },
+      "cap_mim_m3_1": {
+        "mim": { "bottom": "MET4", "top": "MET5", "via": "VIA4", "bottomEnclosure": 140, "viaEnclosure": 200, "clearance": 1300, "minSide": 2000 },
+        "signoff": true
+      },
+      "diode_pw2nd_05v5": {
+        "junction": { "terminal": "cathode", "other": "substrate" },
+        "layers": [{ "name": "areaid.diode", "gds": [81, 23], "grow": 0 }],
+        "signoff": true
+      },
+      "diode_pd2nw_05v5": {
+        "junction": { "terminal": "anode", "other": "well" },
+        "layers": [{ "name": "areaid.diode", "gds": [81, 23], "grow": 0 }],
+        "signoff": true
+      },
+      "diode_pw2nd_11v0": {
+        "junction": { "terminal": "cathode", "other": "substrate" },
+        "tieGap": 370,
+        "layers": [{ "name": "areaid.diode", "gds": [81, 23], "grow": 0 }, { "name": "hvi", "gds": [75, 20], "grow": 180, "around": "cell" }],
+        "signoff": true
+      },
+      "diode_pd2nw_11v0": {
+        "junction": { "terminal": "anode", "other": "well" },
+        "well": 330,
+        "wellSpacing": 2000,
+        "layers": [{ "name": "areaid.diode", "gds": [81, 23], "grow": 0 }, { "name": "hvi", "gds": [75, 20], "grow": 180, "around": "cell" }],
+        "signoff": true
+      },
+      "npn_05v5_W1p00L1p00": {
+        "cell": "npn_05v5_W1p00L1p00",
+        "signoff": true
+      },
+      "npn_05v5_W1p00L2p00": {
+        "cell": "npn_05v5_W1p00L2p00",
+        "signoff": true
+      },
+      "pnp_05v5_W0p68L0p68": {
+        "cell": "pnp_05v5_W0p68L0p68",
+        "signoff": true
+      },
+      "pnp_05v5_W3p40L3p40": {
+        "cell": "pnp_05v5_W3p40L3p40",
+        "signoff": true
+      }
+    },
+    "cells": {
+      "npn_05v5_W1p00L1p00": {
+        "label": "NPN 1 x 1 um (sky130_fd_pr__rf_npn_05v5_W1p00L1p00)",
+        "file": "cells/sky130_fd_pr_bjt.gds",
+        "structure": "sky130_fd_pr__rf_npn_05v5_W1p00L1p00",
+        "device": "npn_05v5_W1p00L1p00",
+        "bbox": [0,0,8620,8620],
+        "pins": [
+          { "name": "e", "layer": "MET2", "box": [3805,3805,4815,4815] },
+          { "name": "b", "layer": "MET2", "box": [3240,5670,3560,5960] },
+          { "name": "c", "layer": "MET2", "box": [5140,7680,5460,7970] }
+        ],
+        "keepout": { "NWELL": 4500, "DIFF": 400, "POLY": 210, "NIMP": 380, "PIMP": 380, "CONT": 170, "MET1": 170, "VIA1": 190, "MET2": 140 }
+      },
+      "npn_05v5_W1p00L2p00": {
+        "label": "NPN 1 x 2 um (sky130_fd_pr__rf_npn_05v5_W1p00L2p00)",
+        "file": "cells/sky130_fd_pr_bjt.gds",
+        "structure": "sky130_fd_pr__rf_npn_05v5_W1p00L2p00",
+        "device": "npn_05v5_W1p00L2p00",
+        "bbox": [0,0,8620,9620],
+        "pins": [
+          { "name": "e", "layer": "MET2", "box": [3805,3945,4815,5675] },
+          { "name": "b", "layer": "MET2", "box": [3240,6670,3560,6960] },
+          { "name": "c", "layer": "MET2", "box": [5140,8680,5460,8970] }
+        ],
+        "keepout": { "NWELL": 4500, "DIFF": 400, "POLY": 210, "NIMP": 380, "PIMP": 380, "CONT": 170, "MET1": 170, "VIA1": 190, "MET2": 140 }
+      },
+      "pnp_05v5_W0p68L0p68": {
+        "label": "PNP 0.68 x 0.68 um (sky130_fd_pr__rf_pnp_05v5_W0p68L0p68)",
+        "file": "cells/sky130_fd_pr_bjt.gds",
+        "structure": "sky130_fd_pr__rf_pnp_05v5_W0p68L0p68",
+        "device": "pnp_05v5_W0p68L0p68",
+        "bbox": [0,0,3980,3980],
+        "pins": [
+          { "name": "e", "layer": "MET2", "box": [1575,1575,2405,2405] },
+          { "name": "b", "layer": "MET1", "box": [1020,2675,1380,3035] },
+          { "name": "c", "layer": "MET1", "box": [2720,3415,3080,3775], "substrate": true }
+        ],
+        "keepout": { "NWELL": 1270, "DIFF": 270, "POLY": 210, "NIMP": 380, "PIMP": 380, "CONT": 170, "MET1": 170, "VIA1": { "clearance": 190, "box": [1575,1575,2405,2405] }, "MET2": { "clearance": 140, "box": [1575,1575,2405,2405] } }
+      },
+      "pnp_05v5_W3p40L3p40": {
+        "label": "PNP 3.4 x 3.4 um (sky130_fd_pr__rf_pnp_05v5_W3p40L3p40)",
+        "file": "cells/sky130_fd_pr_bjt.gds",
+        "structure": "sky130_fd_pr__rf_pnp_05v5_W3p40L3p40",
+        "device": "pnp_05v5_W3p40L3p40",
+        "bbox": [0,0,6700,6700],
+        "pins": [
+          { "name": "e", "layer": "MET2", "box": [1825,1825,4875,4875] },
+          { "name": "b", "layer": "MET1", "box": [1120,5395,1480,5755] },
+          { "name": "c", "layer": "MET1", "box": [5220,6145,5580,6505], "substrate": true }
+        ],
+        "keepout": { "NWELL": 1270, "DIFF": 270, "POLY": 210, "NIMP": 380, "PIMP": 380, "CONT": 170, "MET1": 170, "VIA1": { "clearance": 190, "box": [1825,1825,4875,4875] }, "MET2": { "clearance": 140, "box": [1825,1825,4875,4875] } }
       }
     },
     "parasitics": {
@@ -2842,6 +3139,33 @@
           "areaCap": 18.43,
           "fringeCap": 32.926,
           "couplingCap": 111.7
+        },
+        "VIA3": {
+          "cutRes": 3.4
+        },
+        "MET4": {
+          "sheetRes": 0.047,
+          "areaCap": 12.6,
+          "fringeCap": 31.0,
+          "couplingCap": 95.0
+        },
+        "VIA4": {
+          "cutRes": 3.4
+        },
+        "MET5": {
+          "sheetRes": 0.047,
+          "areaCap": 9.2,
+          "fringeCap": 29.0,
+          "couplingCap": 95.0
+        },
+        "TOPVIA1": {
+          "cutRes": 0.38
+        },
+        "TOPMETAL1": {
+          "sheetRes": 0.029,
+          "areaCap": 6.4,
+          "fringeCap": 38.0,
+          "couplingCap": 60.0
         }
       },
       "junctionCap": 1040
@@ -2854,6 +3178,7 @@
         },
         "style": "drc(full)"
       },
+      "magicAntenna": {},
       "klayout": {
         "file": "sky130A/libs.tech/klayout/drc/sky130A_mr.drc",
         "variables": {
@@ -3031,6 +3356,27 @@
         "sky130A/libs.tech/klayout/drc/sky130A_mr.drc"
       ],
       "dest": "tech"
+    },
+    {
+      "type": "tar.zst",
+      "url": "https://github.com/fossi-foundation/ciel-releases/releases/download/sky130-2fdf40d5736413bb321c31418462aefc17b919b8/sky130_fd_pr.tar.zst",
+      "include": [
+        "sky130A/libs.ref/sky130_fd_pr/gds/sky130_fd_pr.gds"
+      ],
+      "dest": "tech/cells",
+      "subset": [
+        {
+          "from": "sky130A/libs.ref/sky130_fd_pr/gds/sky130_fd_pr.gds",
+          "to": "sky130_fd_pr_bjt.gds",
+          "sha256": "3d89faa1fdb957448e15a03d55ef73a7d7ba6bef94b08849052d769db31fbb54",
+          "structures": [
+            "sky130_fd_pr__rf_npn_05v5_W1p00L1p00",
+            "sky130_fd_pr__rf_npn_05v5_W1p00L2p00",
+            "sky130_fd_pr__rf_pnp_05v5_W0p68L0p68",
+            "sky130_fd_pr__rf_pnp_05v5_W3p40L3p40"
+          ]
+        }
+      ]
     }
   ],
   "xschem": {

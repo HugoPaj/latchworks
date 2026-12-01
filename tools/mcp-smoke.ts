@@ -34,8 +34,12 @@ function start(pdk?: string) {
       const line = buf.slice(0, i).trim();
       buf = buf.slice(i + 1);
       if (line) {
-        const m = JSON.parse(line);
-        waiting.get(m.id)?.(m);
+        try {
+          const m = JSON.parse(line);
+          waiting.get(m.id)?.(m);
+        } catch {
+          // Ignore non-JSON diagnostic lines from the child process.
+        }
       }
     }
   });

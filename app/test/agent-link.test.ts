@@ -11,7 +11,7 @@ import * as Y from "yjs";
 import { AgentHub, describeEdit, mergeProjects, normalizePath, samePath } from "../src/collab/agent-link.ts";
 import { SharedProject, writeProject } from "../src/collab/shared.ts";
 import { toFiles } from "../src/model/files.ts";
-import type { Project } from "../src/model/types.ts";
+import type { Project } from "../../core/model/types.ts";
 
 // Awareness keeps a timer running; stop them all so the test run can end.
 const awarenesses: Awareness[] = [];

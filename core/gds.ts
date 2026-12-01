@@ -60,6 +60,12 @@ export interface GdsCell {
   paths?: GdsPath[];
   texts?: GdsText[];
   refs?: GdsRef[];
+  /**
+   * The structure exactly as another GDS file holds it (its records from BGNSTR to ENDSTR):
+   * `writeGds` copies these bytes instead of writing the fields above, so a foundry cell keeps
+   * every layer, datatype, property and array it has. The fields above are its parsed view.
+   */
+  raw?: Uint8Array;
 }
 
 export interface GdsLibrary {
@@ -254,6 +260,11 @@ export function writeGds(lib: GdsLibrary): Uint8Array {
   w.ascii(GDS_RECORD.LIBNAME, lib.name);
   w.real8(GDS_RECORD.UNITS, [lib.userUnit, lib.dbUnit]);
   for (const cell of lib.cells) {
+    if (cell.raw) {
+      w.chunks.push(cell.raw);
+      w.size += cell.raw.length;
+      continue;
+    }
     w.int16(GDS_RECORD.BGNSTR, [...when, ...when]);
     w.ascii(GDS_RECORD.STRNAME, cell.name);
     const boundary = (layer: number, datatype: number, pts: [number, number][]) => {
@@ -494,6 +505,108 @@ export function readGds(bytes: Uint8Array): GdsLibrary {
   if (!sawHeader) throw new GdsError("Not a GDSII stream: no HEADER record");
   if (!ended) throw new GdsError("Truncated GDSII stream: no ENDLIB record");
   return lib;
+}
+
+/**
+ * The structure `top` of a GDS file and every structure it places (directly or further down),
+ * children first, each with its parsed view and its original bytes (`raw`), and the file's
+ * database unit. Throws when the file has no such structure or places one it does not hold.
+ */
+export function gdsStructureTree(bytes: Uint8Array, top: string): { cells: GdsCell[]; dbUnit: number; userUnit: number } {
+  const ix = structureIndex(bytes);
+  const out: GdsCell[] = [];
+  const done = new Set<string>();
+  const visit = (n: string, trail: string[]) => {
+    if (done.has(n)) return;
+    if (trail.includes(n)) throw new GdsError(`GDS structure ${n} places itself`);
+    const c = ix.cell(n);
+    if (!c) throw new GdsError(trail.length ? `GDS structure ${trail[trail.length - 1]} places ${n}, which the file does not hold` : `The GDS file has no structure ${n}`);
+    for (const r of c.refs ?? []) visit(r.cell, [...trail, n]);
+    done.add(n);
+    out.push(c);
+  };
+  visit(top, []);
+  return { cells: out, dbUnit: ix.dbUnit, userUnit: ix.userUnit };
+}
+
+interface StructureIndex {
+  dbUnit: number;
+  userUnit: number;
+  /** One structure, parsed on first use, with its original bytes. */
+  cell(name: string): GdsCell | undefined;
+}
+
+const indexes = new WeakMap<Uint8Array, StructureIndex>();
+
+/**
+ * Where each structure of a GDS file lies, so that a few structures of a large library (a
+ * foundry's I/O library is tens of MB) are parsed without parsing the rest. Kept per file.
+ */
+function structureIndex(bytes: Uint8Array): StructureIndex {
+  const hit = indexes.get(bytes);
+  if (hit) return hit;
+  const raw = new Map<string, Uint8Array>();
+  let start = -1, headerEnd = -1;
+  let name = "";
+  for (const r of records(bytes)) {
+    if (r.type === GDS_RECORD.BGNSTR) {
+      start = r.offset;
+      if (headerEnd < 0) headerEnd = r.offset;
+    } else if (r.type === GDS_RECORD.STRNAME && start >= 0) name = str(r);
+    else if (r.type === GDS_RECORD.ENDSTR && start >= 0) {
+      raw.set(name, bytes.subarray(start, r.offset + 4));
+      start = -1;
+    } else if (r.type === GDS_RECORD.ENDLIB) {
+      if (headerEnd < 0) headerEnd = r.offset;
+      break;
+    }
+  }
+  if (headerEnd < 0) throw new GdsError("The GDS file ends before its library is complete");
+  const header = bytes.subarray(0, headerEnd);
+  const endlib = new Uint8Array([0, 4, 0x04, 0x00]);
+  const one = (body: Uint8Array) => {
+    const b = new Uint8Array(header.length + body.length + 4);
+    b.set(header, 0);
+    b.set(body, header.length);
+    b.set(endlib, header.length + body.length);
+    return readGds(b);
+  };
+  const units = one(new Uint8Array(0));
+  const parsed = new Map<string, GdsCell>();
+  const ix: StructureIndex = {
+    dbUnit: units.dbUnit,
+    userUnit: units.userUnit,
+    cell(n) {
+      const done = parsed.get(n);
+      if (done) return done;
+      const body = raw.get(n);
+      if (!body) return undefined;
+      const c = one(body).cells[0];
+      const cell = { ...c, raw: body.slice() };
+      parsed.set(n, cell);
+      return cell;
+    },
+  };
+  indexes.set(bytes, ix);
+  return ix;
+}
+
+/**
+ * A small GDS file holding only the named structures of a large one (each with everything it
+ * places), copied byte for byte. Setup uses it to keep just the foundry cells a package needs.
+ * The library and structure dates are fixed, so the same input always gives the same bytes and
+ * a package can pin the result's SHA-256 (`subset[].sha256`). Cutting a subset again from its
+ * own output gives the same bytes.
+ */
+export function gdsSubset(bytes: Uint8Array, structures: string[], libName = "foundry_cells"): Uint8Array {
+  const cells = new Map<string, GdsCell>();
+  let units = { dbUnit: 1e-9, userUnit: 0.001 };
+  for (const name of structures) {
+    const tree = gdsStructureTree(bytes, name);
+    units = { dbUnit: tree.dbUnit, userUnit: tree.userUnit };
+    for (const c of tree.cells) if (!cells.has(c.name)) cells.set(c.name, c);
+  }
+  return writeGds({ name: libName, ...units, modified: new Date(2000, 0, 1), cells: [...cells.values()] });
 }
 
 /** Quick validity check: parses the stream and reports what it found. */

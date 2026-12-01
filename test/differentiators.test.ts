@@ -13,14 +13,14 @@ import { COMMUNITY_PDK_PRESETS, mapCorner, mapSupply, matchDevice, migrateProjec
 import { findDevice, type Pdk } from "../core/pdk.ts";
 import { listPdkIds, loadPdk, pdksDir } from "../core/pdk-node.ts";
 import { adaptForVacask, adaptForXyce, buildHarmonicBalanceDirective, joinContinuations, listSimulators, runOnEngine, SIMULATORS, simulatorAdapter } from "../core/simulators.ts";
-import { simProblems } from "../app/src/model/analyses.ts";
-import { runChecks } from "../app/src/model/checks.ts";
-import { toCircuit } from "../app/src/model/circuit.ts";
+import { simProblems } from "../core/model/analyses.ts";
+import { runChecks } from "../core/model/checks.ts";
+import { toCircuit } from "../core/model/circuit.ts";
 import { inverterCell } from "../app/src/model/examples.ts";
 import { planRuns } from "../app/src/model/run.ts";
-import type { Env } from "../app/src/model/symbols.ts";
-import { createTemplateCell, freeCellName, STARTER_TEMPLATES, templateProject } from "../app/src/model/templates.ts";
-import type { Cell, Project } from "../app/src/model/types.ts";
+import type { Env } from "../core/model/symbols.ts";
+import { createTemplateCell, freeCellName, STARTER_TEMPLATES, templateProject } from "../core/model/templates.ts";
+import type { Cell, Project } from "../core/model/types.ts";
 
 const ids = listPdkIds();
 const pdks = Object.fromEntries(ids.map((id) => [id, loadPdk(id)])) as Record<string, Pdk>;

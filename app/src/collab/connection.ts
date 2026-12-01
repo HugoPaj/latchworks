@@ -1,14 +1,16 @@
 // The link to a relay: keeps one shared document and everyone's presence in step over a
 // WebSocket, reconnects by itself, and merges whatever was done while offline.
 //
-// Wire format (see relay/server.js): a JSON "hello" with the room and its key, answered by
-// "ok" or "error"; after that, binary Yjs sync (0) and awareness (1) messages.
+// In E2EE mode (default), HKDF-SHA256 derives an authKey (sent in hello.key) and an AES-256-GCM
+// encKey from the room secret so the relay never sees the room secret or plaintext Yjs updates.
+// Plaintext mode (`e2ee: false`) is preserved for compatibility with older peers.
 
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 import * as awarenessProtocol from "y-protocols/awareness";
 import * as syncProtocol from "y-protocols/sync";
-import type * as Y from "yjs";
+import * as Y from "yjs";
+import { decryptPayload, deriveRoomKeys, encryptPayload, frameAad, type RoomKeys } from "./crypto.ts";
 
 const MESSAGE_SYNC = 0;
 const MESSAGE_AWARENESS = 1;
@@ -17,12 +19,18 @@ export type LinkStatus = "connecting" | "connected" | "offline" | "refused";
 
 const REASONS: Record<string, string> = {
   "wrong-key": "This link does not match the session. Ask for a fresh link.",
+  "wrong-mode": "This session requires end-to-end encryption.",
   "bad-link": "This link is not a valid session link.",
   "room-full": "The session is full.",
   "server-full": "The relay cannot host more sessions right now.",
   "room-too-large": "The shared project is larger than this relay allows.",
   "too-fast": "The relay closed the connection because too much was sent at once.",
+  "too-many-connections": "Too many connections from this computer.",
 };
+
+export interface ConnectionOptions {
+  e2ee?: boolean;
+}
 
 export class Connection {
   status: LinkStatus = "connecting";
@@ -42,14 +50,29 @@ export class Connection {
   private doc: Y.Doc;
   private awareness: awarenessProtocol.Awareness;
   private onChange: (status: LinkStatus) => void;
+  private e2ee: boolean;
+  private keysPromise: Promise<RoomKeys> | null;
+  private sendChain: Promise<void> = Promise.resolve();
+  private recvChain: Promise<void> = Promise.resolve();
+  private replayDone = false;
 
-  constructor(url: string, room: string, key: string, doc: Y.Doc, awareness: awarenessProtocol.Awareness, onChange: (status: LinkStatus) => void) {
+  constructor(
+    url: string,
+    room: string,
+    key: string,
+    doc: Y.Doc,
+    awareness: awarenessProtocol.Awareness,
+    onChange: (status: LinkStatus) => void,
+    options?: ConnectionOptions,
+  ) {
     this.url = url;
     this.room = room;
     this.key = key;
     this.doc = doc;
     this.awareness = awareness;
     this.onChange = onChange;
+    this.e2ee = options?.e2ee ?? true;
+    this.keysPromise = this.e2ee ? deriveRoomKeys(room, key) : null;
     doc.on("update", this.onUpdate);
     awareness.on("update", this.onAwareness);
     if (typeof window !== "undefined") {
@@ -73,6 +96,11 @@ export class Connection {
   }
 
   destroy() {
+    const ws = this.ws;
+    // Emit awareness removal BEFORE detaching onAwareness so E2EE peers receive the encrypted leave frame.
+    if (ws && this.status === "connected") {
+      awarenessProtocol.removeAwarenessStates(this.awareness, [this.doc.clientID], "leave");
+    }
     this.closed = true;
     this.doc.off("update", this.onUpdate);
     this.awareness.off("update", this.onAwareness);
@@ -82,9 +110,25 @@ export class Connection {
     }
     if (this.timer) clearTimeout(this.timer);
     if (this.beat) clearInterval(this.beat);
-    awarenessProtocol.removeAwarenessStates(this.awareness, [this.doc.clientID], "leave");
-    this.ws?.close();
     this.ws = null;
+    if (ws) {
+      if (this.e2ee) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const done = this.sendChain.finally(() => {
+          if (timer !== undefined) clearTimeout(timer);
+        });
+        const timeout = new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, 500);
+        });
+        void Promise.race([done, timeout]).finally(() => {
+          try {
+            ws.close();
+          } catch {}
+        });
+      } else {
+        ws.close();
+      }
+    }
   }
 
   private set(status: LinkStatus) {
@@ -114,38 +158,122 @@ export class Connection {
     }
     ws.binaryType = "arraybuffer";
     this.ws = ws;
+    this.replayDone = false;
+    this.sendChain = Promise.resolve();
+    this.recvChain = Promise.resolve();
     let accepted = false;
-    ws.onopen = () => ws.send(JSON.stringify({ t: "hello", v: 1, room: this.room, key: this.key }));
+    let replayDoc: Y.Doc | null = null;
+
+    ws.onopen = () => {
+      if (!this.e2ee) {
+        ws.send(JSON.stringify({ t: "hello", v: 1, room: this.room, key: this.key }));
+        return;
+      }
+      void this.keysPromise!.then(
+        ({ authKey }) => {
+          if (ws === this.ws && ws.readyState === 1) {
+            ws.send(JSON.stringify({ t: "hello", v: 1, room: this.room, key: authKey, e2ee: true }));
+          }
+        },
+        () => {
+          if (ws !== this.ws) return;
+          this.reason = "End-to-end encryption is unavailable in this browser context.";
+          this.closed = true;
+          this.set("refused");
+          ws.close();
+        },
+      );
+    };
+
     ws.onmessage = (e) => {
       if (ws !== this.ws) return;
       if (typeof e.data === "string") {
-        let msg: { t?: string; reason?: string } = {};
+        let msg: { t?: string; reason?: string; e2ee?: boolean } = {};
         try {
           msg = JSON.parse(e.data);
         } catch {}
         if (msg.t === "ok") {
+          if (this.e2ee && msg.e2ee !== true) {
+            this.reason = REASONS["wrong-mode"];
+            this.closed = true;
+            this.set("refused");
+            ws.close();
+            return;
+          }
           accepted = true;
           this.retry = 0;
-          this.send(MESSAGE_SYNC, (enc) => syncProtocol.writeSyncStep1(enc, this.doc));
-          // The relay forgot our presence when the last connection closed, and marked that
-          // with a newer clock than ours. Stepping our clock twice makes it current again.
-          const me = this.awareness.getLocalState();
-          if (me !== null) {
-            this.awareness.setLocalState(me);
-            this.awareness.setLocalState(me);
-            this.sendAwareness([this.doc.clientID]);
+          if (this.e2ee) {
+            replayDoc = new Y.Doc();
+            this.replayDone = false;
+            this.set("connected");
+          } else {
+            this.send(MESSAGE_SYNC, (enc) => syncProtocol.writeSyncStep1(enc, this.doc));
+            // The relay forgot our presence when the last connection closed, and marked that
+            // with a newer clock than ours. Stepping our clock twice makes it current again.
+            const me = this.awareness.getLocalState();
+            if (me !== null) {
+              this.awareness.setLocalState(me);
+              this.awareness.setLocalState(me);
+              this.sendAwareness([this.doc.clientID]);
+            }
+            this.set("connected");
           }
-          this.set("connected");
+        } else if (msg.t === "synced" && this.e2ee) {
+          this.recvChain = this.recvChain
+            .then(() => {
+              if (ws !== this.ws) return;
+              const diff = replayDoc ? Y.encodeStateAsUpdate(this.doc, Y.encodeStateVector(replayDoc)) : Y.encodeStateAsUpdate(this.doc);
+              replayDoc?.destroy();
+              replayDoc = null;
+              this.replayDone = true;
+              if (diff.byteLength > 2 || (diff.byteLength === 2 && (diff[0] !== 0 || diff[1] !== 0))) {
+                this.enqueueEncrypted(ws, MESSAGE_SYNC, diff);
+              }
+              const me = this.awareness.getLocalState();
+              if (me !== null) {
+                this.awareness.setLocalState(me);
+                this.awareness.setLocalState(me);
+                this.enqueueEncrypted(ws, MESSAGE_AWARENESS, awarenessProtocol.encodeAwarenessUpdate(this.awareness, [this.doc.clientID]));
+              }
+              if (!this.synced) {
+                this.synced = true;
+                this.set(this.status);
+              }
+            })
+            .catch(() => {});
         } else if (msg.t === "error") {
           this.reason = REASONS[msg.reason ?? ""] ?? "The relay refused the connection.";
-          // A wrong key or a bad link will not get better by trying again.
-          if (msg.reason === "wrong-key" || msg.reason === "bad-link" || msg.reason === "room-too-large") {
+          // A wrong key, wrong mode, or bad link will not get better by trying again.
+          if (msg.reason === "wrong-key" || msg.reason === "bad-link" || msg.reason === "room-too-large" || msg.reason === "wrong-mode") {
             this.closed = true;
             this.set("refused");
           }
         }
         return;
       }
+
+      if (this.e2ee) {
+        const raw = new Uint8Array(e.data as ArrayBuffer);
+        if (raw.byteLength < 2) return;
+        const type = raw[0];
+        const packet = raw.subarray(1);
+        this.recvChain = this.recvChain
+          .then(async () => {
+            if (ws !== this.ws) return;
+            const { encKey } = await this.keysPromise!;
+            const plain = await decryptPayload(encKey, packet, frameAad(this.room, type));
+            if (ws !== this.ws) return;
+            if (type === MESSAGE_SYNC) {
+              if (replayDoc) Y.applyUpdate(replayDoc, plain, this);
+              Y.applyUpdate(this.doc, plain, this);
+            } else if (type === MESSAGE_AWARENESS) {
+              awarenessProtocol.applyAwarenessUpdate(this.awareness, plain, this);
+            }
+          })
+          .catch(() => {});
+        return;
+      }
+
       const dec = decoding.createDecoder(new Uint8Array(e.data as ArrayBuffer));
       const type = decoding.readVarUint(dec);
       if (type === MESSAGE_SYNC) {
@@ -161,8 +289,11 @@ export class Connection {
         awarenessProtocol.applyAwarenessUpdate(this.awareness, decoding.readVarUint8Array(dec), this);
       }
     };
+
     ws.onclose = () => {
       if (ws !== this.ws) return;
+      replayDoc?.destroy();
+      replayDoc = null;
       this.ws = null;
       // Everyone else disappears until we are back.
       // Forgotten outright (not marked as left), so their unchanged state is accepted again.
@@ -186,6 +317,21 @@ export class Connection {
     if (this.status !== "connecting" && this.status !== "offline") this.set("connecting");
   }
 
+  private enqueueEncrypted(targetWs: WebSocket, type: number, payload: Uint8Array) {
+    this.sendChain = this.sendChain
+      .then(async () => {
+        if ((targetWs !== this.ws && !this.closed) || targetWs.readyState !== 1) return;
+        const { encKey } = await this.keysPromise!;
+        const packet = await encryptPayload(encKey, payload, frameAad(this.room, type));
+        if ((targetWs !== this.ws && !this.closed) || targetWs.readyState !== 1) return;
+        const out = new Uint8Array(1 + packet.byteLength);
+        out[0] = type;
+        out.set(packet, 1);
+        targetWs.send(out);
+      })
+      .catch(() => {});
+  }
+
   private send(type: number, write: (enc: encoding.Encoder) => void) {
     if (this.ws?.readyState !== 1) return;
     const enc = encoding.createEncoder();
@@ -195,11 +341,22 @@ export class Connection {
   }
 
   private sendAwareness(ids: number[]) {
+    if (this.e2ee) {
+      if (this.ws?.readyState !== 1 || !this.replayDone) return;
+      this.enqueueEncrypted(this.ws, MESSAGE_AWARENESS, awarenessProtocol.encodeAwarenessUpdate(this.awareness, ids));
+      return;
+    }
     this.send(MESSAGE_AWARENESS, (enc) => encoding.writeVarUint8Array(enc, awarenessProtocol.encodeAwarenessUpdate(this.awareness, ids)));
   }
 
   private onUpdate = (update: Uint8Array, origin: unknown) => {
-    if (origin !== this && this.status === "connected") this.send(MESSAGE_SYNC, (enc) => syncProtocol.writeUpdate(enc, update));
+    if (origin === this || this.status !== "connected") return;
+    if (this.e2ee) {
+      if (!this.replayDone || this.ws?.readyState !== 1) return;
+      this.enqueueEncrypted(this.ws, MESSAGE_SYNC, update);
+      return;
+    }
+    this.send(MESSAGE_SYNC, (enc) => syncProtocol.writeUpdate(enc, update));
   };
 
   private onAwareness = ({ added, updated, removed }: { added: number[]; updated: number[]; removed: number[] }, origin: unknown) => {

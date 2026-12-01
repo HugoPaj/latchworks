@@ -4,14 +4,21 @@
 
 ```
 app/       desktop app: React UI (app/src), Rust/Tauri backend (app/src-tauri)
-  src/model/    project model, checks, specs, layout store, connectivity
+  src/model/    runs, results, specs, testbenches, layout store, files, symbol drawing
   src/collab/   live sessions (Yjs document, presence, relay connection)
-  src/ui/       ribbon, panels, dialogs
+  src/store.ts  app state entry: composes src/store/ (state, derived, persistence, actions)
+  src/ui/       ribbon, panels, dialogs; the result viewer is Waveforms.tsx with wave-*.ts
+  src/screens/  editor, layout workspace (LayoutWorkspace.tsx, LayoutCanvas.tsx,
+                LayoutPanels.tsx, layout-draw.ts, layout-view.ts), digital workspace
 core/      PDK-agnostic engine: netlister, ngspice/Xyce/VACASK runners, raw files,
-           measurements, layout/DRC/LVS/PEX, sign-off jobs, optimizer, SOA lint, tapeout
+           measurements, layout/DRC/LVS/PEX (`layout-*.ts`), sign-off jobs, optimizer,
+           SOA lint, tapeout, engineering notation (`format.ts`)
+  model/        schematic document model shared by app, CLI, MCP server and tests:
+                types, symbols (geometry), connectivity, circuit, checks, analyses,
+                edit, diff, templates, xschem
 pdks/      one package per PDK (SKY130, GF180MCU, IHP SG13G2)
-relay/     self-hostable relay for live sessions
-tools/     cli.ts, mcp-server.ts, setup, bundling, CI checks, dev backend
+relay/     self-hostable relay for live sessions (plaintext and E2EE opaque rooms)
+tools/     cli.ts, MCP server (mcp-server.ts and mcp-*.ts), setup, bundling, CI checks, dev backend
 test/      unit (*.test.ts) and simulator (*-engine.test.ts) suites
 skills/    agent skills (latchworks-ic-design)
 ```
@@ -25,10 +32,12 @@ Node 24 or later runs the TypeScript directly; there is no build step for `core/
 | What | Command |
 |---|---|
 | Unit tests (fast, no simulator) | `npm test` |
-| Install ngspice, PDK models, sign-off decks, plug-ins | `npm run setup` |
+| Install ngspice, PDK models, sign-off decks, plug-ins; measure each transistor's AVt | `npm run setup` |
+| Re-measure AVt from the models (`--write` updates `pdks/*/pdk.json`) | `node tools/measure-avt.ts [pdk-id] [--write]` |
 | Simulator tests on every PDK | `npm run test:engine` |
 | Built-in DRC/LVS/PEX vs Magic, KLayout, Netgen (writes `docs/correlation.md`) | `node tools/correlation.ts` |
 | App type-check / tests / web build | `cd app && npm ci && npm run typecheck && npm test && npm run build` |
+| Rust backend unit tests (run in CI) | `cd app/src-tauri && cargo test` |
 | App in a browser with a dev backend | `cd app && npm run backend` and `npm run dev` |
 | Desktop app | `cd app && npx tauri dev` |
 | MCP server executable (into app resources, Node 26) | `node tools/build-mcp.ts` |
@@ -39,11 +48,14 @@ New unit suites must be added to the `test` script in `package.json`; CI runs ex
 
 ```
 node tools/cli.ts check   <projectDir> [--cell name] [--json]
-node tools/cli.ts sim     <projectDir> [--cell name] [--corner id] [--engine ngspice|xyce|vacask] [--json]
-node tools/cli.ts verify  <projectDir> [--cell name] [--json]
-node tools/cli.ts signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen] [--json]
-node tools/cli.ts export  <projectDir> --format spice|xschem|cace|gds|lef|lib|tapeout --out <dir>
+node tools/cli.ts sim     <projectDir> [--cell name] [--corner id] [--engine ngspice|xyce|vacask] [--post-layout] [--json]
+node tools/cli.ts verify  <projectDir> [--cell name] [--testbench name] [--json]
+node tools/cli.ts signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen|lvs-klayout|antenna-magic|antenna-klayout|density-klayout] [--fill] [--die µm] [--json]
+node tools/cli.ts density <projectDir> [--cell name] [--die µm] [--fill] [--out dir] [--json]
+node tools/cli.ts export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir>
 node tools/cli.ts migrate <projectDir> --to <pdkId> --out <dir>
+node tools/cli.ts import-gds <file.gds|file.oas> --pdk <pdkId> [--cell name] [--map 81/4=MET2,...] [--json]
+node tools/cli.ts padring <projectDir> [--cell name] [--pads S:analog:in,E:vdd,...] [--die WxH] [--supply net] [--ground net] [--no-seal] [--check id] [--out dir] [--save | --remove] [--json]
 ```
 
 Exit codes: 0 success, 1 a check, spec or simulation failed, 2 bad usage or setup.
@@ -51,40 +63,225 @@ Exit codes: 0 success, 1 a check, spec or simulation failed, 2 bad usage or setu
 ## Layout and sign-off
 
 Mask layers, design rules, parasitics and the foundry decks come from the `layout` section
-of each `pdks/<id>/pdk.json` ([docs/pdk-package-format.md](docs/pdk-package-format.md));
-`core/layout.ts` reads them through `deriveRules` and `maskLayer`. `core/signoff.ts`
-(pure) builds a job (files, steps, outputs) for Magic DRC, KLayout DRC or Netgen LVS and
+of each `pdks/<id>/pdk.json` ([docs/pdk-package-format.md](docs/pdk-package-format.md)).
+`core/layout.ts` is the entry every importer uses; it holds no code of its own and re-exports
+the split pure modules: `core/layout-types.ts` (layers, `deriveRules`, `maskLayer`),
+`core/layout-spatial.ts` (geometry, `SpatialIndex`, `flattenLayout`), `core/layout-extract.ts`,
+`core/layout-drc.ts`, `core/layout-lvs.ts`, `core/layout-gds.ts`, and the PCell generator:
+`core/layout-pcell.ts` (the unit `Builder`, ties, `tieShapes`), `core/layout-mos.ts`
+(transistor strips, matched pairs, guard rings), `core/layout-passives.ts` (resistors, plate
+and MIM capacitors, diodes, bipolars), `core/layout-foundry-place.ts` (a fixed foundry cell
+placed as a device), `core/layout-via-stack.ts` (`pushViaStack`), `core/layout-generate.ts`
+(`generateLayoutFromCell`: placement in a row, the metal-3 channel router, pins),
+`core/layout-supply-pins.ts` (`supplyNets`, `addSupplyPins`), `core/layout-instance.ts`
+(move, turn, mirror an instance; `instanceGroup`, `withUpdatedBounds`) and
+`core/layout-route.ts` (`addRouteSegment`, deleting shapes and net routing, the ruler).
+`core/layout-hierarchy.ts` and `core/layout-edit.ts` are imported directly. `core/signoff.ts`
+(pure; the entry for `core/signoff-checks.ts`: checks, tools, job/run/report shapes and file
+names; `core/signoff-job.ts`: building a job; `core/signoff-read.ts`: reading a run back)
+builds a job (files, steps, outputs) for Magic DRC, KLayout DRC, Netgen LVS or KLayout
+LVS (`layout.signoff.klayoutLvs`: GF180MCU and IHP SG13G2, so both run DRC and LVS with KLayout
+alone) and
 reads the result; a backend only runs it: `runSignoffJob` in `core/physical-tools.ts`
 (CLI, MCP server, dev backend) and `app/src-tauri/src/signoff.rs` (desktop app). The
 decks are installed by `npm run setup` into `<pdk data>/tech` and bundled into
-`resources/pdk-data/<id>/tech`; the programs are the user's own (`magic`, `klayout`,
+`resources/pdk-data/<id>/tech` (foundry cell files over 1 MB, such as the IHP pad library,
+as Brotli `<file>.br`, unpacked by `readTechFile` in `core/pdk-node.ts` and by
+`read_pdk_cell_file` in `app/src-tauri/src/sim.rs`, and checked against the package's pinned
+`subset[].sha256`; `test/packed-cells.test.ts`); the programs are the user's own (`magic`, `klayout`,
 `netgen` on PATH, or `LATCHWORKS_MAGIC` / `LATCHWORKS_KLAYOUT` / `LATCHWORKS_NETGEN`).
 
 `npm test` checks the parsers against captured tool outputs (`test/fixtures/signoff`).
 `test/signoff-engine.test.ts` (in `npm run test:engine`) and `app/test/signoff.e2e.ts` run
 the real decks and skip a check whose program is missing; `LATCHWORKS_SIGNOFF_REQUIRED=1`
 and `SIGNOFF_REQUIRED=1` make that a failure. Mark a device `signoff: true` in a package
-only after every deck passes on it.
+only after every deck passes on it, and give every other device a `signoffNote` that says why
+(which deck fails, and on what). The engine tests run every signed-off device alone at m=2 and
+beside an inverter: passives in groups that agree on their `lvsVariables` (GF180MCU's KLayout
+LVS compares one `poly_res` and one `mim_cap` per run), and the transistors other than the
+default pair in a test of their own. A foundry cell declares the `params` it was drawn with; an
+instance with other values is drawn as a placeholder (`foundryCellMismatch`). What a package
+offers per device is pure logic in `core/device-offer.ts`, shared by the properties panel, the
+device menu, the checks, the netlister, agent edits (`core/agent-ops.ts`), the generator, the
+tapeout precheck, the CLI and the MCP server: `paramChoices` (the models' `choices`, or a fixed
+cell's one size), `paramValueProblem` (why a value is not offered: a value the package
+`withheld`s with its reason, a fixed cell's size), and `deviceSignoff` (ready or not, and the note:
+`signoffNote`, or for a ready foundry cell boxed for Netgen how it is checked and its
+`foundryFindings` count). A device whose foundry cell has `foundryFindings` may be `signoff` with
+exactly that many findings per placement inside the cell and none outside: `buildSignoffJob` puts
+the record on each placement (`SignoffFoundryCell.expected`) and `readSignoffRun` passes the run
+when every placement matches it exactly (count and rules, `foundryRecord`; findings marked
+`foundryRecorded`) and fails it with expected against found otherwise, so the app, the CLI exit
+code and the MCP results follow `clean` (the engine tests hold every run to it; IHP's pad cells
+record none, their count depends on their neighbours). A cell with `upright` refuses a quarter turn
+(`refuseQuarterTurn`), and `deviceOrientationNote` says so before (properties panel, the layout's
+side panel, MCP `get_pdk_devices`). A `withheld` value simulates with a warning
+(`withheldValueWarning`: checks and netlist) and stays an error for layout, sign-off and the
+tapeout precheck. `test/device-offer.test.ts` covers this.
+
+Layout hierarchy: a `LayoutCell` may place other cells (`refs`, each with rotation, mirror
+and a map from the child's nets to the parent's; the placed layouts are kept in `library`).
+The generator makes a placed sub-cell of every block whose subcircuit the circuit defines.
+`flattenLayout` copies the placements in (ids `X1/…`), and extraction, DRC, LVS, PEX and the
+ratsnest work on that; the schematic side is `flattenBlocks`. GDSII and OASIS keep one
+structure per cell, but the foundry decks are given a flattened GDS. Placing, moving,
+turning, mirroring and updating placements are pure functions in `core/layout-hierarchy.ts`;
+`test/layout-hierarchy.test.ts` keeps them DRC/LVS/PEX-clean on every PDK, the "placed
+sub-cells" tests in `test/signoff-engine.test.ts` run the foundry decks on them, and
+`app/test/hierarchy.e2e.ts` drives place, descend and return in the UI.
+
+Chip finishing: `core/density.ts` (pure) measures each layer's density over the chip and in
+stepped windows against the package's `layout.density` limits, with a fix per finding;
+`core/fill.ts` (pure) adds dummy fill (role `"fill"`: extraction, LVS and PEX ignore it, the
+built-in DRC skips it in tap-distance and enclosure rules, GDS export writes it on the
+package's fill layer). The antenna and density decks (`antenna-magic`, `antenna-klayout`,
+`density-klayout`) are SignoffJobs like DRC; "run every check" (app, CLI without `--check`,
+MCP `generate_and_verify_layout`) leaves density out unless a die or fill is given, because
+its limits are the whole chip's. The layout workspace's Density drawer (`FinishPanel` in
+`app/src/screens/LayoutPanels.tsx`, Verify → Chip finishing) shows the estimate and runs
+Fill (one undo step) and the decks. `test/chip-finishing.test.ts` covers MIM capacitors,
+density, fill, the CLI, the MCP tools and the antenna/density parsers on captured output;
+the "fill … clean" and "Antenna" tests in `test/signoff-engine.test.ts` run the real decks;
+`app/test/finishing.e2e.ts` drives it in the UI (GF180MCU and IHP SG13G2). MIM capacitors
+are drawn from `layout.devices.<id>.mim`; the devices still drawn as placeholders are listed in
+docs/pdk-package-format.md and README.md.
+
+Pad ring and seal ring: `core/pad-ring.ts` (pure; the entry, which plans and places the ring
+and re-exports `core/pad-ring-package.ts` (`chipFinishing`, pad sides), `core/pad-ring-drawn.ts`
+(bond pad, seal ring), `core/pad-ring-route.ts` (the ring's wiring, `pinApproaches`) and
+`core/pad-ring-lvs.ts` (`padRingCircuit`)) puts a package's I/O library around a core
+from `layout.padRing` (pads, corners and fillers placed as foundry cells that close the ring by
+abutment, each signal pad wired to its core pin on the `route` layers from outside the core,
+the supply pads tied to the core's rails, bond pads drawn from `bondpad`) and draws the seal
+ring from `layout.sealRing` (a drawn foundry cell, `LayoutFoundry.drawn`). The result is the
+cell's layout, with `LayoutCell.chip` (die, core placement, pads, rails); `removePadRing` gives
+the core back. `core/chip-ring.ts` checks the ring's wiring for the built-in LVS (`runLvs` on a
+chip compares the core and adds the ring's opens and shorts), extraction joins a foundry cell's
+same-named pins (bond pad to core-side pin), `padRingCircuit` makes every ring cell an
+instance of the foundry's CDL subcircuit for the decks (`buildSignoffJob`), and the tapeout
+precheck has `padring`/`sealring` items from `ShuttleTemplate.finishing` (a ring the shuttle
+requires and the chip lacks is a failure; "ask" stays a warning). Setup installs the
+pad GDS (subset to the 13 declared cells), CDL and LEF with pinned hashes. Netgen LVS of a chip
+compares the ring cells the package lists in `layout.lvsBlackBox` as closed boxes
+(`lvsBlackBoxes`: the LEF's abstract views without their `OBS`, `ext2spice blackbox on`, empty
+subcircuits in the schematic, `netgen -blackbox`, their GDS structures written empty); a wire
+through a ring cell is left to the built-in DRC's keep-out, which covers the LEF's obstructions; KLayout LVS of a chip runs the core alone
+first and says where the chip's differences lie; DRC findings inside a foundry cell carry
+`foundryCell` and are counted apart (`readSignoffRun`). The same black-box LVS covers device
+cells the foundry ships no LEF of (`layout.lvsBlackBox.fromPins`, IHP's HBTs and ESD diodes):
+`pinAbstractLef` writes their abstract from the package's declared pins, `boxedDeviceCircuit`
+makes each schematic device (one per multiplier copy) an instance of the same-named empty box,
+and `job.blackBoxDevices` names them for the report. Only IHP SG13G2 declares
+a pad library and seal ring; SKY130 and GF180MCU refuse with what to do (`chipFinishing`).
+UI: `app/src/ui/PadRing.tsx` (Verify → Chip finishing → Pad Ring, and Layout → Chip), store
+actions `generatePadRing`/`removePadRing` (one undo step each). Every generated layout
+brings the supply and ground nets its devices use (`supplyNets`: the circuit's globals and
+ground) out as pins, whatever `ports` the caller names; a layout saved without them gets pins
+on its own rails from `addSupplyPins` (nothing redrawn) when the app loads it
+(`withSupplyPins` in `layout-store.ts`) and when `cli padring` / MCP `pad_ring` use it as the
+core (`test/supply-pins.test.ts`).
+Tests: `test/pad-ring.test.ts` (stand-in GDS, CDL and LEF; the black-box reports captured
+from Magic and Netgen and KLayout's chip result in `test/fixtures/signoff`), the MCP `pad_ring`
+test in `test/track5-mcp-agent.test.ts`, the "pad ring" tests in `test/signoff-engine.test.ts`
+(real decks, IHP: the chip through every deck, and a pad on the wrong net, a pad missing and a
+pad of the wrong kind that black-box LVS must fail), and `app/test/pad-ring.e2e.ts` (IHP and SKY130).
+
+Fixed foundry cells (`layout.cells` in a package, `layout.devices.<id>.cell`): the SKY130 and
+GF180MCU bipolars are placed as the foundry's own GDS structures. `core/foundry-cells.ts`
+makes the stand-in library cell (outline, pins as conductors, keep-out shapes with role
+`keepout`) and holds the foundry GDS bytes (`provideFoundryGds`; `core/pdk-node.ts` registers a
+loader over `<pdk data>/tech/cells`, the app fetches them with the backend's
+`read_pdk_cell_file` / `readPdkCellFile` through `loadFoundryCells` in
+`app/src/model/layout-store.ts`). `flattenLayout` lists placements as `opaque` instances, which
+extraction turns into black-box devices; the built-in DRC checks only their keep-out;
+`layoutToGds` copies the foundry's structures record for record (`GdsCell.raw`) and places them
+by SREF, also in the flattened GDS the decks get. `tools/setup.ts` installs the files (a
+source's `subset` cuts a library down to the named structures). `test/foundry-cells.test.ts`
+covers it with stand-in GDS; the bipolar tests in `test/signoff-engine.test.ts` run the
+foundry decks.
+
+`core/oasis.ts` writes and reads OASIS over the same library model as `core/gds.ts`;
+`test/oasis-engine.test.ts` has KLayout read each file next to the GDSII and compare them
+(LayoutDiff), with a negative control. `core/ir-drop.ts` solves the static IR drop of the
+supply nets on a resistor mesh of the drawn conductors (the PEX's sheet and cut resistances)
+with the operating-point currents; the analog lint runs it when it has a layout.
+Back-annotation is in `core/pex.ts`: `backAnnotate` swaps the laid-out devices and blocks for
+the extraction (`backAnnotatePorts` lists the nets it must bring out), `pexOnlyNets` keeps one
+net's parasitics, and `rankParasiticNets` ranks nets by how far they alone move the specs;
+`test/back-annotation-engine.test.ts` shows the delay growing through ngspice and
+`app/test/parasitics.e2e.ts` drives it, the wire properties, the IR-drop table and the OASIS
+export in the UI.
 
 Layout edits (rectangles, polygons, paths, via stacks, stretch, align, distribute, arrays)
 are pure functions in `core/layout-edit.ts` that return a new cell snapped to the PDK grid;
-`app/src/model/layout-store.ts` applies them through its undo history and reruns the live
-DRC. `test/layout-edit.test.ts` keeps them DRC- and LVS-clean on every PDK, and
+`app/src/model/layout-store.ts` applies them through its undo history, reruns the live
+DRC, and writes `cell.layout` into the project (`app/src/model/files.ts` persists
+`cell.layout` inside `cells/<cell>.cell.json` and `layout-store.ts` hydrates it on load).
+Moving, turning or mirroring a device in place takes its own wiring with it (`instanceGroup`
+in `core/layout-instance.ts`: the route and via shapes that touch only that device, such as the tie
+and strap of a pin on ground, not shared rails).
+`test/layout-edit.test.ts` keeps them DRC- and LVS-clean on every PDK, and
 `app/test/layout.e2e.ts` drives them with the mouse and keyboard.
 
-## Harmonic balance
+The layout UI: `app/src/screens/LayoutWorkspace.tsx` is the screen (toolbar, dialogs,
+keyboard shortcuts); `LayoutCanvas.tsx` the interactive canvas (it sets
+`window.latchworksLayoutView` for browser tests), drawn by `layout-draw.ts` over the view
+transform, drag and route state and tool hints of `layout-view.ts`; `LayoutPanels.tsx` the
+layer palette and the DRC / LVS / PEX / Density / Export drawers.
 
-Offered when the cell's engine has `capabilities.harmonicBalance` (Xyce; the bundled
-ngspice 47 has neither `.hb` nor `.pss`). The netlister writes `.hb` in Xyce syntax,
-`adaptForXyce` adds `.print hb`, and `core/harmonic-balance.ts` reads Xyce's
+## Review tools, run history, testbenches, E2EE live sessions
+
+Pure logic in `app/src/model/` (`run-history.ts`, `comments.ts`, `jobs.ts`, `testbenches.ts`),
+stores beside it (`app/src/run-history-store.ts`, `app/src/jobs-store.ts`), UI in
+`app/src/ui/RunHistory.tsx` and `app/src/ui/ReviewDock.tsx`. Comments are a top-level map of
+the shared document (`collab/shared.ts`) and `comments` in `project.json`. Review mode
+(`collab/review.ts`) puts a staging copy of the document between the window and agents on
+this computer (`AgentHub.setDoc`) and holds folder changes; Compare shows the proposal.
+A cell's file and the shared document hold every testbench in a fixed order and no active
+one (`savedCell` / `viewCell`); `SharedProject.remember` keeps each person's choice.
+Live sessions default to end-to-end encryption (`app/src/collab/crypto.ts`,
+`app/src/collab/connection.ts`): HKDF-SHA256 derives an `authKey` (for `hello.key`) and an
+AES-256-GCM `encKey` from the URL fragment key, so `relay/relay.js` stores and relays opaque
+encrypted sync/awareness frames without reading Yjs state (`relay/test/relay.test.js`,
+`app/test/collab-e2ee-session.test.ts`); plaintext mode (`e2ee: false`) remains supported
+for legacy/MCP peers.
+Browser tests: `app/test/runs.e2e.ts`, `app/test/review.e2e.ts` (comments, jobs, review mode
+with the real MCP server), the testbench step of `app/test/multiplayer.e2e.ts`.
+
+GDS import is `core/gds-import.ts` (layer report, polygons and paths as rectangles, taps
+and label pins recovered, DRC); `app/src/ui/GdsImport.tsx` is the dialog,
+`app/test/gds-import.e2e.ts` its browser test.
+
+Chromium aborts page loads with `ERR_NETWORK_CHANGED` while network interfaces come and go
+(for example Docker containers starting); run a browser test in its own network namespace
+then: `unshare -rn sh -c 'ip link set lo up && node test/review.e2e.ts'`.
+
+## Harmonic balance and Tauri backend parity
+
+Harmonic balance is offered when the cell's engine has `capabilities.harmonicBalance`
+(Xyce; the bundled ngspice 47 has neither `.hb` nor `.pss`). The netlister writes `.hb` in
+Xyce syntax, `adaptForXyce` adds `.print hb`, and `core/harmonic-balance.ts` reads Xyce's
 `circuit.cir.HB.FD.prn` into one-sided peak phasors (fundamental, THD, conversion gain).
-The desktop backend runs ngspice only; Xyce runs through the dev backend and the CLI.
-`test/harmonic-balance.test.ts` uses a hand-written table and a stand-in Xyce program;
-nothing here has run a real Xyce yet.
+The desktop backend (`app/src-tauri/src/main.rs`, `sim.rs`, `signoff.rs`) matches the dev
+backend and CLI across commands: `save_custom_pdk`, `delete_custom_pdk`,
+`characterize_gmid`, `find_xyce`, `find_vacask`, `list_simulators`, `simulate` (ngspice,
+user's Xyce via `LATCHWORKS_XYCE`, and user's VACASK via `LATCHWORKS_VACASK`, passing HB
+tables in the result header's `files`), and `run_physical_tool` (`klayout`, `magic`,
+`netgen`, `yosys`, `openroad`). `test/harmonic-balance.test.ts` and `cargo test` use
+hand-written tables and stand-in binaries; nothing here has run a real Xyce or VACASK yet.
 
 ## MCP server
 
-`tools/mcp-server.ts` (stdio) exposes the design to MCP clients:
+`tools/mcp-server.ts` (stdio) exposes 26 tools to MCP clients, with strict single-type JSON
+Schemas and metadata defined in `tools/mcp-schemas.ts` (and `outDir` path containment
+enforced by `resolveOutDir` in `tools/mcp-core.ts` / `safeExportPath`). `mcp-server.ts`
+creates the server and runs the command line, and re-exports the public API; the rest is split
+by concern: `mcp-core.ts` (types, `defTool`, shared helpers), one file per tool family
+(`mcp-tools-schematic.ts`, `-sim.ts`, `-layout.ts`, `-export.ts`, `-project.ts`, listed in
+`tools/list` order by `mcp-tools.ts`), `mcp-session.ts` (folder and memory stores, live sessions
+and the app link) and `mcp-rpc.ts` (JSON-RPC dispatch, resources, prompts, stdio). `edit_layout` edits stay in the server's
+in-memory session cache (for `render_view_svg`, `export_design`, and `build_tapeout_bundle`)
+and are not written back to project files.
 
 - **Project folder**: `node tools/mcp-server.ts --project <dir>`. When the desktop app on this
   computer has that project open, the server attaches to it and edits it live (no relay, no
@@ -127,6 +324,8 @@ For the design workflow an agent should follow, read
 
 - Keep `core/` free of DOM and app imports; keep pure logic out of React components so
   the CLI, MCP server and tests can share it (for example `app/src/ui/agent-brief.ts`).
+  The app imports `core/` (including the document model in `core/model/`), never the other
+  way round; `test/core-boundary.test.ts` fails on any import from `core/` into `app/`.
 - Tests import `.ts` files directly; use `import type` for type-only imports.
 - Every user-visible message says what to do next. Checks always carry a fix.
 - Browser tests (`app/test/*.e2e.ts`) start Chromium with `launchBrowser()` and make folders

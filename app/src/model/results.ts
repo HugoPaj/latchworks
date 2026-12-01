@@ -4,7 +4,7 @@
 
 import { backend, type PlotData } from "../bridge.ts";
 import type { SweepInfo } from "./run.ts";
-import type { SimSettings } from "./types.ts";
+import type { SimSettings } from "../../../core/model/types.ts";
 
 export type ResultKind = "tran" | "dc" | "ac" | "noise" | "op" | "stb" | "sp" | "hb";
 
@@ -20,7 +20,7 @@ export const RESULT_LABEL: Record<ResultKind, string> = {
 };
 
 /** Which analysis wrote a plot, from the name the simulator gives it. */
-export function plotKind(p: PlotData): ResultKind | "noise-total" | null {
+export function plotKind(p: PlotData): ResultKind | "noise-total" | "pz" | null {
   const n = p.name.toLowerCase();
   if (n.startsWith("transient")) return "tran";
   if (n.startsWith("operating point")) return "op";
@@ -31,6 +31,7 @@ export function plotKind(p: PlotData): ResultKind | "noise-total" | null {
   if (n.startsWith("stability")) return "stb";
   if (n.startsWith("sp analysis")) return "sp";
   if (n.startsWith("harmonic balance")) return "hb";
+  if (n.startsWith("pole-zero")) return "pz";
   return null;
 }
 

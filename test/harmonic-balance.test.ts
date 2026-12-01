@@ -8,16 +8,17 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { dbv, hbAmplitude, hbConversionGain, hbStems, hbThd, HB_PLOT_NAME, parseXyceHbFd } from "../core/harmonic-balance.ts";
+import { dbm, dbv, hbAmplitude, hbConversionGain, hbIip3, hbImd3, hbOip3, hbStems, hbThd, HB_PLOT_NAME, HB_TD_PLOT_NAME, parseXyceHbFd, parseXyceHbTd } from "../core/harmonic-balance.ts";
 import { loadPdk } from "../core/pdk-node.ts";
-import { adaptForXyce, SIMULATORS, XYCE_HB_FD_FILE } from "../core/simulators.ts";
-import type { PlotData } from "../app/src/bridge.ts";
-import { simProblems } from "../app/src/model/analyses.ts";
+import { adaptForVacask, adaptForXyce, parseXyceNoisePrn, SIMULATORS, XYCE_HB_FD_FILE, XYCE_HB_TD_FILE, XYCE_NOISE_FILE, XYCE_SP_FILE } from "../core/simulators.ts";
+import { decodeResult, type PlotData } from "../app/src/bridge.ts";
+import { encodeFrame } from "../core/wire.ts";
+import { simProblems } from "../core/model/analyses.ts";
 import { inverterCell } from "../app/src/model/examples.ts";
 import { plotKind, resultSets } from "../app/src/model/results.ts";
 import { planRuns } from "../app/src/model/run.ts";
 import { contextOf, measureAll } from "../app/src/model/specs.ts";
-import type { Cell, Measurement, Project, SimSettings } from "../app/src/model/types.ts";
+import type { Cell, Measurement, Project, SimSettings } from "../core/model/types.ts";
 
 const close = (a: number | null | undefined, b: number, tol = 1e-9) => assert.ok(a !== null && a !== undefined && Math.abs(a - b) <= tol, `${a} is not ${b}`);
 
@@ -165,10 +166,170 @@ test("the Xyce run path reads the harmonic balance table (stand-in Xyce program)
 });
 
 test("frequency fields read back what they show: 1 MHz stays 1 MHz", async () => {
-  const { eng, parseEng } = await import("../app/src/ui/format.ts");
+  const { eng, parseEng } = await import("../core/format.ts");
   for (const v of [1e6, 2.5e6, 1e-3, 40e9, 1e5]) assert.equal(parseEng(eng(v, "Hz", 6)), v);
   assert.equal(parseEng("1 MHz"), 1e6);
   assert.equal(parseEng("1 mHz"), 1e-3);
   assert.equal(parseEng("1M"), 1e-3, "a bare M stays milli, as in SPICE");
   assert.equal(parseEng("1meg"), 1e6);
+});
+
+test("the desktop backend's Xyce result: the harmonic balance table rides in the message and becomes a plot", () => {
+  const frame = encodeFrame({ ok: true, log: "Xyce done", seconds: 0.1, plots: [], result: null, columns: [], files: { [XYCE_HB_FD_FILE]: TWO_SIDED } });
+  const buf = frame.buffer.slice(frame.byteOffset, frame.byteOffset + frame.byteLength) as ArrayBuffer;
+  const out = decodeResult(buf);
+  assert.equal(out.ok, true);
+  if (!out.ok) return;
+  assert.equal(out.plots.length, 1);
+  assert.equal(plotKind(out.plots[0]), "hb");
+  assert.deepEqual(out.plots[0].vars.map((v) => v.name), ["frequency", "v(out)", "v(in)"]);
+  const bad = encodeFrame({ ok: true, log: "", seconds: 0, plots: [], result: null, columns: [], files: { [XYCE_HB_FD_FILE]: "nothing here" } });
+  const no = decodeResult(bad.buffer.slice(bad.byteOffset, bad.byteOffset + bad.byteLength) as ArrayBuffer);
+  assert.equal(no.ok, false);
+  if (!no.ok) assert.match(no.message, /could not read.*no header line/);
+});
+
+test("hbThd skips missing even harmonics in differential circuits and hbImd3/OIP3/IIP3 work", () => {
+  // Differential circuit: only fundamental (1 MHz) and odd harmonics (3 MHz, 5 MHz).
+  const diffSig = {
+    freq: [0, 1e6, 3e6, 5e6],
+    re: [0, 1.0, 0.03, 0.04],
+    im: [0, 0, 0, 0],
+  };
+  const thd = hbThd(diffSig, 1e6)!;
+  assert.equal(thd.harmonics, 2, "must not break at missing 2nd harmonic");
+  close(thd.ratio, 0.05);
+
+  // Two-tone IMD3 / OIP3 / IIP3: tones at 10 MHz and 11 MHz, IM3 at 9 MHz and 12 MHz.
+  // Input = 0.1 V peak each, Output = 1.0 V peak each (20 dB gain), IM3 = 1e-3 V (-60 dBc).
+  const inp = { freq: [10e6, 11e6], re: [0.1, 0.1], im: [0, 0] };
+  const out = { freq: [9e6, 10e6, 11e6, 12e6], re: [5e-4, 1.0, 1.0, 1e-3], im: [0, 0, 0, 0] };
+  const imd = hbImd3(out, 10e6, 11e6)!;
+  assert.equal(imd.fLow, 9e6);
+  assert.equal(imd.fHigh, 12e6);
+  close(imd.im3Low, 5e-4);
+  close(imd.im3High, 1e-3);
+  close(imd.dbc, -60);
+  close(hbOip3(out, 10e6, 11e6), 30, 1e-9); // 0 dBV + 60/2 = +30 dBV
+  close(hbIip3(out, 10e6, 11e6, inp), 10, 1e-9); // +30 - 20 = +10 dBV
+  close(hbOip3(out, 10e6, 11e6, 50), dbm(1.0, 50) + 30, 1e-9);
+  close(hbIip3(out, 10e6, 11e6, 20, 50), dbm(1.0, 50) + 10, 1e-9);
+});
+
+test("adaptForXyce strips .pz and trnoise with warnings, includes i(*) in HB_PRINT when requested, and adaptForVacask keeps 4-terminal BJTs", () => {
+  const nl = [
+    "* mixed",
+    "VV1 in 0 dc 0.9 trnoise(0.01 1e-9 0 0)",
+    "R1 in out 1k",
+    ".save v(out) i(VV1)",
+    ".pz in 0 out 0 vol pz",
+    ".hb 1000000",
+    ".end",
+  ].join("\n");
+  const a = adaptForXyce(nl);
+  assert.doesNotMatch(a.netlist, /^\.pz/m);
+  assert.doesNotMatch(a.netlist, /trnoise/i);
+  assert.match(a.netlist, /^VV1 in 0 dc 0\.9$/m);
+  assert.match(a.netlist, /^\.print hb v\(\*\) i\(\*\)$/m);
+  assert.ok(a.warnings.some((w) => /Pole-zero/.test(w)));
+  assert.ok(a.warnings.some((w) => /Transient noise/.test(w)));
+
+  const vac = adaptForVacask([
+    "* bjt",
+    "Q1 c b e sub npn13g2 nx=2 m=1",
+    "Q2 c b e pnp_lat m=1",
+    ".op",
+    ".tran 1n 10n",
+    ".end",
+  ].join("\n"));
+  assert.match(vac.netlist, /^Q1 \(c b e sub\) npn13g2 nx=2 m=1$/m);
+  assert.match(vac.netlist, /^Q2 \(c b e\) pnp_lat m=1$/m);
+});
+
+test("Xyce ingests .HB.TD.prn, .NOISE.prn, .s2p and VACASK concatenates all .raw files", { skip: process.platform === "win32" && "needs a shell script" }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "lw-sim-ingest-"));
+  const fakeXyce = join(dir, "Xyce");
+  const fakeVacask = join(dir, "vacask");
+  const tdText = "Index TIME V(OUT)\n0 0 0.5\n1 2.5e-7 1.5\nEnd of Xyce(TM) Simulation\n";
+  const noiseText = "Index FREQ INOISE ONOISE\n0 1e3 1e-8 1e-7\n1 1e6 2e-9 2e-8\nEnd of Xyce(TM) Simulation\n";
+  const s2pText = "# GHZ S RI R 50\n1 0.1 0 0.8 0 0.05 0 0.2 0\n";
+  writeFileSync(join(dir, "fd.prn"), TWO_SIDED);
+  writeFileSync(join(dir, "td.prn"), tdText);
+  writeFileSync(join(dir, "noise.prn"), noiseText);
+  writeFileSync(join(dir, "out.s2p"), s2pText);
+  writeFileSync(
+    fakeXyce,
+    `#!/bin/sh
+if [ "$1" = "-v" ]; then echo "Xyce stand-in"; exit 0; fi
+if grep -q '^\\.hb ' circuit.cir; then cp "${join(dir, "fd.prn")}" ${XYCE_HB_FD_FILE}; cp "${join(dir, "td.prn")}" ${XYCE_HB_TD_FILE}; fi
+if grep -q '^\\.noise ' circuit.cir; then cp "${join(dir, "noise.prn")}" ${XYCE_NOISE_FILE}; fi
+if grep -q '^\\.lin ' circuit.cir; then cp "${join(dir, "out.s2p")}" ${XYCE_SP_FILE}; fi
+`,
+  );
+  chmodSync(fakeXyce, 0o755);
+
+  const makeRaw = (plotName: string, varName: string, val: number) => {
+    const hdr = `Title: t\nDate: d\nPlotname: ${plotName}\nFlags: real\nNo. Variables: 2\nNo. Points: 1\nVariables:\n\t0\ttime\ttime\n\t1\tv(${varName})\tvoltage\nBinary:\n`;
+    const body = Buffer.alloc(16);
+    body.writeDoubleLE(0, 0);
+    body.writeDoubleLE(val, 8);
+    return Buffer.concat([Buffer.from(hdr), body]);
+  };
+  writeFileSync(join(dir, "r1.raw"), makeRaw("Operating Point", "out", 0.9));
+  writeFileSync(join(dir, "r2.raw"), makeRaw("Transient Analysis", "out", 1.2));
+  writeFileSync(
+    fakeVacask,
+    `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "vacask 0.1"; exit 0; fi
+cp "${join(dir, "r1.raw")}" op1.raw
+cp "${join(dir, "r2.raw")}" tran2.raw
+`,
+  );
+  chmodSync(fakeVacask, 0o755);
+
+  const beforeX = process.env.LATCHWORKS_XYCE;
+  const beforeV = process.env.LATCHWORKS_VACASK;
+  process.env.LATCHWORKS_XYCE = fakeXyce;
+  process.env.LATCHWORKS_VACASK = fakeVacask;
+  try {
+    // 1. HB TD + FD
+    const hbRes = await SIMULATORS.xyce.run("* hb\nV1 in 0 dc 0\n.hb 1e6\n.end\n", sky);
+    assert.equal(hbRes.ok, true);
+    if (hbRes.ok) {
+      assert.equal(hbRes.plots.length, 2);
+      assert.equal(hbRes.plots[0].name, HB_PLOT_NAME);
+      assert.equal(hbRes.plots[1].name, HB_TD_PLOT_NAME);
+      assert.ok(hbRes.files?.[XYCE_HB_TD_FILE]);
+    }
+    // 2. Noise + SP
+    const rfRes = await SIMULATORS.xyce.run("* rf\nVP1 in 0 dc 0 portnum 1 z0 50\nVP2 out 0 dc 0 portnum 2 z0 50\nR1 in out 50\n.noise v(out) VP1 dec 5 1e3 1e6\n.sp dec 5 1e9 2e9\n.end\n", sky);
+    assert.equal(rfRes.ok, true);
+    if (rfRes.ok) {
+      assert.ok(rfRes.plots.some((p) => p.name === "Noise Spectral Density"));
+      assert.ok(rfRes.plots.some((p) => p.name === "SP Analysis"));
+      assert.ok(rfRes.files?.[XYCE_NOISE_FILE]);
+      assert.ok(rfRes.files?.[XYCE_SP_FILE]);
+    }
+    // 3. Unloaded PDK without dataDir surfaces a warning diagnostic instead of silent catch
+    const barePdk = { ...sky, dataDir: undefined } as unknown as typeof sky;
+    const warnRes = await SIMULATORS.xyce.run('* m\n.include "{models}/x.lib"\n.hb 1e6\n.end\n', barePdk);
+    assert.ok(warnRes.warnings.some((w) => /models directory/i.test(w)));
+
+    // 4. VACASK reads all .raw files
+    const vacRes = await SIMULATORS.vacask.run("* vac\nR1 in 0 1k\n.op\n.tran 1n 10n\n.end\n", sky);
+    assert.equal(vacRes.ok, true);
+    if (vacRes.ok) {
+      assert.equal(vacRes.plots.length, 2);
+      assert.deepEqual(vacRes.plots.map((p) => p.name), ["Operating Point", "Transient Analysis"]);
+    }
+    // sanity check exported parsers directly
+    assert.equal(parseXyceHbTd(tdText).points, 2);
+    assert.equal(parseXyceNoisePrn(noiseText).variables[1].name, "inoise_spectrum");
+  } finally {
+    if (beforeX === undefined) delete process.env.LATCHWORKS_XYCE;
+    else process.env.LATCHWORKS_XYCE = beforeX;
+    if (beforeV === undefined) delete process.env.LATCHWORKS_VACASK;
+    else process.env.LATCHWORKS_VACASK = beforeV;
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

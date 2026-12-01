@@ -58,6 +58,7 @@
     {
       "id": "nfet_03v3",
       "kind": "nmos",
+      "mismatch": {"avt":5.27,"measured":"ngspice 47 Monte Carlo of the GF180MCU 2026.11.17 mismatch models: σ(Vgs) of 1000 diode-connected copies at 100 nA·W/L, W/L 1/1, 2/2, 4/4 µm; 5.04–5.41 mV·µm across the sizes"},
       "label": "NMOS 3.3 V",
       "description": "Standard 3.3 V n-channel transistor.",
       "supply": "core",
@@ -139,6 +140,7 @@
     {
       "id": "pfet_03v3",
       "kind": "pmos",
+      "mismatch": {"avt":4.95,"measured":"ngspice 47 Monte Carlo of the GF180MCU 2026.11.17 mismatch models: σ(Vgs) of 1000 diode-connected copies at 100 nA·W/L, W/L 1/1, 2/2, 4/4 µm; 4.74–5.08 mV·µm across the sizes"},
       "label": "PMOS 3.3 V",
       "description": "Standard 3.3 V p-channel transistor.",
       "supply": "core",
@@ -220,6 +222,7 @@
     {
       "id": "nfet_05v0",
       "kind": "nmos",
+      "mismatch": {"avt":8.32,"measured":"ngspice 47 Monte Carlo of the GF180MCU 2026.11.17 mismatch models: σ(Vgs) of 1000 diode-connected copies at 100 nA·W/L, W/L 1.2/1.2, 2.4/2.4, 4.8/4.8 µm; 8.09–8.71 mV·µm across the sizes"},
       "label": "NMOS 5 V",
       "description": "Thick-oxide n-channel transistor for the 5 V supply.",
       "supply": "hv",
@@ -301,6 +304,7 @@
     {
       "id": "pfet_05v0",
       "kind": "pmos",
+      "mismatch": {"avt":7.64,"measured":"ngspice 47 Monte Carlo of the GF180MCU 2026.11.17 mismatch models: σ(Vgs) of 1000 diode-connected copies at 100 nA·W/L, W/L 1/1, 2/2, 4/4 µm; 7.36–7.80 mV·µm across the sizes"},
       "label": "PMOS 5 V",
       "description": "Thick-oxide p-channel transistor for the 5 V supply.",
       "supply": "hv",
@@ -382,6 +386,7 @@
     {
       "id": "nfet_06v0",
       "kind": "nmos",
+      "mismatch": {"avt":8.28,"measured":"ngspice 47 Monte Carlo of the GF180MCU 2026.11.17 mismatch models: σ(Vgs) of 1000 diode-connected copies at 100 nA·W/L, W/L 1.4/1.4, 2.8/2.8, 5.6/5.6 µm; 8.10–8.60 mV·µm across the sizes"},
       "label": "NMOS 6 V",
       "description": "Thick-oxide n-channel transistor drawn for 6 V operation.",
       "supply": "hv",
@@ -463,6 +468,7 @@
     {
       "id": "pfet_06v0",
       "kind": "pmos",
+      "mismatch": {"avt":7.63,"measured":"ngspice 47 Monte Carlo of the GF180MCU 2026.11.17 mismatch models: σ(Vgs) of 1000 diode-connected copies at 100 nA·W/L, W/L 1.1/1.1, 2.2/2.2, 4.4/4.4 µm; 7.36–7.76 mV·µm across the sizes"},
       "label": "PMOS 6 V",
       "description": "Thick-oxide p-channel transistor drawn for 6 V operation.",
       "supply": "hv",
@@ -670,6 +676,7 @@
         }
       },
       "spice": "X{name} {pin.p} {pin.n} {pin.b} npolyf_u r_width={w}u r_length={l}u m={m}",
+      "lvs": "R{name} {pin.p} {pin.n} {pin.b} npolyf_u R=0 W={w}u L={l}u PAR={m}",
       "ratings": {
         "vMax": 6.6
       },
@@ -738,6 +745,7 @@
         }
       },
       "spice": "X{name} {pin.p} {pin.n} {pin.b} ppolyf_u r_width={w}u r_length={l}u m={m}",
+      "lvs": "R{name} {pin.p} {pin.n} {pin.b} ppolyf_u R=0 W={w}u L={l}u PAR={m}",
       "ratings": {
         "vMax": 6.6
       },
@@ -806,6 +814,7 @@
         }
       },
       "spice": "X{name} {pin.p} {pin.n} {pin.b} ppolyf_u_1k r_width={w}u r_length={l}u m={m}",
+      "lvs": "R{name} {pin.p} {pin.n} {pin.b} ppolyf_u_1k R=0 W={w}u L={l}u PAR={m}",
       "ratings": {
         "vMax": 6.6
       },
@@ -874,6 +883,7 @@
         }
       },
       "spice": "X{name} {pin.p} {pin.n} {pin.b} ppolyf_u_2k r_width={w}u r_length={l}u m={m}",
+      "lvs": "R{name} {pin.p} {pin.n} {pin.b} ppolyf_u_2k R=0 W={w}u L={l}u PAR={m}",
       "ratings": {
         "vMax": 6.6
       },
@@ -942,6 +952,7 @@
         }
       },
       "spice": "X{name} {pin.p} {pin.n} {pin.b} ppolyf_u_3k r_width={w}u r_length={l}u m={m}",
+      "lvs": "R{name} {pin.p} {pin.n} {pin.b} ppolyf_u_3k R=0 W={w}u L={l}u PAR={m}",
       "ratings": {
         "vMax": 6.6
       },
@@ -1010,6 +1021,7 @@
         }
       },
       "spice": "X{name} {pin.p} {pin.n} {pin.b} npolyf_s r_width={w}u r_length={l}u m={m}",
+      "lvs": "R{name} {pin.p} {pin.n} {pin.b} npolyf_s R=0 W={w}u L={l}u PAR={m}",
       "ratings": {
         "vMax": 6.6
       },
@@ -1078,6 +1090,7 @@
         }
       },
       "spice": "X{name} {pin.p} {pin.n} {pin.b} ppolyf_s r_width={w}u r_length={l}u m={m}",
+      "lvs": "R{name} {pin.p} {pin.n} {pin.b} ppolyf_s R=0 W={w}u L={l}u PAR={m}",
       "ratings": {
         "vMax": 6.6
       },
@@ -1482,6 +1495,7 @@
         }
       },
       "spice": "X{name} {pin.p} {pin.n} cap_mim_2f0_m4m5_noshield c_width={w}u c_length={l}u m={m}",
+      "lvs": "C{name} {pin.p} {pin.n} cap_mim_2f0fF W={w}u L={l}u M={m}",
       "ratings": {
         "vMax": 6.6
       },
@@ -1539,6 +1553,7 @@
         }
       },
       "spice": "X{name} {pin.p} {pin.n} cap_mim_1f5_m4m5_noshield c_width={w}u c_length={l}u m={m}",
+      "lvs": "C{name} {pin.p} {pin.n} cap_mim_1f5fF W={w}u L={l}u M={m}",
       "ratings": {
         "vMax": 6.6
       },
@@ -1596,6 +1611,7 @@
         }
       },
       "spice": "X{name} {pin.p} {pin.n} cap_mim_1f0_m4m5_noshield c_width={w}u c_length={l}u m={m}",
+      "lvs": "C{name} {pin.p} {pin.n} cap_mim_1f0fF W={w}u L={l}u M={m}",
       "ratings": {
         "vMax": 6.6
       },
@@ -2818,6 +2834,49 @@
           10
         ]
       },
+      "VIA3": {
+        "name": "Via3",
+        "gds": [
+          40,
+          0
+        ]
+      },
+      "MET4": {
+        "name": "Metal4",
+        "gds": [
+          46,
+          0
+        ],
+        "label": [
+          46,
+          10
+        ]
+      },
+      "VIA4": {
+        "name": "Via4",
+        "gds": [
+          41,
+          0
+        ]
+      },
+      "MET5": {
+        "name": "Metal5",
+        "gds": [
+          81,
+          0
+        ],
+        "label": [
+          81,
+          10
+        ]
+      },
+      "MIM": {
+        "name": "FuseTop",
+        "gds": [
+          75,
+          0
+        ]
+      },
       "BOUNDARY": {
         "name": "PR_bndry",
         "gds": [
@@ -2835,7 +2894,9 @@
         "PIMP": 400,
         "MET1": 230,
         "MET2": 280,
-        "MET3": 280
+        "MET3": 280,
+        "MET4": 280,
+        "MET5": 440
       },
       "spacing": {
         "NWELL": 1400,
@@ -2848,12 +2909,18 @@
         "VIA1": 260,
         "MET2": 280,
         "VIA2": 260,
-        "MET3": 280
+        "MET3": 280,
+        "VIA3": 260,
+        "MET4": 280,
+        "VIA4": 260,
+        "MET5": 460
       },
       "cut": {
         "CONT": 220,
         "VIA1": 260,
-        "VIA2": 260
+        "VIA2": 260,
+        "VIA3": 260,
+        "VIA4": 260
       },
       "enclosure": [
         {
@@ -2911,6 +2978,42 @@
           "note": "Metal 3 must cover every via 2 (V2.4)"
         },
         {
+          "inner": "VIA3",
+          "outer": [
+            "MET3"
+          ],
+          "value": 0,
+          "ends": 60,
+          "note": "Metal 3 must cover every via 3 (V3.3)"
+        },
+        {
+          "inner": "VIA3",
+          "outer": [
+            "MET4"
+          ],
+          "value": 10,
+          "ends": 60,
+          "note": "Metal 4 must cover every via 3 (V3.4)"
+        },
+        {
+          "inner": "VIA4",
+          "outer": [
+            "MET4"
+          ],
+          "value": 0,
+          "ends": 60,
+          "note": "Metal 4 must cover every via 4 (V4.3)"
+        },
+        {
+          "inner": "VIA4",
+          "outer": [
+            "MET5"
+          ],
+          "value": 40,
+          "ends": 60,
+          "note": "Metal 5 must cover every via 4 (V4.4)"
+        },
+        {
           "inner": "DIFF",
           "outer": [
             "NIMP",
@@ -2932,7 +3035,9 @@
       "area": {
         "MET1": 144400,
         "MET2": 144400,
-        "MET3": 144400
+        "MET3": 144400,
+        "MET4": 144400,
+        "MET5": 562500
       },
       "tapDistance": [
         { "tie": "well", "value": 20000, "note": "P-diffusion must be within 20 µm of an N-well tap (DF.13_LV)" },
@@ -2942,6 +3047,30 @@
       ]
     },
     "devices": {
+      "sc_diode": {
+        "signoffNote": "Not drawn yet: the Schottky diode needs the foundry's Schottky marker and its own diffusion structure, which the generator has no form for."
+      },
+      "diode_nw2ps_06v0": {
+        "signoffNote": "The deck extracts this diode from a well-diode marker around an N-well (with its n+ tap) and the p+ tie beside it; the generator does not draw that structure yet."
+      },
+      "diode_nw2ps_03v3": {
+        "signoffNote": "The deck extracts this diode from a well-diode marker around an N-well (with its n+ tap) and the p+ tie beside it; the generator does not draw that structure yet."
+      },
+      "nwell": {
+        "signoffNote": "The generator draws resistor bodies on poly only; a N-well body (with its own contacts and the deck's marker layers) is not drawn yet, so the decks see no nwell resistor."
+      },
+      "pplus_s": {
+        "signoffNote": "The generator draws resistor bodies on poly only; a diffusion body (with its own contacts and the deck's marker layers) is not drawn yet, so the decks see no pplus_s."
+      },
+      "nplus_s": {
+        "signoffNote": "The generator draws resistor bodies on poly only; a diffusion body (with its own contacts and the deck's marker layers) is not drawn yet, so the decks see no nplus_s."
+      },
+      "pplus_u": {
+        "signoffNote": "The generator draws resistor bodies on poly only; a diffusion body (with its own contacts and the deck's marker layers) is not drawn yet, so the decks see no pplus_u."
+      },
+      "nplus_u": {
+        "signoffNote": "The generator draws resistor bodies on poly only; a diffusion body (with its own contacts and the deck's marker layers) is not drawn yet, so the decks see no nplus_u."
+      },
       "nfet_03v3": {
         "signoff": true
       },
@@ -3021,6 +3150,398 @@
           }
         ],
         "signoff": true
+      },
+      "diode_nd2ps_03v3": {
+        "junction": { "terminal": "cathode", "other": "substrate" },
+        "layers": [{ "name": "LVPWELL", "gds": [204, 0], "grow": 430, "around": "cell" }, { "name": "Diode_MK", "gds": [115, 5], "grow": 0 }],
+        "signoff": true
+      },
+      "diode_pd2nw_03v3": {
+        "junction": { "terminal": "anode", "other": "well" },
+        "layers": [{ "name": "Diode_MK", "gds": [115, 5], "grow": 0 }],
+        "signoff": true
+      },
+      "diode_nd2ps_06v0": {
+        "junction": { "terminal": "cathode", "other": "substrate" },
+        "layers": [{ "name": "LVPWELL", "gds": [204, 0], "grow": 430, "around": "cell" }, { "name": "Diode_MK", "gds": [115, 5], "grow": 0 }, { "name": "Dualgate", "gds": [55, 0], "grow": 400, "around": "cell" }],
+        "signoff": true
+      },
+      "diode_pd2nw_06v0": {
+        "junction": { "terminal": "anode", "other": "well" },
+        "layers": [{ "name": "Diode_MK", "gds": [115, 5], "grow": 0 }, { "name": "Dualgate", "gds": [55, 0], "grow": 400, "around": "cell" }],
+        "signoff": true
+      },
+      "npolyf_s": {
+        "layers": [{ "name": "Nplus", "gds": [32, 0], "grow": 300, "around": "unit" }, { "name": "RES_MK", "gds": [110, 5], "grow": 0, "around": "body" }],
+        "signoff": true
+      },
+      "ppolyf_s": {
+        "layers": [{ "name": "Pplus", "gds": [31, 0], "grow": 300, "around": "cell" }, { "name": "RES_MK", "gds": [110, 5], "grow": 0, "around": "body" }],
+        "signoff": true
+      },
+      "npolyf_u": {
+        "contactGap": 220,
+        "layers": [{ "name": "Nplus", "gds": [32, 0], "grow": 300, "around": "unit" }, { "name": "SAB", "gds": [49, 0], "grow": 0, "across": 600, "around": "body" }, { "name": "RES_MK", "gds": [110, 5], "grow": 0, "around": "body" }],
+        "signoff": true
+      },
+      "cap_mim_2f0_m4m5_noshield": {
+        "mim": { "bottom": "MET4", "top": "MET5", "via": "VIA4", "bottomEnclosure": 600, "viaEnclosure": 400, "clearance": 1300, "viaPitch": 760, "minSide": 5000 },
+        "layers": [{ "name": "CAP_MK", "gds": [117, 5], "grow": 0, "around": "body" }, { "name": "MIM_L_MK", "gds": [117, 10], "grow": 0, "around": "body" }],
+        "lvsVariables": { "mim_cap": "2" },
+        "signoff": true
+      },
+      "ppolyf_u": {
+        "contactGap": 220,
+        "layers": [{ "name": "Pplus", "gds": [31, 0], "grow": 300, "around": "cell" }, { "name": "SAB", "gds": [49, 0], "grow": 0, "across": 600, "around": "body" }, { "name": "RES_MK", "gds": [110, 5], "grow": 0, "around": "body" }],
+        "signoff": true
+      },
+      "nfet_06v0_nvt": {
+        "layers": [{ "name": "Dualgate", "gds": [55, 0], "grow": 2000, "around": "cell" }, { "name": "NAT", "gds": [5, 0], "grow": 2000 }],
+        "signoffNote": "Clean on both decks at m=1 and beside other devices, but with a multiplier or fingers the gates share a poly bar under NAT, which KLayout DRC rejects (NAT.9); the generator would have to contact each gate on its own."
+      },
+      "ppolyf_u_1k": {
+        "contactGap": 320,
+        "tieGap": 1000,
+        "layers": [{ "name": "Pplus", "gds": [31, 0], "grow": 300, "around": "heads" }, { "name": "SAB", "gds": [49, 0], "grow": 100, "across": 600, "around": "body" }, { "name": "RES_MK", "gds": [110, 5], "grow": 0, "around": "body" }, { "name": "RESISTOR", "gds": [62, 0], "grow": 400, "around": "unit" }],
+        "lvsVariables": { "poly_res": "1k" },
+        "signoff": true
+      },
+      "ppolyf_u_2k": {
+        "contactGap": 320,
+        "tieGap": 1000,
+        "layers": [{ "name": "Pplus", "gds": [31, 0], "grow": 300, "around": "heads" }, { "name": "SAB", "gds": [49, 0], "grow": 100, "across": 600, "around": "body" }, { "name": "RES_MK", "gds": [110, 5], "grow": 0, "around": "body" }, { "name": "RESISTOR", "gds": [62, 0], "grow": 400, "around": "unit" }],
+        "lvsVariables": { "poly_res": "2k" },
+        "signoff": true
+      },
+      "ppolyf_u_3k": {
+        "contactGap": 320,
+        "tieGap": 1000,
+        "layers": [{ "name": "Pplus", "gds": [31, 0], "grow": 300, "around": "heads" }, { "name": "SAB", "gds": [49, 0], "grow": 100, "across": 600, "around": "body" }, { "name": "RES_MK", "gds": [110, 5], "grow": 0, "around": "body" }, { "name": "RESISTOR", "gds": [62, 0], "grow": 400, "around": "unit" }],
+        "lvsVariables": { "poly_res": "3k" },
+        "signoff": true
+      },
+      "cap_mim_1f5_m4m5_noshield": {
+        "mim": { "bottom": "MET4", "top": "MET5", "via": "VIA4", "bottomEnclosure": 600, "viaEnclosure": 400, "clearance": 1300, "viaPitch": 760, "minSide": 5000 },
+        "layers": [{ "name": "CAP_MK", "gds": [117, 5], "grow": 0, "around": "body" }, { "name": "MIM_L_MK", "gds": [117, 10], "grow": 0, "around": "body" }],
+        "lvsVariables": { "mim_cap": "1.5" },
+        "signoff": true
+      },
+      "cap_mim_1f0_m4m5_noshield": {
+        "mim": { "bottom": "MET4", "top": "MET5", "via": "VIA4", "bottomEnclosure": 600, "viaEnclosure": 400, "clearance": 1300, "viaPitch": 760, "minSide": 5000 },
+        "layers": [{ "name": "CAP_MK", "gds": [117, 5], "grow": 0, "around": "body" }, { "name": "MIM_L_MK", "gds": [117, 10], "grow": 0, "around": "body" }],
+        "lvsVariables": { "mim_cap": "1" },
+        "signoff": true
+      },
+      "npn_10p00x10p00": {
+        "cell": "npn_10p00x10p00",
+        "signoff": true
+      },
+      "npn_05p00x05p00": {
+        "cell": "npn_05p00x05p00",
+        "signoff": true
+      },
+      "npn_00p54x16p00": {
+        "cell": "npn_00p54x16p00",
+        "signoff": true
+      },
+      "npn_00p54x08p00": {
+        "cell": "npn_00p54x08p00",
+        "signoff": true
+      },
+      "npn_00p54x04p00": {
+        "cell": "npn_00p54x04p00",
+        "signoff": true
+      },
+      "npn_00p54x02p00": {
+        "cell": "npn_00p54x02p00",
+        "signoff": true
+      },
+      "pnp_10p00x10p00": {
+        "cell": "pnp_10p00x10p00",
+        "signoff": true
+      },
+      "pnp_05p00x05p00": {
+        "cell": "pnp_05p00x05p00",
+        "signoff": true
+      },
+      "pnp_10p00x00p42": {
+        "cell": "pnp_10p00x00p42",
+        "signoff": true
+      },
+      "pnp_05p00x00p42": {
+        "cell": "pnp_05p00x00p42",
+        "signoff": true
+      }
+    },
+    "density": {
+      "DIFF": {
+        "rule": "DCF.1b",
+        "window": 1000000,
+        "min": 0.25,
+        "max": 0.7,
+        "fill": {
+          "name": "COMP_Dummy",
+          "gds": [
+            22,
+            4
+          ],
+          "size": 3400,
+          "spacing": 1900,
+          "keepout": 3500,
+          "keepoutLayers": {
+            "POLY": 3500,
+            "NWELL": 1300
+          }
+        }
+      },
+      "POLY": {
+        "rule": "PL.8",
+        "window": 1000000,
+        "min": 0.14,
+        "fill": {
+          "name": "Poly2_Dummy",
+          "gds": [
+            30,
+            4
+          ],
+          "size": 3400,
+          "spacing": 1100,
+          "keepout": 5000,
+          "over": "DIFF",
+          "overhang": 300,
+          "keepoutLayers": {
+            "DIFF": 3200,
+            "NWELL": 1000
+          }
+        }
+      },
+      "MET1": {
+        "rule": "M1.4",
+        "window": 1000000,
+        "min": 0.3,
+        "fill": {
+          "name": "Metal1_Dummy",
+          "gds": [
+            34,
+            4
+          ],
+          "size": 4000,
+          "spacing": 1500,
+          "keepout": 2000,
+          "keepoutLayers": {
+            "MIM": 6000
+          }
+        }
+      },
+      "MET2": {
+        "rule": "M2.4",
+        "window": 1000000,
+        "min": 0.3,
+        "fill": {
+          "name": "Metal2_Dummy",
+          "gds": [
+            36,
+            4
+          ],
+          "size": 4000,
+          "spacing": 1500,
+          "keepout": 2000,
+          "keepoutLayers": {
+            "MIM": 6000
+          }
+        }
+      },
+      "MET3": {
+        "rule": "M3.4",
+        "window": 1000000,
+        "min": 0.3,
+        "fill": {
+          "name": "Metal3_Dummy",
+          "gds": [
+            42,
+            4
+          ],
+          "size": 4000,
+          "spacing": 1500,
+          "keepout": 2000,
+          "keepoutLayers": {
+            "MIM": 6000
+          }
+        }
+      },
+      "MET4": {
+        "rule": "M4.4",
+        "window": 1000000,
+        "min": 0.3,
+        "fill": {
+          "name": "Metal4_Dummy",
+          "gds": [
+            46,
+            4
+          ],
+          "size": 4000,
+          "spacing": 1500,
+          "keepout": 2000,
+          "keepoutLayers": {
+            "MIM": 6000
+          }
+        }
+      },
+      "MET5": {
+        "rule": "M5.4",
+        "window": 1000000,
+        "min": 0.3,
+        "fill": {
+          "name": "Metal5_Dummy",
+          "gds": [
+            81,
+            4
+          ],
+          "size": 4000,
+          "spacing": 1500,
+          "keepout": 2000,
+          "keepoutLayers": {
+            "MIM": 6000
+          }
+        }
+      }
+    },
+    "cells": {
+      "npn_10p00x10p00": {
+        "label": "NPN 10 x 10 um (gf180mcu_fd_pr npn_10p00x10p00)",
+        "file": "cells/bjt/npn_10p00x10p00.gds",
+        "structure": "npn_10p00x10p00",
+        "device": "npn_10p00x10p00",
+        "bbox": [120,120,23080,23080],
+        "pins": [
+          { "name": "e", "layer": "MET1", "box": [6600,6600,16600,16600] },
+          { "name": "b", "layer": "MET1", "box": [5860,16920,6280,17340] },
+          { "name": "c", "layer": "MET1", "box": [17660,17660,18080,18080] },
+          { "name": "s", "layer": "MET1", "box": [280,22500,700,22920], "substrate": true }
+        ],
+        "keepout": { "NWELL": 3100, "DIFF": 400, "POLY": 240, "NIMP": 400, "PIMP": 400, "CONT": 250, "MET1": 230 }
+      },
+      "npn_05p00x05p00": {
+        "label": "NPN 5 x 5 um (gf180mcu_fd_pr npn_05p00x05p00)",
+        "file": "cells/bjt/npn_05p00x05p00.gds",
+        "structure": "npn_05p00x05p00",
+        "device": "npn_05p00x05p00",
+        "bbox": [120,120,18080,18080],
+        "pins": [
+          { "name": "e", "layer": "MET1", "box": [6600,6600,11600,11600] },
+          { "name": "b", "layer": "MET1", "box": [5860,11920,6280,12340] },
+          { "name": "c", "layer": "MET1", "box": [12660,12660,13080,13080] },
+          { "name": "s", "layer": "MET1", "box": [280,17500,700,17920], "substrate": true }
+        ],
+        "keepout": { "NWELL": 3100, "DIFF": 400, "POLY": 240, "NIMP": 400, "PIMP": 400, "CONT": 250, "MET1": 230 }
+      },
+      "npn_00p54x16p00": {
+        "label": "NPN 0.54 x 16 um (gf180mcu_fd_pr npn_00p54x16p00)",
+        "file": "cells/bjt/npn_00p54x16p00.gds",
+        "structure": "npn_00p54x16p00",
+        "device": "npn_00p54x16p00",
+        "bbox": [120,120,13620,29080],
+        "pins": [
+          { "name": "e", "layer": "MET1", "box": [6600,6600,7140,22600] },
+          { "name": "b", "layer": "MET1", "box": [5860,22920,6280,23340] },
+          { "name": "c", "layer": "MET1", "box": [8200,23660,8620,24080] },
+          { "name": "s", "layer": "MET1", "box": [280,28500,700,28920], "substrate": true }
+        ],
+        "keepout": { "NWELL": 3100, "DIFF": 400, "POLY": 240, "NIMP": 400, "PIMP": 400, "CONT": 250, "MET1": 230 }
+      },
+      "npn_00p54x08p00": {
+        "label": "NPN 0.54 x 8 um (gf180mcu_fd_pr npn_00p54x08p00)",
+        "file": "cells/bjt/npn_00p54x08p00.gds",
+        "structure": "npn_00p54x08p00",
+        "device": "npn_00p54x08p00",
+        "bbox": [120,120,13620,21080],
+        "pins": [
+          { "name": "e", "layer": "MET1", "box": [6600,6600,7140,14600] },
+          { "name": "b", "layer": "MET1", "box": [5860,14920,6280,15340] },
+          { "name": "c", "layer": "MET1", "box": [8200,15660,8620,16080] },
+          { "name": "s", "layer": "MET1", "box": [280,20500,700,20920], "substrate": true }
+        ],
+        "keepout": { "NWELL": 3100, "DIFF": 400, "POLY": 240, "NIMP": 400, "PIMP": 400, "CONT": 250, "MET1": 230 }
+      },
+      "npn_00p54x04p00": {
+        "label": "NPN 0.54 x 4 um (gf180mcu_fd_pr npn_00p54x04p00)",
+        "file": "cells/bjt/npn_00p54x04p00.gds",
+        "structure": "npn_00p54x04p00",
+        "device": "npn_00p54x04p00",
+        "bbox": [120,120,13620,17080],
+        "pins": [
+          { "name": "e", "layer": "MET1", "box": [6600,6600,7140,10600] },
+          { "name": "b", "layer": "MET1", "box": [5860,10920,6280,11340] },
+          { "name": "c", "layer": "MET1", "box": [8200,11660,8620,12080] },
+          { "name": "s", "layer": "MET1", "box": [280,16500,700,16920], "substrate": true }
+        ],
+        "keepout": { "NWELL": 3100, "DIFF": 400, "POLY": 240, "NIMP": 400, "PIMP": 400, "CONT": 250, "MET1": 230 }
+      },
+      "npn_00p54x02p00": {
+        "label": "NPN 0.54 x 2 um (gf180mcu_fd_pr npn_00p54x02p00)",
+        "file": "cells/bjt/npn_00p54x02p00.gds",
+        "structure": "npn_00p54x02p00",
+        "device": "npn_00p54x02p00",
+        "bbox": [120,120,13620,15080],
+        "pins": [
+          { "name": "e", "layer": "MET1", "box": [6600,6600,7140,8600] },
+          { "name": "b", "layer": "MET1", "box": [5860,8920,6280,9340] },
+          { "name": "c", "layer": "MET1", "box": [8200,9660,8620,10080] },
+          { "name": "s", "layer": "MET1", "box": [280,14500,700,14920], "substrate": true }
+        ],
+        "keepout": { "NWELL": 3100, "DIFF": 400, "POLY": 240, "NIMP": 400, "PIMP": 400, "CONT": 250, "MET1": 230 }
+      },
+      "pnp_10p00x10p00": {
+        "label": "PNP 10 x 10 um (gf180mcu_fd_pr pnp_10p00x10p00)",
+        "file": "cells/bjt/pnp_10p00x10p00.gds",
+        "structure": "pnp_10p00x10p00",
+        "device": "pnp_10p00x10p00",
+        "bbox": [160,160,13440,13440],
+        "pins": [
+          { "name": "e", "layer": "MET1", "box": [1800,1800,11800,11800] },
+          { "name": "b", "layer": "MET1", "box": [1060,12120,1480,12540] },
+          { "name": "c", "layer": "MET1", "box": [12860,12860,13280,13280], "substrate": true }
+        ],
+        "keepout": { "NWELL": 1400, "DIFF": 400, "POLY": 240, "NIMP": 400, "PIMP": 400, "CONT": 250, "MET1": 230 }
+      },
+      "pnp_05p00x05p00": {
+        "label": "PNP 5 x 5 um (gf180mcu_fd_pr pnp_05p00x05p00)",
+        "file": "cells/bjt/pnp_05p00x05p00.gds",
+        "structure": "pnp_05p00x05p00",
+        "device": "pnp_05p00x05p00",
+        "bbox": [60,60,8340,8340],
+        "pins": [
+          { "name": "e", "layer": "MET1", "box": [1700,1700,6700,6700] },
+          { "name": "b", "layer": "MET1", "box": [960,7020,1380,7440] },
+          { "name": "c", "layer": "MET1", "box": [7760,7760,8180,8180], "substrate": true }
+        ],
+        "keepout": { "NWELL": 1400, "DIFF": 400, "POLY": 240, "NIMP": 400, "PIMP": 400, "CONT": 250, "MET1": 230 }
+      },
+      "pnp_10p00x00p42": {
+        "label": "PNP 10 x 0.42 um (gf180mcu_fd_pr pnp_10p00x00p42)",
+        "file": "cells/bjt/pnp_10p00x00p42.gds",
+        "structure": "pnp_10p00x00p42",
+        "device": "pnp_10p00x00p42",
+        "bbox": [150,160,3850,13440],
+        "pins": [
+          { "name": "e", "layer": "MET1", "box": [1790,1800,2210,11800] },
+          { "name": "b", "layer": "MET1", "box": [1050,12120,1470,12540] },
+          { "name": "c", "layer": "MET1", "box": [3270,12860,3690,13280], "substrate": true }
+        ],
+        "keepout": { "NWELL": 1400, "DIFF": 400, "POLY": 240, "NIMP": 400, "PIMP": 400, "CONT": 250, "MET1": 230 }
+      },
+      "pnp_05p00x00p42": {
+        "label": "PNP 5 x 0.42 um (gf180mcu_fd_pr pnp_05p00x00p42)",
+        "file": "cells/bjt/pnp_05p00x00p42.gds",
+        "structure": "pnp_05p00x00p42",
+        "device": "pnp_05p00x00p42",
+        "bbox": [150,60,3850,8340],
+        "pins": [
+          { "name": "e", "layer": "MET1", "box": [1790,1700,2210,6700] },
+          { "name": "b", "layer": "MET1", "box": [1050,7020,1470,7440] },
+          { "name": "c", "layer": "MET1", "box": [3270,7760,3690,8180], "substrate": true }
+        ],
+        "keepout": { "NWELL": 1400, "DIFF": 400, "POLY": 240, "NIMP": 400, "PIMP": 400, "CONT": 250, "MET1": 230 }
       }
     },
     "parasitics": {
@@ -3061,6 +3582,24 @@
           "areaCap": 10.094,
           "fringeCap": 30.707,
           "couplingCap": 116.5
+        },
+        "VIA3": {
+          "cutRes": 4.5
+        },
+        "MET4": {
+          "sheetRes": 0.09,
+          "areaCap": 7.4,
+          "fringeCap": 28.5,
+          "couplingCap": 115.0
+        },
+        "VIA4": {
+          "cutRes": 4.5
+        },
+        "MET5": {
+          "sheetRes": 0.03,
+          "areaCap": 5.8,
+          "fringeCap": 33.0,
+          "couplingCap": 98.0
         }
       },
       "junctionCap": 955
@@ -3073,9 +3612,52 @@
           "report": "{report}",
           "topcell": "{cell}",
           "variant": "D",
-          "run_mode": "flat",
+          "run_mode": "deep",
           "decks": "all,-density"
         }
+      },
+      "klayoutAntenna": {
+        "file": "klayout/drc/gf180mcu.drc",
+        "variables": {
+          "input": "{gds}",
+          "report": "{report}",
+          "topcell": "{cell}",
+          "variant": "D",
+          "run_mode": "flat",
+          "decks": "antenna"
+        }
+      },
+      "klayoutDensity": {
+        "file": "klayout/drc/gf180mcu.drc",
+        "variables": {
+          "input": "{gds}",
+          "report": "{report}",
+          "topcell": "{cell}",
+          "variant": "D",
+          "run_mode": "flat",
+          "decks": "density"
+        }
+      },
+      "klayoutLvs": {
+        "file": "klayout/lvs/gf180mcu.lvs",
+        "variables": {
+          "input": "{gds}",
+          "report": "{report}",
+          "topcell": "{cell}",
+          "schematic": "{schematic}",
+          "target_netlist": "{netlist}",
+          "run_mode": "deep",
+          "combine": "true",
+          "metal_top": "11K",
+          "metal_level": "5LM",
+          "mim_option": "B"
+        },
+        "elements": {
+          "nmos": "M",
+          "pmos": "M",
+            "npn": "Q",
+            "pnp": "Q"
+          }
       }
     }
   },
@@ -3144,6 +3726,65 @@
         "rule_framework.rb"
       ],
       "dest": "tech/klayout/drc"
+    },
+    {
+      "type": "files",
+      "baseUrl": "https://raw.githubusercontent.com/fossi-foundation/globalfoundries-pdk-libs-gf180mcu_fd_pv/0df548b2ba5a255b6a914b107d89bd7ed1063a39/klayout/lvs/",
+      "files": [
+        "gf180mcu.lvs",
+        "rule_decks/bjt_connections.lvs",
+        "rule_decks/bjt_derivations.lvs",
+        "rule_decks/bjt_extraction.lvs",
+        "rule_decks/custom_classes.lvs",
+        "rule_decks/devices_connections.lvs",
+        "rule_decks/diode_extraction.lvs",
+        "rule_decks/efuse_connections.lvs",
+        "rule_decks/efuse_derivations.lvs",
+        "rule_decks/efuse_extraction.lvs",
+        "rule_decks/general_connections.lvs",
+        "rule_decks/general_derivations.lvs",
+        "rule_decks/layers_definitions.lvs",
+        "rule_decks/mimcap_connections.lvs",
+        "rule_decks/mimcap_derivations.lvs",
+        "rule_decks/mimcap_extraction.lvs",
+        "rule_decks/mos_connections.lvs",
+        "rule_decks/mos_derivations.lvs",
+        "rule_decks/mos_extraction.lvs",
+        "rule_decks/mos_sab_derivations.lvs",
+        "rule_decks/mos_sab_extraction.lvs",
+        "rule_decks/moscap_derivations.lvs",
+        "rule_decks/moscap_extraction.lvs",
+        "rule_decks/res_connections.lvs",
+        "rule_decks/res_derivations.lvs",
+        "rule_decks/res_extraction.lvs",
+        "rule_decks/substrate_connections.lvs"
+      ],
+      "dest": "tech/klayout/lvs",
+      "patches": [
+        {
+          "file": "gf180mcu.lvs",
+          "find": "`pmap #{Process.pid} | tail -1`[10, 40].strip",
+          "replace": "(RUBY_PLATFORM =~ /linux/ ? (`pmap #{Process.pid} | tail -1`[10, 40] || '').strip : 'n/a')",
+          "why": "the deck's log lines call the Linux-only pmap; without it they stop the run on macOS and Windows"
+        }
+      ]
+    },
+    {
+      "type": "files",
+      "baseUrl": "https://raw.githubusercontent.com/fossi-foundation/globalfoundries-pdk-libs-gf180mcu_fd_pr/ad8d90a375cc3d2d55e3d7b78f42e96964654e75/cells/klayout/pymacros/cells/bjt/",
+      "files": [
+        "npn_10p00x10p00.gds",
+        "npn_05p00x05p00.gds",
+        "npn_00p54x16p00.gds",
+        "npn_00p54x08p00.gds",
+        "npn_00p54x04p00.gds",
+        "npn_00p54x02p00.gds",
+        "pnp_10p00x10p00.gds",
+        "pnp_05p00x05p00.gds",
+        "pnp_10p00x00p42.gds",
+        "pnp_05p00x00p42.gds"
+      ],
+      "dest": "tech/cells/bjt"
     }
   ],
   "xschem": {

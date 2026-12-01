@@ -5,7 +5,8 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { generateLayoutFromCell, LAYER, runDrc, runLvs, type Box, type LayerName, type LayoutCell } from "../core/layout.ts";
+import { flipLayoutInstance, generateLayoutFromCell, LAYER, rotateLayoutInstance, runDrc, runLvs, type Box, type LayerName, type LayoutCell } from "../core/layout.ts";
+import type { Circuit } from "../core/netlist.ts";
 import {
   addPath,
   addPolygon,
@@ -28,8 +29,8 @@ import {
 } from "../core/layout-edit.ts";
 import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
 import type { Pdk } from "../core/pdk.ts";
-import type { Project } from "../app/src/model/types.ts";
-import { toCircuit } from "../app/src/model/circuit.ts";
+import type { Project } from "../core/model/types.ts";
+import { toCircuit } from "../core/model/circuit.ts";
 import { inverterCell } from "../app/src/model/examples.ts";
 
 const PDKS = listPdkIds().map((id) => loadPdk(id));
@@ -188,5 +189,43 @@ for (const pdk of PDKS) {
     const moved = translateItems(base, [...both, ...selectionItems(base, base.shapes.filter((s) => s.role === "route" || s.role === "via").map((s) => s.id))], 7 * lam + 1, -3 * lam);
     assert.ok(runLvs(circuit, moved, { pdk }).clean, "translated cell still matches the schematic");
     assert.equal(area(moved.bbox), area(base.bbox));
+  });
+}
+
+// A transistor with a terminal on its rail (and its body tie there too) is wired to its tie by
+// the router. Turning or mirroring it in place must take that wiring along: before, the tie's
+// wire stayed behind, cut the rail in two (LVS) and left a notch or a short (DRC).
+for (const pdk of PDKS) {
+  test(`[${pdk.id}] a transistor with a pin on its rail turns and mirrors in place with its tie`, () => {
+    const cases: string[] = [];
+    for (const kind of ["nmos", "pmos"] as const) {
+      const dev = pdk.devices.find((d) => d.id === pdk.defaultDevices[kind])!;
+      const pin = (role: string) => dev.pins.find((p) => p.role === role)!.name;
+      const rail = kind === "nmos" ? "0" : "vdd";
+      for (const tied of ["source", "drain", "gate"]) {
+        const conn: Record<string, string> = { [pin("drain")]: "d", [pin("gate")]: "g", [pin("source")]: "s", [pin("bulk")]: rail };
+        conn[pin(tied)] = rail;
+        const circuit = { format: "latchworks.circuit/0", name: "m", ground: "0", globals: ["vdd"], instances: [{ id: "M1", device: dev.id, conn, params: { w: 2 } }], analyses: [] } as unknown as Circuit;
+        const base = generateLayoutFromCell(circuit, { pdk });
+        assert.deepEqual(runDrc(base), [], `${kind}, ${tied} on ${rail}: as generated`);
+        assert.ok(runLvs(circuit, base, { pdk }).clean, `${kind}, ${tied} on ${rail}: as generated`);
+        assert.ok(base.shapes.some((s) => s.role === "route" && s.net === rail), "the tie is wired by the router");
+        const edits: [string, LayoutCell][] = [
+          ["turned once", rotateLayoutInstance(base, "M1", { turns: 1 })],
+          ["turned twice", rotateLayoutInstance(base, "M1", { turns: 2 })],
+          ["turned three times", rotateLayoutInstance(base, "M1", { turns: 3 })],
+          ["mirrored left-right", flipLayoutInstance(base, "M1", "x")],
+          ["mirrored top-bottom", flipLayoutInstance(base, "M1", "y")],
+        ];
+        for (const [what, l] of edits) {
+          const where = `${kind}, ${tied} on ${rail}, ${what}`;
+          assert.deepEqual(runDrc(l).map((v) => v.message), [], where);
+          const lvs = runLvs(circuit, l, { pdk });
+          assert.ok(lvs.clean, `${where}: ${lvs.summary}`);
+          cases.push(where);
+        }
+      }
+    }
+    assert.equal(cases.length, 30);
   });
 }

@@ -5,7 +5,7 @@
 // here so the bundle is built identically, and synchronously, in Node and in the browser.
 
 import { chipCircuit } from "./chip-parts.ts";
-import { runTapeoutPrecheck, SHUTTLE_TEMPLATES, type PrecheckResult, type ShuttleTemplate } from "./digital-flow.ts";
+import { runTapeoutPrecheck, shuttleOffered, SHUTTLE_TEMPLATES, type PrecheckResult, type ShuttleTemplate } from "./digital-flow.ts";
 import { layoutArea, layoutToGds, runDrc, type DrcViolation, type GdsExportOptions, type LayoutCell, type LvsReport } from "./layout.ts";
 import { writeGds } from "./gds.ts";
 import { generateLef, generateLiberty, guessPin, characterizeLibertyAnalytical, type LefOptions, type LibertyLibrary } from "./macro-char.ts";
@@ -223,19 +223,35 @@ const SHUTTLE_ALIASES: Record<string, string> = {
   tt: "tinytapeout",
   chipfoundry: "caravel",
   efabless: "caravel",
-  "chipignite": "caravel",
+  chipignite: "caravel",
   ihp: "ihp-mpw",
-  "ihp-sg13g2": "ihp-mpw",
   "wafer-space": "waferspace",
 };
 
-/** The shuttle template for an id or alias ("tiny-tapeout", "ihp-mpw", "caravel" / "chipfoundry", ...). */
-export function resolveShuttle(id: string | ShuttleTemplate): ShuttleTemplate {
+/** The shuttle template for an id, alias ("tiny-tapeout", "ihp-mpw", "caravel" / "chipfoundry", ...), or PDK shuttle metadata. */
+export function resolveShuttle(id: string | ShuttleTemplate, pdk?: Pdk): ShuttleTemplate {
   if (typeof id !== "string") return id;
-  const key = SHUTTLE_ALIASES[id.toLowerCase()] ?? id.toLowerCase();
+  const low = id.toLowerCase();
+  const key = SHUTTLE_ALIASES[low] ?? low;
   const t = SHUTTLE_TEMPLATES.find((s) => s.id === key);
-  if (!t) throw new Error(`Unknown shuttle "${id}" (known: ${SHUTTLE_TEMPLATES.map((s) => s.id).join(", ")}, tiny-tapeout, chipfoundry)`);
-  return t;
+  if (t) return t;
+  if (pdk) {
+    if (low === pdk.id.toLowerCase()) {
+      for (const sh of pdk.manifest.tapeout.shuttles) {
+        const offered = SHUTTLE_TEMPLATES.find((s) => s.match.test(sh.name) || s.match.test(sh.url));
+        if (offered) return offered;
+      }
+      const fallback = SHUTTLE_TEMPLATES.find((s) => shuttleOffered(s, pdk));
+      if (fallback) return fallback;
+    }
+    for (const sh of pdk.manifest.tapeout.shuttles) {
+      if (sh.name.toLowerCase().includes(low) || sh.url.toLowerCase().includes(low)) {
+        const offered = SHUTTLE_TEMPLATES.find((s) => s.match.test(sh.name) || s.match.test(sh.url));
+        if (offered) return offered;
+      }
+    }
+  }
+  throw new Error(`Unknown shuttle "${id}" (known: ${SHUTTLE_TEMPLATES.map((s) => s.id).join(", ")}, tiny-tapeout, chipfoundry)`);
 }
 
 export type Deliverable = "gds" | "lef" | "lib" | "spice" | "pex" | "cace" | "rf" | "docs";
@@ -301,6 +317,7 @@ export interface TapeoutManifest {
   pdk: { id: string; version: string; name: string; node: string };
   timestamp: string;
   dieArea: { width: number; height: number; areaUm2: number; utilization: number };
+  libertySource?: "spice" | "analytical";
   precheck: { pass: boolean; summary: string; items: { id: string; label: string; status: string; detail: string }[] };
   files: ManifestFile[];
 }
@@ -358,6 +375,7 @@ function markdownReport(c: DocContext): string {
   if (c.input.author) L.push(`| Author | ${c.input.author} |`);
   L.push(`| Cell | ${m.cell} |`, `| PDK | ${m.pdk.name} (${m.pdk.id} ${m.pdk.version}, ${m.pdk.node}) |`, `| Shuttle | ${m.shuttle.name} (${m.shuttle.dieWidth} × ${m.shuttle.dieHeight} µm) |`);
   L.push(`| Die area | ${m.dieArea.width.toFixed(2)} × ${m.dieArea.height.toFixed(2)} µm = ${m.dieArea.areaUm2.toFixed(1)} µm² (${(100 * m.dieArea.utilization).toFixed(2)} % of the slot) |`);
+  if (m.libertySource) L.push(`| Liberty timing | ${m.libertySource === "analytical" ? "analytical (not SPICE-characterized)" : "spice (SPICE-characterized)"} |`);
   L.push(`| Generated | ${m.timestamp} |`, `| Precheck | ${c.precheck.pass ? "PASS" : "FAIL"}: ${c.precheck.summary} |`, "");
   if (c.input.description) L.push(c.input.description, "");
   L.push(`## Precheck`, "", `| Check | Status | Detail |`, `|---|---|---|`);
@@ -423,6 +441,7 @@ ${c.input.author ? `<dt>Author</dt><dd>${esc(c.input.author)}</dd>` : ""}
 <dt>PDK</dt><dd>${esc(`${m.pdk.name} (${m.pdk.id} ${m.pdk.version}, ${m.pdk.node})`)}</dd>
 <dt>Shuttle</dt><dd>${esc(`${m.shuttle.name}, slot ${m.shuttle.dieWidth} × ${m.shuttle.dieHeight} µm`)}</dd>
 <dt>Die area</dt><dd>${m.dieArea.width.toFixed(2)} × ${m.dieArea.height.toFixed(2)} µm = ${m.dieArea.areaUm2.toFixed(1)} µm² (${(100 * m.dieArea.utilization).toFixed(2)} % of the slot)</dd>
+${m.libertySource ? `<dt>Liberty timing</dt><dd>${m.libertySource === "analytical" ? "Analytical estimate (not SPICE-characterized)" : "SPICE-characterized"}</dd>` : ""}
 <dt>Generated</dt><dd>${esc(m.timestamp)}</dd>
 </dl>
 <h2>Precheck</h2>
@@ -451,7 +470,7 @@ ${c.files.map((f) => row([esc(f.path), kib(f.bytes), `<code>${f.sha256}</code>`]
  * deliverable, hashes them into manifest.json and packs everything into a ZIP.
  */
 export function buildTapeoutBundle(input: TapeoutBundleInput): TapeoutBundleResult {
-  const template0 = resolveShuttle(input.shuttle);
+  const template0 = resolveShuttle(input.shuttle, input.pdk);
   const template: ShuttleTemplate = input.powerNets ? { ...template0, powerNets: input.powerNets } : template0;
   const layout = input.layout;
   const pdk = input.pdk;
@@ -466,7 +485,7 @@ export function buildTapeoutBundle(input: TapeoutBundleInput): TapeoutBundleResu
 
   const gds = writeGds(layoutToGds(layout, { pdk: input.pdk, ...input.gdsOptions }));
   const drc = input.drc ?? runDrc(layout);
-  const precheck = runTapeoutPrecheck({ template, layout, gds, drc, ...(input.lvs ? { lvs: input.lvs } : {}), ...(input.designPorts ? { designPorts: input.designPorts } : {}) });
+  const precheck = runTapeoutPrecheck({ template, pdk, layout, gds, drc, ...(input.lvs ? { lvs: input.lvs } : {}), ...(input.designPorts ? { designPorts: input.designPorts } : {}) });
 
   const [pwr, gnd] = template.powerNets;
   const lefOpts: LefOptions = {
@@ -476,8 +495,12 @@ export function buildTapeoutBundle(input: TapeoutBundleInput): TapeoutBundleResu
   };
   if (want("gds")) put(`gds/${name}.gds`, "gds", gds);
   if (want("lef")) put(`lef/${name}.lef`, "lef", input.lef ?? generateLef(layout, lefOpts));
+  let libertySource: "spice" | "analytical" | undefined;
   if (want("lib")) {
     const lib = input.liberty ?? characterizeLibertyAnalytical({ pdk, layout, cellName: name, power: pwr, ground: gnd });
+    if (!input.liberty) libertySource = "analytical";
+    else if (typeof lib === "string") libertySource = /analytical\s+nldm|not\s+spice-characterized/i.test(lib) ? "analytical" : "spice";
+    else libertySource = lib.characterization === "ngspice" ? "spice" : lib.characterization === "analytical" || /analytical/i.test(lib.comment ?? "") ? "analytical" : "spice";
     put(`lib/${name}.lib`, "lib", typeof lib === "string" ? lib : generateLiberty(lib));
   }
   if (want("spice")) {
@@ -509,6 +532,7 @@ export function buildTapeoutBundle(input: TapeoutBundleInput): TapeoutBundleResu
     pdk: { id: pdk.id, version: pdk.version, name: pdk.manifest.name, node: pdk.manifest.node },
     timestamp: ts,
     dieArea: { width: w, height: h, areaUm2: layoutArea(layout), utilization: layoutArea(layout) / (template.dieWidth * template.dieHeight) },
+    ...(libertySource ? { libertySource } : {}),
     precheck: { pass: precheck.pass, summary: precheck.summary, items: precheck.items.map((i) => ({ id: i.id, label: i.label, status: i.status, detail: i.detail })) },
   };
   const list = (): ManifestFile[] => Object.entries(files).map(([path, b]) => ({ path, kind: kinds[path], bytes: b.length, sha256: sha256Hex(b) }));

@@ -1,7 +1,7 @@
 // Small form controls used by the properties panel.
 
 import { useEffect, useState } from "react";
-import { eng, parseEng } from "./format.ts";
+import { eng, parseEng } from "../../../core/format.ts";
 import { Select } from "./Select.tsx";
 
 /** Number entry with a unit. Accepts engineering suffixes ("5n"); commits on Enter or blur. */

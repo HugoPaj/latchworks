@@ -1,0 +1,475 @@
+// Built-in Layout-vs-Schematic (LVS) comparison: block flattening, schematic device extraction,
+// iterative graph-signature unlabeled-net resolution, flavor/model matching, and mismatch diagnostics.
+// Pure: PDK-agnostic.
+
+import type { Circuit, DeviceInstance } from "./netlist.ts";
+import { findDevice, type DeviceKind, type Pdk } from "./pdk.ts";
+import { chipScope, listIds, type ChipScope, type ChipScopeOptions } from "./chip-parts.ts";
+import { fingerKey, paramsOf, type LayoutCell, type LayoutEnv } from "./layout-types.ts";
+import { extractLayout, type ExtractedDevice, type Extraction, type TermRole } from "./layout-extract.ts";
+import { checkChipRing } from "./chip-ring.ts";
+
+export interface LvsDevice {
+  id: string;
+  kind: DeviceKind;
+  w: number;
+  l: number;
+  fingers: number;
+  m: number;
+  terms: Partial<Record<TermRole, string>>;
+  /** PDK device id (schematic or layout instance side). */
+  device?: string;
+  /** Expected or extracted device-flavor marker layer names. */
+  flavors?: string[];
+  /** Schematic side: the package lays this device out as a fixed foundry cell (its size is the cell's). */
+  fixed?: boolean;
+}
+
+export interface LvsReport {
+  clean: boolean;
+  matchedDevices: { schematic: string; layout: string; kind: DeviceKind }[];
+  missingInLayout: LvsDevice[];
+  extraInLayout: LvsDevice[];
+  paramMismatches: { schematic: string; layout: string; param: string; schematicValue: number; layoutValue: number }[];
+  netMismatches: { kind: "short" | "open" | "terminal" | "missing"; nets: string[]; device?: string; message: string }[];
+  summary: string;
+  counts: { schematicDevices: number; layoutDevices: number; schematicNets: number; layoutNets: number };
+  extraction: Extraction;
+  /**
+   * "clean": the layout is the whole chip schematic. "incomplete": every laid-out device
+   * matches, but parts inside the cell (ideal R, C, L, op-amps...) have no layout, so the chip
+   * would lack them. "mismatch": the devices or nets differ. `clean` is true only for "clean".
+   */
+  verdict: "clean" | "incomplete" | "mismatch";
+  /** The devices that were laid out match (the comparison without the parts that have no layout). */
+  devicesMatch: boolean;
+  /** Schematic parts with no layout: those the chip needs, and the testbench around it. */
+  unlaid: ChipScope;
+}
+
+/** How a verdict is shown: badge text, a short status, and its tone. */
+export function lvsVerdictText(r: Pick<LvsReport, "verdict" | "unlaid">): { badge: string; status: string; tone: "good" | "warn" | "bad" } {
+  if (r.verdict === "clean") return { badge: "LVS clean", status: "LVS match", tone: "good" };
+  if (r.verdict === "mismatch") return { badge: "LVS mismatch", status: "LVS mismatch", tone: "bad" };
+  const n = r.unlaid.chip.length;
+  return { badge: "LVS incomplete", status: `LVS: ${n} part${n > 1 ? "s" : ""} without layout`, tone: "warn" };
+}
+
+/** Ideal parts the PDK has devices for, to name in the fix. */
+export function replacementDevices(pdk: Pdk): NonNullable<ChipScopeOptions["replacements"]> {
+  const of = (kind: string) => pdk.devices.filter((d) => d.kind === kind).map((d) => d.id);
+  return { resistor: of("resistor"), capacitor: of("capacitor"), inductor: of("inductor") };
+}
+
+/**
+ * The circuit with its blocks (subcircuits it defines) opened up: a part inside block X1 is
+ * `X1/M1`, a private net of the block `X1/n1` (`sep` instead of "/" when given); ports take
+ * the caller's nets, and the ground and global nets keep their names. Blocks of raw (external)
+ * subcircuits stay as they are. Named as `flattenLayout` names the layout.
+ */
+export function flattenBlocks(circuit: Circuit, sep = "/"): Circuit {
+  const subs = new Map((circuit.subcircuits ?? []).map((s) => [s.name, s]));
+  const globals = new Set(circuit.globals ?? []);
+  const out: Circuit["instances"] = [];
+  const walk = (instances: Circuit["instances"], prefix: string, node: (n: string) => string, depth: number) => {
+    if (depth > 32) throw new Error("The blocks nest more than 32 deep, or a block contains itself. Check the hierarchy.");
+    for (const inst of instances) {
+      const sub = "block" in inst ? subs.get(inst.block) : undefined;
+      if ("block" in inst && sub) {
+        const outer = inst.nets.map(node);
+        const scope = `${prefix}${inst.id}${sep}`;
+        walk(
+          sub.instances,
+          scope,
+          (n) => {
+            if (n === "0" || n === circuit.ground) return circuit.ground;
+            const k = sub.ports.indexOf(n);
+            if (k >= 0) return outer[k] ?? circuit.ground;
+            return globals.has(n) ? n : scope + n;
+          },
+          depth + 1,
+        );
+      } else if ("block" in inst) out.push({ ...inst, id: prefix + inst.id, nets: inst.nets.map(node) });
+      else {
+        const conn = (inst as { conn?: Record<string, string> }).conn;
+        out.push({ ...inst, id: prefix + inst.id, ...(conn ? { conn: Object.fromEntries(Object.entries(conn).map(([k, v]) => [k, node(v)])) } : {}) } as Circuit["instances"][number]);
+      }
+    }
+  };
+  walk(circuit.instances, "", (n) => n, 0);
+  const used = new Set(out.flatMap((i) => ("block" in i ? [i.block] : [])));
+  return { ...circuit, instances: out, subcircuits: (circuit.subcircuits ?? []).filter((s) => used.has(s.name)) };
+}
+
+/** The PDK devices of a circuit through its blocks (`X1/M1`), as `flattenBlocks` names them. */
+export function flatDeviceInstances(circuit: Circuit): DeviceInstance[] {
+  return flattenBlocks(circuit).instances.filter((i): i is DeviceInstance => "device" in i);
+}
+
+function deviceFlavors(pdk: Pdk, deviceId: string, kind: DeviceKind): string[] | undefined {
+  if (kind !== "nmos" && kind !== "pmos") return undefined;
+  const layers = pdk.layout?.devices?.[deviceId]?.layers;
+  if (!layers?.length) return undefined;
+  const names = [...new Set(layers.map((l) => l.name))].sort();
+  return names.length ? names : undefined;
+}
+
+/** The PDK devices of a circuit as LVS sees them (parallel devices combined), through its blocks. */
+export function schematicDevices(circuit: Circuit, pdk: Pdk): LvsDevice[] {
+  const out: LvsDevice[] = [];
+  for (const inst of flatDeviceInstances(circuit)) {
+    const dev = findDevice(pdk, inst.device);
+    const p = paramsOf(dev, inst);
+    const m = Math.max(1, Math.round(p.m ?? 1));
+    const terms: Partial<Record<TermRole, string>> = {};
+    for (const pin of dev.pins) terms[pin.role] = inst.conn[pin.name] ?? (pin.role === "bulk" || pin.role === "substrate" ? circuit.ground : "");
+    const flavors = deviceFlavors(pdk, dev.id, dev.kind);
+    if (dev.kind === "nmos" || dev.kind === "pmos") {
+      const fk = fingerKey(dev);
+      out.push({ id: inst.id, kind: dev.kind, device: dev.id, ...(flavors ? { flavors } : {}), w: (p.w ?? 1) * m, l: p.l ?? 0, fingers: Math.max(1, Math.round(fk ? p[fk] : 1)) * m, m: 1, terms });
+    } else if (pdk.layout?.devices?.[dev.id]?.cell) out.push({ id: inst.id, kind: dev.kind, device: dev.id, ...(flavors ? { flavors } : {}), w: 0, l: 0, fingers: 1, m, terms, fixed: true });
+    else out.push({ id: inst.id, kind: dev.kind, device: dev.id, ...(flavors ? { flavors } : {}), w: p.w ?? (dev.kind === "diode" ? 1 : 0), l: p.l ?? (dev.kind === "diode" ? 1 : 0), fingers: 1, m, terms });
+  }
+  return out;
+}
+
+const SD_KINDS = new Set<DeviceKind>(["nmos", "pmos"]);
+
+function flavorsMatch(s: Pick<LvsDevice, "kind" | "device" | "flavors" | "fixed">, l: Pick<LvsDevice, "kind" | "device" | "flavors">): boolean {
+  const sf = (s.flavors ?? []).join(",");
+  const lf = (l.flavors ?? []).join(",");
+  if (sf !== lf) return false;
+  if (SD_KINDS.has(s.kind) && s.device && l.device && s.device !== l.device) return false;
+  // A bipolar's model is its size (the foundry draws one cell per emitter): another one is another device.
+  if ((s.kind === "npn" || s.kind === "pnp") && s.device && l.device && s.device !== l.device) return false;
+  // So is a fixed foundry cell's (an ESD diode of 2 kV is not one of 4 kV).
+  if (s.fixed && s.device && l.device && s.device !== l.device) return false;
+  return true;
+}
+
+function termsMatch(s: LvsDevice, l: LvsDevice | ExtractedDevice): { equal: number; total: number } {
+  let equal = 0, total = 0;
+  const roles = Object.keys(s.terms) as TermRole[];
+  const pairUnordered = (a: TermRole, b: TermRole) => {
+    total += 2;
+    const sa = [s.terms[a], s.terms[b]].sort().join(","), la = [l.terms[a], l.terms[b]].sort().join(",");
+    if (sa === la) equal += 2;
+    else if (s.terms[a] === l.terms[a] || s.terms[a] === l.terms[b] || s.terms[b] === l.terms[a] || s.terms[b] === l.terms[b]) equal += 1;
+  };
+  const done = new Set<TermRole>();
+  if (SD_KINDS.has(s.kind)) {
+    pairUnordered("source", "drain");
+    done.add("source");
+    done.add("drain");
+  } else if (s.kind === "resistor") {
+    pairUnordered("plus", "minus");
+    done.add("plus");
+    done.add("minus");
+  }
+  for (const r of roles) {
+    if (done.has(r)) continue;
+    total++;
+    if (s.terms[r] === l.terms[r]) equal++;
+  }
+  return { equal, total };
+}
+
+function closeEnough(a: number, b: number) {
+  return Math.abs(a - b) <= Math.max(0.006, 0.02 * Math.max(Math.abs(a), Math.abs(b)));
+}
+
+const isUnknownNet = (n?: string) => !!n && /^net\d+$/.test(n);
+
+/** Candidate unknown-net substitutions implied if device `l` realizes schematic device `s`. */
+function impliedUnknownBindings(s: LvsDevice, l: LvsDevice): Map<string, string> | null {
+  if (l.kind !== s.kind || !flavorsMatch(s, l)) return null;
+  const map = new Map<string, string>();
+  const bind = (u: string, target: string) => {
+    const prev = map.get(u);
+    if (prev !== undefined && prev !== target) return false;
+    map.set(u, target);
+    return true;
+  };
+  const roles = Object.keys(s.terms) as TermRole[];
+  const done = new Set<TermRole>();
+  const checkUnordered = (a: TermRole, b: TermRole) => {
+    done.add(a);
+    done.add(b);
+    const sa = s.terms[a], sb = s.terms[b], la = l.terms[a], lb = l.terms[b];
+    if (!sa || !sb || !la || !lb) return false;
+    const ua = isUnknownNet(la), ub = isUnknownNet(lb);
+    if (!ua && !ub) return [la, lb].sort().join(",") === [sa, sb].sort().join(",");
+    if (ua && !ub) {
+      if (lb === sa) return bind(la, sb);
+      if (lb === sb) return bind(la, sa);
+      return false;
+    }
+    if (!ua && ub) {
+      if (la === sa) return bind(lb, sb);
+      if (la === sb) return bind(lb, sa);
+      return false;
+    }
+    if (la === lb && sa === sb) return bind(la, sa);
+    return false;
+  };
+  if (SD_KINDS.has(s.kind)) {
+    if (!checkUnordered("source", "drain")) return null;
+  } else if (s.kind === "resistor") {
+    if (!checkUnordered("plus", "minus")) return null;
+  }
+  for (const r of roles) {
+    if (done.has(r)) continue;
+    const sv = s.terms[r], lv = l.terms[r];
+    if (!sv || !lv) return null;
+    if (isUnknownNet(lv)) {
+      if (!bind(lv, sv)) return null;
+    } else if (lv !== sv) return null;
+  }
+  return map.size ? map : null;
+}
+
+/** Structural neighborhood signature of a net for resolving unlabeled internal nodes across symmetric stages. */
+function netSignature(net: string, devices: LvsDevice[], maskUnknown: boolean): string {
+  const inc: string[] = [];
+  for (const d of devices) {
+    const flavor = `${d.kind}:${(d.flavors ?? []).join("+")}:${d.w.toFixed(3)}:${d.l.toFixed(3)}`;
+    const roleTerms = Object.entries(d.terms) as [TermRole, string | undefined][];
+    for (const [role, val] of roleTerms) {
+      if (val !== net) continue;
+      const group = SD_KINDS.has(d.kind) && (role === "source" || role === "drain")
+        ? "sd"
+        : d.kind === "resistor" && (role === "plus" || role === "minus")
+          ? "pm"
+          : role;
+      const others = roleTerms
+        .filter(([r]) => r !== role)
+        .map(([r, v]) => `${r}=${maskUnknown && isUnknownNet(v) ? "?" : v ?? ""}`)
+        .sort()
+        .join(",");
+      inc.push(`${flavor}|${group}|${others}`);
+    }
+  }
+  return inc.sort().join(";");
+}
+
+const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
+
+/**
+ * Layout versus schematic: extracts devices and nets from the layout geometry and compares
+ * them with the circuit's PDK devices (device type/flavor, W, L, fingers, multiplier, and
+ * the net on every terminal).
+ */
+export function runLvs(circuit: Circuit, layout: LayoutCell, env: LayoutEnv): LvsReport {
+  // A chip with a pad ring: the core is compared with the schematic, and the ring's wiring is
+  // checked pad pin to core pin (the pads are the foundry's black boxes; its LVS deck compares them).
+  if (layout.chip) {
+    const ref = layout.refs?.find((r) => r.id === layout.chip!.core);
+    const core = ref ? layout.library?.[ref.cell] : undefined;
+    if (core) {
+      const report = runLvs(circuit, core, env);
+      const ring = checkChipRing(layout);
+      if (!ring.length) return report;
+      const n = ring.length;
+      return { ...report, clean: false, verdict: "mismatch", netMismatches: [...report.netMismatches, ...ring], summary: `${report.summary} Pad ring: ${n} problem${n > 1 ? "s" : ""} between the pads and the core.` };
+    }
+  }
+  const ex = extractLayout(layout, env.pdk);
+  const sch = schematicDevices(circuit, env.pdk);
+  const lay: LvsDevice[] = ex.devices.map((d) => ({
+    id: d.id,
+    kind: d.kind,
+    w: d.w,
+    l: d.l,
+    fingers: d.fingers,
+    m: d.m,
+    terms: { ...d.terms },
+    ...(d.device ? { device: d.device } : {}),
+    ...(d.flavors?.length ? { flavors: d.flavors } : {}),
+  }));
+
+  // Resolve unlabeled layout nets iteratively via known-neighbor device matches (including S/D)
+  // and unique structural net signatures, never overwriting an already-used net (so opens stay opens).
+  const usedLayNets = new Set<string>();
+  for (const d of lay) for (const n of Object.values(d.terms)) if (n && !isUnknownNet(n)) usedLayNets.add(n);
+  for (const net of ex.nets) for (const lbl of net.labels) usedLayNets.add(lbl);
+  const rename = (from: string, to: string) => {
+    for (const d of lay) for (const k of Object.keys(d.terms) as TermRole[]) if (d.terms[k] === from) d.terms[k] = to;
+    usedLayNets.add(to);
+  };
+
+  for (let pass = 0; pass < 8; pass++) {
+    let changed = false;
+    // Step A: device-constrained propagation (where all known terminals agree, including MOS source/drain).
+    const allVotes = new Map<string, Set<string>>();
+    const sizedVotes = new Map<string, Set<string>>();
+    for (const s of sch) {
+      for (const l of lay) {
+        const b = impliedUnknownBindings(s, l);
+        if (!b) continue;
+        const sized = closeEnough(s.w, l.w) && closeEnough(s.l, l.l);
+        for (const [u, target] of b) {
+          if (usedLayNets.has(target)) continue;
+          let set = allVotes.get(u);
+          if (!set) {
+            set = new Set();
+            allVotes.set(u, set);
+          }
+          set.add(target);
+          if (sized) {
+            let sset = sizedVotes.get(u);
+            if (!sset) {
+              sset = new Set();
+              sizedVotes.set(u, sset);
+            }
+            sset.add(target);
+          }
+        }
+      }
+    }
+    const chosen = new Map<string, string>();
+    for (const [u, targets] of allVotes) {
+      const cand = sizedVotes.get(u)?.size === 1 ? [...sizedVotes.get(u)!] : targets.size === 1 ? [...targets] : [];
+      if (cand.length === 1 && !usedLayNets.has(cand[0])) chosen.set(u, cand[0]);
+    }
+    // Commit only targets uniquely claimed by one unknown net in this round.
+    const claimCount = new Map<string, number>();
+    for (const target of chosen.values()) claimCount.set(target, (claimCount.get(target) ?? 0) + 1);
+    for (const [u, target] of chosen) {
+      if (claimCount.get(target) === 1 && !usedLayNets.has(target)) {
+        rename(u, target);
+        changed = true;
+      }
+    }
+
+    // Step B: unique structural-signature match for any remaining unknown nets.
+    if (!changed) {
+      const unkNets = [...new Set(lay.flatMap((d) => Object.values(d.terms)).filter((n): n is string => isUnknownNet(n)))];
+      if (unkNets.length) {
+        const schCandNets = [...new Set(sch.flatMap((d) => Object.values(d.terms)).filter((n): n is string => !!n && !usedLayNets.has(n)))];
+        const schSigs = new Map<string, string[]>();
+        for (const n of schCandNets) {
+          const sig = netSignature(n, sch, false);
+          const list = schSigs.get(sig);
+          if (list) list.push(n);
+          else schSigs.set(sig, [n]);
+        }
+        const laySigs = new Map<string, string[]>();
+        for (const u of unkNets) {
+          const sig = netSignature(u, lay, true);
+          const list = laySigs.get(sig);
+          if (list) list.push(u);
+          else laySigs.set(sig, [u]);
+        }
+        for (const [sig, us] of laySigs) {
+          if (us.length !== 1) continue;
+          const ss = schSigs.get(sig);
+          if (ss?.length === 1 && !usedLayNets.has(ss[0])) {
+            rename(us[0], ss[0]);
+            changed = true;
+          }
+        }
+      }
+    }
+    if (!changed) break;
+  }
+
+  const matched: LvsReport["matchedDevices"] = [];
+  const params: LvsReport["paramMismatches"] = [];
+  const netMis: LvsReport["netMismatches"] = [];
+  const freeL = new Set(lay);
+  const freeS = new Set(sch);
+  const paramDiff = (s: LvsDevice, l: LvsDevice) => {
+    const diffs: { param: string; a: number; b: number }[] = [];
+    if (s.kind === "npn" || s.kind === "pnp") {
+      if (s.m !== l.m) diffs.push({ param: "m", a: s.m, b: l.m });
+      return diffs;
+    }
+    if (!closeEnough(s.w, l.w)) diffs.push({ param: "w", a: s.w, b: l.w });
+    if (!closeEnough(s.l, l.l)) diffs.push({ param: "l", a: s.l, b: l.l });
+    if (SD_KINDS.has(s.kind) ? s.fingers !== l.fingers : s.m !== l.m) diffs.push(SD_KINDS.has(s.kind) ? { param: "fingers", a: s.fingers, b: l.fingers } : { param: "m", a: s.m, b: l.m });
+    return diffs;
+  };
+  // pass 1: same terminals, flavor and parameters; pass 2: same terminals and flavor
+  for (const strict of [true, false]) {
+    for (const s of [...freeS]) {
+      const cands = [...freeL].filter((l) => l.kind === s.kind && flavorsMatch(s, l) && (() => { const t = termsMatch(s, l); return t.equal === t.total; })());
+      const pick = cands.find((l) => !strict || paramDiff(s, l).length === 0) ?? (strict ? undefined : cands[0]);
+      if (!pick) continue;
+      freeS.delete(s);
+      freeL.delete(pick);
+      matched.push({ schematic: s.id, layout: pick.id, kind: s.kind });
+      for (const d of paramDiff(s, pick)) params.push({ schematic: s.id, layout: pick.id, param: d.param, schematicValue: d.a, layoutValue: d.b });
+    }
+  }
+  // pass 3: same kind & flavor, most terminals in common -> wiring difference
+  for (const s of [...freeS]) {
+    let best: { l: LvsDevice; score: number } | null = null;
+    for (const l of freeL) {
+      if (l.kind !== s.kind || !flavorsMatch(s, l)) continue;
+      const t = termsMatch(s, l);
+      if (t.equal * 2 >= t.total && (!best || t.equal > best.score)) best = { l, score: t.equal };
+    }
+    if (!best) continue;
+    freeS.delete(s);
+    freeL.delete(best.l);
+    matched.push({ schematic: s.id, layout: best.l.id, kind: s.kind });
+    for (const role of Object.keys(s.terms) as TermRole[]) {
+      const want = s.terms[role], got = best.l.terms[role];
+      if (want === got) continue;
+      if ((role === "source" || role === "drain") && (want === best.l.terms.source || want === best.l.terms.drain)) continue;
+      if ((role === "plus" || role === "minus") && (want === best.l.terms.plus || want === best.l.terms.minus)) continue;
+      netMis.push({ kind: "terminal", nets: [want ?? "", got ?? ""], device: s.id, message: `${s.id}.${role} is on ${want} in the schematic but on ${got} in the layout.` });
+    }
+    for (const d of paramDiff(s, best.l)) params.push({ schematic: s.id, layout: best.l.id, param: d.param, schematicValue: d.a, layoutValue: d.b });
+  }
+  for (const sh of ex.shorts) netMis.push({ kind: "short", nets: sh.labels, message: `Nets ${sh.labels.join(" and ")} are shorted together in the layout.` });
+  for (const op of ex.opens) netMis.push({ kind: "open", nets: op.parts, message: `Net ${op.label} is split into ${op.parts.length} unconnected pieces in the layout.` });
+  const schNets = new Set(sch.flatMap((d) => Object.values(d.terms).filter((x): x is string => !!x)));
+  const layNets = new Set(lay.flatMap((d) => Object.values(d.terms).filter((x): x is string => !!x)));
+  for (const n of schNets) if (!layNets.has(n) && !ex.nets.some((x) => x.labels.includes(n))) netMis.push({ kind: "missing", nets: [n], message: `Net ${n} does not appear in the layout.` });
+
+  const missing = [...freeS];
+  const extra = [...freeL];
+  const flavorMismatches: string[] = [];
+  for (const s of missing) {
+    const twin = extra.find((l) => l.kind === s.kind && !flavorsMatch(s, l) && (() => { const t = termsMatch(s, l); return t.equal === t.total; })());
+    if (twin) {
+      const sDesc = s.flavors?.length ? `${s.device ?? s.kind} (${s.flavors.join("+")})` : (s.device ?? s.kind);
+      const lDesc = twin.flavors?.length ? `${twin.device ?? twin.kind} (${twin.flavors.join("+")})` : (twin.device ?? twin.kind);
+      flavorMismatches.push(`${s.id}: schematic uses ${sDesc} while layout has ${lDesc}`);
+    }
+  }
+  const devicesMatch = !missing.length && !extra.length && !params.length && !netMis.length;
+  const unlaid = chipScope(circuit, { replacements: replacementDevices(env.pdk) });
+  const verdict = !devicesMatch ? "mismatch" : unlaid.chip.length ? "incomplete" : "clean";
+  const clean = verdict === "clean";
+  const parts: string[] = [];
+  parts.push(`${matched.length} of ${sch.length} schematic devices matched`);
+  if (flavorMismatches.length) parts.push(`device type/flavor mismatch (${flavorMismatches.join("; ")})`);
+  if (missing.length) parts.push(`${missing.length} missing in layout (${missing.map((d) => d.id).join(", ")})`);
+  if (extra.length) parts.push(`${extra.length} extra in layout`);
+  if (params.length) parts.push(`${params.length} parameter mismatch${params.length > 1 ? "es" : ""}`);
+  if (netMis.length) parts.push(`${netMis.length} net problem${netMis.length > 1 ? "s" : ""}`);
+  if (unlaid.chip.length) parts.push(`${unlaid.chip.length} schematic part${unlaid.chip.length > 1 ? "s" : ""} inside the cell with no layout (${listIds(unlaid.chip)})`);
+  const n = unlaid.chip.length;
+  const summary =
+    verdict === "clean"
+      ? `LVS clean: ${count(sch.length, "device")} and ${count(schNets.size, "net")} match.`
+      : verdict === "incomplete"
+        ? `Laid-out devices match (${count(sch.length, "device")}, ${count(schNets.size, "net")}), but ${n} schematic part${n > 1 ? "s" : ""} inside the cell ${n > 1 ? "have" : "has"} no layout: ${listIds(unlaid.chip)}. Replace ${n > 1 ? "them" : "it"} with PDK devices, or mark ${n > 1 ? "them" : "it"} off-chip if ${n > 1 ? "they are" : "it is"} part of the testbench.`
+        : parts.join("; ") + ".";
+  return {
+    clean,
+    verdict,
+    devicesMatch,
+    unlaid,
+    matchedDevices: matched,
+    missingInLayout: missing,
+    extraInLayout: extra,
+    paramMismatches: params,
+    netMismatches: netMis,
+    summary,
+    counts: { schematicDevices: sch.length, layoutDevices: lay.length, schematicNets: schNets.size, layoutNets: ex.nets.length },
+    extraction: ex,
+  };
+}

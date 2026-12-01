@@ -5,7 +5,7 @@ import { test } from "node:test";
 import * as Y from "yjs";
 import { SharedProject, writeProject } from "../src/collab/shared.ts";
 import { fromFiles, toFiles } from "../src/model/files.ts";
-import type { Cell, Part, Project } from "../src/model/types.ts";
+import type { Cell, Part, Project } from "../../core/model/types.ts";
 
 const part = (id: string, x: number, extra: Record<string, unknown> = {}): Part =>
   ({ id, kind: "device", x, y: 0, rot: 0, flip: false, name: id.toUpperCase(), device: "nmos", params: { w: 1, l: 0.15 }, ...extra }) as Part;
@@ -157,4 +157,56 @@ test("a part inserted in the middle stays in the middle", () => {
   const a = peer(sample());
   a.editCell("c1", (c) => ({ ...c, parts: [c.parts[0], part("mid", 7), ...c.parts.slice(1)] }));
   assert.deepEqual(a.project.cells[0].parts.map((p) => p.id), ["m1", "mid", "m2", "v1"]);
+});
+
+test("repeated middle insertions rebalance order keys before IEEE-754 midpoint collapse", () => {
+  const a = peer(sample());
+  const b = peer();
+  sync(a.doc, b.doc);
+
+  // Move right neighbor past m1 to index 1 with order 2 (between order 1 and 2, precision collapses in ~53 steps).
+  // Starting from [m1(0), m2(1), v1(2)], inserting between m2 and v1 repeatedly hits (1 + (1 + 2^-52)) / 2 collapse at ~53 steps.
+  const expected = ["m1", "m2", "v1"];
+  for (let i = 0; i < 80; i++) {
+    const id = `ins_${String(i).padStart(3, "0")}`;
+    expected.splice(2, 0, id);
+    a.editCell("c1", (c) => ({ ...c, parts: [...c.parts.slice(0, 2), part(id, i), ...c.parts.slice(2)] }));
+  }
+  assert.deepEqual(a.project.cells[0].parts.map((p) => p.id), expected);
+
+  sync(a.doc, b.doc);
+  assert.deepEqual(b.project.cells[0].parts.map((p) => p.id), expected);
+  assert.deepEqual(b.project, a.project);
+});
+
+test("batch insertion of >60 parts between two existing parts preserves exact order", () => {
+  const a = peer(sample());
+  const b = peer();
+  sync(a.doc, b.doc);
+  const batch = Array.from({ length: 70 }, (_, i) => part(`b_${String(i).padStart(2, "0")}`, i));
+  a.editCell("c1", (c) => ({ ...c, parts: [c.parts[0], c.parts[1], ...batch, c.parts[2]] }));
+  const expected = ["m1", "m2", ...batch.map((p) => p.id), "v1"];
+  assert.deepEqual(a.project.cells[0].parts.map((p) => p.id), expected);
+  sync(a.doc, b.doc);
+  assert.deepEqual(b.project.cells[0].parts.map((p) => p.id), expected);
+});
+
+test("structural equality handles nested objects, arrays and undefined properties", () => {
+  const p0 = sample();
+  (p0.cells[0].parts[0] as unknown as Record<string, unknown>).meta = { tags: ["a", "b"], nested: { k: 1, opt: undefined } };
+  const a = peer(p0);
+  const b = peer();
+  sync(a.doc, b.doc);
+  // Editing with an equivalent nested object should not leave stale or mismatched values.
+  a.editCell("c1", (c) => ({
+    ...c,
+    parts: c.parts.map((p, idx) =>
+      idx === 0 ? ({ ...p, meta: { nested: { k: 1 }, tags: ["a", "b"] } } as unknown as Part) : p,
+    ),
+  }));
+  sync(a.doc, b.doc);
+  assert.deepEqual(
+    (b.project.cells[0].parts[0] as unknown as Record<string, unknown>).meta,
+    { nested: { k: 1 }, tags: ["a", "b"] },
+  );
 });

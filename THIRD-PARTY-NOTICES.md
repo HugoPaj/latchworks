@@ -30,6 +30,11 @@ Only the files needed for the 1.8 V transistors are included.
 **GlobalFoundries GF180MCU** — Apache-2.0 — Copyright 2022 GlobalFoundries PDK Authors.
 Model files come from the `open_pdks` build of `gf180mcuD`
 (https://github.com/fossi-foundation/globalfoundries-pdk-libs-gf180mcu_fd_pr).
+The KLayout DRC and LVS decks come from
+https://github.com/fossi-foundation/globalfoundries-pdk-libs-gf180mcu_fd_pv (Apache-2.0).
+One line of the LVS deck (`gf180mcu.lvs`, its memory-usage log prefix) is changed at
+install time so the deck runs where `pmap` is missing; the change is listed in
+`pdks/gf180mcu/pdk.json`.
 
 **IHP SG13G2** — Apache-2.0 — Copyright 2023 IHP PDK Authors.
 https://github.com/IHP-GmbH/IHP-Open-PDK

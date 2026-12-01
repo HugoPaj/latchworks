@@ -5,11 +5,11 @@
 
 import { create } from "zustand";
 import type { OpValues } from "../../core/oppoint.ts";
-import { usedCells } from "./model/circuit.ts";
+import { usedCells } from "../../core/model/circuit.ts";
 import { friendlyError } from "./model/errors.ts";
 import { annotateMode, instancePaths, netKey, opSnapshot, type AnnotateMode, type OpSnapshot } from "./model/oppoint.ts";
 import { runAnalyses } from "./model/run.ts";
-import type { Cell, Part, Project, SimSettings } from "./model/types.ts";
+import type { Cell, Part, Project, SimSettings } from "../../core/model/types.ts";
 import { actions, derived, useApp } from "./store.ts";
 
 interface OpState {

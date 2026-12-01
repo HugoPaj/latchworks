@@ -1,0 +1,184 @@
+// Layout hierarchy editing: placing a cell's layout inside another as a sub-cell, moving,
+// rotating, mirroring and removing placements, and refreshing a placed cell after it was
+// edited. Placements are `LayoutRef`s; the placed layouts live in the parent's `library`.
+// DRC, LVS, extraction and parasitic extraction see through them (`flattenLayout` in
+// layout.ts), and GDS export writes one structure per cell with references.
+//
+// Pure: every function takes a LayoutCell and returns a new one (or throws an Error whose
+// message says what to do), so the app's undo history, the CLI, the MCP server and the tests
+// share them.
+
+import { layoutLibrary, refBounds, refBoxOf, withUpdatedBounds, type Box, type LayoutCell, type LayoutRef, type RefRotation } from "./layout.ts";
+import { refuseQuarterTurn } from "./layout-instance.ts";
+
+const gridOf = (layout: LayoutCell) => (layout.rules.grid && layout.rules.grid > 0 ? layout.rules.grid : 5);
+const snapTo = (v: number, g: number) => Math.round(v / g) * g || 0;
+
+/** A placement name the layout does not use yet: I1, I2, … (or from `base`). */
+export function freeRefId(layout: LayoutCell, base = "I"): string {
+  const taken = new Set([...(layout.refs ?? []).map((r) => r.id.toLowerCase()), ...layout.devices.map((d) => d.id.toLowerCase())]);
+  for (let i = 1; ; i++) if (!taken.has(`${base}${i}`.toLowerCase())) return `${base}${i}`;
+}
+
+function withRefs(layout: LayoutCell, refs: LayoutRef[], library: Record<string, LayoutCell> | undefined = layout.library): LayoutCell {
+  // Keep only the library cells something still places.
+  const used = new Set(refs.map((r) => r.cell));
+  const lib = Object.fromEntries(Object.entries(library ?? {}).filter(([k]) => used.has(k)));
+  const { refs: _r, library: _l, ...rest } = layout;
+  const base: LayoutCell = refs.length ? { ...rest, refs, library: lib } : rest;
+  return withUpdatedBounds(base, base.shapes);
+}
+
+function findRef(layout: LayoutCell, id: string): LayoutRef {
+  const r = layout.refs?.find((x) => x.id === id);
+  if (!r) throw new Error(`${layout.name} has no placed cell called ${id}. Select a placed cell (click its outline) and try again.`);
+  return r;
+}
+
+export interface PlaceOptions {
+  /** Instance name; the next free I1, I2, … when left out. */
+  id?: string;
+  /** The parent's nets for the cell's nets; its ports keep their own names when left out. */
+  nets?: Record<string, string>;
+  rot?: RefRotation;
+  mirror?: boolean;
+  /** The app's id of the project cell the layout belongs to. */
+  source?: string;
+}
+
+/**
+ * Places `child` (a whole layout cell) with its lower-left corner at `at`, on the grid. The
+ * child's ports are connected by name unless `nets` says otherwise: draw wires to them, or
+ * name the parent's nets the same, and LVS checks the connection.
+ */
+export function placeSubcell(layout: LayoutCell, child: LayoutCell, at: { x: number; y: number }, opts: PlaceOptions = {}): { layout: LayoutCell; id: string } {
+  if (child.pdk !== layout.pdk) throw new Error(`${child.name} is drawn for ${child.pdk}, and this layout for ${layout.pdk}. Generate ${child.name}'s layout for ${layout.pdk} first (migrate the cell), then place it.`);
+  if (child.name === layout.name || layoutLibrary(child).some((c) => c.name === layout.name)) throw new Error(`${child.name} contains ${layout.name}, so placing it here would put ${layout.name} inside itself. Place a different cell.`);
+  const known = layout.library?.[child.name];
+  if (known && known !== child && JSON.stringify(known) !== JSON.stringify(child) && (layout.refs ?? []).some((r) => r.cell === child.name))
+    throw new Error(`This layout already places a different version of ${child.name}. Update the placed copies first (Layout, Update placed cells), then place it again.`);
+  const id = (opts.id ?? freeRefId(layout)).trim();
+  if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(id)) throw new Error(`"${id}" cannot name a placed cell: start with a letter and use letters, digits and _.`);
+  if ((layout.refs ?? []).some((r) => r.id.toLowerCase() === id.toLowerCase()) || layout.devices.some((d) => d.id.toLowerCase() === id.toLowerCase())) throw new Error(`${layout.name} already has an instance called ${id}. Choose another name.`);
+  const g = gridOf(layout);
+  const rot = opts.rot ?? 0, mirror = !!opts.mirror;
+  // Put the transformed cell's lower-left corner at the point.
+  const placed = refBoxOf({ x: 0, y: 0, rot, mirror }, child.bbox);
+  const ref: LayoutRef = {
+    id,
+    cell: child.name,
+    x: snapTo(at.x - placed.x1, g),
+    y: snapTo(at.y - placed.y1, g),
+    rot,
+    ...(mirror ? { mirror } : {}),
+    nets: opts.nets ?? Object.fromEntries(child.ports.map((p) => [p, p])),
+    ...(opts.source ? { source: opts.source } : {}),
+  };
+  return { layout: withRefs(layout, [...(layout.refs ?? []), ref], { ...(layout.library ?? {}), [child.name]: child }), id };
+}
+
+/** Moves a placement by (dx, dy) nm on the grid. */
+export function moveRef(layout: LayoutCell, id: string, dx: number, dy: number): LayoutCell {
+  const g = gridOf(layout);
+  const sdx = snapTo(dx, g), sdy = snapTo(dy, g);
+  findRef(layout, id);
+  if (!sdx && !sdy) return layout;
+  return withRefs(layout, layout.refs!.map((r) => (r.id === id ? { ...r, x: r.x + sdx, y: r.y + sdy } : r)));
+}
+
+// A placement's transform as a matrix [a b; c d] (mirror first, then rotation) and back.
+type M = [number, number, number, number];
+const matOf = (r: Pick<LayoutRef, "rot" | "mirror">): M => {
+  const c = Math.round(Math.cos((r.rot * Math.PI) / 180)), s = Math.round(Math.sin((r.rot * Math.PI) / 180));
+  const my = r.mirror ? -1 : 1;
+  return [c, -s * my, s, c * my];
+};
+const mul = (p: M, q: M): M => [p[0] * q[0] + p[1] * q[2], p[0] * q[1] + p[1] * q[3], p[2] * q[0] + p[3] * q[2], p[2] * q[1] + p[3] * q[3]];
+function fromMat(m: M): { rot: RefRotation; mirror: boolean } {
+  const mirror = m[0] * m[3] - m[1] * m[2] < 0;
+  // R = A · Mirror⁻¹ (the mirror is its own inverse): its first column is (cos, sin).
+  const r = mirror ? mul(m, [1, 0, 0, -1]) : m;
+  const rot = ((Math.round((Math.atan2(r[2], r[0]) * 180) / Math.PI) % 360) + 360) % 360;
+  return { rot: rot as RefRotation, mirror };
+}
+
+/** Applies a linear map `t` about the centre of the placement's box, keeping it on the grid. */
+function transformAboutCentre(layout: LayoutCell, id: string, t: M): LayoutCell {
+  const r = findRef(layout, id);
+  const box = refBounds(layout, r);
+  if (!box) throw new Error(`${id} places ${r.cell}, which is not in the layout's library. Delete ${id} and place the cell again.`);
+  const g = gridOf(layout);
+  const cx = snapTo((box.x1 + box.x2) / 2, g), cy = snapTo((box.y1 + box.y2) / 2, g);
+  const { rot, mirror } = fromMat(mul(t, matOf(r)));
+  if ((rot === 90 || rot === 270) && rot !== r.rot) refuseQuarterTurn(layout, [r]);
+  // New origin: the old one carried around the centre.
+  const ox = r.x - cx, oy = r.y - cy;
+  const x = t[0] * ox + t[1] * oy + cx, y = t[2] * ox + t[3] * oy + cy;
+  const next: LayoutRef = { ...r, x: snapTo(x, g), y: snapTo(y, g), rot };
+  if (mirror) next.mirror = true;
+  else delete next.mirror;
+  return withRefs(layout, layout.refs!.map((q) => (q.id === id ? next : q)));
+}
+
+/** Rotates a placement 90° counter-clockwise about its centre. */
+export function rotateRef(layout: LayoutCell, id: string): LayoutCell {
+  return transformAboutCentre(layout, id, [0, -1, 1, 0]);
+}
+
+/** Mirrors a placement about its centre: "x" flips it top to bottom (across the x axis), "y" left to right. */
+export function flipRef(layout: LayoutCell, id: string, axis: "x" | "y" = "x"): LayoutCell {
+  return transformAboutCentre(layout, id, axis === "x" ? [1, 0, 0, -1] : [-1, 0, 0, 1]);
+}
+
+/** Removes a placement (and its library cell when nothing else places it). */
+export function removeRef(layout: LayoutCell, id: string): LayoutCell {
+  findRef(layout, id);
+  return withRefs(layout, layout.refs!.filter((r) => r.id !== id));
+}
+
+/** Renames a placement and changes which parent nets its cell's nets join. */
+export function editRef(layout: LayoutCell, id: string, patch: { id?: string; nets?: Record<string, string> }): LayoutCell {
+  const r = findRef(layout, id);
+  const name = patch.id?.trim() ?? r.id;
+  if (name !== r.id) {
+    if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(name)) throw new Error(`"${name}" cannot name a placed cell: start with a letter and use letters, digits and _.`);
+    if ((layout.refs ?? []).some((q) => q !== r && q.id.toLowerCase() === name.toLowerCase()) || layout.devices.some((d) => d.id.toLowerCase() === name.toLowerCase())) throw new Error(`${layout.name} already has an instance called ${name}. Choose another name.`);
+  }
+  return withRefs(layout, layout.refs!.map((q) => (q === r ? { ...q, id: name, ...(patch.nets ? { nets: patch.nets } : {}) } : q)));
+}
+
+/**
+ * Puts a newer layout of a placed cell into the library (after it was edited on its own), so
+ * every placement of it shows and checks the new one. Placements keep where they are.
+ */
+export function updateSubcell(layout: LayoutCell, child: LayoutCell): LayoutCell {
+  if (!layout.library?.[child.name]) return layout;
+  if (layout.library[child.name] === child) return layout;
+  if (layoutLibrary(child).some((c) => c.name === layout.name)) throw new Error(`${child.name} now contains ${layout.name}, which would put ${layout.name} inside itself. Remove that placement from ${child.name}.`);
+  return withRefs(layout, layout.refs!, { ...layout.library, [child.name]: child });
+}
+
+/** The placement under a point (the last placed on top), or null. */
+export function refAt(layout: LayoutCell, p: { x: number; y: number }): LayoutRef | null {
+  const refs = layout.refs ?? [];
+  for (let i = refs.length - 1; i >= 0; i--) {
+    const b = refBounds(layout, refs[i]);
+    if (b && p.x >= b.x1 && p.x <= b.x2 && p.y >= b.y1 && p.y <= b.y2) return refs[i];
+  }
+  return null;
+}
+
+/** The placements whose boxes lie entirely inside `area`. */
+export function refsInside(layout: LayoutCell, area: Box): string[] {
+  return (layout.refs ?? []).filter((r) => {
+    const b = refBounds(layout, r);
+    return !!b && b.x1 >= area.x1 && b.x2 <= area.x2 && b.y1 >= area.y1 && b.y2 <= area.y2;
+  }).map((r) => r.id);
+}
+
+/** How deep the placements go (0: no sub-cells). */
+export function hierarchyDepth(layout: LayoutCell): number {
+  const lib = layout.library ?? {};
+  return (layout.refs ?? []).reduce((d, r) => Math.max(d, lib[r.cell] ? 1 + hierarchyDepth(lib[r.cell]) : 1), 0);
+}
+

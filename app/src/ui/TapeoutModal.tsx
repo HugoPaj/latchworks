@@ -21,11 +21,11 @@ import {
   type TouchstoneData,
 } from "../../../core/touchstone.ts";
 import { backend } from "../bridge.ts";
-import { toCircuit } from "../model/circuit.ts";
-import { currentLayout, layoutActions, useLayout } from "../model/layout-store.ts";
+import { toCircuit } from "../../../core/model/circuit.ts";
+import { currentLayout, layoutActions, loadFoundryCells, useLayout } from "../model/layout-store.ts";
 import { summarise, toCaceYaml } from "../model/specs.ts";
-import { cellPorts } from "../model/symbols.ts";
-import type { Cell } from "../model/types.ts";
+import { cellPorts } from "../../../core/model/symbols.ts";
+import type { Cell } from "../../../core/model/types.ts";
 import { useSpecs } from "../specs-run.ts";
 import { actions, currentCell, derived, pdkOf, simResults, useApp } from "../store.ts";
 import { Select } from "./Select.tsx";
@@ -164,11 +164,12 @@ function BundleTab() {
 
   if (!project || !pdk) return <p className="muted">Open a project first.</p>;
 
-  const generate = () => {
+  const generate = async () => {
     setError(null);
     try {
       const lay = ensureLayout();
       if (!lay) throw new Error(useLayout.getState().error ?? "Generate a layout of this cell first (Layout workspace).");
+      await loadFoundryCells(lay, pdk.id);
       const cc = cellCircuit();
       const hints = pinHints(cc?.cell ?? cell);
       let lvs;
@@ -280,7 +281,7 @@ function BundleTab() {
       )}
       <div className="dialog-foot">
         {result && include.docs && <button className="ghost" onClick={() => void save(`${result.manifest.cell}_datasheet.html`, result.htmlDatasheet)}>Download datasheet</button>}
-        <button className={result ? "ghost" : "primary"} onClick={generate}>{result ? "Regenerate" : "Generate bundle"}</button>
+        <button className={result ? "ghost" : "primary"} onClick={() => void generate()}>{result ? "Regenerate" : "Generate bundle"}</button>
         <button className="primary" disabled={!result} onClick={() => result && void save(result.zipName, result.zipBytes)}>Download Tapeout .zip</button>
       </div>
     </div>

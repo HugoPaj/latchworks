@@ -20,15 +20,23 @@ import {
   type OptParam,
 } from "../core/optimizer.ts";
 import { loadPdk } from "../core/pdk-node.ts";
+import { findDevice } from "../core/pdk.ts";
 import {
   buildNoiseBreakdownNetlist,
   buildTornadoRows,
   estimateDeviceNoise,
   flattenCircuit,
   noiseElementToPath,
+  avtSources,
+  estimateAvt,
+  mismatchDevices,
   parseDeviceNoise,
+  runMismatchContribution,
   runSensitivity,
+  withBetaShift,
+  withVthShift,
 } from "../core/sensitivity.ts";
+import { buildNetlist } from "../core/netlist.ts";
 
 const sky = loadPdk("sky130");
 const near = (a: number, b: number, tol: number, what: string) => assert.ok(Math.abs(a - b) <= tol, `${what}: ${a} vs ${b} (±${tol})`);
@@ -452,4 +460,120 @@ test("lint input from plots: op net voltages, device op and transient waveforms;
   assert.ok(rules(r).includes("error:soa-tran-vgs:M1"));
   const flat = flattenCircuit({ ...c, subcircuits: [{ name: "inv", ports: ["a", "y"], instances: [nmos("MN", "y", "a", "0")] }], instances: [...c.instances, { id: "B1", block: "inv", nets: ["in", "z"] }] });
   assert.ok(flat.some((f) => f.path === "B1/MN" && f.nets.d === "z" && f.nets.g === "in"));
+});
+
+// ---------- mismatch contributions ----------
+
+test("mismatch contributions: Pelgrom σ per transistor, a gate source shifts Vth, shares add up to the whole", async () => {
+  const mos = (id: string, device: string, d: string, g: string, s2: string, b: string, w: number, l: number, m = 1): Instance => ({ id, device, conn: { d, g, s: s2, b }, params: { w, l, m } });
+  const circuit: Circuit = {
+    format: "latchworks.circuit/0",
+    name: "pair",
+    ground: "0",
+    instances: [
+      mos("M1", "nfet_01v8", "x", "inp", "tail", "0", 4, 1),
+      mos("M2", "nfet_01v8", "out", "inn", "tail", "0", 1, 0.5, 2),
+      mos("M3", "pfet_01v8", "x", "x", "vdd", "vdd", 2, 2),
+      { id: "R1", device: "res_generic_po", conn: { p: "out", n: "0" }, params: { w: 1, l: 10 } },
+      { id: "B1", block: "buf", nets: ["out", "y"] },
+    ],
+    subcircuits: [{ name: "buf", ports: ["a", "y"], instances: [mos("M9", "nfet_01v8", "y", "a", "0", "0", 1, 1)] }],
+    analyses: [{ type: "op" }],
+  };
+  const { devices, skipped } = mismatchDevices(circuit, sky);
+  assert.deepEqual(devices.map((d) => d.id), ["M1", "M2", "M3", "B1/M9"], "traverses top-level and hierarchical subcircuit transistors");
+  assert.deepEqual(skipped, [], "all PDK transistors in subcircuits are covered");
+  // The package's AVt, measured from the foundry's mismatch models (tools/measure-avt.ts).
+  const avt = findDevice(sky, "nfet_01v8").mismatch!.avt;
+  assert.ok(avt > 3 && avt < 12, `an AVt of a few mV·µm for a 1.8 V device (${avt})`);
+  near(devices[0].sigmaVth, (avt * 1e-3) / Math.sqrt(4), 1e-12, "σ = AVt/√(WL)");
+  near(devices[1].sigmaVth, (avt * 1e-3) / Math.sqrt(1), 1e-12, "the multiplier counts as area");
+  assert.equal(devices[0].avtSource, "package");
+  assert.match(devices[0].avtMeasured ?? "", /Monte Carlo .* mismatch models/);
+  assert.match(avtSources(devices)[0].text, /^nfet_01v8 [\d.]+ mV·µm \(measured from the PDK's mismatch models\)$/);
+  const given = mismatchDevices(circuit, sky, { nmos: 5 }).devices;
+  assert.equal(given[0].avt, 5);
+  assert.equal(given[0].avtSource, "given");
+  assert.equal(given[0].avtMeasured, undefined);
+  assert.equal(given[2].avtSource, "package", "the override was for n-channel devices only");
+  // Without a measured value (a device whose models carry no mismatch): the oxide estimate, labelled.
+  const bare = { ...sky, devices: sky.devices.map((d) => ({ ...d, mismatch: undefined })) };
+  const est = mismatchDevices(circuit, bare).devices;
+  const guess = estimateAvt(1.95);
+  assert.ok(guess > 2 && guess < 6, `an estimate of a few mV·µm for a 1.8 V device (${guess})`);
+  assert.equal(est[0].avt, guess);
+  assert.equal(est[0].avtSource, "estimate");
+  assert.match(avtSources(est)[0].text, /estimated from the oxide: no measured value for this device, so confirm with Monte Carlo/);
+
+  // A higher Vth on M1 is a lower gate voltage on it; on the p-channel M3 a higher one.
+  const shifted = withVthShift(circuit, sky, { M1: 0.01, M3: 0.02 });
+  const v1 = shifted.instances.find((i) => i.id === "VTH_M1") as { conn: { p: string; n: string }; dc: number };
+  const m1 = shifted.instances.find((i) => i.id === "M1") as { conn: Record<string, string> };
+  assert.equal(v1.conn.n, "inp");
+  assert.equal(m1.conn.g, v1.conn.p, "the gate hangs off the shift source");
+  assert.equal(v1.dc, -0.01);
+  assert.equal((shifted.instances.find((i) => i.id === "VTH_M3") as { dc: number }).dc, 0.02);
+  assert.ok(/^VVTH_M1 /m.test(buildNetlist(shifted, sky, {})), "it netlists as a voltage source");
+  assert.equal(circuit.instances.length, 5, "the drawn circuit is left alone");
+
+  // A linear stand-in for the simulator: the offset moves 1 V per volt of M1's gate, 2 per volt of M2's.
+  const gateShift = (c: Circuit, id: string) => ((c.instances.find((i) => i.id === `VTH_${id}`) as { dc?: number } | undefined)?.dc ?? 0);
+  const res = await runMismatchContribution(circuit, sky, (c) => ({ offset: gateShift(c, "M1") - 2 * gateShift(c, "M2") + 0 * gateShift(c, "M3"), gain: 100 }));
+  assert.equal(res.evaluations, 9, "nominal plus ±σ for each of four transistors (including hierarchical B1/M9)");
+  const rows = res.contributions.offset;
+  near(rows.find((r) => r.id === "M1")!.sigma!, devices[0].sigmaVth, 1e-12, "M1: 1 × σVth");
+  near(rows.find((r) => r.id === "M2")!.sigma!, 2 * devices[1].sigmaVth, 1e-12, "M2: 2 × σVth");
+  assert.equal(rows.find((r) => r.id === "M3")!.share, 0);
+  near(rows.reduce((a, r) => a + r.share, 0), 1, 1e-12, "the shares add up to the whole");
+  near(res.total.offset!, Math.hypot(devices[0].sigmaVth, 2 * devices[1].sigmaVth), 1e-12, "root-sum-square total");
+  assert.equal(rows[0].id, "M2", "largest first");
+  assert.equal(res.total.gain, 0, "a metric mismatch does not move has no spread");
+
+  // Hierarchical shift specializes only the target block instance, leaving siblings untouched.
+  const twoBlocks: Circuit = {
+    ...circuit,
+    instances: [...circuit.instances, { id: "B2", block: "buf", nets: ["out", "y2"] }],
+  };
+  const hierShifted = withVthShift(twoBlocks, sky, { "B1/M9": 0.01 });
+  const b1 = hierShifted.instances.find((i) => i.id === "B1") as { block: string };
+  const b2 = hierShifted.instances.find((i) => i.id === "B2") as { block: string };
+  assert.notEqual(b1.block, b2.block, "B1 gets its own specialized subcircuit while B2 keeps buf");
+  const sub1 = hierShifted.subcircuits!.find((s) => s.name === b1.block)!;
+  assert.ok(sub1.instances.some((i) => i.id === "VTH_B1_M9"));
+
+  // A_beta support: withBetaShift emits a CCCS drain-current perturbation and combines with Vth variance.
+  const betaShifted = withBetaShift(circuit, sky, { M1: 0.02 });
+  assert.ok(betaShifted.instances.some((i) => i.id === "FBETA_M1" && "controlled" in i && i.gain === 0.02));
+  assert.match(buildNetlist(betaShifted, sky, {}), /^FFBETA_M1 /m);
+  const betaGain = (c: Circuit, id: string) => {
+    const f = c.instances.find((i) => i.id === `FBETA_${id}`) as { gain?: number } | undefined;
+    return f?.gain ?? 0;
+  };
+  const combined = await runMismatchContribution(
+    circuit,
+    sky,
+    (c) => ({ offset: gateShift(c, "M1") + 0.5 * betaGain(c, "M1") }),
+    { abeta: { nmos: 2 }, only: ["M1"] },
+  );
+  assert.equal(combined.evaluations, 5, "nominal + ±Vth + ±beta for M1");
+  const m1c = combined.contributions.offset[0];
+  const expectedBetaSigma = 0.5 * (0.02 / Math.sqrt(4));
+  near(m1c.vthSigma!, devices[0].sigmaVth, 1e-12, "Vth component");
+  near(m1c.betaSigma!, expectedBetaSigma, 1e-12, "beta component");
+  near(m1c.sigma!, Math.hypot(devices[0].sigmaVth, expectedBetaSigma), 1e-12, "RSS combination of AVt and Abeta");
+
+  // Evaluation errors are recorded in result.errors rather than silently swallowed.
+  const seenErrors: string[] = [];
+  const errSens = await runSensitivity(
+    [{ name: "x", nominal: 1 }],
+    ({ x }) => {
+      if (x > 1) throw new Error("convergence failed");
+      return { m: x };
+    },
+    { onError: (e) => seenErrors.push(e.message) },
+  );
+  assert.equal(errSens.errors.length, 1);
+  assert.equal(errSens.errors[0].param, "x");
+  assert.match(errSens.errors[0].message, /convergence failed/);
+  assert.deepEqual(seenErrors, ["convergence failed"]);
 });

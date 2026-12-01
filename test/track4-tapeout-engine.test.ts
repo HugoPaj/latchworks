@@ -16,10 +16,10 @@ import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
 import { extractParasiticSubckt } from "../core/pex.ts";
 import { buildTapeoutBundle, sha256Hex, unpackZip } from "../core/tapeout.ts";
 import { parseTouchstone, rfResultFromPlot, rfResultToTouchstone, touchstoneToRfResult, touchstoneToSpiceSubckt } from "../core/touchstone.ts";
-import { toCircuit } from "../app/src/model/circuit.ts";
+import { toCircuit } from "../core/model/circuit.ts";
 import { inverterCell } from "../app/src/model/examples.ts";
 import { toCaceYaml } from "../app/src/model/specs.ts";
-import type { Project } from "../app/src/model/types.ts";
+import type { Project } from "../core/model/types.ts";
 
 const ids = process.env.LATCHWORKS_PDKS ? process.env.LATCHWORKS_PDKS.split(",") : listPdkIds();
 const SLEWS = [0.05e-9, 0.2e-9];
@@ -145,8 +145,9 @@ for (const id of ids) {
     const pex = extractParasiticSubckt(circuit, layout, { pdk }, { ports: ["in", "out", "vdd"] });
     const char = await characterizeLibertyNgspice({ pdk, cell: circuit, cellName: "inverter", layout, slews: SLEWS, loads: LOADS });
 
+    // Caravel's harness supplies the pad ring and seal ring, so the bare core can pass (IHP's MPW needs them drawn: test/pad-ring.test.ts).
     const res = buildTapeoutBundle({
-      shuttle: "ihp-mpw",
+      shuttle: "caravel",
       pdk,
       layout,
       circuit,

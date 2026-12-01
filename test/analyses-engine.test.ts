@@ -7,14 +7,15 @@ import { acMeasures, bode, integrateNoise } from "../core/measure.ts";
 import { runNetlist } from "../core/ngspice.ts";
 import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
 import type { PlotData } from "../app/src/bridge.ts";
-import { defaultAc, defaultDc, defaultMc, defaultNoise, simProblems } from "../app/src/model/analyses.ts";
-import { addPart } from "../app/src/model/edit.ts";
+import { defaultAc, defaultDc, defaultMc, defaultNoise, defaultPz, defaultTranNoise, simProblems } from "../core/model/analyses.ts";
+import { readPoleZero } from "../core/pole-zero.ts";
+import { addPart } from "../core/model/edit.ts";
 import { inverterCell } from "../app/src/model/examples.ts";
-import { exportXschem, xschemAnalyses } from "../app/src/model/xschem.ts";
+import { exportXschem, xschemAnalyses } from "../core/model/xschem.ts";
 import { resultSets, type ResultSet } from "../app/src/model/results.ts";
 import { planRuns } from "../app/src/model/run.ts";
-import type { Env } from "../app/src/model/symbols.ts";
-import type { Cell, Project, SimSettings } from "../app/src/model/types.ts";
+import type { Env } from "../core/model/symbols.ts";
+import type { Cell, Project, SimSettings } from "../core/model/types.ts";
 
 const ids = process.env.LATCHWORKS_PDKS ? process.env.LATCHWORKS_PDKS.split(",") : listPdkIds();
 const off: SimSettings = { tran: false, stop: 10e-9, step: 10e-12, op: false };
@@ -29,8 +30,8 @@ function amplifier(id: string): { cell: Cell; env: Env; vdd: number } {
   return { cell, env: { pdk, project }, vdd };
 }
 
-/** Plans and runs a cell with the given settings, the way the editor's Simulate does. */
-function simulate(cell: Cell, env: Env, sim: SimSettings): ResultSet[] {
+/** Plans and runs a cell with the given settings, the way the editor's Simulate does, and returns the plots. */
+function runPlots(cell: Cell, env: Env, sim: SimSettings): { plots: PlotData[]; plan: ReturnType<typeof planRuns> } {
   const subject = { ...cell, sim };
   assert.deepEqual(simProblems(subject, env.pdk), [], "the settings are valid");
   const plan = planRuns(subject, env, { corner: env.project.corner });
@@ -38,6 +39,11 @@ function simulate(cell: Cell, env: Env, sim: SimSettings): ResultSet[] {
   const plots: PlotData[] = plan.runs.flatMap((r) =>
     runNetlist(r.netlist, pdk).plots.map((p) => ({ name: p.name, vars: p.variables, points: p.points, data: p.data, ...(p.imag ? { imag: p.imag } : {}), ...(r.run ? { run: r.run } : {}) })),
   );
+  return { plots, plan };
+}
+
+function simulate(cell: Cell, env: Env, sim: SimSettings): ResultSet[] {
+  const { plots, plan } = runPlots(cell, env, sim);
   return resultSets(plots, plan.sweep, sim);
 }
 
@@ -116,6 +122,44 @@ for (const id of ids) {
     // Input-referred noise is the output noise divided by the gain.
     const inTotal = fam.totals!.inoise_total;
     assert.ok(inTotal > 0 && inTotal < total);
+  });
+
+  test(`pole-zero on ${id}: the dominant pole sits at the AC bandwidth, in the left half plane`, () => {
+    const { cell, env } = amplifier(id);
+    const { plots, plan } = runPlots(cell, env, { ...off, pz: defaultPz("in", "out") });
+    assert.match(plan.runs[0].netlist, /^\.pz in 0 out 0 vol pz$/m);
+    const pz = readPoleZero(plots);
+    assert.ok(pz, "there is a pole-zero result");
+    assert.ok(pz.poles.length >= 1, `${id}: poles found (${pz.summary})`);
+    assert.equal(pz.stable, true, pz.summary);
+    assert.ok(pz.poles.every((p) => p.re < 0));
+    const ac = only(simulate(cell, env, { ...off, ac: { ...defaultAc(source), points: 20, start: 1, stop: 1e12 } }), "ac");
+    const y = out(ac);
+    const { db, phase } = bode(y.re, y.im!);
+    const bw = acMeasures(ac.families[0].x, db, phase)!.bandwidth!;
+    const dominant = pz.poles[0].hz;
+    assert.ok(dominant > bw / 1.5 && dominant < bw * 1.5, `${id}: dominant pole ${dominant} Hz vs -3 dB bandwidth ${bw} Hz`);
+  });
+
+  test(`transient noise on ${id}: the source carries the white noise it was given`, () => {
+    const { cell, env, vdd } = amplifier(id);
+    const density = 1e-6, fmax = 1e9;
+    const { plots, plan } = runPlots(cell, env, { ...off, tran: true, stop: 200e-9, step: 0.5e-9, tranNoise: { ...defaultTranNoise(source), density, fmax } });
+    assert.match(plan.runs[0].netlist, /^VV1 in 0 dc [^ ]+ trnoise\(/m);
+    const tran = plots.find((p) => /^transient/i.test(p.name))!;
+    const vin = tran.data[tran.vars.findIndex((v) => v.name === "v(in)")];
+    const mean = vin.reduce((a, v) => a + v, 0) / vin.length;
+    const rms = Math.sqrt(vin.reduce((a, v) => a + (v - mean) ** 2, 0) / vin.length);
+    const want = density * Math.sqrt(fmax);
+    assert.ok(Math.abs(mean - vdd / 2) < 0.2 * want + 1e-6, `${id}: the DC value stays (${mean})`);
+    assert.ok(rms > 0.6 * want && rms < 1.4 * want, `${id}: input noise ${rms} V rms vs ${want} V rms asked for`);
+    const vout = tran.data[tran.vars.findIndex((v) => v.name === "v(out)")];
+    const om = vout.reduce((a, v) => a + v, 0) / vout.length;
+    assert.ok(Math.sqrt(vout.reduce((a, v) => a + (v - om) ** 2, 0) / vout.length) > rms, `${id}: the amplifier makes the noise larger at its output`);
+    // Without the setting the input is quiet.
+    const quiet = runPlots(cell, env, { ...off, tran: true, stop: 20e-9, step: 0.5e-9 }).plots.find((p) => /^transient/i.test(p.name))!;
+    const q = quiet.data[quiet.vars.findIndex((v) => v.name === "v(in)")];
+    assert.ok(Math.max(...q) - Math.min(...q) < 1e-9);
   });
 
   test(`parameter sweep and temperature sweep on ${id}`, () => {

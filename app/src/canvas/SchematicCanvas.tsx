@@ -3,8 +3,8 @@
 
 import { useEffect, useRef } from "react";
 import { busWidth, isBusName } from "../../../core/bus.ts";
-import type { Net } from "../model/connectivity.ts";
-import { junctions } from "../model/connectivity.ts";
+import type { Net } from "../../../core/model/connectivity.ts";
+import { junctions } from "../../../core/model/connectivity.ts";
 import {
   clearHighlight,
   getCrossProbeState,
@@ -16,13 +16,15 @@ import {
   subscribeCrossProbe,
 } from "../model/crossprobe.ts";
 import { useCrossProbe } from "../model/use-crossprobe.ts";
-import { addWires, moveSelection } from "../model/edit.ts";
-import { drawPart, partBox, partPins, sideLabels, toWorld as partToWorld, type Box, type Colors, type Env } from "../model/symbols.ts";
-import { isElectrical, snap, type Cell, type Part, type Wire } from "../model/types.ts";
+import { addWires, moveSelection } from "../../../core/model/edit.ts";
+import { partBox, partPins, sideLabels, toWorld as partToWorld, type Box, type Env } from "../../../core/model/symbols.ts";
+import { drawPart, type Colors } from "../model/symbols-draw.ts";
+import { isElectrical, snap, type Cell, type Part, type Wire } from "../../../core/model/types.ts";
 import { actions, derived, simData, useApp } from "../store.ts";
 import { traceColor } from "../ui/colors.ts";
 import { panelActions } from "../ui/panels.ts";
 import { drawPresence } from "../collab/presence.ts";
+import { commentPins, drawCommentPins } from "./comment-pins.ts";
 import { reportPointer, useCollab } from "../collab/session.ts";
 import type { Region } from "../../../core/oppoint.ts";
 import { annotateMode, annotationLines, opKindLabel, opRows, REGIONS, regionVar, type AnnotateMode } from "../model/oppoint.ts";
@@ -125,6 +127,116 @@ function wireOf(cell: Cell, id: string): Wire | undefined {
   let map = wireMaps.get(cell);
   if (!map) wireMaps.set(cell, (map = new Map(cell.wires.map((w) => [w.id, w]))));
   return map.get(id);
+}
+
+interface WireIndex {
+  horizByY: Map<number, [number, number, number][]>;
+  vertByX: Map<number, [number, number, number][]>;
+  diag: Wire[];
+}
+const wireIndices = new WeakMap<Cell, WireIndex>();
+function wireIndexOf(cell: Cell): WireIndex {
+  let idx = wireIndices.get(cell);
+  if (idx) return idx;
+  const horizByY = new Map<number, [number, number, number][]>();
+  const vertByX = new Map<number, [number, number, number][]>();
+  const diag: Wire[] = [];
+  for (const w of cell.wires) {
+    if (w.y1 === w.y2) {
+      const k = Math.round(w.y1);
+      let list = horizByY.get(k);
+      if (!list) horizByY.set(k, (list = []));
+      list.push([Math.min(w.x1, w.x2), Math.max(w.x1, w.x2), w.y1]);
+    } else if (w.x1 === w.x2) {
+      const k = Math.round(w.x1);
+      let list = vertByX.get(k);
+      if (!list) vertByX.set(k, (list = []));
+      list.push([Math.min(w.y1, w.y2), Math.max(w.y1, w.y2), w.x1]);
+    } else {
+      diag.push(w);
+    }
+  }
+  idx = { horizByY, vertByX, diag };
+  wireIndices.set(cell, idx);
+  return idx;
+}
+
+function hasWireAt(cell: Cell, p: { x: number; y: number }): boolean {
+  const idx = wireIndexOf(cell);
+  for (let ky = Math.floor(p.y - 1); ky <= Math.ceil(p.y + 1); ky++) {
+    const list = idx.horizByY.get(ky);
+    if (!list) continue;
+    for (const [x1, x2, y] of list) {
+      if (p.x >= x1 - 1 && p.x <= x2 + 1 && Math.abs(p.y - y) <= 1) return true;
+    }
+  }
+  for (let kx = Math.floor(p.x - 1); kx <= Math.ceil(p.x + 1); kx++) {
+    const list = idx.vertByX.get(kx);
+    if (!list) continue;
+    for (const [y1, y2, x] of list) {
+      if (p.y >= y1 - 1 && p.y <= y2 + 1 && Math.abs(p.x - x) <= 1) return true;
+    }
+  }
+  for (const w of idx.diag) {
+    if (p.x >= Math.min(w.x1, w.x2) - 1 && p.x <= Math.max(w.x1, w.x2) + 1 && p.y >= Math.min(w.y1, w.y2) - 1 && p.y <= Math.max(w.y1, w.y2) + 1) return true;
+  }
+  return false;
+}
+
+const TILE = 64;
+let gridTile: { canvas: HTMLCanvasElement; pattern: CanvasPattern | null; color: string; dotSize: number } | null = null;
+function drawGridDots(ctx: CanvasRenderingContext2D, v: View, w: number, h: number, color: string) {
+  const step = v.zoom < 0.9 ? 40 : 20;
+  const spacing = step * v.zoom;
+  if (typeof DOMMatrix !== "undefined") {
+    const dotSize = (1.5 * TILE) / spacing;
+    if (!gridTile) {
+      const c = document.createElement("canvas");
+      c.width = TILE;
+      c.height = TILE;
+      gridTile = { canvas: c, pattern: ctx.createPattern(c, "repeat"), color: "", dotSize: -1 };
+    }
+    const g = gridTile.canvas.getContext("2d");
+    if (g && gridTile.pattern && typeof gridTile.pattern.setTransform === "function") {
+      if (gridTile.color !== color || Math.abs(gridTile.dotSize - dotSize) > 0.01) {
+        g.clearRect(0, 0, TILE, TILE);
+        g.fillStyle = color;
+        const half = dotSize / 2;
+        const cPos = TILE / 2;
+        g.fillRect(cPos - half, cPos - half, dotSize, dotSize);
+        gridTile.color = color;
+        gridTile.dotSize = dotSize;
+      }
+      const scale = spacing / TILE;
+      const gx0 = Math.floor(v.x / step) * step;
+      const gy0 = Math.floor(v.y / step) * step;
+      const ox = (gx0 - v.x) * v.zoom - (TILE / 2) * scale;
+      const oy = (gy0 - v.y) * v.zoom - (TILE / 2) * scale;
+      gridTile.pattern.setTransform(new DOMMatrix().translate(ox, oy).scale(scale));
+      ctx.fillStyle = gridTile.pattern;
+      ctx.fillRect(0, 0, w, h);
+      return;
+    }
+  }
+  const gx0 = Math.floor(v.x / step) * step;
+  const gy0 = Math.floor(v.y / step) * step;
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  for (let gx = gx0; gx < v.x + w / v.zoom; gx += step) {
+    const sx = (gx - v.x) * v.zoom - 0.75;
+    for (let gy = gy0; gy < v.y + h / v.zoom; gy += step) {
+      ctx.rect(sx, (gy - v.y) * v.zoom - 0.75, 1.5, 1.5);
+    }
+  }
+  ctx.fill();
+}
+
+let busRipperCache: { cell: Cell; conn: { byWire: Map<string, Net> }; list: BusRipper[] } | null = null;
+function busRippersOf(cell: Cell, conn: { byWire: Map<string, Net> }): BusRipper[] {
+  if (!busRipperCache || busRipperCache.cell !== cell || busRipperCache.conn !== conn) {
+    busRipperCache = { cell, conn, list: findBusRippers(cell, conn) };
+  }
+  return busRipperCache.list;
 }
 
 /** Where the operating-point text of each device goes; worked out once per drawing, run and mode. */
@@ -392,16 +504,7 @@ export function SchematicCanvas() {
       if (!d) return;
 
       // Grid dots.
-      const step = v.zoom < 0.9 ? 40 : 20;
-      const gx0 = Math.floor(v.x / step) * step;
-      const gy0 = Math.floor(v.y / step) * step;
-      ctx.fillStyle = colors.grid;
-      if (s.grid)
-      for (let gx = gx0; gx < v.x + w / v.zoom; gx += step) {
-        for (let gy = gy0; gy < v.y + h / v.zoom; gy += step) {
-          ctx.fillRect((gx - v.x) * v.zoom - 0.75, (gy - v.y) * v.zoom - 0.75, 1.5, 1.5);
-        }
-      }
+      if (s.grid) drawGridDots(ctx, v, w, h, colors.grid);
 
       ctx.setTransform(dpr * v.zoom, 0, 0, dpr * v.zoom, -v.x * v.zoom * dpr, -v.y * v.zoom * dpr);
       const shown = shownCell()!;
@@ -507,7 +610,7 @@ export function SchematicCanvas() {
           }
         }
         // Diagonal bus ripper / tap chevron markers where a single-bit or sub-bus branches off a wider bus.
-        const rippers = findBusRippers(cell, conn);
+        const rippers = busRippersOf(cell, conn);
         if (rippers.length) {
           ctx.save();
           ctx.strokeStyle = colors.wire;
@@ -553,8 +656,6 @@ export function SchematicCanvas() {
         ctx.fill();
       }
 
-      const wireAt = (p: { x: number; y: number }) =>
-        cell.wires.some((w) => p.x >= Math.min(w.x1, w.x2) - 1 && p.x <= Math.max(w.x1, w.x2) + 1 && p.y >= Math.min(w.y1, w.y2) - 1 && p.y <= Math.max(w.y1, w.y2) + 1);
       if (!labelCache || labelCache.cell !== cell || labelCache.pdk !== env.pdk || labelCache.project !== env.project) {
         const items = [];
         const others = [];
@@ -593,7 +694,7 @@ export function SchematicCanvas() {
           ctx.strokeRect(b.x1 - 3, b.y1 - 3, b.x2 - b.x1 + 6, b.y2 - b.y1 + 6);
           ctx.setLineDash([]);
         }
-        drawPart(ctx, part, env, colors, selected ? colors.select : cpHit ? haloColor : colors.ink, part.kind === "pin" && wireAt(partToWorld(part, part.dir === "out" ? 17 : -17, 0)), labelPlaces.get(part)?.at);
+        drawPart(ctx, part, env, colors, selected ? colors.select : cpHit ? haloColor : colors.ink, part.kind === "pin" && hasWireAt(cell, partToWorld(part, part.dir === "out" ? 17 : -17, 0)), labelPlaces.get(part)?.at);
       }
 
       // Probe markers: a dot in the trace colour on each plotted net.
@@ -718,6 +819,8 @@ export function SchematicCanvas() {
 
       // Other people in a live session: what they have selected and where they point.
       drawPresence(ctx, cell, env, s.cellId, v.zoom);
+      // Open review comments on parts and nets.
+      if (s.project?.comments?.length && d) drawCommentPins(ctx, commentPins(s.project, cell, env, d.conn), v.zoom, colors.warn || "#e8590c");
 
       // Tool feedback.
       const sx = snap(world.x);

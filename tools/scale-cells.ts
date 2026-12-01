@@ -1,7 +1,7 @@
 // Generated schematics of any size, used by the editor benchmark and the speed regression test.
 
 import type { Pdk } from "../core/pdk.ts";
-import { defaultSim, type Cell, type Part, type Project, type Wire } from "../app/src/model/types.ts";
+import { defaultSim, type Cell, type Part, type Project, type Wire } from "../core/model/types.ts";
 
 /**
  * A sheet of wired inverters, `perRow` to a row, chained left to right; rows are joined

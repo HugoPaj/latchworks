@@ -129,6 +129,10 @@ const TOOL = {
   distributeX: "M3 4v16M21 4v16M9 7h6v10H9z",
   distributeY: "M4 3h16M4 21h16M7 9h10v6H7z",
   array: "M4 4h4v4H4zM10 4h4v4h-4zM16 4h4v4h-4zM4 10h4v4H4zM10 10h4v4h-4zM16 10h4v4h-4z",
+  fill: "M4 4h16v16H4zM6.5 6.5h3v3h-3zM14.5 6.5h3v3h-3zM10.5 10.5h3v3h-3zM6.5 14.5h3v3h-3zM14.5 14.5h3v3h-3z",
+  unfill: "M4 4h16v16H4zM7 7l10 10",
+  density: "M3 20h18M5 20v-7M9.5 20V6M14 20v-9M18.5 20V9M3 9h18",
+  antenna: "M12 21V10M12 10L6 3M12 10l6-7M12 10V3M8 21h8",
 } as const;
 
 export type IconName = keyof typeof SMALL | keyof typeof TOOL;

@@ -14,7 +14,7 @@ import type { PlotData } from "../app/src/bridge.ts";
 import { inverterCell, nand2BenchCell, nand2Cell } from "../app/src/model/examples.ts";
 import { netKey, opSnapshot } from "../app/src/model/oppoint.ts";
 import { planRuns } from "../app/src/model/run.ts";
-import type { Cell, Project, SimSettings } from "../app/src/model/types.ts";
+import type { Cell, Project, SimSettings } from "../core/model/types.ts";
 
 const ids = process.env.LATCHWORKS_PDKS ? process.env.LATCHWORKS_PDKS.split(",") : listPdkIds();
 

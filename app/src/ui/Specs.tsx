@@ -38,15 +38,18 @@ import {
   type RunResult,
   type Summary,
 } from "../model/specs.ts";
-import type { Cell, Measurement, SupplyLevel } from "../model/types.ts";
-import { uid } from "../model/types.ts";
+import type { Cell, Measurement, SupplyLevel } from "../../../core/model/types.ts";
+import { uid } from "../../../core/model/types.ts";
 import { moveMeasurement, openRun, removeMeasurement, runAll, saveMeasurement, setMatrix, stop, useSpecs } from "../specs-run.ts";
+import { activeTestbench, addTestbench, freeTestbenchName, listTestbenches, placeMeasurements, removeTestbench, renameTestbench, switchTestbench } from "../model/testbenches.ts";
 import { actions, derived, useApp } from "../store.ts";
-import { eng, parseEng } from "./format.ts";
+import { eng, parseEng } from "../../../core/format.ts";
+import { Dialog } from "./Dialog.tsx";
 import { Icon } from "./Icon.tsx";
 import { copyBrief, openAgentModal } from "./AgentConnectModal.tsx";
 import "./specs.css";
 import { Select as Picker } from "./Select.tsx";
+import { SpecCompareMenu, SpecDeltas } from "./RunHistory.tsx";
 
 const ANALYSES: ResultKind[] = ["tran", "op", "dc", "ac", "noise", "stb", "sp"];
 const PLAIN_UNITS = new Set(["", "%", "dB", "°", "bits"]);
@@ -72,7 +75,7 @@ export function SpecsTab({ on }: { on: boolean }) {
   const done = runs.filter((r) => r.status !== "pending" && r.status !== "running").length;
   const failing = summary.rows.filter((r) => r.status === "fail").length;
   return (
-    <button className={`btab${on ? " on" : ""}`} data-specs="tab" title="Specs" onClick={() => useApp.setState({ bottomTab: "specs", bottomOpen: true })}>
+    <button role="tab" aria-selected={on} className={`btab${on ? " on" : ""}`} data-specs="tab" title="Specs" onClick={() => useApp.setState({ bottomTab: "specs", bottomOpen: true })}>
       <Icon name="table" size={15} /><span className="btab-label">Specs</span>
       {state.status !== "idle" && runs.length > 0 ? (
         <span className="count warn">{done}/{runs.length}</span>
@@ -88,6 +91,45 @@ export function SpecsTab({ on }: { on: boolean }) {
 }
 
 type View = "summary" | "runs" | "spread";
+
+/** Which named testbench the panel shows, with new, rename and remove. Switching keeps the others' runs out of the table. */
+function TestbenchPicker(props: { cell: Cell; disabled: boolean }) {
+  const { cell } = props;
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const all = listTestbenches(cell);
+  const active = activeTestbench(cell);
+  const apply = (fn: (c: Cell) => Cell, done?: string) => {
+    try {
+      actions.edit(fn);
+      if (done) actions.toast(done);
+      return true;
+    } catch (e) {
+      actions.toast((e as Error).message);
+      return false;
+    }
+  };
+  if (renaming !== null) {
+    const commit = () => {
+      if (renaming.trim() && renaming.trim() !== active && !apply((c) => renameTestbench(c, active, renaming))) return;
+      setRenaming(null);
+    };
+    return (
+      <span className="specs-tb" data-specs="testbench-rename">
+        <input autoFocus aria-label="Testbench name" value={renaming} onChange={(e) => setRenaming(e.target.value)} onBlur={commit} onKeyDown={(e) => (e.key === "Enter" ? commit() : e.key === "Escape" ? setRenaming(null) : undefined)} style={{ width: 110 }} />
+      </span>
+    );
+  }
+  return (
+    <span className="specs-tb" title="Each testbench has its own analyses, conditions and measurements">
+      <Picker value={active} disabled={props.disabled} aria-label="Testbench" data-specs="testbench" onChange={(e) => apply((c) => switchTestbench(c, e.target.value))}>
+        {all.map((t) => <option key={t.name} value={t.name}>{t.name}</option>)}
+      </Picker>
+      <button className="icon small" title="New testbench (a copy of this one's analyses and conditions)" disabled={props.disabled} data-specs="testbench-add" onClick={() => apply((c) => addTestbench(c, freeTestbenchName(c)), "New testbench: set up its analyses in Simulate → Analyses and add its measurements.")}><Icon name="plus" size={11} /></button>
+      <button className="icon small" title="Rename this testbench" disabled={props.disabled} onClick={() => setRenaming(active)}><Icon name="setup" size={11} /></button>
+      {all.length > 1 && <button className="icon small" title="Remove this testbench" disabled={props.disabled} data-specs="testbench-remove" onClick={() => apply((c) => removeTestbench(c, active), `Removed testbench ${active}. Undo brings it back.`)}><Icon name="trash" size={11} /></button>}
+    </span>
+  );
+}
 
 export function Specs() {
   const { d, cell, measurements, runs, summary, stale, state, mine } = useTable();
@@ -144,9 +186,14 @@ export function Specs() {
       try {
         const parsed = fromCaceYaml(await file.text());
         if (!parsed.measurements.length) return actions.toast("No CACE parameters found in that file.");
-        for (const m of parsed.measurements) saveMeasurement(m);
+        let created: string[] = [];
+        actions.edit((c) => {
+          const placed = placeMeasurements(c, parsed.measurements, parsed.testbenches);
+          created = placed.created;
+          return placed.cell;
+        });
         if (parsed.matrix) setMatrix(parsed.matrix);
-        actions.toast(`Imported ${parsed.measurements.length} ${parsed.measurements.length === 1 ? "spec" : "specs"} from CACE.`);
+        actions.toast(`Imported ${parsed.measurements.length} ${parsed.measurements.length === 1 ? "spec" : "specs"} from CACE${created.length ? `, into new testbenches ${created.join(", ")}: set up their analyses in Simulate → Analyses` : ""}.`);
       } catch (e) {
         actions.toast(`Could not import CACE file: ${(e as Error).message}`);
       }
@@ -156,6 +203,7 @@ export function Specs() {
 
   const bar = (
     <div className="specs-bar">
+      <TestbenchPicker cell={cell} disabled={running} />
       {running ? (
         <button className="ghost small danger" data-specs="stop" disabled={state.status === "stopping"} onClick={stop}>{state.status === "stopping" ? "Stopping…" : "Stop"}</button>
       ) : (
@@ -179,6 +227,7 @@ export function Specs() {
       {summary.tone === "fail" && !running && (
         <button className="ghost small" data-agent="copy-specs" title="Copy a context packet about the failing specs for an AI agent (Shift+click to open the brief)" onClick={(e) => (e.shiftKey ? openAgentModal("brief", "fix-specs") : copyBrief("fix-specs"))}>Ask AI</button>
       )}
+      {!running && <SpecCompareMenu cellId={cell.id} />}
       <button className="ghost small" data-specs="conditions" title="Corners, temperatures, supply voltages, sweep points and Monte Carlo runs" onClick={() => setConditions(true)}>
         <Icon name="corner" size={12} /> {conditionText}
       </button>
@@ -333,6 +382,7 @@ export function Specs() {
           )}
         </div>
       )}
+      {!running && measurements.length > 0 && runs.length > 0 && <SpecDeltas cellId={cell.id} measurements={measurements} runs={runs} />}
       {body}
       {state.editing && <MeasurementForm key={state.editing} cell={cell} id={state.editing} />}
       {conditions && <Conditions cell={cell} onClose={() => setConditions(false)} />}
@@ -514,12 +564,11 @@ function MeasurementForm({ cell, id }: { cell: Cell; id: string }) {
   };
 
   return (
-    <div className="scrim" onPointerDown={(e) => e.target === e.currentTarget && close()}>
-      <div className="dialog specs-form" role="dialog" aria-label="Measurement" onKeyDown={(e) => e.key === "Escape" && close()}>
-        <div className="dialog-head">
-          <h3>{existing ? "Edit measurement" : "Add a measurement"}</h3>
-          <button className="icon" title="Close" onClick={close}><Icon name="close" /></button>
-        </div>
+    <Dialog ariaLabel="Measurement" className="specs-form" onClose={close}>
+      <div className="dialog-head">
+        <h3>{existing ? "Edit measurement" : "Add a measurement"}</h3>
+        <button className="icon" title="Close" aria-label="Close" onClick={close}><Icon name="close" /></button>
+      </div>
         <div className="sim-grid">
           <Select label="Read from" name="analysis" value={m.analysis} options={ANALYSES.map((a) => ({ value: a, label: RESULT_LABEL[a] }))} onChange={(a) => retarget(a, KINDS.find((x) => x.id === m.kind && x.analyses.includes(a))?.id ?? KINDS.find((x) => x.analyses.includes(a))!.id)} />
           <Select label="Measure" name="kind" value={m.kind} options={kinds.map((x) => ({ value: x.id, label: x.label }))} onChange={(kind) => retarget(m.analysis, kind)} />
@@ -566,8 +615,7 @@ function MeasurementForm({ cell, id }: { cell: Cell; id: string }) {
           <button className="ghost" onClick={close}>Cancel</button>
           <button className="primary" data-specs="save" disabled={!!problem} onClick={save}>{existing ? "Save" : "Add"}</button>
         </div>
-      </div>
-    </div>
+    </Dialog>
   );
 }
 
@@ -612,12 +660,11 @@ function Conditions({ cell, onClose }: { cell: Cell; onClose: () => void }) {
   const sweep = cell.sim.sweep;
 
   return (
-    <div className="scrim" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="dialog specs-form" role="dialog" aria-label="Conditions" onKeyDown={(e) => e.key === "Escape" && onClose()}>
-        <div className="dialog-head">
-          <h3>Conditions to run at</h3>
-          <button className="icon" title="Close" onClick={onClose}><Icon name="close" /></button>
-        </div>
+    <Dialog ariaLabel="Conditions" className="specs-form" onClose={onClose}>
+      <div className="dialog-head">
+        <h3>Conditions to run at</h3>
+        <button className="icon" title="Close" aria-label="Close" onClick={onClose}><Icon name="close" /></button>
+      </div>
         <p className="muted">Every measurement is run at every combination of what is chosen here.</p>
         <h4>Process corners</h4>
         <div className="specs-chips">
@@ -657,7 +704,6 @@ function Conditions({ cell, onClose }: { cell: Cell; onClose: () => void }) {
           </span>
           <button className="primary" data-specs="cond-done" onClick={onClose}>Done</button>
         </div>
-      </div>
-    </div>
+    </Dialog>
   );
 }

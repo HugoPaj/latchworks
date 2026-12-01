@@ -9,7 +9,7 @@ import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
 import { nand2BenchCell, nand2Cell } from "../app/src/model/examples.ts";
 import { fromFiles, toFiles } from "../app/src/model/files.ts";
 import { annotationLines, instancePaths, netKey, opCsv, opColumns, opSnapshot, opText, sortOps } from "../app/src/model/oppoint.ts";
-import type { Project } from "../app/src/model/types.ts";
+import type { Project } from "../core/model/types.ts";
 
 test("names in an expression: variables, not functions or numbers", () => {
   assert.deepEqual(expressionNames("gm / id"), ["gm", "id"]);

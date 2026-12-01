@@ -1,0 +1,38 @@
+/* The review dock (ReviewDock.tsx): comments, agent proposals and the job queue. */
+.rv-dock {
+  position: fixed; right: 14px; top: 150px; bottom: 14px; width: 360px; z-index: 30;
+  display: flex; flex-direction: column; box-shadow: var(--shadow); background: var(--panel);
+}
+.rv-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.rv-head .seg { flex: 1; }
+.rv-body { flex: 1; min-height: 0; overflow-y: auto; padding: 10px; }
+.rv-pane { display: flex; flex-direction: column; gap: 10px; }
+.rv-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.rv-row .small { flex: 1; }
+.rv-new { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--accent); border-radius: 9px; }
+.rv-new textarea, .rv-msg textarea { min-height: 64px; resize: vertical; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--field); color: var(--ink); font: inherit; }
+.rv-add { align-self: flex-start; }
+.rv-thread { border: 1px solid var(--line); border-radius: 9px; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+.rv-thread.resolved { opacity: 0.6; }
+.rv-anchor { display: inline-flex; align-items: center; gap: 5px; align-self: flex-start; font-size: 12px; }
+.rv-anchor.lost { color: var(--warn); }
+.rv-msg p { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.rv-meta { font-size: 11.5px; }
+.rv-reply { display: flex; gap: 6px; align-items: center; }
+.rv-reply input { flex: 1; min-width: 0; padding: 4px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--field); color: var(--ink); }
+.rv-job { border: 1px solid var(--line); border-radius: 9px; padding: 7px 8px; display: flex; flex-direction: column; gap: 4px; }
+.rv-job.running { border-color: var(--accent); }
+.rv-job.failed { border-color: var(--error); }
+.rv-job-line { display: flex; align-items: center; gap: 8px; }
+.rv-job-line b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rv-job pre { max-height: 220px; overflow: auto; margin: 0; padding: 6px; font: 11px/1.4 var(--mono); background: var(--sheet); border-radius: 6px; white-space: pre-wrap; }
+.rv-status { font-size: 11px; padding: 1px 6px; border-radius: 6px; background: var(--line); }
+.rv-status.running { background: var(--accent); color: var(--accent-ink); }
+.rv-status.failed { background: var(--error); color: white; }
+.rv-status.done { background: var(--good); color: white; }
+.rv-banner {
+  position: fixed; left: 50%; transform: translateX(-50%); top: 150px; z-index: 31; max-width: min(720px, calc(100vw - 32px));
+  display: flex; align-items: center; gap: 10px; padding: 8px 12px; border: 1px solid var(--accent); border-radius: 10px;
+  background: var(--panel); box-shadow: var(--shadow);
+}
+.rv-banner span { flex: 1; min-width: 0; }

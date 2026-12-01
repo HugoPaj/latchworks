@@ -1,0 +1,477 @@
+// Building a sign-off job: the GDS, the Magic and KLayout scripts and the LVS netlists (the
+// schematic as one subcircuit, the foundry cells compared as black boxes with their LEF
+// abstracts), and the steps to run, for each check the package declares a deck for. Running
+// it is the backend's part. Pure; nothing here names a PDK.
+
+import { chipCircuit } from "./chip-parts.ts";
+import { exportGds, flattenBlocks, type LayoutCell } from "./layout.ts";
+import { buildNetlist, type Circuit, type Subcircuit } from "./netlist.ts";
+import { chipCore, padRingCircuit } from "./pad-ring.ts";
+import { refBoxOf } from "./layout-spatial.ts";
+import { foundryCellsOf, foundryGdsBytes } from "./foundry-cells.ts";
+import type { Pdk, PdkSignoffTool } from "./pdk.ts";
+import {
+  KLAYOUT_CORE_REPORT,
+  KLAYOUT_LVS_LAYOUT,
+  KLAYOUT_LVS_REPORT,
+  KLAYOUT_REPORT,
+  LVS_LAYOUT,
+  LVS_REPORT,
+  LVS_SCHEMATIC,
+  MAGIC_ANTENNA_OUT,
+  MAGIC_DRC_OUT,
+  fill,
+  signoffCellName,
+  signoffChecks,
+  type SignoffCheck,
+  type SignoffFile,
+  type SignoffFoundryCell,
+  type SignoffJob,
+  type SignoffStep,
+} from "./signoff-checks.ts";
+
+const toolEnv = (t: PdkSignoffTool) => ({ ...(t.env ?? {}) });
+
+function toBase64(bytes: Uint8Array): string {
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) out += String.fromCharCode(...bytes.subarray(i, Math.min(bytes.length, i + 0x8000)));
+  return btoa(out);
+}
+
+// ---------- Magic DRC ----------
+
+function magicDrcScript(cell: string, style: string | undefined): string {
+  return [
+    `gds read ${cell}.gds`,
+    `load ${cell}`,
+    "select top cell",
+    "expand",
+    // Check (and list) a margin around the cell: a width or spacing error at its edge is
+    // marked just outside the cell's bounding box, and Magic only reports what the box covers.
+    "box grow c 5um",
+    "drc euclidean on",
+    ...(style ? [`drc style ${style}`] : []),
+    "drc check",
+    "drc catchup",
+    "set oscale [cif scale out]",
+    `set f [open ${MAGIC_DRC_OUT} w]`,
+    'puts $f "style\\t[drc list style]"',
+    "foreach {why boxes} [drc listall why] {",
+    "  foreach b $boxes {",
+    '    puts $f "rule\\t$why\\t[expr {[lindex $b 0] * $oscale}]\\t[expr {[lindex $b 1] * $oscale}]\\t[expr {[lindex $b 2] * $oscale}]\\t[expr {[lindex $b 3] * $oscale}]"',
+    "  }",
+    "}",
+    'puts $f "done"',
+    "close $f",
+    "quit -noprompt",
+    "",
+  ].join("\n");
+}
+
+/**
+ * Magic's antenna check: extract the layout (in the run folder), run `antennacheck`, and write
+ * one line per violation it marks (as feedback: the place and Magic's own sentence).
+ */
+function magicAntennaScript(cell: string): string {
+  return [
+    `gds read ${cell}.gds`,
+    `load ${cell}`,
+    "select top cell",
+    "extract do local",
+    "extract all",
+    "antennacheck",
+    "set oscale [cif scale out]",
+    `set f [open ${MAGIC_ANTENNA_OUT} w]`,
+    "set n [feedback count]",
+    "for {set i 1} {$i <= $n} {incr i} {",
+    "  feedback find $i",
+    "  set b [box values]",
+    '  set why [string map {"\\n" " " "\\t" " "} [feedback why]]',
+    '  puts $f "antenna\\t$why\\t[expr {[lindex $b 0] * $oscale}]\\t[expr {[lindex $b 1] * $oscale}]\\t[expr {[lindex $b 2] * $oscale}]\\t[expr {[lindex $b 3] * $oscale}]"',
+    "}",
+    'puts $f "done"',
+    "close $f",
+    "quit -noprompt",
+    "",
+  ].join("\n");
+}
+
+const magicArgs = (t: PdkSignoffTool, script: string) => ["-dnull", "-noconsole", "-rcfile", `{tech}/${t.file}`, script];
+
+// ---------- LVS ----------
+
+/**
+ * The schematic as one `.subckt` whose ports are the layout's ports, in the layout's
+ * order and with the layout's names (ground included), for a netlist comparison.
+ */
+export function lvsSchematicNetlist(circuit: Circuit, pdk: Pdk, cell: string, ports: string[]): string {
+  // Blocks are opened up (their private nets X1_n1), as the layout the decks get is flat.
+  circuit = flattenBlocks(chipCircuit(circuit), "_");
+  const dut = circuit.instances as Subcircuit["instances"];
+  const sub: Subcircuit = { name: cell, ports: ports.filter((p) => p !== circuit.ground), instances: dut };
+  // A device with an `lvs` line is written the way the PDK's extraction writes it.
+  const lvsPdk: Pdk = { ...pdk, devices: pdk.devices.map((d) => (d.lvs ? { ...d, spice: d.lvs } : d)) };
+  const deck = buildNetlist({ ...circuit, name: cell, subcircuits: [...(circuit.subcircuits ?? []), sub], instances: [], analyses: [] }, lvsPdk).split("\n");
+  const first = deck.findIndex((l) => new RegExp(`^\\.subckt\\s+${cell}(\\s|$)`, "i").test(l));
+  let last = -1;
+  deck.forEach((l, i) => {
+    if (i > first && last < 0 && /^\.ends\b/i.test(l)) last = i;
+  });
+  if (first < 0 || last < 0) return `.subckt ${cell} ${ports.join(" ")}\n.ends\n`;
+  // Subcircuits the cell uses come first; the ground the simulator calls node 0 becomes a port.
+  const before = deck.slice(0, first).filter((l) => /^\.subckt\b|^\.ends\b|^[a-z]/i.test(l) && !/^\.(include|lib|param|option|temp|global)\b/i.test(l));
+  const body = deck.slice(first + 1, last);
+  const head = `.subckt ${cell} ${ports.map((p) => (p === circuit.ground ? "0" : p)).join(" ")}`;
+  return [`* ${cell}: schematic netlist for LVS (Latchworks, ${pdk.id} ${pdk.version})`, ...before, head, ...body, `.ends ${cell}`, ""].join("\n");
+}
+
+/** The model name a device's SPICE template calls (the first word after its pins). */
+function templateModel(template: string): string | null {
+  const words = template.trim().split(/\s+/);
+  const i = words.findIndex((w, k) => k > 0 && !/^\{pin\./.test(w));
+  return i > 0 && !words[i].includes("=") && !words[i].includes("{") ? words[i] : null;
+}
+
+/**
+ * The schematic netlist for a KLayout LVS deck: as for Netgen, with each PDK device's
+ * subcircuit call ("X") turned into the element the deck's reader expects
+ * (`layout.signoff.klayoutLvs.elements`, e.g. "M" for transistors).
+ */
+export function klayoutLvsSchematicNetlist(circuit: Circuit, pdk: Pdk, cell: string, ports: string[]): string {
+  const elements = pdk.layout?.signoff?.klayoutLvs?.elements ?? {};
+  const letter = new Map<string, string>();
+  for (const d of pdk.devices) {
+    const e = elements[d.kind];
+    // The model the simulation line calls, and the one an `lvs` line calls (IHP's ESD diodes are wrapped for simulation).
+    for (const template of e ? [d.spice, d.lvs ?? ""] : []) {
+      const model = templateModel(template);
+      if (model) letter.set(model.toLowerCase(), e!);
+    }
+  }
+  for (const [model, e] of Object.entries(pdk.layout?.signoff?.klayoutLvs?.models ?? {})) letter.set(model.toLowerCase(), e);
+  return lvsSchematicNetlist(circuit, pdk, cell, ports)
+    .split("\n")
+    .map((line) => {
+      // An ideal R, C or L ("R1 a b 2k") gets a model name of its own, so a reader that keys
+      // device classes by model does not put a resistor and a capacitor in one class.
+      const ideal = /^([RCL])\S*\s+\S+\s+\S+\s+\S+\s*$/i.exec(line);
+      if (ideal) return `${line.trimEnd()} ideal_${ideal[1].toLowerCase()}`;
+      // A behavioural element (G, E, B, V, I ...) has no layout and the deck cannot read it: it
+      // stays in the comparison as a two-terminal stand-in, so the result is never a false match.
+      const other = /^([A-WYZ])(\S*)\s+(\S+)\s+(\S+)/i.exec(line);
+      if (other && !/^[RCLMQDX]/i.test(line)) return `* no layout, kept as a stand-in: ${line}\nR${other[1]}${other[2]}_unlaid ${other[3]} ${other[4]} 1 unlaid_${other[1].toLowerCase()}`;
+      if (!/^x/i.test(line)) return line;
+      const words = line.trim().split(/\s+/);
+      const k = words.findIndex((w) => w.includes("="));
+      const model = (k < 0 ? words[words.length - 1] : words[k - 1])?.toLowerCase();
+      const e = model ? letter.get(model) : undefined;
+      if (!e) return line;
+      // A bipolar with a multiplier is written as that many parallel copies: the deck combines
+      // parallel bipolars on both sides, so m=2 compares like two placed cells.
+      const mult = e.toUpperCase() === "Q" ? words.findIndex((w) => /^m=\d+$/i.test(w)) : -1;
+      const n = mult > 0 ? Number(words[mult].slice(2)) : 1;
+      if (n > 1) {
+        const rest = words.filter((_, i) => i !== mult);
+        return Array.from({ length: n }, (_, k) => `${e}${rest[0].slice(1)}_m${k + 1} ${rest.slice(1).join(" ")}`).join("\n");
+      }
+      return e + line.slice(1);
+    })
+    .join("\n");
+}
+
+/**
+ * The foundry cells the package has Magic/Netgen LVS compare as closed boxes, by structure:
+ * the cell's id (a key of `layout.cells`) and whether its abstract is written from the pins the
+ * package declares (`lvsBlackBox.fromPins`) rather than read from the foundry's LEF.
+ */
+export function lvsBlackBoxDecls(pdk: Pdk): Map<string, { id: string; fromPins: boolean }> {
+  const bb = pdk.layout?.lvsBlackBox;
+  const cellsOf = pdk.layout?.cells ?? {};
+  const out = new Map<string, { id: string; fromPins: boolean }>();
+  if (!bb) return out;
+  for (const [ids, fromPins] of [[bb.cells, false], [bb.fromPins ?? [], true]] as const)
+    for (const id of ids) if (cellsOf[id]) out.set(cellsOf[id].structure, { id, fromPins });
+  return out;
+}
+
+/**
+ * The structures of the foundry cells a layout places that the package has Magic/Netgen LVS
+ * compare as closed boxes (`layout.lvsBlackBox`); empty when it places none, and the
+ * comparison is the ordinary one.
+ */
+export function lvsBlackBoxes(pdk: Pdk, layout: LayoutCell): string[] {
+  const want = lvsBlackBoxDecls(pdk);
+  if (!want.size) return [];
+  const cellsOf = pdk.layout?.cells ?? {};
+  // What the layout places, and what the chip's pad plan asks for (a pad missing from the layout is still compared as a box).
+  const placed = foundryCellsOf(layout).filter((f) => !f.drawn).map((f) => f.structure);
+  const planned = (layout.chip?.pads ?? []).map((p) => cellsOf[pdk.layout?.padRing?.kinds[p.kind]?.cell ?? ""]?.structure).filter((x): x is string => !!x);
+  return [...new Set([...placed, ...planned])].filter((s) => want.has(s));
+}
+
+/** The foundry LEF file black-box LVS of this layout needs (null when every box it places is written from the package's pins). */
+export function lvsBlackBoxLef(pdk: Pdk, layout: LayoutCell): string | null {
+  const decls = lvsBlackBoxDecls(pdk);
+  return lvsBlackBoxes(pdk, layout).some((s) => !decls.get(s)?.fromPins) ? (pdk.layout?.lvsBlackBox?.lef ?? null) : null;
+}
+
+const lefNumber = (nm: number) => (nm / 1000).toFixed(3);
+
+/**
+ * LEF abstract views of foundry cells written from the pins the package declares for them
+ * (`layout.cells.<id>.pins`), in the structure's own coordinates: one PIN per terminal name,
+ * one PORT per declared rectangle, on the mask layer's name (which the foundry's LEF and
+ * Magic's tech file use). No obstructions: as with the foundry's own LEF, the pins alone are
+ * what the parent connects to, and the built-in DRC keeps other shapes out of the cell.
+ */
+export function pinAbstractLef(pdk: Pdk, ids: string[]): string {
+  const out: string[] = ["VERSION 5.7 ;", ""];
+  for (const id of ids) {
+    const c = pdk.layout?.cells?.[id];
+    if (!c) throw new Error(`The ${pdk.manifest.name} package lists "${id}" under layout.lvsBlackBox.fromPins, but declares no such cell. Add it under layout.cells, or remove it from the list.`);
+    const [x1, y1, x2, y2] = c.bbox;
+    out.push(`MACRO ${c.structure}`, "    CLASS BLOCK ;", "    ORIGIN 0.000 0.000 ;", `    FOREIGN ${c.structure} 0.000 0.000 ;`, `    SIZE ${lefNumber(Math.abs(x2 - x1))} BY ${lefNumber(Math.abs(y2 - y1))} ;`);
+    for (const name of [...new Set(c.pins.map((p) => p.name))]) {
+      out.push(`  PIN ${name}`, "    DIRECTION INOUT ;");
+      for (const p of c.pins.filter((q) => q.name === name)) {
+        const layer = pdk.layout?.layers[p.layer]?.name;
+        if (!layer) throw new Error(`Foundry cell ${id}: pin ${name} is on ${p.layer}, which the ${pdk.manifest.name} package maps to no mask layer. Fix layout.cells.${id}.pins in its pdk.json.`);
+        const [a, b, c2, d] = p.box;
+        out.push("    PORT", `      LAYER ${layer} ;`, `        RECT ${lefNumber(Math.min(a, c2))} ${lefNumber(Math.min(b, d))} ${lefNumber(Math.max(a, c2))} ${lefNumber(Math.max(b, d))} ;`, "    END");
+      }
+      out.push(`  END ${name}`);
+    }
+    out.push(`END ${c.structure}`, "");
+  }
+  return out.join("\n");
+}
+
+/**
+ * The schematic with every device laid out as a closed-box foundry cell (`lvsBlackBox.fromPins`)
+ * turned into instances of that box (whether or not the layout places it: a device of the wrong
+ * kind then shows as one box too few of its kind): one per multiplier copy,
+ * on the nets of the cell's declared pins (a terminal the cell has no pin for, the substrate
+ * reached beside it, is left out, as the box has no such pin), and the box itself as an empty
+ * subcircuit. Netgen then checks each copy is there, of that kind and on those nets.
+ */
+export function boxedDeviceCircuit(circuit: Circuit, pdk: Pdk): Circuit {
+  const want = new Set([...lvsBlackBoxDecls(pdk)].filter(([, d]) => d.fromPins).map(([s]) => s));
+  if (!want.size) return circuit;
+  const flat = flattenBlocks(chipCircuit(circuit), "_");
+  const used = new Map<string, string[]>();
+  const instances = flat.instances.flatMap((inst): Circuit["instances"] => {
+    if (!("device" in inst) || !("conn" in inst)) return [inst];
+    const cellId = pdk.layout?.devices?.[inst.device]?.cell;
+    const decl = cellId ? pdk.layout?.cells?.[cellId] : undefined;
+    if (!decl || !want.has(decl.structure)) return [inst];
+    const pins = [...new Set(decl.pins.map((p) => p.name))];
+    used.set(decl.structure, pins);
+    const m = Math.max(1, Math.round(Number(inst.params?.m ?? 1)));
+    const nets = pins.map((p) => inst.conn[p] ?? `${inst.id}_${p}`);
+    return Array.from({ length: m }, (_, k) => ({ id: m > 1 ? `${inst.id}_m${k + 1}` : inst.id, block: decl.structure, nets }));
+  });
+  const boxes = [...used].map(([name, pins]) => `.subckt ${name} ${pins.join(" ")}\n.ends ${name}`);
+  return { ...flat, instances, rawSubckts: [...(flat.rawSubckts ?? []), ...boxes] };
+}
+
+/**
+ * Where the layout places the foundry's own cells (top-level placements of foundry structures it
+ * does not draw itself). Given the package and a check, each placement of a device cell also
+ * carries the findings the package records for that check inside it
+ * (`layout.devices.<id>.foundryFindings`), which `readSignoffRun` holds the run to.
+ */
+export function signoffFoundryCells(layout: LayoutCell, declared?: { pdk: Pdk; check: SignoffCheck }): SignoffFoundryCell[] {
+  const out: SignoffFoundryCell[] = [];
+  for (const r of layout.refs ?? []) {
+    const def = layout.library?.[r.cell];
+    if (!def?.foundry || def.foundry.drawn) continue;
+    const dev = def.foundry.device;
+    const expected = declared && dev ? declared.pdk.layout?.devices?.[dev]?.foundryFindings?.[declared.check] : undefined;
+    out.push({ id: r.id, structure: def.foundry.structure, box: refBoxOf(r, def.bbox), ...(expected ? { expected: { count: expected.count, rules: [...expected.rules] } } : {}) });
+  }
+  return out;
+}
+
+/**
+ * The foundry's LEF as abstract views for extraction: without its OBS sections. Magic paints an
+ * obstruction over the pins it covers (IHP's pads cover their whole TopMetal1/2 area), which
+ * would cut the pin shapes off the wires that land on them; the pins alone are what the parent
+ * connects to. Obstructions only restrict routing, so leaving them out changes no connection.
+ */
+export function abstractLef(text: string): string {
+  const out: string[] = [];
+  let obs = false;
+  for (const line of text.split(/\r?\n/)) {
+    if (!obs && /^\s*OBS\b/.test(line)) {
+      obs = true;
+      continue;
+    }
+    if (obs) {
+      if (/^\s*END\s*$/.test(line)) obs = false;
+      continue;
+    }
+    out.push(line);
+  }
+  return out.join("\n");
+}
+
+const LVS_ABSTRACTS = "abstracts.lef";
+
+/** Extraction with the black-box cells as the LEF's abstract views (their GDS structures ignored), written as empty subcircuits. */
+function magicBlackBoxExtractScript(cell: string, rename: string[] = []): string {
+  return [
+    `lef read ${LVS_ABSTRACTS}`,
+    // Keep the abstract views: the same-named structures of the GDS are not read over them.
+    "gds noduplicates true",
+    `gds read ${cell}.gds`,
+    ...rename.map((s) => `cellname rename ${s} ${s}${FOUNDRY_RENAME}`),
+    `load ${cell}`,
+    "select top cell",
+    "extract all",
+    "ext2spice lvs",
+    "ext2spice blackbox on",
+    `ext2spice -o ${LVS_LAYOUT}`,
+    "quit -noprompt",
+    "",
+  ].join("\n");
+}
+
+/** The suffix a foundry device cell gets in Magic before extraction (see `magicExtractScript`). */
+const FOUNDRY_RENAME = "_foundry";
+
+/**
+ * Extraction for Netgen. The foundry's device cells (`rename`, their structure names) are
+ * renamed first: IHP's `pnpMPA` cell holds a device of the model `pnpMPA`, and a subcircuit of
+ * the model's own name would stand for the device in Netgen's eyes. Renamed, the cell is a
+ * subcircuit Netgen opens up like any other, and Magic extracts each placement on its own.
+ */
+function magicExtractScript(cell: string, rename: string[] = []): string {
+  return [
+    `gds read ${cell}.gds`,
+    ...rename.map((s) => `cellname rename ${s} ${s}${FOUNDRY_RENAME}`),
+    `load ${cell}`,
+    "select top cell",
+    "extract all",
+    "ext2spice lvs",
+    `ext2spice -o ${LVS_LAYOUT}`,
+    "quit -noprompt",
+    "",
+  ].join("\n");
+}
+
+// ---------- jobs ----------
+
+export interface SignoffInput {
+  pdk: Pdk;
+  layout: LayoutCell;
+  /** Needed for LVS. */
+  circuit?: Circuit;
+}
+
+/**
+ * The KLayout LVS variables the layout's devices ask for (`layout.devices.<id>.lvsVariables`).
+ * Throws, saying what to do, when two devices ask for different values of one variable: the
+ * deck extracts one value of such a process option per run.
+ */
+export function deviceLvsVariables(pdk: Pdk, layout: LayoutCell): Record<string, string> {
+  const out: Record<string, string> = {};
+  const by: Record<string, string> = {};
+  const devices = [layout, ...Object.values(layout.library ?? {})].flatMap((c) => c.devices);
+  for (const d of devices) {
+    for (const [k, v] of Object.entries(pdk.layout?.devices?.[d.device]?.lvsVariables ?? {})) {
+      if (out[k] !== undefined && out[k] !== v) {
+        const a = pdk.devices.find((x) => x.id === by[k])?.label ?? by[k], b = pdk.devices.find((x) => x.id === d.device)?.label ?? d.device;
+        throw new Error(`${a} and ${b} are options of one process step (${k} ${out[k]} and ${v}), and the KLayout LVS deck compares one of them per run. Use one of them throughout the cell, or check the two in separate cells.`);
+      }
+      out[k] = v;
+      by[k] = d.device;
+    }
+  }
+  return out;
+}
+
+/** The job for one check. Throws with a plain message when the PDK has no deck for it. */
+export function buildSignoffJob(check: SignoffCheck, input: SignoffInput): SignoffJob {
+  const { pdk, layout } = input;
+  const so = pdk.layout?.signoff;
+  const info = signoffChecks(pdk).find((c) => c.check === check);
+  if (!so || !info) throw new Error(`The ${pdk.manifest.name} package has no deck for this check. Use the built-in check, or pick one of: ${signoffChecks(pdk).map((c) => c.title).join(", ") || "none"}.`);
+  const cell = signoffCellName(layout);
+  // Placed sub-cells are flattened into the one cell the decks check and compare.
+  // Black-box LVS takes the boxed cells from the LEF: their structures go in empty (only the references to them).
+  const boxed = check === "lvs-netgen" ? lvsBlackBoxes(pdk, layout) : [];
+  const gds: SignoffFile = { name: `${cell}.gds`, base64: toBase64(exportGds(layout, { pdk, flatten: true, ...(boxed.length ? { abstracts: boxed } : {}) })) };
+  const cells = signoffFoundryCells(layout, { pdk, check });
+  const base = { check, pdkId: pdk.id, title: info.title, ...(cells.length ? { foundryCells: cells } : {}) };
+  if (check === "drc-magic") {
+    const t = so.magic!;
+    return { ...base, files: [gds, { name: "drc.tcl", text: magicDrcScript(cell, t.style) }], steps: [{ tool: "magic", args: magicArgs(t, "drc.tcl"), env: toolEnv(t) }], outputs: [MAGIC_DRC_OUT] };
+  }
+  if (check === "antenna-magic") {
+    const t = so.magic!;
+    return { ...base, files: [gds, { name: "antenna.tcl", text: magicAntennaScript(cell) }], steps: [{ tool: "magic", args: magicArgs(t, "antenna.tcl"), env: { ...toolEnv(t), ...(so.magicAntenna?.env ?? {}) } }], outputs: [MAGIC_ANTENNA_OUT] };
+  }
+  if (check === "drc-klayout" || check === "antenna-klayout" || check === "density-klayout") {
+    const t = check === "drc-klayout" ? so.klayout! : check === "antenna-klayout" ? so.klayoutAntenna! : so.klayoutDensity!;
+    const vars = { gds: `${cell}.gds`, report: KLAYOUT_REPORT, cell };
+    const rd = Object.entries(t.variables ?? {}).flatMap(([k, v]) => ["-rd", `${k}=${fill(v, vars)}`]);
+    return { ...base, files: [gds], steps: [{ tool: "klayout", args: ["-b", "-r", `{tech}/${t.file}`, ...rd], env: toolEnv(t) }], outputs: [KLAYOUT_REPORT] };
+  }
+  if (!input.circuit) throw new Error("LVS needs the schematic. Open the cell's schematic and run the check again.");
+  // A chip with a pad ring is compared with its pads: each one an instance of the foundry's own pad subcircuit.
+  const circuit = padRingCircuit(input.circuit, layout, pdk);
+  if (check === "lvs-klayout") {
+    const t = so.klayoutLvs!;
+    const vars = { gds: `${cell}.gds`, report: KLAYOUT_LVS_REPORT, cell, schematic: LVS_SCHEMATIC, netlist: KLAYOUT_LVS_LAYOUT };
+    const chipVars = layout.chip?.pads.length ? pdk.layout?.padRing?.lvsVariables : undefined;
+    const rd = Object.entries({ ...(t.variables ?? {}), ...deviceLvsVariables(pdk, layout), ...(chipVars ?? {}) }).flatMap(([k, v]) => ["-rd", `${k}=${fill(v, vars)}`]);
+    const chip = { ...base, files: [gds, { name: LVS_SCHEMATIC, text: klayoutLvsSchematicNetlist(circuit, pdk, cell, layout.ports) }], outputs: [KLAYOUT_LVS_REPORT, KLAYOUT_LVS_LAYOUT] };
+    const step: SignoffStep = { tool: "klayout", args: ["-b", "-r", `{tech}/${t.file}`, ...rd], env: toolEnv(t) };
+    if (!layout.chip?.pads.length) return { ...chip, steps: [step] };
+    // A chip: its core alone first, with the deck's own settings, so the report can tell the
+    // core's result from the full chip's (which includes the foundry's pad cells).
+    const core = chipCore(layout), coreCell = signoffCellName(core);
+    const coreVars = { gds: `core_${coreCell}.gds`, report: KLAYOUT_CORE_REPORT, cell: coreCell, schematic: `core_${LVS_SCHEMATIC}`, netlist: `core_${KLAYOUT_LVS_LAYOUT}` };
+    const coreRd = Object.entries(t.variables ?? {}).flatMap(([k, v]) => ["-rd", `${k}=${fill(v, coreVars)}`]);
+    return {
+      ...chip,
+      coreReport: KLAYOUT_CORE_REPORT,
+      files: [...chip.files, { name: coreVars.gds, base64: toBase64(exportGds(core, { pdk, flatten: true })) }, { name: coreVars.schematic, text: klayoutLvsSchematicNetlist(input.circuit, pdk, coreCell, core.ports) }],
+      steps: [{ tool: "klayout", args: ["-b", "-r", `{tech}/${t.file}`, ...coreRd], env: toolEnv(t) }, step],
+      outputs: [...chip.outputs, KLAYOUT_CORE_REPORT],
+    };
+  }
+  const m = so.magic!, n = so.netgen!;
+  // Foundry device cells opened up in the comparison (not boxed) are renamed before extraction (see `magicExtractScript`).
+  const rename = [...new Set(foundryCellsOf(layout).filter((f) => !f.drawn && f.device && !boxed.includes(f.structure)).map((f) => f.structure))];
+  if (boxed.length) {
+    const decls = lvsBlackBoxDecls(pdk);
+    const lefFile = lvsBlackBoxLef(pdk, layout);
+    const lef = lefFile ? foundryGdsBytes(pdk.id, lefFile) : null;
+    if (lefFile && !lef) throw new Error(`The foundry cells' LEF (${lefFile}) of the ${pdk.id} package is not installed, and LVS needs it to compare the pad, corner and filler cells. Run \`npm run setup ${pdk.id}\` (or reinstall the PDK in the app), then run LVS again.`);
+    const fromPins = boxed.filter((s) => decls.get(s)?.fromPins).map((s) => decls.get(s)!.id);
+    const abstracts = [lef ? abstractLef(new TextDecoder().decode(lef)) : "", fromPins.length ? pinAbstractLef(pdk, fromPins) : ""].filter(Boolean).join("\n");
+    const boxedCircuit = boxedDeviceCircuit(padRingCircuit(input.circuit, layout, pdk, { blackBox: boxed }), pdk);
+    return {
+      ...base,
+      blackBoxes: boxed,
+      ...(fromPins.length ? { blackBoxDevices: boxed.filter((s) => decls.get(s)?.fromPins) } : {}),
+      files: [gds, { name: LVS_ABSTRACTS, text: abstracts }, { name: "extract.tcl", text: magicBlackBoxExtractScript(cell, rename) }, { name: LVS_SCHEMATIC, text: lvsSchematicNetlist(boxedCircuit, pdk, cell, layout.ports) }],
+      steps: [
+        { tool: "magic", args: magicArgs(m, "extract.tcl"), env: toolEnv(m) },
+        // -blackbox: an empty subcircuit is a closed box, compared by its pins.
+        { tool: "netgen", args: ["-batch", "lvs", `${LVS_LAYOUT} ${cell}`, `${LVS_SCHEMATIC} ${cell}`, `{tech}/${n.file}`, LVS_REPORT, "-blackbox"], env: toolEnv(n) },
+      ],
+      outputs: [LVS_LAYOUT, LVS_REPORT],
+    };
+  }
+  return {
+    ...base,
+    files: [gds, { name: "extract.tcl", text: magicExtractScript(cell, rename) }, { name: LVS_SCHEMATIC, text: lvsSchematicNetlist(circuit, pdk, cell, layout.ports) }],
+    steps: [
+      { tool: "magic", args: magicArgs(m, "extract.tcl"), env: toolEnv(m) },
+      { tool: "netgen", args: ["-batch", "lvs", `${LVS_LAYOUT} ${cell}`, `${LVS_SCHEMATIC} ${cell}`, `{tech}/${n.file}`, LVS_REPORT], env: toolEnv(n) },
+    ],
+    outputs: [LVS_LAYOUT, LVS_REPORT],
+  };
+}

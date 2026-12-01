@@ -2,14 +2,14 @@
 // temperature sweep or Monte Carlo analysis. Independent of the editor's state, so
 // anything that needs results for a given corner and temperature can call it.
 
-import { buildNetlist, buildStabilityNetlists, withValue, type NetlistOptions, type StabilityNetlists } from "../../../core/netlist.ts";
+import { buildNetlist, buildStabilityNetlists, withValue, type Circuit, type NetlistOptions, type StabilityNetlists } from "../../../core/netlist.ts";
 import { tianLoopGain } from "../../../core/stability.ts";
 import { backend, type PlotData } from "../bridge.ts";
-import { simEngine, simProblems, sweepChoices, sweepValues, type SimulatorId } from "./analyses.ts";
-import { toCircuit } from "./circuit.ts";
+import { simEngine, simProblems, sweepChoices, sweepValues, type SimulatorId } from "../../../core/model/analyses.ts";
+import { toCircuit } from "../../../core/model/circuit.ts";
 import { column, imagColumn, plotKind, resultIds } from "./results.ts";
-import type { Env } from "./symbols.ts";
-import type { Cell, SimSettings } from "./types.ts";
+import type { Env } from "../../../core/model/symbols.ts";
+import type { Cell, SimSettings } from "../../../core/model/types.ts";
 
 export interface RunOptions {
   corner: string;
@@ -29,6 +29,8 @@ export interface RunOptions {
   control?: RunControl;
   /** Called a few times a second while running: time spent and, for a single run, how far the simulator has got. */
   onLive?: (live: LiveProgress) => void;
+  /** Changes the circuit before it is netlisted (the mismatch analysis shifts a transistor's threshold this way). */
+  transform?: (circuit: Circuit) => Circuit;
 }
 
 /** Stops runs that are in flight. Make one with `runControl()`. */
@@ -102,7 +104,8 @@ export function planRuns(cell: Cell, env: Env, opts: RunOptions): Plan {
   const subject = checked === cell.sim ? cell : { ...cell, sim: checked };
   const problems = simProblems(subject, env.pdk, env.project.params);
   if (problems.length) throw new Error(problems[0].message);
-  const { circuit } = toCircuit(subject, env);
+  const drawn = toCircuit(subject, env).circuit;
+  const circuit = opts.transform ? opts.transform(drawn) : drawn;
   const base: NetlistOptions = { corner: opts.corner, temperature: opts.temperature ?? sim.temperature, pinCurrents: !!sim.pinCurrents };
   const hasMain = circuit.analyses.some((a) => a.type !== "stb");
   const stbSpec = sim.stb?.on ? sim.stb : null;

@@ -5,11 +5,11 @@
 
 import { opLabel, opPlan, opUnit, readOp, type OpKind, type OpValues, type Region } from "../../../core/oppoint.ts";
 import type { PlotData } from "../bridge.ts";
-import { eng } from "../ui/format.ts";
-import { toCircuit } from "./circuit.ts";
+import { eng } from "../../../core/format.ts";
+import { toCircuit } from "../../../core/model/circuit.ts";
 import { plotKind, plotLookup } from "./results.ts";
-import type { Env } from "./symbols.ts";
-import type { Cell, Part, Project } from "./types.ts";
+import type { Env } from "../../../core/model/symbols.ts";
+import type { Cell, Part, Project } from "../../../core/model/types.ts";
 
 /** What is written beside each device after an operating-point run. */
 export type AnnotateMode = "off" | "region" | "key" | "all";

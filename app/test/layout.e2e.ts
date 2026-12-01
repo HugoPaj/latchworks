@@ -76,7 +76,7 @@ async function ldrag(a: { x: number; y: number }, b: { x: number; y: number }) {
   await page.mouse.up();
 }
 async function ribbon(tab: string, id: string) {
-  await page.getByRole("tab", { name: tab, exact: true }).click();
+  await page.locator(".rb-tab", { hasText: new RegExp(`^${tab}$`) }).click();
   await page.locator(`[data-tut-id="rb-${id}"]`).click();
 }
 async function pickLayer(layer: LayerName) {
@@ -330,7 +330,7 @@ assert.ok(lvs.clean, `LVS: ${lvs.summary}`);
 await ribbon("Verify", "lay-pex");
 await page.waitForFunction(`!!window.latchworks.useLayout.getState().pex`);
 assert.ok(await page.evaluate(`window.latchworks.useApp.getState().project.cells[0].views.some((v) => v.id === "extracted")`), "extracted view stored");
-await page.getByRole("tab", { name: "Export", exact: true }).click();
+await page.locator(".rb-tab", { hasText: /^Export$/ }).click();
 const download = page.waitForEvent("download");
 await page.locator('[data-tut-id="rb-lay-gds"]').click();
 const file = await (await download).path();

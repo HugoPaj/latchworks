@@ -2,19 +2,21 @@
 // Buttons are views of the command list in shortcuts.ts, so the ribbon, the keyboard and
 // the command search always agree.
 
+import { deviceSignoff } from "../../../core/device-offer.ts";
 import { useLayoutEffect, useRef, useState } from "react";
-import { canUseAsBlock } from "../model/edit.ts";
-import { cellPorts } from "../model/symbols.ts";
+import { canUseAsBlock } from "../../../core/model/edit.ts";
+import { cellPorts } from "../../../core/model/symbols.ts";
 import type { DeviceKind } from "../../../core/pdk.ts";
 import { command, deviceProto, startPlacing } from "../shortcuts.ts";
-import { actions, derived, useApp, type RibbonTab } from "../store.ts";
+import { actions, derived, pdkOf, useApp, type RibbonTab } from "../store.ts";
 import { Dropdown } from "./Dropdown.tsx";
 import { Icon, type IconName } from "./Icon.tsx";
 import { AnnotateMenu } from "./OperatingPoint.tsx";
-import { canRedo as layoutCanRedo, canUndo as layoutCanUndo, layoutActions, useLayout } from "../model/layout-store.ts";
+import { layoutActions, useLayout, type LayoutState } from "../model/layout-store.ts";
 import { useDigitalFlow } from "./digital-bridge.ts";
 import { LAYER, layerTitle, type LayerName } from "../../../core/layout.ts";
 import { VIA_LAYERS } from "../../../core/layout-edit.ts";
+import { useCollab } from "../collab/session.ts";
 
 type Special = "devices" | "sources" | "analog" | "blocks" | "corner" | "annotate" | "more-analyses" | "layout-options" | "layout-draw-options";
 
@@ -60,18 +62,19 @@ const TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
       { label: "Selection", items: ["all", "delete"] },
       { label: "History", items: ["undo", "redo"] },
       { label: "Versions", items: ["compare", "keep-version"] },
+      { label: "Review", items: ["comment-add", "comments"] },
     ],
   },
   {
     id: "simulate",
     label: "Simulate",
     groups: [
-      { label: "Run", items: ["simulate", "autorun"] },
+      { label: "Run", items: ["simulate", "autorun", "jobs"] },
       { label: "Setup", items: ["sim-setup", "sim-vars", { special: "corner" }] },
       // Stability, S-parameters and Monte Carlo share one menu, and the AI agent lives under
       // Export → Together, so the tab fits one row at 1280 px.
       { label: "Analyses", items: ["sim-dc", "sim-ac", "sim-noise", "sim-sweep", { special: "more-analyses" }, "sim-options"] },
-      { label: "Results", items: ["probe", "waves", "checks"] },
+      { label: "Results", items: ["probe", "waves", "checks", "run-history"] },
       { label: "Specs", items: ["specs-run", "specs"] },
       { label: "Inspect", items: ["gmid", "verification", "netlist"] },
     ],
@@ -95,7 +98,7 @@ const TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
       { label: "Schematic", items: ["export-spice", "export-xschem"] },
       { label: "Tapeout", items: ["tapeout"] },
       { label: "Waveforms", items: ["export-png", "export-csv"] },
-      { label: "Together", items: ["share", "agent"] },
+      { label: "Together", items: ["share", "agent", "review-mode", "proposals"] },
     ],
   },
   HELP_TAB,
@@ -112,6 +115,8 @@ const LAYOUT_TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
       { label: "Draw", items: ["lay-rect", "lay-polygon", "lay-path", "lay-via", { special: "layout-draw-options" }] },
       { label: "Metal", items: ["lay-m1", "lay-m2", "lay-m3"] },
       { label: "Arrange", items: ["lay-rotate", "lay-flip"] },
+      { label: "Hierarchy", items: ["lay-place-cell", "lay-descend", "lay-return", "lay-update-placed"] },
+      { label: "Chip", items: ["lay-padring"] },
       { label: "History", items: ["lay-undo", "lay-redo"] },
       { label: "Show", items: ["lay-fit", "lay-ratsnest", "lay-clear-rulers"] },
     ],
@@ -134,16 +139,18 @@ const LAYOUT_TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
       { label: "DRC", items: ["lay-drc"] },
       { label: "LVS", items: ["lay-lvs"] },
       { label: "Sign-off", items: ["lay-signoff", "lay-signoff-drc", "lay-signoff-lvs"] },
+      { label: "Chip finishing", items: ["lay-padring", "lay-padring-remove", "lay-density", "lay-fill", "lay-unfill", "lay-signoff-finish"] },
       { label: "Extraction", items: ["lay-pex", "lay-pex-import"] },
-      { label: "Compare", items: ["lay-pre", "lay-post"] },
+      { label: "Compare", items: ["lay-pre", "lay-post", "lay-post-specs", "lay-rank-nets"] },
       { label: "Panel", items: ["lay-panel"] },
+      { label: "Review", items: ["comment-add", "comments"] },
     ],
   },
   {
     id: "layout-export",
     label: "Export",
     groups: [
-      { label: "Layout", items: ["lay-gds"] },
+      { label: "Layout", items: ["lay-gds", "lay-oasis", "lay-import-gds"] },
       { label: "Schematic", items: ["lay-split", "to-schematic"] },
     ],
   },
@@ -166,65 +173,77 @@ const DIGITAL_TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
 
 const TABS_BY_WORKSPACE = { schematic: TABS, layout: LAYOUT_TABS, digital: DIGITAL_TABS };
 
-function Button({ id }: { id: string }) {
-  const c = command(id);
-  const tool = useApp((s) => s.tool);
-  const flags = useApp((s) => `${s.autoRun}|${s.grid}|${s.browserOpen}|${s.bottomOpen}|${s.tutorial}|${s.sharedUndo ? s.sharedUndo.undo : s.past.length > 0}|${s.sharedUndo ? s.sharedUndo.redo : s.future.length > 0}|${s.selection.parts.length + s.selection.wires.length > 0}|${!!s.clip}|${s.sim.status}`);
-  const [autoRun, grid, browser, bottom, tutorial, canUndo, canRedo, hasSel, hasClip, simStatus] = flags.split("|");
-  const cell = useApp((s) => s.cellId);
-  const lay = useLayout((l) => {
-    return `${l.tool}|${l.activeLayer}|${l.showRatsnest}|${!!l.selectedInstance}|${layoutCanUndo(l)}|${layoutCanRedo(l)}|${!!l.layouts[cell]}|${l.rulers.length > 0}|${l.drawerOpen}|${l.selected.length > 0 || !!l.selectedInstance}|${l.selected.length > 0}`;
-  });
-  const [layTool, layLayer, ratsnest, layInst, layUndo, layRedo, hasLayout, hasRulers, drawerOpen, laySel, layShapes] = lay.split("|");
-  const dig = useDigitalFlow((d) => `${d.busy}|${d.hasResult}|${!!d.run}`);
-  const [digBusy, digResult, digReady] = dig.split("|");
-  const pdk = derived()?.env.pdk;
+type AppState = ReturnType<typeof useApp.getState>;
+
+function appButtonMask(s: AppState, id: string): number {
+  const tool = s.tool;
   const placing = tool.type === "place" ? tool.proto : null;
+  let active = false;
+  switch (id) {
+    case "select": active = tool.type === "select"; break;
+    case "wire": active = tool.type === "wire"; break;
+    case "probe": active = tool.type === "probe"; break;
+    case "nmos": active = placing?.kind === "device" && placing.device === pdkOf(s.project, s.pdks)?.defaultDevices.nmos; break;
+    case "pmos": active = placing?.kind === "device" && placing.device === pdkOf(s.project, s.pdks)?.defaultDevices.pmos; break;
+    case "pulse": active = placing?.kind === "vsource" && placing.wave?.type === "pulse"; break;
+    case "dc": active = placing?.kind === "vsource" && placing.wave?.type === "dc"; break;
+    case "sine": active = placing?.kind === "vsource" && placing.wave?.type === "sine"; break;
+    case "res":
+    case "cap":
+    case "ind":
+    case "vdd":
+    case "gnd":
+    case "label": active = placing?.kind === id; break;
+    case "in": active = placing?.kind === "pin" && placing.dir === "in"; break;
+    case "out": active = placing?.kind === "pin" && placing.dir === "out"; break;
+    case "autorun": active = s.autoRun; break;
+    case "grid": active = s.grid; break;
+    case "browser": active = s.browserOpen; break;
+    case "bottom": active = s.bottomOpen; break;
+    case "tutorial": active = s.tutorial; break;
+  }
+  let disabled = false;
+  switch (id) {
+    case "undo": disabled = !(s.sharedUndo ? s.sharedUndo.undo : s.past.length > 0); break;
+    case "redo": disabled = !(s.sharedUndo ? s.sharedUndo.redo : s.future.length > 0); break;
+    case "paste": disabled = !s.clip; break;
+    case "copy":
+    case "duplicate":
+    case "delete": disabled = s.selection.parts.length + s.selection.wires.length === 0; break;
+    case "rotate":
+    case "flip": disabled = s.selection.parts.length + s.selection.wires.length === 0 && !placing; break;
+  }
+  const stop = id === "simulate" && s.sim.status === "running";
+  return (active ? 1 : 0) | (disabled ? 2 : 0) | (stop ? 4 : 0);
+}
 
+const LAYOUT_TOOLS = new Set(["select", "move", "route", "ruler", "rect", "polygon", "path", "via", "stretch"]);
+const LAYOUT_NO_LAYOUT_OK = new Set(["lay-generate", "lay-split", "lay-pre", "lay-pex-import"]);
+
+function layoutButtonMask(l: LayoutState, id: string, cellId: string, descended: boolean): number {
   const active =
-    (id === "select" && tool.type === "select") ||
-    (id === "wire" && tool.type === "wire") ||
-    (id === "probe" && tool.type === "probe") ||
-    (id === "nmos" && placing?.kind === "device" && placing.device === pdk?.defaultDevices.nmos) ||
-    (id === "pmos" && placing?.kind === "device" && placing.device === pdk?.defaultDevices.pmos) ||
-    (id === "pulse" && placing?.kind === "vsource" && placing.wave?.type === "pulse") ||
-    (id === "dc" && placing?.kind === "vsource" && placing.wave?.type === "dc") ||
-    (id === "sine" && placing?.kind === "vsource" && placing.wave?.type === "sine") ||
-    ((id === "res" || id === "cap" || id === "ind") && placing?.kind === id) ||
-    (id === "vdd" && placing?.kind === "vdd") ||
-    (id === "gnd" && placing?.kind === "gnd") ||
-    (id === "label" && placing?.kind === "label") ||
-    (id === "in" && placing?.kind === "pin" && placing.dir === "in") ||
-    (id === "out" && placing?.kind === "pin" && placing.dir === "out") ||
-    (id === "autorun" && autoRun === "true") ||
-    (id === "grid" && grid === "true") ||
-    (id === "browser" && browser === "true") ||
-    (id === "bottom" && bottom === "true") ||
-    (id === "tutorial" && tutorial === "true") ||
-    (id.startsWith("lay-") && ["select", "move", "route", "ruler", "rect", "polygon", "path", "via", "stretch"].includes(id.slice(4)) && layTool === id.slice(4)) ||
-    (/^lay-m\d$/.test(id) && layLayer === `MET${id.slice(5)}`) ||
-    (id === "lay-ratsnest" && ratsnest === "true") ||
-    (id === "lay-panel" && drawerOpen === "true");
-  const needsLayout = id.startsWith("lay-") && !["lay-generate", "lay-split", "lay-pre", "lay-pex-import"].includes(id);
-  const disabled =
-    (needsLayout && hasLayout !== "true") ||
-    (["lay-rotate", "lay-flip"].includes(id) && layInst !== "true") ||
-    ((id.startsWith("lay-align-") || id.startsWith("lay-distribute-")) && laySel !== "true") ||
-    (["lay-array", "lay-delete"].includes(id) && layShapes !== "true") ||
-    (id === "lay-undo" && layUndo !== "true") ||
-    (id === "lay-redo" && layRedo !== "true") ||
-    (id === "lay-clear-rulers" && hasRulers !== "true") ||
-    (id === "dig-run" && (digBusy === "true" || digReady !== "true")) ||
-    (["dig-gds", "dig-netlist"].includes(id) && digResult !== "true") ||
-    (id === "undo" && canUndo !== "true") ||
-    (id === "redo" && canRedo !== "true") ||
-    (id === "paste" && hasClip !== "true") ||
-    (["copy", "duplicate", "delete"].includes(id) && hasSel !== "true") ||
-    (["rotate", "flip"].includes(id) && hasSel !== "true" && !placing);
-  // While a simulation runs, Simulate is the Stop control.
-  const stop = id === "simulate" && simStatus === "running";
-  const busy = id === "dig-run" && digBusy === "true";
+    (LAYOUT_TOOLS.has(id.slice(4)) && l.tool === id.slice(4)) ||
+    (/^lay-m\d$/.test(id) && l.activeLayer === `MET${id.slice(5)}`) ||
+    (id === "lay-ratsnest" && l.showRatsnest) ||
+    (id === "lay-panel" && l.drawerOpen);
+  const hasLayout = !!l.layouts[cellId];
+  let disabled: boolean = !LAYOUT_NO_LAYOUT_OK.has(id) && !hasLayout;
+  if (!disabled) {
+    if (id === "lay-rotate" || id === "lay-flip") disabled = !l.selectedInstance && !l.selectedRef;
+    else if (id.startsWith("lay-align-") || id.startsWith("lay-distribute-")) disabled = l.selected.length === 0 && !l.selectedInstance;
+    else if (id === "lay-array" || id === "lay-delete") disabled = l.selected.length === 0 && !l.selectedRef;
+    else if (id === "lay-undo") disabled = (l.past[cellId]?.length ?? 0) === 0;
+    else if (id === "lay-redo") disabled = (l.future[cellId]?.length ?? 0) === 0;
+    else if (id === "lay-clear-rulers") disabled = l.rulers.length === 0;
+    else if (id === "lay-descend") disabled = !l.selectedRef;
+    else if (id === "lay-return") disabled = !descended && !l.foundryPeek;
+    else if (id === "lay-update-placed") disabled = !l.layouts[cellId]?.refs?.length;
+  }
+  return (active ? 1 : 0) | (disabled ? 2 : 0);
+}
 
+function ButtonView({ id, active, disabled, stop, busy }: { id: string; active: boolean; disabled: boolean; stop?: boolean; busy?: boolean }) {
+  const c = command(id);
   return (
     <button
       className={`rb-btn${active ? " on" : ""}${id === "simulate" ? " run" : ""}${stop ? " stop" : ""}`}
@@ -240,32 +259,75 @@ function Button({ id }: { id: string }) {
   );
 }
 
+function LayoutButton({ id }: { id: string }) {
+  const cellId = useApp((s) => (id === "lay-return" || LAYOUT_NO_LAYOUT_OK.has(id) ? "" : s.cellId));
+  const descended = useApp((s) => (id === "lay-return" ? s.hierarchyStack.length > 0 : false));
+  const mask = useLayout((l) => layoutButtonMask(l, id, cellId, descended));
+  return <ButtonView id={id} active={(mask & 1) !== 0} disabled={(mask & 2) !== 0} />;
+}
+
+function DigitalButton({ id }: { id: string }) {
+  const mask = useDigitalFlow((d) => {
+    const busy = id === "dig-run" && d.busy;
+    const disabled = id === "dig-run" ? d.busy || !d.run : !d.hasResult;
+    return (busy ? 1 : 0) | (disabled ? 2 : 0);
+  });
+  return <ButtonView id={id} active={false} disabled={(mask & 2) !== 0} busy={(mask & 1) !== 0} />;
+}
+
+function ReviewModeButton() {
+  const reviewOn = useCollab((c) => c.review);
+  return <ButtonView id="review-mode" active={reviewOn} disabled={false} />;
+}
+
+function AppButton({ id }: { id: string }) {
+  const mask = useApp((s) => appButtonMask(s, id));
+  return <ButtonView id={id} active={(mask & 1) !== 0} disabled={(mask & 2) !== 0} stop={(mask & 4) !== 0} />;
+}
+
+function Button({ id }: { id: string }) {
+  if (id.startsWith("lay-")) return <LayoutButton id={id} />;
+  if (id.startsWith("dig-")) return <DigitalButton id={id} />;
+  if (id === "review-mode") return <ReviewModeButton />;
+  return <AppButton id={id} />;
+}
+
 function Devices() {
-  const tool = useApp((s) => s.tool);
-  const pdk = derived()?.env.pdk;
+  const pdk = useApp((s) => pdkOf(s.project, s.pdks));
   if (!pdk) return null;
-  const placing = tool.type === "place" ? tool.proto.device : undefined;
   return (
     <Dropdown className="rb-btn" title={`Every device in ${pdk.manifest.name}: transistors, resistors, capacitors, diodes`} button={<><Icon name="chip" size={22} /><span>All Devices <Icon name="down" size={10} /></span></>}>
-      {(close) => (
-        <div className="menu-scroll">
-          {DEVICE_GROUPS.map((group) => {
-            const devices = pdk.devices.filter((dev) => group.kinds.includes(dev.kind));
-            if (devices.length === 0) return null;
-            return (
-              <div key={group.title}>
-                <p className="menu-title">{group.title} · {pdk.manifest.name}</p>
-                {devices.map((dev) => (
-                  <button key={dev.id} role="menuitem" title={dev.description} className={placing === dev.id ? "on" : ""} onClick={() => (startPlacing(deviceProto(dev)), close())}>
-                    <Icon name={DEVICE_ICON[dev.kind]} size={18} />
-                    <span className="menu-two"><b>{dev.label}</b><small>{dev.description}</small></span>
-                  </button>
-                ))}
-              </div>
-            );
-          })}
-        </div>
-      )}
+      {(close) => {
+        const tool = useApp.getState().tool;
+        const placing = tool.type === "place" ? tool.proto.device : undefined;
+        return (
+          <div className="menu-scroll">
+            {DEVICE_GROUPS.map((group) => {
+              const devices = pdk.devices.filter((dev) => group.kinds.includes(dev.kind));
+              if (devices.length === 0) return null;
+              return (
+                <div key={group.title}>
+                  <p className="menu-title">{group.title} · {pdk.manifest.name}</p>
+                  {devices.map((dev) => {
+                    // A device the package does not sign off carries a visible mark, with the reason on hover and in the line below.
+                    const so = deviceSignoff(pdk, dev.id);
+                    return (
+                      <button key={dev.id} role="menuitem" data-device={dev.id} data-signoff={so.ready ? "ready" : "not-ready"} title={so.note ? `${dev.description}\n\n${so.ready ? "" : "Not sign-off ready: "}${so.note}` : dev.description} className={placing === dev.id ? "on" : ""} onClick={() => (startPlacing(deviceProto(dev)), close())}>
+                        <Icon name={DEVICE_ICON[dev.kind]} size={18} />
+                        <span className="menu-two">
+                          <b>{dev.label}{!so.ready && <span className="signoff-mark" data-signoff-mark>not sign-off ready</span>}</b>
+                          <small>{dev.description}</small>
+                          {!so.ready && so.note && <small className="signoff-why" data-signoff-why>{so.note}</small>}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              );
+            })}
+          </div>
+        );
+      }}
     </Dropdown>
   );
 }
@@ -327,68 +389,71 @@ function AnalogRf() {
 }
 
 function Blocks() {
-  const project = useApp((s) => s.project);
-  useApp((s) => s.cellId);
-  const d = derived();
-  if (!d || !project) return null;
-  const blocks = project.cells.filter((c) => canUseAsBlock(d.cell, c, d.env));
-  const libs = project.libraries ?? [];
+  const ready = useApp((s) => !!s.project && !!pdkOf(s.project, s.pdks));
+  if (!ready) return null;
   return (
     <Dropdown className="rb-btn" title="Place another schematic or imported SPICE .subckt as a block" button={<><Icon name="block" size={22} /><span>Insert Block <Icon name="down" size={10} /></span></>}>
-      {(close) => (
-        <div className="menu-scroll">
-          <p className="menu-title">Schematics with pins</p>
-          {blocks.map((c) => (
-            <button key={c.id} role="menuitem" onClick={() => (startPlacing({ kind: "block", cell: c.id, rot: 0, flip: false }), close())}>
-              <Icon name="block" size={18} />
-              <span className="menu-two"><b>{c.name}</b><small>{cellPorts(c).map((p) => p.name).join(", ")}</small></span>
-            </button>
-          ))}
-          {blocks.length === 0 && <p className="menu-note">Any other schematic with pins appears here.</p>}
-          {libs.length > 0 && (
-            <>
-              <p className="menu-title">Imported SPICE .subckt libraries</p>
-              {libs.map((lib) => (
-                <button key={lib.id} role="menuitem" onClick={() => (startPlacing({ kind: "extsubckt", subcktId: lib.id, rot: 0, flip: false }), close())}>
-                  <Icon name="block" size={18} />
-                  <span className="menu-two"><b>{lib.name}</b><small>{lib.ports.join(", ")}</small></span>
+      {(close) => {
+        const project = useApp.getState().project;
+        const d = derived();
+        if (!d || !project) return null;
+        const blocks = project.cells.filter((c) => canUseAsBlock(d.cell, c, d.env));
+        const libs = project.libraries ?? [];
+        return (
+          <div className="menu-scroll">
+            <p className="menu-title">Schematics with pins</p>
+            {blocks.map((c) => (
+              <button key={c.id} role="menuitem" onClick={() => (startPlacing({ kind: "block", cell: c.id, rot: 0, flip: false }), close())}>
+                <Icon name="block" size={18} />
+                <span className="menu-two"><b>{c.name}</b><small>{cellPorts(c).map((p) => p.name).join(", ")}</small></span>
+              </button>
+            ))}
+            {blocks.length === 0 && <p className="menu-note">Any other schematic with pins appears here.</p>}
+            {libs.length > 0 && (
+              <>
+                <p className="menu-title">Imported SPICE .subckt libraries</p>
+                {libs.map((lib) => (
+                  <button key={lib.id} role="menuitem" onClick={() => (startPlacing({ kind: "extsubckt", subcktId: lib.id, rot: 0, flip: false }), close())}>
+                    <Icon name="block" size={18} />
+                    <span className="menu-two"><b>{lib.name}</b><small>{lib.ports.join(", ")}</small></span>
+                  </button>
+                ))}
+              </>
+            )}
+            <p className="menu-title">Special pins</p>
+            {(["inout", "pwrpin", "gndpin", "noconn"] as const).map((id) => {
+              const c = command(id);
+              return (
+                <button key={id} role="menuitem" onClick={() => (c.run(), close())}>
+                  <Icon name={c.icon ?? "pinIn"} size={18} />
+                  <span className="menu-two"><b>{c.label}</b><small>{c.hint}</small></span>
                 </button>
-              ))}
-            </>
-          )}
-          <p className="menu-title">Special pins</p>
-          {(["inout", "pwrpin", "gndpin", "noconn"] as const).map((id) => {
-            const c = command(id);
-            return (
-              <button key={id} role="menuitem" onClick={() => (c.run(), close())}>
-                <Icon name={c.icon ?? "pinIn"} size={18} />
-                <span className="menu-two"><b>{c.label}</b><small>{c.hint}</small></span>
-              </button>
-            );
-          })}
-          <p className="menu-title">This cell</p>
-          {(["edit-symbol", "templates"] as const).map((id) => {
-            const c = command(id);
-            return (
-              <button key={id} role="menuitem" onClick={() => (c.run(), close())}>
-                <Icon name={c.icon ?? "block"} size={18} />
-                <span className="menu-two"><b>{c.label}</b><small>{c.hint}</small></span>
-              </button>
-            );
-          })}
-        </div>
-      )}
+              );
+            })}
+            <p className="menu-title">This cell</p>
+            {(["edit-symbol", "templates"] as const).map((id) => {
+              const c = command(id);
+              return (
+                <button key={id} role="menuitem" onClick={() => (c.run(), close())}>
+                  <Icon name={c.icon ?? "block"} size={18} />
+                  <span className="menu-two"><b>{c.label}</b><small>{c.hint}</small></span>
+                </button>
+              );
+            })}
+          </div>
+        );
+      }}
     </Dropdown>
   );
 }
 
 function MoreAnalyses() {
   return (
-    <Dropdown className="rb-btn" tutId="rb-more-analyses" title="Stability, S-parameters, harmonic balance and Monte Carlo" button={<><Icon name="simMc" size={22} /><span>More <Icon name="down" size={10} /></span></>}>
+    <Dropdown className="rb-btn" tutId="rb-more-analyses" title="Stability, S-parameters, harmonic balance, pole-zero and Monte Carlo" button={<><Icon name="simMc" size={22} /><span>More <Icon name="down" size={10} /></span></>}>
       {(close) => (
         <>
           <p className="menu-title">More analyses</p>
-          {(["sim-stb", "sim-sp", "sim-hb", "sim-mc"] as const).map((id) => {
+          {(["sim-stb", "sim-sp", "sim-hb", "sim-pz", "sim-mc"] as const).map((id) => {
             const c = command(id);
             return (
               <button key={id} role="menuitem" data-tut-id={`rb-${id}`} onClick={() => (c.run(), close())}>
@@ -404,18 +469,18 @@ function MoreAnalyses() {
 }
 
 function Corner() {
-  const project = useApp((s) => s.project);
-  const pdk = derived()?.env.pdk;
-  if (!project || !pdk) return null;
+  const corner = useApp((s) => s.project?.corner);
+  const pdk = useApp((s) => pdkOf(s.project, s.pdks));
+  if (!corner || !pdk) return null;
   const corners = pdk.simulator.ngspice.corners;
   return (
-    <Dropdown className="rb-btn" title="Process corner: how fast or slow the manufactured transistors turn out" button={<><Icon name="corner" size={22} /><span>{corners[project.corner]?.label ?? "Corner"} <Icon name="down" size={10} /></span></>}>
+    <Dropdown className="rb-btn" title="Process corner: how fast or slow the manufactured transistors turn out" button={<><Icon name="corner" size={22} /><span>{corners[corner]?.label ?? "Corner"} <Icon name="down" size={10} /></span></>}>
       {(close) => (
         <>
           <p className="menu-title">Process corner</p>
           {Object.entries(corners).map(([k, c]) => (
-            <button key={k} role="menuitem" className={k === project.corner ? "on" : ""} onClick={() => (actions.setCorner(k), close())}>
-              <span className="menu-check">{k === project.corner && <Icon name="check" size={12} />}</span>
+            <button key={k} role="menuitem" className={k === corner ? "on" : ""} onClick={() => (actions.setCorner(k), close())}>
+              <span className="menu-check">{k === corner && <Icon name="check" size={12} />}</span>
               {c.label}
             </button>
           ))}

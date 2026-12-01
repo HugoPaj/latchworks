@@ -4,12 +4,13 @@ import { useMemo, useState } from "react";
 import { commands } from "../shortcuts.ts";
 import { buildNetlist } from "../../../core/netlist.ts";
 import { parseSpiceSubckts } from "../../../core/subckt.ts";
-import { toCircuit } from "../model/circuit.ts";
-import { uid, type ExternalSubckt } from "../model/types.ts";
-import { importXschem } from "../model/xschem.ts";
-import { STARTER_TEMPLATES } from "../model/templates.ts";
+import { toCircuit } from "../../../core/model/circuit.ts";
+import { uid, type ExternalSubckt } from "../../../core/model/types.ts";
+import { importXschem } from "../../../core/model/xschem.ts";
+import { STARTER_TEMPLATES } from "../../../core/model/templates.ts";
 import { actions, derived, useApp } from "../store.ts";
 import { ShareDialog } from "../collab/Share.tsx";
+import { Dialog } from "./Dialog.tsx";
 import { GmidAssistantBody } from "./GmidAssistant.tsx";
 import { PdkToolsBody } from "./PdkToolsModal.tsx";
 import { SimSetupBody } from "./SimSetup.tsx";
@@ -18,18 +19,14 @@ import { TapeoutModalBody } from "./TapeoutModal.tsx";
 import { NewCellDialog } from "./NewCell.tsx";
 import { VerificationToolsBody } from "./VerificationToolsModal.tsx";
 import { AgentConnectBody } from "./AgentConnectModal.tsx";
+import { RunHistoryBody } from "./RunHistory.tsx";
+import { GdsImportBody } from "./GdsImport.tsx";
 
 function Shell(props: { title: string; children: React.ReactNode; wide?: boolean; className?: string }) {
   return (
-    <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && useApp.setState({ modal: null })}>
-      <div className={`dialog${props.wide ? " wide" : ""}${props.className ? ` ${props.className}` : ""}`} role="dialog" aria-label={props.title}>
-        <div className="dialog-head">
-          <h2>{props.title}</h2>
-          <button className="x" onClick={() => useApp.setState({ modal: null })} aria-label="Close">×</button>
-        </div>
-        {props.children}
-      </div>
-    </div>
+    <Dialog title={props.title} wide={props.wide} className={props.className} onClose={() => useApp.setState({ modal: null })}>
+      {props.children}
+    </Dialog>
   );
 }
 
@@ -75,32 +72,31 @@ function CommandPalette() {
     cmd.run();
   };
   return (
-    <div className="scrim top" onMouseDown={(e) => e.target === e.currentTarget && useApp.setState({ modal: null })}>
-      <div className="dialog palette-dialog" role="dialog" aria-label="Commands">
-        <input
-          autoFocus
-          placeholder="Type what you want to do…"
-          value={q}
-          onChange={(e) => (setQ(e.target.value), setIndex(0))}
-          onKeyDown={(e) => {
-            if (e.key === "ArrowDown") (e.preventDefault(), setIndex(Math.min(list.length - 1, index + 1)));
-            if (e.key === "ArrowUp") (e.preventDefault(), setIndex(Math.max(0, index - 1)));
-            if (e.key === "Enter") run(index);
-            if (e.key === "Escape") useApp.setState({ modal: null });
-          }}
-        />
-        <div className="cmd-list">
-          {list.map((c, i) => (
-            <button key={c.id} className={i === index ? "on" : ""} onMouseEnter={() => setIndex(i)} onClick={() => run(i)}>
-              <span className="muted">{c.group}</span>
-              <span>{c.label}</span>
-              {c.keys && <kbd>{c.keys}</kbd>}
-            </button>
-          ))}
-          {list.length === 0 && <p className="muted pad">Nothing matches “{q}”.</p>}
-        </div>
+    <Dialog ariaLabel="Commands" scrimClassName="top" className="palette-dialog" onClose={() => useApp.setState({ modal: null })}>
+      <input
+        autoFocus
+        placeholder="Type what you want to do…"
+        value={q}
+        onChange={(e) => (setQ(e.target.value), setIndex(0))}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowDown") (e.preventDefault(), setIndex(Math.min(list.length - 1, index + 1)));
+          if (e.key === "ArrowUp") (e.preventDefault(), setIndex(Math.max(0, index - 1)));
+          // Without preventDefault the rest of this key press lands on whatever the command
+          // focuses next: a dialog it opens would get Enter on its Close button and shut at once.
+          if (e.key === "Enter") (e.preventDefault(), run(index));
+        }}
+      />
+      <div className="cmd-list">
+        {list.map((c, i) => (
+          <button key={c.id} className={i === index ? "on" : ""} onMouseEnter={() => setIndex(i)} onClick={() => run(i)}>
+            <span className="muted">{c.group}</span>
+            <span>{c.label}</span>
+            {c.keys && <kbd>{c.keys}</kbd>}
+          </button>
+        ))}
+        {list.length === 0 && <p className="muted pad">Nothing matches “{q}”.</p>}
       </div>
-    </div>
+    </Dialog>
   );
 }
 
@@ -308,5 +304,7 @@ export function Modals() {
   if (modal === "verification") return <Shell title="Analog Verification · Optimizer, Sensitivity & SOA Lint" wide><VerificationToolsBody /></Shell>;
   if (modal === "tapeout") return <Shell title="Tapeout & Ecosystem Export" wide><TapeoutModalBody /></Shell>;
   if (modal === "agent") return <Shell title="Connect AI Agent (MCP)" wide><AgentConnectBody /></Shell>;
+  if (modal === "runs") return <Shell title="Run history" wide><RunHistoryBody /></Shell>;
+  if (modal === "gds-import") return <Shell title="Import GDS or OASIS" wide><GdsImportBody /></Shell>;
   return null;
 }

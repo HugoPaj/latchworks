@@ -9,9 +9,10 @@ import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import { create } from "zustand";
 import { backend, type AgentLinkBackend, type AgentLinkEvent } from "../bridge.ts";
-import type { Project } from "../model/types.ts";
-import { actions, adoptShared, setSharedHooks, useApp } from "../store.ts";
-import { AgentHub, describeEdit, samePath } from "./agent-link.ts";
+import type { Project } from "../../../core/model/types.ts";
+import { actions, adoptShared, readPref, saveProjectNow, setOutsideChangeHandler, setSharedHooks, useApp, writePref } from "../store.ts";
+import { AgentHub, describeEdit, mergeProjects, samePath } from "./agent-link.ts";
+import { ReviewGate } from "./review.ts";
 import { Connection, type LinkStatus } from "./connection.ts";
 import { SharedProject, writeProject } from "./shared.ts";
 
@@ -60,6 +61,17 @@ interface CollabState {
   agentChanges: AgentChange[];
   /** False in a build that cannot accept agents on this computer (a plain browser). */
   agentLink: boolean;
+  /** Agents' edits wait for review (accept or reject) instead of changing the design directly. A preference. */
+  review: boolean;
+  /** Changes waiting for review: who made them and what they do. */
+  proposal: Proposal | null;
+}
+
+export interface Proposal {
+  /** "live": agents connected to the app; "folder": the project folder changed outside the app. */
+  source: "live" | "folder";
+  agents: string[];
+  summary: string;
 }
 
 /** Distinct in both themes, and distinct from the selection and wire colours. */
@@ -88,6 +100,8 @@ export const useCollab = create<CollabState>(() => ({
   agents: [],
   agentChanges: [],
   agentLink: false,
+  review: readPref("agentReview") === "1",
+  proposal: null,
 }));
 
 /** The relay offered in the Share dialog: the last one used, else the configured one, else a local one while developing. */
@@ -119,6 +133,8 @@ interface Live {
   /** AI agents on this computer; created when the first one connects. */
   hub: AgentHub | null;
   undo: Y.UndoManager;
+  /** Review mode: the copy agents edit until their changes are accepted (review.ts). */
+  gate: ReviewGate | null;
   stop: (() => void)[];
   /** True once the editor shows this document; before that, changes to it must not touch the open project. */
   shown: boolean;
@@ -174,22 +190,24 @@ function follow() {
 function begin(relay: string | null, room: string, key: string, name: string, initial: Project | null): Live {
   const doc = new Y.Doc();
   const shared = new SharedProject(doc);
+  if (initial) shared.remember(initial);
   if (initial) doc.transact(() => writeProject(doc, null, initial), "start");
   const awareness = new Awareness(doc);
   const color = COLORS[doc.clientID % COLORS.length];
   const app = useApp.getState();
-  awareness.setLocalState({ name: name || "Guest", color, cell: app.cellId, pointer: null, selection: app.selection, tool: app.tool.type });
-  const undo = new Y.UndoManager([doc.getMap("project"), doc.getMap("cells")], { trackedOrigins: new Set([LOCAL]), captureTimeout: 0 });
+  awareness.setLocalState({ name: name || "Guest", color, cell: app.cellId, pointer: null, selection: app.selection, tool: app.tool.type, ...(useCollab.getState().review ? { review: true } : {}) });
+  const undo = new Y.UndoManager([doc.getMap("project"), doc.getMap("cells"), doc.getMap("comments")], { trackedOrigins: new Set([LOCAL]), captureTimeout: 0 });
   const connection = relay ? new Connection(relay, room, key, doc, awareness, (status) => useCollab.setState({ status })) : null;
   const stop: (() => void)[] = [];
-  const l: Live = { doc, shared, awareness, connection, hub: null, undo, stop, shown: false };
+  const l: Live = { doc, shared, awareness, connection, hub: null, undo, gate: null, stop, shown: false };
 
   // Any change to the document, from anyone, becomes the project on screen.
-  let shown: Project | null = null;
+  let shown: Project | null = initial;
   const onDoc = (tr: Y.Transaction) => {
     if (live?.doc !== doc || !live.shown || !shared.ready() || !useApp.getState().project) return;
     const next = shared.read();
-    if (l.hub?.isAgent(tr.origin) && shown && next !== shown) noteAgentChange(l, tr.origin.name, shown, next);
+    const prevShown = shown ?? useApp.getState().project;
+    if (l.hub?.isAgent(tr.origin) && prevShown && next !== prevShown) noteAgentChange(l, tr.origin.name, prevShown, next);
     shown = next;
     adoptShared(next, can());
   };
@@ -205,7 +223,7 @@ function begin(relay: string | null, room: string, key: string, name: string, in
       if (s.cellId !== prev.cellId) awareness.setLocalStateField("cell", s.cellId);
       if (s.selection !== prev.selection) awareness.setLocalStateField("selection", s.selection);
       if (s.tool.type !== prev.tool.type) awareness.setLocalStateField("tool", s.tool.type);
-      if (prev.project && !s.project && live?.shown) leave();
+      if (prev.project && !s.project && live?.shown) teardown();
     }),
   );
 
@@ -222,6 +240,9 @@ function hook(l: Live) {
     apply(prev, next, coalesce) {
       // A zero capture time gives one undo step per edit; a long one folds this edit into the last.
       l.undo.captureTimeout = coalesce ? 60_000 : 0;
+      // Which testbench is shown is this person's own: kept here, not written to the document.
+      l.shared.remember(next);
+      l.gate?.remember(next);
       l.doc.transact(() => writeProject(l.doc, prev, next), LOCAL);
       l.undo.captureTimeout = 0;
     },
@@ -241,6 +262,7 @@ export const collab = {
     if (!project) throw new Error("Open a project first.");
     relay = relay.trim().replace(/\/+$/, "");
     if (!/^wss?:\/\/[^#\s]+$/.test(relay)) throw new Error("The relay address should look like ws://192.168.1.20:5245 or wss://relay.your-lab.org.");
+    if (live?.connection) collab.leave();
     // Agents on this computer are already sharing the document: open it to the relay too.
     if (live && !live.connection) {
       const l = live;
@@ -252,7 +274,7 @@ export const collab = {
       useCollab.setState({ status: l.connection.status, link: `${relay}#${room}.${key}` });
       return useCollab.getState().link;
     }
-    if (live) leave();
+    if (live) teardown();
     hook(begin(relay, token(16), token(32), name.trim(), project));
     return useCollab.getState().link;
   },
@@ -261,7 +283,7 @@ export const collab = {
   async join(link: string, name: string): Promise<void> {
     const parts = parseLink(link);
     if (!parts) throw new Error("That is not a session link. It looks like ws://host:5245#room.key.");
-    if (live) leave();
+    if (live) teardown();
     const l = begin(parts.relay, parts.room, parts.key, name.trim(), null);
     live = l;
     useCollab.setState({ joining: true });
@@ -270,7 +292,7 @@ export const collab = {
       if (!l.shared.ready()) throw new Error("That session has ended, or the link is wrong.");
       actions.openShared(l.shared.read());
     } catch (e) {
-      leave();
+      teardown();
       throw e;
     }
     useCollab.setState({ joining: false });
@@ -294,14 +316,32 @@ export const collab = {
   },
 };
 
-/** Stop sharing. The project stays open as it is. */
+/** Leave the remote relay session. Local AI agent connections stay active; if none exist, tears down the whole session. */
 function leave() {
   const l = live;
   if (!l) return;
+  clearPendingPointer();
+  if (l.hub && l.hub.list().length > 0) {
+    l.connection?.destroy();
+    l.connection = null;
+    useCollab.setState({ status: "local", link: "", following: null, joining: false });
+    readPeers();
+    return;
+  }
+  teardown();
+}
+
+/** Stop sharing completely, including local AI agent connections. The project stays open as it is. */
+function teardown() {
+  const l = live;
+  if (!l) return;
   live = null;
+  clearPendingPointer();
   for (const f of l.stop) f();
   setSharedHooks(null);
   l.hub?.destroy();
+  l.gate?.destroy();
+  if (useCollab.getState().proposal?.source === "live") useCollab.setState({ proposal: null });
   l.connection?.destroy();
   l.undo.destroy();
   l.shared.destroy();
@@ -313,6 +353,15 @@ function leave() {
 let lastPointer = 0;
 let pending: ReturnType<typeof setTimeout> | null = null;
 let latest: { x: number; y: number } | null = null;
+
+function clearPendingPointer() {
+  if (pending) {
+    clearTimeout(pending);
+    pending = null;
+  }
+  latest = null;
+  lastPointer = 0;
+}
 
 /** Called by the sheet as the pointer moves over it (null when it leaves). */
 export function reportPointer(at: { x: number; y: number } | null) {
@@ -367,13 +416,14 @@ function onAgentEvent(e: AgentLinkEvent) {
     // A live session gives the agent a shared document; start one just for this computer.
     if (!live) hook(begin(null, "", "", useCollab.getState().me.name === "Guest" ? "" : useCollab.getState().me.name, project));
     const l = live!;
-    l.hub ??= new AgentHub(l.doc, l.awareness, { send: (c, d) => link.send(c, d), close: (c, r) => link.close(c, r) }, () => {
+    if (useCollab.getState().review) openGate(l);
+    l.hub ??= new AgentHub(l.gate?.staging ?? l.doc, l.awareness, { send: (c, d) => link.send(c, d), close: (c, r) => link.close(c, r) }, () => {
       useCollab.setState({ agents: l.hub!.list().map((p) => ({ conn: p.conn, name: p.name })) });
     });
     const peer = l.hub.add(e.conn, { name: e.name ?? undefined, project: e.project });
     // Agents on this computer work for the person at it: Ctrl+Z takes their edits back too.
     l.undo.trackedOrigins.add(peer);
-    actions.toast(`${peer.name} connected. Its edits appear here as it makes them; Ctrl+Z undoes them.`);
+    actions.toast(useCollab.getState().review ? `${peer.name} connected. Its edits wait for your review (Review → Agent proposals).` : `${peer.name} connected. Its edits appear here as it makes them; Ctrl+Z undoes them.`);
   } else if (e.kind === "bin") live?.hub?.receive(e.conn, e.data);
   else if (e.kind === "close") {
     const peer = live?.hub?.list().find((p) => p.conn === e.conn);
@@ -392,3 +442,108 @@ function noteAgentChange(l: Live, name: string, prev: Project, next: Project) {
   useCollab.setState((s) => ({ agentChanges: [{ name, color, text, at: Date.now() }, ...s.agentChanges].slice(0, 20) }));
   actions.toast(`${name}: ${text}`);
 }
+
+// ---------- review mode: agents propose, the user accepts or rejects ----------
+
+/** Folder changes held for review, with the project they were made against. */
+let folderProposal: { ours: Project; next: Project } | null = null;
+
+function openGate(l: Live) {
+  if (l.gate) return;
+  const gate = new ReviewGate(l.doc);
+  const shown = useApp.getState().project;
+  if (shown) gate.remember(shown);
+  l.gate = gate;
+  gate.onChange(() => {
+    if (live !== l || l.gate !== gate) return;
+    if (!gate.pending()) {
+      if (useCollab.getState().proposal?.source === "live") useCollab.setState({ proposal: null });
+      return;
+    }
+    const agents = gate.agents();
+    const summary = describeEdit(gate.base(), gate.proposed());
+    const had = useCollab.getState().proposal;
+    useCollab.setState({ proposal: { source: "live", agents, summary } });
+    if (!had) actions.toast(`${agents.join(", ")} proposes: ${summary}. Review it, then accept or reject.`);
+  });
+  l.hub?.setDoc(gate.staging);
+}
+
+function closeGate(l: Live): boolean {
+  if (!l.gate) return true;
+  if (l.gate.pending()) return false;
+  l.hub?.setDoc(l.doc);
+  l.gate.destroy();
+  l.gate = null;
+  return true;
+}
+
+setOutsideChangeHandler((change) => {
+  if (!useCollab.getState().review) return false;
+  // A change on top of one already waiting extends it.
+  const ours = folderProposal?.ours ?? change.ours;
+  folderProposal = { ours, next: change.next };
+  useCollab.setState({ proposal: { source: "folder", agents: ["The project folder"], summary: describeEdit(ours, change.next) } });
+  actions.toast(`The project folder changed outside the app: ${describeEdit(ours, change.next)}. Review it, then accept or reject.`);
+  return true;
+});
+
+export const review = {
+  /** Turns review mode on or off (a preference kept for next time). Off is refused while a proposal waits. */
+  set(on: boolean) {
+    const s = useCollab.getState();
+    if (on === s.review) return;
+    if (!on && s.proposal) return actions.toast("Accept or reject the waiting proposal first, then turn review off.");
+    if (live && !on && !closeGate(live)) return actions.toast("Accept or reject the waiting proposal first, then turn review off.");
+    if (live && on && live.hub) openGate(live);
+    writePref("agentReview", on ? "1" : "");
+    useCollab.setState({ review: on });
+    live?.awareness.setLocalStateField("review", on || undefined);
+    actions.toast(on ? "Review on: AI agents' edits now wait for you to accept or reject them." : "Review off: AI agents' edits apply directly again (Ctrl+Z undoes them).");
+  },
+
+  /** The design now and with the proposal, for the Compare view. */
+  projects(): { base: Project; proposed: Project } | null {
+    const p = useCollab.getState().proposal;
+    if (!p) return null;
+    if (p.source === "live" && live?.gate) return { base: live.gate.base(), proposed: live.gate.proposed() };
+    const now = useApp.getState().project;
+    if (p.source === "folder" && folderProposal && now) return { base: now, proposed: mergeProjects(folderProposal.ours, now, folderProposal.next) };
+    return null;
+  },
+
+  /** Applies the proposal: one undo step. */
+  accept() {
+    const p = useCollab.getState().proposal;
+    if (!p) return;
+    if (p.source === "live" && live?.gate) live.gate.accept("local");
+    else if (p.source === "folder" && folderProposal) {
+      const held = folderProposal;
+      folderProposal = null;
+      actions.editProject((now) => mergeProjects(held.ours, now, held.next));
+    }
+    useCollab.setState({ proposal: null });
+    actions.toast(`Accepted: ${p.summary}. Ctrl+Z takes it back.`);
+  },
+
+  /** Drops the proposal; agents on the app see their changes taken back, and the folder is written back as it was. */
+  reject() {
+    const p = useCollab.getState().proposal;
+    if (!p) return;
+    if (p.source === "live" && live?.gate) live.gate.reject();
+    else if (p.source === "folder") {
+      folderProposal = null;
+      void saveProjectNow();
+    }
+    useCollab.setState({ proposal: null });
+    actions.toast(`Rejected: ${p.summary}.${p.source === "folder" ? " The project folder was written back as it is here." : " The agent sees its changes taken back."}`);
+  },
+};
+
+// A project closed: nothing waits any more.
+useApp.subscribe((s, prev) => {
+  if (s.dir !== prev.dir || (!s.project && prev.project)) {
+    folderProposal = null;
+    if (useCollab.getState().proposal?.source === "folder") useCollab.setState({ proposal: null });
+  }
+});

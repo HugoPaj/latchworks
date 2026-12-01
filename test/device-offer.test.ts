@@ -1,0 +1,351 @@
+// What each package offers per device, and why not: values a package withholds (SKY130's ESD
+// NMOS widths whose single finger breaks LU.2), a fixed foundry cell's one size (IHP's HBTs),
+// and every device's sign-off standing with its note, as the properties panel, the device
+// picker, the checks, the tapeout precheck, the CLI and the MCP server show them. Also the
+// device cells Netgen compares as closed boxes written from the package's pins (IHP's HBTs and
+// ESD diodes): the abstract, the schematic side and the report, from captured Netgen output.
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { deviceOrientationNote, deviceSignoff, paramChoices, paramValueProblem, withheldValueWarning } from "../core/device-offer.ts";
+import { flipLayoutInstance, generateLayoutFromCell, rotateLayoutInstance, runDrc } from "../core/layout.ts";
+import { flipRef, rotateRef } from "../core/layout-hierarchy.ts";
+import { buildNetlist, type Circuit } from "../core/netlist.ts";
+import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
+import { boxedDeviceCircuit, buildSignoffJob, lvsBlackBoxes, lvsBlackBoxLef, parseNetgenReport, pinAbstractLef, readSignoffRun, signoffCoverageNote, signoffFoundryCells, signoffRemarks, unprovenDeviceReasons, type SignoffJob } from "../core/signoff.ts";
+import { runChecks } from "../core/model/checks.ts";
+import { patchSchematic } from "../core/agent-ops.ts";
+import { toCircuit } from "../core/model/circuit.ts";
+import { emptyCell, inverterCell } from "../app/src/model/examples.ts";
+import { SHUTTLE_TEMPLATES, runTapeoutPrecheck } from "../core/digital-flow.ts";
+import type { Project } from "../core/model/types.ts";
+import type { Pdk } from "../core/pdk.ts";
+
+const sky = loadPdk("sky130");
+const ihp = loadPdk("ihp-sg13g2");
+const fixture = (name: string) => readFileSync(new URL(`./fixtures/signoff/${name}`, import.meta.url), "utf8");
+const ESD = "esd_nfet_g5v0d10v5";
+const one = (pdk: Pdk, device: string, conn: Record<string, string>, params: Record<string, number> = {}): Circuit => ({ format: "latchworks.circuit/0", name: "one", ground: "0", instances: [{ id: "X1", device, conn, params }], analyses: [] }) as Circuit;
+const projectOf = (pdk: Pdk): Project => ({ format: "latchworks.project/0", name: "t", pdk: { id: pdk.id, version: pdk.version }, corner: pdk.simulator.ngspice.defaultCorner, cells: [] });
+
+// ---------- 1. widths a package withholds ----------
+
+test("SKY130 ESD NMOS: only the five LU.2-clean widths are offered; the other three say why", () => {
+  const w = sky.devices.find((d) => d.id === ESD)!.params.w;
+  assert.deepEqual(paramChoices(sky, ESD, "w"), [17.5, 19.5, 21.5, 23.5, 26.5]);
+  assert.equal(w.max, 26.5);
+  assert.deepEqual(w.withheld?.values, [30.25, 40.31, 50.99]);
+  assert.match(w.withheld!.reason, /LU\.2/);
+  for (const v of [30.25, 40.31, 50.99]) {
+    const why = paramValueProblem(sky, ESD, "w", v)!;
+    assert.match(why, new RegExp(`Width ${v} µm is not offered for ESD NMOS 5 V: .*latch-up rule LU\\.2.*Choose one of 17\\.5, 19\\.5, 21\\.5, 23\\.5, 26\\.5 µm\\.$`));
+  }
+  for (const v of [17.5, 26.5]) assert.equal(paramValueProblem(sky, ESD, "w", v), null);
+  // the ESD PMOS is clean at all eight of its widths (Magic DRC, KLayout DRC, Netgen LVS): nothing withheld
+  const p = sky.devices.find((d) => d.id === "esd_pfet_g5v0d10v5")!.params.w;
+  assert.equal(p.withheld, undefined);
+  assert.equal(p.choices?.length, 8);
+  // every package: a withheld value is never also offered, and says why in a sentence
+  for (const pdk of listPdkIds().map(loadPdk))
+    for (const d of pdk.devices)
+      for (const [k, def] of Object.entries(d.params)) {
+        if (!def.withheld) continue;
+        assert.ok(def.withheld.reason.length > 40, `${d.id}.${k}: a reason`);
+        assert.ok(def.withheld.values.every((v) => !def.choices?.includes(v)), `${d.id}.${k}: withheld values are not choices`);
+      }
+});
+
+test("a withheld width: it simulates with a warning (checks, netlist); layout, sign-off and the tapeout precheck refuse it; an agent cannot set it", () => {
+  const conn = { d: "a", g: "0", s: "0", b: "0" };
+  // The netlist is written (the models have the width), with a comment that says why it cannot be laid out and which widths can.
+  const net = buildNetlist(one(sky, ESD, conn, { w: 30.25, l: 0.55 }), sky);
+  const warning = net.split("\n").find((l) => l.startsWith("* Warning: X1:"))!;
+  assert.match(warning, /^\* Warning: X1: Width 30\.25 µm of ESD NMOS 5 V simulates \(the models have it\), but it cannot be laid out as drawn: .*LU\.2.* sign-off and the tapeout precheck refuse it\. To lay it out, choose one of 17\.5, 19\.5, 21\.5, 23\.5, 26\.5 µm\.$/);
+  const devLine = net.split("\n").findIndex((l) => /^XX1 /i.test(l) || /^X1 /i.test(l) || /^MX1 /i.test(l));
+  assert.ok(devLine > net.split("\n").indexOf(warning), "the device line follows its warning");
+  assert.match(net, /w=30\.25/i, "the device is simulated at the saved width");
+  assert.doesNotMatch(buildNetlist(one(sky, ESD, conn, { w: 26.5, l: 0.55 }), sky), /Warning/);
+  assert.equal(withheldValueWarning(sky, ESD, "w", 26.5), null, "an offered width has no warning");
+  // A width the models do not have at all is still refused, with the plain message.
+  assert.throws(() => buildNetlist(one(sky, ESD, conn, { w: 18, l: 0.55 }), sky), /Width 18 um is not available for ESD NMOS 5 V; choose one of 17\.5, 19\.5, 21\.5, 23\.5, 26\.5 um/);
+
+  // A saved project with the withheld width loads and simulates; the check is a warning that says why and what to pick.
+  const project = projectOf(sky);
+  const env = { pdk: sky, project };
+  const added = patchSchematic(emptyCell("esd"), [{ op: "add_device", name: "M1", device: ESD, params: { w: 26.5 }, connections: { d: "pad", g: "0", s: "0", b: "0" } }], env);
+  assert.ok(added.ok, added.errors.join("; "));
+  const saved = { ...added.cell, parts: added.cell.parts.map((p) => (p.name === "M1" ? { ...p, params: { ...p.params, w: 30.25 } } : p)) };
+  const issues = runChecks(saved, env);
+  const issue = issues.find((i) => i.id.startsWith("param-") && i.title.includes("30.25"))!;
+  assert.equal(issue.severity, "warning", "not an error: the project still simulates");
+  assert.match(issue.title, /it simulates, but cannot be laid out as drawn/);
+  assert.match(issue.fix, /simulates \(the models have it\), but it cannot be laid out as drawn: .*LU\.2.*choose one of 17\.5, 19\.5, 21\.5, 23\.5, 26\.5 µm/);
+  assert.ok(!issues.some((i) => i.severity === "error" && i.parts?.includes(issue.parts![0])), "no error on the part");
+  assert.doesNotThrow(() => buildNetlist(toCircuit(saved, env).circuit, sky));
+
+  // An agent (MCP patch_schematic) is refused, with the widths on offer and why.
+  const set = patchSchematic(added.cell, [{ op: "set_params", name: "M1", params: { w: 40.31 } }], env);
+  assert.equal(set.ok, false);
+  assert.match(set.errors.join(" "), /M1\.w: Width 40\.31 µm is not offered .*LU\.2.*Choose one of 17\.5, 19\.5, 21\.5, 23\.5, 26\.5 µm/);
+  const add = patchSchematic(emptyCell("esd"), [{ op: "add_device", name: "M2", device: ESD, params: { w: 50.99 }, connections: { d: "pad", g: "0", s: "0", b: "0" } }], env);
+  assert.equal(add.ok, false);
+  assert.match(add.errors.join(" "), /M2\.w: Width 50\.99 µm is not offered/);
+  assert.ok(patchSchematic(added.cell, [{ op: "set_params", name: "M1", params: { w: 21.5 } }], env).ok, "an offered width is set");
+
+  // The generator still draws it (a saved project opens), but as a placeholder, and says why.
+  const layout = generateLayoutFromCell(one(sky, ESD, conn, { w: 30.25, l: 0.55 }), { pdk: sky });
+  assert.ok(layout.devices.some((d) => d.id === "X1" && d.placeholder), "drawn as a placeholder");
+  assert.ok(layout.notes.some((n) => /^X1: Width 30\.25 µm is not offered .*LU\.2.*placeholder, not for tapeout/.test(n)), layout.notes.join("\n"));
+  assert.ok(runDrc(layout).some((v) => v.rule === "tap-distance"), "the built-in DRC sees the latch-up distance");
+  const clean = generateLayoutFromCell(one(sky, ESD, conn, { w: 26.5, l: 0.55 }), { pdk: sky });
+  assert.ok(!clean.devices.some((d) => d.placeholder));
+  assert.deepEqual(runDrc(clean), []);
+  assert.match(signoffCoverageNote(sky, layout)!, /ESD NMOS 5 V: the generated shape is a placeholder.*Why: ESD NMOS 5 V: Drawn as a placeholder at a size the package does not offer/);
+  // ... and the tapeout precheck fails on it.
+  const pre = runTapeoutPrecheck({ template: SHUTTLE_TEMPLATES[0], layout, pdk: sky });
+  assert.equal(pre.pass, false);
+  assert.equal(pre.items.find((i) => i.id === "devices")!.status, "fail");
+  assert.equal(pre.items.find((i) => i.id === "drc")!.status, "fail", "the built-in DRC sees the latch-up distance");
+});
+
+// ---------- 3. fixed foundry cells: only the sizes that exist ----------
+
+test("a fixed foundry cell offers its one size; another is refused for agents and kept, with a note, in a saved project", () => {
+  // IHP's HBTs are drawn as the foundry's cells at Nx=1 (and le=1 µm): the only values on offer.
+  assert.deepEqual(paramChoices(ihp, "npn13G2", "nx"), [1]);
+  assert.deepEqual(paramChoices(ihp, "npn13G2l", "le"), [1]);
+  assert.equal(paramChoices(ihp, "npn13G2", "m"), undefined, "the multiplier stays free");
+  assert.match(paramValueProblem(ihp, "npn13G2l", "le", 2.5)!, /Emitter length 2\.5 µm is not available for .*: the foundry ships it only as its fixed cell npn13G2L, drawn with le = 1 µm\. Set le to 1 and use the multiplier m for more\./);
+  assert.equal(paramValueProblem(ihp, "npn13G2l", "le", 2.5, { fixedCell: false }), null, "the models take it: it simulates");
+  // Every package: each device laid out as a fixed cell offers exactly the cell's values.
+  for (const pdk of listPdkIds().map(loadPdk))
+    for (const [id, dl] of Object.entries(pdk.layout?.devices ?? {}))
+      for (const [k, v] of Object.entries((dl.cell && pdk.layout?.cells?.[dl.cell]?.params) || {})) assert.deepEqual(paramChoices(pdk, id, k), [v], `${pdk.id} ${id}.${k}`);
+
+  const project = projectOf(ihp);
+  const env = { pdk: ihp, project };
+  const added = patchSchematic(emptyCell("hbt"), [{ op: "add_device", name: "Q1", device: "npn13G2", connections: { c: "c", b: "b", e: "0", s: "0" } }], env);
+  assert.ok(added.ok, added.errors.join("; "));
+  const set = patchSchematic(added.cell, [{ op: "set_params", name: "Q1", params: { nx: 2 } }], env);
+  assert.equal(set.ok, false);
+  assert.match(set.errors.join(" "), /Q1\.nx: .* not available for .*fixed cell npn13G2, drawn with nx = 1\. Set nx to 1 and use the multiplier m for more\./);
+  assert.ok(patchSchematic(added.cell, [{ op: "set_params", name: "Q1", params: { m: 3 } }], env).ok, "the multiplier is free");
+
+  // A saved project with nx=2 still loads and simulates; the check warns how to fix it, and the layout is a placeholder with a note.
+  const saved = { ...added.cell, parts: added.cell.parts.map((p) => (p.name === "Q1" ? { ...p, params: { ...p.params, nx: 2 } } : p)) };
+  const issue = runChecks(saved, env).find((i) => i.id.startsWith("param-") && /Q1/.test(i.title))!;
+  assert.equal(issue.severity, "warning", "not an error: the project still simulates");
+  assert.match(issue.title, /only draw a placeholder/);
+  assert.match(issue.fix, /Set nx to 1/);
+  const circuit = toCircuit(saved, env).circuit;
+  assert.doesNotThrow(() => buildNetlist(circuit, ihp));
+  const layout = generateLayoutFromCell(circuit, { pdk: ihp });
+  assert.ok(layout.devices.some((d) => d.placeholder));
+  assert.ok(layout.notes.some((n) => /fixed cell of that size only, so this one is a placeholder/.test(n)));
+  assert.match(unprovenDeviceReasons(ihp, layout)[0].reason, /size the package does not offer/);
+});
+
+// ---------- 4. sign-off notes ----------
+
+test("every device's sign-off standing: not ready says why; ready foundry cells say how they are checked", () => {
+  for (const pdk of listPdkIds().map(loadPdk))
+    for (const d of pdk.devices) {
+      const s = deviceSignoff(pdk, d.id);
+      assert.equal(s.ready, !!pdk.layout?.devices?.[d.id]?.signoff, `${pdk.id} ${d.id}`);
+      if (!s.ready) assert.equal(s.note, pdk.layout!.devices![d.id].signoffNote, `${pdk.id} ${d.id}: the package's own reason`);
+    }
+  const notReady = sky.devices.find((d) => !sky.layout!.devices?.[d.id]?.signoff)!;
+  assert.equal(deviceSignoff(sky, notReady.id).note, sky.layout!.devices![notReady.id].signoffNote);
+  assert.equal(deviceSignoff(sky, sky.defaultDevices.nmos).note, null, "a plain signed-off transistor needs no note");
+  assert.match(deviceSignoff({ ...sky, layout: undefined }, ESD).note!, /no layout section/);
+  // IHP's HBTs and ESD diodes: Netgen checks them as closed boxes; Magic's findings inside IHP's cell are counted.
+  const hbt = deviceSignoff(ihp, "npn13G2");
+  assert.equal(hbt.ready, true);
+  assert.match(hbt.note!, /IHP Microelectronics' own cell npn13G2.*Netgen LVS checks it as a closed box.*Magic DRC reports 4 findings \("LU\.d, LU\.d1"\) inside IHP Microelectronics' own cell for each copy: they are IHP Microelectronics'/);
+  assert.match(deviceSignoff(ihp, "npn13G2l").note!, /Magic DRC reports 5 findings \("LU\.d, LU\.d1", "No unrelated diffusion or well may exist in the NPN area"\)/);
+  for (const id of ["diodevdd_2kv", "diodevdd_4kv", "diodevss_2kv", "diodevss_4kv"]) {
+    const s = deviceSignoff(ihp, id);
+    assert.equal(s.ready, true, id);
+    assert.match(s.note!, /closed box.*Every deck is clean on it\./, id);
+  }
+  assert.equal(deviceSignoff(ihp, "pnpMPA").note, null, "a foundry cell opened up in LVS, clean everywhere: nothing to add");
+});
+
+test("the coverage note and the tapeout precheck say why each placeholder is one; the remarks list the closed boxes", () => {
+  const project = projectOf(sky);
+  const cell = inverterCell(sky);
+  const inv = toCircuit(cell, { pdk: sky, project: { ...project, cells: [cell] } }).circuit;
+  const layout = generateLayoutFromCell(inv, { pdk: sky });
+  const other = sky.devices.find((d) => !sky.layout!.devices?.[d.id]?.signoff)!;
+  const mixed = { ...layout, devices: [...layout.devices, { ...layout.devices[0], id: "X9", device: other.id }] };
+  const reasons = unprovenDeviceReasons(sky, mixed);
+  assert.deepEqual(reasons.map((r) => r.id), [other.id]);
+  assert.equal(reasons[0].reason, sky.layout!.devices![other.id].signoffNote);
+  assert.ok(signoffCoverageNote(sky, mixed)!.endsWith(`Why: ${other.label}: ${sky.layout!.devices![other.id].signoffNote}`));
+  const pre = runTapeoutPrecheck({ template: SHUTTLE_TEMPLATES[0], layout: mixed, pdk: sky });
+  const item = pre.items.find((i) => i.id === "devices")!;
+  assert.equal(item.status, "fail");
+  assert.ok(item.detail.includes(sky.layout!.devices![other.id].signoffNote!), item.detail);
+  // a layout of IHP's closed-box cells: no placeholder, and the remarks say how each is checked
+  const hbt = generateLayoutFromCell(one(ihp, "npn13G2", { c: "a", b: "b", e: "0", s: "0" }), { pdk: ihp });
+  assert.equal(signoffCoverageNote(ihp, hbt), null);
+  assert.deepEqual(signoffRemarks(ihp, hbt).map((r) => r.id), ["npn13G2"]);
+  assert.match(signoffRemarks(ihp, hbt)[0].note, /closed box/);
+});
+
+// ---------- 2. foundry device cells as closed boxes for Netgen ----------
+
+test("IHP's HBTs and ESD diodes are boxed from their declared pins: the package says so, nothing in core names them", () => {
+  const bb = ihp.layout!.lvsBlackBox!;
+  assert.deepEqual(bb.fromPins, ["npn13G2", "npn13G2L", "npn13G2V", "diodevdd_2kv", "diodevdd_4kv", "diodevss_2kv", "diodevss_4kv"]);
+  for (const id of bb.fromPins!) assert.ok(ihp.layout!.cells![id].device, `${id} is a device cell`);
+  for (const id of ["sky130", "gf180mcu"]) assert.equal(loadPdk(id).layout?.lvsBlackBox, undefined);
+  const lef = pinAbstractLef(ihp, ["npn13G2", "diodevdd_2kv"]);
+  assert.match(lef, /^VERSION 5\.7 ;/);
+  assert.match(lef, /MACRO npn13G2\n {4}CLASS BLOCK ;\n {4}ORIGIN 0\.000 0\.000 ;\n {4}FOREIGN npn13G2 0\.000 0\.000 ;\n {4}SIZE 6\.700 BY 7\.110 ;/);
+  // the emitter on Metal2 in the structure's own coordinates (negative ones kept), the base and collector on Metal1
+  assert.match(lef, /PIN e\n {4}DIRECTION INOUT ;\n {4}PORT\n {6}LAYER Metal2 ;\n {8}RECT -0\.745 -0\.780 0\.745 0\.770 ;/);
+  assert.match(lef, /PIN b[\s\S]*?LAYER Metal1 ;\n {8}RECT -0\.965 -1\.260 -0\.675 -1\.020 ;/);
+  assert.match(lef, /MACRO diodevdd_2kv[\s\S]*PIN vss[\s\S]*LAYER Metal1 ;[\s\S]*END diodevdd_2kv/);
+  assert.doesNotMatch(lef, /\bOBS\b/);
+  assert.throws(() => pinAbstractLef(ihp, ["nope"]), /lists "nope" under layout\.lvsBlackBox\.fromPins.*Add it under layout\.cells/);
+});
+
+test("a layout with a boxed device cell: Netgen gets the pin abstract, the schematic gets one box per copy, no foundry LEF needed", () => {
+  const circuit = one(ihp, "npn13G2", { c: "a", b: "b", e: "0", s: "0" }, { m: 2 });
+  const layout = generateLayoutFromCell(circuit, { pdk: ihp });
+  assert.deepEqual(lvsBlackBoxes(ihp, layout), ["npn13G2"]);
+  assert.equal(lvsBlackBoxLef(ihp, layout), null, "the abstract comes from the package, not the foundry's LEF");
+  const job = buildSignoffJob("lvs-netgen", { pdk: ihp, layout, circuit });
+  assert.deepEqual(job.blackBoxes, ["npn13G2"]);
+  assert.deepEqual(job.blackBoxDevices, ["npn13G2"]);
+  const file = (n: string) => job.files.find((f) => f.name === n)!.text!;
+  assert.match(file("abstracts.lef"), /MACRO npn13G2/);
+  const tcl = file("extract.tcl");
+  assert.ok(tcl.indexOf("lef read abstracts.lef") < tcl.indexOf("gds noduplicates true"), tcl);
+  assert.match(tcl, /ext2spice blackbox on/);
+  // the schematic: the box is empty, has the cell's pins (no substrate: the box has no such pin), and m=2 is two boxes
+  const sch = file("schematic.spice");
+  assert.match(sch, /^\.subckt npn13G2 e b c\n\.ends npn13G2$/m);
+  assert.match(sch, /^XX1_m1 0 b a npn13G2$/m);
+  assert.match(sch, /^XX1_m2 0 b a npn13G2$/m);
+  assert.doesNotMatch(sch, /Nx=|le=/, "a closed box has no parameters");
+  assert.ok(job.steps[1].args.includes("-blackbox"));
+  // the GDS has the structure empty (only placed)
+  assert.ok(job.files.some((f) => f.name.endsWith(".gds")));
+  // Magic DRC and KLayout keep the full foundry cell (it is not boxed there)
+  for (const c of ["drc-magic", "drc-klayout", "lvs-klayout"] as const) assert.equal(buildSignoffJob(c, { pdk: ihp, layout, circuit }).blackBoxes, undefined, c);
+  // a schematic device of another boxed kind becomes its own box, so a wrong kind shows as a count difference
+  const swapped = boxedDeviceCircuit({ ...circuit, instances: [{ ...(circuit.instances[0] as object), device: "npn13G2v" }] } as Circuit, ihp);
+  assert.deepEqual(swapped.instances.map((i) => ("block" in i ? i.block : "")), ["npn13G2V", "npn13G2V"]);
+  // and a layout without boxed cells keeps the ordinary comparison
+  const cell = inverterCell(ihp);
+  const inv = toCircuit(cell, { pdk: ihp, project: { ...projectOf(ihp), cells: [cell] } }).circuit;
+  assert.equal(buildSignoffJob("lvs-netgen", { pdk: ihp, layout: generateLayoutFromCell(inv, { pdk: ihp }), circuit: inv }).blackBoxes, undefined);
+});
+
+test("Netgen's reports on boxed device cells (captured): a match, a wrong kind and a wrong net", () => {
+  const job = { check: "lvs-netgen", pdkId: "ihp-sg13g2", title: "LVS with Magic and Netgen", files: [], steps: [{ tool: "magic", args: [] }, { tool: "netgen", args: [] }], outputs: ["layout.spice", "lvs.txt"], blackBoxes: ["npn13G2"], blackBoxDevices: ["npn13G2"] } as unknown as SignoffJob;
+  const run = (report: string) => readSignoffRun(job, { steps: job.steps.map((s) => ({ tool: s.tool, code: 0, stdout: "", stderr: "" })), outputs: { "layout.spice": "x", "lvs.txt": report } });
+  const ok = run(fixture("netgen-devicebox-match.txt"));
+  assert.equal(ok.clean, true);
+  assert.equal(ok.summary, "LVS with Magic and Netgen: the layout matches the schematic (foundry device cells compared as closed boxes).");
+  assert.match(ok.note!, /device cells \(npn13G2\) were compared as closed boxes with their terminals as pins: each copy must be present, of the right kind and wired to the right nets/);
+  // A wrong kind: Netgen merges the parallel copies ("(2->1)"); the count before merging is reported.
+  const kind = parseNetgenReport(fixture("netgen-devicebox-wrong-kind.txt"));
+  assert.equal(kind.clean, false);
+  assert.ok(kind.findings.some((f) => f.message === "npn13G2: 2 in the layout, none in the schematic."), JSON.stringify(kind.findings));
+  assert.ok(kind.findings.some((f) => f.message === "npn13G2V: none in the layout, 2 in the schematic."), JSON.stringify(kind.findings));
+  // A wrong net: the mismatch fragments pair a net of one name with another ("Net: out |Net: in").
+  const net = parseNetgenReport(fixture("netgen-devicebox-wrong-net.txt"));
+  assert.equal(net.clean, false);
+  assert.ok(net.findings.some((f) => /^These nets connect differently in the layout and the schematic: .*\bin\b.*\bout\b|.*\bout\b.*\bin\b/.test(f.message)), JSON.stringify(net.findings));
+  const bad = run(fixture("netgen-devicebox-wrong-net.txt"));
+  assert.match(bad.summary, /\(foundry device cells compared as closed boxes\)$/);
+});
+
+test("a foundry cell a deck reads by orientation (IHP's HBTs) is never turned a quarter; a half turn and mirrors are fine", () => {
+  for (const id of ["npn13G2", "npn13G2l", "npn13G2v"]) {
+    const layout = generateLayoutFromCell(one(ihp, id, { c: "a", b: "b", e: "en", s: "0" }), { pdk: ihp });
+    assert.throws(() => rotateLayoutInstance(layout, "X1", { turns: 1 }), /X1 is the foundry's cell npn13G2[LV]?, which cannot be turned a quarter: IHP's KLayout LVS deck measures the emitter's length .* Mirror it instead \(mirrored both ways it is turned a half\)\./);
+    assert.throws(() => rotateLayoutInstance(layout, "X1", { turns: 3 }), /cannot be turned a quarter/);
+    const half = rotateLayoutInstance(layout, "X1", { turns: 2 });
+    assert.equal(half.refs!.find((r) => r.device === "X1")!.rot, 180);
+    assert.deepEqual(runDrc(half), []);
+    assert.doesNotThrow(() => flipLayoutInstance(layout, "X1", "x"));
+    const ref = layout.refs!.find((r) => r.device === "X1")!.id;
+    assert.throws(() => rotateRef(layout, ref), /cannot be turned a quarter/);
+    // mirrored both ways: turned a half, allowed
+    const both = flipRef(flipRef(layout, ref, "x"), ref, "y");
+    assert.equal(both.refs!.find((r) => r.id === ref)!.rot, 180);
+  }
+  // a cell without the declaration still turns a quarter
+  const pnp = generateLayoutFromCell(one(ihp, "pnpMPA", { c: "0", b: "b", e: "a" }), { pdk: ihp });
+  assert.doesNotThrow(() => rotateLayoutInstance(pnp, "X1", { turns: 1 }));
+});
+
+test("an upright foundry cell says before a turn that it cannot be turned 90°, why, and that a mirror or a half turn works", () => {
+  for (const id of ["npn13G2", "npn13G2l", "npn13G2v"]) {
+    const note = deviceOrientationNote(ihp, id)!;
+    assert.match(note, /^Cannot be turned 90° in the layout: it is IHP Microelectronics' own cell npn13G2[LV]?\. IHP's KLayout LVS deck measures the emitter's length along the cell's own vertical axis, .* Mirror it, or turn it 180°, instead: both are allowed\.$/, id);
+    assert.ok(note.includes(ihp.layout!.cells![ihp.layout!.devices![id].cell!].upright!), `${id}: the package's own reason`);
+  }
+  // a foundry cell without `upright`, a drawn device, and every device of the other packages: nothing to say
+  assert.equal(deviceOrientationNote(ihp, "pnpMPA"), null);
+  assert.equal(deviceOrientationNote(ihp, ihp.defaultDevices.nmos), null);
+  for (const pdk of [sky, loadPdk("gf180mcu")]) for (const d of pdk.devices) assert.equal(deviceOrientationNote(pdk, d.id), null, `${pdk.id} ${d.id}`);
+});
+
+// ---------- 5. a deck's findings inside a foundry cell, held to what the package records ----------
+
+test("Magic DRC with findings inside the foundry's cells (captured, two npn13G2L): an exact match passes; more, fewer, another rule or one of ours fails", () => {
+  const circuit = one(ihp, "npn13G2l", { c: "a", b: "b", e: "0", s: "0" }, { m: 2 });
+  const layout = generateLayoutFromCell(circuit, { pdk: ihp });
+  const cells = signoffFoundryCells(layout, { pdk: ihp, check: "drc-magic" });
+  assert.deepEqual(cells.map((c) => [c.id, c.structure, c.expected?.count]), [["X1", "npn13G2L", 5], ["X1_2", "npn13G2L", 5]]);
+  assert.deepEqual(signoffFoundryCells(layout, { pdk: ihp, check: "drc-klayout" }).map((c) => c.expected), [undefined, undefined], "KLayout DRC: none recorded");
+  const job = { check: "drc-magic", pdkId: "ihp-sg13g2", title: "DRC with Magic", files: [], steps: [{ tool: "magic", args: [] }], outputs: ["drc.txt"], foundryCells: cells } as unknown as SignoffJob;
+  const lines = fixture("magic-hbt-foundry.txt").trimEnd().split("\n");
+  const read = (ls: string[]) => readSignoffRun(job, { steps: [{ tool: "magic", code: 0, stdout: "", stderr: "" }], outputs: { "drc.txt": ls.join("\n") + "\n" } });
+
+  // exactly what the package records, in each copy: the check passes, and says how many are the foundry's
+  const ok = read(lines);
+  assert.equal(ok.status, "ran");
+  assert.equal(ok.clean, true, ok.note);
+  assert.equal(ok.summary, "DRC with Magic: clean; 10 findings inside the foundry's cells, as the package records.");
+  assert.match(ok.note!, /^Nothing in your own layout was flagged\. The 10 findings inside the foundry's cells \(5 findings \("LU\.d, LU\.d1", "No unrelated diffusion or well may exist in the NPN area"\) in npn13G2L \(each of X1, X1_2\)\) are exactly what the package records .* so the check passes\./);
+  assert.ok(ok.findings.every((f) => f.foundryCell === "npn13G2L" && f.foundryRecorded && /^Nothing to do/.test(f.fix)));
+  assert.equal(ok.findings.find((f) => /NPN area/.test(f.rule))!.rule, "No unrelated diffusion or well may exist in the NPN area", "Magic's empty \"()\" is not part of the rule");
+
+  const failsWith = (ls: string[], what: RegExp) => {
+    const r = read(ls);
+    assert.equal(r.clean, false, r.summary);
+    assert.equal(r.summary, "DRC with Magic: nothing in your own layout; " + r.findings.length + " inside the foundry's cells, not what the package records.");
+    assert.match(r.note!, what);
+    assert.match(r.note!, /reinstall the PDK \(`npm run setup ihp-sg13g2`\) and run the check again, and if they stay, review them and, when they are the foundry's own, record them in the package \(`layout\.devices\.<id>\.foundryFindings`/);
+    assert.ok(r.findings.every((f) => !f.foundryRecorded));
+    return r;
+  };
+  const body = lines.filter((l) => l.startsWith("rule\t"));
+  const head = lines.filter((l) => !l.startsWith("rule\t") && l !== "done");
+  // one more inside X1
+  failsWith([...head, ...body, body[2], "done"], /X1 \(npn13G2L\): the package records 5 findings \("LU\.d, LU\.d1", "No unrelated .*"\), the run found 6 findings/);
+  // one fewer inside X1_2
+  const fewer = failsWith([...head, ...body.filter((l) => l !== body[9]), "done"], /X1_2 \(npn13G2L\): the package records 5 findings .*, the run found 4 findings/);
+  assert.doesNotMatch(fewer.note!, /X1 \(npn13G2L\)/, "the copy that matches is not listed");
+  // none at all, where the package records five per copy
+  failsWith([...head, "done"], /X1 \(npn13G2L\): the package records 5 findings .*, the run found none; X1_2 /);
+  // the same count, another rule
+  const other = body.map((l, i) => (i === 3 ? l.replace("(LU.d, LU.d1)", "(LU.c)") : l));
+  failsWith([...head, ...other, "done"], /X1 \(npn13G2L\): the package records 5 findings \("LU\.d, LU\.d1", "No unrelated diffusion or well may exist in the NPN area"\), the run found 5 findings \("LU\.c", "LU\.d, LU\.d1", "No unrelated/);
+  // one of ours, outside the cells: fails as before, whatever the cells hold
+  const outside = ["rule", "Metal1 spacing < 0.18um (M1.b)", "30", "0", "30.1", "0.1"].join("\t");
+  const ours = read([...head, ...body, outside, "done"]);
+  assert.equal(ours.clean, false);
+  assert.equal(ours.summary, "DRC with Magic: 1 violation in your own layout; 10 inside the foundry's cells.");
+  assert.match(ours.note!, /^1 violation is in your own layout: fix it first\. The 10 findings inside the foundry's cells \(npn13G2L\) are what the package records/);
+  assert.deepEqual(ours.findings.filter((f) => !f.foundryCell).map((f) => f.rule), ["M1.b"]);
+  // the device's note says the same rule
+  assert.match(deviceSignoff(ihp, "npn13G2l").note!, /passes when it finds exactly those in each copy and nothing outside the cell \(any other count or rule fails\)/);
+});

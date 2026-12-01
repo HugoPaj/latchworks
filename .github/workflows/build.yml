@@ -1,6 +1,7 @@
 name: Build and test
 
 on:
+  pull_request:
   push:
     tags: ["v*"]
     branches: ["**"]
@@ -18,6 +19,11 @@ jobs:
           node-version: 24
       - name: Unit tests
         run: npm test
+      - name: Relay tests
+        working-directory: relay
+        run: |
+          npm ci
+          node --test test/relay.test.js
       - name: Type-check, test and build the app
         working-directory: app
         run: |
@@ -75,6 +81,10 @@ jobs:
         run: node tools/setup.ts --skip-engine
       - name: Correlate the built-in checks with the decks
         run: node tools/correlation.ts --out results/correlation.md
+      - name: Run sign-off and OASIS round-trip tests
+        env:
+          LATCHWORKS_SIGNOFF_REQUIRED: "1"
+        run: node --test test/signoff-engine.test.ts test/oasis-engine.test.ts
       - name: Upload the table
         if: always()
         uses: actions/upload-artifact@v4
@@ -106,11 +116,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: app/src-tauri
-      - name: Cache engines and PDK data
+      - name: Cache simulator engines
         uses: actions/cache@v4
         with:
-          path: ~/.cache/latchworks
-          key: latchworks-2-${{ matrix.os }}-${{ hashFiles('tools/engines.lock.json', 'tools/setup.ts', 'pdks/**') }}
+          path: ~/.cache/latchworks/engines
+          key: latchworks-engines-${{ matrix.os }}-${{ hashFiles('tools/engines.lock.json', 'tools/setup.ts') }}
+      - name: Cache PDK data and models
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/latchworks/pdks
+          key: latchworks-pdks-${{ matrix.os }}-${{ hashFiles('tools/setup.ts', 'pdks/**') }}
       - name: Linux build prerequisites
         if: runner.os == 'Linux'
         run: |
@@ -146,6 +161,9 @@ jobs:
       - name: Build installers
         working-directory: app
         run: npx tauri build --bundles ${{ matrix.bundles }}
+      - name: Run Rust tests
+        working-directory: app/src-tauri
+        run: cargo test
 
       # ---- prove the installed app works ----
       - name: Install and check (Windows)
@@ -203,6 +221,14 @@ jobs:
         if: runner.os == 'Linux'
         working-directory: app
         run: node test/agent-live.e2e.ts ../results/agent-live
+      - name: Comments, the job queue and agent review mode, in a headless browser (Linux)
+        if: runner.os == 'Linux'
+        working-directory: app
+        run: node test/review.e2e.ts ../results/review
+      - name: GDS import into the layout editor, in a headless browser (Linux)
+        if: runner.os == 'Linux'
+        working-directory: app
+        run: node test/gds-import.e2e.ts ../results/gds-import
 
       - name: Check the editor stays responsive on a 1 000-part sheet (Linux)
         if: runner.os == 'Linux'
@@ -234,7 +260,7 @@ jobs:
   release:
     name: Publish GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [checks, build]
+    needs: [checks, build, correlation]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -256,6 +282,6 @@ jobs:
             dist/**/*.deb
             dist/**/*.rpm
             dist/**/*.AppImage
-          fail_on_unmatched_files: false
+          fail_on_unmatched_files: true
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}

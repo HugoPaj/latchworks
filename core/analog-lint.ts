@@ -12,9 +12,10 @@ import { opPlan, readOp, type OpValues } from "./oppoint.ts";
 import { findDevice, type Pdk, type PdkDevice } from "./pdk.ts";
 import { flattenCircuit, type FlatDevice } from "./sensitivity.ts";
 import type { PlotLike } from "./optimizer.ts";
+import { irDrop, formatVolts, type IrDropReport } from "./ir-drop.ts";
 
 export type LintSeverity = "error" | "warning" | "info";
-export type LintCategory = "soa" | "matching" | "bulk" | "bias" | "em";
+export type LintCategory = "soa" | "matching" | "bulk" | "bias" | "em" | "ir";
 
 export interface AnalogLintFinding {
   /** Stable id: category, rule and subject. */
@@ -46,6 +47,8 @@ export interface AnalogLintReport {
   };
   /** What was checked, so an empty report can say why. */
   checked: { devices: number; dc: boolean; transient: boolean; layout: boolean };
+  /** Static IR drop of the supply nets (with a layout and device currents). */
+  irDrop?: IrDropReport;
 }
 
 export interface LintTransient {
@@ -67,6 +70,8 @@ export interface AnalogLintOptions {
   ports?: string[];
   /** Largest width ratio inside a current mirror before it is reported (default 20). */
   maxMirrorRatio?: number;
+  /** Allowed static IR drop on a supply net, as a fraction of the supply (default 0.05). */
+  irDropFraction?: number;
 }
 
 export interface AnalogLintInput {
@@ -491,8 +496,10 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
 
   // ---------- electromigration ----------
   let layoutChecked = false;
+  let irCurrents: Record<string, number> | undefined;
   if (input.layout) {
     const devI: Record<string, number> = { ...(input.deviceCurrents ?? {}) };
+    irCurrents = devI;
     if (!input.deviceCurrents) {
       for (const x of input.op ?? []) {
         const v = Object.fromEntries(x.values) as Record<string, number>;
@@ -554,9 +561,37 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
     }
   }
 
+  // ---------- static IR drop ----------
+  let ir: IrDropReport | undefined;
+  if (input.layout && irCurrents && Object.keys(irCurrents).length) {
+    try {
+      ir = irDrop(circuit, input.layout, { pdk }, { deviceCurrents: irCurrents, ...(o.irDropFraction !== undefined ? { limitFraction: o.irDropFraction } : {}) });
+    } catch {
+      ir = undefined;
+    }
+    for (const n of ir?.nets ?? []) {
+      const use = n.limit > 0 ? n.worstDrop / n.limit : 0;
+      const sev: LintSeverity | null = use > 1 ? "error" : use > 0.8 ? "warning" : null;
+      if (!sev) continue;
+      add({
+        id: `ir-drop-${n.net}`,
+        severity: sev,
+        category: "ir",
+        rule: "ir-drop",
+        net: n.net,
+        ...(n.worstAt.device ? { device: n.worstAt.device } : {}),
+        value: n.worstDrop,
+        limit: n.limit,
+        unit: "V",
+        message: `Static IR drop on ${n.net}: ${formatVolts(n.worstDrop)} at ${n.worstAt.device ?? `shape ${n.worstAt.shape}`} with ${Number((n.current * 1e3).toPrecision(3))} mA drawn (${Number(n.resistance.toPrecision(3))} Ω from the pins); the limit is ${formatVolts(n.limit)}.`,
+        fix: n.fix ?? `Widen the ${n.net} metal between its pin and ${n.worstAt.device ?? "the worst point"}, or add a second ${n.net} pin nearer to it.`,
+      });
+    }
+  }
+
   const order: Record<LintSeverity, number> = { error: 0, warning: 1, info: 2 };
   findings.sort((a, b) => order[a.severity] - order[b.severity] || a.category.localeCompare(b.category) || (a.device ?? a.net ?? "").localeCompare(b.device ?? b.net ?? ""));
-  const byCategory: Record<LintCategory, number> = { soa: 0, matching: 0, bulk: 0, bias: 0, em: 0 };
+  const byCategory: Record<LintCategory, number> = { soa: 0, matching: 0, bulk: 0, bias: 0, em: 0, ir: 0 };
   for (const f of findings) byCategory[f.category]++;
   return {
     findings,
@@ -568,6 +603,7 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
       byCategory,
     },
     checked: { devices: mos.length + others.length, dc: dcChecked, transient: tranChecked, layout: layoutChecked },
+    ...(ir ? { irDrop: ir } : {}),
   };
 }
 

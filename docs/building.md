@@ -7,25 +7,26 @@ page explains the same steps for building on your own machine.
 
 ## What you need
 
-All systems: [Node.js](https://nodejs.org) 24 or newer and [Rust](https://rustup.rs) (stable).
+All systems: [Node.js](https://nodejs.org) 24 or newer (24+ runs development servers and tests; **Node 26+** is required for `tools/bundle.ts` and `tools/build-mcp.ts`, which build the standalone MCP executable with `node --build-sea`) and [Rust](https://rustup.rs) (stable).
 
 | System | Also needed |
 |---|---|
 | Windows 10/11 | Microsoft C++ Build Tools (for Rust), 7-Zip on the PATH, and MinGW-w64 `gcc` on the PATH (only used to link the IHP simulator plug-in). WebView2 is part of Windows 11. |
 | macOS 11+ | Xcode command line tools (`xcode-select --install`). |
-| Linux | A C toolchain, `bison`, `flex`, the LLVM 18 runtime, and the WebKitGTK 4.1 development files. Ubuntu 24.04: `sudo apt install build-essential bison flex libllvm18 libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf`. |
+| Linux | A C toolchain, `bison`, `flex`, the LLVM 18 runtime, WebKitGTK 4.1 development files, and packaging/headless display tools. Ubuntu 24.04: `sudo apt install build-essential bison flex libllvm18 libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xvfb rpm libfuse2t64`. |
 
 ## Steps
 
 ```
-npm run setup            # ngspice, PDK model files, simulator plug-ins (checksum-pinned)
-npm test                 # unit tests
-npm run test:engine      # simulations on every PDK package
+npm run setup                    # ngspice, PDK model files, sign-off decks, simulator plug-ins (checksum-pinned)
+npm test                         # unit tests
+(cd app && npm ci)               # app dependencies (collab and MCP engine tests import yjs from app/)
+(cd relay && npm ci)             # relay dependencies (MCP live-session test starts a relay)
+npm run test:engine              # simulations on every PDK package
 
+node tools/bundle.ts             # copy ngspice, PDK packages, and the MCP executable into app/src-tauri/resources (Node 26+)
 cd app
-npm ci
-node ../tools/bundle.ts  # copy ngspice and the PDK packages into app/src-tauri/resources
-npx tauri build          # installers appear in app/src-tauri/target/release/bundle/
+npx tauri build                  # installers appear in app/src-tauri/target/release/bundle/
 ```
 
 `npm run setup` downloads into `~/.cache/latchworks` (`%USERPROFILE%\.cache\latchworks`
@@ -52,11 +53,31 @@ What comes out:
 node tools/ci-check.ts <path to the latchworks program>
 ```
 
-runs the two checks CI runs: `latchworks --selftest <report.json>` (the bundled ngspice
-simulates a NAND2 with every bundled PDK, no window), and a window check where the real
+runs the three checks CI runs: `latchworks --selftest <report.json>` (the bundled ngspice
+simulates a NAND2 with every bundled PDK, no window), a window check where the real
 app creates a project per PDK, builds an inverter and a NAND2 block test bench,
-simulates them, and saves and re-opens the project. On Linux without a display, wrap
-it in `xvfb-run -a`.
+simulates them, and saves and re-opens the project, and a live AI-agent edit check that
+launches `latchworks mcp --project <folder>`, patches a schematic live while the window
+is open, and verifies the window applies, undoes, and saves it. On Linux without a
+display, wrap it in `xvfb-run -a`.
+
+## Optional external tools
+
+Latchworks bundles ngspice 47 and its own built-in DRC, LVS, PEX, and digital RTL-to-GDS
+engines, so no extra tools are required. If you want to run foundry sign-off decks or
+alternative simulator engines, install them on `PATH` or point to their executables with
+environment variables:
+
+| Tool | Role | Environment variable |
+|---|---|---|
+| Magic | Foundry DRC / PEX | `LATCHWORKS_MAGIC` |
+| KLayout | Foundry DRC / LVS (GF180MCU, IHP SG13G2) / layout viewing | `LATCHWORKS_KLAYOUT` |
+| Netgen | Foundry LVS | `LATCHWORKS_NETGEN` |
+| Xyce | Alternative simulator engine (harmonic balance, multi-core) | `LATCHWORKS_XYCE` |
+| VACASK | Alternative Verilog-A-native simulator engine (multi-core, OSDI) | `LATCHWORKS_VACASK` |
+
+`npm run setup` installs the sign-off tech decks for the bundled PDKs; CI installs Magic,
+KLayout, and Netgen in the `correlation` job (see [`.github/workflows/build.yml`](../.github/workflows/build.yml)).
 
 ## Working on the app
 

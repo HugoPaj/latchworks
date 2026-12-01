@@ -16,8 +16,8 @@ import { runNetlist } from "../core/ngspice.ts";
 import { opPlan, readOp } from "../core/oppoint.ts";
 import { listPdkIds, loadPdk, type LoadedPdk } from "../core/pdk-node.ts";
 import type { PdkDevice } from "../core/pdk.ts";
-import { createTemplateCell, templateProject } from "../app/src/model/templates.ts";
-import type { Project } from "../app/src/model/types.ts";
+import { createTemplateCell, templateProject } from "../core/model/templates.ts";
+import type { Project } from "../core/model/types.ts";
 import { readProjectDir, runCli, writeProjectDir } from "../tools/cli.ts";
 
 const ids = process.env.LATCHWORKS_PDKS ? process.env.LATCHWORKS_PDKS.split(",") : listPdkIds();
@@ -218,14 +218,14 @@ test("CLI: check, sim, verify and export on a project folder; useful exit codes"
   assert.equal(failing.code, 1, failing.stdout);
   assert.match(failing.stdout, /Phase margin .* FAIL/);
 
-  for (const format of ["spice", "xschem", "cace", "gds"]) {
+  for (const format of ["spice", "xschem", "cace", "gds", "oasis"]) {
     const out = freshDir();
     const r = await runCli(["export", dir, "--format", format, "--out", out, "--cell", project.cells[0].name]);
     assert.equal(r.code, 0, r.stderr);
-    const want = format === "spice" ? `${project.cells[0].name}.spice` : format === "cace" ? "cace.yaml" : format === "gds" ? `${project.cells[0].name}.gds` : `${project.cells[0].name}.sch`;
+    const want = format === "spice" ? `${project.cells[0].name}.spice` : format === "cace" ? "cace.yaml" : format === "gds" ? `${project.cells[0].name}.gds` : format === "oasis" ? `${project.cells[0].name}.oas` : `${project.cells[0].name}.sch`;
     assert.ok(existsSync(join(out, want)), `${format}: ${r.stdout}`);
   }
-  const spice = readFileSync(join(root, `p${dirs - 4}`, `${project.cells[0].name}.spice`), "utf8");
+  const spice = readFileSync(join(root, `p${dirs - 5}`, `${project.cells[0].name}.spice`), "utf8");
   assert.match(spice, /sky130_fd_pr__nfet_01v8/);
 
   // Usage errors and a missing engine give distinct exit codes.

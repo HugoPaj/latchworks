@@ -8,12 +8,12 @@
 import { createHash } from "node:crypto";
 import { buildNetlist } from "../core/netlist.ts";
 import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
-import { runChecks } from "../app/src/model/checks.ts";
-import { toCircuit } from "../app/src/model/circuit.ts";
-import { connectivity, junctions } from "../app/src/model/connectivity.ts";
+import { runChecks } from "../core/model/checks.ts";
+import { toCircuit } from "../core/model/circuit.ts";
+import { connectivity, junctions } from "../core/model/connectivity.ts";
 import { inverterCell, nand2BenchCell, nand2Cell } from "../app/src/model/examples.ts";
-import type { Env } from "../app/src/model/symbols.ts";
-import { defaultSim, type Cell, type Part, type Project, type Wire } from "../app/src/model/types.ts";
+import type { Env } from "../core/model/symbols.ts";
+import { defaultSim, type Cell, type Part, type Project, type Wire } from "../core/model/types.ts";
 import { inverterSheet } from "./scale-cells.ts";
 
 /** Small deterministic generator, so the random drawings are the same on every run. */

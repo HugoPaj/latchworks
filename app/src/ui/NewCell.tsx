@@ -2,9 +2,10 @@
 // with a preview, a name and one Create button. Also serves the ribbon's "Templates".
 
 import { useMemo, useState } from "react";
-import { createTemplateCell, freeCellName, STARTER_TEMPLATES } from "../model/templates.ts";
+import { createTemplateCell, freeCellName, STARTER_TEMPLATES } from "../../../core/model/templates.ts";
 import { actions, pdkOf, useApp } from "../store.ts";
 import { CellThumb } from "./CellThumb.tsx";
+import { Dialog } from "./Dialog.tsx";
 import { Icon } from "./Icon.tsx";
 
 const close = () => useApp.setState({ modal: null });
@@ -54,13 +55,8 @@ export function NewCellDialog(props: { template?: string | null }) {
   };
 
   return (
-    <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && close()}>
-      <div className="dialog wide new-cell" role="dialog" aria-label="New schematic">
-        <div className="dialog-head">
-          <h2>New cell</h2>
-          <button className="x" onClick={close} aria-label="Close">×</button>
-        </div>
-        <div className="nc-body">
+    <Dialog title="New cell" ariaLabel="New schematic" wide className="new-cell" onClose={close}>
+      <div className="nc-body">
           <div className="np-list" role="listbox" aria-label="Start from">
             <button role="option" aria-selected={!template} className={`np-item${!template ? " on" : ""}`} onClick={() => pick(null)}>
               <Icon name="sheet" size={16} />
@@ -100,7 +96,6 @@ export function NewCellDialog(props: { template?: string | null }) {
           <button className="ghost" onClick={close}>Cancel</button>
           <button className="primary" disabled={!clean(name)} onClick={create}>Create</button>
         </div>
-      </div>
-    </div>
+    </Dialog>
   );
 }

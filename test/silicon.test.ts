@@ -6,16 +6,16 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fromGdsReal, readGds, toGdsReal, validateGds, writeGds, type GdsLibrary } from "../core/gds.ts";
-import { bboxOf, computeFlightlines, deriveRules, exportGds, extractLayout, gdsToLayout, generateLayoutFromCell, layoutToGds, maskLayer, runDrc, runLvs, tapDistanceFor, type LayoutCell, type LayoutRect } from "../core/layout.ts";
+import { bboxOf, computeFlightlines, deriveRules, derivedMaskShapes, exportGds, extractLayout, gdsToLayout, generateLayoutFromCell, layoutToGds, maskLayer, runDrc, runLvs, tapDistanceFor, type LayoutCell, type LayoutRect } from "../core/layout.ts";
 import type { Circuit } from "../core/netlist.ts";
 import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
 import type { Pdk, PdkDevice } from "../core/pdk.ts";
 import { comparePrePost, extractParasiticSubckt, parsePexStats, parseSpiceNumber, pexDevices } from "../core/pex.ts";
 import { runDigitalFlow, runTapeoutPrecheck, SHUTTLE_TEMPLATES, synthesize } from "../core/digital-flow.ts";
 import { chooseEngines, detectPhysicalTools, PHYSICAL_TOOLS } from "../core/physical-tools.ts";
-import { toCircuit } from "../app/src/model/circuit.ts";
+import { toCircuit } from "../core/model/circuit.ts";
 import { inverterCell } from "../app/src/model/examples.ts";
-import type { Project } from "../app/src/model/types.ts";
+import type { Project } from "../core/model/types.ts";
 
 const PDKS = listPdkIds().map((id) => loadPdk(id));
 
@@ -192,7 +192,54 @@ for (const pdk of PDKS) {
     assert.deepEqual(runDrc(cc4), []);
     assert.equal(runLvs(otaCircuit(pdk, 4), cc4, { pdk }).clean, true);
   });
+
+  test(`[${pdk.id}] every resistor and diode marked sign-off clean: laid out clean, with each mask layer its package asks for`, () => {
+    const marked = pdk.devices.filter((d) => d.kind !== "nmos" && d.kind !== "pmos" && pdk.layout?.devices?.[d.id]?.signoff);
+    for (const d of marked) {
+      const rec = pdk.layout!.devices![d.id];
+      for (const m of [1, 2]) {
+        const conn: Record<string, string> = {};
+        const ends = ["a", "b"];
+        for (const p of d.pins) conn[p.name] = p.role === "substrate" || (rec.junction?.other === "substrate" && p.role !== rec.junction.terminal) ? "0" : ends.shift() ?? "0";
+        const circuit: Circuit = { format: "latchworks.circuit/0", name: "one", ground: "0", instances: [{ id: "X1", device: d.id, conn, params: { m } }], analyses: [] };
+        const lay = generateLayoutFromCell(circuit, { pdk });
+        assert.deepEqual(runDrc(lay).map((v) => v.message), [], `${d.id} m=${m}`);
+        const lvs = runLvs(circuit, lay, { pdk });
+        assert.equal(lvs.clean, true, `${d.id} m=${m}: ${lvs.summary}`);
+        const extra = derivedMaskShapes(lay, pdk.layout!);
+        for (const l of rec.layers ?? []) assert.ok(extra.some((x) => x.name === l.name && x.layer === l.gds[0] && x.datatype === l.gds[1]), `${d.id}: ${l.name} drawn`);
+        if (rec.junction?.other === "well") {
+          const well = lay.shapes.filter((s) => s.layer === "NWELL");
+          assert.ok(lay.shapes.filter((s) => s.layer === "DIFF").every((s) => well.some((w) => w.x1 <= s.x1 && w.y1 <= s.y1 && w.x2 >= s.x2 && w.y2 >= s.y2)), `${d.id}: the well holds the junction and its tie`);
+        }
+      }
+    }
+  });
 }
+
+test("a resistor's blocks: a salicide block overhangs the poly sideways only, an implant covers body and heads, contacts keep their distance", () => {
+  const pdk = PDKS.find((p) => p.id === "gf180mcu");
+  if (!pdk) return;
+  const d = pdk.devices.find((x) => x.id === "npolyf_u")!;
+  const rec = pdk.layout!.devices!.npolyf_u;
+  const circuit: Circuit = { format: "latchworks.circuit/0", name: "r", ground: "0", instances: [{ id: "R1", device: d.id, conn: { p: "a", n: "b", b: "0" }, params: { w: 1, l: 10 } }], analyses: [] };
+  const lay = generateLayoutFromCell(circuit, { pdk });
+  const body = lay.shapes.find((s) => s.role === "body")!;
+  const heads = lay.shapes.filter((s) => s.role === "head" && s.layer === "POLY");
+  const extra = derivedMaskShapes(lay, pdk.layout!);
+  const sab = extra.find((x) => x.name === "SAB")!.box, mk = extra.find((x) => x.name === "RES_MK")!.box, np = extra.find((x) => x.name === "Nplus")!.box;
+  const across = rec.layers!.find((l) => l.name === "SAB")!.across!;
+  assert.deepEqual([sab.x1, sab.x2], [body.x1, body.x2], "the block ends where the body ends");
+  assert.deepEqual([mk.x1, mk.x2], [body.x1, body.x2], "the marker coincides with the block along the length");
+  assert.deepEqual([sab.y1, sab.y2], [body.y1 - across, body.y2 + across], "it overhangs the poly sideways");
+  for (const h of heads) assert.ok(np.x1 <= h.x1 && np.x2 >= h.x2, "the implant covers the contacted heads");
+  const tie = lay.shapes.find((s) => s.layer === "DIFF" && s.role === "tap")!;
+  assert.ok(np.x2 <= tie.x1 || np.x1 >= tie.x2, "the n+ implant stays off the p+ substrate tie");
+  for (const c of lay.shapes.filter((s) => s.layer === "CONT" && s.net !== "0")) {
+    const gap = Math.max(sab.x1 - c.x2, c.x1 - sab.x2);
+    assert.ok(gap >= rec.contactGap!, `contact ${gap} nm from the block (at least ${rec.contactGap})`);
+  }
+});
 
 test("design rules come from each PDK package; a package without them gets scalable rules", () => {
   for (const pdk of PDKS) {
@@ -292,7 +339,8 @@ test("extraction tracks every shape's net and cross-probes back to schematic dev
   assert.deepEqual(new Set(ex.devices.filter((d) => d.tag).map((d) => d.tag)), new Set(["M1", "M2", "M3", "M4", "M5", "R1", "C1", "D1", "Q1"]));
   const gds = layoutToGds(lay);
   assert.equal(gds.dbUnit, 1e-9);
-  assert.ok(gds.cells[0].texts!.length >= 9);
+  // Placed structures (here the foundry's bipolar) come first; the top cell is written last.
+  assert.ok(gds.cells[gds.cells.length - 1].texts!.length >= 9);
 });
 
 // ---------- PEX ----------
@@ -430,6 +478,20 @@ test("tapeout precheck fails on area, missing pins, missing power, DRC and broke
   assert.equal(drcBad.items.find((i) => i.id === "drc")!.status, "fail");
   const gdsBad = runTapeoutPrecheck({ template: caravel, layout: r.layout, gds: r.gds.slice(0, 100) });
   assert.equal(gdsBad.items.find((i) => i.id === "gds")!.status, "fail");
+  // Analog layout (devices.length > 0) or requireLvs: true cannot skip LVS.
+  const analog = generateLayoutFromCell(inverterCircuit(pdk), { pdk }, { ports: ["in", "out", "vdd", "0"] });
+  const noLvsAnalog = runTapeoutPrecheck({ template: caravel, pdk, layout: analog });
+  assert.equal(noLvsAnalog.pass, false);
+  assert.equal(noLvsAnalog.items.find((i) => i.id === "lvs")!.status, "fail");
+  assert.equal(runTapeoutPrecheck({ template: caravel, layout: r.layout, requireLvs: true }).items.find((i) => i.id === "lvs")!.status, "fail");
+  // Unproven placeholder devices fail precheck with their names.
+  const unprovenDev = pdk.devices.find((d) => !pdk.layout?.devices?.[d.id]?.signoff)!;
+  const withPlaceholder = { ...analog, devices: [...analog.devices, { ...analog.devices[0], id: "X9", device: unprovenDev.id }] };
+  const devCheck = runTapeoutPrecheck({ template: caravel, pdk, layout: withPlaceholder, lvs: runLvs(inverterCircuit(pdk), analog, { pdk }) });
+  assert.equal(devCheck.pass, false);
+  const devItem = devCheck.items.find((i) => i.id === "devices")!;
+  assert.equal(devItem.status, "fail");
+  assert.ok(devItem.detail.includes(unprovenDev.label ?? unprovenDev.id), devItem.detail);
   assert.equal(SHUTTLE_TEMPLATES.length, 4);
 });
 
@@ -450,7 +512,7 @@ test("native tool detection never fails and falls back to built-in engines", () 
 });
 
 test("layout, GDS, PEX and tool bridge stay PDK-agnostic", () => {
-  for (const f of ["gds.ts", "layout.ts", "pex.ts", "physical-tools.ts"]) {
+  for (const f of ["gds.ts", "layout.ts", "layout-pcell.ts", "layout-mos.ts", "layout-passives.ts", "layout-foundry-place.ts", "layout-via-stack.ts", "layout-generate.ts", "layout-supply-pins.ts", "layout-instance.ts", "layout-route.ts", "pex.ts", "physical-tools.ts", "tapeout.ts", "ir-drop.ts", "oasis.ts"]) {
     const src = readFileSync(new URL(`../core/${f}`, import.meta.url), "utf8").toLowerCase();
     for (const id of PDKS.map((p) => p.id.toLowerCase())) assert.ok(!src.includes(id), `${f} mentions ${id}`);
     for (const word of ["sky130", "gf180", "sg13", "nfet_", "pfet_"]) assert.ok(!src.includes(word), `${f} mentions ${word}`);

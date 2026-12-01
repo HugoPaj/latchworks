@@ -1,0 +1,102 @@
+// The built-in check of a chip's pad ring (`core/pad-ring.ts`): the foundry's pad cells are
+// fixed black boxes, so the built-in LVS compares the core with its schematic and this checks
+// the ring around it: every pad pin that faces the core reaches the core pin of its net through
+// the ring's wiring, and no piece of that wiring joins two nets. The foundry LVS deck compares
+// the whole chip, pads included, with their own netlist. Pure, light: no layout generator.
+
+import { refBoxOf } from "./layout-spatial.ts";
+import { LAYER, type Box, type LayerName, type LayoutCell } from "./layout-types.ts";
+
+export interface ChipRingProblem {
+  kind: "open" | "short" | "missing";
+  nets: string[];
+  message: string;
+}
+
+interface Piece extends Box {
+  layer: LayerName;
+  /** The net a pin says it is (absent for wiring). */
+  net?: string;
+  what?: string;
+}
+
+const meets = (a: Box, b: Box) => a.x1 <= b.x2 && b.x1 <= a.x2 && a.y1 <= b.y2 && b.y1 <= a.y2;
+const overlaps = (a: Box, b: Box) => a.x1 < b.x2 && b.x1 < a.x2 && a.y1 < b.y2 && b.y1 < a.y2;
+const um = (nm: number) => `${(nm / 1000).toFixed(3).replace(/\.?0+$/, "")} µm`;
+
+/** Opens and shorts in the wiring between a chip's pads and its core. Empty for a layout without a pad ring. */
+export function checkChipRing(layout: LayoutCell): ChipRingProblem[] {
+  const chip = layout.chip;
+  if (!chip) return [];
+  const problems: ChipRingProblem[] = [];
+  const coreRef = layout.refs?.find((r) => r.id === chip.core);
+  const core = coreRef ? layout.library?.[coreRef.cell] : undefined;
+  if (!coreRef || !core) return [{ kind: "missing", nets: [], message: `The chip has lost its core (${chip.core}). Remove the pad ring and generate it again from the core's layout.` }];
+  // Wiring: the chip's own shapes (not inside a placed cell).
+  const pieces: Piece[] = layout.shapes.filter((s) => s.layer !== "BOUNDARY" && s.role !== "keepout" && s.role !== "pin").map((s) => ({ layer: s.layer, x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2 }));
+  // Core pins, where the ring lands.
+  const firstPin = pieces.length;
+  for (const p of core.pins) pieces.push({ ...refBoxOf(coreRef, p), layer: p.layer, net: p.net, what: `the core's ${p.net} pin` });
+  // Pad pins on the core side (every pin of a pad cell that is not its bond pin), with the net the placement gives them.
+  for (const pad of chip.pads) {
+    const ref = layout.refs?.find((r) => r.id === pad.id);
+    const cell = ref ? layout.library?.[ref.cell] : undefined;
+    if (!ref || !cell) {
+      problems.push({ kind: "missing", nets: [pad.bond], message: `Pad ${pad.id} is missing from the ring. Generate the pad ring again.` });
+      continue;
+    }
+    const pins = cell.pins;
+    const inner = Math.max(...pins.map((p) => p.y2));
+    for (const p of pins) {
+      // The bond pin sits on the bond edge; the pins the ring wires are the innermost ones of each name.
+      if (p.y2 < inner - 5000) continue;
+      const net = ref.nets?.[p.name];
+      if (!net || net.startsWith(`${pad.id}/`)) continue;
+      pieces.push({ ...refBoxOf(ref, p), layer: p.layer, net, what: `${pad.id} ${p.name}` });
+    }
+  }
+  // Join touching pieces of one layer, and a cut with the metals it overlaps.
+  const parent = pieces.map((_, i) => i);
+  const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+  const cut = (l: LayerName) => LAYER[l].kind === "cut";
+  const sorted = pieces.map((p, i) => i).sort((a, b) => pieces[a].x1 - pieces[b].x1);
+  for (let a = 0; a < sorted.length; a++) {
+    const i = sorted[a], p = pieces[i];
+    for (let b = a + 1; b < sorted.length; b++) {
+      const j = sorted[b], q = pieces[j];
+      if (q.x1 > p.x2) break;
+      const joined = p.layer === q.layer ? meets(p, q) : (cut(p.layer) || cut(q.layer)) && overlaps(p, q) && adjacent(p.layer, q.layer);
+      if (joined) parent[find(i)] = find(j);
+    }
+  }
+  // Shorts: one piece of wiring holding pins of two nets.
+  const netsOf = new Map<number, Map<string, string>>();
+  pieces.forEach((p, i) => {
+    if (!p.net) return;
+    const m = netsOf.get(find(i)) ?? new Map<string, string>();
+    if (!m.has(p.net)) m.set(p.net, p.what!);
+    netsOf.set(find(i), m);
+  });
+  for (const m of netsOf.values()) {
+    if (m.size < 2) continue;
+    const nets = [...m.keys()];
+    problems.push({ kind: "short", nets, message: `The pad ring's wiring joins ${nets.join(" and ")} (${[...m.values()].join(", ")}). Generate the pad ring again, or move the wire that joins them.` });
+  }
+  // Opens: a pad pin whose net's core pin is not on its piece of wiring.
+  for (let i = firstPin + core.pins.length; i < pieces.length; i++) {
+    const p = pieces[i];
+    const corePins = pieces.slice(firstPin, firstPin + core.pins.length).map((c, k) => ({ c, k: firstPin + k })).filter((x) => x.c.net === p.net);
+    if (!corePins.length) continue; // a net of the ring alone (the I/O supplies)
+    if (corePins.some((x) => find(x.k) === find(i))) continue;
+    problems.push({ kind: "open", nets: [p.net!], message: `${p.what} (net ${p.net}, near ${um(p.x1)}, ${um(p.y1)}) does not reach ${corePins[0].c.what}. Generate the pad ring again, or draw the missing wire.` });
+  }
+  return problems;
+}
+
+/** A cut layer and a conductor it joins (the layer right above or below it in the stack). */
+function adjacent(a: LayerName, b: LayerName): boolean {
+  const order = STACK.indexOf(a), other = STACK.indexOf(b);
+  return order >= 0 && other >= 0 && Math.abs(order - other) === 1;
+}
+
+const STACK: LayerName[] = ["POLY", "CONT", "MET1", "VIA1", "MET2", "VIA2", "MET3", "VIA3", "MET4", "VIA4", "MET5", "TOPVIA1", "TOPMETAL1", "TOPVIA2", "TOPMETAL2"];

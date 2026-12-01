@@ -16,7 +16,7 @@ mod wire;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use tauri::Manager;
 
@@ -36,15 +36,90 @@ fn list_pdks(app: tauri::AppHandle) -> Result<Vec<Value>, String> {
     sim::list_pdks(&resources_root(&app)?)
 }
 
+#[tauri::command]
+fn save_custom_pdk(app: tauri::AppHandle, json: Value) -> Result<Value, String> {
+    sim::save_custom_pdk(&resources_root(&app)?, json)
+}
+
+#[tauri::command]
+fn delete_custom_pdk(app: tauri::AppHandle, id: String) -> Result<Value, String> {
+    sim::delete_custom_pdk(&resources_root(&app)?, &id)
+}
+
 /// Results are returned as raw bytes (see wire.rs), not as JSON: the signal values reach
 /// the UI as the simulator's own 64-bit floats.
 #[tauri::command]
-async fn simulate(app: tauri::AppHandle, pdk_id: String, netlist: String, job: Option<String>) -> Result<tauri::ipc::Response, String> {
+async fn simulate(app: tauri::AppHandle, pdk_id: String, netlist: String, job: Option<String>, engine: Option<String>) -> Result<tauri::ipc::Response, String> {
     let root = resources_root(&app)?;
-    tauri::async_runtime::spawn_blocking(move || sim::simulate(&root, &pdk_id, &netlist, job.as_deref()))
+    tauri::async_runtime::spawn_blocking(move || match engine.as_deref() {
+        // The UI has already rewritten the netlist for Xyce (core/simulators.ts adaptForXyce).
+        Some("xyce") => sim::simulate_xyce(&root, &pdk_id, &netlist, job.as_deref()),
+        Some("vacask") => sim::simulate_vacask(&root, &pdk_id, &netlist, job.as_deref()),
+        None | Some("ngspice") => sim::simulate(&root, &pdk_id, &netlist, job.as_deref()),
+        Some(other) => sim::fail(format!("Unknown simulator engine \"{other}\". Choose one of: ngspice, xyce, vacask."), ""),
+    })
+    .await
+    .map(tauri::ipc::Response::new)
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn characterize_gmid(app: tauri::AppHandle, req: Value) -> Result<Value, String> {
+    let root = resources_root(&app)?;
+    tauri::async_runtime::spawn_blocking(move || sim::characterize_gmid(&root, req))
         .await
-        .map(tauri::ipc::Response::new)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?
+}
+
+/// Whether the user's Xyce is installed (Latchworks does not bundle it), where, and its version.
+#[tauri::command]
+async fn find_xyce() -> Value {
+    tauri::async_runtime::spawn_blocking(sim::xyce_info).await.unwrap_or_else(|_| json!({ "available": false }))
+}
+
+/// Whether the user's VACASK is installed (Latchworks does not bundle it), where, and its version.
+#[tauri::command]
+async fn find_vacask() -> Value {
+    tauri::async_runtime::spawn_blocking(sim::vacask_info).await.unwrap_or_else(|_| json!({ "available": false }))
+}
+
+/// All supported simulator engines with availability and capabilities.
+#[tauri::command]
+async fn list_simulators() -> Value {
+    tauri::async_runtime::spawn_blocking(|| {
+        let x = sim::xyce_info();
+        let v = sim::vacask_info();
+        json!([
+            {
+                "id": "ngspice",
+                "label": "ngspice 47 (bundled)",
+                "description": "The bundled open-source SPICE engine with OSDI Verilog-A models. Always available.",
+                "capabilities": { "harmonicBalance": false, "multiCore": false, "osdi": true, "sparam": true, "noise": true, "poleZero": true, "transientNoise": true, "phaseNoise": false },
+                "available": true,
+                "version": "47"
+            },
+            {
+                "id": "xyce",
+                "label": "Xyce (Sandia)",
+                "description": "Your installed Xyce: harmonic balance and large circuits. Latchworks does not bundle it.",
+                "capabilities": { "harmonicBalance": true, "multiCore": true, "osdi": false, "sparam": true, "noise": true, "poleZero": false, "transientNoise": false, "phaseNoise": false },
+                "available": x["available"],
+                "command": x["command"],
+                "version": x["version"]
+            },
+            {
+                "id": "vacask",
+                "label": "VACASK",
+                "description": "Modern Verilog-A-native SPICE engine (OSDI device models, Spectre-like netlists).",
+                "capabilities": { "harmonicBalance": false, "multiCore": true, "osdi": true, "sparam": false, "noise": true, "poleZero": false, "transientNoise": false, "phaseNoise": false },
+                "available": v["available"],
+                "command": v["command"],
+                "version": v["version"]
+            }
+        ])
+    })
+    .await
+    .unwrap_or_else(|_| json!([]))
 }
 
 /// Signals of a large result that were not sent with it.
@@ -56,15 +131,33 @@ async fn result_columns(result: u64, plot: usize, vars: Vec<usize>) -> Result<ta
         .map(tauri::ipc::Response::new)
 }
 
+/// A foundry cell's GDS file from an installed PDK (bipolars, pads), for layout export.
+#[tauri::command]
+async fn read_pdk_cell_file(app: tauri::AppHandle, pdk_id: String, file: String) -> Result<tauri::ipc::Response, String> {
+    let root = resources_root(&app)?;
+    tauri::async_runtime::spawn_blocking(move || sim::read_pdk_cell_file(&root, &pdk_id, &file))
+        .await
+        .map_err(|e| e.to_string())?
+        .map(tauri::ipc::Response::new)
+}
+
 #[tauri::command]
 fn release_results(results: Vec<u64>) {
     sim::release_results(&results);
 }
 
-/// Magic, KLayout and Netgen, when they are installed on this computer.
+/// Magic, KLayout, Netgen, Yosys, and OpenROAD, when they are installed on this computer.
 #[tauri::command]
 async fn detect_physical_tools() -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(signoff::detect).await.map_err(|e| e.to_string())
+}
+
+/// Runs a native physical-design tool (klayout, magic, netgen, yosys, openroad) in an isolated temp directory.
+#[tauri::command]
+async fn run_physical_tool(req: signoff::PhysicalToolReq) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || signoff::run_physical_tool(req))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// Runs one sign-off job (a foundry deck) and returns the programs' outputs.
@@ -77,6 +170,7 @@ async fn run_signoff(app: tauri::AppHandle, job: signoff::Job) -> Result<Value, 
 #[tauri::command]
 fn cancel_jobs(jobs: Vec<String>) {
     sim::cancel_jobs(&jobs);
+    signoff::cancel_jobs(&jobs);
 }
 
 #[tauri::command]
@@ -92,14 +186,14 @@ fn default_projects_dir(app: tauri::AppHandle) -> Result<String, String> {
 
 #[tauri::command]
 fn read_project(link: Link<'_>, dir: String) -> Result<Option<BTreeMap<String, String>>, String> {
-    let dir = Path::new(&dir);
+    let dir = versions::validate_project_dir(&dir)?;
     let index = dir.join("project.json");
     if !index.exists() {
         return Ok(None);
     }
     // Taken before reading: a change made while reading shows up as a change next time.
     if let Some(link) = link.inner() {
-        link.seen(dir, agent_link::signature(dir));
+        link.seen(&dir, agent_link::signature(&dir));
     }
     let mut files = BTreeMap::new();
     files.insert("project.json".to_string(), fs::read_to_string(&index).map_err(|e| e.to_string())?);
@@ -131,14 +225,18 @@ const CHANGED_ON_DISK: &str = "CHANGED_ON_DISK";
 
 #[tauri::command]
 fn write_project(link: Link<'_>, dir: String, files: BTreeMap<String, String>) -> Result<(), String> {
-    let root = Path::new(&dir);
+    let root = versions::validate_project_dir(&dir)?;
     if let Some(link) = link.inner() {
-        if link.changed_behind_our_back(root) {
+        if link.changed_behind_our_back(&root) {
             return Err(format!("{CHANGED_ON_DISK}: another program changed the project folder; reloading it before saving."));
         }
     }
     for (rel, text) in files {
-        if rel.split(['/', '\\']).any(|part| part == "..") || Path::new(&rel).is_absolute() {
+        if rel.contains('\0')
+            || Path::new(&rel).is_absolute()
+            || Path::new(&rel).components().any(|c| matches!(c, Component::ParentDir))
+            || rel.split(['/', '\\']).any(|part| part == ".." || part == ".git")
+        {
             return Err(format!("Refusing to write outside the project folder: {rel}"));
         }
         let out = root.join(&rel);
@@ -152,14 +250,15 @@ fn write_project(link: Link<'_>, dir: String, files: BTreeMap<String, String>) -
         fs::write(&out, text).map_err(|e| format!("Could not write {}: {e}", out.display()))?;
     }
     if let Some(link) = link.inner() {
-        link.seen(root, agent_link::signature(root));
+        link.seen(&root, agent_link::signature(&root));
     }
     Ok(())
 }
 
 #[tauri::command]
 fn write_file(path: String, bytes: Vec<u8>) -> Result<(), String> {
-    fs::write(&path, bytes).map_err(|e| format!("Could not write {path}: {e}"))
+    let valid = versions::validate_user_file_path(&path, true)?;
+    fs::write(&valid, bytes).map_err(|e| format!("Could not write {path}: {e}"))
 }
 
 fn smoke_dir() -> PathBuf {
@@ -270,6 +369,7 @@ fn start_relay(server: &Path, root: &Path, port: u16) -> Result<(std::process::C
         Some(p) if line.contains("listening") => Ok((child, p)),
         _ => {
             let _ = child.kill();
+            let _ = child.wait();
             Err(format!("The relay did not start{}", if line.is_empty() { String::new() } else { format!(": {}", line.trim()) }))
         }
     }
@@ -281,7 +381,7 @@ fn start_relay(server: &Path, root: &Path, port: u16) -> Result<(std::process::C
 async fn host_relay(app: tauri::AppHandle) -> Result<String, String> {
     let root = resources_root(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let mut relay = RELAY.lock().unwrap();
+        let mut relay = RELAY.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((child, url)) = relay.as_mut() {
             if matches!(child.try_wait(), Ok(None)) {
                 return Ok(url.clone());
@@ -448,13 +548,21 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             list_pdks,
+            save_custom_pdk,
+            delete_custom_pdk,
             simulate,
+            characterize_gmid,
+            find_xyce,
+            find_vacask,
+            list_simulators,
             result_columns,
             release_results,
             cancel_jobs,
             job_progress,
             detect_physical_tools,
+            run_physical_tool,
             run_signoff,
+            read_pdk_cell_file,
             default_projects_dir,
             mcp_launcher,
             read_project,
@@ -477,15 +585,40 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while running Latchworks")
         .run(|app, event| {
-            // Large results are kept on disk while they are shown; do not leave them behind.
+            // Stop active child processes and remove temporary directories when closing.
             if let tauri::RunEvent::Exit = event {
+                sim::cancel_all();
                 sim::release_all();
-                if let Some((mut child, _)) = RELAY.lock().unwrap().take() {
+                signoff::cancel_all();
+                if let Some((mut child, _)) = RELAY.lock().unwrap_or_else(|e| e.into_inner()).take() {
                     let _ = child.kill();
+                    let _ = child.wait();
                 }
                 if let Some(Some(link)) = app.try_state::<Option<Arc<agent_link::AgentLink>>>().as_deref() {
                     link.forget();
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_file_validates_target_paths() {
+        let dir = std::env::temp_dir().join(format!("latchworks-write-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let ok = dir.join("export.gds");
+        write_file(ok.to_string_lossy().into_owned(), vec![0, 1, 2, 3]).unwrap();
+        assert_eq!(fs::read(&ok).unwrap(), vec![0, 1, 2, 3]);
+
+        assert!(write_file(format!("{}/.ssh/authorized_keys", dir.display()), b"ssh-rsa AAAA".to_vec()).is_err());
+        assert!(write_file(format!("{}/../escape.txt", dir.display()), b"x".to_vec()).is_err());
+        assert!(write_file("/etc/latchworks-denied".into(), b"x".to_vec()).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

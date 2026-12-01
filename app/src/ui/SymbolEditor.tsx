@@ -3,8 +3,8 @@
 // drag port pins onto any 10 px grid point, and customize symbol dimensions.
 
 import { useRef, useState } from "react";
-import { blockLayout, buildSymbolPreset, cellPorts, DEFAULT_VERILOG } from "../model/symbols.ts";
-import { snap, uid, type CellView, type CustomSymbol, type SymbolPreset } from "../model/types.ts";
+import { blockLayout, buildSymbolPreset, cellPorts, DEFAULT_VERILOG } from "../../../core/model/symbols.ts";
+import { snap, uid, type CellView, type CustomSymbol, type SymbolPreset } from "../../../core/model/types.ts";
 import { actions, derived, useApp } from "../store.ts";
 import { Select } from "./Select.tsx";
 

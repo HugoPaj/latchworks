@@ -10,7 +10,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rm
 import { dirname, join, resolve } from "node:path";
 import { buildNetlist, type Circuit } from "../core/netlist.ts";
 import { checkInstalled, findNgspice } from "../core/ngspice.ts";
-import { listPdkIds, loadPdk, pluginPath } from "../core/pdk-node.ts";
+import { cacheRoot, listPdkIds, loadPdk, packLargeFiles, pluginPath } from "../core/pdk-node.ts";
 import { buildMcpExecutable } from "./build-mcp.ts";
 
 // Read engines and PDK data from the setup cache, never from a previous bundle.
@@ -76,6 +76,10 @@ for (const id of ids) {
   });
   // Sign-off decks (Magic, KLayout, Netgen), for PDKs that ship them.
   if (existsSync(join(pdk.dataDir, "tech"))) cpSync(join(pdk.dataDir, "tech"), join(out, "pdk-data", id, "tech"), { recursive: true });
+  // Large foundry cell files (the pad library) ship compressed; every reader unpacks them.
+  if (existsSync(join(out, "pdk-data", id, "tech", "cells"))) {
+    for (const p of packLargeFiles(join(out, "pdk-data", id, "tech", "cells"), join(cacheRoot(), "packed"))) console.log(`${id}: packed ${p.file}, ${(p.bytes / 1e6).toFixed(1)} MB -> ${(p.packed / 1e6).toFixed(2)} MB`);
+  }
   for (const plugin of pdk.simulator.ngspice.plugins) {
     const dest = join(out, "pdk-data", id, "plugins", `${plugin.id}.osdi`);
     mkdirSync(dirname(dest), { recursive: true });

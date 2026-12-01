@@ -36,8 +36,8 @@ import {
   type MatrixRun,
   type RunResult,
 } from "../app/src/model/specs.ts";
-import type { Env } from "../app/src/model/symbols.ts";
-import type { Cell, Measurement, Project, SimSettings } from "../app/src/model/types.ts";
+import type { Env } from "../core/model/symbols.ts";
+import type { Cell, Measurement, Project, SimSettings } from "../core/model/types.ts";
 
 const close = (a: number | null | undefined, b: number, rel = 1e-9) =>
   assert.ok(a !== null && a !== undefined && Math.abs(a - b) <= rel * Math.max(1e-300, Math.abs(b)) + 1e-15 * (b === 0 ? 1 : 0), `${a} is not ${b} (within ${rel})`);

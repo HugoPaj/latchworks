@@ -39,9 +39,9 @@ import {
   type KnownDifference,
 } from "../core/correlation.ts";
 import { inverterCell, nand2Cell } from "../app/src/model/examples.ts";
-import { createTemplateCell, STARTER_TEMPLATES } from "../app/src/model/templates.ts";
-import { toCircuit } from "../app/src/model/circuit.ts";
-import type { Cell, Project } from "../app/src/model/types.ts";
+import { createTemplateCell, STARTER_TEMPLATES } from "../core/model/templates.ts";
+import { toCircuit } from "../core/model/circuit.ts";
+import type { Cell, Project } from "../core/model/types.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
@@ -83,7 +83,9 @@ function circuitOf(pdk: LoadedPdk, cell: Cell): Circuit {
   return toCircuit(cell, { pdk, project }).circuit;
 }
 
-const DECK_NAME: Record<SignoffCheck, string> = { "drc-magic": "Magic DRC", "drc-klayout": "KLayout DRC", "lvs-netgen": "Netgen LVS" };
+const DECK_NAME: Record<SignoffCheck, string> = { "drc-magic": "Magic DRC", "drc-klayout": "KLayout DRC", "lvs-netgen": "Netgen LVS", "lvs-klayout": "KLayout LVS", "antenna-magic": "Magic antenna", "antenna-klayout": "KLayout antenna", "density-klayout": "KLayout density" };
+const AS_DRAWN: Record<string, string> = { "lvs-netgen": "Netgen, schematic as drawn", "lvs-klayout": "KLayout LVS, schematic as drawn" };
+const LVS_CHECKS: SignoffCheck[] = ["lvs-netgen", "lvs-klayout"];
 
 function runDeck(pdk: LoadedPdk, check: SignoffCheck, layout: LayoutCell, circuit: Circuit) {
   const job = buildSignoffJob(check, { pdk, layout, circuit });
@@ -151,11 +153,16 @@ for (const id of pdkIds) {
     const drc = runDrc(layout);
     push({ ...base, check: "DRC", variant: "as generated", builtin: { clean: drc.length === 0, count: drc.length }, references: drcChecks.map((c) => deckOutcome(pdk, c, layout, circuit)) });
 
-    // LVS as generated: Netgen on the laid-out devices, and on the whole chip schematic against the built-in whole verdict
+    // LVS as generated: each LVS deck on the laid-out devices, and on the whole chip schematic against the built-in whole verdict
     const laid = laidOutCircuit(circuit, layout);
     const lvs = lvsBuiltin(pdk, circuit, layout);
-    const asDrawn = deckOutcome(pdk, "lvs-netgen", layout, circuit, "Netgen, schematic as drawn");
-    push({ ...base, check: "LVS", variant: "as generated", builtin: lvs.row, references: [deckOutcome(pdk, "lvs-netgen", layout, laid), { ...asDrawn, against: lvs.whole }] });
+    push({
+      ...base,
+      check: "LVS",
+      variant: "as generated",
+      builtin: lvs.row,
+      references: LVS_CHECKS.flatMap((c) => [deckOutcome(pdk, c, layout, laid), { ...deckOutcome(pdk, c, layout, circuit, AS_DRAWN[c]), against: lvs.whole }]),
+    });
 
     // PEX
     const pex = extractParasiticSubckt(circuit, layout, { pdk });
@@ -192,7 +199,7 @@ for (const id of pdkIds) {
     if (shorted) lvsCases.push(["shorted net", shorted.layout, laid]);
     if (mos) lvsCases.push(["resized device", layout, resizeSchematicDevice(laid, mos.id)]);
     for (const [variant, l, c] of lvsCases) {
-      push({ ...base, check: "LVS", variant, builtin: lvsBuiltin(pdk, c, l).row, references: [deckOutcome(pdk, "lvs-netgen", l, c)] });
+      push({ ...base, check: "LVS", variant, builtin: lvsBuiltin(pdk, c, l).row, references: LVS_CHECKS.map((check) => deckOutcome(pdk, check, l, c)) });
     }
   }
 }

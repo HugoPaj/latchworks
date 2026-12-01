@@ -3,13 +3,17 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { backend, type Versions } from "../bridge.ts";
-import { junctions } from "../model/connectivity.ts";
-import { diffCells, type CellDiff, type PartChange, type WireChange } from "../model/diff.ts";
-import { drawPart, partBox, type Colors, type Env } from "../model/symbols.ts";
-import type { Cell, Part, Wire } from "../model/types.ts";
+import { junctions } from "../../../core/model/connectivity.ts";
+import { diffCells, type CellDiff, type PartChange, type WireChange } from "../../../core/model/diff.ts";
+import { partBox, type Env } from "../../../core/model/symbols.ts";
+import { drawPart, type Colors } from "../model/symbols-draw.ts";
+import type { Cell, Part, Wire } from "../../../core/model/types.ts";
 import { currentCell, pdkOf, useApp } from "../store.ts";
 import { keepVersionNow, listVersions, load, restore, sourceLabel, when, type Loaded, type Source } from "../versions.ts";
+import { Dialog } from "./Dialog.tsx";
 import { Select } from "./Select.tsx";
+import { review, useCollab } from "../collab/session.ts";
+import { useProposalView } from "./proposal-view.ts";
 
 type Status = "added" | "removed" | "changed";
 
@@ -248,8 +252,14 @@ export function Compare() {
 }
 
 function CompareView() {
-  const project = useApp((s) => s.project);
-  const cell = useApp((s) => currentCell(s));
+  const openProject = useApp((s) => s.project);
+  const openCell = useApp((s) => currentCell(s));
+  // Reviewing an AI agent's proposal: the design now is "before", the design with the proposal "after".
+  const proposing = useProposalView((s) => s.on) && !!useCollab((s) => s.proposal);
+  const proposalKey = useCollab((s) => s.proposal);
+  const pair = useMemo(() => (proposing ? review.projects() : null), [proposing, proposalKey, openProject]);
+  const project = pair?.proposed ?? openProject;
+  const cell = pair ? pair.proposed.cells.find((c) => c.id === openCell?.id) ?? pair.proposed.cells[0] ?? null : openCell;
   const pdks = useApp((s) => s.pdks);
   const theme = useApp((s) => s.theme);
   const dir = useApp((s) => s.dir);
@@ -263,12 +273,20 @@ function CompareView() {
   const [picked, setPicked] = useState<string | null>(null);
   const [confirm, setConfirm] = useState(false);
   const stage = useRef<HTMLDivElement>(null);
-  const close = () => useApp.setState({ modal: null });
+  const close = () => (useProposalView.setState({ on: false }), useApp.setState({ modal: null }));
   const cellId = cell?.id;
+
+  // A proposal is compared with the design as it is, not with a kept version.
+  useEffect(() => {
+    if (!pair || !cell) return;
+    const base = pair.base.cells.find((c) => c.id === cell.id) ?? { ...cell, parts: [], wires: [] };
+    setLoaded({ cell: base, project: pair.base });
+    setError(null);
+  }, [pair, cell?.id]);
 
   // What can be compared against. The first choice is the newest version that differs.
   useEffect(() => {
-    if (!cell) return;
+    if (!cell || proposing) return;
     let stale = false;
     void (async () => {
       let v: Versions = { snapshots: [], commits: null };
@@ -294,7 +312,7 @@ function CompareView() {
   }, [cellId]);
 
   useEffect(() => {
-    if (!source || !cell) return;
+    if (!source || !cell || proposing) return;
     let stale = false;
     setError(null);
     load(source, cell).then(
@@ -385,12 +403,14 @@ function CompareView() {
 
   const wireText = (w: WireChange) => `Wire ${w.status}`;
   const nothing = diff?.identical;
-  const oldLabel = source ? sourceLabel(source) : "…";
+  const oldLabel = proposing ? "Now" : source ? sourceLabel(source) : "…";
+  const nowLabel = proposing ? `With ${proposalKey?.agents.join(", ") ?? "the agent"}'s proposal` : "Now";
 
   return (
-    <div className="cmp" role="dialog" aria-label="Compare versions">
+    <Dialog bare className="cmp" ariaLabel="Compare versions" onClose={close}>
       <div className="cmp-head">
-        <h2>Compare “{cell.name}”</h2>
+        <h2>{proposing ? `Proposal for “${cell.name}”` : `Compare “${cell.name}”`}</h2>
+        {!proposing && (
         <label className="cmp-with">
           <span>Now, against</span>
           <Select value={value} onChange={(e) => void choose(e.target.value)} aria-label="Version to compare with">
@@ -415,6 +435,7 @@ function CompareView() {
             </optgroup>
           </Select>
         </label>
+        )}
         {loaded?.choices && loaded.choices.length > 1 && source?.type === "folder" && (
           <Select value={loaded.cell.id} onChange={(e) => setSource({ ...source, cell: e.target.value })} aria-label="Schematic in that project">
             {loaded.choices.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
@@ -477,7 +498,13 @@ function CompareView() {
             </div>
           )}
           <div className="cmp-actions">
-            {confirm ? (
+            {proposing ? (
+              <>
+                <span className="small">{proposalKey?.summary}</span>
+                <button className="ghost" data-review="cmp-reject" onClick={() => (review.reject(), close())}>Reject</button>
+                <button className="primary" data-review="cmp-accept" onClick={() => (review.accept(), close())}>Accept</button>
+              </>
+            ) : confirm ? (
               <>
                 <span className="small">Replace the open drawing with this version? Undo brings it back.</span>
                 <button className="primary" onClick={() => loaded && void restore(loaded.cell).then(close)}>Restore</button>
@@ -495,14 +522,14 @@ function CompareView() {
           {layers && view && mode === "side" && (
             <>
               <DiffCanvas layer={layers.before} dim={!nothing} view={view} onView={setView} focus={focus} theme={theme} label={`Before · ${oldLabel}`} />
-              <DiffCanvas layer={layers.after} dim={!nothing} view={view} onView={setView} focus={focus} theme={theme} label="Now" />
+              <DiffCanvas layer={layers.after} dim={!nothing} view={view} onView={setView} focus={focus} theme={theme} label={nowLabel} />
             </>
           )}
           {layers && view && mode === "overlay" && (
-            <DiffCanvas layer={layers.after} ghosts={layers.ghosts} dim={!nothing} view={view} onView={setView} focus={focus} theme={theme} label={`Now, over ${oldLabel} (dashed)`} />
+            <DiffCanvas layer={layers.after} ghosts={layers.ghosts} dim={!nothing} view={view} onView={setView} focus={focus} theme={theme} label={`${nowLabel}, over ${oldLabel} (dashed)`} />
           )}
         </div>
       </div>
-    </div>
+    </Dialog>
   );
 }

@@ -12,7 +12,7 @@ import { runNetlist, simulate } from "../core/ngspice.ts";
 import { optimizeWithNgspice, plotVector, type OptParam, type PlotLike } from "../core/optimizer.ts";
 import { loadPdk, type LoadedPdk } from "../core/pdk-node.ts";
 import { findDevice } from "../core/pdk.ts";
-import { analyzeDeviceNoise, buildTornadoRows, estimateDeviceNoise, runSensitivity } from "../core/sensitivity.ts";
+import { analyzeDeviceNoise, buildTornadoRows, estimateDeviceNoise, runMismatchContribution, runSensitivity } from "../core/sensitivity.ts";
 import { opPlan, readOp } from "../core/oppoint.ts";
 
 const ids = process.env.LATCHWORKS_PDKS ? process.env.LATCHWORKS_PDKS.split(",") : ["sky130", "gf180mcu", "ihp-sg13g2"];
@@ -130,6 +130,23 @@ for (const id of ids) {
     const rows = buildTornadoRows(r, "vout");
     for (let k = 1; k < rows.length; k++) assert.ok(Math.abs(rows[k - 1].span!) >= Math.abs(rows[k].span!));
     assert.equal(rows[0].relative, 1);
+  });
+
+  test(`real ngspice mismatch contributions of a ${id} common-source amplifier: a Vth shift acts like an input step`, async () => {
+    const amp = csAmp();
+    const vout = (c: Circuit) => first(simulate(c, pdk).plots[0], "v(out)");
+    const circuit = circuitOf(amp.instances(amp.w, amp.rl, amp.vin), [{ type: "op" }]);
+    const res = await runMismatchContribution(circuit, pdk, (c) => ({ vout: vout(c) }));
+    assert.equal(res.devices.length, 1);
+    const row = res.contributions.vout[0];
+    assert.equal(row.id, "M1");
+    assert.equal(row.share, 1);
+    // A higher threshold on the input device is the same as a lower input voltage.
+    const dv = row.sigmaVth;
+    const slope = (vout(circuitOf(amp.instances(amp.w, amp.rl, amp.vin + dv), [{ type: "op" }])) - vout(circuitOf(amp.instances(amp.w, amp.rl, amp.vin - dv), [{ type: "op" }]))) / (2 * dv);
+    assert.ok(slope < -1, `${id}: the stage inverts and amplifies (${slope.toFixed(2)} V/V)`);
+    assert.ok(Math.abs(row.derivative! + slope) < 0.02 * Math.abs(slope), `${id}: dVout/dVth ${row.derivative} vs -dVout/dVin ${-slope}`);
+    assert.ok(Math.abs(res.total.vout! - Math.abs(slope) * dv) < 0.02 * Math.abs(slope) * dv);
   });
 
   test(`real ngspice per-device noise breakdown of a ${id} common-source amplifier`, async () => {

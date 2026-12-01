@@ -1,13 +1,13 @@
 // One list of commands drives the keyboard, the shortcut sheet and the command palette.
 
 import type { Pdk, PdkDevice } from "../../core/pdk.ts";
-import { DEFAULT_VERILOG, DEVICE_LETTER } from "./model/symbols.ts";
+import { DEFAULT_VERILOG, DEVICE_LETTER } from "../../core/model/symbols.ts";
 import { backend } from "./bridge.ts";
 import { buildNetlist } from "../../core/netlist.ts";
-import { toCircuit } from "./model/circuit.ts";
-import { exportXschem, xschemAnalyses, xschemSkipped } from "./model/xschem.ts";
-import { setupOpen, type SetupTab } from "./model/analyses.ts";
-import type { Part } from "./model/types.ts";
+import { toCircuit } from "../../core/model/circuit.ts";
+import { exportXschem, xschemAnalyses, xschemSkipped } from "../../core/model/xschem.ts";
+import { setupOpen, type SetupTab } from "../../core/model/analyses.ts";
+import type { Part } from "../../core/model/types.ts";
 import type { IconName } from "./ui/Icon.tsx";
 import { actions, derived, pdkOf, useApp, type Tool } from "./store.ts";
 import { keepVersionNow } from "./versions.ts";
@@ -17,6 +17,9 @@ import { layoutActions, useLayout } from "./model/layout-store.ts";
 import { toggleSplitLayout } from "./model/crossprobe.ts";
 import { useDigitalFlow } from "./ui/digital-bridge.ts";
 import { panelActions, usePanels } from "./ui/panels.ts";
+import { pickGdsFile } from "./ui/GdsImport.tsx";
+import { reviewProposal, startComment, toggleDock, useDock } from "./ui/ReviewDock.tsx";
+import { review, useCollab } from "./collab/session.ts";
 
 export interface Command {
   id: string;
@@ -303,6 +306,8 @@ export const commands: Command[] = [
   { id: "paste", group: "Edit", label: "Paste", short: "Paste", icon: "paste", keys: "Ctrl+V", match: ctrl("v"), run: () => actions.paste() },
   { id: "duplicate", group: "Edit", label: "Duplicate", short: "Duplicate", icon: "duplicate", keys: "Ctrl+D", match: ctrl("d"), run: actions.duplicate },
   { id: "all", group: "Edit", label: "Select all", short: "Select All", icon: "selectAll", keys: "Ctrl+A", match: ctrl("a"), run: actions.selectAll },
+  { id: "comment-add", group: "Edit", label: "Comment on the selection (part, net or layout shape)", short: "Comment", icon: "plus", hint: "Pin a review comment to the selected part, the net of the selected wire, or the selected layout shapes; everyone in the project sees it", keys: "Ctrl+Alt+M", match: (e) => (e.ctrlKey || e.metaKey) && e.altKey && !e.shiftKey && e.key.toLowerCase() === "m", run: startComment },
+  { id: "comments", group: "Edit", label: "Show review comments", short: "Comments", icon: "people", hint: "Comments pinned to devices, nets and layout places, with replies; saved with the project", keys: "Ctrl+Alt+C", match: (e) => (e.ctrlKey || e.metaKey) && e.altKey && !e.shiftKey && e.key.toLowerCase() === "c", run: () => toggleDock("comments") },
   { id: "compare", group: "Edit", label: "Compare with an earlier version", short: "Compare", icon: "compare", hint: "See what changed against a kept version, the git history or another file", run: () => useApp.setState({ modal: "compare" }) },
   { id: "keep-version", group: "Edit", label: "Keep this version (to compare with later)", short: "Keep Version", icon: "keepVersion", hint: "Record the schematic as it is now; versions are also kept automatically", run: () => void keepVersionNow() },
   {
@@ -330,6 +335,7 @@ export const commands: Command[] = [
   { id: "sim-stb", group: "Simulate", label: "Stability: loop gain and phase margin (Tian)", short: "Stability", icon: "simStb", hint: "Open-loop gain and phase margin around an iprobe without breaking DC bias", run: () => openSetup("stb") },
   { id: "sim-sp", group: "Simulate", label: "S-parameters: RF S-matrix, Smith chart and stability K", short: "S-Params", icon: "simSp", hint: "S11, S21, Smith chart, Rollett K and noise figure", run: () => openSetup("sp") },
   { id: "sim-hb", group: "Simulate", label: "Harmonic balance: periodic steady state, spectrum and THD (Xyce)", short: "Harm. bal.", icon: "simAc", hint: "Spectrum, fundamental, THD and conversion gain; needs an engine with harmonic balance", run: () => openSetup("hb") },
+  { id: "sim-pz", group: "Simulate", label: "Pole-zero: poles and zeros of a transfer, with Q", short: "Pole-zero", icon: "simStb", hint: "Poles, zeros, their frequency and Q, and whether any pole is unstable (ngspice)", run: () => openSetup("pz") },
   { id: "sim-sweep", group: "Simulate", label: "Parameter sweep: repeat the analyses over a range", short: "Sweep", icon: "simSweep", hint: "Repeat the analyses while stepping a device size, a source or the temperature", run: () => openSetup("sweep") },
   { id: "sim-mc", group: "Simulate", label: "Monte Carlo: repeat with random process variation", short: "Monte Carlo", icon: "simMc", hint: "Repeat the analyses with random process variation", run: () => openSetup("mc") },
   { id: "sim-vars", group: "Simulate", label: "Design variables (.param)", short: "Variables", icon: "setup", hint: "Define project and sheet variables usable in device sizes and expressions", run: () => openSetup("vars") },
@@ -341,6 +347,8 @@ export const commands: Command[] = [
   { id: "op-table", group: "Simulate", label: "Operating point: table of all devices", short: "OP Table", icon: "table", hint: "Sort and export every device's operating point", run: opActions.showTable },
   { id: "specs-run", group: "Simulate", label: "Run specs: every measurement at every corner, temperature and supply", short: "Run Specs", icon: "run", hint: "Runs all the saved measurements across the chosen conditions and checks them against their limits", run: () => void runSpecs() },
   { id: "specs", group: "Simulate", label: "Show specs: saved measurements and pass / fail across corners", short: "Specs", icon: "table", hint: "Saved measurements, their limits, and the results across corners", run: () => useApp.setState({ bottomTab: "specs", bottomOpen: true }) },
+  { id: "jobs", group: "Simulate", label: "Job queue: what is running and waiting, with progress, cancel and each run's log", short: "Jobs", icon: "table", hint: "Every simulation and spec run: running, waiting and finished, with Cancel and the simulator log", keys: "Ctrl+Alt+J", match: (e) => (e.ctrlKey || e.metaKey) && e.altKey && !e.shiftKey && e.key.toLowerCase() === "j", run: () => toggleDock("jobs") },
+  { id: "run-history", group: "Simulate", label: "Run history: overlay an earlier run, compare spec tables, pin and name runs", short: "Runs", icon: "waves", hint: "Earlier simulations and spec tables of this schematic: overlay one on the waveforms or see what a change did to the specs", keys: "Ctrl+Shift+H", match: ctrl("h", true), run: () => useApp.setState({ modal: "runs" }) },
   { id: "specs-add", group: "Simulate", label: "Add a measurement to the specs", short: "Add Measurement", icon: "plus", run: () => { useApp.setState({ bottomTab: "specs", bottomOpen: true }); useSpecs.setState({ editing: "new" }); } },
   { id: "gmid", group: "Simulate", label: "gm/ID transistor sizing assistant", short: "gm/ID", icon: "opPoint", hint: "Size MOSFET width from target gm/ID, drain current or transconductance", run: () => useApp.setState({ modal: "gmid" }) },
   { id: "verification", group: "Simulate", label: "Analog verification: optimizer, sensitivity/noise tornado & SOA lint", short: "Optimize / Lint", icon: "checks", hint: "Automated circuit sizing optimizer, sensitivity tornado, per-device noise and SOA/EM analog linter", run: () => useApp.setState({ modal: "verification" }) },
@@ -371,6 +379,8 @@ export const commands: Command[] = [
   { id: "import-subckt", group: "File", label: "Import SPICE .subckt library", short: "Import .subckt", icon: "block", hint: "Import standard cells, third-party models or PEX subcircuits", run: () => useApp.setState({ modal: "import-subckt" }) },
   { id: "export-png", group: "File", label: "Export waveforms as PNG image", short: "Plot PNG", icon: "image", run: () => exportWaves("png") },
   { id: "export-csv", group: "File", label: "Export waveforms as CSV data", short: "Plot CSV", icon: "table", run: () => exportWaves("csv") },
+  { id: "review-mode", group: "File", label: "Review AI edits before they apply (on/off)", short: "Review AI", icon: "eye", hint: "On: an AI agent's edits wait as a proposal you accept or reject. Off: they apply at once and Ctrl+Z undoes them", keys: "Ctrl+Alt+R", match: (e) => (e.ctrlKey || e.metaKey) && e.altKey && !e.shiftKey && e.key.toLowerCase() === "r", run: () => review.set(!useCollab.getState().review) },
+  { id: "proposals", group: "File", label: "AI proposals waiting for review", short: "Proposals", icon: "compare", hint: "What AI agents propose to change, to accept, reject or open in Compare", keys: "Ctrl+Alt+P", match: (e) => (e.ctrlKey || e.metaKey) && e.altKey && !e.shiftKey && e.key.toLowerCase() === "p", run: () => (useCollab.getState().proposal && useDock.getState().tab === "proposals" ? reviewProposal() : toggleDock("proposals")) },
   { id: "agent", group: "File", label: "Connect AI Agent (MCP)", short: "AI Agent", icon: "people", hint: "Let an AI agent work on this design through MCP, live in your session or on the project folder, or copy a context brief for it", run: () => useApp.setState({ modal: "agent" }) },
   { id: "share", group: "File", label: "Share: edit together live", short: "Share", icon: "share", hint: "Invite others to edit this project with you, live", run: () => useApp.setState({ modal: "share" }) },
   { id: "home", group: "File", label: "Home: start page", short: "Home", icon: "home", hint: "Recent projects, new project, starter circuits", run: () => actions.showBackstage("start") },
@@ -388,6 +398,10 @@ export const commands: Command[] = [
   { id: "lay-m1", group: "Layout", label: "Route on metal 1", short: "Metal 1", icon: "layers", keys: "1", run: () => inLayout(() => layoutActions.setActiveLayer("MET1")) },
   { id: "lay-m2", group: "Layout", label: "Route on metal 2", short: "Metal 2", icon: "layers", keys: "2", run: () => inLayout(() => layoutActions.setActiveLayer("MET2")) },
   { id: "lay-m3", group: "Layout", label: "Route on metal 3", short: "Metal 3", icon: "layers", keys: "3", run: () => inLayout(() => layoutActions.setActiveLayer("MET3")) },
+  { id: "lay-place-cell", group: "Layout", label: "Place another cell's layout here (sub-cell)", short: "Place Cell", icon: "block", keys: "I", hint: "Put a cell of this project in this layout as a placed cell; DRC, LVS and PEX see through it", run: () => inLayout(() => layoutActions.setPlaceOpen(true)) },
+  { id: "lay-descend", group: "Layout", label: "Descend into the selected placed cell", short: "Descend", icon: "down", keys: "X", hint: "Open the placed cell's layout to edit it; Return brings the edits back to every placement", run: () => inLayout(() => layoutActions.descend()) },
+  { id: "lay-return", group: "Layout", label: "Return to the cell above (layout hierarchy)", short: "Return", icon: "up", keys: "Shift+X", run: () => inLayout(() => layoutActions.returnUp()) },
+  { id: "lay-update-placed", group: "Layout", label: "Update placed cells to their current layouts", short: "Update Placed", icon: "restore", hint: "Put each placed cell's own layout, as edited on its own, into this layout", run: () => inLayout(() => layoutActions.updatePlaced()) },
   { id: "lay-rotate", group: "Layout", label: "Rotate the selected instance 90°", short: "Rotate", icon: "rotate", keys: "T", run: () => inLayout(() => layoutActions.rotateInstance()) },
   { id: "lay-flip", group: "Layout", label: "Flip the selected instance", short: "Flip", icon: "mirror", keys: "F", run: () => inLayout(() => layoutActions.flipInstance(undefined, "x")) },
   { id: "lay-rect", group: "Layout", label: "Draw a rectangle on the active layer", short: "Rectangle", icon: "rect", keys: "B", hint: "Drag a box; on a cut layer it is filled with exact-size cuts at the minimum spacing", run: () => inLayout(() => layoutActions.setTool("rect")) },
@@ -411,16 +425,26 @@ export const commands: Command[] = [
   { id: "lay-ratsnest", group: "Layout", label: "Show unrouted connections (ratsnest)", short: "Ratsnest", icon: "ratsnest", run: () => inLayout(() => layoutActions.setShowRatsnest(!useLayout.getState().showRatsnest)) },
   { id: "lay-clear-rulers", group: "Layout", label: "Clear measurement rulers", short: "Clear Rulers", icon: "trash", run: () => inLayout(() => layoutActions.clearRulers()) },
   { id: "lay-drc", group: "Layout", label: "Run design rule check (DRC)", short: "Run DRC", icon: "drc", run: () => inLayout(() => (layoutActions.runDrcNow(), layoutActions.openDrawer("drc"))) },
-  { id: "lay-signoff", group: "Layout", label: "Run every sign-off check with the PDK's own decks (Magic, KLayout, Netgen)", short: "Sign-off", icon: "drc", run: () => inLayout(() => void layoutActions.runSignoff("all")) },
+  { id: "lay-signoff", group: "Layout", label: "Run the sign-off checks (DRC, LVS, antenna) with the PDK's own decks (Magic, KLayout, Netgen); density runs from the Density panel on the filled die", short: "Sign-off", icon: "drc", run: () => inLayout(() => void layoutActions.runSignoff("all")) },
   { id: "lay-signoff-drc", group: "Layout", label: "Sign-off DRC: the foundry rule decks in Magic and KLayout", short: "Foundry DRC", icon: "drc", run: () => inLayout(() => void layoutActions.runSignoff("drc")) },
-  { id: "lay-signoff-lvs", group: "Layout", label: "Sign-off LVS: extract with Magic, compare with Netgen", short: "Foundry LVS", icon: "compare", run: () => inLayout(() => void layoutActions.runSignoff("lvs-netgen")) },
+  { id: "lay-signoff-lvs", group: "Layout", label: "Sign-off LVS: the PDK's LVS deck (Magic and Netgen, or KLayout)", short: "Foundry LVS", icon: "compare", run: () => inLayout(() => void layoutActions.runSignoff("lvs")) },
+  { id: "lay-density", group: "Layout", label: "Layer density against the PDK's limits, dummy fill, antenna and density decks", short: "Density", icon: "density", run: () => inLayout(() => layoutActions.openDrawer("finish")) },
+  { id: "lay-padring", group: "Layout", label: "Pad ring and seal ring around this cell (chip finishing)", short: "Pad Ring", icon: "chip", hint: "Put the foundry's I/O pads, corners, fillers and the seal ring around the core, wire the core's pins to the pads; Remove takes them away", run: () => inLayout(() => layoutActions.setPadRingOpen(true)) },
+  { id: "lay-padring-remove", group: "Layout", label: "Remove the pad ring and seal ring (the core is the layout again)", short: "Remove Ring", icon: "trash", run: () => inLayout(() => layoutActions.removePadRing()) },
+  { id: "lay-fill", group: "Layout", label: "Add dummy fill until every layer meets its density limits", short: "Fill", icon: "fill", hint: "Squares on the foundry's fill layers, kept clear of the drawn shapes; LVS and extraction ignore them. Undo removes them", run: () => inLayout(() => layoutActions.addFill(useLayout.getState().dieUm || undefined)) },
+  { id: "lay-unfill", group: "Layout", label: "Remove the dummy fill", short: "Remove Fill", icon: "unfill", run: () => inLayout(() => layoutActions.removeFill()) },
+  { id: "lay-signoff-finish", group: "Layout", label: "Antenna and density with the PDK's own decks (KLayout or Magic)", short: "Antenna & Density", icon: "antenna", run: () => inLayout(() => void layoutActions.runSignoff("finish")) },
   { id: "lay-lvs", group: "Layout", label: "Run layout versus schematic (LVS)", short: "Run LVS", icon: "compare", run: () => inLayout(() => (layoutActions.runLvsNow(), layoutActions.openDrawer("lvs"))) },
   { id: "lay-pex", group: "Layout", label: "Extract parasitics to an \u201cextracted\u201d view", short: "Extract PEX", icon: "pex", run: () => inLayout(() => (layoutActions.extractPexToCellView(), layoutActions.openDrawer("pex"))) },
   { id: "lay-pex-import", group: "Layout", label: "Import a PEX SPICE netlist", short: "Import PEX", icon: "netlist", run: () => inLayout(() => (void layoutActions.importPexSpice(), layoutActions.openDrawer("pex"))) },
   { id: "lay-pre", group: "Layout", label: "Capture pre-layout measurements", short: "Pre-layout", icon: "table", run: () => inLayout(() => (layoutActions.captureMetrics("pre"), layoutActions.openDrawer("pex"))) },
   { id: "lay-post", group: "Layout", label: "Capture post-layout measurements", short: "Post-layout", icon: "table", run: () => inLayout(() => (layoutActions.captureMetrics("post"), layoutActions.openDrawer("pex"))) },
+  { id: "lay-post-specs", group: "Layout", label: "Run the specs with the layout's parasitics (back-annotated)", short: "Specs with parasitics", icon: "play", run: () => inLayout(() => (layoutActions.openDrawer("pex"), void layoutActions.runSpecsPostLayout())) },
+  { id: "lay-rank-nets", group: "Layout", label: "Rank nets by how much their parasitics move the specs", short: "Rank nets", icon: "table", run: () => inLayout(() => (layoutActions.openDrawer("pex"), void layoutActions.rankPexNets())) },
   { id: "lay-panel", group: "Layout", label: "Show or hide the checks panel", short: "Checks Panel", icon: "panelBottom", run: () => inLayout(() => layoutActions.toggleDrawer()) },
   { id: "lay-gds", group: "Layout", label: "Export the layout as GDSII", short: "GDSII", icon: "export", run: () => inLayout(() => void layoutActions.downloadGds()) },
+  { id: "lay-import-gds", group: "Layout", label: "Import a GDSII or OASIS file as this cell's layout", short: "Import GDS", icon: "folderOpen", keys: "Ctrl+Shift+G", hint: "Read a cell's shapes on the PDK's layers into the editor, with the layers it cannot map and the DRC result", match: ctrl("g", true), run: () => inLayout(() => pickGdsFile()) },
+  { id: "lay-oasis", group: "Layout", label: "Export the layout as OASIS", short: "OASIS", icon: "export", run: () => inLayout(() => void layoutActions.downloadOasis()) },
   { id: "lay-split", group: "Layout", label: "Split view: schematic and layout side by side", short: "Split View", icon: "split", run: () => (toggleSplitLayout(true), actions.setWorkspace("schematic")) },
   { id: "to-schematic", group: "View", label: "Back to the schematic", short: "Schematic", icon: "schematic", run: () => actions.setWorkspace("schematic") },
 
@@ -452,7 +476,7 @@ export async function openProjectDialog() {
 }
 
 /** Keys that work in the layout workspace too (the rest belong to the schematic editor). */
-const LAYOUT_GLOBAL_KEYS = new Set(["commands", "save", "shortcuts", "new-project", "open-project", "preferences", "simulate"]);
+const LAYOUT_GLOBAL_KEYS = new Set(["commands", "save", "shortcuts", "new-project", "open-project", "preferences", "simulate", "lay-import-gds", "escape"]);
 
 export function installShortcuts(): () => void {
   const onKey = (e: KeyboardEvent) => {
@@ -466,6 +490,7 @@ export function installShortcuts(): () => void {
     for (const cmd of commands) {
       if (!cmd.match?.(e)) continue;
       if (inLayout && !LAYOUT_GLOBAL_KEYS.has(cmd.id)) continue;
+      if (inLayout && cmd.id === "escape" && !s.modal) continue;
       // While typing, only Escape and Ctrl-combos that are not text editing keys apply.
       if (typing && !(cmd.id === "escape" || cmd.id === "simulate" || cmd.id === "commands" || cmd.id === "save")) return;
       if (s.modal && cmd.id !== "escape") return;

@@ -13,12 +13,15 @@ import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
 import type { Pdk, PdkDevice } from "../core/pdk.ts";
 import { buildTapeoutBundle, crc32, packZip, resolveShuttle, sha256Hex, unpackZip } from "../core/tapeout.ts";
 import {
+  checkTouchstonePassivity,
   evalRationalFit,
   fitRational,
   formatTouchstone,
+  maxSingularValue,
   parseTouchstone,
   rfResultToTouchstone,
   summarizeRf,
+  synthesizeTouchstoneSubckt,
   touchstoneToRfResult,
   touchstoneToSpiceSubckt,
   type RfResult,
@@ -182,6 +185,66 @@ test("rational fit and touchstoneToSpiceSubckt synthesize a valid ngspice subcir
   for (const l of body) assert.match(l, /^[VRBGC]\S* /, l);
 });
 
+test("resonant complex-conjugate pole fit and Touchstone passivity verification/clamping", () => {
+  // High-Q resonant bandpass transfer S21(s) = (2*zeta*wn*s) / (s^2 + 2*zeta*wn*s + wn^2), f0 = 2 GHz, Q = 10 (zeta = 0.05).
+  const f0 = 2e9;
+  const wn = 2 * Math.PI * f0;
+  const zeta = 0.05;
+  const freq = Array.from({ length: 41 }, (_, k) => 0.5e9 + (k * 3e9) / 40);
+  const bp = (f: number) => {
+    const w = 2 * Math.PI * f;
+    const dr = wn * wn - w * w;
+    const di = 2 * zeta * wn * w;
+    const d2 = dr * dr + di * di;
+    // (j * 2*zeta*wn*w) * (dr - j*di) / d2 = (2*zeta*wn*w*di + j*2*zeta*wn*w*dr) / d2
+    return { re: (2 * zeta * wn * w * di) / d2, im: (2 * zeta * wn * w * dr) / d2 };
+  };
+  const fit = fitRational(freq, freq.map(bp));
+  assert.ok((fit.complexPoles?.length ?? 0) >= 1, "resonant data uses complex-conjugate pole pairs");
+  assert.ok(fit.maxError < 0.02, `resonant fit maxError ${fit.maxError}`);
+  const atRes = evalRationalFit(fit, f0);
+  assert.ok(Math.abs(atRes.re - 1) < 0.02 && Math.abs(atRes.im) < 0.02);
+
+  // Build passive resonant 2-port (S21=S12=bp, S11=S22=0 -> ||S||_2 <= 1) and synthesize SPICE subckt.
+  const passiveTs = {
+    version: "1.1" as const,
+    ports: 2,
+    parameter: "S" as const,
+    z0: 50,
+    freq,
+    matrix: freq.map((f) => {
+      const s21 = bp(f);
+      return [
+        [{ re: 0, im: 0 }, s21],
+        [s21, { re: 0, im: 0 }],
+      ];
+    }),
+    comments: [],
+  };
+  assert.equal(checkTouchstonePassivity(passiveTs).passive, true);
+  const synth = synthesizeTouchstoneSubckt(passiveTs, "res_bpf");
+  assert.equal(synth.passive, true);
+  assert.ok(synth.maxSigma <= 1 + 1e-4);
+  const body = synth.subckt.split("\n").filter((l) => l && !l.startsWith("*") && !l.startsWith("."));
+  for (const l of body) assert.match(l, /^[VRBGC]\S* /, l);
+
+  // Active non-passive 2-port (|S21| = 2.0 > 1): reported as passive: false with warning.
+  const activeTs = {
+    ...passiveTs,
+    freq: [1e9, 2e9, 3e9],
+    matrix: [1e9, 2e9, 3e9].map(() => [
+      [{ re: 0, im: 0 }, { re: 0.05, im: 0 }],
+      [{ re: 2.0, im: 0 }, { re: 0, im: 0 }],
+    ]),
+  };
+  assert.ok(maxSingularValue(activeTs.matrix[0]) > 1.99);
+  const activeCheck = checkTouchstonePassivity(activeTs);
+  assert.equal(activeCheck.passive, false);
+  const activeSynth = synthesizeTouchstoneSubckt(activeTs, "lna_active");
+  assert.equal(activeSynth.passive, false);
+  assert.ok(activeSynth.warnings.some((w) => /non-passive/i.test(w)));
+});
+
 // ---------- LEF ----------
 
 const pin = (d: PdkDevice, role: string) => d.pins.find((p) => p.role === role)!.name;
@@ -327,10 +390,11 @@ function bundleLayout(pdk: Pdk): { circuit: Circuit; layout: LayoutCell } {
   return { circuit, layout };
 }
 
-test("resolveShuttle accepts template ids and the tiny-tapeout / chipfoundry aliases", () => {
+test("resolveShuttle accepts template ids, aliases, and PDK shuttle metadata", () => {
   assert.equal(resolveShuttle("tiny-tapeout").id, "tinytapeout");
   assert.equal(resolveShuttle("chipfoundry").id, "caravel");
   assert.equal(resolveShuttle("ihp-mpw").id, "ihp-mpw");
+  for (const pdk of PDKS) assert.ok(resolveShuttle(pdk.id, pdk).id.length > 0, `resolves ${pdk.id}`);
   assert.throws(() => resolveShuttle("nope"), /Unknown shuttle/);
 });
 
@@ -338,8 +402,9 @@ for (const pdk of PDKS) {
   test(`[${pdk.id}] buildTapeoutBundle: GDS, LEF, LIB, SPICE, CACE, RF, datasheet, manifest hashes and precheck`, () => {
     const { circuit, layout } = bundleLayout(pdk);
     const lvs = runLvs(circuit, layout, { pdk });
+    // Caravel's harness supplies the pad ring and seal ring, so the bare core can pass its precheck.
     const res = buildTapeoutBundle({
-      shuttle: "ihp-mpw",
+      shuttle: "caravel",
       pdk,
       layout,
       circuit,
@@ -366,12 +431,20 @@ for (const pdk of PDKS) {
     assert.match(spice, /^\.subckt tt_um_inv in out vdd$/m);
     assert.match(spice, /^\.ends tt_um_inv$/m);
     assert.equal(touchstoneToRfResult(parseTouchstone(d.decode(res.files["rf/tt_um_inv.s2p"]))).ports, 2);
-    // Precheck: DRC/LVS clean, power present, area fits the IHP slot.
+    // Precheck: DRC/LVS clean, power present, area fits the slot.
     assert.equal(res.precheck.pass, true, res.precheck.summary);
     assert.equal(res.manifest.precheck.pass, true);
+    // On IHP's MPW the designer draws the rings: the same core fails exactly the pad ring and seal ring items.
+    const mpw = buildTapeoutBundle({ shuttle: "ihp-mpw", pdk, layout, circuit, lvs, powerNets: ["vdd", "0"], include: { lef: false, lib: false, docs: false } });
+    assert.equal(mpw.precheck.pass, false);
+    assert.deepEqual(mpw.precheck.items.filter((i) => i.status === "fail").map((i) => i.id).sort(), ["padring", "sealring"], mpw.precheck.summary);
+    assert.equal(mpw.manifest.precheck.pass, false);
     // Manifest hashes and sizes match the files.
-    assert.equal(res.manifest.shuttle.id, "ihp-mpw");
+    assert.equal(res.manifest.shuttle.id, "caravel");
     assert.equal(res.manifest.pdk.id, pdk.id);
+    assert.equal(res.manifest.libertySource, "analytical");
+    assert.match(res.markdownReport, /analytical \(not SPICE-characterized\)/);
+    assert.match(res.htmlDatasheet, /Analytical estimate \(not SPICE-characterized\)/);
     assert.equal(res.manifest.timestamp, "2026-11-29T12:00:00.000Z");
     for (const f of res.manifest.files) {
       assert.equal(f.bytes, res.files[f.path].length, f.path);
@@ -389,7 +462,7 @@ for (const pdk of PDKS) {
     for (const s of ["Precheck", "Pins", "Specifications", "Artifacts", "Rollett K", res.manifest.files.find((f) => f.path === "gds/tt_um_inv.gds")!.sha256]) assert.ok(res.htmlDatasheet.includes(s), s);
     assert.match(res.markdownReport, /^# Tapeout datasheet: tt_um_inv/);
     assert.match(res.markdownReport, /\| Delay \(ns\) \| — \| 0\.05 \| 1 \| 0\.07 \| 2\.1 \| PASS \|/);
-    assert.match(res.zipName, new RegExp(`tt_um_inv_ihp-mpw_${pdk.id}_tapeout\\.zip`));
+    assert.match(res.zipName, new RegExp(`tt_um_inv_caravel_${pdk.id}_tapeout\\.zip`));
   });
 }
 
@@ -405,4 +478,10 @@ test("buildTapeoutBundle honours deselected deliverables and reports Tiny Tapeou
   assert.equal(pins.status, "fail");
   assert.match(pins.detail, /ui_in\[0\]/);
   assert.equal(res.precheck.items.find((i) => i.id === "name")!.status, "pass");
+  // Passing a SPICE-characterized Liberty records libertySource = "spice".
+  const lvs = runLvs(bundleLayout(pdk).circuit, layout, { pdk });
+  const spiceLib = { ...characterizeLibertyAnalytical({ pdk, layout, cellName: "tt_um_inv" }), characterization: "ngspice" as const, comment: "ngspice NLDM" };
+  const withSpiceLib = buildTapeoutBundle({ shuttle: "caravel", pdk, layout, lvs, powerNets: ["vdd", "0"], liberty: spiceLib });
+  assert.equal(withSpiceLib.manifest.libertySource, "spice");
+  assert.equal(withSpiceLib.precheck.pass, true, withSpiceLib.precheck.summary);
 });

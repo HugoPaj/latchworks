@@ -14,8 +14,8 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { launchBrowser, shotsDir, tempDir } from "./e2e-env.ts";
-import { createTemplateCell } from "../src/model/templates.ts";
-import type { Project } from "../src/model/types.ts";
+import { createTemplateCell } from "../../core/model/templates.ts";
+import type { Project } from "../../core/model/types.ts";
 import { loadPdk } from "../../core/pdk-node.ts";
 import { writeProjectDir } from "../../tools/cli.ts";
 

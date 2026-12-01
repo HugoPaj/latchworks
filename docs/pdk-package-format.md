@@ -126,6 +126,10 @@ for; spec runs use `min`, `nominal` and `max` as the low, nominal and high suppl
   `{pin.x}` a net, and anything else is arithmetic over the parameters (`int`, `min`,
   `max`, `floor`, `ceil`, `abs`; no other access). Unit conventions live here too:
   SKY130 takes bare microns, GF180MCU and IHP take `{w}u`.
+- `lvs` (optional) replaces `spice` in the schematic netlist the LVS decks read, when the
+  deck extracts the device in another form than the model takes it (SKY130 diodes come
+  out of Magic as subcircuits with `area` in µm² and `perim` in µm; the GF180MCU
+  resistors are read by its KLayout deck as `R` elements with `W`, `L` and `PAR`).
 - `symbol` (Phase 2) will point at an SVG in `symbols/` with pin anchor points.
 
 #### Kinds of device
@@ -165,8 +169,26 @@ Further fields, all optional except where noted:
 
 - `choices` on a parameter: the models exist only at these values. The side panel shows
   a list instead of a number field, and any other value is refused with the list.
+- `withheld` on a parameter: `{ "values": [...], "reason": "..." }`, values the models exist at
+  that the package does not offer (not in `choices`), and why in a sentence. A part with one
+  simulates: it is a warning in the checks and a `* Warning:` comment in the netlist, saying it
+  cannot be laid out as drawn, why, and the values that can (`withheldValueWarning` in
+  `core/device-offer.ts`). It stays an error for the layout: the generator draws the device as a
+  placeholder with a note, the sign-off coverage note and the tapeout precheck fail on it. The
+  properties panel offers only the other values, and an agent edit to one is refused.
 - `ratings`: transistors give `vgsMax` and `vdsMax`; every other device gives `vMax`, the
   highest voltage between any two of its pins. The over-voltage check uses the largest.
+- `mismatch` (optional, transistors): `{ "avt": <mV·µm>, "measured": "<how>" }`, the
+  Pelgrom threshold-mismatch coefficient measured from the package's own mismatch models.
+  Do not type it in: `node tools/measure-avt.ts <id> --write` (run by `npm run setup`)
+  writes it. It runs a Monte Carlo of 1000 diode-connected copies at 100 nA·W/L and three
+  sizes (about 1, 4 and 16 µm²), takes σ(Vgs) across the copies of one run (a global process
+  draw moves them all together, so it drops out) and keeps σ·√(W·L) when it scales as
+  Pelgrom says (within a factor 1.5 across the sizes); a device whose models carry no
+  mismatch, or do not scale, gets none. The mismatch contribution analysis (Verify →
+  Sensitivity) uses it and says it was measured; without it, it estimates about 1 mV·µm per
+  nm of gate oxide and says that instead. `test/mismatch-avt-engine.test.ts` checks the
+  stored values against a run with other random draws.
 - `models`: the model sets (see Simulator setup) a netlist needs when it uses this
   device. Without it, the device must be covered by the corner's own lines.
 - `display`: the text drawn beside the symbol, with `{param}` placeholders. Without it
@@ -317,6 +339,10 @@ declaration.
   replaces the corner's lines altogether (GF180MCU and IHP SG13G2 select their
   statistical model libraries this way). Each run gets `.options seed=<n>`, so a run
   can be reproduced.
+- `mismatch` (optional) turns the device-mismatch models on for the AVt measurement when
+  `monteCarlo` leaves them off: `{ "replace": [[from, to], ...] }`, text substitutions on the
+  whole Monte Carlo netlist, model and device lines alike. IHP SG13G2 uses it to load its
+  `mos_tt_mismatch` sections and set `mm_ok=1` on each transistor.
 
 ### Design-check rules
 
@@ -408,15 +434,28 @@ All lengths are in nanometres and areas in nm².
 | `rules.enclosure` | `outer` must surround `inner` by `value`. `ends` is a larger value needed on two opposite sides. `where` limits the rule to cuts that land on that layer; `only` limits it to PMOS diffusion (`"pmos"`) or to ties (`"tap"`). `note` is the sentence the violation shows, so write it for a person and include the foundry's rule name. |
 | `rules.tapDistance` | Latch-up: how far (`value`, nm) any point of transistor diffusion may be from a tie. `tie` is `"well"` (P-diffusion to an N-well tie in the same well) or `"substrate"` (N-diffusion to a substrate tie). `devices` limits a rule to those device ids (thick-oxide transistors often have a shorter limit); the rule without `devices` covers the rest. The generator places ties along long devices to meet it and the built-in DRC checks it. `note` names the foundry rule. |
 | `derived` | Mask layers the foundry wants but nobody draws: `grow` nm around every `from` shape (only those over `over`), merging shapes closer than `merge`. |
-| `devices.<id>.layers` | Extra mask layers for one device (threshold implants, thick-oxide markers), `grow` nm around its transistor diffusion, or around the whole device with `"around": "cell"`. |
+| `devices.<id>.layers` | Extra mask layers for one device (threshold implants, thick-oxide markers, resistor and diode markers), `grow` nm around its transistor diffusion (one box per junction for a diode), around the whole device with `"around": "cell"`, around each resistor body with `"around": "body"`, around each body with its contacted heads with `"around": "unit"`, or around each contacted head but not into the body with `"around": "heads"` (a high-resistance poly's implant, which stops where the body begins). With `"body"`, `across` nm replaces `grow` across the resistor's width only (a salicide block that overhangs the poly while its ends stay on the body's ends). `grow` may be negative. |
+| `devices.<id>.junction` | Draws a diode as one junction plus a tie: `terminal` (`anode` or `cathode`) is the junction diffusion, `other` (`substrate` or `well`) where the other terminal is tied. Without it a diode is a placeholder. |
+| `devices.<id>.mim` | Draws a MIM capacitor as the foundry's device: the `MIM` layer (the top-plate mask) over a `bottom` metal plate that reaches past it by `bottomEnclosure`, a grid of `via` cuts (pitch `viaPitch`, else the via's own rules) kept `viaEnclosure` inside the MIM shape, the `top` metal plate over them, and a strap that leaves the bottom plate `clearance` away before it drops to the routing metal. `minSide` is the smallest plate side. Extraction treats a cut inside the MIM shape as reaching the top plate only, and the two highest metals over the MIM shape as the plates. Without it a capacitor is a placeholder. |
+| `devices.<id>.contactGap` | Extra space in nm between a resistor's head contacts and its body, for decks that keep contacts away from a salicide block or resistor marker. |
+| `devices.<id>.tieGap` | The least distance in nm from the device to the diffusion of its tie, when the foundry asks for more than the diffusion rules give: from a resistor's head to its substrate tie (room for a layer around the heads, GF180MCU's `ppolyf_u_1k`), or from a junction diode's diffusion to the tie of its other terminal (SKY130's 11 V `diode_pw2nd_11v0`, whose MV diffusion keeps 0.37 µm from a p+ tap). |
+| `devices.<id>.lvsVariables` | `-rd` variables the KLayout LVS deck needs to compare this device: GF180MCU extracts one value per run of `poly_res` (`1k`, `2k`, `3k`) and of `mim_cap` (`1`, `1.5`, `2`), so `ppolyf_u_2k` carries `{ "poly_res": "2k" }`. They are added to the deck's own variables for a layout that holds the device. A layout whose devices ask for two values of one variable cannot be compared in one run, and the job says so (check them in separate cells). |
 | `devices.<id>.well`, `wellSpacing` | N-well enclosure and well-to-well spacing when this device needs more than the general rule (high-voltage wells). |
+| `devices.<id>.cell` | Places this device as a fixed foundry cell (an entry of `cells`) instead of drawing it: one placement per multiplier, each routed to the cell's pins. |
+| `cells.<id>` | A fixed ("opaque") foundry cell, placed exactly as the foundry drew it: see [Foundry cells](#foundry-cells-cells). |
 | `devices.<id>.signoff` | The generated cell for this device passes the foundry's DRC and LVS decks. Set it only after running them: the app warns about every device in a layout that lacks it. |
+| `devices.<id>.signoffNote` | Why the device is not `signoff`: which deck fails, and on what (or what the generator cannot draw yet). Every device without `signoff` carries one. The app shows it where the device is met: a "not sign-off ready" mark with the reason in the device menu, the properties panel, the sign-off coverage note and the tapeout precheck; the MCP server's `get_pdk_devices` gives `signoff: { ready, note }` (`deviceSignoff` in `core/device-offer.ts`). |
+| `devices.<id>.foundryFindings` | For a device laid out as a foundry cell: findings a deck reports inside each placement of that cell, by check (`{ "drc-magic": { "count": 4, "rules": ["LU.d, LU.d1"] } }`; each rule as `readSignoffRun` names it: Magic's code in parentheses, or its message when it has none), the foundry's own as delivered. Such a device may be `signoff` when nothing is flagged outside the cell. A run then passes when every finding lies inside a foundry cell and each placement holds exactly what the package records (the count and, when given, the same set of rules); the report says how many are the foundry's. More, fewer, another rule, or findings inside a cell that records none fail, with expected against found and what to do (reinstall with `npm run setup <pdk>`, or record the new findings after reviewing them). Its note (generated, shown with the device) says the count, and the engine tests require exactly that per placement. |
+| `density.<layer>` | Density limits for one layout layer over the whole chip: `min` and `max` (0..1), checked in `window` × `window` nm squares stepped by `step` (default half a window; a chip smaller than a window is one window), with the foundry's `rule` name. `fill` describes its dummy fill: squares of `size` (`height` for a stripe), `spacing` apart, `keepout` from drawn shapes of the layer and `keepoutLayers` from drawn shapes of others, `edge` from the chip edge, on the foundry's fill layer (`name`, `gds`). `over` puts each square on the fill of another layer (poly fill on active fill), `overhang` past it; without `height` it covers that shape whole. |
 | `parasitics.layers` | Per layout layer: `sheetRes` (Ω/sq), `areaCap` (aF/µm²), `fringeCap` (aF/µm of edge), `couplingCap` (aF/µm to a neighbour at minimum spacing); cut layers give `cutRes` (Ω per cut). |
 | `parasitics.junctionCap` | Junction capacitance of drawn diffusion the device model does not count (aF/µm²). |
 | `parasitics.source` | Where the numbers come from; written into every extracted netlist. |
 | `signoff.magic` | Magic's start-up file, the environment it needs and the DRC `style`. Used for DRC and to extract the netlist for LVS. |
 | `signoff.klayout` | The KLayout DRC deck and its `-rd` variables. `{gds}`, `{report}`, `{cell}` and `{tech}` are filled in. |
 | `signoff.netgen` | Netgen's setup file. LVS needs both `magic` and `netgen`. |
+| `signoff.magicAntenna` | Runs Magic's `antennacheck` with the `magic` start-up file (`{}` is enough); the deck's antenna rules come from the tech file. |
+| `signoff.klayoutAntenna`, `signoff.klayoutDensity` | KLayout antenna and density decks with their `-rd` variables (as `klayout`). They may be the main DRC deck with other switches (GF180MCU's `gf180mcu.drc` with `antenna` or `density`) or decks of their own (IHP's `rule_decks/antenna.drc` and `density.drc`). |
+| `signoff.klayoutLvs` | A KLayout LVS deck and its `-rd` variables (`{gds}`, `{report}`, `{cell}`, `{schematic}`, `{netlist}` and `{tech}` are filled in). `elements` names the SPICE element the deck's reader expects per device kind in place of the simulation netlist's subcircuit call (`{ "nmos": "M", "pmos": "M" }`). Ideal R, C and L get a model name of their own (`ideal_r`, ...) and behavioural parts become stand-ins the layout cannot match, so the deck reads every schematic and never reports a false match. |
 
 Paths under `signoff` are relative to the package's installed `tech` folder, which a
 `sources` entry with `"dest": "tech"` (or `tech/...`) fills. `{tech}` stands for that
@@ -424,15 +463,215 @@ folder. The programs themselves are not bundled: Latchworks runs `magic`, `klayo
 `netgen` from the PATH (or from `LATCHWORKS_MAGIC`, `LATCHWORKS_KLAYOUT`,
 `LATCHWORKS_NETGEN`) and says what to install when one is missing.
 
-A check is offered when its deck is declared: Magic DRC, KLayout DRC, and LVS (Magic
-extraction compared by Netgen). They run from the layout workspace (**Verify → Sign-off**),
+A check is offered when its deck is declared: Magic DRC, KLayout DRC, LVS with Magic
+extraction compared by Netgen, and LVS with a KLayout deck (GF180MCU's `gf180mcu.lvs`,
+which has no Magic or Netgen setup, and IHP SG13G2's `sg13g2.lvs`, run with
+`disable_tap_extraction=true` so ties need no schematic device, as with Netgen). On GF180MCU
+and IHP SG13G2, DRC and LVS can both run with KLayout alone. GF180MCU's DRC and LVS decks run with
+`run_mode=deep`: in flat mode its DRC deck (with KLayout 0.30) stops with "not an original
+layer used in netlist extraction" on any DNWELL, the foundry's own bipolars included, and its
+LVS deck takes the labels inside the bipolar cells as names of the parent's nets. Its LVS
+schematic writes a bipolar with `m=N` as N parallel copies (`elements` maps `npn` and `pnp` to
+`Q`), which the deck combines like the N placed cells. They run from the layout workspace (**Verify → Sign-off**),
 from `node tools/cli.ts signoff <projectDir>`, and from the MCP tool
 `generate_and_verify_layout` with `signoff: true`. A deck that stops early is reported as
 stopped, never as clean.
 
+Antenna and density checks are offered the same way when `magicAntenna`, `klayoutAntenna` or
+`klayoutDensity` is declared (**Verify → Chip finishing**, `signoff --check antenna-klayout`).
+Density limits belong to the whole chip, so the density deck runs from the Density panel
+(or `signoff --check density-klayout`, `--die <µm>`, `--fill`) and not with the other checks.
+The built-in estimate (`core/density.ts`) checks every `density` layer as you edit, and Fill
+(`core/fill.ts`, **Verify → Fill**, `node tools/cli.ts density --fill`, MCP `add_fill`)
+adds the dummy fill. Fill shapes have no net: extraction, LVS and PEX ignore them, the
+built-in DRC checks their widths and spacings like any shape, and the GDS has them on the
+fill layer. `test/signoff-engine.test.ts` fills a 120 µm die on every package with fill and
+runs every deck on it.
+
 To prove a new device, lay it out alone and with its neighbours, run every deck, and only
 then set `signoff: true`. `test/signoff-engine.test.ts` runs the decks on every package
 when the programs are installed.
+
+#### Foundry cells (`cells`)
+
+Some devices are only correct as the foundry drew them: the bipolars of SKY130 and GF180MCU,
+and the I/O pads and seal rings of every open PDK. A package declares each such cell once and
+a device points at it with `devices.<id>.cell`:
+
+```json
+"cells": {
+  "npn_05v5_W1p00L1p00": {
+    "label": "NPN 1 x 1 um (sky130_fd_pr__rf_npn_05v5_W1p00L1p00)",
+    "file": "cells/sky130_fd_pr_bjt.gds",
+    "structure": "sky130_fd_pr__rf_npn_05v5_W1p00L1p00",
+    "device": "npn_05v5_W1p00L1p00",
+    "bbox": [0, 0, 8620, 8620],
+    "pins": [
+      { "name": "e", "layer": "MET2", "box": [3805, 3805, 4815, 4815] },
+      { "name": "b", "layer": "MET2", "box": [3240, 5670, 3560, 5960] },
+      { "name": "c", "layer": "MET2", "box": [5140, 7680, 5460, 7970] }
+    ],
+    "keepout": { "NWELL": 4500, "DIFF": 400, "MET1": 170, "MET2": 140, "VIA1": { "clearance": 190, "box": [3805, 3805, 4815, 4815] } }
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `file` | The GDS file under the installed `tech` folder (`cells/...`). It must use a 1 nm database unit. A `sources` entry installs it; `subset` cuts a large library down to the cells the package places. |
+| `structure` | The structure (cell) name in that file. Everything it places comes with it. |
+| `label` | What the editor and the warnings call it. |
+| `device` | The package device it is. Extraction reports a placement as that device, so LVS compares it by device id (an `npn` of one size never matches another size). |
+| `bbox` | Its outline in its own coordinates (nm). |
+| `upright` | Optional: why the cell may not be turned a quarter (a deck reads it by orientation: IHP's KLayout LVS measures an HBT's emitter length along the cell's vertical axis). A quarter turn of a placement is refused with this reason; a half turn (mirrored both ways) and mirrors are allowed. The properties panel (schematic and layout) and the MCP `get_pdk_devices` list say so before a turn is tried (`deviceOrientationNote` in `core/device-offer.ts`). |
+| `params` | The device parameters the structure was drawn with (`{ "nx": 1, "le": 1 }` for IHP's `npn13G2L`). They are the only values the app offers for those parameters (read-only when there is one; `paramChoices`), and an agent edit with another value is refused with the valid ones. An instance whose parameters differ (a saved project) cannot be this cell: the check warns how to fix it, it still simulates, and the generator draws a placeholder for it, marks it unproven (so the sign-off coverage and the tapeout precheck name it) and adds a note that says to set the parameter to the cell's value (the multiplier gives more copies) or to replace it with the foundry's own cell before tapeout. The built-in LVS compares a foundry device by id only. |
+| `pins` | Pieces of its metal on a layout layer, by device pin name. The generator routes to these and the extractor connects the parent's nets there. `"substrate": true` marks a pin that is the substrate (a vertical PNP's collector): it is joined to the substrate, so tying it to any other net is an LVS short. |
+| `keepout` | Per layout layer, how far (nm) everything of ours keeps away from the cell: a number grows the `bbox`, `{ "clearance", "box" }` grows a smaller region (the emitter, say, on the via layers the router may use around it). |
+
+What each part of Latchworks does with it:
+
+- **Layout generator**: places the cell (a `LayoutRef` with `device` set to the schematic
+  instance), climbs from each pin to the first metal above every keep-out metal with cuts
+  that stay on the pin, and routes there. A substrate or bulk pin that the cell does not have
+  gets a substrate tie beside it.
+- **Built-in DRC**: does not check the inside of the cell (the foundry did). It checks that
+  nothing of ours, and no pin of another foundry cell, enters the keep-out, except a via landing
+  that stays on one of the cell's own pins.
+- **Extraction and built-in LVS**: the cell is a black box: one device of the declared id with
+  its pins on the nets that reach them (`flattenLayout(...).opaque`).
+- **Netgen LVS**: Magic reads the flattened GDS and renames each placed foundry structure to
+  `<structure>_foundry` before it extracts, so a structure that has the name of the model it
+  holds (IHP's `pnpMPA`) stays a subcircuit of its own and Netgen still sees the device inside.
+- **GDS and OASIS export**: the library cell that stands for it (outline, pins, keep-out) is not
+  written. The foundry's structure is copied from the installed file record for record (GDS)
+  and placed by an SREF, also in the flattened GDS the sign-off decks get, so the decks see the
+  foundry's own geometry. OASIS writes the same structures from their parsed shapes (boxes, polygons, paths, texts and placements; GDS properties are not carried). A
+  missing file stops the export and says to run `npm run setup <pdk>`.
+- **Layout editor**: draws the outline shaded with the cell's label and its pins; select,
+  move, turn and mirror the instance as any device; Descend (X) opens the foundry's geometry
+  read-only and Return (Shift+X) comes back.
+
+Prove a cell like any device: lay it out alone and beside others, run every deck, then set
+`signoff: true` on the device. The files are fetched only by `npm run setup`; the desktop app
+carries them in its bundled `pdk-data/<id>/tech/cells`, and the app reads them from its own
+backend, so nothing about a design leaves the computer.
+
+#### Pad ring and seal ring (`padRing`, `sealRing`, `chipNotes`)
+
+A package that declares its foundry's I/O library as `cells` can describe how they make a ring,
+and its seal ring as rules; `core/pad-ring.ts` then puts them around a core (Layout, **Verify →
+Pad Ring**, `node tools/cli.ts padring`, MCP `pad_ring`). IHP SG13G2 declares both:
+
+```json
+"padRing": {
+  "library": "sg13g2_io", "depth": 180000, "site": 1000, "edge": 125000,
+  "corner": "io_corner", "fillers": ["io_fill1", "io_fill2", "io_fill5", "io_fill10", "io_fill20"],
+  "kinds": {
+    "analog": { "cell": "io_analog", "label": "Analog", "role": "signal", "ports": ["pad", "padres", "vdd", "vss", "iovdd", "iovss"], "bond": "pad", "core": ["pad"] },
+    "vdd": { "cell": "io_vdd", "label": "Core supply (vdd)", "role": "core-supply", "ports": ["vdd", "vss", "iovdd", "iovss"], "bond": "vdd", "tie": "vdd" }
+  },
+  "rails": { "vdd": { "role": "core-supply" }, "vss": { "role": "core-ground" }, "iovdd": { "role": "io-supply", "net": "iovdd" }, "iovss": { "role": "io-ground", "net": "iovss" } },
+  "required": ["vdd", "vss", "iovdd", "iovss"],
+  "netlist": "cells/cdl/sg13g2_io.cdl", "substrate": "sub!", "lvsVariables": { "disable_tap_extraction": "false" },
+  "bondpad": { "width": 70000, "height": 77000, "x": 5000, "y": -77000, "pin": "pad", "label": [134, 25], "conductor": "TOPMETAL2",
+               "layers": [{ "gds": [134, 0] }, { "gds": [41, 0], "box": [0, 0, 70000, 70000] }, { "gds": [9, 0], "box": [0, 0, 70000, 70000], "grow": -2100 }] },
+  "route": { "horizontal": "MET4", "vertical": "MET5", "width": 500, "spacing": 600, "margin": 10000 }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `library`, `label` | The I/O library's name, for messages and the netlist. |
+| `depth` | Every ring cell's height from its bond edge to its core edge; the corner is `depth` square. Each ring cell is declared under `cells` as drawn for the south side (bond edge at y = 0, core edge at y = `depth`); the generator turns it for the other sides. |
+| `site` | Ring cells start on multiples of it; the die is sized so every side is a multiple, and `fillers` (any widths, widest used first) close every gap by abutment. |
+| `edge` | Distance from the die edge to the ring's bond edge, which holds the bond pads and the seal ring. |
+| `kinds` | The pads offered: `cell` (a key of `cells`), `role` (`signal`, `core-supply`, `core-ground`, `io-supply`, `io-ground`), `ports` (the subcircuit's pins in netlist order), `bond` (the pin on the bond pad: the chip's terminal), `core` (the core-side pins the core's nets reach, the pad's own net first) and `tie` (the rail pin a supply pad ties the core's supply to). |
+| `rails` | The rails every ring cell carries and joins by abutment: the core's supply and ground, and the ring's own I/O supplies (with the chip's net name). |
+| `required` | Kinds a ring needs at least one of; the generator refuses a plan without them and says which to add. |
+| `netlist` | The foundry's CDL of the pad cells (below the installed `tech` folder). For LVS, every pad, corner and filler becomes an instance of its subcircuit, and the subcircuits it calls are written into the schematic netlist the decks compare. Missing, it stops the check and says to run `npm run setup`. |
+| `substrate` | The CDL's substrate net (`sub!`): made a port of every subcircuit that uses it and tied to the core's ground. |
+| `lvsVariables` | KLayout LVS `-rd` variables used instead of the package's own for a chip with a pad ring (IHP's pads need tap extraction). |
+| `bondpad` | The bond pad drawn on each pad's bond edge from the package's rules (the foundry's library has none in its cells): a `width` × `height` rectangle at `x`, `y` in the pad cell's coordinates, on every `layers` entry (`box` draws a smaller part, `grow` shrinks or grows it), landing on the pad's `pin`; `label` is the text layer of the chip's terminal and `conductor` the layout layer it is. |
+| `route` | The wiring from pad to core: wires along x on `horizontal`, along y on `vertical`, at `width` and `spacing`, with tracks starting `margin` outside the core. Nothing of the ring is drawn above the core except the last piece into each pin, which enters from outside the core on the pin's own layer. A pin that no straight run on its own layer can reach from the core's edge is refused with what to change. |
+
+`sealRing` describes the seal ring as the foundry's own generator draws it (IHP's
+`sealring_code.py`): bands `width` wide along the four die edges, the corners turned in a
+staircase of `steps` square steps, `edge` from the die edge to the passivation band
+(`passivation`), `metalGap` to one band on every `metals` layer, a line of every `cuts`
+layer `cutInset` inside it, and `boundary` over the whole die. It is a drawn cell
+(`LayoutFoundry.drawn`): written into the GDS as polygons, a black box with a keep-out to the
+built-in checks.
+
+`chipNotes.padRing` and `chipNotes.sealRing` replace the generic message a package without a
+pad library or seal ring rules gives (what to do instead).
+
+#### Ring cells as closed boxes for Netgen LVS (`lvsBlackBox`)
+
+```json
+"lvsBlackBox": { "lef": "cells/lef/sg13g2_io.lef", "cells": ["io_corner", "io_fill1", "io_analog", "io_vdd", "..."], "fromPins": ["npn13G2", "diodevdd_2kv", "..."] }
+```
+
+`fromPins` (optional) lists more keys of `cells`, device cells the foundry ships no LEF of
+(IHP's HBTs and ESD diodes), compared the same way: their abstract is written from the pins the
+package declares for the cell (`pinAbstractLef`: one `PIN` per terminal, one `PORT` per declared
+rectangle on the mask layer's name, in the structure's own coordinates, no `OBS`), and on the
+schematic side every device laid out as such a cell becomes, per multiplier copy, an instance of
+the same-named empty subcircuit on the nets of those pins (a terminal the cell has no pin for,
+like an HBT's substrate reached by a tie beside it, is left out; `boxedDeviceCircuit`). Netgen
+then checks each copy is there, of the right kind and on the right nets, and the report says
+"(foundry device cells compared as closed boxes)". A terminal on the wrong net and a device of
+the wrong kind both fail (`test/signoff-engine.test.ts`). Magic DRC and both KLayout decks still
+get the whole foundry cell. The foundry's Netgen setup file is used unchanged. `lef` is needed
+only when a boxed cell of `cells` is placed.
+
+`lef` is the foundry's LEF of its I/O cells (below the installed `tech` folder, installed by
+setup with a pinned hash, bundled with the other cell files) and `cells` the keys of `cells`
+that LVS with Magic and Netgen compares as closed boxes. On a layout that places any of them,
+or whose pad plan asks for them (`lvsBlackBoxes`), the job reads the LEF's abstract views
+first (`lef read`, then `gds noduplicates true` so the GDS structures of the same name are not
+read over them), extracts with `ext2spice blackbox on`, writes each boxed cell into the
+schematic as an empty subcircuit of its pins (nothing of the foundry's CDL inside, no substrate
+threaded through), and runs Netgen with `-blackbox`. The job's GDS keeps the references to
+the boxed cells but writes their structures empty (`GdsExportOptions.abstracts`): on IHP's
+inverter chip the job is 0.16 MB instead of about 43 MB. Each ring cell must then be present, of
+the right kind and on the right nets; what is inside it is the foundry's own, taken as
+delivered. The LEF's `OBS` sections are left out (`abstractLef`): Magic paints an obstruction
+over the pins it covers (IHP's pads cover their whole TopMetal1/2), which would cut each pin
+off the wires that land on it and split a supply into `vdd` and `vdd_uq1`. Obstructions only
+restrict routing, so no connection changes; but a wire of the user's drawn through a ring
+cell's inside is not seen by this comparison. The built-in DRC flags it: each cell's keep-out
+must cover every obstruction of the LEF (`test/signoff-engine.test.ts` checks this against the
+installed LEF), and `test/pad-ring.test.ts` draws a wire on every metal through a pad, a corner
+and a filler and requires the keep-out finding. The report says so. A layout without any
+of these cells gets the ordinary comparison. The report says the cells were compared as boxes,
+and a difference names the kind whose count differs ("sg13g2_IOPadVss: none in the layout, 1
+in the schematic.") or the nets that connect differently.
+
+KLayout LVS has no such option without editing the foundry's deck (IHP's `sg13g2.lvs` takes
+only its listed `-rd` variables: `no_net_names`, `spice_comments`, `net_only`,
+`layout_netlist`, `ignore_top_ports_mismatch`, `implicit_nets`, `top_lvl_pins`,
+`combine_devices`, `purge`, `purge_nets`, `purge_devices`, `no_simplify`, `no_series_res`,
+`no_parallel_res`, `disable_tap_extraction`). On a chip, its job compares the core alone first
+(`core_lvs.lvsdb`, the package's own variables) and then the full chip; the report gives the
+core's result and how many of the chip's device differences lie inside the foundry's cells, and
+it is never clean unless the full chip matched. DRC findings that lie wholly inside a foundry
+cell the layout places are labelled with that cell (`SignoffFinding.foundryCell`, "Inside the
+foundry's cell ...") and counted apart from the user's own; they still make the check unclean.
+
+`signoff.klayoutLvs.models` maps a schematic subcircuit name to the element letter the
+deck's reader expects (IHP: `ptap1` and `ntap1` are written as `R` so the reader keeps the
+CDL's substrate ties).
+
+What each part does with a chip (`LayoutCell.chip`): the core is a placed cell (`CORE`), and
+the cell's layout is the chip, saved with the project (Remove puts the core back). Built-in
+LVS compares the core with the schematic and checks the ring's wiring (`core/chip-ring.ts`:
+every pad's core-side pin reaches the core pin of its net, no wire joins two nets). The pad
+cells join their bond pad to their core-side pin for extraction and the ratsnest. Density and
+fill use the die. The tapeout precheck checks the supply and ground pads, and the pad ring and
+seal ring against what the shuttle expects (`ShuttleTemplate.finishing`: provided by the
+shuttle, required, or ask): a missing ring fails where it is required, warns where it is ask, and a ring
+fails where the shuttle provides one. Export writes one structure per ring cell, the bond pads and the
+seal ring; the foundry decks get the GDS flattened with the pads as the foundry's cells.
 
 ### Sources
 
@@ -453,8 +692,31 @@ entries are path prefixes inside the archive.
 
 A `"type": "files"` source lists single files under a `baseUrl`; a file may be in a
 sub-folder (`rule_decks/metal.rb`). `dest` is `models` for model files and `tech` (or a
-folder below it) for the sign-off decks of the `layout` section. Adding a destination to
-a package later only downloads what is missing.
+folder below it) for the sign-off decks of the `layout` section. Adding a destination, or a
+file to a `files` source, to a package later only downloads what is missing (patches apply
+only to the files just downloaded).
+
+`patches` (optional, per source) are text edits made after the checksum is verified, for
+a deck that needs a small portability fix: `{ "file", "find", "replace", "why" }`. Setup
+fails when `find` is no longer in the file, so a patch never silently stops applying.
+GF180MCU uses one: its LVS deck's log lines call the Linux-only `pmap`.
+
+`subset` (optional, per source) keeps only some structures of a large GDS library, byte for
+byte, after the checksum is verified: `{ "from": "<file in dest>", "to": "<new file>",
+"structures": [...], "sha256": "<hex>" }`. The structures they place come along and `from` is
+deleted. SKY130 uses it to keep the four bipolars (83 kB) of `sky130_fd_pr.gds`, IHP SG13G2
+the 13 pad cells (41.7 MB) of `sg13g2_io.gds`. The cut is deterministic (the new library's
+date is fixed), so `sha256` pins it: setup fails when the cut does not match (and cuts an
+older install again from itself, which gives the same bytes), and every reader checks the file
+against it before use, so the pin also covers the compressed copy below. Setup prints the hash
+to pin when a subset has none.
+
+The desktop app's bundle (`tools/bundle.ts`) ships every file of a package's `tech/cells`
+larger than 1 MB as `<file>.br` (Brotli, quality 11, 16 MB window; the pad library becomes
+about 2.0 MB). The readers unpack it on the fly: `readTechFile` in `core/pdk-node.ts` (CLI,
+MCP server and its executable, dev backend) and `read_pdk_cell_file` in
+`app/src-tauri/src/sim.rs` (desktop app, whose window then checks the pinned SHA-256). A
+package needs nothing extra for this; an uncompressed file next to a `.br` wins.
 
 ### xschem export
 
@@ -494,17 +756,32 @@ is left out of the export, and the app says which.
 | First wiring layer (`MET1`) | `li1` (local interconnect) | `Metal1` | `Metal1` |
 | Ties | own layer (`tap`) | on `COMP` | on `Activ` |
 | N+ implant mask | `nsdm` | `Nplus` | none (N is the default) |
-| Sign-off decks | Magic DRC, KLayout DRC, Netgen LVS | KLayout DRC (all but density) | Magic DRC, KLayout DRC, Netgen LVS |
-| Foundry-proven devices | 1.8 V and 5 V MOS (7) | 3.3, 5 and 6 V MOS (6) | LV and HV MOS (4) |
-| Installed size | 28.2 MB (five corners; 9.8 MB before the full device set) | 0.8 MB | 0.4 MB + 1.0 MB of plug-ins |
+| Sign-off decks | Magic DRC, KLayout DRC, Netgen LVS, Magic antenna | KLayout DRC, KLayout LVS, KLayout antenna and density | Magic DRC, KLayout DRC, Netgen LVS, KLayout LVS, KLayout antenna and density |
+| Density limits and fill | none (no density deck among the installed ones) | COMP, Poly2, Metal1–5 | Activ, GatPoly, Metal1–5, TopMetal1–2 |
+| Foundry-proven devices | 15: 1.8 V and 5 V MOS (7), `res_generic_po`, `cap_mim_m3_1`, two 5.5 V diodes, four bipolars (`npn_05v5_W1p00L1p00`, `npn_05v5_W1p00L2p00`, `pnp_05v5_W0p68L0p68`, `pnp_05v5_W3p40L3p40`, foundry cells) | 25: 3.3, 5 and 6 V MOS (6), four poly resistors, `cap_mim_2f0_m4m5_noshield`, four diodes, ten bipolars (six NPN, four PNP, foundry cells) | 10: LV and HV MOS (4), `rsil`, `rppd`, `rhigh`, `cap_cmim`, `dantenna`, `dpantenna` |
+| Foundry cells (`cells`) | the four bipolars, cut from `sky130_fd_pr.gds` (83 kB) | the ten bipolars, one GDS each from `gf180mcu_fd_pr` (209 kB) | the 13 cells of an `sg13g2_io` ring (corner, five fillers, analog, input, 4 mA output, core and I/O supply pads), cut from `sg13g2_io.gds` (41.7 MB), and their CDL (38.8 kB) |
+| Pad ring and seal ring | none (the shuttle's harness provides them) | none (the shuttle's harness provides them) | `padRing` (`sg13g2_io`) and `sealRing` (IHP's seal ring generator) |
+| Installed size | 28.2 MB (five corners; 9.8 MB before the full device set) | 0.8 MB | 0.4 MB + 1.0 MB of plug-ins, + 41.8 MB of I/O cells and 0.4 MB of device cells (`sg13g2_pr`: the HBTs, `pnpMPA` and the ESD diodes) |
 
 ## Not in the format yet
 
-- Foundry geometry for passives, diodes, bipolars and MIM capacitors: the layout engine
-  draws a placeholder for them, and no package marks them `signoff`. Use the foundry's
-  own cell for those before tapeout.
-- Sign-off LVS for GF180MCU (its open decks have KLayout LVS only, which is not wired up),
-  and antenna, density and fill checks on any PDK: those are chip-level steps.
+- Foundry geometry for the devices no package marks `signoff`: the layout engine draws a
+  placeholder for them (the app warns about each one in a layout). Use the foundry's own cell
+  for those before tapeout. Each one's `signoffNote` says why. SKY130: `res_high_po` and
+  `res_xhigh_po` (fixed widths with the foundry's own contact heads), `res_generic_nd` and
+  `res_generic_pd` (the generator draws resistor bodies on poly only), `cap_mim_m3_2` (its plate
+  is the second MIM layer, `capm2`) and the varactors (`cap_var_lvt`, `cap_var_hvt`).
+  GF180MCU: `nfet_06v0_nvt` (clean at m=1, but with a multiplier or fingers the gates share a
+  poly bar under NAT, which NAT.9 forbids), the diffusion and well resistors (`nplus_u`,
+  `pplus_u`, `nplus_s`, `pplus_s`, `nwell`), `diode_nw2ps_03v3`, `diode_nw2ps_06v0` (a well
+  diode the generator does not draw yet) and `sc_diode`. IHP SG13G2 has none: its HBTs and
+  ESD diodes are signed off as IHP's own cells, compared by Netgen as closed boxes
+  (`lvsBlackBox.fromPins`), with Magic's latch-up findings inside the HBT cells declared as
+  IHP's (`foundryFindings`: 4 per `npn13G2`, 5 per `npn13G2l` and `npn13G2v`).
+- Pad rings for SKY130 and GF180MCU: their I/O libraries (`sky130_fd_io`, `gf180mcu_fd_io`)
+  are not declared, so the generator refuses with what to do (submit the core to a shuttle that
+  provides the pads, as Caravel and wafer.space's harness do). Seal rings for SKY130 and
+  GF180MCU: no rules declared (the shuttles add them).
 - Symbols and pin geometry: the editor draws one generic symbol per `kind`.
 - Devices the packages leave out. SKY130: the 16 V and 20 V extended-drain transistors,
   RF transistors, SRAM and flash cells, the metal-finger (vpp) capacitors, metal
@@ -513,9 +790,12 @@ is left out of the export, and the app says which.
   devices, metal resistors and the eFuse. IHP SG13G2: the MOS varactor, the MOM and RF
   MIM capacitors and the five-terminal HBTs (they need the `mosvar`, `cap_cmomi`,
   `cap_cmomf` and `psp103_nqs` plug-ins) and the Schottky diode. GF180MCU has no ESD
-  devices: its pinned models (`sm141064.spice`) have none. The ESD devices that are in
-  (SKY130 `esd_nfet_g5v0d10v5` and `esd_pfet_g5v0d10v5`, IHP SG13G2 `diodevdd_2kv`,
-  `diodevdd_4kv`, `diodevss_2kv`, `diodevss_4kv`) simulate but are not `signoff`. The IHP
+  devices: its pinned models (`sm141064.spice`) have none. SKY130's ESD transistors
+  (`esd_nfet_g5v0d10v5`, `esd_pfet_g5v0d10v5`) are `signoff`; the three widest
+  `esd_nfet_g5v0d10v5` widths (30.25, 40.31 and 50.99 µm) are `withheld`: with one finger they
+  put diffusion more than 15 µm from a substrate tap (latch-up rule LU.2, flagged by Magic DRC
+  and the built-in DRC; KLayout's deck does not check it). The ESD PMOS is clean at all eight of
+  its widths. IHP SG13G2's ESD diodes are `signoff` (above). The IHP
   diode pairs are wrapped in model-set subcircuits with renamed ports, because a port
   named `VDD` would join the netlist's `.global vdd`.
 - Voltage and size limits of the devices other than the core transistors were read from

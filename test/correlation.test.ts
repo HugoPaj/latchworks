@@ -23,9 +23,9 @@ import {
   type KnownDifference,
 } from "../core/correlation.ts";
 import { inverterCell } from "../app/src/model/examples.ts";
-import { createTemplateCell } from "../app/src/model/templates.ts";
-import { toCircuit } from "../app/src/model/circuit.ts";
-import type { Cell, Project } from "../app/src/model/types.ts";
+import { createTemplateCell } from "../core/model/templates.ts";
+import { toCircuit } from "../core/model/circuit.ts";
+import type { Cell, Project } from "../core/model/types.ts";
 
 const pdk = loadPdk("sky130");
 const circuitOf = (cell: Cell) => {

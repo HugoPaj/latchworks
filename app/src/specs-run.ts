@@ -4,9 +4,10 @@
 import { create } from "zustand";
 import { backend, type PlotData } from "./bridge.ts";
 import { friendlyError } from "./model/errors.ts";
-import { uid } from "./model/types.ts";
+import { uid } from "../../core/model/types.ts";
 import type { ResultKind } from "./model/results.ts";
 import { runControl, runPlan, type RunControl } from "./model/run.ts";
+import { finishJob, onCancel, patchJob, queueJobs, startJob, useJobs, wasCancelled } from "./jobs-store.ts";
 import {
   contextOf,
   emptySpecs,
@@ -24,7 +25,7 @@ import {
   type MatrixRun,
   type RunResult,
 } from "./model/specs.ts";
-import type { Cell, Measurement, SpecMatrix, SpecSettings } from "./model/types.ts";
+import type { Cell, Measurement, SpecMatrix, SpecSettings } from "../../core/model/types.ts";
 import { actions, derived, useApp } from "./store.ts";
 
 interface SpecsState {
@@ -76,6 +77,8 @@ let marks = new Map<string, Record<string, number[]>>();
 let generation = 0;
 /** Handle on the runs in flight, so Stop ends them instead of waiting for them. */
 let control: RunControl | null = null;
+/** Handles on each condition running now. */
+const perRun = new Set<RunControl>();
 
 /** Cursor positions waiting for the waveform viewer to pick them up. */
 let pendingMarks: { kind: ResultKind; at: number[]; plots: PlotData[] } | null = null;
@@ -199,41 +202,61 @@ export async function runAll(quiet = false, planned?: MatrixRun[]) {
   };
 
   const running = (control = runControl());
+  // Each condition is a job in the queue (Jobs tab of the review dock), with its own Cancel and log.
+  const cellName = d.cell.name;
+  const jobIds = queueJobs(runs.map((r) => ({ kind: "spec" as const, label: `Specs ${cellName}: ${r.label}`, cellId, batch: `specs-${mine}` })));
   let next = 0;
   const worker = async () => {
     for (;;) {
       const i = next++;
       if (i >= runs.length || mine !== generation) return;
       const r = runs[i];
-      if (get().status === "stopping") {
+      const job = jobIds[i];
+      if (get().status === "stopping" || wasCancelled(job)) {
         patchRun(r.key, (x) => ({ ...x, status: "stopped" }));
+        finishJob(job, "cancelled", { message: "Cancelled before it ran." });
         continue;
       }
       const hit = cache.get(r.cacheKey);
       if (hit) {
         measure(r, hit.plots, hit.seconds);
+        finishJob(job, "done", { message: "Taken from memory: the same netlist ran a moment ago, so it was not simulated again." });
         continue;
       }
       patchRun(r.key, (x) => ({ ...x, status: "running" }));
+      // Its own handle, so one condition can be cancelled; Stop ends them all.
+      const own = runControl();
+      perRun.add(own);
+      onCancel(job, () => own.cancel());
+      patchJob(job, { status: "running" });
       try {
-        const out = await runPlan(pdkId, { runs: [{ netlist: r.netlist, ...(r.stability ? { stability: r.stability } : {}) }], sweep: null }, { control: running });
+        const out = await runPlan(pdkId, { runs: [{ netlist: r.netlist, ...(r.stability ? { stability: r.stability } : {}) }], sweep: null }, { control: own, cancelled: () => running.cancelled });
         if (mine !== generation) return;
-        if (running.cancelled && (!out.ok || out.partial)) {
+        if ((running.cancelled || own.cancelled) && (!out.ok || out.partial)) {
           patchRun(r.key, (x) => ({ ...x, status: "stopped" }));
+          finishJob(job, "cancelled", { message: "Stopped while it ran.", log: out.log });
         } else if (out.ok) {
           remember(r.cacheKey, out.plots, out.seconds);
           measure(r, out.plots, out.seconds);
+          finishJob(job, "done", { log: out.log });
         } else {
           const f = friendlyError(out.message, out.log);
           patchRun(r.key, (x) => ({ ...x, status: "failed", message: `${f.title}. ${f.hint}` }));
+          finishJob(job, "failed", { message: `${f.title}. ${f.hint}`, log: out.log || out.message });
         }
       } catch (e) {
         if (mine !== generation) return;
-        patchRun(r.key, (x) => ({ ...x, status: "failed", message: `The simulator could not be run: ${String((e as Error).message ?? e)}` }));
+        const message = `The simulator could not be run: ${String((e as Error).message ?? e)}`;
+        patchRun(r.key, (x) => ({ ...x, status: "failed", message }));
+        finishJob(job, "failed", { message: `${message}. Check the simulator setup, then run the specs again.`, log: String(e) });
+      } finally {
+        perRun.delete(own);
       }
     }
   };
   await Promise.all(Array.from({ length: Math.min(PARALLEL, runs.length) }, worker));
+  // Another table replaced this one before every condition ran: what is left never will.
+  for (const id of jobIds) if (useJobs.getState().jobs.some((j) => j.id === id && (j.status === "queued" || j.status === "running"))) finishJob(id, "cancelled", { message: "Dropped: another schematic was opened or the specs were run again before it ran." });
   if (mine !== generation) return;
   set({ status: "idle" });
   void persist(cellId);
@@ -243,6 +266,7 @@ export async function runAll(quiet = false, planned?: MatrixRun[]) {
 export function stop() {
   if (get().status === "running") set({ status: "stopping" });
   control?.cancel();
+  for (const c of perRun) c.cancel();
 }
 
 // ---------- saved with the project ----------
@@ -301,13 +325,15 @@ function refresh() {
 }
 
 let seen: { project: unknown; cellId: string | null; dir: string | null; autoRun: boolean } = { project: null, cellId: null, dir: null, autoRun: false };
-useApp.subscribe((s) => {
-  if (s.project === seen.project && s.cellId === seen.cellId && s.dir === seen.dir && s.autoRun === seen.autoRun) return;
-  const moved = s.cellId !== seen.cellId || s.dir !== seen.dir || !s.project;
-  seen = { project: s.project, cellId: s.cellId, dir: s.dir, autoRun: s.autoRun };
-  if (moved) void load();
-  if (timer) clearTimeout(timer);
-  timer = setTimeout(refresh, 600);
+queueMicrotask(() => {
+  useApp.subscribe((s) => {
+    if (s.project === seen.project && s.cellId === seen.cellId && s.dir === seen.dir && s.autoRun === seen.autoRun) return;
+    const moved = s.cellId !== seen.cellId || s.dir !== seen.dir || !s.project;
+    seen = { project: s.project, cellId: s.cellId, dir: s.dir, autoRun: s.autoRun };
+    if (moved) void load();
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(refresh, 600);
+  });
 });
 
 // ---------- opening a run in the viewer ----------
@@ -330,8 +356,15 @@ export async function openRun(key: string, measurementId?: string) {
   let seconds = cache.get(run.cacheKey)?.seconds ?? 0;
   if (!plots) {
     actions.toast(`Simulating ${run.label}…`);
-    const out = await runPlan(app.project.pdk.id, { runs: [{ netlist: run.netlist, ...(run.stability ? { stability: run.stability } : {}) }], sweep: null });
-    if (!out.ok) return actions.toast(`${run.label}: ${friendlyError(out.message, out.log).title}.`);
+    const own = runControl();
+    const job = startJob({ kind: "open-run", label: `Open ${d.cell.name}: ${run.label}`, cellId: d.cell.id, cancel: () => own.cancel() });
+    const out = await runPlan(app.project.pdk.id, { runs: [{ netlist: run.netlist, ...(run.stability ? { stability: run.stability } : {}) }], sweep: null }, { control: own });
+    if (!out.ok) {
+      const f = friendlyError(out.message, out.log);
+      finishJob(job, out.cancelled ? "cancelled" : "failed", { message: `${f.title}. ${f.hint}`, log: out.log || out.message });
+      return actions.toast(`${run.label}: ${f.title}.`);
+    }
+    finishJob(job, "done", { log: out.log });
     remember(run.cacheKey, out.plots, out.seconds);
     plots = out.plots;
     seconds = out.seconds;

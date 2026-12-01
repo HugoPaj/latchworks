@@ -3,20 +3,26 @@
 //   - each PDK package's model files
 //   - each PDK package's simulator plug-ins (OSDI), compiled with OpenVAF
 //
-// Usage: node tools/setup.ts [pdk-id ...] [--update-lock] [--skip-engine]
+//   - each PDK package's mismatch AVt, measured from its models (tools/measure-avt.ts)
+//
+// Usage: node tools/setup.ts [pdk-id ...] [--update-lock] [--skip-engine] [--skip-avt]
 // This is the developer/CI stand-in for the app's one-click PDK installer.
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { gunzipSync, zstdDecompressSync } from "node:zlib";
 import { NGSPICE_VERSION } from "../core/ngspice.ts";
+import { gdsSubset } from "../core/gds.ts";
 import { cacheRoot, loadPdk, pdksDir, platformKey, pluginPath, type LoadedPdk } from "../core/pdk-node.ts";
+import { measurePdk, printReport, writeAvt } from "./measure-avt.ts";
 
 const args = process.argv.slice(2);
 const updateLock = args.includes("--update-lock");
 const skipEngine = args.includes("--skip-engine");
+const skipAvt = args.includes("--skip-avt");
 const wanted = args.filter((a) => !a.startsWith("--"));
 const root = resolve(import.meta.dirname, "..");
 const platform = platformKey();
@@ -161,7 +167,7 @@ async function installNgspice(): Promise<void> {
     // Our tar extraction does not keep file times, so stop make from trying to regenerate
     // the autotools files (which would need automake installed).
     const noRegen = ["ACLOCAL=:", "AUTOCONF=:", "AUTOMAKE=:", "AUTOHEADER=:", "MAKEINFO=:"];
-    run("make", ["-j8", ...noRegen], { cwd: build });
+    run("make", [`-j${Math.max(1, availableParallelism())}`, ...noRegen], { cwd: build });
     run("make", ["install", ...noRegen], { cwd: build });
     // Smaller download. (macOS `strip` refuses some of ngspice's files, so Linux only.)
     if (process.platform === "linux") run("strip", [join(dir, "bin", "ngspice")]);
@@ -207,32 +213,86 @@ async function installOpenvaf(): Promise<string> {
 
 // ---------- PDK packages ----------
 
+const sha256 = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
+
+/** A foundry cell file cut by `subset` must match the SHA-256 the package pins for it. */
+function checkSubset(pdk: LoadedPdk, sub: { to: string; sha256?: string }, bytes: Uint8Array): void {
+  const got = sha256(bytes);
+  if (!sub.sha256) {
+    console.log(`${pdk.id}: ${sub.to} is not pinned; add "sha256": "${got}" to its subset in pdks/${pdk.id}/pdk.json after reviewing it`);
+    return;
+  }
+  if (got !== sub.sha256.toLowerCase()) throw new Error(`${pdk.id}: ${sub.to} came out with SHA-256 ${got}, but pdks/${pdk.id}/pdk.json pins ${sub.sha256}. Check that the source and its structure list are unchanged; if the package was updated on purpose, pin the new hash.`);
+}
+
 async function installPdk(pdk: LoadedPdk): Promise<void> {
   const lockFile = join(pdk.packageDir, "sources.lock.json");
   const stamp = join(pdk.dataDir, ".installed");
   // A destination added to a package later (the sign-off decks in `tech`) is fetched on its
   // own, so an existing install of the model files is completed rather than repeated.
-  const wanted = pdk.sources.filter((src) => !existsSync(stamp) || !existsSync(join(pdk.dataDir, src.dest)));
+  // So is a file added to a "files" source later (a file a subset cut down counts as there when its cut is).
+  const cutFrom = (src: (typeof pdk.sources)[number], f: string) => (src.subset ?? []).find((sub) => sub.from === f);
+  const missingFiles = (src: (typeof pdk.sources)[number]) =>
+    (src.files ?? []).filter((f) => !existsSync(join(pdk.dataDir, src.dest, f)) && !(cutFrom(src, f) && existsSync(join(pdk.dataDir, src.dest, cutFrom(src, f)!.to))));
+  const wanted = pdk.sources.filter((src) => !existsSync(stamp) || !existsSync(join(pdk.dataDir, src.dest)) || (src.type === "files" && missingFiles(src).length > 0));
   if (!wanted.length) {
     console.log(`${pdk.id}: model files and sign-off decks already installed`);
   } else {
     for (const src of wanted) {
       const dest = join(pdk.dataDir, src.dest);
+      let fresh: Set<string> | null = null;
       if (src.type === "tar.zst") {
         const buf = await download(src.url!, lockFile);
         const n = untar(zstdDecompressSync(buf, { maxOutputLength: 2 ** 31 - 1 }), dest, (p) => src.include!.some((i) => p.startsWith(i)));
         console.log(`${pdk.id}: ${n} files from ${src.url!.split("/").pop()}`);
       } else {
         mkdirSync(dest, { recursive: true });
-        for (const f of src.files!) {
+        // An install that has this source already gets only the files it lacks.
+        const partial = existsSync(stamp) && existsSync(dest);
+        const list = partial ? missingFiles(src) : src.files!;
+        if (partial) fresh = new Set(list);
+        for (const f of list) {
           const out = join(dest, f);
           mkdirSync(dirname(out), { recursive: true });
           writeFileSync(out, await download(src.baseUrl + f, lockFile));
         }
-        console.log(`${pdk.id}: ${src.files!.length} files from ${src.baseUrl}`);
+        console.log(`${pdk.id}: ${list.length} files from ${src.baseUrl}`);
+      }
+      for (const p of (src.patches ?? []).filter((p) => !fresh || fresh.has(p.file))) {
+        const file = join(dest, p.file);
+        const text = readFileSync(file, "utf8");
+        if (!text.includes(p.find)) throw new Error(`${pdk.id}: the patch for ${p.file} (${p.why}) no longer applies. Update or remove it in pdks/${pdk.id}/pdk.json.`);
+        writeFileSync(file, text.split(p.find).join(p.replace));
+        console.log(`${pdk.id}: patched ${p.file} (${p.why})`);
+      }
+      // Foundry cells: keep only the structures the package places, byte for byte.
+      for (const sub of src.subset ?? []) {
+        const from = join(dest, sub.from);
+        if (!existsSync(from)) continue;
+        const bytes = gdsSubset(new Uint8Array(readFileSync(from)), sub.structures, sub.to.replace(/\.gds$/i, ""));
+        checkSubset(pdk, sub, bytes);
+        writeFileSync(join(dest, sub.to), bytes);
+        rmSync(from);
+        // Drop the folders the large file came in, when nothing else is left in them.
+        for (let dir = dirname(from); resolve(dir).startsWith(resolve(dest)) && resolve(dir) !== resolve(dest) && !readdirSync(dir).length; dir = dirname(dir)) rmSync(dir, { recursive: true });
+        console.log(`${pdk.id}: ${sub.structures.length} foundry cells into ${sub.to} (${bytes.length} bytes)`);
       }
     }
     writeFileSync(stamp, new Date().toISOString() + "\n");
+  }
+  // A cut made before the package pinned its SHA-256 carried the install's date: cut it again
+  // from itself (the same structures, byte for byte, with the fixed date) and check the pin.
+  for (const src of pdk.sources) {
+    for (const sub of src.subset ?? []) {
+      const file = join(pdk.dataDir, src.dest, sub.to);
+      if (!sub.sha256 || !existsSync(file)) continue;
+      const have = new Uint8Array(readFileSync(file));
+      if (sha256(have) === sub.sha256) continue;
+      const again = gdsSubset(have, sub.structures, sub.to.replace(/\.gds$/i, ""));
+      checkSubset(pdk, sub, again);
+      writeFileSync(file, again);
+      console.log(`${pdk.id}: ${sub.to} cut again with the fixed date; it matches the pinned SHA-256`);
+    }
   }
   for (const plugin of pdk.simulator.ngspice.plugins) {
     const out = pluginPath(pdk, plugin);
@@ -263,6 +323,24 @@ for (const id of ids) {
   } catch (e) {
     failed = true;
     console.error(`${id}: SETUP FAILED\n${(e as Error).message}`);
+    continue;
+  }
+  if (skipAvt) continue;
+  // Each transistor's Pelgrom AVt from the models just installed, kept in pdk.json (a run gives the same numbers again: fixed seeds).
+  try {
+    const pdk = loadPdk(id);
+    const report = await measurePdk(pdk);
+    printReport(report);
+    const file = join(pdk.packageDir, "pdk.json");
+    const before = readFileSync(file, "utf8");
+    const after = writeAvt(before, report);
+    if (after !== before) {
+      JSON.parse(after);
+      writeFileSync(file, after);
+      console.log(`${id}: wrote the measured mismatch AVt into ${file}`);
+    }
+  } catch (e) {
+    console.error(`${id}: the mismatch AVt could not be measured (${(e as Error).message}). The mismatch analysis uses the oxide estimate until it is.`);
   }
 }
 process.exit(failed ? 1 : 0);

@@ -1,7 +1,8 @@
 // What a running simulation shows: time spent, how far it has got, and a Stop button.
 
 import { actions, useApp, type SimState } from "../store.ts";
-import { eng } from "./format.ts";
+import { eng } from "../../../core/format.ts";
+import { toggleDock } from "./ReviewDock.tsx";
 
 /** "2.4 s" below a minute, "1:05" above. */
 export function elapsedText(seconds: number): string {
@@ -38,6 +39,7 @@ export function RunStatus({ compact = false }: { compact?: boolean }) {
     <div className={`run-status${compact ? " compact" : ""}`} role="status">
       <div className="run-status-line">
         <span><b>{r.text}</b> {r.detail}</span>
+        <button className="ghost small" onClick={() => toggleDock("jobs")} title="The job queue: every run with its progress, cancel and log (Ctrl+Alt+J)">Jobs</button>
         <button className="run-stop" onClick={() => actions.stopSimulation()} disabled={sim.stopping} title="Stop the simulation (Esc)">Stop</button>
       </div>
       <div className={`wave-progress${r.fraction === null ? " unknown" : ""}`}><div style={r.fraction === null ? undefined : { width: `${100 * r.fraction}%` }} /></div>

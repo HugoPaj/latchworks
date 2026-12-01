@@ -1,0 +1,373 @@
+// Shared ground of the MCP server's modules: the server's name and protocol versions, its types
+// (options, stores, live link, tools), defining a tool, the argument and project helpers every
+// tool family uses, running a simulation for a tool, and where tools may write files.
+
+import { existsSync, mkdirSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { ExperimentManager, findCell, parseQuantity } from "../core/agent-ops.ts";
+import type { AnalogLintReport } from "../core/analog-lint.ts";
+import { hbAmplitude, hbThd } from "../core/harmonic-balance.ts";
+import type { LayoutCell } from "../core/layout.ts";
+import { acMeasures, bode } from "../core/measure.ts";
+import { listPdkIds, loadPdk, type LoadedPdk } from "../core/pdk-node.ts";
+import type { SimulatorEngine } from "../core/simulators.ts";
+import type { SpecSummaryRow } from "../core/tapeout.ts";
+import type { PlotData } from "../app/src/bridge.ts";
+import { enabledAnalyses } from "../core/model/analyses.ts";
+import { readPoleZero } from "../core/pole-zero.ts";
+import { opSnapshot } from "../app/src/model/oppoint.ts";
+import { plotKind } from "../app/src/model/results.ts";
+import { planRuns } from "../app/src/model/run.ts";
+import { contextOf, measureAll, sourcesOf } from "../app/src/model/specs.ts";
+import type { Env } from "../core/model/symbols.ts";
+import { defaultSim, uid, type Cell, type Measurement, type Project, type SimSettings } from "../core/model/types.ts";
+import { runPlannedHeadless } from "./cli.ts";
+import { TOOL_SCHEMAS } from "./mcp-schemas.ts";
+import type { SocketLike } from "./mcp-session.ts";
+
+export const SERVER_NAME = "latchworks";
+export const SERVER_VERSION = "0.1.0";
+export const PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"];
+
+// ---------- types ----------
+
+export interface McpServerOptions {
+  /** Headless project folder (project.json); created when missing. */
+  projectDir?: string;
+  /** An in-memory project (tests, embedding). */
+  project?: Project;
+  /** Live session link ws://host:port#room.key. */
+  session?: string;
+  /** Name shown to other people in a live session. */
+  name?: string;
+  /** PDK of a new project (default sky130). */
+  pdk?: string;
+  /** Where tapeout bundles and GDS files go (default: <projectDir>/tapeout or a temp folder). */
+  outDir?: string;
+  /** Diagnostics sink (default: stderr). */
+  log?: (line: string) => void;
+  /**
+   * Attach to the Latchworks app on this computer when it has the project open (default:
+   * false here, true from the command line unless --no-app).
+   */
+  appLink?: boolean;
+}
+
+export interface Store {
+  kind: "memory" | "project" | "session" | "app";
+  read(): Project;
+  write(next: Project): void;
+}
+
+export interface Runtime {
+  plots?: PlotData[];
+  op?: ReturnType<typeof opSnapshot>;
+  lint?: AnalogLintReport;
+  layout?: LayoutCell;
+  specs?: SpecSummaryRow[];
+}
+
+export interface Live {
+  doc: import("yjs").Doc;
+  awareness: import("y-protocols/awareness").Awareness;
+  ws: SocketLike;
+  room: string;
+  /** Called once when the connection drops after it was established. */
+  onClosed?: () => void;
+  presence(cellId: string, partIds: string[], tool?: string): void;
+  close(): void;
+}
+
+export interface McpServer {
+  opts: McpServerOptions;
+  store: Store;
+  experiments: ExperimentManager;
+  runtime: Map<string, Runtime>;
+  live: Live | null;
+  /** True once the client sent `initialize`. */
+  initialized: boolean;
+  /** When the server last looked for the app (it looks at most once a second). */
+  appLookedAt: number;
+  tools: ToolDef[];
+  close(): Promise<void>;
+}
+
+export interface ToolDef {
+  name: string;
+  title: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  run(server: McpServer, args: Record<string, any>, signal?: AbortSignal): Promise<ToolOutput> | ToolOutput;
+}
+
+export function defTool(name: string, run: ToolDef["run"]): ToolDef {
+  const meta = TOOL_SCHEMAS[name];
+  if (!meta) throw new Error(`Missing schema for MCP tool "${name}"`);
+  return { name, title: meta.title, description: meta.description, inputSchema: meta.inputSchema, run };
+}
+
+export interface ToolOutput {
+  text?: string;
+  json?: unknown;
+  images?: { data: string; mimeType: string }[];
+}
+
+export class ToolError extends Error {}
+
+// ---------- small helpers ----------
+
+const pdkCache = new Map<string, LoadedPdk>();
+export function pdkOf(id: string): LoadedPdk {
+  let p = pdkCache.get(id);
+  if (!p) {
+    if (!listPdkIds().includes(id)) throw new ToolError(`PDK "${id}" is not installed. Installed: ${listPdkIds().join(", ")}.`);
+    p = loadPdk(id);
+    pdkCache.set(id, p);
+  }
+  return p;
+}
+
+export const sig = (v: number | null | undefined, d = 4) => (v === null || v === undefined || !Number.isFinite(v) ? v ?? null : Number(v.toPrecision(d)));
+export const num = (v: unknown, name: string): number => {
+  const n = parseQuantity(v);
+  if (n === null) throw new ToolError(`"${name}" must be a number (SI suffixes such as 10n, 2.2k, 1meg are fine), got ${JSON.stringify(v)}.`);
+  return n;
+};
+export const optNum = (v: unknown, name: string): number | undefined => (v === undefined || v === null ? undefined : num(v, name));
+
+export function newProject(pdkId: string): Project {
+  const pdk = pdkOf(pdkId);
+  return { format: "latchworks.project/0", name: "agent_design", pdk: { id: pdk.id, version: pdk.version }, corner: pdk.simulator.ngspice.defaultCorner, cells: [{ id: uid("c"), name: "top", parts: [], wires: [], sim: { ...defaultSim(), tran: false, op: true } }] };
+}
+
+/** The project an agent call works on: the live one, or a named experiment. */
+export function target(server: McpServer, args: Record<string, any>) {
+  const exp = typeof args.experiment === "string" && args.experiment ? args.experiment : null;
+  const project = exp ? server.experiments.get(exp).project : server.store.read();
+  const pdk = pdkOf(project.pdk.id);
+  const save = (next: Project) => (exp ? server.experiments.update(exp, next) : server.store.write(next));
+  return { project, pdk, env: { pdk, project } as Env, save, label: exp ?? "live", key: (cell: string) => `${exp ?? "live"}:${cell}` };
+}
+
+export function cellArg(project: Project, name?: string): Cell {
+  const c = findCell(project, name);
+  if (!c) throw new ToolError(name ? `No cell called "${name}". Cells: ${project.cells.map((x) => x.name).join(", ") || "(none)"}.` : "The project has no cells yet; create one with patch_schematic (cell: \"name\").");
+  return c;
+}
+
+export function runtimeOf(server: McpServer, key: string): Runtime {
+  let r = server.runtime.get(key);
+  if (!r) server.runtime.set(key, (r = {}));
+  return r;
+}
+
+export const replaceCell = (project: Project, cell: Cell): Project => ({ ...project, cells: project.cells.map((c) => (c.id === cell.id ? cell : c)) });
+
+export function presence(server: McpServer, cell: Cell | undefined, parts: string[], tool = "place") {
+  if (server.live && cell) server.live.presence(cell.id, parts, tool);
+}
+
+// ---------- simulation helpers ----------
+
+export interface SimOut {
+  plots: PlotData[];
+  seconds: number;
+  warnings: string[];
+  runs: number;
+  netlist: string;
+}
+
+export async function simulateCell(cell: Cell, env: Env, o: { corner?: string; engine?: SimulatorEngine; temperature?: number; sim?: SimSettings; signal?: AbortSignal } = {}): Promise<SimOut> {
+  const engine = o.engine ?? cell.sim.engine ?? "ngspice";
+  const corner = o.corner ?? env.project.corner;
+  if (!env.pdk.simulator.ngspice.corners[corner]) throw new ToolError(`${env.pdk.manifest.name} has no corner "${corner}". Corners: ${Object.keys(env.pdk.simulator.ngspice.corners).join(", ")}.`);
+  let plan;
+  try {
+    plan = planRuns(cell, env, { corner, engine, ...(o.temperature !== undefined ? { temperature: o.temperature } : {}), ...(o.sim ? { sim: o.sim } : {}) });
+  } catch (e) {
+    throw new ToolError(`Cannot simulate ${cell.name}: ${(e as Error).message}`);
+  }
+  const plots: PlotData[] = [];
+  let seconds = 0;
+  const warnings: string[] = [];
+  let netlist = "";
+  for (const planned of plan.runs) {
+    if (o.signal?.aborted) throw new ToolError("Request cancelled.");
+    const r = await runPlannedHeadless(planned, env.pdk as LoadedPdk, engine);
+    plots.push(...r.plots.map((p) => (planned.run ? { ...p, run: planned.run } : p)));
+    seconds += r.seconds;
+    warnings.push(...r.warnings);
+    netlist ||= r.netlist;
+  }
+  return { plots, seconds, warnings: [...new Set(warnings)], runs: plan.runs.length, netlist };
+}
+
+/** Spec (and extra) measurements of one run, keyed by measurement name. */
+export function measureByName(cell: Cell, env: Env, plots: PlotData[], extra: Measurement[] = [], sim: SimSettings = cell.sim) {
+  const ms = [...(cell.specs?.measurements ?? []), ...extra];
+  if (!ms.length) return { values: {} as Record<string, number | null>, why: {} as Record<string, string> };
+  const got = measureAll(ms, contextOf(plots, sim, sourcesOf(cell, env)));
+  const values: Record<string, number | null> = {};
+  const why: Record<string, string> = {};
+  for (const m of ms) {
+    values[m.name] = got[m.id]?.value ?? null;
+    if (got[m.id]?.value === null && got[m.id]?.why) why[m.name] = got[m.id].why!;
+  }
+  return { values, why };
+}
+
+export function quickFigures(plots: PlotData[]): Record<string, number | null> {
+  const out: Record<string, number | null> = {};
+  for (const p of plots) {
+    const kind = plotKind(p);
+    if (kind === "stb" || p.name === "Stability Analysis") {
+      if (!p.imag?.[1]) continue;
+      const b = bode(p.data[1], p.imag[1]);
+      const m = acMeasures(p.data[0], b.db, b.phase);
+      if (m) {
+        out["loop_gain_db"] = sig(m.lowGain);
+        out["ugf_hz"] = sig(m.unityFreq);
+        out["phase_margin_deg"] = sig(m.phaseMargin);
+      }
+    } else if (kind === "pz") {
+      const pz = readPoleZero([p]);
+      pz?.poles.forEach((r, i) => {
+        out[`pole${i + 1}_hz`] = sig(r.hz);
+        if (r.im !== 0) out[`pole${i + 1}_q`] = sig(r.q);
+        if (r.rhp) out[`pole${i + 1}_unstable`] = 1;
+      });
+      pz?.zeros.forEach((r, i) => (out[`zero${i + 1}_hz`] = sig(r.hz)));
+    } else if (kind === "op") {
+      p.vars.forEach((v, i) => {
+        if (/^i\(v?supply_/i.test(v.name)) out[`I(${v.name.replace(/^i\(v?supply_/i, "").replace(/\)$/, "")} supply)`] = sig(p.data[i][0]);
+      });
+    } else if (kind === "hb") {
+      const freqs = p.data[0];
+      let f0: number | undefined;
+      for (let k = 0; k < freqs.length; k++) {
+        if (freqs[k] > 0) {
+          f0 = freqs[k];
+          break;
+        }
+      }
+      if (f0 !== undefined) {
+        out["hb_f0_hz"] = sig(f0);
+        const hasV = p.vars.some((v, j) => j > 0 && /^v\(/i.test(v.name));
+        for (let i = 1; i < p.vars.length; i++) {
+          if (!p.imag?.[i]) continue;
+          const vName = p.vars[i].name;
+          if (hasV && !/^v\(/i.test(vName)) continue;
+          const s = { freq: freqs, re: p.data[i], im: p.imag[i] };
+          const fund = hbAmplitude(s, f0);
+          const thd = hbThd(s, f0);
+          const label = vName.replace(/^v\((.*)\)$/i, "$1");
+          if (fund !== null) out[`hb_${label}_fund_v`] = sig(fund);
+          if (thd !== null) out[`hb_${label}_thd_pct`] = sig(thd.ratio * 100);
+        }
+      }
+    }
+  }
+  return out;
+}
+
+export function signalStats(plots: PlotData[], signals: string[]) {
+  const out: Record<string, Record<string, number | null>> = {};
+  for (const s of signals) {
+    const names = [s, `v(${s})`].map((x) => x.toLowerCase());
+    for (const p of plots) {
+      const i = p.vars.findIndex((v, k) => k > 0 && names.includes(v.name.toLowerCase()));
+      const kind = plotKind(p);
+      if (i < 0 && !(kind === "op" && p.vars.some((v) => names.includes(v.name.toLowerCase())))) continue;
+      if (kind === "op") {
+        const j = p.vars.findIndex((v) => names.includes(v.name.toLowerCase()));
+        out[`${s} [op]`] = { value: sig(p.data[j][0]) };
+        continue;
+      }
+      const re = Array.from(p.data[i]);
+      if (p.imag?.[i] && (kind === "ac" || kind === "stb" || kind === "sp")) {
+        const b = bode(p.data[i], p.imag[i]);
+        const m = acMeasures(p.data[0], b.db, b.phase);
+        out[`${s} [${kind}]`] = { gain_db: sig(m?.lowGain), bw_hz: sig(m?.bandwidth), ugf_hz: sig(m?.unityFreq), pm_deg: sig(m?.phaseMargin) };
+      } else {
+        let lo = Infinity, hi = -Infinity;
+        for (const v of re) (lo = Math.min(lo, v)), (hi = Math.max(hi, v));
+        out[`${s} [${kind ?? p.name}]`] = { min: sig(lo), max: sig(hi), initial: sig(re[0]), final: sig(re[re.length - 1]) };
+      }
+    }
+  }
+  return out;
+}
+
+export function opTable(snap: ReturnType<typeof opSnapshot>, limit = 40) {
+  if (!snap) return null;
+  const keep = /^(id|ids|ic|ib|vgs|vds|vbe|vce|vth|vdsat|vov|gm|gds|gmid|gm\/id|cgg|ft|i|v|p)$/i;
+  return [...snap.devices.values()].slice(0, limit).map((o) => ({ device: o.path, kind: o.kind, ...(o.region ? { region: o.region } : {}), ...Object.fromEntries(o.values.filter(([k]) => keep.test(k)).map(([k, v]) => [k, sig(v)])) }));
+}
+
+/** "tran: gain = vmax(out) - vmin(out)" / "=avg(out)" / {name, expr, analysis} -> a measurement. */
+export function customMeasure(spec: unknown, i: number, cell: Cell): Measurement {
+  let name = `m${i + 1}`;
+  let expr = "";
+  let analysis: Measurement["analysis"] | undefined;
+  if (typeof spec === "string") {
+    const m = /^\s*(?:(tran|dc|ac|noise|op|stb|sp|hb)\s*:\s*)?(?:([A-Za-z_]\w*)\s*)?=\s*(.+)$/i.exec(spec);
+    if (!m) throw new ToolError(`Measure "${spec}" must look like "=expr", "name = expr" or "tran: name = expr".`);
+    analysis = m[1]?.toLowerCase() as Measurement["analysis"] | undefined;
+    if (m[2]) name = m[2];
+    expr = m[3].trim();
+  } else if (spec && typeof spec === "object") {
+    const o = spec as Record<string, unknown>;
+    expr = String(o.expr ?? "");
+    if (o.name) name = String(o.name);
+    if (o.analysis) analysis = String(o.analysis) as Measurement["analysis"];
+  }
+  const on = enabledAnalyses(cell.sim);
+  analysis ??= (["tran", "dc", "ac", "noise", "stb", "op", "sp", "hb"] as const).find((a) => on.includes(a)) ?? "op";
+  return { id: `custom_${i}`, name, kind: "expr", analysis, expr };
+}
+
+export function outDirOf(server: McpServer): string {
+  const d = server.opts.outDir ? resolve(server.opts.outDir) : server.opts.projectDir ? join(resolve(server.opts.projectDir), "tapeout") : join(tmpdir(), "latchworks-mcp");
+  mkdirSync(d, { recursive: true });
+  return d;
+}
+
+function deepestRealPath(targetPath: string): string {
+  let cur = resolve(targetPath);
+  const tail: string[] = [];
+  while (!existsSync(cur)) {
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    tail.unshift(cur.slice(parent.length).replace(/^[/\\]+/, ""));
+    cur = parent;
+  }
+  let real = cur;
+  try {
+    real = realpathSync(cur);
+  } catch {}
+  return tail.length ? join(real, ...tail) : real;
+}
+
+function isInsideOrEqual(root: string, candidate: string): boolean {
+  const rel = relative(root, candidate);
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
+
+export function resolveOutDir(server: McpServer, requested?: unknown): string {
+  const base = outDirOf(server);
+  if (requested === undefined || requested === null || requested === "") return base;
+  if (typeof requested !== "string" || requested.includes("\0")) throw new ToolError("outDir must be a valid path string.");
+  const candidate = resolve(base, requested);
+  const allowedRoots: string[] = [];
+  if (server.opts.outDir) allowedRoots.push(resolve(server.opts.outDir));
+  if (server.opts.projectDir) allowedRoots.push(resolve(server.opts.projectDir));
+  if (!allowedRoots.length) allowedRoots.push(join(tmpdir(), "latchworks-mcp"));
+  const realCandidate = deepestRealPath(candidate);
+  const ok = allowedRoots.some((r) => isInsideOrEqual(r, candidate) && isInsideOrEqual(deepestRealPath(r), realCandidate));
+  if (!ok) {
+    throw new ToolError(`outDir "${requested}" must stay inside ${allowedRoots.join(" or ")}.`);
+  }
+  mkdirSync(candidate, { recursive: true });
+  return candidate;
+}

@@ -2,6 +2,7 @@
 // Click selects, double-click opens a folder (or chooses it, for a Latchworks project).
 
 import { useEffect, useRef, useState } from "react";
+import { Dialog } from "./Dialog.tsx";
 import { answerFolder, listFolder, useFolderPicker, type FolderListing } from "./folder-picker.ts";
 import { Icon } from "./Icon.tsx";
 
@@ -70,9 +71,8 @@ export function FolderPicker() {
   };
 
   return (
-    <div className="scrim picker" onMouseDown={(e) => e.target === e.currentTarget && choose(null)} onKeyDown={onKey}>
-      <div className="dialog folder-picker" role="dialog" aria-label={request.title}>
-        <div className="fp-head">
+    <Dialog ariaLabel={request.title} scrimClassName="picker" className="folder-picker" onClose={() => choose(null)} onKeyDown={onKey}>
+      <div className="fp-head">
           <h2>{request.title}</h2>
           <button className="x" aria-label="Cancel" onClick={() => choose(null)}>×</button>
         </div>
@@ -115,7 +115,6 @@ export function FolderPicker() {
           <button className="ghost" onClick={() => choose(null)}>Cancel</button>
           <button className="primary" disabled={!target} onClick={() => target && choose(target)}>{!selected ? "Choose this folder" : folders.find((f) => f.name === selected)?.project ? "Open" : "Choose"}</button>
         </div>
-      </div>
-    </div>
+    </Dialog>
   );
 }

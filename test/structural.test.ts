@@ -9,13 +9,13 @@ import { expandBusExpr, isBusName, parseIteratedName, sliceBusForInstance, spice
 import { evalExpr } from "../core/expr.ts";
 import { loadPdk } from "../core/pdk-node.ts";
 import { evalParamExpr, parseSpiceSubckts, resolveDesignVars } from "../core/subckt.ts";
-import { runChecks } from "../app/src/model/checks.ts";
-import { toCircuit } from "../app/src/model/circuit.ts";
+import { runChecks } from "../core/model/checks.ts";
+import { toCircuit } from "../core/model/circuit.ts";
 import { inverterCell, nand2BenchCell, nand2Cell } from "../app/src/model/examples.ts";
 import { fromFiles, toFiles } from "../app/src/model/files.ts";
-import { blockLayout, buildSymbolPreset, cellPorts } from "../app/src/model/symbols.ts";
-import { defaultSim, type Cell, type Project } from "../app/src/model/types.ts";
-import { exportXschem, importXschem } from "../app/src/model/xschem.ts";
+import { blockLayout, buildSymbolPreset, cellPorts } from "../core/model/symbols.ts";
+import { defaultSim, type Cell, type Project } from "../core/model/types.ts";
+import { exportXschem, importXschem } from "../core/model/xschem.ts";
 
 const pdk = loadPdk("sky130");
 

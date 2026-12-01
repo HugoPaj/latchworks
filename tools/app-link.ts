@@ -10,7 +10,7 @@
 // relay). The first frame from the agent is {"t":"hello","v":1,"key","project","name"}; the
 // app answers {"t":"ok"} or {"t":"error","reason"} and the Yjs exchange follows.
 
-import { readdirSync, readFileSync, realpathSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { connect, type Socket } from "node:net";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -83,7 +83,27 @@ export function findApp(projectDir: string | undefined, dir = liveDir()): AppIns
 }
 
 const HEADER = 5;
-const MAX_FRAME = 256 * 1024 * 1024;
+export const MAX_FRAME = 256 * 1024 * 1024;
+/** Cap for the unauthenticated hello frame before the shared key is checked. */
+export const PRE_AUTH_MAX_FRAME = 64 * 1024;
+
+/** Names, sizes and modification times of a project's JSON files (`project.json`, `cells/*.json`, `results/*.json`). */
+export function projectSignature(dir: string): string {
+  const rows: string[] = [];
+  const add = (rel: string) => {
+    try {
+      const st = statSync(join(dir, rel));
+      rows.push(`${rel}:${st.size}:${st.mtimeMs}`);
+    } catch {}
+  };
+  add("project.json");
+  for (const sub of ["cells", "results"]) {
+    try {
+      for (const n of readdirSync(join(dir, sub)).filter((n) => n.endsWith(".json")).sort()) add(`${sub}/${n}`);
+    } catch {}
+  }
+  return rows.join("|");
+}
 
 export function encodeFrame(data: string | Uint8Array): Buffer {
   const body = typeof data === "string" ? Buffer.from(data, "utf8") : Buffer.from(data.buffer, data.byteOffset, data.byteLength);
@@ -94,10 +114,10 @@ export function encodeFrame(data: string | Uint8Array): Buffer {
 }
 
 /** Splits a byte stream into frames; returns the bytes left over. */
-export function decodeFrames(buf: Buffer, each: (data: string | ArrayBuffer) => void): Buffer {
+export function decodeFrames(buf: Buffer, each: (data: string | ArrayBuffer) => void, maxFrame = MAX_FRAME): Buffer {
   while (buf.length >= HEADER) {
     const len = buf.readUInt32BE(0);
-    if (len > MAX_FRAME) throw new Error("frame too large");
+    if (len > maxFrame) throw new Error("frame too large");
     if (buf.length < HEADER + len) break;
     const body = buf.subarray(HEADER, HEADER + len);
     each(buf[4] === 0 ? body.toString("utf8") : body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength) as ArrayBuffer);

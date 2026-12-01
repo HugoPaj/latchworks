@@ -3,19 +3,22 @@
 // protocol of tools/mcp-server.ts driven in-process (and over in-memory stdio streams).
 
 import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { describeCircuit, detectAnalogMotifs, ExperimentManager, formatDigestText, parseQuantity, patchProject, patchSchematic, type PatchOp } from "../core/agent-ops.ts";
 import { renderLayoutSvg, renderPlotSvg, renderSchematicSvg } from "../core/agent-svg.ts";
 import { generateLayoutFromCell, runDrc } from "../core/layout.ts";
 import { loadPdk } from "../core/pdk-node.ts";
-import { toCircuit } from "../app/src/model/circuit.ts";
-import { connectivity } from "../app/src/model/connectivity.ts";
-import { runChecks } from "../app/src/model/checks.ts";
-import { STARTER_TEMPLATES } from "../app/src/model/templates.ts";
-import type { Env } from "../app/src/model/symbols.ts";
-import type { Cell, Project } from "../app/src/model/types.ts";
-import { createMcpServer, handleJsonRpc, parseSessionLink, serveStdio, TOOL_NAMES, type JsonRpcMessage, type McpServer } from "../tools/mcp-server.ts";
+import { toCircuit } from "../core/model/circuit.ts";
+import { connectivity } from "../core/model/connectivity.ts";
+import { runChecks } from "../core/model/checks.ts";
+import { STARTER_TEMPLATES } from "../core/model/templates.ts";
+import type { Env } from "../core/model/symbols.ts";
+import type { Cell, Project } from "../core/model/types.ts";
+import { createMcpServer, handleJsonRpc, parseSessionLink, reviewing, serveStdio, TOOL_NAMES, type JsonRpcMessage, type McpServer } from "../tools/mcp-server.ts";
 
 const pdk = loadPdk("sky130");
 const empty = (): Project => ({ format: "latchworks.project/0", name: "t5", pdk: { id: pdk.id, version: pdk.version }, corner: pdk.simulator.ngspice.defaultCorner, cells: [] });
@@ -210,7 +213,7 @@ test("headless SVG renderers: schematic, plot and layout", () => {
   const cell = project.cells[0];
   const env: Env = { pdk, project };
   const op = [{ path: "MN", kind: "nmos" as const, values: [["id", 2e-5], ["vgs", 0.9]] as [string, number][], region: "saturation" as const }];
-  const svg = renderSchematicSvg(cell, env, { op, highlightDevices: ["MP"], lint: { findings: [{ id: "x", severity: "error", category: "soa", rule: "soa-dc-vgs", device: "MP", message: "m", fix: "f" }], summary: { errors: 1, warnings: 0, infos: 0, total: 1, byCategory: { soa: 1, matching: 0, bulk: 0, bias: 0, em: 0 } }, checked: { devices: 2, dc: true, transient: false, layout: false } } });
+  const svg = renderSchematicSvg(cell, env, { op, highlightDevices: ["MP"], lint: { findings: [{ id: "x", severity: "error", category: "soa", rule: "soa-dc-vgs", device: "MP", message: "m", fix: "f" }], summary: { errors: 1, warnings: 0, infos: 0, total: 1, byCategory: { soa: 1, matching: 0, bulk: 0, bias: 0, em: 0, ir: 0 } }, checked: { devices: 2, dc: true, transient: false, layout: false } } });
   assert.match(svg, /^<svg [^>]*viewBox=/);
   assert.match(svg, /<\/svg>$/);
   for (const name of ["MN", "MP", "VIN", "out", "1/0.15", "2/0.15"]) assert.ok(svg.includes(`>${name}<`), name);
@@ -293,14 +296,30 @@ test("MCP in-process: initialize, tools, resources, prompts and errors", async (
   const old = await rpc(server, "initialize", { protocolVersion: "1999-01-01" });
   assert.equal(old.result.protocolVersion, "2025-06-18", "falls back to the newest version");
 
-  const tools = (await rpc(server, "tools/list")).result.tools as { name: string; description: string; inputSchema: { type: string } }[];
+  const tools = (await rpc(server, "tools/list")).result.tools as { name: string; description: string; inputSchema: Record<string, unknown> }[];
   const names = tools.map((t) => t.name);
-  for (const n of ["list_pdks", "get_pdk_devices", "describe_circuit", "render_view_svg", "patch_schematic", "set_analyses", "set_specs", "run_sim", "run_specs_matrix", "size_with_gmid", "optimize_circuit", "analyze_sensitivity_and_noise", "run_analog_lint", "generate_and_verify_layout", "edit_layout", "run_digital_flow", "build_tapeout_bundle", "migrate_pdk", "experiment", "diff_versions"]) assert.ok(names.includes(n), n);
-  assert.equal(names.length, 20);
+  for (const n of ["list_pdks", "get_pdk_devices", "describe_circuit", "render_view_svg", "patch_schematic", "set_analyses", "set_specs", "run_sim", "run_specs_matrix", "size_with_gmid", "optimize_circuit", "analyze_sensitivity_and_noise", "run_analog_lint", "generate_and_verify_layout", "rank_parasitic_nets", "edit_layout", "check_density", "add_fill", "run_digital_flow", "build_tapeout_bundle", "export_design", "migrate_pdk", "experiment", "diff_versions", "review_comments", "pad_ring"]) assert.ok(names.includes(n), n);
+  assert.equal(names.length, 26);
   assert.deepEqual(TOOL_NAMES, names);
+  const checkStrictSchema = (node: Record<string, unknown>, path: string) => {
+    assert.equal(typeof node.type, "string", `${path} must have a single string type`);
+    assert.ok(!Array.isArray(node.type), `${path} must not use an array type`);
+    if (node.properties && typeof node.properties === "object") {
+      for (const [k, v] of Object.entries(node.properties as Record<string, Record<string, unknown>>)) {
+        checkStrictSchema(v, `${path}.${k}`);
+      }
+    }
+    if (node.items && typeof node.items === "object") {
+      checkStrictSchema(node.items as Record<string, unknown>, `${path}[]`);
+    }
+    if (node.additionalProperties && typeof node.additionalProperties === "object") {
+      checkStrictSchema(node.additionalProperties as Record<string, unknown>, `${path}.*`);
+    }
+  };
   for (const t of tools) {
     assert.equal(t.inputSchema.type, "object", t.name);
     assert.ok(t.description.length > 40, t.name);
+    checkStrictSchema(t.inputSchema, t.name);
   }
 
   // Tools that need no simulator.
@@ -319,6 +338,18 @@ test("MCP in-process: initialize, tools, resources, prompts and errors", async (
   const an = await callTool(server, "set_analyses", { cell: "inv", tran: { stop: "20n" }, ac: { input: "VIN", start: 1, stop: "1g" } });
   assert.deepEqual(an.structuredContent.enabled.sort(), ["ac", "tran"]);
   assert.equal(server.store.read().cells[0].sim.stop, 2e-8);
+  const advAn = await callTool(server, "set_analyses", {
+    cell: "inv",
+    hb: { f1: "1g", f2: "1.01g", harmonics: 5 },
+    pz: { input: "in", output: "out", transfer: "vol" },
+    tranNoise: { source: "VIN", density: "10n", fmax: "100meg" },
+  });
+  assert.ok(advAn.structuredContent.enabled.includes("hb"));
+  assert.ok(advAn.structuredContent.enabled.includes("pz"));
+  const advSim = server.store.read().cells[0].sim;
+  assert.deepEqual(advSim.hb, { on: true, f1: 1e9, f2: 1.01e9, harmonics: 5 });
+  assert.deepEqual(advSim.pz, { on: true, input: "in", output: "out", transfer: "vol" });
+  assert.deepEqual(advSim.tranNoise, { on: true, source: "VIN", density: 1e-8, fmax: 1e8 });
   const specs = await callTool(server, "set_specs", { cell: "inv", upsert: [{ name: "vout", analysis: "op", kind: "op", signal: "out", min: 0.8 }] });
   assert.equal(specs.structuredContent.specs[0].min, 0.8);
   const svg = await callTool(server, "render_view_svg", { view: "schematic", cell: "inv", as: "both" });
@@ -334,6 +365,21 @@ test("MCP in-process: initialize, tools, resources, prompts and errors", async (
   const mig = await callTool(server, "migrate_pdk", { to: "gf180mcu" });
   assert.match(mig.structuredContent.result, /dry run/);
   assert.equal(server.store.read().pdk.id, "sky130");
+
+  // Review comments: an agent reads what people pinned and answers in the thread.
+  const added = await callTool(server, "review_comments", { action: "add", cell: "inv", part: "MP", text: "Is MP wide enough?" });
+  const cid = added.structuredContent.added.id;
+  assert.match(added.structuredContent.added.on, /^MP in inv$/);
+  await callTool(server, "review_comments", { action: "reply", id: cid, text: "Widened to 5 µm in try1." });
+  await callTool(server, "review_comments", { action: "add", cell: "inv", net: "OUT", text: "Load?" });
+  let listed = await callTool(server, "review_comments", { action: "list", cell: "inv" });
+  assert.equal(listed.structuredContent.count, 2);
+  assert.equal(listed.structuredContent.threads[0].replies.length, 1);
+  await callTool(server, "review_comments", { action: "resolve", id: cid });
+  listed = await callTool(server, "review_comments", { action: "list" });
+  assert.equal(listed.structuredContent.count, 1, "resolved threads are left out unless all=true");
+  assert.equal((await callTool(server, "review_comments", { action: "add", cell: "inv", part: "nope", text: "x" })).isError, true);
+  assert.equal(server.store.read().comments?.length, 3);
 
   // Tool errors are results with isError; unknown tools and methods are protocol errors.
   const err = await callTool(server, "describe_circuit", { cell: "nope" });
@@ -387,6 +433,9 @@ test("MCP stdio transport: newline-delimited and Content-Length framing", async 
   const body = JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" });
   input.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body.slice(0, 20)}`);
   input.write(body.slice(20));
+  const body2 = JSON.stringify({ jsonrpc: "2.0", id: 3, method: "prompts/list" });
+  input.write(`Content-Type: application/vscode-jsonrpc; charset=utf-8\r\n`);
+  input.write(`Content-Length: ${Buffer.byteLength(body2)}\r\n\r\n${body2}`);
   input.write("{not json}\n");
   input.end();
   await done;
@@ -395,11 +444,56 @@ test("MCP stdio transport: newline-delimited and Content-Length framing", async 
   const m = /Content-Length: (\d+)\r\n\r\n/.exec(out.slice(first + 1))!;
   assert.ok(m, out.slice(0, 200));
   const start = first + 1 + m.index + m[0].length;
-  const framed = JSON.parse(Buffer.from(out).subarray(Buffer.byteLength(out.slice(0, start)), Buffer.byteLength(out.slice(0, start)) + Number(m[1])).toString());
+  const body2Start = Buffer.byteLength(out.slice(0, start));
+  const framed = JSON.parse(Buffer.from(out).subarray(body2Start, body2Start + Number(m[1])).toString());
   assert.equal(framed.id, 2);
-  assert.equal(framed.result.tools.length, 20);
+  assert.equal(framed.result.tools.length, 26);
+  const afterFramed = Buffer.from(out).subarray(body2Start + Number(m[1])).toString();
+  const m2 = /Content-Length: (\d+)\r\n\r\n/.exec(afterFramed)!;
+  assert.ok(m2, afterFramed);
+  const start2 = m2.index + m2[0].length;
+  const framed2 = JSON.parse(Buffer.from(afterFramed).subarray(Buffer.byteLength(afterFramed.slice(0, start2)), Buffer.byteLength(afterFramed.slice(0, start2)) + Number(m2[1])).toString());
+  assert.equal(framed2.id, 3);
+  assert.equal(framed2.result.prompts.length, 3);
   assert.match(out, /"code":-32700/);
   await server.close();
+});
+
+test("MCP export_design and build_tapeout_bundle outDir containment", async () => {
+  const root = mkdtempSync(join(tmpdir(), "latchworks-mcp-export-"));
+  const outDir = join(root, "out");
+  const outsideDir = join(root, "outside");
+  try {
+    const server = await createMcpServer({ project: inverterProject(), outDir, log: () => {} });
+    const spice = await callTool(server, "export_design", { cell: "inv", format: "spice" });
+    assert.equal(spice.isError, false);
+    assert.match(spice.structuredContent.files["inv.spice"], /\.end/i);
+
+    const xschem = await callTool(server, "export_design", { cell: "inv", format: "xschem" });
+    assert.equal(xschem.isError, false);
+    assert.ok(Object.keys(xschem.structuredContent.files).some((k) => k.endsWith(".sch")));
+
+    const gds = await callTool(server, "export_design", { cell: "inv", format: "gds" });
+    assert.equal(gds.isError, false);
+    assert.ok(gds.structuredContent.written.some((p: string) => p.endsWith("inv.gds") && existsSync(p)));
+
+    const oas = await callTool(server, "export_design", { cell: "inv", format: "oasis" });
+    assert.equal(oas.isError, false);
+    assert.ok(oas.structuredContent.written.some((p: string) => p.endsWith("inv.oas") && existsSync(p)));
+    assert.ok(readFileSync(oas.structuredContent.written[0]).subarray(0, 13).toString("ascii").startsWith("%SEMI-OASIS"));
+
+    const escapedRel = await callTool(server, "build_tapeout_bundle", { cell: "inv", outDir: "../../outside" });
+    assert.equal(escapedRel.isError, true);
+    assert.match(escapedRel.content[0].text!, /must stay inside/);
+
+    const escapedAbs = await callTool(server, "build_tapeout_bundle", { cell: "inv", outDir: outsideDir });
+    assert.equal(escapedAbs.isError, true);
+    assert.match(escapedAbs.content[0].text!, /must stay inside/);
+
+    await server.close();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("session links parse like the app's Share dialog", () => {
@@ -410,7 +504,7 @@ test("session links parse like the app's Share dialog", () => {
 // ---------- minimal diffs ----------
 
 test("patch_schematic set_params leaves every wire and other part exactly as it was", async () => {
-  const { createTemplateCell } = await import("../app/src/model/templates.ts");
+  const { createTemplateCell } = await import("../core/model/templates.ts");
   const cell = createTemplateCell("miller_opamp", pdk, "miller_opamp");
   // Hand-drawn wires: one drawn right-to-left, and a straight run split in two segments.
   const w0 = cell.wires[0];
@@ -432,4 +526,46 @@ test("patch_schematic set_params leaves every wire and other part exactly as it 
   for (const w of messy.wires) assert.deepEqual(add.cell.wires.find((x) => x.id === w.id), w, `wire ${w.id} untouched`);
   const all = patchProject(project, "miller_opamp", [{ op: "set_params", name: cap.name, params: { value: "2p" } }], pdk, { beautify: "all" });
   assert.ok(!all.cell.wires.some((w) => w.id === "wsplitB"), "beautify: all merges the split run");
+});
+
+test("an agent is told its edits are proposals while the app reviews them", () => {
+  const live = (states: [number, Record<string, unknown>][]) => ({ awareness: { getStates: () => new Map(states) }, doc: { clientID: 7 } }) as unknown as Parameters<typeof reviewing>[0];
+  assert.equal(reviewing(live([[1, { name: "Me" }], [7, { review: true }]])), false, "its own state does not count");
+  assert.equal(reviewing(live([[1, { name: "Me", review: true }]])), true);
+});
+
+test("MCP pad_ring: plan, generate (session and saved), tapeout uses the chip, remove; a PDK without pads says what to do", async () => {
+  const sky = await createMcpServer({ project: inverterProject(), log: () => {} });
+  const refused = await callTool(sky, "pad_ring", { op: "plan" });
+  assert.equal(refused.isError, true);
+  assert.match(refused.content[0].text!, /declares no pad library.*shuttle that supplies the pad ring/s);
+
+  const ihp = loadPdk("ihp-sg13g2");
+  const base: Project = { format: "latchworks.project/0", name: "t5", pdk: { id: ihp.id, version: ihp.version }, corner: ihp.simulator.ngspice.defaultCorner, cells: [] };
+  const r = patchProject(base, "inv", INVERTER.map((o) => (o.op === "add_device" ? { ...o, params: { w: o.params!.w, l: 0.13 } } : o)), ihp);
+  assert.equal(r.ok, true, r.errors.join("; "));
+  const server = await createMcpServer({ project: r.project, log: () => {} });
+  const plan = (await callTool(server, "pad_ring", { op: "plan" })).structuredContent;
+  assert.equal(plan.library, "sg13g2_io");
+  assert.ok(plan.kinds.some((k: { id: string }) => k.id === "analog"));
+  assert.ok(plan.suggested.some((p: { net?: string }) => p.net === "in"), JSON.stringify(plan.suggested));
+  const gen = (await callTool(server, "pad_ring", { op: "generate" })).structuredContent;
+  assert.equal(gen.drc.violations, 0, JSON.stringify(gen.drc));
+  assert.equal(gen.lvs.clean, true, gen.lvs.summary);
+  assert.equal(gen.sealRing, true);
+  assert.equal(gen.saved, false);
+  assert.ok(gen.pads.some((p: { net: string }) => p.net === "out"));
+  assert.equal(server.store.read().cells[0].layout?.chip, undefined, "not saved without save=true");
+  const bad = await callTool(server, "pad_ring", { op: "generate", pads: [{ side: "S", kind: "analog", net: "in" }] });
+  assert.equal(bad.isError, true);
+  assert.match(bad.content[0].text!, /needs at least one/);
+  const saved = (await callTool(server, "pad_ring", { op: "generate", save: true, dieWidthUm: 1000, dieHeightUm: 900 })).structuredContent;
+  assert.deepEqual(saved.dieUm, [1000, 900]);
+  assert.ok(server.store.read().cells[0].layout?.chip, "saved as the cell's layout");
+  const removed = (await callTool(server, "pad_ring", { op: "remove", save: true })).structuredContent;
+  assert.equal(removed.removed, true);
+  assert.equal(server.store.read().cells[0].layout?.chip, undefined, "the core is the cell's layout again");
+  const again = await callTool(server, "pad_ring", { op: "remove" });
+  assert.equal(again.isError, true);
+  assert.match(again.content[0].text!, /no pad ring to remove/);
 });

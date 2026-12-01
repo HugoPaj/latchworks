@@ -56,6 +56,8 @@
 .si-start p { max-width: 460px; color: var(--ink-dim); }
 .si-drawer-open { position: absolute; right: 10px; top: 10px; }
 
+.si-tabs-row { display: flex; align-items: center; gap: 6px; margin: 8px 10px 0; flex: none; }
+.si-tabs-row .si-tabs { margin: 0; flex: 1; }
 .si-tabs { margin: 8px 10px 0; flex: none; }
 .si-tabs button { flex: 1; }
 .si-panel { padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; font-size: 12px; }
@@ -124,3 +126,15 @@
 .si-form { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; }
 .si-form label { display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
 .si-form input { width: 100%; }
+
+/* Layout hierarchy: where the open cell sits, and the Place cell list */
+.si-hier { display: inline-flex; align-items: center; gap: 6px; margin-left: 10px; font-size: 12px; }
+.si-list { display: flex; flex-direction: column; gap: 4px; max-height: 240px; overflow: auto; margin: 6px 0; }
+.si-list button { justify-content: flex-start; text-align: left; }
+.si-dialog.si-padring { width: 440px; max-height: calc(100% - 60px); overflow: auto; }
+.si-padring-table select { max-width: 150px; font-size: 12px; }
+.si-padring-table tbody tr { cursor: default; }
+.si-padring-row-actions { white-space: nowrap; }
+.si-padring-row-actions button { padding: 0 5px; }
+.si-padring-warn { border: 1px solid var(--line); background: var(--warn-soft); border-radius: var(--radius); padding: 6px 8px; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.si-padring-warn p { margin: 0; }

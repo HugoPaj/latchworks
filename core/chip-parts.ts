@@ -52,6 +52,7 @@ const netsOf = (inst: Instance): string[] => [...new Set("block" in inst ? inst.
 
 /** A part the layout generator draws (a PDK device). */
 export const isLaidOut = (inst: Instance): boolean => "device" in inst;
+const isPdkDevice = isLaidOut;
 
 /**
  * Sorts every part the layout has no shape for into testbench and chip. Testbench: sources,
@@ -61,9 +62,14 @@ export const isLaidOut = (inst: Instance): boolean => "device" in inst;
  * series resistance of an off-chip capacitor). Everything else reaches a net of the chip's own
  * devices and is a chip part.
  */
-export function chipScope(circuit: Circuit, opts: ChipScopeOptions = {}): ChipScope {
+export function chipScope(circuit: Circuit, opts: ChipScopeOptions = {}, depth = 0): ChipScope {
   const boundary = new Set([circuit.ground, "0", ...(circuit.globals ?? []), ...(circuit.ports ?? [])]);
   const offChip = new Set(circuit.offChip ?? []);
+  // A block of a subcircuit the circuit defines is laid out as a sub-cell; its own parts are sorted below.
+  const subs = new Map((circuit.subcircuits ?? []).map((s) => [s.name, s]));
+  // A block of a raw subcircuit (an extracted view, a foundry pad cell's netlist) is laid out as that cell.
+  const raw = new Set((circuit.rawSubckts ?? []).flatMap((t) => [...t.matchAll(/^\.subckt\s+(\S+)/gim)].map((m) => m[1])));
+  const isLaidOut = (i: Instance) => isPdkDevice(i) || ("block" in i && (subs.has(i.block) || raw.has(i.block)) && depth < 32);
   const unlaid = circuit.instances.filter((i) => !isLaidOut(i));
   const fixed = new Map<string, { role: "testbench"; why: string }>();
   for (const inst of unlaid) {
@@ -105,6 +111,14 @@ export function chipScope(circuit: Circuit, opts: ChipScopeOptions = {}): ChipSc
     if (f) out.testbench.push({ ...base, role: "testbench", why: f.why, fix: "Nothing: it stays off the chip." });
     else if (chip.has(inst.id)) out.chip.push({ ...base, role: "chip", why: "it is inside the cell, on a net of the chip's own devices", fix: fixFor(inst) });
     else out.testbench.push({ ...base, role: "testbench", why: "it only connects to other testbench parts", fix: "Nothing: it stays off the chip." });
+  }
+  // Inside each block: a part there with no layout is missing from the chip as well.
+  for (const inst of circuit.instances) {
+    if (!("block" in inst) || !isLaidOut(inst) || !subs.has(inst.block)) continue;
+    const sub = subs.get(inst.block)!;
+    const inner = chipScope({ ...circuit, instances: sub.instances, ports: sub.ports, offChip: [] }, opts, depth + 1);
+    const pre = (p: UnlaidPart): UnlaidPart => ({ ...p, id: `${inst.id}/${p.id}`, fix: p.fix.replaceAll(p.id, `${inst.id}/${p.id}`) });
+    out.chip.push(...inner.chip.map(pre));
   }
   return out;
 }

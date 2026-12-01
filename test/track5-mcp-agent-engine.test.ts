@@ -17,7 +17,7 @@ import * as syncProtocol from "../app/node_modules/y-protocols/sync.js";
 import * as Y from "../app/node_modules/yjs/dist/yjs.mjs";
 import { SharedProject, writeProject } from "../app/src/collab/shared.ts";
 import { inverterCell } from "../app/src/model/examples.ts";
-import type { Project } from "../app/src/model/types.ts";
+import type { Project } from "../core/model/types.ts";
 import { validateGds } from "../core/gds.ts";
 import { loadPdk } from "../core/pdk-node.ts";
 import { sha256Hex, unpackZip } from "../core/tapeout.ts";
@@ -86,7 +86,7 @@ test("MCP over real stdio: closed-loop sky130 design → optimize → lint → l
     try {
       await initialize(c);
       const tools = (await c.request("tools/list")).result.tools;
-      assert.equal(tools.length, 20);
+      assert.equal(tools.length, 26);
 
       // 1. Look at the (empty) design.
       const d0 = await c.call("describe_circuit", { cell: "amp" });

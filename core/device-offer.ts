@@ -1,0 +1,123 @@
+// What a package offers for each device, in words the app, the CLI, the MCP server and the
+// tests share: the values a parameter may take (the models' choices, narrowed to the one size
+// of a fixed foundry cell, without the values the package withholds), why another value is not
+// offered, and whether the device is sign-off ready and why (not). Pure; nothing here names a PDK.
+
+import type { Pdk, PdkDevice, PdkParam } from "./pdk.ts";
+
+const same = (a: number, b: number) => Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b));
+const unitOf = (def: PdkParam) => (def.unit === "um" ? " µm" : def.unit ? ` ${def.unit}` : "");
+const listOf = (vs: number[], def: PdkParam) => `${vs.join(", ")}${unitOf(def)}`;
+
+function deviceOf(pdk: Pdk, ref: string): PdkDevice | undefined {
+  const id = pdk.defaultDevices[ref] ?? ref;
+  return pdk.devices.find((d) => d.id === id);
+}
+
+/** The fixed foundry cell a device is laid out as, and the sizes it was drawn with (`layout.cells.<id>.params`). */
+function fixedCell(pdk: Pdk, dev: PdkDevice): { id: string; structure: string; params: Record<string, number> } | null {
+  const cellId = pdk.layout?.devices?.[dev.id]?.cell;
+  const c = cellId ? pdk.layout?.cells?.[cellId] : undefined;
+  return c && cellId ? { id: cellId, structure: c.structure, params: c.params ?? {} } : null;
+}
+
+/**
+ * The values a device parameter may take, when it is a fixed list: the foundry cell's one size
+ * when the device is a fixed cell drawn at a given value of it, else the package's `choices`.
+ * Undefined when any value in the range will do.
+ */
+export function paramChoices(pdk: Pdk, deviceRef: string, name: string): number[] | undefined {
+  const dev = deviceOf(pdk, deviceRef);
+  const def = dev?.params[name];
+  if (!dev || !def) return undefined;
+  const cell = fixedCell(pdk, dev);
+  if (cell && cell.params[name] !== undefined) return [cell.params[name]];
+  return def.choices?.length ? def.choices : undefined;
+}
+
+/**
+ * Why a value of a device parameter is not offered, in a sentence that lists the values it may
+ * take (and, for a withheld value or a fixed cell, why); null when the value is offered.
+ * `fixedCell: false` leaves out a fixed foundry cell's size (the models take any value; only
+ * the layout cannot draw it), for a check that only asks what simulates.
+ */
+export function paramValueProblem(pdk: Pdk, deviceRef: string, name: string, value: number, opts: { fixedCell?: boolean } = {}): string | null {
+  const dev = deviceOf(pdk, deviceRef);
+  const def = dev?.params[name];
+  if (!dev || !def) return null;
+  const what = `${def.label} ${value}${unitOf(def)}`;
+  const cell = opts.fixedCell === false ? null : fixedCell(pdk, dev);
+  if (cell && cell.params[name] !== undefined && !same(cell.params[name], value)) {
+    const v = cell.params[name];
+    return `${what} is not available for ${dev.label}: the foundry ships it only as its fixed cell ${cell.structure}, drawn with ${name} = ${v}${unitOf(def)}. Set ${name} to ${v}${name === "m" ? "" : " and use the multiplier m for more"}.`;
+  }
+  if (def.withheld?.values.some((w) => same(w, value)) && !def.choices?.some((c) => same(c, value))) {
+    return `${what} is not offered for ${dev.label}: ${def.withheld.reason} Choose one of ${listOf(def.choices ?? [], def)}.`;
+  }
+  if (def.choices?.length && !def.choices.some((c) => same(c, value))) return `${what} is not available for ${dev.label}; choose one of ${listOf(def.choices, def)}.`;
+  if ((def.min !== undefined && value < def.min) || (def.max !== undefined && value > def.max)) return `${what} is outside ${def.min ?? "-∞"}…${def.max ?? "∞"}${unitOf(def)} for ${dev.label}.`;
+  return null;
+}
+
+/**
+ * The warning for a value the package withholds (`params.<name>.withheld`): the models have it,
+ * so it simulates, but it cannot be laid out as drawn; why, and the values that can. Null for
+ * any other value. The schematic check and the netlister warn with it; layout generation,
+ * sign-off and the tapeout precheck still treat the value as an error (`paramValueProblem`).
+ */
+export function withheldValueWarning(pdk: Pdk, deviceRef: string, name: string, value: number): string | null {
+  const dev = deviceOf(pdk, deviceRef);
+  const def = dev?.params[name];
+  if (!dev || !def?.withheld?.values.some((w) => same(w, value)) || def.choices?.some((c) => same(c, value))) return null;
+  return `${def.label} ${value}${unitOf(def)} of ${dev.label} simulates (the models have it), but it cannot be laid out as drawn: ${def.withheld.reason} Layout generation draws it as a placeholder, and sign-off and the tapeout precheck refuse it. To lay it out, choose one of ${listOf(def.choices ?? [], def)}.`;
+}
+
+/**
+ * Why a device may not be turned a quarter (90°) in the layout, and what works instead, when
+ * its fixed foundry cell is marked `upright` (a deck reads the cell by its orientation). Null
+ * when any turn will do. The properties panel and the MCP device list show it before the user
+ * tries; a quarter turn is refused with the same reason (`refuseQuarterTurn`).
+ */
+export function deviceOrientationNote(pdk: Pdk, deviceRef: string): string | null {
+  const dev = deviceOf(pdk, deviceRef);
+  if (!dev) return null;
+  const cell = fixedCell(pdk, dev);
+  const why = cell ? pdk.layout?.cells?.[cell.id]?.upright : undefined;
+  if (!cell || !why) return null;
+  return `Cannot be turned 90° in the layout: it is ${possessive(pdk.manifest.foundry)} own cell ${cell.structure}. ${why} Mirror it, or turn it 180°, instead: both are allowed.`;
+}
+
+/** A device's sign-off standing: ready or not, and the note that says why (null when there is nothing to add). */
+export interface DeviceSignoff {
+  ready: boolean;
+  note: string | null;
+}
+
+const possessive = (name: string) => (/s$/i.test(name) ? `${name}'` : `${name}'s`);
+
+/**
+ * Whether the package marks a device sign-off ready (`layout.devices.<id>.signoff`) and the
+ * note to show with it: for a device that is not, the package's `signoffNote` (why, deck by
+ * deck); for one that is but is checked as the foundry's closed cell (`lvsBlackBox.fromPins`)
+ * or has findings inside that cell (`foundryFindings`), what that means and how many.
+ */
+export function deviceSignoff(pdk: Pdk, deviceRef: string): DeviceSignoff {
+  const dev = deviceOf(pdk, deviceRef);
+  if (!dev) return { ready: false, note: null };
+  const dl = pdk.layout?.devices?.[dev.id];
+  if (!pdk.layout) return { ready: false, note: `The ${pdk.manifest.name} package has no layout section, so no device of it is proven on the foundry's decks. Add a "layout" section to its pdk.json (docs/pdk-package-format.md).` };
+  if (!dl?.signoff) return { ready: false, note: dl?.signoffNote ?? `The ${pdk.manifest.name} package does not mark ${dev.label} as passing the foundry's decks. Run the sign-off checks on it before tapeout.` };
+  const cell = fixedCell(pdk, dev);
+  const boxed = !!cell && (pdk.layout.lvsBlackBox?.fromPins ?? []).includes(cell.id);
+  const findings = Object.entries(dl.foundryFindings ?? {});
+  if (!cell || (!boxed && !findings.length)) return { ready: true, note: null };
+  const foundry = possessive(pdk.manifest.foundry);
+  const parts = [`Sign-off ready as ${foundry} own cell ${cell.structure}, placed exactly as delivered.`];
+  if (boxed) parts.push(`Netgen LVS checks it as a closed box: each copy must be there, of the right kind and wired to the right nets, and what is inside it is not compared (KLayout LVS compares it whole).`);
+  for (const [check, f] of findings) {
+    const tool = check === "drc-magic" ? "Magic DRC" : check === "drc-klayout" ? "KLayout DRC" : check;
+    parts.push(`${tool} reports ${f.count} finding${f.count === 1 ? "" : "s"} (${f.rules.map((r) => `"${r}"`).join(", ")}) inside ${foundry} own cell for each copy: they are ${foundry}, and the package records them, so the check passes when it finds exactly those in each copy and nothing outside the cell (any other count or rule fails).`);
+  }
+  parts.push(findings.length ? "The other decks are clean on it." : "Every deck is clean on it.");
+  return { ready: true, note: parts.join(" ") };
+}

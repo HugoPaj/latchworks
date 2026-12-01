@@ -2,9 +2,9 @@
 // watching the drawing itself, not by pressing Next, and work on whichever PDK was picked.
 
 import { useEffect } from "react";
-import type { Connectivity } from "../model/connectivity.ts";
-import type { Env } from "../model/symbols.ts";
-import type { Cell, Part } from "../model/types.ts";
+import type { Connectivity } from "../../../core/model/connectivity.ts";
+import type { Env } from "../../../core/model/symbols.ts";
+import type { Cell, Part } from "../../../core/model/types.ts";
 import { derived, useApp } from "../store.ts";
 import { Icon } from "./Icon.tsx";
 

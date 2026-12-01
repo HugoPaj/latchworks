@@ -10,9 +10,11 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
+import * as awarenessProtocol from "y-protocols/awareness";
 import * as syncProtocol from "y-protocols/sync";
 import { WebSocket } from "ws";
 import * as Y from "yjs";
+import { startRelay } from "../relay.js";
 
 const script = fileURLToPath(new URL("../server.js", import.meta.url));
 let nextPort = 5270 + Math.floor(Math.random() * 200);
@@ -166,5 +168,212 @@ test("with --data, rooms and their keys survive a restart; nothing readable is l
     }
   } finally {
     await r.stop();
+  }
+});
+
+test("E2EE opaque room mode: stores/replays opaque frames without plaintext on disk and rejects mode mismatch", async (t) => {
+  const data = mkdtempSync(join(tmpdir(), "latchworks-relay-e2ee-"));
+  t.after(() => rmSync(data, { recursive: true, force: true }));
+  let r = await startRelay({ port: 0, host: "127.0.0.1", data });
+  const authKey = "a".repeat(43);
+
+  const openE2ee = () =>
+    new Promise((resolve, reject) => {
+      const ws = new WebSocket(r.url);
+      ws.binaryType = "arraybuffer";
+      const events = [];
+      ws.on("open", () => ws.send(JSON.stringify({ t: "hello", room: ROOM, key: authKey, e2ee: true })));
+      ws.on("message", (d, isBin) => {
+        if (!isBin) events.push(JSON.parse(d.toString()));
+        else events.push(new Uint8Array(d));
+        if (!isBin && events.at(-1).t === "synced") resolve({ ws, events });
+      });
+      ws.on("error", reject);
+    });
+
+  const c1 = await openE2ee();
+  const c2 = await openE2ee();
+  assert.equal(c1.events[0].e2ee, true);
+
+  // Send an opaque encrypted sync frame (1 byte type=0 + >=29 bytes opaque payload)
+  const fakeCipher = new Uint8Array(1 + 1 + 12 + 16 + 8);
+  fakeCipher[0] = 0;
+  fakeCipher[1] = 1;
+  fakeCipher.fill(0xab, 2);
+  c1.ws.send(fakeCipher);
+
+  // Send an opaque encrypted awareness frame (type=1 + >=29 bytes)
+  const fakeAware = new Uint8Array(1 + 1 + 12 + 16 + 4);
+  fakeAware[0] = 1;
+  fakeAware[1] = 1;
+  fakeAware.fill(0xcd, 2);
+  c1.ws.send(fakeAware);
+
+  await until(() => c2.events.some((e) => e instanceof Uint8Array && e[0] === 0) && c2.events.some((e) => e instanceof Uint8Array && e[0] === 1));
+
+  // Mode downgrade (plaintext hello to e2ee room) is refused.
+  const wrongMode = new WebSocket(r.url);
+  const wrongTexts = [];
+  wrongMode.on("open", () => wrongMode.send(JSON.stringify({ t: "hello", room: ROOM, key: authKey })));
+  wrongMode.on("message", (d, isBin) => !isBin && wrongTexts.push(JSON.parse(d.toString())));
+  assert.equal(await new Promise((res) => wrongMode.on("close", res)), 4401);
+  assert.equal(wrongTexts[0].reason, "wrong-mode");
+
+  c1.ws.close();
+  c2.ws.close();
+  await wait(80);
+  await r.close();
+
+  // Verify persisted room file has e2ee header and opaque bytes.
+  const disk = readFileSync(join(data, `${ROOM}.room`));
+  assert.ok(disk.includes('"e2ee":true'));
+  assert.ok(disk.includes(Buffer.from([0xab, 0xab, 0xab, 0xab])));
+
+  // Restart and verify a latecomer receives the stored opaque frame.
+  r = await startRelay({ port: 0, host: "127.0.0.1", data });
+  try {
+    const c3 = await openE2ee();
+    const replayed = c3.events.find((e) => e instanceof Uint8Array && e[0] === 0);
+    assert.ok(replayed);
+    assert.deepEqual(replayed, fakeCipher);
+    c3.ws.close();
+  } finally {
+    await r.close();
+  }
+});
+
+test("DoS limits: maxRooms enforced on Room.load, maxConnections, maxConnectionsPerIp, maxTotalBytes, maxDocument pre-check, awareness caps", async (t) => {
+  const data = mkdtempSync(join(tmpdir(), "latchworks-relay-dos-"));
+  t.after(() => rmSync(data, { recursive: true, force: true }));
+
+  // 1. Seed two persisted rooms on disk, then restart with maxRooms=1.
+  let r = await startRelay({ port: 0, host: "127.0.0.1", data });
+  const r1 = client(r.url, "room-one-1234", KEY);
+  const r2 = client(r.url, "room-two-1234", KEY);
+  await Promise.all([r1.whenSynced, r2.whenSynced]);
+  r1.doc.getMap("m").set("a", 1);
+  r2.doc.getMap("m").set("b", 2);
+  await wait(80);
+  r1.ws.close();
+  r2.ws.close();
+  await r.close();
+
+  r = await startRelay({ port: 0, host: "127.0.0.1", data, maxRooms: 1 });
+  try {
+    const c1 = client(r.url, "room-one-1234", KEY);
+    await c1.whenSynced;
+    // Loading room-two from disk must respect maxRooms=1 and be refused.
+    const c2 = client(r.url, "room-two-1234", KEY);
+    assert.equal(await c2.closed, 4401);
+    assert.equal(c2.texts[0].reason, "server-full");
+    c1.ws.close();
+  } finally {
+    await r.close();
+  }
+
+  // 2. maxConnectionsPerIp and maxConnections
+  r = await startRelay({ port: 0, host: "127.0.0.1", maxConnectionsPerIp: 2, maxConnections: 4 });
+  try {
+    const a = client(r.url, "room-ip-00001", KEY);
+    const b = client(r.url, "room-ip-00001", KEY);
+    await Promise.all([a.whenSynced, b.whenSynced]);
+    const c = client(r.url, "room-ip-00001", KEY);
+    assert.equal(await c.closed, 4401);
+    assert.equal(c.texts[0].reason, "too-many-connections");
+    a.ws.close();
+    b.ws.close();
+  } finally {
+    await r.close();
+  }
+
+  // 3. maxDocument pre-check and maxTotalBytes
+  r = await startRelay({ port: 0, host: "127.0.0.1", maxDocument: 500, maxTotalBytes: 700 });
+  try {
+    const a = client(r.url, "room-doc-00001", KEY);
+    await a.whenSynced;
+    // Send an update that pushes room.bytes + data.byteLength > 500 before applying.
+    a.doc.getMap("m").set("big", "z".repeat(480));
+    assert.equal(await a.closed, 1009 in { 4401: 1 } ? 1009 : 4401);
+    assert.equal(a.texts.at(-1).reason, "room-too-large");
+
+    // Fill room A to ~380 bytes, then room B trying to push totalBytes > 700 is refused with server-full.
+    const a2 = client(r.url, "room-doc-00002", KEY);
+    await a2.whenSynced;
+    a2.doc.getMap("m").set("ok", "a".repeat(360));
+    await wait(50);
+    const b2 = client(r.url, "room-doc-00003", KEY);
+    await b2.whenSynced;
+    b2.doc.getMap("m").set("over", "b".repeat(360));
+    assert.equal(await b2.closed, 4401);
+    assert.equal(b2.texts.at(-1).reason, "server-full");
+    a2.ws.close();
+  } finally {
+    await r.close();
+  }
+
+  // 4. Awareness payload cap & max controlled client IDs cap
+  r = await startRelay({ port: 0, host: "127.0.0.1", maxAwareness: 1024, maxAwarenessClients: 3 });
+  try {
+    const a = client(r.url, "room-aw-000001", KEY);
+    await a.whenSynced;
+    // Oversized awareness payload (> 1024 bytes)
+    const bigAwDoc = new Y.Doc();
+    const bigAw = new awarenessProtocol.Awareness(bigAwDoc);
+    bigAw.setLocalState({ name: "X".repeat(1500) });
+    const encBig = encoding.createEncoder();
+    encoding.writeVarUint(encBig, 1);
+    encoding.writeVarUint8Array(encBig, awarenessProtocol.encodeAwarenessUpdate(bigAw, [bigAwDoc.clientID]));
+    a.raw(encoding.toUint8Array(encBig));
+    assert.equal(await a.closed, 4401);
+    bigAw.destroy();
+    bigAwDoc.destroy();
+
+    // Too many controlled client IDs (> 3)
+    const b = client(r.url, "room-aw-000002", KEY);
+    await b.whenSynced;
+    const encMany = encoding.createEncoder();
+    encoding.writeVarUint(encMany, 1);
+    const inner = encoding.createEncoder();
+    encoding.writeVarUint(inner, 4);
+    for (let cid = 1; cid <= 4; cid++) {
+      encoding.writeVarUint(inner, cid);
+      encoding.writeVarUint(inner, 1);
+      encoding.writeVarString(inner, JSON.stringify({ name: `u${cid}` }));
+    }
+    encoding.writeVarUint8Array(encMany, encoding.toUint8Array(inner));
+    b.raw(encoding.toUint8Array(encMany));
+    assert.equal(await b.closed, 4401);
+  } finally {
+    await r.close();
+  }
+});
+
+test("backpressure drops slow consumers without stalling other peers", async () => {
+  const r = await startRelay({ port: 0, host: "127.0.0.1", maxMessage: 32 * 1024, maxDocument: 64 * 1024 * 1024, maxTotalBytes: 64 * 1024 * 1024, rate: 100_000 });
+  try {
+    const sender = client(r.url, "room-bp-000001", KEY);
+    const fast = client(r.url, "room-bp-000001", KEY);
+    const slow = client(r.url, "room-bp-000001", KEY);
+    await Promise.all([sender.whenSynced, fast.whenSynced, slow.whenSynced]);
+
+    // Pause the underlying TCP socket of `slow` and send enough chunks to exceed kernel loopback
+    // socket buffers so server-side `ws.bufferedAmount > maxMessage` triggers backpressure termination.
+    slow.ws._socket.pause();
+    let sent = 0;
+    const chunk = "v".repeat(16 * 1024);
+    for (let i = 0; i < 600; i++) {
+      sender.doc.getMap("m").set(`k${i}`, chunk);
+      sent++;
+      if (i % 32 === 31) await wait(5);
+    }
+    // Wait for fast peer to receive all updates, then resume slow's socket so Node emits the close event.
+    await until(() => fast.doc.getMap("m").size === sent, 5000);
+    slow.ws._socket.resume();
+    const slowCode = await slow.closed;
+    assert.ok(slowCode === 1006 || slowCode === 1008, `slow consumer closed with ${slowCode}`);
+    sender.ws.close();
+    fast.ws.close();
+  } finally {
+    await r.close();
   }
 });

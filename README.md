@@ -41,8 +41,9 @@ It follows the pattern of current CAD tools:
   The ribbon holds every function in named groups (Draw, Edit, Simulate, View, Export,
   Help in the schematic; Layout, Verify, Export in layout) and compacts to fit the window.
 - **Browser** tree of the project (schematics, transistors, sources, pins, nets),
-  floating properties, and a **results dock** with waveforms, checks, operating points
-  and specs.
+  floating properties, a **results dock** with waveforms, checks, operating points and
+  specs, and a **review dock** with comments (`Ctrl+Alt+C`), AI edit proposals
+  (`Ctrl+Alt+P`) and the simulation job queue (`Ctrl+Alt+J`).
 - Every ribbon button is also a keyboard shortcut and an entry in the command search
   (`Ctrl+K`). Light and dark themes.
 
@@ -72,36 +73,86 @@ It follows the pattern of current CAD tools:
   transient, operating point, DC, AC, noise, stability (loop gain), S-parameters,
   sweeps and Monte Carlo, plus Verilog co-simulation for mixed-signal blocks.
   **Harmonic balance** (spectrum, fundamental, THD, conversion gain) is offered when the
-  chosen engine has it: Xyce, in the browser build and the CLI.
+  chosen engine has it: Xyce (your own copy, on PATH or in `LATCHWORKS_XYCE`), in the
+  desktop app, the browser build and the CLI. **Pole-zero** (poles, zeros, Q, right-half-plane
+  warning) and **transient noise** on a DC source are offered on ngspice.
+- **Named testbenches per cell**, each with its own analyses and specs; CACE export writes
+  one template per testbench, and `cli verify --testbench` runs one. Which testbench you look
+  at is your own: it is not saved, and in a live session two people can each work on a
+  different one. A cell with one testbench saves exactly as before testbenches existed.
+- **Run history:** the last simulations and spec tables of each cell stay at hand (bounded
+  in memory); pin and name runs, overlay an earlier run's waveforms on the current plot,
+  and inspect spec deltas between two spec runs (Simulate → Runs, `Ctrl+Shift+H`).
+- **Job queue:** in the review dock (`Ctrl+Alt+J`), every simulation and spec condition
+  that runs or waits, with its progress, a Cancel for each, and its simulator log.
 - **Waveforms** with cursors, measurements, FFT, eye and XY views, gain/phase and Smith
   plots, PNG/CSV export;
   **operating points** (region, currents, gm) drawn beside every device.
 - **Specs** across corners × temperatures × supplies × Monte Carlo, with worst case,
   yield and Cpk, and CACE YAML import/export.
 - **Design assistants:** gm/ID sizing, a sizing optimizer, sensitivity and per-device
-  noise tornado, SOA/EM analog lint, and PDK migration between processes.
+  noise tornado, per-transistor **mismatch contributions** (Pelgrom σVth, root-sum-square,
+  with each transistor's AVt measured from the PDK's own mismatch models at setup),
+  SOA/EM analog lint, and PDK migration between processes.
 
 **Layout and tapeout**
 - **Layout workspace:** layout generated from the schematic on the PDK's real mask layers
-  and design rules, with editing (rectangles, polygons, paths, via stacks, stretch, align,
+  and design rules (its pins: the schematic's, plus the supply and ground its devices use,
+  which a layout saved without them gets on its own rails when opened), with editing (rectangles, polygons, paths, via stacks, stretch, align,
   distribute and arrays, all snapped to the PDK grid and undoable), rulers, ratsnest and
   schematic ⇄ layout cross-probing;
   live **DRC**, **LVS** and **parasitic extraction** (the PDK's own sheet resistances and
-  capacitances) with a pre- vs post-layout spec comparison. Ties are placed along long
+  capacitances). **Hierarchy:** a block whose cell is in the project becomes a placed
+  sub-cell; place cells (I), move, turn (T) and mirror them, descend into one (X) to edit it
+  and return (Shift+X); DRC, LVS, PEX and the foundry decks see through the placements, and
+  GDSII keeps one structure per cell. **Back-annotation:** the specs run on the schematic
+  and again with the extracted layout in place of its devices, side by side; the nets are
+  ranked by how much their parasitics alone move a spec, and a wire's properties show its
+  R, C and coupling. The analog lint adds a **static IR drop** of the supply nets (a resistor
+  mesh of the drawn metal, loaded with the operating-point currents). Ties are placed along long
   devices to meet the PDK's latch-up distance, which DRC checks. LVS is **incomplete**, not
   clean, while ideal parts inside the cell (R, C, L, op-amps) have no layout; it lists them
   with what to do. Sources, probes and loads on the cell's pins are the testbench, and any
   other part can be marked **Off chip** in its properties.
 - **Foundry sign-off from the ribbon:** Verify → Sign-off runs the PDK's own decks in
-  Magic, KLayout and Netgen when they are installed, and lists their violations beside
-  the built-in ones, each with its place and a fix. The generated transistor cells are
-  clean in those decks on SKY130, GF180MCU and IHP SG13G2. The
+  Magic, KLayout and Netgen (KLayout LVS on GF180MCU and IHP SG13G2) when they are installed, and lists
+  their violations beside the built-in ones, each with its place and a fix. The generated
+  transistor cells are clean in those decks on SKY130, GF180MCU and IHP SG13G2, and so are
+  the junction diodes, poly resistors, MIM capacitors and bipolars each package marks
+  `signoff: true` (alone, in parallel and beside other devices). Bipolars are placed as the
+  foundry's own fixed cells: the GDS carries the foundry's structure byte for byte, the router
+  lands on its pins and keeps out of the rest, and Descend shows its geometry read-only. The
   [correlation table](docs/correlation.md) compares the built-in DRC, LVS and PEX with
   Magic, KLayout and Netgen on every starter circuit and on deliberately broken layouts,
   disagreements included; CI reruns it.
+- **Chip finishing:** Verify → Chip finishing shows each layer's density against the PDK's
+  limits as you edit (per window, for the cell or a die size you give), adds **dummy fill**
+  on the foundry's fill layers until every layer meets them (one undo step; LVS and
+  extraction ignore it), and runs the foundry's **antenna** (Magic on SKY130, KLayout on
+  GF180MCU and IHP SG13G2) and **density** decks (GF180MCU, IHP SG13G2). The filled 120 µm
+  test die is clean in every deck. Also `cli density --fill` and the MCP tools
+  `check_density` and `add_fill`.
+- **Pad ring and seal ring** (IHP SG13G2): Verify → Pad Ring puts the foundry's `sg13g2_io`
+  pads, corners and fillers around the cell (one pad per core port suggested, on the side its
+  pin faces, plus the supply pads; change side, kind, net and order, or the die size), wires
+  each core pin to its pad, ties the supply pads to the core's supplies, draws the bond pads and
+  IHP's seal ring, and keeps the chip as the cell's layout (Remove and Ctrl+Z take it away).
+  The built-in DRC and LVS check it (LVS checks the ring's wiring too), the tapeout precheck
+  checks the pads and seal ring against the shuttle (a shuttle that needs them drawn, such as
+  IHP's MPW, fails a chip without them and says how to add them), and export writes the foundry's own cells.
+  Also `cli padring` and the MCP tool `pad_ring`. SKY130 and GF180MCU declare no pad library
+  (their shuttles' harnesses provide the pads) and say so. The 13 pad cells (41.7 MB of GDS)
+  ship Brotli-compressed in the app (2.0 MB) and are checked against the package's pinned
+  SHA-256 when they are unpacked.
 - **Digital flow workspace:** RTL → GDS for small Verilog blocks (synthesis, placement and routing on
   an abstract cell library; floorplan-accurate, not foundry sign-off).
-- **Export:** SPICE, xschem `.sch`/`.sym` (and import), GDSII, LEF and Liberty
+- **GDS import:** Layout → Export → Import GDS (Ctrl+Shift+G) reads a GDSII or OASIS cell
+  into the editor: shapes on the PDK's layers become editable rectangles (polygons and paths
+  split as the editor draws them), placements stay placements, each layer with no layout
+  layer is listed with its shape count and what to do (or read as a layer you pick), and DRC
+  runs at once; Ctrl+Z undoes it. `cli import-gds` gives the same report headless.
+- **Export:** SPICE, xschem `.sch`/`.sym` (and import), GDSII and OASIS (both read back
+  by KLayout as the same layout; OASIS is written uncompressed), LEF and Liberty
   abstracts, Touchstone `.s2p`, and a shuttle **tapeout ZIP** bundle.
 
 **Together, and with AI agents**
@@ -114,7 +165,17 @@ It follows the pattern of current CAD tools:
   needed), and Export → Together → AI Agent writes the client config and copies a
   compact design brief (failing checks and specs, OP warnings, DRC/LVS). See
   [AGENTS.md](AGENTS.md).
-- **Headless CLI** (`node tools/cli.ts check|sim|verify|signoff|export|migrate`) for CI.
+- **Review dock and AI review mode** (Review AI: `Ctrl+Alt+R`, Proposals: `Ctrl+Alt+P`):
+  the right-hand review dock groups **Comments**, **Proposals** and **Jobs** across
+  workspaces. With review mode on, an agent's edits wait as a proposal, shown in Compare,
+  until you accept them (one Ctrl+Z takes them back) or reject them; the default stays
+  direct editing.
+- **Comments** in the review dock (`Ctrl+Alt+C`), pinned to a part, a net or a layout
+  spot (`Ctrl+Alt+M`), with replies and resolve; everyone in a live session sees them,
+  agents read and write them through MCP (`review_comments`), and they are saved in
+  `project.json`.
+- **Headless CLI** (`node tools/cli.ts check|sim|verify|signoff|density|export|migrate|import-gds|padring`) for CI;
+  `sim --post-layout` simulates with the generated layout's parasitics.
 - **Compare versions** from kept versions or git history; **plain files** (a project is
   a folder of readable JSON that records the PDK and its version).
 - **Crash recovery:** changes that have not reached the project folder are kept aside until
@@ -123,32 +184,94 @@ It follows the pattern of current CAD tools:
 
 ### Not there yet
 
-Foundry sign-off covers the transistors: resistors, capacitors, diodes and bipolars are
-drawn as placeholders (the app says so on every layout that has one), so use the
-foundry's cells for those. Magic, KLayout and Netgen are not bundled; the app runs the
-copies you have installed. GF180MCU has sign-off DRC but no sign-off LVS yet. Antenna,
-density and fill are chip-level steps Latchworks does not do, and the digital flow uses
-an abstract cell library, not a foundry one. There is no hosted relay
+Foundry sign-off covers 69 of the 85 devices (SKY130 21 of 28, GF180MCU 30 of 39, IHP
+SG13G2 18 of 18): the transistors (SKY130's native `nfet_03v3_nvt` and `nfet_05v0_nvt` and
+its ESD transistors included), the junction diodes (SKY130's 11 V ones included), the poly
+resistors, the MIM capacitors and the bipolars each package marks `signoff: true` (SKY130:
+`res_generic_po`, `cap_mim_m3_1`, the 5 V and 11 V junction diodes and the four
+`npn_05v5`/`pnp_05v5` cells; GF180MCU: the four `*polyf_s`/`*polyf_u` resistors, the
+high-resistance `ppolyf_u_1k`, `_2k` and `_3k`, the 2 fF, 1.5 fF and 1 fF MIM capacitors, the
+3.3 V / 6 V nd2ps and pd2nw diodes and the ten `npn_*`/`pnp_*` cells; IHP SG13G2: `rsil`,
+`rppd`, `rhigh`, `cap_cmim`, `dantenna`, `dpantenna`, and IHP's own `pnpMPA`, `npn13G2`,
+`npn13G2l`, `npn13G2v`, `diodevdd_2kv`, `diodevdd_4kv`, `diodevss_2kv` and `diodevss_4kv` cells).
+IHP's HBT and ESD diode cells are checked by Netgen as closed boxes (each copy present, of the
+right kind and on the right nets; their insides are IHP's), by KLayout whole; Magic DRC reports
+IHP's own latch-up findings inside the HBT cells (4 per `npn13G2`, 5 per `npn13G2l`/`npn13G2v`),
+labelled as the foundry's, and nothing outside them; the package records those findings, so the
+check passes when each copy has exactly them (count and rules) and nothing of yours is flagged,
+and fails, saying expected against found and what to do, on any other count or rule. An HBT
+cannot be turned a quarter (IHP's KLayout LVS deck reads its emitter length by orientation);
+the properties panel and the layout's side panel say so when one is selected (as does the MCP
+device list): mirror it or turn it 180° instead. SKY130's ESD NMOS is offered at its five widths
+up to 26.5 µm only (30.25, 40.31 and 50.99 µm break latch-up rule LU.2 with one finger); an old
+project with one of those widths still simulates, with a warning, but its layout is a
+placeholder, and sign-off and the tapeout precheck fail on it. Still drawn as placeholders (the app marks them in the device menu and
+the properties panel with the reason, and says so on every layout that has one, so use the
+foundry's cells for those): SKY130 `res_high_po`, `res_xhigh_po`, `res_generic_nd`,
+`res_generic_pd`, `cap_mim_m3_2`, `cap_var_lvt`, `cap_var_hvt`; GF180MCU `nfet_06v0_nvt`,
+`nplus_u`, `pplus_u`, `nplus_s`, `pplus_s`, `nwell`, `diode_nw2ps_03v3`, `diode_nw2ps_06v0`,
+`sc_diode`. Each package says why per device (`signoffNote`); the reasons are also in
+[docs/pdk-package-format.md](docs/pdk-package-format.md#not-in-the-format-yet). The GF180MCU
+KLayout LVS deck does not compare a diode's area, and IHP's Netgen setup does not compare a
+`cap_cmim`'s size (its KLayout LVS does), so a resized device there is not caught by that
+deck; the built-in LVS does catch both (`test/foundry-cells.test.ts`). Magic, KLayout and Netgen are not bundled; the app runs the copies you have installed.
+The pad ring and seal ring are IHP SG13G2 only (SKY130 and GF180MCU declare no pad library or
+seal ring; their shuttles' harnesses provide both). On IHP, the inverter with its ring is clean
+in KLayout DRC and passes LVS with Magic and Netgen, which compares IHP's pad, corner and filler
+cells as closed boxes (present, of the right kind, on the right nets; their insides are taken
+from the foundry as delivered; a wire of yours through a pad's inside is left to the built-in
+DRC, which flags it) and the core device for device; a pad on the wrong net, a pad
+missing and a pad of the wrong kind each fail it. Magic DRC flags 4 spots inside IHP's own pad
+cells, which the report labels as inside the foundry's cells, apart from your own layout; the
+package does not record them (Magic's count inside a pad cell depends on its neighbours: alone,
+IOPadVdd gives 2, IOPadIn 1, IOPadVss 108), so that check fails on a ringed chip. IHP's KLayout LVS deck has no black-box option: on a chip it compares the core
+alone (which matches) and the full chip, which does not match because the deck compares the
+substrate-tie areas of the abutted ring cells exactly with the per-cell values in IHP's CDL
+(0.18 % apart): 8 differences, its 3 device differences all inside the pad cells, as the report
+says. SKY130 has no density deck installed, so its density is not
+checked, and the digital flow uses an abstract cell library, not a foundry one. There is no hosted relay
 or accounts for live sessions yet: you run the relay yourself. Some PDK devices are left
 out (for example extended-drain and RF devices, and ESD devices on GF180MCU, whose pinned
-models have none); the PDK package files list what is in. The layout editor has no
-hierarchy editing (placing or descending into sub-cells) yet. Harmonic balance is
-checked against the output format Xyce documents, not yet against a real Xyce run, and
-the desktop app runs the bundled ngspice only.
+models have none); the PDK package files list what is in. Layout hierarchy has no
+array placements, and align/distribute act on shapes and devices, not on placed cells; the
+CLI and MCP server generate and export hierarchical layouts but cannot place cells by hand.
+The IR-drop check is static (DC currents from the operating point, no transient peaks, no
+via-array current crowding) and uses the same sheet and cut resistances as the PEX; it has
+not been compared with a foundry IR tool. Ranking nets by spec impact runs one simulation
+per net. OASIS files are written without compression or name tables, and a compressed
+OASIS file cannot be read (save it uncompressed or as GDSII). Harmonic balance, Xyce, and VACASK in the desktop app
+are checked against their documented output formats and stand-in programs, not yet
+against real Xyce/VACASK runs. Phase
+noise is not offered: none of the supported engines has it. Mismatch contributions use the
+AVt measured from each package's mismatch models; where the models carry none (SKY130 and
+GF180MCU native and ESD transistors) or do not scale as Pelgrom says (SKY130
+`nfet_03v3_nvt`), they fall back to an oxide estimate and say so. They are a linear
+estimate; Monte Carlo remains the check. Agents that join a live session through a relay
+are not held by review mode (only agents on this computer and the project folder are). Run
+history is kept in memory, not in the project. GDS import reads into the open schematic
+cell's layout (layouts are saved per cell in the project folder; MCP `edit_layout`
+edits stay in memory), stores slanted edges as staircases,
+and has no MCP tool. The CACE templates have not been run
+with CACE itself.
 
 ## How it is checked
 
 Every push, on Windows Server 2025, Ubuntu 24.04 and macOS (Apple silicon):
 
-0. `npm test` (every unit suite) and the app's type-check, tests and web build.
+0. `npm test` (every unit suite), `cargo test`, and the app's type-check, tests and web
+   build.
 1. `npm run test:engine`: a NAND2, the tutorial inverter (transient and operating
    point) and a NAND2 used as a block are netlisted and simulated with each PDK package,
    and the waveforms are checked.
-2. The installer is built, **installed**, and the installed app is run twice: an engine
-   self-test, and a check in the real window that creates a project per PDK, simulates,
-   saves and re-opens it.
-3. On Linux, a headless browser also builds and simulates an inverter with the mouse and
-   keyboard on each PDK, and clicks through the ribbon, the browser and the netlist viewer.
+2. The installer is built, **installed**, and the installed app runs three checks
+   (`tools/ci-check.ts`): an engine self-test, a check in the real window (creates a
+   project per PDK, simulates, saves and re-opens it), and a live AI-agent edit check
+   (`latchworks mcp --project <folder>` patches an open schematic while the window applies,
+   undoes and saves it).
+3. On Linux, headless browser tests build and simulate an inverter with the mouse and
+   keyboard on each PDK, test multiplayer editing through a relay, exercise comments,
+   the job queue, review mode and live AI agent edits, import GDS into the layout editor,
+   and click through the ribbon, browser and netlist viewer.
 
 Not checked automatically: how the window looks on Windows and macOS (only that it
 works), and opening the xschem export in xschem itself.
@@ -189,7 +312,7 @@ relay/     self-hostable relay for live sessions
 tools/     CLI, MCP server, setup (pinned downloads, plug-in builds), bundling, CI checks
 test/      unit tests and simulator tests
 skills/    agent skill for designing with Latchworks
-website/   project website and download page (GitHub Pages)
+website/   project website and download page (hosted on Vercel at https://latchworks-eda.vercel.app/)
 docs/      reports, plans, build guide, screenshots
 ```
 

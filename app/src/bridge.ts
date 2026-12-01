@@ -5,7 +5,8 @@ import { plainLauncherPath } from "./ui/agent-brief.ts";
 import type { GmidSizing, GmidTable } from "../../core/gmid.ts";
 import type { Pdk } from "../../core/pdk.ts";
 import type { SignoffJob, SignoffRun } from "../../core/signoff.ts";
-import type { SimulatorEngine, SimulatorInfo } from "../../core/simulators.ts";
+import { adaptForVacask, adaptForXyce, ENGINE_CAPABILITIES, XYCE_HB_FD_FILE, type SimulatorEngine, type SimulatorInfo } from "../../core/simulators.ts";
+import { parseXyceHbFd } from "../../core/harmonic-balance.ts";
 import { decodeFrame, type FrameColumn, type ResultHeader } from "../../core/wire.ts";
 
 export type { SimulatorEngine, SimulatorInfo };
@@ -79,7 +80,7 @@ const DEFAULT_SIMULATORS: SimulatorInfo[] = [
     id: "ngspice",
     label: "ngspice 47 (bundled)",
     description: "The bundled open-source SPICE engine with OSDI Verilog-A models. Always available.",
-    capabilities: { harmonicBalance: false, multiCore: false, osdi: true, sparam: true, noise: true },
+    capabilities: { harmonicBalance: false, multiCore: false, osdi: true, sparam: true, noise: true, poleZero: true, transientNoise: true, phaseNoise: false },
     available: true,
     version: "47",
   },
@@ -125,8 +126,19 @@ export interface JobProgress {
 
 /** Splits a binary result message (core/wire.ts) into plots. */
 export function decodeResult(buffer: ArrayBuffer): SimOutput {
-  const { header, columns } = decodeFrame<ResultHeader & { columns?: FrameColumn[] }>(buffer);
+  const { header, columns } = decodeFrame<ResultHeader & { columns?: FrameColumn[]; files?: Record<string, string> }>(buffer);
   if (!header.ok) return header;
+  // Xyce's harmonic balance table travels as text beside the raw file (desktop backend).
+  const hbText = header.files?.[XYCE_HB_FD_FILE];
+  let hbPlot: PlotData | null = null;
+  if (hbText !== undefined) {
+    try {
+      const p = parseXyceHbFd(hbText);
+      hbPlot = { name: p.name, vars: p.variables.map((v) => ({ name: v.name, type: v.type })), points: p.points, data: p.data.map((d) => Float64Array.from(d)), ...(p.imag ? { imag: p.imag.map((d) => Float64Array.from(d)) } : {}) };
+    } catch (e) {
+      return { ok: false, message: `Xyce wrote a harmonic balance table Latchworks could not read: ${(e as Error).message}`, log: header.log };
+    }
+  }
   const plots: PlotData[] = header.plots.map((p, i) => ({
     name: p.name,
     vars: p.vars,
@@ -138,6 +150,7 @@ export function decodeResult(buffer: ArrayBuffer): SimOutput {
   header.columns.forEach((c, k) => fill(plots[c.plot], c, columns[k]));
   // Small plots of a large result (an operating point beside a long transient) arrive whole.
   for (const p of plots) if (p.pending && p.pending.missing.length === 0) delete p.pending;
+  if (hbPlot) plots.push(hbPlot);
   return { ok: true, plots, log: header.log, seconds: header.seconds, ...(header.partial ? { partial: true } : {}) };
 }
 
@@ -182,6 +195,8 @@ export interface Backend {
    * decks are reported in the result.
    */
   runSignoff(job: SignoffJob): Promise<SignoffRun>;
+  /** A foundry cell's GDS file (under `cells/` in the PDK's installed tech folder), for export. */
+  readPdkCellFile(pdkId: string, file: string): Promise<Uint8Array>;
   /** Fetches columns of a large result that were not sent with it; resolves to the plot with them filled in. */
   columns(plot: PlotData, vars: number[]): Promise<PlotData>;
   /** Tells the backend that these large results are no longer shown, so it can delete them. */
@@ -286,16 +301,65 @@ async function tauriBackend(): Promise<Backend> {
       }
     },
     listSimulators: async () => {
+      // The bundled ngspice, plus the user's own Xyce / VACASK when on PATH (or LATCHWORKS_XYCE / LATCHWORKS_VACASK).
+      const list: SimulatorInfo[] = [...DEFAULT_SIMULATORS];
       try {
-        return await invoke<SimulatorInfo[]>("list_simulators");
+        const x = await invoke<{ available: boolean; command?: string; version?: string | null }>("find_xyce");
+        list.push({
+          id: "xyce",
+          label: "Xyce (Sandia)",
+          description: "Your installed Xyce: harmonic balance and large circuits. Latchworks does not bundle it.",
+          capabilities: ENGINE_CAPABILITIES.xyce,
+          available: x.available,
+          ...(x.command ? { command: x.command } : {}),
+          ...(x.version ? { version: x.version } : {}),
+          ...(x.available ? {} : { install: "Install Xyce from https://xyce.sandia.gov/downloads/ and put Xyce on PATH (or set LATCHWORKS_XYCE to the program), then restart Latchworks." }),
+        });
       } catch {
-        return DEFAULT_SIMULATORS;
+        // Desktop backend without find_xyce.
       }
+      try {
+        const v = await invoke<{ available: boolean; command?: string; version?: string | null }>("find_vacask");
+        list.push({
+          id: "vacask",
+          label: "VACASK",
+          description: "Your installed VACASK: Verilog-A-native SPICE engine (OSDI device models). Latchworks does not bundle it.",
+          capabilities: ENGINE_CAPABILITIES.vacask,
+          available: v.available,
+          ...(v.command ? { command: v.command } : {}),
+          ...(v.version ? { version: v.version } : {}),
+          ...(v.available ? {} : { install: "Install VACASK from https://codeberg.org/arpadbuermen/VACASK and put vacask on PATH (or set LATCHWORKS_VACASK to the program), then restart Latchworks." }),
+        });
+      } catch {
+        // Desktop backend without find_vacask.
+      }
+      return list;
     },
     simulate: async (pdkId, netlist, job, engine) => {
-      // The desktop backend runs the bundled ngspice only; other engines run through the Node backend.
+      if (engine === "xyce") {
+        // Rewritten here for Xyce; the desktop backend runs the user's Xyce on it.
+        const adapted = adaptForXyce(netlist);
+        const out = decodeResult(await invoke<ArrayBuffer>("simulate", { pdkId, netlist: adapted.netlist, job: job ?? null, engine }));
+        const notes = adapted.warnings.length ? `Warnings (xyce):\n${adapted.warnings.join("\n")}\n\n` : "";
+        return { ...out, log: notes + out.log };
+      }
+      if (engine === "vacask") {
+        // Rewritten here for VACASK; fall back gracefully if this desktop build lacks VACASK support.
+        const adapted = adaptForVacask(netlist);
+        try {
+          const out = decodeResult(await invoke<ArrayBuffer>("simulate", { pdkId, netlist: adapted.netlist, job: job ?? null, engine }));
+          const notes = adapted.warnings.length ? `Warnings (vacask):\n${adapted.warnings.join("\n")}\n\n` : "";
+          return { ...out, log: notes + out.log };
+        } catch (e) {
+          return {
+            ok: false,
+            message: `This desktop build could not run vacask (${(e as Error).message ?? e}). Choose ngspice or Xyce under Simulate → Analyses → Advanced → Engine, or run Latchworks in the browser (npm run backend) or the CLI with --engine vacask.`,
+            log: "",
+          };
+        }
+      }
       if (engine && engine !== "ngspice") {
-        return { ok: false, message: `This desktop build runs the bundled ngspice only, not ${engine}. Choose ngspice under Simulate → Analyses → Advanced → Engine, or run Latchworks in the browser (npm run backend) or the CLI with --engine ${engine}.`, log: "" };
+        return { ok: false, message: `Unknown simulator "${engine}". Choose ngspice, Xyce or VACASK under Simulate → Analyses → Advanced → Engine.`, log: "" };
       }
       return decodeResult(await invoke<ArrayBuffer>("simulate", { pdkId, netlist, job: job ?? null }));
     },
@@ -333,6 +397,7 @@ async function tauriBackend(): Promise<Backend> {
         return { steps: [{ tool: job.steps[0]?.tool ?? "magic", code: null, stdout: "", stderr: String((e as Error)?.message ?? e) }], outputs: {} };
       }
     },
+    readPdkCellFile: async (pdkId, file) => new Uint8Array(await invoke<ArrayBuffer>("read_pdk_cell_file", { pdkId, file })),
     columns: async (plot, vars) => withColumns(plot, await invoke<ArrayBuffer>("result_columns", { result: plot.pending!.result, plot: plot.pending!.plot, vars })),
     release: (results) => invoke("release_results", { results }),
     cancel: (jobs) => invoke("cancel_jobs", { jobs }),
@@ -408,6 +473,7 @@ function httpBackend(): Backend {
         return { steps: [{ tool: job.steps[0]?.tool ?? "magic", code: null, stdout: "", stderr: String((e as Error)?.message ?? e) }], outputs: {} };
       }
     },
+    readPdkCellFile: async (pdkId, file) => new Uint8Array(await binary("readPdkCellFile", { pdkId, file })),
     columns: async (plot, vars) => withColumns(plot, await binary("columns", { result: plot.pending!.result, plot: plot.pending!.plot, vars })),
     release: (results) => call("release", { results }),
     cancel: (jobs) => call("cancel", { jobs }),

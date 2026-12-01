@@ -8,6 +8,7 @@ import { backend } from "./bridge.ts";
 import { mergeProjects } from "./collab/agent-link.ts";
 import { samePath } from "./collab/paths.ts";
 import { fromFiles, toFiles } from "./model/files.ts";
+import { syncLayoutsFromProject } from "./model/layout-store.ts";
 import {
   JOURNAL_DELAY_MS,
   journalAction,
@@ -148,6 +149,7 @@ export async function recoverUnsaved() {
       const next = fromFiles(recoveredFiles(now, disk, merge));
       const before = useApp.getState().project;
       actions.editProject(() => next);
+      syncLayoutsFromProject(next);
       if (!next.cells.some((c) => c.id === useApp.getState().cellId)) useApp.setState({ cellId: next.cells[0].id, selection: { parts: [], wires: [] } });
       actions.toast(`Recovered the unsaved changes to ${next.name}${before && now.folderChanged ? ", merged with what the folder holds now" : ""}. Ctrl+Z undoes it.`);
     } else actions.toast("Those changes are already in the project folder; nothing to recover.");

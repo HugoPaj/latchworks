@@ -7,10 +7,13 @@
 
 import assert from "node:assert/strict";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { Locator } from "playwright-core";
 import { launchBrowser, shotsDir, tempDir } from "./e2e-env.ts";
 
 const shots = shotsDir();
+// The document model lives in core/model/, outside the Vite root; the dev server serves it under /@fs/.
+const coreEdit = fileURLToPath(new URL("../../core/model/edit.ts", import.meta.url)).replaceAll("\\", "/").replace(/^\//, "");
 const browser = await launchBrowser();
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
 const errors: string[] = [];
@@ -133,7 +136,7 @@ await page.locator("canvas.sheet").waitFor();
 await run(`
   useApp.setState({ tutorial: false });
   const { inverterCell } = await import("/src/model/examples.ts");
-  const { addPart, addWires } = await import("/src/model/edit.ts");
+  const { addPart, addWires } = await import("/@fs/${coreEdit}");
   actions.edit((c) => {
     let cell = inverterCell(pdk, c);
     cell = addPart(cell, { kind: "isource", rot: 0, flip: false, x: 360, y: 180, wave: { type: "dc", v: 0 } }).cell;
@@ -505,12 +508,17 @@ await run(`actions.edit(c => ({ ...c, parts: c.parts.map(p => p.name === "V1" ? 
     await page.waitForFunction(`(() => { const p = window.latchworks.useApp.getState().sim.plots[0]; return ${JSON.stringify(got.pending)}.some(n => p.data[p.vars.findIndex(v => v.name === n)].length === p.points); })()`, null, { timeout: 30_000 });
     assert.ok(other);
     await shot("a12-large-result");
-    // A new run releases the kept result: asking for its columns again fails.
+    // A new run keeps the earlier result for the run history (overlay); removing those runs
+    // releases it: asking for its columns again then fails.
     const id = await state<number | null>("(s) => s.sim.plots[0].pending ? s.sim.plots[0].pending.result : null");
     await backend("setEagerBytes", { bytes: null });
     await page.locator(".tb-run").click();
     await page.waitForFunction(`(() => { const s = window.latchworks.useApp.getState().sim; return s.status === "done" && !s.plots[0].pending; })()`, null, { timeout: 60_000 });
     if (id !== null) {
+      await page.waitForTimeout(300);
+      const kept = await backend("columns", { result: id, plot: 0, vars: [1] });
+      assert.equal(kept.ok, true, "the run history still holds the superseded result");
+      await page.evaluate(`(() => { const r = window.latchworksRuns; for (const w of r.useRuns.getState().waves) r.remove("waves", w.id); })()`);
       await page.waitForTimeout(300);
       const res = await backend("columns", { result: id, plot: 0, vars: [1] });
       assert.equal(res.ok, false, "the superseded result has been released");

@@ -1,6 +1,7 @@
 // Circuit (PDK-agnostic) + PDK package -> ngspice netlist and init file.
 // Pure: runs in the UI and in Node.
 
+import { withheldValueWarning } from "./device-offer.ts";
 import { evalExpr, fmt } from "./expr.ts";
 import { opPlan } from "./oppoint.ts";
 import { findDevice, modelSetLines, type Pdk } from "./pdk.ts";
@@ -31,6 +32,11 @@ export interface SourceInstance {
   pwl?: [number, number][];
   /** Small-signal stimulus for AC analysis: magnitude and phase in degrees. */
   ac?: { mag: number; phase?: number };
+  /**
+   * Transient noise on a DC source (engines with `transientNoise`): white noise of `rms`
+   * (V or A) drawn every `step` seconds, plus 1/f noise of exponent `alpha` and amplitude `amp`.
+   */
+  trnoise?: { rms: number; step: number; alpha?: number; amp?: number };
 }
 
 /** An ideal resistor (ohm), capacitor (farad) or inductor (henry). */
@@ -39,6 +45,17 @@ export interface PassiveInstance {
   passive: "r" | "c" | "l";
   conn: { p: string; n: string };
   value: number;
+}
+
+/** Mutual inductance (K-element) coupling two inductors `l1` and `l2` with coefficient `k` (-1 <= k <= 1). */
+export interface InductorCoupling {
+  id: string;
+  /** Instance id (or SPICE name) of the first coupled inductor. */
+  l1: string;
+  /** Instance id (or SPICE name) of the second coupled inductor. */
+  l2: string;
+  /** Coupling coefficient k (-1 <= k <= 1). */
+  k: number;
 }
 
 export interface BlockInstance {
@@ -159,6 +176,8 @@ export interface Subcircuit {
   /** Default subcircuit parameters emitted as `params: k=v ...` on the `.subckt` header. */
   params?: Record<string, number | string>;
   instances: Exclude<Instance, SourceInstance | PortInstance>[];
+  /** Mutual inductance couplings (K-elements) between inductors inside this subcircuit. */
+  couplings?: InductorCoupling[];
 }
 
 /** A frequency sweep: `points` per decade or octave, or in total for "lin". */
@@ -186,7 +205,12 @@ export type Analysis =
   | ({ type: "sp"; doNoise?: boolean } & FrequencySweep)
   | ({ type: "stb"; probe: string } & FrequencySweep)
   /** Harmonic balance (engines with that capability, see core/simulators.ts): one tone, or two for a mixer. */
-  | { type: "hb"; tones: number[]; harmonics: number; startupPeriods?: number };
+  | { type: "hb"; tones: number[]; harmonics: number; startupPeriods?: number }
+  /**
+   * Poles and zeros of the transfer from `input` to `output` (nets, against ground or the
+   * reference nets): a voltage gain ("vol") or a transimpedance ("cur"). Engines with `poleZero`.
+   */
+  | { type: "pz"; input: string; inputRef?: string; output: string; outputRef?: string; transfer: "vol" | "cur"; find?: "pz" | "pol" | "zer" };
 
 /** Simulator settings; anything left out keeps the simulator's (or the PDK's) default. */
 export interface SimOptions {
@@ -220,6 +244,8 @@ export interface Circuit {
   ic?: { net: string; value: number }[];
   /** Node bias hints (.nodeset v(net)=value) for DC operating point convergence. */
   nodeset?: { net: string; value: number }[];
+  /** Mutual inductance couplings (K-elements) between top-level inductors. */
+  couplings?: InductorCoupling[];
   /** Extra hierarchical net voltages (e.g. "x1.mid") to save even in fast "nets" save mode. */
   probeNets?: string[];
 }
@@ -255,11 +281,20 @@ export function resolveValue(v: Value, pdk: Pdk): number {
   return supply.nominal * (v.scale ?? 1);
 }
 
-function deviceLine(inst: DeviceInstance, pdk: Pdk, net: (n: string) => string): string {
+/** The device's line, after a comment for each value the package withholds (it simulates; it cannot be laid out). */
+function deviceLines(inst: DeviceInstance, pdk: Pdk, net: (n: string) => string): string[] {
   const dev = findDevice(pdk, inst.device);
   const params: Record<string, number> = {};
+  const warnings: string[] = [];
   for (const [name, def] of Object.entries(dev.params)) {
     const v = inst.params?.[name] ?? def.default;
+    // A value the package withholds simulates (the models have it); the netlist says why it cannot be laid out.
+    const withheld = withheldValueWarning(pdk, dev.id, name, v);
+    if (withheld) {
+      warnings.push(`* Warning: ${inst.id}: ${withheld}`);
+      params[name] = v;
+      continue;
+    }
     if (def.min !== undefined && v < def.min) {
       throw new Error(`${inst.id}: ${def.label} ${v} ${def.unit} is below the minimum ${def.min} ${def.unit} for ${dev.label}`);
     }
@@ -274,16 +309,18 @@ function deviceLine(inst: DeviceInstance, pdk: Pdk, net: (n: string) => string):
   for (const pin of dev.pins) {
     if (!inst.conn[pin.name]) throw new Error(`${inst.id}: pin "${pin.name}" of ${dev.label} is not connected`);
   }
-  return dev.spice.replace(/\{([^}]+)\}/g, (_, body: string) => {
+  const line = dev.spice.replace(/\{([^}]+)\}/g, (_, body: string) => {
     if (body === "name") return inst.id;
     if (body.startsWith("pin.")) return net(inst.conn[body.slice(4)]);
     return fmt(evalExpr(body, params));
   });
+  return [...warnings, line];
 }
 
 function sourceLine(inst: SourceInstance, pdk: Pdk, net: (n: string) => string): string {
   const head = `${inst.source === "current" ? "I" : "V"}${inst.id} ${net(inst.conn.p)} ${net(inst.conn.n)}`;
   const ac = inst.ac && inst.ac.mag !== 0 ? ` ac ${fmt(inst.ac.mag)} ${fmt(inst.ac.phase ?? 0)}` : "";
+  if (inst.trnoise && (inst.pulse || inst.sine || inst.pwl)) throw new Error(`${inst.id}: transient noise goes on a DC source only. Put it on a separate DC source in series, or choose another source.`);
   if (inst.pulse) {
     const p = inst.pulse;
     const v = [resolveValue(p.v1, pdk), resolveValue(p.v2, pdk), p.delay, p.rise, p.fall, p.width, p.period];
@@ -302,6 +339,11 @@ function sourceLine(inst: SourceInstance, pdk: Pdk, net: (n: string) => string):
     }
     return `${head}${ac} pwl(${inst.pwl.map(([t, v]) => `${fmt(t)} ${fmt(v)}`).join(" ")})`;
   }
+  const tn = inst.trnoise;
+  if (tn) {
+    if (!(tn.rms >= 0) || !(tn.step > 0)) throw new Error(`${inst.id}: transient noise needs an amplitude of zero or more and a time step above zero`);
+    return `${head} dc ${fmt(resolveValue(inst.dc ?? 0, pdk))}${ac} trnoise(${[tn.rms, tn.step, tn.alpha ?? 0, tn.amp ?? 0].map(fmt).join(" ")})`;
+  }
   return `${head} dc ${fmt(resolveValue(inst.dc ?? 0, pdk))}${ac}`;
 }
 
@@ -309,6 +351,28 @@ function passiveLine(inst: PassiveInstance, net: (n: string) => string): string 
   const what = inst.passive === "r" ? "resistance" : inst.passive === "c" ? "capacitance" : "inductance";
   if (!(inst.value > 0) || !Number.isFinite(inst.value)) throw new Error(`${inst.id}: the ${what} must be above zero`);
   return `${inst.passive.toUpperCase()}${inst.id} ${net(inst.conn.p)} ${net(inst.conn.n)} ${fmt(inst.value)}`;
+}
+
+function couplingLine(inst: InductorCoupling, scopeInstances: Instance[]): string {
+  if (!Number.isFinite(inst.k) || Math.abs(inst.k) > 1) {
+    throw new Error(`${inst.id}: mutual coupling coefficient k (${inst.k}) must be between -1 and 1`);
+  }
+  const inductors = scopeInstances.filter((x): x is PassiveInstance => "passive" in x && x.passive === "l");
+  const resolveInd = (ref: string): string => {
+    const exact = inductors.find((l) => l.id === ref || l.id.toLowerCase() === ref.toLowerCase());
+    if (exact) return `L${exact.id}`;
+    if (/^l/i.test(ref)) {
+      const stripped = inductors.find((l) => `l${l.id}`.toLowerCase() === ref.toLowerCase());
+      if (stripped) return `L${stripped.id}`;
+    }
+    throw new Error(`${inst.id}: coupled inductor "${ref}" is not in this circuit scope`);
+  };
+  const l1 = resolveInd(inst.l1);
+  const l2 = resolveInd(inst.l2);
+  if (l1.toLowerCase() === l2.toLowerCase()) {
+    throw new Error(`${inst.id}: cannot couple inductor ${inst.l1} to itself`);
+  }
+  return `K${inst.id} ${l1} ${l2} ${fmt(inst.k)}`;
 }
 
 function controlledLines(inst: ControlledInstance, net: (n: string) => string): string[] {
@@ -448,7 +512,7 @@ function instanceLines(inst: Instance, pdk: Pdk, net: (n: string) => string, ext
   if ("tline" in inst) return [tlineLine(inst, net)];
   if ("balun" in inst) return balunLines(inst, net);
   if ("verilog" in inst) return verilogLines(inst, pdk, net, extraSubckts);
-  return [deviceLine(inst, pdk, net)];
+  return deviceLines(inst, pdk, net);
 }
 
 /** `.save` lines for the top-level nets and source currents, a few per line. */
@@ -535,6 +599,11 @@ function analysisLine(a: Analysis, circuit: Circuit, net: (n: string) => string)
     case "stb":
       // Handled by buildStabilityNetlists (two AC passes at the same operating point).
       return null;
+    case "pz": {
+      if (!a.input || !a.output) throw new Error("The pole-zero analysis needs an input and an output net: pick them in the simulation settings.");
+      const n = (x?: string) => (x ? net(x) : "0");
+      return `.pz ${n(a.input)} ${n(a.inputRef)} ${n(a.output)} ${n(a.outputRef)} ${a.transfer} ${a.find ?? "pz"}`;
+    }
     case "hb":
       // Xyce syntax: ngspice has no harmonic balance, and the planner only offers it on engines that do.
       return buildHarmonicBalanceDirective(a.tones.map((freq) => ({ freq, harmonics: a.harmonics })), { startupPeriods: a.startupPeriods }).join("\n");
@@ -559,16 +628,82 @@ function modelLines(pdk: Pdk, cornerId: string, monteCarlo: boolean): string[] {
 
 /**
  * A copy of the circuit with one quantity changed, for one point of a parameter sweep.
- * `target` is "<instance>.<parameter>" for a device parameter or "<source>" for a source's
- * DC value. Temperature is not part of the circuit; pass it in NetlistOptions instead.
+ * Supports:
+ * - `"<instance>.<parameter>"` or `"<source>"` at top level
+ * - Hierarchical subcircuit paths (`"B1/M1.w"`, `"B1/C2/R1.value"`, `"B1.M1.w"`)
+ * - `.param` variables (`"param.<name>"`, `"var.<name>"`, or `<name>` matching `circuit.params`)
+ * Temperature is not part of the circuit; pass it in NetlistOptions instead.
  */
 export function withValue(circuit: Circuit, target: string, value: number): Circuit {
-  const dot = target.indexOf(".");
-  const id = dot < 0 ? target : target.slice(0, dot);
-  const param = dot < 0 ? "" : target.slice(dot + 1);
+  if (!target) throw new Error("The sweep needs something to change: pick it in the simulation settings.");
+
+  // Explicit .param / .var target.
+  if (target.startsWith("param.") || target.startsWith("var.")) {
+    const name = target.slice(target.indexOf(".") + 1);
+    if (!name) throw new Error(`The sweep changes "${target}", which names no parameter.`);
+    return { ...circuit, params: { ...(circuit.params ?? {}), [name]: value } };
+  }
+
+  // Parse hierarchical path + optional parameter.
+  let pathSegs: string[];
+  let param: string;
+  if (target.includes("/")) {
+    const slashParts = target.split("/");
+    const last = slashParts[slashParts.length - 1];
+    const dot = last.indexOf(".");
+    if (dot >= 0) {
+      slashParts[slashParts.length - 1] = last.slice(0, dot);
+      param = last.slice(dot + 1);
+    } else {
+      param = "";
+    }
+    pathSegs = slashParts;
+  } else {
+    const parts = target.split(".");
+    if (parts.length > 2) {
+      param = parts[parts.length - 1];
+      pathSegs = parts.slice(0, -1);
+    } else if (parts.length === 2) {
+      // Could be "M1.w", "R1.value", "B1.w", or "B1.V1" (block.source).
+      const firstIsBlock = circuit.instances.some((i) => i.id === parts[0] && "block" in i);
+      const subHasSecond = firstIsBlock && (circuit.subcircuits ?? []).some((s) =>
+        s.name === (circuit.instances.find((i) => i.id === parts[0]) as BlockInstance).block &&
+        s.instances.some((si) => si.id === parts[1]),
+      );
+      if (subHasSecond) {
+        pathSegs = parts;
+        param = "";
+      } else {
+        pathSegs = [parts[0]];
+        param = parts[1];
+      }
+    } else {
+      pathSegs = [parts[0]];
+      param = "";
+    }
+  }
+
+  // Bare name matching a circuit .param when no top-level instance matches.
+  if (pathSegs.length === 1 && !param && circuit.params && pathSegs[0] in circuit.params) {
+    const hasTop = circuit.instances.some((i) => i.id === pathSegs[0]);
+    if (!hasTop) {
+      return { ...circuit, params: { ...circuit.params, [pathSegs[0]]: value } };
+    }
+  }
+
+  const subcircuits = (circuit.subcircuits ?? []).map((s) => ({ ...s, instances: [...s.instances] }));
+  const subMap = new Map(subcircuits.map((s) => [s.name, s]));
+  const usedNames = new Set(subcircuits.map((s) => s.name));
+  const uniqueName = (base: string, hint: string) => {
+    let cand = `${base}__${hint.replace(/[^A-Za-z0-9_]/g, "_")}`;
+    let k = 2;
+    while (usedNames.has(cand)) cand = `${base}__${hint.replace(/[^A-Za-z0-9_]/g, "_")}_${k++}`;
+    usedNames.add(cand);
+    return cand;
+  };
+
   let found = false;
-  const instances = circuit.instances.map((inst): Instance => {
-    if (inst.id !== id) return inst;
+  const applyLeaf = (inst: Instance): Instance => {
     if ("source" in inst && !param) {
       found = true;
       const { pulse: _pulse, sine: _sine, pwl: _pwl, ...rest } = inst;
@@ -578,10 +713,56 @@ export function withValue(circuit: Circuit, target: string, value: number): Circ
       found = true;
       return { ...inst, params: { ...inst.params, [param]: value } };
     }
+    if ("passive" in inst && (!param || param === "value" || param === inst.passive)) {
+      found = true;
+      return { ...inst, value };
+    }
+    if ("block" in inst && param) {
+      found = true;
+      return { ...inst, params: { ...(inst.params ?? {}), [param]: value } };
+    }
     return inst;
-  });
-  if (!found) throw new Error(target ? `The sweep changes "${target}", which is not in the drawing.` : "The sweep needs something to change: pick it in the simulation settings.");
-  return { ...circuit, instances };
+  };
+
+  const applyCouplings = (couplings: InductorCoupling[] | undefined, targetId: string): InductorCoupling[] | undefined => {
+    if (!couplings || (param && param !== "k")) return couplings;
+    return couplings.map((c) => {
+      if (c.id !== targetId) return c;
+      found = true;
+      return { ...c, k: value };
+    });
+  };
+
+  const walk = (list: Instance[], segs: string[], prefix: string, scopeCouplings?: InductorCoupling[]): { instances: Instance[]; couplings?: InductorCoupling[] } => {
+    const [head, ...rest] = segs;
+    let nextCouplings = scopeCouplings;
+    const instances = list.map((inst): Instance => {
+      if (inst.id !== head) return inst;
+      if (rest.length === 0) return applyLeaf(inst);
+      if (!("block" in inst)) return inst;
+      const orig = subMap.get(inst.block);
+      if (!orig) return inst;
+      const hint = prefix ? `${prefix}_${inst.id}` : inst.id;
+      const newName = uniqueName(orig.name, hint);
+      const res = walk(orig.instances, rest, hint, orig.couplings);
+      if (!found) return inst;
+      const cloned: Subcircuit = { ...orig, name: newName, instances: res.instances as Subcircuit["instances"], ...(res.couplings ? { couplings: res.couplings } : {}) };
+      subcircuits.push(cloned);
+      subMap.set(newName, cloned);
+      return { ...inst, block: newName };
+    });
+    if (rest.length === 0 && !found) nextCouplings = applyCouplings(scopeCouplings, head);
+    return { instances, couplings: nextCouplings };
+  };
+
+  const rootRes = walk(circuit.instances, pathSegs, "", circuit.couplings);
+  if (!found) throw new Error(`The sweep changes "${target}", which is not in the drawing.`);
+  return {
+    ...circuit,
+    ...(circuit.subcircuits ? { subcircuits } : {}),
+    ...(rootRes.couplings ? { couplings: rootRes.couplings } : {}),
+    instances: rootRes.instances,
+  };
 }
 
 export function buildNetlist(circuit: Circuit, pdk: Pdk, opts: NetlistOptions = {}): string {
@@ -624,10 +805,12 @@ export function buildNetlist(circuit: Circuit, pdk: Pdk, opts: NetlistOptions = 
       : "";
     subLines.push(`.subckt ${sub.name} ${sub.ports.join(" ")}${pStr}`);
     for (const inst of sub.instances) subLines.push(...instanceLines(inst, pdk, net, extraSubckts));
+    for (const c of sub.couplings ?? []) subLines.push(couplingLine(c, sub.instances));
     subLines.push(`.ends ${sub.name}`);
   }
   const topLines: string[] = [];
   for (const inst of circuit.instances) topLines.push(...instanceLines(inst, pdk, net, extraSubckts));
+  for (const c of circuit.couplings ?? []) topLines.push(couplingLine(c, circuit.instances));
   lines.push(...extraSubckts, ...subLines, ...topLines);
 
   if (circuit.nodeset?.length) {
@@ -695,16 +878,9 @@ export function buildStabilityNetlists(
   sweep: FrequencySweep,
   opts: NetlistOptions = {},
 ): StabilityNetlists {
-  const probe = circuit.instances.find((i): i is ProbeInstance => "probe" in i && i.id === probeId);
-  if (!probe) throw new Error(probeId ? `Stability analysis uses probe "${probeId}", which is not in the drawing.` : "Stability analysis needs a loop stability probe (iprobe) in the drawing.");
   const net = (n: string) => (n === circuit.ground ? "0" : n);
-  let nodeA = net(probe.conn.p);
-  let nodeB = net(probe.conn.n);
-  if (nodeA === "0" && nodeB === "0") throw new Error(`Stability probe "${probeId}" has both ends on ground.`);
-  // Tian's formula is symmetric in (a, b); pick the non-ground side as injection node b.
-  if (nodeB === "0") [nodeA, nodeB] = [nodeB, nodeA];
-
-  // Zero out AC stimuli on all other sources/ports and replace the probe with V_stb_inj (+ I_stb_inj in pass 2).
+  const injId = "_stb_inj";
+  const baseAc: Analysis[] = [{ type: "ac", scale: sweep.scale, points: sweep.points, start: sweep.start, stop: sweep.stop }];
   const stripAc = (inst: Instance): Instance => {
     if ("source" in inst) {
       const { ac: _ac, ...rest } = inst;
@@ -716,29 +892,143 @@ export function buildStabilityNetlists(
     }
     return inst;
   };
-  const baseInstances = circuit.instances.filter((i) => i !== probe).map(stripAc);
-  const injId = "_stb_inj";
-  const baseAc: Analysis[] = [{ type: "ac", scale: sweep.scale, points: sweep.points, start: sweep.start, stop: sweep.stop }];
 
-  const c1: Circuit = {
-    ...circuit,
-    instances: [...baseInstances, { id: injId, source: "voltage", conn: { p: nodeA, n: nodeB }, dc: 0, ac: { mag: 1, phase: 0 } }],
-    analyses: baseAc,
+  // Top-level probe lookup first (fast path, preserves exact existing behaviour).
+  const topProbe = circuit.instances.find((i): i is ProbeInstance => "probe" in i && i.id === probeId);
+  if (topProbe) {
+    let nodeA = net(topProbe.conn.p);
+    let nodeB = net(topProbe.conn.n);
+    if (nodeA === "0" && nodeB === "0") throw new Error(`Stability probe "${probeId}" has both ends on ground.`);
+    // Tian's formula is symmetric in (a, b); pick the non-ground side as injection node b.
+    if (nodeB === "0") [nodeA, nodeB] = [nodeB, nodeA];
+    const baseInstances = circuit.instances.filter((i) => i !== topProbe).map(stripAc);
+    const c1: Circuit = {
+      ...circuit,
+      instances: [...baseInstances, { id: injId, source: "voltage", conn: { p: nodeA, n: nodeB }, dc: 0, ac: { mag: 1, phase: 0 } }],
+      analyses: baseAc,
+    };
+    const c2: Circuit = {
+      ...circuit,
+      instances: [
+        ...baseInstances,
+        { id: injId, source: "voltage", conn: { p: nodeA, n: nodeB }, dc: 0 },
+        { id: "_stb_i", source: "current", conn: { p: "0", n: nodeB }, dc: 0, ac: { mag: 1, phase: 0 } },
+      ],
+      analyses: baseAc,
+    };
+    return {
+      pass1: buildNetlist(c1, pdk, { ...opts, save: "nets", devicePoints: false }),
+      pass2: buildNetlist(c2, pdk, { ...opts, save: "nets", devicePoints: false }),
+      nodeB: nodeB.toLowerCase(),
+      iInj: `i(v${injId})`,
+    };
+  }
+
+  // Hierarchical probe lookup: either explicit "B1/PR1" / "B1.PR1" or unique bare "PR1" inside a subcircuit.
+  if (!probeId) throw new Error("Stability analysis needs a loop stability probe (iprobe) in the drawing.");
+  const subsByName = new Map((circuit.subcircuits ?? []).map((s) => [s.name, s]));
+  const matches: { blockPath: BlockInstance[]; subPath: Subcircuit[]; probe: ProbeInstance }[] = [];
+  const search = (instances: Instance[], blockPath: BlockInstance[], subPath: Subcircuit[], depth: number) => {
+    if (depth > 32) return;
+    for (const inst of instances) {
+      if ("probe" in inst) {
+        const fullSlash = [...blockPath.map((b) => b.id), inst.id].join("/");
+        const fullDot = [...blockPath.map((b) => b.id), inst.id].join(".");
+        if (probeId === fullSlash || probeId === fullDot || (!probeId.includes("/") && !probeId.includes(".") && inst.id === probeId)) {
+          matches.push({ blockPath, subPath, probe: inst });
+        }
+      } else if ("block" in inst) {
+        const sub = subsByName.get(inst.block);
+        if (sub) search(sub.instances, [...blockPath, inst], [...subPath, sub], depth + 1);
+      }
+    }
   };
-  const c2: Circuit = {
-    ...circuit,
-    instances: [
-      ...baseInstances,
-      { id: injId, source: "voltage", conn: { p: nodeA, n: nodeB }, dc: 0 },
-      { id: "_stb_i", source: "current", conn: { p: "0", n: nodeB }, dc: 0, ac: { mag: 1, phase: 0 } },
-    ],
-    analyses: baseAc,
+  search(circuit.instances, [], [], 0);
+  if (!matches.length) throw new Error(`Stability analysis uses probe "${probeId}", which is not in the drawing.`);
+  if (matches.length > 1) {
+    const paths = matches.map((m) => [...m.blockPath.map((b) => b.id), m.probe.id].join("/"));
+    throw new Error(`Stability probe "${probeId}" matches several blocks (${paths.join(", ")}); specify the full path.`);
+  }
+
+  const { blockPath, subPath, probe } = matches[0];
+  // Resolve local net inside the leaf subcircuit to its flattened ngspice node name.
+  const globals = new Set((circuit.globals ?? []).map((g) => g.toLowerCase()));
+  const resolveFlatNet = (localNet: string): string => {
+    let cur = localNet;
+    for (let k = subPath.length - 1; k >= 0; k--) {
+      if (net(cur) === "0") return "0";
+      const sub = subPath[k];
+      const blk = blockPath[k];
+      const pi = sub.ports.indexOf(cur);
+      if (pi >= 0) cur = blk.nets[pi] ?? "0";
+      else if (globals.has(cur.toLowerCase())) return cur.toLowerCase();
+      else {
+        const xp = blockPath.slice(0, k + 1).map((b) => `x${b.id}`).join(".").toLowerCase();
+        return `${xp}.${cur.toLowerCase()}`;
+      }
+    }
+    return net(cur).toLowerCase();
   };
+
+  let rawA = net(probe.conn.p);
+  let rawB = net(probe.conn.n);
+  let flatA = resolveFlatNet(probe.conn.p);
+  let flatB = resolveFlatNet(probe.conn.n);
+  if (flatA === "0" && flatB === "0") throw new Error(`Stability probe "${probeId}" has both ends on ground.`);
+  if (flatB === "0") {
+    [rawA, rawB] = [rawB, rawA];
+    [flatA, flatB] = [flatB, flatA];
+  }
+
+  const xpath = blockPath.map((b) => `x${b.id}`).join(".").toLowerCase();
+  const iInj = `i(v.${xpath}.v${injId})`;
+  const buildPass = (extraInj: Instance[]): Circuit => {
+    const subs = (circuit.subcircuits ?? []).map((s) => ({ ...s, instances: s.instances.map(stripAc) as Subcircuit["instances"] }));
+    const sMap = new Map(subs.map((s) => [s.name, s]));
+    const used = new Set(subs.map((s) => s.name));
+    const unique = (base: string, tag: string) => {
+      let c = `${base}__stb_${tag}`;
+      let n = 2;
+      while (used.has(c)) c = `${base}__stb_${tag}_${n++}`;
+      used.add(c);
+      return c;
+    };
+    const rewrite = (list: Instance[], idx: number): Instance[] =>
+      list.map((inst): Instance => {
+        if (inst.id !== blockPath[idx].id || !("block" in inst)) return inst;
+        const orig = sMap.get(inst.block)!;
+        const newName = unique(orig.name, blockPath.slice(0, idx + 1).map((b) => b.id).join("_"));
+        let nextInsts: Instance[];
+        if (idx === blockPath.length - 1) {
+          nextInsts = [...orig.instances.filter((x) => x.id !== probe.id), ...extraInj];
+        } else {
+          nextInsts = rewrite(orig.instances, idx + 1);
+        }
+        const cloned: Subcircuit = { ...orig, name: newName, instances: nextInsts as Subcircuit["instances"] };
+        subs.push(cloned);
+        sMap.set(newName, cloned);
+        return { ...inst, block: newName };
+      });
+    const probeNets = [...new Set([...(circuit.probeNets ?? []), flatB, iInj])];
+    return {
+      ...circuit,
+      subcircuits: subs,
+      instances: rewrite(circuit.instances.map(stripAc), 0),
+      analyses: baseAc,
+      probeNets,
+    };
+  };
+
+  const c1 = buildPass([{ id: injId, source: "voltage", conn: { p: rawA, n: rawB }, dc: 0, ac: { mag: 1, phase: 0 } }]);
+  const c2 = buildPass([
+    { id: injId, source: "voltage", conn: { p: rawA, n: rawB }, dc: 0 },
+    { id: "_stb_i", source: "current", conn: { p: "0", n: rawB }, dc: 0, ac: { mag: 1, phase: 0 } },
+  ]);
   return {
     pass1: buildNetlist(c1, pdk, { ...opts, save: "nets", devicePoints: false }),
     pass2: buildNetlist(c2, pdk, { ...opts, save: "nets", devicePoints: false }),
-    nodeB: nodeB.toLowerCase(),
-    iInj: `i(v${injId})`,
+    nodeB: flatB,
+    iInj,
   };
 }
 

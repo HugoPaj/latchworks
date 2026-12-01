@@ -19,12 +19,16 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, Manager};
 
 const MAX_FRAME: usize = 256 * 1024 * 1024;
+const MAX_HELLO_FRAME: usize = 64 * 1024;
+const MAX_CONNS: usize = 32;
+const MAX_SERVE_THREADS: usize = 64;
+const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
 
 #[derive(Default)]
@@ -42,8 +46,16 @@ pub struct AgentLink {
     file: Option<PathBuf>,
     conns: Mutex<HashMap<u64, TcpStream>>,
     next: AtomicU64,
+    serve_threads: AtomicUsize,
     project: Mutex<Option<String>>,
     watch: Mutex<Watch>,
+}
+
+struct ServeSlot<'a>(&'a AtomicUsize);
+impl Drop for ServeSlot<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 /// Where running apps advertise themselves; LATCHWORKS_LIVE_DIR overrides it (tests).
@@ -83,16 +95,20 @@ pub fn frame(kind: u8, payload: &[u8]) -> Vec<u8> {
     out
 }
 
-pub fn read_frame(r: &mut impl Read) -> std::io::Result<(u8, Vec<u8>)> {
+pub fn read_frame_limited(r: &mut impl Read, max_len: usize) -> std::io::Result<(u8, Vec<u8>)> {
     let mut head = [0u8; 5];
     r.read_exact(&mut head)?;
     let len = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
-    if len > MAX_FRAME {
+    if len > max_len {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "frame too large"));
     }
     let mut body = vec![0u8; len];
     r.read_exact(&mut body)?;
     Ok((head[4], body))
+}
+
+pub fn read_frame(r: &mut impl Read) -> std::io::Result<(u8, Vec<u8>)> {
+    read_frame_limited(r, MAX_FRAME)
 }
 
 fn error_frame(reason: &str) -> Vec<u8> {
@@ -128,7 +144,7 @@ impl AgentLink {
     /// Writes (or rewrites) this window's file with the project it has open.
     fn advertise(&self) {
         let Some(file) = &self.file else { return };
-        let project = self.project.lock().unwrap().clone();
+        let project = self.project.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
         let text = json!({
             "format": "latchworks.live/0",
@@ -168,14 +184,14 @@ impl AgentLink {
         if let Some(file) = &self.file {
             let _ = fs::remove_file(file);
         }
-        for (_, s) in self.conns.lock().unwrap().drain() {
+        for (_, s) in self.conns.lock().unwrap_or_else(|e| e.into_inner()).drain() {
             let _ = s.shutdown(Shutdown::Both);
         }
     }
 
     /// True when `dir` is the watched folder and someone else changed it since the window saw it.
     pub fn changed_behind_our_back(&self, dir: &Path) -> bool {
-        let w = self.watch.lock().unwrap();
+        let w = self.watch.lock().unwrap_or_else(|e| e.into_inner());
         match &w.dir {
             Some(d) if same_dir(d, dir) => signature(d) != w.known,
             _ => false,
@@ -184,10 +200,24 @@ impl AgentLink {
 
     /// The window has just read or written the folder: this is the state it knows.
     pub fn seen(&self, dir: &Path, sig: String) {
-        let mut w = self.watch.lock().unwrap();
+        let mut w = self.watch.lock().unwrap_or_else(|e| e.into_inner());
         if matches!(&w.dir, Some(d) if same_dir(d, dir)) {
             w.told = sig.clone();
             w.known = sig;
+        }
+    }
+
+    fn send_bytes(&self, conn: u64, bytes: &[u8]) {
+        let stream = {
+            let conns = self.conns.lock().unwrap_or_else(|e| e.into_inner());
+            conns.get(&conn).and_then(|s| s.try_clone().ok())
+        };
+        if let Some(mut s) = stream {
+            let _ = s.set_write_timeout(Some(WRITE_TIMEOUT));
+            if s.write_all(bytes).is_err() {
+                let _ = s.shutdown(Shutdown::Both);
+                self.conns.lock().unwrap_or_else(|e| e.into_inner()).remove(&conn);
+            }
         }
     }
 }
@@ -209,13 +239,22 @@ pub fn start(app: &tauri::AppHandle) -> Option<Arc<AgentLink>> {
         file,
         conns: Mutex::new(HashMap::new()),
         next: AtomicU64::new(1),
+        serve_threads: AtomicUsize::new(0),
         project: Mutex::new(None),
         watch: Mutex::new(Watch::default()),
     });
 
     let (l, handle) = (link.clone(), app.clone());
     std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
+        for mut stream in listener.incoming().flatten() {
+            let prev = l.serve_threads.fetch_add(1, Ordering::AcqRel);
+            if prev >= MAX_SERVE_THREADS {
+                l.serve_threads.fetch_sub(1, Ordering::AcqRel);
+                let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
+                let _ = stream.write_all(&error_frame("too-many-connections"));
+                let _ = stream.shutdown(Shutdown::Both);
+                continue;
+            }
             let (l, handle) = (l.clone(), handle.clone());
             std::thread::spawn(move || serve(l, handle, stream));
         }
@@ -225,7 +264,7 @@ pub fn start(app: &tauri::AppHandle) -> Option<Arc<AgentLink>> {
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_millis(700));
         let changed = {
-            let mut w = l.watch.lock().unwrap();
+            let mut w = l.watch.lock().unwrap_or_else(|e| e.into_inner());
             let Some(dir) = w.dir.clone() else { continue };
             let now = signature(&dir);
             if now != w.told && now != w.known {
@@ -244,9 +283,11 @@ pub fn start(app: &tauri::AppHandle) -> Option<Arc<AgentLink>> {
 
 /// One agent connection: check its key, then pass its messages to the window until it leaves.
 fn serve(link: Arc<AgentLink>, app: tauri::AppHandle, mut stream: TcpStream) {
+    let _slot = ServeSlot(&link.serve_threads);
     let _ = stream.set_nodelay(true);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let hello: Value = match read_frame(&mut stream) {
+    let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
+    let hello: Value = match read_frame_limited(&mut stream, MAX_HELLO_FRAME) {
         Ok((0, body)) => serde_json::from_slice(&body).unwrap_or(Value::Null),
         _ => Value::Null,
     };
@@ -261,7 +302,16 @@ fn serve(link: Arc<AgentLink>, app: tauri::AppHandle, mut stream: TcpStream) {
     let _ = stream.set_read_timeout(None);
     let Ok(writer) = stream.try_clone() else { return };
     let conn = link.next.fetch_add(1, Ordering::Relaxed);
-    link.conns.lock().unwrap().insert(conn, writer);
+    {
+        let mut conns = link.conns.lock().unwrap_or_else(|e| e.into_inner());
+        if conns.len() >= MAX_CONNS {
+            drop(conns);
+            let _ = stream.write_all(&error_frame("too-many-connections"));
+            let _ = stream.shutdown(Shutdown::Both);
+            return;
+        }
+        conns.insert(conn, writer);
+    }
     let _ = app.emit("agent-link", json!({ "conn": conn, "kind": "open", "name": hello["name"], "project": hello["project"] }));
     while let Ok((kind, body)) = read_frame(&mut stream) {
         let event = if kind == 0 {
@@ -271,7 +321,7 @@ fn serve(link: Arc<AgentLink>, app: tauri::AppHandle, mut stream: TcpStream) {
         };
         let _ = app.emit("agent-link", event);
     }
-    link.conns.lock().unwrap().remove(&conn);
+    link.conns.lock().unwrap_or_else(|e| e.into_inner()).remove(&conn);
     let _ = app.emit("agent-link", json!({ "conn": conn, "kind": "close" }));
 }
 
@@ -286,13 +336,7 @@ pub fn agent_link_send(state: tauri::State<'_, Option<Arc<AgentLink>>>, conn: u6
         (None, Some(d)) => frame(1, &B64.decode(d).map_err(|e| e.to_string())?),
         _ => return Ok(()),
     };
-    let mut conns = link.conns.lock().unwrap();
-    if let Some(s) = conns.get_mut(&conn) {
-        if s.write_all(&bytes).is_err() {
-            let _ = s.shutdown(Shutdown::Both);
-            conns.remove(&conn);
-        }
-    }
+    link.send_bytes(conn, &bytes);
     Ok(())
 }
 
@@ -300,7 +344,8 @@ pub fn agent_link_send(state: tauri::State<'_, Option<Arc<AgentLink>>>, conn: u6
 #[tauri::command]
 pub fn agent_link_close(state: tauri::State<'_, Option<Arc<AgentLink>>>, conn: u64, reason: String) {
     let Some(link) = state.inner() else { return };
-    if let Some(mut s) = link.conns.lock().unwrap().remove(&conn) {
+    if let Some(mut s) = link.conns.lock().unwrap_or_else(|e| e.into_inner()).remove(&conn) {
+        let _ = s.set_write_timeout(Some(WRITE_TIMEOUT));
         let _ = s.write_all(&error_frame(&reason));
         let _ = s.shutdown(Shutdown::Both);
     }
@@ -312,13 +357,13 @@ pub fn agent_link_project(state: tauri::State<'_, Option<Arc<AgentLink>>>, dir: 
     let Some(link) = state.inner() else { return };
     let dir = dir.filter(|d| !d.is_empty());
     {
-        let mut w = link.watch.lock().unwrap();
+        let mut w = link.watch.lock().unwrap_or_else(|e| e.into_inner());
         w.dir = dir.as_ref().map(PathBuf::from);
         let sig = w.dir.as_deref().map(signature).unwrap_or_default();
         w.known = sig.clone();
         w.told = sig;
     }
-    *link.project.lock().unwrap() = dir;
+    *link.project.lock().unwrap_or_else(|e| e.into_inner()) = dir;
     link.advertise();
 }
 
@@ -333,6 +378,39 @@ mod tests {
         assert_eq!(read_frame(&mut r).unwrap(), (0, b"{\"t\":\"hello\"}".to_vec()));
         assert_eq!(read_frame(&mut r).unwrap(), (1, vec![0, 1, 2, 3]));
         assert!(read_frame(&mut r).is_err());
+    }
+
+    #[test]
+    fn hello_frame_limit_caps_oversized_pre_auth_frames() {
+        let oversized = frame(0, &vec![b'a'; MAX_HELLO_FRAME + 1]);
+        let mut r = &oversized[..];
+        assert!(read_frame_limited(&mut r, MAX_HELLO_FRAME).is_err());
+
+        let mut r2 = &oversized[..];
+        assert_eq!(read_frame(&mut r2).unwrap().1.len(), MAX_HELLO_FRAME + 1);
+    }
+
+    #[test]
+    fn send_bytes_drops_conns_lock_before_writing() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = TcpStream::connect(addr).unwrap();
+        let (mut server, _) = listener.accept().unwrap();
+
+        let link = AgentLink {
+            port: addr.port(),
+            key: "k".into(),
+            file: None,
+            conns: Mutex::new(HashMap::from([(1, client)])),
+            next: AtomicU64::new(2),
+            serve_threads: AtomicUsize::new(0),
+            project: Mutex::new(None),
+            watch: Mutex::new(Watch::default()),
+        };
+
+        let payload = frame(0, b"{\"t\":\"ping\"}");
+        link.send_bytes(1, &payload);
+        assert_eq!(read_frame(&mut server).unwrap(), (0, b"{\"t\":\"ping\"}".to_vec()));
     }
 
     #[test]

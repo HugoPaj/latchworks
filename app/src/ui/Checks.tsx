@@ -1,8 +1,8 @@
 // Bottom panel tab: live design checks. Click one to jump to it.
 
 import { Icon } from "./Icon.tsx";
-import { addPart } from "../model/edit.ts";
-import type { Issue } from "../model/checks.ts";
+import { addPart } from "../../../core/model/edit.ts";
+import type { Issue } from "../../../core/model/checks.ts";
 import { actions, derived, useApp } from "../store.ts";
 import { copyBrief } from "./AgentConnectModal.tsx";
 

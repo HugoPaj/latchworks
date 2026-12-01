@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import { describeWhen } from "../model/recovery.ts";
 import { discardRecovery, openForRecovery, recoverUnsaved, useRecovery } from "../recovery-journal.ts";
 import { useApp } from "../store.ts";
+import { Dialog } from "./Dialog.tsx";
 
 function useNow(ms = 30_000) {
   const [now, setNow] = useState(() => Date.now());
@@ -30,27 +31,25 @@ export function RecoveryPrompt() {
   if (offer && project) {
     const s = offer.snapshot;
     return (
-      <div className="scrim">
-        <div className="dialog recovery-dialog" role="dialog" aria-label="Recover unsaved changes">
-          <div className="dialog-head">
-            <h2>Recover unsaved changes?</h2>
-          </div>
-          <div className="recovery-body">
-            <p>
-              Latchworks closed before some changes to <b>{s.name || project.name}</b> reached its folder. A recovery copy was written{" "}
-              <b title={exact(s.writtenAt)}>{describeWhen(s.writtenAt, now)}</b> ({exact(s.writtenAt)}).
-            </p>
-            <p className="muted small recovery-dir">{s.dir}</p>
-            {offer.folderChanged && <p>The folder has changed since then (another program, or a later save). Recovering merges these changes with what the folder holds now; where both changed the same value, the folder's wins.</p>}
-            <p className="muted">Nothing is written to the project folder until you choose. Recovering is one step you can undo with Ctrl+Z; discarding deletes the recovery copy and keeps the project as it was saved.</p>
-            {error && <p className="save-error" role="alert">{error}</p>}
-          </div>
-          <div className="dialog-foot recovery-actions">
-            <button className="ghost" disabled={busy} onClick={() => void discardRecovery(s.dir)}>Discard</button>
-            <button className="primary" disabled={busy} onClick={() => void recoverUnsaved()}>Recover unsaved changes</button>
-          </div>
+      <Dialog ariaLabel="Recover unsaved changes" className="recovery-dialog">
+        <div className="dialog-head">
+          <h2>Recover unsaved changes?</h2>
         </div>
-      </div>
+        <div className="recovery-body">
+          <p>
+            Latchworks closed before some changes to <b>{s.name || project.name}</b> reached its folder. A recovery copy was written{" "}
+            <b title={exact(s.writtenAt)}>{describeWhen(s.writtenAt, now)}</b> ({exact(s.writtenAt)}).
+          </p>
+          <p className="muted small recovery-dir">{s.dir}</p>
+          {offer.folderChanged && <p>The folder has changed since then (another program, or a later save). Recovering merges these changes with what the folder holds now; where both changed the same value, the folder's wins.</p>}
+          <p className="muted">Nothing is written to the project folder until you choose. Recovering is one step you can undo with Ctrl+Z; discarding deletes the recovery copy and keeps the project as it was saved.</p>
+          {error && <p className="save-error" role="alert">{error}</p>}
+        </div>
+        <div className="dialog-foot recovery-actions">
+          <button className="ghost" disabled={busy} onClick={() => void discardRecovery(s.dir)}>Discard</button>
+          <button className="primary" disabled={busy} onClick={() => void recoverUnsaved()}>Recover unsaved changes</button>
+        </div>
+      </Dialog>
     );
   }
 

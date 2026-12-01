@@ -1,52 +1,81 @@
 // Latchworks headless CLI, for CI and automation:
 //
 //   node tools/cli.ts check   <projectDir> [--cell name] [--json]
-//   node tools/cli.ts sim     <projectDir> [--cell name] [--corner id] [--engine ngspice|xyce|vacask] [--json]
-//   node tools/cli.ts verify  <projectDir> [--cell name] [--json]
-//   node tools/cli.ts export  <projectDir> --format spice|xschem|cace|gds|lef|lib|tapeout --out <dir> [--cell name] [--shuttle id]
+//   node tools/cli.ts sim     <projectDir> [--cell name] [--corner id] [--engine ngspice|xyce|vacask] [--post-layout] [--json]
+//   node tools/cli.ts verify  <projectDir> [--cell name] [--testbench name] [--engine ngspice|xyce|vacask] [--json]
+//   node tools/cli.ts signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen|lvs-klayout|antenna-magic|antenna-klayout|density-klayout] [--fill] [--die µm] [--json]
+//   node tools/cli.ts density <projectDir> [--cell name] [--die µm] [--fill] [--out dir] [--json]
+//   node tools/cli.ts export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir> [--cell name] [--shuttle id]
 //   node tools/cli.ts migrate <projectDir> --to <pdkId> --out <dir> [--no-scale-voltages] [--keep-widths]
+//   node tools/cli.ts import-gds <file.gds|file.oas> --pdk <pdkId> [--cell name] [--map 81/4=MET2,...] [--json]
+//   node tools/cli.ts padring <projectDir> [--cell name] [--pads S:analog:in,E:vdd,...] [--die WxH] [--no-seal] [--check id] [--out dir] [--save | --remove] [--json]
 //
 // Exit codes: 0 success, 1 a check, spec or simulation failed, 2 bad usage or setup.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
-import { exportGds, generateLayoutFromCell, runDrc, runLvs } from "../core/layout.ts";
+import { SHUTTLE_TEMPLATES, shuttleOffered } from "../core/digital-flow.ts";
+import { hbAmplitude, hbThd } from "../core/harmonic-balance.ts";
+import { addSupplyPins, exportGds, exportOasis, generateLayoutFromCell, runDrc, runLvs, supplyNets, type LayerName, type LayoutCell } from "../core/layout.ts";
+import { importGds, type GdsImport } from "../core/gds-import.ts";
+import { densityReport, dieAround } from "../core/density.ts";
+import { addFill } from "../core/fill.ts";
 import { characterizeLibertyAnalytical, generateLef, generateLiberty } from "../core/macro-char.ts";
 import { acMeasures, bode } from "../core/measure.ts";
 import { buildNetlist } from "../core/netlist.ts";
+import { backAnnotate, backAnnotatePorts, extractParasiticSubckt } from "../core/pex.ts";
 import { runNetlist } from "../core/ngspice.ts";
 import { migrateProjectPdk } from "../core/pdk-migrate.ts";
 import { listPdkIds, loadPdk, techDir, type LoadedPdk } from "../core/pdk-node.ts";
 import { runSignoffJob } from "../core/physical-tools.ts";
+import { readPoleZero } from "../core/pole-zero.ts";
 import { buildSignoffJob, readSignoffRun, signoffChecks, signoffCoverageNote, type SignoffReport } from "../core/signoff.ts";
 import type { Plot } from "../core/rawfile.ts";
 import { runOnEngine, SIMULATOR_ENGINES, type SimulatorEngine } from "../core/simulators.ts";
-import type { StabilityNetlists } from "../core/netlist.ts";
+import type { Circuit, StabilityNetlists } from "../core/netlist.ts";
 import { tianLoopGain } from "../core/stability.ts";
 import { buildTapeoutBundle } from "../core/tapeout.ts";
+import { chipFinishing, generatePadRing, PAD_SIDES, removePadRing, suggestPads, chipCore, type PadRequest, type PadSide } from "../core/pad-ring.ts";
 import type { PlotData } from "../app/src/bridge.ts";
-import { runChecks, type Issue } from "../app/src/model/checks.ts";
-import { toCircuit } from "../app/src/model/circuit.ts";
+import { runChecks, type Issue } from "../core/model/checks.ts";
+import { toCircuit } from "../core/model/circuit.ts";
 import { fromFiles, toFiles } from "../app/src/model/files.ts";
 import { plotKind } from "../app/src/model/results.ts";
 import { planRuns } from "../app/src/model/run.ts";
-import { contextOf, finishRun, formatValue, measureAll, passes, pendingRun, planMatrix, summarise, toCaceYaml, unitOf, type Measured, type RunResult } from "../app/src/model/specs.ts";
-import type { Env } from "../app/src/model/symbols.ts";
-import type { Cell, Project } from "../app/src/model/types.ts";
-import { exportXschem } from "../app/src/model/xschem.ts";
+import { caceTemplateName, contextOf, finishRun, formatValue, measureAll, passes, pendingRun, planMatrix, summarise, toCaceYaml, unitOf, type Measured, type RunResult } from "../app/src/model/specs.ts";
+import { cellPerTestbench, listTestbenches } from "../app/src/model/testbenches.ts";
+import type { Env } from "../core/model/symbols.ts";
+import type { Cell, Project } from "../core/model/types.ts";
+import { exportXschem } from "../core/model/xschem.ts";
 
 // ---------- project folders ----------
 
 /** Reads a project folder (project.json and the cell files it lists). */
 export function readProjectDir(dir: string): Project {
-  const index = join(dir, "project.json");
+  const root = resolve(dir);
+  const index = join(root, "project.json");
   if (!existsSync(index)) throw new UsageError(`No Latchworks project in ${dir} (no project.json).`);
+  const realRoot = realpathSync(root);
   const files: Record<string, string> = { "project.json": readFileSync(index, "utf8") };
   const listed = JSON.parse(files["project.json"]) as { cells?: { file: string }[] };
   for (const c of listed.cells ?? []) {
-    const f = join(dir, c.file);
-    if (existsSync(f)) files[c.file] = readFileSync(f, "utf8");
+    if (typeof c?.file !== "string" || !c.file || c.file.includes("\0") || isAbsolute(c.file)) {
+      throw new UsageError(`Refusing unsafe cell file path in project.json: ${String(c?.file ?? "")}`);
+    }
+    const f = resolve(root, c.file);
+    const rel = relative(root, f);
+    if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+      throw new UsageError(`Refusing to read cell file outside project directory: ${c.file}`);
+    }
+    if (existsSync(f)) {
+      const realFile = realpathSync(f);
+      const realRel = relative(realRoot, realFile);
+      if (!realRel || realRel === ".." || realRel.startsWith(`..${sep}`) || isAbsolute(realRel)) {
+        throw new UsageError(`Refusing to read cell file outside project directory: ${c.file}`);
+      }
+      files[c.file] = readFileSync(f, "utf8");
+    }
   }
   return fromFiles(files);
 }
@@ -155,6 +184,38 @@ function quickFigures(plots: PlotData[]): Record<string, number> {
       out["sp points"] = p.points;
     } else if (kind === "dc") {
       out["dc points"] = p.points;
+    } else if (kind === "pz") {
+      const pz = readPoleZero([p]);
+      pz?.poles.forEach((r, i) => {
+        out[`pz pole ${i + 1} (Hz)`] = r.hz;
+        if (r.im !== 0) out[`pz pole ${i + 1} Q`] = r.q;
+        if (r.rhp) out[`pz pole ${i + 1} unstable`] = 1;
+      });
+      pz?.zeros.forEach((r, i) => (out[`pz zero ${i + 1} (Hz)`] = r.hz));
+    } else if (kind === "hb") {
+      out["hb points"] = p.points;
+      const freqs = p.data[0];
+      let f0: number | undefined;
+      for (let k = 0; k < freqs.length; k++) {
+        if (freqs[k] > 0) {
+          f0 = freqs[k];
+          break;
+        }
+      }
+      if (f0 !== undefined) {
+        out["hb f0 (Hz)"] = f0;
+        const hasV = p.vars.some((v, j) => j > 0 && /^v\(/i.test(v.name));
+        for (let i = 1; i < p.vars.length; i++) {
+          if (!p.imag?.[i]) continue;
+          const vName = p.vars[i].name;
+          if (hasV && !/^v\(/i.test(vName)) continue;
+          const sigObj = { freq: freqs, re: p.data[i], im: p.imag[i] };
+          const fund = hbAmplitude(sigObj, f0);
+          const thd = hbThd(sigObj, f0);
+          if (fund !== null) out[`hb ${vName} fund (V)`] = fund;
+          if (thd !== null) out[`hb ${vName} THD (%)`] = thd.ratio * 100;
+        }
+      }
     }
   }
   return out;
@@ -168,16 +229,31 @@ interface Args {
   flags: Record<string, string | true>;
 }
 
+const VALUE_FLAGS = new Set(["cell", "corner", "engine", "format", "out", "to", "testbench", "check", "shuttle", "pdk", "map", "die", "pads", "supply", "ground"]);
+const BOOL_FLAGS = new Set(["json", "no-scale-voltages", "keep-widths", "help", "post-layout", "fill", "no-seal", "save", "remove"]);
+
 function parseArgs(argv: string[]): Args {
   const pos: string[] = [];
   const flags: Record<string, string | true> = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a.startsWith("--")) {
-      const [k, v] = a.slice(2).split("=", 2);
-      if (v !== undefined) flags[k] = v;
-      else if (i + 1 < argv.length && !argv[i + 1].startsWith("--") && !["json", "no-scale-voltages", "keep-widths", "help"].includes(k)) flags[k] = argv[++i];
-      else flags[k] = true;
+      const eq = a.indexOf("=");
+      const k = eq >= 0 ? a.slice(2, eq) : a.slice(2);
+      const v = eq >= 0 ? a.slice(eq + 1) : undefined;
+      if (v !== undefined) {
+        if (VALUE_FLAGS.has(k) && v === "") throw new UsageError(`--${k} requires a value.`);
+        flags[k] = v;
+      } else if (VALUE_FLAGS.has(k)) {
+        if (i + 1 >= argv.length || argv[i + 1].startsWith("--")) {
+          throw new UsageError(`--${k} requires a value.`);
+        }
+        flags[k] = argv[++i];
+      } else if (i + 1 < argv.length && !argv[i + 1].startsWith("--") && !BOOL_FLAGS.has(k)) {
+        flags[k] = argv[++i];
+      } else {
+        flags[k] = true;
+      }
     } else pos.push(a);
   }
   return { cmd: pos[0] ?? "", dir: pos[1] ?? "", flags };
@@ -186,11 +262,15 @@ function parseArgs(argv: string[]): Args {
 const USAGE = `Latchworks CLI
 
   check   <projectDir> [--cell name] [--json]
-  sim     <projectDir> [--cell name] [--corner id] [--engine ${SIMULATOR_ENGINES.join("|")}] [--json]
-  verify  <projectDir> [--cell name] [--json]
-  signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen] [--json]
-  export  <projectDir> --format spice|xschem|cace --out <dir> [--cell name]
+  sim     <projectDir> [--cell name] [--corner id] [--engine ${SIMULATOR_ENGINES.join("|")}] [--post-layout] [--json]
+  verify  <projectDir> [--cell name] [--testbench name] [--engine ${SIMULATOR_ENGINES.join("|")}] [--json]
+  signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen|lvs-klayout|antenna-magic|antenna-klayout|density-klayout] [--fill] [--die µm] [--json]
+  density <projectDir> [--cell name] [--die µm] [--fill] [--out dir] [--json]
+  export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir> [--cell name] [--shuttle id]
   migrate <projectDir> --to <pdkId> --out <dir> [--no-scale-voltages] [--keep-widths]
+  import-gds <file.gds|file.oas> --pdk <pdkId> [--cell name] [--map 81/4=MET2,...] [--json]
+  padring <projectDir> [--cell name] [--pads S:analog:in,E:vdd,...] [--die WxH µm] [--supply net] [--ground net] [--no-seal]
+          [--check drc-klayout|drc-magic|lvs-klayout|...] [--out dir] [--save | --remove] [--json]
 `;
 
 interface Io {
@@ -244,7 +324,15 @@ async function cmdSim(a: Args, io: Io): Promise<number> {
     try {
       // --engine wins; otherwise the engine the cell's settings choose.
       const cellEngine: SimulatorEngine = typeof a.flags.engine === "string" ? engine : (cell.sim.engine ?? "ngspice");
-      const plan = planRuns(cell, env, { corner, engine: cellEngine });
+      // --post-layout: the generated layout's extraction in place of the laid-out devices.
+      let transform: ((c: Circuit) => Circuit) | undefined;
+      if (a.flags["post-layout"]) {
+        const circuit = toCircuit(cell, env).circuit;
+        const layout = generateLayoutFromCell(circuit, { pdk });
+        const pex = extractParasiticSubckt(circuit, layout, { pdk }, { ports: backAnnotatePorts(circuit) });
+        transform = (c) => backAnnotate(c, pex);
+      }
+      const plan = planRuns(cell, env, { corner, engine: cellEngine, ...(transform ? { transform } : {}) });
       const runs: HeadlessRun[] = [];
       for (const planned of plan.runs) runs.push(await runPlannedHeadless(planned, pdk, cellEngine));
       const plots = runs.flatMap((r, i) => r.plots.map((p) => (plan.runs[i].run ? { ...p, run: plan.runs[i].run } : p)));
@@ -295,14 +383,15 @@ function cmdSignoff(a: Args, io: Io): number {
   const all = signoffChecks(pdk);
   const want = typeof a.flags.check === "string" ? a.flags.check : null;
   if (want && !all.some((c) => c.check === want)) throw new UsageError(`The ${pdk.manifest.name} package has no "${want}" check. Its sign-off checks: ${all.map((c) => c.check).join(", ") || "none (add a layout.signoff section to its pdk.json)"}.`);
-  const checks = all.filter((c) => !want || c.check === want);
+  // Density limits are the whole chip's: without --die or --fill a cell alone would always fail them.
+  const checks = all.filter((c) => (want ? c.check === want : c.kind !== "density" || a.flags.die !== undefined || !!a.flags.fill));
   const cells = pickCells(project, a.flags.cell);
   const out: { cell: string; devices: number; builtin: { drc: number; lvs: boolean; lvsVerdict: string; lvsSummary: string; noLayout: { id: string; what: string; fix: string }[] }; note: string | null; reports: SignoffReport[] }[] = [];
   let failing = false, missing = false;
   for (const cell of cells) {
     const { circuit } = toCircuit(cell, env);
-    const layout = generateLayoutFromCell(circuit, { pdk });
-    if (!layout.devices.length) continue;
+    const layout = finishLayout(storedChip(cell) ?? generateLayoutFromCell(circuit, { pdk }), pdk, a);
+    if (!layout.devices.length && !layout.chip) continue;
     const drc = runDrc(layout);
     const lvs = runLvs(circuit, layout, { pdk });
     const reports = checks.map((c) => {
@@ -321,6 +410,7 @@ function cmdSignoff(a: Args, io: Io): number {
       for (const p of lvs.unlaid.chip) io.out.push(`    ${p.id} (${p.what}) has no layout. ${p.fix}`);
       for (const r of reports) {
         io.out.push(`  ${r.summary}${r.fix ? ` ${r.fix}` : ""}`);
+        if (r.note) io.out.push(`    ${r.note}`);
         for (const v of r.findings.slice(0, 10)) io.out.push(`    ${v.rule}: ${v.message}${v.bbox ? ` at (${(v.bbox.x1 / 1000).toFixed(3)}, ${(v.bbox.y1 / 1000).toFixed(3)}) µm` : ""}. ${v.fix}`);
         if (r.findings.length > 10) io.out.push(`    and ${r.findings.length - 10} more; use --json for all of them`);
       }
@@ -333,21 +423,95 @@ function cmdSignoff(a: Args, io: Io): number {
   return failing ? 1 : missing ? 2 : 0;
 }
 
-async function cmdVerify(a: Args, io: Io): Promise<number> {
+/** --die µm: the cell stands for a die of that side; --fill: dummy fill on it (the density checks need both). */
+function dieOf(a: Args, layout: LayoutCell) {
+  if (a.flags.die === undefined) return undefined;
+  const side = Number(a.flags.die);
+  if (!Number.isFinite(side) || side <= 0) throw new UsageError(`--die takes the die's side in µm, like --die 500 (got "${String(a.flags.die)}").`);
+  return dieAround(layout, Math.round(side * 1000));
+}
+
+function finishLayout(layout: LayoutCell, pdk: LoadedPdk, a: Args): LayoutCell {
+  const area = dieOf(a, layout);
+  if (a.flags.fill) return addFill(layout, pdk, area ? { area } : {}).layout;
+  if (!area) return layout;
+  return { ...layout, shapes: [...layout.shapes.filter((s) => s.layer !== "BOUNDARY"), { id: "die", layer: "BOUNDARY", ...area, role: "cell" }] };
+}
+
+/**
+ * Layer density of each cell's generated layout against the package's limits (the built-in window
+ * estimate), optionally after dummy fill (--fill), with the filled GDS written to --out.
+ * Exit 1 when a layer is outside its limits.
+ */
+function cmdDensity(a: Args, io: Io): number {
   const { project, pdk, env } = load(a.dir);
-  const cells = pickCells(project, a.flags.cell).filter((c) => c.specs?.measurements.length);
-  if (!cells.length) throw new UsageError("No cell has measurements to verify. Add specs in the Specs panel first.");
-  const results: { cell: string; verdict: string; tone: string; runs: number; yield: number; rows: unknown[] }[] = [];
+  const cells = pickCells(project, a.flags.cell);
+  if (a.flags.out !== undefined && typeof a.flags.out !== "string") throw new UsageError("--out <dir> needs a folder.");
+  const out: Record<string, unknown>[] = [];
   let failing = false;
   for (const cell of cells) {
-    const ms = cell.specs!.measurements;
-    const matrix = planMatrix(cell, env);
+    const { circuit } = toCircuit(cell, env);
+    const drawn = generateLayoutFromCell(circuit, { pdk });
+    if (!drawn.devices.length) continue;
+    const area = dieOf(a, drawn);
+    const filled = a.flags.fill ? addFill(drawn, pdk, area ? { area } : {}) : null;
+    const report = filled ? filled.after : densityReport(drawn, pdk, area ? { area } : {});
+    if (report.findings.length) failing = true;
+    let file: string | undefined;
+    if (typeof a.flags.out === "string") {
+      const root = resolve(a.flags.out);
+      mkdirSync(root, { recursive: true });
+      file = safeExportPath(root, `${cell.name.replace(/[^A-Za-z0-9_-]+/g, "_") || "cell"}${filled ? "-filled" : ""}.gds`);
+      writeFileSync(file, exportGds(filled?.layout ?? finishLayout(drawn, pdk, a), { pdk }));
+    }
+    out.push({ cell: cell.name, area: report.area, layers: report.layers, findings: report.findings, summary: report.summary, ...(filled ? { fill: { added: filled.added, notes: filled.notes, summary: filled.summary } } : {}), ...(file ? { file } : {}) });
+    if (!a.flags.json) {
+      io.out.push(`${cell.name}: ${((report.area.x2 - report.area.x1) / 1000).toFixed(1)} × ${((report.area.y2 - report.area.y1) / 1000).toFixed(1)} µm`);
+      if (filled) {
+        io.out.push(`  ${filled.summary}`);
+        for (const n of filled.notes) io.out.push(`  note: ${n}`);
+      }
+      for (const l of report.layers) io.out.push(`  ${l.title.padEnd(30)} ${(l.global * 100).toFixed(1).padStart(5)}%  window ${(l.low * 100).toFixed(1)}–${(l.high * 100).toFixed(1)}%  limits ${l.min !== undefined ? `≥${(l.min * 100).toFixed(0)}%` : ""}${l.max !== undefined ? ` ≤${(l.max * 100).toFixed(0)}%` : ""}${l.rule ? ` (${l.rule})` : ""}`);
+      for (const f of report.findings.slice(0, 20)) io.out.push(`    ${f.message} ${f.fix}`);
+      if (report.findings.length > 20) io.out.push(`    and ${report.findings.length - 20} more; use --json for all of them`);
+      io.out.push(`  ${report.summary}`);
+      if (file) io.out.push(`  wrote ${file}`);
+    }
+  }
+  if (!out.length) throw new UsageError("No cell has devices to lay out. Draw a schematic with transistors first.");
+  if (a.flags.json) io.out.push(JSON.stringify({ ok: !failing, pdk: pdk.id, cells: out }, null, 2));
+  return failing ? 1 : 0;
+}
+
+async function cmdVerify(a: Args, io: Io): Promise<number> {
+  const { project, pdk, env } = load(a.dir);
+  const flagEngine = typeof a.flags.engine === "string" ? (a.flags.engine as SimulatorEngine) : undefined;
+  if (flagEngine && !SIMULATOR_ENGINES.includes(flagEngine)) {
+    throw new UsageError(`Unknown engine "${flagEngine}". Choose ${SIMULATOR_ENGINES.join(", ")}.`);
+  }
+  // Every testbench of every chosen cell that has measurements (or only --testbench).
+  const want = typeof a.flags.testbench === "string" ? a.flags.testbench : null;
+  const picked = pickCells(project, a.flags.cell);
+  if (want && !picked.some((c) => listTestbenches(c).some((t) => t.name === want))) {
+    throw new UsageError(`No testbench called "${want}". Testbenches: ${[...new Set(picked.flatMap((c) => listTestbenches(c).map((t) => t.name)))].join(", ")}.`);
+  }
+  const benches = picked.flatMap((c) => cellPerTestbench(c).filter((t) => (!want || t.name === want) && t.cell.specs?.measurements.length).map((t) => ({ ...t, several: listTestbenches(c).length > 1 })));
+  if (!benches.length) throw new UsageError("No cell has measurements to verify. Add specs in the Specs panel first.");
+  const results: { cell: string; testbench: string; engine: SimulatorEngine; verdict: string; tone: string; runs: number; yield: number; rows: unknown[] }[] = [];
+  let failing = false;
+  let missingEngine = false;
+  for (const { cell, name: tbName, several } of benches) {
+    const cellEngine: SimulatorEngine = flagEngine ?? cell.sim.engine ?? "ngspice";
+    const effectiveCell = flagEngine ? { ...cell, sim: { ...cell.sim, engine: flagEngine } } : cell;
+    const ms = effectiveCell.specs!.measurements;
+    const matrix = planMatrix(effectiveCell, env);
     const runs: RunResult[] = [];
     for (const r of matrix) {
       try {
-        const out = await runPlannedHeadless(r, pdk);
+        const out = await runPlannedHeadless(r, pdk, cellEngine);
         runs.push(finishRun(pendingRun(r), measureAll(ms, contextOf(out.plots, r.sim, r.sources)), out.seconds));
       } catch (e) {
+        if ((e as { install?: boolean }).install) missingEngine = true;
         runs.push({ ...pendingRun(r), status: "failed", message: (e as Error).message });
       }
     }
@@ -360,9 +524,9 @@ async function cmdVerify(a: Args, io: Io): Promise<number> {
       const m = ms.find((x) => x.id === row.id)!;
       return { id: row.id, name: m.name, unit: unitOf(m), min: row.min, typ: row.typ, max: row.max, limits: { min: m.min, max: m.max }, status: row.status, passed: row.passed, failed: row.failed, worst: row.worst?.label ?? null, cpk: row.cpk };
     });
-    results.push({ cell: cell.name, verdict: s.verdict, tone: s.tone, runs: runs.length, yield: yieldPct, rows });
+    results.push({ cell: cell.name, testbench: tbName, engine: cellEngine, verdict: s.verdict, tone: s.tone, runs: runs.length, yield: yieldPct, rows });
     if (!a.flags.json) {
-      io.out.push(`${cell.name}: ${s.verdict}`);
+      io.out.push(`${cell.name}${several ? ` [${tbName}]` : ""}: ${s.verdict}`);
       io.out.push(`  ${"spec".padEnd(24)} ${"min".padStart(11)} ${"typ".padStart(11)} ${"max".padStart(11)} ${"limits".padStart(18)} ${"Cpk".padStart(6)}  status`);
       for (const r of rows) {
         const f = (v: number | null) => (v === null ? "—" : formatValue(v, r.unit, 3)).padStart(11);
@@ -374,68 +538,102 @@ async function cmdVerify(a: Args, io: Io): Promise<number> {
     }
   }
   if (a.flags.json) io.out.push(JSON.stringify({ ok: !failing, pdk: pdk.id, cells: results }, null, 2));
-  return failing ? 1 : 0;
+  return missingEngine && results.every((r) => r.runs > 0) && failing ? 2 : failing ? 1 : 0;
+}
+
+export function defaultShuttleForPdk(pdk: LoadedPdk): string {
+  for (const offered of pdk.manifest.tapeout.shuttles) {
+    const hit = SHUTTLE_TEMPLATES.find((t) => t.match.test(offered.name) || t.match.test(offered.url));
+    if (hit) return hit.id;
+  }
+  return SHUTTLE_TEMPLATES.find((s) => shuttleOffered(s, pdk))?.id ?? SHUTTLE_TEMPLATES[0].id;
+}
+
+export function safeExportPath(outDir: string, rawName: string): string {
+  const root = resolve(outDir);
+  const clean = rawName
+    .replace(/[/\\]+/g, "_")
+    .replace(/\.\.+/g, "_")
+    .replace(/[^A-Za-z0-9._-]+/g, "_")
+    .replace(/^\.+/, "") || "file";
+  const target = resolve(root, clean);
+  const rel = relative(root, target);
+  if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    throw new UsageError(`Refusing to write export outside output folder: ${rawName}`);
+  }
+  return target;
 }
 
 function cmdExport(a: Args, io: Io): number {
   const { project, pdk, env } = load(a.dir);
   const format = a.flags.format;
   const out = a.flags.out;
-  if (format !== "spice" && format !== "xschem" && format !== "cace" && format !== "gds" && format !== "lef" && format !== "lib" && format !== "tapeout") {
-    throw new UsageError("--format must be spice, xschem, cace, gds, lef, lib or tapeout.");
+  if (format !== "spice" && format !== "xschem" && format !== "cace" && format !== "gds" && format !== "oasis" && format !== "lef" && format !== "lib" && format !== "tapeout") {
+    throw new UsageError("--format must be spice, xschem, cace, gds, oasis, lef, lib or tapeout.");
   }
   if (typeof out !== "string") throw new UsageError("--out <dir> is required.");
-  mkdirSync(out, { recursive: true });
+  const outRoot = resolve(out);
+  mkdirSync(outRoot, { recursive: true });
   const cells = pickCells(project, a.flags.cell);
   const written: string[] = [];
-  const safe = (n: string) => n.replace(/[^A-Za-z0-9_-]+/g, "_");
+  const safe = (n: string) => n.replace(/[^A-Za-z0-9_-]+/g, "_") || "cell";
   for (const cell of cells) {
     if (format === "spice") {
       const text = buildNetlist(toCircuit(cell, env).circuit, pdk, { corner: project.corner });
-      const f = join(out, `${safe(cell.name)}.spice`);
+      const f = safeExportPath(outRoot, `${safe(cell.name)}.spice`);
       writeFileSync(f, text);
       written.push(f);
     } else if (format === "xschem") {
       for (const [name, text] of Object.entries(exportXschem(cell, env))) {
-        const f = join(out, name);
+        const f = safeExportPath(outRoot, name);
         writeFileSync(f, text);
         written.push(f);
       }
-    } else if (format === "gds") {
-      const layout = generateLayoutFromCell(toCircuit(cell, env).circuit, { pdk });
-      const f = join(out, `${safe(cell.name)}.gds`);
-      writeFileSync(f, exportGds(layout, { pdk }));
+    } else if (format === "gds" || format === "oasis") {
+      const layout = storedChip(cell) ?? generateLayoutFromCell(toCircuit(cell, env).circuit, { pdk });
+      const f = safeExportPath(outRoot, `${safe(cell.name)}.${format === "gds" ? "gds" : "oas"}`);
+      writeFileSync(f, format === "gds" ? exportGds(layout, { pdk }) : exportOasis(layout, { pdk }));
       written.push(f);
     } else if (format === "lef") {
       const layout = generateLayoutFromCell(toCircuit(cell, env).circuit, { pdk });
-      const f = join(out, `${safe(cell.name)}.lef`);
+      const f = safeExportPath(outRoot, `${safe(cell.name)}.lef`);
       writeFileSync(f, generateLef(layout));
       written.push(f);
     } else if (format === "lib") {
       const layout = generateLayoutFromCell(toCircuit(cell, env).circuit, { pdk });
       const lib = characterizeLibertyAnalytical({ pdk, cellName: safe(cell.name), layout });
-      const f = join(out, `${safe(cell.name)}.lib`);
+      const f = safeExportPath(outRoot, `${safe(cell.name)}.lib`);
       writeFileSync(f, generateLiberty(lib));
       written.push(f);
     } else if (format === "tapeout") {
       const circuit = toCircuit(cell, env).circuit;
-      const layout = generateLayoutFromCell(circuit, { pdk });
-      const shuttle = typeof a.flags.shuttle === "string" ? a.flags.shuttle : pdk.id === "ihp-sg13g2" ? "ihp-mpw" : "tinytapeout";
+      const layout = storedChip(cell) ?? generateLayoutFromCell(circuit, { pdk });
+      const shuttle = typeof a.flags.shuttle === "string" ? a.flags.shuttle : defaultShuttleForPdk(pdk);
       const bundle = buildTapeoutBundle({
         shuttle,
         pdk,
         layout,
         circuit,
+        lvs: runLvs(circuit, layout, { pdk }),
         ...(cell.specs?.measurements.length ? { caceYaml: toCaceYaml(cell, pdk) } : {}),
       });
-      const f = join(out, `${safe(cell.name)}-tapeout-${bundle.manifest.shuttle.id}.zip`);
+      const f = safeExportPath(outRoot, `${safe(cell.name)}-tapeout-${bundle.manifest.shuttle.id}.zip`);
       writeFileSync(f, bundle.zipBytes);
       written.push(f);
     } else {
-      if (!cell.specs?.measurements.length && typeof a.flags.cell !== "string") continue;
-      const f = join(out, cells.length === 1 ? "cace.yaml" : `${safe(cell.name)}.cace.yaml`);
+      if (!listTestbenches(cell).some((t) => t.specs?.measurements.length) && typeof a.flags.cell !== "string") continue;
+      const f = safeExportPath(outRoot, cells.length === 1 ? "cace.yaml" : `${safe(cell.name)}.cace.yaml`);
       writeFileSync(f, toCaceYaml(cell, pdk));
       written.push(f);
+      // The testbench each parameter names as its template: the cell's xschem schematic with that testbench's analyses.
+      for (const tb of cellPerTestbench(cell)) {
+        for (const [name, text] of Object.entries(exportXschem(tb.cell, env))) {
+          const targetName = name === `${cell.name}.sch` ? caceTemplateName(cell, tb.name) : name;
+          const target = safeExportPath(outRoot, targetName);
+          writeFileSync(target, text);
+          written.push(target);
+        }
+      }
     }
   }
   if (a.flags.json) io.out.push(JSON.stringify({ ok: true, format, files: [...new Set(written)] }, null, 2));
@@ -464,23 +662,165 @@ function cmdMigrate(a: Args, io: Io): number {
   return 0;
 }
 
+/** Reads a GDS / OASIS file as the layout editor would: the layers it cannot map, with what to do, and the built-in DRC. */
+function cmdImportGds(a: Args, io: Io): number {
+  const file = resolve(a.dir);
+  if (!existsSync(file)) throw new UsageError(`There is no file ${file}. Give the path of a .gds or .oas file.`);
+  if (typeof a.flags.pdk !== "string") throw new UsageError(`Say which PDK the file is for: --pdk ${listPdkIds().join("|")}.`);
+  if (!listPdkIds().includes(a.flags.pdk)) throw new UsageError(`No PDK "${a.flags.pdk}". Installed: ${listPdkIds().join(", ")}.`);
+  const pdk = loadPdk(a.flags.pdk);
+  const map: Record<string, LayerName> = {};
+  if (typeof a.flags.map === "string") {
+    for (const m of a.flags.map.split(",").map((x) => x.trim()).filter(Boolean)) {
+      const [from, to] = m.split("=");
+      if (!from || !to) throw new UsageError(`--map takes layer/datatype=LAYER pairs, like 81/4=MET2 (got "${m}").`);
+      map[from.trim()] = to.trim().toUpperCase() as LayerName;
+    }
+  }
+  let r: GdsImport;
+  try {
+    r = importGds(new Uint8Array(readFileSync(file)), pdk, { ...(typeof a.flags.cell === "string" ? { cell: a.flags.cell } : {}), map });
+  } catch (e) {
+    throw new UsageError((e as Error).message);
+  }
+  const left = r.unmapped.reduce((n, u) => n + u.shapes + u.texts, 0);
+  if (a.flags.json) {
+    io.out.push(JSON.stringify({ ok: !left && !r.drc.length, cell: r.top, cells: r.cells, shapes: r.layout.shapes.length, placements: r.layout.refs?.length ?? 0, pins: r.layout.pins.map((p) => p.name), unmapped: r.unmapped, regenerated: r.regenerated, slanted: r.slanted, drc: r.drc.map((v) => ({ rule: v.rule, layer: v.layer, message: v.message, fix: v.fix, bbox: v.bbox })) }, null, 2));
+  } else {
+    io.out.push(r.summary);
+    for (const u of r.unmapped) io.out.push(`  left out  ${u.layer}/${u.datatype}${u.name ? ` (${u.name})` : ""}: ${u.fix}`);
+    for (const u of r.regenerated) io.out.push(`  derived   ${u.layer}/${u.datatype} (${u.name}): ${u.fix}`);
+    for (const v of r.drc.slice(0, 50)) io.out.push(`  DRC       ${v.message}
+            ${v.fix}`);
+    if (r.drc.length > 50) io.out.push(`  … and ${r.drc.length - 50} more DRC violations (use --json for all of them)`);
+  }
+  return left || r.drc.length ? 1 : 0;
+}
+
+/** The chip (core, pad ring and seal ring) saved as the cell's layout by `padring --save` or the app's Pad Ring dialog. */
+function storedChip(cell: Cell): LayoutCell | null {
+  return cell.layout?.chip ? cell.layout : null;
+}
+
+/** `--pads S:analog:in,S:vdd,E:output:out:c2p_en=en`: side, pad kind, the core net and other core pins. */
+function parsePads(spec: string): PadRequest[] {
+  return spec.split(",").map((part) => part.trim()).filter(Boolean).map((part) => {
+    const [side, kind, net, ...rest] = part.split(":");
+    const S = side?.toUpperCase() as PadSide;
+    if (!PAD_SIDES.includes(S) || !kind) throw new UsageError(`--pads takes side:kind[:net], like S:analog:in,E:vdd (got "${part}"). Sides: ${PAD_SIDES.join(", ")}.`);
+    const nets: Record<string, string> = {};
+    for (const r of rest) {
+      const [pin, n] = r.split("=");
+      if (!pin || !n) throw new UsageError(`--pads: "${r}" in "${part}" should be pin=net, like c2p_en=en.`);
+      nets[pin] = n;
+    }
+    return { side: S, kind, ...(net ? { net } : {}), ...(rest.length ? { nets } : {}) };
+  });
+}
+
+/**
+ * Pad ring and seal ring around a cell's layout (its saved layout, else the one generated from
+ * its schematic): places the package's I/O pads, corners and fillers, wires the core's pins to
+ * them, draws the seal ring, checks it (built-in DRC, built-in LVS with the ring check, and the
+ * foundry decks with --check), writes the GDS to --out and, with --save, stores the chip as the
+ * cell's layout. --remove puts the core back. Exit 1 when a check fails.
+ */
+function cmdPadring(a: Args, io: Io): number {
+  const { project, pdk, env } = load(a.dir);
+  const [cell] = pickCells(project, typeof a.flags.cell === "string" ? a.flags.cell : project.cells[0]?.name);
+  if (!cell) throw new UsageError("The project has no cells. Draw a schematic first.");
+  if (a.flags.save && a.flags.remove) throw new UsageError("Use --save or --remove, not both.");
+  if (a.flags.remove) {
+    if (!cell.layout?.chip) throw new UsageError(`${cell.name} has no saved pad ring to remove.`);
+    const core = removePadRing(cell.layout);
+    writeProjectDir(resolve(a.dir), { ...project, cells: project.cells.map((c) => (c === cell ? { ...c, layout: core } : c)) });
+    io.out.push(a.flags.json ? JSON.stringify({ ok: true, cell: cell.name, removed: true }, null, 2) : `${cell.name}: removed the pad ring and seal ring; the core layout is the cell's layout again.`);
+    return 0;
+  }
+  const info = chipFinishing(pdk);
+  if (!info.padRing) throw new UsageError(info.padRingNote!);
+  const { circuit } = toCircuit(cell, env);
+  // A core saved before layouts carried supply pins gets them on its rails (nothing redrawn).
+  const core = cell.layout ? addSupplyPins(chipCore(cell.layout), supplyNets(circuit)).layout : generateLayoutFromCell(circuit, { pdk });
+  if (!core.devices.length && !core.refs?.length) throw new UsageError(`${cell.name} has no layout to put a pad ring around. Draw a schematic with devices first.`);
+  const supplies = { ...(typeof a.flags.supply === "string" ? { supply: a.flags.supply } : {}), ...(typeof a.flags.ground === "string" ? { ground: a.flags.ground } : {}) };
+  const pads = typeof a.flags.pads === "string" ? parsePads(a.flags.pads) : suggestPads(core, pdk, supplies);
+  let die: { width: number; height: number } | undefined;
+  if (a.flags.die !== undefined) {
+    const m = /^(\d+(?:\.\d+)?)(?:x(\d+(?:\.\d+)?))?$/i.exec(String(a.flags.die));
+    if (!m) throw new UsageError(`--die takes the die size in µm, like --die 1000 or --die 1200x900 (got "${String(a.flags.die)}").`);
+    die = { width: Math.round(Number(m[1]) * 1000), height: Math.round(Number(m[2] ?? m[1]) * 1000) };
+  }
+  let ring;
+  try {
+    ring = generatePadRing(core, pdk, { pads, ...supplies, ...(die ? { die } : {}), ...(a.flags["no-seal"] ? { sealRing: false } : {}) });
+  } catch (e) {
+    throw new UsageError((e as Error).message);
+  }
+  const chip = ring.layout;
+  const drc = runDrc(chip);
+  const lvs = runLvs(circuit, chip, { pdk });
+  const want = typeof a.flags.check === "string" ? a.flags.check : null;
+  const all = signoffChecks(pdk);
+  if (want && !all.some((c) => c.check === want)) throw new UsageError(`The ${pdk.manifest.name} package has no "${want}" check. Its sign-off checks: ${all.map((c) => c.check).join(", ") || "none"}.`);
+  const reports = want ? [want].map((c) => {
+    const job = buildSignoffJob(c as Parameters<typeof buildSignoffJob>[0], { pdk, layout: chip, circuit });
+    return readSignoffRun(job, runSignoffJob(job, { techDir: techDir(pdk), timeoutMs: 3_600_000 }));
+  }) : [];
+  let file: string | undefined;
+  if (a.flags.out !== undefined) {
+    if (typeof a.flags.out !== "string") throw new UsageError("--out <dir> needs a folder.");
+    const root = resolve(a.flags.out);
+    mkdirSync(root, { recursive: true });
+    file = safeExportPath(root, `${chip.name.replace(/[^A-Za-z0-9_-]+/g, "_") || "chip"}.gds`);
+    writeFileSync(file, exportGds(chip, { pdk }));
+  }
+  if (a.flags.save) writeProjectDir(resolve(a.dir), { ...project, cells: project.cells.map((c) => (c === cell ? { ...c, layout: chip } : c)) });
+  const failing = drc.length > 0 || !lvs.clean || reports.some((r) => r.status === "failed" || (r.status === "ran" && !r.clean));
+  const missing = reports.some((r) => r.status === "missing");
+  const w = (ring.die.x2 - ring.die.x1) / 1000, h = (ring.die.y2 - ring.die.y1) / 1000;
+  if (a.flags.json) {
+    io.out.push(JSON.stringify({ ok: !failing && !missing, cell: cell.name, chip: chip.name, die: { width: w, height: h }, sealRing: chip.chip?.sealRing ?? false, pads: chip.chip?.pads.map((p) => ({ id: p.id, kind: p.kind, side: p.side, net: p.bond })) ?? [], notes: ring.notes, builtin: { drc: drc.length, lvs: lvs.clean, lvsSummary: lvs.summary }, reports: reports.map(({ log: _log, ...r }) => r), ...(file ? { file } : {}), saved: !!a.flags.save }, null, 2));
+  } else {
+    io.out.push(`${chip.name}: ${w} × ${h} µm die, ${chip.chip?.pads.length ?? 0} pads${chip.chip?.sealRing ? ", seal ring" : ", no seal ring"}`);
+    for (const p of chip.chip?.pads ?? []) io.out.push(`  ${p.id.padEnd(8)} ${p.kind.padEnd(8)} ${p.bond}`);
+    for (const n of ring.notes) io.out.push(`  note: ${n}`);
+    io.out.push(`  Built-in DRC: ${drc.length ? `${drc.length} violation${drc.length > 1 ? "s" : ""}` : "clean"}`);
+    for (const v of drc.slice(0, 10)) io.out.push(`    ${v.message} ${v.fix}`);
+    io.out.push(`  Built-in LVS: ${lvs.summary}`);
+    for (const r of reports) {
+      io.out.push(`  ${r.summary}${r.fix ? ` ${r.fix}` : ""}`);
+      if (r.note) io.out.push(`    ${r.note}`);
+      for (const v of r.findings.slice(0, 10)) io.out.push(`    ${v.rule}: ${v.message}. ${v.fix}`);
+      if (r.findings.length > 10) io.out.push(`    and ${r.findings.length - 10} more; use --json for all of them`);
+    }
+    if (!info.sealRing && info.sealRingNote) io.out.push(`  ${info.sealRingNote}`);
+    if (file) io.out.push(`  wrote ${file}`);
+    io.out.push(a.flags.save ? `  saved as the layout of ${cell.name}; export, signoff and tapeout use it (padring --remove puts the core back)` : "  not saved; add --save to keep it as the cell's layout");
+  }
+  return failing ? 1 : missing ? 2 : 0;
+}
+
 /** Runs the CLI with the given arguments (without "node tools/cli.ts"). Never exits the process. */
 export async function runCli(argv: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
   const io: Io = { out: [], err: [] };
-  const a = parseArgs(argv);
   let code = 0;
   try {
+    const a = parseArgs(argv);
     if (!a.cmd || a.flags.help || a.cmd === "help") {
       io.out.push(USAGE);
       code = a.cmd ? 0 : 2;
     } else {
-      if (!a.dir) throw new UsageError(`"${a.cmd}" needs a project folder.\n\n${USAGE}`);
+      if (!a.dir) throw new UsageError(`"${a.cmd}" needs ${a.cmd === "import-gds" ? "a .gds or .oas file" : "a project folder"}.\n\n${USAGE}`);
       if (a.cmd === "check") code = cmdCheck(a, io);
       else if (a.cmd === "sim") code = await cmdSim(a, io);
       else if (a.cmd === "verify") code = await cmdVerify(a, io);
       else if (a.cmd === "signoff") code = cmdSignoff(a, io);
+      else if (a.cmd === "density") code = cmdDensity(a, io);
       else if (a.cmd === "export") code = cmdExport(a, io);
       else if (a.cmd === "migrate") code = cmdMigrate(a, io);
+      else if (a.cmd === "import-gds") code = cmdImportGds(a, io);
+      else if (a.cmd === "padring") code = cmdPadring(a, io);
       else throw new UsageError(`Unknown command "${a.cmd}".\n\n${USAGE}`);
     }
   } catch (e) {

@@ -1,8 +1,8 @@
 // Draws the other people of a live session on the sheet: an outline around what each has
 // selected, and their pointer with their name, in their own colour.
 
-import { partBox, type Env } from "../model/symbols.ts";
-import type { Cell } from "../model/types.ts";
+import { partBox, type Env } from "../../../core/model/symbols.ts";
+import type { Cell } from "../../../core/model/types.ts";
 import { useCollab } from "./session.ts";
 
 const DOING: Record<string, string> = { wire: "wiring", place: "placing", probe: "probing" };

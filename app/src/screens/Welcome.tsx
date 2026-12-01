@@ -6,8 +6,8 @@
 import { useEffect, useMemo, useState } from "react";
 import type { Pdk } from "../../../core/pdk.ts";
 import { backend, type PdkInfo } from "../bridge.ts";
-import { createTemplateCell, STARTER_TEMPLATES } from "../model/templates.ts";
-import type { Cell } from "../model/types.ts";
+import { createTemplateCell, STARTER_TEMPLATES } from "../../../core/model/templates.ts";
+import type { Cell } from "../../../core/model/types.ts";
 import { defaultRelay } from "../collab/session.ts";
 import type { SimulatorInfo } from "../bridge.ts";
 import { panelActions, usePanels } from "../ui/panels.ts";

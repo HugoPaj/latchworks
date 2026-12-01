@@ -15,9 +15,9 @@ import * as encoding from "lib0/encoding";
 import * as awarenessProtocol from "y-protocols/awareness";
 import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
-import { fieldChanges } from "../model/diff.ts";
-import type { Part, Project } from "../model/types.ts";
-import { eng } from "../ui/format.ts";
+import { fieldChanges } from "../../../core/model/diff.ts";
+import type { Part, Project } from "../../../core/model/types.ts";
+import { eng } from "../../../core/format.ts";
 import { SharedProject, writeProject } from "./shared.ts";
 
 export { normalizePath, samePath } from "./paths.ts";
@@ -51,7 +51,8 @@ export interface HubTransport {
 }
 
 export class AgentHub {
-  readonly doc: Y.Doc;
+  /** The document agents edit: the shared project, or a review copy of it (review.ts). */
+  doc: Y.Doc;
   readonly awareness: awarenessProtocol.Awareness;
   private peers = new Map<number, AgentPeer>();
   private transport: HubTransport;
@@ -121,6 +122,23 @@ export class AgentHub {
     this.onPeers();
   }
 
+  /**
+   * Gives the agents another document to edit (review mode on or off). Each agent is asked for
+   * what the new document lacks and sent what it lacks, so both sides catch up.
+   */
+  setDoc(doc: Y.Doc) {
+    if (doc === this.doc) return;
+    this.doc.off("update", this.onUpdate);
+    this.doc = doc;
+    doc.on("update", this.onUpdate);
+    for (const peer of this.peers.values()) {
+      const enc = encoding.createEncoder();
+      encoding.writeVarUint(enc, MESSAGE_SYNC);
+      syncProtocol.writeSyncStep1(enc, doc);
+      this.transport.send(peer.conn, encoding.toUint8Array(enc));
+    }
+  }
+
   /** Send every agent away, e.g. when the project closes. */
   destroy(reason = "project-closed") {
     this.doc.off("update", this.onUpdate);
@@ -175,7 +193,10 @@ export function mergeProjects(base: Project, ours: Project, theirs: Project): Pr
   b.clientID = Math.max(a.clientID, b.clientID) + 1;
   b.transact(() => writeProject(b, base, theirs));
   Y.applyUpdate(a, Y.encodeStateAsUpdate(b));
-  const out = new SharedProject(a).read();
+  // Each cell shows the testbench it showed here (that choice is not part of the files).
+  const view = new SharedProject(a);
+  view.remember(ours);
+  const out = view.read();
   a.destroy();
   b.destroy();
   return out;

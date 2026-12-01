@@ -4,9 +4,9 @@
 // git history when the project folder is inside a git repository.
 
 import { backend, type Versions } from "./bridge.ts";
-import { parseCellFile } from "./model/diff.ts";
+import { parseCellFile } from "../../core/model/diff.ts";
 import { fromFiles, toFiles } from "./model/files.ts";
-import { defaultSim, type Cell, type Project } from "./model/types.ts";
+import { defaultSim, type Cell, type Project } from "../../core/model/types.ts";
 import { actions, useApp } from "./store.ts";
 
 /** Versions kept per schematic; the oldest are dropped. */

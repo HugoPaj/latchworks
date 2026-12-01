@@ -1,0 +1,35 @@
+
+
+Subcircuit pins:
+Circuit 1: npn13G2                         |Circuit 2: npn13G2                         
+-------------------------------------------|-------------------------------------------
+e                                          |e                                          
+b                                          |b                                          
+c                                          |c                                          
+---------------------------------------------------------------------------------------
+Cell pin lists are equivalent.
+Device classes npn13G2 and npn13G2 are equivalent.
+
+Class alone (0):  Merged 1 parallel devices.
+Class alone (1):  Merged 1 parallel devices.
+Subcircuit summary:
+Circuit 1: alone                           |Circuit 2: alone                           
+-------------------------------------------|-------------------------------------------
+npn13G2 (2->1)                             |npn13G2 (2->1)                             
+Number of devices: 1                       |Number of devices: 1                       
+Number of nets: 3                          |Number of nets: 3                          
+---------------------------------------------------------------------------------------
+Netlists match uniquely.
+
+Subcircuit pins:
+Circuit 1: alone                           |Circuit 2: alone                           
+-------------------------------------------|-------------------------------------------
+0                                          |0                                          
+b                                          |b                                          
+a                                          |a                                          
+---------------------------------------------------------------------------------------
+Cell pin lists are equivalent.
+Device classes alone and alone are equivalent.
+
+Final result: Circuits match uniquely.
+.

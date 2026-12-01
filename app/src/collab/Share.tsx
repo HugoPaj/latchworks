@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { backend } from "../bridge.ts";
 import { actions, useApp } from "../store.ts";
 import { openAgentModal } from "../ui/AgentConnectModal.tsx";
+import { Dialog } from "../ui/Dialog.tsx";
 import { hostLocalRelay } from "../bridge.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { collab, defaultRelay, parseLink, useCollab, type Peer } from "./session.ts";
@@ -60,15 +61,9 @@ export function People() {
 function Shell(props: { title: string; children: React.ReactNode }) {
   const close = () => useApp.setState({ modal: null });
   return (
-    <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && close()}>
-      <div className="dialog share-dialog" role="dialog" aria-label={props.title}>
-        <div className="dialog-head">
-          <h2>{props.title}</h2>
-          <button className="x" onClick={close} aria-label="Close">×</button>
-        </div>
-        {props.children}
-      </div>
-    </div>
+    <Dialog title={props.title} className="share-dialog" onClose={close}>
+      {props.children}
+    </Dialog>
   );
 }
 

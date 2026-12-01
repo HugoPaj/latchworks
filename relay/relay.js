@@ -3,16 +3,16 @@
 // the app's "Host a relay on this computer" button (`latchworks mcp --relay`).
 //
 // A room is one shared project. The first person to open a room sets its key; everyone
-// else must present the same key. The relay keeps each room's merged document so that
-// people who join later, or reconnect after being offline, catch up.
-//
-// It speaks the Yjs sync and awareness protocols over WebSocket (binary frames), after a
-// one-line JSON handshake (text frames). It never logs room keys or design data.
+// else must present the same key. In E2EE mode (`hello.e2ee === true`), the relay stores and
+// replays opaque encrypted update frames and broadcasts encrypted awareness frames without
+// inspecting or decrypting Yjs state. Plaintext mode is preserved when `hello.e2ee` is
+// absent or false. It never logs room keys or design data.
 //
 // Licence: Apache-2.0.
 
 import { createHash, timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { rename, unlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { WebSocketServer } from "ws";
@@ -24,6 +24,7 @@ import * as Y from "yjs";
 
 const MESSAGE_SYNC = 0;
 const MESSAGE_AWARENESS = 1;
+const E2EE_MIN_PACKET_BYTES = 1 + 12 + 16; // version + 96-bit IV + 128-bit GCM tag
 
 /** Defaults of every setting; the command line and LATCHWORKS_RELAY_* override them in server.js. */
 export const DEFAULTS = {
@@ -35,13 +36,38 @@ export const DEFAULTS = {
   maxMessage: 8 * 1024 * 1024,
   /** Largest stored document per room, in bytes. */
   maxDocument: 64 * 1024 * 1024,
+  /** Largest combined document bytes across all rooms held in memory. */
+  maxTotalBytes: 512 * 1024 * 1024,
   maxPeople: 32,
   maxRooms: 2000,
+  /** Maximum concurrent WebSocket connections across the relay. */
+  maxConnections: 1024,
+  /** Maximum concurrent WebSocket connections from a single IP address. */
+  maxConnectionsPerIp: 32,
+  /** Largest awareness message payload, in bytes. */
+  maxAwareness: 64 * 1024,
+  /** Maximum awareness client IDs controlled by a single connection. */
+  maxAwarenessClients: 16,
   /** Sustained messages per second per connection, with a burst of ten times that. */
   rate: 120,
   /** Minutes an empty room is kept in memory. */
   idleMinutes: 60,
 };
+
+function awarenessExceedsLimit(update, controlled, maxClients) {
+  const dec = decoding.createDecoder(update);
+  const len = decoding.readVarUint(dec);
+  if (len > maxClients * 4) return true;
+  const next = new Set(controlled);
+  for (let i = 0; i < len; i++) {
+    const clientId = decoding.readVarUint(dec);
+    decoding.readVarUint(dec); // clock
+    const stateJson = decoding.readVarString(dec);
+    if (stateJson === "null") next.delete(clientId);
+    else next.add(clientId);
+  }
+  return next.size > maxClients;
+}
 
 /**
  * Starts a relay. Resolves once it listens, with the port it got (pass port 0 for any free
@@ -51,86 +77,224 @@ export function startRelay(options = {}) {
   const config = { ...DEFAULTS, ...Object.fromEntries(Object.entries(options).filter(([, v]) => v !== undefined)) };
   const ROOM_ID = /^[A-Za-z0-9_-]{8,64}$/;
   const hashKey = (key) => createHash("sha256").update(`latchworks-relay:${key}`).digest();
+  const measureThreshold = Math.min(1024 * 1024, Math.max(1024, Math.floor(config.maxDocument / 8)));
 
   /** @type {Map<string, Room>} */
   const rooms = new Map();
+  let totalBytes = 0;
+  let totalConnections = 0;
+  /** @type {Map<string, number>} */
+  const connectionsByIp = new Map();
+  let closing = false;
+
+  function adjustBytes(room, nextBytes) {
+    totalBytes += nextBytes - room.bytes;
+    room.bytes = nextBytes;
+  }
 
   class Room {
-    constructor(id, keyHash) {
+    constructor(id, keyHash, e2ee = false) {
       this.id = id;
       this.keyHash = keyHash;
-      this.doc = new Y.Doc();
-      this.awareness = new awarenessProtocol.Awareness(this.doc);
-      this.awareness.setLocalState(null);
+      this.e2ee = e2ee;
       /** @type {Map<import("ws").WebSocket, Set<number>>} connection -> awareness ids it controls */
       this.conns = new Map();
       this.bytes = 0;
+      this.bytesSinceMeasure = 0;
       this.emptySince = Date.now();
       this.saveTimer = null;
+      this.saving = false;
+      this.saveAgain = false;
+      /** @type {Promise<void> | null} */
+      this.savePromise = null;
+      this.dirty = false;
+      this.destroyed = false;
 
-      this.doc.on("update", (update, origin) => {
-        this.bytes += update.byteLength;
-        const enc = encoding.createEncoder();
-        encoding.writeVarUint(enc, MESSAGE_SYNC);
-        syncProtocol.writeUpdate(enc, update);
-        this.broadcast(encoding.toUint8Array(enc), origin);
-        this.scheduleSave();
-      });
-      this.awareness.on("update", ({ added, updated, removed }, origin) => {
-        const changed = added.concat(updated, removed);
-        const controlled = this.conns.get(origin);
-        if (controlled) {
-          for (const id of added) controlled.add(id);
-          for (const id of removed) controlled.delete(id);
-        }
-        const enc = encoding.createEncoder();
-        encoding.writeVarUint(enc, MESSAGE_AWARENESS);
-        encoding.writeVarUint8Array(enc, awarenessProtocol.encodeAwarenessUpdate(this.awareness, changed));
-        this.broadcast(encoding.toUint8Array(enc), null);
-      });
+      if (e2ee) {
+        this.doc = null;
+        this.awareness = null;
+        /** @type {Buffer[]} opaque [MESSAGE_SYNC, ...encryptedPacket] frames */
+        this.frames = [];
+        /** @type {Map<import("ws").WebSocket, Buffer>} latest opaque awareness frame per peer */
+        this.e2eeAwareness = new Map();
+      } else {
+        this.frames = null;
+        this.e2eeAwareness = null;
+        this.doc = new Y.Doc();
+        this.awareness = new awarenessProtocol.Awareness(this.doc);
+        this.awareness.setLocalState(null);
+
+        this.doc.on("update", (update, origin) => {
+          if (origin === "load" || this.destroyed) return;
+          adjustBytes(this, this.bytes + update.byteLength);
+          this.bytesSinceMeasure += update.byteLength;
+          this.dirty = true;
+          const enc = encoding.createEncoder();
+          encoding.writeVarUint(enc, MESSAGE_SYNC);
+          syncProtocol.writeUpdate(enc, update);
+          this.broadcast(encoding.toUint8Array(enc), origin);
+          this.scheduleSave();
+        });
+        this.awareness.on("update", ({ added, updated, removed }, origin) => {
+          if (this.destroyed) return;
+          const changed = added.concat(updated, removed);
+          const controlled = this.conns.get(origin);
+          if (controlled) {
+            for (const id of added) controlled.add(id);
+            for (const id of removed) controlled.delete(id);
+          }
+          const enc = encoding.createEncoder();
+          encoding.writeVarUint(enc, MESSAGE_AWARENESS);
+          encoding.writeVarUint8Array(enc, awarenessProtocol.encodeAwarenessUpdate(this.awareness, changed));
+          this.broadcast(encoding.toUint8Array(enc), null);
+        });
+      }
     }
 
     broadcast(message, except) {
-      for (const ws of this.conns.keys()) if (ws !== except && ws.readyState === 1) ws.send(message);
+      const slow = [];
+      for (const ws of this.conns.keys()) {
+        if (ws === except || ws.readyState !== 1) continue;
+        if (ws.bufferedAmount > config.maxMessage) {
+          slow.push(ws);
+          continue;
+        }
+        ws.send(message);
+      }
+      for (const ws of slow) {
+        leave(ws, this);
+        try {
+          ws.terminate();
+        } catch {}
+      }
     }
 
     scheduleSave() {
-      if (!config.data || this.saveTimer) return;
+      if (!config.data || this.saveTimer || this.destroyed || closing) return;
       this.saveTimer = setTimeout(() => {
         this.saveTimer = null;
-        this.save();
+        void this.save();
       }, 2000);
     }
 
+    serialize() {
+      if (this.e2ee) {
+        const header = Buffer.from(JSON.stringify({ format: "latchworks.room/1", e2ee: true, key: this.keyHash.toString("hex") }) + "\n");
+        const parts = [header];
+        let payloadBytes = 0;
+        for (const frame of this.frames) {
+          const len = Buffer.allocUnsafe(4);
+          len.writeUInt32BE(frame.byteLength, 0);
+          parts.push(len, frame);
+          payloadBytes += frame.byteLength - 1;
+        }
+        return { buf: Buffer.concat(parts), bytes: payloadBytes };
+      }
+      const state = Y.encodeStateAsUpdate(this.doc);
+      const header = Buffer.from(JSON.stringify({ format: "latchworks.room/0", key: this.keyHash.toString("hex") }) + "\n");
+      return { buf: Buffer.concat([header, state]), bytes: state.byteLength };
+    }
+
     save() {
-      if (!config.data) return;
+      if (!config.data || this.destroyed || closing) return Promise.resolve();
+      if (this.saving) {
+        this.saveAgain = true;
+        return this.savePromise ?? Promise.resolve();
+      }
+      this.saving = true;
+      const run = async () => {
+        try {
+          while (!this.destroyed && !closing) {
+            this.saveAgain = false;
+            this.dirty = false;
+            const { buf, bytes } = this.serialize();
+            if (!this.e2ee) {
+              adjustBytes(this, bytes);
+              this.bytesSinceMeasure = 0;
+            }
+            const file = join(config.data, `${this.id}.room`);
+            const tmp = `${file}.tmp`;
+            await writeFile(tmp, buf);
+            if (closing || this.destroyed) {
+              await unlink(tmp).catch(() => {});
+              break;
+            }
+            await rename(tmp, file);
+            if (!this.saveAgain) break;
+          }
+        } catch (e) {
+          console.error(`could not save a room: ${e.message}`);
+        } finally {
+          this.saving = false;
+          this.savePromise = null;
+        }
+      };
+      this.savePromise = run();
+      return this.savePromise;
+    }
+
+    saveSync() {
+      if (!config.data || this.destroyed) return;
       try {
-        const state = Y.encodeStateAsUpdate(this.doc);
-        this.bytes = state.byteLength;
+        const { buf, bytes } = this.serialize();
+        if (!this.e2ee) {
+          adjustBytes(this, bytes);
+          this.bytesSinceMeasure = 0;
+        }
         const file = join(config.data, `${this.id}.room`);
-        const header = Buffer.from(JSON.stringify({ format: "latchworks.room/0", key: this.keyHash.toString("hex") }) + "\n");
-        writeFileSync(`${file}.tmp`, Buffer.concat([header, state]));
-        renameSync(`${file}.tmp`, file);
+        const tmp = `${file}.sync.tmp`;
+        writeFileSync(tmp, buf);
+        renameSync(tmp, file);
+        this.dirty = false;
       } catch (e) {
         console.error(`could not save a room: ${e.message}`);
       }
     }
 
     static load(id) {
-      if (!config.data) return null;
+      if (!config.data) return { room: null };
       const file = join(config.data, `${id}.room`);
-      if (!existsSync(file)) return null;
+      if (!existsSync(file)) return { room: null };
       try {
         const raw = readFileSync(file);
         const nl = raw.indexOf(10);
+        if (nl <= 0) return { room: null };
         const header = JSON.parse(raw.subarray(0, nl).toString());
-        const room = new Room(id, Buffer.from(header.key, "hex"));
-        Y.applyUpdate(room.doc, raw.subarray(nl + 1), "load");
-        room.bytes = raw.byteLength - nl - 1;
-        return room;
+        const keyHash = Buffer.from(header.key, "hex");
+        const body = raw.subarray(nl + 1);
+        if (header.e2ee === true) {
+          const frames = [];
+          let offset = 0;
+          let payloadBytes = 0;
+          while (offset < body.byteLength) {
+            if (offset + 4 > body.byteLength) throw new Error("truncated frame length");
+            const len = body.readUInt32BE(offset);
+            offset += 4;
+            if (len < 1 + E2EE_MIN_PACKET_BYTES || offset + len > body.byteLength) throw new Error("corrupt frame");
+            const frame = Buffer.from(body.subarray(offset, offset + len));
+            if (frame[0] !== MESSAGE_SYNC) throw new Error("invalid frame type");
+            frames.push(frame);
+            payloadBytes += len - 1;
+            offset += len;
+          }
+          if (payloadBytes > config.maxDocument) return { room: null, error: "room-too-large" };
+          if (totalBytes + payloadBytes > config.maxTotalBytes) return { room: null, error: "server-full" };
+          const room = new Room(id, keyHash, true);
+          room.frames = frames;
+          adjustBytes(room, payloadBytes);
+          return { room };
+        }
+        if (body.byteLength > config.maxDocument) return { room: null, error: "room-too-large" };
+        if (totalBytes + body.byteLength > config.maxTotalBytes) return { room: null, error: "server-full" };
+        const room = new Room(id, keyHash, false);
+        Y.applyUpdate(room.doc, body, "load");
+        adjustBytes(room, body.byteLength);
+        room.bytesSinceMeasure = 0;
+        room.dirty = false;
+        return { room };
       } catch (e) {
         console.error(`could not read a saved room: ${e.message}`);
-        return null;
+        return { room: null };
       }
     }
   }
@@ -145,19 +309,38 @@ export function startRelay(options = {}) {
   function join_(ws, hello) {
     const id = String(hello.room ?? "");
     const key = String(hello.key ?? "");
+    const isE2ee = hello.e2ee === true;
     if (!ROOM_ID.test(id) || key.length < 16 || key.length > 200) return refuse(ws, "bad-link"), null;
-    let room = rooms.get(id) ?? Room.load(id);
+
+    let room = rooms.get(id);
+    if (!room) {
+      if (rooms.size >= config.maxRooms) return refuse(ws, "server-full"), null;
+      const loaded = Room.load(id);
+      if (loaded.error) return refuse(ws, loaded.error), null;
+      room = loaded.room;
+    }
+
     const hash = hashKey(key);
     if (room) {
       if (!timingSafeEqual(room.keyHash, hash)) return refuse(ws, "wrong-key"), null;
+      if (room.e2ee !== isE2ee) return refuse(ws, "wrong-mode"), null;
       if (room.conns.size >= config.maxPeople) return refuse(ws, "room-full"), null;
     } else {
-      if (rooms.size >= config.maxRooms) return refuse(ws, "server-full"), null;
-      room = new Room(id, hash);
+      room = new Room(id, hash, isE2ee);
     }
+
     rooms.set(id, room);
     room.conns.set(ws, new Set());
-    ws.send(JSON.stringify({ t: "ok", people: room.conns.size }));
+    ws.send(JSON.stringify({ t: "ok", people: room.conns.size, ...(room.e2ee ? { e2ee: true } : {}) }));
+
+    if (room.e2ee) {
+      for (const frame of room.frames) ws.send(frame);
+      ws.send(JSON.stringify({ t: "synced" }));
+      for (const [peerWs, frame] of room.e2eeAwareness) {
+        if (peerWs !== ws) ws.send(frame);
+      }
+      return room;
+    }
 
     // Sync step 1, then everyone's presence.
     const enc = encoding.createEncoder();
@@ -175,30 +358,76 @@ export function startRelay(options = {}) {
   }
 
   function leave(ws, room) {
+    if (!room.conns.has(ws)) return;
     const controlled = room.conns.get(ws);
     room.conns.delete(ws);
-    if (controlled?.size) awarenessProtocol.removeAwarenessStates(room.awareness, [...controlled], null);
-    if (room.conns.size === 0) {
+    if (room.e2ee) {
+      room.e2eeAwareness.delete(ws);
+    } else if (controlled?.size && !room.destroyed) {
+      awarenessProtocol.removeAwarenessStates(room.awareness, [...controlled], null);
+    }
+    if (room.conns.size === 0 && !room.destroyed && !closing) {
       room.emptySince = Date.now();
       if (room.saveTimer) {
         clearTimeout(room.saveTimer);
         room.saveTimer = null;
       }
-      room.save();
+      void room.save();
     }
   }
 
   function onMessage(ws, room, data) {
-    const dec = decoding.createDecoder(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+    const bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    if (bytes.byteLength === 0) return refuse(ws, "bad-message");
+
+    if (room.e2ee) {
+      const type = bytes[0];
+      const payload = bytes.subarray(1);
+      if (type === MESSAGE_SYNC) {
+        if (payload.byteLength < E2EE_MIN_PACKET_BYTES) return refuse(ws, "bad-message");
+        if (room.bytes + data.byteLength > config.maxDocument) return refuse(ws, "room-too-large");
+        if (totalBytes + data.byteLength > config.maxTotalBytes) return refuse(ws, "server-full");
+        const copy = Buffer.from(bytes);
+        room.frames.push(copy);
+        adjustBytes(room, room.bytes + payload.byteLength);
+        room.dirty = true;
+        room.broadcast(copy, ws);
+        room.scheduleSave();
+      } else if (type === MESSAGE_AWARENESS) {
+        if (data.byteLength > config.maxAwareness) return refuse(ws, "bad-message");
+        if (payload.byteLength < E2EE_MIN_PACKET_BYTES) return refuse(ws, "bad-message");
+        const copy = Buffer.from(bytes);
+        room.e2eeAwareness.set(ws, copy);
+        room.broadcast(copy, ws);
+      } else {
+        return refuse(ws, "bad-message");
+      }
+      return;
+    }
+
+    const dec = decoding.createDecoder(bytes);
     const type = decoding.readVarUint(dec);
     if (type === MESSAGE_SYNC) {
-      if (room.bytes > config.maxDocument) return refuse(ws, "room-too-large");
+      const peek = decoding.createDecoder(bytes);
+      decoding.readVarUint(peek);
+      const syncType = decoding.readVarUint(peek);
+      if (syncType === syncProtocol.messageYjsSyncStep1) {
+        if (room.bytes > config.maxDocument) return refuse(ws, "room-too-large");
+      } else {
+        if (room.bytes + data.byteLength > config.maxDocument) return refuse(ws, "room-too-large");
+        if (totalBytes + data.byteLength > config.maxTotalBytes) return refuse(ws, "server-full");
+      }
       const enc = encoding.createEncoder();
       encoding.writeVarUint(enc, MESSAGE_SYNC);
       syncProtocol.readSyncMessage(dec, enc, room.doc, ws);
       if (encoding.length(enc) > 1) ws.send(encoding.toUint8Array(enc));
     } else if (type === MESSAGE_AWARENESS) {
-      awarenessProtocol.applyAwarenessUpdate(room.awareness, decoding.readVarUint8Array(dec), ws);
+      if (data.byteLength > config.maxAwareness) return refuse(ws, "bad-message");
+      const update = decoding.readVarUint8Array(dec);
+      if (awarenessExceedsLimit(update, room.conns.get(ws), config.maxAwarenessClients)) {
+        return refuse(ws, "bad-message");
+      }
+      awarenessProtocol.applyAwarenessUpdate(room.awareness, update, ws);
     }
   }
 
@@ -209,7 +438,29 @@ export function startRelay(options = {}) {
   });
   const wss = new WebSocketServer({ server: http, maxPayload: config.maxMessage });
 
-  wss.on("connection", (ws) => {
+  wss.on("connection", (ws, req) => {
+    const ip = req.socket?.remoteAddress || "unknown";
+    if (totalConnections >= config.maxConnections) {
+      refuse(ws, "server-full");
+      return;
+    }
+    const ipCount = connectionsByIp.get(ip) ?? 0;
+    if (ipCount >= config.maxConnectionsPerIp) {
+      refuse(ws, "too-many-connections");
+      return;
+    }
+    totalConnections++;
+    connectionsByIp.set(ip, ipCount + 1);
+    let released = false;
+    const releaseConn = () => {
+      if (released) return;
+      released = true;
+      totalConnections = Math.max(0, totalConnections - 1);
+      const cur = (connectionsByIp.get(ip) ?? 1) - 1;
+      if (cur <= 0) connectionsByIp.delete(ip);
+      else connectionsByIp.set(ip, cur);
+    };
+
     /** @type {Room | null} */
     let room = null;
     let tokens = config.rate * 10;
@@ -239,6 +490,7 @@ export function startRelay(options = {}) {
     });
     ws.on("close", () => {
       clearTimeout(hurry);
+      releaseConn();
       if (room) leave(ws, room);
     });
     ws.on("error", () => {});
@@ -254,12 +506,24 @@ export function startRelay(options = {}) {
       ws.isAlive = false;
       ws.ping();
     }
-    // The running size counts every update; measure the real document before refusing anyone.
-    for (const room of rooms.values()) if (room.bytes > config.maxDocument / 2) room.bytes = Y.encodeStateAsUpdate(room.doc).byteLength;
+    // Only re-measure plaintext rooms that crossed half maxDocument AND grew past the threshold since last measure.
+    for (const room of rooms.values()) {
+      if (!room.e2ee && room.bytes > config.maxDocument / 2 && room.bytesSinceMeasure >= measureThreshold) {
+        adjustBytes(room, Y.encodeStateAsUpdate(room.doc).byteLength);
+        room.bytesSinceMeasure = 0;
+      }
+    }
     const cutoff = Date.now() - config.idleMinutes * 60_000;
     for (const [id, room] of rooms) {
       if (room.conns.size === 0 && room.emptySince < cutoff) {
-        room.doc.destroy();
+        if (room.saveTimer) {
+          clearTimeout(room.saveTimer);
+          room.saveTimer = null;
+        }
+        room.destroyed = true;
+        adjustBytes(room, 0);
+        room.awareness?.destroy();
+        room.doc?.destroy();
         rooms.delete(id);
       }
     }
@@ -272,8 +536,20 @@ export function startRelay(options = {}) {
       const port = http.address().port;
       const close = () =>
         new Promise((done) => {
+          closing = true;
           clearInterval(sweep);
-          for (const room of rooms.values()) room.save();
+          for (const room of rooms.values()) {
+            if (room.saveTimer) {
+              clearTimeout(room.saveTimer);
+              room.saveTimer = null;
+            }
+            if (room.dirty || room.saving) room.saveSync();
+            room.destroyed = true;
+            room.awareness?.destroy();
+            room.doc?.destroy();
+          }
+          rooms.clear();
+          totalBytes = 0;
           for (const ws of wss.clients) ws.close(1001, "restarting");
           http.close(() => done());
           setTimeout(done, 1000).unref();

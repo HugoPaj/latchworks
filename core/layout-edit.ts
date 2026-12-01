@@ -21,11 +21,9 @@ import {
   type LayoutCell,
   type LayoutRect,
 } from "./layout.ts";
+import { manhattanize, decomposeRectilinear, type Pt } from "./layout-spatial.ts";
 
-export interface Pt {
-  x: number;
-  y: number;
-}
+export type { Pt };
 
 /** A thing the user can arrange: a drawn shape, or a device instance (with its matched partner). */
 export type LayoutItem = { kind: "shape"; id: string } | { kind: "instance"; id: string };
@@ -49,7 +47,7 @@ function withNet(r: LayoutRect, net: string | undefined): LayoutRect {
 }
 
 /** The layers a via stack can join, bottom to top. */
-export const VIA_LAYERS: LayerName[] = ["DIFF", "POLY", "MET1", "MET2", "MET3"];
+export const VIA_LAYERS: LayerName[] = ["DIFF", "POLY", "MET1", "MET2", "MET3", "MET4", "MET5", "TOPMETAL1", "TOPMETAL2"];
 
 // ---------- rectangles ----------
 
@@ -93,80 +91,7 @@ export function cutArray(layout: LayoutCell, layer: LayerName, b: Box): Box[] {
 
 // ---------- polygons ----------
 
-/** Makes a closed point list rectilinear: a diagonal step becomes an L (horizontal first). */
-export function manhattanize(points: Pt[]): Pt[] {
-  const out: Pt[] = [];
-  const push = (p: Pt) => {
-    const last = out[out.length - 1];
-    if (!last || last.x !== p.x || last.y !== p.y) out.push(p);
-  };
-  for (let i = 0; i < points.length; i++) {
-    const a = points[i], b = points[(i + 1) % points.length];
-    push(a);
-    if (a.x !== b.x && a.y !== b.y) push({ x: b.x, y: a.y });
-  }
-  // drop the closing duplicate and collinear middle points
-  while (out.length > 1 && out[0].x === out[out.length - 1].x && out[0].y === out[out.length - 1].y) out.pop();
-  const clean: Pt[] = [];
-  for (let i = 0; i < out.length; i++) {
-    const p = out[(i - 1 + out.length) % out.length], c = out[i], n = out[(i + 1) % out.length];
-    if ((p.x === c.x && c.x === n.x) || (p.y === c.y && c.y === n.y)) continue;
-    clean.push(c);
-  }
-  return clean;
-}
-
-/** Strips of a rectilinear polygon along one axis, merged across the other (even-odd fill). */
-function strips(pts: Pt[], horizontal: boolean): Box[] {
-  const P = horizontal ? pts : pts.map((p) => ({ x: p.y, y: p.x }));
-  const edges: { x: number; y1: number; y2: number }[] = [];
-  for (let i = 0; i < P.length; i++) {
-    const a = P[i], b = P[(i + 1) % P.length];
-    if (a.x === b.x && a.y !== b.y) edges.push({ x: a.x, y1: Math.min(a.y, b.y), y2: Math.max(a.y, b.y) });
-  }
-  const ys = [...new Set(P.map((p) => p.y))].sort((a, b) => a - b);
-  const done: Box[] = [];
-  let open = new Map<string, Box>();
-  for (let k = 0; k + 1 < ys.length; k++) {
-    const ya = ys[k], yb = ys[k + 1], ym = (ya + yb) / 2;
-    const xs = edges.filter((e) => e.y1 < ym && e.y2 > ym).map((e) => e.x).sort((a, b) => a - b);
-    const next = new Map<string, Box>();
-    for (let i = 0; i + 1 < xs.length; i += 2) {
-      if (xs[i + 1] <= xs[i]) continue;
-      const key = `${xs[i]},${xs[i + 1]}`;
-      const cur = open.get(key);
-      if (cur && cur.y2 === ya) {
-        cur.y2 = yb;
-        next.set(key, cur);
-        open.delete(key);
-      } else next.set(key, { x1: xs[i], x2: xs[i + 1], y1: ya, y2: yb });
-    }
-    done.push(...open.values());
-    open = next;
-  }
-  done.push(...open.values());
-  return horizontal ? done : done.map((b) => ({ x1: b.y1, y1: b.x1, x2: b.y2, y2: b.x2 }));
-}
-
-/**
- * The rectangles covering a rectilinear polygon: its maximal horizontal strips and its maximal
- * vertical strips (overlapping), so that every part of the polygon lies in a rectangle as wide
- * as the polygon is there, and the width check sees the polygon's real widths.
- */
-export function decomposeRectilinear(points: Pt[]): Box[] {
-  const pts = manhattanize(points);
-  if (pts.length < 4) return [];
-  const seen = new Set<string>();
-  const out: Box[] = [];
-  for (const b of [...strips(pts, true), ...strips(pts, false)]) {
-    const k = `${b.x1},${b.y1},${b.x2},${b.y2}`;
-    if (seen.has(k) || b.x2 <= b.x1 || b.y2 <= b.y1) continue;
-    seen.add(k);
-    out.push(b);
-  }
-  // a strip fully inside another adds nothing
-  return out.filter((b, i) => !out.some((o, j) => j !== i && o.x1 <= b.x1 && o.y1 <= b.y1 && o.x2 >= b.x2 && o.y2 >= b.y2 && (o.x2 - o.x1) * (o.y2 - o.y1) > (b.x2 - b.x1) * (b.y2 - b.y1)));
-}
+export { manhattanize, decomposeRectilinear };
 
 /** Draws a rectilinear polygon (corner points, snapped to the grid) on `layer`, stored as rectangles. */
 export function addPolygon(layout: LayoutCell, layer: LayerName, points: Pt[], opts: { net?: string } = {}): EditResult {
@@ -296,7 +221,7 @@ export function translateItems(layout: LayoutCell, items: LayoutItem[], dx: numb
     const pins = next.pins.map((p) => (on(p.layer, p) ? { ...p, x1: p.x1 + sdx, x2: p.x2 + sdx, y1: p.y1 + sdy, y2: p.y2 + sdy } : p));
     next = withUpdatedBounds(next, next.shapes.map((s) => (shapeIds.has(s.id) ? { ...s, x1: s.x1 + sdx, x2: s.x2 + sdx, y1: s.y1 + sdy, y2: s.y2 + sdy } : s)), { labels, pins });
   }
-  for (const it of items) if (it.kind === "instance") next = moveLayoutInstance(next, it.id, sdx, sdy, { gridUm: g / 1000 });
+  for (const it of items) if (it.kind === "instance") next = moveLayoutInstance(next, it.id, sdx, sdy, { gridUm: g / 1000, skip: shapeIds });
   return next;
 }
 

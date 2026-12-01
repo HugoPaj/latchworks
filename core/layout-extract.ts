@@ -1,0 +1,582 @@
+// Layout geometric extraction (nets, devices, cuts, flavor markers) and ratsnest/flightline computation.
+// Pure: PDK-agnostic.
+
+import type { DeviceKind, Pdk, PinRole } from "./pdk.ts";
+import {
+  CONDUCTORS,
+  CUT_LINKS,
+  METAL_STACK,
+  ROUTING,
+  type Box,
+  type LayerName,
+  type LayoutCell,
+  type LayoutDevice,
+  type LayoutEnv,
+  type LayoutMarker,
+  type LayoutRect,
+} from "./layout-types.ts";
+import {
+  SpatialIndex,
+  UnionFind,
+  bboxOf,
+  contains,
+  cx,
+  cy,
+  flattenLayout,
+  inside,
+  overlaps,
+  touches,
+} from "./layout-spatial.ts";
+
+export interface ExtractedNet {
+  name: string;
+  labels: string[];
+  shapes: string[];
+}
+
+export type TermRole = PinRole;
+
+export interface ExtractedDevice {
+  id: string;
+  kind: DeviceKind;
+  /** Micrometres. For MOS: total width; resistor/cap/diode: body size. */
+  w: number;
+  l: number;
+  fingers: number;
+  m: number;
+  terms: Partial<Record<TermRole, string>>;
+  bbox: Box;
+  /** Schematic device id(s) the shapes were generated for, when known. */
+  tag?: string;
+  /** PDK device id recorded on the layout instance (when present). */
+  device?: string;
+  /** Sorted device-flavor marker layer names (e.g. lvtn, hvtp, hvi, Dualgate, ThickGateOx) enclosing this device. */
+  flavors?: string[];
+}
+
+export interface Extraction {
+  nets: ExtractedNet[];
+  /** Shape id -> net name (conductors only; a split diffusion maps to its first piece). */
+  netOfShape: Map<string, string>;
+  devices: ExtractedDevice[];
+  shorts: { labels: string[]; net: string }[];
+  opens: { label: string; parts: string[] }[];
+  /** Conductor pieces with their nets, for parasitic extraction. */
+  pieces: { id: string; shape: string; layer: LayerName; box: Box; net: string; channel?: boolean }[];
+  cuts: { shape: string; layer: LayerName; box: Box; net: string }[];
+  substrate: string;
+}
+
+interface Piece extends Box {
+  idx: number;
+  shape: LayoutRect;
+  layer: LayerName;
+  channel?: boolean;
+}
+
+function pushMap<K, V>(map: Map<K, V[]>, key: K, val: V) {
+  const list = map.get(key);
+  if (list) list.push(val);
+  else map.set(key, [val]);
+}
+
+function sameTerms(a: ExtractedDevice, b: ExtractedDevice): boolean {
+  const unordered = (x: ExtractedDevice) => (x.kind === "resistor" ? [[x.terms.plus, x.terms.minus].sort().join(","), x.terms.substrate] : Object.entries(x.terms).sort().map(([k, v]) => `${k}=${v}`));
+  return JSON.stringify(unordered(a)) === JSON.stringify(unordered(b));
+}
+
+/** Extracts nets (by geometric connectivity through contacts and vias), devices, and flavor markers. */
+export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): Extraction {
+  layout = flattenLayout(layout);
+  // Dummy fill is floating metal with no net: it takes no part in connectivity.
+  if (layout.shapes.some((s) => s.role === "fill")) layout = { ...layout, shapes: layout.shapes.filter((s) => s.role !== "fill") };
+  // A foundry cell's keep-out is not geometry: the cell is a black box reached through its pins.
+  if (layout.shapes.some((s) => s.role === "keepout")) layout = { ...layout, shapes: layout.shapes.filter((s) => s.role !== "keepout") };
+  const pdk = envOrPdk ? ("pdk" in envOrPdk ? envOrPdk.pdk : envOrPdk) : undefined;
+  const shapes = layout.shapes;
+  const shapesByLayer = new Map<LayerName, LayoutRect[]>();
+  for (const s of shapes) pushMap(shapesByLayer, s.layer, s);
+  const of = (layer: LayerName) => shapesByLayer.get(layer) ?? [];
+
+  const polys = of("POLY");
+  const resIdx = new SpatialIndex(of("RES"));
+  const pimp = new SpatialIndex(of("PIMP"));
+  const devMarksIdx = new SpatialIndex([...of("DIODE"), ...of("BJT")]);
+  const uf = new UnionFind();
+  const pieces: Piece[] = [];
+  const pieceByShape = new Map<LayoutRect, Piece>();
+  const add = (shape: LayoutRect, b: Box, channel = false) => {
+    const p: Piece = { ...b, idx: uf.make(), shape, layer: shape.layer, ...(channel ? { channel } : {}) };
+    pieces.push(p);
+    if (!pieceByShape.has(shape)) pieceByShape.set(shape, p);
+    return p;
+  };
+
+  // Poly: resistor bodies (inside a RES marker) do not conduct.
+  const bodies: LayoutRect[] = [];
+  const conductPolys: Piece[] = [];
+  for (const p of polys) {
+    if (resIdx.query(p).some((r) => inside(p, r))) bodies.push(p);
+    else conductPolys.push(add(p, p));
+  }
+  const polyIndex = new SpatialIndex(conductPolys);
+
+  // Diffusion: split under gates (poly crossing the whole diffusion).
+  type Gate = Box & { polyPiece: Piece; poly: LayoutRect; left?: Piece; right?: Piece; p: boolean; vertical: boolean };
+  const gates: Gate[] = [];
+  for (const d of of("DIFF")) {
+    const vcuts: { a: number; b: number; polyPiece: Piece }[] = [];
+    const hcuts: { a: number; b: number; polyPiece: Piece }[] = [];
+    for (const p of polyIndex.query(d)) {
+      if (!overlaps(p, d)) continue;
+      if (p.y1 <= d.y1 && p.y2 >= d.y2) vcuts.push({ a: Math.max(p.x1, d.x1), b: Math.min(p.x2, d.x2), polyPiece: p });
+      else if (p.x1 <= d.x1 && p.x2 >= d.x2) hcuts.push({ a: Math.max(p.y1, d.y1), b: Math.min(p.y2, d.y2), polyPiece: p });
+    }
+    const vertical = vcuts.length >= hcuts.length;
+    const use = (vertical ? vcuts : hcuts).sort((a, b) => a.a - b.a);
+    if (!use.length) {
+      add(d, d);
+      continue;
+    }
+    const lo = vertical ? d.x1 : d.y1, hi = vertical ? d.x2 : d.y2;
+    const span = (a: number, b: number): Box => (vertical ? { x1: a, y1: d.y1, x2: b, y2: d.y2 } : { x1: d.x1, y1: a, x2: d.x2, y2: b });
+    const between: (Piece | undefined)[] = [];
+    let at = lo;
+    for (const c of use) {
+      between.push(c.a > at ? add(d, span(at, c.a), true) : undefined);
+      at = Math.max(at, c.b);
+    }
+    between.push(hi > at ? add(d, span(at, hi), true) : undefined);
+    use.forEach((c, k) => {
+      const gb = span(c.a, c.b);
+      gates.push({ ...gb, polyPiece: c.polyPiece, poly: c.polyPiece.shape, left: between[k], right: between[k + 1], p: pimp.query(gb).some((r) => contains(r, cx(gb), cy(gb))), vertical });
+    });
+  }
+  for (const layer of [...METAL_STACK, "NWELL"] as LayerName[]) for (const s of of(layer)) add(s, s);
+
+  // Same-layer connectivity (indexed per layer).
+  const piecesByLayer = new Map<LayerName, Piece[]>();
+  for (const p of pieces) pushMap(piecesByLayer, p.layer, p);
+  const byLayer = new Map<LayerName, SpatialIndex<Piece>>();
+  for (const layer of CONDUCTORS) byLayer.set(layer, new SpatialIndex(piecesByLayer.get(layer) ?? []));
+  for (const p of pieces) {
+    const ix = byLayer.get(p.layer)!;
+    if (p.layer === "DIFF") {
+      for (const q of ix.query(p)) if (q !== p && touches(p, q) && !(q.shape === p.shape && q.channel && p.channel)) uf.union(p.idx, q.idx);
+    } else for (const q of ix.query(p)) if (q !== p && touches(p, q)) uf.union(p.idx, q.idx);
+  }
+
+  // Cuts across the entire metal stack + contacts.
+  const cutList: { shape: LayoutRect; layer: LayerName; piece?: Piece }[] = [];
+  // A cut inside a MIM capacitor's top plate lands on the plate, not on the bottom plate below
+  // it: it joins only the metal above (the top plate's net), never the two plates.
+  const mimIdx = new SpatialIndex(of("MIM"));
+  for (const [cut, layers] of CUT_LINKS) {
+    for (const c of of(cut)) {
+      const hit: Piece[] = [];
+      const onPlate = mimIdx.query(c).some((m) => inside(c, m));
+      for (const l of onPlate ? layers.slice(1) : layers) for (const q of byLayer.get(l)!.query(c)) if (overlaps(q, c)) hit.push(q);
+      for (let i = 1; i < hit.length; i++) uf.union(hit[0].idx, hit[i].idx);
+      cutList.push({ shape: c, layer: cut, piece: hit[0] });
+    }
+  }
+
+  const isP = (b: Box) => pimp.query(b).some((r) => contains(r, cx(b), cy(b)));
+  const nwellIdx = byLayer.get("NWELL")!;
+  const wellOf = (b: Box) => nwellIdx.query(b).find((p) => contains(p, cx(b), cy(b)));
+  const inDevMark = (b: Box) => devMarksIdx.query(b).some((m) => contains(m, cx(b), cy(b)));
+
+  // Well taps and the substrate.
+  const substrate = uf.make();
+  let hasSubTap = false;
+  for (const p of pieces) {
+    if (p.layer !== "DIFF" || inDevMark(p)) continue;
+    const w = wellOf(p);
+    const pType = isP(p);
+    if (w && !pType && !p.channel) uf.union(w.idx, p.idx);
+    if (!w && pType && !p.channel) {
+      uf.union(substrate, p.idx);
+      hasSubTap = true;
+    }
+  }
+
+  // A foundry cell's terminal that is the substrate itself (a vertical PNP's collector).
+  for (const op of layout.opaque ?? [])
+    for (const name of op.foundry.substratePins ?? []) {
+      const p = op.pins.find((q) => q.name === name);
+      const hit = p && byLayer.get(p.layer)?.query(p.box).find((q) => contains(q, cx(p.box), cy(p.box)));
+      if (hit) {
+        uf.union(substrate, hit.idx);
+        hasSubTap = true;
+      }
+    }
+
+  // A foundry cell's pins of one name are one terminal, joined inside the cell (an I/O pad's
+  // bond pad and its core-side pin, a supply rail brought out on both sides).
+  for (const op of layout.opaque ?? []) {
+    const first = new Map<string, number>();
+    for (const p of op.pins) {
+      const hit = byLayer.get(p.layer)?.query(p.box).find((q) => contains(q, cx(p.box), cy(p.box)));
+      if (!hit) continue;
+      const k = first.get(p.name);
+      if (k === undefined) first.set(p.name, hit.idx);
+      else uf.union(k, hit.idx);
+    }
+  }
+
+  // Labels & pins.
+  const labelsAt = new Map<number, Set<string>>();
+  const addLabelAt = (root: number, text: string) => {
+    let set = labelsAt.get(root);
+    if (!set) {
+      set = new Set();
+      labelsAt.set(root, set);
+    }
+    set.add(text);
+  };
+  for (const lab of layout.labels) {
+    const hit = byLayer.get(lab.layer)?.query({ x1: lab.x, y1: lab.y, x2: lab.x, y2: lab.y }).find((p) => contains(p, lab.x, lab.y));
+    if (!hit) continue;
+    addLabelAt(uf.find(hit.idx), lab.text);
+  }
+  for (const pin of layout.pins) {
+    const hit = byLayer.get(pin.layer)?.query(pin).find((p) => contains(p, cx(pin), cy(pin)));
+    if (!hit) continue;
+    addLabelAt(uf.find(hit.idx), pin.net);
+  }
+
+  // Name nets.
+  const members = new Map<number, Piece[]>();
+  for (const p of pieces) pushMap(members, uf.find(p.idx), p);
+  const subRoot = uf.find(substrate);
+  if (!members.has(subRoot)) members.set(subRoot, []);
+  const nameOf = new Map<number, string>();
+  const shorts: Extraction["shorts"] = [];
+  const labelRoots = new Map<string, number[]>();
+  for (const [r, set] of labelsAt) for (const l of set) pushMap(labelRoots, l, r);
+  const opens: Extraction["opens"] = [];
+  for (const [label, roots] of labelRoots) {
+    if (roots.length < 2) continue;
+    roots.sort((a, b) => (members.get(b)?.length ?? 0) - (members.get(a)?.length ?? 0));
+    const parts = roots.map((_, i) => (i === 0 ? label : `${label}#${i + 1}`));
+    opens.push({ label, parts });
+  }
+  let auto = 0;
+  for (const r of members.keys()) {
+    const set = [...(labelsAt.get(r) ?? [])].sort();
+    if (set.length) {
+      const primary = set[0];
+      const roots = labelRoots.get(primary)!;
+      const k = roots.indexOf(r);
+      const name = k <= 0 ? primary : `${primary}#${k + 1}`;
+      nameOf.set(r, name);
+      if (set.length > 1) shorts.push({ labels: set, net: name });
+    } else if (r === subRoot) nameOf.set(r, hasSubTap ? `net${++auto}` : "SUBSTRATE");
+    else nameOf.set(r, `net${++auto}`);
+  }
+  const netOf = (p?: Piece) => (p ? nameOf.get(uf.find(p.idx))! : "?");
+  const subName = nameOf.get(subRoot)!;
+
+  // Device flavor markers (from layout.markers + pdk.layout.devices annotations on layout.devices).
+  const markerIdx = layout.markers?.length ? new SpatialIndex<LayoutMarker>(layout.markers) : null;
+  const devById = new Map<string, LayoutDevice>(layout.devices.map((d) => [d.id, d]));
+  const flavorsOfGate = (gb: Box, devId?: string): { device?: string; flavors: string[] } => {
+    const ld = devId ? devById.get(devId) : undefined;
+    const set = new Set<string>();
+    if (markerIdx) {
+      for (const m of markerIdx.query(gb)) if (contains(m, cx(gb), cy(gb))) set.add(m.name);
+    }
+    if (!set.size && ld && pdk?.layout?.devices?.[ld.device]?.layers) {
+      for (const dl of pdk.layout.devices[ld.device].layers!) set.add(dl.name);
+    }
+    return { ...(ld ? { device: ld.device } : {}), flavors: [...set].sort() };
+  };
+
+  // Devices.
+  const devices: ExtractedDevice[] = [];
+  type Fing = { kind: "nmos" | "pmos"; g: string; s: string; d: string; b: string; W: number; L: number; box: Box; tag?: string; device?: string; flavors: string[] };
+  const fings: Fing[] = [];
+  for (const gt of gates) {
+    const vertical = gt.vertical;
+    const W = vertical ? gt.y2 - gt.y1 : gt.x2 - gt.x1;
+    const L = vertical ? gt.x2 - gt.x1 : gt.y2 - gt.y1;
+    const well = wellOf(gt);
+    const [s, d] = [netOf(gt.left), netOf(gt.right)];
+    const { device, flavors } = flavorsOfGate(gt, gt.poly.device);
+    fings.push({
+      kind: gt.p ? "pmos" : "nmos",
+      g: netOf(gt.polyPiece),
+      s,
+      d,
+      b: gt.p ? (well ? netOf(well) : "?") : subName,
+      W,
+      L,
+      box: gt,
+      ...(gt.poly.device ? { tag: gt.poly.device } : {}),
+      ...(device ? { device } : {}),
+      flavors,
+    });
+  }
+  const groups = new Map<string, Fing[]>();
+  for (const f of fings) {
+    const sd = [f.s, f.d].sort();
+    const key = `${f.kind}|${f.g}|${sd.join(",")}|${f.b}|${f.L}|${f.tag ?? ""}|${f.device ?? ""}|${f.flavors.join(",")}`;
+    pushMap(groups, key, f);
+  }
+  let mi = 0;
+  for (const fs of groups.values()) {
+    const f = fs[0];
+    devices.push({
+      id: f.tag ?? `M${++mi}`,
+      kind: f.kind,
+      w: fs.reduce((a, x) => a + x.W, 0) / 1000,
+      l: f.L / 1000,
+      fingers: fs.length,
+      m: 1,
+      terms: { gate: f.g, source: f.s, drain: f.d, bulk: f.b },
+      bbox: bboxOf(fs.map((x) => x.box)),
+      ...(f.tag ? { tag: f.tag } : {}),
+      ...(f.device ? { device: f.device } : {}),
+      ...(f.flavors.length ? { flavors: f.flavors } : {}),
+    });
+  }
+
+  // Resistors
+  const polyPieceIdx = byLayer.get("POLY")!;
+  let ri = 0;
+  for (const b of bodies) {
+    const horiz = b.x2 - b.x1 >= b.y2 - b.y1;
+    const ends: Box[] = horiz
+      ? [{ x1: b.x1 - 1, y1: b.y1, x2: b.x1, y2: b.y2 }, { x1: b.x2, y1: b.y1, x2: b.x2 + 1, y2: b.y2 }]
+      : [{ x1: b.x1, y1: b.y1 - 1, x2: b.x2, y2: b.y1 }, { x1: b.x1, y1: b.y2, x2: b.x2, y2: b.y2 + 1 }];
+    const [pa, pb] = ends.map((e) => polyPieceIdx.query(e).find((p) => touches(p, e) && overlaps(p, e)));
+    const ld = b.device ? devById.get(b.device) : undefined;
+    devices.push({
+      id: b.device ?? `R${++ri}`,
+      kind: "resistor",
+      w: (horiz ? b.y2 - b.y1 : b.x2 - b.x1) / 1000,
+      l: (horiz ? b.x2 - b.x1 : b.y2 - b.y1) / 1000,
+      fingers: 1,
+      m: 1,
+      terms: { plus: netOf(pa), minus: netOf(pb), substrate: subName },
+      bbox: b,
+      ...(b.device ? { tag: b.device } : {}),
+      ...(ld ? { device: ld.device } : {}),
+    });
+  }
+
+  // MIM capacitors
+  let ci = 0;
+  for (const m of of("MIM")) {
+    // The plates are the two highest metals over the MIM layer: the upper one reaches the top
+    // plate through its cuts, the lower one is the bottom plate.
+    const stack = (["TOPMETAL2", "TOPMETAL1", "MET5", "MET4", "MET3", "MET2"] as LayerName[]).map((l) => byLayer.get(l)!.query(m).find((p) => overlaps(p, m))).filter((p): p is Piece => !!p);
+    const [top, bot] = stack;
+    const ld = m.device ? devById.get(m.device) : undefined;
+    devices.push({
+      id: m.device ?? `C${++ci}`,
+      kind: "capacitor",
+      w: (m.x2 - m.x1) / 1000,
+      l: (m.y2 - m.y1) / 1000,
+      fingers: 1,
+      m: 1,
+      terms: { plus: netOf(top), minus: netOf(bot), substrate: subName },
+      bbox: m,
+      ...(m.device ? { tag: m.device } : {}),
+      ...(ld ? { device: ld.device } : {}),
+    });
+  }
+
+  // Diodes and bipolars
+  const diffIdx = byLayer.get("DIFF")!;
+  let di = 0, qi = 0;
+  for (const mk of of("DIODE")) {
+    const ds = diffIdx.query(mk).filter((p) => inside(p, mk));
+    const tie = ds.find((p) => p.shape.role === "tap");
+    const an = ds.find((p) => isP(p) && p !== tie), ca = ds.find((p) => !isP(p) && p !== tie);
+    const junction = an ?? ca;
+    const anode = an ? netOf(an) : ca && !wellOf(ca) ? subName : "?";
+    const cathode = ca ? netOf(ca) : an && wellOf(an) ? netOf(wellOf(an)) : "?";
+    const ld = mk.device ? devById.get(mk.device) : undefined;
+    devices.push({
+      id: mk.device ?? `D${++di}`,
+      kind: "diode",
+      w: junction ? (junction.x2 - junction.x1) / 1000 : 0,
+      l: junction ? (junction.y2 - junction.y1) / 1000 : 0,
+      fingers: 1,
+      m: 1,
+      terms: { anode, cathode, ...(tie ? { substrate: netOf(tie) } : {}) },
+      bbox: mk,
+      ...(mk.device ? { tag: mk.device } : {}),
+      ...(ld ? { device: ld.device } : {}),
+    });
+  }
+  for (const mk of of("BJT")) {
+    const ds = diffIdx.query(mk).filter((p) => inside(p, mk)).sort((a, b) => a.x1 - b.x1);
+    const [e, b, c] = ds;
+    const kind: DeviceKind = e && !isP(e) ? "npn" : "pnp";
+    const ld = mk.device ? devById.get(mk.device) : undefined;
+    devices.push({
+      id: mk.device ?? `Q${++qi}`,
+      kind,
+      w: e ? (e.x2 - e.x1) / 1000 : 0,
+      l: e ? (e.y2 - e.y1) / 1000 : 0,
+      fingers: 1,
+      m: 1,
+      terms: { emitter: netOf(e), base: netOf(b), collector: netOf(c), substrate: subName },
+      bbox: mk,
+      ...(mk.device ? { tag: mk.device } : {}),
+      ...(ld ? { device: ld.device } : {}),
+    });
+  }
+
+  // Fixed foundry cells: one device of the declared model each, its terminals on the nets that
+  // reach its pins (a terminal without a pin, such as the substrate, is the substrate).
+  for (const op of layout.opaque ?? []) {
+    const f = op.foundry;
+    if (!f.device || !f.kind) continue;
+    const terms: Partial<Record<TermRole, string>> = {};
+    for (const [pin, role] of Object.entries(f.roles ?? {})) {
+      const p = op.pins.find((q) => q.name === pin);
+      if (!p) {
+        terms[role] = role === "substrate" || role === "bulk" ? subName : "?";
+        continue;
+      }
+      const hit = byLayer.get(p.layer)?.query(p.box).find((q) => contains(q, cx(p.box), cy(p.box)));
+      terms[role] = hit ? netOf(hit) : "?";
+    }
+    devices.push({ id: op.tag, kind: f.kind, w: 0, l: 0, fingers: 1, m: 1, terms, bbox: op.bbox, tag: op.tag, device: f.device });
+  }
+
+  // Parallel passives / diodes / bipolars of one instance become a multiplier.
+  const merged: ExtractedDevice[] = [];
+  for (const d of devices) {
+    if (d.kind === "nmos" || d.kind === "pmos") {
+      merged.push(d);
+      continue;
+    }
+    const twin = merged.find((o) => o.kind === d.kind && o.tag === d.tag && Math.abs(o.w - d.w) < 1e-6 && Math.abs(o.l - d.l) < 1e-6 && sameTerms(o, d));
+    if (twin) {
+      twin.m += 1;
+      twin.bbox = bboxOf([twin.bbox, d.bbox]);
+    } else merged.push(d);
+  }
+
+  const netOfShape = new Map<string, string>();
+  for (const p of pieces) if (!netOfShape.has(p.shape.id)) netOfShape.set(p.shape.id, netOf(p));
+  const nets: ExtractedNet[] = [...members.entries()].map(([r, ps]) => ({ name: nameOf.get(r)!, labels: [...(labelsAt.get(r) ?? [])], shapes: [...new Set(ps.map((p) => p.shape.id))] }));
+  return {
+    nets,
+    netOfShape,
+    devices: merged,
+    shorts,
+    opens,
+    pieces: pieces.map((p) => ({ id: `p${p.idx}`, shape: p.shape.id, layer: p.layer, box: { x1: p.x1, y1: p.y1, x2: p.x2, y2: p.y2 }, net: netOf(p), ...(p.channel ? { channel: true } : {}) })),
+    cuts: cutList.map((c) => ({ shape: c.shape.id, layer: c.layer, box: c.shape, net: netOf(c.piece) })),
+    substrate: subName,
+  };
+}
+
+// ---------- flightlines & ratsnest ----------
+
+export interface Flightline {
+  net: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+export interface RatsnestLine {
+  net: string;
+  from: { x: number; y: number };
+  to: { x: number; y: number };
+}
+
+type PieceEntry = Extraction["pieces"][number] & Box;
+
+function buildNetMst(
+  layout: LayoutCell,
+  extraction: Extraction,
+  includePinsAndShapes: boolean,
+): { net: string; ax: number; ay: number; bx: number; by: number }[] {
+  layout = flattenLayout(layout);
+  const routingSet = new Set<LayerName>(ROUTING);
+  const idxByLayer = new Map<LayerName, SpatialIndex<PieceEntry>>();
+  const piecesByLayer = new Map<LayerName, PieceEntry[]>();
+  for (const p of extraction.pieces) pushMap(piecesByLayer, p.layer, { ...p, ...p.box });
+  for (const [l, list] of piecesByLayer) idxByLayer.set(l, new SpatialIndex(list));
+
+  const pieceAt = (layer: LayerName, x: number, y: number) => {
+    const ix = idxByLayer.get(layer);
+    if (!ix) return undefined;
+    return (
+      ix.query({ x1: x, y1: y, x2: x, y2: y }).find((p) => contains(p.box, x, y)) ??
+      ix.query({ x1: x, y1: y - 1, x2: x, y2: y - 1 }).find((p) => contains(p.box, x, y - 1))
+    );
+  };
+
+  const byNet = new Map<string, { x: number; y: number; part: string }[]>();
+  const addAnchor = (net: string, x: number, y: number, part: string) => {
+    if (!net) return;
+    pushMap(byNet, net, { x, y, part });
+  };
+
+  for (const t of layout.terminals) {
+    const part = pieceAt(t.layer, t.x, t.y)?.net ?? (includePinsAndShapes ? `term:${t.device}.${t.pin}` : `${t.device}.${t.pin}`);
+    addAnchor(t.net, t.x, t.y, part);
+  }
+  if (includePinsAndShapes) {
+    for (const pin of layout.pins) {
+      const px = cx(pin), py = cy(pin);
+      const part = pieceAt(pin.layer, px, py)?.net ?? `pin:${pin.name}:${px},${py}`;
+      addAnchor(pin.net, px, py, part);
+    }
+    const terminalNets = new Set(layout.terminals.map((t) => t.net));
+    for (const s of layout.shapes) {
+      if (!s.net || !routingSet.has(s.layer) || terminalNets.has(s.net)) continue;
+      const part = extraction.netOfShape.get(s.id) ?? `shape:${s.id}`;
+      addAnchor(s.net, cx(s), cy(s), part);
+    }
+  }
+
+  const out: { net: string; ax: number; ay: number; bx: number; by: number }[] = [];
+  for (const [net, pts] of byNet) {
+    const parts = new Map<string, { x: number; y: number }[]>();
+    for (const p of pts) pushMap(parts, p.part, { x: p.x, y: p.y });
+    if (parts.size < 2) continue;
+    const groups = [...parts.values()];
+    const inTree = new Set([0]);
+    while (inTree.size < groups.length) {
+      let best: { d: number; a: { x: number; y: number }; b: { x: number; y: number }; k: number } | null = null;
+      for (const i of inTree) {
+        for (let k = 0; k < groups.length; k++) {
+          if (inTree.has(k)) continue;
+          for (const a of groups[i]) {
+            for (const b of groups[k]) {
+              const d = Math.hypot(a.x - b.x, a.y - b.y);
+              if (!best || d < best.d) best = { d, a, b, k };
+            }
+          }
+        }
+      }
+      if (!best) break;
+      inTree.add(best.k);
+      out.push({ net, ax: best.a.x, ay: best.a.y, bx: best.b.x, by: best.b.y });
+    }
+  }
+  return out;
+}
+
+/** Ratsnest: for every net, a minimum spanning tree between its physically separate parts. */
+export function computeFlightlines(layout: LayoutCell, extraction: Extraction = extractLayout(layout)): Flightline[] {
+  return buildNetMst(layout, extraction, false).map(({ net, ax, ay, bx, by }) => ({ net, x1: ax, y1: ay, x2: bx, y2: by }));
+}
+
+/**
+ * Unrouted ratsnest flylines across terminals, pins and metal shapes.
+ * Uses extracted geometric connected components and a minimum spanning tree per net.
+ */
+export function computeRatsnest(layout: LayoutCell, extraction: Extraction = extractLayout(layout)): RatsnestLine[] {
+  return buildNetMst(layout, extraction, true).map(({ net, ax, ay, bx, by }) => ({ net, from: { x: ax, y: ay }, to: { x: bx, y: by } }));
+}

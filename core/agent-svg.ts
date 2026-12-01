@@ -5,12 +5,21 @@
 import { LAYERS, type Box as LBox, type DrcViolation, type LayerName, type LayoutCell, type RatsnestLine } from "./layout.ts";
 import type { AnalogLintReport } from "./analog-lint.ts";
 import type { OpValues } from "./oppoint.ts";
-import { connectivity } from "../app/src/model/connectivity.ts";
-import { localPins, partBox, partPins, supplyNetName, type Env } from "../app/src/model/symbols.ts";
-import type { Cell, Part } from "../app/src/model/types.ts";
+import { connectivity } from "./model/connectivity.ts";
+import { localPins, partBox, partPins, supplyNetName, type Env } from "./model/symbols.ts";
+import type { Cell, Part } from "./model/types.ts";
 
 const esc = (s: string) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const r1 = (n: number) => Math.round(n * 10) / 10;
+
+function safePartBox(part: Part, env: Env, fallback: { x1: number; y1: number; x2: number; y2: number }) {
+  try {
+    return partBox(part, env);
+  } catch {
+    // Unknown or incomplete symbols (e.g. missing child block) fall back to a nominal outline.
+    return fallback;
+  }
+}
 
 function eng(v: number, unit = ""): string {
   if (!Number.isFinite(v)) return String(v);
@@ -110,11 +119,7 @@ function symbolBody(part: Part, env: Env, ink: string): string {
       return `${L(-6, -6, 6, 6)}${L(-6, 6, 6, -6)}`;
     default: {
       // Boxes for blocks, Verilog, controlled sources, switches, lines...
-      let b = { x1: -30, y1: -20, x2: 30, y2: 20 };
-      try {
-        const world = partBox({ ...part, x: 0, y: 0, rot: 0, flip: false }, env);
-        b = world;
-      } catch {}
+      const b = safePartBox({ ...part, x: 0, y: 0, rot: 0, flip: false }, env, { x1: -30, y1: -20, x2: 30, y2: 20 });
       const pins = localPins(part, env);
       const inset = (x: number, lo: number, hi: number) => Math.max(lo + 10, Math.min(hi - 10, x));
       const bx1 = pins.some((p) => p.x <= b.x1) ? b.x1 + 20 : b.x1;
@@ -177,11 +182,7 @@ export function renderSchematicSvg(cell: Cell, env: Env, opts: SchematicSvgOptio
     y2 = Math.max(y2, b.y2);
   };
   for (const p of cell.parts) {
-    try {
-      grow(partBox(p, env));
-    } catch {
-      grow({ x1: p.x - 20, y1: p.y - 20, x2: p.x + 20, y2: p.y + 20 });
-    }
+    grow(safePartBox(p, env, { x1: p.x - 20, y1: p.y - 20, x2: p.x + 20, y2: p.y + 20 }));
   }
   for (const w of cell.wires) grow({ x1: Math.min(w.x1, w.x2), y1: Math.min(w.y1, w.y2), x2: Math.max(w.x1, w.x2), y2: Math.max(w.y1, w.y2) });
   if (!Number.isFinite(x1)) {
@@ -239,10 +240,7 @@ export function renderSchematicSvg(cell: Cell, env: Env, opts: SchematicSvgOptio
     const ink = hot ? T.accent : part.kind === "label" ? T.label : T.ink;
     const tf = `translate(${part.x},${part.y}) rotate(${part.rot * 90})${part.flip ? " scale(-1,1)" : ""}`;
     out.push(`<g transform="${tf}" stroke="${ink}" stroke-width="${hot ? 2.6 : 1.6}" fill="none" stroke-linecap="round" stroke-linejoin="round">${symbolBody(part, env, ink)}</g>`);
-    let box = { x1: part.x - 20, y1: part.y - 20, x2: part.x + 20, y2: part.y + 20 };
-    try {
-      box = partBox(part, env);
-    } catch {}
+    const box = safePartBox(part, env, { x1: part.x - 20, y1: part.y - 20, x2: part.x + 20, y2: part.y + 20 });
     // Texts stay upright, beside the symbol.
     if (part.kind === "label") {
       out.push(`<text x="${part.x + 3}" y="${part.y - 6}" font-size="11" fill="${ink}" font-weight="600">${esc(name)}</text>`);
@@ -520,7 +518,12 @@ export function renderLayoutSvg(layout: LayoutCell, opts: LayoutSvgOptions = {})
   const byLayer = new Map<LayerName, typeof layout.shapes>();
   for (const s of layout.shapes) {
     if (hide.has(s.layer)) continue;
-    byLayer.set(s.layer, [...(byLayer.get(s.layer) ?? []), s]);
+    let list = byLayer.get(s.layer);
+    if (!list) {
+      list = [];
+      byLayer.set(s.layer, list);
+    }
+    list.push(s);
   }
   const layers = [...byLayer.keys()].sort((a, b) => (order.get(a) ?? 99) - (order.get(b) ?? 99));
   for (const name of layers) {

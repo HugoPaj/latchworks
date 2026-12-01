@@ -6,7 +6,7 @@ import { dbv, hbAmplitude, hbConversionGain, hbStems, hbThd } from "../../../cor
 import { returnLossDb, twoPortMetrics } from "../../../core/rf.ts";
 import { computeFft, evalWaveExpr, sliceEye, waveExprDeps, type FftResult, type WindowKind } from "../../../core/wavemath.ts";
 import { isUserVariable, traceVariable, variableLabel, variableUnit, type ResultSet } from "../model/results.ts";
-import { eng } from "./format.ts";
+import { eng } from "../../../core/format.ts";
 
 export interface Curve {
   key: string;

@@ -1,0 +1,511 @@
+// Canvas drawing of a layout (LayoutCanvas.tsx): the grid, the shapes layer by layer with
+// cross-probe highlights, device and placed-cell outlines, labels, ratsnest flylines, DRC and
+// foundry-deck markers, and the previews of a route, ruler, area, stretch, polygon or rectangle
+// being drawn. No React: the canvas calls `drawLayout` on every frame it needs.
+
+import { LAYER, LAYERS, measureRuler, refBounds, type Box, type DrcViolation, type LayerName, type LayoutCell } from "../../../core/layout.ts";
+import type { SignoffFinding } from "../../../core/signoff.ts";
+import { isDeviceHighlighted, isNetHighlighted, type CrossProbeState } from "../model/crossprobe.ts";
+import type { layoutExtraction, LayoutPt, LayoutState, LayoutTool } from "../model/layout-store.ts";
+import { fmtUmVal, manhattanPts, toScreen, toWorld, type ActiveRoute, type DragState, type View } from "./layout-view.ts";
+
+/** The theme colours the layout is drawn in. */
+export interface LayoutPalette {
+  sheet: string;
+  grid: string;
+  select: string;
+  accent: string;
+  ink: string;
+  panel: string;
+  error: string;
+}
+
+/** Everything one frame of the layout canvas shows. */
+export interface LayoutFrame {
+  size: { w: number; h: number };
+  palette: LayoutPalette;
+  theme: "light" | "dark";
+  layout: LayoutCell | null;
+  view: View | null;
+  readOnly: boolean | undefined;
+  cp: CrossProbeState;
+  highlightedNet: string | null;
+  highlightedDevice: string | null;
+  selected: string[];
+  selectedInstance: string | null;
+  selectedRef: string | null;
+  drag: DragState | null;
+  cursor: { x: number; y: number } | null;
+  visible: Record<LayerName, boolean>;
+  shapesByLayer: Map<LayerName, LayoutCell["shapes"]>;
+  netOfShape: Map<string, string>;
+  ratsnest: ReturnType<typeof layoutExtraction>["ratsnest"];
+  foundry: SignoffFinding[];
+  drc: DrcViolation[];
+  hoverViolation: string | null;
+  activeRoute: ActiveRoute | null;
+  rulers: LayoutState["rulers"];
+  draft: LayoutPt[];
+  tool: LayoutTool;
+  activeLayer: LayerName;
+  pathScale: number;
+  snapW: (v: number) => number;
+}
+
+/** Draws one frame of the layout onto `c`. */
+export function drawLayout(c: HTMLCanvasElement, frame: LayoutFrame) {
+  const { size, palette, theme, layout, view, readOnly, cp, highlightedNet, highlightedDevice, selected, selectedInstance, selectedRef, drag, cursor, visible, shapesByLayer, netOfShape, ratsnest, foundry, drc, hoverViolation, activeRoute, rulers, draft, tool, activeLayer, pathScale, snapW } = frame;
+  const dpr = window.devicePixelRatio || 1;
+  const targetW = Math.round(size.w * dpr);
+  const targetH = Math.round(size.h * dpr);
+  if (c.width !== targetW || c.height !== targetH) {
+    c.width = targetW;
+    c.height = targetH;
+  }
+  const g = c.getContext("2d");
+  if (!g) return;
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.fillStyle = palette.sheet;
+  g.fillRect(0, 0, size.w, size.h);
+  if (!layout || !view) return;
+
+  // Grid: 10 nm, coarsened so lines stay at least 8 px apart
+  let step = 10;
+  for (let k = 0; step * view.scale < 8 && k < 40; k++) step = [10, 20, 50][(k + 1) % 3] * 10 ** Math.floor((k + 1) / 3);
+  const tl = toWorld(view, 0, 0), br = toWorld(view, size.w, size.h);
+  g.strokeStyle = palette.grid;
+  g.globalAlpha = 0.5;
+  g.lineWidth = 1;
+  g.beginPath();
+  for (let x = Math.floor(tl.x / step) * step; x <= br.x; x += step) {
+    const sx = Math.round(toScreen(view, x, 0).x) + 0.5;
+    g.moveTo(sx, 0);
+    g.lineTo(sx, size.h);
+  }
+  for (let y = Math.floor(br.y / step) * step; y <= tl.y; y += step) {
+    const sy = Math.round(toScreen(view, 0, y).y) + 0.5;
+    g.moveTo(0, sy);
+    g.lineTo(size.w, sy);
+  }
+  g.stroke();
+  g.globalAlpha = 1;
+
+  const anyCpHighlight = !readOnly && (cp.highlightedDevices.size > 0 || cp.highlightedNets.size > 0 || !!highlightedNet || !!highlightedDevice);
+  const isLitNet = (net: string | undefined) => {
+    if (readOnly || !net) return false;
+    return isNetHighlighted(cp, net) || (!!highlightedNet && highlightedNet.toLowerCase() === net.toLowerCase());
+  };
+  const isLitDev = (dev: string | undefined) => {
+    if (readOnly || !dev) return false;
+    return isDeviceHighlighted(cp, dev) || (!!highlightedDevice && highlightedDevice.toLowerCase() === dev.toLowerCase());
+  };
+
+  const sel = new Set(readOnly ? [] : selected);
+  const moving = drag?.kind === "move" && drag.moved ? drag : null;
+  const movingDev = moving ? layout.devices.find((d) => d.id === moving.instId) : null;
+  const movingIds = new Set<string>(movingDev ? [movingDev.id, ...(movingDev.matchedWith ? [movingDev.matchedWith] : [])] : []);
+  const isMovingShape = (s: LayoutCell["shapes"][number]) => {
+    if (!movingDev || s.layer === "BOUNDARY") return false;
+    if (s.device && movingIds.has(s.device)) return true;
+    if (!s.device && s.role !== "route" && s.role !== "user" && s.role !== "cell") {
+      return s.x1 >= movingDev.bbox.x1 && s.x2 <= movingDev.bbox.x2 && s.y1 >= movingDev.bbox.y1 && s.y2 <= movingDev.bbox.y2;
+    }
+    return false;
+  };
+
+  const inView = (b: Box) => b.x2 >= tl.x && b.x1 <= br.x && b.y2 >= br.y && b.y1 <= tl.y;
+  const haloColor = theme === "dark" ? "#38bdf8" : "#2563eb";
+  const litShapes: { a: { x: number; y: number }; w: number; h: number }[] = [];
+
+  const movingRef = drag?.kind === "moveRef" && drag.moved ? drag : null;
+  const ofMovingRef = (s: { id: string }) => !!movingRef && s.id.startsWith(`${movingRef.ref}/`);
+  for (const def of LAYERS) {
+    if (!visible[def.name]) continue;
+    const layerShapes = shapesByLayer.get(def.name);
+    if (!layerShapes?.length) continue;
+    const marker = def.kind === "marker" || def.kind === "implant" || def.kind === "well";
+    for (const s of layerShapes) {
+      const ghost = isMovingShape(s) || ofMovingRef(s);
+      if (!ghost && !inView(s)) continue;
+      const ox = ghost && moving ? moving.dx : ghost && movingRef ? movingRef.dx : 0;
+      const oy = ghost && moving ? moving.dy : ghost && movingRef ? movingRef.dy : 0;
+      const a = toScreen(view, s.x1 + ox, s.y2 + oy);
+      const w = (s.x2 - s.x1) * view.scale, h = (s.y2 - s.y1) * view.scale;
+      const net = netOfShape.get(s.id) ?? s.net;
+      const lit = isLitNet(net) || isLitDev(s.device);
+      g.globalAlpha = ghost ? 0.65 : marker ? 0.12 : def.kind === "cut" ? 0.85 : lit ? 0.82 : anyCpHighlight ? 0.2 : 0.44;
+      g.fillStyle = def.color;
+      g.fillRect(a.x, a.y, w, h);
+      g.globalAlpha = marker ? 0.5 : 0.95;
+      g.strokeStyle = def.color;
+      g.lineWidth = lit ? 2.2 : 1;
+      if (marker) g.setLineDash([4, 3]);
+      g.strokeRect(a.x + 0.5, a.y + 0.5, Math.max(0, w - 1), Math.max(0, h - 1));
+      if (marker) g.setLineDash([]);
+      if (lit && !marker && def.kind !== "cut") litShapes.push({ a, w, h });
+      if (sel.has(s.id)) {
+        g.globalAlpha = 1;
+        g.strokeStyle = palette.select;
+        g.lineWidth = 2;
+        g.setLineDash([5, 3]);
+        g.strokeRect(a.x - 1, a.y - 1, w + 2, h + 2);
+        g.setLineDash([]);
+      }
+    }
+  }
+  g.globalAlpha = 1;
+
+  // Bright cross-probe halo on highlighted net/device shapes (without expensive shadowBlur)
+  if (litShapes.length) {
+    g.save();
+    g.strokeStyle = haloColor;
+    g.globalAlpha = 0.28;
+    g.lineWidth = 5;
+    for (const hs of litShapes) g.strokeRect(hs.a.x - 1.5, hs.a.y - 1.5, hs.w + 3, hs.h + 3);
+    g.globalAlpha = 1;
+    g.lineWidth = 2;
+    for (const hs of litShapes) g.strokeRect(hs.a.x - 1, hs.a.y - 1, hs.w + 2, hs.h + 2);
+    g.restore();
+  }
+
+  // Highlighted or selected device outlines
+  if (!readOnly) {
+    for (const d of layout.devices) {
+      const hi = isLitDev(d.id);
+      const selInst = selectedInstance === d.id;
+      if (!hi && !selInst) continue;
+      const isDragged = moving && movingIds.has(d.id);
+      const ox = isDragged ? moving.dx : 0;
+      const oy = isDragged ? moving.dy : 0;
+      const a = toScreen(view, d.bbox.x1 + ox, d.bbox.y2 + oy);
+      const w = (d.bbox.x2 - d.bbox.x1) * view.scale;
+      const h = (d.bbox.y2 - d.bbox.y1) * view.scale;
+      g.save();
+      g.strokeStyle = hi ? haloColor : palette.select;
+      g.lineWidth = hi ? 2.6 : 1.8;
+      g.setLineDash(isDragged ? [4, 3] : [6, 4]);
+      g.strokeRect(a.x - 3, a.y - 3, w + 6, h + 6);
+      g.setLineDash([]);
+      // Device reference badge
+      g.font = "600 10px ui-sans-serif, system-ui, sans-serif";
+      const tag = `${d.id} (${d.kind})`;
+      const tw = g.measureText(tag).width + 8;
+      g.fillStyle = hi ? haloColor : palette.select;
+      g.beginPath();
+      g.roundRect(a.x - 3, a.y - 19, tw, 15, 3);
+      g.fill();
+      g.fillStyle = "#ffffff";
+      g.textAlign = "left";
+      g.textBaseline = "middle";
+      g.fillText(tag, a.x + 1, a.y - 11.5);
+      g.restore();
+    }
+  }
+
+  // Placed sub-cells: outline and name (orange when selected)
+  for (const r of layout.refs ?? []) {
+    const b = refBounds(layout, r);
+    if (!b) continue;
+    const dragged = movingRef && movingRef.ref === r.id;
+    const a = toScreen(view, b.x1 + (dragged ? movingRef.dx : 0), b.y2 + (dragged ? movingRef.dy : 0));
+    const w = (b.x2 - b.x1) * view.scale, h = (b.y2 - b.y1) * view.scale;
+    const isRefSel = !readOnly && selectedRef === r.id;
+    g.save();
+    g.strokeStyle = isRefSel ? palette.select : palette.accent;
+    g.lineWidth = isRefSel ? 2 : 1.2;
+    g.setLineDash(isRefSel ? [6, 4] : [2, 3]);
+    const fixed = layout.library?.[r.cell]?.foundry;
+    if (fixed) {
+      // A fixed foundry cell: shaded, since its geometry is the foundry's (descend to see it).
+      g.fillStyle = g.strokeStyle;
+      g.globalAlpha = 0.08;
+      g.fillRect(a.x, a.y, w, h);
+      g.globalAlpha = 1;
+    }
+    g.strokeRect(a.x, a.y, w, h);
+    g.setLineDash([]);
+    g.font = "600 11px ui-sans-serif, system-ui, sans-serif";
+    g.fillStyle = g.strokeStyle;
+    g.textAlign = "left";
+    g.textBaseline = "top";
+    const name = `${r.device ?? r.id} (${fixed ? `${fixed.label ?? r.cell}, foundry` : r.cell}${r.rot ? ` R${r.rot}` : ""}${r.mirror ? " M" : ""})`;
+    // A name wider than its outline is cut to the instance alone, and left out when even that does not fit.
+    const text = g.measureText(name).width + 6 <= w ? name : g.measureText(r.device ?? r.id).width + 6 <= w ? (r.device ?? r.id) : "";
+    if (text) g.fillText(text, a.x + 3, a.y + 3);
+    g.restore();
+  }
+
+  // Labels
+  if (view.scale * layout.lambda > 0.9) {
+    g.font = "11px ui-sans-serif, system-ui, sans-serif";
+    g.textAlign = "center";
+    g.textBaseline = "middle";
+    g.fillStyle = palette.ink;
+    g.globalAlpha = 0.85;
+    for (const t of layout.labels) {
+      if (!visible[t.layer]) continue;
+      const p = toScreen(view, t.x, t.y);
+      if (p.x < -50 || p.x > size.w + 50 || p.y < -20 || p.y > size.h + 20) continue;
+      g.fillText(t.text, p.x, p.y);
+    }
+    g.globalAlpha = 1;
+  }
+
+  // Ratsnest flylines (shifted live when dragging an instance!)
+  if (ratsnest.length) {
+    const shiftIfMoving = (pt: LayoutPt): LayoutPt => {
+      if (!movingDev || !moving) return pt;
+      if (pt.x >= movingDev.bbox.x1 && pt.x <= movingDev.bbox.x2 && pt.y >= movingDev.bbox.y1 && pt.y <= movingDev.bbox.y2) {
+        return { x: pt.x + moving.dx, y: pt.y + moving.dy };
+      }
+      return pt;
+    };
+    g.save();
+    const flyColor = theme === "dark" ? "#facc15" : "#d97706";
+    for (const f of ratsnest) {
+      const fp = shiftIfMoving(f.from);
+      const tp = shiftIfMoving(f.to);
+      const a = toScreen(view, fp.x, fp.y), b = toScreen(view, tp.x, tp.y);
+      const lit = isLitNet(f.net);
+      g.strokeStyle = lit ? haloColor : flyColor;
+      g.lineWidth = lit ? 2.2 : 1.4;
+      g.setLineDash([6, 4]);
+      g.beginPath();
+      g.moveTo(a.x, a.y);
+      g.lineTo(b.x, b.y);
+      g.stroke();
+      g.setLineDash([]);
+      // Endpoint diamonds
+      g.fillStyle = lit ? haloColor : flyColor;
+      for (const pt of [a, b]) {
+        g.beginPath();
+        g.moveTo(pt.x, pt.y - 3.5);
+        g.lineTo(pt.x + 3.5, pt.y);
+        g.lineTo(pt.x, pt.y + 3.5);
+        g.lineTo(pt.x - 3.5, pt.y);
+        g.closePath();
+        g.fill();
+      }
+    }
+    g.restore();
+  }
+
+  // Findings of the foundry decks (same marker, dashed)
+  for (const v of foundry) {
+    if (!v.bbox) continue;
+    const a = toScreen(view, v.bbox.x1, v.bbox.y2);
+    const w = Math.max(6, (v.bbox.x2 - v.bbox.x1) * view.scale), h = Math.max(6, (v.bbox.y2 - v.bbox.y1) * view.scale);
+    g.strokeStyle = palette.error;
+    g.lineWidth = hoverViolation === v.id ? 3 : 1.6;
+    g.setLineDash([5, 3]);
+    g.strokeRect(a.x - 2, a.y - 2, w + 4, h + 4);
+    g.setLineDash([]);
+  }
+
+  // DRC markers
+  for (const v of drc) {
+    const a = toScreen(view, v.bbox.x1, v.bbox.y2);
+    const w = Math.max(6, (v.bbox.x2 - v.bbox.x1) * view.scale), h = Math.max(6, (v.bbox.y2 - v.bbox.y1) * view.scale);
+    const hot = hoverViolation === v.id;
+    g.strokeStyle = palette.error;
+    g.lineWidth = hot ? 3 : 1.6;
+    g.strokeRect(a.x - 2, a.y - 2, w + 4, h + 4);
+    g.beginPath();
+    g.moveTo(a.x - 2, a.y - 2);
+    g.lineTo(a.x + w + 2, a.y + h + 2);
+    g.moveTo(a.x + w + 2, a.y - 2);
+    g.lineTo(a.x - 2, a.y + h + 2);
+    g.stroke();
+  }
+
+  // Interactive Route preview (committed runs + current L-shaped rubber-band)
+  if (!readOnly && activeRoute) {
+    const drawRun = (layer: LayerName, pts: LayoutPt[], dashed = false) => {
+      if (pts.length < 2) return;
+      const wPx = Math.max(3, (layout.rules.minWidth[layer] ?? 3 * layout.lambda) * view.scale);
+      g.save();
+      g.strokeStyle = LAYER[layer].color;
+      g.lineWidth = wPx;
+      g.lineCap = "square";
+      g.lineJoin = "miter";
+      g.globalAlpha = dashed ? 0.55 : 0.8;
+      if (dashed) g.setLineDash([8, 4]);
+      g.beginPath();
+      pts.forEach((p, idx) => {
+        const sp = toScreen(view, p.x, p.y);
+        if (idx === 0) g.moveTo(sp.x, sp.y);
+        else g.lineTo(sp.x, sp.y);
+      });
+      g.stroke();
+      g.restore();
+    };
+    for (const run of activeRoute.runs) drawRun(run.layer, run.points, false);
+    drawRun(activeRoute.layer, activeRoute.points, false);
+    // Via transition markers between runs
+    g.save();
+    for (let i = 1; i < activeRoute.runs.length; i++) {
+      const vp = toScreen(view, activeRoute.runs[i].points[0].x, activeRoute.runs[i].points[0].y);
+      g.fillStyle = "#ffffff";
+      g.strokeStyle = LAYER[activeRoute.runs[i].layer].color;
+      g.lineWidth = 2;
+      g.fillRect(vp.x - 5, vp.y - 5, 10, 10);
+      g.strokeRect(vp.x - 5, vp.y - 5, 10, 10);
+    }
+    if (activeRoute.runs.length > 0 && activeRoute.points.length > 0) {
+      const vp = toScreen(view, activeRoute.points[0].x, activeRoute.points[0].y);
+      g.fillStyle = "#ffffff";
+      g.strokeStyle = LAYER[activeRoute.layer].color;
+      g.lineWidth = 2;
+      g.fillRect(vp.x - 5, vp.y - 5, 10, 10);
+      g.strokeRect(vp.x - 5, vp.y - 5, 10, 10);
+    }
+    g.restore();
+
+    if (cursor) {
+      const last = activeRoute.points[activeRoute.points.length - 1];
+      const target = { x: snapW(cursor.x), y: snapW(cursor.y) };
+      const rubber = manhattanPts(last, target, activeRoute.vertFirst);
+      drawRun(activeRoute.layer, rubber, true);
+    }
+  }
+
+  // Persistent rulers + active ruler preview
+  const drawRuler = (aW: LayoutPt, bW: LayoutPt, live = false) => {
+    const a = toScreen(view, aW.x, aW.y), b = toScreen(view, bW.x, bW.y);
+    const { dx, dy, dist } = measureRuler(aW, bW);
+    const col = palette.accent;
+    g.save();
+    // Orthogonal dx/dy guide legs
+    g.strokeStyle = col;
+    g.globalAlpha = 0.4;
+    g.lineWidth = 1;
+    g.setLineDash([3, 3]);
+    g.beginPath();
+    g.moveTo(a.x, a.y);
+    g.lineTo(b.x, a.y);
+    g.lineTo(b.x, b.y);
+    g.stroke();
+    g.setLineDash([]);
+    // Direct measurement line
+    g.globalAlpha = live ? 0.9 : 1;
+    g.lineWidth = 1.8;
+    g.beginPath();
+    g.moveTo(a.x, a.y);
+    g.lineTo(b.x, b.y);
+    g.stroke();
+    // Endpoint cross ticks
+    for (const pt of [a, b]) {
+      g.beginPath();
+      g.moveTo(pt.x - 5, pt.y);
+      g.lineTo(pt.x + 5, pt.y);
+      g.moveTo(pt.x, pt.y - 5);
+      g.lineTo(pt.x, pt.y + 5);
+      g.stroke();
+    }
+    // Label pill
+    const text = `${fmtUmVal(dist)}  (Δx ${fmtUmVal(dx)}, Δy ${fmtUmVal(dy)})`;
+    g.font = "600 11px ui-sans-serif, system-ui, sans-serif";
+    const tw = g.measureText(text).width + 12;
+    const mx = (a.x + b.x) / 2;
+    const my = (a.y + b.y) / 2 - 14;
+    g.fillStyle = palette.panel;
+    g.strokeStyle = col;
+    g.lineWidth = 1;
+    g.beginPath();
+    g.roundRect(mx - tw / 2, my - 9, tw, 18, 4);
+    g.fill();
+    g.stroke();
+    g.fillStyle = palette.ink;
+    g.textAlign = "center";
+    g.textBaseline = "middle";
+    g.fillText(text, mx, my);
+    g.restore();
+  };
+  if (!readOnly) {
+    for (const r of rulers) drawRuler(r.a, r.b, false);
+    if (drag?.kind === "ruler") drawRuler(drag.a, drag.b, true);
+  }
+
+  // Area select preview
+  if (drag?.kind === "area" && drag.moved) {
+    const a = toScreen(view, drag.a.x, drag.a.y), b = toScreen(view, drag.b.x, drag.b.y);
+    g.save();
+    g.strokeStyle = palette.select;
+    g.fillStyle = palette.select;
+    g.globalAlpha = 0.08;
+    g.fillRect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(b.x - a.x), Math.abs(b.y - a.y));
+    g.globalAlpha = 1;
+    g.lineWidth = 1;
+    g.setLineDash([4, 3]);
+    g.strokeRect(Math.min(a.x, b.x) + 0.5, Math.min(a.y, b.y) + 0.5, Math.abs(b.x - a.x), Math.abs(b.y - a.y));
+    g.restore();
+  }
+
+  // Stretch preview: the shapes with the dragged edge moved
+  if (drag?.kind === "stretch" && drag.d) {
+    g.save();
+    g.setLineDash([5, 3]);
+    g.lineWidth = 1.5;
+    for (const s of layout.shapes) {
+      if (!drag.ids.includes(s.id) || LAYER[s.layer].kind === "cut") continue;
+      const b = { x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2 };
+      if (drag.edge === "left") b.x1 += drag.d;
+      else if (drag.edge === "right") b.x2 += drag.d;
+      else if (drag.edge === "bottom") b.y1 += drag.d;
+      else b.y2 += drag.d;
+      const a = toScreen(view, Math.min(b.x1, b.x2), Math.max(b.y1, b.y2));
+      g.strokeStyle = LAYER[s.layer].color;
+      g.fillStyle = LAYER[s.layer].color;
+      g.globalAlpha = 0.3;
+      g.fillRect(a.x, a.y, Math.abs(b.x2 - b.x1) * view.scale, Math.abs(b.y2 - b.y1) * view.scale);
+      g.globalAlpha = 1;
+      g.strokeRect(a.x, a.y, Math.abs(b.x2 - b.x1) * view.scale, Math.abs(b.y2 - b.y1) * view.scale);
+    }
+    g.restore();
+  }
+
+  // Polygon / path being drawn, with a rubber band to the cursor
+  if (!readOnly && draft.length && (tool === "polygon" || tool === "path")) {
+    const pts = [...draft];
+    if (cursor) {
+      const last = pts[pts.length - 1];
+      const cPos = { x: snapW(cursor.x), y: snapW(cursor.y) };
+      pts.push(Math.abs(cPos.x - last.x) >= Math.abs(cPos.y - last.y) ? { x: cPos.x, y: last.y } : { x: last.x, y: cPos.y });
+    }
+    g.save();
+    g.strokeStyle = LAYER[activeLayer].color;
+    g.globalAlpha = 0.85;
+    g.lineWidth = tool === "path" ? Math.max(2, (layout.rules.minWidth[activeLayer] ?? 3 * layout.lambda) * pathScale * view.scale) : 2;
+    g.lineCap = "square";
+    g.beginPath();
+    pts.forEach((p, i) => {
+      const q = toScreen(view, p.x, p.y);
+      if (i) g.lineTo(q.x, q.y);
+      else g.moveTo(q.x, q.y);
+    });
+    g.stroke();
+    if (tool === "polygon" && pts.length > 2) {
+      const a = toScreen(view, pts[pts.length - 1].x, pts[pts.length - 1].y), b = toScreen(view, pts[0].x, pts[0].y);
+      g.setLineDash([5, 4]);
+      g.lineWidth = 1.5;
+      g.beginPath();
+      g.moveTo(a.x, a.y);
+      g.lineTo(b.x, a.y);
+      g.lineTo(b.x, b.y);
+      g.stroke();
+    }
+    g.restore();
+  }
+
+  // Rect drag preview
+  if (drag?.kind === "rect") {
+    const a = toScreen(view, drag.x, drag.y), b = toScreen(view, drag.cx, drag.cy);
+    g.strokeStyle = LAYER[activeLayer].color;
+    g.fillStyle = LAYER[activeLayer].color;
+    g.lineWidth = 1.5;
+    g.globalAlpha = 0.35;
+    g.fillRect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(b.x - a.x), Math.abs(b.y - a.y));
+    g.globalAlpha = 1;
+    g.strokeRect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(b.x - a.x), Math.abs(b.y - a.y));
+  }
+}

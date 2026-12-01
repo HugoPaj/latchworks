@@ -1,9 +1,14 @@
 // The shared document: a project held in a Yjs document so that edits made by several
 // people at once merge instead of overwriting each other.
 //
-//   project   Y.Map   every field of the project except its cells
+//   project   Y.Map   every field of the project except its cells and comments
+//   comments  Y.Map   comment id -> Y.Map { one entry per field }, like parts
 //   cells     Y.Map   cell id -> Y.Map { the cell's own fields, parts: Y.Map, wires: Y.Map }
 //                     parts and wires: id -> Y.Map { one entry per field }
+//                     testbenches (several): name -> Y.Map { name, sim, specs }
+//
+// Cells are held as saved (model/testbenches.ts savedCell): which testbench each person works
+// on is their own, so `SharedProject.remember` keeps this side's choice and `read` shows it.
 //
 // Fields are stored as plain JSON values and none of them is known by name here, so part
 // kinds, settings and fields added later are carried without changes to this file.
@@ -11,7 +16,8 @@
 // part also merge; the same field resolves to the last writer.
 
 import * as Y from "yjs";
-import type { Cell, Project } from "../model/types.ts";
+import { savedCell, viewCell, type SavedCell } from "../model/testbenches.ts";
+import type { Cell, Project, Testbench } from "../../../core/model/types.ts";
 
 type Json = unknown;
 type Rec = Record<string, Json>;
@@ -21,8 +27,8 @@ const ORDER = "~o";
 /** The field names in the order they were written, so saved files keep their key order. */
 const KEYS = "~k";
 
-const PROJECT_CHILDREN = new Set(["cells", "params", "libraries"]);
-const CELL_CHILDREN = new Set(["parts", "wires", "sim", "params", "symbol", "views", "specs"]);
+const PROJECT_CHILDREN = new Set(["cells", "params", "libraries", "comments"]);
+const CELL_CHILDREN = new Set(["parts", "wires", "sim", "params", "symbol", "views", "specs", "testbenches"]);
 const SPECS_CHILDREN = new Set(["measurements", "matrix"]);
 const NONE = new Set<string>();
 
@@ -32,10 +38,40 @@ const isItemArray = (v: unknown): v is Item[] => Array.isArray(v) && v.every((x)
 function same(a: Json, b: Json): boolean {
   if (a === b) return true;
   if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
-  return JSON.stringify(a) === JSON.stringify(b);
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (!same(a[i], b[i])) return false;
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  const recA = a as Rec;
+  const recB = b as Rec;
+  const keysA = Object.keys(recA);
+  let countA = 0;
+  for (let i = 0; i < keysA.length; i++) {
+    const k = keysA[i];
+    const va = recA[k];
+    if (va === undefined) continue;
+    countA++;
+    if (!Object.prototype.hasOwnProperty.call(recB, k) || !same(va, recB[k])) return false;
+  }
+  const keysB = Object.keys(recB);
+  let countB = 0;
+  for (let i = 0; i < keysB.length; i++) {
+    if (recB[keysB[i]] !== undefined) countB++;
+  }
+  return countA === countB;
 }
 
-const clone = <T>(v: T): T => (typeof v === "object" && v !== null ? (JSON.parse(JSON.stringify(v)) as T) : v);
+function clone<T>(v: T): T {
+  if (typeof v !== "object" || v === null) return v;
+  if (Array.isArray(v)) return v.map((x) => (x === undefined ? null : clone(x))) as unknown as T;
+  const out: Rec = {};
+  for (const [k, val] of Object.entries(v as Rec)) {
+    if (val !== undefined) out[k] = clone(val);
+  }
+  return out as T;
+}
 
 /** Writes the fields of `next` that differ from what the map holds. `children` are stored elsewhere. */
 function writeRecord(map: Y.Map<Json>, prev: Rec | null, next: Rec, children: Set<string>) {
@@ -75,6 +111,19 @@ function order(map: Y.Map<Json> | undefined): number | undefined {
   return typeof o === "number" ? o : undefined;
 }
 
+function rebalanceOrders<T extends Item>(maps: Y.Map<Y.Map<Json>>, next: readonly T[], following: (number | undefined)[]) {
+  for (let k = 0; k < next.length; k++) {
+    const m = maps.get(next[k].id);
+    if (m && order(m) !== k) m.set(ORDER, k);
+  }
+  let ahead: number | undefined;
+  for (let k = next.length - 1; k >= 0; k--) {
+    following[k] = ahead;
+    const o = order(maps.get(next[k].id));
+    if (o !== undefined) ahead = o;
+  }
+}
+
 /**
  * Brings a keyed collection (cells, parts or wires) in line with `next`. New items get an
  * order number between their neighbours, so everyone lists them in the same sequence.
@@ -110,7 +159,22 @@ function writeItems<T extends Item>(
       continue;
     }
     const after = following[i];
-    const at = after === undefined ? (last ?? -1) + 1 : last === undefined ? after - 1 : (last + after) / 2;
+    let at: number;
+    if (after === undefined) {
+      at = (last ?? -1) + 1;
+    } else if (last === undefined) {
+      at = after - 1;
+    } else {
+      const mid = (last + after) / 2;
+      if (mid === last || mid === after || !(last < after)) {
+        rebalanceOrders(maps, next, following);
+        last = i > 0 ? order(maps.get(next[i - 1].id)) : undefined;
+        const reAfter = following[i];
+        at = reAfter === undefined ? (last ?? -1) + 1 : last === undefined ? reAfter - 1 : (last + reAfter) / 2;
+      } else {
+        at = mid;
+      }
+    }
     map = new Y.Map<Json>();
     map.set(ORDER, at);
     maps.set(item.id, map);
@@ -174,13 +238,26 @@ function writeSpecs(parent: Y.Map<Json>, prev: unknown, next: unknown) {
   }
 }
 
+const benchCache = new WeakMap<Testbench[], Item[]>();
+/** Testbenches as items keyed by name, so two people changing different testbenches both keep their change. */
+function benchItems(cell: SavedCell | null | undefined): Item[] | undefined {
+  const list = cell?.testbenches;
+  if (!list) return undefined;
+  let items = benchCache.get(list);
+  if (!items) benchCache.set(list, (items = list.map((t) => ({ id: t.name, ...t }))));
+  return items;
+}
+
 /** Applies the difference between `prev` and `next` to the document. Call inside a transaction. */
 export function writeProject(doc: Y.Doc, prev: Project | null, next: Project) {
   const projMap = doc.getMap<Json>("project");
   writeRecord(projMap, prev as unknown as Rec | null, next as unknown as Rec, PROJECT_CHILDREN);
   writeNestedRecord(projMap, "params", prev?.params, next.params);
   writeNestedItems(projMap, "libraries", prev?.libraries, next.libraries);
-  writeItems<Cell>(doc.getMap<Y.Map<Json>>("cells"), prev?.cells, next.cells, (map, was, cell, fresh) => {
+  // Comments by id in a top-level map (never replaced, unlike a nested one created by two
+  // people at once), so two people adding or answering comments at once both keep theirs.
+  writeItems(doc.getMap<Y.Map<Json>>("comments"), prev?.comments, next.comments ?? [], writeLeaf);
+  writeItems<SavedCell>(doc.getMap<Y.Map<Json>>("cells"), prev?.cells.map(savedCell), next.cells.map(savedCell), (map, was, cell, fresh) => {
     if (fresh) {
       map.set("parts", new Y.Map<Json>());
       map.set("wires", new Y.Map<Json>());
@@ -191,6 +268,7 @@ export function writeProject(doc: Y.Doc, prev: Project | null, next: Project) {
     writeNestedRecord(map, "symbol", was?.symbol, cell.symbol);
     writeNestedItems(map, "views", was?.views, cell.views);
     writeSpecs(map, was?.specs, cell.specs);
+    writeNestedItems(map, "testbenches", benchItems(was), benchItems(cell));
     writeItems(map.get("parts") as Y.Map<Y.Map<Json>>, was?.parts, cell.parts ?? [], writeLeaf);
     writeItems(map.get("wires") as Y.Map<Y.Map<Json>>, was?.wires, cell.wires ?? [], writeLeaf);
   });
@@ -205,6 +283,9 @@ export class SharedProject {
   readonly doc: Y.Doc;
   private cache = new WeakMap<object, unknown>();
   private whole: Project | null = null;
+  /** The testbench this side works on, per cell id (its own view, not in the document). */
+  private active = new Map<string, string>();
+  private views = new WeakMap<object, { active: string | undefined; cell: Cell }>();
   private observer: (events: Y.YEvent<Y.AbstractType<unknown>>[]) => void;
 
   constructor(doc: Y.Doc) {
@@ -221,11 +302,32 @@ export class SharedProject {
     };
     doc.getMap("project").observeDeep(this.observer);
     doc.getMap("cells").observeDeep(this.observer);
+    doc.getMap("comments").observeDeep(this.observer);
   }
 
   destroy() {
     this.doc.getMap("project").unobserveDeep(this.observer);
     this.doc.getMap("cells").unobserveDeep(this.observer);
+    this.doc.getMap("comments").unobserveDeep(this.observer);
+  }
+
+  /** Keeps the testbench each cell of `project` shows, for the next reads. */
+  remember(project: Project) {
+    for (const c of project.cells) {
+      if (c.testbench === this.active.get(c.id)) continue;
+      if (c.testbench === undefined) this.active.delete(c.id);
+      else this.active.set(c.id, c.testbench);
+      this.whole = null;
+    }
+  }
+
+  private view(saved: Cell): Cell {
+    const active = this.active.get(saved.id);
+    const v = this.views.get(saved);
+    if (v && v.active === active) return v.cell;
+    const cell = viewCell(saved, active);
+    this.views.set(saved, { active, cell });
+    return cell;
   }
 
   /** False until a project has been written or received. */
@@ -283,6 +385,7 @@ export class SharedProject {
           if (k === "symbol") return this.nestedRecord(map.get("symbol"));
           if (k === "views") return this.nestedItems(map.get("views"));
           if (k === "specs") return this.nestedSpecs(map.get("specs"));
+          if (k === "testbenches") return this.nestedItems(map.get("testbenches"))?.map(({ id: _id, ...t }) => t);
           return undefined;
         });
         rec.parts ??= parts;
@@ -290,15 +393,20 @@ export class SharedProject {
         rec.id = id;
         return rec as unknown as Cell;
       }),
-    );
+    ).map((c) => this.view(c));
     const projMap = this.doc.getMap<Json>("project");
+    const comments = this.items(this.doc.getMap<Y.Map<Json>>("comments"));
     const rec = readRecord(projMap, (k) => {
       if (k === "cells") return cells;
       if (k === "params") return this.nestedRecord(projMap.get("params"));
       if (k === "libraries") return this.nestedItems(projMap.get("libraries"));
+      if (k === "comments") return comments.length ? comments : undefined;
       return undefined;
     });
     rec.cells ??= cells;
+    // Comments another person added while this side had none listed among its fields.
+    if (comments.length) rec.comments = comments;
+    else delete rec.comments;
     this.whole = rec as unknown as Project;
     return this.whole;
   }

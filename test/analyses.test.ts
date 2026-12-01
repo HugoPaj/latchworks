@@ -7,6 +7,12 @@ import { acMeasures, bode, HALF_POWER_DB, integrateNoise, valueAtLog } from "../
 import { buildNetlist, monteCarloUnsupported, withValue, type Circuit } from "../core/netlist.ts";
 import { loadPdk } from "../core/pdk-node.ts";
 import { parseRaw } from "../core/rawfile.ts";
+import { readPoleZero, trnoiseFromDensity } from "../core/pole-zero.ts";
+import { ENGINE_CAPABILITIES } from "../core/simulators.ts";
+import { defaultPz, defaultTranNoise, simProblems } from "../core/model/analyses.ts";
+import { toCircuit } from "../core/model/circuit.ts";
+import { inverterCell } from "../app/src/model/examples.ts";
+import type { Cell, Project } from "../core/model/types.ts";
 
 const close = (a: number | null, b: number, rel = 1e-9) => assert.ok(a !== null && Math.abs(a - b) <= rel * Math.max(1e-300, Math.abs(b)), `${a} is not ${b} (within ${rel})`);
 
@@ -176,4 +182,77 @@ test("integrated noise is exact for white and 1/f noise on a coarse grid", () =>
   const fine = Array.from({ length: 6001 }, (_, i) => 10 ** (i / 1000));
   close(integrateNoise(fine, fine.map((f) => Math.sqrt(K / f + 1e-18))), Math.sqrt(K * Math.log(1e6) + 1e-18 * (1e6 - 1)), 1e-6);
   assert.equal(integrateNoise(freq, freq.map(() => 1), 10, 10), 0);
+});
+
+test("pole-zero: the .pz line, poles read as frequency and Q, an unstable pole named with what to do", () => {
+  const pdk = loadPdk("sky130");
+  const net = buildNetlist({ ...amp, analyses: [{ type: "pz", input: "a", output: "y", transfer: "vol" }] }, pdk);
+  assert.match(net, /^\.pz a 0 y 0 vol pz$/m);
+  assert.match(buildNetlist({ ...amp, analyses: [{ type: "pz", input: "a", inputRef: "vdd", output: "y", transfer: "cur", find: "pol" }] }, pdk), /^\.pz a vdd y 0 cur pol$/m);
+  // Two real poles of an RC ladder (rad/s), and a complex pair of Q 2 at 1 MHz.
+  const w0 = 2 * Math.PI * 1e6, q = 2;
+  const re = -w0 / (2 * q), im = Math.sqrt(w0 * w0 - re * re);
+  const plot = { name: "Pole-Zero Analysis", vars: [{ name: "pole(1)" }, { name: "pole(2)" }, { name: "pole(3)" }, { name: "pole(4)" }, { name: "zero(1)" }], data: [[-2618033.99], [-381966.01], [re], [re], [5e9]], imag: [[0], [0], [im], [-im], [0]] };
+  const r = readPoleZero([{ name: "Transient Analysis", vars: [], data: [] }, plot])!;
+  assert.equal(r.poles.length, 4);
+  close(r.poles[0].hz, 381966.01 / (2 * Math.PI), 1e-9);
+  assert.equal(r.poles[0].q, 0.5, "a real pole");
+  const pair = r.poles.filter((x) => x.im !== 0);
+  assert.equal(pair.length, 2);
+  close(pair[0].hz, 1e6, 1e-9);
+  close(pair[0].q, 2, 1e-9);
+  assert.equal(r.stable, true);
+  assert.match(r.summary, /Q 2\.00 at 1 MHz.*peaking/);
+  assert.equal(r.zeros[0].rhp, true, "a right-half-plane zero is reported as such");
+  // The names ngspice's raw reader gives can carry v( … ).
+  const unstable = readPoleZero([{ name: "pole-zero analysis", vars: [{ name: "v(pole(1))" }], data: [[1e5]], imag: [[0]] }])!;
+  assert.equal(unstable.stable, false);
+  assert.match(unstable.summary, /Unstable.*right half plane.*compensation/);
+  // RHP complex poles report positive Q = |s|/(2*|re|), negative damping ratio, and rhp: true.
+  const rhpPair = readPoleZero([{ name: "Pole-Zero Analysis", vars: [{ name: "pole(1)" }, { name: "pole(2)" }], data: [[1e5], [1e5]], imag: [[2e5], [-2e5]] }])!;
+  assert.equal(rhpPair.stable, false);
+  assert.equal(rhpPair.poles[0].rhp, true);
+  assert.ok(rhpPair.poles[0].q > 0, `Q must stay positive for RHP complex poles (got ${rhpPair.poles[0].q})`);
+  close(rhpPair.poles[0].q, Math.hypot(1e5, 2e5) / (2 * 1e5), 1e-9);
+  assert.ok(rhpPair.poles[0].damping < 0, "RHP damping ratio is negative");
+  assert.equal(readPoleZero([{ name: "AC Analysis", vars: [], data: [] }]), null);
+});
+
+test("transient noise: a trnoise source from a density, only on a DC source; engines that lack it say so", () => {
+  const pdk = loadPdk("sky130");
+  const tn = trnoiseFromDensity(1e-6, 1e9);
+  close(tn.rms, 1e-6 * Math.sqrt(1e9));
+  close(tn.step, 0.5e-9);
+  const withNoise: Circuit = { ...amp, instances: amp.instances.map((i) => (i.id === "IN" ? { ...i, trnoise: tn } : i)), analyses: [{ type: "tran", step: 1e-10, stop: 1e-8 }] };
+  assert.match(buildNetlist(withNoise, pdk), /^VIN a 0 dc 0\.9 ac 1 0 trnoise\(0\.0316228 5e-10 0 0\)$/m);
+  const pulsed: Circuit = { ...withNoise, instances: withNoise.instances.map((i) => (i.id === "IN" ? { ...i, pulse: { v1: 0, v2: 1, delay: 0, rise: 1e-10, fall: 1e-10, width: 1e-9, period: 2e-9 } } : i)) };
+  assert.throws(() => buildNetlist(pulsed, pdk), /transient noise goes on a DC source only/);
+  assert.throws(() => trnoiseFromDensity(1e-9, 0), /bandwidth/);
+
+  assert.equal(ENGINE_CAPABILITIES.ngspice.poleZero, true);
+  assert.equal(ENGINE_CAPABILITIES.ngspice.transientNoise, true);
+  assert.equal(ENGINE_CAPABILITIES.xyce.poleZero, false);
+  for (const e of ["ngspice", "xyce", "vacask"] as const) assert.equal(ENGINE_CAPABILITIES[e].phaseNoise, false, `${e}: no phase noise offered`);
+
+  const cell: Cell = inverterCell(pdk);
+  const project: Project = { format: "latchworks.project/0", name: "t", pdk: { id: pdk.id, version: pdk.version }, corner: pdk.simulator.ngspice.defaultCorner, cells: [cell] };
+  const src = cell.parts.find((p) => p.kind === "vsource")!;
+  const msgs = (sim: Cell["sim"], c: Cell = cell) => simProblems({ ...c, sim }, pdk).map((x) => x.message);
+  const base = { tran: false, stop: 1e-8, step: 1e-11, op: false };
+  assert.deepEqual(msgs({ ...base, pz: defaultPz("in", "out") }), []);
+  assert.ok(msgs({ ...base, pz: defaultPz("in", "out"), engine: "xyce" }).some((m) => /xyce has no pole-zero analysis\. Choose ngspice/.test(m)));
+  assert.ok(msgs({ ...base, ac: { on: true, input: src.name, scale: "dec", points: 10, start: 1, stop: 1e9 }, pz: defaultPz("in", "out") }).some((m) => /Pole-zero runs on its own.*AC/.test(m)));
+  assert.ok(msgs({ ...base, pz: defaultPz("in", "in") }).some((m) => /same net/.test(m)));
+  const dcCell: Cell = { ...cell, parts: cell.parts.map((p) => (p.kind === "vsource" ? { ...p, wave: { type: "dc", v: 0.9 } } : p)) };
+  assert.deepEqual(msgs({ ...base, tran: true, tranNoise: defaultTranNoise(src.name) }, dcCell), []);
+  assert.ok(msgs({ ...base, tran: true, tranNoise: defaultTranNoise(src.name) }, { ...cell, parts: cell.parts.map((p) => (p.kind === "vsource" ? { ...p, wave: { type: "pulse", v1: 0, v2: 1, delay: 0, rise: 1e-10, fall: 1e-10, width: 1e-9, period: 2e-9 } } : p)) }).some((m) => /is a pulse source; noise goes on a DC source/.test(m)));
+  assert.ok(msgs({ ...base, tran: false, op: true, tranNoise: defaultTranNoise(src.name) }, dcCell).some((m) => /needs the transient analysis/.test(m)));
+  assert.ok(msgs({ ...base, tran: true, tranNoise: defaultTranNoise(src.name), engine: "vacask" }, dcCell).some((m) => /vacask cannot add noise/.test(m)));
+  // The planner puts the noise on the chosen source, and gives the pole-zero input source an AC value.
+  const env = { pdk, project: { ...project, cells: [dcCell] } };
+  const noisy = toCircuit({ ...dcCell, sim: { ...base, tran: true, tranNoise: { ...defaultTranNoise(src.name), density: 1e-6, fmax: 1e9 } } }, env).circuit;
+  const s = noisy.instances.find((i) => i.id === src.name) as { trnoise?: { rms: number } };
+  close(s.trnoise!.rms, tn.rms);
+  const pz = toCircuit({ ...dcCell, sim: { ...base, pz: defaultPz("in", "out") } }, env).circuit;
+  assert.deepEqual((pz.instances.find((i) => i.id === src.name) as { ac?: unknown }).ac, { mag: 1, phase: 0 });
 });

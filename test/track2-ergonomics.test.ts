@@ -21,8 +21,8 @@ import {
 import type { Circuit } from "../core/netlist.ts";
 import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
 import type { Pdk, PdkDevice } from "../core/pdk.ts";
-import { toCircuit } from "../app/src/model/circuit.ts";
-import { connectivity } from "../app/src/model/connectivity.ts";
+import { toCircuit } from "../core/model/circuit.ts";
+import { connectivity } from "../core/model/connectivity.ts";
 import {
   clearHighlight,
   getCrossProbeState,
@@ -38,8 +38,8 @@ import {
   toggleSplitLayout,
 } from "../app/src/model/crossprobe.ts";
 import { inverterCell } from "../app/src/model/examples.ts";
-import { defaultSim, type Cell, type Project } from "../app/src/model/types.ts";
-import { beautifySchematic, importXschem, importXschemSchematic } from "../app/src/model/xschem.ts";
+import { defaultSim, type Cell, type Project } from "../core/model/types.ts";
+import { beautifySchematic, importXschem, importXschemSchematic } from "../core/model/xschem.ts";
 
 const PDKS = listPdkIds().map((id) => loadPdk(id));
 const pdk: Pdk = PDKS[0];

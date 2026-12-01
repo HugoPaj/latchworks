@@ -1,0 +1,138 @@
+name: Sign-off tools
+
+# Builds the KLayout part of the downloadable sign-off pack: a batch-only KLayout (strmrun,
+# no Qt, no Python, no GUI) with its own Ruby, so the foundry DRC and LVS decks run on the
+# user's computer with nothing else installed. Run by hand; it is not part of a release yet.
+#
+# Proven so far: the Linux build (same flags, same patch) runs every KLayout DRC and LVS deck
+# of the three PDKs. The macOS and Windows jobs have not run yet.
+
+on:
+  workflow_dispatch:
+
+env:
+  KLAYOUT_VERSION: 0.30.14
+
+jobs:
+  klayout:
+    name: KLayout (batch) for ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x64, os: ubuntu-22.04 }
+          - { name: macos-arm64, os: macos-14 }
+          - { name: macos-x64, os: macos-13 }
+          - { name: windows-x64, os: windows-2022 }
+    defaults:
+      run:
+        shell: ${{ matrix.os == 'windows-2022' && 'msys2 {0}' || 'bash' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build tools (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential qt6-base-dev ruby ruby-dev libexpat1-dev libpng-dev zlib1g-dev zstd
+          echo "QMAKE=$(command -v qmake6)" >> "$GITHUB_ENV"
+
+      - name: Build tools (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install qt ruby expat libpng zstd
+          echo "QMAKE=$(brew --prefix qt)/bin/qmake" >> "$GITHUB_ENV"
+          echo "$(brew --prefix ruby)/bin" >> "$GITHUB_PATH"
+
+      - name: Build tools (Windows)
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            git make zstd
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-qt6-base
+            mingw-w64-ucrt-x86_64-ruby
+            mingw-w64-ucrt-x86_64-expat
+            mingw-w64-ucrt-x86_64-libpng
+            mingw-w64-ucrt-x86_64-zlib
+            mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-ntldd
+
+      - name: Find qmake (Windows)
+        if: runner.os == 'Windows'
+        run: echo "QMAKE=$(command -v qmake6 || command -v qmake)" >> "$GITHUB_ENV"
+
+      - name: Get the KLayout source
+        run: |
+          git clone --depth 1 --branch "v$KLAYOUT_VERSION" https://github.com/KLayout/klayout klayout-src
+          # Without Python the build skips the built-in DRC and LVS macros, and no deck can
+          # run ("no interpreter"). Python is only needed to pack them at build time, so pack
+          # them whenever Qt is off.
+          perl -0pi -e 's/!equals\(HAVE_PYTHON, "0"\) \{/PYTHON = python3\n  !equals(HAVE_QT, "1") {/' klayout-src/src/klayout.pri
+          grep -n 'PYTHON = python3' klayout-src/src/klayout.pri
+
+      - name: Build
+        run: |
+          cd klayout-src
+          ./build.sh -qmake "$QMAKE" -without-qt -nopython -nolibgit2 -libexpat -libpng \
+            -build "$PWD/../build" -bin "$PWD/../out" -option -j4
+
+      - name: Add Ruby and the libraries it needs
+        run: |
+          mkdir -p pack/lib/ruby
+          cp -R out/. pack/
+          rm -f pack/klayout pack/klayout.exe pack/strm2* pack/strmclip* pack/strmcmp* pack/strmxor* pack/ut_runner*
+          rubylib=$(ruby -e 'print RbConfig::CONFIG["rubylibdir"]')
+          rubyarch=$(ruby -e 'print RbConfig::CONFIG["archdir"]')
+          cp -R "$rubylib/." pack/lib/ruby/
+          case "$RUNNER_OS" in
+            Linux)
+              cp -L "$(ruby -e 'print File.join(RbConfig::CONFIG["libdir"], RbConfig::CONFIG["LIBRUBY_SO"])')" pack/
+              strip --strip-unneeded pack/*.so* pack/db_plugins/*.so* pack/strmrun || true ;;
+            macOS)
+              cp -L "$(ruby -e 'print File.join(RbConfig::CONFIG["libdir"], RbConfig::CONFIG["LIBRUBY_SO"])')" pack/ ;;
+            Windows)
+              # Every DLL strmrun loads that is not part of Windows.
+              ntldd -R pack/strmrun.exe | awk '/ucrt64/ { print $3 }' | tr '\\' '/' | sort -u | while read -r dll; do
+                cp "$(cygpath -u "$dll")" pack/
+              done ;;
+          esac
+          {
+            echo "klayout $KLAYOUT_VERSION (strmrun, no Qt)"
+            echo "ruby $(ruby -e 'print RUBY_VERSION')"
+            echo "rubylib lib/ruby"
+            echo "rubyarch lib/ruby/$(basename "$rubyarch")"
+          } > pack/MANIFEST
+          cat pack/MANIFEST
+
+      - name: Run a DRC deck with the packed copy
+        run: |
+          cat > smoke.drc <<'EOF'
+          ly = RBA::Layout.new
+          top = ly.create_cell("TOP")
+          l1 = ly.layer(1, 0)
+          top.shapes(l1).insert(RBA::Box.new(0, 0, 100, 1000))
+          top.shapes(l1).insert(RBA::Box.new(150, 0, 250, 1000))
+          source(ly, top)
+          hits = input(1, 0).space(0.1.um).count
+          require "set"
+          puts "space violations: #{hits}"
+          exit(hits == 1 ? 0 : 3)
+          EOF
+          cd pack
+          export RUBYLIB="$PWD/lib/ruby:$PWD/$(sed -n 's/^rubyarch //p' MANIFEST)"
+          export LD_LIBRARY_PATH="$PWD" DYLD_LIBRARY_PATH="$PWD" PATH="$PWD:$PATH"
+          ./strmrun ../smoke.drc
+
+      - name: Pack
+        run: tar -C pack -cf - . | zstd -19 -T0 -o "klayout-batch-$KLAYOUT_VERSION-${{ matrix.name }}.tar.zst"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: klayout-batch-${{ matrix.name }}
+          path: klayout-batch-*.tar.zst
+          if-no-files-found: error

@@ -2,14 +2,17 @@
 
 import { useEffect, useState } from "react";
 import { isMos, ratedVoltage, type Pdk } from "../../../core/pdk.ts";
-import { updatePart } from "../model/edit.ts";
-import { fmtVolt, DEFAULT_VERILOG, PASSIVE_DEFAULT } from "../model/symbols.ts";
-import { isControlled, isElectrical, type Part, type Volt, type Wave } from "../model/types.ts";
+import { deviceOrientationNote, deviceSignoff, paramChoices, paramValueProblem } from "../../../core/device-offer.ts";
+import { updatePart } from "../../../core/model/edit.ts";
+import { fmtVolt, DEFAULT_VERILOG, PASSIVE_DEFAULT } from "../../../core/model/symbols.ts";
+import { isControlled, isElectrical, type Part, type Volt, type Wave } from "../../../core/model/types.ts";
 import { actions, derived, useApp } from "../store.ts";
 import { panelActions, usePanels } from "./panels.ts";
 import { NumberField, SelectField, TextField } from "./Fields.tsx";
-import { eng, parseEng } from "./format.ts";
+import { eng, parseEng } from "../../../core/format.ts";
 import { OpSection } from "./OperatingPoint.tsx";
+import { formatParasitic, netParasitics } from "../../../core/pex.ts";
+import { layoutActions, useLayout } from "../model/layout-store.ts";
 
 function VoltField(props: { label: string; value: Volt; pdk: Pdk; onChange: (v: Volt) => void }) {
   const linked = typeof props.value !== "number";
@@ -72,10 +75,19 @@ function PartProps({ part, pdk }: { part: Part; pdk: Pdk }) {
     // Only devices with the same symbol are offered, so the wires stay on their pins.
     const alike = pdk.devices.filter((d) => d.kind === dev.kind && d.pins.length === dev.pins.length);
     const rated = ratedVoltage(dev);
+    const signoff = deviceSignoff(pdk, dev.id);
+    const orientation = deviceOrientationNote(pdk, dev.id);
     return (
       <>
         <h3>{dev.label}</h3>
         <p className="muted small">{dev.description}</p>
+        {signoff.note && (
+          <p className={`small signoff-note ${signoff.ready ? "ready" : "not-ready"}`} data-signoff={signoff.ready ? "ready" : "not-ready"}>
+            {signoff.ready ? "" : <strong>Not sign-off ready. </strong>}
+            {signoff.note}
+          </p>
+        )}
+        {orientation && <p className="small signoff-note" data-orientation-note={dev.id}>{orientation}</p>}
         <TextField label="Name" value={part.name} onChange={(name) => patch({ name: name.trim() || part.name })} />
         <SelectField label="Type" value={dev.id} options={alike.map((d) => ({ value: d.id, label: d.label }))} onChange={(device) => patch({ device, params: undefined }, false)} />
         {Object.entries(dev.params).map(([key, def]) => {
@@ -86,14 +98,33 @@ function PartProps({ part, pdk }: { part: Part; pdk: Pdk }) {
             else delete next[key];
             patch({ paramExprs: Object.keys(next).length ? next : undefined });
           };
-          return def.choices ? (
-            <SelectField
-              key={key}
-              label={def.label}
-              value={String(part.params?.[key] ?? def.default)}
-              options={def.choices.map((v) => ({ value: String(v), label: `${v}${def.unit ? ` ${def.unit === "um" ? "µm" : def.unit}` : ""}` }))}
-              onChange={(v) => patch({ params: { ...part.params, [key]: Number(v) } }, false)}
-            />
+          // Only the values the package offers: the models' choices, or a fixed foundry cell's one size.
+          const choices = paramChoices(pdk, dev.id, key);
+          const unit = def.unit ? ` ${def.unit === "um" ? "µm" : def.unit}` : "";
+          const current = part.params?.[key] ?? def.default;
+          const problem = choices ? paramValueProblem(pdk, dev.id, key, current) : null;
+          return choices ? (
+            <div key={key} data-param={key}>
+              {choices.length === 1 && !problem ? (
+                <label className="field">
+                  <span className="field-label">{def.label}</span>
+                  <span className="field-input"><input value={`${choices[0]}${unit}`} readOnly aria-readonly="true" data-fixed-param={key} /></span>
+                  <span className="field-note">The foundry's cell has this size only; use the multiplier for more.</span>
+                </label>
+              ) : (
+                <SelectField
+                  label={def.label}
+                  value={String(current)}
+                  options={[
+                    // A saved value the package does not offer stays visible (marked), so the project still loads and says how to fix it.
+                    ...(problem ? [{ value: String(current), label: `${current}${unit} (not offered)`, missing: true }] : []),
+                    ...choices.map((v) => ({ value: String(v), label: `${v}${unit}` })),
+                  ]}
+                  onChange={(v) => patch({ params: { ...part.params, [key]: Number(v) } }, false)}
+                />
+              )}
+              {problem && <p className="small field-problem" data-param-problem={key}>{problem}</p>}
+            </div>
           ) : (
             <div key={key} style={{ display: "flex", gap: 4, alignItems: "flex-end", marginBottom: 4 }}>
               <div style={{ flex: 1 }}>
@@ -552,6 +583,7 @@ export function Properties() {
             {traces.includes(net.name) ? "Remove from plot" : "Plot this net"}
           </button>
         )}
+        <NetParasitics net={net.isGround ? "0" : net.name} cellName={d.cell.name} />
         {!net.named && <p className="muted small">This name is automatic. Put a net label (L) or a pin on the wire to choose your own.</p>}
       </>
     ) : null;
@@ -569,4 +601,25 @@ export function Properties() {
     </aside>
   );
 
+}
+
+/** The net's parasitics from the last layout extraction of this cell (back-annotated). */
+function NetParasitics(props: { net: string; cellName: string }) {
+  const pex = useLayout((s) => s.pex);
+  const rank = useLayout((s) => s.pexRank);
+  if (!pex || pex.name !== `${props.cellName.replace(/[^A-Za-z0-9_]/g, "_")}_pex`) return null;
+  const p = netParasitics(pex).get(props.net.toLowerCase());
+  if (!p) return <p className="muted small" data-props="parasitics">No parasitics for this net in the last extraction: it has no drawn wiring. Extract again after routing it.</p>;
+  const impact = rank?.rows.find((r) => r.net.toLowerCase() === props.net.toLowerCase());
+  return (
+    <div data-props="parasitics">
+      <h4 style={{ margin: "8px 0 2px" }}>Layout parasitics</h4>
+      <div className="kv"><span>Wire R</span><b>{formatParasitic(p.r, "Ω")}</b></div>
+      <div className="kv"><span>C to ground</span><b>{formatParasitic(p.c, "F")}</b></div>
+      {p.couplings.length > 0 && <div className="kv"><span>Coupling</span><b>{formatParasitic(p.cc, "F")}</b></div>}
+      {p.couplings.slice(0, 3).map((k) => <div key={k.net} className="kv"><span className="muted">to {k.net}</span><b>{formatParasitic(k.c, "F")}</b></div>)}
+      {impact?.worstSpec && <div className="kv"><span>Moves</span><b>{impact.worstSpec} by {(impact.worstPct * 100).toFixed(1)} %</b></div>}
+      <button className="link small" onClick={() => layoutActions.probe(props.net, null)}>Show in layout</button>
+    </div>
+  );
 }

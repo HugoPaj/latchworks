@@ -244,6 +244,21 @@ try {
     assert.equal(readFileSync(join(benDir, file), "utf8"), readFileSync(join(anaDir, file), "utf8"), `${file} is identical in both folders`);
   }
 
+  // ----- testbenches: each person looks at their own; changes to different ones both stay -----
+  const benches = (page: Page) => state<string>(page, "(s, cell) => [cell.testbench ?? 'default', ...(cell.testbenches ?? []).map(t => t.name + ':' + (t.name === (cell.testbench ?? 'default') ? cell.sim.stop : t.sim.stop))].join(' ')");
+  await ana.evaluate(() => (window as any).latchworks.useApp.setState({ bottomTab: "specs", bottomOpen: true }));
+  await ana.locator('[data-specs="testbench-add"]').click();
+  await until("Ben sees Ana's new testbench", async () => (await benches(ben)).startsWith("default default:"));
+  assert.match(await benches(ana), /^tb default:\S+ tb:\S+$/, "Ana looks at her new testbench");
+  assert.match(await benches(ben), /^default default:\S+ tb:\S+$/, "Ben still looks at default");
+  await ana.evaluate(() => (window as any).latchworks.actions.edit((c: any) => ({ ...c, sim: { ...c.sim, stop: 7e-9 } })));
+  await ben.evaluate(() => (window as any).latchworks.actions.edit((c: any) => ({ ...c, sim: { ...c.sim, stop: 3e-9 } })));
+  await until("both changes on both sides", async () => (await benches(ana)) === "tb default:3e-9 tb:7e-9" && (await benches(ben)) === "default default:3e-9 tb:7e-9");
+  await new Promise((r) => setTimeout(r, 1500)); // autosave
+  const saved = JSON.parse(readFileSync(join(anaDir, "cells/bias.cell.json"), "utf8"));
+  assert.equal(saved.testbench, undefined, "which testbench is shown is not saved");
+  assert.deepEqual(saved.testbenches.map((t: { name: string }) => t.name), ["default", "tb"]);
+
   // ----- leaving -----
   await ben.locator(".tb-share").click();
   await ben.getByRole("button", { name: "Leave the session" }).click();

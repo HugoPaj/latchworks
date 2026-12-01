@@ -3,8 +3,8 @@
 
 import type { Region } from "../../../core/oppoint.ts";
 import type { AnnotationLine } from "../model/oppoint.ts";
-import { toWorld, type Box, type LabelSpots } from "../model/symbols.ts";
-import type { Part, Wire } from "../model/types.ts";
+import { toWorld, type Box, type LabelSpots } from "../../../core/model/symbols.ts";
+import type { Part, Wire } from "../../../core/model/types.ts";
 
 export const ANNOTATION_FONT = "500 8.5px Inter, system-ui, sans-serif";
 const REGION_FONT = "700 8.5px Inter, system-ui, sans-serif";

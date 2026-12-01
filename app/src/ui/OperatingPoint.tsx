@@ -24,11 +24,11 @@ import {
   type OpGroup,
   type OpSort,
 } from "../model/oppoint.ts";
-import type { Part } from "../model/types.ts";
+import type { Part } from "../../../core/model/types.ts";
 import { opActions, opView, useOp, type OpView } from "../opstate.ts";
 import { actions, derived, useApp } from "../store.ts";
 import { Dropdown } from "./Dropdown.tsx";
-import { eng } from "./format.ts";
+import { eng } from "../../../core/format.ts";
 import { Icon } from "./Icon.tsx";
 import { Select } from "./Select.tsx";
 

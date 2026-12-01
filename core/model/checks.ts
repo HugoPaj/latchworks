@@ -1,0 +1,475 @@
+// Live design checks. Rules and limits come from the PDK package; every issue says how to fix it.
+
+import { expandBusExpr, parseIteratedName, sliceBusForInstance } from "../bus.ts";
+import { evalExpr } from "../expr.ts";
+import { chipScope } from "../chip-parts.ts";
+import { resolveValue, type Instance } from "../netlist.ts";
+import { isMos, ratedVoltage, type PdkDevice } from "../pdk.ts";
+import { paramValueProblem, withheldValueWarning } from "../device-offer.ts";
+import { evalParamExpr } from "../subckt.ts";
+import { parseVerilog } from "../verilog.ts";
+import { connectivity, type Connectivity, type Net } from "./connectivity.ts";
+import { cellDesignVars, usedCells } from "./circuit.ts";
+import { cellPorts, DEFAULT_VERILOG, partPins, supplyNetName, type Env } from "./symbols.ts";
+import { isControlled, isElectrical, isPassive, isSource, type Cell, type Part, type Wave } from "./types.ts";
+
+export interface Issue {
+  id: string;
+  severity: "error" | "warning";
+  title: string;
+  fix: string;
+  parts: string[];
+  wires: string[];
+  at: { x: number; y: number } | null;
+  /** A warning that still has to be fixed before this drawing can be simulated by itself. */
+  stopsSimulation?: boolean;
+  /** A change the app can make for the user. */
+  autofix?: { label: string; place: Pick<Part, "kind" | "x" | "y" | "supply"> };
+}
+
+const PIN_WORD: Record<string, string> = { d: "drain", g: "gate", s: "source", b: "bulk", p: "plus", n: "minus" };
+
+function pinWord(part: Part, pin: string, dev?: PdkDevice): string {
+  if (dev) return dev.pins.find((p) => p.name === pin)?.role ?? pin;
+  if (part.kind === "res" || part.kind === "cap" || part.kind === "ind") return pin === "p" ? "top end" : "bottom end";
+  if (part.kind === "device" || isSource(part.kind)) return PIN_WORD[pin] ?? pin;
+  return `"${pin}"`;
+}
+
+/** The highest level a source reaches, in its own unit. */
+function wavePeak(w: Wave, resolve: (v: number | { supply: string }) => number): number {
+  switch (w.type) {
+    case "dc":
+      return resolve(w.v);
+    case "pulse":
+      return Math.max(resolve(w.v1), resolve(w.v2));
+    case "sine":
+      return resolve(w.offset) + Math.abs(w.amplitude);
+    case "pwl":
+      return Math.max(0, ...w.points.map((p) => p[1]));
+  }
+}
+
+const what = (dev: PdkDevice) => (isMos(dev) || dev.kind === "npn" || dev.kind === "pnp" ? "transistor" : dev.kind);
+
+/** The part kinds the flat layout generator draws or treats as laid out elsewhere (blocks). */
+const instanceOf = (p: Part): Instance => {
+  const base = { id: p.name, conn: {} };
+  if (p.kind === "device" || p.kind === "block" || p.kind === "extsubckt") return { ...base, device: p.device ?? p.kind } as Instance;
+  if (p.kind === "vsource" || p.kind === "isource") return { ...base, source: p.kind === "vsource" ? "voltage" : "current" } as Instance;
+  if (p.kind === "port") return { ...base, port: 1, z0: 50 } as Instance;
+  if (p.kind === "iprobe") return { ...base, probe: true } as Instance;
+  if (isPassive(p.kind)) return { ...base, passive: p.kind === "res" ? "r" : p.kind === "cap" ? "c" : "l", value: 0 } as Instance;
+  if (p.kind === "opamp") return { ...base, opamp: true, gain: 1, gbw: 1 } as Instance;
+  return { ...base, behavioral: "voltage", expr: "0" } as Instance;
+};
+
+/**
+ * Parts with no PDK device that sit inside the cell, among its transistors (core/chip-parts.ts
+ * decides: sources, probes, loads on pins and parts marked off chip are the testbench).
+ */
+function idealChipParts(cell: Cell, conn: Connectivity): Part[] {
+  const electrical = cell.parts.filter((p) => isElectrical(p.kind));
+  if (!electrical.some((p) => p.kind === "device") || !electrical.some((p) => p.kind !== "device" && p.kind !== "block" && p.kind !== "extsubckt")) return [];
+  const netName = (n: Net) => (n.isGround ? "0" : n.name);
+  const nets = [...new Set(conn.byPin.values())];
+  const instances = electrical.map((p) => instanceOf(p) as Instance & { conn: Record<string, string> });
+  const byId = new Map(electrical.map((p, i) => [p.id, instances[i]]));
+  for (const net of nets)
+    for (const x of net.pins) {
+      const inst = byId.get(x.part.id);
+      if (inst) inst.conn[x.pin] = netName(net);
+    }
+  const scope = chipScope({
+    format: "latchworks.circuit/0",
+    name: cell.name,
+    ground: "0",
+    globals: nets.filter((n) => n.supply !== null).map(netName),
+    ports: nets.filter((n) => n.pins.some((x) => x.part.kind === "pin")).map(netName),
+    offChip: electrical.filter((p) => p.offChip).map((p) => p.name),
+    instances,
+    analyses: [],
+  });
+  const ids = new Set(scope.chip.map((c) => c.id));
+  return electrical.filter((p) => ids.has(p.name));
+}
+
+export function runChecks(cell: Cell, env: Env, conn: Connectivity = connectivity(cell, env)): Issue[] {
+  const { pdk } = env;
+  const issues: Issue[] = [];
+  const push = (i: Omit<Issue, "wires" | "at"> & Partial<Pick<Issue, "wires" | "at">>) => {
+    const first = cell.parts.find((p) => p.id === i.parts[0]);
+    issues.push({ wires: [], at: first ? { x: first.x, y: first.y } : null, ...i });
+  };
+  const electrical = cell.parts.filter((p) => isElectrical(p.kind));
+  const deviceOf = (part: Part) => (part.kind === "device" ? pdk.devices.find((d) => d.id === part.device) : undefined);
+  const roleOf = (part: Part, pin: string) => deviceOf(part)?.pins.find((x) => x.name === pin)?.role;
+  if (cell.parts.length === 0) return issues;
+
+  // Missing ground (unless the cell declares an explicit ground pin as a subcircuit port).
+  const hasGroundPin = cell.parts.some((p) => p.kind === "pin" && p.dir === "ground");
+  if (electrical.length > 0 && !conn.nets.some((n) => n.isGround) && !hasGroundPin) {
+    push({
+      id: "no-ground",
+      severity: "error",
+      title: "There is no ground",
+      fix: "Add a ground symbol (press G) or an explicit ground pin. The simulator needs a 0 V reference.",
+      parts: [],
+    });
+  }
+
+  // Shorts and naming clashes.
+  for (const net of conn.nets) {
+    if (net.clashes.length === 0) continue;
+    const supplyNames = new Set(Object.keys(pdk.supplies).map((k) => supplyNetName(k, pdk)));
+    const all = [net.name, ...net.clashes];
+    const short = all.filter((n) => n === "0" || supplyNames.has(n)).length > 1;
+    const show = (n: string) => (n === "0" ? "ground" : n.toUpperCase());
+    push({
+      id: `clash-${net.name}`,
+      severity: short ? "error" : "warning",
+      title: short ? `${all.map(show).join(" and ")} are shorted together` : `One net has several names: ${all.map(show).join(", ")}`,
+      fix: short ? "Remove the wire that connects them, or delete one of the symbols." : "Rename the pins or labels so the net has one name.",
+      parts: net.pins.filter((p) => ["gnd", "vdd", "pin", "label"].includes(p.part.kind)).map((p) => p.part.id),
+      wires: net.wires,
+    });
+  }
+
+  // What can set the voltage of a net.
+  const drives = (net: Net) =>
+    net.isGround ||
+    net.supply !== null ||
+    net.pins.some((p) => {
+      if (
+        isSource(p.part.kind) ||
+        isControlled(p.part.kind) ||
+        p.part.kind === "res" ||
+        p.part.kind === "ind" ||
+        p.part.kind === "bsource" ||
+        p.part.kind === "vswitch" ||
+        p.part.kind === "iprobe" ||
+        p.part.kind === "port" ||
+        p.part.kind === "opamp" ||
+        p.part.kind === "tline" ||
+        p.part.kind === "balun" ||
+        p.part.kind === "verilog" ||
+        p.part.kind === "extsubckt" ||
+        p.part.kind === "block" ||
+        (p.part.kind === "pin" && (p.part.dir === "power" || p.part.dir === "ground" || p.part.dir === "inout"))
+      ) return true;
+      if (p.part.kind !== "device") return false;
+      // Gates, bulks and capacitor plates pass no steady current, so they cannot hold a net at a voltage.
+      const role = roleOf(p.part, p.pin);
+      return role !== undefined && role !== "gate" && role !== "bulk" && role !== "substrate" && deviceOf(p.part)?.kind !== "capacitor";
+    });
+
+  // Floating pins, and bulks on the wrong net.
+  for (const part of electrical) {
+    const dev = part.kind === "device" ? pdk.devices.find((d) => d.id === part.device) : undefined;
+    if (part.kind === "device" && !dev) {
+      push({
+        id: `nodev-${part.id}`,
+        severity: "error",
+        title: `${part.name} is a device that ${pdk.manifest.name} does not have`,
+        fix: "Delete it and place one from the parts list.",
+        parts: [part.id],
+      });
+      continue;
+    }
+    for (const pin of partPins(part, env)) {
+      const net = conn.byPin.get(`${part.id}.${pin.name}`)!;
+      if (net.noConnect) continue;
+      const alone = net.pins.length === 1 && net.wires.length === 0;
+      const role = dev?.pins.find((p) => p.name === pin.name)?.role;
+      const rule = role === "bulk" && dev && isMos(dev) ? pdk.rules.bulk[dev.kind] : undefined;
+      const wantGround = rule?.mustConnectTo === "ground";
+      if (alone || (net.pins.length === 1 && net.wires.length > 0)) {
+        push({
+          id: `float-${part.id}-${pin.name}`,
+          severity: "error",
+          title: `The ${pinWord(part, pin.name, dev)} of ${part.name} is not connected`,
+          fix: rule ? rule.fix : "Draw a wire from this pin (press W), place a no-connect marker, or delete the part.",
+          parts: [part.id],
+          at: { x: pin.x, y: pin.y },
+          autofix: rule && alone
+            ? { label: wantGround ? "Connect to ground" : "Connect to VDD", place: { kind: wantGround ? "gnd" : "vdd", x: pin.x, y: pin.y, supply: wantGround ? undefined : dev!.supply } }
+            : undefined,
+        });
+        continue;
+      }
+      if (rule) {
+        const hasPowerPin = net.pins.some((p) => p.part.kind === "pin" && p.part.dir === (wantGround ? "ground" : "power"));
+        const ok = wantGround ? net.isGround || hasPowerPin : net.supply !== null || hasPowerPin;
+        if (!ok) {
+          push({
+            id: `bulk-${part.id}`,
+            severity: "warning",
+            title: `The bulk of ${part.name} is on ${net.isGround ? "ground" : net.name.toUpperCase()}, not on ${wantGround ? "ground" : "the supply"}`,
+            fix: rule.fix,
+            parts: [part.id],
+            at: { x: pin.x, y: pin.y },
+          });
+        }
+      }
+    }
+  }
+
+  // Nets that only reach gates: nothing sets their voltage.
+  for (const net of conn.nets) {
+    if (drives(net)) continue;
+    const gates = net.pins.filter((p) => p.part.kind === "device" && roleOf(p.part, p.pin) === "gate");
+    if (gates.length === 0 || (net.pins.length === 1 && net.wires.length === 0)) continue;
+    if (net.pins.length === 1) continue; // already reported as not connected
+    const input = net.pins.find((p) => p.part.kind === "pin");
+    push({
+      id: `undriven-${net.name}`,
+      // An input pin without a source is normal for a drawing that is only used as a block.
+      severity: input ? "warning" : "error",
+      stopsSimulation: true,
+      title: input ? `Input ${input.part.name.toUpperCase()} has no source yet` : `Net ${net.name.toUpperCase()} only connects to gates`,
+      fix: input
+        ? "To simulate this drawing by itself, connect a pulse source to it (press U). If you only use it as a block inside another drawing, you can leave it."
+        : "Connect a voltage source to it (press V), so the simulator knows its voltage.",
+      parts: gates.map((p) => p.part.id),
+      wires: net.wires,
+      at: input ? { x: input.x, y: input.y } : { x: gates[0].x, y: gates[0].y },
+    });
+  }
+
+  // Pins: duplicates, unconnected, outputs nobody drives.
+  const pins = cell.parts.filter((p) => p.kind === "pin");
+  const seen = new Map<string, Part>();
+  for (const pin of pins) {
+    if (!pin.name) {
+      push({ id: `unnamed-${pin.id}`, severity: "warning", title: "A pin has no name", fix: "Select it and type a name in the panel on the right.", parts: [pin.id] });
+      continue;
+    }
+    const other = seen.get(pin.name);
+    if (other) {
+      push({
+        id: `dup-${pin.id}`,
+        severity: "warning",
+        title: `Two pins are named ${pin.name.toUpperCase()}`,
+        fix: "Rename one of them. To connect two places without a wire, use a net label instead.",
+        parts: [pin.id, other.id],
+      });
+    } else seen.set(pin.name, pin);
+    const net = conn.byPin.get(`${pin.id}.p`)!;
+    if (net.pins.every((p) => p.part.kind === "pin" || p.part.kind === "label") && net.wires.length === 0) {
+      push({ id: `pin-open-${pin.id}`, severity: "warning", title: `Pin ${pin.name.toUpperCase()} is not connected to anything`, fix: "Draw a wire from it, or delete it.", parts: [pin.id] });
+    } else if (pin.dir === "out" && !drives(net)) {
+      push({ id: `out-undriven-${pin.id}`, severity: "warning", title: `Nothing drives output ${pin.name.toUpperCase()}`, fix: "Connect it to a transistor drain or source.", parts: [pin.id] });
+    }
+  }
+
+  // Wire ends that touch nothing.
+  for (const d of conn.dangling) {
+    push({ id: `dangle-${d.wire}-${d.x}-${d.y}`, severity: "warning", title: "A wire ends in mid-air", fix: "Extend it to a pin or another wire, or delete it.", parts: [], wires: [d.wire], at: { x: d.x, y: d.y } });
+  }
+
+  // Voltage sources: shorted, or above what a transistor on that net can take.
+  const netVolts = new Map<Net, number>();
+  for (const net of conn.nets) if (net.supply) netVolts.set(net, pdk.supplies[net.supply]?.nominal ?? 0);
+  for (const part of cell.parts.filter((p) => p.kind === "vsource")) {
+    const p = conn.byPin.get(`${part.id}.p`)!;
+    const n = conn.byPin.get(`${part.id}.n`)!;
+    if (p === n) {
+      push({ id: `vshort-${part.id}`, severity: "error", title: `Both ends of ${part.name} are on the same net`, fix: "Connect its minus end to ground and its plus end to the net you want to drive.", parts: [part.id] });
+      continue;
+    }
+    const w = part.wave;
+    if (!w || !n.isGround) continue;
+    const vmax = wavePeak(w, (v) => resolveValue(v, pdk));
+    netVolts.set(p, Math.max(netVolts.get(p) ?? 0, vmax));
+  }
+
+  // Sources and ideal parts: values the simulator cannot use.
+  for (const part of cell.parts) {
+    if (isSource(part.kind) && part.wave) {
+      const w = part.wave;
+      if (w.type === "sine" && !(w.freq > 0)) {
+        push({ id: `wave-${part.id}`, severity: "error", title: `The frequency of ${part.name} is ${w.freq} Hz`, fix: "Give the sine source a frequency above zero.", parts: [part.id] });
+      }
+      if (w.type === "pwl" && (w.points.length === 0 || w.points.some((pt, i) => i > 0 && !(pt[0] > w.points[i - 1][0])))) {
+        push({
+          id: `wave-${part.id}`,
+          severity: "error",
+          title: w.points.length === 0 ? `${part.name} has no points` : `The points of ${part.name} are not in time order`,
+          fix: "List the points of a piecewise-linear source as time and value pairs, each later than the one before.",
+          parts: [part.id],
+        });
+      }
+    }
+    if (isPassive(part.kind) && part.value !== undefined && !(part.value > 0)) {
+      push({ id: `value-${part.id}`, severity: "error", title: `The value of ${part.name} is ${part.value}`, fix: "Give it a value above zero.", parts: [part.id] });
+    }
+    if (part.kind === "bsource" && !(part.expr ?? "").trim()) {
+      push({ id: `bexpr-${part.id}`, severity: "error", title: `${part.name} has no expression`, fix: "Enter a behavioral expression such as V(in)*2 in the properties panel.", parts: [part.id] });
+    }
+    if (part.kind === "vswitch" && ((part.ron !== undefined && !(part.ron > 0)) || (part.roff !== undefined && !(part.roff > 0)))) {
+      push({ id: `sw-${part.id}`, severity: "error", title: `${part.name} has a non-positive resistance`, fix: "On and off resistances must be above zero.", parts: [part.id] });
+    }
+    if (part.kind === "opamp" && ((part.gain !== undefined && !(part.gain > 0)) || (part.gbw !== undefined && !(part.gbw > 0)))) {
+      push({ id: `oa-${part.id}`, severity: "error", title: `${part.name} gain and bandwidth must be above zero`, fix: "Set positive DC gain and gain-bandwidth product.", parts: [part.id] });
+    }
+    if (part.kind === "tline" && ((part.z0 !== undefined && !(part.z0 > 0)) || (part.td !== undefined && !(part.td > 0)))) {
+      push({ id: `tl-${part.id}`, severity: "error", title: `${part.name} needs positive impedance and delay`, fix: "Set Z0 and delay above zero.", parts: [part.id] });
+    }
+    if (part.kind === "verilog") {
+      try {
+        parseVerilog(part.verilog ?? DEFAULT_VERILOG);
+      } catch (e) {
+        push({ id: `vlog-${part.id}`, severity: "error", title: `${part.name}: ${(e as Error).message}`, fix: "Fix the Verilog code in the properties panel.", parts: [part.id] });
+      }
+    }
+  }
+  // RF ports: port numbers must be positive integers and unique.
+  const portNums = new Map<number, Part>();
+  for (const part of cell.parts.filter((p) => p.kind === "port")) {
+    const num = part.portNum ?? 1;
+    if (!Number.isInteger(num) || num < 1) {
+      push({ id: `portnum-${part.id}`, severity: "error", title: `${part.name} has invalid port number ${num}`, fix: "Use a positive integer (1, 2, ...).", parts: [part.id] });
+    } else if (portNums.has(num)) {
+      const other = portNums.get(num)!;
+      push({ id: `dupport-${part.id}`, severity: "error", title: `Two RF ports use port number ${num} (${other.name} and ${part.name})`, fix: "Give each RF port its own port number (1, 2, ...).", parts: [part.id, other.id] });
+    } else {
+      portNums.set(num, part);
+    }
+  }
+  for (const [net, volts] of netVolts) {
+    for (const pin of net.pins) {
+      const dev = pin.part.kind === "device" ? pdk.devices.find((d) => d.id === pin.part.device) : undefined;
+      if (!dev) continue;
+      const limit = ratedVoltage(dev);
+      if (!(limit > 0)) continue;
+      if (volts > limit * 1.0001) {
+        push({
+          id: `overv-${pin.part.id}-${net.name}`,
+          severity: "warning",
+          title: `${pin.part.name} is rated for ${limit} V but ${net.name.toUpperCase()} reaches ${Number(volts.toPrecision(4))} V`,
+          fix: `Lower the voltage to ${pdk.supplies[dev.supply]?.nominal ?? limit} V, or use a higher-voltage ${what(dev)}.`,
+          parts: [pin.part.id],
+          at: { x: pin.x, y: pin.y },
+        });
+      }
+    }
+  }
+
+  // Design variables & parameter expressions.
+  const { values: designVars, errors: varErrors } = cellDesignVars(cell, env);
+  for (const [k, msg] of Object.entries(varErrors)) {
+    push({ id: `var-${k}`, severity: "error", title: `Design variable ${msg}`, fix: "Fix the expression in Simulation settings → Variables.", parts: [] });
+  }
+
+  // Parameters outside the PDK's limits (evaluating paramExprs when set).
+  for (const part of cell.parts.filter((p) => p.kind === "device")) {
+    const dev = pdk.devices.find((d) => d.id === part.device);
+    for (const [name, def] of Object.entries(dev?.params ?? {})) {
+      let v = part.params?.[name] ?? def.default;
+      const expr = part.paramExprs?.[name]?.trim();
+      if (expr) {
+        try {
+          v = evalParamExpr(expr, designVars, evalExpr);
+        } catch (e) {
+          push({ id: `paramexpr-${part.id}-${name}`, severity: "error", title: `${part.name}.${name} expression "${expr}": ${(e as Error).message}`, fix: "Fix the expression or define the missing variable.", parts: [part.id] });
+          continue;
+        }
+      }
+      const withheld = withheldValueWarning(pdk, dev!.id, name, v);
+      if (withheld) {
+        // A value the package withholds: the models have it, so it simulates; the layout cannot draw it, and the check says why.
+        push({ id: `param-${part.id}-${name}`, severity: "warning", title: `${def.label} of ${part.name} is ${v} ${def.unit}: it simulates, but cannot be laid out as drawn`, fix: withheld, parts: [part.id] });
+      } else if ((def.min !== undefined && v < def.min) || (def.max !== undefined && v > def.max)) {
+        push({
+          id: `param-${part.id}-${name}`,
+          severity: "error",
+          title: `${def.label} of ${part.name} is ${v} ${def.unit}`,
+          fix: `It must be between ${def.min} and ${def.max} ${def.unit} for ${dev!.label}.`,
+          parts: [part.id],
+        });
+      } else if (def.choices && !def.choices.includes(v)) {
+        push({
+          id: `param-${part.id}-${name}`,
+          severity: "error",
+          title: `${def.label} of ${part.name} is ${v} ${def.unit}`,
+          fix: `${dev!.label} is only modelled at ${def.choices.join(", ")} ${def.unit}.`,
+          parts: [part.id],
+        });
+      } else {
+        // A fixed foundry cell has one size: the models take this one, but the layout draws a placeholder.
+        const off = paramValueProblem(pdk, dev!.id, name, v);
+        if (off)
+          push({
+            id: `param-${part.id}-${name}`,
+            severity: "warning",
+            title: `${def.label} of ${part.name} is ${v} ${def.unit}: the layout can only draw a placeholder`,
+            fix: off,
+            parts: [part.id],
+          });
+      }
+    }
+  }
+  for (const part of cell.parts.filter((p) => isPassive(p.kind) && p.valueExpr?.trim())) {
+    try {
+      const v = evalParamExpr(part.valueExpr!, designVars, evalExpr);
+      if (!(v > 0)) push({ id: `valexpr-${part.id}`, severity: "error", title: `${part.name} expression "${part.valueExpr}" evaluates to ${v}`, fix: "Passive values must be above zero.", parts: [part.id] });
+    } catch (e) {
+      push({ id: `valexpr-${part.id}`, severity: "error", title: `${part.name} expression "${part.valueExpr}": ${(e as Error).message}`, fix: "Fix the expression or define the variable.", parts: [part.id] });
+    }
+  }
+
+  // External subcircuit references & iterated instance bus width checks.
+  for (const part of electrical) {
+    if (part.kind === "extsubckt" && !env.project.libraries?.some((l) => l.id === part.subcktId)) {
+      push({ id: `extsub-${part.id}`, severity: "error", title: `${part.name} refers to a missing external subcircuit`, fix: "Re-import the SPICE library or delete this part.", parts: [part.id] });
+    }
+    try {
+      const iter = parseIteratedName(part.name);
+      if (iter.count > 1 || part.kind === "block") {
+        const child = part.kind === "block" ? env.project.cells.find((c) => c.id === part.cell) : undefined;
+        const portWidths = new Map<string, number>();
+        if (child) for (const cp of cellPorts(child)) portWidths.set(cp.name, Math.max(1, expandBusExpr(cp.name).length));
+        for (const pin of partPins(part, env)) {
+          const net = conn.byPin.get(`${part.id}.${pin.name}`);
+          if (!net || net.noConnect) continue;
+          const pw = portWidths.get(pin.name) ?? 1;
+          if (iter.count > 1 || pw > 1 || net.width > 1) {
+            sliceBusForInstance(net.name, iter.count, pw, `${part.name}.${pin.name}`);
+          }
+        }
+      }
+    } catch (e) {
+      push({ id: `bus-${part.id}`, severity: "error", title: (e as Error).message, fix: "Match the bus width (e.g. DATA[3:0]) with the instance array size (e.g. X1<3:0>).", parts: [part.id] });
+    }
+  }
+
+  // Blocks: missing, looping, or with errors inside.
+  try {
+    usedCells(cell, env);
+  } catch (e) {
+    push({ id: "blocks", severity: "error", title: (e as Error).message, fix: "Delete the block and place it again.", parts: cell.parts.filter((p) => p.kind === "block").map((p) => p.id) });
+  }
+
+  // Ideal parts inside a cell that also has PDK devices: the layout will not hold them.
+  const noLayout = idealChipParts(cell, conn);
+  if (noLayout.length) {
+    const n = noLayout.length;
+    push({
+      id: "no-layout",
+      severity: "warning",
+      title: `${n} ideal part${n > 1 ? "s" : ""} inside the cell will have no layout: ${noLayout.map((p) => p.name).slice(0, 5).join(", ")}${n > 5 ? ` and ${n - 5} more` : ""}`,
+      fix: "Before layout, replace them with PDK devices (resistor, capacitor) or with a circuit of transistors. If one is part of the testbench (a load, an external part), select it and tick Off chip in the panel on the right.",
+      parts: noLayout.map((p) => p.id),
+    });
+  }
+
+  // Duplicate reference names would collide in the netlist.
+  const names = new Map<string, Part>();
+  for (const part of electrical) {
+    const other = names.get(part.name.toLowerCase());
+    if (other) push({ id: `dupname-${part.id}`, severity: "error", title: `Two parts are named ${part.name}`, fix: "Rename one of them in the panel on the right.", parts: [part.id, other.id] });
+    else names.set(part.name.toLowerCase(), part);
+  }
+
+  return issues.sort((a, b) => (a.severity === b.severity ? 0 : a.severity === "error" ? -1 : 1));
+}

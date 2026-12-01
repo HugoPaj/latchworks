@@ -6,12 +6,12 @@
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { chmodSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { networkInterfaces } from "node:os";
 import { join, resolve } from "node:path";
 import type { ServerResponse } from "node:http";
-import { decodeFrames, encodeFrame, liveDir } from "./app-link.ts";
+import { decodeFrames, encodeFrame, liveDir, MAX_FRAME, PRE_AUTH_MAX_FRAME, projectSignature } from "./app-link.ts";
 
 type Emit = (event: string, data: unknown) => void;
 
@@ -33,20 +33,7 @@ let state: State | null = null;
 let starting: Promise<State> | null = null;
 
 /** Names, sizes and times of the project's files (as agent_link.rs `signature`). */
-export function signature(dir: string): string {
-  const rows: string[] = [];
-  const add = (rel: string) => {
-    try {
-      const st = statSync(join(dir, rel));
-      rows.push(`${rel}:${st.size}:${st.mtimeMs}`);
-    } catch {}
-  };
-  add("project.json");
-  try {
-    for (const n of readdirSync(join(dir, "cells")).filter((n) => n.endsWith(".json")).sort()) add(`cells/${n}`);
-  } catch {}
-  return rows.join("|");
-}
+export const signature = projectSignature;
 
 const canon = (p: string) => {
   try {
@@ -77,25 +64,35 @@ function start(): Promise<State> {
       sock.setNoDelay(true);
       sock.on("data", (chunk) => {
         try {
-          buf = decodeFrames(Buffer.concat([buf, chunk]), (data) => {
-            if (!conn) {
-              let hello: { t?: string; key?: string; name?: string; project?: string } = {};
-              try {
-                hello = JSON.parse(data as string);
-              } catch {}
-              const given = Buffer.from(String(hello.key ?? ""));
-              const want = Buffer.from(key);
-              if (hello.t !== "hello" || given.length !== want.length || !timingSafeEqual(given, want)) {
-                sock.end(encodeFrame(JSON.stringify({ t: "error", reason: hello.t === "hello" ? "wrong-key" : "no-hello" })));
+          if (!conn && buf.length + chunk.length > PRE_AUTH_MAX_FRAME + 5) {
+            sock.destroy();
+            return;
+          }
+          buf = Buffer.concat([buf, chunk]);
+          buf = decodeFrames(
+            buf,
+            (data) => {
+              if (sock.writableEnded) return;
+              if (!conn) {
+                let hello: { t?: string; key?: string; name?: string; project?: string } = {};
+                try {
+                  hello = JSON.parse(data as string);
+                } catch {}
+                const given = Buffer.from(String(hello.key ?? ""));
+                const want = Buffer.from(key);
+                if (hello.t !== "hello" || given.length !== want.length || !timingSafeEqual(given, want)) {
+                  sock.end(encodeFrame(JSON.stringify({ t: "error", reason: hello.t === "hello" ? "wrong-key" : "no-hello" })));
+                  return;
+                }
+                conn = next++;
+                conns.set(conn, sock);
+                emit("agent-link", { conn, kind: "open", name: hello.name ?? null, project: hello.project ?? null });
                 return;
               }
-              conn = next++;
-              conns.set(conn, sock);
-              emit("agent-link", { conn, kind: "open", name: hello.name ?? null, project: hello.project ?? null });
-              return;
-            }
-            emit("agent-link", typeof data === "string" ? { conn, kind: "text", text: data } : { conn, kind: "bin", data: Buffer.from(data).toString("base64") });
-          });
+              emit("agent-link", typeof data === "string" ? { conn, kind: "text", text: data } : { conn, kind: "bin", data: Buffer.from(data).toString("base64") });
+            },
+            conn ? MAX_FRAME : PRE_AUTH_MAX_FRAME,
+          );
         } catch {
           sock.destroy();
         }
@@ -160,6 +157,11 @@ export function seen(dir: string) {
 
 export const agentHandlers: Record<string, (args: any) => unknown> = {
   agentLinkProject: async ({ dir }: { dir: string | null }) => {
+    if (dir !== null && dir !== undefined && dir !== "") {
+      if (typeof dir !== "string" || dir.includes("\0") || dir.split(/[\\/]/).includes("..")) {
+        throw new Error("Invalid project directory path.");
+      }
+    }
     const s = await start();
     s.project = dir || null;
     s.watch.dir = s.project;
@@ -181,6 +183,7 @@ export const agentHandlers: Record<string, (args: any) => unknown> = {
 };
 
 let relay: { child: ChildProcess; url: string } | null = null;
+let relayExitHooked = false;
 
 /** As `host_relay` in main.rs: a relay on this computer, through the MCP server's --relay. */
 export async function hostRelay(): Promise<string> {
@@ -194,7 +197,14 @@ export async function hostRelay(): Promise<string> {
     });
     child.once("exit", (code) => fail(new Error(`The relay stopped (exit ${code}). Run npm ci in relay/.`)));
   });
-  process.on("exit", () => child.kill());
+  if (!relayExitHooked) {
+    relayExitHooked = true;
+    process.on("exit", () => {
+      try {
+        relay?.child.kill();
+      } catch {}
+    });
+  }
   const lan = Object.values(networkInterfaces()).flat().find((a) => a && a.family === "IPv4" && !a.internal)?.address ?? "127.0.0.1";
   relay = { child, url: `ws://${lan}:${port}` };
   return relay.url;

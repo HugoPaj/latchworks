@@ -2,8 +2,8 @@
 // Used by the self-check of the desktop app and by the tests.
 
 import type { Pdk } from "../../../core/pdk.ts";
-import { addPart, addWires } from "./edit.ts";
-import { defaultSim, uid, type Cell, type Part, type Wave } from "./types.ts";
+import { addPart, addWires } from "../../../core/model/edit.ts";
+import { defaultSim, uid, type Cell, type Part, type Wave } from "../../../core/model/types.ts";
 
 type Proto = Omit<Part, "id" | "name" | "rot" | "flip"> & { name?: string };
 

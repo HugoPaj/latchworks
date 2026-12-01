@@ -13,11 +13,11 @@ import { buildNetlist } from "../core/netlist.ts";
 import { runNetlist } from "../core/ngspice.ts";
 import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
 import { parseSpiceSubckts } from "../core/subckt.ts";
-import { toCircuit } from "../app/src/model/circuit.ts";
+import { toCircuit } from "../core/model/circuit.ts";
 import { inverterCell } from "../app/src/model/examples.ts";
 import { planRuns } from "../app/src/model/run.ts";
-import { defaultSim, uid, type Cell, type Project } from "../app/src/model/types.ts";
-import { exportXschem, importXschem } from "../app/src/model/xschem.ts";
+import { defaultSim, uid, type Cell, type Project } from "../core/model/types.ts";
+import { exportXschem, importXschem } from "../core/model/xschem.ts";
 
 const pdkId = listPdkIds()[0];
 const pdk = loadPdk(pdkId);

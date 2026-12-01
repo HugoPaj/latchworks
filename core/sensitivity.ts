@@ -2,6 +2,7 @@
 //
 // - `runSensitivity` perturbs each parameter ±delta around nominal (central finite
 //   difference) and reports how every metric moves; `buildTornadoRows` sorts the bars.
+// - `runMismatchContribution` measures each transistor's share of a metric's Vth-mismatch σ.
 // - `analyzeDeviceNoise` runs (or parses) an ngspice `.noise` analysis with per-generator
 //   summaries and attributes the integrated noise to every device, split into thermal (white)
 //   and flicker (1/f) parts. When the simulator's per-device vectors are not available it
@@ -46,6 +47,12 @@ export interface SensitivityEntry {
   normalizedSensitivity: number | null;
 }
 
+export interface SensitivityError {
+  param?: string;
+  values: Record<string, number>;
+  message: string;
+}
+
 export interface SensitivityResult {
   params: SensitivityParam[];
   metrics: string[];
@@ -54,6 +61,8 @@ export interface SensitivityResult {
   entries: Record<string, SensitivityEntry[]>;
   evaluations: number;
   stopped: boolean;
+  /** Any evaluation errors caught during the sweep, with parameter context. */
+  errors: SensitivityError[];
 }
 
 export interface SensitivityOptions {
@@ -61,7 +70,10 @@ export interface SensitivityOptions {
   deltaPct?: number;
   /** Metrics to report; every metric the evaluator returns when left out. */
   metrics?: string[];
+  /** Pre-computed nominal metrics to avoid re-evaluating the baseline circuit. */
+  nominal?: Record<string, number | null>;
   onProgress?: (done: number, total: number) => void;
+  onError?: (error: SensitivityError) => void;
   shouldStop?: () => boolean;
 }
 
@@ -70,10 +82,11 @@ const finite = (v: number | null | undefined): v is number => v !== null && v !=
 /** Perturbs every parameter ±deltaPct around nominal and measures how the metrics move. */
 export async function runSensitivity(params: SensitivityParam[], evaluate: SensitivityEvaluator, opts: SensitivityOptions = {}): Promise<SensitivityResult> {
   const base: Record<string, number> = Object.fromEntries(params.map((p) => [p.name, p.nominal]));
-  const total = 1 + 2 * params.length;
+  const total = (opts.nominal ? 0 : 1) + 2 * params.length;
   let done = 0;
   let stopped = false;
-  const run = async (values: Record<string, number>) => {
+  const errors: SensitivityError[] = [];
+  const run = async (values: Record<string, number>, param?: string) => {
     if (opts.shouldStop?.()) {
       stopped = true;
       return null;
@@ -81,14 +94,21 @@ export async function runSensitivity(params: SensitivityParam[], evaluate: Sensi
     let out: Record<string, number | null>;
     try {
       out = await evaluate(values);
-    } catch {
+    } catch (e) {
+      const err: SensitivityError = {
+        ...(param !== undefined ? { param } : {}),
+        values,
+        message: e instanceof Error ? e.message : String(e),
+      };
+      errors.push(err);
+      opts.onError?.(err);
       out = {};
     }
     done++;
     opts.onProgress?.(done, total);
     return out;
   };
-  const nominal = (await run(base)) ?? {};
+  const nominal = opts.nominal ?? (await run(base)) ?? {};
   const metrics = opts.metrics ?? Object.keys(nominal);
   const entries: Record<string, SensitivityEntry[]> = Object.fromEntries(metrics.map((m) => [m, []]));
   for (const p of params) {
@@ -96,8 +116,8 @@ export async function runSensitivity(params: SensitivityParam[], evaluate: Sensi
     const d = Math.abs(p.nominal) > 1e-30 ? Math.abs(p.nominal) * pct : pct;
     const lowParam = Math.max(p.min ?? -Infinity, p.nominal - d);
     const highParam = Math.min(p.max ?? Infinity, p.nominal + d);
-    const lo = stopped ? null : await run({ ...base, [p.name]: lowParam });
-    const hi = stopped ? null : await run({ ...base, [p.name]: highParam });
+    const lo = stopped ? null : await run({ ...base, [p.name]: lowParam }, p.name);
+    const hi = stopped ? null : await run({ ...base, [p.name]: highParam }, p.name);
     for (const m of metrics) {
       const n = nominal[m] ?? null;
       const l = lo?.[m] ?? null;
@@ -110,7 +130,7 @@ export async function runSensitivity(params: SensitivityParam[], evaluate: Sensi
     }
     if (stopped) break;
   }
-  return { params, metrics, nominal, entries, evaluations: done, stopped };
+  return { params, metrics, nominal, entries, evaluations: done, stopped, errors };
 }
 
 export interface TornadoRow extends SensitivityEntry {
@@ -133,6 +153,336 @@ export function buildTornadoRows(result: SensitivityResult, metric: string): Tor
   const big = Math.max(...rows.map((r) => Math.abs(r.span ?? 0)), 0);
   for (const r of rows) r.relative = big > 0 ? Math.abs(r.span ?? 0) / big : 0;
   return rows;
+}
+
+// ---------- mismatch contributions ----------
+//
+// Each transistor's threshold voltage varies by σ(ΔVth) = AVt / √(W·L·m) (Pelgrom). A DC
+// source in series with its gate shifts its Vth by a chosen amount without touching the
+// foundry model, so the sensitivity of every metric to each device's Vth is measured with the
+// same simulator and testbench as the specs. The device's share of the metric's mismatch σ is
+// (∂M/∂Vth · σVth)², summed as independent variances.
+
+export interface MismatchDevice {
+  /** Hierarchical instance path in the circuit ("M1" at top level, or "B1/M9" inside a block). */
+  id: string;
+  device: string;
+  kind: "nmos" | "pmos";
+  /** Total gate width, length (µm) and multiplier the σ is computed from. */
+  w: number;
+  l: number;
+  m: number;
+  /** Pelgrom threshold mismatch coefficient used, mV·µm. */
+  avt: number;
+  /** Where `avt` came from: the PDK package (measured from its mismatch models), the caller, or an oxide-thickness estimate. */
+  avtSource: "package" | "given" | "estimate";
+  /** For a package value: how it was measured (core/mismatch-avt.ts). */
+  avtMeasured?: string;
+  /** σ(ΔVth) in volts. */
+  sigmaVth: number;
+  /** Optional Pelgrom current-factor mismatch coefficient A_beta in %·µm. */
+  abeta?: number;
+  /** Where `abeta` came from when present. */
+  abetaSource?: "package" | "given";
+  /** σ(Δβ/β) as a dimensionless fraction (abeta * 1e-2 / √(W·L·m)), when A_beta is configured. */
+  sigmaBeta?: number;
+}
+
+/** One entry per device type: its AVt and where it came from, in words (for the UI and reports). */
+export function avtSources(devices: MismatchDevice[]): { device: string; text: string; detail?: string }[] {
+  const seen = new Map<string, { device: string; text: string; detail?: string }>();
+  for (const d of devices) {
+    if (seen.has(d.device)) continue;
+    const from =
+      d.avtSource === "package"
+        ? "measured from the PDK's mismatch models"
+        : d.avtSource === "given"
+          ? "as given"
+          : "estimated from the oxide: no measured value for this device, so confirm with Monte Carlo";
+    seen.set(d.device, { device: d.device, text: `${d.device} ${d.avt} mV·µm (${from})`, ...(d.avtMeasured ? { detail: d.avtMeasured } : {}) });
+  }
+  return [...seen.values()];
+}
+
+/**
+ * Fallback only, for a transistor whose package has no measured AVt (tools/measure-avt.ts): Pelgrom
+ * AVt (mV·µm) estimated from the gate oxide, about 1 mV·µm per nm of oxide, with the
+ * oxide estimated from the device's rated voltage (see `estimateCox`).
+ */
+export function estimateAvt(ratedV: number): number {
+  const toxNm = Math.max(1.5e-9, ratedV / 5e8) * 1e9;
+  return Number(toxNm.toFixed(2));
+}
+
+/**
+ * Every transistor in the circuit (top-level and inside hierarchical subcircuits) with its
+ * σ(ΔVth) and optional σ(Δβ/β). `avt` (mV·µm, by device path, device id, or kind) and
+ * `abeta` (%·µm) override the package's values.
+ */
+export function mismatchDevices(
+  circuit: Circuit,
+  pdk: Pdk,
+  avt: Record<string, number> = {},
+  abeta: Record<string, number> = {},
+): { devices: MismatchDevice[]; skipped: string[] } {
+  const devices: MismatchDevice[] = [];
+  const skipped: string[] = [];
+  for (const f of flattenCircuit(circuit)) {
+    if (!("device" in f.inst) || "block" in f.inst) continue;
+    const inst = f.inst as DeviceInstance;
+    let dev;
+    try {
+      dev = findDevice(pdk, inst.device);
+    } catch {
+      skipped.push(f.path);
+      continue;
+    }
+    if (dev.kind !== "nmos" && dev.kind !== "pmos") continue;
+    const p = inst.params ?? {};
+    const val = (k: string, d: number) => p[k] ?? dev.params[k]?.default ?? d;
+    const w = val("w", 1), l = val("l", 1), m = Math.max(1, val("m", 1));
+    const areaRoot = Math.sqrt(w * l * m);
+    const given = avt[f.path] ?? avt[dev.id] ?? avt[dev.kind];
+    const pkg = dev.mismatch?.avt;
+    const a = given ?? pkg ?? estimateAvt(ratedVoltage(dev));
+    const givenBeta = abeta[f.path] ?? abeta[dev.id] ?? abeta[dev.kind];
+    const pkgBeta = (dev.mismatch as { abeta?: number } | undefined)?.abeta;
+    const ab = givenBeta ?? pkgBeta;
+    devices.push({
+      id: f.path,
+      device: dev.id,
+      kind: dev.kind,
+      w,
+      l,
+      m,
+      avt: a,
+      avtSource: given !== undefined ? "given" : pkg !== undefined ? "package" : "estimate",
+      ...(given === undefined && pkg !== undefined && dev.mismatch?.measured ? { avtMeasured: dev.mismatch.measured } : {}),
+      sigmaVth: (a * 1e-3) / areaRoot,
+      ...(ab !== undefined && ab > 0
+        ? {
+            abeta: ab,
+            abetaSource: givenBeta !== undefined ? "given" : "package",
+            sigmaBeta: (ab * 1e-2) / areaRoot,
+          }
+        : {}),
+    });
+  }
+  return { devices, skipped };
+}
+
+const safeId = (path: string) => path.replace(/[^A-Za-z0-9_]/g, "_");
+
+/**
+ * Clones `circuit` and specializes any shared subcircuits along hierarchical paths so an
+ * edit to `"B1/M9"` only mutates block instance `B1` and leaves other callers untouched.
+ */
+function applyDeviceShifts(
+  circuit: Circuit,
+  shifts: Record<string, number>,
+  editDevice: (inst: DeviceInstance, amount: number, fullPath: string, added: Instance[]) => Instance,
+): Circuit {
+  const subcircuits = (circuit.subcircuits ?? []).map((s) => ({ ...s, instances: [...s.instances] }));
+  const subMap = new Map(subcircuits.map((s) => [s.name, s]));
+  const usedNames = new Set(subcircuits.map((s) => s.name));
+  const uniqueSubName = (base: string, prefix: string) => {
+    let cand = `${base}__mm_${safeId(prefix)}`;
+    let k = 2;
+    while (usedNames.has(cand)) cand = `${base}__mm_${safeId(prefix)}_${k++}`;
+    usedNames.add(cand);
+    return cand;
+  };
+  let topInstances = [...circuit.instances];
+
+  const editList = (list: Instance[], segs: string[], amount: number, fullPath: string, prefix: string): Instance[] => {
+    const [head, ...rest] = segs;
+    const added: Instance[] = [];
+    const next = list.map((inst): Instance => {
+      if (inst.id !== head) return inst;
+      if (rest.length === 0) {
+        if (!("device" in inst)) return inst;
+        return editDevice(inst as DeviceInstance, amount, fullPath, added);
+      }
+      if (!("block" in inst)) return inst;
+      const orig = subMap.get(inst.block);
+      if (!orig) return inst;
+      const newName = uniqueSubName(orig.name, prefix ? `${prefix}_${inst.id}` : inst.id);
+      const cloned: Subcircuit = { ...orig, name: newName, instances: editList(orig.instances, rest, amount, fullPath, prefix ? `${prefix}_${inst.id}` : inst.id) as Subcircuit["instances"] };
+      subcircuits.push(cloned);
+      subMap.set(newName, cloned);
+      return { ...inst, block: newName };
+    });
+    return added.length ? [...next, ...added] : next;
+  };
+
+  for (const [path, dv] of Object.entries(shifts)) {
+    if (!dv) continue;
+    const segs = path.split("/");
+    topInstances = editList(topInstances, segs, dv, path, "");
+  }
+  return {
+    ...circuit,
+    ...(circuit.subcircuits ? { subcircuits } : {}),
+    instances: topInstances,
+  };
+}
+
+/**
+ * The circuit with the threshold voltage of each listed transistor raised by `shift` volts
+ * (negative lowers it): a DC source between the gate net and the transistor's gate pin.
+ * Supports both top-level ids (`"M1"`) and hierarchical block paths (`"B1/M9"`).
+ */
+export function withVthShift(circuit: Circuit, pdk: Pdk, shifts: Record<string, number>): Circuit {
+  return applyDeviceShifts(circuit, shifts, (d, dv, fullPath, added) => {
+    const dev = findDevice(pdk, d.device);
+    const gate = dev.pins.find((p) => p.role === "gate")?.name;
+    if (!gate || d.conn[gate] === undefined) return d;
+    const tag = safeId(fullPath);
+    const inner = `${d.conn[gate]}__vth_${tag}`;
+    // n-channel: a higher Vth acts like a lower gate voltage; p-channel: like a higher one.
+    added.push({ id: `VTH_${tag}`, source: "voltage", conn: { p: inner, n: d.conn[gate] }, dc: dev.kind === "pmos" ? dv : -dv });
+    return { ...d, conn: { ...d.conn, [gate]: inner } };
+  });
+}
+
+/**
+ * The circuit with the current factor β (transconductance & drain current) of each listed
+ * transistor scaled by `(1 + deltaBeta)`: a 0 V sense source on the drain plus a parallel
+ * current-controlled current source (`F`) across drain-source with gain `deltaBeta`.
+ * Supports both top-level ids (`"M1"`) and hierarchical block paths (`"B1/M9"`).
+ */
+export function withBetaShift(circuit: Circuit, pdk: Pdk, shifts: Record<string, number>): Circuit {
+  return applyDeviceShifts(circuit, shifts, (d, dBeta, fullPath, added) => {
+    const dev = findDevice(pdk, d.device);
+    const drain = dev.pins.find((p) => p.role === "drain")?.name;
+    const source = dev.pins.find((p) => p.role === "source")?.name;
+    if (!drain || !source || d.conn[drain] === undefined || d.conn[source] === undefined) return d;
+    const tag = safeId(fullPath);
+    const outerD = d.conn[drain];
+    const outerS = d.conn[source];
+    const innerD = `${outerD}__beta_${tag}`;
+    // Controlled CCCS emits a single 0 V sense source between outerD and innerD and mirrors
+    // dBeta * I_D from outerD to outerS.
+    added.push({ id: `FBETA_${tag}`, controlled: "cccs", conn: { p: outerD, n: outerS, cp: outerD, cn: innerD }, gain: dBeta });
+    return { ...d, conn: { ...d.conn, [drain]: innerD } };
+  });
+}
+
+export interface MismatchContribution {
+  id: string;
+  sigmaVth: number;
+  /** ∂metric/∂Vth by central difference over ±σVth. */
+  derivative: number | null;
+  /** |∂M/∂Vth| · σVth + β mismatch combined 1σ swing of the metric (√(σ_vth² + σ_beta²)). */
+  sigma: number | null;
+  /** Share of the metric's total mismatch variance, 0..1. */
+  share: number;
+  /** Vth-only 1σ swing, when A_beta is also present. */
+  vthSigma?: number | null;
+  /** σ(Δβ/β) fraction when A_beta is configured. */
+  sigmaBeta?: number;
+  /** ∂metric/∂(Δβ/β) by central difference over ±σBeta. */
+  betaDerivative?: number | null;
+  /** β-mismatch-only 1σ swing of the metric. */
+  betaSigma?: number | null;
+}
+
+export interface MismatchResult {
+  devices: MismatchDevice[];
+  skipped: string[];
+  metrics: string[];
+  nominal: Record<string, number | null>;
+  /** metric -> contributions, largest first. */
+  contributions: Record<string, MismatchContribution[]>;
+  /** metric -> the root-sum-square of the contributions (1σ from mismatch). */
+  total: Record<string, number | null>;
+  evaluations: number;
+  stopped: boolean;
+  /** Any simulation errors encountered during mismatch sweeps. */
+  errors: SensitivityError[];
+}
+
+export interface MismatchOptions {
+  /** AVt overrides in mV·µm, by device path/id or "nmos" / "pmos". */
+  avt?: Record<string, number>;
+  /** A_beta overrides in %·µm, by device path/id or "nmos" / "pmos". */
+  abeta?: Record<string, number>;
+  /** Only these transistors (instance paths/ids); all transistors when left out. */
+  only?: string[];
+  metrics?: string[];
+  onProgress?: (done: number, total: number) => void;
+  onError?: (error: SensitivityError) => void;
+  shouldStop?: () => boolean;
+}
+
+/**
+ * How much each transistor's threshold (AVt) and optional current-factor (A_beta) mismatch
+ * moves every metric: central differences over ±σVth (and ±σBeta when configured), traversing
+ * both top-level and hierarchical subcircuit transistors.
+ */
+export async function runMismatchContribution(circuit: Circuit, pdk: Pdk, evaluate: (c: Circuit) => Promise<Record<string, number | null>> | Record<string, number | null>, opts: MismatchOptions = {}): Promise<MismatchResult> {
+  const found = mismatchDevices(circuit, pdk, opts.avt, opts.abeta);
+  const devices = opts.only ? found.devices.filter((d) => opts.only!.includes(d.id)) : found.devices;
+  const betaDevices = devices.filter((d) => (d.sigmaBeta ?? 0) > 0);
+  const totalEvals = 1 + 2 * devices.length + 2 * betaDevices.length;
+  const vthParams = devices.map((d) => ({ name: d.id, nominal: 0, deltaPct: d.sigmaVth * 100 }));
+  const sens = await runSensitivity(vthParams, (values) => evaluate(withVthShift(circuit, pdk, values)), {
+    metrics: opts.metrics,
+    onProgress: opts.onProgress ? (d) => opts.onProgress!(d, totalEvals) : undefined,
+    onError: opts.onError,
+    shouldStop: opts.shouldStop,
+  });
+
+  const betaById = new Map<string, SensitivityEntry[]>();
+  let betaEvals = 0;
+  let stopped = sens.stopped;
+  const errors = [...sens.errors];
+  if (betaDevices.length && !stopped) {
+    const betaParams = betaDevices.map((d) => ({ name: d.id, nominal: 0, deltaPct: d.sigmaBeta! * 100 }));
+    const betaSens = await runSensitivity(betaParams, (values) => evaluate(withBetaShift(circuit, pdk, values)), {
+      metrics: sens.metrics,
+      nominal: sens.nominal,
+      onProgress: opts.onProgress ? (d) => opts.onProgress!(sens.evaluations + d, totalEvals) : undefined,
+      onError: opts.onError,
+      shouldStop: opts.shouldStop,
+    });
+    betaEvals = betaSens.evaluations;
+    stopped = stopped || betaSens.stopped;
+    errors.push(...betaSens.errors);
+    for (const m of sens.metrics) betaById.set(m, betaSens.entries[m] ?? []);
+  }
+
+  const contributions: Record<string, MismatchContribution[]> = {};
+  const total: Record<string, number | null> = {};
+  for (const m of sens.metrics) {
+    const betaEntries = new Map((betaById.get(m) ?? []).map((e) => [e.param, e]));
+    const rows = (sens.entries[m] ?? []).map((e, i): MismatchContribution => {
+      const dev = devices[i];
+      const vthSigma = e.derivative !== null ? Math.abs(e.derivative) * dev.sigmaVth : null;
+      const be = betaEntries.get(dev.id);
+      const betaDerivative = be ? be.derivative : undefined;
+      const betaSigma = be && be.derivative !== null && dev.sigmaBeta ? Math.abs(be.derivative) * dev.sigmaBeta : be ? null : undefined;
+      let sigma: number | null = null;
+      if (vthSigma !== null || (betaSigma !== undefined && betaSigma !== null)) {
+        sigma = Math.hypot(vthSigma ?? 0, betaSigma ?? 0);
+      }
+      return {
+        id: e.param,
+        sigmaVth: dev.sigmaVth,
+        derivative: e.derivative,
+        sigma,
+        share: 0,
+        ...(betaDevices.length ? { vthSigma } : {}),
+        ...(dev.sigmaBeta !== undefined ? { sigmaBeta: dev.sigmaBeta, betaDerivative, betaSigma } : {}),
+      };
+    });
+    const variance = rows.reduce((a, r) => a + (r.sigma ?? 0) ** 2, 0);
+    for (const r of rows) r.share = variance > 0 ? (r.sigma ?? 0) ** 2 / variance : 0;
+    rows.sort((a, b) => (b.sigma ?? -1) - (a.sigma ?? -1));
+    contributions[m] = rows;
+    total[m] = rows.some((r) => r.sigma !== null) ? Math.sqrt(variance) : null;
+  }
+  return { devices, skipped: found.skipped, metrics: sens.metrics, nominal: sens.nominal, contributions, total, evaluations: sens.evaluations + betaEvals, stopped, errors };
 }
 
 // ---------- per-device noise ----------

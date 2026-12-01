@@ -7,11 +7,16 @@ import {
   defaultHb,
   defaultMc,
   defaultNoise,
+  defaultPz,
   defaultSp,
   defaultStb,
   defaultSweep,
+  defaultTranNoise,
   enabledAnalyses,
   engineHasHb,
+  engineHasPhaseNoise,
+  engineHasPz,
+  engineHasTranNoise,
   probeChoices,
   setupOpen,
   simEngine,
@@ -19,15 +24,15 @@ import {
   sourceChoices,
   sweepChoices,
   type AnalysisId,
-} from "../model/analyses.ts";
-import { cellDesignVars } from "../model/circuit.ts";
-import type { DcRange, FrequencyRange, SimOptionSettings, SimSettings } from "../model/types.ts";
+} from "../../../core/model/analyses.ts";
+import { cellDesignVars } from "../../../core/model/circuit.ts";
+import type { DcRange, FrequencyRange, SimOptionSettings, SimSettings } from "../../../core/model/types.ts";
 import { backend } from "../bridge.ts";
 import type { SimulatorInfo } from "../../../core/simulators.ts";
 import { actions, derived, useApp } from "../store.ts";
 import { NumberField, SelectField } from "./Fields.tsx";
 import { Icon } from "./Icon.tsx";
-import { eng, parseEng } from "./format.ts";
+import { eng, parseEng } from "../../../core/format.ts";
 import "./analyses.css";
 import { Select } from "./Select.tsx";
 
@@ -42,6 +47,7 @@ const TABS: { id: Tab; label: string; about: string; group: string }[] = [
   { id: "stb", label: "Stability", about: "Loop gain and phase margin around an iprobe (Tian-Middlebrook) without breaking DC bias.", group: "Analyses" },
   { id: "sp", label: "S-parameters", about: "RF scattering parameters (S11, S21, Smith chart, Rollett K) and optional noise figure.", group: "Analyses" },
   { id: "hb", label: "Harmonic balance", about: "Periodic steady state in the frequency domain (Xyce): spectrum, fundamental, THD and conversion gain.", group: "Analyses" },
+  { id: "pz", label: "Pole-zero", about: "Poles and zeros of the transfer from one net to another: stability, damping and Q at a glance.", group: "Analyses" },
   { id: "sweep", label: "Parameter sweep", about: "Repeats every analysis above while stepping one quantity.", group: "Repeat" },
   { id: "mc", label: "Monte Carlo", about: "Repeats every analysis above with random manufacturing variation.", group: "Repeat" },
   { id: "vars", label: "Variables (.param)", about: "Design variables and expressions usable in device sizes, passives, and parameterized blocks.", group: "Settings" },
@@ -226,6 +232,7 @@ export function SimSetupBody() {
     stb: !!sim.stb?.on,
     sp: !!sim.sp?.on,
     hb: !!sim.hb?.on,
+    pz: !!sim.pz?.on,
     sweep: !!sim.sweep?.on,
     mc: !!sim.mc?.on,
     vars: Object.keys({ ...(d.env.project.params ?? {}), ...(cell.params ?? {}) }).length > 0,
@@ -238,6 +245,11 @@ export function SimSetupBody() {
   const stbV = sim.stb ?? defaultStb(firstProbe);
   const spV = sim.sp ?? defaultSp();
   const hbV = sim.hb ?? defaultHb();
+  const firstInput = cell.parts.find((p) => p.kind === "pin" && p.dir === "in")?.name ?? nets[0]?.value ?? "";
+  const pzV = sim.pz ?? defaultPz(firstInput, firstOutput);
+  const dcSources = cell.parts.filter((p) => (p.kind === "vsource" || p.kind === "isource") && p.name && (!p.wave || p.wave.type === "dc")).map((p) => ({ value: p.name, label: p.kind === "isource" ? `${p.name} (current)` : p.name, unit: p.kind === "isource" ? "A" : "V" }));
+  const tnV = sim.tranNoise ?? defaultTranNoise(dcSources[0]?.value ?? "");
+  const tnUnit = dcSources.find((x) => x.value === tnV.source)?.unit ?? "V";
   const engine = simEngine(sim);
   const engineChoices = [
     ...(engines ?? []).filter((e) => e.available || e.id === engine).map((e) => ({ value: e.id, label: `${e.label}${e.available ? "" : " (not installed)"}${e.capabilities.harmonicBalance ? " · harmonic balance" : ""}` })),
@@ -254,6 +266,7 @@ export function SimSetupBody() {
     else if (id === "stb") setSim({ stb: { ...(sim.stb ?? defaultStb(firstProbe)), on: value } });
     else if (id === "sp") setSim({ sp: { ...(sim.sp ?? defaultSp()), on: value } });
     else if (id === "hb") setSim({ hb: { ...(sim.hb ?? defaultHb()), on: value } });
+    else if (id === "pz") setSim({ pz: { ...(sim.pz ?? defaultPz(firstInput, firstOutput)), on: value } });
     else if (id === "sweep") setSim({ sweep: { ...(sim.sweep ?? defaultSweep(pdk)), on: value } });
     else if (id === "mc") setSim({ mc: { ...(sim.mc ?? defaultMc()), on: value } });
   };
@@ -277,6 +290,18 @@ export function SimSetupBody() {
                 <NumberField label="Time step" mode="eng" unit="s" value={sim.step} min={1e-18} max={sim.stop} onChange={(step) => setSim({ step })} />
               </div>
               <CheckRow label="Start" text="Skip the DC operating point" checked={!!sim.uic} onChange={(v) => setSim({ uic: v || undefined })} />
+              <CheckRow label="Noise" text="Add transient noise to a DC source" checked={!!sim.tranNoise?.on} onChange={(v) => setSim({ tranNoise: { ...tnV, on: v } })} />
+              {sim.tranNoise?.on && (
+                <>
+                  {!engineHasTranNoise(engine) && <p className="notice" data-sim="trnoise-engine">{engine} cannot add noise to a source. Choose ngspice under Advanced → Engine.</p>}
+                  <div className="sim-grid" data-sim="trnoise">
+                    <SelectField label="Noise source" value={tnV.source} options={[...(dcSources.some((x) => x.value === tnV.source) ? [] : [{ value: tnV.source, label: tnV.source ? `${tnV.source} (missing or not DC)` : "Place a DC source first…", missing: true }]), ...dcSources]} onChange={(source) => setSim({ tranNoise: { ...tnV, source } })} />
+                    <NumberField label="Density" mode="eng" unit={`${tnUnit}/√Hz`} value={tnV.density} min={0} onChange={(density) => setSim({ tranNoise: { ...tnV, density } })} />
+                    <NumberField label="Bandwidth" mode="eng" unit="Hz" value={tnV.fmax} min={1} onChange={(fmax) => setSim({ tranNoise: { ...tnV, fmax } })} />
+                  </div>
+                  <p className="muted small">White noise up to the bandwidth rides on the source's DC value (ngspice trnoise), so jitter and noise show in the waveforms. The devices' own noise is not included: use the Noise analysis for that.</p>
+                </>
+              )}
             </>
           )}
 
@@ -344,7 +369,7 @@ export function SimSetupBody() {
                   {engine === "ngspice" ? "The bundled ngspice has no harmonic balance (and no .pss)." : `${engine} has no harmonic balance.`}{" "}
                   {(engines ?? []).some((e) => e.available && e.capabilities.harmonicBalance)
                     ? "Choose Xyce under Advanced → Engine."
-                    : "Install Xyce (xyce.sandia.gov) and run Latchworks in the browser with npm run backend, then choose it under Advanced → Engine. Until then, take an FFT of a long transient."}
+                    : "Install Xyce (xyce.sandia.gov) and put Xyce on PATH, or set LATCHWORKS_XYCE to the program; restart Latchworks and choose it under Advanced → Engine. Until then, take an FFT of a long transient."}
                 </p>
               )}
               <div className="sim-grid">
@@ -353,6 +378,18 @@ export function SimSetupBody() {
                 <NumberField label="Harmonics" value={hbV.harmonics} integer min={1} max={64} onChange={(harmonics) => setSim({ hb: { ...hbV, harmonics } })} />
               </div>
               <p className="muted small">Sine sources at these frequencies drive the circuit. The spectrum, fundamental, THD and conversion gain appear under Waveforms.</p>
+            </>
+          )}
+
+          {tab === "pz" && (
+            <>
+              {!engineHasPz(engine) && <p className="notice" data-sim="pz-engine">{engine} has no pole-zero analysis. Choose ngspice under Advanced → Engine.</p>}
+              <div className="sim-grid">
+                <SelectField label="Input net" value={pzV.input} options={[...(nets.some((n) => n.value === pzV.input) ? [] : [{ value: pzV.input, label: pzV.input ? `${pzV.input.toUpperCase()} (missing)` : "Choose…", missing: true }]), ...nets]} onChange={(input) => setSim({ pz: { ...pzV, input } })} />
+                <SelectField label="Output net" value={pzV.output} options={[...(nets.some((n) => n.value === pzV.output) ? [] : [{ value: pzV.output, label: pzV.output ? `${pzV.output.toUpperCase()} (missing)` : "Choose…", missing: true }]), ...nets]} onChange={(output) => setSim({ pz: { ...pzV, output } })} />
+                <SelectField label="Transfer" value={pzV.transfer} options={[{ value: "vol", label: "Voltage gain (output / input voltage)" }, { value: "cur", label: "Transimpedance (output voltage / input current)" }]} onChange={(transfer) => setSim({ pz: { ...pzV, transfer } })} />
+              </div>
+              <p className="muted small">Both nets are taken against ground. The poles and zeros, with their frequency and Q, appear under Waveforms. {engineHasPhaseNoise(engine) ? "" : "Phase noise is not offered: none of the engines Latchworks runs computes it (the bundled ngspice has no .pss)."}</p>
             </>
           )}
 

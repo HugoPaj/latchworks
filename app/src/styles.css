@@ -148,7 +148,7 @@ b, strong { font-weight: 600; }
 button, input, select, button.select, textarea { font: inherit; color: inherit; letter-spacing: inherit; }
 button { cursor: pointer; border: 0; background: none; padding: 0; transition: background-color 0.12s, border-color 0.12s, color 0.12s, box-shadow 0.12s; }
 button:disabled { cursor: default; opacity: 0.45; }
-:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 28%, transparent); outline-offset: 0; }
+:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 75%, transparent); outline-offset: 0; }
 ::selection { background: color-mix(in srgb, var(--accent) 22%, transparent); }
 ::-webkit-scrollbar { width: 11px; height: 11px; }
 ::-webkit-scrollbar-thumb { background: var(--scroll); border-radius: 999px; border: 3px solid transparent; background-clip: content-box; }
@@ -355,6 +355,13 @@ button.app-mark:hover { background: var(--hover); }
 .menu-note { padding: 6px 9px 8px; font-size: 12px; color: var(--ink-dim); max-width: 260px; white-space: normal; }
 .menu-two { display: flex; flex-direction: column; min-width: 0; }
 .menu-two small { color: var(--ink-dim); font-size: 11px; max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A device the package does not sign off: a mark beside its name, and why under it. */
+.signoff-mark { margin-left: 6px; padding: 0 5px; border-radius: 3px; background: var(--warn-soft); color: var(--warn); font-size: 10px; font-weight: 600; white-space: nowrap; vertical-align: 1px; }
+.menu-two small.signoff-why { color: var(--warn); }
+.signoff-note { margin: 4px 0 8px; padding: 6px 8px; border-radius: 4px; line-height: 1.4; }
+.signoff-note.not-ready { background: var(--warn-soft); color: var(--ink); border-left: 3px solid var(--warn); }
+.signoff-note.ready { background: var(--good-soft); color: var(--ink); border-left: 3px solid var(--good); }
+.field-problem { margin: -2px 0 8px; color: var(--error); line-height: 1.4; }
 .menu-grow { flex: 1; }
 .menu-check { width: 14px; display: inline-grid; place-items: center; color: var(--accent); }
 
@@ -474,6 +481,7 @@ button.tree-row:hover, .tree-row.split:hover { background: var(--hover); }
   .btab { padding: 0 9px; }
 }
 .bottom-bar { display: flex; align-items: center; gap: 2px; height: 38px; padding: 0 5px; flex: none; cursor: ns-resize; }
+.bottom-tabs { display: flex; align-items: center; gap: 2px; min-width: 0; }
 .btab { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 8px; color: var(--ink-dim); font-weight: 550; border: 1px solid transparent; }
 .btab:hover { color: var(--ink); background: var(--hover); }
 .btab.on { color: var(--ink); background: var(--raised); border-color: var(--line); box-shadow: var(--raised-shadow); }
@@ -520,7 +528,8 @@ button.tree-row:hover, .tree-row.split:hover { background: var(--hover); }
 .wave-side > .wave-head:first-child { border-top: 0; padding-top: 0; margin-top: 0; }
 /* Plot with its view controls above it; the side column holds only readouts. */
 .wave-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.wave-main .wave-canvas { flex: 1 1 0; height: auto; min-height: 0; }
+.wave-stage { flex: 1 1 0; min-width: 0; min-height: 0; position: relative; display: flex; }
+.wave-canvas-base { width: 100%; height: 100%; display: block; pointer-events: none; }
 .wave-toolbar { flex: none; margin: 0; padding: 4px 10px; border-bottom: 1px solid var(--line); }
 .wave-toolbar .wave-subtools { margin: 0; }
 .wave-label { margin-left: 8px; font-size: 11px; color: var(--ink-faint); }
@@ -584,7 +593,7 @@ button.tree-row:hover, .tree-row.split:hover { background: var(--hover); }
 .wave-side .menu hr { margin: 4px 0; border: 0; border-top: 1px solid var(--line); }
 .cursor-read { margin: 8px 0; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--ink-dim); }
 .cursor-read span { display: inline-block; width: 16px; font-weight: 600; color: var(--ink); }
-.wave-canvas { flex: 1; min-width: 0; width: 100%; height: 100%; display: block; cursor: crosshair; touch-action: none; }
+.wave-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: crosshair; touch-action: none; }
 /* In a narrow panel the plot sits above its readouts instead of being squeezed beside them. */
 @container (max-width: 640px) {
   .waves { flex-direction: column; min-height: 0; }
@@ -738,7 +747,7 @@ p.stale { color: var(--warn); font-size: 12px; font-weight: 550; margin-top: 6px
 .rt-head + .rt-row { border-top: 1px solid var(--line); border-radius: 10px 10px 0 0; }
 .rt-row:last-child { border-radius: 0 0 10px 10px; }
 .rt-head + .rt-row:last-child { border-radius: 10px; }
-.rt-row:not(.rt-head):hover, .rt-row:focus-visible { background: color-mix(in srgb, var(--panel) 96%, var(--ink)); outline: none; }
+.rt-row:not(.rt-head):hover, .rt-row:focus-visible { background: color-mix(in srgb, var(--panel) 96%, var(--ink)); }
 .rt-head { cursor: default; font-size: 11.5px; font-weight: 500; color: var(--ink-dim); background: none; border: 0; padding: 9px 13px 8px 17px; }
 .rt-name { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--ink-dim); }
 .rt-name b { color: var(--ink); font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

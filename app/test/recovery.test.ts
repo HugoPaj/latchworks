@@ -3,6 +3,8 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { fromFiles, toFiles } from "../src/model/files.ts";
+import { defaultSim, type Project } from "../../core/model/types.ts";
 import {
   describeWhen,
   journalAction,
@@ -89,4 +91,45 @@ test("the prompt says when the copy was written", () => {
   assert.equal(describeWhen(now - 5 * 60_000, now, t, d), "5 minutes ago");
   assert.equal(describeWhen(now - 60_000, now, t, d), "1 minute ago");
   assert.match(describeWhen(now - 3 * 86_400_000, now, t, d), /^D\d+ at T\d+$/);
+});
+
+test("cell layouts round-trip through project files and recovery snapshots without breaking layout-less cells", () => {
+  const baseProject: Project = {
+    format: "latchworks.project/0",
+    name: "amp",
+    pdk: { id: "sky130", version: "1" },
+    corner: "tt",
+    cells: [{ id: "c1", name: "main", parts: [], wires: [], sim: defaultSim() }],
+  };
+  const plainFiles = toFiles(baseProject);
+  assert.equal(plainFiles["cells/main.cell.json"].includes('"layout"'), false);
+  assert.deepEqual(fromFiles(plainFiles), baseProject);
+
+  const layout = {
+    name: "main",
+    lambda: 50,
+    bbox: { x1: 0, y1: 0, x2: 1000, y2: 1000 },
+    shapes: [{ id: "s1", layer: "MET1" as const, x1: 0, y1: 0, x2: 500, y2: 200, net: "out", role: "user" as const }],
+    devices: [],
+    terminals: [],
+    labels: [],
+    pins: [],
+    notes: [],
+    rules: { source: "lambda" as const, grid: 5, minWidth: {}, minSpace: {}, minArea: {}, viaSize: {}, enclosure: {} },
+  };
+  const withLayout: Project = {
+    ...baseProject,
+    cells: [{ ...baseProject.cells[0], layout }],
+  };
+  const editedFiles = toFiles(withLayout);
+  assert.equal(editedFiles["cells/main.cell.json"].includes('"layout"'), true);
+  assert.deepEqual(fromFiles(editedFiles), withLayout);
+
+  const snap = makeSnapshot("/p/amp", { name: "amp", pdk: "sky130" }, editedFiles, plainFiles, 2000);
+  const offer = recoveryOffer(snap, plainFiles);
+  assert.equal(offer.kind, "offer");
+  if (offer.kind === "offer") {
+    const recovered = fromFiles(recoveredFiles(offer, plainFiles, () => editedFiles));
+    assert.deepEqual(recovered.cells[0].layout, layout);
+  }
 });

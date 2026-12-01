@@ -18,10 +18,37 @@ import type { Plot } from "./simulators.ts";
 
 /** Name of the plot harmonic balance results are read into; the result viewer keys on it. */
 export const HB_PLOT_NAME = "Harmonic balance spectrum";
+/** Name of the time-domain plot Xyce writes alongside `.hb` (`circuit.cir.HB.TD.prn`). */
+export const HB_TD_PLOT_NAME = "Transient (Harmonic balance)";
 
 /** Frequencies within this relative distance are the same tone. */
 const SAME = 1e-6;
 const same = (a: number, b: number) => Math.abs(a - b) <= SAME * Math.max(Math.abs(a), Math.abs(b), 1e-30);
+const freqBucket = (f: number) => Math.round(Math.log(Math.abs(f)) * 1e5);
+
+function findBucketRow(buckets: Map<number, number[][]>, targetAbsFreq: number, freqCol: number): number[] | undefined {
+  const b = freqBucket(targetAbsFreq);
+  for (let d = -1; d <= 1; d++) {
+    const list = buckets.get(b + d);
+    if (!list) continue;
+    for (const row of list) {
+      if (same(Math.abs(row[freqCol]), targetAbsFreq)) return row;
+    }
+  }
+  return undefined;
+}
+
+function hasBucketFreq(buckets: Map<number, number[]>, targetFreq: number): boolean {
+  const b = freqBucket(targetFreq);
+  for (let d = -1; d <= 1; d++) {
+    const list = buckets.get(b + d);
+    if (!list) continue;
+    for (const f of list) {
+      if (same(f, targetFreq)) return true;
+    }
+  }
+  return false;
+}
 
 /**
  * Reads Xyce's harmonic balance frequency-domain table into a complex plot named
@@ -53,18 +80,48 @@ export function parseXyceHbFd(text: string): Plot {
   }
   if (!table.length) throw new Error("The harmonic balance output has a header but no values. Look at the simulator log for why it stopped.");
 
+  // Index negative frequencies in O(N) via log-frequency buckets for O(N) folding.
+  const negByBucket = new Map<number, number[][]>();
+  let hasNegative = false;
+  for (const r of table) {
+    const f = r[freqCol];
+    if (f < 0 && !same(f, 0)) {
+      hasNegative = true;
+      const b = freqBucket(-f);
+      let list = negByBucket.get(b);
+      if (!list) {
+        list = [];
+        negByBucket.set(b, list);
+      }
+      list.push(r);
+    }
+  }
+
   // Fold negative frequencies onto positive ones: one-sided peak phasors.
   const freqs: number[] = [];
   const re: number[][] = signals.map(() => []);
   const im: number[][] = signals.map(() => []);
-  const hasNegative = table.some((r) => r[freqCol] < 0);
-  const indexOf = (f: number) => freqs.findIndex((g) => same(f, g));
+  const seenPosBuckets = new Map<number, number[]>();
+  let sawDc = false;
   for (const r of table) {
     const f = r[freqCol];
     if (f < 0) continue;
-    if (indexOf(f) >= 0) continue;
-    freqs.push(f);
     const isDc = same(f, 0) || f === 0;
+    if (isDc) {
+      if (sawDc) continue;
+      sawDc = true;
+    } else {
+      if (hasBucketFreq(seenPosBuckets, f)) continue;
+      const b = freqBucket(f);
+      let list = seenPosBuckets.get(b);
+      if (!list) {
+        list = [];
+        seenPosBuckets.set(b, list);
+      }
+      list.push(f);
+    }
+    freqs.push(f);
+    const neg = !isDc && hasNegative ? findBucketRow(negByBucket, f, freqCol) : undefined;
     signals.forEach((s, k) => {
       const a = r[s.re];
       const b = r[s.im];
@@ -73,7 +130,6 @@ export function parseXyceHbFd(text: string): Plot {
         im[k].push(b);
         return;
       }
-      const neg = hasNegative ? table.find((q) => q[freqCol] < 0 && same(-q[freqCol], f)) : undefined;
       if (neg) {
         // X_k + conj(X_-k)
         re[k].push(a + neg[s.re]);
@@ -96,6 +152,42 @@ export function parseXyceHbFd(text: string): Plot {
   };
 }
 
+/** Reads Xyce's `.HB.TD.prn` time-domain table into a real transient-compatible plot. */
+export function parseXyceHbTd(text: string): Plot {
+  const rows = text.replace(/\r\n/g, "\n").split("\n").map((l) => l.trim()).filter(Boolean);
+  const headAt = rows.findIndex((l) => /^(?:index\s+)?time\b/i.test(l));
+  if (headAt < 0) throw new Error("The harmonic balance time-domain output has no header line (Index TIME ...).");
+  const cols = rows[headAt].split(/[\s,]+/).filter(Boolean);
+  const timeCol = cols.findIndex((c) => /^time$/i.test(c));
+  if (timeCol < 0) throw new Error("The harmonic balance time-domain output has no TIME column.");
+  const sigCols = cols
+    .map((c, i) => ({ name: c.toLowerCase(), index: i }))
+    .filter((c) => c.index !== timeCol && c.name !== "index");
+  const table: number[][] = [];
+  for (const line of rows.slice(headAt + 1)) {
+    if (/^end of xyce/i.test(line)) break;
+    const v = line.split(/[\s,]+/).map(Number);
+    if (v.length < cols.length || v.some((x) => !Number.isFinite(x))) continue;
+    table.push(v);
+  }
+  if (!table.length) throw new Error("The harmonic balance time-domain output has a header but no values.");
+  const variables = [
+    { name: "time", type: "time" },
+    ...sigCols.map((s) => ({ name: s.name, type: s.name.startsWith("i(") ? "current" : "voltage" })),
+  ];
+  const data = [
+    Float64Array.from(table, (r) => r[timeCol]),
+    ...sigCols.map((s) => Float64Array.from(table, (r) => r[s.index])),
+  ];
+  return {
+    title: "Harmonic balance time domain",
+    name: HB_TD_PLOT_NAME,
+    variables,
+    points: table.length,
+    data,
+  };
+}
+
 /** One signal of a harmonic balance result: frequencies (ascending, from 0) and one-sided peak phasors. */
 export interface HbSignal {
   freq: ArrayLike<number>;
@@ -112,23 +204,105 @@ export function hbAmplitude(s: HbSignal, f: number): number | null {
 /** Peak amplitude in dBV (dB relative to 1 V peak). */
 export const dbv = (amplitude: number) => 20 * Math.log10(Math.max(amplitude, 1e-300));
 
+/** Power in dBm of a peak sinusoidal voltage across load impedance `z0` (default 50 Ω). */
+export const dbm = (amplitude: number, z0 = 50) => 10 * Math.log10(Math.max((amplitude * amplitude) / (2 * z0) * 1000, 1e-300));
+
 /**
- * Total harmonic distortion of the tone at `f0`: √(Σ A(k·f0)², k = 2..) / A(f0), over the
- * harmonics the result holds (up to `maxHarmonic` when given). A ratio, not in percent.
+ * Total harmonic distortion of the tone at `f0`: √(Σ A(k·f0)², k = 2..) / A(f0), over all
+ * harmonics present in the spectrum (up to `maxHarmonic` when given). Missing harmonics
+ * (e.g. even harmonics in a balanced/differential circuit) are skipped rather than stopping early.
  */
 export function hbThd(s: HbSignal, f0: number, maxHarmonic = Infinity): { ratio: number; harmonics: number } | null {
+  if (!(f0 > 0)) return null;
   const a1 = hbAmplitude(s, f0);
   if (a1 === null || !(a1 > 0)) return null;
   let sum = 0;
-  let n = 0;
-  for (let k = 2; k <= maxHarmonic; k++) {
-    const a = hbAmplitude(s, k * f0);
-    if (a === null) break;
+  const seen = new Set<number>();
+  for (let i = 0; i < s.freq.length; i++) {
+    const f = s.freq[i];
+    if (!(f > 0)) continue;
+    const k = Math.round(f / f0);
+    if (k < 2 || k > maxHarmonic || seen.has(k) || !same(f, k * f0)) continue;
+    seen.add(k);
+    const a = Math.hypot(s.re[i], s.im[i]);
     sum += a * a;
-    n++;
   }
-  if (!n) return null;
-  return { ratio: Math.sqrt(sum) / a1, harmonics: n };
+  if (!seen.size) return null;
+  return { ratio: Math.sqrt(sum) / a1, harmonics: seen.size };
+}
+
+/** Two-tone 3rd-order intermodulation distortion at `2·min - max` and `2·max - min`. */
+export interface HbImd3Result {
+  /** Worst-case IM3 amplitude divided by RMS fundamental tone amplitude. */
+  ratio: number;
+  /** IM3 relative to fundamental in dBc (negative for linear circuits). */
+  dbc: number;
+  /** Amplitude of the lower IM3 product (2·f_lo - f_hi), or null if absent / non-positive frequency. */
+  im3Low: number | null;
+  /** Amplitude of the upper IM3 product (2·f_hi - f_lo), or null if absent. */
+  im3High: number | null;
+  fLow: number;
+  fHigh: number;
+}
+
+/** Computes two-tone 3rd-order intermodulation (IMD3) for fundamental tones `f1` and `f2`. */
+export function hbImd3(s: HbSignal, f1: number, f2: number): HbImd3Result | null {
+  if (!(f1 > 0) || !(f2 > 0) || same(f1, f2)) return null;
+  const a1 = hbAmplitude(s, f1);
+  const a2 = hbAmplitude(s, f2);
+  if (a1 === null || a2 === null || !(a1 > 0 && a2 > 0)) return null;
+  const aFund = Math.sqrt((a1 * a1 + a2 * a2) / 2);
+  const lo = Math.min(f1, f2);
+  const hi = Math.max(f1, f2);
+  const fLow = 2 * lo - hi;
+  const fHigh = 2 * hi - lo;
+  const im3Low = fLow > 0 ? hbAmplitude(s, fLow) : null;
+  const im3High = hbAmplitude(s, fHigh);
+  if (im3Low === null && im3High === null) return null;
+  const worst = Math.max(im3Low ?? 0, im3High ?? 0);
+  if (!(worst >= 0)) return null;
+  return {
+    ratio: worst / aFund,
+    dbc: dbv(worst) - dbv(aFund),
+    im3Low,
+    im3High,
+    fLow,
+    fHigh,
+  };
+}
+
+/**
+ * Output-referred 3rd-order intercept point (OIP3) from a two-tone HB spectrum.
+ * Returns dBm when `z0` is given, otherwise dBV (consistent with `dbv`).
+ */
+export function hbOip3(out: HbSignal, f1: number, f2: number, z0?: number): number | null {
+  const imd = hbImd3(out, f1, f2);
+  if (!imd) return null;
+  const a1 = hbAmplitude(out, f1)!;
+  const a2 = hbAmplitude(out, f2)!;
+  const aFund = Math.sqrt((a1 * a1 + a2 * a2) / 2);
+  const pFund = z0 !== undefined ? dbm(aFund, z0) : dbv(aFund);
+  return pFund - imd.dbc / 2;
+}
+
+/**
+ * Input-referred 3rd-order intercept point (IIP3) from a two-tone HB spectrum and either
+ * the input spectrum `input` or a known small-signal power/voltage gain `gainDb`.
+ * Returns dBm when `z0` is given, otherwise dBV.
+ */
+export function hbIip3(out: HbSignal, f1: number, f2: number, input: HbSignal | number, z0?: number): number | null {
+  const oip3 = hbOip3(out, f1, f2, z0);
+  if (oip3 === null) return null;
+  if (typeof input === "number") return oip3 - input;
+  const out1 = hbAmplitude(out, f1);
+  const out2 = hbAmplitude(out, f2);
+  const in1 = hbAmplitude(input, f1);
+  const in2 = hbAmplitude(input, f2);
+  if (out1 === null || out2 === null || in1 === null || in2 === null || !(in1 > 0 && in2 > 0)) return null;
+  const outFund = Math.sqrt((out1 * out1 + out2 * out2) / 2);
+  const inFund = Math.sqrt((in1 * in1 + in2 * in2) / 2);
+  const gainDb = dbv(outFund) - dbv(inFund);
+  return oip3 - gainDb;
 }
 
 /** Conversion gain in dB: the output tone at `fOut` over the input tone at `fIn` (e.g. IF over RF for a mixer). */

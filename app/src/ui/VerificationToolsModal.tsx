@@ -6,17 +6,18 @@ import { useMemo, useRef, useState } from "react";
 import { lintInputFromPlots, runAnalogLint, type AnalogLintFinding, type AnalogLintReport, type LintSeverity } from "../../../core/analog-lint.ts";
 import { optimizeCircuit, type OptHistoryPoint, type OptObjectiveKind, type OptParam, type OptResult, type OptSpecConstraint } from "../../../core/optimizer.ts";
 import { findDevice, type Pdk } from "../../../core/pdk.ts";
-import { analyzeDeviceNoise, buildTornadoRows, runSensitivity, type DeviceNoiseReport, type SensitivityResult } from "../../../core/sensitivity.ts";
+import { analyzeDeviceNoise, avtSources, buildTornadoRows, mismatchDevices, runMismatchContribution, runSensitivity, type DeviceNoiseReport, type MismatchResult, type SensitivityResult } from "../../../core/sensitivity.ts";
+import type { Circuit } from "../../../core/netlist.ts";
 import { backend } from "../bridge.ts";
-import { cellDesignVars, toCircuit } from "../model/circuit.ts";
+import { cellDesignVars, toCircuit } from "../../../core/model/circuit.ts";
 import { highlightDevice, highlightNet } from "../model/crossprobe.ts";
 import { currentLayout } from "../model/layout-store.ts";
 import { runAnalyses, runControl, type RunControl } from "../model/run.ts";
 import { contextOf, measureAll, resolveMatrix, signalChoices, sourcesOf, specSim } from "../model/specs.ts";
-import type { Env } from "../model/symbols.ts";
-import type { Cell, Project } from "../model/types.ts";
+import type { Env } from "../../../core/model/symbols.ts";
+import type { Cell, Project } from "../../../core/model/types.ts";
 import { actions, derived, useApp } from "../store.ts";
-import { eng } from "./format.ts";
+import { eng } from "../../../core/format.ts";
 import { Select } from "./Select.tsx";
 
 export type VerificationTab = "optimizer" | "sensitivity" | "soa";
@@ -86,12 +87,12 @@ function withValues(cell: Cell, project: Project, params: OptParam[], values: Re
 }
 
 /** Runs the cell with these values and measures every saved measurement. */
-async function measureCell(cell: Cell, env: Env, params: OptParam[], values: Record<string, number>, control: RunControl): Promise<{ metrics: Record<string, number | null>; ok: boolean; error?: string }> {
+async function measureCell(cell: Cell, env: Env, params: OptParam[], values: Record<string, number>, control: RunControl, transform?: (c: Circuit) => Circuit): Promise<{ metrics: Record<string, number | null>; ok: boolean; error?: string }> {
   const next = withValues(cell, env.project, params, values);
   const nextEnv: Env = { ...env, project: { ...next.project, cells: next.project.cells.map((c) => (c.id === cell.id ? next.cell : c)) } };
   const matrix = resolveMatrix(cell.specs?.matrix, env.pdk, next.cell);
   const sim = { ...specSim(next.cell, { ...matrix, sweep: false, mc: 0 }), sweep: undefined, mc: undefined };
-  const out = await runAnalyses(next.cell, nextEnv, { corner: env.project.corner, sim, control });
+  const out = await runAnalyses(next.cell, nextEnv, { corner: env.project.corner, sim, control, ...(transform ? { transform } : {}) });
   if (!out.ok) return { metrics: {}, ok: false, error: out.message };
   const measured = measureAll(cell.specs?.measurements ?? [], contextOf(out.plots, sim, sourcesOf(next.cell, nextEnv)));
   const metrics: Record<string, number | null> = {};
@@ -236,6 +237,34 @@ function NoiseBars(props: { report: DeviceNoiseReport }) {
             <rect x={pad.l} y={y + 3} width={Math.max(0.5, sw(th))} height={rowH - 6} fill="var(--accent)" rx={2} />
             <rect x={pad.l + sw(th)} y={y + 3} width={Math.max(0, sw(fl))} height={rowH - 6} fill="var(--warn)" rx={2} />
             <text x={pad.l + sw(d.sharePct) + 4} y={y + 13} fontSize={9} fill="var(--ink-dim)">{d.sharePct.toFixed(1)} %</text>
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
+function MismatchBars(props: { result: MismatchResult; metric: string }) {
+  const rows = (props.result.contributions[props.metric] ?? []).filter((r) => r.sigma !== null);
+  if (!rows.length) return <p className="muted small">No measurable change in {props.metric} from threshold mismatch.</p>;
+  const W = 460;
+  const rowH = 20;
+  const pad = { l: 80, r: 110, t: 22, b: 6 };
+  const H = pad.t + rows.length * rowH + pad.b;
+  const max = Math.max(...rows.map((r) => r.share), 1e-9);
+  const sw = (share: number) => (share / max) * (W - pad.l - pad.r);
+  const total = props.result.total[props.metric];
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} width="100%" style={{ maxWidth: W, display: "block" }} role="img" aria-label={`Mismatch contributions to ${props.metric}`}>
+      <text x={pad.l} y={11} fontSize={10} fontWeight={600} fill="var(--ink)">{props.metric}: σ {total !== null ? eng(total, "", 3) : "—"} from Vth mismatch</text>
+      {rows.map((r, i) => {
+        const y = pad.t + i * rowH;
+        return (
+          <g key={r.id} style={{ cursor: "pointer" }} onClick={() => probe(r.id)}>
+            <title>{`${r.id}: σVth ${eng(r.sigmaVth, "V", 3)}, ∂/∂Vth ${r.derivative !== null ? eng(r.derivative, "", 3) : "—"} per V, σ ${eng(r.sigma ?? 0, "", 3)}`}</title>
+            <text x={pad.l - 6} y={y + 13} fontSize={10} textAnchor="end" fill="var(--ink)">{r.id}</text>
+            <rect x={pad.l} y={y + 3} width={Math.max(0.5, sw(r.share))} height={rowH - 6} fill="var(--accent)" rx={2} />
+            <text x={pad.l + sw(r.share) + 4} y={y + 13} fontSize={9} fill="var(--ink-dim)">{(r.share * 100).toFixed(1)} % · σ {eng(r.sigma ?? 0, "", 3)}</text>
           </g>
         );
       })}
@@ -426,7 +455,7 @@ function SensitivityTab(props: { cell: Cell; env: Env; rows: TunableRow[]; setRo
   const { cell, env } = props;
   const measurements = cell.specs?.measurements ?? [];
   const [deltaPct, setDeltaPct] = useState(5);
-  const [busy, setBusy] = useState<"sens" | "noise" | null>(null);
+  const [busy, setBusy] = useState<"sens" | "noise" | "mismatch" | null>(null);
   const [progress, setProgress] = useState<[number, number] | null>(null);
   const [sens, setSens] = useState<SensitivityResult | null>(null);
   const [metric, setMetric] = useState(measurements[0]?.name ?? "");
@@ -437,7 +466,16 @@ function SensitivityTab(props: { cell: Cell; env: Env; rows: TunableRow[]; setRo
   const [f1, setF1] = useState(cell.sim.noise?.start ?? 10);
   const [f2, setF2] = useState(cell.sim.noise?.stop ?? 1e7);
   const [noise, setNoise] = useState<DeviceNoiseReport | null>(null);
+  const [mm, setMm] = useState<MismatchResult | null>(null);
+  const [mmMetric, setMmMetric] = useState(measurements[0]?.name ?? "");
   const control = useRef<{ stop: boolean; run: RunControl | null }>({ stop: false, run: null });
+  const mmCount = useMemo(() => {
+    try {
+      return mismatchDevices(toCircuit(cell, env).circuit, env.pdk).devices.length;
+    } catch {
+      return 0;
+    }
+  }, [cell, env]);
 
   const chosen = props.rows.filter((r) => r.use);
   const runSens = async () => {
@@ -455,6 +493,29 @@ function SensitivityTab(props: { cell: Cell; env: Env; rows: TunableRow[]; setRo
       );
       setSens(res);
       if (!res.metrics.includes(metric)) setMetric(res.metrics[0] ?? "");
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(null);
+      setProgress(null);
+    }
+  };
+  const runMismatch = async () => {
+    setError(null);
+    if (!measurements.length) return setError("This cell has no saved measurements. Add specs in the Specs panel first.");
+    if (!mmCount) return setError("This cell has no transistors at its top level to analyze. Open the cell that holds them.");
+    control.current = { stop: false, run: runControl() };
+    setBusy("mismatch");
+    try {
+      const { circuit } = toCircuit(cell, env);
+      const res = await runMismatchContribution(
+        circuit,
+        env.pdk,
+        async (shifted) => (await measureCell(cell, env, [], {}, control.current.run!, () => shifted)).metrics,
+        { onProgress: (d, t) => setProgress([d, t]), shouldStop: () => control.current.stop },
+      );
+      setMm(res);
+      if (!res.metrics.includes(mmMetric)) setMmMetric(res.metrics[0] ?? "");
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -524,6 +585,37 @@ function SensitivityTab(props: { cell: Cell; env: Env; rows: TunableRow[]; setRo
       </div>
       {sens && metric && <div style={{ marginTop: 8 }}><Tornado result={sens} metric={metric} onPick={pickParam} /></div>}
       {sens && <p className="muted small">Orange: parameter −{deltaPct} %, blue: +{deltaPct} %. S is the % change of the metric per % change of the parameter. Click a bar to find the device.</p>}
+
+      <h4 style={{ margin: "14px 0 4px" }}>Mismatch contributions</h4>
+      <div className="row-between" style={{ gap: 8, alignItems: "flex-end" }}>
+        {mm ? (
+          <label className="field" style={{ margin: 0, flex: 1 }}>
+            <span className="field-label">Metric</span>
+            <span className="field-input">
+              <Select value={mmMetric} onChange={(e) => setMmMetric(e.target.value)}>
+                {mm.metrics.map((m) => <option key={m} value={m}>{m}</option>)}
+              </Select>
+            </span>
+          </label>
+        ) : (
+          <span className="muted small">Shifts each transistor's threshold by its Pelgrom σ and measures every saved measurement.</span>
+        )}
+        {busy === "mismatch" ? (
+          <button className="ghost" onClick={() => { control.current.stop = true; control.current.run?.cancel(); }}>Stop{progress ? ` (${progress[0]}/${progress[1]})` : ""}</button>
+        ) : (
+          <button className="primary" disabled={!!busy || !mmCount} onClick={() => void runMismatch()}>Run mismatch ({1 + 2 * mmCount} runs)</button>
+        )}
+      </div>
+      {mm && mmMetric && <div style={{ marginTop: 8 }}><MismatchBars result={mm} metric={mmMetric} /></div>}
+      {mm && (
+        <p className="muted small">
+          Share of the metric's mismatch variance per transistor, from ±σ(Vth) = AVt/√(W·L·m) with AVt{" "}
+          {avtSources(mm.devices).map((a, i) => <span key={a.device} data-avt={a.device} title={a.detail}>{i ? ", " : ""}{a.text}</span>)}. Linear and threshold-only: confirm the
+          total with Monte Carlo runs (Specs → Conditions) before signing off.
+          {mm.skipped.length ? ` Transistors inside blocks are not included (${mm.skipped.slice(0, 6).join(", ")}${mm.skipped.length > 6 ? ", …" : ""}); open the block to analyze them.` : ""}
+          {" "}Click a bar to find the device.
+        </p>
+      )}
 
       <h4 style={{ margin: "14px 0 4px" }}>Per-device noise breakdown</h4>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(110px, 1fr))", gap: "0 10px" }}>
@@ -598,7 +690,15 @@ function SoaTab(props: { cell: Cell; env: Env }) {
     try {
       const out = await runAnalyses(cell, env, { corner: env.project.corner, sim: { ...cell.sim, op: true, sweep: undefined, mc: undefined } });
       if (!out.ok) throw new Error(out.message);
-      lint(out.plots, "fresh operating point" + (cell.sim.tran ? " + transient" : ""));
+      // With a transient in the same run the netlist leaves out the devices' operating points
+      // (to keep the waveforms small), so the currents the SOA, EM and IR-drop checks need come
+      // from an operating point of its own.
+      let plots = out.plots;
+      if (cell.sim.tran) {
+        const op = await runAnalyses(cell, env, { corner: env.project.corner, sim: { ...cell.sim, op: true, tran: false, dc: undefined, ac: undefined, noise: undefined, stb: undefined, sp: undefined, hb: undefined, pz: undefined, tranNoise: undefined, sweep: undefined, mc: undefined } });
+        if (op.ok) plots = [...op.plots, ...out.plots.filter((p) => !/operating point/i.test(p.name))];
+      }
+      lint(plots, "fresh operating point" + (cell.sim.tran ? " + transient" : ""));
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -620,7 +720,7 @@ function SoaTab(props: { cell: Cell; env: Env }) {
   return (
     <div>
       <p className="muted small" style={{ marginTop: 0 }}>
-        Checks gate-oxide and junction stress against each device's {env.pdk.manifest.name} rating (DC point and transient peaks), current-mirror and differential-pair matching, bulk ties, floating gates, self-biased loops without startup, and metal electromigration when a layout exists.
+        Checks gate-oxide and junction stress against each device's {env.pdk.manifest.name} rating (DC point and transient peaks), current-mirror and differential-pair matching, bulk ties, floating gates, self-biased loops without startup, and, when a layout exists, metal electromigration and the static IR drop of the supply nets.
       </p>
       <div className="row-between" style={{ gap: 8 }}>
         <button className="ghost" disabled={busy} onClick={useLatest}>Lint latest results</button>
@@ -644,8 +744,40 @@ function SoaTab(props: { cell: Cell; env: Env }) {
               </div>
             );
           })}
+          {report.irDrop && <IrDropTable report={report.irDrop} />}
         </>
       )}
+    </div>
+  );
+}
+
+/** Static IR drop per supply net: current drawn, worst drop and where, against the limit. */
+function IrDropTable(props: { report: NonNullable<AnalogLintReport["irDrop"]> }) {
+  const { report } = props;
+  return (
+    <div data-lint="ir-drop">
+      <h4 style={{ margin: "10px 0 4px" }}>Static IR drop</h4>
+      {report.nets.length > 0 && (
+        <table className="specs-table small">
+          <thead>
+            <tr><th>Net</th><th>Current</th><th>Worst drop</th><th>At</th><th>Limit</th><th>R from pins</th></tr>
+          </thead>
+          <tbody>
+            {report.nets.map((n) => (
+              <tr key={n.net} data-ir-net={n.net} onClick={() => probe(n.worstAt.device, n.net)} style={{ cursor: "pointer" }}>
+                <td>{n.net}</td>
+                <td>{eng(n.current, "A", 3)}</td>
+                <td style={{ color: n.ok ? undefined : "var(--error)", fontWeight: n.ok ? undefined : 600 }}>{eng(n.worstDrop, "V", 3)}</td>
+                <td>{n.worstAt.device ?? n.worstAt.shape}</td>
+                <td>{eng(n.limit, "V", 3)}</td>
+                <td>{eng(n.resistance, "Ω", 3)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <p className="muted small" style={{ margin: "4px 0" }}>{report.summary}</p>
+      {report.skipped.map((s) => <p key={s.net} className="muted small" style={{ margin: "2px 0" }}>{s.reason}</p>)}
     </div>
   );
 }

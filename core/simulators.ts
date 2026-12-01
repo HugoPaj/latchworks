@@ -5,8 +5,9 @@
 // and running an engine needs Node: those parts load node modules on demand, so this file
 // can be imported by UI code without pulling in the file system.
 
-import { parseXyceHbFd } from "./harmonic-balance.ts";
+import { parseXyceHbFd, parseXyceHbTd } from "./harmonic-balance.ts";
 import type { Pdk } from "./pdk.ts";
+import { parseTouchstone, portsFromFileName } from "./touchstone.ts";
 
 /** A result plot, as core/rawfile.ts reads it (declared here so this file stays free of Node types). */
 export interface Plot {
@@ -33,6 +34,12 @@ export interface SimulatorCapabilities {
   sparam: boolean;
   /** Small-signal noise analysis. */
   noise: boolean;
+  /** Poles and zeros of a small-signal transfer function (.pz). */
+  poleZero: boolean;
+  /** Noise added to DC sources during a transient run (trnoise). */
+  transientNoise: boolean;
+  /** Phase noise of an oscillator or a driven periodic circuit (.pnoise / HB noise). */
+  phaseNoise: boolean;
 }
 
 /** One harmonic-balance tone: the fundamental frequency and how many harmonics to keep. */
@@ -43,7 +50,7 @@ export interface HbTone {
 
 export interface AdaptOptions {
   /** Harmonic balance: replaces the transient analysis with a .hb run at these tones. */
-  hb?: { tones: (number | HbTone)[]; startupPeriods?: number; method?: "hb" | "tahb" };
+  hb?: { tones: (number | HbTone)[]; startupPeriods?: number; method?: "hb" | "tahb"; currents?: boolean };
   /** Worker processes/threads to ask the engine for. */
   threads?: number;
 }
@@ -71,7 +78,7 @@ export interface SimRunOptions extends AdaptOptions {
 }
 
 export type SimRunResult =
-  | { ok: true; engine: SimulatorEngine; plots: Plot[]; log: string; seconds: number; netlist: string; warnings: string[] }
+  | { ok: true; engine: SimulatorEngine; plots: Plot[]; log: string; seconds: number; netlist: string; warnings: string[]; files?: Record<string, string> }
   | { ok: false; engine: SimulatorEngine; message: string; log: string; netlist: string; warnings: string[]; install?: string };
 
 export interface SimulatorAdapter {
@@ -121,7 +128,8 @@ export function buildHarmonicBalanceDirective(tones: (number | HbTone)[], opts: 
 
 // ---------- ngspice ----------
 
-const NGSPICE_CAPS: SimulatorCapabilities = { harmonicBalance: false, multiCore: false, osdi: true, sparam: true, noise: true };
+// The bundled ngspice 47 has .pz and trnoise sources, and neither .pss nor phase noise.
+const NGSPICE_CAPS: SimulatorCapabilities = { harmonicBalance: false, multiCore: false, osdi: true, sparam: true, noise: true, poleZero: true, transientNoise: true, phaseNoise: false };
 
 // Minimal shapes of the Node modules used here, so the file type-checks without Node types.
 interface SpawnResult {
@@ -135,6 +143,7 @@ interface NodeDeps {
   fs: {
     existsSync(p: string): boolean;
     statSync(p: string): { isFile(): boolean };
+    readdirSync(p: string): string[];
     mkdtempSync(prefix: string): string;
     writeFileSync(p: string, data: string): void;
     readFileSync(p: string): Uint8Array;
@@ -240,12 +249,86 @@ function xycePort(line: string): string | null {
  * `<netlist>.HB.FD.prn` (and the time domain as `.HB.TD.prn`), read by core/harmonic-balance.ts.
  */
 const HB_PRINT = ".print hb v(*)";
+const HB_PRINT_WITH_I = ".print hb v(*) i(*)";
 /** The frequency-domain table Xyce writes for `circuit.cir`. */
 export const XYCE_HB_FD_FILE = "circuit.cir.HB.FD.prn";
+/** The time-domain table Xyce writes for `circuit.cir` alongside `.HB.FD.prn`. */
+export const XYCE_HB_TD_FILE = "circuit.cir.HB.TD.prn";
+/** The small-signal noise table Xyce writes for `circuit.cir`. */
+export const XYCE_NOISE_FILE = "circuit.cir.NOISE.prn";
+/** The Touchstone S-parameter file Xyce writes for a 2-port `.lin` sweep. */
+export const XYCE_SP_FILE = "circuit.cir.s2p";
+
+/** Reads Xyce's `.NOISE.prn` table (`Index FREQ INOISE ONOISE ...`) into a Noise Spectral Density plot. */
+export function parseXyceNoisePrn(text: string): Plot {
+  const rows = text.replace(/\r\n/g, "\n").split("\n").map((l) => l.trim()).filter(Boolean);
+  const headAt = rows.findIndex((l) => /^(?:index\s+)?freq\b/i.test(l));
+  if (headAt < 0) throw new Error("The Xyce noise output has no header line (Index FREQ INOISE ONOISE).");
+  const cols = rows[headAt].split(/[\s,]+/).filter(Boolean);
+  const freqCol = cols.findIndex((c) => /^freq$/i.test(c));
+  if (freqCol < 0) throw new Error("The Xyce noise output has no FREQ column.");
+  const sigCols = cols
+    .map((c, i) => {
+      const low = c.toLowerCase();
+      const name = low === "inoise" ? "inoise_spectrum" : low === "onoise" ? "onoise_spectrum" : low;
+      return { name, index: i, raw: low };
+    })
+    .filter((c) => c.index !== freqCol && c.raw !== "index");
+  if (!sigCols.length) throw new Error("The Xyce noise output has no INOISE/ONOISE columns.");
+  const table: number[][] = [];
+  for (const line of rows.slice(headAt + 1)) {
+    if (/^end of xyce/i.test(line)) break;
+    const v = line.split(/[\s,]+/).map(Number);
+    if (v.length < cols.length || v.some((x) => !Number.isFinite(x))) continue;
+    table.push(v);
+  }
+  if (!table.length) throw new Error("The Xyce noise output has a header but no values.");
+  return {
+    title: "Noise analysis",
+    name: "Noise Spectral Density",
+    variables: [
+      { name: "frequency", type: "frequency" },
+      ...sigCols.map((s) => ({ name: s.name, type: s.name.startsWith("i(") ? "current" : "voltage" })),
+    ],
+    points: table.length,
+    data: [
+      Float64Array.from(table, (r) => r[freqCol]),
+      ...sigCols.map((s) => Float64Array.from(table, (r) => r[s.index])),
+    ],
+  };
+}
+
+function touchstoneToSpPlot(text: string, portsHint?: number): Plot {
+  const ts = parseTouchstone(text, portsHint);
+  if (ts.parameter !== "S") throw new Error(`Expected S-parameters in Touchstone output, got ${ts.parameter}.`);
+  const nf = ts.freq.length;
+  const variables: { name: string; type: string }[] = [{ name: "frequency", type: "frequency" }];
+  const data: Float64Array[] = [Float64Array.from(ts.freq)];
+  const imag: Float64Array[] = [new Float64Array(nf)];
+  for (let i = 0; i < ts.ports; i++) {
+    for (let j = 0; j < ts.ports; j++) {
+      variables.push({ name: `s_${i + 1}_${j + 1}`, type: "voltage" });
+      const re = new Float64Array(nf);
+      const im = new Float64Array(nf);
+      for (let k = 0; k < nf; k++) {
+        re[k] = ts.matrix[k][i][j].re;
+        im[k] = ts.matrix[k][i][j].im;
+      }
+      data.push(re);
+      imag.push(im);
+    }
+  }
+  return { title: "S-parameters", name: "SP Analysis", variables, points: nf, data, imag };
+}
 
 export function adaptForXyce(netlist: string, opts: AdaptOptions = {}): AdaptedNetlist {
   const warnings: string[] = [];
   const lines = joinContinuations(netlist);
+  const wantsHbCurrents =
+    !!opts.hb?.currents ||
+    /^\.(?:save|probe)\b[^\n]*(?:\bi\(|@)/im.test(netlist) ||
+    /^\.probe\b/im.test(netlist);
+  const hbPrint = wantsHbCurrents ? HB_PRINT_WITH_I : HB_PRINT;
   const out: string[] = [];
   const prints: string[] = [];
   let hasSp = false;
@@ -273,6 +356,10 @@ export function adaptForXyce(netlist: string, opts: AdaptOptions = {}): AdaptedN
       continue;
     }
     if (low.startsWith(".save") || low.startsWith(".probe")) continue; // Xyce writes every node to the raw file.
+    if (low.startsWith(".pz ") || low === ".pz") {
+      warnings.push("Pole-zero analysis (.pz) is not supported by Xyce and was left out; choose ngspice for .pz.");
+      continue;
+    }
     if (low.startsWith(".temp")) {
       out.push(`.options device temp=${line.split(/\s+/)[1]}`);
       continue;
@@ -284,7 +371,7 @@ export function adaptForXyce(netlist: string, opts: AdaptOptions = {}): AdaptedN
     if (low.startsWith(".hb ")) {
       out.push(line);
       hasHb = true;
-      prints.push(HB_PRINT);
+      prints.push(hbPrint);
       continue;
     }
     if (low.startsWith(".option")) {
@@ -335,11 +422,17 @@ export function adaptForXyce(netlist: string, opts: AdaptOptions = {}): AdaptedN
         continue;
       }
     }
+    if (/\btrnoise\s*\([^)]*\)/i.test(line)) {
+      const srcName = line.split(/\s+/)[0];
+      warnings.push(`Transient noise (trnoise) on ${srcName} is ngspice-only and was removed for Xyce; choose ngspice for transient noise.`);
+      out.push(line.replace(/\s*\btrnoise\s*\([^)]*\)/gi, ""));
+      continue;
+    }
     out.push(raw);
   }
   if (opts.hb && !hasHb) {
     out.push(...buildHarmonicBalanceDirective(opts.hb.tones, opts.hb));
-    prints.push(HB_PRINT);
+    prints.push(hbPrint);
   }
   if (hasSp) warnings.push("S-parameters are written as a Touchstone file next to the netlist (circuit.cir.s2p).");
   out.push(...[...new Set(prints)], ".end", "");
@@ -542,8 +635,20 @@ export function adaptForVacask(netlist: string, opts: AdaptOptions = {}): Adapte
       out.push(`${name} (${nodes.join(" ")}) ${prim.model}${prim.value && value ? ` ${prim.value}=${value.replace(/[{}]/g, "")}` : ""}${extra ? ` ${vacaskParams(extra)}` : ""}`);
       continue;
     }
-    if (letter === "m" || letter === "d" || letter === "q" || letter === "n") {
-      const ports = letter === "d" ? 2 : letter === "q" ? 3 : 4;
+    if (letter === "q") {
+      const eq = tokens.findIndex((t, i) => i > 0 && t.includes("="));
+      const head = eq >= 0 ? tokens.slice(1, eq) : tokens.slice(1);
+      // Support both 3-terminal (c b e model) and 4-terminal substrate BJTs (c b e s model).
+      const hasSub = head.length >= 5 && !/^([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?|off)$/i.test(head[4]);
+      const ports = hasSub ? 4 : 3;
+      const nodes = head.slice(0, ports);
+      const model = head[ports] ?? "";
+      const rest = [...head.slice(ports + 1), ...(eq >= 0 ? tokens.slice(eq) : [])];
+      out.push(`${name} (${nodes.join(" ")}) ${model} ${vacaskParams(rest.join(" "))}`.trim());
+      continue;
+    }
+    if (letter === "m" || letter === "d" || letter === "n") {
+      const ports = letter === "d" ? 2 : 4;
       const nodes = tokens.slice(1, 1 + ports);
       const model = tokens[1 + ports];
       out.push(`${name} (${nodes.join(" ")}) ${model} ${vacaskParams(tokens.slice(2 + ports).join(" "))}`.trim());
@@ -586,6 +691,14 @@ export async function whichProgram(names: string[], envOverride?: string): Promi
   return null;
 }
 
+interface ExternalResultCtx {
+  read(name: string): string | null;
+  readBytes(name: string): Uint8Array | null;
+  listFiles(): string[];
+  parseRaw(buf: Uint8Array): Plot[];
+  files: Record<string, string>;
+}
+
 async function runExternal(
   engine: SimulatorEngine,
   command: string,
@@ -593,18 +706,30 @@ async function runExternal(
   adapted: AdaptedNetlist,
   pdk: Pdk,
   opts: SimRunOptions,
-  rawName: string,
-  /** Further results written as other files (Xyce's harmonic balance table); with any, the raw file may be missing. */
-  extra?: (read: (name: string) => string | null) => Plot[],
+  rawName: string | null,
+  /** Further results written as other files (Xyce's HB/noise/Touchstone or VACASK's per-analysis raw files). */
+  extra?: (ctx: ExternalResultCtx) => Plot[],
 ): Promise<SimRunResult> {
   const { cp, fs, os, path } = await nodeModules();
   const { modelsDir } = await pdkNodeModule();
   const { parseRaw } = await rawModule();
   let netlist = adapted.netlist;
-  try {
-    netlist = netlist.replaceAll("{models}", modelsDir(pdk));
-  } catch {
-    // Not a loaded package: leave the placeholder for the engine to report.
+  const warnings = [...adapted.warnings];
+  let modelsDiagnostic: string | null = null;
+  if (netlist.includes("{models}")) {
+    try {
+      const mdir = modelsDir(pdk);
+      if (!mdir || mdir.startsWith("undefined")) {
+        throw new Error(`PDK "${pdk.id}" has no installed dataDir`);
+      }
+      netlist = netlist.replaceAll("{models}", mdir);
+      if (!fs.existsSync(mdir)) {
+        modelsDiagnostic = `PDK models directory "${mdir}" was not found; run \`npm run setup\` if model files fail to load.`;
+      }
+    } catch (e) {
+      modelsDiagnostic = `Could not resolve PDK models directory for "${pdk.id}" (${(e as Error).message}); leaving "{models}" unresolved.`;
+      warnings.push(modelsDiagnostic);
+    }
   }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), `latchworks-${engine}-`));
   try {
@@ -613,30 +738,55 @@ async function runExternal(
     const proc = cp.spawnSync(command, args(dir), { cwd: dir, encoding: "utf8", timeout: (opts.timeout ?? 3600) * 1000, windowsHide: true });
     const seconds = (performance.now() - started) / 1000;
     const log = (proc.stdout ?? "") + (proc.stderr ?? "");
-    if (proc.error) return { ok: false, engine, message: `Could not start ${engine}: ${proc.error.message}`, log, netlist, warnings: adapted.warnings };
-    const raw = path.join(dir, rawName);
+    if (proc.error) return { ok: false, engine, message: `Could not start ${engine}: ${proc.error.message}`, log, netlist, warnings };
+    const raw = rawName ? path.join(dir, rawName) : null;
+    const files: Record<string, string> = {};
     let more: Plot[] = [];
     if (proc.status === 0 && extra) {
       try {
-        more = extra((name) => {
-          const file = path.join(dir, name);
-          return fs.existsSync(file) ? new TextDecoder().decode(fs.readFileSync(file)) : null;
-        });
+        const ctx: ExternalResultCtx = {
+          read: (name) => {
+            const file = path.join(dir, name);
+            if (!fs.existsSync(file)) return null;
+            const text = new TextDecoder().decode(fs.readFileSync(file));
+            files[name] = text;
+            return text;
+          },
+          readBytes: (name) => {
+            const file = path.join(dir, name);
+            return fs.existsSync(file) ? fs.readFileSync(file) : null;
+          },
+          listFiles: () => fs.readdirSync(dir),
+          parseRaw,
+          files,
+        };
+        more = extra(ctx);
       } catch (e) {
-        return { ok: false, engine, message: `${engine} wrote a result file Latchworks could not read: ${(e as Error).message}`, log, netlist, warnings: adapted.warnings };
+        return { ok: false, engine, message: `${engine} wrote a result file Latchworks could not read: ${(e as Error).message}`, log, netlist, warnings };
       }
     }
-    if (proc.status !== 0 || (!fs.existsSync(raw) && !more.length)) {
-      return { ok: false, engine, message: `${engine} failed (exit code ${proc.status})`, log, netlist, warnings: adapted.warnings };
+    const hasRaw = !!(raw && fs.existsSync(raw));
+    if (proc.status !== 0 || (!hasRaw && !more.length)) {
+      const extraHint = modelsDiagnostic ? ` ${modelsDiagnostic}` : "";
+      return { ok: false, engine, message: `${engine} failed (exit code ${proc.status})${extraHint}`, log, netlist, warnings };
     }
     let plots: Plot[] = [];
     try {
-      if (fs.existsSync(raw)) plots = parseRaw(fs.readFileSync(raw));
+      if (raw && fs.existsSync(raw)) plots = parseRaw(fs.readFileSync(raw));
       plots.push(...more);
     } catch (e) {
-      return { ok: false, engine, message: `${engine} wrote a result file Latchworks could not read: ${(e as Error).message}`, log, netlist, warnings: adapted.warnings };
+      return { ok: false, engine, message: `${engine} wrote a result file Latchworks could not read: ${(e as Error).message}`, log, netlist, warnings };
     }
-    return { ok: true, engine, plots, log, seconds, netlist, warnings: adapted.warnings };
+    return {
+      ok: true,
+      engine,
+      plots,
+      log,
+      seconds,
+      netlist,
+      warnings,
+      ...(Object.keys(files).length ? { files } : {}),
+    };
   } finally {
     if (!opts.keepDir) fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -646,7 +796,8 @@ const xyceAdapter: SimulatorAdapter = {
   id: "xyce",
   label: "Xyce (Sandia)",
   description: "Massively parallel SPICE engine with harmonic balance. Uses MPI for multi-core runs when available.",
-  capabilities: { harmonicBalance: true, multiCore: true, osdi: false, sparam: true, noise: true },
+  // Xyce has no .pz and no trnoise sources; its phase noise is not wired up here.
+  capabilities: { harmonicBalance: true, multiCore: true, osdi: false, sparam: true, noise: true, poleZero: false, transientNoise: false, phaseNoise: false },
   adaptNetlist: adaptForXyce,
   async detect() {
     const command = await whichProgram(["Xyce", "xyce"], "LATCHWORKS_XYCE");
@@ -665,11 +816,30 @@ const xyceAdapter: SimulatorAdapter = {
     const command = mpirun ?? found.command;
     const args = (_dir: string) => (mpirun ? ["-np", String(threads), found.command!, "-r", "out.raw", "circuit.cir"] : ["-r", "out.raw", "circuit.cir"]);
     const hb = /^\.hb\s/im.test(adapted.netlist);
-    return runExternal("xyce", command, args, adapted, pdk, opts, "out.raw", hb ? (read) => {
-      const fd = read(XYCE_HB_FD_FILE);
-      if (fd === null) throw new Error(`Xyce wrote no ${XYCE_HB_FD_FILE}. Check that this Xyce build has harmonic balance (Xyce 7.6 or later), or turn harmonic balance off.`);
-      return [parseXyceHbFd(fd)];
-    } : undefined);
+    const hasNoise = /^\.noise\s/im.test(adapted.netlist);
+    const hasSp = /^\.lin\b/im.test(adapted.netlist);
+    return runExternal("xyce", command, args, adapted, pdk, opts, "out.raw", (ctx) => {
+      const extra: Plot[] = [];
+      if (hb) {
+        const fd = ctx.read(XYCE_HB_FD_FILE);
+        if (fd === null) throw new Error(`Xyce wrote no ${XYCE_HB_FD_FILE}. Check that this Xyce build has harmonic balance (Xyce 7.6 or later), or turn harmonic balance off.`);
+        extra.push(parseXyceHbFd(fd));
+        const td = ctx.read(XYCE_HB_TD_FILE);
+        if (td !== null) extra.push(parseXyceHbTd(td));
+      }
+      if (hasNoise) {
+        const noise = ctx.read(XYCE_NOISE_FILE);
+        if (noise !== null) extra.push(parseXyceNoisePrn(noise));
+      }
+      if (hasSp) {
+        const spFiles = ctx.listFiles().filter((f) => /^circuit\.cir\.s\d+p$/i.test(f)).sort();
+        for (const f of spFiles) {
+          const tsText = ctx.read(f);
+          if (tsText !== null) extra.push(touchstoneToSpPlot(tsText, portsFromFileName(f) ?? undefined));
+        }
+      }
+      return extra;
+    });
   },
 };
 
@@ -677,7 +847,7 @@ const vacaskAdapter: SimulatorAdapter = {
   id: "vacask",
   label: "VACASK",
   description: "Modern Verilog-A-native SPICE engine (OSDI device models, Spectre-like netlists).",
-  capabilities: { harmonicBalance: false, multiCore: true, osdi: true, sparam: false, noise: true },
+  capabilities: { harmonicBalance: false, multiCore: true, osdi: true, sparam: false, noise: true, poleZero: false, transientNoise: false, phaseNoise: false },
   adaptNetlist: adaptForVacask,
   async detect() {
     const command = await whichProgram(["vacask"], "LATCHWORKS_VACASK");
@@ -690,9 +860,18 @@ const vacaskAdapter: SimulatorAdapter = {
     const adapted = adaptForVacask(netlist, opts);
     const found = await this.detect();
     if (!found.available || !found.command) return { ok: false, engine: "vacask", message: "VACASK is not installed.", install: found.install, log: "", netlist: adapted.netlist, warnings: adapted.warnings };
-    // VACASK writes one raw file per analysis, named after it; the first one is read.
-    const first = /analysis\s+(\S+)/.exec(adapted.netlist)?.[1] ?? "op1";
-    return runExternal("vacask", found.command, () => ["circuit.cir"], adapted, pdk, opts, `${first}.raw`);
+    // VACASK writes one raw file per analysis, named after it; read and concatenate all generated .raw files.
+    const declared = [...adapted.netlist.matchAll(/^\s*analysis\s+(\S+)/gm)].map((m) => `${m[1]}.raw`);
+    return runExternal("vacask", found.command, () => ["circuit.cir"], adapted, pdk, opts, null, (ctx) => {
+      const onDisk = ctx.listFiles().filter((f) => f.toLowerCase().endsWith(".raw")).sort();
+      const ordered = [...new Set([...declared.filter((f) => onDisk.includes(f)), ...onDisk])];
+      const plots: Plot[] = [];
+      for (const file of ordered) {
+        const bytes = ctx.readBytes(file);
+        if (bytes && bytes.length > 0) plots.push(...ctx.parseRaw(bytes));
+      }
+      return plots;
+    });
   },
 };
 

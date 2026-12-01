@@ -1,0 +1,320 @@
+// MCP tools for simulation and verification: running a simulation and the spec matrix, gm/ID
+// sizing, the optimizer, sensitivity and noise analysis, and the analog lint.
+
+import { parseQuantity, patchProject, resolveDevice, type PatchOp } from "../core/agent-ops.ts";
+import { lintInputFromPlots, runAnalogLint } from "../core/analog-lint.ts";
+import { sizeFromGmidNgspice, inversionRegion } from "../core/gmid.ts";
+import { optimizeCircuit, worstCaseMetrics, type OptObjective, type OptParam, type OptSpecConstraint } from "../core/optimizer.ts";
+import { analyzeDeviceNoise, buildTornadoRows, runSensitivity } from "../core/sensitivity.ts";
+import { enabledAnalyses } from "../core/model/analyses.ts";
+import { toCircuit } from "../core/model/circuit.ts";
+import { opSnapshot } from "../app/src/model/oppoint.ts";
+import { contextOf, finishRun, measureAll, passes, pendingRun, planMatrix, summarise, unitOf, type RunResult } from "../app/src/model/specs.ts";
+import { cellPorts, type Env } from "../core/model/symbols.ts";
+import { activeTestbench, listTestbenches, switchTestbench } from "../app/src/model/testbenches.ts";
+import type { Cell, Project } from "../core/model/types.ts";
+import { runPlannedHeadless } from "./cli.ts";
+import { type ToolDef, defTool, ToolError, sig, num, optNum, target, cellArg, runtimeOf, replaceCell, presence, simulateCell, measureByName, quickFigures, signalStats, opTable, customMeasure } from "./mcp-core.ts";
+
+function specRows(cell: Cell, runs: RunResult[]) {
+  const ms = cell.specs!.measurements;
+  const s = summarise(ms, runs);
+  const limited = ms.filter((m) => m.min !== undefined || m.max !== undefined);
+  const ok = runs.filter((r) => r.status === "ok" && limited.every((m) => passes(m, r.values[m.id] ?? null))).length;
+  const rows = s.rows.map((row) => {
+    const m = ms.find((x) => x.id === row.id)!;
+    return { name: m.name, unit: unitOf(m), min: sig(row.min), typ: sig(row.typ), max: sig(row.max), limits: { min: m.min, max: m.max }, status: row.status, passed: row.passed, failed: row.failed, worst: row.worst ? `${row.worst.label} (${sig(row.worst.value)})` : null, cpk: sig(row.cpk, 3) };
+  });
+  return { verdict: s.verdict, tone: s.tone, yieldPct: runs.length ? sig((100 * ok) / runs.length, 4) : 0, rows };
+}
+
+function deviceParamTargets(cell: Cell, env: Env, values: Record<string, number>, params: { name: string; target: string }[]): { cell: Cell; project: Project } {
+  let next: Cell = cell;
+  let project = env.project;
+  for (const p of params) {
+    const v = values[p.name];
+    if (v === undefined) continue;
+    const t = p.target;
+    const dot = t.indexOf(".");
+    if (t.startsWith("var:") || dot < 0) {
+      const key = t.replace(/^var:/, "");
+      if (project.params && key in project.params && !(next.params && key in next.params)) project = { ...project, params: { ...project.params, [key]: String(v) } };
+      else next = { ...next, params: { ...(next.params ?? {}), [key]: String(v) } };
+    } else {
+      const part = t.slice(0, dot);
+      const key = t.slice(dot + 1);
+      const found = next.parts.find((x) => x.name.toLowerCase() === part.toLowerCase());
+      if (!found) throw new ToolError(`No part "${part}" for parameter ${t}.`);
+      next = {
+        ...next,
+        parts: next.parts.map((x) => {
+          if (x !== found) return x;
+          if (x.kind === "device") {
+            const exprs = { ...(x.paramExprs ?? {}) };
+            delete exprs[key];
+            return { ...x, params: { ...(x.params ?? {}), [key]: v }, paramExprs: Object.keys(exprs).length ? exprs : undefined };
+          }
+          if (key === "value") return { ...x, value: v, valueExpr: undefined };
+          if (key === "dc") return { ...x, wave: { type: "dc", v } };
+          return { ...x, [key]: v };
+        }),
+      };
+    }
+  }
+  return { cell: next, project: { ...project, cells: project.cells.map((c) => (c.id === next.id ? next : c)) } };
+}
+
+function currentValue(cell: Cell, env: Env, targetName: string): number | undefined {
+  const dot = targetName.indexOf(".");
+  if (targetName.startsWith("var:") || dot < 0) {
+    const k = targetName.replace(/^var:/, "");
+    const raw = cell.params?.[k] ?? env.project.params?.[k];
+    return raw === undefined ? undefined : parseQuantity(raw) ?? undefined;
+  }
+  const part = cell.parts.find((x) => x.name.toLowerCase() === targetName.slice(0, dot).toLowerCase());
+  const key = targetName.slice(dot + 1);
+  if (!part) return undefined;
+  if (part.kind === "device") return part.params?.[key] ?? env.pdk.devices.find((d) => d.id === part.device)?.params[key]?.default;
+  if (key === "value") return part.value;
+  if (key === "dc" && part.wave?.type === "dc" && typeof part.wave.v === "number") return part.wave.v;
+  const v = (part as unknown as Record<string, unknown>)[key];
+  return typeof v === "number" ? v : undefined;
+}
+
+export const simTools: ToolDef[] = [
+  defTool("run_sim", async (server, a, signal) => {
+    const t = target(server, a);
+    let cell = cellArg(t.project, a.cell);
+    if (a.testbench) {
+      const tb = String(a.testbench);
+      const found = listTestbenches(cell).find((x) => x.name.toLowerCase() === tb.toLowerCase());
+      if (!found) throw new ToolError(`No testbench "${tb}" on ${cell.name}. Available: ${listTestbenches(cell).map((x) => x.name).join(", ")}.`);
+      cell = switchTestbench(cell, found.name);
+    }
+    const wantOp = a.op ?? true;
+    const sim = wantOp && !cell.sim.op ? { ...cell.sim, op: true } : cell.sim;
+    const r = await simulateCell(cell, t.env, { corner: a.corner, engine: a.engine, temperature: optNum(a.temperature, "temperature"), sim });
+    if (signal?.aborted) throw new ToolError("Cancelled.");
+    const extra = ((a.measures ?? []) as unknown[]).map((m, i) => customMeasure(m, i, { ...cell, sim }));
+    const meas = measureByName(cell, t.env, r.plots, extra, sim);
+    const snap = (() => {
+      try {
+        return opSnapshot(cell, t.env, r.plots);
+      } catch {
+        return null;
+      }
+    })();
+    const rt = runtimeOf(server, t.key(cell.name));
+    rt.plots = r.plots;
+    rt.op = snap;
+    const ms = [...(cell.specs?.measurements ?? []), ...extra];
+    const results = ms.map((m) => ({ name: m.name, value: sig(meas.values[m.name]), unit: unitOf(m), ...(m.min !== undefined || m.max !== undefined ? { limits: { min: m.min, max: m.max }, pass: passes(m, meas.values[m.name] ?? null) } : {}), ...(meas.why[m.name] ? { why: meas.why[m.name] } : {}) }));
+    presence(server, cell, [], "probe");
+    return {
+      json: {
+        cell: cell.name,
+        ...(a.testbench ? { testbench: activeTestbench(cell) } : {}),
+        corner: a.corner ?? t.project.corner,
+        engine: a.engine ?? cell.sim.engine ?? "ngspice",
+        analyses: enabledAnalyses(sim),
+        runs: r.runs,
+        seconds: sig(r.seconds, 3),
+        plots: [...new Set(r.plots.map((p) => p.name))],
+        ...(results.length ? { measurements: results } : {}),
+        figures: quickFigures(r.plots),
+        ...(a.signals?.length ? { signals: signalStats(r.plots, a.signals) } : {}),
+        ...(snap ? { op: opTable(snap) } : {}),
+        ...(r.warnings.length ? { warnings: r.warnings } : {}),
+      },
+    };
+  }),
+  defTool("run_specs_matrix", async (server, a, signal) => {
+    const t = target(server, a);
+    let cell = cellArg(t.project, a.cell);
+    if (a.testbench) {
+      const tb = String(a.testbench);
+      const found = listTestbenches(cell).find((x) => x.name.toLowerCase() === tb.toLowerCase());
+      if (!found) throw new ToolError(`No testbench "${tb}" on ${cell.name}. Available: ${listTestbenches(cell).map((x) => x.name).join(", ")}.`);
+      cell = switchTestbench(cell, found.name);
+    }
+    if (!cell.specs?.measurements.length) throw new ToolError(`${cell.name} has no specs; add them with set_specs.`);
+    if (a.matrix) cell = { ...cell, specs: { ...cell.specs, matrix: { ...cell.specs.matrix, ...a.matrix } } };
+    const env: Env = { ...t.env, project: replaceCell(t.project, cell) };
+    const matrix = planMatrix(cell, env);
+    const max = optNum(a.maxRuns, "maxRuns") ?? 300;
+    if (matrix.length > max) throw new ToolError(`The matrix has ${matrix.length} runs (limit ${max}); narrow corners/temperatures/mc or raise maxRuns.`);
+    const ms = cell.specs!.measurements;
+    const runs: RunResult[] = [];
+    let seconds = 0;
+    for (const r of matrix) {
+      if (signal?.aborted) throw new ToolError("Cancelled.");
+      try {
+        const out = await runPlannedHeadless(r, t.pdk, r.sim.engine ?? cell.sim.engine);
+        seconds += out.seconds;
+        runs.push(finishRun(pendingRun(r), measureAll(ms, contextOf(out.plots, r.sim, r.sources)), out.seconds));
+      } catch (e) {
+        runs.push({ ...pendingRun(r), status: "failed", message: (e as Error).message });
+      }
+    }
+    const s = specRows(cell, runs);
+    runtimeOf(server, t.key(cell.name)).specs = s.rows.map((r) => ({ name: r.name, unit: r.unit, min: r.limits.min ?? null, max: r.limits.max ?? null, typ: r.typ, worst: null, cpk: r.cpk, status: r.status }));
+    const failed = runs.filter((r) => r.status === "failed");
+    return { json: { cell: cell.name, ...(a.testbench ? { testbench: activeTestbench(cell) } : {}), runs: runs.length, seconds: sig(seconds, 3), verdict: s.verdict, pass: s.tone === "pass" && !failed.length, yieldPct: s.yieldPct, specs: s.rows, ...(failed.length ? { failedRuns: failed.slice(0, 5).map((r) => `${r.label}: ${r.message}`) } : {}) } };
+  }),
+  defTool("size_with_gmid", async (server, a) => {
+    const t = target(server, a);
+    const dev = resolveDevice(t.pdk, String(a.device));
+    if (dev.kind !== "nmos" && dev.kind !== "pmos") throw new ToolError(`${dev.id} is not a MOSFET.`);
+    const target_ = { gmId: num(a.gmId, "gmId"), ...(a.id !== undefined ? { id: num(a.id, "id") } : {}), ...(a.gm !== undefined ? { gm: num(a.gm, "gm") } : {}) };
+    const { sizing, table } = await sizeFromGmidNgspice(t.pdk, dev.id, target_, { ...(a.l !== undefined ? { l: num(a.l, "l") } : {}), ...(a.vds !== undefined ? { vds: num(a.vds, "vds") } : {}), ...(a.corner ? { corner: a.corner } : {}) });
+    let applied: string[] = [];
+    if (Array.isArray(a.applyTo) && a.applyTo.length) {
+      const ops: PatchOp[] = a.applyTo.map((name: string) => ({ op: "set_params", name, params: { w: sizing.w, l: sizing.l, ...(sizing.m > 1 ? { m: sizing.m } : {}) } }));
+      const res = patchProject(t.project, a.cell, ops, t.pdk, { createIfMissing: false });
+      if (!res.ok) throw new ToolError(`Sizing found but not applied: ${res.errors.join("; ")}`);
+      t.save(res.project);
+      applied = res.applied;
+      presence(server, res.cell, res.touched.parts, "place");
+    }
+    return {
+      json: {
+        device: dev.id,
+        region: inversionRegion(sizing.gmId),
+        sizing: { w_um: sizing.w, l_um: sizing.l, m: sizing.m, id_A: sig(sizing.id), gm_S: sig(sizing.gm), gmId: sig(sizing.gmId), vgs_V: sig(sizing.vgs), vov_V: sig(sizing.vov), ro_ohm: sig(sizing.ro), gmRo: sig(sizing.gmRo), ft_Hz: sig(sizing.ft), idPerW_A_per_um: sig(sizing.idPerW) },
+        table: { source: table.source, l_um: table.l, vds_V: table.vds, corner: table.corner, vth_V: sig(table.vth), wRef_um: table.wRef },
+        ...(sizing.warnings.length ? { warnings: sizing.warnings } : {}),
+        ...(applied.length ? { applied } : {}),
+      },
+    };
+  }),
+  defTool("optimize_circuit", async (server, a, signal) => {
+    const t = target(server, a);
+    const cell = cellArg(t.project, a.cell);
+    const ms = cell.specs?.measurements ?? [];
+    if (!ms.length) throw new ToolError(`${cell.name} has no specs to optimize against; add them with set_specs.`);
+    const targets = (a.params ?? []) as Record<string, unknown>[];
+    if (!targets.length) throw new ToolError("Give at least one parameter to tune.");
+    const params: (OptParam & { target: string })[] = targets.map((p) => {
+      const target_ = String(p.target ?? p.name);
+      const min = num(p.min, `${target_}.min`);
+      const max = num(p.max, `${target_}.max`);
+      const cur = currentValue(cell, t.env, target_);
+      const initial = p.initial !== undefined ? num(p.initial, `${target_}.initial`) : Math.min(max, Math.max(min, cur ?? (min + max) / 2));
+      const dot = target_.indexOf(".");
+      return { name: target_, target: target_, min, max, initial, ...(p.step !== undefined ? { step: num(p.step, "step") } : {}), scale: p.scale === "log" || (p.scale === undefined && min > 0 && max / min >= 20) ? "log" : "linear", ...(dot > 0 && !target_.startsWith("var:") ? { kind: "deviceParam" as const, partRef: target_.slice(0, dot), paramKey: target_.slice(dot + 1) } : { kind: "var" as const }) };
+    });
+    const constraints: OptSpecConstraint[] = a.constraints?.length
+      ? (a.constraints as Record<string, unknown>[]).map((c) => ({ name: String(c.name), ...(c.min !== undefined ? { min: num(c.min, "min") } : {}), ...(c.max !== undefined ? { max: num(c.max, "max") } : {}), ...(c.weight !== undefined ? { weight: num(c.weight, "weight") } : {}) }))
+      : ms.filter((m) => m.min !== undefined || m.max !== undefined).map((m) => ({ name: m.name, ...(m.min !== undefined ? { min: m.min } : {}), ...(m.max !== undefined ? { max: m.max } : {}) }));
+    const objective: OptObjective = a.objective?.kind ? { kind: a.objective.kind, ...(a.objective.targetMetric ? { targetMetric: a.objective.targetMetric } : {}) } : { kind: "max-margin" };
+    if (!constraints.length && objective.kind !== "min-value" && objective.kind !== "max-value") throw new ToolError("No spec has limits: give constraints or a min-value/max-value objective.");
+    const corners: string[] = a.corners?.length ? a.corners : [t.project.corner];
+    const evaluate = async (values: Record<string, number>) => {
+      const applied = deviceParamTargets(cell, t.env, values, params);
+      const env: Env = { pdk: t.pdk, project: applied.project };
+      const per: Record<string, number | null>[] = [];
+      for (const corner of corners) {
+        try {
+          const r = await simulateCell(applied.cell, env, { corner });
+          per.push(measureByName(applied.cell, env, r.plots).values);
+        } catch (e) {
+          return { metrics: {}, ok: false, error: (e as Error).message };
+        }
+      }
+      return { metrics: corners.length > 1 ? worstCaseMetrics(per, constraints, objective) : per[0], ok: true };
+    };
+    const res = await optimizeCircuit(params, constraints, objective, evaluate, { method: a.method ?? "hybrid", maxEvals: optNum(a.maxEvals, "maxEvals") ?? 40, seed: optNum(a.seed, "seed") ?? 1, shouldStop: () => !!signal?.aborted });
+    let applied = false;
+    if (a.apply ?? true) {
+      const best = deviceParamTargets(cell, t.env, res.best.values, params);
+      t.save(best.project);
+      applied = true;
+      presence(server, best.cell, best.cell.parts.filter((p) => params.some((q) => q.partRef?.toLowerCase() === p.name.toLowerCase())).map((p) => p.id), "place");
+    }
+    const fmtPoint = (p: typeof res.best) => ({ values: Object.fromEntries(Object.entries(p.values).map(([k, v]) => [k, sig(v)])), metrics: Object.fromEntries(Object.entries(p.metrics).map(([k, v]) => [k, sig(v)])), feasible: p.feasible, worstMargin: sig(p.worstMargin, 3) });
+    return { json: { cell: cell.name, message: res.message, evaluations: res.evaluations, converged: res.converged, method: res.method, initial: fmtPoint(res.initial), best: fmtPoint(res.best), applied, corners } };
+  }),
+  defTool("analyze_sensitivity_and_noise", async (server, a, signal) => {
+    const t = target(server, a);
+    const cell = cellArg(t.project, a.cell);
+    const out: Record<string, unknown> = { cell: cell.name };
+    const ms = cell.specs?.measurements ?? [];
+    if ((a.sensitivity ?? ms.length > 0) && ms.length) {
+      let list: { target: string; deltaPct?: number }[] = ((a.params ?? []) as unknown[]).map((p) => (typeof p === "string" ? { target: p } : { target: String((p as Record<string, unknown>).target), ...((p as Record<string, unknown>).deltaPct !== undefined ? { deltaPct: num((p as Record<string, unknown>).deltaPct, "deltaPct") } : {}) }));
+      if (!list.length) list = cell.parts.filter((p) => p.kind === "device" && ["nmos", "pmos"].includes(t.pdk.devices.find((d) => d.id === p.device)?.kind ?? "")).slice(0, 4).flatMap((p) => [{ target: `${p.name}.w` }, { target: `${p.name}.l` }]);
+      const sp = list.map((p) => {
+        const nominal = currentValue(cell, t.env, p.target);
+        if (nominal === undefined) throw new ToolError(`Cannot read the current value of ${p.target}.`);
+        // Stay inside the PDK's limits (a -5 % step below the minimum length would not simulate).
+        const dot = p.target.indexOf(".");
+        const part = dot > 0 ? cell.parts.find((x) => x.name.toLowerCase() === p.target.slice(0, dot).toLowerCase()) : undefined;
+        const def = part?.kind === "device" ? t.pdk.devices.find((d) => d.id === part.device)?.params[p.target.slice(dot + 1)] : undefined;
+        return { name: p.target, nominal, ...(p.deltaPct !== undefined ? { deltaPct: p.deltaPct } : {}), ...(def?.min !== undefined ? { min: def.min } : {}), ...(def?.max !== undefined ? { max: def.max } : {}) };
+      });
+      const mapping = sp.map((p) => ({ name: p.name, target: p.name }));
+      const r = await runSensitivity(
+        sp,
+        async (values) => {
+          const applied = deviceParamTargets(cell, t.env, values, mapping);
+          const env: Env = { pdk: t.pdk, project: applied.project };
+          try {
+            return measureByName(applied.cell, env, (await simulateCell(applied.cell, env)).plots).values;
+          } catch {
+            return {};
+          }
+        },
+        { deltaPct: optNum(a.deltaPct, "deltaPct") ?? 5, ...(a.metrics?.length ? { metrics: a.metrics } : {}), shouldStop: () => !!signal?.aborted },
+      );
+      out.sensitivity = {
+        evaluations: r.evaluations,
+        nominal: Object.fromEntries(Object.entries(r.nominal).map(([k, v]) => [k, sig(v)])),
+        tornado: Object.fromEntries(
+          r.metrics.map((m) => [
+            m,
+            buildTornadoRows(r, m)
+              .slice(0, 8)
+              .map((row) => ({ param: row.param, span: sig(row.span), normalized: sig(row.normalizedSensitivity, 3), relative: sig(row.relative, 3), low: sig(row.lowMetric), high: sig(row.highMetric) })),
+          ]),
+        ),
+      };
+    }
+    if (a.noise) {
+      const n = a.noise as Record<string, unknown>;
+      const band = Array.isArray(n.band) ? [num(n.band[0], "band[0]"), num(n.band[1], "band[1]")] : [10, 1e8];
+      const inputSrc = String(n.input ?? cell.sim.noise?.input ?? cell.sim.ac?.input ?? cell.parts.find((p) => p.kind === "vsource")?.name ?? "");
+      const output = String(n.output ?? cell.sim.noise?.output ?? "out");
+      const circuit = toCircuit(cell, t.env).circuit;
+      const rep = await analyzeDeviceNoise({ circuit, pdk: t.pdk, output, input: inputSrc, band: band as [number, number], points: optNum(n.points, "points") ?? 10, corner: t.project.corner });
+      out.noise = {
+        source: rep.source,
+        output,
+        input: inputSrc,
+        band,
+        totalRms_V: sig(rep.totalRms),
+        ...(rep.inputReferredRms !== null && rep.inputReferredRms !== undefined ? { inputReferredRms_V: sig(rep.inputReferredRms) } : {}),
+        devices: rep.devices.slice(0, 10).map((d) => ({ device: d.device, kind: d.kind, sharePct: sig(d.sharePct, 3), thermalV2: sig(d.thermalV2, 3), flickerV2: sig(d.flickerV2, 3) })),
+      };
+    }
+    if (!out.sensitivity && !out.noise) throw new ToolError("Nothing to do: add specs (for sensitivity) or give noise:{output,input,band}.");
+    return { json: out };
+  }),
+  defTool("run_analog_lint", async (server, a) => {
+    const t = target(server, a);
+    const cell = cellArg(t.project, a.cell);
+    const rt = runtimeOf(server, t.key(cell.name));
+    if (!rt.plots || a.rerun) {
+      const r = await simulateCell(cell, t.env, { sim: { ...cell.sim, op: true } });
+      rt.plots = r.plots;
+      try {
+        rt.op = opSnapshot(cell, t.env, r.plots);
+      } catch {}
+    }
+    const circuit = toCircuit(cell, t.env).circuit;
+    const input = lintInputFromPlots(circuit, t.pdk, rt.plots);
+    const report = runAnalogLint({ circuit, pdk: t.pdk, ...input, ...(a.layout !== false && rt.layout ? { layout: rt.layout } : {}), options: { ports: cellPorts(cell).map((p) => p.name) } });
+    rt.lint = report;
+    const devIds = report.findings.flatMap((f) => [f.device, ...(f.devices ?? [])]).filter((x): x is string => !!x);
+    presence(server, cell, cell.parts.filter((p) => devIds.includes(p.name)).map((p) => p.id), "probe");
+    return { json: { cell: cell.name, summary: report.summary, checked: report.checked, findings: report.findings.slice(0, 30).map((f) => ({ severity: f.severity, category: f.category, rule: f.rule, ...(f.device ? { device: f.device } : {}), ...(f.net ? { net: f.net } : {}), ...(f.value !== undefined ? { value: sig(f.value), limit: sig(f.limit), unit: f.unit } : {}), message: f.message, fix: f.fix })), ...(report.irDrop ? { irDrop: { summary: report.irDrop.summary, nets: report.irDrop.nets.map((n) => ({ net: n.net, current: sig(n.current), worstDrop: sig(n.worstDrop), at: n.worstAt.device ?? n.worstAt.shape, limit: sig(n.limit), ok: n.ok })), skipped: report.irDrop.skipped } } : {}) } };
+  }),
+];

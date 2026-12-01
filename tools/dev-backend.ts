@@ -5,8 +5,9 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { foundryGdsBytes } from "../core/foundry-cells.ts";
 import { characterizeGmidNgspice, sizeFromGmidNgspice, type GmidOptions } from "../core/gmid.ts";
 import { checkInstalled, startRun, type Run } from "../core/ngspice.ts";
 import { deleteCustomPdk, isBundledPdk, listPdkIds, loadPdk, saveCustomPdk, techDir, type LoadedPdk } from "../core/pdk-node.ts";
@@ -133,6 +134,8 @@ function executePhysicalTool(args: {
   cellName?: string;
   gdsBase64?: string;
   spice?: string;
+  extractedSpice?: string;
+  referenceSpice?: string;
   verilog?: string;
 }): RunPhysicalToolResult {
   const tool = String(args.tool ?? "") as PhysicalTool;
@@ -153,14 +156,18 @@ function executePhysicalTool(args: {
       log: `${tool} is not installed on PATH (or LATCHWORKS_${tool.toUpperCase()}). Latchworks' built-in ${action.toUpperCase()} engine can be used without installing ${tool}.`,
     };
   }
-  const safeCell = String(args.cellName || "cell").replace(/[^A-Za-z0-9_.-]/g, "_") || "cell";
+  const safeCell = String(args.cellName || "cell").replace(/[^A-Za-z0-9_.-]/g, "_").replace(/^-+/, "_") || "cell";
+  const safePdk = String(args.pdkId || "unknown").replace(/[^A-Za-z0-9_.-]/g, "_") || "unknown";
   const dir = mkdtempSync(join(tmpdir(), `latchworks-${tool}-${action}-`));
   try {
     const gdsFile = join(dir, `${safeCell}.gds`);
     const spiceFile = join(dir, `${safeCell}.spice`);
+    const secondSpiceFile = join(dir, `${safeCell}_extracted.spice`);
     const verilogFile = join(dir, `${safeCell}.v`);
     if (args.gdsBase64) writeFileSync(gdsFile, Buffer.from(args.gdsBase64, "base64"));
     if (args.spice) writeFileSync(spiceFile, args.spice, "utf8");
+    const secondSpice = args.extractedSpice ?? args.referenceSpice;
+    if (secondSpice) writeFileSync(secondSpiceFile, secondSpice, "utf8");
     if (args.verilog) writeFileSync(verilogFile, args.verilog, "utf8");
 
     let cliArgs: string[] | null = null;
@@ -171,11 +178,11 @@ function executePhysicalTool(args: {
       const script = [
         `source(${JSON.stringify(`${safeCell}.gds`)})`,
         `report("Latchworks DRC", "report.lyrdb")`,
-        `# Basic geometry sanity pass when no foundry DRC deck is configured`,
+        `# Basic geometry sanity pass when no foundry DRC deck is configured (use runSignoff for foundry decks)`,
         `puts "Loaded ${safeCell}.gds"`,
       ].join("\n");
-      writeFileSync(join(dir, "drc.rb"), script, "utf8");
-      cliArgs = ["-b", "-r", "drc.rb"];
+      writeFileSync(join(dir, "drc.drc"), script, "utf8");
+      cliArgs = ["-b", "-r", "drc.drc"];
       artifactFiles["report.lyrdb"] = join(dir, "report.lyrdb");
     } else if (tool === "magic" && (action === "drc" || action === "pex")) {
       if (!args.gdsBase64) return { ok: false, tool, available: true, findings: [], log: `Magic ${action.toUpperCase()} requires gdsBase64 input.` };
@@ -195,9 +202,17 @@ function executePhysicalTool(args: {
       cliArgs = ["-dnull", "-noconsole", "run.tcl"];
       if (action === "pex") artifactFiles["extracted.spice"] = join(dir, `${safeCell}_extracted.spice`);
     } else if (tool === "netgen" && action === "lvs") {
-      if (!args.spice) return { ok: false, tool, available: true, findings: [], log: "Netgen LVS requires spice netlist input." };
+      if (!args.spice || !secondSpice) {
+        return {
+          ok: false,
+          tool,
+          available: true,
+          findings: [],
+          log: "Netgen LVS requires both schematic SPICE (spice) and extracted/reference SPICE (extractedSpice). Use runSignoff for PDK LVS decks.",
+        };
+      }
       writeFileSync(join(dir, "setup.tcl"), "# Latchworks default Netgen setup\n", "utf8");
-      cliArgs = ["-batch", "lvs", `${safeCell}.spice ${safeCell}`, `${safeCell}.spice ${safeCell}`, "setup.tcl", "lvs_report.txt"];
+      cliArgs = ["-batch", "lvs", `${safeCell}_extracted.spice ${safeCell}`, `${safeCell}.spice ${safeCell}`, "setup.tcl", "lvs_report.txt"];
       artifactFiles["lvs_report.txt"] = join(dir, "lvs_report.txt");
     } else if (tool === "yosys" && action === "synth") {
       if (!args.verilog) return { ok: false, tool, available: true, findings: [], log: "Yosys synthesis requires verilog input." };
@@ -213,7 +228,7 @@ function executePhysicalTool(args: {
       artifactFiles["netlist.json"] = join(dir, `${safeCell}_netlist.json`);
       artifactFiles["synth.v"] = join(dir, `${safeCell}_synth.v`);
     } else if (tool === "openroad" && action === "synth") {
-      writeFileSync(join(dir, "run.tcl"), `puts "OpenROAD check for ${safeCell} (${args.pdkId ?? "unknown"})"\nexit 0\n`, "utf8");
+      writeFileSync(join(dir, "run.tcl"), `puts {OpenROAD check for ${safeCell} (${safePdk})}\nexit 0\n`, "utf8");
       cliArgs = ["-exit", "run.tcl"];
     } else {
       return {
@@ -245,11 +260,42 @@ function executePhysicalTool(args: {
   }
 }
 
+// ---------- path validation ----------
+
+function assertSafeDir(dir: unknown): string {
+  if (typeof dir !== "string" || !dir.trim() || dir.includes("\0")) {
+    throw new Error("Invalid project directory path.");
+  }
+  if (dir.split(/[\\/]/).includes("..")) {
+    throw new Error("Refusing directory path containing '..' traversal.");
+  }
+  const abs = resolve(dir);
+  if (dirname(abs) === abs) {
+    throw new Error("Refusing filesystem root as project directory.");
+  }
+  return abs;
+}
+
+function assertSafeRelPath(rel: unknown): string {
+  if (typeof rel !== "string" || !rel || rel.includes("\0") || rel.startsWith("-") || isAbsolute(rel)) {
+    throw new Error("Bad path");
+  }
+  if (rel.split(/[\\/]/).includes("..")) {
+    throw new Error("Bad path");
+  }
+  return rel;
+}
+
+function insideDir(root: string, target: string): boolean {
+  const rel = relative(root, target);
+  return !!rel && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
 // ---------- versions of a cell: local snapshots and git history ----------
 
 const historyDir = (dir: string, key: string) => {
   if (!/^[A-Za-z0-9_-]+$/.test(key)) throw new Error("Bad history key");
-  return join(dir, ".latchworks", "history", key);
+  return join(assertSafeDir(dir), ".latchworks", "history", key);
 };
 
 function git(dir: string, args: string[]): string | null {
@@ -271,13 +317,15 @@ function versionHandlers(): Record<string, Handler> {
       return true;
     },
     listVersions: ({ dir, file, key }) => {
-      const folder = historyDir(dir, key);
+      const rootDir = assertSafeDir(dir);
+      const safeFile = assertSafeRelPath(file);
+      const folder = historyDir(rootDir, key);
       const snapshots = existsSync(folder)
         ? readdirSync(folder).filter((f) => /^\d+\.json$/.test(f)).map((name) => ({ name, at: parseInt(name) })).sort((a, b) => b.at - a.at)
         : [];
       // One record per commit that touched the file, following renames: header line, then the path it had.
-      const log = git(dir, ["log", "--follow", "-n", "60", "--format=%x1e%H%x1f%aI%x1f%an%x1f%s", "--name-only", "--", file]);
-      const root = log === null ? null : git(dir, ["rev-parse", "--show-toplevel"]);
+      const log = git(rootDir, ["log", "--follow", "-n", "60", "--format=%x1e%H%x1f%aI%x1f%an%x1f%s", "--name-only", "--", safeFile]);
+      const root = log === null ? null : git(rootDir, ["rev-parse", "--show-toplevel"]);
       const commits =
         log === null || root === null
           ? null
@@ -289,16 +337,20 @@ function versionHandlers(): Record<string, Handler> {
       return { snapshots, commits };
     },
     readVersion: ({ dir, key, snapshot, commit, path }) => {
+      const rootDir = assertSafeDir(dir);
       if (snapshot) {
         if (!/^\d+\.json$/.test(snapshot)) throw new Error("Bad snapshot name");
-        return readFileSync(join(historyDir(dir, key), snapshot), "utf8");
+        const folder = historyDir(rootDir, key);
+        const target = resolve(folder, snapshot);
+        if (!insideDir(folder, target)) throw new Error("Bad snapshot name");
+        return readFileSync(target, "utf8");
       }
-      if (!/^[0-9a-f]{7,40}$/.test(commit) || String(path).startsWith("-") || String(path).includes("..")) throw new Error("Bad version");
-      const text = git(dir, ["show", `${commit}:${path}`]);
+      if (!/^[0-9a-f]{7,40}$/.test(commit)) throw new Error("Bad version");
+      const safePath = assertSafeRelPath(path);
+      const text = git(rootDir, ["show", `${commit}:${safePath}`]);
       if (text === null) throw new Error("Could not read that version from the git history.");
       return text;
     },
-    readTextFile: ({ path }) => readFileSync(path, "utf8"),
   };
 }
 
@@ -352,6 +404,17 @@ export const handlers: Record<string, Handler> = {
       return { steps: [], outputs: {}, techMissing: true };
     }
     return runSignoffJob(job, { techDir: dir });
+  },
+  // A foundry cell's GDS file (bipolars, pads) from the installed PDK, for layout export.
+  readPdkCellFile: ({ pdkId, file }) => {
+    const id = String(pdkId ?? "");
+    const f = String(file ?? "");
+    if (!f.startsWith("cells/") || f.split("/").some((p) => !p || p.startsWith(".")))
+      throw new Error(`${f} is not a foundry cell file. Foundry cells live under cells/ in the PDK's tech folder; fix the package's pdk.json.`);
+    loadPdk(id);
+    const bytes = foundryGdsBytes(id, f);
+    if (!bytes) throw new Error(`The foundry cell file ${f} of the ${id} package is missing. Reinstall the PDK (or run \`npm run setup ${id}\`), then try again.`);
+    return bytes;
   },
   // Results travel as binary messages (core/wire.ts). `job` names the run so it can be
   // watched and stopped while this request is still open.
@@ -460,7 +523,9 @@ export const handlers: Record<string, Handler> = {
   /** Sub-folders of a folder, for the in-app folder picker of the browser build. */
   listFolder: ({ dir }) => {
     const docs = join(homedir(), "Documents", "Latchworks");
-    const at = resolve(typeof dir === "string" && dir ? dir : existsSync(docs) ? docs : homedir());
+    const chosen = typeof dir === "string" && dir ? dir : existsSync(docs) ? docs : homedir();
+    if (chosen.includes("\0") || chosen.split(/[\\/]/).includes("..")) throw new Error("Invalid directory path.");
+    const at = resolve(chosen);
     const folders = readdirSync(at, { withFileTypes: true })
       .filter((e) => e.isDirectory() && !e.name.startsWith("."))
       .map((e) => ({ name: e.name, project: existsSync(join(at, e.name, "project.json")) }))
@@ -470,26 +535,29 @@ export const handlers: Record<string, Handler> = {
   // The repo this backend runs from: the checkout an AI agent can start tools/mcp-server.ts in.
   checkoutPath: () => resolve(import.meta.dirname, ".."),
   readProject: ({ dir }) => {
-    if (!existsSync(join(dir, "project.json"))) return null;
-    seen(dir);
-    const files: Record<string, string> = { "project.json": readFileSync(join(dir, "project.json"), "utf8") };
-    const cells = join(dir, "cells");
+    const root = assertSafeDir(dir);
+    if (!existsSync(join(root, "project.json"))) return null;
+    seen(root);
+    const files: Record<string, string> = { "project.json": readFileSync(join(root, "project.json"), "utf8") };
+    const cells = join(root, "cells");
     if (existsSync(cells)) for (const f of readdirSync(cells)) if (f.endsWith(".json")) files[`cells/${f}`] = readFileSync(join(cells, f), "utf8");
     // Saved spec results, kept next to the drawings.
-    const results = join(dir, "results");
+    const results = join(root, "results");
     if (existsSync(results)) for (const f of readdirSync(results)) if (f.endsWith(".json")) files[`results/${f}`] = readFileSync(join(results, f), "utf8");
     return files;
   },
   writeProject: ({ dir, files }) => {
-    if (changedBehindOurBack(dir)) throw new Error("CHANGED_ON_DISK: another program changed the project folder; reloading it before saving.");
+    const root = assertSafeDir(dir);
+    if (changedBehindOurBack(root)) throw new Error("CHANGED_ON_DISK: another program changed the project folder; reloading it before saving.");
     for (const [rel, text] of Object.entries(files as Record<string, string>)) {
-      if (rel.includes("..")) throw new Error("Bad path");
-      const out = join(dir, rel);
+      const cleanRel = assertSafeRelPath(rel);
+      const out = resolve(root, cleanRel);
+      if (!insideDir(root, out)) throw new Error("Bad path");
       if (existsSync(out) && readFileSync(out, "utf8") === text) continue;
       mkdirSync(dirname(out), { recursive: true });
       writeFileSync(out, text);
     }
-    seen(dir);
+    seen(root);
     return null;
   },
   // Crash-recovery snapshots (app/src/model/recovery.ts), outside the project folders.
@@ -521,16 +589,92 @@ export const handlers: Record<string, Handler> = {
   ...versionHandlers(),
 };
 
+const LOCAL_HOST_RE = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i;
+const LOCAL_ORIGIN_RE = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i;
+// A sign-off job carries the chip's GDS. On an IHP chip with its pad ring (the foundry's pad cells
+// in full), Magic DRC, KLayout DRC, antenna and density are 42.7 MB each and KLayout LVS 42.7 MB
+// (the core's GDS added); black-box Netgen LVS leaves the pad cells out (0.16 MB).
+const MAX_BODY_BYTES = 256 * 1024 * 1024;
+
 export function createBackendServer(): Server {
   return createServer((req, res) => {
-    const method = req.url?.replace("/api/", "") ?? "";
-    if (method === "agentEvents") return subscribe(res);
-    let body = "";
-    req.on("data", (c) => (body += c));
+    const url = req.url ?? "";
+    if (!url.startsWith("/api/")) {
+      res.writeHead(404, { "content-type": "text/plain" });
+      res.end("Not found");
+      return;
+    }
+    const host = req.headers.host;
+    if (!host || !LOCAL_HOST_RE.test(host)) {
+      res.writeHead(403, { "content-type": "text/plain" });
+      res.end("Forbidden host");
+      return;
+    }
+    const origin = req.headers.origin;
+    if (typeof origin === "string" && !LOCAL_ORIGIN_RE.test(origin)) {
+      res.writeHead(403, { "content-type": "text/plain" });
+      res.end("Forbidden origin");
+      return;
+    }
+    const fetchSite = req.headers["sec-fetch-site"];
+    if (typeof fetchSite === "string" && fetchSite === "cross-site") {
+      res.writeHead(403, { "content-type": "text/plain" });
+      res.end("Cross-site request blocked");
+      return;
+    }
+    const method = url.slice("/api/".length).split("?", 1)[0];
+    if (method === "agentEvents") {
+      if (req.method !== "GET") {
+        res.writeHead(405, { "content-type": "text/plain" });
+        res.end("Method not allowed");
+        return;
+      }
+      return subscribe(res);
+    }
+    if (req.method !== "POST") {
+      res.writeHead(405, { "content-type": "text/plain" });
+      res.end("Method not allowed");
+      return;
+    }
+    const ct = String(req.headers["content-type"] ?? "").trim().toLowerCase();
+    const hasOrigin = typeof origin === "string" || typeof fetchSite === "string";
+    const isJson = /^application\/json(?:\s*;|$)/.test(ct);
+    const isNodeDefaultFetch = !hasOrigin && ct === "text/plain;charset=utf-8";
+    if (!isJson && !isNodeDefaultFetch) {
+      res.writeHead(415, { "content-type": "text/plain" });
+      res.end("Content-Type must be application/json");
+      return;
+    }
+    const declaredLen = Number(req.headers["content-length"]);
+    if (Number.isFinite(declaredLen) && declaredLen > MAX_BODY_BYTES) {
+      res.writeHead(413, { "content-type": "text/plain" });
+      res.end("Request body too large");
+      req.destroy();
+      return;
+    }
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    let aborted = false;
+    req.on("data", (c: Buffer | string) => {
+      if (aborted) return;
+      const chunk = Buffer.isBuffer(c) ? c : Buffer.from(c);
+      totalBytes += chunk.length;
+      if (totalBytes > MAX_BODY_BYTES) {
+        aborted = true;
+        res.writeHead(413, { "content-type": "text/plain" });
+        res.end("Request body too large");
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
     req.on("end", async () => {
+      if (aborted) return;
       try {
         if (!handlers[method]) throw new Error(`Unknown method ${method}`);
-        const out = await handlers[method](body ? JSON.parse(body) : {});
+        const body = Buffer.concat(chunks).toString("utf8");
+        const args = body ? JSON.parse(body) : {};
+        const out = await handlers[method](args);
         if (out instanceof Uint8Array) {
           res.writeHead(200, { "content-type": "application/octet-stream", "content-length": out.byteLength });
           res.end(out);

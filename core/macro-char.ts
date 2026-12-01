@@ -6,8 +6,8 @@
 
 import type { Circuit, Instance, Subcircuit } from "./netlist.ts";
 import { buildNetlist } from "./netlist.ts";
-import type { Pdk, PdkDevice } from "./pdk.ts";
-import type { LayerName, LayoutCell } from "./layout.ts";
+import type { Pdk, PdkDevice, PdkMaskLayer } from "./pdk.ts";
+import { flattenLayout, refBoxOf, refNet, type LayerName, type LayoutCell, type LayoutPin } from "./layout.ts";
 
 // =====================================================================================
 // LEF 5.8
@@ -46,19 +46,50 @@ export interface LefMacro {
   obs: LefRect[];
 }
 
-/** Routing / cut layer names of the open PDKs' technology LEFs. */
+/** Routing / cut layer names of the open PDKs' technology LEFs (fallback when only a PDK id is passed). */
 export const LEF_LAYER_NAMES: Record<string, Partial<Record<LayerName, string>>> = {
-  sky130: { POLY: "poly", CONT: "licon", MET1: "met1", VIA1: "via", MET2: "met2", VIA2: "via2", MET3: "met3" },
-  gf180mcu: { POLY: "Poly2", CONT: "CON", MET1: "Metal1", VIA1: "Via1", MET2: "Metal2", VIA2: "Via2", MET3: "Metal3" },
-  "ihp-sg13g2": { POLY: "GatPoly", CONT: "Cont", MET1: "Metal1", VIA1: "Via1", MET2: "Metal2", VIA2: "Via2", MET3: "Metal3" },
+  sky130: {
+    POLY: "poly", CONT: "licon1", MET1: "li1", VIA1: "mcon", MET2: "met1", VIA2: "via", MET3: "met2",
+    VIA3: "via2", MET4: "met3", VIA4: "via3", MET5: "met4", TOPVIA1: "via4", TOPMETAL1: "met5",
+  },
+  gf180mcu: {
+    POLY: "Poly2", CONT: "Contact", MET1: "Metal1", VIA1: "Via1", MET2: "Metal2", VIA2: "Via2", MET3: "Metal3",
+    VIA3: "Via3", MET4: "Metal4", VIA4: "Via4", MET5: "Metal5",
+  },
+  "ihp-sg13g2": {
+    POLY: "GatPoly", CONT: "Cont", MET1: "Metal1", VIA1: "Via1", MET2: "Metal2", VIA2: "Via2", MET3: "Metal3",
+    VIA3: "Via3", MET4: "Metal4", VIA4: "Via4", MET5: "Metal5", TOPVIA1: "TopVia1", TOPMETAL1: "TopMetal1",
+    TOPVIA2: "TopVia2", TOPMETAL2: "TopMetal2",
+  },
 };
 
-/** The technology-LEF name of a layout layer on a PDK (generic "metal1".. for unknown PDKs). */
-export function lefLayerName(pdkId: string, layer: LayerName, overrides?: Partial<Record<LayerName, string>>): string {
-  const o = overrides?.[layer] ?? LEF_LAYER_NAMES[pdkId]?.[layer];
+export type LefLayerSource = string | Pick<Pdk, "id" | "layout"> | Record<string, Pick<PdkMaskLayer, "name">>;
+
+const GENERIC_LEF_LAYERS: Partial<Record<LayerName, string>> = {
+  POLY: "poly", CONT: "contact", MET1: "metal1", VIA1: "via1", MET2: "metal2", VIA2: "via2", MET3: "metal3",
+  VIA3: "via3", MET4: "metal4", VIA4: "via4", MET5: "metal5", TOPVIA1: "topvia1", TOPMETAL1: "topmetal1",
+  TOPVIA2: "topvia2", TOPMETAL2: "topmetal2",
+};
+
+/**
+ * The technology-LEF name of a layout layer on a PDK: reads `pdk.layout.layers[layer].name`
+ * when a `Pdk` or layer map is given, falling back to `LEF_LAYER_NAMES` or generic names when
+ * only a PDK id string is passed.
+ */
+export function lefLayerName(pdkOrId: LefLayerSource, layer: LayerName, overrides?: Partial<Record<LayerName, string>>): string {
+  const o = overrides?.[layer];
   if (o) return o;
-  const generic: Partial<Record<LayerName, string>> = { POLY: "poly", CONT: "contact", MET1: "metal1", VIA1: "via1", MET2: "metal2", VIA2: "via2", MET3: "metal3" };
-  return generic[layer] ?? layer.toLowerCase();
+  if (typeof pdkOrId === "string") {
+    return LEF_LAYER_NAMES[pdkOrId]?.[layer] ?? GENERIC_LEF_LAYERS[layer] ?? layer.toLowerCase();
+  }
+  if (pdkOrId && "layout" in pdkOrId) {
+    const pdk = pdkOrId as Pick<Pdk, "id" | "layout">;
+    const fromPdk = pdk.layout?.layers?.[layer]?.name;
+    if (fromPdk) return fromPdk;
+    return LEF_LAYER_NAMES[pdk.id]?.[layer] ?? GENERIC_LEF_LAYERS[layer] ?? layer.toLowerCase();
+  }
+  const map = pdkOrId as Record<string, Pick<PdkMaskLayer, "name">>;
+  return map?.[layer]?.name ?? GENERIC_LEF_LAYERS[layer] ?? layer.toLowerCase();
 }
 
 const POWER_RE = /^(vdd|vcc|vpwr|vpb|vccd\d*|vdda?\d*|avdd|dvdd|vdd[a-z0-9_]*|iovdd)$/i;
@@ -67,6 +98,7 @@ const OUTPUT_RE = /^(out[a-z0-9_]*|y|z|q|qn|zn|x|o|uo_out.*|uio_out.*|uio_oe.*|v
 const CLOCK_RE = /^(clk|clock|ck|clk_[a-z0-9_]*)$/i;
 
 export interface LefOptions {
+  pdk?: Pick<Pdk, "id" | "layout">;
   cellClass?: "CORE" | "BLOCK";
   symmetry?: string[];
   site?: string;
@@ -85,7 +117,7 @@ const f4 = (v: number) => {
   return s === "-0.000" ? "0.000" : s;
 };
 
-const METAL: LayerName[] = ["MET1", "MET2", "MET3"];
+const METAL: LayerName[] = ["MET1", "MET2", "MET3", "MET4", "MET5", "TOPMETAL1", "TOPMETAL2"];
 
 /** Merges exactly duplicated rectangles and rectangles fully inside another on the same layer. */
 function dedupeRects(rects: LefRect[]): LefRect[] {
@@ -111,21 +143,40 @@ export function guessPin(name: string, opts: Pick<LefOptions, "pinDirections" | 
   return { direction, use };
 }
 
+/** Collects pins from placed sub-cells, mapped into the parent's coordinates and net names. */
+function collectSubcellPins(cell: LayoutCell, trail: string[] = []): LayoutPin[] {
+  const out: LayoutPin[] = [];
+  for (const ref of cell.refs ?? []) {
+    const def = cell.library?.[ref.cell];
+    if (!def || trail.includes(def.name) || trail.length > 32) continue;
+    const childPins = [...def.pins, ...collectSubcellPins(def, [...trail, cell.name])];
+    for (const p of childPins) {
+      const mapped = refNet(def, ref, p.net);
+      if (!mapped) continue;
+      const box = refBoxOf(ref, p);
+      out.push({ name: mapped, net: mapped, layer: p.layer, ...box });
+    }
+  }
+  return out;
+}
+
 /** Builds the LEF macro of a layout cell (origin moved to the lower-left of the boundary). */
 export function layoutToLefMacro(layout: LayoutCell, opts: LefOptions = {}): LefMacro {
-  const bb = layout.bbox;
+  const flat = flattenLayout(layout);
+  const bb = flat.bbox;
   const ox = bb.x1, oy = bb.y1;
+  const layerSource: LefLayerSource = opts.pdk ?? flat.pdk;
   const rect = (layer: LayerName, b: { x1: number; y1: number; x2: number; y2: number }): LefRect => ({
-    layer: lefLayerName(layout.pdk, layer, opts.layerNames),
+    layer: lefLayerName(layerSource, layer, opts.layerNames),
     x1: um(b.x1 - ox),
     y1: um(b.y1 - oy),
     x2: um(b.x2 - ox),
     y2: um(b.y2 - oy),
   });
   const byName = new Map<string, LefPin>();
-  for (const p of layout.pins) {
+  const addPin = (p: LayoutPin) => {
     const name = p.name || p.net;
-    if (!name) continue;
+    if (!name) return;
     let pin = byName.get(name);
     if (!pin) {
       const g = guessPin(name, opts);
@@ -134,18 +185,28 @@ export function layoutToLefMacro(layout: LayoutCell, opts: LefOptions = {}): Lef
       byName.set(name, pin);
     }
     pin.ports.push(rect(p.layer, p));
+  };
+  for (const p of flat.pins) addPin(p);
+  if (layout.refs?.length) {
+    const subPins = collectSubcellPins(layout);
+    const portSet = new Set(layout.ports);
+    const existing = new Set(byName.keys());
+    for (const sp of subPins) {
+      const allow = portSet.size ? portSet.has(sp.net) && !existing.has(sp.net) : flat.pins.length === 0;
+      if (allow) addPin(sp);
+    }
   }
   const pins = [...byName.values()];
   for (const p of pins) p.ports = dedupeRects(p.ports);
   const pinKeys = new Set(pins.flatMap((p) => p.ports.map((r) => `${r.layer}|${r.x1}|${r.y1}|${r.x2}|${r.y2}`)));
   const obs = opts.noObs
     ? []
-    : dedupeRects(layout.shapes.filter((s) => METAL.includes(s.layer)).map((s) => rect(s.layer, s))).filter((r) => !pinKeys.has(`${r.layer}|${r.x1}|${r.y1}|${r.x2}|${r.y2}`));
-  const cellClass = opts.cellClass ?? (layout.devices.length > 50 ? "BLOCK" : "CORE");
+    : dedupeRects(flat.shapes.filter((s) => METAL.includes(s.layer)).map((s) => rect(s.layer, s))).filter((r) => !pinKeys.has(`${r.layer}|${r.x1}|${r.y1}|${r.x2}|${r.y2}`));
+  const cellClass = opts.cellClass ?? (flat.devices.length > 50 ? "BLOCK" : "CORE");
   return {
-    name: layout.name.replace(/[^A-Za-z0-9_$]/g, "_") || "top",
+    name: flat.name.replace(/[^A-Za-z0-9_$]/g, "_") || "top",
     cellClass,
-    foreign: layout.name.replace(/[^A-Za-z0-9_$]/g, "_") || "top",
+    foreign: flat.name.replace(/[^A-Za-z0-9_$]/g, "_") || "top",
     origin: { x: 0, y: 0 },
     size: { width: um(bb.x2 - bb.x1), height: um(bb.y2 - bb.y1) },
     symmetry: opts.symmetry ?? (cellClass === "CORE" ? ["X", "Y"] : ["X", "Y", "R90"]),
@@ -384,6 +445,8 @@ export interface LibertyCell {
 export interface LibertyLibrary {
   name: string;
   technology?: string;
+  /** How the timing/power tables were obtained ("ngspice" vs "analytical"). */
+  characterization?: "analytical" | "ngspice";
   /** Nominal operating conditions. */
   nomVoltage: number;
   nomTemperature: number;
@@ -554,7 +617,9 @@ function parseGroups(tokens: string[]): LGroup[] {
           g.groups.push(child);
         } else {
           if (tokens[i] === ";") i++;
-          g.complex.set(name, [...(g.complex.get(name) ?? []), args]);
+          const list = g.complex.get(name);
+          if (list) list.push(args);
+          else g.complex.set(name, [args]);
         }
       } else if (tokens[i] === ";") i++;
     }
@@ -822,7 +887,8 @@ export function characterizeLibertyAnalytical(opts: AnalyticalCharOptions): Libe
   ];
   const name = (opts.cellName ?? opts.layout?.name ?? "cell").replace(/[^A-Za-z0-9_]/g, "_");
   const cell: LibertyCell = { name, area: Number(area.toPrecision(6)), leakagePower: Number(leakNw.toPrecision(6)), pins, pgPins: pgPins(power, ground) };
-  return baseLibrary(opts.libraryName ?? `${name}_${pdk.id}_tt`, pdk, vdd, opts.temperature ?? pdk.simulator.ngspice.temperature.default, [cell], `Analytical NLDM estimate (Latchworks): Wn=${wn} µm, Wp=${wp} µm, L=${L} µm`);
+  const lib = baseLibrary(opts.libraryName ?? `${name}_${pdk.id}_tt`, pdk, vdd, opts.temperature ?? pdk.simulator.ngspice.temperature.default, [cell], `Analytical NLDM estimate (not SPICE-characterized; Latchworks): Wn=${wn} µm, Wp=${wp} µm, L=${L} µm`);
+  return { ...lib, characterization: "analytical" };
 }
 
 // ---------- ngspice NLDM ----------
@@ -1133,6 +1199,9 @@ export async function characterizeLibertyNgspice(opts: NgspiceCharOptions): Prom
     ],
   };
   const corner = opts.corner ?? pdk.simulator.ngspice.defaultCorner;
-  const library = baseLibrary(opts.libraryName ?? `${cellName}_${pdk.id}_${corner}`, pdk, vdd, temperature, [cell], `ngspice NLDM characterization (Latchworks), corner ${corner}, ${temperature} C, ${vdd} V`);
+  const library: LibertyLibrary = {
+    ...baseLibrary(opts.libraryName ?? `${cellName}_${pdk.id}_${corner}`, pdk, vdd, temperature, [cell], `ngspice NLDM characterization (Latchworks), corner ${corner}, ${temperature} C, ${vdd} V`),
+    characterization: "ngspice",
+  };
   return { library, liberty: generateLiberty(library), netlist, seconds, arcs, inputCap, leakage };
 }

@@ -1,0 +1,45 @@
+
+Class alone (0):  Merged 1 parallel devices.
+Subcircuit summary:
+Circuit 1: alone                           |Circuit 2: alone                           
+-------------------------------------------|-------------------------------------------
+npn13G2 (2->1)                             |(no matching element)                      
+(no matching element)                      |npn13G2V (2)                               
+Number of devices: 1 **Mismatch**          |Number of devices: 2 **Mismatch**          
+Number of nets: 3                          |Number of nets: 3                          
+---------------------------------------------------------------------------------------
+NET mismatches: Class fragments follow (with fanout counts):
+Circuit 1: alone                           |Circuit 2: alone                           
+
+---------------------------------------------------------------------------------------
+Net: 0                                     |Net: 0                                     
+  npn13G2/e = 1                            |  npn13G2V/e = 2                           
+                                           |                                           
+Net: b                                     |Net: b                                     
+  npn13G2/b = 1                            |  npn13G2V/b = 2                           
+                                           |                                           
+Net: a                                     |Net: a                                     
+  npn13G2/c = 1                            |  npn13G2V/c = 2                           
+---------------------------------------------------------------------------------------
+DEVICE mismatches: Class fragments follow (with node fanout counts):
+Circuit 1: alone                           |Circuit 2: alone                           
+
+---------------------------------------------------------------------------------------
+Instance: npn13G2_1                        |(no matching instance)                     
+  e = 1                                    |                                           
+  b = 1                                    |                                           
+  c = 1                                    |                                           
+---------------------------------------------------------------------------------------
+Netlists do not match.
+
+Subcircuit pins:
+Circuit 1: alone                           |Circuit 2: alone                           
+-------------------------------------------|-------------------------------------------
+0                                          |0                                          
+b                                          |b                                          
+a                                          |a                                          
+---------------------------------------------------------------------------------------
+Cell pin lists are equivalent.
+Device classes alone and alone are equivalent.
+
+Final result: Netlists do not match.

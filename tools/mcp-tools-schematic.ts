@@ -1,0 +1,222 @@
+// MCP tools for the PDK and the schematic: listing PDKs and their devices, describing and
+// drawing a circuit, patching the schematic, and setting its analyses and specs.
+
+import { deviceOrientationNote, deviceSignoff, paramChoices } from "../core/device-offer.ts";
+import { describeCircuit, formatDigestText, patchProject, type PatchOp } from "../core/agent-ops.ts";
+import { renderLayoutSvg, renderPlotSvg, renderSchematicSvg } from "../core/agent-svg.ts";
+import { computeRatsnest, runDrc } from "../core/layout.ts";
+import { isBundledPdk, listPdkIds } from "../core/pdk-node.ts";
+import { SIMULATOR_ENGINES } from "../core/simulators.ts";
+import { defaultAc, defaultDc, defaultHb, defaultMc, defaultNoise, defaultPz, defaultSp, defaultStb, defaultTranNoise, enabledAnalyses } from "../core/model/analyses.ts";
+import { STARTER_TEMPLATES } from "../core/model/templates.ts";
+import { uid, type Measurement, type SimSettings, type SpecMatrix } from "../core/model/types.ts";
+import { type ToolDef, defTool, ToolError, pdkOf, num, optNum, target, cellArg, runtimeOf, replaceCell, presence } from "./mcp-core.ts";
+
+export const schematicTools: ToolDef[] = [
+  defTool("list_pdks", () => {
+    const out = listPdkIds().map((id) => {
+      try {
+        const p = pdkOf(id);
+        const kinds: Record<string, number> = {};
+        for (const d of p.devices) kinds[d.kind] = (kinds[d.kind] ?? 0) + 1;
+        return {
+          id,
+          name: p.manifest.name,
+          node: p.manifest.node,
+          foundry: p.manifest.foundry,
+          bundled: isBundledPdk(id),
+          supplies: Object.fromEntries(Object.entries(p.supplies).map(([k, s]) => [k, `${s.nominal} V (max ${s.max})`])),
+          defaultSupply: p.defaultSupply,
+          corners: Object.keys(p.simulator.ngspice.corners),
+          defaultCorner: p.simulator.ngspice.defaultCorner,
+          devices: kinds,
+          defaultDevices: p.defaultDevices,
+          monteCarlo: !!p.simulator.ngspice.monteCarlo,
+          tapeout: p.manifest.tapeout.possible ? p.manifest.tapeout.shuttles.map((s) => s.name) : [],
+          goodFor: p.manifest.goodFor,
+        };
+      } catch (e) {
+        return { id, error: (e as Error).message };
+      }
+    });
+    return { json: { pdks: out } };
+  }),
+  defTool("get_pdk_devices", (server, a) => {
+    const pdk = pdkOf(a.pdk ?? server.store.read().pdk.id);
+    const devices = pdk.devices
+      .filter((d) => !a.kind || d.kind === a.kind)
+      .map((d) => ({
+        id: d.id,
+        kind: d.kind,
+        label: d.label,
+        supply: `${d.supply} (${pdk.supplies[d.supply]?.nominal} V)`,
+        pins: d.pins.map((p) => `${p.name}:${p.role}`).join(" "),
+        // The values on offer (a fixed foundry cell's one size; withheld values with why), and the device's sign-off standing.
+        params: Object.fromEntries(
+          Object.entries(d.params).map(([k, p]) => {
+            const choices = paramChoices(pdk, d.id, k);
+            return [k, { unit: p.unit, default: p.default, ...(p.min !== undefined ? { min: p.min } : {}), ...(p.max !== undefined ? { max: p.max } : {}), ...(p.step ? { step: p.step } : {}), ...(choices ? { choices } : {}), ...(p.withheld ? { withheld: p.withheld } : {}) }];
+          }),
+        ),
+        ratings: d.ratings,
+        signoff: deviceSignoff(pdk, d.id),
+        // A foundry cell a deck reads by orientation: it may not be turned 90° in the layout (mirror or turn 180° instead).
+        ...(deviceOrientationNote(pdk, d.id) ? { orientation: deviceOrientationNote(pdk, d.id) } : {}),
+        ...(pdk.defaultDevices.nmos === d.id || pdk.defaultDevices.pmos === d.id ? { default: true } : {}),
+      }));
+    return {
+      json: {
+        pdk: pdk.id,
+        name: pdk.manifest.name,
+        supplies: pdk.supplies,
+        corners: Object.fromEntries(Object.entries(pdk.simulator.ngspice.corners).map(([k, c]) => [k, c.label])),
+        temperature: pdk.simulator.ngspice.temperature,
+        devices,
+      },
+    };
+  }),
+  defTool("describe_circuit", (server, a) => {
+    const t = target(server, a);
+    const cell = cellArg(t.project, a.cell);
+    const rt = server.runtime.get(t.key(cell.name));
+    const d = describeCircuit(t.project, cell, t.env, { op: rt?.op?.devices ?? null, lint: rt?.lint ?? null });
+    const text = formatDigestText(d) + (STARTER_TEMPLATES.length && !cell.parts.length ? `\n\nEmpty cell. Start from a template (patch_schematic insert_template): ${STARTER_TEMPLATES.map((x) => x.id).join(", ")}` : "");
+    if (a.format === "json") return { json: d };
+    if (a.format === "both") return { text, json: d };
+    return { text };
+  }),
+  defTool("render_view_svg", (server, a) => {
+    const t = target(server, a);
+    const cell = cellArg(t.project, a.cell);
+    const rt = runtimeOf(server, t.key(cell.name));
+    const width = optNum(a.width, "width");
+    let svg: string;
+    if (a.view === "schematic") {
+      const hl: string[] = a.highlight ?? [];
+      svg = renderSchematicSvg(cell, t.env, { op: rt.op?.devices ?? null, lint: rt.lint ?? null, highlightDevices: hl, highlightNets: hl, theme: a.theme, ...(width ? { width } : {}) });
+    } else if (a.view === "plot") {
+      if (!rt.plots?.length) throw new ToolError(`No results for ${cell.name} yet: call run_sim first.`);
+      svg = renderPlotSvg(rt.plots, { signals: a.signals, plot: a.plot, xLog: a.xLog, yDb: a.yDb, phase: a.phase, theme: a.theme, title: `${cell.name}${a.plot ? ` · ${a.plot}` : ""}`, ...(width ? { width } : {}) });
+    } else if (a.view === "layout") {
+      if (!rt.layout) throw new ToolError(`No layout for ${cell.name} yet: call generate_and_verify_layout first.`);
+      svg = renderLayoutSvg(rt.layout, { drc: runDrc(rt.layout), ...(a.ratsnest ? { ratsnest: computeRatsnest(rt.layout) } : {}), theme: a.theme, ...(width ? { width } : {}) });
+    } else throw new ToolError('view must be "schematic", "plot" or "layout".');
+    const as = a.as ?? "text";
+    return { ...(as !== "image" ? { text: svg } : { text: `${a.view} of ${cell.name} (${svg.length} bytes of SVG)` }), ...(as !== "text" ? { images: [{ data: Buffer.from(svg).toString("base64"), mimeType: "image/svg+xml" }] } : {}) };
+  }),
+  defTool("patch_schematic", (server, a) => {
+    const t = target(server, a);
+    if (!Array.isArray(a.ops)) throw new ToolError("ops must be a list of operations.");
+    const res = patchProject(t.project, a.cell ?? (t.project.cells[0]?.name || "top"), a.ops as PatchOp[], t.pdk, { atomic: a.atomic, allowErrors: a.allowErrors, beautify: a.beautifyAll === true ? "all" : true, createIfMissing: true });
+    const changed = res.project !== t.project;
+    if (changed) {
+      t.save(res.project);
+      const rt = server.runtime.get(t.key(res.cell.name));
+      if (rt) (rt.op = undefined), (rt.lint = undefined), (rt.layout = undefined);
+      presence(server, res.cell, res.touched.parts, "place");
+    }
+    const devices = res.cell.parts.filter((p) => !["gnd", "vdd", "label", "pin", "noconn"].includes(p.kind)).length;
+    return {
+      json: {
+        ok: res.ok,
+        cell: res.cell.name,
+        applied: res.applied,
+        ...(res.errors.length ? { errors: res.errors } : {}),
+        ...(res.warnings.length ? { warnings: res.warnings } : {}),
+        ...(res.newIssues.length ? { newIssues: res.newIssues } : {}),
+        checks: { errors: res.issues.filter((i) => i.severity === "error").length, warnings: res.issues.filter((i) => i.severity === "warning").length, issues: res.issues.slice(0, 8) },
+        ...(res.createdCells?.length ? { createdCells: res.createdCells.map((c) => c.name) } : {}),
+        devices,
+        touchedNets: res.touched.nets,
+      },
+    };
+  }),
+  defTool("set_analyses", (server, a) => {
+    const t = target(server, a);
+    const cell = cellArg(t.project, a.cell);
+    const sim: SimSettings = structuredClone(cell.sim);
+    const vdd = t.pdk.supplies[t.pdk.defaultSupply].nominal;
+    const firstSource = cell.parts.find((p) => p.kind === "vsource")?.name ?? "V1";
+    const isOff = (v: unknown) => v === false || v === null || (typeof v === "object" && (v as Record<string, unknown>).on === false);
+    const merge = <K extends keyof SimSettings>(key: K, v: unknown, def: () => NonNullable<SimSettings[K]>, numeric: string[]) => {
+      if (v === undefined) return;
+      if (isOff(v)) {
+        const cur = sim[key] as { on?: boolean } | undefined;
+        if (cur && typeof cur === "object") (sim[key] as { on: boolean }) = { ...cur, on: false } as never;
+        return;
+      }
+      const base = { ...(def() as object), ...((sim[key] as object) ?? {}) } as Record<string, unknown>;
+      const o = (typeof v === "object" ? v : {}) as Record<string, unknown>;
+      for (const [k, val] of Object.entries(o)) {
+        if (k === "on") continue;
+        if (val === null || val === undefined) delete base[k];
+        else base[k] = numeric.includes(k) ? num(val, `${String(key)}.${k}`) : val;
+      }
+      base.on = true;
+      (sim as unknown as Record<string, unknown>)[key] = base;
+    };
+    if (a.tran !== undefined) {
+      if (isOff(a.tran)) sim.tran = false;
+      else {
+        sim.tran = true;
+        const o = typeof a.tran === "object" ? a.tran : {};
+        if (o.stop !== undefined) sim.stop = num(o.stop, "tran.stop");
+        if (o.step !== undefined) sim.step = num(o.step, "tran.step");
+        else if (o.stop !== undefined) sim.step = sim.stop / 1000;
+        if (o.uic !== undefined) sim.uic = !!o.uic;
+        if (o.maxStep !== undefined) sim.options = { ...(sim.options ?? {}), maxStep: num(o.maxStep, "tran.maxStep") };
+      }
+    }
+    if (a.op !== undefined) sim.op = !!a.op;
+    merge("dc", a.dc, () => defaultDc(firstSource, vdd), ["start", "stop", "step"]);
+    merge("ac", a.ac, () => defaultAc(firstSource), ["start", "stop", "points"]);
+    merge("noise", a.noise, () => defaultNoise("out", firstSource), ["start", "stop", "points"]);
+    merge("stb", a.stb, () => defaultStb(cell.parts.find((p) => p.kind === "iprobe")?.name ?? "IP1"), ["start", "stop", "points"]);
+    merge("sp", a.sp, () => defaultSp(), ["start", "stop", "points"]);
+    merge("hb", a.hb, () => defaultHb(), ["f1", "f2", "harmonics"]);
+    merge("pz", a.pz, () => defaultPz(cell.parts.find((p) => p.kind === "pin" && p.dir === "in")?.name ?? "in", cell.parts.find((p) => p.kind === "pin" && p.dir === "out")?.name ?? "out"), []);
+    merge("tranNoise", a.tranNoise, () => defaultTranNoise(firstSource), ["density", "fmax"]);
+    merge("sweep", a.sweep, () => ({ on: true, target: "temp", start: -40, stop: 125, count: 5, scale: "lin" as const }), ["start", "stop", "count"]);
+    merge("mc", a.mc, () => defaultMc(), ["runs", "seed"]);
+    if (a.engine !== undefined) {
+      if (!SIMULATOR_ENGINES.includes(a.engine)) throw new ToolError(`engine must be one of ${SIMULATOR_ENGINES.join(", ")}.`);
+      sim.engine = a.engine;
+    }
+    if (a.temp !== undefined) sim.temperature = num(a.temp, "temp");
+    let project = replaceCell(t.project, { ...cell, sim });
+    if (a.corner !== undefined) {
+      if (!t.pdk.simulator.ngspice.corners[a.corner]) throw new ToolError(`No corner "${a.corner}". Corners: ${Object.keys(t.pdk.simulator.ngspice.corners).join(", ")}.`);
+      project = { ...project, corner: a.corner };
+    }
+    t.save(project);
+    return { json: { cell: cell.name, enabled: enabledAnalyses(sim), corner: project.corner, engine: sim.engine ?? "ngspice", sim } };
+  }),
+  defTool("set_specs", (server, a) => {
+    const t = target(server, a);
+    const cell = cellArg(t.project, a.cell);
+    const specs = structuredClone(cell.specs ?? { measurements: [], matrix: {} });
+    const lower = (s: string) => s.trim().toLowerCase();
+    for (const name of (a.remove ?? []) as string[]) specs.measurements = specs.measurements.filter((m) => lower(m.name) !== lower(name));
+    const numeric = ["at", "from", "to", "min", "max", "target", "nth"];
+    for (const u of (a.upsert ?? []) as Record<string, unknown>[]) {
+      const name = String(u.name ?? "").trim();
+      if (!name) throw new ToolError("Every spec needs a name.");
+      const fields: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(u)) {
+        if (k === "id") continue;
+        if (v === null) fields[k] = undefined;
+        else fields[k] = numeric.includes(k) ? num(v, `${name}.${k}`) : v;
+      }
+      const i = specs.measurements.findIndex((m) => lower(m.name) === lower(name));
+      if (i >= 0) specs.measurements[i] = JSON.parse(JSON.stringify({ ...specs.measurements[i], ...fields }));
+      else {
+        const m = { id: uid("m"), ...fields, name } as Measurement;
+        if (!m.analysis || !m.kind) throw new ToolError(`New spec "${name}" needs analysis and kind.`);
+        specs.measurements.push(JSON.parse(JSON.stringify(m)));
+      }
+    }
+    if (a.matrix && typeof a.matrix === "object") specs.matrix = { ...specs.matrix, ...(a.matrix as SpecMatrix) };
+    t.save(replaceCell(t.project, { ...cell, specs }));
+    return { json: { cell: cell.name, specs: specs.measurements.map((m) => ({ name: m.name, analysis: m.analysis, kind: m.kind, ...(m.signal ? { signal: m.signal } : {}), ...(m.expr ? { expr: m.expr } : {}), ...(m.min !== undefined ? { min: m.min } : {}), ...(m.max !== undefined ? { max: m.max } : {}) })), matrix: specs.matrix } };
+  }),
+];

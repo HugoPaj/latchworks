@@ -1,0 +1,420 @@
+// Reading a finished sign-off run: the Magic, KLayout and Netgen reports parsed into findings
+// with a place and a fix (density, antenna and foundry-cell findings told apart), and the
+// report the panels show. Pure; nothing here names a PDK.
+
+import {
+  KLAYOUT_LVS_REPORT,
+  KLAYOUT_REPORT,
+  LVS_LAYOUT,
+  LVS_REPORT,
+  MAGIC_ANTENNA_OUT,
+  MAGIC_DRC_OUT,
+  SIGNOFF_TOOL_INFO,
+  type SignoffCheck,
+  type SignoffFinding,
+  type SignoffFoundryCell,
+  type SignoffJob,
+  type SignoffReport,
+  type SignoffRun,
+} from "./signoff-checks.ts";
+
+/** Reads the antenna script's file: one finding per violation, with its place. */
+export function parseMagicAntenna(text: string, check: SignoffCheck = "antenna-magic"): { findings: SignoffFinding[]; done: boolean } {
+  const findings: SignoffFinding[] = [];
+  let done = false;
+  for (const line of text.split(/\r?\n/)) {
+    const f = line.split("\t");
+    if (f[0] === "done") done = true;
+    if (f[0] !== "antenna" || f.length < 6) continue;
+    const [x1, y1, x2, y2] = f.slice(2, 6).map(Number);
+    const why = f[1].trim() || "This metal is too large for the gate it reaches before a diffusion does (antenna ratio over the limit in Magic's antennacheck).";
+    findings.push({ id: `magic-antenna${findings.length + 1}`, check, tool: "magic", rule: "antenna", message: why, bbox: { x1: um(Math.min(x1, x2)), y1: um(Math.min(y1, y2)), x2: um(Math.max(x1, x2)), y2: um(Math.max(y1, y2)) }, fix: ANTENNA_FIX });
+  }
+  return { findings, done };
+}
+
+// ---------- reading results ----------
+
+const um = (v: number) => Math.round(v * 1000);
+
+/** What to do about a rule, from the words the deck uses for it. */
+function fixFor(rule: string, text: string): string {
+  const t = text.toLowerCase();
+  const name = rule ? ` (${rule})` : "";
+  if (/spac|separation|distance|notch/.test(t)) return `Move the two shapes apart, or merge them if they are the same net${name}; then run the check again.`;
+  if (/width|narrow|length/.test(t)) return `Make the shape as wide as the rule asks${name}; then run the check again.`;
+  if (/enclos|overlap|surround|extension|extend|cover/.test(t)) return `Extend the outer layer past the inner shape by the distance the rule gives${name}; then run the check again.`;
+  if (/area|density/.test(t)) return `Enlarge the shape, or join it to a larger one on the same layer${name}; then run the check again.`;
+  if (/grid/.test(t)) return `Put every corner of the shape on the manufacturing grid${name}; then run the check again.`;
+  return `Change the layout at the marked place so it meets the rule${name}; then run the check again.`;
+}
+
+const ANTENNA_FIX = "Shorten the metal that reaches this gate before the upper layers connect it to a diffusion: jump to a higher metal near the gate, or add an antenna diode (the PDK's `dantenna`/diode) on the net; then run the check again.";
+
+/** What to do about a density finding: too little metal is fixed by fill, too much by slotting or spreading. */
+function densityFix(rule: string, message: string): string {
+  const name = rule ? ` (${rule})` : "";
+  if (/max|exceed|greater|>|too (high|dense)|above/i.test(message)) return `The layer is too dense in this window${name}: spread the wide metal out, slot it, or remove fill there; then run the check again.`;
+  return `The layer is too sparse in this window${name}: run Layout → Fill (or \`node tools/cli.ts signoff --fill --die <µm>\`) to add dummy fill, or draw more metal there; then run the check again.`;
+}
+
+function parseMagicDrc(text: string, check: SignoffCheck): { findings: SignoffFinding[]; done: boolean } {
+  const findings: SignoffFinding[] = [];
+  let done = false;
+  for (const line of text.split(/\r?\n/)) {
+    const f = line.split("\t");
+    if (f[0] === "done") done = true;
+    if (f[0] !== "rule" || f.length < 6) continue;
+    // Magic writes an empty "()" after a rule its tech file gives no name.
+    const why = f[1].trim().replace(/\s*\(\)$/, "");
+    const code = /\(([^()]+)\)\s*$/.exec(why)?.[1] ?? "";
+    const [x1, y1, x2, y2] = f.slice(2, 6).map(Number);
+    findings.push({ id: `magic${findings.length + 1}`, check, tool: "magic", rule: code || why, message: why, bbox: { x1: um(Math.min(x1, x2)), y1: um(Math.min(y1, y2)), x2: um(Math.max(x1, x2)), y2: um(Math.max(y1, y2)) }, fix: fixFor(code, why) });
+  }
+  return { findings, done };
+}
+
+const unxml = (s: string) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
+
+/** Reads a KLayout report database (.lyrdb): one finding per item, with the rule's description. */
+export function parseKlayoutReport(xml: string, check: SignoffCheck = "drc-klayout"): SignoffFinding[] {
+  const describe = new Map<string, string>();
+  for (const m of xml.matchAll(/<category>\s*<name>([\s\S]*?)<\/name>\s*<description>([\s\S]*?)<\/description>/g)) describe.set(unxml(m[1]).trim(), unxml(m[2]).trim());
+  const findings: SignoffFinding[] = [];
+  const items = /<items>([\s\S]*)<\/items>/.exec(xml)?.[1] ?? "";
+  for (const m of items.matchAll(/<item>([\s\S]*?)<\/item>/g)) {
+    const rule = unxml(/<category>([\s\S]*?)<\/category>/.exec(m[1])?.[1] ?? "").trim().replace(/^'|'$/g, "");
+    const xs: number[] = [], ys: number[] = [];
+    for (const v of m[1].matchAll(/<value>([\s\S]*?)<\/value>/g)) {
+      for (const p of v[1].matchAll(/(-?\d+(?:\.\d+)?(?:e-?\d+)?),(-?\d+(?:\.\d+)?(?:e-?\d+)?)/gi)) {
+        xs.push(Number(p[1]));
+        ys.push(Number(p[2]));
+      }
+    }
+    const text = describe.get(rule) ?? rule;
+    const message = text.replace(new RegExp(`^${rule.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*:\\s*`), "");
+    findings.push({
+      id: `klayout${findings.length + 1}`,
+      check,
+      tool: "klayout",
+      rule,
+      message: message ? `${message} (${rule})` : rule,
+      ...(xs.length ? { bbox: { x1: um(Math.min(...xs)), y1: um(Math.min(...ys)), x2: um(Math.max(...xs)), y2: um(Math.max(...ys)) } } : {}),
+      fix: fixFor(rule, text),
+    });
+  }
+  return findings;
+}
+
+/** Reads a Netgen comparison report: clean, or one finding per difference it lists. */
+export function parseNetgenReport(text: string, check: SignoffCheck = "lvs-netgen"): { clean: boolean; done: boolean; findings: SignoffFinding[] } {
+  const lines = text.split(/\r?\n/);
+  const finals = lines.filter((l) => /^Final result:/.test(l));
+  const final = finals[finals.length - 1] ?? "";
+  const done = finals.length > 0;
+  const clean = /Circuits match uniquely\.?\s*$/.test(final) && !/property errors/i.test(text);
+  const findings: SignoffFinding[] = [];
+  const add = (message: string, fix: string) => findings.push({ id: `netgen${findings.length + 1}`, check, tool: "netgen", rule: "lvs", message, fix });
+  if (done && !clean) {
+    const count = /Circuit 1 contains (\d+) devices?, Circuit 2 contains (\d+) devices?/.exec(text);
+    if (count && count[1] !== count[2]) add(`The layout has ${count[1]} devices and the schematic has ${count[2]}.`, "Find the device that is missing or extra (compare the device lists in the report), then draw or remove it and run LVS again.");
+    const nets = /Circuit 1 contains (\d+) nets?,\s+Circuit 2 contains (\d+) nets?/.exec(text);
+    if (nets && nets[1] !== nets[2]) add(`The layout has ${nets[1]} nets and the schematic has ${nets[2]}.`, nets[1] < nets[2] ? "Two nets are shorted in the layout: look for wires of different nets that touch, separate them and run LVS again." : "A net is open in the layout: connect its unrouted pieces (the ratsnest shows them) and run LVS again.");
+    // Property differences: "<device> vs. <device>:" then " w circuit1: 1 circuit2: 2 (delta=...)".
+    for (let i = 0; i < lines.length; i++) {
+      const p = /^\s*(\S+)\s+circuit1:\s*(\S+)\s+circuit2:\s*(\S+)/.exec(lines[i]);
+      if (!p) continue;
+      let dev = "";
+      for (let k = i - 1; k >= 0 && k > i - 6; k--) {
+        const h = /^(.+?) vs\. (.+?):\s*$/.exec(lines[k]);
+        if (h) {
+          dev = h[2].trim();
+          break;
+        }
+      }
+      add(`${dev ? `${dev}: ` : ""}${p[1]} is ${p[2]} in the layout and ${p[3]} in the schematic.`, `Make ${p[1]} the same on both sides: regenerate the layout from the schematic, or change the schematic value, then run LVS again.`);
+    }
+    // Subcircuit (and black-box) counts per kind: "name (n)   |name (m) **Mismatch**" or "|(no matching element)".
+    const kinds = new Map<string, string>();
+    for (const l of lines) {
+      // Netgen writes a count it merged parallel copies in as "(2->1)": the count before merging is the number of copies.
+      const k = /^(\S+) \((\d+)(?:->\d+)?\)(?: \*\*Mismatch\*\*)?\s*\|(?:(\S+) \((\d+)(?:->\d+)?\) \*\*Mismatch\*\*|\(no matching element\))/.exec(l) ?? /^\(no matching element\)\s*\|(\S+) \((\d+)(?:->\d+)?\)/.exec(l);
+      if (!k) continue;
+      if (k.length === 3) kinds.set(k[1], `${k[1]}: none in the layout, ${k[2]} in the schematic.`);
+      else kinds.set(k[1], `${k[1]}: ${k[2]} in the layout, ${k[4] ?? "none"} in the schematic.`);
+    }
+    for (const m of kinds.values()) add(m, "Place, remove or swap that kind of cell so both sides have the same number (a pad of the wrong kind shows as one too many of one kind and one too few of another), then run LVS again.");
+    // Nets that connect differently: "(no matching net) |Net: out" (schematic) and "Net: in |(no matching net)" (layout).
+    const sch = new Set<string>(), lay = new Set<string>();
+    for (const l of lines) {
+      const a = /^\(no matching net\)\s*\|Net: (\S+)/.exec(l), b = /^Net: (\S+)\s*\|\(no matching net\)/.exec(l);
+      if (a) sch.add(a[1]);
+      if (b) lay.add(b[1]);
+    }
+    // A net of one name paired with a net of another in the mismatch fragments ("Net: out |Net: in"): a terminal on the wrong net.
+    const netPart = text.slice(Math.max(0, text.search(/^NET mismatches/m)), text.search(/^DEVICE mismatches/m) > 0 ? text.search(/^DEVICE mismatches/m) : undefined);
+    if (/^NET mismatches/m.test(text))
+      for (const l of netPart.split(/\r?\n/)) {
+        const pair = /^Net: (\S+)\s*\|Net: (\S+)\s*$/.exec(l);
+        if (pair && pair[1] !== pair[2]) {
+          lay.add(pair[1]);
+          sch.add(pair[2]);
+        }
+      }
+    if (sch.size || lay.size) add(`These nets connect differently in the layout and the schematic: ${[...new Set([...lay, ...sch])].join(", ")}.`, "Check what each of these nets reaches in the layout (the report lists the pins on each side): a wire to the wrong pad or pin, an open or a short. Fix it and run LVS again.");
+    if (/failed pin matching/i.test(text)) add("The cell's pins do not match between layout and schematic.", "Give every layout pin the name of its schematic net (labels on the pin shapes), then run LVS again.");
+    if (!findings.length) add(final.replace(/^Final result:\s*/, "").trim() || "The netlists do not match.", "Open the report to see which devices and nets differ, fix the layout there and run LVS again.");
+  }
+  return { clean, done, findings };
+}
+
+/**
+ * Reads a KLayout LVS database (.lvsdb): the comparison ran when it has a cross-reference
+ * section (`Z(`); it is clean when every circuit there matched (status 1) and no error
+ * message was written. Unpaired devices and nets, and paired devices whose sizes differ
+ * (status W or X), are counted.
+ */
+export function parseKlayoutLvsReport(text: string, check: SignoffCheck = "lvs-klayout"): { clean: boolean; done: boolean; findings: SignoffFinding[] } {
+  const at = text.search(/^Z\(/m);
+  const findings: SignoffFinding[] = [];
+  if (at < 0) return { clean: false, done: false, findings };
+  const xref = text.slice(at);
+  const add = (message: string, fix: string) => findings.push({ id: `klayout-lvs${findings.length + 1}`, check, tool: "klayout", rule: "lvs", message, fix });
+  const statuses = [...xref.matchAll(/^\s*X\((\S+)\s+(\S+)\s+(\S+)\s*$/gm)].map((m) => ({ layout: m[1], schematic: m[2], status: m[3] }));
+  const matched = statuses.length > 0 && statuses.every((x) => x.status === "1");
+  const errors = [...xref.matchAll(/M\(E\s+B\('((?:[^'\\]|\\.)*)'\)\)/g)].map((m) => m[1].replace(/\\(.)/g, "$1"));
+  for (const e of errors) {
+    const net = /^Net (\S+) is not matching/.exec(e);
+    add(net ? `Net ${net[1]} of the layout matches no net of the schematic.` : e, net ? `Check what is connected to ${net[1]} in the layout against the schematic (a missing or extra device, an open or a short), fix it and run LVS again.` : "Open the tool output to see which devices and nets differ, fix the layout there and run LVS again.");
+  }
+  const unpaired = (tag: string) => {
+    let layoutOnly = 0, schematicOnly = 0;
+    for (const m of xref.matchAll(new RegExp(`^\\s*${tag}\\((\\S+)\\s+(\\S+)\\s`, "gm"))) {
+      if (m[1] === "()") schematicOnly++;
+      else if (m[2] === "()") layoutOnly++;
+    }
+    return { layoutOnly, schematicOnly };
+  };
+  if (!matched) {
+    const d = unpaired("D"), n = unpaired("N");
+    const resized = [...xref.matchAll(/^\s*D\((\d+)\s+(\d+)\s+([WX])\)/gm)].length;
+    if (resized) add(`${resized} device${resized === 1 ? " is" : "s are"} connected as in the schematic but of another size (W, L or value).`, "Make the sizes the same on both sides: regenerate the layout from the schematic, or change the schematic value, then run LVS again.");
+    if (d.layoutOnly || d.schematicOnly) add(`${d.layoutOnly} layout device${d.layoutOnly === 1 ? "" : "s"} and ${d.schematicOnly} schematic device${d.schematicOnly === 1 ? "" : "s"} have no partner.`, "Find the device that is missing, extra or of another size (the layout's extracted netlist lists them), draw or change it and run LVS again.");
+    if (n.layoutOnly || n.schematicOnly) add(`${n.layoutOnly} layout net${n.layoutOnly === 1 ? "" : "s"} and ${n.schematicOnly} schematic net${n.schematicOnly === 1 ? "" : "s"} have no partner.`, "Look for a short (two nets joined) or an open (one net in pieces) in the layout, fix it and run LVS again.");
+    if (!findings.length) add("The netlists do not match.", "Open the tool output to see which devices and nets differ, fix the layout there and run LVS again.");
+  }
+  return { clean: matched && !errors.length, done: true, findings };
+}
+
+/** Turns a finished run into a report: findings with a place and a fix, or why the check could not run. */
+export function readSignoffRun(job: SignoffJob, run: SignoffRun): SignoffReport {
+  const log = run.steps.map((s) => [`$ ${s.tool}`, s.stdout.trim(), s.stderr.trim()].filter(Boolean).join("\n")).join("\n\n");
+  const base = { check: job.check, title: job.title, findings: [] as SignoffFinding[], log };
+  if (run.techMissing) {
+    return { ...base, status: "missing", clean: false, summary: `${job.title}: the PDK's tech files are not installed.`, fix: "Run `npm run setup` (or reinstall Latchworks) to install the PDK's rule decks, then run the check again." };
+  }
+  const missing = run.steps.find((s) => s.missing);
+  if (missing) {
+    const t = SIGNOFF_TOOL_INFO[missing.tool];
+    return { ...base, status: "missing", clean: false, summary: `${job.title}: ${t.label} is not installed.`, fix: `Install ${t.label} (${t.home}) so that \`${missing.tool}\` is on your PATH, or set ${t.env} to the program's path, then run the check again. The built-in check needs no installation.` };
+  }
+  const failedStep = (why: string): SignoffReport => {
+    const s = run.steps.find((x) => x.code !== 0) ?? run.steps[run.steps.length - 1];
+    const t = s ? SIGNOFF_TOOL_INFO[s.tool].label : "The tool";
+    return { ...base, status: "failed", clean: false, summary: `${job.title}: ${t} ${why}.`, fix: "Open the tool output below to see why; a version too old for the PDK's deck is the usual cause, so update the tool and run the check again." };
+  };
+  // A deck that stopped part-way can leave a report behind; it is not a result.
+  if (run.steps.length < job.steps.length || run.steps.some((s) => s.code !== 0)) return failedStep("stopped with an error");
+  const drcReport = (findings: SignoffFinding[]): SignoffReport => {
+    const placed = inFoundryCells(findings, job.foundryCells);
+    const theirs = placed.filter((f) => f.foundryCell), ours = placed.length - theirs.length;
+    const n = (k: number) => `${k} violation${k === 1 ? "" : "s"}`;
+    const record = foundryRecord(placed, job.foundryCells ?? []);
+    if (!theirs.length && !record.differences.length) return { ...base, status: "ran", clean: !placed.length, findings: placed, summary: placed.length ? `${job.title}: ${n(placed.length)}.` : `${job.title}: clean.` };
+    const kinds = [...new Set(theirs.map((f) => f.foundryCell!))].join(", ");
+    const inside = `${theirs.length} finding${theirs.length === 1 ? "" : "s"} inside the foundry's cells`;
+    const differ = `the findings inside the foundry's own cells are not what the package records (${record.differences.join("; ")}). Either the foundry's cell or the deck differs from what the package was checked with, or the package does not record these findings yet: reinstall the PDK (\`npm run setup ${job.pdkId}\`) and run the check again, and if they stay, review them and, when they are the foundry's own, record them in the package (\`layout.devices.<id>.foundryFindings\`, docs/pdk-package-format.md)`;
+    if (ours)
+      return {
+        ...base,
+        status: "ran",
+        clean: false,
+        findings: placed,
+        summary: theirs.length ? `${job.title}: ${n(ours)} in your own layout; ${theirs.length} inside the foundry's cells.` : `${job.title}: ${n(ours)}.`,
+        note: `${n(ours)} ${ours === 1 ? "is" : "are"} in your own layout: fix ${ours === 1 ? "it" : "those"} first. ${record.differences.length ? `Also, ${differ}.` : `The ${inside} (${kinds}) are what the package records for them, the foundry's own as it delivers the cells.`}`,
+      };
+    if (!record.differences.length)
+      return {
+        ...base,
+        status: "ran",
+        clean: true,
+        findings: placed.map((f) => (f.foundryCell ? { ...f, foundryRecorded: true, fix: `Nothing to do: the package records this finding inside the foundry's cell ${f.foundryCell} as delivered, and the run matched that record. Keep your own shapes out of the cell.` } : f)),
+        summary: `${job.title}: clean; ${inside}, as the package records.`,
+        note: `Nothing in your own layout was flagged. The ${inside} (${record.matched.join("; ")}) are exactly what the package records for those cells: they are the foundry's own, in its cells as it delivers them, so the check passes. A run that finds more, fewer or other ones inside them fails.`,
+      };
+    return {
+      ...base,
+      status: "ran",
+      clean: false,
+      findings: placed,
+      summary: `${job.title}: nothing in your own layout; ${theirs.length} inside the foundry's cells, not what the package records.`,
+      note: `Nothing in your own layout was flagged, but ${differ}. Until then the check does not pass.`,
+    };
+  };
+  if (job.check === "drc-magic") {
+    const { findings, done } = parseMagicDrc(run.outputs[MAGIC_DRC_OUT] ?? "", job.check);
+    if (!done) return failedStep("stopped before the check finished");
+    return drcReport(findings);
+  }
+  if (job.check === "antenna-magic") {
+    const { findings, done } = parseMagicAntenna(run.outputs[MAGIC_ANTENNA_OUT] ?? "", job.check);
+    if (!done) return failedStep("stopped before the check finished");
+    return drcReport(findings);
+  }
+  if (job.check === "drc-klayout" || job.check === "antenna-klayout" || job.check === "density-klayout") {
+    const xml = run.outputs[KLAYOUT_REPORT];
+    if (!xml || !/<report-database>/.test(xml)) return failedStep("wrote no report");
+    const findings = parseKlayoutReport(xml, job.check).map((f) => (job.check === "antenna-klayout" ? { ...f, fix: ANTENNA_FIX } : job.check === "density-klayout" ? { ...f, fix: densityFix(f.rule, f.message) } : f));
+    // Density is measured in windows across the chip, not in cells: no finding there is the foundry cell's own.
+    return job.check === "density-klayout" ? { ...base, status: "ran", clean: !findings.length, findings, summary: findings.length ? `${job.title}: ${findings.length} violation${findings.length > 1 ? "s" : ""}.` : `${job.title}: clean.` } : drcReport(findings);
+  }
+  if (job.check === "lvs-klayout") {
+    const text = run.outputs[KLAYOUT_LVS_REPORT] ?? "";
+    const r = parseKlayoutLvsReport(text, job.check);
+    if (!r.done) return failedStep("stopped before the comparison finished");
+    const differences = `${r.findings.length} difference${r.findings.length > 1 ? "s" : ""}`;
+    if (!job.coreReport) return { ...base, status: "ran", clean: r.clean, findings: r.findings, summary: r.clean ? `${job.title}: the layout matches the schematic.` : `${job.title}: ${differences}.` };
+    const core = parseKlayoutLvsReport(run.outputs[job.coreReport] ?? "", job.check);
+    const coreWords = !core.done ? "The core alone could not be compared (see the tool output)" : core.clean ? "The core alone matches its schematic" : `The core alone does not match its schematic (${core.findings.length} difference${core.findings.length > 1 ? "s" : ""}: ${core.findings.map((f) => f.message).join(" ")})`;
+    const ring = "The ring's wiring (each pad, corner and filler present, of the right kind and on the right nets) is compared by LVS with Magic and Netgen, which checks those cells as closed boxes.";
+    if (r.clean) return { ...base, status: "ran", clean: true, findings: r.findings, summary: `${job.title}: the chip matches the schematic.`, note: `${coreWords}, and so does the full chip, the foundry's pad cells included.` };
+    const where = klayoutLvsDifferencesInFoundryCells(text, job.foundryCells ?? []);
+    const placed = where ? `${where.devices} device difference${where.devices === 1 ? "" : "s"} ${where.inside === where.devices ? `${where.devices === 1 ? "lies" : "all lie"} inside the foundry's cells (${where.cells.join(", ")})` : `(${where.inside} inside the foundry's cells, ${where.devices - where.inside} in your own layout)`}` : "";
+    const differs = core.clean && where && where.devices > 0 && where.inside === where.devices && !where.unplaced;
+    return {
+      ...base,
+      status: "ran",
+      clean: false,
+      findings: r.findings,
+      summary: `${job.title}: ${core.clean ? "the core matches; " : ""}the full chip has ${differences}${differs ? `, its ${where.devices} device difference${where.devices === 1 ? "" : "s"} inside the foundry's pad cells` : ""}.`,
+      note: `${coreWords}. The full chip, with the foundry's pad cells extracted from their layout, has ${differences}${placed ? `; its ${placed}` : ""}${where?.unplaced ? `; ${where.unplaced} schematic device${where.unplaced === 1 ? "" : "s"} could not be placed` : ""}. ${differs ? "The check is not clean, and the difference comes from inside the foundry's cells, not from your layout. " : ""}${ring}`,
+    };
+  }
+  if (!run.outputs[LVS_LAYOUT]) return failedStep("could not extract a netlist from the layout");
+  const r = parseNetgenReport(run.outputs[LVS_REPORT] ?? "", job.check);
+  if (!r.done) return failedStep("stopped before the comparison finished");
+  const summary = r.clean ? `${job.title}: the layout matches the schematic.` : `${job.title}: ${r.findings.length} difference${r.findings.length > 1 ? "s" : ""}.`;
+  if (!job.blackBoxes?.length) return { ...base, status: "ran", clean: r.clean, findings: r.findings, summary };
+  const devices = new Set(job.blackBoxDevices ?? []);
+  const ring = job.blackBoxes.filter((s) => !devices.has(s));
+  if (!ring.length) {
+    // Only device cells (bipolars, ESD diodes) boxed: the rest of the layout is compared device for device.
+    const what = `The foundry's device cells (${[...devices].join(", ")}) were compared as closed boxes with their terminals as pins: each copy must be present, of the right kind and wired to the right nets; what is inside them is the foundry's own, taken as delivered.`;
+    const blindDev = "This comparison does not look inside those cells, and it does not see a wire of yours drawn through one; the built-in DRC flags such a wire (each cell's keep-out), so run it too.";
+    return {
+      ...base,
+      status: "ran",
+      clean: r.clean,
+      findings: r.findings,
+      summary: r.clean ? `${job.title}: the layout matches the schematic (foundry device cells compared as closed boxes).` : `${summary} (foundry device cells compared as closed boxes)`,
+      note: r.clean ? `${what} They are, and the rest of the layout matches its schematic device for device. ${blindDev}` : `${what} The differences below are in the wiring of those cells or in the rest of the layout. ${blindDev}`,
+    };
+  }
+  const boxes = `The foundry's ring cells (${ring.join(", ")}) were compared as closed boxes: each must be present, of the right kind and wired to the right nets; what is inside them is the foundry's own, taken as delivered.${devices.size ? ` So were its device cells (${[...devices].join(", ")}), with their terminals as pins.` : ""}`;
+  const blind = "This comparison does not look inside those cells: it does not check the foundry's circuits there, and it does not see a wire of yours drawn through a pad, corner or filler. The built-in DRC flags such a wire (each cell's keep-out), so run it too.";
+  return {
+    ...base,
+    status: "ran",
+    clean: r.clean,
+    findings: r.findings,
+    summary: r.clean ? `${job.title}: the core and the ring's wiring match the schematic (pad cells compared as closed boxes).` : `${summary} (pad cells compared as closed boxes)`,
+    note: r.clean ? `${boxes} They are, and your core matches its schematic device for device. ${blind}` : `${boxes} The differences below are in your core or in the ring's wiring. ${blind}`,
+  };
+}
+
+/**
+ * Holds the findings inside each foundry placement to what the package records for it
+ * (`SignoffFoundryCell.expected`; none when absent): the same count and, when the package names
+ * them, the same rules. `differences` says, per placement that differs, what was expected and
+ * what was found; `matched` describes each placement that has recorded findings and matched.
+ */
+export function foundryRecord(findings: SignoffFinding[], cells: SignoffFoundryCell[]): { differences: string[]; matched: string[] } {
+  const differences: string[] = [], same = new Map<string, string[]>();
+  const words = (count: number, rules: string[]) => (count ? `${count} finding${count === 1 ? "" : "s"}${rules.length ? ` (${rules.map((r) => `"${r}"`).join(", ")})` : ""}` : "none");
+  for (const c of cells) {
+    const got = findings.filter((f) => f.foundryPlacement === c.id);
+    const want = c.expected ?? { count: 0, rules: [] };
+    const gotRules = [...new Set(got.map((f) => f.rule))].sort();
+    const wantRules = [...new Set(want.rules)].sort();
+    const rulesMatch = !wantRules.length || (gotRules.length === wantRules.length && gotRules.every((r, i) => r === wantRules[i]));
+    if (got.length === want.count && rulesMatch) {
+      const key = `${words(want.count, wantRules)} in ${c.structure}`;
+      if (want.count) same.set(key, [...(same.get(key) ?? []), c.id]);
+      continue;
+    }
+    differences.push(`${c.id} (${c.structure}): the package records ${words(want.count, wantRules)}, the run found ${words(got.length, gotRules)}`);
+  }
+  const matched = [...same].map(([what, ids]) => `${what} (${ids.length > 1 ? "each of " : ""}${ids.join(", ")})`);
+  return { differences, matched };
+}
+
+/** Marks the findings that lie wholly inside a foundry cell the layout places. */
+function inFoundryCells(findings: SignoffFinding[], cells: SignoffFoundryCell[] | undefined): SignoffFinding[] {
+  if (!cells?.length) return findings;
+  return findings.map((f) => {
+    const b = f.bbox;
+    const c = b && cells.find((c) => b.x1 >= c.box.x1 && b.x2 <= c.box.x2 && b.y1 >= c.box.y1 && b.y2 <= c.box.y2);
+    if (!c) return f;
+    return {
+      ...f,
+      foundryCell: c.structure,
+      foundryPlacement: c.id,
+      message: `Inside the foundry's cell ${c.structure} (${c.id}): ${f.message}`,
+      fix: `This is in the foundry's own cell as it delivers it. If none of your shapes reach into ${c.id} here, leave the cell unchanged and confirm with the foundry (or its other DRC deck) that this is expected; if yours do, move them out of the cell and run the check again.`,
+    };
+  });
+}
+
+/**
+ * Where a KLayout LVS database places the layout devices that differ (another size, or no
+ * partner): how many lie inside the given foundry cells, and which cells. Schematic devices
+ * with no partner have no place (`unplaced`). Null when the database has no layout section.
+ */
+export function klayoutLvsDifferencesInFoundryCells(text: string, cells: SignoffFoundryCell[]): { devices: number; inside: number; cells: string[]; unplaced: number } | null {
+  const at = text.search(/^Z\(/m), layoutEnd = text.search(/^H\(/m);
+  if (at < 0 || layoutEnd < 0) return null;
+  const unit = Number(/^\s*U\(([\d.eE+-]+)\)/m.exec(text)?.[1] ?? "0.001") * 1000; // nm per database unit
+  // The layout's devices and where they are: "  D(<id> <class>" then its own "   Y(<x> <y>)".
+  const spot = new Map<string, { x: number; y: number }>();
+  let open: string | null = null;
+  for (const line of text.slice(0, layoutEnd).split(/\r?\n/)) {
+    const d = /^  D\((\d+) /.exec(line);
+    if (d) {
+      open = d[1];
+      continue;
+    }
+    const y = open && /^   Y\((-?\d+) (-?\d+)\)/.exec(line);
+    if (y && open) {
+      spot.set(open, { x: Number(y[1]) * unit, y: Number(y[2]) * unit });
+      open = null;
+    }
+  }
+  const differing: string[] = [];
+  let unplaced = 0;
+  for (const m of text.slice(at).matchAll(/^\s*D\((\S+)\s+(\S+)\s+(\S+)\)/gm)) {
+    const [, l, s, st] = m;
+    if (l === "()") unplaced++;
+    else if (s === "()" || st === "W" || st === "X") differing.push(l);
+  }
+  const hit = new Set<string>();
+  let inside = 0;
+  for (const id of differing) {
+    const p = spot.get(id);
+    const c = p && cells.find((c) => p.x >= c.box.x1 && p.x <= c.box.x2 && p.y >= c.box.y1 && p.y <= c.box.y2);
+    if (c) {
+      inside++;
+      hit.add(c.structure);
+    } else if (!p) unplaced++;
+  }
+  return { devices: differing.length, inside, cells: [...hit], unplaced };
+}

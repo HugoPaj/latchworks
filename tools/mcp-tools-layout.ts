@@ -1,0 +1,315 @@
+// MCP tools for layout and sign-off: generating and verifying a layout (DRC, LVS, foundry decks,
+// post-layout simulation), ranking parasitic nets, editing the layout, density and fill, and
+// the pad ring.
+
+import { addRouteSegment, addSupplyPins, computeRatsnest, deleteNetRoutes, flipLayoutInstance, generateLayoutFromCell, moveLayoutInstance, rotateLayoutInstance, runDrc, runLvs, supplyNets, type LayerName } from "../core/layout.ts";
+import type { Circuit } from "../core/netlist.ts";
+import { techDir } from "../core/pdk-node.ts";
+import { runSignoffJob } from "../core/physical-tools.ts";
+import { buildSignoffJob, readSignoffRun, signoffChecks, signoffCoverageNote, signoffRemarks } from "../core/signoff.ts";
+import { densityReport, dieAround, type DensityReport } from "../core/density.ts";
+import { addFill, removeFill } from "../core/fill.ts";
+import { chipCore, chipFinishing, generatePadRing, PAD_SIDES, removePadRing, suggestPads, type PadRequest, type PadSide } from "../core/pad-ring.ts";
+import { backAnnotate, comparePrePost, extractParasiticSubckt, rankParasiticNets } from "../core/pex.ts";
+import type { PlotData } from "../app/src/bridge.ts";
+import { toCircuit } from "../core/model/circuit.ts";
+import { planRuns } from "../app/src/model/run.ts";
+import { cellPorts } from "../core/model/symbols.ts";
+import type { Cell } from "../core/model/types.ts";
+import { runPlannedHeadless } from "./cli.ts";
+import { type ToolDef, defTool, ToolError, sig, num, optNum, target, cellArg, runtimeOf, replaceCell, presence, simulateCell, measureByName } from "./mcp-core.ts";
+
+export function layoutPorts(circuit: Circuit, cell: Cell): string[] {
+  const names = new Set<string>();
+  for (const p of cellPorts(cell)) names.add(p.name);
+  for (const g of circuit.globals ?? []) names.add(g);
+  const devNets = new Set<string>();
+  for (const i of circuit.instances) if ("device" in i) for (const n of Object.values(i.conn)) devNets.add(n);
+  // Nets that reach non-device parts (sources, ideal passives) must be ports too.
+  for (const i of circuit.instances) if (!("device" in i) && "conn" in i) for (const n of Object.values((i as { conn: Record<string, string> }).conn)) if (devNets.has(n)) names.add(n);
+  names.add("0");
+  return [...names].filter((n) => devNets.has(n) || n === "0");
+}
+
+function densityJson(r: DensityReport) {
+  return {
+    areaUm: [r.area.x1, r.area.y1, r.area.x2, r.area.y2].map((v) => v / 1000),
+    layers: r.layers.map((l) => ({ layer: l.layer, title: l.title, ...(l.rule ? { rule: l.rule } : {}), global: sig(l.global, 3), low: sig(l.low, 3), high: sig(l.high, 3), windows: l.windows, ...(l.min !== undefined ? { min: l.min } : {}), ...(l.max !== undefined ? { max: l.max } : {}), fill: sig(l.fill, 3), canFill: l.canFill })),
+    findings: r.findings.slice(0, 20).map((f) => ({ layer: f.layer, message: f.message, fix: f.fix })),
+    ...(r.findings.length > 20 ? { more: r.findings.length - 20 } : {}),
+    summary: r.summary,
+  };
+}
+
+export const layoutTools: ToolDef[] = [
+  defTool("generate_and_verify_layout", async (server, a, signal) => {
+    const t = target(server, a);
+    const cell = cellArg(t.project, a.cell);
+    const circuit = toCircuit(cell, t.env).circuit;
+    const ports: string[] = a.ports?.length ? a.ports : layoutPorts(circuit, cell);
+    const matchPairs = a.matchPairs === "none" || a.matchPairs === false ? undefined : a.matchPairs === "true" ? true : a.matchPairs;
+    const layout = generateLayoutFromCell(circuit, { pdk: t.pdk }, { ports, name: cell.name.replace(/[^A-Za-z0-9_]/g, "_"), ...(matchPairs !== undefined ? { matchPairs } : {}), ...(a.guardRings !== undefined ? { guardRings: !!a.guardRings } : {}), ...(a.addDummies !== undefined ? { addDummies: !!a.addDummies } : {}) });
+    const rt = runtimeOf(server, t.key(cell.name));
+    rt.layout = layout;
+    const drc = runDrc(layout);
+    const lvs = runLvs(circuit, layout, { pdk: t.pdk });
+    const out: Record<string, unknown> = {
+      cell: cell.name,
+      layout: { devices: layout.devices.length, shapes: layout.shapes.length, widthUm: (layout.bbox.x2 - layout.bbox.x1) / 1000, heightUm: (layout.bbox.y2 - layout.bbox.y1) / 1000, ports: layout.ports, notes: layout.notes },
+      drc: { clean: drc.length === 0, violations: drc.length, first: drc.slice(0, 6).map((v) => `${v.rule} ${v.layer}: ${v.message}`) },
+      lvs: {
+        clean: lvs.clean,
+        verdict: lvs.verdict,
+        summary: lvs.summary,
+        missing: lvs.missingInLayout.map((d) => d.id),
+        extra: lvs.extraInLayout.map((d) => d.id),
+        params: lvs.paramMismatches.slice(0, 5),
+        nets: lvs.netMismatches.slice(0, 5).map((n) => n.message),
+        // Parts inside the cell the chip needs but the layout cannot hold (ideal R, C, L, op-amps), with what to do.
+        noLayout: lvs.unlaid.chip.map((p) => ({ id: p.id, what: p.what, fix: p.fix })),
+        testbench: lvs.unlaid.testbench.map((p) => p.id),
+      },
+    };
+    if (a.pex ?? true) {
+      const pexPorts = layout.ports.filter((p) => p !== "0");
+      const pex = extractParasiticSubckt(circuit, layout, { pdk: t.pdk }, { ports: pexPorts });
+      out.pex = { subckt: pex.name, totalCap_F: sig(pex.stats.totalC), totalRes_ohm: sig(pex.stats.totalR), couplingCap_F: sig(pex.stats.totalCouplingC), nets: pex.nets.sort((x, y) => y.c - x.c).slice(0, 8).map((n) => ({ net: n.net, r_ohm: sig(n.r, 3), c_F: sig(n.c, 3) })), coupling: pex.coupling.length };
+      if (a.simulate) {
+        try {
+          const engine = cell.sim.engine ?? "ngspice";
+          const pre = await simulateCell(cell, t.env, { engine, signal });
+          const preM = measureByName(cell, t.env, pre.plots).values;
+          const postPlan = planRuns(cell, t.env, { corner: t.project.corner, engine, transform: (c) => backAnnotate(c, pex) });
+          const postPlots: PlotData[] = [];
+          for (const planned of postPlan.runs) {
+            if (signal?.aborted) throw new ToolError("Request cancelled.");
+            const r = await runPlannedHeadless(planned, t.pdk, engine);
+            postPlots.push(...r.plots.map((p) => (planned.run ? { ...p, run: planned.run } : p)));
+          }
+          const postM = measureByName(cell, t.env, postPlots).values;
+          const clean = (m: Record<string, number | null>) => Object.fromEntries(Object.entries(m).filter(([, v]) => v !== null)) as Record<string, number>;
+          const cmp = comparePrePost(clean(preM), clean(postM));
+          out.prePost = { summary: cmp.summary, worst: cmp.worst, rows: cmp.rows.map((r) => ({ name: r.name, pre: sig(r.pre), post: sig(r.post), pct: sig(r.pct, 3), worse: r.worse })) };
+        } catch (e) {
+          out.prePost = { error: (e as Error).message };
+        }
+      }
+    }
+    if (a.signoff) {
+      // The foundry's own decks; a program that is not installed is reported with what to install.
+      let dir = "";
+      try {
+        dir = techDir(t.pdk);
+      } catch {}
+      // Density is the whole chip's (check_density with decks=true runs it on a die, after add_fill).
+      out.signoff = signoffChecks(t.pdk).filter((c) => c.kind !== "density").map((c) => {
+        const job = buildSignoffJob(c.check, { pdk: t.pdk, layout, circuit });
+        const r = readSignoffRun(job, runSignoffJob(job, { techDir: dir }));
+        return { check: c.check, status: r.status, clean: r.clean, summary: r.summary, ...(r.fix ? { fix: r.fix } : {}), ...(r.note ? { note: r.note } : {}), findings: r.findings.slice(0, 12).map((v) => ({ rule: v.rule, message: v.message, ...(v.bbox ? { atUm: [v.bbox.x1 / 1000, v.bbox.y1 / 1000, v.bbox.x2 / 1000, v.bbox.y2 / 1000] } : {}), ...(v.foundryCell ? { insideFoundryCell: v.foundryCell } : {}), fix: v.fix })), ...(r.findings.length > 12 ? { more: r.findings.length - 12 } : {}) };
+      });
+      const note = signoffCoverageNote(t.pdk, layout);
+      if (note) out.signoffNote = note;
+      // Devices that are ready but checked in a particular way (the foundry's closed cells): how, and the findings inside them.
+      const remarks = signoffRemarks(t.pdk, layout);
+      if (remarks.length) out.signoffRemarks = remarks.map((r) => `${r.label}: ${r.note}`);
+    }
+    presence(server, cell, [], "probe");
+    return { json: out };
+  }),
+  defTool("rank_parasitic_nets", async (server, a, signal) => {
+    const t = target(server, a);
+    const cell = cellArg(t.project, a.cell);
+    if (!cell.specs?.measurements.length) throw new ToolError(`${cell.name} has no specs to rank parasitic impact against; add them with set_specs.`);
+    const circuit = toCircuit(cell, t.env).circuit;
+    const rt = runtimeOf(server, t.key(cell.name));
+    const matchPairs = a.matchPairs === "none" || a.matchPairs === false ? undefined : a.matchPairs === "true" ? true : a.matchPairs;
+    const layout = rt.layout ?? generateLayoutFromCell(circuit, { pdk: t.pdk }, { ports: layoutPorts(circuit, cell), name: cell.name.replace(/[^A-Za-z0-9_]/g, "_"), ...(matchPairs !== undefined ? { matchPairs } : {}), ...(a.guardRings !== undefined ? { guardRings: !!a.guardRings } : {}), ...(a.addDummies !== undefined ? { addDummies: !!a.addDummies } : {}) });
+    rt.layout = layout;
+    const pex = extractParasiticSubckt(circuit, layout, { pdk: t.pdk }, { ports: layout.ports.filter((p) => p !== "0") });
+    const engine = cell.sim.engine ?? "ngspice";
+    const res = await rankParasiticNets({
+      circuit,
+      pex,
+      pdk: t.pdk,
+      limit: optNum(a.limit, "limit"),
+      cancelled: () => !!signal?.aborted,
+      measure: async (c) => {
+        const plan = planRuns(cell, t.env, { corner: t.project.corner, engine, transform: () => c });
+        const plots: PlotData[] = [];
+        for (const planned of plan.runs) {
+          if (signal?.aborted) throw new ToolError("Request cancelled.");
+          const r = await runPlannedHeadless(planned, t.pdk, engine);
+          plots.push(...r.plots.map((p) => (planned.run ? { ...p, run: planned.run } : p)));
+        }
+        return measureByName(cell, t.env, plots).values;
+      },
+    });
+    return {
+      json: {
+        cell: cell.name,
+        pre: Object.fromEntries(Object.entries(res.pre).map(([k, v]) => [k, sig(v)])),
+        nets: res.rows.map((r) => ({
+          net: r.net,
+          r_ohm: sig(r.r, 3),
+          c_F: sig(r.c, 3),
+          cc_F: sig(r.cc, 3),
+          worstSpec: r.worstSpec,
+          worstDeltaPct: sig(r.worstPct * 100, 3),
+          values: Object.fromEntries(Object.entries(r.values).map(([k, v]) => [k, sig(v)])),
+        })),
+      },
+    };
+  }),
+  defTool("edit_layout", (server, a) => {
+    const t = target(server, a);
+    const cell = cellArg(t.project, a.cell);
+    const rt = runtimeOf(server, t.key(cell.name));
+    if (!rt.layout) throw new ToolError(`No layout for ${cell.name}: call generate_and_verify_layout first.`);
+    let L = rt.layout;
+    const um = (v: unknown, n: string) => Math.round(num(v, n) * 1000);
+    const needDev = () => {
+      if (!a.device || !L.devices.some((d) => d.id === a.device)) throw new ToolError(`Give device: one of ${L.devices.map((d) => d.id).join(", ")}.`);
+      return a.device as string;
+    };
+    switch (a.op) {
+      case "move":
+        L = moveLayoutInstance(L, needDev(), um(a.dx ?? 0, "dx"), um(a.dy ?? 0, "dy"));
+        break;
+      case "rotate":
+        L = rotateLayoutInstance(L, needDev(), { turns: (Number(a.turns ?? 1) as 1 | 2 | 3) || 1 });
+        break;
+      case "flip":
+        L = flipLayoutInstance(L, needDev(), a.axis === "y" ? "y" : "x");
+        break;
+      case "route":
+        if (!a.net || !Array.isArray(a.points) || a.points.length < 2) throw new ToolError("route needs net and at least two points.");
+        L = addRouteSegment(L, { net: a.net, layer: (a.layer ?? "MET2") as LayerName, points: a.points.map((p: { x: unknown; y: unknown }) => ({ x: um(p.x, "x"), y: um(p.y, "y") })), ...(a.width ? { width: um(a.width, "width") } : {}), ...(a.startLayer ? { startLayer: a.startLayer } : {}), ...(a.endLayer ? { endLayer: a.endLayer } : {}) });
+        break;
+      case "delete_net_routes":
+        if (!a.net) throw new ToolError("delete_net_routes needs net.");
+        L = deleteNetRoutes(L, a.net);
+        break;
+      case "ratsnest":
+        break;
+      default:
+        throw new ToolError("op must be move, rotate, flip, route, delete_net_routes or ratsnest.");
+    }
+    rt.layout = L;
+    const circuit = toCircuit(cell, t.env).circuit;
+    const drc = runDrc(L);
+    const lvs = runLvs(circuit, L, { pdk: t.pdk });
+    const rats = computeRatsnest(L);
+    const byNet: Record<string, number> = {};
+    for (const r of rats) byNet[r.net] = (byNet[r.net] ?? 0) + 1;
+    const pick = L.devices.find((d) => d.id === a.device);
+    return {
+      json: {
+        op: a.op,
+        ...(pick ? { device: { id: pick.id, bbox_um: [pick.bbox.x1, pick.bbox.y1, pick.bbox.x2, pick.bbox.y2].map((v) => v / 1000) } } : {}),
+        drc: { violations: drc.length, first: drc.slice(0, 5).map((v) => v.message) },
+        lvs: { clean: lvs.clean, verdict: lvs.verdict, summary: lvs.summary },
+        unrouted: { connections: rats.length, byNet },
+        bbox_um: [L.bbox.x1, L.bbox.y1, L.bbox.x2, L.bbox.y2].map((v) => v / 1000),
+        note: "Layout edits stay in this MCP server's in-memory session cache (for render_view_svg, export_design, and build_tapeout_bundle) and are not saved to project files; calling generate_and_verify_layout again regenerates from the schematic and overwrites them.",
+      },
+    };
+  }),
+  defTool("check_density", (server, a) => {
+    const t = target(server, a);
+    const cell = cellArg(t.project, a.cell);
+    const rt = runtimeOf(server, t.key(cell.name));
+    const circuit = toCircuit(cell, t.env).circuit;
+    const layout = rt.layout ?? (cell.layout?.chip ? cell.layout : undefined) ?? generateLayoutFromCell(circuit, { pdk: t.pdk }, { ports: layoutPorts(circuit, cell), name: cell.name.replace(/[^A-Za-z0-9_]/g, "_") });
+    rt.layout = layout;
+    const area = a.dieUm !== undefined ? dieAround(layout, Math.round(num(a.dieUm, "dieUm") * 1000)) : undefined;
+    const report = densityReport(layout, t.pdk, area ? { area } : {});
+    const out: Record<string, unknown> = { cell: cell.name, ...densityJson(report) };
+    if (a.decks) {
+      // The foundry's antenna and density decks on the same layout (with its fill, if any).
+      let dir = "";
+      try {
+        dir = techDir(t.pdk);
+      } catch {}
+      const checked = area ? { ...layout, shapes: [...layout.shapes.filter((x) => x.layer !== "BOUNDARY"), { id: "die", layer: "BOUNDARY" as const, ...area, role: "cell" as const }] } : layout;
+      out.decks = signoffChecks(t.pdk).filter((c) => c.kind === "antenna" || c.kind === "density").map((c) => {
+        const job = buildSignoffJob(c.check, { pdk: t.pdk, layout: checked, circuit });
+        const r = readSignoffRun(job, runSignoffJob(job, { techDir: dir }));
+        return { check: c.check, status: r.status, clean: r.clean, summary: r.summary, ...(r.fix ? { fix: r.fix } : {}), ...(r.note ? { note: r.note } : {}), findings: r.findings.slice(0, 12).map((v) => ({ rule: v.rule, message: v.message, ...(v.foundryCell ? { insideFoundryCell: v.foundryCell } : {}), fix: v.fix })), ...(r.findings.length > 12 ? { more: r.findings.length - 12 } : {}) };
+      });
+    }
+    return { json: out };
+  }),
+  defTool("add_fill", (server, a) => {
+    const t = target(server, a);
+    const cell = cellArg(t.project, a.cell);
+    const rt = runtimeOf(server, t.key(cell.name));
+    const circuit = toCircuit(cell, t.env).circuit;
+    const layout = rt.layout ?? (cell.layout?.chip ? cell.layout : undefined) ?? generateLayoutFromCell(circuit, { pdk: t.pdk }, { ports: layoutPorts(circuit, cell), name: cell.name.replace(/[^A-Za-z0-9_]/g, "_") });
+    const layers = Array.isArray(a.layers) && a.layers.length ? (a.layers as string[]).map((l) => l.toUpperCase() as LayerName) : undefined;
+    let json: Record<string, unknown>;
+    if (a.remove) {
+      rt.layout = removeFill(layout, layers);
+      json = { cell: cell.name, removed: layout.shapes.length - rt.layout.shapes.length, ...densityJson(densityReport(rt.layout, t.pdk)) };
+    } else {
+      const area = a.dieUm !== undefined ? dieAround(layout, Math.round(num(a.dieUm, "dieUm") * 1000)) : undefined;
+      const r = addFill(layout, t.pdk, { ...(area ? { area } : {}), ...(layers ? { layers } : {}) });
+      rt.layout = r.layout;
+      json = { cell: cell.name, ...densityJson(r.after), summary: r.summary, added: r.added, notes: r.notes };
+    }
+    const drc = runDrc(rt.layout);
+    const lvs = runLvs(circuit, rt.layout, { pdk: t.pdk });
+    return { json: { ...json, drc: { violations: drc.length, first: drc.slice(0, 5).map((v) => `${v.message} ${v.fix}`) }, lvs: { clean: lvs.clean, summary: lvs.summary }, note: "The fill stays in this MCP server's session layout (used by render_view_svg, export_design, build_tapeout_bundle and check_density); generate_and_verify_layout regenerates the layout without it." } };
+  }),
+  defTool("pad_ring", (server, a) => {
+    const t = target(server, a);
+    const cell = cellArg(t.project, a.cell);
+    const circuit = toCircuit(cell, t.env).circuit;
+    const rt = runtimeOf(server, t.key(cell.name));
+    const info = chipFinishing(t.pdk);
+    const op = String(a.op ?? "");
+    const current = rt.layout ?? cell.layout ?? generateLayoutFromCell(circuit, { pdk: t.pdk }, { ports: layoutPorts(circuit, cell), name: cell.name.replace(/[^A-Za-z0-9_]/g, "_") });
+    if (op === "remove") {
+      if (!current.chip) throw new ToolError(`${cell.name} has no pad ring to remove.`);
+      rt.layout = removePadRing(current);
+      if (a.save) t.save(replaceCell(t.project, { ...cell, layout: rt.layout }));
+      return { json: { cell: cell.name, removed: true, saved: !!a.save } };
+    }
+    if (!info.padRing) throw new ToolError(info.padRingNote!);
+    // A core saved before layouts carried supply pins gets them on its rails (nothing redrawn).
+    const core = addSupplyPins(chipCore(current), supplyNets(circuit)).layout;
+    const supplies = { ...(typeof a.supply === "string" ? { supply: a.supply } : {}), ...(typeof a.ground === "string" ? { ground: a.ground } : {}) };
+    if (op === "plan") {
+      return { json: { cell: cell.name, library: info.library, kinds: info.kinds, required: info.required, suggested: suggestPads(core, t.pdk, supplies), corePorts: core.ports, sealRing: info.sealRing, ...(info.sealRingNote ? { sealRingNote: info.sealRingNote } : {}) } };
+    }
+    if (op !== "generate") throw new ToolError(`Unknown op "${op}". Use plan, generate or remove.`);
+    const pads: PadRequest[] = Array.isArray(a.pads) && a.pads.length
+      ? (a.pads as Record<string, unknown>[]).map((p, i) => {
+          const side = String(p.side ?? "").toUpperCase() as PadSide;
+          if (!PAD_SIDES.includes(side)) throw new ToolError(`pads[${i}].side must be one of ${PAD_SIDES.join(", ")}.`);
+          return { side, kind: String(p.kind ?? ""), ...(typeof p.net === "string" ? { net: p.net } : {}), ...(p.nets && typeof p.nets === "object" ? { nets: p.nets as Record<string, string> } : {}) };
+        })
+      : suggestPads(core, t.pdk, supplies);
+    const dieW = a.dieWidthUm !== undefined ? Math.round(num(a.dieWidthUm, "dieWidthUm") * 1000) : undefined;
+    const dieH = a.dieHeightUm !== undefined ? Math.round(num(a.dieHeightUm, "dieHeightUm") * 1000) : dieW;
+    let ring;
+    try {
+      ring = generatePadRing(core, t.pdk, { pads, ...supplies, ...(dieW && dieH ? { die: { width: dieW, height: dieH } } : {}), ...(a.sealRing === false ? { sealRing: false } : {}) });
+    } catch (e) {
+      throw new ToolError((e as Error).message);
+    }
+    rt.layout = ring.layout;
+    if (a.save) t.save(replaceCell(t.project, { ...cell, layout: ring.layout }));
+    const drc = runDrc(ring.layout);
+    const lvs = runLvs(circuit, ring.layout, { pdk: t.pdk });
+    let deck: Record<string, unknown> | undefined;
+    if (typeof a.check === "string") {
+      const c = signoffChecks(t.pdk).find((x) => x.check === a.check);
+      if (!c) throw new ToolError(`The ${t.pdk.manifest.name} package has no "${a.check}" check. Its checks: ${signoffChecks(t.pdk).map((x) => x.check).join(", ") || "none"}.`);
+      const job = buildSignoffJob(c.check, { pdk: t.pdk, layout: ring.layout, circuit });
+      const r = readSignoffRun(job, runSignoffJob(job, { techDir: techDir(t.pdk), timeoutMs: 3_600_000 }));
+      deck = { check: r.check, status: r.status, clean: r.clean, summary: r.summary, ...(r.fix ? { fix: r.fix } : {}), ...(r.note ? { note: r.note } : {}), findings: r.findings.slice(0, 20).map((f) => `${f.rule}: ${f.message}. ${f.fix}`) };
+    }
+    const d = ring.die;
+    return { json: { cell: cell.name, chip: ring.layout.name, dieUm: [(d.x2 - d.x1) / 1000, (d.y2 - d.y1) / 1000], sealRing: ring.layout.chip?.sealRing ?? false, pads: ring.layout.chip?.pads.map((p) => ({ id: p.id, kind: p.kind, side: p.side, net: p.bond })), notes: ring.notes, drc: { violations: drc.length, first: drc.slice(0, 5).map((v) => `${v.message} ${v.fix}`) }, lvs: { clean: lvs.clean, summary: lvs.summary }, ...(deck ? { deck } : {}), saved: !!a.save, note: a.save ? "Stored as the cell's layout." : "The chip is this server's session layout; pass save=true to store it in the project." } };
+  }),
+];

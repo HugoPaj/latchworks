@@ -22,9 +22,11 @@ Make risky changes in an experiment (below), not on the live design.
 
 ## The loop
 
-1. **`describe_circuit`.** Read the digest first: devices with W/L and pin→net, nets,
-   detected motifs (mirror, diff pair, cascode, inverter, feedback), check issues, specs and,
-   after a run, operating regions. Use `render_view_svg` (`as: "image"`) when a picture helps.
+1. **`describe_circuit` and `review_comments`.** Read the digest first: devices with W/L
+   and pin→net, nets, detected motifs (mirror, diff pair, cascode, inverter, feedback),
+   check issues, specs and, after a run, operating regions. Use `render_view_svg`
+   (`as: "image"`) when a picture helps. Call `review_comments {action: "list"}` before
+   changing a reviewed design to see comments pinned to parts, nets, or layout spots.
 2. **`size_with_gmid`.** Pick gm/ID per role: about 5–8 for speed or mirrors, 10–15 for
    gain or matching, 15–20 for low power. Give `id` and `l`, and get W from live device
    characterization. Pass `applyTo: ["M1"]` to write it into the schematic.
@@ -32,32 +34,43 @@ Make risky changes in an experiment (below), not on the live design.
    tool wires stubs and labels for you. Patches are atomic: if an op fails or adds a check
    error, nothing changes and you get the reason. Fix the op and retry rather than passing
    `allowErrors`.
-4. **`set_analyses` / `set_specs`, then `run_sim`.** Check the OP table. Every amplifying
-   device should be `sat`, and nothing should sit in `triode` or `off` by accident. Ask
-   for `signals` to get numbers back, and use custom `measures`
-   (`"tran: tr = rise(out, 0.1, 0.9)"`) for one-off questions.
+4. **`set_analyses` / `set_specs`, then `run_sim`.** Configure standard analyses (`tran`,
+   `op`, `dc`, `ac`, `noise`, `stb`, `sp`, `sweep`, `mc`) plus `hb` (harmonic balance on
+   Xyce), `pz` (pole-zero on ngspice), and `tranNoise` (transient noise on a DC source in
+   ngspice). Check the OP table. Every amplifying device should be `sat`, and nothing
+   should sit in `triode` or `off` by accident. Pass `testbench` to `run_sim` when a cell
+   defines multiple testbenches. Ask for `signals` to get numbers back, and use custom
+   `measures` (`"tran: tr = rise(out, 0.1, 0.9)"`) for one-off questions.
 5. **`optimize_circuit`.** Only after the topology is right. Bound each knob with the PDK
    limits (`MP.w`, `R1.value`, `V1.dc`, `var:ibias`), list `corners` to optimize the worst
    case, and run it in an experiment.
-6. **`run_specs_matrix`.** Run corners × temperature × supply before you call a spec met.
-   Report the worst corner and Cpk, not just the typical value.
+6. **`run_specs_matrix`.** Run corners × temperature × supply (passing `testbench` if
+   targeting a non-default testbench) before you call a spec met. Report the worst corner
+   and Cpk, not just the typical value.
 7. **`analyze_sensitivity_and_noise`.** Find which device dominates each spec and the
    noise, and fix that device, not its neighbours.
 8. **`run_analog_lint`.** Checks the real OP and waveforms for SOA overstress, devices out
    of saturation, floating gates and headroom. Errors here block tapeout.
-9. **`generate_and_verify_layout`** (`simulate: true`). Generates the layout, then runs DRC,
-   LVS and PEX, and gives pre- vs post-layout spec deltas. Use `edit_layout` (µm) for
-   moves, rotates and routes, then verify again. LVS verdict `incomplete` means ideal parts
-   inside the cell have no layout (`lvs.noLayout`, each with a fix): replace them with PDK
-   devices, or, if one is testbench (a load), set `{offChip:true}` with `patch_schematic`.
-   Before tapeout add `signoff: true`: it runs the PDK's own decks (Magic DRC, KLayout DRC,
-   Netgen LVS) when those programs are installed, and returns each violation with its
-   place and a fix. A check reported as `missing` did not run; tell the user what to
-   install rather than calling the layout clean. `signoffNote` names devices whose shape
-   is a placeholder, not the foundry's.
-10. **`build_tapeout_bundle`.** Writes a ZIP with GDS, LEF, Liberty, SPICE, CACE YAML and a
-    SHA-256 manifest. It only counts as tapeout-ready when DRC = 0, LVS is clean and
-    every sign-off check ran clean.
+9. **`generate_and_verify_layout`** (`simulate: true`), **`rank_parasitic_nets`**, and
+   **`edit_layout`**. Generates the layout, then runs DRC, LVS and PEX, and gives pre- vs
+   post-layout spec deltas. Run `rank_parasitic_nets` to find which nets' parasitics move
+   specs most before editing routes. Use `edit_layout` (µm) for moves, rotates, flips, and
+   routes, then verify again; note that `edit_layout` edits stay in the MCP server's
+   in-memory session cache (used by `render_view_svg`, `export_design`, and
+   `build_tapeout_bundle`) and are **not** saved to project files, and calling
+   `generate_and_verify_layout` again regenerates from the schematic and overwrites them.
+   LVS verdict `incomplete` means ideal parts inside the cell have no layout (`lvs.noLayout`,
+   each with a fix): replace them with PDK devices, or, if one is testbench (a load), set
+   `{offChip:true}` with `patch_schematic`. Before tapeout add `signoff: true`: it runs the
+   PDK's own decks (Magic DRC, KLayout DRC, Netgen LVS) when those programs are installed,
+   and returns each violation with its place and a fix. A check reported as `missing` did
+   not run; tell the user what to install rather than calling the layout clean.
+   `signoffNote` names devices whose shape is a placeholder, not the foundry's.
+10. **`export_design` and `build_tapeout_bundle`.** Use `export_design` to export a single
+    format (`spice`, `xschem`, `cace`, `gds`, `oasis`, `lef`, or `lib`; outputs must stay
+    inside the project or `--out` root). Use `build_tapeout_bundle` to write a ZIP with
+    GDS, LEF, Liberty, SPICE, CACE YAML and a SHA-256 manifest. It only counts as
+    tapeout-ready when DRC = 0, LVS is clean and every sign-off check ran clean.
 
 ## Experiments
 
@@ -129,4 +142,5 @@ I/O rail.
 
 Lead with pass or fail per spec, giving the worst corner and its value. Then list what you
 changed (part, parameter, from → to) and what is still open. Each open item says what to
-do next.
+do next. If you addressed open `review_comments`, reply on those threads (`action: "reply"`)
+summarizing what changed (and `resolve` only when complete).

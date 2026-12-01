@@ -8,7 +8,7 @@
 import { fmt } from "./expr.ts";
 import { buildNetlist, type Circuit, type DeviceInstance, type PassiveInstance, type Subcircuit } from "./netlist.ts";
 import { findDevice, type Pdk, type PinRole } from "./pdk.ts";
-import { LAYER, extractLayout, runLvs, type Box, type ExtractedDevice, type LayerName, type LayoutCell, type LayoutEnv } from "./layout.ts";
+import { LAYER, extractLayout, flatDeviceInstances, flattenLayout, runLvs, type Box, type ExtractedDevice, type LayerName, type LayoutCell, type LayoutEnv } from "./layout.ts";
 
 export interface ParasiticTech {
   /** Per layer: sheet resistance (ohm/sq), area cap (aF/µm²), fringe cap (aF/µm), coupling cap at min spacing (aF/µm). */
@@ -50,6 +50,8 @@ export interface PexResult {
   nets: PexNetStats[];
   coupling: { a: string; b: string; c: number }[];
   stats: PexStats;
+  /** The layout nets each parasitic R and C of `subckt` belongs to (a coupling capacitor: both). */
+  owners: Record<string, string[]>;
 }
 
 const sanitize = (n: string) => (n === "0" ? "0" : n.replace(/[^A-Za-z0-9_]/g, "_"));
@@ -71,6 +73,8 @@ const ROLE_KEYS: PinRole[] = ["drain", "gate", "source", "bulk", "plus", "minus"
  */
 export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env: LayoutEnv, opts: PexOptions = {}): PexResult {
   const pdk = env.pdk;
+  // Through the hierarchy: placed sub-cells are copied in, and their devices are X1/M1.
+  layout = flattenLayout(layout);
   const lvs = runLvs(circuit, layout, env);
   const ex = lvs.extraction;
   const ground = circuit.ground;
@@ -208,18 +212,28 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
   const centre = (net: string) => (net === ground ? "0" : sanitize(net));
   let ri = 0, cix = 0;
   const netStats: PexNetStats[] = [];
+  const owners: Record<string, string[]> = {};
   for (const net of new Set([...netList, ...termsOn.keys()])) {
     const terms = termsOn.get(net) ?? [];
     const R = rNet.get(net) ?? 0;
     const C = (cNet.get(net) ?? 0) * 1e-18;
     netStats.push({ net, r: R, c: C, terminals: terms.length });
     const branch = Math.max(1e-3, R / Math.max(1, terms.length));
-    for (const t of terms) instances.push({ id: `pex${++ri}`, passive: "r", conn: { p: centre(net), n: termNode(net, t.dev.id, t.role) }, value: branch } as PassiveInstance);
+    for (const t of terms) {
+      owners[`pex${++ri}`] = [net];
+      instances.push({ id: `pex${ri}`, passive: "r", conn: { p: centre(net), n: termNode(net, t.dev.id, t.role) }, value: branch } as PassiveInstance);
+    }
     if (net === ground || C < minCap) continue;
     // half on the centre node, the rest shared by the terminals
     const share = terms.length ? C / 2 / terms.length : 0;
-    instances.push({ id: `pex${++cix}`, passive: "c", conn: { p: centre(net), n: ground }, value: terms.length ? C / 2 : C } as PassiveInstance);
-    if (share >= minCap) for (const t of terms) instances.push({ id: `pexj${++cix}`, passive: "c", conn: { p: termNode(net, t.dev.id, t.role), n: ground }, value: share } as PassiveInstance);
+    // Capacitors are pexg… so their ids (the keys of `owners`) never equal a resistor's.
+    owners[`pexg${++cix}`] = [net];
+    instances.push({ id: `pexg${cix}`, passive: "c", conn: { p: centre(net), n: ground }, value: terms.length ? C / 2 : C } as PassiveInstance);
+    if (share >= minCap)
+      for (const t of terms) {
+        owners[`pexj${++cix}`] = [net];
+        instances.push({ id: `pexj${cix}`, passive: "c", conn: { p: termNode(net, t.dev.id, t.role), n: ground }, value: share } as PassiveInstance);
+      }
   }
   const coupling: PexResult["coupling"] = [];
   for (const [k, aF] of coup) {
@@ -227,12 +241,13 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
     const c = aF * 1e-18;
     if (c < minCap) continue;
     coupling.push({ a, b, c });
-    instances.push({ id: `pexc${++cix}`, passive: "c", conn: { p: centre(a), n: centre(b) }, value: c } as PassiveInstance);
+    owners[`pexc${++cix}`] = [a, b];
+    instances.push({ id: `pexc${cix}`, passive: "c", conn: { p: centre(a), n: centre(b) }, value: c } as PassiveInstance);
   }
 
   // Devices: geometry from the layout, device type from the matching schematic device.
   const byLayoutId = new Map(lvs.matchedDevices.map((m) => [m.layout, m.schematic]));
-  const schInst = new Map(circuit.instances.filter((i): i is DeviceInstance => "device" in i).map((i) => [i.id, i]));
+  const schInst = new Map(flatDeviceInstances(circuit).map((i) => [i.id, i]));
   let xi = 0;
   for (const d of ex.devices) {
     const schId = byLayoutId.get(d.id);
@@ -267,23 +282,172 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
       const net = d.terms[pin.role] ?? ex.substrate;
       conn[pin.name] = termNode(net, d.id, pin.role);
     }
-    instances.push({ id: schId ?? `${d.id}_x${++xi}`, device: dev.id, conn, params } as DeviceInstance);
+    instances.push({ id: sanitize(schId ?? `${d.id}_x${++xi}`), device: dev.id, conn, params } as DeviceInstance);
   }
 
   const subckt: Subcircuit = { name, ports: ports.map(sanitize), instances };
-  const wrap: Circuit = { format: "latchworks.circuit/0", name, ground, subcircuits: [subckt], instances: [], analyses: [] };
-  const text = buildNetlist(wrap, pdk).split("\n");
-  const from = text.findIndex((l) => l.startsWith(`.subckt ${name} `) || l === `.subckt ${name}`);
-  const to = text.findIndex((l, i) => i > from && l.startsWith(`.ends ${name}`));
   const head = [
     `* Latchworks post-layout extraction of ${layout.name} (${pdk.id})`,
     `* ${lvs.summary}`,
     `* Wire parasitics: ${tech?.source ?? (tech ? "values given by the caller" : "generic estimates, because this PDK package has no layout.parasitics section")}`,
+  ];
+  const spice = subcktSpice(subckt, ground, pdk, head);
+  return { name, ports: subckt.ports, subckt, spice, nets: netStats, coupling, stats: parsePexStats(spice), owners };
+}
+
+/** The `.subckt … .ends` text of an extracted subcircuit, with the header lines and the device list. */
+function subcktSpice(subckt: Subcircuit, ground: string, pdk: Pdk, head: string[]): string {
+  const { name, instances } = subckt;
+  const wrap: Circuit = { format: "latchworks.circuit/0", name, ground, subcircuits: [subckt], instances: [], analyses: [] };
+  const text = buildNetlist(wrap, pdk).split("\n");
+  const from = text.findIndex((l) => l.startsWith(`.subckt ${name} `) || l === `.subckt ${name}`);
+  const to = text.findIndex((l, i) => i > from && l.startsWith(`.ends ${name}`));
+  const lines = [
+    ...head,
     `* ${instances.filter((i) => "passive" in i && i.passive === "r").length} parasitic resistors, ${instances.filter((i) => "passive" in i && i.passive === "c").length} parasitic capacitors`,
     `${PEX_DEVICES_TAG} ${[...new Set(instances.filter((i): i is DeviceInstance => "device" in i).map((i) => i.device))].join(" ")}`,
   ];
-  const spice = [...head, ...text.slice(from, to + 1)].join("\n") + "\n";
-  return { name, ports: subckt.ports, subckt, spice, nets: netStats, coupling, stats: parsePexStats(spice) };
+  return [...lines, ...text.slice(from, to + 1)].join("\n") + "\n";
+}
+
+// ---------- back-annotation ----------
+
+export interface NetParasitic {
+  /** The net's name in the layout (the schematic's, when LVS is clean). */
+  net: string;
+  /** Wire and via resistance (Ω). */
+  r: number;
+  /** Capacitance to ground (F). */
+  c: number;
+  /** Coupling capacitance to other nets (F), largest first. */
+  couplings: { net: string; c: number }[];
+  /** Total coupling capacitance (F). */
+  cc: number;
+  terminals: number;
+}
+
+/** Per-net parasitics of an extraction, by lower-case net name, for annotating the schematic. */
+export function netParasitics(pex: Pick<PexResult, "nets" | "coupling">): Map<string, NetParasitic> {
+  const out = new Map<string, NetParasitic>();
+  for (const n of pex.nets) out.set(n.net.toLowerCase(), { net: n.net, r: n.r, c: n.c, couplings: [], cc: 0, terminals: n.terminals });
+  for (const k of pex.coupling)
+    for (const [a, b] of [[k.a, k.b], [k.b, k.a]]) {
+      const e = out.get(a.toLowerCase());
+      if (!e) continue;
+      e.couplings.push({ net: b, c: k.c });
+      e.cc += k.c;
+    }
+  for (const e of out.values()) e.couplings.sort((x, y) => y.c - x.c);
+  return out;
+}
+
+/**
+ * The extraction with the parasitics of `nets` only: the other nets' resistors become 1 mΩ
+ * (so the netlist keeps its nodes) and their capacitors are left out; a coupling capacitor
+ * stays when either of its nets is kept. Used to find which nets move a spec most.
+ */
+export function pexOnlyNets(pex: PexResult, pdk: Pdk, nets: string[]): PexResult {
+  const keep = new Set(nets.map((n) => n.toLowerCase()));
+  const kept = (id: string) => (pex.owners[id] ?? []).some((n) => keep.has(n.toLowerCase()));
+  const instances: Subcircuit["instances"] = [];
+  for (const i of pex.subckt.instances) {
+    if (!("passive" in i) || !pex.owners[i.id] || kept(i.id)) instances.push(i);
+    else if (i.passive === "r") instances.push({ ...i, value: 1e-3 });
+  }
+  const subckt: Subcircuit = { ...pex.subckt, instances };
+  const spice = subcktSpice(subckt, "0", pdk, [`* Parasitics of ${nets.join(", ")} only`]);
+  return { ...pex, subckt, spice, stats: parsePexStats(spice) };
+}
+
+/**
+ * The circuit simulated with its layout: the laid-out devices (and the blocks that the layout
+ * places) are replaced by the extracted subcircuit on the same nets; sources, loads and other
+ * test-bench parts stay. Throws when a port of the extraction has no net in the circuit.
+ */
+/**
+ * The nets an extraction must bring out to be back-annotated into `circuit`: the cell's ports
+ * and every net its laid-out devices share with the rest of the circuit (sources, loads), but
+ * not ground or global nets, which reach inside by name.
+ */
+export function backAnnotatePorts(circuit: Circuit): string[] {
+  const defined = new Set((circuit.subcircuits ?? []).map((s) => s.name));
+  const laid = (i: Circuit["instances"][number]) => "device" in i || ("block" in i && defined.has(i.block));
+  const netsOf = (i: Circuit["instances"][number]) => ("nets" in i && Array.isArray(i.nets) ? i.nets : "conn" in i && i.conn ? Object.values(i.conn as Record<string, string>) : []);
+  const inner = new Set(circuit.instances.filter(laid).flatMap(netsOf));
+  const outer = new Set(circuit.instances.filter((i) => !laid(i)).flatMap(netsOf));
+  const skip = new Set([circuit.ground, "0", ...(circuit.globals ?? [])].map((n) => n.toLowerCase()));
+  const out: string[] = [];
+  for (const n of [...(circuit.ports ?? []), ...[...inner].filter((n) => outer.has(n))]) if (inner.has(n) && !skip.has(n.toLowerCase()) && !out.includes(n)) out.push(n);
+  return out;
+}
+
+export function backAnnotate(circuit: Circuit, pex: Pick<PexResult, "name" | "ports" | "spice">): Circuit {
+  const nets = new Set<string>([circuit.ground, ...(circuit.ports ?? []), ...(circuit.globals ?? [])]);
+  for (const i of circuit.instances) {
+    if ("conn" in i && i.conn) for (const n of Object.values(i.conn as Record<string, string>)) nets.add(n);
+    if ("nets" in i && Array.isArray(i.nets)) for (const n of i.nets) nets.add(n);
+  }
+  const bySanitized = new Map([...nets].map((n) => [sanitize(n), n]));
+  const portNets = pex.ports.map((p) => {
+    const n = bySanitized.get(p) ?? [...nets].find((x) => sanitize(x).toLowerCase() === p.toLowerCase());
+    if (!n) throw new Error(`The extracted cell has a port ${p} that the schematic does not have. Make the layout's pins match the schematic's ports (run LVS), then extract again.`);
+    return n;
+  });
+  const missing = backAnnotatePorts(circuit).filter((n) => !pex.ports.some((p) => p.toLowerCase() === sanitize(n).toLowerCase()));
+  if (missing.length) throw new Error(`The extraction does not bring out ${missing.join(", ")}, which the rest of the circuit drives or loads. Extract with those nets as ports (and pins on them in the layout), then run again.`);
+  const defined = new Set((circuit.subcircuits ?? []).map((s) => s.name));
+  const instances = circuit.instances.filter((i) => !("device" in i) && !("block" in i && defined.has(i.block)));
+  return { ...circuit, rawSubckts: [...(circuit.rawSubckts ?? []), pex.spice], instances: [...instances, { id: "PEX", block: pex.name, nets: portNets }] };
+}
+
+export interface NetImpactRow extends NetParasitic {
+  /** Each spec's value with only this net's parasitics, by measurement name. */
+  values: Record<string, number>;
+  /** Largest relative change of any spec from the schematic value (0.1 = 10 %), and which. */
+  worstPct: number;
+  worstSpec: string | null;
+}
+
+/**
+ * Ranks the nets by how much their parasitics alone move the specs: the schematic is measured
+ * once, then once per net (largest capacitance first, `limit` nets) with only that net's
+ * parasitics back-annotated. `measure` simulates a circuit and returns the specs by name.
+ */
+export async function rankParasiticNets(opts: {
+  circuit: Circuit;
+  pex: PexResult;
+  pdk: Pdk;
+  measure: (circuit: Circuit) => Promise<Record<string, number | null>>;
+  limit?: number;
+  cancelled?: () => boolean;
+  onProgress?: (done: number, total: number) => void;
+}): Promise<{ pre: Record<string, number>; rows: NetImpactRow[] }> {
+  const clean = (m: Record<string, number | null>) => Object.fromEntries(Object.entries(m).filter(([, v]) => typeof v === "number" && Number.isFinite(v))) as Record<string, number>;
+  const per = netParasitics(opts.pex);
+  // Largest capacitance first; nets with only resistance (ground) after them.
+  const candidates = [...per.values()].sort((a, b) => b.c + b.cc - (a.c + a.cc) || b.r - a.r).slice(0, opts.limit ?? 6);
+  const total = candidates.length + 1;
+  const pre = clean(await opts.measure(opts.circuit));
+  opts.onProgress?.(1, total);
+  const rows: NetImpactRow[] = [];
+  for (const [k, n] of candidates.entries()) {
+    if (opts.cancelled?.()) break;
+    const values = clean(await opts.measure(backAnnotate(opts.circuit, pexOnlyNets(opts.pex, opts.pdk, [n.net]))));
+    let worstPct = 0, worstSpec: string | null = null;
+    for (const [name, v] of Object.entries(values)) {
+      const p = pre[name];
+      if (p === undefined) continue;
+      const d = Math.abs(v - p) / Math.max(Math.abs(p), 1e-30);
+      if (d > worstPct) {
+        worstPct = d;
+        worstSpec = name;
+      }
+    }
+    rows.push({ ...n, values, worstPct, worstSpec });
+    opts.onProgress?.(k + 2, total);
+  }
+  rows.sort((a, b) => b.worstPct - a.worstPct);
+  return { pre, rows };
 }
 
 const round = (v: number) => Math.round(v * 1e4) / 1e4;

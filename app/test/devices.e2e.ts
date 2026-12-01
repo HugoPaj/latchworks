@@ -141,6 +141,82 @@ await body().getByText(/Minimum is/).waitFor();
 await shot("d6-props-pdk-resistor");
 await page.keyboard.press("Escape");
 
+// ---- Sign-off standing: a mark and the reason in the device menu, the note in the properties ----
+type Dev = { id: string; label: string; params: Record<string, { choices?: number[]; withheld?: { values: number[] } }> };
+const pk = await state<{ devices: Dev[]; layout?: { devices?: Record<string, { signoff?: boolean; signoffNote?: string; cell?: string }>; cells?: Record<string, { params?: Record<string, number>; upright?: string }>; lvsBlackBox?: { fromPins?: string[] } } }>("(s) => s.pdks.find(p => p.pdk.id === s.project.pdk.id).pdk");
+const standing = (d: Dev) => pk.layout?.devices?.[d.id];
+const notReady = pk.devices.filter((d) => !standing(d)?.signoff);
+await page.getByRole("button", { name: /All Devices/ }).click();
+for (const d of notReady) {
+  const item = page.locator(`[role=menuitem][data-device="${d.id}"]`);
+  const note = standing(d)!.signoffNote!;
+  assert.equal(await item.getAttribute("data-signoff"), "not-ready", d.id);
+  assert.equal((await item.locator("[data-signoff-mark]").innerText()).toLowerCase(), "not sign-off ready", d.id);
+  assert.equal(await item.locator("[data-signoff-why]").innerText(), note, `${d.id}: the reason under the name`);
+  assert.ok((await item.getAttribute("title"))!.includes(`Not sign-off ready: ${note}`), `${d.id}: the reason on hover`);
+}
+for (const d of pk.devices.filter((x) => standing(x)?.signoff)) assert.equal(await page.locator(`[data-device="${d.id}"] [data-signoff-mark]`).count(), 0, `${d.id} is ready: no mark`);
+if (notReady.length) await shot("d6b-not-signoff-ready");
+await page.keyboard.press("Escape");
+/** Places a device off to the side and selects it, so the properties show it. */
+const placeAndSelect = async (id: string) => {
+  await run(`actions.place({ kind: "device", device: "${id}", name: "Z?", x: 520, y: -100, rot: 0, flip: false });`);
+  const pid = await state<string>("(s, c) => c.parts[c.parts.length - 1].id");
+  await run(`actions.select(["${pid}"]);`);
+  // Escape closed the properties: Q opens them on the selection again.
+  if (!(await body().isVisible())) await page.keyboard.press("q");
+  await body().locator("h3", { hasText: pk.devices.find((d) => d.id === id)!.label }).waitFor();
+  return pid;
+};
+const removePart = (pid: string) => run(`actions.select(["${pid}"]); actions.deleteSelection();`);
+if (notReady.length) {
+  const d = notReady[0];
+  const pid = await placeAndSelect(d.id);
+  const note = body().locator('.signoff-note[data-signoff="not-ready"]');
+  assert.equal(await note.innerText(), `Not sign-off ready. ${standing(d)!.signoffNote}`);
+  await shot("d6c-props-not-ready");
+  await removePart(pid);
+}
+// A ready device checked as the foundry's closed cell says so; its fixed sizes are read-only.
+const boxed = pk.devices.find((d) => standing(d)?.signoff && (pk.layout?.lvsBlackBox?.fromPins ?? []).includes(standing(d)?.cell ?? ""));
+if (boxed) {
+  const pid = await placeAndSelect(boxed.id);
+  assert.match(await body().locator('.signoff-note[data-signoff="ready"]').innerText(), /closed box/);
+  for (const k of Object.keys(pk.layout!.cells![standing(boxed)!.cell!].params ?? {})) assert.equal(await body().locator(`[data-fixed-param="${k}"]`).getAttribute("readonly"), "", `${boxed.id}.${k} is fixed`);
+  await shot("d6d-props-foundry-cell");
+  await removePart(pid);
+}
+// A parameter with values the package withholds offers only the others.
+const withheld = pk.devices.find((d) => Object.values(d.params).some((p) => p.withheld));
+if (withheld) {
+  const pid = await placeAndSelect(withheld.id);
+  const [k, def] = Object.entries(withheld.params).find(([, p]) => p.withheld)!;
+  await body().locator(`[data-param="${k}"] [role=combobox]`).click();
+  const options = await page.locator(".select-menu [role=option]").allInnerTexts();
+  await page.keyboard.press("Escape");
+  assert.equal(options.length, def.choices!.length, `${withheld.id}.${k}: only the offered values`);
+  for (const v of def.withheld!.values) assert.ok(!options.some((o) => o.startsWith(`${v} `)), `${v} is not offered`);
+  await removePart(pid);
+}
+// A foundry cell a deck reads by its orientation says, before any turn, that it cannot be turned 90°, why, and what works instead.
+const uprightOf = (d: Dev) => pk.layout?.cells?.[standing(d)?.cell ?? ""]?.upright;
+const upright = pk.devices.find((d) => uprightOf(d));
+const orientationOk = (text: string, d: Dev) =>
+  assert.ok(text.includes("Cannot be turned 90° in the layout:") && text.includes(uprightOf(d)!) && text.includes("Mirror it, or turn it 180°, instead"), `${d.id}: ${text}`);
+if (upright) {
+  const pid = await placeAndSelect(upright.id);
+  orientationOk(await body().locator(`[data-orientation-note="${upright.id}"]`).innerText(), upright);
+  await shot("d6e-props-upright");
+  await removePart(pid);
+}
+// Devices that turn freely say nothing about it.
+if (withheld) {
+  const pid = await placeAndSelect(withheld.id);
+  assert.equal(await body().locator("[data-orientation-note]").count(), 0, `${withheld.id}: no orientation note`);
+  await removePart(pid);
+}
+await page.keyboard.press("Escape");
+
 // ---- Every symbol of this PDK, one per device, with the ideal parts and sources ----
 await run(`
   const letter = { nmos: "M", pmos: "M", resistor: "R", capacitor: "C", diode: "D", npn: "Q", pnp: "Q" };
@@ -236,6 +312,23 @@ const sim = await state<{ lo: number; hi: number; inLo: number; inHi: number; ou
 assert.ok(sim.inHi - sim.inLo > 0.1, `the source swings (${JSON.stringify(sim)})`);
 assert.ok(Math.abs((sim.hi - sim.lo) / (sim.inHi - sim.inLo) - 0.5) < 0.02 && Math.abs(sim.hi / sim.inHi - 0.5) < 0.02, `the divider halves the sine (${JSON.stringify(sim)})`);
 await shot("d10-divider-simulated");
+
+// ---- In the layout: the selected upright foundry cell shows the same orientation note ----
+if (upright) {
+  await run(`actions.place({ kind: "device", device: "${upright.id}", name: "Q?", x: 200, y: -60, rot: 0, flip: false }); actions.select([], []);`);
+  await page.locator(".workspace").click();
+  await page.getByRole("menuitem", { name: /Layout/ }).click();
+  await page.locator('[data-layout="generate"]').click();
+  await page.locator('[data-layout="canvas"]').waitFor();
+  const inst = await page.evaluate(`(() => { const s = window.latchworks.useLayout.getState(); const cellId = window.latchworks.useApp.getState().cellId; const l = s.layouts[cellId]; const r = (l.refs ?? []).find((r) => l.library?.[r.cell]?.foundry?.upright); return r ? r.device : null; })()`) as string | null;
+  assert.ok(inst, "the layout places the upright foundry cell");
+  assert.equal(await page.locator('[data-layout="orientation-note"]').count(), 0, "nothing selected: no note");
+  await page.evaluate(`window.latchworks.useLayout.setState({ selectedInstance: ${JSON.stringify(inst)} })`);
+  const note = page.locator('[data-layout="orientation-note"]');
+  await note.waitFor();
+  orientationOk(await note.innerText(), upright);
+  await shot("d11-layout-upright");
+}
 
 assert.deepEqual(errors, [], "no errors in the browser console");
 await browser.close();

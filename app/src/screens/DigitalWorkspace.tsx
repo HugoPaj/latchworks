@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { runDigitalFlow, runTapeoutPrecheck, SHUTTLE_TEMPLATES, shuttleOffered, type DigitalFlowResult, type PrecheckResult } from "../../../core/digital-flow.ts";
 import { backend, type PhysicalToolInfo, type PhysicalToolName, type RunPhysicalToolResult } from "../bridge.ts";
 import { actions, pdkOf, useApp } from "../store.ts";
-import { LayoutCanvas } from "./LayoutWorkspace.tsx";
+import { LayoutCanvas } from "./LayoutCanvas.tsx";
 import { useDigitalFlow } from "../ui/digital-bridge.ts";
 import "../ui/silicon.css";
 import { Select } from "../ui/Select.tsx";

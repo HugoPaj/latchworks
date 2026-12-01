@@ -21,8 +21,13 @@ const relay = await startRelay({
   data: option("data", DEFAULTS.data),
   maxMessage: Number(option("max-message", DEFAULTS.maxMessage)),
   maxDocument: Number(option("max-document", DEFAULTS.maxDocument)),
+  maxTotalBytes: Number(option("max-total-bytes", DEFAULTS.maxTotalBytes)),
   maxPeople: Number(option("max-people", DEFAULTS.maxPeople)),
   maxRooms: Number(option("max-rooms", DEFAULTS.maxRooms)),
+  maxConnections: Number(option("max-connections", DEFAULTS.maxConnections)),
+  maxConnectionsPerIp: Number(option("max-connections-per-ip", DEFAULTS.maxConnectionsPerIp)),
+  maxAwareness: Number(option("max-awareness", DEFAULTS.maxAwareness)),
+  maxAwarenessClients: Number(option("max-awareness-clients", DEFAULTS.maxAwarenessClients)),
   rate: Number(option("rate", DEFAULTS.rate)),
   idleMinutes: Number(option("idle-minutes", DEFAULTS.idleMinutes)),
 });

@@ -79,9 +79,15 @@ async function agentCheck() {
     agent.stdout.on("data", (d) => {
       buf += d;
       for (let nl = buf.indexOf("\n"); nl >= 0; nl = buf.indexOf("\n")) {
-        const m = JSON.parse(buf.slice(0, nl));
+        const line = buf.slice(0, nl).trim();
         buf = buf.slice(nl + 1);
-        replies.get(m.id)?.(m);
+        if (!line) continue;
+        try {
+          const m = JSON.parse(line);
+          replies.get(m.id)?.(m);
+        } catch {
+          // Ignore non-JSON diagnostic lines from the child process.
+        }
       }
     });
     const rpc = (id: number, method: string, params: unknown) =>

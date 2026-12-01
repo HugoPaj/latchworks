@@ -2,7 +2,7 @@
 // MCP server, and a compact Markdown context packet ("brief") describing what is wrong with
 // the open cell. Pure functions only, so the app, the CLI and the tests share them.
 
-import type { Issue } from "../model/checks.ts";
+import type { Issue } from "../../../core/model/checks.ts";
 
 // ---------- MCP client configs ----------
 

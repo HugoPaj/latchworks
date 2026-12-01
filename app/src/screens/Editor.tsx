@@ -21,6 +21,7 @@ import { Ribbon } from "../ui/Ribbon.tsx";
 import { TitleBar } from "../ui/TitleBar.tsx";
 import { Tutorial } from "../ui/Tutorial.tsx";
 import { Compare } from "../ui/Compare.tsx";
+import { ProposalBanner, ReviewDock } from "../ui/ReviewDock.tsx";
 import { Specs, SpecsTab } from "../ui/Specs.tsx";
 import { Waveforms } from "../ui/Waveforms.tsx";
 import { panelActions, useDrag, usePanels } from "../ui/panels.ts";
@@ -181,20 +182,22 @@ export function Editor() {
               {...(max ? {} : dragResults)}
               onDoubleClick={(e) => !(e.target as HTMLElement).closest("button") && (useApp.setState({ bottomOpen: true }), panelActions.toggleMax("results"))}
             >
-              <button className={`btab${bottomTab === "waves" && bottomOpen ? " on" : ""}`} title="Waveforms" onClick={() => useApp.setState({ bottomTab: "waves", bottomOpen: true })}>
-                <Icon name="waves" size={15} /><span className="btab-label">Waveforms</span>
-                {simStatus === "error" && <span className="count error">!</span>}
-              </button>
-              <button className={`btab${bottomTab === "checks" && bottomOpen ? " on" : ""}`} title="Checks" onClick={() => useApp.setState({ bottomTab: "checks", bottomOpen: true })}>
-                <Icon name="checks" size={15} /><span className="btab-label">Checks</span>
-                {errors > 0 && <span className="count error">{errors}</span>}
-                {warnings > 0 && <span className="count warn">{warnings}</span>}
-                {issues.length === 0 && <span className="count ok"><Icon name="check" size={11} /></span>}
-              </button>
-              <button className={`btab${bottomTab === "op" && bottomOpen ? " on" : ""}`} title="Operating point" onClick={() => useApp.setState({ bottomTab: "op", bottomOpen: true })}>
-                <Icon name="opPoint" size={15} /><span className="btab-label">Operating point</span>
-              </button>
-              <SpecsTab on={bottomTab === "specs" && bottomOpen} />
+              <div className="bottom-tabs" role="tablist" aria-label="Results">
+                <button role="tab" aria-selected={bottomTab === "waves" && bottomOpen} className={`btab${bottomTab === "waves" && bottomOpen ? " on" : ""}`} title="Waveforms" onClick={() => useApp.setState({ bottomTab: "waves", bottomOpen: true })}>
+                  <Icon name="waves" size={15} /><span className="btab-label">Waveforms</span>
+                  {simStatus === "error" && <span className="count error">!</span>}
+                </button>
+                <button role="tab" aria-selected={bottomTab === "checks" && bottomOpen} className={`btab${bottomTab === "checks" && bottomOpen ? " on" : ""}`} title="Checks" onClick={() => useApp.setState({ bottomTab: "checks", bottomOpen: true })}>
+                  <Icon name="checks" size={15} /><span className="btab-label">Checks</span>
+                  {errors > 0 && <span className="count error">{errors}</span>}
+                  {warnings > 0 && <span className="count warn">{warnings}</span>}
+                  {issues.length === 0 && <span className="count ok"><Icon name="check" size={11} /></span>}
+                </button>
+                <button role="tab" aria-selected={bottomTab === "op" && bottomOpen} className={`btab${bottomTab === "op" && bottomOpen ? " on" : ""}`} title="Operating point" onClick={() => useApp.setState({ bottomTab: "op", bottomOpen: true })}>
+                  <Icon name="opPoint" size={15} /><span className="btab-label">Operating point</span>
+                </button>
+                <SpecsTab on={bottomTab === "specs" && bottomOpen} />
+              </div>
               <span className="spacer" />
               {bottomOpen && <MaxButton id="results" label="results" small />}
               {max !== "results" && <button className="icon small" title={bottomOpen ? "Hide results (B)" : "Show results (B)"} onClick={() => useApp.setState({ bottomOpen: !bottomOpen })}><Icon name={bottomOpen ? "down" : "up"} size={13} /></button>}
@@ -212,6 +215,8 @@ export function Editor() {
       )}
       <PanelBoundary panel="dialogs" label="dialog" className="panel-crash-float"><Modals /></PanelBoundary>
       <PanelBoundary panel="compare" label="compare" className="panel-crash-float"><Compare /></PanelBoundary>
+      <PanelBoundary panel="review" label="review dock" className="panel-crash-float"><ReviewDock /></PanelBoundary>
+      <PanelBoundary panel="proposal" label="AI proposal" className="panel-crash-float"><ProposalBanner /></PanelBoundary>
     </div>
   );
 }

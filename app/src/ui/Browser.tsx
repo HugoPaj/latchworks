@@ -3,8 +3,8 @@
 
 import { useState, type ReactNode } from "react";
 import { deviceSummary } from "../../../core/pdk.ts";
-import { passiveSummary, PASSIVE_DEFAULT, waveSummary } from "../model/symbols.ts";
-import { isControlled, isPassive, isSource } from "../model/types.ts";
+import { passiveSummary, PASSIVE_DEFAULT, waveSummary } from "../../../core/model/symbols.ts";
+import { isControlled, isPassive, isSource } from "../../../core/model/types.ts";
 import { startPlacing } from "../shortcuts.ts";
 import { actions, derived, useApp } from "../store.ts";
 import { MaxButton } from "./MaxButton.tsx";

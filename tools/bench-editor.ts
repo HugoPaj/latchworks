@@ -7,12 +7,12 @@
 
 import { buildNetlist } from "../core/netlist.ts";
 import { loadPdk } from "../core/pdk-node.ts";
-import { runChecks } from "../app/src/model/checks.ts";
-import { toCircuit } from "../app/src/model/circuit.ts";
-import { connectivity, junctions } from "../app/src/model/connectivity.ts";
-import { addPart, addWires, moveSelection, removeSelection } from "../app/src/model/edit.ts";
+import { runChecks } from "../core/model/checks.ts";
+import { toCircuit } from "../core/model/circuit.ts";
+import { connectivity, junctions } from "../core/model/connectivity.ts";
+import { addPart, addWires, moveSelection, removeSelection } from "../core/model/edit.ts";
 import { fromFiles, toFiles } from "../app/src/model/files.ts";
-import type { Env } from "../app/src/model/symbols.ts";
+import type { Env } from "../core/model/symbols.ts";
 import { inverterSheet, projectOf } from "./scale-cells.ts";
 
 export interface EditorTimes {

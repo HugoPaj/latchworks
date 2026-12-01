@@ -3,11 +3,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { loadPdk } from "../core/pdk-node.ts";
-import { diffCells, fieldChanges, parseCellFile } from "../app/src/model/diff.ts";
-import { addPart, addWires, moveSelection, removeSelection, updatePart } from "../app/src/model/edit.ts";
+import { diffCells, fieldChanges, parseCellFile } from "../core/model/diff.ts";
+import { addPart, addWires, moveSelection, removeSelection, updatePart } from "../core/model/edit.ts";
 import { inverterCell } from "../app/src/model/examples.ts";
-import type { Env } from "../app/src/model/symbols.ts";
-import { defaultSim, type Cell, type Part, type Project } from "../app/src/model/types.ts";
+import type { Env } from "../core/model/symbols.ts";
+import { defaultSim, type Cell, type Part, type Project } from "../core/model/types.ts";
 
 const pdk = loadPdk("sky130");
 const base = inverterCell(pdk);

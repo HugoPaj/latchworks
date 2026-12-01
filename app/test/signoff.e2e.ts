@@ -97,7 +97,8 @@ if (process.env.SIGNOFF_REQUIRED) assert.ok(reports.every((r) => r.status === "r
 // the same list shows the checks; the DRC drawer has one row per DRC deck
 await page.evaluate(`window.latchworks.layoutActions.openDrawer("drc")`);
 const rows = page.locator('[data-layout="drc"] .si-signoff-row');
-assert.equal(await rows.count(), reports.filter((r) => r.check !== "lvs-netgen").length);
+assert.equal(await rows.count(), reports.filter((r) => r.check.startsWith("drc-")).length);
+assert.ok(!reports.some((r) => r.check.startsWith("density-")), "density is the whole chip's: Sign-off leaves it to the Density drawer");
 await shot("signoff-drc");
 
 // a real violation made by hand shows up in the same list, from the built-in check and from the decks

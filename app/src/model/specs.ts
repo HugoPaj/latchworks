@@ -12,13 +12,14 @@ import { cpk, crossingTime, delayBetween, distribution, meanProduct, overshoot, 
 import { computeFft } from "../../../core/wavemath.ts";
 import { hbAmplitude, hbConversionGain, hbThd } from "../../../core/harmonic-balance.ts";
 import type { PlotData } from "../bridge.ts";
-import { toCircuit } from "./circuit.ts";
+import { toCircuit } from "../../../core/model/circuit.ts";
 import { opPoint, RESULT_LABEL, resultSets, traceVariable, variableLabel, variableUnit, type ResultKind, type ResultSet } from "./results.ts";
 import { planRuns } from "./run.ts";
-import type { Env } from "./symbols.ts";
-import type { Cell, Measurement, SimSettings, SpecMatrix, SpecSettings, SupplyLevel } from "./types.ts";
-import { uid } from "./types.ts";
-import { eng } from "../ui/format.ts";
+import type { Env } from "../../../core/model/symbols.ts";
+import type { Cell, Measurement, SimSettings, SpecMatrix, SpecSettings, SupplyLevel } from "../../../core/model/types.ts";
+import { uid } from "../../../core/model/types.ts";
+import { activeTestbench, listTestbenches } from "./testbenches.ts";
+import { eng } from "../../../core/format.ts";
 
 type Num = ArrayLike<number>;
 
@@ -989,16 +990,24 @@ export function fromViewer(v: { kind: ResultKind; row: string; trace?: string; f
 
 const yamlStr = (s: string) => (/[:#\n"'[\]{},]|^\s|\s$/.test(s) ? JSON.stringify(s) : s);
 
+/** The xschem testbench a CACE parameter names as its template: `<cell>.sch`, or `<cell>_<testbench>.sch` when the cell has several. */
+export function caceTemplateName(cell: Cell, testbench: string): string {
+  const safe = (n: string) => n.replace(/[^A-Za-z0-9_-]+/g, "_");
+  return listTestbenches(cell).length > 1 ? `${safe(cell.name)}_${safe(testbench)}.sch` : `${safe(cell.name)}.sch`;
+}
+
 /**
  * Exports a cell's specs and PVT matrix as a CACE v2 (`cace_format: 5.2`) YAML datasheet,
- * compatible with the FOSSi / Tiny Tapeout / ChipFoundry CACE ecosystem.
+ * compatible with the FOSSi / Tiny Tapeout / ChipFoundry CACE ecosystem. Every named
+ * testbench contributes its parameters; each names its testbench as `tool.ngspice.template`
+ * (see `caceTemplateName`) and carries the conditions where they differ from the active
+ * testbench's. `runs` are results of the active testbench.
  */
 export function toCaceYaml(cell: Cell, pdk: Pdk, runs?: RunResult[]): string {
-  const ms = cell.specs?.measurements ?? [];
   const r = resolveMatrix(cell.specs?.matrix, pdk, cell);
-  const summary = runs?.length ? summarise(ms, runs) : null;
   const vnom = pdk.supplies[pdk.defaultSupply].nominal;
-  const vlist = r.supplies.map((s) => Number(supplyVolts(pdk, pdk.defaultSupply, s).toPrecision(4)));
+  const volts = (m: ReturnType<typeof resolveMatrix>) => m.supplies.map((s) => Number(supplyVolts(pdk, pdk.defaultSupply, s).toPrecision(4)));
+  const vlist = volts(r);
 
   const lines: string[] = [
     `name: ${yamlStr(cell.name)}`,
@@ -1022,37 +1031,64 @@ export function toCaceYaml(cell: Cell, pdk: Pdk, runs?: RunResult[]): string {
     `    enumerate: [${r.corners.join(", ")}]`,
     `parameters:`,
   ];
-  for (let i = 0; i < ms.length; i++) {
-    const m = ms[i];
-    const key = exprName(m.name) || `param_${i + 1}`;
-    const u = unitOf(m);
-    const s = summary?.rows[i];
-    lines.push(`  ${key}:`);
-    lines.push(`    display: ${yamlStr(m.name)}`);
-    lines.push(`    description: ${yamlStr(describe(m))}`);
-    if (u) lines.push(`    unit: ${yamlStr(u)}`);
-    lines.push(`    latchworks:`);
-    lines.push(`      analysis: ${m.analysis}`);
-    lines.push(`      kind: ${m.kind}`);
-    if (m.signal) lines.push(`      signal: ${yamlStr(m.signal)}`);
-    if (m.reference) lines.push(`      reference: ${yamlStr(m.reference)}`);
-    if (m.at !== undefined) lines.push(`      at: ${m.at}`);
-    if (m.from !== undefined) lines.push(`      from: ${m.from}`);
-    if (m.to !== undefined) lines.push(`      to: ${m.to}`);
-    if (m.expr) lines.push(`      expr: ${yamlStr(m.expr)}`);
-    if (m.min !== undefined || m.max !== undefined || m.target !== undefined) {
-      lines.push(`    spec:`);
-      if (m.min !== undefined) lines.push(`      minimum: { value: ${m.min} }`);
-      if (m.target !== undefined) lines.push(`      typical: { value: ${m.target} }`);
-      if (m.max !== undefined) lines.push(`      maximum: { value: ${m.max} }`);
-    }
-    if (s && s.n > 0) {
-      lines.push(`    results:`);
-      if (s.typ !== null) lines.push(`      typical: ${s.typ}`);
-      if (s.min !== null) lines.push(`      minimum: ${s.min}`);
-      if (s.max !== null) lines.push(`      maximum: ${s.max}`);
-      if (s.cpk !== null) lines.push(`      cpk: ${Number(s.cpk.toPrecision(4))}`);
-      lines.push(`      status: ${s.status}`);
+  const benches = listTestbenches(cell);
+  const several = benches.length > 1;
+  const keys = new Set<string>();
+  let n = 0;
+  for (const tb of benches) {
+    const ms = tb.specs?.measurements ?? [];
+    const own = { ...cell, sim: tb.sim, ...(tb.specs ? { specs: tb.specs } : {}) };
+    const tr = resolveMatrix(tb.specs?.matrix, pdk, own);
+    const summary = tb.name === activeTestbench(cell) && runs?.length ? summarise(ms, runs) : null;
+    const same = (a: unknown[], b: unknown[]) => a.length === b.length && a.every((x, i) => x === b[i]);
+    for (let i = 0; i < ms.length; i++) {
+      const m = ms[i];
+      n++;
+      let key = (several ? `${exprName(tb.name)}_` : "") + (exprName(m.name) || `param_${n}`);
+      while (keys.has(key)) key = `${key}_${n}`;
+      keys.add(key);
+      const u = unitOf(m);
+      const s = summary?.rows[i];
+      lines.push(`  ${key}:`);
+      lines.push(`    display: ${yamlStr(m.name)}`);
+      lines.push(`    description: ${yamlStr(describe(m))}`);
+      if (u) lines.push(`    unit: ${yamlStr(u)}`);
+      lines.push(`    tool:`);
+      lines.push(`      ngspice:`);
+      lines.push(`        template: ${yamlStr(caceTemplateName(cell, tb.name))}`);
+      if (!same(tr.corners, r.corners) || !same(tr.temperatures, r.temperatures) || !same(volts(tr), vlist)) {
+        lines.push(`    conditions:`);
+        lines.push(`      vdd:`);
+        lines.push(`        enumerate: [${volts(tr).join(", ")}]`);
+        lines.push(`      temperature:`);
+        lines.push(`        enumerate: [${tr.temperatures.join(", ")}]`);
+        lines.push(`      corner:`);
+        lines.push(`        enumerate: [${tr.corners.join(", ")}]`);
+      }
+      lines.push(`    latchworks:`);
+      lines.push(`      testbench: ${yamlStr(tb.name)}`);
+      lines.push(`      analysis: ${m.analysis}`);
+      lines.push(`      kind: ${m.kind}`);
+      if (m.signal) lines.push(`      signal: ${yamlStr(m.signal)}`);
+      if (m.reference) lines.push(`      reference: ${yamlStr(m.reference)}`);
+      if (m.at !== undefined) lines.push(`      at: ${m.at}`);
+      if (m.from !== undefined) lines.push(`      from: ${m.from}`);
+      if (m.to !== undefined) lines.push(`      to: ${m.to}`);
+      if (m.expr) lines.push(`      expr: ${yamlStr(m.expr)}`);
+      if (m.min !== undefined || m.max !== undefined || m.target !== undefined) {
+        lines.push(`    spec:`);
+        if (m.min !== undefined) lines.push(`      minimum: { value: ${m.min} }`);
+        if (m.target !== undefined) lines.push(`      typical: { value: ${m.target} }`);
+        if (m.max !== undefined) lines.push(`      maximum: { value: ${m.max} }`);
+      }
+      if (s && s.n > 0) {
+        lines.push(`    results:`);
+        if (s.typ !== null) lines.push(`      typical: ${s.typ}`);
+        if (s.min !== null) lines.push(`      minimum: ${s.min}`);
+        if (s.max !== null) lines.push(`      maximum: ${s.max}`);
+        if (s.cpk !== null) lines.push(`      cpk: ${Number(s.cpk.toPrecision(4))}`);
+        lines.push(`      status: ${s.status}`);
+      }
     }
   }
   return lines.join("\n") + "\n";
@@ -1074,22 +1110,27 @@ const unquoteYaml = (s: string) => {
  * Imports parameter definitions & limits from a CACE YAML file (both Latchworks-exported
  * CACE files and standard CACE v2 datasheets) into Latchworks measurements and matrix hints.
  */
-export function fromCaceYaml(text: string): { measurements: Measurement[]; matrix?: Partial<SpecMatrix> } {
+export function fromCaceYaml(text: string): { measurements: Measurement[]; matrix?: Partial<SpecMatrix>; testbenches?: Record<string, string> } {
   const lines = text.split(/\r?\n/);
   const measurements: Measurement[] = [];
+  /** Measurement id -> the testbench it belongs to (from `latchworks.testbench`, or the template's file name). */
+  const testbenches: Record<string, string> = {};
   const matrix: Partial<SpecMatrix> = {};
 
   let section: "root" | "conditions" | "parameters" = "root";
   let condKey = "";
-  let cur: Partial<Measurement> & { _key?: string } | null = null;
-  let sub: "" | "spec" | "latchworks" = "";
+  let cur: Partial<Measurement> & { _key?: string; _tb?: string; _template?: string } | null = null;
+  let sub: "" | "spec" | "latchworks" | "tool" = "";
 
   const flush = () => {
     if (!cur) return;
     const analysis = (cur.analysis ?? "tran") as Measurement["analysis"];
     const kind = cur.kind && kindOf(cur.kind) ? cur.kind : analysis === "ac" || analysis === "stb" ? "gain" : analysis === "op" ? "op" : "max";
+    const id = uid("m");
+    const tb = cur._tb ?? (cur._template ? cur._template.replace(/\.[^.]*$/, "") : undefined);
+    if (tb) testbenches[id] = tb;
     measurements.push({
-      id: uid("m"),
+      id,
       name: cur.name || cur._key || "Imported spec",
       analysis,
       kind,
@@ -1155,6 +1196,7 @@ export function fromCaceYaml(text: string): { measurements: Measurement[]; matri
         else if (k === "unit" && val) cur.unit = unquoteYaml(val);
         else if (k === "spec") sub = "spec";
         else if (k === "latchworks") sub = "latchworks";
+        else if (k === "tool") sub = "tool";
       } else if (indent >= 6) {
         const m = /^([A-Za-z0-9_]+)\s*:\s*(.*)$/.exec(trimmed);
         if (!m) continue;
@@ -1167,9 +1209,12 @@ export function fromCaceYaml(text: string): { measurements: Measurement[]; matri
             else if (k === "maximum") cur.max = num;
             else if (k === "typical") cur.target = num;
           }
+        } else if (sub === "tool") {
+          if (k === "template" && val) cur._template = unquoteYaml(val);
         } else if (sub === "latchworks") {
           const s = unquoteYaml(val);
-          if (k === "analysis" && ["tran", "dc", "ac", "noise", "op", "stb", "sp"].includes(s)) cur.analysis = s as Measurement["analysis"];
+          if (k === "testbench" && s) cur._tb = s;
+          else if (k === "analysis" && ["tran", "dc", "ac", "noise", "op", "stb", "sp"].includes(s)) cur.analysis = s as Measurement["analysis"];
           else if (k === "kind") cur.kind = s;
           else if (k === "signal") cur.signal = s;
           else if (k === "reference") cur.reference = s;
@@ -1182,5 +1227,5 @@ export function fromCaceYaml(text: string): { measurements: Measurement[]; matri
     }
   }
   flush();
-  return { measurements, ...(Object.keys(matrix).length ? { matrix } : {}) };
+  return { measurements, ...(Object.keys(matrix).length ? { matrix } : {}), ...(Object.keys(testbenches).length ? { testbenches } : {}) };
 }

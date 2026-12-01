@@ -1,9 +1,9 @@
 // Moving a project from one PDK to another, checking a user-supplied PDK package, and
 // ready-made package templates for processes that are not bundled.
 //
-// Pure: works on the saved document shape (app/src/model/types.ts) and runs anywhere.
+// Pure: works on the saved document shape (core/model/types.ts) and runs anywhere.
 
-import type { Cell, Measurement, Part, Project, Volt, Wave } from "../app/src/model/types.ts";
+import type { Cell, Measurement, Part, Project, Volt, Wave } from "./model/types.ts";
 import { clampParam } from "./gmid.ts";
 import type { DeviceKind, Pdk, PdkDevice, PdkParam, PinRole } from "./pdk.ts";
 
@@ -21,7 +21,7 @@ export interface MigrationEntry {
   cell: string;
   /** Part name (M1, V1, ...) or "project". */
   part: string;
-  kind: "device" | "supply" | "source" | "corner" | "analysis" | "spec";
+  kind: "device" | "supply" | "source" | "corner" | "analysis" | "spec" | "layout";
   from: string;
   to: string;
   /** What changed, in plain language, e.g. "L 0.15 → 0.13 µm". */
@@ -82,12 +82,48 @@ const PARAM_ALIASES: Record<string, string[]> = { nf: ["ng", "nf", "fingers"], n
 
 const fmtUm = (v: number) => `${Number(v.toPrecision(4))}`;
 
+/** Extracts sheet resistance (ohm/sq) for a PDK resistor from explicit fields, label/description, or layer parasitics. */
+export function deviceSheetRes(pdk: Pdk, dev: PdkDevice): number | undefined {
+  if (dev.kind !== "resistor") return undefined;
+  const explicit = (dev as PdkDevice & { sheetRes?: number }).sheetRes;
+  if (typeof explicit === "number" && explicit > 0) return explicit;
+  const text = `${dev.label} ${dev.description}`;
+  const m = /(\d+(?:\.\d+)?)\s*(k)?\s*(?:ohm|Ω)\s*(?:\/|\s*per\s*)\s*(?:sq|square)/i.exec(text);
+  if (m) return Number(m[1]) * (m[2] ? 1000 : 1);
+  const layers = pdk.layout?.parasitics?.layers;
+  if (layers) {
+    const low = `${dev.id} ${dev.label}`.toLowerCase();
+    if (low.includes("poly") && layers.POLY?.sheetRes) return layers.POLY.sheetRes;
+    if ((low.includes("diff") || low.includes("nplus") || low.includes("pplus")) && layers.DIFF?.sheetRes) return layers.DIFF.sheetRes;
+  }
+  return undefined;
+}
+
+/** Extracts area capacitance (fF/um^2) for a PDK capacitor from explicit fields, label/description, or layer parasitics. */
+export function deviceAreaCap(pdk: Pdk, dev: PdkDevice): number | undefined {
+  if (dev.kind !== "capacitor") return undefined;
+  const explicit = (dev as PdkDevice & { areaCap?: number }).areaCap;
+  if (typeof explicit === "number" && explicit > 0) return explicit;
+  const text = `${dev.label} ${dev.description}`;
+  const m = /(\d+(?:\.\d+)?)\s*(fF|pF|aF)\s*(?:\/|\s*per\s*)\s*(?:um2|µm2|um\^2|square micron)/i.exec(text);
+  if (m) {
+    const unit = m[2].toLowerCase();
+    const scale = unit === "pf" ? 1000 : unit === "af" ? 0.001 : 1;
+    return Number(m[1]) * scale;
+  }
+  const polyCap = pdk.layout?.parasitics?.layers?.POLY?.areaCap;
+  if (polyCap && !/mim/i.test(`${dev.id} ${dev.label}`)) return polyCap / 1000;
+  return undefined;
+}
+
 /** Parameters for the new device from the old one's, clamped to what the new PDK allows. */
 function migrateParams(
   fromDev: PdkDevice,
   toDev: PdkDevice,
   params: Record<string, number> | undefined,
   preserveAspect: boolean,
+  fromPdk?: Pdk,
+  toPdk?: Pdk,
 ): { params: Record<string, number>; changes: string[]; warnings: string[] } {
   const old = (name: string): number | undefined => {
     for (const alias of PARAM_ALIASES[name] ?? [name]) {
@@ -101,43 +137,112 @@ function migrateParams(
   const warnings: string[] = [];
   const minL = (d: PdkDevice) => (d.params.l?.choices?.length ? Math.min(...d.params.l.choices) : d.params.l?.min);
   const oldL = old("l");
-  let lScale = 1;
-  if (toDev.params.l && oldL !== undefined) {
-    const fromMin = minL(fromDev);
-    const toMin = minL(toDev);
-    // A minimum-length device stays minimum length; longer ones keep their length.
-    const wanted = fromMin !== undefined && toMin !== undefined && oldL <= fromMin * 1.0001 ? toMin : oldL;
-    const l = clampParam(toDev.params.l, wanted);
-    out.l = l;
-    lScale = l / oldL;
-    if (l !== oldL) changes.push(`L ${fmtUm(oldL)} → ${fmtUm(l)} µm`);
-  }
-  for (const [name, def] of Object.entries(toDev.params)) {
-    if (name === "l") continue;
-    let v = old(name);
-    if (v === undefined) {
-      out[name] = def.default;
-      continue;
-    }
-    if (name === "w" && preserveAspect && lScale !== 1 && (toDev.kind === "nmos" || toDev.kind === "pmos")) v = v * lScale;
-    out[name] = clampParam(def, v);
-  }
-  // Width beyond the new maximum: spread over the multiplier.
-  const wDef = toDev.params.w;
   const oldW = old("w");
-  if (wDef && oldW !== undefined) {
-    const target = preserveAspect && (toDev.kind === "nmos" || toDev.kind === "pmos") ? oldW * lScale : oldW;
-    const wmax = wDef.choices?.length ? Math.max(...wDef.choices) : wDef.max;
-    if (wmax !== undefined && target > wmax * 1.0001 && toDev.params.m) {
-      const extra = Math.ceil(target / wmax);
-      out.w = clampParam(wDef, target / extra);
-      out.m = clampParam(toDev.params.m, (out.m ?? 1) * extra);
-      changes.push(`W ${fmtUm(oldW)} µm → ${fmtUm(out.w)} µm × ${out.m} (above the ${wmax} µm maximum)`);
-    } else if (out.w !== undefined && Math.abs(out.w - oldW) > 1e-9) {
-      changes.push(`W ${fmtUm(oldW)} → ${fmtUm(out.w)} µm`);
+  const oldM = old("m") ?? 1;
+
+  // Passive scaling: preserve R (via sheetRes) and C (via areaCap) across PDKs.
+  const fromRsh = fromPdk && toPdk ? deviceSheetRes(fromPdk, fromDev) : undefined;
+  const toRsh = fromPdk && toPdk ? deviceSheetRes(toPdk, toDev) : undefined;
+  const fromCap = fromPdk && toPdk ? deviceAreaCap(fromPdk, fromDev) : undefined;
+  const toCap = fromPdk && toPdk ? deviceAreaCap(toPdk, toDev) : undefined;
+  let passiveScaled = false;
+
+  if (toDev.kind === "resistor" && fromRsh && toRsh && oldW !== undefined && oldL !== undefined && toDev.params.w && toDev.params.l) {
+    passiveScaled = true;
+    for (const [name, def] of Object.entries(toDev.params)) {
+      if (name === "w" || name === "l") continue;
+      const v = old(name);
+      out[name] = v === undefined ? def.default : clampParam(def, v);
     }
-    const realised = (out.w ?? 0) * (out.m ?? 1);
-    if (Math.abs(realised - target) / target > 0.05) warnings.push(`W could only be set to ${fmtUm(realised)} µm (wanted ${fmtUm(target)} µm)`);
+    const wClamped = clampParam(toDev.params.w, oldW);
+    const rTarget = fromRsh * (oldL / (oldW * oldM));
+    const mOut = out.m ?? oldM;
+    const wantedL = (rTarget * wClamped * mOut) / toRsh;
+    let lClamped = clampParam(toDev.params.l, wantedL);
+    let wFinal = wClamped;
+    // If L hit min/max, try adjusting W (within limits) to keep R close to target.
+    if (Math.abs(lClamped - wantedL) / Math.max(wantedL, 1e-12) > 0.05) {
+      const wantedW = (toRsh * lClamped) / (rTarget * mOut);
+      const wAlt = clampParam(toDev.params.w, wantedW);
+      const rAlt = toRsh * (lClamped / (wAlt * mOut));
+      const rCur = toRsh * (lClamped / (wClamped * mOut));
+      if (Math.abs(rAlt - rTarget) < Math.abs(rCur - rTarget)) wFinal = wAlt;
+    }
+    out.w = wFinal;
+    out.l = lClamped;
+    const rFinal = toRsh * (lClamped / (wFinal * mOut));
+    if (wFinal !== oldW) changes.push(`W ${fmtUm(oldW)} → ${fmtUm(wFinal)} µm`);
+    if (lClamped !== oldL) changes.push(`L ${fmtUm(oldL)} → ${fmtUm(lClamped)} µm (scaled for ${fromRsh} → ${toRsh} Ω/sq)`);
+    if (Math.abs(rFinal - rTarget) / Math.max(rTarget, 1e-12) > 0.05) {
+      warnings.push(`Resistance scaled to ~${fmtUm(rFinal)} Ω (target ${fmtUm(rTarget)} Ω after ${fromRsh} → ${toRsh} Ω/sq limits)`);
+    }
+  } else if (toDev.kind === "capacitor" && fromCap && toCap && oldW !== undefined && oldL !== undefined && toDev.params.w && toDev.params.l) {
+    passiveScaled = true;
+    for (const [name, def] of Object.entries(toDev.params)) {
+      if (name === "w" || name === "l") continue;
+      const v = old(name);
+      out[name] = v === undefined ? def.default : clampParam(def, v);
+    }
+    const cTarget = fromCap * oldW * oldL * oldM;
+    const scale = Math.sqrt(fromCap / toCap);
+    let wOut = clampParam(toDev.params.w, oldW * scale);
+    let lOut = clampParam(toDev.params.l, (cTarget / (toCap * wOut * (out.m ?? oldM))));
+    if (toDev.params.m) {
+      const cSingle = toCap * wOut * lOut;
+      if (cTarget > cSingle * (out.m ?? 1) * 1.05) {
+        const extraM = Math.max(1, Math.round(cTarget / cSingle));
+        out.m = clampParam(toDev.params.m, extraM);
+        lOut = clampParam(toDev.params.l, cTarget / (toCap * wOut * out.m));
+      }
+    }
+    out.w = wOut;
+    out.l = lOut;
+    const cFinal = toCap * wOut * lOut * (out.m ?? oldM);
+    if (wOut !== oldW) changes.push(`W ${fmtUm(oldW)} → ${fmtUm(wOut)} µm (scaled for ${fromCap} → ${toCap} fF/µm²)`);
+    if (lOut !== oldL) changes.push(`L ${fmtUm(oldL)} → ${fmtUm(lOut)} µm`);
+    if (Math.abs(cFinal - cTarget) / Math.max(cTarget, 1e-12) > 0.05) {
+      warnings.push(`Capacitance scaled to ~${fmtUm(cFinal)} fF (target ${fmtUm(cTarget)} fF after ${fromCap} → ${toCap} fF/µm² limits)`);
+    }
+  }
+
+  if (!passiveScaled) {
+    let lScale = 1;
+    if (toDev.params.l && oldL !== undefined) {
+      const fromMin = minL(fromDev);
+      const toMin = minL(toDev);
+      // A minimum-length device stays minimum length; longer ones keep their length.
+      const wanted = fromMin !== undefined && toMin !== undefined && oldL <= fromMin * 1.0001 ? toMin : oldL;
+      const l = clampParam(toDev.params.l, wanted);
+      out.l = l;
+      lScale = l / oldL;
+      if (l !== oldL) changes.push(`L ${fmtUm(oldL)} → ${fmtUm(l)} µm`);
+    }
+    for (const [name, def] of Object.entries(toDev.params)) {
+      if (name === "l") continue;
+      let v = old(name);
+      if (v === undefined) {
+        out[name] = def.default;
+        continue;
+      }
+      if (name === "w" && preserveAspect && lScale !== 1 && (toDev.kind === "nmos" || toDev.kind === "pmos")) v = v * lScale;
+      out[name] = clampParam(def, v);
+    }
+    // Width beyond the new maximum: spread over the multiplier.
+    const wDef = toDev.params.w;
+    if (wDef && oldW !== undefined) {
+      const target = preserveAspect && (toDev.kind === "nmos" || toDev.kind === "pmos") ? oldW * lScale : oldW;
+      const wmax = wDef.choices?.length ? Math.max(...wDef.choices) : wDef.max;
+      if (wmax !== undefined && target > wmax * 1.0001 && toDev.params.m) {
+        const extra = Math.ceil(target / wmax);
+        out.w = clampParam(wDef, target / extra);
+        out.m = clampParam(toDev.params.m, (out.m ?? 1) * extra);
+        changes.push(`W ${fmtUm(oldW)} µm → ${fmtUm(out.w)} µm × ${out.m} (above the ${wmax} µm maximum)`);
+      } else if (out.w !== undefined && Math.abs(out.w - oldW) > 1e-9) {
+        changes.push(`W ${fmtUm(oldW)} → ${fmtUm(out.w)} µm`);
+      }
+      const realised = (out.w ?? 0) * (out.m ?? 1);
+      if (Math.abs(realised - target) / target > 0.05) warnings.push(`W could only be set to ${fmtUm(realised)} µm (wanted ${fmtUm(target)} µm)`);
+    }
   }
   for (const name of ["nf", "ng", "m"]) {
     const v = old(name);
@@ -208,7 +313,7 @@ function migrateCell(cell: Cell, from: Pdk, to: Pdk, opts: Required<MigrateOptio
         warnings.push(`${cell.name}/${part.name}: ${to.manifest.name} has no ${fromDev.kind}; replace ${part.name} by hand.`);
         return part;
       }
-      const m = migrateParams(fromDev, toDev, part.params, opts.preserveAspectRatio);
+      const m = migrateParams(fromDev, toDev, part.params, opts.preserveAspectRatio, from, to);
       const exprs = part.paramExprs && Object.keys(part.paramExprs).length ? part.paramExprs : undefined;
       if (exprs) m.warnings.push(`parameter expressions (${Object.keys(exprs).join(", ")}) were kept; check they fit ${toDev.label}`);
       if (toDev.supply !== mapSupply(from, to, fromDev.supply)) m.warnings.push(`no ${domainOf(from, fromDev.supply)} ${fromDev.kind} in ${to.manifest.name}; ${toDev.label} is used`);
@@ -299,7 +404,20 @@ function migrateCell(cell: Cell, from: Pdk, to: Pdk, opts: Required<MigrateOptio
       },
     };
   }
-  return { ...cell, parts, sim, ...(specs ? { specs } : {}) };
+  const { layout: staleLayout, ...restCell } = cell as Cell & { layout?: unknown };
+  if (staleLayout) {
+    report.push({
+      cell: cell.name,
+      part: "layout",
+      kind: "layout",
+      from: `${from.id} layout`,
+      to: "(cleared)",
+      changes: ["Stale layout from the previous PDK was cleared; regenerate the layout on the target PDK."],
+      severity: "warning",
+    });
+    warnings.push(`${cell.name}: stale layout from ${from.manifest.name} was cleared because mask layers and design rules differ; regenerate the layout on ${to.manifest.name}.`);
+  }
+  return { ...restCell, parts, sim, ...(specs ? { specs } : {}) };
 }
 
 /**
@@ -354,6 +472,11 @@ function checkParam(where: string, p: unknown, errors: string[]) {
   if (p.choices !== undefined) {
     if (!Array.isArray(p.choices) || !p.choices.length || !p.choices.every(isNum)) errors.push(`${where}.choices: a non-empty list of numbers`);
     else if (!p.choices.includes(p.default)) errors.push(`${where}: default ${p.default} is not one of the choices`);
+  }
+  if (p.withheld !== undefined) {
+    const w = p.withheld;
+    if (!isObj(w) || !Array.isArray(w.values) || !w.values.length || !w.values.every(isNum) || !isStr(w.reason)) errors.push(`${where}.withheld: { "values": [numbers], "reason": "why they are not offered" }`);
+    else if (Array.isArray(p.choices) && w.values.some((v) => (p.choices as unknown[]).includes(v))) errors.push(`${where}.withheld: a value cannot be both offered (choices) and withheld`);
   }
 }
 
@@ -437,6 +560,7 @@ export function validateCustomPdk(raw: unknown): { ok: true; pdk: Pdk } | { ok: 
       if (isObj(set.corners)) for (const c of Object.keys(set.corners)) if (!cornerIds.includes(c)) errors.push(`simulator.ngspice.modelSets.${k}.corners: "${c}" is not a corner`);
     }
     if (ng.monteCarlo !== undefined && (!isObj(ng.monteCarlo) || !isStr(ng.monteCarlo.varies))) errors.push("simulator.ngspice.monteCarlo: { varies, lines?, replace? }");
+    if (ng.mismatch !== undefined && (!isObj(ng.mismatch) || !Array.isArray(ng.mismatch.replace) || !(ng.mismatch.replace as unknown[]).every((r) => Array.isArray(r) && r.length === 2 && r.every(isStr)))) errors.push("simulator.ngspice.mismatch: { replace: [[from, to], ...] }");
   }
 
   const ids = new Set<string>();

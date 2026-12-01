@@ -1,0 +1,395 @@
+// Layout geometry utilities, spatial indexing, rectilinear polygon/path helpers, and hierarchy flattening.
+// Pure: PDK-agnostic.
+
+import type { Box, LayoutCell, LayoutMarker, LayoutRef, OpaqueInstance, RefRotation } from "./layout-types.ts";
+
+export interface Pt {
+  x: number;
+  y: number;
+}
+
+export const snapGrid = (v: number, g = 5) => Math.round(v / g) * g || 0;
+export const ceilGrid = (v: number, g = 5) => Math.ceil(v / g) * g || 0;
+export const snap = (v: number) => snapGrid(v, 5);
+export const ceil5 = (v: number) => ceilGrid(v, 5);
+
+export const overlaps = (a: Box, b: Box) => a.x1 < b.x2 && b.x1 < a.x2 && a.y1 < b.y2 && b.y1 < a.y2;
+
+/** Touch or overlap along a positive length (corner-only contact does not count). */
+export const touches = (a: Box, b: Box) => {
+  if (a.x1 > b.x2 || b.x1 > a.x2 || a.y1 > b.y2 || b.y1 > a.y2) return false;
+  const ox = Math.min(a.x2, b.x2) - Math.max(a.x1, b.x1);
+  const oy = Math.min(a.y2, b.y2) - Math.max(a.y1, b.y1);
+  return ox > 0 || oy > 0;
+};
+
+export const contains = (outer: Box, x: number, y: number) => x >= outer.x1 && x <= outer.x2 && y >= outer.y1 && y <= outer.y2;
+export const inside = (inner: Box, outer: Box) => inner.x1 >= outer.x1 && inner.x2 <= outer.x2 && inner.y1 >= outer.y1 && inner.y2 <= outer.y2;
+export const area = (b: Box) => (b.x2 - b.x1) * (b.y2 - b.y1);
+export const cx = (b: Box) => (b.x1 + b.x2) / 2;
+export const cy = (b: Box) => (b.y1 + b.y2) / 2;
+export const grow = (b: Box, d: number): Box => ({ x1: b.x1 - d, y1: b.y1 - d, x2: b.x2 + d, y2: b.y2 + d });
+
+export function bboxOf(boxes: Box[]): Box {
+  if (!boxes.length) return { x1: 0, y1: 0, x2: 0, y2: 0 };
+  let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity;
+  for (const b of boxes) {
+    x1 = Math.min(x1, b.x1);
+    y1 = Math.min(y1, b.y1);
+    x2 = Math.max(x2, b.x2);
+    y2 = Math.max(y2, b.y2);
+  }
+  return { x1, y1, x2, y2 };
+}
+
+/** Rectangle minus rectangle: up to four pieces. */
+export function subtract(a: Box, b: Box): Box[] {
+  if (!overlaps(a, b)) return [a];
+  const out: Box[] = [];
+  if (b.y1 > a.y1) out.push({ x1: a.x1, y1: a.y1, x2: a.x2, y2: b.y1 });
+  if (b.y2 < a.y2) out.push({ x1: a.x1, y1: b.y2, x2: a.x2, y2: a.y2 });
+  const y1 = Math.max(a.y1, b.y1), y2 = Math.min(a.y2, b.y2);
+  if (b.x1 > a.x1) out.push({ x1: a.x1, y1, x2: b.x1, y2 });
+  if (b.x2 < a.x2) out.push({ x1: b.x2, y1, x2: a.x2, y2 });
+  return out;
+}
+
+/** Is `b` fully covered by the union of `cover`? */
+export function covered(b: Box, cover: Box[]): boolean {
+  let rest: Box[] = [b];
+  for (const c of cover) {
+    const next: Box[] = [];
+    for (const r of rest) next.push(...subtract(r, c));
+    rest = next;
+    if (!rest.length) return true;
+  }
+  return rest.every((r) => r.x2 <= r.x1 || r.y2 <= r.y1);
+}
+
+/** Area of a union of rectangles (coordinate compression). */
+export function unionArea(rects: Box[]): number {
+  const xs = [...new Set(rects.flatMap((r) => [r.x1, r.x2]))].sort((a, b) => a - b);
+  let total = 0;
+  for (let i = 0; i + 1 < xs.length; i++) {
+    const xa = xs[i], xb = xs[i + 1];
+    const spans = rects.filter((r) => r.x1 <= xa && r.x2 >= xb).map((r) => [r.y1, r.y2] as [number, number]).sort((a, b) => a[0] - b[0]);
+    let len = 0, cur: [number, number] | null = null;
+    for (const s of spans) {
+      if (!cur || s[0] > cur[1]) {
+        if (cur) len += cur[1] - cur[0];
+        cur = [s[0], s[1]];
+      } else cur[1] = Math.max(cur[1], s[1]);
+    }
+    if (cur) len += cur[1] - cur[0];
+    total += len * (xb - xa);
+  }
+  return total;
+}
+
+/** Makes a closed point list rectilinear: a diagonal step becomes an L (horizontal first). */
+export function manhattanize(points: Pt[]): Pt[] {
+  const out: Pt[] = [];
+  const push = (p: Pt) => {
+    const last = out[out.length - 1];
+    if (!last || last.x !== p.x || last.y !== p.y) out.push(p);
+  };
+  for (let i = 0; i < points.length; i++) {
+    const a = points[i], b = points[(i + 1) % points.length];
+    push(a);
+    if (a.x !== b.x && a.y !== b.y) push({ x: b.x, y: a.y });
+  }
+  while (out.length > 1 && out[0].x === out[out.length - 1].x && out[0].y === out[out.length - 1].y) out.pop();
+  const clean: Pt[] = [];
+  for (let i = 0; i < out.length; i++) {
+    const p = out[(i - 1 + out.length) % out.length], c = out[i], n = out[(i + 1) % out.length];
+    if ((p.x === c.x && c.x === n.x) || (p.y === c.y && c.y === n.y)) continue;
+    clean.push(c);
+  }
+  return clean;
+}
+
+/** Strips of a rectilinear polygon along one axis, merged across the other (even-odd fill). */
+function strips(pts: Pt[], horizontal: boolean): Box[] {
+  const P = horizontal ? pts : pts.map((p) => ({ x: p.y, y: p.x }));
+  const edges: { x: number; y1: number; y2: number }[] = [];
+  for (let i = 0; i < P.length; i++) {
+    const a = P[i], b = P[(i + 1) % P.length];
+    if (a.x === b.x && a.y !== b.y) edges.push({ x: a.x, y1: Math.min(a.y, b.y), y2: Math.max(a.y, b.y) });
+  }
+  const ys = [...new Set(P.map((p) => p.y))].sort((a, b) => a - b);
+  const done: Box[] = [];
+  let open = new Map<string, Box>();
+  for (let k = 0; k + 1 < ys.length; k++) {
+    const ya = ys[k], yb = ys[k + 1], ym = (ya + yb) / 2;
+    const xs = edges.filter((e) => e.y1 < ym && e.y2 > ym).map((e) => e.x).sort((a, b) => a - b);
+    const next = new Map<string, Box>();
+    for (let i = 0; i + 1 < xs.length; i += 2) {
+      if (xs[i + 1] <= xs[i]) continue;
+      const key = `${xs[i]},${xs[i + 1]}`;
+      const cur = open.get(key);
+      if (cur && cur.y2 === ya) {
+        cur.y2 = yb;
+        next.set(key, cur);
+        open.delete(key);
+      } else next.set(key, { x1: xs[i], x2: xs[i + 1], y1: ya, y2: yb });
+    }
+    done.push(...open.values());
+    open = next;
+  }
+  done.push(...open.values());
+  return horizontal ? done : done.map((b) => ({ x1: b.y1, y1: b.x1, x2: b.y2, y2: b.x2 }));
+}
+
+/**
+ * The rectangles covering a rectilinear polygon: its maximal horizontal strips and its maximal
+ * vertical strips (overlapping), so that every part of the polygon lies in a rectangle as wide
+ * as the polygon is there, and the width check sees the polygon's real widths.
+ */
+export function decomposeRectilinear(points: Pt[]): Box[] {
+  const pts = manhattanize(points);
+  if (pts.length < 4) return [];
+  const seen = new Set<string>();
+  const out: Box[] = [];
+  for (const b of [...strips(pts, true), ...strips(pts, false)]) {
+    const k = `${b.x1},${b.y1},${b.x2},${b.y2}`;
+    if (seen.has(k) || b.x2 <= b.x1 || b.y2 <= b.y1) continue;
+    seen.add(k);
+    out.push(b);
+  }
+  return out.filter((b, i) => !out.some((o, j) => j !== i && o.x1 <= b.x1 && o.y1 <= b.y1 && o.x2 >= b.x2 && o.y2 >= b.y2 && (o.x2 - o.x1) * (o.y2 - o.y1) > (b.x2 - b.x1) * (b.y2 - b.y1)));
+}
+
+/** The boxes covering a GDS/OASIS path centerline + width + pathtype (0 = flush, else extended by width/2). */
+export function pathBoxesFromPoints(points: [number, number][], width: number, pathtype = 0): Box[] {
+  if (!points.length) return [];
+  const h = Math.round(Math.abs(width) / 2);
+  if (h <= 0) return [];
+  const end = pathtype === 0 ? 0 : h;
+  const pts: [number, number][] = [];
+  for (const [i, p] of points.entries()) {
+    const q = points[i - 1];
+    if (q && q[0] !== p[0] && q[1] !== p[1]) pts.push([p[0], q[1]]);
+    pts.push(p);
+  }
+  if (pts.length === 1) return [{ x1: pts[0][0] - h, y1: pts[0][1] - h, x2: pts[0][0] + h, y2: pts[0][1] + h }];
+  const boxes: Box[] = [];
+  for (let i = 0; i + 1 < pts.length; i++) {
+    const [ax, ay] = pts[i];
+    const [bx, by] = pts[i + 1];
+    if (ax === bx && ay === by) continue;
+    const e0 = i === 0 ? end : h;
+    const e1 = i + 2 === pts.length ? end : h;
+    const dx = Math.sign(bx - ax), dy = Math.sign(by - ay);
+    const x1 = ax - dx * e0, x2 = bx + dx * e1, y1 = ay - dy * e0, y2 = by + dy * e1;
+    boxes.push(dy === 0 ? { x1: Math.min(x1, x2), y1: ay - h, x2: Math.max(x1, x2), y2: ay + h } : { x1: ax - h, y1: Math.min(y1, y2), x2: ax + h, y2: Math.max(y1, y2) });
+  }
+  return boxes;
+}
+
+const MAX_BINS_PER_SHAPE = 64;
+
+/** Bucket grid for "which shapes are near this box" queries, with an overflow bucket for huge shapes (rails/rings). */
+export class SpatialIndex<T extends Box> {
+  bins = new Map<string, T[]>();
+  large: T[] = [];
+  items: T[];
+  bin: number;
+  constructor(items: T[], bin = 2000) {
+    this.items = items;
+    this.bin = bin;
+    for (const it of items) this.insert(it);
+  }
+  insert(it: T) {
+    const ix1 = Math.floor(it.x1 / this.bin), ix2 = Math.floor(it.x2 / this.bin);
+    const iy1 = Math.floor(it.y1 / this.bin), iy2 = Math.floor(it.y2 / this.bin);
+    if ((ix2 - ix1 + 1) * (iy2 - iy1 + 1) > MAX_BINS_PER_SHAPE) {
+      this.large.push(it);
+      return;
+    }
+    for (let i = ix1; i <= ix2; i++)
+      for (let j = iy1; j <= iy2; j++) {
+        const k = `${i},${j}`;
+        const list = this.bins.get(k);
+        if (list) list.push(it);
+        else this.bins.set(k, [it]);
+      }
+  }
+  query(b: Box): T[] {
+    const bx1 = Math.floor(b.x1 / this.bin), bx2 = Math.floor(b.x2 / this.bin);
+    const by1 = Math.floor(b.y1 / this.bin), by2 = Math.floor(b.y2 / this.bin);
+    const seen = new Set<T>();
+    for (let i = bx1; i <= bx2; i++)
+      for (let j = by1; j <= by2; j++)
+        for (const it of this.bins.get(`${i},${j}`) ?? []) seen.add(it);
+    for (const it of this.large) {
+      if (it.x1 <= b.x2 && b.x1 <= it.x2 && it.y1 <= b.y2 && b.y1 <= it.y2) seen.add(it);
+    }
+    return [...seen];
+  }
+}
+
+export class UnionFind {
+  parent: number[] = [];
+  make(): number {
+    this.parent.push(this.parent.length);
+    return this.parent.length - 1;
+  }
+  find(a: number): number {
+    while (this.parent[a] !== a) {
+      this.parent[a] = this.parent[this.parent[a]];
+      a = this.parent[a];
+    }
+    return a;
+  }
+  union(a: number, b: number) {
+    const ra = this.find(a), rb = this.find(b);
+    if (ra !== rb) this.parent[rb] = ra;
+  }
+}
+
+// ---------- hierarchy ----------
+
+/** Where a point of the sub-cell lands in the parent. */
+export function refPoint(ref: Pick<LayoutRef, "x" | "y" | "rot" | "mirror">, x: number, y: number): { x: number; y: number } {
+  const my = ref.mirror ? -y : y;
+  const [rx, ry] = ref.rot === 90 ? [-my, x] : ref.rot === 180 ? [-x, -my] : ref.rot === 270 ? [my, -x] : [x, my];
+  return { x: rx + ref.x, y: ry + ref.y };
+}
+
+/** Where a box of the sub-cell lands in the parent. */
+export function refBoxOf(ref: Pick<LayoutRef, "x" | "y" | "rot" | "mirror">, b: Box): Box {
+  const a = refPoint(ref, b.x1, b.y1), c = refPoint(ref, b.x2, b.y2);
+  return { x1: Math.min(a.x, c.x), y1: Math.min(a.y, c.y), x2: Math.max(a.x, c.x), y2: Math.max(a.y, c.y) };
+}
+
+type Place = Pick<LayoutRef, "x" | "y" | "rot" | "mirror">;
+type Mat = [number, number, number, number];
+const matOfPlace = (r: Place): Mat => {
+  const c = Math.round(Math.cos((r.rot * Math.PI) / 180)), s = Math.round(Math.sin((r.rot * Math.PI) / 180));
+  const my = r.mirror ? -1 : 1;
+  return [c, -s * my, s, c * my];
+};
+
+/** The placement `inner` (inside a sub-cell) as seen from the parent that places the sub-cell at `outer`. */
+export function composePlacement(outer: Place, inner: Place): { x: number; y: number; rot: RefRotation; mirror?: boolean } {
+  const o = refPoint(outer, inner.x, inner.y);
+  const a = matOfPlace(outer), b = matOfPlace(inner);
+  const m: Mat = [a[0] * b[0] + a[1] * b[2], a[0] * b[1] + a[1] * b[3], a[2] * b[0] + a[3] * b[2], a[2] * b[1] + a[3] * b[3]];
+  const mirror = m[0] * m[3] - m[1] * m[2] < 0;
+  const r = mirror ? [m[0], -m[1], m[2], -m[3]] : m;
+  const rot = (((Math.round((Math.atan2(r[2], r[0]) * 180) / Math.PI) % 360) + 360) % 360) as RefRotation;
+  return { x: o.x, y: o.y, rot, ...(mirror ? { mirror: true } : {}) };
+}
+
+/** The box a placed sub-cell covers in the parent; null when its cell is not in the library. */
+export function refBounds(layout: LayoutCell, ref: LayoutRef): Box | null {
+  const def = layout.library?.[ref.cell];
+  return def ? refBoxOf(ref, def.bbox) : null;
+}
+
+/** The parent's name for a net of a placed sub-cell; null for a port the parent names by connection. */
+export function refNet(child: Pick<LayoutCell, "ports">, ref: Pick<LayoutRef, "id" | "nets">, net: string): string | null {
+  if (ref.nets && Object.prototype.hasOwnProperty.call(ref.nets, net)) return ref.nets[net];
+  if (child.ports.includes(net)) return null;
+  return `${ref.id}/${net}`;
+}
+
+export interface FlattenOptions {
+  /** Keep the labels of a sub-cell's private nets (`X1/mid`). Default true; foundry tools get only the port names. */
+  internalLabels?: boolean;
+}
+
+const flatCache = [new WeakMap<LayoutCell, LayoutCell>(), new WeakMap<LayoutCell, LayoutCell>()];
+
+/**
+ * The layout with every placed sub-cell copied into it (recursively): shapes, labels, devices
+ * and terminals, transformed, with sub-cell ids and private nets prefixed by the instance name
+ * (`X1/M1`, `X1/n1`) and port nets renamed to the parent's. A sub-cell's pins become labels
+ * of the parent's net. DRC, LVS, parasitic extraction and the foundry decks run on this view.
+ * A layout without sub-cells is returned as it is.
+ */
+export function flattenLayout(layout: LayoutCell, opts: FlattenOptions = {}, trail: string[] = []): LayoutCell {
+  if (!layout.refs?.length) return layout;
+  const keep = opts.internalLabels !== false;
+  const cache = flatCache[keep ? 0 : 1];
+  const hit = cache.get(layout);
+  if (hit) return hit;
+  const shapes = [...layout.shapes];
+  const labels = [...layout.labels];
+  const devices = [...layout.devices];
+  const terminals = [...layout.terminals];
+  const markers: LayoutMarker[] = [...(layout.markers ?? [])];
+  const opaque: OpaqueInstance[] = [...(layout.opaque ?? [])];
+  const notes = [...layout.notes];
+  const boxes: Box[] = [layout.bbox];
+  for (const ref of layout.refs) {
+    const def = layout.library?.[ref.cell];
+    if (!def) {
+      notes.push(`${ref.id}: places cell ${ref.cell}, which is not in this layout's library. Delete ${ref.id} and place the cell again.`);
+      continue;
+    }
+    if (trail.includes(def.name) || trail.length > 32) throw new Error(`Cell ${def.name} places itself (${[...trail, def.name].join(" > ")}). Delete that placement.`);
+    const child = flattenLayout(def, opts, [...trail, layout.name]);
+    const tb = (b: Box) => refBoxOf(ref, b);
+    const tp = (x: number, y: number) => refPoint(ref, x, y);
+    const net = (n: string) => refNet(child, ref, n);
+    const pre = (id: string) => `${ref.id}/${id}`;
+    for (const s of child.shapes) {
+      if (s.layer === "BOUNDARY") continue;
+      const { net: n, device, ...rest } = s;
+      const mapped = n !== undefined ? net(n) : null;
+      shapes.push({ ...rest, ...tb(s), id: pre(s.id), ...(mapped !== null ? { net: mapped } : {}), ...(device !== undefined ? { device: pre(device) } : {}) });
+    }
+    for (const l of child.labels) {
+      const t = net(l.text);
+      const isPort = !!ref.nets && Object.prototype.hasOwnProperty.call(ref.nets, l.text);
+      if (t === null || (!keep && !isPort)) continue;
+      labels.push({ ...l, text: t, ...tp(l.x, l.y) });
+    }
+    for (const p of child.pins) {
+      const t = net(p.net);
+      if (t === null) continue;
+      const c = tp((p.x1 + p.x2) / 2, (p.y1 + p.y2) / 2);
+      labels.push({ text: t, layer: p.layer, x: c.x, y: c.y });
+    }
+    for (const d of child.devices) {
+      const nets = Object.fromEntries(Object.entries(d.nets).map(([k, v]) => [k, net(v) ?? ""]));
+      devices.push({ ...d, id: pre(d.id), bbox: tb(d.bbox), nets, ...(d.matchedWith ? { matchedWith: pre(d.matchedWith) } : {}) });
+    }
+    for (const t of child.terminals) terminals.push({ ...t, device: pre(t.device), net: net(t.net) ?? "", ...tp(t.x, t.y) });
+    for (const m of child.markers ?? []) markers.push({ ...m, ...tb(m) });
+    if (def.foundry)
+      opaque.push({
+        id: ref.id,
+        tag: ref.device ?? ref.id,
+        foundry: def.foundry,
+        ...composePlacement(ref, { x: 0, y: 0, rot: 0 }),
+        bbox: tb(def.bbox),
+        pins: def.pins.map((p) => ({ name: p.name, net: net(p.net) ?? p.net, layer: p.layer, box: tb(p) })),
+      });
+    for (const o of child.opaque ?? []) opaque.push({ ...o, id: pre(o.id), tag: pre(o.tag), mirror: undefined, ...composePlacement(ref, o), bbox: tb(o.bbox), pins: o.pins.map((p) => ({ ...p, net: net(p.net) ?? p.net, box: tb(p.box) })) });
+    for (const n of child.notes) notes.push(`${ref.id}: ${n}`);
+    boxes.push(tb(child.bbox));
+  }
+  const { refs: _r, library: _l, ...rest } = layout;
+  const flat: LayoutCell = { ...rest, shapes, labels, devices, terminals, ...(markers.length ? { markers } : {}), ...(opaque.length ? { opaque } : {}), notes, bbox: bboxOf(boxes) };
+  cache.set(layout, flat);
+  return flat;
+}
+
+/** Every cell a layout places, its own library's and theirs, once each by name (children before parents). */
+export function layoutLibrary(layout: LayoutCell): LayoutCell[] {
+  const out = new Map<string, LayoutCell>();
+  const visit = (l: LayoutCell, trail: string[]) => {
+    for (const def of Object.values(l.library ?? {})) {
+      if (trail.includes(def.name)) throw new Error(`Cell ${def.name} places itself (${[...trail, def.name].join(" > ")}). Delete that placement.`);
+      const seen = out.get(def.name);
+      if (seen && seen !== def && JSON.stringify(seen) !== JSON.stringify(def)) throw new Error(`Two different layouts are both called ${def.name}. Rename one of the cells, then place it again.`);
+      if (seen) continue;
+      visit(def, [...trail, def.name]);
+      out.set(def.name, def);
+    }
+  };
+  visit(layout, [layout.name]);
+  return [...out.values()];
+}

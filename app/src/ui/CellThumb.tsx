@@ -3,9 +3,10 @@
 
 import { useEffect, useRef } from "react";
 import type { Pdk } from "../../../core/pdk.ts";
-import { junctions } from "../model/connectivity.ts";
-import { drawPart, partBox, type Colors } from "../model/symbols.ts";
-import type { Cell, Project } from "../model/types.ts";
+import { junctions } from "../../../core/model/connectivity.ts";
+import { partBox } from "../../../core/model/symbols.ts";
+import { drawPart, type Colors } from "../model/symbols-draw.ts";
+import type { Cell, Project } from "../../../core/model/types.ts";
 import { useApp } from "../store.ts";
 
 function themeColors(): Colors & { wire: string } {

@@ -16,9 +16,9 @@ import {
 } from "../../../core/gmid.ts";
 import type { Pdk, PdkDevice } from "../../../core/pdk.ts";
 import { backend } from "../bridge.ts";
-import { updatePart } from "../model/edit.ts";
+import { updatePart } from "../../../core/model/edit.ts";
 import { actions, derived, useApp } from "../store.ts";
-import { eng } from "./format.ts";
+import { eng } from "../../../core/format.ts";
 import { Select } from "./Select.tsx";
 
 const REGION_LABEL = { weak: "weak inversion", moderate: "moderate inversion", strong: "strong inversion" } as const;

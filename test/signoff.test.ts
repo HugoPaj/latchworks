@@ -15,10 +15,10 @@ import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
 import type { Pdk } from "../core/pdk.ts";
 import { extractParasiticSubckt } from "../core/pex.ts";
 import { runSignoffJob } from "../core/physical-tools.ts";
-import { buildSignoffJob, parseKlayoutReport, parseNetgenReport, readSignoffRun, signoffChecks, signoffCoverageNote, unprovenDevices, type SignoffJob, type SignoffRun } from "../core/signoff.ts";
+import { buildSignoffJob, klayoutLvsSchematicNetlist, parseKlayoutLvsReport, parseKlayoutReport, parseNetgenReport, readSignoffRun, signoffChecks, signoffCoverageNote, unprovenDevices, type SignoffJob, type SignoffRun } from "../core/signoff.ts";
 import { inverterCell } from "../app/src/model/examples.ts";
-import { toCircuit } from "../app/src/model/circuit.ts";
-import type { Project } from "../app/src/model/types.ts";
+import { toCircuit } from "../core/model/circuit.ts";
+import type { Project } from "../core/model/types.ts";
 
 const PDKS = listPdkIds().map((id) => loadPdk(id));
 const fixture = (name: string) => readFileSync(new URL(`./fixtures/signoff/${name}`, import.meta.url), "utf8");
@@ -39,6 +39,13 @@ for (const pdk of PDKS) {
   test(`[${pdk.id}] the package's layout section is complete and consistent`, () => {
     const L = pdk.layout!;
     assert.ok(L, "every bundled PDK has a layout section");
+    // every device is either proven on the foundry's decks or says why not
+    for (const d of pdk.devices) {
+      const dl = L.devices?.[d.id];
+      if (dl?.signoff) assert.equal(dl.signoffNote, undefined, `${d.id} is signed off and still carries a note`);
+      else assert.ok((dl?.signoffNote ?? "").length > 40, `${d.id} is not signed off: give it a signoffNote that says which deck fails and why`);
+    }
+    for (const id of Object.keys(L.devices ?? {})) assert.ok(pdk.devices.some((d) => d.id === id), `layout.devices.${id} names a device of the package`);
     const names = new Set(LAYERS.map((l) => l.name as string));
     for (const k of Object.keys(L.layers)) assert.ok(names.has(k), `layer ${k}`);
     // the layers every transistor needs are mapped to a real mask layer, and no two share one
@@ -182,6 +189,66 @@ test("Netgen report: a match, and a size difference named in plain words", () =>
   assert.deepEqual(parseNetgenReport("Netgen 1.5\nReading netlist").done, false, "a report that stops early is not a result");
 });
 
+test("KLayout LVS database: a match, and a resized device named in plain words", () => {
+  const good = parseKlayoutLvsReport(fixture("klayout-lvs-match.lvsdb"));
+  assert.deepEqual([good.done, good.clean, good.findings.length], [true, true, 0]);
+  const bad = parseKlayoutLvsReport(fixture("klayout-lvs-width.lvsdb"));
+  assert.deepEqual([bad.done, bad.clean], [true, false]);
+  assert.equal(bad.findings.length, 1);
+  assert.match(bad.findings[0].message, /1 device is connected as in the schematic but of another size/);
+  assert.match(bad.findings[0].fix, /run LVS again/);
+  // a net error, unpaired devices, and a database without a comparison
+  const nets = `#%lvsdb-klayout\nZ(\n X(top TOP X\n  L(\n   M(E B('Net out is not matching any net from reference netlist'))\n  )\n  Z(\n   N(() 4 0)\n   D(() 2 0)\n   D(1 () 0)\n  )\n )\n)\n`;
+  const n = parseKlayoutLvsReport(nets);
+  assert.equal(n.clean, false);
+  assert.ok(n.findings.some((f) => /Net out of the layout matches no net/.test(f.message)));
+  assert.ok(n.findings.some((f) => /1 layout device and 1 schematic device have no partner/.test(f.message)));
+  assert.deepEqual(parseKlayoutLvsReport("#%lvsdb-klayout\nJ(\n)\n").done, false, "a database without a comparison is not a result");
+});
+
+test("KLayout LVS: transistors are written as the elements the deck reads, everything else is unchanged", () => {
+  const pdk = loadPdk("gf180mcu");
+  const { circuit, layout } = inverter(pdk);
+  const net = klayoutLvsSchematicNetlist(circuit, pdk, "inverter", layout.ports);
+  assert.match(net, /^MM\d+ \S+ \S+ \S+ \S+ pfet_03v3 /m);
+  assert.match(net, /^MM\d+ \S+ \S+ \S+ \S+ nfet_03v3 /m);
+  assert.ok(!/^X/m.test(net), "no subcircuit calls left for the transistors");
+  const job = buildSignoffJob("lvs-klayout", { pdk, layout, circuit });
+  assert.deepEqual(job.steps.map((s) => s.tool), ["klayout"]);
+  assert.ok(job.steps[0].args.includes("schematic=schematic.spice") && job.steps[0].args.includes("report=lvs.lvsdb"));
+  const run = (lvsdb: string): SignoffRun => ({ steps: [{ tool: "klayout", code: 0, stdout: "", stderr: "" }], outputs: { "lvs.lvsdb": lvsdb } });
+  assert.deepEqual([readSignoffRun(job, run(fixture("klayout-lvs-match.lvsdb"))).clean, readSignoffRun(job, run(fixture("klayout-lvs-width.lvsdb"))).clean], [true, false]);
+  assert.equal(readSignoffRun(job, run("")).status, "failed", "no database is not a result");
+  // the PDK without a KLayout LVS deck does not offer the check
+  assert.ok(!signoffChecks(loadPdk("sky130")).some((c) => c.check === "lvs-klayout"));
+  assert.ok(signoffChecks(pdk).some((c) => c.check === "lvs-klayout"), "GF180MCU has sign-off LVS");
+});
+
+test("KLayout LVS on IHP SG13G2: DRC and LVS both run with KLayout alone, every laid-out device kind is written as the deck's element", () => {
+  const pdk = loadPdk("ihp-sg13g2");
+  const klayoutOnly = signoffChecks(pdk).filter((c) => (c.kind === "drc" || c.kind === "lvs") && c.tools.every((t) => t === "klayout")).map((c) => c.check);
+  assert.deepEqual(klayoutOnly, ["drc-klayout", "lvs-klayout"]);
+  const { circuit, layout } = inverter(pdk);
+  const net = klayoutLvsSchematicNetlist(circuit, pdk, "inverter", layout.ports);
+  assert.match(net, /^MM\d+ \S+ \S+ \S+ \S+ sg13_lv_pmos /m);
+  assert.match(net, /^MM\d+ \S+ \S+ \S+ \S+ sg13_lv_nmos /m);
+  const passives: Circuit = {
+    format: "latchworks.circuit/0", name: "p", ground: "0", analyses: [],
+    instances: [
+      { id: "R1", device: "rsil", conn: { p: "a", n: "b", b: "0" }, params: { w: 0.5, l: 5, m: 1 } },
+      { id: "D1", device: "dantenna", conn: { a: "0", k: "b" }, params: { w: 0.78, l: 0.78, m: 1 } },
+    ],
+  } as Circuit;
+  const p = klayoutLvsSchematicNetlist(passives, pdk, "p", ["a", "b", "0"]);
+  assert.match(p, /^RR1 a b 0 rsil /m, "a poly resistor is an R line with its substrate pin");
+  assert.match(p, /^DD1 0 b dantenna /m, "a diode is a D line");
+  const job = buildSignoffJob("lvs-klayout", { pdk, layout, circuit });
+  const args = job.steps[0].args;
+  assert.ok(args.includes("{tech}/klayout/lvs/sg13g2.lvs"));
+  // taps are not schematic devices here (as for Magic and Netgen), and the deck's log stays in the run folder
+  assert.ok(args.includes("disable_tap_extraction=true") && args.includes("log=lvs.log"));
+});
+
 test("a deck that did not finish is never reported as clean", () => {
   const pdk = loadPdk("sky130");
   const { circuit, layout } = inverter(pdk);
@@ -257,7 +324,7 @@ for (const pdk of PDKS) {
 // ---------- no PDK is named in the engine ----------
 
 test("the layout engine and the sign-off core name no PDK, tool deck or layer of one", () => {
-  for (const f of ["core/layout.ts", "core/signoff.ts", "core/pex.ts", "core/physical-tools.ts", "app/src-tauri/src/signoff.rs"]) {
+  for (const f of ["core/layout.ts", "core/layout-pcell.ts", "core/layout-mos.ts", "core/layout-passives.ts", "core/layout-foundry-place.ts", "core/layout-via-stack.ts", "core/layout-generate.ts", "core/layout-supply-pins.ts", "core/layout-instance.ts", "core/layout-route.ts", "core/signoff.ts", "core/signoff-checks.ts", "core/signoff-job.ts", "core/signoff-read.ts", "core/pex.ts", "core/physical-tools.ts", "app/src-tauri/src/signoff.rs"]) {
     const text = readFileSync(new URL(`../${f}`, import.meta.url), "utf8");
     assert.ok(!/sky130|gf180|sg13g2|ihp-|licon|mcon\b|GatPoly|nsdm|psdm/i.test(text), `${f} is PDK-agnostic`);
   }

@@ -8,9 +8,9 @@ import { generateLayoutFromCell, lvsVerdictText, runLvs } from "../core/layout.t
 import type { Circuit, Instance } from "../core/netlist.ts";
 import { loadPdk } from "../core/pdk-node.ts";
 import type { Pdk } from "../core/pdk.ts";
-import { toCircuit } from "../app/src/model/circuit.ts";
-import { createTemplateCell } from "../app/src/model/templates.ts";
-import type { Project } from "../app/src/model/types.ts";
+import { toCircuit } from "../core/model/circuit.ts";
+import { createTemplateCell } from "../core/model/templates.ts";
+import type { Project } from "../core/model/types.ts";
 
 const pdk = loadPdk("sky130");
 const nmos = pdk.devices.find((d) => d.kind === "nmos")!;

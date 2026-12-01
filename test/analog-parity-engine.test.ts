@@ -17,7 +17,7 @@ import { inverterCell } from "../app/src/model/examples.ts";
 import { resultSets } from "../app/src/model/results.ts";
 import { planRuns, runPlan } from "../app/src/model/run.ts";
 import { measureAll, type Measurement } from "../app/src/model/specs.ts";
-import type { Cell, Project, SimSettings } from "../app/src/model/types.ts";
+import type { Cell, Project, SimSettings } from "../core/model/types.ts";
 
 const pdkId = listPdkIds()[0];
 const pdk = loadPdk(pdkId);

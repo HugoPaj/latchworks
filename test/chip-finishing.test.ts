@@ -1,0 +1,215 @@
+// Chip finishing without the tools: MIM capacitors drawn as the foundry's device, the built-in
+// layer density estimate, dummy fill (DRC- and LVS-neutral, written on the fill masks), and the
+// antenna and density sign-off jobs read from captured tool output (test/fixtures/signoff).
+
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, test } from "node:test";
+import { readGds } from "../core/gds.ts";
+import { densityReport, unionArea } from "../core/density.ts";
+import { addFill, removeFill } from "../core/fill.ts";
+import { exportGds, extractLayout, generateLayoutFromCell, runDrc, runLvs, type LayoutCell } from "../core/layout.ts";
+import type { Circuit } from "../core/netlist.ts";
+import { loadPdk } from "../core/pdk-node.ts";
+import type { Pdk } from "../core/pdk.ts";
+import { buildSignoffJob, readSignoffRun, signoffChecks, type SignoffRun } from "../core/signoff.ts";
+import { inverterCell } from "../app/src/model/examples.ts";
+import { toCircuit } from "../core/model/circuit.ts";
+import type { Project } from "../core/model/types.ts";
+import { runCli, writeProjectDir } from "../tools/cli.ts";
+import { createMcpServer, handleJsonRpc } from "../tools/mcp-server.ts";
+
+const temps: string[] = [];
+after(() => temps.forEach((d) => rmSync(d, { recursive: true, force: true })));
+
+const fixture = (name: string) => readFileSync(new URL(`./fixtures/signoff/${name}`, import.meta.url), "utf8");
+
+function inverter(pdk: Pdk): { circuit: Circuit; layout: LayoutCell } {
+  const cell = inverterCell(pdk);
+  const project: Project = { format: "latchworks.project/0", name: "t", pdk: { id: pdk.id, version: pdk.version }, corner: pdk.simulator.ngspice.defaultCorner, cells: [cell] };
+  const circuit = toCircuit(cell, { pdk, project }).circuit;
+  return { circuit, layout: generateLayoutFromCell(circuit, { pdk }) };
+}
+
+const die = (l: LayoutCell, side = 120_000) => {
+  const cx = Math.round((l.bbox.x1 + l.bbox.x2) / 2000) * 1000, cy = Math.round((l.bbox.y1 + l.bbox.y2) / 2000) * 1000;
+  return { x1: cx - side / 2, y1: cy - side / 2, x2: cx + side / 2, y2: cy + side / 2 };
+};
+
+const MIMS: [string, string, string, string][] = [
+  ["sky130", "cap_mim_m3_1", "MET4", "MET5"],
+  ["gf180mcu", "cap_mim_2f0_m4m5_noshield", "MET4", "MET5"],
+  ["ihp-sg13g2", "cap_cmim", "MET5", "TOPMETAL1"],
+];
+
+for (const [id, dev, bottom, top] of MIMS) {
+  test(`[${id}] ${dev}: plates on the foundry's layers, cuts on the top plate, built-in DRC and LVS clean, signed off`, () => {
+    const pdk = loadPdk(id);
+    assert.equal(pdk.layout?.devices?.[dev]?.signoff, true);
+    const circuit = { format: "latchworks.circuit/0", name: "c", ground: "0", analyses: [], instances: [{ id: "C1", device: dev, conn: { [pdk.devices.find((d) => d.id === dev)!.pins[0].name]: "a", [pdk.devices.find((d) => d.id === dev)!.pins[1].name]: "b" }, params: { w: 6, l: 8, m: 2 } }] } as unknown as Circuit;
+    const layout = generateLayoutFromCell(circuit, { pdk });
+    assert.deepEqual(runDrc(layout), []);
+    const lvs = runLvs(circuit, layout, { pdk });
+    assert.equal(lvs.clean, true, lvs.summary);
+    const plates = layout.shapes.filter((s) => s.layer === "MIM");
+    assert.equal(plates.length, 2, "m=2 draws two capacitors");
+    assert.ok(layout.shapes.some((s) => s.layer === bottom && s.role === "plate"));
+    assert.ok(layout.shapes.some((s) => s.layer === top && s.role === "plate"));
+    // the plate is exported on the foundry's top-plate mask
+    const mim = pdk.layout!.layers.MIM.gds;
+    const gds = readGds(exportGds(layout, { pdk }));
+    assert.ok(gds.cells.some((c) => (c.boxes ?? []).some((b) => b.layer === mim[0] && b.datatype === mim[1])));
+    // the two plates stay two nets in the extraction (the cuts on the plate do not reach the bottom plate),
+    // and the two parallel capacitors combine into one device of m = 2 at the drawn size
+    const caps = extractLayout(layout, pdk).devices.filter((d) => d.kind === "capacitor");
+    assert.equal(caps.length, 1);
+    assert.equal(caps[0].m, 2);
+    assert.deepEqual([caps[0].w, caps[0].l], [6, 8]);
+    assert.deepEqual([caps[0].terms.plus, caps[0].terms.minus], ["a", "b"]);
+  });
+}
+
+test("density: union area, the cell as the window when it is smaller, and a fix in every finding", () => {
+  assert.equal(unionArea([{ x1: 0, y1: 0, x2: 10, y2: 10 }, { x1: 5, y1: 5, x2: 15, y2: 15 }], { x1: 0, y1: 0, x2: 100, y2: 100 }), 175);
+  assert.equal(unionArea([{ x1: -5, y1: -5, x2: 5, y2: 5 }], { x1: 0, y1: 0, x2: 10, y2: 10 }), 25);
+  const pdk = loadPdk("ihp-sg13g2");
+  const { layout } = inverter(pdk);
+  const r = densityReport(layout, pdk);
+  assert.ok(r.layers.length >= 7);
+  assert.ok(r.layers.every((l) => l.windows === 1 && l.global >= 0 && l.global <= 1));
+  const sparse = r.findings.find((f) => f.layer === "TOPMETAL1");
+  assert.ok(sparse && sparse.bound === "min" && sparse.limit === 0.25);
+  assert.match(sparse.message, /Top Metal 1 \(TopMetal1\) covers 0\.0% of the cell; the foundry needs at least 25\.0% \(TM1\.c\)/);
+  assert.ok(r.findings.every((f) => /Fill|fill/.test(f.fix) && /check the density again/.test(f.fix)));
+  // a package without limits says how to add them
+  assert.match(densityReport(layout, loadPdk("sky130")).summary, /gives no density limits; add a "density" section/);
+});
+
+test("density: windows step across a die larger than the window, each one checked", () => {
+  const pdk = loadPdk("ihp-sg13g2");
+  const { layout } = inverter(pdk);
+  const big = { ...pdk, layout: { ...pdk.layout!, density: { MET1: { min: 0.35, window: 50_000, step: 25_000, rule: "M1.j" } } } } as Pdk;
+  const r = densityReport(layout, big, { area: die(layout) });
+  assert.equal(r.layers[0].windows, 16, "120 µm in 50 µm windows stepped by 25 µm: 4 × 4");
+  assert.ok(r.findings.length === 16 && r.findings.every((f) => /window at/.test(f.message)));
+});
+
+for (const id of ["ihp-sg13g2", "gf180mcu"]) {
+  test(`[${id}] fill: every layer into its limits, nothing drawn moves, DRC and LVS unchanged, fill on the foundry's fill masks`, () => {
+    const pdk = loadPdk(id);
+    const { circuit, layout } = inverter(pdk);
+    const r = addFill(layout, pdk, { area: die(layout) });
+    assert.ok(r.before.findings.length > 0);
+    assert.deepEqual(r.after.findings.map((f) => f.message), []);
+    assert.deepEqual(r.notes, []);
+    assert.match(r.summary, /every layer within its density limits/);
+    const drawn = (l: LayoutCell) => l.shapes.filter((s) => s.role !== "fill" && s.layer !== "BOUNDARY").map((s) => s.id).sort();
+    assert.deepEqual(drawn(r.layout), drawn(layout), "fill adds, it never moves or removes a drawn shape");
+    assert.deepEqual(runDrc(r.layout), []);
+    assert.equal(runLvs(circuit, r.layout, { pdk }).clean, true);
+    // extraction leaves the fill out: the same nets as before
+    assert.deepEqual(extractLayout(r.layout, pdk).nets.map((n) => n.name).sort(), extractLayout(layout, pdk).nets.map((n) => n.name).sort());
+    const gds = readGds(exportGds(r.layout, { pdk }));
+    for (const [layer, rule] of Object.entries(pdk.layout!.density!)) {
+      if (!r.added[layer as keyof typeof r.added]) continue;
+      const [g, d] = rule.fill!.gds;
+      assert.ok(gds.cells[0].boxes!.some((b) => b.layer === g && b.datatype === d), `${layer} fill on ${g}/${d}`);
+    }
+    // filling again replaces the fill; removing it gives the drawn layout back
+    assert.equal(addFill(r.layout, pdk).layout.shapes.filter((s) => s.role === "fill").length, r.layout.shapes.filter((s) => s.role === "fill").length);
+    assert.equal(removeFill(r.layout).shapes.filter((s) => s.role === "fill").length, 0);
+  });
+}
+
+test("fill: a package without fill says what to add; a die too crowded to fill says what to do", () => {
+  const sky = loadPdk("sky130");
+  const { layout } = inverter(sky);
+  assert.match(addFill(layout, sky).summary, /describes no dummy fill; add "fill"/);
+  const ihp = loadPdk("ihp-sg13g2");
+  const inv = inverter(ihp).layout;
+  const r = addFill(inv, ihp, { layers: ["TOPMETAL1"] });
+  assert.ok(r.notes.some((n) => /Top Metal 1: fill reaches .* short of 25% .*Make the chip area larger/.test(n)), r.notes.join("\n"));
+});
+
+test("antenna and density sign-off: offered per package, jobs on the foundry's own decks, results read from captured output", () => {
+  const kinds = (id: string) => signoffChecks(loadPdk(id)).filter((c) => c.kind === "antenna" || c.kind === "density").map((c) => c.check);
+  assert.deepEqual(kinds("sky130"), ["antenna-magic"]);
+  assert.deepEqual(kinds("gf180mcu"), ["antenna-klayout", "density-klayout"]);
+  assert.deepEqual(kinds("ihp-sg13g2"), ["antenna-klayout", "density-klayout"]);
+  const ihp = loadPdk("ihp-sg13g2");
+  const { circuit, layout } = inverter(ihp);
+  const density = buildSignoffJob("density-klayout", { pdk: ihp, layout });
+  assert.ok(density.steps[0].args.includes("{tech}/klayout/drc/rule_decks/density.drc"));
+  const gf = loadPdk("gf180mcu");
+  const gfDensity = buildSignoffJob("density-klayout", { pdk: gf, layout: inverter(gf).layout });
+  assert.ok(gfDensity.steps[0].args.includes("decks=density"));
+  const ran = (outputs: Record<string, string>, tool: "klayout" | "magic" = "klayout"): SignoffRun => ({ steps: [{ tool, code: 0, stdout: "", stderr: "" }], outputs });
+  const d = readSignoffRun(density, ran({ "drc.lyrdb": fixture("klayout-density.lyrdb") }));
+  assert.equal(d.status, "ran");
+  assert.equal(d.clean, false);
+  assert.ok(d.findings.some((f) => f.rule === "TM1.c" && /Min\. global TopMetal1 density/.test(f.message)));
+  assert.ok(d.findings.every((f) => /too sparse|too dense/.test(f.fix) && /run the check again/.test(f.fix)));
+  const antenna = buildSignoffJob("antenna-klayout", { pdk: ihp, layout, circuit });
+  const a = readSignoffRun(antenna, ran({ "drc.lyrdb": fixture("klayout-antenna.lyrdb") }));
+  assert.equal(a.clean, false);
+  assert.ok(a.findings.some((f) => /^Ant\./.test(f.rule)));
+  assert.ok(a.findings.every((f) => /antenna diode/.test(f.fix)));
+  assert.equal(readSignoffRun(antenna, ran({ "drc.lyrdb": fixture("klayout-clean.lyrdb") })).clean, true);
+  const sky = loadPdk("sky130");
+  const magic = buildSignoffJob("antenna-magic", { pdk: sky, layout: inverter(sky).layout });
+  assert.ok(magic.files.some((f) => f.name === "antenna.tcl" && /antennacheck/.test(f.text ?? "")));
+  const m = readSignoffRun(magic, ran({ "antenna.txt": fixture("magic-antenna.txt") }, "magic"));
+  assert.equal(m.clean, false);
+  assert.ok(m.findings.length > 0 && m.findings.every((f) => f.bbox && /antenna ratio/.test(f.message)));
+  assert.ok(m.findings.some((f) => f.bbox!.x2 - f.bbox!.x1 > 300_000), "the long wire is marked");
+  assert.equal(readSignoffRun(magic, ran({ "antenna.txt": "done\n" }, "magic")).clean, true);
+  assert.equal(readSignoffRun(magic, ran({ "antenna.txt": "" }, "magic")).status, "failed", "a run that did not finish is never clean");
+});
+
+test("CLI: density reports each layer against its limits, --fill brings a die into them and writes the filled GDS", async () => {
+  const pdk = loadPdk("ihp-sg13g2");
+  const dir = mkdtempSync(join(tmpdir(), "latchworks-density-"));
+  temps.push(dir);
+  const cell = inverterCell(pdk);
+  writeProjectDir(dir, { format: "latchworks.project/0", name: "t", pdk: { id: pdk.id, version: pdk.version }, corner: pdk.simulator.ngspice.defaultCorner, cells: [cell] });
+  const bare = await runCli(["density", dir, "--die", "120", "--json"]);
+  assert.equal(bare.code, 1, bare.stderr);
+  const b = JSON.parse(bare.stdout);
+  assert.equal(b.ok, false);
+  assert.ok(b.cells[0].findings.length > 0 && b.cells[0].findings.every((f: { fix: string }) => f.fix.length > 0));
+  const out = join(dir, "out");
+  const filled = await runCli(["density", dir, "--die", "120", "--fill", "--out", out]);
+  assert.equal(filled.code, 0, filled.stdout + filled.stderr);
+  assert.match(filled.stdout, /every layer within its density limits/);
+  assert.ok(existsSync(join(out, `${cell.name}-filled.gds`)));
+  const bad = await runCli(["density", dir, "--die", "wide"]);
+  assert.equal(bad.code, 2);
+  assert.match(bad.stderr, /--die takes the die's side in µm/);
+  const noCheck = await runCli(["signoff", dir, "--check", "antenna-magic"]);
+  assert.equal(noCheck.code, 2);
+  assert.match(noCheck.stderr, /antenna-klayout, density-klayout/);
+});
+
+test("MCP: check_density and add_fill work on the session layout and keep DRC and LVS clean", async () => {
+  const pdk = loadPdk("ihp-sg13g2");
+  const cell = inverterCell(pdk);
+  const server = await createMcpServer({ project: { format: "latchworks.project/0", name: "t", pdk: { id: pdk.id, version: pdk.version }, corner: pdk.simulator.ngspice.defaultCorner, cells: [cell] }, log: () => {} });
+  let id = 1;
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const r = (await handleJsonRpc(server, { jsonrpc: "2.0", id: id++, method: "tools/call", params: { name, arguments: args } })) as { result?: { structuredContent?: any; isError?: boolean } };
+    assert.ok(r.result && !r.result.isError, JSON.stringify(r));
+    return r.result.structuredContent;
+  };
+  const before = await call("check_density", { dieUm: 120 });
+  assert.ok(before.findings.length > 0 && before.findings.every((f: { fix: string }) => /check the density again/.test(f.fix)));
+  const filled = await call("add_fill", { dieUm: 120 });
+  assert.match(filled.summary, /every layer within its density limits/);
+  assert.equal(filled.drc.violations, 0);
+  assert.equal(filled.lvs.clean, true);
+  const after = await call("check_density", {});
+  assert.deepEqual(after.findings, [], "the session layout keeps the fill and the die");
+  const removed = await call("add_fill", { remove: true });
+  assert.ok(removed.removed > 0 && removed.findings.length > 0);
+});

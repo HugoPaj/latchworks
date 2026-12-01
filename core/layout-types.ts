@@ -1,0 +1,514 @@
+// Core layout data model, layer definitions, design rules, and rule derivation.
+// Pure: PDK-agnostic, shared by geometry, extraction, DRC, LVS, GDS, and UI.
+
+import type { GdsCell } from "./gds.ts";
+import type { DeviceInstance } from "./netlist.ts";
+import type { DeviceKind, Pdk, PdkDevice, PinRole } from "./pdk.ts";
+
+// ---------- layers ----------
+
+export type LayerName =
+  | "NWELL"
+  | "DIFF"
+  | "POLY"
+  | "NIMP"
+  | "PIMP"
+  | "CONT"
+  | "MET1"
+  | "VIA1"
+  | "MET2"
+  | "VIA2"
+  | "MET3"
+  | "VIA3"
+  | "MET4"
+  | "VIA4"
+  | "MET5"
+  | "TOPVIA1"
+  | "TOPMETAL1"
+  | "TOPVIA2"
+  | "TOPMETAL2"
+  | "MIM"
+  | "RES"
+  | "GUARD"
+  | "DIODE"
+  | "BJT"
+  | "BOUNDARY";
+
+export type LayerKind = "well" | "diff" | "poly" | "implant" | "cut" | "metal" | "marker";
+
+export interface LayerDef {
+  name: LayerName;
+  label: string;
+  kind: LayerKind;
+  /** GDS layer / datatype of drawn shapes. */
+  gds: { layer: number; datatype: number };
+  /** Datatype of pin shapes and texttype of labels on this layer. */
+  pinDatatype: number;
+  textType: number;
+  /** Display colour (CSS). */
+  color: string;
+  /** Typical parasitics: sheet resistance (ohm/sq), area cap (aF/um^2), fringe cap (aF/um), coupling cap (aF/um at min spacing). */
+  sheetRes?: number;
+  areaCap?: number;
+  fringeCap?: number;
+  couplingCap?: number;
+  /** Cut layers: resistance per cut (ohm). */
+  cutRes?: number;
+}
+
+/**
+ * The layout layers. The GDS numbers here are placeholders for a PDK package without a
+ * `layout` section; with one, `maskLayer` gives the real mask layer of every shape.
+ */
+export const LAYERS: LayerDef[] = [
+  { name: "NWELL", label: "N-well", kind: "well", gds: { layer: 1, datatype: 0 }, pinDatatype: 2, textType: 5, color: "#8fb3d9" },
+  { name: "DIFF", label: "Diffusion", kind: "diff", gds: { layer: 2, datatype: 0 }, pinDatatype: 2, textType: 5, color: "#3fae5a", sheetRes: 8, areaCap: 1000 },
+  { name: "POLY", label: "Poly", kind: "poly", gds: { layer: 3, datatype: 0 }, pinDatatype: 2, textType: 5, color: "#d6453d", sheetRes: 8, areaCap: 100, fringeCap: 40, couplingCap: 60 },
+  { name: "NIMP", label: "N+ implant", kind: "implant", gds: { layer: 4, datatype: 0 }, pinDatatype: 2, textType: 5, color: "#b9d47a" },
+  { name: "PIMP", label: "P+ implant", kind: "implant", gds: { layer: 5, datatype: 0 }, pinDatatype: 2, textType: 5, color: "#e2b26b" },
+  { name: "CONT", label: "Contact", kind: "cut", gds: { layer: 6, datatype: 0 }, pinDatatype: 2, textType: 5, color: "#1c1c1c", cutRes: 15 },
+  { name: "MET1", label: "Metal 1", kind: "metal", gds: { layer: 7, datatype: 0 }, pinDatatype: 2, textType: 5, color: "#4f7bd5", sheetRes: 0.125, areaCap: 30, fringeCap: 40, couplingCap: 80 },
+  { name: "VIA1", label: "Via 1", kind: "cut", gds: { layer: 8, datatype: 0 }, pinDatatype: 2, textType: 5, color: "#6b2fa0", cutRes: 5 },
+  { name: "MET2", label: "Metal 2", kind: "metal", gds: { layer: 9, datatype: 0 }, pinDatatype: 2, textType: 5, color: "#c34fd5", sheetRes: 0.125, areaCap: 17, fringeCap: 35, couplingCap: 80 },
+  { name: "VIA2", label: "Via 2", kind: "cut", gds: { layer: 10, datatype: 0 }, pinDatatype: 2, textType: 5, color: "#2f6ba0", cutRes: 4 },
+  { name: "MET3", label: "Metal 3", kind: "metal", gds: { layer: 11, datatype: 0 }, pinDatatype: 2, textType: 5, color: "#25a5a8", sheetRes: 0.05, areaCap: 12, fringeCap: 30, couplingCap: 80 },
+  { name: "VIA3", label: "Via 3", kind: "cut", gds: { layer: 17, datatype: 0 }, pinDatatype: 2, textType: 5, color: "#3d85c6", cutRes: 4 },
+  { name: "MET4", label: "Metal 4", kind: "metal", gds: { layer: 18, datatype: 0 }, pinDatatype: 2, textType: 5, color: "#5e9e4f", sheetRes: 0.05, areaCap: 10, fringeCap: 28, couplingCap: 75 },
+  { name: "VIA4", label: "Via 4", kind: "cut", gds: { layer: 19, datatype: 0 }, pinDatatype: 2, textType: 5, color: "#76a5af", cutRes: 3 },
+  { name: "MET5", label: "Metal 5", kind: "metal", gds: { layer: 20, datatype: 0 }, pinDatatype: 2, textType: 5, color: "#d99438", sheetRes: 0.04, areaCap: 9, fringeCap: 25, couplingCap: 70 },
+  { name: "TOPVIA1", label: "Top Via 1", kind: "cut", gds: { layer: 21, datatype: 0 }, pinDatatype: 2, textType: 5, color: "#8e7cc3", cutRes: 2 },
+  { name: "TOPMETAL1", label: "Top Metal 1", kind: "metal", gds: { layer: 22, datatype: 0 }, pinDatatype: 2, textType: 5, color: "#e06666", sheetRes: 0.025, areaCap: 8, fringeCap: 24, couplingCap: 65 },
+  { name: "TOPVIA2", label: "Top Via 2", kind: "cut", gds: { layer: 23, datatype: 0 }, pinDatatype: 2, textType: 5, color: "#674ea7", cutRes: 1.5 },
+  { name: "TOPMETAL2", label: "Top Metal 2", kind: "metal", gds: { layer: 24, datatype: 0 }, pinDatatype: 2, textType: 5, color: "#f6b26b", sheetRes: 0.015, areaCap: 7, fringeCap: 22, couplingCap: 60 },
+  { name: "MIM", label: "MIM cap", kind: "marker", gds: { layer: 12, datatype: 0 }, pinDatatype: 2, textType: 5, color: "#e07fb0" },
+  { name: "RES", label: "Resistor marker", kind: "marker", gds: { layer: 13, datatype: 0 }, pinDatatype: 2, textType: 5, color: "#f0d24a" },
+  { name: "GUARD", label: "Guard ring marker", kind: "marker", gds: { layer: 14, datatype: 0 }, pinDatatype: 2, textType: 5, color: "#9aa0a6" },
+  { name: "DIODE", label: "Diode marker", kind: "marker", gds: { layer: 15, datatype: 0 }, pinDatatype: 2, textType: 5, color: "#ff8f40" },
+  { name: "BJT", label: "Bipolar marker", kind: "marker", gds: { layer: 16, datatype: 0 }, pinDatatype: 2, textType: 5, color: "#a07850" },
+  { name: "BOUNDARY", label: "Cell boundary", kind: "marker", gds: { layer: 235, datatype: 0 }, pinDatatype: 2, textType: 5, color: "#777777" },
+];
+
+export const LAYER: Record<LayerName, LayerDef> = Object.fromEntries(LAYERS.map((l) => [l.name, l])) as Record<LayerName, LayerDef>;
+
+export const CONDUCTORS: LayerName[] = [
+  "NWELL",
+  "DIFF",
+  "POLY",
+  "MET1",
+  "MET2",
+  "MET3",
+  "MET4",
+  "MET5",
+  "TOPMETAL1",
+  "TOPMETAL2",
+];
+
+export const METAL_STACK: LayerName[] = [
+  "MET1",
+  "MET2",
+  "MET3",
+  "MET4",
+  "MET5",
+  "TOPMETAL1",
+  "TOPMETAL2",
+];
+
+export const ROUTING: LayerName[] = ["POLY", ...METAL_STACK];
+
+export const ROUTING_LAYERS = ROUTING;
+
+export const CUT_LINKS: [LayerName, LayerName[]][] = [
+  ["CONT", ["MET1", "DIFF", "POLY"]],
+  ["VIA1", ["MET1", "MET2"]],
+  ["VIA2", ["MET2", "MET3"]],
+  ["VIA3", ["MET3", "MET4"]],
+  ["VIA4", ["MET4", "MET5"]],
+  ["TOPVIA1", ["MET5", "TOPMETAL1"]],
+  ["TOPVIA2", ["TOPMETAL1", "TOPMETAL2"]],
+];
+
+export const isLayer = (name: string): name is LayerName => name in LAYER;
+
+// ---------- data model ----------
+
+/** Coordinates are integer nanometres (1 database unit = 1 nm). */
+export interface Box {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+export interface LayoutRect extends Box {
+  id: string;
+  layer: LayerName;
+  /** The net the generator meant this shape to carry (used for display, DRC and flightlines). */
+  net?: string;
+  /** The schematic device this shape belongs to. */
+  device?: string;
+  /**
+   * "keepout": the region of a fixed foundry cell (`LayoutCell.foundry`) on this layer that other
+   * shapes stay out of; not a conductor, never exported. "pin": where a foundry cell's terminal
+   * can be reached (a piece of the foundry's own metal); a conductor for extraction, never exported.
+   */
+  role?: "channel" | "sd" | "gate" | "bar" | "contact" | "strap" | "rail" | "bus" | "riser" | "tap" | "implant" | "well" | "guard" | "dummy" | "body" | "head" | "plate" | "route" | "via" | "marker" | "user" | "cell" | "fill" | "keepout" | "pin";
+}
+
+/** Shapes that stand in for a fixed foundry cell's geometry (its keep-out and pins): not drawn by us, never exported. */
+export const isOpaqueShape = (s: Pick<LayoutRect, "role">) => s.role === "keepout" || s.role === "pin";
+
+/**
+ * A fixed ("opaque") foundry cell: its geometry is the foundry's own GDS structure, written
+ * out unchanged; this library cell holds only its outline, keep-out and pins (from the PDK
+ * package's `layout.cells`). The built-in checks treat it as a black box.
+ */
+export interface LayoutFoundry {
+  /** Key of the package's `layout.cells`. */
+  cell: string;
+  /** The GDS file below the PDK's installed `tech` folder, and the structure in it. */
+  file: string;
+  structure: string;
+  /** The PDK device it is (LVS sees one device of this model), when it is a device. */
+  device?: string;
+  kind?: DeviceKind;
+  /** Pin name -> terminal role, for the device. */
+  roles?: Record<string, PinRole>;
+  /** Pins that are the substrate itself (a vertical PNP's collector): extraction joins them to it. */
+  substratePins?: string[];
+  /** What it is, for the panels ("SKY130 NPN 1 x 1 um, foundry cell"). */
+  label?: string;
+  /** Why the cell may only be placed upright, upside down or mirrored, never turned a quarter (`layout.cells.<id>.upright`). */
+  upright?: string;
+  /**
+   * A cell drawn from the package's rules rather than read from a foundry file (a bond pad, a
+   * seal ring): its geometry, on the foundry's mask layers. `file` is then empty.
+   */
+  drawn?: GdsCell;
+}
+
+/** One pad of a pad ring, as placed (`core/pad-ring.ts`). */
+export interface ChipPad {
+  /** Placement id of the pad cell ("PAD_S1"). */
+  id: string;
+  /** The package's pad kind ("analog", "vdd", ...). */
+  kind: string;
+  side: "S" | "E" | "N" | "W";
+  /** The pad cell's pins and the chip's nets on them (rails, the core nets, the bond pad's net). */
+  nets: Record<string, string>;
+  /** The chip's terminal: the net on the bond pad. */
+  bond: string;
+}
+
+/**
+ * Set on a chip made by `generatePadRing`: the die, the core it was made around, the pads and
+ * whether a seal ring was drawn. Density, fill, tapeout and LVS read it.
+ */
+export interface ChipRing {
+  die: Box;
+  /** Placement id of the core. */
+  core: string;
+  /** The pad library (`layout.padRing.library`), when the chip has a pad ring. */
+  library?: string;
+  pads: ChipPad[];
+  sealRing: boolean;
+  /** The core's supply and ground nets the ring's core rails carry. */
+  supply?: string;
+  ground?: string;
+  /** The net each of the ring's rails carries (rail name, as in `layout.padRing.rails` -> net). */
+  rails?: Record<string, string>;
+}
+
+/** A foundry cell as placed in a flattened layout (`flattenLayout` lists them in `LayoutCell.opaque`). */
+export interface OpaqueInstance {
+  /** Placement path: `Q1`, or `X1/Q1` inside a placed block. */
+  id: string;
+  /** The schematic device it realises (`LayoutRef.device`, path-prefixed like `id`). */
+  tag: string;
+  foundry: LayoutFoundry;
+  /** The composed placement (as a LayoutRef: mirror, then rotate, then move). */
+  x: number;
+  y: number;
+  rot: RefRotation;
+  mirror?: boolean;
+  bbox: Box;
+  pins: { name: string; net: string; layer: LayerName; box: Box }[];
+}
+
+export interface LayoutLabel {
+  text: string;
+  layer: LayerName;
+  x: number;
+  y: number;
+}
+
+export interface LayoutPin extends Box {
+  name: string;
+  net: string;
+  layer: LayerName;
+}
+
+/** Where a device terminal can be reached (the top of its riser). */
+export interface LayoutTerminal {
+  device: string;
+  pin: string;
+  net: string;
+  x: number;
+  y: number;
+  layer: LayerName;
+}
+
+/** A foundry device-flavor / marker layer box (such as thick-oxide or LVT/HVT) recovered from GDS/OASIS or layout. */
+export interface LayoutMarker extends Box {
+  name: string;
+  gds?: [number, number];
+}
+
+export interface LayoutDevice {
+  id: string;
+  kind: DeviceKind;
+  /** PDK device id. */
+  device: string;
+  /** Total width and length in micrometres (resistor/cap/diode: body size). */
+  w: number;
+  l: number;
+  fingers: number;
+  m: number;
+  /** Device pin name -> net. */
+  nets: Record<string, string>;
+  bbox: Box;
+  /** Common-centroid / interdigitated partner. */
+  matchedWith?: string;
+  dummies?: boolean;
+  guardRing?: boolean;
+  /**
+   * Drawn as a placeholder although the package signs this device off: the instance's
+   * parameters are not the ones its foundry cell was drawn with (`layout.cells.<id>.params`),
+   * or one is a value the package withholds (`params.<name>.withheld`).
+   */
+  placeholder?: boolean;
+}
+
+export interface LayoutCell {
+  name: string;
+  pdk: string;
+  /** Scalable rule unit in nm. */
+  lambda: number;
+  shapes: LayoutRect[];
+  labels: LayoutLabel[];
+  pins: LayoutPin[];
+  devices: LayoutDevice[];
+  terminals: LayoutTerminal[];
+  ports: string[];
+  bbox: Box;
+  rules: DrcRules;
+  /** Things the generator could not lay out (ideal sources, behavioural models). */
+  notes: string[];
+  /** Device flavor marker regions (thick-oxide, LVT, HVT, dual-gate) when imported or annotated. */
+  markers?: LayoutMarker[];
+  /** Placed sub-cells (layout hierarchy); their definitions are in `library`. */
+  refs?: LayoutRef[];
+  /** Sub-cell definitions by name, for `refs`. Each is a whole layout cell (and may place others). */
+  library?: Record<string, LayoutCell>;
+  /** Set on a fixed foundry cell: its real geometry is the foundry's GDS structure (read-only). */
+  foundry?: LayoutFoundry;
+  /** Filled in by `flattenLayout`: every foundry cell placed anywhere below, with its placement. */
+  opaque?: OpaqueInstance[];
+  /** The whole chip around a core: its die, pad ring and seal ring (`core/pad-ring.ts`). */
+  chip?: ChipRing;
+}
+
+/** Rotation of a placed sub-cell, degrees counter-clockwise (as GDS writes it). */
+export type RefRotation = 0 | 90 | 180 | 270;
+
+/**
+ * A placed sub-cell. Its geometry is the library cell's, mirrored about the x axis when `mirror`
+ * is set, then rotated by `rot`, then moved to (x, y): the order GDS uses for an SREF.
+ */
+export interface LayoutRef {
+  /** Instance name; the schematic block instance it stands for (e.g. "X1") when generated from one. */
+  id: string;
+  /** Name of the cell in `library`. */
+  cell: string;
+  x: number;
+  y: number;
+  rot: RefRotation;
+  mirror?: boolean;
+  /**
+   * The sub-cell's nets as the parent calls them (its ports, supplies and ground). A port left
+   * out takes its name from what the parent connects to it; any other net of the sub-cell is
+   * private and is called `<id>/<net>`.
+   */
+  nets?: Record<string, string>;
+  /** The app's id of the project cell this sub-cell was made from (for descending into it). */
+  source?: string;
+  /** A placed foundry cell: the schematic device instance it realises (e.g. "Q1"); LVS names the device after it. */
+  device?: string;
+}
+
+// ---------- design rules ----------
+
+export interface EnclosureRule {
+  inner: LayerName;
+  /** The inner shape must be enclosed by the union of these layers by `value`. */
+  outer: LayerName[];
+  value: number;
+  /** Needed on two opposite sides (a cut's larger "end" enclosure), when the PDK asks for one. */
+  ends?: number;
+  /** Only check inner shapes of this kind ("pmos": diffusion of a PMOS gate; "tap": well and substrate ties). */
+  only?: "pmos" | "tap";
+  /** Only check inner shapes that overlap this layer (a contact on poly, a contact on diffusion). */
+  where?: LayerName;
+  note: string;
+}
+
+export interface DrcRules {
+  /** Routing unit in nm: generated cells put wires, pads and gaps on multiples of it. */
+  lambda: number;
+  minWidth: Partial<Record<LayerName, number>>;
+  minSpacing: Partial<Record<LayerName, number>>;
+  minEnclosure: EnclosureRule[];
+  /** nm^2 */
+  minArea: Partial<Record<LayerName, number>>;
+  /** Cut layers whose cuts must be exactly this size (nm). */
+  cutSize?: Partial<Record<LayerName, number>>;
+  /** Manufacturing grid in nm (5 when absent). */
+  grid?: number;
+  /** "pdk": the PDK package's own rules; "scalable": lambda rules for a package without them. */
+  source?: "pdk" | "scalable";
+  /** PDK device id -> N-well enclosure of its diffusion, for devices that need more than the rule (nm). */
+  deviceWell?: Record<string, number>;
+  /** PDK device id -> spacing from its N-well to any other N-well, for devices that need more than the rule (nm). */
+  deviceWellSpacing?: Record<string, number>;
+  /** Latch-up: the farthest transistor diffusion may be from a tie (see PdkTapDistanceRule). */
+  tapDistance?: TapDistanceRule[];
+}
+
+export interface TapDistanceRule {
+  tie: "well" | "substrate";
+  /** nm, measured from the tie's contacts as a square reach. */
+  value: number;
+  /** Only these PDK device ids; a rule without it covers the others. */
+  devices?: string[];
+  note: string;
+}
+
+/** The tap-distance rule for a device (its own, else the general one); undefined when the PDK has none. */
+export function tapDistanceFor(rules: DrcRules, tie: TapDistanceRule["tie"], device?: string): TapDistanceRule | undefined {
+  const list = (rules.tapDistance ?? []).filter((r) => r.tie === tie);
+  return (device ? list.find((r) => r.devices?.includes(device)) : undefined) ?? list.find((r) => !r.devices);
+}
+
+/** Smallest drawn gate length of the PDK's MOS devices, in nm. */
+function minGateLength(pdk: Pdk): number {
+  let best = Infinity;
+  for (const d of pdk.devices) {
+    if (d.kind !== "nmos" && d.kind !== "pmos") continue;
+    const p = d.params.l;
+    if (!p) continue;
+    best = Math.min(best, (p.min ?? p.default) * 1000);
+  }
+  return Number.isFinite(best) ? best : 180;
+}
+
+/**
+ * The design rules a layout is drawn and checked with: the PDK package's own (`layout.rules`)
+ * or, for a package without them, scalable rules from the smallest gate length (lambda = Lmin / 2).
+ */
+export function deriveRules(pdk: Pdk): DrcRules {
+  const pl = pdk.layout;
+  if (pl) {
+    const pick = (o: Record<string, number> | undefined) => Object.fromEntries(Object.entries(o ?? {}).filter(([k]) => isLayer(k))) as Partial<Record<LayerName, number>>;
+    const cutSize = pick(pl.rules.cut);
+    return {
+      lambda: pl.unit,
+      grid: pl.grid,
+      source: "pdk",
+      minWidth: { ...pick(pl.rules.width), ...cutSize },
+      minSpacing: pick(pl.rules.spacing),
+      minEnclosure: pl.rules.enclosure
+        .filter((r) => isLayer(r.inner) && r.outer.every(isLayer))
+        .map((r) => ({ inner: r.inner as LayerName, outer: r.outer as LayerName[], value: r.value, ...(r.ends !== undefined ? { ends: r.ends } : {}), ...(r.only ? { only: r.only } : {}), ...(r.where && isLayer(r.where) ? { where: r.where } : {}), note: r.note })),
+      minArea: pick(pl.rules.area),
+      cutSize,
+      deviceWell: Object.fromEntries(Object.entries(pl.devices ?? {}).filter(([, d]) => d.well !== undefined).map(([id, d]) => [id, d.well!])),
+      deviceWellSpacing: Object.fromEntries(Object.entries(pl.devices ?? {}).filter(([, d]) => d.wellSpacing !== undefined).map(([id, d]) => [id, d.wellSpacing!])),
+      ...(pl.rules.tapDistance?.length ? { tapDistance: pl.rules.tapDistance.map((r) => ({ tie: r.tie, value: r.value, ...(r.devices ? { devices: [...r.devices] } : {}), note: r.note })) } : {}),
+    };
+  }
+  const lam = Math.max(5, Math.floor(minGateLength(pdk) / 2 / 5) * 5);
+  const L = (n: number) => n * lam;
+  return {
+    lambda: lam,
+    source: "scalable",
+    minWidth: {
+      NWELL: L(10), DIFF: L(3), POLY: L(2), NIMP: L(2), PIMP: L(2), CONT: L(2),
+      MET1: L(3), VIA1: L(2), MET2: L(3), VIA2: L(2), MET3: L(3), VIA3: L(2), MET4: L(3), VIA4: L(2), MET5: L(4),
+      TOPVIA1: L(4), TOPMETAL1: L(8), TOPVIA2: L(6), TOPMETAL2: L(12), MIM: L(4), RES: L(2),
+    },
+    minSpacing: {
+      NWELL: L(9), DIFF: L(3), POLY: L(3), CONT: L(2),
+      MET1: L(3), VIA1: L(3), MET2: L(4), VIA2: L(3), MET3: L(3), VIA3: L(3), MET4: L(4), VIA4: L(3), MET5: L(4),
+      TOPVIA1: L(6), TOPMETAL1: L(8), TOPVIA2: L(8), TOPMETAL2: L(12), MIM: L(4),
+    },
+    minEnclosure: [
+      { inner: "CONT", outer: ["MET1"], value: L(1), note: "Metal 1 must cover every contact" },
+      { inner: "CONT", outer: ["DIFF", "POLY"], value: L(1), note: "A contact must land on diffusion or poly" },
+      { inner: "VIA1", outer: ["MET1"], value: L(1), note: "Metal 1 must cover every via 1" },
+      { inner: "VIA1", outer: ["MET2"], value: L(1), note: "Metal 2 must cover every via 1" },
+      { inner: "VIA2", outer: ["MET2"], value: L(1), note: "Metal 2 must cover every via 2" },
+      { inner: "VIA2", outer: ["MET3"], value: L(1), note: "Metal 3 must cover every via 2" },
+      { inner: "VIA3", outer: ["MET3"], value: L(1), note: "Metal 3 must cover every via 3" },
+      { inner: "VIA3", outer: ["MET4"], value: L(1), note: "Metal 4 must cover every via 3" },
+      { inner: "VIA4", outer: ["MET4"], value: L(1), note: "Metal 4 must cover every via 4" },
+      { inner: "VIA4", outer: ["MET5"], value: L(1), note: "Metal 5 must cover every via 4" },
+      { inner: "TOPVIA1", outer: ["MET5"], value: L(1), note: "Metal 5 must cover every top via 1" },
+      { inner: "TOPVIA1", outer: ["TOPMETAL1"], value: L(2), note: "Top metal 1 must cover every top via 1" },
+      { inner: "TOPVIA2", outer: ["TOPMETAL1"], value: L(2), note: "Top metal 1 must cover every top via 2" },
+      { inner: "TOPVIA2", outer: ["TOPMETAL2"], value: L(3), note: "Top metal 2 must cover every top via 2" },
+      { inner: "DIFF", outer: ["NIMP", "PIMP"], value: L(2), note: "Diffusion needs an implant around it" },
+      { inner: "DIFF", outer: ["NWELL"], value: L(5), only: "pmos", note: "PMOS diffusion must sit inside an N-well" },
+      { inner: "MIM", outer: ["MET2"], value: L(2), note: "The bottom plate must extend past the MIM cap" },
+    ],
+    minArea: {
+      MET1: L(1) * L(12), MET2: L(1) * L(12), MET3: L(1) * L(12),
+      MET4: L(1) * L(12), MET5: L(2) * L(12), TOPMETAL1: L(4) * L(16), TOPMETAL2: L(8) * L(16),
+    },
+  };
+}
+
+/** A cut is drawn at the PDK's exact size, centred in the slot a cell reserved for it; other layers are unchanged. */
+export function cutBox(rules: DrcRules, layer: LayerName, b: Box): Box {
+  const exact = rules.cutSize?.[layer];
+  if (!exact) return b;
+  const g = rules.grid && rules.grid > 0 ? rules.grid : 5;
+  const mx = Math.round((b.x1 + b.x2) / 2 / g) * g;
+  const my = Math.round((b.y1 + b.y2) / 2 / g) * g;
+  const lo = Math.floor(exact / 2 / g) * g;
+  return { x1: mx - lo, y1: my - lo, x2: mx - lo + exact, y2: my - lo + exact };
+}
+
+let shapeCounter = 0;
+export const newShapeId = (prefix = "s") => `${prefix}${(++shapeCounter).toString(36)}`;
+
+/** Total drawn area of the cell boundary in µm². */
+export function layoutArea(layout: LayoutCell): number {
+  return ((layout.bbox.x2 - layout.bbox.x1) / 1000) * ((layout.bbox.y2 - layout.bbox.y1) / 1000);
+}
+
+/** Resolved numeric parameter map for a device instance (PDK defaults overridden by instance params). */
+export function paramsOf(dev: PdkDevice, inst: DeviceInstance): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const [k, p] of Object.entries(dev.params)) out[k] = p.default;
+  return { ...out, ...(inst.params ?? {}) };
+}
+
+/** Parameter key carrying the finger count on a PDK device, if any. */
+export const fingerKey = (dev: PdkDevice) => ["nf", "ng", "fingers", "nfing"].find((k) => k in dev.params);
+
+/** First pin name with the given electrical role on a PDK device. */
+export const pinOfRole = (dev: PdkDevice, role: PinRole) => dev.pins.find((p) => p.role === role)?.name;
+
+/** What the layout generator and extraction/LVS passes need from the environment: just the PDK. */
+export interface LayoutEnv {
+  pdk: Pdk;
+}
