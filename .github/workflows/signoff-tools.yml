@@ -109,7 +109,9 @@ jobs:
         run: |
           cd klayout-src
           jobs=$( (nproc || sysctl -n hw.ncpu) 2>/dev/null || echo 4)
-          ./build.sh -qmake "$QMAKE" -without-qt -nopython -nolibgit2 -libexpat -libpng \
+          # PNG is only for images (not used by a deck); Homebrew's headers are off the macOS path.
+          png=-libpng; [ "$RUNNER_OS" = macOS ] && png=
+          ./build.sh -qmake "$QMAKE" -without-qt -nopython -nolibgit2 -libexpat $png \
             -build "$PWD/../build" -bin "$PWD/../out" -option -j"$jobs"
 
       # Saved at once, so a later step that fails does not cost the next run the build.
