@@ -130,7 +130,6 @@ cp "$work/netgen/Copying" "$pack/licenses/netgen-Copying" 2>/dev/null || cp "$wo
 
 # ---------- make it relocatable ----------
 echo "--- making the pack relocatable"
-ls -lR "$pack/magic/magic/tcl" "$pack/netgen" | head -40
 chmod -R u+w "$pack"
 case "$os" in
   linux)
