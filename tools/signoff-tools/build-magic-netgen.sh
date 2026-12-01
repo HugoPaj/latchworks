@@ -78,6 +78,8 @@ rm -rf "$work/magic" "$work/magic-install"
 git clone -q --depth 1 --branch "$MAGIC_VERSION" https://github.com/RTimothyEdwards/magic "$work/magic"
 (
   cd "$work/magic"
+  # Cygwin's unistd.h declares sbrk; Magic's own old-style declaration of it conflicts.
+  [ "$os" = cygwin ] && sed -i 's/^extern char \*sbrk();$//' utils/runstats.c
   ./configure --prefix="$work/magic-install" --with-tcl="$tclconfig" --without-tk --without-x \
     --without-opengl --without-cairo --disable-readline
   make -j"$jobs" || make
