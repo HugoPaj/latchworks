@@ -324,6 +324,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
       pex: S.bool("Extract parasitics (default true)."),
       simulate: S.bool("Pre- vs post-layout spec comparison (default false)."),
       signoff: S.bool("Also run the PDK's own foundry decks (Magic DRC, KLayout DRC, Netgen or KLayout LVS, whichever the PDK ships) when those programs are installed (default false)."),
+      save: S.bool("Store the generated layout as the cell's layout in the project (default false)."),
     }),
   },
   rank_parasitic_nets: {
@@ -357,6 +358,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
         startLayer: S.str("Via from layer."),
         endLayer: S.str("Via to layer."),
         width: S.num("Route width µm"),
+        save: S.bool("Store the edited layout as the cell's layout in the project (default false)."),
       },
       ["op"],
     ),
@@ -380,6 +382,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
       dieUm: S.num("Fill a square die of this side in µm around the cell (default: the cell's own area)."),
       layers: S.arr(S.str("Layer, e.g. MET1, POLY, TOPMETAL1."), "Only these layers (default: every layer the PDK describes fill for)."),
       remove: S.bool("Remove the dummy fill instead (on the given layers, or all)."),
+      save: S.bool("Store the resulting layout as the cell's layout in the project (default false)."),
     }),
   },
   pad_ring: {

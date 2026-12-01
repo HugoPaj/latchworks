@@ -83,35 +83,38 @@ async fn find_vacask() -> Value {
     tauri::async_runtime::spawn_blocking(sim::vacask_info).await.unwrap_or_else(|_| json!({ "available": false }))
 }
 
+const SIMULATOR_META_JSON: &str = include_str!("../../../core/simulators.json");
+
 /// All supported simulator engines with availability and capabilities.
 #[tauri::command]
 async fn list_simulators() -> Value {
     tauri::async_runtime::spawn_blocking(|| {
+        let meta: Value = serde_json::from_str(SIMULATOR_META_JSON).unwrap_or_else(|_| json!({}));
         let x = sim::xyce_info();
         let v = sim::vacask_info();
         json!([
             {
                 "id": "ngspice",
-                "label": "ngspice 47 (bundled)",
-                "description": "The bundled open-source SPICE engine with OSDI Verilog-A models. Always available.",
-                "capabilities": { "harmonicBalance": false, "multiCore": false, "osdi": true, "sparam": true, "noise": true, "poleZero": true, "transientNoise": true, "phaseNoise": false },
+                "label": meta["ngspice"]["label"],
+                "description": meta["ngspice"]["description"],
+                "capabilities": meta["ngspice"]["capabilities"],
                 "available": true,
                 "version": "47"
             },
             {
                 "id": "xyce",
-                "label": "Xyce (Sandia)",
-                "description": "Your installed Xyce: harmonic balance and large circuits. Latchworks does not bundle it.",
-                "capabilities": { "harmonicBalance": true, "multiCore": true, "osdi": false, "sparam": true, "noise": true, "poleZero": false, "transientNoise": false, "phaseNoise": false },
+                "label": meta["xyce"]["label"],
+                "description": meta["xyce"]["description"],
+                "capabilities": meta["xyce"]["capabilities"],
                 "available": x["available"],
                 "command": x["command"],
                 "version": x["version"]
             },
             {
                 "id": "vacask",
-                "label": "VACASK",
-                "description": "Modern Verilog-A-native SPICE engine (OSDI device models, Spectre-like netlists).",
-                "capabilities": { "harmonicBalance": false, "multiCore": true, "osdi": true, "sparam": false, "noise": true, "poleZero": false, "transientNoise": false, "phaseNoise": false },
+                "label": meta["vacask"]["label"],
+                "description": meta["vacask"]["description"],
+                "capabilities": meta["vacask"]["capabilities"],
                 "available": v["available"],
                 "command": v["command"],
                 "version": v["version"]
@@ -247,10 +250,50 @@ fn write_project(link: Link<'_>, dir: String, files: BTreeMap<String, String>) -
         if let Some(parent) = out.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("Could not create {}: {e}", parent.display()))?;
         }
-        fs::write(&out, text).map_err(|e| format!("Could not write {}: {e}", out.display()))?;
+        atomic_write_bytes(&out, text.as_bytes())?;
     }
     if let Some(link) = link.inner() {
         link.seen(&root, agent_link::signature(&root));
+    }
+    Ok(())
+}
+
+fn atomic_write_bytes(target: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".latchworks-tmp-{}-{seq}", std::process::id()));
+
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Could not write {}: {e}", target.display()));
+    }
+
+    if let Err(e) = fs::rename(&tmp, target) {
+        #[cfg(windows)]
+        {
+            let backup = parent.join(format!(".latchworks-bak-{}-{seq}", std::process::id()));
+            if target.exists() && fs::rename(target, &backup).is_ok() {
+                if let Err(e2) = fs::rename(&tmp, target) {
+                    let _ = fs::rename(&backup, target);
+                    let _ = fs::remove_file(&tmp);
+                    return Err(format!("Could not write {}: {e2}", target.display()));
+                }
+                let _ = fs::remove_file(&backup);
+                return Ok(());
+            }
+        }
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Could not write {}: {e}", target.display()));
     }
     Ok(())
 }
@@ -618,6 +661,28 @@ mod tests {
         assert!(write_file(format!("{}/.ssh/authorized_keys", dir.display()), b"ssh-rsa AAAA".to_vec()).is_err());
         assert!(write_file(format!("{}/../escape.txt", dir.display()), b"x".to_vec()).is_err());
         assert!(write_file("/etc/latchworks-denied".into(), b"x".to_vec()).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn atomic_write_replaces_existing_and_leaves_no_temp_files() {
+        let dir = std::env::temp_dir().join(format!("latchworks-atomic-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let target = dir.join("project.json");
+        atomic_write_bytes(&target, b"first version").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"first version");
+
+        atomic_write_bytes(&target, b"second version").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"second version");
+
+        let entries: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|x| x.file_name().to_string_lossy().into_owned()))
+            .collect();
+        assert_eq!(entries, vec!["project.json".to_string()]);
 
         let _ = fs::remove_dir_all(&dir);
     }

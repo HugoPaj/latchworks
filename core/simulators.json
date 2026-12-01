@@ -1,0 +1,44 @@
+{
+  "ngspice": {
+    "label": "ngspice 47 (bundled)",
+    "description": "The bundled open-source SPICE engine with OSDI Verilog-A models. Always available.",
+    "capabilities": {
+      "harmonicBalance": false,
+      "multiCore": false,
+      "osdi": true,
+      "sparam": true,
+      "noise": true,
+      "poleZero": true,
+      "transientNoise": true,
+      "phaseNoise": false
+    }
+  },
+  "xyce": {
+    "label": "Xyce (Sandia)",
+    "description": "Massively parallel SPICE engine with harmonic balance. Uses MPI for multi-core runs when available.",
+    "capabilities": {
+      "harmonicBalance": true,
+      "multiCore": true,
+      "osdi": false,
+      "sparam": true,
+      "noise": true,
+      "poleZero": false,
+      "transientNoise": false,
+      "phaseNoise": false
+    }
+  },
+  "vacask": {
+    "label": "VACASK",
+    "description": "Modern Verilog-A-native SPICE engine (OSDI device models, Spectre-like netlists).",
+    "capabilities": {
+      "harmonicBalance": false,
+      "multiCore": true,
+      "osdi": true,
+      "sparam": false,
+      "noise": true,
+      "poleZero": false,
+      "transientNoise": false,
+      "phaseNoise": false
+    }
+  }
+}

@@ -257,3 +257,64 @@ export function deltaVerdict(rows: SpecDeltaRow[]): string {
   if (!parts.length) return rows.some((r) => r.dTyp) ? "No spec changed pass or fail" : "Nothing changed";
   return parts.join(", ");
 }
+
+// ---------- pinned run persistence ----------
+
+export const PINNED_STORAGE_MAX_BYTES = 512 * 1024;
+
+export const pinnedHistoryKey = (projectKey: string) => `latchworks:pinned-runs:${projectKey}`;
+
+function minimalProjectSnapshot(p: Project, cellId: string): Project {
+  const cell = p.cells.find((c) => c.id === cellId);
+  return {
+    format: p.format,
+    name: p.name,
+    pdk: p.pdk,
+    corner: p.corner,
+    cells: cell ? [{ ...cell, layout: undefined }] : [],
+  };
+}
+
+/**
+ * Serializes pinned spec entries and pinned wave run summaries (without waveform arrays)
+ * bounded to `maxBytes` so localStorage quota is never exceeded.
+ */
+export function serializePinnedHistory(h: History, maxBytes = PINNED_STORAGE_MAX_BYTES): string {
+  const waves: WaveRun[] = h.waves
+    .filter((w) => w.pinned)
+    .map((w) => ({ ...w, plots: [], size: 0, project: minimalProjectSnapshot(w.project, w.cellId) }));
+  const specs: SpecRun[] = h.specs
+    .filter((s) => s.pinned)
+    .map((s) => ({ ...s, project: minimalProjectSnapshot(s.project, s.cellId) }));
+  if (!waves.length && !specs.length) return "";
+  // Drop oldest wave summaries first, then oldest spec entries until within maxBytes.
+  while (waves.length || specs.length) {
+    const json = JSON.stringify({ v: 1, waves, specs });
+    if (json.length <= maxBytes) return json;
+    if (waves.length) waves.pop();
+    else specs.pop();
+  }
+  return "";
+}
+
+/** Restores pinned runs from a serialized string, returning emptyHistory() on invalid data. */
+export function deserializePinnedHistory(raw: string | null | undefined): History {
+  if (!raw) return emptyHistory();
+  try {
+    const parsed = JSON.parse(raw) as { v?: number; waves?: WaveRun[]; specs?: SpecRun[] };
+    if (!parsed || typeof parsed !== "object") return emptyHistory();
+    const waves: WaveRun[] = Array.isArray(parsed.waves)
+      ? parsed.waves
+          .filter((w) => w && typeof w.id === "string" && typeof w.cellId === "string" && typeof w.name === "string")
+          .map((w) => ({ ...w, pinned: true, plots: [], size: 0 }))
+      : [];
+    const specs: SpecRun[] = Array.isArray(parsed.specs)
+      ? parsed.specs
+          .filter((s) => s && typeof s.id === "string" && typeof s.cellId === "string" && typeof s.name === "string" && Array.isArray(s.runs))
+          .map((s) => ({ ...s, pinned: true }))
+      : [];
+    return { waves, specs };
+  } catch {
+    return emptyHistory();
+  }
+}

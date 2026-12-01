@@ -9,16 +9,19 @@ import {
   addSpecRun,
   addWaveRun,
   deltaVerdict,
+  deserializePinnedHistory,
   emptyHistory,
   heldResultIds,
   HISTORY_LIMITS,
   NOW_LABEL,
   overlaySets,
+  pinnedHistoryKey,
   pinRun,
   plotsSize,
   releasable,
   removeRun,
   renameRun,
+  serializePinnedHistory,
   specDeltas,
   type SpecRun,
   type WaveRun,
@@ -150,4 +153,39 @@ test("spec tables are kept per cell up to the limit, pinned ones beyond it", () 
   for (let i = 0; i < HISTORY_LIMITS.specs + 4; i++) h = addSpecRun(h, spec(`s${i}`));
   assert.equal(h.specs.filter((s) => !s.pinned).length, HISTORY_LIMITS.specs);
   assert.ok(h.specs.some((s) => s.id === "pinned"));
+});
+
+test("pinned run history serializes bounded summaries without waveforms and restores safely", () => {
+  const spec = (id: string, pinned: boolean): SpecRun => ({
+    id,
+    cellId: "a",
+    at: new Date(0).toISOString(),
+    name: id,
+    pinned,
+    measurements: [m("g", "gain", 40)],
+    runs: [run("tt", { g: 42 }, true)],
+    project,
+  });
+  let h = emptyHistory();
+  h = addWaveRun(h, wave("a", [tran([0, 1, 2])], { id: "w_pin", pinned: true })).history;
+  h = addWaveRun(h, wave("a", [tran([0, 1, 2])], { id: "w_unpin", pinned: false })).history;
+  h = addSpecRun(h, spec("s_pin", true));
+  h = addSpecRun(h, spec("s_unpin", false));
+
+  assert.equal(pinnedHistoryKey("demo"), "latchworks:pinned-runs:demo");
+  const json = serializePinnedHistory(h);
+  assert.ok(json.length > 0);
+  const restored = deserializePinnedHistory(json);
+  assert.deepEqual(restored.waves.map((w) => w.id), ["w_pin"]);
+  assert.deepEqual(restored.waves[0].plots, [], "waveform arrays stay in memory, not persisted");
+  assert.deepEqual(restored.specs.map((s) => s.id), ["s_pin"]);
+  assert.equal(restored.specs[0].runs[0].values.g, 42);
+
+  // Bounded size drops oldest pinned items to stay under maxBytes.
+  const tiny = serializePinnedHistory(h, 400);
+  assert.ok(tiny.length <= 400);
+
+  // Corrupt JSON returns empty history safely.
+  assert.deepEqual(deserializePinnedHistory("{bad json"), emptyHistory());
+  assert.deepEqual(deserializePinnedHistory(null), emptyHistory());
 });

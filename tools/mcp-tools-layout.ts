@@ -51,10 +51,12 @@ export const layoutTools: ToolDef[] = [
     const layout = generateLayoutFromCell(circuit, { pdk: t.pdk }, { ports, name: cell.name.replace(/[^A-Za-z0-9_]/g, "_"), ...(matchPairs !== undefined ? { matchPairs } : {}), ...(a.guardRings !== undefined ? { guardRings: !!a.guardRings } : {}), ...(a.addDummies !== undefined ? { addDummies: !!a.addDummies } : {}) });
     const rt = runtimeOf(server, t.key(cell.name));
     rt.layout = layout;
+    if (a.save) t.save(replaceCell(t.project, { ...cell, layout }));
     const drc = runDrc(layout);
     const lvs = runLvs(circuit, layout, { pdk: t.pdk });
     const out: Record<string, unknown> = {
       cell: cell.name,
+      saved: !!a.save,
       layout: { devices: layout.devices.length, shapes: layout.shapes.length, widthUm: (layout.bbox.x2 - layout.bbox.x1) / 1000, heightUm: (layout.bbox.y2 - layout.bbox.y1) / 1000, ports: layout.ports, notes: layout.notes },
       drc: { clean: drc.length === 0, violations: drc.length, first: drc.slice(0, 6).map((v) => `${v.rule} ${v.layer}: ${v.message}`) },
       lvs: {
@@ -123,7 +125,7 @@ export const layoutTools: ToolDef[] = [
     const circuit = toCircuit(cell, t.env).circuit;
     const rt = runtimeOf(server, t.key(cell.name));
     const matchPairs = a.matchPairs === "none" || a.matchPairs === false ? undefined : a.matchPairs === "true" ? true : a.matchPairs;
-    const layout = rt.layout ?? generateLayoutFromCell(circuit, { pdk: t.pdk }, { ports: layoutPorts(circuit, cell), name: cell.name.replace(/[^A-Za-z0-9_]/g, "_"), ...(matchPairs !== undefined ? { matchPairs } : {}), ...(a.guardRings !== undefined ? { guardRings: !!a.guardRings } : {}), ...(a.addDummies !== undefined ? { addDummies: !!a.addDummies } : {}) });
+    const layout = rt.layout ?? cell.layout ?? generateLayoutFromCell(circuit, { pdk: t.pdk }, { ports: layoutPorts(circuit, cell), name: cell.name.replace(/[^A-Za-z0-9_]/g, "_"), ...(matchPairs !== undefined ? { matchPairs } : {}), ...(a.guardRings !== undefined ? { guardRings: !!a.guardRings } : {}), ...(a.addDummies !== undefined ? { addDummies: !!a.addDummies } : {}) });
     rt.layout = layout;
     const pex = extractParasiticSubckt(circuit, layout, { pdk: t.pdk }, { ports: layout.ports.filter((p) => p !== "0") });
     const engine = cell.sim.engine ?? "ngspice";
@@ -164,8 +166,8 @@ export const layoutTools: ToolDef[] = [
     const t = target(server, a);
     const cell = cellArg(t.project, a.cell);
     const rt = runtimeOf(server, t.key(cell.name));
-    if (!rt.layout) throw new ToolError(`No layout for ${cell.name}: call generate_and_verify_layout first.`);
-    let L = rt.layout;
+    let L = rt.layout ?? cell.layout;
+    if (!L) throw new ToolError(`No layout for ${cell.name}: call generate_and_verify_layout first.`);
     const um = (v: unknown, n: string) => Math.round(num(v, n) * 1000);
     const needDev = () => {
       if (!a.device || !L.devices.some((d) => d.id === a.device)) throw new ToolError(`Give device: one of ${L.devices.map((d) => d.id).join(", ")}.`);
@@ -195,6 +197,7 @@ export const layoutTools: ToolDef[] = [
         throw new ToolError("op must be move, rotate, flip, route, delete_net_routes or ratsnest.");
     }
     rt.layout = L;
+    if (a.save) t.save(replaceCell(t.project, { ...cell, layout: L }));
     const circuit = toCircuit(cell, t.env).circuit;
     const drc = runDrc(L);
     const lvs = runLvs(circuit, L, { pdk: t.pdk });
@@ -205,12 +208,15 @@ export const layoutTools: ToolDef[] = [
     return {
       json: {
         op: a.op,
+        saved: !!a.save,
         ...(pick ? { device: { id: pick.id, bbox_um: [pick.bbox.x1, pick.bbox.y1, pick.bbox.x2, pick.bbox.y2].map((v) => v / 1000) } } : {}),
         drc: { violations: drc.length, first: drc.slice(0, 5).map((v) => v.message) },
         lvs: { clean: lvs.clean, verdict: lvs.verdict, summary: lvs.summary },
         unrouted: { connections: rats.length, byNet },
         bbox_um: [L.bbox.x1, L.bbox.y1, L.bbox.x2, L.bbox.y2].map((v) => v / 1000),
-        note: "Layout edits stay in this MCP server's in-memory session cache (for render_view_svg, export_design, and build_tapeout_bundle) and are not saved to project files; calling generate_and_verify_layout again regenerates from the schematic and overwrites them.",
+        note: a.save
+          ? "Stored as the cell's layout."
+          : "Layout edits stay in this MCP server's in-memory session cache (for render_view_svg, export_design, and build_tapeout_bundle) and are not saved to project files unless save=true; calling generate_and_verify_layout again regenerates from the schematic and overwrites them.",
       },
     };
   }),
@@ -219,7 +225,7 @@ export const layoutTools: ToolDef[] = [
     const cell = cellArg(t.project, a.cell);
     const rt = runtimeOf(server, t.key(cell.name));
     const circuit = toCircuit(cell, t.env).circuit;
-    const layout = rt.layout ?? (cell.layout?.chip ? cell.layout : undefined) ?? generateLayoutFromCell(circuit, { pdk: t.pdk }, { ports: layoutPorts(circuit, cell), name: cell.name.replace(/[^A-Za-z0-9_]/g, "_") });
+    const layout = rt.layout ?? cell.layout ?? generateLayoutFromCell(circuit, { pdk: t.pdk }, { ports: layoutPorts(circuit, cell), name: cell.name.replace(/[^A-Za-z0-9_]/g, "_") });
     rt.layout = layout;
     const area = a.dieUm !== undefined ? dieAround(layout, Math.round(num(a.dieUm, "dieUm") * 1000)) : undefined;
     const report = densityReport(layout, t.pdk, area ? { area } : {});
@@ -244,7 +250,7 @@ export const layoutTools: ToolDef[] = [
     const cell = cellArg(t.project, a.cell);
     const rt = runtimeOf(server, t.key(cell.name));
     const circuit = toCircuit(cell, t.env).circuit;
-    const layout = rt.layout ?? (cell.layout?.chip ? cell.layout : undefined) ?? generateLayoutFromCell(circuit, { pdk: t.pdk }, { ports: layoutPorts(circuit, cell), name: cell.name.replace(/[^A-Za-z0-9_]/g, "_") });
+    const layout = rt.layout ?? cell.layout ?? generateLayoutFromCell(circuit, { pdk: t.pdk }, { ports: layoutPorts(circuit, cell), name: cell.name.replace(/[^A-Za-z0-9_]/g, "_") });
     const layers = Array.isArray(a.layers) && a.layers.length ? (a.layers as string[]).map((l) => l.toUpperCase() as LayerName) : undefined;
     let json: Record<string, unknown>;
     if (a.remove) {
@@ -256,9 +262,10 @@ export const layoutTools: ToolDef[] = [
       rt.layout = r.layout;
       json = { cell: cell.name, ...densityJson(r.after), summary: r.summary, added: r.added, notes: r.notes };
     }
+    if (a.save) t.save(replaceCell(t.project, { ...cell, layout: rt.layout }));
     const drc = runDrc(rt.layout);
     const lvs = runLvs(circuit, rt.layout, { pdk: t.pdk });
-    return { json: { ...json, drc: { violations: drc.length, first: drc.slice(0, 5).map((v) => `${v.message} ${v.fix}`) }, lvs: { clean: lvs.clean, summary: lvs.summary }, note: "The fill stays in this MCP server's session layout (used by render_view_svg, export_design, build_tapeout_bundle and check_density); generate_and_verify_layout regenerates the layout without it." } };
+    return { json: { ...json, saved: !!a.save, drc: { violations: drc.length, first: drc.slice(0, 5).map((v) => `${v.message} ${v.fix}`) }, lvs: { clean: lvs.clean, summary: lvs.summary }, note: a.save ? "Stored as the cell's layout." : "The fill stays in this MCP server's session layout (used by render_view_svg, export_design, build_tapeout_bundle and check_density) unless save=true; generate_and_verify_layout regenerates the layout without it." } };
   }),
   defTool("pad_ring", (server, a) => {
     const t = target(server, a);

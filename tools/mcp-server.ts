@@ -52,7 +52,7 @@ export async function createMcpServer(opts: McpServerOptions = {}): Promise<McpS
   let live: Live | null = null;
   if (opts.session) {
     const seed = () => opts.project ?? (opts.projectDir && existsSync(join(resolve(opts.projectDir), "project.json")) ? readProjectDir(resolve(opts.projectDir)) : newProject(pdkId));
-    const s = await connectSession(opts.session, opts.name ?? DEFAULT_NAME, seed, log);
+    const s = await connectSession(opts.session, opts.name ?? DEFAULT_NAME, seed, log, opts.plaintext ? { e2ee: false } : undefined);
     store = s.store;
     live = s.live;
   } else if (opts.projectDir) store = lazyStore(() => dirStore(opts.projectDir!, pdkId));
@@ -96,6 +96,7 @@ function parseArgv(argv: string[]): Argv {
     else if (k === "pdk") o.pdk = val();
     else if (k === "out") o.outDir = val();
     else if (k === "no-app") o.appLink = false;
+    else if (k === "plaintext") o.plaintext = true;
     else if (k === "relay") o.relay = true;
     else if (k === "port") o.port = Number(val());
     else if (k === "host") o.host = val();

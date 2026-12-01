@@ -230,6 +230,9 @@ const set = useLayout.setState;
 /** Clears all layout, DRC, LVS, PEX, signoff, and selection state when closing or switching projects. */
 export function resetLayoutStore() {
   exCache = null;
+  drcSeq++;
+  pendingDrc?.resolve();
+  pendingDrc = null;
   set(initialLayoutState());
 }
 
@@ -392,6 +395,42 @@ function putLayout(layout: LayoutCell, record = true, id = useApp.getState().cel
     future: record ? { ...s.future, [id]: [] } : s.future,
   });
   actions.setCellLayout(id, layout);
+}
+
+let drcWorker: Worker | null = null;
+let drcSeq = 0;
+let drcWorkerFailed = false;
+let pendingDrc: { id: number; layout: LayoutCell; region?: Box; apply: (fresh: DrcViolation[], target: LayoutCell) => void; resolve: () => void } | null = null;
+
+function getDrcWorker(): Worker | null {
+  if (drcWorkerFailed || typeof Worker === "undefined") return null;
+  if (!drcWorker) {
+    try {
+      drcWorker = new Worker(new URL("./drc.worker.ts", import.meta.url), { type: "module" });
+      drcWorker.onerror = () => {
+        drcWorkerFailed = true;
+        drcWorker?.terminate();
+        drcWorker = null;
+        const job = pendingDrc;
+        pendingDrc = null;
+        if (job) {
+          if (job.id === drcSeq && currentLayout() === job.layout) {
+            try {
+              const fresh = job.region ? runDrc(job.layout, job.layout.rules, { region: job.region }) : runDrc(job.layout);
+              job.apply(fresh, job.layout);
+            } catch (e) {
+              fail(e);
+            }
+          }
+          job.resolve();
+        }
+      };
+    } catch {
+      drcWorkerFailed = true;
+      return null;
+    }
+  }
+  return drcWorker;
 }
 
 function fail(e: unknown) {
@@ -907,23 +946,58 @@ export const layoutActions = {
     }
   },
 
-  /** DRC of the whole layout, or only around `region` (incremental). */
-  runDrcNow(region?: Box) {
+  /** DRC of the whole layout, or only around `region` (incremental). Uses a Web Worker when available. */
+  runDrcNow(region?: Box): Promise<void> {
     const layout = currentLayout();
-    if (!layout) return;
-    try {
+    if (!layout) return Promise.resolve();
+    const reqId = ++drcSeq;
+    pendingDrc?.resolve();
+    pendingDrc = null;
+    const apply = (fresh: DrcViolation[], target: LayoutCell) => {
       if (!region) {
-        set({ drc: runDrc(layout), drcAt: new Date().toISOString() });
+        set({ drc: fresh, drcAt: new Date().toISOString() });
         return;
       }
-      const near = (b: Box) => b.x1 <= region.x2 + 20 * layout.lambda && b.x2 >= region.x1 - 20 * layout.lambda && b.y1 <= region.y2 + 20 * layout.lambda && b.y2 >= region.y1 - 20 * layout.lambda;
-      const keep = get().drc.filter((v) => !near(v.bbox) && v.shapes.every((id) => layout.shapes.some((s) => s.id === id)));
-      const fresh = runDrc(layout, layout.rules, { region });
+      const near = (b: Box) => b.x1 <= region.x2 + 20 * target.lambda && b.x2 >= region.x1 - 20 * target.lambda && b.y1 <= region.y2 + 20 * target.lambda && b.y2 >= region.y1 - 20 * target.lambda;
+      const keep = get().drc.filter((v) => !near(v.bbox) && v.shapes.every((id) => target.shapes.some((s) => s.id === id)));
       const seen = new Set(keep.map((v) => `${v.rule}|${v.layer}|${[...v.shapes].sort().join(",")}`));
       set({ drc: [...keep, ...fresh.filter((v) => !seen.has(`${v.rule}|${v.layer}|${[...v.shapes].sort().join(",")}`))], drcAt: new Date().toISOString() });
+    };
+    const worker = getDrcWorker();
+    if (worker) {
+      return new Promise<void>((resolve) => {
+        try {
+          pendingDrc = { id: reqId, layout, region, apply, resolve };
+          worker.onmessage = (e: MessageEvent<{ id: number; violations: DrcViolation[]; error?: string }>) => {
+            if (e.data.id !== drcSeq) return;
+            const done = pendingDrc?.id === e.data.id ? pendingDrc : null;
+            if (done) pendingDrc = null;
+            if (currentLayout() === layout) {
+              if (e.data.error) fail(new Error(e.data.error));
+              else apply(e.data.violations, layout);
+            }
+            done?.resolve();
+          };
+          worker.postMessage({ id: reqId, layout, region });
+        } catch {
+          pendingDrc = null;
+          try {
+            const fresh = region ? runDrc(layout, layout.rules, { region }) : runDrc(layout);
+            apply(fresh, layout);
+          } catch (e) {
+            fail(e);
+          }
+          resolve();
+        }
+      });
+    }
+    try {
+      const fresh = region ? runDrc(layout, layout.rules, { region }) : runDrc(layout);
+      apply(fresh, layout);
     } catch (e) {
       fail(e);
     }
+    return Promise.resolve();
   },
 
   runLvsNow() {

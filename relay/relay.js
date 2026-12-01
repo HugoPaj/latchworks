@@ -24,6 +24,7 @@ import * as Y from "yjs";
 
 const MESSAGE_SYNC = 0;
 const MESSAGE_AWARENESS = 1;
+const MESSAGE_SNAPSHOT = 2;
 const E2EE_MIN_PACKET_BYTES = 1 + 12 + 16; // version + 96-bit IV + 128-bit GCM tag
 
 /** Defaults of every setting; the command line and LATCHWORKS_RELAY_* override them in server.js. */
@@ -113,13 +114,17 @@ export function startRelay(options = {}) {
       if (e2ee) {
         this.doc = null;
         this.awareness = null;
-        /** @type {Buffer[]} opaque [MESSAGE_SYNC, ...encryptedPacket] frames */
+        /** @type {{ seq: number, sender: import("ws").WebSocket | null, buf: Buffer }[]} opaque [type, ...encryptedPacket] frames */
         this.frames = [];
+        this.seq = 0;
         /** @type {Map<import("ws").WebSocket, Buffer>} latest opaque awareness frame per peer */
         this.e2eeAwareness = new Map();
+        /** @type {Map<import("ws").WebSocket, { baseSeq: number, baseCount: number, broadcastSeqs: number[], capped: boolean }>} */
+        this.e2eeState = new Map();
       } else {
         this.frames = null;
         this.e2eeAwareness = null;
+        this.e2eeState = null;
         this.doc = new Y.Doc();
         this.awareness = new awarenessProtocol.Awareness(this.doc);
         this.awareness.setLocalState(null);
@@ -151,7 +156,7 @@ export function startRelay(options = {}) {
       }
     }
 
-    broadcast(message, except) {
+    broadcast(message, except, seq = 0) {
       const slow = [];
       for (const ws of this.conns.keys()) {
         if (ws === except || ws.readyState !== 1) continue;
@@ -160,6 +165,13 @@ export function startRelay(options = {}) {
           continue;
         }
         ws.send(message);
+        if (seq > 0 && this.e2eeState) {
+          const st = this.e2eeState.get(ws);
+          if (st) {
+            if (st.broadcastSeqs.length < 10_000) st.broadcastSeqs.push(seq);
+            else st.capped = true;
+          }
+        }
       }
       for (const ws of slow) {
         leave(ws, this);
@@ -182,7 +194,7 @@ export function startRelay(options = {}) {
         const header = Buffer.from(JSON.stringify({ format: "latchworks.room/1", e2ee: true, key: this.keyHash.toString("hex") }) + "\n");
         const parts = [header];
         let payloadBytes = 0;
-        for (const frame of this.frames) {
+        for (const { buf: frame } of this.frames) {
           const len = Buffer.allocUnsafe(4);
           len.writeUInt32BE(frame.byteLength, 0);
           parts.push(len, frame);
@@ -272,7 +284,7 @@ export function startRelay(options = {}) {
             offset += 4;
             if (len < 1 + E2EE_MIN_PACKET_BYTES || offset + len > body.byteLength) throw new Error("corrupt frame");
             const frame = Buffer.from(body.subarray(offset, offset + len));
-            if (frame[0] !== MESSAGE_SYNC) throw new Error("invalid frame type");
+            if (frame[0] !== MESSAGE_SYNC && frame[0] !== MESSAGE_SNAPSHOT) throw new Error("invalid frame type");
             frames.push(frame);
             payloadBytes += len - 1;
             offset += len;
@@ -280,7 +292,8 @@ export function startRelay(options = {}) {
           if (payloadBytes > config.maxDocument) return { room: null, error: "room-too-large" };
           if (totalBytes + payloadBytes > config.maxTotalBytes) return { room: null, error: "server-full" };
           const room = new Room(id, keyHash, true);
-          room.frames = frames;
+          room.frames = frames.map((buf, i) => ({ seq: i + 1, sender: null, buf }));
+          room.seq = frames.length;
           adjustBytes(room, payloadBytes);
           return { room };
         }
@@ -334,8 +347,9 @@ export function startRelay(options = {}) {
     ws.send(JSON.stringify({ t: "ok", people: room.conns.size, ...(room.e2ee ? { e2ee: true } : {}) }));
 
     if (room.e2ee) {
-      for (const frame of room.frames) ws.send(frame);
-      ws.send(JSON.stringify({ t: "synced" }));
+      room.e2eeState.set(ws, { baseSeq: room.seq, baseCount: 0, broadcastSeqs: [], capped: false });
+      for (const { buf } of room.frames) ws.send(buf);
+      ws.send(JSON.stringify({ t: "synced", seq: room.seq, frames: room.frames.length }));
       for (const [peerWs, frame] of room.e2eeAwareness) {
         if (peerWs !== ws) ws.send(frame);
       }
@@ -363,6 +377,7 @@ export function startRelay(options = {}) {
     room.conns.delete(ws);
     if (room.e2ee) {
       room.e2eeAwareness.delete(ws);
+      room.e2eeState.delete(ws);
     } else if (controlled?.size && !room.destroyed) {
       awarenessProtocol.removeAwarenessStates(room.awareness, [...controlled], null);
     }
@@ -388,10 +403,48 @@ export function startRelay(options = {}) {
         if (room.bytes + data.byteLength > config.maxDocument) return refuse(ws, "room-too-large");
         if (totalBytes + data.byteLength > config.maxTotalBytes) return refuse(ws, "server-full");
         const copy = Buffer.from(bytes);
-        room.frames.push(copy);
+        const seq = ++room.seq;
+        room.frames.push({ seq, sender: ws, buf: copy });
         adjustBytes(room, room.bytes + payload.byteLength);
         room.dirty = true;
-        room.broadcast(copy, ws);
+        room.broadcast(copy, ws, seq);
+        room.scheduleSave();
+      } else if (type === MESSAGE_SNAPSHOT) {
+        if (payload.byteLength < 4 + E2EE_MIN_PACKET_BYTES) return refuse(ws, "bad-message");
+        const appliedRemote = (payload[0] << 24 | payload[1] << 16 | payload[2] << 8 | payload[3]) >>> 0;
+        const packet = payload.subarray(4);
+        const st = room.e2eeState.get(ws);
+        if (!st) return refuse(ws, "bad-message");
+        let trueAckedSeq = st.baseSeq;
+        if (appliedRemote > st.baseCount) {
+          const rel = appliedRemote - st.baseCount;
+          if (rel <= st.broadcastSeqs.length) {
+            trueAckedSeq = st.broadcastSeqs[rel - 1];
+            st.broadcastSeqs.splice(0, rel);
+            st.baseCount += rel;
+            st.baseSeq = trueAckedSeq;
+          } else if (st.capped && st.broadcastSeqs.length > 0) {
+            trueAckedSeq = st.broadcastSeqs[st.broadcastSeqs.length - 1];
+          } else {
+            return refuse(ws, "bad-message");
+          }
+        }
+        let maxOwnSeq = 0;
+        for (const f of room.frames) {
+          if (f.sender === ws && f.seq > maxOwnSeq) maxOwnSeq = f.seq;
+        }
+        const snapSeq = Math.max(trueAckedSeq, maxOwnSeq);
+        const kept = room.frames.filter((f) => f.seq > trueAckedSeq && f.sender !== ws);
+        let nextBytes = packet.byteLength;
+        for (const f of kept) nextBytes += f.buf.byteLength - 1;
+        if (nextBytes > config.maxDocument) return refuse(ws, "room-too-large");
+        if (totalBytes - room.bytes + nextBytes > config.maxTotalBytes) return refuse(ws, "server-full");
+        const snapshotBuf = Buffer.allocUnsafe(1 + packet.byteLength);
+        snapshotBuf[0] = MESSAGE_SNAPSHOT;
+        snapshotBuf.set(packet, 1);
+        room.frames = [{ seq: snapSeq, sender: ws, buf: snapshotBuf }, ...kept];
+        adjustBytes(room, nextBytes);
+        room.dirty = true;
         room.scheduleSave();
       } else if (type === MESSAGE_AWARENESS) {
         if (data.byteLength > config.maxAwareness) return refuse(ws, "bad-message");

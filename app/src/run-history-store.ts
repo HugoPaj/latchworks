@@ -11,13 +11,16 @@ import {
   addSpecRun,
   addWaveRun,
   defaultRunName,
+  deserializePinnedHistory,
   emptyHistory,
   heldResultIds,
+  pinnedHistoryKey,
   pinRun,
   plotsSize,
   releasable,
   removeRun,
   renameRun,
+  serializePinnedHistory,
   type History,
   type SpecRun,
   type WaveRun,
@@ -42,6 +45,45 @@ setResultHolder(() => heldResultIds(get()));
 
 let counter = 0;
 let specCounter = 0;
+
+function projectStorageKey(dir: string | null, project: Project | null): string | null {
+  if (!project) return null;
+  return dir || project.name || null;
+}
+
+function savePinnedRuns(h: History) {
+  if (typeof localStorage === "undefined") return;
+  const { dir, project } = useApp.getState();
+  const key = projectStorageKey(dir, project);
+  if (!key) return;
+  try {
+    const json = serializePinnedHistory(h);
+    if (json) localStorage.setItem(pinnedHistoryKey(key), json);
+    else localStorage.removeItem(pinnedHistoryKey(key));
+  } catch {
+    // Ignore storage quota or security errors.
+  }
+}
+
+function loadPinnedRuns(dir: string | null, project: Project | null): History {
+  if (typeof localStorage === "undefined") return emptyHistory();
+  const key = projectStorageKey(dir, project);
+  if (!key) return emptyHistory();
+  try {
+    const h = deserializePinnedHistory(localStorage.getItem(pinnedHistoryKey(key)));
+    for (const w of h.waves) {
+      const m = /^Run (\d+)\b/.exec(w.name);
+      if (m) counter = Math.max(counter, Number(m[1]));
+    }
+    for (const s of h.specs) {
+      const m = /^Specs (\d+)\b/.exec(s.name);
+      if (m) specCounter = Math.max(specCounter, Number(m[1]));
+    }
+    return h;
+  } catch {
+    return emptyHistory();
+  }
+}
 
 function drop(dropped: WaveRun[]) {
   if (!dropped.length) return;
@@ -73,18 +115,21 @@ export function pin(kind: "waves" | "specs", id: string, pinned: boolean) {
   const out = pinRun(get(), kind, id, pinned);
   if (out.error) return actions.toast(out.error);
   set({ waves: out.history.waves, specs: out.history.specs });
+  savePinnedRuns(out.history);
   drop(out.dropped);
 }
 
 export function rename(kind: "waves" | "specs", id: string, name: string) {
   const h = renameRun(get(), kind, id, name);
   set({ waves: h.waves, specs: h.specs });
+  savePinnedRuns(h);
 }
 
 export function remove(kind: "waves" | "specs", id: string) {
   const out = removeRun(get(), kind, id);
   const compareSpecs = Object.fromEntries(Object.entries(get().compareSpecs).filter(([, v]) => v !== id));
   set({ waves: out.history.waves, specs: out.history.specs, compareSpecs });
+  savePinnedRuns(out.history);
   drop(out.dropped);
 }
 
@@ -149,11 +194,17 @@ useSpecs.subscribe((s, prev) => {
   recordSpecRun({ cellId: cell.id, at: s.at, testbench: activeTestbench(cell), measurements: cell.specs?.measurements ?? [], runs: s.runs, project });
 });
 
-// A project closed or another one opened: its runs go.
+// A project closed or another one opened: its runs go, and any pinned runs for the opened project restore.
 useApp.subscribe((s, prev) => {
   if (s.dir === prev.dir && !!s.project === !!prev.project) return;
+  // Saving an unsaved project to disk for the first time keeps its runs and migrates pinned ones to the new folder key.
+  if (prev.project && s.project && !prev.dir && s.dir && prev.project.name === s.project.name) {
+    savePinnedRuns(get());
+    return;
+  }
   const dropped = get().waves;
-  set({ ...emptyHistory(), overlay: {}, compareSpecs: {} });
+  const restored = s.project ? loadPinnedRuns(s.dir, s.project) : emptyHistory();
+  set({ ...restored, overlay: {}, compareSpecs: {} });
   drop(dropped);
 });
 

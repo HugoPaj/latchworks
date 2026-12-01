@@ -419,6 +419,7 @@ export async function rankParasiticNets(opts: {
   pdk: Pdk;
   measure: (circuit: Circuit) => Promise<Record<string, number | null>>;
   limit?: number;
+  concurrency?: number;
   cancelled?: () => boolean;
   onProgress?: (done: number, total: number) => void;
 }): Promise<{ pre: Record<string, number>; rows: NetImpactRow[] }> {
@@ -429,23 +430,33 @@ export async function rankParasiticNets(opts: {
   const total = candidates.length + 1;
   const pre = clean(await opts.measure(opts.circuit));
   opts.onProgress?.(1, total);
-  const rows: NetImpactRow[] = [];
-  for (const [k, n] of candidates.entries()) {
-    if (opts.cancelled?.()) break;
-    const values = clean(await opts.measure(backAnnotate(opts.circuit, pexOnlyNets(opts.pex, opts.pdk, [n.net]))));
-    let worstPct = 0, worstSpec: string | null = null;
-    for (const [name, v] of Object.entries(values)) {
-      const p = pre[name];
-      if (p === undefined) continue;
-      const d = Math.abs(v - p) / Math.max(Math.abs(p), 1e-30);
-      if (d > worstPct) {
-        worstPct = d;
-        worstSpec = name;
+  const results: (NetImpactRow | undefined)[] = new Array(candidates.length);
+  const workers = Math.max(1, Math.min(candidates.length || 1, Math.floor(opts.concurrency ?? 4)));
+  let nextIdx = 0;
+  let done = 1;
+  const worker = async () => {
+    while (true) {
+      if (opts.cancelled?.()) break;
+      const idx = nextIdx++;
+      if (idx >= candidates.length) break;
+      const n = candidates[idx];
+      const values = clean(await opts.measure(backAnnotate(opts.circuit, pexOnlyNets(opts.pex, opts.pdk, [n.net]))));
+      let worstPct = 0, worstSpec: string | null = null;
+      for (const [name, v] of Object.entries(values)) {
+        const p = pre[name];
+        if (p === undefined) continue;
+        const d = Math.abs(v - p) / Math.max(Math.abs(p), 1e-30);
+        if (d > worstPct) {
+          worstPct = d;
+          worstSpec = name;
+        }
       }
+      results[idx] = { ...n, values, worstPct, worstSpec };
+      opts.onProgress?.(++done, total);
     }
-    rows.push({ ...n, values, worstPct, worstSpec });
-    opts.onProgress?.(k + 2, total);
-  }
+  };
+  await Promise.all(Array.from({ length: workers }, () => worker()));
+  const rows = results.filter((r): r is NetImpactRow => r !== undefined);
   rows.sort((a, b) => b.worstPct - a.worstPct);
   return { pre, rows };
 }

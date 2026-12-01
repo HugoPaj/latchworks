@@ -39,6 +39,8 @@ export interface McpServerOptions {
   project?: Project;
   /** Live session link ws://host:port#room.key. */
   session?: string;
+  /** Disable E2EE for legacy plaintext relay rooms (default: false, E2EE enabled). */
+  plaintext?: boolean;
   /** Name shown to other people in a live session. */
   name?: string;
   /** PDK of a new project (default sky130). */

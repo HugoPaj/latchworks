@@ -21,7 +21,10 @@ export function isOnScreen(run: WaveRun, sim: SimState): boolean {
 }
 
 const when = (at: number | string) => new Date(at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-const kinds = (run: WaveRun) => [...new Set(run.plots.map(plotKind).filter((k): k is ResultKind => !!k && k in RESULT_LABEL))].map((k) => RESULT_LABEL[k]).join(", ");
+const kinds = (run: WaveRun) => {
+  if (!run.plots.length) return "Summary only";
+  return [...new Set(run.plots.map(plotKind).filter((k): k is ResultKind => !!k && k in RESULT_LABEL))].map((k) => RESULT_LABEL[k]).join(", ");
+};
 
 function Name(props: { name: string; onRename: (name: string) => void; data: string }) {
   const [text, setText] = useState<string | null>(null);
@@ -63,7 +66,7 @@ export function RunHistoryBody() {
                   <td className="muted">{kinds(w)}</td>
                   <td className="muted">{changedSince(w.project, cellId)}</td>
                   <td className="tools">
-                    {!shown && <button className={`ghost small${overlay === w.id ? " on" : ""}`} data-runs="overlay" aria-pressed={overlay === w.id} title="Draw this run under the current one in the waveforms" onClick={() => (setOverlay(cellId, overlay === w.id ? null : w.id), useApp.setState({ bottomTab: "waves", bottomOpen: true }))}>{overlay === w.id ? "Overlaid" : "Overlay"}</button>}
+                    {!shown && w.plots.length > 0 && <button className={`ghost small${overlay === w.id ? " on" : ""}`} data-runs="overlay" aria-pressed={overlay === w.id} title="Draw this run under the current one in the waveforms" onClick={() => (setOverlay(cellId, overlay === w.id ? null : w.id), useApp.setState({ bottomTab: "waves", bottomOpen: true }))}>{overlay === w.id ? "Overlaid" : "Overlay"}</button>}
                     <button className={`ghost small${w.pinned ? " on" : ""}`} data-runs="pin" aria-pressed={w.pinned} title={w.pinned ? "Unpin: drop it with the oldest runs" : "Pin: keep it until you unpin or remove it"} onClick={() => pin("waves", w.id, !w.pinned)}>{w.pinned ? "Pinned" : "Pin"}</button>
                     <button className="icon small" title="Remove this run" data-runs="remove" onClick={() => remove("waves", w.id)}><Icon name="trash" size={11} /></button>
                   </td>
@@ -106,7 +109,7 @@ export function OverlayMenu() {
   const cellId = useApp((s) => s.cellId);
   const sim = useApp((s) => s.sim);
   const runs = useRuns();
-  const earlier = wavesOf(runs, cellId).filter((w) => !isOnScreen(w, sim));
+  const earlier = wavesOf(runs, cellId).filter((w) => w.plots.length > 0 && !isOnScreen(w, sim));
   const overlay = earlier.find((w) => w.id === runs.overlay[cellId]);
   if (!earlier.length) return null;
   return (

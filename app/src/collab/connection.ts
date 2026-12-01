@@ -14,6 +14,8 @@ import { decryptPayload, deriveRoomKeys, encryptPayload, frameAad, type RoomKeys
 
 const MESSAGE_SYNC = 0;
 const MESSAGE_AWARENESS = 1;
+const MESSAGE_SNAPSHOT = 2;
+const DEFAULT_COMPACT_FRAMES = 64;
 
 export type LinkStatus = "connecting" | "connected" | "offline" | "refused";
 
@@ -30,6 +32,7 @@ const REASONS: Record<string, string> = {
 
 export interface ConnectionOptions {
   e2ee?: boolean;
+  compactThresholdFrames?: number;
 }
 
 export class Connection {
@@ -51,10 +54,15 @@ export class Connection {
   private awareness: awarenessProtocol.Awareness;
   private onChange: (status: LinkStatus) => void;
   private e2ee: boolean;
+  private compactThresholdFrames: number;
   private keysPromise: Promise<RoomKeys> | null;
   private sendChain: Promise<void> = Promise.resolve();
   private recvChain: Promise<void> = Promise.resolve();
   private replayDone = false;
+  /** Number of post-replay remote MESSAGE_SYNC frames decrypted and applied into `this.doc`. */
+  private appliedRemote = 0;
+  private framesSinceCompact = 0;
+  private compacting = false;
 
   constructor(
     url: string,
@@ -72,6 +80,7 @@ export class Connection {
     this.awareness = awareness;
     this.onChange = onChange;
     this.e2ee = options?.e2ee ?? true;
+    this.compactThresholdFrames = Math.max(2, options?.compactThresholdFrames ?? DEFAULT_COMPACT_FRAMES);
     this.keysPromise = this.e2ee ? deriveRoomKeys(room, key) : null;
     doc.on("update", this.onUpdate);
     awareness.on("update", this.onAwareness);
@@ -159,6 +168,9 @@ export class Connection {
     ws.binaryType = "arraybuffer";
     this.ws = ws;
     this.replayDone = false;
+    this.appliedRemote = 0;
+    this.framesSinceCompact = 0;
+    this.compacting = false;
     this.sendChain = Promise.resolve();
     this.recvChain = Promise.resolve();
     let accepted = false;
@@ -188,7 +200,7 @@ export class Connection {
     ws.onmessage = (e) => {
       if (ws !== this.ws) return;
       if (typeof e.data === "string") {
-        let msg: { t?: string; reason?: string; e2ee?: boolean } = {};
+        let msg: { t?: string; reason?: string; e2ee?: boolean; seq?: number; frames?: number } = {};
         try {
           msg = JSON.parse(e.data);
         } catch {}
@@ -219,15 +231,19 @@ export class Connection {
             this.set("connected");
           }
         } else if (msg.t === "synced" && this.e2ee) {
+          const replayedFrames = typeof msg.frames === "number" ? msg.frames : 0;
           this.recvChain = this.recvChain
             .then(() => {
               if (ws !== this.ws) return;
+              this.appliedRemote = 0;
+              this.framesSinceCompact = replayedFrames;
               const diff = replayDoc ? Y.encodeStateAsUpdate(this.doc, Y.encodeStateVector(replayDoc)) : Y.encodeStateAsUpdate(this.doc);
               replayDoc?.destroy();
               replayDoc = null;
               this.replayDone = true;
               if (diff.byteLength > 2 || (diff.byteLength === 2 && (diff[0] !== 0 || diff[1] !== 0))) {
                 this.enqueueEncrypted(ws, MESSAGE_SYNC, diff);
+                this.framesSinceCompact++;
               }
               const me = this.awareness.getLocalState();
               if (me !== null) {
@@ -239,6 +255,7 @@ export class Connection {
                 this.synced = true;
                 this.set(this.status);
               }
+              this.maybeCompact();
             })
             .catch(() => {});
         } else if (msg.t === "error") {
@@ -263,9 +280,14 @@ export class Connection {
             const { encKey } = await this.keysPromise!;
             const plain = await decryptPayload(encKey, packet, frameAad(this.room, type));
             if (ws !== this.ws) return;
-            if (type === MESSAGE_SYNC) {
+            if (type === MESSAGE_SYNC || type === MESSAGE_SNAPSHOT) {
               if (replayDoc) Y.applyUpdate(replayDoc, plain, this);
               Y.applyUpdate(this.doc, plain, this);
+              if (type === MESSAGE_SYNC && this.replayDone) {
+                this.appliedRemote++;
+                this.framesSinceCompact++;
+                this.maybeCompact();
+              }
             } else if (type === MESSAGE_AWARENESS) {
               awarenessProtocol.applyAwarenessUpdate(this.awareness, plain, this);
             }
@@ -317,6 +339,45 @@ export class Connection {
     if (this.status !== "connecting" && this.status !== "offline") this.set("connecting");
   }
 
+  /** Compacts the relay's E2EE frame history into a single encrypted full-state snapshot. */
+  compact(): Promise<void> {
+    if (!this.e2ee || !this.replayDone || this.status !== "connected" || !this.ws || this.ws.readyState !== 1) {
+      return Promise.resolve();
+    }
+    const targetWs = this.ws;
+    const appliedRemote = this.appliedRemote;
+    const snapshot = Y.encodeStateAsUpdate(this.doc);
+    this.framesSinceCompact = 0;
+    this.compacting = true;
+    const run = this.sendChain
+      .then(async () => {
+        if ((targetWs !== this.ws && !this.closed) || targetWs.readyState !== 1) return;
+        const { encKey } = await this.keysPromise!;
+        const packet = await encryptPayload(encKey, snapshot, frameAad(this.room, MESSAGE_SNAPSHOT));
+        if ((targetWs !== this.ws && !this.closed) || targetWs.readyState !== 1) return;
+        const out = new Uint8Array(1 + 4 + packet.byteLength);
+        out[0] = MESSAGE_SNAPSHOT;
+        out[1] = (appliedRemote >>> 24) & 0xff;
+        out[2] = (appliedRemote >>> 16) & 0xff;
+        out[3] = (appliedRemote >>> 8) & 0xff;
+        out[4] = appliedRemote & 0xff;
+        out.set(packet, 5);
+        targetWs.send(out);
+      })
+      .catch(() => {})
+      .finally(() => {
+        this.compacting = false;
+      });
+    this.sendChain = run;
+    return run;
+  }
+
+  private maybeCompact() {
+    if (this.e2ee && !this.compacting && this.replayDone && this.status === "connected" && this.framesSinceCompact >= this.compactThresholdFrames) {
+      void this.compact();
+    }
+  }
+
   private enqueueEncrypted(targetWs: WebSocket, type: number, payload: Uint8Array) {
     this.sendChain = this.sendChain
       .then(async () => {
@@ -354,6 +415,8 @@ export class Connection {
     if (this.e2ee) {
       if (!this.replayDone || this.ws?.readyState !== 1) return;
       this.enqueueEncrypted(this.ws, MESSAGE_SYNC, update);
+      this.framesSinceCompact++;
+      this.maybeCompact();
       return;
     }
     this.send(MESSAGE_SYNC, (enc) => syncProtocol.writeUpdate(enc, update));

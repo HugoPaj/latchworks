@@ -4,6 +4,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flattenLayout, LAYER, type DrcViolation, type LayerName, type LayoutCell, type LayoutDevice, type RouteSegmentOptions } from "../../../core/layout.ts";
+import { SpatialIndex } from "../../../core/layout-spatial.ts";
 import { nearestEdge } from "../../../core/layout-edit.ts";
 import { refAt } from "../../../core/layout-hierarchy.ts";
 import { clearHighlight, highlightDevice, highlightNet, highlightNetAndDevice, requestPlotSignal } from "../model/crossprobe.ts";
@@ -93,6 +94,15 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
     }
     return map;
   }, [layout]);
+
+  const shapeIndexByLayer = useMemo(() => {
+    const map = new Map<LayerName, SpatialIndex<LayoutCell["shapes"][number]>>();
+    const bin = Math.max(2000, (layout?.lambda || 50) * 40);
+    for (const [layer, list] of shapesByLayer) {
+      if (list.length > 200) map.set(layer, new SpatialIndex(list, bin));
+    }
+    return map;
+  }, [shapesByLayer, layout?.lambda]);
 
   const palette = useMemo(() => ({
     sheet: cssVar("--sheet", "#fbfbfc"),
@@ -239,6 +249,7 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
       cursor: cursorRef.current,
       visible,
       shapesByLayer,
+      shapeIndexByLayer,
       netOfShape,
       ratsnest,
       foundry,

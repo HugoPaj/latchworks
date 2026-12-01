@@ -569,3 +569,36 @@ test("MCP pad_ring: plan, generate (session and saved), tapeout uses the chip, r
   assert.equal(again.isError, true);
   assert.match(again.content[0].text!, /no pad ring to remove/);
 });
+
+test("MCP layout tools: save=true persists cell.layout and a fresh server falls back to saved cell.layout", async () => {
+  const s1 = await createMcpServer({ project: inverterProject(), log: () => {} });
+  // Default (save omitted): stays in-memory only.
+  const genMem = (await callTool(s1, "generate_and_verify_layout", { pex: false })).structuredContent;
+  assert.equal(genMem.saved, false);
+  assert.equal(s1.store.read().cells[0].layout, undefined);
+
+  // save=true persists to cell.layout.
+  const genSaved = (await callTool(s1, "generate_and_verify_layout", { pex: false, save: true })).structuredContent;
+  assert.equal(genSaved.saved, true);
+  assert.ok(s1.store.read().cells[0].layout, "layout persisted to cell.layout");
+
+  // A fresh server with empty rt.layout can edit_layout, add_fill, and check_density on the saved cell.layout.
+  const devId = s1.store.read().cells[0].layout!.devices[0].id;
+  const s2 = await createMcpServer({ project: s1.store.read(), log: () => {} });
+  const movedRes = await callTool(s2, "edit_layout", { op: "move", device: devId, dx: 0.5, dy: 0, save: true });
+  assert.ok(!movedRes.isError, movedRes.content[0].text);
+  const moved = movedRes.structuredContent;
+  assert.equal(moved.saved, true);
+  assert.ok(s2.store.read().cells[0].layout);
+
+  const filledRes = await callTool(s2, "add_fill", { dieUm: 100, save: true });
+  assert.ok(!filledRes.isError, filledRes.content[0].text);
+  const filled = filledRes.structuredContent;
+  assert.equal(filled.saved, true);
+  assert.equal(typeof filled.added, "object");
+
+  const s3 = await createMcpServer({ project: s2.store.read(), log: () => {} });
+  const dens = (await callTool(s3, "check_density", {})).structuredContent;
+  assert.ok(Array.isArray(dens.layers));
+  assert.equal(dens.areaUm.length, 4);
+});

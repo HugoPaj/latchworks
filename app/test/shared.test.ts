@@ -210,3 +210,71 @@ test("structural equality handles nested objects, arrays and undefined propertie
     { nested: { k: 1 }, tags: ["a", "b"] },
   );
 });
+
+test("cell.layout syncs granularly by shape/device/ref id and serializes diff-friendly", () => {
+  const p0 = sample();
+  const layout = {
+    name: "inverter",
+    pdk: "sky130",
+    lambda: 55,
+    shapes: [
+      { id: "s1", layer: "met1", x1: 0, y1: 0, x2: 1, y2: 1, net: "in" },
+      { id: "s2", layer: "met1", x1: 2, y1: 0, x2: 3, y2: 1, net: "out" },
+    ],
+    labels: [{ text: "in", layer: "met1", x: 0.5, y: 0.5 }],
+    pins: [{ name: "in", net: "in", layer: "met1", x1: 0, y1: 0, x2: 1, y2: 1 }],
+    devices: [{ id: "M1", kind: "mos", device: "nmos", w: 1, l: 0.15, m: 1, bbox: { x1: 0, y1: 0, x2: 1, y2: 1 } }],
+    terminals: [],
+    ports: ["in", "out"],
+    bbox: { x1: 0, y1: 0, x2: 3, y2: 1 },
+    rules: { grid: 0.005 },
+    notes: [],
+  } as unknown as Cell["layout"];
+  p0.cells[0].layout = layout;
+
+  const a = peer(p0);
+  const b = peer();
+  sync(a.doc, b.doc);
+  assert.deepEqual(b.project, p0);
+
+  // Unchanged shapes keep their object identity when one shape is edited.
+  const beforeLayout = a.project.cells[0].layout!;
+  const s2Before = beforeLayout.shapes[1];
+  a.editCell("c1", (c) => ({
+    ...c,
+    layout: {
+      ...c.layout!,
+      shapes: [
+        { ...c.layout!.shapes[0], x2: 1.5 },
+        c.layout!.shapes[1],
+      ],
+    },
+  }));
+  const afterLayout = a.project.cells[0].layout!;
+  assert.equal(afterLayout.shapes[1], s2Before, "unchanged shape keeps identity");
+  assert.equal(afterLayout.shapes[0].x2, 1.5);
+
+  // Concurrent edits to different shapes merge cleanly.
+  b.editCell("c1", (c) => ({
+    ...c,
+    layout: {
+      ...c.layout!,
+      shapes: [
+        ...c.layout!.shapes,
+        { id: "s3", layer: "met2", x1: 4, y1: 0, x2: 5, y2: 1, net: "vdd" } as unknown as (typeof c.layout.shapes)[number],
+      ],
+    },
+  }));
+  sync(a.doc, b.doc);
+  assert.deepEqual(a.project, b.project);
+  assert.equal(a.project.cells[0].layout!.shapes[0].x2, 1.5);
+  assert.deepEqual(a.project.cells[0].layout!.shapes.map((s) => s.id), ["s1", "s2", "s3"]);
+
+  // Diff-friendly serialization puts shapes/devices/pins/labels on separate lines and round-trips cleanly.
+  const files = toFiles(a.project);
+  const cellText = files["cells/inverter.cell.json"];
+  assert.match(cellText, /"shapes": \[\n/);
+  assert.match(cellText, /"id":"s1"/);
+  assert.match(cellText, /"id":"s3"/);
+  assert.deepEqual(fromFiles(files), a.project);
+});

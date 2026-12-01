@@ -15,7 +15,6 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 static RUN: AtomicU64 = AtomicU64::new(0);
-const BUNDLED_PDK_IDS: &[&str] = &["sky130", "gf180mcu", "ihp-sg13g2"];
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A run in progress, so that it can be watched and stopped.
@@ -106,7 +105,7 @@ fn is_bundled_pdk(root: &Path, id: &str) -> bool {
     if !plain_name(id) {
         return false;
     }
-    BUNDLED_PDK_IDS.contains(&id) || root.join("pdks").join(id).join("pdk.json").is_file()
+    root.join("pdks").join(id).join("pdk.json").is_file()
 }
 
 fn pdk_data_dir(root: &Path, id: &str, version: &str) -> PathBuf {
@@ -1911,6 +1910,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&custom);
         fs::create_dir_all(root.join("pdks").join("sky130")).unwrap();
+        fs::write(root.join("pdks").join("sky130").join("pdk.json"), "{}").unwrap();
         fs::write(root.join("pdks").join("index.json"), "[]").unwrap();
         std::env::set_var("LATCHWORKS_CUSTOM_PDKS_DIR", &custom);
 

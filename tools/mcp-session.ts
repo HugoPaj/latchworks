@@ -7,6 +7,7 @@ import type { Project } from "../core/model/types.ts";
 import { readProjectDir, writeProjectDir } from "./cli.ts";
 import { AppSocket, findApp, projectSignature, type AppInstance } from "./app-link.ts";
 import { loadYjs } from "./mcp-yjs.ts";
+import { decryptPayload, deriveRoomKeys, encryptPayload, frameAad, type RoomKeys } from "../app/src/collab/crypto.ts";
 import { type Store, type Live, type McpServer, newProject } from "./mcp-core.ts";
 
 // ---------- stores ----------
@@ -78,27 +79,61 @@ export interface SocketLike {
   close(): void;
 }
 
-export async function connectSession(link: string, name: string, seed: () => Project, log: (s: string) => void): Promise<{ store: Store; live: Live }> {
+const MESSAGE_SYNC = 0;
+const MESSAGE_AWARENESS = 1;
+const MESSAGE_SNAPSHOT = 2;
+
+export interface ConnectSessionOptions {
+  e2ee?: boolean;
+}
+
+export async function connectSession(
+  link: string,
+  name: string,
+  seed: () => Project,
+  log: (s: string) => void,
+  options?: ConnectSessionOptions,
+): Promise<{ store: Store; live: Live }> {
   const parsed = parseSessionLink(link);
   if (!parsed) throw new Error(`Not a session link: ${link} (expected ws://host:port#room.key).`);
-  return joinPeer(() => new WebSocket(parsed.relay) as unknown as SocketLike, { t: "hello", v: 1, room: parsed.room, key: parsed.key }, { where: parsed.relay, room: parsed.room, kind: "session" }, name, seed, log);
+  const e2ee = options?.e2ee ?? true;
+  const keys = e2ee ? await deriveRoomKeys(parsed.room, parsed.key) : null;
+  const hello: Record<string, unknown> = e2ee
+    ? { t: "hello", v: 1, room: parsed.room, key: keys!.authKey, e2ee: true }
+    : { t: "hello", v: 1, room: parsed.room, key: parsed.key };
+  return joinPeer(
+    () => new WebSocket(parsed.relay) as unknown as SocketLike,
+    hello,
+    { where: parsed.relay, room: parsed.room, kind: "session", e2ee, keys },
+    name,
+    seed,
+    log,
+  );
 }
 
 /** Joins the project open in the Latchworks app on this computer. */
 async function connectApp(app: AppInstance, projectDir: string | undefined, name: string, log: (s: string) => void): Promise<{ store: Store; live: Live }> {
   // findApp matched the folders with links and short names resolved: send the app's own spelling.
   void projectDir;
-  return joinPeer(() => new AppSocket(app.port), { t: "hello", v: 1, key: app.key, project: app.project, name }, { where: `the Latchworks app (process ${app.pid})`, room: "app", kind: "app" }, name, null, log);
+  return joinPeer(() => new AppSocket(app.port), { t: "hello", v: 1, key: app.key, project: app.project, name }, { where: `the Latchworks app (process ${app.pid})`, room: "app", kind: "app", e2ee: false, keys: null }, name, null, log);
 }
 
 const REFUSALS: Record<string, string> = {
   "wrong-key": "the key does not match",
+  "wrong-mode": "this session requires a different encryption mode",
   "other-project": "the app has a different project open",
   "no-project": "the app has no project open",
   "project-closed": "the project was closed",
 };
 
-async function joinPeer(open: () => SocketLike, hello: Record<string, unknown>, at: { where: string; room: string; kind: "session" | "app" }, name: string, seed: (() => Project) | null, log: (s: string) => void): Promise<{ store: Store; live: Live }> {
+async function joinPeer(
+  open: () => SocketLike,
+  hello: Record<string, unknown>,
+  at: { where: string; room: string; kind: "session" | "app"; e2ee: boolean; keys: RoomKeys | null },
+  name: string,
+  seed: (() => Project) | null,
+  log: (s: string) => void,
+): Promise<{ store: Store; live: Live }> {
   const { Y, syncProtocol, awarenessProtocol, encoding, decoding } = await loadYjs();
   const { SharedProject, writeProject } = await import("../app/src/collab/shared.ts");
 
@@ -110,7 +145,24 @@ async function joinPeer(open: () => SocketLike, hello: Record<string, unknown>, 
   ws.binaryType = "arraybuffer";
   let accepted = false;
   let synced = false;
+  let replayDone = !at.e2ee;
+  let replayDoc: InstanceType<typeof Y.Doc> | null = null;
   let refused = "";
+  let sendChain: Promise<void> = Promise.resolve();
+  let recvChain: Promise<void> = Promise.resolve();
+  const enqueueEncrypted = (type: number, payload: Uint8Array) => {
+    sendChain = sendChain
+      .then(async () => {
+        if (ws.readyState !== 1 || !at.keys) return;
+        const packet = await encryptPayload(at.keys.encKey, payload, frameAad(at.room, type));
+        if (ws.readyState !== 1) return;
+        const out = new Uint8Array(1 + packet.byteLength);
+        out[0] = type;
+        out.set(packet, 1);
+        ws.send(out);
+      })
+      .catch(() => {});
+  };
   const send = (type: number, write: (enc: import("lib0/encoding").Encoder) => void) => {
     if (ws.readyState !== 1) return;
     const enc = encoding.createEncoder();
@@ -118,9 +170,20 @@ async function joinPeer(open: () => SocketLike, hello: Record<string, unknown>, 
     write(enc);
     ws.send(encoding.toUint8Array(enc));
   };
-  const sendAwareness = (ids: number[]) => send(1, (enc) => encoding.writeVarUint8Array(enc, awarenessProtocol.encodeAwarenessUpdate(awareness, ids)));
+  const sendAwareness = (ids: number[]) => {
+    if (at.e2ee) {
+      if (ws.readyState === 1 && replayDone) enqueueEncrypted(MESSAGE_AWARENESS, awarenessProtocol.encodeAwarenessUpdate(awareness, ids));
+      return;
+    }
+    send(MESSAGE_AWARENESS, (enc) => encoding.writeVarUint8Array(enc, awarenessProtocol.encodeAwarenessUpdate(awareness, ids)));
+  };
   doc.on("update", (update: Uint8Array, origin: unknown) => {
-    if (origin !== REMOTE && accepted) send(0, (enc) => syncProtocol.writeUpdate(enc, update));
+    if (origin === REMOTE || !accepted) return;
+    if (at.e2ee) {
+      if (replayDone && ws.readyState === 1) enqueueEncrypted(MESSAGE_SYNC, update);
+      return;
+    }
+    send(MESSAGE_SYNC, (enc) => syncProtocol.writeUpdate(enc, update));
   });
   awareness.on("update", ({ added, updated, removed }: { added: number[]; updated: number[]; removed: number[] }, origin: unknown) => {
     if (origin === REMOTE) return;
@@ -132,38 +195,89 @@ async function joinPeer(open: () => SocketLike, hello: Record<string, unknown>, 
   ws.onopen = () => ws.send(JSON.stringify(hello));
   ws.onmessage = (e) => {
     if (typeof e.data === "string") {
-      let msg: { t?: string; reason?: string } = {};
+      let msg: { t?: string; reason?: string; e2ee?: boolean } = {};
       try {
         msg = JSON.parse(e.data);
       } catch {}
       if (msg.t === "ok") {
+        if (at.e2ee && msg.e2ee !== true) {
+          refused = "wrong-mode";
+          try {
+            ws.close();
+          } catch {}
+          wake();
+          return;
+        }
         accepted = true;
-        send(0, (enc) => syncProtocol.writeSyncStep1(enc, doc));
-        const me = awareness.getLocalState();
-        if (me) sendAwareness([doc.clientID]);
+        if (at.e2ee) {
+          replayDoc = new Y.Doc();
+          replayDone = false;
+        } else {
+          send(MESSAGE_SYNC, (enc) => syncProtocol.writeSyncStep1(enc, doc));
+          const me = awareness.getLocalState();
+          if (me) sendAwareness([doc.clientID]);
+        }
+      } else if (msg.t === "synced" && at.e2ee) {
+        recvChain = recvChain
+          .then(() => {
+            const diff = replayDoc ? Y.encodeStateAsUpdate(doc, Y.encodeStateVector(replayDoc)) : Y.encodeStateAsUpdate(doc);
+            replayDoc?.destroy();
+            replayDoc = null;
+            replayDone = true;
+            if (diff.byteLength > 2 || (diff.byteLength === 2 && (diff[0] !== 0 || diff[1] !== 0))) {
+              enqueueEncrypted(MESSAGE_SYNC, diff);
+            }
+            const me = awareness.getLocalState();
+            if (me) enqueueEncrypted(MESSAGE_AWARENESS, awarenessProtocol.encodeAwarenessUpdate(awareness, [doc.clientID]));
+            if (!synced) {
+              synced = true;
+              wake();
+            }
+          })
+          .catch(() => {});
       } else if (msg.t === "error") {
         refused = msg.reason ?? "refused";
         wake();
       }
       return;
     }
+    if (at.e2ee) {
+      const raw = new Uint8Array(e.data as ArrayBuffer);
+      if (raw.byteLength < 2 || !at.keys) return;
+      const type = raw[0];
+      const packet = raw.subarray(1);
+      recvChain = recvChain
+        .then(async () => {
+          const plain = await decryptPayload(at.keys!.encKey, packet, frameAad(at.room, type));
+          if (type === MESSAGE_SYNC || type === MESSAGE_SNAPSHOT) {
+            if (replayDoc) Y.applyUpdate(replayDoc, plain, REMOTE);
+            Y.applyUpdate(doc, plain, REMOTE);
+          } else if (type === MESSAGE_AWARENESS) {
+            awarenessProtocol.applyAwarenessUpdate(awareness, plain, REMOTE);
+          }
+        })
+        .catch(() => {});
+      return;
+    }
     const dec = decoding.createDecoder(new Uint8Array(e.data as ArrayBuffer));
     const type = decoding.readVarUint(dec);
-    if (type === 0) {
+    if (type === MESSAGE_SYNC) {
       const enc = encoding.createEncoder();
-      encoding.writeVarUint(enc, 0);
+      encoding.writeVarUint(enc, MESSAGE_SYNC);
       const kind = syncProtocol.readSyncMessage(dec, enc, doc, REMOTE);
       if (encoding.length(enc) > 1) ws.send(encoding.toUint8Array(enc));
       if (kind === syncProtocol.messageYjsSyncStep2 && !synced) {
         synced = true;
         wake();
       }
-    } else if (type === 1) {
+    } else if (type === MESSAGE_AWARENESS) {
       awarenessProtocol.applyAwarenessUpdate(awareness, decoding.readVarUint8Array(dec), REMOTE);
     }
   };
   let live: Live | null = null;
   ws.onclose = () => {
+    replayDoc?.destroy();
+    replayDoc = null;
     if (!synced) {
       refused ||= "closed";
       wake();
@@ -174,6 +288,8 @@ async function joinPeer(open: () => SocketLike, hello: Record<string, unknown>, 
   };
   ws.onerror = () => {};
   const discard = () => {
+    replayDoc?.destroy();
+    replayDoc = null;
     awareness.destroy();
     shared.destroy();
     try {
@@ -236,10 +352,26 @@ async function joinPeer(open: () => SocketLike, hello: Record<string, unknown>, 
       } catch {}
       awareness.destroy();
       shared.destroy();
-      try {
-        ws.close();
-      } catch {}
-      doc.destroy();
+      if (at.e2ee) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const done = sendChain.finally(() => {
+          if (timer !== undefined) clearTimeout(timer);
+        });
+        const timeout = new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, 500);
+        });
+        void Promise.race([done, timeout]).finally(() => {
+          try {
+            ws.close();
+          } catch {}
+          doc.destroy();
+        });
+      } else {
+        try {
+          ws.close();
+        } catch {}
+        doc.destroy();
+      }
     },
   };
   return { store, live };

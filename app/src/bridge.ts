@@ -5,7 +5,7 @@ import { plainLauncherPath } from "./ui/agent-brief.ts";
 import type { GmidSizing, GmidTable } from "../../core/gmid.ts";
 import type { Pdk } from "../../core/pdk.ts";
 import type { SignoffJob, SignoffRun } from "../../core/signoff.ts";
-import { adaptForVacask, adaptForXyce, ENGINE_CAPABILITIES, XYCE_HB_FD_FILE, type SimulatorEngine, type SimulatorInfo } from "../../core/simulators.ts";
+import { adaptForVacask, adaptForXyce, ENGINE_CAPABILITIES, SIMULATOR_META, XYCE_HB_FD_FILE, type SimulatorEngine, type SimulatorInfo } from "../../core/simulators.ts";
 import { parseXyceHbFd } from "../../core/harmonic-balance.ts";
 import { decodeFrame, type FrameColumn, type ResultHeader } from "../../core/wire.ts";
 
@@ -78,9 +78,9 @@ export interface RunPhysicalToolResult {
 const DEFAULT_SIMULATORS: SimulatorInfo[] = [
   {
     id: "ngspice",
-    label: "ngspice 47 (bundled)",
-    description: "The bundled open-source SPICE engine with OSDI Verilog-A models. Always available.",
-    capabilities: { harmonicBalance: false, multiCore: false, osdi: true, sparam: true, noise: true, poleZero: true, transientNoise: true, phaseNoise: false },
+    label: SIMULATOR_META.ngspice.label,
+    description: SIMULATOR_META.ngspice.description,
+    capabilities: ENGINE_CAPABILITIES.ngspice,
     available: true,
     version: "47",
   },
@@ -122,6 +122,18 @@ export interface JobProgress {
   seconds: number;
   plot: string | null;
   value: number | null;
+}
+
+/**
+ * A binary reply as an ArrayBuffer. Tauri hands one over when its IPC goes through the custom
+ * protocol; when that is blocked (a content security policy without `ipc:`), it falls back to
+ * messages, where the same bytes arrive as an array of numbers.
+ */
+export function asArrayBuffer(reply: unknown): ArrayBuffer {
+  if (reply instanceof ArrayBuffer) return reply;
+  if (ArrayBuffer.isView(reply)) return new Uint8Array(reply.buffer, reply.byteOffset, reply.byteLength).slice().buffer;
+  if (Array.isArray(reply)) return Uint8Array.from(reply as number[]).buffer;
+  throw new Error("The desktop backend sent a reply that is not binary data. Restart Latchworks; if it happens again, reinstall it.");
 }
 
 /** Splits a binary result message (core/wire.ts) into plots. */
@@ -272,6 +284,7 @@ const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window
 
 async function tauriBackend(): Promise<Backend> {
   const { invoke } = await import("@tauri-apps/api/core");
+  const invokeBytes = async (cmd: string, args?: Record<string, unknown>) => asArrayBuffer(await invoke<unknown>(cmd, args));
   const dialog = await import("@tauri-apps/plugin-dialog");
   const agentLink: AgentLinkBackend = {
     async listen(onAgent, onFolderChanged) {
@@ -307,8 +320,8 @@ async function tauriBackend(): Promise<Backend> {
         const x = await invoke<{ available: boolean; command?: string; version?: string | null }>("find_xyce");
         list.push({
           id: "xyce",
-          label: "Xyce (Sandia)",
-          description: "Your installed Xyce: harmonic balance and large circuits. Latchworks does not bundle it.",
+          label: SIMULATOR_META.xyce.label,
+          description: SIMULATOR_META.xyce.description,
           capabilities: ENGINE_CAPABILITIES.xyce,
           available: x.available,
           ...(x.command ? { command: x.command } : {}),
@@ -322,8 +335,8 @@ async function tauriBackend(): Promise<Backend> {
         const v = await invoke<{ available: boolean; command?: string; version?: string | null }>("find_vacask");
         list.push({
           id: "vacask",
-          label: "VACASK",
-          description: "Your installed VACASK: Verilog-A-native SPICE engine (OSDI device models). Latchworks does not bundle it.",
+          label: SIMULATOR_META.vacask.label,
+          description: SIMULATOR_META.vacask.description,
           capabilities: ENGINE_CAPABILITIES.vacask,
           available: v.available,
           ...(v.command ? { command: v.command } : {}),
@@ -339,7 +352,7 @@ async function tauriBackend(): Promise<Backend> {
       if (engine === "xyce") {
         // Rewritten here for Xyce; the desktop backend runs the user's Xyce on it.
         const adapted = adaptForXyce(netlist);
-        const out = decodeResult(await invoke<ArrayBuffer>("simulate", { pdkId, netlist: adapted.netlist, job: job ?? null, engine }));
+        const out = decodeResult(await invokeBytes("simulate", { pdkId, netlist: adapted.netlist, job: job ?? null, engine }));
         const notes = adapted.warnings.length ? `Warnings (xyce):\n${adapted.warnings.join("\n")}\n\n` : "";
         return { ...out, log: notes + out.log };
       }
@@ -347,7 +360,7 @@ async function tauriBackend(): Promise<Backend> {
         // Rewritten here for VACASK; fall back gracefully if this desktop build lacks VACASK support.
         const adapted = adaptForVacask(netlist);
         try {
-          const out = decodeResult(await invoke<ArrayBuffer>("simulate", { pdkId, netlist: adapted.netlist, job: job ?? null, engine }));
+          const out = decodeResult(await invokeBytes("simulate", { pdkId, netlist: adapted.netlist, job: job ?? null, engine }));
           const notes = adapted.warnings.length ? `Warnings (vacask):\n${adapted.warnings.join("\n")}\n\n` : "";
           return { ...out, log: notes + out.log };
         } catch (e) {
@@ -361,7 +374,7 @@ async function tauriBackend(): Promise<Backend> {
       if (engine && engine !== "ngspice") {
         return { ok: false, message: `Unknown simulator "${engine}". Choose ngspice, Xyce or VACASK under Simulate → Analyses → Advanced → Engine.`, log: "" };
       }
-      return decodeResult(await invoke<ArrayBuffer>("simulate", { pdkId, netlist, job: job ?? null }));
+      return decodeResult(await invokeBytes("simulate", { pdkId, netlist, job: job ?? null }));
     },
     characterizeGmid: async (req) => {
       try {
@@ -397,8 +410,8 @@ async function tauriBackend(): Promise<Backend> {
         return { steps: [{ tool: job.steps[0]?.tool ?? "magic", code: null, stdout: "", stderr: String((e as Error)?.message ?? e) }], outputs: {} };
       }
     },
-    readPdkCellFile: async (pdkId, file) => new Uint8Array(await invoke<ArrayBuffer>("read_pdk_cell_file", { pdkId, file })),
-    columns: async (plot, vars) => withColumns(plot, await invoke<ArrayBuffer>("result_columns", { result: plot.pending!.result, plot: plot.pending!.plot, vars })),
+    readPdkCellFile: async (pdkId, file) => new Uint8Array(await invokeBytes("read_pdk_cell_file", { pdkId, file })),
+    columns: async (plot, vars) => withColumns(plot, await invokeBytes("result_columns", { result: plot.pending!.result, plot: plot.pending!.plot, vars })),
     release: (results) => invoke("release_results", { results }),
     cancel: (jobs) => invoke("cancel_jobs", { jobs }),
     progress: (job) => invoke("job_progress", { job }),

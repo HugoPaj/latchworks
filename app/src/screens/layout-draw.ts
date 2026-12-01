@@ -4,6 +4,7 @@
 // being drawn. No React: the canvas calls `drawLayout` on every frame it needs.
 
 import { LAYER, LAYERS, measureRuler, refBounds, type Box, type DrcViolation, type LayerName, type LayoutCell } from "../../../core/layout.ts";
+import { SpatialIndex } from "../../../core/layout-spatial.ts";
 import type { SignoffFinding } from "../../../core/signoff.ts";
 import { isDeviceHighlighted, isNetHighlighted, type CrossProbeState } from "../model/crossprobe.ts";
 import type { layoutExtraction, LayoutPt, LayoutState, LayoutTool } from "../model/layout-store.ts";
@@ -38,6 +39,7 @@ export interface LayoutFrame {
   cursor: { x: number; y: number } | null;
   visible: Record<LayerName, boolean>;
   shapesByLayer: Map<LayerName, LayoutCell["shapes"]>;
+  shapeIndexByLayer?: Map<LayerName, SpatialIndex<LayoutCell["shapes"][number]>>;
   netOfShape: Map<string, string>;
   ratsnest: ReturnType<typeof layoutExtraction>["ratsnest"];
   foundry: SignoffFinding[];
@@ -54,7 +56,7 @@ export interface LayoutFrame {
 
 /** Draws one frame of the layout onto `c`. */
 export function drawLayout(c: HTMLCanvasElement, frame: LayoutFrame) {
-  const { size, palette, theme, layout, view, readOnly, cp, highlightedNet, highlightedDevice, selected, selectedInstance, selectedRef, drag, cursor, visible, shapesByLayer, netOfShape, ratsnest, foundry, drc, hoverViolation, activeRoute, rulers, draft, tool, activeLayer, pathScale, snapW } = frame;
+  const { size, palette, theme, layout, view, readOnly, cp, highlightedNet, highlightedDevice, selected, selectedInstance, selectedRef, drag, cursor, visible, shapesByLayer, shapeIndexByLayer, netOfShape, ratsnest, foundry, drc, hoverViolation, activeRoute, rulers, draft, tool, activeLayer, pathScale, snapW } = frame;
   const dpr = window.devicePixelRatio || 1;
   const targetW = Math.round(size.w * dpr);
   const targetH = Math.round(size.h * dpr);
@@ -119,20 +121,73 @@ export function drawLayout(c: HTMLCanvasElement, frame: LayoutFrame) {
 
   const movingRef = drag?.kind === "moveRef" && drag.moved ? drag : null;
   const ofMovingRef = (s: { id: string }) => !!movingRef && s.id.startsWith(`${movingRef.ref}/`);
+  const dxMove = moving ? moving.dx : movingRef ? movingRef.dx : 0;
+  const dyMove = moving ? moving.dy : movingRef ? movingRef.dy : 0;
+  const queryBox: Box = moving || movingRef
+    ? { x1: Math.min(tl.x, tl.x - dxMove), y1: Math.min(br.y, br.y - dyMove), x2: Math.max(br.x, br.x - dxMove), y2: Math.max(tl.y, tl.y - dyMove) }
+    : { x1: tl.x, y1: br.y, x2: br.x, y2: tl.y };
+
   for (const def of LAYERS) {
     if (!visible[def.name]) continue;
     const layerShapes = shapesByLayer.get(def.name);
     if (!layerShapes?.length) continue;
+    const index = shapeIndexByLayer?.get(def.name);
+    let candidates = layerShapes;
+    if (index) {
+      const cols = Math.floor(queryBox.x2 / index.bin) - Math.floor(queryBox.x1 / index.bin) + 1;
+      const rows = Math.floor(queryBox.y2 / index.bin) - Math.floor(queryBox.y1 / index.bin) + 1;
+      // When zoomed out over a large die, iterating shapes directly is faster than querying tens of thousands of grid cells.
+      if (cols * rows <= layerShapes.length / 2) candidates = index.query(queryBox);
+    }
+    if (!candidates.length) continue;
+
     const marker = def.kind === "marker" || def.kind === "implant" || def.kind === "well";
-    for (const s of layerShapes) {
+    const normalFillAlpha = marker ? 0.12 : def.kind === "cut" ? 0.85 : anyCpHighlight ? 0.2 : 0.44;
+    const normalStrokeAlpha = marker ? 0.5 : 0.95;
+
+    const special: { s: LayoutCell["shapes"][number]; a: { x: number; y: number }; w: number; h: number; ghost: boolean; lit: boolean }[] = [];
+    const normalRects: { x: number; y: number; w: number; h: number }[] = [];
+
+    for (const s of candidates) {
       const ghost = isMovingShape(s) || ofMovingRef(s);
       if (!ghost && !inView(s)) continue;
-      const ox = ghost && moving ? moving.dx : ghost && movingRef ? movingRef.dx : 0;
-      const oy = ghost && moving ? moving.dy : ghost && movingRef ? movingRef.dy : 0;
+      const ox = ghost ? dxMove : 0;
+      const oy = ghost ? dyMove : 0;
       const a = toScreen(view, s.x1 + ox, s.y2 + oy);
       const w = (s.x2 - s.x1) * view.scale, h = (s.y2 - s.y1) * view.scale;
       const net = netOfShape.get(s.id) ?? s.net;
       const lit = isLitNet(net) || isLitDev(s.device);
+      if (ghost || lit || sel.has(s.id)) {
+        special.push({ s, a, w, h, ghost, lit });
+      } else {
+        normalRects.push({ x: a.x, y: a.y, w, h });
+      }
+    }
+
+    if (normalRects.length) {
+      g.fillStyle = def.color;
+      g.globalAlpha = normalFillAlpha;
+      g.beginPath();
+      for (let i = 0; i < normalRects.length; i++) {
+        const r = normalRects[i];
+        g.rect(r.x, r.y, r.w, r.h);
+      }
+      g.fill();
+
+      g.strokeStyle = def.color;
+      g.globalAlpha = normalStrokeAlpha;
+      g.lineWidth = 1;
+      if (marker) g.setLineDash([4, 3]);
+      g.beginPath();
+      for (let i = 0; i < normalRects.length; i++) {
+        const r = normalRects[i];
+        g.rect(r.x + 0.5, r.y + 0.5, Math.max(0, r.w - 1), Math.max(0, r.h - 1));
+      }
+      g.stroke();
+      if (marker) g.setLineDash([]);
+    }
+
+    for (const { s, a, w, h, ghost, lit } of special) {
       g.globalAlpha = ghost ? 0.65 : marker ? 0.12 : def.kind === "cut" ? 0.85 : lit ? 0.82 : anyCpHighlight ? 0.2 : 0.44;
       g.fillStyle = def.color;
       g.fillRect(a.x, a.y, w, h);

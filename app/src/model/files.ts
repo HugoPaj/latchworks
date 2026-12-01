@@ -6,6 +6,31 @@ import { defaultSim, type Cell, type Project } from "../../../core/model/types.t
 
 const fileName = (cell: Cell) => `cells/${cell.name.replace(/[^A-Za-z0-9_-]+/g, "_")}.cell.json`;
 
+const LAYOUT_MULTILINE_ARRAYS = new Set(["shapes", "devices", "pins", "refs", "labels", "terminals", "markers", "notes", "opaque"]);
+
+function layoutJson(layout: unknown, indent = "  "): string {
+  if (typeof layout !== "object" || layout === null || Array.isArray(layout)) return JSON.stringify(layout);
+  const rec = layout as Record<string, unknown>;
+  const entries = Object.entries(rec).filter(([, v]) => v !== undefined);
+  if (!entries.length) return "{}";
+  const inner = indent + "  ";
+  const lines = entries.map(([k, v]) => {
+    if (LAYOUT_MULTILINE_ARRAYS.has(k) && Array.isArray(v)) {
+      if (v.length === 0) return `${inner}${JSON.stringify(k)}: []`;
+      return `${inner}${JSON.stringify(k)}: [\n${v.map((item) => `${inner}  ${JSON.stringify(item)}`).join(",\n")}\n${inner}]`;
+    }
+    if (k === "library" && typeof v === "object" && v !== null && !Array.isArray(v)) {
+      const libEntries = Object.entries(v as Record<string, unknown>).filter(([, lv]) => lv !== undefined);
+      if (!libEntries.length) return `${inner}"library": {}`;
+      const libInner = inner + "  ";
+      const libLines = libEntries.map(([lk, lv]) => `${libInner}${JSON.stringify(lk)}: ${layoutJson(lv, libInner)}`);
+      return `${inner}"library": {\n${libLines.join(",\n")}\n${inner}}`;
+    }
+    return `${inner}${JSON.stringify(k)}: ${JSON.stringify(v)}`;
+  });
+  return `{\n${lines.join(",\n")}\n${indent}}`;
+}
+
 /** Compact but diff-friendly: one part or wire per line. The active testbench is not saved (model/testbenches.ts). */
 function cellJson(view: Cell): string {
   const cell = savedCell(view);
@@ -22,7 +47,7 @@ function cellJson(view: Cell): string {
     ...(cell.views?.length ? [`  "views": ${JSON.stringify(cell.views)},`] : []),
     // Several testbenches (or one renamed): all of them, in their fixed order, in place of "sim" / "specs".
     ...(cell.testbenches?.length ? [`  "testbenches": [\n${cell.testbenches.map((t) => `    ${JSON.stringify(t)}`).join(",\n")}\n  ],`] : []),
-    ...(cell.layout ? [`  "layout": ${JSON.stringify(cell.layout)},`] : []),
+    ...(cell.layout ? [`  "layout": ${layoutJson(cell.layout)},`] : []),
     `  "parts": ${rows(cell.parts)},`,
     `  "wires": ${rows(cell.wires)}`,
     "}",

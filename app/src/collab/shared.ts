@@ -28,7 +28,8 @@ const ORDER = "~o";
 const KEYS = "~k";
 
 const PROJECT_CHILDREN = new Set(["cells", "params", "libraries", "comments"]);
-const CELL_CHILDREN = new Set(["parts", "wires", "sim", "params", "symbol", "views", "specs", "testbenches"]);
+const CELL_CHILDREN = new Set(["parts", "wires", "sim", "params", "symbol", "views", "specs", "testbenches", "layout"]);
+const LAYOUT_CHILDREN = new Set(["shapes", "devices", "refs"]);
 const SPECS_CHILDREN = new Set(["measurements", "matrix"]);
 const NONE = new Set<string>();
 
@@ -238,6 +239,17 @@ function writeSpecs(parent: Y.Map<Json>, prev: unknown, next: unknown) {
   }
 }
 
+function writeLayout(parent: Y.Map<Json>, prev: unknown, next: unknown) {
+  const prevRec = isPlainObject(prev) ? prev : null;
+  const nextRec = isPlainObject(next) ? next : null;
+  const sub = writeNestedRecord(parent, "layout", prev, next, LAYOUT_CHILDREN);
+  if (sub && nextRec) {
+    writeNestedItems(sub, "shapes", prevRec?.shapes, nextRec.shapes);
+    writeNestedItems(sub, "devices", prevRec?.devices, nextRec.devices);
+    writeNestedItems(sub, "refs", prevRec?.refs, nextRec.refs);
+  }
+}
+
 const benchCache = new WeakMap<Testbench[], Item[]>();
 /** Testbenches as items keyed by name, so two people changing different testbenches both keep their change. */
 function benchItems(cell: SavedCell | null | undefined): Item[] | undefined {
@@ -269,6 +281,7 @@ export function writeProject(doc: Y.Doc, prev: Project | null, next: Project) {
     writeNestedItems(map, "views", was?.views, cell.views);
     writeSpecs(map, was?.specs, cell.specs);
     writeNestedItems(map, "testbenches", benchItems(was), benchItems(cell));
+    writeLayout(map, was?.layout, cell.layout);
     writeItems(map.get("parts") as Y.Map<Y.Map<Json>>, was?.parts, cell.parts ?? [], writeLeaf);
     writeItems(map.get("wires") as Y.Map<Y.Map<Json>>, was?.wires, cell.wires ?? [], writeLeaf);
   });
@@ -371,6 +384,19 @@ export class SharedProject {
     });
   }
 
+  private nestedLayout(val: unknown): Rec | undefined {
+    if (!(val instanceof Y.Map)) return undefined;
+    return this.memo(val, () => {
+      const m = val as Y.Map<Json>;
+      return readRecord(m, (k) => {
+        if (k === "shapes") return this.nestedItems(m.get("shapes"));
+        if (k === "devices") return this.nestedItems(m.get("devices"));
+        if (k === "refs") return this.nestedItems(m.get("refs"));
+        return undefined;
+      });
+    });
+  }
+
   read(): Project {
     if (this.whole) return this.whole;
     const cells = sorted(this.doc.getMap<Y.Map<Json>>("cells")).map(([id, map]) =>
@@ -386,6 +412,7 @@ export class SharedProject {
           if (k === "views") return this.nestedItems(map.get("views"));
           if (k === "specs") return this.nestedSpecs(map.get("specs"));
           if (k === "testbenches") return this.nestedItems(map.get("testbenches"))?.map(({ id: _id, ...t }) => t);
+          if (k === "layout") return this.nestedLayout(map.get("layout"));
           return undefined;
         });
         rec.parts ??= parts;

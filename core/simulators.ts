@@ -7,7 +7,10 @@
 
 import { parseXyceHbFd, parseXyceHbTd } from "./harmonic-balance.ts";
 import type { Pdk } from "./pdk.ts";
+import SIMULATOR_META from "./simulators.json" with { type: "json" };
 import { parseTouchstone, portsFromFileName } from "./touchstone.ts";
+
+export { SIMULATOR_META };
 
 /** A result plot, as core/rawfile.ts reads it (declared here so this file stays free of Node types). */
 export interface Plot {
@@ -129,7 +132,7 @@ export function buildHarmonicBalanceDirective(tones: (number | HbTone)[], opts: 
 // ---------- ngspice ----------
 
 // The bundled ngspice 47 has .pz and trnoise sources, and neither .pss nor phase noise.
-const NGSPICE_CAPS: SimulatorCapabilities = { harmonicBalance: false, multiCore: false, osdi: true, sparam: true, noise: true, poleZero: true, transientNoise: true, phaseNoise: false };
+const NGSPICE_CAPS: SimulatorCapabilities = SIMULATOR_META.ngspice.capabilities;
 
 // Minimal shapes of the Node modules used here, so the file type-checks without Node types.
 interface SpawnResult {
@@ -176,8 +179,8 @@ const rawModule = () => load("./rawfile.ts") as Promise<{ parseRaw(buf: Uint8Arr
 
 const ngspiceAdapter: SimulatorAdapter = {
   id: "ngspice",
-  label: "ngspice 47 (bundled)",
-  description: "The bundled open-source SPICE engine with OSDI Verilog-A models. Always available.",
+  label: SIMULATOR_META.ngspice.label,
+  description: SIMULATOR_META.ngspice.description,
   capabilities: NGSPICE_CAPS,
   adaptNetlist(netlist, opts = {}) {
     const warnings: string[] = [];
@@ -794,10 +797,10 @@ async function runExternal(
 
 const xyceAdapter: SimulatorAdapter = {
   id: "xyce",
-  label: "Xyce (Sandia)",
-  description: "Massively parallel SPICE engine with harmonic balance. Uses MPI for multi-core runs when available.",
+  label: SIMULATOR_META.xyce.label,
+  description: SIMULATOR_META.xyce.description,
   // Xyce has no .pz and no trnoise sources; its phase noise is not wired up here.
-  capabilities: { harmonicBalance: true, multiCore: true, osdi: false, sparam: true, noise: true, poleZero: false, transientNoise: false, phaseNoise: false },
+  capabilities: SIMULATOR_META.xyce.capabilities,
   adaptNetlist: adaptForXyce,
   async detect() {
     const command = await whichProgram(["Xyce", "xyce"], "LATCHWORKS_XYCE");
@@ -845,9 +848,9 @@ const xyceAdapter: SimulatorAdapter = {
 
 const vacaskAdapter: SimulatorAdapter = {
   id: "vacask",
-  label: "VACASK",
-  description: "Modern Verilog-A-native SPICE engine (OSDI device models, Spectre-like netlists).",
-  capabilities: { harmonicBalance: false, multiCore: true, osdi: true, sparam: false, noise: true, poleZero: false, transientNoise: false, phaseNoise: false },
+  label: SIMULATOR_META.vacask.label,
+  description: SIMULATOR_META.vacask.description,
+  capabilities: SIMULATOR_META.vacask.capabilities,
   adaptNetlist: adaptForVacask,
   async detect() {
     const command = await whichProgram(["vacask"], "LATCHWORKS_VACASK");

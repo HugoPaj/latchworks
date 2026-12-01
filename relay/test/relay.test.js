@@ -356,23 +356,133 @@ test("backpressure drops slow consumers without stalling other peers", async () 
     const slow = client(r.url, "room-bp-000001", KEY);
     await Promise.all([sender.whenSynced, fast.whenSynced, slow.whenSynced]);
 
-    // Pause the underlying TCP socket of `slow` and send enough chunks to exceed kernel loopback
-    // socket buffers so server-side `ws.bufferedAmount > maxMessage` triggers backpressure termination.
+    // Pause the underlying TCP socket of `slow` and send until the kernel's loopback buffers are
+    // full, so the server-side `ws.bufferedAmount > maxMessage` drops it. How much that takes
+    // differs by system (Windows and macOS buffer far more than Linux), so this sends plenty, on
+    // a few keys so the document stays small. Each chunk waits for the fast peer to have it:
+    // a burst would fill the fast peer's own buffer and get it dropped as slow too.
     slow.ws._socket.pause();
-    let sent = 0;
-    const chunk = "v".repeat(16 * 1024);
-    for (let i = 0; i < 600; i++) {
-      sender.doc.getMap("m").set(`k${i}`, chunk);
-      sent++;
-      if (i % 32 === 31) await wait(5);
+    const KEYS = 64;
+    const pad = "v".repeat(16 * 1024);
+    const arrived = () => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("the fast peer stalled")), 10_000);
+      fast.doc.once("update", () => (clearTimeout(timer), resolve()));
+    });
+    const last = new Map();
+    for (let i = 0; i < 3000; i++) {
+      const got = arrived();
+      sender.doc.getMap("m").set(`k${i % KEYS}`, `${i}:${pad}`);
+      last.set(`k${i % KEYS}`, i);
+      await got;
     }
-    // Wait for fast peer to receive all updates, then resume slow's socket so Node emits the close event.
-    await until(() => fast.doc.getMap("m").size === sent, 5000);
+    // The fast peer has every update, in step with the sender.
+    for (const [k, i] of last) assert.ok(String(fast.doc.getMap("m").get(k)).startsWith(`${i}:`), `the fast peer has the latest ${k}`);
+    // Resume slow's socket so Node emits the close event of the connection the relay dropped.
     slow.ws._socket.resume();
-    const slowCode = await slow.closed;
+    const slowCode = await Promise.race([slow.closed, wait(15_000).then(() => "still open")]);
     assert.ok(slowCode === 1006 || slowCode === 1008, `slow consumer closed with ${slowCode}`);
     sender.ws.close();
     fast.ws.close();
+  } finally {
+    await r.close();
+  }
+});
+
+test("E2EE frame compaction replaces older frames while preserving unacked concurrent frames and surviving disk reload", async (t) => {
+  const data = mkdtempSync(join(tmpdir(), "lw-relay-compact-"));
+  t.after(() => rmSync(data, { recursive: true, force: true }));
+
+  const fakeEncPacket = (tag) => {
+    const buf = Buffer.alloc(1 + 12 + 16 + 8, tag);
+    buf[0] = 1;
+    return buf;
+  };
+  const makeSyncFrame = (tag) => Buffer.concat([Buffer.from([0]), fakeEncPacket(tag)]);
+  const makeSnapshotFrame = (ackedSeq, tag) => {
+    const hdr = Buffer.alloc(5);
+    hdr[0] = 2;
+    hdr.writeUInt32BE(ackedSeq, 1);
+    return Buffer.concat([hdr, fakeEncPacket(tag)]);
+  };
+
+  let r = await startRelay({ port: 0, host: "127.0.0.1", data });
+  try {
+    const join = (room, key) =>
+      new Promise((resolve) => {
+        const ws = new WebSocket(r.url);
+        const frames = [];
+        let syncedMsg = null;
+        ws.on("open", () => ws.send(JSON.stringify({ t: "hello", room, key, e2ee: true })));
+        ws.on("message", (d, isBinary) => {
+          if (!isBinary) {
+            const msg = JSON.parse(d.toString());
+            if (msg.t === "synced") {
+              syncedMsg = msg;
+              resolve({ ws, frames, syncedMsg });
+            }
+          } else {
+            frames.push(Buffer.from(d));
+          }
+        });
+      });
+
+    const a = await join("compact-room-1", KEY);
+    const b = await join("compact-room-1", KEY);
+    // A sends 3 frames (seq 1..3), B sends 1 concurrent frame (seq 4)
+    a.ws.send(makeSyncFrame(0x11));
+    a.ws.send(makeSyncFrame(0x22));
+    a.ws.send(makeSyncFrame(0x33));
+    b.ws.send(makeSyncFrame(0x44));
+    await until(() => a.frames.length === 1); // A received B's frame
+
+    // Suppose A sends a snapshot with appliedRemote = 0 (before A applied B's frame seq=4).
+    // Relay must drop A's own frames (seq 1..3) and keep B's frame (seq 4)!
+    a.ws.send(makeSnapshotFrame(0, 0xaa));
+    await wait(50);
+
+    const c = await join("compact-room-1", KEY);
+    assert.equal(c.frames.length, 2, "compacted snapshot + unacked concurrent frame");
+    assert.equal(c.frames[0][0], 2, "first frame is MESSAGE_SNAPSHOT");
+    assert.equal(c.frames[1][0], 0, "second frame is kept MESSAGE_SYNC");
+
+    // Now A applies B's 1 remote frame and compacts with appliedRemote = 1.
+    // Even though A sent 3 frames of its own (seq 1..3), relay resolves appliedRemote=1 to seq=4!
+    a.ws.send(makeSnapshotFrame(1, 0xbb));
+    await wait(50);
+
+    const d = await join("compact-room-1", KEY);
+    assert.equal(d.frames.length, 1, "fully compacted to single snapshot frame");
+    assert.equal(d.frames[0][0], 2);
+
+    // Claiming more remote frames than the relay ever sent to this peer is refused.
+    const badClosed = new Promise((res) => d.ws.once("close", res));
+    d.ws.send(makeSnapshotFrame(999, 0xcc));
+    assert.equal(await badClosed, 4401);
+
+    for (const x of [a, b, c]) x.ws.close();
+  } finally {
+    await r.close();
+  }
+
+  // Reload from disk and verify snapshot frame survives restart.
+  r = await startRelay({ port: 0, host: "127.0.0.1", data });
+  try {
+    const e = await new Promise((resolve) => {
+      const ws = new WebSocket(r.url);
+      const frames = [];
+      ws.on("open", () => ws.send(JSON.stringify({ t: "hello", room: "compact-room-1", key: KEY, e2ee: true })));
+      ws.on("message", (d, isBinary) => {
+        if (!isBinary) {
+          const msg = JSON.parse(d.toString());
+          if (msg.t === "synced") resolve({ ws, frames });
+        } else {
+          frames.push(Buffer.from(d));
+        }
+      });
+    });
+    assert.equal(e.frames.length, 1);
+    assert.equal(e.frames[0][0], 2);
+    e.ws.close();
   } finally {
     await r.close();
   }

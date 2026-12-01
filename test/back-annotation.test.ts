@@ -78,6 +78,21 @@ for (const id of listPdkIds()) {
     let n = 0;
     const stopped = await rankParasiticNets({ circuit, pex, pdk, measure, cancelled: () => ++n > 1 });
     assert.equal(stopped.rows.length, 1, "stops when cancelled");
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const asyncMeasure = async (c: typeof circuit) => {
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((r) => setTimeout(r, 10));
+      inFlight--;
+      const raw = (c.rawSubckts ?? []).join("\n");
+      const v = raw ? parsePexStats(raw).totalC : 1e-15;
+      return { cap: 1e-15 + v };
+    };
+    const par = await rankParasiticNets({ circuit, pex, pdk, measure: asyncMeasure, limit: 3, concurrency: 3 });
+    assert.ok(maxInFlight > 1, `expected concurrent net simulations, got maxInFlight=${maxInFlight}`);
+    assert.deepEqual(par.rows.map((r) => r.net), rows.map((r) => r.net), "deterministic order matches sequential");
   });
 }
 

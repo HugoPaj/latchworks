@@ -17,6 +17,7 @@ import * as Y from "yjs";
 import { Connection } from "../src/collab/connection.ts";
 import { decryptPayload, deriveRoomKeys, encryptPayload, frameAad } from "../src/collab/crypto.ts";
 import { SharedProject, writeProject } from "../src/collab/shared.ts";
+import { connectSession } from "../../tools/mcp-session.ts";
 import type { Project } from "../../core/model/types.ts";
 
 // Provide minimal browser globals before dynamically importing session.ts / store.ts.
@@ -321,6 +322,166 @@ test("session.ts: initializes shown from initial, clears pointer timer on leave,
   } finally {
     agentShared.destroy();
     agentDoc.destroy();
+    await relay.close();
+  }
+});
+
+test("Connection E2EE compaction + MCP connectSession joins E2EE room and edits live", async () => {
+  const relay = await startRelay({ port: 0, host: "127.0.0.1" });
+  const room = "e2ee-mcp-compact-1";
+  const secret = "SecretKeyForMcpSession0123456789abc";
+
+  const docA = new Y.Doc();
+  const sharedA = new SharedProject(docA);
+  docA.transact(() => writeProject(docA, null, sample("E2EE_MCP_PROJECT")));
+  const awA = new Awareness(docA);
+  awA.setLocalState({ name: "Alice", color: "#1c7ed6" });
+
+  // Use a small compactThresholdFrames so multiple edits trigger automatic compaction.
+  const connA = new Connection(relay.url, room, secret, docA, awA, () => {}, { compactThresholdFrames: 4 });
+  try {
+    await connA.whenSynced(5000);
+    // Perform 6 edits so automatic compaction fires.
+    for (let i = 0; i < 6; i++) {
+      const cur = sharedA.read();
+      docA.transact(() => writeProject(docA, cur, { ...cur, corner: i % 2 === 0 ? "ff" : "ss" }));
+    }
+    await wait(120);
+    await connA.compact();
+    await wait(80);
+
+    // Connect MCP agent via connectSession (defaults to E2EE, falls back only on plaintext rooms).
+    const logs: string[] = [];
+    const { store, live } = await connectSession(`${relay.url}#${room}.${secret}`, "MCP Agent", () => sample("FALLBACK"), (s) => logs.push(s));
+    try {
+      assert.equal(store.read().name, "E2EE_MCP_PROJECT");
+      await until("Alice sees MCP Agent awareness", () => [...awA.getStates().values()].some((s) => s?.name === "MCP Agent" && s?.agent === true));
+
+      // MCP agent edits the project -> Alice receives it live.
+      const cur = store.read();
+      store.write({ ...cur, corner: "sf" });
+      await until("Alice receives MCP Agent edit", () => sharedA.read().corner === "sf");
+
+      // Alice edits the project -> MCP agent receives it live.
+      const curA = sharedA.read();
+      docA.transact(() => writeProject(docA, curA, { ...curA, corner: "fs" }));
+      await until("MCP Agent receives Alice edit", () => store.read().corner === "fs");
+    } finally {
+      live.close();
+      await wait(60);
+    }
+  } finally {
+    connA.destroy();
+    awA.destroy();
+    sharedA.destroy();
+    docA.destroy();
+    await relay.close();
+  }
+});
+
+test("multi-peer alternating edits compact cleanly to 1 frame without losing edits, and MCP refuses silent E2EE downgrade", async () => {
+  const relay = await startRelay({ port: 0, host: "127.0.0.1" });
+  const room = "e2ee-multi-compact";
+  const secret = "MultiPeerCompactSecret0123456789abc";
+
+  const docA = new Y.Doc();
+  const sharedA = new SharedProject(docA);
+  docA.transact(() => writeProject(docA, null, sample("MULTI_COMPACT")));
+  const awA = new Awareness(docA);
+
+  const docB = new Y.Doc();
+  const sharedB = new SharedProject(docB);
+  const awB = new Awareness(docB);
+
+  const connA = new Connection(relay.url, room, secret, docA, awA, () => {}, { compactThresholdFrames: 999 });
+  const connB = new Connection(relay.url, room, secret, docB, awB, () => {}, { compactThresholdFrames: 999 });
+  try {
+    await connA.whenSynced(5000);
+    await connB.whenSynced(5000);
+    await until("Bob receives initial project", () => sharedB.ready() && sharedB.read().name === "MULTI_COMPACT");
+
+    // Alice and Bob alternate 10 edits each so room.seq advances past either peer's local count.
+    for (let i = 0; i < 10; i++) {
+      const a = sharedA.read();
+      docA.transact(() => writeProject(docA, a, { ...a, params: { ...(a.params ?? {}), [`a${i}`]: String(i) } }));
+      await until(`Bob sees a${i}`, () => sharedB.read().params?.[`a${i}`] === String(i));
+      const b = sharedB.read();
+      docB.transact(() => writeProject(docB, b, { ...b, params: { ...(b.params ?? {}), [`b${i}`]: String(i) } }));
+      await until(`Alice sees b${i}`, () => sharedA.read().params?.[`b${i}`] === String(i));
+    }
+
+    // Alice compacts after applying all of Bob's remote frames: relay must compact ALL 20+ frames to 1.
+    await connA.compact();
+    await wait(80);
+
+    // Latecomer inspects raw frame count and verifies all 20 edits survived.
+    const { authKey } = await deriveRoomKeys(room, secret);
+    const replayed = await new Promise<number>((resolve, reject) => {
+      const ws = new WebSocket(relay.url);
+      ws.onopen = () => ws.send(JSON.stringify({ t: "hello", v: 1, room, key: authKey, e2ee: true }));
+      ws.onmessage = (e) => {
+        if (typeof e.data === "string") {
+          const msg = JSON.parse(e.data);
+          if (msg.t === "synced") {
+            ws.close();
+            resolve(msg.frames);
+          }
+        }
+      };
+      ws.onerror = reject;
+    });
+    assert.equal(replayed, 1, "alternating multi-peer edits compact to a single snapshot frame");
+
+    const docC = new Y.Doc();
+    const sharedC = new SharedProject(docC);
+    const awC = new Awareness(docC);
+    const connC = new Connection(relay.url, room, secret, docC, awC, () => {});
+    try {
+      await connC.whenSynced(5000);
+      for (let i = 0; i < 10; i++) {
+        assert.equal(sharedC.read().params?.[`a${i}`], String(i));
+        assert.equal(sharedC.read().params?.[`b${i}`], String(i));
+      }
+    } finally {
+      connC.destroy();
+      awC.destroy();
+      sharedC.destroy();
+      docC.destroy();
+    }
+
+    // Plaintext room: connectSession defaults to E2EE and must refuse silent downgrade; explicit e2ee:false joins.
+    const plainRoom = "plain-legacy-room";
+    const plainSecret = "PlainLegacySecretKey0123456789abcdef";
+    const docP = new Y.Doc();
+    docP.transact(() => writeProject(docP, null, sample("LEGACY_PLAIN")));
+    const awP = new Awareness(docP);
+    const connP = new Connection(relay.url, plainRoom, plainSecret, docP, awP, () => {}, { e2ee: false });
+    try {
+      await connP.whenSynced(5000);
+      await assert.rejects(
+        () => connectSession(`${relay.url}#${plainRoom}.${plainSecret}`, "AI", () => sample("X"), () => {}),
+        /refused the connection/,
+      );
+      const { store, live } = await connectSession(`${relay.url}#${plainRoom}.${plainSecret}`, "AI", () => sample("X"), () => {}, { e2ee: false });
+      try {
+        assert.equal(store.read().name, "LEGACY_PLAIN");
+      } finally {
+        live.close();
+      }
+    } finally {
+      connP.destroy();
+      awP.destroy();
+      docP.destroy();
+    }
+  } finally {
+    connA.destroy();
+    connB.destroy();
+    awA.destroy();
+    awB.destroy();
+    sharedA.destroy();
+    sharedB.destroy();
+    docA.destroy();
+    docB.destroy();
     await relay.close();
   }
 });

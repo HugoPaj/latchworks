@@ -10,11 +10,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import * as decoding from "../app/node_modules/lib0/decoding.js";
-import * as encoding from "../app/node_modules/lib0/encoding.js";
 import * as awarenessProtocol from "../app/node_modules/y-protocols/awareness.js";
-import * as syncProtocol from "../app/node_modules/y-protocols/sync.js";
 import * as Y from "../app/node_modules/yjs/dist/yjs.mjs";
+import { decryptPayload, deriveRoomKeys, encryptPayload, frameAad } from "../app/src/collab/crypto.ts";
 import { SharedProject, writeProject } from "../app/src/collab/shared.ts";
 import { inverterCell } from "../app/src/model/examples.ts";
 import type { Project } from "../core/model/types.ts";
@@ -198,8 +196,9 @@ async function startRelay(): Promise<{ url: string; stop: () => Promise<void> }>
   throw new Error("Could not start the relay. Run `npm ci` in relay/ first.");
 }
 
-/** A minimal app-like peer: handshake, Yjs sync and awareness, as app/src/collab/connection.ts does. */
+/** A minimal app-like E2EE peer: handshake, encrypted Yjs sync and awareness, as app/src/collab/connection.ts does. */
 async function peer(url: string, room: string, key: string, initial: Project | null) {
+  const keys = await deriveRoomKeys(room, key);
   const doc = new Y.Doc();
   const shared = new SharedProject(doc);
   if (initial) doc.transact(() => writeProject(doc, null, initial), "start");
@@ -207,35 +206,52 @@ async function peer(url: string, room: string, key: string, initial: Project | n
   awareness.setLocalState({ name: "Human", color: "#1c7ed6", cell: "", pointer: null, selection: { parts: [], wires: [] }, tool: "select" });
   const ws = new WebSocket(url);
   ws.binaryType = "arraybuffer";
-  const send = (type: number, write: (e: encoding.Encoder) => void) => {
-    const enc = encoding.createEncoder();
-    encoding.writeVarUint(enc, type);
-    write(enc);
-    if (ws.readyState === 1) ws.send(encoding.toUint8Array(enc));
+  let sendChain = Promise.resolve();
+  let recvChain = Promise.resolve();
+  let replayDone = false;
+  const enqueue = (type: number, payload: Uint8Array) => {
+    sendChain = sendChain.then(async () => {
+      if (ws.readyState !== 1) return;
+      const packet = await encryptPayload(keys.encKey, payload, frameAad(room, type));
+      if (ws.readyState !== 1) return;
+      const out = new Uint8Array(1 + packet.byteLength);
+      out[0] = type;
+      out.set(packet, 1);
+      ws.send(out);
+    });
   };
   let synced!: () => void;
   const whenSynced = new Promise<void>((r) => (synced = r));
-  doc.on("update", (u: Uint8Array, origin: unknown) => origin !== "remote" && send(0, (e) => syncProtocol.writeUpdate(e, u)));
-  ws.onopen = () => ws.send(JSON.stringify({ t: "hello", v: 1, room, key }));
+  doc.on("update", (u: Uint8Array, origin: unknown) => {
+    if (origin !== "remote" && replayDone) enqueue(0, u);
+  });
+  ws.onopen = () => ws.send(JSON.stringify({ t: "hello", v: 1, room, key: keys.authKey, e2ee: true }));
   ws.onmessage = (e) => {
     if (typeof e.data === "string") {
-      if (JSON.parse(e.data).t === "ok") {
-        send(0, (enc) => syncProtocol.writeSyncStep1(enc, doc));
-        send(1, (enc) => encoding.writeVarUint8Array(enc, awarenessProtocol.encodeAwarenessUpdate(awareness, [doc.clientID])));
+      const msg = JSON.parse(e.data);
+      if (msg.t === "synced") {
+        recvChain = recvChain.then(() => {
+          replayDone = true;
+          const diff = Y.encodeStateAsUpdate(doc);
+          if (diff.byteLength > 2 || (diff.byteLength === 2 && (diff[0] !== 0 || diff[1] !== 0))) enqueue(0, diff);
+          enqueue(1, awarenessProtocol.encodeAwarenessUpdate(awareness, [doc.clientID]));
+          synced();
+        });
       }
       return;
     }
-    const dec = decoding.createDecoder(new Uint8Array(e.data as ArrayBuffer));
-    const type = decoding.readVarUint(dec);
-    if (type === 0) {
-      const enc = encoding.createEncoder();
-      encoding.writeVarUint(enc, 0);
-      const kind = syncProtocol.readSyncMessage(dec, enc, doc, "remote");
-      if (encoding.length(enc) > 1) ws.send(encoding.toUint8Array(enc));
-      if (kind === syncProtocol.messageYjsSyncStep2) synced();
-    } else if (type === 1) awarenessProtocol.applyAwarenessUpdate(awareness, decoding.readVarUint8Array(dec), "remote");
+    const raw = new Uint8Array(e.data as ArrayBuffer);
+    if (raw.byteLength < 2) return;
+    const type = raw[0];
+    const packet = raw.subarray(1);
+    recvChain = recvChain.then(async () => {
+      const plain = await decryptPayload(keys.encKey, packet, frameAad(room, type));
+      if (type === 0 || type === 2) Y.applyUpdate(doc, plain, "remote");
+      else if (type === 1) awarenessProtocol.applyAwarenessUpdate(awareness, plain, "remote");
+    });
   };
   await whenSynced;
+  await sendChain;
   return {
     doc,
     shared,
