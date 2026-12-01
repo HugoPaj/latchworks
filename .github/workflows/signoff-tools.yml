@@ -329,18 +329,20 @@ jobs:
           import { runSignoffJob } from "./core/physical-tools.ts";
           import { buildSignoffJob, readSignoffRun } from "./core/signoff.ts";
           const pdk = loadPdk("sky130");
-          for (const id of ["diode_pw2nd_05v5", "diode_pd2nw_05v5"]) for (const m of [1, 2]) {
+          for (const id of ["diode_pw2nd_05v5"]) for (const m of [1]) {
             const d = pdk.devices.find((x) => x.id === id)!;
             const conn: Record<string, string> = {}; const ends = ["a", "b"];
             for (const p of d.pins) conn[p.name] = ends.shift() ?? "0";
             const circuit: any = { format: "latchworks.circuit/0", name: "alone", ground: "0", instances: [{ id: "X1", device: id, conn, params: { m } }], analyses: [] };
             const layout = generateLayoutFromCell(circuit, { pdk });
             const job = buildSignoffJob("lvs-netgen", { pdk, layout, circuit });
+            job.outputs.push("alone.ext", "feedback.txt", "alone_read.mag");
+            for (const f of job.files as any[]) if (f.name === "extract.tcl") f.text = f.text.replace("quit -noprompt", "feedback save feedback.txt\nsave alone_read\nquit -noprompt");
             const run = runSignoffJob(job, { techDir: techDir(pdk) });
             const rep = readSignoffRun(job, run);
             console.log(`##### ${id} m=${m}: ${rep.status} ${rep.clean} ${rep.summary}`);
             console.log(JSON.stringify(layout.shapes.filter((s: any) => s.device).map((s: any) => [s.layer, s.x1, s.y1, s.x2, s.y2])));
-            for (const [k, v] of Object.entries(run.outputs)) if (/spice|ext/.test(k)) console.log("== " + k + "\n" + String(v).slice(0, 3000));
+            for (const [k, v] of Object.entries(run.outputs)) console.log("== " + k + "\n" + String(v).slice(0, 6000));
             for (const st of run.steps) console.log("== step " + st.code + "\n" + String(st.stdout ?? "").slice(-3000) + String(st.stderr ?? "").slice(-1500));
           }
           EOF
