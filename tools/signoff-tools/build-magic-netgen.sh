@@ -129,6 +129,8 @@ cp "$work/netgen-install/lib/netgen/tcl/tclnetgen$so" "$work/netgen-install/lib/
 cp "$work/netgen/Copying" "$pack/licenses/netgen-Copying" 2>/dev/null || cp "$work/netgen/LICENSE" "$pack/licenses/netgen-LICENSE"
 
 # ---------- make it relocatable ----------
+echo "--- making the pack relocatable"
+ls -lR "$pack/magic/magic/tcl" "$pack/netgen" | head -40
 chmod -R u+w "$pack"
 case "$os" in
   linux)
@@ -142,11 +144,16 @@ case "$os" in
     ;;
   cygwin)
     # Every DLL the programs load that is not part of Windows: the Cygwin runtime and Tcl.
+    set -x
     for f in "$pack/tcl/bin/tclsh$tclmajor.exe" "$pack/magic/magic/tcl/magicdnull.exe" "$pack/magic/magic/tcl/tclmagic.dll" "$pack/netgen/netgen/tcl/tclnetgen.dll"; do
-      cygcheck "$f"
-    done | tr -d '\r' | sed 's/^ *//' | grep -i '\\cygwin[^\\]*\\bin\\.*\.dll$' | sort -u | while read -r dll; do
-      cp "$(cygpath -u "$dll")" "$pack/tcl/bin/"
+      ls -l "$f"
+      cygcheck "$f" > "$work/deps.txt" 2>&1 || true
+      cat "$work/deps.txt"
+      tr -d '\r' < "$work/deps.txt" | sed 's/^ *//' | { grep -i '\\cygwin[^\\]*\\bin\\[^\\]*\.dll$' || true; } >> "$work/dlls.txt"
     done
+    sort -u "$work/dlls.txt" | while read -r dll; do cp -v "$(cygpath -u "$dll")" "$pack/tcl/bin/"; done
+    [ -f "$pack/tcl/bin/cygwin1.dll" ] || { echo "cygwin1.dll was not collected"; exit 1; }
+    set +x
     # The tools find the runtime DLLs on PATH: the app puts tcl/bin first.
     ls "$pack/tcl/bin"
     cp /usr/share/doc/Cygwin/CYGWIN_LICENSE "$pack/licenses/cygwin-CYGWIN_LICENSE" 2>/dev/null || true
