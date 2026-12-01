@@ -8,11 +8,19 @@
 import { fmt } from "./expr.ts";
 import { buildNetlist, type Circuit, type DeviceInstance, type PassiveInstance, type Subcircuit } from "./netlist.ts";
 import { findDevice, type Pdk, type PinRole } from "./pdk.ts";
-import { LAYER, extractLayout, flatDeviceInstances, flattenLayout, runLvs, type Box, type ExtractedDevice, type LayerName, type LayoutCell, type LayoutEnv } from "./layout.ts";
+import { LAYER, ROUTING, flatDeviceInstances, flattenLayout, runLvs, type Box, type ExtractedDevice, type LayerName, type LayoutCell, type LayoutEnv } from "./layout.ts";
+import { overlapCapacitance } from "./pex-overlap.ts";
+import { distributedNet, type RcNetResult } from "./pex-distributed.ts";
+import { applyLdeToLine, extractLde, ldeValues, lengthSuffix, type LdeDevice } from "./pex-lde.ts";
 
 export interface ParasiticTech {
   /** Per layer: sheet resistance (ohm/sq), area cap (aF/µm²), fringe cap (aF/µm), coupling cap at min spacing (aF/µm). */
   layers?: Partial<Record<LayerName, { sheetRes?: number; areaCap?: number; fringeCap?: number; couplingCap?: number; cutRes?: number }>>;
+  /**
+   * Capacitance between two layers where they overlap (aF/µm²), keyed "UPPER/LOWER" ("MET2/MET1").
+   * Derived from the layers' area capacitance when left out (core/pex-overlap.ts).
+   */
+  overlapCap?: Record<string, number>;
   /** Junction capacitance of drawn diffusion (aF/µm²). */
   junctionCap?: number;
   /** Where the numbers come from; written into the netlist header. */
@@ -30,6 +38,24 @@ export interface PexOptions {
   couplingRange?: number;
   /** Ignore capacitors smaller than this (F), default 1e-18. */
   minCap?: number;
+  /**
+   * "lumped" (default): one node per net, a resistor to each device terminal. "distributed": an
+   * RC network along the drawn wires and vias of each net, reduced (core/pex-distributed.ts).
+   */
+  mode?: "lumped" | "distributed";
+  /**
+   * Overlap capacitance between conductors on different layers of the stack: true (default)
+   * for neighbouring layers, a number for that many layers apart, false for none.
+   */
+  overlap?: boolean | number;
+  /** Write the transistors' layout-dependent effects (SA/SB/SD, well proximity) where their models take them (default true). */
+  includeLde?: boolean;
+  /** Distributed: most mesh nodes along one wire before reduction (default 16). */
+  maxSegments?: number;
+  /** Distributed: resistors below this are merged away (Ω, default 0.5). */
+  minR?: number;
+  /** Distributed: eliminate series and dangling nodes (default true). */
+  reduce?: boolean;
 }
 
 export interface PexNetStats {
@@ -48,10 +74,21 @@ export interface PexResult {
   /** The `.subckt ... .ends` text (device lines use the PDK's models, which the parent netlist must load). */
   spice: string;
   nets: PexNetStats[];
+  /** Capacitance between nets: side-by-side wires on a layer and overlaps between layers. */
   coupling: { a: string; b: string; c: number }[];
   stats: PexStats;
   /** The layout nets each parasitic R and C of `subckt` belongs to (a coupling capacitor: both). */
   owners: Record<string, string[]>;
+  /** How the wiring was modelled. */
+  mode?: "lumped" | "distributed";
+  /** Distributed: the network's size per net, before and after reduction. */
+  network?: { net: string; meshNodes: number; nodes: number; resistors: number }[];
+  /** Overlap capacitance between layers (F), per net pair; also counted in `coupling`. */
+  overlap?: { a: string; b: string; c: number }[];
+  /** Layout-dependent effects of each transistor, by layout device id. */
+  lde?: (LdeDevice & { schematic?: string; written: Record<string, number> })[];
+  /** Values written into device lines, by instance id (kept so `pexOnlyNets` writes them again). */
+  ldeParams?: Record<string, Record<string, number>>;
 }
 
 const sanitize = (n: string) => (n === "0" ? "0" : n.replace(/[^A-Za-z0-9_]/g, "_"));
@@ -62,14 +99,16 @@ function layerTech(tech: ParasiticTech | undefined, layer: LayerName) {
   return { sheetRes: o.sheetRes ?? d.sheetRes ?? 0, areaCap: o.areaCap ?? d.areaCap ?? 0, fringeCap: o.fringeCap ?? d.fringeCap ?? 0, couplingCap: o.couplingCap ?? d.couplingCap ?? 0, cutRes: o.cutRes ?? d.cutRes ?? 0 };
 }
 
-const WIRES: LayerName[] = ["POLY", "MET1", "MET2", "MET3"];
+/** The conducting routing stack: poly and every metal up to the top metals. */
+const WIRES: LayerName[] = ROUTING;
 const ovl = (a: Box, b: Box) => Math.max(0, Math.min(a.x2, b.x2) - Math.max(a.x1, b.x1)) * Math.max(0, Math.min(a.y2, b.y2) - Math.max(a.y1, b.y1));
 
 const ROLE_KEYS: PinRole[] = ["drain", "gate", "source", "bulk", "plus", "minus", "anode", "cathode", "collector", "base", "emitter", "substrate"];
 
 /**
  * Extracts a post-layout netlist from the layout geometry: the devices (with their drawn
- * sizes, matched to the schematic's PDK device types), plus parasitic R and C on every net.
+ * sizes, matched to the schematic's PDK device types, and their layout-dependent effects),
+ * plus parasitic R and C on every net, lumped per net or distributed along the wiring.
  */
 export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env: LayoutEnv, opts: PexOptions = {}): PexResult {
   const pdk = env.pdk;
@@ -83,6 +122,7 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
   const tech: ParasiticTech | undefined = opts.tech ?? (pdk.layout?.parasitics as ParasiticTech | undefined);
   const name = opts.name ?? `${layout.name.replace(/[^A-Za-z0-9_]/g, "_")}_pex`;
   const minCap = opts.minCap ?? 1e-18;
+  const mode = opts.mode ?? "lumped";
 
   const pieces = ex.pieces;
   const netList = [...new Set(pieces.map((p) => p.net))];
@@ -128,9 +168,17 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
     rNet.set(net, (rNet.get(net) ?? 0) + r);
   }
 
-  // Capacitance to ground per net (aF)
+  // Overlap capacitance between layers, and the area of each wire it shields from the substrate.
+  const overlapLevels = opts.overlap === false ? 0 : typeof opts.overlap === "number" ? opts.overlap : 1;
+  const ov = overlapLevels > 0 ? overlapCapacitance(pieces.filter((p) => WIRES.includes(p.layer)), tech, { levels: overlapLevels }) : null;
+
+  // Capacitance to ground per net (aF), and per piece for the distributed network.
   const cNet = new Map<string, number>();
-  const addC = (net: string, aF: number) => cNet.set(net, (cNet.get(net) ?? 0) + aF);
+  const pieceCap = new Map<string, number>();
+  const addC = (net: string, aF: number, piece?: string) => {
+    cNet.set(net, (cNet.get(net) ?? 0) + aF);
+    if (piece) pieceCap.set(piece, (pieceCap.get(piece) ?? 0) + aF);
+  };
   const channels = pieces.filter((p) => p.layer === "DIFF" && p.channel);
   const active = layout.shapes.filter((s) => s.layer === "DIFF" && s.role !== "tap" && s.role !== "guard");
   for (const p of pieces) {
@@ -148,7 +196,9 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
         const onEdge = (o.x1 === p.box.x1 ? o.y2 - o.y1 : 0) + (o.x2 === p.box.x2 ? o.y2 - o.y1 : 0) + (o.y1 === p.box.y1 ? o.x2 - o.x1 : 0) + (o.y2 === p.box.y2 ? o.x2 - o.x1 : 0);
         edge -= onEdge / 1000;
       }
-    addC(p.net, Math.max(0, area) * t.areaCap + Math.max(0, edge) * t.fringeCap);
+    // Where a conductor lies right below, this wire's plate sees it, not the substrate.
+    if (ov) area -= ov.shielded.get(p.id) ?? 0;
+    addC(p.net, Math.max(0, area) * t.areaCap + Math.max(0, edge) * t.fringeCap, p.id);
   }
   // Junction capacitance of diffusion the device models do not count (dogbone pads)
   const cj = tech?.junctionCap ?? LAYER.DIFF.areaCap ?? 0;
@@ -157,15 +207,17 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
     const ch = channels.filter((c) => ovl(c.box, p.box) > 0);
     if (!ch.length) continue;
     const excess = ((p.box.x2 - p.box.x1) * (p.box.y2 - p.box.y1) - ch.reduce((a, c) => a + ovl(c.box, p.box), 0)) / 1e6;
-    if (excess > 0) addC(p.net, excess * cj);
+    if (excess > 0) addC(p.net, excess * cj, p.id);
   }
-  // Coupling between neighbouring wires of different nets (aF)
+  // Coupling between neighbouring wires of different nets (aF), per net pair and per piece pair.
   const coup = new Map<string, number>();
+  const coupPieces: { a: string; b: string; aF: number; x: number; y: number }[] = [];
   const range = opts.couplingRange ?? 3;
   for (const layer of WIRES) {
     const t = layerTech(tech, layer);
     const smin = layout.rules.minSpacing[layer] ?? 3 * lam;
     const list = pieces.filter((p) => p.layer === layer);
+    if (!list.length) continue;
     const bin = Math.max(2000, smin * range * 2);
     const grid = new Map<string, number[]>();
     list.forEach((p, i) => {
@@ -202,7 +254,18 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
           const c = t.couplingCap * (run / 1000) * (smin / gap);
           const nk = [a.net, b.net].sort().join("\u0000");
           coup.set(nk, (coup.get(nk) ?? 0) + c);
+          const mx = (Math.max(a.box.x1, b.box.x1) + Math.min(a.box.x2, b.box.x2)) / 2, my = (Math.max(a.box.y1, b.box.y1) + Math.min(a.box.y2, b.box.y2)) / 2;
+          coupPieces.push({ a: a.id, b: b.id, aF: c, x: mx, y: my });
         }
+  }
+  // Overlap between layers couples nets too.
+  const pieceById = new Map(pieces.map((p) => [p.id, p]));
+  if (ov) {
+    for (const [k, aF] of ov.pairs) coup.set(k, (coup.get(k) ?? 0) + aF);
+    for (const o of ov.overlaps) {
+      const u = pieceById.get(o.upper)!.box, l = pieceById.get(o.lower)!.box;
+      coupPieces.push({ a: o.upper, b: o.lower, aF: o.aF, x: (Math.max(u.x1, l.x1) + Math.min(u.x2, l.x2)) / 2, y: (Math.max(u.y1, l.y1) + Math.min(u.y2, l.y2)) / 2 });
+    }
   }
 
   // Build the subcircuit
@@ -213,41 +276,118 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
   let ri = 0, cix = 0;
   const netStats: PexNetStats[] = [];
   const owners: Record<string, string[]> = {};
-  for (const net of new Set([...netList, ...termsOn.keys()])) {
-    const terms = termsOn.get(net) ?? [];
-    const R = rNet.get(net) ?? 0;
-    const C = (cNet.get(net) ?? 0) * 1e-18;
-    netStats.push({ net, r: R, c: C, terminals: terms.length });
-    const branch = Math.max(1e-3, R / Math.max(1, terms.length));
-    for (const t of terms) {
-      owners[`pex${++ri}`] = [net];
-      instances.push({ id: `pex${ri}`, passive: "r", conn: { p: centre(net), n: termNode(net, t.dev.id, t.role) }, value: branch } as PassiveInstance);
-    }
-    if (net === ground || C < minCap) continue;
-    // half on the centre node, the rest shared by the terminals
-    const share = terms.length ? C / 2 / terms.length : 0;
-    // Capacitors are pexg… so their ids (the keys of `owners`) never equal a resistor's.
-    owners[`pexg${++cix}`] = [net];
-    instances.push({ id: `pexg${cix}`, passive: "c", conn: { p: centre(net), n: ground }, value: terms.length ? C / 2 : C } as PassiveInstance);
-    if (share >= minCap)
-      for (const t of terms) {
-        owners[`pexj${++cix}`] = [net];
-        instances.push({ id: `pexj${cix}`, passive: "c", conn: { p: termNode(net, t.dev.id, t.role), n: ground }, value: share } as PassiveInstance);
-      }
-  }
   const coupling: PexResult["coupling"] = [];
-  for (const [k, aF] of coup) {
-    const [a, b] = k.split("\u0000");
-    const c = aF * 1e-18;
-    if (c < minCap) continue;
-    coupling.push({ a, b, c });
-    owners[`pexc${++cix}`] = [a, b];
-    instances.push({ id: `pexc${cix}`, passive: "c", conn: { p: centre(a), n: centre(b) }, value: c } as PassiveInstance);
+  /** Distributed: terminal node -> the network node it is joined to. */
+  const termAlias = new Map<string, string>();
+  const network: NonNullable<PexResult["network"]> = [];
+  const allNets = new Set([...netList, ...termsOn.keys()]);
+  if (mode === "distributed") {
+    const nets = new Map<string, RcNetResult>();
+    const lc = (s: string) => s.toLowerCase();
+    for (const net of allNets) {
+      const terms = termsOn.get(net) ?? [];
+      netStats.push({ net, r: rNet.get(net) ?? 0, c: (cNet.get(net) ?? 0) * 1e-18, terminals: terms.length });
+      const mine = pieces.filter((p) => p.net === net && (WIRES.includes(p.layer) || p.layer === "DIFF"));
+      if (!mine.length) {
+        for (const t of terms) termAlias.set(termNode(net, t.dev.id, t.role), centre(net));
+        continue;
+      }
+      const pins = [
+        ...layout.pins.filter((p) => lc(p.net) === lc(net)).map((p) => ({ x: (p.x1 + p.x2) / 2, y: (p.y1 + p.y2) / 2, layer: p.layer })),
+        ...layout.labels.filter((l) => lc(l.text) === lc(net)).map((l) => ({ x: l.x, y: l.y, layer: l.layer })),
+      ];
+      const r = distributedNet({
+        net,
+        portName: centre(net),
+        nodePrefix: `${net === ground ? "gnd" : sanitize(net)}_d`,
+        pieces: mine.map((p) => ({ id: p.id, shape: p.shape, layer: p.layer, box: p.box })),
+        cuts: ex.cuts.filter((c) => c.net === net).map((c) => ({ layer: c.layer, box: c.box, shape: c.shape })),
+        pins,
+        terminals: terms.map((t) => ({ name: termNode(net, t.dev.id, t.role), box: t.dev.bbox })),
+        pieceCap: net === ground ? new Map() : pieceCap,
+        tech,
+        ...(opts.maxSegments !== undefined ? { maxSegments: opts.maxSegments } : {}),
+        ...(opts.minR !== undefined ? { minR: opts.minR } : {}),
+        ...(opts.reduce !== undefined ? { reduce: opts.reduce } : {}),
+      });
+      nets.set(net, r);
+      for (const [t, node] of r.alias) termAlias.set(t, node);
+      network.push({ net, meshNodes: r.meshNodes, nodes: r.nodes, resistors: r.resistors.length });
+      for (const res of r.resistors) {
+        owners[`pex${++ri}`] = [net];
+        instances.push({ id: `pex${ri}`, passive: "r", conn: { p: res.a, n: res.b }, value: Math.max(1e-3, res.r) } as PassiveInstance);
+      }
+      if (net === ground) continue;
+      for (const c of r.caps) {
+        const f = c.aF * 1e-18;
+        if (f < minCap) continue;
+        owners[`pexg${++cix}`] = [net];
+        instances.push({ id: `pexg${cix}`, passive: "c", conn: { p: c.node, n: ground }, value: f } as PassiveInstance);
+      }
+    }
+    // Coupling capacitors land on the nodes nearest where the wires run side by side or cross.
+    const nodeOf = (pieceId: string, x: number, y: number) => {
+      const p = pieceById.get(pieceId)!;
+      return nets.get(p.net)?.nodeAt(pieceId, x, y) ?? centre(p.net);
+    };
+    const byNodes = new Map<string, { a: string; b: string; na: string; nb: string; aF: number }>();
+    for (const k of coupPieces) {
+      const pa = pieceById.get(k.a)!, pb = pieceById.get(k.b)!;
+      const na = nodeOf(k.a, k.x, k.y), nb = nodeOf(k.b, k.x, k.y);
+      const key = [na, nb].sort().join("\u0000");
+      const cur = byNodes.get(key);
+      if (cur) cur.aF += k.aF;
+      else byNodes.set(key, { a: pa.net, b: pb.net, na, nb, aF: k.aF });
+    }
+    for (const [k, aF] of coup) {
+      const [a, b] = k.split("\u0000");
+      if (aF * 1e-18 >= minCap) coupling.push({ a, b, c: aF * 1e-18 });
+    }
+    for (const e of byNodes.values()) {
+      const c = e.aF * 1e-18;
+      if (c < minCap || e.na === e.nb) continue;
+      owners[`pexc${++cix}`] = [e.a, e.b];
+      instances.push({ id: `pexc${cix}`, passive: "c", conn: { p: e.na, n: e.nb }, value: c } as PassiveInstance);
+    }
+  } else {
+    for (const net of allNets) {
+      const terms = termsOn.get(net) ?? [];
+      const R = rNet.get(net) ?? 0;
+      const C = (cNet.get(net) ?? 0) * 1e-18;
+      netStats.push({ net, r: R, c: C, terminals: terms.length });
+      const branch = Math.max(1e-3, R / Math.max(1, terms.length));
+      for (const t of terms) {
+        owners[`pex${++ri}`] = [net];
+        instances.push({ id: `pex${ri}`, passive: "r", conn: { p: centre(net), n: termNode(net, t.dev.id, t.role) }, value: branch } as PassiveInstance);
+      }
+      if (net === ground || C < minCap) continue;
+      // half on the centre node, the rest shared by the terminals
+      const share = terms.length ? C / 2 / terms.length : 0;
+      // Capacitors are pexg… so their ids (the keys of `owners`) never equal a resistor's.
+      owners[`pexg${++cix}`] = [net];
+      instances.push({ id: `pexg${cix}`, passive: "c", conn: { p: centre(net), n: ground }, value: terms.length ? C / 2 : C } as PassiveInstance);
+      if (share >= minCap)
+        for (const t of terms) {
+          owners[`pexj${++cix}`] = [net];
+          instances.push({ id: `pexj${cix}`, passive: "c", conn: { p: termNode(net, t.dev.id, t.role), n: ground }, value: share } as PassiveInstance);
+        }
+    }
+    for (const [k, aF] of coup) {
+      const [a, b] = k.split("\u0000");
+      const c = aF * 1e-18;
+      if (c < minCap) continue;
+      coupling.push({ a, b, c });
+      owners[`pexc${++cix}`] = [a, b];
+      instances.push({ id: `pexc${cix}`, passive: "c", conn: { p: centre(a), n: centre(b) }, value: c } as PassiveInstance);
+    }
   }
 
   // Devices: geometry from the layout, device type from the matching schematic device.
   const byLayoutId = new Map(lvs.matchedDevices.map((m) => [m.layout, m.schematic]));
   const schInst = new Map(flatDeviceInstances(circuit).map((i) => [i.id, i]));
+  const ldeOf = new Map(extractLde(layout, ex).map((l) => [l.device, l]));
+  const ldeOut: NonNullable<PexResult["lde"]> = [];
+  const ldeParams: Record<string, Record<string, number>> = {};
   let xi = 0;
   for (const d of ex.devices) {
     const schId = byLayoutId.get(d.id);
@@ -280,9 +420,17 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
     const conn: Record<string, string> = {};
     for (const pin of dev.pins) {
       const net = d.terms[pin.role] ?? ex.substrate;
-      conn[pin.name] = termNode(net, d.id, pin.role);
+      const t = termNode(net, d.id, pin.role);
+      conn[pin.name] = termAlias.get(t) ?? t;
     }
-    instances.push({ id: sanitize(schId ?? `${d.id}_x${++xi}`), device: dev.id, conn, params } as DeviceInstance);
+    const id = sanitize(schId ?? `${d.id}_x${++xi}`);
+    instances.push({ id, device: dev.id, conn, params } as DeviceInstance);
+    const l = ldeOf.get(d.id);
+    if (l) {
+      const written = opts.includeLde === false ? {} : ldeValues(dev, l);
+      if (Object.keys(written).length) ldeParams[id] = written;
+      ldeOut.push({ ...l, ...(schId ? { schematic: schId } : {}), written });
+    }
   }
 
   const subckt: Subcircuit = { name, ports: ports.map(sanitize), instances };
@@ -290,24 +438,53 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
     `* Latchworks post-layout extraction of ${layout.name} (${pdk.id})`,
     `* ${lvs.summary}`,
     `* Wire parasitics: ${tech?.source ?? (tech ? "values given by the caller" : "generic estimates, because this PDK package has no layout.parasitics section")}`,
+    `* Model: ${mode === "distributed" ? `distributed RC along the wiring (${network.reduce((a, n) => a + n.nodes, 0)} nodes from ${network.reduce((a, n) => a + n.meshNodes, 0)})` : "lumped per net"}; ${ov ? "overlap between layers counted" : "no overlap between layers"}${Object.keys(ldeParams).length ? `; layout-dependent effects written for ${Object.keys(ldeParams).length} transistor(s)` : ""}`,
   ];
-  const spice = subcktSpice(subckt, ground, pdk, head);
-  return { name, ports: subckt.ports, subckt, spice, nets: netStats, coupling, stats: parsePexStats(spice), owners };
+  const spice = subcktSpice(subckt, ground, pdk, head, ldeParams);
+  const overlap = ov ? [...ov.pairs].map(([k, aF]) => { const [a, b] = k.split("\u0000"); return { a, b, c: aF * 1e-18 }; }).filter((o) => o.c >= minCap) : [];
+  return {
+    name,
+    ports: subckt.ports,
+    subckt,
+    spice,
+    nets: netStats,
+    coupling,
+    stats: parsePexStats(spice),
+    owners,
+    mode,
+    ...(mode === "distributed" ? { network } : {}),
+    overlap,
+    lde: ldeOut,
+    ...(Object.keys(ldeParams).length ? { ldeParams } : {}),
+  };
 }
 
 /** The `.subckt … .ends` text of an extracted subcircuit, with the header lines and the device list. */
-function subcktSpice(subckt: Subcircuit, ground: string, pdk: Pdk, head: string[]): string {
+function subcktSpice(subckt: Subcircuit, ground: string, pdk: Pdk, head: string[], lde?: Record<string, Record<string, number>>): string {
   const { name, instances } = subckt;
   const wrap: Circuit = { format: "latchworks.circuit/0", name, ground, subcircuits: [subckt], instances: [], analyses: [] };
   const text = buildNetlist(wrap, pdk).split("\n");
   const from = text.findIndex((l) => l.startsWith(`.subckt ${name} `) || l === `.subckt ${name}`);
   const to = text.findIndex((l, i) => i > from && l.startsWith(`.ends ${name}`));
+  const body = text.slice(from, to + 1);
+  if (lde && Object.keys(lde).length) {
+    // The template's own `sa=… sb=… sd=…` tokens take the measured values.
+    const byId = new Map(Object.entries(lde).map(([id, v]) => [id.toLowerCase(), v]));
+    const devOf = new Map(instances.filter((i): i is DeviceInstance => "device" in i).map((i) => [i.id.toLowerCase(), i.device]));
+    for (let i = 0; i < body.length; i++) {
+      const id = body[i].split(/\s+/)[0]?.slice(1).toLowerCase();
+      const v = id ? byId.get(id) : undefined;
+      const devId = id ? devOf.get(id) : undefined;
+      const dev = devId ? pdk.devices.find((d) => d.id === devId) : undefined;
+      if (v && dev) body[i] = applyLdeToLine(body[i], v, lengthSuffix(dev));
+    }
+  }
   const lines = [
     ...head,
     `* ${instances.filter((i) => "passive" in i && i.passive === "r").length} parasitic resistors, ${instances.filter((i) => "passive" in i && i.passive === "c").length} parasitic capacitors`,
     `${PEX_DEVICES_TAG} ${[...new Set(instances.filter((i): i is DeviceInstance => "device" in i).map((i) => i.device))].join(" ")}`,
   ];
-  return [...lines, ...text.slice(from, to + 1)].join("\n") + "\n";
+  return [...lines, ...body].join("\n") + "\n";
 }
 
 // ---------- back-annotation ----------
@@ -355,7 +532,7 @@ export function pexOnlyNets(pex: PexResult, pdk: Pdk, nets: string[]): PexResult
     else if (i.passive === "r") instances.push({ ...i, value: 1e-3 });
   }
   const subckt: Subcircuit = { ...pex.subckt, instances };
-  const spice = subcktSpice(subckt, "0", pdk, [`* Parasitics of ${nets.join(", ")} only`]);
+  const spice = subcktSpice(subckt, "0", pdk, [`* Parasitics of ${nets.join(", ")} only`], pex.ldeParams);
   return { ...pex, subckt, spice, stats: parsePexStats(spice) };
 }
 

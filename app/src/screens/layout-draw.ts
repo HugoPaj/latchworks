@@ -9,6 +9,7 @@ import type { SignoffFinding } from "../../../core/signoff.ts";
 import { isDeviceHighlighted, isNetHighlighted, type CrossProbeState } from "../model/crossprobe.ts";
 import type { layoutExtraction, LayoutPt, LayoutState, LayoutTool } from "../model/layout-store.ts";
 import { fmtUmVal, manhattanPts, toScreen, toWorld, type ActiveRoute, type DragState, type View } from "./layout-view.ts";
+import type { Overlay } from "./layout-overlay.ts";
 
 /** The theme colours the layout is drawn in. */
 export interface LayoutPalette {
@@ -52,6 +53,8 @@ export interface LayoutFrame {
   activeLayer: LayerName;
   pathScale: number;
   snapW: (v: number) => number;
+  /** IR-drop, EM or parasitic-impact heatmap painted over the shapes (layout-overlay.ts). */
+  overlay?: Overlay | null;
 }
 
 /** Draws one frame of the layout onto `c`. */
@@ -209,6 +212,8 @@ export function drawLayout(c: HTMLCanvasElement, frame: LayoutFrame) {
     }
   }
   g.globalAlpha = 1;
+
+  if (frame.overlay) drawHeatOverlay(g, view, frame.overlay, inView, palette);
 
   // Bright cross-probe halo on highlighted net/device shapes (without expensive shadowBlur)
   if (litShapes.length) {
@@ -563,4 +568,44 @@ export function drawLayout(c: HTMLCanvasElement, frame: LayoutFrame) {
     g.globalAlpha = 1;
     g.strokeRect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(b.x - a.x), Math.abs(b.y - a.y));
   }
+}
+
+/** Paints a heatmap over the shapes: each entry filled with its colour, over-limit ones outlined, the worst place ringed. */
+function drawHeatOverlay(g: CanvasRenderingContext2D, view: View, o: Overlay, inView: (b: Box) => boolean, palette: LayoutPalette) {
+  g.save();
+  // Coolest first, so the hottest shapes sit on top where they overlap.
+  const list = o.entries.filter((e) => inView(e.box)).sort((a, b) => a.t - b.t);
+  for (const e of list) {
+    const a = toScreen(view, e.box.x1, e.box.y2);
+    const w = Math.max(1, (e.box.x2 - e.box.x1) * view.scale), h = Math.max(1, (e.box.y2 - e.box.y1) * view.scale);
+    g.globalAlpha = 0.72;
+    g.fillStyle = e.color;
+    g.fillRect(a.x, a.y, w, h);
+    if (e.over) {
+      g.globalAlpha = 1;
+      g.strokeStyle = palette.error;
+      g.lineWidth = 2;
+      g.strokeRect(a.x - 1, a.y - 1, w + 2, h + 2);
+    }
+  }
+  if (o.hotspot) {
+    const p = toScreen(view, o.hotspot.x, o.hotspot.y);
+    g.globalAlpha = 1;
+    g.strokeStyle = palette.ink;
+    g.lineWidth = 2;
+    g.beginPath();
+    g.arc(p.x, p.y, 9, 0, Math.PI * 2);
+    g.stroke();
+    g.beginPath();
+    g.moveTo(p.x - 13, p.y);
+    g.lineTo(p.x - 5, p.y);
+    g.moveTo(p.x + 5, p.y);
+    g.lineTo(p.x + 13, p.y);
+    g.moveTo(p.x, p.y - 13);
+    g.lineTo(p.x, p.y - 5);
+    g.moveTo(p.x, p.y + 5);
+    g.lineTo(p.x, p.y + 13);
+    g.stroke();
+  }
+  g.restore();
 }

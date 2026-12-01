@@ -12,6 +12,8 @@ import { useCrossProbe } from "../model/use-crossprobe.ts";
 import { layoutActions, layoutExtraction, useLayout, type LayoutDrawOptions, type LayoutTool } from "../model/layout-store.ts";
 import { actions, useApp } from "../store.ts";
 import { drawLayout } from "./layout-draw.ts";
+import { emOverlay, heatGradient, impactOverlay, irOverlay, overlayHit, type Overlay } from "./layout-overlay.ts";
+import { pexTools, usePexTools, type OverlayMode } from "../model/pex-tools.ts";
 import { ALL_LAYERS_VISIBLE, fitView, fmtUm, freshFindings, LAYER_ORDER, manhattanPts, toWorld, TOOL_HINT, type ActiveRoute, type DragState, type View } from "./layout-view.ts";
 
 function cssVar(name: string, fallback: string): string {
@@ -71,6 +73,20 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
   const tool: LayoutTool = readOnly ? "select" : storeTool;
   const drc = readOnly ? [] : storeDrc;
   const foundry = useMemo(() => (readOnly ? [] : freshFindings(signoff, layout)), [readOnly, signoff, layout]);
+  // Heatmap overlay (IR drop, EM, parasitic impact) of the cell shown.
+  const overlayMode = usePexTools((s) => s.overlay);
+  const heat = usePexTools((s) => s.heat);
+  const pexRank = useLayout((s) => s.pexRank);
+  const shownCell = useApp((s) => s.cellId);
+  const overlay = useMemo<Overlay | null>(() => {
+    if (readOnly || !layout || overlayMode === "none") return null;
+    try {
+      if (overlayMode === "ir" || overlayMode === "em") return heat && heat.cellId === shownCell ? (overlayMode === "ir" ? irOverlay(heat.ir, layout) : emOverlay(heat.em, layout)) : null;
+      return pexRank && pexRank.cellId === shownCell && pexRank.rows.length ? impactOverlay(pexRank.rows, layout) : null;
+    } catch {
+      return null;
+    }
+  }, [readOnly, layout, overlayMode, heat, pexRank, shownCell]);
   const ratsnest = useMemo(() => (layout && !readOnly && showRatsnest ? layoutExtraction(layout).ratsnest : []), [layout, readOnly, showRatsnest]);
   const netOfShape = useMemo(() => (layout ? layoutExtraction(layout).ex.netOfShape : new Map<string, string>()), [layout]);
   // Group own shapes and placed sub-cell shapes by layer once per layout change.
@@ -262,6 +278,7 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
       activeLayer,
       pathScale,
       snapW,
+      overlay,
     });
   };
 
@@ -293,6 +310,7 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
     netOfShape,
     shapesByLayer,
     theme,
+    overlay,
     syncDomOverlays,
     scheduleDraw,
   ]);
@@ -559,7 +577,9 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
       hoverRef.current = { sx, sy, text: `${v.message}\n${v.fix}` };
       layoutActions.hoverViolation(v.id);
     } else {
-      if (hoverRef.current) hoverRef.current = null;
+      // Over a heatmap: the shape's exact figure.
+      const hot = overlayHit(overlay, w.x, w.y);
+      hoverRef.current = hot ? { sx, sy, text: hot.text } : null;
       layoutActions.hoverViolation(null);
     }
     syncDomOverlays();
@@ -627,6 +647,31 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
       )}
       {!readOnly && TOOL_HINT[tool] && <div className="si-route-hint" data-layout="tool-hint">{TOOL_HINT[tool]!(activeLayer, drawOpts)}</div>}
       <div ref={coordsRef} className="si-coords" style={{ display: "none" }} />
+      {!readOnly && layout && <HeatLegend mode={overlayMode} overlay={overlay} />}
+    </div>
+  );
+}
+
+const OVERLAY_LABEL: Record<OverlayMode, string> = { none: "No overlay", ir: "IR drop", em: "EM current density", impact: "Parasitic impact" };
+
+/** The overlay picker and, with an overlay on, its colour bar (min → limit or worst) and the jump to the worst place. */
+function HeatLegend({ mode, overlay }: { mode: OverlayMode; overlay: Overlay | null }) {
+  const busy = usePexTools((s) => s.heatBusy);
+  return (
+    <div className="si-heat" data-layout="overlay" onMouseDown={(e) => e.stopPropagation()}>
+      <select aria-label="Heatmap overlay" value={mode} data-layout="overlay-mode" onChange={(e) => pexTools.setOverlay(e.target.value as OverlayMode)}>
+        {(Object.keys(OVERLAY_LABEL) as OverlayMode[]).map((m) => <option key={m} value={m}>{OVERLAY_LABEL[m]}</option>)}
+      </select>
+      {mode !== "none" && !overlay && <div className="si-heat-note">{busy ? "Solving the operating point…" : mode === "impact" ? "Rank nets by spec impact (PEX drawer) to see this." : "Compute IR drop & EM (PEX drawer) to see this."}</div>}
+      {overlay && (
+        <>
+          <div className="si-heat-bar" style={{ background: heatGradient() }} />
+          <div className="si-heat-scale"><span>{overlay.legend.min}</span><span>{overlay.legend.max}</span></div>
+          {overlay.over > 0 && <div className="si-heat-over">{overlay.over} over the limit</div>}
+          {overlay.legend.note && <div className="si-heat-note">{overlay.legend.note}</div>}
+          {overlay.hotspot && <button className="link small" data-layout="overlay-worst" title={overlay.hotspot.text} onClick={() => pexTools.zoomTo(overlay.hotspot!.x, overlay.hotspot!.y)}>Zoom to worst</button>}
+        </>
+      )}
     </div>
   );
 }

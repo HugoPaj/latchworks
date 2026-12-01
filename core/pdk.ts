@@ -478,8 +478,22 @@ export interface PdkLayout {
   chipNotes?: { padRing?: string; sealRing?: string };
   parasitics?: {
     layers: Record<string, PdkLayerParasitics>;
+    /** Capacitance between two layers where they overlap, aF per um^2, keyed "UPPER/LOWER" ("MET2/MET1"); derived from areaCap when left out. */
+    overlapCap?: Record<string, number>;
     /** Junction capacitance of drawn diffusion, aF per um^2. */
     junctionCap?: number;
+    /** Where the numbers come from, for the report. */
+    source?: string;
+  };
+  /**
+   * Electromigration limits (core/em-check.ts), per layout layer: the largest DC current
+   * density a wire may carry (`jmax`, mA per µm of width) and a contact or via one cut
+   * (`cutMax`, mA per cut). Layers left out use conservative generic limits.
+   */
+  em?: {
+    layers: Record<string, { jmax?: number; cutMax?: number }>;
+    /** Temperature the limits hold at (°C), for the report. */
+    temperature?: number;
     /** Where the numbers come from, for the report. */
     source?: string;
   };

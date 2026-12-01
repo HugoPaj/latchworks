@@ -12,6 +12,8 @@ import { currentLayout, layoutActions, useLayout } from "../model/layout-store.t
 import { derived, useApp } from "../store.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { freshFindings } from "./layout-view.ts";
+import { pexTools } from "../model/pex-tools.ts";
+import { CornersSection, HeatSection, PexDetails, PexModeSelect, SignoffPexSection, ViewConfigSection } from "./PexTools.tsx";
 
 /** The PDK of the open project (stable while the project and PDK list do not change). */
 export function usePdk(): Pdk | null {
@@ -339,12 +341,13 @@ export function PexPanel() {
   return (
     <div className="si-panel" data-layout="pex">
       <div className="si-bar">
-        <button className="primary small" data-layout="extract" onClick={() => layoutActions.extractPexToCellView()}>Extract to “extracted” view</button>
+        <button className="primary small" data-layout="extract" onClick={() => pexTools.extract()}>Extract to “extracted” view</button>
+        <PexModeSelect />
         <button className="ghost small" onClick={() => void layoutActions.importPexSpice()}>Import PEX SPICE…</button>
       </div>
-      <p className="muted small">Wire R from sheet resistance and cuts, C from area, fringe and coupling, plus extra junction area. Each net's figures also show in the schematic's wire properties. Run the specs with the parasitics here, or switch a block instance to the “Extracted (PEX)” view to simulate it post-layout in a parent.</p>
+      <p className="muted small">Wire R from sheet resistance and cuts across the whole metal stack, C from area, fringe, side coupling and overlap between layers, plus extra junction area; each transistor's layout-dependent effects (SA/SB/SD, well proximity). Each net's figures also show in the schematic's wire properties. Run the specs with the parasitics here, or pick each block's view below to simulate it post-layout in a parent.</p>
       <div className="si-bar">
-        <button className="ghost small" data-layout="post-specs" disabled={busy || !!ranked?.running} onClick={() => void layoutActions.runSpecsPostLayout()}>{busy ? "Running…" : "Run specs with parasitics"}</button>
+        <button className="ghost small" data-layout="post-specs" disabled={busy || !!ranked?.running} onClick={() => void pexTools.runSpecsPostLayoutCorners()}>{busy ? "Running…" : "Run specs with parasitics"}</button>
         {ranked?.running ? (
           <button className="ghost small" onClick={() => layoutActions.stopPexRank()}>Stop ranking ({ranked.done}/{ranked.total})</button>
         ) : (
@@ -371,8 +374,10 @@ export function PexPanel() {
           {!ranked.running && <p className="muted small">The top net is where shorter, wider or better-spaced wiring helps the specs most.</p>}
         </div>
       )}
+      <CornersSection />
       {pex && (
         <>
+          <PexDetails pex={pex} />
           <div className="si-cols">
             <div><b>{pex.stats.resistors}</b> <span className="muted">R · {formatParasitic(pex.stats.totalR, "Ω")}</span></div>
             <div><b>{pex.stats.capacitors}</b> <span className="muted">C · {formatParasitic(pex.stats.totalC, "F")}</span></div>
@@ -395,6 +400,9 @@ export function PexPanel() {
           <details className="si-details"><summary>Post-layout netlist</summary><pre className="si-pre">{pex.spice}</pre></details>
         </>
       )}
+      <HeatSection />
+      <SignoffPexSection />
+      <ViewConfigSection />
       {imported && (
         <div className="si-group">
           <div className="si-group-head">Imported: {imported.name}</div>

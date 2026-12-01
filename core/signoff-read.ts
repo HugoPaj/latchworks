@@ -9,6 +9,7 @@ import {
   LVS_REPORT,
   MAGIC_ANTENNA_OUT,
   MAGIC_DRC_OUT,
+  MAGIC_PEX_OUT,
   SIGNOFF_TOOL_INFO,
   type SignoffCheck,
   type SignoffFinding,
@@ -17,6 +18,7 @@ import {
   type SignoffReport,
   type SignoffRun,
 } from "./signoff-checks.ts";
+import { parsePexStats } from "./pex.ts";
 
 /** Reads the antenna script's file: one finding per violation, with its place. */
 export function parseMagicAntenna(text: string, check: SignoffCheck = "antenna-magic"): { findings: SignoffFinding[]; done: boolean } {
@@ -333,6 +335,12 @@ export function readSignoffRun(job: SignoffJob, run: SignoffRun): SignoffReport 
       summary: `${job.title}: ${core.clean ? "the core matches; " : ""}the full chip has ${differences}${differs ? `, its ${where.devices} device difference${where.devices === 1 ? "" : "s"} inside the foundry's pad cells` : ""}.`,
       note: `${coreWords}. The full chip, with the foundry's pad cells extracted from their layout, has ${differences}${placed ? `; its ${placed}` : ""}${where?.unplaced ? `; ${where.unplaced} schematic device${where.unplaced === 1 ? "" : "s"} could not be placed` : ""}. ${differs ? "The check is not clean, and the difference comes from inside the foundry's cells, not from your layout. " : ""}${ring}`,
     };
+  }
+  if (job.check === "pex-magic") {
+    const text = run.outputs[MAGIC_PEX_OUT] ?? "";
+    if (!/^\s*\.subckt\s/im.test(text)) return failedStep("wrote no extracted netlist");
+    const st = parsePexStats(text);
+    return { ...base, status: "ran", clean: true, summary: `${job.title}: ${st.devices} devices, ${st.resistors} resistors, ${st.capacitors} capacitors (${st.couplingCaps} coupling).` };
   }
   if (!run.outputs[LVS_LAYOUT]) return failedStep("could not extract a netlist from the layout");
   const r = parseNetgenReport(run.outputs[LVS_REPORT] ?? "", job.check);

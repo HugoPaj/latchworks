@@ -57,6 +57,13 @@
 .si-canvas { flex: 1; min-width: 0; position: relative; overflow: hidden; }
 .si-canvas canvas { display: block; }
 .si-empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--ink-dim); pointer-events: none; }
+.si-heat { position: absolute; top: 8px; right: 8px; z-index: 4; display: flex; flex-direction: column; gap: 4px; width: 200px; padding: 6px 8px; background: var(--panel); color: var(--ink); border: 1px solid var(--line, var(--grid)); border-radius: var(--radius); box-shadow: var(--shadow); font-size: 11px; }
+.si-heat select { width: 100%; font-size: 12px; }
+.si-heat-bar { height: 10px; border-radius: 3px; }
+.si-heat-scale { display: flex; justify-content: space-between; font-variant-numeric: tabular-nums; }
+.si-heat-over { color: var(--error); font-weight: 600; }
+.si-heat-note { color: var(--ink-dim); line-height: 1.3; }
+.si-heat .link { align-self: flex-start; }
 .si-tip { position: absolute; z-index: 5; max-width: 340px; white-space: pre-line; pointer-events: none; background: var(--panel); color: var(--ink); border: 1px solid var(--error); border-radius: var(--radius); padding: 6px 9px; font-size: 12px; box-shadow: var(--shadow); }
 .si-coords { position: absolute; left: 8px; bottom: 6px; font-size: 11px; color: var(--ink-dim); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 1px 7px; box-shadow: var(--shadow-xs); pointer-events: none; font-variant-numeric: tabular-nums; }
 .si-start { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 40px; text-align: center; background: color-mix(in srgb, var(--sheet) 85%, transparent); }

@@ -15,6 +15,7 @@ import { opActions } from "./opstate.ts";
 import { runAll as runSpecs, useSpecs } from "./specs-run.ts";
 import { layoutActions, useLayout } from "./model/layout-store.ts";
 import { layoutXlActions } from "./model/layout-xl-store.ts";
+import { pexTools } from "./model/pex-tools.ts";
 import { toggleSplitLayout } from "./model/crossprobe.ts";
 import { useDigitalFlow } from "./ui/digital-bridge.ts";
 import { panelActions, usePanels } from "./ui/panels.ts";
@@ -443,6 +444,9 @@ export const commands: Command[] = [
   { id: "lay-pre", group: "Layout", label: "Capture pre-layout measurements", short: "Pre-layout", icon: "table", run: () => inLayout(() => (layoutActions.captureMetrics("pre"), layoutActions.openDrawer("pex"))) },
   { id: "lay-post", group: "Layout", label: "Capture post-layout measurements", short: "Post-layout", icon: "table", run: () => inLayout(() => (layoutActions.captureMetrics("post"), layoutActions.openDrawer("pex"))) },
   { id: "lay-post-specs", group: "Layout", label: "Run the specs with the layout's parasitics (back-annotated)", short: "Specs with parasitics", icon: "play", run: () => inLayout(() => (layoutActions.openDrawer("pex"), void layoutActions.runSpecsPostLayout())) },
+  { id: "lay-pex-signoff", group: "Layout", label: "Extract parasitics with the PDK's own Magic deck (sign-off PEX)", short: "Sign-off PEX", icon: "pex", run: () => inLayout(() => (layoutActions.openDrawer("pex"), void pexTools.runSignoffPex())) },
+  { id: "lay-heatmaps", group: "Layout", label: "Compute the IR-drop and electromigration heatmaps from the operating point", short: "IR / EM heatmaps", icon: "pex", run: () => inLayout(() => (layoutActions.openDrawer("pex"), void pexTools.computeHeatmaps())) },
+  { id: "lay-post-corners", group: "Layout", label: "Run the specs pre- and post-layout on every corner and compare", short: "Pre vs post corners", icon: "table", run: () => inLayout(() => (layoutActions.openDrawer("pex"), pexTools.setAllCorners(true), void pexTools.runSpecsPostLayoutCorners())) },
   { id: "lay-rank-nets", group: "Layout", label: "Rank nets by how much their parasitics move the specs", short: "Rank nets", icon: "table", run: () => inLayout(() => (layoutActions.openDrawer("pex"), void layoutActions.rankPexNets())) },
   { id: "lay-panel", group: "Layout", label: "Show or hide the checks panel", short: "Checks Panel", icon: "panelBottom", run: () => inLayout(() => layoutActions.toggleDrawer()) },
   { id: "lay-gds", group: "Layout", label: "Export the layout as GDSII", short: "GDSII", icon: "export", run: () => inLayout(() => void layoutActions.downloadGds()) },

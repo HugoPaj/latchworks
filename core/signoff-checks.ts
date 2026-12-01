@@ -8,9 +8,9 @@ import type { Pdk } from "./pdk.ts";
 import { deviceSignoff } from "./device-offer.ts";
 
 export type SignoffTool = "magic" | "klayout" | "netgen";
-export type SignoffCheck = "drc-magic" | "drc-klayout" | "lvs-netgen" | "lvs-klayout" | "antenna-magic" | "antenna-klayout" | "density-klayout";
+export type SignoffCheck = "drc-magic" | "drc-klayout" | "lvs-netgen" | "lvs-klayout" | "antenna-magic" | "antenna-klayout" | "density-klayout" | "pex-magic";
 
-/** Every check kind, in the order the UI lists them. */
+/** Every rule-deck check kind, in the order the UI lists them (the foundry extraction, "pex-magic", runs from the PEX drawer: core/signoff-pex.ts). */
 export const SIGNOFF_CHECKS: SignoffCheck[] = ["drc-magic", "drc-klayout", "lvs-netgen", "lvs-klayout", "antenna-magic", "antenna-klayout", "density-klayout"];
 
 export const SIGNOFF_TOOLS: SignoffTool[] = ["magic", "klayout", "netgen"];
@@ -202,6 +202,9 @@ export const signoffCellName = (layout: LayoutCell) => layout.name.replace(/[^A-
 export const MAGIC_DRC_OUT = "drc.txt";
 
 export const MAGIC_ANTENNA_OUT = "antenna.txt";
+
+/** Magic's parasitic extraction (core/signoff-pex.ts): the netlist it writes. */
+export const MAGIC_PEX_OUT = "pex.spice";
 
 export const KLAYOUT_REPORT = "drc.lyrdb";
 

@@ -56,3 +56,14 @@ export {
   parseNetgenReport,
   readSignoffRun,
 } from "./signoff-read.ts";
+export {
+  MAGIC_PEX_OUT,
+  SIGNOFF_PEX_VIEW,
+  buildMagicPexJob,
+  magicPexAvailable,
+  magicPexScript,
+  magicPexUnavailableReason,
+  readMagicPexNetlist,
+  readMagicPexRun,
+  type SignoffPex,
+} from "./signoff-pex.ts";

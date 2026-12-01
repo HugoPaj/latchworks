@@ -83,7 +83,7 @@ function circuitOf(pdk: LoadedPdk, cell: Cell): Circuit {
   return toCircuit(cell, { pdk, project }).circuit;
 }
 
-const DECK_NAME: Record<SignoffCheck, string> = { "drc-magic": "Magic DRC", "drc-klayout": "KLayout DRC", "lvs-netgen": "Netgen LVS", "lvs-klayout": "KLayout LVS", "antenna-magic": "Magic antenna", "antenna-klayout": "KLayout antenna", "density-klayout": "KLayout density" };
+const DECK_NAME: Record<SignoffCheck, string> = { "drc-magic": "Magic DRC", "drc-klayout": "KLayout DRC", "lvs-netgen": "Netgen LVS", "lvs-klayout": "KLayout LVS", "antenna-magic": "Magic antenna", "antenna-klayout": "KLayout antenna", "density-klayout": "KLayout density", "pex-magic": "Magic PEX" };
 const AS_DRAWN: Record<string, string> = { "lvs-netgen": "Netgen, schematic as drawn", "lvs-klayout": "KLayout LVS, schematic as drawn" };
 const LVS_CHECKS: SignoffCheck[] = ["lvs-netgen", "lvs-klayout"];
 
