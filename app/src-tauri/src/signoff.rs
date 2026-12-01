@@ -83,7 +83,79 @@ impl Drop for ActiveGuard {
                 }
             }
         }
+        unlink_tech(&self.dir.join(TECH_LINK));
         let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Magic and Netgen split their search paths (the tech file's `include`s, `addpath`) at
+/// spaces, so from a tech folder whose path has one Magic finds none of the tech file's parts
+/// and checks nothing. Their steps then reach the tech folder through this link in the job's
+/// folder, by its relative name (`TECH_LINK` / `techNeedsLink` in core/signoff-tools.ts).
+const TECH_LINK: &str = "tech";
+
+fn tech_needs_link(tech: &str, tool: &str) -> bool {
+    tech.chars().any(char::is_whitespace) && (tool == "magic" || tool == "netgen")
+}
+
+/// Makes `at` the tech folder: a link (on Windows a symbolic link where allowed, else a
+/// junction, which needs no privilege), else a copy of the files.
+fn link_tech(tech_dir: &Path, at: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        if std::os::unix::fs::symlink(tech_dir, at).is_ok() && at.exists() {
+            return true;
+        }
+        unlink_tech(at);
+    }
+    #[cfg(windows)]
+    {
+        if std::os::windows::fs::symlink_dir(tech_dir, at).is_ok() && at.exists() {
+            return true;
+        }
+        unlink_tech(at);
+        let (from, to) = (at.to_string_lossy().into_owned(), tech_dir.to_string_lossy().into_owned());
+        // cmd's own quoting: a Windows path holds no quote; one with cmd's escapes is copied instead.
+        if ![&from, &to].iter().any(|p| p.contains(['"', '%', '^', '!'])) {
+            use std::os::windows::process::CommandExt;
+            let made = Command::new("cmd")
+                .raw_arg(format!("/D /C mklink /J \"{from}\" \"{to}\""))
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(0x0800_0000)
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if made && at.exists() {
+                return true;
+            }
+            unlink_tech(at);
+        }
+    }
+    copy_dir(tech_dir, at).is_ok()
+}
+
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(to)?;
+    for e in fs::read_dir(from)? {
+        let e = e?;
+        let target = to.join(e.file_name());
+        if fs::metadata(e.path())?.is_dir() {
+            copy_dir(&e.path(), &target)?;
+        } else {
+            fs::copy(e.path(), &target)?;
+        }
+    }
+    Ok(())
+}
+
+/// Removes the link alone (never what it points to); a copy is left to the folder's removal.
+fn unlink_tech(at: &Path) {
+    if fs::symlink_metadata(at).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+        if fs::remove_file(at).is_err() {
+            let _ = fs::remove_dir(at);
+        }
     }
 }
 
@@ -153,6 +225,7 @@ pub fn cancel_all() {
     };
     for run in runs {
         kill_active_run(&run);
+        unlink_tech(&run.dir.join(TECH_LINK));
         let _ = fs::remove_dir_all(&run.dir);
     }
 }
@@ -582,7 +655,6 @@ pub fn run(root: &Path, job: &Job) -> Value {
         return json!({ "steps": [], "outputs": {}, "techMissing": true });
     };
     let tech = crate::sim::plain_path(&tech_dir).to_string_lossy().replace('\\', "/");
-    let fill = |s: &str| s.replace("{tech}", &tech);
     let check: String = job.check.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
     let dir = std::env::temp_dir().join(format!("latchworks-{check}-{}-{}", std::process::id(), RUN.fetch_add(1, Ordering::Relaxed)));
     if let Err(e) = fs::create_dir_all(&dir) {
@@ -612,7 +684,11 @@ pub fn run(root: &Path, job: &Job) -> Value {
             return json!({ "steps": [{ "tool": first, "code": null, "stdout": "", "stderr": format!("Could not write {} ({} bytes) into the working folder {}: {e}. Free some disk space in the temporary folder, then run the check again.", f.name, bytes.len(), dir.display()) }], "outputs": {} });
         }
     }
+    // A tech path with a space reaches Magic and Netgen through a link in the job folder.
+    let linked = job.steps.iter().any(|s| tech_needs_link(&tech, &s.tool)) && link_tech(&crate::sim::plain_path(&tech_dir), &dir.join(TECH_LINK));
     for (i, step) in job.steps.iter().enumerate() {
+        let step_tech = if linked && tech_needs_link(&tech, &step.tool) { TECH_LINK } else { tech.as_str() };
+        let fill = |s: &str| s.replace("{tech}", step_tech);
         if active.stop.load(Ordering::SeqCst) {
             steps.push(json!({ "tool": step.tool, "code": null, "stdout": "", "stderr": "Cancelled." }));
             break;
@@ -816,6 +892,9 @@ pub fn run_physical_tool(root: Option<&Path>, req: PhysicalToolReq) -> Result<Va
 mod tests {
     use super::*;
 
+    /// Tests that run a Magic job (and set LATCHWORKS_MAGIC, or cancel every run) take turns.
+    static MAGIC_JOBS: Mutex<()> = Mutex::new(());
+
     #[test]
     fn file_names_cannot_leave_the_run_folder() {
         assert!(plain_name("top.gds") && plain_name("drc.lyrdb") && plain_name("a_b-1.spice"));
@@ -888,6 +967,57 @@ mod tests {
         assert_eq!(env["PDK_ROOT"], "/cygdrive/c/pdk/tech");
         assert!(env["TCL_LIBRARY"].ends_with("/netgen/lib"));
         assert!(env["PATH"].contains("netgen"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The tech folder linked into a job folder is reached through the link, and removing the
+    /// link leaves the folder and its files alone (a junction on Windows).
+    #[test]
+    fn a_tech_folder_with_a_space_is_linked_and_left_alone() {
+        let root = std::env::temp_dir().join(format!("latchworks-link {}", std::process::id()));
+        let tech = root.join("my cache").join("tech");
+        fs::create_dir_all(tech.join("sub")).unwrap();
+        fs::write(tech.join("sub").join("deck.magicrc"), "rc").unwrap();
+        let job = root.join("job");
+        fs::create_dir_all(&job).unwrap();
+        assert!(tech_needs_link(&tech.to_string_lossy(), "magic") && tech_needs_link("C:/a b", "netgen"));
+        assert!(!tech_needs_link("/opt/pdk", "magic") && !tech_needs_link("/a b", "klayout"));
+        let at = job.join(TECH_LINK);
+        assert!(link_tech(&tech, &at));
+        assert_eq!(fs::read_to_string(at.join("sub").join("deck.magicrc")).unwrap(), "rc");
+        unlink_tech(&at);
+        let _ = fs::remove_dir_all(&job);
+        assert_eq!(fs::read_to_string(tech.join("sub").join("deck.magicrc")).unwrap(), "rc");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A Magic step of a job whose tech folder has a space in its path gets the relative link.
+    #[cfg(unix)]
+    #[test]
+    fn magic_reads_a_spaced_tech_folder_through_the_link() {
+        use std::os::unix::fs::PermissionsExt;
+        let _turn = MAGIC_JOBS.lock().unwrap_or_else(|e| e.into_inner());
+        let root = std::env::temp_dir().join(format!("latchworks-spaced root {}", std::process::id()));
+        let tech = root.join("pdk-data").join("demo").join("tech");
+        fs::create_dir_all(&tech).unwrap();
+        fs::write(tech.join("demo.magicrc"), "the rc file").unwrap();
+        let tool = root.join("signoff").join("magic");
+        fs::create_dir_all(&tool).unwrap();
+        fs::write(tool.join("magic"), "#!/bin/sh\necho \"$@\" > args.txt\necho \"$PDK_ROOT\" >> args.txt\ncat \"$4\" > rc.txt\n").unwrap();
+        fs::set_permissions(tool.join("magic"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(tool.join("tool.json"), r#"{ "tool": "magic", "version": "8.3.709", "program": "magic" }"#).unwrap();
+        let job: Job = serde_json::from_value(json!({
+            "check": "drc-magic", "pdkId": "demo", "title": "t", "files": [],
+            "steps": [{ "tool": "magic", "args": ["-dnull", "-noconsole", "-rcfile", "{tech}/demo.magicrc", "drc.tcl"], "env": { "PDK_ROOT": "{tech}" } }],
+            "outputs": ["args.txt", "rc.txt"]
+        }))
+        .unwrap();
+        if std::env::var_os("LATCHWORKS_MAGIC").is_none() {
+            let r = run(&root, &job);
+            assert_eq!(r["outputs"]["args.txt"], "-dnull -noconsole -rcfile tech/demo.magicrc drc.tcl\ntech\n");
+            assert_eq!(r["outputs"]["rc.txt"], "the rc file");
+        }
+        assert_eq!(fs::read_to_string(tech.join("demo.magicrc")).unwrap(), "the rc file");
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -1026,6 +1156,7 @@ mod tests {
     #[test]
     fn signoff_cancel_kills_active_child_and_cleans_dir() {
         use std::os::unix::fs::PermissionsExt;
+        let _turn = MAGIC_JOBS.lock().unwrap_or_else(|e| e.into_inner());
         let root = std::env::temp_dir().join(format!("latchworks-signoff-cancel-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("pdk-data").join("p").join("tech")).unwrap();

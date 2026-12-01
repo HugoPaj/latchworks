@@ -206,6 +206,29 @@ export function parseKlayoutLvsReport(text: string, check: SignoffCheck = "lvs-k
   return { clean: matched && !errors.length, done: true, findings };
 }
 
+/**
+ * Why a Magic step that ran checked nothing, or null: its log says it found no part of the
+ * tech file it includes (so no DRC, GDS or extraction rules), or could not read the layout, or
+ * the DRC ran with another style than the job asked for. Magic still exits 0 and reports no
+ * errors then, so without this the run would read as clean.
+ */
+export function magicLoadProblem(job: SignoffJob, run: SignoffRun): string | null {
+  if (!run.steps.some((s) => s.tool === "magic")) return null;
+  const logs = run.steps.filter((s) => s.tool === "magic").map((s) => `${s.stdout}\n${s.stderr}`).join("\n");
+  const why: string[] = [];
+  const parts = [...new Set([...logs.matchAll(/Couldn't find include file (\S+)/g)].map((m) => m[1]))];
+  const sections = [...new Set([...logs.matchAll(/Section "([^"]+)" was missing from/g)].map((m) => m[1]))];
+  if (parts.length) why.push(`it found no ${parts.join(", ")} next to the PDK's tech file, so it loaded no ${sections.length ? `${sections.join(", ")} rules` : "rules from them"}`);
+  else if (sections.length) why.push(`the PDK's tech file has no ${sections.join(", ")} section`);
+  if (/Don't know how to read GDS-II|^Cell \S+ couldn't be read/m.test(logs)) why.push("it could not read the layout");
+  const unknown = /"([^"]+)" is not one of the DRC styles/.exec(logs)?.[1];
+  const wanted = /^drc style (\S+)/m.exec(job.files.find((f) => f.name === "drc.tcl")?.text ?? "")?.[1];
+  const used = /^style\t(.*)$/m.exec(run.outputs[MAGIC_DRC_OUT] ?? "")?.[1]?.trim();
+  if (unknown) why.push(`it does not know the DRC style "${unknown}"`);
+  else if (wanted && used !== undefined && used !== wanted) why.push(`it checked with the DRC style "${used}" instead of "${wanted}"`);
+  return why.length ? why.join("; ") : null;
+}
+
 /** Turns a finished run into a report: findings with a place and a fix, or why the check could not run. */
 export function readSignoffRun(job: SignoffJob, run: SignoffRun): SignoffReport {
   const log = run.steps.map((s) => [`$ ${s.tool}`, s.stdout.trim(), s.stderr.trim()].filter(Boolean).join("\n")).join("\n\n");
@@ -219,6 +242,16 @@ export function readSignoffRun(job: SignoffJob, run: SignoffRun): SignoffReport 
     // The installers ship KLayout, Magic and Netgen; this is a build without them (or a source checkout before setup).
     return { ...base, status: "missing", clean: false, summary: `${job.title}: ${t.label} was not found; this copy of Latchworks does not include it.`, fix: `Reinstall Latchworks from its download page (the installers include KLayout, Magic and Netgen), or in a source checkout run \`npm run setup\`. You can also install ${t.label} yourself (${t.home}) so that \`${missing.tool}\` is on your PATH, or set ${t.env} to the program's path. Then run the check again. The built-in check needs no installation.` };
   }
+  // Magic exits 0 and reports nothing when it loaded no rules or no layout: that is not a clean run.
+  const notLoaded = magicLoadProblem(job, run);
+  if (notLoaded)
+    return {
+      ...base,
+      status: "failed",
+      clean: false,
+      summary: `${job.title}: Magic checked nothing: ${notLoaded}.`,
+      fix: `This run is not a result. Reinstall Latchworks (in a source checkout, run \`npm run setup ${job.pdkId}\`) so the PDK's tech files are complete, then run the check again; the tool output below names the files Magic could not find.`,
+    };
   const failedStep = (why: string): SignoffReport => {
     const s = run.steps.find((x) => x.code !== 0) ?? run.steps[run.steps.length - 1];
     const t = s ? SIGNOFF_TOOL_INFO[s.tool].label : "The tool";

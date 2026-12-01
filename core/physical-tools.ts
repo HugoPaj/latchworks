@@ -5,11 +5,11 @@
 // Do not import this module from browser code: it uses node:child_process.
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdtempSync, readFileSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import type { SignoffJob, SignoffRun, SignoffStepResult } from "./signoff.ts";
-import { bundledTool, launchCommand, type ToolLaunch } from "./signoff-tools.ts";
+import { bundledTool, launchCommand, TECH_LINK, techNeedsLink, type ToolLaunch } from "./signoff-tools.ts";
 
 export type PhysicalTool = "klayout" | "netgen" | "magic" | "yosys" | "openroad";
 
@@ -147,8 +147,10 @@ export function runNativeTool(tool: ToolInfo, args: string[], opts: { cwd?: stri
 export function runSignoffJob(job: SignoffJob, opts: { techDir: string; timeoutMs?: number; path?: string }): SignoffRun {
   if (!existsSync(opts.techDir)) return { steps: [], outputs: {}, techMissing: true };
   const tech = opts.techDir.replace(/\\/g, "/");
-  const fill = (s: string) => s.replaceAll("{tech}", tech);
   const dir = mkdtempSync(join(tmpdir(), `latchworks-${job.check}-`));
+  // A tech path with a space reaches Magic and Netgen through a link in the job folder.
+  const linked = job.steps.some((s) => techNeedsLink(tech, s.tool)) && linkTech(opts.techDir, join(dir, TECH_LINK));
+  const fillFor = (tool: string) => (s: string) => s.replaceAll("{tech}", linked && techNeedsLink(tech, tool) ? TECH_LINK : tech);
   const steps: SignoffStepResult[] = [];
   const outputs: Record<string, string> = {};
   try {
@@ -162,6 +164,7 @@ export function runSignoffJob(job: SignoffJob, opts: { techDir: string; timeoutM
         steps.push({ tool: step.tool, code: null, stdout: "", stderr: "", missing: true });
         break;
       }
+      const fill = fillFor(step.tool);
       const stepEnv = Object.fromEntries(Object.entries(step.env ?? {}).map(([k, v]) => [k, fill(v)]));
       const cmd = launchCommand(launch, step.args.map(fill), stepEnv);
       const r = spawnSync(cmd.program, cmd.args, { cwd: dir, env: cmd.env, encoding: "utf8", timeout: opts.timeoutMs ?? 600_000, windowsHide: true, input: "", maxBuffer: 64 * 1024 * 1024 });
@@ -173,7 +176,39 @@ export function runSignoffJob(job: SignoffJob, opts: { techDir: string; timeoutM
       if (/^[A-Za-z0-9_.$-]+$/.test(name) && existsSync(f)) outputs[name] = readFileSync(f, "utf8");
     }
   } finally {
+    // The link goes first, on its own, so nothing behind it is touched.
+    if (linked) unlinkTech(join(dir, TECH_LINK));
     rmSync(dir, { recursive: true, force: true });
   }
   return { steps, outputs };
+}
+
+/** Makes `at` the tech folder: a link (a junction on Windows, which needs no privilege), else a copy. */
+function linkTech(techDir: string, at: string): boolean {
+  try {
+    symlinkSync(techDir, at, process.platform === "win32" ? "junction" : "dir");
+    if (existsSync(at)) return true;
+    unlinkTech(at);
+  } catch {
+    // no link here (a file system without them): copy the files instead
+  }
+  try {
+    cpSync(techDir, at, { recursive: true, dereference: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function unlinkTech(at: string) {
+  try {
+    if (!lstatSync(at).isSymbolicLink()) return;
+    try {
+      unlinkSync(at);
+    } catch {
+      rmdirSync(at); // a Windows junction
+    }
+  } catch {
+    // already gone
+  }
 }

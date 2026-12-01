@@ -160,6 +160,28 @@ test("Magic DRC output: violations with their place, rule name and a fix", () =>
   assert.match(bad.summary, /2 violations/);
 });
 
+test("a Magic DRC run that loaded no rules and read no layout fails instead of passing", () => {
+  const pdk = loadPdk("sky130");
+  const { layout } = inverter(pdk);
+  const job = buildSignoffJob("drc-magic", { pdk, layout });
+  // Captured from Magic 8.3.709 with the tech folder on a path with a space: it exits 0,
+  // reports no errors and writes an output, having checked nothing.
+  const broken = JSON.parse(fixture("magic-no-rules.json")) as { code: number; stdout: string; stderr: string; output: string };
+  const run: SignoffRun = { steps: [{ tool: "magic", code: broken.code, stdout: broken.stdout, stderr: broken.stderr }], outputs: { [job.outputs[0]]: broken.output } };
+  const r = readSignoffRun(job, run);
+  assert.deepEqual([r.status, r.clean], ["failed", false]);
+  assert.match(r.summary, /Magic checked nothing: it found no sky130A-cifout, sky130A-cifin, sky130A-drc, sky130A-extract next to the PDK's tech file/);
+  assert.match(r.summary, /could not read the layout/);
+  assert.match(r.summary, /DRC style "drc\(full\)"/);
+  assert.match(r.fix!, /npm run setup sky130.*run the check again/);
+  // The same output with a clean log, but another style than the job asked for, fails too.
+  const style = readSignoffRun(job, ok(job, { [job.outputs[0]]: "style\tdefault\ndone\n" }));
+  assert.deepEqual([style.status, style.clean], ["failed", false]);
+  assert.match(style.summary, /checked with the DRC style "default" instead of "drc\(full\)"/);
+  // A good run's log and output pass as before.
+  assert.equal(readSignoffRun(job, { ...ok(job, { [job.outputs[0]]: fixture("magic-clean.txt") }), steps: [{ tool: "magic", code: 0, stdout: "Loading \"drc.tcl\" from command line.\nWarning: Calma reading is not undoable!  I hope that's OK.\n", stderr: "" }] }).status, "ran");
+});
+
 test("KLayout report database: one finding per item, described by its rule", () => {
   assert.deepEqual(parseKlayoutReport(fixture("klayout-clean.lyrdb")), []);
   const f = parseKlayoutReport(fixture("klayout-spacing.lyrdb"));

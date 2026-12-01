@@ -4,7 +4,7 @@
 // The real programs run the decks in test/signoff-engine.test.ts.
 
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -84,6 +84,35 @@ test("a job runs through the bundled tool with its arguments and variables", { s
       assert.equal(run.steps[0].code, 0, run.steps[0].stderr);
       assert.equal(run.outputs["out.txt"], `args: -v input=a.gds ${tech}/deck.drc\nruby: ${dir}/lib/ruby\n`);
     });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("from a tech folder with a space in its path, Magic and Netgen get a link without one", { skip: process.platform === "win32" ? "the stand-in tools are shell scripts" : false }, () => {
+  const root = mkdtempSync(join(tmpdir(), "latchworks-spaced-"));
+  try {
+    for (const t of ["magic", "klayout"]) {
+      mkdirSync(join(root, "tools", t), { recursive: true });
+      writeFileSync(join(root, "tools", t, t), `#!/bin/sh\necho "$*|$PDK_ROOT" > ${t}.txt\n[ -f "$4" ] && cat "$4" >> ${t}.txt\nexit 0\n`);
+      chmodSync(join(root, "tools", t, t), 0o755);
+      writeFileSync(join(root, "tools", t, "tool.json"), JSON.stringify({ tool: t, version: "1", program: t }));
+    }
+    const tech = join(root, "my cache", "tech");
+    mkdirSync(tech, { recursive: true });
+    writeFileSync(join(tech, "x.magicrc"), "rc\n");
+    const job = {
+      check: "drc-magic", pdkId: "p", title: "DRC with Magic", files: [],
+      steps: [{ tool: "magic", args: ["-dnull", "-noconsole", "-rcfile", "{tech}/x.magicrc", "drc.tcl"], env: { PDK_ROOT: "{tech}" } }, { tool: "klayout", args: ["{tech}/deck.drc"] }],
+      outputs: ["magic.txt", "klayout.txt"],
+    } as unknown as SignoffJob;
+    withEnv({ LATCHWORKS_SIGNOFF_TOOLS: join(root, "tools"), LATCHWORKS_MAGIC: undefined, LATCHWORKS_KLAYOUT: undefined }, () => {
+      const run = runSignoffJob(job, { techDir: tech, path: "" });
+      // Magic reads the tech files through `tech` in its own folder; KLayout keeps the full path.
+      assert.equal(run.outputs["magic.txt"], "-dnull -noconsole -rcfile tech/x.magicrc drc.tcl|tech\nrc\n");
+      assert.equal(run.outputs["klayout.txt"], `${tech}/deck.drc|\n`);
+    });
+    assert.equal(readFileSync(join(tech, "x.magicrc"), "utf8"), "rc\n", "the tech folder is left alone");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

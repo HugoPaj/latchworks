@@ -191,13 +191,17 @@ jobs:
         run: |
           $installer = Get-ChildItem app/src-tauri/target/release/bundle/nsis/*.exe | Select-Object -First 1
           Write-Host "Installing $($installer.FullName) ($([math]::Round($installer.Length / 1MB, 1)) MB)"
-          Start-Process -FilePath $installer.FullName -ArgumentList "/S" -Wait
-          $exe = Join-Path $env:LOCALAPPDATA "Latchworks\latchworks.exe"
-          Get-ChildItem (Join-Path $env:LOCALAPPDATA "Latchworks") | Format-Table Name, Length
-          Get-ChildItem (Join-Path $env:LOCALAPPDATA "Latchworks\resources\ngspice\bin") | Format-Table Name, Length
-          Get-ChildItem -Recurse (Join-Path $env:LOCALAPPDATA "Latchworks\resources\signoff") -Include *.exe, tool.json | Format-Table FullName, Length
+          # Into a folder with a space, as for a user named "First Last": Magic and Netgen must
+          # still load the PDKs' tech files from it (the self-test and the MCP decks below).
+          $dir = Join-Path $env:LOCALAPPDATA "Latch works"
+          Start-Process -FilePath $installer.FullName -ArgumentList "/S /D=$dir" -Wait
+          $exe = Join-Path $dir "latchworks.exe"
+          if (-not (Test-Path $exe)) { throw "The installer did not install into $dir" }
+          Get-ChildItem $dir | Format-Table Name, Length
+          Get-ChildItem (Join-Path $dir "resources\ngspice\bin") | Format-Table Name, Length
+          Get-ChildItem -Recurse (Join-Path $dir "resources\signoff") -Include *.exe, tool.json | Format-Table FullName, Length
           node tools/ci-check.ts $exe results
-          node tools/mcp-smoke.ts --signoff (Join-Path $env:LOCALAPPDATA "Latchworks\resources\mcp\latchworks-mcp.exe")
+          node tools/mcp-smoke.ts --signoff (Join-Path $dir "resources\mcp\latchworks-mcp.exe")
           # The way agent configs start it: through the app, which has no console of its own.
           node tools/mcp-smoke.ts $exe mcp
       - name: Install and check (Linux)

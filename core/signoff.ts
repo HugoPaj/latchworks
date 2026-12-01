@@ -51,6 +51,7 @@ export {
   klayoutLvsDifferencesInFoundryCells,
   parseKlayoutLvsReport,
   parseKlayoutReport,
+  magicLoadProblem,
   parseMagicAntenna,
   parseNetgenReport,
   readSignoffRun,

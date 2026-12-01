@@ -96,7 +96,12 @@ reads them (`bundledTool`, `launchCommand`) for `runSignoffJob`, and `bundled_to
 `launch_command` in `signoff.rs` for the desktop app. A tool is found as `LATCHWORKS_MAGIC` /
 `LATCHWORKS_KLAYOUT` / `LATCHWORKS_NETGEN`, else the bundled copy (`LATCHWORKS_SIGNOFF_TOOLS`
 moves or, empty, hides the folder; in a checkout the setup cache's
-`engines/signoff-tools-v1-<platform>`), else PATH. `.github/workflows/signoff-tools.yml` (run
+`engines/signoff-tools-v1-<platform>`), else PATH. Magic and Netgen split search paths at
+spaces, so when the tech folder's path has one (a Windows account "First Last"), their steps
+reach it through a `tech` link (junction on Windows, else a copy) in the job folder
+(`techNeedsLink`; `link_tech` in `signoff.rs`), and `magicLoadProblem` fails a Magic run whose log
+shows it loaded no rules or no layout (Magic still exits 0 and reports nothing then;
+`test/fixtures/signoff/magic-no-rules.json`, and the "space in its path" engine test). `.github/workflows/signoff-tools.yml` (run
 by hand) builds them: KLayout 0.30.14 batch-only with its Ruby (`tools/signoff-tools/pack-klayout.sh`),
 Magic 8.3.709 and Netgen 1.5.272 headless on one Tcl 8.6 (`tools/signoff-tools/build-magic-netgen.sh`;
 Windows under Cygwin), made relocatable (`macos-relocate.sh` on macOS), and runs every PDK's
