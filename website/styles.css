@@ -691,9 +691,13 @@ code {
   backdrop-filter: blur(8px);
   font-size: 14px;
   color: #3a2a1f;
+  white-space: nowrap;
+  min-width: 0;
 }
 
-.tile-pill b { font-weight: 500; }
+.tile-pill b { font-weight: 500; flex-shrink: 0; }
+.tile-pill > span:not(.m) { flex-shrink: 0; }
+.tile-pill .m { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .tile-pill .m { margin-left: auto; font-size: 13px; color: rgba(58, 42, 31, 0.62); }
 .tile-tt { display: grid; place-items: center; width: 24px; height: 24px; color: var(--fg); }
 .tile-tt svg { width: 22px; height: 22px; }
@@ -821,6 +825,7 @@ code {
 .pk-plus svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; }
 
 @media (max-width: 560px) {
+  .tile-warm .tile-pill b { display: none; }
   .tile { aspect-ratio: auto; padding: 32px 16px; }
 }
 
