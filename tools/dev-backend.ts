@@ -153,7 +153,7 @@ function executePhysicalTool(args: {
       tool,
       available: false,
       findings: [],
-      log: `${tool} is not installed on PATH (or LATCHWORKS_${tool.toUpperCase()}). Latchworks' built-in ${action.toUpperCase()} engine can be used without installing ${tool}.`,
+      log: `${tool} is not bundled with this build and not installed on PATH (or LATCHWORKS_${tool.toUpperCase()}). Latchworks' built-in ${action.toUpperCase()} engine can be used without installing ${tool}.`,
     };
   }
   const safeCell = String(args.cellName || "cell").replace(/[^A-Za-z0-9_.-]/g, "_").replace(/^-+/, "_") || "cell";

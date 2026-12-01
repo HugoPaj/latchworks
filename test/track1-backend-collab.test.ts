@@ -216,6 +216,7 @@ test("dev-backend: detectPhysicalTools & runPhysicalTool (unavailable + mock exe
   try {
     process.env.PATH = mockDir; // empty PATH so klayout is definitely not found
     delete process.env.LATCHWORKS_KLAYOUT;
+    process.env.LATCHWORKS_SIGNOFF_TOOLS = ""; // nor bundled
     const missing = (await handlers.runPhysicalTool({
       tool: "klayout",
       action: "drc",
@@ -266,6 +267,7 @@ test("dev-backend: detectPhysicalTools & runPhysicalTool (unavailable + mock exe
     assert.ok(ran.artifacts?.["synth.v"]?.includes("module inv"));
   } finally {
     process.env.PATH = prevPath;
+    delete process.env.LATCHWORKS_SIGNOFF_TOOLS;
     if (prevKlayout === undefined) delete process.env.LATCHWORKS_KLAYOUT;
     else process.env.LATCHWORKS_KLAYOUT = prevKlayout;
     if (prevYosys === undefined) delete process.env.LATCHWORKS_YOSYS;

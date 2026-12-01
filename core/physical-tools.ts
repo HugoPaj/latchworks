@@ -1,6 +1,7 @@
-// Optional bridge to native physical-design tools (Node / CLI / Tauri sidecar only).
-// Latchworks never needs these: DRC, LVS, PEX and the RTL-to-GDS flow all have built-in,
-// zero-Docker engines. When a tool is on PATH it can be offered as a sign-off cross-check.
+// Bridge to native physical-design tools (Node / CLI / Tauri sidecar only).
+// DRC, LVS, PEX and the RTL-to-GDS flow all have built-in engines; the foundry sign-off decks
+// run on KLayout, Magic and Netgen, which ship with Latchworks (core/signoff-tools.ts).
+// A tool is found as LATCHWORKS_<TOOL>, else the bundled copy, else on PATH.
 // Do not import this module from browser code: it uses node:child_process.
 
 import { spawnSync } from "node:child_process";
@@ -8,6 +9,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import type { SignoffJob, SignoffRun, SignoffStepResult } from "./signoff.ts";
+import { bundledTool, launchCommand, type ToolLaunch } from "./signoff-tools.ts";
 
 export type PhysicalTool = "klayout" | "netgen" | "magic" | "yosys" | "openroad";
 
@@ -18,6 +20,8 @@ export interface ToolInfo {
   path: string | null;
   /** What Latchworks would use it for. */
   role: string;
+  /** Where it was found: the copy bundled with Latchworks, LATCHWORKS_<TOOL>, or PATH. */
+  source?: "bundled" | "env" | "path";
 }
 
 const TOOLS: Record<PhysicalTool, { args: string[]; role: string; env: string }> = {
@@ -48,29 +52,41 @@ export function which(name: string, path = process.env.PATH ?? ""): string | nul
   return null;
 }
 
-/** Where a tool's program is: LATCHWORKS_<TOOL> when set, else the first match on PATH. */
-export function toolPath(name: PhysicalTool, path?: string): string | null {
+/** How to start a tool: LATCHWORKS_<TOOL> when it names a file, else the bundled copy, else PATH. */
+export function toolLaunch(name: PhysicalTool, path?: string): ToolLaunch | null {
   const fromEnv = process.env[TOOLS[name].env];
-  return fromEnv && existsSync(fromEnv) ? fromEnv : which(name, path);
+  if (fromEnv && existsSync(fromEnv)) return { program: fromEnv, version: null, source: "env", prefixArgs: [], env: {}, paths: "native" };
+  const bundled = bundledTool(name);
+  if (bundled) return bundled;
+  const found = which(name, path);
+  return found ? { program: found, version: null, source: "path", prefixArgs: [], env: {}, paths: "native" } : null;
 }
 
-/** Detects one tool: its path (PATH or LATCHWORKS_<TOOL>) and version. Never throws. */
+/** Where a tool's program is (see toolLaunch). */
+export function toolPath(name: PhysicalTool, path?: string): string | null {
+  return toolLaunch(name, path)?.program ?? null;
+}
+
+/** Detects one tool: where it is (toolLaunch) and its version. Never throws. */
 export function detectTool(name: PhysicalTool, opts: { timeoutMs?: number; path?: string } = {}): ToolInfo {
   const def = TOOLS[name];
-  const fromEnv = process.env[def.env];
-  const path = fromEnv && existsSync(fromEnv) ? fromEnv : which(name, opts.path);
-  if (!path) return { name, available: false, version: null, path: null, role: def.role };
+  const launch = toolLaunch(name, opts.path);
+  if (!launch) return { name, available: false, version: null, path: null, role: def.role };
+  const path = launch.program;
+  const source = launch.source;
+  // The bundled copies say their version; running them is not needed to know it.
+  if (launch.source === "bundled") return { name, available: true, version: launch.version, path, role: def.role, source };
   let version: string | null = null;
   try {
     const r = spawnSync(path, def.args, { encoding: "utf8", timeout: opts.timeoutMs ?? 5000, windowsHide: true, input: "" });
     const text = `${r.stdout ?? ""}\n${r.stderr ?? ""}`;
     const m = /(\d+\.\d+(?:\.\d+)?(?:[-+.][\w.]+)?)/.exec(text);
     version = m ? m[1] : text.trim().split("\n")[0]?.slice(0, 80) || null;
-    if (r.error) return { name, available: false, version: null, path, role: def.role };
+    if (r.error) return { name, available: false, version: null, path, role: def.role, source };
   } catch {
-    return { name, available: false, version: null, path, role: def.role };
+    return { name, available: false, version: null, path, role: def.role, source };
   }
-  return { name, available: true, version, path, role: def.role };
+  return { name, available: true, version, path, role: def.role, source };
 }
 
 /** Detects every supported tool. */
@@ -114,7 +130,10 @@ export function chooseEngines(tools: Partial<Record<PhysicalTool, ToolInfo>> = {
 /** Runs a native tool in batch mode. Returns its output; never throws. */
 export function runNativeTool(tool: ToolInfo, args: string[], opts: { cwd?: string; timeoutMs?: number; input?: string } = {}): { ok: boolean; code: number | null; stdout: string; stderr: string } {
   if (!tool.available || !tool.path) return { ok: false, code: null, stdout: "", stderr: `${tool.name} is not installed` };
-  const r = spawnSync(tool.path, args, { cwd: opts.cwd, encoding: "utf8", timeout: opts.timeoutMs ?? 600_000, windowsHide: true, input: opts.input ?? "" });
+  // A bundled tool starts through its tool.json (its own arguments and variables).
+  const launch = tool.source === "bundled" && (tool.name === "klayout" || tool.name === "magic" || tool.name === "netgen") ? bundledTool(tool.name) : null;
+  const cmd = launch ? launchCommand(launch, args) : { program: tool.path, args, env: process.env };
+  const r = spawnSync(cmd.program, cmd.args, { cwd: opts.cwd, env: cmd.env, encoding: "utf8", timeout: opts.timeoutMs ?? 600_000, windowsHide: true, input: opts.input ?? "" });
   return { ok: !r.error && r.status === 0, code: r.status, stdout: r.stdout ?? "", stderr: (r.stderr ?? "") + (r.error ? `\n${r.error.message}` : "") };
 }
 
@@ -138,13 +157,14 @@ export function runSignoffJob(job: SignoffJob, opts: { techDir: string; timeoutM
       writeFileSync(join(dir, f.name), f.base64 !== undefined ? Buffer.from(f.base64, "base64") : (f.text ?? ""));
     }
     for (const step of job.steps) {
-      const program = toolPath(step.tool, opts.path);
-      if (!program) {
+      const launch = toolLaunch(step.tool, opts.path);
+      if (!launch) {
         steps.push({ tool: step.tool, code: null, stdout: "", stderr: "", missing: true });
         break;
       }
-      const env = { ...process.env, ...Object.fromEntries(Object.entries(step.env ?? {}).map(([k, v]) => [k, fill(v)])) };
-      const r = spawnSync(program, step.args.map(fill), { cwd: dir, env, encoding: "utf8", timeout: opts.timeoutMs ?? 600_000, windowsHide: true, input: "", maxBuffer: 64 * 1024 * 1024 });
+      const stepEnv = Object.fromEntries(Object.entries(step.env ?? {}).map(([k, v]) => [k, fill(v)]));
+      const cmd = launchCommand(launch, step.args.map(fill), stepEnv);
+      const r = spawnSync(cmd.program, cmd.args, { cwd: dir, env: cmd.env, encoding: "utf8", timeout: opts.timeoutMs ?? 600_000, windowsHide: true, input: "", maxBuffer: 64 * 1024 * 1024 });
       steps.push({ tool: step.tool, code: r.status, stdout: r.stdout ?? "", stderr: (r.stderr ?? "") + (r.error ? `\n${r.error.message}` : "") });
       if (r.error) break;
     }

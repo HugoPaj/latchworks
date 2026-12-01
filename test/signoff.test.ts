@@ -289,13 +289,18 @@ test("running a job without the program or the decks says so (and never throws)"
   const noTech = runSignoffJob(job, { techDir: join(tmpdir(), "latchworks-no-such-tech") });
   assert.equal(noTech.techMissing, true);
   const saved = process.env.LATCHWORKS_MAGIC;
+  const savedTools = process.env.LATCHWORKS_SIGNOFF_TOOLS;
   delete process.env.LATCHWORKS_MAGIC;
+  // A build without the bundled tools.
+  process.env.LATCHWORKS_SIGNOFF_TOOLS = "";
   try {
     const run = runSignoffJob(job, { techDir: tmpdir(), path: "" });
     assert.equal(run.steps[0].missing, true);
     assert.equal(readSignoffRun(job, run).status, "missing");
   } finally {
     if (saved !== undefined) process.env.LATCHWORKS_MAGIC = saved;
+    if (savedTools === undefined) delete process.env.LATCHWORKS_SIGNOFF_TOOLS;
+    else process.env.LATCHWORKS_SIGNOFF_TOOLS = savedTools;
   }
 });
 
