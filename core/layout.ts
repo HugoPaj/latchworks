@@ -13,6 +13,9 @@
 //   layout-supply-pins.ts    supply and ground nets and their pins
 //   layout-instance.ts       move, turn and mirror an instance; shared editing helpers
 //   layout-route.ts          routed segments, deleting shapes and net routing, the ruler
+//   layout-modgen.ts         modgens: matched MOS strips and rows, folded devices, unit orders
+//   layout-constraints.ts    matched groups, symmetry, net and device constraints, checked
+//   layout-eco.ts            schematic-to-layout sync in place (ECO) and abutment
 
 export * from "./layout-types.ts";
 export {
@@ -32,7 +35,10 @@ export * from "./layout-gds.ts";
 export * from "./foundry-cells.ts";
 
 export { TIE_REACH_USE, tieShapes } from "./layout-pcell.ts";
-export { generateLayoutFromCell, type GenerateOptions } from "./layout-generate.ts";
+export { buildUnits, generateLayoutFromCell, type Floorplan, type GenerateOptions, type PinEdge } from "./layout-generate.ts";
+export { modgenOrder, modgenRows, mosFolded, mosModgen, mosModgenProblem, mosRows } from "./layout-modgen.ts";
+export * from "./layout-constraints.ts";
+export { abutInstances, deviceAccesses, diffLayoutAgainstSource, regenerateDevice, updateLayoutFromSource, type EcoDiff, type EcoNetChange, type EcoOptions, type EcoParamChange, type EcoSummary } from "./layout-eco.ts";
 export { addSupplyPins, supplyNets } from "./layout-supply-pins.ts";
 export { flipLayoutInstance, moveLayoutInstance, rotateLayoutInstance } from "./layout-instance.ts";
 export { addRouteSegment, deleteLayoutShape, deleteNetRoutes, measureRuler, type RouteSegmentOptions } from "./layout-route.ts";

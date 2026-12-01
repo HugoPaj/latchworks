@@ -29,7 +29,7 @@ export interface MosSpec {
 }
 
 /** Guard ring around everything built so far; returns the bulk access column x. */
-function guardRing(g: Builder, kind: "nmos" | "pmos", net: string, devices: string[]) {
+export function guardRing(g: Builder, kind: "nmos" | "pmos", net: string, devices: string[]) {
   const lam = g.lam;
   const inner = grow(bboxOf(g.shapes.filter((s) => s.layer !== "NWELL")), 4 * lam);
   const w = 4 * lam;
@@ -70,7 +70,7 @@ function guardRing(g: Builder, kind: "nmos" | "pmos", net: string, devices: stri
  * gates are tied by poly bars (above for the first gate net, below for the second); drains
  * run on metal-2 buses; every net leaves on its own metal-2 riser at the top edge.
  */
-export function mosStrip(rules: DrcRules, specs: MosSpec[], order: number[], opts: { dummies: boolean; guard: boolean }): Unit {
+export function mosStrip(rules: DrcRules, specs: MosSpec[], order: number[], opts: { dummies: boolean; guard: boolean; gateOrder?: string[]; tie?: boolean }): Unit {
   const first = specs[0];
   const lam = rules.lambda;
   const g = new Builder(rules, specs.length === 1 ? first.id : undefined);
@@ -78,6 +78,7 @@ export function mosStrip(rules: DrcRules, specs: MosSpec[], order: number[], opt
   const L = first.L, h = first.wf;
   const sdW = 6 * lam;
   const gates: string[] = [];
+  for (const g0 of opts.gateOrder ?? []) if (!gates.includes(g0) && order.some((i) => specs[i].g === g0)) gates.push(g0);
   for (const i of order) if (!gates.includes(specs[i].g)) gates.push(specs[i].g);
   const source = first.s;
   const drains: string[] = [];
@@ -212,7 +213,7 @@ export function mosStrip(rules: DrcRules, specs: MosSpec[], order: number[], opt
 
   const bulk = first.b;
   if (opts.guard) guardRing(g, kind, bulk, specs.map((s) => s.id));
-  else {
+  else if (opts.tie !== false) {
     const ty = snap(h / 2), tx = rx + 2 * lam;
     const tieImp: LayerName = kind === "nmos" ? "PIMP" : "NIMP";
     g.tap(tx, ty, tieImp, bulk);

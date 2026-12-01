@@ -286,7 +286,68 @@ export interface LayoutDevice {
    * or one is a value the package withholds (`params.<name>.withheld`).
    */
   placeholder?: boolean;
+  /** The modgen (matched group) this device is laid out in: its constraint id. Moves, turns and mirrors take the whole group. */
+  modgen?: string;
+  /** Rows (MOS) or legs (resistor) the device is folded into, when more than one. */
+  folds?: number;
+  /** Orientation the generator drew it in, when not R0. */
+  orientation?: DeviceOrientation;
 }
+
+// ---------- layout constraints (core/layout-constraints.ts checks them) ----------
+
+/** How a matched group's units are arranged. */
+export type ModgenPattern = "common-centroid-1d" | "common-centroid-2d" | "interdigitated";
+export type DeviceOrientation = "R0" | "R90" | "R180" | "R270" | "MX" | "MY";
+
+/** Devices laid out together as one modgen: interleaved fingers (MOS) or units (resistors, capacitors). */
+export interface MatchedGroupConstraint {
+  id: string;
+  kind: "matched-group";
+  devices: string[];
+  pattern: ModgenPattern;
+  dummies?: boolean;
+  guardRing?: boolean;
+}
+
+/** Devices placed mirror-symmetrically about one axis (pairs either side, self-symmetric ones on it). */
+export interface SymmetryConstraint {
+  id: string;
+  kind: "symmetry";
+  axis: "vertical" | "horizontal";
+  pairs: [string, string][];
+  selfSymmetric?: string[];
+}
+
+/** Routing intent for one net. */
+export interface NetConstraint {
+  id: string;
+  kind: "net";
+  net: string;
+  role?: "diff-pair" | "shielded" | "supply" | "clock";
+  /** The other net of a differential pair. */
+  partnerNet?: string;
+  /** Every routed wire of the net at least this wide (nm). */
+  minWidthNm?: number;
+  /** The net its shield wires carry (usually ground). */
+  shieldNet?: string;
+}
+
+/** Per-instance PCell overrides. */
+export interface DeviceConstraint {
+  id: string;
+  kind: "device";
+  device: string;
+  dummies?: boolean;
+  guardRing?: boolean;
+  /** A well of its own (PMOS: never shared with a neighbour). */
+  isolatedWell?: boolean;
+  orientation?: DeviceOrientation;
+  /** Rows (MOS: the fingers split over rows) or legs (resistor: a serpentine). The finger count stays. */
+  folds?: number;
+}
+
+export type LayoutConstraint = MatchedGroupConstraint | SymmetryConstraint | NetConstraint | DeviceConstraint;
 
 export interface LayoutCell {
   name: string;
@@ -315,6 +376,8 @@ export interface LayoutCell {
   opaque?: OpaqueInstance[];
   /** The whole chip around a core: its die, pad ring and seal ring (`core/pad-ring.ts`). */
   chip?: ChipRing;
+  /** The constraints the layout was generated with (`core/layout-constraints.ts`). */
+  layoutConstraints?: LayoutConstraint[];
 }
 
 /** Rotation of a placed sub-cell, degrees counter-clockwise (as GDS writes it). */

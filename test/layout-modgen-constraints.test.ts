@@ -1,0 +1,191 @@
+// Analog modgens, floorplans and layout constraints on every PDK package: 2D common-centroid
+// quads, ratioed current mirrors (1D and 2D), folded transistors, matched resistor and MIM
+// capacitor arrays, serpentine resistors, the two-row and symmetric floorplans, pins on chosen
+// edges, and checking a layout against its constraints. Every layout must be clean in the
+// built-in DRC with the package's own rules and in LVS against its circuit. No simulator needed.
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import {
+  checkLayoutConstraints,
+  deviceCentroid,
+  extractLayout,
+  freeConstraintId,
+  generateLayoutFromCell,
+  modgenOrder,
+  modgenRows,
+  removeConstraint,
+  runDrc,
+  runLvs,
+  setDeviceOverride,
+  upsertConstraint,
+  validateConstraints,
+  type GenerateOptions,
+  type LayoutCell,
+  type LayoutConstraint,
+} from "../core/layout.ts";
+import type { Circuit } from "../core/netlist.ts";
+import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
+import type { Pdk } from "../core/pdk.ts";
+import { circuitOf, mos, ota, passives, twoTerminal } from "./layout-fixtures.ts";
+
+const PDKS = listPdkIds().map((id) => loadPdk(id));
+
+function clean(pdk: Pdk, circuit: Circuit, opts: GenerateOptions, what: string): LayoutCell {
+  const layout = generateLayoutFromCell(circuit, { pdk }, opts);
+  const drc = runDrc(layout).map((v) => `${v.rule} ${v.layer}: ${v.message}`);
+  assert.deepEqual(drc, [], `${what}: DRC clean`);
+  const lvs = runLvs(circuit, layout, { pdk });
+  assert.equal(lvs.verdict, "clean", `${what}: ${lvs.summary} ${JSON.stringify(lvs.netMismatches)}`);
+  return layout;
+}
+
+const group = (id: string, devices: string[], pattern: "common-centroid-1d" | "common-centroid-2d" | "interdigitated", extra: Partial<LayoutConstraint> = {}): LayoutConstraint => ({ id, kind: "matched-group", devices, pattern, ...extra }) as LayoutConstraint;
+
+test("modgen orders: common centroid mirrors, interdigitation spreads, 2D rows mirror each other", () => {
+  assert.deepEqual(modgenOrder([2, 2], "common-centroid"), [0, 1, 1, 0]);
+  assert.deepEqual(modgenOrder([1, 2], "common-centroid"), [1, 0, 1], "a 1:2 mirror: the odd unit in the middle");
+  assert.deepEqual(modgenOrder([4, 4], "common-centroid"), [0, 0, 1, 1, 1, 1, 0, 0], "fingers in twos share their diffusion");
+  assert.deepEqual(modgenOrder([2, 2], "interdigitated", false), [0, 1, 0, 1]);
+  const centroid = (order: number[], k: number) => { const xs = order.flatMap((d, i) => (d === k ? [i] : [])); return xs.reduce((a, b) => a + b, 0) / xs.length; };
+  for (const counts of [[2, 2], [2, 4], [1, 3], [3, 3], [2, 6]]) {
+    const o = modgenOrder(counts, "common-centroid");
+    assert.equal(o.length, counts.reduce((a, b) => a + b, 0));
+    if (counts.filter((c) => c % 2).length <= 1) for (const k of counts.keys()) assert.equal(centroid(o, k), (o.length - 1) / 2, `${counts}: device ${k} centred`);
+  }
+  const [r1, r2] = modgenRows([2, 2], "common-centroid-2d");
+  assert.deepEqual(r2, [...r1].reverse(), "the second row is the first mirrored");
+  assert.throws(() => modgenRows([1, 2], "common-centroid-2d"), /even/);
+});
+
+for (const pdk of PDKS) {
+  const { res, cap } = passives(pdk);
+
+  test(`[${pdk.id}] 2D common-centroid modgens of a diff pair and of a guarded PMOS mirror with dummies`, () => {
+    const cons = [group("MG1", ["M1", "M2"], "common-centroid-2d"), group("MG2", ["M3", "M4"], "common-centroid-2d", { guardRing: true, dummies: true })];
+    const layout = clean(pdk, ota(pdk), { layoutConstraints: cons }, "OTA with 2D modgens");
+    assert.deepEqual(layout.notes, []);
+    assert.deepEqual(checkLayoutConstraints(layout), [], "the centroids coincide, the ring and dummies are drawn");
+    const m1 = layout.devices.find((d) => d.id === "M1")!, m3 = layout.devices.find((d) => d.id === "M3")!;
+    assert.equal(m1.modgen, "MG1");
+    assert.ok(m3.guardRing && m3.dummies);
+    // Two rows of gates: each device has fingers in both.
+    const rows = (id: string) => new Set(layout.shapes.filter((s) => s.device === id && s.role === "gate").map((s) => s.y1));
+    assert.ok(rows("M1").size >= 2 && rows("M2").size >= 2, "fingers of each device in two rows");
+    // Extraction sees one device per instance with all its fingers.
+    const ex = extractLayout(layout, pdk);
+    assert.equal(ex.devices.find((d) => d.id === "M1")!.fingers, 2);
+  });
+
+  test(`[${pdk.id}] ratioed current mirrors: 1:2 in one row and 2:4 in two rows`, () => {
+    const mirror = (a: number, b: number) => circuitOf(pdk, "mirror", [mos(pdk, "MA", "nmos", { d: "a", g: "a", s: "0", b: "0" }, a, undefined, a), mos(pdk, "MB", "nmos", { d: "b", g: "a", s: "0", b: "0" }, b, undefined, b)]);
+    for (const [a, b, pattern] of [[1, 2, "common-centroid-1d"], [2, 4, "common-centroid-2d"], [2, 2, "interdigitated"]] as const) {
+      const layout = clean(pdk, mirror(a, b), { layoutConstraints: [group("MG1", ["MA", "MB"], pattern)] }, `${a}:${b} ${pattern}`);
+      assert.deepEqual(layout.notes, [], `${a}:${b} ${pattern} is drawn as one modgen`);
+      assert.deepEqual(checkLayoutConstraints(layout), []);
+      if (pattern !== "interdigitated") {
+        const ca = deviceCentroid(layout, "MA")!, cb = deviceCentroid(layout, "MB")!;
+        assert.ok(Math.abs(ca.x - cb.x) <= 2 * layout.lambda && Math.abs(ca.y - cb.y) <= 2 * layout.lambda, `${a}:${b}: one centroid`);
+      }
+    }
+    // A group the strip cannot hold falls back to separate devices, and says why.
+    const odd = generateLayoutFromCell(mirror(1, 2), { pdk }, { layoutConstraints: [group("MG1", ["MA", "MB"], "common-centroid-2d")] });
+    assert.match(odd.notes.join(" "), /MG1: .*even/);
+  });
+
+  test(`[${pdk.id}] a transistor folded into rows keeps its fingers`, () => {
+    const c = circuitOf(pdk, "fold", [mos(pdk, "MP", "pmos", { d: "o", g: "i", s: "vdd", b: "vdd" }, 6, undefined, 6)]);
+    const layout = clean(pdk, c, { layoutConstraints: [{ id: "D1", kind: "device", device: "MP", folds: 3 }] }, "PMOS in three rows");
+    assert.equal(layout.devices[0].folds, 3);
+    assert.equal(new Set(layout.shapes.filter((s) => s.role === "gate").map((s) => s.y1)).size, 3);
+    assert.deepEqual(checkLayoutConstraints(layout), []);
+  });
+
+  test(`[${pdk.id}] matched resistors and MIM capacitors, and a serpentine resistor`, () => {
+    const rr = circuitOf(pdk, "rr", [twoTerminal(res, "R1", "a", "c", "0", 1, 4, 2), twoTerminal(res, "R2", "b", "c", "0", 1, 4, 2)]);
+    for (const pattern of ["common-centroid-1d", "interdigitated"] as const) {
+      const layout = clean(pdk, rr, { layoutConstraints: [group("MG1", ["R1", "R2"], pattern, { dummies: true })] }, `resistors ${pattern}`);
+      assert.deepEqual(checkLayoutConstraints(layout), [], `resistors ${pattern} match`);
+      assert.ok(layout.shapes.some((s) => s.role === "dummy"), "dummy resistors at the ends");
+    }
+    for (const legs of [2, 3, 4]) {
+      const c = circuitOf(pdk, "serp", [twoTerminal(res, "R1", "a", "c", "0", 1, 12)]);
+      const layout = clean(pdk, c, { layoutConstraints: [{ id: "D1", kind: "device", device: "R1", folds: legs }] }, `serpentine of ${legs} legs`);
+      assert.equal(layout.shapes.filter((s) => s.layer === "RES").length, legs);
+      const r = extractLayout(layout, pdk).devices.find((d) => d.id === "R1")!;
+      assert.ok(Math.abs(r.l - 12) < 0.05, `the legs add up to the body's length (${r.l})`);
+    }
+    if (cap) {
+      const cc = circuitOf(pdk, "cc", [twoTerminal(cap, "C1", "a", "c", "0", 5, 5, 2), twoTerminal(cap, "C2", "b", "c", "0", 5, 5, 2)]);
+      for (const pattern of ["common-centroid-1d", "interdigitated"] as const) {
+        const layout = clean(pdk, cc, { layoutConstraints: [group("MG1", ["C1", "C2"], pattern)] }, `MIM ${pattern}`);
+        assert.deepEqual(checkLayoutConstraints(layout), [], `MIM ${pattern} match`);
+      }
+    }
+  });
+
+  test(`[${pdk.id}] floorplans: two rows with the channel between, symmetric pairs, pins on edges`, () => {
+    const row = clean(pdk, ota(pdk), { matchPairs: false }, "one row");
+    const two = clean(pdk, ota(pdk), { matchPairs: false, floorplan: "2d-rows" }, "two rows");
+    const w = (l: LayoutCell) => l.bbox.x2 - l.bbox.x1;
+    assert.ok(w(two) < w(row), "two rows are narrower than one");
+    const pm = two.devices.filter((d) => d.kind === "pmos"), nm = two.devices.filter((d) => d.kind === "nmos");
+    assert.ok(Math.min(...pm.map((d) => d.bbox.y1)) > Math.max(...nm.map((d) => d.bbox.y2)), "PMOS above NMOS");
+    assert.ok(two.shapes.some((s) => s.layer === "NWELL" && !s.device), "neighbouring wells merged");
+
+    const sym: LayoutConstraint = { id: "S1", kind: "symmetry", axis: "vertical", pairs: [["M1", "M2"], ["M3", "M4"]], selfSymmetric: ["M5"] };
+    const s = clean(pdk, ota(pdk), { matchPairs: false, floorplan: "symmetric", layoutConstraints: [sym] }, "symmetric");
+    assert.deepEqual(checkLayoutConstraints(s), [], "pairs mirror about one axis, M5 on it");
+    assert.equal(s.devices.find((d) => d.id === "M2")!.orientation, "MY", "the right-hand device is mirrored");
+    // The same constraint on the plain row is broken, and the check says so.
+    assert.ok(checkLayoutConstraints(row, [sym]).some((f) => f.severity === "error"));
+
+    const edged = clean(pdk, ota(pdk), { pinEdges: { inp: "W", inn: "E", out: "N" } }, "pins on edges");
+    const pin = (n: string) => edged.pins.find((p) => p.net === n)!;
+    assert.equal(pin("inp").x1, edged.bbox.x1 + 2 * edged.lambda, "inp on the west edge");
+    assert.equal(pin("inn").x2, edged.bbox.x2 - 2 * edged.lambda, "inn on the east edge");
+    assert.ok(pin("out").y2 >= Math.max(...edged.pins.filter((p) => p.net !== "out").map((p) => p.y2)), "out on the north edge");
+  });
+}
+
+test("constraint list editing and validation", () => {
+  const pdk = PDKS[0];
+  const c = ota(pdk);
+  let list: LayoutConstraint[] = [];
+  list = upsertConstraint(list, group(freeConstraintId(list, "matched-group"), ["M1", "M2"], "common-centroid-2d"));
+  assert.equal(list[0].id, "MG1");
+  list = upsertConstraint(list, group(freeConstraintId(list, "matched-group"), ["M2", "M5"], "interdigitated"));
+  assert.equal(list.length, 1, "M2 moves to the new group; the old one, left with one device, goes");
+  list = setDeviceOverride(list, "M3", { guardRing: true });
+  list = setDeviceOverride(list, "M3", { folds: 2 });
+  assert.deepEqual(list.filter((x) => x.kind === "device").map((x) => x.kind === "device" && [x.device, x.guardRing, x.folds]), [["M3", true, 2]]);
+  list = setDeviceOverride(list, "M3", { guardRing: undefined, folds: 1 });
+  assert.ok(!list.some((x) => x.kind === "device"), "an empty override is removed");
+  list = upsertConstraint(list, { id: "N1", kind: "net", net: "out", role: "diff-pair" });
+  list = upsertConstraint(list, { id: "S1", kind: "symmetry", axis: "vertical", pairs: [["M1", "M9"]] });
+  const found = validateConstraints(list, c).map((f) => f.message).join(" | ");
+  assert.match(found, /M9 is not in the schematic/);
+  assert.match(found, /without its partner/);
+  assert.deepEqual(removeConstraint(list, "S1").map((x) => x.id), list.filter((x) => x.id !== "S1").map((x) => x.id));
+});
+
+test("net constraints: minimum width, shields and pair lengths are checked", () => {
+  const pdk = PDKS[0];
+  const layout = generateLayoutFromCell(ota(pdk), { pdk }, {});
+  const wide = checkLayoutConstraints(layout, [{ id: "N1", kind: "net", net: "out", minWidthNm: 10 * layout.lambda }]);
+  assert.match(wide[0].message, /narrower than/);
+  assert.deepEqual(checkLayoutConstraints(layout, [{ id: "N1", kind: "net", net: "out", minWidthNm: layout.lambda }]), []);
+  const shield = checkLayoutConstraints(layout, [{ id: "N2", kind: "net", net: "x", role: "shielded", shieldNet: "nothing" }]);
+  assert.match(shield[0].message, /no nothing shield/);
+  const pair = checkLayoutConstraints(layout, [{ id: "N3", kind: "net", net: "inp", role: "diff-pair", partnerNet: "out" }]);
+  assert.ok(pair.length <= 1);
+});
+
+test("the modgen, constraint and ECO modules name no PDK", () => {
+  for (const f of ["layout-modgen.ts", "layout-constraints.ts", "layout-eco.ts", "layout-generate.ts"]) {
+    const src = readFileSync(new URL(`../core/${f}`, import.meta.url), "utf8").toLowerCase();
+    for (const id of PDKS.map((p) => p.id.toLowerCase())) assert.ok(!src.includes(id), `${f} mentions ${id}`);
+    for (const word of ["sky130", "gf180", "sg13", "nfet_", "pfet_"]) assert.ok(!src.includes(word), `${f} mentions ${word}`);
+  }
+});

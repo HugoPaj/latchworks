@@ -365,6 +365,31 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
     });
   }
 
+  // A folded (serpentine) resistor: legs of one device joined end to end by an unlabelled bend
+  // that nothing else touches are one resistor of their total length.
+  const autoNet = (n?: string) => !!n && /^net\d+$/.test(n);
+  for (let merged = true; merged; ) {
+    merged = false;
+    const legs = devices.filter((d) => d.kind === "resistor" && d.tag);
+    outer: for (const a of legs)
+      for (const b of legs) {
+        if (a === b || a.tag !== b.tag || Math.abs(a.w - b.w) > 1e-9) continue;
+        for (const ka of ["plus", "minus"] as const)
+          for (const kb of ["plus", "minus"] as const) {
+            const n = a.terms[ka];
+            if (!autoNet(n) || b.terms[kb] !== n) continue;
+            const uses = devices.reduce((k, d) => k + Object.values(d.terms).filter((t) => t === n).length, 0);
+            if (uses !== 2) continue;
+            const other = (k: "plus" | "minus") => (k === "plus" ? "minus" : "plus");
+            const joined: ExtractedDevice = { ...a, l: a.l + b.l, terms: { plus: a.terms[other(ka)], minus: b.terms[other(kb)], ...(a.terms.substrate ? { substrate: a.terms.substrate } : {}) }, bbox: bboxOf([a.bbox, b.bbox]) };
+            devices.splice(devices.indexOf(a), 1, joined);
+            devices.splice(devices.indexOf(b), 1);
+            merged = true;
+            break outer;
+          }
+      }
+  }
+
   // MIM capacitors
   let ci = 0;
   for (const m of of("MIM")) {

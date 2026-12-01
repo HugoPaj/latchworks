@@ -1,6 +1,6 @@
 // The document: what gets saved in the project folder.
 
-import type { LayoutCell } from "../layout.ts";
+import type { LayoutCell, LayoutConstraint } from "../layout.ts";
 
 /** A voltage: a number, or "the PDK's supply" (so a circuit survives a PDK change). */
 export type Volt = number | { supply: string };
@@ -323,6 +323,8 @@ export interface Cell {
   testbenches?: Testbench[];
   /** Physical layout of this cell (when generated, drawn, or imported). */
   layout?: LayoutCell;
+  /** Layout intent: matched groups (modgens), symmetry, net and per-device constraints (core/layout-constraints.ts). */
+  layoutConstraints?: LayoutConstraint[];
 }
 
 /** A named set of analyses and specs of a cell (model/testbenches.ts). */

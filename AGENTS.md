@@ -255,6 +255,23 @@ and strap of a pin on ground, not shared rails).
 `test/layout-edit.test.ts` keeps them DRC- and LVS-clean on every PDK, and
 `app/test/layout.e2e.ts` drives them with the mouse and keyboard.
 
+Layout XL: `core/layout-modgen.ts` (pure) draws matched MOS groups as one modgen (1D and 2D
+common centroid, interdigitated, ratioed mirrors) and folds a transistor into rows;
+`serpentineResistorUnit` in `core/layout-passives.ts` draws a resistor as legs (extraction joins
+them back into one body). `core/layout-constraints.ts` (pure) holds a cell's layout intent
+(`Cell.layoutConstraints`, saved in its file: matched groups, symmetry, net rules, per-device
+overrides), edits and validates the list, and checks a layout against it
+(`checkLayoutConstraints`). `generateLayoutFromCell` takes `layoutConstraints`, `floorplan`
+(`row`, `2d-rows`: PMOS over NMOS with the channel between, `symmetric`) and `pinEdges`.
+`core/layout-eco.ts` (pure) diffs a layout against its schematic (`diffLayoutAgainstSource`)
+and updates it in place (`updateLayoutFromSource`: devices and blocks added, removed, resized
+and rewired, with the rest of the layout and its hand edits kept; `regenerateDevice` redraws
+one device with its overrides) and abuts two transistors (`abutInstances`). In the app,
+`app/src/model/layout-xl-store.ts` wires them (each one undo step), `LayoutInspector.tsx` is the
+inspector (Q), and the toolbar and ribbon show "Update from schematic" with a badge while the
+two differ. Tests: `test/layout-modgen-constraints.test.ts` and `test/layout-eco.test.ts`
+(DRC- and LVS-clean on every PDK), `app/test/layout-xl.e2e.ts` in the UI.
+
 The layout UI: `app/src/screens/LayoutWorkspace.tsx` is the screen (toolbar, dialogs,
 keyboard shortcuts); `LayoutCanvas.tsx` the interactive canvas (it sets
 `window.latchworksLayoutView` for browser tests), drawn by `layout-draw.ts` over the view

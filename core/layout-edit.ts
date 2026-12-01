@@ -349,3 +349,42 @@ export function arrayItems(layout: LayoutCell, items: LayoutItem[], rows: number
     }
   return { layout: withUpdatedBounds(layout, [...layout.shapes, ...copies]), added: copies.map((s) => s.id), skippedInstances };
 }
+
+// ---------- properties ----------
+
+export interface ShapeProps {
+  /** Edges in nm; snapped to the grid. */
+  x1?: number;
+  y1?: number;
+  x2?: number;
+  y2?: number;
+  layer?: LayerName;
+  /** The net the shape is meant to carry; "" clears it. */
+  net?: string;
+}
+
+/**
+ * Sets one shape's edges, layer or net (the inspector), snapped to the grid. A cut of exact size
+ * keeps its size (it may move), and a shape cannot be turned inside out or moved onto the
+ * boundary layer.
+ */
+export function editShapeProps(layout: LayoutCell, id: string, props: ShapeProps): LayoutCell {
+  const s = layout.shapes.find((x) => x.id === id);
+  if (!s) throw new Error("That shape is no longer in the layout. Select it again.");
+  const g = gridNm(layout);
+  const layer = props.layer ?? s.layer;
+  if (layer === "BOUNDARY" && s.layer !== "BOUNDARY") throw new Error("A shape cannot be moved onto the boundary layer. Draw the boundary with the Rectangle tool on it.");
+  if (LAYER[layer].kind === "cut" && LAYER[s.layer].kind !== "cut") throw new Error(`Only a cut can be on ${layer}. Place a via stack with the Via tool instead.`);
+  const n = { ...s, layer };
+  for (const k of ["x1", "y1", "x2", "y2"] as const) if (props[k] !== undefined && Number.isFinite(props[k])) n[k] = snapTo(props[k]!, g);
+  const exact = LAYER[layer].kind === "cut" ? layout.rules.cutSize?.[layer] : undefined;
+  if (exact && (n.x2 - n.x1 !== s.x2 - s.x1 || n.y2 - n.y1 !== s.y2 - s.y1) && props.x2 === undefined && props.y2 === undefined) {
+    n.x2 = n.x1 + (s.x2 - s.x1);
+    n.y2 = n.y1 + (s.y2 - s.y1);
+  }
+  if (exact && (n.x2 - n.x1 !== exact || n.y2 - n.y1 !== exact)) throw new Error(`A ${layer} cut is exactly ${um(exact)} square. Move it by its lower-left corner, or draw a larger via with the Rectangle tool.`);
+  if (n.x2 - n.x1 < g || n.y2 - n.y1 < g) throw new Error(`The shape would be ${um(n.x2 - n.x1)} × ${um(n.y2 - n.y1)}: give x2 above x1 and y2 above y1.`);
+  const next = props.net === undefined ? n : withNet(n, props.net.trim() || undefined);
+  if (JSON.stringify(next) === JSON.stringify(s)) return layout;
+  return withUpdatedBounds(layout, layout.shapes.map((x) => (x.id === id ? next : x)));
+}

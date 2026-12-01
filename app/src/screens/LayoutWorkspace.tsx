@@ -16,6 +16,8 @@ import { PanelBoundary } from "../ui/ErrorBoundary.tsx";
 import { PadRingDialog } from "../ui/PadRing.tsx";
 import { selectedOrientationNote, type ActiveRoute } from "./layout-view.ts";
 import { LayoutCanvas } from "./LayoutCanvas.tsx";
+import { LayoutInspector } from "./LayoutInspector.tsx";
+import { layoutXlActions, sourceDiff, useLayoutXl } from "../model/layout-xl-store.ts";
 import { DrcPanel, ExportPanel, FinishPanel, LayerPalette, LvsPanel, PexPanel, SignoffLvs, usePdk } from "./LayoutPanels.tsx";
 import "../ui/silicon.css";
 
@@ -128,6 +130,9 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
   const drcCount = useLayout((s) => s.drc.length);
   const lvs = useLayout((s) => s.lvs);
   const hiNet = useLayout((s) => s.highlightedNet);
+  const inspectorOpen = useLayoutXl((s) => s.inspectorOpen);
+  const cellNow = useApp((s) => s.project?.cells.find((c) => c.id === s.cellId) ?? null);
+  const eco = useMemo(() => (layout && cellNow ? sourceDiff(layout, cellNow) : null), [layout, cellNow]);
   const hiDev = useLayout((s) => s.highlightedDevice);
   const undoOk = useLayout(canUndo);
   const redoOk = useLayout(canRedo);
@@ -238,6 +243,7 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
       else if (low === "i") layoutActions.setPlaceOpen(true);
       else if (low === "x" && e.shiftKey) layoutActions.returnUp();
       else if (low === "x") layoutActions.descend();
+      else if (low === "q") layoutXlActions.toggleInspector();
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
@@ -310,6 +316,14 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
             {ratsnestCount > 0 ? ` · ${ratsnestCount} unrouted` : ""}
           </span>
         )}
+        {layout && eco && !eco.inSync && (
+          <button className="ghost small" data-layout="eco" onClick={() => layoutXlActions.updateFromSource()} title={`The schematic changed: ${eco.summary}. Update the layout in place, keeping placement and hand edits.`}>
+            Update from schematic<i className="si-eco-badge" aria-label="out of sync" />
+          </button>
+        )}
+        {!compact && layout && (
+          <button className={`ghost small${inspectorOpen ? " on" : ""}`} data-layout="inspector-toggle" onClick={() => layoutXlActions.toggleInspector()} title="Properties of the selection, constraints and schematic sync (Q)">Inspector</button>
+        )}
         {compact && (
           <>
             <button className="ghost small" onClick={() => layoutActions.generateFromSchematic()} title="Regenerate layout from schematic">
@@ -348,6 +362,11 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
             </div>
           )}
         </main>
+        {!compact && layout && inspectorOpen && (
+          <aside className="si-right" data-layout="inspector-panel">
+            <PanelBoundary panel="layout-inspector" label="inspector"><LayoutInspector layout={layout} /></PanelBoundary>
+          </aside>
+        )}
         {!compact && layout && drawerOpen && (
           <aside className="si-right">
             <div className="si-tabs-row">

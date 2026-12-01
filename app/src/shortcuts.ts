@@ -14,6 +14,7 @@ import { keepVersionNow } from "./versions.ts";
 import { opActions } from "./opstate.ts";
 import { runAll as runSpecs, useSpecs } from "./specs-run.ts";
 import { layoutActions, useLayout } from "./model/layout-store.ts";
+import { layoutXlActions } from "./model/layout-xl-store.ts";
 import { toggleSplitLayout } from "./model/crossprobe.ts";
 import { useDigitalFlow } from "./ui/digital-bridge.ts";
 import { panelActions, usePanels } from "./ui/panels.ts";
@@ -391,6 +392,8 @@ export const commands: Command[] = [
 
   // Layout workspace. Keys are listed for reference; the layout canvas handles them itself.
   { id: "lay-generate", group: "Layout", label: "Generate layout from the schematic", short: "Generate", icon: "generate", hint: "Place every device with dummies, matching and guard rings as set in the options, and route it", run: () => inLayout(() => layoutActions.generateFromSchematic()) },
+  { id: "lay-eco", group: "Layout", label: "Update the layout from the schematic (ECO)", short: "Update", icon: "restore", hint: "Add, remove, resize and rewire devices and blocks in place; placement and hand edits stay", run: () => inLayout(() => layoutXlActions.updateFromSource()) },
+  { id: "lay-inspector", group: "Layout", label: "Show the layout inspector", short: "Inspector", icon: "table", keys: "Q", hint: "Properties of the selected shape, device or placed cell, per-device overrides, constraints", run: () => inLayout(() => layoutXlActions.toggleInspector()) },
   { id: "lay-select", group: "Layout", label: "Select tool (layout)", short: "Select", icon: "select", keys: "V", run: () => inLayout(() => layoutActions.setTool("select")) },
   { id: "lay-move", group: "Layout", label: "Move instances", short: "Move", icon: "move", keys: "M", hint: "Drag instances on the grid with a live ratsnest", run: () => inLayout(() => layoutActions.setTool("move")) },
   { id: "lay-route", group: "Layout", label: "Route metal", short: "Route", icon: "wire", keys: "R", hint: "Click to route Manhattan metal; vias are added when you change layer", run: () => inLayout(() => layoutActions.setTool("route")) },

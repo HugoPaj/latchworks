@@ -1,7 +1,8 @@
 // Generate-from-source: every PDK device of a circuit as a PCell (layout-mos.ts,
-// layout-passives.ts, layout-foundry-place.ts), each block of a subcircuit as a placed sub-cell,
-// all placed in one row, joined by a metal-3 channel router, with pins and labels.
-// Pure; nothing here names a specific PDK.
+// layout-passives.ts, layout-foundry-place.ts) or a modgen of matched devices (layout-modgen.ts),
+// each block of a subcircuit as a placed sub-cell, placed by a floorplan (one row; PMOS over NMOS
+// rows with the channel between; or symmetric about an axis), joined by a channel router, with
+// pins and labels. Pure; nothing here names a specific PDK.
 
 import { chipScope } from "./chip-parts.ts";
 import type { Circuit, DeviceInstance } from "./netlist.ts";
@@ -14,8 +15,11 @@ import {
   newShapeId,
   paramsOf,
   type Box,
+  type DeviceConstraint,
+  type DrcRules,
   type LayerName,
   type LayoutCell,
+  type LayoutConstraint,
   type LayoutDevice,
   type LayoutEnv,
   type LayoutLabel,
@@ -23,13 +27,19 @@ import {
   type LayoutRect,
   type LayoutRef,
   type LayoutTerminal,
+  type MatchedGroupConstraint,
+  type SymmetryConstraint,
 } from "./layout-types.ts";
-import { bboxOf, ceil5, flattenLayout, grow, refBoxOf, snap } from "./layout-spatial.ts";
-import type { Column, Unit } from "./layout-pcell.ts";
+import { bboxOf, ceil5, ceilGrid, flattenLayout, grow, refBoxOf, snap } from "./layout-spatial.ts";
+import { Builder, type Column, type Unit } from "./layout-pcell.ts";
 import { findPairs, mosSpec, mosStrip, pairOrder, type MosSpec } from "./layout-mos.ts";
-import { bipolarUnit, capacitorUnit, diodeUnit, junctionDiodeUnit, mimUnit, resistorUnit } from "./layout-passives.ts";
+import { modgenOrder, mosFolded, mosModgen } from "./layout-modgen.ts";
+import { bipolarUnit, capacitorUnit, diodeUnit, junctionDiodeUnit, mimUnit, resistorUnit, serpentineResistorUnit } from "./layout-passives.ts";
 import { foundryUnit } from "./layout-foundry-place.ts";
 import { addSupplyPins, supplyNets } from "./layout-supply-pins.ts";
+
+export type Floorplan = "row" | "2d-rows" | "symmetric";
+export type PinEdge = "N" | "S" | "E" | "W";
 
 export interface GenerateOptions {
   /** Dummy poly fingers at both ends of every MOS strip. */
@@ -52,20 +62,29 @@ export interface GenerateOptions {
    * reach it from its own channel: how blocks are generated when they are placed as sub-cells.
    */
   portsOnTop?: boolean;
+  /**
+   * "row" (default): every device in one row under the routing channel. "2d-rows": PMOS in a
+   * row above the channel (facing down), NMOS and the rest below it, neighbouring wells merged.
+   * "symmetric": one row with the `symmetry` constraint's pairs mirrored about its axis.
+   */
+  floorplan?: Floorplan;
+  /** The cell edge a pin goes on: E and W run the net's track out to that side, N its column up past the channel. */
+  pinEdges?: Record<string, PinEdge>;
+  /** Matched groups (modgens), symmetry and per-device overrides (`core/layout-constraints.ts`). */
+  layoutConstraints?: LayoutConstraint[];
 }
 
 /**
  * Lays out every PDK device of a circuit (core `Circuit`, as produced from a schematic)
- * as parameterised cells in one row, ties them together in a metal-3 routing channel and
- * labels every net. Ideal sources and behavioural parts have no layout and are listed in
- * `notes`.
+ * as parameterised cells, ties them together in a routing channel and labels every net. Ideal
+ * sources and behavioural parts have no layout and are listed in `notes`.
  */
 export function generateLayoutFromCell(circuit: Circuit, env: LayoutEnv, opts: GenerateOptions = {}): LayoutCell {
   return generateCell(circuit, env, opts, []);
 }
 
 /** The nets a block's sub-cell brings out: its ports, then the ground and global nets it uses. */
-function blockNets(circuit: Circuit, sub: NonNullable<Circuit["subcircuits"]>[number], inst: { nets: string[] }): Record<string, string> {
+export function blockNets(circuit: Circuit, sub: NonNullable<Circuit["subcircuits"]>[number], inst: { nets: string[] }): Record<string, string> {
   const nets: Record<string, string> = {};
   sub.ports.forEach((p, k) => (nets[p] = inst.nets[k] ?? circuit.ground));
   const globals = new Set(circuit.globals ?? []);
@@ -80,7 +99,32 @@ function blockNets(circuit: Circuit, sub: NonNullable<Circuit["subcircuits"]>[nu
   return nets;
 }
 
-function generateCell(circuit: Circuit, env: LayoutEnv, opts: GenerateOptions, trail: string[]): LayoutCell {
+/** A unit's shapes, columns and devices mirrored left to right about x = 0 (orientation MY). */
+export function mirrorUnitX(u: Unit): Unit {
+  const m = <T extends Box>(b: T): T => ({ ...b, x1: -b.x2, x2: -b.x1 });
+  return {
+    ...u,
+    shapes: u.shapes.map(m),
+    columns: u.columns.map((c) => ({ ...c, x1: -c.x2, x2: -c.x1 })),
+    devices: u.devices.map((d) => ({ ...d, bbox: m(d.bbox), orientation: "MY" as const })),
+  };
+}
+
+const deviceConstraintsOf = (cs: LayoutConstraint[] | undefined) => new Map((cs ?? []).filter((c): c is DeviceConstraint => c.kind === "device").map((c) => [c.device, c]));
+
+export interface BuiltUnits {
+  units: Unit[];
+  notes: string[];
+  library: Record<string, LayoutCell>;
+  withheld: Set<string>;
+}
+
+/**
+ * The PCells of a circuit's devices and blocks, unplaced: modgens for its matched groups, then
+ * matched pairs, then each remaining device (with its per-device overrides), then the blocks.
+ * `only` keeps the devices and blocks of those instance ids (the ECO's regenerate).
+ */
+export function buildUnits(circuit: Circuit, env: LayoutEnv, opts: GenerateOptions, trail: string[] = [], only?: Set<string>): BuiltUnits {
   const pdk = env.pdk;
   const rules = deriveRules(pdk);
   const lam = rules.lambda;
@@ -88,12 +132,14 @@ function generateCell(circuit: Circuit, env: LayoutEnv, opts: GenerateOptions, t
   const mos: MosSpec[] = [];
   const others: { inst: DeviceInstance; dev: PdkDevice }[] = [];
   const scope = chipScope(circuit);
-  for (const p of scope.chip) notes.push(`${p.id}: no physical layout (${p.what} inside the cell; the chip needs a real one)`);
-  for (const p of scope.testbench) notes.push(`${p.id}: no physical layout (${p.what}, testbench)`);
+  if (!only) {
+    for (const p of scope.chip) notes.push(`${p.id}: no physical layout (${p.what} inside the cell; the chip needs a real one)`);
+    for (const p of scope.testbench) notes.push(`${p.id}: no physical layout (${p.what}, testbench)`);
+  }
   // A value the package withholds (the models have it, its layout breaks a foundry rule) is drawn, but as a placeholder, and said so.
   const withheld = new Set<string>();
   for (const inst of circuit.instances) {
-    if (!("device" in inst)) continue;
+    if (!("device" in inst) || (only && !only.has(inst.id))) continue;
     const dev = findDevice(pdk, inst.device);
     for (const [k, def] of Object.entries(dev.params)) {
       const v = inst.params?.[k] ?? def.default;
@@ -105,18 +151,67 @@ function generateCell(circuit: Circuit, env: LayoutEnv, opts: GenerateOptions, t
     else others.push({ inst, dev });
   }
 
+  const constraints = opts.layoutConstraints ?? [];
+  const devC = deviceConstraintsOf(constraints);
+  const groups = constraints.filter((c): c is MatchedGroupConstraint => c.kind === "matched-group");
   const units: Unit[] = [];
-  const style = opts.matchPairs === "interdigitated" ? "interdigitated" : "common-centroid";
-  const paired = new Set<string>();
-  if (opts.matchPairs) {
-    for (const [a, b] of findPairs(mos)) {
-      units.push(mosStrip(rules, [a, b], pairOrder(a.nf, style), { dummies: !!opts.addDummies, guard: !!opts.guardRings }));
-      paired.add(a.id);
-      paired.add(b.id);
+  const used = new Set<string>();
+  const oriented = (u: Unit, ids: string[]) => {
+    const o = ids.map((id) => devC.get(id)?.orientation).find((x) => x && x !== "R0");
+    if (!o) return u;
+    if (o === "MY") return mirrorUnitX(u);
+    notes.push(`${ids.join(", ")}: orientation ${o} is not drawn by the generator (every terminal must face the routing channel); it is drawn R0. Turn or mirror it after generating, then route it from the ratsnest.`);
+    return u;
+  };
+
+  // Matched groups of transistors: one modgen each.
+  for (const grp of groups) {
+    const members = grp.devices.map((id) => mos.find((s) => s.id === id));
+    if (!members.some(Boolean)) continue;
+    if (members.some((m) => !m)) {
+      if (!only) notes.push(`${grp.id}: ${grp.devices.filter((_, i) => !members[i]).join(", ")} ${grp.devices.length - members.filter(Boolean).length > 1 ? "are" : "is"} not a transistor of this cell; a MOS modgen holds transistors only. Edit the group.`);
+      continue;
+    }
+    if (members.length < 2 || members.some((m) => used.has(m!.id))) {
+      notes.push(`${grp.id}: a matched group needs two or more devices, each in one group only. Edit the group.`);
+      continue;
+    }
+    try {
+      const specs = members as MosSpec[];
+      units.push(oriented(mosModgen(rules, specs, grp.pattern, { dummies: grp.dummies ?? !!opts.addDummies, guard: grp.guardRing ?? !!opts.guardRings, group: grp.id }), grp.devices));
+      for (const s of specs) used.add(s.id);
+    } catch (e) {
+      notes.push(`${grp.id}: ${(e as Error).message} Its devices are drawn one by one.`);
     }
   }
-  const rest = mos.filter((s) => !paired.has(s.id)).sort((a, b) => (a.kind === b.kind ? 0 : a.kind === "pmos" ? -1 : 1));
-  for (const sp of rest) units.push(mosStrip(rules, [sp], Array(sp.nf).fill(0), { dummies: !!opts.addDummies, guard: !!opts.guardRings }));
+
+  const style = opts.matchPairs === "interdigitated" ? "interdigitated" : "common-centroid";
+  if (opts.matchPairs) {
+    for (const [a, b] of findPairs(mos.filter((s) => !used.has(s.id) && !devC.has(s.id)))) {
+      units.push(mosStrip(rules, [a, b], pairOrder(a.nf, style), { dummies: !!opts.addDummies, guard: !!opts.guardRings }));
+      used.add(a.id);
+      used.add(b.id);
+    }
+  }
+  const rest = mos.filter((s) => !used.has(s.id)).sort((a, b) => (a.kind === b.kind ? 0 : a.kind === "pmos" ? -1 : 1));
+  for (const sp of rest) {
+    const dc = devC.get(sp.id);
+    const o = { dummies: dc?.dummies ?? !!opts.addDummies, guard: dc?.guardRing ?? !!opts.guardRings };
+    let u: Unit | null = null;
+    if (dc?.folds && dc.folds > 1) {
+      try {
+        u = mosFolded(rules, sp, dc.folds, o);
+      } catch (e) {
+        notes.push(`${sp.id}: ${(e as Error).message} It is drawn in one row.`);
+      }
+    }
+    u ??= mosStrip(rules, [sp], Array(sp.nf).fill(0), o);
+    if (dc?.isolatedWell && sp.kind === "nmos") notes.push(`${sp.id}: an isolated well for an NMOS needs a deep N-well, which the generator does not draw. Draw it by hand or clear "isolated well".`);
+    units.push(oriented(u, [sp.id]));
+  }
+
+  // Passives, bipolars and foundry cells: one unit per multiplier copy.
+  const passive = new Map<string, Unit[]>();
   for (const { inst, dev } of others) {
     const p = paramsOf(dev, inst);
     const nets = Object.fromEntries(dev.pins.map((pin) => [pin.name, inst.conn[pin.name] ?? (pin.role === "substrate" ? circuit.ground : "")]));
@@ -129,30 +224,63 @@ function generateCell(circuit: Circuit, env: LayoutEnv, opts: GenerateOptions, t
       notes.push(`${inst.id}: ${off.join(", ")}: the foundry ships ${dev.label ?? dev.id} as a fixed cell of that size only, so this one is a placeholder. Set ${off.length > 1 ? "those parameters" : "that parameter"} to the cell's value (use the multiplier for more), or replace it with the foundry's own cell before tapeout.`);
       cellId = undefined;
     }
-    const first = units.length;
+    const dc = devC.get(inst.id);
+    let legs = dev.kind === "resistor" && dc?.folds && dc.folds > 1 ? Math.round(dc.folds) : 0;
+    if (legs && lNm / legs <= wNm) {
+      notes.push(`${inst.id}: ${legs} legs of ${(lNm / legs / 1000).toFixed(3)} µm would be shorter than the body is wide; it is drawn straight. Use fewer legs.`);
+      legs = 0;
+    }
+    const list: Unit[] = [];
     for (let k = 0; k < m; k++) {
       const unitId = inst.id;
-      if (cellId) units.push(foundryUnit(pdk, rules, k ? `${inst.id}_${k + 1}` : inst.id, inst.id, dev, nets, cellId, m));
-      else if (dev.kind === "resistor") units.push(resistorUnit(rules, unitId, dev, nets, wNm, lNm, p, pdk.layout?.devices?.[dev.id]?.contactGap ?? 0, pdk.layout?.devices?.[dev.id]?.tieGap ?? 0));
+      const devLayout = pdk.layout?.devices?.[dev.id];
+      if (cellId) list.push(foundryUnit(pdk, rules, k ? `${inst.id}_${k + 1}` : inst.id, inst.id, dev, nets, cellId, m));
+      else if (dev.kind === "resistor" && legs) list.push(serpentineResistorUnit(rules, unitId, dev, nets, wNm, lNm, p, legs, devLayout?.contactGap ?? 0, devLayout?.tieGap ?? 0));
+      else if (dev.kind === "resistor") list.push(resistorUnit(rules, unitId, dev, nets, wNm, lNm, p, devLayout?.contactGap ?? 0, devLayout?.tieGap ?? 0));
       else if (dev.kind === "capacitor") {
-        const rec = pdk.layout?.devices?.[dev.id]?.mim;
-        units.push(rec ? mimUnit(rules, unitId, dev, nets, wNm, lNm, p, rec) : capacitorUnit(rules, unitId, dev, nets, wNm, lNm, p));
-      }
-      else if (dev.kind === "diode") {
-        const rec = pdk.layout?.devices?.[dev.id]?.junction;
-        units.push(rec ? junctionDiodeUnit(rules, unitId, dev, nets, wNm, lNm, p, rec, pdk.layout?.devices?.[dev.id]?.tieGap ?? 0) : diodeUnit(rules, unitId, dev, nets, wNm, lNm, p));
-      }
-      else units.push(bipolarUnit(rules, unitId, dev, nets, p));
+        const rec = devLayout?.mim;
+        list.push(rec ? mimUnit(rules, unitId, dev, nets, wNm, lNm, p, rec) : capacitorUnit(rules, unitId, dev, nets, wNm, lNm, p));
+      } else if (dev.kind === "diode") {
+        const rec = devLayout?.junction;
+        list.push(rec ? junctionDiodeUnit(rules, unitId, dev, nets, wNm, lNm, p, rec, devLayout?.tieGap ?? 0) : diodeUnit(rules, unitId, dev, nets, wNm, lNm, p));
+      } else list.push(bipolarUnit(rules, unitId, dev, nets, p));
     }
-    if (off.length) for (const u of units.slice(first)) for (const d of u.devices) d.placeholder = true;
+    if (off.length) for (const u of list) for (const d of u.devices) d.placeholder = true;
+    passive.set(inst.id, list.map((u) => (dc?.orientation === "MY" ? mirrorUnitX(u) : u)));
   }
+  // Matched groups of passives: their unit cells in a common-centroid or interdigitated order.
+  for (const grp of groups) {
+    if (!grp.devices.some((id) => passive.has(id))) continue;
+    if (!grp.devices.every((id) => passive.has(id)) || grp.devices.length < 2) {
+      if (!only) notes.push(`${grp.id}: a matched group of passives needs two or more resistors or capacitors of this cell, and nothing else. Edit the group.`);
+      continue;
+    }
+    const lists = grp.devices.map((id) => passive.get(id)!);
+    const kinds = new Set(lists.map((l) => l[0].devices[0]?.kind));
+    if (kinds.size > 1) {
+      notes.push(`${grp.id}: resistors and capacitors cannot be matched together. Split the group.`);
+      continue;
+    }
+    if (grp.pattern === "common-centroid-2d") notes.push(`${grp.id}: passives are matched in one row (1D common centroid); a 2D arrangement is for transistors.`);
+    const order = modgenOrder(lists.map((l) => l.length), grp.pattern === "interdigitated" ? "interdigitated" : "common-centroid", false);
+    const next = lists.map(() => 0);
+    const seq = order.map((i) => lists[i][next[i]++]);
+    for (const u of seq) for (const d of u.devices) d.modgen = grp.id;
+    const dummy = (grp.dummies ?? false) && [...kinds][0] === "resistor";
+    if (grp.dummies && !dummy) notes.push(`${grp.id}: dummies are drawn for resistors only.`);
+    if (grp.guardRing) notes.push(`${grp.id}: a guard ring is drawn around transistors only; tie the passives' substrate with taps.`);
+    const out = dummy ? [dummyResistor(rules, seq[0]), ...seq, dummyResistor(rules, seq[seq.length - 1])] : seq;
+    passive.set(grp.devices[0], out);
+    for (const id of grp.devices.slice(1)) passive.set(id, []);
+  }
+  for (const list of passive.values()) units.push(...list);
 
   // Blocks of subcircuits this circuit defines: each is generated once as a sub-cell with its
   // pins on top, and placed like a device, its pins standing in for risers.
   const library: Record<string, LayoutCell> = {};
   const subs = new Map((circuit.subcircuits ?? []).map((sc) => [sc.name, sc]));
   for (const inst of circuit.instances) {
-    if (!("block" in inst)) continue;
+    if (!("block" in inst) || (only && !only.has(inst.id))) continue;
     const sub = subs.get(inst.block);
     if (!sub) continue;
     if (trail.includes(sub.name) || trail.length > 16) throw new Error(`Block ${inst.id} (${sub.name}) contains itself. Remove that block from its own schematic.`);
@@ -160,108 +288,381 @@ function generateCell(circuit: Circuit, env: LayoutEnv, opts: GenerateOptions, t
     let child = library[sub.name];
     if (!child) {
       const subCircuit: Circuit = { ...circuit, name: sub.name, instances: sub.instances, ports: sub.ports, offChip: [], analyses: [] };
-      child = generateCell(subCircuit, env, { ...opts, name: sub.name, ports: Object.keys(nets), portsOnTop: true }, [...trail, circuit.name]);
+      child = generateCell(subCircuit, env, { ...opts, name: sub.name, ports: Object.keys(nets), portsOnTop: true, floorplan: "row", pinEdges: undefined, layoutConstraints: undefined }, [...trail, circuit.name]);
       library[sub.name] = child;
     }
-    const ref: LayoutRef = { id: inst.id, cell: child.name, x: 0, y: 0, rot: 0, nets };
-    const flat = flattenLayout({ ...child });
-    const top = Math.max(...child.pins.map((p) => p.y2), 0);
-    units.push({
-      shapes: flat.shapes.filter((x) => x.layer !== "BOUNDARY"),
-      columns: child.pins.map((p) => ({ net: nets[p.net] ?? p.net, pins: [], x1: p.x1, x2: p.x2, y1: p.y1 })),
-      devices: flat.devices,
-      yMax: top,
-      ref,
-    });
+    units.push(blockUnit(child, inst.id, nets));
   }
+  return { units, notes, library, withheld };
+}
 
-  // Place in one row: every unit's access edge on y = 0, spaced by 10 lambda.
-  const shapes: LayoutRect[] = [];
-  const columns: Column[] = [];
-  const devices: LayoutDevice[] = [];
-  const refs: LayoutRef[] = [];
+/** A placed sub-cell as a unit: the child's flattened shapes (for spacing), its pins as risers. */
+export function blockUnit(child: LayoutCell, id: string, nets: Record<string, string>): Unit {
+  const ref: LayoutRef = { id, cell: child.name, x: 0, y: 0, rot: 0, nets };
+  const flat = flattenLayout({ ...child });
+  const top = Math.max(...child.pins.map((p) => p.y2), 0);
+  return {
+    shapes: flat.shapes.filter((x) => x.layer !== "BOUNDARY"),
+    columns: child.pins.map((p) => ({ net: nets[p.net] ?? p.net, pins: [], x1: p.x1, x2: p.x2, y1: p.y1 })),
+    devices: flat.devices,
+    yMax: top,
+    ref,
+  };
+}
+
+/** A floating poly finger of a resistor body's size beside a matched array (no net, no marker). */
+function dummyResistor(rules: DrcRules, like: Unit): Unit {
+  const body = like.shapes.find((s) => s.layer === "POLY" && s.role === "body");
+  const g = new Builder(rules);
+  const w = body ? body.x2 - body.x1 : 4 * rules.lambda, h = body ? body.y2 - body.y1 : 2 * rules.lambda;
+  g.r("POLY", 0, 0, w, h, undefined, "dummy");
+  return g.finish([]);
+}
+
+/** A column as placed: where its riser meets the channel (`ay`), and whether it hangs down from a row above. */
+export interface PlacedColumn extends Column {
+  ay: number;
+  down?: boolean;
+}
+
+export interface Placement {
+  shapes: LayoutRect[];
+  columns: PlacedColumn[];
+  devices: LayoutDevice[];
+  refs: LayoutRef[];
+  library: Record<string, LayoutCell>;
+}
+
+/** The well gap two neighbouring units need (0 when not both have a well). */
+export function wellGapBetween(rules: DrcRules, a: Unit, b: Unit | undefined): number {
+  if (!b) return 0;
+  const wells = a.shapes.some((s) => s.layer === "NWELL") && b.shapes.some((s) => s.layer === "NWELL");
+  return wells ? Math.max(rules.minSpacing.NWELL ?? 0, ...[...a.devices, ...b.devices].map((d) => rules.deviceWellSpacing?.[d.device] ?? 0)) : 0;
+}
+
+/** Puts a unit's shapes, columns, devices and placement into `out`, moved by (dx, dy) and, for a row above the channel, mirrored top to bottom. */
+export function putUnit(out: Placement, u: Unit, dx: number, dy: number, flipY = false) {
+  const fy = (y: number) => (flipY ? -y : y);
+  const mv = (b: Box): Box => ({ x1: b.x1 + dx, x2: b.x2 + dx, y1: Math.min(fy(b.y1), fy(b.y2)) + dy, y2: Math.max(fy(b.y1), fy(b.y2)) + dy });
+  for (const c of u.columns) out.columns.push({ ...c, x1: c.x1 + dx, x2: c.x2 + dx, y1: fy(c.y1) + dy, ay: fy(u.yMax) + dy, ...(flipY ? { down: true } : {}) });
+  if (u.ref) out.refs.push({ ...u.ref, x: dx, y: dy });
+  if (u.library) out.library[u.library.name] = u.library;
+  if (!u.ref || u.library) for (const s of u.shapes) if (s.role !== "keepout") out.shapes.push({ ...s, ...mv(s) });
+  for (const d of u.ref && !u.library ? [] : u.devices) {
+    const existing = out.devices.find((e) => e.id === d.id);
+    if (existing) {
+      existing.bbox = bboxOf([existing.bbox, mv(d.bbox)]);
+      continue;
+    }
+    out.devices.push({ ...d, bbox: mv(d.bbox) });
+  }
+}
+
+/** The order and gaps of a symmetric row: the symmetry pairs mirrored about the middle of their section. */
+function symmetricRow(rules: DrcRules, units: Unit[], sym: SymmetryConstraint | undefined, notes: string[]): { units: Unit[]; gaps: number[] } {
+  const lam = rules.lambda;
+  const unitOf = (id: string) => units.findIndex((u) => u.devices.some((d) => d.id === id) || u.ref?.id === id);
+  const taken = new Set<number>();
+  const pairs: [number, number][] = [];
+  const self: number[] = [];
+  for (const [a, b] of sym?.pairs ?? []) {
+    const ia = unitOf(a), ib = unitOf(b);
+    if (ia < 0 || ib < 0) {
+      notes.push(`${sym!.id}: ${ia < 0 ? a : b} is not a device or block of this cell. Edit the symmetry pairs.`);
+      continue;
+    }
+    if (ia === ib) {
+      if (!taken.has(ia)) self.push(ia);
+      taken.add(ia);
+      continue;
+    }
+    if (taken.has(ia) || taken.has(ib)) continue;
+    pairs.push([ia, ib]);
+    taken.add(ia);
+    taken.add(ib);
+  }
+  for (const id of sym?.selfSymmetric ?? []) {
+    const i = unitOf(id);
+    if (i >= 0 && !taken.has(i)) {
+      self.push(i);
+      taken.add(i);
+    }
+  }
+  if (self.length > 1) notes.push(`${sym!.id}: ${self.length} self-symmetric units sit side by side about the axis; only a single one is centred on it.`);
+  const restUnits = units.filter((_, i) => !taken.has(i));
+  const left = [...pairs].reverse().map(([a]) => units[a]);
+  const right = pairs.map(([, b]) => (units[b].devices.some((d) => d.orientation === "MY") ? units[b] : mirrorUnitX(units[b])));
+  const section = [...left, ...self.map((i) => units[i]), ...right];
+  const order = [...restUnits, ...section];
+  const gaps = order.map((u, i) => Math.max(10 * lam, ceil5(wellGapBetween(rules, u, order[i + 1]))));
+  // Within the section the gap after position j equals the gap before its mirror position.
+  const s0 = restUnits.length, n = section.length;
+  for (let j = 0; j + 1 < n; j++) {
+    const k = n - 2 - j;
+    const g = Math.max(gaps[s0 + j], gaps[s0 + k]);
+    gaps[s0 + j] = g;
+    gaps[s0 + k] = g;
+  }
+  return { units: order, gaps };
+}
+
+/** One row: every unit's access edge on y = 0, spaced by 10 lambda (or the well spacing). */
+function placeRow(rules: DrcRules, units: Unit[], gaps?: number[]): Placement {
+  const lam = rules.lambda;
+  const out: Placement = { shapes: [], columns: [], devices: [], refs: [], library: {} };
   let cursor = 0;
-  for (const u of units) {
+  units.forEach((u, i) => {
     const bb = bboxOf(u.shapes);
     const dx = cursor - bb.x1, dy = -u.yMax;
-    const mv = (b: Box): Box => ({ x1: b.x1 + dx, y1: b.y1 + dy, x2: b.x2 + dx, y2: b.y2 + dy });
-    for (const c of u.columns) columns.push({ ...c, x1: c.x1 + dx, x2: c.x2 + dx, y1: c.y1 + dy });
-    if (u.ref) refs.push({ ...u.ref, x: dx, y: dy });
-    if (u.library) library[u.library.name] = u.library;
-    if (!u.ref || u.library) for (const s of u.shapes) if (s.role !== "keepout") shapes.push({ ...s, ...mv(s) });
-    for (const d of u.ref && !u.library ? [] : u.devices) {
-      const existing = devices.find((e) => e.id === d.id);
-      if (existing) {
-        existing.bbox = bboxOf([existing.bbox, mv(d.bbox)]);
-        continue;
-      }
-      devices.push({ ...d, bbox: mv(d.bbox) });
+    putUnit(out, u, dx, dy);
+    cursor = bb.x2 + dx + (gaps?.[i] ?? Math.max(10 * lam, ceil5(wellGapBetween(rules, u, units[i + 1]))));
+  });
+  return out;
+}
+
+const onlyPmos = (u: Unit) => !u.ref && u.devices.length > 0 && u.devices.every((d) => d.kind === "pmos");
+
+/** The larger enclosure (its "ends" value when there is one) the rules ask of a cut in a layer. */
+function encOf(rules: DrcRules, cut: LayerName, layer: LayerName): number {
+  let v = 0;
+  for (const r of rules.minEnclosure) if (r.inner === cut && r.outer.includes(layer) && !r.only && (!r.where || r.where === layer)) v = Math.max(v, r.value, r.ends ?? 0);
+  return v;
+}
+
+/**
+ * A column that hangs down from the row above the channel, joined to its track: the riser's
+ * metal 2 to a via 2, a metal-3 landing (long enough for the layer's area rule and both cuts'
+ * end enclosures), a via 3, and metal 4 down to a via 3 on the track (`ty`: the track's bottom).
+ * `landingHeight` is how far the landing reaches below the access edge `ay`.
+ */
+export function landingHeight(rules: DrcRules): number {
+  const lam = rules.lambda;
+  const g = rules.grid && rules.grid > 0 ? rules.grid : 5;
+  const h = (cut: LayerName, layer: LayerName) => ceilGrid(Math.max(2 * lam, (rules.cutSize?.[cut] ?? 2 * lam) / 2 + encOf(rules, cut, layer)), g);
+  return ceilGrid(Math.max(8 * lam, (rules.minArea.MET3 ?? 0) / (4 * lam), 2 * h("VIA2", "MET3") + 2 * h("VIA3", "MET3")), g);
+}
+
+/** How far a track must reach past a column hanging down onto it, for its via 3's end enclosure. */
+export function trackOverhang(rules: DrcRules): number {
+  const lam = rules.lambda;
+  const g = rules.grid && rules.grid > 0 ? rules.grid : 5;
+  return ceilGrid(Math.max(0, (rules.cutSize?.VIA3 ?? 2 * lam) / 2 + encOf(rules, "VIA3", "MET3") - 2 * lam), g);
+}
+
+export function downColumnShapes(rules: DrcRules, c: { x1: number; x2: number; net: string }, ay: number, ty: number): LayoutRect[] {
+  const lam = rules.lambda;
+  const g = rules.grid && rules.grid > 0 ? rules.grid : 5;
+  const h = (cut: LayerName, layer: LayerName) => ceilGrid(Math.max(2 * lam, (rules.cutSize?.[cut] ?? 2 * lam) / 2 + encOf(rules, cut, layer)), g);
+  const mid = snap((c.x1 + c.x2) / 2);
+  const y3lo = ay - landingHeight(rules);
+  const v2 = ay - h("VIA2", "MET3"), v3 = y3lo + h("VIA3", "MET3"), tc = ty + 2 * lam;
+  const cut = (layer: LayerName, y: number): LayoutRect => ({ id: newShapeId(), layer, ...cutBox(rules, layer, { x1: mid - lam, y1: y - lam, x2: mid + lam, y2: y + lam }), net: c.net, role: "via" });
+  const wire = (layer: LayerName, y1: number, y2: number): LayoutRect => ({ id: newShapeId(), layer, x1: c.x1, y1, x2: c.x2, y2, net: c.net, role: "route" });
+  return [
+    wire("MET2", v2 - h("VIA2", "MET2"), ay + 2 * lam),
+    cut("VIA2", v2),
+    wire("MET3", y3lo, ay),
+    cut("VIA3", v3),
+    wire("MET4", Math.min(ty, tc - h("VIA3", "MET4")), v3 + h("VIA3", "MET4")),
+    cut("VIA3", tc),
+  ];
+}
+
+/**
+ * Two rows with the channel between: NMOS (and passives, blocks) below with risers up to
+ * y = 0, PMOS above mirrored top to bottom so their risers hang down to y = `top`. Neighbouring
+ * PMOS wells on one net are merged (the gap filled with well) where neither needs its own.
+ */
+function placeTwoRows(rules: DrcRules, units: Unit[], top: number, isolated: Set<string>): Placement {
+  const lam = rules.lambda;
+  const lower = units.filter((u) => !onlyPmos(u));
+  const upper = units.filter(onlyPmos);
+  const out = placeRow(rules, lower);
+  let cursor = 0;
+  let prevWell: Box | null = null, prevNet: string | undefined, prevOwn = false;
+  upper.forEach((u, i) => {
+    const bb = bboxOf(u.shapes);
+    const dx = cursor - bb.x1, dy = top + u.yMax;
+    const before = out.shapes.length;
+    putUnit(out, u, dx, dy, true);
+    const wellShapes = out.shapes.slice(before).filter((s) => s.layer === "NWELL");
+    const well = wellShapes.length ? bboxOf(wellShapes) : null;
+    const net = wellShapes[0]?.net;
+    const own = u.devices.some((d) => isolated.has(d.id) || !!rules.deviceWellSpacing?.[d.device]);
+    if (prevWell && well && prevNet === net && !own && !prevOwn) {
+      const y1 = Math.max(prevWell.y1, well.y1), y2 = Math.min(prevWell.y2, well.y2);
+      if (y2 - y1 >= (rules.minWidth.NWELL ?? 0)) out.shapes.push({ id: newShapeId(), layer: "NWELL", x1: prevWell.x2, y1, x2: well.x1, y2, net, role: "well" });
     }
-    // Two wells on different nets need the well spacing between them.
-    const next = units[units.indexOf(u) + 1];
-    const wells = u.shapes.some((s) => s.layer === "NWELL") && !!next?.shapes.some((s) => s.layer === "NWELL");
-    const wellGap = wells ? Math.max(rules.minSpacing.NWELL ?? 0, ...[...u.devices, ...next!.devices].map((d) => rules.deviceWellSpacing?.[d.device] ?? 0)) : 0;
-    cursor = bb.x2 + dx + Math.max(10 * lam, ceil5(wellGap));
+    prevWell = well;
+    prevNet = net;
+    prevOwn = own;
+    const next = upper[i + 1];
+    const nextOwn = !!next?.devices.some((d) => isolated.has(d.id) || !!rules.deviceWellSpacing?.[d.device]);
+    const merge = !!next && !own && !nextOwn && next.shapes.find((s) => s.layer === "NWELL")?.net === net;
+    cursor = bb.x2 + dx + (merge ? 10 * lam : Math.max(10 * lam, ceil5(wellGapBetween(rules, u, next))));
+  });
+  return out;
+}
+
+function generateCell(circuit: Circuit, env: LayoutEnv, opts: GenerateOptions, trail: string[]): LayoutCell {
+  const pdk = env.pdk;
+  const rules = deriveRules(pdk);
+  const lam = rules.lambda;
+  const built = buildUnits(circuit, env, opts, trail);
+  const { notes, withheld } = built;
+  const library: Record<string, LayoutCell> = { ...built.library };
+  const constraints = opts.layoutConstraints ?? [];
+  const devC = deviceConstraintsOf(constraints);
+  const route = opts.route ?? true;
+
+  let floorplan: Floorplan = opts.floorplan ?? "row";
+  if (floorplan === "2d-rows" && (opts.portsOnTop || !built.units.some(onlyPmos) || built.units.every(onlyPmos))) {
+    if (!opts.portsOnTop) notes.push("Floorplan: two rows need PMOS and other devices; this cell is laid out in one row.");
+    floorplan = "row";
   }
+  let units = built.units;
+  let gaps: number[] | undefined;
+  if (floorplan === "symmetric") {
+    const syms = constraints.filter((c): c is SymmetryConstraint => c.kind === "symmetry");
+    const sym = syms.find((s) => s.axis === "vertical");
+    if (!sym) notes.push(syms.length ? "Floorplan: the symmetric floorplan mirrors about a vertical axis; this cell's symmetry is horizontal, so it is laid out in one row." : "Floorplan: symmetric, but the cell has no symmetry constraint. Add one (Constraints, Symmetry) and regenerate.");
+    if (syms.length > 1) notes.push("Floorplan: only the first vertical symmetry constraint shapes the placement.");
+    ({ units, gaps } = symmetricRow(rules, units, sym, notes));
+  }
+
+  // Channel tracks: one track per multi-column net (and per net with an E or W pin), left-edge packed.
+  const edges = opts.portsOnTop ? {} : { ...(opts.pinEdges ?? {}) };
+  if (floorplan === "2d-rows") for (const [net, e] of Object.entries(edges)) if (e === "N") {
+    notes.push(`${net}: an N pin is not drawn in two rows (the PMOS row is on top); it stays at its column.`);
+    delete edges[net];
+  }
+  for (const [net, e] of Object.entries(edges)) if (e === "S") {
+    notes.push(`${net}: the devices fill the cell's south side, so its pin stays at its column on the channel's edge.`);
+    delete edges[net];
+  }
+  // Placement does not depend on the tracks, so a first pass gives the columns' x positions.
+  const isolated = new Set([...devC.values()].filter((c) => c.isolatedWell).map((c) => c.device));
+  const trial = floorplan === "2d-rows" ? placeTwoRows(rules, units, 0, isolated) : placeRow(rules, units, gaps);
+  const byNet = new Map<string, PlacedColumn[]>();
+  for (const c of trial.columns) byNet.set(c.net, [...(byNet.get(c.net) ?? []), c]);
+  const xmin = Math.min(...trial.shapes.map((s) => s.x1), ...trial.refs.map((r) => refBoxOf(r, library[r.cell]?.bbox ?? { x1: 0, y1: 0, x2: 0, y2: 0 }).x1), 0);
+  const xmax = Math.max(...trial.shapes.map((s) => s.x2), ...trial.refs.map((r) => refBoxOf(r, library[r.cell]?.bbox ?? { x1: 0, y1: 0, x2: 0, y2: 0 }).x2), 0);
+  type Span = { net: string; x1: number; x2: number; track: number; edge?: PinEdge };
+  const spans: Span[] = [];
+  if (route)
+    for (const [net, cs] of byNet) {
+      const e = edges[net];
+      if (cs.length < 2 && e !== "E" && e !== "W") continue;
+      // A via 3 at a track's end needs the track to reach past it by its end enclosure.
+      const over = cs.some((c) => c.down) ? trackOverhang(rules) : 0;
+      const x1 = e === "W" ? xmin : Math.min(...cs.map((c) => c.x1)) - over;
+      const x2 = e === "E" ? xmax : Math.max(...cs.map((c) => c.x2)) + over;
+      spans.push({ net, x1, x2, track: -1, ...(e ? { edge: e } : {}) });
+    }
+  spans.sort((a, b) => a.x1 - b.x1);
+  const trackEnd: number[] = [];
+  for (const sp of spans) {
+    let t = trackEnd.findIndex((end) => end + 3 * lam <= sp.x1);
+    if (t < 0) {
+      t = trackEnd.length;
+      trackEnd.push(0);
+    }
+    trackEnd[t] = sp.x2;
+    sp.track = t;
+  }
+  const pitch = 7 * lam;
+  const base = 4 * lam;
+  const tracksTop = trackEnd.length ? base + (trackEnd.length - 1) * pitch + 4 * lam : base;
+  const y3lo = tracksTop + ceil5(Math.max(3 * lam, rules.minSpacing.MET3 ?? 0, rules.minSpacing.MET2 ?? 0));
+  const channelTop = y3lo + landingHeight(rules);
+  const placed = floorplan === "2d-rows" ? placeTwoRows(rules, units, channelTop, isolated) : trial;
+  for (const [k, v] of Object.entries(placed.library)) library[k] = v;
+  const shapes = placed.shapes;
+  const columns = placed.columns;
+  const devices = placed.devices;
+  const refs = placed.refs;
+  // In one row the channel sits above everything the units drew (a block's pins may stand above y = 0).
+  const lift = floorplan === "2d-rows" ? 0 : Math.max(0, bboxOf(shapes.length ? shapes : [{ x1: 0, y1: 0, x2: 0, y2: 0 }]).y2);
 
   const terminals: LayoutTerminal[] = [];
-  for (const c of columns) for (const p of c.pins) terminals.push({ device: p.device, pin: p.pin, net: c.net, x: (c.x1 + c.x2) / 2, y: 0, layer: "MET2" });
+  for (const c of columns) for (const p of c.pins) terminals.push({ device: p.device, pin: p.pin, net: c.net, x: (c.x1 + c.x2) / 2, y: c.ay, layer: "MET2" });
 
-  // Channel router: one metal-3 track per multi-pin net, left-edge packed.
-  const route = opts.route ?? true;
-  const byNet = new Map<string, Column[]>();
-  for (const c of columns) {
-    const list = byNet.get(c.net);
-    if (list) list.push(c);
-    else byNet.set(c.net, [c]);
-  }
-  if (route) {
-    const base = Math.max(0, bboxOf(shapes).y2) + 4 * lam;
-    const spans = [...byNet.entries()].filter(([, cs]) => cs.length > 1).map(([net, cs]) => ({ net, cs, x1: Math.min(...cs.map((c) => c.x1)), x2: Math.max(...cs.map((c) => c.x2)) })).sort((a, b) => a.x1 - b.x1);
-    const trackEnd: number[] = [];
-    for (const sp of spans) {
-      let t = trackEnd.findIndex((end) => end + 3 * lam <= sp.x1);
-      if (t < 0) {
-        t = trackEnd.length;
-        trackEnd.push(0);
-      }
-      trackEnd[t] = sp.x2;
-      const ty = base + t * 7 * lam;
-      shapes.push({ id: newShapeId(), layer: "MET3", x1: sp.x1, y1: ty, x2: sp.x2, y2: ty + 4 * lam, net: sp.net, role: "route" });
-      for (const c of sp.cs) {
-        const mid = (c.x1 + c.x2) / 2;
-        shapes.push({ id: newShapeId(), layer: "MET2", x1: c.x1, y1: 0, x2: c.x2, y2: ty + 4 * lam, net: sp.net, role: "route" });
+  const nets = new Map<string, PlacedColumn[]>();
+  for (const c of columns) nets.set(c.net, [...(nets.get(c.net) ?? []), c]);
+  const pins: LayoutPin[] = [];
+  for (const sp of spans) {
+    const ty = lift + base + sp.track * pitch;
+    shapes.push({ id: newShapeId(), layer: "MET3", x1: sp.x1, y1: ty, x2: sp.x2, y2: ty + 4 * lam, net: sp.net, role: "route" });
+    for (const c of nets.get(sp.net) ?? []) {
+      const mid = (c.x1 + c.x2) / 2;
+      if (!c.down) {
+        shapes.push({ id: newShapeId(), layer: "MET2", x1: c.x1, y1: c.ay, x2: c.x2, y2: ty + 4 * lam, net: sp.net, role: "route" });
         shapes.push({ id: newShapeId(), layer: "VIA2", ...cutBox(rules, "VIA2", { x1: mid - lam, y1: ty + lam, x2: mid + lam, y2: ty + 3 * lam }), net: sp.net, role: "via" });
+        continue;
       }
+      // Hanging down from the row above: metal 2, via 2, a metal-3 landing, via 3, metal 4 down to the track.
+      shapes.push(...downColumnShapes(rules, c, c.ay, ty));
+    }
+    if (sp.edge === "E" || sp.edge === "W") {
+      const x1 = sp.edge === "W" ? sp.x1 : sp.x2 - 4 * lam;
+      pins.push({ name: sp.net, net: sp.net, layer: "MET3", x1, y1: ty, x2: x1 + 4 * lam, y2: ty + 4 * lam });
     }
   }
 
-  const labels: LayoutLabel[] = columns.map((c) => ({ text: c.net, layer: "MET2" as LayerName, x: (c.x1 + c.x2) / 2, y: -2 * lam }));
-  const allNets = [...byNet.keys()];
+  const labels: LayoutLabel[] = columns.map((c) => ({ text: c.net, layer: "MET2" as LayerName, x: (c.x1 + c.x2) / 2, y: c.down ? c.ay + 2 * lam : c.ay - 2 * lam }));
+  const allNets = [...nets.keys()];
   const supplies = supplyNets(circuit);
-  const ports = (opts.ports ? [...new Set([...opts.ports, ...supplies])] : allNets).filter((p) => byNet.has(p));
+  const ports = (opts.ports ? [...new Set([...opts.ports, ...supplies])] : allNets).filter((p) => nets.has(p));
   const refBoxes = refs.map((r) => refBoxOf(r, library[r.cell].bbox));
-  let pins: LayoutPin[];
+  const columnPin = (net: string): LayoutPin => {
+    const cs = nets.get(net)!;
+    const c = cs.find((x) => !x.down) ?? cs[0];
+    return c.down ? { name: net, net, layer: "MET2", x1: c.x1, y1: c.ay, x2: c.x2, y2: c.ay + 4 * lam } : { name: net, net, layer: "MET2", x1: c.x1, y1: c.ay - 4 * lam, x2: c.x2, y2: c.ay };
+  };
   if (opts.portsOnTop) {
     // Each pin's column goes on up past the channel to the top edge, where the parent meets it.
     const gap = ceil5(Math.max(4 * lam, rules.minSpacing.MET2 ?? 0, rules.minSpacing.MET3 ?? 0));
     const yTop = snap(Math.max(0, bboxOf([...shapes, ...refBoxes]).y2) + gap);
-    pins = ports.map((net) => {
-      const c = byNet.get(net)![0];
-      shapes.push({ id: newShapeId(), layer: "MET2", x1: c.x1, y1: 0, x2: c.x2, y2: yTop, net, role: "route" });
+    for (const net of ports) {
+      const c = nets.get(net)![0];
+      shapes.push({ id: newShapeId(), layer: "MET2", x1: c.x1, y1: c.ay, x2: c.x2, y2: yTop, net, role: "route" });
       labels.push({ text: net, layer: "MET2", x: (c.x1 + c.x2) / 2, y: yTop - 2 * lam });
-      return { name: net, net, layer: "MET2" as LayerName, x1: c.x1, y1: yTop - 4 * lam, x2: c.x2, y2: yTop };
-    });
-  } else
-    pins = ports.map((net) => {
-      const c = byNet.get(net)![0];
-      return { name: net, net, layer: "MET2" as LayerName, x1: c.x1, y1: -4 * lam, x2: c.x2, y2: 0 };
-    });
+      pins.push({ name: net, net, layer: "MET2", x1: c.x1, y1: yTop - 4 * lam, x2: c.x2, y2: yTop });
+    }
+  } else {
+    const yTop = snap(Math.max(0, bboxOf([...shapes, ...refBoxes]).y2) + ceil5(Math.max(4 * lam, rules.minSpacing.MET2 ?? 0, rules.minSpacing.MET3 ?? 0)));
+    for (const net of ports) {
+      if (pins.some((p) => p.net === net)) continue;
+      if (edges[net] === "N") {
+        const c = nets.get(net)!.find((x) => !x.down)!;
+        shapes.push({ id: newShapeId(), layer: "MET2", x1: c.x1, y1: c.ay, x2: c.x2, y2: yTop, net, role: "route" });
+        labels.push({ text: net, layer: "MET2", x: (c.x1 + c.x2) / 2, y: yTop - 2 * lam });
+        pins.push({ name: net, net, layer: "MET2", x1: c.x1, y1: yTop - 4 * lam, x2: c.x2, y2: yTop });
+        continue;
+      }
+      pins.push(columnPin(net));
+    }
+  }
   const bb = grow(bboxOf([...shapes, ...refBoxes]), 2 * lam);
   const bbox = { x1: snap(bb.x1), y1: snap(bb.y1), x2: snap(bb.x2), y2: snap(bb.y2) };
   shapes.push({ id: newShapeId(), layer: "BOUNDARY", ...bbox, role: "cell" });
   for (const d of devices) if (withheld.has(d.id)) d.placeholder = true;
-  const cell: LayoutCell = { name: opts.name ?? circuit.name, pdk: pdk.id, lambda: lam, shapes, labels, pins, devices, terminals, ports, bbox, rules, notes, ...(refs.length ? { refs, library } : {}) };
+  const cell: LayoutCell = {
+    name: opts.name ?? circuit.name,
+    pdk: pdk.id,
+    lambda: lam,
+    shapes,
+    labels,
+    pins,
+    devices,
+    terminals,
+    ports,
+    bbox,
+    rules,
+    notes,
+    ...(refs.length ? { refs, library } : {}),
+    ...(constraints.length ? { layoutConstraints: constraints } : {}),
+  };
   // A supply that reaches no routed column (only taps and rails): its rail is the pin.
   return addSupplyPins(cell, supplies).layout;
 }

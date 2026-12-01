@@ -278,3 +278,19 @@ test("cell.layout syncs granularly by shape/device/ref id and serializes diff-fr
   assert.match(cellText, /"id":"s3"/);
   assert.deepEqual(fromFiles(files), a.project);
 });
+
+test("layout constraints are saved in the cell's file and carried by the shared document", () => {
+  const constraints = [
+    { id: "MG1", kind: "matched-group" as const, devices: ["M1", "M2"], pattern: "common-centroid-2d" as const, dummies: true },
+    { id: "D1", kind: "device" as const, device: "M3", folds: 2 },
+  ];
+  const p = sample();
+  const withC: Project = { ...p, cells: p.cells.map((c) => (c.id === "c1" ? { ...c, layoutConstraints: constraints } : c)) };
+  assert.deepEqual(fromFiles(toFiles(withC)).cells[0].layoutConstraints, constraints);
+  assert.equal(fromFiles(toFiles(p)).cells[0].layoutConstraints, undefined, "a cell without constraints saves unchanged");
+  const a = peer(p);
+  a.editCell("c1", (c) => ({ ...c, layoutConstraints: constraints }));
+  const b = peer();
+  Y.applyUpdate(b.doc, Y.encodeStateAsUpdate(a.doc));
+  assert.deepEqual(b.project.cells.find((c) => c.id === "c1")!.layoutConstraints, constraints);
+});

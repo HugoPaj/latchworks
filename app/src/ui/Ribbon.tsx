@@ -17,6 +17,7 @@ import { useDigitalFlow } from "./digital-bridge.ts";
 import { LAYER, layerTitle, type LayerName } from "../../../core/layout.ts";
 import { VIA_LAYERS } from "../../../core/layout-edit.ts";
 import { useCollab } from "../collab/session.ts";
+import { sourceDiff, useLayoutXl } from "../model/layout-xl-store.ts";
 
 type Special = "devices" | "sources" | "analog" | "blocks" | "corner" | "annotate" | "more-analyses" | "layout-options" | "layout-draw-options";
 
@@ -110,7 +111,7 @@ const LAYOUT_TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
     id: "layout",
     label: "Layout",
     groups: [
-      { label: "Generate", items: ["lay-generate", { special: "layout-options" }] },
+      { label: "Generate", items: ["lay-generate", "lay-eco", { special: "layout-options" }, "lay-inspector"] },
       { label: "Tools", items: ["lay-select", "lay-move", "lay-route", "lay-ruler"] },
       { label: "Draw", items: ["lay-rect", "lay-polygon", "lay-path", "lay-via", { special: "layout-draw-options" }] },
       { label: "Metal", items: ["lay-m1", "lay-m2", "lay-m3"] },
@@ -242,7 +243,7 @@ function layoutButtonMask(l: LayoutState, id: string, cellId: string, descended:
   return (active ? 1 : 0) | (disabled ? 2 : 0);
 }
 
-function ButtonView({ id, active, disabled, stop, busy }: { id: string; active: boolean; disabled: boolean; stop?: boolean; busy?: boolean }) {
+function ButtonView({ id, active, disabled, stop, busy, badge }: { id: string; active: boolean; disabled: boolean; stop?: boolean; busy?: boolean; badge?: string }) {
   const c = command(id);
   return (
     <button
@@ -250,11 +251,11 @@ function ButtonView({ id, active, disabled, stop, busy }: { id: string; active: 
       data-tut-id={`rb-${id}`}
       disabled={disabled}
       aria-pressed={active || undefined}
-      title={stop ? "Stop the simulation" : `${c.label}${c.keys ? `  (${c.keys})` : ""}${c.hint ? `\n${c.hint}` : ""}`}
+      title={stop ? "Stop the simulation" : `${c.label}${c.keys ? `  (${c.keys})` : ""}${c.hint ? `\n${c.hint}` : ""}${badge ? `\n${badge}` : ""}`}
       onClick={stop ? () => actions.stopSimulation() : c.run}
     >
       <Icon name={stop ? "halt" : (c.icon ?? "about")} size={22} />
-      <span>{stop ? "Stop" : busy ? "Running…" : c.short}</span>
+      <span>{stop ? "Stop" : busy ? "Running…" : c.short}{badge ? <i className="si-eco-badge" aria-label={badge} /> : null}</span>
     </button>
   );
 }
@@ -264,6 +265,21 @@ function LayoutButton({ id }: { id: string }) {
   const descended = useApp((s) => (id === "lay-return" ? s.hierarchyStack.length > 0 : false));
   const mask = useLayout((l) => layoutButtonMask(l, id, cellId, descended));
   return <ButtonView id={id} active={(mask & 1) !== 0} disabled={(mask & 2) !== 0} />;
+}
+
+/** Update from schematic: enabled, with a badge, while the layout and its schematic differ. */
+function EcoButton() {
+  const cell = useApp((s) => s.project?.cells.find((c) => c.id === s.cellId) ?? null);
+  const layout = useLayout((l) => (cell ? l.layouts[cell.id] ?? null : null));
+  const diff = layout && cell ? sourceDiff(layout, cell) : null;
+  const out = !!diff && !diff.inSync;
+  return <ButtonView id="lay-eco" active={false} disabled={!out} badge={out ? `Out of sync: ${diff!.summary}` : undefined} />;
+}
+
+function InspectorButton() {
+  const open = useLayoutXl((s) => s.inspectorOpen);
+  const has = useLayout((l) => !!l.layouts[useApp.getState().cellId]);
+  return <ButtonView id="lay-inspector" active={open} disabled={!has} />;
 }
 
 function DigitalButton({ id }: { id: string }) {
@@ -286,6 +302,8 @@ function AppButton({ id }: { id: string }) {
 }
 
 function Button({ id }: { id: string }) {
+  if (id === "lay-eco") return <EcoButton />;
+  if (id === "lay-inspector") return <InspectorButton />;
   if (id.startsWith("lay-")) return <LayoutButton id={id} />;
   if (id.startsWith("dig-")) return <DigitalButton id={id} />;
   if (id === "review-mode") return <ReviewModeButton />;
@@ -502,6 +520,11 @@ function LayoutOptions() {
           <button role="menuitemcheckbox" aria-checked={gen.addDummies} onClick={() => layoutActions.setGen({ addDummies: !gen.addDummies })}>{check(gen.addDummies)}Dummy fingers</button>
           <button role="menuitemcheckbox" aria-checked={gen.guardRings} onClick={() => layoutActions.setGen({ guardRings: !gen.guardRings })}>{check(gen.guardRings)}Guard rings</button>
           <button role="menuitemcheckbox" aria-checked={gen.route} onClick={() => layoutActions.setGen({ route: !gen.route })}>{check(gen.route)}Auto-route</button>
+          <hr />
+          <p className="menu-title">Floorplan</p>
+          {([["row", "One row"], ["2d-rows", "PMOS over NMOS"], ["symmetric", "Symmetric (pairs mirrored)"]] as const).map(([v, label]) => (
+            <button key={v} role="menuitemradio" aria-checked={(gen.floorplan ?? "row") === v} onClick={() => layoutActions.setGen({ floorplan: v })}>{check((gen.floorplan ?? "row") === v)}{label}</button>
+          ))}
           <hr />
           <p className="menu-title">Matched pairs</p>
           {([[false, "None"], ["common-centroid", "Common centroid"], ["interdigitated", "Interdigitated"]] as const).map(([v, label]) => (

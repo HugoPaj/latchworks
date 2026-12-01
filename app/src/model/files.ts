@@ -47,6 +47,7 @@ function cellJson(view: Cell): string {
     ...(cell.views?.length ? [`  "views": ${JSON.stringify(cell.views)},`] : []),
     // Several testbenches (or one renamed): all of them, in their fixed order, in place of "sim" / "specs".
     ...(cell.testbenches?.length ? [`  "testbenches": [\n${cell.testbenches.map((t) => `    ${JSON.stringify(t)}`).join(",\n")}\n  ],`] : []),
+    ...(cell.layoutConstraints?.length ? [`  "layoutConstraints": ${JSON.stringify(cell.layoutConstraints)},`] : []),
     ...(cell.layout ? [`  "layout": ${layoutJson(cell.layout)},`] : []),
     `  "parts": ${rows(cell.parts)},`,
     `  "wires": ${rows(cell.wires)}`,
@@ -96,6 +97,7 @@ export function fromFiles(files: Record<string, string>): Project {
       ...(c.params ? { params: c.params } : {}),
       ...(c.symbol ? { symbol: c.symbol } : {}),
       ...(c.views ? { views: c.views } : {}),
+      ...(Array.isArray(c.layoutConstraints) && c.layoutConstraints.length ? { layoutConstraints: c.layoutConstraints } : {}),
       ...(c.layout ? { layout: c.layout } : {}),
       ...testbenchFields(c, entry.name),
     };

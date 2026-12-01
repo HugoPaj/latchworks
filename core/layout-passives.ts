@@ -32,6 +32,53 @@ export function resistorUnit(rules: DrcRules, id: string, dev: PdkDevice, nets: 
   return u;
 }
 
+/**
+ * A folded (serpentine) poly resistor: `legs` vertical legs of the body, side by side, joined
+ * end to end by poly bends, a head with its contact on each free end. The legs carry the
+ * resistor marker; extraction joins legs of one device in series again (one resistor of the
+ * total length). The body's total length is the legs' sum, rounded up to the grid.
+ */
+export function serpentineResistorUnit(rules: DrcRules, id: string, dev: PdkDevice, nets: Record<string, string>, wNm: number, lNm: number, p: Record<string, number>, legs: number, contactGap = 0, tieGap = 0): Unit {
+  const g = new Builder(rules, id);
+  const lam = rules.lambda;
+  const grid = rules.grid && rules.grid > 0 ? rules.grid : 5;
+  const plus = pinOfRole(dev, "plus")!, minus = pinOfRole(dev, "minus")!, sub = pinOfRole(dev, "substrate");
+  const k = Math.max(2, Math.round(legs));
+  const cut = rules.cutSize?.CONT ?? 2 * lam;
+  const w = wNm;
+  const leg = Math.max(ceilGrid(lNm / k, grid), 2 * lam);
+  // Heads as in resistorUnit, turned to sit on a leg's end: across the leg hh, along it hw.
+  const hh = Math.max(w, 4 * lam), hw = Math.max(4 * lam, Math.ceil((2 * lam + cut / 2 + contactGap) / lam) * lam);
+  const over = ceilGrid((hh - w) / 2, grid);
+  const bw = ceilGrid(Math.max(w, rules.minWidth.POLY ?? 2 * lam), grid);
+  const pitch = ceilGrid(w + over + Math.max(rules.minSpacing.POLY ?? 3 * lam, 3 * lam), grid);
+  const xs = Array.from({ length: k }, (_, i) => i * pitch);
+  for (const x of xs) {
+    g.r("POLY", x, 0, x + w, leg, undefined, "body");
+    g.r("RES", x, 0, x + w, leg, undefined, "marker");
+  }
+  // Bends: legs 0-1 at the top, 1-2 at the bottom, and so on.
+  for (let i = 0; i + 1 < k; i++) {
+    const topBend = i % 2 === 0;
+    g.r("POLY", xs[i], topBend ? leg : -bw, xs[i + 1] + w, topBend ? leg + bw : 0, undefined, "bar");
+  }
+  const lastTop = k % 2 === 1;
+  const heads: [number, boolean, string, string][] = [[xs[0], false, nets[plus], plus], [xs[k - 1], lastTop, nets[minus], minus]];
+  for (const [x, top, net, pin] of heads) {
+    const cxm = snap(x + w / 2);
+    const y1 = top ? leg : -hw, y2 = top ? leg + hw : 0;
+    g.r("POLY", x - over, y1, x + w + over, y2, net, "head");
+    const cy = top ? y2 - 2 * lam : y1 + 2 * lam;
+    g.contactPad(cxm, cy, net);
+    g.via1(cxm, cy, net);
+    g.column(net, cxm - 2 * lam, cy - 2 * lam, [{ device: id, pin }]);
+  }
+  if (sub) substrateTap(g, xs[k - 1] + w + over + Math.max(6 * lam, ceil5(tieGap)), snap(leg / 2) - 2 * lam, nets[sub], id, sub);
+  const u = g.finish([]);
+  u.devices = [{ id, kind: "resistor", device: dev.id, w: w / 1000, l: (k * leg) / 1000, fingers: 1, m: p.m ?? 1, nets, bbox: bboxOf(u.shapes), folds: k }];
+  return u;
+}
+
 export function capacitorUnit(rules: DrcRules, id: string, dev: PdkDevice, nets: Record<string, string>, wNm: number, lNm: number, p: Record<string, number>): Unit {
   const g = new Builder(rules, id);
   const lam = rules.lambda;

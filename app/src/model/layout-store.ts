@@ -32,6 +32,7 @@ import {
   type RatsnestLine,
   type RouteSegmentOptions,
   supplyNets,
+  type Floorplan,
 } from "../../../core/layout.ts";
 import {
   addPath as addPathCore,
@@ -104,6 +105,8 @@ export interface LayoutGenOptions {
   matchPairs: false | "common-centroid" | "interdigitated";
   guardRings: boolean;
   route: boolean;
+  /** How Generate places the devices: one row (default), PMOS over NMOS, or mirrored about a centre line. */
+  floorplan?: Floorplan;
 }
 
 const MAX_HISTORY = 50;
@@ -382,7 +385,7 @@ function postLayoutPrep() {
 
 const pexName = (cell: Cell) => `${cell.name.replace(/[^A-Za-z0-9_]/g, "_")}_pex`;
 
-function schematicCircuit() {
+export function schematicCircuit() {
   const d = derived();
   if (!d) throw new Error("Open a schematic first.");
   return { ...toCircuit(d.cell, d.env), cell: d.cell, env: d.env };
@@ -437,7 +440,7 @@ function getDrcWorker(): Worker | null {
   return drcWorker;
 }
 
-function fail(e: unknown) {
+export function fail(e: unknown) {
   const message = e instanceof Error ? e.message : String(e);
   set({ error: message });
   actions.toast(message);
@@ -459,7 +462,7 @@ const boxOf = (ids: string[], layout: LayoutCell): Box | null => {
  * selects what it made (or keeps the selection), clears the stale LVS result and re-runs live DRC.
  * An operation that throws shows its message (which says what to do) instead.
  */
-function applyEdit(fn: (layout: LayoutCell) => LayoutCell | EditResult, opts: { select?: "added" | "keep" } = {}): boolean {
+export function applyEdit(fn: (layout: LayoutCell) => LayoutCell | EditResult, opts: { select?: "added" | "keep" } = {}): boolean {
   const layout = currentLayout();
   if (!layout) {
     actions.toast("Generate the layout first (Layout tab, Generate), then edit it.");
@@ -504,13 +507,18 @@ export function placedCellId(cell: Cell | null | undefined, ref: LayoutRef): str
   return part?.cell ?? null;
 }
 
+/** The generator's options for a cell: the workspace's settings, the cell's ports and its layout constraints. */
+export function generateOptionsFor(cell: Cell, extraPorts: string[] = []): GenerateOptions {
+  const g = get().gen;
+  const ports = [...new Set([...cellPorts(cell).map((p) => p.name), ...extraPorts])];
+  return { addDummies: g.addDummies, guardRings: g.guardRings, route: g.route, matchPairs: g.matchPairs || false, name: cell.name, ...(ports.length ? { ports } : {}), ...(g.floorplan && g.floorplan !== "row" ? { floorplan: g.floorplan } : {}), ...(cell.layoutConstraints?.length ? { layoutConstraints: cell.layoutConstraints } : {}) };
+}
+
 /** The layout of a cell generated from its own schematic (with the workspace's options). */
 function generateFor(cell: Cell, extraPorts: string[] = []): LayoutCell {
   const d = derived();
   if (!d) throw new Error("Open a schematic first.");
-  const g = get().gen;
-  const ports = [...new Set([...cellPorts(cell).map((p) => p.name), ...extraPorts])];
-  const opts: GenerateOptions = { addDummies: g.addDummies, guardRings: g.guardRings, route: g.route, matchPairs: g.matchPairs || false, name: cell.name, ...(ports.length ? { ports } : {}) };
+  const opts = generateOptionsFor(cell, extraPorts);
   const layout = generateLayoutFromCell(toCircuit(cell, d.env).circuit, { pdk: d.env.pdk }, opts);
   // Placed blocks remember the cell they came from, for descending into them.
   return layout.refs ? { ...layout, refs: layout.refs.map((r) => { const src = placedCellId(cell, r); return src ? { ...r, source: src } : r; }) } : layout;

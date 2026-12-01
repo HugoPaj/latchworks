@@ -33,6 +33,8 @@ export function instanceGroup(layout: LayoutCell, instId: string, skip?: Set<str
   if (!dev) return null;
   const ids = new Set<string>([dev.id]);
   if (dev.matchedWith) ids.add(dev.matchedWith);
+  // A modgen moves as one: every device laid out in it.
+  if (dev.modgen) for (const d of layout.devices) if (d.modgen === dev.modgen) ids.add(d.id);
   const owned = new Set<string>();
   for (const s of layout.shapes) {
     if (s.layer === "BOUNDARY") continue;
