@@ -63,10 +63,11 @@ display, wrap it in `xvfb-run -a`.
 
 ## Optional external tools
 
-Latchworks bundles ngspice 47 and its own built-in DRC, LVS, PEX, and digital RTL-to-GDS
-engines, so no extra tools are required. If you want to run foundry sign-off decks or
-alternative simulator engines, install them on `PATH` or point to their executables with
-environment variables:
+Latchworks bundles ngspice 47, its own built-in DRC, LVS, PEX, and digital RTL-to-GDS
+engines, and the foundry sign-off programs (KLayout, Magic, Netgen; `npm run setup` installs
+them into the build cache for a checkout, `tools/bundle.ts` copies them into the app), so no
+extra tools are required. Alternative simulator engines, or another copy of a sign-off program,
+are taken from `PATH` or from these environment variables (which come before the bundled copy):
 
 | Tool | Role | Environment variable |
 |---|---|---|
@@ -76,8 +77,14 @@ environment variables:
 | Xyce | Alternative simulator engine (harmonic balance, multi-core) | `LATCHWORKS_XYCE` |
 | VACASK | Alternative Verilog-A-native simulator engine (multi-core, OSDI) | `LATCHWORKS_VACASK` |
 
-`npm run setup` installs the sign-off tech decks for the bundled PDKs; CI installs Magic,
-KLayout, and Netgen in the `correlation` job (see [`.github/workflows/build.yml`](../.github/workflows/build.yml)).
+`npm run setup` installs the sign-off tech decks for the bundled PDKs and the sign-off programs
+from the `signoff-tools-v1` prerelease (pinned in `tools/engines.lock.json`;
+`--skip-signoff-tools` leaves them out). They are built by
+[`.github/workflows/signoff-tools.yml`](../.github/workflows/signoff-tools.yml) (run by hand:
+KLayout with `tools/signoff-tools/pack-klayout.sh`, Magic and Netgen with
+`tools/signoff-tools/build-magic-netgen.sh`), which also runs every PDK's decks with them on
+each OS. The `correlation` job of [`.github/workflows/build.yml`](../.github/workflows/build.yml)
+builds its own Magic, KLayout and Netgen to compare against.
 
 ## Working on the app
 

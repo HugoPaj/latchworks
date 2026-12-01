@@ -20,6 +20,36 @@ included unchanged: **libsndfile** (LGPL-2.1, https://libsndfile.github.io/libsn
 Microsoft). Microsoft Visual C++ runtime DLLs that these need are placed next to them, as
 allowed by the Visual Studio redistribution terms.
 
+## Sign-off programs
+
+The installer contains these programs, run as separate programs on the foundry rule decks.
+Each one's licence text is in `resources/licenses/signoff/`. They are built from the
+unmodified sources below by `.github/workflows/signoff-tools.yml` (the build options and the
+one build-file change are listed there and in `tools/signoff-tools/`); the archives are the
+assets of the `signoff-tools-v1` release of https://github.com/HugoPaj/latchworks.
+
+**KLayout 0.30.14** — GPL-3.0-or-later — Copyright Matthias Köfferlein.
+https://www.klayout.de, source: https://github.com/KLayout/klayout/tree/v0.30.14. Batch build
+(`strmrun`) without Qt or Python; the build file `src/klayout.pri` is changed so the built-in
+DRC and LVS macros are packed without Python. As the GPL requires, the corresponding source is
+the tag above plus that change, also offered on request for three years from each release.
+It runs the decks in **Ruby** (Ruby licence or BSD-2-Clause, https://www.ruby-lang.org),
+shipped with its standard library and the libraries it loads (GMP: LGPL-3.0-or-later;
+libcrypt, zlib, libffi, libyaml, OpenSSL where the platform's Ruby uses them, each under its own
+licence), and **expat** (MIT) and **libpng** (libpng licence).
+
+**Magic 8.3.709** — BSD-style (Regents of the University of California; see `magic-LICENSE`).
+http://opencircuitdesign.com/magic/, source: https://github.com/RTimothyEdwards/magic/tree/8.3.709.
+
+**Netgen 1.5.272** — GPL-1.0-or-later as distributed by its authors (see `netgen-Copying`).
+http://opencircuitdesign.com/netgen/, source: https://github.com/RTimothyEdwards/netgen/tree/1.5.272.
+`netgen.tcl` loads its library from beside itself instead of the build folder.
+
+**Tcl 8.6.16** — Tcl/Tk licence (BSD-style) — https://www.tcl-lang.org. On Windows, Magic,
+Netgen and Tcl are built under **Cygwin** and ship with its runtime `cygwin1.dll` (LGPL-3.0-or-later,
+source: https://cygwin.com/git/newlib-cygwin.git) and Cygwin's Tcl and zlib DLLs (source:
+https://cygwin.com/packages/).
+
 ## Process design kits (transistor models)
 
 **SkyWater SKY130** — Apache-2.0 — Copyright 2020 SkyWater PDK Authors.

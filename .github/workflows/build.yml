@@ -156,6 +156,10 @@ jobs:
         working-directory: relay
         run: npm ci
       - name: Simulator tests (NAND2, inverter drawing, NAND2 block) on every PDK
+        # The foundry decks with the bundled tools run in the installed-app check below (an inverter
+        # through every DRC and LVS deck) and in full in signoff-tools.yml; here they would double the time.
+        env:
+          LATCHWORKS_SIGNOFF_TOOLS: ""
         run: npm run test:engine
 
       # ---- desktop app ----
@@ -169,6 +173,9 @@ jobs:
         working-directory: relay
         run: npm test
       - name: Assemble bundled resources
+        env:
+          # The installers must carry KLayout, Magic and Netgen (installed by setup from the signoff-tools release).
+          LATCHWORKS_REQUIRE_SIGNOFF_TOOLS: "1"
         run: node tools/bundle.ts
       - name: Build installers
         working-directory: app
@@ -188,8 +195,9 @@ jobs:
           $exe = Join-Path $env:LOCALAPPDATA "Latchworks\latchworks.exe"
           Get-ChildItem (Join-Path $env:LOCALAPPDATA "Latchworks") | Format-Table Name, Length
           Get-ChildItem (Join-Path $env:LOCALAPPDATA "Latchworks\resources\ngspice\bin") | Format-Table Name, Length
+          Get-ChildItem -Recurse (Join-Path $env:LOCALAPPDATA "Latchworks\resources\signoff") -Include *.exe, tool.json | Format-Table FullName, Length
           node tools/ci-check.ts $exe results
-          node tools/mcp-smoke.ts (Join-Path $env:LOCALAPPDATA "Latchworks\resources\mcp\latchworks-mcp.exe")
+          node tools/mcp-smoke.ts --signoff (Join-Path $env:LOCALAPPDATA "Latchworks\resources\mcp\latchworks-mcp.exe")
           # The way agent configs start it: through the app, which has no console of its own.
           node tools/mcp-smoke.ts $exe mcp
       - name: Install and check (Linux)
@@ -200,8 +208,9 @@ jobs:
         run: |
           sudo dpkg -i app/src-tauri/target/release/bundle/deb/*.deb || sudo apt-get install -f -y
           ldd /usr/lib/Latchworks/resources/ngspice/bin/ngspice
+          ldd /usr/lib/Latchworks/resources/signoff/klayout/strmrun /usr/lib/Latchworks/resources/signoff/magic/magic/tcl/magicdnull
           xvfb-run -a -s "-screen 0 1440x900x24" node tools/ci-check.ts /usr/bin/latchworks results
-          node tools/mcp-smoke.ts /usr/lib/Latchworks/resources/mcp/latchworks-mcp
+          node tools/mcp-smoke.ts --signoff /usr/lib/Latchworks/resources/mcp/latchworks-mcp
           # The way agent configs start it: through the app, from the package and from the AppImage
           # (whose resources only exist while it runs, so the AppImage file itself is the launcher).
           node tools/mcp-smoke.ts /usr/bin/latchworks mcp
@@ -213,11 +222,16 @@ jobs:
         run: |
           app=app/src-tauri/target/release/bundle/macos/Latchworks.app
           otool -L "$app/Contents/Resources/resources/ngspice/bin/ngspice"
+          otool -L "$app/Contents/Resources/resources/signoff/klayout/strmrun" "$app/Contents/Resources/resources/signoff/magic/magic/tcl/magicdnull"
           codesign -dv "$app" 2>&1 | head -5 || true
           node tools/ci-check.ts "$app/Contents/MacOS/latchworks" results
           codesign -v "$app/Contents/Resources/resources/mcp/latchworks-mcp"
+          # Every bundled sign-off program and library carries a valid signature.
+          find "$app/Contents/Resources/resources/signoff" -type f -print0 | while IFS= read -r -d '' f; do
+            if file -b "$f" | grep -q Mach-O; then codesign -v --strict "$f"; fi
+          done
           codesign -v --deep --strict "$app"
-          node tools/mcp-smoke.ts "$app/Contents/Resources/resources/mcp/latchworks-mcp"
+          node tools/mcp-smoke.ts --signoff "$app/Contents/Resources/resources/mcp/latchworks-mcp"
           # The way agent configs start it: through the app's own program.
           node tools/mcp-smoke.ts "$app/Contents/MacOS/latchworks" mcp
 

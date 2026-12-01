@@ -115,7 +115,8 @@ It follows the pattern of current CAD tools:
   with what to do. Sources, probes and loads on the cell's pins are the testbench, and any
   other part can be marked **Off chip** in its properties.
 - **Foundry sign-off from the ribbon:** Verify → Sign-off runs the PDK's own decks in
-  Magic, KLayout and Netgen (KLayout LVS on GF180MCU and IHP SG13G2) when they are installed, and lists
+  Magic, KLayout and Netgen (KLayout LVS on GF180MCU and IHP SG13G2), which come with the app on
+  Linux, macOS and Windows (nothing to install), and lists
   their violations beside the built-in ones, each with its place and a fix. The generated
   transistor cells are clean in those decks on SKY130, GF180MCU and IHP SG13G2, and so are
   the junction diodes, poly resistors, MIM capacitors and bipolars each package marks
@@ -214,7 +215,11 @@ foundry's cells for those): SKY130 `res_high_po`, `res_xhigh_po`, `res_generic_n
 [docs/pdk-package-format.md](docs/pdk-package-format.md#not-in-the-format-yet). The GF180MCU
 KLayout LVS deck does not compare a diode's area, and IHP's Netgen setup does not compare a
 `cap_cmim`'s size (its KLayout LVS does), so a resized device there is not caught by that
-deck; the built-in LVS does catch both (`test/foundry-cells.test.ts`). Magic, KLayout and Netgen are not bundled; the app runs the copies you have installed.
+deck; the built-in LVS does catch both (`test/foundry-cells.test.ts`). The installers include KLayout 0.30.14 (batch only, with its own Ruby), Magic 8.3.709 and
+Netgen 1.5.272 (headless, on their own Tcl 8.6; on Windows built under Cygwin and shipped with its
+runtime), built by `.github/workflows/signoff-tools.yml`; `LATCHWORKS_MAGIC`,
+`LATCHWORKS_KLAYOUT` and `LATCHWORKS_NETGEN` still choose another copy, and a build without them
+runs the ones on your PATH.
 The pad ring and seal ring are IHP SG13G2 only (SKY130 and GF180MCU declare no pad library or
 seal ring; their shuttles' harnesses provide both). On IHP, the inverter with its ring is clean
 in KLayout DRC and passes LVS with Magic and Netgen, which compares IHP's pad, corner and filler

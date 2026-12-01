@@ -88,10 +88,27 @@ decks are installed by `npm run setup` into `<pdk data>/tech` and bundled into
 `resources/pdk-data/<id>/tech` (foundry cell files over 1 MB, such as the IHP pad library,
 as Brotli `<file>.br`, unpacked by `readTechFile` in `core/pdk-node.ts` and by
 `read_pdk_cell_file` in `app/src-tauri/src/sim.rs`, and checked against the package's pinned
-`subset[].sha256`; `test/packed-cells.test.ts`); the programs are the user's own (`magic`, `klayout`,
-`netgen` on PATH, or `LATCHWORKS_MAGIC` / `LATCHWORKS_KLAYOUT` / `LATCHWORKS_NETGEN`).
+`subset[].sha256`; `test/packed-cells.test.ts`). The programs ship with the app on every OS
+(`resources/signoff/<tool>/`, each with a `tool.json`: program, leading arguments, variables,
+`argStyle: "strmrun"` to turn KLayout's `-b -r -rd` into strmrun's `-v ... <script>`, and
+`paths: "cygwin"` to hand Cygwin paths to the Windows Magic and Netgen); `core/signoff-tools.ts`
+reads them (`bundledTool`, `launchCommand`) for `runSignoffJob`, and `bundled_tool` /
+`launch_command` in `signoff.rs` for the desktop app. A tool is found as `LATCHWORKS_MAGIC` /
+`LATCHWORKS_KLAYOUT` / `LATCHWORKS_NETGEN`, else the bundled copy (`LATCHWORKS_SIGNOFF_TOOLS`
+moves or, empty, hides the folder; in a checkout the setup cache's
+`engines/signoff-tools-v1-<platform>`), else PATH. `.github/workflows/signoff-tools.yml` (run
+by hand) builds them: KLayout 0.30.14 batch-only with its Ruby (`tools/signoff-tools/pack-klayout.sh`),
+Magic 8.3.709 and Netgen 1.5.272 headless on one Tcl 8.6 (`tools/signoff-tools/build-magic-netgen.sh`;
+Windows under Cygwin), made relocatable (`macos-relocate.sh` on macOS), and runs every PDK's
+decks with them per OS; its archives are the `signoff-tools-v1` prerelease, pinned in
+`tools/engines.lock.json` and installed by `npm run setup`. A new build goes into a new release
+(`-v2`), never over the old one. `tools/bundle.ts` copies them (signing every Mach-O with
+`APPLE_SIGNING_IDENTITY`, ad hoc by default) and writes an inverter job per DRC/LVS deck into
+`resources/selftest/signoff`, which `latchworks --selftest-signoff` runs and `tools/ci-check.ts`
+reads back clean in each installed app.
 
-`npm test` checks the parsers against captured tool outputs (`test/fixtures/signoff`).
+`npm test` checks the parsers against captured tool outputs (`test/fixtures/signoff`) and the
+bundled-tool start-up (`test/signoff-tools.test.ts`).
 `test/signoff-engine.test.ts` (in `npm run test:engine`) and `app/test/signoff.e2e.ts` run
 the real decks and skip a check whose program is missing; `LATCHWORKS_SIGNOFF_REQUIRED=1`
 and `SIGNOFF_REQUIRED=1` make that a failure. Mark a device `signoff: true` in a package

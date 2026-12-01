@@ -461,9 +461,11 @@ All lengths are in nanometres and areas in nm².
 
 Paths under `signoff` are relative to the package's installed `tech` folder, which a
 `sources` entry with `"dest": "tech"` (or `tech/...`) fills. `{tech}` stands for that
-folder. The programs themselves are not bundled: Latchworks runs `magic`, `klayout` and
-`netgen` from the PATH (or from `LATCHWORKS_MAGIC`, `LATCHWORKS_KLAYOUT`,
-`LATCHWORKS_NETGEN`) and says what to install when one is missing.
+folder. The programs ship with Latchworks (`resources/signoff`, see `core/signoff-tools.ts`):
+it runs `LATCHWORKS_MAGIC`, `LATCHWORKS_KLAYOUT` or `LATCHWORKS_NETGEN` when set, else the
+bundled copy, else `magic`, `klayout` and `netgen` from the PATH, and says what to do when
+none is found. The bundled KLayout is a batch build (`strmrun`): a deck must run without
+KLayout's GUI or Python (every deck of the three packages does).
 
 A check is offered when its deck is declared: Magic DRC, KLayout DRC, LVS with Magic
 extraction compared by Netgen, and LVS with a KLayout deck (GF180MCU's `gf180mcu.lvs`,

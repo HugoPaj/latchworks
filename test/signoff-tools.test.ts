@@ -1,0 +1,88 @@
+// The sign-off programs bundled with the app (core/signoff-tools.ts): each tool's tool.json is
+// read, KLayout's batch arguments become strmrun's, Windows paths become Cygwin paths for a
+// Cygwin program, and a tool is found as LATCHWORKS_<TOOL>, then the bundled copy, then PATH.
+// The real programs run the decks in test/signoff-engine.test.ts.
+
+import assert from "node:assert/strict";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { detectTool, runSignoffJob, toolLaunch } from "../core/physical-tools.ts";
+import { bundledTool, cygwinPath, launchCommand, signoffToolsDir, strmrunArgs } from "../core/signoff-tools.ts";
+import type { SignoffJob } from "../core/signoff.ts";
+
+function withEnv(vars: Record<string, string | undefined>, fn: () => void) {
+  const saved = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
+  for (const [k, v] of Object.entries(vars)) v === undefined ? delete process.env[k] : (process.env[k] = v);
+  try {
+    fn();
+  } finally {
+    for (const [k, v] of Object.entries(saved)) v === undefined ? delete process.env[k] : (process.env[k] = v);
+  }
+}
+
+test("KLayout's batch arguments become strmrun's; Windows paths become Cygwin paths", () => {
+  assert.deepEqual(strmrunArgs(["-b", "-r", "/t/deck.drc", "-rd", "input=x.gds", "-rd", "report=r.lyrdb"]), ["-v", "input=x.gds", "-v", "report=r.lyrdb", "/t/deck.drc"]);
+  assert.deepEqual(strmrunArgs(["-b", "-r", "C:/t/sg13g2.lvs", "-rd=run_mode=deep"]), ["-v", "run_mode=deep", "C:/t/sg13g2.lvs"]);
+  assert.equal(cygwinPath("C:\\Users\\a b\\tech/sky130A.magicrc"), "/cygdrive/c/Users/a b/tech/sky130A.magicrc");
+  assert.equal(cygwinPath("d:/x"), "/cygdrive/d/x");
+  assert.equal(cygwinPath("layout.spice inv"), "layout.spice inv");
+  assert.equal(cygwinPath("-batch"), "-batch");
+});
+
+test("a bundled tool starts as its tool.json says, after LATCHWORKS_<TOOL> and before PATH", () => {
+  const root = mkdtempSync(join(tmpdir(), "latchworks-bundled-"));
+  try {
+    const dir = join(root, "netgen");
+    mkdirSync(join(dir, "bin"), { recursive: true });
+    writeFileSync(join(dir, "bin", "tclsh"), "");
+    writeFileSync(join(dir, "tool.json"), JSON.stringify({ tool: "netgen", version: "1.5.272", program: "bin/tclsh", args: ["{dir}/netgen.tcl"], env: { TCL_LIBRARY: "{dir}/lib", PATH: "{dir}/bin" }, paths: "cygwin" }));
+    // A folder without the program is not a bundled tool.
+    mkdirSync(join(root, "magic"));
+    writeFileSync(join(root, "magic", "tool.json"), JSON.stringify({ tool: "magic", version: "8.3.709", program: "nope" }));
+    withEnv({ LATCHWORKS_SIGNOFF_TOOLS: root, LATCHWORKS_NETGEN: undefined, LATCHWORKS_MAGIC: undefined }, () => {
+      assert.equal(signoffToolsDir(), root);
+      const l = bundledTool("netgen")!;
+      assert.equal(l.source, "bundled");
+      assert.equal(l.version, "1.5.272");
+      assert.equal(bundledTool("magic"), null);
+      assert.equal(toolLaunch("netgen", "")?.source, "bundled");
+      assert.deepEqual(detectTool("netgen", { path: "" }), { name: "netgen", available: true, version: "1.5.272", path: l.program, role: "LVS", source: "bundled" });
+      const cmd = launchCommand(l, ["-batch", "lvs", "C:\\t\\setup.tcl"], { PDK_ROOT: "C:/pdk/tech" }, { PATH: "/usr/bin" });
+      assert.deepEqual(cmd.args.slice(1), ["-batch", "lvs", "/cygdrive/c/t/setup.tcl"]);
+      assert.match(cmd.args[0], /netgen\/netgen\.tcl$/);
+      assert.equal(cmd.env.PDK_ROOT, "/cygdrive/c/pdk/tech");
+      assert.match(cmd.env.TCL_LIBRARY!, /netgen\/lib$/);
+      assert.ok(cmd.env.PATH!.endsWith("/usr/bin") && cmd.env.PATH!.includes("netgen"));
+      // LATCHWORKS_<TOOL> still comes first.
+      const own = join(root, "own-netgen");
+      writeFileSync(own, "");
+      withEnv({ LATCHWORKS_NETGEN: own }, () => assert.deepEqual([toolLaunch("netgen")?.source, toolLaunch("netgen")?.program], ["env", own]));
+    });
+    withEnv({ LATCHWORKS_SIGNOFF_TOOLS: "" }, () => assert.equal(signoffToolsDir(), null));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a job runs through the bundled tool with its arguments and variables", { skip: process.platform === "win32" ? "the stand-in tool is a shell script" : false }, () => {
+  const root = mkdtempSync(join(tmpdir(), "latchworks-bundled-run-"));
+  try {
+    const dir = join(root, "klayout");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "strmrun"), '#!/bin/sh\necho "args: $*" > out.txt\necho "ruby: $RUBYLIB" >> out.txt\n');
+    chmodSync(join(dir, "strmrun"), 0o755);
+    writeFileSync(join(dir, "tool.json"), JSON.stringify({ tool: "klayout", version: "0.30.14", program: "strmrun", argStyle: "strmrun", env: { RUBYLIB: "{dir}/lib/ruby" } }));
+    const tech = join(root, "tech");
+    mkdirSync(tech);
+    const job: SignoffJob = { check: "drc-klayout", pdkId: "p", title: "DRC with KLayout", files: [], steps: [{ tool: "klayout", args: ["-b", "-r", "{tech}/deck.drc", "-rd", "input=a.gds"] }], outputs: ["out.txt"] } as unknown as SignoffJob;
+    withEnv({ LATCHWORKS_SIGNOFF_TOOLS: root, LATCHWORKS_KLAYOUT: undefined }, () => {
+      const run = runSignoffJob(job, { techDir: tech, path: "" });
+      assert.equal(run.steps[0].code, 0, run.steps[0].stderr);
+      assert.equal(run.outputs["out.txt"], `args: -v input=a.gds ${tech}/deck.drc\nruby: ${dir}/lib/ruby\n`);
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -47,6 +47,8 @@ export interface PhysicalToolInfo {
   version: string | null;
   path: string | null;
   role: string;
+  /** Where it was found: the copy bundled with the app, LATCHWORKS_<TOOL>, or PATH. */
+  source?: "bundled" | "env" | "path" | null;
 }
 
 export interface RunPhysicalToolRequest {
