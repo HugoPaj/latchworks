@@ -8,7 +8,8 @@
 # Linux and macOS build Tcl from source. Windows builds under Cygwin (Magic's supported Windows
 # target) and ships the Cygwin runtime DLLs with it. The pack is laid out as
 #
-#   tcl/                  the Tcl runtime (bin/, lib/, lib/tcl8.6/)
+#   tcl/                  the Tcl runtime (bin/, lib/, lib/tcl8.6/); on Windows also
+#                         magicdnull.exe and the Cygwin DLLs in bin/
 #   magic/                CAD_ROOT for Magic: magic/tcl/ (magicdnull, tclmagic), magic/sys/
 #   netgen/               netgen/tcl/ (tclnetgen, netgen.tcl)
 #   <tool>/tool.json      how the app starts each tool (core/signoff-tools.ts reads it)
@@ -155,7 +156,9 @@ case "$os" in
     sort -u "$work/dlls.txt" | while read -r dll; do cp -v "$(cygpath -u "$dll")" "$pack/tcl/bin/"; done
     [ -f "$pack/tcl/bin/cygwin1.dll" ] || { echo "cygwin1.dll was not collected"; exit 1; }
     set +x
-    # The tools find the runtime DLLs on PATH: the app puts tcl/bin first.
+    # Windows finds a program's DLLs beside it first, so both programs live in tcl/bin with the
+    # runtime (magicdnull finds Magic's files through CAD_ROOT). PATH is set as well.
+    mv "$pack/magic/magic/tcl/magicdnull.exe" "$pack/tcl/bin/"
     ls "$pack/tcl/bin"
     cp /usr/share/doc/Cygwin/CYGWIN_LICENSE "$pack/licenses/cygwin-CYGWIN_LICENSE" 2>/dev/null || true
     ;;
@@ -166,12 +169,14 @@ esac
 # (/cygdrive/c/...) to the program and in these variables.
 paths=native
 pathvar=
+magicprog=magic/tcl/magicdnull
+[ "$os" = cygwin ] && magicprog=../tcl/bin/magicdnull.exe
 if [ "$os" = cygwin ]; then paths=cygwin; pathvar=', "PATH": "{dir}/../tcl/bin"'; fi
 cat > "$pack/magic/tool.json" <<EOF
 {
   "tool": "magic",
   "version": "$MAGIC_VERSION",
-  "program": "magic/tcl/magicdnull$exe",
+  "program": "$magicprog",
   "args": ["-nowrapper"],
   "env": { "CAD_ROOT": "{dir}", "TCL_LIBRARY": "{dir}/../tcl/lib/tcl$tclmajor"$pathvar },
   "paths": "$paths"

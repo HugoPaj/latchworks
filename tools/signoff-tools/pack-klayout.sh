@@ -51,6 +51,9 @@ case "$rubyarch" in
   "$rubylib"/*) arch="lib/ruby/${rubyarch#"$rubylib"/}" ;;
   *) cp -R "$rubyarch" "$out/lib/ruby-arch"; arch="lib/ruby-arch" ;;
 esac
+# Debug symbols are not shipped; copied files may be read-only (relocation writes them).
+find "$out" -name '*.dSYM' -prune -exec rm -rf {} +
+chmod -R u+w "$out"
 # Ruby loads RubyGems at start-up (gem_prelude), so it stays.
 rm -rf "$out/lib/ruby/rdoc" "$out/lib/ruby/bundler" "$out/lib/ruby/ri"
 

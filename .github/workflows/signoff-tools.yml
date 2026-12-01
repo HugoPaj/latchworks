@@ -198,36 +198,53 @@ jobs:
           export PATH="/usr/local/bin:/usr/bin:$PATH"
           bash tools/signoff-tools/build-magic-netgen.sh "$RUNNER_TEMP/mn-work" pack
       - name: Run Magic and Netgen from the pack, in another folder
+        if: runner.os != 'Windows'
         run: |
           export PATH="/usr/local/bin:/usr/bin:$PATH"
           root=$(cd pack && pwd)
           t=$(mktemp -d)
           cd "$t"
-          exe=; [ "$RUNNER_OS" = Windows ] && exe=.exe
           # macOS has no `timeout`: perl's alarm does the same.
           command -v timeout >/dev/null || timeout() { local s=$1; shift; perl -e 'alarm shift; exec @ARGV' "$s" "$@"; }
           printf 'box 0 0 10 10\nputs "MAGIC-SMOKE-OK"\nquit -noprompt\n' > m.tcl
-          set -x
-          ls -l "$root/tcl/bin" "$root/magic/magic/tcl"
-          code=0
-          CAD_ROOT="$root/magic" TCL_LIBRARY="$root/tcl/lib/tcl8.6" PATH="$root/tcl/bin:$PATH" \
-            timeout 120 "$root/magic/magic/tcl/magicdnull$exe" -nowrapper -dnull -noconsole m.tcl > m.log 2>&1 || code=$?
-          cat m.log
-          if [ "$code" != 0 ] && [ "$RUNNER_OS" = Windows ]; then
-            # Cygwin says nothing when a DLL fails to load: its trace does.
-            CAD_ROOT="$root/magic" TCL_LIBRARY="$root/tcl/lib/tcl8.6" PATH="$root/tcl/bin:$PATH" \
-              strace -o s.log "$root/magic/magic/tcl/magicdnull$exe" -nowrapper -dnull -noconsole m.tcl || true
-            grep -iE "error|not found|cannot|STATUS_" s.log | head -40 || true
-            tail -30 s.log
-          fi
-          [ "$code" = 0 ] || { echo "magicdnull exited with $code"; exit 1; }
+          CAD_ROOT="$root/magic" TCL_LIBRARY="$root/tcl/lib/tcl8.6" \
+            timeout 120 "$root/magic/magic/tcl/magicdnull" -nowrapper -dnull -noconsole m.tcl | tee m.log
           grep -q "MAGIC-SMOKE-OK" m.log
           printf '* a\n.subckt top a b\nR1 a b 1k\n.ends\n' > a.spice
           printf '* b\n.subckt top a b\nR1 b a 1k\n.ends\n' > b.spice
           : > setup.tcl
-          TCL_LIBRARY="$root/tcl/lib/tcl8.6" PATH="$root/tcl/bin:$PATH" \
-            timeout 120 "$root/tcl/bin/tclsh8.6$exe" "$root/netgen/netgen/tcl/netgen.tcl" -batch lvs "a.spice top" "b.spice top" setup.tcl report.txt | tee n.log
+          TCL_LIBRARY="$root/tcl/lib/tcl8.6" \
+            timeout 120 "$root/tcl/bin/tclsh8.6" "$root/netgen/netgen/tcl/netgen.tcl" -batch lvs "a.spice top" "b.spice top" setup.tcl report.txt | tee n.log
           grep -i "match uniquely" report.txt
+      # Started the way the app starts them on Windows: from a Windows process, with Cygwin paths
+      # in the arguments and variables, the pack's tcl/bin first on PATH and no Cygwin installed.
+      - name: Run Magic and Netgen from the pack, in another folder (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $root = (Resolve-Path pack).Path
+          $cyg = { param($p) '/cygdrive/' + $p.Substring(0,1).ToLower() + ($p.Substring(2) -replace '\\','/') }
+          $t = Join-Path $env:RUNNER_TEMP ("smoke-" + [guid]::NewGuid())
+          New-Item -ItemType Directory $t | Out-Null
+          Set-Location $t
+          $env:PATH = "$root\tcl\bin;C:\Windows\System32;C:\Windows"
+          $env:TCL_LIBRARY = & $cyg "$root\tcl\lib\tcl8.6"
+          $env:CAD_ROOT = & $cyg "$root\magic"
+          Set-Content -NoNewline m.tcl "box 0 0 10 10`nputs MAGIC-SMOKE-OK`nquit -noprompt`n"
+          $p = Start-Process -FilePath "$root\tcl\bin\magicdnull.exe" -ArgumentList '-nowrapper','-dnull','-noconsole','m.tcl' -NoNewWindow -PassThru -RedirectStandardOutput m.log -RedirectStandardError m.err
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "Magic did not finish in 120 s" }
+          Get-Content m.log, m.err
+          "magicdnull exit code: $($p.ExitCode) (0x{0:X8})" -f $p.ExitCode
+          if (-not (Select-String -Quiet MAGIC-SMOKE-OK m.log)) { throw "Magic did not run the script" }
+          Set-Content -NoNewline a.spice "* a`n.subckt top a b`nR1 a b 1k`n.ends`n"
+          Set-Content -NoNewline b.spice "* b`n.subckt top a b`nR1 b a 1k`n.ends`n"
+          Set-Content -NoNewline setup.tcl ""
+          $netgen = & $cyg "$root\netgen\netgen\tcl\netgen.tcl"
+          $p = Start-Process -FilePath "$root\tcl\bin\tclsh8.6.exe" -ArgumentList $netgen,'-batch','lvs','"a.spice top"','"b.spice top"','setup.tcl','report.txt' -NoNewWindow -PassThru -RedirectStandardOutput n.log -RedirectStandardError n.err
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "Netgen did not finish in 120 s" }
+          Get-Content n.log, n.err
+          "netgen exit code: $($p.ExitCode)"
+          if (-not (Select-String -Quiet 'match uniquely' report.txt)) { throw "Netgen did not compare the netlists" }
       - name: Archive
         run: |
           export PATH="/usr/local/bin:/usr/bin:$PATH"
