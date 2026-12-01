@@ -4,5 +4,11 @@
   "https://github.com/OpenVAF/OpenVAF-Reloaded/releases/download/v24.0.2mob/openvaf-r-v24.0.2mob-linux-x86_64.tar.gz": "b12b7b1726d103e18c2588c3a1f91f8475cf03df8a3bde14d919797d221e3110",
   "https://github.com/OpenVAF/OpenVAF-Reloaded/releases/download/v24.0.2mob/openvaf-r-v24.0.2mob-macos-aarch64.tar.gz": "022d5659257239af98f5e8ee59e2fe4403e1b2e694a06461152d5251c0ad0196",
   "https://github.com/OpenVAF/OpenVAF-Reloaded/releases/download/v24.0.2mob/openvaf-r-v24.0.2mob-macos-x86_64.tar.gz": "25df00f3fbf7478b77eebe11ae2e4bc5c929001a3428e221ef87a6b705e94c0a",
-  "https://github.com/OpenVAF/OpenVAF-Reloaded/releases/download/v24.0.2mob/openvaf-r-v24.0.2mob-windows-x86_64-ucrt.zip": "8c7fffc3d16c2db9329de4491730da3f6afd05ac7a3adaa7a61f2a0ef187f351"
+  "https://github.com/OpenVAF/OpenVAF-Reloaded/releases/download/v24.0.2mob/openvaf-r-v24.0.2mob-windows-x86_64-ucrt.zip": "8c7fffc3d16c2db9329de4491730da3f6afd05ac7a3adaa7a61f2a0ef187f351",
+  "https://github.com/HugoPaj/latchworks/releases/download/signoff-tools-v1/klayout-darwin-arm64.tar.zst": "a0a11b65f2b3efae879dc046e29e07fed75e10f011ce03bcff416e23d8d0745b",
+  "https://github.com/HugoPaj/latchworks/releases/download/signoff-tools-v1/klayout-linux-x64.tar.zst": "2217de9f930c6ff341ceaae0ceda684c7819ab9d57be55572b612d8e6446a008",
+  "https://github.com/HugoPaj/latchworks/releases/download/signoff-tools-v1/klayout-win32-x64.tar.zst": "0cc2ab5850729f0a72a4846243314569b092d6eb80db76f26afdad8dd026a7a7",
+  "https://github.com/HugoPaj/latchworks/releases/download/signoff-tools-v1/magic-netgen-darwin-arm64.tar.zst": "16583788dc7d458f76d90342daa41632405e5956123e18253e67347455a32413",
+  "https://github.com/HugoPaj/latchworks/releases/download/signoff-tools-v1/magic-netgen-linux-x64.tar.zst": "4a4993bc3d3d3d711a76b38a64be3e7d4aaa32ba32e28b7b813f69500082215c",
+  "https://github.com/HugoPaj/latchworks/releases/download/signoff-tools-v1/magic-netgen-win32-x64.tar.zst": "6797e0611792db2fa8200e24d060016f0b48ffe262d39e4975dffcd7c0133075"
 }
