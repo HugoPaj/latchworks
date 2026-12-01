@@ -203,10 +203,22 @@ jobs:
           cd "$t"
           exe=; [ "$RUNNER_OS" = Windows ] && exe=.exe
           # macOS has no `timeout`: perl's alarm does the same.
-          timeout() { local s=$1; shift; perl -e 'alarm shift; exec @ARGV' "$s" "$@"; }
+          command -v timeout >/dev/null || timeout() { local s=$1; shift; perl -e 'alarm shift; exec @ARGV' "$s" "$@"; }
           printf 'box 0 0 10 10\nputs "MAGIC-SMOKE-OK"\nquit -noprompt\n' > m.tcl
+          set -x
+          ls -l "$root/tcl/bin" "$root/magic/magic/tcl"
+          code=0
           CAD_ROOT="$root/magic" TCL_LIBRARY="$root/tcl/lib/tcl8.6" PATH="$root/tcl/bin:$PATH" \
-            timeout 120 "$root/magic/magic/tcl/magicdnull$exe" -nowrapper -dnull -noconsole m.tcl | tee m.log
+            timeout 120 "$root/magic/magic/tcl/magicdnull$exe" -nowrapper -dnull -noconsole m.tcl > m.log 2>&1 || code=$?
+          cat m.log
+          if [ "$code" != 0 ] && [ "$RUNNER_OS" = Windows ]; then
+            # Cygwin says nothing when a DLL fails to load: its trace does.
+            CAD_ROOT="$root/magic" TCL_LIBRARY="$root/tcl/lib/tcl8.6" PATH="$root/tcl/bin:$PATH" \
+              strace -o s.log "$root/magic/magic/tcl/magicdnull$exe" -nowrapper -dnull -noconsole m.tcl || true
+            grep -iE "error|not found|cannot|STATUS_" s.log | head -40 || true
+            tail -30 s.log
+          fi
+          [ "$code" = 0 ] || { echo "magicdnull exited with $code"; exit 1; }
           grep -q "MAGIC-SMOKE-OK" m.log
           printf '* a\n.subckt top a b\nR1 a b 1k\n.ends\n' > a.spice
           printf '* b\n.subckt top a b\nR1 b a 1k\n.ends\n' > b.spice
