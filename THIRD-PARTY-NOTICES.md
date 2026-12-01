@@ -25,18 +25,20 @@ allowed by the Visual Studio redistribution terms.
 The installer contains these programs, run as separate programs on the foundry rule decks.
 Each one's licence text is in `resources/licenses/signoff/`. They are built from the
 unmodified sources below by `.github/workflows/signoff-tools.yml` (the build options and the
-one build-file change are listed there and in `tools/signoff-tools/`); the archives are the
+two source changes are listed there and in `tools/signoff-tools/`); the archives are the
 assets of the `signoff-tools-v1` release of https://github.com/HugoPaj/latchworks.
 
 **KLayout 0.30.14** — GPL-3.0-or-later — Copyright Matthias Köfferlein.
 https://www.klayout.de, source: https://github.com/KLayout/klayout/tree/v0.30.14. Batch build
 (`strmrun`) without Qt or Python; the build file `src/klayout.pri` is changed so the built-in
-DRC and LVS macros are packed without Python. As the GPL requires, the corresponding source is
-the tag above plus that change, also offered on request for three years from each release.
+DRC and LVS macros are packed without Python, and `src/buddies/src/bd/strmrun.cc` so it loads
+a Ruby file (`klayout_batch_prelude.rb`, in the bundle) before each script. As the GPL requires,
+the corresponding source is the tag above plus those two changes (both in
+`.github/workflows/signoff-tools.yml`), also offered on request for three years from each release.
 It runs the decks in **Ruby** (Ruby licence or BSD-2-Clause, https://www.ruby-lang.org),
 shipped with its standard library and the libraries it loads (GMP: LGPL-3.0-or-later;
 libcrypt, zlib, libffi, libyaml, OpenSSL where the platform's Ruby uses them, each under its own
-licence), and **expat** (MIT) and **libpng** (libpng licence).
+licence), and **expat** (MIT) and, on Linux and Windows, **libpng** (libpng licence).
 
 **Magic 8.3.709** — BSD-style (Regents of the University of California; see `magic-LICENSE`).
 http://opencircuitdesign.com/magic/, source: https://github.com/RTimothyEdwards/magic/tree/8.3.709.

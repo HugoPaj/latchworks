@@ -100,7 +100,15 @@ moves or, empty, hides the folder; in a checkout the setup cache's
 by hand) builds them: KLayout 0.30.14 batch-only with its Ruby (`tools/signoff-tools/pack-klayout.sh`),
 Magic 8.3.709 and Netgen 1.5.272 headless on one Tcl 8.6 (`tools/signoff-tools/build-magic-netgen.sh`;
 Windows under Cygwin), made relocatable (`macos-relocate.sh` on macOS), and runs every PDK's
-decks with them per OS; its archives are the `signoff-tools-v1` prerelease, pinned in
+decks with them per OS. The bundled KLayout is `strmrun`, patched to load
+`klayout_batch_prelude.rb` (written by `pack-klayout.sh`) before each script: a stand-in for
+`RBA::Application` (version, `process_events`; anything else raises, naming the method) and, on
+Windows, glob patterns with forward slashes. Its `compare` job runs `tools/compare-klayout.ts`,
+which runs every PDK's KLayout decks on the same layouts (clean ones and ones the decks must
+flag) with the bundled copy and with KLayout's own `klayout -b` of the same version, and fails
+on any difference in status, cleanliness or findings per rule. Magic is built with
+`-fno-strict-aliasing` (without it the Windows build extracts devices without their first
+tile). Its archives are the `signoff-tools-v1` prerelease, pinned in
 `tools/engines.lock.json` and installed by `npm run setup`. A new build goes into a new release
 (`-v2`), never over the old one. `tools/bundle.ts` copies them (signing every Mach-O with
 `APPLE_SIGNING_IDENTITY`, ad hoc by default) and writes an inverter job per DRC/LVS deck into

@@ -83,7 +83,8 @@ from the `signoff-tools-v1` prerelease (pinned in `tools/engines.lock.json`;
 [`.github/workflows/signoff-tools.yml`](../.github/workflows/signoff-tools.yml) (run by hand:
 KLayout with `tools/signoff-tools/pack-klayout.sh`, Magic and Netgen with
 `tools/signoff-tools/build-magic-netgen.sh`), which also runs every PDK's decks with them on
-each OS. The `correlation` job of [`.github/workflows/build.yml`](../.github/workflows/build.yml)
+each OS and compares every KLayout deck's results with a full KLayout of the same version
+(`node tools/compare-klayout.ts --reference <klayout>`). The `correlation` job of [`.github/workflows/build.yml`](../.github/workflows/build.yml)
 builds its own Magic, KLayout and Netgen to compare against.
 
 ## Working on the app
