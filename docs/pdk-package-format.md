@@ -68,7 +68,9 @@ SKY130 is the worked example. The complete file is [`pdks/sky130/pdk.json`](../p
 }
 ```
 
-`summary`, `goodFor` and `tapeout` are what the PDK picker shows. Two optional fields:
+`summary`, `goodFor` and `tapeout` are what the PDK picker shows. `logo` (optional) is the
+foundry's logo as an SVG document in a string, at most 16 KB; the picker shows it beside the
+process and draws it as an image, so scripts in it never run. Two more optional fields:
 `intents` (any of `"learning"`, `"tapeout"`, `"analog"`) marks the package as a good
 match for the picker's "what do you want to do" buttons, and `acknowledgements` is a
 list of credits that a model licence asks for (IHP uses it for the PSP model). A teaching-only PDK

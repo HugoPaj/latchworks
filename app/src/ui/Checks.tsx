@@ -42,9 +42,9 @@ export function Checks() {
               if (issue.at) actions.zoomTo(issue.at);
             }}
           >
-            <span className="badge">{issue.severity === "error" ? "Must fix" : "Check"}</span>
             <span className="check-text">
-              <b>{issue.title}</b>
+              {/* The kind sits at the top right, so the text keeps the full width. */}
+              <span className="check-head"><b>{issue.title}</b><span className="badge">{issue.severity === "error" ? "Must fix" : "Check"}</span></span>
               <span>{issue.fix}</span>
             </span>
           </button>

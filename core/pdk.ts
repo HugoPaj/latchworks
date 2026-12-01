@@ -537,6 +537,8 @@ export interface Pdk {
     node: string;
     licence: string;
     upstream: string;
+    /** The foundry's logo as an SVG document (text), shown beside the process in the picker. */
+    logo?: string;
     /** Credits the licences of the bundled models ask for; shown in the About dialog. */
     acknowledgements?: string[];
     summary: string;

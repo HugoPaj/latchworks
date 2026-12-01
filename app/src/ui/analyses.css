@@ -126,5 +126,4 @@ label.sim-sec-head:hover, button.sim-sec-head:hover { background: var(--hover); 
 }
 
 .wave-empty > .primary { margin-top: 12px; display: inline-flex; align-items: center; gap: 6px; }
-.wave-empty > p + p { margin-top: 3px; }
 

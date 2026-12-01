@@ -115,19 +115,20 @@ export function DigitalWorkspace(_props: { onBack?: () => void }) {
   return (
     <div className="silicon" data-digital="workspace">
       <div className="si-toolbar">
-        <b className="si-title">Digital RTL → GDS · {pdk.manifest.name}</b>
+        <b className="si-title">RTL to GDS</b>
         <label className="si-field">
-          Shuttle
+          <span>Shuttle</span>
           <Select value={templateId} onChange={(e) => pickTemplate(e.target.value)} data-digital="template"
             title={`${template.notes}\n${template.dieWidth} × ${template.dieHeight} µm · power ${template.powerNets.join(" / ")}${template.requiredPins.length ? `\nPins: ${template.requiredPins.join(", ")}` : ""}${offered[templateId] ? `\n★ Offered for ${pdk.manifest.name}` : ""}`}>
             {SHUTTLE_TEMPLATES.map((t) => <option key={t.id} value={t.id}>{t.name}{offered[t.id] ? " ★" : ""}</option>)}
           </Select>
         </label>
         <label className="si-field">
-          Clock
-          <input type="number" min={1} max={2000} value={clockMHz} onChange={(e) => setClockMHz(Math.max(1, Number(e.target.value) || 1))} /> MHz
+          <span>Clock</span>
+          <span className="si-unit"><input type="number" min={1} max={2000} value={clockMHz} onChange={(e) => setClockMHz(Math.max(1, Number(e.target.value) || 1))} /><i>MHz</i></span>
         </label>
-        <span className="si-status">Die {template.dieWidth} × {template.dieHeight} µm</span>
+        <span className="spacer" />
+        <span className="si-status" title="The shuttle's die size">{template.dieWidth} × {template.dieHeight} µm · {pdk.manifest.name}</span>
       </div>
       <div className="si-body">
         <aside className="si-left wide">

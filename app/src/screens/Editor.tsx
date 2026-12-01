@@ -194,7 +194,7 @@ export function Editor() {
                   {issues.length === 0 && <span className="count ok"><Icon name="check" size={11} /></span>}
                 </button>
                 <button role="tab" aria-selected={bottomTab === "op" && bottomOpen} className={`btab${bottomTab === "op" && bottomOpen ? " on" : ""}`} title="Operating point" onClick={() => useApp.setState({ bottomTab: "op", bottomOpen: true })}>
-                  <Icon name="opPoint" size={15} /><span className="btab-label">Operating point</span>
+                  <Icon name="opPoint" size={15} /><span className="btab-label">Operating point</span><span className="btab-short">Op point</span>
                 </button>
                 <SpecsTab on={bottomTab === "specs" && bottomOpen} />
               </div>

@@ -363,6 +363,16 @@ test("every bundled pdk.json and every template passes the validator", () => {
   assert.equal(COMMUNITY_PDK_PRESETS["ihp-sg13cmos5l"].defaultDevices.nmos, "sg13_lv_nmos");
 });
 
+test("a package's logo is an SVG document; the three bundled processes have one", () => {
+  for (const id of ["sky130", "gf180mcu", "ihp-sg13g2"]) assert.match(loadPdk(id).manifest.logo ?? "", /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox="[\d. ]+">/, `${id} has a logo`);
+  const good = JSON.parse(presetJson("freepdk45"));
+  for (const logo of [undefined, '<svg viewBox="0 0 1 1"/>']) assert.equal(validateCustomPdk({ ...good, manifest: { ...good.manifest, logo } }).ok, true);
+  for (const logo of [3, "<img src=x>", `<svg>${"x".repeat(16384)}</svg>`]) {
+    const r = validateCustomPdk({ ...good, manifest: { ...good.manifest, logo } });
+    assert.ok(!r.ok && r.errors.some((e) => e.startsWith("manifest.logo:")), String(logo).slice(0, 20));
+  }
+});
+
 test("the validator explains what is wrong with a broken package", () => {
   const good = JSON.parse(presetJson("freepdk45"));
   assert.equal(validateCustomPdk(good).ok, true);

@@ -1,7 +1,7 @@
-// Title row: the mark (home), the project and its process, the File menu, one tab per
-// schematic, and on the right only sharing and Simulate. Undo/redo live in the Edit tab.
+// Title row: the mark (home), the File menu (headed by the project and its process), undo and
+// redo, one closable tab per open schematic, and on the right only sharing and Simulate.
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { command } from "../shortcuts.ts";
 import { actions, pdkOf, useApp } from "../store.ts";
 import { Dropdown } from "./Dropdown.tsx";
@@ -20,6 +20,17 @@ function MenuItem({ id, close, label }: { id: string; close: () => void; label?:
   );
 }
 
+// Closed tabs only hide a schematic from the row (nothing is deleted); remembered per project on this computer.
+const closedKey = (dir: string | null, name: string) => `latchworks.closedTabs:${dir ?? name}`;
+function readClosed(key: string): string[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(key) ?? "[]");
+    return Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
 export function TitleBar() {
   const project = useApp((s) => s.project)!;
   const cellId = useApp((s) => s.cellId);
@@ -33,6 +44,35 @@ export function TitleBar() {
   const stopping = useApp((s) => !!s.sim.stopping);
   const runTime = useApp((s) => (s.sim.status === "running" ? elapsedText(s.sim.live?.seconds ?? 0) : ""));
   const runText = useApp((s) => (s.sim.status === "running" ? runReadout(s.sim).detail : ""));
+  const dir = useApp((s) => s.dir);
+  const canUndo = useApp((s) => s.past.length > 0);
+  const canRedo = useApp((s) => s.future.length > 0);
+  const key = closedKey(dir, project.name);
+  const [closed, setClosedState] = useState<string[]>(() => readClosed(key));
+  useEffect(() => setClosedState(readClosed(key)), [key]);
+  const setClosed = (next: string[]) => {
+    setClosedState(next);
+    try {
+      localStorage.setItem(key, JSON.stringify(next));
+    } catch {
+      /* private window: tabs just reopen next time */
+    }
+  };
+  // Opening a closed schematic from anywhere (the browser, descending into a block) brings its tab back.
+  useEffect(() => {
+    if (cellId && closed.includes(cellId)) setClosed(closed.filter((id) => id !== cellId));
+  }, [cellId]);
+  const open = project.cells.filter((c) => !closed.includes(c.id) || c.id === cellId);
+  const hidden = project.cells.filter((c) => !open.includes(c));
+  const closeTab = (id: string) => {
+    // The last tab closes the project (back to the start page); the tab is not remembered as closed.
+    if (open.length < 2) return command("close").run();
+    if (id === cellId) {
+      const i = open.findIndex((c) => c.id === id);
+      actions.openCell((open[i + 1] ?? open[i - 1]).id);
+    }
+    setClosed([...closed.filter((x) => project.cells.some((c) => c.id === x)), id]);
+  };
   const saveText = !hasFolder ? "Not saved on this computer" : saveState === "saved" ? "All changes saved" : saveState === "error" ? "Could not save" : "Saving…";
 
   return (
@@ -40,14 +80,10 @@ export function TitleBar() {
       <button className="app-mark" title="Home: recent projects, new project, preferences" aria-label="Home" onClick={() => actions.showBackstage("start")}>
         <Logo size={20} />
       </button>
-      <span className="tb-project" title={pdk ? `${project.name} · ${pdk.manifest.name} ${project.pdk.version}, ${pdk.manifest.node}` : project.name}>
-        <b>{project.name}</b>
-        {pdk && <span>{pdk.manifest.name}</span>}
-      </span>
-      <span className="tb-sep" />
-      <Dropdown className="tb-menu" button="File">
+      <Dropdown className="tb-menu" button="File" title={pdk ? `${project.name} · ${pdk.manifest.name} ${project.pdk.version}, ${pdk.manifest.node}` : project.name}>
         {(close) => (
           <>
+            <p className="menu-title" data-tb="project">{project.name}{pdk ? ` · ${pdk.manifest.name}` : ""}</p>
             <MenuItem id="home" close={close} label="Home" />
             <MenuItem id="new-project" close={close} label="New project…" />
             <MenuItem id="open-project" close={close} label="Open project…" />
@@ -70,8 +106,11 @@ export function TitleBar() {
           </>
         )}
       </Dropdown>
+      <button className="icon small" title="Undo (Ctrl+Z)" aria-label="Undo" disabled={!canUndo} onClick={() => actions.undo()}><Icon name="undo" size={14} /></button>
+      <button className="icon small" title="Redo (Ctrl+Shift+Z)" aria-label="Redo" disabled={!canRedo} onClick={() => actions.redo()}><Icon name="redo" size={14} /></button>
+      <span className="tb-sep" />
       <nav className="tabs" aria-label="Schematics">
-        {project.cells.map((c) =>
+        {open.map((c) =>
           renaming === c.id ? (
             <input
               key={c.id}
@@ -82,13 +121,29 @@ export function TitleBar() {
               onKeyDown={(e) => (e.key === "Enter" || e.key === "Escape") && (e.target as HTMLInputElement).blur()}
             />
           ) : (
-            <button key={c.id} className={`tab${c.id === cellId ? " on" : ""}`} onClick={() => actions.openCell(c.id)} onDoubleClick={() => setRenaming(c.id)} title="Double-click to rename">
-              {c.name}
-            </button>
+            <span key={c.id} className={`tab closable${c.id === cellId ? " on" : ""}`}>
+              <button className="tab-name" onClick={() => actions.openCell(c.id)} onDoubleClick={() => setRenaming(c.id)} onAuxClick={(e) => e.button === 1 && closeTab(c.id)} title="Double-click to rename">
+                {c.name}
+              </button>
+              <button className="tab-close" title={open.length > 1 ? `Close ${c.name} (it stays in the project)` : "Close the project"} aria-label={`Close ${c.name}`} onClick={() => closeTab(c.id)}><Icon name="close" size={10} /></button>
+            </span>
           ),
         )}
-        <button className="icon small" title="New schematic" aria-label="New schematic" data-tut-id="new-cell" onClick={command("new-cell").run}><Icon name="plus" size={13} /></button>
       </nav>
+      {hidden.length ? (
+        <Dropdown className="icon small" title="New schematic, or open a closed one" tutId="new-cell" button={<Icon name="plus" size={13} />}>
+          {(close) => (
+            <>
+              <MenuItem id="new-cell" close={close} label="New schematic…" />
+              <hr />
+              <p className="menu-title">Closed</p>
+              {hidden.map((c) => <button key={c.id} role="menuitem" onClick={() => (close(), actions.openCell(c.id))}>{c.name}</button>)}
+            </>
+          )}
+        </Dropdown>
+      ) : (
+        <button className="icon small" title="New schematic" aria-label="New schematic" data-tut-id="new-cell" onClick={command("new-cell").run}><Icon name="plus" size={13} /></button>
+      )}
       <span className="spacer" />
       {saveState !== "saved" || !hasFolder ? <span className={`save ${saveState}`} title="Latchworks saves every change into the project folder.">{saveText}</span> : null}
       <People />

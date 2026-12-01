@@ -209,7 +209,7 @@ export function OpTable() {
     return (
       <div className="wave-empty">
         <h3>{status === "running" ? "Computing the operating point…" : "No operating point yet"}</h3>
-        <p className="muted">{error ?? "The DC operating point of every device: currents, bias voltages, gm, gds and the region each transistor works in."}</p>
+        <p className="muted">{error ?? "Currents, voltages, gm, gds and the region of every transistor at DC."}</p>
         <button className="primary gap" disabled={status === "running"} onClick={opActions.compute}>Compute the operating point</button>
       </div>
     );

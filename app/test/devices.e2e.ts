@@ -25,6 +25,12 @@ async function at(x: number, y: number) {
   const v = (await page.evaluate("window.latchworksView()")) as { x: number; y: number; zoom: number };
   return { x: box.x + (x - v.x) * v.zoom, y: box.y + (y - v.y) * v.zoom };
 }
+/** Properties are a modal: close it, select the part at (x, y), and open its properties again. */
+async function inspect(x: number, y: number) {
+  if (await page.locator(".props-dialog").count()) await page.keyboard.press("Escape");
+  await click(x, y);
+  await page.keyboard.press("q");
+}
 async function click(x: number, y: number) {
   const p = await at(x, y);
   await page.mouse.move(p.x, p.y);
@@ -113,25 +119,25 @@ await field("AC magnitude").blur();
 assert.deepEqual(await state<object>("(s, c) => c.parts.find(p => p.name === 'V2').ac"), { mag: 1, phase: 0 });
 await shot("d4-props-pwl");
 
-await click(60, 20); // the sine source
+await inspect(60, 20); // the sine source
 await body().getByText("Swings between").waitFor();
 await field("Frequency").fill("10meg");
 await field("Frequency").blur();
 assert.equal(await state<number>("(s, c) => c.parts.find(p => p.name === 'V1').wave.freq"), 10e6);
 await shot("d5-props-sine");
 
-await click(160, 20); // the current source
+await inspect(160, 20); // the current source
 await body().getByText("Current source").waitFor();
 await field("Current").fill("25u");
 await field("Current").blur();
 assert.equal(await state<number>("(s, c) => c.parts.find(p => p.name === 'I1').wave.v"), 25 * 1e-6);
 
-await click(-200, 20); // the ideal resistor
+await inspect(-200, 20); // the ideal resistor
 await field("Resistance").fill("4.7k");
 await field("Resistance").blur();
 assert.equal(await state<number>("(s, c) => c.parts.find(p => p.name === 'R2').value"), 4700);
 
-await click(-200, -100); // the PDK resistor: limits from the package
+await inspect(-200, -100); // the PDK resistor: limits from the package
 await body().getByText("between any two pins").waitFor();
 const res = devices.find((d) => d.kind === "resistor")!;
 assert.equal(await body().locator("h3").innerText(), res.label);

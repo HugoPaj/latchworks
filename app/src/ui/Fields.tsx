@@ -1,6 +1,6 @@
 // Small form controls used by the properties panel.
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { eng, parseEng } from "../../../core/format.ts";
 import { Select } from "./Select.tsx";
 
@@ -17,6 +17,8 @@ export function NumberField(props: {
   integer?: boolean;
   onChange: (v: number) => void;
   disabled?: boolean;
+  /** A small button on the input's row, such as fx. */
+  action?: ReactNode;
 }) {
   const show = (v: number) => (props.mode === "eng" ? eng(v, props.unit, 6) : String(v));
   const [text, setText] = useState(show(props.value));
@@ -59,6 +61,7 @@ export function NumberField(props: {
           inputMode="decimal"
         />
         {props.mode !== "eng" && props.unit && <span className="unit">{props.unit === "um" ? "µm" : props.unit}</span>}
+        {props.action}
       </span>
       {bad ? (
         <span className="field-note bad">{bad}</span>
@@ -69,7 +72,7 @@ export function NumberField(props: {
   );
 }
 
-export function TextField(props: { label: string; value: string; onChange: (v: string) => void; autoFocus?: boolean; note?: string }) {
+export function TextField(props: { label: string; value: string; onChange: (v: string) => void; autoFocus?: boolean; note?: string; action?: ReactNode }) {
   const [text, setText] = useState(props.value);
   useEffect(() => setText(props.value), [props.value]);
   return (
@@ -84,6 +87,7 @@ export function TextField(props: { label: string; value: string; onChange: (v: s
           onBlur={() => text !== props.value && props.onChange(text)}
           onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
         />
+        {props.action}
       </span>
       {props.note && <span className="field-note">{props.note}</span>}
     </label>

@@ -62,6 +62,15 @@ function ago(at: number): string {
 
 // ---------- New project ----------
 
+/** A process's logo from its package. Drawn as an image, so a package's SVG cannot run scripts. */
+function PdkLogo(props: { svg?: string }) {
+  return (
+    <span className="pdk-logo" aria-hidden>
+      {props.svg ? <img src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(props.svg)}`} alt="" /> : <Icon name="chip" size={18} />}
+    </span>
+  );
+}
+
 function NewProject(props: { template: string | null; tutorial: boolean; onCancel: () => void }) {
   const pdks = useApp((s) => s.pdks);
   const [template, setTemplate] = useState<string | null>(props.template);
@@ -130,7 +139,7 @@ function NewProject(props: { template: string | null; tutorial: boolean; onCance
             <h3>Start from</h3>
             <div className="np-body">
               <div className="np-preview">
-                <div className="thumb-frame">
+                <div className={`thumb-frame${thumb && pdk ? "" : " icon-only"}`}>
                   {thumb && pdk ? <CellThumb cell={thumb} pdk={pdk} width={260} height={120} /> : <Icon name="sheet" size={26} />}
                 </div>
                 <p className="small muted">{chosen ? chosen.description : "One empty schematic called “main”. Add cells and test benches as you go."}</p>
@@ -163,15 +172,16 @@ function NewProject(props: { template: string | null; tutorial: boolean; onCance
                   const on = pdkId === p.id;
                   return (
                     <button key={p.id} role="radio" aria-checked={on} className={`pdk-card${on ? " on" : ""}`} disabled={!installed} onClick={() => setPdkId(p.id)}>
-                      <span className="radio" aria-hidden />
+                      <PdkLogo svg={m.logo} />
                       <span className="pdk-main">
                         <span className="pdk-title">
                           <b>{m.name}</b>
-                          {!installed ? <span className="tag">Not installed</span> : m.tapeout.possible ? <span className="tag">Manufacturable</span> : <span className="tag warn">Simulation only</span>}
+                          {!installed ? <span className="tag">Not installed</span> : !m.tapeout.possible && <span className="tag warn">Simulation only</span>}
                         </span>
                         <small>{m.foundry} · {m.node} · {p.supplies[p.defaultSupply].nominal} V core</small>
                         {on && <span className="pdk-summary">{m.summary}</span>}
                       </span>
+                      {on && <span className="pdk-check" aria-hidden><Icon name="check" size={10} /></span>}
                     </button>
                   );
                 })}
@@ -197,15 +207,15 @@ function NewProject(props: { template: string | null; tutorial: boolean; onCance
               </label>
             </div>
           </section>
-
-          {error && <p className="form-error">{error}</p>}
-          <div className="np-actions">
-            <button className="ghost" onClick={props.onCancel}>Cancel</button>
-            <button className="primary" disabled={!ready} onClick={create}>
-              {busy ? "Creating…" : props.tutorial ? "Start the tutorial" : "Create project"}
-            </button>
-          </div>
         </div>
+      </div>
+
+      {error && <p className="form-error">{error}</p>}
+      <div className="np-actions">
+        <button className="ghost" onClick={props.onCancel}>Cancel</button>
+        <button className="primary" disabled={!ready} onClick={create}>
+          {busy ? "Creating…" : props.tutorial ? "Start the tutorial" : "Create project"}
+        </button>
       </div>
     </div>
   );
@@ -246,48 +256,37 @@ function StartPage(props: { onNew: (template: string | null) => void; onOpen: ()
   const cells = useTemplateCells(pdk);
 
   return (
-    <div className="bs-page">
+    <div className="bs-page start-page">
       <header className="bs-head start-head">
-        <div>
-          <h1>Start</h1>
-          <p className="muted">Pick up where you left off, or start something new.</p>
-        </div>
+        <h1>Start</h1>
         <div className="start-actions">
-          <button className="ghost" onClick={joinSession}><Icon name="share" size={15} /> Join session</button>
-          <button className="ghost" onClick={props.onOpen}><Icon name="folder" size={15} /> Open</button>
           <button className="primary" onClick={() => props.onNew(BLANK)}><Icon name="plus" size={15} /> New project</button>
+          <button className="ghost" onClick={props.onOpen}><Icon name="folder" size={15} /> Open</button>
+          <button className="ghost" onClick={joinSession}><Icon name="share" size={15} /> Join session</button>
         </div>
       </header>
       {props.error && <p className="form-error">{props.error}</p>}
 
-      <section className="bs-section">
-        <h2>Recent</h2>
-        {list.length === 0 ? (
-          <div className="start-empty">
-            <span className="tile-ico"><Icon name="folder" size={20} /></span>
-            <span><b>No projects yet</b><small className="muted">Create one, open a project folder, or start from a circuit below.</small></span>
-          </div>
-        ) : (
+      {list.length > 0 && (
+        <section className="bs-section">
+          <h2>Recent</h2>
           <RecentTable list={list} pdks={pdks} current={current} open={props.open} forget={(dir) => (forgetRecent(dir), setList(recents()))} />
-        )}
-      </section>
+        </section>
+      )}
 
       <section className="bs-section">
-        <div className="bs-section-head">
-          <h2>Starter circuits</h2>
-          {pdk && <span className="muted small">Sized for {pdk.manifest.name} and ready to simulate.</span>}
-        </div>
+        <h2>Starter circuits</h2>
         <div className="samples">
           {STARTER_TEMPLATES.map((t) => (
-            <button key={t.id} className="sample" onClick={() => props.onNew(t.id)}>
+            <button key={t.id} className="sample" onClick={() => props.onNew(t.id)} title={t.description}>
               <div className="thumb-frame">
                 {pdk && cells.get(t.id) ? <CellThumb cell={cells.get(t.id)!} pdk={pdk} width={220} height={120} /> : <Icon name="schematic" size={26} />}
               </div>
               <span className="sample-meta">
                 <b>{t.name}</b>
-                <span className="tag">{t.category}</span>
+                <span>{t.category}</span>
               </span>
-              <small>{t.description}</small>
+              <small>{t.summary}</small>
             </button>
           ))}
         </div>

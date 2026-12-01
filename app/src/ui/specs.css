@@ -1,9 +1,25 @@
 /* The Specs tab of the results panel, its measurement form and its conditions dialog. */
 
 .specs { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.specs { container-type: inline-size; }
 .specs-bar { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--line); flex: none; min-width: 0; }
+.specs-bar > * { flex: none; }
+.specs-bar .specs-tb { font-weight: 600; max-width: 160px; }
+.specs-bar .specs-tb > span { overflow: hidden; text-overflow: ellipsis; display: inline-flex; align-items: center; gap: 5px; }
+/* The conditions read as a quiet line of text beside Run all; clicking it opens the conditions. */
+.specs-bar .specs-cond { flex: 0 1 auto; min-width: 0; display: inline-flex; align-items: center; gap: 5px; padding: 4px 6px; border-radius: 6px; font-size: 12px; color: var(--ink-dim); white-space: nowrap; }
+.specs-bar .specs-cond:hover { background: var(--hover, var(--bg)); color: var(--ink); }
+.specs-bar .specs-cond > span { overflow: hidden; text-overflow: ellipsis; }
+.specs-views-menu { display: none !important; }
+@container (max-width: 560px) {
+  .specs-views { display: none !important; }
+  .specs-views-menu { display: inline-flex !important; }
+}
+.specs-addrow td { border-bottom: none; }
+.specs-addrow .link { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--ink-dim); text-decoration: none; border: none; }
+.specs-addrow .link:hover { color: var(--ink); }
 .specs-bar .spacer { flex: 1; }
-.specs-bar .ghost.small, .specs-form .ghost.small { padding: 4px 8px; font-size: 12px; white-space: nowrap; display: inline-flex; align-items: center; gap: 5px; }
+.specs-bar .ghost.small, .specs-form .ghost.small { padding: 3px 8px; font-size: 12px; white-space: nowrap; display: inline-flex; align-items: center; gap: 5px; }
 .specs-bar .ghost.on { background: var(--accent-soft); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, transparent); box-shadow: none; }
 .specs-bar .primary.small { display: inline-flex; align-items: center; gap: 6px; }
 .specs-bar .seg { flex: none; }

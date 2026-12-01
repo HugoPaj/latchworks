@@ -33,6 +33,12 @@ async function at(x: number, y: number) {
   const v = (await page.evaluate("window.latchworksView()")) as { x: number; y: number; zoom: number };
   return { x: box.x + (x - v.x) * v.zoom, y: box.y + (y - v.y) * v.zoom };
 }
+/** Properties are a modal: close it, select the part at (x, y), and open its properties again. */
+async function inspect(x: number, y: number) {
+  if (await page.locator(".props-dialog").count()) await page.keyboard.press("Escape");
+  await click(x, y);
+  await page.keyboard.press("q");
+}
 async function click(x: number, y: number) {
   const p = await at(x, y);
   await page.mouse.move(p.x, p.y);
@@ -136,7 +142,7 @@ await annotateMenu(/Key values/);
 
 // ---- Properties: every value, and copy as text ----
 await click(190, 200);
-assert.equal(await page.locator(".props").count(), 0, "selecting a part does not open its properties");
+assert.equal(await page.locator(".props-dialog").count(), 0, "selecting a part does not open its properties");
 await page.keyboard.press("q");
 await page.locator(".op-section").waitFor();
 const section = (await page.locator(".op-section").textContent())!;
@@ -148,7 +154,7 @@ assert.match(copied, /^region +(saturation|triode)$/m);
 assert.match(copied, /^gm\/id +[\d.]+ 1\/V$/m);
 await shot("a6-properties");
 // A p-channel device names its voltages in its own polarity.
-await click(190, 100);
+await inspect(190, 100);
 await page.locator(".op-section").getByText("vsg").waitFor();
 await page.keyboard.press("Escape");
 

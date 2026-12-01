@@ -13,6 +13,7 @@ import { eng, parseEng } from "../../../core/format.ts";
 import { OpSection } from "./OperatingPoint.tsx";
 import { formatParasitic, netParasitics } from "../../../core/pex.ts";
 import { layoutActions, useLayout } from "../model/layout-store.ts";
+import { Dialog } from "./Dialog.tsx";
 
 function VoltField(props: { label: string; value: Volt; pdk: Pdk; onChange: (v: Volt) => void }) {
   const linked = typeof props.value !== "number";
@@ -126,10 +127,20 @@ function PartProps({ part, pdk }: { part: Part; pdk: Pdk }) {
               {problem && <p className="small field-problem" data-param-problem={key}>{problem}</p>}
             </div>
           ) : (
-            <div key={key} style={{ display: "flex", gap: 4, alignItems: "flex-end", marginBottom: 4 }}>
-              <div style={{ flex: 1 }}>
-                {exprVal ? (
-                  <TextField label={`${def.label} (fx)`} value={exprVal} onChange={setExpr} />
+            <div key={key}>
+              {(() => {
+                const fx = (
+                  <button
+                    type="button"
+                    className="ghost small field-action"
+                    title={exprVal ? "Switch back to numeric value" : "Use variable expression (e.g. 2*wn)"}
+                    onClick={(e) => (e.preventDefault(), setExpr(exprVal ? "" : String(part.params?.[key] ?? def.default)))}
+                  >
+                    {exprVal ? "123" : "fx"}
+                  </button>
+                );
+                return exprVal ? (
+                  <TextField label={`${def.label} (fx)`} value={exprVal} onChange={setExpr} action={fx} />
                 ) : (
                   <NumberField
                     label={def.label}
@@ -140,17 +151,10 @@ function PartProps({ part, pdk }: { part: Part; pdk: Pdk }) {
                     step={def.step}
                     integer={def.integer}
                     onChange={(v) => patch({ params: { ...part.params, [key]: v } })}
+                    action={fx}
                   />
-                )}
-              </div>
-              <button
-                className="ghost small"
-                title={exprVal ? "Switch back to numeric value" : "Use variable expression (e.g. 2*wn)"}
-                style={{ marginBottom: 6 }}
-                onClick={() => setExpr(exprVal ? "" : String(part.params?.[key] ?? def.default))}
-              >
-                {exprVal ? "123" : "fx"}
-              </button>
+                );
+              })()}
             </div>
           );
         })}
@@ -242,19 +246,11 @@ function PartProps({ part, pdk }: { part: Part; pdk: Pdk }) {
         <h3>{info.title}</h3>
         <TextField label="Name" value={part.name} onChange={(name) => patch({ name: name.trim() || part.name })} />
         {part.valueExpr ? (
-          <div style={{ display: "flex", gap: 4, alignItems: "flex-end" }}>
-            <div style={{ flex: 1 }}>
-              <TextField label={`${info.label} (fx)`} value={part.valueExpr} onChange={(valueExpr) => patch({ valueExpr: valueExpr || undefined })} />
-            </div>
-            <button className="ghost small" title="Switch back to numeric value" style={{ marginBottom: 6 }} onClick={() => patch({ valueExpr: undefined })}>123</button>
-          </div>
+          <TextField label={`${info.label} (fx)`} value={part.valueExpr} onChange={(valueExpr) => patch({ valueExpr: valueExpr || undefined })}
+            action={<button type="button" className="ghost small field-action" title="Switch back to numeric value" onClick={(e) => (e.preventDefault(), patch({ valueExpr: undefined }))}>123</button>} />
         ) : (
-          <div style={{ display: "flex", gap: 4, alignItems: "flex-end" }}>
-            <div style={{ flex: 1 }}>
-              <NumberField label={info.label} mode="eng" unit={info.unit} value={part.value ?? defVal} min={1e-18} onChange={(value) => patch({ value })} />
-            </div>
-            <button className="ghost small" title="Use a variable expression (e.g. c_load)" style={{ marginBottom: 6 }} onClick={() => patch({ valueExpr: String(part.value ?? defVal) })}>fx</button>
-          </div>
+          <NumberField label={info.label} mode="eng" unit={info.unit} value={part.value ?? defVal} min={1e-18} onChange={(value) => patch({ value })}
+            action={<button type="button" className="ghost small field-action" title="Use a variable expression (e.g. c_load)" onClick={(e) => (e.preventDefault(), patch({ valueExpr: String(part.value ?? defVal) }))}>fx</button>} />
         )}
         <p className="muted small">Type values like <b>10k</b>, <b>2.2p</b> or <b>1meg</b>. {info.note}</p>
       </>
@@ -592,13 +588,10 @@ export function Properties() {
   }
   if (!body) return null;
   return (
-    <aside className="props card" aria-label="Properties">
-      <div className="card-head">
-        <b>Properties</b>
-        <button className="x" title="Close (Esc)" aria-label="Close properties" onClick={() => panelActions.showProps(false)}>×</button>
-      </div>
+    // A modal with room for every field; it opens on a double-click (or Q) and Esc or a click outside closes it.
+    <Dialog title="Properties" className="props-dialog" onClose={() => panelActions.showProps(false)}>
       <div className="props-body">{body}</div>
-    </aside>
+    </Dialog>
   );
 
 }

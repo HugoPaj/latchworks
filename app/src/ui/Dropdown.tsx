@@ -2,7 +2,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
-export function Dropdown(props: { button: ReactNode; className?: string; title?: string; align?: "left" | "right"; tutId?: string; children: (close: () => void) => ReactNode }) {
+export function Dropdown(props: { button: ReactNode; className?: string; title?: string; align?: "left" | "right"; tutId?: string; disabled?: boolean; children: (close: () => void) => ReactNode }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLSpanElement>(null);
   useEffect(() => {
@@ -43,7 +43,7 @@ export function Dropdown(props: { button: ReactNode; className?: string; title?:
   }, [open]);
   return (
     <span className="menu-wrap" ref={ref}>
-      <button className={`${props.className ?? ""}${open ? " open" : ""}`} title={props.title} data-tut-id={props.tutId} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <button className={`${props.className ?? ""}${open ? " open" : ""}`} title={props.title} data-tut-id={props.tutId} aria-haspopup="menu" aria-expanded={open} disabled={props.disabled} onClick={() => setOpen(!open)}>
         {props.button}
       </button>
       {open && <div ref={menu} className={`menu${props.align === "right" ? " right" : ""}`} role="menu">{props.children(() => setOpen(false))}</div>}

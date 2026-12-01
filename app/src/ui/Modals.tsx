@@ -299,7 +299,7 @@ export function Modals() {
   if (modal === "import-xschem") return <ImportXschemModal />;
   if (modal === "import-subckt") return <ImportSubcktModal />;
   if (modal === "gmid") return <Shell title="gm/ID Transistor Sizing Assistant" wide><GmidAssistantBody /></Shell>;
-  if (modal === "pdk-tools") return <Shell title="PDK Migration & Custom PDKs" wide><PdkToolsBody /></Shell>;
+  if (modal === "pdk-tools") return <Shell title="PDKs" wide><PdkToolsBody /></Shell>;
   if (modal === "templates") return <NewCellDialog template={STARTER_TEMPLATES[0].id} />;
   if (modal === "verification") return <Shell title="Analog Verification · Optimizer, Sensitivity & SOA Lint" wide><VerificationToolsBody /></Shell>;
   if (modal === "tapeout") return <Shell title="Tapeout & Ecosystem Export" wide><TapeoutModalBody /></Shell>;

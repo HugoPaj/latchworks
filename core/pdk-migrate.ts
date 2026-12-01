@@ -506,6 +506,7 @@ export function validateCustomPdk(raw: unknown): { ok: true; pdk: Pdk } | { ok: 
   else {
     for (const k of ["name", "foundry", "node", "licence", "upstream", "summary"]) if (!isStr(m[k])) errors.push(`manifest.${k}: text required`);
     if (!Array.isArray(m.goodFor) || !m.goodFor.every((x) => typeof x === "string")) errors.push("manifest.goodFor: list of text required");
+    if (m.logo !== undefined && (typeof m.logo !== "string" || !/^<svg[\s>]/.test(m.logo.trim()) || m.logo.length > 16384)) errors.push("manifest.logo: an SVG document as text (starting with <svg), at most 16 KB");
     if (m.intents !== undefined && (!Array.isArray(m.intents) || !m.intents.every((x) => ["learning", "tapeout", "analog"].includes(x as string)))) errors.push(`manifest.intents: only "learning", "tapeout", "analog"`);
     if (!isObj(m.tapeout) || typeof m.tapeout.possible !== "boolean" || typeof m.tapeout.note !== "string" || !Array.isArray(m.tapeout.shuttles)) errors.push("manifest.tapeout: { possible, note, shuttles } required");
   }

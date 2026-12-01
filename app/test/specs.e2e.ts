@@ -108,6 +108,7 @@ await shot("s2-form");
 await sel("save").click();
 
 // ---- A second measurement from scratch: average power from the supply, with a limit ----
+await sel("more").click();
 await sel("add").click();
 await pick("kind", "power");
 await page.getByText("Power a source delivers").waitFor();
@@ -187,6 +188,7 @@ void between;
 
 // ---- A new measurement after the run needs no simulation: the raw results are still in memory ----
 await sel("tab").click();
+await sel("more").click();
 await sel("add").click();
 await pick("kind", "max");
 await pick("signal", "out");

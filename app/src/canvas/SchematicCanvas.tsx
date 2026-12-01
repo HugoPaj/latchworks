@@ -206,6 +206,8 @@ function drawGridDots(ctx: CanvasRenderingContext2D, v: View, w: number, h: numb
         g.fillRect(cPos - half, cPos - half, dotSize, dotSize);
         gridTile.color = color;
         gridTile.dotSize = dotSize;
+        // A pattern copies the tile's pixels when it is made, so make it again after drawing.
+        gridTile.pattern = ctx.createPattern(gridTile.canvas, "repeat") ?? gridTile.pattern;
       }
       const scale = spacing / TILE;
       const gx0 = Math.floor(v.x / step) * step;

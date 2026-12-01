@@ -18,6 +18,8 @@ export interface StarterTemplate {
   name: string;
   category: TemplateCategory;
   description: string;
+  /** One short sentence for the start page's card. */
+  summary: string;
   /** Short topology notes shown in the gallery. */
   highlights: string[];
   /** Analyses the template comes set up for. */
@@ -30,6 +32,7 @@ export const STARTER_TEMPLATES: StarterTemplate[] = [
     name: "Two-stage Miller op-amp",
     category: "Analog",
     description: "NMOS differential pair with PMOS mirror load, PMOS common-source second stage and Miller compensation with a nulling resistor. Connected as a unity-gain buffer with a loop-stability probe in the feedback path.",
+    summary: "Two gain stages with Miller compensation.",
     highlights: ["Diff pair + active mirror load", "CS second stage", "Miller Cc + nulling Rz", "Tail current from a reference mirror", "iprobe for loop gain and phase margin"],
     analyses: ["Operating point", "Stability (loop gain, phase margin)"],
   },
@@ -38,6 +41,7 @@ export const STARTER_TEMPLATES: StarterTemplate[] = [
     name: "Folded-cascode OTA",
     category: "Analog",
     description: "NMOS input pair folded into PMOS cascodes, with a self-biased NMOS cascode mirror at the bottom. Cascode gate voltages come from wide-swing diode bias branches fed by one reference current.",
+    summary: "High-gain single stage with a wide output swing.",
     highlights: ["NMOS input pair", "PMOS folding current sources + cascodes", "Wide-swing NMOS cascode mirror", "Single reference current", "Open-loop AC setup"],
     analyses: ["Operating point", "AC (gain, bandwidth, phase margin)"],
   },
@@ -46,6 +50,7 @@ export const STARTER_TEMPLATES: StarterTemplate[] = [
     name: "Five-stage ring oscillator",
     category: "Oscillators",
     description: "Five minimum-size CMOS inverters in a ring. Initial conditions break the symmetry so the transient starts oscillating at once.",
+    summary: "Five inverters in a loop.",
     highlights: ["5 inverters in a loop", "Initial-condition start-up kick", "Frequency measurement included"],
     analyses: ["Transient (frequency)"],
   },
@@ -54,6 +59,7 @@ export const STARTER_TEMPLATES: StarterTemplate[] = [
     name: "StrongARM dynamic comparator",
     category: "Mixed-Signal",
     description: "Clocked tail, NMOS input pair, cross-coupled NMOS/PMOS latch and four PMOS precharge switches. A 10 mV input difference is resolved on every clock edge.",
+    summary: "Clocked latch comparator for ADCs.",
     highlights: ["Clocked tail switch", "Cross-coupled latch", "Precharge of outputs and internal nodes", "Pulse clock and DC inputs"],
     analyses: ["Transient (decision and reset)"],
   },
@@ -62,6 +68,7 @@ export const STARTER_TEMPLATES: StarterTemplate[] = [
     name: "Low-dropout regulator",
     category: "Analog",
     description: "Error amplifier driving a large PMOS pass device, resistive feedback divider, load current and output capacitor with ESR. A stability probe sits in the feedback path; a DC sweep of the load gives the load regulation.",
+    summary: "PMOS pass device with resistive feedback.",
     highlights: ["PMOS pass device", "Feedback divider", "Load capacitor with ESR zero", "iprobe for loop stability", "Load-regulation DC sweep"],
     analyses: ["Operating point", "Stability", "DC sweep of load current"],
   },
@@ -70,6 +77,7 @@ export const STARTER_TEMPLATES: StarterTemplate[] = [
     name: "Bandgap reference core",
     category: "Analog",
     description: "Two-branch PTAT/CTAT core: bipolars at a 1:8 ratio with an error amplifier forcing equal branch voltages, and a third mirrored branch producing the reference. Uses the PDK's bipolars (or diodes) and its higher-voltage domain when the core supply is too low.",
+    summary: "Temperature-stable voltage from bipolars.",
     highlights: ["1:8 bipolar ratio (ΔVBE)", "PTAT resistor + CTAT VBE", "Error amplifier", "Temperature DC sweep"],
     analyses: ["Operating point", "DC sweep of temperature"],
   },
@@ -78,6 +86,7 @@ export const STARTER_TEMPLATES: StarterTemplate[] = [
     name: "Common-source RF LNA",
     category: "RF",
     description: "Inductively degenerated cascode LNA between two 50 Ω RF ports: DC-blocked input, gate inductor, source degeneration, inductive load and output DC block. Set up for S-parameters with noise figure.",
+    summary: "Cascode low-noise amplifier for 50 Ω ports.",
     highlights: ["Inductive source degeneration + CEX", "Cascode for isolation", "LC output tank", "50 Ω ports 1 and 2", "S-parameters + noise figure"],
     analyses: ["Operating point", "S-parameters (S21, NF)"],
   },

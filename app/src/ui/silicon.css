@@ -13,10 +13,17 @@
 
 .split-panes { flex: 1; display: flex; gap: 8px; min-height: 0; min-width: 0; }
 .split-pane { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; position: relative; }
-.si-title { font-size: 13px; margin-right: 6px; white-space: nowrap; }
+.si-title { font-size: 13px; margin-right: 10px; white-space: nowrap; }
 .si-field { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-dim); }
 .si-field select, .si-field button.select, .si-field input { border: 1px solid var(--line); border-radius: 7px; background-color: var(--field); padding: 3px 7px; font-size: 12px; color: var(--ink); }
+.si-field button.select { padding-right: 26px; }
 .si-field input { width: 70px; }
+.si-toolbar .spacer { flex: 1; }
+.si-unit { display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: 7px; background: var(--field); }
+.si-unit:focus-within { border-color: var(--accent); box-shadow: var(--ring); }
+.si-field .si-unit input { border: none; background: none; width: 38px; padding-right: 2px; box-shadow: none; outline: none; -moz-appearance: textfield; }
+.si-unit input::-webkit-inner-spin-button, .si-unit input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.si-unit i { font-style: normal; color: var(--ink-faint); padding-right: 8px; font-size: 12px; }
 .si-probe { font-size: 12px; color: var(--ink-dim); background: var(--accent-soft); border-radius: var(--radius); padding: 3px 8px; }
 .si-status { font-size: 12px; color: var(--ink-dim); white-space: nowrap; margin-left: 10px; }
 

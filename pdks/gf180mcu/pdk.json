@@ -8,6 +8,7 @@
     "node": "180 nm CMOS",
     "licence": "Apache-2.0",
     "upstream": "https://github.com/fossi-foundation/globalfoundries-pdk-libs-gf180mcu_fd_pr (ad8d90a3)",
+    "logo": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 232 224\"><path fill=\"#ff6012\" d=\"M8,160h64s0,64,0,64c-35.35,0-64-28.65-64-64ZM168,64h64V0h-64v64ZM168,144h64v-64h-64v64ZM72,0C32.24,0,0,32.24,0,72s32.24,72,72,72V0ZM152,0C116.65,0,88,28.65,88,64v160c35.35,0,64-28.65,64-64V0Z\"/></svg>",
     "summary": "A robust 180 nm process with 3.3 V and 5 V/6 V transistors. Forgiving for analog work and inexpensive to manufacture.",
     "goodFor": [
       "Analog and mixed-signal design",

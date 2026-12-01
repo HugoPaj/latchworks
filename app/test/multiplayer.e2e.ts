@@ -247,6 +247,7 @@ try {
   // ----- testbenches: each person looks at their own; changes to different ones both stay -----
   const benches = (page: Page) => state<string>(page, "(s, cell) => [cell.testbench ?? 'default', ...(cell.testbenches ?? []).map(t => t.name + ':' + (t.name === (cell.testbench ?? 'default') ? cell.sim.stop : t.sim.stop))].join(' ')");
   await ana.evaluate(() => (window as any).latchworks.useApp.setState({ bottomTab: "specs", bottomOpen: true }));
+  await ana.locator('[data-specs="more"]').click();
   await ana.locator('[data-specs="testbench-add"]').click();
   await until("Ben sees Ana's new testbench", async () => (await benches(ben)).startsWith("default default:"));
   assert.match(await benches(ana), /^tb default:\S+ tb:\S+$/, "Ana looks at her new testbench");

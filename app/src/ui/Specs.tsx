@@ -50,6 +50,7 @@ import { copyBrief, openAgentModal } from "./AgentConnectModal.tsx";
 import "./specs.css";
 import { Select as Picker } from "./Select.tsx";
 import { SpecCompareMenu, SpecDeltas } from "./RunHistory.tsx";
+import { Dropdown } from "./Dropdown.tsx";
 
 const ANALYSES: ResultKind[] = ["tran", "op", "dc", "ac", "noise", "stb", "sp"];
 const PLAIN_UNITS = new Set(["", "%", "dB", "°", "bits"]);
@@ -93,21 +94,23 @@ export function SpecsTab({ on }: { on: boolean }) {
 type View = "summary" | "runs" | "spread";
 
 /** Which named testbench the panel shows, with new, rename and remove. Switching keeps the others' runs out of the table. */
-function TestbenchPicker(props: { cell: Cell; disabled: boolean }) {
-  const { cell } = props;
-  const [renaming, setRenaming] = useState<string | null>(null);
+function applyEdit(fn: (c: Cell) => Cell, done?: string) {
+  try {
+    actions.edit(fn);
+    if (done) actions.toast(done);
+    return true;
+  } catch (e) {
+    actions.toast((e as Error).message);
+    return false;
+  }
+}
+
+/** Shown only when the cell has more than one testbench (or one is being renamed); New, Rename and Remove are in the ⋯ menu. */
+function TestbenchPicker(props: { cell: Cell; disabled: boolean; renaming: string | null; setRenaming: (v: string | null) => void }) {
+  const { cell, renaming, setRenaming } = props;
   const all = listTestbenches(cell);
   const active = activeTestbench(cell);
-  const apply = (fn: (c: Cell) => Cell, done?: string) => {
-    try {
-      actions.edit(fn);
-      if (done) actions.toast(done);
-      return true;
-    } catch (e) {
-      actions.toast((e as Error).message);
-      return false;
-    }
-  };
+  const apply = applyEdit;
   if (renaming !== null) {
     const commit = () => {
       if (renaming.trim() && renaming.trim() !== active && !apply((c) => renameTestbench(c, active, renaming))) return;
@@ -120,14 +123,15 @@ function TestbenchPicker(props: { cell: Cell; disabled: boolean }) {
     );
   }
   return (
-    <span className="specs-tb" title="Each testbench has its own analyses, conditions and measurements">
-      <Picker value={active} disabled={props.disabled} aria-label="Testbench" data-specs="testbench" onChange={(e) => apply((c) => switchTestbench(c, e.target.value))}>
-        {all.map((t) => <option key={t.name} value={t.name}>{t.name}</option>)}
-      </Picker>
-      <button className="icon small" title="New testbench (a copy of this one's analyses and conditions)" disabled={props.disabled} data-specs="testbench-add" onClick={() => apply((c) => addTestbench(c, freeTestbenchName(c)), "New testbench: set up its analyses in Simulate → Analyses and add its measurements.")}><Icon name="plus" size={11} /></button>
-      <button className="icon small" title="Rename this testbench" disabled={props.disabled} onClick={() => setRenaming(active)}><Icon name="setup" size={11} /></button>
-      {all.length > 1 && <button className="icon small" title="Remove this testbench" disabled={props.disabled} data-specs="testbench-remove" onClick={() => apply((c) => removeTestbench(c, active), `Removed testbench ${active}. Undo brings it back.`)}><Icon name="trash" size={11} /></button>}
-    </span>
+    <Dropdown className="ghost small specs-tb" title="Testbench: each has its own analyses, conditions and measurements" disabled={props.disabled} button={<span data-specs="testbench">{active} <Icon name="down" size={10} /></span>}>
+      {(close) => (
+        <>
+          {all.map((t) => (
+            <button key={t.name} role="menuitemradio" aria-checked={t.name === active} onClick={() => (close(), t.name !== active && apply((c) => switchTestbench(c, t.name)))}>{t.name}</button>
+          ))}
+        </>
+      )}
+    </Dropdown>
   );
 }
 
@@ -140,6 +144,8 @@ export function Specs() {
   const [conditions, setConditions] = useState(false);
   const [sort, setSort] = useState<{ by: string; dir: 1 | -1 } | null>(null);
   const [spreadOf, setSpreadOf] = useState<string | null>(null);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [renaming, setRenaming] = useState<string | null>(null);
 
   if (!d || !cell) return <div className="wave-empty"><p className="muted">Open a schematic to set up its specs.</p></div>;
   const pdk = d.env.pdk;
@@ -201,9 +207,15 @@ export function Specs() {
     input.click();
   };
 
+  const views: [View, string][] = [["summary", "Summary"], ["runs", "Runs"], ["spread", "Spread"]];
+  const testbenches = listTestbenches(cell);
+  const activeTb = activeTestbench(cell);
+  const addMeasurement = () => useSpecs.setState({ editing: "new" });
+  // Only what is needed now: run, the conditions it runs at, and a menu. The testbench picker appears with a second
+  // testbench, the views once there are results, the filter with a long list; Failing and Compare sit by the verdict.
   const bar = (
     <div className="specs-bar">
-      <TestbenchPicker cell={cell} disabled={running} />
+      {(testbenches.length > 1 || renaming !== null) && <TestbenchPicker cell={cell} disabled={running} renaming={renaming} setRenaming={setRenaming} />}
       {running ? (
         <button className="ghost small danger" data-specs="stop" disabled={state.status === "stopping"} onClick={stop}>{state.status === "stopping" ? "Stopping…" : "Stop"}</button>
       ) : (
@@ -211,35 +223,51 @@ export function Specs() {
           <Icon name="play" size={11} /> Run all
         </button>
       )}
+      <button className="specs-cond" data-specs="conditions" title="Corners, temperatures, supply voltages, sweep points and Monte Carlo runs" onClick={() => setConditions(true)}>
+        <span>{conditionText}</span> <Icon name="down" size={10} />
+      </button>
       {running && <span className="specs-progress"><span><i style={{ width: `${(100 * done) / Math.max(1, runs.length)}%` }} /></span>{done} of {runs.length} runs</span>}
       <span className="spacer" />
-      {measurements.length > 0 && (
+      {measurements.length > 8 && (
+        filterOpen || text ? (
+          <input className="specs-filter" placeholder={view === "summary" ? "Filter measurements" : "Filter runs"} value={text} onChange={(e) => setText(e.target.value)} onBlur={() => setFilterOpen(false)} onKeyDown={(e) => e.key === "Escape" && (setText(""), setFilterOpen(false))} autoFocus />
+        ) : (
+          <button className="icon small" title="Filter" aria-label="Filter" onClick={() => setFilterOpen(true)}><Icon name="search" size={13} /></button>
+        )
+      )}
+      {measurements.length > 0 && runs.length > 0 && (
         <>
-          <div className="seg" role="tablist">
-            {([["summary", "Summary"], ["runs", "Runs"], ["spread", "Spread"]] as [View, string][]).map(([id, label]) => (
+          <div className="seg specs-views" role="tablist">
+            {views.map(([id, label]) => (
               <button key={id} className={view === id ? "on" : ""} data-specs={`view-${id}`} onClick={() => setView(id)}>{label}</button>
             ))}
           </div>
-          <input className="specs-filter" placeholder={view === "summary" ? "Filter measurements" : "Filter runs"} value={text} onChange={(e) => setText(e.target.value)} />
-          <button className={`ghost small${failing ? " on" : ""}`} aria-pressed={failing} title="Show only what fails" onClick={() => setFailing(!failing)}>Failing</button>
+          <Dropdown className="ghost small specs-views-menu" title="View" button={<>{views.find(([id]) => id === view)![1]} <Icon name="down" size={10} /></>}>
+            {(close) => views.map(([id, label]) => <button key={id} role="menuitemradio" aria-checked={view === id} onClick={() => (close(), setView(id))}>{label}</button>)}
+          </Dropdown>
         </>
       )}
-      {summary.tone === "fail" && !running && (
-        <button className="ghost small" data-agent="copy-specs" title="Copy a context packet about the failing specs for an AI agent (Shift+click to open the brief)" onClick={(e) => (e.shiftKey ? openAgentModal("brief", "fix-specs") : copyBrief("fix-specs"))}>Ask AI</button>
-      )}
-      {!running && <SpecCompareMenu cellId={cell.id} />}
-      <button className="ghost small" data-specs="conditions" title="Corners, temperatures, supply voltages, sweep points and Monte Carlo runs" onClick={() => setConditions(true)}>
-        <Icon name="corner" size={12} /> {conditionText}
-      </button>
-      <button className="ghost small" data-specs="add" onClick={() => useSpecs.setState({ editing: "new" })}><Icon name="plus" size={12} /> Measurement</button>
-      <button className="ghost small" title="Import specs from a CACE YAML datasheet" onClick={importCace}>Import CACE</button>
-      {measurements.length > 0 && (
-        <>
-          <button className="ghost small" title="Save as a CACE v2 YAML datasheet" onClick={() => void exportAs("cace")}>CACE</button>
-          <button className="ghost small" title="Save the table as a CSV file" onClick={() => void exportAs("csv")}>CSV</button>
-          <button className="ghost small" title="Save a report as one HTML file" onClick={() => void exportAs("html")}>Report</button>
-        </>
-      )}
+      <Dropdown className="icon small" title="More" align="right" button={<span data-specs="more"><Icon name="more" size={14} /></span>}>
+        {(close) => (
+          <>
+            <button role="menuitem" data-specs="add" onClick={() => (close(), addMeasurement())}>Add measurement</button>
+            {summary.tone === "fail" && !running && <button role="menuitem" data-agent="copy-specs" onClick={(e) => (close(), e.shiftKey ? openAgentModal("brief", "fix-specs") : copyBrief("fix-specs"))}>Ask AI about the failing specs</button>}
+            <hr />
+            <button role="menuitem" data-specs="testbench-add" disabled={running} onClick={() => (close(), applyEdit((c) => addTestbench(c, freeTestbenchName(c)), "New testbench: set up its analyses in Simulate → Analyses and add its measurements."))}>New testbench</button>
+            <button role="menuitem" disabled={running} onClick={() => (close(), setRenaming(activeTb))}>Rename testbench…</button>
+            {testbenches.length > 1 && <button role="menuitem" data-specs="testbench-remove" disabled={running} onClick={() => (close(), applyEdit((c) => removeTestbench(c, activeTb), `Removed testbench ${activeTb}. Undo brings it back.`))}>Remove testbench {activeTb}</button>}
+            <hr />
+            <button role="menuitem" onClick={() => (close(), importCace())}>Import CACE datasheet…</button>
+            {measurements.length > 0 && (
+              <>
+                <button role="menuitem" onClick={() => (close(), void exportAs("cace"))}>Export CACE datasheet…</button>
+                <button role="menuitem" disabled={!finished.length} onClick={() => (close(), void exportAs("csv"))}>Export table as CSV…</button>
+                <button role="menuitem" disabled={!finished.length} onClick={() => (close(), void exportAs("html"))}>Export report…</button>
+              </>
+            )}
+          </>
+        )}
+      </Dropdown>
     </div>
   );
 
@@ -247,7 +275,7 @@ export function Specs() {
   if (!measurements.length) {
     body = (
       <div className="wave-empty">
-        <p><b>No measurements yet</b></p>
+        <h3>No measurements yet</h3>
         <p className="muted">Save a gain, delay or current, give it limits, and it is checked at every corner.</p>
         <button className="primary small" onClick={() => useSpecs.setState({ editing: "new" })}><Icon name="plus" size={11} /> Add a measurement</button>
       </div>
@@ -291,6 +319,7 @@ export function Specs() {
               );
             })}
             {!rows.length && <tr><td colSpan={10} className="muted">Nothing matches the filter.</td></tr>}
+            {!needle && !failing && <tr className="specs-addrow"><td /><td colSpan={9}><button className="link" data-specs="add-row" onClick={addMeasurement}><Icon name="plus" size={11} /> Add measurement</button></td></tr>}
           </tbody>
         </table>
       </div>
@@ -366,10 +395,12 @@ export function Specs() {
     <div className="specs">
       {bar}
       {mine && state.error && <div className="specs-note error">{state.error}</div>}
-      {!running && measurements.length > 0 && (
+      {!running && measurements.length > 0 && runs.length > 0 && (
         // One line: the verdict, with when and how it was run beside it rather than beneath.
         <div className="specs-result">
           <span className={`specs-verdict ${summary.tone}`} data-specs="verdict">{summary.verdict}</span>
+          {(summary.tone === "fail" || failing) && <button className={`ghost small${failing ? " on" : ""}`} aria-pressed={failing} data-specs="failing" onClick={() => setFailing(!failing)}>{failing ? "Showing failing only" : "Show only failing"}</button>}
+          <SpecCompareMenu cellId={cell.id} />
           {runs.length > 0 && (
             <span className={`specs-note${stale ? " stale" : ""}`} data-specs="note">
               {stale && <b>The drawing, the settings or the measurements have changed since these results. {autoRun ? "Re-running…" : "Run again to update them."} </b>}
