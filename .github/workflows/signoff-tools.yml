@@ -92,7 +92,7 @@ jobs:
           path: |
             out
             klayout-src/LICENSE
-          key: klayout-${{ env.KLAYOUT_VERSION }}-${{ matrix.platform }}-build1
+          key: klayout-${{ env.KLAYOUT_VERSION }}-${{ matrix.platform }}-build2
 
       - name: Get the KLayout source
         if: steps.cache.outputs.cache-hit != 'true'
@@ -103,6 +103,10 @@ jobs:
           # them whenever Qt is off.
           perl -0pi -e 's/!equals\(HAVE_PYTHON, "0"\) \{/PYTHON = python3\n  !equals(HAVE_QT, "1") {/' klayout-src/src/klayout.pri
           grep -n 'PYTHON = python3' klayout-src/src/klayout.pri
+          # Decks ask RBA::Application for KLayout's version (GF180MCU's DRC), which the batch
+          # runner has not got: give it one that answers as klayout -b does.
+          perl -0pi -e 's/(  std::string script = tl::absolute_file_path \(data.script\);)/  ruby.eval_string ("module RBA; unless const_defined?(:Application); class Application; def self.instance; \@instance ||= new; end; def version; \x27KLayout $ENV{KLAYOUT_VERSION}\x27; end; def is_editable?; false; end; end; end; end");\n\n$1/' klayout-src/src/buddies/src/bd/strmrun.cc
+          grep -n 'class Application' klayout-src/src/buddies/src/bd/strmrun.cc
 
       - name: Build
         if: steps.cache.outputs.cache-hit != 'true'
@@ -122,7 +126,7 @@ jobs:
           path: |
             out
             klayout-src/LICENSE
-          key: klayout-${{ env.KLAYOUT_VERSION }}-${{ matrix.platform }}-build1
+          key: klayout-${{ env.KLAYOUT_VERSION }}-${{ matrix.platform }}-build2
 
       - name: Pack with Ruby and the libraries it needs
         run: KLAYOUT_SRC="$PWD/klayout-src" bash tools/signoff-tools/pack-klayout.sh out pack
@@ -135,10 +139,16 @@ jobs:
           l1 = ly.layer(1, 0)
           top.shapes(l1).insert(RBA::Box.new(0, 0, 100, 1000))
           top.shapes(l1).insert(RBA::Box.new(150, 0, 250, 1000))
-          source(ly, top)
+          # Through a GDS file, as the decks get their input (needs the stream plug-ins).
+          ly.write("smoke.gds")
+          source("smoke.gds")
           hits = input(1, 0).space(0.1.um).count
           require "set"
           require "json"
+          require "logger"
+          require "optparse"
+          v = RBA::Application.instance.version.split(".").map(&:to_i)
+          raise "version #{v}" unless v[1] > 0
           puts "space violations: #{hits}, #{$mode}"
           exit(hits == 1 && $mode == "smoke" ? 0 : 3)
           EOF
@@ -289,6 +299,34 @@ jobs:
       - name: Install the PDK, its decks and the packed tools
         shell: bash
         run: node tools/setup.ts --skip-engine --skip-avt --signoff-tools-from signoff-archives ${{ matrix.pdk }}
+      # Diagnostic (temporary): what Magic extracts on Windows for a diode Netgen finds a different area on.
+      - name: Extract one SKY130 diode (diagnostic)
+        if: matrix.platform == 'win32-x64' && matrix.pdk == 'sky130'
+        continue-on-error: true
+        shell: bash
+        run: |
+          cat > diode-debug.ts <<'EOF'
+          import { generateLayoutFromCell } from "./core/layout.ts";
+          import { loadPdk, techDir } from "./core/pdk-node.ts";
+          import { runSignoffJob } from "./core/physical-tools.ts";
+          import { buildSignoffJob, readSignoffRun } from "./core/signoff.ts";
+          const pdk = loadPdk("sky130");
+          for (const id of ["diode_pw2nd_05v5", "diode_pd2nw_05v5"]) for (const m of [1, 2]) {
+            const d = pdk.devices.find((x) => x.id === id)!;
+            const conn: Record<string, string> = {}; const ends = ["a", "b"];
+            for (const p of d.pins) conn[p.name] = ends.shift() ?? "0";
+            const circuit: any = { format: "latchworks.circuit/0", name: "alone", ground: "0", instances: [{ id: "X1", device: id, conn, params: { m } }], analyses: [] };
+            const layout = generateLayoutFromCell(circuit, { pdk });
+            const job = buildSignoffJob("lvs-netgen", { pdk, layout, circuit });
+            const run = runSignoffJob(job, { techDir: techDir(pdk) });
+            const rep = readSignoffRun(job, run);
+            console.log(`##### ${id} m=${m}: ${rep.status} ${rep.clean} ${rep.summary}`);
+            console.log(JSON.stringify(layout.shapes.filter((s: any) => s.device).map((s: any) => [s.layer, s.x1, s.y1, s.x2, s.y2])));
+            for (const [k, v] of Object.entries(run.outputs)) if (/spice|ext/.test(k)) console.log("== " + k + "\n" + String(v).slice(0, 3000));
+            for (const st of run.steps) console.log("== step " + st.code + "\n" + String(st.stdout ?? "").slice(-3000) + String(st.stderr ?? "").slice(-1500));
+          }
+          EOF
+          node diode-debug.ts
       - name: Run the decks
         shell: bash
         env:

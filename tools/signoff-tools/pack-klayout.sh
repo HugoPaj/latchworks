@@ -41,6 +41,8 @@ for d in "$out" "$out"/*_plugins; do
   done
   find "$d" -maxdepth 1 -type l -delete
 done
+# KLayout loads every lib*.so in a plug-in folder (not lib*.so.0): plug-ins keep the plain name.
+for f in "$out"/*_plugins/*.so.*; do [ -f "$f" ] && mv "$f" "${f%%.so.*}.so"; done
 
 rubylib=$(ruby -e 'print RbConfig::CONFIG["rubylibdir"]')
 rubyarch=$(ruby -e 'print RbConfig::CONFIG["archdir"]')
@@ -51,6 +53,19 @@ case "$rubyarch" in
   "$rubylib"/*) arch="lib/ruby/${rubyarch#"$rubylib"/}" ;;
   *) cp -R "$rubyarch" "$out/lib/ruby-arch"; arch="lib/ruby-arch" ;;
 esac
+# Ruby 3.4 and later moved libraries the decks use (logger, ...) out into bundled gems: their
+# library folders (and compiled extensions) go into lib/ruby-gems, which RUBYLIB names too.
+mkdir -p "$out/lib/ruby-gems"
+ruby -e '
+  skip = %w[rbs typeprof debug rake test-unit minitest power_assert repl_type_completor rdoc]
+  Gem::Specification.each do |s|
+    next if s.default_gem? || s.base_dir != Gem.default_dir || skip.include?(s.name)
+    s.full_require_paths.each { |d| puts d if File.directory?(d) }
+  end' | tr -d '\r' | while read -r d; do
+  [ "$(uname -s)" = Linux ] || d=$(cygpath -u "$d" 2>/dev/null || echo "$d")
+  echo "bundled gem library: $d"
+  cp -R "$d/." "$out/lib/ruby-gems/"
+done
 # Debug symbols are not shipped; copied files may be read-only (relocation writes them).
 find "$out" -name '*.dSYM' -prune -exec rm -rf {} +
 chmod -R u+w "$out"
@@ -80,7 +95,7 @@ case "$(uname -s)" in
     exe=.exe
     sep=';'
     # Every DLL strmrun, its plug-ins and Ruby's extensions load that is not part of Windows.
-    for f in "$out"/strmrun.exe "$out"/*.dll "$out"/db_plugins/*.dll $(find "$out/$arch" -name '*.so'); do
+    for f in "$out"/strmrun.exe "$out"/*.dll "$out"/db_plugins/*.dll $(find "$out/$arch" "$out/lib/ruby-gems" -name '*.so'); do
       ntldd -R "$f" 2>/dev/null | awk '/ucrt64/ { print $3 }'
     done | tr '\\' '/' | sort -u | while read -r dll; do
       [ -f "$out/$(basename "$dll")" ] || cp "$(cygpath -u "$dll")" "$out/"
@@ -95,7 +110,7 @@ cat > "$out/tool.json" <<EOF
   "program": "strmrun$exe",
   "args": [],
   "argStyle": "strmrun",
-  "env": { "RUBYLIB": "{dir}/lib/ruby$sep{dir}/$arch" },
+  "env": { "RUBYLIB": "{dir}/lib/ruby$sep{dir}/$arch$sep{dir}/lib/ruby-gems" },
   "ruby": "$rubyver"
 }
 EOF
