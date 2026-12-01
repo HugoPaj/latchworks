@@ -126,6 +126,7 @@ const indexed = () => {
   }
 };
 await until("the index lists both runs and both spec tables", indexed);
+assert.match(readFileSync(join(projectDir, ".latchworks", ".gitignore"), "utf8"), /^runs\/$/m, "the runs are kept out of git");
 assert.equal(readdirSync(runsDir).filter((f) => f.endsWith(".bin")).length, 2, "both runs' values are on disk");
 await page.reload();
 await page.waitForFunction(`window.latchworks?.useApp.getState().pdks.length > 0`);
