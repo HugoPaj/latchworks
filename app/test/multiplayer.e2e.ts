@@ -188,7 +188,7 @@ try {
   await place(ben, "g", 140, 100); // then Ben adds a second ground
   await until("Ana sees the second ground", async () => (await names(ana)).length === 5);
   await ana.getByRole("tab", { name: "Edit" }).click();
-  assert.equal(await ana.getByRole("button", { name: "Undo", exact: true }).isEnabled(), true);
+  assert.equal(await ana.locator(".titlebar").getByRole("button", { name: "Undo", exact: true }).isEnabled(), true);
   await ana.keyboard.press("Control+z");
   await until("Ana's move is undone for both", async () => (await partAt(ana, "M1"))?.x === 0 && (await partAt(ben, "M1"))?.x === 0);
   assert.equal((await names(ana)).length, 5, "Ben's later edit is untouched by Ana's undo");

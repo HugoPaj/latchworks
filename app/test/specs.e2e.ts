@@ -20,7 +20,7 @@ page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
 
 const shot = (name: string) => page.screenshot({ path: join(shots, `${name}.png`) });
 const state = <T>(fn: string): Promise<T> => page.evaluate(`(() => { const s = window.latchworks.useApp.getState(); const cell = s.project?.cells.find(c => c.id === s.cellId); return (${fn})(s, cell); })()`) as Promise<T>;
-const specs = <T>(fn: string): Promise<T> => page.evaluate(`(async () => { const m = await import("/src/specs-run.ts"); return (${fn})(m.useSpecs.getState(), m); })()`) as Promise<T>;
+const specs = <T>(fn: string): Promise<T> => page.evaluate(`(async () => { const m = window.latchworks.specs; return (${fn})(m.useSpecs.getState(), m); })()`) as Promise<T>;
 const sel = (name: string) => page.locator(`[data-specs="${name}"]`);
 /** Chooses from one of the form's drop-downs. */
 const pick = async (name: string, value: string) => {
@@ -141,7 +141,7 @@ assert.equal(runs.filter((r) => r.nominal).length, 1);
 const verdict = await sel("verdict").innerText();
 assert.equal(verdict, `All 2 specs pass across ${runs.length} runs`);
 assert.equal(await sel("tab").locator(".count.ok").count(), 1, "the tab shows a pass");
-assert.equal(await sel("summary").locator("tbody tr").count(), 2);
+assert.equal(await sel("summary").locator("tbody tr:not(.specs-addrow)").count(), 2);
 assert.equal(await sel("summary").locator("tbody tr.pass").count(), 2);
 await shot("s4-summary-pass");
 
@@ -150,7 +150,7 @@ const id = (await state<{ id: string }[]>("(s, c) => c.specs.measurements"))[0].
 const delays = runs.map((r) => r.values[id] as number).sort((a, b) => a - b);
 const slowest = runs.find((r) => r.values[id] === delays[delays.length - 1])!;
 const limit = (delays[delays.length - 2] + delays[delays.length - 1]) / 2;
-await page.evaluate(`(async () => { const m = await import("/src/specs-run.ts"); const { useApp } = window.latchworks; const s = useApp.getState(); const c = s.project.cells.find(c => c.id === s.cellId); m.saveMeasurement({ ...c.specs.measurements[0], max: ${limit} }); })()`);
+await page.evaluate(`(async () => { const m = window.latchworks.specs; const { useApp } = window.latchworks; const s = useApp.getState(); const c = s.project.cells.find(c => c.id === s.cellId); m.saveMeasurement({ ...c.specs.measurements[0], max: ${limit} }); })()`);
 await page.waitForFunction(`document.querySelector('[data-specs="verdict"]').innerText.includes("fails")`);
 assert.equal(await sel("verdict").innerText(), `1 of 2 specs pass; Delay IN↑→OUT↓ fails at ${slowest.label}`);
 assert.equal(await page.locator('[data-specs="note"].stale').count(), 0, "changing a limit does not make the results stale");

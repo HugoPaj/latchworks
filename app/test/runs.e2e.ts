@@ -81,7 +81,7 @@ await shot("r2-overlay");
 
 // ---- Spec tables before and after a change, compared ----
 await page.evaluate(`(async () => {
-  const m = await import("/src/specs-run.ts");
+  const m = window.latchworks.specs;
   m.saveMeasurement({ id: "m_max_out", name: "Max OUT", analysis: "tran", kind: "max", signal: "out" });
   m.saveMeasurement({ id: "m_min_out", name: "Min OUT", analysis: "tran", kind: "min", signal: "out", max: 1 });
   const { useApp } = window.latchworks;
@@ -90,7 +90,7 @@ await page.evaluate(`(async () => {
   m.setMatrix({ corners: [s.project.corner] });
 })()`);
 const runSpecs = async () => {
-  await page.evaluate(`(async () => { const m = await import("/src/specs-run.ts"); await m.runAll(); })()`);
+  await page.evaluate(`(async () => { const m = window.latchworks.specs; await m.runAll(); })()`);
 };
 await runSpecs();
 await page.evaluate(`(() => {

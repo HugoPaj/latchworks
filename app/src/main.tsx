@@ -8,11 +8,13 @@ import { opActions, opView, useOp } from "./opstate.ts";
 import { AppBoundary } from "./ui/ErrorBoundary.tsx";
 import { injectPanelCrash } from "./ui/panel-error.ts";
 import { startRecoveryJournal, useRecovery } from "./recovery-journal.ts";
+import * as specsRun from "./specs-run.ts";
 import "./styles.css";
 
 document.documentElement.dataset.theme = useApp.getState().theme;
-// Exposed for automated UI tests.
-(window as unknown as { latchworks: unknown }).latchworks = { useApp, actions, useCollab, collab, useOp, opActions, opView, useLayout, layoutActions, crashPanel: injectPanelCrash, useRecovery };
+// Exposed for automated UI tests. Tests reach modules through here rather than import("/src/…"): a dev server
+// that has hot-reloaded serves the app's copy with a ?t= suffix, and a plain import would load a second, empty one.
+(window as unknown as { latchworks: unknown }).latchworks = { useApp, actions, useCollab, collab, useOp, opActions, opView, useLayout, layoutActions, crashPanel: injectPanelCrash, useRecovery, specs: specsRun };
 createRoot(document.getElementById("root")!).render(<StrictMode><AppBoundary save={actions.flushSave}><App /></AppBoundary></StrictMode>);
 // Unsaved changes survive a crash of the window (recovery-journal.ts).
 startRecoveryJournal();

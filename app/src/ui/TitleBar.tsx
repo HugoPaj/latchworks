@@ -45,8 +45,9 @@ export function TitleBar() {
   const runTime = useApp((s) => (s.sim.status === "running" ? elapsedText(s.sim.live?.seconds ?? 0) : ""));
   const runText = useApp((s) => (s.sim.status === "running" ? runReadout(s.sim).detail : ""));
   const dir = useApp((s) => s.dir);
-  const canUndo = useApp((s) => s.past.length > 0);
-  const canRedo = useApp((s) => s.future.length > 0);
+  // In a live session undo lives in the shared document (sharedUndo), not in the local history.
+  const canUndo = useApp((s) => (s.sharedUndo ? s.sharedUndo.undo : s.past.length > 0));
+  const canRedo = useApp((s) => (s.sharedUndo ? s.sharedUndo.redo : s.future.length > 0));
   const key = closedKey(dir, project.name);
   const [closed, setClosedState] = useState<string[]>(() => readClosed(key));
   useEffect(() => setClosedState(readClosed(key)), [key]);
