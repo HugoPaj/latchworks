@@ -58,6 +58,7 @@ test("website: no broken local src/href links and every in-page anchor exists", 
     for (const m of html.matchAll(/aria-controls="([^"]+)"/g)) assert.ok(html.includes(`id="${m[1]}"`), `${page}: panel ${m[1]}`);
     for (const m of html.matchAll(/data-copy="([^"]+)"/g)) assert.ok(html.includes(`id="${m[1]}"`), `${page}: copy target ${m[1]}`);
     assert.match(html, /<meta property="og:title"/, `${page} has OpenGraph tags`);
+    assert.doesNotMatch(html.replace(/<meta [^>]*>/g, ""), /og\.png/, `${page} shows the share banner only in its meta tags`);
     assert.match(html, /<link rel="icon" type="image\/svg\+xml" href="\.\/assets\/icon\.svg">/, `${page} has the SVG favicon`);
   }
   const download = readFileSync(join(SITE, "download.html"), "utf8");
