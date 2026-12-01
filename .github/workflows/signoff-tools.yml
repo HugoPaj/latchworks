@@ -274,7 +274,9 @@ jobs:
   decks:
     name: ${{ matrix.pdk }} decks on ${{ matrix.platform }}
     needs: [klayout, magic-netgen]
-    if: inputs.parts == 'all'
+    # Also when another OS's build did not run (GitHub's macOS runners are often unavailable):
+    # each platform's decks need only its own archives, and fail without them.
+    if: ${{ !cancelled() && inputs.parts == 'all' }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -354,7 +356,7 @@ jobs:
   compare:
     name: Bundled KLayout against klayout -b (linux-x64)
     needs: [klayout, magic-netgen]
-    if: inputs.parts == 'all'
+    if: ${{ !cancelled() && inputs.parts == 'all' }}
     runs-on: ubuntu-24.04
     env:
       KLAYOUT_DEB: https://www.klayout.org/downloads/Ubuntu-24/klayout_0.30.14-1_amd64.deb
