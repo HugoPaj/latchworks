@@ -233,7 +233,10 @@ layer palette and the DRC / LVS / PEX / Density / Export drawers.
 
 Pure logic in `app/src/model/` (`run-history.ts`, `comments.ts`, `jobs.ts`, `testbenches.ts`),
 stores beside it (`app/src/run-history-store.ts`, `app/src/jobs-store.ts`), UI in
-`app/src/ui/RunHistory.tsx` and `app/src/ui/ReviewDock.tsx`. Comments are a top-level map of
+`app/src/ui/RunHistory.tsx` and `app/src/ui/ReviewDock.tsx`. The run history of a saved project
+is kept in `.latchworks/runs/` (`index.json` and a gzipped `core/wire.ts` frame per waveform run,
+`RUN_STORE` in `run-history.ts`), written by `listRunFiles`/`readRunFile`/`writeRunFile` of the
+backends (`app/src-tauri/src/runs.rs`, `tools/dev-backend.ts`). Comments are a top-level map of
 the shared document (`collab/shared.ts`) and `comments` in `project.json`. Review mode
 (`collab/review.ts`) puts a staging copy of the document between the window and agents on
 this computer (`AgentHub.setDoc`) and holds folder changes; Compare shows the proposal.

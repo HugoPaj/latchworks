@@ -354,6 +354,42 @@ function versionHandlers(): Record<string, Handler> {
   };
 }
 
+// ---------- run history: `.latchworks/runs/` in the project (app/src/model/run-history.ts) ----------
+// Mirrors app/src-tauri/src/runs.rs.
+
+const RUN_FILE = /^(index\.json|[A-Za-z0-9_-]+\.bin)$/;
+const runsDir = (dir: unknown) => join(assertSafeDir(dir), ".latchworks", "runs");
+function runFile(dir: unknown, name: unknown): string {
+  if (typeof name !== "string" || !RUN_FILE.test(name)) throw new Error("Bad run file name");
+  return join(runsDir(dir), name);
+}
+
+function runHandlers(): Record<string, Handler> {
+  return {
+    listRunFiles: ({ dir }) => {
+      const folder = runsDir(dir);
+      return existsSync(folder) ? readdirSync(folder).filter((f) => RUN_FILE.test(f)).sort() : [];
+    },
+    // Empty when the file is not there.
+    readRunFile: ({ dir, name }) => {
+      const file = runFile(dir, name);
+      return existsSync(file) ? new Uint8Array(readFileSync(file)) : new Uint8Array(0);
+    },
+    writeRunFile: ({ dir, name, data }) => {
+      const file = runFile(dir, name);
+      if (data === null || data === undefined) {
+        rmSync(file, { force: true });
+        return null;
+      }
+      mkdirSync(dirname(file), { recursive: true });
+      const tmp = `${file}.${process.pid}.tmp`;
+      writeFileSync(tmp, Buffer.from(String(data), "base64"));
+      renameSync(tmp, file);
+      return null;
+    },
+  };
+}
+
 /** Where crash-recovery snapshots are kept; LATCHWORKS_RECOVERY_DIR moves it (tests). */
 const recoveryDir = () => process.env.LATCHWORKS_RECOVERY_DIR || join(homedir(), ".latchworks", "recovery");
 
@@ -587,6 +623,7 @@ export const handlers: Record<string, Handler> = {
   ...agentHandlers,
   hostRelay: () => hostRelay(),
   ...versionHandlers(),
+  ...runHandlers(),
 };
 
 const LOCAL_HOST_RE = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i;

@@ -1,7 +1,8 @@
 // Earlier runs in the app: every finished Simulate and every finished spec table is kept
 // (model/run-history.ts bounds how many and how much memory), and the user can pin, name,
-// overlay and compare them. Kept in memory for the session; nothing here is written to the
-// project folder.
+// overlay and compare them. A saved project keeps them in its folder (`.latchworks/runs/`),
+// so they are there again when it is opened next; an unsaved one keeps them in memory until
+// it is saved.
 
 import { create } from "zustand";
 import { backend, type PlotData } from "./bridge.ts";
@@ -11,16 +12,25 @@ import {
   addSpecRun,
   addWaveRun,
   defaultRunName,
+  decodeRunPlots,
   deserializePinnedHistory,
   emptyHistory,
+  encodeRunPlots,
+  packRun,
+  parseRunIndex,
   heldResultIds,
+  HISTORY_LIMITS,
   pinnedHistoryKey,
   pinRun,
   plotsSize,
   releasable,
   removeRun,
   renameRun,
-  serializePinnedHistory,
+  isRunStoreName,
+  RUN_STORE,
+  runDataFile,
+  runIndexJson,
+  unpackRun,
   type History,
   type SpecRun,
   type WaveRun,
@@ -45,45 +55,6 @@ setResultHolder(() => heldResultIds(get()));
 
 let counter = 0;
 let specCounter = 0;
-
-function projectStorageKey(dir: string | null, project: Project | null): string | null {
-  if (!project) return null;
-  return dir || project.name || null;
-}
-
-function savePinnedRuns(h: History) {
-  if (typeof localStorage === "undefined") return;
-  const { dir, project } = useApp.getState();
-  const key = projectStorageKey(dir, project);
-  if (!key) return;
-  try {
-    const json = serializePinnedHistory(h);
-    if (json) localStorage.setItem(pinnedHistoryKey(key), json);
-    else localStorage.removeItem(pinnedHistoryKey(key));
-  } catch {
-    // Ignore storage quota or security errors.
-  }
-}
-
-function loadPinnedRuns(dir: string | null, project: Project | null): History {
-  if (typeof localStorage === "undefined") return emptyHistory();
-  const key = projectStorageKey(dir, project);
-  if (!key) return emptyHistory();
-  try {
-    const h = deserializePinnedHistory(localStorage.getItem(pinnedHistoryKey(key)));
-    for (const w of h.waves) {
-      const m = /^Run (\d+)\b/.exec(w.name);
-      if (m) counter = Math.max(counter, Number(m[1]));
-    }
-    for (const s of h.specs) {
-      const m = /^Specs (\d+)\b/.exec(s.name);
-      if (m) specCounter = Math.max(specCounter, Number(m[1]));
-    }
-    return h;
-  } catch {
-    return emptyHistory();
-  }
-}
 
 function drop(dropped: WaveRun[]) {
   if (!dropped.length) return;
@@ -115,21 +86,18 @@ export function pin(kind: "waves" | "specs", id: string, pinned: boolean) {
   const out = pinRun(get(), kind, id, pinned);
   if (out.error) return actions.toast(out.error);
   set({ waves: out.history.waves, specs: out.history.specs });
-  savePinnedRuns(out.history);
   drop(out.dropped);
 }
 
 export function rename(kind: "waves" | "specs", id: string, name: string) {
   const h = renameRun(get(), kind, id, name);
   set({ waves: h.waves, specs: h.specs });
-  savePinnedRuns(h);
 }
 
 export function remove(kind: "waves" | "specs", id: string) {
   const out = removeRun(get(), kind, id);
   const compareSpecs = Object.fromEntries(Object.entries(get().compareSpecs).filter(([, v]) => v !== id));
   set({ waves: out.history.waves, specs: out.history.specs, compareSpecs });
-  savePinnedRuns(out.history);
   drop(out.dropped);
 }
 
@@ -194,18 +162,176 @@ useSpecs.subscribe((s, prev) => {
   recordSpecRun({ cellId: cell.id, at: s.at, testbench: activeTestbench(cell), measurements: cell.specs?.measurements ?? [], runs: s.runs, project });
 });
 
-// A project closed or another one opened: its runs go, and any pinned runs for the opened project restore.
+// ---------- kept in the project folder ----------
+
+/** The folder the history is written to, and which waveform runs have their values there. */
+interface Disk {
+  dir: string;
+  /** Runs whose values are on disk. */
+  stored: Set<string>;
+  /** Runs kept as a summary only: too large, or their values could no longer be read. */
+  summary: Set<string>;
+}
+
+let disk: Disk | null = null;
+let writing: Promise<void> = Promise.resolve();
+let timer: ReturnType<typeof setTimeout> | null = null;
+let opening = 0;
+
+const valueCount = (plots: PlotData[]) => plots.reduce((n, p) => n + p.vars.length * p.points * (p.imag ? 2 : 1), 0);
+
+/** A run's values as a frame for disk, fetching the columns a large result left behind; null when it is kept as a summary. */
+async function runBytes(w: WaveRun): Promise<Uint8Array | null> {
+  if (!w.plots.length || valueCount(w.plots) > RUN_STORE.maxValues) return null;
+  let plots = w.plots;
+  if (plots.some((p) => p.pending)) {
+    try {
+      plots = await fetchColumns(plots, new Set(plots.flatMap((p) => p.vars.map((v) => v.name))));
+    } catch {
+      return null;
+    }
+    if (unfetched(plots, new Set(plots.flatMap((p) => p.vars.map((v) => v.name)))).length) return null;
+  }
+  return encodeRunPlots(plots);
+}
+
+/** Writes new runs' values, then the index, then removes the values of runs no longer kept. */
+async function sync(d: Disk, h: History) {
+  const api = await backend();
+  for (const w of h.waves) {
+    if (d.stored.has(w.id) || d.summary.has(w.id) || !w.plots.length) continue;
+    const name = runDataFile(w.id);
+    const bytes = name ? await runBytes(w) : null;
+    if (!name || !bytes) {
+      d.summary.add(w.id);
+      continue;
+    }
+    await api.writeRunFile(d.dir, name, await packRun(bytes));
+    d.stored.add(w.id);
+  }
+  await api.writeRunFile(d.dir, RUN_STORE.index, new TextEncoder().encode(runIndexJson(h, (w) => d.stored.has(w.id))));
+  const kept = new Set(h.waves.map((w) => w.id));
+  for (const id of [...d.stored]) {
+    if (kept.has(id)) continue;
+    await api.writeRunFile(d.dir, runDataFile(id)!, null);
+    d.stored.delete(id);
+  }
+}
+
+function flush() {
+  if (timer) clearTimeout(timer);
+  timer = null;
+  const d = disk;
+  if (!d) return;
+  const h = { waves: get().waves, specs: get().specs };
+  writing = writing
+    .then(() => sync(d, h))
+    .catch((e) => actions.toast(`Could not keep the run history in the project folder: ${String((e as Error)?.message ?? e)}. Check that the folder can be written to; the runs stay here until the app closes.`));
+}
+
+function persist() {
+  if (!disk) return;
+  if (timer) clearTimeout(timer);
+  timer = setTimeout(flush, 300);
+}
+
+function numberRuns(h: History) {
+  for (const w of h.waves) {
+    const m = /^Run (\d+)\b/.exec(w.name);
+    if (m) counter = Math.max(counter, Number(m[1]));
+  }
+  for (const s of h.specs) {
+    const m = /^Specs (\d+)\b/.exec(s.name);
+    if (m) specCounter = Math.max(specCounter, Number(m[1]));
+  }
+}
+
+/** Earlier versions kept pinned runs (without values) in the browser's storage, keyed by folder. */
+function takeOldPinnedRuns(dir: string): History {
+  try {
+    if (typeof localStorage === "undefined") return emptyHistory();
+    const key = pinnedHistoryKey(dir);
+    const h = deserializePinnedHistory(localStorage.getItem(key));
+    localStorage.removeItem(key);
+    return h;
+  } catch {
+    return emptyHistory();
+  }
+}
+
+/** Reads the history kept in a project folder, then each kept run's values, newest first. */
+async function openStore(dir: string) {
+  const turn = ++opening;
+  const api = await backend();
+  let index: Uint8Array | null = null;
+  try {
+    index = await api.readRunFile(dir, RUN_STORE.index);
+  } catch {
+    // An unreadable index is treated as none; the next run writes a new one.
+  }
+  if (turn !== opening) return;
+  const { history, withData } = index ? parseRunIndex(new TextDecoder().decode(index)) : { history: takeOldPinnedRuns(dir), withData: [] as string[] };
+  numberRuns(history);
+  const d: Disk = { dir, stored: new Set(withData), summary: new Set() };
+  // Runs that finished while the folder was being read come first.
+  const now = get();
+  set({ waves: [...now.waves, ...history.waves.filter((w) => !now.waves.some((x) => x.id === w.id))], specs: [...now.specs, ...history.specs.filter((s) => !now.specs.some((x) => x.id === s.id))] });
+  disk = d;
+  persist();
+  let budget = HISTORY_LIMITS.numbers - get().waves.reduce((n, w) => n + w.size, 0);
+  for (const w of history.waves) {
+    if (!d.stored.has(w.id)) continue;
+    try {
+      const bytes = await api.readRunFile(dir, runDataFile(w.id)!);
+      if (turn !== opening) return;
+      if (!bytes) throw new Error("missing");
+      const plots = decodeRunPlots(await unpackRun(bytes));
+      const size = plotsSize(plots);
+      // Over the memory bound the rest stay on disk, listed as summaries until opened again.
+      if (size > budget) break;
+      budget -= size;
+      set((s) => ({ waves: s.waves.map((x) => (x.id === w.id ? { ...x, plots, size } : x)) }));
+    } catch {
+      if (turn !== opening) return;
+      d.stored.delete(w.id);
+      d.summary.add(w.id);
+      persist();
+    }
+  }
+  // Values left behind by a run that is no longer listed (the app closed between writes).
+  try {
+    for (const name of await api.listRunFiles(dir)) {
+      if (turn !== opening) return;
+      if (isRunStoreName(name) && name !== RUN_STORE.index && ![...d.stored].some((id) => runDataFile(id) === name)) await api.writeRunFile(dir, name, null);
+    }
+  } catch {
+    // Left for the next time the project is opened.
+  }
+}
+
+// Every change to the kept runs is written to the project folder: a run added or removed at
+// once (the app may be closed right after), renames and pins after a short pause.
+useRuns.subscribe((s, prev) => {
+  if (s.waves.length !== prev.waves.length || s.specs.length !== prev.specs.length) flush();
+  else if (s.waves !== prev.waves || s.specs !== prev.specs) persist();
+});
+
+// A project closed or another one opened: its runs go, and the opened project's come back.
 useApp.subscribe((s, prev) => {
   if (s.dir === prev.dir && !!s.project === !!prev.project) return;
-  // Saving an unsaved project to disk for the first time keeps its runs and migrates pinned ones to the new folder key.
+  // An unsaved project saved to a folder for the first time keeps its runs, now written there.
   if (prev.project && s.project && !prev.dir && s.dir && prev.project.name === s.project.name) {
-    savePinnedRuns(get());
+    disk = { dir: s.dir, stored: new Set(), summary: new Set() };
+    persist();
     return;
   }
+  flush();
+  disk = null;
+  opening++;
   const dropped = get().waves;
-  const restored = s.project ? loadPinnedRuns(s.dir, s.project) : emptyHistory();
-  set({ ...restored, overlay: {}, compareSpecs: {} });
+  set({ ...emptyHistory(), overlay: {}, compareSpecs: {} });
   drop(dropped);
+  if (s.project && s.dir) void openStore(s.dir);
 });
 
 if (typeof window !== "undefined") (window as unknown as { latchworksRuns: unknown }).latchworksRuns = { useRuns, pin, rename, remove, setOverlay, setCompareSpecs };

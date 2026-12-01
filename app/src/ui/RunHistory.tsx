@@ -20,9 +20,14 @@ export function isOnScreen(run: WaveRun, sim: SimState): boolean {
   });
 }
 
-const when = (at: number | string) => new Date(at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+/** The time, with the date for a run from another day (runs are kept in the project folder). */
+const when = (at: number | string) => {
+  const d = new Date(at);
+  const time = d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  return d.toDateString() === new Date().toDateString() ? time : `${d.toLocaleDateString(undefined, { day: "numeric", month: "short", year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric" })} ${time}`;
+};
 const kinds = (run: WaveRun) => {
-  if (!run.plots.length) return "Summary only";
+  if (!run.plots.length) return "Summary only (values not kept)";
   return [...new Set(run.plots.map(plotKind).filter((k): k is ResultKind => !!k && k in RESULT_LABEL))].map((k) => RESULT_LABEL[k]).join(", ");
 };
 
@@ -46,8 +51,9 @@ export function RunHistoryBody() {
   return (
     <div className="run-history" data-runs="dialog">
       <p className="muted">
-        The last {HISTORY_LIMITS.waves} simulations and {HISTORY_LIMITS.specs} spec tables of each schematic are kept while the app is open; pin a run to keep it longer. Overlay an
-        earlier run on the waveforms, or compare a spec table with the current one, to see what a change did.
+        The last {HISTORY_LIMITS.waves} simulations and {HISTORY_LIMITS.specs} spec tables of each schematic are kept in the project folder (.latchworks/runs), so they are
+        here when you open the project again; pin a run to keep it longer. Overlay an earlier run on the waveforms, or compare a spec table with the current one, to see what a
+        change did.
       </p>
       <h4>Simulations</h4>
       {!waves.length ? (

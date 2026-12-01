@@ -8,6 +8,7 @@
 // measurement and condition) and are kept in larger numbers.
 
 import type { PlotData } from "../bridge.ts";
+import { decodeFrame, encodeFrame, type FrameColumn } from "../../../core/wire.ts";
 import type { ResultSet } from "./results.ts";
 import type { SweepInfo } from "./run.ts";
 import { hasLimits, summarise, unitOf, type RunResult, type Summary } from "./specs.ts";
@@ -258,63 +259,115 @@ export function deltaVerdict(rows: SpecDeltaRow[]): string {
   return parts.join(", ");
 }
 
-// ---------- pinned run persistence ----------
+// ---------- kept in the project folder ----------
+//
+// The history is written to `.latchworks/runs/` in the project folder (beside the cell
+// snapshots in `.latchworks/history/`), so it survives closing the app:
+//
+//   index.json      every kept run: names, pins, the spec tables, what each was run on
+//   <run id>.bin    one waveform run's values, the same frame as a simulation result
+//                   (core/wire.ts: JSON header, then the raw 64-bit values), gzipped
+//
+// A run with more than RUN_STORE.maxValues values is kept as a summary only (name, time,
+// settings, what changed since), as is a large result whose columns can no longer be read.
 
-export const PINNED_STORAGE_MAX_BYTES = 512 * 1024;
+export const RUN_STORE = {
+  /** Values of one waveform run written to disk at most: 4e6 is 32 MB before compression. */
+  maxValues: 4e6,
+  index: "index.json",
+};
+
+/** File holding a waveform run's values; null for an id that is not a plain name. */
+export const runDataFile = (id: string) => (/^[A-Za-z0-9_-]+$/.test(id) ? `${id}.bin` : null);
+
+/** True for the names `.latchworks/runs/` may hold. */
+export const isRunStoreName = (name: string) => name === RUN_STORE.index || /^[A-Za-z0-9_-]+\.bin$/.test(name);
+
+/** The project as a run saw it, cut to the run's cell (enough to say what changed since). */
+function cellSnapshot(p: Project, cellId: string): Project {
+  const cell = p.cells.find((c) => c.id === cellId);
+  return { format: p.format, name: p.name, pdk: p.pdk, corner: p.corner, cells: cell ? [{ ...cell, layout: undefined }] : [] } as Project;
+}
+
+/** Index of the kept runs. `stored` names the waveform runs whose values are (or will be) on disk. */
+export function runIndexJson(h: History, stored: (w: WaveRun) => boolean): string {
+  const waves = h.waves.map((w) => ({ ...w, plots: [], size: 0, data: stored(w), project: cellSnapshot(w.project, w.cellId) }));
+  const specs = h.specs.map((s) => ({ ...s, project: cellSnapshot(s.project, s.cellId) }));
+  return JSON.stringify({ v: 2, waves, specs });
+}
+
+/** Reads an index back: the runs (waveform runs without their values) and which have values on disk. */
+export function parseRunIndex(text: string | null | undefined): { history: History; withData: string[] } {
+  const none = { history: emptyHistory(), withData: [] };
+  if (!text) return none;
+  try {
+    const parsed = JSON.parse(text) as { waves?: (WaveRun & { data?: boolean })[]; specs?: SpecRun[] };
+    if (!parsed || typeof parsed !== "object") return none;
+    const ok = (r: { id?: unknown; cellId?: unknown; name?: unknown } | null) => !!r && typeof r.id === "string" && typeof r.cellId === "string" && typeof r.name === "string";
+    const raw = Array.isArray(parsed.waves) ? parsed.waves.filter(ok) : [];
+    const waves: WaveRun[] = raw.map(({ data: _data, ...w }) => ({ ...w, pinned: !!w.pinned, plots: [], size: 0, sweep: w.sweep ?? null, ran: w.ran ?? null }));
+    const specs: SpecRun[] = Array.isArray(parsed.specs) ? parsed.specs.filter((s) => ok(s) && Array.isArray(s.runs)).map((s) => ({ ...s, pinned: !!s.pinned })) : [];
+    return { history: { waves, specs }, withData: raw.filter((w) => w.data && runDataFile(w.id)).map((w) => w.id) };
+  } catch {
+    return none;
+  }
+}
+
+interface StoredPlot {
+  name: string;
+  vars: { name: string; type: string }[];
+  points: number;
+  complex: boolean;
+  run?: PlotData["run"];
+}
+
+/** A waveform run's values as one frame (every column must have been fetched). */
+export function encodeRunPlots(plots: PlotData[]): Uint8Array {
+  const columns: FrameColumn[] = [];
+  const data: Float64Array[] = [];
+  plots.forEach((p, plot) => {
+    p.data.forEach((d, variable) => (columns.push({ plot, variable, length: d.length }), data.push(d)));
+    p.imag?.forEach((d, variable) => (columns.push({ plot, variable, imag: true, length: d.length }), data.push(d)));
+  });
+  const header = { v: 1, plots: plots.map((p): StoredPlot => ({ name: p.name, vars: p.vars, points: p.points, complex: !!p.imag, ...(p.run ? { run: p.run } : {}) })), columns };
+  return encodeFrame(header, data);
+}
+
+export function decodeRunPlots(bytes: Uint8Array): PlotData[] {
+  const buffer = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength ? (bytes.buffer as ArrayBuffer) : (bytes.slice().buffer as ArrayBuffer);
+  const { header, columns } = decodeFrame<{ plots: StoredPlot[]; columns: FrameColumn[] }>(buffer);
+  const plots: PlotData[] = header.plots.map((p) => ({ name: p.name, vars: p.vars, points: p.points, data: p.vars.map(() => new Float64Array(0)), ...(p.complex ? { imag: p.vars.map(() => new Float64Array(0)) } : {}), ...(p.run ? { run: p.run } : {}) }));
+  header.columns.forEach((c, i) => {
+    const p = plots[c.plot];
+    if (!p) throw new Error("The saved run is damaged");
+    (c.imag ? p.imag! : p.data)[c.variable] = columns[i];
+  });
+  return plots;
+}
+
+const GZIP = [0x1f, 0x8b];
+
+/** Gzips where the platform can (every current browser, WebView and Node); otherwise the bytes as they are. */
+export async function packRun(bytes: Uint8Array): Promise<Uint8Array> {
+  if (typeof CompressionStream === "undefined") return bytes;
+  const stream = new Blob([bytes as BlobPart]).stream().pipeThrough(new CompressionStream("gzip"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+export async function unpackRun(bytes: Uint8Array): Promise<Uint8Array> {
+  if (bytes[0] !== GZIP[0] || bytes[1] !== GZIP[1]) return bytes;
+  if (typeof DecompressionStream === "undefined") throw new Error("This system cannot read compressed runs");
+  const stream = new Blob([bytes as BlobPart]).stream().pipeThrough(new DecompressionStream("gzip"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+// Earlier versions kept pinned runs (without their values) in the browser's storage; a
+// project opened for the first time since moves them into its folder.
 
 export const pinnedHistoryKey = (projectKey: string) => `latchworks:pinned-runs:${projectKey}`;
 
-function minimalProjectSnapshot(p: Project, cellId: string): Project {
-  const cell = p.cells.find((c) => c.id === cellId);
-  return {
-    format: p.format,
-    name: p.name,
-    pdk: p.pdk,
-    corner: p.corner,
-    cells: cell ? [{ ...cell, layout: undefined }] : [],
-  };
-}
-
-/**
- * Serializes pinned spec entries and pinned wave run summaries (without waveform arrays)
- * bounded to `maxBytes` so localStorage quota is never exceeded.
- */
-export function serializePinnedHistory(h: History, maxBytes = PINNED_STORAGE_MAX_BYTES): string {
-  const waves: WaveRun[] = h.waves
-    .filter((w) => w.pinned)
-    .map((w) => ({ ...w, plots: [], size: 0, project: minimalProjectSnapshot(w.project, w.cellId) }));
-  const specs: SpecRun[] = h.specs
-    .filter((s) => s.pinned)
-    .map((s) => ({ ...s, project: minimalProjectSnapshot(s.project, s.cellId) }));
-  if (!waves.length && !specs.length) return "";
-  // Drop oldest wave summaries first, then oldest spec entries until within maxBytes.
-  while (waves.length || specs.length) {
-    const json = JSON.stringify({ v: 1, waves, specs });
-    if (json.length <= maxBytes) return json;
-    if (waves.length) waves.pop();
-    else specs.pop();
-  }
-  return "";
-}
-
-/** Restores pinned runs from a serialized string, returning emptyHistory() on invalid data. */
+/** Restores the runs an earlier version kept in the browser's storage; emptyHistory() on bad data. */
 export function deserializePinnedHistory(raw: string | null | undefined): History {
-  if (!raw) return emptyHistory();
-  try {
-    const parsed = JSON.parse(raw) as { v?: number; waves?: WaveRun[]; specs?: SpecRun[] };
-    if (!parsed || typeof parsed !== "object") return emptyHistory();
-    const waves: WaveRun[] = Array.isArray(parsed.waves)
-      ? parsed.waves
-          .filter((w) => w && typeof w.id === "string" && typeof w.cellId === "string" && typeof w.name === "string")
-          .map((w) => ({ ...w, pinned: true, plots: [], size: 0 }))
-      : [];
-    const specs: SpecRun[] = Array.isArray(parsed.specs)
-      ? parsed.specs
-          .filter((s) => s && typeof s.id === "string" && typeof s.cellId === "string" && typeof s.name === "string" && Array.isArray(s.runs))
-          .map((s) => ({ ...s, pinned: true }))
-      : [];
-    return { waves, specs };
-  } catch {
-    return emptyHistory();
-  }
+  const { history } = parseRunIndex(raw);
+  return { waves: history.waves.map((w) => ({ ...w, pinned: true })), specs: history.specs.map((s) => ({ ...s, pinned: true })) };
 }

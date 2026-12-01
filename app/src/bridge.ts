@@ -227,6 +227,12 @@ export interface Backend {
   snapshot(dir: string, key: string, text: string, keep: number): Promise<boolean>;
   listVersions(dir: string, file: string, key: string): Promise<Versions>;
   readVersion(dir: string, key: string, version: { snapshot: string } | { commit: string; path: string }): Promise<string>;
+  /** The run history's files in `.latchworks/runs/` of the project (model/run-history.ts). */
+  listRunFiles(dir: string): Promise<string[]>;
+  /** A run-history file's bytes, or null when it is not there. */
+  readRunFile(dir: string, name: string): Promise<Uint8Array | null>;
+  /** Writes a run-history file; null removes it. */
+  writeRunFile(dir: string, name: string, bytes: Uint8Array | null): Promise<void>;
   /** Lets the user choose a file and returns its text; null when cancelled. */
   pickTextFile(title: string, startAt?: string): Promise<{ name: string; text: string } | null>;
   /** Crash-recovery snapshots of unsaved changes (model/recovery.ts), kept outside the project folders. */
@@ -435,6 +441,16 @@ async function tauriBackend(): Promise<Backend> {
     snapshot: (dir, key, text, keep) => invoke("snapshot", { dir, key, text, keep }),
     listVersions: (dir, file, key) => invoke("list_versions", { dir, file, key }),
     readVersion: (dir, key, version) => invoke("read_version", { dir, key, ...version }),
+    listRunFiles: (dir) => invoke("list_run_files", { dir }),
+    readRunFile: async (dir, name) => {
+      const bytes = new Uint8Array(await invokeBytes("read_run_file", { dir, name }));
+      return bytes.length ? bytes : null;
+    },
+    // The values go as the request's raw body, not as JSON numbers; the folder and name as headers.
+    writeRunFile: async (dir, name, bytes) => {
+      if (!bytes) return invoke("remove_run_file", { dir, name });
+      await invoke("write_run_file", bytes, { headers: { "x-dir": encodeURIComponent(dir), "x-name": name } });
+    },
     pickTextFile: async (title, startAt) => {
       const path = await dialog.open({ multiple: false, title, defaultPath: startAt, filters: [{ name: "Latchworks schematic", extensions: ["json"] }] });
       if (typeof path !== "string") return null;
@@ -511,6 +527,14 @@ function httpBackend(): Backend {
     snapshot: (dir, key, text, keep) => call("snapshot", { dir, key, text, keep }),
     listVersions: (dir, file, key) => call("listVersions", { dir, file, key }),
     readVersion: (dir, key, version) => call("readVersion", { dir, key, ...version }),
+    listRunFiles: (dir) => call("listRunFiles", { dir }),
+    readRunFile: async (dir, name) => {
+      const bytes = new Uint8Array(await binary("readRunFile", { dir, name }));
+      return bytes.length ? bytes : null;
+    },
+    writeRunFile: async (dir, name, bytes) => {
+      await call("writeRunFile", { dir, name, data: bytes ? toBase64(bytes) : null });
+    },
     pickTextFile: () =>
       new Promise((resolve) => {
         const input = document.createElement("input");

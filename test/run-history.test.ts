@@ -9,7 +9,16 @@ import {
   addSpecRun,
   addWaveRun,
   deltaVerdict,
+  decodeRunPlots,
   deserializePinnedHistory,
+  encodeRunPlots,
+  isRunStoreName,
+  packRun,
+  parseRunIndex,
+  runDataFile,
+  runIndexJson,
+  RUN_STORE,
+  unpackRun,
   emptyHistory,
   heldResultIds,
   HISTORY_LIMITS,
@@ -21,7 +30,6 @@ import {
   releasable,
   removeRun,
   renameRun,
-  serializePinnedHistory,
   specDeltas,
   type SpecRun,
   type WaveRun,
@@ -155,37 +163,45 @@ test("spec tables are kept per cell up to the limit, pinned ones beyond it", () 
   assert.ok(h.specs.some((s) => s.id === "pinned"));
 });
 
-test("pinned run history serializes bounded summaries without waveforms and restores safely", () => {
-  const spec = (id: string, pinned: boolean): SpecRun => ({
-    id,
-    cellId: "a",
-    at: new Date(0).toISOString(),
-    name: id,
-    pinned,
-    measurements: [m("g", "gain", 40)],
-    runs: [run("tt", { g: 42 }, true)],
-    project,
-  });
+test("the run history goes into the project folder: an index and each run's values", async () => {
+  const spec = (id: string, pinned: boolean): SpecRun => ({ id, cellId: "a", at: new Date(0).toISOString(), name: id, pinned, measurements: [m("g", "gain", 40)], runs: [run("tt", { g: 42 }, true)], project });
+  const ac: PlotData = { name: "AC Analysis", vars: [{ name: "frequency", type: "frequency" }, { name: "v(out)", type: "voltage" }], points: 2, data: [Float64Array.from([1, 10]), Float64Array.from([0.5, -0.25])], imag: [Float64Array.from([0, 0]), Float64Array.from([0.1, 1e-300])], run: { index: 1, value: 27, label: "temp=27" } };
   let h = emptyHistory();
   h = addWaveRun(h, wave("a", [tran([0, 1, 2])], { id: "w_pin", pinned: true })).history;
-  h = addWaveRun(h, wave("a", [tran([0, 1, 2])], { id: "w_unpin", pinned: false })).history;
+  h = addWaveRun(h, wave("a", [tran([0, 1, 2]), ac], { id: "w_new" })).history;
   h = addSpecRun(h, spec("s_pin", true));
-  h = addSpecRun(h, spec("s_unpin", false));
+  h = addSpecRun(h, spec("s_new", false));
 
+  // Index: every run (pinned or not), values listed where they were written.
+  const restored = parseRunIndex(runIndexJson(h, (w) => w.id === "w_new"));
+  assert.deepEqual(restored.history.waves.map((w) => [w.id, w.pinned, w.plots.length]), [["w_new", false, 0], ["w_pin", true, 0]]);
+  assert.deepEqual(restored.withData, ["w_new"]);
+  assert.deepEqual(restored.history.specs.map((s) => [s.id, s.pinned, s.runs[0].values.g]), [["s_new", false, 42], ["s_pin", true, 42]]);
+
+  // Values: the same 64-bit numbers back, complex parts and sweep labels included, through gzip.
+  const plots = h.waves[0].plots;
+  const packed = await packRun(encodeRunPlots(plots));
+  assert.equal(packed[0], 0x1f, "gzipped");
+  const back = decodeRunPlots(await unpackRun(packed));
+  assert.equal(back.length, 2);
+  assert.deepEqual([...back[1].imag![1]], [0.1, 1e-300]);
+  assert.deepEqual([...back[1].data[1]], [0.5, -0.25]);
+  assert.deepEqual(back[1].run, ac.run);
+  assert.deepEqual([...back[0].data[1]], [0, 1, 2]);
+  assert.deepEqual(decodeRunPlots(await unpackRun(encodeRunPlots(plots)))[0].vars, plots[0].vars, "uncompressed files read too");
+
+  // File names stay plain.
+  assert.equal(runDataFile("run_x-1"), "run_x-1.bin");
+  assert.equal(runDataFile("../x"), null);
+  assert.ok(isRunStoreName(RUN_STORE.index) && isRunStoreName("run_a.bin") && !isRunStoreName("a.json") && !isRunStoreName("../a.bin"));
+
+  // Pinned runs an earlier version kept in the browser's storage still come back, pinned.
+  const old = JSON.stringify({ v: 1, waves: [{ ...h.waves[1], plots: [] }], specs: [spec("s_old", true)] });
   assert.equal(pinnedHistoryKey("demo"), "latchworks:pinned-runs:demo");
-  const json = serializePinnedHistory(h);
-  assert.ok(json.length > 0);
-  const restored = deserializePinnedHistory(json);
-  assert.deepEqual(restored.waves.map((w) => w.id), ["w_pin"]);
-  assert.deepEqual(restored.waves[0].plots, [], "waveform arrays stay in memory, not persisted");
-  assert.deepEqual(restored.specs.map((s) => s.id), ["s_pin"]);
-  assert.equal(restored.specs[0].runs[0].values.g, 42);
+  assert.deepEqual(deserializePinnedHistory(old).waves.map((w) => [w.id, w.pinned]), [["w_pin", true]]);
 
-  // Bounded size drops oldest pinned items to stay under maxBytes.
-  const tiny = serializePinnedHistory(h, 400);
-  assert.ok(tiny.length <= 400);
-
-  // Corrupt JSON returns empty history safely.
-  assert.deepEqual(deserializePinnedHistory("{bad json"), emptyHistory());
+  // Damaged or missing data gives an empty history.
+  assert.deepEqual(parseRunIndex("{bad json").history, emptyHistory());
+  assert.deepEqual(parseRunIndex(null).history, emptyHistory());
   assert.deepEqual(deserializePinnedHistory(null), emptyHistory());
 });

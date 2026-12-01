@@ -1,12 +1,14 @@
 // Run history in headless Chromium: simulates an inverter, widens the NMOS, simulates again,
 // opens Run history with its shortcut, overlays the first run on the waveforms (legend shows
 // both), pins and renames a run, then runs the specs before and after the change and reads
-// the comparison.
+// the comparison. Then reloads the page, opens the project again and checks that the runs
+// came back from the project folder with their values.
 // Needs `npm run dev` and `npm run backend`.
 //
 //   node test/runs.e2e.ts [screenshot-dir]
 
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { launchBrowser, shotsDir, tempDir } from "./e2e-env.ts";
 
@@ -107,6 +109,38 @@ await deltas.waitFor();
 assert.equal(await deltas.locator("tbody tr").count(), 2);
 assert.match(await deltas.innerText(), /Against Specs 1/);
 await shot("r3-spec-compare");
+
+// ---- The runs are kept in the project folder and come back after a restart ----
+const projectDir = await page.evaluate(`window.latchworks.useApp.getState().dir`) as string;
+const runsDir = join(projectDir, ".latchworks", "runs");
+const until = async (what: string, ok: () => boolean) => {
+  for (let i = 0; i < 100 && !ok(); i++) await new Promise((r) => setTimeout(r, 100));
+  assert.ok(ok(), what);
+};
+const indexed = () => {
+  try {
+    const index = JSON.parse(readFileSync(join(runsDir, "index.json"), "utf8"));
+    return index.waves.length === 2 && index.specs.length === 2 && index.waves.every((w: { data: boolean }) => w.data);
+  } catch {
+    return false;
+  }
+};
+await until("the index lists both runs and both spec tables", indexed);
+assert.equal(readdirSync(runsDir).filter((f) => f.endsWith(".bin")).length, 2, "both runs' values are on disk");
+await page.reload();
+await page.waitForFunction(`window.latchworks?.useApp.getState().pdks.length > 0`);
+await page.evaluate((d) => (window as any).latchworks.actions.openProject(d), projectDir);
+await page.locator("canvas.sheet").waitFor();
+await page.waitForFunction(`window.latchworksRuns.useRuns.getState().waves.filter((w) => w.plots.length > 0).length === 2`);
+assert.deepEqual(await runsState<[string, boolean][]>("(s) => s.waves.map((w) => [w.name, w.pinned])").then((x) => x[1]), ["narrow NMOS", true], "name and pin survive");
+assert.equal(await runsState<number>("(s) => s.specs.length"), 2, "both spec tables survive");
+await page.locator("canvas.sheet").click({ position: { x: 5, y: 5 } });
+await page.keyboard.press("Control+Shift+H");
+await dialog.waitFor();
+assert.equal(await rows.count(), 2);
+assert.equal(await dialog.locator('[data-runs="overlay"]').count(), 2, "both restored runs can be overlaid");
+await shot("r4-restored");
+await page.keyboard.press("Escape");
 
 assert.deepEqual(errors, [], "no errors in the console");
 await browser.close();

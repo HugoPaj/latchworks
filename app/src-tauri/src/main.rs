@@ -8,6 +8,7 @@ mod agent_link;
 mod datapath_bench;
 mod raw;
 mod recovery;
+mod runs;
 mod signoff;
 mod sim;
 mod versions;
@@ -617,6 +618,10 @@ fn main() {
             versions::list_versions,
             versions::read_version,
             versions::read_text_file,
+            runs::list_run_files,
+            runs::read_run_file,
+            runs::write_run_file,
+            runs::remove_run_file,
             recovery::write_recovery,
             recovery::list_recovery,
             recovery::clear_recovery,

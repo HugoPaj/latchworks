@@ -80,8 +80,8 @@ It follows the pattern of current CAD tools:
   one template per testbench, and `cli verify --testbench` runs one. Which testbench you look
   at is your own: it is not saved, and in a live session two people can each work on a
   different one. A cell with one testbench saves exactly as before testbenches existed.
-- **Run history:** the last simulations and spec tables of each cell stay at hand (bounded
-  in memory); pin and name runs, overlay an earlier run's waveforms on the current plot,
+- **Run history:** the last simulations and spec tables of each cell stay at hand, kept in
+  the project folder (`.latchworks/runs`) so they are there after a restart; pin and name runs, overlay an earlier run's waveforms on the current plot,
   and inspect spec deltas between two spec runs (Simulate → Runs, `Ctrl+Shift+H`).
 - **Job queue:** in the review dock (`Ctrl+Alt+J`), every simulation and spec condition
   that runs or waits, with its progress, a Cancel for each, and its simulator log.
