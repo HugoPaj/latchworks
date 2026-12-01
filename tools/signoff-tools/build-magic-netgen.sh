@@ -35,7 +35,12 @@ tclmajor=${TCL_VERSION%.*}
 # Both tools are old-style C: newer compilers (C23 by default, stricter errors) refuse parts of it.
 # On macOS, room in the headers for the install names and rpaths macos-relocate.sh writes.
 [ "$os" = macos ] && export LDFLAGS="${LDFLAGS:-} -Wl,-headerpad_max_install_names"
-export CFLAGS="${CFLAGS:--O2} -std=gnu17 -Wno-error=incompatible-pointer-types -Wno-error=implicit-function-declaration -Wno-error=int-conversion"
+# -fno-strict-aliasing: Magic reads and writes one region through different struct types
+# (TransRegion and LabRegion: extTransEach and extSetNodeNum). Where GCC inlines the one into the
+# other (a Windows DLL, without ELF symbol interposition), strict aliasing lets it keep the old
+# plane number, and the first tile of every device is left out of its area: a 1 µm² SKY130 diode
+# extracted as 0.765 µm² on Windows only.
+export CFLAGS="${CFLAGS:--O2} -std=gnu17 -fno-strict-aliasing -Wno-error=incompatible-pointer-types -Wno-error=implicit-function-declaration -Wno-error=int-conversion"
 rm -rf "$pack"/{tcl,magic,netgen,licenses}
 mkdir -p "$pack"/{tcl,magic,netgen,licenses}
 
@@ -83,12 +88,6 @@ git clone -q --depth 1 --branch "$MAGIC_VERSION" https://github.com/RTimothyEdwa
   [ "$os" = cygwin ] && sed -i 's/^extern char \*sbrk();$//' utils/runstats.c
   ./configure --prefix="$work/magic-install" --with-tcl="$tclconfig" --without-tk --without-x \
     --without-opengl --without-cairo --disable-readline
-  # Magic 8.3.709 turns on an experimental allocator by default (SUPPORT_DIRECT_MALLOC, "expected
-  # to uncover issues"), which drops its long-standing deferred free. With it, the Cygwin build
-  # extracts a SKY130 diode's area without one of its tiles (0.765 µm² for 1 µm²) where Linux
-  # does not: the classic allocator gives the same results on every OS.
-  perl -pi -e 's/^(FEATURE_FLAGS \+= -DSUPPORT_(DIRECT_MALLOC|REMOVE_MALLOC_LEGACY))/# $1/' defs.mak
-  if grep -q '^FEATURE_FLAGS += -DSUPPORT' defs.mak; then echo "SUPPORT_* allocator flags still set in defs.mak" >&2; exit 1; fi
   make -j"$jobs" || make
   make install
 )
