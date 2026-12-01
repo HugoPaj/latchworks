@@ -47,6 +47,7 @@ const fixed = (gen.refs ?? []).filter((r) => gen.library?.[r.cell]?.foundry);
 assert.ok(fixed.length >= 2, `foundry placements: ${(gen.refs ?? []).map((r) => r.cell).join(", ")}`);
 const structure = gen.library![fixed[0].cell].foundry!.structure;
 const file = gen.library![fixed[0].cell].foundry!.file;
+await page.waitForFunction("!window.latchworks.useLayout.getState().drcBusy");
 assert.deepEqual(await S<string[]>("(s) => s.drc.map((v) => v.message)"), [], "built-in DRC clean");
 await shot("1-generated");
 

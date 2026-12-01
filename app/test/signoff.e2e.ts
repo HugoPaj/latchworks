@@ -75,6 +75,7 @@ assert.equal(await page.locator(".checks li").count(), 0, "no design-check issue
 await page.evaluate(`window.latchworks.actions.setWorkspace("layout")`);
 await page.evaluate(`window.latchworks.layoutActions.generateFromSchematic()`);
 await page.locator('[data-layout="drc"]').waitFor();
+await page.waitForFunction("!window.latchworks.useLayout.getState().drcBusy");
 const built = (await page.evaluate(`(() => { const s = window.latchworks.useLayout.getState(); const l = Object.values(s.layouts)[0]; return { drc: s.drc.length, source: l.rules.source, devices: l.devices.length }; })()`)) as { drc: number; source: string; devices: number };
 assert.equal(built.devices, 2);
 assert.equal(built.source, "pdk", "rules come from the PDK package");

@@ -125,6 +125,7 @@ assert.equal(chip.sealRing, true);
 assert.equal(chip.pads.length, suggested);
 assert.equal(await S<number>("(s, l, a) => (s.past[a.cellId] ?? []).length"), undoBefore + 1, "the ring is one undo step");
 await page.evaluate(`window.latchworks.layoutActions.runDrcNow()`);
+await page.waitForFunction("!window.latchworks.useLayout.getState().drcBusy");
 assert.deepEqual(await S<string[]>("(s) => s.drc.map((v) => v.message)"), [], "built-in DRC clean on the chip");
 await ribbon("Verify", "lay-lvs");
 await page.waitForFunction(`!!window.latchworks.useLayout.getState().lvs`);

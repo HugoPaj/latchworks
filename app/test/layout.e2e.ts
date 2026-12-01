@@ -53,8 +53,8 @@ type Rect = { id: string; layer: LayerName; x1: number; y1: number; x2: number; 
 type Lay = { shapes: Rect[]; devices: { id: string; bbox: Rect }[]; terminals: { device: string; pin: string; net: string; x: number; y: number; layer: LayerName }[]; bbox: Rect; lambda: number; rules: { grid?: number; cutSize?: Record<string, number>; minWidth: Record<string, number>; minSpacing: Record<string, number> } };
 const S = <T>(fn: string): Promise<T> => page.evaluate(`(() => { const s = window.latchworks.useLayout.getState(); const a = window.latchworks.useApp.getState(); const l = s.layouts[a.cellId]; return (${fn})(s, l, a); })()`) as Promise<T>;
 const layout = () => S<Lay>("(s, l) => l");
-const drcCount = () => S<number>("(s) => s.drc.length");
-const drcList = () => S<string[]>("(s) => s.drc.map((v) => v.message)");
+const drcCount = async () => { await page.waitForFunction("!window.latchworks.useLayout.getState().drcBusy"); return S<number>("(s) => s.drc.length"); };
+const drcList = async () => { await page.waitForFunction("!window.latchworks.useLayout.getState().drcBusy"); return S<string[]>("(s) => s.drc.map((v) => v.message)"); };
 const history = () => S<number>("(s, l, a) => (s.past[a.cellId] ?? []).length");
 
 /** Screen position of a layout point (nm). */

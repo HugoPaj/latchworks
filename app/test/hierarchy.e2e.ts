@@ -28,7 +28,7 @@ type Ref = { id: string; cell: string; x: number; y: number; rot: number; mirror
 type Lay = { name: string; shapes: { id: string }[]; refs?: Ref[]; library?: Record<string, { name: string; shapes: { id: string }[]; bbox: { x1: number; y1: number; x2: number; y2: number } }>; bbox: { x1: number; y1: number; x2: number; y2: number } };
 const S = <T>(fn: string): Promise<T> => page.evaluate(`(() => { const s = window.latchworks.useLayout.getState(); const a = window.latchworks.useApp.getState(); const l = s.layouts[a.cellId]; return (${fn})(s, l, a); })()`) as Promise<T>;
 const layout = () => S<Lay>("(s, l) => l");
-const drcList = () => S<string[]>("(s) => s.drc.map((v) => v.message)");
+const drcList = async () => { await page.waitForFunction("!window.latchworks.useLayout.getState().drcBusy"); return S<string[]>("(s) => s.drc.map((v) => v.message)"); };
 
 async function L(x: number, y: number) {
   const v = (await page.evaluate("window.latchworksLayoutView()")) as { scale: number; ox: number; oy: number; left: number; top: number };

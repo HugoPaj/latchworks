@@ -89,6 +89,7 @@ try {
   assert.ok(shapes.some((x) => x.layer === "MET3" && x.x1 === 0 && x.x2 === 1000), "81/4 read as metal 3");
   assert.ok(shapes.some((x) => x.layer === "MET2" && x.x1 === 20000 && x.x2 === 20050), "the narrow strip");
   await page.waitForFunction(() => (window as any).latchworks.useLayout.getState().drc.some((v: any) => v.rule === "width" && v.bbox.x1 === 20000));
+  await page.waitForFunction("!window.latchworks.useLayout.getState().drcBusy");
   assert.equal(await L<number>("(s) => s.drc.length"), 1, `only the narrow strip breaks a rule: the rest of the import is DRC-clean (${(await L<string[]>("(s) => s.drc.map((v) => v.message)")).join("; ")})`);
   assert.equal(await L<boolean>("(s) => s.drawerOpen && s.drawer === 'drc'"), true, "the DRC list opens");
   await page.evaluate(() => (window as any).latchworks.layoutActions.runLvsNow());

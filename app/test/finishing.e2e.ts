@@ -86,6 +86,7 @@ await wire([-90, 70], [-90, 90]);
 await page.evaluate(`window.latchworks.actions.setWorkspace("layout")`);
 await page.evaluate(`window.latchworks.layoutActions.generateFromSchematic()`);
 await page.locator('[data-layout="drc"]').waitFor();
+await page.waitForFunction("!window.latchworks.useLayout.getState().drcBusy");
 assert.equal(await S<number>("(s) => s.drc.length"), 0, "built-in DRC clean before fill");
 
 // The Density panel from the ribbon: the bare cell is too sparse on its layers.
@@ -109,6 +110,7 @@ const n = await fills();
 assert.ok(n > 0, "fill shapes added");
 assert.equal(await S<number>("(s, l, a) => (s.past[a.cellId] ?? []).length"), undoBefore + 1, "fill is one undo step");
 await page.evaluate(`window.latchworks.layoutActions.runDrcNow()`);
+await page.waitForFunction("!window.latchworks.useLayout.getState().drcBusy");
 assert.deepEqual(await S<string[]>("(s) => s.drc.map((v) => v.message)"), [], "built-in DRC still clean with the fill");
 await ribbon("Verify", "lay-lvs");
 await page.waitForFunction(`!!window.latchworks.useLayout.getState().lvs`);

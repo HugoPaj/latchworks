@@ -133,6 +133,8 @@ export interface LayoutState {
   drc: DrcViolation[];
   drcAt: string | null;
   liveDrc: boolean;
+  /** A DRC run is on its way (it runs off the main thread); `drc` is the last finished one. */
+  drcBusy: boolean;
   lvs: LvsReport | null;
   /** Cross-probe: highlighted net / device, shared with the schematic selection. */
   highlightedNet: string | null;
@@ -196,6 +198,7 @@ const initialLayoutState = (): LayoutState => ({
   drc: [],
   drcAt: null,
   liveDrc: true,
+  drcBusy: false,
   lvs: null,
   highlightedNet: null,
   highlightedDevice: null,
@@ -424,6 +427,7 @@ function getDrcWorker(): Worker | null {
           }
           job.resolve();
         }
+        set({ drcBusy: false });
       };
     } catch {
       drcWorkerFailed = true;
@@ -951,6 +955,8 @@ export const layoutActions = {
     const layout = currentLayout();
     if (!layout) return Promise.resolve();
     const reqId = ++drcSeq;
+    // The run this one replaces never reports, so this one checks the whole layout, not only its own region.
+    if (pendingDrc) region = undefined;
     pendingDrc?.resolve();
     pendingDrc = null;
     const apply = (fresh: DrcViolation[], target: LayoutCell) => {
@@ -976,11 +982,14 @@ export const layoutActions = {
               if (e.data.error) fail(new Error(e.data.error));
               else apply(e.data.violations, layout);
             }
+            set({ drcBusy: false });
             done?.resolve();
           };
           worker.postMessage({ id: reqId, layout, region });
+          set({ drcBusy: true });
         } catch {
           pendingDrc = null;
+          set({ drcBusy: false });
           try {
             const fresh = region ? runDrc(layout, layout.rules, { region }) : runDrc(layout);
             apply(fresh, layout);
