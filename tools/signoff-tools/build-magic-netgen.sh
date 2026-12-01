@@ -45,8 +45,11 @@ if [ "$os" = cygwin ]; then
   # Cygwin's own Tcl (cygtcl8.6.dll): the tools and the runtime are built against it.
   tclconfig=/usr/lib
   mkdir -p "$pack/tcl/bin" "$pack/tcl/lib"
-  cp -R "/usr/share/tcl$tclmajor" "$pack/tcl/lib/tcl$tclmajor"
-  cp /usr/bin/tclsh$tclmajor.exe "$pack/tcl/bin/"
+  tcllib=$(echo 'puts [info library]' | "tclsh$tclmajor" | tr -d '\r')
+  echo "Cygwin Tcl library: $tcllib"
+  cp -R "$tcllib" "$pack/tcl/lib/tcl$tclmajor"
+  cp "/usr/bin/tclsh$tclmajor.exe" "$pack/tcl/bin/"
+  cp "$(ls /usr/share/doc/tcl*/license.terms /usr/share/doc/Cygwin/tcl*.README 2>/dev/null | head -1)" "$pack/licenses/tcl-license.terms" 2>/dev/null || true
 else
   fetch "https://prdownloads.sourceforge.net/tcl/tcl$TCL_VERSION-src.tar.gz" "tcl$TCL_VERSION-src.tar.gz"
   rm -rf "$work/tcl$TCL_VERSION" "$work/tcl-install"
@@ -66,7 +69,7 @@ else
   cp -R "$work/tcl-install/lib/tcl$tclmajor" "$pack/tcl/lib/"
   # Bundled extension packages (sqlite, itcl, tdbc, thread) are not needed by either tool.
 fi
-cp "$work/tcl$TCL_VERSION/license.terms" "$pack/licenses/tcl-license.terms" 2>/dev/null || cp "/usr/share/doc/tcl/license.terms" "$pack/licenses/tcl-license.terms" 2>/dev/null || true
+[ "$os" = cygwin ] || cp "$work/tcl$TCL_VERSION/license.terms" "$pack/licenses/tcl-license.terms"
 
 # ---------- Magic ----------
 rm -rf "$work/magic" "$work/magic-install"

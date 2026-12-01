@@ -216,7 +216,8 @@ export function readSignoffRun(job: SignoffJob, run: SignoffRun): SignoffReport 
   const missing = run.steps.find((s) => s.missing);
   if (missing) {
     const t = SIGNOFF_TOOL_INFO[missing.tool];
-    return { ...base, status: "missing", clean: false, summary: `${job.title}: ${t.label} is not installed.`, fix: `Install ${t.label} (${t.home}) so that \`${missing.tool}\` is on your PATH, or set ${t.env} to the program's path, then run the check again. The built-in check needs no installation.` };
+    // The installers ship KLayout, Magic and Netgen; this is a build without them (or a source checkout before setup).
+    return { ...base, status: "missing", clean: false, summary: `${job.title}: ${t.label} was not found; this copy of Latchworks does not include it.`, fix: `Reinstall Latchworks from its download page (the installers include KLayout, Magic and Netgen), or in a source checkout run \`npm run setup\`. You can also install ${t.label} yourself (${t.home}) so that \`${missing.tool}\` is on your PATH, or set ${t.env} to the program's path. Then run the check again. The built-in check needs no installation.` };
   }
   const failedStep = (why: string): SignoffReport => {
     const s = run.steps.find((x) => x.code !== 0) ?? run.steps[run.steps.length - 1];
