@@ -130,7 +130,10 @@ cp "$work/netgen/Copying" "$pack/licenses/netgen-Copying" 2>/dev/null || cp "$wo
 
 # ---------- make it relocatable ----------
 echo "--- making the pack relocatable"
-chmod -R u+w "$pack"
+[ "$os" = cygwin ] && set -x
+# Installed files can be read-only (strip and install_name_tool write them). Not needed under
+# Cygwin, where chmod on the NTFS ACLs can fail without a message.
+[ "$os" = cygwin ] || chmod -R u+w "$pack"
 case "$os" in
   linux)
     patchelf --set-rpath '$ORIGIN/../lib' "$pack/tcl/bin/tclsh$tclmajor"
@@ -143,7 +146,6 @@ case "$os" in
     ;;
   cygwin)
     # Every DLL the programs load that is not part of Windows: the Cygwin runtime and Tcl.
-    set -x
     for f in "$pack/tcl/bin/tclsh$tclmajor.exe" "$pack/magic/magic/tcl/magicdnull.exe" "$pack/magic/magic/tcl/tclmagic.dll" "$pack/netgen/netgen/tcl/tclnetgen.dll"; do
       ls -l "$f"
       cygcheck "$f" > "$work/deps.txt" 2>&1 || true
