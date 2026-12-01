@@ -67,23 +67,13 @@ pub async fn read_run_file(dir: String, name: String) -> Result<tauri::ipc::Resp
     .map_err(|e| e.to_string())?
 }
 
-/// Keeps the runs out of git: `.latchworks/.gitignore` lists `runs/` (added to a file the user already has).
-fn ignore_runs(folder: &Path) {
-    let Some(latchworks) = folder.parent() else { return };
-    let file = latchworks.join(".gitignore");
-    let text = fs::read_to_string(&file).unwrap_or_default();
-    if text.lines().any(|l| matches!(l.trim(), "runs" | "runs/" | "/runs" | "/runs/")) {
-        return;
-    }
-    let sep = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
-    let _ = fs::write(&file, format!("{text}{sep}# Run history kept by Latchworks (large, local)\nruns/\n"));
-}
-
 pub fn write_in(dir: &str, name: &str, bytes: &[u8]) -> Result<(), String> {
     let file = run_file(dir, name)?;
     let folder = file.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(folder).map_err(|e| format!("Could not create {}: {e}", folder.display()))?;
-    ignore_runs(folder);
+    if let Some(latchworks) = folder.parent() {
+        crate::versions::ignore_local_data(latchworks);
+    }
     crate::atomic_write_bytes(&file, bytes)
 }
 
@@ -122,10 +112,16 @@ mod tests {
         write_in(&d, "run_abc-1.bin", &[1, 2, 3]).unwrap();
         assert_eq!(fs::read(dir.join(".latchworks/runs/run_abc-1.bin")).unwrap(), vec![1, 2, 3]);
         assert_eq!(list_run_files(d.clone()).unwrap(), vec!["index.json", "run_abc-1.bin"]);
-        assert_eq!(fs::read_to_string(dir.join(".latchworks/.gitignore")).unwrap().matches("runs/").count(), 1, "written once");
-        fs::write(dir.join(".latchworks/.gitignore"), "history/").unwrap();
+        let ignore = dir.join(".latchworks/.gitignore");
+        assert_eq!(fs::read_to_string(&ignore).unwrap(), crate::versions::LOCAL_DATA_IGNORE, "git leaves the local data alone");
+        // The entry an earlier version added is replaced; the user's own lines stay.
+        fs::write(&ignore, "history-old/\n# Run history kept by Latchworks (large, local)\nruns/\n").unwrap();
         write_in(&d, "index.json", b"{}").unwrap();
-        assert!(fs::read_to_string(dir.join(".latchworks/.gitignore")).unwrap().starts_with("history/\n# Run history"), "added to the user's own file");
+        assert_eq!(fs::read_to_string(&ignore).unwrap(), format!("history-old/\n{}", crate::versions::LOCAL_DATA_IGNORE));
+        // A file the user wrote is left alone.
+        fs::write(&ignore, "runs/\n").unwrap();
+        write_in(&d, "index.json", b"{}").unwrap();
+        assert_eq!(fs::read_to_string(&ignore).unwrap(), "runs/\n");
         for bad in ["../x.bin", "a/b.bin", "x.json", ".bin", "x.bin.tmp"] {
             assert!(write_in(&d, bad, b"no").is_err(), "{bad}");
         }

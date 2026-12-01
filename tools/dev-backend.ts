@@ -293,6 +293,24 @@ function insideDir(root: string, target: string): boolean {
 
 // ---------- versions of a cell: local snapshots and git history ----------
 
+/** `.latchworks/` is local working data (run history, automatic versions); mirrors `ignore_local_data` in versions.rs. */
+export const LOCAL_DATA_IGNORE = "# Latchworks' local working data (run history, automatic versions of each schematic).\n# Not part of the design; git ignores this whole folder.\n*\n";
+const OLD_RUNS_IGNORE = "# Run history kept by Latchworks (large, local)";
+
+/** Writes `.latchworks/.gitignore`; leaves one that ignores everything, or one the user wrote, alone; replaces the old `runs/` entry. */
+export function ignoreLocalData(latchworks: string) {
+  const file = join(latchworks, ".gitignore");
+  if (!existsSync(file)) {
+    mkdirSync(latchworks, { recursive: true });
+    writeFileSync(file, LOCAL_DATA_IGNORE);
+    return;
+  }
+  const lines = readFileSync(file, "utf8").split(/\r?\n/);
+  if (lines.some((l) => l.trim() === "*") || !lines.some((l) => l.trim() === OLD_RUNS_IGNORE)) return;
+  const kept = lines.filter((l, i) => l.trim() !== OLD_RUNS_IGNORE && !(l.trim() === "runs/" && lines[i - 1]?.trim() === OLD_RUNS_IGNORE) && l.trim());
+  writeFileSync(file, kept.map((l) => `${l}\n`).join("") + LOCAL_DATA_IGNORE);
+}
+
 const historyDir = (dir: string, key: string) => {
   if (!/^[A-Za-z0-9_-]+$/.test(key)) throw new Error("Bad history key");
   return join(assertSafeDir(dir), ".latchworks", "history", key);
@@ -309,6 +327,7 @@ function versionHandlers(): Record<string, Handler> {
     snapshot: ({ dir, key, text, keep }) => {
       const folder = historyDir(dir, key);
       mkdirSync(folder, { recursive: true });
+      ignoreLocalData(dirname(dirname(folder)));
       const names = readdirSync(folder).filter((f) => /^\d+\.json$/.test(f)).sort((a, b) => parseInt(a) - parseInt(b));
       const newest = names[names.length - 1];
       if (newest && readFileSync(join(folder, newest), "utf8") === text) return false;
@@ -364,14 +383,6 @@ function runFile(dir: unknown, name: unknown): string {
   return join(runsDir(dir), name);
 }
 
-/** Keeps the runs out of git: `.latchworks/.gitignore` lists `runs/` (added to a file the user already has). */
-function ignoreRuns(folder: string) {
-  const file = join(dirname(folder), ".gitignore");
-  const text = existsSync(file) ? readFileSync(file, "utf8") : "";
-  if (text.split(/\r?\n/).some((l) => /^\/?runs\/?$/.test(l.trim()))) return;
-  writeFileSync(file, `${text}${text && !text.endsWith("\n") ? "\n" : ""}# Run history kept by Latchworks (large, local)\nruns/\n`);
-}
-
 function runHandlers(): Record<string, Handler> {
   return {
     listRunFiles: ({ dir }) => {
@@ -390,7 +401,7 @@ function runHandlers(): Record<string, Handler> {
         return null;
       }
       mkdirSync(dirname(file), { recursive: true });
-      ignoreRuns(dirname(file));
+      ignoreLocalData(dirname(dirname(file)));
       const tmp = `${file}.${process.pid}.tmp`;
       writeFileSync(tmp, Buffer.from(String(data), "base64"));
       renameSync(tmp, file);

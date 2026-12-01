@@ -241,6 +241,41 @@ fn history_dir(dir: &str, key: &str) -> Result<PathBuf, String> {
     Ok(base.join(".latchworks").join("history").join(key))
 }
 
+/// What `.latchworks/.gitignore` holds: the folder is local working data (run history,
+/// automatic versions), so git leaves all of it alone, this file included.
+pub const LOCAL_DATA_IGNORE: &str = "# Latchworks' local working data (run history, automatic versions of each schematic).\n# Not part of the design; git ignores this whole folder.\n*\n";
+const OLD_RUNS_IGNORE: &str = "# Run history kept by Latchworks (large, local)";
+
+/// Writes `.latchworks/.gitignore` when the app first writes into the folder. A file that
+/// already ignores everything is left alone, as is one the user wrote (without `*`); the
+/// `runs/` entry earlier versions added is replaced.
+pub fn ignore_local_data(latchworks: &Path) {
+    let file = latchworks.join(".gitignore");
+    let text = match fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(_) => return drop(fs::create_dir_all(latchworks).and_then(|_| fs::write(&file, LOCAL_DATA_IGNORE))),
+    };
+    if text.lines().any(|l| l.trim() == "*") || !text.contains(OLD_RUNS_IGNORE) {
+        return;
+    }
+    let mut kept: Vec<&str> = Vec::new();
+    let mut skip_runs = false;
+    for line in text.lines() {
+        if line.trim() == OLD_RUNS_IGNORE {
+            skip_runs = true;
+            continue;
+        }
+        if skip_runs && line.trim() == "runs/" {
+            skip_runs = false;
+            continue;
+        }
+        skip_runs = false;
+        kept.push(line);
+    }
+    let rest: String = kept.iter().filter(|l| !l.trim().is_empty()).map(|l| format!("{l}\n")).collect();
+    let _ = fs::write(&file, format!("{rest}{LOCAL_DATA_IGNORE}"));
+}
+
 fn is_snapshot(name: &str) -> bool {
     name.strip_suffix(".json").is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
 }
@@ -323,6 +358,11 @@ fn git(dir: &str, args: &[&str]) -> Option<String> {
 pub fn snapshot(dir: String, key: String, text: String, keep: usize) -> Result<bool, String> {
     let folder = history_dir(&dir, &key)?;
     fs::create_dir_all(&folder).map_err(|e| format!("Could not create {}: {e}", folder.display()))?;
+    if let Some(history) = folder.parent() {
+        if let Some(latchworks) = history.parent() {
+            ignore_local_data(latchworks);
+        }
+    }
     let names = snapshot_names(&folder);
     if let Some((_, newest)) = names.last() {
         if fs::read_to_string(folder.join(newest)).ok().as_deref() == Some(text.as_str()) {
@@ -416,6 +456,7 @@ mod tests {
 
         // Snapshots: identical content is not written twice, and only the newest are kept.
         assert!(snapshot(d.clone(), "c1".into(), "one".into(), 2).unwrap());
+        assert_eq!(fs::read_to_string(dir.join(".latchworks/.gitignore")).unwrap(), LOCAL_DATA_IGNORE, "git leaves the local data alone");
         assert!(!snapshot(d.clone(), "c1".into(), "one".into(), 2).unwrap());
         for text in ["two", "three"] {
             std::thread::sleep(std::time::Duration::from_millis(3));

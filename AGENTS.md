@@ -236,7 +236,9 @@ stores beside it (`app/src/run-history-store.ts`, `app/src/jobs-store.ts`), UI i
 `app/src/ui/RunHistory.tsx` and `app/src/ui/ReviewDock.tsx`. The run history of a saved project
 is kept in `.latchworks/runs/` (`index.json` and a gzipped `core/wire.ts` frame per waveform run,
 `RUN_STORE` in `run-history.ts`), written by `listRunFiles`/`readRunFile`/`writeRunFile` of the
-backends (`app/src-tauri/src/runs.rs`, `tools/dev-backend.ts`). Comments are a top-level map of
+backends (`app/src-tauri/src/runs.rs`, `tools/dev-backend.ts`). `.latchworks/` is local working
+data: the first write into it (a run or a version) adds a `.latchworks/.gitignore` of `*`
+(`ignore_local_data` in `versions.rs`). Comments are a top-level map of
 the shared document (`collab/shared.ts`) and `comments` in `project.json`. Review mode
 (`collab/review.ts`) puts a staging copy of the document between the window and agents on
 this computer (`AgentHub.setDoc`) and holds folder changes; Compare shows the proposal.
