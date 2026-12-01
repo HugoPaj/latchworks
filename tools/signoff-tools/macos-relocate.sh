@@ -44,7 +44,11 @@ while read -r f; do
   for old in $(otool -l "$f" | awk '/cmd LC_RPATH/ { getline; getline; print $2 }'); do
     [ "$old" = "$rp" ] || install_name_tool -delete_rpath "$old" "$f" 2>/dev/null || true
   done
-  otool -l "$f" | grep -q "path $rp " || install_name_tool -add_rpath "$rp" "$f"
+  # Only files that load @rpath libraries need the rpath (a stub-linked Tcl extension has none,
+  # and may lack the header room for one).
+  if deps "$f" | grep -q '^@rpath/'; then
+    otool -l "$f" | grep -q "path $rp " || install_name_tool -add_rpath "$rp" "$f"
+  fi
   codesign --force --sign - "$f"
 done < <(machos)
 

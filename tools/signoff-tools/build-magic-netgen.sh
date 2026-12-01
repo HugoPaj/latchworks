@@ -32,6 +32,8 @@ echo "building Tcl $TCL_VERSION, Magic $MAGIC_VERSION, Netgen $NETGEN_VERSION fo
 
 tclmajor=${TCL_VERSION%.*}
 # Both tools are old-style C: newer compilers (C23 by default, stricter errors) refuse parts of it.
+# On macOS, room in the headers for the install names and rpaths macos-relocate.sh writes.
+[ "$os" = macos ] && export LDFLAGS="${LDFLAGS:-} -Wl,-headerpad_max_install_names"
 export CFLAGS="${CFLAGS:--O2} -std=gnu17 -Wno-error=incompatible-pointer-types -Wno-error=implicit-function-declaration -Wno-error=int-conversion"
 rm -rf "$pack"/{tcl,magic,netgen,licenses}
 mkdir -p "$pack"/{tcl,magic,netgen,licenses}

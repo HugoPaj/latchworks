@@ -259,7 +259,8 @@ test("a deck that did not finish is never reported as clean", () => {
   // the program is not installed
   const missing = readSignoffRun(magic, { steps: [{ tool: "magic", code: null, stdout: "", stderr: "", missing: true }], outputs: {} });
   assert.deepEqual([missing.status, missing.clean], ["missing", false]);
-  assert.match(missing.fix!, /Install Magic.*LATCHWORKS_MAGIC.*built-in check needs no installation/);
+  assert.match(missing.summary, /Magic was not found; this copy of Latchworks does not include it/);
+  assert.match(missing.fix!, /Reinstall Latchworks.*npm run setup.*install Magic.*LATCHWORKS_MAGIC.*built-in check needs no installation/);
   // the decks are not installed
   const noTech = readSignoffRun(magic, { steps: [], outputs: {}, techMissing: true });
   assert.equal(noTech.status, "missing");
