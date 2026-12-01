@@ -90,7 +90,7 @@ impl Drop for ActiveGuard {
 
 /// Magic and Netgen split their search paths (the tech file's `include`s, `addpath`) at
 /// spaces, so from a tech folder whose path has one Magic finds none of the tech file's parts
-/// and checks nothing. Their steps then reach the tech folder through this link in the job's
+/// and checks nothing. Their steps then reach the tech folder as this folder in the job's own
 /// folder, by its relative name (`TECH_LINK` / `techNeedsLink` in core/signoff-tools.ts).
 const TECH_LINK: &str = "tech";
 
@@ -98,28 +98,67 @@ fn tech_needs_link(tech: &str, tool: &str) -> bool {
     tech.chars().any(char::is_whitespace) && (tool == "magic" || tool == "netgen")
 }
 
-/// Makes `at` the tech folder: a link (on Windows a symbolic link where allowed, else a
-/// junction, which needs no privilege), else a copy of the files.
-fn link_tech(tech_dir: &Path, at: &Path) -> bool {
+/// The folders from the tech folder down to the one of a Magic step's rc file (`-rcfile {tech}/...`).
+fn magic_rc_folder(job: &Job) -> Vec<String> {
+    for s in &job.steps {
+        let rc = s.args.iter().position(|a| a == "-rcfile").and_then(|i| s.args.get(i + 1));
+        if let (true, Some(rest)) = (s.tool == "magic", rc.and_then(|r| r.strip_prefix("{tech}/"))) {
+            let mut parts: Vec<String> = rest.split('/').map(str::to_string).collect();
+            parts.pop();
+            return parts;
+        }
+    }
+    Vec::new()
+}
+
+/// Puts the tech folder at `at`: real folders down to the folder of Magic's rc file (`chain`),
+/// the files on the way copied (a rc file that finds its tech file with `file normalize [info
+/// script]` would otherwise follow a link back to the path with a space), every other folder
+/// linked (on Windows a symbolic link where allowed, else a junction, which needs no privilege)
+/// or, where no link can be made, copied.
+fn place_tech(src: &Path, at: &Path, chain: &[String]) -> bool {
+    let Ok(entries) = fs::create_dir(at).and_then(|_| fs::read_dir(src)) else {
+        return false;
+    };
+    for e in entries.flatten() {
+        let (from, to) = (e.path(), at.join(e.file_name()));
+        let is_dir = fs::metadata(&from).map(|m| m.is_dir()).unwrap_or(false);
+        let ok = if !is_dir {
+            fs::copy(&from, &to).is_ok()
+        } else if chain.first().map(|c| c.as_str()) == e.file_name().to_str() {
+            place_tech(&from, &to, &chain[1..])
+        } else if link_dir(&from, &to) {
+            true
+        } else {
+            copy_dir(&from, &to).is_ok()
+        };
+        if !ok {
+            return false;
+        }
+    }
+    true
+}
+
+fn link_dir(from: &Path, to: &Path) -> bool {
     #[cfg(unix)]
     {
-        if std::os::unix::fs::symlink(tech_dir, at).is_ok() && at.exists() {
+        if std::os::unix::fs::symlink(from, to).is_ok() && to.exists() {
             return true;
         }
-        unlink_tech(at);
+        unlink_dir(to);
     }
     #[cfg(windows)]
     {
-        if std::os::windows::fs::symlink_dir(tech_dir, at).is_ok() && at.exists() {
+        if std::os::windows::fs::symlink_dir(from, to).is_ok() && to.exists() {
             return true;
         }
-        unlink_tech(at);
-        let (from, to) = (at.to_string_lossy().into_owned(), tech_dir.to_string_lossy().into_owned());
+        unlink_dir(to);
+        let (link, target) = (to.to_string_lossy().into_owned(), from.to_string_lossy().into_owned());
         // cmd's own quoting: a Windows path holds no quote; one with cmd's escapes is copied instead.
-        if ![&from, &to].iter().any(|p| p.contains(['"', '%', '^', '!'])) {
+        if ![&link, &target].iter().any(|p| p.contains(['"', '%', '^', '!'])) {
             use std::os::windows::process::CommandExt;
             let made = Command::new("cmd")
-                .raw_arg(format!("/D /C mklink /J \"{from}\" \"{to}\""))
+                .raw_arg(format!("/D /C mklink /J \"{link}\" \"{target}\""))
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -127,13 +166,13 @@ fn link_tech(tech_dir: &Path, at: &Path) -> bool {
                 .status()
                 .map(|s| s.success())
                 .unwrap_or(false);
-            if made && at.exists() {
+            if made && to.exists() {
                 return true;
             }
-            unlink_tech(at);
+            unlink_dir(to);
         }
     }
-    copy_dir(tech_dir, at).is_ok()
+    false
 }
 
 fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -150,11 +189,24 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Removes the link alone (never what it points to); a copy is left to the folder's removal.
-fn unlink_tech(at: &Path) {
+/// Removes a link alone, never what it points to.
+fn unlink_dir(at: &Path) {
     if fs::symlink_metadata(at).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
         if fs::remove_file(at).is_err() {
             let _ = fs::remove_dir(at);
+        }
+    }
+}
+
+/// Removes the links in a job's tech folder (walking it without following any), so that
+/// removing the job folder never reaches what they point to.
+fn unlink_tech(at: &Path) {
+    let Ok(m) = fs::symlink_metadata(at) else { return };
+    if m.file_type().is_symlink() {
+        unlink_dir(at);
+    } else if m.is_dir() {
+        for e in fs::read_dir(at).into_iter().flatten().flatten() {
+            unlink_tech(&e.path());
         }
     }
 }
@@ -685,7 +737,7 @@ pub fn run(root: &Path, job: &Job) -> Value {
         }
     }
     // A tech path with a space reaches Magic and Netgen through a link in the job folder.
-    let linked = job.steps.iter().any(|s| tech_needs_link(&tech, &s.tool)) && link_tech(&crate::sim::plain_path(&tech_dir), &dir.join(TECH_LINK));
+    let linked = job.steps.iter().any(|s| tech_needs_link(&tech, &s.tool)) && place_tech(&crate::sim::plain_path(&tech_dir), &dir.join(TECH_LINK), &magic_rc_folder(job));
     for (i, step) in job.steps.iter().enumerate() {
         let step_tech = if linked && tech_needs_link(&tech, &step.tool) { TECH_LINK } else { tech.as_str() };
         let fill = |s: &str| s.replace("{tech}", step_tech);
@@ -970,24 +1022,37 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    /// The tech folder linked into a job folder is reached through the link, and removing the
-    /// link leaves the folder and its files alone (a junction on Windows).
+    /// The tech folder placed in a job folder: real folders and copied files down to Magic's rc
+    /// file, the other folders linked (a junction on Windows); removing the job folder leaves the
+    /// tech folder and its files alone.
     #[test]
-    fn a_tech_folder_with_a_space_is_linked_and_left_alone() {
+    fn a_tech_folder_with_a_space_is_placed_and_left_alone() {
         let root = std::env::temp_dir().join(format!("latchworks-link {}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
         let tech = root.join("my cache").join("tech");
-        fs::create_dir_all(tech.join("sub")).unwrap();
-        fs::write(tech.join("sub").join("deck.magicrc"), "rc").unwrap();
-        let job = root.join("job");
-        fs::create_dir_all(&job).unwrap();
+        fs::create_dir_all(tech.join("pdk").join("magic")).unwrap();
+        fs::create_dir_all(tech.join("pdk").join("netgen")).unwrap();
+        fs::create_dir_all(tech.join("cells")).unwrap();
+        fs::write(tech.join("pdk").join("magic").join("deck.magicrc"), "rc").unwrap();
+        fs::write(tech.join("pdk").join("netgen").join("setup.tcl"), "setup").unwrap();
+        fs::write(tech.join("cells").join("big.gds"), "gds").unwrap();
         assert!(tech_needs_link(&tech.to_string_lossy(), "magic") && tech_needs_link("C:/a b", "netgen"));
         assert!(!tech_needs_link("/opt/pdk", "magic") && !tech_needs_link("/a b", "klayout"));
-        let at = job.join(TECH_LINK);
-        assert!(link_tech(&tech, &at));
-        assert_eq!(fs::read_to_string(at.join("sub").join("deck.magicrc")).unwrap(), "rc");
+        let job: Job = serde_json::from_value(json!({ "check": "lvs-netgen", "pdkId": "p", "title": "t", "files": [], "steps": [{ "tool": "magic", "args": ["-dnull", "-rcfile", "{tech}/pdk/magic/deck.magicrc", "x.tcl"] }], "outputs": [] })).unwrap();
+        assert_eq!(magic_rc_folder(&job), ["pdk", "magic"]);
+        let dir = root.join("job");
+        fs::create_dir_all(&dir).unwrap();
+        let at = dir.join(TECH_LINK);
+        assert!(place_tech(&tech, &at, &magic_rc_folder(&job)));
+        let real = |p: &Path| !fs::symlink_metadata(p).unwrap().file_type().is_symlink();
+        assert!(real(&at.join("pdk")) && real(&at.join("pdk").join("magic")) && real(&at.join("pdk").join("magic").join("deck.magicrc")));
+        assert_eq!(fs::read_to_string(at.join("pdk").join("magic").join("deck.magicrc")).unwrap(), "rc");
+        assert_eq!(fs::read_to_string(at.join("pdk").join("netgen").join("setup.tcl")).unwrap(), "setup");
+        assert_eq!(fs::read_to_string(at.join("cells").join("big.gds")).unwrap(), "gds");
         unlink_tech(&at);
-        let _ = fs::remove_dir_all(&job);
-        assert_eq!(fs::read_to_string(tech.join("sub").join("deck.magicrc")).unwrap(), "rc");
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(fs::read_to_string(tech.join("cells").join("big.gds")).unwrap(), "gds");
+        assert_eq!(fs::read_to_string(tech.join("pdk").join("netgen").join("setup.tcl")).unwrap(), "setup");
         let _ = fs::remove_dir_all(&root);
     }
 

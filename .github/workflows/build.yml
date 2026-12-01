@@ -200,10 +200,14 @@ jobs:
           Get-ChildItem $dir | Format-Table Name, Length
           Get-ChildItem (Join-Path $dir "resources\ngspice\bin") | Format-Table Name, Length
           Get-ChildItem -Recurse (Join-Path $dir "resources\signoff") -Include *.exe, tool.json | Format-Table FullName, Length
+          # pwsh fails a step only on its last command's exit code: check each one.
           node tools/ci-check.ts $exe results
+          if ($LASTEXITCODE) { throw "ci-check failed (exit $LASTEXITCODE)" }
           node tools/mcp-smoke.ts --signoff (Join-Path $dir "resources\mcp\latchworks-mcp.exe")
+          if ($LASTEXITCODE) { throw "the MCP smoke test with the decks failed (exit $LASTEXITCODE)" }
           # The way agent configs start it: through the app, which has no console of its own.
           node tools/mcp-smoke.ts $exe mcp
+          if ($LASTEXITCODE) { throw "the MCP smoke test through the app failed (exit $LASTEXITCODE)" }
       - name: Install and check (Linux)
         if: runner.os == 'Linux'
         env:

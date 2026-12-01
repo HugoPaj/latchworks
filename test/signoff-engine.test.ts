@@ -15,7 +15,7 @@
 // Select PDKs with LATCHWORKS_PDKS=sky130,gf180mcu (default: all packages).
 
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmdirSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -127,9 +127,11 @@ for (const id of ids) {
   test(`[${id}] Magic and Netgen from a tech folder with a space in its path`, { skip: absent.length && !required ? `${absent.join(", ")} not installed` : false, timeout: 900_000 }, () => {
     const root = mkdtempSync(join(tmpdir(), "latchworks space-"));
     try {
+      // A copy, not a link: a rc file that finds its folder with `file normalize` would follow a
+      // link back to the installed folder and miss the problem.
       const spaced = join(root, "First Last", "tech");
       mkdirSync(dirname(spaced), { recursive: true });
-      symlinkSync(techDir(pdk), spaced, process.platform === "win32" ? "junction" : "dir");
+      cpSync(techDir(pdk), spaced, { recursive: true, dereference: true });
       for (const c of checks) {
         const read = (l: LayoutCell, circ: Circuit) => {
           const job = buildSignoffJob(c.check, { pdk, layout: l, circuit: circ });
@@ -152,12 +154,6 @@ for (const id of ids) {
       }
       assert.ok(existsSync(techDir(pdk)), "the tech folder is left alone");
     } finally {
-      // The link alone, never the tech folder behind it.
-      try {
-        unlinkSync(join(root, "First Last", "tech"));
-      } catch {
-        try { rmdirSync(join(root, "First Last", "tech")); } catch { /* gone */ }
-      }
       rmSync(root, { recursive: true, force: true });
     }
   });

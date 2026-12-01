@@ -5,7 +5,7 @@
 // Do not import this module from browser code: it uses node:child_process.
 
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, lstatSync, mkdtempSync, readFileSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import type { SignoffJob, SignoffRun, SignoffStepResult } from "./signoff.ts";
@@ -149,7 +149,8 @@ export function runSignoffJob(job: SignoffJob, opts: { techDir: string; timeoutM
   const tech = opts.techDir.replace(/\\/g, "/");
   const dir = mkdtempSync(join(tmpdir(), `latchworks-${job.check}-`));
   // A tech path with a space reaches Magic and Netgen through a link in the job folder.
-  const linked = job.steps.some((s) => techNeedsLink(tech, s.tool)) && linkTech(opts.techDir, join(dir, TECH_LINK));
+  const links: string[] = [];
+  const linked = job.steps.some((s) => techNeedsLink(tech, s.tool)) && placeTech(opts.techDir, join(dir, TECH_LINK), magicRcFolder(job), links);
   const fillFor = (tool: string) => (s: string) => s.replaceAll("{tech}", linked && techNeedsLink(tech, tool) ? TECH_LINK : tech);
   const steps: SignoffStepResult[] = [];
   const outputs: Record<string, string> = {};
@@ -176,31 +177,59 @@ export function runSignoffJob(job: SignoffJob, opts: { techDir: string; timeoutM
       if (/^[A-Za-z0-9_.$-]+$/.test(name) && existsSync(f)) outputs[name] = readFileSync(f, "utf8");
     }
   } finally {
-    // The link goes first, on its own, so nothing behind it is touched.
-    if (linked) unlinkTech(join(dir, TECH_LINK));
+    // The links go first, on their own, so nothing behind them is touched.
+    for (const l of links) unlinkDir(l);
     rmSync(dir, { recursive: true, force: true });
   }
   return { steps, outputs };
 }
 
-/** Makes `at` the tech folder: a link (a junction on Windows, which needs no privilege), else a copy. */
-function linkTech(techDir: string, at: string): boolean {
+/**
+ * Puts the tech folder at `at` (in the job folder) for Magic and Netgen: real folders down to
+ * the folder of Magic's rc file (`chain`), the files on the way copied (a rc file that finds its
+ * tech file with `file normalize [info script]` would otherwise follow a link back to the path
+ * with a space), every other folder linked (a junction on Windows, which needs no privilege) or,
+ * where no link can be made, copied. The links made are added to `links`.
+ */
+function placeTech(src: string, at: string, chain: string[], links: string[]): boolean {
   try {
-    symlinkSync(techDir, at, process.platform === "win32" ? "junction" : "dir");
-    if (existsSync(at)) return true;
-    unlinkTech(at);
-  } catch {
-    // no link here (a file system without them): copy the files instead
-  }
-  try {
-    cpSync(techDir, at, { recursive: true, dereference: true });
+    mkdirSync(at);
+    for (const e of readdirSync(src)) {
+      const from = join(src, e), to = join(at, e);
+      if (!statSync(from).isDirectory()) copyFileSync(from, to);
+      else if (chain[0] === e) placeTech(from, to, chain.slice(1), links);
+      else if (linkDir(from, to)) links.push(to);
+      else cpSync(from, to, { recursive: true, dereference: true });
+    }
     return true;
   } catch {
     return false;
   }
 }
 
-function unlinkTech(at: string) {
+/** The folders from the tech folder down to the one of a Magic step's rc file (`-rcfile {tech}/...`). */
+function magicRcFolder(job: SignoffJob): string[] {
+  for (const s of job.steps) {
+    const i = s.args.indexOf("-rcfile");
+    const rc = i >= 0 ? s.args[i + 1] : undefined;
+    if (s.tool === "magic" && rc?.startsWith("{tech}/")) return rc.slice("{tech}/".length).split("/").slice(0, -1);
+  }
+  return [];
+}
+
+function linkDir(from: string, to: string): boolean {
+  try {
+    symlinkSync(from, to, process.platform === "win32" ? "junction" : "dir");
+    if (existsSync(to)) return true;
+    unlinkDir(to);
+  } catch {
+    // no links on this file system
+  }
+  return false;
+}
+
+/** Removes a link alone, never what it points to. */
+function unlinkDir(at: string) {
   try {
     if (!lstatSync(at).isSymbolicLink()) return;
     try {

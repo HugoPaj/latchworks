@@ -128,8 +128,10 @@ export function launchCommand(launch: ToolLaunch, args: string[], stepEnv: Recor
 /**
  * Magic and Netgen split their search paths (the tech file's `include`s, `addpath`) at spaces,
  * so from a tech folder whose path has one, Magic finds none of the tech file's parts and checks
- * nothing. Their steps then reach the tech folder through `TECH_LINK`, a link (a junction on
- * Windows, or a copy where no link can be made) in the job's own folder, by that relative name.
+ * nothing. Their steps then reach the tech folder as `TECH_LINK` in the job's own folder, by that
+ * relative name: real folders down to Magic's rc file with the files on the way copied (a rc file
+ * may find its folder with `file normalize`, which follows links), the other folders linked
+ * (junctions on Windows) or copied.
  */
 export const TECH_LINK = "tech";
 export const techNeedsLink = (techDir: string, tool: string) => /\s/.test(techDir) && (tool === "magic" || tool === "netgen");
