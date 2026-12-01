@@ -15,6 +15,11 @@ name: Sign-off tools
 on:
   workflow_dispatch:
     inputs:
+      parts:
+        description: Which builds to run (the decks run only with "all")
+        type: choice
+        options: [all, klayout, magic-netgen]
+        default: all
       publish:
         description: Upload the archives to the prerelease (only when it has none yet)
         type: boolean
@@ -30,6 +35,7 @@ env:
 jobs:
   klayout:
     name: KLayout for ${{ matrix.platform }}
+    if: inputs.parts != 'magic-netgen'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -147,6 +153,7 @@ jobs:
 
   magic-netgen:
     name: Magic and Netgen for ${{ matrix.platform }}
+    if: inputs.parts != 'klayout'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -210,6 +217,7 @@ jobs:
   decks:
     name: ${{ matrix.pdk }} decks on ${{ matrix.platform }}
     needs: [klayout, magic-netgen]
+    if: inputs.parts == 'all'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -247,7 +255,7 @@ jobs:
 
   publish:
     name: Publish to the prerelease
-    if: inputs.publish
+    if: inputs.publish && inputs.parts == 'all'
     needs: [decks]
     runs-on: ubuntu-24.04
     permissions:

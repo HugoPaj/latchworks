@@ -1,6 +1,9 @@
 // Runs sign-off jobs (Magic, KLayout, Netgen) and native physical-design tools
-// (including Yosys and OpenROAD), when the user has them installed.
-// Mirrors `runSignoffJob` in core/physical-tools.ts and `executePhysicalTool` in tools/dev-backend.ts.
+// (including Yosys and OpenROAD). KLayout, Magic and Netgen ship with the app in
+// `resources/signoff/<tool>/` (each with a tool.json saying how to start it, see
+// core/signoff-tools.ts); a program is found as LATCHWORKS_<TOOL>, else the bundled copy, else
+// on PATH. Mirrors `runSignoffJob` in core/physical-tools.ts and `executePhysicalTool` in
+// tools/dev-backend.ts.
 
 use base64::Engine;
 use serde::Deserialize;
@@ -253,13 +256,8 @@ pub(crate) fn extra_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-/// LATCHWORKS_<TOOL> when it names a file, else the first match on PATH.
-pub(crate) fn find_tool(name: &str) -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os(format!("LATCHWORKS_{}", name.to_uppercase())).map(PathBuf::from) {
-        if p.is_file() {
-            return Some(p);
-        }
-    }
+/// The first match for `name` on PATH, then in `extra_dirs()`.
+fn find_on_path(name: &str) -> Option<PathBuf> {
     let exts: Vec<String> = if cfg!(windows) {
         std::env::var("PATHEXT").unwrap_or_else(|_| ".EXE;.CMD;.BAT".into()).split(';').map(|e| e.to_lowercase()).collect()
     } else {
@@ -275,6 +273,134 @@ pub(crate) fn find_tool(name: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// How to start one program: the executable, the arguments put before the job's, the
+/// variables it needs, and whether its arguments are translated (see core/signoff-tools.ts).
+pub(crate) struct Launch {
+    pub program: PathBuf,
+    pub version: Option<String>,
+    pub source: &'static str,
+    prefix: Vec<String>,
+    env: BTreeMap<String, String>,
+    strmrun: bool,
+    cygwin: bool,
+}
+
+impl Launch {
+    fn plain(program: PathBuf, source: &'static str) -> Self {
+        Launch { program, version: None, source, prefix: Vec::new(), env: BTreeMap::new(), strmrun: false, cygwin: false }
+    }
+}
+
+/// The folder of the bundled tools: LATCHWORKS_SIGNOFF_TOOLS when set (empty: none), else
+/// `<resources>/signoff`.
+fn signoff_tools_dir(root: Option<&Path>) -> Option<PathBuf> {
+    if let Some(v) = std::env::var_os("LATCHWORKS_SIGNOFF_TOOLS") {
+        let p = PathBuf::from(v);
+        return (!p.as_os_str().is_empty() && p.is_dir()).then_some(p);
+    }
+    let d = root?.join("signoff");
+    d.is_dir().then_some(d)
+}
+
+/// A bundled tool's start-up from `<signoff>/<tool>/tool.json`; None when it is not bundled.
+pub(crate) fn bundled_tool(root: Option<&Path>, name: &str) -> Option<Launch> {
+    if !SIGNOFF_TOOLS.contains(&name) {
+        return None;
+    }
+    let dir = signoff_tools_dir(root)?.join(name);
+    let spec: Value = serde_json::from_str(&fs::read_to_string(dir.join("tool.json")).ok()?).ok()?;
+    let program = dir.join(spec["program"].as_str()?);
+    if !program.is_file() {
+        return None;
+    }
+    let d = dir.to_string_lossy().replace('\\', "/");
+    let fill = |s: &str| s.replace("{dir}", &d);
+    let prefix = spec["args"].as_array().map(|a| a.iter().filter_map(|v| v.as_str()).map(fill).collect()).unwrap_or_default();
+    let env = spec["env"].as_object().map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), fill(v.as_str()?)))).collect()).unwrap_or_default();
+    Some(Launch {
+        program,
+        version: spec["version"].as_str().map(String::from),
+        source: "bundled",
+        prefix,
+        env,
+        strmrun: spec["argStyle"].as_str() == Some("strmrun"),
+        cygwin: spec["paths"].as_str() == Some("cygwin"),
+    })
+}
+
+/// LATCHWORKS_<TOOL> when it names a file, else the bundled copy, else the first match on PATH.
+pub(crate) fn tool_launch(root: Option<&Path>, name: &str) -> Option<Launch> {
+    if let Some(p) = std::env::var_os(format!("LATCHWORKS_{}", name.to_uppercase())).map(PathBuf::from) {
+        if p.is_file() {
+            return Some(Launch::plain(p, "env"));
+        }
+    }
+    if let Some(b) = bundled_tool(root, name) {
+        return Some(b);
+    }
+    find_on_path(name).map(|p| Launch::plain(p, "path"))
+}
+
+/// KLayout's batch arguments (`-b -r <script> -rd name=value`) as strmrun's (`-v name=value <script>`).
+pub(crate) fn strmrun_args(args: &[String]) -> Vec<String> {
+    let (mut vars, mut other, mut script) = (Vec::new(), Vec::new(), None);
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        match a {
+            "-b" | "-zz" | "-nc" | "-rx" => {}
+            "-r" if i + 1 < args.len() => {
+                i += 1;
+                script = Some(args[i].clone());
+            }
+            "-rd" if i + 1 < args.len() => {
+                i += 1;
+                vars.push("-v".to_string());
+                vars.push(args[i].clone());
+            }
+            _ if a.starts_with("-rd=") => {
+                vars.push("-v".to_string());
+                vars.push(a[4..].to_string());
+            }
+            _ => other.push(a.to_string()),
+        }
+        i += 1;
+    }
+    vars.into_iter().chain(other).chain(script).collect()
+}
+
+/// `C:\Users\x` or `C:/Users/x` as `/cygdrive/c/Users/x`; anything else unchanged.
+pub(crate) fn cygwin_path(s: &str) -> String {
+    let b = s.as_bytes();
+    if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/') {
+        format!("/cygdrive/{}/{}", (b[0] as char).to_ascii_lowercase(), s[3..].replace('\\', "/"))
+    } else {
+        s.to_string()
+    }
+}
+
+/// The arguments and variables for one step (see `launchCommand` in core/signoff-tools.ts):
+/// the launch's arguments, then the job's; the launch's variables over the step's, PATH in front.
+pub(crate) fn launch_command(l: &Launch, args: &[String], step_env: BTreeMap<String, String>) -> (Vec<String>, BTreeMap<String, String>) {
+    let conv = |s: &str| if l.cygwin { cygwin_path(s) } else { s.to_string() };
+    let job: Vec<String> = if l.strmrun { strmrun_args(args) } else { args.to_vec() };
+    let full = l.prefix.iter().chain(job.iter()).map(|a| conv(a)).collect();
+    let mut env: BTreeMap<String, String> = step_env.into_iter().map(|(k, v)| { let v = conv(&v); (k, v) }).collect();
+    for (k, v) in &l.env {
+        if k.eq_ignore_ascii_case("PATH") {
+            let dir = if cfg!(windows) { v.replace('/', "\\") } else { v.clone() };
+            let mut paths = vec![PathBuf::from(dir)];
+            paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
+            if let Ok(joined) = std::env::join_paths(paths) {
+                env.insert("PATH".into(), joined.to_string_lossy().into_owned());
+            }
+        } else {
+            env.insert(k.clone(), conv(v));
+        }
+    }
+    (full, env)
 }
 
 /// Runs a program in `dir` with nothing on its input; stops it on cancellation or after `limit`.
@@ -406,12 +532,22 @@ fn extract_version(out: &str, err: &str) -> Value {
     Value::Null
 }
 
-/// Which of the physical-design programs are installed, with their versions. Never fails.
-pub fn detect() -> Value {
+/// Which of the physical-design programs are bundled or installed, with their versions. Never fails.
+pub fn detect(root: Option<&Path>) -> Value {
     let mut all = serde_json::Map::new();
     let dir = std::env::temp_dir();
     for (name, args, role) in DETECT_TOOLS {
-        let path = find_tool(name);
+        let launch = tool_launch(root, name);
+        if let Some(l) = launch.as_ref().filter(|l| l.source == "bundled") {
+            // The bundled copies say their version; running them is not needed to know it.
+            all.insert(
+                name.to_string(),
+                json!({ "name": name, "available": true, "version": l.version, "path": l.program.to_string_lossy(), "role": role, "source": "bundled" }),
+            );
+            continue;
+        }
+        let source = launch.as_ref().map(|l| l.source);
+        let path = launch.map(|l| l.program);
         let mut version = Value::Null;
         let mut available = false;
         if let Some(p) = &path {
@@ -429,7 +565,7 @@ pub fn detect() -> Value {
         }
         all.insert(
             name.to_string(),
-            json!({ "name": name, "available": available, "version": version, "path": path.map(|p| p.to_string_lossy().into_owned()), "role": role }),
+            json!({ "name": name, "available": available, "version": version, "path": path.map(|p| p.to_string_lossy().into_owned()), "role": role, "source": source }),
         );
     }
     Value::Object(all)
@@ -483,13 +619,13 @@ pub fn run(root: &Path, job: &Job) -> Value {
             steps.push(json!({ "tool": step.tool, "code": null, "stdout": "", "stderr": "Not a sign-off program.", "missing": true }));
             break;
         }
-        let Some(program) = find_tool(&step.tool) else {
+        let Some(launch) = tool_launch(Some(root), &step.tool) else {
             steps.push(json!({ "tool": step.tool, "code": null, "stdout": "", "stderr": "", "missing": true }));
             break;
         };
         let args: Vec<String> = step.args.iter().map(|a| fill(a)).collect();
-        let env = sanitize_step_env(step.env.iter().flatten(), fill);
-        let (code, stdout, stderr, cancelled) = run_step(&program, &args, &env, &dir, &format!("step{i}"), STEP_LIMIT, Some(&active));
+        let (args, env) = launch_command(&launch, &args, sanitize_step_env(step.env.iter().flatten(), fill));
+        let (code, stdout, stderr, cancelled) = run_step(&launch.program, &args, &env, &dir, &format!("step{i}"), STEP_LIMIT, Some(&active));
         steps.push(json!({ "tool": step.tool, "code": code, "stdout": stdout, "stderr": stderr }));
         if code.is_none() || cancelled {
             break;
@@ -547,7 +683,7 @@ fn parse_log_findings(tool: &str, action: &str, log: &str) -> Vec<Value> {
 
 /// Runs one native physical-design tool (`klayout`, `magic`, `netgen`, `yosys`, `openroad`)
 /// in an isolated temp folder with injection-safe inputs. Mirrors `executePhysicalTool` in `tools/dev-backend.ts`.
-pub fn run_physical_tool(req: PhysicalToolReq) -> Result<Value, String> {
+pub fn run_physical_tool(root: Option<&Path>, req: PhysicalToolReq) -> Result<Value, String> {
     let tool = req.tool.as_str();
     let action = req.action.as_str();
     if !DETECT_TOOLS.iter().any(|(name, _, _)| *name == tool) {
@@ -556,13 +692,13 @@ pub fn run_physical_tool(req: PhysicalToolReq) -> Result<Value, String> {
     if !matches!(action, "drc" | "lvs" | "pex" | "synth") {
         return Err(format!("Unknown physical tool action \"{}\". Choose one of: drc, lvs, pex, synth.", req.action));
     }
-    let Some(program) = find_tool(tool) else {
+    let Some(launch) = tool_launch(root, tool) else {
         return Ok(json!({
             "ok": false,
             "tool": tool,
             "available": false,
             "findings": [],
-            "log": format!("{tool} is not installed on PATH (or LATCHWORKS_{}). Latchworks' built-in {} engine can be used without installing {tool}.", tool.to_uppercase(), action.to_uppercase()),
+            "log": format!("{tool} is not bundled with this build and not installed on PATH (or LATCHWORKS_{}). Latchworks' built-in {} engine can be used without installing {tool}.", tool.to_uppercase(), action.to_uppercase()),
         }));
     };
 
@@ -650,7 +786,8 @@ pub fn run_physical_tool(req: PhysicalToolReq) -> Result<Value, String> {
         }
     };
 
-    let (code, stdout, stderr, cancelled) = run_step(&program, &cli_args, &BTreeMap::new(), &dir, "phys", PHYSICAL_TOOL_LIMIT, Some(&active));
+    let (cli_args, env) = launch_command(&launch, &cli_args, BTreeMap::new());
+    let (code, stdout, stderr, cancelled) = run_step(&launch.program, &cli_args, &env, &dir, "phys", PHYSICAL_TOOL_LIMIT, Some(&active));
     let log = [stdout.as_str(), stderr.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n").trim().to_string();
     let findings = parse_log_findings(tool, action, &log);
     let mut artifacts = serde_json::Map::new();
@@ -706,11 +843,48 @@ mod tests {
 
     #[test]
     fn detect_reports_all_five_physical_tools() {
-        let tools = detect();
+        let tools = detect(None);
         for name in ["klayout", "netgen", "magic", "yosys", "openroad"] {
             assert!(tools.get(name).is_some(), "missing {name}");
             assert!(tools[name]["role"].is_string());
         }
+    }
+
+    #[test]
+    fn klayout_batch_arguments_become_strmrun_arguments() {
+        let a: Vec<String> = ["-b", "-r", "/t/deck.drc", "-rd", "input=x.gds", "-rd", "report=r.lyrdb"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(strmrun_args(&a), ["-v", "input=x.gds", "-v", "report=r.lyrdb", "/t/deck.drc"]);
+        assert_eq!(cygwin_path("C:\\Users\\a b\\tech/x.magicrc"), "/cygdrive/c/Users/a b/tech/x.magicrc");
+        assert_eq!(cygwin_path("D:/p"), "/cygdrive/d/p");
+        assert_eq!(cygwin_path("layout.spice inv"), "layout.spice inv");
+    }
+
+    /// A bundled tool is started the way its tool.json says, before PATH and after LATCHWORKS_<TOOL>.
+    #[test]
+    fn a_bundled_tool_starts_from_its_tool_json() {
+        let root = std::env::temp_dir().join(format!("latchworks-bundled-{}", std::process::id()));
+        let dir = root.join("signoff").join("netgen");
+        fs::create_dir_all(dir.join("bin")).unwrap();
+        fs::write(dir.join("bin").join("tclsh"), "").unwrap();
+        fs::write(
+            dir.join("tool.json"),
+            r#"{ "tool": "netgen", "version": "1.5.272", "program": "bin/tclsh", "args": ["{dir}/netgen.tcl"], "env": { "TCL_LIBRARY": "{dir}/lib", "PATH": "{dir}/bin" }, "paths": "cygwin" }"#,
+        )
+        .unwrap();
+        let l = bundled_tool(Some(&root), "netgen").expect("bundled netgen");
+        assert_eq!(l.source, "bundled");
+        assert_eq!(l.version.as_deref(), Some("1.5.272"));
+        assert!(bundled_tool(Some(&root), "magic").is_none());
+        assert!(bundled_tool(Some(&root), "yosys").is_none());
+        let mut step = BTreeMap::new();
+        step.insert("PDK_ROOT".to_string(), "C:/pdk/tech".to_string());
+        let (args, env) = launch_command(&l, &["-batch".into(), "lvs".into(), "C:\\t\\setup.tcl".into()], step);
+        assert_eq!(args[1..], ["-batch", "lvs", "/cygdrive/c/t/setup.tcl"]);
+        assert!(args[0].ends_with("/netgen/netgen.tcl"));
+        assert_eq!(env["PDK_ROOT"], "/cygdrive/c/pdk/tech");
+        assert!(env["TCL_LIBRARY"].ends_with("/netgen/lib"));
+        assert!(env["PATH"].contains("netgen"));
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -746,7 +920,7 @@ mod tests {
             "verilog": "module top(); endmodule\n"
         }))
         .unwrap();
-        let res = run_physical_tool(req).unwrap();
+        let res = run_physical_tool(None, req).unwrap();
         std::env::remove_var("LATCHWORKS_YOSYS");
         let _ = fs::remove_dir_all(&dir);
 
@@ -779,7 +953,7 @@ mod tests {
         let result = run(Path::new(&root), &job);
         assert!(result["steps"].as_array().is_some_and(|s| !s.is_empty()), "the job ran: {result}");
         fs::write(format!("{job_file}.result.json"), result.to_string()).unwrap();
-        let tools = detect();
+        let tools = detect(Some(Path::new(&root)));
         assert!(tools["magic"]["role"].is_string());
         fs::write(format!("{job_file}.tools.json"), tools.to_string()).unwrap();
     }

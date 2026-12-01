@@ -3,7 +3,7 @@
 // template and simulates it. CI runs it against the copy inside each installed app. The setup
 // cache is hidden from the server, so it must bring its own ngspice and PDK data.
 //
-//   node tools/mcp-smoke.ts <executable> [args before --project...]
+//   node tools/mcp-smoke.ts [--signoff] <executable> [args before --project...]
 //
 // Agent configs start the server through the app, so CI checks that way in too:
 //   node tools/mcp-smoke.ts /usr/bin/latchworks mcp
@@ -13,7 +13,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const [command, ...pre] = process.argv.slice(2);
+// --signoff: also run every PDK's foundry decks through the server (generate_and_verify_layout).
+const signoff = process.argv.includes("--signoff");
+const [command, ...pre] = process.argv.slice(2).filter((a) => a !== "--signoff");
 if (!command) {
   console.error("Usage: node tools/mcp-smoke.ts <executable> [args], for example: node tools/mcp-smoke.ts /usr/bin/latchworks mcp");
   process.exit(2);
@@ -80,6 +82,14 @@ try {
       const sim = await s.tool("run_sim", {});
       const failing = (sim.measurements as { name: string; pass?: boolean }[]).filter((m) => m.pass === false).map((m) => m.name);
       console.log(`${pdk}: ${sim.engine} ${sim.analyses.join("+")} in ${sim.seconds} s, ${sim.measurements.length} specs${failing.length ? `, failing ${failing.join(", ")}` : ", all pass"}`);
+      if (signoff) {
+        // The foundry decks through the server, with the sign-off programs it was installed with.
+        const lay = await s.tool("generate_and_verify_layout", { signoff: true });
+        const runs = (lay.signoff ?? []) as { check: string; status: string; clean: boolean; summary: string }[];
+        for (const r of runs) console.log(`${pdk}: ${r.check}: ${r.status}${r.status === "ran" ? (r.clean ? ", clean" : ", findings") : ""}: ${r.summary}`);
+        const notRun = runs.filter((r) => r.status !== "ran");
+        if (!runs.length || notRun.length) throw new Error(`${pdk}: the decks did not run (${notRun.map((r) => `${r.check}: ${r.summary}`).join("; ") || "none declared"})`);
+      }
     } finally {
       await s.stop();
     }
