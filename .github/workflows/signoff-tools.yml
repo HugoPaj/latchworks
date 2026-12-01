@@ -162,7 +162,9 @@ jobs:
           [ "$RUNNER_OS" = Windows ] && script=$(cygpath -m "$script")
           # The build's Ruby out of sight, as on a user's computer.
           if [ "$RUNNER_OS" != Windows ]; then
-            for d in /usr/lib/ruby /opt/homebrew/Cellar/ruby /opt/homebrew/lib/ruby; do [ -d "$d" ] && sudo mv "$d" "$d.hidden"; done; true
+            # (macOS's own /usr/lib/ruby is read-only and not what the build linked.)
+            hide=/usr/lib/ruby; [ "$RUNNER_OS" = macOS ] && hide="/opt/homebrew/Cellar/ruby /opt/homebrew/lib/ruby"
+            for d in $hide; do [ -d "$d" ] && sudo mv "$d" "$d.hidden"; done; true
           fi
           RUBYLIB="${rubylib//\{dir\}/$k}" PATH="/usr/bin:/bin" "$dir/klayout/strmrun" -v mode=smoke "$script"
 
@@ -310,7 +312,8 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          for d in /usr/lib/ruby /opt/homebrew/Cellar/ruby /opt/homebrew/lib/ruby /usr/local/lib/ruby; do
+          hide=/usr/lib/ruby; [ "$RUNNER_OS" = macOS ] && hide="/opt/homebrew/Cellar/ruby /opt/homebrew/lib/ruby /usr/local/lib/ruby"
+          for d in $hide; do
             [ -d "$d" ] && sudo mv "$d" "$d.hidden" && echo "hid $d"
           done
           true

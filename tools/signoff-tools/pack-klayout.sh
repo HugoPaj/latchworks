@@ -131,6 +131,23 @@ module RBA
     end
   end
 end
+
+# On Windows KLayout gives a deck its own path with backslashes (__dir__), and decks build glob
+# patterns from it (GF180MCU: Dir[File.join(__dir__, "rule_decks", "*.{rb}")]), which Ruby's glob
+# matches nothing on. Patterns are given with forward slashes, which Windows takes as well.
+if File::ALT_SEPARATOR
+  module LatchworksGlobSlashes
+    def glob(pattern, *rest, **opts, &block)
+      pattern = pattern.is_a?(Array) ? pattern.map { |p| p.to_s.tr("\x5c", "/") } : pattern.to_s.tr("\x5c", "/")
+      super(pattern, *rest, **opts, &block)
+    end
+
+    def [](*patterns, **opts)
+      super(*patterns.map { |p| p.to_s.tr("\x5c", "/") }, **opts)
+    end
+  end
+  Dir.singleton_class.prepend(LatchworksGlobSlashes)
+end
 EOF
 cat > "$out/tool.json" <<EOF
 {
