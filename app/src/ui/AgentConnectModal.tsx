@@ -9,6 +9,8 @@ import { formatValue, limitsText, summarise, unitOf } from "../model/specs.ts";
 import { opView } from "../opstate.ts";
 import { useSpecs } from "../specs-run.ts";
 import { actions, derived, useApp } from "../store.ts";
+import { Icon } from "./Icon.tsx";
+import { Select } from "./Select.tsx";
 import {
   BRIEF_TASKS,
   buildAgentBrief,
@@ -136,12 +138,16 @@ export function copyBrief(task: BriefTask, include?: Partial<BriefInclude>) {
 
 // ---------- tabs ----------
 
+function Note(props: { tone: "warn" | "bad" | "good"; children: React.ReactNode }) {
+  return <div className={`note ${props.tone}`}><Icon name={props.tone === "good" ? "check" : "help"} size={14} /><span className="note-text">{props.children}</span></div>;
+}
+
 /** A command or prompt with a Copy button beside it. */
 function CopyLine({ text, label, done, testId }: { text: string; label: string; done: string; testId: string }) {
   return (
-    <div className="copy-line">
-      <pre className="log" data-agent={testId}>{text}</pre>
-      <button className="primary small" aria-label={label} onClick={() => void copyText(text, done)}>Copy</button>
+    <div className="cmd-block">
+      <span className="cmd-text" data-agent={testId}>{text}</span>
+      <button className="ghost small" aria-label={label} onClick={() => void copyText(text, done)}><Icon name="copy" size={12} />Copy</button>
     </div>
   );
 }
@@ -154,29 +160,30 @@ function QuickSetup({ executable, repo }: { executable: string | null; repo: str
   const lines = useMemo(() => claudeCodeSetup({ executable, repoPath: repo, projectDir: dir }), [executable, repo, dir]);
   const [shell, setShell] = useState(() => stored("latchworks.agent.shell", lines[0].shell));
   const line = lines.find((l) => l.shell === shell) ?? lines[0];
-  if (!dir) return <p className="field-note bad">Save or open a project folder first.</p>;
+  if (!dir) return <Note tone="warn">Save or open a project folder first, so the agent has files to work on.</Note>;
   return (
     <div className="agent-quick">
-      <h4>1. Run this once in a terminal</h4>
-      {lines.length > 1 && (
-        <div className="seg" role="tablist" aria-label="Shell" style={{ width: "fit-content", marginBottom: 6 }}>
-          {lines.map((l) => (
-            <button key={l.shell} role="tab" className={line.shell === l.shell ? "on" : ""} onClick={() => (setShell(l.shell), keep("latchworks.agent.shell", l.shell))}>{l.label}</button>
-          ))}
-        </div>
-      )}
+      <div className="sec-h" title="Installs Latchworks for Claude Code for your user. To remove it: claude mcp remove latchworks -s user">
+        <span className="agent-step">1</span><span>Run this once in a terminal</span>
+        <span className="spacer" />
+        {lines.length > 1 && (
+          <div className="seg small" role="tablist" aria-label="Shell">
+            {lines.map((l) => (
+              <button key={l.shell} role="tab" className={line.shell === l.shell ? "on" : ""} onClick={() => (setShell(l.shell), keep("latchworks.agent.shell", l.shell))}>{l.label}</button>
+            ))}
+          </div>
+        )}
+      </div>
       <CopyLine text={line.command} label="Copy the setup command" done="Command copied. Paste it into a terminal and press Enter." testId="setup-command" />
-      {line.note && <p className="field-note bad" data-agent="shell-note">{line.note}</p>}
-      <p className="muted small">Installs Latchworks globally for Claude Code (reset: <code>claude mcp remove latchworks -s user</code>).</p>
-      <h4>2. Start Claude Code and ask it something</h4>
+      {line.note && <div data-agent="shell-note"><Note tone="warn">{line.note}</Note></div>}
+      <div className="sec-h"><span className="agent-step">2</span><span>Start Claude Code and ask it something</span></div>
       <CopyLine text={STARTER_PROMPT} label="Copy the starter prompt" done="Prompt copied. Paste it into Claude Code." testId="starter-prompt" />
-      <p className="muted small" data-agent="link-status">
-        {agents.length
-          ? `${agents.map((a) => a.name).join(", ")} connected — live edits undo with Ctrl+Z.`
-          : agentLink
-            ? "Live edits appear here and undo with Ctrl+Z while open; offline edits reload from disk."
-            : "Offline mode: edits on disk reload when files change."}
-      </p>
+      {agents.length > 0 && (
+        <div data-agent="link-status"><Note tone="good">{agents.map((a) => a.name).join(", ")} connected. Its edits show here and undo with Ctrl+Z.</Note></div>
+      )}
+      {!agents.length && !agentLink && (
+        <div data-agent="link-status"><Note tone="warn">The app link is off, so the agent edits the files and the window reloads when they change.</Note></div>
+      )}
     </div>
   );
 }
@@ -215,28 +222,29 @@ function RelaySetup({ executable, repo, agentName, setAgentName }: { executable:
   const config = buildMcpConfigs({ executable, repoPath: repo, sessionLink: link || null, mode: "session", agentName }).find((c) => c.client === "claude-code")!;
   return (
     <>
-      <p className="muted small">Only needed for agents on another machine via a live relay.</p>
       {!sharing ? (
         project ? (
-          <div className="field">
-            <span className="field-label">Relay</span>
-            <span className="field-input">
-              <button className="primary" disabled={hosting} onClick={() => void host()}>{hosting ? "Starting…" : "Host a relay on this computer"}</button>
-            </span>
-            <span className="field-input" style={{ marginTop: 6 }}>
-              <input value={relay} spellCheck={false} placeholder="ws://192.168.1.20:5245" aria-label="Relay address" onChange={(e) => (setRelay(e.target.value), setError(""))} />
-              <button className="ghost" disabled={!relay.trim()} onClick={() => start()}>Use this relay</button>
-            </span>
-            <span className={`field-note${error ? " bad" : ""}`}>{error || "Starts a local LAN relay, or enter an existing relay URL."}</span>
-          </div>
+          <>
+            <div className="set-row">
+              <span className="set-label">Relay</span>
+              <span className="set-value">
+                <input value={relay} spellCheck={false} placeholder="ws://192.168.1.20:5245" aria-label="Relay address" style={{ width: 220 }} onChange={(e) => (setRelay(e.target.value), setError(""))} />
+                <button className="ghost small" disabled={!relay.trim()} onClick={() => start()}>Use</button>
+              </span>
+            </div>
+            {error && <Note tone="bad">{error}</Note>}
+            <div className="agent-actions">
+              <button className="ghost small" disabled={hosting} onClick={() => void host()}>{hosting ? "Starting…" : "Host a relay on this computer"}</button>
+            </div>
+          </>
         ) : (
-          <p className="field-note">Open a project first.</p>
+          <p className="muted">Open a project first.</p>
         )
       ) : (
         <>
-          <label className="field">
-            <span className="field-label">Agent name</span>
-            <span className="field-input">
+          <label className="set-row">
+            <span className="set-label">Agent name</span>
+            <span className="set-value">
               <input value={agentName} spellCheck={false} aria-label="Agent name" onChange={(e) => setAgentName(e.target.value)} />
             </span>
           </label>
@@ -269,36 +277,40 @@ function ConnectTab() {
   return (
     <>
       {!executable && (
-        <label className="field">
-          <span className="field-label">Latchworks checkout</span>
-          <span className="field-input">
-            <input value={repo} spellCheck={false} placeholder="/path/to/latchworks" aria-label="Latchworks checkout" onChange={(e) => (setRepo(e.target.value), keep("latchworks.agent.repo", e.target.value))} />
+        <label className="set-row" title="The folder that holds tools/mcp-server.ts (Node 24 or later). The desktop app needs none.">
+          <span className="set-label">Latchworks checkout</span>
+          <span className="set-value">
+            <input value={repo} spellCheck={false} placeholder="/path/to/latchworks" aria-label="Latchworks checkout" style={{ width: 320 }} onChange={(e) => (setRepo(e.target.value), keep("latchworks.agent.repo", e.target.value))} />
           </span>
-          <span className="field-note">Folder containing tools/mcp-server.ts (Node 24+). Not needed in the desktop app.</span>
         </label>
       )}
       <QuickSetup executable={executable} repo={repo} />
 
-      <details className="agent-more">
-        <summary>Other agents (Claude Desktop, Codex, Cursor, Antigravity)</summary>
-        <div className="seg" role="tablist" aria-label="MCP client" style={{ width: "fit-content", margin: "8px 0" }}>
-          {configs.map((c) => (
-            <button key={c.client} role="tab" className={config.client === c.client ? "on" : ""} onClick={() => setClient(c.client)}>{c.label}</button>
-          ))}
-        </div>
-        <p className="muted small" style={{ margin: "0 0 4px" }}>{config.where}</p>
-        <pre className="log" data-agent="other-config" style={{ maxHeight: 220, overflow: "auto", whiteSpace: "pre-wrap", wordBreak: "break-all" }}>{config.snippet}</pre>
-        {config.cli && <p className="muted small">Or: <code>{config.cli}</code></p>}
-        {config.note && <p className="field-note bad">{config.note}</p>}
-        <div className="dialog-foot left">
-          <button className="ghost" onClick={() => void copyText(config.snippet, `${config.label} config copied.`)}>Copy</button>
-        </div>
-      </details>
-
-      <details className="agent-more">
-        <summary>Advanced: an agent on another computer (live session through a relay)</summary>
-        <RelaySetup executable={executable} repo={repo} agentName={agentName} setAgentName={(v) => (setAgentName(v), keep("latchworks.agent.name", v))} />
-      </details>
+      <div className="disc-list" style={{ marginTop: 16 }}>
+        <details>
+          <summary><Icon name="right" size={12} /><b>Other agents</b><span className="muted small">Claude Desktop, Codex, Cursor, Antigravity</span></summary>
+          <div className="agent-disc-body">
+            <div className="set-row">
+              <span className="set-label">Agent</span>
+              <span className="set-value">
+                <Select value={config.client} aria-label="MCP client" onChange={(e) => setClient(e.target.value as McpClient)}>
+                  {configs.map((c) => <option key={c.client} value={c.client}>{c.label}</option>)}
+                </Select>
+              </span>
+            </div>
+            <div className="set-row"><span className="set-label">Where</span><span className="set-value agent-where">{config.where}</span></div>
+            <CopyLine text={config.snippet} label={`Copy the ${config.label} config`} done={`${config.label} config copied.`} testId="other-config" />
+            {config.cli && <CopyLine text={config.cli} label={`Copy the ${config.label} command`} done="Command copied." testId="other-cli" />}
+            {config.note && <Note tone="warn">{config.note}</Note>}
+          </div>
+        </details>
+        <details>
+          <summary><Icon name="right" size={12} /><b>An agent on another computer</b><span className="muted small">through a relay</span></summary>
+          <div className="agent-disc-body">
+            <RelaySetup executable={executable} repo={repo} agentName={agentName} setAgentName={(v) => (setAgentName(v), keep("latchworks.agent.name", v))} />
+          </div>
+        </details>
+      </div>
     </>
   );
 }
@@ -316,19 +328,19 @@ function PeersTab() {
   const changes = useCollab((s) => s.agentChanges);
   const cells = useApp((s) => s.project?.cells ?? []);
   const where = (cell: string) => cells.find((c) => c.id === cell)?.name ?? "";
-  if (status === "off" && !changes.length) return <p className="muted">No agent connected. Set one up in Connect MCP to see it here.</p>;
+  if (status === "off" && !changes.length) return <p className="muted">No agent connected. Set one up in Connect to see it here.</p>;
   return (
     <>
       <ul className="people-list">
         <li>
-          <span className="peer-swatch" style={{ display: "inline-block", width: 10, height: 10, borderRadius: 5, background: me.color }} />
+          <span className="peer-swatch" style={{ background: me.color }} />
           <b>{me.name}</b> <span className="muted">you</span>
         </li>
         {peers.map((p) => {
           const last = changes.find((c) => c.name === p.name);
           return (
             <li key={p.id} data-agent="peer">
-              <span className="peer-swatch" style={{ display: "inline-block", width: 10, height: 10, borderRadius: 5, background: p.color }} />
+              <span className="peer-swatch" style={{ background: p.color }} />
               <b>{p.name}</b>
               {p.agent && <span className="muted">AI agent</span>}
               {where(p.cell) && <span className="muted">in “{where(p.cell)}”</span>}
@@ -344,19 +356,20 @@ function PeersTab() {
       </ul>
       {changes.length > 0 && (
         <>
-          <h4>Recent agent edits</h4>
+          <div className="sec-h" style={{ marginTop: 14 }}><span>Recent agent edits</span></div>
           <ul className="people-list" data-agent="changes">
             {changes.slice(0, 8).map((c, i) => (
               <li key={i}>
-                <span className="peer-swatch" style={{ display: "inline-block", width: 8, height: 8, borderRadius: 4, background: c.color }} />
+                <span className="peer-swatch small" style={{ background: c.color }} />
                 <b>{c.name}</b> <span>{c.text}</span> <span className="muted">{ago(c.at)}</span>
               </li>
             ))}
           </ul>
         </>
       )}
-      <p className="muted small">{status === "local" ? "Local agent edits undo with Ctrl+Z." : "Relay peers undo only their own edits."} Compare against a kept version to review all changes.</p>
-      <div className="dialog-foot left">
+      <div className="dialog-foot">
+        <span className="muted small" title="Compare against a kept version to review every change">{status === "local" ? "Agent edits undo with Ctrl+Z." : "Relay peers undo only their own edits."}</span>
+        <span className="spacer" />
         <button className="ghost" onClick={() => useApp.setState({ modal: "compare" })}>Compare with a kept version…</button>
       </div>
     </>
@@ -375,27 +388,34 @@ function BriefTab({ initialTask }: { initialTask: BriefTask }) {
   if (!input) return <p className="muted">Open a schematic first.</p>;
   const text = buildAgentBrief(input);
   const box = (key: keyof BriefInclude, label: string) => (
-    <label key={key} style={{ display: "inline-flex", alignItems: "center", gap: 4, marginRight: 12 }}>
-      <input type="checkbox" checked={include[key]} onChange={(e) => setInclude({ ...include, [key]: e.target.checked })} /> {label}
+    <label key={key} className="toggle-chip">
+      <input type="checkbox" checked={include[key]} onChange={(e) => setInclude({ ...include, [key]: e.target.checked })} />{label}
     </label>
   );
   return (
     <>
-      <div className="seg" role="tablist" aria-label="Task" style={{ width: "fit-content", marginBottom: 8, flexWrap: "wrap" }}>
-        {BRIEF_TASKS.map((t) => (
-          <button key={t.id} role="tab" className={task === t.id ? "on" : ""} onClick={() => setTask(t.id)}>{t.label}</button>
-        ))}
+      <div className="set-row">
+        <span className="set-label">Task</span>
+        <span className="set-value">
+          <Select value={task} aria-label="Task" onChange={(e) => setTask(e.target.value as BriefTask)}>
+            {BRIEF_TASKS.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
+          </Select>
+        </span>
       </div>
-      <div className="small" style={{ marginBottom: 6 }}>
-        {box("checks", "Checks")}
-        {box("specs", "Specs")}
-        {box("op", "OP warnings")}
-        {box("drc", "DRC/LVS")}
+      <div className="set-row">
+        <span className="set-label">Include</span>
+        <span className="set-value toggle-chips">
+          {box("checks", "Checks")}
+          {box("specs", "Specs")}
+          {box("op", "OP warnings")}
+          {box("drc", "DRC and LVS")}
+        </span>
       </div>
-      <pre className="log" data-agent="brief" style={{ maxHeight: 320, overflow: "auto", whiteSpace: "pre-wrap" }}>{text}</pre>
-      <div className="dialog-foot left">
-        <button className="primary" onClick={() => void copyText(text, "Context packet copied. Paste it into your AI agent.")}>Copy context packet</button>
+      <pre className="log" data-agent="brief" style={{ maxHeight: 320 }}>{text}</pre>
+      <div className="dialog-foot">
         <span className="muted small">{text.length} characters</span>
+        <span className="spacer" />
+        <button className="primary" onClick={() => void copyText(text, "Context packet copied. Paste it into your AI agent.")}><Icon name="copy" size={12} />Copy brief</button>
       </div>
     </>
   );
@@ -413,20 +433,16 @@ export function AgentConnectBody(props: { initialTab?: AgentTab; onClose?: () =>
     return t;
   });
   const peers = useCollab((s) => s.peers.length);
-  const close = () => (props.onClose ? props.onClose() : useApp.setState({ modal: null }));
   return (
     <div className="agent-connect">
-      <div className="seg" role="tablist" aria-label="Agent" style={{ marginBottom: 10, width: "fit-content" }}>
-        <button role="tab" className={tab === "connect" ? "on" : ""} onClick={() => setTab("connect")}>Connect MCP</button>
+      <div className="seg" role="tablist" aria-label="Agent" style={{ marginBottom: 14, width: "fit-content" }}>
+        <button role="tab" className={tab === "connect" ? "on" : ""} onClick={() => setTab("connect")}>Connect</button>
         <button role="tab" className={tab === "peers" ? "on" : ""} onClick={() => setTab("peers")}>Live peers{peers ? ` (${peers})` : ""}</button>
         <button role="tab" className={tab === "brief" ? "on" : ""} onClick={() => setTab("brief")}>Design brief</button>
       </div>
       {tab === "connect" && <ConnectTab />}
       {tab === "peers" && <PeersTab />}
       {tab === "brief" && <BriefTab initialTask={task} />}
-      <div className="dialog-foot">
-        <button className="ghost" onClick={close}>Close</button>
-      </div>
     </div>
   );
 }

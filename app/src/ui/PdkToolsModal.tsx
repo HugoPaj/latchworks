@@ -2,12 +2,18 @@
 // device, supply and corner change, undoable), and check a custom pdk.json before
 // installing it, starting from ready-made templates if wanted.
 
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { COMMUNITY_PDK_PRESETS, migrateProjectPdk, presetJson, validateCustomPdk, type MigrationEntry } from "../../../core/pdk-migrate.ts";
 import type { Pdk } from "../../../core/pdk.ts";
 import { backend } from "../bridge.ts";
 import { actions, pdkOf, useApp } from "../store.ts";
+import { Icon } from "./Icon.tsx";
 import { Select } from "./Select.tsx";
+import { Switch } from "./Switch.tsx";
+
+function Note(props: { tone: "warn" | "bad" | "good"; children: ReactNode }) {
+  return <div className={`note ${props.tone}`}><Icon name={props.tone === "good" ? "check" : "help"} size={14} /><span className="note-text">{props.children}</span></div>;
+}
 
 type Tab = "migrate" | "custom";
 
@@ -30,8 +36,8 @@ function MigrateTab(props: { close: () => void }) {
     }
   }, [project, from, target, scaleVoltages, preserveAspectRatio]);
 
-  if (!project || !from) return <p className="muted">Open a project first.</p>;
-  if (!targets.length) return <p className="muted">Only {from.manifest.name} is installed. Install another PDK package to migrate to it.</p>;
+  if (!project || !from) return <Note tone="warn">Open a project first, then move it to another PDK here.</Note>;
+  if (!targets.length) return <Note tone="warn">Only {from.manifest.name} is installed. Install another PDK package to migrate to it.</Note>;
 
   const migrate = () => {
     if (!result || "error" in result) return;
@@ -61,96 +67,84 @@ function MigrateTab(props: { close: () => void }) {
 
   return (
     <div className="mig">
-      <section className="np-card">
-        <h3>Process</h3>
-        <div className="np-body">
-          <div className="mig-route">
-            <label className="field">
-              <span className="field-label">From</span>
-              <span className="field-input"><input value={`${from.manifest.name} (${from.manifest.node})`} disabled /></span>
-            </label>
-            <span className="mig-arrow" aria-hidden>→</span>
-            <label className="field">
-              <span className="field-label">To</span>
-              <span className="field-input">
-                <Select value={target!.pdk.id} onChange={(e) => setToId(e.target.value)} data-migrate="to">
-                  {targets.map((t) => (
-                    <option key={t.pdk.id} value={t.pdk.id}>{t.pdk.manifest.name} ({t.pdk.manifest.node}){t.installed ? "" : " — models not installed"}</option>
-                  ))}
-                </Select>
-              </span>
-            </label>
-          </div>
-          <div className="mig-options">
-            <label><input type="checkbox" checked={scaleVoltages} onChange={(e) => setScale(e.target.checked)} /> Scale fixed source voltages with the core supply <span className="muted">({fromSupply} V → {toSupply} V)</span></label>
-            <label><input type="checkbox" checked={preserveAspectRatio} onChange={(e) => setAspect(e.target.checked)} /> Keep W/L of transistors whose length changes</label>
-          </div>
-          {!target!.installed && <p className="field-note bad">The models of {target!.pdk.manifest.name} are not installed yet; the project can be migrated but not simulated until they are.</p>}
+      <div className="set-rows">
+        <div className="set-row">
+          <span className="set-label">From</span>
+          <span className="set-value">{from.manifest.name} ({from.manifest.node})</span>
         </div>
-      </section>
-
-      {result && "error" in result && <p className="form-error">{result.error}</p>}
+        <div className="set-row">
+          <span className="set-label">To</span>
+          <span className="set-value">
+            <Select value={target!.pdk.id} onChange={(e) => setToId(e.target.value)} data-migrate="to" aria-label="Target PDK">
+              {targets.map((t) => (
+                <option key={t.pdk.id} value={t.pdk.id}>{t.pdk.manifest.name} ({t.pdk.manifest.node}){t.installed ? "" : " — models not installed"}</option>
+              ))}
+            </Select>
+          </span>
+        </div>
+        <Switch label={`Scale fixed source voltages (${fromSupply} V → ${toSupply} V)`} title="Fixed source voltages scale with the core supply." checked={scaleVoltages} onChange={setScale} />
+        <Switch label="Keep W/L when a length changes" title="Transistors whose length changes keep their W/L ratio." checked={preserveAspectRatio} onChange={setAspect} />
+      </div>
+      {!target!.installed && <Note tone="warn">The models of {target!.pdk.manifest.name} are not installed yet. Run setup to simulate after migrating.</Note>}
+      {result && "error" in result && <Note tone="bad">{result.error}</Note>}
       {ok && (
         <>
-          <section className="np-card">
-            <h3>Devices <span className="mig-count">{devices.length}{flagged ? ` · ${flagged} resized` : ""}</span></h3>
-            <div className="np-body flush">
-              {devices.length ? (
-                <div className="mig-scroll">
-                  <table className="mig-table">
-                    <thead><tr><th>Part</th><th>Device</th><th>Note</th></tr></thead>
-                    <tbody>
-                      {devices.map((e) => (
-                        <tr key={`${e.cell}/${e.part}`} className={e.severity}>
-                          <td className="name">{project.cells.length > 1 ? `${e.cell}/` : ""}{e.part}</td>
-                          <td className="map">{e.from} <span className="muted">→</span> {e.to}</td>
-                          <td className="note">{e.changes.length ? e.changes.join("; ") : <span className="muted">Same size</span>}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              ) : (
-                <p className="muted small mig-none">No PDK devices: only ideal parts, which stay as they are.</p>
-              )}
+          <div className="sec-h">
+            Devices <span className="n">{devices.length}</span>
+            {flagged > 0 && <span className="to-st warn">{flagged} resized</span>}
+          </div>
+          {devices.length ? (
+            <div className="mig-scroll">
+              <table className="data-table mig-table">
+                <thead><tr><th>Part</th><th>Device</th><th>Change</th></tr></thead>
+                <tbody>
+                  {devices.map((e) => (
+                    <tr key={`${e.cell}/${e.part}`} className={e.severity === "error" ? "bad" : e.severity === "warning" ? "warn" : ""}>
+                      <td className="name">{project.cells.length > 1 ? `${e.cell}/` : ""}{e.part}</td>
+                      <td className="map">{e.from} → {e.to}</td>
+                      <td>{e.changes.length ? e.changes.join("; ") : "Same size"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
-          </section>
+          ) : (
+            <Note tone="good">No PDK devices: only ideal parts, which stay as they are.</Note>
+          )}
 
           {(others.length > 0 || sources.length > 0) && (
-            <section className="np-card">
-              <h3>Supplies and corner</h3>
-              <div className="np-body flush">
-                <table className="mig-table">
-                  <tbody>
-                    {others.map(({ e, name, n }, i) => (
-                      <tr key={i} className={e.severity}>
-                        <td className="name">{name}{n > 1 && <span className="muted"> ×{n}</span>}</td>
-                        <td className="mid">{e.from} <span className="muted">→</span> {e.to}</td>
-                        <td className="note">{e.changes.join("; ")}</td>
-                      </tr>
-                    ))}
-                    {sources.length > 0 && (
-                      <tr>
-                        <td className="name">Sources</td>
-                        <td colSpan={2}>{sources.length} rescaled <span className="muted">({[...new Set(sources.map((s) => s.part))].join(", ")})</span></td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </section>
+            <>
+              <div className="sec-h">Supplies and corner</div>
+              <table className="data-table mig-table">
+                <tbody>
+                  {others.map(({ e, name, n }, i) => (
+                    <tr key={i} className={e.severity === "error" ? "bad" : e.severity === "warning" ? "warn" : ""}>
+                      <td className="name">{name}{n > 1 ? ` ×${n}` : ""}</td>
+                      <td className="map">{e.from} → {e.to}</td>
+                      <td>{e.changes.join("; ")}</td>
+                    </tr>
+                  ))}
+                  {sources.length > 0 && (
+                    <tr>
+                      <td className="name">Sources</td>
+                      <td colSpan={2} title={[...new Set(sources.map((s) => s.part))].join(", ")}>{sources.length} rescaled</td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </>
           )}
 
           {review.length > 0 && (
-            <div className="notice mig-review">
-              <b>Review after migrating</b>
-              <ul>{review.map((w) => <li key={w}>{w}</li>)}</ul>
-            </div>
+            <>
+              <div className="sec-h">Review after migrating <span className="n">{review.length}</span></div>
+              {review.map((w) => <Note key={w} tone="warn">{w}</Note>)}
+            </>
           )}
         </>
       )}
       <div className="dialog-foot">
-        <button className="ghost" onClick={props.close}>Cancel</button>
+        <span className="spacer" />
         <button className="primary" disabled={!ok} onClick={migrate}>Migrate to {target!.pdk.manifest.name}</button>
       </div>
     </div>
@@ -231,12 +225,13 @@ function CustomTab(props: { close: () => void }) {
   };
 
   const pdk = checked?.ok ? checked.pdk : null;
+  const unit = (u?: string) => (u ? ` ${u === "um" ? "µm" : u}` : "");
   return (
-    <div>
+    <div className="mig">
       {customPdks.length > 0 && (
-        <div style={{ marginBottom: 12 }}>
-          <h4 style={{ margin: "0 0 6px" }}>Installed custom PDKs ({customPdks.length})</h4>
-          <table className="trace-table" style={{ width: "100%" }}>
+        <>
+          <div className="sec-h" style={{ marginTop: 0 }}>Installed custom PDKs <span className="n">{customPdks.length}</span></div>
+          <table className="data-table">
             <thead>
               <tr><th>Name</th><th>ID</th><th>Node</th><th>Version</th><th /></tr>
             </thead>
@@ -246,14 +241,14 @@ function CustomTab(props: { close: () => void }) {
                 return (
                   <tr key={item.pdk.id}>
                     <td><b>{item.pdk.manifest.name}</b></td>
-                    <td className="small"><code>{item.pdk.id}</code></td>
-                    <td className="small">{item.pdk.manifest.node}</td>
-                    <td className="small">{item.pdk.version}</td>
-                    <td style={{ textAlign: "right" }}>
+                    <td>{item.pdk.id}</td>
+                    <td>{item.pdk.manifest.node}</td>
+                    <td>{item.pdk.version}</td>
+                    <td className="num">
                       <button
                         className="ghost small"
                         disabled={inUse || deletingId === item.pdk.id}
-                        title={inUse ? "Currently used by the open project" : `Remove ${item.pdk.manifest.name}`}
+                        title={inUse ? "The open project uses this PDK. Migrate it first to delete the PDK." : `Remove ${item.pdk.manifest.name}`}
                         onClick={() => void removeCustom(item.pdk.id, item.pdk.manifest.name)}
                       >
                         {deletingId === item.pdk.id ? "Deleting…" : inUse ? "In use" : "Delete"}
@@ -264,72 +259,66 @@ function CustomTab(props: { close: () => void }) {
               })}
             </tbody>
           </table>
-        </div>
+        </>
       )}
 
-      <p className="muted small" style={{ marginTop: 0 }}>
-        Paste or open a <code>pdk.json</code> from a foundry, university or your own process. It is validated against the Latchworks package format and
-        saved to your local custom PDKs directory so it survives reload. Or start from a template:
-      </p>
-      <div className="row" style={{ flexWrap: "wrap", margin: "8px 0" }}>
-        {Object.values(COMMUNITY_PDK_PRESETS).map((p) => (
-          <button key={p.id} className="ghost small" onClick={() => loadPreset(p.id)} title={p.manifest.summary}>
-            {p.manifest.name}
-          </button>
-        ))}
-        <label className="ghost small" style={{ cursor: "pointer", padding: "5px 8px", border: "1px solid var(--line)", borderRadius: 7 }}>
+      <div className="sec-h" style={customPdks.length ? undefined : { marginTop: 0 }}>
+        <span title="Paste or open a pdk.json from a foundry, a university or your own process. It is checked against the Latchworks package format and saved in your custom PDKs folder, so it survives a reload.">pdk.json</span>
+        <span className="spacer" />
+        <Select value="" onChange={(e) => e.target.value && loadPreset(e.target.value)} aria-label="Start from a template" className="small">
+          <option value="">Start from a template…</option>
+          {Object.values(COMMUNITY_PDK_PRESETS).map((p) => (
+            <option key={p.id} value={p.id}>{p.manifest.name}</option>
+          ))}
+        </Select>
+        <label className="ghost small file-btn">
           Open file…
-          <input type="file" accept=".json,application/json" style={{ display: "none" }} onChange={(e) => void onFile(e.target.files?.[0])} />
+          <input type="file" accept=".json,application/json" onChange={(e) => void onFile(e.target.files?.[0])} />
         </label>
       </div>
-      <label className="field">
-        <span className="field-label">pdk.json</span>
-        <span className="field-input">
-          <textarea className="points" rows={9} spellCheck={false} value={text} placeholder='{ "format": "latchworks.pdk/0", "id": "my-pdk", ... }' onChange={(e) => (setText(e.target.value), setChecked(null), setStatus(null))} />
-        </span>
-      </label>
+      <textarea className="points" rows={9} spellCheck={false} value={text} aria-label="pdk.json" placeholder='{ "format": "latchworks.pdk/0", "id": "my-pdk", ... }' onChange={(e) => (setText(e.target.value), setChecked(null), setStatus(null))} style={{ width: "100%" }} />
 
-      {status && (
-        <p className={status.kind === "err" ? "form-error" : "small"} style={status.kind === "ok" ? { color: "#10b981", margin: "6px 0" } : undefined}>
-          {status.message}
-        </p>
-      )}
+      {status && <Note tone={status.kind === "err" ? "bad" : "good"}>{status.message}</Note>}
 
       {checked && !checked.ok && (
-        <div>
-          <p className="form-error">{checked.errors.length} problem{checked.errors.length === 1 ? "" : "s"} found:</p>
-          <ul className="small" style={{ margin: 0, paddingLeft: 18, maxHeight: 160, overflowY: "auto", color: "var(--error)" }}>
-            {checked.errors.map((e) => <li key={e}>{e}</li>)}
-          </ul>
-        </div>
+        <>
+          <div className="sec-h">Problems <span className="n">{checked.errors.length}</span></div>
+          <div className="mig-scroll" style={{ maxHeight: 160 }}>
+            {checked.errors.map((e) => <Note key={e} tone="bad">{e}</Note>)}
+          </div>
+        </>
       )}
       {pdk && (
-        <div>
-          <p style={{ margin: "8px 0 4px" }}>
-            <b>{pdk.manifest.name}</b> <span className="muted">— {pdk.manifest.node}, {pdk.manifest.foundry}</span>
-          </p>
-          <p className="muted small" style={{ margin: "0 0 6px" }}>{pdk.manifest.summary}</p>
-          <h4>Supplies</h4>
-          <table className="trace-table" style={{ width: "100%" }}>
+        <>
+          <div className="sec-h"><span title={pdk.manifest.summary}>{pdk.manifest.name}</span></div>
+          <div className="figures">
+            <div className="figure"><span>Node</span><b>{pdk.manifest.node}</b></div>
+            <div className="figure"><span>Foundry</span><b>{pdk.manifest.foundry}</b></div>
+            <div className="figure"><span>Corners</span><b>{Object.values(pdk.simulator.ngspice.corners).map((c) => c.label).join(", ")}</b></div>
+            <div className="figure"><span>Tapeout</span><b>{pdk.manifest.tapeout.possible ? "Possible" : "No"}</b></div>
+          </div>
+          <div className="sec-h">Supplies <span className="n">{Object.keys(pdk.supplies).length}</span></div>
+          <table className="data-table">
+            <thead><tr><th>Supply</th><th>Label</th><th className="num">Nominal</th><th className="num">Max</th></tr></thead>
             <tbody>
               {Object.entries(pdk.supplies).map(([k, s]) => (
-                <tr key={k}><td>{k}{k === pdk.defaultSupply ? " (default)" : ""}</td><td>{s.label}</td><td>{s.nominal} V nominal, {s.max} V max</td></tr>
+                <tr key={k}><td>{k}{k === pdk.defaultSupply ? " (default)" : ""}</td><td>{s.label}</td><td className="num">{s.nominal} V</td><td className="num">{s.max} V</td></tr>
               ))}
             </tbody>
           </table>
-          <h4>Devices ({pdk.devices.length})</h4>
-          <div style={{ maxHeight: 180, overflowY: "auto" }}>
-            <table className="trace-table" style={{ width: "100%" }}>
+          <div className="sec-h">Devices <span className="n">{pdk.devices.length}</span></div>
+          <div className="mig-scroll" style={{ maxHeight: 200 }}>
+            <table className="data-table">
               <thead><tr><th>Device</th><th>Kind</th><th>Supply</th><th>Sizes</th></tr></thead>
               <tbody>
                 {pdk.devices.map((d) => (
                   <tr key={d.id}>
-                    <td title={d.description}>{d.label}<div className="muted small">{d.id}</div></td>
+                    <td title={`${d.id}${d.description ? ` — ${d.description}` : ""}`}>{d.label}</td>
                     <td>{d.kind}</td>
                     <td>{d.supply}</td>
-                    <td className="small">
+                    <td>
                       {Object.entries(d.params)
-                        .map(([k, p]) => `${k}: ${p.choices ? p.choices.join("/") : `${p.min ?? "?"}–${p.max ?? "?"}`}${p.unit ? ` ${p.unit === "um" ? "µm" : p.unit}` : ""}`)
+                        .map(([k, p]) => `${k}: ${p.choices ? p.choices.join("/") : `${p.min ?? "?"}–${p.max ?? "?"}`}${unit(p.unit)}`)
                         .join(", ")}
                     </td>
                   </tr>
@@ -337,14 +326,13 @@ function CustomTab(props: { close: () => void }) {
               </tbody>
             </table>
           </div>
-          <p className="muted small">Corners: {Object.values(pdk.simulator.ngspice.corners).map((c) => c.label).join(", ")} · Tape-out: {pdk.manifest.tapeout.possible ? "possible" : "no"}</p>
-        </div>
+        </>
       )}
       <div className="dialog-foot">
-        <button className="ghost" onClick={props.close}>Close</button>
-        <button className="ghost" disabled={!text.trim()} onClick={() => validate()}>Validate</button>
         <button className="ghost" disabled={!pdk} onClick={() => void exportCopy()}>Download JSON</button>
-        <button className="primary" disabled={!pdk || busy} onClick={() => void install()}>{busy ? "Installing…" : "Save / Install Custom PDK"}</button>
+        <span className="spacer" />
+        <button className="ghost" disabled={!text.trim()} onClick={() => validate()}>Validate</button>
+        <button className="primary" disabled={!pdk || busy} onClick={() => void install()}>{busy ? "Installing…" : "Install PDK"}</button>
       </div>
     </div>
   );
@@ -355,7 +343,7 @@ export function PdkToolsBody(props: { initialTab?: Tab; onClose?: () => void } =
   const close = () => (props.onClose ? props.onClose() : useApp.setState({ modal: null }));
   return (
     <div className="pdk-tools">
-      <div className="seg" role="tablist" style={{ marginBottom: 12, width: "fit-content" }}>
+      <div className="seg" role="tablist" style={{ marginBottom: 14, width: "fit-content" }}>
         <button role="tab" aria-selected={tab === "migrate"} className={tab === "migrate" ? "on" : ""} onClick={() => setTab("migrate")}>Migrate project</button>
         <button role="tab" aria-selected={tab === "custom"} className={tab === "custom" ? "on" : ""} onClick={() => setTab("custom")}>Import custom PDK</button>
       </div>

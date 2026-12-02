@@ -184,24 +184,20 @@ export function ShareDialog() {
     };
     return (
       <Shell title={project ? "Edit together" : "Join a live session"}>
-        <p className="muted">{project ? "Work on this project with other people at the same time. Everyone sees each other's changes and pointers as they happen." : "Open a project that someone is sharing, and edit it with them."}</p>
         <NameField name={name} setName={setName} />
-        {status === "local" && <p className="muted small">{STATUS.local} Starting a session also lets people on other computers in.</p>}
         {project && (
           <>
             <div className="dialog-foot left">
-              <button className="primary" disabled={hosting} onClick={() => void host()}>{hosting ? "Starting…" : "Host a session from this computer"}</button>
+              <button className="primary" disabled={hosting} title="People on your network join with the link it gives you. Windows may ask to let Latchworks through the firewall." onClick={() => void host()}>{hosting ? "Starting…" : "Host a session from this computer"}</button>
             </div>
-            <p className="muted small">People on your network join with the link it gives you. (Windows may ask to let Latchworks through the firewall.)</p>
             <details>
               <summary className="small">Use another relay (for people outside your network)</summary>
-              <label className="field">
+              <label className="field" title="The relay passes edits between people. Anyone can run one: see the relay folder of the Latchworks source.">
                 <span className="field-label">Relay address</span>
                 <span className="field-input">
                   <input value={relay} spellCheck={false} placeholder="wss://relay.your-lab.org" aria-label="Relay address" onChange={(e) => (setRelay(e.target.value), setError(""))} />
                   <button className="ghost" disabled={!relay.trim()} onClick={() => start()}>Start a session</button>
                 </span>
-                <span className="field-note">The relay passes edits between people. Anyone can run one: see the relay folder of the Latchworks source.</span>
               </label>
             </details>
             {error && <p className="field-note bad">{error}</p>}
@@ -209,7 +205,6 @@ export function ShareDialog() {
           </>
         )}
         <JoinForm name={name.trim()} />
-        <p className="muted small">Simulations always run on your own computer. Only the design, pointers and selections are shared.</p>
       </Shell>
     );
   }
@@ -226,11 +221,11 @@ export function ShareDialog() {
           <input readOnly value={link} spellCheck={false} aria-label="Session link" onFocus={(e) => e.target.select()} />
           <button className="ghost" onClick={copy}>{copied ? "Copied" : "Copy link"}</button>
         </span>
-        <span className="field-note">Anyone with this link can open and change the project while the session runs. Share it only with people you trust.</span>
       </label>
+      <div className="note warn"><Icon name="help" size={14} /><span className="note-text">Anyone with this link can open and change the project while the session runs. Share it only with people you trust.</span></div>
       <NameField name={name} setName={setName} />
       <h4>People</h4>
-      <ul className="people-list">
+      <ul className="people-list" title="Undo and redo take back only your own changes. Simulations run on your own computer; results are not shared.">
         <li>
           <Avatar name={me.name} color={me.color} />
           <b>{me.name}</b> <span className="muted">you</span>
@@ -247,7 +242,6 @@ export function ShareDialog() {
         {peers.length === 0 && <li className="muted">Nobody else has joined yet.</li>}
       </ul>
       {!dir && <SaveCopy />}
-      <p className="muted small">Undo and redo take back only your own changes. Simulations run on your own computer; results are not shared.</p>
       <div className="dialog-foot">
         <button className="ghost danger" onClick={() => (collab.leave(), useApp.setState({ modal: null }))}>Leave the session</button>
         <button className="primary" onClick={() => useApp.setState({ modal: null })}>Done</button>

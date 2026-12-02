@@ -11,6 +11,7 @@ import type { LayoutCell } from "../../../core/layout-types.ts";
 import type { Pdk } from "../../../core/pdk.ts";
 import { layoutActions, useLayout } from "../model/layout-store.ts";
 import { Select } from "./Select.tsx";
+import { Switch } from "./Switch.tsx";
 
 const um = (nm: number) => String(Math.round(nm) / 1000);
 
@@ -163,11 +164,8 @@ function IoPadRingForm({ layout, pdk, bar }: { layout: LayoutCell; pdk: Pdk; bar
       <div className="si-form">
         <label>Die width (µm) <input type="number" min={0} step={1} placeholder="smallest" value={width} onChange={(e) => setWidth(e.target.value)} data-field="die-width" /></label>
         <label>Die height (µm) <input type="number" min={0} step={1} placeholder="smallest" value={height} onChange={(e) => setHeight(e.target.value)} data-field="die-height" /></label>
-        <label className="si-check" title={info.sealRingNote ?? "Draw the package's seal ring around the die"}>
-          <input type="checkbox" checked={seal} disabled={!info.sealRing} onChange={(e) => setSeal(e.target.checked)} data-field="seal-ring" /> Seal ring
-        </label>
+        <Switch label="Seal ring" title={info.sealRingNote ?? "Draw the package's seal ring around the die"} checked={seal} disabled={!info.sealRing} onChange={setSeal} data-field="seal-ring" />
       </div>
-      {info.sealRingNote ? <p className="muted small">{info.sealRingNote}</p> : null}
       {error ? <p className="si-bad small" data-padring="error">{error}</p> : null}
       <div className="si-bar">
         <button className="primary small" data-padring="generate" disabled={!pads.length} onClick={generate}>{layout.chip ? "Generate again" : "Generate"}</button>

@@ -83,12 +83,12 @@ export function NewCellDialog(props: { template?: string | null }) {
             ) : (
               <p className="muted small">An empty schematic. Give it input and output pins and it can be placed inside other cells as a block, for example a NAND2 inside a larger logic cell.</p>
             )}
-            <label className="field">
+            <label className="field" title="Letters, digits, _ and -. Used as the subcircuit name in netlists.">
               <span className="field-label">Cell name</span>
               <span className="field-input">
                 <input autoFocus value={name} placeholder="nand2" spellCheck={false} onChange={(e) => (setName(e.target.value), setTouched(true), setError(""))} onKeyDown={(e) => e.key === "Enter" && clean(name) && create()} />
               </span>
-              {error ? <span className="field-note bad">{error}</span> : <span className="field-note">Letters, digits, _ and -. Used as the subcircuit name in netlists.</span>}
+              {error && <span className="field-note bad">{error}</span>}
             </label>
           </div>
         </div>

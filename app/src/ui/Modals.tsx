@@ -153,8 +153,7 @@ function Netlist() {
         <button className="ghost" disabled={!shown} onClick={() => void navigator.clipboard?.writeText(shown).then(() => actions.toast("Copied."))}>Copy</button>
       </div>
       {tab === "netlist" && problem && <p className="form-error">The netlist cannot be built yet: {problem}</p>}
-      <pre className="log tall">{shown || (tab === "log" ? "No simulation has been run for this schematic yet." : "")}</pre>
-      {tab === "netlist" && <p className="muted small"><code>{"{models}"}</code> resolves to the {d.env.pdk.manifest.name} model directory during simulation.</p>}
+      <pre className="log tall" title={tab === "netlist" ? `{models} resolves to the ${d.env.pdk.manifest.name} model directory during simulation.` : undefined}>{shown || (tab === "log" ? "No simulation has been run for this schematic yet." : "")}</pre>
     </Shell>
   );
 }
@@ -214,8 +213,7 @@ function ImportXschemModal() {
 
   const count = Object.keys(files).length;
   return (
-    <Shell title="Import Xschem schematics (.sch / .sym)" wide>
-      <p className="muted">Select <code>.sch</code> / <code>.sym</code> files or paste a schematic below. PDK devices, wires, pins, labels, and hierarchy are converted automatically.</p>
+    <Shell title="Import Xschem schematics" wide>
       <div className="row" style={{ gap: 8, margin: "8px 0" }}>
         <input
           type="file"
@@ -273,8 +271,7 @@ function ImportSubcktModal() {
   };
 
   return (
-    <Shell title="Import SPICE .subckt library" wide>
-      <p className="muted">Import standard cells, macromodels, or extracted SPICE subcircuits. Added under <b>SPICE Libraries</b> in the Project Browser.</p>
+    <Shell title="Import a SPICE library" wide>
       <div className="row" style={{ gap: 8, margin: "8px 0" }}>
         <input
           type="file"
@@ -315,16 +312,16 @@ export function Modals() {
   if (modal === "symbol") return <SymbolEditorModal />;
   if (modal === "import-xschem") return <ImportXschemModal />;
   if (modal === "import-subckt") return <ImportSubcktModal />;
-  if (modal === "gmid") return <Shell title="gm/ID Transistor Sizing Assistant" wide floating windowName="lw-gmid"><GmidAssistantBody /></Shell>;
-  if (modal === "rf-sizing") return <Shell title="RF Transistor Sizing · fT, fmax, NFmin" wide floating windowName="lw-rf-sizing"><RfAssistantBody /></Shell>;
-  if (modal === "rf-match") return <Shell title="Impedance Matching Network" wide floating windowName="lw-rf-match"><RfMatchBody /></Shell>;
+  if (modal === "gmid") return <Shell title="gm/ID sizing" wide floating windowName="lw-gmid"><GmidAssistantBody /></Shell>;
+  if (modal === "rf-sizing") return <Shell title="RF transistor sizing" wide floating windowName="lw-rf-sizing"><RfAssistantBody /></Shell>;
+  if (modal === "rf-match") return <Shell title="Impedance matching" wide floating windowName="lw-rf-match"><RfMatchBody /></Shell>;
   if (modal === "pdk-tools") return <Shell title="PDKs" wide floating windowName="lw-pdk-tools"><PdkToolsBody /></Shell>;
   if (modal === "templates") return <NewCellDialog template={STARTER_TEMPLATES[0].id} />;
-  if (modal === "verification") return <Shell title="Analog Verification · Optimizer, Sensitivity & SOA Lint" wide floating windowName="lw-verification"><VerificationToolsBody /></Shell>;
-  if (modal === "tapeout") return <Shell title="Tapeout & Ecosystem Export" wide floating windowName="lw-tapeout"><TapeoutModalBody /></Shell>;
-  if (modal === "agent") return <Shell title="Connect AI Agent (MCP)" wide><AgentConnectBody /></Shell>;
+  if (modal === "verification") return <Shell title="Analog verification" wide floating windowName="lw-verification"><VerificationToolsBody /></Shell>;
+  if (modal === "tapeout") return <Shell title="Tapeout" wide floating windowName="lw-tapeout"><TapeoutModalBody /></Shell>;
+  if (modal === "agent") return <Shell title="Connect an AI agent" wide><AgentConnectBody /></Shell>;
   if (modal === "runs") return <Shell title="Run history" wide floating windowName="lw-runs"><RunHistoryBody /></Shell>;
   if (modal === "gds-import") return <Shell title="Import GDS or OASIS" wide><GdsImportBody /></Shell>;
-  if (modal === "addons") return <Shell title="Add-ons · openEMS, Xyce" wide><AddonsBody /></Shell>;
+  if (modal === "addons") return <Shell title="Add-ons" wide><AddonsBody /></Shell>;
   return null;
 }

@@ -29,6 +29,7 @@ import type { Cell } from "../../../core/model/types.ts";
 import { useSpecs } from "../specs-run.ts";
 import { actions, currentCell, derived, pdkOf, simResults, useApp } from "../store.ts";
 import { Select } from "./Select.tsx";
+import { Icon } from "./Icon.tsx";
 
 type Tab = "bundle" | "macro" | "touchstone";
 
@@ -49,11 +50,11 @@ const DELIVERABLES: { id: Deliverable; label: string }[] = [
   { id: "docs", label: "HTML / MD datasheet" },
 ];
 
-const STATUS_STYLE: Record<string, React.CSSProperties> = {
-  pass: { color: "var(--ok, #1f7a3d)", fontWeight: 600 },
-  fail: { color: "var(--error)", fontWeight: 600 },
-  warn: { color: "var(--warn)", fontWeight: 600 },
-  skip: { color: "var(--ink-dim)" },
+const STATUS_TONE: Record<string, { tone: "good" | "bad" | "warn" | "none"; label: string }> = {
+  pass: { tone: "good", label: "Pass" },
+  fail: { tone: "bad", label: "Fail" },
+  warn: { tone: "warn", label: "Warning" },
+  skip: { tone: "none", label: "Skipped" },
 };
 
 const kib = (n: number) => (n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} KiB`);
@@ -209,69 +210,71 @@ function BundleTab() {
 
   return (
     <div>
-      <p className="muted small" style={{ marginTop: 0 }}>
-        Packs everything a shuttle needs for the open cell into one ZIP, with a precheck and a manifest of SHA-256 hashes. A layout is generated from the
-        schematic first if there is none.
-      </p>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: "0 12px" }}>
-        <label className="field">
-          <span className="field-label">Shuttle</span>
-          <span className="field-input">
-            <Select value={shuttle} onChange={(e) => (setShuttle(e.target.value), setResult(null))}>
+      <div className="set-grid">
+        <div className="set-row" title={template.notes}>
+          <span className="set-label">Shuttle</span>
+          <span className="set-value">
+            <Select value={shuttle} aria-label="Shuttle" onChange={(e) => (setShuttle(e.target.value), setResult(null))}>
               {SHUTTLES.map((s) => (
                 <option key={s.id} value={s.id}>{s.label}</option>
               ))}
             </Select>
           </span>
+        </div>
+        <div />
+        <label className="set-row">
+          <span className="set-label">Power net</span>
+          <span className="set-value"><input value={power ?? rails[0]} aria-label="Power net" onChange={(e) => setPower(e.target.value)} /></span>
         </label>
-        <label className="field">
-          <span className="field-label">Power net</span>
-          <span className="field-input"><input value={power ?? rails[0]} onChange={(e) => setPower(e.target.value)} /></span>
-        </label>
-        <label className="field">
-          <span className="field-label">Ground net</span>
-          <span className="field-input"><input value={ground ?? rails[1]} onChange={(e) => setGround(e.target.value)} /></span>
+        <label className="set-row">
+          <span className="set-label">Ground net</span>
+          <span className="set-value"><input value={ground ?? rails[1]} aria-label="Ground net" onChange={(e) => setGround(e.target.value)} /></span>
         </label>
       </div>
-      <p className="field-note">{template.notes}</p>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: "4px 14px", margin: "8px 0" }}>
+      <div className="sec-h" title="A layout is generated from the schematic first if there is none. The ZIP carries a precheck and a manifest of SHA-256 hashes."><span>Include</span><span className="n">{DELIVERABLES.filter((d) => include[d.id]).length}</span></div>
+      <div className="toggle-chips">
         {DELIVERABLES.map((d) => (
-          <label key={d.id} className="small" style={{ display: "flex", gap: 5, alignItems: "center" }}>
+          <label key={d.id} className="toggle-chip">
             <input type="checkbox" checked={include[d.id]} onChange={(e) => setInclude({ ...include, [d.id]: e.target.checked })} />
             {d.label}
           </label>
         ))}
       </div>
-      {error && <p className="form-error">{error}</p>}
+      {error && <div className="note bad" style={{ marginTop: 10 }}><Icon name="help" size={14} /><span className="note-text">{error}</span></div>}
       {result && (
         <>
-          <h4 style={{ display: "flex", gap: 8, alignItems: "baseline" }}>
-            Precheck <span style={STATUS_STYLE[result.precheck.pass ? "pass" : "fail"]}>{result.precheck.pass ? "PASS" : "FAIL"}</span>
-            <span className="muted small" style={{ fontWeight: 400 }}>{result.precheck.summary}</span>
-          </h4>
-          <table className="trace-table">
+          <div className="sec-h" style={{ marginTop: 16 }}>
+            <span>Precheck</span>
+            <span className={result.precheck.pass ? "si-good" : "si-bad"}>{result.precheck.pass ? "Pass" : "Fail"}</span>
+            <span className="spacer" />
+            <span className="muted small">{result.precheck.summary}</span>
+          </div>
+          <table className="data-table">
             <tbody>
-              {result.precheck.items.map((i) => (
-                <tr key={i.id}>
-                  <td style={{ width: 60, ...STATUS_STYLE[i.status] }}>{i.status.toUpperCase()}</td>
-                  <td>{i.label}</td>
-                  <td className="small" style={{ whiteSpace: "normal" }}>{i.detail}</td>
-                </tr>
-              ))}
+              {result.precheck.items.map((i) => {
+                const st = STATUS_TONE[i.status] ?? STATUS_TONE.skip;
+                return (
+                  <tr key={i.id} className={st.tone === "bad" ? "bad" : st.tone === "warn" ? "warn" : ""}>
+                    <td style={{ width: 84 }}><span className={`to-st ${st.tone}`}>{st.label}</span></td>
+                    <td>{i.label}</td>
+                    <td className="small">{i.detail}</td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
-          <h4>Artifacts ({result.manifest.files.length + 1} files, {kib(result.zipBytes.length)} zipped)</h4>
-          <div style={{ maxHeight: 200, overflowY: "auto" }}>
-            <table className="trace-table">
+          <div className="sec-h"><span>Files</span><span className="n">{result.manifest.files.length + 1}</span><span className="spacer" /><span className="muted small">{kib(result.zipBytes.length)} zipped</span></div>
+          <div style={{ maxHeight: 200, overflowY: "auto", borderRadius: 9 }}>
+            <table className="data-table">
               <thead>
-                <tr><th>File</th><th>Size</th><th>SHA-256</th></tr>
+                <tr><th>File</th><th className="num">Size</th><th>SHA-256</th></tr>
               </thead>
               <tbody>
                 {result.manifest.files.map((f) => (
                   <tr key={f.path}>
                     <td>{f.path}</td>
-                    <td>{kib(f.bytes)}</td>
-                    <td className="small" title={f.sha256} style={{ fontVariantNumeric: "tabular-nums" }}>{f.sha256.slice(0, 16)}…</td>
+                    <td className="num">{kib(f.bytes)}</td>
+                    <td className="muted" title={f.sha256}>{f.sha256.slice(0, 16)}…</td>
                   </tr>
                 ))}
               </tbody>
@@ -280,9 +283,16 @@ function BundleTab() {
         </>
       )}
       <div className="dialog-foot">
-        {result && include.docs && <button className="ghost" onClick={() => void save(`${result.manifest.cell}_datasheet.html`, result.htmlDatasheet)}>Download datasheet</button>}
-        <button className={result ? "ghost" : "primary"} onClick={() => void generate()}>{result ? "Regenerate" : "Generate bundle"}</button>
-        <button className="primary" disabled={!result} onClick={() => result && void save(result.zipName, result.zipBytes)}>Download Tapeout .zip</button>
+        {result && include.docs && <button className="ghost" onClick={() => void save(`${result.manifest.cell}_datasheet.html`, result.htmlDatasheet)}>Datasheet</button>}
+        <span className="spacer" />
+        {result ? (
+          <>
+            <button className="ghost" onClick={() => void generate()}>Regenerate</button>
+            <button className="primary" onClick={() => void save(result.zipName, result.zipBytes)}>Download .zip</button>
+          </>
+        ) : (
+          <button className="primary" onClick={() => void generate()}>Generate bundle</button>
+        )}
       </div>
     </div>
   );
@@ -318,40 +328,50 @@ function MacroTab() {
     return (
       <div>
         <p className="muted">This cell has no layout yet. The LEF abstract and Liberty model are made from it.</p>
-        {error && <p className="form-error">{error}</p>}
+        {error && <div className="note bad"><Icon name="help" size={14} /><span className="note-text">{error}</span></div>}
         <div className="dialog-foot">
           <button className="primary" onClick={() => (ensureLayout() ? setError(null) : setError(useLayout.getState().error ?? "Could not generate a layout."))}>Generate layout</button>
         </div>
       </div>
     );
-  if (!out || "error" in out) return <p className="form-error">{out?.error}</p>;
+  if (!out || "error" in out) return <div className="note bad"><Icon name="help" size={14} /><span className="note-text">{out?.error}</span></div>;
   const text = view === "lef" ? out.lef : out.lib;
   const t = out.timing;
   return (
     <div>
-      <p className="muted small" style={{ marginTop: 0 }}>
-        LEF 5.8 abstract (size, pins on {layout.pins[0]?.layer ?? "metal"}, metal obstructions) and an analytical NLDM Liberty model of <b>{layout.name}</b> from
-        the {pdk.manifest.name} supply, minimum length and the layout&apos;s device sizes. Characterize with ngspice from the CLI for sign-off numbers.
-      </p>
-      {t && (
-        <table className="trace-table" style={{ marginBottom: 8 }}>
-          <thead>
-            <tr><th>cell_rise (ns) slew \ load</th>{t.cellRise.index2.map((c) => <th key={c}>{c} pF</th>)}</tr>
-          </thead>
-          <tbody>
-            {t.cellRise.index1.map((s, i) => (
-              <tr key={s}><td>{s} ns</td>{t.cellRise.values[i].map((v, j) => <td key={j}>{fmt(v)} / {fmt(t.cellFall.values[i][j])}</td>)}</tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-      <div className="seg" role="tablist" style={{ width: "fit-content", marginBottom: 6 }}>
-        <button className={view === "lef" ? "on" : ""} onClick={() => setView("lef")}>{layout.name}.lef</button>
-        <button className={view === "lib" ? "on" : ""} onClick={() => setView("lib")}>{layout.name}.lib</button>
+      <div className="note warn">
+        <Icon name="help" size={14} />
+        <span className="note-text" title={`LEF 5.8 abstract (size, pins on ${layout.pins[0]?.layer ?? "metal"}, metal obstructions) and an NLDM Liberty model from the ${pdk.manifest.name} supply, minimum length and the layout's device sizes.`}>
+          The Liberty timing is an analytical estimate. Characterise with ngspice from the CLI for sign-off numbers.
+        </span>
       </div>
-      <pre className="log tall">{text}</pre>
+      {t && (
+        <>
+          <div className="sec-h" style={{ marginTop: 14 }}><span>Cell rise / fall</span><span className="spacer" /><span className="muted small">ns, input slew by load</span></div>
+          <table className="data-table">
+            <thead>
+              <tr><th>Slew</th>{t.cellRise.index2.map((c) => <th key={c} className="num">{c} pF</th>)}</tr>
+            </thead>
+            <tbody>
+              {t.cellRise.index1.map((s, i) => (
+                <tr key={s}><td>{s} ns</td>{t.cellRise.values[i].map((v, j) => <td key={j} className="num">{fmt(v)} / {fmt(t.cellFall.values[i][j])}</td>)}</tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
+      <div className="sec-h" style={{ marginTop: 14 }}>
+        <span>File</span>
+        <span className="spacer" />
+        <div className="seg small" role="tablist" aria-label="File">
+          <button className={view === "lef" ? "on" : ""} onClick={() => setView("lef")}>.lef</button>
+          <button className={view === "lib" ? "on" : ""} onClick={() => setView("lib")}>.lib</button>
+        </div>
+      </div>
+      <pre className="log tall" style={{ marginTop: 0 }}>{text}</pre>
       <div className="dialog-foot">
         <button className="ghost" onClick={() => void copy(text)}>Copy</button>
+        <span className="spacer" />
         <button className="ghost" onClick={() => void save(`${layout.name}.lef`, out.lef)}>Download .lef</button>
         <button className="primary" onClick={() => void save(`${layout.name}.lib`, out.lib)}>Download .lib</button>
       </div>
@@ -400,27 +420,35 @@ function TouchstoneTab() {
 
   return (
     <div>
-      <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-        <span className="small">Last S-parameter run: {simRf ? `${simRf.ports}-port, ${simRf.freq.length} points` : "none for this cell"}</span>
-        <button className="ghost" disabled={!simRf} onClick={() => simRf && void save(`${cellName}.s${simRf.ports}p`, rfResultToTouchstone(simRf))}>Export .s{simRf?.ports ?? 2}p</button>
-        <button className="ghost" disabled={!simRf} onClick={() => simRf && (setFileName(`${cellName}.s${simRf.ports}p`), setText(rfResultToTouchstone(simRf)))}>Inspect</button>
+      <div className="set-row">
+        <span className="set-label">Last S-parameter run</span>
+        <span className="set-value">
+          <span className="muted">{simRf ? `${simRf.ports}-port, ${simRf.freq.length} points` : "None for this cell"}</span>
+          <button className="ghost small" disabled={!simRf} onClick={() => simRf && (setFileName(`${cellName}.s${simRf.ports}p`), setText(rfResultToTouchstone(simRf)))}>Inspect</button>
+          <button className="ghost small" disabled={!simRf} onClick={() => simRf && void save(`${cellName}.s${simRf.ports}p`, rfResultToTouchstone(simRf))}>Export .s{simRf?.ports ?? 2}p</button>
+        </span>
       </div>
-      <h4>Import a Touchstone file</h4>
-      <input type="file" accept=".s1p,.s2p,.s3p,.s4p,.snp,.ts,.txt" onChange={(e) => upload(e.target.files?.[0])} />
-      <textarea className="points" rows={7} spellCheck={false} value={text} placeholder={"# GHZ S MA R 50\n1.0 0.5 -30 2.0 120 0.05 60 0.6 -45"} onChange={(e) => (setText(e.target.value), setFileName(null))} style={{ width: "100%", marginTop: 6 }} />
-      {parsed && "error" in parsed && <p className="form-error">{parsed.error}</p>}
+      <div className="sec-h" style={{ marginTop: 12 }}>
+        <span>Touchstone file</span>
+        <span className="spacer" />
+        <label className="ghost small file-btn">Open file…<input type="file" accept=".s1p,.s2p,.s3p,.s4p,.snp,.ts,.txt" onChange={(e) => upload(e.target.files?.[0])} /></label>
+      </div>
+      <textarea className="points" rows={7} spellCheck={false} value={text} aria-label="Touchstone text" placeholder={"# GHZ S MA R 50\n1.0 0.5 -30 2.0 120 0.05 60 0.6 -45"} onChange={(e) => (setText(e.target.value), setFileName(null))} style={{ width: "100%" }} />
+      {parsed && "error" in parsed && <div className="note bad"><Icon name="help" size={14} /><span className="note-text">{parsed.error}</span></div>}
       {summary && (
-        <table className="trace-table" style={{ margin: "8px 0" }}>
-          <tbody>
-            <tr><td>Ports / points</td><td>{summary.ports} / {summary.points}</td><td>Z0</td><td>{summary.z0} Ω</td></tr>
-            <tr><td>Frequency</td><td>{fmt(summary.fmin / 1e9)} – {fmt(summary.fmax / 1e9)} GHz</td><td>Min return loss</td><td>{fmt(summary.minReturnLossDb, 3)} dB</td></tr>
-            <tr><td>Max VSWR</td><td>{fmt(summary.maxVswr, 3)}</td><td>Min Rollett K / μ</td><td>{summary.minK === undefined ? "—" : `${fmt(summary.minK, 3)} / ${fmt(summary.minMu, 3)}`}</td></tr>
-          </tbody>
-        </table>
+        <div className="figures" style={{ margin: "8px 0" }}>
+          <div className="figure"><span>Ports, points</span><b>{summary.ports}, {summary.points}</b></div>
+          <div className="figure"><span>Z<sub>0</sub></span><b>{summary.z0} Ω</b></div>
+          <div className="figure"><span>Frequency</span><b>{fmt(summary.fmin / 1e9)} – {fmt(summary.fmax / 1e9)} GHz</b></div>
+          <div className="figure"><span>Min return loss</span><b>{fmt(summary.minReturnLossDb, 3)} dB</b></div>
+          <div className="figure"><span>Max VSWR</span><b>{fmt(summary.maxVswr, 3)}</b></div>
+          <div className="figure"><span>Min Rollett K, μ</span><b>{summary.minK === undefined ? "—" : `${fmt(summary.minK, 3)}, ${fmt(summary.minMu, 3)}`}</b></div>
+        </div>
       )}
       {ok && <pre className="log">{subckt}</pre>}
       <div className="dialog-foot">
         <button className="ghost" disabled={!ok} onClick={() => void copy(subckt)}>Copy .subckt</button>
+        <span className="spacer" />
         <button className="primary" disabled={!ok} onClick={() => void save(`${base}_sp.spice`, subckt)}>Download .subckt</button>
       </div>
     </div>
@@ -431,10 +459,10 @@ export function TapeoutModalBody(props: { initialTab?: Tab; onClose?: () => void
   const [tab, setTab] = useState<Tab>(props.initialTab ?? "bundle");
   return (
     <div className="tapeout-tools">
-      <div className="seg" role="tablist" style={{ marginBottom: 12, width: "fit-content" }}>
+      <div className="seg" role="tablist" aria-label="Tapeout" style={{ marginBottom: 14, width: "fit-content" }}>
         <button role="tab" aria-selected={tab === "bundle"} className={tab === "bundle" ? "on" : ""} onClick={() => setTab("bundle")}>Tapeout bundle</button>
-        <button role="tab" aria-selected={tab === "macro"} className={tab === "macro" ? "on" : ""} onClick={() => setTab("macro")}>Macro (.lib / LEF)</button>
-        <button role="tab" aria-selected={tab === "touchstone"} className={tab === "touchstone" ? "on" : ""} onClick={() => setTab("touchstone")}>Touchstone (.s2p)</button>
+        <button role="tab" aria-selected={tab === "macro"} className={tab === "macro" ? "on" : ""} onClick={() => setTab("macro")}>Macro</button>
+        <button role="tab" aria-selected={tab === "touchstone"} className={tab === "touchstone" ? "on" : ""} onClick={() => setTab("touchstone")}>Touchstone</button>
       </div>
       {tab === "bundle" ? <BundleTab /> : tab === "macro" ? <MacroTab /> : <TouchstoneTab />}
     </div>

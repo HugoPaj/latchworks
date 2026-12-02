@@ -6,6 +6,7 @@ import { useRef, useState } from "react";
 import { blockLayout, buildSymbolPreset, cellPorts, DEFAULT_VERILOG } from "../../../core/model/symbols.ts";
 import { snap, uid, type CellView, type CustomSymbol, type SymbolPreset } from "../../../core/model/types.ts";
 import { actions, derived, useApp } from "../store.ts";
+import { Icon } from "./Icon.tsx";
 import { Select } from "./Select.tsx";
 
 const PRESETS: { id: SymbolPreset; label: string }[] = [
@@ -52,7 +53,7 @@ export function SymbolEditorBody() {
       <div className="row-between" style={{ gap: 8, marginBottom: 10 }}>
         <div className="seg" role="tablist">
           <button role="tab" aria-selected={mode === "symbol"} className={mode === "symbol" ? "on" : ""} onClick={() => setMode("symbol")}>Symbol</button>
-          <button role="tab" aria-selected={mode === "views"} className={mode === "views" ? "on" : ""} onClick={() => setMode("views")}>
+          <button role="tab" aria-selected={mode === "views"} className={mode === "views" ? "on" : ""} title="Behavioral Verilog or extracted PEX SPICE views; a testbench that places this block can switch views in one click." onClick={() => setMode("views")}>
             Alternate views ({views.length})
           </button>
         </div>
@@ -71,9 +72,6 @@ export function SymbolEditorBody() {
 
       {mode === "views" ? (
         <div>
-          <p className="muted small" style={{ marginBottom: 8 }}>
-            Add alternate simulation views (<b>Behavioral Verilog</b> or <b>Post-Layout Extracted PEX SPICE</b>) for <b>{d.cell.name}</b>. Any testbench instantiating this block can switch views in one click.
-          </p>
           <div className="row" style={{ gap: 6, marginBottom: 10 }}>
             <button
               className="ghost small"
@@ -156,11 +154,8 @@ export function SymbolEditorBody() {
             </div>
           </div>
 
-      <p className="muted small" style={{ marginBottom: 8 }}>
-        Drag any pin handle to place it on the 10 px grid. When placed as a block, <b>{d.cell.name}</b> will use this symbol.
-      </p>
 
-      <div className="sym-canvas-wrap">
+      <div className="sym-canvas-wrap" title={`Drag a pin handle to place it on the 10 px grid. When placed as a block, ${d.cell.name} uses this symbol.`}>
         <svg
           ref={svgRef}
           viewBox={`${-viewHalf} ${-viewHalf} ${viewHalf * 2} ${viewHalf * 2}`}
@@ -227,9 +222,7 @@ export function SymbolEditorBody() {
       </div>
 
       {ports.length === 0 && (
-        <p className="muted small" style={{ marginTop: 8 }}>
-          This schematic has no pins yet. Place Input, Output, Inout, Power, or Ground pins first so they appear on the symbol.
-        </p>
+        <div className="note warn" style={{ marginTop: 8 }}><Icon name="help" size={14} /><span className="note-text">This schematic has no pins yet. Place Input, Output, Inout, Power, or Ground pins first so they appear on the symbol.</span></div>
       )}
 
       <div className="dialog-foot">

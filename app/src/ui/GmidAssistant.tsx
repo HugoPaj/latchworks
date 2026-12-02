@@ -18,10 +18,11 @@ import type { Pdk, PdkDevice } from "../../../core/pdk.ts";
 import { backend } from "../bridge.ts";
 import { updatePart } from "../../../core/model/edit.ts";
 import { actions, derived, useApp } from "../store.ts";
+import { Icon } from "./Icon.tsx";
 import { eng } from "../../../core/format.ts";
 import { Select } from "./Select.tsx";
 
-const REGION_LABEL = { weak: "weak inversion", moderate: "moderate inversion", strong: "strong inversion" } as const;
+const REGION_LABEL = { weak: "weak", moderate: "moderate", strong: "strong" } as const;
 
 /** In-memory cache of live ngspice gm/ID tables keyed by (pdkId, device, length, vds, corner). */
 const gmidTableCache = new Map<string, GmidTable>();
@@ -242,115 +243,99 @@ export function GmidAssistantBody(props: { onClose?: () => void } = {}) {
 
   return (
     <div className="gmid-assistant">
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "0 12px" }}>
-        <label className="field">
-          <span className="field-label">Transistor</span>
-          <span className="field-input">
-            <Select value={dev.id} onChange={(e) => setDeviceId(e.target.value)}>
-              {devices.map((x) => (
-                <option key={x.id} value={x.id}>{x.label} ({x.kind.toUpperCase()})</option>
-              ))}
-            </Select>
-          </span>
-        </label>
-        <label className="field">
-          <span className="field-label">Channel length L</span>
-          <span className="field-input">
-            <input type="number" min={limits.min} max={limits.max} step={dev.params.l?.step ?? 0.01} value={l} onChange={(e) => setL(Number(e.target.value) || limits.min)} />
-            <span className="unit">µm</span>
-          </span>
-          <span className="field-note">{limits.min} to {limits.max} µm{lUsed !== l ? ` (uses ${lUsed})` : ""}</span>
-        </label>
-        <label className="field">
-          <span className="field-label">Drain bias V<sub>DS</sub></span>
-          <span className="field-input">
-            <input type="number" min={0.05} max={devVdd} step={0.05} value={vds} onChange={(e) => setVds(Number(e.target.value) || defaultVds)} />
-            <span className="unit">V</span>
-          </span>
-          <span className="field-note">0.05 to {devVdd} V</span>
-        </label>
-      </div>
-
-      <label className="field">
-        <span className="field-label">
-          Target g<sub>m</sub>/I<sub>D</sub>: <b>{gmId.toFixed(1)} V⁻¹</b> — {REGION_LABEL[region]}
-        </span>
-        <input type="range" min={5} max={25} step={0.5} value={gmId} onChange={(e) => setGmId(Number(e.target.value))} style={{ width: "100%" }} aria-label="Target gm/ID" />
-        <span className="row-between muted small" style={{ margin: 0 }}>
-          <span>5 · strong (fast)</span>
-          <span>moderate</span>
-          <span>weak (efficient) · 25</span>
-        </span>
-      </label>
-
-      <div className="row-between" style={{ gap: 10, alignItems: "flex-end" }}>
-        <div className="seg" role="tablist" aria-label="Target quantity">
-          <button className={mode === "id" ? "on" : ""} onClick={() => setMode("id")}>Drain current I<sub>D</sub></button>
-          <button className={mode === "gm" ? "on" : ""} onClick={() => setMode("gm")}>Transconductance g<sub>m</sub></button>
+      <div className="tool-cols">
+        <div className="set-rows">
+          <div className="set-row">
+            <span className="set-label">Transistor</span>
+            <span className="set-value">
+              <Select value={dev.id} aria-label="Transistor" onChange={(e) => setDeviceId(e.target.value)}>
+                {devices.map((x) => (
+                  <option key={x.id} value={x.id}>{x.label} ({x.kind.toUpperCase()})</option>
+                ))}
+              </Select>
+            </span>
+          </div>
+          <label className="set-row" title={`${limits.min} to ${limits.max} µm${lUsed !== l ? `; ${lUsed} µm is used` : ""}`}>
+            <span className="set-label">Length L</span>
+            <span className="set-value">
+              <input type="number" min={limits.min} max={limits.max} step={dev.params.l?.step ?? 0.01} value={l} aria-label="Channel length" onChange={(e) => setL(Number(e.target.value) || limits.min)} />
+              <span className="unit">µm</span>
+            </span>
+          </label>
+          <label className="set-row" title={`0.05 to ${devVdd} V`}>
+            <span className="set-label">Drain bias V<sub>DS</sub></span>
+            <span className="set-value">
+              <input type="number" min={0.05} max={devVdd} step={0.05} value={vds} aria-label="Drain bias" onChange={(e) => setVds(Number(e.target.value) || defaultVds)} />
+              <span className="unit">V</span>
+            </span>
+          </label>
+          <div className="set-row">
+            <span className="set-label">Target</span>
+            <span className="set-value">
+              <span className="seg small" role="group" aria-label="Target quantity">
+                <button className={mode === "id" ? "on" : ""} onClick={() => setMode("id")}>I<sub>D</sub></button>
+                <button className={mode === "gm" ? "on" : ""} onClick={() => setMode("gm")}>g<sub>m</sub></button>
+              </span>
+              <input type="number" min={0.001} step={1} value={value} onChange={(e) => setValue(Math.max(0.001, Number(e.target.value) || 0.001))} aria-label={mode === "id" ? "Target drain current" : "Target transconductance"} />
+              <span className="unit">{mode === "id" ? "µA" : "µS"}</span>
+            </span>
+          </div>
+          <label className="set-slider" title="5 is strong inversion (fast), 25 weak inversion (efficient)">
+            <span className="set-row">
+              <span className="set-label">g<sub>m</sub>/I<sub>D</sub></span>
+              <span className="set-value"><b>{gmId.toFixed(1)} V⁻¹</b><span className="unit">{REGION_LABEL[region]}</span></span>
+            </span>
+            <input type="range" min={5} max={25} step={0.5} value={gmId} onChange={(e) => setGmId(Number(e.target.value))} aria-label="Target gm/ID" />
+          </label>
         </div>
-        <label className="field" style={{ margin: 0, flex: 1 }}>
-          <span className="field-input">
-            <input type="number" min={0.001} step={1} value={value} onChange={(e) => setValue(Math.max(0.001, Number(e.target.value) || 0.001))} aria-label={mode === "id" ? "Target drain current" : "Target transconductance"} />
-            <span className="unit">{mode === "id" ? "µA" : "µS"}</span>
-          </span>
-        </label>
+        <div className="tool-plots">
+          <MiniPlot title="gm/ID vs ID/W" xs={branch.map((p) => p.idPerW)} ys={branch.map((p) => p.gmId)} xLabel="ID/W (A/µm)" yLabel="gm/ID (1/V)" logX marker={ok ? { x: ok.idPerW, y: ok.gmId } : null} />
+          <MiniPlot title="Intrinsic gain gm·ro vs gm/ID" xs={branch.map((p) => p.gmId)} ys={branch.map((p) => p.gmRo)} xLabel="gm/ID (1/V)" yLabel="gm·ro" marker={ok ? { x: ok.gmId, y: ok.gmRo } : null} />
+        </div>
       </div>
 
-      <div className="row-between" style={{ marginTop: 10, gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-        <span style={{ display: "inline-flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-          <span
-            style={{
-              fontSize: 11,
-              fontWeight: 650,
-              padding: "2px 8px",
-              borderRadius: 999,
-              background: isLive ? "rgba(16, 185, 129, 0.16)" : "var(--warn-soft)",
-              color: isLive ? "#10b981" : "var(--warn)",
-            }}
-          >
-            {busy ? "Characterising…" : isLive ? "Live ngspice" : "Analytical fallback"}
-          </span>
-          <span className="muted small">
-            {isLive
-              ? `Corner ${active.corner}, VDS = ${active.vds} V, Wref = ${active.wRef} µm`
-              : "EKV analytical estimate"}
-          </span>
-        </span>
-        <button className="ghost small" disabled={busy} onClick={() => void runCharacterize({ force: true, refine: true })}>
-          {busy ? "Characterising…" : isLive ? "Refine with ngspice" : "Characterise with ngspice"}
-        </button>
-      </div>
-      {fallbackNote && <p className="muted small" style={{ marginTop: 4 }}>{fallbackNote}</p>}
+      {!isLive && !busy && (
+        <div className="note warn">
+          <Icon name="help" size={14} />
+          <span className="note-text">{fallbackNote ?? "Analytical estimate. Characterise with ngspice to size with the PDK's own models."}</span>
+        </div>
+      )}
 
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 10, marginTop: 8 }}>
-        <MiniPlot title="gm/ID vs ID/W" xs={branch.map((p) => p.idPerW)} ys={branch.map((p) => p.gmId)} xLabel="ID/W (A/µm)" yLabel="gm/ID (1/V)" logX marker={ok ? { x: ok.idPerW, y: ok.gmId } : null} />
-        <MiniPlot title="Intrinsic gain gm·ro vs gm/ID" xs={branch.map((p) => p.gmId)} ys={branch.map((p) => p.gmRo)} xLabel="gm/ID (1/V)" yLabel="gm·ro" marker={ok ? { x: ok.gmId, y: ok.gmRo } : null} />
-      </div>
-
-      {sizing && "error" in sizing && <p className="form-error">{sizing.error}</p>}
+      {sizing && "error" in sizing && <div className="note bad"><Icon name="help" size={14} /><span className="note-text">{sizing.error}</span></div>}
       {ok && (
         <>
-          <table className="trace-table meas" style={{ width: "100%", marginTop: 10 }}>
-            <tbody>
-              <tr><td>Width W</td><td><b>{ok.w} µm{ok.m > 1 ? ` × ${ok.m}` : ""}</b></td><td>Length L</td><td><b>{ok.l} µm</b></td></tr>
-              <tr><td>Drain current I<sub>D</sub></td><td>{eng(ok.id, "A")}</td><td>g<sub>m</sub></td><td>{eng(ok.gm, "S")}</td></tr>
-              <tr><td>Output resistance r<sub>o</sub></td><td>{Number.isFinite(ok.ro) ? eng(ok.ro, "Ω") : "∞"}</td><td>Intrinsic gain g<sub>m</sub>r<sub>o</sub></td><td>{ok.gmRo.toFixed(1)} ({(20 * Math.log10(Math.max(ok.gmRo, 1e-9))).toFixed(1)} dB)</td></tr>
-              <tr><td>V<sub>GS</sub></td><td>{eng(ok.vgs, "V")}</td><td>V<sub>ov</sub></td><td>{eng(ok.vov, "V")}</td></tr>
-              <tr><td>f<sub>T</sub> (estimate)</td><td>{eng(ok.ft, "Hz")}</td><td>I<sub>D</sub>/W</td><td>{eng(ok.idPerW, "A/µm")}</td></tr>
-            </tbody>
-          </table>
+          <div className="sec-h">
+            <span>Size</span>
+            <span className="spacer" />
+            <span className="muted small" title={isLive ? `Corner ${active.corner}, VDS = ${active.vds} V, Wref = ${active.wRef} µm` : "EKV analytical estimate"}>{isLive ? `ngspice, corner ${active.corner}` : "Estimate"}</span>
+          </div>
+          <div className="figures">
+            <div className="figure"><span>Width W</span><b>{ok.w} µm{ok.m > 1 ? ` × ${ok.m}` : ""}</b></div>
+            <div className="figure"><span>Length L</span><b>{ok.l} µm</b></div>
+            <div className="figure"><span>Drain current I<sub>D</sub></span><b>{eng(ok.id, "A")}</b></div>
+            <div className="figure"><span>g<sub>m</sub></span><b>{eng(ok.gm, "S")}</b></div>
+            <div className="figure"><span>Output resistance r<sub>o</sub></span><b>{Number.isFinite(ok.ro) ? eng(ok.ro, "Ω") : "∞"}</b></div>
+            <div className="figure"><span>Intrinsic gain g<sub>m</sub>r<sub>o</sub></span><b>{ok.gmRo.toFixed(1)} ({(20 * Math.log10(Math.max(ok.gmRo, 1e-9))).toFixed(1)} dB)</b></div>
+            <div className="figure"><span>V<sub>GS</sub></span><b>{eng(ok.vgs, "V")}</b></div>
+            <div className="figure"><span>V<sub>ov</sub></span><b>{eng(ok.vov, "V")}</b></div>
+            <div className="figure" title="Estimate"><span>f<sub>T</sub></span><b>{eng(ok.ft, "Hz")}</b></div>
+            <div className="figure"><span>I<sub>D</sub>/W</span><b>{eng(ok.idPerW, "A/µm")}</b></div>
+          </div>
           {ok.warnings.map((w) => (
-            <p key={w} className="field-note bad">{w}</p>
+            <div key={w} className="note warn"><Icon name="help" size={14} /><span className="note-text">{w}</span></div>
           ))}
         </>
       )}
 
       <div className="dialog-foot">
-        <button className="ghost" onClick={close}>Close</button>
-        <button className="ghost" disabled={!ok || !selected} title={selected ? `Set ${selected.name} to this size` : "Select one transistor in the drawing first"} onClick={apply}>
-          Apply W/L to {selected ? selected.name : "selected transistor"}
+        <button className="ghost" disabled={busy} onClick={() => void runCharacterize({ force: true, refine: true })}>
+          {busy ? "Characterising…" : isLive ? "Refine with ngspice" : "Characterise with ngspice"}
         </button>
-        <button className="primary" disabled={!ok} onClick={place}>Place sized transistor</button>
+        <span className="spacer" />
+        <button className="ghost" disabled={!ok || !selected} title={selected ? `Set ${selected.name} to this size` : "Select one transistor in the drawing first"} onClick={apply}>
+          {selected ? `Apply to ${selected.name}` : "Apply to selection"}
+        </button>
+        <button className="primary" disabled={!ok} onClick={place}>Place transistor</button>
       </div>
     </div>
   );

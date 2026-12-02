@@ -61,7 +61,7 @@ const TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
       { label: "Sources", items: ["pulse", "dc", "sine", { special: "sources" }] },
       { label: "Analog", items: [{ special: "analog" }] },
       { label: "Power", items: ["vdd", "gnd"] },
-      // No-connect, the symbol editor and templates are in the Insert Block menu, so the tab fits one row.
+      // No-connect, the symbol editor and templates are in the Insert block menu, so the tab fits one row.
       { label: "Connect", items: ["wire", "label", "in", "out"] },
       { label: "Hierarchy", items: [{ special: "blocks" }, "new-cell"] },
     ],
@@ -313,7 +313,7 @@ function Devices() {
   const pdk = useApp((s) => pdkOf(s.project, s.pdks));
   if (!pdk) return null;
   return (
-    <Dropdown className="rb-btn" title={`Every device in ${pdk.manifest.name}: transistors, resistors, capacitors, diodes`} button={<><Icon name="chip" size={22} /><span>All Devices <Icon name="down" size={10} /></span></>}>
+    <Dropdown className="rb-btn" title={`Every device in ${pdk.manifest.name}: transistors, resistors, capacitors, diodes`} button={<><Icon name="chip" size={22} /><span>All devices <Icon name="down" size={10} /></span></>}>
       {(close) => {
         const tool = useApp.getState().tool;
         const placing = tool.type === "place" ? tool.proto.device : undefined;
@@ -352,7 +352,7 @@ function Devices() {
 function Sources() {
   const items: [string, string[]][] = [["Voltage sources", ["dc", "pulse", "sine", "pwl"]], ["Current sources", ["idc", "ipulse", "isine", "ipwl"]]];
   return (
-    <Dropdown className="rb-btn" title="Every kind of voltage and current source" button={<><Icon name="pwl" size={22} /><span>All Sources <Icon name="down" size={10} /></span></>}>
+    <Dropdown className="rb-btn" title="Every kind of voltage and current source" button={<><Icon name="pwl" size={22} /><span>All sources <Icon name="down" size={10} /></span></>}>
       {(close) => (
         <>
           {items.map(([title, ids]) => (
@@ -409,7 +409,7 @@ function Blocks() {
   const ready = useApp((s) => !!s.project && !!pdkOf(s.project, s.pdks));
   if (!ready) return null;
   return (
-    <Dropdown className="rb-btn" title="Place another schematic or imported SPICE .subckt as a block" button={<><Icon name="block" size={22} /><span>Insert Block <Icon name="down" size={10} /></span></>}>
+    <Dropdown className="rb-btn" title="Place another schematic or imported SPICE .subckt as a block" button={<><Icon name="block" size={22} /><span>Insert block <Icon name="down" size={10} /></span></>}>
       {(close) => {
         const project = useApp.getState().project;
         const d = derived();

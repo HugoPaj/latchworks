@@ -393,10 +393,10 @@ export function Waveforms() {
         </label>
       )}
       {set.kind === "sp" && mode === "smith" && (
-        <div className="wave-rf-checks">
-          <label className="check"><input type="checkbox" checked={smithOpts.yGrid} onChange={(e) => setSmithOpts({ ...smithOpts, yGrid: e.target.checked })} />Y grid</label>
-          <label className="check" title={twoPort ? "Source and load stability circles at the marker frequency" : "Needs a 2-port result"}><input type="checkbox" disabled={!twoPort} checked={smithOpts.stability} onChange={(e) => setSmithOpts({ ...smithOpts, stability: e.target.checked })} />Stability circles</label>
-          <label className="check" title={hasNoise ? "Constant noise-figure circles and Γopt at the marker frequency" : "Turn on RF noise in the S-parameter settings"}><input type="checkbox" disabled={!hasNoise} checked={smithOpts.noise} onChange={(e) => setSmithOpts({ ...smithOpts, noise: e.target.checked })} />NF circles</label>
+        <div className="toggle-chips wave-rf-checks">
+          <label className="toggle-chip" title="Admittance grid"><input type="checkbox" checked={smithOpts.yGrid} onChange={(e) => setSmithOpts({ ...smithOpts, yGrid: e.target.checked })} />Y grid</label>
+          <label className={`toggle-chip${twoPort ? "" : " disabled"}`} title={twoPort ? "Source and load stability circles at the marker frequency" : "Needs a 2-port result"}><input type="checkbox" disabled={!twoPort} checked={smithOpts.stability} onChange={(e) => setSmithOpts({ ...smithOpts, stability: e.target.checked })} />Stability circles</label>
+          <label className={`toggle-chip${hasNoise ? "" : " disabled"}`} title={hasNoise ? "Constant noise-figure circles and Γopt at the marker frequency" : "Turn on RF noise in the S-parameter settings"}><input type="checkbox" disabled={!hasNoise} checked={smithOpts.noise} onChange={(e) => setSmithOpts({ ...smithOpts, noise: e.target.checked })} />NF circles</label>
         </div>
       )}
       {set.kind === "sp" && mode === "smith" && spFam && spFam.x.length > 1 && (

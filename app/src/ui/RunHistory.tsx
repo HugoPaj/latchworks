@@ -50,12 +50,7 @@ export function RunHistoryBody() {
   const comparing = runs.compareSpecs[cellId];
   return (
     <div className="run-history" data-runs="dialog">
-      <p className="muted">
-        The last {HISTORY_LIMITS.waves} simulations and {HISTORY_LIMITS.specs} spec tables of each schematic are kept in the project folder (.latchworks/runs), so they are
-        here when you open the project again; pin a run to keep it longer. Overlay an earlier run on the waveforms, or compare a spec table with the current one, to see what a
-        change did.
-      </p>
-      <h4>Simulations</h4>
+      <h4 title={`The last ${HISTORY_LIMITS.waves} simulations and ${HISTORY_LIMITS.specs} spec tables of each schematic are kept in the project folder (.latchworks/runs); pin a run to keep it longer. Overlay an earlier run on the waveforms, or compare a spec table with the current one, to see what a change did.`}>Simulations</h4>
       {!waves.length ? (
         <p className="muted">None yet. Press Simulate (F5); each run is kept here.</p>
       ) : (
@@ -84,7 +79,7 @@ export function RunHistoryBody() {
       )}
       <h4>Spec tables</h4>
       {!specs.length ? (
-        <p className="muted">None yet. Run the specs (Simulate → Run Specs); each finished table is kept here.</p>
+        <p className="muted">None yet. Run the specs (Simulate → Run specs); each finished table is kept here.</p>
       ) : (
         <table className="specs-table" data-runs="specs">
           <thead><tr><th /><th>Table</th><th>When</th><th>Result</th><th>Changed since</th><th /></tr></thead>

@@ -6,6 +6,8 @@
 // as a SPICE model of the cell that goes into a schematic as an S-parameter block in one click.
 
 import { useEffect, useRef, useState } from "react";
+import { Icon } from "../ui/Icon.tsx";
+import { Switch } from "../ui/Switch.tsx";
 import { buildEmJob, EM_SOLVERS, emTouchstoneToCellModel, parseFastHenryZ, type EmCellModel, type EmSolver } from "../../../core/em-extract.ts";
 import { EM_TOOL_INFO, readEmRun, type EmReport, type EmToolInfo } from "../../../core/em-job.ts";
 import { addPart, updatePart } from "../../../core/model/edit.ts";
@@ -251,13 +253,11 @@ export function RfEmSection({ layout, pdk }: { layout: LayoutCell; pdk: Pdk }) {
           <button className="ghost small" data-layout="em-load" onClick={() => void loadResult()}>Load result…</button>
         </div>
         {solver === "fasthenry" ? (
-          <div className="si-bar small">
-            <label className="small" title="Put the substrate capacitance of the RLCK extraction at each pin, so the model resonates; off: FastHenry's series R and L only">
-              <input type="checkbox" checked={withC} onChange={(e) => setWithC(e.target.checked)} /> Substrate C
-            </label>
-            {tools && !tools.fasthenry?.available ? <span className="muted">FastHenry is not installed: run npm run setup, put fasthenry on PATH or set {EM_TOOL_INFO.fasthenry.env}. Write deck works without it.</span> : null}
-            {running ? <span className="muted" data-rf="em-running">Solving {layout.name}…</span> : null}
-          </div>
+          <>
+            <Switch label="Substrate C" title="Put the substrate capacitance of the RLCK extraction at each pin, so the model resonates; off: FastHenry's series R and L only" checked={withC} onChange={setWithC} />
+            {tools && !tools.fasthenry?.available ? <div className="note warn"><Icon name="help" size={14} /><span className="note-text">FastHenry is not installed. Run npm run setup, put fasthenry on PATH or set {EM_TOOL_INFO.fasthenry.env}. Write deck works without it.</span></div> : null}
+            {running ? <span className="muted small" data-rf="em-running">Solving {layout.name}…</span> : null}
+          </>
         ) : null}
         {solver === "openems" && tools && !tools.openems?.available ? <AddonInstallPrompt id="openems" why="to solve this layout full-wave here (Write deck works without it)" /> : null}
         {solver === "openems" && running ? <span className="muted small" data-rf="em-running">Solving {layout.name} with openEMS: one FDTD run per port, minutes to hours…</span> : null}

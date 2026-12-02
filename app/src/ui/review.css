@@ -6,7 +6,7 @@
 .rv-dock.dragging, .rv-dock.resizing { user-select: none; }
 .rv-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--line); cursor: grab; }
 .rv-dock.dragging .rv-head { cursor: grabbing; }
-.rv-grip { display: inline-flex; align-items: center; color: var(--muted); opacity: 0.65; flex-shrink: 0; }
+.rv-grip { display: inline-flex; align-items: center; color: var(--ink-dim); opacity: 0.65; flex-shrink: 0; }
 .rv-head .seg { flex: 1; }
 .rv-resize { position: absolute; z-index: 2; touch-action: none; }
 .rv-resize-w { left: -3px; top: 6px; bottom: 6px; width: 6px; cursor: ew-resize; }
@@ -18,6 +18,7 @@
 .rv-pane { display: flex; flex-direction: column; gap: 10px; }
 .rv-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .rv-row .small { flex: 1; }
+.rv-row .spacer { flex: 1; }
 .rv-new { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--accent); border-radius: 9px; }
 .rv-new textarea, .rv-msg textarea { min-height: 64px; resize: vertical; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--field); color: var(--ink); font: inherit; }
 .rv-add { align-self: flex-start; }
@@ -34,14 +35,14 @@
 .rv-job.failed { border-color: var(--error); }
 .rv-job-line { display: flex; align-items: center; gap: 8px; }
 .rv-job-line b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rv-job pre { max-height: 220px; overflow: auto; margin: 0; padding: 6px; font-size: 11.5px; line-height: 1.45; font-variant-numeric: tabular-nums; background: var(--sheet); border-radius: 6px; white-space: pre-wrap; }
-.rv-status { font-size: 11px; padding: 1px 6px; border-radius: 6px; background: var(--line); }
+.rv-job pre { max-height: 220px; overflow: auto; margin: 0; padding: 6px; font-size: 11.5px; line-height: 1.45; font-variant-numeric: tabular-nums; background: var(--sheet); border-radius: 9px; white-space: pre-wrap; }
+.rv-status { font-size: 10.5px; padding: 1px 6px; border-radius: 5px; background: var(--line); }
 .rv-status.running { background: var(--accent); color: var(--accent-ink); }
 .rv-status.failed { background: var(--error); color: white; }
 .rv-status.done { background: var(--good); color: white; }
 .rv-banner {
   position: fixed; left: 50%; transform: translateX(-50%); top: 150px; z-index: 31; max-width: min(720px, calc(100vw - 32px));
-  display: flex; align-items: center; gap: 10px; padding: 8px 12px; border: 1px solid var(--accent); border-radius: 10px;
+  display: flex; align-items: center; gap: 10px; padding: 8px 12px; border: 1px solid var(--accent); border-radius: 9px;
   background: var(--panel); box-shadow: var(--shadow);
 }
 .rv-banner span { flex: 1; min-width: 0; }

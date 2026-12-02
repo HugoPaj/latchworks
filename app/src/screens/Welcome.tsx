@@ -17,6 +17,7 @@ import { Logo } from "../ui/Logo.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import { Modals } from "../ui/Modals.tsx";
 import { Select } from "../ui/Select.tsx";
+import { Switch } from "../ui/Switch.tsx";
 
 type Page = { kind: "start" } | { kind: "new"; template: string | null; tutorial: boolean } | { kind: "prefs" };
 
@@ -300,7 +301,7 @@ function StartPage(props: { onNew: (template: string | null) => void; onOpen: ()
 function PrefRow(props: { label: string; note?: string; children: React.ReactNode }) {
   return (
     <div className="pref-row">
-      <div className="pref-label"><b>{props.label}</b>{props.note && <small>{props.note}</small>}</div>
+      <div className="pref-label" title={props.note}><b>{props.label}</b></div>
       <div className="pref-control">{props.children}</div>
     </div>
   );
@@ -335,8 +336,7 @@ function Preferences() {
   return (
     <div className="bs-page prefs">
       <header className="bs-head">
-        <h1>Preferences</h1>
-        <p className="muted">Stored on this computer and applied straight away. Project settings (process corner, analyses, specs) live in each project.</p>
+        <h1 title="Stored on this computer and applied straight away. Project settings (process corner, analyses, specs) live in each project.">Preferences</h1>
       </header>
 
       <section className="bs-section pref-group">
@@ -352,7 +352,7 @@ function Preferences() {
       <section className="bs-section pref-group">
         <h2>Editor</h2>
         <PrefRow label="Tool hints" note="A line over the sheet explaining the tool in hand: how to place, wire or probe. The guided tour always shows it.">
-          <label className="check"><input type="checkbox" checked={hints} onChange={(e) => panelActions.setHints(e.target.checked)} /> Show hints while placing, wiring and probing</label>
+          <Switch label="Show while placing, wiring and probing" checked={hints} onChange={panelActions.setHints} />
         </PrefRow>
       </section>
 
@@ -380,7 +380,7 @@ function Preferences() {
       <section className="bs-section pref-group">
         <h2>Simulation</h2>
         <PrefRow label="Live simulation" note="Re-run the analyses after every change. Same as Simulate › Live in the ribbon.">
-          <label className="check"><input type="checkbox" checked={autoRun} onChange={(e) => useApp.setState({ autoRun: e.target.checked })} /> Re-run after every change</label>
+          <Switch label="Re-run after every change" checked={autoRun} onChange={(on) => useApp.setState({ autoRun: on })} />
         </PrefRow>
         <PrefRow label="Simulator" note="Comes with Latchworks; nothing to install.">
           {sims === null ? <span className="muted">Looking for simulators…</span> : (

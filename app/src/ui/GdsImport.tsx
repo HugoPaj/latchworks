@@ -72,9 +72,7 @@ export function GdsImportBody() {
   };
   return (
     <div className="gds-import" data-gds="dialog">
-      <p className="muted small">
-        {name}: {cells.length} cell{cells.length === 1 ? "" : "s"}. The imported cell replaces the layout of the open schematic cell; Ctrl+Z brings the old one back. Polygons and paths become the rectangles the editor draws with.
-      </p>
+      <div className="kv" title="The imported cell replaces the layout of the open schematic cell; Ctrl+Z brings the old one back. Polygons and paths become the rectangles the editor draws with."><span>{name}</span><b>{cells.length} cell{cells.length === 1 ? "" : "s"}</b></div>
       <label className="field">
         <span className="field-label">Cell to import</span>
         <span className="field-input">

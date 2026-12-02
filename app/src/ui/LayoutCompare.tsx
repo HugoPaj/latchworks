@@ -5,6 +5,7 @@
 // The diff itself is core/layout-diff.ts; this file only draws it.
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Switch } from "./Switch.tsx";
 import { create } from "zustand";
 import { LAYERS, diffLayouts, flattenLayout, formatCapDelta, formatResDelta, type Box, type DiffHunk, type LayerName, type LayoutCell, type LayoutConstraint, type LayoutDiff } from "../../../core/layout.ts";
 import type { Circuit } from "../../../core/netlist.ts";
@@ -55,7 +56,7 @@ function emptyLike(l: LayoutCell): LayoutCell {
 function palette() {
   const s = getComputedStyle(document.documentElement);
   const v = (n: string, d: string) => s.getPropertyValue(n).trim() || d;
-  return { bg: v("--sheet", "#fcfcfc"), ink: v("--ink", "#1a1a1a"), dim: v("--ink-dim", "#737373"), added: "#10b981", removed: "#dc2626", moved: v("--warn", "#a86d12"), focus: v("--sheet-select", "#2563eb"), line: v("--line-strong", "#d4d4d4") };
+  return { bg: v("--sheet", "#fcfcfc"), ink: v("--ink", "#1a1a1a"), dim: v("--ink-dim", "#737373"), added: v("--good", "#2b8a46"), removed: v("--error", "#cf3434"), moved: v("--warn", "#a86d12"), focus: v("--sheet-select", "#2563eb"), line: v("--line-strong", "#d4d4d4") };
 }
 
 interface Paint {
@@ -381,10 +382,10 @@ export function LayoutCompare(props: LayoutCompareProps) {
           </div>
         )}
         <div className="lcmp-filters">
-          <label className="small"><input type="checkbox" checked={ignoreFill} data-layout-compare="ignore-fill" onChange={(e) => setIgnoreFill(e.target.checked)} /> Ignore dummy fill</label>
-          <div className="lcmp-layers" data-layout-compare="layers">
+          <Switch label="Ignore dummy fill" checked={ignoreFill} data-layout-compare="ignore-fill" onChange={setIgnoreFill} />
+          <div className="lcmp-layers toggle-chips" data-layout-compare="layers">
             {shownLayers.map((l) => (
-              <label key={l} className={`lcmp-layer${changedLayers.includes(l) ? " changed" : ""}`} title={changedLayers.includes(l) ? "Changed on this layer" : "No change on this layer"}>
+              <label key={l} className={`toggle-chip lcmp-layer${changedLayers.includes(l) ? " changed" : ""}`} title={changedLayers.includes(l) ? "Changed on this layer" : "No change on this layer"}>
                 <input type="checkbox" checked={!hidden.has(l)} onChange={() => toggleLayer(l)} />
                 <i style={{ background: COLOR.get(l) }} />
                 {l}

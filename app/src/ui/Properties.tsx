@@ -1,6 +1,6 @@
 // Floating panel: properties of the selection, edited with typed fields and the PDK's limits.
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { dbmToPeakVoltage } from "../../../core/rf.ts";
 import { parseTouchstone, portsFromFileName } from "../../../core/touchstone.ts";
 import { sparamModel, sparamSubckt } from "../../../core/model/sparam.ts";
@@ -12,6 +12,12 @@ import { isControlled, isElectrical, type Part, type Volt, type Wave } from "../
 import { actions, derived, useApp } from "../store.ts";
 import { panelActions, usePanels } from "./panels.ts";
 import { NumberField, SelectField, TextField } from "./Fields.tsx";
+import { Icon } from "./Icon.tsx";
+import { Switch } from "./Switch.tsx";
+
+function Note(props: { tone: "warn" | "bad"; children: ReactNode }) {
+  return <div className={`note ${props.tone}`}><Icon name="help" size={14} /><span className="note-text">{props.children}</span></div>;
+}
 import { eng, parseEng } from "../../../core/format.ts";
 import { OpSection } from "./OperatingPoint.tsx";
 import { formatParasitic, netParasitics } from "../../../core/pex.ts";
@@ -42,7 +48,7 @@ function SparamProps({ part, patch }: { part: Part; patch: (p: Partial<Part>, me
   const d = model.data;
   return (
     <>
-      <h3>S-parameter block (Touchstone)</h3>
+      <h3 title="Ports p1…pN are referenced to ground.">S-parameter block (Touchstone)</h3>
       <TextField label="Name" value={part.name} onChange={(name) => patch({ name: name.trim() || part.name })} />
       <label className="field">
         <span className="field-label">Touchstone file</span>
@@ -62,10 +68,7 @@ function SparamProps({ part, patch }: { part: Part; patch: (p: Partial<Part>, me
       </label>
       <NumberField label="Ports (p1 … pN)" integer min={1} max={32} value={model.ports} onChange={(ports) => patch({ ports }, false)} />
       <NumberField label="Fit poles per decade" integer min={1} max={12} value={part.sparamFitOrder ?? 3} onChange={(sparamFitOrder) => patch({ sparamFitOrder }, false)} />
-      <label className="check">
-        <input type="checkbox" checked={part.enforcePassivity ?? true} onChange={(e) => patch({ enforcePassivity: e.target.checked }, false)} />
-        Enforce passivity of the fitted model
-      </label>
+      <Switch label="Enforce passivity" title="Make the fitted model passive" checked={part.enforcePassivity ?? true} onChange={(on) => patch({ enforcePassivity: on }, false)} />
       {model.error && part.touchstone ? <p className="form-error">{model.error}</p> : null}
       {d && !model.error && (
         <table className="trace-table" data-prop="touchstone-summary">
@@ -78,8 +81,7 @@ function SparamProps({ part, patch }: { part: Part; patch: (p: Partial<Part>, me
           </tbody>
         </table>
       )}
-      {fit && "warnings" in fit && fit.warnings.length > 0 && <p className="muted small">{fit.warnings.join(" ")}</p>}
-      <p className="muted small">Ports p1…pN are referenced to ground.</p>
+      {fit && "warnings" in fit && fit.warnings.length > 0 && <Note tone="warn">{fit.warnings.join(" ")}</Note>}
     </>
   );
 }
@@ -90,10 +92,7 @@ function VoltField(props: { label: string; value: Volt; pdk: Pdk; onChange: (v: 
   return (
     <div className="volt">
       <NumberField label={props.label} value={linked ? nominal : (props.value as number)} unit="V" disabled={linked} step={0.1} onChange={props.onChange} />
-      <label className="check">
-        <input type="checkbox" checked={linked} onChange={(e) => props.onChange(e.target.checked ? { supply: "default" } : nominal)} />
-        Follow the supply ({fmtVolt({ supply: "default" }, props.pdk)})
-      </label>
+      <Switch label={`Follow the supply (${fmtVolt({ supply: "default" }, props.pdk)})`} checked={linked} onChange={(on) => props.onChange(on ? { supply: "default" } : nominal)} />
     </div>
   );
 }
@@ -125,12 +124,12 @@ function PointsField(props: { points: [number, number][]; unit: string; onChange
     else setText(showPoints(points));
   };
   return (
-    <label className={`field${bad ? " bad" : ""}`}>
+    <label className={`field${bad ? " bad" : ""}`} title="One point per line, like 5n 1.8. The value changes in straight lines between points.">
       <span className="field-label">Points (time, value in {props.unit})</span>
       <span className="field-input">
         <textarea className="points" rows={Math.min(8, Math.max(3, props.points.length + 1))} value={text} spellCheck={false} onChange={(e) => setText(e.target.value)} onBlur={commit} />
       </span>
-      <span className={`field-note${bad ? " bad" : ""}`}>{bad ?? "One point per line, like 5n 1.8. The value changes in straight lines between points."}</span>
+      {bad && <span className="field-note bad">{bad}</span>}
     </label>
   );
 }
@@ -149,8 +148,7 @@ function PartProps({ part, pdk }: { part: Part; pdk: Pdk }) {
     const orientation = deviceOrientationNote(pdk, dev.id);
     return (
       <>
-        <h3>{dev.label}</h3>
-        <p className="muted small">{dev.description}</p>
+        <h3 title={dev.description}>{dev.label}</h3>
         {signoff.note && (
           <p className={`small signoff-note ${signoff.ready ? "ready" : "not-ready"}`} data-signoff={signoff.ready ? "ready" : "not-ready"}>
             {signoff.ready ? "" : <strong>Not sign-off ready. </strong>}
@@ -176,10 +174,9 @@ function PartProps({ part, pdk }: { part: Part; pdk: Pdk }) {
           return choices ? (
             <div key={key} data-param={key}>
               {choices.length === 1 && !problem ? (
-                <label className="field">
+                <label className="field" title="The foundry's cell has this size only; use the multiplier for more.">
                   <span className="field-label">{def.label}</span>
                   <span className="field-input"><input value={`${choices[0]}${unit}`} readOnly aria-readonly="true" data-fixed-param={key} /></span>
-                  <span className="field-note">The foundry's cell has this size only; use the multiplier for more.</span>
                 </label>
               ) : (
                 <SelectField
@@ -227,7 +224,7 @@ function PartProps({ part, pdk }: { part: Part; pdk: Pdk }) {
             </div>
           );
         })}
-        {rated > 0 && <p className="muted small">{isMos(dev) ? `Rated for ${rated} V.` : `Rated for ${rated} V between any two pins.`}</p>}
+        {rated > 0 && <div className="kv" title={isMos(dev) ? undefined : "Between any two pins"}><span>Rated voltage</span><b>{rated} V</b></div>}
       </>
     );
   }
@@ -280,7 +277,7 @@ function PartProps({ part, pdk }: { part: Part; pdk: Pdk }) {
             {time("Rise time", "rise", 1e-13)}
             {time("Fall time", "fall", 1e-13)}
             {time("Start delay", "delay", 0)}
-            <p className="muted small">Type times like <b>5n</b> or <b>100p</b>. Frequency: {eng(1 / w.period, "Hz")}.</p>
+            <div className="kv"><span>Frequency</span><b>{eng(1 / w.period, "Hz")}</b></div>
           </>
         )}
         {w.type === "sine" && (
@@ -291,14 +288,14 @@ function PartProps({ part, pdk }: { part: Part; pdk: Pdk }) {
             <NumberField label="Start delay" mode="eng" unit="s" value={w.delay} min={0} onChange={(v) => setWave({ ...w, delay: v })} />
             <NumberField label="Phase" unit="deg" value={w.phase} step={15} onChange={(v) => setWave({ ...w, phase: v })} />
             <NumberField label="Damping" mode="eng" unit="1/s" value={w.damping} min={0} onChange={(v) => setWave({ ...w, damping: v })} />
-            <p className="muted small">Swings between {eng(num(w.offset) - Math.abs(w.amplitude), unit)} and {eng(num(w.offset) + Math.abs(w.amplitude), unit)}. Period: {eng(1 / w.freq, "s")}.</p>
+            <div className="kv"><span>Swings between</span><b>{eng(num(w.offset) - Math.abs(w.amplitude), unit)} and {eng(num(w.offset) + Math.abs(w.amplitude), unit)}</b></div>
+            <div className="kv"><span>Period</span><b>{eng(1 / w.freq, "s")}</b></div>
           </>
         )}
         {w.type === "pwl" && <PointsField points={w.points} unit={unit} onChange={(points) => setWave({ ...w, points })} />}
-        <h4>AC analysis</h4>
+        <h4 title={`Small-signal AC stimulus.${current ? " Current flows plus to minus." : ""}`}>AC analysis</h4>
         <NumberField label="AC magnitude" mode="eng" unit={unit} value={ac.mag} min={0} onChange={(mag) => patch({ ac: mag === 0 && ac.phase === 0 ? undefined : { ...ac, mag } })} />
         <NumberField label="AC phase" unit="deg" value={ac.phase} step={15} onChange={(phase) => patch({ ac: { ...ac, phase } })} />
-        <p className="muted small">Small-signal AC stimulus.{current ? " Current flows plus to minus." : ""}</p>
       </>
     );
   }
@@ -334,10 +331,9 @@ function PartProps({ part, pdk }: { part: Part; pdk: Pdk }) {
     }[part.kind as "vcvs" | "vccs" | "ccvs" | "cccs"];
     return (
       <>
-        <h3>{info.title}</h3>
+        <h3 title={info.note}>{info.title}</h3>
         <TextField label="Name" value={part.name} onChange={(name) => patch({ name: name.trim() || part.name })} />
         <NumberField label={info.label} mode={info.unit ? "eng" : "plain"} unit={info.unit} value={part.gain ?? 1} onChange={(gain) => patch({ gain })} />
-        <p className="muted small">{info.note}</p>
       </>
     );
   }
@@ -348,12 +344,11 @@ function PartProps({ part, pdk }: { part: Part; pdk: Pdk }) {
         <h3>Behavioral source (B)</h3>
         <TextField label="Name" value={part.name} onChange={(name) => patch({ name: name.trim() || part.name })} />
         <SelectField label="Output" value={part.behavKind ?? "voltage"} options={[{ value: "voltage", label: "Voltage (V = ...)" }, { value: "current", label: "Current (I = ...)" }]} onChange={(behavKind) => patch({ behavKind }, false)} />
-        <label className="field">
+        <label className="field" title="Any ngspice behavioral expression: v(net), i(vv1), tanh(...), ternary (v(a) > 0.9 ? 1.8 : 0).">
           <span className="field-label">Expression</span>
           <span className="field-input">
             <textarea className="points" rows={3} value={part.expr ?? ""} spellCheck={false} placeholder="v(in) * 2" onChange={(e) => patch({ expr: e.target.value })} />
           </span>
-          <span className="field-note">Any ngspice behavioral expression: v(net), i(vv1), tanh(...), ternary (v(a) &gt; 0.9 ? 1.8 : 0).</span>
         </label>
       </>
     );
@@ -362,13 +357,12 @@ function PartProps({ part, pdk }: { part: Part; pdk: Pdk }) {
   if (part.kind === "vswitch") {
     return (
       <>
-        <h3>Voltage-controlled switch (S)</h3>
+        <h3 title="Closes when V(cp) − V(cn) exceeds Vt + Vh, and opens below Vt − Vh.">Voltage-controlled switch (S)</h3>
         <TextField label="Name" value={part.name} onChange={(name) => patch({ name: name.trim() || part.name })} />
         <NumberField label="Threshold (Vt)" mode="eng" unit="V" value={part.vt ?? 0.9} onChange={(vt) => patch({ vt })} />
         <NumberField label="Hysteresis (Vh)" mode="eng" unit="V" value={part.vh ?? 0.05} min={0} onChange={(vh) => patch({ vh })} />
         <NumberField label="On resistance (Ron)" mode="eng" unit="Ω" value={part.ron ?? 10} min={1e-6} onChange={(ron) => patch({ ron })} />
         <NumberField label="Off resistance (Roff)" mode="eng" unit="Ω" value={part.roff ?? 1e9} min={1} onChange={(roff) => patch({ roff })} />
-        <p className="muted small">Switch closes when V(cp) − V(cn) exceeds Vt + Vh, and opens below Vt − Vh.</p>
       </>
     );
   }
@@ -376,9 +370,8 @@ function PartProps({ part, pdk }: { part: Part; pdk: Pdk }) {
   if (part.kind === "iprobe") {
     return (
       <>
-        <h3>Loop stability probe</h3>
+        <h3 title="A 0 V short in normal analyses. Select it in Simulate → Stability for the Tian-Middlebrook loop gain and phase margin without breaking the DC bias.">Loop stability probe</h3>
         <TextField label="Name" value={part.name} onChange={(name) => patch({ name: name.trim() || part.name })} />
-        <p className="muted small">Acts as a 0 V short in normal analyses. Select it in <b>Simulate → Stability</b> to compute exact Tian-Middlebrook loop gain and phase margin without breaking the DC bias.</p>
       </>
     );
   }
@@ -393,7 +386,7 @@ function PartProps({ part, pdk }: { part: Part; pdk: Pdk }) {
     const hbF1 = derived()?.cell.sim.hb?.f1;
     return (
       <>
-        <h3>RF port</h3>
+        <h3 title="Used by Simulate → S-Params for S-parameters, the Smith chart, Rollett K and noise figure.">RF port</h3>
         <TextField label="Name" value={part.name} onChange={(name) => patch({ name: name.trim() || part.name })} />
         <NumberField label="Port number" integer min={1} max={16} value={part.portNum ?? 1} onChange={(portNum) => patch({ portNum })} />
         <NumberField label="Impedance (Z0)" mode="eng" unit="Ω" value={z0} min={1e-3} onChange={(z0) => patch({ z0 })} />
@@ -401,34 +394,24 @@ function PartProps({ part, pdk }: { part: Part; pdk: Pdk }) {
         <h4>AC stimulus (optional)</h4>
         <NumberField label="AC magnitude" mode="eng" unit="V" value={ac.mag} min={0} onChange={(mag) => patch({ ac: mag === 0 && ac.phase === 0 ? undefined : { ...ac, mag } })} />
         <h4>RF power (transient and harmonic balance)</h4>
-        <label className="check" data-prop="rf-power">
-          <input type="checkbox" checked={rf} onChange={(e) => patch(e.target.checked ? { powerDbm: -20, freq: part.freq ?? hbF1 ?? 1e9, phase: part.phase ?? 0 } : { powerDbm: undefined, power2Dbm: undefined, freq2: undefined }, false)} />
-          Drive with available power (dBm)
-        </label>
+        <Switch label="Drive with available power" data-prop="rf-power" checked={rf} onChange={(on) => patch(on ? { powerDbm: -20, freq: part.freq ?? hbF1 ?? 1e9, phase: part.phase ?? 0 } : { powerDbm: undefined, power2Dbm: undefined, freq2: undefined }, false)} />
         {rf && (
           <>
             <NumberField label="Power (tone 1)" unit="dBm" step={1} value={part.powerDbm!} onChange={(powerDbm) => patch({ powerDbm })} />
             <NumberField label="Frequency (tone 1)" mode="eng" unit="Hz" min={1e-3} value={part.freq ?? 1e9} onChange={(freq) => patch({ freq })} />
             <NumberField label="Phase" unit="°" step={5} value={part.phase ?? 0} onChange={(phase) => patch({ phase })} />
-            <p className="muted small">Open-circuit peak {eng(dbmToPeakVoltage(part.powerDbm!, z0), "V")} behind {z0} Ω (V<sub>pk</sub> = √(8·Z0·P)): {part.powerDbm} dBm into a matched load.</p>
-            <label className="check" data-prop="rf-tone2">
-              <input type="checkbox" checked={two} onChange={(e) => patch(e.target.checked ? { power2Dbm: part.powerDbm, freq2: (part.freq ?? 1e9) + 1e6 } : { power2Dbm: undefined, freq2: undefined }, false)} />
-              Second tone (two-tone IMD3 / IP3 test)
-            </label>
+            <div className="kv" title={`Vpk = √(8·Z0·P): ${part.powerDbm} dBm into a matched load`}><span>Open-circuit peak</span><b>{eng(dbmToPeakVoltage(part.powerDbm!, z0), "V")} behind {z0} Ω</b></div>
+            <Switch label="Second tone" title="Two-tone IMD3 / IP3 test" data-prop="rf-tone2" checked={two} onChange={(on) => patch(on ? { power2Dbm: part.powerDbm, freq2: (part.freq ?? 1e9) + 1e6 } : { power2Dbm: undefined, freq2: undefined }, false)} />
             {two && (
               <>
                 <NumberField label="Power (tone 2)" unit="dBm" step={1} value={part.power2Dbm!} onChange={(power2Dbm) => patch({ power2Dbm })} />
                 <NumberField label="Frequency (tone 2)" mode="eng" unit="Hz" min={1e-3} value={part.freq2 ?? (part.freq ?? 1e9) + 1e6} onChange={(freq2) => patch({ freq2 })} />
-                <p className="muted small">For harmonic balance set the tones f1 = {eng(part.freq ?? 1e9, "Hz")} and f2 = {eng(part.freq2 ?? 0, "Hz")} in <b>Simulate → Harmonic balance</b>; IMD3 and IP3 then appear in the results.</p>
               </>
             )}
           </>
         )}
-        <h4>Complex impedance (load-pull, matching)</h4>
-        <label className="check" data-prop="port-gamma">
-          <input type="checkbox" checked={part.gamma !== undefined} onChange={(e) => patch(e.target.checked ? { gamma: { mag: 0.3, angleDeg: 0 }, x0: undefined, freq: part.freq ?? hbF1 ?? 1e9 } : { gamma: undefined }, false)} />
-          Set by reflection coefficient Γ (relative to 50 Ω)
-        </label>
+        <h4 title={`A reactance is drawn as a series inductor or capacitor sized at the port's frequency (${eng(part.freq ?? hbF1 ?? 1e9, "Hz")}).`}>Complex impedance (load-pull, matching)</h4>
+        <Switch label="Set by Γ (to 50 Ω)" title="Set the port impedance by its reflection coefficient, relative to 50 Ω" data-prop="port-gamma" checked={part.gamma !== undefined} onChange={(on) => patch(on ? { gamma: { mag: 0.3, angleDeg: 0 }, x0: undefined, freq: part.freq ?? hbF1 ?? 1e9 } : { gamma: undefined }, false)} />
         {part.gamma ? (
           <>
             <NumberField label="|Γ|" step={0.05} min={0} max={0.99} value={part.gamma.mag} onChange={(mag) => patch({ gamma: { ...part.gamma!, mag } })} />
@@ -437,8 +420,6 @@ function PartProps({ part, pdk }: { part: Part; pdk: Pdk }) {
         ) : (
           <NumberField label="Reactance X0" mode="eng" unit="Ω" value={part.x0 ?? 0} onChange={(x0) => patch(x0 === 0 ? { x0: undefined } : { x0, freq: part.freq ?? hbF1 ?? 1e9 })} />
         )}
-        {(part.gamma || part.x0) && <p className="muted small">The reactance is drawn as a series inductor or capacitor sized at {eng(part.freq ?? hbF1 ?? 1e9, "Hz")} (the port's frequency); change the frequency above to move it.</p>}
-        <p className="muted small">Used by <b>Simulate → S-Params</b> to compute S-parameters, Smith chart impedance, Rollett K and noise figure.</p>
       </>
     );
   }
@@ -450,12 +431,11 @@ function PartProps({ part, pdk }: { part: Part; pdk: Pdk }) {
     const opts = (cur: string | undefined) => [...(cur && !inds.includes(cur) ? [{ value: cur, label: `${cur} (missing)`, missing: true }] : []), ...(cur ? [] : [{ value: "", label: "Choose an inductor" }]), ...inds.map((n) => ({ value: n, label: n }))];
     return (
       <>
-        <h3>Inductor coupling (K)</h3>
+        <h3 title="M = k·√(L1·L2). The dotted ends are each inductor's plus pin; a negative k reverses the dot. On-chip transformers reach k ≈ 0.6–0.9.">Inductor coupling (K)</h3>
         <TextField label="Name" value={part.name} onChange={(name) => patch({ name: name.trim() || part.name })} />
         <SelectField label="First inductor (L1)" value={part.l1 ?? ""} options={opts(part.l1)} onChange={(l1) => patch({ l1 }, false)} />
         <SelectField label="Second inductor (L2)" value={part.l2 ?? ""} options={opts(part.l2)} onChange={(l2) => patch({ l2 }, false)} />
         <NumberField label="Coupling coefficient k" min={-1} max={1} step={0.05} value={part.k ?? 0.7} onChange={(k) => patch({ k })} />
-        <p className="muted small">Mutual inductance M = k·√(L1·L2). The dotted ends are each inductor's plus pin; a negative k reverses the dot. Typical on-chip transformers reach k ≈ 0.6–0.9.</p>
       </>
     );
   }
@@ -463,11 +443,10 @@ function PartProps({ part, pdk }: { part: Part; pdk: Pdk }) {
   if (part.kind === "opamp") {
     return (
       <>
-        <h3>Ideal op-amp</h3>
+        <h3 title="Single pole at GBW / gain: for macromodels, filters and loop-stability testbenches.">Ideal op-amp</h3>
         <TextField label="Name" value={part.name} onChange={(name) => patch({ name: name.trim() || part.name })} />
         <NumberField label="Open-loop DC gain" mode="eng" unit="" value={part.gain ?? 1e5} min={1} onChange={(gain) => patch({ gain })} />
         <NumberField label="Gain-bandwidth (GBW)" mode="eng" unit="Hz" value={part.gbw ?? 100e6} min={1} onChange={(gbw) => patch({ gbw })} />
-        <p className="muted small">Single-pole ideal op-amp (pole at GBW / gain). Great for macromodels, filters and loop stability test benches.</p>
       </>
     );
   }
@@ -475,11 +454,10 @@ function PartProps({ part, pdk }: { part: Part; pdk: Pdk }) {
   if (part.kind === "tline") {
     return (
       <>
-        <h3>Transmission line (T)</h3>
+        <h3 title="Ideal lossless line between port 1 (left) and port 2 (right).">Transmission line (T)</h3>
         <TextField label="Name" value={part.name} onChange={(name) => patch({ name: name.trim() || part.name })} />
         <NumberField label="Characteristic impedance (Z0)" mode="eng" unit="Ω" value={part.z0 ?? 50} min={1e-3} onChange={(z0) => patch({ z0 })} />
         <NumberField label="Propagation delay (TD)" mode="eng" unit="s" value={part.td ?? 1e-9} min={1e-15} onChange={(td) => patch({ td })} />
-        <p className="muted small">Ideal lossless transmission line between port 1 (left) and port 2 (right).</p>
       </>
     );
   }
@@ -487,10 +465,9 @@ function PartProps({ part, pdk }: { part: Part; pdk: Pdk }) {
   if (part.kind === "balun") {
     return (
       <>
-        <h3>Ideal balun / transformer</h3>
+        <h3 title="Broadband single-ended (left) to balanced differential (right) transformer.">Ideal balun / transformer</h3>
         <TextField label="Name" value={part.name} onChange={(name) => patch({ name: name.trim() || part.name })} />
         <NumberField label="Turns ratio (1 : N)" value={part.ratio ?? 1} min={0.01} step={0.1} onChange={(ratio) => patch({ ratio })} />
-        <p className="muted small">Broadband single-ended (left) to balanced differential (right) transformer.</p>
       </>
     );
   }
@@ -501,12 +478,11 @@ function PartProps({ part, pdk }: { part: Part; pdk: Pdk }) {
         <h3>Verilog digital block (RTL)</h3>
         <TextField label="Name" value={part.name} onChange={(name) => patch({ name: name.trim() || part.name })} />
         <VoltField label="Logic high (VDD)" value={part.vdd ?? { supply: pdk.defaultSupply }} pdk={pdk} onChange={(vdd) => patch({ vdd })} />
-        <label className="field">
+        <label className="field" title="Supports assign logic and always @(posedge/negedge clk) flip-flops. The pins follow the module's ports.">
           <span className="field-label">Verilog module</span>
           <span className="field-input">
             <textarea className="points" rows={10} value={part.verilog ?? DEFAULT_VERILOG} spellCheck={false} onChange={(e) => patch({ verilog: e.target.value })} />
           </span>
-          <span className="field-note">Supports <b>assign</b> logic and <b>always @(posedge/negedge clk)</b> flip-flops. Pins update automatically from the module ports.</span>
         </label>
       </>
     );
@@ -515,23 +491,19 @@ function PartProps({ part, pdk }: { part: Part; pdk: Pdk }) {
   if (part.kind === "vdd") {
     return (
       <>
-        <h3>Supply</h3>
+        <h3 title="Global supplies get a source of their own. Use a power pin or a local supply for separate AVDD/DVDD domains.">Supply</h3>
         <SelectField label="Supply" value={part.supply ?? pdk.defaultSupply} options={Object.entries(pdk.supplies).map(([k, s]) => ({ value: k, label: s.label }))} onChange={(supply) => patch({ supply }, false)} />
-        <label className="check">
-          <input type="checkbox" checked={!!part.localSupply} onChange={(e) => patch({ localSupply: e.target.checked || undefined }, false)} />
-          Local supply (do not share globally across blocks)
-        </label>
-        <p className="muted small">Global supplies get an automatic source. Use an explicit <b>Power pin</b> or local supply for isolated AVDD/DVDD domains.</p>
+        <Switch label="Local supply" title="Not shared with the blocks above and below" checked={!!part.localSupply} onChange={(on) => patch({ localSupply: on || undefined }, false)} />
       </>
     );
   }
-  if (part.kind === "gnd") return (<><h3>Ground</h3><p className="muted small">The 0 V reference. Every circuit needs one.</p></>);
-  if (part.kind === "noconn") return (<><h3>No-connect marker</h3><p className="muted small">Marks a pin as intentionally left open, silencing unconnected-pin checks.</p></>);
+  if (part.kind === "gnd") return <h3 title="The 0 V reference. Every circuit needs one.">Ground</h3>;
+  if (part.kind === "noconn") return <h3 title="Marks a pin as left open on purpose, so the unconnected-pin check passes.">No-connect marker</h3>;
   if (part.kind === "pin") {
     const title = { in: "Input pin", out: "Output pin", inout: "Bidirectional pin", power: "Power pin", ground: "Ground pin" }[part.dir ?? "in"];
     return (
       <>
-        <h3>{title}</h3>
+        <h3 title="Pins are the connections of this schematic when it is used as a block. Power and ground pins give a block its own supply rails.">{title}</h3>
         <TextField key={part.id} label="Name" value={part.name} autoFocus={fresh} onChange={(name) => patch({ name })} note="Also the net or bus name (e.g. data[7:0], avdd)." />
         <SelectField
           label="Direction"
@@ -545,7 +517,6 @@ function PartProps({ part, pdk }: { part: Part; pdk: Pdk }) {
           ]}
           onChange={(dir) => patch({ dir }, false)}
         />
-        <p className="muted small">Pins become the connections of this schematic when you use it as a block. Power/ground pins allow isolated per-block supply rails.</p>
       </>
     );
   }
@@ -564,7 +535,7 @@ function PartProps({ part, pdk }: { part: Part; pdk: Pdk }) {
       <>
         <h3>External .subckt: {lib?.name ?? "missing"}</h3>
         <TextField label="Name" value={part.name} onChange={(name) => patch({ name: name.trim() || part.name })} note="Use X1<3:0> for an iterated array." />
-        {lib && <p className="muted small">Ports: {lib.ports.join(", ")}{lib.source ? ` · from ${lib.source}` : ""}</p>}
+        {lib && <div className="kv" title={lib.source ? `From ${lib.source}` : undefined}><span>Ports</span><b>{lib.ports.join(", ")}</b></div>}
         {paramKeys.length > 0 && (
           <>
             <h4>Instance parameters</h4>
@@ -587,7 +558,7 @@ function PartProps({ part, pdk }: { part: Part; pdk: Pdk }) {
   const views = child?.views ?? [];
   return (
     <>
-      <h3>Block: {child?.name ?? "missing"}</h3>
+      <h3 title="Double-click a block to descend.">Block: {child?.name ?? "missing"}</h3>
       <TextField label="Name" value={part.name} onChange={(name) => patch({ name: name.trim() || part.name })} note="Supports iterated instances like Xbuf<3:0>." />
       {child && (
         <SelectField
@@ -633,7 +604,6 @@ function PartProps({ part, pdk }: { part: Part; pdk: Pdk }) {
           </button>
         </div>
       )}
-      <p className="muted small">Double-click a block to descend.</p>
     </>
   );
 }
@@ -645,10 +615,7 @@ function OffChipField({ part }: { part: Part }) {
     ? "Layout, LVS and tapeout do not ask for this part."
     : "Ideal parts inside the cell have no layout: LVS reports them until they are PDK devices or marked off chip.";
   return (
-    <label className="check" data-prop="off-chip" title={tip}>
-      <input type="checkbox" checked={!!part.offChip} onChange={(e) => actions.edit((c) => updatePart(c, part.id, { offChip: e.target.checked || undefined }))} />
-      Off chip (testbench only)
-    </label>
+    <Switch label="Off chip (testbench only)" title={tip} data-prop="off-chip" checked={!!part.offChip} onChange={(on) => actions.edit((c) => updatePart(c, part.id, { offChip: on || undefined }))} />
   );
 }
 
@@ -667,13 +634,12 @@ export function Properties() {
   if (count > 1) {
     body = (
       <>
-        <h3>{count} items selected</h3>
+        <h3 title="Drag to move them together. Wires stay attached.">{count} items selected</h3>
         <div className="row">
           <button className="ghost" onClick={() => actions.transform("rotate")}>Rotate</button>
           <button className="ghost" onClick={() => actions.transform("flip")}>Mirror</button>
           <button className="ghost danger" onClick={actions.deleteSelection}>Delete</button>
         </div>
-        <p className="muted small">Drag to move them together. Wires stay attached.</p>
       </>
     );
   } else if (selection.parts.length === 1) {
@@ -703,7 +669,7 @@ export function Properties() {
           </button>
         )}
         <NetParasitics net={net.isGround ? "0" : net.name} cellName={d.cell.name} />
-        {!net.named && <p className="muted small">Auto-named. Add a label (L) or pin to name it.</p>}
+        {!net.named && <div className="kv" title="Add a label (L) or a pin to name it."><span>Name</span><b>Automatic</b></div>}
       </>
     ) : null;
   }

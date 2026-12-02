@@ -486,13 +486,13 @@ function OptNumber(props: { label: string; value: number | undefined; unit: stri
     setText(show(v));
   };
   return (
-    <label className={`field${bad ? " bad" : ""}`}>
+    <label className={`field${bad ? " bad" : ""}`} title={props.note}>
       <span className="field-label">{props.label}</span>
       <span className="field-input">
         <input value={text} data-specs={props.name} placeholder="none" inputMode="decimal" onChange={(e) => setText(e.target.value)} onBlur={commit} onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()} />
         {plain && props.unit && <span className="unit">{props.unit}</span>}
       </span>
-      {bad ? <span className="field-note bad">Not a number</span> : props.note ? <span className="field-note">{props.note}</span> : null}
+      {bad && <span className="field-note bad">Not a number</span>}
     </label>
   );
 }
@@ -615,12 +615,10 @@ function MeasurementForm({ cell, id }: { cell: Cell; id: string }) {
         </div>
         {m.kind === "expr" && (
           <>
-            <label className="field">
+            <label className="field" title={`${EXPRESSION_HELP}${others.length ? ` Measurements: ${others.map((o) => exprName(o.name)).join(", ")}.` : ""}`}>
               <span className="field-label">Expression</span>
               <span className="field-input"><input value={m.expr ?? ""} data-specs="expr" spellCheck={false} placeholder="(t_phl + t_plh) / 2" onChange={(e) => patch({ expr: e.target.value })} /></span>
-              <span className="field-note">{EXPRESSION_HELP}</span>
             </label>
-            {others.length > 0 && <p className="field-note">Measurements: {others.map((o) => exprName(o.name)).join(", ")}</p>}
             <label className="field specs-unit">
               <span className="field-label">Unit of the result</span>
               <span className="field-input"><input value={m.unit ?? ""} placeholder="s, V, A, Hz, …" onChange={(e) => patch({ unit: e.target.value.trim() })} /></span>
@@ -691,10 +689,9 @@ function Conditions({ cell, onClose }: { cell: Cell; onClose: () => void }) {
   return (
     <Dialog ariaLabel="Conditions" className="specs-form" onClose={onClose}>
       <div className="dialog-head">
-        <h3>Conditions to run at</h3>
+        <h3 title="Every measurement is run at every combination of what is chosen here.">Conditions to run at</h3>
         <button className="icon" title="Close" aria-label="Close" onClick={onClose}><Icon name="close" /></button>
       </div>
-        <p className="muted">Every measurement is run at every combination of what is chosen here.</p>
         <h4>Process corners</h4>
         <div className="specs-chips">
           {all.map((c) => chip(r.corners.includes(c), ng.corners[c].label, () => toggleCorner(c), `corner-${c}`))}
@@ -707,15 +704,15 @@ function Conditions({ cell, onClose }: { cell: Cell; onClose: () => void }) {
           <input className="specs-filter narrow" placeholder="Add °C" value={custom} inputMode="decimal" onChange={(e) => setCustom(e.target.value)} onKeyDown={(e) => e.key === "Enter" && addTemp()} onBlur={addTemp} />
           <button className="link" data-specs="cond-temp-all" onClick={() => setMatrix({ temperatures: standard })}>Coldest, typical, hottest</button>
         </div>
-        <h4>Supply voltage</h4>
+        <h4 title={`Voltages are those the PDK states for its ${pdk.supplies[pdk.defaultSupply].label} supply; other supplies move the same way.${(pdk.supplies[pdk.defaultSupply] as { min?: number }).min === undefined ? " The PDK states no minimum, so low is 10 % under nominal." : ""}`}>Supply voltage</h4>
         <div className="specs-chips">
           {(["min", "nom", "max"] as SupplyLevel[]).map((l) => chip(r.supplies.includes(l), SUPPLY_LABEL[l], () => toggleSupply(l), `supply-${l}`, `${Number(supplyVolts(pdk, pdk.defaultSupply, l).toPrecision(4))} V`))}
         </div>
-        <p className="field-note">Voltages are those the PDK states for its {pdk.supplies[pdk.defaultSupply].label} supply; other supplies move the same way.{(pdk.supplies[pdk.defaultSupply] as { min?: number }).min === undefined ? " The PDK states no minimum, so low is 10 % under nominal." : ""}</p>
         <h4>Within each condition</h4>
         <div className="specs-chips">
           {chip(!r.sweep && !r.mc, "One run", () => setMatrix({ sweep: undefined, mc: undefined }), "one")}
           {chip(r.sweep && !r.mc, sweep ? `Parameter sweep, ${Math.round(sweep.count)} points` : "Parameter sweep", () => (sweep ? setMatrix({ sweep: true, mc: undefined }) : actions.toast("Set up a parameter sweep in the simulation settings first.")), "sweep")}
+          {!ng.monteCarlo && <span className="muted small" title="This PDK has no statistical models.">No Monte Carlo</span>}
           {ng.monteCarlo && chip(r.mc > 0, "Monte Carlo", () => setMatrix({ mc: r.mc > 0 ? undefined : 50, sweep: undefined }), "mc")}
           {r.mc > 0 && (
             <label className="specs-inline">
@@ -724,7 +721,6 @@ function Conditions({ cell, onClose }: { cell: Cell; onClose: () => void }) {
             </label>
           )}
         </div>
-        {!ng.monteCarlo && <p className="field-note">This PDK has no statistical models, so Monte Carlo is not available.</p>}
         <div className="dialog-foot">
           <span className="sim-summary">
             <span className={size > MAX_SPEC_RUNS ? "form-error" : "muted"} data-specs="cond-size">

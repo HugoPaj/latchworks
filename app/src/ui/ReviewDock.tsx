@@ -12,6 +12,7 @@ import { actions, derived, pdkOf, useApp } from "../store.ts";
 import { proposalLayoutDiffs } from "../model/layout-review.ts";
 import { useCompareKind } from "./LayoutCompare.tsx";
 import { Icon } from "./Icon.tsx";
+import { Switch } from "./Switch.tsx";
 import { closePopoutWindow, openPopoutWindow, PopoutPortal } from "./PopoutWindow.tsx";
 import { useProposalView } from "./proposal-view.ts";
 import { jobSeconds, ordered, queueSummary, type Job } from "../model/jobs.ts";
@@ -172,9 +173,9 @@ function CommentsPane() {
             else if (e.key === "Escape") draft.setState({ anchor: null });
           }} />
           <div className="rv-row">
-            <span className="muted small">Ctrl+Enter posts it. Everyone in the project sees it.</span>
+            <span className="spacer" />
             <button className="ghost small" onClick={() => draft.setState({ anchor: null })}>Cancel</button>
-            <button className="primary small" data-comment="post" disabled={!text.trim()} onClick={post}>Comment</button>
+            <button className="primary small" data-comment="post" title="Ctrl+Enter. Everyone in the project sees it." disabled={!text.trim()} onClick={post}>Comment</button>
           </div>
         </div>
       ) : (
@@ -185,7 +186,8 @@ function CommentsPane() {
           <button className={scope === "cell" ? "on" : ""} onClick={() => useDock.setState({ scope: "cell" })}>This schematic</button>
           <button className={scope === "all" ? "on" : ""} onClick={() => useDock.setState({ scope: "all" })}>All</button>
         </div>
-        <label className="small"><input type="checkbox" checked={showResolved} onChange={(e) => useDock.setState({ showResolved: e.target.checked })} /> Resolved</label>
+        <span className="spacer" />
+        <Switch label="Resolved" title="Show resolved comments" checked={showResolved} onChange={(on) => useDock.setState({ showResolved: on })} />
       </div>
       {shown.length ? shown.map((t) => <Thread key={t.comment.id} comment={t.comment} replies={t.replies} lost={orphanedIds.has(t.comment.id)} />) : <p className="muted small">{open ? "No open comments on this cell." : "No comments yet."}</p>}
     </div>
@@ -241,10 +243,7 @@ function ProposalsPane() {
   const changes = useCollab((s) => s.agentChanges);
   return (
     <div className="rv-pane" data-review="proposals">
-      <label className="rv-row">
-        <input type="checkbox" data-review="mode" checked={on} onChange={(e) => review.set(e.target.checked)} />
-        <span><b>Review AI edits before they apply</b><br /><span className="muted small">{on ? "Agent edits wait here for approval." : "Agent edits apply immediately (Ctrl+Z undoes)."}</span></span>
-      </label>
+      <Switch label="Review AI edits before they apply" title={on ? "Agent edits wait here for approval." : "Agent edits apply at once (Ctrl+Z undoes them)."} data-review="mode" checked={on} onChange={(v) => review.set(v)} />
       {proposal ? (
         <div className="rv-thread" data-review="proposal">
           <div className="rv-meta"><b>{proposal.agents.join(", ")}</b> <span className="muted">proposes</span></div>
@@ -260,7 +259,7 @@ function ProposalsPane() {
       ) : (
         <p className="muted small">{on ? "No pending proposals." : "Review is off."}</p>
       )}
-      <p className="muted small">{agents.length ? `Connected: ${agents.map((a) => a.name).join(", ")}.` : "No agent connected. Connect an agent via File → Connect AI Agent."}</p>
+      {agents.length ? <div className="kv"><span>Connected</span><b>{agents.map((a) => a.name).join(", ")}</b></div> : <p className="muted small">No agent connected. Connect one with File → Connect an AI agent.</p>}
       {changes.length > 0 && (
         <>
           <h4>Applied agent edits</h4>

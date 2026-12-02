@@ -13,6 +13,7 @@ import { actions, derived, useApp } from "../store.ts";
 import { eng } from "../../../core/format.ts";
 import { Select } from "./Select.tsx";
 import { MiniPlot } from "./GmidAssistant.tsx";
+import { Icon } from "./Icon.tsx";
 
 const MODES: { id: RfMode; label: string }[] = [
   { id: "peak_ft", label: "Peak fT" },
@@ -129,108 +130,102 @@ export function RfAssistantBody(props: { onClose?: () => void } = {}) {
 
   return (
     <div className="gmid-assistant rf-assistant">
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "0 12px" }}>
-        <label className="field">
-          <span className="field-label">Transistor</span>
-          <span className="field-input">
-            <Select value={dev.id} onChange={(e) => setDeviceId(e.target.value)} aria-label="RF transistor">
-              {devices.map((x) => (
-                <option key={x.id} value={x.id}>{x.label} ({x.kind.toUpperCase()})</option>
-              ))}
-            </Select>
-          </span>
-        </label>
-        <label className="field">
-          <span className="field-label">Frequency</span>
-          <span className="field-input">
-            <input type="number" min={0.001} step={0.1} value={freqGHz} onChange={(e) => setFreqGHz(Math.max(0.001, Number(e.target.value) || 2.4))} aria-label="RF frequency" />
-            <span className="unit">GHz</span>
-          </span>
-          <span className="field-note">NFmin and Zopt are taken here</span>
-        </label>
-        <label className="field">
-          <span className="field-label">Bias current</span>
-          <span className="field-input">
-            <input type="number" min={0.001} step={0.5} value={currentMa} onChange={(e) => setCurrentMa(Math.max(0.001, Number(e.target.value) || 1))} aria-label="RF bias current" />
-            <span className="unit">mA</span>
-          </span>
-        </label>
-      </div>
-
-      <div className="row-between" style={{ gap: 10, alignItems: "flex-end" }}>
-        <div className="seg" role="tablist" aria-label="RF target">
-          {MODES.map((m) => (
-            <button key={m.id} className={mode === m.id ? "on" : ""} onClick={() => setMode(m.id)}>{m.label}</button>
-          ))}
-        </div>
-        {mode === "custom" && (
-          <label className="field" style={{ margin: 0, flex: 1 }}>
-            <span className="field-input">
-              <input type="number" min={0.001} step={10} value={densityUi} onChange={(e) => setDensityUi(Math.max(0.001, Number(e.target.value) || 1))} aria-label="Current density" />
-              <span className="unit">{densityLabel}</span>
+      <div className="tool-cols">
+        <div className="set-rows">
+          <div className="set-row">
+            <span className="set-label">Transistor</span>
+            <span className="set-value">
+              <Select value={dev.id} onChange={(e) => setDeviceId(e.target.value)} aria-label="RF transistor">
+                {devices.map((x) => (
+                  <option key={x.id} value={x.id}>{x.label} ({x.kind.toUpperCase()})</option>
+                ))}
+              </Select>
+            </span>
+          </div>
+          <label className="set-row" title="NFmin and Zopt are taken at this frequency">
+            <span className="set-label">Frequency</span>
+            <span className="set-value">
+              <input type="number" min={0.001} step={0.1} value={freqGHz} onChange={(e) => setFreqGHz(Math.max(0.001, Number(e.target.value) || 2.4))} aria-label="RF frequency" />
+              <span className="unit">GHz</span>
             </span>
           </label>
-        )}
+          <label className="set-row">
+            <span className="set-label">Bias current</span>
+            <span className="set-value">
+              <input type="number" min={0.001} step={0.5} value={currentMa} onChange={(e) => setCurrentMa(Math.max(0.001, Number(e.target.value) || 1))} aria-label="RF bias current" />
+              <span className="unit">mA</span>
+            </span>
+          </label>
+          <div className="set-row">
+            <span className="set-label">Size for</span>
+            <span className="set-value">
+              <Select value={mode} aria-label="RF target" onChange={(e) => setMode(e.target.value as RfMode)}>
+                {MODES.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+              </Select>
+            </span>
+          </div>
+          {mode === "custom" && (
+            <label className="set-row">
+              <span className="set-label">Current density</span>
+              <span className="set-value">
+                <input type="number" min={0.001} step={10} value={densityUi} onChange={(e) => setDensityUi(Math.max(0.001, Number(e.target.value) || 1))} aria-label="Current density" />
+                <span className="unit">{densityLabel}</span>
+              </span>
+            </label>
+          )}
+        </div>
+        <div className="tool-plots">
+          <MiniPlot title="fT vs density" xs={densities} ys={pts.map((p) => p.ft / 1e9)} xLabel={densityLabel} yLabel="fT (GHz)" logX marker={marker(ok ? ok.ft / 1e9 : 0)} />
+          <MiniPlot title="fmax vs density" xs={densities} ys={pts.map((p) => p.fmax / 1e9)} xLabel={densityLabel} yLabel="fmax (GHz)" logX marker={marker(ok ? ok.fmax / 1e9 : 0)} />
+          <MiniPlot title={`NFmin at ${eng(freq, "Hz")}`} xs={densities} ys={pts.map((p) => p.nfMinDb)} xLabel={densityLabel} yLabel="NFmin (dB)" logX marker={marker(ok ? ok.nfMinDb : 0)} />
+        </div>
       </div>
 
-      <div className="row-between" style={{ marginTop: 10, gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-        <span style={{ display: "inline-flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-          <span
-            style={{
-              fontSize: 11,
-              fontWeight: 650,
-              padding: "2px 8px",
-              borderRadius: 999,
-              background: isLive ? "rgba(16, 185, 129, 0.16)" : "var(--warn-soft)",
-              color: isLive ? "#10b981" : "var(--warn)",
-            }}
-          >
-            {busy ? "Characterising…" : isLive ? "Live ngspice" : "Analytical estimate"}
-          </span>
-          <span className="muted small">
-            {table.kind === "mos" ? `L = ${table.l} µm, Wref = ${table.wRef} µm` : `${table.nxRef ?? 1} emitter reference`}, V<sub>{table.kind === "mos" ? "DS" : "CE"}</sub> = {table.vds} V, corner {table.corner}
-          </span>
-        </span>
-        <button className="ghost small" disabled={busy} onClick={() => void characterise()}>
-          {busy ? "Characterising…" : isLive ? "Characterise again" : "Characterise with ngspice"}
-        </button>
-      </div>
-      {note && <p className="muted small" style={{ marginTop: 4 }}>{note}</p>}
-
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 10, marginTop: 8 }}>
-        <MiniPlot title="fT vs density" xs={densities} ys={pts.map((p) => p.ft / 1e9)} xLabel={densityLabel} yLabel="fT (GHz)" logX marker={marker(ok ? ok.ft / 1e9 : 0)} />
-        <MiniPlot title="fmax vs density" xs={densities} ys={pts.map((p) => p.fmax / 1e9)} xLabel={densityLabel} yLabel="fmax (GHz)" logX marker={marker(ok ? ok.fmax / 1e9 : 0)} />
-        <MiniPlot title={`NFmin at ${eng(freq, "Hz")}`} xs={densities} ys={pts.map((p) => p.nfMinDb)} xLabel={densityLabel} yLabel="NFmin (dB)" logX marker={marker(ok ? ok.nfMinDb : 0)} />
-      </div>
-
-      {sizing && "error" in sizing && <p className="form-error">{sizing.error}</p>}
+      {note && <div className="note warn"><Icon name="help" size={14} /><span className="note-text">{note}</span></div>}
+      {sizing && "error" in sizing && <div className="note bad"><Icon name="help" size={14} /><span className="note-text">{sizing.error}</span></div>}
       {ok && (
         <>
-          <table className="trace-table meas" style={{ width: "100%", marginTop: 10 }}>
-            <tbody>
-              {ok.kind === "mos" ? (
-                <tr><td>Width W</td><td><b>{ok.w} µm{ok.m > 1 ? ` × ${ok.m}` : ""}</b>{ok.fingers && ok.fingers > 1 ? ` (${ok.fingers} fingers)` : ""}</td><td>Length L</td><td><b>{ok.l} µm</b></td></tr>
-              ) : (
-                <tr><td>Emitters</td><td><b>{ok.nx ?? 1}{ok.m > 1 ? ` × ${ok.m}` : ""}</b></td><td>Devices</td><td>{ok.m}</td></tr>
-              )}
-              <tr><td>Current</td><td>{eng(ok.current, "A")}</td><td>Density</td><td>{(ok.density * scale).toPrecision(3)} {densityLabel}</td></tr>
-              <tr><td>g<sub>m</sub></td><td>{eng(ok.gm, "S")}</td><td>{ok.kind === "mos" ? "V_GS" : "V_BE"}</td><td>{eng(ok.vbias, "V")}</td></tr>
-              <tr><td>f<sub>T</sub></td><td>{eng(ok.ft, "Hz")}</td><td>f<sub>max</sub></td><td>{eng(ok.fmax, "Hz")}</td></tr>
-              <tr><td>NF<sub>min</sub></td><td>{ok.nfMinDb.toFixed(2)} dB</td><td>Z<sub>opt</sub></td><td>{eng(ok.zOpt.re, "Ω")} {ok.zOpt.im >= 0 ? "+" : "−"} j{eng(Math.abs(ok.zOpt.im), "Ω")}</td></tr>
-            </tbody>
-          </table>
+          <div className="sec-h">
+            <span>Size</span>
+            <span className="spacer" />
+            <span className="muted small" title={`${table.kind === "mos" ? `L = ${table.l} µm, Wref = ${table.wRef} µm` : `${table.nxRef ?? 1} emitter reference`}, V${table.kind === "mos" ? "DS" : "CE"} = ${table.vds} V`}>{isLive ? `ngspice, corner ${table.corner}` : "Estimate"}</span>
+          </div>
+          <div className="figures">
+            {ok.kind === "mos" ? (
+              <>
+                <div className="figure"><span>Width W</span><b>{ok.w} µm{ok.m > 1 ? ` × ${ok.m}` : ""}{ok.fingers && ok.fingers > 1 ? `, ${ok.fingers} fingers` : ""}</b></div>
+                <div className="figure"><span>Length L</span><b>{ok.l} µm</b></div>
+              </>
+            ) : (
+              <>
+                <div className="figure"><span>Emitters</span><b>{ok.nx ?? 1}{ok.m > 1 ? ` × ${ok.m}` : ""}</b></div>
+                <div className="figure"><span>Devices</span><b>{ok.m}</b></div>
+              </>
+            )}
+            <div className="figure"><span>Current</span><b>{eng(ok.current, "A")}</b></div>
+            <div className="figure"><span>Density</span><b>{(ok.density * scale).toPrecision(3)} {densityLabel}</b></div>
+            <div className="figure"><span>g<sub>m</sub></span><b>{eng(ok.gm, "S")}</b></div>
+            <div className="figure"><span>{ok.kind === "mos" ? <>V<sub>GS</sub></> : <>V<sub>BE</sub></>}</span><b>{eng(ok.vbias, "V")}</b></div>
+            <div className="figure"><span>f<sub>T</sub></span><b>{eng(ok.ft, "Hz")}</b></div>
+            <div className="figure"><span>f<sub>max</sub></span><b>{eng(ok.fmax, "Hz")}</b></div>
+            <div className="figure"><span>NF<sub>min</sub></span><b>{ok.nfMinDb.toFixed(2)} dB</b></div>
+            <div className="figure"><span>Z<sub>opt</sub></span><b>{eng(ok.zOpt.re, "Ω")} {ok.zOpt.im >= 0 ? "+" : "−"} j{eng(Math.abs(ok.zOpt.im), "Ω")}</b></div>
+          </div>
           {ok.warnings.map((w) => (
-            <p key={w} className="field-note bad">{w}</p>
+            <div key={w} className="note warn"><Icon name="help" size={14} /><span className="note-text">{w}</span></div>
           ))}
         </>
       )}
 
       <div className="dialog-foot">
-        <button className="ghost" onClick={close}>Close</button>
-        <button className="ghost" disabled={!ok || !selected} title={selected ? `Set ${selected.name} to this size` : "Select one transistor in the drawing first"} onClick={apply}>
-          Apply to {selected ? selected.name : "selected transistor"}
+        <button className="ghost" disabled={busy} onClick={() => void characterise()}>
+          {busy ? "Characterising…" : isLive ? "Characterise again" : "Characterise with ngspice"}
         </button>
-        <button className="primary" disabled={!ok} onClick={place}>Place sized transistor</button>
+        <span className="spacer" />
+        <button className="ghost" disabled={!ok || !selected} title={selected ? `Set ${selected.name} to this size` : "Select one transistor in the drawing first"} onClick={apply}>
+          {selected ? `Apply to ${selected.name}` : "Apply to selection"}
+        </button>
+        <button className="primary" disabled={!ok} onClick={place}>Place transistor</button>
       </div>
     </div>
   );

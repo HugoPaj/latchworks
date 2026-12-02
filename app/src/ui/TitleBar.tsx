@@ -110,7 +110,7 @@ export function TitleBar() {
             <MenuItem id="export-csv" close={close} label="Export waveforms as CSV…" />
             <hr />
             <MenuItem id="share" close={close} label="Share…" />
-            <MenuItem id="agent" close={close} label="Connect AI Agent (MCP)…" />
+            <MenuItem id="agent" close={close} label="Connect an AI agent…" />
             <hr />
             <MenuItem id="preferences" close={close} label="Preferences…" />
             <MenuItem id="about" close={close} />
@@ -179,7 +179,7 @@ export function TitleBar() {
       <People />
       {workspace === "digital" ? (
         <button className="tb-run" disabled={digBusy || !digRun} title="Run RTL to GDS flow (F5)" onClick={() => digRun?.()}>
-          <Icon name="play" size={11} /> {digBusy ? "Running…" : "Run Flow"}
+          <Icon name="play" size={11} /> {digBusy ? "Running…" : "Run flow"}
         </button>
       ) : running ? (
         <button className="tb-run stop" disabled={stopping} title={`Stop the simulation · ${runText}`} onClick={() => actions.stopSimulation()}><Icon name="stop" size={11} /> {stopping ? "Stopping…" : "Stop"}<span className="tb-run-time">{runTime}</span></button>

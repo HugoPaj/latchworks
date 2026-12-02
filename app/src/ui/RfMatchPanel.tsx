@@ -9,6 +9,7 @@ import type { Complex } from "../../../core/rf.ts";
 import { actions, derived, useApp } from "../store.ts";
 import { eng } from "../../../core/format.ts";
 import { Select } from "./Select.tsx";
+import { Icon } from "./Icon.tsx";
 
 const TOPOLOGIES: { id: MatchTopology | "all"; label: string }[] = [
   { id: "all", label: "All" },
@@ -47,7 +48,7 @@ function MiniSmith(props: { zLoad: Complex; elements: MatchElement[]; freq: numb
   const tr = useMemo(() => matchTrajectory(props.zLoad, props.elements, props.freq, props.z0, 40), [props.zLoad, props.elements, props.freq, props.z0]);
   const X = (g: Complex) => cx + g.re * R;
   const Y = (g: Complex) => cy - g.im * R;
-  const colors = ["var(--accent)", "#10b981", "#f59e0b", "#ef4444"];
+  const colors = ["var(--accent)", "var(--good)", "var(--warn)", "var(--error)"];
   return (
     <svg viewBox={`0 0 ${S} ${S}`} width="100%" style={{ maxWidth: S, display: "block" }} role="img" aria-label="Matching path on the Smith chart" data-match-smith>
       <circle cx={cx} cy={cy} r={R} fill="none" stroke="var(--line)" />
@@ -113,17 +114,17 @@ function DecimalInput(props: {
   );
 }
 
-function ZField(props: { label: string; z: Complex; onChange: (z: Complex) => void }) {
+function ZField(props: { label: React.ReactNode; name: string; z: Complex; onChange: (z: Complex) => void }) {
   return (
-    <label className="field">
-      <span className="field-label">{props.label}</span>
-      <span className="field-input rf-match-z">
-        <DecimalInput value={props.z.re} min={0} fallback={50} onChange={(re) => props.onChange({ ...props.z, re })} ariaLabel={`${props.label} resistance`} />
+    <div className="set-row">
+      <span className="set-label">{props.label}</span>
+      <span className="set-value rf-match-z">
+        <DecimalInput value={props.z.re} min={0} fallback={50} onChange={(re) => props.onChange({ ...props.z, re })} ariaLabel={`${props.name} resistance`} />
         <span className="z-op">+j</span>
-        <DecimalInput value={props.z.im} fallback={0} onChange={(im) => props.onChange({ ...props.z, im })} ariaLabel={`${props.label} reactance`} />
+        <DecimalInput value={props.z.im} fallback={0} onChange={(im) => props.onChange({ ...props.z, im })} ariaLabel={`${props.name} reactance`} />
         <span className="z-unit">Ω</span>
       </span>
-    </label>
+    </div>
   );
 }
 
@@ -183,56 +184,50 @@ export function RfMatchBody(props: { onClose?: () => void } = {}) {
 
   return (
     <div className="gmid-assistant rf-match">
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: "0 12px" }}>
-        <label className="field">
-          <span className="field-label">Frequency</span>
-          <span className="field-input">
+      <div className="set-grid">
+        <label className="set-row">
+          <span className="set-label">Frequency</span>
+          <span className="set-value">
             <DecimalInput value={freqGHz} min={0.001} fallback={2.4} onChange={setFreqGHz} ariaLabel="Match frequency" />
             <span className="unit">GHz</span>
           </span>
         </label>
-        <ZField label="Source Z_S" z={zS} onChange={setZS} />
-        <ZField label="Load Z_L" z={zL} onChange={setZL} />
-        <label className="field">
-          <span className="field-label">Q (Pi and T)</span>
-          <span className="field-input">
-            <DecimalInput value={q} min={0.5} fallback={3} onChange={setQ} ariaLabel="Network Q" />
-          </span>
-        </label>
-        <label className="field">
-          <span className="field-label">Line impedance (stubs)</span>
-          <span className="field-input">
-            <DecimalInput value={z0} min={1} fallback={50} onChange={setZ0} ariaLabel="Line impedance" />
-            <span className="unit">Ω</span>
-          </span>
-        </label>
-        <label className="field">
-          <span className="field-label">Topology</span>
-          <span className="field-input">
+        <div className="set-row">
+          <span className="set-label">Topology</span>
+          <span className="set-value">
             <Select value={topology} onChange={(e) => { setTopology(e.target.value as MatchTopology | "all"); setPick(0); }} aria-label="Match topology">
               {TOPOLOGIES.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
             </Select>
           </span>
+        </div>
+        <ZField label={<>Source Z<sub>S</sub></>} name="Source Z_S" z={zS} onChange={setZS} />
+        <label className="set-row" title="Used by the Pi and T networks">
+          <span className="set-label">Q</span>
+          <span className="set-value"><DecimalInput value={q} min={0.5} fallback={3} onChange={setQ} ariaLabel="Network Q" /></span>
+        </label>
+        <ZField label={<>Load Z<sub>L</sub></>} name="Load Z_L" z={zL} onChange={setZL} />
+        <label className="set-row" title="Used by the stub networks">
+          <span className="set-label">Line impedance</span>
+          <span className="set-value">
+            <DecimalInput value={z0} min={1} fallback={50} onChange={setZ0} ariaLabel="Line impedance" />
+            <span className="unit">Ω</span>
+          </span>
         </label>
       </div>
-      <div className="rf-match-sp">
-        {spPlot ? (
-          <>
-            <span className="muted small">From S-Params:</span>
-            <span style={{ display: "inline-flex", gap: 6 }}>
-              <button className="ghost small" onClick={() => fromResult(1, "source")}>Z_S ← S11</button>
-              <button className="ghost small" onClick={() => fromResult(1, "load")}>Z_L ← S11</button>
-              <button className="ghost small" onClick={() => fromResult(2, "load")}>Z_L ← S22</button>
-            </span>
-          </>
-        ) : (
-          <span className="muted small">Run Simulate → S-Params to read Z_S or Z_L from the result.</span>
-        )}
-      </div>
-      {note && <p className="muted small">{note}</p>}
+      {spPlot && (
+        <div className="rf-match-sp">
+          <span className="set-label">From the S-parameters</span>
+          <span style={{ display: "inline-flex", gap: 6 }}>
+            <button className="ghost small" onClick={() => fromResult(1, "source")}>Z<sub>S</sub> ← S11</button>
+            <button className="ghost small" onClick={() => fromResult(1, "load")}>Z<sub>L</sub> ← S11</button>
+            <button className="ghost small" onClick={() => fromResult(2, "load")}>Z<sub>L</sub> ← S22</button>
+          </span>
+        </div>
+      )}
+      {note && <div className="note warn"><Icon name="help" size={14} /><span className="note-text">{note}</span></div>}
 
       {shown.length === 0 ? (
-        <p className="form-error">{problems[0] ?? "No network of this topology matches these impedances. Choose another topology or a different Q."}</p>
+        <div className="note bad"><Icon name="help" size={14} /><span className="note-text">{problems[0] ?? "No network of this topology matches these impedances. Choose another topology or a different Q."}</span></div>
       ) : (
         <div className="match-grid">
           <div className="match-list" role="radiogroup" aria-label="Matching solutions">
@@ -255,7 +250,7 @@ export function RfMatchBody(props: { onClose?: () => void } = {}) {
                   </div>
                   <div className="match-chips">
                     <span className="match-chip">Q {s.q.toFixed(2)}</span>
-                    <span className="match-chip">BW ≈ {eng(s.bandwidth * freq, "Hz")}</span>
+                    <span className="match-chip" title="Bandwidth">≈ {eng(s.bandwidth * freq, "Hz")}</span>
                   </div>
                 </button>
               );
@@ -274,7 +269,6 @@ export function RfMatchBody(props: { onClose?: () => void } = {}) {
       )}
 
       <div className="dialog-foot">
-        <button className="ghost" onClick={close}>Close</button>
         <button className="primary" disabled={!sel} onClick={insert}>Insert into schematic</button>
       </div>
     </div>

@@ -9,6 +9,7 @@ import { layoutActions, useLayout } from "../model/layout-store.ts";
 import { buildRfCell, RF_CELL_KINDS, type RfCellKind, type RfCellRequest } from "../model/rf-layout.ts";
 import { useDialogDrag } from "./PadRing.tsx";
 import { Select } from "./Select.tsx";
+import { Switch } from "./Switch.tsx";
 
 type Fields = Record<string, string | boolean>;
 
@@ -50,7 +51,7 @@ export function RfLayoutDialog({ pdk }: { pdk: Pdk }) {
     <label key={k}>{label} <input type="number" min={0} step="any" value={String(f[k] ?? "")} placeholder={placeholder} data-field={k} onChange={(e) => set(k, e.target.value)} /></label>
   );
   const check = (k: string, label: string, title = "") => (
-    <label key={k} className="si-check" title={title}><input type="checkbox" checked={!!f[k]} data-field={k} onChange={(e) => set(k, e.target.checked)} /> {label}</label>
+    <Switch key={k} label={label} title={title || undefined} checked={!!f[k]} data-field={k} onChange={(on) => set(k, on)} />
   );
   const choice = (k: string, label: string, opts: [string, string][]) => (
     <label key={k}>{label} <Select value={String(f[k])} data-field={k} onChange={(e) => set(k, e.target.value)}>{opts.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</Select></label>

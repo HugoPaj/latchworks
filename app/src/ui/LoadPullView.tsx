@@ -48,7 +48,7 @@ export function LoadPullView(props: { plots: PlotData[]; sim: SimSettings | null
         {ch.grid.map((d, i) => <path key={i} d={d} fill="none" stroke="var(--grid)" strokeWidth={i === 0 ? 1.2 : 0.7} />)}
         {ch.pae.map((c, i) => (
           <g key={`pae${i}`}>
-            <path d={c.d} fill="none" stroke="var(--ok, #2e9d5b)" strokeWidth={1.3} strokeDasharray="4 3" />
+            <path d={c.d} fill="none" stroke="var(--good)" strokeWidth={1.3} strokeDasharray="4 3" />
             {c.label && <text x={c.label.x + 3} y={c.label.y} fontSize={9} fill="var(--ink-dim)">{c.level.toFixed(0)} %</text>}
           </g>
         ))}
@@ -63,7 +63,7 @@ export function LoadPullView(props: { plots: PlotData[]; sim: SimSettings | null
             <title>{p.title}</title>
           </circle>
         ))}
-        {ch.optPae && <rect x={ch.optPae.x - 4} y={ch.optPae.y - 4} width={8} height={8} fill="var(--ok, #2e9d5b)"><title>Best PAE</title></rect>}
+        {ch.optPae && <rect x={ch.optPae.x - 4} y={ch.optPae.y - 4} width={8} height={8} fill="var(--good)"><title>Best PAE</title></rect>}
         {ch.optPout && <path d={`M ${ch.optPout.x} ${ch.optPout.y - 5} L ${ch.optPout.x + 5} ${ch.optPout.y} L ${ch.optPout.x} ${ch.optPout.y + 5} L ${ch.optPout.x - 5} ${ch.optPout.y} Z`} fill="var(--accent)"><title>Best Pout</title></path>}
       </svg>
       <p className="muted small">Solid: Pout 1, 2 and 3 dB below the best (◆). Dashed: PAE 2, 5 and 10 points below the best (■).</p>

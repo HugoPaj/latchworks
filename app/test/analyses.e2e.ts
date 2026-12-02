@@ -198,7 +198,7 @@ await bias(halfSupply);
 // ---- 3. DC sweep with a second variable: one curve per temperature ----
 {
   await open("sim-dc");
-  await dialog.locator("label.check", { hasText: "Repeat for a second variable" }).locator("input").check();
+  await dialog.locator("label.switch-row", { hasText: "Repeat for a second variable" }).locator("input").check();
   assert.equal(await field("Second variable").locator(".select").getAttribute("data-value"), "temp");
   await type("From", String(temp.min), 1);
   await type("To", String(temp.max), 1);
@@ -212,7 +212,7 @@ await bias(halfSupply);
   await noWrap("DC sweep, two variables");
   await shot("a3-dc2");
   await open("sim-dc");
-  await dialog.locator("label.check", { hasText: "Repeat for a second variable" }).locator("input").uncheck();
+  await dialog.locator("label.switch-row", { hasText: "Repeat for a second variable" }).locator("input").uncheck();
   await dialog.locator(".dialog-head .x").click();
 }
 

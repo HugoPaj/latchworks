@@ -3,6 +3,7 @@
 // content scrolls and its actions sit in a footer pinned to the bottom.
 
 import { useMemo, useState } from "react";
+import { Switch } from "../ui/Switch.tsx";
 import { LAYER, LAYERS, layerTitle, maskLayer, type LayerName, type LayoutCell } from "../../../core/layout.ts";
 import { formatParasitic } from "../../../core/pex.ts";
 import type { Pdk } from "../../../core/pdk.ts";
@@ -56,7 +57,7 @@ export function LayerPalette() {
           <button key={id} className="ghost small" data-preset={id} title={title} onClick={() => layoutActions.applyLayerPreset(id, present)}>{label}</button>
         ))}
       </div>
-      <label className="si-check inline small"><input type="checkbox" data-layout="used-only" checked={usedOnly} onChange={(e) => layoutActions.setUsedOnly(e.target.checked)} /> Used layers only</label>
+      <Switch label="Used layers only" data-layout="used-only" checked={usedOnly} onChange={layoutActions.setUsedOnly} />
       <div className="si-layers" role="list">
         {rows.map((l) => (
           <div key={l.name} className={`si-layer${active === l.name ? " on" : ""}${visible[l.name] ? "" : " hidden"}`} role="listitem">

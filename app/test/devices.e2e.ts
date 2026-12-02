@@ -63,13 +63,13 @@ await run("useApp.setState({ tutorial: false, ribbonTab: 'draw' });");
 const devices = await state<{ id: string; kind: string; label: string }[]>("(s) => s.pdks.find(p => p.pdk.id === s.project.pdk.id).pdk.devices.map(d => ({ id: d.id, kind: d.kind, label: d.label }))");
 const kinds = [...new Set(devices.map((d) => d.kind))];
 for (const k of ["nmos", "pmos", "resistor", "capacitor", "diode", "npn", "pnp"]) assert.ok(kinds.includes(k), `${pdk} lists a ${k}`);
-await page.getByRole("button", { name: /All Devices/ }).click();
+await page.getByRole("button", { name: /All devices/i }).click();
 assert.equal(await page.getByRole("menuitem").count(), devices.length, "the menu offers every device of the PDK");
 for (const title of ["Transistors (MOS)", "Bipolar transistors", "Resistors", "Capacitors", "Diodes"]) await page.locator(".menu-title", { hasText: title }).first().waitFor();
 await shot("d1-all-devices");
 const pick = async (kind: string, x: number, y: number) => {
   const dev = devices.find((d) => d.kind === kind && !["nmos", "pmos"].includes(kind))!;
-  if (!(await page.getByRole("menu").count())) await page.getByRole("button", { name: /All Devices/ }).click();
+  if (!(await page.getByRole("menu").count())) await page.getByRole("button", { name: /All devices/i }).click();
   await page.getByRole("menuitem", { name: dev.label }).first().click();
   assert.equal(await state<string>("(s) => s.tool.proto.device"), dev.id);
   await click(x, y);
@@ -87,13 +87,13 @@ await placeFromRibbon("res", -200, 20);
 await placeFromRibbon("cap", -120, 20);
 await placeFromRibbon("ind", -40, 20);
 await placeFromRibbon("sine", 60, 20);
-await page.getByRole("button", { name: /All Sources/ }).click();
+await page.getByRole("button", { name: /All sources/i }).click();
 assert.equal(await page.getByRole("menuitem").count(), 8, "four voltage and four current sources");
 await shot("d2-all-sources");
 await page.getByRole("menuitem", { name: /DC current source/ }).click();
 await click(160, 20);
 await page.keyboard.press("Escape");
-await page.getByRole("button", { name: /All Sources/ }).click();
+await page.getByRole("button", { name: /All sources/i }).click();
 await page.getByRole("menuitem", { name: /Piecewise-linear voltage source/ }).click();
 await click(260, 20);
 await page.keyboard.press("Escape");
@@ -137,7 +137,7 @@ await field("Resistance").blur();
 assert.equal(await state<number>("(s, c) => c.parts.find(p => p.name === 'R2').value"), 4700);
 
 await inspect(-200, -100); // the PDK resistor: limits from the package
-await body().getByText("between any two pins").waitFor();
+await body().getByText("Rated voltage").waitFor();
 const res = devices.find((d) => d.kind === "resistor")!;
 assert.equal(await body().locator("h3").innerText(), res.label);
 await field("Length").fill("0.0001");
@@ -151,7 +151,7 @@ type Dev = { id: string; label: string; params: Record<string, { choices?: numbe
 const pk = await state<{ devices: Dev[]; layout?: { devices?: Record<string, { signoff?: boolean; signoffNote?: string; cell?: string }>; cells?: Record<string, { params?: Record<string, number>; upright?: string }>; lvsBlackBox?: { fromPins?: string[] } } }>("(s) => s.pdks.find(p => p.pdk.id === s.project.pdk.id).pdk");
 const standing = (d: Dev) => pk.layout?.devices?.[d.id];
 const notReady = pk.devices.filter((d) => !standing(d)?.signoff);
-await page.getByRole("button", { name: /All Devices/ }).click();
+await page.getByRole("button", { name: /All devices/i }).click();
 for (const d of notReady) {
   const item = page.locator(`[role=menuitem][data-device="${d.id}"]`);
   const note = standing(d)!.signoffNote!;

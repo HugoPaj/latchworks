@@ -8,7 +8,7 @@
 .lcmp-legend { border-bottom: 0; padding: 0 4px; }
 .lcmp .cmp-legend i.added, .lcmp-side i.added { background: #10b981; }
 .lcmp .cmp-legend i.removed, .lcmp-side i.removed { background: #dc2626; }
-.lcmp i { width: 9px; height: 9px; border-radius: 3px; flex: none; display: inline-block; }
+.lcmp i { width: 9px; height: 9px; border-radius: 2px; flex: none; display: inline-block; }
 .lcmp i.changed { background: var(--warn); }
 .lcmp .cmp-stage { flex: 1; min-height: 0; }
 .lcmp-score { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
@@ -22,14 +22,13 @@
 .lcmp-badge.warn b { color: var(--warn); }
 .lcmp-decide { border-top: 0; border-bottom: 1px solid var(--line); justify-content: flex-end; }
 .lcmp-filters { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
-.lcmp-layers { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; }
-.lcmp-layer { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--ink-dim); font-variant-numeric: tabular-nums; }
+.lcmp-layers { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.lcmp-layer { font-size: 11.5px; padding: 3px 8px; font-variant-numeric: tabular-nums; }
 .lcmp-layer.changed { color: var(--ink); font-weight: 550; }
-.lcmp-layer input { margin: 0; }
 .lcmp-tabs { margin: 8px 10px 0; align-self: flex-start; }
 .lcmp-tabs button { font-size: 11.5px; }
 .lcmp-nets { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
-.lcmp-nets th { text-align: left; font-weight: 500; color: var(--ink-faint); font-size: 11px; padding: 6px 6px 3px; }
+.lcmp-nets th { text-align: left; font-weight: 500; color: var(--ink-faint); font-size: 11.5px; padding: 6px 6px 3px; }
 .lcmp-nets td { padding: 3px 6px; border-top: 1px solid var(--line); }
 .lcmp-swipe { position: absolute; top: 0; bottom: 0; width: 0; z-index: 2; cursor: ew-resize; touch-action: none; }
 .lcmp-swipe::before { content: ""; position: absolute; top: 0; bottom: 0; left: -1px; width: 2px; background: var(--sheet-select); box-shadow: 0 0 0 1px color-mix(in srgb, var(--sheet) 70%, transparent); }

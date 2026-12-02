@@ -183,7 +183,8 @@ all caps.
 | 9 px | Ghost and primary buttons, the segmented-control track, a content card inset in a shell |
 | 12 px (`--radius-lg`) | Panels (`.card`, `.rb-main`), menus, popovers, the select list |
 | 16 px | Dialogs |
-| 999 px | Toasts, floating hints on the canvas |
+| 999 px | Toasts, floating hints on the canvas, thin bars (progress, meters) |
+| 2 px | Colour swatches under 15 px (legend keys, layer chips) |
 
 Nested corners follow one rule: **inner radius = outer radius − inset**. For example, a 12 px
 panel with a 3 px inset holds a 9 px card.
@@ -259,14 +260,21 @@ Reuse these before writing new CSS. If none fits, extend one with a modifier cla
   row. It is 30 × 18 px. Off is a `--shell` well with a hairline and a white raised knob, like a
   selected segment. On is the charcoal pressed-metal fill of the primary button (`--btn`,
   `--btn-shadow`) with a light knob. The knob slides in 0.14 s. Don't use the browser's native
-  checkbox.
+  checkbox. `Switch` (`ui/Switch.tsx`) renders it; `className="lead"` puts the label after the
+  switch, for the first cell of a table row.
+- **Toggle chips** (`.toggle-chips` > `label.toggle-chip` with a checkbox inside) for picking
+  several of a short list at once: what a bundle includes, the layers a diff shows, the circles
+  on a Smith chart. A chosen chip is filled with `--ink`.
+- **Choice rows** (`.choice-list` > `label.choice` with a radio inside) for one pick from a short
+  list whose options carry a value or a second line.
 - **Choice tiles** (a pick of 2–4 options with a small picture each, such as a matching
   pattern) are a large segmented control: the same `--shell` track, and the selected tile raised
   with `--line` and `--raised-shadow`. Unselected tiles show their picture in grey at 45 %, and
   only the chosen one is in colour. Never mark a selection with the focus ring (`--ring`) or a
   dark border. Those mean focus.
 - **Segmented controls are not settings.** A setting is a label-and-value row ("Parasitics ·
-  Lumped per net ▾"). Don't put a segmented control directly above action buttons, where it
+  Lumped per net ▾"): `.set-rows` > `.set-row` with `.set-label` and `.set-value` (and `.unit`),
+  or `.set-grid` for two columns of them in a wide dialog. Don't put a segmented control directly above action buttons, where it
   reads as more navigation.
 
 ### Fields
@@ -316,7 +324,12 @@ strips sit on the shell. The panel's title is `b`, with a `--ink-faint` count be
 
 Always use `Dialog` (`ui/Dialog.tsx`). It handles focus trap, Escape, focus restore, dragging and
 pop-out. The default width is 440 px; `wide` is 820 px. The title is the dialog's `h2`. Actions go
-in `.dialog-foot`, which stays pinned to the bottom when the dialog scrolls.
+in `.dialog-foot`, which stays pinned to the bottom when the dialog scrolls, behind a hairline:
+one primary at the right end, its secondaries just left of it, and a `.spacer` before them so
+anything else (a status, a count, an export) sits at the left. The dialog's × closes it; don't add
+a Close or Cancel button that does the same. Sections inside a dialog start with a `.sec-h` row
+(title, `.n` count, `.spacer`, then a small action or a segmented control). Results are
+`.figures` (label and value pairs in a grid); a command or prompt to copy is a `.cmd-block`.
 
 | Kind | Use for |
 |---|---|
@@ -335,7 +348,8 @@ in `.dialog-foot`, which stays pinned to the bottom when the dialog scrolls.
 | `actions.toast()` | A one-line result of an action ("Version kept. Compare with it from Edit → Compare."). Never use a toast for errors that need reading or action; put those in the panel, or in Checks. |
 | `.badge`, `.count` (`.error`, `.warn`, `.ok`) | Status counts on tabs and in lists |
 | `.tag` | Neutral metadata (PDK name, region) |
-| `.signoff-note` style | Inline notices: the status's soft background, a 1 px hairline of the same hue all round, 8 px radius, `--ink` text. The text opens with the status in words ("Not signed off: …"), or the notice starts with a status icon. |
+| `.note` (`.warn`, `.bad`, `.good`) | Inline notices: the status's soft background, a 1 px hairline of the same hue all round, 8 px radius, `--ink` text, an `Icon` first and the text in `.note-text`; an optional small button at the end. `.signoff-note` is the same look for the sign-off status. |
+| `.to-st` (`.good`, `.bad`, `.warn`) | A status pill in a table cell or a heading ("Pass", "Installed 0.0.36") |
 | Empty state | One `--ink-dim` sentence that says how to fill it ("Run a simulation to see waveforms here."), plus the button that does it |
 
 <picture>
@@ -348,7 +362,9 @@ or list item. Status shows through a soft tint, a hairline all round, a status i
 
 ### Tables
 
-Readout tables (`.trace-table` inside `.wave-side`) are the model for every table:
+Readout tables (`.trace-table` inside `.wave-side`) are the model for every table, and
+`.data-table` is the same in a dialog (a `--sheet` header band, a rounded hairline frame, `.num`
+cells right-aligned, `tr.warn` / `tr.bad` tinted):
 
 - a `--shell` header band in 11.5 px `--ink-dim`;
 - ruled rows (a 60 % `--line` hairline);
@@ -476,16 +492,10 @@ work        Browser (left) | canvas / workspace | floating panels and docks
 
 These places break the rules above. Fix them when you touch the code.
 
-- **Undefined tokens.** `var(--ok, …)` is used in `TapeoutModal.tsx` and `LoadPullView.tsx`;
-  use `--good` instead. `var(--muted)` is used in `review.css`; use `--ink-dim`.
-- **Font sizes outside the scale.** 12 sizes are in use; 10, 11, 12.5, 13.5, 14 and 17 px
-  should move onto the scale.
-- **Radii outside the scale.** 2, 3, 4, 6, 10, 11 and 14 px are in use.
-- **Hard-coded colours.** There are about 88 hex colours in TS/TSX outside `colors.ts`: canvas
-  code, the RF assistants, `TapeoutModal`, `PdkToolsModal`. Move them to tokens.
+- **Hard-coded colours.** Canvas code (`SchematicCanvas`, `LayoutCanvas`, `layout-draw.ts`,
+  `wave-smith.ts`), the presence colours and the spec plot colours still use hex values outside
+  `colors.ts`. Move them to tokens.
 - **Inline styles.** About 30 inline `style={{…}}` set colour, size or padding; move them to
   classes.
 - **Field styling.** `.si-field` inputs restyle fields themselves instead of using
   `.field-input`.
-- **Label case.** Ribbon captions mix Title Case ("Run Specs", "All Devices", "Insert Block")
-  and sentence case ("DC sweep").

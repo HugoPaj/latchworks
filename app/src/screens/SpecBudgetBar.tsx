@@ -5,6 +5,7 @@
 // or when the PEX drawer turns it on. State and actions: model/pex-budget-store.ts.
 
 import { useEffect, type CSSProperties } from "react";
+import { Switch } from "../ui/Switch.tsx";
 import { eng } from "../../../core/format.ts";
 import { formatSpecValue, type RiskStatus, type SpecRisk } from "../../../core/pex-budget.ts";
 import { activeCalibration, budgetRelevant, pexBudget, specDefsOf, startPexBudget, usePexBudget } from "../model/pex-budget-store.ts";
@@ -105,9 +106,7 @@ export function SpecBudgetBar() {
         </button>
       )}
       {cal && (
-        <label className="small" title="Re-measure the specs with SPICE when the layout has been still for 1.5 s, replacing the estimates">
-          <input type="checkbox" data-layout="spec-autoverify" checked={st.autoVerify} onChange={(e) => pexBudget.setAutoVerify(e.target.checked)} /> Auto-verify{st.verifying ? "…" : ""}
-        </label>
+        <Switch label={`Auto-verify${st.verifying ? "…" : ""}`} title="Re-measure the specs with SPICE when the layout has been still for 1.5 s, replacing the estimates" data-layout="spec-autoverify" checked={st.autoVerify} onChange={pexBudget.setAutoVerify} />
       )}
     </div>
   );

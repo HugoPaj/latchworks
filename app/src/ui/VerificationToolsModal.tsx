@@ -19,6 +19,8 @@ import type { Cell, Project } from "../../../core/model/types.ts";
 import { actions, derived, useApp } from "../store.ts";
 import { eng } from "../../../core/format.ts";
 import { Select } from "./Select.tsx";
+import { Switch } from "./Switch.tsx";
+import { Icon } from "./Icon.tsx";
 
 export type VerificationTab = "optimizer" | "sensitivity" | "soa";
 
@@ -144,7 +146,7 @@ function ConvergencePlot(props: { history: OptHistoryPoint[] }) {
   const H = 150;
   const pad = { l: 46, r: 10, t: 14, b: 24 };
   const pts = props.history;
-  if (pts.length < 2) return <div className="muted small" style={{ height: 40 }}>Convergence appears after two simulations.</div>;
+  if (pts.length < 2) return null;
   // Symmetric log scale so large penalties and small feasible costs both read.
   const sl = (v: number) => Math.sign(v) * Math.log10(1 + Math.abs(v) * 100);
   const ys = pts.flatMap((p) => [sl(p.cost), sl(p.bestCost)]).filter(Number.isFinite);
@@ -178,7 +180,7 @@ function ConvergencePlot(props: { history: OptHistoryPoint[] }) {
 
 function Tornado(props: { result: SensitivityResult; metric: string; onPick: (param: string) => void }) {
   const rows = buildTornadoRows(props.result, props.metric).filter((r) => r.span !== null);
-  if (!rows.length) return <p className="muted small">No measurable change in {props.metric}.</p>;
+  if (!rows.length) return <p className="muted">No measurable change in {props.metric}.</p>;
   const W = 460;
   const rowH = 22;
   const pad = { l: 120, r: 70, t: 24, b: 8 };
@@ -246,7 +248,7 @@ function NoiseBars(props: { report: DeviceNoiseReport }) {
 
 function MismatchBars(props: { result: MismatchResult; metric: string }) {
   const rows = (props.result.contributions[props.metric] ?? []).filter((r) => r.sigma !== null);
-  if (!rows.length) return <p className="muted small">No measurable change in {props.metric} from threshold mismatch.</p>;
+  if (!rows.length) return <p className="muted">No measurable change in {props.metric} from threshold mismatch.</p>;
   const W = 460;
   const rowH = 20;
   const pad = { l: 80, r: 110, t: 22, b: 6 };
@@ -272,51 +274,64 @@ function MismatchBars(props: { result: MismatchResult; metric: string }) {
   );
 }
 
-// ---------- shared parameter table ----------
+// ---------- shared pieces ----------
+
+/** A notice: what went wrong, or what to know before trusting a result. */
+function Note(props: { tone: "warn" | "bad" | "good"; children: React.ReactNode }) {
+  return <div className={`note ${props.tone}`}><Icon name={props.tone === "good" ? "check" : "help"} size={14} /><span className="note-text">{props.children}</span></div>;
+}
 
 function ParamTable(props: { rows: TunableRow[]; setRows: (r: TunableRow[]) => void; bounds: boolean }) {
   const upd = (i: number, patch: Partial<TunableRow>) => props.setRows(props.rows.map((r, k) => (k === i ? { ...r, ...patch } : r)));
-  if (!props.rows.length) return <p className="muted small">No design variables or transistor sizes to tune. Add cell variables or MOS devices first.</p>;
+  if (!props.rows.length) return <p className="muted">No design variables or transistor sizes to tune. Add cell variables or MOS devices first.</p>;
+  const on = props.rows.filter((r) => r.use).length;
   return (
-    <div style={{ maxHeight: 210, overflow: "auto", border: "1px solid var(--line)", borderRadius: "var(--radius)" }}>
-      <table className="trace-table" style={{ width: "100%" }}>
-        <thead>
-          <tr>
-            <th></th>
-            <th style={{ textAlign: "left" }}>Parameter</th>
-            <th>Now</th>
-            {props.bounds && (
-              <>
-                <th>Min</th>
-                <th>Max</th>
-                <th>Scale</th>
-              </>
-            )}
-          </tr>
-        </thead>
-        <tbody>
-          {props.rows.map((r, i) => (
-            <tr key={r.name}>
-              <td><input type="checkbox" checked={r.use} onChange={(e) => upd(i, { use: e.target.checked })} aria-label={`Use ${r.name}`} /></td>
-              <td style={{ textAlign: "left", cursor: r.partRef ? "pointer" : undefined }} onClick={() => r.partRef && highlightDevice(r.partRef)}>{r.label}</td>
-              <td>{eng(r.initial, "", 4)}</td>
+    <>
+      <div className="sec-h">
+        <span>Parameters</span><span className="n">{on} of {props.rows.length}</span>
+        <span className="spacer" />
+        <button className="link small" onClick={() => props.setRows(props.rows.map((r) => ({ ...r, use: on < props.rows.length })))}>{on < props.rows.length ? "Use all" : "Use none"}</button>
+      </div>
+      <div className="vt-params">
+        <table className="data-table">
+          <thead>
+            <tr>
+              <th>Parameter</th>
+              <th className="num">Now</th>
               {props.bounds && (
                 <>
-                  <td><input type="number" style={{ width: 72 }} value={r.min} step="any" onChange={(e) => upd(i, { min: Number(e.target.value) })} aria-label={`${r.name} minimum`} /></td>
-                  <td><input type="number" style={{ width: 72 }} value={r.max} step="any" onChange={(e) => upd(i, { max: Number(e.target.value) })} aria-label={`${r.name} maximum`} /></td>
-                  <td>
-                    <Select value={r.scale ?? "linear"} onChange={(e) => upd(i, { scale: e.target.value as "linear" | "log" })} aria-label={`${r.name} scale`}>
-                      <option value="linear">lin</option>
-                      <option value="log">log</option>
-                    </Select>
-                  </td>
+                  <th className="num">Min</th>
+                  <th className="num">Max</th>
+                  <th>Scale</th>
                 </>
               )}
             </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+          </thead>
+          <tbody>
+            {props.rows.map((r, i) => (
+              <tr key={r.name} className={r.use ? "" : "off"}>
+                <td>
+                  <Switch className="lead" label={<span onClick={(e) => { if (r.partRef) { e.preventDefault(); highlightDevice(r.partRef); } }} title={r.partRef ? "Find it in the schematic" : undefined}>{r.label}</span>} checked={r.use} onChange={(use) => upd(i, { use })} aria-label={`Use ${r.name}`} />
+                </td>
+                <td className="num">{eng(r.initial, "", 4)}</td>
+                {props.bounds && (
+                  <>
+                    <td className="num"><input type="number" className="vt-num" value={r.min} step="any" disabled={!r.use} onChange={(e) => upd(i, { min: Number(e.target.value) })} aria-label={`${r.name} minimum`} /></td>
+                    <td className="num"><input type="number" className="vt-num" value={r.max} step="any" disabled={!r.use} onChange={(e) => upd(i, { max: Number(e.target.value) })} aria-label={`${r.name} maximum`} /></td>
+                    <td>
+                      <Select value={r.scale ?? "linear"} disabled={!r.use} onChange={(e) => upd(i, { scale: e.target.value as "linear" | "log" })} aria-label={`${r.name} scale`}>
+                        <option value="linear">Linear</option>
+                        <option value="log">Log</option>
+                      </Select>
+                    </td>
+                  </>
+                )}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </>
   );
 }
 
@@ -343,7 +358,7 @@ function OptimizerTab(props: { cell: Cell; env: Env; rows: TunableRow[]; setRows
     setError(null);
     setResult(null);
     setHistory([]);
-    if (!chosen.length) return setError("Tick at least one parameter to optimize.");
+    if (!chosen.length) return setError("Turn on at least one parameter to optimize.");
     if (!measurements.length) return setError("This cell has no saved measurements. Add specs in the Specs panel first.");
     control.current = { stop: false, run: runControl() };
     setBusy(true);
@@ -368,84 +383,98 @@ function OptimizerTab(props: { cell: Cell; env: Env; rows: TunableRow[]; setRows
   };
   const best = result?.best ?? history.reduce<OptHistoryPoint | null>((b, p) => (!b || (p.feasible && !b.feasible) || (p.feasible === b.feasible && p.cost < b.cost) ? p : b), null);
   const initial = result?.initial ?? history[0] ?? null;
+  const specText = (c: OptSpecConstraint) => `${c.name}${c.min !== undefined ? ` ≥ ${eng(c.min)}` : ""}${c.max !== undefined ? ` ≤ ${eng(c.max)}` : ""}`;
 
   return (
     <div>
       <ParamTable rows={props.rows} setRows={props.setRows} bounds />
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: "0 12px", marginTop: 8 }}>
-        <label className="field">
-          <span className="field-label">Objective</span>
-          <span className="field-input">
-            <Select value={objective} onChange={(e) => setObjective(e.target.value as OptObjectiveKind)}>
-              <option value="max-margin">Maximize worst-case spec margin</option>
+      <div className="sec-h"><span>Goal</span></div>
+      <div className="set-grid">
+        <div className="set-row">
+          <span className="set-label">Objective</span>
+          <span className="set-value">
+            <Select value={objective} aria-label="Objective" onChange={(e) => setObjective(e.target.value as OptObjectiveKind)}>
+              <option value="max-margin">Widest worst-case spec margin</option>
               <option value="feasibility">Just meet every spec</option>
               <option value="min-value">Minimize a measurement</option>
               <option value="max-value">Maximize a measurement</option>
             </Select>
           </span>
-        </label>
+        </div>
         {(objective === "min-value" || objective === "max-value") && (
-          <label className="field">
-            <span className="field-label">Measurement</span>
-            <span className="field-input">
-              <Select value={metric} onChange={(e) => setMetric(e.target.value)}>
+          <div className="set-row">
+            <span className="set-label">Measurement</span>
+            <span className="set-value">
+              <Select value={metric} aria-label="Measurement" onChange={(e) => setMetric(e.target.value)}>
                 {measurements.map((m) => <option key={m.id} value={m.name}>{m.name}</option>)}
               </Select>
             </span>
-          </label>
+          </div>
         )}
-        <label className="field">
-          <span className="field-label">Method</span>
-          <span className="field-input">
-            <Select value={method} onChange={(e) => setMethod(e.target.value as typeof method)}>
-              <option value="hybrid">Hybrid (Latin hypercube + simplex + Powell)</option>
+        <div className="set-row" title="Hybrid: a Latin hypercube, then a simplex, then Powell">
+          <span className="set-label">Method</span>
+          <span className="set-value">
+            <Select value={method} aria-label="Method" onChange={(e) => setMethod(e.target.value as typeof method)}>
+              <option value="hybrid">Hybrid</option>
               <option value="nelder-mead">Nelder–Mead simplex</option>
-              <option value="powell">Powell (coordinate)</option>
+              <option value="powell">Powell</option>
             </Select>
           </span>
-        </label>
-        <label className="field">
-          <span className="field-label">Simulation budget</span>
-          <span className="field-input">
-            <input type="number" min={5} max={2000} value={maxEvals} onChange={(e) => setMaxEvals(Math.max(5, Math.round(Number(e.target.value) || 60)))} />
+        </div>
+        <label className="set-row">
+          <span className="set-label">Budget</span>
+          <span className="set-value">
+            <input type="number" min={5} max={2000} value={maxEvals} aria-label="Simulation budget" onChange={(e) => setMaxEvals(Math.max(5, Math.round(Number(e.target.value) || 60)))} />
             <span className="unit">runs</span>
           </span>
         </label>
       </div>
-      <p className="muted small" style={{ margin: "2px 0 6px" }}>
-        {constraints.length ? `Specs: ${constraints.map((c) => `${c.name}${c.min !== undefined ? ` ≥ ${eng(c.min)}` : ""}${c.max !== undefined ? ` ≤ ${eng(c.max)}` : ""}`).join(", ")}` : "No spec has limits; only the objective is optimized."}
-      </p>
-      <div className="row-between" style={{ gap: 8, alignItems: "center" }}>
-        <span className="muted small">{busy ? `Running… ${history.length} / ${maxEvals} simulations` : result ? result.message : ""}</span>
-        {busy ? <button className="ghost" onClick={stop}>Stop</button> : <button className="primary" onClick={() => void run()} disabled={!chosen.length}>Optimize</button>}
-      </div>
-      {error && <p className="form-error">{error}</p>}
-      <ConvergencePlot history={history} />
-      {best && initial && (
-        <table className="trace-table meas" style={{ width: "100%", marginTop: 8 }}>
-          <thead>
-            <tr><th style={{ textAlign: "left" }}>Quantity</th><th>Start</th><th>Best</th><th></th></tr>
-          </thead>
-          <tbody>
-            {Object.keys(best.values).map((k) => (
-              <tr key={k}><td style={{ textAlign: "left" }}>{k}</td><td>{eng(initial.values[k], "", 4)}</td><td><b>{eng(best.values[k], "", 4)}</b></td><td></td></tr>
-            ))}
-            {Object.keys(best.metrics).map((k) => {
-              const m = best.margins.find((x) => x.name === k);
-              return (
-                <tr key={k}>
-                  <td style={{ textAlign: "left" }}>{k}</td>
-                  <td>{initial.metrics[k] !== null && initial.metrics[k] !== undefined ? eng(initial.metrics[k]!, "", 4) : "—"}</td>
-                  <td><b>{best.metrics[k] !== null ? eng(best.metrics[k]!, "", 4) : "—"}</b></td>
-                  <td style={{ color: m ? (m.pass ? "var(--good)" : "var(--error)") : undefined }}>{m ? (m.pass ? `pass (+${(m.margin * 100).toFixed(1)} %)` : `fail (${(m.margin * 100).toFixed(1)} %)`) : ""}</td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+      {constraints.length > 0 ? (
+        <div className="set-row vt-specs">
+          <span className="set-label">Specs</span>
+          <span className="vt-spec-list">{constraints.map((c) => <span key={c.name} className="tag">{specText(c)}</span>)}</span>
+        </div>
+      ) : (
+        <Note tone="warn">No spec has limits, so only the objective is optimized. Add limits in the Specs panel to hold them.</Note>
       )}
-      <div className="dialog-foot" style={{ justifyContent: "flex-end" }}>
-        <button className="primary" disabled={!best || busy} onClick={() => best && applyValues(cell, chosen, best.values)}>Apply to schematic</button>
+      {error && <Note tone="bad">{error}</Note>}
+      {history.length > 1 && (
+        <>
+          <div className="sec-h"><span>Convergence</span><span className="spacer" /><span className="muted small">{history.length} of {maxEvals} runs</span></div>
+          <ConvergencePlot history={history} />
+        </>
+      )}
+      {best && initial && (
+        <>
+          <div className="sec-h"><span>Best found</span>{result && <><span className="spacer" /><span className="muted small">{result.message}</span></>}</div>
+          <table className="data-table">
+            <thead>
+              <tr><th>Quantity</th><th className="num">Start</th><th className="num">Best</th><th className="num">Spec</th></tr>
+            </thead>
+            <tbody>
+              {Object.keys(best.values).map((k) => (
+                <tr key={k}><td>{k}</td><td className="num">{eng(initial.values[k], "", 4)}</td><td className="num"><b>{eng(best.values[k], "", 4)}</b></td><td /></tr>
+              ))}
+              {Object.keys(best.metrics).map((k) => {
+                const m = best.margins.find((x) => x.name === k);
+                return (
+                  <tr key={k}>
+                    <td>{k}</td>
+                    <td className="num">{initial.metrics[k] !== null && initial.metrics[k] !== undefined ? eng(initial.metrics[k]!, "", 4) : "—"}</td>
+                    <td className="num"><b>{best.metrics[k] !== null ? eng(best.metrics[k]!, "", 4) : "—"}</b></td>
+                    <td className={`num ${m ? (m.pass ? "si-good" : "si-bad") : ""}`}>{m ? (m.pass ? `pass, +${(m.margin * 100).toFixed(1)} %` : `fail, ${(m.margin * 100).toFixed(1)} %`) : ""}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </>
+      )}
+      <div className="dialog-foot">
+        {busy && <span className="muted small">Running {history.length} of {maxEvals}…</span>}
+        <span className="spacer" />
+        <button className="ghost" disabled={!best || busy} onClick={() => best && applyValues(cell, chosen, best.values)}>Apply to schematic</button>
+        {busy ? <button className="ghost" onClick={stop}>Stop</button> : <button className="primary" onClick={() => void run()} disabled={!chosen.length}><Icon name="play" size={11} />Optimize</button>}
       </div>
     </div>
   );
@@ -480,7 +509,7 @@ function SensitivityTab(props: { cell: Cell; env: Env; rows: TunableRow[]; setRo
   const chosen = props.rows.filter((r) => r.use);
   const runSens = async () => {
     setError(null);
-    if (!chosen.length) return setError("Tick the parameters to perturb.");
+    if (!chosen.length) return setError("Turn on the parameters to perturb.");
     if (!measurements.length) return setError("This cell has no saved measurements. Add specs in the Specs panel first.");
     control.current = { stop: false, run: runControl() };
     setBusy("sens");
@@ -555,109 +584,127 @@ function SensitivityTab(props: { cell: Cell; env: Env; rows: TunableRow[]; setRo
     const r = props.rows.find((x) => x.name === name);
     if (r?.partRef) highlightDevice(r.partRef);
   };
+  const stop = () => { control.current.stop = true; control.current.run?.cancel(); };
+  const runButton = (which: "sens" | "mismatch" | "noise", label: string, go: () => void, disabled: boolean) =>
+    busy === which && which !== "noise" ? (
+      <button className="ghost small" onClick={stop}>Stop{progress ? ` (${progress[0]} of ${progress[1]})` : ""}</button>
+    ) : (
+      <button className="ghost small" disabled={!!busy || disabled} onClick={go}>{busy === which ? "Simulating…" : label}</button>
+    );
 
   return (
     <div>
+      {error && <Note tone="bad">{error}</Note>}
       <ParamTable rows={props.rows} setRows={props.setRows} bounds={false} />
-      <div className="row-between" style={{ gap: 8, alignItems: "flex-end", marginTop: 8 }}>
-        <label className="field" style={{ margin: 0 }}>
-          <span className="field-label">Perturbation ±</span>
-          <span className="field-input">
-            <input type="number" min={0.1} max={50} step={0.5} value={deltaPct} onChange={(e) => setDeltaPct(Math.max(0.1, Number(e.target.value) || 5))} />
-            <span className="unit">%</span>
+
+      <div className="sec-h">
+        <span>Sensitivity</span>
+        <span className="spacer" />
+        {runButton("sens", `Run, ${1 + 2 * chosen.length} runs`, () => void runSens(), !chosen.length)}
+      </div>
+      <div className="set-grid">
+        <label className="set-row" title="Each parameter is moved down and up by this much">
+          <span className="set-label">Perturbation</span>
+          <span className="set-value">
+            <input type="number" min={0.1} max={50} step={0.5} value={deltaPct} aria-label="Perturbation" onChange={(e) => setDeltaPct(Math.max(0.1, Number(e.target.value) || 5))} />
+            <span className="unit">± %</span>
           </span>
         </label>
         {sens && (
-          <label className="field" style={{ margin: 0, flex: 1 }}>
-            <span className="field-label">Metric</span>
-            <span className="field-input">
-              <Select value={metric} onChange={(e) => setMetric(e.target.value)}>
+          <div className="set-row">
+            <span className="set-label">Metric</span>
+            <span className="set-value">
+              <Select value={metric} aria-label="Sensitivity metric" onChange={(e) => setMetric(e.target.value)}>
                 {sens.metrics.map((m) => <option key={m} value={m}>{m}</option>)}
               </Select>
             </span>
-          </label>
-        )}
-        {busy === "sens" ? (
-          <button className="ghost" onClick={() => { control.current.stop = true; control.current.run?.cancel(); }}>Stop{progress ? ` (${progress[0]}/${progress[1]})` : ""}</button>
-        ) : (
-          <button className="primary" disabled={!!busy || !chosen.length} onClick={() => void runSens()}>Run sensitivity ({1 + 2 * chosen.length} runs)</button>
+          </div>
         )}
       </div>
-      {sens && metric && <div style={{ marginTop: 8 }}><Tornado result={sens} metric={metric} onPick={pickParam} /></div>}
-      {sens && <p className="muted small">Orange: parameter −{deltaPct} %, blue: +{deltaPct} %. S is the % change of the metric per % change of the parameter. Click a bar to find the device.</p>}
-
-      <h4 style={{ margin: "14px 0 4px" }}>Mismatch contributions</h4>
-      <div className="row-between" style={{ gap: 8, alignItems: "flex-end" }}>
-        {mm ? (
-          <label className="field" style={{ margin: 0, flex: 1 }}>
-            <span className="field-label">Metric</span>
-            <span className="field-input">
-              <Select value={mmMetric} onChange={(e) => setMmMetric(e.target.value)}>
-                {mm.metrics.map((m) => <option key={m} value={m}>{m}</option>)}
-              </Select>
-            </span>
-          </label>
-        ) : (
-          <span className="muted small">Shifts each transistor's threshold by its Pelgrom σ and measures every saved measurement.</span>
-        )}
-        {busy === "mismatch" ? (
-          <button className="ghost" onClick={() => { control.current.stop = true; control.current.run?.cancel(); }}>Stop{progress ? ` (${progress[0]}/${progress[1]})` : ""}</button>
-        ) : (
-          <button className="primary" disabled={!!busy || !mmCount} onClick={() => void runMismatch()}>Run mismatch ({1 + 2 * mmCount} runs)</button>
-        )}
-      </div>
-      {mm && mmMetric && <div style={{ marginTop: 8 }}><MismatchBars result={mm} metric={mmMetric} /></div>}
-      {mm && (
-        <p className="muted small">
-          Share of the metric's mismatch variance per transistor, from ±σ(Vth) = AVt/√(W·L·m) with AVt{" "}
-          {avtSources(mm.devices).map((a, i) => <span key={a.device} data-avt={a.device} title={a.detail}>{i ? ", " : ""}{a.text}</span>)}. Linear and threshold-only: confirm the
-          total with Monte Carlo runs (Specs → Conditions) before signing off.
-          {mm.skipped.length ? ` Transistors inside blocks are not included (${mm.skipped.slice(0, 6).join(", ")}${mm.skipped.length > 6 ? ", …" : ""}); open the block to analyze them.` : ""}
-          {" "}Click a bar to find the device.
-        </p>
+      {sens && metric && (
+        <div className="vt-chart" title="S is the % change of the metric per % change of the parameter. Click a bar to find the device.">
+          <Tornado result={sens} metric={metric} onPick={pickParam} />
+          <div className="vt-legend"><span><i style={{ background: "var(--warn)" }} />−{deltaPct} %</span><span><i style={{ background: "var(--accent)" }} />+{deltaPct} %</span></div>
+        </div>
       )}
 
-      <h4 style={{ margin: "14px 0 4px" }}>Per-device noise breakdown</h4>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(110px, 1fr))", gap: "0 10px" }}>
-        <label className="field">
-          <span className="field-label">Output net</span>
-          <span className="field-input">
-            <Select value={out} onChange={(e) => setOut(e.target.value)}>
+      <div className="sec-h">
+        <span>Mismatch</span>
+        <span className="spacer" />
+        {runButton("mismatch", `Run, ${1 + 2 * mmCount} runs`, () => void runMismatch(), !mmCount)}
+      </div>
+      {mm ? (
+        <>
+          <div className="set-grid">
+            <div className="set-row">
+              <span className="set-label">Metric</span>
+              <span className="set-value">
+                <Select value={mmMetric} aria-label="Mismatch metric" onChange={(e) => setMmMetric(e.target.value)}>
+                  {mm.metrics.map((m) => <option key={m} value={m}>{m}</option>)}
+                </Select>
+              </span>
+            </div>
+            <div className="set-row" title="±σ(Vth) = AVt / √(W·L·m)">
+              <span className="set-label">AVt</span>
+              <span className="set-value vt-avt">{avtSources(mm.devices).map((a, i) => <span key={a.device} data-avt={a.device} title={a.detail}>{i ? ", " : ""}{a.text}</span>)}</span>
+            </div>
+          </div>
+          {mmMetric && <div className="vt-chart" title="Share of the metric's mismatch variance per transistor. Click a bar to find the device."><MismatchBars result={mm} metric={mmMetric} /></div>}
+          <Note tone="warn">
+            Linear and threshold-only. Confirm the total with Monte Carlo runs (Specs → Conditions) before signing off.
+            {mm.skipped.length ? ` Transistors inside blocks are left out (${mm.skipped.slice(0, 6).join(", ")}${mm.skipped.length > 6 ? ", …" : ""}); open the block to analyze them.` : ""}
+          </Note>
+        </>
+      ) : null}
+
+      <div className="sec-h">
+        <span>Noise by device</span>
+        <span className="spacer" />
+        {runButton("noise", "Analyze", () => void runNoise(), !out || !inp || !(f2 > f1))}
+      </div>
+      <div className="set-grid">
+        <div className="set-row">
+          <span className="set-label">Output net</span>
+          <span className="set-value">
+            <Select value={out} aria-label="Output net" onChange={(e) => setOut(e.target.value)}>
               {choices.nets.map((n) => <option key={n} value={n}>{n}</option>)}
             </Select>
           </span>
-        </label>
-        <label className="field">
-          <span className="field-label">Input source</span>
-          <span className="field-input">
-            <Select value={inp} onChange={(e) => setInp(e.target.value)}>
+        </div>
+        <div className="set-row">
+          <span className="set-label">Input source</span>
+          <span className="set-value">
+            <Select value={inp} aria-label="Input source" onChange={(e) => setInp(e.target.value)}>
               {choices.sources.map((n) => <option key={n} value={n}>{n}</option>)}
             </Select>
           </span>
+        </div>
+        <label className="set-row">
+          <span className="set-label">From</span>
+          <span className="set-value"><input type="number" min={1e-3} step="any" value={f1} aria-label="Band start" onChange={(e) => setF1(Number(e.target.value) || 10)} /><span className="unit">Hz</span></span>
         </label>
-        <label className="field">
-          <span className="field-label">From</span>
-          <span className="field-input"><input type="number" min={1e-3} step="any" value={f1} onChange={(e) => setF1(Number(e.target.value) || 10)} /><span className="unit">Hz</span></span>
-        </label>
-        <label className="field">
-          <span className="field-label">To</span>
-          <span className="field-input"><input type="number" min={1} step="any" value={f2} onChange={(e) => setF2(Number(e.target.value) || 1e7)} /><span className="unit">Hz</span></span>
+        <label className="set-row">
+          <span className="set-label">To</span>
+          <span className="set-value"><input type="number" min={1} step="any" value={f2} aria-label="Band end" onChange={(e) => setF2(Number(e.target.value) || 1e7)} /><span className="unit">Hz</span></span>
         </label>
       </div>
-      <div className="row-between" style={{ alignItems: "center" }}>
-        <span className="muted small">
-          {noise ? `${noise.source === "ngspice" ? "ngspice per-device noise" : "Physical estimate"}: ${eng(noise.totalRms, "V")} rms at the output${noise.inputReferredRms !== undefined ? `, ${eng(noise.inputReferredRms, "V")} rms input-referred` : ""}, ${eng(noise.band[0], "Hz")} – ${eng(noise.band[1], "Hz")}` : ""}
-        </span>
-        <button className="primary" disabled={!!busy || !out || !inp || !(f2 > f1)} onClick={() => void runNoise()}>{busy === "noise" ? "Simulating…" : "Analyze noise"}</button>
-      </div>
-      {noise && <NoiseBars report={noise} />}
-      {error && <p className="form-error">{error}</p>}
+      {noise && (
+        <>
+          <div className="figures">
+            <div className="figure"><span>Output noise</span><b>{eng(noise.totalRms, "V")} rms</b></div>
+            {noise.inputReferredRms !== undefined && <div className="figure"><span>Input-referred</span><b>{eng(noise.inputReferredRms, "V")} rms</b></div>}
+            <div className="figure"><span>Band</span><b>{eng(noise.band[0], "Hz")} – {eng(noise.band[1], "Hz")}</b></div>
+            <div className="figure"><span>From</span><b>{noise.source === "ngspice" ? "ngspice" : "Physical estimate"}</b></div>
+          </div>
+          <div className="vt-chart"><NoiseBars report={noise} /></div>
+        </>
+      )}
     </div>
   );
 }
 
 const SEVERITY_LABEL: Record<LintSeverity, string> = { error: "Errors", warning: "Warnings", info: "Notes" };
-const SEVERITY_COLOR: Record<LintSeverity, string> = { error: "var(--error)", warning: "var(--warn)", info: "var(--ink-dim)" };
+const SEVERITY_TONE: Record<LintSeverity, string> = { error: "si-bad", warning: "si-warn", info: "" };
 
 function SoaTab(props: { cell: Cell; env: Env }) {
   const { cell, env } = props;
@@ -707,46 +754,52 @@ function SoaTab(props: { cell: Cell; env: Env }) {
   };
   const groups: LintSeverity[] = ["error", "warning", "info"];
   const row = (f: AnalogLintFinding) => (
-    <li key={f.id} onClick={() => probe(f.device, f.net)} style={{ cursor: f.device || f.net ? "pointer" : undefined, padding: "7px 10px", border: "1px solid var(--line)", background: "var(--panel)", borderRadius: 8, marginBottom: 4 }}>
-      <div style={{ display: "flex", gap: 8, alignItems: "baseline" }}>
-        <span className="badge" style={{ background: "var(--accent-soft)", color: "var(--accent)", width: "auto" }}>{f.category.toUpperCase()}</span>
-        <span style={{ fontWeight: 600 }}>{f.device ?? f.net}</span>
-        {f.value !== undefined && f.limit !== undefined && <span className="muted small">{eng(f.value, f.unit ?? "", 3)} / {eng(f.limit, f.unit ?? "", 3)}</span>}
+    <li key={f.id} className={`vt-finding${f.device || f.net ? " clickable" : ""}`} onClick={() => probe(f.device, f.net)}>
+      <div className="vt-finding-head">
+        <span className="tag">{f.category.toUpperCase()}</span>
+        <b>{f.device ?? f.net}</b>
+        <span className="spacer" />
+        {f.value !== undefined && f.limit !== undefined && <span className="vt-finding-val">{eng(f.value, f.unit ?? "", 3)} of {eng(f.limit, f.unit ?? "", 3)}</span>}
       </div>
-      <div className="small" style={{ marginTop: 2 }}>{f.message}</div>
-      <div className="muted small" style={{ marginTop: 2 }}>Fix: {f.fix}</div>
+      <div>{f.message}</div>
+      <div className="muted small">{f.fix}</div>
     </li>
   );
   return (
     <div>
-      <p className="muted small" style={{ marginTop: 0 }}>
-        Checks gate-oxide and junction stress against each device's {env.pdk.manifest.name} rating (DC point and transient peaks), current-mirror and differential-pair matching, bulk ties, floating gates, self-biased loops without startup, and, when a layout exists, metal electromigration and the static IR drop of the supply nets.
-      </p>
-      <div className="row-between" style={{ gap: 8 }}>
-        <button className="ghost" disabled={busy} onClick={useLatest}>Lint latest results</button>
-        <button className="primary" disabled={busy} onClick={() => void simulateAndLint()}>{busy ? "Simulating…" : "Simulate and lint"}</button>
-      </div>
-      {error && <p className="form-error">{error}</p>}
+      {error && <Note tone="bad">{error}</Note>}
+      {!report && (
+        <p className="muted" title={`Gate-oxide and junction stress against each device's ${env.pdk.manifest.name} rating (DC point and transient peaks), current-mirror and differential-pair matching, bulk ties, floating gates, self-biased loops without startup, and, with a layout, metal electromigration and the supply nets' static IR drop.`}>
+          Check the devices' safe operating area, matching and bias against the {env.pdk.manifest.name} ratings.
+        </p>
+      )}
       {report && (
         <>
-          <p className="small" style={{ margin: "8px 0" }}>
-            <b style={{ color: report.summary.errors ? "var(--error)" : "var(--good)" }}>{report.summary.errors} errors</b>, {report.summary.warnings} warnings, {report.summary.infos} notes — {report.checked.devices} devices, from {source}.
-            {!report.checked.dc && " No operating point: voltage stress was not checked."}
-          </p>
-          {report.findings.length === 0 && <p className="checks-empty good">No analog issues found.</p>}
+          <div className="vt-sum">
+            <b className={report.summary.errors ? "si-bad" : "si-good"}>{report.summary.errors ? `${report.summary.errors} ${report.summary.errors === 1 ? "error" : "errors"}` : "No errors"}</b>
+            <span>{report.summary.warnings} warnings · {report.summary.infos} notes</span>
+            <span className="spacer" />
+            <span className="muted small">{report.checked.devices} devices, {source}</span>
+          </div>
+          {!report.checked.dc && <Note tone="warn">No operating point, so voltage stress was not checked. Use Simulate and lint.</Note>}
+          {report.findings.length === 0 && <Note tone="good">No analog issues found.</Note>}
           {groups.map((g) => {
             const items = report.findings.filter((f) => f.severity === g);
             if (!items.length) return null;
             return (
               <div key={g}>
-                <h4 style={{ margin: "10px 0 4px", color: SEVERITY_COLOR[g] }}>{SEVERITY_LABEL[g]} ({items.length})</h4>
-                <ul style={{ listStyle: "none", padding: 0, margin: 0, maxHeight: 260, overflow: "auto" }}>{items.map(row)}</ul>
+                <div className={`sec-h ${SEVERITY_TONE[g]}`}><span>{SEVERITY_LABEL[g]}</span><span className="n">{items.length}</span></div>
+                <ul className="vt-findings">{items.map(row)}</ul>
               </div>
             );
           })}
           {report.irDrop && <IrDropTable report={report.irDrop} />}
         </>
       )}
+      <div className="dialog-foot">
+        <button className="ghost" disabled={busy} onClick={useLatest}>Lint latest results</button>
+        <button className="primary" disabled={busy} onClick={() => void simulateAndLint()}><Icon name="play" size={11} />{busy ? "Simulating…" : "Simulate and lint"}</button>
+      </div>
     </div>
   );
 }
@@ -756,28 +809,27 @@ function IrDropTable(props: { report: NonNullable<AnalogLintReport["irDrop"]> })
   const { report } = props;
   return (
     <div data-lint="ir-drop">
-      <h4 style={{ margin: "10px 0 4px" }}>Static IR drop</h4>
+      <div className="sec-h"><span>Static IR drop</span><span className="spacer" /><span className="muted small">{report.summary}</span></div>
       {report.nets.length > 0 && (
-        <table className="specs-table small">
+        <table className="data-table">
           <thead>
-            <tr><th>Net</th><th>Current</th><th>Worst drop</th><th>At</th><th>Limit</th><th>R from pins</th></tr>
+            <tr><th>Net</th><th className="num">Current</th><th className="num">Worst drop</th><th>At</th><th className="num">Limit</th><th className="num">R from pins</th></tr>
           </thead>
           <tbody>
             {report.nets.map((n) => (
-              <tr key={n.net} data-ir-net={n.net} onClick={() => probe(n.worstAt.device, n.net)} style={{ cursor: "pointer" }}>
+              <tr key={n.net} data-ir-net={n.net} className={`clickable${n.ok ? "" : " bad"}`} onClick={() => probe(n.worstAt.device, n.net)}>
                 <td>{n.net}</td>
-                <td>{eng(n.current, "A", 3)}</td>
-                <td style={{ color: n.ok ? undefined : "var(--error)", fontWeight: n.ok ? undefined : 600 }}>{eng(n.worstDrop, "V", 3)}</td>
+                <td className="num">{eng(n.current, "A", 3)}</td>
+                <td className="num">{eng(n.worstDrop, "V", 3)}</td>
                 <td>{n.worstAt.device ?? n.worstAt.shape}</td>
-                <td>{eng(n.limit, "V", 3)}</td>
-                <td>{eng(n.resistance, "Ω", 3)}</td>
+                <td className="num">{eng(n.limit, "V", 3)}</td>
+                <td className="num">{eng(n.resistance, "Ω", 3)}</td>
               </tr>
             ))}
           </tbody>
         </table>
       )}
-      <p className="muted small" style={{ margin: "4px 0" }}>{report.summary}</p>
-      {report.skipped.map((s) => <p key={s.net} className="muted small" style={{ margin: "2px 0" }}>{s.reason}</p>)}
+      {report.skipped.map((s) => <Note key={s.net} tone="warn">{s.reason}</Note>)}
     </div>
   );
 }
@@ -791,26 +843,24 @@ export function VerificationToolsBody(props: { initialTab?: VerificationTab; onC
   const [tab, setTab] = useState<VerificationTab>(props.initialTab ?? "optimizer");
   const discovered = useMemo(() => (d ? discoverParams(d.cell, d.env) : []), [d?.cell, d?.env]);
   const [rows, setRows] = useState<TunableRow[] | null>(null);
-  const close = () => (props.onClose ? props.onClose() : useApp.setState({ modal: null }));
   if (!d) return <p className="muted">Open a project first.</p>;
   const pdk: Pdk = d.env.pdk;
-  // Keep the user's ticks and bounds while the discovered set is the same.
+  // Keep the user's choices and bounds while the discovered set is the same.
   const current = rows && rows.length === discovered.length && rows.every((r, i) => r.name === discovered[i].name) ? rows : discovered;
 
   return (
     <div className="verification-tools">
-      <div className="seg" role="tablist" aria-label="Verification tool" style={{ marginBottom: 10, width: "fit-content" }}>
-        <button role="tab" className={tab === "optimizer" ? "on" : ""} onClick={() => setTab("optimizer")}>Optimizer</button>
-        <button role="tab" className={tab === "sensitivity" ? "on" : ""} onClick={() => setTab("sensitivity")}>Sensitivity &amp; noise</button>
-        <button role="tab" className={tab === "soa" ? "on" : ""} onClick={() => setTab("soa")}>SOA &amp; analog lint</button>
+      <div className="vt-tabs">
+        <div className="seg" role="tablist" aria-label="Verification tool">
+          <button role="tab" className={tab === "optimizer" ? "on" : ""} onClick={() => setTab("optimizer")}>Optimizer</button>
+          <button role="tab" className={tab === "sensitivity" ? "on" : ""} onClick={() => setTab("sensitivity")}>Sensitivity &amp; noise</button>
+          <button role="tab" className={tab === "soa" ? "on" : ""} onClick={() => setTab("soa")}>SOA &amp; analog lint</button>
+        </div>
+        <span className="tag" title={`${pdk.manifest.name}, corner ${d.env.project.corner}`}>{d.cell.name} · {d.env.project.corner}</span>
       </div>
-      <p className="muted small" style={{ marginTop: 0 }}>{d.cell.name} · {pdk.manifest.name} · corner {d.env.project.corner}</p>
       {tab === "optimizer" && <OptimizerTab cell={d.cell} env={d.env} rows={current} setRows={setRows} />}
       {tab === "sensitivity" && <SensitivityTab cell={d.cell} env={d.env} rows={current} setRows={setRows} />}
       {tab === "soa" && <SoaTab cell={d.cell} env={d.env} />}
-      <div className="dialog-foot">
-        <button className="ghost" onClick={close}>Close</button>
-      </div>
     </div>
   );
 }

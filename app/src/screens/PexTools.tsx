@@ -4,6 +4,7 @@
 // post-layout across corners with the waveform overlay. State and actions: model/pex-tools.ts.
 
 import { Icon } from "../ui/Icon.tsx";
+import { Switch } from "../ui/Switch.tsx";
 import { formatParasitic } from "../../../core/pex.ts";
 import { useMemo, type ReactNode } from "react";
 import { formatVolts } from "../../../core/ir-drop.ts";
@@ -244,10 +245,7 @@ export function CornersSection({ children }: { children?: ReactNode }) {
   const mine = corners && corners.cellId === cellId ? corners.result : null;
   return (
     <div data-layout="pre-post-corners">
-      <label className="si-kv">
-        <span>All corners</span>
-        <input type="checkbox" checked={all} onChange={(e) => pexTools.setAllCorners(e.target.checked)} />
-      </label>
+      <Switch label="All corners" checked={all} onChange={pexTools.setAllCorners} />
       {children}
       {(busy || (waves && waves.cellId === cellId)) && (
         <div className="si-bar">
@@ -304,11 +302,11 @@ export function SpecBudgetSection() {
           {busy ? `Calibrating ${busy.done}/${busy.total}` : cal ? "Recalibrate" : "Calibrate"}
         </button>
       </div>
+      <Switch label="Auto-verify" title="Re-measure the specs with SPICE when the layout has been still for 1.5 s" checked={st.autoVerify} disabled={!cal} onChange={pexBudget.setAutoVerify} />
+      <Switch label="Show strip" title="Show the spec budget strip under the routing bar" data-layout="budget-strip-toggle" checked={st.stripForced} onChange={pexBudget.setStripForced} />
       <div className="si-bar">
         <button className="ghost small" disabled={!cal} onClick={() => pexBudget.clear()}>Clear</button>
         <button className="ghost small" disabled={!cal || st.verifying} onClick={() => void pexBudget.verifyNow()}>{st.verifying ? "Verifying…" : "Verify now"}</button>
-        <label className="si-check inline small"><input type="checkbox" checked={st.autoVerify} disabled={!cal} onChange={(e) => pexBudget.setAutoVerify(e.target.checked)} /> Auto-verify</label>
-        <label className="si-check inline small"><input type="checkbox" data-layout="budget-strip-toggle" checked={st.stripForced} onChange={(e) => pexBudget.setStripForced(e.target.checked)} /> Show strip</label>
       </div>
       {rows.length > 0 && (
         <table className="si-table" data-layout="budget-table">

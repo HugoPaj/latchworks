@@ -19,6 +19,8 @@ export function NumberField(props: {
   disabled?: boolean;
   /** A small button on the input's row, such as fx. */
   action?: ReactNode;
+  /** What the field means, as its tooltip. */
+  title?: string;
 }) {
   const show = (v: number) => (props.mode === "eng" ? eng(v, props.unit, 6) : String(v));
   const [text, setText] = useState(show(props.value));
@@ -45,7 +47,7 @@ export function NumberField(props: {
   };
 
   return (
-    <label className={`field${bad ? " bad" : ""}`}>
+    <label className={`field${bad ? " bad" : ""}`} title={props.title}>
       <span className="field-label">{props.label}</span>
       <span className="field-input">
         <input
@@ -75,8 +77,9 @@ export function NumberField(props: {
 export function TextField(props: { label: string; value: string; onChange: (v: string) => void; autoFocus?: boolean; note?: string; action?: ReactNode }) {
   const [text, setText] = useState(props.value);
   useEffect(() => setText(props.value), [props.value]);
+  // The note explains the field: a tooltip, not a grey line under it (DESIGN.md, Copy).
   return (
-    <label className="field">
+    <label className="field" title={props.note}>
       <span className="field-label">{props.label}</span>
       <span className="field-input">
         <input
@@ -89,16 +92,15 @@ export function TextField(props: { label: string; value: string; onChange: (v: s
         />
         {props.action}
       </span>
-      {props.note && <span className="field-note">{props.note}</span>}
     </label>
   );
 }
 
 /** A select; an option marked `missing` (a value no longer in the drawing, or none chosen yet) outlines the field in red. */
-export function SelectField<T extends string>(props: { label: string; value: T; options: { value: T; label: string; missing?: boolean }[]; onChange: (v: T) => void }) {
+export function SelectField<T extends string>(props: { label: string; value: T; options: { value: T; label: string; missing?: boolean }[]; onChange: (v: T) => void; title?: string }) {
   const missing = props.options.some((o) => o.missing && o.value === props.value);
   return (
-    <label className={`field${missing ? " bad" : ""}`}>
+    <label className={`field${missing ? " bad" : ""}`} title={props.title}>
       <span className="field-label">{props.label}</span>
       <span className="field-input">
         <Select value={props.value} onChange={(e) => props.onChange(e.target.value as T)}>
