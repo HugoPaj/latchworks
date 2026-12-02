@@ -56,6 +56,7 @@ node tools/cli.ts export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|
 node tools/cli.ts migrate <projectDir> --to <pdkId> --out <dir>
 node tools/cli.ts import-gds <file.gds|file.oas> --pdk <pdkId> [--cell name] [--map 81/4=MET2,...] [--json]
 node tools/cli.ts padring <projectDir> [--cell name] [--pads S:analog:in,E:vdd,...] [--die WxH] [--supply net] [--ground net] [--no-seal] [--check id] [--out dir] [--save | --remove] [--json]
+node tools/cli.ts diff-layout <projectBefore> <projectAfter> [--cell name] [--include-fill] [--svg out.svg] [--json]
 ```
 
 Exit codes: 0 success, 1 a check, spec or simulation failed, 2 bad usage or setup.
@@ -348,6 +349,24 @@ Live spec budget (edit → live PEX → spec risk):
   calibration, matched nets, or "Show strip" in the PEX drawer); `SpecBudgetSection` in
   `PexTools.tsx` is the per-net budget table.
 - Tests: `test/pex-budget.test.ts` (every PDK; analytic spec models with exact derivatives).
+
+Visual layout diffs: `core/layout-diff.ts` (pure, re-exported by `layout.ts`) compares two
+layouts of a cell on three levels. `diffLayouts(before, after, opts)` gives the semantic diff
+(devices by id: added, removed, moved with its vector, turned or mirrored, resized, overrides,
+rewired; placed sub-cells; pins, labels and layout constraints; nets whose wiring changed per
+layer), the exact per-layer XOR of the flattened geometry (`layoutXor`, dummy fill left out
+unless `ignoreFill: false`) clustered into review hunks (`clusterDiffHunks`, gap max(2 µm, 20 λ)),
+and the scorecard: built-in DRC fixed/introduced, LVS verdicts and regression, constraints,
+PEX ΔC/ΔR per net, IR-drop/EM (with `deviceCurrents`) and size. `renderLayoutDiffSvg` draws it
+standalone (unchanged dimmed, added green, removed red, move arrows, hunks, scorecard line);
+`layoutDiffJson` is the JSON form. In the app, `app/src/ui/LayoutCompare.tsx` is the viewer
+(overlay/XOR, side by side with a shared view and cursor, swipe; layer and fill filters; hunks,
+devices and nets; accept/reject and "Pin comment here" in proposal review). Compare shows it
+under a Schematic | Layout toggle when either version has a layout (Layout first when opened
+from the Layout workspace or from the proposal); the review dock's Proposals tab shows each
+changed layout's summary (`app/src/model/layout-review.ts`) and "Inspect layout diff". The CLI's
+`diff-layout` exits 1 when the change adds DRC violations, worsens LVS or breaks a constraint.
+Tests: `test/layout-diff.test.ts` (every PDK, the CLI).
 
 ## Review tools, run history, testbenches, E2EE live sessions
 

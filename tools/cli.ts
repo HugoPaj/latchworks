@@ -9,6 +9,7 @@
 //   node tools/cli.ts migrate <projectDir> --to <pdkId> --out <dir> [--no-scale-voltages] [--keep-widths]
 //   node tools/cli.ts import-gds <file.gds|file.oas> --pdk <pdkId> [--cell name] [--map 81/4=MET2,...] [--json]
 //   node tools/cli.ts padring <projectDir> [--cell name] [--pads S:analog:in,E:vdd,...] [--die WxH] [--no-seal] [--check id] [--out dir] [--save | --remove] [--json]
+//   node tools/cli.ts diff-layout <projectBefore> <projectAfter> [--cell name] [--include-fill] [--svg out.svg] [--json]
 //
 // Exit codes: 0 success, 1 a check, spec or simulation failed, 2 bad usage or setup.
 
@@ -17,7 +18,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { SHUTTLE_TEMPLATES, shuttleOffered } from "../core/digital-flow.ts";
 import { hbAmplitude, hbThd } from "../core/harmonic-balance.ts";
-import { addSupplyPins, exportGds, exportOasis, generateLayoutFromCell, runDrc, runLvs, supplyNets, type LayerName, type LayoutCell } from "../core/layout.ts";
+import { addSupplyPins, diffLayouts, exportGds, exportOasis, formatCapDelta, formatResDelta, generateLayoutFromCell, layoutDiffJson, renderLayoutDiffSvg, runDrc, runLvs, supplyNets, type LayerName, type LayoutCell } from "../core/layout.ts";
 import { importGds, type GdsImport } from "../core/gds-import.ts";
 import { densityReport, dieAround } from "../core/density.ts";
 import { addFill } from "../core/fill.ts";
@@ -226,11 +227,13 @@ function quickFigures(plots: PlotData[]): Record<string, number> {
 interface Args {
   cmd: string;
   dir: string;
+  /** Positional arguments after the folder (diff-layout's second project). */
+  rest: string[];
   flags: Record<string, string | true>;
 }
 
-const VALUE_FLAGS = new Set(["cell", "corner", "engine", "format", "out", "to", "testbench", "check", "shuttle", "pdk", "map", "die", "pads", "supply", "ground"]);
-const BOOL_FLAGS = new Set(["json", "no-scale-voltages", "keep-widths", "help", "post-layout", "fill", "no-seal", "save", "remove"]);
+const VALUE_FLAGS = new Set(["svg", "cell", "corner", "engine", "format", "out", "to", "testbench", "check", "shuttle", "pdk", "map", "die", "pads", "supply", "ground"]);
+const BOOL_FLAGS = new Set(["include-fill", "json", "no-scale-voltages", "keep-widths", "help", "post-layout", "fill", "no-seal", "save", "remove"]);
 
 function parseArgs(argv: string[]): Args {
   const pos: string[] = [];
@@ -256,7 +259,7 @@ function parseArgs(argv: string[]): Args {
       }
     } else pos.push(a);
   }
-  return { cmd: pos[0] ?? "", dir: pos[1] ?? "", flags };
+  return { cmd: pos[0] ?? "", dir: pos[1] ?? "", rest: pos.slice(2), flags };
 }
 
 const USAGE = `Latchworks CLI
@@ -271,6 +274,7 @@ const USAGE = `Latchworks CLI
   import-gds <file.gds|file.oas> --pdk <pdkId> [--cell name] [--map 81/4=MET2,...] [--json]
   padring <projectDir> [--cell name] [--pads S:analog:in,E:vdd,...] [--die WxH µm] [--supply net] [--ground net] [--no-seal]
           [--check drc-klayout|drc-magic|lvs-klayout|...] [--out dir] [--save | --remove] [--json]
+  diff-layout <projectBefore> <projectAfter> [--cell name] [--include-fill] [--svg out.svg] [--json]
 `;
 
 interface Io {
@@ -801,6 +805,86 @@ function cmdPadring(a: Args, io: Io): number {
   return failing ? 1 : missing ? 2 : 0;
 }
 
+// ---------- layout diff ----------
+
+/** The layout a cell has: the stored one, else the one generated from its schematic (null without devices). */
+function layoutOf(cell: Cell, env: Env, pdk: LoadedPdk): { layout: LayoutCell; circuit: Circuit } | null {
+  const { circuit } = toCircuit(cell, env);
+  if (cell.layout) return { layout: cell.layout, circuit };
+  const layout = generateLayoutFromCell(circuit, { pdk });
+  return layout.devices.length ? { layout, circuit } : null;
+}
+
+/**
+ * Compares the layouts of the same cells in two project folders: the semantic changes, the
+ * per-layer XOR in hunks and the scorecard. Exit 1 when the change introduces DRC violations,
+ * makes LVS worse or breaks a layout constraint.
+ */
+function cmdDiffLayout(a: Args, io: Io): number {
+  const afterDir = a.rest[0];
+  if (!afterDir) throw new UsageError(`diff-layout needs two project folders: the one before and the one after.\n\n${USAGE}`);
+  const A = load(a.dir), B = load(afterDir);
+  if (A.project.pdk.id !== B.project.pdk.id) throw new UsageError(`The two projects use different PDKs (${A.project.pdk.id} and ${B.project.pdk.id}). Migrate one first (cli migrate).`);
+  const names = typeof a.flags.cell === "string" ? [a.flags.cell] : [...new Set([...A.project.cells, ...B.project.cells].map((c) => c.name))];
+  const find = (p: Project, n: string) => p.cells.find((c) => c.name.toLowerCase() === n.toLowerCase());
+  if (typeof a.flags.cell === "string" && !find(A.project, a.flags.cell) && !find(B.project, a.flags.cell)) throw new UsageError(`No cell called "${a.flags.cell}" in either project. Cells: ${[...new Set([...A.project.cells, ...B.project.cells].map((c) => c.name))].join(", ")}.`);
+  const svgPath = typeof a.flags.svg === "string" ? resolve(a.flags.svg) : null;
+  const out: Record<string, unknown>[] = [];
+  const notes: string[] = [];
+  let regression = false;
+  let written = 0;
+  for (const name of names) {
+    const ca = find(A.project, name), cb = find(B.project, name);
+    if (!ca || !cb) {
+      notes.push(`${name}: only in the ${ca ? "first" : "second"} project; nothing to compare it with.`);
+      continue;
+    }
+    const la = layoutOf(ca, A.env, A.pdk), lb = layoutOf(cb, B.env, B.pdk);
+    if (!la || !lb) {
+      if (la || lb) notes.push(`${name}: has a layout only in the ${la ? "first" : "second"} project. Generate the other one first.`);
+      continue;
+    }
+    const d = diffLayouts(la.layout, lb.layout, { circuit: lb.circuit, beforeCircuit: la.circuit, env: { pdk: B.pdk }, ignoreFill: !a.flags["include-fill"], beforeConstraints: ca.layoutConstraints ?? la.layout.layoutConstraints, afterConstraints: cb.layoutConstraints ?? lb.layout.layoutConstraints });
+    const s = d.scorecard;
+    if ((s.drc?.introduced.length ?? 0) > 0 || s.lvs?.regression || s.constraints?.regression) regression = true;
+    let file: string | undefined;
+    if (svgPath && (!d.identical || names.length === 1)) {
+      file = written || names.length > 1 ? svgPath.replace(/(\.svg)?$/i, `-${name.replace(/[^A-Za-z0-9_.-]/g, "_")}.svg`) : svgPath;
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, renderLayoutDiffSvg(la.layout, lb.layout, d, { theme: "light", title: `${name} layout diff` }));
+      written++;
+    }
+    out.push({ cell: name, ...layoutDiffJson(d), ...(file ? { svg: file } : {}) });
+    if (a.flags.json) continue;
+    io.out.push(`${name}: ${d.summary}`);
+    if (d.identical) continue;
+    io.out.push(`  XOR: +${d.addedAreaUm2} µm² added, −${d.removedAreaUm2} µm² removed on ${d.layers.filter((l) => l.added.length || l.removed.length).map((l) => l.layer).join(", ") || "no layer"}`);
+    for (const h of d.hunks.slice(0, 12)) io.out.push(`  ${h.id.padEnd(4)} (${(h.bbox.x1 / 1000).toFixed(2)}, ${(h.bbox.y1 / 1000).toFixed(2)}) µm  ${h.summary}`);
+    if (d.hunks.length > 12) io.out.push(`  and ${d.hunks.length - 12} more hunks; use --json for all of them`);
+    for (const x of d.devices) io.out.push(`  device ${x.id}: ${x.status === "changed" ? x.tags.join(", ") : x.status}${x.dxNm !== undefined ? ` by (${(x.dxNm / 1000).toFixed(3)}, ${((x.dyNm ?? 0) / 1000).toFixed(3)}) µm` : ""}`);
+    for (const x of d.refs) io.out.push(`  placement ${x.id}: ${x.status === "changed" ? x.tags.join(", ") : x.status}`);
+    for (const x of d.pins) io.out.push(`  pin ${x.name}: ${x.status}${x.from ? ` (was ${x.from})` : ""}`);
+    for (const x of d.constraints) io.out.push(`  constraint ${x.id}: ${x.status}`);
+    if (d.nets.length) io.out.push(`  nets rerouted: ${d.nets.map((n) => `${n.net} (${n.status})`).join(", ")}`);
+    const g = s.geometry;
+    io.out.push(`  Size: ${g.widthBeforeUm} × ${g.heightBeforeUm} → ${g.widthAfterUm} × ${g.heightAfterUm} µm (${g.areaPct > 0 ? "+" : ""}${g.areaPct}% area, ${g.shapeDelta >= 0 ? "+" : ""}${g.shapeDelta} shapes)`);
+    if (s.drc) io.out.push(`  Built-in DRC: ${s.drc.beforeCount} → ${s.drc.afterCount} (${s.drc.fixed.length} fixed, ${s.drc.introduced.length} new)`);
+    for (const v of s.drc?.introduced.slice(0, 10) ?? []) io.out.push(`    new: ${v.message} ${v.fix}`);
+    if (s.lvs) io.out.push(`  Built-in LVS: ${s.lvs.verdictBefore} → ${s.lvs.verdictAfter}${s.lvs.regression ? `. ${s.lvs.summaryAfter}` : ""}`);
+    if (s.constraints) io.out.push(`  Constraints: ${s.constraints.passingBefore}/${s.constraints.totalBefore} → ${s.constraints.passingAfter}/${s.constraints.totalAfter} passing`);
+    if (s.pex) io.out.push(`  Parasitics: ΔC ${formatCapDelta(s.pex.totalCapDelta_F)}, ΔR ${formatResDelta(s.pex.totalResDelta_ohm)}, coupling ΔC ${formatCapDelta(s.pex.couplingCapDelta_F)}${s.pex.nets.length ? `; most changed: ${s.pex.nets.slice(0, 4).map((n) => `${n.net} ${formatCapDelta(n.cDelta)}`).join(", ")}` : ""}`);
+    for (const n of s.notes) io.out.push(`  note: ${n}`);
+    if (file) io.out.push(`  wrote ${file}`);
+  }
+  if (!out.length && !notes.length) throw new UsageError("Neither project has a cell with devices to lay out.");
+  if (a.flags.json) io.out.push(JSON.stringify({ ok: !regression, pdk: B.pdk.id, cells: out, notes }, null, 2));
+  else {
+    for (const n of notes) io.out.push(`note: ${n}`);
+    if (regression) io.out.push("The change makes DRC, LVS or the layout constraints worse; see above.");
+  }
+  return regression ? 1 : 0;
+}
+
 /** Runs the CLI with the given arguments (without "node tools/cli.ts"). Never exits the process. */
 export async function runCli(argv: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
   const io: Io = { out: [], err: [] };
@@ -821,6 +905,7 @@ export async function runCli(argv: string[]): Promise<{ code: number; stdout: st
       else if (a.cmd === "migrate") code = cmdMigrate(a, io);
       else if (a.cmd === "import-gds") code = cmdImportGds(a, io);
       else if (a.cmd === "padring") code = cmdPadring(a, io);
+      else if (a.cmd === "diff-layout") code = cmdDiffLayout(a, io);
       else throw new UsageError(`Unknown command "${a.cmd}".\n\n${USAGE}`);
     }
   } catch (e) {

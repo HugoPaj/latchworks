@@ -14,6 +14,10 @@ import { Dialog } from "./Dialog.tsx";
 import { Select } from "./Select.tsx";
 import { review, useCollab } from "../collab/session.ts";
 import { useProposalView } from "./proposal-view.ts";
+import { LayoutCompare, useCompareKind } from "./LayoutCompare.tsx";
+import { toCircuit } from "../../../core/model/circuit.ts";
+import type { Circuit } from "../../../core/netlist.ts";
+import { postComment } from "./ReviewDock.tsx";
 
 type Status = "added" | "removed" | "changed";
 
@@ -272,6 +276,9 @@ function CompareView() {
   const [view, setView] = useState<View | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
   const [confirm, setConfirm] = useState(false);
+  // Schematic or layout: what Compare was opened for (the proposal's layout diff), else the workspace.
+  const [kind, setKind] = useState<"schematic" | "layout">(() => useCompareKind.getState().kind ?? (useApp.getState().workspace === "layout" ? "layout" : "schematic"));
+  useEffect(() => useCompareKind.setState({ kind: null }), []);
   const stage = useRef<HTMLDivElement>(null);
   const close = () => (useProposalView.setState({ on: false }), useApp.setState({ modal: null }));
   const cellId = cell?.id;
@@ -359,6 +366,19 @@ function CompareView() {
     return { before, after, ghosts };
   }, [diff, cell, loaded, envNow, envOld]);
 
+  const hasLayout = !!(cell?.layout || loaded?.cell.layout);
+  const showLayout = kind === "layout" && hasLayout;
+  const circuitOf = (c: Cell | undefined, env: Env | null): Circuit | undefined => {
+    if (!c || !env) return undefined;
+    try {
+      return toCircuit(c, env).circuit;
+    } catch {
+      return undefined;
+    }
+  };
+  const circuitNow = useMemo(() => (showLayout ? circuitOf(cell ?? undefined, envNow) : undefined), [showLayout, cell, envNow]);
+  const circuitOld = useMemo(() => (showLayout ? circuitOf(loaded?.cell, envOld) : undefined), [showLayout, loaded, envOld]);
+
   if (!cell || !project || !pdk) return null;
 
   const boxOf = (id: string): Box | null => {
@@ -442,14 +462,45 @@ function CompareView() {
           </Select>
         )}
         <span className="spacer" />
-        <div className="seg" role="group" aria-label="Layout">
-          <button className={mode === "side" ? "on" : ""} onClick={() => (setMode("side"), (fitted.current = null))}>Side by side</button>
-          <button className={mode === "overlay" ? "on" : ""} onClick={() => (setMode("overlay"), (fitted.current = null))}>Overlay</button>
-        </div>
-        <button className="ghost" onClick={() => (fitted.current = null, setLoaded((l) => (l ? { ...l } : l)))} title="Show both versions completely">Fit</button>
+        {hasLayout && (
+          <div className="seg" role="group" aria-label="What to compare">
+            <button className={!showLayout ? "on" : ""} data-compare-kind="schematic" onClick={() => setKind("schematic")}>Schematic</button>
+            <button className={showLayout ? "on" : ""} data-compare-kind="layout" onClick={() => setKind("layout")}>Layout</button>
+          </div>
+        )}
+        {!showLayout && (
+          <>
+            <div className="seg" role="group" aria-label="Layout">
+              <button className={mode === "side" ? "on" : ""} onClick={() => (setMode("side"), (fitted.current = null))}>Side by side</button>
+              <button className={mode === "overlay" ? "on" : ""} onClick={() => (setMode("overlay"), (fitted.current = null))}>Overlay</button>
+            </div>
+            <button className="ghost" onClick={() => (fitted.current = null, setLoaded((l) => (l ? { ...l } : l)))} title="Show both versions completely">Fit</button>
+          </>
+        )}
         <button className="x" onClick={close} aria-label="Close">×</button>
       </div>
 
+      {showLayout ? (
+        <LayoutCompare
+          before={loaded?.cell.layout}
+          after={cell.layout}
+          circuit={circuitNow}
+          beforeCircuit={circuitOld}
+          pdk={pdk}
+          beforeConstraints={loaded?.cell.layoutConstraints}
+          afterConstraints={cell.layoutConstraints}
+          beforeLabel={oldLabel}
+          afterLabel={nowLabel}
+          theme={theme}
+          {...(proposing
+            ? {
+                onAccept: () => (review.accept(), close()),
+                onReject: () => (review.reject(), close()),
+                onCommentAt: (at: { x: number; y: number; layer?: string }, text: string) => postComment({ kind: "layout", cell: cell.id, x: at.x, y: at.y, ...(at.layer ? { layer: at.layer } : {}) }, text),
+              }
+            : {})}
+        />
+      ) : (
       <div className="cmp-body">
         <aside className="cmp-side">
           <div className={`cmp-summary${diff ? (diff.connectivityChanged ? " warn" : " ok") : ""}`}>
@@ -530,6 +581,7 @@ function CompareView() {
           )}
         </div>
       </div>
+      )}
     </Dialog>
   );
 }

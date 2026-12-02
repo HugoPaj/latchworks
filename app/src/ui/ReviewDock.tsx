@@ -8,7 +8,9 @@ import { addComment, anchorText, deleteComment, editComment, orphaned, replyTo, 
 import type { Comment, CommentAnchor } from "../../../core/model/types.ts";
 import { layoutActions, useLayout } from "../model/layout-store.ts";
 import { review, useCollab } from "../collab/session.ts";
-import { actions, derived, useApp } from "../store.ts";
+import { actions, derived, pdkOf, useApp } from "../store.ts";
+import { proposalLayoutDiffs } from "../model/layout-review.ts";
+import { useCompareKind } from "./LayoutCompare.tsx";
 import { Icon } from "./Icon.tsx";
 import { useProposalView } from "./proposal-view.ts";
 import { jobSeconds, ordered, queueSummary, type Job } from "../model/jobs.ts";
@@ -196,6 +198,41 @@ export function reviewProposal() {
   useApp.setState({ modal: "compare" });
 }
 
+/** Opens Compare on a cell's layout diff in the waiting proposal. */
+export function inspectLayoutDiff(cellId: string) {
+  if (useApp.getState().cellId !== cellId) actions.openCell(cellId);
+  useCompareKind.setState({ kind: "layout" });
+  reviewProposal();
+}
+
+/** The layout diff of each cell the waiting proposal changes the layout of, with a button to inspect it. */
+function ProposalLayoutDiffs() {
+  const proposal = useCollab((s) => s.proposal);
+  const project = useApp((s) => s.project);
+  const pdks = useApp((s) => s.pdks);
+  const diffs = useMemo(() => {
+    const pair = proposal ? review.projects() : null;
+    if (!pair) return [];
+    try {
+      return proposalLayoutDiffs(pair.base, pair.proposed, pdkOf(pair.proposed, pdks));
+    } catch {
+      return [];
+    }
+  }, [proposal, project, pdks]);
+  return (
+    <>
+      {diffs.map((d) => (
+        <div key={d.cellId} className="rv-layout-diff" data-review="layout-diff">
+          <span>Layout of <b>{d.cellName}</b>: {d.diff.summary}</span>
+          <div className="rv-row">
+            <button className="ghost small" data-review="inspect-layout" onClick={() => inspectLayoutDiff(d.cellId)}>Inspect layout diff</button>
+          </div>
+        </div>
+      ))}
+    </>
+  );
+}
+
 function ProposalsPane() {
   const on = useCollab((s) => s.review);
   const proposal = useCollab((s) => s.proposal);
@@ -211,6 +248,7 @@ function ProposalsPane() {
         <div className="rv-thread" data-review="proposal">
           <div className="rv-meta"><b>{proposal.agents.join(", ")}</b> <span className="muted">proposes</span></div>
           <p>{proposal.summary}</p>
+          <ProposalLayoutDiffs />
           <div className="rv-row">
             <button className="ghost small" data-review="compare" onClick={reviewProposal}>Review in Compare</button>
             <span className="spacer" />
