@@ -13,7 +13,7 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, statfsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chromium, type Browser, type Page } from "playwright-core";
+import { chromium, type Browser, type Locator, type Page } from "playwright-core";
 
 /** Free space Chromium needs for its shared memory, with a margin (measured peak: about 250 MB). */
 export const CHROMIUM_SHM_MB = 400;
@@ -79,6 +79,17 @@ export async function launchBrowser(): Promise<Browser> {
   // Without this switch Chromium keeps its shared memory in /dev/shm.
   const ignoreDefaultArgs = chromiumShm() === "dev-shm" ? ["--disable-dev-shm-usage"] : undefined;
   return chromium.launch({ executablePath, headless: true, ignoreDefaultArgs });
+}
+
+/** The value of the app's own drop-down (`<Select>` in src/ui/Select.tsx): its button carries it. */
+export async function selectValue(select: Locator): Promise<string> {
+  return (await select.getAttribute("data-value")) ?? "";
+}
+
+/** Picks a value in the app's own drop-down: opens its list and clicks the option. */
+export async function chooseOption(select: Locator, value: string): Promise<void> {
+  await select.click();
+  await select.page().locator(`.select-menu [role=option][data-value=${JSON.stringify(value)}]`).click();
 }
 
 /**

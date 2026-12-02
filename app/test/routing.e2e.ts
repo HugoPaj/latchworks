@@ -48,7 +48,7 @@ assert.ok(["webgl2", "canvas2d"].includes(await page.evaluate("window.latchworks
 // ---------- routing modes and the metal stack on keys 1-7 ----------
 
 await focusWorkspace();
-await page.keyboard.press("r");
+await page.keyboard.press("w");
 const modes = page.locator('[data-layout="route-mode"]');
 await modes.waitFor();
 assert.deepEqual(await modes.locator("button").evaluateAll((b) => b.map((x) => x.getAttribute("data-mode"))), ["manual", "assisted", "diffpair", "symmetric", "bus", "shield"]);

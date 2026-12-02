@@ -1,6 +1,6 @@
 // Drives layout hierarchy through the real UI in headless Chromium: a test bench that uses
 // the NAND2 starter cell as a block is generated with the NAND2 as a placed sub-cell, DRC and
-// LVS are clean through it, the placement is selected with the mouse, turned (T) and dragged
+// LVS are clean through it, the placement is selected with the mouse, turned (R) and dragged
 // (undo puts it back), descended into (X), edited there, and returned from (Shift+X) with the
 // edit carried into the parent; another cell is placed from the Place cell dialog (I), and the
 // GDSII export holds one structure per cell with references.
@@ -86,8 +86,8 @@ const mid = { x: (b0.x1 + b0.x2) / 2, y: b0.y1 + (b0.y2 - b0.y1) / 4 };
 const p = await L(mid.x, mid.y);
 await page.mouse.click(p.x, p.y);
 assert.equal(await S<string | null>("(s) => s.selectedRef"), "X1", "a click on the placed cell selects it");
-await page.keyboard.press("t");
-assert.equal((await layout()).refs![0].rot, 90, "T turns it a quarter");
+await page.keyboard.press("r");
+assert.equal((await layout()).refs![0].rot, 90, "R turns it a quarter");
 await page.keyboard.press("Control+z");
 assert.equal((await layout()).refs![0].rot, 0, "undo turns it back");
 const before = (await layout()).refs![0];

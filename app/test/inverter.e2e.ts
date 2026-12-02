@@ -217,6 +217,7 @@ assert.equal(await cellText("Period"), "10 ns");
     actions.edit(c => ({ ...c, parts: c.parts.map(p => p.kind === "vsource" ? { ...p, wave: { type: "dc", v: Number((vdd / 2).toFixed(3)) } } : p) }), "e2e");
   })()`);
   await page.getByRole("tab", { name: "Simulate" }).click();
+  await page.locator('[data-tut-id="rb-more-analyses"]').click();
   await page.locator('[data-tut-id="rb-sim-ac"]').click();
   await page.locator('.sim-sec[data-sec="ac"] .sim-check').check();
   assert.equal(await state<boolean>("(s, c) => c.sim.ac.on"), true);

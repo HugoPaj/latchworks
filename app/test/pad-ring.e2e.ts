@@ -14,7 +14,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { clickRibbon, launchBrowser, shotsDir, tempDir } from "./e2e-env.ts";
+import { clickRibbon, launchBrowser, selectValue, shotsDir, tempDir } from "./e2e-env.ts";
 import { inverterCell } from "../src/model/examples.ts";
 import type { Project } from "../../core/model/types.ts";
 import { readGds, validateGds } from "../../core/gds.ts";
@@ -83,23 +83,23 @@ if (!info.padRing) {
 assert.equal(await dialog.locator('[data-padring="no-supply"]').count(), 0, "no missing-supply warning");
 assert.equal(await dialog.locator('[data-padring="supply-pins"]').count(), 0, "no regenerate detour");
 const ports = await S<string[]>("(s, l) => l.ports");
-const supply = await dialog.locator('[data-field="supply"]').inputValue();
-const ground = await dialog.locator('[data-field="ground"]').inputValue();
+const supply = await selectValue(dialog.locator('[data-field="supply"]'));
+const ground = await selectValue(dialog.locator('[data-field="ground"]'));
 assert.ok(supply && ports.includes(supply), `core supply ${supply} among the ports ${ports.join(", ")}`);
 assert.equal(ground, "0");
 
 // The suggested plan: a signal pad on each other core port, the core supply and ground pads and the I/O supplies.
 const rows = dialog.locator("[data-pad-row]");
 const suggested = await rows.count();
-const plan = await rows.evaluateAll((els) => els.map((e) => [...e.querySelectorAll("select")].map((x) => (x as HTMLSelectElement).value).join(":")));
-const nets = await dialog.locator('[data-field="net"]').evaluateAll((els) => els.map((e) => (e as HTMLSelectElement).value));
+const plan = await rows.evaluateAll((els) => els.map((e) => [...e.querySelectorAll(".select")].map((x) => x.getAttribute("data-value") ?? "").join(":")));
+const nets = await dialog.locator('[data-field="net"]').evaluateAll((els) => els.map((e) => e.getAttribute("data-value") ?? ""));
 assert.deepEqual([...nets].sort(), ports.filter((p) => p !== supply && p !== ground).sort(), `a signal pad per core port: ${plan.join(", ")}`);
 assert.equal(suggested, nets.length + 4, `plus the core and I/O supply pads: ${plan.join(", ")}`);
 const coreShapes2 = await S<number>("(s, l) => l.shapes.length");
 await shot(`${pdkId}-dialog`);
 
 // Without the core supply pad the generator refuses and says what to add.
-const vddRow = await dialog.locator('[data-field="kind"]').evaluateAll((els) => els.findIndex((e) => (e as HTMLSelectElement).value === "vdd"));
+const vddRow = await dialog.locator('[data-field="kind"]').evaluateAll((els) => els.findIndex((e) => e.getAttribute("data-value") === "vdd"));
 assert.ok(vddRow >= 0, "a core supply pad is suggested");
 await dialog.locator(`[data-pad-remove="${vddRow}"]`).click();
 await dialog.locator('[data-padring="generate"]').click();

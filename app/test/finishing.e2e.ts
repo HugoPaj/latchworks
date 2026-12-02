@@ -125,7 +125,7 @@ await page.evaluate(`window.latchworks.layoutActions.redo()`);
 assert.equal(await fills(), n, "redo restores it");
 
 // The foundry's antenna and density decks on the filled die.
-await page.locator('[data-layout="finish"] button', { hasText: "Run antenna and density decks" }).click();
+await page.locator('[data-layout="finish"] [data-layout="run-finish"]').click();
 await page.waitForFunction(`(() => { const s = window.latchworks.useLayout.getState(); return s.signoffBusy.length === 0 && Object.values(s.signoff).some((r) => /^(antenna|density)-/.test(r.report.check)); })()`, undefined, { timeout: 600_000 });
 type Rep = { check: string; status: string; clean: boolean; summary: string; fix?: string };
 const reports = (await page.evaluate(`Object.values(window.latchworks.useLayout.getState().signoff).map((r) => ({ check: r.report.check, status: r.report.status, clean: r.report.clean, summary: r.report.summary, fix: r.report.fix }))`)) as Rep[];

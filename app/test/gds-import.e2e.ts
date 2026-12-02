@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { launchBrowser, shotsDir, tempDir } from "./e2e-env.ts";
+import { chooseOption, launchBrowser, selectValue, shotsDir, tempDir } from "./e2e-env.ts";
 import { toCircuit } from "../../core/model/circuit.ts";
 import { inverterCell } from "../src/model/examples.ts";
 import type { Project } from "../../core/model/types.ts";
@@ -75,12 +75,12 @@ try {
   await (await chooser).setFiles({ name: "inverter.gds", mimeType: "application/octet-stream", buffer: Buffer.from(gds) });
   const dialog = page.locator('[data-gds="dialog"]');
   await dialog.waitFor();
-  assert.equal(await dialog.locator('[data-gds="cell"]').inputValue(), top.name, "the top cell is chosen");
+  assert.equal(await selectValue(dialog.locator('[data-gds="cell"]')), top.name, "the top cell is chosen");
   const row = dialog.locator('[data-gds-layer="81/4"]');
   assert.match(await row.innerText(), /81\/4[\s\S]*1[\s\S]*Leave out[\s\S]*not one of the SKY130 layout layers/);
   await new Promise((r) => setTimeout(r, 400)); // the dialog's fade-in
   await page.screenshot({ path: join(shots, "gds-import-dialog.png") });
-  await row.locator("select").selectOption("MET3");
+  await chooseOption(row.locator(".select"), "MET3");
   assert.match(await row.innerText(), /Read as Metal 3 \(met2\)/);
   await dialog.locator('[data-gds="import"]').click();
   await dialog.waitFor({ state: "detached" });

@@ -279,7 +279,7 @@ export function FinishPanel({ layout }: { layout: LayoutCell }) {
           {checks.length > 0 && (
             <>
               <span className="spacer" />
-              <button className="ghost small" disabled={busy.length > 0} onClick={() => void layoutActions.runSignoff("finish")}>{busy.length ? "Running…" : "Run"}</button>
+              <button className="ghost small" data-layout="run-finish" title="Run the foundry's antenna and density decks" disabled={busy.length > 0} onClick={() => void layoutActions.runSignoff("finish")}>{busy.length ? "Running…" : "Run"}</button>
             </>
           )}
         </div>

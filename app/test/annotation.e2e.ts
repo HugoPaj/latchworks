@@ -33,11 +33,10 @@ async function at(x: number, y: number) {
   const v = (await page.evaluate("window.latchworksView()")) as { x: number; y: number; zoom: number };
   return { x: box.x + (x - v.x) * v.zoom, y: box.y + (y - v.y) * v.zoom };
 }
-/** Properties are a modal: close it, select the part at (x, y), and open its properties again. */
+/** Selects the part at (x, y) and ensures the docked Properties panel is open. */
 async function inspect(x: number, y: number) {
-  if (await page.locator(".props-dialog").count()) await page.keyboard.press("Escape");
   await click(x, y);
-  await page.keyboard.press("q");
+  if (!(await page.locator('[data-panel="properties"]').isVisible())) await page.keyboard.press("q");
 }
 async function click(x: number, y: number) {
   const p = await at(x, y);
@@ -142,7 +141,7 @@ await annotateMenu(/Key values/);
 
 // ---- Properties: every value, and copy as text ----
 await click(190, 200);
-assert.equal(await page.locator(".props-dialog").count(), 0, "selecting a part does not open its properties");
+assert.equal(await page.locator('[data-panel="properties"]').count(), 0, "selecting a part does not open its properties");
 await page.keyboard.press("q");
 await page.locator(".op-section").waitFor();
 const section = (await page.locator(".op-section").textContent())!;

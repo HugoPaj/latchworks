@@ -142,7 +142,7 @@ const LAYOUT_TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
     groups: [
       { label: "Verify", items: ["lay-drc", "lay-lvs", "lay-density", "lay-signoff"] },
       { label: "PEX", items: ["lay-pex", "lay-heatmaps", "lay-post-specs"] },
-      { label: "Chip", items: ["lay-padring", "lay-fill"] },
+      { label: "Chip", items: ["lay-padring", "lay-padring-remove", "lay-fill", "lay-unfill"] },
       { label: "Panel", items: ["lay-panel", "comments"] },
     ],
   },
@@ -638,7 +638,7 @@ function LayoutClear() {
 /** Align and distribute menu. */
 function LayoutAlign() {
   return (
-    <Dropdown className="rb-btn" title="Align or distribute selected items" button={<><Icon name="alignLeft" size={22} /><span>Align <Icon name="down" size={10} /></span></>}>
+    <Dropdown className="rb-btn" tutId="rb-layout-align" title="Align or distribute selected items" button={<><Icon name="alignLeft" size={22} /><span>Align <Icon name="down" size={10} /></span></>}>
       {(close) => (
         <div className="menu-scroll">
           <p className="menu-title">Align</p>

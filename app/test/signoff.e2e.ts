@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import type { Page } from "playwright-core";
-import { launchBrowser, shotsDir, tempDir } from "./e2e-env.ts";
+import { clickRibbon, launchBrowser, shotsDir, tempDir } from "./e2e-env.ts";
 
 const shots = shotsDir();
 const browser = await launchBrowser();
@@ -82,8 +82,7 @@ assert.equal(built.source, "pdk", "rules come from the PDK package");
 assert.equal(built.drc, 0, "built-in DRC is clean");
 
 // the Verify tab has the sign-off group; run everything from it
-await page.getByRole("tab", { name: "Verify" }).click();
-await page.locator('[data-tut-id="rb-lay-signoff"]').click();
+await clickRibbon(page, "Verify", "lay-signoff");
 await page.waitForFunction(`(() => { const s = window.latchworks.useLayout.getState(); return s.signoffBusy.length === 0 && Object.keys(s.signoff).length > 0; })()`, undefined, { timeout: 600_000 });
 type Rep = { check: string; status: string; clean: boolean; findings: number; summary: string; fix?: string };
 const reports = (await page.evaluate(`Object.values(window.latchworks.useLayout.getState().signoff).map((r) => ({ check: r.report.check, status: r.report.status, clean: r.report.clean, findings: r.report.findings.length, summary: r.report.summary, fix: r.report.fix }))`)) as Rep[];

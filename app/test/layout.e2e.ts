@@ -182,7 +182,7 @@ assert.equal(await page.evaluate(`window.latchworks.useApp.getState().project.ce
 // ---------- route from a terminal (metal 2) on metal 3: an automatic via at the start ----------
 
 const term = base.terminals.find((t) => t.pin === base.terminals[0].pin) ?? base.terminals[0];
-await page.keyboard.press("r");
+await page.keyboard.press("w");
 await page.keyboard.press("3");
 let before = await layout();
 await lclick(term.x, term.y);
@@ -284,9 +284,12 @@ assert.equal(trio.length, 3);
 await page.keyboard.press("v");
 await ldrag({ x: X(-0.3), y: Y(4.8) }, { x: X(5.1), y: Y(6.5) });
 assert.deepEqual((await S<string[]>("(s) => s.selected")).sort(), trio.map((s) => s.id).sort(), "area select picks the three rectangles");
-await ribbon("Edit", "lay-align-bottom");
+await page.locator(".rb-tab", { hasText: /^Edit$/ }).click();
+await page.locator('[data-tut-id="rb-layout-align"]').click();
+await page.locator('[data-tut-id="rb-lay-align-bottom"]').click();
 let now = (await layout()).shapes.filter((s) => trio.some((t) => t.id === s.id));
 assert.equal(new Set(now.map((s) => s.y1)).size, 1, "bottoms aligned");
+await page.locator('[data-tut-id="rb-layout-align"]').click();
 await page.locator('[data-tut-id="rb-lay-distribute-x"]').click();
 now = (await layout()).shapes.filter((s) => trio.some((t) => t.id === s.id)).sort((a, b) => a.x1 - b.x1);
 assert.ok(Math.abs(now[1].x1 - now[0].x2 - (now[2].x1 - now[1].x2)) <= g, "equal gaps");
