@@ -5,6 +5,7 @@ import { withheldValueWarning } from "./device-offer.ts";
 import { evalExpr, fmt } from "./expr.ts";
 import { opPlan } from "./oppoint.ts";
 import { findDevice, modelSetLines, type Pdk } from "./pdk.ts";
+import { applyLdeToLine, lengthSuffix } from "./pex-lde.ts";
 import { buildHarmonicBalanceDirective } from "./simulators.ts";
 import { compileVerilogSubckt, parseVerilog } from "./verilog.ts";
 
@@ -17,6 +18,11 @@ export interface DeviceInstance {
   device: string;
   conn: Record<string, string>;
   params?: Record<string, number>;
+  /**
+   * Layout-dependent effects measured by extraction (`sa`, `sb`, `sd` in µm; `sca`, `scb`,
+   * `scc` dimensionless), written over the template's own `sa=…` tokens.
+   */
+  lde?: Record<string, number>;
 }
 
 export interface SourceInstance {
@@ -314,7 +320,7 @@ function deviceLines(inst: DeviceInstance, pdk: Pdk, net: (n: string) => string)
     if (body.startsWith("pin.")) return net(inst.conn[body.slice(4)]);
     return fmt(evalExpr(body, params));
   });
-  return [...warnings, line];
+  return [...warnings, inst.lde && Object.keys(inst.lde).length ? applyLdeToLine(line, inst.lde, lengthSuffix(dev)) : line];
 }
 
 function sourceLine(inst: SourceInstance, pdk: Pdk, net: (n: string) => string): string {

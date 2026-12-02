@@ -11,7 +11,7 @@ import { findDevice, type Pdk, type PinRole } from "./pdk.ts";
 import { LAYER, ROUTING, flatDeviceInstances, flattenLayout, runLvs, type Box, type ExtractedDevice, type LayerName, type LayoutCell, type LayoutEnv } from "./layout.ts";
 import { overlapCapacitance } from "./pex-overlap.ts";
 import { distributedNet, type RcNetResult } from "./pex-distributed.ts";
-import { applyLdeToLine, extractLde, ldeValues, lengthSuffix, type LdeDevice } from "./pex-lde.ts";
+import { extractLde, ldeValues, type LdeDevice } from "./pex-lde.ts";
 
 export interface ParasiticTech {
   /** Per layer: sheet resistance (ohm/sq), area cap (aF/µm²), fringe cap (aF/µm), coupling cap at min spacing (aF/µm). */
@@ -424,13 +424,12 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
       conn[pin.name] = termAlias.get(t) ?? t;
     }
     const id = sanitize(schId ?? `${d.id}_x${++xi}`);
-    instances.push({ id, device: dev.id, conn, params } as DeviceInstance);
     const l = ldeOf.get(d.id);
-    if (l) {
-      const written = opts.includeLde === false ? {} : ldeValues(dev, l);
-      if (Object.keys(written).length) ldeParams[id] = written;
-      ldeOut.push({ ...l, ...(schId ? { schematic: schId } : {}), written });
-    }
+    const written = l && opts.includeLde !== false ? ldeValues(dev, l) : {};
+    const hasLde = Object.keys(written).length > 0;
+    instances.push({ id, device: dev.id, conn, params, ...(hasLde ? { lde: written } : {}) } as DeviceInstance);
+    if (hasLde) ldeParams[id] = written;
+    if (l) ldeOut.push({ ...l, ...(schId ? { schematic: schId } : {}), written });
   }
 
   const subckt: Subcircuit = { name, ports: ports.map(sanitize), instances };
@@ -440,7 +439,7 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
     `* Wire parasitics: ${tech?.source ?? (tech ? "values given by the caller" : "generic estimates, because this PDK package has no layout.parasitics section")}`,
     `* Model: ${mode === "distributed" ? `distributed RC along the wiring (${network.reduce((a, n) => a + n.nodes, 0)} nodes from ${network.reduce((a, n) => a + n.meshNodes, 0)})` : "lumped per net"}; ${ov ? "overlap between layers counted" : "no overlap between layers"}${Object.keys(ldeParams).length ? `; layout-dependent effects written for ${Object.keys(ldeParams).length} transistor(s)` : ""}`,
   ];
-  const spice = subcktSpice(subckt, ground, pdk, head, ldeParams);
+  const spice = subcktSpice(subckt, ground, pdk, head);
   const overlap = ov ? [...ov.pairs].map(([k, aF]) => { const [a, b] = k.split("\u0000"); return { a, b, c: aF * 1e-18 }; }).filter((o) => o.c >= minCap) : [];
   return {
     name,
@@ -460,25 +459,14 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
 }
 
 /** The `.subckt … .ends` text of an extracted subcircuit, with the header lines and the device list. */
-function subcktSpice(subckt: Subcircuit, ground: string, pdk: Pdk, head: string[], lde?: Record<string, Record<string, number>>): string {
+function subcktSpice(subckt: Subcircuit, ground: string, pdk: Pdk, head: string[]): string {
   const { name, instances } = subckt;
   const wrap: Circuit = { format: "latchworks.circuit/0", name, ground, subcircuits: [subckt], instances: [], analyses: [] };
   const text = buildNetlist(wrap, pdk).split("\n");
   const from = text.findIndex((l) => l.startsWith(`.subckt ${name} `) || l === `.subckt ${name}`);
   const to = text.findIndex((l, i) => i > from && l.startsWith(`.ends ${name}`));
+  // The netlister writes each transistor's measured LDE (`DeviceInstance.lde`) over its template's `sa=…`.
   const body = text.slice(from, to + 1);
-  if (lde && Object.keys(lde).length) {
-    // The template's own `sa=… sb=… sd=…` tokens take the measured values.
-    const byId = new Map(Object.entries(lde).map(([id, v]) => [id.toLowerCase(), v]));
-    const devOf = new Map(instances.filter((i): i is DeviceInstance => "device" in i).map((i) => [i.id.toLowerCase(), i.device]));
-    for (let i = 0; i < body.length; i++) {
-      const id = body[i].split(/\s+/)[0]?.slice(1).toLowerCase();
-      const v = id ? byId.get(id) : undefined;
-      const devId = id ? devOf.get(id) : undefined;
-      const dev = devId ? pdk.devices.find((d) => d.id === devId) : undefined;
-      if (v && dev) body[i] = applyLdeToLine(body[i], v, lengthSuffix(dev));
-    }
-  }
   const lines = [
     ...head,
     `* ${instances.filter((i) => "passive" in i && i.passive === "r").length} parasitic resistors, ${instances.filter((i) => "passive" in i && i.passive === "c").length} parasitic capacitors`,
@@ -532,7 +520,7 @@ export function pexOnlyNets(pex: PexResult, pdk: Pdk, nets: string[]): PexResult
     else if (i.passive === "r") instances.push({ ...i, value: 1e-3 });
   }
   const subckt: Subcircuit = { ...pex.subckt, instances };
-  const spice = subcktSpice(subckt, "0", pdk, [`* Parasitics of ${nets.join(", ")} only`], pex.ldeParams);
+  const spice = subcktSpice(subckt, "0", pdk, [`* Parasitics of ${nets.join(", ")} only`]);
   return { ...pex, subckt, spice, stats: parsePexStats(spice) };
 }
 
