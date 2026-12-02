@@ -310,6 +310,27 @@ Tests:
   every PDK.
 - `app/test/routing.e2e.ts`: drives this in the UI.
 
+Layout copilot (agents drive the layout engine with intent, verified at every step):
+- `core/layout-autofix.ts` (pure, re-exported by `layout.ts`): `autofixLayoutDrc` repairs
+  built-in DRC findings (off-grid, cut size, width, area, enclosure, notch, spacing,
+  tap distance) with local edits to routed and hand-drawn shapes, or metal added beside the
+  device's own; device geometry (gates, channels, diffusion) is never edited. A fix is kept
+  only when the DRC count strictly drops, no short or open appears and LVS does not get
+  worse; the result lists every action and every skip with why and what to do. Foundry
+  findings (`{rule, layer, bbox}`) are matched to the built-in finding at the same place.
+- `core/layout-digest.ts` (pure): `describeLayoutDigest`, the compact layout summary for
+  agents (floorplan, devices, ratsnest, constraints, DRC clusters, LVS, optional parasitics
+  and EM/IR); `renderLayoutSvg` in `core/agent-svg.ts` crops (`viewportUm`, `focusBox`),
+  numbers DRC markers and highlights nets.
+- `rankLayoutVariants` in `core/agent-experiments.ts` ranks layout variants.
+- MCP (`tools/mcp-tools-copilot.ts`): `get_layout_constraints`, `set_layout_constraints`,
+  `patch_layout` (atomic multi-op layout transaction, rolled back on a failing op, an LVS
+  regression or more DRC violations), `inspect_layout_digest`, `layout_experiment`; the
+  `layout-analog-block` prompt in `mcp-rpc.ts`; `generate_and_verify_layout` takes
+  `floorplan`, `pinEdges`, `pexMode`, `includeLde`, `checkEmIr` and honours the cell's
+  constraints.
+- Tests: `test/layout-copilot.test.ts` (every PDK, the MCP workflow in-process).
+
 ## Review tools, run history, testbenches, E2EE live sessions
 
 Pure logic in `app/src/model/` (`run-history.ts`, `comments.ts`, `jobs.ts`, `testbenches.ts`),
@@ -358,12 +379,12 @@ hand-written tables and stand-in binaries; nothing here has run a real Xyce or V
 
 ## MCP server
 
-`tools/mcp-server.ts` (stdio) exposes 26 tools to MCP clients, with strict single-type JSON
+`tools/mcp-server.ts` (stdio) exposes 31 tools to MCP clients, with strict single-type JSON
 Schemas and metadata defined in `tools/mcp-schemas.ts` (and `outDir` path containment
 enforced by `resolveOutDir` in `tools/mcp-core.ts` / `safeExportPath`). `mcp-server.ts`
 creates the server and runs the command line, and re-exports the public API; the rest is split
 by concern: `mcp-core.ts` (types, `defTool`, shared helpers), one file per tool family
-(`mcp-tools-schematic.ts`, `-sim.ts`, `-layout.ts`, `-export.ts`, `-project.ts`, listed in
+(`mcp-tools-schematic.ts`, `-sim.ts`, `-layout.ts`, `-copilot.ts`, `-export.ts`, `-project.ts`, listed in
 `tools/list` order by `mcp-tools.ts`), `mcp-session.ts` (folder and memory stores, live sessions
 and the app link) and `mcp-rpc.ts` (JSON-RPC dispatch, resources, prompts, stdio). `edit_layout` edits stay in the server's
 in-memory session cache (for `render_view_svg`, `export_design`, and `build_tapeout_bundle`)

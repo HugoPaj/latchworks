@@ -18,6 +18,7 @@
 //   layout-eco.ts            schematic-to-layout sync in place (ECO) and abutment
 //   layout-router.ts         DRD halos and snap, the A* assisted router, diff pairs, buses,
 //                            symmetric routes and shields
+//   layout-autofix.ts        the deterministic local DRC autofixer
 
 export * from "./layout-types.ts";
 export {
@@ -45,6 +46,7 @@ export { addSupplyPins, supplyNets } from "./layout-supply-pins.ts";
 export { flipLayoutInstance, moveLayoutInstance, rotateLayoutInstance } from "./layout-instance.ts";
 export { addRouteSegment, defaultRouteWidth, deleteLayoutShape, deleteNetRoutes, measureRuler, type RouteSegmentOptions } from "./layout-route.ts";
 export * from "./layout-router.ts";
+export { AUTOFIX_RULES, autofixLayoutDrc, isAutofixEditable, type AutofixAction, type AutofixKind, type AutofixOptions, type AutofixResult, type AutofixRule, type AutofixSkip, type FoundryFinding } from "./layout-autofix.ts";
 
 // Building blocks for the editing operations in layout-edit.ts.
 export { cutBox } from "./layout-types.ts";

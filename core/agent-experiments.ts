@@ -157,3 +157,84 @@ export function summariseDiff(diff: CellDiff, before: Cell, after: Cell): Experi
     settings: diff.settings.map((f) => `${f.field}: ${f.from} → ${f.to}`),
   };
 }
+
+// ---------- layout variants ----------
+
+/** What a layout variant is judged on (lower is better except where noted). */
+export interface LayoutVariantMetrics {
+  name: string;
+  areaUm2: number;
+  drc: number;
+  lvsClean: boolean;
+  lvsVerdict: string;
+  /** Constraints without an error finding, of all. */
+  constraintsPassing: number;
+  constraintsTotal: number;
+  /** Open ratsnest connections. */
+  unrouted: number;
+  totalC_F?: number;
+  totalR_ohm?: number;
+  couplingC_F?: number;
+  /** Worst IR drop over its limit (1 = at the limit). */
+  worstIrUse?: number;
+  /** Worst electromigration utilization (1 = at the limit). */
+  worstEmUse?: number;
+  /** Post-layout spec values by name, when simulated. */
+  specs?: Record<string, number | null>;
+  /** Specs passing post-layout, when simulated and the cell has limits. */
+  specsPassing?: number;
+}
+
+export interface LayoutVariantRanking {
+  /** Best first. */
+  ranked: (LayoutVariantMetrics & { rank: number; score: number; why: string })[];
+  winner: string | null;
+  verdict: string;
+  /** Per metric, each variant's change against the first one given (the baseline). */
+  deltas: Record<string, Record<string, number | null>>;
+}
+
+/**
+ * Ranks layout variants: a variant that is LVS-clean, fully routed and DRC-clean comes first;
+ * then the most constraints and post-layout specs passing; then the least area, coupling,
+ * capacitance, IR drop and EM use (each relative to the best variant on it). Deterministic.
+ */
+export function rankLayoutVariants(variants: LayoutVariantMetrics[]): LayoutVariantRanking {
+  if (!variants.length) return { ranked: [], winner: null, verdict: "No variants to compare.", deltas: {} };
+  const minOf = (k: keyof LayoutVariantMetrics) => {
+    const xs = variants.map((v) => v[k]).filter((x): x is number => typeof x === "number" && Number.isFinite(x));
+    return xs.length ? Math.min(...xs) : undefined;
+  };
+  const rel = (v: number | undefined, best: number | undefined) => (v === undefined || best === undefined ? 0 : best > 0 ? v / best - 1 : v > 0 ? 1 : 0);
+  const best = { area: minOf("areaUm2"), cc: minOf("couplingC_F"), c: minOf("totalC_F"), r: minOf("totalR_ohm"), ir: minOf("worstIrUse"), em: minOf("worstEmUse") };
+  const scored = variants.map((v) => {
+    const hard = (v.lvsClean ? 0 : 1e6) + v.unrouted * 1e4 + v.drc * 1e3 + (v.constraintsTotal - v.constraintsPassing) * 1e2 - (v.specsPassing ?? 0) * 1e2;
+    const soft = rel(v.areaUm2, best.area) + 0.5 * rel(v.couplingC_F, best.cc) + 0.5 * rel(v.totalC_F, best.c) + 0.25 * rel(v.totalR_ohm, best.r) + 0.5 * Math.max(0, (v.worstIrUse ?? 0) - 0.8) + 0.5 * Math.max(0, (v.worstEmUse ?? 0) - 0.8);
+    const why = [
+      v.lvsClean ? "LVS clean" : `LVS ${v.lvsVerdict}`,
+      v.unrouted ? `${v.unrouted} unrouted` : "fully routed",
+      v.drc ? `${v.drc} DRC` : "DRC clean",
+      `${v.constraintsPassing}/${v.constraintsTotal} constraints`,
+      `${Number(v.areaUm2.toPrecision(4))} µm²`,
+      ...(v.couplingC_F !== undefined ? [`coupling ${Number((v.couplingC_F * 1e15).toPrecision(3))} fF`] : []),
+      ...(v.specsPassing !== undefined ? [`${v.specsPassing} specs pass`] : []),
+    ].join(", ");
+    return { ...v, score: Number((hard + soft).toPrecision(8)), why };
+  });
+  const ranked = [...scored].sort((a, b) => a.score - b.score || a.name.localeCompare(b.name)).map((v, i) => ({ ...v, rank: i + 1 }));
+  const base = variants[0];
+  const keys: (keyof LayoutVariantMetrics)[] = ["areaUm2", "drc", "unrouted", "constraintsPassing", "totalC_F", "totalR_ohm", "couplingC_F", "worstIrUse", "worstEmUse", "specsPassing"];
+  const deltas: Record<string, Record<string, number | null>> = {};
+  for (const v of variants.slice(1)) {
+    const d: Record<string, number | null> = {};
+    for (const k of keys) {
+      const a = base[k], b = v[k];
+      if (typeof a === "number" && typeof b === "number") d[k] = Number((b - a).toPrecision(4));
+      else if (a !== undefined || b !== undefined) d[k] = null;
+    }
+    deltas[v.name] = d;
+  }
+  const w = ranked[0];
+  const verdict = ranked.length === 1 ? `Only ${w.name}: ${w.why}.` : `${w.name} wins: ${w.why}. Runner-up ${ranked[1].name}: ${ranked[1].why}.`;
+  return { ranked, winner: w.name, verdict, deltas };
+}

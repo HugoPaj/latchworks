@@ -2,7 +2,8 @@
 // post-layout simulation), ranking parasitic nets, editing the layout, density and fill, and
 // the pad ring.
 
-import { addRouteSegment, addSupplyPins, computeRatsnest, deleteNetRoutes, flipLayoutInstance, generateLayoutFromCell, moveLayoutInstance, rotateLayoutInstance, runDrc, runLvs, supplyNets, type LayerName } from "../core/layout.ts";
+import { addRouteSegment, addSupplyPins, checkLayoutConstraints, computeRatsnest, deleteNetRoutes, flipLayoutInstance, generateLayoutFromCell, moveLayoutInstance, rotateLayoutInstance, runDrc, runLvs, supplyNets, type Floorplan, type GenerateOptions, type LayerName, type PinEdge } from "../core/layout.ts";
+import { emCheck, opDeviceCurrents } from "../core/em-check.ts";
 import type { Circuit } from "../core/netlist.ts";
 import { techDir } from "../core/pdk-node.ts";
 import { runSignoffJob } from "../core/physical-tools.ts";
@@ -31,6 +32,45 @@ export function layoutPorts(circuit: Circuit, cell: Cell): string[] {
   return [...names].filter((n) => devNets.has(n) || n === "0");
 }
 
+const FLOORPLANS: Floorplan[] = ["row", "2d-rows", "symmetric"];
+const PIN_EDGES: PinEdge[] = ["N", "S", "E", "W"];
+
+/**
+ * The generator options an agent's arguments ask for: ports, matched pairs, guard rings,
+ * dummies, the floorplan and pin edges, with the cell's own layout constraints (matched groups,
+ * symmetry, per-device overrides) always honoured.
+ */
+export function generateOptionsFromArgs(circuit: Circuit, cell: Cell, a: Record<string, any>): GenerateOptions {
+  const ports: string[] = a.ports?.length ? a.ports : layoutPorts(circuit, cell);
+  const matchPairs = a.matchPairs === undefined || a.matchPairs === "none" || a.matchPairs === false ? undefined : a.matchPairs === "true" || a.matchPairs === true ? true : a.matchPairs;
+  if (a.floorplan !== undefined && !FLOORPLANS.includes(a.floorplan)) throw new ToolError(`floorplan must be one of ${FLOORPLANS.join(", ")}.`);
+  let pinEdges: Record<string, PinEdge> | undefined;
+  if (a.pinEdges && typeof a.pinEdges === "object") {
+    pinEdges = {};
+    for (const [net, e] of Object.entries(a.pinEdges as Record<string, string>)) {
+      const edge = String(e).toUpperCase() as PinEdge;
+      if (!PIN_EDGES.includes(edge)) throw new ToolError(`pinEdges.${net} must be N, S, E or W.`);
+      pinEdges[net] = edge;
+    }
+  }
+  return {
+    ports,
+    name: cell.name.replace(/[^A-Za-z0-9_]/g, "_"),
+    ...(matchPairs !== undefined ? { matchPairs } : {}),
+    ...(a.guardRings !== undefined ? { guardRings: !!a.guardRings } : {}),
+    ...(a.addDummies !== undefined ? { addDummies: !!a.addDummies } : {}),
+    ...(a.floorplan && a.floorplan !== "row" ? { floorplan: a.floorplan as Floorplan } : {}),
+    ...(pinEdges && Object.keys(pinEdges).length ? { pinEdges } : {}),
+    ...(cell.layoutConstraints?.length ? { layoutConstraints: cell.layoutConstraints } : {}),
+  };
+}
+
+/** Device currents (A) for IR drop and EM: given ones, else the last operating point's. */
+export function deviceCurrentsOf(rtOp: { devices: Map<string, { path: string; values: [string, number][] }> } | null | undefined, given?: unknown): Record<string, number> {
+  if (given && typeof given === "object") return Object.fromEntries(Object.entries(given as Record<string, unknown>).map(([k, v]) => [k, num(v, `deviceCurrents.${k}`)]));
+  return rtOp ? opDeviceCurrents([...rtOp.devices.values()]) : {};
+}
+
 function densityJson(r: DensityReport) {
   return {
     areaUm: [r.area.x1, r.area.y1, r.area.x2, r.area.y2].map((v) => v / 1000),
@@ -46,9 +86,8 @@ export const layoutTools: ToolDef[] = [
     const t = target(server, a);
     const cell = cellArg(t.project, a.cell);
     const circuit = toCircuit(cell, t.env).circuit;
-    const ports: string[] = a.ports?.length ? a.ports : layoutPorts(circuit, cell);
-    const matchPairs = a.matchPairs === "none" || a.matchPairs === false ? undefined : a.matchPairs === "true" ? true : a.matchPairs;
-    const layout = generateLayoutFromCell(circuit, { pdk: t.pdk }, { ports, name: cell.name.replace(/[^A-Za-z0-9_]/g, "_"), ...(matchPairs !== undefined ? { matchPairs } : {}), ...(a.guardRings !== undefined ? { guardRings: !!a.guardRings } : {}), ...(a.addDummies !== undefined ? { addDummies: !!a.addDummies } : {}) });
+    const gen = generateOptionsFromArgs(circuit, cell, a);
+    const layout = generateLayoutFromCell(circuit, { pdk: t.pdk }, gen);
     const rt = runtimeOf(server, t.key(cell.name));
     rt.layout = layout;
     if (a.save) t.save(replaceCell(t.project, { ...cell, layout }));
@@ -57,7 +96,7 @@ export const layoutTools: ToolDef[] = [
     const out: Record<string, unknown> = {
       cell: cell.name,
       saved: !!a.save,
-      layout: { devices: layout.devices.length, shapes: layout.shapes.length, widthUm: (layout.bbox.x2 - layout.bbox.x1) / 1000, heightUm: (layout.bbox.y2 - layout.bbox.y1) / 1000, ports: layout.ports, notes: layout.notes },
+      layout: { devices: layout.devices.length, shapes: layout.shapes.length, widthUm: (layout.bbox.x2 - layout.bbox.x1) / 1000, heightUm: (layout.bbox.y2 - layout.bbox.y1) / 1000, ports: layout.ports, notes: layout.notes, floorplan: gen.floorplan ?? "row", ...(gen.pinEdges ? { pinEdges: gen.pinEdges } : {}) },
       drc: { clean: drc.length === 0, violations: drc.length, first: drc.slice(0, 6).map((v) => `${v.rule} ${v.layer}: ${v.message}`) },
       lvs: {
         clean: lvs.clean,
@@ -74,8 +113,9 @@ export const layoutTools: ToolDef[] = [
     };
     if (a.pex ?? true) {
       const pexPorts = layout.ports.filter((p) => p !== "0");
-      const pex = extractParasiticSubckt(circuit, layout, { pdk: t.pdk }, { ports: pexPorts });
-      out.pex = { subckt: pex.name, totalCap_F: sig(pex.stats.totalC), totalRes_ohm: sig(pex.stats.totalR), couplingCap_F: sig(pex.stats.totalCouplingC), nets: pex.nets.sort((x, y) => y.c - x.c).slice(0, 8).map((n) => ({ net: n.net, r_ohm: sig(n.r, 3), c_F: sig(n.c, 3) })), coupling: pex.coupling.length };
+      if (a.pexMode !== undefined && a.pexMode !== "lumped" && a.pexMode !== "distributed") throw new ToolError('pexMode must be "lumped" or "distributed".');
+      const pex = extractParasiticSubckt(circuit, layout, { pdk: t.pdk }, { ports: pexPorts, ...(a.pexMode ? { mode: a.pexMode } : {}), ...(a.includeLde !== undefined ? { includeLde: !!a.includeLde } : {}) });
+      out.pex = { subckt: pex.name, mode: pex.mode ?? "lumped", totalCap_F: sig(pex.stats.totalC), totalRes_ohm: sig(pex.stats.totalR), couplingCap_F: sig(pex.stats.totalCouplingC), nets: pex.nets.sort((x, y) => y.c - x.c).slice(0, 8).map((n) => ({ net: n.net, r_ohm: sig(n.r, 3), c_F: sig(n.c, 3) })), coupling: pex.coupling.length, ...(pex.network ? { network: pex.network.slice(0, 8) } : {}), ...(pex.lde?.length ? { lde: pex.lde.slice(0, 8).map((d) => ({ device: d.schematic ?? d.device, sa: sig(d.sa, 3), sb: sig(d.sb, 3), sd: sig(d.sd, 3), ...(d.wellEdge !== undefined ? { wellEdgeUm: sig(d.wellEdge, 3) } : {}) })) } : {}) };
       if (a.simulate) {
         try {
           const engine = cell.sim.engine ?? "ngspice";
@@ -115,6 +155,28 @@ export const layoutTools: ToolDef[] = [
       const remarks = signoffRemarks(t.pdk, layout);
       if (remarks.length) out.signoffRemarks = remarks.map((r) => `${r.label}: ${r.note}`);
     }
+    // Layout constraints of the cell, checked on the generated layout.
+    const cons = cell.layoutConstraints ?? [];
+    if (cons.length) {
+      const f = checkLayoutConstraints(layout, cons);
+      const bad = new Set(f.filter((x) => x.severity === "error").map((x) => x.constraint));
+      out.constraints = { total: cons.length, passing: cons.filter((c) => !bad.has(c.id)).length, findings: f.slice(0, 12).map((x) => ({ constraint: x.constraint, severity: x.severity, message: x.message, fix: x.fix })) };
+    }
+    if (a.checkEmIr) {
+      const currents = deviceCurrentsOf(rt.op, a.deviceCurrents);
+      if (!Object.keys(currents).length) out.emIr = { skipped: "No device currents: run run_sim with op=true first (or pass deviceCurrents in A by device)." };
+      else {
+        try {
+          const em = emCheck(circuit, layout, { pdk: t.pdk }, { deviceCurrents: currents });
+          out.emIr = {
+            ir: { ok: em.ir.ok, summary: em.ir.summary, nets: em.ir.nets.slice(0, 6).map((n) => ({ net: n.net, worstDrop_V: sig(n.worstDrop, 3), limit_V: sig(n.limit, 3), ok: n.ok, ...(n.fix ? { fix: n.fix } : {}) })) },
+            em: { ok: em.ok, summary: em.summary, ...(em.fix ? { fix: em.fix } : {}), worst: [...em.violations, ...em.warnings].slice(0, 6).map((x) => ({ kind: x.kind, net: x.net, layer: x.layer, utilization: sig(x.utilization, 3), atUm: [x.x / 1000, x.y / 1000] })) },
+          };
+        } catch (e) {
+          out.emIr = { error: (e as Error).message };
+        }
+      }
+    }
     presence(server, cell, [], "probe");
     return { json: out };
   }),
@@ -124,8 +186,7 @@ export const layoutTools: ToolDef[] = [
     if (!cell.specs?.measurements.length) throw new ToolError(`${cell.name} has no specs to rank parasitic impact against; add them with set_specs.`);
     const circuit = toCircuit(cell, t.env).circuit;
     const rt = runtimeOf(server, t.key(cell.name));
-    const matchPairs = a.matchPairs === "none" || a.matchPairs === false ? undefined : a.matchPairs === "true" ? true : a.matchPairs;
-    const layout = rt.layout ?? cell.layout ?? generateLayoutFromCell(circuit, { pdk: t.pdk }, { ports: layoutPorts(circuit, cell), name: cell.name.replace(/[^A-Za-z0-9_]/g, "_"), ...(matchPairs !== undefined ? { matchPairs } : {}), ...(a.guardRings !== undefined ? { guardRings: !!a.guardRings } : {}), ...(a.addDummies !== undefined ? { addDummies: !!a.addDummies } : {}) });
+    const layout = rt.layout ?? cell.layout ?? generateLayoutFromCell(circuit, { pdk: t.pdk }, generateOptionsFromArgs(circuit, cell, a));
     rt.layout = layout;
     const pex = extractParasiticSubckt(circuit, layout, { pdk: t.pdk }, { ports: layout.ports.filter((p) => p !== "0") });
     const engine = cell.sim.engine ?? "ngspice";

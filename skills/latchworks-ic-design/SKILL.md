@@ -66,6 +66,20 @@ Make risky changes in an experiment (below), not on the live design.
    and returns each violation with its place and a fix. A check reported as `missing` did
    not run; tell the user what to install rather than calling the layout clean.
    `signoffNote` names devices whose shape is a placeholder, not the foundry's.
+   **Layout copilot** (the `layout-analog-block` prompt walks it): set intent first with
+   `set_layout_constraints` (matched groups such as a `common-centroid-2d` quad, symmetry
+   pairs, diff-pair / shielded / supply nets, per-device overrides; saved on the cell) and
+   check it with `get_layout_constraints`. Generate with `floorplan` (`row`, `2d-rows`,
+   `symmetric`) and `pinEdges`, or try several with `layout_experiment` fork → compare →
+   promote. Read the layout with `inspect_layout_digest` (ratsnest, constraint status, DRC
+   clusters, LVS, top parasitics, `next` steps; `violationIndex`, `net` or `device` crops the
+   SVG). Edit with one atomic `patch_layout` (`route_diff_pair`, `mirror_route`, `route_bus`,
+   `assist_route`, `shield_net`, `abut`, `regenerate_device`, `update_from_schematic`,
+   `fix_drc`, ...): a failing op, an LVS regression or more DRC violations roll the whole
+   patch back with the reason, so read it and resend. `fix_drc` repairs off-grid, width,
+   area, enclosure, notch, spacing and tap-distance findings deterministically and lists what
+   it could not fix; feed foundry deck findings to it with `foundry`. Use `save: true` to
+   keep the result in the project (`generate_and_verify_layout` regenerates from scratch).
 10. **`export_design` and `build_tapeout_bundle`.** Use `export_design` to export a single
     format (`spice`, `xschem`, `cace`, `gds`, `oasis`, `lef`, or `lib`; outputs must stay
     inside the project or `--out` root). Use `build_tapeout_bundle` to write a ZIP with

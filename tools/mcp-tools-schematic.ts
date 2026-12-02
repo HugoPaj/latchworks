@@ -98,8 +98,10 @@ export const schematicTools: ToolDef[] = [
       if (!rt.plots?.length) throw new ToolError(`No results for ${cell.name} yet: call run_sim first.`);
       svg = renderPlotSvg(rt.plots, { signals: a.signals, plot: a.plot, xLog: a.xLog, yDb: a.yDb, phase: a.phase, theme: a.theme, title: `${cell.name}${a.plot ? ` · ${a.plot}` : ""}`, ...(width ? { width } : {}) });
     } else if (a.view === "layout") {
-      if (!rt.layout) throw new ToolError(`No layout for ${cell.name} yet: call generate_and_verify_layout first.`);
-      svg = renderLayoutSvg(rt.layout, { drc: runDrc(rt.layout), ...(a.ratsnest ? { ratsnest: computeRatsnest(rt.layout) } : {}), theme: a.theme, ...(width ? { width } : {}) });
+      const L = rt.layout ?? cell.layout;
+      if (!L) throw new ToolError(`No layout for ${cell.name} yet: call generate_and_verify_layout first.`);
+      const vp = Array.isArray(a.viewportUm) && a.viewportUm.length === 4 ? (a.viewportUm.map((v: unknown, i: number) => num(v, `viewportUm[${i}]`)) as [number, number, number, number]) : undefined;
+      svg = renderLayoutSvg(L, { drc: runDrc(L), ...(a.ratsnest ? { ratsnest: computeRatsnest(L) } : {}), theme: a.theme, ...(width ? { width } : {}), ...(vp ? { viewportUm: vp } : {}), ...(Array.isArray(a.highlight) && a.highlight.length ? { highlightNets: a.highlight.map(String) } : {}) });
     } else throw new ToolError('view must be "schematic", "plot" or "layout".');
     const as = a.as ?? "text";
     return { ...(as !== "image" ? { text: svg } : { text: `${a.view} of ${cell.name} (${svg.length} bytes of SVG)` }), ...(as !== "text" ? { images: [{ data: Buffer.from(svg).toString("base64"), mimeType: "image/svg+xml" }] } : {}) };

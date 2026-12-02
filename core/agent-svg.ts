@@ -489,6 +489,28 @@ export interface LayoutSvgOptions {
   hide?: LayerName[];
   /** Draw device names over their outlines (default true). */
   deviceNames?: boolean;
+  /** Crop to this window (µm: x1, y1, x2, y2) instead of the whole cell. */
+  viewportUm?: [number, number, number, number];
+  /** Crop to this box (nm) grown by `marginUm` (default 2 µm); `viewportUm` wins when both are given. */
+  focusBox?: LBox;
+  marginUm?: number;
+  /** Nets to highlight: their shapes are drawn bold, the rest dimmed. */
+  highlightNets?: string[];
+  /** Number each DRC marker and write its rule beside it (default: on when cropped). */
+  drcCallouts?: boolean;
+}
+
+/** The window (nm) a layout SVG shows: the crop asked for, else the cell. */
+export function layoutSvgWindow(layout: LayoutCell, opts: Pick<LayoutSvgOptions, "viewportUm" | "focusBox" | "marginUm"> = {}): LBox | null {
+  if (opts.viewportUm) {
+    const [a, b, c, d] = opts.viewportUm.map((v) => Math.round(v * 1000));
+    return { x1: Math.min(a, c), y1: Math.min(b, d), x2: Math.max(a, c), y2: Math.max(b, d) };
+  }
+  if (opts.focusBox) {
+    const m = Math.round((opts.marginUm ?? 2) * 1000);
+    return { x1: opts.focusBox.x1 - m, y1: opts.focusBox.y1 - m, x2: opts.focusBox.x2 + m, y2: opts.focusBox.y2 + m };
+  }
+  return null;
 }
 
 const LAYER_ALPHA: Partial<Record<string, number>> = { well: 0.18, implant: 0.12, diff: 0.55, poly: 0.6, metal: 0.45, cut: 0.9, marker: 0.15 };
@@ -497,10 +519,14 @@ const LAYER_ALPHA: Partial<Record<string, number>> = { well: 0.18, implant: 0.12
 export function renderLayoutSvg(layout: LayoutCell, opts: LayoutSvgOptions = {}): string {
   const T = THEMES[opts.theme ?? "dark"];
   const hide = new Set(opts.hide ?? []);
-  const bb: LBox = layout.shapes.length || layout.pins.length ? layout.bbox : { x1: 0, y1: 0, x2: 1000, y2: 1000 };
+  const crop = layoutSvgWindow(layout, opts);
+  const bb: LBox = crop ?? (layout.shapes.length || layout.pins.length ? layout.bbox : { x1: 0, y1: 0, x2: 1000, y2: 1000 });
   const spanX = Math.max(1, bb.x2 - bb.x1);
   const spanY = Math.max(1, bb.y2 - bb.y1);
-  const pad = Math.max(spanX, spanY) * 0.06;
+  const pad = crop ? 0 : Math.max(spanX, spanY) * 0.06;
+  const seen = (b: LBox) => !crop || (b.x1 < crop.x2 && crop.x1 < b.x2 && b.y1 < crop.y2 && crop.y1 < b.y2);
+  const hl = new Set((opts.highlightNets ?? []).map((n) => n.toLowerCase()));
+  const callouts = opts.drcCallouts ?? !!crop;
   const vx = bb.x1 - pad;
   const vy = bb.y1 - pad;
   const vw = spanX + 2 * pad;
@@ -514,10 +540,11 @@ export function renderLayoutSvg(layout: LayoutCell, opts: LayoutSvgOptions = {})
   out.push(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="${vx} ${vy} ${vw} ${vh}" width="${width}" height="${height}" font-family="Inter, ui-sans-serif, system-ui, sans-serif">`);
   out.push(`<title>${esc(layout.name)} layout</title>`);
   out.push(`<rect x="${vx}" y="${vy}" width="${vw}" height="${vh}" fill="${T.bg}"/>`);
+  if (crop) out.push(`<clipPath id="lw-crop"><rect x="${vx}" y="${vy}" width="${vw}" height="${vh}"/></clipPath><g clip-path="url(#lw-crop)">`);
   const order = new Map(LAYERS.map((l, i) => [l.name, i]));
   const byLayer = new Map<LayerName, typeof layout.shapes>();
   for (const s of layout.shapes) {
-    if (hide.has(s.layer)) continue;
+    if (hide.has(s.layer) || !seen(s)) continue;
     let list = byLayer.get(s.layer);
     if (!list) {
       list = [];
@@ -530,12 +557,13 @@ export function renderLayoutSvg(layout: LayoutCell, opts: LayoutSvgOptions = {})
     const def = LAYERS.find((l) => l.name === name);
     const color = def?.color ?? "#888";
     const alpha = LAYER_ALPHA[def?.kind ?? "metal"] ?? 0.4;
-    out.push(`<g data-layer="${name}" fill="${color}" fill-opacity="${alpha}" stroke="${color}" stroke-width="${r1(u * 0.8)}">`);
+    out.push(`<g data-layer="${name}" fill="${color}" fill-opacity="${hl.size ? r1(alpha * 0.35 * 100) / 100 : alpha}" stroke="${color}" stroke-width="${r1(u * 0.8)}">`);
     for (const s of byLayer.get(name)!) {
       const w = s.x2 - s.x1;
       const h = s.y2 - s.y1;
       if (w <= 0 || h <= 0) continue;
-      out.push(`<rect x="${s.x1}" y="${fy(s.y2)}" width="${w}" height="${h}"${s.net ? ` data-net="${esc(s.net)}"` : ""}/>`);
+      const lit = hl.size && s.net && hl.has(s.net.toLowerCase());
+      out.push(`<rect x="${s.x1}" y="${fy(s.y2)}" width="${w}" height="${h}"${s.net ? ` data-net="${esc(s.net)}"` : ""}${lit ? ` data-highlight="1" fill-opacity="${Math.min(0.9, alpha + 0.35)}" stroke="${T.accent}" stroke-width="${r1(u * 2)}"` : ""}/>`);
     }
     out.push(`</g>`);
   }
@@ -562,19 +590,22 @@ export function renderLayoutSvg(layout: LayoutCell, opts: LayoutSvgOptions = {})
   }
   if (opts.drc?.length) {
     out.push(`<g stroke="${T.err}" fill="${T.err}" fill-opacity="0.15" stroke-width="${r1(u * 1.6)}">`);
-    for (const v of opts.drc) {
+    opts.drc.forEach((v, i) => {
       const b = v.bbox;
+      if (!seen({ x1: b.x1 - 1, y1: b.y1 - 1, x2: b.x2 + 1, y2: b.y2 + 1 })) return;
       const m = u * 4;
-      out.push(`<rect x="${b.x1 - m}" y="${fy(b.y2) - m}" width="${b.x2 - b.x1 + 2 * m}" height="${b.y2 - b.y1 + 2 * m}" data-rule="${esc(v.rule)}"/><line x1="${b.x1 - m}" y1="${fy(b.y2) - m}" x2="${b.x2 + m}" y2="${fy(b.y1) + m}"/><line x1="${b.x1 - m}" y1="${fy(b.y1) + m}" x2="${b.x2 + m}" y2="${fy(b.y2) - m}"/>`);
-    }
+      out.push(`<rect x="${b.x1 - m}" y="${fy(b.y2) - m}" width="${b.x2 - b.x1 + 2 * m}" height="${b.y2 - b.y1 + 2 * m}" data-rule="${esc(v.rule)}" data-index="${i}"/><line x1="${b.x1 - m}" y1="${fy(b.y2) - m}" x2="${b.x2 + m}" y2="${fy(b.y1) + m}"/><line x1="${b.x1 - m}" y1="${fy(b.y1) + m}" x2="${b.x2 + m}" y2="${fy(b.y2) - m}"/>`);
+      if (callouts) out.push(`<text x="${b.x2 + m * 1.5}" y="${fy(b.y2) - m}" font-size="${r1(u * 11)}" stroke="none" fill-opacity="1" font-weight="600" data-callout="${i}">#${i} ${esc(v.rule)} ${esc(v.layer)}</text>`);
+    });
     out.push(`</g>`);
   }
+  if (crop) out.push(`</g>`);
   // Legend of layers in use, in screen pixels.
   const lg = layers.map((n) => `<g><rect width="${r1(u * 10)}" height="${r1(u * 10)}" fill="${LAYERS.find((l) => l.name === n)?.color}"/><text x="${r1(u * 13)}" y="${r1(u * 9)}" font-size="${r1(u * 10)}" fill="${T.ink}">${n}</text></g>`);
   lg.forEach((g, i) => out.push(`<g transform="translate(${r1(vx + u * 8 + (i % 6) * u * 72)},${r1(vy + u * 6 + Math.floor(i / 6) * u * 14)})">${g}</g>`));
   const wUm = (spanX / 1000).toFixed(2);
   const hUm = (spanY / 1000).toFixed(2);
-  out.push(`<text x="${vx + vw - u * 8}" y="${vy + vh - u * 8}" text-anchor="end" font-size="${r1(u * 11)}" fill="${T.dim}">${esc(layout.name)} · ${wUm} × ${hUm} µm · ${layout.devices.length} devices${opts.drc ? ` · ${opts.drc.length} DRC` : ""}</text>`);
+  out.push(`<text x="${vx + vw - u * 8}" y="${vy + vh - u * 8}" text-anchor="end" font-size="${r1(u * 11)}" fill="${T.dim}">${esc(layout.name)} · ${crop ? `window ${(bb.x1 / 1000).toFixed(2)},${(bb.y1 / 1000).toFixed(2)} – ${(bb.x2 / 1000).toFixed(2)},${(bb.y2 / 1000).toFixed(2)} µm` : `${wUm} × ${hUm} µm`} · ${layout.devices.length} devices${opts.drc ? ` · ${opts.drc.length} DRC` : ""}</text>`);
   out.push(`</svg>`);
   return out.join("\n");
 }
