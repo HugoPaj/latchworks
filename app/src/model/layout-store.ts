@@ -5,7 +5,19 @@
 import { create } from "zustand";
 import {
   addRouteSegment,
+  addShielding,
   addSupplyPins,
+  applyRouteSegments,
+  assistRoute,
+  markNet,
+  mirrorRouteSegments,
+  partnerNetOf,
+  partnerNets,
+  routeBus,
+  routeDiffPair,
+  symmetryAxisOf,
+  type MarkedNet,
+  type SymmetryConstraint,
   computeFlightlines,
   computeRatsnest,
   deleteLayoutShape,
@@ -20,6 +32,7 @@ import {
   rotateLayoutInstance,
   runDrc,
   runLvs,
+  routingStack,
   type Box,
   type DrcViolation,
   type Extraction,
@@ -37,8 +50,22 @@ import {
 import {
   addPath as addPathCore,
   addPolygon as addPolygonCore,
+  addLabel as addLabelCore,
+  addPin as addPinCore,
   addRectangle,
   alignItems,
+  chopShapes,
+  copyShapes,
+  defaultDuplicateOffset,
+  deleteLabel as deleteLabelCore,
+  deletePin as deletePinCore,
+  duplicateItems,
+  mergeShapes,
+  pasteShapes,
+  pinOrLabelAt,
+  updateLabel as updateLabelCore,
+  updatePin as updatePinCore,
+  type LayoutClipboard,
   arrayItems,
   defaultArrayPitch,
   defaultPathWidth,
@@ -72,7 +99,27 @@ import { clearHighlight, highlightNetAndDevice } from "./crossprobe.ts";
 import { cellPorts } from "../../../core/model/symbols.ts";
 import type { Cell, CellView, Project } from "../../../core/model/types.ts";
 
-export type LayoutTool = "select" | "move" | "route" | "ruler" | "rect" | "polygon" | "path" | "via" | "stretch";
+export type LayoutTool = "select" | "move" | "route" | "ruler" | "rect" | "polygon" | "path" | "via" | "stretch" | "chop" | "pin" | "label" | "marknet";
+
+/** How the Route tool draws: by hand, with the A* router, or one of the analog modes. */
+export type RouteMode = "manual" | "assisted" | "diffpair" | "symmetric" | "bus" | "shield";
+export const ROUTE_MODES: [RouteMode, string, string][] = [
+  ["manual", "Manual", "Click the corners; changing metal (1-7) adds a via"],
+  ["assisted", "Assisted", "Click the start and the end: the A* router finds a DRC-clean way round the other nets"],
+  ["diffpair", "Diff pair", "Click the pair's centre line: both nets are drawn as coupled tracks with the same vias"],
+  ["symmetric", "Symmetric", "Route one side by hand; the mirror image is drawn on the partner net across the symmetry axis"],
+  ["bus", "Bus", "Click the bus's centre line: the nets in the Bus field are drawn side by side at the legal pitch"],
+  ["shield", "Shield", "Click a routed wire: shield wires of the shield net are drawn beside it at the minimum spacing"],
+];
+
+/** Snap targets for clicks: the grid, shape edges and corners, wire centre lines, and pins. */
+export type SnapMode = "grid" | "edge" | "vertex" | "centerline" | "pin";
+
+/** Quick layer sets for the palette. */
+export type LayerPreset = "all" | "devices" | "routing" | "top";
+
+/** Colours of marked nets, in the order nets are marked. */
+export const MARK_COLORS = ["#ff3d7f", "#00c2ff", "#ffb000", "#7cff4f", "#b26bff", "#ff6b1a"];
 
 /** Settings of the drawing tools and the Array dialog. */
 export interface LayoutDrawOptions {
@@ -174,6 +221,29 @@ export interface LayoutState {
   /** Points clicked so far with the Polygon or Path tool. */
   draft: LayoutPt[];
   error: string | null;
+  /** Layers whose shapes clicks and area selects may pick (a locked layer is still drawn). */
+  selectable: Record<LayerName, boolean>;
+  /** Show only the layers the open layout uses in the palette. */
+  usedOnly: boolean;
+  routeMode: RouteMode;
+  /** Nets for the Bus mode, comma separated, in track order. */
+  busNets: string;
+  /** The net shield wires carry (Shield mode). */
+  shieldNet: string;
+  snap: Record<SnapMode, boolean>;
+  /** Design-rule-driven halos and snap while routing and drawing. */
+  drd: boolean;
+  /** Nets marked with Mark Net, each in its own colour. */
+  marked: { net: string; color: string }[];
+  clipboard: LayoutClipboard | null;
+  /** The pin or label selected with the Pin / Label tool. */
+  selectedPin: { kind: "pin" | "label"; index: number } | null;
+  /** Name (pin) or text (label) the Pin / Label tool places. */
+  pinText: string;
+  /** Edit in place: show the parent around a placed cell descended into. */
+  eip: boolean;
+  /** "auto": WebGL2 for large layouts when the browser has it, else Canvas2D. */
+  renderer: "auto" | "canvas";
 }
 
 export interface SignoffResult {
@@ -184,6 +254,7 @@ export interface SignoffResult {
 }
 
 const allVisible = Object.fromEntries(LAYERS.map((l) => [l.name, l.name !== "BOUNDARY"])) as Record<LayerName, boolean>;
+const allSelectable = Object.fromEntries(LAYERS.map((l) => [l.name, l.kind !== "well" && l.kind !== "implant" && l.name !== "BOUNDARY"])) as Record<LayerName, boolean>;
 
 const initialLayoutState = (): LayoutState => ({
   layouts: {},
@@ -226,6 +297,19 @@ const initialLayoutState = (): LayoutState => ({
   draw: { viaFrom: "MET1", viaTo: "MET2", pathScale: 1, arrayOpen: false, rows: 1, cols: 2, pitchX: 0, pitchY: 0 },
   draft: [],
   error: null,
+  selectable: allSelectable,
+  usedOnly: false,
+  routeMode: "manual",
+  busNets: "",
+  shieldNet: "",
+  snap: { grid: true, edge: false, vertex: false, centerline: false, pin: true },
+  drd: true,
+  marked: [],
+  clipboard: null,
+  selectedPin: null,
+  pinText: "",
+  eip: true,
+  renderer: "auto",
 });
 
 export const useLayout = create<LayoutState>(initialLayoutState);
@@ -490,6 +574,30 @@ function netAt(layout: LayoutCell, p: LayoutPt, layers: LayerName[]): string | u
   return hit && !/^net\d+$/.test(hit.net) ? hit.net : undefined;
 }
 
+/** The topmost routing conductor at a point (a terminal's own layer first), and its named net. */
+export function layerAndNetAt(layout: LayoutCell, p: LayoutPt, layers?: LayerName[]): { layer?: LayerName; net?: string } {
+  const term = layout.terminals.find((t) => Math.abs(t.x - p.x) <= layout.lambda && Math.abs(t.y - p.y) <= layout.lambda && (!layers || layers.includes(t.layer)));
+  if (term) return { layer: term.layer, net: term.net };
+  const { ex } = layoutExtraction(layout);
+  const order = LAYERS.map((l) => l.name);
+  const hit = ex.pieces
+    .filter((q) => (layers ? layers.includes(q.layer) : q.layer !== "NWELL" && q.layer !== "DIFF") && !q.channel && p.x >= q.box.x1 && p.x <= q.box.x2 && p.y >= q.box.y1 && p.y <= q.box.y2)
+    .sort((a, b) => order.indexOf(b.layer) - order.indexOf(a.layer))[0];
+  if (!hit) return {};
+  const net = /^net\d+$/.test(hit.net) ? undefined : hit.net.replace(/#\d+$/, "");
+  return { layer: hit.layer, ...(net ? { net } : {}) };
+}
+
+/** The marked nets traced through the open layout (Mark Net), each with its colour. */
+export function markedNets(layout: LayoutCell | null, marked: { net: string; color: string }[]): (MarkedNet & { color: string })[] {
+  if (!layout || !marked.length) return [];
+  const { ex } = layoutExtraction(layout);
+  return marked.flatMap((m) => {
+    const r = markNet(layout, m.net, ex);
+    return r ? [{ ...r, color: m.color }] : [];
+  });
+}
+
 /** What the selection stands for: drawn shapes, and whole devices for any device shape selected. */
 export function selectedItems(s: LayoutState = get()): LayoutItem[] {
   const layout = currentLayout(s);
@@ -752,7 +860,9 @@ export const layoutActions = {
   selectArea(box: Box, add = false) {
     const layout = currentLayout();
     if (!layout) return;
-    const ids = shapesInside(layout, box, get().visible);
+    const { visible, selectable } = get();
+    const pickable = Object.fromEntries(LAYERS.map((l) => [l.name, visible[l.name] && selectable[l.name] !== false])) as Record<LayerName, boolean>;
+    const ids = shapesInside(layout, box, pickable);
     const next = add ? [...new Set([...get().selected, ...ids])] : ids;
     const items = selectionItems(layout, next);
     const inst = items.find((i) => i.kind === "instance")?.id ?? null;
@@ -853,6 +963,11 @@ export const layoutActions = {
   },
 
   deleteSelected() {
+    const pin = get().selectedPin;
+    if (pin && !get().selected.length) {
+      if (applyEdit((l) => (pin.kind === "pin" ? deletePinCore(l, pin.index) : deleteLabelCore(l, pin.index)), { select: "keep" })) set({ selectedPin: null });
+      return;
+    }
     const ref = get().selectedRef;
     if (ref && !get().selected.length) {
       if (applyEdit((l) => removeRefCore(l, ref), { select: "keep" })) set({ selectedRef: null });
@@ -1424,5 +1539,288 @@ export const layoutActions = {
       return next;
     }, { select: "keep" });
     actions.toast(changed ? `Updated ${changed} placed cell${changed > 1 ? "s" : ""}. Run LVS to check the connections.` : "Every placed cell already shows its current layout.");
+  },
+
+  // ---------- layer palette ----------
+
+  /** Makes a layer's shapes pickable by clicks and area selects (or not: a locked layer is still drawn). */
+  setLayerSelectable(layer: LayerName, on: boolean) {
+    set({ selectable: { ...get().selectable, [layer]: on } });
+  },
+
+  /**
+   * Shows a set of layers: every layer, the device layers (wells to contacts and metal 1), the
+   * lower routing metals and their vias, or the top metals. `present` limits it to the layers
+   * the PDK package has.
+   */
+  applyLayerPreset(preset: LayerPreset, present?: LayerName[]) {
+    const has = (l: LayerName) => !present || present.includes(l);
+    const devices = new Set<string>(["NWELL", "DIFF", "POLY", "NIMP", "PIMP", "CONT", "MET1", "RES", "DIODE", "BJT", "MIM", "GUARD"]);
+    const routing = new Set<string>(["MET1", "VIA1", "MET2", "VIA2", "MET3"]);
+    const top = new Set<string>(["MET4", "VIA4", "MET5", "TOPVIA1", "TOPMETAL1", "TOPVIA2", "TOPMETAL2", "VIA3", "MIM"]);
+    const on = (l: LayerName) => (preset === "all" ? l !== "BOUNDARY" : preset === "devices" ? devices.has(l) : preset === "routing" ? routing.has(l) : top.has(l)) && has(l);
+    const visible = Object.fromEntries(LAYERS.map((l) => [l.name, on(l.name)])) as Record<LayerName, boolean>;
+    const metals = (["MET1", "MET2", "MET3", "MET4", "MET5", "TOPMETAL1", "TOPMETAL2"] as LayerName[]).filter((l) => visible[l]);
+    const active = visible[get().activeLayer] ? get().activeLayer : metals[0] ?? get().activeLayer;
+    set({ visible, activeLayer: active });
+  },
+
+  setUsedOnly(on: boolean) {
+    set({ usedOnly: on });
+  },
+
+  // ---------- routing modes, snapping ----------
+
+  setRouteMode(mode: RouteMode) {
+    set({ routeMode: mode, tool: "route", draft: [] });
+  },
+  /** The next routing mode, round the list (ribbon). */
+  cycleRouteMode() {
+    const i = ROUTE_MODES.findIndex(([m]) => m === get().routeMode);
+    layoutActions.setRouteMode(ROUTE_MODES[(i + 1) % ROUTE_MODES.length][0]);
+  },
+  /** Routes on the `index`-th metal of the package's stack (0 = metal 1), as keys 1–7 do. */
+  setStackMetal(index: number) {
+    const layout = currentLayout();
+    const stack = layout ? routingStack(layout) : [];
+    const layer = stack[index];
+    if (!layer) {
+      set({ error: `This PDK has ${stack.length || "no"} routing metal${stack.length === 1 ? "" : "s"}; pick one of metal 1 to ${stack.length || 1}.` });
+      return;
+    }
+    layoutActions.setActiveLayer(layer);
+  },
+  setBusNets(text: string) {
+    set({ busNets: text });
+  },
+  setShieldNet(net: string) {
+    set({ shieldNet: net.trim() });
+  },
+  toggleSnap(mode: SnapMode) {
+    set({ snap: { ...get().snap, [mode]: !get().snap[mode] } });
+  },
+  setDrd(on: boolean) {
+    set({ drd: on });
+  },
+  setEip(on: boolean) {
+    set({ eip: on });
+  },
+  setRenderer(r: "auto" | "canvas") {
+    set({ renderer: r });
+  },
+
+  /** Routes `net` from `from` to `to` with the A* router and commits it as one undo step, or says why it cannot. */
+  assistedRoute(from: LayoutPt, to: LayoutPt, net?: string): boolean {
+    const layout = currentLayout();
+    if (!layout) return false;
+    const start = layerAndNetAt(layout, from), end = layerAndNetAt(layout, to);
+    const name = net || start.net || end.net || "";
+    const r = assistRoute(layout, { net: name, from, to, startLayer: start.layer ?? get().activeLayer, endLayer: end.layer ?? get().activeLayer });
+    if (!r.ok) {
+      fail(new Error(r.message));
+      return false;
+    }
+    applyEdit((l) => applyRouteSegments(l, r.segments), { select: "keep" });
+    actions.toast(r.message);
+    return true;
+  },
+
+  /**
+   * Draws the analog route modes along a centre line: a differential pair (the net at the start
+   * and its partner from the constraints), a bus (the Bus field's nets), or a route with its
+   * mirror image on the partner net (Symmetric). One undo step.
+   */
+  routeAlong(points: LayoutPt[], layer: LayerName = get().activeLayer, startNet = "", startLayer?: LayerName) {
+    const layout = currentLayout();
+    if (!layout || points.length < 2) return;
+    const mode = get().routeMode;
+    try {
+      if (mode === "diffpair") {
+        const net = startNet || layerAndNetAt(layout, points[0]).net || "";
+        const partner = net ? partnerNetOf(layout, net) : undefined;
+        if (!net || !partner) throw new Error(`Start the pair on a wire of one of its nets${net ? ` (${net} has no partner)` : ""}: give it a net constraint with the diff-pair role and its partner net (Inspector, Constraints).`);
+        const dp = routeDiffPair(layout, { netA: net, netB: partner, points, layer, ...(startLayer && startLayer !== layer ? { startLayer } : {}) });
+        applyEdit((l) => applyRouteSegments(l, dp.segments), { select: "keep" });
+        actions.toast(`Routed ${net} / ${partner} as a pair, ${(dp.pitch / 1000).toFixed(3)} µm apart${dp.mismatchNm ? `; ${(dp.mismatchNm / 1000).toFixed(3)} µm length mismatch from the turns` : ", lengths matched"}.`);
+      } else if (mode === "bus") {
+        const nets = get().busNets.split(/[\s,]+/).filter(Boolean);
+        const bus = routeBus(layout, { nets, points, layer });
+        applyEdit((l) => applyRouteSegments(l, bus.segments), { select: "keep" });
+        actions.toast(`Routed a ${nets.length}-net bus at a ${(bus.pitch / 1000).toFixed(3)} µm pitch.`);
+      }
+    } catch (e) {
+      fail(e);
+    }
+  },
+
+  /** Commits a hand-drawn route and, in Symmetric mode, its mirror image on the partner net. */
+  commitSymmetric(segments: RouteSegmentOptions[]) {
+    const layout = currentLayout();
+    if (!layout || !segments.length) return;
+    const sym = (layout.layoutConstraints ?? []).find((c): c is SymmetryConstraint => c.kind === "symmetry");
+    if (!sym) {
+      fail(new Error("Symmetric routing mirrors across a symmetry constraint's axis. Add one (Inspector, Constraints, Symmetry) with the device pairs, then route one side."));
+      return;
+    }
+    try {
+      const axis = symmetryAxisOf(layout, sym);
+      const mirrored = mirrorRouteSegments(segments, axis, partnerNets(layout, sym));
+      applyEdit((l) => applyRouteSegments(l, [...segments, ...mirrored]), { select: "keep" });
+      actions.toast(`Routed ${segments[0].net || "the net"} and its mirror image ${mirrored[0].net || ""} across the ${sym.axis} axis.`);
+    } catch (e) {
+      fail(e);
+    }
+  },
+
+  /** Shields the net of the wire under a point with the shield net (Shield mode). */
+  shieldAt(p: LayoutPt) {
+    const layout = currentLayout();
+    if (!layout) return;
+    const { net } = layerAndNetAt(layout, p);
+    const nc = (layout.layoutConstraints ?? []).find((c) => c.kind === "net" && c.net === net);
+    const shieldNet = (nc && nc.kind === "net" ? nc.shieldNet : undefined) || get().shieldNet;
+    let message = "";
+    const ok = applyEdit((l) => {
+      const r = addShielding(l, { net: net ?? "", shieldNet, coaxial: false });
+      message = r.message;
+      return r;
+    });
+    if (ok) actions.toast(message);
+  },
+
+  // ---------- copy, paste, merge, chop ----------
+
+  copySelection() {
+    const layout = currentLayout();
+    if (!layout) return;
+    try {
+      const clip = copyShapes(layout, get().selected);
+      set({ clipboard: clip });
+      actions.toast(`Copied ${clip.shapes.length} shape${clip.shapes.length === 1 ? "" : "s"}. Ctrl+V pastes them at the cursor.`);
+    } catch (e) {
+      fail(e);
+    }
+  },
+
+  /** Pastes the copied shapes with their lower-left corner at `at` (or beside the originals). */
+  paste(at?: LayoutPt) {
+    const clip = get().clipboard;
+    if (!clip) {
+      actions.toast("Nothing to paste. Select shapes and copy them (Ctrl+C) first.");
+      return;
+    }
+    const layout = currentLayout();
+    if (!layout) return;
+    const p = at ?? { x: layout.bbox.x2 + 10 * layout.lambda, y: layout.bbox.y1 };
+    applyEdit((l) => pasteShapes(l, clip, p));
+  },
+
+  /** Copies the selected shapes beside themselves (Ctrl+D). */
+  duplicateSelection() {
+    const ids = get().selected;
+    applyEdit((l) => {
+      const off = defaultDuplicateOffset(l, ids);
+      return duplicateItems(l, ids, off.dx, off.dy);
+    });
+  },
+
+  /** Merges the selected overlapping or touching shapes of each layer into clean rectangles. */
+  mergeSelection() {
+    let n = 0;
+    if (applyEdit((l) => {
+      const r = mergeShapes(l, get().selected);
+      n = r.merged;
+      return r;
+    })) actions.toast(`Merged ${n} shapes.`);
+  },
+
+  /** Cuts a box out of the selected shapes (Chop). */
+  chop(box: Box) {
+    applyEdit((l) => chopShapes(l, get().selected, box));
+  },
+
+  // ---------- pins and labels ----------
+
+  setPinText(text: string) {
+    set({ pinText: text });
+  },
+
+  /** Places a pin over a dragged box on the active layer, named from the Pin / Label field or the net under it. */
+  addPinBox(box: Box) {
+    const layout = currentLayout();
+    if (!layout) return;
+    const layer = get().activeLayer;
+    const name = get().pinText.trim() || layerAndNetAt(layout, { x: (box.x1 + box.x2) / 2, y: (box.y1 + box.y2) / 2 }, [layer]).net || "";
+    if (!name) {
+      actions.toast("Type the pin's name in the Pin / Label field (toolbar), then drag its box over the metal.");
+      return;
+    }
+    if (applyEdit((l) => addPinCore(l, { name, layer, ...box }), { select: "keep" })) set({ selectedPin: { kind: "pin", index: (currentLayout()?.pins.length ?? 1) - 1 } });
+  },
+
+  /** Places a net label at a point on the active layer (a click with the Pin / Label tool). */
+  addLabelAt(p: LayoutPt) {
+    const layout = currentLayout();
+    if (!layout) return;
+    const hit = pinOrLabelAt(layout, p, 3 * layout.lambda);
+    if (hit) {
+      set({ selectedPin: hit, selected: [], selectedInstance: null, selectedRef: null });
+      return;
+    }
+    const text = get().pinText.trim();
+    if (!text) {
+      actions.toast("Type the label's text in the Pin / Label field (toolbar), then click on the metal it names. Drag to place a pin instead.");
+      return;
+    }
+    if (applyEdit((l) => addLabelCore(l, { text, layer: get().activeLayer, x: p.x, y: p.y }), { select: "keep" })) set({ selectedPin: { kind: "label", index: (currentLayout()?.labels.length ?? 1) - 1 } });
+  },
+
+  selectPin(sel: { kind: "pin" | "label"; index: number } | null) {
+    set({ selectedPin: sel, ...(sel ? { selected: [], selectedInstance: null, selectedRef: null } : {}) });
+  },
+
+  updatePin(index: number, patch: Parameters<typeof updatePinCore>[2]) {
+    applyEdit((l) => updatePinCore(l, index, patch), { select: "keep" });
+  },
+  updateLabel(index: number, patch: Parameters<typeof updateLabelCore>[2]) {
+    applyEdit((l) => updateLabelCore(l, index, patch), { select: "keep" });
+  },
+  deletePin(index: number) {
+    if (applyEdit((l) => deletePinCore(l, index), { select: "keep" })) set({ selectedPin: null });
+  },
+  deleteLabel(index: number) {
+    if (applyEdit((l) => deleteLabelCore(l, index), { select: "keep" })) set({ selectedPin: null });
+  },
+
+  // ---------- mark net ----------
+
+  /** Marks the net under a point (Shift keeps the others marked); clicking a marked net unmarks it. */
+  markNetAt(p: LayoutPt, add = false) {
+    const layout = currentLayout();
+    if (!layout) return;
+    const m = markNet(layout, p, layoutExtraction(layout).ex);
+    if (!m) {
+      if (!add) set({ marked: [] });
+      return;
+    }
+    layoutActions.markNetByName(m.net, add);
+    if (m.open) actions.toast(`${m.net} is open: ${m.islands.length} separate pieces carry its name (dashed). Connect them.`);
+    else if (m.shortedWith.length) actions.toast(`${m.net} is shorted to ${m.shortedWith.join(", ")}: the marked geometry joins them.`);
+  },
+
+  markNetByName(net: string, add = false) {
+    const cur = get().marked;
+    if (cur.some((m) => m.net === net)) {
+      set({ marked: cur.filter((m) => m.net !== net) });
+      return;
+    }
+    const keep = add ? cur : [];
+    const used = new Set(keep.map((m) => m.color));
+    const color = MARK_COLORS.find((c) => !used.has(c)) ?? MARK_COLORS[keep.length % MARK_COLORS.length];
+    set({ marked: [...keep, { net, color }] });
+  },
+
+  clearMarkedNets() {
+    if (get().marked.length) set({ marked: [] });
   },
 };

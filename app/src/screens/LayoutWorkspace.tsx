@@ -7,15 +7,15 @@
 // and the DRC / LVS / PEX / density / export drawers are LayoutPanels.tsx.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { LAYER, lvsVerdictText, type LayerName, type RouteSegmentOptions } from "../../../core/layout.ts";
+import { LAYER, lvsVerdictText, routingStack, type LayerName } from "../../../core/layout.ts";
 import { clearHighlight, toggleSplitLayout } from "../model/crossprobe.ts";
 import { useCrossProbe } from "../model/use-crossprobe.ts";
-import { canRedo, canUndo, currentLayout, layoutActions, layoutExtraction, useLayout, type LayoutDrawer, type LayoutTool } from "../model/layout-store.ts";
+import { canRedo, canUndo, currentLayout, layoutActions, layoutExtraction, ROUTE_MODES, useLayout, type LayoutDrawer, type LayoutTool, type SnapMode } from "../model/layout-store.ts";
 import { useApp } from "../store.ts";
 import { PanelBoundary } from "../ui/ErrorBoundary.tsx";
 import { PadRingDialog } from "../ui/PadRing.tsx";
 import { selectedOrientationNote, type ActiveRoute } from "./layout-view.ts";
-import { LayoutCanvas } from "./LayoutCanvas.tsx";
+import { commitRouteInMode, LayoutCanvas } from "./LayoutCanvas.tsx";
 import { LayoutInspector } from "./LayoutInspector.tsx";
 import { layoutXlActions, sourceDiff, useLayoutXl } from "../model/layout-xl-store.ts";
 import { DrcPanel, ExportPanel, FinishPanel, LayerPalette, LvsPanel, PexPanel, SignoffLvs, usePdk } from "./LayoutPanels.tsx";
@@ -30,6 +30,10 @@ const TOOLS: [LayoutTool, string, string][] = [
   ["path", "Path", "Draw a path on the active layer (P)"],
   ["via", "Via", "Place a via stack (O)"],
   ["stretch", "Stretch", "Stretch an edge of the selected shapes (S)"],
+  ["chop", "Chop", "Cut a box out of the selected shapes (Shift+C)"],
+  ["pin", "Pin", "Drag a pin box on the metal (Shift+L)"],
+  ["label", "Label", "Click to label the net on the metal (L)"],
+  ["marknet", "Mark", "Mark a net through vias and placed cells (N; Shift adds)"],
 ];
 
 /** Rows, columns and pitch for arraying the selected shapes. */
@@ -106,11 +110,72 @@ function HierarchyBar() {
   );
 }
 
-const QUICK_LAYERS: [LayerName, string, string][] = [
-  ["MET1", "M1", "Metal 1 (1)"],
-  ["MET2", "M2", "Metal 2 (2)"],
-  ["MET3", "M3", "Metal 3 (3)"],
+/** The routing metals of the package, bottom up, with their short names and keys (1–7). */
+function quickLayers(layout: Parameters<typeof routingStack>[0] | null): [LayerName, string, string][] {
+  const stack = layout ? routingStack(layout) : (["MET1", "MET2", "MET3"] as LayerName[]);
+  return stack.slice(0, 7).map((l, i) => {
+    const short = l.startsWith("MET") ? `M${l.slice(3)}` : l.startsWith("TOPMETAL") ? `TM${l.slice(8)}` : l;
+    return [l, short, `${LAYER[l].label} (${i + 1})`];
+  });
+}
+
+const SNAPS: [SnapMode, string, string][] = [
+  ["grid", "Grid", "Snap to the grid"],
+  ["pin", "Pin", "Snap to terminals and pins"],
+  ["vertex", "Vertex", "Snap to shape corners"],
+  ["edge", "Edge", "Snap to shape edges"],
+  ["centerline", "Center", "Snap to a wire's centre line"],
 ];
+
+/** Routing mode, its fields, snapping, DRD halos and the marked nets: one strip under the toolbar. */
+function RoutingBar() {
+  const tool = useLayout((s) => s.tool);
+  const mode = useLayout((s) => s.routeMode);
+  const busNets = useLayout((s) => s.busNets);
+  const shieldNet = useLayout((s) => s.shieldNet);
+  const snap = useLayout((s) => s.snap);
+  const drd = useLayout((s) => s.drd);
+  const pinText = useLayout((s) => s.pinText);
+  const marked = useLayout((s) => s.marked);
+  const eip = useLayout((s) => s.eip);
+  const inSub = useApp((s) => s.hierarchyStack.length > 0);
+  return (
+    <div className="si-routebar" data-layout="routebar">
+      {tool === "route" && (
+        <div className="seg" role="group" aria-label="Routing mode" data-layout="route-mode">
+          {ROUTE_MODES.map(([id, label, title]) => (
+            <button key={id} data-mode={id} className={mode === id ? "on" : ""} title={title} onClick={() => layoutActions.setRouteMode(id)}>{label}</button>
+          ))}
+        </div>
+      )}
+      {tool === "route" && mode === "bus" && (
+        <label className="small">Bus nets <input data-field="bus-nets" value={busNets} placeholder="d0 d1 d2 (empty: the net and its bus siblings)" onChange={(e) => layoutActions.setBusNets(e.target.value)} /></label>
+      )}
+      {tool === "route" && mode === "shield" && (
+        <label className="small">Shield net <input data-field="shield-net" value={shieldNet} placeholder="the ground net" onChange={(e) => layoutActions.setShieldNet(e.target.value)} /></label>
+      )}
+      {(tool === "pin" || tool === "label") && (
+        <label className="small">Pin / Label <input data-field="pin-text" value={pinText} placeholder="the net there" onChange={(e) => layoutActions.setPinText(e.target.value)} /></label>
+      )}
+      <span className="si-routebar-group" role="group" aria-label="Snap">
+        <span className="muted small">Snap</span>
+        {SNAPS.map(([id, label, title]) => (
+          <button key={id} data-snap={id} className={`ghost small${snap[id] ? " on" : ""}`} title={title} onClick={() => layoutActions.toggleSnap(id)}>{label}</button>
+        ))}
+      </span>
+      <button className={`ghost small${drd ? " on" : ""}`} data-layout="drd" title="Design-rule-driven editing: spacing halos of the other nets while routing and drawing, and corners pulled out to the minimum spacing" onClick={() => layoutActions.setDrd(!drd)}>DRD</button>
+      {inSub && (
+        <button className={`ghost small${eip ? " on" : ""}`} data-layout="eip" title="Edit in place: show the cell above, dimmed, around this one" onClick={() => layoutActions.setEip(!eip)}>In place</button>
+      )}
+      {marked.length > 0 && (
+        <span className="si-routebar-group" data-layout="marked-nets">
+          {marked.map((m) => <span key={m.net} className="si-mark-chip" style={{ borderColor: m.color, color: m.color }}>{m.net}</span>)}
+          <button className="ghost small" onClick={() => layoutActions.clearMarkedNets()} title="Clear the marked nets (Shift+N)">Clear marks</button>
+        </span>
+      )}
+    </div>
+  );
+}
 
 const DRAWERS: [LayoutDrawer, string][] = [["drc", "DRC"], ["lvs", "LVS"], ["pex", "PEX"], ["finish", "Density"], ["export", "Export"]];
 
@@ -151,7 +216,9 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
   const orientation = useMemo(() => selectedOrientationNote(pdkForRing, layout, selectedInst, selectedRef), [pdkForRing, layout, selectedInst, selectedRef]);
   const ratsnestCount = useMemo(() => (layout ? layoutExtraction(layout).ratsnest.length : 0), [layout]);
 
-  // Changing metal (keys 1–3 or the ribbon) carries a route in progress onto the new layer with a via.
+  const quick = useMemo(() => quickLayers(layout), [layout?.rules]);
+
+  // Changing metal (keys 1–7 or the ribbon) carries a route in progress onto the new layer with a via.
   const switchRouteLayer = (nextLayer: LayerName) => layoutActions.setActiveLayer(nextLayer);
   useEffect(() => {
     setActiveRoute((cur) => {
@@ -188,6 +255,13 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
         layoutActions.redo();
         return;
       }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && (low === "c" || low === "v" || low === "d")) {
+        e.preventDefault();
+        if (low === "c") layoutActions.copySelection();
+        else if (low === "v") layoutActions.paste();
+        else layoutActions.duplicateSelection();
+        return;
+      }
       if (e.ctrlKey || e.metaKey || e.altKey) return;
 
       if (activeRoute) {
@@ -198,11 +272,7 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
         }
         if (e.key === "Enter") {
           e.preventDefault();
-          const allRuns = [...activeRoute.runs, { layer: activeRoute.layer, points: activeRoute.points, startLayer: activeRoute.runs.length === 0 ? activeRoute.startLayer : activeRoute.runs[activeRoute.runs.length - 1].layer }];
-          const segs: RouteSegmentOptions[] = allRuns
-            .filter((r) => r.points.length >= 2 || (r.startLayer && r.startLayer !== r.layer))
-            .map((r) => ({ net: activeRoute.net, layer: r.layer, points: r.points, ...(r.startLayer && r.startLayer !== r.layer ? { startLayer: r.startLayer } : {}) }));
-          if (segs.length) layoutActions.commitRoute(segs);
+          commitRouteInMode(activeRoute);
           setActiveRoute(null);
           return;
         }
@@ -231,13 +301,20 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
       else if (low === "b") layoutActions.setTool("rect");
       else if (low === "o") layoutActions.setTool("via");
       else if (low === "s") layoutActions.setTool("stretch");
+      else if (low === "c" && e.shiftKey) layoutActions.setTool("chop");
+      else if (low === "m" && e.shiftKey) layoutActions.mergeSelection();
+      else if (low === "l" && e.shiftKey) layoutActions.setTool("pin");
+      else if (low === "l") layoutActions.setTool("label");
+      else if (low === "n" && e.shiftKey) layoutActions.clearMarkedNets();
+      else if (low === "n") layoutActions.setTool("marknet");
       else if (low === "v") layoutActions.setTool("select");
       else if (low === "m") layoutActions.setTool("move");
       else if (low === "r") layoutActions.setTool("route");
       else if (low === "k") layoutActions.setTool("ruler");
-      else if (e.key === "1") switchRouteLayer("MET1");
-      else if (e.key === "2") switchRouteLayer("MET2");
-      else if (e.key === "3") switchRouteLayer("MET3");
+      else if (/^[1-7]$/.test(e.key) && !e.shiftKey) {
+        const q = quick[Number(e.key) - 1];
+        if (q) switchRouteLayer(q[0]);
+      }
       else if (low === "t") layoutActions.rotateInstance();
       else if (low === "f") layoutActions.flipInstance(undefined, e.shiftKey ? "y" : "x");
       else if (low === "i") layoutActions.setPlaceOpen(true);
@@ -247,7 +324,7 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  }, [activeRoute, compact]);
+  }, [activeRoute, compact, quick]);
 
   const probeDevices = [...cp.highlightedDevices];
   const probeNets = [...cp.highlightedNets];
@@ -269,7 +346,7 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
           ))}
         </div>
         <div className="seg si-metal-seg" role="group" aria-label="Routing metal layer">
-          {QUICK_LAYERS.map(([layer, label, title]) => (
+          {quick.map(([layer, label, title]) => (
             <button
               key={layer}
               className={activeLayer === layer ? "on" : ""}
@@ -333,6 +410,7 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
           </>
         )}
       </div>
+      {layout && !peek && <RoutingBar />}
       <div className="si-body">
         {!compact && (
           <aside className="si-left">

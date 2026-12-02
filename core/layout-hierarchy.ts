@@ -8,7 +8,7 @@
 // message says what to do), so the app's undo history, the CLI, the MCP server and the tests
 // share them.
 
-import { layoutLibrary, refBounds, refBoxOf, withUpdatedBounds, type Box, type LayoutCell, type LayoutRef, type RefRotation } from "./layout.ts";
+import { flattenLayout, layoutLibrary, refBounds, refBoxOf, withUpdatedBounds, type Box, type LayoutCell, type LayoutRect, type LayoutRef, type RefRotation } from "./layout.ts";
 import { refuseQuarterTurn } from "./layout-instance.ts";
 
 const gridOf = (layout: LayoutCell) => (layout.rules.grid && layout.rules.grid > 0 ? layout.rules.grid : 5);
@@ -182,3 +182,33 @@ export function hierarchyDepth(layout: LayoutCell): number {
   return (layout.refs ?? []).reduce((d, r) => Math.max(d, lib[r.cell] ? 1 + hierarchyDepth(lib[r.cell]) : 1), 0);
 }
 
+
+/** Where a point of the parent lands inside a placed sub-cell (the inverse of `refPoint`). */
+export function refInversePoint(ref: Pick<LayoutRef, "x" | "y" | "rot" | "mirror">, x: number, y: number): { x: number; y: number } {
+  const qx = x - ref.x, qy = y - ref.y;
+  // Undo the rotation, then the mirror (it was applied first).
+  const [ux, uy] = ref.rot === 90 ? [qy, -qx] : ref.rot === 180 ? [-qx, -qy] : ref.rot === 270 ? [-qy, qx] : [qx, qy];
+  return { x: ux + 0, y: (ref.mirror ? -uy : uy) + 0 };
+}
+
+/** A box of the parent as seen inside a placed sub-cell. */
+export function refInverseBox(ref: Pick<LayoutRef, "x" | "y" | "rot" | "mirror">, b: Box): Box {
+  const a = refInversePoint(ref, b.x1, b.y1), c = refInversePoint(ref, b.x2, b.y2);
+  return { x1: Math.min(a.x, c.x), y1: Math.min(a.y, c.y), x2: Math.max(a.x, c.x), y2: Math.max(a.y, c.y) };
+}
+
+/**
+ * Edit in place: the parent's geometry around a placement, in the placed cell's own
+ * coordinates, so the sub-cell can be edited with its surroundings shown (dimmed) behind it.
+ * The placement's own shapes are left out (the sub-cell draws them live).
+ */
+export function placementContext(parent: LayoutCell, refId: string): { shapes: LayoutRect[]; bbox: Box } | null {
+  const ref = (parent.refs ?? []).find((r) => r.id === refId);
+  if (!ref) return null;
+  const flat = flattenLayout(parent);
+  const own = `${refId}/`;
+  const shapes = flat.shapes
+    .filter((s) => !s.id.startsWith(own) && s.layer !== "BOUNDARY" && s.role !== "keepout")
+    .map((s) => ({ ...s, ...refInverseBox(ref, s) }));
+  return { shapes, bbox: refInverseBox(ref, parent.bbox) };
+}

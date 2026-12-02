@@ -19,9 +19,11 @@ import {
   type Box,
   type LayerName,
   type LayoutCell,
+  type LayoutLabel,
+  type LayoutPin,
   type LayoutRect,
 } from "./layout.ts";
-import { manhattanize, decomposeRectilinear, type Pt } from "./layout-spatial.ts";
+import { manhattanize, decomposeRectilinear, overlaps, subtract, touches, UnionFind, type Pt } from "./layout-spatial.ts";
 
 export type { Pt };
 
@@ -387,4 +389,261 @@ export function editShapeProps(layout: LayoutCell, id: string, props: ShapeProps
   const next = props.net === undefined ? n : withNet(n, props.net.trim() || undefined);
   if (JSON.stringify(next) === JSON.stringify(s)) return layout;
   return withUpdatedBounds(layout, layout.shapes.map((x) => (x.id === id ? next : x)));
+}
+
+// ---------- copy, paste and duplicate ----------
+
+/** Shapes (and the labels on them) copied from a layout, relative to the lower-left corner of their box. */
+export interface LayoutClipboard {
+  /** The PDK the shapes were drawn for (pasting into another one is refused). */
+  pdk: string;
+  shapes: Omit<LayoutRect, "id">[];
+  labels: LayoutLabel[];
+  /** Size of the copied box (nm). */
+  w: number;
+  h: number;
+}
+
+/** The free shapes (wires, vias, rectangles) among `ids`: a device's own shapes come from its PCell and are not copied. */
+function freeShapes(layout: LayoutCell, ids: string[]): { shapes: LayoutRect[]; skipped: number } {
+  const want = new Set(ids);
+  const shapes: LayoutRect[] = [];
+  let skipped = 0;
+  for (const s of layout.shapes) {
+    if (!want.has(s.id) || s.layer === "BOUNDARY") continue;
+    if (s.device || (isOwnedByDevice(s) && layout.devices.some((d) => s.x1 >= d.bbox.x1 && s.x2 <= d.bbox.x2 && s.y1 >= d.bbox.y1 && s.y2 <= d.bbox.y2))) skipped++;
+    else shapes.push(s);
+  }
+  return { shapes, skipped };
+}
+
+const labelOn = (shapes: LayoutRect[], l: LayoutLabel) => shapes.some((s) => s.layer === l.layer && l.x >= s.x1 && l.x <= s.x2 && l.y >= s.y1 && l.y <= s.y2);
+
+/** Copies the selected free shapes and their labels (Ctrl+C). */
+export function copyShapes(layout: LayoutCell, ids: string[]): LayoutClipboard {
+  const { shapes } = freeShapes(layout, ids);
+  if (!shapes.length) throw new Error("Select drawn shapes (wires, vias, rectangles) to copy. A device's own shapes come from the schematic: place another device there instead.");
+  const b = bboxOf(shapes);
+  return {
+    pdk: layout.pdk,
+    shapes: shapes.map(({ id: _id, ...s }) => ({ ...s, x1: s.x1 - b.x1, x2: s.x2 - b.x1, y1: s.y1 - b.y1, y2: s.y2 - b.y1, role: s.role === "route" || s.role === "via" || s.role === "contact" ? s.role : "user" })),
+    labels: layout.labels.filter((l) => labelOn(shapes, l)).map((l) => ({ ...l, x: l.x - b.x1, y: l.y - b.y1 })),
+    w: b.x2 - b.x1,
+    h: b.y2 - b.y1,
+  };
+}
+
+/** Pastes copied shapes with their lower-left corner at `at` (snapped to the grid), as new shapes (Ctrl+V). */
+export function pasteShapes(layout: LayoutCell, clip: LayoutClipboard, at: Pt): EditResult {
+  if (clip.pdk !== layout.pdk) throw new Error(`These shapes were copied from a ${clip.pdk} layout; this one is ${layout.pdk}. Copy shapes from a layout of the same PDK.`);
+  if (!clip.shapes.length) throw new Error("Nothing to paste. Select shapes and copy them (Ctrl+C) first.");
+  const g = gridNm(layout);
+  const x = snapTo(at.x, g), y = snapTo(at.y, g);
+  const added = clip.shapes.map((s) => ({ ...s, id: newShapeId("u"), x1: s.x1 + x, x2: s.x2 + x, y1: s.y1 + y, y2: s.y2 + y }) as LayoutRect);
+  const labels = [...layout.labels, ...clip.labels.map((l) => ({ ...l, x: l.x + x, y: l.y + y }))];
+  return { layout: withUpdatedBounds(layout, [...layout.shapes, ...added], { labels }), added: added.map((s) => s.id) };
+}
+
+/** Duplicates the selected free shapes (and their labels) moved by (dx, dy) nm (Ctrl+D). */
+export function duplicateItems(layout: LayoutCell, ids: string[], dx: number, dy: number): EditResult & { skipped: number } {
+  const { shapes, skipped } = freeShapes(layout, ids);
+  const clip = copyShapes(layout, ids);
+  const b = bboxOf(shapes);
+  return { ...pasteShapes(layout, clip, { x: b.x1 + dx, y: b.y1 + dy }), skipped };
+}
+
+/** The offset Ctrl+D uses: the selection's width plus the widest spacing of its layers, to the right. */
+export function defaultDuplicateOffset(layout: LayoutCell, ids: string[]): { dx: number; dy: number } {
+  const { shapes } = freeShapes(layout, ids);
+  if (!shapes.length) return { dx: 10 * layout.lambda, dy: 0 };
+  const b = bboxOf(shapes);
+  const space = Math.max(0, ...shapes.map((s) => layout.rules.minSpacing[s.layer] ?? 0));
+  return { dx: ceilTo(b.x2 - b.x1 + space, gridNm(layout)), dy: 0 };
+}
+
+// ---------- merge and chop ----------
+
+/**
+ * The union of rectangles as non-overlapping rectangles: maximal horizontal strips per row of
+ * the compressed grid, joined with the strip below when they span the same x range.
+ */
+export function unionRects(rects: Box[]): Box[] {
+  if (!rects.length) return [];
+  const xs = [...new Set(rects.flatMap((r) => [r.x1, r.x2]))].sort((a, b) => a - b);
+  const ys = [...new Set(rects.flatMap((r) => [r.y1, r.y2]))].sort((a, b) => a - b);
+  const out: Box[] = [];
+  let open = new Map<string, Box>();
+  for (let j = 0; j + 1 < ys.length; j++) {
+    const yc = (ys[j] + ys[j + 1]) / 2;
+    const strips: [number, number][] = [];
+    let start = -1;
+    for (let i = 0; i + 1 < xs.length; i++) {
+      const xc = (xs[i] + xs[i + 1]) / 2;
+      const filled = rects.some((r) => xc > r.x1 && xc < r.x2 && yc > r.y1 && yc < r.y2);
+      if (filled && start < 0) start = i;
+      if (!filled && start >= 0) {
+        strips.push([xs[start], xs[i]]);
+        start = -1;
+      }
+    }
+    if (start >= 0) strips.push([xs[start], xs[xs.length - 1]]);
+    const next = new Map<string, Box>();
+    for (const [a, b] of strips) {
+      const k = `${a},${b}`;
+      const prev = open.get(k);
+      if (prev && prev.y2 === ys[j]) {
+        prev.y2 = ys[j + 1];
+        next.set(k, prev);
+        open.delete(k);
+      } else next.set(k, { x1: a, y1: ys[j], x2: b, y2: ys[j + 1] });
+    }
+    for (const b of open.values()) out.push(b);
+    open = next;
+  }
+  for (const b of open.values()) out.push(b);
+  return out;
+}
+
+/**
+ * Merges the selected free shapes that overlap or touch on the same layer into one region,
+ * stored as non-overlapping rectangles on the grid. Their net is kept; shapes of different nets
+ * are not merged (that would short them). Cuts keep their exact size and are left alone.
+ */
+export function mergeShapes(layout: LayoutCell, ids: string[]): EditResult & { merged: number } {
+  const { shapes } = freeShapes(layout, ids);
+  const cand = shapes.filter((s) => LAYER[s.layer].kind !== "cut");
+  if (cand.length < 2) throw new Error("Select at least two overlapping or touching shapes on the same layer to merge (cuts keep their exact size).");
+  const uf = new UnionFind();
+  const idx = cand.map(() => uf.make());
+  for (let i = 0; i < cand.length; i++)
+    for (let j = i + 1; j < cand.length; j++) if (cand[i].layer === cand[j].layer && (overlaps(cand[i], cand[j]) || touches(cand[i], cand[j]))) uf.union(idx[i], idx[j]);
+  const groups = new Map<number, LayoutRect[]>();
+  for (let i = 0; i < cand.length; i++) {
+    const r = uf.find(idx[i]);
+    (groups.get(r) ?? groups.set(r, []).get(r)!).push(cand[i]);
+  }
+  const remove = new Set<string>();
+  const added: LayoutRect[] = [];
+  let merged = 0;
+  for (const grp of groups.values()) {
+    if (grp.length < 2) continue;
+    const nets = [...new Set(grp.map((s) => s.net).filter((n): n is string => !!n))];
+    if (nets.length > 1) throw new Error(`Those shapes carry different nets (${nets.join(", ")}); merging them would short them. Select shapes of one net.`);
+    const role = grp.some((s) => s.role === "route") ? "route" : "user";
+    for (const s of grp) remove.add(s.id);
+    for (const b of unionRects(grp)) added.push(withNet({ id: newShapeId("u"), layer: grp[0].layer, ...b, role }, nets[0]));
+    merged += grp.length;
+  }
+  if (!merged) throw new Error("None of the selected shapes overlap or touch another on the same layer. Select shapes that overlap, then merge.");
+  return { layout: withUpdatedBounds(layout, [...layout.shapes.filter((s) => !remove.has(s.id)), ...added]), added: added.map((s) => s.id), merged };
+}
+
+/**
+ * Cuts a box out of the selected free shapes (chop): each one becomes the rectangles of what is
+ * left, on the grid; one cut through the middle splits a wire in two. Cuts are left alone.
+ */
+export function chopShapes(layout: LayoutCell, ids: string[], box: Box): EditResult & { chopped: number } {
+  const g = gridNm(layout);
+  const b: Box = { x1: snapTo(Math.min(box.x1, box.x2), g), y1: snapTo(Math.min(box.y1, box.y2), g), x2: snapTo(Math.max(box.x1, box.x2), g), y2: snapTo(Math.max(box.y1, box.y2), g) };
+  if (b.x2 <= b.x1 || b.y2 <= b.y1) throw new Error("Drag a chop box larger than the grid across the shapes to cut.");
+  const { shapes } = freeShapes(layout, ids);
+  const hit = shapes.filter((s) => LAYER[s.layer].kind !== "cut" && overlaps(s, b));
+  if (!hit.length) throw new Error("The chop box crosses none of the selected shapes. Select the shapes to cut (cuts keep their exact size), then drag the box across them.");
+  const remove = new Set(hit.map((s) => s.id));
+  const added: LayoutRect[] = [];
+  for (const s of hit)
+    for (const p of subtract(s, b)) if (p.x2 - p.x1 >= g && p.y2 - p.y1 >= g) added.push({ ...s, id: newShapeId("u"), ...p });
+  // A label inside the cut-away part of a chopped shape goes with it.
+  const labels = layout.labels.filter((l) => !(l.x > b.x1 && l.x < b.x2 && l.y > b.y1 && l.y < b.y2 && labelOn(hit, l)));
+  return { layout: withUpdatedBounds(layout, [...layout.shapes.filter((s) => !remove.has(s.id)), ...added], { labels }), added: added.map((s) => s.id), chopped: hit.length };
+}
+
+// ---------- pins and labels ----------
+
+const PIN_NAME = /^[A-Za-z_][A-Za-z0-9_<>[\]:.!#$-]*$/;
+const conductsOrMarks = (layer: LayerName) => LAYER[layer].kind === "metal" || LAYER[layer].kind === "poly" || LAYER[layer].kind === "diff";
+
+function checkPin(layout: LayoutCell, p: LayoutPin): LayoutPin {
+  const g = gridNm(layout);
+  const name = p.name.trim();
+  if (!name || !PIN_NAME.test(name)) throw new Error(`"${p.name}" is not a pin name. Use letters, digits and _ (for example out or vdd), starting with a letter.`);
+  if (!conductsOrMarks(p.layer)) throw new Error(`A pin sits on a conducting layer (metal, poly or diffusion), not ${LAYER[p.layer].label}. Pick a metal in the Layers list.`);
+  const b = { x1: snapTo(Math.min(p.x1, p.x2), g), y1: snapTo(Math.min(p.y1, p.y2), g), x2: snapTo(Math.max(p.x1, p.x2), g), y2: snapTo(Math.max(p.y1, p.y2), g) };
+  if (b.x2 - b.x1 < g || b.y2 - b.y1 < g) throw new Error("Drag a pin box larger than the grid, over the metal it names.");
+  return { name, net: (p.net ?? "").trim() || name, layer: p.layer, ...b };
+}
+
+const portsWith = (layout: LayoutCell, pins: LayoutPin[]) => {
+  const names = new Set(pins.map((p) => p.name));
+  // A port stays while any pin names it; a new pin adds its port.
+  const kept = layout.ports.filter((p) => names.has(p) || !layout.pins.some((q) => q.name === p));
+  for (const p of pins) if (!kept.includes(p.name)) kept.push(p.name);
+  return kept;
+};
+
+/** Adds a pin (a named box on a conducting layer; its net is the name unless given). */
+export function addPin(layout: LayoutCell, pin: Omit<LayoutPin, "net"> & { net?: string }): LayoutCell {
+  const p = checkPin(layout, { ...pin, net: pin.net ?? pin.name });
+  if (layout.pins.some((q) => q.name === p.name && q.layer === p.layer && q.x1 === p.x1 && q.y1 === p.y1 && q.x2 === p.x2 && q.y2 === p.y2)) throw new Error(`There is already a pin ${p.name} there.`);
+  const pins = [...layout.pins, p];
+  return { ...layout, pins, ports: portsWith(layout, pins) };
+}
+
+/** Changes the pin at `index` (name, net, layer or box). */
+export function updatePin(layout: LayoutCell, index: number, patch: Partial<LayoutPin>): LayoutCell {
+  const cur = layout.pins[index];
+  if (!cur) throw new Error("That pin is no longer in the layout. Select it again.");
+  const nameChanged = patch.name !== undefined && patch.name.trim() !== cur.name;
+  const p = checkPin(layout, { ...cur, ...patch, net: patch.net ?? (nameChanged && cur.net === cur.name ? patch.name! : cur.net) });
+  const pins = layout.pins.map((q, i) => (i === index ? p : q));
+  return { ...layout, pins, ports: portsWith(layout, pins) };
+}
+
+/** Removes the pin at `index` (its port goes too when no other pin names it). */
+export function deletePin(layout: LayoutCell, index: number): LayoutCell {
+  if (!layout.pins[index]) throw new Error("That pin is no longer in the layout. Select it again.");
+  const pins = layout.pins.filter((_, i) => i !== index);
+  return { ...layout, pins, ports: portsWith(layout, pins) };
+}
+
+function checkLabel(layout: LayoutCell, l: LayoutLabel): LayoutLabel {
+  const g = gridNm(layout);
+  const text = l.text.trim();
+  if (!text) throw new Error("Type the label's text (the net name it gives the shape under it).");
+  if (/\s/.test(text)) throw new Error(`A net label has no spaces ("${text}"). Use _ instead.`);
+  if (!conductsOrMarks(l.layer)) throw new Error(`A label names the net of the shape under it, so it goes on a conducting layer, not ${LAYER[l.layer].label}.`);
+  return { text, layer: l.layer, x: snapTo(l.x, g), y: snapTo(l.y, g) };
+}
+
+/** Adds a net label at a point on a conducting layer. */
+export function addLabel(layout: LayoutCell, label: LayoutLabel): LayoutCell {
+  return { ...layout, labels: [...layout.labels, checkLabel(layout, label)] };
+}
+
+/** Changes the label at `index`. */
+export function updateLabel(layout: LayoutCell, index: number, patch: Partial<LayoutLabel>): LayoutCell {
+  const cur = layout.labels[index];
+  if (!cur) throw new Error("That label is no longer in the layout. Select it again.");
+  const next = checkLabel(layout, { ...cur, ...patch });
+  return { ...layout, labels: layout.labels.map((l, i) => (i === index ? next : l)) };
+}
+
+/** Removes the label at `index`. */
+export function deleteLabel(layout: LayoutCell, index: number): LayoutCell {
+  if (!layout.labels[index]) throw new Error("That label is no longer in the layout. Select it again.");
+  return { ...layout, labels: layout.labels.filter((_, i) => i !== index) };
+}
+
+/** The pin or label nearest to a point within `reach` nm (for the Pin/Label tool and the inspector). */
+export function pinOrLabelAt(layout: LayoutCell, p: Pt, reach: number): { kind: "pin" | "label"; index: number } | null {
+  let best: { kind: "pin" | "label"; index: number; d: number } | null = null;
+  layout.pins.forEach((q, index) => {
+    const d = Math.hypot(Math.max(0, q.x1 - p.x, p.x - q.x2), Math.max(0, q.y1 - p.y, p.y - q.y2));
+    if (d <= reach && (!best || d < best.d)) best = { kind: "pin", index, d };
+  });
+  layout.labels.forEach((l, index) => {
+    const d = Math.hypot(l.x - p.x, l.y - p.y);
+    if (d <= reach && (!best || d < best.d)) best = { kind: "label", index, d };
+  });
+  return best ? { kind: (best as { kind: "pin" | "label" }).kind, index: (best as { index: number }).index } : null;
 }

@@ -19,18 +19,24 @@ export interface RouteSegmentOptions {
   gridUm?: number;
 }
 
+/** The routing width `addRouteSegment` draws on a layer when no width is given (nm, not grid-snapped). */
+export function defaultRouteWidth(layout: Pick<LayoutCell, "lambda" | "rules">, layer: LayerName): number {
+  const lam = layout.lambda;
+  return layer === "POLY"
+    ? Math.max(2 * lam, layout.rules.minWidth.POLY ?? 2 * lam)
+    : Math.max(4 * lam, layout.rules.minWidth[layer] ?? 3 * lam);
+}
+
 /**
  * Adds Manhattan routed metal rectangles along `points` on `layer`, and automatically inserts
- * DRC-clean PDK via stacks (`CONT` / `VIA1` / `VIA2`) whenever `startLayer` or `endLayer` differs from `layer`.
+ * DRC-clean PDK via stacks (contact, vias, top vias) whenever `startLayer` or `endLayer` differs
+ * from `layer`. With an explicit `width` wide enough for several cuts, each via is an N x M array.
  */
 export function addRouteSegment(layout: LayoutCell, opts: RouteSegmentOptions): LayoutCell {
   if (!opts.points.length) return layout;
   const gridNm = resolveGridNm(opts.gridUm);
   const pts = opts.points.map((p) => ({ x: snapToGrid(p.x, gridNm), y: snapToGrid(p.y, gridNm) }));
-  const lam = layout.lambda;
-  const defaultW = opts.layer === "POLY"
-    ? Math.max(2 * lam, layout.rules.minWidth.POLY ?? 2 * lam)
-    : Math.max(4 * lam, layout.rules.minWidth[opts.layer] ?? 3 * lam);
+  const defaultW = defaultRouteWidth(layout, opts.layer);
   const w = Math.max(gridNm, snapToGrid(opts.width ?? defaultW, gridNm));
   const lo = Math.floor(w / 2 / gridNm) * gridNm;
   const hi = w - lo;
@@ -69,12 +75,14 @@ export function addRouteSegment(layout: LayoutCell, opts: RouteSegmentOptions): 
   };
 
   for (let i = 0; i + 1 < pts.length; i++) addOrtho(pts[i], pts[i + 1]);
+  // A wire of an explicit width gets vias as wide as it: an N x M cut array when more than one cut fits.
+  const viaOpts = opts.width !== undefined ? { width: w } : {};
   if (opts.startLayer && opts.startLayer !== opts.layer) {
-    pushViaStack(added, pts[0].x, pts[0].y, opts.startLayer, opts.layer, opts.net, layout.rules, gridNm);
+    pushViaStack(added, pts[0].x, pts[0].y, opts.startLayer, opts.layer, opts.net, layout.rules, gridNm, viaOpts);
   }
   if (opts.endLayer && opts.endLayer !== opts.layer) {
     const last = pts[pts.length - 1];
-    pushViaStack(added, last.x, last.y, opts.layer, opts.endLayer, opts.net, layout.rules, gridNm);
+    pushViaStack(added, last.x, last.y, opts.layer, opts.endLayer, opts.net, layout.rules, gridNm, viaOpts);
   }
   if (!added.length) return layout;
   return withUpdatedBounds(layout, [...layout.shapes, ...added]);

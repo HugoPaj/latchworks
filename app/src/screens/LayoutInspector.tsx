@@ -74,6 +74,54 @@ function ShapeSection({ layout, id }: { layout: LayoutCell; id: string }) {
   );
 }
 
+/** The selected pin or label: its name or text, layer, box or point; each change is one undo step. */
+function PinSection({ layout, sel }: { layout: LayoutCell; sel: { kind: "pin" | "label"; index: number } }) {
+  const pdk = usePdk();
+  const layerSelect = (layer: LayerName, on: (l: LayerName) => void) => (
+    <label className="si-field">
+      <span className="si-insp-k">Layer</span>
+      <select value={layer} aria-label="Layer" onChange={(e) => on(e.target.value as LayerName)}>
+        {LAYERS.filter((l) => l.kind === "metal" || l.kind === "poly").map((l) => <option key={l.name} value={l.name}>{pdk ? layerTitle(pdk, l.name) : l.label}</option>)}
+      </select>
+    </label>
+  );
+  if (sel.kind === "pin") {
+    const p = layout.pins[sel.index];
+    if (!p) return null;
+    const edit = (patch: Parameters<typeof layoutActions.updatePin>[1]) => layoutActions.updatePin(sel.index, patch);
+    return (
+      <div className="si-section" data-layout="inspector-pin">
+        <div className="si-head"><span>Pin</span><span className="muted">{p.name}</span></div>
+        <TextField label="Name" value={p.name} onCommit={(name) => name.trim() && edit({ name })} />
+        <TextField label="Net" value={p.net} onCommit={(net) => net.trim() && edit({ net })} />
+        {layerSelect(p.layer, (layer) => edit({ layer }))}
+        <div className="si-insp-grid">
+          <UmField label="x1" nm={p.x1} onCommit={(x1) => edit({ x1 })} />
+          <UmField label="y1" nm={p.y1} onCommit={(y1) => edit({ y1 })} />
+          <UmField label="x2" nm={p.x2} onCommit={(x2) => edit({ x2 })} />
+          <UmField label="y2" nm={p.y2} onCommit={(y2) => edit({ y2 })} />
+        </div>
+        <div className="si-bar"><button className="ghost small" data-layout="delete-pin" onClick={() => layoutActions.deletePin(sel.index)}>Delete pin</button></div>
+      </div>
+    );
+  }
+  const l = layout.labels[sel.index];
+  if (!l) return null;
+  const edit = (patch: Parameters<typeof layoutActions.updateLabel>[1]) => layoutActions.updateLabel(sel.index, patch);
+  return (
+    <div className="si-section" data-layout="inspector-label">
+      <div className="si-head"><span>Label</span><span className="muted">{l.text}</span></div>
+      <TextField label="Text" value={l.text} onCommit={(text) => text.trim() && edit({ text })} />
+      {layerSelect(l.layer, (layer) => edit({ layer }))}
+      <div className="si-insp-grid">
+        <UmField label="x" nm={l.x} onCommit={(x) => edit({ x })} />
+        <UmField label="y" nm={l.y} onCommit={(y) => edit({ y })} />
+      </div>
+      <div className="si-bar"><button className="ghost small" data-layout="delete-label" onClick={() => layoutActions.deleteLabel(sel.index)}>Delete label</button></div>
+    </div>
+  );
+}
+
 const ORIENTATIONS: [DeviceOrientation, string][] = [["R0", "R0 (as generated)"], ["MY", "MY (mirrored left-right)"]];
 
 function DeviceSection({ layout, dev }: { layout: LayoutCell; dev: LayoutDevice }) {
@@ -264,6 +312,7 @@ export function LayoutInspector({ layout }: { layout: LayoutCell }) {
   const ref = useLayout((s) => s.selectedRef);
   const dev = inst ? layout.devices.find((d) => d.id === inst) : undefined;
   const shape = selected.length === 1 ? selected[0] : null;
+  const pin = useLayout((s) => s.selectedPin);
   return (
     <div className="si-inspector" data-layout="inspector">
       <div className="si-tabs-row">
@@ -274,7 +323,8 @@ export function LayoutInspector({ layout }: { layout: LayoutCell }) {
       {shape && <ShapeSection layout={layout} id={shape} />}
       {dev && <DeviceSection layout={layout} dev={dev} />}
       {ref && <RefSection layout={layout} id={ref} />}
-      {!shape && !dev && !ref && <div className="si-section muted small">Select a shape, a device or a placed cell to see and edit its properties.</div>}
+      {pin && <PinSection layout={layout} sel={pin} />}
+      {!shape && !dev && !ref && !pin && <div className="si-section muted small">Select a shape, a device or a placed cell to see and edit its properties.</div>}
       <ConstraintsSection layout={layout} />
     </div>
   );

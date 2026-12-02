@@ -1,0 +1,924 @@
+// Design-rule-driven (DRD) interactive routing: spacing halos and snap-to-minimum-spacing for a
+// shape being drawn or moved, an obstacle-aware A* router over the metal stack with multi-cut
+// via stacks, and the analog routing modes: differential pairs, symmetry-mirrored routes, buses
+// and shield wires. Everything process-specific comes from the layout's `DrcRules` (widths,
+// spacings, cut sizes, enclosures): nothing here names a specific PDK.
+// Pure: no DOM, no Node; the app, the CLI and the tests share it.
+
+import { LAYER, METAL_STACK, newShapeId, type Box, type LayerName, type LayoutCell, type LayoutRect, type NetConstraint, type SymmetryConstraint } from "./layout-types.ts";
+import { bboxOf, flattenLayout, grow, overlaps, SpatialIndex, subtract } from "./layout-spatial.ts";
+import { extractLayout } from "./layout-extract.ts";
+import { runDrc, type DrcViolation } from "./layout-drc.ts";
+import { addRouteSegment, defaultRouteWidth, type RouteSegmentOptions } from "./layout-route.ts";
+import { layerIndexInStack, pushViaStack } from "./layout-via-stack.ts";
+import { withUpdatedBounds } from "./layout-instance.ts";
+
+export interface Pt {
+  x: number;
+  y: number;
+}
+
+const gridOf = (layout: Pick<LayoutCell, "rules">) => (layout.rules.grid && layout.rules.grid > 0 ? layout.rules.grid : 5);
+const snapTo = (v: number, g: number) => Math.round(v / g) * g || 0;
+const ceilTo = (v: number, g: number) => Math.ceil(v / g) * g || 0;
+const um = (nm: number) => `${(nm / 1000).toFixed(3).replace(/\.?0+$/, "") || "0"} µm`;
+
+/** Euclidean gap between two boxes (0 when they touch or overlap). */
+export function boxGap(a: Box, b: Box): number {
+  const dx = Math.max(0, Math.max(a.x1, b.x1) - Math.min(a.x2, b.x2));
+  const dy = Math.max(0, Math.max(a.y1, b.y1) - Math.min(a.y2, b.y2));
+  return Math.hypot(dx, dy);
+}
+
+/** The metal layers this layout's rules define, bottom to top: the stack a router may use. */
+export function routingStack(layout: Pick<LayoutCell, "rules">): LayerName[] {
+  return METAL_STACK.filter((l) => layout.rules.minWidth[l] !== undefined);
+}
+
+/** The width a routed wire gets on a layer: the given width (at least the layer's minimum) or the default routing width, on the grid. */
+export function routeWidthOn(layout: Pick<LayoutCell, "lambda" | "rules">, layer: LayerName, width?: number): number {
+  const g = gridOf(layout);
+  const want = width !== undefined ? Math.max(width, layout.rules.minWidth[layer] ?? 0) : defaultRouteWidth(layout, layer);
+  return Math.max(g, width !== undefined ? ceilTo(want, g) : snapTo(want, g));
+}
+
+/** The base name of an extracted net ("out#2", an open island of out, is out). */
+const baseNet = (n: string | undefined) => (n ? n.replace(/#\d+$/, "") : n);
+
+/**
+ * Who owns which net: a shape's extracted net, else the net it was drawn for. Built once per
+ * layout; works on the flattened layout (ids of placed shapes are `X1/...`).
+ */
+export function shapeNets(layout: LayoutCell, extraction?: ReturnType<typeof extractLayout>): { flat: LayoutCell; netOf: (s: LayoutRect) => string | undefined } {
+  const flat = flattenLayout(layout);
+  let ex: ReturnType<typeof extractLayout> | null = extraction ?? null;
+  if (!ex) {
+    try {
+      ex = extractLayout(layout);
+    } catch {
+      ex = null;
+    }
+  }
+  const netOf = (s: LayoutRect) => {
+    const n = ex?.netOfShape.get(s.id);
+    if (n && !/^net\d+$/.test(n) && n !== "?") return baseNet(n);
+    return s.net ?? (n && n !== "?" ? n : undefined);
+  };
+  return { flat, netOf };
+}
+
+const isObstacleShape = (s: LayoutRect) => s.layer !== "BOUNDARY" && s.role !== "pin";
+
+// ---------- DRD halos and snap ----------
+
+export interface DrdHalo {
+  /** The other-net shape the halo is around. */
+  shape: string;
+  net?: string;
+  layer: LayerName;
+  box: Box;
+  /** The shape grown by the layer's minimum spacing: keep the moving shape outside it. */
+  halo: Box;
+}
+
+export interface DrdResult {
+  /** Halos of the other-net shapes near the moving box. */
+  halos: DrdHalo[];
+  /** The moving box after the snap (unchanged when nothing was within reach). */
+  box: Box;
+  dx: number;
+  dy: number;
+  snapped: boolean;
+  /** Halos the box still intrudes on after the snap (each one a spacing violation). */
+  violations: DrdHalo[];
+  /** The minimum spacing on the layer (nm). */
+  spacing: number;
+}
+
+export interface DrdOptions {
+  /** Snap when an edge is within this distance of a legal position (default: the layer's spacing). */
+  snapNm?: number;
+  /** Halos are shown for obstacles within this distance (default: 4 x spacing plus the box size). */
+  reachNm?: number;
+  /** Shapes to leave out (the ones being moved). */
+  ignore?: Iterable<string>;
+  /** A net resolver from `shapeNets`, to avoid extracting again on every mouse move. */
+  nets?: ReturnType<typeof shapeNets>;
+  /** The shapes to consider (on `layer`, near the box: from a spatial index); all of the layout's when left out. */
+  candidates?: LayoutRect[];
+}
+
+/**
+ * Design-rule-driven editing: the spacing halos of the other-net shapes on `layer` around a box
+ * being drawn or moved, and the box snapped so its edges sit exactly at the minimum spacing from
+ * a nearby halo when within the snap distance (the one that clears the most halos with the least
+ * move). Same-net shapes have no halo: touching them connects.
+ */
+export function drdSnapAndHalos(layout: LayoutCell, movingBox: Box, layer: LayerName, net?: string, opts: DrdOptions = {}): DrdResult {
+  const g = gridOf(layout);
+  const spacing = layout.rules.minSpacing[layer] ?? layout.rules.minWidth[layer] ?? 3 * layout.lambda;
+  const isCut = LAYER[layer].kind === "cut";
+  const { flat, netOf } = opts.nets ?? shapeNets(layout);
+  const pool = opts.candidates ?? flat.shapes;
+  const ignore = new Set(opts.ignore ?? []);
+  const size = Math.max(movingBox.x2 - movingBox.x1, movingBox.y2 - movingBox.y1);
+  const reach = opts.reachNm ?? 4 * spacing + size;
+  const snapNm = opts.snapNm ?? spacing;
+  const near = grow(movingBox, reach);
+  const halos: DrdHalo[] = [];
+  for (const s of pool) {
+    if (s.layer !== layer || !isObstacleShape(s) || ignore.has(s.id) || !overlaps(s, near)) continue;
+    const n = netOf(s);
+    // Cuts keep their spacing whatever their net; other layers only from other nets.
+    if (!isCut && net && n && baseNet(n) === baseNet(net)) continue;
+    halos.push({ shape: s.id, ...(n ? { net: n } : {}), layer, box: { x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2 }, halo: grow(s, spacing) });
+  }
+  const intrudes = (b: Box) => halos.filter((h) => boxGap(b, h.box) < spacing);
+  const shift = (b: Box, dx: number, dy: number): Box => ({ x1: b.x1 + dx, y1: b.y1 + dy, x2: b.x2 + dx, y2: b.y2 + dy });
+  const xs = new Set<number>([0]), ys = new Set<number>([0]);
+  const m = movingBox;
+  for (const h of halos) {
+    const hb = h.halo;
+    if (m.y1 < hb.y2 && hb.y1 < m.y2) {
+      for (const d of [hb.x2 - m.x1, hb.x1 - m.x2]) if (Math.abs(d) <= snapNm) xs.add(ceilTo(Math.abs(d), g) * Math.sign(d));
+    }
+    if (m.x1 < hb.x2 && hb.x1 < m.x2) {
+      for (const d of [hb.y2 - m.y1, hb.y1 - m.y2]) if (Math.abs(d) <= snapNm) ys.add(ceilTo(Math.abs(d), g) * Math.sign(d));
+    }
+  }
+  let best = { dx: 0, dy: 0, bad: intrudes(m).length, cost: 0 };
+  for (const dx of xs)
+    for (const dy of ys) {
+      if (!dx && !dy) continue;
+      const bad = intrudes(shift(m, dx, dy)).length;
+      const cost = Math.abs(dx) + Math.abs(dy);
+      if (bad < best.bad || (bad === best.bad && best.bad > 0 && cost < best.cost)) best = { dx, dy, bad, cost };
+    }
+  // A snap that clears nothing is no snap; a snap toward a halo edge when the box is already clear
+  // is offered only when it lands exactly at the spacing (a "magnet" to the legal minimum).
+  if (best.bad === intrudes(m).length && (best.dx || best.dy)) best = { dx: 0, dy: 0, bad: best.bad, cost: 0 };
+  if (!best.dx && !best.dy && best.bad === 0) {
+    let magnet: { dx: number; dy: number; cost: number } | null = null;
+    for (const dx of xs)
+      for (const dy of ys) {
+        if ((dx && dy) || (!dx && !dy)) continue;
+        const b = shift(m, dx, dy);
+        if (intrudes(b).length) continue;
+        const touching = halos.some((h) => Math.abs(boxGap(b, h.box) - spacing) < g / 2 + 1e-9);
+        const cost = Math.abs(dx) + Math.abs(dy);
+        if (touching && (!magnet || cost < magnet.cost)) magnet = { dx, dy, cost };
+      }
+    if (magnet) best = { ...magnet, bad: 0 };
+  }
+  const box = shift(m, best.dx, best.dy);
+  return { halos, box, dx: best.dx, dy: best.dy, snapped: !!(best.dx || best.dy), violations: intrudes(box), spacing };
+}
+
+// ---------- A* assisted router ----------
+
+export interface AssistRouteOptions {
+  net: string;
+  from: Pt;
+  to: Pt;
+  /** Layer of the shape at `from` (a metal, poly or diffusion): a via stack joins it. */
+  startLayer: LayerName;
+  endLayer: LayerName;
+  /** Wire width (nm) on every routing layer; at least each layer's minimum. Default: the routing width. */
+  width?: number;
+  /** Metal layers the router may use (default: metal 1 up to metal 3, or the higher end layer). */
+  allowedLayers?: LayerName[];
+  /** Upper bound on lattice nodes (default 300 000); a coarser lattice is used beyond it. */
+  maxNodes?: number;
+}
+
+export interface AssistRouteResult {
+  ok: boolean;
+  segments: RouteSegmentOptions[];
+  /** What happened, and what to do when it failed. */
+  message: string;
+  lengthNm: number;
+  vias: number;
+  layers: LayerName[];
+  /** Built-in DRC violations the route would add (empty when ok). */
+  problems: DrcViolation[];
+  /** The routing pitch the lattice used (nm). */
+  pitch: number;
+}
+
+class MinHeap {
+  private k: number[] = [];
+  private v: number[] = [];
+  get size() {
+    return this.k.length;
+  }
+  push(key: number, val: number) {
+    const k = this.k, v = this.v;
+    let i = k.length;
+    k.push(key);
+    v.push(val);
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (k[p] <= key) break;
+      k[i] = k[p];
+      v[i] = v[p];
+      i = p;
+    }
+    k[i] = key;
+    v[i] = val;
+  }
+  pop(): number {
+    const k = this.k, v = this.v;
+    const top = v[0];
+    const lk = k.pop()!, lv = v.pop()!;
+    if (k.length) {
+      let i = 0;
+      const n = k.length;
+      for (;;) {
+        const l = 2 * i + 1, r = l + 1;
+        let m = i, mk = lk;
+        if (l < n && k[l] < mk) (m = l), (mk = k[l]);
+        if (r < n && k[r] < mk) m = r;
+        if (m === i) break;
+        k[i] = k[m];
+        v[i] = v[m];
+        i = m;
+      }
+      k[i] = lk;
+      v[i] = lv;
+    }
+    return top;
+  }
+}
+
+/** Pad half-sizes a via stack between two layers takes on each layer, and its cut boxes (relative to its centre). */
+function viaFootprint(layout: LayoutCell, a: LayerName, b: LayerName, width: number | undefined): { pads: Map<LayerName, Box>; cuts: { layer: LayerName; box: Box }[] } {
+  const tmp: LayoutRect[] = [];
+  pushViaStack(tmp, 0, 0, a, b, "", layout.rules, gridOf(layout), width !== undefined ? { width } : {});
+  const pads = new Map<LayerName, Box>();
+  const cuts: { layer: LayerName; box: Box }[] = [];
+  for (const s of tmp) {
+    if (LAYER[s.layer].kind === "cut") cuts.push({ layer: s.layer, box: { x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2 } });
+    else {
+      const p = pads.get(s.layer);
+      pads.set(s.layer, p ? bboxOf([p, s]) : { x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2 });
+    }
+  }
+  return { pads, cuts };
+}
+
+const metalOrMet1 = (stack: LayerName[], l: LayerName): LayerName => (stack.includes(l) ? l : stack[0]);
+
+/**
+ * Routes `net` from `from` to `to` around the other nets' shapes on a track lattice over the
+ * allowed metal layers (A*: wire length, a cost per via and per bend, a penalty for running
+ * against a layer's preferred direction). Layer changes get DRC-clean via stacks (a cut array on
+ * a wide wire). The result is the `addRouteSegment` calls that draw it, checked with the
+ * built-in DRC: `ok` is false, with the reason, when no route was found or it would add a
+ * violation.
+ */
+export function assistRoute(layout: LayoutCell, opts: AssistRouteOptions): AssistRouteResult {
+  const g = gridOf(layout);
+  const stack = routingStack(layout);
+  const fail = (message: string, pitch = 0): AssistRouteResult => ({ ok: false, segments: [], message, lengthNm: 0, vias: 0, layers: [], problems: [], pitch });
+  if (!stack.length) return fail("This layout's rules define no metal layers to route on. Pick a PDK package with a layout section.");
+  const startMetal = metalOrMet1(stack, opts.startLayer);
+  const endMetal = metalOrMet1(stack, opts.endLayer);
+  let layers: LayerName[];
+  if (opts.allowedLayers?.length) {
+    layers = stack.filter((l) => opts.allowedLayers!.includes(l));
+    for (const need of [startMetal, endMetal]) if (!layers.includes(need)) layers = stack.filter((l) => layers.includes(l) || l === need);
+  } else {
+    const top = Math.max(stack.indexOf("MET3"), stack.indexOf(startMetal), stack.indexOf(endMetal));
+    layers = stack.slice(0, top + 1);
+  }
+  const nl = layers.length;
+  const from = { x: snapTo(opts.from.x, g), y: snapTo(opts.from.y, g) };
+  const to = { x: snapTo(opts.to.x, g), y: snapTo(opts.to.y, g) };
+  const startIdx = layers.indexOf(startMetal), endIdx = layers.indexOf(endMetal);
+
+  // Per-layer wire width, spacing, and via footprints between neighbouring layers.
+  const wOf = layers.map((l) => routeWidthOn(layout, l, opts.width));
+  const sOf = layers.map((l) => layout.rules.minSpacing[l] ?? layout.rules.minWidth[l] ?? 3 * layout.lambda);
+  const vias = layers.slice(0, -1).map((l, k) => viaFootprint(layout, l, layers[k + 1], opts.width !== undefined ? Math.min(wOf[k], wOf[k + 1]) : undefined));
+  let pitch = 0;
+  for (let k = 0; k < nl; k++) {
+    let ext = wOf[k];
+    for (const v of vias) {
+      const p = v.pads.get(layers[k]);
+      if (p) ext = Math.max(ext, p.x2 - p.x1, p.y2 - p.y1);
+    }
+    pitch = Math.max(pitch, ext + sOf[k]);
+  }
+  for (const v of vias)
+    for (const c of v.cuts) pitch = Math.max(pitch, c.box.x2 - c.box.x1 + (layout.rules.minSpacing[c.layer] ?? 0));
+  pitch = ceilTo(pitch, g);
+
+  // Obstacles: other-net shapes on each routing layer, every cut on the cut layers.
+  const nets = shapeNets(layout);
+  const want = baseNet(opts.net);
+  const layerObs = new Map<LayerName, SpatialIndex<LayoutRect>>();
+  const cutLayers = new Set<LayerName>(vias.flatMap((v) => v.cuts.map((c) => c.layer)));
+  const byLayer = new Map<LayerName, LayoutRect[]>();
+  for (const s of nets.flat.shapes) {
+    if (!isObstacleShape(s)) continue;
+    if (layers.includes(s.layer)) {
+      if (want && baseNet(nets.netOf(s)) === want && s.role !== "keepout") continue;
+    } else if (!cutLayers.has(s.layer)) continue;
+    (byLayer.get(s.layer) ?? byLayer.set(s.layer, []).get(s.layer)!).push(s);
+  }
+  for (const [l, list] of byLayer) layerObs.set(l, new SpatialIndex(list, Math.max(2000, pitch * 8)));
+  const clearOn = (layer: LayerName, b: Box, space: number) => {
+    const ix = layerObs.get(layer);
+    if (!ix) return true;
+    for (const o of ix.query(grow(b, space))) if (boxGap(b, o) < space) return false;
+    return true;
+  };
+
+  // The lattice: tracks every `pitch` from the start, with the end's own track.
+  const span = Math.hypot(to.x - from.x, to.y - from.y);
+  const margin = Math.max(8 * pitch, ceilTo(span * 0.25, pitch));
+  const maxNodes = opts.maxNodes ?? 300_000;
+  let step = pitch;
+  const axis = (a: number, b: number) => {
+    const lo = Math.min(a, b) - margin, hi = Math.max(a, b) + margin;
+    const out: number[] = [];
+    for (let v = a - Math.floor((a - lo) / step) * step; v <= hi; v += step) if (v === a || Math.abs(v - b) >= pitch) out.push(v);
+    if (!out.includes(b)) out.push(b);
+    return out.sort((p, q) => p - q);
+  };
+  let xs = axis(from.x, to.x), ys = axis(from.y, to.y);
+  while (xs.length * ys.length * nl > maxNodes && step < 64 * pitch) {
+    step *= 2;
+    xs = axis(from.x, to.x);
+    ys = axis(from.y, to.y);
+  }
+  const nx = xs.length, ny = ys.length;
+  const N = nx * ny * nl;
+  if (N > maxNodes * 4) return fail(`The two points are too far apart for the assisted router (${um(span)}). Route the long stretch by hand, then use the assisted router for the ends.`, pitch);
+  const node = (ix: number, iy: number, il: number) => (ix * ny + iy) * nl + il;
+  const sx = xs.indexOf(from.x), sy = ys.indexOf(from.y), ex = xs.indexOf(to.x), ey = ys.indexOf(to.y);
+  const startNode = node(sx, sy, startIdx), endNode = node(ex, ey, endIdx);
+
+  const half = (w: number) => [Math.floor(w / 2 / g) * g, w - Math.floor(w / 2 / g) * g] as const;
+  const nodeState = new Int8Array(N); // 0 unknown, 1 free, 2 blocked
+  const nodeFree = (id: number, ix: number, iy: number, il: number) => {
+    if (id === startNode || id === endNode) return true;
+    let st = nodeState[id];
+    if (!st) {
+      const [lo, hi] = half(wOf[il]);
+      const b = { x1: xs[ix] - lo, y1: ys[iy] - lo, x2: xs[ix] + hi, y2: ys[iy] + hi };
+      st = clearOn(layers[il], b, sOf[il]) ? 1 : 2;
+      nodeState[id] = st;
+    }
+    return st === 1;
+  };
+  const edgeFree = (ax: number, ay: number, bx: number, by: number, il: number) => {
+    const [lo, hi] = half(wOf[il]);
+    const b = { x1: Math.min(ax, bx) - lo, y1: Math.min(ay, by) - lo, x2: Math.max(ax, bx) + hi, y2: Math.max(ay, by) + hi };
+    return clearOn(layers[il], b, sOf[il]);
+  };
+  const viaState = new Int8Array(N);
+  const viaFree = (id: number, ix: number, iy: number, k: number) => {
+    let st = viaState[id];
+    if (!st) {
+      const x = xs[ix], y = ys[iy];
+      let ok = true;
+      for (const [layer, p] of vias[k].pads) {
+        const il = layers.indexOf(layer);
+        const space = il >= 0 ? sOf[il] : layout.rules.minSpacing[layer] ?? 0;
+        if (!clearOn(layer, { x1: x + p.x1, y1: y + p.y1, x2: x + p.x2, y2: y + p.y2 }, space)) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok)
+        for (const c of vias[k].cuts)
+          if (!clearOn(c.layer, { x1: x + c.box.x1, y1: y + c.box.y1, x2: x + c.box.x2, y2: y + c.box.y2 }, layout.rules.minSpacing[c.layer] ?? 0)) {
+            ok = false;
+            break;
+          }
+      st = ok ? 1 : 2;
+      viaState[id] = st;
+    }
+    return st === 1;
+  };
+
+  // A*: states are (node, how it was entered: 0 start/via, 1 horizontal, 2 vertical).
+  const viaCost = 3 * pitch;
+  const bendCost = pitch;
+  const prefHorizontal = (il: number) => stack.indexOf(layers[il]) % 2 === 0;
+  const S = N * 3;
+  const gScore = new Float64Array(S).fill(Infinity);
+  const came = new Int32Array(S).fill(-1);
+  const closed = new Uint8Array(S);
+  const h = (ix: number, iy: number, il: number) => Math.abs(xs[ix] - to.x) + Math.abs(ys[iy] - to.y) + Math.abs(il - endIdx) * viaCost;
+  const heap = new MinHeap();
+  const s0 = startNode * 3;
+  gScore[s0] = 0;
+  heap.push(h(sx, sy, startIdx), s0);
+  let found = -1;
+  let expanded = 0;
+  while (heap.size) {
+    const st = heap.pop();
+    if (closed[st]) continue;
+    closed[st] = 1;
+    const id = Math.floor(st / 3), dir = st % 3;
+    if (id === endNode) {
+      found = st;
+      break;
+    }
+    if (++expanded > 4 * maxNodes) break;
+    const il = id % nl, rest = (id - il) / nl, iy = rest % ny, ix = (rest - iy) / ny;
+    const gHere = gScore[st];
+    const relax = (nid: number, ndir: number, cost: number, nix: number, niy: number, nil: number) => {
+      const ns = nid * 3 + ndir;
+      if (closed[ns]) return;
+      const gN = gHere + cost;
+      if (gN >= gScore[ns]) return;
+      gScore[ns] = gN;
+      came[ns] = st;
+      heap.push(gN + h(nix, niy, nil), ns);
+    };
+    // Same-layer steps
+    const steps: [number, number, number][] = [[1, 0, 1], [-1, 0, 1], [0, 1, 2], [0, -1, 2]];
+    for (const [ddx, ddy, ndir] of steps) {
+      const nix = ix + ddx, niy = iy + ddy;
+      if (nix < 0 || niy < 0 || nix >= nx || niy >= ny) continue;
+      const nid = node(nix, niy, il);
+      if (!nodeFree(nid, nix, niy, il)) continue;
+      if (!edgeFree(xs[ix], ys[iy], xs[nix], ys[niy], il)) continue;
+      const len = Math.abs(xs[nix] - xs[ix]) + Math.abs(ys[niy] - ys[iy]);
+      const wrong = (ndir === 1) !== prefHorizontal(il);
+      const cost = len * (wrong ? 1.5 : 1) + (dir && dir !== ndir ? bendCost : 0);
+      relax(nid, ndir, cost, nix, niy, il);
+    }
+    // Layer changes
+    for (const dl of [1, -1]) {
+      const nil = il + dl;
+      if (nil < 0 || nil >= nl) continue;
+      const k = Math.min(il, nil);
+      const nid = node(ix, iy, nil);
+      if (!nodeFree(nid, ix, iy, nil)) continue;
+      if (!viaFree(node(ix, iy, k), ix, iy, k)) continue;
+      relax(nid, 0, viaCost, ix, iy, nil);
+    }
+  }
+  if (found < 0) {
+    return fail(`No DRC-clean route for ${opts.net || "this net"} from (${um(from.x)}, ${um(from.y)}) to (${um(to.x)}, ${um(to.y)}) on ${layers.map((l) => LAYER[l].label).join(", ")}: other nets block every way. Allow more metal layers, move the blocking shapes, or route the crowded end by hand.`, pitch);
+  }
+
+  // Walk back, then group into runs on one layer.
+  const path: { x: number; y: number; il: number }[] = [];
+  for (let st = found; st >= 0; st = came[st]) {
+    const id = Math.floor(st / 3);
+    const il = id % nl, rest = (id - il) / nl, iy = rest % ny, ix = (rest - iy) / ny;
+    path.push({ x: xs[ix], y: ys[iy], il });
+  }
+  path.reverse();
+  const runs: { layer: LayerName; points: Pt[]; startLayer?: LayerName }[] = [];
+  for (const p of path) {
+    const layer = layers[p.il];
+    const cur = runs[runs.length - 1];
+    if (cur && cur.layer === layer) {
+      const last = cur.points[cur.points.length - 1];
+      if (last.x !== p.x || last.y !== p.y) cur.points.push({ x: p.x, y: p.y });
+    } else {
+      runs.push({ layer, points: [{ x: p.x, y: p.y }], ...(cur ? { startLayer: cur.layer } : {}) });
+    }
+  }
+  // A run that only passes through a layer at one point joins the via stack of the next run.
+  const folded: typeof runs = [];
+  for (let i = 0; i < runs.length; i++) {
+    const r = runs[i];
+    if (r.points.length === 1 && i + 1 < runs.length && i > 0) {
+      runs[i + 1].startLayer = r.startLayer ?? r.layer;
+      continue;
+    }
+    folded.push(r);
+  }
+  const collinear = (pts: Pt[]) => pts.filter((p, i) => i === 0 || i === pts.length - 1 || !((pts[i - 1].x === p.x && p.x === pts[i + 1].x) || (pts[i - 1].y === p.y && p.y === pts[i + 1].y)));
+  const segments: RouteSegmentOptions[] = folded.map((r, i) => {
+    const startLayer = i === 0 ? (opts.startLayer !== r.layer ? opts.startLayer : undefined) : r.startLayer;
+    const endLayer = i === folded.length - 1 && opts.endLayer !== r.layer ? opts.endLayer : undefined;
+    return {
+      net: opts.net,
+      layer: r.layer,
+      points: collinear(r.points),
+      ...(opts.width !== undefined ? { width: wOf[layers.indexOf(r.layer)] } : {}),
+      ...(startLayer ? { startLayer } : {}),
+      ...(endLayer ? { endLayer } : {}),
+      gridUm: g / 1000,
+    };
+  });
+  let lengthNm = 0;
+  for (let i = 1; i < path.length; i++) lengthNm += Math.abs(path[i].x - path[i - 1].x) + Math.abs(path[i].y - path[i - 1].y);
+  const viaCount = segments.reduce((a, s) => a + (s.startLayer ? Math.abs(layerIndexInStack(s.layer) - layerIndexInStack(s.startLayer)) : 0) + (s.endLayer ? Math.abs(layerIndexInStack(s.endLayer) - layerIndexInStack(s.layer)) : 0), 0);
+  const problems = newViolations(layout, segments);
+  const used = [...new Set(segments.map((s) => s.layer))];
+  return {
+    ok: problems.length === 0,
+    segments,
+    message: problems.length
+      ? `The route would add ${problems.length} DRC violation${problems.length > 1 ? "s" : ""} near its ends: ${problems[0].message} ${problems[0].fix}`
+      : `Routed ${opts.net || "the net"}: ${um(lengthNm)} on ${used.map((l) => LAYER[l].label).join(", ")} with ${viaCount} via${viaCount === 1 ? "" : "s"}.`,
+    lengthNm,
+    vias: viaCount,
+    layers: used,
+    problems,
+    pitch,
+  };
+}
+
+/** Draws route segments into a layout (one `addRouteSegment` each). */
+export function applyRouteSegments(layout: LayoutCell, segments: RouteSegmentOptions[]): LayoutCell {
+  let next = layout;
+  for (const s of segments) next = addRouteSegment(next, { gridUm: gridOf(layout) / 1000, ...s });
+  return next;
+}
+
+/** The built-in DRC violations that drawing `segments` would add (those that involve a new shape). */
+export function newViolations(layout: LayoutCell, segments: RouteSegmentOptions[]): DrcViolation[] {
+  const after = applyRouteSegments(layout, segments);
+  return violationsOfNew(layout, after);
+}
+
+function violationsOfNew(before: LayoutCell, after: LayoutCell): DrcViolation[] {
+  const old = new Set(before.shapes.map((s) => s.id));
+  const fresh = after.shapes.filter((s) => !old.has(s.id));
+  if (!fresh.length) return [];
+  const ids = new Set(fresh.map((s) => s.id));
+  return runDrc(after, after.rules, { region: bboxOf(fresh) }).filter((v) => v.shapes.some((id) => ids.has(id)));
+}
+
+// ---------- parallel tracks: buses and differential pairs ----------
+
+/** Corner points made Manhattan (a diagonal step becomes an L), without repeats or collinear middles. */
+export function manhattanPath(points: Pt[]): Pt[] {
+  const out: Pt[] = [];
+  const push = (p: Pt) => {
+    const last = out[out.length - 1];
+    if (last && last.x === p.x && last.y === p.y) return;
+    out.push(p);
+  };
+  for (const p of points) {
+    const last = out[out.length - 1];
+    if (last && last.x !== p.x && last.y !== p.y) push({ x: p.x, y: last.y });
+    push(p);
+  }
+  // A middle point is dropped only where the path runs straight on through it (not where it turns back).
+  return out.filter((p, i) => {
+    if (i === 0 || i === out.length - 1) return true;
+    const a = out[i - 1], c = out[i + 1];
+    const straight = (a.x === p.x && p.x === c.x && Math.sign(p.y - a.y) === Math.sign(c.y - p.y)) || (a.y === p.y && p.y === c.y && Math.sign(p.x - a.x) === Math.sign(c.x - p.x));
+    return !straight;
+  });
+}
+
+/** A Manhattan polyline moved `d` nm to the left of its direction of travel (corners stay square). */
+export function offsetPolyline(points: Pt[], d: number): Pt[] {
+  const pts = manhattanPath(points);
+  if (pts.length < 2 || !d) return pts;
+  const normals = pts.slice(1).map((p, i) => {
+    const dx = Math.sign(p.x - pts[i].x), dy = Math.sign(p.y - pts[i].y);
+    return { x: -dy, y: dx };
+  });
+  for (let i = 1; i < normals.length; i++)
+    if (normals[i].x === -normals[i - 1].x && normals[i].y === -normals[i - 1].y) throw new Error("The path turns back on itself, so parallel tracks would cross. Click the corners so each turn is 90°.");
+  return pts.map((p, i) => {
+    const a = normals[Math.max(0, i - 1)], b = normals[Math.min(normals.length - 1, i)];
+    const n = i === 0 ? b : i === pts.length - 1 ? a : { x: a.x === b.x ? a.x : a.x + b.x, y: a.y === b.y ? a.y : a.y + b.y };
+    return { x: p.x + d * n.x, y: p.y + d * n.y };
+  });
+}
+
+const pathLength = (pts: Pt[]) => pts.slice(1).reduce((a, p, i) => a + Math.abs(p.x - pts[i].x) + Math.abs(p.y - pts[i].y), 0);
+
+export interface BusOptions {
+  /** Nets in track order: the first runs on the left of the direction of travel. */
+  nets: string[];
+  /** Centre line of the bus (corner points). */
+  points: Pt[];
+  layer: LayerName;
+  width?: number;
+  /** Gap between tracks (nm), at least the layer's minimum spacing. */
+  spacing?: number;
+  startLayer?: LayerName;
+  endLayer?: LayerName;
+}
+
+export interface BusResult {
+  segments: RouteSegmentOptions[];
+  /** Centre-to-centre distance of neighbouring tracks (nm). */
+  pitch: number;
+  lengths: Record<string, number>;
+}
+
+/** The track pitch for parallel wires on `layer` that may each end in a via stack to `others`. */
+export function parallelPitch(layout: LayoutCell, layer: LayerName, width: number, spacing: number | undefined, others: (LayerName | undefined)[] = []): number {
+  const g = gridOf(layout);
+  const s = Math.max(spacing ?? 0, layout.rules.minSpacing[layer] ?? 0);
+  let pitch = width + s;
+  for (const o of others) {
+    if (!o || o === layer) continue;
+    const v = viaFootprint(layout, layer, o, undefined);
+    for (const [l, p] of v.pads) pitch = Math.max(pitch, Math.max(p.x2 - p.x1, width) + (layout.rules.minSpacing[l] ?? 0));
+    for (const c of v.cuts) pitch = Math.max(pitch, c.box.x2 - c.box.x1 + (layout.rules.minSpacing[c.layer] ?? 0));
+  }
+  return ceilTo(pitch, 2 * g);
+}
+
+/** Routes nets side by side along one centre line at the width and spacing the rules allow (a bus). */
+export function routeBus(layout: LayoutCell, opts: BusOptions): BusResult {
+  if (!opts.nets.length) throw new Error("Name the bus's nets (for example d0, d1, d2) in the Bus field, then draw its centre line.");
+  if (LAYER[opts.layer].kind !== "metal" && opts.layer !== "POLY") throw new Error(`Buses are drawn on a metal layer. Pick one (1-7), not ${LAYER[opts.layer].label}.`);
+  const g = gridOf(layout);
+  const w = routeWidthOn(layout, opts.layer, opts.width);
+  const pitch = parallelPitch(layout, opts.layer, w, opts.spacing, [opts.startLayer, opts.endLayer]);
+  const centre = manhattanPath(opts.points.map((p) => ({ x: snapTo(p.x, g), y: snapTo(p.y, g) })));
+  if (centre.length < 2) throw new Error("Draw the centre line with at least two different points.");
+  const n = opts.nets.length;
+  const segments: RouteSegmentOptions[] = [];
+  const lengths: Record<string, number> = {};
+  opts.nets.forEach((net, k) => {
+    const d = ((n - 1) / 2 - k) * pitch;
+    const pts = offsetPolyline(centre, d);
+    lengths[net] = pathLength(pts);
+    segments.push({
+      net,
+      layer: opts.layer,
+      points: pts,
+      ...(opts.width !== undefined ? { width: w } : {}),
+      ...(opts.startLayer && opts.startLayer !== opts.layer ? { startLayer: opts.startLayer } : {}),
+      ...(opts.endLayer && opts.endLayer !== opts.layer ? { endLayer: opts.endLayer } : {}),
+      gridUm: g / 1000,
+    });
+  });
+  return { segments, pitch, lengths };
+}
+
+export interface DiffPairOptions {
+  netA: string;
+  netB: string;
+  /** Centre line of the pair. */
+  points: Pt[];
+  layer: LayerName;
+  width?: number;
+  spacing?: number;
+  startLayer?: LayerName;
+  endLayer?: LayerName;
+}
+
+export interface DiffPairResult extends BusResult {
+  lengthA: number;
+  lengthB: number;
+  /** Length difference of the two tracks from the turns (nm); zero when left and right turns balance. */
+  mismatchNm: number;
+  viasA: number;
+  viasB: number;
+}
+
+/**
+ * A differential pair: two coupled tracks at the legal width and spacing either side of one
+ * centre line, with the same vias at the same places on both (via parity).
+ */
+export function routeDiffPair(layout: LayoutCell, opts: DiffPairOptions): DiffPairResult {
+  if (!opts.netA || !opts.netB || opts.netA === opts.netB) throw new Error("A differential pair needs two different nets. Add a net constraint with the diff-pair role and its partner (Inspector, Constraints), or start on one of the pair.");
+  const bus = routeBus(layout, { nets: [opts.netA, opts.netB], points: opts.points, layer: opts.layer, width: opts.width, spacing: opts.spacing, startLayer: opts.startLayer, endLayer: opts.endLayer });
+  const viasOf = (s: RouteSegmentOptions) => (s.startLayer ? 1 : 0) + (s.endLayer ? 1 : 0);
+  const lengthA = bus.lengths[opts.netA], lengthB = bus.lengths[opts.netB];
+  return { ...bus, lengthA, lengthB, mismatchNm: Math.abs(lengthA - lengthB), viasA: viasOf(bus.segments[0]), viasB: viasOf(bus.segments[1]) };
+}
+
+// ---------- symmetry ----------
+
+export interface MirrorAxis {
+  /** "vertical": mirrored across the line x = at; "horizontal": across y = at. */
+  axis: "vertical" | "horizontal";
+  at: number;
+}
+
+/** Where a symmetry constraint's axis lies in a layout: the mean centre of its pairs and self-symmetric devices. */
+export function symmetryAxisOf(layout: LayoutCell, c: Pick<SymmetryConstraint, "axis" | "pairs" | "selfSymmetric">): MirrorAxis {
+  const g = gridOf(layout);
+  const dev = (id: string) => layout.devices.find((d) => d.id === id);
+  const centres: number[] = [];
+  const mid = (b: Box) => (c.axis === "vertical" ? (b.x1 + b.x2) / 2 : (b.y1 + b.y2) / 2);
+  for (const [a, b] of c.pairs) {
+    const da = dev(a), db = dev(b);
+    if (da && db) centres.push((mid(da.bbox) + mid(db.bbox)) / 2);
+  }
+  for (const s of c.selfSymmetric ?? []) {
+    const d = dev(s);
+    if (d) centres.push(mid(d.bbox));
+  }
+  if (!centres.length) throw new Error("None of the symmetry constraint's devices are in this layout. Generate the layout, or edit the constraint's pairs.");
+  const at = centres.reduce((a, v) => a + v, 0) / centres.length;
+  // Twice the axis on the grid, so every mirrored point lands on it.
+  return { axis: c.axis, at: (Math.round((2 * at) / g) * g) / 2 };
+}
+
+/** Net pairs a symmetry constraint implies (the nets on the same pins of each device pair), both ways. */
+export function partnerNets(layout: LayoutCell, c?: Pick<SymmetryConstraint, "pairs">): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const k of layout.layoutConstraints ?? []) {
+    if (k.kind === "net" && k.partnerNet) {
+      out[k.net] = k.partnerNet;
+      out[k.partnerNet] = k.net;
+    }
+  }
+  const pairs = c?.pairs ?? (layout.layoutConstraints ?? []).flatMap((k) => (k.kind === "symmetry" ? k.pairs : []));
+  for (const [a, b] of pairs) {
+    const da = layout.devices.find((d) => d.id === a), db = layout.devices.find((d) => d.id === b);
+    if (!da || !db) continue;
+    for (const [pin, na] of Object.entries(da.nets)) {
+      const nb = db.nets[pin];
+      if (!nb || nb === na || out[na] || out[nb]) continue;
+      out[na] = nb;
+      out[nb] = na;
+    }
+  }
+  return out;
+}
+
+/** The partner of a net from the layout's diff-pair net constraints or symmetry pairs, if any. */
+export function partnerNetOf(layout: LayoutCell, net: string): string | undefined {
+  const nc = (layout.layoutConstraints ?? []).find((k): k is NetConstraint => k.kind === "net" && (k.net === net || k.partnerNet === net) && !!k.partnerNet);
+  if (nc) return nc.net === net ? nc.partnerNet : nc.net;
+  return partnerNets(layout)[net];
+}
+
+/**
+ * Mirrors route segments across an axis onto the partner nets (`netMap`; a net without a
+ * partner is self-symmetric and keeps its name), so a symmetric pair is routed identically.
+ */
+export function mirrorRouteSegments(segments: RouteSegmentOptions[], axis: MirrorAxis, netMap: Record<string, string> = {}): RouteSegmentOptions[] {
+  const m = (p: Pt): Pt => (axis.axis === "vertical" ? { x: 2 * axis.at - p.x, y: p.y } : { x: p.x, y: 2 * axis.at - p.y });
+  return segments.map((s) => ({ ...s, net: netMap[s.net] ?? s.net, points: s.points.map(m) }));
+}
+
+// ---------- shielding ----------
+
+export interface ShieldOptions {
+  /** The net to shield. */
+  net: string;
+  /** The net the shield wires carry (usually ground). */
+  shieldNet: string;
+  /** Only shield the net's wires on this layer (default: every metal layer it is routed on). */
+  layer?: LayerName;
+  /** Shield width (nm; default the layer's minimum width). */
+  width?: number;
+  /** Also cover the wires from the metal layer above, tied to the side shields by vias (coaxial). */
+  coaxial?: boolean;
+  /** Distance between tie vias along a side shield (nm; default 20 x the routing pitch). */
+  tiePitch?: number;
+}
+
+export interface ShieldResult {
+  layout: LayoutCell;
+  added: string[];
+  /** Side shields kept (pieces); shields that would break a rule were left out. */
+  rails: number;
+  ties: number;
+  dropped: number;
+  message: string;
+}
+
+/**
+ * Shields a net's routed wires: a wire of `shieldNet` on each side at exactly the minimum
+ * spacing (cut short where another net's shapes come within spacing), and with `coaxial` a
+ * plate on the metal above tied to them with vias. Every added shape is checked with the
+ * built-in DRC; any that would break a rule is left out (with its vias).
+ */
+export function addShielding(layout: LayoutCell, opts: ShieldOptions): ShieldResult {
+  const g = gridOf(layout);
+  if (!opts.net) throw new Error("Pick the net to shield: click one of its wires with the Shield tool.");
+  if (!opts.shieldNet) throw new Error("Name the shield net (usually ground) in the Shield field, or set it on the net's constraint (Inspector, Constraints).");
+  if (opts.net === opts.shieldNet) throw new Error("A net cannot shield itself. Pick another shield net (usually ground).");
+  const nets = shapeNets(layout);
+  const stack = routingStack(layout);
+  const targets = layout.shapes.filter((s) => (s.role === "route" || s.role === "user") && LAYER[s.layer].kind === "metal" && stack.includes(s.layer) && (!opts.layer || s.layer === opts.layer) && baseNet(nets.netOf(s) ?? s.net) === opts.net);
+  if (!targets.length) throw new Error(`${opts.net} has no routed wires${opts.layer ? ` on ${LAYER[opts.layer].label}` : ""} to shield. Route it first, then shield it.`);
+  type Group = LayoutRect[];
+  const groups: Group[] = [];
+  const obstaclesOn = new Map<LayerName, LayoutRect[]>();
+  const obs = (layer: LayerName) => {
+    let list = obstaclesOn.get(layer);
+    if (!list) {
+      list = nets.flat.shapes.filter((s) => s.layer === layer && isObstacleShape(s) && baseNet(nets.netOf(s)) !== opts.shieldNet);
+      obstaclesOn.set(layer, list);
+    }
+    return list;
+  };
+  const carve = (layer: LayerName, b: Box, space: number): Box[] => {
+    let pieces: Box[] = [b];
+    for (const o of obs(layer)) {
+      const k = grow(o, space);
+      if (!overlaps(k, grow(b, 0))) continue;
+      pieces = pieces.flatMap((p) => (overlaps(p, k) ? subtract(p, k) : [p]));
+    }
+    return pieces;
+  };
+  // A side shield is cut across its whole width wherever another net comes within spacing.
+  const carveAlong = (layer: LayerName, b: Box, space: number, horiz: boolean): Box[] => {
+    let spans: [number, number][] = [horiz ? [b.x1, b.x2] : [b.y1, b.y2]];
+    for (const o of obs(layer)) {
+      const k = grow(o, space);
+      if (!overlaps(k, b)) continue;
+      const [c1, c2] = horiz ? [k.x1, k.x2] : [k.y1, k.y2];
+      spans = spans.flatMap(([a1, a2]) => (c2 <= a1 || c1 >= a2 ? [[a1, a2]] : [...(c1 > a1 ? [[a1, c1]] : []), ...(c2 < a2 ? [[c2, a2]] : [])]) as [number, number][]);
+    }
+    return spans.map(([a1, a2]) => (horiz ? { x1: ceilTo(a1, g), y1: b.y1, x2: Math.floor(a2 / g) * g, y2: b.y2 } : { x1: b.x1, y1: ceilTo(a1, g), x2: b.x2, y2: Math.floor(a2 / g) * g }));
+  };
+  const keep = (layer: LayerName, p: Box) => {
+    const minW = layout.rules.minWidth[layer] ?? 0, minA = layout.rules.minArea[layer] ?? 0;
+    const w = p.x2 - p.x1, h = p.y2 - p.y1;
+    return Math.min(w, h) >= Math.max(minW, g) && w * h >= minA;
+  };
+  const railIds = new Set<string>();
+  for (const t of targets) {
+    const layer = t.layer;
+    const s = layout.rules.minSpacing[layer] ?? 0;
+    const wr = ceilTo(Math.max(opts.width ?? 0, layout.rules.minWidth[layer] ?? 3 * layout.lambda), g);
+    const s0 = ceilTo(s, g);
+    const horiz = t.x2 - t.x1 >= t.y2 - t.y1;
+    const sides: Box[] = horiz
+      ? [{ x1: t.x1, y1: t.y2 + s0, x2: t.x2, y2: t.y2 + s0 + wr }, { x1: t.x1, y1: t.y1 - s0 - wr, x2: t.x2, y2: t.y1 - s0 }]
+      : [{ x1: t.x1 - s0 - wr, y1: t.y1, x2: t.x1 - s0, y2: t.y2 }, { x1: t.x2 + s0, y1: t.y1, x2: t.x2 + s0 + wr, y2: t.y2 }];
+    for (const side of sides) {
+      for (const p of carveAlong(layer, side, s, horiz)) {
+        if (!keep(layer, p)) continue;
+        const rail: LayoutRect = { id: newShapeId("sh"), layer, ...p, net: opts.shieldNet, role: "route" };
+        const group: Group = [rail];
+        railIds.add(rail.id);
+        groups.push(group);
+        if (opts.coaxial) {
+          const up = stack[stack.indexOf(layer) + 1];
+          if (!up) continue;
+          // Tie vias every tiePitch along the rail, where the via fits inside it.
+          const pitch = opts.tiePitch ?? 20 * Math.max(wr + s, layout.lambda);
+          const len = horiz ? p.x2 - p.x1 : p.y2 - p.y1;
+          const count = Math.max(1, Math.floor(len / pitch) + 1);
+          for (let i = 0; i < count; i++) {
+            const along = count === 1 ? len / 2 : (len * (i + 0.5)) / count;
+            const x = snapTo(horiz ? p.x1 + along : (p.x1 + p.x2) / 2, g), y = snapTo(horiz ? (p.y1 + p.y2) / 2 : p.y1 + along, g);
+            const tie: LayoutRect[] = [];
+            pushViaStack(tie, x, y, layer, up, opts.shieldNet, layout.rules, g);
+            for (const r of tie) r.role = "via";
+            groups.push(tie);
+          }
+        }
+      }
+    }
+    if (opts.coaxial) {
+      const up = stack[stack.indexOf(layer) + 1];
+      if (up) {
+        const su = layout.rules.minSpacing[up] ?? 0;
+        const cover = horiz ? { x1: t.x1, y1: t.y1 - s0 - wr, x2: t.x2, y2: t.y2 + s0 + wr } : { x1: t.x1 - s0 - wr, y1: t.y1, x2: t.x2 + s0 + wr, y2: t.y2 };
+        for (const p of carve(up, cover, su)) if (keep(up, p)) groups.push([{ id: newShapeId("sh"), layer: up, ...p, net: opts.shieldNet, role: "route" }]);
+      }
+    }
+  }
+  // Keep only what passes the built-in DRC: drop every group with a shape in a new violation.
+  let live = groups.slice();
+  let dropped = 0;
+  for (let pass = 0; pass < 6 && live.length; pass++) {
+    const after = withUpdatedBounds(layout, [...layout.shapes, ...live.flat()]);
+    const bad = new Set(violationsOfNew(layout, after).flatMap((v) => v.shapes));
+    if (!bad.size) break;
+    const next = live.filter((grp) => !grp.some((r) => bad.has(r.id)));
+    dropped += live.length - next.length;
+    if (next.length === live.length) break;
+    live = next;
+  }
+  // A tie via whose rail was dropped has nothing to tie: drop it too.
+  const added = live.flat();
+  if (!added.length) throw new Error(`No shield fits beside ${opts.net}: other nets sit within the minimum spacing all along it. Make room beside the wire, or route it where there is space for shields.`);
+  const ties = live.filter((grp) => grp.length > 1).length;
+  const railsKept = live.filter((grp) => railIds.has(grp[0].id)).length;
+  return {
+    layout: withUpdatedBounds(layout, [...layout.shapes, ...added]),
+    added: added.map((s) => s.id),
+    rails: railsKept,
+    ties,
+    dropped,
+    message: `Shielded ${opts.net} with ${railsKept} ${opts.shieldNet} wire${railsKept === 1 ? "" : "s"}${ties ? ` and ${ties} tie via${ties === 1 ? "" : "s"}` : ""}${dropped ? ` (${dropped} piece${dropped === 1 ? "" : "s"} left out where another net was too close)` : ""}. Connect the shields to ${opts.shieldNet}, then run LVS.`,
+  };
+}
+
+// ---------- live wire estimate ----------
+
+/** Per-layer parasitics as a PDK package gives them (`layout.parasitics.layers`): ohm/sq, aF/µm², aF/µm. */
+export type WireTech = Partial<Record<LayerName, { sheetRes?: number; areaCap?: number; fringeCap?: number }>>;
+
+/**
+ * A quick estimate of a straight wire's resistance (ohm) and capacitance to substrate (fF)
+ * from the package's sheet resistance, area and fringe capacitance (the layer table's generic
+ * values when the package gives none): what the routing HUD shows while drawing.
+ */
+export function wireParasitics(tech: WireTech | undefined, layer: LayerName, lengthNm: number, widthNm: number): { r: number; c: number } {
+  const t = tech?.[layer] ?? {};
+  const d = LAYER[layer];
+  const sheet = t.sheetRes ?? d.sheetRes ?? 0, area = t.areaCap ?? d.areaCap ?? 0, fringe = t.fringeCap ?? d.fringeCap ?? 0;
+  const L = Math.max(0, lengthNm) / 1000, W = Math.max(1e-9, widthNm / 1000);
+  return { r: (sheet * L) / W, c: (area * L * W + fringe * 2 * L) / 1000 };
+}

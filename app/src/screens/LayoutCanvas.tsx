@@ -3,18 +3,25 @@
 // Drawing is in layout-draw.ts; the view transform and drag state in layout-view.ts.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { flattenLayout, LAYER, type DrcViolation, type LayerName, type LayoutCell, type LayoutDevice, type RouteSegmentOptions } from "../../../core/layout.ts";
-import { SpatialIndex } from "../../../core/layout-spatial.ts";
-import { nearestEdge } from "../../../core/layout-edit.ts";
+import { drdSnapAndHalos, flattenLayout, LAYER, LAYERS, routeWidthOn, shapeNets, type DrcViolation, type LayerName, type LayoutCell, type LayoutDevice, type WireTech } from "../../../core/layout.ts";
+import { grow, SpatialIndex } from "../../../core/layout-spatial.ts";
+import { placementContext } from "../../../core/layout-hierarchy.ts";
+import { nearestEdge, pinOrLabelAt } from "../../../core/layout-edit.ts";
 import { refAt } from "../../../core/layout-hierarchy.ts";
 import { clearHighlight, highlightDevice, highlightNet, highlightNetAndDevice, requestPlotSignal } from "../model/crossprobe.ts";
 import { useCrossProbe } from "../model/use-crossprobe.ts";
-import { layoutActions, layoutExtraction, useLayout, type LayoutDrawOptions, type LayoutTool } from "../model/layout-store.ts";
-import { actions, useApp } from "../store.ts";
-import { drawLayout } from "./layout-draw.ts";
+import { layerAndNetAt, layoutActions, layoutExtraction, markedNets, useLayout, type LayoutDrawOptions, type LayoutTool } from "../model/layout-store.ts";
+import { actions, derived, useApp } from "../store.ts";
+import { drawLayout, type LayoutFrame } from "./layout-draw.ts";
+import { LayoutGl, type GlLayer } from "./layout-webgl.ts";
 import { emOverlay, heatGradient, impactOverlay, irOverlay, overlayHit, type Overlay } from "./layout-overlay.ts";
 import { pexTools, usePexTools, type OverlayMode } from "../model/pex-tools.ts";
-import { ALL_LAYERS_VISIBLE, fitView, fmtUm, freshFindings, LAYER_ORDER, manhattanPts, toWorld, TOOL_HINT, type ActiveRoute, type DragState, type View } from "./layout-view.ts";
+import { ALL_LAYERS_VISIBLE, fitView, fmtUm, freshFindings, hudLines, LAYER_ORDER, manhattanPts, routeSegmentsOf, snapPoint, stippleFor, toWorld, TOOL_HINT, type ActiveRoute, type DragState, type SnapTarget, type View } from "./layout-view.ts";
+
+/** Above this many shapes the mask shapes are drawn with WebGL2 (when the browser has it). */
+const GL_THRESHOLD = 20000;
+/** Tools whose clicks snap to the grid, corners, centre lines and pins. */
+const SNAPPING: LayoutTool[] = ["route", "ruler", "rect", "polygon", "path", "via", "chop", "pin", "label"];
 
 function cssVar(name: string, fallback: string): string {
   const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -34,6 +41,12 @@ export interface LayoutCanvasProps {
 export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiveRoute: setExtRoute }: LayoutCanvasProps) {
   const wrap = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
+  const glCanvas = useRef<HTMLCanvasElement>(null);
+  const glRef = useRef<LayoutGl | null | undefined>(undefined);
+  const glActive = useRef(false);
+  const hudRef = useRef<HTMLDivElement>(null);
+  const snapRef = useRef<SnapTarget | null>(null);
+  const halosRef = useRef<LayoutFrame["halos"]>(null);
   const tipRef = useRef<HTMLDivElement>(null);
   const coordsRef = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ w: 600, h: 400 });
@@ -66,6 +79,17 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
   const pathScale = useLayout((s) => s.draw.pathScale);
   const viaFrom = useLayout((s) => s.draw.viaFrom);
   const viaTo = useLayout((s) => s.draw.viaTo);
+  const selectable = useLayout((s) => s.selectable);
+  const routeMode = useLayout((s) => s.routeMode);
+  const snapModes = useLayout((s) => s.snap);
+  const drdOn = useLayout((s) => s.drd);
+  const markedSel = useLayout((s) => s.marked);
+  const selectedPin = useLayout((s) => s.selectedPin);
+  const eip = useLayout((s) => s.eip);
+  const renderer = useLayout((s) => s.renderer);
+  const hierarchyStack = useApp((s) => s.hierarchyStack);
+  const parentLayout = useLayout((s) => (hierarchyStack.length ? s.layouts[hierarchyStack[hierarchyStack.length - 1].cellId] ?? null : null));
+  const tech = useApp((s) => (derived(s)?.env.pdk.layout?.parasitics as { layers?: WireTech } | undefined)?.layers);
 
   const cp = useCrossProbe();
   const theme = useApp((s) => s.theme);
@@ -119,6 +143,43 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
     }
     return map;
   }, [shapesByLayer, layout?.lambda]);
+
+  // Edit in place: the parent around the placed cell being edited, in this cell's coordinates.
+  const context = useMemo(() => {
+    if (readOnly || !eip || !parentLayout || !hierarchyStack.length || !layout) return null;
+    const frame = hierarchyStack[hierarchyStack.length - 1];
+    const ctx = placementContext(parentLayout, frame.instanceName);
+    if (!ctx) return null;
+    const map = new Map<LayerName, LayoutCell["shapes"]>();
+    for (const s of ctx.shapes) (map.get(s.layer) ?? map.set(s.layer, []).get(s.layer)!).push(s);
+    return map;
+  }, [readOnly, eip, parentLayout, hierarchyStack, layout]);
+  const marked = useMemo(() => (readOnly ? [] : markedNets(layout, markedSel)), [readOnly, layout, markedSel]);
+  // Net owners for the DRD halos, built once per layout from the cached extraction.
+  const drdNets = useMemo(() => (layout && !readOnly ? shapeNets(layout, layoutExtraction(layout).ex) : null), [layout, readOnly]);
+  const totalShapes = useMemo(() => [...shapesByLayer.values()].reduce((a, l) => a + l.length, 0), [shapesByLayer]);
+  const useGl = !readOnly && renderer === "auto" && totalShapes >= GL_THRESHOLD;
+  // The WebGL2 layers: each layer's rectangles, packed once per layout.
+  const glLayers = useMemo<GlLayer[]>(() => {
+    if (!useGl) return [];
+    const out: GlLayer[] = [];
+    for (const def of LAYERS) {
+      const list = shapesByLayer.get(def.name);
+      if (!list?.length) continue;
+      const rects = new Float32Array(list.length * 4);
+      let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity;
+      list.forEach((s, i) => {
+        rects[4 * i] = s.x1;
+        rects[4 * i + 1] = s.y1;
+        rects[4 * i + 2] = s.x2;
+        rects[4 * i + 3] = s.y2;
+        x1 = Math.min(x1, s.x1); y1 = Math.min(y1, s.y1); x2 = Math.max(x2, s.x2); y2 = Math.max(y2, s.y2);
+      });
+      const marker = def.kind === "marker" || def.kind === "implant" || def.kind === "well";
+      out.push({ name: def.name, color: def.color, fillAlpha: marker ? 0.12 : def.kind === "cut" ? 0.85 : 0.5, strokeAlpha: marker ? 0.5 : 0.95, stipple: stippleFor(def), rects, bbox: { x1, y1, x2, y2 } });
+    }
+    return out;
+  }, [useGl, shapesByLayer]);
 
   const palette = useMemo(() => ({
     sheet: cssVar("--sheet", "#fbfbfc"),
@@ -242,13 +303,76 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
       const v = viewRef.current;
       return v && r ? { ...v, left: r.left, top: r.top } : null;
     };
+    (window as unknown as { latchworksLayoutRenderer?: () => string }).latchworksLayoutRenderer = () => (glActive.current ? "webgl2" : "canvas2d");
   }, [readOnly]);
+
+  useEffect(() => () => {
+    glRef.current?.dispose();
+    glRef.current = undefined;
+  }, []);
+
+  /** Where a click of a drawing tool lands: the snap target under the cursor, or the grid. */
+  const snapAt = (w: { x: number; y: number }): SnapTarget => {
+    const view = viewRef.current;
+    if (!layout || !view || !SNAPPING.includes(tool)) return { x: snapW(w.x), y: snapW(w.y), kind: "grid" };
+    const reach = 8 / view.scale;
+    const near = { x1: w.x - reach, y1: w.y - reach, x2: w.x + reach, y2: w.y + reach };
+    const shapes: LayoutCell["shapes"] = [];
+    if (snapModes.vertex || snapModes.edge || snapModes.centerline) {
+      for (const [l, list] of shapesByLayer) {
+        if (!visible[l] || LAYER[l].kind === "well" || LAYER[l].kind === "implant" || LAYER[l].kind === "marker") continue;
+        const ix = shapeIndexByLayer.get(l);
+        for (const sh of ix ? ix.query(near) : list) if (sh.x1 <= near.x2 && near.x1 <= sh.x2 && sh.y1 <= near.y2 && near.y1 <= sh.y2) shapes.push(sh);
+      }
+    }
+    const pins = snapModes.pin ? [...layout.terminals.map((t) => ({ x: t.x, y: t.y })), ...layout.pins.map((p) => ({ x: Math.round((p.x1 + p.x2) / 2 / snapStep) * snapStep, y: Math.round((p.y1 + p.y2) / 2 / snapStep) * snapStep }))] : [];
+    if (!snapModes.grid && !shapes.length && !pins.length) return { x: Math.round(w.x), y: Math.round(w.y), kind: "grid" };
+    return snapPoint(w, { modes: snapModes, reach, step: snapModes.grid ? snapStep : 1, shapes, pins });
+  };
+
+  /** DRD: the other nets' halos around the wire from the route's last point to `to`, and the snap that clears them. */
+  const routeHalos = (route: ActiveRoute, to: { x: number; y: number }) => {
+    if (!layout || !drdNets || !drdOn) return null;
+    const last = route.points[route.points.length - 1];
+    const pts = manhattanPts(last, to, route.vertFirst);
+    const seg = [pts[pts.length - 2], pts[pts.length - 1]];
+    const w = routeWidthOn(layout, route.layer);
+    const lo = Math.floor(w / 2 / snapStep) * snapStep, hi = w - lo;
+    const box = { x1: Math.min(seg[0].x, seg[1].x) - lo, y1: Math.min(seg[0].y, seg[1].y) - lo, x2: Math.max(seg[0].x, seg[1].x) + hi, y2: Math.max(seg[0].y, seg[1].y) + hi };
+    const ix = shapeIndexByLayer.get(route.layer);
+    const reach = 4 * (layout.rules.minSpacing[route.layer] ?? layout.lambda * 3) + w;
+    const candidates = ix ? ix.query(grow(box, reach)) : shapesByLayer.get(route.layer) ?? [];
+    const r = drdSnapAndHalos(layout, box, route.layer, route.net || undefined, { nets: drdNets, candidates });
+    return r;
+  };
 
   // Imperative draw function, invoked on dependency updates and RAF pointer frames.
   drawRef.current = () => {
     const c = canvas.current;
     if (!c) return;
+    // Mask shapes through WebGL2 below, when there are many of them and the browser has it.
+    let gl = false;
+    if (useGl && glCanvas.current && viewRef.current && layout) {
+      if (glRef.current === undefined) glRef.current = LayoutGl.create(glCanvas.current);
+      if (glRef.current) {
+        try {
+          glRef.current.upload(glLayers, glLayers, { x: layout.bbox.x1, y: layout.bbox.y1 });
+          glRef.current.draw(viewRef.current, size, window.devicePixelRatio || 1, palette.sheet, glLayers, (l) => !!visible[l]);
+          gl = true;
+        } catch {
+          glRef.current.dispose();
+          glRef.current = null;
+        }
+      }
+    }
+    glActive.current = gl;
     drawLayout(c, {
+      glShapes: gl,
+      context,
+      marked,
+      halos: halosRef.current,
+      snapTarget: snapRef.current,
+      selectedPin,
       size,
       palette,
       theme,
@@ -286,6 +410,11 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
     syncDomOverlays();
     scheduleDraw();
   }, [
+    context,
+    marked,
+    selectedPin,
+    glLayers,
+    useGl,
     layout,
     size,
     visible,
@@ -324,7 +453,7 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
     if (!layout) return null;
     let best: { id: string; area: number; order: number } | null = null;
     for (const s of layout.shapes) {
-      if (!visible[s.layer] || LAYER[s.layer].kind === "implant" || LAYER[s.layer].kind === "well" || s.layer === "BOUNDARY") continue;
+      if (!visible[s.layer] || selectable[s.layer] === false || s.layer === "BOUNDARY") continue;
       if (x < s.x1 || x > s.x2 || y < s.y1 || y > s.y2) continue;
       const area = (s.x2 - s.x1) * (s.y2 - s.y1);
       const o = LAYER_ORDER.get(s.layer) ?? 0;
@@ -350,19 +479,8 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
 
   const commitActiveRoute = (route: ActiveRoute | null) => {
     if (!route || !layout) return;
-    const allRuns = [...route.runs, { layer: route.layer, points: route.points, startLayer: route.runs.length === 0 ? route.startLayer : route.runs[route.runs.length - 1].layer }];
-    const segments: RouteSegmentOptions[] = [];
-    for (let i = 0; i < allRuns.length; i++) {
-      const r = allRuns[i];
-      if (r.points.length < 2 && (!r.startLayer || r.startLayer === r.layer)) continue;
-      segments.push({
-        net: route.net,
-        layer: r.layer,
-        points: r.points,
-        ...(r.startLayer && r.startLayer !== r.layer ? { startLayer: r.startLayer } : {}),
-      });
-    }
-    if (segments.length) layoutActions.commitRoute(segments);
+    commitRouteInMode(route);
+    halosRef.current = null;
     setActiveRoute(null);
   };
 
@@ -377,7 +495,8 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
     if (!view) return;
     const { sx, sy } = point(e);
     const w = toWorld(view, sx, sy);
-    const x = snapW(w.x), y = snapW(w.y);
+    const sp = snapAt(w);
+    const x = sp.x, y = sp.y;
 
     // Middle/right button always pans
     if (e.button === 1 || e.button === 2) {
@@ -391,9 +510,14 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
 
     // Route tool: click-to-route Manhattan segments
     if (tool === "route" && layout) {
+      // Shield: one click on a routed wire shields its net.
+      if (routeMode === "shield") {
+        layoutActions.shieldAt({ x: w.x, y: w.y });
+        return;
+      }
       if (!activeRoute) {
         const { ex } = layoutExtraction(layout);
-        const hit = ex.pieces.find((p) => (p.layer === activeLayer || p.layer === "MET1" || p.layer === "MET2" || p.layer === "MET3" || p.layer === "POLY") && x >= p.box.x1 && x <= p.box.x2 && y >= p.box.y1 && y <= p.box.y2);
+        const hit = ex.pieces.find((p) => (p.layer === activeLayer || LAYER[p.layer].kind === "metal" || p.layer === "POLY") && x >= p.box.x1 && x <= p.box.x2 && y >= p.box.y1 && y <= p.box.y2);
         const term = layout.terminals.find((t) => Math.hypot(t.x - x, t.y - y) <= 4 * layout.lambda);
         const net = term?.net ?? (hit && !/^net\d+$/.test(hit.net) ? hit.net : "");
         const startLayer = term?.layer ?? hit?.layer ?? activeLayer;
@@ -405,9 +529,17 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
           points: [{ x, y }],
           vertFirst: false,
         });
+      } else if (routeMode === "assisted") {
+        // Assisted: the second click is the end; the A* router finds the way.
+        layoutActions.assistedRoute(activeRoute.points[0], { x, y }, activeRoute.net || undefined);
+        halosRef.current = null;
+        setActiveRoute(null);
       } else {
         const last = activeRoute.points[activeRoute.points.length - 1];
-        const seg = manhattanPts(last, { x, y }, activeRoute.vertFirst);
+        // DRD: a corner placed too close to another net moves out to exactly the minimum spacing.
+        const d = drdOn ? routeHalos(activeRoute, { x, y }) : null;
+        const tx = d?.snapped && !d.violations.length ? x + d.dx : x, ty = d?.snapped && !d.violations.length ? y + d.dy : y;
+        const seg = manhattanPts(last, { x: tx, y: ty }, activeRoute.vertFirst);
         const nextPts = [...activeRoute.points, ...seg.slice(1)];
         setActiveRoute({ ...activeRoute, points: nextPts });
       }
@@ -445,6 +577,30 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
         setDragState({ kind: "stretch", ids, edge: found.edge, x0: x, y0: y, d: 0 });
       } else if (hitId) layoutActions.select([hitId], null);
       else layoutActions.select([], null);
+      return;
+    }
+
+    // Chop: drag a box across the selected shapes
+    if (tool === "chop") {
+      setDragState({ kind: "chop", x, y, cx: x, cy: y });
+      return;
+    }
+
+    // Pin: drag a box (a click selects the pin or label there)
+    if (tool === "pin") {
+      setDragState({ kind: "pinbox", x, y, cx: x, cy: y });
+      return;
+    }
+
+    // Label: a click places one (or selects the one there)
+    if (tool === "label") {
+      layoutActions.addLabelAt({ x, y });
+      return;
+    }
+
+    // Mark Net: trace the net under the cursor (Shift adds another)
+    if (tool === "marknet") {
+      layoutActions.markNetAt({ x: w.x, y: w.y }, e.shiftKey);
       return;
     }
 
@@ -548,14 +704,28 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
       scheduleDraw();
       return;
     }
-    if (drag?.kind === "rect") {
-      dragRef.current = { ...drag, cx: snapW(w.x), cy: snapW(w.y) };
+    if (drag?.kind === "rect" || drag?.kind === "chop" || drag?.kind === "pinbox") {
+      const t = snapAt(w);
+      snapRef.current = t;
+      dragRef.current = { ...drag, cx: t.x, cy: t.y };
+      // DRD while drawing a rectangle: the other nets' halos on the active layer, and the box snapped clear of them.
+      if (drag.kind === "rect" && drdOn && drdNets && layout && LAYER[activeLayer].kind === "metal") {
+        const box = { x1: Math.min(drag.x, t.x), y1: Math.min(drag.y, t.y), x2: Math.max(drag.x, t.x), y2: Math.max(drag.y, t.y) };
+        if (box.x2 > box.x1 && box.y2 > box.y1) {
+          const ix = shapeIndexByLayer.get(activeLayer);
+          const r = drdSnapAndHalos(layout, box, activeLayer, undefined, { nets: drdNets, candidates: ix ? ix.query(grow(box, 4 * (layout.rules.minSpacing[activeLayer] ?? 0))) : shapesByLayer.get(activeLayer) ?? [], snapNm: 0 });
+          halosRef.current = r.halos.length ? { halos: r.halos, box, clear: !r.violations.length } : null;
+        }
+      }
+      updateHud(sx, sy);
       syncDomOverlays();
       scheduleDraw();
       return;
     }
     if (drag?.kind === "ruler") {
-      dragRef.current = { ...drag, b: { x: snapW(w.x), y: snapW(w.y) } };
+      const t = snapAt(w);
+      snapRef.current = t;
+      dragRef.current = { ...drag, b: { x: t.x, y: t.y } };
       syncDomOverlays();
       scheduleDraw();
       return;
@@ -582,19 +752,67 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
       hoverRef.current = hot ? { sx, sy, text: hot.text } : null;
       layoutActions.hoverViolation(null);
     }
+    // Snap marker, DRD halos and the HUD while drawing
+    const prevSnap = snapRef.current;
+    snapRef.current = SNAPPING.includes(tool) ? snapAt(w) : null;
+    if (activeRoute && tool === "route" && routeMode !== "assisted" && routeMode !== "shield") {
+      const r = routeHalos(activeRoute, snapRef.current ?? { x: snapW(w.x), y: snapW(w.y) });
+      halosRef.current = r && r.halos.length ? { halos: r.halos, box: r.box, clear: !r.violations.length } : null;
+    } else if (halosRef.current) halosRef.current = null;
+    updateHud(sx, sy);
     syncDomOverlays();
-    if (activeRoute || (draft.length && (tool === "polygon" || tool === "path"))) scheduleDraw();
+    const snapMoved = prevSnap?.x !== snapRef.current?.x || prevSnap?.y !== snapRef.current?.y || prevSnap?.kind !== snapRef.current?.kind;
+    if (activeRoute || snapMoved || (draft.length && (tool === "polygon" || tool === "path"))) scheduleDraw();
+  };
+
+  /** The routing HUD near the cursor: Δx, Δy, length, width, and the wire's estimated R and C. */
+  const updateHud = (sx: number, sy: number) => {
+    const el = hudRef.current;
+    if (!el) return;
+    const cur = cursorRef.current;
+    let lines: string[] | null = null;
+    if (layout && cur) {
+      const t = snapRef.current ?? { x: snapW(cur.x), y: snapW(cur.y) };
+      if (activeRoute && tool === "route") {
+        const last = activeRoute.points[activeRoute.points.length - 1];
+        const run = activeRoute.points.slice(1).reduce((a, p, i) => a + Math.abs(p.x - activeRoute.points[i].x) + Math.abs(p.y - activeRoute.points[i].y), 0);
+        lines = hudLines(last, t, activeRoute.layer, routeWidthOn(layout, activeRoute.layer), tech, run + Math.abs(t.x - last.x) + Math.abs(t.y - last.y));
+      } else if (draft.length && tool === "path") {
+        const last = draft[draft.length - 1];
+        lines = hudLines(last, t, activeLayer, Math.ceil(((layout.rules.minWidth[activeLayer] ?? 3 * layout.lambda) * pathScale) / snapStep) * snapStep, tech);
+      } else {
+        const d = dragRef.current;
+        if (d && (d.kind === "rect" || d.kind === "chop" || d.kind === "pinbox")) lines = [`${fmtUm(Math.abs(d.cx - d.x))} × ${fmtUm(Math.abs(d.cy - d.y))}`];
+      }
+    }
+    if (!lines) {
+      el.style.display = "none";
+      return;
+    }
+    el.style.display = "";
+    el.style.left = `${sx + 18}px`;
+    el.style.top = `${sy + 18}px`;
+    const text = lines.join("\n");
+    if (el.textContent !== text) el.textContent = text;
   };
 
   const onUp = () => {
     const drag = dragRef.current;
     if (!drag) return;
     if (drag.kind === "rect") layoutActions.addRect({ x1: drag.x, y1: drag.y, x2: drag.cx, y2: drag.cy });
+    else if (drag.kind === "chop") {
+      if (drag.x !== drag.cx && drag.y !== drag.cy) layoutActions.chop({ x1: drag.x, y1: drag.y, x2: drag.cx, y2: drag.cy });
+    } else if (drag.kind === "pinbox") {
+      if (drag.x !== drag.cx && drag.y !== drag.cy) layoutActions.addPinBox({ x1: Math.min(drag.x, drag.cx), y1: Math.min(drag.y, drag.cy), x2: Math.max(drag.x, drag.cx), y2: Math.max(drag.y, drag.cy) });
+      else if (layout) layoutActions.selectPin(pinOrLabelAt(layout, { x: drag.x, y: drag.y }, 6 / (viewRef.current?.scale ?? 1)));
+    }
     else if (drag.kind === "move" && drag.moved) layoutActions.moveInstance(drag.instId, drag.dx, drag.dy);
     else if (drag.kind === "moveRef" && drag.moved) layoutActions.moveRef(drag.ref, drag.dx, drag.dy);
     else if (drag.kind === "ruler") layoutActions.addRuler(drag.a, drag.b);
     else if (drag.kind === "area" && drag.moved) layoutActions.selectArea({ x1: Math.min(drag.a.x, drag.b.x), y1: Math.min(drag.a.y, drag.b.y), x2: Math.max(drag.a.x, drag.b.x), y2: Math.max(drag.a.y, drag.b.y) }, drag.add);
     else if (drag.kind === "stretch" && drag.d) layoutActions.stretch(drag.ids, drag.edge, drag.d);
+    halosRef.current = null;
+    if (hudRef.current) hudRef.current.style.display = "none";
     setDragState(null);
   };
 
@@ -620,8 +838,10 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
 
   return (
     <div className="si-canvas" ref={wrap} onContextMenu={(e) => e.preventDefault()}>
+      {useGl && <canvas ref={glCanvas} className="si-gl" style={{ width: size.w, height: size.h }} aria-hidden data-layout="canvas-gl" />}
       <canvas
         ref={canvas}
+        className={useGl ? "si-overlay" : undefined}
         style={{ width: size.w, height: size.h }}
         onMouseDown={onDown}
         onMouseMove={onMove}
@@ -630,6 +850,8 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
         onMouseLeave={() => {
           hoverRef.current = null;
           cursorRef.current = null;
+          snapRef.current = null;
+          if (hudRef.current) hudRef.current.style.display = "none";
           syncDomOverlays();
           if (activeRoute || (draft.length && (tool === "polygon" || tool === "path"))) scheduleDraw();
         }}
@@ -641,12 +863,17 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
       {!readOnly && tool === "route" && (
         <div className="si-route-hint">
           {activeRoute
-            ? `Routing ${activeRoute.net || "net"} on ${activeRoute.layer} · Space flips elbow · 1/2/3 switches metal + via · Enter / dbl-click finishes · Esc cancels`
-            : `Route (${activeLayer}): click to start · 1/2/3 switches MET1/MET2/MET3`}
+            ? routeMode === "assisted"
+              ? `Assisted route of ${activeRoute.net || "the net"}: click the end; the router goes round the other nets · Esc cancels`
+              : `Routing ${activeRoute.net || "net"} on ${activeRoute.layer}${routeMode === "manual" ? "" : ` (${routeMode})`} · Space flips elbow · 1-7 switches metal + via · Enter / dbl-click finishes · Esc cancels`
+            : routeMode === "shield"
+              ? "Shield: click a routed wire to put shield wires of the shield net beside it"
+              : `Route (${activeLayer}, ${routeMode}): click to start · 1-7 switches metal`}
         </div>
       )}
       {!readOnly && TOOL_HINT[tool] && <div className="si-route-hint" data-layout="tool-hint">{TOOL_HINT[tool]!(activeLayer, drawOpts)}</div>}
       <div ref={coordsRef} className="si-coords" style={{ display: "none" }} />
+      <div ref={hudRef} className="si-hud" style={{ display: "none" }} data-layout="hud" />
       {!readOnly && layout && <HeatLegend mode={overlayMode} overlay={overlay} />}
     </div>
   );
@@ -674,4 +901,20 @@ function HeatLegend({ mode, overlay }: { mode: OverlayMode; overlay: Overlay | n
       )}
     </div>
   );
+}
+
+/**
+ * Commits a route drawn by hand in the routing mode chosen: as drawn (manual), with its mirror
+ * image on the partner net (symmetric), or as the centre line of a differential pair or a bus
+ * (each net offset at the parallel pitch). Each is one undo step.
+ */
+export function commitRouteInMode(route: ActiveRoute) {
+  const segs = routeSegmentsOf(route);
+  if (!segs.length) return;
+  const mode = useLayout.getState().routeMode;
+  if (mode === "symmetric") layoutActions.commitSymmetric(segs);
+  else if (mode === "diffpair" || mode === "bus") {
+    const points = [...route.runs.flatMap((r) => r.points), ...route.points].filter((p, i, a) => i === 0 || p.x !== a[i - 1].x || p.y !== a[i - 1].y);
+    layoutActions.routeAlong(points, route.layer, route.net, route.startLayer);
+  } else layoutActions.commitRoute(segs);
 }

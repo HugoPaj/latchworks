@@ -2,12 +2,13 @@
 // state of a drag and of a route in progress, Manhattan elbows, µm formatting, the hint each
 // drawing tool shows, and which foundry-deck findings belong to the layout on screen.
 
-import { LAYER, LAYERS, type Box, type LayerName, type LayoutCell } from "../../../core/layout.ts";
+import { LAYER, LAYERS, wireParasitics, type Box, type LayerDef, type LayerName, type LayoutCell, type LayoutRect, type RouteSegmentOptions, type WireTech } from "../../../core/layout.ts";
 import type { Edge } from "../../../core/layout-edit.ts";
 import type { SignoffFinding } from "../../../core/signoff.ts";
 import type { Pdk } from "../../../core/pdk.ts";
 import { deviceOrientationNote } from "../../../core/device-offer.ts";
-import type { LayoutDrawOptions, LayoutPt, LayoutTool, useLayout } from "../model/layout-store.ts";
+import type { LayoutDrawOptions, LayoutPt, LayoutTool, SnapMode, useLayout } from "../model/layout-store.ts";
+import type { Stipple } from "./layout-webgl.ts";
 
 export interface View {
   /** Pixels per nm. */
@@ -56,7 +57,8 @@ export type DragState =
   | { kind: "rect"; x: number; y: number; cx: number; cy: number }
   | { kind: "ruler"; a: LayoutPt; b: LayoutPt }
   | { kind: "area"; a: LayoutPt; b: LayoutPt; add: boolean; sx: number; sy: number; moved: boolean }
-  | { kind: "stretch"; ids: string[]; edge: Edge; x0: number; y0: number; d: number };
+  | { kind: "stretch"; ids: string[]; edge: Edge; x0: number; y0: number; d: number }
+  | { kind: "chop" | "pinbox"; x: number; y: number; cx: number; cy: number };
 
 /** What each drawing tool does, shown at the bottom of the canvas while it is active. */
 export const TOOL_HINT: Partial<Record<LayoutTool, (layer: LayerName, d: LayoutDrawOptions) => string>> = {
@@ -68,7 +70,88 @@ export const TOOL_HINT: Partial<Record<LayoutTool, (layer: LayerName, d: LayoutD
   path: (l, d) => `Path on ${LAYER[l].label}, ${d.pathScale === 1 ? "minimum width" : `${d.pathScale} x minimum width`}: click the points · Enter or double-click ends it · one rectangle per segment`,
   via: (_l, d) => `Via: click to place a stack from ${LAYER[d.viaFrom].label} to ${LAYER[d.viaTo].label} (change it under Via & Path)`,
   stretch: () => "Stretch: drag an edge of a selected shape; every selected shape moves the same edge · cuts keep their exact size",
+  chop: () => "Chop: select the shapes first, then drag a box across them; what is inside the box is cut away (Shift+M merges shapes back)",
+  pin: (l) => `Pin on ${LAYER[l].label}: drag the pin's box over the metal (named from the Pin / Label field, else the net there) · click a pin or label to select it`,
+  label: (l) => `Label on ${LAYER[l].label}: click on the metal to name its net with the Pin / Label field's text · click a label to select it (Delete removes it)`,
+  marknet: () => "Mark Net: click a shape to trace its net through vias and placed cells (Shift marks several) · opens are dashed, shorts are named · Shift+N clears",
 };
+
+/** The stipple a layer is drawn with, so stacked layers stay legible: by kind, and alternating by metal level. */
+export function stippleFor(def: Pick<LayerDef, "name" | "kind">): Stipple {
+  switch (def.kind) {
+    case "well": return "sparseDots";
+    case "implant": return "dots";
+    case "diff": return "diagonal";
+    case "poly": return "backDiagonal";
+    case "cut": return "solid";
+    case "marker": return "sparseDots";
+    default: {
+      const order: Stipple[] = ["diagonal", "backDiagonal", "cross", "horizontal", "vertical", "diagonal", "backDiagonal"];
+      const metals: LayerName[] = ["MET1", "MET2", "MET3", "MET4", "MET5", "TOPMETAL1", "TOPMETAL2"];
+      return order[Math.max(0, metals.indexOf(def.name))];
+    }
+  }
+}
+
+/** Where a click snaps to, and what it snapped to (the canvas draws a marker for it). */
+export interface SnapTarget {
+  x: number;
+  y: number;
+  kind: SnapMode;
+}
+
+/**
+ * The snap point for a cursor at `w` (world nm): a terminal or pin centre, a shape corner, a
+ * wire's centre line or a shape edge within `reach` nm, in that order, else the grid step.
+ */
+export function snapPoint(
+  w: LayoutPt,
+  opts: { modes: Record<SnapMode, boolean>; reach: number; step: number; shapes: LayoutRect[]; pins: LayoutPt[] },
+): SnapTarget {
+  const { modes, reach, step } = opts;
+  const grid = { x: Math.round(w.x / step) * step || 0, y: Math.round(w.y / step) * step || 0, kind: "grid" as SnapMode };
+  const near = (p: LayoutPt) => Math.hypot(p.x - w.x, p.y - w.y);
+  let best: SnapTarget | null = null, bestD = Infinity;
+  const offer = (p: LayoutPt, kind: SnapMode, d = near(p)) => {
+    if (d <= reach && d < bestD) (best = { x: p.x, y: p.y, kind }), (bestD = d);
+  };
+  if (modes.pin) for (const p of opts.pins) offer(p, "pin");
+  if (best) return best;
+  if (modes.vertex)
+    for (const s of opts.shapes) for (const p of [{ x: s.x1, y: s.y1 }, { x: s.x2, y: s.y1 }, { x: s.x1, y: s.y2 }, { x: s.x2, y: s.y2 }]) offer(p, "vertex");
+  if (best) return best;
+  if (modes.centerline)
+    for (const s of opts.shapes) {
+      const horiz = s.x2 - s.x1 >= s.y2 - s.y1;
+      if (horiz && w.x >= s.x1 && w.x <= s.x2) offer({ x: grid.x, y: (s.y1 + s.y2) / 2 }, "centerline", Math.abs(w.y - (s.y1 + s.y2) / 2));
+      if (!horiz && w.y >= s.y1 && w.y <= s.y2) offer({ x: (s.x1 + s.x2) / 2, y: grid.y }, "centerline", Math.abs(w.x - (s.x1 + s.x2) / 2));
+    }
+  if (best) return best;
+  if (modes.edge)
+    for (const s of opts.shapes) {
+      if (w.y >= s.y1 && w.y <= s.y2) for (const x of [s.x1, s.x2]) offer({ x, y: grid.y }, "edge", Math.abs(w.x - x));
+      if (w.x >= s.x1 && w.x <= s.x2) for (const y of [s.y1, s.y2]) offer({ x: grid.x, y }, "edge", Math.abs(w.y - y));
+    }
+  return best ?? grid;
+}
+
+/** The route segments a route in progress stands for (one per layer run, with a via where it changed layer). */
+export function routeSegmentsOf(route: ActiveRoute): RouteSegmentOptions[] {
+  const allRuns = [...route.runs, { layer: route.layer, points: route.points, startLayer: route.runs.length === 0 ? route.startLayer : route.runs[route.runs.length - 1].layer }];
+  return allRuns
+    .filter((r) => r.points.length >= 2 || (r.startLayer && r.startLayer !== r.layer))
+    .map((r) => ({ net: route.net, layer: r.layer, points: r.points, ...(r.startLayer && r.startLayer !== r.layer ? { startLayer: r.startLayer } : {}) }));
+}
+
+/** The live routing HUD: Δx, Δy, length, width and the estimated R and C of the wire being drawn. */
+export function hudLines(a: LayoutPt, b: LayoutPt, layer: LayerName, widthNm: number, tech: WireTech | undefined, totalNm?: number): string[] {
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const len = totalNm ?? Math.abs(dx) + Math.abs(dy);
+  const { r, c } = wireParasitics(tech, layer, len, widthNm);
+  const fmtR = r >= 1000 ? `${(r / 1000).toFixed(2)} kΩ` : `${r.toFixed(r < 10 ? 2 : 1)} Ω`;
+  const fmtC = c >= 1000 ? `${(c / 1000).toFixed(2)} pF` : `${c.toFixed(c < 10 ? 2 : 1)} fF`;
+  return [`Δx ${fmtUm(dx)}  Δy ${fmtUm(dy)}`, `L ${fmtUm(len)}  W ${fmtUm(widthNm)} · ${LAYER[layer].label}`, `R ≈ ${fmtR}  C ≈ ${fmtC}`];
+}
 
 export const LAYER_ORDER = new Map<LayerName, number>(LAYERS.map((l, i) => [l.name, i]));
 export const ALL_LAYERS_VISIBLE = Object.fromEntries(LAYERS.map((l) => [l.name, l.name !== "BOUNDARY"])) as Record<LayerName, boolean>;

@@ -278,6 +278,38 @@ keyboard shortcuts); `LayoutCanvas.tsx` the interactive canvas (it sets
 transform, drag and route state and tool hints of `layout-view.ts`; `LayoutPanels.tsx` the
 layer palette and the DRC / LVS / PEX / Density / Export drawers.
 
+Interactive routing and editing (pure, in `core/`): `pushViaStack` and `addRouteSegment` put an
+N x M array of cuts under a wide wire (`cutsAcross`, `cutBetween`). `core/layout-router.ts`
+(re-exported by `layout.ts`) holds the routing aids:
+- `drdSnapAndHalos`: the other nets' spacing halos around a moving box, and the box snapped to
+  exactly the minimum spacing.
+- `assistRoute`: A* on the track lattice of the package's metal stack (`routingStack`), with via
+  footprints from `pushViaStack`, checked with the built-in DRC.
+- `routeBus`, `routeDiffPair`, `mirrorRouteSegments` with `partnerNetOf` (symmetry).
+- `addShielding`: side rails and a coaxial plate, dropping any part that would add a violation.
+- `wireParasitics`: R and C for the HUD.
+
+`core/layout-edit.ts` adds `copyShapes`/`pasteShapes`/`duplicateItems`, `mergeShapes`/`chopShapes`
+and pin and label add/update/delete (the pin functions keep `ports`). `markNet` in
+`core/layout-extract.ts` traces a net with its islands (opens) and shorts.
+`placementContext` in `core/layout-hierarchy.ts` gives the parent's shapes around a placement,
+which edit-in-place draws dimmed.
+
+In the app, the store (`layout-store.ts`) keeps:
+- `routeMode`, with the routing bar under the toolbar in `LayoutWorkspace.tsx`;
+- `snap`, `drd`, `marked`, `selectable`, `usedOnly`, the layer presets and `clipboard`;
+- `selectedPin`, which the Inspector edits.
+
+Keys 1–7 pick the package's metals bottom up. `commitRouteInMode` in `LayoutCanvas.tsx` commits
+a drawn route in the current mode. Above 20 000 shapes the canvas draws the mask shapes with the
+WebGL2 instanced renderer `layout-webgl.ts` under the Canvas2D overlay, and falls back to Canvas2D
+for them when WebGL2 is missing (`window.latchworksLayoutRenderer()` says which one it uses).
+
+Tests:
+- `test/layout-router.test.ts` and `test/layout-ergonomics.test.ts`: DRC- and LVS-clean on
+  every PDK.
+- `app/test/routing.e2e.ts`: drives this in the UI.
+
 ## Review tools, run history, testbenches, E2EE live sessions
 
 Pure logic in `app/src/model/` (`run-history.ts`, `comments.ts`, `jobs.ts`, `testbenches.ts`),

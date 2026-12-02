@@ -8,7 +8,7 @@ import { formatParasitic } from "../../../core/pex.ts";
 import type { Pdk } from "../../../core/pdk.ts";
 import { SIGNOFF_TOOL_INFO, signoffChecks, signoffCoverageNote, type SignoffCheckInfo } from "../../../core/signoff.ts";
 import { densityReport, dieAround } from "../../../core/density.ts";
-import { currentLayout, layoutActions, useLayout } from "../model/layout-store.ts";
+import { currentLayout, layoutActions, useLayout, type LayerPreset } from "../model/layout-store.ts";
 import { derived, useApp } from "../store.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { freshFindings } from "./layout-view.ts";
@@ -58,10 +58,24 @@ export function SignoffChecks({ layout, checks }: { layout: LayoutCell; checks: 
   );
 }
 
+const PRESETS: [LayerPreset, string, string][] = [
+  ["all", "All", "Show every layer"],
+  ["devices", "Devices", "Wells, diffusion, poly, implants, contacts and metal 1"],
+  ["routing", "M1–M3", "The lower routing metals and their vias"],
+  ["top", "Top / Power", "The upper metals, their vias and MIM"],
+];
+
 export function LayerPalette() {
   const visible = useLayout((s) => s.visible);
+  const selectable = useLayout((s) => s.selectable);
+  const usedOnly = useLayout((s) => s.usedOnly);
   const active = useLayout((s) => s.activeLayer);
+  const layout = useLayout((s) => currentLayout(s));
   const pdk = usePdk();
+  // The layers the package draws (a mask of its own), and those the layout uses.
+  const present = useMemo(() => (pdk?.layout ? LAYERS.map((l) => l.name).filter((n) => maskLayer(pdk, n)) : undefined), [pdk]);
+  const used = useMemo(() => new Set<LayerName>(layout ? [...layout.shapes.map((r) => r.layer), ...Object.values(layout.library ?? {}).flatMap((c) => c.shapes.map((r) => r.layer))] : []), [layout]);
+  const rows = LAYERS.filter((l) => (!usedOnly || used.has(l.name)) && (!present || present.includes(l.name) || used.has(l.name) || l.name === "BOUNDARY"));
   // With a PDK layer map: the PDK's own layer name and mask numbers; a layer it has no mask for says so.
   const tip = (name: LayerName, label: string) => {
     if (!pdk?.layout) return `Draw on ${label} (generic GDS ${LAYER[name].gds.layer}/${LAYER[name].gds.datatype}; this PDK package has no layer map)`;
@@ -76,13 +90,20 @@ export function LayerPalette() {
         <button className="link small" onClick={() => layoutActions.setAllLayersVisible(true)}>All</button>
         <button className="link small" onClick={() => layoutActions.setAllLayersVisible(false)}>None</button>
       </div>
+      <div className="si-presets" role="group" aria-label="Layer presets" data-layout="layer-presets">
+        {PRESETS.map(([id, label, title]) => (
+          <button key={id} className="ghost small" data-preset={id} title={title} onClick={() => layoutActions.applyLayerPreset(id, present)}>{label}</button>
+        ))}
+      </div>
+      <label className="si-check inline small"><input type="checkbox" data-layout="used-only" checked={usedOnly} onChange={(e) => layoutActions.setUsedOnly(e.target.checked)} /> Used layers only</label>
       <div className="si-layers" role="list">
-        {LAYERS.map((l) => (
+        {rows.map((l) => (
           <div key={l.name} className={`si-layer${active === l.name ? " on" : ""}${visible[l.name] ? "" : " hidden"}`} role="listitem">
             <button className="si-layer-pick" onClick={() => layoutActions.setActiveLayer(l.name)} title={tip(l.name, l.label)}>
               <i style={{ background: l.color }} />
               <span>{pdk ? layerTitle(pdk, l.name) : l.label}</span>
             </button>
+            <button className={`si-layer-sel${selectable[l.name] ? " on" : ""}`} data-selectable={l.name} aria-pressed={selectable[l.name]} title={selectable[l.name] ? `${l.label} can be selected (S): click to lock it` : `${l.label} is locked: click to make it selectable`} onClick={() => layoutActions.setLayerSelectable(l.name, !selectable[l.name])}>S</button>
             <button className="si-eye" aria-pressed={visible[l.name]} title={visible[l.name] ? `Hide ${l.label}` : `Show ${l.label}`} onClick={() => layoutActions.setLayerVisible(l.name, !visible[l.name])}>
               <Icon name={visible[l.name] ? "eye" : "eyeOff"} size={14} />
             </button>

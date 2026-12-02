@@ -3,12 +3,13 @@
 // foundry-deck markers, and the previews of a route, ruler, area, stretch, polygon or rectangle
 // being drawn. No React: the canvas calls `drawLayout` on every frame it needs.
 
-import { LAYER, LAYERS, measureRuler, refBounds, type Box, type DrcViolation, type LayerName, type LayoutCell } from "../../../core/layout.ts";
+import { LAYER, LAYERS, measureRuler, refBounds, type Box, type DrdHalo, type DrcViolation, type LayerDef, type LayerName, type LayoutCell, type MarkedNet } from "../../../core/layout.ts";
 import { SpatialIndex } from "../../../core/layout-spatial.ts";
 import type { SignoffFinding } from "../../../core/signoff.ts";
 import { isDeviceHighlighted, isNetHighlighted, type CrossProbeState } from "../model/crossprobe.ts";
 import type { layoutExtraction, LayoutPt, LayoutState, LayoutTool } from "../model/layout-store.ts";
-import { fmtUmVal, manhattanPts, toScreen, toWorld, type ActiveRoute, type DragState, type View } from "./layout-view.ts";
+import { fmtUmVal, manhattanPts, stippleFor, toScreen, toWorld, type ActiveRoute, type DragState, type SnapTarget, type View } from "./layout-view.ts";
+import type { Stipple } from "./layout-webgl.ts";
 import type { Overlay } from "./layout-overlay.ts";
 
 /** The theme colours the layout is drawn in. */
@@ -55,6 +56,67 @@ export interface LayoutFrame {
   snapW: (v: number) => number;
   /** IR-drop, EM or parasitic-impact heatmap painted over the shapes (layout-overlay.ts). */
   overlay?: Overlay | null;
+  /** Edit in place: the parent's shapes around the placed cell being edited, by layer, drawn dimmed. */
+  context?: Map<LayerName, LayoutCell["shapes"]> | null;
+  /** Nets traced with Mark Net, each in its colour. */
+  marked?: (MarkedNet & { color: string })[];
+  /** Design-rule-driven halos of the other nets near the wire or box being drawn, and where it snapped. */
+  halos?: { halos: DrdHalo[]; box: Box; clear: boolean } | null;
+  /** The point the next click snaps to, with its kind (drawn as a marker). */
+  snapTarget?: SnapTarget | null;
+  /** The WebGL2 renderer below drew the mask shapes: this canvas is transparent and only adds the rest. */
+  glShapes?: boolean;
+  /** The pin or label selected with the Pin / Label tool. */
+  selectedPin?: { kind: "pin" | "label"; index: number } | null;
+}
+
+// ---------- stipple patterns ----------
+
+const patterns = new Map<string, CanvasPattern | null>();
+
+/** A small repeating tile of a layer's stipple in its colour (background at 45 %, the pattern at full strength). */
+function stipplePattern(g: CanvasRenderingContext2D, color: string, stipple: Stipple): CanvasPattern | string {
+  if (stipple === "solid" || typeof document === "undefined") return color;
+  const key = `${color}|${stipple}`;
+  if (!patterns.has(key)) {
+    let pat: CanvasPattern | null = null;
+    try {
+      const n = 8;
+      const t = document.createElement("canvas");
+      t.width = n;
+      t.height = n;
+      const c = t.getContext("2d");
+      if (c) {
+        c.fillStyle = color;
+        c.globalAlpha = stipple === "sparseDots" ? 0.2 : stipple === "dots" ? 0.3 : 0.45;
+        c.fillRect(0, 0, n, n);
+        c.globalAlpha = 1;
+        for (let y = 0; y < n; y++)
+          for (let x = 0; x < n; x++) {
+            const on =
+              stipple === "diagonal" ? (x + y) % 8 < 2
+              : stipple === "backDiagonal" ? (x - y + 16) % 8 < 2
+              : stipple === "cross" ? (x + y) % 8 < 1.5 || (x - y + 16) % 8 < 1.5
+              : stipple === "dots" ? x % 4 === 0 && y % 4 === 0
+              : stipple === "sparseDots" ? x === 0 && y === 0
+              : stipple === "horizontal" ? y % 6 < 1.5
+              : stipple === "vertical" ? x % 6 < 1.5
+              : true;
+            if (on) c.fillRect(x, y, 1, 1);
+          }
+        pat = g.createPattern(t, "repeat");
+      }
+    } catch {
+      pat = null;
+    }
+    patterns.set(key, pat);
+  }
+  return patterns.get(key) ?? color;
+}
+
+/** The fill a layer's ordinary shapes get: its stipple pattern. */
+export function layerFill(g: CanvasRenderingContext2D, def: LayerDef): CanvasPattern | string {
+  return stipplePattern(g, def.color, stippleFor(def));
 }
 
 /** Draws one frame of the layout onto `c`. */
@@ -70,8 +132,11 @@ export function drawLayout(c: HTMLCanvasElement, frame: LayoutFrame) {
   const g = c.getContext("2d");
   if (!g) return;
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
-  g.fillStyle = palette.sheet;
-  g.fillRect(0, 0, size.w, size.h);
+  if (frame.glShapes) g.clearRect(0, 0, size.w, size.h);
+  else {
+    g.fillStyle = palette.sheet;
+    g.fillRect(0, 0, size.w, size.h);
+  }
   if (!layout || !view) return;
 
   // Grid: 10 nm, coarsened so lines stay at least 8 px apart
@@ -79,7 +144,7 @@ export function drawLayout(c: HTMLCanvasElement, frame: LayoutFrame) {
   for (let k = 0; step * view.scale < 8 && k < 40; k++) step = [10, 20, 50][(k + 1) % 3] * 10 ** Math.floor((k + 1) / 3);
   const tl = toWorld(view, 0, 0), br = toWorld(view, size.w, size.h);
   g.strokeStyle = palette.grid;
-  g.globalAlpha = 0.5;
+  g.globalAlpha = frame.glShapes ? 0.3 : 0.5;
   g.lineWidth = 1;
   g.beginPath();
   for (let x = Math.floor(tl.x / step) * step; x <= br.x; x += step) {
@@ -130,6 +195,31 @@ export function drawLayout(c: HTMLCanvasElement, frame: LayoutFrame) {
     ? { x1: Math.min(tl.x, tl.x - dxMove), y1: Math.min(br.y, br.y - dyMove), x2: Math.max(br.x, br.x - dxMove), y2: Math.max(tl.y, tl.y - dyMove) }
     : { x1: tl.x, y1: br.y, x2: br.x, y2: tl.y };
 
+  // Edit in place: the parent around the placed cell, dimmed and in grey outline, below everything.
+  if (frame.context?.size) {
+    g.save();
+    for (const def of LAYERS) {
+      if (!visible[def.name]) continue;
+      const list = frame.context.get(def.name);
+      if (!list?.length) continue;
+      const marker = def.kind === "marker" || def.kind === "implant" || def.kind === "well";
+      g.fillStyle = def.color;
+      g.globalAlpha = marker ? 0.04 : 0.12;
+      g.beginPath();
+      for (const s of list) {
+        if (!inView(s)) continue;
+        const a = toScreen(view, s.x1, s.y2);
+        g.rect(a.x, a.y, (s.x2 - s.x1) * view.scale, (s.y2 - s.y1) * view.scale);
+      }
+      g.fill();
+      g.strokeStyle = palette.ink;
+      g.globalAlpha = 0.12;
+      g.lineWidth = 1;
+      g.stroke();
+    }
+    g.restore();
+  }
+
   for (const def of LAYERS) {
     if (!visible[def.name]) continue;
     const layerShapes = shapesByLayer.get(def.name);
@@ -162,14 +252,14 @@ export function drawLayout(c: HTMLCanvasElement, frame: LayoutFrame) {
       const lit = isLitNet(net) || isLitDev(s.device);
       if (ghost || lit || sel.has(s.id)) {
         special.push({ s, a, w, h, ghost, lit });
-      } else {
+      } else if (!frame.glShapes) {
         normalRects.push({ x: a.x, y: a.y, w, h });
       }
     }
 
     if (normalRects.length) {
-      g.fillStyle = def.color;
-      g.globalAlpha = normalFillAlpha;
+      g.fillStyle = layerFill(g, def);
+      g.globalAlpha = Math.min(1, normalFillAlpha * (def.kind === "cut" ? 1 : 1.6));
       g.beginPath();
       for (let i = 0; i < normalRects.length; i++) {
         const r = normalRects[i];
@@ -214,6 +304,7 @@ export function drawLayout(c: HTMLCanvasElement, frame: LayoutFrame) {
   g.globalAlpha = 1;
 
   if (frame.overlay) drawHeatOverlay(g, view, frame.overlay, inView, palette);
+  if (frame.marked?.length) drawMarkedNets(g, view, frame.marked, inView, palette, visible);
 
   // Bright cross-probe halo on highlighted net/device shapes (without expensive shadowBlur)
   if (litShapes.length) {
@@ -376,6 +467,62 @@ export function drawLayout(c: HTMLCanvasElement, frame: LayoutFrame) {
     g.moveTo(a.x + w + 2, a.y - 2);
     g.lineTo(a.x - 2, a.y + h + 2);
     g.stroke();
+  }
+
+  // Pins: their boxes, dashed, with the name (the selected one in the selection colour).
+  if (!readOnly && view.scale * layout.lambda > 0.5) {
+    g.save();
+    g.font = "600 10px ui-sans-serif, system-ui, sans-serif";
+    g.textAlign = "left";
+    g.textBaseline = "bottom";
+    layout.pins.forEach((p, i) => {
+      if (!visible[p.layer] || !inView(p)) return;
+      const on = frame.selectedPin?.kind === "pin" && frame.selectedPin.index === i;
+      const a = toScreen(view, p.x1, p.y2);
+      const w = (p.x2 - p.x1) * view.scale, h = (p.y2 - p.y1) * view.scale;
+      g.strokeStyle = on ? palette.select : LAYER[p.layer].color;
+      g.lineWidth = on ? 2 : 1;
+      g.setLineDash([3, 2]);
+      g.strokeRect(a.x, a.y, w, h);
+      g.setLineDash([]);
+      g.fillStyle = on ? palette.select : palette.ink;
+      g.fillText(p.name, a.x + 2, a.y - 1);
+    });
+    const sl = frame.selectedPin?.kind === "label" ? layout.labels[frame.selectedPin.index] : undefined;
+    if (sl) {
+      const q = toScreen(view, sl.x, sl.y);
+      g.strokeStyle = palette.select;
+      g.lineWidth = 2;
+      g.strokeRect(q.x - 6, q.y - 8, 12, 16);
+    }
+    g.restore();
+  }
+
+  // Design-rule-driven halos: the other nets' spacing keep-outs near what is being drawn.
+  if (!readOnly && frame.halos) {
+    g.save();
+    for (const h of frame.halos.halos) {
+      if (!inView(h.halo)) continue;
+      const hit = !frame.halos.clear && h.halo.x1 < frame.halos.box.x2 && frame.halos.box.x1 < h.halo.x2 && h.halo.y1 < frame.halos.box.y2 && frame.halos.box.y1 < h.halo.y2;
+      const a = toScreen(view, h.halo.x1, h.halo.y2);
+      const w = (h.halo.x2 - h.halo.x1) * view.scale, hh = (h.halo.y2 - h.halo.y1) * view.scale;
+      g.fillStyle = hit ? palette.error : LAYER[h.layer].color;
+      g.globalAlpha = hit ? 0.16 : 0.07;
+      g.fillRect(a.x, a.y, w, hh);
+      g.globalAlpha = hit ? 0.9 : 0.55;
+      g.strokeStyle = hit ? palette.error : LAYER[h.layer].color;
+      g.lineWidth = 1;
+      g.setLineDash([4, 3]);
+      g.strokeRect(a.x + 0.5, a.y + 0.5, w, hh);
+    }
+    g.setLineDash([]);
+    const b = frame.halos.box;
+    const a = toScreen(view, b.x1, b.y2);
+    g.globalAlpha = 0.9;
+    g.strokeStyle = frame.halos.clear ? "#16a34a" : palette.error;
+    g.lineWidth = 1.5;
+    g.strokeRect(a.x, a.y, (b.x2 - b.x1) * view.scale, (b.y2 - b.y1) * view.scale);
+    g.restore();
   }
 
   // Interactive Route preview (committed runs + current L-shaped rubber-band)
@@ -557,6 +704,53 @@ export function drawLayout(c: HTMLCanvasElement, frame: LayoutFrame) {
     g.restore();
   }
 
+  // Chop box and pin box being dragged
+  if (drag?.kind === "chop" || drag?.kind === "pinbox") {
+    const a = toScreen(view, drag.x, drag.y), b = toScreen(view, drag.cx, drag.cy);
+    g.save();
+    g.strokeStyle = drag.kind === "chop" ? palette.error : LAYER[activeLayer].color;
+    g.lineWidth = 1.5;
+    g.setLineDash(drag.kind === "chop" ? [6, 3] : [3, 2]);
+    g.strokeRect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(b.x - a.x), Math.abs(b.y - a.y));
+    if (drag.kind === "chop") {
+      g.globalAlpha = 0.1;
+      g.fillStyle = palette.error;
+      g.fillRect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(b.x - a.x), Math.abs(b.y - a.y));
+    }
+    g.restore();
+  }
+
+  // Snap marker: square on a corner, diamond on a pin, crosshair on a centre line, tick on an edge
+  if (!readOnly && frame.snapTarget && frame.snapTarget.kind !== "grid") {
+    const t = frame.snapTarget;
+    const q = toScreen(view, t.x, t.y);
+    g.save();
+    g.strokeStyle = palette.select;
+    g.lineWidth = 1.6;
+    g.beginPath();
+    if (t.kind === "vertex") g.rect(q.x - 5, q.y - 5, 10, 10);
+    else if (t.kind === "pin") {
+      g.moveTo(q.x, q.y - 6);
+      g.lineTo(q.x + 6, q.y);
+      g.lineTo(q.x, q.y + 6);
+      g.lineTo(q.x - 6, q.y);
+      g.closePath();
+    } else if (t.kind === "centerline") {
+      g.moveTo(q.x - 8, q.y);
+      g.lineTo(q.x + 8, q.y);
+      g.moveTo(q.x, q.y - 8);
+      g.lineTo(q.x, q.y + 8);
+      g.arc(q.x, q.y, 4, 0, Math.PI * 2);
+    } else {
+      g.moveTo(q.x - 5, q.y - 5);
+      g.lineTo(q.x + 5, q.y + 5);
+      g.moveTo(q.x + 5, q.y - 5);
+      g.lineTo(q.x - 5, q.y + 5);
+    }
+    g.stroke();
+    g.restore();
+  }
+
   // Rect drag preview
   if (drag?.kind === "rect") {
     const a = toScreen(view, drag.x, drag.y), b = toScreen(view, drag.cx, drag.cy);
@@ -606,6 +800,45 @@ function drawHeatOverlay(g: CanvasRenderingContext2D, view: View, o: Overlay, in
     g.moveTo(p.x, p.y + 5);
     g.lineTo(p.x, p.y + 13);
     g.stroke();
+  }
+  g.restore();
+}
+
+/** Marked nets: every piece in the net's colour; the open parts of a net dashed and numbered, shorts named. */
+function drawMarkedNets(g: CanvasRenderingContext2D, view: View, marked: (MarkedNet & { color: string })[], inView: (b: Box) => boolean, palette: LayoutPalette, visible: Record<LayerName, boolean>) {
+  g.save();
+  for (const m of marked) {
+    for (const p of m.pieces) {
+      if (!visible[p.layer] || !inView(p.box)) continue;
+      const a = toScreen(view, p.box.x1, p.box.y2);
+      const w = Math.max(1, (p.box.x2 - p.box.x1) * view.scale), h = Math.max(1, (p.box.y2 - p.box.y1) * view.scale);
+      g.globalAlpha = LAYER[p.layer].kind === "cut" ? 0.9 : 0.42;
+      g.fillStyle = m.color;
+      g.fillRect(a.x, a.y, w, h);
+      g.globalAlpha = 1;
+      g.strokeStyle = p.island > 0 ? palette.error : m.color;
+      g.lineWidth = p.island > 0 ? 2 : 1.4;
+      if (p.island > 0) g.setLineDash([5, 3]);
+      g.strokeRect(a.x, a.y, w, h);
+      g.setLineDash([]);
+    }
+    // A badge per island: the net, and what is wrong with it
+    g.font = "600 11px ui-sans-serif, system-ui, sans-serif";
+    g.textAlign = "left";
+    g.textBaseline = "middle";
+    m.islands.forEach((isl, i) => {
+      if (!inView(isl.bbox)) return;
+      const a = toScreen(view, isl.bbox.x1, isl.bbox.y2);
+      const text = `${m.net}${m.open ? ` · open ${i + 1}/${m.islands.length}` : ""}${i === 0 && m.shortedWith.length ? ` · shorted to ${m.shortedWith.join(", ")}` : ""}`;
+      const tw = g.measureText(text).width + 10;
+      g.globalAlpha = 0.95;
+      g.fillStyle = m.open || m.shortedWith.length ? palette.error : m.color;
+      g.beginPath();
+      g.roundRect(a.x, a.y - 20, tw, 16, 3);
+      g.fill();
+      g.fillStyle = "#ffffff";
+      g.fillText(text, a.x + 5, a.y - 12);
+    });
   }
   g.restore();
 }

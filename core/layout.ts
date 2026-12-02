@@ -16,6 +16,8 @@
 //   layout-modgen.ts         modgens: matched MOS strips and rows, folded devices, unit orders
 //   layout-constraints.ts    matched groups, symmetry, net and device constraints, checked
 //   layout-eco.ts            schematic-to-layout sync in place (ECO) and abutment
+//   layout-router.ts         DRD halos and snap, the A* assisted router, diff pairs, buses,
+//                            symmetric routes and shields
 
 export * from "./layout-types.ts";
 export {
@@ -41,9 +43,10 @@ export * from "./layout-constraints.ts";
 export { abutInstances, deviceAccesses, diffLayoutAgainstSource, regenerateDevice, updateLayoutFromSource, type EcoDiff, type EcoNetChange, type EcoOptions, type EcoParamChange, type EcoSummary } from "./layout-eco.ts";
 export { addSupplyPins, supplyNets } from "./layout-supply-pins.ts";
 export { flipLayoutInstance, moveLayoutInstance, rotateLayoutInstance } from "./layout-instance.ts";
-export { addRouteSegment, deleteLayoutShape, deleteNetRoutes, measureRuler, type RouteSegmentOptions } from "./layout-route.ts";
+export { addRouteSegment, defaultRouteWidth, deleteLayoutShape, deleteNetRoutes, measureRuler, type RouteSegmentOptions } from "./layout-route.ts";
+export * from "./layout-router.ts";
 
 // Building blocks for the editing operations in layout-edit.ts.
 export { cutBox } from "./layout-types.ts";
 export { instanceGroup, withUpdatedBounds } from "./layout-instance.ts";
-export { layerIndexInStack, pushViaStack } from "./layout-via-stack.ts";
+export { cutBetween, cutsAcross, layerIndexInStack, pushViaStack, type ViaStackOptions } from "./layout-via-stack.ts";

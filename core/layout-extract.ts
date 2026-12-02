@@ -4,6 +4,7 @@
 import type { DeviceKind, Pdk, PinRole } from "./pdk.ts";
 import {
   CONDUCTORS,
+  LAYERS,
   CUT_LINKS,
   METAL_STACK,
   ROUTING,
@@ -604,4 +605,73 @@ export function computeFlightlines(layout: LayoutCell, extraction: Extraction = 
  */
 export function computeRatsnest(layout: LayoutCell, extraction: Extraction = extractLayout(layout)): RatsnestLine[] {
   return buildNetMst(layout, extraction, true).map(({ net, ax, ay, bx, by }) => ({ net, from: { x: ax, y: ay }, to: { x: bx, y: by } }));
+}
+
+// ---------- mark net ----------
+
+/** A net traced through the geometry (Mark Net): every piece of it, its islands, and what it is shorted to. */
+export interface MarkedNet {
+  /** The net's name (its label, or the extractor's `netN` when it has none). */
+  net: string;
+  /** The separate conductors carrying the label: one when connected, more when the net is open. */
+  islands: { name: string; shapes: string[]; bbox: Box }[];
+  /** Every conductor piece and cut of the net (flattened ids: `X1/...` inside placed cells). */
+  pieces: { shape: string; layer: LayerName; box: Box; island: number }[];
+  /** The label's parts are not connected: the drawn geometry leaves the net open. */
+  open: boolean;
+  /** Other labels on the same conductor: the geometry shorts this net to them. */
+  shortedWith: string[];
+  /** Layers the net runs on, bottom to top. */
+  layers: LayerName[];
+}
+
+const baseNetName = (n: string) => n.replace(/#\d+$/, "");
+
+/**
+ * Traces a net through contacts, vias and placed sub-cells (Mark Net): by name, or the net of
+ * the topmost conductor under a point (on `layer` when given). Null when nothing conducts there.
+ */
+export function markNet(layout: LayoutCell, target: string | { x: number; y: number; layer?: LayerName }, extraction: Extraction = extractLayout(layout)): MarkedNet | null {
+  const ex = extraction;
+  let name: string;
+  if (typeof target === "string") name = target;
+  else {
+    const order = (l: LayerName) => CONDUCTORS.indexOf(l);
+    const hit = ex.pieces
+      .filter((p) => (!target.layer || p.layer === target.layer) && !p.channel && target.x >= p.box.x1 && target.x <= p.box.x2 && target.y >= p.box.y1 && target.y <= p.box.y2)
+      .sort((a, b) => order(b.layer) - order(a.layer))[0];
+    if (!hit) return null;
+    name = hit.net;
+  }
+  const base = baseNetName(name);
+  const nets = ex.nets.filter((n) => n.name === base || baseNetName(n.name) === base || n.labels.includes(base));
+  if (!nets.length) return null;
+  // The main island first (the one that keeps the bare name), then the open parts.
+  nets.sort((a, b) => (a.name === base ? -1 : b.name === base ? 1 : a.name.localeCompare(b.name, undefined, { numeric: true })));
+  const islandOf = new Map(nets.map((n, i) => [n.name, i]));
+  const pieces: MarkedNet["pieces"] = [];
+  for (const p of ex.pieces) {
+    const i = islandOf.get(p.net);
+    if (i !== undefined && !p.channel) pieces.push({ shape: p.shape, layer: p.layer, box: p.box, island: i });
+  }
+  for (const c of ex.cuts) {
+    const i = islandOf.get(c.net);
+    if (i !== undefined) pieces.push({ shape: c.shape, layer: c.layer, box: { x1: c.box.x1, y1: c.box.y1, x2: c.box.x2, y2: c.box.y2 }, island: i });
+  }
+  const islands = nets.map((n, i) => {
+    const boxes = pieces.filter((p) => p.island === i).map((p) => p.box);
+    return { name: n.name, shapes: n.shapes, bbox: boxes.length ? bboxOf(boxes) : { x1: 0, y1: 0, x2: 0, y2: 0 } };
+  });
+  const labelled = nets.flatMap((n) => n.labels);
+  const shortedWith = [...new Set(labelled.filter((l) => l !== base && baseNetName(l) !== base))].sort();
+  const layerSet = new Set(pieces.map((p) => p.layer));
+  const display = nets[0].labels.length ? base : nets[0].name;
+  return {
+    net: display,
+    islands,
+    pieces,
+    open: islands.length > 1,
+    shortedWith,
+    layers: LAYERS.map((l) => l.name).filter((l) => layerSet.has(l)),
+  };
 }
