@@ -76,8 +76,6 @@ jobs:
       # Builds, runs the smoke deck (a 50 Ω microstrip thru, both ports) and packs it.
       - name: Build
         run: JOBS=4 bash tools/addons/build-openems.sh "$RUNNER_TEMP/oems-work" pack
-      - name: npm ci
-        run: npm ci
       - name: Archive
         run: |
           COPYFILE_DISABLE=1 tar -C pack -czf "openems-${{ matrix.platform }}.tar.gz" openems
@@ -120,8 +118,6 @@ jobs:
       # Trilinos (the pieces Xyce needs, static), then serial Xyce; its smoke deck is a driven .HB.
       - name: Build
         run: JOBS=4 bash tools/addons/build-xyce.sh "$RUNNER_TEMP/xyce-work" pack
-      - name: npm ci
-        run: npm ci
       - name: Archive
         run: |
           COPYFILE_DISABLE=1 tar -C pack -czf "xyce-${{ matrix.platform }}.tar.gz" xyce

@@ -341,12 +341,13 @@ test("FastHenry is found as LATCHWORKS_FASTHENRY, else from its tool.json beside
   const root = tmp("latchworks-em-tools-");
   const dir = join(root, "fasthenry");
   mkdirSync(join(dir, "bin"), { recursive: true });
-  writeFileSync(join(dir, "bin", "fasthenry"), "");
-  writeFileSync(join(dir, "tool.json"), JSON.stringify({ tool: "fasthenry", version: "3.0.1", program: "bin/fasthenry", args: [], env: {} }));
+  const binName = process.platform === "win32" ? "fasthenry.exe" : "fasthenry";
+  writeFileSync(join(dir, "bin", binName), "");
+  writeFileSync(join(dir, "tool.json"), JSON.stringify({ tool: "fasthenry", version: "3.0.1", program: `bin/${binName}`, args: [], env: {} }));
   const l = bundledTool("fasthenry", root)!;
   assert.equal(l.source, "bundled");
   assert.equal(l.version, "3.0.1");
-  assert.equal(l.program, join(dir, "bin", "fasthenry"));
+  assert.equal(l.program, join(dir, "bin", binName));
   assert.equal(bundledTool("openems", root), null, "openEMS is not bundled");
   withEnv({ LATCHWORKS_SIGNOFF_TOOLS: root, LATCHWORKS_FASTHENRY: undefined, PATH: "" }, () => {
     assert.equal(emToolLaunch("fasthenry")?.source, "bundled");

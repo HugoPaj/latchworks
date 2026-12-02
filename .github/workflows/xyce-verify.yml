@@ -44,8 +44,6 @@ jobs:
       - name: Build serial Xyce
         if: steps.cache.outputs.cache-hit != 'true'
         run: JOBS=4 bash tools/addons/build-xyce.sh "$RUNNER_TEMP/xyce-work" pack
-      - name: npm ci
-        run: npm ci
       - name: Harmonic balance on Xyce
         run: |
           prog=$(sed -n 's/.*"program": "\([^"]*\)".*/\1/p' pack/xyce/tool.json)

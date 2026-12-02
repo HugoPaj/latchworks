@@ -41,16 +41,25 @@ mkdir -p "$work/src"
 
 prefix="$work/prefix"
 extra=()
+trilinos_extra=()
 if [ "$os" = macos ]; then
   # Homebrew's bison and flex (macOS ships bison 2.3, too old) and its SuiteSparse.
   extra+=(-DBISON_EXECUTABLE="$(brew --prefix bison)/bin/bison" -DFLEX_EXECUTABLE="$(brew --prefix flex)/bin/flex" -DFLEX_INCLUDE_DIR="$(brew --prefix flex)/include")
   export CMAKE_PREFIX_PATH="$(brew --prefix suite-sparse):$(brew --prefix fftw):$(brew --prefix openblas):${CMAKE_PREFIX_PATH:-}"
+  for d in "$(brew --prefix suite-sparse)/include/suitesparse" "$(brew --prefix suite-sparse)/include"; do
+    if [ -f "$d/amd.h" ]; then trilinos_extra+=(-DAMD_INCLUDE_DIRS="$d"); break; fi
+  done
+else
+  # Debian/Ubuntu libsuitesparse-dev installs amd.h under /usr/include/suitesparse.
+  for d in /usr/include/suitesparse /usr/include; do
+    if [ -f "$d/amd.h" ]; then trilinos_extra+=(-DAMD_INCLUDE_DIRS="$d"); break; fi
+  done
 fi
 
 if [ ! -f "$prefix/lib/cmake/Trilinos/TrilinosConfig.cmake" ] && [ ! -f "$prefix/lib64/cmake/Trilinos/TrilinosConfig.cmake" ]; then
   rm -rf "$work/build-trilinos"
   cmake -S "$work/src/Trilinos" -B "$work/build-trilinos" -C "$work/src/Xyce/cmake/trilinos/trilinos-base.cmake" \
-    -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$prefix" -DBUILD_SHARED_LIBS=OFF
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$prefix" -DBUILD_SHARED_LIBS=OFF "${trilinos_extra[@]}"
   cmake --build "$work/build-trilinos" -j "$JOBS" -t install
 fi
 rm -rf "$work/build-xyce"
