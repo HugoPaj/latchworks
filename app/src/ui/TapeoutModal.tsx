@@ -271,7 +271,7 @@ function BundleTab() {
                   <tr key={f.path}>
                     <td>{f.path}</td>
                     <td>{kib(f.bytes)}</td>
-                    <td className="small" title={f.sha256} style={{ fontFamily: "ui-monospace, Menlo, monospace" }}>{f.sha256.slice(0, 16)}…</td>
+                    <td className="small" title={f.sha256} style={{ fontVariantNumeric: "tabular-nums" }}>{f.sha256.slice(0, 16)}…</td>
                   </tr>
                 ))}
               </tbody>

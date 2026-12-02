@@ -707,7 +707,7 @@ function SoaTab(props: { cell: Cell; env: Env }) {
   };
   const groups: LintSeverity[] = ["error", "warning", "info"];
   const row = (f: AnalogLintFinding) => (
-    <li key={f.id} onClick={() => probe(f.device, f.net)} style={{ cursor: f.device || f.net ? "pointer" : undefined, padding: "6px 8px", borderLeft: `3px solid ${SEVERITY_COLOR[f.severity]}`, background: "var(--panel)", borderRadius: 4, marginBottom: 4 }}>
+    <li key={f.id} onClick={() => probe(f.device, f.net)} style={{ cursor: f.device || f.net ? "pointer" : undefined, padding: "7px 10px", border: "1px solid var(--line)", background: "var(--panel)", borderRadius: 8, marginBottom: 4 }}>
       <div style={{ display: "flex", gap: 8, alignItems: "baseline" }}>
         <span className="badge" style={{ background: "var(--accent-soft)", color: "var(--accent)", width: "auto" }}>{f.category.toUpperCase()}</span>
         <span style={{ fontWeight: 600 }}>{f.device ?? f.net}</span>

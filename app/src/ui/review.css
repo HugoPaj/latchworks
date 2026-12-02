@@ -34,7 +34,7 @@
 .rv-job.failed { border-color: var(--error); }
 .rv-job-line { display: flex; align-items: center; gap: 8px; }
 .rv-job-line b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rv-job pre { max-height: 220px; overflow: auto; margin: 0; padding: 6px; font: 11px/1.4 var(--mono); background: var(--sheet); border-radius: 6px; white-space: pre-wrap; }
+.rv-job pre { max-height: 220px; overflow: auto; margin: 0; padding: 6px; font-size: 11.5px; line-height: 1.45; font-variant-numeric: tabular-nums; background: var(--sheet); border-radius: 6px; white-space: pre-wrap; }
 .rv-status { font-size: 11px; padding: 1px 6px; border-radius: 6px; background: var(--line); }
 .rv-status.running { background: var(--accent); color: var(--accent-ink); }
 .rv-status.failed { background: var(--error); color: white; }

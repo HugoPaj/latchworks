@@ -94,11 +94,11 @@ for (const r of reports) {
 }
 if (process.env.SIGNOFF_REQUIRED) assert.ok(reports.every((r) => r.status === "ran"), "every sign-off tool ran");
 
-// the same list shows the checks; the DRC drawer has one row per DRC deck
+// Verify lists every check; there is one row per DRC deck
 await page.evaluate(`window.latchworks.layoutActions.openDrawer("drc")`);
-const rows = page.locator('[data-layout="drc"] .si-signoff-row');
+const rows = page.locator('[data-layout="verify"] .si-signoff-row[data-check^="drc-"]');
 assert.equal(await rows.count(), reports.filter((r) => r.check.startsWith("drc-")).length);
-assert.ok(!reports.some((r) => r.check.startsWith("density-")), "density is the whole chip's: Sign-off leaves it to the Density drawer");
+assert.ok(!reports.some((r) => r.check.startsWith("density-")), "density is the whole chip's: Sign-off leaves it to the Density row");
 await shot("signoff-drc");
 
 // a real violation made by hand shows up in the same list, from the built-in check and from the decks
@@ -114,9 +114,9 @@ if (reports.some((r) => r.check.startsWith("drc-") && r.status === "ran")) {
     window.latchworks.layoutActions.runDrcNow();
   })()`);
   await page.locator(".si-signoff-row", { hasText: "Out of date" }).first().waitFor();
-  await page.locator('[data-layout="run-signoff-drc"]').click();
+  for (const run of await page.locator('[data-layout="verify"] [data-run-check^="drc-"]').all()) await run.click();
   await page.waitForFunction(`(() => { const s = window.latchworks.useLayout.getState(); const l = Object.values(s.layouts)[0]; return s.signoffBusy.length === 0 && Object.values(s.signoff).some((r) => r.layout === l && r.report.check.startsWith("drc-") && r.report.findings.length > 0); })()`, undefined, { timeout: 600_000 });
-  const heads = await page.locator('[data-layout="drc"] .si-group-head').allTextContents();
+  const heads = await page.locator('[data-layout="verify"] .si-group-head').allTextContents();
   console.log(`  groups: ${heads.join(" | ")}`);
   assert.ok(heads.some((h) => /built-in/.test(h)), "built-in violation listed");
   assert.ok(heads.some((h) => /Magic|KLayout/.test(h)), "foundry-deck violation listed in the same panel");

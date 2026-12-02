@@ -24,7 +24,8 @@ import { SpecBudgetBar } from "./SpecBudgetBar.tsx";
 import { layoutXlActions, sourceDiff } from "../model/layout-xl-store.ts";
 import { pexTools, usePexTools, type OverlayMode } from "../model/pex-tools.ts";
 import { useDrag } from "../ui/panels.ts";
-import { DrcPanel, ExportPanel, FinishPanel, LayerPalette, LvsPanel, PexPanel, SignoffLvs, usePdk } from "./LayoutPanels.tsx";
+import { ExportPanel, LayerPalette, PexPanel, usePdk } from "./LayoutPanels.tsx";
+import { useVerifyIssues, VerifyPanel } from "./LayoutVerify.tsx";
 import "../ui/silicon.css";
 
 const TOOLS: [LayoutTool, string, string][] = [
@@ -249,11 +250,6 @@ function StatusBar({ coordsRef }: { coordsRef: RefObject<HTMLSpanElement | null>
   );
 }
 
-const VERIFY_TABS: ["drc" | "lvs" | "finish", string][] = [
-  ["drc", "DRC"],
-  ["lvs", "LVS"],
-  ["finish", "Density"],
-];
 
 /** The layout workspace screen (supports full-screen and compact Split View). */
 export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; compact?: boolean }) {
@@ -267,6 +263,7 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
   const drawer = useLayout((s) => s.drawer);
   const drawerOpen = useLayout((s) => s.drawerOpen);
   const drcCount = useLayout((s) => s.drc.length);
+  const verifyIssues = useVerifyIssues(layout ?? null);
   const lvs = useLayout((s) => s.lvs);
   const hiNet = useLayout((s) => s.highlightedNet);
   const cellNow = useApp((s) => s.project?.cells.find((c) => c.id === s.cellId) ?? null);
@@ -529,28 +526,18 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
               <div className="si-tabs-row">
                 <div className="seg si-tabs" role="tablist" aria-label="Layout panels">
                   <button role="tab" aria-selected={drawer === "inspect"} className={drawer === "inspect" ? "on" : ""} onClick={() => layoutActions.openDrawer("inspect")}>Inspect</button>
-                  <button role="tab" aria-selected={isVerify} className={isVerify ? "on" : ""} onClick={() => layoutActions.openDrawer(lastVerifyRef.current)}>Verify</button>
+                  <button role="tab" aria-selected={isVerify} className={isVerify ? "on" : ""} onClick={() => layoutActions.openDrawer(lastVerifyRef.current)}>
+                    Verify{verifyIssues > 0 && <span className="si-tab-n" aria-label={`${verifyIssues} to fix`}>{verifyIssues}</span>}
+                  </button>
                   <button role="tab" aria-selected={drawer === "pex"} className={drawer === "pex" ? "on" : ""} onClick={() => layoutActions.openDrawer("pex")}>PEX</button>
                   <button role="tab" aria-selected={drawer === "export"} className={drawer === "export" ? "on" : ""} onClick={() => layoutActions.openDrawer("export")}>Export</button>
                 </div>
                 <button className="x" title="Hide panel" aria-label="Close panel" onClick={() => layoutActions.toggleDrawer()}>×</button>
               </div>
-              {isVerify && (
-                <div className="si-subtabs" role="tablist" aria-label="Verification checks">
-                  {VERIFY_TABS.map(([id, label]) => (
-                    <button key={id} role="tab" aria-selected={drawer === id} className={drawer === id ? "on" : ""} onClick={() => layoutActions.openDrawer(id)}>
-                      <span>{label}</span>
-                      {id === "drc" && drcCount > 0 && <span className="si-subtab-badge">{drcCount}</span>}
-                    </button>
-                  ))}
-                </div>
-              )}
-              <PanelBoundary key={drawer} panel={`layout-${drawer}`} label={`${drawer.toUpperCase()} panel`}>
+              <PanelBoundary key={isVerify ? "verify" : drawer} panel={`layout-${isVerify ? "verify" : drawer}`} label={`${isVerify ? "Verify" : drawer === "inspect" ? "Inspect" : drawer.toUpperCase()} panel`}>
                 {drawer === "inspect" && <LayoutInspector layout={layout} />}
-                {drawer === "drc" && <DrcPanel layout={layout} />}
-                {drawer === "lvs" && <><LvsPanel /><SignoffLvs layout={layout} /></>}
+                {isVerify && <VerifyPanel layout={layout} drawer={drawer} />}
                 {drawer === "pex" && <PexPanel />}
-                {drawer === "finish" && <FinishPanel layout={layout} />}
                 {drawer === "export" && <ExportPanel layout={layout} onBack={onBack} />}
               </PanelBoundary>
             </aside>

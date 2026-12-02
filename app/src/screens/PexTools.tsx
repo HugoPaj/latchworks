@@ -3,6 +3,8 @@
 // and electromigration with their hotspots, the hierarchy's view configuration, and pre vs
 // post-layout across corners with the waveform overlay. State and actions: model/pex-tools.ts.
 
+import { Icon } from "../ui/Icon.tsx";
+import { formatParasitic } from "../../../core/pex.ts";
 import { useMemo, type ReactNode } from "react";
 import { formatVolts } from "../../../core/ir-drop.ts";
 import { magicPexAvailable } from "../../../core/signoff.ts";
@@ -20,33 +22,54 @@ import { Select } from "../ui/Select.tsx";
 const num = (x: number, p = 3) => Number(x.toPrecision(p)).toString();
 
 /** Lumped or distributed extraction. */
-export function PexModeSelect() {
+/** Where the parasitics come from: the built-in extraction (lumped or distributed) or a SPICE file. */
+export function PexModeSelect({ fromFile, onFromFile }: { fromFile?: boolean; onFromFile?: (on: boolean) => void } = {}) {
   const mode = usePexTools((s) => s.mode);
   return (
-    <div className="si-kv" title="Lumped: one node per net. Distributed: an RC network along the wires and vias, reduced to the nodes that matter.">
-      <span>Model</span>
-      <Select value={mode} data-layout="pex-mode" onChange={(e) => pexTools.setMode(e.target.value as PexMode)}>
+    <div className="si-prow" title="Lumped: one R and C per net. Distributed: an RC network along the wires and vias, reduced to the nodes that matter. From a SPICE file: parasitics extracted by another tool.">
+      <span>Parasitics</span>
+      <Select value={fromFile ? "file" : mode} data-layout="pex-mode" aria-label="Parasitics" onChange={(e) => {
+        if (e.target.value === "file") return onFromFile?.(true);
+        onFromFile?.(false);
+        pexTools.setMode(e.target.value as PexMode);
+      }}>
         <option value="lumped">Lumped per net</option>
         <option value="distributed">Distributed RC</option>
+        {onFromFile && <option value="file">From a SPICE file…</option>}
       </Select>
     </div>
   );
 }
 
-/** Network size of a distributed extraction, and its layout-dependent effects. */
+/** The detail rows of an extraction, as one list: coupling, the reduced network, layout-dependent
+ * effects and the netlist. Each opens in place. */
 export function PexDetails({ pex }: { pex: PexResult }) {
   const lde = pex.lde ?? [];
+  const net = pex.network
+    ? { nodes: pex.network.reduce((a, n) => a + n.nodes, 0), r: pex.network.reduce((a, n) => a + n.resistors, 0), mesh: pex.network.reduce((a, n) => a + n.meshNodes, 0) }
+    : null;
+  const overlap = pex.overlap?.length ?? 0;
   return (
-    <>
-      {pex.network && (
-        <p className="muted small" data-layout="pex-network">
-          Distributed RC: {pex.network.reduce((a, n) => a + n.nodes, 0)} nodes and {pex.network.reduce((a, n) => a + n.resistors, 0)} resistors after reduction, from a {pex.network.reduce((a, n) => a + n.meshNodes, 0)}-node mesh.
-        </p>
+    <div className="si-discs">
+      {pex.coupling.length > 0 && (
+        <details>
+          <summary title={overlap ? `${overlap} of these pairs overlap on different layers` : undefined}><Icon name="right" size={12} /><b>Coupled nets</b><span className="si-res">{pex.coupling.length}</span></summary>
+          <table className="si-table">
+            <thead><tr><th>Nets</th><th className="num">C</th></tr></thead>
+            <tbody>
+              {[...pex.coupling].sort((x, y) => y.c - x.c).slice(0, 20).map((c, i) => <tr key={i}><td>{c.a} ↔ {c.b}</td><td className="num">{formatParasitic(c.c, "F")}</td></tr>)}
+            </tbody>
+          </table>
+        </details>
       )}
-      {(pex.overlap?.length ?? 0) > 0 && <p className="muted small">Overlap between layers: {pex.overlap!.length} net pair{pex.overlap!.length === 1 ? "" : "s"} (in the coupled nets below).</p>}
+      {net && (
+        <div className="si-disc-row" data-layout="pex-network" title={`Reduced from a ${net.mesh}-node mesh`}>
+          <b>RC network</b><span className="si-res">{net.nodes} nodes · {net.r} R</span>
+        </div>
+      )}
       {lde.length > 0 && (
-        <details className="si-details" data-layout="lde">
-          <summary title="Values are written only where the device's model template accepts sa/sb/sd; others are measured for review.">Layout-dependent effects ({lde.length} transistor{lde.length === 1 ? "" : "s"})</summary>
+        <details data-layout="lde">
+          <summary title="Values are written only where the device's model template accepts sa/sb/sd; others are measured for review."><Icon name="right" size={12} /><b>Layout-dependent effects</b><span className="si-res">{lde.length}</span></summary>
           <table className="si-table">
             <thead><tr><th>Device</th><th className="num">SA</th><th className="num">SB</th><th className="num">SD</th><th className="num">Well edge</th><th>Written</th></tr></thead>
             <tbody>
@@ -64,7 +87,11 @@ export function PexDetails({ pex }: { pex: PexResult }) {
           </table>
         </details>
       )}
-    </>
+      <details>
+        <summary><Icon name="right" size={12} /><b>Post-layout netlist</b></summary>
+        <pre className="si-pre">{pex.spice}</pre>
+      </details>
+    </div>
   );
 }
 
@@ -78,6 +105,7 @@ export function SignoffPexSection() {
   if (!pdk) return null;
   const mine = s && s.cellId === cellId ? s : null;
   const available = magicPexAvailable(pdk);
+  if (!available) return null;
   return (
     <div className="si-card" data-layout="signoff-pex">
       <div className="si-card-head">
@@ -89,7 +117,6 @@ export function SignoffPexSection() {
           </button>
         )}
       </div>
-      {!available && <p className="muted small">No Magic PEX setup for this PDK.</p>}
       {mine?.pex && (
         <div className="si-bar">
           <button className="ghost small" data-layout="adopt-signoff-pex" onClick={() => pexTools.adoptSignoffPex()}>Adopt view</button>

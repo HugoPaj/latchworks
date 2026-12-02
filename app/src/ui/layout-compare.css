@@ -23,7 +23,7 @@
 .lcmp-decide { border-top: 0; border-bottom: 1px solid var(--line); justify-content: flex-end; }
 .lcmp-filters { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
 .lcmp-layers { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; }
-.lcmp-layer { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--ink-dim); font-family: var(--mono); }
+.lcmp-layer { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--ink-dim); font-variant-numeric: tabular-nums; }
 .lcmp-layer.changed { color: var(--ink); font-weight: 550; }
 .lcmp-layer input { margin: 0; }
 .lcmp-tabs { margin: 8px 10px 0; align-self: flex-start; }

@@ -34,6 +34,8 @@ async function lvsClean(what: string) {
   // The template's compensation parts are ideal (no layout): every laid-out device and net must match.
   const r = await S<{ verdict: string; summary: string }>("(s) => s.lvs");
   assert.ok(r.verdict === "clean" || (r.verdict === "incomplete" && /devices match/.test(r.summary)), `${what}: LVS ${r.summary}`);
+  // Running LVS opens Verify; go back to the inspector the steps below use.
+  await page.evaluate(`window.latchworks.layoutActions.openDrawer("inspect")`);
 }
 
 const card = process.env.PDK_CARD ?? "SKY130";

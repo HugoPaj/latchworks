@@ -10,6 +10,8 @@ import { currentCell, useApp } from "../store.ts";
 import { layoutActions, useLayout } from "../model/layout-store.ts";
 import { constraintFindings, layoutXlActions, sourceDiff, useLayoutXl } from "../model/layout-xl-store.ts";
 import { Select } from "../ui/Select.tsx";
+import { Switch } from "../ui/Switch.tsx";
+import { Icon } from "../ui/Icon.tsx";
 import { usePdk } from "./LayoutPanels.tsx";
 
 const um = (nm: number) => (nm / 1000).toFixed(3).replace(/\.?0+$/, "") || "0";
@@ -144,10 +146,10 @@ function DeviceSection({ layout, dev }: { layout: LayoutCell; dev: LayoutDevice 
       <Row k="Orientation" v={dev.orientation ?? "R0"} />
       {dev.modgen && <Row k="Modgen" v={dev.modgen} />}
       {dev.matchedWith && <Row k="Matched with" v={dev.matchedWith} />}
-      <div className="si-head"><span>Overrides</span><span className="muted">redraw this device in place</span></div>
-      {mos && <label className="si-check"><input type="checkbox" checked={!!(o?.dummies ?? dev.dummies)} onChange={(e) => set({ dummies: e.target.checked || undefined })} /> Dummy fingers</label>}
-      {mos && <label className="si-check"><input type="checkbox" checked={!!(o?.guardRing ?? dev.guardRing)} onChange={(e) => set({ guardRing: e.target.checked || undefined })} /> Guard ring</label>}
-      {dev.kind === "pmos" && <label className="si-check"><input type="checkbox" checked={!!o?.isolatedWell} onChange={(e) => set({ isolatedWell: e.target.checked || undefined })} /> Well of its own</label>}
+      <div className="si-head" title="Each change redraws this device in place"><span>Overrides</span></div>
+      {mos && <Switch label="Dummy fingers" checked={!!(o?.dummies ?? dev.dummies)} onChange={(on) => set({ dummies: on || undefined })} />}
+      {mos && <Switch label="Guard ring" checked={!!(o?.guardRing ?? dev.guardRing)} onChange={(on) => set({ guardRing: on || undefined })} />}
+      {dev.kind === "pmos" && <Switch label="Well of its own" checked={!!o?.isolatedWell} onChange={(on) => set({ isolatedWell: on || undefined })} />}
       {(mos || dev.kind === "resistor") && (
         <label className="si-field" title={mos ? "Rows the fingers are split over (it must divide the finger count)" : "Legs of a serpentine resistor"}>
           <span className="si-insp-k">{mos ? "Rows" : "Legs"}</span>
@@ -202,10 +204,24 @@ function describe(c: LayoutConstraint): string {
   return `${c.device}: ${[c.dummies && "dummies", c.guardRing && "guard ring", c.isolatedWell && "own well", c.folds && `${c.folds} rows`, c.orientation && c.orientation].filter(Boolean).join(", ")}`;
 }
 
-function ConstraintsSection({ layout }: { layout: LayoutCell }) {
+const PATTERN_GLYPH: Record<ModgenPattern, { cols: number; cells: string }> = {
+  "common-centroid-1d": { cols: 4, cells: "abba" },
+  "common-centroid-2d": { cols: 2, cells: "abba" },
+  interdigitated: { cols: 4, cells: "abab" },
+};
+const PATTERN_SHORT: Record<ModgenPattern, string> = {
+  "common-centroid-1d": "Centroid 1D",
+  "common-centroid-2d": "Centroid 2D",
+  interdigitated: "Interdigitated",
+};
+const KIND_LABEL: Record<string, string> = { nmos: "NMOS", pmos: "PMOS" };
+
+type Builder = ReturnType<typeof useConstraintBuilder>;
+
+/** The new constraint being built: its kind, the devices or net picked, and its options. */
+function useConstraintBuilder(layout: LayoutCell) {
   const cell = useApp((s) => currentCell(s));
   const list = cell?.layoutConstraints ?? [];
-  const findings = constraintFindings(layout, cell);
   const [kind, setKind] = useState<"matched-group" | "symmetry" | "net">("matched-group");
   const [picked, setPicked] = useState<string[]>([]);
   const [pattern, setPattern] = useState<ModgenPattern>("common-centroid-1d");
@@ -217,7 +233,9 @@ function ConstraintsSection({ layout }: { layout: LayoutCell }) {
   const [width, setWidth] = useState("");
   const nets = [...new Set(layout.devices.flatMap((d) => Object.values(d.nets)))].sort();
   const toggle = (id: string) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
+  const ok = kind === "net" ? !!net : picked.length >= 2;
   const add = () => {
+    if (!ok) return;
     const id = freeConstraintId(list, kind);
     if (kind === "matched-group") layoutXlActions.upsertConstraint({ id, kind, devices: picked, pattern, ...(dummies ? { dummies } : {}), ...(guard ? { guardRing: guard } : {}) });
     else if (kind === "symmetry") {
@@ -227,81 +245,147 @@ function ConstraintsSection({ layout }: { layout: LayoutCell }) {
     } else layoutXlActions.upsertConstraint({ id, kind, net, ...(role ? { role } : {}), ...(partner && role === "diff-pair" ? { partnerNet: partner } : {}), ...(partner && role === "shielded" ? { shieldNet: partner } : {}), ...(Number(width) > 0 ? { minWidthNm: Math.round(Number(width) * 1000) } : {}) });
     setPicked([]);
   };
-  const ok = kind === "net" ? !!net : picked.length >= 2;
+  return { kind, setKind, picked, toggle, pattern, setPattern, dummies, setDummies, guard, setGuard, net, setNet, role, setRole, partner, setPartner, width, setWidth, nets, ok, add };
+}
+
+/** The devices as chips, grouped by kind. In a match the first one picked is A, the others B. */
+function DeviceChips({ layout, b }: { layout: LayoutCell; b: Builder }) {
+  const kinds = [...new Set(layout.devices.map((d) => d.kind))];
+  const tone = (id: string) => {
+    const i = b.picked.indexOf(id);
+    if (i < 0) return "";
+    if (b.kind === "symmetry") return " on";
+    return i === 0 ? " a" : " b";
+  };
   return (
-    <div className="si-section" data-layout="inspector-constraints">
-      <div className="si-head"><span>Constraints</span><span className="muted">{list.length ? `${list.length}` : "none"}</span></div>
-      {list.filter((c) => c.kind !== "device").map((c) => {
-        const mine = findings.filter((f) => f.constraint === c.id);
-        return (
-          <div key={c.id} className="si-insp-con" data-constraint={c.id}>
-            <div className="si-insp-row">
-              <b>{c.id}</b><span className="si-insp-grow">{describe(c)}</span>
-              {c.kind === "matched-group" && <button className="ghost small" onClick={() => layoutXlActions.applyConstraint(c.id)} title="Redraw the group's devices as one modgen, in place">Apply</button>}
-              <button className="ghost small" aria-label={`Remove ${c.id}`} onClick={() => layoutXlActions.removeConstraint(c.id)}>×</button>
-            </div>
-            {mine.length ? mine.map((f, i) => <div key={i} className={`small ${f.severity === "error" ? "si-bad" : "muted"}`}>{f.message} {f.fix}</div>) : <div className="small si-good">Met.</div>}
-          </div>
-        );
-      })}
-      {list.filter((c) => c.kind === "device").map((c) => (
-        <div key={c.id} className="si-insp-row muted small" data-constraint={c.id}>
-          <span className="si-insp-grow">{describe(c)}</span>
-          <button className="ghost small" aria-label={`Remove ${c.id}`} title="Drop the override; Regenerate or redraw the device to apply" onClick={() => layoutXlActions.removeConstraint(c.id)}>×</button>
+    <div className="si-insp-devs">
+      {kinds.map((k) => (
+        <div key={k} className="si-chips">
+          {kinds.length > 1 && <span className="si-chips-kind">{KIND_LABEL[k] ?? k}</span>}
+          {layout.devices.filter((d) => d.kind === k).map((d) => (
+            <label key={d.id} className={`si-chip${tone(d.id)}`}>
+              <input type="checkbox" checked={b.picked.includes(d.id)} onChange={() => b.toggle(d.id)} />
+              {d.id}
+              {b.kind === "symmetry" && b.picked.includes(d.id) ? <sup>{b.picked.indexOf(d.id) + 1}</sup> : null}
+            </label>
+          ))}
         </div>
       ))}
-      {findings.filter((f) => !list.some((c) => c.id === f.constraint && c.kind !== "device")).map((f, i) => <div key={`x${i}`} className={`small ${f.severity === "error" ? "si-bad" : "muted"}`}>{f.message} {f.fix}</div>)}
-      <div className="seg si-seg" role="group" aria-label="New constraint">
-        {([["matched-group", "Match"], ["symmetry", "Symmetry"], ["net", "Net"]] as const).map(([k, l]) => <button key={k} className={kind === k ? "on" : ""} onClick={() => setKind(k)}>{l}</button>)}
-      </div>
-      {kind !== "net" ? (
-        <>
-          <div className="si-insp-devs">
-            {layout.devices.map((d) => <label key={d.id} className="si-check inline"><input type="checkbox" checked={picked.includes(d.id)} onChange={() => toggle(d.id)} />{d.id}{kind === "symmetry" && picked.includes(d.id) ? <sup>{picked.indexOf(d.id) + 1}</sup> : null}</label>)}
-          </div>
-          {kind === "matched-group" ? (
-            <>
-              <Select value={pattern} aria-label="Pattern" onChange={(e) => setPattern(e.target.value as ModgenPattern)}>
-                {(Object.keys(PATTERN_LABEL) as ModgenPattern[]).map((p) => <option key={p} value={p}>{PATTERN_LABEL[p]}</option>)}
-              </Select>
-              <label className="si-check"><input type="checkbox" checked={dummies} onChange={(e) => setDummies(e.target.checked)} /> Dummies</label>
-              <label className="si-check"><input type="checkbox" checked={guard} onChange={(e) => setGuard(e.target.checked)} /> Guard ring</label>
-            </>
-          ) : null}
-        </>
-      ) : (
-        <>
-          <Select value={net} aria-label="Net" onChange={(e) => setNet(e.target.value)}><option value="">Net…</option>{nets.map((n) => <option key={n} value={n}>{n}</option>)}</Select>
-          <Select value={role} aria-label="Role" onChange={(e) => setRole(e.target.value as typeof role)}>
-            <option value="">No role</option><option value="diff-pair">Differential pair</option><option value="shielded">Shielded</option><option value="supply">Supply</option><option value="clock">Clock</option>
-          </Select>
-          {(role === "diff-pair" || role === "shielded") && <Select value={partner} aria-label={role === "shielded" ? "Shield net" : "Partner net"} onChange={(e) => setPartner(e.target.value)}><option value="">{role === "shielded" ? "Shield net…" : "Partner net…"}</option>{nets.filter((n) => n !== net).map((n) => <option key={n} value={n}>{n}</option>)}</Select>}
-          <label className="si-field"><span className="si-insp-k">Min width</span><span className="si-unit"><input type="number" step="0.01" value={width} aria-label="Minimum width (µm)" onChange={(e) => setWidth(e.target.value)} /><i>µm</i></span></label>
-        </>
-      )}
-      <button className="ghost small wide-btn" disabled={!ok} data-layout="add-constraint" onClick={add}>Add constraint</button>
     </div>
   );
 }
 
+function PatternTiles({ b }: { b: Builder }) {
+  return (
+    <div className="si-tiles" role="radiogroup" aria-label="Pattern">
+      {(Object.keys(PATTERN_LABEL) as ModgenPattern[]).map((p) => {
+        const g = PATTERN_GLYPH[p];
+        return (
+          <button key={p} role="radio" aria-checked={b.pattern === p} className={`si-tile${b.pattern === p ? " on" : ""}`} title={PATTERN_LABEL[p]} onClick={() => b.setPattern(p)}>
+            <span className="si-glyph" style={{ gridTemplateColumns: `repeat(${g.cols}, 9px)` }}>{[...g.cells].map((c, i) => <i key={i} className={c} />)}</span>
+            {PATTERN_SHORT[p]}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function ConstraintsSection({ layout, b }: { layout: LayoutCell; b: Builder }) {
+  const cell = useApp((s) => currentCell(s));
+  const list = cell?.layoutConstraints ?? [];
+  const findings = constraintFindings(layout, cell);
+  return (
+    <div className="si-sec" data-layout="inspector-constraints">
+      <div className="si-sec-h"><span>Constraints</span>{list.length > 0 && <span className="si-n">{list.length}</span>}</div>
+      {list.length > 0 && (
+        <div>
+          {list.filter((c) => c.kind !== "device").map((c) => {
+            const mine = findings.filter((f) => f.constraint === c.id);
+            return (
+              <div key={c.id} className="si-con" data-constraint={c.id}>
+                <div className="si-con-head">
+                  <b>{c.id}</b><span className="si-insp-grow">{describe(c)}</span>
+                  {mine.length === 0 && <span className="si-good" title="Met"><Icon name="check" size={13} /></span>}
+                  {c.kind === "matched-group" && <button className="ghost small" onClick={() => layoutXlActions.applyConstraint(c.id)} title="Redraw the group's devices as one modgen, in place">Apply</button>}
+                  <button className="icon small" aria-label={`Remove ${c.id}`} title="Remove" onClick={() => layoutXlActions.removeConstraint(c.id)}><Icon name="close" size={12} /></button>
+                </div>
+                {mine.map((f, i) => <div key={i} className={`small ${f.severity === "error" ? "si-bad" : "si-warn"}`}>{f.message} {f.fix}</div>)}
+              </div>
+            );
+          })}
+          {list.filter((c) => c.kind === "device").map((c) => (
+            <div key={c.id} className="si-con" data-constraint={c.id}>
+              <div className="si-con-head">
+                <span className="si-insp-grow">{describe(c)}</span>
+                <button className="icon small" aria-label={`Remove ${c.id}`} title="Drop the override; regenerate or redraw the device to apply" onClick={() => layoutXlActions.removeConstraint(c.id)}><Icon name="close" size={12} /></button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      {findings.filter((f) => !list.some((c) => c.id === f.constraint && c.kind !== "device")).map((f, i) => <div key={`x${i}`} className={`small ${f.severity === "error" ? "si-bad" : "si-warn"}`}>{f.message} {f.fix}</div>)}
+      <div className="seg si-seg" role="group" aria-label="New constraint">
+        {([["matched-group", "Match"], ["symmetry", "Symmetry"], ["net", "Net"]] as const).map(([k, l]) => <button key={k} className={b.kind === k ? "on" : ""} onClick={() => b.setKind(k)}>{l}</button>)}
+      </div>
+      {b.kind !== "net" ? (
+        <>
+          <DeviceChips layout={layout} b={b} />
+          {b.kind === "matched-group" && (
+            <>
+              <PatternTiles b={b} />
+              <div>
+                <Switch label="Dummies" checked={b.dummies} onChange={b.setDummies} />
+                <Switch label="Guard ring" checked={b.guard} onChange={b.setGuard} />
+              </div>
+            </>
+          )}
+        </>
+      ) : (
+        <div>
+          <div className="si-prow"><span>Net</span><Select value={b.net} aria-label="Net" onChange={(e) => b.setNet(e.target.value)}><option value="">Pick…</option>{b.nets.map((n) => <option key={n} value={n}>{n}</option>)}</Select></div>
+          <div className="si-prow">
+            <span>Role</span>
+            <Select value={b.role} aria-label="Role" onChange={(e) => b.setRole(e.target.value as typeof b.role)}>
+              <option value="">None</option><option value="diff-pair">Differential pair</option><option value="shielded">Shielded</option><option value="supply">Supply</option><option value="clock">Clock</option>
+            </Select>
+          </div>
+          {(b.role === "diff-pair" || b.role === "shielded") && (
+            <div className="si-prow">
+              <span>{b.role === "shielded" ? "Shield net" : "Partner net"}</span>
+              <Select value={b.partner} aria-label={b.role === "shielded" ? "Shield net" : "Partner net"} onChange={(e) => b.setPartner(e.target.value)}><option value="">Pick…</option>{b.nets.filter((n) => n !== b.net).map((n) => <option key={n} value={n}>{n}</option>)}</Select>
+            </div>
+          )}
+          <div className="si-prow"><span>Min width</span><span className="si-unit"><input type="number" step="0.01" value={b.width} aria-label="Minimum width (µm)" onChange={(e) => b.setWidth(e.target.value)} /><i>µm</i></span></div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Shown only while the layout and the schematic differ. */
 function SyncSection({ layout }: { layout: LayoutCell }) {
   const cell = useApp((s) => currentCell(s));
   const diff = sourceDiff(layout, cell);
   const last = useLayoutXl((s) => s.lastEco);
-  if (!diff) return null;
+  const unrouted = last?.unrouted.length ? last.unrouted : null;
+  if (!diff || (diff.inSync && !unrouted)) return null;
+  const details = [
+    diff.added.length ? `New: ${diff.added.map((a) => a.id).join(", ")}` : "",
+    diff.removed.length ? `Gone: ${diff.removed.map((a) => a.id).join(", ")}` : "",
+    ...diff.changed.map((c) => `${c.id}: ${c.params.map((p) => `${p.param} ${p.layout} → ${p.schematic}`).join(", ")}`),
+    ...diff.rewired.map((c) => `${c.id}: ${c.pins.map((p) => `${p.pin} ${p.layout} → ${p.schematic}`).join(", ")}`),
+  ].filter(Boolean);
   return (
-    <div className="si-section" data-layout="inspector-sync">
-      <div className="si-head"><span>Schematic</span><span className={diff.inSync ? "si-good" : "si-bad"}>{diff.summary}</span></div>
+    <div className="si-sec" data-layout="inspector-sync">
       {!diff.inSync && (
-        <>
-          {diff.added.length > 0 && <div className="small">New: {diff.added.map((a) => a.id).join(", ")}</div>}
-          {diff.removed.length > 0 && <div className="small">Gone: {diff.removed.map((a) => a.id).join(", ")}</div>}
-          {diff.changed.map((c) => <div key={c.id} className="small">{c.id}: {c.params.map((p) => `${p.param} ${p.layout} → ${p.schematic}`).join(", ")}</div>)}
-          {diff.rewired.map((c) => <div key={c.id} className="small">{c.id}: {c.pins.map((p) => `${p.pin} ${p.layout} → ${p.schematic}`).join(", ")}</div>)}
-          <button className="primary small" data-layout="eco-update" onClick={() => layoutXlActions.updateFromSource()}>Update from schematic</button>
-        </>
+        <div className="si-note warn" title={details.join("\n")}>
+          <Icon name="help" size={14} />
+          <span className="si-note-text">{diff.summary}</span>
+          <button className="ghost small" data-layout="eco-update" onClick={() => layoutXlActions.updateFromSource()}>Update</button>
+        </div>
       )}
-      {last?.unrouted.length ? <div className="small si-bad">Route {last.unrouted.join(", ")} by hand (see the ratsnest).</div> : null}
+      {unrouted && <div className="si-note bad"><Icon name="ratsnest" size={14} /><span className="si-note-text">Route {unrouted.join(", ")} by hand; the ratsnest shows where.</span></div>}
     </div>
   );
 }
@@ -314,15 +398,26 @@ export function LayoutInspector({ layout }: { layout: LayoutCell }) {
   const dev = inst ? layout.devices.find((d) => d.id === inst) : undefined;
   const shape = selected.length === 1 ? selected[0] : null;
   const pin = useLayout((s) => s.selectedPin);
+  const b = useConstraintBuilder(layout);
   return (
-    <div className="si-inspector" data-layout="inspector">
-      <SyncSection layout={layout} />
-      {shape && <ShapeSection layout={layout} id={shape} />}
-      {dev && <DeviceSection layout={layout} dev={dev} />}
-      {ref && <RefSection layout={layout} id={ref} />}
-      {pin && <PinSection layout={layout} sel={pin} />}
-      {!shape && !dev && !ref && !pin && <div className="si-section muted small">No selection</div>}
-      <ConstraintsSection layout={layout} />
+    <div className="si-pane si-inspector" data-layout="inspector">
+      <div className="si-scroll">
+        <SyncSection layout={layout} />
+        {shape && <ShapeSection layout={layout} id={shape} />}
+        {dev && <DeviceSection layout={layout} dev={dev} />}
+        {ref && <RefSection layout={layout} id={ref} />}
+        {pin && <PinSection layout={layout} sel={pin} />}
+        {!shape && !dev && !ref && !pin && (
+          <div className="si-sec">
+            <div className="si-none"><Icon name="select" size={16} /><div><b>Nothing selected</b><span>Click a shape, device or pin to edit it.</span></div></div>
+          </div>
+        )}
+        <ConstraintsSection layout={layout} b={b} />
+      </div>
+      <div className="si-foot">
+        <span className="spacer" />
+        <button className="primary small" disabled={!b.ok} data-layout="add-constraint" onClick={b.add}><Icon name="plus" size={11} />Add constraint</button>
+      </div>
     </div>
   );
 }

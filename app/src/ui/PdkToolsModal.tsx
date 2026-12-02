@@ -103,7 +103,7 @@ function MigrateTab(props: { close: () => void }) {
                       {devices.map((e) => (
                         <tr key={`${e.cell}/${e.part}`} className={e.severity}>
                           <td className="name">{project.cells.length > 1 ? `${e.cell}/` : ""}{e.part}</td>
-                          <td className="mono">{e.from} <span className="muted">→</span> {e.to}</td>
+                          <td className="map">{e.from} <span className="muted">→</span> {e.to}</td>
                           <td className="note">{e.changes.length ? e.changes.join("; ") : <span className="muted">Same size</span>}</td>
                         </tr>
                       ))}

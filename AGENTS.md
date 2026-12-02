@@ -172,8 +172,8 @@ built-in DRC skips it in tap-distance and enclosure rules, GDS export writes it 
 package's fill layer). The antenna and density decks (`antenna-magic`, `antenna-klayout`,
 `density-klayout`) are SignoffJobs like DRC; "run every check" (app, CLI without `--check`,
 MCP `generate_and_verify_layout`) leaves density out unless a die or fill is given, because
-its limits are the whole chip's. The layout workspace's Density drawer (`FinishPanel` in
-`app/src/screens/LayoutPanels.tsx`, Verify → Chip finishing) shows the estimate and runs
+its limits are the whole chip's. The Density row of the layout workspace's Verify tab (`DensityBody` in
+`app/src/screens/LayoutVerify.tsx`, Verify → Chip finishing) shows the estimate and runs
 Fill (one undo step) and the decks. `test/chip-finishing.test.ts` covers MIM capacitors,
 density, fill, the CLI, the MCP tools and the antenna/density parsers on captured output;
 the "fill … clean" and "Antenna" tests in `test/signoff-engine.test.ts` run the real decks;
@@ -279,7 +279,10 @@ The layout UI: `app/src/screens/LayoutWorkspace.tsx` is the screen (toolbar, dia
 keyboard shortcuts); `LayoutCanvas.tsx` the interactive canvas (it sets
 `window.latchworksLayoutView` for browser tests), drawn by `layout-draw.ts` over the view
 transform, drag and route state and tool hints of `layout-view.ts`; `LayoutPanels.tsx` the
-layer palette and the DRC / LVS / PEX / Density / Export drawers.
+layer palette and the PEX and Export tabs; `LayoutVerify.tsx` the Verify tab (the built-in DRC, LVS
+and density and every foundry deck on one list; the ribbon's DRC, LVS and Density open their rows);
+`LayoutInspector.tsx` the Inspect tab. Each right-hand tab is a pane with its actions in a pinned
+footer (DESIGN.md, Panels).
 
 Interactive routing and editing (pure, in `core/`): `pushViaStack` and `addRouteSegment` put an
 N x M array of cuts under a wide wire (`cutsAcross`, `cutBetween`). `core/layout-router.ts`
@@ -584,6 +587,8 @@ For the design workflow an agent should follow, read
 
 ## Conventions
 
+- UI follows [DESIGN.md](DESIGN.md): tokens, type and radius scales, components, motion and
+  copy rules. Read it before adding a panel, dialog or control.
 - Keep `core/` free of DOM and app imports; keep pure logic out of React components so
   the CLI, MCP server and tests can share it (for example `app/src/ui/agent-brief.ts`).
   The app imports `core/` (including the document model in `core/model/`), never the other
