@@ -14,7 +14,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { launchBrowser, shotsDir, tempDir } from "./e2e-env.ts";
+import { clickRibbon, launchBrowser, shotsDir, tempDir } from "./e2e-env.ts";
 import { inverterCell } from "../src/model/examples.ts";
 import type { Project } from "../../core/model/types.ts";
 import { readGds, validateGds } from "../../core/gds.ts";
@@ -49,10 +49,7 @@ page.on("pageerror", (e) => errors.push(String(e)));
 page.on("console", (m) => m.type() === "error" && !/Failed to load resource/.test(m.text()) && errors.push(m.text()));
 const shot = (name: string) => page.screenshot({ path: join(shots, `padring-${name}.png`) });
 const S = <T>(fn: string): Promise<T> => page.evaluate(`(() => { const s = window.latchworks.useLayout.getState(); const a = window.latchworks.useApp.getState(); const l = s.layouts[a.cellId]; return (${fn})(s, l, a); })()`) as Promise<T>;
-async function ribbon(tab: string, id: string) {
-  await page.locator(".rb-tab", { hasText: new RegExp(`^${tab}$`) }).click();
-  await page.locator(`[data-tut-id="rb-${id}"]`).click();
-}
+const ribbon = (tab: string, id: string) => clickRibbon(page, tab, id);
 
 await page.goto(`http://localhost:${process.env.LATCHWORKS_UI_PORT ?? 5173}/`);
 await page.waitForFunction(() => (window as any).latchworks?.useApp.getState().pdks.length > 0, null, { timeout: 30_000 });

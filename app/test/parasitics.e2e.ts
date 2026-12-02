@@ -11,7 +11,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { launchBrowser, shotsDir, tempDir } from "./e2e-env.ts";
+import { clickRibbon, launchBrowser, shotsDir, tempDir } from "./e2e-env.ts";
 import { readOasis } from "../../core/oasis.ts";
 import { loadPdk } from "../../core/pdk-node.ts";
 import { inverterCell } from "../src/model/examples.ts";
@@ -25,10 +25,7 @@ page.on("pageerror", (e) => errors.push(String(e)));
 page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
 const shot = (name: string) => page.screenshot({ path: join(shots, `parasitics-${name}.png`) });
 const L = <T>(fn: string): Promise<T> => page.evaluate(`(${fn})(window.latchworks.useLayout.getState())`) as Promise<T>;
-async function ribbon(tab: string, id: string) {
-  await page.locator(".rb-tab", { hasText: new RegExp(`^${tab}$`) }).click();
-  await page.locator(`[data-tut-id="rb-${id}"]`).click();
-}
+const ribbon = (tab: string, id: string) => clickRibbon(page, tab, id);
 
 const card = process.env.PDK_CARD ?? "SKY130";
 const pdkId = ({ SKY130: "sky130", GF180MCU: "gf180mcu", "IHP SG13G2": "ihp-sg13g2" } as Record<string, string>)[card] ?? card.toLowerCase();

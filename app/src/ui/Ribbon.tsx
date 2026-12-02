@@ -695,7 +695,7 @@ function FoldMenu({ group, folded }: { group: Group; folded: number }) {
               if (typeof it !== "string") return <RibbonItem key={itemKey(it)} it={it} />;
               const c = command(it);
               return (
-                <button key={it} role="menuitem" onClick={() => c.run()}>
+                <button key={it} role="menuitem" data-command={it} onClick={() => c.run()}>
                   <Icon name={c.icon ?? "about"} size={16} />
                   <span className="menu-grow">{c.label}</span>
                   {c.keys && <kbd>{c.keys}</kbd>}

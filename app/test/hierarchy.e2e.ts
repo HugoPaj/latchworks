@@ -11,7 +11,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { launchBrowser, shotsDir, tempDir } from "./e2e-env.ts";
+import { clickRibbon, launchBrowser, shotsDir, tempDir } from "./e2e-env.ts";
 import { readGds, validateGds } from "../../core/gds.ts";
 import { loadPdk } from "../../core/pdk-node.ts";
 import { nand2BenchCell, nand2Cell } from "../src/model/examples.ts";
@@ -41,10 +41,7 @@ async function ldrag(a: { x: number; y: number }, b: { x: number; y: number }) {
   for (let k = 1; k <= 6; k++) await page.mouse.move(p.x + ((q.x - p.x) * k) / 6, p.y + ((q.y - p.y) * k) / 6);
   await page.mouse.up();
 }
-async function ribbon(tab: string, id: string) {
-  await page.locator(".rb-tab", { hasText: new RegExp(`^${tab}$`) }).click();
-  await page.locator(`[data-tut-id="rb-${id}"]`).click();
-}
+const ribbon = (tab: string, id: string) => clickRibbon(page, tab, id);
 /** The box a placement covers. */
 async function refBox(id: string) {
   return S<{ x1: number; y1: number; x2: number; y2: number }>(`(s, l) => { const r = l.refs.find((r) => r.id === ${JSON.stringify(id)}); const b = l.library[r.cell].bbox; const pt = (x, y) => { const my = r.mirror ? -y : y; const [rx, ry] = r.rot === 90 ? [-my, x] : r.rot === 180 ? [-x, -my] : r.rot === 270 ? [my, -x] : [x, my]; return [rx + r.x, ry + r.y]; }; const a = pt(b.x1, b.y1), c = pt(b.x2, b.y2); return { x1: Math.min(a[0], c[0]), y1: Math.min(a[1], c[1]), x2: Math.max(a[0], c[0]), y2: Math.max(a[1], c[1]) }; }`);

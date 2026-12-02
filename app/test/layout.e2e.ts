@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "playwright-core";
-import { launchBrowser, shotsDir, tempDir } from "./e2e-env.ts";
+import { clickRibbon, launchBrowser, shotsDir, tempDir } from "./e2e-env.ts";
 import { readGds, validateGds } from "../../core/gds.ts";
 import { LAYER, maskLayer, type LayerName } from "../../core/layout.ts";
 import { loadPdk } from "../../core/pdk-node.ts";
@@ -75,10 +75,7 @@ async function ldrag(a: { x: number; y: number }, b: { x: number; y: number }) {
   for (let k = 1; k <= 6; k++) await page.mouse.move(p.x + ((q.x - p.x) * k) / 6, p.y + ((q.y - p.y) * k) / 6);
   await page.mouse.up();
 }
-async function ribbon(tab: string, id: string) {
-  await page.locator(".rb-tab", { hasText: new RegExp(`^${tab}$`) }).click();
-  await page.locator(`[data-tut-id="rb-${id}"]`).click();
-}
+const ribbon = (tab: string, id: string) => clickRibbon(page, tab, id);
 async function pickLayer(layer: LayerName) {
   await page.locator(".si-layer-pick").first().waitFor();
   const i = (await page.evaluate(`[...document.querySelectorAll(".si-layer-pick")].map((b) => b.getAttribute("title"))`)) as string[];

@@ -13,7 +13,7 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, statfsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chromium, type Browser } from "playwright-core";
+import { chromium, type Browser, type Page } from "playwright-core";
 
 /** Free space Chromium needs for its shared memory, with a margin (measured peak: about 250 MB). */
 export const CHROMIUM_SHM_MB = 400;
@@ -79,4 +79,25 @@ export async function launchBrowser(): Promise<Browser> {
   // Without this switch Chromium keeps its shared memory in /dev/shm.
   const ignoreDefaultArgs = chromiumShm() === "dev-shm" ? ["--disable-dev-shm-usage"] : undefined;
   return chromium.launch({ executablePath, headless: true, ignoreDefaultArgs });
+}
+
+/**
+ * Runs a ribbon command by its id: from its button on the tab, from its group's drop-down when
+ * the ribbon has folded the button away for width, or from "More" when the whole group is hidden.
+ */
+export async function clickRibbon(page: Page, tab: string, id: string): Promise<void> {
+  await page.locator(".rb-tab", { hasText: new RegExp(`^${tab}$`) }).click();
+  const panel = page.locator('.rb-groups[role="tabpanel"]');
+  const button = panel.locator(`:scope > .rb-group [data-tut-id="rb-${id}"]`).first();
+  await button.waitFor({ state: "attached" });
+  // The ribbon measures its width after the tab is drawn, so let it settle before looking.
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  if (await button.isVisible()) return button.click();
+  const group = panel.locator(":scope > .rb-group", { has: page.locator(`[data-tut-id="rb-${id}"]`) });
+  if (await group.evaluate((g) => g.classList.contains("rb-off"))) {
+    await panel.locator(".rb-more-btn").click();
+    return page.locator(`.rb-flyout [data-tut-id="rb-${id}"]`).click();
+  }
+  await group.locator(".rb-fold > .menu-wrap > .rb-btn").click();
+  await page.locator(`.rb-fold-menu [data-command="${id}"]`).click();
 }

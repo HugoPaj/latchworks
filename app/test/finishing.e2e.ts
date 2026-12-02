@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "playwright-core";
-import { launchBrowser, shotsDir, tempDir } from "./e2e-env.ts";
+import { clickRibbon, launchBrowser, shotsDir, tempDir } from "./e2e-env.ts";
 import { readGds, validateGds } from "../../core/gds.ts";
 import { loadPdk } from "../../core/pdk-node.ts";
 
@@ -43,10 +43,7 @@ async function wire(...pts: [number, number][]) {
   for (const [x, y] of pts) await click(x, y);
   await page.keyboard.press("Escape");
 }
-async function ribbon(tab: string, id: string) {
-  await page.locator(".rb-tab", { hasText: new RegExp(`^${tab}$`) }).click();
-  await page.locator(`[data-tut-id="rb-${id}"]`).click();
-}
+const ribbon = (tab: string, id: string) => clickRibbon(page, tab, id);
 const S = <T>(fn: string): Promise<T> => page.evaluate(`(() => { const s = window.latchworks.useLayout.getState(); const a = window.latchworks.useApp.getState(); const l = s.layouts[a.cellId]; return (${fn})(s, l, a); })()`) as Promise<T>;
 const fills = () => S<number>(`(s, l) => l.shapes.filter((x) => x.role === "fill").length`);
 
