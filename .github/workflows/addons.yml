@@ -111,7 +111,7 @@ jobs:
           node-version: 24
       - name: Build tools (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y build-essential cmake git gfortran bison flex patchelf libblas-dev liblapack-dev libfftw3-dev libsuitesparse-dev
+        run: sudo apt-get update && sudo apt-get install -y build-essential cmake git gfortran bison flex libfl-dev patchelf libblas-dev liblapack-dev libfftw3-dev libsuitesparse-dev
       - name: Build tools (macOS)
         if: runner.os == 'macOS'
         run: brew install cmake bison flex fftw suite-sparse lapack gcc

@@ -29,7 +29,7 @@ export function defaultMcpOutput(): string {
 
 // Node-only modules that core/ loads through computed specifiers (so the browser build never
 // pulls them in). In the executable they are bundled and handed out from this table instead.
-const COMPUTED_SPECIFIERS = ["./ngspice.ts", "./pdk-node.ts", "./rawfile.ts"];
+const COMPUTED_SPECIFIERS = ["./ngspice.ts", "./pdk-node.ts", "./rawfile.ts", "./addons-node.ts"];
 
 // Runs first in the executable: point core/ at the app's resources, which sit one folder up
 // (resources/mcp/latchworks-mcp next to resources/ngspice, resources/pdks, resources/pdk-data).
