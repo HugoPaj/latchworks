@@ -74,21 +74,22 @@ export function Select(props: {
   // Below the button when there is room, above it otherwise; never off the window.
   const position = () => {
     if (!button.current || !list.current) return;
+    const win = button.current.ownerDocument.defaultView ?? window;
     const b = button.current.getBoundingClientRect();
     // The button was scrolled out of sight: there is nothing left to hang the list on.
-    if (b.bottom < 0 || b.top > window.innerHeight) return close();
+    if (b.bottom < 0 || b.top > win.innerHeight) return close();
     const edge = 8;
     const wanted = Math.min(list.current.scrollHeight + 2, 340);
-    const below = window.innerHeight - b.bottom - edge - 4;
+    const below = win.innerHeight - b.bottom - edge - 4;
     const above = b.top - edge - 4;
     const up = below < Math.min(wanted, 160) && above > below;
     const height = Math.max(80, Math.min(wanted, up ? above : below));
-    const width = Math.max(b.width, Math.min(list.current.scrollWidth + 2, window.innerWidth - 2 * edge));
+    const width = Math.max(b.width, Math.min(list.current.scrollWidth + 2, win.innerWidth - 2 * edge));
     setPlace({
-      left: Math.max(edge, Math.min(b.left, window.innerWidth - edge - width)),
+      left: Math.max(edge, Math.min(b.left, win.innerWidth - edge - width)),
       top: up ? b.top - 4 - height : b.bottom + 4,
       minWidth: b.width,
-      maxWidth: window.innerWidth - 2 * edge,
+      maxWidth: win.innerWidth - 2 * edge,
       maxHeight: height,
     });
   };
@@ -98,18 +99,19 @@ export function Select(props: {
 
   useEffect(() => {
     if (!open) return;
+    const win = button.current?.ownerDocument.defaultView ?? window;
     const away = (e: PointerEvent) => !button.current?.contains(e.target as Node) && !list.current?.contains(e.target as Node) && close();
     // The list follows its button when the panel or dialog behind it scrolls.
     const moved = (e: Event) => !(e.target instanceof Node && list.current?.contains(e.target)) && position();
-    window.addEventListener("pointerdown", away, true);
-    window.addEventListener("scroll", moved, true);
-    window.addEventListener("resize", close);
-    window.addEventListener("blur", close);
+    win.addEventListener("pointerdown", away, true);
+    win.addEventListener("scroll", moved, true);
+    win.addEventListener("resize", close);
+    win.addEventListener("blur", close);
     return () => {
-      window.removeEventListener("pointerdown", away, true);
-      window.removeEventListener("scroll", moved, true);
-      window.removeEventListener("resize", close);
-      window.removeEventListener("blur", close);
+      win.removeEventListener("pointerdown", away, true);
+      win.removeEventListener("scroll", moved, true);
+      win.removeEventListener("resize", close);
+      win.removeEventListener("blur", close);
     };
   }, [open]);
 
@@ -186,7 +188,7 @@ export function Select(props: {
             </Fragment>
           ))}
         </div>,
-        document.body,
+        button.current?.ownerDocument.body ?? document.body,
       )}
     </>
   );

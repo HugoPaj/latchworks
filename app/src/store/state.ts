@@ -55,13 +55,16 @@ export type Modal =
   | "import-xschem"
   | "import-subckt"
   | "gmid"
+  | "rf-sizing"
+  | "rf-match"
   | "pdk-tools"
   | "templates"
   | "verification"
   | "tapeout"
   | "agent"
   | "runs"
-  | "gds-import";
+  | "gds-import"
+  | "addons";
 
 export type WorkspaceId = "schematic" | "layout" | "digital";
 

@@ -1,18 +1,63 @@
-// The Pad Ring dialog of the layout workspace: which of the package's I/O pads go on which side
-// of the die and which core net each carries, the die size and the seal ring; Generate puts
-// them around the cell's core layout (core/pad-ring.ts), Remove takes them away again.
+// The Pad Ring dialog of the layout workspace, in two forms.
+// - I/O Pad Ring: which of the package's I/O pads go on which side of the die and which core net
+//   each carries, the die size and the seal ring; Generate puts them around the cell's core layout
+//   (core/pad-ring.ts), Remove takes them away again.
+// - RF Probe Frame (GSG): probe pads for on-wafer RF probes on every PDK (core/pad-ring-rf.ts):
+//   the pattern, pitch and pad size, the core nets on the signal and DC pads, and the ground.
 
-import { useMemo, useState } from "react";
-import { chipCore, chipFinishing, chipPadRequests, coreSupplies, PAD_SIDE_NAMES, PAD_SIDES, suggestPads, type PadRequest, type PadSide } from "../../../core/pad-ring.ts";
+import { useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from "react";
+import { chipCore, chipFinishing, chipPadRequests, coreSupplies, PAD_SIDE_NAMES, PAD_SIDES, removeRfProbeFrame, suggestPads, type PadRequest, type PadSide } from "../../../core/pad-ring.ts";
 import type { LayoutCell } from "../../../core/layout-types.ts";
 import type { Pdk } from "../../../core/pdk.ts";
 import { layoutActions, useLayout } from "../model/layout-store.ts";
+import { Select } from "./Select.tsx";
 
 const um = (nm: number) => String(Math.round(nm) / 1000);
 
+/** Pointer-drag state for floating `.si-dialog` panels; double-clicking the title bar resets position. */
+export function useDialogDrag() {
+  const [pos, setPos] = useState({ x: 0, y: 0 });
+  const drag = useRef<{ sx: number; sy: number; ox: number; oy: number } | null>(null);
+  const onPointerDown = (e: PointerEvent<HTMLElement>) => {
+    if (e.button !== 0) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    drag.current = { sx: e.clientX, sy: e.clientY, ox: pos.x, oy: pos.y };
+  };
+  const onPointerMove = (e: PointerEvent<HTMLElement>) => {
+    if (!drag.current) return;
+    setPos({ x: drag.current.ox + e.clientX - drag.current.sx, y: drag.current.oy + e.clientY - drag.current.sy });
+  };
+  const onPointerUp = () => {
+    drag.current = null;
+  };
+  const style: CSSProperties | undefined = pos.x || pos.y ? { transform: `translate(${pos.x}px, ${pos.y}px)` } : undefined;
+  return {
+    style,
+    headProps: {
+      onPointerDown,
+      onPointerMove,
+      onPointerUp,
+      onPointerCancel: onPointerUp,
+      onDoubleClick: () => setPos({ x: 0, y: 0 }),
+      title: "Drag to move · double-click to reset",
+    },
+  };
+}
+
 export function PadRingDialog({ layout, pdk }: { layout: LayoutCell; pdk: Pdk }) {
+  const mode = useLayout((s) => s.padRingMode);
+  const bar = (
+    <div className="si-padring-mode si-bar" role="tablist" data-padring="mode">
+      <button role="tab" aria-selected={mode === "io"} className={`ghost small${mode === "io" ? " on" : ""}`} data-padring-mode="io" onClick={() => useLayout.setState({ padRingMode: "io" })}>I/O Pad Ring</button>
+      <button role="tab" aria-selected={mode === "rf"} className={`ghost small${mode === "rf" ? " on" : ""}`} data-padring-mode="rf" onClick={() => useLayout.setState({ padRingMode: "rf" })}>RF Probe Frame (GSG)</button>
+    </div>
+  );
+  return mode === "rf" ? <RfProbeFrameForm layout={layout} bar={bar} /> : <IoPadRingForm layout={layout} pdk={pdk} bar={bar} />;
+}
+
+function IoPadRingForm({ layout, pdk, bar }: { layout: LayoutCell; pdk: Pdk; bar: ReactNode }) {
   const info = useMemo(() => chipFinishing(pdk), [pdk]);
-  const core = useMemo(() => chipCore(layout), [layout]);
+  const core = useMemo(() => (layout.rfProbe ? removeRfProbeFrame(layout) : chipCore(layout)), [layout]);
   const error = useLayout((s) => s.error);
   const initial = (): PadRequest[] => {
     if (!info.padRing) return [];
@@ -47,12 +92,14 @@ export function PadRingDialog({ layout, pdk }: { layout: LayoutCell; pdk: Pdk })
     const die = width.trim() && w > 0 ? { width: Math.round(w * 1000), height: Math.round((height.trim() && h > 0 ? h : w) * 1000) } : undefined;
     layoutActions.generatePadRing({ pads, ...supplies, ...(die ? { die } : {}), sealRing: seal });
   };
+  const drag = useDialogDrag();
   const close = () => layoutActions.setPadRingOpen(false);
 
   if (!info.padRing) {
     return (
-      <div className="si-dialog si-padring" data-layout="padring-dialog" onKeyDown={(e) => e.key === "Escape" && close()}>
-        <div className="si-group-head">Pad ring and seal ring</div>
+      <div className="si-dialog si-padring" style={drag.style} data-layout="padring-dialog" onKeyDown={(e) => e.key === "Escape" && close()}>
+        <div className="si-group-head" {...drag.headProps}>Pad ring and seal ring</div>
+        {bar}
         <p className="small" data-padring="no-pads">{info.padRingNote}</p>
         {info.sealRingNote ? <p className="small muted">{info.sealRingNote}</p> : null}
         <div className="si-bar"><button className="ghost small" onClick={close}>Close</button></div>
@@ -62,20 +109,17 @@ export function PadRingDialog({ layout, pdk }: { layout: LayoutCell; pdk: Pdk })
 
   const count = (s: PadSide) => pads.filter((p) => p.side === s).length;
   return (
-    <div className="si-dialog si-padring" data-layout="padring-dialog" onKeyDown={(e) => e.key === "Escape" && close()}>
-      <div className="si-group-head">Pad ring and seal ring · {info.library}</div>
-      <p className="muted small">
-        The foundry's I/O pads go around this cell's layout, closed by corner and filler cells; each signal pad is wired to its core pin and the supply pads to the core's supply rails. Order is left to right on the south and north sides, bottom to top on the east and west.
-        {info.required.length ? ` The ring needs at least one each of: ${info.required.map((k) => kinds.find((x) => x.id === k)?.label ?? k).join(", ")}.` : ""}
-      </p>
+    <div className="si-dialog si-padring" style={drag.style} data-layout="padring-dialog" onKeyDown={(e) => e.key === "Escape" && close()}>
+      <div className="si-group-head" {...drag.headProps}>Pad ring and seal ring · {info.library}</div>
+      {bar}
       {!supply || !ground ? (
         <div className="si-padring-warn small" data-padring="no-supply">
-          <p>No core {!supply && !ground ? "supply or ground" : !supply ? "supply" : "ground"} is chosen, so the supply pads have nothing to tie to. Choose it below from the core's pins; if it is not listed, no device of the core connects to it: wire the devices to the supply and ground in the schematic, then generate the layout again.</p>
+          <p>No core {!supply && !ground ? "supply or ground" : !supply ? "supply" : "ground"} selected; pick one below or add supply pins in the schematic.</p>
         </div>
       ) : null}
       <div className="si-form">
-        <label>Core supply <select value={supply} data-field="supply" onChange={(e) => setSupply(e.target.value)}><option value="">none</option>{nets.map((n) => <option key={n} value={n}>{n}</option>)}</select></label>
-        <label>Core ground <select value={ground} data-field="ground" onChange={(e) => setGround(e.target.value)}><option value="">none</option>{nets.map((n) => <option key={n} value={n}>{n}</option>)}</select></label>
+        <label>Core supply <Select value={supply} data-field="supply" onChange={(e) => setSupply(e.target.value)}><option value="">none</option>{nets.map((n) => <option key={n} value={n}>{n}</option>)}</Select></label>
+        <label>Core ground <Select value={ground} data-field="ground" onChange={(e) => setGround(e.target.value)}><option value="">none</option>{nets.map((n) => <option key={n} value={n}>{n}</option>)}</Select></label>
       </div>
       <div className="si-padring-sides muted small">{PAD_SIDES.map((s) => `${s} ${count(s)}`).join(" · ")}</div>
       <table className="si-table si-padring-table">
@@ -84,21 +128,21 @@ export function PadRingDialog({ layout, pdk }: { layout: LayoutCell; pdk: Pdk })
           {pads.map((p, i) => (
             <tr key={i} data-pad-row={i}>
               <td>
-                <select value={p.side} data-field="side" onChange={(e) => update(i, { side: e.target.value as PadSide })} title={PAD_SIDE_NAMES[p.side]}>
+                <Select value={p.side} data-field="side" onChange={(e) => update(i, { side: e.target.value as PadSide })} title={PAD_SIDE_NAMES[p.side]}>
                   {PAD_SIDES.map((s) => <option key={s} value={s}>{s}</option>)}
-                </select>
+                </Select>
               </td>
               <td>
-                <select value={p.kind} data-field="kind" onChange={(e) => update(i, { kind: e.target.value })}>
+                <Select value={p.kind} data-field="kind" onChange={(e) => update(i, { kind: e.target.value })}>
                   {kinds.map((k) => <option key={k.id} value={k.id}>{k.label}</option>)}
-                </select>
+                </Select>
               </td>
               <td>
                 {role(p.kind) === "signal" ? (
-                  <select value={p.net ?? ""} data-field="net" onChange={(e) => update(i, { net: e.target.value || undefined })}>
+                  <Select value={p.net ?? ""} data-field="net" onChange={(e) => update(i, { net: e.target.value || undefined })}>
                     <option value="">choose…</option>
                     {nets.map((n) => <option key={n} value={n}>{n}</option>)}
-                  </select>
+                  </Select>
                 ) : (
                   <span className="muted small">{role(p.kind)?.replace("-", " ")}</span>
                 )}
@@ -139,4 +183,72 @@ function cleanPad(p: PadRequest, role: (k: string) => string | undefined): PadRe
   if (role(p.kind) === "signal") return p;
   const { net: _n, nets: _m, ...rest } = p;
   return rest;
+}
+
+/** The RF probe frame's form: pattern, pitch, pad size, the nets on the probe and DC pads, the ground. */
+function RfProbeFrameForm({ layout, bar }: { layout: LayoutCell; bar: ReactNode }) {
+  const core = useMemo(() => (layout.rfProbe ? removeRfProbeFrame(layout) : layout), [layout]);
+  const error = useLayout((s) => s.error);
+  const now = layout.rfProbe;
+  const nets = core.ports;
+  const sig = (side: "W" | "E", i: number) => now?.pads.filter((p) => p.side === side && p.kind === "S")[i]?.net ?? "";
+  const guessIn = nets.find((n) => /^(rf_?)?in/i.test(n)) ?? "";
+  const guessOut = nets.find((n) => /^(rf_?)?out/i.test(n)) ?? "";
+  const guessGnd = nets.find((n) => n === "0" || /^(vss|gnd)/i.test(n)) ?? "";
+  const [pattern, setPattern] = useState<"GSG" | "GSGSG">(now?.pattern ?? "GSG");
+  const [pitch, setPitch] = useState(now ? um(now.pitch) : "100");
+  const [padSize, setPadSize] = useState(now ? um(now.padSize) : "60");
+  const [w1, setW1] = useState(now ? sig("W", 0) : guessIn);
+  const [w2, setW2] = useState(now ? sig("W", 1) : "");
+  const [e1, setE1] = useState(now ? sig("E", 0) : guessOut);
+  const [e2, setE2] = useState(now ? sig("E", 1) : "");
+  const [north, setNorth] = useState(now ? now.pads.filter((p) => p.side === "N").map((p) => p.net).join(", ") : nets.filter((n) => /^v(dd|cc|pwr)/i.test(n)).join(", "));
+  const [south, setSouth] = useState(now ? now.pads.filter((p) => p.side === "S").map((p) => p.net).join(", ") : "");
+  const [ground, setGround] = useState(now?.ground ?? guessGnd);
+  const drag = useDialogDrag();
+  const list = (t: string) => t.split(/[,\s]+/).map((x) => x.trim()).filter(Boolean);
+  const close = () => layoutActions.setPadRingOpen(false);
+  const generate = () => {
+    const W = [w1, pattern === "GSGSG" ? w2 : ""].filter(Boolean);
+    const E = [e1, pattern === "GSGSG" ? e2 : ""].filter(Boolean);
+    layoutActions.generateRfProbeFrame({
+      pattern,
+      pitchUm: Number(pitch) || 100,
+      padSizeUm: Number(padSize) || 60,
+      signals: { W, E },
+      dc: { N: list(north), S: list(south) },
+      ...(ground ? { ground } : {}),
+    });
+  };
+  const pick = (value: string, set: (v: string) => void, field: string) => (
+    <Select value={value} data-field={field} onChange={(e) => set(e.target.value)}>
+      <option value="">none</option>
+      {nets.map((n) => <option key={n} value={n}>{n}</option>)}
+    </Select>
+  );
+  return (
+    <div className="si-dialog si-padring" style={drag.style} data-layout="padring-dialog" data-padring-form="rf" onKeyDown={(e) => e.key === "Escape" && close()}>
+      <div className="si-group-head" {...drag.headProps}>RF probe frame</div>
+      {bar}
+      <div className="si-form">
+        <label>Pattern <Select value={pattern} data-field="pattern" onChange={(e) => setPattern(e.target.value as "GSG" | "GSGSG")}><option value="GSG">GSG</option><option value="GSGSG">GSGSG (differential)</option></Select></label>
+        <label>Pitch (µm) <input type="number" min={50} step={5} value={pitch} data-field="pitch" onChange={(e) => setPitch(e.target.value)} /></label>
+        <label>Pad (µm) <input type="number" min={20} step={5} value={padSize} data-field="pad-size" onChange={(e) => setPadSize(e.target.value)} /></label>
+        <label>Ground {pick(ground, setGround, "ground")}</label>
+        <label>West signal {pick(w1, setW1, "west-1")}</label>
+        {pattern === "GSGSG" ? <label>West signal 2 {pick(w2, setW2, "west-2")}</label> : null}
+        <label>East signal {pick(e1, setE1, "east-1")}</label>
+        {pattern === "GSGSG" ? <label>East signal 2 {pick(e2, setE2, "east-2")}</label> : null}
+        <label>North DC pads <input value={north} placeholder="vdd, vbias" data-field="north" onChange={(e) => setNorth(e.target.value)} /></label>
+        <label>South DC pads <input value={south} placeholder="none" data-field="south" onChange={(e) => setSouth(e.target.value)} /></label>
+      </div>
+      {!ground ? <p className="si-padring-warn small">No ground is chosen: the ground pads and ring are not tied to the core. Choose the core's ground net above.</p> : null}
+      {error ? <p className="si-bad small" data-padring="error">{error}</p> : null}
+      <div className="si-bar">
+        <button className="primary small" data-padring="generate-rf" onClick={generate}>{now ? "Generate again" : "Generate"}</button>
+        <button className="ghost small" data-padring="remove-rf" disabled={!now} title="Take the probe frame away; the core is the cell's layout again" onClick={() => layoutActions.removeRfProbeFrame()}>Remove</button>
+        <button className="ghost small" onClick={close}>Cancel</button>
+      </div>
+    </div>
+  );
 }

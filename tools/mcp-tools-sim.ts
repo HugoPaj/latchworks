@@ -14,6 +14,7 @@ import { cellPorts, type Env } from "../core/model/symbols.ts";
 import { activeTestbench, listTestbenches, switchTestbench } from "../app/src/model/testbenches.ts";
 import type { Cell, Project } from "../core/model/types.ts";
 import { runPlannedHeadless } from "./cli.ts";
+import { loadPullOfPlots, loadPullSummary, phaseNoiseSummary } from "../app/src/model/rf-results.ts";
 import { type ToolDef, defTool, ToolError, sig, num, optNum, target, cellArg, runtimeOf, replaceCell, presence, simulateCell, measureByName, quickFigures, signalStats, opTable, customMeasure } from "./mcp-core.ts";
 
 function specRows(cell: Cell, runs: RunResult[]) {
@@ -110,6 +111,7 @@ export const simTools: ToolDef[] = [
     const ms = [...(cell.specs?.measurements ?? []), ...extra];
     const results = ms.map((m) => ({ name: m.name, value: sig(meas.values[m.name]), unit: unitOf(m), ...(m.min !== undefined || m.max !== undefined ? { limits: { min: m.min, max: m.max }, pass: passes(m, meas.values[m.name] ?? null) } : {}), ...(meas.why[m.name] ? { why: meas.why[m.name] } : {}) }));
     presence(server, cell, [], "probe");
+    const lp = sim.loadPull?.on ? loadPullSummary(await loadPullOfPlots(r.plots, cell, t.env, sim)) : null;
     return {
       json: {
         cell: cell.name,
@@ -122,6 +124,8 @@ export const simTools: ToolDef[] = [
         plots: [...new Set(r.plots.map((p) => p.name))],
         ...(results.length ? { measurements: results } : {}),
         figures: quickFigures(r.plots),
+        ...(r.phaseNoise ? { phaseNoise: phaseNoiseSummary(r.phaseNoise) } : {}),
+        ...(lp ? { loadPull: lp } : {}),
         ...(a.signals?.length ? { signals: signalStats(r.plots, a.signals) } : {}),
         ...(snap ? { op: opTable(snap) } : {}),
         ...(r.warnings.length ? { warnings: r.warnings } : {}),

@@ -8,7 +8,7 @@
 import { fmt } from "./expr.ts";
 import { buildNetlist, type Circuit, type DeviceInstance, type PassiveInstance, type Subcircuit } from "./netlist.ts";
 import { findDevice, type Pdk, type PinRole } from "./pdk.ts";
-import { LAYER, ROUTING, flatDeviceInstances, flattenLayout, runLvs, type Box, type ExtractedDevice, type LayerName, type LayoutCell, type LayoutEnv } from "./layout.ts";
+import { LAYER, ROUTING, flatDeviceInstances, flattenLayout, rectilinearView, runLvs, type Box, type ExtractedDevice, type LayerName, type LayoutCell, type LayoutEnv } from "./layout.ts";
 import { overlapCapacitance } from "./pex-overlap.ts";
 import { distributedNet, type RcNetResult } from "./pex-distributed.ts";
 import { extractLde, ldeValues, type LdeDevice } from "./pex-lde.ts";
@@ -113,7 +113,7 @@ const ROLE_KEYS: PinRole[] = ["drain", "gate", "source", "bulk", "plus", "minus"
 export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env: LayoutEnv, opts: PexOptions = {}): PexResult {
   const pdk = env.pdk;
   // Through the hierarchy: placed sub-cells are copied in, and their devices are X1/M1.
-  layout = flattenLayout(layout);
+  layout = rectilinearView(flattenLayout(layout));
   const lvs = runLvs(circuit, layout, env);
   const ex = lvs.extraction;
   const ground = circuit.ground;

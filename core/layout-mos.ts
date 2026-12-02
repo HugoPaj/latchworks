@@ -70,7 +70,7 @@ export function guardRing(g: Builder, kind: "nmos" | "pmos", net: string, device
  * gates are tied by poly bars (above for the first gate net, below for the second); drains
  * run on metal-2 buses; every net leaves on its own metal-2 riser at the top edge.
  */
-export function mosStrip(rules: DrcRules, specs: MosSpec[], order: number[], opts: { dummies: boolean; guard: boolean; gateOrder?: string[]; tie?: boolean }): Unit {
+export function mosStrip(rules: DrcRules, specs: MosSpec[], order: number[], opts: { dummies: boolean; guard: boolean; gateOrder?: string[]; tie?: boolean; doubleGate?: boolean }): Unit {
   const first = specs[0];
   const lam = rules.lambda;
   const g = new Builder(rules, specs.length === 1 ? first.id : undefined);
@@ -84,6 +84,9 @@ export function mosStrip(rules: DrcRules, specs: MosSpec[], order: number[], opt
   const drains: string[] = [];
   for (const sp of specs) if (sp.d !== sp.s && !drains.includes(sp.d)) drains.push(sp.d);
   if (gates.length > 2 || drains.length > 2) throw new Error("A MOS strip holds at most two gate nets and two drain nets");
+  // RF: a gate bar with contacts at both ends of the fingers, tied by a metal-2 strap on the
+  // left (one gate net and one drain net: the bottom side is free for it).
+  const dbl = !!opts.doubleGate && gates.length === 1 && drains.length <= 1;
 
   // Walk the fingers: each finger sits between a source and a drain of its own device.
   type Island = { regions: string[]; fingers: number[] };
@@ -132,7 +135,7 @@ export function mosStrip(rules: DrcRules, specs: MosSpec[], order: number[], opt
   // Drain buses: one drain runs across the diffusion; two run above and below it, so the
   // diffusion keeps its drawn width (no widened source/drain beside a gate).
   const busY = drains.length > 1 ? [yTop + 3 * lam, yBot - 3 * lam] : [snap((yBot + yTop) / 2)];
-  const railY2 = Math.min((gates.length > 1 ? bar1.y1 : yBot) - 3 * lam, drains.length > 1 ? busY[1] - 5 * lam : Infinity);
+  const railY2 = Math.min((gates.length > 1 || dbl ? bar1.y1 : yBot) - 3 * lam, drains.length > 1 ? busY[1] - 5 * lam : Infinity);
   const railY1 = railY2 - 4 * lam;
 
   // S/D regions: pads, contacts, straps, bus vias
@@ -159,15 +162,23 @@ export function mosStrip(rules: DrcRules, specs: MosSpec[], order: number[], opt
   for (const f of fingers) {
     const sp = specs[f.spec];
     const top = sp.g === gates[0];
-    g.r("POLY", f.x1, top ? yBot - 2 * lam : bar1.y1, f.x2, top ? bar0.y2 : yTop + 2 * lam, sp.g, "gate", sp.id);
+    g.r("POLY", f.x1, top ? (dbl ? bar1.y1 : yBot - 2 * lam) : bar1.y1, f.x2, top ? bar0.y2 : yTop + 2 * lam, sp.g, "gate", sp.id);
   }
   const g0Fingers = fingers.filter((f) => specs[f.spec].g === gates[0]);
   const leftCols: { x1: number }[] = [];
   // gate 0: pad column at the far left of the diffusion
-  const g0x = -4 * lam;
+  const g0x = dbl ? -8 * lam : -4 * lam;
   g.r("POLY", g0x, bar0.y1, Math.max(...g0Fingers.map((f) => f.x2)), bar0.y2, gates[0], "bar");
   g.contactPad(g0x + 2 * lam, (bar0.y1 + bar0.y2) / 2, gates[0]);
   g.via1(g0x + 2 * lam, (bar0.y1 + bar0.y2) / 2, gates[0]);
+  if (dbl) {
+    // The second bar under the fingers, its contact and the metal-2 strap up to the first one.
+    const yc = (bar1.y1 + bar1.y2) / 2, yt = (bar0.y1 + bar0.y2) / 2;
+    g.r("POLY", g0x, bar1.y1, Math.max(...g0Fingers.map((f) => f.x2)), bar1.y2, gates[0], "bar");
+    g.contactPad(g0x + 2 * lam, yc, gates[0]);
+    g.via1(g0x + 2 * lam, yc, gates[0]);
+    g.r("MET2", g0x, yc - 2 * lam, g0x + 4 * lam, yt + 2 * lam, gates[0], "strap");
+  }
   g.column(gates[0], g0x, bar0.y1, pinsFor(gates[0], "g"));
   leftCols.push({ x1: g0x });
   let lx = g0x;
@@ -252,6 +263,7 @@ export function mosStrip(rules: DrcRules, specs: MosSpec[], order: number[], opt
     ...(specs.length > 1 ? { matchedWith: specs.find((o) => o !== sp)!.id } : {}),
     ...(opts.dummies ? { dummies: true } : {}),
     ...(opts.guard ? { guardRing: true } : {}),
+    ...(dbl ? { doubleGateContact: true } : {}),
   }));
   return unit;
 }

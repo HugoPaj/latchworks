@@ -8,7 +8,7 @@ import { traceColor } from "./colors.ts";
 import { pyramidOf, walk } from "./envelope.ts";
 import { fmtValue, type Curve, type Lane } from "./waveview.ts";
 import { axisFormat, BOTTOM, decadeLabel, FONT, indexAt, LANE_GAP, LEFT, logTicks, MAX_LABELS, MAX_LEGEND, RIGHT, ticks, TOP, type Hover, type PlotMode, type Ticks } from "./wave-axes.ts";
-import { drawSmithChart, drawSmithHover, type SmithPoint } from "./wave-smith.ts";
+import { drawSmithChart, drawSmithHover, type SmithOptions, type SmithPoint } from "./wave-smith.ts";
 
 /** The theme colours the plot is drawn in. */
 export interface WavePalette {
@@ -37,8 +37,9 @@ export interface PlotMeta {
 /** Draws the static plot onto `canvas` and returns its geometry (null when it is too small to draw). */
 export function drawPlot(
   canvas: HTMLCanvasElement,
-  { set, mode, shown, lanes, points, x0, x1, xLog, xUnit, palette, families, colour, alpha }: {
+  { set, mode, shown, lanes, points, x0, x1, xLog, xUnit, palette, families, colour, alpha, smith }: {
     set: ResultSet;
+    smith?: SmithOptions;
     mode: PlotMode;
     shown: string[];
     lanes: Lane[];
@@ -66,7 +67,7 @@ export function drawPlot(
   c.setTransform(dpr, 0, 0, dpr, 0, 0);
   const { sheet, ink, dim, grid, frame } = palette;
   if (mode === "smith") {
-    const smithPoints = drawSmithChart(c, w, h, set, shown, palette);
+    const smithPoints = drawSmithChart(c, w, h, set, shown, palette, smith);
     return { w, h, pw: 0, ph: 0, axisY: 0, laneH: 0, laneScale: [], xt: { step: 1, major: [], minor: [] }, xa: null, smithPoints };
   }
   c.fillStyle = sheet;
@@ -305,8 +306,9 @@ export function drawPlot(
 export function drawOverlay(
   overlay: HTMLCanvasElement,
   meta: PlotMeta | null,
-  { mode, palette, smithPtr, band, hover, cursors, lanes, x0, x1, xLog, xUnit, colour }: {
+  { mode, palette, smithPtr, band, hover, cursors, lanes, x0, x1, xLog, xUnit, colour, z0 }: {
     mode: PlotMode;
+    z0?: number;
     palette: WavePalette;
     smithPtr: { x: number; y: number } | null;
     band: [number, number] | null;
@@ -335,7 +337,7 @@ export function drawOverlay(
   if (!meta) return;
 
   if (mode === "smith") {
-    drawSmithHover(c, w, meta.smithPoints, palette, smithPtr);
+    drawSmithHover(c, w, meta.smithPoints, palette, smithPtr, z0);
     return;
   }
 

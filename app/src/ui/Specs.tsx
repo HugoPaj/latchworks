@@ -46,7 +46,6 @@ import { actions, derived, useApp } from "../store.ts";
 import { eng, parseEng } from "../../../core/format.ts";
 import { Dialog } from "./Dialog.tsx";
 import { Icon } from "./Icon.tsx";
-import { copyBrief, openAgentModal } from "./AgentConnectModal.tsx";
 import "./specs.css";
 import { Select as Picker } from "./Select.tsx";
 import { SpecCompareMenu, SpecDeltas } from "./RunHistory.tsx";
@@ -251,7 +250,6 @@ export function Specs() {
         {(close) => (
           <>
             <button role="menuitem" data-specs="add" onClick={() => (close(), addMeasurement())}>Add measurement</button>
-            {summary.tone === "fail" && !running && <button role="menuitem" data-agent="copy-specs" onClick={(e) => (close(), e.shiftKey ? openAgentModal("brief", "fix-specs") : copyBrief("fix-specs"))}>Ask AI about the failing specs</button>}
             <hr />
             <button role="menuitem" data-specs="testbench-add" disabled={running} onClick={() => (close(), applyEdit((c) => addTestbench(c, freeTestbenchName(c)), "New testbench: set up its analyses in Simulate → Analyses and add its measurements."))}>New testbench</button>
             <button role="menuitem" disabled={running} onClick={() => (close(), setRenaming(activeTb))}>Rename testbench…</button>
@@ -560,7 +558,7 @@ function MeasurementForm({ cell, id }: { cell: Cell; id: string }) {
       analysis,
       kind,
       ...(keep ? { signal: keep } : {}),
-      ...(nk.reference ? { reference: x.reference ?? netOptions.find((o) => o.value !== keep)?.value ?? netOptions[0]?.value, refEdge: x.refEdge ?? "either" } : {}),
+      ...(nk.reference && nk.refSource ? { reference: sourceOptions.some((o) => o.value === x.reference) ? x.reference : sourceOptions[0]?.value } : nk.reference ? { reference: x.reference ?? netOptions.find((o) => o.value !== keep)?.value ?? netOptions[0]?.value, refEdge: x.refEdge ?? "either" } : {}),
       ...(nk.edge ? { edge: x.edge ?? "either" } : {}),
       ...(nk.nth && x.nth ? { nth: x.nth } : {}),
       ...(nk.at ? { at: nk.at.fallback ?? (kindOf(x.kind)?.at?.unit === nk.at.unit ? x.at : undefined) } : {}),
@@ -574,7 +572,7 @@ function MeasurementForm({ cell, id }: { cell: Cell; id: string }) {
 
   const name = named && m.name.trim() ? m.name.trim() : suggestName(m, taken);
   const clash = taken.includes(name);
-  const problem = !k ? "Choose what to measure." : clash ? "Another measurement already has that name." : k.signal && !m.signal ? "Choose a signal." : k.reference && !m.reference ? "Choose the signal the delay starts from." : m.kind === "expr" && !(m.expr ?? "").trim() ? "Enter an expression." : k.at && k.at.fallback === undefined && m.at === undefined ? `Enter ${k.at.label.toLowerCase()}.` : m.min !== undefined && m.max !== undefined && m.min > m.max ? "The minimum is above the maximum." : null;
+  const problem = !k ? "Choose what to measure." : clash ? "Another measurement already has that name." : k.signal && !m.signal ? "Choose a signal." : k.reference && !m.reference ? (k.refSource ? "Choose the supply source." : "Choose the signal the delay starts from.") : m.kind === "expr" && !(m.expr ?? "").trim() ? "Enter an expression." : k.at && k.at.fallback === undefined && !k.at.optional && m.at === undefined ? `Enter ${k.at.label.toLowerCase()}.` : m.min !== undefined && m.max !== undefined && m.min > m.max ? "The minimum is above the maximum." : null;
 
   // The figure in the simulation that is on screen, as a check that the form says what is meant.
   const preview = useMemo(() => {
@@ -606,14 +604,14 @@ function MeasurementForm({ cell, id }: { cell: Cell; id: string }) {
         </div>
         <p className="muted specs-about">{k?.about}</p>
         <div className="sim-grid">
-          {k?.reference && <Select label="From signal" name="reference" value={m.reference ?? ""} options={netOptions} onChange={(reference) => patch({ reference })} />}
+          {k?.reference && <Select label={k.refSource ? "Supply source" : m.analysis === "hb" ? "Input signal" : "From signal"} name="reference" value={m.reference ?? ""} options={k.refSource ? sourceOptions : netOptions} onChange={(reference) => patch({ reference })} />}
           {k?.refEdge && <Select label="From edge" name="refEdge" value={m.refEdge ?? "either"} options={EDGES} onChange={(refEdge) => patch({ refEdge })} />}
-          {k?.signal && <Select label={k.reference ? "To signal" : k.signal === "source" ? "Source" : k.signal === "noise" ? "Noise" : "Signal"} name="signal" value={m.signal ?? ""} options={signalOptions} onChange={(signal) => patch({ signal })} />}
+          {k?.signal && <Select label={k.reference ? (m.analysis === "hb" ? "Output signal" : "To signal") : k.signal === "source" ? "Source" : k.signal === "noise" ? "Noise" : m.analysis === "sp" ? "Reflection" : "Signal"} name="signal" value={m.signal ?? ""} options={signalOptions} onChange={(signal) => patch({ signal })} />}
           {k?.edge && <Select label={k.reference ? "To edge" : "Edge"} name="edge" value={m.edge ?? "either"} options={EDGES} onChange={(edge) => patch({ edge })} />}
-          {k?.at && <OptNumber label={k.at.label} name="at" value={m.at ?? k.at.fallback} unit={atUnit(m)} onChange={(at) => patch({ at })} />}
+          {k?.at && <OptNumber label={k.at.label} name="at" value={m.at ?? k.at.fallback} unit={atUnit(m)} onChange={(at) => patch({ at })} {...(k.at.optional ? { note: k.at.optional } : {})} />}
           {k?.nth && <OptNumber label="Which occurrence" name="nth" value={m.nth ?? 1} unit="" onChange={(nth) => patch({ nth: nth && nth > 1 ? Math.round(nth) : undefined })} note="1 is the first" />}
-          {k?.window && <OptNumber label={m.analysis === "noise" ? "From frequency" : "Window from"} name="from" value={m.from} unit={m.analysis === "noise" ? "Hz" : m.analysis === "dc" ? "V" : "s"} onChange={(from) => patch({ from })} note="Empty: the start" />}
-          {k?.window && <OptNumber label={m.analysis === "noise" ? "To frequency" : "Window to"} name="to" value={m.to} unit={m.analysis === "noise" ? "Hz" : m.analysis === "dc" ? "V" : "s"} onChange={(to) => patch({ to })} note="Empty: the end" />}
+          {k?.window && <OptNumber label={m.analysis === "noise" || m.analysis === "sp" ? "From frequency" : "Window from"} name="from" value={m.from} unit={m.analysis === "noise" || m.analysis === "sp" ? "Hz" : m.analysis === "dc" ? "V" : "s"} onChange={(from) => patch({ from })} note="Empty: the start" />}
+          {k?.window && <OptNumber label={m.analysis === "noise" || m.analysis === "sp" ? "To frequency" : "Window to"} name="to" value={m.to} unit={m.analysis === "noise" || m.analysis === "sp" ? "Hz" : m.analysis === "dc" ? "V" : "s"} onChange={(to) => patch({ to })} note="Empty: the end" />}
         </div>
         {m.kind === "expr" && (
           <>

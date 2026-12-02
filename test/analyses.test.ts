@@ -232,7 +232,9 @@ test("transient noise: a trnoise source from a density, only on a DC source; eng
   assert.equal(ENGINE_CAPABILITIES.ngspice.poleZero, true);
   assert.equal(ENGINE_CAPABILITIES.ngspice.transientNoise, true);
   assert.equal(ENGINE_CAPABILITIES.xyce.poleZero, false);
-  for (const e of ["ngspice", "xyce", "vacask"] as const) assert.equal(ENGINE_CAPABILITIES[e].phaseNoise, false, `${e}: no phase noise offered`);
+  // Xyce has no .HBNOISE (its parser has no such command): no engine offers a phase-noise analysis.
+  for (const e of ["ngspice", "xyce", "vacask"] as const) assert.equal(ENGINE_CAPABILITIES[e].phaseNoise, false, `${e}: no phase noise analysis`);
+  assert.equal(ENGINE_CAPABILITIES.xyce.hbMultiTone, true, "Xyce: .HB f1 f2");
 
   const cell: Cell = inverterCell(pdk);
   const project: Project = { format: "latchworks.project/0", name: "t", pdk: { id: pdk.id, version: pdk.version }, corner: pdk.simulator.ngspice.defaultCorner, cells: [cell] };

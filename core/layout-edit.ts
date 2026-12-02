@@ -23,7 +23,8 @@ import {
   type LayoutPin,
   type LayoutRect,
 } from "./layout.ts";
-import { manhattanize, decomposeRectilinear, overlaps, subtract, touches, UnionFind, type Pt } from "./layout-spatial.ts";
+import { boxOfPoints, isManhattan, manhattanize, decomposeRectilinear, overlaps, polygonSignedArea, subtract, touches, UnionFind, withMappedPoints, type PolyPoints, type Pt } from "./layout-spatial.ts";
+import { octOutline } from "./layout-octo.ts";
 
 export type { Pt };
 
@@ -104,6 +105,71 @@ export function addPolygon(layout: LayoutCell, layer: LayerName, points: Pt[], o
   if (!boxes.length) throw new Error("A polygon needs at least three corners that enclose an area. Click the corners, then press Enter or double-click to close it.");
   const rects = boxes.map((b) => withNet({ id: newShapeId("u"), layer, ...b, role: "user" }, opts.net));
   return { layout: withUpdatedBounds(layout, [...layout.shapes, ...rects]), added: rects.map((r) => r.id) };
+}
+
+/**
+ * Draws a polygon of any angle (45° edges included) on `layer` as one shape with its true
+ * vertices (`points`, snapped to the grid) and its exact bounding box. A polygon whose edges
+ * are all horizontal or vertical is stored as rectangles instead (`addPolygon`), unless
+ * `keepPoints` is set.
+ */
+export function addPolygonShape(layout: LayoutCell, layer: LayerName, points: Pt[] | PolyPoints, opts: { net?: string; role?: LayoutRect["role"]; keepPoints?: boolean } = {}): EditResult {
+  const g = gridNm(layout);
+  if (LAYER[layer].kind === "cut") throw new Error(`${LAYER[layer].label} cuts have a fixed size. Use the Via tool, or draw a rectangle on this layer to fill it with cuts.`);
+  if (layer === "BOUNDARY") throw new Error("The cell boundary is drawn automatically. Pick a mask layer in the Layers list and draw again.");
+  const raw: PolyPoints = points.map((p) => (Array.isArray(p) ? [p[0], p[1]] : [p.x, p.y]));
+  const pts: PolyPoints = [];
+  for (const [x, y] of raw) {
+    const q: [number, number] = [snapTo(x, g), snapTo(y, g)];
+    const last = pts[pts.length - 1];
+    if (!last || last[0] !== q[0] || last[1] !== q[1]) pts.push(q);
+  }
+  while (pts.length > 1 && pts[0][0] === pts[pts.length - 1][0] && pts[0][1] === pts[pts.length - 1][1]) pts.pop();
+  if (pts.length < 3 || Math.abs(polygonSignedArea(pts)) < g * g) throw new Error("A polygon needs at least three corners that enclose an area. Click the corners, then press Enter or double-click to close it.");
+  if (isManhattan(pts) && !opts.keepPoints) return addPolygon(layout, layer, pts.map(([x, y]) => ({ x, y })), { net: opts.net });
+  const shape = withNet({ id: newShapeId("u"), layer, ...boxOfPoints(pts), points: pts, role: opts.role ?? "user" }, opts.net);
+  return { layout: withUpdatedBounds(layout, [...layout.shapes, shape]), added: [shape.id] };
+}
+
+/**
+ * Draws a wire `width` nm wide along `points` on `layer` with 45° mitered bends: every step is
+ * made horizontal, vertical or 45° (a slanted step becomes a 45° run then a straight one), a
+ * 90° corner is chamfered with a 45° run as long as the width unless `chamfer` is false, and
+ * the wire is one polygon shape with its true vertices.
+ */
+export function addOctagonalPath(layout: LayoutCell, layer: LayerName, points: Pt[] | PolyPoints, width?: number, opts: { net?: string; chamfer?: boolean; role?: LayoutRect["role"] } = {}): EditResult {
+  const g = gridNm(layout);
+  if (LAYER[layer].kind === "cut") throw new Error(`${LAYER[layer].label} cuts have a fixed size. Use the Via tool to place them.`);
+  if (layer === "BOUNDARY") throw new Error("The cell boundary is drawn automatically. Pick a mask layer in the Layers list and draw again.");
+  const w = Math.max(2 * g, ceilTo(width ?? defaultPathWidth(layout, layer), 2 * g));
+  let pts: [number, number][] = points.map((p) => (Array.isArray(p) ? [snapTo(p[0], g), snapTo(p[1], g)] : [snapTo(p.x, g), snapTo(p.y, g)]));
+  if (opts.chamfer !== false) pts = chamferCorners(pts, w, g);
+  const outline = octOutline(pts, w, { grid: g });
+  const shape = withNet({ id: newShapeId("u"), layer, ...boxOfPoints(outline), points: outline, role: opts.role ?? "user" }, opts.net);
+  return { layout: withUpdatedBounds(layout, [...layout.shapes, shape]), added: [shape.id] };
+}
+
+/** Each 90° corner of a rectilinear centerline cut by a 45° run `w` long (kept inside the shorter leg). */
+function chamferCorners(pts: [number, number][], w: number, g: number): [number, number][] {
+  const out: [number, number][] = [pts[0]];
+  for (let i = 1; i + 1 < pts.length; i++) {
+    const [ax, ay] = pts[i - 1], [bx, by] = pts[i], [cx, cy] = pts[i + 1];
+    const d1 = [Math.sign(bx - ax), Math.sign(by - ay)], d2 = [Math.sign(cx - bx), Math.sign(cy - by)];
+    const orth = (d1[0] === 0) !== (d1[1] === 0) && (d2[0] === 0) !== (d2[1] === 0) && d1[0] * d2[0] + d1[1] * d2[1] === 0;
+    if (!orth) {
+      out.push(pts[i]);
+      continue;
+    }
+    const l1 = Math.abs(bx - ax) + Math.abs(by - ay), l2 = Math.abs(cx - bx) + Math.abs(cy - by);
+    const c = Math.floor(Math.min(w / 2, l1 / 2, l2 / 2) / g) * g;
+    if (c <= 0) {
+      out.push(pts[i]);
+      continue;
+    }
+    out.push([bx - d1[0] * c, by - d1[1] * c], [bx + d2[0] * c, by + d2[1] * c]);
+  }
+  out.push(pts[pts.length - 1]);
+  return out;
 }
 
 // ---------- paths ----------
@@ -221,7 +287,7 @@ export function translateItems(layout: LayoutCell, items: LayoutItem[], dx: numb
     const on = (layer: LayerName, b: Box) => moved.some((s) => s.layer === layer && b.x1 >= s.x1 && b.x2 <= s.x2 && b.y1 >= s.y1 && b.y2 <= s.y2);
     const labels = next.labels.map((l) => (on(l.layer, { x1: l.x, y1: l.y, x2: l.x, y2: l.y }) ? { ...l, x: l.x + sdx, y: l.y + sdy } : l));
     const pins = next.pins.map((p) => (on(p.layer, p) ? { ...p, x1: p.x1 + sdx, x2: p.x2 + sdx, y1: p.y1 + sdy, y2: p.y2 + sdy } : p));
-    next = withUpdatedBounds(next, next.shapes.map((s) => (shapeIds.has(s.id) ? { ...s, x1: s.x1 + sdx, x2: s.x2 + sdx, y1: s.y1 + sdy, y2: s.y2 + sdy } : s)), { labels, pins });
+    next = withUpdatedBounds(next, next.shapes.map((s) => (shapeIds.has(s.id) ? withMappedPoints(s, { x1: s.x1 + sdx, x2: s.x2 + sdx, y1: s.y1 + sdy, y2: s.y2 + sdy }, (x, y) => ({ x: x + sdx, y: y + sdy })) : s)), { labels, pins });
   }
   for (const it of items) if (it.kind === "instance") next = moveLayoutInstance(next, it.id, sdx, sdy, { gridUm: g / 1000, skip: shapeIds });
   return next;
@@ -252,7 +318,7 @@ export function stretchShapes(layout: LayoutCell, ids: string[], edge: Edge, del
   if (!d) return { layout, stretched, skipped };
   const shapes = layout.shapes.map((s) => {
     if (!want.has(s.id) || s.layer === "BOUNDARY") return s;
-    if (LAYER[s.layer].kind === "cut" && layout.rules.cutSize?.[s.layer]) {
+    if ((LAYER[s.layer].kind === "cut" && layout.rules.cutSize?.[s.layer]) || s.points?.length) {
       skipped.push(s.id);
       return s;
     }
@@ -386,6 +452,12 @@ export function editShapeProps(layout: LayoutCell, id: string, props: ShapeProps
   }
   if (exact && (n.x2 - n.x1 !== exact || n.y2 - n.y1 !== exact)) throw new Error(`A ${layer} cut is exactly ${um(exact)} square. Move it by its lower-left corner, or draw a larger via with the Rectangle tool.`);
   if (n.x2 - n.x1 < g || n.y2 - n.y1 < g) throw new Error(`The shape would be ${um(n.x2 - n.x1)} × ${um(n.y2 - n.y1)}: give x2 above x1 and y2 above y1.`);
+  if (s.points?.length) {
+    // A polygon keeps its shape: its box can only move.
+    if (n.x2 - n.x1 !== s.x2 - s.x1 || n.y2 - n.y1 !== s.y2 - s.y1) throw new Error("A 45° polygon keeps its shape: change x1 and y1 to move it, or delete it and draw it again at the new size.");
+    const dx = n.x1 - s.x1, dy = n.y1 - s.y1;
+    n.points = s.points.map(([x, y]) => [x + dx, y + dy]);
+  }
   const next = props.net === undefined ? n : withNet(n, props.net.trim() || undefined);
   if (JSON.stringify(next) === JSON.stringify(s)) return layout;
   return withUpdatedBounds(layout, layout.shapes.map((x) => (x.id === id ? next : x)));
@@ -426,7 +498,7 @@ export function copyShapes(layout: LayoutCell, ids: string[]): LayoutClipboard {
   const b = bboxOf(shapes);
   return {
     pdk: layout.pdk,
-    shapes: shapes.map(({ id: _id, ...s }) => ({ ...s, x1: s.x1 - b.x1, x2: s.x2 - b.x1, y1: s.y1 - b.y1, y2: s.y2 - b.y1, role: s.role === "route" || s.role === "via" || s.role === "contact" ? s.role : "user" })),
+    shapes: shapes.map(({ id: _id, ...s }) => ({ ...s, x1: s.x1 - b.x1, x2: s.x2 - b.x1, y1: s.y1 - b.y1, y2: s.y2 - b.y1, ...(s.points ? { points: s.points.map(([x, y]): [number, number] => [x - b.x1, y - b.y1]) } : {}), role: s.role === "route" || s.role === "via" || s.role === "contact" ? s.role : "user" })),
     labels: layout.labels.filter((l) => labelOn(shapes, l)).map((l) => ({ ...l, x: l.x - b.x1, y: l.y - b.y1 })),
     w: b.x2 - b.x1,
     h: b.y2 - b.y1,
@@ -439,7 +511,7 @@ export function pasteShapes(layout: LayoutCell, clip: LayoutClipboard, at: Pt): 
   if (!clip.shapes.length) throw new Error("Nothing to paste. Select shapes and copy them (Ctrl+C) first.");
   const g = gridNm(layout);
   const x = snapTo(at.x, g), y = snapTo(at.y, g);
-  const added = clip.shapes.map((s) => ({ ...s, id: newShapeId("u"), x1: s.x1 + x, x2: s.x2 + x, y1: s.y1 + y, y2: s.y2 + y }) as LayoutRect);
+  const added = clip.shapes.map((s) => ({ ...s, id: newShapeId("u"), x1: s.x1 + x, x2: s.x2 + x, y1: s.y1 + y, y2: s.y2 + y, ...(s.points ? { points: s.points.map(([px, py]): [number, number] => [px + x, py + y]) } : {}) }) as LayoutRect);
   const labels = [...layout.labels, ...clip.labels.map((l) => ({ ...l, x: l.x + x, y: l.y + y }))];
   return { layout: withUpdatedBounds(layout, [...layout.shapes, ...added], { labels }), added: added.map((s) => s.id) };
 }
@@ -511,8 +583,8 @@ export function unionRects(rects: Box[]): Box[] {
  */
 export function mergeShapes(layout: LayoutCell, ids: string[]): EditResult & { merged: number } {
   const { shapes } = freeShapes(layout, ids);
-  const cand = shapes.filter((s) => LAYER[s.layer].kind !== "cut");
-  if (cand.length < 2) throw new Error("Select at least two overlapping or touching shapes on the same layer to merge (cuts keep their exact size).");
+  const cand = shapes.filter((s) => LAYER[s.layer].kind !== "cut" && !s.points?.length);
+  if (cand.length < 2) throw new Error("Select at least two overlapping or touching shapes on the same layer to merge (cuts keep their exact size, 45° polygons their shape).");
   const uf = new UnionFind();
   const idx = cand.map(() => uf.make());
   for (let i = 0; i < cand.length; i++)
@@ -547,8 +619,8 @@ export function chopShapes(layout: LayoutCell, ids: string[], box: Box): EditRes
   const b: Box = { x1: snapTo(Math.min(box.x1, box.x2), g), y1: snapTo(Math.min(box.y1, box.y2), g), x2: snapTo(Math.max(box.x1, box.x2), g), y2: snapTo(Math.max(box.y1, box.y2), g) };
   if (b.x2 <= b.x1 || b.y2 <= b.y1) throw new Error("Drag a chop box larger than the grid across the shapes to cut.");
   const { shapes } = freeShapes(layout, ids);
-  const hit = shapes.filter((s) => LAYER[s.layer].kind !== "cut" && overlaps(s, b));
-  if (!hit.length) throw new Error("The chop box crosses none of the selected shapes. Select the shapes to cut (cuts keep their exact size), then drag the box across them.");
+  const hit = shapes.filter((s) => LAYER[s.layer].kind !== "cut" && !s.points?.length && overlaps(s, b));
+  if (!hit.length) throw new Error("The chop box crosses none of the selected shapes. Select the shapes to cut (cuts keep their exact size, 45° polygons their shape), then drag the box across them.");
   const remove = new Set(hit.map((s) => s.id));
   const added: LayoutRect[] = [];
   for (const s of hit)

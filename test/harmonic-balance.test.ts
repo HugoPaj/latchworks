@@ -1,13 +1,15 @@
-// Harmonic balance without a real Xyce: the netlist the planner writes, how it is adapted
-// for Xyce, reading Xyce's frequency-domain table (hand-written here, in the format Xyce
-// documents), the figures read from it, and the run path through a stand-in Xyce program
-// that writes that table. None of this proves a real Xyce accepts the netlist.
+// Harmonic balance without a real Xyce: the netlist the planner writes (checked against Xyce's
+// parser, src/AnalysisPKG/N_ANP_HB.C), how it is adapted for Xyce, reading Xyce's tables (the
+// gold-standard outputs of Xyce's own regression suite in test/fixtures/xyce, and hand-written
+// ones), the figures read from them, and the run path through a stand-in Xyce program. A real
+// Xyce runs the decks in test/xyce-hb-engine.test.ts (.github/workflows/xyce-verify.yml).
 
 import assert from "node:assert/strict";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { readFileSync } from "node:fs";
 import { dbm, dbv, hbAmplitude, hbConversionGain, hbIip3, hbImd3, hbOip3, hbStems, hbThd, HB_PLOT_NAME, HB_TD_PLOT_NAME, parseXyceHbFd, parseXyceHbTd } from "../core/harmonic-balance.ts";
 import { loadPdk } from "../core/pdk-node.ts";
 import { adaptForVacask, adaptForXyce, parseXyceNoisePrn, SIMULATORS, XYCE_HB_FD_FILE, XYCE_HB_TD_FILE, XYCE_NOISE_FILE, XYCE_SP_FILE } from "../core/simulators.ts";
@@ -59,11 +61,11 @@ test("the planner writes harmonic balance in Xyce syntax, and only for an engine
   assert.ok(simProblems(cell, sky).some((p) => p.tab === "hb" && /Choose Xyce under Advanced → Engine/.test(p.message)));
   const one = planRuns(cell, env, { corner: "tt", engine: "xyce" }).runs[0].netlist;
   assert.match(one, /^\.hb 1000000$/m);
-  assert.match(one, /^\.options hbint numfreq=5 tahb=0$/m);
+  assert.match(one, /^\.options hbint numfreq=5$/m, "Xyce's default TAHB=1: a transient gives the first guess");
   assert.doesNotMatch(one, /^\.tran/m);
   const two = planRuns({ ...cell, sim: hbSim({ f2: 1.1e6 }, "xyce") }, env, { corner: "tt" }).runs[0].netlist;
   assert.match(two, /^\.hb 1000000 1100000$/m);
-  assert.match(two, /^\.options hbint numfreq=\{5,5\} tahb=0$/m);
+  assert.match(two, /^\.options hbint numfreq=5,5$/m, "NUMFREQ per tone, comma-separated as in Xyce's gilbert_cell_hbtbox.cir");
   // Settings mistakes, each with what to do.
   const msgs = (sim: SimSettings) => simProblems({ ...cell, sim }, sky).map((p) => p.message).join("\n");
   assert.match(msgs({ ...hbSim({}, "xyce"), tran: true }), /runs on its own: turn off Transient/);
@@ -77,10 +79,29 @@ test("Xyce adaptation keeps the harmonic balance lines and prints the spectrum",
   const { cell, env } = setup(hbSim({}, "xyce"));
   const a = adaptForXyce(planRuns(cell, env, { corner: "tt" }).runs[0].netlist);
   assert.equal(a.netlist.match(/^\.hb /gm)?.length, 1);
-  assert.match(a.netlist, /^\.options hbint numfreq=5 tahb=0$/m, "the hbint options are Xyce's own and pass unchanged");
+  assert.match(a.netlist, /^\.options hbint numfreq=5$/m, "the hbint options are Xyce's own and pass unchanged");
   assert.match(a.netlist, /^\.print hb v\(\*\)$/m);
   assert.ok(!a.warnings.some((w) => /numfreq|hbint/.test(w)), a.warnings.join("\n"));
   assert.ok(SIMULATORS.ngspice.adaptNetlist(a.netlist).warnings.some((w) => /no harmonic balance/.test(w)));
+});
+
+test("Xyce's real .HB.FD.prn and .HB.TD.prn (its regression gold files) read as peak phasors and waveforms", () => {
+  const fd = parseXyceHbFd(readFileSync(new URL("./fixtures/xyce/gilbert_cell_hb.cir.HB.FD.prn", import.meta.url), "utf8"));
+  assert.deepEqual(fd.variables.map((v) => v.name), ["frequency", "v(6,2)", "v(15,10)", "v(5,3)"]);
+  assert.equal(fd.points, 21, "DC and 20 harmonics of NUMFREQ=20");
+  close(fd.data[0][1], 1e4);
+  // V5 15 10 sin(0 .05V 1e4): a 50 mV peak tone at 10 kHz; the 50 mV DC of VLO on v(6,2).
+  const v1510 = { freq: fd.data[0], re: fd.data[2], im: fd.imag![2] };
+  close(hbAmplitude(v1510, 1e4), 0.05, 1e-9);
+  close(hbAmplitude({ freq: fd.data[0], re: fd.data[1], im: fd.imag![1] }, 0), 0.05, 1e-12);
+  const td = parseXyceHbTd(readFileSync(new URL("./fixtures/xyce/lcosc.cir.HB.TD.prn", import.meta.url), "utf8"));
+  assert.equal(td.name, HB_TD_PLOT_NAME);
+  assert.deepEqual(td.variables.map((v) => v.name), ["time", "v(1)", "i(l1)"]);
+  assert.equal(td.variables[2].type, "current");
+  assert.ok(td.points >= 20);
+  // The oscillator deck those come from: the HBINT options Latchworks writes for one.
+  const deck = readFileSync(new URL("./fixtures/xyce/lcosc.cir", import.meta.url), "utf8");
+  assert.match(deck, /^\.options hbint numfreq= 10 hbosc=1 refnode= "V\(1\)"$/m);
 });
 
 test("Xyce's frequency-domain table becomes one-sided peak phasors, folded or not", () => {

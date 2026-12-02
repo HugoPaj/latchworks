@@ -2,7 +2,7 @@
 // places; proposals from AI agents waiting for review; and the queue of simulation jobs.
 // Open from Edit → Review and Simulate → Jobs; it stays open across workspaces.
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { create } from "zustand";
 import { addComment, anchorText, deleteComment, editComment, orphaned, replyTo, setResolved, threads } from "../model/comments.ts";
 import type { Comment, CommentAnchor } from "../../../core/model/types.ts";
@@ -12,6 +12,7 @@ import { actions, derived, pdkOf, useApp } from "../store.ts";
 import { proposalLayoutDiffs } from "../model/layout-review.ts";
 import { useCompareKind } from "./LayoutCompare.tsx";
 import { Icon } from "./Icon.tsx";
+import { closePopoutWindow, openPopoutWindow, PopoutPortal } from "./PopoutWindow.tsx";
 import { useProposalView } from "./proposal-view.ts";
 import { jobSeconds, ordered, queueSummary, type Job } from "../model/jobs.ts";
 import { cancelAll, cancelJob, clearDone, useJobs } from "../jobs-store.ts";
@@ -186,7 +187,7 @@ function CommentsPane() {
         </div>
         <label className="small"><input type="checkbox" checked={showResolved} onChange={(e) => useDock.setState({ showResolved: e.target.checked })} /> Resolved</label>
       </div>
-      {shown.length ? shown.map((t) => <Thread key={t.comment.id} comment={t.comment} replies={t.replies} lost={orphanedIds.has(t.comment.id)} />) : <p className="muted small">{open ? "No open comments here. Choose All to see the others." : "No comments yet. Select a part, a wire or a layout shape and add one; they are saved with the project and shared in a live session."}</p>}
+      {shown.length ? shown.map((t) => <Thread key={t.comment.id} comment={t.comment} replies={t.replies} lost={orphanedIds.has(t.comment.id)} />) : <p className="muted small">{open ? "No open comments on this cell." : "No comments yet."}</p>}
     </div>
   );
 }
@@ -242,7 +243,7 @@ function ProposalsPane() {
     <div className="rv-pane" data-review="proposals">
       <label className="rv-row">
         <input type="checkbox" data-review="mode" checked={on} onChange={(e) => review.set(e.target.checked)} />
-        <span><b>Review AI edits before they apply</b><br /><span className="muted small">Off: agents' edits change the design at once and Ctrl+Z undoes them. On: they wait here until you accept or reject them.</span></span>
+        <span><b>Review AI edits before they apply</b><br /><span className="muted small">{on ? "Agent edits wait here for approval." : "Agent edits apply immediately (Ctrl+Z undoes)."}</span></span>
       </label>
       {proposal ? (
         <div className="rv-thread" data-review="proposal">
@@ -257,9 +258,9 @@ function ProposalsPane() {
           </div>
         </div>
       ) : (
-        <p className="muted small">{on ? "Nothing waiting. When an agent changes the design, its changes appear here." : "Review is off."}</p>
+        <p className="muted small">{on ? "No pending proposals." : "Review is off."}</p>
       )}
-      <p className="muted small">{agents.length ? `Connected: ${agents.map((a) => a.name).join(", ")}.` : "No agent is connected to this window. Export → Together → AI Agent connects one."} Agents on this computer and changes to the project folder are reviewed; a peer joining through a relay edits like a person.</p>
+      <p className="muted small">{agents.length ? `Connected: ${agents.map((a) => a.name).join(", ")}.` : "No agent connected. Connect an agent via File → Connect AI Agent."}</p>
       {changes.length > 0 && (
         <>
           <h4>Applied agent edits</h4>
@@ -330,7 +331,7 @@ function JobsPane() {
         <button className="ghost small" disabled={!active} onClick={cancelAll}>Cancel all</button>
         <button className="ghost small" disabled={jobs.length === active} onClick={clearDone}>Clear finished</button>
       </div>
-      {list.length ? list.slice(0, 300).map((j) => <JobRow key={j.id} job={j} now={now} />) : <p className="muted small">No simulations yet. Simulate (F5) or Run Specs: every run shows here with its progress, a Cancel and its log. Spec runs go 4 at a time.</p>}
+      {list.length ? list.slice(0, 300).map((j) => <JobRow key={j.id} job={j} now={now} />) : <p className="muted small">No jobs yet.</p>}
     </div>
   );
 }
@@ -340,24 +341,198 @@ const TITLES: Record<DockTab, string> = { comments: "Comments", proposals: "Agen
 /** Extra tabs filled in by other modules (agent proposals, the job queue). */
 const panes: Partial<Record<DockTab, () => React.ReactNode>> = { comments: () => <CommentsPane />, proposals: () => <ProposalsPane />, jobs: () => <JobsPane /> };
 
+const DOCK_KEY = "latchworks.reviewDock";
+const DOCK_MIN_W = 280;
+const DOCK_MAX_W = 680;
+const DOCK_MIN_H = 220;
+
+interface DockGeom { x: number; y: number; w: number; h: number }
+type ResizeDir = "w" | "e" | "s" | "se" | "sw";
+
+const dockMaxH = () => Math.max(DOCK_MIN_H, window.innerHeight - 40);
+
+function clampGeom(g: DockGeom): DockGeom {
+  const w = Math.max(DOCK_MIN_W, Math.min(DOCK_MAX_W, Math.min(g.w, Math.max(DOCK_MIN_W, window.innerWidth - 16))));
+  const h = Math.max(DOCK_MIN_H, Math.min(dockMaxH(), g.h));
+  const x = Math.max(8, Math.min(Math.max(8, window.innerWidth - w - 8), g.x));
+  const y = Math.max(8, Math.min(Math.max(8, window.innerHeight - h - 8), g.y));
+  return { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) };
+}
+
+function defaultGeom(): DockGeom {
+  return clampGeom({
+    x: window.innerWidth - 374,
+    y: 148,
+    w: 360,
+    h: Math.min(540, window.innerHeight - 170),
+  });
+}
+
+function loadGeom(): DockGeom {
+  try {
+    const raw = localStorage.getItem(DOCK_KEY);
+    if (raw) {
+      const p = JSON.parse(raw) as Partial<DockGeom>;
+      if (typeof p.x === "number" && Number.isFinite(p.x) && typeof p.y === "number" && Number.isFinite(p.y) && typeof p.w === "number" && Number.isFinite(p.w) && typeof p.h === "number" && Number.isFinite(p.h)) {
+        return clampGeom({ x: p.x, y: p.y, w: p.w, h: p.h });
+      }
+    }
+  } catch { /* ignore storage errors */ }
+  return defaultGeom();
+}
+
 export function ReviewDock() {
   const tab = useDock((s) => s.tab);
   const project = useApp((s) => s.project);
   const open = (project?.comments ?? []).filter((c) => !c.resolved && !c.replyTo).length;
+  const [geom, setGeom] = useState<DockGeom>(loadGeom);
+  const [mode, setMode] = useState<"drag" | "resize" | null>(null);
+  const [popoutWin, setPopoutWin] = useState<Window | null>(null);
+  const popoutRef = useRef<Window | null>(null);
+  popoutRef.current = popoutWin;
+  const gesture = useRef<{ kind: "drag"; startX: number; startY: number; orig: DockGeom } | { kind: "resize"; dir: ResizeDir; startX: number; startY: number; orig: DockGeom } | null>(null);
+
+  useEffect(() => () => closePopoutWindow(popoutRef.current), []);
+  useEffect(() => {
+    if (!tab && popoutRef.current) {
+      closePopoutWindow(popoutRef.current);
+      setPopoutWin(null);
+    }
+  }, [tab]);
+
+  const handlePopoutClose = useCallback(() => {
+    setPopoutWin(null);
+    useDock.setState({ tab: null });
+  }, []);
+
+  const handlePopoutDock = useCallback(() => {
+    setPopoutWin(null);
+  }, []);
+
+  const popOut = () => {
+    if (!tab) return;
+    const w = openPopoutWindow({
+      name: "lw-review-dock",
+      title: TITLES[tab],
+      width: Math.max(380, geom.w),
+      height: Math.max(460, geom.h),
+    });
+    if (!w) {
+      actions.toast("Allow pop-ups to open this panel in a separate window.");
+      return;
+    }
+    setPopoutWin(w);
+  };
+
+  useEffect(() => {
+    try { localStorage.setItem(DOCK_KEY, JSON.stringify(geom)); } catch { /* ignore */ }
+  }, [geom]);
+
+  useEffect(() => {
+    const onResize = () => setGeom((g) => clampGeom(g));
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
   if (!tab || !project) return null;
+
+  const startDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    if ((e.target as HTMLElement).closest("button, input, .seg")) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    gesture.current = { kind: "drag", startX: e.clientX, startY: e.clientY, orig: geom };
+    setMode("drag");
+  };
+
+  const onDragMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const g = gesture.current;
+    if (!g || g.kind !== "drag") return;
+    setGeom(clampGeom({ ...g.orig, x: g.orig.x + (e.clientX - g.startX), y: g.orig.y + (e.clientY - g.startY) }));
+  };
+
+  const endGesture = () => {
+    gesture.current = null;
+    setMode(null);
+  };
+
+  const resetGeom = (e: React.MouseEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).closest("button, input, .seg")) return;
+    setGeom(defaultGeom());
+  };
+
+  const startResize = (dir: ResizeDir) => (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    gesture.current = { kind: "resize", dir, startX: e.clientX, startY: e.clientY, orig: geom };
+    setMode("resize");
+  };
+
+  const onResizeMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const g = gesture.current;
+    if (!g || g.kind !== "resize") return;
+    const dx = e.clientX - g.startX;
+    const dy = e.clientY - g.startY;
+    let { x, y, w, h } = g.orig;
+    if (g.dir === "w" || g.dir === "sw") {
+      const maxW = Math.min(DOCK_MAX_W, g.orig.x + g.orig.w - 8);
+      w = Math.max(DOCK_MIN_W, Math.min(maxW, g.orig.w - dx));
+      x = g.orig.x + (g.orig.w - w);
+    } else if (g.dir === "e" || g.dir === "se") {
+      const maxW = Math.min(DOCK_MAX_W, window.innerWidth - 8 - g.orig.x);
+      w = Math.max(DOCK_MIN_W, Math.min(maxW, g.orig.w + dx));
+    }
+    if (g.dir === "s" || g.dir === "se" || g.dir === "sw") {
+      const maxH = Math.min(dockMaxH(), window.innerHeight - 8 - g.orig.y);
+      h = Math.max(DOCK_MIN_H, Math.min(maxH, g.orig.h + dy));
+    }
+    setGeom({ x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) });
+  };
+
+  const tabsRow = (
+    <div className="seg" role="tablist">
+      {(Object.keys(TITLES) as DockTab[]).map((t) => (
+        <button key={t} role="tab" aria-selected={t === tab} className={t === tab ? "on" : ""} data-review-tab={t} onClick={() => useDock.setState({ tab: t })}>
+          {TITLES[t]}{t === "comments" && open ? ` (${open})` : ""}
+        </button>
+      ))}
+    </div>
+  );
+
+  if (popoutWin) {
+    return (
+      <PopoutPortal win={popoutWin} title={TITLES[tab]} onDock={handlePopoutDock} onClose={handlePopoutClose}>
+        <div className="rv-popout-tabs">{tabsRow}</div>
+        <div className="rv-body">{panes[tab]?.() ?? null}</div>
+      </PopoutPortal>
+    );
+  }
+
   return (
-    <aside className="rv-dock card" aria-label={TITLES[tab]} data-review="dock">
-      <div className="rv-head">
-        <div className="seg" role="tablist">
-          {(Object.keys(TITLES) as DockTab[]).map((t) => (
-            <button key={t} role="tab" aria-selected={t === tab} className={t === tab ? "on" : ""} data-review-tab={t} onClick={() => useDock.setState({ tab: t })}>
-              {TITLES[t]}{t === "comments" && open ? ` (${open})` : ""}
-            </button>
-          ))}
-        </div>
+    <aside
+      className={`rv-dock card${mode === "drag" ? " dragging" : mode === "resize" ? " resizing" : ""}`}
+      aria-label={TITLES[tab]}
+      data-review="dock"
+      style={{ left: geom.x, top: geom.y, width: geom.w, height: geom.h }}
+    >
+      <div className="rv-head" onPointerDown={startDrag} onPointerMove={onDragMove} onPointerUp={endGesture} onPointerCancel={endGesture} onDoubleClick={resetGeom} title="Drag to move, double-click to reset">
+        <span className="rv-grip" aria-hidden="true">
+          <svg width="8" height="14" viewBox="0 0 8 14" fill="currentColor">
+            <circle cx="2" cy="2.5" r="1.1" /><circle cx="6" cy="2.5" r="1.1" />
+            <circle cx="2" cy="7" r="1.1" /><circle cx="6" cy="7" r="1.1" />
+            <circle cx="2" cy="11.5" r="1.1" /><circle cx="6" cy="11.5" r="1.1" />
+          </svg>
+        </span>
+        {tabsRow}
+        <button className="icon small" title="Open in separate window" aria-label="Open in separate window" onClick={popOut}>
+          <Icon name="popout" size={13} />
+        </button>
         <button className="x" aria-label="Close" onClick={() => useDock.setState({ tab: null })}>×</button>
       </div>
       <div className="rv-body">{panes[tab]?.() ?? null}</div>
+      {(["w", "e", "s", "se", "sw"] as const).map((dir) => (
+        <div key={dir} className={`rv-resize rv-resize-${dir}`} onPointerDown={startResize(dir)} onPointerMove={onResizeMove} onPointerUp={endGesture} onPointerCancel={endGesture} />
+      ))}
     </aside>
   );
 }

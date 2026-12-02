@@ -4,7 +4,7 @@
 // Pure: PDK-agnostic (the limits and the fill shapes come from the package).
 
 import type { Pdk, PdkDensityRule } from "./pdk.ts";
-import { SpatialIndex, bboxOf, flattenLayout } from "./layout-spatial.ts";
+import { SpatialIndex, bboxOf, flattenLayout, rectilinearView } from "./layout-spatial.ts";
 import { LAYER, isLayer, type Box, type LayerName, type LayoutCell } from "./layout-types.ts";
 
 export interface DensityLayer {
@@ -121,7 +121,7 @@ function windowsOver(area: Box, size: number, step: number): Box[] {
  * with a finding (and its fix) for each limit a layer misses.
  */
 export function densityReport(layout: LayoutCell, pdk: Pdk, opts: { area?: Box } = {}): DensityReport {
-  const flat = flattenLayout(layout);
+  const flat = rectilinearView(flattenLayout(layout));
   const area = opts.area ?? chipArea(flat);
   const chip = Math.max(1, (area.x2 - area.x1) * (area.y2 - area.y1));
   const layers: DensityLayer[] = [];
@@ -147,7 +147,7 @@ export function densityReport(layout: LayoutCell, pdk: Pdk, opts: { area?: Box }
           id: `density${findings.length + 1}`, layer, rule, bound: "min", density: d, limit: r.min, bbox: w,
           message: `${title} covers ${pct(d)} of ${where}; the foundry needs at least ${pct(r.min)} (${rule}).`,
           fix: canFill
-            ? `Run Fill (Layout → Fill, \`node tools/cli.ts density --fill\` or the MCP tool add_fill) to add dummy ${LAYER[layer].label}, or draw more ${LAYER[layer].label} here; then check the density again.`
+            ? `Run Fill to add dummy ${LAYER[layer].label}, or draw more ${LAYER[layer].label} here; then check the density again.`
             : `Draw more ${LAYER[layer].label} here (wider supply straps, or the foundry's own fill cells; the ${pdk.manifest.name} package describes no fill for this layer), then check the density again.`,
         });
       if (r.max !== undefined && d > r.max + 1e-9)

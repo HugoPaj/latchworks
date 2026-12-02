@@ -24,6 +24,7 @@ import {
   cx,
   cy,
   flattenLayout,
+  rectilinearView,
   inside,
   overlaps,
   touches,
@@ -88,7 +89,8 @@ function sameTerms(a: ExtractedDevice, b: ExtractedDevice): boolean {
 
 /** Extracts nets (by geometric connectivity through contacts and vias), devices, and flavor markers. */
 export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): Extraction {
-  layout = flattenLayout(layout);
+  // 45° polygons are seen as the rectangles inscribed in them.
+  layout = rectilinearView(flattenLayout(layout));
   // Dummy fill is floating metal with no net: it takes no part in connectivity.
   if (layout.shapes.some((s) => s.role === "fill")) layout = { ...layout, shapes: layout.shapes.filter((s) => s.role !== "fill") };
   // A foundry cell's keep-out is not geometry: the cell is a black box reached through its pins.

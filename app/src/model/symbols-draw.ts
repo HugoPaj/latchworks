@@ -2,7 +2,7 @@
 // is the pure core/model/symbols.ts, shared with the CLI, the MCP server and the tests.
 
 import { eng } from "../../../core/format.ts";
-import { BLOCK_HALF_W, blockLayout, extSubcktLayout, hasRole, sideLabels, supplyNetName, toWorld, verilogLayout, type Env, type LabelSpots } from "../../../core/model/symbols.ts";
+import { BLOCK_HALF_W, blockLayout, extSubcktLayout, hasRole, sideLabels, SPARAM_PIN_X, sparamLayout, supplyNetName, toWorld, verilogLayout, type Env, type LabelSpots } from "../../../core/model/symbols.ts";
 import type { Part } from "../../../core/model/types.ts";
 
 export interface Colors {
@@ -121,6 +121,14 @@ export function drawPart(c: C2D, part: Part, env: Env, col: Colors, ink = col.in
         if (kind === "resistor") resistor();
         else capacitor();
         if (hasRole(dev, "substrate")) under();
+        if (kind === "capacitor" && hasRole(dev, "bulk")) {
+          // A varactor: the tuning terminal on the left, and the arrow through the plates.
+          leads(-20, 0, -12, 0);
+          c.lineWidth = 1.2;
+          line(c, -10, 10, 10, -10);
+          arrowHead(10, -10, 1, -1, 5);
+          c.lineWidth = 1.6;
+        }
         break;
       }
       if (kind === "diode") {
@@ -383,6 +391,43 @@ export function drawPart(c: C2D, part: Part, env: Env, col: Colors, ink = col.in
       line(c, 2, -11, 2, 11);
       break;
     }
+    case "sparam": {
+      // An RF block: ports on the left and right, each with a small ground-referenced port mark.
+      const { pins, halfH } = sparamLayout(part);
+      const bx = SPARAM_PIN_X - 14;
+      for (const p of pins) leads(p.x, p.y, p.x < 0 ? -bx : bx, p.y);
+      c.beginPath();
+      c.roundRect(-bx, -halfH, bx * 2, halfH * 2, 5);
+      body();
+      c.lineWidth = 1.2;
+      // Smith-like glyph: a circle with its real axis.
+      c.beginPath();
+      c.arc(0, 0, Math.min(9, halfH - 6), 0, Math.PI * 2);
+      c.stroke();
+      line(c, -Math.min(9, halfH - 6), 0, Math.min(9, halfH - 6), 0);
+      c.lineWidth = 1.6;
+      break;
+    }
+    case "mutual": {
+      // Two coils facing each other with the coupling bars between: no electrical pins.
+      c.lineWidth = 1.4;
+      for (const [x, dir] of [[-14, 1], [14, -1]] as const) {
+        for (let i = 0; i < 3; i++) {
+          c.beginPath();
+          c.arc(x, -8 + i * 8, 4, -Math.PI / 2, Math.PI / 2, dir < 0);
+          c.stroke();
+        }
+      }
+      line(c, -3, -13, -3, 13);
+      line(c, 3, -13, 3, 13);
+      // Dot convention: the dotted ends are the top of each coil.
+      c.beginPath();
+      c.arc(-20, -12, 1.8, 0, Math.PI * 2);
+      c.arc(20, -12, 1.8, 0, Math.PI * 2);
+      c.fill();
+      c.lineWidth = 1.6;
+      break;
+    }
     case "verilog": {
       const { pins, h } = verilogLayout(part.verilog);
       for (const p of pins) leads(p.x, p.y, p.x < 0 ? -BLOCK_HALF_W : BLOCK_HALF_W, p.y);
@@ -570,6 +615,18 @@ export function drawPart(c: C2D, part: Part, env: Env, col: Colors, ink = col.in
     case "balun":
       text(c, part, 0, -23, part.name, ink, 10, "500", "center");
       text(c, part, 0, 23, `1:${part.ratio ?? 1}`, col.dim, 9, "500", "center");
+      break;
+    case "sparam": {
+      const { pins, halfH } = sparamLayout(part);
+      const label = part.touchstoneName ?? (part.touchstone ? `S-param (${pins.length}-port)` : "no Touchstone file");
+      text(c, part, 0, -halfH - 9, `${part.name}  ${label}`, ink, 10, "500", "center");
+      for (const p of pins) text(c, part, p.x < 0 ? -SPARAM_PIN_X + 17 : SPARAM_PIN_X - 17, p.y, p.name, col.dim, 8.5, "500", "inward");
+      if (part.offChip) text(c, part, 0, halfH + 9, "off-chip", col.dim, 8.5, "500", "center");
+      break;
+    }
+    case "mutual":
+      text(c, part, 0, -24, part.name, ink, 10, "500", "center");
+      text(c, part, 0, 24, `K = ${part.k ?? 0.7} (${part.l1 || "?"}, ${part.l2 || "?"})`, col.dim, 9, "500", "center");
       break;
     case "verilog": {
       const { pins, h, modName } = verilogLayout(part.verilog);

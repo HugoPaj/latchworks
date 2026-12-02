@@ -1,7 +1,8 @@
 // Assembles everything the desktop app ships with into app/src-tauri/resources:
 // the simulator, every PDK package with its model files and compiled plug-ins, the sign-off
-// programs (KLayout, Magic, Netgen: signoff/), the self-test circuits and sign-off jobs, the
-// licence notices and the MCP server as one executable (tools/build-mcp.ts).
+// programs (KLayout, Magic, Netgen: signoff/, and FastHenry beside them when the setup cache has
+// it), the self-test circuits, sign-off jobs and EM jobs, the licence notices and the MCP server
+// as one executable (tools/build-mcp.ts).
 // Run `npm run setup` and `cd app && npm ci` first.
 //
 // LATCHWORKS_REQUIRE_SIGNOFF_TOOLS=1 makes a missing sign-off tool an error (CI); on macOS
@@ -15,7 +16,9 @@ import { dirname, join, resolve } from "node:path";
 import { buildNetlist, type Circuit } from "../core/netlist.ts";
 import { checkInstalled, findNgspice } from "../core/ngspice.ts";
 import { cacheRoot, listPdkIds, loadPdk, packLargeFiles, pluginPath } from "../core/pdk-node.ts";
-import { BUNDLED_TOOLS, bundledTool, signoffToolsDir } from "../core/signoff-tools.ts";
+import { BUNDLED_TOOLS, bundledTool, OPTIONAL_BUNDLED_TOOLS, signoffToolsDir } from "../core/signoff-tools.ts";
+import { buildEmJob } from "../core/em-job.ts";
+import { spiralInductorCell } from "../core/layout.ts";
 import { buildSignoffJob, signoffChecks } from "../core/signoff.ts";
 import { generateLayoutFromCell } from "../core/layout.ts";
 import { toCircuit } from "../core/model/circuit.ts";
@@ -111,7 +114,7 @@ if (signoffSrc && missingTools.length < BUNDLED_TOOLS.length) {
     }
     console.log(`signed ${machos.length} sign-off programs and libraries (${identity === "-" ? "ad hoc" : identity})`);
   }
-  for (const t of BUNDLED_TOOLS) {
+  for (const t of [...BUNDLED_TOOLS, ...OPTIONAL_BUNDLED_TOOLS]) {
     const l = bundledTool(t, signoffOut);
     console.log(`${t}: ${l ? `${l.version} (${l.program})` : "not bundled"}`);
   }
@@ -155,6 +158,12 @@ for (const id of ids) {
     for (const c of signoffChecks(pdk).filter((c) => c.kind === "drc" || c.kind === "lvs")) {
       writeFileSync(join(out, "selftest", "signoff", `${id}.${c.check}.json`), JSON.stringify(buildSignoffJob(c.check, { pdk, layout, circuit })));
     }
+  }
+  // Reference EM job for `latchworks --selftest-signoff` when FastHenry is bundled: the default spiral, 11 frequencies.
+  if (bundledTool("fasthenry", signoffOut)) {
+    mkdirSync(join(out, "selftest", "em"), { recursive: true });
+    const job = buildEmJob(spiralInductorCell(pdk, {}).layout, pdk, { solver: "fasthenry", fStartGhz: 0.1, fStopGhz: 10, points: 11 });
+    writeFileSync(join(out, "selftest", "em", `${id}.fasthenry.json`), JSON.stringify(job));
   }
 }
 writeFileSync(join(out, "pdks", "index.json"), JSON.stringify(ids) + "\n");

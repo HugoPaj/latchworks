@@ -152,6 +152,13 @@ export interface LayoutRect extends Box {
    * can be reached (a piece of the foundry's own metal); a conductor for extraction, never exported.
    */
   role?: "channel" | "sd" | "gate" | "bar" | "contact" | "strap" | "rail" | "bus" | "riser" | "tap" | "implant" | "well" | "guard" | "dummy" | "body" | "head" | "plate" | "route" | "via" | "marker" | "user" | "cell" | "fill" | "keepout" | "pin";
+  /**
+   * A non-Manhattan polygon (45° or any angle): its ordered vertices in integer nm, not closed
+   * (the last vertex joins the first). `x1..y2` stay its exact bounding box, so indexing,
+   * hit-testing and every box-based pass keep working; GDS/OASIS write the true polygon, and
+   * DRC and extraction see it as the rectangles inscribed in it (`rectilinearView`).
+   */
+  points?: [number, number][];
 }
 
 /** Shapes that stand in for a fixed foundry cell's geometry (its keep-out and pins): not drawn by us, never exported. */
@@ -292,6 +299,8 @@ export interface LayoutDevice {
   folds?: number;
   /** Orientation the generator drew it in, when not R0. */
   orientation?: DeviceOrientation;
+  /** RF MOS: gate contacts at both ends of the fingers (`doubleGateContact`). */
+  doubleGateContact?: boolean;
 }
 
 // ---------- layout constraints (core/layout-constraints.ts checks them) ----------
@@ -345,6 +354,8 @@ export interface DeviceConstraint {
   orientation?: DeviceOrientation;
   /** Rows (MOS: the fingers split over rows) or legs (resistor: a serpentine). The finger count stays. */
   folds?: number;
+  /** RF MOS: gate contacts and a metal strap at both ends of the fingers (top and bottom), about a quarter of the gate resistance. */
+  doubleGateContact?: boolean;
 }
 
 export type LayoutConstraint = MatchedGroupConstraint | SymmetryConstraint | NetConstraint | DeviceConstraint;
@@ -378,6 +389,28 @@ export interface LayoutCell {
   chip?: ChipRing;
   /** The constraints the layout was generated with (`core/layout-constraints.ts`). */
   layoutConstraints?: LayoutConstraint[];
+  /** Set on a layout made by `generateRfProbeFrame` (`core/pad-ring-rf.ts`): the RF probe pads around a placed core. */
+  rfProbe?: RfProbeFrameInfo;
+}
+
+/** One pad of an RF probe frame. */
+export interface RfProbePad {
+  side: "W" | "E" | "N" | "S";
+  /** "G" ground, "S" RF signal, "DC" a DC supply or bias pad. */
+  kind: "G" | "S" | "DC";
+  net: string;
+  box: Box;
+}
+
+/** The RF probe frame of a layout (GSG / GSGSG on West and East, DC pads on North and South). */
+export interface RfProbeFrameInfo {
+  /** Placement id of the core. */
+  core: string;
+  pattern: "GSG" | "GSGSG";
+  pitch: number;
+  padSize: number;
+  ground: string;
+  pads: RfProbePad[];
 }
 
 /** Rotation of a placed sub-cell, degrees counter-clockwise (as GDS writes it). */

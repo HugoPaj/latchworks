@@ -7,6 +7,7 @@ import { createServer, type Server } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { addonsReport, installAddon, removeAddon } from "../core/addons-node.ts";
 import { foundryGdsBytes } from "../core/foundry-cells.ts";
 import { characterizeGmidNgspice, sizeFromGmidNgspice, type GmidOptions } from "../core/gmid.ts";
 import { checkInstalled, startRun, type Run } from "../core/ngspice.ts";
@@ -15,6 +16,8 @@ import {
   detectPhysicalTools,
   detectTool,
   PHYSICAL_TOOLS,
+  detectEmTools,
+  runEmJob,
   runNativeTool,
   runSignoffJob,
   type PhysicalTool,
@@ -35,6 +38,8 @@ export type Handler = (args: any) => unknown;
 
 /** Runs in progress, by the name the UI gave them. */
 const jobs = new Map<string, Run>();
+/** EM jobs running, by the name the UI gave them (core/em-job.ts). */
+const emJobs = new Map<string, AbortController>();
 /** Jobs that were told to stop before they had started. */
 const stoppedEarly = new Set<string>();
 /** Large results kept on disk so their signals can be fetched when they are plotted. */
@@ -461,6 +466,23 @@ export const handlers: Record<string, Handler> = {
     }
     return runSignoffJob(job, { techDir: dir });
   },
+  // On-demand add-ons (core/addons.ts): openEMS and Xyce, pinned archives checked before unpacking.
+  addonsStatus: () => addonsReport(),
+  installAddon: ({ id, archive }) => installAddon(String(id ?? ""), typeof archive === "string" && archive ? { archive } : {}),
+  removeAddon: ({ id }) => removeAddon(String(id ?? "")),
+  // EM solvers (FastHenry bundled, openEMS as an add-on) and one EM job, built by core/em-extract.ts.
+  detectEmTools: () => detectEmTools(),
+  runEmJob: async ({ job }) => {
+    const stop = new AbortController();
+    const name = typeof job?.job === "string" ? job.job : null;
+    if (name && stoppedEarly.delete(name)) stop.abort();
+    if (name) emJobs.set(name, stop);
+    try {
+      return await runEmJob(job, { signal: stop.signal });
+    } finally {
+      if (name && emJobs.get(name) === stop) emJobs.delete(name);
+    }
+  },
   // A foundry cell's GDS file (bipolars, pads) from the installed PDK, for layout export.
   readPdkCellFile: ({ pdkId, file }) => {
     const id = String(pdkId ?? "");
@@ -548,7 +570,9 @@ export const handlers: Record<string, Handler> = {
   cancel: ({ jobs: names }) => {
     for (const name of names as string[]) {
       const run = jobs.get(name);
+      const em = emJobs.get(name);
       if (run) run.cancel();
+      else if (em) em.abort();
       else {
         // The request to stop can arrive before the run has been set up.
         if (stoppedEarly.size > 256) stoppedEarly.clear();

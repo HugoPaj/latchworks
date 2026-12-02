@@ -130,24 +130,34 @@ export interface ResultSet {
   tones?: number[];
 }
 
+/** Variables the viewer derives from S-parameters (mixed-mode, Z / Y, passive L, C, Q): see ui/wave-rf.ts. */
+export const isRfDerived = (name: string) => /^(?:s(?:dd|cc|cd|dc)|[zy](?:re|im))_\d+_\d+$/.test(name) || ["rf_cmrr", "rf_leff", "rf_ceff", "rf_q", "rf_zin_re", "rf_zin_im"].includes(name);
+
 /** The variable a trace (a net name, or a literal such as "i(vv1)", "s_2_1", "loop_gain") refers to. */
 export const traceVariable = (trace: string) =>
   trace.startsWith("=") ||
+  isRfDerived(trace) ||
   /^[a-z_@]+\(.*\)$/.test(trace) ||
   trace.startsWith("@") ||
   trace.includes("_spectrum") ||
   /^s_\d+_\d+$/.test(trace) ||
   trace === "loop_gain" ||
   trace === "nf" ||
-  trace === "nfmin"
+  trace === "nfmin" ||
+  trace === "phase_noise"
     ? trace
     : `v(${trace})`;
 
 /** Unit of a variable, from its name. */
 export function variableUnit(name: string): string {
   if (name.endsWith("_spectrum")) return "V/√Hz";
-  if (name === "nf" || name === "nfmin") return "dB";
-  if (/^s_\d+_\d+$/.test(name) || name === "loop_gain") return "";
+  if (name === "phase_noise") return "dBc/Hz";
+  if (name === "nf" || name === "nfmin" || name === "rf_cmrr") return "dB";
+  if (/^s(?:dd|cc|cd|dc)?_\d+_\d+$/.test(name) || name === "loop_gain" || name === "rf_q") return "";
+  if (/^z(?:re|im)_/.test(name) || name === "rf_zin_re" || name === "rf_zin_im") return "Ω";
+  if (/^y(?:re|im)_/.test(name)) return "S";
+  if (name === "rf_leff") return "H";
+  if (name === "rf_ceff") return "F";
   if (name.startsWith("i(") || name.startsWith("@")) return "A";
   return "V";
 }
@@ -160,8 +170,19 @@ export function variableLabel(name: string): string {
   if (name === "loop_gain") return "Loop gain";
   if (name === "nf") return "Noise figure (NF)";
   if (name === "nfmin") return "Minimum NF (NFmin)";
+  if (name === "phase_noise") return "Phase noise L(f)";
   const sp = /^s_(\d+)_(\d+)$/.exec(name);
   if (sp) return `S${sp[1]}${sp[2]}`;
+  const mm = /^s(dd|cc|cd|dc)_(\d+)_(\d+)$/.exec(name);
+  if (mm) return `S${mm[1]}${mm[2]}${mm[3]}`;
+  const zy = /^([zy])(re|im)_(\d+)_(\d+)$/.exec(name);
+  if (zy) return `${zy[2] === "re" ? "Re" : "Im"} ${zy[1].toUpperCase()}${zy[3]}${zy[4]}`;
+  if (name === "rf_cmrr") return "CMRR";
+  if (name === "rf_leff") return "L_eff";
+  if (name === "rf_ceff") return "C_eff";
+  if (name === "rf_q") return "Q";
+  if (name === "rf_zin_re") return "Re Zin";
+  if (name === "rf_zin_im") return "Im Zin";
   const v = /^v\((.*)\)$/.exec(name);
   if (v) return v[1].toUpperCase();
   const xi = /^i\(x([^:)]+):(\d+)\)$/.exec(name);
@@ -182,9 +203,11 @@ export const isUserVariable = (name: string) =>
   /^i\(@[rcl][^[]+\[i\]\)$/.test(name) ||
   /^@[rcl][^[]+\[i\]$/.test(name) ||
   /^s_\d+_\d+$/.test(name) ||
+  isRfDerived(name) ||
   name === "loop_gain" ||
   name === "nf" ||
   name === "nfmin" ||
+  name === "phase_noise" ||
   name.endsWith("_spectrum");
 
 function columnsOf(p: PlotData, from = 0, to = p.points): Map<string, { re: Float64Array; im?: Float64Array }> {
@@ -273,7 +296,7 @@ export function resultSets(plots: PlotData[], sweep: SweepInfo | null, sim: SimS
   const noiseLog = sim?.noise ? sim.noise.scale !== "lin" : true;
   push(
     "noise",
-    { name: "Frequency", unit: "Hz", log: noiseLog },
+    { name: of("noise").some((p) => p.vars.some((v) => v.name === "phase_noise")) ? "Offset frequency" : "Frequency", unit: "Hz", log: noiseLog },
     outerName,
     of("noise").map((p, i) => {
       const t = totals.find((q) => (q.run?.index ?? 0) === (p.run?.index ?? 0)) ?? totals[i];

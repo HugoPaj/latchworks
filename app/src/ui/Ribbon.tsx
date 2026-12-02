@@ -19,7 +19,20 @@ import { VIA_LAYERS } from "../../../core/layout-edit.ts";
 import { useCollab } from "../collab/session.ts";
 import { sourceDiff, useLayoutXl } from "../model/layout-xl-store.ts";
 
-type Special = "devices" | "sources" | "analog" | "blocks" | "corner" | "annotate" | "more-analyses" | "layout-options" | "layout-draw-options";
+type Special =
+  | "devices"
+  | "sources"
+  | "analog"
+  | "blocks"
+  | "corner"
+  | "annotate"
+  | "more-analyses"
+  | "sim-tools"
+  | "layout-options"
+  | "layout-shapes"
+  | "layout-insert"
+  | "layout-clear"
+  | "layout-align";
 
 /** Icon and menu heading for each kind of PDK device. */
 export const DEVICE_ICON: Record<DeviceKind, IconName> = { nmos: "nmos", pmos: "pmos", resistor: "res", capacitor: "cap", diode: "diode", npn: "npn", pnp: "pnp" };
@@ -35,7 +48,7 @@ interface Group {
   items: (string | { special: Special })[];
 }
 
-const HELP_TAB: { id: RibbonTab; label: string; groups: Group[] } = { id: "help", label: "Help", groups: [{ label: "Learn", items: ["tutorial", "shortcuts"] }, { label: "Latchworks", items: ["about"] }] };
+const HELP_TAB: { id: RibbonTab; label: string; groups: Group[] } = { id: "help", label: "Help", groups: [{ label: "Learn", items: ["tutorial", "shortcuts"] }, { label: "Latchworks", items: ["addons", "about"] }] };
 
 const TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
   {
@@ -61,7 +74,6 @@ const TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
       { label: "Clipboard", items: ["copy", "paste", "duplicate"] },
       { label: "Arrange", items: ["rotate", "flip"] },
       { label: "Selection", items: ["all", "delete"] },
-      { label: "History", items: ["undo", "redo"] },
       { label: "Versions", items: ["compare", "keep-version"] },
       { label: "Review", items: ["comment-add", "comments"] },
     ],
@@ -71,13 +83,10 @@ const TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
     label: "Simulate",
     groups: [
       { label: "Run", items: ["simulate", "autorun", "jobs"] },
-      { label: "Setup", items: ["sim-setup", "sim-vars", { special: "corner" }] },
-      // Stability, S-parameters and Monte Carlo share one menu, and the AI agent lives under
-      // Export → Together, so the tab fits one row at 1280 px.
-      { label: "Analyses", items: ["sim-dc", "sim-ac", "sim-noise", "sim-sweep", { special: "more-analyses" }, "sim-options"] },
+      { label: "Setup", items: ["sim-setup", "sim-vars", { special: "corner" }, { special: "more-analyses" }] },
       { label: "Results", items: ["probe", "waves", "checks", "run-history"] },
       { label: "Specs", items: ["specs-run", "specs"] },
-      { label: "Inspect", items: ["gmid", "verification", "netlist"] },
+      { label: "Tools", items: [{ special: "sim-tools" }] },
     ],
   },
   {
@@ -99,7 +108,6 @@ const TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
       { label: "Schematic", items: ["export-spice", "export-xschem"] },
       { label: "Tapeout", items: ["tapeout"] },
       { label: "Waveforms", items: ["export-png", "export-csv"] },
-      { label: "Together", items: ["share", "agent", "review-mode", "proposals"] },
     ],
   },
   HELP_TAB,
@@ -111,41 +119,31 @@ const LAYOUT_TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
     id: "layout",
     label: "Layout",
     groups: [
-      { label: "Generate", items: ["lay-generate", "lay-eco", { special: "layout-options" }, "lay-inspector"] },
+      { label: "Generate", items: ["lay-generate", "lay-eco", { special: "layout-options" }] },
       { label: "Tools", items: ["lay-select", "lay-move", "lay-route", "lay-route-mode", "lay-ruler"] },
-      { label: "Draw", items: ["lay-rect", "lay-polygon", "lay-path", "lay-via", { special: "layout-draw-options" }] },
-      { label: "Metal", items: ["lay-m1", "lay-m2", "lay-m3", "lay-m4", "lay-m5", "lay-m6", "lay-m7"] },
+      { label: "Draw", items: ["lay-rect", "lay-path", "lay-via", { special: "layout-shapes" }] },
+      { label: "Insert", items: [{ special: "layout-insert" }] },
       { label: "Arrange", items: ["lay-rotate", "lay-flip"] },
-      { label: "Hierarchy", items: ["lay-place-cell", "lay-descend", "lay-return", "lay-update-placed"] },
-      { label: "Chip", items: ["lay-padring"] },
-      { label: "History", items: ["lay-undo", "lay-redo"] },
-      { label: "Show", items: ["lay-fit", "lay-ratsnest", "lay-marknet", "lay-clear-marks", "lay-clear-rulers"] },
+      { label: "View", items: ["lay-fit", "lay-ratsnest", "lay-marknet", { special: "layout-clear" }] },
     ],
   },
   {
     id: "edit",
     label: "Edit",
     groups: [
-      { label: "Modify", items: ["lay-stretch", "lay-chop", "lay-merge", "lay-delete", "lay-rotate", "lay-flip"] },
+      { label: "Modify", items: ["lay-stretch", "lay-chop", "lay-merge", "lay-delete"] },
       { label: "Copy", items: ["lay-copy", "lay-paste", "lay-duplicate", "lay-array"] },
-      { label: "Pins", items: ["lay-pin", "lay-label"] },
-      { label: "Align", items: ["lay-align-left", "lay-align-hcenter", "lay-align-right", "lay-align-top", "lay-align-vcenter", "lay-align-bottom"] },
-      { label: "Distribute", items: ["lay-distribute-x", "lay-distribute-y"] },
-      { label: "History", items: ["lay-undo", "lay-redo"] },
+      { label: "Align", items: [{ special: "layout-align" }] },
     ],
   },
   {
     id: "verify",
     label: "Verify",
     groups: [
-      { label: "DRC", items: ["lay-drc"] },
-      { label: "LVS", items: ["lay-lvs"] },
-      { label: "Sign-off", items: ["lay-signoff", "lay-signoff-drc", "lay-signoff-lvs"] },
-      { label: "Chip finishing", items: ["lay-padring", "lay-padring-remove", "lay-density", "lay-fill", "lay-unfill", "lay-signoff-finish"] },
-      { label: "Extraction", items: ["lay-pex", "lay-pex-signoff", "lay-pex-import", "lay-heatmaps"] },
-      { label: "Compare", items: ["lay-pre", "lay-post", "lay-post-specs", "lay-post-corners", "lay-rank-nets"] },
-      { label: "Panel", items: ["lay-panel"] },
-      { label: "Review", items: ["comment-add", "comments"] },
+      { label: "Verify", items: ["lay-drc", "lay-lvs", "lay-density", "lay-signoff"] },
+      { label: "PEX", items: ["lay-pex", "lay-heatmaps", "lay-post-specs"] },
+      { label: "Chip", items: ["lay-padring", "lay-fill"] },
+      { label: "Panel", items: ["lay-panel", "comments"] },
     ],
   },
   {
@@ -379,7 +377,7 @@ function Sources() {
 
 function AnalogRf() {
   const groups: [string, string[]][] = [
-    ["Probes & RF", ["iprobe", "port", "tline", "balun"]],
+    ["Probes & RF", ["iprobe", "port", "tline", "balun", "sparam", "mutual"]],
     ["Controlled sources", ["vcvs", "vccs", "ccvs", "cccs"]],
     ["Behavioral & Mixed-Signal", ["bsource", "vswitch", "opamp", "verilog"]],
   ];
@@ -466,21 +464,49 @@ function Blocks() {
   );
 }
 
+function CommandMenuItem({ id, close, compact }: { id: string; close: () => void; compact?: boolean }) {
+  const c = command(id);
+  const cellId = useApp((s) => (id === "lay-return" || LAYOUT_NO_LAYOUT_OK.has(id) ? "" : s.cellId));
+  const descended = useApp((s) => (id === "lay-return" ? s.hierarchyStack.length > 0 : false));
+  const mask = useLayout((l) => (id.startsWith("lay-") ? layoutButtonMask(l, id, cellId, descended) : 0));
+  const disabled = (mask & 2) !== 0;
+  return (
+    <button key={id} role="menuitem" data-tut-id={`rb-${id}`} disabled={disabled} onClick={() => (c.run(), close())}>
+      <Icon name={c.icon ?? "about"} size={18} />
+      {compact ? (
+        <span className="menu-grow">{c.short}</span>
+      ) : (
+        <span className="menu-two"><b>{c.label}</b>{c.hint && <small>{c.hint}</small>}</span>
+      )}
+      {c.keys && <kbd>{c.keys}</kbd>}
+    </button>
+  );
+}
+
 function MoreAnalyses() {
   return (
-    <Dropdown className="rb-btn" tutId="rb-more-analyses" title="Stability, S-parameters, harmonic balance, pole-zero and Monte Carlo" button={<><Icon name="simMc" size={22} /><span>More <Icon name="down" size={10} /></span></>}>
+    <Dropdown className="rb-btn" tutId="rb-more-analyses" title="DC, AC, noise, sweep, stability, S-parameters, harmonic balance, pole-zero and Monte Carlo" button={<><Icon name="simMc" size={22} /><span>Analyses <Icon name="down" size={10} /></span></>}>
+      {(close) => (
+        <div className="menu-scroll">
+          <p className="menu-title">Analyses</p>
+          {(["sim-dc", "sim-ac", "sim-noise", "sim-sweep", "sim-stb", "sim-sp", "sim-hb", "sim-pz", "sim-mc", "sim-options"] as const).map((id) => (
+            <CommandMenuItem key={id} id={id} close={close} />
+          ))}
+        </div>
+      )}
+    </Dropdown>
+  );
+}
+
+function SimTools() {
+  return (
+    <Dropdown className="rb-btn" tutId="rb-sim-tools" title="Sizing, impedance matching, optimizer, lint and SPICE netlist" button={<><Icon name="opPoint" size={22} /><span>Tools <Icon name="down" size={10} /></span></>}>
       {(close) => (
         <>
-          <p className="menu-title">More analyses</p>
-          {(["sim-stb", "sim-sp", "sim-hb", "sim-pz", "sim-mc"] as const).map((id) => {
-            const c = command(id);
-            return (
-              <button key={id} role="menuitem" data-tut-id={`rb-${id}`} onClick={() => (c.run(), close())}>
-                <Icon name={c.icon ?? "simMc"} size={18} />
-                <span className="menu-two"><b>{c.label}</b><small>{c.hint}</small></span>
-              </button>
-            );
-          })}
+          <p className="menu-title">Design &amp; Inspect</p>
+          {(["gmid", "rf-sizing", "rf-match", "verification", "netlist"] as const).map((id) => (
+            <CommandMenuItem key={id} id={id} close={close} />
+          ))}
         </>
       )}
     </Dropdown>
@@ -537,16 +563,21 @@ function LayoutOptions() {
   );
 }
 
-/** Via tool layers and path width. */
-function LayoutDrawOptions() {
+/** Polygon, Pin, Label, and Via & Path options. */
+function LayoutShapes() {
   const draw = useLayout((s) => s.draw);
   const pdk = derived()?.env.pdk;
   const check = (on: boolean) => <span className="menu-check">{on && <Icon name="check" size={12} />}</span>;
   const name = (l: LayerName) => (pdk ? layerTitle(pdk, l) : LAYER[l].label);
   return (
-    <Dropdown className="rb-btn" title="Which layers the Via tool joins, and the Path tool's width" button={<><Icon name="setup" size={22} /><span>Via &amp; Path <Icon name="down" size={10} /></span></>}>
-      {() => (
-        <div data-layout="draw-options">
+    <Dropdown className="rb-btn" title="Polygon, Pin, Label, and Via & Path options" button={<><Icon name="polygon" size={22} /><span>More <Icon name="down" size={10} /></span></>}>
+      {(close) => (
+        <div className="menu-scroll" data-layout="draw-options">
+          <p className="menu-title">Shapes &amp; Pins</p>
+          {(["lay-polygon", "lay-pin", "lay-label"] as const).map((id) => (
+            <CommandMenuItem key={id} id={id} close={close} />
+          ))}
+          <hr />
           <p className="menu-title">Via from</p>
           {VIA_LAYERS.slice(0, -1).map((l) => (
             <button key={`f${l}`} role="menuitemradio" aria-checked={draw.viaFrom === l} onClick={() => layoutActions.setDraw({ viaFrom: l, ...(VIA_LAYERS.indexOf(draw.viaTo) <= VIA_LAYERS.indexOf(l) ? { viaTo: VIA_LAYERS[VIA_LAYERS.indexOf(l) + 1] === "POLY" ? "MET1" : VIA_LAYERS[VIA_LAYERS.indexOf(l) + 1] } : {}) })}>{check(draw.viaFrom === l)}{name(l)}</button>
@@ -560,6 +591,64 @@ function LayoutDrawOptions() {
           <p className="menu-title">Path width</p>
           {[1, 2, 3, 5].map((k) => (
             <button key={k} role="menuitemradio" aria-checked={draw.pathScale === k} onClick={() => layoutActions.setDraw({ pathScale: k })}>{check(draw.pathScale === k)}{k === 1 ? "Minimum width of the layer" : `${k} x the minimum width`}</button>
+          ))}
+        </div>
+      )}
+    </Dropdown>
+  );
+}
+
+/** Hierarchy and Chip & RF insertion menu. */
+function LayoutInsert() {
+  return (
+    <Dropdown className="rb-btn" title="Place sub-cells, descend/return, pad ring, RF passives and probe frames" button={<><Icon name="block" size={22} /><span>Insert <Icon name="down" size={10} /></span></>}>
+      {(close) => (
+        <div className="menu-scroll">
+          <p className="menu-title">Hierarchy</p>
+          {(["lay-place-cell", "lay-descend", "lay-return", "lay-update-placed"] as const).map((id) => (
+            <CommandMenuItem key={id} id={id} close={close} />
+          ))}
+          <hr />
+          <p className="menu-title">Chip &amp; RF</p>
+          {(["lay-padring", "lay-rf-device", "lay-rf-probe"] as const).map((id) => (
+            <CommandMenuItem key={id} id={id} close={close} />
+          ))}
+        </div>
+      )}
+    </Dropdown>
+  );
+}
+
+/** Clear marked nets and rulers. */
+function LayoutClear() {
+  return (
+    <Dropdown className="rb-btn" title="Clear marked nets or rulers" button={<><Icon name="trash" size={22} /><span>Clear <Icon name="down" size={10} /></span></>}>
+      {(close) => (
+        <>
+          <p className="menu-title">Clear</p>
+          {(["lay-clear-marks", "lay-clear-rulers"] as const).map((id) => (
+            <CommandMenuItem key={id} id={id} close={close} compact />
+          ))}
+        </>
+      )}
+    </Dropdown>
+  );
+}
+
+/** Align and distribute menu. */
+function LayoutAlign() {
+  return (
+    <Dropdown className="rb-btn" title="Align or distribute selected items" button={<><Icon name="alignLeft" size={22} /><span>Align <Icon name="down" size={10} /></span></>}>
+      {(close) => (
+        <div className="menu-scroll">
+          <p className="menu-title">Align</p>
+          {(["lay-align-left", "lay-align-hcenter", "lay-align-right", "lay-align-top", "lay-align-vcenter", "lay-align-bottom"] as const).map((id) => (
+            <CommandMenuItem key={id} id={id} close={close} compact />
+          ))}
+          <hr />
+          <p className="menu-title">Distribute</p>
+          {(["lay-distribute-x", "lay-distribute-y"] as const).map((id) => (
+            <CommandMenuItem key={id} id={id} close={close} compact />
           ))}
         </div>
       )}
@@ -658,7 +747,21 @@ function useRibbonFit(tab: RibbonTab, sizes: number[]) {
 }
 
 type Item = Group["items"][number];
-const SPECIAL_ICON: Record<Special, IconName> = { devices: "chip", sources: "pwl", analog: "opamp", blocks: "block", corner: "corner", annotate: "opPoint", "more-analyses": "simMc", "layout-options": "setup", "layout-draw-options": "setup" };
+const SPECIAL_ICON: Record<Special, IconName> = {
+  devices: "chip",
+  sources: "pwl",
+  analog: "opamp",
+  blocks: "block",
+  corner: "corner",
+  annotate: "opPoint",
+  "more-analyses": "simMc",
+  "sim-tools": "opPoint",
+  "layout-options": "setup",
+  "layout-shapes": "polygon",
+  "layout-insert": "block",
+  "layout-clear": "trash",
+  "layout-align": "alignLeft",
+};
 const itemIcon = (it: Item): IconName => (typeof it === "string" ? command(it).icon ?? "about" : SPECIAL_ICON[it.special]);
 const itemKey = (it: Item) => (typeof it === "string" ? it : it.special);
 
@@ -671,8 +774,12 @@ function RibbonItem({ it }: { it: Item }) {
     case "blocks": return <Blocks />;
     case "annotate": return <AnnotateMenu />;
     case "more-analyses": return <MoreAnalyses />;
+    case "sim-tools": return <SimTools />;
     case "layout-options": return <LayoutOptions />;
-    case "layout-draw-options": return <LayoutDrawOptions />;
+    case "layout-shapes": return <LayoutShapes />;
+    case "layout-insert": return <LayoutInsert />;
+    case "layout-clear": return <LayoutClear />;
+    case "layout-align": return <LayoutAlign />;
     default: return <Corner />;
   }
 }
@@ -744,13 +851,14 @@ export function Ribbon() {
               <>
                 <p className="menu-title">Workspace</p>
               {([
-                ["schematic", "schematic", "Schematic", "Draw and simulate circuits"],
-                ["layout", "grid", "Layout", "GDSII, DRC, LVS and extraction"],
-                ["digital", "verilog", "Digital", "RTL to GDS flow"],
-              ] as const).map(([id, icon, name, note]) => (
+                ["schematic", "schematic", "Schematic", "Draw and simulate circuits", "Ctrl+1"],
+                ["layout", "grid", "Layout", "GDSII, DRC, LVS and extraction", "Ctrl+2"],
+                ["digital", "verilog", "Digital", "RTL to GDS flow", "Ctrl+3"],
+              ] as const).map(([id, icon, name, note, keys]) => (
                 <button key={id} role="menuitem" className={workspace === id ? "on" : ""} onClick={() => (actions.setWorkspace(id), close())}>
                   <Icon name={icon} size={16} />
                   <span className="menu-two menu-grow"><b>{name}</b><small>{note}</small></span>
+                  <kbd>{keys}</kbd>
                   <span className="menu-check">{workspace === id && <Icon name="check" size={12} />}</span>
                 </button>
               ))}

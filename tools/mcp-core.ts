@@ -23,6 +23,7 @@ import { contextOf, measureAll, sourcesOf } from "../app/src/model/specs.ts";
 import type { Env } from "../core/model/symbols.ts";
 import { defaultSim, uid, type Cell, type Measurement, type Project, type SimSettings } from "../core/model/types.ts";
 import { runPlannedHeadless } from "./cli.ts";
+import type { TransientPhaseNoise } from "../core/rf-phase-noise.ts";
 import { TOOL_SCHEMAS } from "./mcp-schemas.ts";
 import type { SocketLike } from "./mcp-session.ts";
 
@@ -178,6 +179,8 @@ export interface SimOut {
   warnings: string[];
   runs: number;
   netlist: string;
+  /** Phase noise from the transient (sim.pnoise on). */
+  phaseNoise?: TransientPhaseNoise;
 }
 
 export async function simulateCell(cell: Cell, env: Env, o: { corner?: string; engine?: SimulatorEngine; temperature?: number; sim?: SimSettings; signal?: AbortSignal } = {}): Promise<SimOut> {
@@ -194,6 +197,7 @@ export async function simulateCell(cell: Cell, env: Env, o: { corner?: string; e
   let seconds = 0;
   const warnings: string[] = [];
   let netlist = "";
+  let phaseNoise: TransientPhaseNoise | undefined;
   for (const planned of plan.runs) {
     if (o.signal?.aborted) throw new ToolError("Request cancelled.");
     const r = await runPlannedHeadless(planned, env.pdk as LoadedPdk, engine);
@@ -201,8 +205,9 @@ export async function simulateCell(cell: Cell, env: Env, o: { corner?: string; e
     seconds += r.seconds;
     warnings.push(...r.warnings);
     netlist ||= r.netlist;
+    phaseNoise ??= r.phaseNoise;
   }
-  return { plots, seconds, warnings: [...new Set(warnings)], runs: plan.runs.length, netlist };
+  return { plots, seconds, warnings: [...new Set(warnings)], runs: plan.runs.length, netlist, ...(phaseNoise ? { phaseNoise } : {}) };
 }
 
 /** Spec (and extra) measurements of one run, keyed by measurement name. */

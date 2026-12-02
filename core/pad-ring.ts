@@ -27,6 +27,7 @@ export { PAD_SIDES, PAD_SIDE_NAMES, chipFinishing, type ChipFinishingInfo, type 
 export { bondpadCell, sealRingCell, sealRingDepth, sealRingGds } from "./pad-ring-drawn.ts";
 export { pinApproaches } from "./pad-ring-route.ts";
 export { padNetlistFile, padRingCircuit, readSubckts } from "./pad-ring-lvs.ts";
+export { generateRfProbeFrame, removeRfProbeFrame, type RfProbeFrameOptions, type RfProbeFrameResult } from "./pad-ring-rf.ts";
 
 /** One pad the caller asks for. Pads of a side are placed in the order given: left to right on the south and north sides, bottom to top on the east and west. */
 export interface PadRequest {

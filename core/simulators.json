@@ -1,9 +1,11 @@
 {
   "ngspice": {
     "label": "ngspice 47 (bundled)",
-    "description": "The bundled open-source SPICE engine with OSDI Verilog-A models. Always available.",
+    "description": "The bundled open-source SPICE engine with OSDI Verilog-A models. Always available. No harmonic balance (no .hb, no .pss); oscillator phase noise comes from a transient with noise sources.",
     "capabilities": {
       "harmonicBalance": false,
+      "hbMultiTone": false,
+      "hbOscillator": false,
       "multiCore": false,
       "osdi": true,
       "sparam": true,
@@ -15,9 +17,11 @@
   },
   "xyce": {
     "label": "Xyce (Sandia)",
-    "description": "Massively parallel SPICE engine with harmonic balance. Uses MPI for multi-core runs when available.",
+    "description": "SPICE engine with driven harmonic balance (.HB, one or more tones), S-parameters (.LIN) and noise. Uses MPI for multi-core runs when available. Xyce has no HB noise and no phase-noise analysis.",
     "capabilities": {
       "harmonicBalance": true,
+      "hbMultiTone": true,
+      "hbOscillator": true,
       "multiCore": true,
       "osdi": false,
       "sparam": true,
@@ -29,9 +33,11 @@
   },
   "vacask": {
     "label": "VACASK",
-    "description": "Modern Verilog-A-native SPICE engine (OSDI device models, Spectre-like netlists).",
+    "description": "Verilog-A-native SPICE engine (OSDI device models, Spectre-like netlists). Latchworks runs its operating point, DC, AC, noise and transient analyses; VACASK's own hb, hbac and pss analyses (0.3.4) are not driven from Latchworks yet.",
     "capabilities": {
       "harmonicBalance": false,
+      "hbMultiTone": false,
+      "hbOscillator": false,
       "multiCore": true,
       "osdi": true,
       "sparam": false,

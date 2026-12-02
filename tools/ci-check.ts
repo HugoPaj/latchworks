@@ -6,7 +6,8 @@
 //      `<program> mcp --project <folder>` the way the app's setup command does, and the window
 //      sees the edit, undoes it and saves both;
 //   4. `--selftest-signoff`: the bundled KLayout, Magic and Netgen run an inverter through every
-//      PDK's DRC and LVS decks, and each result, read as the app reads it, is clean.
+//      PDK's DRC and LVS decks, and each result, read as the app reads it, is clean; when the
+//      build bundles FastHenry, it solves each PDK's spiral and the result is a passive network.
 //
 //   node tools/ci-check.ts <path to the latchworks program> [output folder]
 
@@ -14,6 +15,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { readSignoffRun } from "../core/signoff.ts";
+import { readEmRun } from "../core/em-job.ts";
 
 const exe = resolve(process.argv[2] ?? "");
 const out = resolve(process.argv[3] ?? "results");
@@ -68,6 +70,13 @@ function signoffCheck() {
       ok &&= clean;
       lines.push(`${x.job.pdkId} ${x.job.check}: ${clean ? "clean" : "NOT CLEAN"} in ${x.seconds.toFixed(1)} s: ${rep.summary}`);
       if (!clean) lines.push(rep.log.slice(-2000));
+    }
+    if (r.emTools?.fasthenry) lines.push(`fasthenry: ${r.emTools.fasthenry.version ?? "?"} (${r.emTools.fasthenry.source ?? "not found"}) ${r.emTools.fasthenry.path ?? ""}`);
+    for (const x of r.em ?? []) {
+      const rep = readEmRun(x.job, x.run, { model: false });
+      ok &&= rep.ok;
+      lines.push(`${x.job.pdkId} EM ${x.job.solver}: ${rep.ok ? "solved" : "FAILED"} in ${x.seconds.toFixed(1)} s: ${rep.summary}`);
+      if (!rep.ok) lines.push(rep.log.slice(-2000));
     }
   } catch (e) {
     lines.push(`no readable report: ${(e as Error).message}`);

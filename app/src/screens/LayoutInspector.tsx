@@ -9,6 +9,7 @@ import { LAYERS, layerTitle, PATTERN_LABEL, freeConstraintId, type DeviceOrienta
 import { currentCell, useApp } from "../store.ts";
 import { layoutActions, useLayout } from "../model/layout-store.ts";
 import { constraintFindings, layoutXlActions, sourceDiff, useLayoutXl } from "../model/layout-xl-store.ts";
+import { Select } from "../ui/Select.tsx";
 import { usePdk } from "./LayoutPanels.tsx";
 
 const um = (nm: number) => (nm / 1000).toFixed(3).replace(/\.?0+$/, "") || "0";
@@ -58,9 +59,9 @@ function ShapeSection({ layout, id }: { layout: LayoutCell; id: string }) {
       <div className="si-head"><span>Shape</span><span className="muted">{s.id}{s.device ? ` · of ${s.device}` : ""}{s.role ? ` · ${s.role}` : ""}</span></div>
       <label className="si-field">
         <span className="si-insp-k">Layer</span>
-        <select value={s.layer} aria-label="Layer" onChange={(e) => edit({ layer: e.target.value as LayerName })}>
+        <Select value={s.layer} aria-label="Layer" onChange={(e) => edit({ layer: e.target.value as LayerName })}>
           {LAYERS.map((l) => <option key={l.name} value={l.name}>{pdk ? layerTitle(pdk, l.name) : l.label}</option>)}
-        </select>
+        </Select>
       </label>
       <TextField label="Net" value={s.net ?? ""} placeholder="none" onCommit={(net) => edit({ net })} />
       <div className="si-insp-grid">
@@ -69,7 +70,7 @@ function ShapeSection({ layout, id }: { layout: LayoutCell; id: string }) {
         <UmField label="x2" nm={s.x2} onCommit={(x2) => edit({ x2 })} />
         <UmField label="y2" nm={s.y2} onCommit={(y2) => edit({ y2 })} />
       </div>
-      <div className="muted small">{um(s.x2 - s.x1)} × {um(s.y2 - s.y1)} µm. Edges snap to the manufacturing grid.</div>
+      <div className="muted small">{um(s.x2 - s.x1)} × {um(s.y2 - s.y1)} µm</div>
     </div>
   );
 }
@@ -80,9 +81,9 @@ function PinSection({ layout, sel }: { layout: LayoutCell; sel: { kind: "pin" | 
   const layerSelect = (layer: LayerName, on: (l: LayerName) => void) => (
     <label className="si-field">
       <span className="si-insp-k">Layer</span>
-      <select value={layer} aria-label="Layer" onChange={(e) => on(e.target.value as LayerName)}>
+      <Select value={layer} aria-label="Layer" onChange={(e) => on(e.target.value as LayerName)}>
         {LAYERS.filter((l) => l.kind === "metal" || l.kind === "poly").map((l) => <option key={l.name} value={l.name}>{pdk ? layerTitle(pdk, l.name) : l.label}</option>)}
-      </select>
+      </Select>
     </label>
   );
   if (sel.kind === "pin") {
@@ -150,23 +151,23 @@ function DeviceSection({ layout, dev }: { layout: LayoutCell; dev: LayoutDevice 
       {(mos || dev.kind === "resistor") && (
         <label className="si-field" title={mos ? "Rows the fingers are split over (it must divide the finger count)" : "Legs of a serpentine resistor"}>
           <span className="si-insp-k">{mos ? "Rows" : "Legs"}</span>
-          <select value={o?.folds ?? dev.folds ?? 1} aria-label={mos ? "Rows" : "Legs"} onChange={(e) => set({ folds: Number(e.target.value) > 1 ? Number(e.target.value) : undefined })}>
+          <Select value={o?.folds ?? dev.folds ?? 1} aria-label={mos ? "Rows" : "Legs"} onChange={(e) => set({ folds: Number(e.target.value) > 1 ? Number(e.target.value) : undefined })}>
             {[1, 2, 3, 4, 6, 8].filter((k) => !mos || (dev.fingers * (dev.m ?? 1)) % k === 0).map((k) => <option key={k} value={k}>{k}</option>)}
-          </select>
+          </Select>
         </label>
       )}
       <label className="si-field">
         <span className="si-insp-k">Orientation</span>
-        <select value={o?.orientation ?? "R0"} aria-label="Orientation" onChange={(e) => set({ orientation: e.target.value === "R0" ? undefined : (e.target.value as DeviceOrientation) })}>
+        <Select value={o?.orientation ?? "R0"} aria-label="Orientation" onChange={(e) => set({ orientation: e.target.value === "R0" ? undefined : (e.target.value as DeviceOrientation) })}>
           {ORIENTATIONS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-        </select>
+        </Select>
       </label>
       {mos && others.length > 0 && (
         <div className="si-insp-row">
-          <select value={abutTo} aria-label="Abut to" onChange={(e) => setAbutTo(e.target.value)}>
+          <Select value={abutTo} aria-label="Abut to" onChange={(e) => setAbutTo(e.target.value)}>
             <option value="">Abut to…</option>
             {others.map((d) => <option key={d.id} value={d.id}>{d.id}</option>)}
-          </select>
+          </Select>
           <button className="ghost small" disabled={!abutTo} data-layout="abut" onClick={() => layoutXlActions.abut(abutTo, dev.id)} title={`Move ${dev.id} against the device picked, as close as the rules allow`}>Abut</button>
         </div>
       )}
@@ -186,8 +187,8 @@ function RefSection({ layout, id }: { layout: LayoutCell; id: string }) {
       </div>
       <div className="si-insp-row">
         <span className="si-insp-k">Rotation</span><span>{r.rot}°{r.mirror ? ", mirrored" : ""}</span>
-        <button className="ghost small" onClick={() => layoutActions.rotateInstance()} title="Rotate 90° (T)">Rotate</button>
-        <button className="ghost small" onClick={() => layoutActions.flipInstance(undefined, "x")} title="Mirror (F)">Mirror</button>
+        <button className="ghost small" onClick={() => layoutActions.rotateInstance()} title="Rotate 90° (R)">Rotate</button>
+        <button className="ghost small" onClick={() => layoutActions.flipInstance(undefined, "x")} title="Flip horizontal (H, Shift+H vertical)">Mirror</button>
       </div>
       {r.nets && Object.keys(r.nets).length > 0 && <Row k="Pins" v={Object.entries(r.nets).map(([p, n]) => `${p}→${n}`).join("  ")} />}
     </div>
@@ -260,21 +261,21 @@ function ConstraintsSection({ layout }: { layout: LayoutCell }) {
           </div>
           {kind === "matched-group" ? (
             <>
-              <select value={pattern} aria-label="Pattern" onChange={(e) => setPattern(e.target.value as ModgenPattern)}>
+              <Select value={pattern} aria-label="Pattern" onChange={(e) => setPattern(e.target.value as ModgenPattern)}>
                 {(Object.keys(PATTERN_LABEL) as ModgenPattern[]).map((p) => <option key={p} value={p}>{PATTERN_LABEL[p]}</option>)}
-              </select>
+              </Select>
               <label className="si-check"><input type="checkbox" checked={dummies} onChange={(e) => setDummies(e.target.checked)} /> Dummies</label>
               <label className="si-check"><input type="checkbox" checked={guard} onChange={(e) => setGuard(e.target.checked)} /> Guard ring</label>
             </>
-          ) : <div className="muted small">Pick devices in pairs (1↔2, 3↔4); an odd last one sits on the axis. Use the Symmetric floorplan to place them.</div>}
+          ) : null}
         </>
       ) : (
         <>
-          <select value={net} aria-label="Net" onChange={(e) => setNet(e.target.value)}><option value="">Net…</option>{nets.map((n) => <option key={n} value={n}>{n}</option>)}</select>
-          <select value={role} aria-label="Role" onChange={(e) => setRole(e.target.value as typeof role)}>
+          <Select value={net} aria-label="Net" onChange={(e) => setNet(e.target.value)}><option value="">Net…</option>{nets.map((n) => <option key={n} value={n}>{n}</option>)}</Select>
+          <Select value={role} aria-label="Role" onChange={(e) => setRole(e.target.value as typeof role)}>
             <option value="">No role</option><option value="diff-pair">Differential pair</option><option value="shielded">Shielded</option><option value="supply">Supply</option><option value="clock">Clock</option>
-          </select>
-          {(role === "diff-pair" || role === "shielded") && <select value={partner} aria-label={role === "shielded" ? "Shield net" : "Partner net"} onChange={(e) => setPartner(e.target.value)}><option value="">{role === "shielded" ? "Shield net…" : "Partner net…"}</option>{nets.filter((n) => n !== net).map((n) => <option key={n} value={n}>{n}</option>)}</select>}
+          </Select>
+          {(role === "diff-pair" || role === "shielded") && <Select value={partner} aria-label={role === "shielded" ? "Shield net" : "Partner net"} onChange={(e) => setPartner(e.target.value)}><option value="">{role === "shielded" ? "Shield net…" : "Partner net…"}</option>{nets.filter((n) => n !== net).map((n) => <option key={n} value={n}>{n}</option>)}</Select>}
           <label className="si-field"><span className="si-insp-k">Min width</span><span className="si-unit"><input type="number" step="0.01" value={width} aria-label="Minimum width (µm)" onChange={(e) => setWidth(e.target.value)} /><i>µm</i></span></label>
         </>
       )}
@@ -315,16 +316,12 @@ export function LayoutInspector({ layout }: { layout: LayoutCell }) {
   const pin = useLayout((s) => s.selectedPin);
   return (
     <div className="si-inspector" data-layout="inspector">
-      <div className="si-tabs-row">
-        <b className="si-insp-title">Inspector</b>
-        <button className="x" title="Hide the inspector (Q)" aria-label="Close inspector" onClick={() => layoutXlActions.toggleInspector(false)}>×</button>
-      </div>
       <SyncSection layout={layout} />
       {shape && <ShapeSection layout={layout} id={shape} />}
       {dev && <DeviceSection layout={layout} dev={dev} />}
       {ref && <RefSection layout={layout} id={ref} />}
       {pin && <PinSection layout={layout} sel={pin} />}
-      {!shape && !dev && !ref && !pin && <div className="si-section muted small">Select a shape, a device or a placed cell to see and edit its properties.</div>}
+      {!shape && !dev && !ref && !pin && <div className="si-section muted small">No selection</div>}
       <ConstraintsSection layout={layout} />
     </div>
   );

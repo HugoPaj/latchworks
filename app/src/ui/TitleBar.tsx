@@ -4,6 +4,8 @@
 import { useEffect, useState } from "react";
 import { command } from "../shortcuts.ts";
 import { actions, pdkOf, useApp } from "../store.ts";
+import { canRedo, canUndo, layoutActions, useLayout } from "../model/layout-store.ts";
+import { useDigitalFlow } from "./digital-bridge.ts";
 import { Dropdown } from "./Dropdown.tsx";
 import { Logo } from "./Logo.tsx";
 import { Icon } from "./Icon.tsx";
@@ -45,9 +47,16 @@ export function TitleBar() {
   const runTime = useApp((s) => (s.sim.status === "running" ? elapsedText(s.sim.live?.seconds ?? 0) : ""));
   const runText = useApp((s) => (s.sim.status === "running" ? runReadout(s.sim).detail : ""));
   const dir = useApp((s) => s.dir);
+  const workspace = useApp((s) => s.workspace);
   // In a live session undo lives in the shared document (sharedUndo), not in the local history.
-  const canUndo = useApp((s) => (s.sharedUndo ? s.sharedUndo.undo : s.past.length > 0));
-  const canRedo = useApp((s) => (s.sharedUndo ? s.sharedUndo.redo : s.future.length > 0));
+  const canSchUndo = useApp((s) => (s.sharedUndo ? s.sharedUndo.undo : s.past.length > 0));
+  const canSchRedo = useApp((s) => (s.sharedUndo ? s.sharedUndo.redo : s.future.length > 0));
+  const canLayUndo = useLayout(canUndo);
+  const canLayRedo = useLayout(canRedo);
+  const undoEnabled = workspace === "layout" ? canLayUndo : workspace === "schematic" ? canSchUndo : false;
+  const redoEnabled = workspace === "layout" ? canLayRedo : workspace === "schematic" ? canSchRedo : false;
+  const digBusy = useDigitalFlow((d) => d.busy);
+  const digRun = useDigitalFlow((d) => d.run);
   const key = closedKey(dir, project.name);
   const [closed, setClosedState] = useState<string[]>(() => readClosed(key));
   useEffect(() => setClosedState(readClosed(key)), [key]);
@@ -66,8 +75,7 @@ export function TitleBar() {
   const open = project.cells.filter((c) => !closed.includes(c.id) || c.id === cellId);
   const hidden = project.cells.filter((c) => !open.includes(c));
   const closeTab = (id: string) => {
-    // The last tab closes the project (back to the start page); the tab is not remembered as closed.
-    if (open.length < 2) return command("close").run();
+    if (open.length <= 1) return;
     if (id === cellId) {
       const i = open.findIndex((c) => c.id === id);
       actions.openCell((open[i + 1] ?? open[i - 1]).id);
@@ -101,14 +109,33 @@ export function TitleBar() {
             <MenuItem id="export-png" close={close} label="Export waveforms as PNG…" />
             <MenuItem id="export-csv" close={close} label="Export waveforms as CSV…" />
             <hr />
+            <MenuItem id="share" close={close} label="Share…" />
+            <MenuItem id="agent" close={close} label="Connect AI Agent (MCP)…" />
+            <hr />
             <MenuItem id="preferences" close={close} label="Preferences…" />
             <MenuItem id="about" close={close} />
             <MenuItem id="close" close={close} />
           </>
         )}
       </Dropdown>
-      <button className="icon small" title="Undo (Ctrl+Z)" aria-label="Undo" disabled={!canUndo} onClick={() => actions.undo()}><Icon name="undo" size={14} /></button>
-      <button className="icon small" title="Redo (Ctrl+Shift+Z)" aria-label="Redo" disabled={!canRedo} onClick={() => actions.redo()}><Icon name="redo" size={14} /></button>
+      <button
+        className="icon small"
+        title="Undo (Ctrl+Z)"
+        aria-label="Undo"
+        disabled={!undoEnabled}
+        onClick={() => (workspace === "layout" ? layoutActions.undo() : workspace === "schematic" ? actions.undo() : undefined)}
+      >
+        <Icon name="undo" size={14} />
+      </button>
+      <button
+        className="icon small"
+        title="Redo (Ctrl+Shift+Z)"
+        aria-label="Redo"
+        disabled={!redoEnabled}
+        onClick={() => (workspace === "layout" ? layoutActions.redo() : workspace === "schematic" ? actions.redo() : undefined)}
+      >
+        <Icon name="redo" size={14} />
+      </button>
       <span className="tb-sep" />
       <nav className="tabs" aria-label="Schematics">
         {open.map((c) =>
@@ -122,11 +149,13 @@ export function TitleBar() {
               onKeyDown={(e) => (e.key === "Enter" || e.key === "Escape") && (e.target as HTMLInputElement).blur()}
             />
           ) : (
-            <span key={c.id} className={`tab closable${c.id === cellId ? " on" : ""}`}>
+            <span key={c.id} className={`tab${open.length > 1 ? " closable" : ""}${c.id === cellId ? " on" : ""}`}>
               <button className="tab-name" onClick={() => actions.openCell(c.id)} onDoubleClick={() => setRenaming(c.id)} onAuxClick={(e) => e.button === 1 && closeTab(c.id)} title="Double-click to rename">
                 {c.name}
               </button>
-              <button className="tab-close" title={open.length > 1 ? `Close ${c.name} (it stays in the project)` : "Close the project"} aria-label={`Close ${c.name}`} onClick={() => closeTab(c.id)}><Icon name="close" size={10} /></button>
+              {open.length > 1 && (
+                <button className="tab-close" title={`Close ${c.name} (it stays in the project)`} aria-label={`Close ${c.name}`} onClick={() => closeTab(c.id)}><Icon name="close" size={10} /></button>
+              )}
             </span>
           ),
         )}
@@ -148,7 +177,11 @@ export function TitleBar() {
       <span className="spacer" />
       {saveState !== "saved" || !hasFolder ? <span className={`save ${saveState}`} title="Latchworks saves every change into the project folder.">{saveText}</span> : null}
       <People />
-      {running ? (
+      {workspace === "digital" ? (
+        <button className="tb-run" disabled={digBusy || !digRun} title="Run RTL to GDS flow (F5)" onClick={() => digRun?.()}>
+          <Icon name="play" size={11} /> {digBusy ? "Running…" : "Run Flow"}
+        </button>
+      ) : running ? (
         <button className="tb-run stop" disabled={stopping} title={`Stop the simulation · ${runText}`} onClick={() => actions.stopSimulation()}><Icon name="stop" size={11} /> {stopping ? "Stopping…" : "Stop"}<span className="tb-run-time">{runTime}</span></button>
       ) : (
         <button className="tb-run" title="Simulate (F5)" onClick={() => void actions.simulate()}><Icon name="play" size={11} /> Simulate</button>

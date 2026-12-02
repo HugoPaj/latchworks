@@ -35,7 +35,17 @@ interface LayoutXlState {
   lastEco: EcoSummary | null;
 }
 
-export const useLayoutXl = create<LayoutXlState>(() => ({ inspectorOpen: false, lastEco: null }));
+const isInspectOpen = (s: { drawer: string; drawerOpen: boolean }) => s.drawerOpen && s.drawer === "inspect";
+
+export const useLayoutXl = create<LayoutXlState>(() => ({
+  inspectorOpen: isInspectOpen(useLayout.getState()),
+  lastEco: null,
+}));
+
+useLayout.subscribe((s) => {
+  const open = isInspectOpen(s);
+  if (useLayoutXl.getState().inspectorOpen !== open) useLayoutXl.setState({ inspectorOpen: open });
+});
 
 export type DeviceOverride = Partial<Omit<DeviceConstraint, "id" | "kind" | "device">>;
 
@@ -106,8 +116,16 @@ function putConstraints(next: LayoutConstraint[]) {
 }
 
 export const layoutXlActions = {
-  toggleInspector(open = !useLayoutXl.getState().inspectorOpen) {
-    useLayoutXl.setState({ inspectorOpen: open });
+  toggleInspector(open?: boolean) {
+    const { drawer, drawerOpen } = useLayout.getState();
+    if (open === false) {
+      if (drawerOpen && drawer === "inspect") useLayout.setState({ drawerOpen: false });
+    } else if (open === true) {
+      useLayout.setState({ drawer: "inspect", drawerOpen: true });
+    } else {
+      if (drawerOpen && drawer === "inspect") useLayout.setState({ drawerOpen: false });
+      else useLayout.setState({ drawer: "inspect", drawerOpen: true });
+    }
   },
 
   /**

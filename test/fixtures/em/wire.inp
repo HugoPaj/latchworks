@@ -1,0 +1,8 @@
+* Latchworks smoke test: a straight copper wire, 1000 um x 10 um x 2 um
+.units um
+N1 x=0 y=0 z=0
+N2 x=1000 y=0 z=0
+E1 N1 N2 w=10 h=2 sigma=58 nwinc=3 nhinc=1
+.external N1 N2 P1
+.freq fmin=1e6 fmax=1e9 ndec=1
+.end

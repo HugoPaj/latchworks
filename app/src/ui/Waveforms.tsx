@@ -12,11 +12,13 @@ import { readPoleZero } from "../../../core/pole-zero.ts";
 import { RESULT_LABEL, variableLabel, type ResultKind } from "../model/results.ts";
 import { clearHighlight, highlightDevice, highlightNet, parseTraceTarget } from "../model/crossprobe.ts";
 import { actions, simData, useApp } from "../store.ts";
+import { usePanels } from "./panels.ts";
 import { addableVariables, fmtValue, shownVariables, type Curve } from "./waveview.ts";
 import { RunStatus } from "./RunStatus.tsx";
 import { OverlayMenu } from "./RunHistory.tsx";
 import { Dropdown } from "./Dropdown.tsx";
 import { Icon } from "./Icon.tsx";
+import { Select } from "./Select.tsx";
 import { saveFromViewer, takeMarks, wantedView } from "../specs-run.ts";
 import { valueAt } from "../../../core/measure.ts";
 import { evalWaveExpr, type WindowKind } from "../../../core/wavemath.ts";
@@ -25,6 +27,12 @@ import { familyColor, LEFT, MAX_LEGEND, RIGHT, type Hover, type PlotMode } from 
 import { drawOverlay, drawPlot, type PlotMeta } from "./wave-draw.ts";
 import { addButton, Choice, PoleZeroTable } from "./WaveParts.tsx";
 import { useExportEvent, useProbedSignals, useStopOnEscape, useWaveView } from "./wave-hooks.ts";
+import { SP_VIEW_LABEL, spViews, type SpView } from "./wave-rf.ts";
+import { twoPortAt, type SmithOptions } from "./wave-smith.ts";
+import { LoadPullView } from "./LoadPullView.tsx";
+import { PanelBoundary } from "./ErrorBoundary.tsx";
+import { LOAD_PULL_TARGET } from "../../../core/rf-loadpull.ts";
+import { phaseNoiseAt } from "../../../core/harmonic-balance.ts";
 import "./analyses.css";
 
 /** Measurements shown before any are added. Analyses not listed here show all of theirs. */
@@ -36,6 +44,7 @@ export function Waveforms() {
   const sim = useApp((s) => s.sim);
   const traces = useApp((s) => s.traces);
   const theme = useApp((s) => s.theme);
+  const hints = usePanels((s) => s.hints);
   const mine = useApp((s) => s.sim.cellId === s.cellId && s.sim.status === "done");
   const op = useApp((s) => simData(s).op);
   const dir = useApp((s) => s.dir);
@@ -65,6 +74,14 @@ export function Waveforms() {
   const [details, setDetails] = useState(false);
   const [size, setSize] = useState({ w: 0, h: 0 });
   const pinnedTraceRef = useRef<string | null>(null);
+  // RF: reference impedance (the RF ports' Z0 unless set here), S-parameter view, HB unit, Smith overlays.
+  const portZ0 = useApp((s) => s.project?.cells.find((c) => c.id === s.cellId)?.parts.find((p) => p.kind === "port")?.z0 ?? 50);
+  const [z0Set, setZ0Set] = useState<number | null>(null);
+  const z0 = z0Set ?? portZ0;
+  const [spView, setSpView] = useState<SpView>("s");
+  const [hbUnit, setHbUnit] = useState<"dBV" | "dBm">("dBV");
+  const [smithOpts, setSmithOpts] = useState<Omit<SmithOptions, "z0">>({ yGrid: false, stability: false, noise: false, marker: null });
+  const rf = useMemo(() => ({ z0, hbUnit, spView }), [z0, hbUnit, spView]);
 
   const palette = useMemo(() => {
     const css = getComputedStyle(document.documentElement);
@@ -79,7 +96,13 @@ export function Waveforms() {
     };
   }, [theme]);
 
-  const { sets, set, mode, shown, effectiveXyVar, parsedEyePeriod, lanes, curves, xLog, xUnit, xAxisName, full, x0, x1, real, xText, families, colour, alpha, both, m0, m1, table, wanted } = useWaveView({ sim, mine, traces, view, plotMode, stacked, eyePeriod, eyeUi, fftWin, xyVar, range, cursors });
+  const { sets, set, rawSet, mode, shown, effectiveXyVar, parsedEyePeriod, lanes, curves, xLog, xUnit, xAxisName, full, x0, x1, real, xText, families, colour, alpha, both, m0, m1, table, wanted } = useWaveView({ sim, mine, traces, view, plotMode, stacked, eyePeriod, eyeUi, fftWin, xyVar, range, cursors, rf });
+  const smith = useMemo<SmithOptions>(() => {
+    const n = rawSet?.kind === "sp" ? rawSet.families[0]?.x.length ?? 0 : 0;
+    // The overlays need a frequency: the middle of the sweep until one is chosen.
+    const marker = smithOpts.marker !== null && smithOpts.marker < n ? smithOpts.marker : (smithOpts.stability || smithOpts.noise) && n ? Math.floor(n / 2) : smithOpts.marker;
+    return { ...smithOpts, marker, z0 };
+  }, [smithOpts, z0, rawSet]);
 
   // The view is kept when signal values arrive, and reset when a new result does.
   const resultKey = sim.plots.length ? `${sim.plots.length}|${sim.seconds}|${sim.plots[0].points}` : "";
@@ -127,16 +150,16 @@ export function Waveforms() {
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || !set) return;
-    plotMetaRef.current = drawPlot(canvas, { set, mode, shown, lanes, points, x0, x1, xLog, xUnit, palette, families, colour, alpha });
+    plotMetaRef.current = drawPlot(canvas, { set, mode, shown, lanes, points, x0, x1, xLog, xUnit, palette, families, colour, alpha, smith });
     drawOverlayRef.current();
-  }, [set, mode, shown, lanes, points, x0, x1, palette, size]);
+  }, [set, mode, shown, lanes, points, x0, x1, palette, size, smith]);
 
   // ---------- drawing (lightweight overlay: zoom band, cursors, hover crosshair & readout) ----------
   drawOverlayRef.current = () => {
     const overlay = overlayRef.current;
     const meta = plotMetaRef.current;
     if (!overlay || !set) return;
-    drawOverlay(overlay, meta, { mode, palette, smithPtr: smithPtrRef.current, band: bandRef.current, hover: hoverRef.current, cursors, lanes, x0, x1, xLog, xUnit, colour });
+    drawOverlay(overlay, meta, { mode, palette, smithPtr: smithPtrRef.current, band: bandRef.current, hover: hoverRef.current, cursors, lanes, x0, x1, xLog, xUnit, colour, z0 });
   };
 
   useEffect(() => {
@@ -264,7 +287,7 @@ export function Waveforms() {
   }
 
   const dx = cursors.a !== null && cursors.b !== null ? real(cursors.b) - real(cursors.a) : null;
-  const rows = curves.slice(0, 12);
+  const rows = curves.slice(0, 200);
   const valueOf = (c: Curve, at: number | null) => {
     if (at === null || c.x.length === 0 || at < c.x[0] || at > c.x[c.x.length - 1]) return null;
     const v = valueAt(c.x, c.y, at);
@@ -330,12 +353,82 @@ export function Waveforms() {
     setMeasState(savedMeas);
   };
 
+  const spFam = rawSet?.kind === "sp" ? rawSet.families[0] : undefined;
+  const pnFam = set?.kind === "noise" && set.families[0]?.columns.has("phase_noise") ? set.families[0] : undefined;
+  const views = rawSet?.kind === "sp" ? spViews(rawSet).filter((v) => mode !== "smith" || v === "s" || v === "mixed") : [];
+  const hasNoise = !!spFam && spFam.columns.has("nfmin") && (spFam.columns.has("sopt") || spFam.columns.has("gopt")) && spFam.columns.has("rn");
+  const twoPort = !!spFam && twoPortAt(spFam, 0) !== null;
+  const rfControls = (
+    <div className="wave-rf" data-wave="rf">
+      <label className="wave-rf-field" title="Reference impedance for Z / Y, the Smith chart and dBm">
+        <span>Z0</span>
+        <input
+          type="number"
+          min={1e-3}
+          step={1}
+          value={z0}
+          aria-label="Reference impedance Z0 in ohms"
+          onChange={(e) => {
+            const v = Number(e.target.value);
+            setZ0Set(Number.isFinite(v) && v > 0 ? v : null);
+          }}
+        />
+        <span>Ω</span>
+      </label>
+      {set.kind === "sp" && views.length > 1 && (
+        <label className="wave-rf-field">
+          <span>View</span>
+          <Select value={views.includes(spView) ? spView : "s"} aria-label="S-parameter view" onChange={(e) => setSpView(e.target.value as SpView)}>
+            {views.map((v) => <option key={v} value={v}>{SP_VIEW_LABEL[v]}</option>)}
+          </Select>
+        </label>
+      )}
+      {set.kind === "hb" && (
+        <label className="wave-rf-field">
+          <span>Spectrum</span>
+          <Select value={hbUnit} aria-label="Harmonic balance spectrum unit" onChange={(e) => setHbUnit(e.target.value as "dBV" | "dBm")}>
+            <option value="dBV">dBV (1 V peak)</option>
+            <option value="dBm">dBm into Z0</option>
+          </Select>
+        </label>
+      )}
+      {set.kind === "sp" && mode === "smith" && (
+        <div className="wave-rf-checks">
+          <label className="check"><input type="checkbox" checked={smithOpts.yGrid} onChange={(e) => setSmithOpts({ ...smithOpts, yGrid: e.target.checked })} />Y grid</label>
+          <label className="check" title={twoPort ? "Source and load stability circles at the marker frequency" : "Needs a 2-port result"}><input type="checkbox" disabled={!twoPort} checked={smithOpts.stability} onChange={(e) => setSmithOpts({ ...smithOpts, stability: e.target.checked })} />Stability circles</label>
+          <label className="check" title={hasNoise ? "Constant noise-figure circles and Γopt at the marker frequency" : "Turn on RF noise in the S-parameter settings"}><input type="checkbox" disabled={!hasNoise} checked={smithOpts.noise} onChange={(e) => setSmithOpts({ ...smithOpts, noise: e.target.checked })} />NF circles</label>
+        </div>
+      )}
+      {set.kind === "sp" && mode === "smith" && spFam && spFam.x.length > 1 && (
+        <label className="wave-rf-field wave-rf-marker">
+          <span>Marker</span>
+          <input type="range" min={0} max={spFam.x.length - 1} value={smith.marker ?? 0} aria-label="Marker frequency" onChange={(e) => setSmithOpts({ ...smithOpts, marker: Number(e.target.value) })} />
+          <span>{smith.marker !== null ? fmtValue(spFam.x[smith.marker], "Hz", 4) : "off"}</span>
+        </label>
+      )}
+    </div>
+  );
+
   return (
     <div className="waves" tabIndex={-1}>
       <div className="wave-side">
         {running && <RunStatus compact />}
         {sim.partial && !running && <p className="stale">{sets.length && sim.sweep ? "Stopped early: only the runs that had finished are shown." : "Stopped early: the results end where the simulation was stopped."}</p>}
         {sim.stale && !running && <p className="stale">The drawing changed. Simulate again to update.</p>}
+        {(set.kind === "sp" || set.kind === "hb") && rfControls}
+        {set.kind === "tran" && sim.sweep?.target === LOAD_PULL_TARGET && !running && (
+          <PanelBoundary panel="loadpull" label="load-pull">
+            <LoadPullView plots={sim.plots} sim={sim.ran} />
+          </PanelBoundary>
+        )}
+        {set.kind === "noise" && pnFam && (
+          <div className="wave-rf" data-wave="pnoise">
+            {[1e5, 1e6, 1e7].map((o) => {
+              const v = phaseNoiseAt(pnFam.x, pnFam.columns.get("phase_noise")!.re, o);
+              return v === null ? null : <span key={o} className="wave-rf-field">L({fmtValue(o, "Hz", 3)}) <b>{v.toFixed(1)} dBc/Hz</b></span>;
+            })}
+          </div>
+        )}
         {mode !== "smith" && (
           <div className="wave-head">
             <b>Signals</b>
@@ -416,7 +509,7 @@ export function Waveforms() {
         {mode === "default" && set.kind === "tran" && dx !== null && dx !== 0 && <div className="cursor-read"><span>1/Δt</span>{fmtValue(1 / Math.abs(dx), "Hz", 6)}</div>}
         {mode !== "smith" && xLog && cursors.a !== null && cursors.b !== null && cursors.a !== cursors.b && <div className="cursor-read"><span>2 ÷ 1</span>{`${Number((10 ** (cursors.b - cursors.a)).toPrecision(5))} × (${Number((cursors.b - cursors.a).toFixed(3))} decades)`}</div>}
         {mode !== "smith" && curves.length === 0 && <p className="wave-none">Nothing plotted yet. Double-click a wire in the drawing{addable.length > 0 ? ", or add a signal above" : ""}.</p>}
-        {mode !== "smith" && curves.length > 0 && !hasB && <p className="wave-tip">{showA ? "Shift + click the plot for a second cursor and the difference." : "Click the plot to read values at a cursor."}</p>}
+        {hints && mode !== "smith" && curves.length > 0 && !hasB && <p className="wave-tip">{showA ? "Shift + click the plot for a second cursor and the difference." : "Click the plot to read values at a cursor."}</p>}
         {families > 1 && curves.length > 0 && (!grouped || families > MAX_LEGEND || curves.length > rows.length) && (
           <div className="wave-legend">
             <b>{set.familyName ?? "Runs"}</b>
@@ -490,7 +583,7 @@ export function Waveforms() {
             )}
           </>
         )}
-        <p className="wave-foot">{mode === "smith" ? "Hover over a trace to read impedance (Z), return loss and VSWR · circle = start freq, square = stop freq" : "Drag to zoom · wheel zooms · Shift + wheel pans · drag a cursor to move it"}</p>
+        {hints && <p className="wave-foot">{mode === "smith" ? "Hover over a trace to read impedance (Z), admittance (Y), return loss and VSWR · circle = start freq, square = stop freq" : "Drag to zoom · wheel zooms · Shift + wheel pans · drag a cursor to move it"}</p>}
       </div>
       <div className="wave-main">
         <div className="wave-bar wave-toolbar">

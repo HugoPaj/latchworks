@@ -12,9 +12,11 @@ import {
   defaultStb,
   defaultSweep,
   defaultTranNoise,
+  defaultPnoise,
+  defaultLoadPull,
   enabledAnalyses,
   engineHasHb,
-  engineHasPhaseNoise,
+  engineHasHbOscillator,
   engineHasPz,
   engineHasTranNoise,
   probeChoices,
@@ -35,6 +37,7 @@ import { Icon } from "./Icon.tsx";
 import { eng, parseEng } from "../../../core/format.ts";
 import "./analyses.css";
 import { Select } from "./Select.tsx";
+import { AddonInstallPrompt, useAddonsRevision } from "./Addons.tsx";
 
 type Tab = AnalysisId | "sweep" | "mc" | "vars" | "options";
 
@@ -184,8 +187,9 @@ export function SimSetupBody() {
   const [expanded, setExpanded] = useState({ vars: start === "vars", options: start === "options" });
   const onMount = useRef<(() => void) | null>(null);
   useEffect(() => onMount.current?.(), []);
-  // The engines this backend can run (the desktop app: the bundled ngspice).
+  // The engines this backend can run (the desktop app: the bundled ngspice; Xyce once its add-on is in).
   const [engines, setEngines] = useState<SimulatorInfo[] | null>(null);
+  const addonsRev = useAddonsRevision();
   useEffect(() => {
     let live = true;
     void backend()
@@ -195,7 +199,7 @@ export function SimSetupBody() {
     return () => {
       live = false;
     };
-  }, []);
+  }, [addonsRev]);
   const d = derived();
   if (!d) return null;
   const { cell } = d;
@@ -250,6 +254,11 @@ export function SimSetupBody() {
   const dcSources = cell.parts.filter((p) => (p.kind === "vsource" || p.kind === "isource") && p.name && (!p.wave || p.wave.type === "dc")).map((p) => ({ value: p.name, label: p.kind === "isource" ? `${p.name} (current)` : p.name, unit: p.kind === "isource" ? "A" : "V" }));
   const tnV = sim.tranNoise ?? defaultTranNoise(dcSources[0]?.value ?? "");
   const tnUnit = dcSources.find((x) => x.value === tnV.source)?.unit ?? "V";
+  const pnV = sim.pnoise ?? defaultPnoise(sim.hb?.oscNode ?? firstOutput);
+  const ports = cell.parts.filter((p) => p.kind === "port" && p.name).map((p) => ({ value: p.name, label: `${p.name}${p.powerDbm !== undefined ? ` (${p.powerDbm} dBm)` : ""}` }));
+  const lpPort = cell.parts.filter((p) => p.kind === "port" && p.name).sort((a, b) => (b.portNum ?? 0) - (a.portNum ?? 0))[0];
+  const lpDrive = cell.parts.find((p) => p.kind === "port" && p.powerDbm !== undefined);
+  const lpV = sim.loadPull ?? defaultLoadPull(lpPort?.name ?? "", lpDrive?.freq ?? sim.hb?.f1 ?? 1e9);
   const engine = simEngine(sim);
   const engineChoices = [
     ...(engines ?? []).filter((e) => e.available || e.id === engine).map((e) => ({ value: e.id, label: `${e.label}${e.available ? "" : " (not installed)"}${e.capabilities.harmonicBalance ? " · harmonic balance" : ""}` })),
@@ -300,6 +309,37 @@ export function SimSetupBody() {
                     <NumberField label="Bandwidth" mode="eng" unit="Hz" value={tnV.fmax} min={1} onChange={(fmax) => setSim({ tranNoise: { ...tnV, fmax } })} />
                   </div>
                   <p className="muted small">White noise up to the bandwidth rides on the source's DC value (ngspice trnoise), so jitter and noise show in the waveforms. The devices' own noise is not included: use the Noise analysis for that.</p>
+                </>
+              )}
+              <CheckRow label="Phase noise" text="Oscillator phase noise from transient noise" checked={!!sim.pnoise?.on} onChange={(v) => setSim({ pnoise: { ...pnV, on: v }, ...(v ? { tran: true } : {}) })} />
+              {sim.pnoise?.on && (
+                <>
+                  {!engineHasTranNoise(engine) && <p className="notice" data-sim="pnoise-engine">{engine} cannot add noise to a transient. Choose ngspice under Advanced → Engine: no simulator has a phase-noise analysis of its own.</p>}
+                  <div className="sim-grid" data-sim="pnoise">
+                    <SelectField label="Output" value={pnV.output} options={[...(nets.some((n) => n.value === pnV.output) ? [] : [{ value: pnV.output, label: pnV.output ? `${pnV.output} (missing)` : "Choose…", missing: true }]), ...nets]} onChange={(output) => setSim({ pnoise: { ...pnV, output } })} />
+                    <SelectField label="Reference" value={pnV.ref ?? ""} options={[{ value: "", label: "Ground (single-ended)" }, ...nets.filter((n) => n.value !== pnV.output)]} onChange={(ref) => setSim({ pnoise: { ...pnV, ref: ref || undefined } })} />
+                    <OptionalNumber label="Settling time" unit="s" value={pnV.settle} placeholder="a fifth of the run" onChange={(settle) => setSim({ pnoise: { ...pnV, settle } })} />
+                    <NumberField label="Noise scale" value={pnV.scale ?? 1} min={1e-3} onChange={(scale) => setSim({ pnoise: { ...pnV, scale } })} />
+                    <OptionalNumber label="Device noise" unit="A/√Hz" value={pnV.extraDensity} placeholder="none" note="Across the output, for the active devices" onChange={(extraDensity) => setSim({ pnoise: { ...pnV, extraDensity } })} />
+                    <OptionalNumber label="Noise bandwidth" unit="Hz" value={pnV.fmax} placeholder="1 / (4 × time step)" onChange={(fmax) => setSim({ pnoise: { ...pnV, fmax } })} />
+                  </div>
+                  <p className="muted small">Every resistor gets its thermal noise (4kT/R) during the transient; the zero crossings of the output after the settling time give the frequency, the jitter and L(Δf) in dBc/Hz (shown under Noise, with the offset on the x axis). Simulate a few thousand cycles: the lowest offset is about 2 × f₀ / 1000 per 4000 cycles. A noise scale above 1 lifts the noise over the simulator's numerical noise and is taken off again.</p>
+                </>
+              )}
+              <CheckRow label="Load-pull" text="Step the load impedance over the Smith chart" checked={!!sim.loadPull?.on} onChange={(v) => setSim({ loadPull: { ...lpV, on: v }, ...(v ? { tran: true } : {}) })} />
+              {sim.loadPull?.on && (
+                <>
+                  <div className="sim-grid" data-sim="loadpull">
+                    <SelectField label="Load port" value={lpV.port} options={[...(ports.some((p) => p.value === lpV.port) ? [] : [{ value: lpV.port, label: lpV.port ? `${lpV.port} (missing)` : "Place an RF port first…", missing: true }]), ...ports]} onChange={(port) => setSim({ loadPull: { ...lpV, port } })} />
+                    <SelectField label="Driven by" value={lpV.input ?? ""} options={[{ value: "", label: "The other port with a power" }, ...ports.filter((p) => p.value !== lpV.port)]} onChange={(input) => setSim({ loadPull: { ...lpV, input: input || undefined } })} />
+                    <NumberField label="Fundamental" mode="eng" unit="Hz" value={lpV.f0} min={1} onChange={(f0) => setSim({ loadPull: { ...lpV, f0 } })} />
+                    <NumberField label="Largest |Γ|" value={lpV.magMax ?? 0.7} min={0.05} max={0.95} step={0.05} onChange={(magMax) => setSim({ loadPull: { ...lpV, magMax } })} />
+                    <NumberField label="Rings" value={lpV.rings ?? 4} integer min={1} max={12} onChange={(rings) => setSim({ loadPull: { ...lpV, rings } })} />
+                    <NumberField label="Points per ring" value={lpV.spokes ?? 8} integer min={3} max={36} onChange={(spokes) => setSim({ loadPull: { ...lpV, spokes } })} />
+                    <NumberField label="Centre |Γ|" value={lpV.center?.mag ?? 0} min={0} max={0.95} step={0.05} onChange={(mag) => setSim({ loadPull: { ...lpV, center: { mag, angleDeg: lpV.center?.angleDeg ?? 0 } } })} />
+                    <NumberField label="Centre ∠Γ" unit="°" value={lpV.center?.angleDeg ?? 0} step={5} onChange={(angleDeg) => setSim({ loadPull: { ...lpV, center: { mag: lpV.center?.mag ?? 0, angleDeg } } })} />
+                  </div>
+                  <p className="muted small">One transient per load: the load port becomes Z<sub>L</sub> = Z0 (1 + Γ) / (1 − Γ) at the fundamental (its resistance with a series L or C). The steady-state tone gives Pout, the gain from the drive's available power, and with the supplies' power the drain efficiency and PAE; the results show the optimum loads and the contours on a Smith chart.</p>
                 </>
               )}
             </>
@@ -369,15 +409,34 @@ export function SimSetupBody() {
                   {engine === "ngspice" ? "The bundled ngspice has no harmonic balance (and no .pss)." : `${engine} has no harmonic balance.`}{" "}
                   {(engines ?? []).some((e) => e.available && e.capabilities.harmonicBalance)
                     ? "Choose Xyce under Advanced → Engine."
-                    : "Install Xyce (xyce.sandia.gov) and put Xyce on PATH, or set LATCHWORKS_XYCE to the program; restart Latchworks and choose it under Advanced → Engine. Until then, take an FFT of a long transient."}
+                    : "Install the Xyce add-on below (or Xyce from xyce.sandia.gov on PATH, or LATCHWORKS_XYCE set to the program), then choose it under Advanced → Engine. Until then, take an FFT of a long transient."}
                 </p>
               )}
+              {!engineHasHb(engine) && !(engines ?? []).some((e) => e.available && e.capabilities.harmonicBalance) && <AddonInstallPrompt id="xyce" why="for harmonic balance" />}
               <div className="sim-grid">
                 <NumberField label="Fundamental" mode="eng" unit="Hz" value={hbV.f1} min={1e-3} onChange={(f1) => setSim({ hb: { ...hbV, f1 } })} />
                 <OptionalNumber label="Second tone" unit="Hz" value={hbV.f2} placeholder="none (one tone)" note="For a mixer: the LO or RF tone" onChange={(f2) => setSim({ hb: { ...hbV, f2 } })} />
                 <NumberField label="Harmonics" value={hbV.harmonics} integer min={1} max={64} onChange={(harmonics) => setSim({ hb: { ...hbV, harmonics } })} />
               </div>
-              <p className="muted small">Sine sources at these frequencies drive the circuit. The spectrum, fundamental, THD and conversion gain appear under Waveforms.</p>
+              <CheckRow label="Oscillator" text="Autonomous (experimental in Xyce): the fundamental is only a guess, the oscillation frequency is solved for" checked={!!hbV.oscillator} onChange={(oscillator) => setSim({ hb: { ...hbV, oscillator, ...(oscillator ? { f2: undefined, oscNode: hbV.oscNode || firstOutput || undefined } : {}) } })} />
+              {hbV.oscillator && (
+                <>
+                  {engineHasHb(engine) && !engineHasHbOscillator(engine) && <p className="notice" data-sim="hbosc-engine">{engine} has no oscillator harmonic balance. Choose Xyce under Advanced → Engine.</p>}
+                  <div className="sim-grid">
+                    <SelectField label="Phase reference net" value={hbV.oscNode ?? ""} options={[...(hbV.oscNode ? [] : [{ value: "", label: "Choose a net of the oscillator…", missing: true }]), ...nets]} onChange={(oscNode) => setSim({ hb: { ...hbV, oscNode: oscNode || undefined } })} />
+                  </div>
+                  <p className="muted small">Xyce's HBOSC option (in its source and nightly tests, not yet in its Reference Guide): start the oscillator with an initial condition so the start-up transient leaves the DC point.</p>
+                </>
+              )}
+              {hbV.noise?.on ? (
+                <p className="notice" data-sim="hb-noise">
+                  Harmonic balance phase noise is not available: Xyce has no HB noise. Use Transient → Phase noise (ngspice), which measures the oscillator's phase noise from a transient with noise.{" "}
+                  <button className="link" onClick={() => setSim({ hb: { ...hbV, noise: undefined }, pnoise: { ...pnV, on: true, output: hbV.noise?.output || pnV.output }, tran: true })}>Turn it off and use the transient</button>
+                </p>
+              ) : (
+                <p className="muted small" data-sim="hb-noise-note">Phase noise: Transient → Phase noise (no simulator here has HB noise).</p>
+              )}
+              <p className="muted small">Sine sources and RF ports at these frequencies drive the circuit. The spectrum, fundamental, THD, IP3 and conversion gain appear under Waveforms. Sweep an RF port's power (Sweep tab) for P1dB, AM-AM / AM-PM and PAE.</p>
             </>
           )}
 
@@ -389,7 +448,7 @@ export function SimSetupBody() {
                 <SelectField label="Output net" value={pzV.output} options={[...(nets.some((n) => n.value === pzV.output) ? [] : [{ value: pzV.output, label: pzV.output ? `${pzV.output.toUpperCase()} (missing)` : "Choose…", missing: true }]), ...nets]} onChange={(output) => setSim({ pz: { ...pzV, output } })} />
                 <SelectField label="Transfer" value={pzV.transfer} options={[{ value: "vol", label: "Voltage gain (output / input voltage)" }, { value: "cur", label: "Transimpedance (output voltage / input current)" }]} onChange={(transfer) => setSim({ pz: { ...pzV, transfer } })} />
               </div>
-              <p className="muted small">Both nets are taken against ground. The poles and zeros, with their frequency and Q, appear under Waveforms. {engineHasPhaseNoise(engine) ? "" : "Phase noise is not offered: none of the engines Latchworks runs computes it (the bundled ngspice has no .pss)."}</p>
+              <p className="muted small">Both nets are taken against ground. The poles and zeros, with their frequency and Q, appear under Waveforms.</p>
             </>
           )}
 

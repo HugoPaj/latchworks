@@ -7,7 +7,7 @@
 // Pure: used by the layout editor (app/src/model/layout-store.ts), the CLI and the tests.
 
 import { decomposeRectilinear } from "./layout-edit.ts";
-import { gdsSubset, readGds, writeGds, type GdsBox, type GdsCell, type GdsLibrary } from "./gds.ts";
+import { gdsSubset, readGds, writeGds, type GdsBox, type GdsCell, type GdsLibrary, type GdsPolygon } from "./gds.ts";
 import { foundryGdsBytes } from "./foundry-cells.ts";
 import { gdsToLayout, LAYER, LAYERS, layerTitle, maskLayer, runDrc, type DrcViolation, type LayerName, type LayoutCell } from "./layout.ts";
 import { isOasis, readOasis } from "./oasis.ts";
@@ -47,7 +47,7 @@ export interface GdsImport {
   unmapped: GdsLayerUse[];
   /** Layers the export makes again from the drawn ones (derived layers): left out, nothing to do. */
   regenerated: GdsLayerUse[];
-  /** Polygons with slanted edges, stored as the staircase of rectangles nearest them. */
+  /** Polygons with slanted edges (kept as true 45° polygon shapes) and slanted paths (stored as rectangle staircases). */
   slanted: number;
   /** Round-ended paths, stored with square ends. */
   roundPaths: number;
@@ -131,9 +131,15 @@ function toRectangles(lib: GdsLibrary, map: Record<string, LayerName>, pdk: Pdk)
       const [layer, datatype] = target(b.layer, b.datatype);
       return { ...b, layer, datatype };
     });
+    const polygons: GdsPolygon[] = [];
     for (const p of c.polygons ?? []) {
       const [layer, datatype] = target(p.layer, p.datatype);
-      if (isSlanted(p.points)) slanted++;
+      // A slanted (45°) polygon is kept with its true vertices; the layout stores its points.
+      if (isSlanted(p.points)) {
+        slanted++;
+        polygons.push({ ...p, layer, datatype });
+        continue;
+      }
       for (const b of decomposeRectilinear(p.points.map(([x, y]) => ({ x, y })))) boxes.push({ layer, datatype, ...b });
     }
     for (const p of c.paths ?? []) {
@@ -147,7 +153,7 @@ function toRectangles(lib: GdsLibrary, map: Record<string, LayerName>, pdk: Pdk)
       const [layer, texttype] = target(t.layer, t.texttype);
       return { ...t, layer, texttype };
     });
-    return { name: c.name, boxes, texts, ...(c.refs?.length ? { refs: c.refs } : {}) };
+    return { name: c.name, boxes, texts, ...(polygons.length ? { polygons } : {}), ...(c.refs?.length ? { refs: c.refs } : {}) };
   });
   return { lib: { ...lib, cells }, slanted, roundPaths };
 }
@@ -278,7 +284,7 @@ export function importGds(bytes: Uint8Array, pdk: Pdk, opts: GdsImportOptions = 
   const summary = [
     `Imported ${top}: ${n} shape${n === 1 ? "" : "s"}${layout.refs?.length ? `, ${layout.refs.length} placed cell${layout.refs.length === 1 ? "" : "s"}` : ""}`,
     left ? `${left} shape${left === 1 ? "" : "s"} on ${unmapped.length} unmapped layer${unmapped.length === 1 ? "" : "s"} left out (see the list for what to do)` : "",
-    flat.slanted ? `${flat.slanted} slanted polygon${flat.slanted === 1 ? "" : "s"} or path${flat.slanted === 1 ? "" : "s"} stored as rectangle staircases` : "",
+    flat.slanted ? `${flat.slanted} slanted polygon${flat.slanted === 1 ? "" : "s"} or path${flat.slanted === 1 ? "" : "s"} (polygons kept at their true angles, paths as rectangle staircases)` : "",
     drc.length ? `DRC: ${drc.length} violation${drc.length === 1 ? "" : "s"} (open the DRC list to fix them)` : "DRC clean",
   ].filter(Boolean).join("; ");
   return { layout, cells, top, unmapped, regenerated, slanted: flat.slanted, roundPaths: flat.roundPaths, drc, summary: `${summary}.` };

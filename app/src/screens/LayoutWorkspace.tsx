@@ -6,26 +6,31 @@
 // LayoutCanvas.tsx (drawing in layout-draw.ts, view model in layout-view.ts); the layer palette
 // and the DRC / LVS / PEX / density / export drawers are LayoutPanels.tsx.
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { LAYER, lvsVerdictText, routingStack, type LayerName } from "../../../core/layout.ts";
 import { clearHighlight, toggleSplitLayout } from "../model/crossprobe.ts";
 import { useCrossProbe } from "../model/use-crossprobe.ts";
-import { canRedo, canUndo, currentLayout, layoutActions, layoutExtraction, ROUTE_MODES, useLayout, type LayoutDrawer, type LayoutTool, type SnapMode } from "../model/layout-store.ts";
+import { currentLayout, layoutActions, layoutExtraction, ROUTE_MODES, useLayout, type LayoutTool, type SnapMode } from "../model/layout-store.ts";
 import { useApp } from "../store.ts";
+import { Dropdown } from "../ui/Dropdown.tsx";
 import { PanelBoundary } from "../ui/ErrorBoundary.tsx";
-import { PadRingDialog } from "../ui/PadRing.tsx";
+import { PadRingDialog, useDialogDrag } from "../ui/PadRing.tsx";
+import { RfLayoutDialog } from "../ui/RfLayoutDialog.tsx";
+import { Select } from "../ui/Select.tsx";
 import { selectedOrientationNote, type ActiveRoute } from "./layout-view.ts";
 import { commitRouteInMode, LayoutCanvas } from "./LayoutCanvas.tsx";
 import { LayoutInspector } from "./LayoutInspector.tsx";
 import { SpecBudgetBar } from "./SpecBudgetBar.tsx";
-import { layoutXlActions, sourceDiff, useLayoutXl } from "../model/layout-xl-store.ts";
+import { layoutXlActions, sourceDiff } from "../model/layout-xl-store.ts";
+import { pexTools, usePexTools, type OverlayMode } from "../model/pex-tools.ts";
+import { useDrag } from "../ui/panels.ts";
 import { DrcPanel, ExportPanel, FinishPanel, LayerPalette, LvsPanel, PexPanel, SignoffLvs, usePdk } from "./LayoutPanels.tsx";
 import "../ui/silicon.css";
 
 const TOOLS: [LayoutTool, string, string][] = [
   ["select", "Select", "Select shapes/instances to cross-probe (V); Shift/Alt+click net to plot"],
   ["move", "Move", "Drag instances on grid with live ratsnest (M)"],
-  ["route", "Route", "Click-to-route Manhattan metal with auto-vias (R)"],
+  ["route", "Route", "Click-to-route Manhattan metal with auto-vias (W)"],
   ["ruler", "Ruler", "Measure Δx, Δy and distance in µm (K)"],
   ["rect", "Rect", "Draw a rectangle on the active layer (B)"],
   ["path", "Path", "Draw a path on the active layer (P)"],
@@ -37,8 +42,26 @@ const TOOLS: [LayoutTool, string, string][] = [
   ["marknet", "Mark", "Mark a net through vias and placed cells (N; Shift adds)"],
 ];
 
+const COMPACT_TOOLS = TOOLS.slice(0, 4);
+
+const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, Math.round(v)));
+const readPanelW = (key: string, fallback: number, min: number, max: number) => {
+  try {
+    const v = Number(localStorage.getItem(`latchworks.panel.${key}`));
+    return Number.isFinite(v) && v > 0 ? clamp(v, min, max) : fallback;
+  } catch {
+    return fallback;
+  }
+};
+const writePanelW = (key: string, v: number) => {
+  try {
+    localStorage.setItem(`latchworks.panel.${key}`, String(v));
+  } catch {}
+};
+
 /** Rows, columns and pitch for arraying the selected shapes. */
 function ArrayDialog() {
+  const drag = useDialogDrag();
   const d = useLayout((s) => s.draw);
   const [rows, setRows] = useState(String(d.rows));
   const [cols, setCols] = useState(String(d.cols));
@@ -46,9 +69,8 @@ function ArrayDialog() {
   const [py, setPy] = useState(String(d.pitchY / 1000));
   const apply = () => layoutActions.arraySelection(Number(rows), Number(cols), Math.round(Number(px) * 1000), Math.round(Number(py) * 1000));
   return (
-    <div className="si-dialog" data-layout="array-dialog" onKeyDown={(e) => e.key === "Enter" && apply()}>
-      <div className="si-group-head">Array the selected shapes</div>
-      <p className="muted small">Copies the selected wires, vias and rectangles; the original stays at the bottom left. The pitch starts at the selection's size plus the minimum spacing.</p>
+    <div className="si-dialog" style={drag.style} data-layout="array-dialog" onKeyDown={(e) => e.key === "Enter" && apply()}>
+      <div className="si-group-head" {...drag.headProps}>Array the selected shapes</div>
       <div className="si-form">
         <label>Rows <input type="number" min={1} step={1} value={rows} onChange={(e) => setRows(e.target.value)} data-field="rows" /></label>
         <label>Columns <input type="number" min={1} step={1} value={cols} onChange={(e) => setCols(e.target.value)} data-field="cols" /></label>
@@ -65,14 +87,14 @@ function ArrayDialog() {
 
 /** Picks another cell of the project to place in this layout as a sub-cell. */
 function PlaceCellDialog() {
+  const drag = useDialogDrag();
   const cellId = useApp((s) => s.cellId);
   const cells = useApp((s) => s.project?.cells ?? []);
   const have = useLayout((s) => s.layouts);
   const others = cells.filter((c) => c.id !== cellId);
   return (
-    <div className="si-dialog" data-layout="place-dialog" onKeyDown={(e) => e.key === "Escape" && layoutActions.setPlaceOpen(false)}>
-      <div className="si-group-head">Place a cell</div>
-      <p className="muted small">Its layout goes to the right of this one as a placed cell: drag it, turn it (T), mirror it (F), and descend into it (X) to edit it. Its pins join the nets of the same name here, so route to them and run LVS. A cell without a layout gets one generated from its schematic.</p>
+    <div className="si-dialog" style={drag.style} data-layout="place-dialog" onKeyDown={(e) => e.key === "Escape" && layoutActions.setPlaceOpen(false)}>
+      <div className="si-group-head" {...drag.headProps}>Place a cell</div>
       {others.length ? (
         <div className="si-list">
           {others.map((c) => (
@@ -128,18 +150,17 @@ const SNAPS: [SnapMode, string, string][] = [
   ["centerline", "Center", "Snap to a wire's centre line"],
 ];
 
-/** Routing mode, its fields, snapping, DRD halos and the marked nets: one strip under the toolbar. */
+/** Contextual bar for Route, Pin, Label, Mark Net, or edit-in-place. */
 function RoutingBar() {
   const tool = useLayout((s) => s.tool);
   const mode = useLayout((s) => s.routeMode);
   const busNets = useLayout((s) => s.busNets);
   const shieldNet = useLayout((s) => s.shieldNet);
-  const snap = useLayout((s) => s.snap);
-  const drd = useLayout((s) => s.drd);
   const pinText = useLayout((s) => s.pinText);
   const marked = useLayout((s) => s.marked);
   const eip = useLayout((s) => s.eip);
   const inSub = useApp((s) => s.hierarchyStack.length > 0);
+  if (tool !== "route" && tool !== "pin" && tool !== "label" && marked.length === 0 && !inSub) return null;
   return (
     <div className="si-routebar" data-layout="routebar">
       {tool === "route" && (
@@ -158,13 +179,6 @@ function RoutingBar() {
       {(tool === "pin" || tool === "label") && (
         <label className="small">Pin / Label <input data-field="pin-text" value={pinText} placeholder="the net there" onChange={(e) => layoutActions.setPinText(e.target.value)} /></label>
       )}
-      <span className="si-routebar-group" role="group" aria-label="Snap">
-        <span className="muted small">Snap</span>
-        {SNAPS.map(([id, label, title]) => (
-          <button key={id} data-snap={id} className={`ghost small${snap[id] ? " on" : ""}`} title={title} onClick={() => layoutActions.toggleSnap(id)}>{label}</button>
-        ))}
-      </span>
-      <button className={`ghost small${drd ? " on" : ""}`} data-layout="drd" title="Design-rule-driven editing: spacing halos of the other nets while routing and drawing, and corners pulled out to the minimum spacing" onClick={() => layoutActions.setDrd(!drd)}>DRD</button>
       {inSub && (
         <button className={`ghost small${eip ? " on" : ""}`} data-layout="eip" title="Edit in place: show the cell above, dimmed, around this one" onClick={() => layoutActions.setEip(!eip)}>In place</button>
       )}
@@ -178,7 +192,68 @@ function RoutingBar() {
   );
 }
 
-const DRAWERS: [LayoutDrawer, string][] = [["drc", "DRC"], ["lvs", "LVS"], ["pex", "PEX"], ["finish", "Density"], ["export", "Export"]];
+const OVERLAY_OPTS: [OverlayMode, string][] = [
+  ["none", "None"],
+  ["ir", "IR drop"],
+  ["em", "EM"],
+  ["impact", "Impact"],
+];
+
+/** Slim 28px status bar below the canvas: cursor coordinates, Snap dropdown, DRD, and heatmap overlay. */
+function StatusBar({ coordsRef }: { coordsRef: RefObject<HTMLSpanElement | null> }) {
+  const snap = useLayout((s) => s.snap);
+  const drd = useLayout((s) => s.drd);
+  const overlayMode = usePexTools((s) => s.overlay);
+  const activeSnaps = SNAPS.filter(([id]) => snap[id]);
+  const snapSummary = activeSnaps.length === 0
+    ? "Snap: Off"
+    : activeSnaps.length <= 2
+      ? `Snap: ${activeSnaps.map(([, l]) => l).join(", ")}`
+      : `Snap (${activeSnaps.length})`;
+  return (
+    <div className="si-statusbar" data-layout="statusbar">
+      <span ref={coordsRef} className="si-status-coords">—</span>
+      <span className="si-sep" aria-hidden />
+      <Dropdown
+        className={`ghost small si-snap-btn${activeSnaps.length ? " on" : ""}`}
+        title="Snap targets"
+        button={<><span>{snapSummary}</span><span className="si-caret" aria-hidden>▾</span></>}
+      >
+        {() => (
+          <>
+            {SNAPS.map(([id, label, title]) => (
+              <button
+                key={id}
+                role="menuitemcheckbox"
+                aria-checked={snap[id]}
+                data-snap={id}
+                title={title}
+                onClick={() => layoutActions.toggleSnap(id)}
+              >
+                {label}
+              </button>
+            ))}
+          </>
+        )}
+      </Dropdown>
+      <button className={`ghost small${drd ? " on" : ""}`} data-layout="drd" title="Design-rule-driven spacing halos and corner snap" onClick={() => layoutActions.setDrd(!drd)}>DRD</button>
+      <span className="spacer" />
+      <span className="si-sep" aria-hidden />
+      <label className="si-status-overlay">
+        <span className="muted">Overlay</span>
+        <Select aria-label="Heatmap overlay" value={overlayMode} data-layout="overlay-mode" onChange={(e) => pexTools.setOverlay(e.target.value as OverlayMode)}>
+          {OVERLAY_OPTS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+        </Select>
+      </label>
+    </div>
+  );
+}
+
+const VERIFY_TABS: ["drc" | "lvs" | "finish", string][] = [
+  ["drc", "DRC"],
+  ["lvs", "LVS"],
+  ["finish", "Density"],
+];
 
 /** The layout workspace screen (supports full-screen and compact Split View). */
 export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; compact?: boolean }) {
@@ -191,21 +266,17 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
   const selectedInst = useLayout((s) => s.selectedInstance);
   const drawer = useLayout((s) => s.drawer);
   const drawerOpen = useLayout((s) => s.drawerOpen);
-  const showRatsnest = useLayout((s) => s.showRatsnest);
-  const rulers = useLayout((s) => s.rulers);
   const drcCount = useLayout((s) => s.drc.length);
   const lvs = useLayout((s) => s.lvs);
   const hiNet = useLayout((s) => s.highlightedNet);
-  const inspectorOpen = useLayoutXl((s) => s.inspectorOpen);
   const cellNow = useApp((s) => s.project?.cells.find((c) => c.id === s.cellId) ?? null);
   const eco = useMemo(() => (layout && cellNow ? sourceDiff(layout, cellNow) : null), [layout, cellNow]);
   const hiDev = useLayout((s) => s.highlightedDevice);
-  const undoOk = useLayout(canUndo);
-  const redoOk = useLayout(canRedo);
   const error = useLayout((s) => s.error);
   const arrayOpen = useLayout((s) => s.draw.arrayOpen);
   const placeOpen = useLayout((s) => s.placeOpen);
   const padRingOpen = useLayout((s) => s.padRingOpen);
+  const rfOpen = useLayout((s) => s.rfOpen);
   const pdkForRing = usePdk();
   const selectedRef = useLayout((s) => s.selectedRef);
   const selection = useApp((s) => s.selection);
@@ -213,6 +284,24 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
 
   const [activeRoute, setActiveRoute] = useState<ActiveRoute | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
+  const coordsRef = useRef<HTMLSpanElement>(null);
+  const lastVerifyRef = useRef<"drc" | "lvs" | "finish">("drc");
+  const isVerify = drawer === "drc" || drawer === "lvs" || drawer === "finish";
+  if (isVerify) lastVerifyRef.current = drawer;
+  const [leftW, setLeftW] = useState(() => readPanelW("siLeft", 210, 160, 340));
+  const [rightW, setRightW] = useState(() => readPanelW("siRight", 350, 260, 560));
+  const setLeft = (w: number) => {
+    const v = clamp(w, 160, 340);
+    setLeftW(v);
+    writePanelW("siLeft", v);
+  };
+  const setRight = (w: number) => {
+    const v = clamp(w, 260, 560);
+    setRightW(v);
+    writePanelW("siRight", v);
+  };
+  const dragLeft = useDrag("x", () => leftW, setLeft);
+  const dragRight = useDrag("x", () => rightW, setRight, true);
 
   const orientation = useMemo(() => selectedOrientationNote(pdkForRing, layout, selectedInst, selectedRef), [pdkForRing, layout, selectedInst, selectedRef]);
   const ratsnestCount = useMemo(() => (layout ? layoutExtraction(layout).ratsnest.length : 0), [layout]);
@@ -294,6 +383,7 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
       if (useLayout.getState().draw.arrayOpen && e.key === "Escape") { layoutActions.setDraw({ arrayOpen: false }); return; }
       if (useLayout.getState().placeOpen && e.key === "Escape") { layoutActions.setPlaceOpen(false); return; }
       if (useLayout.getState().padRingOpen && e.key === "Escape") { layoutActions.setPadRingOpen(false); return; }
+      if (useLayout.getState().rfOpen && e.key === "Escape") { layoutActions.setRfOpen(false); return; }
 
       if (e.key === "Delete" || e.key === "Backspace") layoutActions.deleteSelected();
       else if (e.key === "Escape") { layoutActions.setTool("select"); layoutActions.select([], null); clearHighlight(); }
@@ -310,14 +400,15 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
       else if (low === "n") layoutActions.setTool("marknet");
       else if (low === "v") layoutActions.setTool("select");
       else if (low === "m") layoutActions.setTool("move");
-      else if (low === "r") layoutActions.setTool("route");
+      else if (low === "w") layoutActions.setTool("route");
       else if (low === "k") layoutActions.setTool("ruler");
       else if (/^[1-7]$/.test(e.key) && !e.shiftKey) {
         const q = quick[Number(e.key) - 1];
         if (q) switchRouteLayer(q[0]);
       }
-      else if (low === "t") layoutActions.rotateInstance();
-      else if (low === "f") layoutActions.flipInstance(undefined, e.shiftKey ? "y" : "x");
+      else if (low === "r") layoutActions.rotateInstance();
+      else if (low === "h") layoutActions.flipInstance(undefined, e.shiftKey ? "y" : "x");
+      else if (low === "f" && !e.shiftKey) layoutActions.zoomTo();
       else if (low === "i") layoutActions.setPlaceOpen(true);
       else if (low === "x" && e.shiftKey) layoutActions.returnUp();
       else if (low === "x") layoutActions.descend();
@@ -339,39 +430,21 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
         <HierarchyBar />
         {compact && (
           <>
-        <div className="seg" role="group" aria-label="Layout tools">
-          {TOOLS.map(([id, label, title]) => (
-            <button key={id} className={tool === id ? "on" : ""} title={title} onClick={() => layoutActions.setTool(id)}>
-              {label}
-            </button>
-          ))}
-        </div>
-        <div className="seg si-metal-seg" role="group" aria-label="Routing metal layer">
-          {quick.map(([layer, label, title]) => (
-            <button
-              key={layer}
-              className={activeLayer === layer ? "on" : ""}
-              title={title}
-              onClick={() => switchRouteLayer(layer)}
-            >
-              <i className="si-swatch-dot" style={{ background: LAYER[layer].color }} />
-              {label}
-            </button>
-          ))}
-        </div>
-        <button className="ghost small" disabled={!selectedInst && !selectedRef} onClick={() => layoutActions.rotateInstance()} title="Rotate selected instance 90° (T)">Rotate</button>
-        <button className="ghost small" disabled={!selectedInst && !selectedRef} onClick={() => layoutActions.flipInstance(undefined, "x")} title="Flip selected instance horizontally (F, Shift+F vertical)">Flip</button>
-        <button className={`ghost small${showRatsnest ? " on" : ""}`} onClick={() => layoutActions.setShowRatsnest(!showRatsnest)} title="Show unrouted ratsnest flylines">
-          Ratsnest{layout && ratsnestCount > 0 ? ` (${ratsnestCount})` : ""}
-        </button>
-        {rulers.length > 0 && (
-          <button className="ghost small" onClick={() => layoutActions.clearRulers()} title="Clear all measurement rulers">
-            Clear rulers ({rulers.length})
-          </button>
-        )}
-        <button className="ghost small" onClick={() => layoutActions.zoomTo()} title="Zoom to fit">Fit</button>
-        <button className="ghost small" disabled={!undoOk} onClick={() => layoutActions.undo()} title="Undo (Ctrl+Z)">Undo</button>
-        <button className="ghost small" disabled={!redoOk} onClick={() => layoutActions.redo()} title="Redo (Ctrl+Shift+Z)">Redo</button>
+            <div className="seg" role="group" aria-label="Layout tools">
+              {COMPACT_TOOLS.map(([id, label, title]) => (
+                <button key={id} className={tool === id ? "on" : ""} title={title} onClick={() => layoutActions.setTool(id)}>
+                  {label}
+                </button>
+              ))}
+            </div>
+            <label className="si-status-metal" title="Active routing metal (1–7)">
+              <i className="si-swatch-dot" style={{ background: LAYER[activeLayer].color }} />
+              <Select aria-label="Routing metal layer" value={activeLayer} onChange={(e) => switchRouteLayer(e.target.value as LayerName)}>
+                {quick.map(([layer, label]) => <option key={layer} value={layer}>{label}</option>)}
+                {!quick.some(([l]) => l === activeLayer) && <option value={activeLayer}>{LAYER[activeLayer].label}</option>}
+              </Select>
+            </label>
+            <button className="ghost small" onClick={() => layoutActions.zoomTo()} title="Zoom to fit (F)">Fit</button>
           </>
         )}
         <span className="spacer" />
@@ -400,7 +473,7 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
           </button>
         )}
         {!compact && layout && (
-          <button className={`ghost small${inspectorOpen ? " on" : ""}`} data-layout="inspector-toggle" onClick={() => layoutXlActions.toggleInspector()} title="Properties of the selection, constraints and schematic sync (Q)">Inspector</button>
+          <button className={`ghost small${drawerOpen ? " on" : ""}`} data-layout="inspector-toggle" onClick={() => layoutActions.toggleDrawer()} title={drawerOpen ? "Hide side panel" : "Show side panel (Q for Inspect)"}>Panel</button>
         )}
         {compact && (
           <>
@@ -415,12 +488,15 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
       {layout && !peek && !compact && <PanelBoundary panel="layout-spec-budget" label="spec budget strip"><SpecBudgetBar /></PanelBoundary>}
       <div className="si-body">
         {!compact && (
-          <aside className="si-left">
-            {/* Above the layer list, so it is seen without scrolling. */}
-            {orientation && <div className="si-section" data-layout="orientation-note"><div className="si-head"><span>{orientation.id}</span></div><div className="small si-signoff-fix">{orientation.note}</div></div>}
-            <PanelBoundary panel="layout-layers" label="layer palette"><LayerPalette /></PanelBoundary>
-            {layout?.notes.length ? <div className="si-section"><div className="si-head"><span>Not laid out</span></div>{layout.notes.map((n, i) => <div key={i} className="muted small">{n}</div>)}</div> : null}
-          </aside>
+          <>
+            <aside className="si-left" style={{ width: leftW }}>
+              {/* Above the layer list, so it is seen without scrolling. */}
+              {orientation && <div className="si-section" data-layout="orientation-note"><div className="si-head"><span>{orientation.id}</span></div><div className="small si-signoff-fix">{orientation.note}</div></div>}
+              <PanelBoundary panel="layout-layers" label="layer palette"><LayerPalette /></PanelBoundary>
+              {layout?.notes.length ? <div className="si-section"><div className="si-head"><span>Not laid out</span></div>{layout.notes.map((n, i) => <div key={i} className="muted small">{n}</div>)}</div> : null}
+            </aside>
+            <div className="splitter splitter-x" role="separator" aria-orientation="vertical" aria-label="Resize left panel" {...dragLeft} onDoubleClick={() => setLeft(210)} />
+          </>
         )}
         <main className="si-main">
           {/* The split view has no side panel: the selected device's orientation note sits above the canvas. */}
@@ -428,45 +504,58 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
           {layout ? (
             <>
               <PanelBoundary panel="layout-canvas" label="layout canvas" className="si-canvas">
-                {peek && layout.refs?.some((r) => r.id === peek.ref) ? <LayoutCanvas layout={peek.layout} readOnly /> : <LayoutCanvas layout={layout} activeRoute={activeRoute} setActiveRoute={setActiveRoute} />}
+                {peek && layout.refs?.some((r) => r.id === peek.ref) ? <LayoutCanvas layout={peek.layout} readOnly coordsRef={coordsRef} /> : <LayoutCanvas layout={layout} activeRoute={activeRoute} setActiveRoute={setActiveRoute} coordsRef={coordsRef} />}
               </PanelBoundary>
+              {!peek && <StatusBar coordsRef={coordsRef} />}
               {arrayOpen && <PanelBoundary panel="layout-array" label="array dialog"><ArrayDialog /></PanelBoundary>}
               {placeOpen && <PanelBoundary panel="layout-place" label="Place cell dialog"><PlaceCellDialog /></PanelBoundary>}
-              {padRingOpen && pdkForRing && <PanelBoundary panel="layout-padring" label="Pad Ring dialog"><PadRingDialog key={`${cellId}:${layout.chip ? "chip" : layout.ports.join(",")}`} layout={layout} pdk={pdkForRing} /></PanelBoundary>}
+              {padRingOpen && pdkForRing && <PanelBoundary panel="layout-padring" label="Pad Ring dialog"><PadRingDialog key={`${cellId}:${layout.chip ? "chip" : layout.rfProbe ? "rf" : layout.ports.join(",")}`} layout={layout} pdk={pdkForRing} /></PanelBoundary>}
+              {rfOpen && pdkForRing && <PanelBoundary panel="layout-rf" label="RF device dialog"><RfLayoutDialog pdk={pdkForRing} /></PanelBoundary>}
             </>
           ) : (
             <div className="si-empty-state">
               <p>No layout for <b>{cellName}</b> yet. Generate it from the schematic.</p>
               <button className="primary" data-layout="generate" onClick={() => layoutActions.generateFromSchematic()}>Generate layout</button>
+              <button className="ghost" data-layout="rf-device" onClick={() => layoutActions.setRfOpen(true)} title="Make this cell an RF device: inductor, transformer, line or MOM capacitor">Insert RF device</button>
               {error && <p className="si-bad small">{error}</p>}
+              {rfOpen && pdkForRing && <PanelBoundary panel="layout-rf" label="RF device dialog"><RfLayoutDialog pdk={pdkForRing} /></PanelBoundary>}
             </div>
           )}
         </main>
-        {!compact && layout && inspectorOpen && (
-          <aside className="si-right" data-layout="inspector-panel">
-            <PanelBoundary panel="layout-inspector" label="inspector"><LayoutInspector layout={layout} /></PanelBoundary>
-          </aside>
-        )}
         {!compact && layout && drawerOpen && (
-          <aside className="si-right">
-            <div className="si-tabs-row">
-              <div className="seg si-tabs" role="tablist" aria-label="Layout checks">
-                {DRAWERS.map(([id, label]) => (
-                  <button key={id} role="tab" aria-selected={drawer === id} className={drawer === id ? "on" : ""} onClick={() => layoutActions.openDrawer(id)}>{label}</button>
-                ))}
+          <>
+            <div className="splitter splitter-x" role="separator" aria-orientation="vertical" aria-label="Resize right panel" {...dragRight} onDoubleClick={() => setRight(350)} />
+            <aside className="si-right" style={{ width: rightW }} data-layout={drawer === "inspect" ? "inspector-panel" : undefined}>
+              <div className="si-tabs-row">
+                <div className="seg si-tabs" role="tablist" aria-label="Layout panels">
+                  <button role="tab" aria-selected={drawer === "inspect"} className={drawer === "inspect" ? "on" : ""} onClick={() => layoutActions.openDrawer("inspect")}>Inspect</button>
+                  <button role="tab" aria-selected={isVerify} className={isVerify ? "on" : ""} onClick={() => layoutActions.openDrawer(lastVerifyRef.current)}>Verify</button>
+                  <button role="tab" aria-selected={drawer === "pex"} className={drawer === "pex" ? "on" : ""} onClick={() => layoutActions.openDrawer("pex")}>PEX</button>
+                  <button role="tab" aria-selected={drawer === "export"} className={drawer === "export" ? "on" : ""} onClick={() => layoutActions.openDrawer("export")}>Export</button>
+                </div>
+                <button className="x" title="Hide panel" aria-label="Close panel" onClick={() => layoutActions.toggleDrawer()}>×</button>
               </div>
-              <button className="x" title="Hide panel" aria-label="Close panel" onClick={() => layoutActions.toggleDrawer()}>×</button>
-            </div>
-            <PanelBoundary key={drawer} panel={`layout-${drawer}`} label={`${drawer.toUpperCase()} panel`}>
-              {drawer === "drc" && <DrcPanel layout={layout} />}
-              {drawer === "lvs" && <><LvsPanel /><SignoffLvs layout={layout} /></>}
-              {drawer === "pex" && <PexPanel />}
-              {drawer === "finish" && <FinishPanel layout={layout} />}
-              {drawer === "export" && <ExportPanel layout={layout} onBack={onBack} />}
-            </PanelBoundary>
-          </aside>
+              {isVerify && (
+                <div className="si-subtabs" role="tablist" aria-label="Verification checks">
+                  {VERIFY_TABS.map(([id, label]) => (
+                    <button key={id} role="tab" aria-selected={drawer === id} className={drawer === id ? "on" : ""} onClick={() => layoutActions.openDrawer(id)}>
+                      <span>{label}</span>
+                      {id === "drc" && drcCount > 0 && <span className="si-subtab-badge">{drcCount}</span>}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <PanelBoundary key={drawer} panel={`layout-${drawer}`} label={`${drawer.toUpperCase()} panel`}>
+                {drawer === "inspect" && <LayoutInspector layout={layout} />}
+                {drawer === "drc" && <DrcPanel layout={layout} />}
+                {drawer === "lvs" && <><LvsPanel /><SignoffLvs layout={layout} /></>}
+                {drawer === "pex" && <PexPanel />}
+                {drawer === "finish" && <FinishPanel layout={layout} />}
+                {drawer === "export" && <ExportPanel layout={layout} onBack={onBack} />}
+              </PanelBoundary>
+            </aside>
+          </>
         )}
-        {!compact && layout && !drawerOpen && <button className="si-drawer-open ghost small" onClick={() => layoutActions.toggleDrawer()}>Checks</button>}
       </div>
     </div>
   );

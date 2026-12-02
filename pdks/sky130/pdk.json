@@ -3102,6 +3102,20 @@
         "keepout": { "NWELL": 1270, "DIFF": 270, "POLY": 210, "NIMP": 380, "PIMP": 380, "CONT": 170, "MET1": 170, "VIA1": { "clearance": 190, "box": [1825,1825,4875,4875] }, "MET2": { "clearance": 140, "box": [1825,1825,4875,4875] } }
       }
     },
+    "stackup": {
+      "source": "sky130A BEOL (li1, met1 to met5) from the PDK's stack description; conductivity from the extraction deck's sheet resistance and the drawn thickness",
+      "substrate": { "thicknessUm": 250, "er": 11.9, "resistivityOhmCm": 10 },
+      "oxideEr": 3.9,
+      "passivation": { "thicknessUm": 1.5, "er": 6.6 },
+      "layers": {
+        "MET1": { "zUm": 0.9361, "thicknessUm": 0.1, "conductivitySm": 7.8e+05 },
+        "MET2": { "zUm": 1.3761, "thicknessUm": 0.36, "conductivitySm": 2.22e+07 },
+        "MET3": { "zUm": 2.0061, "thicknessUm": 0.36, "conductivitySm": 2.22e+07 },
+        "MET4": { "zUm": 2.7861, "thicknessUm": 0.845, "conductivitySm": 2.52e+07 },
+        "MET5": { "zUm": 4.0211, "thicknessUm": 0.845, "conductivitySm": 2.52e+07 },
+        "TOPMETAL1": { "zUm": 5.3711, "thicknessUm": 1.26, "conductivitySm": 2.74e+07 }
+      }
+    },
     "parasitics": {
       "source": "sky130A Magic extraction deck, nominal corner; junction capacitance from the 1.8 V MOS models (mean of NMOS and PMOS)",
       "layers": {

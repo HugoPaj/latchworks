@@ -3545,6 +3545,19 @@
         "keepout": { "NWELL": 1400, "DIFF": 400, "POLY": 240, "NIMP": 400, "PIMP": 400, "CONT": 250, "MET1": 230 }
       }
     },
+    "stackup": {
+      "source": "gf180mcuD 5-metal BEOL with the 0.9 µm top metal; conductivity from the extraction deck's sheet resistance and the drawn thickness",
+      "substrate": { "thicknessUm": 300, "er": 11.9, "resistivityOhmCm": 10 },
+      "oxideEr": 4.0,
+      "passivation": { "thicknessUm": 1.5, "er": 6.6 },
+      "layers": {
+        "MET1": { "zUm": 0.83, "thicknessUm": 0.55, "conductivitySm": 2.02e+07 },
+        "MET2": { "zUm": 1.98, "thicknessUm": 0.55, "conductivitySm": 2.02e+07 },
+        "MET3": { "zUm": 3.13, "thicknessUm": 0.55, "conductivitySm": 2.02e+07 },
+        "MET4": { "zUm": 4.28, "thicknessUm": 0.55, "conductivitySm": 2.02e+07 },
+        "MET5": { "zUm": 5.43, "thicknessUm": 0.9, "conductivitySm": 3.7e+07 }
+      }
+    },
     "parasitics": {
       "source": "gf180mcuD Magic extraction deck, nominal corner; junction capacitance from the 3.3 V MOS models",
       "layers": {

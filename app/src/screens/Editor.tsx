@@ -40,6 +40,7 @@ const RESULT_TAB_LABEL: Record<string, string> = { waves: "waveforms", checks: "
 function ViewBar() {
   const tool = useApp((s) => s.tool);
   const grid = useApp((s) => s.grid);
+  const propsOpen = usePanels((s) => s.props);
   const splitLayout = useCrossProbe().splitLayout;
   const item = (id: string, on = false) => {
     const c = command(id);
@@ -60,6 +61,15 @@ function ViewBar() {
       {item("fit")}
       {item("grid", grid)}
       <span className="tb-sep" />
+      <button
+        className={`icon${propsOpen ? " on" : ""}`}
+        title="Properties inspector (Q)"
+        aria-label="Properties inspector"
+        aria-pressed={propsOpen}
+        onClick={() => panelActions.showProps(!propsOpen)}
+      >
+        <Icon name="setup" size={17} />
+      </button>
       <button
         className={`icon${splitLayout ? " on" : ""}`}
         title="Split layout: schematic and layout side by side, cross-probed"
@@ -89,10 +99,13 @@ export function Editor() {
   const issues = useIssues();
   const height = usePanels((s) => s.resultsHeight);
   const browserWidth = usePanels((s) => s.browserWidth);
+  const inspectorWidth = usePanels((s) => s.inspectorWidth);
+  const propsOpen = usePanels((s) => s.props);
   const max = usePanels((s) => s.max);
   const hints = usePanels((s) => s.hints);
   const dragResults = useDrag("y", () => usePanels.getState().resultsHeight, panelActions.setResultsHeight, true);
   const dragBrowser = useDrag("x", () => usePanels.getState().browserWidth, panelActions.setBrowserWidth);
+  const dragInspector = useDrag("x", () => usePanels.getState().inspectorWidth, panelActions.setInspectorWidth, true);
   useEffect(() => installShortcuts(), []);
   useEffect(() => {
     if (workspace === "layout" || splitLayout) layoutActions.syncFromSchematic();
@@ -141,7 +154,7 @@ export function Editor() {
           <PanelBoundary panel="digital" label="digital workspace" className="center"><DigitalWorkspace onBack={() => actions.setWorkspace("schematic")} /></PanelBoundary>
         </div>
       ) : (
-      <div className={`work${max ? ` max-${max}` : ""}`} style={{ ["--browser-w" as string]: `${browserWidth}px` }}>
+      <div className={`work${max ? ` max-${max}` : ""}`} style={{ ["--browser-w" as string]: `${browserWidth}px`, ["--inspector-w" as string]: `${inspectorWidth}px` }}>
         {browserOpen && <PanelBoundary panel="browser" label="browser" className="browser"><Browser /></PanelBoundary>}
         {browserOpen && !max && <div className="splitter splitter-x" role="separator" aria-orientation="vertical" aria-label="Resize the browser" {...dragBrowser} onDoubleClick={() => panelActions.setBrowserWidth(248)} />}
         <main className="center">
@@ -165,7 +178,6 @@ export function Editor() {
               )}
               {(hints || tutorial) && TOOL_HINT[tool.type] && <div className="tool-hint">{TOOL_HINT[tool.type]}</div>}
               {tutorial && <PanelBoundary panel="tutorial" label="tutorial" className="panel-crash-float"><Tutorial /></PanelBoundary>}
-              <PanelBoundary panel="properties" label="properties" className="panel-crash-float"><Properties /></PanelBoundary>
               <PanelBoundary panel="op-legend" label="operating-point legend" className="panel-crash-float"><OpLegend /></PanelBoundary>
               <PanelBoundary panel="viewbar" label="view bar" className="panel-crash-float"><ViewBar /></PanelBoundary>
             </div>
@@ -211,6 +223,8 @@ export function Editor() {
             )}
           </div>
         </main>
+        {propsOpen && !max && <div className="splitter splitter-x" role="separator" aria-orientation="vertical" aria-label="Resize the properties inspector" {...dragInspector} onDoubleClick={() => panelActions.setInspectorWidth(292)} />}
+        {propsOpen && !max && <PanelBoundary panel="properties" label="properties" className="inspector"><Properties /></PanelBoundary>}
       </div>
       )}
       <PanelBoundary panel="dialogs" label="dialog" className="panel-crash-float"><Modals /></PanelBoundary>

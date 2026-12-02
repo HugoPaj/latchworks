@@ -57,7 +57,7 @@ const ANTENNA_FIX = "Shorten the metal that reaches this gate before the upper l
 function densityFix(rule: string, message: string): string {
   const name = rule ? ` (${rule})` : "";
   if (/max|exceed|greater|>|too (high|dense)|above/i.test(message)) return `The layer is too dense in this window${name}: spread the wide metal out, slot it, or remove fill there; then run the check again.`;
-  return `The layer is too sparse in this window${name}: run Layout → Fill (or \`node tools/cli.ts signoff --fill --die <µm>\`) to add dummy fill, or draw more metal there; then run the check again.`;
+  return `The layer is too sparse in this window${name}: run Fill to add dummy fill, or draw more metal there; then run the check again.`;
 }
 
 function parseMagicDrc(text: string, check: SignoffCheck): { findings: SignoffFinding[]; done: boolean } {

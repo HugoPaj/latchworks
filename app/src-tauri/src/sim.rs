@@ -82,7 +82,7 @@ pub fn custom_pdks_dir() -> Option<PathBuf> {
     user_home().map(|h| h.join(".latchworks").join("pdks"))
 }
 
-fn cache_root() -> Option<PathBuf> {
+pub(crate) fn cache_root() -> Option<PathBuf> {
     if let Ok(dir) = std::env::var("LATCHWORKS_CACHE") {
         if !dir.is_empty() {
             return Some(PathBuf::from(dir));
@@ -496,10 +496,17 @@ fn probe_version(exe: &Path, arg: &str) -> Option<String> {
 
 /// Xyce's harmonic balance table (the raw file does not carry it); the UI reads it.
 pub const XYCE_HB_FD_FILE: &str = "circuit.cir.HB.FD.prn";
+pub const XYCE_HB_TD_FILE: &str = "circuit.cir.HB.TD.prn";
+pub const XYCE_NOISE_FILE: &str = "circuit.cir.NOISE.prn";
 
-/// The user's own Xyce: LATCHWORKS_XYCE, or `Xyce` / `xyce` on PATH. Latchworks does not bundle it.
+/// Xyce: LATCHWORKS_XYCE, else the Xyce add-on (src/addons.rs), else `Xyce` / `xyce` on PATH.
 pub fn find_xyce() -> Option<PathBuf> {
     let names: &[&str] = if cfg!(windows) { &["Xyce.exe", "xyce.exe"] } else { &["Xyce", "xyce"] };
+    if std::env::var("LATCHWORKS_XYCE").map(|v| v.is_empty()).unwrap_or(true) {
+        if let Some(a) = crate::addons::addon_launch("xyce") {
+            return Some(a.program);
+        }
+    }
     find_program("LATCHWORKS_XYCE", names)
 }
 
@@ -519,7 +526,7 @@ pub fn simulate_xyce(root: &Path, pdk_id: &str, netlist: &str, job: Option<&str>
     }
     let Some(exe) = find_xyce() else {
         return fail(
-            "Xyce is not installed (no Xyce program on PATH). Install it from https://xyce.sandia.gov/downloads/, put Xyce on PATH or set LATCHWORKS_XYCE to the program, then restart Latchworks. Or choose ngspice under Simulate → Analyses → Advanced → Engine.",
+            "Xyce is not installed (no Xyce program on PATH). Install the Xyce add-on (Tools → Add-ons), or install it from https://xyce.sandia.gov/downloads/ and put Xyce on PATH or set LATCHWORKS_XYCE to the program. Or choose ngspice under Simulate → Analyses → Advanced → Engine.",
             "",
         );
     };
@@ -536,16 +543,57 @@ pub fn simulate_xyce(root: &Path, pdk_id: &str, netlist: &str, job: Option<&str>
     finish(active_id, job, &dir, result, keep)
 }
 
+/// Xyce's arguments: `-r out.raw` except for .HB and .LIN runs, which Xyce stops on
+/// ("-r and -a outputs are not supported for ... .HB, .LIN", OutputMgr::prepareOutput).
+pub fn xyce_args(netlist: &str) -> Vec<&'static str> {
+    if xyce_has(netlist, ".hb") || xyce_has(netlist, ".lin") {
+        vec!["circuit.cir"]
+    } else {
+        vec!["-r", "out.raw", "circuit.cir"]
+    }
+}
+
+/// Whether a netlist has a line starting with the dot command `cmd` (".hb", ".lin").
+fn xyce_has(netlist: &str, cmd: &str) -> bool {
+    netlist.lines().any(|l| {
+        let l = l.trim_start().to_ascii_lowercase();
+        l.starts_with(cmd) && l[cmd.len()..].chars().next().map_or(true, |c| c.is_whitespace())
+    })
+}
+
+/// The text tables beside the raw file the UI reads (core/simulators.ts): harmonic balance in the
+/// frequency and time domain, the noise table and a .LIN run's Touchstone files.
+fn xyce_text_files(dir: &Path) -> serde_json::Map<String, Value> {
+    let mut files = serde_json::Map::new();
+    for name in [XYCE_HB_FD_FILE, XYCE_HB_TD_FILE, XYCE_NOISE_FILE] {
+        if let Ok(t) = fs::read_to_string(dir.join(name)) {
+            files.insert(name.to_string(), Value::String(t));
+        }
+    }
+    if let Ok(entries) = fs::read_dir(dir) {
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            let low = name.to_ascii_lowercase();
+            let is_sp = low.strip_prefix("circuit.cir.s").and_then(|r| r.strip_suffix('p')).map_or(false, |n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+            if is_sp {
+                if let Ok(t) = fs::read_to_string(e.path()) {
+                    files.insert(name, Value::String(t));
+                }
+            }
+        }
+    }
+    files
+}
+
 fn run_xyce(dir: &Path, exe: &Path, netlist: &str, job: &Job) -> Result<(Vec<u8>, bool), Vec<u8>> {
     fs::write(dir.join("circuit.cir"), netlist).map_err(|e| fail(format!("Could not write the netlist: {e}"), ""))?;
     let log_file = fs::File::create(dir.join("out.log")).map_err(|e| fail(format!("Could not write the log: {e}"), ""))?;
     let log_err = log_file.try_clone().map_err(|e| fail(format!("Could not write the log: {e}"), ""))?;
     let mut cmd = Command::new(exe);
-    cmd.args(["-r", "out.raw", "circuit.cir"]).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::from(log_file)).stderr(Stdio::from(log_err));
+    cmd.args(xyce_args(netlist)).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::from(log_file)).stderr(Stdio::from(log_err));
     let (status, stopped, seconds) = wait_for(cmd, job)?;
     let log = fs::read_to_string(dir.join("out.log")).unwrap_or_default();
-    let raw_file = dir.join("out.raw");
-    let hb = fs::read_to_string(dir.join(XYCE_HB_FD_FILE)).ok();
+    let raw_file = if xyce_has(netlist, ".lin") { dir.join("circuit.cir.raw") } else { dir.join("out.raw") };
     if stopped {
         return Err(wire::failure("Stopped.", log, true));
     }
@@ -555,7 +603,8 @@ fn run_xyce(dir: &Path, exe: &Path, netlist: &str, job: &Job) -> Result<(Vec<u8>
     if !status.success() {
         return Err(fail(format!("Xyce failed ({status}). Its log says why; a model card that Xyce cannot read is the usual cause."), log));
     }
-    let files = hb.map(|t| json!({ XYCE_HB_FD_FILE: t }));
+    let texts = xyce_text_files(dir);
+    let files = if texts.is_empty() { None } else { Some(Value::Object(texts)) };
     if raw_file.is_file() && raw::scan(&raw_file).map(|p| !p.is_empty()).unwrap_or(false) {
         // Everything at once: an Xyce result is not fetched piece by piece.
         let (frame, _) = result_frame(dir, &raw_file, log.clone(), seconds, false, u64::MAX).map_err(|e| fail(e, log.clone()))?;
@@ -2052,7 +2101,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let fake = dir.join("Xyce");
-        fs::write(&fake, "#!/bin/sh\nif [ \"$1\" = \"-v\" ]; then echo 'Xyce Release 7.9'; exit 0; fi\ngrep -q FAIL circuit.cir && { echo 'bad model card'; exit 3; }\necho 'Index FREQ VR(OUT) VI(OUT)' > circuit.cir.HB.FD.prn\necho '0 0 0.5 0' >> circuit.cir.HB.FD.prn\necho 'Xyce done'\n").unwrap();
+        fs::write(&fake, "#!/bin/sh\nif [ \"$1\" = \"-v\" ]; then echo 'Xyce Release 7.9'; exit 0; fi\nif [ \"$1\" = \"-r\" ] && grep -qi '^.hb' circuit.cir; then echo '-r and -a outputs are not supported for .HB'; exit 1; fi\ngrep -q FAIL circuit.cir && { echo 'bad model card'; exit 3; }\necho 'Index FREQ VR(OUT) VI(OUT)' > circuit.cir.HB.FD.prn\necho '0 0 0.5 0' >> circuit.cir.HB.FD.prn\necho 'Index TIME V(OUT)' > circuit.cir.HB.TD.prn\necho 'Xyce done'\n").unwrap();
         fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
         std::env::set_var("LATCHWORKS_XYCE", &fake);
         assert_eq!(find_xyce().as_deref(), Some(fake.as_path()));
@@ -2065,6 +2114,10 @@ mod tests {
         assert_eq!(header["ok"], true, "{header}");
         assert!(columns.is_empty());
         assert!(header["files"][XYCE_HB_FD_FILE].as_str().unwrap().contains("VR(OUT)"));
+        assert!(header["files"][XYCE_HB_TD_FILE].as_str().unwrap().contains("TIME"));
+        assert_eq!(xyce_args(".HB 1e6\n"), vec!["circuit.cir"]);
+        assert_eq!(xyce_args(".lin sparcalc=1\n"), vec!["circuit.cir"]);
+        assert_eq!(xyce_args(".tran 1n 1u\n.hbx\n"), vec!["-r", "out.raw", "circuit.cir"]);
         assert!(header["log"].as_str().unwrap().contains("Xyce done"));
 
         let bad = simulate_xyce(&dir, "none", "* FAIL\n.end\n", None);

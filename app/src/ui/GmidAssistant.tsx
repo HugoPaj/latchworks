@@ -56,7 +56,7 @@ function sizedParams(dev: PdkDevice, base: Record<string, number> | undefined, w
 }
 
 /** A small log-x / linear-y line chart with a marker. */
-function MiniPlot(props: { title: string; xs: number[]; ys: number[]; xLabel: string; yLabel: string; logX?: boolean; marker?: { x: number; y: number } | null }) {
+export function MiniPlot(props: { title: string; xs: number[]; ys: number[]; xLabel: string; yLabel: string; logX?: boolean; marker?: { x: number; y: number } | null }) {
   const W = 260;
   const H = 150;
   const pad = { l: 38, r: 8, t: 18, b: 26 };

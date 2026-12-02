@@ -51,7 +51,7 @@ export interface ActiveRoute {
 }
 
 export type DragState =
-  | { kind: "pan"; sx: number; sy: number; ov: View }
+  | { kind: "pan"; sx: number; sy: number; ov: View; right?: boolean; moved?: boolean }
   | { kind: "move"; instId: string; x0: number; y0: number; dx: number; dy: number; moved: boolean }
   | { kind: "moveRef"; ref: string; x0: number; y0: number; dx: number; dy: number; moved: boolean }
   | { kind: "rect"; x: number; y: number; cx: number; cy: number }
@@ -62,18 +62,17 @@ export type DragState =
 
 /** What each drawing tool does, shown at the bottom of the canvas while it is active. */
 export const TOOL_HINT: Partial<Record<LayoutTool, (layer: LayerName, d: LayoutDrawOptions) => string>> = {
-  select: () => "Select: click a shape, device or placed cell (drag it to move; X descends into it) · drag on empty space to select an area (Shift adds) · middle or right drag pans",
   rect: (l) => LAYER[l].kind === "cut"
-    ? `Rectangle on ${LAYER[l].label}: drag an area; it is filled with exact-size cuts at the minimum spacing`
-    : `Rectangle on ${LAYER[l].label}: drag from corner to corner`,
-  polygon: (l) => `Polygon on ${LAYER[l].label}: click the corners (each step horizontal or vertical) · Enter or double-click closes it · Backspace removes a corner · stored as the rectangles that cover it`,
-  path: (l, d) => `Path on ${LAYER[l].label}, ${d.pathScale === 1 ? "minimum width" : `${d.pathScale} x minimum width`}: click the points · Enter or double-click ends it · one rectangle per segment`,
-  via: (_l, d) => `Via: click to place a stack from ${LAYER[d.viaFrom].label} to ${LAYER[d.viaTo].label} (change it under Via & Path)`,
-  stretch: () => "Stretch: drag an edge of a selected shape; every selected shape moves the same edge · cuts keep their exact size",
-  chop: () => "Chop: select the shapes first, then drag a box across them; what is inside the box is cut away (Shift+M merges shapes back)",
-  pin: (l) => `Pin on ${LAYER[l].label}: drag the pin's box over the metal (named from the Pin / Label field, else the net there) · click a pin or label to select it`,
-  label: (l) => `Label on ${LAYER[l].label}: click on the metal to name its net with the Pin / Label field's text · click a label to select it (Delete removes it)`,
-  marknet: () => "Mark Net: click a shape to trace its net through vias and placed cells (Shift marks several) · opens are dashed, shorts are named · Shift+N clears",
+    ? `Rect (${LAYER[l].label}): drag area for cut array`
+    : `Rect (${LAYER[l].label}): drag corner to corner`,
+  polygon: (l) => `Polygon (${LAYER[l].label}): click corners · Enter or dbl-click closes · Backspace undoes`,
+  path: (l, d) => `Path (${LAYER[l].label}, ${d.pathScale}× min W): click points · Enter or dbl-click ends`,
+  via: (_l, d) => `Via (${LAYER[d.viaFrom].label} → ${LAYER[d.viaTo].label}): click to place stack`,
+  stretch: () => "Stretch: drag an edge of selected shapes",
+  chop: () => "Chop: drag box across selected shapes (Shift+M merges)",
+  pin: (l) => `Pin (${LAYER[l].label}): drag pin box or click pin to select`,
+  label: (l) => `Label (${LAYER[l].label}): click metal to place or select label`,
+  marknet: () => "Mark Net: click shape to trace (Shift adds · Shift+N clears)",
 };
 
 /** The stipple a layer is drawn with, so stacked layers stay legible: by kind, and alternating by metal level. */

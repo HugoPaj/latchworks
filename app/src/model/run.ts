@@ -5,9 +5,11 @@
 import { buildNetlist, buildStabilityNetlists, withValue, type Circuit, type NetlistOptions, type StabilityNetlists } from "../../../core/netlist.ts";
 import { tianLoopGain } from "../../../core/stability.ts";
 import { backend, type PlotData } from "../bridge.ts";
-import { simEngine, simProblems, sweepChoices, sweepValues, type SimulatorId } from "../../../core/model/analyses.ts";
+import { powerSweepPort, simEngine, simProblems, sweepChoices, sweepValues, type SimulatorId } from "../../../core/model/analyses.ts";
 import { toCircuit } from "../../../core/model/circuit.ts";
-import { column, imagColumn, plotKind, resultIds } from "./results.ts";
+import { column, fetchColumns, imagColumn, plotKind, resultIds } from "./results.ts";
+import { LOAD_PULL_TARGET, gammaLabel, loadPullGammas, supplyProbes, withLoadGamma, type SupplyProbe } from "../../../core/rf-loadpull.ts";
+import { phaseNoiseColumns, phaseNoiseFromRun, phaseNoisePlot, type PhaseNoiseSettings, type TransientPhaseNoise } from "../../../core/rf-phase-noise.ts";
 import type { Env } from "../../../core/model/symbols.ts";
 import type { Cell, SimSettings } from "../../../core/model/types.ts";
 
@@ -81,6 +83,8 @@ export interface PlannedRun {
   stability?: StabilityNetlists;
   /** Position in the sweep, with the stepped value and how to show it. */
   run?: { index: number; value: number; label: string };
+  /** Phase noise from the transient (sim.pnoise): read after the run and added as a phase-noise plot. */
+  pnoise?: { settings: PhaseNoiseSettings; supplies: SupplyProbe[] };
 }
 
 export interface Plan {
@@ -126,6 +130,19 @@ export function planRuns(cell: Cell, env: Env, opts: RunOptions): Plan {
       })),
     };
   }
+  if (sim.loadPull?.on) {
+    // Load-pull: one run per load reflection, the load port drawn as its R + L/C at f0.
+    const lp = sim.loadPull;
+    const gammas = loadPullGammas(lp);
+    return {
+      engine,
+      sweep: { kind: "sweep", target: LOAD_PULL_TARGET, label: `Load Γ at ${lp.port}`, unit: "", values: gammas.map((_, i) => i) },
+      runs: gammas.map((g, index) => {
+        const stepped = toCircuit(withLoadGamma(subject, lp, g), env).circuit;
+        return { ...make(opts.transform ? opts.transform(stepped) : stepped, base), run: { index, value: index, label: gammaLabel(g) } };
+      }),
+    };
+  }
   if (sim.sweep?.on) {
     const target = sim.sweep.target;
     const choice = sweepChoices(subject, env.pdk, env.project.params).find((c) => c.value === target)!;
@@ -136,6 +153,13 @@ export function planRuns(cell: Cell, env: Env, opts: RunOptions): Plan {
       sweep: { kind: "sweep", target, label: choice.label, unit, values },
       runs: values.map((value, index) => {
         if (target === "temp") return { ...make(circuit, { ...base, temperature: value }), run: { index, value, label: `${Number(value.toPrecision(6))}${unit ? ` ${unit}` : ""}` } };
+        const port = powerSweepPort(subject, target);
+        if (port) {
+          // An RF power sweep: the port's available power steps (P1dB, AM-AM / AM-PM, PAE).
+          const steppedCell: Cell = { ...subject, parts: subject.parts.map((p) => (p.kind === "port" && p.name === port ? { ...p, powerDbm: value } : p)) };
+          const stepped = toCircuit(steppedCell, env).circuit;
+          return { ...make(opts.transform ? opts.transform(stepped) : stepped, base), run: { index, value, label: `${Number(value.toPrecision(6))} dBm` } };
+        }
         if (target.startsWith("var:")) {
           const varName = target.slice(4);
           const steppedCell: Cell = { ...subject, params: { ...(subject.params ?? {}), [varName]: String(value) } };
@@ -153,7 +177,25 @@ export function planRuns(cell: Cell, env: Env, opts: RunOptions): Plan {
       }),
     };
   }
-  return { engine, sweep: null, runs: [make(circuit, base)] };
+  const pnoise = sim.pnoise?.on && sim.tran ? { settings: sim.pnoise, supplies: supplyProbes(circuit) } : undefined;
+  return { engine, sweep: null, runs: [{ ...make(circuit, base), ...(pnoise ? { pnoise } : {}) }] };
+}
+
+/**
+ * Phase noise of a transient run (sim.pnoise), as a plot over the offset frequency, and the
+ * figures. Null with the reason when the run has no transient or the oscillator did not run.
+ */
+export async function phaseNoiseOfRun(plots: PlotData[], pn: NonNullable<PlannedRun["pnoise"]>): Promise<{ plot: PlotData; result: TransientPhaseNoise } | { error: string }> {
+  const tran = plots.find((p) => plotKind(p) === "tran");
+  if (!tran) return { error: "Phase noise: the run has no transient result." };
+  const [full] = await fetchColumns([tran], phaseNoiseColumns(pn.settings, pn.supplies));
+  try {
+    const result = phaseNoiseFromRun(pn.settings, full.data[0], (name) => column(full, name), pn.supplies);
+    const p = phaseNoisePlot(result);
+    return { plot: { name: p.name, vars: p.variables, points: p.points, data: p.data }, result };
+  } catch (e) {
+    return { error: (e as Error).message };
+  }
 }
 
 export type RunOutcome =
@@ -238,6 +280,11 @@ export async function runPlan(pdkId: string, plan: Plan, opts: Pick<RunOptions, 
         collected.push(...out.plots);
         log = out.log;
         seconds += out.seconds;
+        if (planned.pnoise && !out.partial) {
+          const pn = await phaseNoiseOfRun(out.plots, planned.pnoise);
+          if ("plot" in pn) collected.push(pn.plot);
+          else log = `${pn.error}\n${log}`;
+        }
       }
 
       if (planned.stability && !stopped()) {

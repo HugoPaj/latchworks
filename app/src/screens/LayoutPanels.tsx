@@ -1,6 +1,6 @@
 // The layout workspace's side panels: the layer palette (left) and the check drawers (right):
-// DRC with the foundry decks, LVS with sign-off LVS, PEX, density and chip finishing, and
-// export.
+// DRC with the foundry decks, LVS with sign-off LVS, PEX (with RF / EM extraction), density and
+// chip finishing, and export.
 
 import { useMemo, useState } from "react";
 import { LAYER, LAYERS, layerTitle, lvsVerdictText, maskLayer, type Box, type LayerName, type LayoutCell } from "../../../core/layout.ts";
@@ -12,7 +12,8 @@ import { currentLayout, layoutActions, useLayout, type LayerPreset } from "../mo
 import { derived, useApp } from "../store.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { freshFindings } from "./layout-view.ts";
-import { pexTools } from "../model/pex-tools.ts";
+import { pexTools, usePexTools, type PexTab } from "../model/pex-tools.ts";
+import { RfEmSection } from "./RfEmSection.tsx";
 import { CornersSection, HeatSection, PexDetails, PexModeSelect, SignoffPexSection, SpecBudgetSection, ViewConfigSection } from "./PexTools.tsx";
 
 /** The PDK of the open project (stable while the project and PDK list do not change). */
@@ -41,13 +42,12 @@ export function SignoffChecks({ layout, checks }: { layout: LayoutCell; checks: 
         return (
           <div key={c.check} className="si-signoff-row" data-check={c.check}>
             <div className="si-signoff-head">
-              <span className="si-signoff-title">{c.title}</span>
+              <span className="si-signoff-title" title={`Tools: ${c.tools.map((t) => SIGNOFF_TOOL_INFO[t].label).join(", ")}`}>{c.title}</span>
               <span className={`si-badge ${tone}`}>{state}</span>
               <span className="spacer" />
               <button className="ghost small" disabled={running} onClick={() => void layoutActions.runSignoff(c.check)}>{rep ? "Run again" : "Run"}</button>
             </div>
-            {!rep && !running && <div className="muted small">Runs the foundry's own {c.kind === "lvs" ? "extraction and comparison" : "rule deck"} with {c.tools.map((t) => SIGNOFF_TOOL_INFO[t].label).join(" and ")}, included with Latchworks, on this computer.</div>}
-            {stale && !running && <div className="muted small">The layout changed after this ran. Run it again to see the current result.</div>}
+            {stale && !running && <div className="muted small">Out of date — layout changed.</div>}
             {rep?.fix && !stale && <div className="small si-signoff-fix">{rep.fix}</div>}
             {rep?.note && !stale && <div className="small muted" data-signoff-note={c.check}>{rep.note}</div>}
             {rep && rep.log && (rep.status !== "ran" || !rep.clean) && <details className="si-details"><summary>Tool output</summary><pre className="si-pre">{rep.log.slice(-20000)}</pre></details>}
@@ -103,7 +103,15 @@ export function LayerPalette() {
               <i style={{ background: l.color }} />
               <span>{pdk ? layerTitle(pdk, l.name) : l.label}</span>
             </button>
-            <button className={`si-layer-sel${selectable[l.name] ? " on" : ""}`} data-selectable={l.name} aria-pressed={selectable[l.name]} title={selectable[l.name] ? `${l.label} can be selected (S): click to lock it` : `${l.label} is locked: click to make it selectable`} onClick={() => layoutActions.setLayerSelectable(l.name, !selectable[l.name])}>S</button>
+            <button
+              className={`si-layer-sel${selectable[l.name] ? "" : " locked"}`}
+              data-selectable={l.name}
+              aria-pressed={!selectable[l.name]}
+              title={selectable[l.name] ? `Lock ${l.label}` : `Unlock ${l.label}`}
+              onClick={() => layoutActions.setLayerSelectable(l.name, !selectable[l.name])}
+            >
+              <Icon name={selectable[l.name] ? "unlock" : "lock"} size={13} />
+            </button>
             <button className="si-eye" aria-pressed={visible[l.name]} title={visible[l.name] ? `Hide ${l.label}` : `Show ${l.label}`} onClick={() => layoutActions.setLayerVisible(l.name, !visible[l.name])}>
               <Icon name={visible[l.name] ? "eye" : "eyeOff"} size={14} />
             </button>
@@ -124,47 +132,67 @@ export function DrcPanel({ layout }: { layout: LayoutCell }) {
   const checks = useMemo(() => (pdk ? signoffChecks(pdk).filter((c) => c.kind === "drc") : []), [pdk]);
   const foundry = useMemo(() => freshFindings(signoff, layout).filter((v) => v.check.startsWith("drc-")), [signoff, layout]);
   const coverage = useMemo(() => (pdk ? signoffCoverageNote(pdk, layout) : null), [pdk, layout]);
-  // One list: the built-in engine's violations and the foundry decks', grouped by rule and source.
-  const groups = useMemo(() => {
+  const drcGroups = useMemo(() => {
     const m = new Map<string, { id: string; message: string; fix: string; bbox?: Box }[]>();
-    const add = (k: string, row: { id: string; message: string; fix: string; bbox?: Box }) => m.set(k, [...(m.get(k) ?? []), row]);
-    for (const v of drc) add(`${v.rule} · ${pdk ? layerTitle(pdk, v.layer) : LAYER[v.layer].label} · built-in`, v);
+    for (const v of drc) {
+      const k = `${v.rule} · ${pdk ? layerTitle(pdk, v.layer) : LAYER[v.layer].label} · built-in`;
+      m.set(k, [...(m.get(k) ?? []), v]);
+    }
+    return [...m.entries()];
+  }, [drc, pdk]);
+  const foundryGroups = useMemo(() => {
+    const m = new Map<string, { id: string; message: string; fix: string; bbox?: Box }[]>();
     // Findings inside the foundry's own cells (pads, corners) are grouped apart from the user's layout.
     // Those the package records there (the check passed) are listed apart and are not violations.
-    for (const v of foundry) add(`${v.rule} · ${SIGNOFF_TOOL_INFO[v.tool].label}${v.foundryRecorded ? " · inside the foundry's cells, as the package records" : v.foundryCell ? " · inside the foundry's cells" : ""}`, v);
+    for (const v of foundry) {
+      const k = `${v.rule} · ${SIGNOFF_TOOL_INFO[v.tool].label}${v.foundryRecorded ? " · inside the foundry's cells, as the package records" : v.foundryCell ? " · inside the foundry's cells" : ""}`;
+      m.set(k, [...(m.get(k) ?? []), v]);
+    }
     return [...m.entries()];
-  }, [drc, foundry, pdk]);
+  }, [foundry]);
   const total = drc.length + foundry.filter((v) => !v.foundryRecorded).length;
   const fromPackage = layout.rules.source === "pdk";
+  const renderGroups = (groups: [string, { id: string; message: string; fix: string; bbox?: Box }[]][]) =>
+    groups.map(([rule, list]) => (
+      <div key={rule} className="si-group">
+        <div className="si-group-head">{rule} <span className="muted">({list.length})</span></div>
+        {list.slice(0, 200).map((v) => (
+          <button key={v.id} className={`si-row${hover === v.id ? " hot" : ""}`} onMouseEnter={() => layoutActions.hoverViolation(v.id)} onMouseLeave={() => layoutActions.hoverViolation(null)} onClick={() => v.bbox && layoutActions.zoomTo(v.bbox)}>
+            <span>{v.message}</span>
+            <span className="muted small">{v.fix}</span>
+          </button>
+        ))}
+        {list.length > 200 && <div className="muted small">Showing the first 200 of {list.length}. Fix these and run the check again to see the rest.</div>}
+      </div>
+    ));
   return (
     <div className="si-panel" data-layout="drc">
-      <div className="si-bar">
-        <span className={`si-badge ${total ? "bad" : "good"}`}>{total ? `${total} violation${total > 1 ? "s" : ""}` : "DRC clean"}</span>
-        <span className="spacer" />
-        <label className="si-check inline"><input type="checkbox" checked={live} onChange={(e) => layoutActions.setLiveDrc(e.target.checked)} /> Live</label>
-        <button className="ghost small" onClick={() => layoutActions.runDrcNow()}>Run DRC</button>
-        {checks.length > 0 && <button className="primary small" data-layout="run-signoff-drc" disabled={busy.length > 0} onClick={() => void layoutActions.runSignoff("drc")}>{busy.length ? "Running…" : "Run foundry DRC"}</button>}
-      </div>
-      <p className="muted small">
-        {fromPackage
-          ? `Built-in check: the ${pdk?.manifest.name ?? "PDK"} package's width, spacing, enclosure and area rules, on a ${layout.rules.grid ?? 5} nm grid. It runs as you edit; the foundry decks below are the sign-off.`
-          : `Built-in check with scalable rules (λ = ${layout.lambda} nm), because this PDK package has no layout section. Good for a first look, not for a foundry.`}
-      </p>
-      {coverage && <p className="small si-signoff-fix">{coverage}</p>}
-      {checks.length > 0 && <SignoffChecks layout={layout} checks={checks} />}
-      {!total && <p className="si-ok">Every shape meets the built-in width, spacing, enclosure and area rules{checks.some((c) => signoff[c.check]?.layout === layout && signoff[c.check]?.report.clean) ? ", and the foundry decks that ran passed" : ""}.</p>}
-      {groups.map(([rule, list]) => (
-        <div key={rule} className="si-group">
-          <div className="si-group-head">{rule} <span className="muted">({list.length})</span></div>
-          {list.slice(0, 200).map((v) => (
-            <button key={v.id} className={`si-row${hover === v.id ? " hot" : ""}`} onMouseEnter={() => layoutActions.hoverViolation(v.id)} onMouseLeave={() => layoutActions.hoverViolation(null)} onClick={() => v.bbox && layoutActions.zoomTo(v.bbox)}>
-              <span>{v.message}</span>
-              <span className="muted small">{v.fix}</span>
-            </button>
-          ))}
-          {list.length > 200 && <div className="muted small">Showing the first 200 of {list.length}. Fix these and run the check again to see the rest.</div>}
+      <div className="si-card">
+        <div className="si-card-head">
+          <span>Built-in DRC</span>
+          <span className={`si-badge ${total ? "bad" : "good"}`}>{total ? `${total} violation${total > 1 ? "s" : ""}` : "DRC clean"}</span>
         </div>
-      ))}
+        <div className="si-bar">
+          <label className="si-check inline"><input type="checkbox" checked={live} onChange={(e) => layoutActions.setLiveDrc(e.target.checked)} /> Live</label>
+          <span className="muted small">{fromPackage ? `Grid ${layout.rules.grid ?? 5} nm` : `Scalable λ=${layout.lambda} nm`}</span>
+          <span className="spacer" />
+          <button className="primary small" onClick={() => layoutActions.runDrcNow()}>Run DRC</button>
+        </div>
+        {!total && <p className="si-ok">DRC clean{checks.some((c) => signoff[c.check]?.layout === layout && signoff[c.check]?.report.clean) ? " · foundry decks passed" : ""}.</p>}
+        {renderGroups(drcGroups)}
+      </div>
+      {checks.length > 0 && (
+        <div className="si-card">
+          <div className="si-card-head">
+            <span>Foundry DRC</span>
+            <span className="spacer" />
+            <button className="primary small" data-layout="run-signoff-drc" disabled={busy.length > 0} onClick={() => void layoutActions.runSignoff("drc")}>{busy.length ? "Running…" : "Run foundry DRC"}</button>
+          </div>
+          {coverage && <p className="small si-signoff-fix">{coverage}</p>}
+          <SignoffChecks layout={layout} checks={checks} />
+          {renderGroups(foundryGroups)}
+        </div>
+      )}
     </div>
   );
 }
@@ -194,65 +222,81 @@ export function FinishPanel({ layout }: { layout: LayoutCell }) {
   };
   return (
     <div className="si-panel" data-layout="finish">
-      <div className="si-bar">
-        <span className={`si-badge ${report.layers.length ? (report.findings.length ? "bad" : "good") : ""}`} data-layout="density-state">
-          {!report.layers.length ? "No limits" : report.findings.length ? `${report.findings.length} density finding${report.findings.length === 1 ? "" : "s"}` : "Density within limits"}
-        </span>
-        <span className="spacer" />
-        <button className="primary small" data-layout="fill" disabled={!canFill} title={canFill ? "Add dummy fill until every layer meets its limits" : `The ${pdk.manifest.name} package describes no dummy fill`} onClick={() => layoutActions.addFill(dieUm || undefined)}>Fill</button>
-        <button className="ghost small" data-layout="unfill" disabled={!fills} onClick={() => layoutActions.removeFill()}>Remove fill</button>
+      <div className="si-card">
+        <div className="si-card-head">
+          <span>Layer density</span>
+          <span className={`si-badge ${report.layers.length ? (report.findings.length ? "bad" : "good") : ""}`} data-layout="density-state">
+            {!report.layers.length ? "No limits" : report.findings.length ? `${report.findings.length} density finding${report.findings.length === 1 ? "" : "s"}` : "Density within limits"}
+          </span>
+        </div>
+        <div className="si-kv">
+          <span>Die side</span>
+          <div className="si-bar">
+            <span className="si-unit">
+              <input data-layout="die" inputMode="decimal" placeholder="cell" value={die} onChange={(e) => setDie(e.target.value)} onBlur={commitDie} onKeyDown={(e) => e.key === "Enter" && commitDie()} />
+              <i>µm</i>
+            </span>
+            <span className="muted small">
+              {um(report.area.x2 - report.area.x1)} × {um(report.area.y2 - report.area.y1)} µm{fills ? ` · ${fills} fill` : ""}
+            </span>
+          </div>
+        </div>
+        <div className="si-bar">
+          <button className="primary small" data-layout="fill" disabled={!canFill} title={canFill ? "Add dummy fill until every layer meets its limits" : `The ${pdk.manifest.name} package describes no dummy fill`} onClick={() => layoutActions.addFill(dieUm || undefined)}>Fill</button>
+          <button className="ghost small" data-layout="unfill" disabled={!fills} onClick={() => layoutActions.removeFill()}>Remove</button>
+        </div>
+        {report.layers.length > 0 ? (
+          <table className="si-table small" data-layout="density-table">
+            <thead><tr><th>Layer</th><th>Chip</th><th>Windows</th><th>Limits</th><th>Fill</th></tr></thead>
+            <tbody>
+              {report.layers.map((l) => {
+                const bad = report.findings.some((f) => f.layer === l.layer);
+                return (
+                  <tr key={l.layer} className={bad ? "si-bad" : ""} data-layer={l.layer}>
+                    <td title={l.rule}>{l.title}</td>
+                    <td>{pct(l.global)}</td>
+                    <td>{l.windows > 1 ? `${pct(l.low)}–${pct(l.high)} (${l.windows})` : "—"}</td>
+                    <td>{[l.min !== undefined ? `≥ ${(l.min * 100).toFixed(0)}%` : "", l.max !== undefined ? `≤ ${(l.max * 100).toFixed(0)}%` : ""].filter(Boolean).join(", ")}</td>
+                    <td>{l.canFill ? pct(l.fill) : "no fill"}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        ) : (
+          <p className="small si-signoff-fix">{report.summary}</p>
+        )}
+        {report.findings.slice(0, 100).map((f) => (
+          <button key={f.id} className={`si-row${hover === f.id ? " hot" : ""}`} onMouseEnter={() => layoutActions.hoverViolation(f.id)} onMouseLeave={() => layoutActions.hoverViolation(null)} onClick={() => layoutActions.zoomTo(f.bbox)}>
+            <span>{f.message}</span>
+            <span className="muted small">{f.fix}</span>
+          </button>
+        ))}
       </div>
-      <label className="si-check inline small">
-        Die side
-        <input className="si-num" data-layout="die" type="number" min={0} step={10} placeholder="cell" value={die} onChange={(e) => setDie(e.target.value)} onBlur={commitDie} onKeyDown={(e) => e.key === "Enter" && commitDie()} style={{ width: 80 }} />
-        µm
-      </label>
-      <p className="muted small">
-        Density limits apply to the whole chip: set the die side when this cell is the chip, or leave it empty to check the cell's own area
-        ({um(report.area.x2 - report.area.x1)} × {um(report.area.y2 - report.area.y1)} µm{fills ? `, ${fills} fill shapes` : ""}). This is the built-in estimate; the foundry decks below are the sign-off.
-      </p>
-      {report.layers.length > 0 ? (
-        <table className="si-table small" data-layout="density-table">
-          <thead><tr><th>Layer</th><th>Chip</th><th>Windows</th><th>Limits</th><th>Fill</th></tr></thead>
-          <tbody>
-            {report.layers.map((l) => {
-              const bad = report.findings.some((f) => f.layer === l.layer);
-              return (
-                <tr key={l.layer} className={bad ? "si-bad" : ""} data-layer={l.layer}>
-                  <td title={l.rule}>{l.title}</td>
-                  <td>{pct(l.global)}</td>
-                  <td>{l.windows > 1 ? `${pct(l.low)}–${pct(l.high)} (${l.windows})` : "—"}</td>
-                  <td>{[l.min !== undefined ? `≥ ${(l.min * 100).toFixed(0)}%` : "", l.max !== undefined ? `≤ ${(l.max * 100).toFixed(0)}%` : ""].filter(Boolean).join(", ")}</td>
-                  <td>{l.canFill ? pct(l.fill) : "no fill"}</td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      ) : (
-        <p className="small si-signoff-fix">{report.summary}</p>
-      )}
-      {report.findings.slice(0, 100).map((f) => (
-        <button key={f.id} className={`si-row${hover === f.id ? " hot" : ""}`} onMouseEnter={() => layoutActions.hoverViolation(f.id)} onMouseLeave={() => layoutActions.hoverViolation(null)} onClick={() => layoutActions.zoomTo(f.bbox)}>
-          <span>{f.message}</span>
-          <span className="muted small">{f.fix}</span>
-        </button>
-      ))}
-      {checks.length > 0 ? (
-        <>
-          <div className="si-group-head">Foundry antenna and density</div>
-          <SignoffChecks layout={layout} checks={checks} />
-          <button className="ghost small" disabled={busy.length > 0} onClick={() => void layoutActions.runSignoff("finish")}>{busy.length ? "Running…" : "Run antenna and density decks"}</button>
-          {foundry.slice(0, 200).map((v) => (
-            <button key={v.id} className={`si-row${hover === v.id ? " hot" : ""}`} onClick={() => v.bbox && layoutActions.zoomTo(v.bbox)}>
-              <span>{v.rule}: {v.message}</span>
-              <span className="muted small">{v.fix}</span>
-            </button>
-          ))}
-        </>
-      ) : (
-        <p className="muted small">The {pdk.manifest.name} package has no antenna or density deck; add "magicAntenna", "klayoutAntenna" or "klayoutDensity" to its layout.signoff section (docs/pdk-package-format.md).</p>
-      )}
+      <div className="si-card">
+        <div className="si-card-head">
+          <span>Foundry antenna &amp; density</span>
+          {checks.length > 0 && (
+            <>
+              <span className="spacer" />
+              <button className="ghost small" disabled={busy.length > 0} onClick={() => void layoutActions.runSignoff("finish")}>{busy.length ? "Running…" : "Run"}</button>
+            </>
+          )}
+        </div>
+        {checks.length > 0 ? (
+          <>
+            <SignoffChecks layout={layout} checks={checks} />
+            {foundry.slice(0, 200).map((v) => (
+              <button key={v.id} className={`si-row${hover === v.id ? " hot" : ""}`} onClick={() => v.bbox && layoutActions.zoomTo(v.bbox)}>
+                <span>{v.rule}: {v.message}</span>
+                <span className="muted small">{v.fix}</span>
+              </button>
+            ))}
+          </>
+        ) : (
+          <p className="muted small">No antenna or density deck for this PDK.</p>
+        )}
+      </div>
     </div>
   );
 }
@@ -262,11 +306,17 @@ export function SignoffLvs({ layout }: { layout: LayoutCell }) {
   const signoff = useLayout((s) => s.signoff);
   const pdk = usePdk();
   const checks = useMemo(() => (pdk ? signoffChecks(pdk).filter((c) => c.kind === "lvs") : []), [pdk]);
-  if (!checks.length) return pdk?.layout ? <p className="muted small">The {pdk.manifest.name} package has no sign-off LVS deck; the built-in LVS above is the only comparison.</p> : null;
+  if (!checks.length)
+    return pdk?.layout ? (
+      <div className="si-card" data-layout="signoff-lvs">
+        <div className="si-card-head"><span>Foundry LVS</span></div>
+        <p className="muted small">No foundry LVS deck for this PDK.</p>
+      </div>
+    ) : null;
   const findings = freshFindings(signoff, layout).filter((v) => v.check.startsWith("lvs-"));
   return (
-    <div className="si-panel" data-layout="signoff-lvs">
-      <div className="si-group-head">Sign-off LVS</div>
+    <div className="si-card" data-layout="signoff-lvs">
+      <div className="si-card-head"><span>Foundry LVS</span></div>
       <SignoffChecks layout={layout} checks={checks} />
       {findings.map((v) => (
         <div key={v.id} className="si-row">
@@ -284,8 +334,13 @@ export function LvsPanel() {
   if (!lvs)
     return (
       <div className="si-panel" data-layout="lvs">
-        <p className="muted">Compare the layout with the schematic: every device (type, W, L, fingers) and the net on every terminal.</p>
-        <button className="primary small" onClick={() => layoutActions.runLvsNow()}>Run LVS</button>
+        <div className="si-card">
+          <div className="si-card-head"><span>Built-in LVS</span></div>
+          <p className="muted small">Compare layout devices and nets against the schematic.</p>
+          <div className="si-bar">
+            <button className="primary small" onClick={() => layoutActions.runLvsNow()}>Run LVS</button>
+          </div>
+        </div>
       </div>
     );
   const status = (sch: string) => {
@@ -296,57 +351,67 @@ export function LvsPanel() {
   const devBox = (id: string) => lvs.extraction.devices.find((d) => d.id === id)?.bbox ?? layout?.devices.find((d) => d.id === id)?.bbox;
   return (
     <div className="si-panel" data-layout="lvs">
-      <div className="si-bar">
-        <span className={`si-badge ${lvsVerdictText(lvs).tone}`} data-lvs-verdict={lvs.verdict}>{lvsVerdictText(lvs).badge}</span>
-        <span className="spacer" />
-        <button className="ghost small" onClick={() => layoutActions.runLvsNow()}>Run again</button>
+      <div className="si-card">
+        <div className="si-card-head">
+          <span>Built-in LVS</span>
+          <span className={`si-badge ${lvsVerdictText(lvs).tone}`} data-lvs-verdict={lvs.verdict}>{lvsVerdictText(lvs).badge}</span>
+          <span className="spacer" />
+          <button className="ghost small" onClick={() => layoutActions.runLvsNow()}>Run again</button>
+        </div>
+        <p className="small">{lvs.summary}</p>
+        <div className="si-cols">
+          <div><b>{lvs.counts.schematicDevices}</b> <span className="muted">schematic devices</span></div>
+          <div><b>{lvs.counts.layoutDevices}</b> <span className="muted">layout devices</span></div>
+          <div><b>{lvs.counts.schematicNets}</b> <span className="muted">schematic nets</span></div>
+          <div><b>{lvs.counts.layoutNets}</b> <span className="muted">layout nets</span></div>
+        </div>
+        <table className="si-table">
+          <thead><tr><th>Schematic</th><th>Layout</th><th>Type</th><th>Status</th></tr></thead>
+          <tbody>
+            {lvs.matchedDevices.map((m) => {
+              const s = status(m.schematic);
+              return (
+                <tr key={m.schematic} className={s === "ok" ? "" : "warn"} onClick={() => { layoutActions.probe(null, m.schematic); const b = devBox(m.layout); if (b) layoutActions.zoomTo(b); }}>
+                  <td>{m.schematic}</td><td>{m.layout}</td><td>{m.kind}</td>
+                  <td>{s === "ok" ? <span className="si-good">match</span> : s === "param" ? <span className="si-warn">size differs</span> : <span className="si-bad">wiring differs</span>}</td>
+                </tr>
+              );
+            })}
+            {lvs.missingInLayout.map((d) => <tr key={`m${d.id}`} className="bad" onClick={() => layoutActions.probe(null, d.id)}><td>{d.id}</td><td>—</td><td>{d.kind}</td><td><span className="si-bad">missing in layout</span></td></tr>)}
+            {lvs.extraInLayout.map((d) => <tr key={`e${d.id}`} className="bad" onClick={() => { const b = devBox(d.id); if (b) layoutActions.zoomTo(b); }}><td>—</td><td>{d.id}</td><td>{d.kind}</td><td><span className="si-bad">extra in layout</span></td></tr>)}
+            {lvs.unlaid.chip.map((p) => <tr key={`u${p.id}`} className="warn" data-lvs-unlaid={p.id}><td>{p.id}</td><td>—</td><td>{p.what}</td><td><span className="si-warn">no layout</span></td></tr>)}
+          </tbody>
+        </table>
+        {lvs.unlaid.chip.length > 0 && (
+          <div className="si-group" data-layout="lvs-unlaid">
+            <div className="si-group-head">Inside the cell, with no layout</div>
+            {lvs.unlaid.chip.map((p) => <div key={p.id} className="si-line"><b>{p.id}</b> ({p.what}): {p.fix}</div>)}
+          </div>
+        )}
+        {lvs.unlaid.testbench.length > 0 && <p className="muted small">Testbench, not on the chip: {lvs.unlaid.testbench.map((p) => p.id).join(", ")}.</p>}
+        {lvs.paramMismatches.length > 0 && (
+          <div className="si-group">
+            <div className="si-group-head">Parameter mismatches</div>
+            {lvs.paramMismatches.map((p, i) => <div key={i} className="si-line">{p.schematic}.{p.param}: schematic {p.schematicValue}, layout {p.layoutValue}</div>)}
+          </div>
+        )}
+        {lvs.netMismatches.length > 0 && (
+          <div className="si-group">
+            <div className="si-group-head">Nets</div>
+            {lvs.netMismatches.map((n, i) => <button key={i} className="si-row" onClick={() => layoutActions.probe(n.nets[0] ?? null, n.device ?? null)}><span className={n.kind === "short" ? "si-bad" : "si-warn"}>{n.kind}</span> {n.message}</button>)}
+          </div>
+        )}
       </div>
-      <p className="small">{lvs.summary}</p>
-      <div className="si-cols">
-        <div><b>{lvs.counts.schematicDevices}</b> <span className="muted">schematic devices</span></div>
-        <div><b>{lvs.counts.layoutDevices}</b> <span className="muted">layout devices</span></div>
-        <div><b>{lvs.counts.schematicNets}</b> <span className="muted">schematic nets</span></div>
-        <div><b>{lvs.counts.layoutNets}</b> <span className="muted">layout nets</span></div>
-      </div>
-      <table className="si-table">
-        <thead><tr><th>Schematic</th><th>Layout</th><th>Type</th><th>Status</th></tr></thead>
-        <tbody>
-          {lvs.matchedDevices.map((m) => {
-            const s = status(m.schematic);
-            return (
-              <tr key={m.schematic} className={s === "ok" ? "" : "warn"} onClick={() => { layoutActions.probe(null, m.schematic); const b = devBox(m.layout); if (b) layoutActions.zoomTo(b); }}>
-                <td>{m.schematic}</td><td>{m.layout}</td><td>{m.kind}</td>
-                <td>{s === "ok" ? <span className="si-good">match</span> : s === "param" ? <span className="si-warn">size differs</span> : <span className="si-bad">wiring differs</span>}</td>
-              </tr>
-            );
-          })}
-          {lvs.missingInLayout.map((d) => <tr key={`m${d.id}`} className="bad" onClick={() => layoutActions.probe(null, d.id)}><td>{d.id}</td><td>—</td><td>{d.kind}</td><td><span className="si-bad">missing in layout</span></td></tr>)}
-          {lvs.extraInLayout.map((d) => <tr key={`e${d.id}`} className="bad" onClick={() => { const b = devBox(d.id); if (b) layoutActions.zoomTo(b); }}><td>—</td><td>{d.id}</td><td>{d.kind}</td><td><span className="si-bad">extra in layout</span></td></tr>)}
-          {lvs.unlaid.chip.map((p) => <tr key={`u${p.id}`} className="warn" data-lvs-unlaid={p.id}><td>{p.id}</td><td>—</td><td>{p.what}</td><td><span className="si-warn">no layout</span></td></tr>)}
-        </tbody>
-      </table>
-      {lvs.unlaid.chip.length > 0 && (
-        <div className="si-group" data-layout="lvs-unlaid">
-          <div className="si-group-head">Inside the cell, with no layout</div>
-          {lvs.unlaid.chip.map((p) => <div key={p.id} className="si-line"><b>{p.id}</b> ({p.what}): {p.fix}</div>)}
-        </div>
-      )}
-      {lvs.unlaid.testbench.length > 0 && <p className="muted small">Testbench, not on the chip: {lvs.unlaid.testbench.map((p) => p.id).join(", ")}.</p>}
-      {lvs.paramMismatches.length > 0 && (
-        <div className="si-group">
-          <div className="si-group-head">Parameter mismatches</div>
-          {lvs.paramMismatches.map((p, i) => <div key={i} className="si-line">{p.schematic}.{p.param}: schematic {p.schematicValue}, layout {p.layoutValue}</div>)}
-        </div>
-      )}
-      {lvs.netMismatches.length > 0 && (
-        <div className="si-group">
-          <div className="si-group-head">Nets</div>
-          {lvs.netMismatches.map((n, i) => <button key={i} className="si-row" onClick={() => layoutActions.probe(n.nets[0] ?? null, n.device ?? null)}><span className={n.kind === "short" ? "si-bad" : "si-warn"}>{n.kind}</span> {n.message}</button>)}
-        </div>
-      )}
     </div>
   );
 }
+
+const PEX_TABS: [PexTab, string][] = [
+  ["extract", "Extract"],
+  ["impact", "Impact"],
+  ["power", "Power"],
+  ["rf", "RF / EM"],
+];
 
 export function PexPanel() {
   const pex = useLayout((s) => s.pex);
@@ -359,110 +424,134 @@ export function PexPanel() {
   const busy = useLayout((s) => s.postLayoutBusy);
   const cellId = useApp((s) => s.cellId);
   const ranked = rank && rank.cellId === cellId ? rank : null;
+  const layout = useLayout((s) => currentLayout(s));
+  const pdk = usePdk();
+  const pexTab = usePexTools((s) => s.pexTab);
   return (
-    <div className="si-panel" data-layout="pex">
-      <div className="si-bar">
-        <button className="primary small" data-layout="extract" onClick={() => pexTools.extract()}>Extract to “extracted” view</button>
-        <PexModeSelect />
-        <button className="ghost small" onClick={() => void layoutActions.importPexSpice()}>Import PEX SPICE…</button>
+    <div data-layout="pex">
+      <div className="si-subtabs" role="tablist" aria-label="PEX sections">
+        {PEX_TABS.map(([id, label]) => (
+          <button key={id} role="tab" aria-selected={pexTab === id} className={pexTab === id ? "on" : ""} data-pex-tab={id} onClick={() => pexTools.setPexTab(id)}>{label}</button>
+        ))}
       </div>
-      <p className="muted small">Wire R from sheet resistance and cuts across the whole metal stack, C from area, fringe, side coupling and overlap between layers, plus extra junction area; each transistor's layout-dependent effects (SA/SB/SD, well proximity). Each net's figures also show in the schematic's wire properties. Run the specs with the parasitics here, or pick each block's view below to simulate it post-layout in a parent.</p>
-      <div className="si-bar">
-        <button className="ghost small" data-layout="post-specs" disabled={busy || !!ranked?.running} onClick={() => void pexTools.runSpecsPostLayoutCorners()}>{busy ? "Running…" : "Run specs with parasitics"}</button>
-        {ranked?.running ? (
-          <button className="ghost small" onClick={() => layoutActions.stopPexRank()}>Stop ranking ({ranked.done}/{ranked.total})</button>
-        ) : (
-          <button className="ghost small" data-layout="rank-nets" disabled={busy} onClick={() => void layoutActions.rankPexNets()}>Rank nets by spec impact</button>
-        )}
-      </div>
-      {ranked && ranked.rows.length > 0 && (
-        <div className="si-group" data-layout="net-impact">
-          <div className="si-group-head">Nets that move the specs most (each net's parasitics alone)</div>
-          <table className="si-table">
-            <thead><tr><th>Net</th><th className="num">C</th><th className="num">R</th><th>Spec</th><th className="num">Change</th></tr></thead>
-            <tbody>
-              {ranked.rows.map((r) => (
-                <tr key={r.net} data-net-impact={r.net} onClick={() => layoutActions.probe(r.net, null)}>
-                  <td>{r.net}</td>
-                  <td className="num">{formatParasitic(r.c + r.cc, "F")}</td>
-                  <td className="num">{formatParasitic(r.r, "Ω")}</td>
-                  <td>{r.worstSpec ?? "—"}</td>
-                  <td className="num">{r.worstSpec ? `${(r.worstPct * 100).toFixed(r.worstPct < 0.01 ? 2 : 1)} %` : "—"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {!ranked.running && <p className="muted small">The top net is where shorter, wider or better-spaced wiring helps the specs most.</p>}
-        </div>
-      )}
-      <CornersSection />
-      <SpecBudgetSection />
-      {pex && (
-        <>
-          <PexDetails pex={pex} />
-          <div className="si-cols">
-            <div><b>{pex.stats.resistors}</b> <span className="muted">R · {formatParasitic(pex.stats.totalR, "Ω")}</span></div>
-            <div><b>{pex.stats.capacitors}</b> <span className="muted">C · {formatParasitic(pex.stats.totalC, "F")}</span></div>
-            <div><b>{pex.stats.couplingCaps}</b> <span className="muted">coupling · {formatParasitic(pex.stats.totalCouplingC, "F")}</span></div>
-          </div>
-          <table className="si-table">
-            <thead><tr><th>Net</th><th className="num">R</th><th className="num">C to ground</th><th className="num">Pins</th></tr></thead>
-            <tbody>
-              {nets.map((n) => (
-                <tr key={n.net} onClick={() => layoutActions.probe(n.net, null)}><td>{n.net}</td><td className="num">{formatParasitic(n.r, "Ω")}</td><td className="num">{formatParasitic(n.c, "F")}</td><td className="num">{n.terminals}</td></tr>
-              ))}
-            </tbody>
-          </table>
-          {pex.coupling.length > 0 && (
-            <div className="si-group">
-              <div className="si-group-head">Coupled nets</div>
-              {[...pex.coupling].sort((a, b) => b.c - a.c).slice(0, 20).map((c, i) => <div key={i} className="si-line">{c.a} ↔ {c.b}: {formatParasitic(c.c, "F")}</div>)}
-            </div>
-          )}
-          <details className="si-details"><summary>Post-layout netlist</summary><pre className="si-pre">{pex.spice}</pre></details>
-        </>
-      )}
-      <HeatSection />
-      <SignoffPexSection />
-      <ViewConfigSection />
-      {imported && (
-        <div className="si-group">
-          <div className="si-group-head">Imported: {imported.name}</div>
-          <div className="si-line">{imported.stats.resistors} resistors, {formatParasitic(imported.stats.totalR, "Ω")} total</div>
-          <div className="si-line">{imported.stats.capacitors} capacitors, {formatParasitic(imported.stats.totalC, "F")} total ({imported.stats.couplingCaps} coupling)</div>
-          <div className="si-line">{imported.stats.devices} devices; {imported.stats.coupledNets.length} coupled net pairs</div>
-        </div>
-      )}
-      <div className="si-group">
-        <div className="si-group-head">Pre- vs post-layout</div>
-        <p className="muted small">“Run specs with parasitics” fills this in one step. By hand: run the specs on the schematic view and capture them, then switch the block to the extracted view, run again and capture.</p>
-        <div className="si-bar">
-          <button className="ghost small" onClick={() => layoutActions.captureMetrics("pre")}>Capture pre-layout {pre ? `(${Object.keys(pre).length})` : ""}</button>
-          <button className="ghost small" onClick={() => layoutActions.captureMetrics("post")}>Capture post-layout {post ? `(${Object.keys(post).length})` : ""}</button>
-          {(pre || post) && <button className="link small" onClick={() => layoutActions.setMetrics(null, null)}>Clear</button>}
-        </div>
-        {cmp && (
+      <div className="si-panel">
+        {pexTab === "extract" && (
           <>
-            <p className="small">{cmp.summary}</p>
-            <table className="si-table">
-              <thead><tr><th>Measurement</th><th className="num">Pre</th><th className="num">Post</th><th className="num">Δ</th><th className="num">%</th></tr></thead>
-              <tbody>
-                {cmp.rows.map((r) => (
-                  <tr key={r.name} className={r.worse ? "warn" : ""}><td>{r.name}</td><td className="num">{r.pre.toPrecision(4)}</td><td className="num">{r.post.toPrecision(4)}</td><td className="num">{r.delta.toPrecision(3)}</td><td className="num">{Number.isFinite(r.pct) ? `${r.pct >= 0 ? "+" : ""}${r.pct.toFixed(1)}` : "—"}</td></tr>
-                ))}
-              </tbody>
-            </table>
+            <div className="si-card">
+              <div className="si-card-head"><span>Built-in RC</span></div>
+              <PexModeSelect />
+              <div className="si-bar">
+                <button className="primary small" data-layout="extract" onClick={() => pexTools.extract()}>Extract RC</button>
+                <button className="ghost small" onClick={() => void layoutActions.importPexSpice()}>Import SPICE…</button>
+              </div>
+              {pex && (
+                <>
+                  <div className="si-cols">
+                    <div><b>{pex.stats.resistors}</b> <span className="muted">R · {formatParasitic(pex.stats.totalR, "Ω")}</span></div>
+                    <div><b>{pex.stats.capacitors}</b> <span className="muted">C · {formatParasitic(pex.stats.totalC, "F")}</span></div>
+                    <div><b>{pex.stats.couplingCaps}</b> <span className="muted">coupling · {formatParasitic(pex.stats.totalCouplingC, "F")}</span></div>
+                  </div>
+                  <table className="si-table">
+                    <thead><tr><th>Net</th><th className="num">R</th><th className="num">C to ground</th><th className="num">Pins</th></tr></thead>
+                    <tbody>
+                      {nets.map((n) => (
+                        <tr key={n.net} onClick={() => layoutActions.probe(n.net, null)}><td>{n.net}</td><td className="num">{formatParasitic(n.r, "Ω")}</td><td className="num">{formatParasitic(n.c, "F")}</td><td className="num">{n.terminals}</td></tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  {pex.coupling.length > 0 && (
+                    <div className="si-group">
+                      <div className="si-group-head">Coupled nets</div>
+                      {[...pex.coupling].sort((a, b) => b.c - a.c).slice(0, 20).map((c, i) => <div key={i} className="si-line">{c.a} ↔ {c.b}: {formatParasitic(c.c, "F")}</div>)}
+                    </div>
+                  )}
+                  <PexDetails pex={pex} />
+                  <details className="si-details"><summary>Post-layout netlist</summary><pre className="si-pre">{pex.spice}</pre></details>
+                </>
+              )}
+              {imported && (
+                <div className="si-group">
+                  <div className="si-group-head">Imported: {imported.name}</div>
+                  <div className="si-line">{imported.stats.resistors} resistors, {formatParasitic(imported.stats.totalR, "Ω")} total</div>
+                  <div className="si-line">{imported.stats.capacitors} capacitors, {formatParasitic(imported.stats.totalC, "F")} total ({imported.stats.couplingCaps} coupling)</div>
+                  <div className="si-line">{imported.stats.devices} devices; {imported.stats.coupledNets.length} coupled net pairs</div>
+                </div>
+              )}
+            </div>
+            <SignoffPexSection />
+            <ViewConfigSection />
           </>
         )}
+        {pexTab === "impact" && (
+          <>
+            <div className="si-card">
+              <div className="si-card-head"><span>Post-layout specs</span></div>
+              <CornersSection>
+                <div className="si-bar">
+                  <button className="primary small" data-layout="post-specs" disabled={busy || !!ranked?.running} onClick={() => void pexTools.runSpecsPostLayoutCorners()}>{busy ? "Running…" : "Run specs"}</button>
+                  {ranked?.running ? (
+                    <button className="ghost small" onClick={() => layoutActions.stopPexRank()}>Stop ranking ({ranked.done}/{ranked.total})</button>
+                  ) : (
+                    <button className="ghost small" data-layout="rank-nets" disabled={busy} onClick={() => void layoutActions.rankPexNets()}>Rank nets</button>
+                  )}
+                </div>
+              </CornersSection>
+              {ranked && ranked.rows.length > 0 && (
+                <div className="si-group" data-layout="net-impact">
+                  <div className="si-group-head">Nets that move the specs most (each net's parasitics alone)</div>
+                  <table className="si-table">
+                    <thead><tr><th>Net</th><th className="num">C</th><th className="num">R</th><th>Spec</th><th className="num">Change</th></tr></thead>
+                    <tbody>
+                      {ranked.rows.map((r) => (
+                        <tr key={r.net} data-net-impact={r.net} onClick={() => layoutActions.probe(r.net, null)}>
+                          <td>{r.net}</td>
+                          <td className="num">{formatParasitic(r.c + r.cc, "F")}</td>
+                          <td className="num">{formatParasitic(r.r, "Ω")}</td>
+                          <td>{r.worstSpec ?? "—"}</td>
+                          <td className="num">{r.worstSpec ? `${(r.worstPct * 100).toFixed(r.worstPct < 0.01 ? 2 : 1)} %` : "—"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+            <SpecBudgetSection />
+            <details className="si-details" open={!!(cmp || pre || post)}>
+              <summary>Pre- vs post-layout capture</summary>
+              <div className="si-bar">
+                <button className="ghost small" onClick={() => layoutActions.captureMetrics("pre")}>Capture pre-layout {pre ? `(${Object.keys(pre).length})` : ""}</button>
+                <button className="ghost small" onClick={() => layoutActions.captureMetrics("post")}>Capture post-layout {post ? `(${Object.keys(post).length})` : ""}</button>
+                {(pre || post) && <button className="link small" onClick={() => layoutActions.setMetrics(null, null)}>Clear</button>}
+              </div>
+              {cmp && (
+                <>
+                  <p className="small">{cmp.summary}</p>
+                  <table className="si-table">
+                    <thead><tr><th>Measurement</th><th className="num">Pre</th><th className="num">Post</th><th className="num">Δ</th><th className="num">%</th></tr></thead>
+                    <tbody>
+                      {cmp.rows.map((r) => (
+                        <tr key={r.name} className={r.worse ? "warn" : ""}><td>{r.name}</td><td className="num">{r.pre.toPrecision(4)}</td><td className="num">{r.post.toPrecision(4)}</td><td className="num">{r.delta.toPrecision(3)}</td><td className="num">{Number.isFinite(r.pct) ? `${r.pct >= 0 ? "+" : ""}${r.pct.toFixed(1)}` : "—"}</td></tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </>
+              )}
+            </details>
+          </>
+        )}
+        {pexTab === "power" && <HeatSection />}
+        {pexTab === "rf" && (layout && pdk ? <RfEmSection layout={layout} pdk={pdk} /> : null)}
       </div>
     </div>
   );
 }
 
-export function ExportPanel({ layout, onBack }: { layout: LayoutCell; onBack?: () => void }) {
+export function ExportPanel({ layout }: { layout: LayoutCell; onBack?: () => void }) {
   const pdk = usePdk();
   const signoff = useLayout((s) => s.signoff);
   const busy = useLayout((s) => s.signoffBusy);
+  const cellId = useApp((s) => s.cellId);
   const checks = useMemo(() => (pdk ? signoffChecks(pdk) : []), [pdk]);
   const coverage = useMemo(() => (pdk ? signoffCoverageNote(pdk, layout) : null), [pdk, layout]);
   // What is written: each layout layer's mask in this PDK (by role: ties can have their own layer).
@@ -483,38 +572,65 @@ export function ExportPanel({ layout, onBack }: { layout: LayoutCell; onBack?: (
     return [...m.values()];
   }, [layout, pdk]);
   const derivedLayers = pdk?.layout?.derived ?? [];
-  const passed = checks.filter((c) => signoff[c.check]?.layout === layout && signoff[c.check]?.report.clean).length;
+  const passed = checks.filter((c) => signoff[c.check]?.cellId === cellId && signoff[c.check]?.layout === layout && signoff[c.check]?.report.clean).length;
   const w = (layout.bbox.x2 - layout.bbox.x1) / 1000, h = (layout.bbox.y2 - layout.bbox.y1) / 1000;
+  const drawerFor = (kind: SignoffCheckInfo["kind"]) => (kind === "lvs" ? "lvs" : kind === "antenna" || kind === "density" ? "finish" : "drc");
   return (
     <div className="si-panel" data-layout="export">
-      <button className="primary small" data-layout="export-gds" onClick={() => void layoutActions.downloadGds()}>Export GDSII (.gds)</button>
-      <p className="small">{layout.name}: {w.toFixed(2)} × {h.toFixed(2)} µm, {layout.shapes.length} shapes, {layout.labels.length} labels, {layout.pins.length} pins. 1 nm database unit.</p>
-      <table className="si-table" data-layout="layer-map">
-        <thead><tr><th>Layer</th><th>Mask layer</th><th className="num">GDS</th><th className="num">Shapes</th></tr></thead>
-        <tbody>
-          {rows.map((r) => (
-            <tr key={`${r.layer}|${r.name}`} className={r.written ? "" : "warn"}><td><i className="si-swatch" style={{ background: LAYER[r.layer].color }} /> {LAYER[r.layer].label}</td><td>{r.name}</td><td className="num">{r.gds}</td><td className="num">{r.n}</td></tr>
-          ))}
-          {derivedLayers.map((d) => <tr key={d.name}><td className="muted">derived</td><td>{d.name}</td><td className="num">{d.gds[0]}/{d.gds[1]}</td><td className="num">—</td></tr>)}
-        </tbody>
-      </table>
-      <p className="muted small">
-        {pdk?.layout
-          ? `Written with the ${pdk.manifest.name} package's layer map: real mask layers and datatypes, pin and label purposes, and the layers the foundry derives (for example around poly contacts).`
-          : `This PDK package has no layer map, so generic layer numbers are written. Add a "layout" section to its pdk.json before sending this file anywhere.`}
-      </p>
-      {coverage && <p className="small si-signoff-fix">{coverage}</p>}
+      <div className="si-card">
+        <div className="si-card-head"><span>Export files</span></div>
+        <div className="si-bar">
+          <button className="primary small" data-layout="export-gds" onClick={() => void layoutActions.downloadGds()}>Export GDSII (.gds)</button>
+          <button className="ghost small" data-layout="export-oasis" onClick={() => void layoutActions.downloadOasis()}>Export OASIS (.oas)</button>
+        </div>
+        <p className="muted small">{layout.name} · {w.toFixed(2)} × {h.toFixed(2)} µm · {layout.shapes.length} shapes · {layout.pins.length} pins</p>
+      </div>
       {checks.length > 0 && (
-        <div className="si-group" data-layout="signoff-summary">
-          <div className="si-group-head">Sign-off <span className="muted">({passed} of {checks.length} clean on this layout)</span></div>
-          <div className="si-bar">
-            <button className="ghost small" disabled={busy.length > 0} onClick={() => void layoutActions.runSignoff("all")}>{busy.length ? "Running…" : "Run DRC, LVS and antenna"}</button>
-            {checks.some((c) => c.kind === "density") && <button className="ghost small" onClick={() => layoutActions.openDrawer("finish")}>Density and fill…</button>}
+        <div className="si-card" data-layout="signoff-summary">
+          <div className="si-card-head">
+            <span>Sign-off</span>
+            <span className="si-badge">{passed}/{checks.length} clean</span>
+            <span className="spacer" />
+            <button className="primary small" disabled={busy.length > 0} onClick={() => void layoutActions.runSignoff("all")}>{busy.length ? "Running…" : "Run all"}</button>
           </div>
-          <SignoffChecks layout={layout} checks={checks} />
+          {coverage && <p className="small si-signoff-fix">{coverage}</p>}
+          <div className="si-signoff" data-layout="signoff">
+            {checks.map((c) => {
+              const r = signoff[c.check]?.cellId === cellId ? signoff[c.check] : undefined;
+              const running = busy.includes(c.check);
+              const stale = !!r && r.layout !== layout;
+              const rep = r?.report;
+              const theirs = rep?.findings.filter((f) => f.foundryCell).length ?? 0;
+              const count = (n: number) => `${n} ${c.kind === "lvs" ? "difference" : "violation"}${n === 1 ? "" : "s"}`;
+              const found = !rep ? "" : theirs ? `${rep.findings.length - theirs ? count(rep.findings.length - theirs) : "None"} in layout, ${theirs} foundry` : count(rep.findings.length);
+              const state = running ? "Running…" : !rep ? "Not run" : stale ? "Out of date" : rep.status === "ran" ? (rep.clean ? "Clean" : found) : rep.status === "missing" ? "Not found" : "Stopped";
+              const tone = running || !rep || stale ? "" : rep.status === "ran" && rep.clean ? "good" : "bad";
+              return (
+                <button key={c.check} className="si-row" data-check={c.check} onClick={() => layoutActions.openDrawer(drawerFor(c.kind))}>
+                  <span className="si-signoff-head">
+                    <span className="si-signoff-title">{c.title}</span>
+                    <span className="spacer" />
+                    <span className={`si-badge ${tone}`}>{state}</span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
-      {onBack && <button className="ghost small" onClick={onBack}>Back to schematic</button>}
+      <details className="si-details">
+        <summary>Layer map ({rows.length} layers)</summary>
+        <table className="si-table" data-layout="layer-map">
+          <thead><tr><th>Layer</th><th>Mask layer</th><th className="num">GDS</th><th className="num">Shapes</th></tr></thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={`${r.layer}|${r.name}`} className={r.written ? "" : "warn"}><td><i className="si-swatch" style={{ background: LAYER[r.layer].color }} /> {LAYER[r.layer].label}</td><td>{r.name}</td><td className="num">{r.gds}</td><td className="num">{r.n}</td></tr>
+            ))}
+            {derivedLayers.map((d) => <tr key={d.name}><td className="muted">derived</td><td>{d.name}</td><td className="num">{d.gds[0]}/{d.gds[1]}</td><td className="num">—</td></tr>)}
+          </tbody>
+        </table>
+        {!pdk?.layout && <p className="muted small">Generic layer numbers (PDK has no layer map).</p>}
+      </details>
     </div>
   );
 }

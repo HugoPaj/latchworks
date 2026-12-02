@@ -239,7 +239,7 @@ export function drawLayout(c: HTMLCanvasElement, frame: LayoutFrame) {
     const normalStrokeAlpha = marker ? 0.5 : 0.95;
 
     const special: { s: LayoutCell["shapes"][number]; a: { x: number; y: number }; w: number; h: number; ghost: boolean; lit: boolean }[] = [];
-    const normalRects: { x: number; y: number; w: number; h: number }[] = [];
+    const normalRects: { x: number; y: number; w: number; h: number; poly?: { x: number; y: number }[] }[] = [];
 
     for (const s of candidates) {
       const ghost = isMovingShape(s) || ofMovingRef(s);
@@ -252,8 +252,9 @@ export function drawLayout(c: HTMLCanvasElement, frame: LayoutFrame) {
       const lit = isLitNet(net) || isLitDev(s.device);
       if (ghost || lit || sel.has(s.id)) {
         special.push({ s, a, w, h, ghost, lit });
-      } else if (!frame.glShapes) {
-        normalRects.push({ x: a.x, y: a.y, w, h });
+      } else if (!frame.glShapes || s.points) {
+        // 45° polygons are drawn here also when WebGL draws the rectangles (it only draws boxes).
+        normalRects.push({ x: a.x, y: a.y, w, h, ...(s.points ? { poly: s.points.map(([x, y]) => toScreen(view, x + ox, y + oy)) } : {}) });
       }
     }
 
@@ -263,7 +264,8 @@ export function drawLayout(c: HTMLCanvasElement, frame: LayoutFrame) {
       g.beginPath();
       for (let i = 0; i < normalRects.length; i++) {
         const r = normalRects[i];
-        g.rect(r.x, r.y, r.w, r.h);
+        if (r.poly) polyPath(g, r.poly);
+        else g.rect(r.x, r.y, r.w, r.h);
       }
       g.fill();
 
@@ -274,7 +276,8 @@ export function drawLayout(c: HTMLCanvasElement, frame: LayoutFrame) {
       g.beginPath();
       for (let i = 0; i < normalRects.length; i++) {
         const r = normalRects[i];
-        g.rect(r.x + 0.5, r.y + 0.5, Math.max(0, r.w - 1), Math.max(0, r.h - 1));
+        if (r.poly) polyPath(g, r.poly);
+        else g.rect(r.x + 0.5, r.y + 0.5, Math.max(0, r.w - 1), Math.max(0, r.h - 1));
       }
       g.stroke();
       if (marker) g.setLineDash([]);
@@ -283,12 +286,21 @@ export function drawLayout(c: HTMLCanvasElement, frame: LayoutFrame) {
     for (const { s, a, w, h, ghost, lit } of special) {
       g.globalAlpha = ghost ? 0.65 : marker ? 0.12 : def.kind === "cut" ? 0.85 : lit ? 0.82 : anyCpHighlight ? 0.2 : 0.44;
       g.fillStyle = def.color;
-      g.fillRect(a.x, a.y, w, h);
+      const poly = s.points ? s.points.map(([x, y]) => toScreen(view, x + (ghost ? dxMove : 0), y + (ghost ? dyMove : 0))) : null;
+      if (poly) {
+        g.beginPath();
+        polyPath(g, poly);
+        g.fill();
+      } else g.fillRect(a.x, a.y, w, h);
       g.globalAlpha = marker ? 0.5 : 0.95;
       g.strokeStyle = def.color;
       g.lineWidth = lit ? 2.2 : 1;
       if (marker) g.setLineDash([4, 3]);
-      g.strokeRect(a.x + 0.5, a.y + 0.5, Math.max(0, w - 1), Math.max(0, h - 1));
+      if (poly) {
+        g.beginPath();
+        polyPath(g, poly);
+        g.stroke();
+      } else g.strokeRect(a.x + 0.5, a.y + 0.5, Math.max(0, w - 1), Math.max(0, h - 1));
       if (marker) g.setLineDash([]);
       if (lit && !marker && def.kind !== "cut") litShapes.push({ a, w, h });
       if (sel.has(s.id)) {
@@ -841,4 +853,12 @@ function drawMarkedNets(g: CanvasRenderingContext2D, view: View, marked: (Marked
     });
   }
   g.restore();
+}
+
+/** Adds a closed polygon (screen points) to the current path. */
+function polyPath(g: CanvasRenderingContext2D, pts: { x: number; y: number }[]) {
+  if (!pts.length) return;
+  g.moveTo(pts[0].x, pts[0].y);
+  for (let i = 1; i < pts.length; i++) g.lineTo(pts[i].x, pts[i].y);
+  g.closePath();
 }

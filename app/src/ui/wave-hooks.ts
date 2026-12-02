@@ -7,7 +7,8 @@ import { resultSets, traceVariable, type ResultKind } from "../model/results.ts"
 import { onProbeSignal } from "../model/crossprobe.ts";
 import { actions, useApp, type SimState } from "../store.ts";
 import { traceColor } from "./colors.ts";
-import { buildEyeLanes, buildFftView, buildLanes, buildXyLanes, fmtValue, measure, measureFft, requiredVariables, shownVariables, type Curve } from "./waveview.ts";
+import { buildEyeLanes, buildFftView, buildLanes, buildXyLanes, fmtValue, measure, measureFft, requiredVariables, shownVariables, type Curve, type RfViewOptions } from "./waveview.ts";
+import { deriveSpSet, type SpView } from "./wave-rf.ts";
 import { isOnScreen } from "./RunHistory.tsx";
 import { overlaySets } from "../model/run-history.ts";
 import { loadOverlaySignals, useRuns } from "../run-history-store.ts";
@@ -17,7 +18,7 @@ import { parseEng } from "../../../core/format.ts";
 import { familyColor, MAX_LEGEND, type PlotMode } from "./wave-axes.ts";
 
 /** Everything the viewer plots and measures, derived from the result and the viewer's settings. */
-export function useWaveView({ sim, mine, traces, view, plotMode, stacked, eyePeriod, eyeUi, fftWin, xyVar, range, cursors }: {
+export function useWaveView({ sim, mine, traces, view, plotMode, stacked, eyePeriod, eyeUi, fftWin, xyVar, range, cursors, rf = { z0: 50, hbUnit: "dBV", spView: "s" } }: {
   sim: SimState;
   mine: boolean;
   traces: string[];
@@ -30,6 +31,8 @@ export function useWaveView({ sim, mine, traces, view, plotMode, stacked, eyePer
   xyVar: string;
   range: [number, number] | null;
   cursors: { a: number | null; b: number | null };
+  /** RF settings: reference impedance, HB spectrum unit, and how S-parameters are viewed. */
+  rf?: RfViewOptions & { spView: SpView };
 }) {
   // Which drawn sources are current sources, so that a sweep of one reads in amperes.
   const currentSources = useApp((s) => (s.project?.cells.find((c) => c.id === s.cellId)?.parts ?? []).filter((p) => p.kind === "isource").map((p) => p.name).join("\n"));
@@ -42,18 +45,23 @@ export function useWaveView({ sim, mine, traces, view, plotMode, stacked, eyePer
     const now = mine ? resultSets(sim.plots, sim.sweep ?? null, sim.ran ?? null, unit) : [];
     return earlier ? overlaySets(now, resultSets(earlier.plots, earlier.sweep, earlier.ran, unit), earlier.name) : now;
   }, [mine, sim.plots, sim.sweep, sim.ran, currentSources, earlier]);
-  const set = sets.find((s) => s.kind === view) ?? sets[0] ?? null;
+  const rawSet = sets.find((s) => s.kind === view) ?? sets[0] ?? null;
 
   // Clamp plotMode to modes valid for the current analysis kind.
   const mode: PlotMode = useMemo(() => {
-    if (!set) return "default";
-    if (set.kind === "tran" && (plotMode === "fft" || plotMode === "eye" || plotMode === "xy")) return plotMode;
-    if ((set.kind === "dc" || set.kind === "op") && plotMode === "xy") return "xy";
-    if (set.kind === "sp" && plotMode === "smith") return "smith";
+    if (!rawSet) return "default";
+    if (rawSet.kind === "tran" && (plotMode === "fft" || plotMode === "eye" || plotMode === "xy")) return plotMode;
+    if ((rawSet.kind === "dc" || rawSet.kind === "op") && plotMode === "xy") return "xy";
+    if (rawSet.kind === "sp" && plotMode === "smith") return "smith";
     return "default";
-  }, [set?.kind, plotMode]);
+  }, [rawSet?.kind, plotMode]);
 
-  const baseLanes = useMemo(() => (set ? buildLanes(set, traces, stacked) : []), [set, traces, stacked]);
+  // S-parameters seen as mixed-mode, Z / Y or a passive's L, C, Q; the Smith chart shows reflection coefficients only.
+  const spView: SpView = mode === "smith" && rf.spView !== "mixed" ? "s" : rf.spView;
+  const set = useMemo(() => (rawSet && rawSet.kind === "sp" ? deriveSpSet(rawSet, spView, rf.z0) : rawSet), [rawSet, spView, rf.z0]);
+  const rfOpts = useMemo<RfViewOptions>(() => ({ z0: rf.z0, hbUnit: rf.hbUnit }), [rf.z0, rf.hbUnit]);
+
+  const baseLanes = useMemo(() => (set ? buildLanes(set, traces, stacked, rfOpts) : []), [set, traces, stacked, rfOpts]);
   const shown = useMemo(() => (set ? shownVariables(set, traces) : []), [set, traces]);
 
   // Auto-pick default XY x-axis variable and Eye period when entering those modes.
@@ -139,16 +147,18 @@ export function useWaveView({ sim, mine, traces, view, plotMode, stacked, eyePer
     if (!set || !curves.length) return null;
     if (mode === "fft") return fftData ? measureFft(fftData.results, scope) : null;
     if (mode === "eye" || mode === "xy") return null;
-    return measure(set, lanes, real(m0), real(m1), scope);
-  }, [set, mode, fftData, lanes, curves, m0, m1, scope]);
+    return measure(set, lanes, real(m0), real(m1), scope, rfOpts);
+  }, [set, mode, fftData, lanes, curves, m0, m1, scope, rfOpts]);
 
   // A large result arrives without its signal values: fetch those of the signals shown (and calculator deps).
   const wanted = useMemo(() => {
     if (!set) return [];
     const req = requiredVariables(set, traces);
     if (mode === "xy" && effectiveXyVar && !req.includes(effectiveXyVar)) req.push(effectiveXyVar);
+    // Derived RF views and the Smith overlays read the raw S-parameters (and noise parameters).
+    if (rawSet?.kind === "sp") for (const v of rawSet.variables) if (/^s_\d+_\d+$/.test(v) || ["nf", "nfmin", "sopt", "rn"].includes(v)) if (!req.includes(v)) req.push(v);
     return req.filter((v) => set.families.some((f) => f.pending?.includes(v)));
-  }, [set, traces, mode, effectiveXyVar]);
+  }, [set, rawSet, traces, mode, effectiveXyVar]);
   useEffect(() => {
     if (wanted.length) void actions.loadSignals(wanted);
   }, [wanted]);
@@ -156,7 +166,7 @@ export function useWaveView({ sim, mine, traces, view, plotMode, stacked, eyePer
     if (earlier && wanted.length) void loadOverlaySignals(earlier.id, wanted);
   }, [wanted, earlier?.id]);
 
-  return { sets, set, mode, shown, effectiveXyVar, parsedEyePeriod, lanes, curves, xLog, xUnit, xAxisName, full, x0, x1, real, xText, families, colour, alpha, both, m0, m1, table, wanted };
+  return { sets, set, rawSet, mode, shown, effectiveXyVar, parsedEyePeriod, lanes, curves, xLog, xUnit, xAxisName, full, x0, x1, real, xText, families, colour, alpha, both, m0, m1, table, wanted };
 }
 
 /** Esc with the keyboard focus in the viewer stops a running simulation. */

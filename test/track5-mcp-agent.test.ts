@@ -213,7 +213,7 @@ test("headless SVG renderers: schematic, plot and layout", () => {
   const cell = project.cells[0];
   const env: Env = { pdk, project };
   const op = [{ path: "MN", kind: "nmos" as const, values: [["id", 2e-5], ["vgs", 0.9]] as [string, number][], region: "saturation" as const }];
-  const svg = renderSchematicSvg(cell, env, { op, highlightDevices: ["MP"], lint: { findings: [{ id: "x", severity: "error", category: "soa", rule: "soa-dc-vgs", device: "MP", message: "m", fix: "f" }], summary: { errors: 1, warnings: 0, infos: 0, total: 1, byCategory: { soa: 1, matching: 0, bulk: 0, bias: 0, em: 0, ir: 0 } }, checked: { devices: 2, dc: true, transient: false, layout: false } } });
+  const svg = renderSchematicSvg(cell, env, { op, highlightDevices: ["MP"], lint: { findings: [{ id: "x", severity: "error", category: "soa", rule: "soa-dc-vgs", device: "MP", message: "m", fix: "f" }], summary: { errors: 1, warnings: 0, infos: 0, total: 1, byCategory: { soa: 1, matching: 0, bulk: 0, bias: 0, em: 0, ir: 0, rf: 0 } }, checked: { devices: 2, dc: true, transient: false, layout: false } } });
   assert.match(svg, /^<svg [^>]*viewBox=/);
   assert.match(svg, /<\/svg>$/);
   for (const name of ["MN", "MP", "VIN", "out", "1/0.15", "2/0.15"]) assert.ok(svg.includes(`>${name}<`), name);

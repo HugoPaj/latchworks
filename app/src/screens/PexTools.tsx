@@ -3,7 +3,7 @@
 // and electromigration with their hotspots, the hierarchy's view configuration, and pre vs
 // post-layout across corners with the waveform overlay. State and actions: model/pex-tools.ts.
 
-import { useMemo } from "react";
+import { useMemo, type ReactNode } from "react";
 import { formatVolts } from "../../../core/ir-drop.ts";
 import { magicPexAvailable } from "../../../core/signoff.ts";
 import { blockViewRows, describeViewConfig, VIEW_CHOICE_LABEL, type ViewChoice } from "../../../core/model/view-config.ts";
@@ -15,6 +15,7 @@ import { usePdk } from "./LayoutPanels.tsx";
 import { eng } from "../../../core/format.ts";
 import { netBudgets } from "../../../core/pex-budget.ts";
 import { activeCalibration, pexBudget, specDefsOf, usePexBudget } from "../model/pex-budget-store.ts";
+import { Select } from "../ui/Select.tsx";
 
 const num = (x: number, p = 3) => Number(x.toPrecision(p)).toString();
 
@@ -22,13 +23,13 @@ const num = (x: number, p = 3) => Number(x.toPrecision(p)).toString();
 export function PexModeSelect() {
   const mode = usePexTools((s) => s.mode);
   return (
-    <label className="small" title="Lumped: one node per net. Distributed: an RC network along the wires and vias, reduced to the nodes that matter.">
-      Model{" "}
-      <select value={mode} data-layout="pex-mode" onChange={(e) => pexTools.setMode(e.target.value as PexMode)}>
+    <div className="si-kv" title="Lumped: one node per net. Distributed: an RC network along the wires and vias, reduced to the nodes that matter.">
+      <span>Model</span>
+      <Select value={mode} data-layout="pex-mode" onChange={(e) => pexTools.setMode(e.target.value as PexMode)}>
         <option value="lumped">Lumped per net</option>
         <option value="distributed">Distributed RC</option>
-      </select>
-    </label>
+      </Select>
+    </div>
   );
 }
 
@@ -45,7 +46,7 @@ export function PexDetails({ pex }: { pex: PexResult }) {
       {(pex.overlap?.length ?? 0) > 0 && <p className="muted small">Overlap between layers: {pex.overlap!.length} net pair{pex.overlap!.length === 1 ? "" : "s"} (in the coupled nets below).</p>}
       {lde.length > 0 && (
         <details className="si-details" data-layout="lde">
-          <summary>Layout-dependent effects ({lde.length} transistor{lde.length === 1 ? "" : "s"})</summary>
+          <summary title="Values are written only where the device's model template accepts sa/sb/sd; others are measured for review.">Layout-dependent effects ({lde.length} transistor{lde.length === 1 ? "" : "s"})</summary>
           <table className="si-table">
             <thead><tr><th>Device</th><th className="num">SA</th><th className="num">SB</th><th className="num">SD</th><th className="num">Well edge</th><th>Written</th></tr></thead>
             <tbody>
@@ -61,7 +62,6 @@ export function PexDetails({ pex }: { pex: PexResult }) {
               ))}
             </tbody>
           </table>
-          <p className="muted small">Values are written only where the device's own model line takes them (its template has sa=/sb=/sd=); the others are measured for review.</p>
         </details>
       )}
     </>
@@ -79,15 +79,21 @@ export function SignoffPexSection() {
   const mine = s && s.cellId === cellId ? s : null;
   const available = magicPexAvailable(pdk);
   return (
-    <div className="si-group" data-layout="signoff-pex">
-      <div className="si-group-head">Foundry extraction (sign-off PEX)</div>
-      {available ? (
+    <div className="si-card" data-layout="signoff-pex">
+      <div className="si-card-head">
+        <span>Foundry PEX</span>
+        <span className="spacer" />
+        {available && (
+          <button className="ghost small" data-layout="run-signoff-pex" disabled={busy} onClick={() => void pexTools.runSignoffPex()}>
+            {busy ? "Extracting…" : "Run"}
+          </button>
+        )}
+      </div>
+      {!available && <p className="muted small">No Magic PEX setup for this PDK.</p>}
+      {mine?.pex && (
         <div className="si-bar">
-          <button className="ghost small" data-layout="run-signoff-pex" disabled={busy} onClick={() => void pexTools.runSignoffPex()}>{busy ? "Extracting…" : "Run Magic PEX"}</button>
-          {mine?.pex && <button className="ghost small" data-layout="adopt-signoff-pex" onClick={() => pexTools.adoptSignoffPex()}>Adopt as “Extracted (sign-off)” view</button>}
+          <button className="ghost small" data-layout="adopt-signoff-pex" onClick={() => pexTools.adoptSignoffPex()}>Adopt view</button>
         </div>
-      ) : (
-        <p className="muted small">The {pdk.manifest.name} package declares no Magic start-up file, so its foundry extraction cannot run here. Use the built-in extraction, or import a netlist from another tool.</p>
       )}
       {mine && (
         <>
@@ -108,16 +114,28 @@ export function HeatSection() {
   const cellId = useApp((x) => x.cellId);
   const heat = currentHeat(state, layout, cellId);
   return (
-    <div className="si-group" data-layout="heat">
-      <div className="si-group-head">IR drop and electromigration</div>
-      <div className="si-bar">
-        <button className="ghost small" data-layout="compute-heat" disabled={state.heatBusy} onClick={() => void pexTools.computeHeatmaps()}>{state.heatBusy ? "Solving…" : heat ? "Refresh from the operating point" : "Compute from the operating point"}</button>
-        {heat && <button className="link small" onClick={() => pexTools.zoomWorst("ir")}>Worst IR drop</button>}
-        {heat?.em.worst && <button className="link small" onClick={() => pexTools.zoomWorst("em")}>Worst EM</button>}
+    <div className="si-card" data-layout="heat">
+      <div className="si-card-head">
+        <span>IR drop &amp; EM</span>
+        <span className="spacer" />
+        <button className="primary small" data-layout="compute-heat" disabled={state.heatBusy} onClick={() => void pexTools.computeHeatmaps()}>
+          {state.heatBusy ? "Solving…" : heat ? "Refresh" : "Solve"}
+        </button>
       </div>
-      {!heat && <p className="muted small">Runs the cell's operating point, then solves each supply net's resistor mesh with the devices' currents. The canvas overlay (top right) shows the drop and current density shape by shape.</p>}
+      <div className="si-kv" data-layout="heat-overlay">
+        <span>Overlay</span>
+        <div className="seg">
+          <button className={state.overlay === "none" ? "on" : ""} data-layout="overlay-off" onClick={() => pexTools.setOverlay("none")}>Off</button>
+          <button className={state.overlay === "ir" ? "on" : ""} data-layout="overlay-ir" onClick={() => pexTools.setOverlay("ir")}>IR</button>
+          <button className={state.overlay === "em" ? "on" : ""} data-layout="overlay-em" onClick={() => pexTools.setOverlay("em")}>EM</button>
+        </div>
+      </div>
       {heat && (
         <>
+          <div className="si-bar">
+            <button className="link small" onClick={() => pexTools.zoomWorst("ir")}>Worst IR drop</button>
+            {heat.em.worst && <button className="link small" onClick={() => pexTools.zoomWorst("em")}>Worst EM</button>}
+          </div>
           {heat.stale && <p className="small warn">The layout has changed since; refresh to solve it again.</p>}
           <table className="si-table">
             <thead><tr><th>Net</th><th className="num">Current</th><th className="num">Worst drop</th><th className="num">Limit</th></tr></thead>
@@ -160,8 +178,8 @@ export function ViewConfigSection() {
   if (!rows.length) return null;
   const mine = cellId ? config[cellId] ?? {} : {};
   return (
-    <div className="si-group" data-layout="view-config">
-      <div className="si-group-head">View configuration</div>
+    <div className="si-card" data-layout="view-config">
+      <div className="si-card-head"><span>Block views</span></div>
       <table className="si-table">
         <thead><tr><th>Instance</th><th>Cell</th><th>View</th></tr></thead>
         <tbody>
@@ -170,15 +188,15 @@ export function ViewConfigSection() {
               <td>{r.instance}</td>
               <td>{r.cellName}</td>
               <td>
-                <select value={r.choice} data-view-instance={r.instance} onChange={(e) => pexTools.setViewChoice(`inst:${r.instance}`, e.target.value === r.drawn ? null : (e.target.value as ViewChoice))}>
+                <Select value={r.choice} data-view-instance={r.instance} onChange={(e) => pexTools.setViewChoice(`inst:${r.instance}`, e.target.value === r.drawn ? null : (e.target.value as ViewChoice))}>
                   {r.available.map((c) => <option key={c} value={c}>{VIEW_CHOICE_LABEL[c]}{c === r.drawn ? " (schematic's)" : ""}</option>)}
-                </select>
+                </Select>
               </td>
             </tr>
           ))}
         </tbody>
       </table>
-      <p className="muted small">{describeViewConfig(rows)}. “Run specs with parasitics” simulates with this configuration; the schematic stays as drawn until you apply it.</p>
+      <p className="muted small">{describeViewConfig(rows)}</p>
       {Object.keys(mine).length > 0 && (
         <div className="si-bar">
           <button className="ghost small" onClick={() => pexTools.applyViewConfigToSchematic()}>Apply to the schematic</button>
@@ -190,7 +208,7 @@ export function ViewConfigSection() {
 }
 
 /** Pre vs post per corner, worst corner per measurement, and the waveform overlay. */
-export function CornersSection() {
+export function CornersSection({ children }: { children?: ReactNode }) {
   const corners = usePexTools((s) => s.corners);
   const busy = usePexTools((s) => s.cornersBusy);
   const all = usePexTools((s) => s.allCorners);
@@ -198,12 +216,18 @@ export function CornersSection() {
   const cellId = useApp((s) => s.cellId);
   const mine = corners && corners.cellId === cellId ? corners.result : null;
   return (
-    <div className="si-group" data-layout="pre-post-corners">
-      <div className="si-bar">
-        <label className="small"><input type="checkbox" checked={all} onChange={(e) => pexTools.setAllCorners(e.target.checked)} /> At every spec corner</label>
-        {busy && <span className="muted small">{busy.done}/{busy.total} runs</span>}
-        {waves && waves.cellId === cellId && <button className="ghost small" data-layout="overlay-waves" onClick={() => void pexTools.overlayPrePostWaves()}>Overlay pre/post waveforms</button>}
-      </div>
+    <div data-layout="pre-post-corners">
+      <label className="si-kv">
+        <span>All corners</span>
+        <input type="checkbox" checked={all} onChange={(e) => pexTools.setAllCorners(e.target.checked)} />
+      </label>
+      {children}
+      {(busy || (waves && waves.cellId === cellId)) && (
+        <div className="si-bar">
+          {busy && <span className="muted small">{busy.done}/{busy.total} runs</span>}
+          {waves && waves.cellId === cellId && <button className="ghost small" data-layout="overlay-waves" onClick={() => void pexTools.overlayPrePostWaves()}>Overlay pre/post waveforms</button>}
+        </div>
+      )}
       {mine && mine.corners.length > 0 && (
         <>
           <p className="small">{mine.summary}</p>
@@ -245,19 +269,19 @@ export function SpecBudgetSection() {
   const busy = st.calibrating;
   const fmtBudget = (v: number | null, unit: string) => (v === null ? "—" : eng(v, unit, 3));
   return (
-    <div className="si-group" data-layout="spec-budget-section">
-      <div className="si-group-head">Live spec budget</div>
-      <p className="muted small">
-        How much more capacitance and resistance each critical net can take before its tightest spec fails, estimated as you edit from one calibration (a few simulations). Diff pairs and symmetric devices are checked for mismatch without simulating.
-      </p>
-      <div className="si-bar">
-        <button className="small" data-layout="budget-calibrate" disabled={!!busy || !specDefsOf(cell).length} onClick={() => void pexBudget.calibrate()} title={specDefsOf(cell).length ? "Measure each spec's sensitivity to the critical nets' parasitics" : "Give the cell's specs a min or max first (Specs panel)"}>
+    <div className="si-card" data-layout="spec-budget-section">
+      <div className="si-card-head">
+        <span>Live spec budget</span>
+        <span className="spacer" />
+        <button className="primary small" data-layout="budget-calibrate" disabled={!!busy || !specDefsOf(cell).length} onClick={() => void pexBudget.calibrate()} title={specDefsOf(cell).length ? "Measure each spec's sensitivity to the critical nets' parasitics" : "Give the cell's specs a min or max first (Specs panel)"}>
           {busy ? `Calibrating ${busy.done}/${busy.total}` : cal ? "Recalibrate" : "Calibrate"}
         </button>
+      </div>
+      <div className="si-bar">
         <button className="ghost small" disabled={!cal} onClick={() => pexBudget.clear()}>Clear</button>
         <button className="ghost small" disabled={!cal || st.verifying} onClick={() => void pexBudget.verifyNow()}>{st.verifying ? "Verifying…" : "Verify now"}</button>
-        <label className="small"><input type="checkbox" checked={st.autoVerify} disabled={!cal} onChange={(e) => pexBudget.setAutoVerify(e.target.checked)} /> Auto-verify</label>
-        <label className="small"><input type="checkbox" data-layout="budget-strip-toggle" checked={st.stripForced} onChange={(e) => pexBudget.setStripForced(e.target.checked)} /> Show strip</label>
+        <label className="si-check inline small"><input type="checkbox" checked={st.autoVerify} disabled={!cal} onChange={(e) => pexBudget.setAutoVerify(e.target.checked)} /> Auto-verify</label>
+        <label className="si-check inline small"><input type="checkbox" data-layout="budget-strip-toggle" checked={st.stripForced} onChange={(e) => pexBudget.setStripForced(e.target.checked)} /> Show strip</label>
       </div>
       {rows.length > 0 && (
         <table className="si-table" data-layout="budget-table">

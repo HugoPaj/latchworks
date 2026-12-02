@@ -8,7 +8,7 @@
 // message says what to do), so the app's undo history, the CLI, the MCP server and the tests
 // share them.
 
-import { flattenLayout, layoutLibrary, refBounds, refBoxOf, withUpdatedBounds, type Box, type LayoutCell, type LayoutRect, type LayoutRef, type RefRotation } from "./layout.ts";
+import { flattenLayout, layoutLibrary, refBounds, refBoxOf, withMappedPoints, withUpdatedBounds, type Box, type LayoutCell, type LayoutRect, type LayoutRef, type RefRotation } from "./layout.ts";
 import { refuseQuarterTurn } from "./layout-instance.ts";
 
 const gridOf = (layout: LayoutCell) => (layout.rules.grid && layout.rules.grid > 0 ? layout.rules.grid : 5);
@@ -209,6 +209,6 @@ export function placementContext(parent: LayoutCell, refId: string): { shapes: L
   const own = `${refId}/`;
   const shapes = flat.shapes
     .filter((s) => !s.id.startsWith(own) && s.layer !== "BOUNDARY" && s.role !== "keepout")
-    .map((s) => ({ ...s, ...refInverseBox(ref, s) }));
+    .map((s) => withMappedPoints(s, refInverseBox(ref, s), (x, y) => refInversePoint(ref, x, y)));
   return { shapes, bbox: refInverseBox(ref, parent.bbox) };
 }

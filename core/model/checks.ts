@@ -8,6 +8,8 @@ import { isMos, ratedVoltage, type PdkDevice } from "../pdk.ts";
 import { paramValueProblem, withheldValueWarning } from "../device-offer.ts";
 import { evalParamExpr } from "../subckt.ts";
 import { parseVerilog } from "../verilog.ts";
+import { eng } from "../format.ts";
+import { sparamModel } from "./sparam.ts";
 import { connectivity, type Connectivity, type Net } from "./connectivity.ts";
 import { cellDesignVars, usedCells } from "./circuit.ts";
 import { cellPorts, DEFAULT_VERILOG, partPins, supplyNetName, type Env } from "./symbols.ts";
@@ -152,6 +154,7 @@ export function runChecks(cell: Cell, env: Env, conn: Connectivity = connectivit
         p.part.kind === "opamp" ||
         p.part.kind === "tline" ||
         p.part.kind === "balun" ||
+        p.part.kind === "sparam" ||
         p.part.kind === "verilog" ||
         p.part.kind === "extsubckt" ||
         p.part.kind === "block" ||
@@ -323,6 +326,70 @@ export function runChecks(cell: Cell, env: Env, conn: Connectivity = connectivit
       }
     }
   }
+  // Touchstone S-parameter blocks: the file must read, match the symbol's ports and be passive.
+  for (const part of cell.parts.filter((p) => p.kind === "sparam")) {
+    const m = sparamModel(part);
+    if (m.error) {
+      const mismatch = m.data && m.data.ports !== m.ports;
+      push({
+        id: `sparam-${part.id}`,
+        severity: "error",
+        title: `${part.name}: ${m.error}`,
+        fix: mismatch
+          ? `Set the block to ${m.data!.ports} ports in the properties panel, or load a .s${m.ports}p file.`
+          : "Load a Touchstone file (.s1p, .s2p, … .sNp) onto the block in the properties panel.",
+        parts: [part.id],
+      });
+      continue;
+    }
+    if (m.passivity && !m.passivity.passive) {
+      push({
+        id: `sparam-passive-${part.id}`,
+        severity: "warning",
+        title: `${part.name}: the S-parameters are not passive (largest singular value ${m.passivity.maxSigma.toFixed(4)} at ${eng(m.passivity.worstFreq, "Hz")})`,
+        fix: "Keep 'Enforce passivity' on so the model cannot create energy, or re-measure / re-extract the data; a non-passive model can make a transient run grow without bound.",
+        parts: [part.id],
+      });
+    }
+    if (part.sparamFitOrder !== undefined && !(part.sparamFitOrder >= 1 && part.sparamFitOrder <= 12)) {
+      push({ id: `sparam-fit-${part.id}`, severity: "error", title: `${part.name}: fit order ${part.sparamFitOrder} is out of range`, fix: "Use 1 to 12 poles per decade (3 suits most data).", parts: [part.id] });
+    }
+  }
+
+  // Mutual inductances: two distinct inductors of this cell, |k| <= 1.
+  const inductors = new Map(cell.parts.filter((p) => p.kind === "ind").map((p) => [p.name.toLowerCase(), p]));
+  for (const part of cell.parts.filter((p) => p.kind === "mutual")) {
+    const k = part.k ?? 0.7;
+    const refs = [part.l1, part.l2].map((r) => (r ?? "").trim());
+    const missing = refs.filter((r) => !r || !inductors.has(r.toLowerCase()));
+    if (missing.length) {
+      push({
+        id: `mutual-ref-${part.id}`,
+        severity: "error",
+        title: refs.some((r) => !r) ? `${part.name} does not name both coupled inductors` : `${part.name} couples ${missing.join(" and ")}, which ${missing.length > 1 ? "are not inductors" : "is not an inductor"} in this cell`,
+        fix: inductors.size >= 2 ? `Choose two of this cell's inductors (${[...inductors.values()].map((p) => p.name).join(", ")}) in the properties panel.` : "Place two inductors in this cell, then name them in the coupling's properties.",
+        parts: [part.id],
+      });
+    } else if (refs[0].toLowerCase() === refs[1].toLowerCase()) {
+      push({ id: `mutual-self-${part.id}`, severity: "error", title: `${part.name} couples ${refs[0]} to itself`, fix: "Choose two different inductors.", parts: [part.id] });
+    }
+    if (!Number.isFinite(k) || Math.abs(k) > 1) {
+      push({ id: `mutual-k-${part.id}`, severity: "error", title: `${part.name}: coupling coefficient k = ${k} is outside −1 … 1`, fix: "Set k between −1 and 1 (0.7 is a typical on-chip transformer; the sign sets the dot convention).", parts: [part.id] });
+    }
+  }
+
+  // RF ports driven by power: a frequency for each tone, and the second tone only beside the first.
+  for (const part of cell.parts.filter((p) => p.kind === "port")) {
+    if (part.powerDbm !== undefined && (!Number.isFinite(part.powerDbm) || !(part.freq !== undefined && part.freq > 0))) {
+      push({ id: `port-power-${part.id}`, severity: "error", title: `${part.name} has RF power but no frequency`, fix: "Enter the tone frequency (Hz) next to the power in dBm, or clear the power.", parts: [part.id] });
+    }
+    if (part.power2Dbm !== undefined) {
+      if (part.powerDbm === undefined) push({ id: `port-tone2-${part.id}`, severity: "error", title: `${part.name} has a second tone but no first`, fix: "Set the first tone's power and frequency, or clear the second tone.", parts: [part.id] });
+      else if (!Number.isFinite(part.power2Dbm) || !(part.freq2 !== undefined && part.freq2 > 0)) push({ id: `port-tone2f-${part.id}`, severity: "error", title: `${part.name}: the second tone has no frequency`, fix: "Enter the second tone's frequency (Hz), e.g. 1 MHz above the first for an IP3 test.", parts: [part.id] });
+      else if (part.freq !== undefined && part.freq2 === part.freq) push({ id: `port-tone2same-${part.id}`, severity: "error", title: `${part.name}: both tones are at ${eng(part.freq, "Hz")}`, fix: "Space the two tones apart (Δf small against the bandwidth, e.g. 1 MHz).", parts: [part.id] });
+    }
+  }
+
   // RF ports: port numbers must be positive integers and unique.
   const portNums = new Map<number, Part>();
   for (const part of cell.parts.filter((p) => p.kind === "port")) {
@@ -364,6 +431,7 @@ export function runChecks(cell: Cell, env: Env, conn: Connectivity = connectivit
   // Parameters outside the PDK's limits (evaluating paramExprs when set).
   for (const part of cell.parts.filter((p) => p.kind === "device")) {
     const dev = pdk.devices.find((d) => d.id === part.device);
+    if (dev?.simNote) push({ id: `nosim-${part.id}`, severity: "warning", title: `${part.name}: the installed ${pdk.manifest.name} models cannot simulate ${dev.label} yet`, fix: dev.simNote, parts: [part.id], stopsSimulation: true });
     for (const [name, def] of Object.entries(dev?.params ?? {})) {
       let v = part.params?.[name] ?? def.default;
       const expr = part.paramExprs?.[name]?.trim();

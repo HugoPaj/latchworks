@@ -1,7 +1,7 @@
 // Layout geometry utilities, spatial indexing, rectilinear polygon/path helpers, and hierarchy flattening.
 // Pure: PDK-agnostic.
 
-import type { Box, LayoutCell, LayoutMarker, LayoutRef, OpaqueInstance, RefRotation } from "./layout-types.ts";
+import type { Box, LayoutCell, LayoutMarker, LayoutRect, LayoutRef, OpaqueInstance, RefRotation } from "./layout-types.ts";
 
 export interface Pt {
   x: number;
@@ -186,6 +186,183 @@ export function pathBoxesFromPoints(points: [number, number][], width: number, p
   return boxes;
 }
 
+// ---------- non-Manhattan polygons (`LayoutRect.points`) ----------
+
+/** Polygon vertices in nm, not closed. */
+export type PolyPoints = [number, number][];
+
+/** The bounding box of a vertex list. */
+export function boxOfPoints(points: PolyPoints): Box {
+  let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity;
+  for (const [x, y] of points) {
+    if (x < x1) x1 = x;
+    if (x > x2) x2 = x;
+    if (y < y1) y1 = y;
+    if (y > y2) y2 = y;
+  }
+  return points.length ? { x1, y1, x2, y2 } : { x1: 0, y1: 0, x2: 0, y2: 0 };
+}
+
+/** Every edge horizontal or vertical. */
+export function isManhattan(points: PolyPoints): boolean {
+  for (let i = 0; i < points.length; i++) {
+    const a = points[i], b = points[(i + 1) % points.length];
+    if (a[0] !== b[0] && a[1] !== b[1]) return false;
+  }
+  return true;
+}
+
+/** Signed area (positive counter-clockwise), nm². */
+export function polygonSignedArea(points: PolyPoints): number {
+  let a = 0;
+  for (let i = 0; i < points.length; i++) {
+    const [x1, y1] = points[i], [x2, y2] = points[(i + 1) % points.length];
+    a += x1 * y2 - x2 * y1;
+  }
+  return a / 2;
+}
+
+/** Is (x, y) inside the polygon (even-odd)? */
+export function pointInPolygon(x: number, y: number, points: PolyPoints): boolean {
+  let inside = false;
+  for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+    const [xi, yi] = points[i], [xj, yj] = points[j];
+    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
+/** The points mapped through `f`, with duplicate consecutive vertices dropped. */
+export function mapPoints(points: PolyPoints, f: (x: number, y: number) => { x: number; y: number }): PolyPoints {
+  const out: PolyPoints = [];
+  for (const [x, y] of points) {
+    const p = f(x, y);
+    const last = out[out.length - 1];
+    if (!last || last[0] !== p.x || last[1] !== p.y) out.push([p.x + 0, p.y + 0]);
+  }
+  return out;
+}
+
+/** A shape moved through a point map: its `points` (when it has them) mapped and its box recomputed from them; else `box` is used. */
+export function withMappedPoints<T extends Box & { points?: PolyPoints }>(s: T, box: Box, f: (x: number, y: number) => { x: number; y: number }): T {
+  if (!s.points?.length) return { ...s, ...box };
+  const points = mapPoints(s.points, f);
+  return { ...s, ...boxOfPoints(points), points };
+}
+
+/**
+ * The rectangles inscribed in a polygon of any angle, in horizontal slabs at most `step` nm
+ * tall (vertex heights are slab edges) and snapped inward to the grid: what DRC and extraction
+ * see of a 45° shape. Neighbouring slabs of one stroke touch, so connectivity is kept; a slab
+ * never reaches outside the polygon, so no false short appears between close turns.
+ */
+export function polygonSlabs(points: PolyPoints, step: number, grid = 5): Box[] {
+  if (points.length < 3) return [];
+  if (isManhattan(points)) return decomposeRectilinear(points.map(([x, y]) => ({ x, y })));
+  const g = grid > 0 ? grid : 5;
+  const st = Math.max(g, Math.round(step / g) * g);
+  const edges: { ax: number; ay: number; bx: number; by: number }[] = [];
+  for (let i = 0; i < points.length; i++) {
+    const [ax, ay] = points[i], [bx, by] = points[(i + 1) % points.length];
+    if (ay !== by) edges.push(ay < by ? { ax, ay, bx, by } : { ax: bx, ay: by, bx: ax, by: ay });
+  }
+  const xAt = (e: (typeof edges)[number], y: number) => e.ax + ((e.bx - e.ax) * (y - e.ay)) / (e.by - e.ay);
+  const ys = [...new Set(points.map((p) => p[1]))].sort((a, b) => a - b);
+  const yMin = ys[0], yMax = ys[ys.length - 1];
+  // Inside one band between vertex heights the edges are straight: the interior over [a, b] is
+  // the x span inside both its ends.
+  const bandSpans = (k: number, a: number, b: number): [number, number][] => {
+    const lo = ys[k], hi = ys[k + 1];
+    const m = (a + b) / 2;
+    const xs = edges.filter((e) => e.ay <= lo && e.by >= hi).map((e) => ({ m: xAt(e, m), a: xAt(e, a), b: xAt(e, b) })).sort((p, q) => p.m - q.m);
+    const out: [number, number][] = [];
+    for (let j = 0; j + 1 < xs.length; j += 2) out.push([Math.max(xs[j].a, xs[j].b), Math.min(xs[j + 1].a, xs[j + 1].b)]);
+    return out;
+  };
+  const meet = (p: [number, number][], q: [number, number][]) => {
+    const out: [number, number][] = [];
+    for (const [a1, a2] of p) for (const [b1, b2] of q) if (Math.min(a2, b2) > Math.max(a1, b1)) out.push([Math.max(a1, b1), Math.min(a2, b2)]);
+    return out;
+  };
+  // The x spans inside the polygon over the whole of [a, b] (which may cross vertex heights).
+  const window = (a: number, b: number): [number, number][] => {
+    let acc: [number, number][] | null = null;
+    for (let k = 0; k + 1 < ys.length; k++) {
+      if (ys[k + 1] <= a || ys[k] >= b) continue;
+      const spans = bandSpans(k, Math.max(a, ys[k]), Math.min(b, ys[k + 1]));
+      acc = acc ? meet(acc, spans) : spans;
+      if (!acc.length) break;
+    }
+    return acc ?? [];
+  };
+  const out: Box[] = [];
+  const seen = new Set<string>();
+  const emit = (a: number, b: number) => {
+    if (b <= a) return;
+    for (const [l, r] of window(a, b)) {
+      const x1 = Math.ceil(l / g) * g, x2 = Math.floor(r / g) * g;
+      const key = `${x1},${a},${x2},${b}`;
+      if (x2 > x1 && !seen.has(key)) {
+        seen.add(key);
+        out.push({ x1, y1: a, x2, y2: b });
+      }
+    }
+  };
+  for (let k = 0; k + 1 < ys.length; k++) {
+    const lo = ys[k], hi = ys[k + 1];
+    const n = Math.max(1, Math.floor((hi - lo) / st));
+    const cuts = [lo];
+    for (let i = 1; i < n; i++) cuts.push(Math.floor((lo + ((hi - lo) * i) / n) / g) * g);
+    cuts.push(hi);
+    for (let i = 0; i + 1 < cuts.length; i++) emit(cuts[i], cuts[i + 1]);
+    // A band thinner than a slab is also covered by full-height windows reaching up and down
+    // from it, so the width check sees the polygon's real width there.
+    if (hi - lo < st) {
+      emit(lo, Math.min(lo + st, yMax));
+      emit(Math.max(hi - st, yMin), hi);
+    }
+  }
+  // Join slabs stacked with the same x span (vertical stretches of the polygon).
+  out.sort((p, q) => p.x1 - q.x1 || p.x2 - q.x2 || p.y1 - q.y1);
+  const merged: Box[] = [];
+  for (const b of out) {
+    const last = merged[merged.length - 1];
+    if (last && last.x1 === b.x1 && last.x2 === b.x2 && b.y1 <= last.y2) last.y2 = Math.max(last.y2, b.y2);
+    else merged.push({ ...b });
+  }
+  return merged;
+}
+
+const rectViewCache = new WeakMap<LayoutCell, LayoutCell>();
+
+/**
+ * The layout with every polygon shape (`points`) replaced by the rectangles inscribed in it
+ * (`polygonSlabs`, slabs as tall as the layer's minimum width), ids `<id>~<k>`. DRC, extraction
+ * and parasitic extraction run on this view; a layout without polygons is returned as it is.
+ */
+export function rectilinearView(layout: LayoutCell): LayoutCell {
+  if (!layout.shapes.some((s) => s.points?.length)) return layout;
+  const hit = rectViewCache.get(layout);
+  if (hit) return hit;
+  const g = layout.rules.grid && layout.rules.grid > 0 ? layout.rules.grid : 5;
+  const shapes: LayoutRect[] = [];
+  for (const s of layout.shapes) {
+    if (!s.points?.length) {
+      shapes.push(s);
+      continue;
+    }
+    const { points, ...rest } = s;
+    const step = Math.max(2 * layout.lambda, Math.ceil((layout.rules.minWidth[s.layer] ?? 3 * layout.lambda) / g) * g);
+    polygonSlabs(points, step, g).forEach((b, k) => shapes.push({ ...rest, ...b, id: `${s.id}~${k}` }));
+  }
+  const out = { ...layout, shapes };
+  rectViewCache.set(layout, out);
+  return out;
+}
+
+/** The id of the drawn shape a DRC or extraction piece came from (`rectilinearView` ids end in `~k`). */
+export const sourceShapeId = (id: string) => id.replace(/~\d+$/, "");
+
 const MAX_BINS_PER_SHAPE = 64;
 
 /** Bucket grid for "which shapes are near this box" queries, with an overflow bucket for huge shapes (rails/rings). */
@@ -338,7 +515,8 @@ export function flattenLayout(layout: LayoutCell, opts: FlattenOptions = {}, tra
       if (s.layer === "BOUNDARY") continue;
       const { net: n, device, ...rest } = s;
       const mapped = n !== undefined ? net(n) : null;
-      shapes.push({ ...rest, ...tb(s), id: pre(s.id), ...(mapped !== null ? { net: mapped } : {}), ...(device !== undefined ? { device: pre(device) } : {}) });
+      const placed = withMappedPoints(rest, tb(s), tp);
+      shapes.push({ ...placed, id: pre(s.id), ...(mapped !== null ? { net: mapped } : {}), ...(device !== undefined ? { device: pre(device) } : {}) });
     }
     for (const l of child.labels) {
       const t = net(l.text);

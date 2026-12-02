@@ -85,6 +85,11 @@ export interface PdkDevice {
   display?: string;
   /** How to read the operating point; devices without it are not annotated. */
   op?: PdkOp;
+  /**
+   * Set when the models this package installs cannot simulate the device yet (a compact model
+   * it does not compile): why, and what to do. The design checks report it before a run.
+   */
+  simNote?: string;
 }
 
 /** Model files that are only read when a device that needs them is in the circuit. */
@@ -397,6 +402,28 @@ export interface PdkSealRing {
   boundary: [number, number];
 }
 
+/** One conducting layer of the BEOL stackup. */
+export interface PdkStackupLayer {
+  /** Height of the layer's bottom above the substrate surface, µm. */
+  zUm: number;
+  thicknessUm: number;
+  /** Conductivity, S/m. */
+  conductivitySm: number;
+}
+
+/** The process stackup the RF and EM tools model (`PdkLayout.stackup`). */
+export interface PdkStackup {
+  substrate: { thicknessUm: number; er: number; resistivityOhmCm: number };
+  /** Nominal permittivity of the BEOL dielectric. */
+  oxideEr: number;
+  /** Passivation over the top metal. */
+  passivation?: { thicknessUm: number; er: number };
+  /** Per layout layer (MET1 ... TOPMETAL2). */
+  layers: Record<string, PdkStackupLayer>;
+  /** Where the numbers come from, for the reports. */
+  source?: string;
+}
+
 /** Wire parasitics of one layout layer. */
 export interface PdkLayerParasitics {
   /** Sheet resistance, ohm per square. */
@@ -476,6 +503,12 @@ export interface PdkLayout {
   sealRing?: PdkSealRing;
   /** Why the package has no pad ring or seal ring, and what to do instead (shown by the command). */
   chipNotes?: { padRing?: string; sealRing?: string };
+  /**
+   * The BEOL stackup for RF/EM work (`core/pex-rf.ts`, `core/em-extract.ts`): substrate, the
+   * dielectric, and per conducting layout layer its height above the substrate, thickness and
+   * conductivity. Optional; the RF tools fall back to generic numbers without it.
+   */
+  stackup?: PdkStackup;
   parasitics?: {
     layers: Record<string, PdkLayerParasitics>;
     /** Capacitance between two layers where they overlap, aF per um^2, keyed "UPPER/LOWER" ("MET2/MET1"); derived from areaCap when left out. */

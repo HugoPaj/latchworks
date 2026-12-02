@@ -27,12 +27,15 @@ import { contextOf, measureAll, resolveMatrix, sourcesOf } from "./specs.ts";
 
 export type OverlayMode = "none" | "ir" | "em" | "impact";
 export type PexMode = "lumped" | "distributed";
+export type PexTab = "extract" | "impact" | "power" | "rf";
 
 type RunOk = Extract<RunOutcome, { ok: true }>;
 
 export interface PexToolsState {
   /** What the layout canvas paints over the shapes. */
   overlay: OverlayMode;
+  /** Active sub-tab in the PEX drawer. */
+  pexTab: PexTab;
   /** How "Extract" and the post-layout runs model the wiring. */
   mode: PexMode;
   /** IR drop and electromigration of the supply nets, with the layout they were solved on. */
@@ -53,6 +56,7 @@ export interface PexToolsState {
 
 export const usePexTools = create<PexToolsState>(() => ({
   overlay: "none",
+  pexTab: "extract",
   mode: "lumped",
   heat: null,
   heatBusy: false,
@@ -96,6 +100,10 @@ export const pexTools = {
     set({ mode });
   },
 
+  setPexTab(pexTab: PexTab) {
+    set({ pexTab });
+  },
+
   /** Extracts with the chosen mode into the cell's "extracted" view (as the layout store's Extract does, lumped). */
   extract() {
     const layout = currentLayout();
@@ -129,7 +137,7 @@ export const pexTools = {
       actions.toast("Generate or draw this cell's layout first (Layout, Generate), then compute IR drop and EM.");
       return;
     }
-    set({ heatBusy: true });
+    set({ heatBusy: true, pexTab: "power" });
     try {
       const { cell, env } = d;
       const { circuit } = toCircuit(cell, env);
@@ -290,7 +298,7 @@ export const pexTools = {
       const m = measureAll(ms, contextOf(out.plots, cell.sim, sourcesOf(cell, env)));
       return { values: clean(Object.fromEntries(ms.map((x) => [x.name, m[x.id]?.value ?? null]))), out };
     };
-    set({ cornersBusy: { done: 0, total: corners.length * 2 } });
+    set({ pexTab: "impact", cornersBusy: { done: 0, total: corners.length * 2 } });
     useLayout.setState({ postLayoutBusy: true });
     try {
       const runs = [];

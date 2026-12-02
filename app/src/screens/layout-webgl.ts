@@ -6,6 +6,8 @@
 // LayoutCanvas.tsx draws everything else (grid, labels, selection, rulers, halos, heatmaps) with
 // Canvas2D on a canvas above this one, and falls back to Canvas2D for the shapes too when WebGL2
 // is not available (software or headless browsers).
+// 45° polygon shapes (`points`) are not uploaded here: LayoutCanvas leaves them out and
+// layout-draw.ts fills their outlines on the Canvas2D overlay.
 
 import type { Box, LayerName } from "../../../core/layout.ts";
 import type { View } from "./layout-view.ts";

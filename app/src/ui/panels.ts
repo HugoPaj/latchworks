@@ -28,9 +28,11 @@ function readFlag(key: string): boolean {
 }
 
 export const BROWSER_MIN = 180;
+export const INSPECTOR_MIN = 220;
+export const INSPECTOR_MAX = 460;
 export const RESULTS_MIN = 120;
 
-export const usePanels = create<{ max: PanelId | null; browserWidth: number; resultsHeight: number; props: boolean; hints: boolean }>(() => ({
+export const usePanels = create<{ max: PanelId | null; browserWidth: number; inspectorWidth: number; resultsHeight: number; props: boolean; hints: boolean }>(() => ({
   // The line over the sheet explaining the tool in hand. Off unless asked for in Preferences;
   // the guided tour shows it regardless.
   hints: readFlag("toolHints"),
@@ -38,6 +40,7 @@ export const usePanels = create<{ max: PanelId | null; browserWidth: number; res
   // The properties of the selection are shown when asked for (double-click or Q), not on every click.
   props: false,
   browserWidth: read("browserWidth", 248),
+  inspectorWidth: read("inspectorWidth", 292),
   resultsHeight: read("resultsHeight", 320),
 }));
 
@@ -62,6 +65,11 @@ export const panelActions = {
     const v = Math.max(BROWSER_MIN, Math.min(window.innerWidth * 0.5, w));
     usePanels.setState({ browserWidth: v });
     write("browserWidth", v);
+  },
+  setInspectorWidth(w: number) {
+    const v = Math.max(INSPECTOR_MIN, Math.min(INSPECTOR_MAX, w));
+    usePanels.setState({ inspectorWidth: v });
+    write("inspectorWidth", v);
   },
   setResultsHeight(h: number) {
     const v = Math.max(RESULTS_MIN, Math.min(window.innerHeight - 260, h));

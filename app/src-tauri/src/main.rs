@@ -3,9 +3,11 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod addons;
 mod agent_link;
 #[cfg(test)]
 mod datapath_bench;
+mod em;
 mod raw;
 mod recovery;
 mod runs;
@@ -82,6 +84,26 @@ async fn find_xyce() -> Value {
 #[tauri::command]
 async fn find_vacask() -> Value {
     tauri::async_runtime::spawn_blocking(sim::vacask_info).await.unwrap_or_else(|_| json!({ "available": false }))
+}
+
+/// The on-demand add-ons (openEMS, Xyce): catalog, what is installed here, and what would run.
+#[tauri::command]
+async fn addons_status() -> Value {
+    tauri::async_runtime::spawn_blocking(addons::status).await.unwrap_or_else(|e| json!({ "addons": [], "error": e.to_string() }))
+}
+
+/// Downloads, checks (pinned SHA-256 and size) and installs an add-on; `archive` installs a local build while the pin is unpublished.
+#[tauri::command]
+async fn addons_install(id: String, archive: Option<String>) -> Value {
+    tauri::async_runtime::spawn_blocking(move || addons::install(&id, archive.as_deref().map(std::path::Path::new)))
+        .await
+        .unwrap_or_else(|e| json!({ "ok": false, "message": e.to_string(), "fix": "Try again." }))
+}
+
+/// Removes an installed add-on.
+#[tauri::command]
+async fn addons_remove(id: String) -> Value {
+    tauri::async_runtime::spawn_blocking(move || addons::remove(&id)).await.unwrap_or_else(|e| json!({ "ok": false, "message": e.to_string(), "fix": "Try again." }))
 }
 
 const SIMULATOR_META_JSON: &str = include_str!("../../../core/simulators.json");
@@ -171,6 +193,20 @@ async fn run_physical_tool(app: tauri::AppHandle, req: signoff::PhysicalToolReq)
 async fn run_signoff(app: tauri::AppHandle, job: signoff::Job) -> Result<Value, String> {
     let root = resources_root(&app)?;
     tauri::async_runtime::spawn_blocking(move || signoff::run(&root, &job)).await.map_err(|e| e.to_string())
+}
+
+/// Which EM solvers (FastHenry bundled with the app, openEMS when installed) are here.
+#[tauri::command]
+async fn detect_em_tools(app: tauri::AppHandle) -> Result<Value, String> {
+    let root = resources_root(&app).ok();
+    tauri::async_runtime::spawn_blocking(move || em::detect(root.as_deref())).await.map_err(|e| e.to_string())
+}
+
+/// Runs one EM job (core/em-job.ts) and returns the solver's outputs; cancelled by `cancel_jobs`.
+#[tauri::command]
+async fn run_em_job(app: tauri::AppHandle, job: em::EmJob) -> Result<Value, String> {
+    let root = resources_root(&app).ok();
+    tauri::async_runtime::spawn_blocking(move || em::run(root.as_deref(), &job)).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -546,7 +582,25 @@ fn selftest_signoff(report: &str) -> i32 {
         eprintln!("{}: {} in {:.1} s", f.display(), if ran { "ran" } else { "did not run" }, started.elapsed().as_secs_f64());
         results.push(json!({ "file": f, "ran": ran, "seconds": started.elapsed().as_secs_f64(), "job": raw, "run": run }));
     }
-    let text = serde_json::to_string(&json!({ "ok": ok, "resources": root, "tools": tools, "results": results })).unwrap_or_default();
+    // EM jobs (bundle.ts writes them when FastHenry is bundled): each must run and leave its output.
+    let mut em_results = Vec::new();
+    let mut em_files: Vec<PathBuf> = fs::read_dir(root.join("selftest").join("em")).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+    em_files.sort();
+    for f in em_files {
+        let text = fs::read_to_string(&f).unwrap_or_default();
+        let (Ok(raw), Ok(job)) = (serde_json::from_str::<Value>(&text), serde_json::from_str::<em::EmJob>(&text)) else {
+            ok = false;
+            em_results.push(json!({ "file": f, "error": "not an EM job" }));
+            continue;
+        };
+        let started = std::time::Instant::now();
+        let run = em::run(Some(&root), &job);
+        let ran = run["steps"].as_array().is_some_and(|s| !s.is_empty() && s.iter().all(|s| s["code"] == json!(0))) && run["outputs"].as_object().is_some_and(|o| !o.is_empty());
+        ok &= ran;
+        eprintln!("{}: {} in {:.1} s", f.display(), if ran { "ran" } else { "did not run" }, started.elapsed().as_secs_f64());
+        em_results.push(json!({ "file": f, "ran": ran, "seconds": started.elapsed().as_secs_f64(), "job": raw, "run": run }));
+    }
+    let text = serde_json::to_string(&json!({ "ok": ok, "resources": root, "tools": tools, "emTools": em::detect(Some(&root)), "results": results, "em": em_results })).unwrap_or_default();
     let _ = fs::write(report, &text);
     if ok { 0 } else { 1 }
 }
@@ -644,6 +698,11 @@ fn main() {
             detect_physical_tools,
             run_physical_tool,
             run_signoff,
+            detect_em_tools,
+            run_em_job,
+            addons_status,
+            addons_install,
+            addons_remove,
             read_pdk_cell_file,
             default_projects_dir,
             mcp_launcher,

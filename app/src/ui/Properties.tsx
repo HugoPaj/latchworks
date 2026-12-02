@@ -1,6 +1,9 @@
 // Floating panel: properties of the selection, edited with typed fields and the PDK's limits.
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { dbmToPeakVoltage } from "../../../core/rf.ts";
+import { parseTouchstone, portsFromFileName } from "../../../core/touchstone.ts";
+import { sparamModel, sparamSubckt } from "../../../core/model/sparam.ts";
 import { isMos, ratedVoltage, type Pdk } from "../../../core/pdk.ts";
 import { deviceOrientationNote, deviceSignoff, paramChoices, paramValueProblem } from "../../../core/device-offer.ts";
 import { updatePart } from "../../../core/model/edit.ts";
@@ -13,7 +16,73 @@ import { eng, parseEng } from "../../../core/format.ts";
 import { OpSection } from "./OperatingPoint.tsx";
 import { formatParasitic, netParasitics } from "../../../core/pex.ts";
 import { layoutActions, useLayout } from "../model/layout-store.ts";
-import { Dialog } from "./Dialog.tsx";
+
+/** A Touchstone S-parameter block: load or paste a .sNp file, see what it holds and how well it fits. */
+function SparamProps({ part, patch }: { part: Part; patch: (p: Partial<Part>, merge?: boolean) => void }) {
+  const model = sparamModel(part);
+  const fit = useMemo(() => {
+    if (model.error) return null;
+    try {
+      return sparamSubckt(part);
+    } catch (e) {
+      return { error: (e as Error).message };
+    }
+  }, [model.key, model.error]);
+  const load = (name: string | null, text: string) => {
+    let ports = name ? portsFromFileName(name) : null;
+    if (ports === null) {
+      try {
+        ports = parseTouchstone(text, part.ports).ports;
+      } catch {
+        ports = null;
+      }
+    }
+    patch({ touchstone: text, touchstoneName: name ?? undefined, ...(ports !== null ? { ports } : {}) }, false);
+  };
+  const d = model.data;
+  return (
+    <>
+      <h3>S-parameter block (Touchstone)</h3>
+      <TextField label="Name" value={part.name} onChange={(name) => patch({ name: name.trim() || part.name })} />
+      <label className="field">
+        <span className="field-label">Touchstone file</span>
+        <span className="field-input">
+          <input type="file" data-prop="touchstone-file" accept=".s1p,.s2p,.s3p,.s4p,.s5p,.s6p,.s8p,.snp,.ts,.txt" onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) void f.text().then((t) => load(f.name, t));
+          }} />
+        </span>
+        <span className="field-note">{part.touchstoneName ?? (part.touchstone ? "Pasted data" : "None loaded: choose a .s1p … .sNp file or paste one below")}</span>
+      </label>
+      <label className="field">
+        <span className="field-label">Data (paste)</span>
+        <span className="field-input">
+          <textarea className="points" rows={5} spellCheck={false} value={part.touchstone ?? ""} placeholder={"# GHZ S MA R 50\n1.0 0.5 -30 2.0 120 0.05 60 0.6 -45"} onChange={(e) => load(part.touchstoneName ?? null, e.target.value)} />
+        </span>
+      </label>
+      <NumberField label="Ports (p1 … pN)" integer min={1} max={32} value={model.ports} onChange={(ports) => patch({ ports }, false)} />
+      <NumberField label="Fit poles per decade" integer min={1} max={12} value={part.sparamFitOrder ?? 3} onChange={(sparamFitOrder) => patch({ sparamFitOrder }, false)} />
+      <label className="check">
+        <input type="checkbox" checked={part.enforcePassivity ?? true} onChange={(e) => patch({ enforcePassivity: e.target.checked }, false)} />
+        Enforce passivity of the fitted model
+      </label>
+      {model.error && part.touchstone ? <p className="form-error">{model.error}</p> : null}
+      {d && !model.error && (
+        <table className="trace-table" data-prop="touchstone-summary">
+          <tbody>
+            <tr><td>Ports</td><td>{d.ports}</td></tr>
+            <tr><td>Frequencies</td><td>{d.freq.length} points, {eng(d.freq[0], "Hz")} – {eng(d.freq[d.freq.length - 1], "Hz")}</td></tr>
+            <tr><td>Z0</td><td>{d.z0s && d.z0s.some((z) => z !== d.z0) ? d.z0s.map((z) => `${z}`).join(" / ") : d.z0} Ω</td></tr>
+            <tr><td>Passivity</td><td>{model.passivity ? (model.passivity.passive ? `passive (max σ ${model.passivity.maxSigma.toFixed(4)})` : `not passive: σ ${model.passivity.maxSigma.toFixed(4)} at ${eng(model.passivity.worstFreq, "Hz")}`) : "–"}</td></tr>
+            <tr><td>Fit error</td><td>{fit && "maxError" in fit ? `${(100 * fit.maxError).toPrecision(3)} % (max |ΔS|)` : fit && "error" in fit ? fit.error : "–"}</td></tr>
+          </tbody>
+        </table>
+      )}
+      {fit && "warnings" in fit && fit.warnings.length > 0 && <p className="muted small">{fit.warnings.join(" ")}</p>}
+      <p className="muted small">Ports p1…pN are referenced to ground.</p>
+    </>
+  );
+}
 
 function VoltField(props: { label: string; value: Volt; pdk: Pdk; onChange: (v: Volt) => void }) {
   const linked = typeof props.value !== "number";
@@ -229,16 +298,16 @@ function PartProps({ part, pdk }: { part: Part; pdk: Pdk }) {
         <h4>AC analysis</h4>
         <NumberField label="AC magnitude" mode="eng" unit={unit} value={ac.mag} min={0} onChange={(mag) => patch({ ac: mag === 0 && ac.phase === 0 ? undefined : { ...ac, mag } })} />
         <NumberField label="AC phase" unit="deg" value={ac.phase} step={15} onChange={(phase) => patch({ ac: { ...ac, phase } })} />
-        <p className="muted small">The small signal this source injects in an AC analysis. Leave the magnitude at 0 for sources that are not the input.{current ? " The current flows through the source from plus (top) to minus, along the arrow." : ""}</p>
+        <p className="muted small">Small-signal AC stimulus.{current ? " Current flows plus to minus." : ""}</p>
       </>
     );
   }
 
   if (part.kind === "res" || part.kind === "cap" || part.kind === "ind") {
     const info = {
-      res: { title: "Resistor", label: "Resistance", unit: "Ω", note: "An ideal resistor. For one you can manufacture, pick a resistor from All Devices." },
-      cap: { title: "Capacitor", label: "Capacitance", unit: "F", note: "An ideal capacitor, for loads and test benches. For one you can manufacture, pick a capacitor from All Devices." },
-      ind: { title: "Inductor", label: "Inductance", unit: "H", note: "An ideal inductor, for bond wires and test benches." },
+      res: { title: "Resistor", label: "Resistance", unit: "Ω" },
+      cap: { title: "Capacitor", label: "Capacitance", unit: "F" },
+      ind: { title: "Inductor", label: "Inductance", unit: "H" },
     }[part.kind];
     const defVal = PASSIVE_DEFAULT[part.kind];
     return (
@@ -252,7 +321,6 @@ function PartProps({ part, pdk }: { part: Part; pdk: Pdk }) {
           <NumberField label={info.label} mode="eng" unit={info.unit} value={part.value ?? defVal} min={1e-18} onChange={(value) => patch({ value })}
             action={<button type="button" className="ghost small field-action" title="Use a variable expression (e.g. c_load)" onClick={(e) => (e.preventDefault(), patch({ valueExpr: String(part.value ?? defVal) }))}>fx</button>} />
         )}
-        <p className="muted small">Type values like <b>10k</b>, <b>2.2p</b> or <b>1meg</b>. {info.note}</p>
       </>
     );
   }
@@ -319,16 +387,75 @@ function PartProps({ part, pdk }: { part: Part; pdk: Pdk }) {
     const w: Wave = part.wave ?? { type: "dc", v: 0 };
     const dcV: Volt = w.type === "dc" ? w.v : 0;
     const ac = part.ac ?? { mag: 0, phase: 0 };
+    const z0 = part.z0 ?? 50;
+    const rf = part.powerDbm !== undefined;
+    const two = part.power2Dbm !== undefined;
+    const hbF1 = derived()?.cell.sim.hb?.f1;
     return (
       <>
         <h3>RF port</h3>
         <TextField label="Name" value={part.name} onChange={(name) => patch({ name: name.trim() || part.name })} />
         <NumberField label="Port number" integer min={1} max={16} value={part.portNum ?? 1} onChange={(portNum) => patch({ portNum })} />
-        <NumberField label="Impedance (Z0)" mode="eng" unit="Ω" value={part.z0 ?? 50} min={1e-3} onChange={(z0) => patch({ z0 })} />
+        <NumberField label="Impedance (Z0)" mode="eng" unit="Ω" value={z0} min={1e-3} onChange={(z0) => patch({ z0 })} />
         <VoltField label="DC bias" value={dcV} pdk={pdk} onChange={(v) => patch({ wave: { type: "dc", v } })} />
         <h4>AC stimulus (optional)</h4>
         <NumberField label="AC magnitude" mode="eng" unit="V" value={ac.mag} min={0} onChange={(mag) => patch({ ac: mag === 0 && ac.phase === 0 ? undefined : { ...ac, mag } })} />
+        <h4>RF power (transient and harmonic balance)</h4>
+        <label className="check" data-prop="rf-power">
+          <input type="checkbox" checked={rf} onChange={(e) => patch(e.target.checked ? { powerDbm: -20, freq: part.freq ?? hbF1 ?? 1e9, phase: part.phase ?? 0 } : { powerDbm: undefined, power2Dbm: undefined, freq2: undefined }, false)} />
+          Drive with available power (dBm)
+        </label>
+        {rf && (
+          <>
+            <NumberField label="Power (tone 1)" unit="dBm" step={1} value={part.powerDbm!} onChange={(powerDbm) => patch({ powerDbm })} />
+            <NumberField label="Frequency (tone 1)" mode="eng" unit="Hz" min={1e-3} value={part.freq ?? 1e9} onChange={(freq) => patch({ freq })} />
+            <NumberField label="Phase" unit="°" step={5} value={part.phase ?? 0} onChange={(phase) => patch({ phase })} />
+            <p className="muted small">Open-circuit peak {eng(dbmToPeakVoltage(part.powerDbm!, z0), "V")} behind {z0} Ω (V<sub>pk</sub> = √(8·Z0·P)): {part.powerDbm} dBm into a matched load.</p>
+            <label className="check" data-prop="rf-tone2">
+              <input type="checkbox" checked={two} onChange={(e) => patch(e.target.checked ? { power2Dbm: part.powerDbm, freq2: (part.freq ?? 1e9) + 1e6 } : { power2Dbm: undefined, freq2: undefined }, false)} />
+              Second tone (two-tone IMD3 / IP3 test)
+            </label>
+            {two && (
+              <>
+                <NumberField label="Power (tone 2)" unit="dBm" step={1} value={part.power2Dbm!} onChange={(power2Dbm) => patch({ power2Dbm })} />
+                <NumberField label="Frequency (tone 2)" mode="eng" unit="Hz" min={1e-3} value={part.freq2 ?? (part.freq ?? 1e9) + 1e6} onChange={(freq2) => patch({ freq2 })} />
+                <p className="muted small">For harmonic balance set the tones f1 = {eng(part.freq ?? 1e9, "Hz")} and f2 = {eng(part.freq2 ?? 0, "Hz")} in <b>Simulate → Harmonic balance</b>; IMD3 and IP3 then appear in the results.</p>
+              </>
+            )}
+          </>
+        )}
+        <h4>Complex impedance (load-pull, matching)</h4>
+        <label className="check" data-prop="port-gamma">
+          <input type="checkbox" checked={part.gamma !== undefined} onChange={(e) => patch(e.target.checked ? { gamma: { mag: 0.3, angleDeg: 0 }, x0: undefined, freq: part.freq ?? hbF1 ?? 1e9 } : { gamma: undefined }, false)} />
+          Set by reflection coefficient Γ (relative to 50 Ω)
+        </label>
+        {part.gamma ? (
+          <>
+            <NumberField label="|Γ|" step={0.05} min={0} max={0.99} value={part.gamma.mag} onChange={(mag) => patch({ gamma: { ...part.gamma!, mag } })} />
+            <NumberField label="∠Γ" unit="°" step={5} value={part.gamma.angleDeg} onChange={(angleDeg) => patch({ gamma: { ...part.gamma!, angleDeg } })} />
+          </>
+        ) : (
+          <NumberField label="Reactance X0" mode="eng" unit="Ω" value={part.x0 ?? 0} onChange={(x0) => patch(x0 === 0 ? { x0: undefined } : { x0, freq: part.freq ?? hbF1 ?? 1e9 })} />
+        )}
+        {(part.gamma || part.x0) && <p className="muted small">The reactance is drawn as a series inductor or capacitor sized at {eng(part.freq ?? hbF1 ?? 1e9, "Hz")} (the port's frequency); change the frequency above to move it.</p>}
         <p className="muted small">Used by <b>Simulate → S-Params</b> to compute S-parameters, Smith chart impedance, Rollett K and noise figure.</p>
+      </>
+    );
+  }
+
+  if (part.kind === "sparam") return <SparamProps part={part} patch={patch} />;
+
+  if (part.kind === "mutual") {
+    const inds = (derived()?.cell.parts ?? []).filter((p) => p.kind === "ind").map((p) => p.name);
+    const opts = (cur: string | undefined) => [...(cur && !inds.includes(cur) ? [{ value: cur, label: `${cur} (missing)`, missing: true }] : []), ...(cur ? [] : [{ value: "", label: "Choose an inductor" }]), ...inds.map((n) => ({ value: n, label: n }))];
+    return (
+      <>
+        <h3>Inductor coupling (K)</h3>
+        <TextField label="Name" value={part.name} onChange={(name) => patch({ name: name.trim() || part.name })} />
+        <SelectField label="First inductor (L1)" value={part.l1 ?? ""} options={opts(part.l1)} onChange={(l1) => patch({ l1 }, false)} />
+        <SelectField label="Second inductor (L2)" value={part.l2 ?? ""} options={opts(part.l2)} onChange={(l2) => patch({ l2 }, false)} />
+        <NumberField label="Coupling coefficient k" min={-1} max={1} step={0.05} value={part.k ?? 0.7} onChange={(k) => patch({ k })} />
+        <p className="muted small">Mutual inductance M = k·√(L1·L2). The dotted ends are each inductor's plus pin; a negative k reverses the dot. Typical on-chip transformers reach k ≈ 0.6–0.9.</p>
       </>
     );
   }
@@ -506,21 +633,21 @@ function PartProps({ part, pdk }: { part: Part; pdk: Pdk }) {
           </button>
         </div>
       )}
-      <p className="muted small">Double-click a block to descend and probe internal nets. Switch views to compare schematic vs. behavioral or post-layout PEX.</p>
+      <p className="muted small">Double-click a block to descend.</p>
     </>
   );
 }
 
 /** For a part with no PDK device: whether it is part of the testbench (no layout asked for) or of the chip. */
 function OffChipField({ part }: { part: Part }) {
-  if (!isElectrical(part.kind) || part.kind === "device" || part.kind === "block" || part.kind === "extsubckt") return null;
+  if (!isElectrical(part.kind) || part.kind === "device" || part.kind === "block" || part.kind === "extsubckt" || part.kind === "mutual") return null;
+  const tip = part.offChip
+    ? "Layout, LVS and tapeout do not ask for this part."
+    : "Ideal parts inside the cell have no layout: LVS reports them until they are PDK devices or marked off chip.";
   return (
-    <label className="check" data-prop="off-chip">
+    <label className="check" data-prop="off-chip" title={tip}>
       <input type="checkbox" checked={!!part.offChip} onChange={(e) => actions.edit((c) => updatePart(c, part.id, { offChip: e.target.checked || undefined }))} />
       Off chip (testbench only)
-      <span className="muted small">
-        {part.offChip ? " Layout, LVS and tapeout do not ask for it." : " Ideal parts inside the cell have no layout: LVS reports them until they are PDK devices or marked off chip."}
-      </span>
     </label>
   );
 }
@@ -532,10 +659,6 @@ export function Properties() {
   useApp((s) => s.cellId);
   const open = usePanels((s) => s.props);
   const count = selection.parts.length + selection.wires.length;
-  // Open, the panel follows the selection; it closes when nothing is selected any more.
-  useEffect(() => {
-    if (count === 0) panelActions.showProps(false);
-  }, [count]);
   const d = derived();
   if (!open || !d || !project) return null;
   const { pdk } = d.env;
@@ -580,18 +703,20 @@ export function Properties() {
           </button>
         )}
         <NetParasitics net={net.isGround ? "0" : net.name} cellName={d.cell.name} />
-        {!net.named && <p className="muted small">This name is automatic. Put a net label (L) or a pin on the wire to choose your own.</p>}
+        {!net.named && <p className="muted small">Auto-named. Add a label (L) or pin to name it.</p>}
       </>
     ) : null;
-  } else {
-    return null;
   }
-  if (!body) return null;
   return (
-    // A modal with room for every field; it opens on a double-click (or Q) and Esc or a click outside closes it.
-    <Dialog title="Properties" className="props-dialog" onClose={() => panelActions.showProps(false)}>
-      <div className="props-body">{body}</div>
-    </Dialog>
+    <aside className="inspector card" aria-label="Properties" data-panel="properties">
+      <div className="card-head">
+        <b>Properties</b>
+        <button className="x" title="Close (Q)" aria-label="Close" onClick={() => panelActions.showProps(false)}>×</button>
+      </div>
+      <div className="props-body">
+        {body ?? <p className="muted small pad">Select a part or wire to inspect.</p>}
+      </div>
+    </aside>
   );
 
 }

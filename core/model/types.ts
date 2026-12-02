@@ -31,6 +31,8 @@ export type PartKind =
   | "opamp"
   | "tline"
   | "balun"
+  | "sparam"
+  | "mutual"
   | "verilog"
   | "extsubckt"
   | "gnd"
@@ -89,6 +91,36 @@ export interface Part {
   /** port: 1-based port number; port & tline: characteristic impedance Z0 in ohms. */
   portNum?: number;
   z0?: number;
+  /**
+   * port: a complex source / load impedance Z0 + j·x0 (ohms at `freq`, or at the first HB tone),
+   * drawn as a series inductor (x0 > 0) or capacitor (x0 < 0) behind the port's resistance.
+   * `gamma` instead gives the impedance as a reflection coefficient against `z0` (load-pull).
+   */
+  x0?: number;
+  gamma?: { mag: number; angleDeg: number };
+  /**
+   * port: available RF power in dBm into a matched load at `freq` (Hz), phase in degrees; it
+   * replaces the waveform's time-varying part with a sine of open-circuit peak voltage
+   * sqrt(8·Z0·P). `power2Dbm` at `freq2` adds a second tone for two-tone (IMD3 / IP3) tests.
+   */
+  powerDbm?: number;
+  freq?: number;
+  phase?: number;
+  power2Dbm?: number;
+  freq2?: number;
+  /** sparam: raw Touchstone (.sNp) text and the file name it came from. */
+  touchstone?: string;
+  touchstoneName?: string;
+  /** sparam: number of ports (p1..pN), 2 when left out. */
+  ports?: number;
+  /** sparam: rational-fit poles per decade (default 3). */
+  sparamFitOrder?: number;
+  /** sparam: clamp a fit that ripples slightly above passivity (default true). */
+  enforcePassivity?: boolean;
+  /** mutual: reference names of the two coupled inductors and the coupling coefficient k (-1..1). */
+  l1?: string;
+  l2?: string;
+  k?: number;
   /** tline: propagation delay in seconds. */
   td?: number;
   /** balun: turns ratio (V_diff / V_se). */
@@ -173,7 +205,21 @@ export interface SimSettings {
    * fundamental; a second tone `f2` makes it a two-tone run (a mixer's LO and RF).
    * Sinusoidal sources at these frequencies drive the circuit.
    */
-  hb?: { on: boolean; f1: number; f2?: number; harmonics: number };
+  hb?: {
+    on: boolean;
+    f1: number;
+    f2?: number;
+    harmonics: number;
+    /** Autonomous (oscillator) harmonic balance: f1 is only the first guess of the oscillation frequency. */
+    oscillator?: boolean;
+    /** Oscillator mode: a net of the oscillator (Xyce pins its phase there). */
+    oscNode?: string;
+    /**
+     * Kept so older projects load: HB phase noise, which no engine has (Xyce has no `.HBNOISE`).
+     * Never netlisted; `simProblems` asks to turn it off and use `pnoise` (Transient → Phase noise).
+     */
+    noise?: { on: boolean; output: string; input?: string; sideband?: number; scale: "dec" | "oct" | "lin"; points: number; start: number; stop: number };
+  };
   /**
    * Poles and zeros (.pz) of the transfer from net `input` to net `output`: voltage gain
    * ("vol") or transimpedance from a current into `input` ("cur"). Engines with `poleZero`.
@@ -184,6 +230,46 @@ export interface SimSettings {
    * `fmax` on DC source `source` during the transient run. Engines with `transientNoise`.
    */
   tranNoise?: { on: boolean; source: string; density: number; fmax: number };
+  /**
+   * Oscillator phase noise, on engines with transient noise (ngspice). It rides on the
+   * transient: every top-level resistor gets its thermal noise 4kT/R as a white current in
+   * parallel (times `scale` in amplitude, taken off again afterwards), `extraDensity` A/√Hz
+   * more goes between `output` and `ref` (ground) for the active devices' noise, and the
+   * zero crossings of v(output) − v(ref) after `settle` seconds give L(Δf), the frequency and
+   * the jitter (core/rf-phase-noise.ts). It is the only phase-noise path: no engine has HB noise.
+   */
+  pnoise?: {
+    on: boolean;
+    output: string;
+    ref?: string;
+    /** Start-up time left out of the analysis, seconds (default: a fifth of the run). */
+    settle?: number;
+    /** Amplitude scale of the injected noise (default 1). */
+    scale?: number;
+    /** Noise bandwidth, Hz (default: a quarter of 1 / the time step). */
+    fmax?: number;
+    extraDensity?: number;
+    /** Offsets to report, Hz (default 100 kHz, 1 MHz, 10 MHz). */
+    offsets?: number[];
+  };
+  /**
+   * Load-pull: one transient per load reflection Γ_L on the port `port` (drawn as its
+   * equivalent R + L/C at `f0`), driven by the RF port `input` (default: the other port with a
+   * power). "polar" steps `rings` circles of `spokes` points out to `magMax` around `center`;
+   * "list" takes `points`. Supplies' currents give drain efficiency and PAE (core/rf-loadpull.ts).
+   */
+  loadPull?: {
+    on: boolean;
+    port: string;
+    input?: string;
+    f0: number;
+    grid: "polar" | "list";
+    magMax?: number;
+    rings?: number;
+    spokes?: number;
+    center?: { mag: number; angleDeg: number };
+    points?: { mag: number; angleDeg: number }[];
+  };
   /**
    * Repeats every analysis while stepping one quantity: "temp", a source name (its DC
    * value) or "<part>.<parameter>" for a device parameter.

@@ -74,12 +74,12 @@ export function SpecBudgetBar() {
   const supply = st.supply;
   const busy = st.calibrating && st.calibrating.cellId === cellId ? st.calibrating : null;
   return (
-    <div className="si-routebar" data-layout="spec-budget" role="status" aria-label="Live spec budget" style={{ flexWrap: "wrap", gap: 8 }}>
-      <span className="muted small" title="Specs estimated from the layout's parasitics as you edit (core/pex-budget.ts)">Spec budget</span>
+    <div className="si-routebar" data-layout="spec-budget" role="status" aria-label="Live spec budget" style={{ flexWrap: "wrap", gap: 6 }}>
+      <span className="muted small" title="Live spec estimates from layout parasitics">Spec budget</span>
       {cal ? (
-        specs.length ? specs.map((s) => <SpecPill key={s.name} s={s} />) : <span className="muted small">{st.snapshot ? "No limited spec measured." : "Estimating…"}</span>
+        specs.length ? specs.map((s) => <SpecPill key={s.name} s={s} />) : <span className="muted small">{st.snapshot ? "No spec limits" : "Estimating…"}</span>
       ) : (
-        <span className="muted small">{hasSpecs ? "Not calibrated: Calibrate to estimate the specs live." : "Give the specs a min or max to budget them."}</span>
+        <span className="muted small">{hasSpecs ? "Uncalibrated" : "No spec limits"}</span>
       )}
       {pairs > 0 && (
         mm ? (

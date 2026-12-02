@@ -51,6 +51,27 @@ function hasBucketFreq(buckets: Map<number, number[]>, targetFreq: number): bool
 }
 
 /**
+ * The column names of a Xyce table header: split at whitespace and at commas outside
+ * parentheses, so a differential column `Re(V(6,2))` stays one name (Xyce's .prn header
+ * separates with spaces, its .csv with commas).
+ */
+export function xyceHeaderColumns(line: string): string[] {
+  const out: string[] = [];
+  let cur = "";
+  let depth = 0;
+  for (const ch of line) {
+    if (ch === "(") depth++;
+    else if (ch === ")") depth = Math.max(0, depth - 1);
+    if ((/\s/.test(ch) || ch === ",") && depth === 0) {
+      if (cur) out.push(cur);
+      cur = "";
+    } else cur += ch;
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+/**
  * Reads Xyce's harmonic balance frequency-domain table into a complex plot named
  * HB_PLOT_NAME: "frequency" first, then one variable per signal ("v(out)", lower case).
  * Throws with a plain message when the text is not such a table.
@@ -59,7 +80,7 @@ export function parseXyceHbFd(text: string): Plot {
   const rows = text.replace(/\r\n/g, "\n").split("\n").map((l) => l.trim()).filter(Boolean);
   const headAt = rows.findIndex((l) => /^index\s/i.test(l) || /^freq\s/i.test(l));
   if (headAt < 0) throw new Error("The harmonic balance output has no header line (Index FREQ Re(...) Im(...)). Simulate again; if it repeats, send the log to the Latchworks developers.");
-  const cols = rows[headAt].split(/[\s,]+/).filter(Boolean);
+  const cols = xyceHeaderColumns(rows[headAt]);
   const freqCol = cols.findIndex((c) => /^freq$/i.test(c));
   if (freqCol < 0) throw new Error("The harmonic balance output has no FREQ column. Simulate again with Xyce 7.6 or later.");
   // Pair Re(x) with Im(x).
@@ -157,7 +178,7 @@ export function parseXyceHbTd(text: string): Plot {
   const rows = text.replace(/\r\n/g, "\n").split("\n").map((l) => l.trim()).filter(Boolean);
   const headAt = rows.findIndex((l) => /^(?:index\s+)?time\b/i.test(l));
   if (headAt < 0) throw new Error("The harmonic balance time-domain output has no header line (Index TIME ...).");
-  const cols = rows[headAt].split(/[\s,]+/).filter(Boolean);
+  const cols = xyceHeaderColumns(rows[headAt]);
   const timeCol = cols.findIndex((c) => /^time$/i.test(c));
   if (timeCol < 0) throw new Error("The harmonic balance time-domain output has no TIME column.");
   const sigCols = cols
@@ -328,4 +349,24 @@ export function hbStems(freq: ArrayLike<number>, level: ArrayLike<number>, floor
     y[3 * i + 2] = floor;
   }
   return { x, y };
+}
+
+/**
+ * Name of the phase-noise plot (from a transient with noise, core/rf-phase-noise.ts); it reads as a
+ * noise result whose x axis is the offset from the carrier. No engine Latchworks drives has an HB
+ * noise analysis: Xyce has no `.HBNOISE`.
+ */
+export const HB_PNOISE_PLOT_NAME = "Noise Spectral Density (phase noise)";
+
+/** Phase noise at an offset (log-interpolated between the table's points), dBc/Hz, or null outside it. */
+export function phaseNoiseAt(offset: ArrayLike<number>, dbcHz: ArrayLike<number>, at: number): number | null {
+  const n = Math.min(offset.length, dbcHz.length);
+  if (!n || !(at > 0) || at < offset[0] * (1 - 1e-9) || at > offset[n - 1] * (1 + 1e-9)) return null;
+  for (let i = 1; i < n; i++) {
+    if (at <= offset[i]) {
+      const t = offset[i - 1] > 0 ? Math.log(at / offset[i - 1]) / Math.log(offset[i] / offset[i - 1]) : (at - offset[i - 1]) / (offset[i] - offset[i - 1]);
+      return dbcHz[i - 1] + t * (dbcHz[i] - dbcHz[i - 1]);
+    }
+  }
+  return dbcHz[n - 1];
 }

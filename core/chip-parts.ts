@@ -44,6 +44,7 @@ const nameOf = (inst: Instance): string => {
   if ("tline" in inst) return "transmission line";
   if ("balun" in inst) return "ideal balun";
   if ("verilog" in inst) return "Verilog block";
+  if ("block" in inst && inst.touchstone !== undefined) return "S-parameter block";
   if ("block" in inst) return "subcircuit block";
   return "part";
 };
@@ -69,7 +70,8 @@ export function chipScope(circuit: Circuit, opts: ChipScopeOptions = {}, depth =
   const subs = new Map((circuit.subcircuits ?? []).map((s) => [s.name, s]));
   // A block of a raw subcircuit (an extracted view, a foundry pad cell's netlist) is laid out as that cell.
   const raw = new Set((circuit.rawSubckts ?? []).flatMap((t) => [...t.matchAll(/^\.subckt\s+(\S+)/gim)].map((m) => m[1])));
-  const isLaidOut = (i: Instance) => isPdkDevice(i) || ("block" in i && (subs.has(i.block) || raw.has(i.block)) && depth < 32);
+  // A Touchstone block's raw subcircuit is a behavioural model, never a layout.
+  const isLaidOut = (i: Instance) => isPdkDevice(i) || ("block" in i && i.touchstone === undefined && (subs.has(i.block) || raw.has(i.block)) && depth < 32);
   const unlaid = circuit.instances.filter((i) => !isLaidOut(i));
   const fixed = new Map<string, { role: "testbench"; why: string }>();
   for (const inst of unlaid) {
@@ -102,6 +104,7 @@ export function chipScope(circuit: Circuit, opts: ChipScopeOptions = {}, depth =
         : `This PDK has no ${kind} device: make ${inst.id} from other devices, or mark it off-chip if it stays outside the chip (a bond wire or an external part).`;
     if ("passive" in inst) return inst.passive === "r" ? offer("resistor", r.resistor) : inst.passive === "c" ? offer("capacitor", r.capacitor) : offer("inductor", r.inductor);
     if ("source" in inst) return `Replace ${inst.id} with a bias circuit made of PDK devices, or mark it off-chip if it comes in through a pin.`;
+    if ("block" in inst && inst.touchstone !== undefined) return `${inst.id} is a measured or EM-extracted S-parameter model: draw the structure it stands for in the layout, or mark it off-chip if it is a package, board or bond-wire model.`;
     return `Design ${inst.id} with PDK devices (or place a cell that does), or mark it off-chip if it stands for something outside the chip.`;
   };
   const out: ChipScope = { chip: [], testbench: [] };

@@ -66,6 +66,8 @@ export type PlaceKind =
   | "opamp"
   | "tline"
   | "balun"
+  | "sparam"
+  | "mutual"
   | "verilog"
   | "gnd"
   | "vdd"
@@ -130,6 +132,13 @@ export function protoFor(kind: PlaceKind, pdk: Pdk): Proto {
       return { ...base, kind: "tline", z0: 50, td: 1e-9 };
     case "balun":
       return { ...base, kind: "balun", ratio: 1 };
+    case "sparam":
+      return { ...base, kind: "sparam", ports: 2, enforcePassivity: true };
+    case "mutual": {
+      // Couples the first two inductors of the cell; the properties panel picks others.
+      const inds = derived()?.cell.parts.filter((p) => p.kind === "ind").map((p) => p.name) ?? [];
+      return { ...base, kind: "mutual", l1: inds[0] ?? "", l2: inds[1] ?? "", k: 0.7 };
+    }
     case "verilog":
       return { ...base, kind: "verilog", verilog: DEFAULT_VERILOG };
     case "nmos":
@@ -268,6 +277,8 @@ export const commands: Command[] = [
   { id: "opamp", group: "Place", label: "Ideal op-amp", short: "Op-Amp", icon: "opamp", hint: "Single-pole ideal op-amp with configurable DC gain and GBW", run: () => placeKind("opamp") },
   { id: "tline", group: "Place", label: "Transmission line (T)", short: "T-Line", icon: "tline", hint: "Ideal lossless transmission line (Z0 and delay)", run: () => placeKind("tline") },
   { id: "balun", group: "Place", label: "Ideal balun / transformer", short: "Balun", icon: "balun", hint: "Broadband single-ended to differential transformer", run: () => placeKind("balun") },
+  { id: "sparam", group: "Place", label: "S-parameter block (Touchstone .sNp)", short: "S-Param", icon: "sparam", hint: "N-port block from a measured or EM-extracted Touchstone file (package, board, inductor, pad)", run: () => placeKind("sparam") },
+  { id: "mutual", group: "Place", label: "Inductor coupling (K)", short: "Coupling K", icon: "mutual", hint: "Mutual inductance between two inductors: transformers, coupled coils", run: () => placeKind("mutual") },
   { id: "verilog", group: "Place", label: "Verilog digital block (RTL co-sim)", short: "Verilog", icon: "verilog", hint: "Co-simulate Verilog RTL directly alongside analog transistors", run: () => placeKind("verilog") },
   { id: "vdd", group: "Place", label: "Supply (VDD)", short: "Supply", icon: "vdd", hint: "The supply net; its voltage is provided automatically", keys: "D", match: plain("d"), run: () => placeKind("vdd") },
   { id: "gnd", group: "Place", label: "Ground", short: "Ground", icon: "gnd", hint: "The 0 V reference", keys: "G", match: plain("g"), run: () => placeKind("gnd") },
@@ -292,26 +303,21 @@ export const commands: Command[] = [
   {
     id: "properties",
     group: "Edit",
-    label: "Properties of the selection",
+    label: "Properties inspector",
     short: "Properties",
-    hint: "Show or hide the properties of what is selected; double-clicking a part opens them too",
+    hint: "Toggle the properties inspector panel",
     keys: "Q",
     match: plain("q"),
-    run: () => {
-      const { selection } = useApp.getState();
-      if (usePanels.getState().props) panelActions.showProps(false);
-      else if (selection.parts.length + selection.wires.length > 0) panelActions.showProps(true);
-      else actions.toast("Nothing is selected. Click a part or a wire, then press Q to see its properties.");
-    },
+    run: () => panelActions.showProps(!usePanels.getState().props),
   },
   { id: "copy", group: "Edit", label: "Copy", short: "Copy", icon: "copy", keys: "Ctrl+C", match: ctrl("c"), run: actions.copy },
   { id: "paste", group: "Edit", label: "Paste", short: "Paste", icon: "paste", keys: "Ctrl+V", match: ctrl("v"), run: () => actions.paste() },
   { id: "duplicate", group: "Edit", label: "Duplicate", short: "Duplicate", icon: "duplicate", keys: "Ctrl+D", match: ctrl("d"), run: actions.duplicate },
   { id: "all", group: "Edit", label: "Select all", short: "Select All", icon: "selectAll", keys: "Ctrl+A", match: ctrl("a"), run: actions.selectAll },
-  { id: "comment-add", group: "Edit", label: "Comment on the selection (part, net or layout shape)", short: "Comment", icon: "plus", hint: "Pin a review comment to the selected part, the net of the selected wire, or the selected layout shapes; everyone in the project sees it", keys: "Ctrl+Alt+M", match: (e) => (e.ctrlKey || e.metaKey) && e.altKey && !e.shiftKey && e.key.toLowerCase() === "m", run: startComment },
-  { id: "comments", group: "Edit", label: "Show review comments", short: "Comments", icon: "people", hint: "Comments pinned to devices, nets and layout places, with replies; saved with the project", keys: "Ctrl+Alt+C", match: (e) => (e.ctrlKey || e.metaKey) && e.altKey && !e.shiftKey && e.key.toLowerCase() === "c", run: () => toggleDock("comments") },
-  { id: "compare", group: "Edit", label: "Compare with an earlier version", short: "Compare", icon: "compare", hint: "See what changed against a kept version, the git history or another file", run: () => useApp.setState({ modal: "compare" }) },
-  { id: "keep-version", group: "Edit", label: "Keep this version (to compare with later)", short: "Keep Version", icon: "keepVersion", hint: "Record the schematic as it is now; versions are also kept automatically", run: () => void keepVersionNow() },
+  { id: "comment-add", group: "Edit", label: "Add review comment", short: "Comment", icon: "plus", hint: "Pin a review comment to the selected part, net, or layout shape", keys: "Ctrl+Alt+M", match: (e) => (e.ctrlKey || e.metaKey) && e.altKey && !e.shiftKey && e.key.toLowerCase() === "m", run: startComment },
+  { id: "comments", group: "Edit", label: "Show review comments", short: "Comments", icon: "people", hint: "View comments pinned to devices, nets, and layout shapes", keys: "Ctrl+Alt+C", match: (e) => (e.ctrlKey || e.metaKey) && e.altKey && !e.shiftKey && e.key.toLowerCase() === "c", run: () => toggleDock("comments") },
+  { id: "compare", group: "Edit", label: "Compare versions", short: "Compare", icon: "compare", hint: "Diff against a kept version, git history, or another file", run: () => useApp.setState({ modal: "compare" }) },
+  { id: "keep-version", group: "Edit", label: "Keep this version", short: "Keep Version", icon: "keepVersion", hint: "Save a snapshot of the current schematic for comparison", run: () => void keepVersionNow() },
   {
     id: "escape",
     group: "Edit",
@@ -327,38 +333,53 @@ export const commands: Command[] = [
     },
   },
 
-  { id: "simulate", group: "Simulate", label: "Simulate", short: "Simulate", icon: "run", hint: "Run the analyses and plot the results", keys: "F5", match: (e) => e.key === "F5" || ((e.ctrlKey || e.metaKey) && e.key === "Enter"), run: () => void actions.simulate() },
-  { id: "stop-simulation", group: "Simulate", label: "Stop the running simulation", short: "Stop", icon: "halt", hint: "Stop the simulator; a transient run keeps what it had calculated", run: () => actions.stopSimulation() },
-  { id: "autorun", group: "Simulate", label: "Live: re-run after every change (on/off)", short: "Live", icon: "live", hint: "Simulate again after every change", run: () => useApp.setState((s) => ({ autoRun: !s.autoRun })) },
-  { id: "sim-setup", group: "Simulate", label: "Analyses: choose what to simulate", short: "Analyses", icon: "setup", hint: "Choose the analyses to run and set each one up", run: () => useApp.setState({ modal: "sim-setup" }) },
-  { id: "sim-dc", group: "Simulate", label: "DC sweep: step a source or the temperature", short: "DC sweep", icon: "simDc", hint: "Step a source or the temperature and plot the result", run: () => openSetup("dc") },
-  { id: "sim-ac", group: "Simulate", label: "AC: gain and phase against frequency", short: "AC", icon: "simAc", hint: "Gain and phase against frequency", run: () => openSetup("ac") },
-  { id: "sim-noise", group: "Simulate", label: "Noise: noise density against frequency", short: "Noise", icon: "simNoise", hint: "Noise at an output against frequency", run: () => openSetup("noise") },
-  { id: "sim-stb", group: "Simulate", label: "Stability: loop gain and phase margin (Tian)", short: "Stability", icon: "simStb", hint: "Open-loop gain and phase margin around an iprobe without breaking DC bias", run: () => openSetup("stb") },
-  { id: "sim-sp", group: "Simulate", label: "S-parameters: RF S-matrix, Smith chart and stability K", short: "S-Params", icon: "simSp", hint: "S11, S21, Smith chart, Rollett K and noise figure", run: () => openSetup("sp") },
-  { id: "sim-hb", group: "Simulate", label: "Harmonic balance: periodic steady state, spectrum and THD (Xyce)", short: "Harm. bal.", icon: "simAc", hint: "Spectrum, fundamental, THD and conversion gain; needs an engine with harmonic balance", run: () => openSetup("hb") },
-  { id: "sim-pz", group: "Simulate", label: "Pole-zero: poles and zeros of a transfer, with Q", short: "Pole-zero", icon: "simStb", hint: "Poles, zeros, their frequency and Q, and whether any pole is unstable (ngspice)", run: () => openSetup("pz") },
-  { id: "sim-sweep", group: "Simulate", label: "Parameter sweep: repeat the analyses over a range", short: "Sweep", icon: "simSweep", hint: "Repeat the analyses while stepping a device size, a source or the temperature", run: () => openSetup("sweep") },
-  { id: "sim-mc", group: "Simulate", label: "Monte Carlo: repeat with random process variation", short: "Monte Carlo", icon: "simMc", hint: "Repeat the analyses with random process variation", run: () => openSetup("mc") },
-  { id: "sim-vars", group: "Simulate", label: "Design variables (.param)", short: "Variables", icon: "setup", hint: "Define project and sheet variables usable in device sizes and expressions", run: () => openSetup("vars") },
-  { id: "sim-options", group: "Simulate", label: "Simulator options: tolerances and integration method", short: "Options", icon: "simOptions", hint: "Tolerances, integration method and time step limit", run: () => openSetup("options") },
-  { id: "probe", group: "Simulate", label: "Probe: click nets to plot them", short: "Probe", icon: "probe", hint: "Click wires to add them to the plot", keys: "T", match: plain("t"), run: () => actions.setTool({ type: "probe" }) },
-  { id: "checks", group: "Simulate", label: "Show design checks", short: "Checks", icon: "checks", hint: "List what is wrong and how to fix it", run: () => useApp.setState({ bottomTab: "checks", bottomOpen: true }) },
+  {
+    id: "simulate",
+    group: "Simulate",
+    label: "Simulate",
+    short: "Simulate",
+    icon: "run",
+    hint: "Run the analyses and plot the results",
+    keys: "F5",
+    match: (e) => e.key === "F5" || ((e.ctrlKey || e.metaKey) && e.key === "Enter"),
+    run: () => {
+      if (useApp.getState().workspace === "digital") useDigitalFlow.getState().run?.();
+      else void actions.simulate();
+    },
+  },
+  { id: "stop-simulation", group: "Simulate", label: "Stop simulation", short: "Stop", icon: "halt", hint: "Stop the running simulation", run: () => actions.stopSimulation() },
+  { id: "autorun", group: "Simulate", label: "Live simulation (on/off)", short: "Live", icon: "live", hint: "Re-run simulation automatically after each edit", run: () => useApp.setState((s) => ({ autoRun: !s.autoRun })) },
+  { id: "sim-setup", group: "Simulate", label: "Simulation analyses", short: "Analyses", icon: "setup", hint: "Choose and configure analyses to run", run: () => useApp.setState({ modal: "sim-setup" }) },
+  { id: "sim-dc", group: "Simulate", label: "DC sweep", short: "DC sweep", icon: "simDc", hint: "Step a source or temperature and plot the result", run: () => openSetup("dc") },
+  { id: "sim-ac", group: "Simulate", label: "AC analysis", short: "AC", icon: "simAc", hint: "Gain and phase vs. frequency", run: () => openSetup("ac") },
+  { id: "sim-noise", group: "Simulate", label: "Noise analysis", short: "Noise", icon: "simNoise", hint: "Output noise density vs. frequency", run: () => openSetup("noise") },
+  { id: "sim-stb", group: "Simulate", label: "Stability analysis (Tian)", short: "Stability", icon: "simStb", hint: "Loop gain and phase margin around an iprobe", run: () => openSetup("stb") },
+  { id: "sim-sp", group: "Simulate", label: "S-parameters (RF)", short: "S-Params", icon: "simSp", hint: "S11, S21, Smith chart, Rollett K, and noise figure", run: () => openSetup("sp") },
+  { id: "sim-hb", group: "Simulate", label: "Harmonic balance (Xyce)", short: "Harm. bal.", icon: "simAc", hint: "Periodic steady state, spectrum, THD, and conversion gain", run: () => openSetup("hb") },
+  { id: "sim-pz", group: "Simulate", label: "Pole-zero analysis", short: "Pole-zero", icon: "simStb", hint: "Transfer poles, zeros, Q, and stability (ngspice)", run: () => openSetup("pz") },
+  { id: "sim-sweep", group: "Simulate", label: "Parameter sweep", short: "Sweep", icon: "simSweep", hint: "Repeat analyses while stepping a parameter, source, or temperature", run: () => openSetup("sweep") },
+  { id: "sim-mc", group: "Simulate", label: "Monte Carlo analysis", short: "Monte Carlo", icon: "simMc", hint: "Repeat analyses with random process variation", run: () => openSetup("mc") },
+  { id: "sim-vars", group: "Simulate", label: "Design variables (.param)", short: "Variables", icon: "setup", hint: "Define project and sheet variables for device sizes and expressions", run: () => openSetup("vars") },
+  { id: "sim-options", group: "Simulate", label: "Simulator options", short: "Options", icon: "simOptions", hint: "Tolerances, integration method, and time step limit", run: () => openSetup("options") },
+  { id: "probe", group: "Simulate", label: "Probe net", short: "Probe", icon: "probe", hint: "Click wires to plot them", keys: "T", match: plain("t"), run: () => actions.setTool({ type: "probe" }) },
+  { id: "checks", group: "Simulate", label: "Show design checks", short: "Checks", icon: "checks", hint: "List design check warnings and fixes", run: () => useApp.setState({ bottomTab: "checks", bottomOpen: true }) },
   { id: "waves", group: "Simulate", label: "Show waveforms", short: "Waveforms", icon: "waves", run: () => useApp.setState({ bottomTab: "waves", bottomOpen: true }) },
-  { id: "op-run", group: "Simulate", label: "Operating point: compute and write the values beside the devices", short: "Op Point", icon: "opPoint", hint: "Region, currents, voltages and gm of every device at DC", keys: "F6", match: (e) => e.key === "F6", run: opActions.compute },
-  { id: "op-table", group: "Simulate", label: "Operating point: table of all devices", short: "OP Table", icon: "table", hint: "Sort and export every device's operating point", run: opActions.showTable },
-  { id: "specs-run", group: "Simulate", label: "Run specs: every measurement at every corner, temperature and supply", short: "Run Specs", icon: "run", hint: "Runs all the saved measurements across the chosen conditions and checks them against their limits", run: () => void runSpecs() },
-  { id: "specs", group: "Simulate", label: "Show specs: saved measurements and pass / fail across corners", short: "Specs", icon: "table", hint: "Saved measurements, their limits, and the results across corners", run: () => useApp.setState({ bottomTab: "specs", bottomOpen: true }) },
-  { id: "jobs", group: "Simulate", label: "Job queue: what is running and waiting, with progress, cancel and each run's log", short: "Jobs", icon: "table", hint: "Every simulation and spec run: running, waiting and finished, with Cancel and the simulator log", keys: "Ctrl+Alt+J", match: (e) => (e.ctrlKey || e.metaKey) && e.altKey && !e.shiftKey && e.key.toLowerCase() === "j", run: () => toggleDock("jobs") },
-  { id: "run-history", group: "Simulate", label: "Run history: overlay an earlier run, compare spec tables, pin and name runs", short: "Runs", icon: "waves", hint: "Earlier simulations and spec tables of this schematic: overlay one on the waveforms or see what a change did to the specs", keys: "Ctrl+Shift+H", match: ctrl("h", true), run: () => useApp.setState({ modal: "runs" }) },
-  { id: "specs-add", group: "Simulate", label: "Add a measurement to the specs", short: "Add Measurement", icon: "plus", run: () => { useApp.setState({ bottomTab: "specs", bottomOpen: true }); useSpecs.setState({ editing: "new" }); } },
-  { id: "gmid", group: "Simulate", label: "gm/ID transistor sizing assistant", short: "gm/ID", icon: "opPoint", hint: "Size MOSFET width from target gm/ID, drain current or transconductance", run: () => useApp.setState({ modal: "gmid" }) },
-  { id: "verification", group: "Simulate", label: "Analog verification: optimizer, sensitivity/noise tornado & SOA lint", short: "Optimize / Lint", icon: "checks", hint: "Automated circuit sizing optimizer, sensitivity tornado, per-device noise and SOA/EM analog linter", run: () => useApp.setState({ modal: "verification" }) },
+  { id: "op-run", group: "Simulate", label: "Compute operating point", short: "Op Point", icon: "opPoint", hint: "Annotate DC region, currents, voltages, and gm beside devices", keys: "F6", match: (e) => e.key === "F6", run: opActions.compute },
+  { id: "op-table", group: "Simulate", label: "Operating point table", short: "OP Table", icon: "table", hint: "Sort and export every device's DC operating point", run: opActions.showTable },
+  { id: "specs-run", group: "Simulate", label: "Run all specs", short: "Run Specs", icon: "run", hint: "Run saved measurements across corners, temperature, and supply", run: () => void runSpecs() },
+  { id: "specs", group: "Simulate", label: "Show specs table", short: "Specs", icon: "table", hint: "View saved measurements, limits, and corner results", run: () => useApp.setState({ bottomTab: "specs", bottomOpen: true }) },
+  { id: "jobs", group: "Simulate", label: "Job queue", short: "Jobs", icon: "table", hint: "View running, queued, and finished jobs with logs", keys: "Ctrl+Alt+J", match: (e) => (e.ctrlKey || e.metaKey) && e.altKey && !e.shiftKey && e.key.toLowerCase() === "j", run: () => toggleDock("jobs") },
+  { id: "run-history", group: "Simulate", label: "Run history", short: "Runs", icon: "waves", hint: "Overlay earlier runs or compare spec tables", keys: "Ctrl+Shift+H", match: ctrl("h", true), run: () => useApp.setState({ modal: "runs" }) },
+  { id: "specs-add", group: "Simulate", label: "Add spec measurement", short: "Add Measurement", icon: "plus", run: () => { useApp.setState({ bottomTab: "specs", bottomOpen: true }); useSpecs.setState({ editing: "new" }); } },
+  { id: "gmid", group: "Simulate", label: "gm/ID sizing assistant", short: "gm/ID", icon: "opPoint", hint: "Size MOSFET width from target gm/ID, ID, or gm", run: () => useApp.setState({ modal: "gmid" }) },
+  { id: "rf-sizing", group: "Simulate", label: "RF transistor sizing (fT, fmax, NFmin)", short: "RF size", icon: "opPoint", hint: "Size a MOSFET or HBT for peak fT, fmax, or minimum noise figure", run: () => useApp.setState({ modal: "rf-sizing" }) },
+  { id: "rf-match", group: "Simulate", label: "Impedance matching network", short: "Match", icon: "opPoint", hint: "Synthesize an L, Pi, T, or stub matching network", run: () => useApp.setState({ modal: "rf-match" }) },
+  { id: "verification", group: "Simulate", label: "Analog verification (Optimizer & SOA Lint)", short: "Optimize / Lint", icon: "checks", hint: "Circuit optimizer, sensitivity/noise tornado, and SOA/EM linter", run: () => useApp.setState({ modal: "verification" }) },
   { id: "tapeout", group: "File", label: "Tapeout bundle, macro .lib/LEF & Touchstone (.s2p)", short: "Tapeout", icon: "export", hint: "Export a shuttle tapeout .zip bundle, generate LEF/Liberty abstracts, or import/export Touchstone .s2p", run: () => useApp.setState({ modal: "tapeout" }) },
   { id: "pdk-tools", group: "File", label: "Migrate PDK / Custom PDK", short: "PDK Tools", icon: "chip", hint: "Migrate this project to another PDK or validate a custom pdk.json", run: () => useApp.setState({ modal: "pdk-tools" }) },
-  { id: "workspace-schematic", group: "View", label: "Workspace: Schematic & simulation", short: "Schematic", icon: "schematic", run: () => actions.setWorkspace("schematic") },
-  { id: "workspace-layout", group: "View", label: "Workspace: Layout (GDSII · DRC · LVS · PEX)", short: "Layout", icon: "grid", hint: "Schematic-driven PCells, live DRC, visual LVS, PEX & GDSII export", run: () => actions.setWorkspace("layout") },
-  { id: "workspace-digital", group: "View", label: "Workspace: Digital flow (RTL → GDS)", short: "Digital Flow", icon: "verilog", hint: "Synthesize Verilog RTL to standard-cell GDSII & run shuttle prechecks", run: () => actions.setWorkspace("digital") },
+  { id: "workspace-schematic", group: "View", label: "Workspace: Schematic & simulation", short: "Schematic", icon: "schematic", keys: "Ctrl+1", match: ctrl("1"), run: () => actions.setWorkspace("schematic") },
+  { id: "workspace-layout", group: "View", label: "Workspace: Layout", short: "Layout", icon: "grid", keys: "Ctrl+2", hint: "Schematic-driven PCells, live DRC, visual LVS, PEX & GDSII export", match: ctrl("2"), run: () => actions.setWorkspace("layout") },
+  { id: "workspace-digital", group: "View", label: "Workspace: Digital flow (RTL → GDS)", short: "Digital Flow", icon: "verilog", keys: "Ctrl+3", hint: "Synthesize Verilog RTL to standard-cell GDSII & run shuttle prechecks", match: ctrl("3"), run: () => actions.setWorkspace("digital") },
   { id: "netlist", group: "Simulate", label: "View the SPICE netlist and simulator log", short: "Netlist", icon: "netlist", hint: "See exactly what is sent to the simulator", run: () => useApp.setState({ modal: "netlist" }) },
 
   { id: "fit", group: "View", label: "Zoom to fit", short: "Fit", icon: "fit", keys: "F", match: plain("f"), run: () => actions.zoomTo() },
@@ -392,90 +413,94 @@ export const commands: Command[] = [
   { id: "close", group: "File", label: "Close project", run: actions.closeProject },
 
   // Layout workspace. Keys are listed for reference; the layout canvas handles them itself.
-  { id: "lay-generate", group: "Layout", label: "Generate layout from the schematic", short: "Generate", icon: "generate", hint: "Place every device with dummies, matching and guard rings as set in the options, and route it", run: () => inLayout(() => layoutActions.generateFromSchematic()) },
-  { id: "lay-eco", group: "Layout", label: "Update the layout from the schematic (ECO)", short: "Update", icon: "restore", hint: "Add, remove, resize and rewire devices and blocks in place; placement and hand edits stay", run: () => inLayout(() => layoutXlActions.updateFromSource()) },
-  { id: "lay-inspector", group: "Layout", label: "Show the layout inspector", short: "Inspector", icon: "table", keys: "Q", hint: "Properties of the selected shape, device or placed cell, per-device overrides, constraints", run: () => inLayout(() => layoutXlActions.toggleInspector()) },
-  { id: "lay-select", group: "Layout", label: "Select tool (layout)", short: "Select", icon: "select", keys: "V", run: () => inLayout(() => layoutActions.setTool("select")) },
+  { id: "lay-generate", group: "Layout", label: "Generate layout from schematic", short: "Generate", icon: "generate", hint: "Place devices with dummies, matching, and guard rings, then route", run: () => inLayout(() => layoutActions.generateFromSchematic()) },
+  { id: "lay-eco", group: "Layout", label: "Update layout from schematic (ECO)", short: "Update", icon: "restore", hint: "Sync added, removed, and resized devices in place while keeping hand edits", run: () => inLayout(() => layoutXlActions.updateFromSource()) },
+  { id: "lay-inspector", group: "Layout", label: "Layout inspector", short: "Inspector", icon: "table", keys: "Q", hint: "Toggle inspector for selected shape, device, placed cell, or constraints", run: () => inLayout(() => layoutXlActions.toggleInspector()) },
+  { id: "lay-select", group: "Layout", label: "Select tool", short: "Select", icon: "select", keys: "V", run: () => inLayout(() => layoutActions.setTool("select")) },
   { id: "lay-move", group: "Layout", label: "Move instances", short: "Move", icon: "move", keys: "M", hint: "Drag instances on the grid with a live ratsnest", run: () => inLayout(() => layoutActions.setTool("move")) },
-  { id: "lay-route", group: "Layout", label: "Route metal", short: "Route", icon: "wire", keys: "R", hint: "Click to route Manhattan metal; vias are added when you change layer", run: () => inLayout(() => layoutActions.setTool("route")) },
-  { id: "lay-ruler", group: "Layout", label: "Measure with a ruler", short: "Ruler", icon: "ruler", keys: "K", hint: "Measure Δx, Δy and distance in µm", run: () => inLayout(() => layoutActions.setTool("ruler")) },
-  { id: "lay-m1", group: "Layout", label: "Route on metal 1", short: "Metal 1", icon: "layers", keys: "1", run: () => inLayout(() => layoutActions.setActiveLayer("MET1")) },
-  { id: "lay-m2", group: "Layout", label: "Route on metal 2", short: "Metal 2", icon: "layers", keys: "2", run: () => inLayout(() => layoutActions.setActiveLayer("MET2")) },
-  { id: "lay-m3", group: "Layout", label: "Route on metal 3", short: "Metal 3", icon: "layers", keys: "3", run: () => inLayout(() => layoutActions.setActiveLayer("MET3")) },
-  { id: "lay-m4", group: "Layout", label: "Route on the 4th metal of the stack", short: "Metal 4", icon: "layers", keys: "4", hint: "The 4th routing metal this PDK has", run: () => inLayout(() => layoutActions.setStackMetal(3)) },
-  { id: "lay-m5", group: "Layout", label: "Route on the 5th metal of the stack", short: "Metal 5", icon: "layers", keys: "5", hint: "The 5th routing metal this PDK has", run: () => inLayout(() => layoutActions.setStackMetal(4)) },
-  { id: "lay-m6", group: "Layout", label: "Route on the 6th metal of the stack (top metal 1 where the PDK has one)", short: "Metal 6", icon: "layers", keys: "6", hint: "The 6th routing metal this PDK has", run: () => inLayout(() => layoutActions.setStackMetal(5)) },
-  { id: "lay-m7", group: "Layout", label: "Route on the 7th metal of the stack (top metal 2 where the PDK has one)", short: "Metal 7", icon: "layers", keys: "7", hint: "The 7th routing metal this PDK has", run: () => inLayout(() => layoutActions.setStackMetal(6)) },
-  { id: "lay-route-mode", group: "Layout", label: "Cycle the routing mode (manual, assisted, diff pair, symmetric, bus, shield)", short: "Route Mode", icon: "wire", hint: "Assisted routes round the other nets with A*; diff pair, bus and symmetric draw several nets at once; shield adds shield wires", run: () => inLayout(() => layoutActions.cycleRouteMode()) },
-  { id: "lay-copy", group: "Layout", label: "Copy the selected shapes", short: "Copy", icon: "copy", keys: "Ctrl+C", run: () => inLayout(() => layoutActions.copySelection()) },
-  { id: "lay-paste", group: "Layout", label: "Paste the copied shapes", short: "Paste", icon: "paste", keys: "Ctrl+V", run: () => inLayout(() => layoutActions.paste()) },
-  { id: "lay-duplicate", group: "Layout", label: "Duplicate the selected shapes", short: "Duplicate", icon: "duplicate", keys: "Ctrl+D", run: () => inLayout(() => layoutActions.duplicateSelection()) },
-  { id: "lay-merge", group: "Layout", label: "Merge the selected shapes of one net and layer", short: "Merge", icon: "rect", keys: "Shift+M", hint: "Overlapping and touching rectangles become the fewest rectangles that cover them", run: () => inLayout(() => layoutActions.mergeSelection()) },
-  { id: "lay-chop", group: "Layout", label: "Chop a box out of the selected shapes", short: "Chop", icon: "stretch", keys: "Shift+C", run: () => inLayout(() => layoutActions.setTool("chop")) },
-  { id: "lay-pin", group: "Layout", label: "Add a pin (drag its box on the metal)", short: "Pin", icon: "pinIn", keys: "Shift+L", hint: "Named from the Pin / Label field, else the net under it; a click selects a pin to edit it in the Inspector", run: () => inLayout(() => layoutActions.setTool("pin")) },
-  { id: "lay-label", group: "Layout", label: "Add a net label on the metal", short: "Label", icon: "label", keys: "L", run: () => inLayout(() => layoutActions.setTool("label")) },
-  { id: "lay-marknet", group: "Layout", label: "Mark a net through vias and placed cells", short: "Mark Net", icon: "probe", keys: "N", hint: "Each net in its own colour; Shift+click marks another; opens and shorts are shown", run: () => inLayout(() => layoutActions.setTool("marknet")) },
-  { id: "lay-clear-marks", group: "Layout", label: "Clear the marked nets", short: "Clear Marks", icon: "trash", keys: "Shift+N", run: () => inLayout(() => layoutActions.clearMarkedNets()) },
-  { id: "lay-place-cell", group: "Layout", label: "Place another cell's layout here (sub-cell)", short: "Place Cell", icon: "block", keys: "I", hint: "Put a cell of this project in this layout as a placed cell; DRC, LVS and PEX see through it", run: () => inLayout(() => layoutActions.setPlaceOpen(true)) },
-  { id: "lay-descend", group: "Layout", label: "Descend into the selected placed cell", short: "Descend", icon: "down", keys: "X", hint: "Open the placed cell's layout to edit it; Return brings the edits back to every placement", run: () => inLayout(() => layoutActions.descend()) },
-  { id: "lay-return", group: "Layout", label: "Return to the cell above (layout hierarchy)", short: "Return", icon: "up", keys: "Shift+X", run: () => inLayout(() => layoutActions.returnUp()) },
-  { id: "lay-update-placed", group: "Layout", label: "Update placed cells to their current layouts", short: "Update Placed", icon: "restore", hint: "Put each placed cell's own layout, as edited on its own, into this layout", run: () => inLayout(() => layoutActions.updatePlaced()) },
-  { id: "lay-rotate", group: "Layout", label: "Rotate the selected instance 90°", short: "Rotate", icon: "rotate", keys: "T", run: () => inLayout(() => layoutActions.rotateInstance()) },
-  { id: "lay-flip", group: "Layout", label: "Flip the selected instance", short: "Flip", icon: "mirror", keys: "F", run: () => inLayout(() => layoutActions.flipInstance(undefined, "x")) },
-  { id: "lay-rect", group: "Layout", label: "Draw a rectangle on the active layer", short: "Rectangle", icon: "rect", keys: "B", hint: "Drag a box; on a cut layer it is filled with exact-size cuts at the minimum spacing", run: () => inLayout(() => layoutActions.setTool("rect")) },
-  { id: "lay-polygon", group: "Layout", label: "Draw a rectilinear polygon on the active layer", short: "Polygon", icon: "polygon", keys: "Shift+P", hint: "Click the corners, Enter or double-click closes it. Stored as the rectangles that cover it", run: () => inLayout(() => layoutActions.setTool("polygon")) },
-  { id: "lay-path", group: "Layout", label: "Draw a path on the active layer", short: "Path", icon: "path", keys: "P", hint: "Click the points, Enter or double-click ends it. One rectangle per segment, at the width set in Via & Path options", run: () => inLayout(() => layoutActions.setTool("path")) },
-  { id: "lay-via", group: "Layout", label: "Place a via stack between two layers", short: "Via", icon: "via", keys: "O", hint: "Click to place exact-size cuts with the PDK's enclosures between the layers set in Via & Path options", run: () => inLayout(() => layoutActions.setTool("via")) },
-  { id: "lay-stretch", group: "Layout", label: "Stretch an edge of the selected shapes", short: "Stretch", icon: "stretch", keys: "S", hint: "Drag an edge; every selected shape moves the same edge. Cuts keep their exact size", run: () => inLayout(() => layoutActions.setTool("stretch")) },
-  { id: "lay-align-left", group: "Layout", label: "Align the selection on the left", short: "Left", icon: "alignLeft", run: () => inLayout(() => layoutActions.align("left")) },
-  { id: "lay-align-hcenter", group: "Layout", label: "Align the selection on a vertical centre line", short: "Centre", icon: "alignHCenter", run: () => inLayout(() => layoutActions.align("hcenter")) },
-  { id: "lay-align-right", group: "Layout", label: "Align the selection on the right", short: "Right", icon: "alignRight", run: () => inLayout(() => layoutActions.align("right")) },
-  { id: "lay-align-top", group: "Layout", label: "Align the selection at the top", short: "Top", icon: "alignTop", run: () => inLayout(() => layoutActions.align("top")) },
-  { id: "lay-align-vcenter", group: "Layout", label: "Align the selection on a horizontal centre line", short: "Middle", icon: "alignVCenter", run: () => inLayout(() => layoutActions.align("vcenter")) },
-  { id: "lay-align-bottom", group: "Layout", label: "Align the selection at the bottom", short: "Bottom", icon: "alignBottom", run: () => inLayout(() => layoutActions.align("bottom")) },
-  { id: "lay-distribute-x", group: "Layout", label: "Distribute the selection with equal horizontal gaps", short: "Space H", icon: "distributeX", run: () => inLayout(() => layoutActions.distribute("x")) },
-  { id: "lay-distribute-y", group: "Layout", label: "Distribute the selection with equal vertical gaps", short: "Space V", icon: "distributeY", run: () => inLayout(() => layoutActions.distribute("y")) },
-  { id: "lay-array", group: "Layout", label: "Array the selected shapes (rows x columns)", short: "Array", icon: "array", hint: "Copy the selected wires, vias and rectangles into rows and columns at a pitch", run: () => inLayout(() => layoutActions.openArray()) },
-  { id: "lay-delete", group: "Layout", label: "Delete the selected shapes", short: "Delete", icon: "trash", keys: "Del", run: () => inLayout(() => layoutActions.deleteSelected()) },
+  { id: "lay-route", group: "Layout", label: "Route metal", short: "Route", icon: "wire", keys: "W", hint: "Route Manhattan metal; vias are inserted when changing layers", run: () => inLayout(() => layoutActions.setTool("route")) },
+  { id: "lay-ruler", group: "Layout", label: "Measure with ruler", short: "Ruler", icon: "ruler", keys: "K", hint: "Measure Δx, Δy, and distance in µm", run: () => inLayout(() => layoutActions.setTool("ruler")) },
+  { id: "lay-m1", group: "Layout", label: "Route on Metal 1", short: "Metal 1", icon: "layers", keys: "1", run: () => inLayout(() => layoutActions.setActiveLayer("MET1")) },
+  { id: "lay-m2", group: "Layout", label: "Route on Metal 2", short: "Metal 2", icon: "layers", keys: "2", run: () => inLayout(() => layoutActions.setActiveLayer("MET2")) },
+  { id: "lay-m3", group: "Layout", label: "Route on Metal 3", short: "Metal 3", icon: "layers", keys: "3", run: () => inLayout(() => layoutActions.setActiveLayer("MET3")) },
+  { id: "lay-m4", group: "Layout", label: "Route on Metal 4", short: "Metal 4", icon: "layers", keys: "4", hint: "4th routing metal in the PDK stack", run: () => inLayout(() => layoutActions.setStackMetal(3)) },
+  { id: "lay-m5", group: "Layout", label: "Route on Metal 5", short: "Metal 5", icon: "layers", keys: "5", hint: "5th routing metal in the PDK stack", run: () => inLayout(() => layoutActions.setStackMetal(4)) },
+  { id: "lay-m6", group: "Layout", label: "Route on Metal 6", short: "Metal 6", icon: "layers", keys: "6", hint: "6th routing metal in the PDK stack", run: () => inLayout(() => layoutActions.setStackMetal(5)) },
+  { id: "lay-m7", group: "Layout", label: "Route on Metal 7", short: "Metal 7", icon: "layers", keys: "7", hint: "7th routing metal in the PDK stack", run: () => inLayout(() => layoutActions.setStackMetal(6)) },
+  { id: "lay-route-mode", group: "Layout", label: "Cycle routing mode", short: "Route Mode", icon: "wire", hint: "Switch between manual, assisted (A*), diff pair, symmetric, bus, and shield", run: () => inLayout(() => layoutActions.cycleRouteMode()) },
+  { id: "lay-copy", group: "Layout", label: "Copy shapes", short: "Copy", icon: "copy", keys: "Ctrl+C", run: () => inLayout(() => layoutActions.copySelection()) },
+  { id: "lay-paste", group: "Layout", label: "Paste shapes", short: "Paste", icon: "paste", keys: "Ctrl+V", run: () => inLayout(() => layoutActions.paste()) },
+  { id: "lay-duplicate", group: "Layout", label: "Duplicate shapes", short: "Duplicate", icon: "duplicate", keys: "Ctrl+D", run: () => inLayout(() => layoutActions.duplicateSelection()) },
+  { id: "lay-merge", group: "Layout", label: "Merge shapes", short: "Merge", icon: "rect", keys: "Shift+M", hint: "Merge overlapping shapes on the same net and layer", run: () => inLayout(() => layoutActions.mergeSelection()) },
+  { id: "lay-chop", group: "Layout", label: "Chop shapes", short: "Chop", icon: "stretch", keys: "Shift+C", run: () => inLayout(() => layoutActions.setTool("chop")) },
+  { id: "lay-pin", group: "Layout", label: "Add pin", short: "Pin", icon: "pinIn", keys: "Shift+L", hint: "Drag a pin box on metal; click a pin to edit in Inspector", run: () => inLayout(() => layoutActions.setTool("pin")) },
+  { id: "lay-label", group: "Layout", label: "Add net label", short: "Label", icon: "label", keys: "L", run: () => inLayout(() => layoutActions.setTool("label")) },
+  { id: "lay-marknet", group: "Layout", label: "Mark net", short: "Mark Net", icon: "probe", keys: "N", hint: "Highlight a net through vias and sub-cells; Shift+click marks another", run: () => inLayout(() => layoutActions.setTool("marknet")) },
+  { id: "lay-clear-marks", group: "Layout", label: "Clear marked nets", short: "Clear Marks", icon: "trash", keys: "Shift+N", run: () => inLayout(() => layoutActions.clearMarkedNets()) },
+  { id: "lay-place-cell", group: "Layout", label: "Place sub-cell", short: "Place Cell", icon: "block", keys: "I", hint: "Instantiate another cell's layout hierarchically", run: () => inLayout(() => layoutActions.setPlaceOpen(true)) },
+  { id: "lay-descend", group: "Layout", label: "Descend into sub-cell", short: "Descend", icon: "down", keys: "X", hint: "Edit the selected sub-cell in place", run: () => inLayout(() => layoutActions.descend()) },
+  { id: "lay-return", group: "Layout", label: "Return to parent cell", short: "Return", icon: "up", keys: "Shift+X", run: () => inLayout(() => layoutActions.returnUp()) },
+  { id: "lay-update-placed", group: "Layout", label: "Update placed sub-cells", short: "Update Placed", icon: "restore", hint: "Refresh placed sub-cells from their source layouts", run: () => inLayout(() => layoutActions.updatePlaced()) },
+  { id: "lay-rotate", group: "Layout", label: "Rotate 90°", short: "Rotate", icon: "rotate", keys: "R", run: () => inLayout(() => layoutActions.rotateInstance()) },
+  { id: "lay-flip", group: "Layout", label: "Flip horizontal / vertical", short: "Flip", icon: "mirror", keys: "H", hint: "Flip horizontally (Shift+H for vertical)", run: () => inLayout(() => layoutActions.flipInstance(undefined, "x")) },
+  { id: "lay-rect", group: "Layout", label: "Draw rectangle", short: "Rectangle", icon: "rect", keys: "B", hint: "Drag a rectangle on the active layer (cut layers auto-array)", run: () => inLayout(() => layoutActions.setTool("rect")) },
+  { id: "lay-polygon", group: "Layout", label: "Draw polygon", short: "Polygon", icon: "polygon", keys: "Shift+P", hint: "Click corners, Enter or double-click to close", run: () => inLayout(() => layoutActions.setTool("polygon")) },
+  { id: "lay-path", group: "Layout", label: "Draw path", short: "Path", icon: "path", keys: "P", hint: "Click points, Enter or double-click to finish", run: () => inLayout(() => layoutActions.setTool("path")) },
+  { id: "lay-via", group: "Layout", label: "Place via stack", short: "Via", icon: "via", keys: "O", hint: "Place a via stack between the layers set in Via & Path", run: () => inLayout(() => layoutActions.setTool("via")) },
+  { id: "lay-stretch", group: "Layout", label: "Stretch edge", short: "Stretch", icon: "stretch", keys: "S", hint: "Drag an edge of the selected shapes", run: () => inLayout(() => layoutActions.setTool("stretch")) },
+  { id: "lay-align-left", group: "Layout", label: "Align left", short: "Left", icon: "alignLeft", run: () => inLayout(() => layoutActions.align("left")) },
+  { id: "lay-align-hcenter", group: "Layout", label: "Align center (horizontal)", short: "Centre", icon: "alignHCenter", run: () => inLayout(() => layoutActions.align("hcenter")) },
+  { id: "lay-align-right", group: "Layout", label: "Align right", short: "Right", icon: "alignRight", run: () => inLayout(() => layoutActions.align("right")) },
+  { id: "lay-align-top", group: "Layout", label: "Align top", short: "Top", icon: "alignTop", run: () => inLayout(() => layoutActions.align("top")) },
+  { id: "lay-align-vcenter", group: "Layout", label: "Align middle (vertical)", short: "Middle", icon: "alignVCenter", run: () => inLayout(() => layoutActions.align("vcenter")) },
+  { id: "lay-align-bottom", group: "Layout", label: "Align bottom", short: "Bottom", icon: "alignBottom", run: () => inLayout(() => layoutActions.align("bottom")) },
+  { id: "lay-distribute-x", group: "Layout", label: "Distribute horizontally", short: "Space H", icon: "distributeX", run: () => inLayout(() => layoutActions.distribute("x")) },
+  { id: "lay-distribute-y", group: "Layout", label: "Distribute vertically", short: "Space V", icon: "distributeY", run: () => inLayout(() => layoutActions.distribute("y")) },
+  { id: "lay-array", group: "Layout", label: "Array selection (rows × cols)", short: "Array", icon: "array", hint: "Copy selected shapes into a pitched row/column array", run: () => inLayout(() => layoutActions.openArray()) },
+  { id: "lay-delete", group: "Layout", label: "Delete selection", short: "Delete", icon: "trash", keys: "Del", run: () => inLayout(() => layoutActions.deleteSelected()) },
   { id: "lay-undo", group: "Layout", label: "Undo (layout)", short: "Undo", icon: "undoBig", run: () => inLayout(() => layoutActions.undo()) },
   { id: "lay-redo", group: "Layout", label: "Redo (layout)", short: "Redo", icon: "redoBig", run: () => inLayout(() => layoutActions.redo()) },
-  { id: "lay-fit", group: "Layout", label: "Zoom the layout to fit", short: "Fit", icon: "fit", run: () => inLayout(() => layoutActions.zoomTo()) },
-  { id: "lay-ratsnest", group: "Layout", label: "Show unrouted connections (ratsnest)", short: "Ratsnest", icon: "ratsnest", run: () => inLayout(() => layoutActions.setShowRatsnest(!useLayout.getState().showRatsnest)) },
-  { id: "lay-clear-rulers", group: "Layout", label: "Clear measurement rulers", short: "Clear Rulers", icon: "trash", run: () => inLayout(() => layoutActions.clearRulers()) },
-  { id: "lay-drc", group: "Layout", label: "Run design rule check (DRC)", short: "Run DRC", icon: "drc", run: () => inLayout(() => (layoutActions.runDrcNow(), layoutActions.openDrawer("drc"))) },
-  { id: "lay-signoff", group: "Layout", label: "Run the sign-off checks (DRC, LVS, antenna) with the PDK's own decks (Magic, KLayout, Netgen); density runs from the Density panel on the filled die", short: "Sign-off", icon: "drc", run: () => inLayout(() => void layoutActions.runSignoff("all")) },
-  { id: "lay-signoff-drc", group: "Layout", label: "Sign-off DRC: the foundry rule decks in Magic and KLayout", short: "Foundry DRC", icon: "drc", run: () => inLayout(() => void layoutActions.runSignoff("drc")) },
-  { id: "lay-signoff-lvs", group: "Layout", label: "Sign-off LVS: the PDK's LVS deck (Magic and Netgen, or KLayout)", short: "Foundry LVS", icon: "compare", run: () => inLayout(() => void layoutActions.runSignoff("lvs")) },
-  { id: "lay-density", group: "Layout", label: "Layer density against the PDK's limits, dummy fill, antenna and density decks", short: "Density", icon: "density", run: () => inLayout(() => layoutActions.openDrawer("finish")) },
-  { id: "lay-padring", group: "Layout", label: "Pad ring and seal ring around this cell (chip finishing)", short: "Pad Ring", icon: "chip", hint: "Put the foundry's I/O pads, corners, fillers and the seal ring around the core, wire the core's pins to the pads; Remove takes them away", run: () => inLayout(() => layoutActions.setPadRingOpen(true)) },
-  { id: "lay-padring-remove", group: "Layout", label: "Remove the pad ring and seal ring (the core is the layout again)", short: "Remove Ring", icon: "trash", run: () => inLayout(() => layoutActions.removePadRing()) },
-  { id: "lay-fill", group: "Layout", label: "Add dummy fill until every layer meets its density limits", short: "Fill", icon: "fill", hint: "Squares on the foundry's fill layers, kept clear of the drawn shapes; LVS and extraction ignore them. Undo removes them", run: () => inLayout(() => layoutActions.addFill(useLayout.getState().dieUm || undefined)) },
-  { id: "lay-unfill", group: "Layout", label: "Remove the dummy fill", short: "Remove Fill", icon: "unfill", run: () => inLayout(() => layoutActions.removeFill()) },
-  { id: "lay-signoff-finish", group: "Layout", label: "Antenna and density with the PDK's own decks (KLayout or Magic)", short: "Antenna & Density", icon: "antenna", run: () => inLayout(() => void layoutActions.runSignoff("finish")) },
-  { id: "lay-lvs", group: "Layout", label: "Run layout versus schematic (LVS)", short: "Run LVS", icon: "compare", run: () => inLayout(() => (layoutActions.runLvsNow(), layoutActions.openDrawer("lvs"))) },
-  { id: "lay-pex", group: "Layout", label: "Extract parasitics to an \u201cextracted\u201d view", short: "Extract PEX", icon: "pex", run: () => inLayout(() => (layoutActions.extractPexToCellView(), layoutActions.openDrawer("pex"))) },
-  { id: "lay-pex-import", group: "Layout", label: "Import a PEX SPICE netlist", short: "Import PEX", icon: "netlist", run: () => inLayout(() => (void layoutActions.importPexSpice(), layoutActions.openDrawer("pex"))) },
-  { id: "lay-pre", group: "Layout", label: "Capture pre-layout measurements", short: "Pre-layout", icon: "table", run: () => inLayout(() => (layoutActions.captureMetrics("pre"), layoutActions.openDrawer("pex"))) },
-  { id: "lay-post", group: "Layout", label: "Capture post-layout measurements", short: "Post-layout", icon: "table", run: () => inLayout(() => (layoutActions.captureMetrics("post"), layoutActions.openDrawer("pex"))) },
-  { id: "lay-post-specs", group: "Layout", label: "Run the specs with the layout's parasitics (back-annotated)", short: "Specs with parasitics", icon: "play", run: () => inLayout(() => (layoutActions.openDrawer("pex"), void layoutActions.runSpecsPostLayout())) },
-  { id: "lay-pex-signoff", group: "Layout", label: "Extract parasitics with the PDK's own Magic deck (sign-off PEX)", short: "Sign-off PEX", icon: "pex", run: () => inLayout(() => (layoutActions.openDrawer("pex"), void pexTools.runSignoffPex())) },
-  { id: "lay-heatmaps", group: "Layout", label: "Compute the IR-drop and electromigration heatmaps from the operating point", short: "IR / EM heatmaps", icon: "pex", run: () => inLayout(() => (layoutActions.openDrawer("pex"), void pexTools.computeHeatmaps())) },
-  { id: "lay-post-corners", group: "Layout", label: "Run the specs pre- and post-layout on every corner and compare", short: "Pre vs post corners", icon: "table", run: () => inLayout(() => (layoutActions.openDrawer("pex"), pexTools.setAllCorners(true), void pexTools.runSpecsPostLayoutCorners())) },
-  { id: "lay-rank-nets", group: "Layout", label: "Rank nets by how much their parasitics move the specs", short: "Rank nets", icon: "table", run: () => inLayout(() => (layoutActions.openDrawer("pex"), void layoutActions.rankPexNets())) },
-  { id: "lay-panel", group: "Layout", label: "Show or hide the checks panel", short: "Checks Panel", icon: "panelBottom", run: () => inLayout(() => layoutActions.toggleDrawer()) },
-  { id: "lay-gds", group: "Layout", label: "Export the layout as GDSII", short: "GDSII", icon: "export", run: () => inLayout(() => void layoutActions.downloadGds()) },
-  { id: "lay-import-gds", group: "Layout", label: "Import a GDSII or OASIS file as this cell's layout", short: "Import GDS", icon: "folderOpen", keys: "Ctrl+Shift+G", hint: "Read a cell's shapes on the PDK's layers into the editor, with the layers it cannot map and the DRC result", match: ctrl("g", true), run: () => inLayout(() => pickGdsFile()) },
-  { id: "lay-oasis", group: "Layout", label: "Export the layout as OASIS", short: "OASIS", icon: "export", run: () => inLayout(() => void layoutActions.downloadOasis()) },
-  { id: "lay-split", group: "Layout", label: "Split view: schematic and layout side by side", short: "Split View", icon: "split", run: () => (toggleSplitLayout(true), actions.setWorkspace("schematic")) },
-  { id: "to-schematic", group: "View", label: "Back to the schematic", short: "Schematic", icon: "schematic", run: () => actions.setWorkspace("schematic") },
+  { id: "lay-fit", group: "Layout", label: "Zoom layout to fit", short: "Fit", icon: "fit", keys: "F", run: () => inLayout(() => layoutActions.zoomTo()) },
+  { id: "lay-ratsnest", group: "Layout", label: "Toggle ratsnest", short: "Ratsnest", icon: "ratsnest", run: () => inLayout(() => layoutActions.setShowRatsnest(!useLayout.getState().showRatsnest)) },
+  { id: "lay-clear-rulers", group: "Layout", label: "Clear rulers", short: "Clear Rulers", icon: "trash", run: () => inLayout(() => layoutActions.clearRulers()) },
+  { id: "lay-drc", group: "Layout", label: "Run DRC", short: "Run DRC", icon: "drc", run: () => inLayout(() => (layoutActions.runDrcNow(), layoutActions.openDrawer("drc"))) },
+  { id: "lay-signoff", group: "Layout", label: "Run sign-off checks", short: "Sign-off", icon: "drc", hint: "Run foundry DRC, LVS, and antenna decks (Magic, KLayout, Netgen)", run: () => inLayout(() => void layoutActions.runSignoff("all")) },
+  { id: "lay-signoff-drc", group: "Layout", label: "Foundry sign-off DRC", short: "Foundry DRC", icon: "drc", run: () => inLayout(() => void layoutActions.runSignoff("drc")) },
+  { id: "lay-signoff-lvs", group: "Layout", label: "Foundry sign-off LVS", short: "Foundry LVS", icon: "compare", run: () => inLayout(() => void layoutActions.runSignoff("lvs")) },
+  { id: "lay-density", group: "Layout", label: "Layer density & fill", short: "Density", icon: "density", hint: "Check layer density limits, add dummy fill, and run antenna/density decks", run: () => inLayout(() => layoutActions.openDrawer("finish")) },
+  { id: "lay-padring", group: "Layout", label: "Pad ring & seal ring", short: "Pad Ring", icon: "chip", hint: "Place foundry I/O pads, corners, fillers, and seal ring around the core", run: () => inLayout(() => layoutActions.setPadRingOpen(true)) },
+  { id: "lay-rf-device", group: "Layout", label: "Place RF passive", short: "RF Device", icon: "ind", hint: "Generate an inductor, balun, CPW/microstrip line, or MOM capacitor", run: () => inLayout(() => layoutActions.setRfOpen(true)) },
+  { id: "lay-rf-probe", group: "Layout", label: "Place RF probe pads", short: "RF Probe Frame", icon: "chip", hint: "Add GSG or GSGSG on-wafer probe pads on top metal", run: () => inLayout(() => layoutActions.setPadRingOpen(true, "rf")) },
+  { id: "lay-rf-em", group: "Layout", label: "RF / EM extraction", short: "RF / EM", icon: "pex", run: () => inLayout(() => (pexTools.setPexTab("rf"), layoutActions.openDrawer("pex"))) },
+  { id: "lay-padring-remove", group: "Layout", label: "Remove pad ring & seal ring", short: "Remove Ring", icon: "trash", run: () => inLayout(() => layoutActions.removePadRing()) },
+  { id: "lay-fill", group: "Layout", label: "Add dummy fill", short: "Fill", icon: "fill", hint: "Insert dummy fill on foundry fill layers to meet density limits", run: () => inLayout(() => layoutActions.addFill(useLayout.getState().dieUm || undefined)) },
+  { id: "lay-unfill", group: "Layout", label: "Remove dummy fill", short: "Remove Fill", icon: "unfill", run: () => inLayout(() => layoutActions.removeFill()) },
+  { id: "lay-signoff-finish", group: "Layout", label: "Antenna & density sign-off", short: "Antenna & Density", icon: "antenna", run: () => inLayout(() => void layoutActions.runSignoff("finish")) },
+  { id: "lay-lvs", group: "Layout", label: "Run LVS", short: "Run LVS", icon: "compare", run: () => inLayout(() => (layoutActions.runLvsNow(), layoutActions.openDrawer("lvs"))) },
+  { id: "lay-pex", group: "Layout", label: "Extract parasitics (PEX)", short: "Extract PEX", icon: "pex", run: () => inLayout(() => (pexTools.setPexTab("extract"), layoutActions.extractPexToCellView(), layoutActions.openDrawer("pex"))) },
+  { id: "lay-pex-import", group: "Layout", label: "Import PEX SPICE netlist", short: "Import PEX", icon: "netlist", run: () => inLayout(() => (pexTools.setPexTab("extract"), void layoutActions.importPexSpice(), layoutActions.openDrawer("pex"))) },
+  { id: "lay-pre", group: "Layout", label: "Capture pre-layout metrics", short: "Pre-layout", icon: "table", run: () => inLayout(() => (pexTools.setPexTab("impact"), layoutActions.captureMetrics("pre"), layoutActions.openDrawer("pex"))) },
+  { id: "lay-post", group: "Layout", label: "Capture post-layout metrics", short: "Post-layout", icon: "table", run: () => inLayout(() => (pexTools.setPexTab("impact"), layoutActions.captureMetrics("post"), layoutActions.openDrawer("pex"))) },
+  { id: "lay-post-specs", group: "Layout", label: "Run post-layout specs", short: "Specs with parasitics", icon: "play", hint: "Run specs with back-annotated layout parasitics", run: () => inLayout(() => (pexTools.setPexTab("impact"), layoutActions.openDrawer("pex"), void layoutActions.runSpecsPostLayout())) },
+  { id: "lay-pex-signoff", group: "Layout", label: "Sign-off PEX (Magic)", short: "Sign-off PEX", icon: "pex", run: () => inLayout(() => (pexTools.setPexTab("extract"), layoutActions.openDrawer("pex"), void pexTools.runSignoffPex())) },
+  { id: "lay-heatmaps", group: "Layout", label: "IR-drop & EM heatmaps", short: "IR / EM heatmaps", icon: "pex", run: () => inLayout(() => (pexTools.setPexTab("power"), layoutActions.openDrawer("pex"), void pexTools.computeHeatmaps())) },
+  { id: "lay-post-corners", group: "Layout", label: "Pre vs. post-layout corners", short: "Pre vs post corners", icon: "table", run: () => inLayout(() => (pexTools.setPexTab("impact"), layoutActions.openDrawer("pex"), pexTools.setAllCorners(true), void pexTools.runSpecsPostLayoutCorners())) },
+  { id: "lay-rank-nets", group: "Layout", label: "Rank parasitic nets", short: "Rank nets", icon: "table", run: () => inLayout(() => (pexTools.setPexTab("impact"), layoutActions.openDrawer("pex"), void layoutActions.rankPexNets())) },
+  { id: "lay-panel", group: "Layout", label: "Toggle checks panel", short: "Checks Panel", icon: "panelBottom", run: () => inLayout(() => layoutActions.toggleDrawer()) },
+  { id: "lay-gds", group: "Layout", label: "Export GDSII", short: "GDSII", icon: "export", run: () => inLayout(() => void layoutActions.downloadGds()) },
+  { id: "lay-import-gds", group: "Layout", label: "Import GDSII or OASIS", short: "Import GDS", icon: "folderOpen", keys: "Ctrl+Shift+G", hint: "Import a GDSII or OASIS cell onto PDK layers", match: ctrl("g", true), run: () => inLayout(() => pickGdsFile()) },
+  { id: "lay-oasis", group: "Layout", label: "Export OASIS", short: "OASIS", icon: "export", run: () => inLayout(() => void layoutActions.downloadOasis()) },
+  { id: "lay-split", group: "Layout", label: "Split view (schematic & layout)", short: "Split View", icon: "split", run: () => (toggleSplitLayout(true), actions.setWorkspace("schematic")) },
+  { id: "to-schematic", group: "View", label: "Back to schematic", short: "Schematic", icon: "schematic", run: () => actions.setWorkspace("schematic") },
 
   // Digital workspace (the flow itself lives in DigitalWorkspace; see ui/digital-bridge.ts).
-  { id: "dig-run", group: "Digital", label: "Run the RTL to GDS flow", short: "Run Flow", icon: "run", hint: "Synthesize the RTL onto standard cells, place them in rows, route them and write GDSII", run: () => inDigital(() => useDigitalFlow.getState().run?.()) },
+  { id: "dig-run", group: "Digital", label: "Run RTL to GDS flow", short: "Run Flow", icon: "run", keys: "F5", hint: "Synthesize RTL onto standard cells, place, route, and write GDSII", run: () => inDigital(() => useDigitalFlow.getState().run?.()) },
   { id: "dig-gds", group: "Digital", label: "Download the flow's GDSII", short: "GDSII", icon: "export", run: () => inDigital(() => useDigitalFlow.getState().download?.()) },
   { id: "dig-netlist", group: "Digital", label: "Download the gate-level netlist", short: "Gate Netlist", icon: "netlist", run: () => inDigital(() => useDigitalFlow.getState().netlist?.()) },
 
   { id: "tutorial", group: "Help", label: "Guided tour: build and simulate an inverter", short: "Guided Tour", icon: "tutorial", hint: "A five-minute walk through the editor", run: () => useApp.setState((s) => ({ tutorial: !s.tutorial })) },
   { id: "shortcuts", group: "Help", label: "Keyboard shortcuts", short: "Shortcuts", icon: "keyboard", keys: "?", match: (e) => e.key === "?", run: () => useApp.setState({ modal: "shortcuts" }) },
+  { id: "addons", group: "Help", label: "Add-ons: openEMS, Xyce", short: "Add-ons", icon: "down", hint: "Install the openEMS full-wave EM solver or the Xyce simulator (harmonic balance) on demand", run: () => useApp.setState({ modal: "addons" }) },
   { id: "about", group: "Help", label: "About Latchworks and licences", short: "About", icon: "about", run: () => useApp.setState({ modal: "about" }) },
 ];
 
@@ -497,7 +522,23 @@ export async function openProjectDialog() {
 }
 
 /** Keys that work in the layout workspace too (the rest belong to the schematic editor). */
-const LAYOUT_GLOBAL_KEYS = new Set(["commands", "save", "shortcuts", "new-project", "open-project", "preferences", "simulate", "lay-import-gds", "escape"]);
+const LAYOUT_GLOBAL_KEYS = new Set([
+  "commands",
+  "save",
+  "shortcuts",
+  "new-project",
+  "open-project",
+  "preferences",
+  "simulate",
+  "lay-import-gds",
+  "escape",
+  "workspace-schematic",
+  "workspace-layout",
+  "workspace-digital",
+]);
+
+/** Modals that block canvas shortcuts; floating tool windows allow working on the canvas behind them. */
+const BLOCKING_MODALS = new Set(["commands", "new-cell", "templates", "about", "share", "agent", "import-xschem", "import-subckt", "gds-import", "compare"]);
 
 export function installShortcuts(): () => void {
   const onKey = (e: KeyboardEvent) => {
@@ -513,8 +554,8 @@ export function installShortcuts(): () => void {
       if (inLayout && !LAYOUT_GLOBAL_KEYS.has(cmd.id)) continue;
       if (inLayout && cmd.id === "escape" && !s.modal) continue;
       // While typing, only Escape and Ctrl-combos that are not text editing keys apply.
-      if (typing && !(cmd.id === "escape" || cmd.id === "simulate" || cmd.id === "commands" || cmd.id === "save")) return;
-      if (s.modal && cmd.id !== "escape") return;
+      if (typing && !(cmd.id === "escape" || cmd.id === "simulate" || cmd.id === "commands" || cmd.id === "save" || cmd.id.startsWith("workspace-"))) return;
+      if (s.modal && BLOCKING_MODALS.has(s.modal) && cmd.id !== "escape") return;
       e.preventDefault();
       cmd.run();
       return;

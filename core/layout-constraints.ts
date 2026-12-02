@@ -65,7 +65,7 @@ export function setDeviceOverride(list: LayoutConstraint[] | undefined, device: 
   const cur = (list ?? []).find((c): c is DeviceConstraint => c.kind === "device" && c.device === device);
   const next: DeviceConstraint = { ...(cur ?? { id: freeConstraintId(list, "device"), kind: "device", device }), ...patch };
   for (const k of Object.keys(next) as (keyof DeviceConstraint)[]) if (next[k] === undefined) delete next[k];
-  const empty = Object.keys(next).every((k) => k === "id" || k === "kind" || k === "device" || (k === "orientation" && next.orientation === "R0") || (k === "folds" && (next.folds ?? 1) <= 1));
+  const empty = Object.keys(next).every((k) => k === "id" || k === "kind" || k === "device" || (k === "orientation" && next.orientation === "R0") || (k === "folds" && (next.folds ?? 1) <= 1) || (k === "doubleGateContact" && !next.doubleGateContact));
   const rest = (list ?? []).filter((c) => !(c.kind === "device" && c.device === device));
   return empty ? rest : [...rest, next];
 }

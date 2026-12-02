@@ -28,6 +28,10 @@ const DETECT_TOOLS: [(&str, &[&str], &str); 5] = [
 /// The only programs `run_signoff` may execute.
 const SIGNOFF_TOOLS: &[&str] = &["magic", "klayout", "netgen"];
 
+/// Programs that may sit beside them in `signoff/` (each with its tool.json) but that a build
+/// need not have: the EM solver FastHenry (em.rs).
+const OPTIONAL_BUNDLED_TOOLS: &[&str] = &["fasthenry"];
+
 /// Environment variables stripped from caller-provided `step.env` to prevent library/shell injection.
 const BLOCKED_ENV_VARS: &[&str] = &[
     "LD_PRELOAD",
@@ -45,10 +49,10 @@ const BLOCKED_ENV_VARS: &[&str] = &[
 
 const STEP_LIMIT: Duration = Duration::from_secs(900);
 const PHYSICAL_TOOL_LIMIT: Duration = Duration::from_secs(120);
-static RUN: AtomicU64 = AtomicU64::new(0);
+pub(crate) static RUN: AtomicU64 = AtomicU64::new(0);
 
-struct ActiveRun {
-    stop: AtomicBool,
+pub(crate) struct ActiveRun {
+    pub(crate) stop: AtomicBool,
     dir: PathBuf,
     child: Mutex<Option<Child>>,
 }
@@ -66,7 +70,7 @@ fn shared() -> MutexGuard<'static, Shared> {
     SHARED.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
 }
 
-struct ActiveGuard {
+pub(crate) struct ActiveGuard {
     id: u64,
     name: Option<String>,
     dir: PathBuf,
@@ -211,7 +215,7 @@ fn unlink_tech(at: &Path) {
     }
 }
 
-fn register_run(name: Option<&str>, dir: PathBuf) -> (Arc<ActiveRun>, ActiveGuard) {
+pub(crate) fn register_run(name: Option<&str>, dir: PathBuf) -> (Arc<ActiveRun>, ActiveGuard) {
     let run = Arc::new(ActiveRun {
         stop: AtomicBool::new(false),
         dir: dir.clone(),
@@ -382,7 +386,7 @@ pub(crate) fn extra_dirs() -> Vec<PathBuf> {
 }
 
 /// The first match for `name` on PATH, then in `extra_dirs()`.
-fn find_on_path(name: &str) -> Option<PathBuf> {
+pub(crate) fn find_on_path(name: &str) -> Option<PathBuf> {
     let exts: Vec<String> = if cfg!(windows) {
         std::env::var("PATHEXT").unwrap_or_else(|_| ".EXE;.CMD;.BAT".into()).split(';').map(|e| e.to_lowercase()).collect()
     } else {
@@ -413,8 +417,13 @@ pub(crate) struct Launch {
 }
 
 impl Launch {
-    fn plain(program: PathBuf, source: &'static str) -> Self {
+    pub(crate) fn plain(program: PathBuf, source: &'static str) -> Self {
         Launch { program, version: None, source, prefix: Vec::new(), env: BTreeMap::new(), strmrun: false, cygwin: false }
+    }
+
+    /// An installed add-on's program (app/src-tauri/src/addons.rs).
+    pub(crate) fn addon(program: PathBuf, version: Option<String>, prefix: Vec<String>, env: BTreeMap<String, String>) -> Self {
+        Launch { program, version, source: "addon", prefix, env, strmrun: false, cygwin: false }
     }
 }
 
@@ -431,7 +440,7 @@ fn signoff_tools_dir(root: Option<&Path>) -> Option<PathBuf> {
 
 /// A bundled tool's start-up from `<signoff>/<tool>/tool.json`; None when it is not bundled.
 pub(crate) fn bundled_tool(root: Option<&Path>, name: &str) -> Option<Launch> {
-    if !SIGNOFF_TOOLS.contains(&name) {
+    if !SIGNOFF_TOOLS.contains(&name) && !OPTIONAL_BUNDLED_TOOLS.contains(&name) {
         return None;
     }
     let dir = signoff_tools_dir(root)?.join(name);
@@ -532,7 +541,7 @@ pub(crate) fn launch_command(l: &Launch, args: &[String], step_env: BTreeMap<Str
 
 /// Runs a program in `dir` with nothing on its input; stops it on cancellation or after `limit`.
 /// Output goes through files so a chatty tool can never fill a pipe and hang.
-fn run_step(
+pub(crate) fn run_step(
     program: &Path,
     args: &[String],
     env: &BTreeMap<String, String>,

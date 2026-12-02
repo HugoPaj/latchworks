@@ -7,10 +7,11 @@ import { evalExpr } from "../../../core/expr.ts";
 import { acMeasures, bode, integrateNoise, stats, valueAt, valueAtLog } from "../../../core/measure.ts";
 import type { StabilityNetlists } from "../../../core/netlist.ts";
 import type { Pdk } from "../../../core/pdk.ts";
-import { twoPortMetrics } from "../../../core/rf.ts";
+import { maxOscillationFrequency, returnLossDb, transitionFrequency, twoPortMetrics, vswr } from "../../../core/rf.ts";
 import { cpk, crossingTime, delayBetween, distribution, meanProduct, overshoot, settlingTime, slewRate } from "../../../core/specmath.ts";
 import { computeFft } from "../../../core/wavemath.ts";
-import { hbAmplitude, hbConversionGain, hbThd } from "../../../core/harmonic-balance.ts";
+import { dbm, hbAmplitude, hbConversionGain, hbIip3, hbImd3, hbOip3, hbThd, phaseNoiseAt } from "../../../core/harmonic-balance.ts";
+import { analyzePowerSweep, averagePower, extractToneFromTransient, type PowerSweepPoint } from "../../../core/rf-sweeps.ts";
 import type { PlotData } from "../bridge.ts";
 import { toCircuit } from "../../../core/model/circuit.ts";
 import { opPoint, RESULT_LABEL, resultSets, traceVariable, variableLabel, variableUnit, type ResultKind, type ResultSet } from "./results.ts";
@@ -34,8 +35,10 @@ export interface KindDef {
   /** What `signal` chooses: a net or source current, a source (for current and power), a noise curve, or nothing. */
   signal: "net" | "source" | "noise" | null;
   reference?: boolean;
+  /** The reference is a source (the DC supply of PAE) rather than a net. */
+  refSource?: boolean;
   /** The `at` field: its label and what unit it is in ("x": the x axis, "y": the signal's unit, "%"). */
-  at?: { label: string; unit: "x" | "y" | "%"; fallback?: number };
+  at?: { label: string; unit: "x" | "y" | "%" | "Hz"; fallback?: number; /** Left empty, the kind uses its own default (the peak, the first tone, the whole window). */ optional?: string };
   edge?: boolean;
   refEdge?: boolean;
   nth?: boolean;
@@ -80,10 +83,26 @@ export const KINDS: KindDef[] = [
   { id: "phase_at", label: "Phase at", about: "Phase at one frequency.", analyses: ["ac", "stb", "sp"], signal: "net", at: { label: "Frequency", unit: "x" }, unit: "°" },
   { id: "sp_k", label: "Min stability K", about: "Lowest Rollett stability factor K across the frequency sweep (> 1 is unconditionally stable).", analyses: ["sp"], signal: null, unit: "" },
   { id: "sp_nf", label: "Noise figure at", about: "RF noise figure (NF) at one frequency.", analyses: ["sp"], signal: null, at: { label: "Frequency", unit: "x" }, unit: "dB" },
+  { id: "sp_mu", label: "Min stability µ", about: "Lowest Edwards–Sinsky stability factor µ across the sweep (> 1 alone means unconditionally stable).", analyses: ["sp"], signal: null, unit: "" },
+  { id: "sp_gmax", label: "Max gain (MAG / MSG)", about: "Maximum available gain where the 2-port is unconditionally stable, maximum stable gain elsewhere; at one frequency, or the peak over the sweep.", analyses: ["sp"], signal: null, at: { label: "Frequency", unit: "x", optional: "Empty: the peak" }, unit: "dB" },
+  { id: "sp_u", label: "Mason's gain U", about: "Unilateral power gain U at one frequency (invariant to lossless embedding; fmax is where it reaches 0 dB).", analyses: ["sp"], signal: null, at: { label: "Frequency", unit: "x" }, unit: "dB" },
+  { id: "sp_fmax", label: "fmax (U = 0 dB)", about: "Maximum oscillation frequency: where Mason's unilateral gain U falls to 0 dB.", analyses: ["sp"], signal: null, unit: "Hz" },
+  { id: "sp_ft", label: "fT (|h21| = 0 dB)", about: "Transition frequency: where the short-circuit current gain h21 = −2·S21 / ((1 − S11)(1 + S22) + S12·S21) falls to 0 dB.", analyses: ["sp"], signal: null, unit: "Hz" },
+  { id: "sp_rl", label: "Return loss (worst)", about: "Lowest return loss −20·log10|Sii| of a reflection over the frequency window, or at one frequency.", analyses: ["sp"], signal: "net", at: { label: "Frequency", unit: "x", optional: "Empty: worst in the window" }, window: true, unit: "dB" },
+  { id: "sp_vswr", label: "VSWR (worst)", about: "Highest VSWR (1 + |Sii|) / (1 − |Sii|) of a reflection over the frequency window, or at one frequency.", analyses: ["sp"], signal: "net", at: { label: "Frequency", unit: "x", optional: "Empty: worst in the window" }, window: true, unit: "" },
+  { id: "sp_nfmin", label: "NFmin at", about: "Minimum noise figure (with the optimum source match) at one frequency.", analyses: ["sp"], signal: null, at: { label: "Frequency", unit: "x" }, unit: "dB" },
   { id: "noise", label: "Integrated noise", about: "RMS noise over a frequency range.", analyses: ["noise"], signal: "noise", window: true, unit: "V" },
   { id: "noise_at", label: "Noise density at", about: "Noise density at one frequency.", analyses: ["noise"], signal: "noise", at: { label: "Frequency", unit: "x" }, unit: "V/√Hz" },
   { id: "hb_fund", label: "Fundamental (HB)", about: "Peak amplitude at the fundamental tone of a harmonic balance run.", analyses: ["hb"], signal: "net", unit: "V" },
   { id: "hb_thd", label: "THD (HB)", about: "Harmonics 2, 3, … of the fundamental against the fundamental, from harmonic balance.", analyses: ["hb"], signal: "net", unit: "%" },
+  { id: "hb_power", label: "Tone power (HB)", about: "Power of a tone into 50 Ω, in dBm: the fundamental, or the frequency given.", analyses: ["hb"], signal: "net", at: { label: "Tone frequency", unit: "x", optional: "Empty: the fundamental (f1)" }, unit: "dBm" },
+  { id: "hb_imd3", label: "IMD3 (HB, two-tone)", about: "Worst third-order intermodulation product (2f1 − f2 or 2f2 − f1) against the two tones f1 and f2, in dBc.", analyses: ["hb"], signal: "net", unit: "dBc" },
+  { id: "hb_oip3", label: "OIP3 (HB, two-tone)", about: "Output third-order intercept into 50 Ω: tone power + |IMD3| / 2, in dBm.", analyses: ["hb"], signal: "net", unit: "dBm" },
+  { id: "hb_iip3", label: "IIP3 (HB, two-tone)", about: "Input third-order intercept: OIP3 of the output (the signal) minus its gain from the input (the reference), in dBm.", analyses: ["hb"], signal: "net", reference: true, unit: "dBm" },
+  { id: "hb_pnoise", label: "Phase noise at offset", about: "Single-sideband phase noise L(f) of the carrier at an offset frequency: from a transient with noise on (ngspice: Transient → Phase noise). No simulator here has HB noise (Xyce has no .HBNOISE).", analyses: ["hb", "tran"], signal: null, at: { label: "Offset", unit: "Hz" }, unit: "dBc/Hz" },
+  { id: "rf_ip1db", label: "Input P1dB (power sweep)", about: "Input power at 1 dB gain compression, from a sweep of an RF port's power (harmonic balance, or the steady state of a transient). The tone is HB's f1, or the frequency given.", analyses: ["hb", "tran"], signal: "net", at: { label: "Tone frequency", unit: "Hz", optional: "Empty: HB's f1 (enter it for a transient)" }, unit: "dBm" },
+  { id: "rf_op1db", label: "Output P1dB (power sweep)", about: "Output power into 50 Ω at 1 dB gain compression, from a sweep of an RF port's power.", analyses: ["hb", "tran"], signal: "net", at: { label: "Tone frequency", unit: "Hz", optional: "Empty: HB's f1 (enter it for a transient)" }, unit: "dBm" },
+  { id: "rf_pae", label: "Peak PAE (power sweep)", about: "Highest power-added efficiency (Pout − Pin) / PDC over a sweep of an RF port's power; PDC from the supply source chosen (its current must be recorded).", analyses: ["hb", "tran"], signal: "net", reference: true, refSource: true, at: { label: "Tone frequency", unit: "Hz", optional: "Empty: HB's f1 (enter it for a transient)" }, unit: "%" },
   { id: "hb_conv", label: "Conversion gain (HB)", about: "Output tone (the signal, at the frequency given; |f2 − f1| when left empty) over the input tone (the reference, at f1).", analyses: ["hb"], signal: "net", reference: true, at: { label: "Output frequency", unit: "x" }, unit: "dB" },
   { id: "expr", label: "Expression", about: "A calculation over other measurements and signals.", analyses: ALL, signal: null, unit: "" },
 ];
@@ -109,13 +128,14 @@ export function atUnit(m: Measurement): string {
   if (!a) return "";
   if (a.unit === "%") return "%";
   if (a.unit === "x") return X_UNIT[m.analysis];
+  if (a.unit === "Hz") return "Hz";
   return m.signal ? variableUnit(traceVariable(m.signal)) : "V";
 }
 
 /** "1.234 ns", "45.2 %", "62.1°", "–" for nothing. */
 export function formatValue(v: number | null | undefined, unit: string, digits = 4): string {
   if (v === null || v === undefined || !Number.isFinite(v)) return "–";
-  if (unit === "%" || unit === "dB" || unit === "bits") return `${Number(v.toPrecision(digits))} ${unit}`;
+  if (unit === "%" || unit === "dB" || unit === "dBm" || unit === "dBc" || unit === "dBc/Hz" || unit === "bits") return `${Number(v.toPrecision(digits))} ${unit}`;
   if (unit === "°") return `${Number(v.toPrecision(digits))}°`;
   if (unit === "°C") return `${Number(v.toPrecision(digits))} °C`;
   if (!unit) return String(Number(v.toPrecision(digits)));
@@ -135,7 +155,10 @@ export function describe(m: Measurement): string {
   if (m.kind === "delay") return `Delay ${sig(m.reference)}${arrow(m.refEdge)} → ${sig(m.signal)}${arrow(m.edge)} · ${where}`;
   const of = k.signal === "source" ? src(m.signal) : k.signal === "noise" ? (m.signal === "inoise_spectrum" ? "input-referred" : "output") : sig(m.signal);
   let extra = "";
-  if (k.at && m.kind !== "settle") extra = ` ${m.kind === "cross" ? "through" : "at"} ${formatValue(m.at ?? 0, atUnit(m))}`;
+  if (k.at && m.kind !== "settle" && !(k.at.optional && m.at === undefined)) extra = ` ${m.kind === "cross" ? "through" : "at"} ${formatValue(m.at ?? 0, atUnit(m))}`;
+  if (k.refSource) return `${k.label} of ${of} from ${src(m.reference)}${extra} · ${where}`.replace(/\s+/g, " ");
+  if (k.reference && m.analysis === "hb") return `${k.label} of ${of} from ${sig(m.reference)} · ${where}`;
+  if (k.signal === null) return `${k.label}${extra} · ${where}`.replace(/\s+/g, " ");
   if (m.kind === "settle") extra = ` to ${m.at ?? 1} %`;
   if (m.kind === "cross" || m.kind === "slew") extra += arrow(m.edge) ? ` ${arrow(m.edge)}` : "";
   return `${k.label}${k.at && m.kind !== "settle" && m.kind !== "cross" ? "" : ""} ${k.signal === "noise" ? `(${of})` : `of ${of}`}${extra} · ${where}`.replace(/\s+/g, " ");
@@ -203,6 +226,147 @@ function sourceCurves(set: ResultSet, ctx: EvalContext, name: string): { x: Num;
   return { x: i.x, v, i: i.re };
 }
 
+/** Reference impedance of the harmonic-balance power figures (dBm, OIP3, IIP3). */
+const HB_Z0 = 50;
+
+/** The S-parameter figures: stability, gains, fT / fmax, reflections and noise. */
+function measureSp(m: Measurement, set: ResultSet): Measured {
+  const inRange = (x: Num, f: number) => f >= x[0] && f <= x[x.length - 1];
+  if (m.kind === "sp_nf" || m.kind === "sp_nfmin") {
+    if (m.at === undefined) return none("Enter the frequency.");
+    const nf = column(set, m.kind === "sp_nf" ? "nf" : "nfmin");
+    if (!nf) return none("Noise figure was not calculated: turn on RF noise in S-parameter settings.");
+    if (!inRange(nf.x, m.at)) return none("That frequency is outside the simulated range.");
+    return { value: valueAtLog(nf.x, nf.re, m.at), marks: [m.at] };
+  }
+  if (m.kind === "sp_rl" || m.kind === "sp_vswr") {
+    if (!m.signal) return none("Choose a reflection (S11, S22, …).");
+    const ij = /^s_(\d+)_(\d+)$/.exec(m.signal);
+    if (!ij || ij[1] !== ij[2]) return none(`${sig(m.signal)} is a transmission: choose a reflection such as S11 or S22.`);
+    const c = column(set, m.signal);
+    if (!c?.im) return none(`${sig(m.signal)} is not in the S-parameter results.`);
+    const im = c.im;
+    const rl = Array.from(c.re, (re, i) => returnLossDb(re, im[i]));
+    if (m.at !== undefined) {
+      if (!inRange(c.x, m.at)) return none("That frequency is outside the simulated range.");
+      const r = valueAtLog(c.x, rl, m.at);
+      const g = Math.pow(10, -r / 20);
+      return { value: m.kind === "sp_rl" ? r : g >= 1 ? Infinity : (1 + g) / (1 - g), marks: [m.at] };
+    }
+    const lo = m.from ?? -Infinity;
+    const hi = m.to ?? Infinity;
+    let worst = -1;
+    for (let i = 0; i < c.x.length; i++) if (c.x[i] >= lo && c.x[i] <= hi && (worst < 0 || rl[i] < rl[worst])) worst = i;
+    if (worst < 0) return none("The frequency window is outside the simulated range.");
+    return { value: m.kind === "sp_rl" ? rl[worst] : vswr(c.re[worst], im[worst]), marks: [c.x[worst]] };
+  }
+  const s11 = column(set, "s_1_1"), s12 = column(set, "s_1_2"), s21 = column(set, "s_2_1"), s22 = column(set, "s_2_2");
+  if (!s11?.im || !s12?.im || !s21?.im || !s22?.im) return none("This figure needs a 2-port S-parameter simulation (RF ports 1 and 2).");
+  const a = { re: s11.re, im: s11.im }, b = { re: s12.re, im: s12.im }, c = { re: s21.re, im: s21.im }, d = { re: s22.re, im: s22.im };
+  const x = s11.x;
+  if (m.kind === "sp_ft" || m.kind === "sp_fmax") {
+    const f = m.kind === "sp_ft" ? transitionFrequency(x, a, b, c, d) : maxOscillationFrequency(x, a, b, c, d);
+    return f === null ? none(`${m.kind === "sp_ft" ? "|h21|" : "U"} does not fall through 0 dB within the sweep: extend the S-parameter sweep to higher frequencies.`) : { value: f, marks: [f] };
+  }
+  const met = twoPortMetrics(a, b, c, d);
+  const extreme = (arr: Float64Array, lowest: boolean) => {
+    let best = -1;
+    for (let i = 0; i < arr.length; i++) if (Number.isFinite(arr[i]) && (best < 0 || (lowest ? arr[i] < arr[best] : arr[i] > arr[best]))) best = i;
+    return best;
+  };
+  if (m.kind === "sp_k" || m.kind === "sp_mu") {
+    const i = extreme(m.kind === "sp_k" ? met.k : met.mu, true);
+    return i < 0 ? none(`${m.kind === "sp_k" ? "Rollett K" : "µ"} could not be computed.`) : { value: (m.kind === "sp_k" ? met.k : met.mu)[i], marks: [x[i]] };
+  }
+  const arr = m.kind === "sp_gmax" ? met.gmaxDb : met.uDb;
+  if (m.at === undefined) {
+    if (m.kind === "sp_u") return none("Enter the frequency.");
+    const i = extreme(arr, false);
+    return i < 0 ? none("The gain could not be computed (S21 or S12 is zero).") : { value: arr[i], marks: [x[i]] };
+  }
+  if (!inRange(x, m.at)) return none("That frequency is outside the simulated range.");
+  return { value: valueAtLog(x, arr, m.at), marks: [m.at] };
+}
+
+/** Phase noise at an offset, from the HB noise result (a noise set whose x axis is the offset). */
+function measurePhaseNoise(m: Measurement, ctx: EvalContext): Measured {
+  if (m.at === undefined || !(m.at > 0)) return none("Enter the offset frequency.");
+  const set = ctx.sets.find((s) => s.kind === "noise" && s.families[0]?.columns.has("phase_noise"));
+  const c = set?.families[0]?.columns.get("phase_noise");
+  if (!set || !c) return none("No phase-noise result: turn on Transient → Phase noise (ngspice), or phase noise in the harmonic balance settings (Xyce).");
+  const v = phaseNoiseAt(set.families[0].x, c.re, m.at);
+  return v === null ? none("That offset is outside the phase-noise sweep.") : { value: v, marks: [m.at] };
+}
+
+/**
+ * P1dB and PAE over a sweep of an RF port's power: every family of the run is one input power
+ * (its swept value, dBm). Pout is the output tone into 50 Ω, from harmonic balance or from the
+ * steady state at the end of a transient (core/rf-sweeps.ts).
+ */
+function measurePowerSweep(m: Measurement, ctx: EvalContext): Measured {
+  const set = ctx.sets.find((s) => s.kind === m.analysis);
+  if (!set || !set.families.length) return none(`No ${RESULT_LABEL[m.analysis].toLowerCase()} result: turn that analysis on in the simulation settings.`);
+  if (!m.signal) return none("Choose the output signal.");
+  const fams = set.families.filter((f) => f.value !== null && Number.isFinite(f.value));
+  if (fams.length < 3) return none("This needs a sweep of an RF port's power (Simulate → Sweep → the port's RF power) with at least three steps.");
+  const f0 = m.at ?? set.tones?.[0];
+  if (!(f0 !== undefined && f0 > 0)) return none("Enter the tone frequency (the RF port's frequency).");
+  const name = traceVariable(m.signal);
+  const points: PowerSweepPoint[] = [];
+  for (const fam of fams) {
+    const c = fam.columns.get(name);
+    if (!c) return none(`${sig(m.signal)} is not in the results.`);
+    let amp: number | null;
+    let phase: number | undefined;
+    let window: [number, number] | null = null;
+    if (m.analysis === "hb") {
+      if (!c.im) return none(`${sig(m.signal)} has no phasors in the harmonic balance result.`);
+      amp = hbAmplitude({ freq: fam.x, re: c.re, im: c.im }, f0);
+      const k = Array.from(fam.x).findIndex((f) => Math.abs(f - f0) <= 1e-6 * f0);
+      phase = k >= 0 ? (Math.atan2(c.im[k], c.re[k]) * 180) / Math.PI : undefined;
+    } else {
+      try {
+        const t = extractToneFromTransient(fam.x, c.re, f0);
+        amp = t.amplitude;
+        phase = t.phaseDeg;
+        window = [t.from, t.to];
+      } catch (e) {
+        return none((e as Error).message);
+      }
+    }
+    if (amp === null) return none(`The result has no tone at ${formatValue(f0, "Hz")}.`);
+    const p: PowerSweepPoint = { pinDbm: fam.value!, poutDbm: dbm(amp, HB_Z0), phaseDeg: phase };
+    if (m.kind === "rf_pae") {
+      if (!m.reference) return none("Choose the supply source whose power the amplifier draws.");
+      const s = ctx.sources[m.reference.toLowerCase()];
+      const i = fam.columns.get(`i(v${m.reference.toLowerCase()})`);
+      if (!s || !i) return none(`The current of ${src(m.reference)} was not recorded. Record source currents (Simulate → Options), and simulate again.`);
+      const node = (n: string) => (n === "0" ? null : fam.columns.get(`v(${n})`)?.re ?? undefined);
+      const vp = node(s.p);
+      const vn = node(s.n);
+      if (vp === undefined || vn === undefined) return none(`The voltage across ${src(m.reference)} was not recorded.`);
+      if (m.analysis === "hb") {
+        // The DC bins (frequency 0): PDC = −V·I.
+        const v = (vp?.[0] ?? 0) - (vn?.[0] ?? 0);
+        p.pdcW = -v * i.re[0];
+      } else {
+        const v = Float64Array.from(i.re, (_, k) => (vp?.[k] ?? 0) - (vn?.[k] ?? 0));
+        p.pdcW = -averagePower(fam.x, v, i.re, window![0], window![1]);
+      }
+    }
+    points.push(p);
+  }
+  let a;
+  try {
+    a = analyzePowerSweep(points);
+  } catch (e) {
+    return none((e as Error).message);
+  }
+  if (m.kind === "rf_pae") return a.peakPae ? { value: a.peakPae.pct } : none("PAE needs the DC power: the supply must deliver power in every step.");
+  if (a.ip1dbDbm === null) return none("The gain never falls 1 dB in this sweep: sweep to a higher input power.");
+  return { value: m.kind === "rf_ip1db" ? a.ip1dbDbm : a.op1dbDbm };
+}
+
 function measureOne(m: Measurement, ctx: EvalContext): Measured {
   const k = kindOf(m.kind);
   if (!k) return none("This kind of measurement is not known to this version of Latchworks.");
@@ -228,6 +392,9 @@ function measureOne(m: Measurement, ctx: EvalContext): Measured {
     return { value: m.kind === "current" ? -i : -(vp - vn) * i };
   }
 
+  if (m.kind === "hb_pnoise") return measurePhaseNoise(m, ctx);
+  if (m.kind === "rf_ip1db" || m.kind === "rf_op1db" || m.kind === "rf_pae") return measurePowerSweep(m, ctx);
+
   const set = ctx.sets.find((s) => s.kind === m.analysis);
   if (!set || !set.families.length) return none(`No ${RESULT_LABEL[m.analysis].toLowerCase()} result: turn that analysis on in the simulation settings.`);
 
@@ -239,27 +406,7 @@ function measureOne(m: Measurement, ctx: EvalContext): Measured {
     return mean === null ? none("The window is outside the simulated time.") : { value: -mean };
   }
 
-  if (m.analysis === "sp" && (m.kind === "sp_k" || m.kind === "sp_nf")) {
-    if (m.kind === "sp_nf") {
-      if (m.at === undefined) return none("Enter the frequency.");
-      const nf = column(set, "nf");
-      if (!nf) return none("Noise figure was not calculated: turn on RF noise in S-parameter settings.");
-      if (m.at < nf.x[0] || m.at > nf.x[nf.x.length - 1]) return none("That frequency is outside the simulated range.");
-      return { value: valueAtLog(nf.x, nf.re, m.at), marks: [m.at] };
-    }
-    const s11 = column(set, "s_1_1"), s12 = column(set, "s_1_2"), s21 = column(set, "s_2_1"), s22 = column(set, "s_2_2");
-    if (!s11?.im || !s12?.im || !s21?.im || !s22?.im) return none("Rollett stability K requires a 2-port S-parameter simulation.");
-    const met = twoPortMetrics({ re: s11.re, im: s11.im }, { re: s12.re, im: s12.im }, { re: s21.re, im: s21.im }, { re: s22.re, im: s22.im });
-    let minK = Infinity;
-    let at = s11.x[0];
-    for (let i = 0; i < met.k.length; i++) {
-      if (Number.isFinite(met.k[i]) && met.k[i] < minK) {
-        minK = met.k[i];
-        at = s11.x[i];
-      }
-    }
-    return Number.isFinite(minK) ? { value: minK, marks: [at] } : none("Rollett K could not be computed.");
-  }
+  if (m.analysis === "sp" && m.kind.startsWith("sp_")) return measureSp(m, set);
 
   if (m.analysis === "hb") {
     const f1 = set.tones?.[0];
@@ -280,6 +427,25 @@ function measureOne(m: Measurement, ctx: EvalContext): Measured {
       return t ? { value: 100 * t.ratio, marks: [f1] } : none("Raise the number of harmonics to 2 or more: there is no second harmonic to compare.");
     }
     const f2 = set.tones?.[1];
+    if (m.kind === "hb_power") {
+      const f = m.at ?? f1;
+      const a = hbAmplitude(out, f);
+      return a === null ? none(`The result has no tone at ${formatValue(f, "Hz")}. Enter a frequency that ran (a harmonic or mixing product).`) : { value: dbm(a, HB_Z0), marks: [f] };
+    }
+    if (m.kind === "hb_imd3" || m.kind === "hb_oip3" || m.kind === "hb_iip3") {
+      if (f2 === undefined) return none("IMD3 and IP3 need a two-tone run: set the second tone f2 in the harmonic balance settings (and a second tone on the RF port).");
+      if (!hbImd3(out, f1, f2)) return none(`${sig(m.signal)} has no third-order product at 2f1 − f2 or 2f2 − f1: raise the number of harmonics, or check that both tones reach it.`);
+      if (m.kind === "hb_imd3") return { value: hbImd3(out, f1, f2)!.dbc, marks: [f1, f2] };
+      if (m.kind === "hb_oip3") {
+        const v = hbOip3(out, f1, f2, HB_Z0);
+        return v === null ? none("OIP3 could not be computed.") : { value: v, marks: [f1, f2] };
+      }
+      if (!m.reference) return none("Choose the input signal as the reference.");
+      const input = phasor(m.reference);
+      if (!input) return none(`${sig(m.reference)} is not in the harmonic balance results.`);
+      const v = hbIip3(out, f1, f2, input, HB_Z0);
+      return v === null ? none(`${sig(m.reference)} has no tone at f1 and f2, so the gain to the output is unknown.`) : { value: v, marks: [f1, f2] };
+    }
     const fOut = m.at ?? (f2 !== undefined ? Math.abs(f2 - f1) : f1);
     if (!m.reference) return none("Choose the input signal as the reference.");
     const input = phasor(m.reference);

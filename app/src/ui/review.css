@@ -1,10 +1,19 @@
 /* The review dock (ReviewDock.tsx): comments, agent proposals and the job queue. */
 .rv-dock {
-  position: fixed; right: 14px; top: 150px; bottom: 14px; width: 360px; z-index: 30;
+  position: fixed; z-index: 30;
   display: flex; flex-direction: column; box-shadow: var(--shadow); background: var(--panel);
 }
-.rv-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.rv-dock.dragging, .rv-dock.resizing { user-select: none; }
+.rv-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--line); cursor: grab; }
+.rv-dock.dragging .rv-head { cursor: grabbing; }
+.rv-grip { display: inline-flex; align-items: center; color: var(--muted); opacity: 0.65; flex-shrink: 0; }
 .rv-head .seg { flex: 1; }
+.rv-resize { position: absolute; z-index: 2; touch-action: none; }
+.rv-resize-w { left: -3px; top: 6px; bottom: 6px; width: 6px; cursor: ew-resize; }
+.rv-resize-e { right: -3px; top: 6px; bottom: 6px; width: 6px; cursor: ew-resize; }
+.rv-resize-s { left: 6px; right: 6px; bottom: -3px; height: 6px; cursor: ns-resize; }
+.rv-resize-se { right: -3px; bottom: -3px; width: 12px; height: 12px; cursor: nwse-resize; }
+.rv-resize-sw { left: -3px; bottom: -3px; width: 12px; height: 12px; cursor: nesw-resize; }
 .rv-body { flex: 1; min-height: 0; overflow-y: auto; padding: 10px; }
 .rv-pane { display: flex; flex-direction: column; gap: 10px; }
 .rv-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

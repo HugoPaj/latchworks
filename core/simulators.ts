@@ -5,7 +5,7 @@
 // and running an engine needs Node: those parts load node modules on demand, so this file
 // can be imported by UI code without pulling in the file system.
 
-import { parseXyceHbFd, parseXyceHbTd } from "./harmonic-balance.ts";
+import { parseXyceHbFd, parseXyceHbTd, xyceHeaderColumns } from "./harmonic-balance.ts";
 import type { Pdk } from "./pdk.ts";
 import SIMULATOR_META from "./simulators.json" with { type: "json" };
 import { parseTouchstone, portsFromFileName } from "./touchstone.ts";
@@ -27,8 +27,16 @@ export type SimulatorEngine = "ngspice" | "xyce" | "vacask";
 export const SIMULATOR_ENGINES: SimulatorEngine[] = ["ngspice", "xyce", "vacask"];
 
 export interface SimulatorCapabilities {
-  /** Periodic steady state in the frequency domain (.hb). */
+  /** Driven periodic steady state in the frequency domain (Xyce `.HB`). */
   harmonicBalance: boolean;
+  /** Harmonic balance with two or more tones (a mixer, a two-tone IIP3 test). */
+  hbMultiTone: boolean;
+  /**
+   * Autonomous (oscillator) harmonic balance, the frequency solved for. Xyce: the `HBOSC` and
+   * `REFNODE` options of `.OPTIONS HBINT` (in its source and nightly regression test
+   * `HB/RC/lcosc.cir`, not in its Reference Guide), so Latchworks offers it as experimental.
+   */
+  hbOscillator: boolean;
   /** Can split one run across several cores or processes. */
   multiCore: boolean;
   /** Loads compiled Verilog-A (OSDI) device models. */
@@ -41,7 +49,11 @@ export interface SimulatorCapabilities {
   poleZero: boolean;
   /** Noise added to DC sources during a transient run (trnoise). */
   transientNoise: boolean;
-  /** Phase noise of an oscillator or a driven periodic circuit (.pnoise / HB noise). */
+  /**
+   * A phase-noise analysis in the engine itself (PNOISE / HB noise). None of the engines Latchworks
+   * drives offers one (Xyce has no `.HBNOISE`); oscillator phase noise comes from a transient with
+   * noise sources instead (`transientNoise`, core/rf-phase-noise.ts).
+   */
   phaseNoise: boolean;
 }
 
@@ -112,21 +124,39 @@ export function joinContinuations(netlist: string): string[] {
 const fmtNum = (v: number) => Number(v.toPrecision(12)).toString();
 
 /**
- * The harmonic-balance directive for Xyce: `.hb f1 [f2 ...]` plus the options that set
- * the number of harmonics per tone and the transient start-up used for the initial guess.
+ * The harmonic-balance directive for Xyce: `.HB f1 [f2 ...]` and one `.OPTIONS HBINT` line
+ * (checked against Xyce's own parser, src/AnalysisPKG/N_ANP_HB.C, and its Reference Guide):
+ * - `NUMFREQ=h1[,h2...]`: harmonics per tone, one entry per tone, comma-separated;
+ * - `TAHB`: the initial guess. 1 (Xyce's default) runs a transient of the first tone first,
+ *   `STARTUPPERIODS` periods of it before the one sampled; 2 starts from the DC operating point.
+ *   `method: "hb"` writes 2, `"tahb"` writes 1, and nothing leaves Xyce's default;
+ * - oscillator: `HBOSC=1 REFNODE="V(node)"`: the first tone is only a guess of the oscillation
+ *   frequency and the phase is pinned at `node`.
  */
-export function buildHarmonicBalanceDirective(tones: (number | HbTone)[], opts: { startupPeriods?: number; method?: "hb" | "tahb" } = {}): string[] {
+export function buildHarmonicBalanceDirective(tones: (number | HbTone)[], opts: { startupPeriods?: number; method?: "hb" | "tahb"; oscillator?: { node?: string } } = {}): string[] {
   const list = tones.map((t) => (typeof t === "number" ? { freq: t } : t));
   if (!list.length) throw new Error("Harmonic balance needs at least one tone frequency.");
   for (const t of list) {
     if (!(t.freq > 0)) throw new Error(`Harmonic balance tone ${t.freq} Hz: frequencies must be above zero.`);
     if (t.harmonics !== undefined && !(Number.isInteger(t.harmonics) && t.harmonics >= 1)) throw new Error(`Harmonic balance tone ${t.freq} Hz: harmonics must be a whole number of at least 1.`);
   }
-  const numfreq = list.map((t) => t.harmonics ?? 7);
-  const opt = [`numfreq=${numfreq.length === 1 ? numfreq[0] : `{${numfreq.join(",")}}`}`];
-  if (opts.startupPeriods !== undefined) opt.push(`startupperiods=${Math.max(0, Math.round(opts.startupPeriods))}`);
-  opt.push(`tahb=${opts.method === "tahb" ? 1 : 0}`);
+  if (opts.oscillator && list.length > 1) throw new Error("Oscillator harmonic balance has one tone, the guess of the oscillation frequency: remove the second tone.");
+  const opt = [`numfreq=${list.map((t) => t.harmonics ?? 7).join(",")}`];
+  // STARTUPPERIODS only matters to the transient-assisted guess (TAHB=1, Xyce's default).
+  if (opts.method !== "hb" && opts.startupPeriods !== undefined) opt.push(`startupperiods=${Math.max(0, Math.round(opts.startupPeriods))}`);
+  if (opts.method) opt.push(`tahb=${opts.method === "hb" ? 2 : 1}`);
+  if (opts.oscillator) opt.push(...hbOscillatorOptions(opts.oscillator.node));
   return [`.hb ${list.map((t) => fmtNum(t.freq)).join(" ")}`, `.options hbint ${opt.join(" ")}`];
+}
+
+/**
+ * Autonomous (oscillator) harmonic balance in Xyce: `HBOSC=1` with `REFNODE="V(node)"`, the node
+ * whose phase is pinned (Xyce's regression test HB/RC/lcosc.cir writes it so). Xyce needs the
+ * node: without one it warns "Unrecognized value for HB option REFNode" and pins nothing.
+ */
+export function hbOscillatorOptions(node?: string): string[] {
+  if (!node) throw new Error("Oscillator harmonic balance needs a net of the oscillator to pin its phase: pick it in the harmonic balance settings.");
+  return ["hbosc=1", `refnode="V(${node})"`];
 }
 
 // ---------- ngspice ----------
@@ -211,9 +241,19 @@ const ngspiceAdapter: SimulatorAdapter = {
 // ---------- Xyce ----------
 
 const XYCE_INSTALL =
-  "Xyce is not installed (no `Xyce` program on PATH). Install it from https://xyce.sandia.gov/downloads/ " +
-  "(Linux packages, macOS and Windows installers), or build it from https://github.com/Xyce/Xyce, then restart Latchworks. " +
+  "Xyce is not installed (no `Xyce` program on PATH). Install the Xyce add-on (Tools → Add-ons, or `latchworks addons install xyce`), " +
+  "or install it from https://xyce.sandia.gov/downloads/ or build it from https://github.com/Xyce/Xyce, then restart Latchworks. " +
   "Set LATCHWORKS_XYCE to the program's full path if it is installed somewhere else.";
+
+const addonsModule = () => load("./addons-node.ts") as Promise<{ addonLaunch(id: string): { program: string } | null }>;
+
+/** LATCHWORKS_XYCE, else the Xyce add-on (core/addons.ts), else PATH. */
+async function findXyce(): Promise<string | null> {
+  const proc = nodeProcess();
+  if (proc.env.LATCHWORKS_XYCE) return whichProgram(["Xyce", "xyce"], "LATCHWORKS_XYCE");
+  const addon = (await addonsModule()).addonLaunch("xyce");
+  return addon?.program ?? whichProgram(["Xyce", "xyce"]);
+}
 
 /** Rewrites one ngspice `.options` line as Xyce option groups. */
 function xyceOptions(line: string, warnings: string[]): string[] {
@@ -238,13 +278,25 @@ function xyceOptions(line: string, warnings: string[]): string[] {
   return out;
 }
 
-/** An ngspice RF port (`V... p n dc 0 ac 1 portnum 1 z0 50`) as a Xyce port (`P... p n port=1 z0=50`). */
+/**
+ * An ngspice RF port (`V... p n dc 0 ac 1 portnum 1 z0 50 [sin(...)]`) as a Xyce port
+ * (`P... p n [dc V] port=1 z0=50 [sin(...)]`): its bias and transient stimulus stay on it, so
+ * a port driven by RF power still drives .tran and .hb.
+ */
 function xycePort(line: string): string | null {
   const m = /^v(\S+)\s+(\S+)\s+(\S+)\s+(.*)$/i.exec(line);
   if (!m || !/\bportnum\b/i.test(m[4])) return null;
-  const num = /\bportnum\s*=?\s*(\d+)/i.exec(m[4])?.[1] ?? "1";
-  const z0 = /\bz0\s*=?\s*([^\s]+)/i.exec(m[4])?.[1] ?? "50";
-  return `P${m[1]} ${m[2]} ${m[3]} port=${num} z0=${z0}`;
+  const rest = m[4];
+  const num = /\bportnum\s*=?\s*(\d+)/i.exec(rest)?.[1] ?? "1";
+  const z0 = /\bz0\s*=?\s*([^\s]+)/i.exec(rest)?.[1] ?? "50";
+  const dc = /\bdc\s+([^\s]+)/i.exec(rest)?.[1];
+  const tran = /\b(sin|pulse|pwl)\s*\([^)]*\)/i.exec(rest)?.[0];
+  const parts = [`P${m[1]} ${m[2]} ${m[3]}`];
+  // A non-zero bias stays on the port; .lin makes its own small-signal excitation, so "ac" is left out.
+  if (dc !== undefined && Number(dc) !== 0) parts.push(`dc ${dc}`);
+  parts.push(`port=${num} z0=${z0}`);
+  if (tran) parts.push(tran);
+  return parts.join(" ");
 }
 
 /**
@@ -267,7 +319,7 @@ export function parseXyceNoisePrn(text: string): Plot {
   const rows = text.replace(/\r\n/g, "\n").split("\n").map((l) => l.trim()).filter(Boolean);
   const headAt = rows.findIndex((l) => /^(?:index\s+)?freq\b/i.test(l));
   if (headAt < 0) throw new Error("The Xyce noise output has no header line (Index FREQ INOISE ONOISE).");
-  const cols = rows[headAt].split(/[\s,]+/).filter(Boolean);
+  const cols = xyceHeaderColumns(rows[headAt]);
   const freqCol = cols.findIndex((c) => /^freq$/i.test(c));
   if (freqCol < 0) throw new Error("The Xyce noise output has no FREQ column.");
   const sigCols = cols
@@ -301,7 +353,7 @@ export function parseXyceNoisePrn(text: string): Plot {
   };
 }
 
-function touchstoneToSpPlot(text: string, portsHint?: number): Plot {
+export function touchstoneToSpPlot(text: string, portsHint?: number): Plot {
   const ts = parseTouchstone(text, portsHint);
   if (ts.parameter !== "S") throw new Error(`Expected S-parameters in Touchstone output, got ${ts.parameter}.`);
   const nf = ts.freq.length;
@@ -322,6 +374,31 @@ function touchstoneToSpPlot(text: string, portsHint?: number): Plot {
     }
   }
   return { title: "S-parameters", name: "SP Analysis", variables, points: nf, data, imag };
+}
+
+/**
+ * The plots in the text files a Xyce run leaves beside its raw file (the desktop backend sends
+ * them by name): harmonic balance (frequency and time domain), the noise table, Touchstone files.
+ */
+export function xyceTextPlots(files: Record<string, string>): Plot[] {
+  const out: Plot[] = [];
+  if (files[XYCE_HB_FD_FILE] !== undefined) out.push(parseXyceHbFd(files[XYCE_HB_FD_FILE]));
+  if (files[XYCE_HB_TD_FILE] !== undefined) out.push(parseXyceHbTd(files[XYCE_HB_TD_FILE]));
+  if (files[XYCE_NOISE_FILE] !== undefined) out.push(parseXyceNoisePrn(files[XYCE_NOISE_FILE]));
+  for (const name of Object.keys(files).filter((f) => /^circuit\.cir\.s\d+p$/i.test(f)).sort()) out.push(touchstoneToSpPlot(files[name], portsFromFileName(name) ?? undefined));
+  return out;
+}
+
+/** Xyce's command line for a netlist: `-r out.raw` except for .HB and .LIN runs, which Xyce refuses it for. */
+export function xyceCommandArgs(netlist: string): string[] {
+  return /^\.(hb|lin)\b/im.test(netlist) ? ["circuit.cir"] : ["-r", "out.raw", "circuit.cir"];
+}
+
+/** The raw file a Xyce run leaves: out.raw (from -r), circuit.cir.raw for a .LIN run's AC print, none for .HB. */
+export function xyceRawName(netlist: string): string | null {
+  if (/^\.hb\b/im.test(netlist)) return null;
+  if (/^\.lin\b/im.test(netlist)) return "circuit.cir.raw";
+  return "out.raw";
 }
 
 export function adaptForXyce(netlist: string, opts: AdaptOptions = {}): AdaptedNetlist {
@@ -369,6 +446,11 @@ export function adaptForXyce(netlist: string, opts: AdaptOptions = {}): AdaptedN
     }
     if (low.startsWith(".options hbint")) {
       out.push(line); // already Xyce's (core/netlist.ts writes harmonic balance in Xyce syntax)
+      continue;
+    }
+    if (low.startsWith(".hbnoise")) {
+      // Xyce has no .HBNOISE (its parser knows no such command): leave it out rather than fail the run.
+      warnings.push("Xyce has no HB noise (.hbnoise) and it was left out. For an oscillator's phase noise, run a transient with noise on ngspice (Transient → Phase noise).");
       continue;
     }
     if (low.startsWith(".hb ")) {
@@ -799,11 +881,11 @@ const xyceAdapter: SimulatorAdapter = {
   id: "xyce",
   label: SIMULATOR_META.xyce.label,
   description: SIMULATOR_META.xyce.description,
-  // Xyce has no .pz and no trnoise sources; its phase noise is not wired up here.
+  // Xyce has no .pz, no trnoise sources and no HB noise; it runs driven (and oscillator) .HB.
   capabilities: SIMULATOR_META.xyce.capabilities,
   adaptNetlist: adaptForXyce,
   async detect() {
-    const command = await whichProgram(["Xyce", "xyce"], "LATCHWORKS_XYCE");
+    const command = await findXyce();
     if (!command) return { available: false, install: XYCE_INSTALL };
     const { cp } = await nodeModules();
     const v = cp.spawnSync(command, ["-v"], { encoding: "utf8", timeout: 10_000, windowsHide: true });
@@ -817,11 +899,15 @@ const xyceAdapter: SimulatorAdapter = {
     const mpirun = threads > 1 ? await whichProgram(["mpirun", "mpiexec"]) : null;
     if (threads > 1 && !mpirun) adapted.warnings.push("Multi-core Xyce needs MPI (mpirun); running on one core.");
     const command = mpirun ?? found.command;
-    const args = (_dir: string) => (mpirun ? ["-np", String(threads), found.command!, "-r", "out.raw", "circuit.cir"] : ["-r", "out.raw", "circuit.cir"]);
     const hb = /^\.hb\s/im.test(adapted.netlist);
     const hasNoise = /^\.noise\s/im.test(adapted.netlist);
     const hasSp = /^\.lin\b/im.test(adapted.netlist);
-    return runExternal("xyce", command, args, adapted, pdk, opts, "out.raw", (ctx) => {
+    // Xyce stops with "-r and -a outputs are not supported for ... .HB, .LIN" (OutputMgr::prepareOutput),
+    // so those runs go without -r: .HB writes its .prn tables, and .LIN its Touchstone file plus the
+    // AC sweep its `.print ac format=raw` line puts in circuit.cir.raw.
+    const xyceArgs = xyceCommandArgs(adapted.netlist);
+    const args = (_dir: string) => (mpirun ? ["-np", String(threads), found.command!, ...xyceArgs] : xyceArgs);
+    return runExternal("xyce", command, args, adapted, pdk, opts, xyceRawName(adapted.netlist), (ctx) => {
       const extra: Plot[] = [];
       if (hb) {
         const fd = ctx.read(XYCE_HB_FD_FILE);

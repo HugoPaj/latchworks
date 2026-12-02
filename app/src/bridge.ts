@@ -5,8 +5,9 @@ import { plainLauncherPath } from "./ui/agent-brief.ts";
 import type { GmidSizing, GmidTable } from "../../core/gmid.ts";
 import type { Pdk } from "../../core/pdk.ts";
 import type { SignoffJob, SignoffRun } from "../../core/signoff.ts";
-import { adaptForVacask, adaptForXyce, ENGINE_CAPABILITIES, SIMULATOR_META, XYCE_HB_FD_FILE, type SimulatorEngine, type SimulatorInfo } from "../../core/simulators.ts";
-import { parseXyceHbFd } from "../../core/harmonic-balance.ts";
+import type { EmJob, EmRun, EmTool, EmToolInfo } from "../../core/em-job.ts";
+import type { AddonResult, AddonsReport } from "../../core/addons.ts";
+import { adaptForVacask, adaptForXyce, ENGINE_CAPABILITIES, SIMULATOR_META, xyceTextPlots, type SimulatorEngine, type SimulatorInfo } from "../../core/simulators.ts";
 import { decodeFrame, type FrameColumn, type ResultHeader } from "../../core/wire.ts";
 
 export type { SimulatorEngine, SimulatorInfo };
@@ -142,15 +143,13 @@ export function asArrayBuffer(reply: unknown): ArrayBuffer {
 export function decodeResult(buffer: ArrayBuffer): SimOutput {
   const { header, columns } = decodeFrame<ResultHeader & { columns?: FrameColumn[]; files?: Record<string, string> }>(buffer);
   if (!header.ok) return header;
-  // Xyce's harmonic balance table travels as text beside the raw file (desktop backend).
-  const hbText = header.files?.[XYCE_HB_FD_FILE];
-  let hbPlot: PlotData | null = null;
-  if (hbText !== undefined) {
+  // Xyce's text tables (harmonic balance, noise, Touchstone) travel as text beside the raw file (desktop backend).
+  let textPlots: PlotData[] = [];
+  if (header.files) {
     try {
-      const p = parseXyceHbFd(hbText);
-      hbPlot = { name: p.name, vars: p.variables.map((v) => ({ name: v.name, type: v.type })), points: p.points, data: p.data.map((d) => Float64Array.from(d)), ...(p.imag ? { imag: p.imag.map((d) => Float64Array.from(d)) } : {}) };
+      textPlots = xyceTextPlots(header.files).map((p) => ({ name: p.name, vars: p.variables.map((v) => ({ name: v.name, type: v.type })), points: p.points, data: p.data.map((d) => Float64Array.from(d)), ...(p.imag ? { imag: p.imag.map((d) => Float64Array.from(d)) } : {}) }));
     } catch (e) {
-      return { ok: false, message: `Xyce wrote a harmonic balance table Latchworks could not read: ${(e as Error).message}`, log: header.log };
+      return { ok: false, message: `Xyce wrote a result table Latchworks could not read: ${(e as Error).message}`, log: header.log };
     }
   }
   const plots: PlotData[] = header.plots.map((p, i) => ({
@@ -164,7 +163,7 @@ export function decodeResult(buffer: ArrayBuffer): SimOutput {
   header.columns.forEach((c, k) => fill(plots[c.plot], c, columns[k]));
   // Small plots of a large result (an operating point beside a long transient) arrive whole.
   for (const p of plots) if (p.pending && p.pending.missing.length === 0) delete p.pending;
-  if (hbPlot) plots.push(hbPlot);
+  plots.push(...textPlots);
   return { ok: true, plots, log: header.log, seconds: header.seconds, ...(header.partial ? { partial: true } : {}) };
 }
 
@@ -209,6 +208,21 @@ export interface Backend {
    * decks are reported in the result.
    */
   runSignoff(job: SignoffJob): Promise<SignoffRun>;
+  /** Which EM solvers are here (FastHenry bundled with the app, openEMS when installed). */
+  detectEmTools(): Promise<Record<EmTool, EmToolInfo>>;
+  /**
+   * Runs one EM job (core/em-job.ts) and returns the solver's outputs for `readEmRun`. Never
+   * rejects; `cancel([job.job])` stops it (the result then says `cancelled`).
+   */
+  runEmJob(job: EmJob): Promise<EmRun>;
+  /** The on-demand add-ons (core/addons.ts: openEMS, Xyce): offered, installed, and what would run. */
+  addonsStatus(): Promise<AddonsReport>;
+  /**
+   * Downloads an add-on's pinned archive, checks its SHA-256 and size, and installs it; `archive`
+   * installs a local build while the pin is unpublished. Never rejects.
+   */
+  installAddon(id: string, archive?: string): Promise<AddonResult>;
+  removeAddon(id: string): Promise<AddonResult>;
   /** A foundry cell's GDS file (under `cells/` in the PDK's installed tech folder), for export. */
   readPdkCellFile(pdkId: string, file: string): Promise<Uint8Array>;
   /** Fetches columns of a large result that were not sent with it; resolves to the plot with them filled in. */
@@ -418,6 +432,29 @@ async function tauriBackend(): Promise<Backend> {
         return { steps: [{ tool: job.steps[0]?.tool ?? "magic", code: null, stdout: "", stderr: String((e as Error)?.message ?? e) }], outputs: {} };
       }
     },
+    detectEmTools: () => invoke("detect_em_tools"),
+    addonsStatus: () => invoke<AddonsReport>("addons_status"),
+    installAddon: async (id, archive) => {
+      try {
+        return await invoke<AddonResult>("addons_install", { id, archive: archive ?? null });
+      } catch (e) {
+        return { ok: false, message: String((e as Error)?.message ?? e), fix: "Try again." };
+      }
+    },
+    removeAddon: async (id) => {
+      try {
+        return await invoke<AddonResult>("addons_remove", { id });
+      } catch (e) {
+        return { ok: false, message: String((e as Error)?.message ?? e), fix: "Try again." };
+      }
+    },
+    runEmJob: async (job) => {
+      try {
+        return await invoke<EmRun>("run_em_job", { job });
+      } catch (e) {
+        return { steps: [{ tool: job.steps[0]?.tool ?? "fasthenry", code: null, stdout: "", stderr: String((e as Error)?.message ?? e) }], outputs: {} };
+      }
+    },
     readPdkCellFile: async (pdkId, file) => new Uint8Array(await invokeBytes("read_pdk_cell_file", { pdkId, file })),
     columns: async (plot, vars) => withColumns(plot, await invokeBytes("result_columns", { result: plot.pending!.result, plot: plot.pending!.plot, vars })),
     release: (results) => invoke("release_results", { results }),
@@ -502,6 +539,29 @@ function httpBackend(): Backend {
         return (await call("runSignoff", { job })) as SignoffRun;
       } catch (e) {
         return { steps: [{ tool: job.steps[0]?.tool ?? "magic", code: null, stdout: "", stderr: String((e as Error)?.message ?? e) }], outputs: {} };
+      }
+    },
+    detectEmTools: () => call("detectEmTools", {}) as Promise<Record<EmTool, EmToolInfo>>,
+    addonsStatus: () => call("addonsStatus", {}) as Promise<AddonsReport>,
+    installAddon: async (id, archive) => {
+      try {
+        return (await call("installAddon", { id, archive })) as AddonResult;
+      } catch (e) {
+        return { ok: false, message: String((e as Error)?.message ?? e), fix: "Try again." };
+      }
+    },
+    removeAddon: async (id) => {
+      try {
+        return (await call("removeAddon", { id })) as AddonResult;
+      } catch (e) {
+        return { ok: false, message: String((e as Error)?.message ?? e), fix: "Try again." };
+      }
+    },
+    runEmJob: async (job) => {
+      try {
+        return (await call("runEmJob", { job })) as EmRun;
+      } catch (e) {
+        return { steps: [{ tool: job.steps[0]?.tool ?? "fasthenry", code: null, stdout: "", stderr: String((e as Error)?.message ?? e) }], outputs: {} };
       }
     },
     readPdkCellFile: async (pdkId, file) => new Uint8Array(await binary("readPdkCellFile", { pdkId, file })),

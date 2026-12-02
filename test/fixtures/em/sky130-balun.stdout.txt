@@ -1,0 +1,95 @@
+Running FastHenry 3.0.1 (28May12)
+Source code fixes and compilation by FastFieldSolvers, 2012
+  Date: Wed Dec  2 11:35:21 2026
+  Host: omarchy
+Solution technique: ITERATIVE
+Matrix vector product method: MULTIPOLE
+  Order of expansion: 2
+Preconditioner: ON
+Error tolerance: 0.001
+Reading from file: xfmr_il_2to2_80u.inp
+Title:
+* FastHenry deck for xfmr_il_2to2_80u (SKY130), written by Latchworks
+
+all lengths multiplied by 1e-06 to convert to meters
+Total number of filaments before multipole refine: 0
+Total number of filaments after multipole refine: 0
+
+Multipole Summary
+  Expansion order: 2
+  Number of partitioning levels: 3
+  Total number of filaments: 0
+Percentage of multiplies done by multipole: 100%
+Scanning graph to find fundamental circuits0
+Number of Groundplanes : 0 
+Number of filaments:       1500
+Number of segments:         100
+Number of nodes:            102
+Number of meshes:          1402
+          ----from tree:                   2 
+          ----from planes: (before holes)  0 
+Number of conductors:         2   (rows of matrix in Zc.mat) 
+Number of columns:            2   (columns of matrix in Zc.mat) 
+Number of real nodes:       102
+filling M...
+filling R and L...
+Total Memory allocated: 8370 kilobytes
+Frequency = 1e+08
+Forming sparse matrix preconditioner..
+conductor 0 from node n24
+Calling gmres...
+1 2 3 4 
+conductor 1 from node n1
+Calling gmres...
+1 2 3 4 
+Frequency = 2.8854e+08
+Forming sparse matrix preconditioner..
+conductor 0 from node n24
+Calling gmres...
+1 2 3 4 5 
+conductor 1 from node n1
+Calling gmres...
+1 2 3 4 5 
+Frequency = 8.32553e+08
+Forming sparse matrix preconditioner..
+conductor 0 from node n24
+Calling gmres...
+1 2 3 4 5 6 
+conductor 1 from node n1
+Calling gmres...
+1 2 3 4 5 6 
+Frequency = 2.40225e+09
+Forming sparse matrix preconditioner..
+conductor 0 from node n24
+Calling gmres...
+1 2 3 4 5 6 7 8 
+conductor 1 from node n1
+Calling gmres...
+1 2 3 4 5 6 7 
+Frequency = 6.93145e+09
+Forming sparse matrix preconditioner..
+conductor 0 from node n24
+Calling gmres...
+1 2 3 4 5 6 7 8 9 10 
+conductor 1 from node n1
+Calling gmres...
+1 2 3 4 5 6 7 8 9 10 11 12 
+Frequency = 2e+10
+Forming sparse matrix preconditioner..
+conductor 0 from node n24
+Calling gmres...
+1 2 3 4 5 6 7 8 9 10 11 12 13 
+conductor 1 from node n1
+Calling gmres...
+1 2 3 4 5 6 7 8 9 10 11 12 13 14 
+
+All impedance matrices dumped to file Zc.mat
+
+Times:  Read geometry   0
+        Multipole setup 0
+        Scanning graph  0
+        Form A M and Z  0
+        form M'ZM       0
+        Form precond    0
+        GMRES time      0
+   Total:               0

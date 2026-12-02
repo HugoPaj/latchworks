@@ -10,12 +10,16 @@
 //   node tools/cli.ts import-gds <file.gds|file.oas> --pdk <pdkId> [--cell name] [--map 81/4=MET2,...] [--json]
 //   node tools/cli.ts padring <projectDir> [--cell name] [--pads S:analog:in,E:vdd,...] [--die WxH] [--no-seal] [--check id] [--out dir] [--save | --remove] [--json]
 //   node tools/cli.ts diff-layout <projectBefore> <projectAfter> [--cell name] [--include-fill] [--svg out.svg] [--json]
+//   node tools/cli.ts addons  [list|status|install <id>|remove <id>] [--archive file.tar.gz] [--json]
+//   node tools/cli.ts em      <projectDir> [--cell name] [--solver openems|palace|fasthenry|rlc] [--fstart GHz] [--fstop GHz] [--points n] [--out dir] [--export-only] [--no-substrate-c] [--json]
 //
 // Exit codes: 0 success, 1 a check, spec or simulation failed, 2 bad usage or setup.
 
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
+import { ADDONS, ADDONS_RELEASE, formatAddonStatus, formatBytes } from "../core/addons.ts";
+import { addonsDir, installAddon, listAddons, removeAddon } from "../core/addons-node.ts";
 import { SHUTTLE_TEMPLATES, shuttleOffered } from "../core/digital-flow.ts";
 import { hbAmplitude, hbThd } from "../core/harmonic-balance.ts";
 import { addSupplyPins, diffLayouts, exportGds, exportOasis, formatCapDelta, formatResDelta, generateLayoutFromCell, layoutDiffJson, renderLayoutDiffSvg, runDrc, runLvs, supplyNets, type LayerName, type LayoutCell } from "../core/layout.ts";
@@ -29,7 +33,8 @@ import { backAnnotate, backAnnotatePorts, extractParasiticSubckt } from "../core
 import { runNetlist } from "../core/ngspice.ts";
 import { migrateProjectPdk } from "../core/pdk-migrate.ts";
 import { listPdkIds, loadPdk, techDir, type LoadedPdk } from "../core/pdk-node.ts";
-import { runSignoffJob } from "../core/physical-tools.ts";
+import { emToolLaunch, runEmJob, runSignoffJob } from "../core/physical-tools.ts";
+import { EM_TOOL_INFO, emReportJson, readEmRun } from "../core/em-job.ts";
 import { readPoleZero } from "../core/pole-zero.ts";
 import { buildSignoffJob, readSignoffRun, signoffChecks, signoffCoverageNote, type SignoffReport } from "../core/signoff.ts";
 import type { Plot } from "../core/rawfile.ts";
@@ -37,13 +42,17 @@ import { runOnEngine, SIMULATOR_ENGINES, type SimulatorEngine } from "../core/si
 import type { Circuit, StabilityNetlists } from "../core/netlist.ts";
 import { tianLoopGain } from "../core/stability.ts";
 import { buildTapeoutBundle } from "../core/tapeout.ts";
+import { buildEmJob, EM_SOLVERS, type EmSolver } from "../core/em-extract.ts";
+import { extractRfParasitics } from "../core/pex-rf.ts";
 import { chipFinishing, generatePadRing, PAD_SIDES, removePadRing, suggestPads, chipCore, type PadRequest, type PadSide } from "../core/pad-ring.ts";
 import type { PlotData } from "../app/src/bridge.ts";
 import { runChecks, type Issue } from "../core/model/checks.ts";
 import { toCircuit } from "../core/model/circuit.ts";
 import { fromFiles, toFiles } from "../app/src/model/files.ts";
 import { plotKind } from "../app/src/model/results.ts";
-import { planRuns } from "../app/src/model/run.ts";
+import { phaseNoiseOfRun, planRuns, type PlannedRun } from "../app/src/model/run.ts";
+import { loadPullOfPlots, loadPullSummary, phaseNoiseSummary } from "../app/src/model/rf-results.ts";
+import type { TransientPhaseNoise } from "../core/rf-phase-noise.ts";
 import { caceTemplateName, contextOf, finishRun, formatValue, measureAll, passes, pendingRun, planMatrix, summarise, toCaceYaml, unitOf, type Measured, type RunResult } from "../app/src/model/specs.ts";
 import { cellPerTestbench, listTestbenches } from "../app/src/model/testbenches.ts";
 import type { Env } from "../core/model/symbols.ts";
@@ -122,10 +131,12 @@ export interface HeadlessRun {
   seconds: number;
   netlist: string;
   warnings: string[];
+  /** Phase noise from the transient, when the run had `sim.pnoise` on. */
+  phaseNoise?: TransientPhaseNoise;
 }
 
 /** Runs one planned netlist (and its stability passes) on the chosen engine. */
-export async function runPlannedHeadless(planned: { netlist: string; stability?: StabilityNetlists }, pdk: LoadedPdk, engine: SimulatorEngine = "ngspice"): Promise<HeadlessRun> {
+export async function runPlannedHeadless(planned: { netlist: string; stability?: StabilityNetlists; pnoise?: PlannedRun["pnoise"] }, pdk: LoadedPdk, engine: SimulatorEngine = "ngspice"): Promise<HeadlessRun> {
   const plots: PlotData[] = [];
   let log = "";
   let seconds = 0;
@@ -149,14 +160,22 @@ export async function runPlannedHeadless(planned: { netlist: string; stability?:
     seconds += out.seconds;
     return out.plots;
   };
+  let phaseNoise: TransientPhaseNoise | undefined;
   if (planned.netlist) plots.push(...(await once(planned.netlist)).map(toPlotData));
+  if (planned.netlist && planned.pnoise) {
+    const pn = await phaseNoiseOfRun(plots, planned.pnoise);
+    if ("plot" in pn) {
+      plots.push(pn.plot);
+      phaseNoise = pn.result;
+    } else warnings.push(pn.error);
+  }
   if (planned.stability) {
     const [a, b] = [await once(planned.stability.pass1), await once(planned.stability.pass2)];
     const p1 = a.find((p) => p.name.toLowerCase().startsWith("ac")) ?? a[0];
     const p2 = b.find((p) => p.name.toLowerCase().startsWith("ac")) ?? b[0];
     plots.push(stabilityPlot(planned.stability, p1, p2));
   }
-  return { plots, log, seconds, netlist: planned.netlist || planned.stability?.pass1 || "", warnings };
+  return { plots, log, seconds, netlist: planned.netlist || planned.stability?.pass1 || "", warnings, ...(phaseNoise ? { phaseNoise } : {}) };
 }
 
 /** Figures worth printing after a run when the cell has no measurements of its own. */
@@ -232,8 +251,8 @@ interface Args {
   flags: Record<string, string | true>;
 }
 
-const VALUE_FLAGS = new Set(["svg", "cell", "corner", "engine", "format", "out", "to", "testbench", "check", "shuttle", "pdk", "map", "die", "pads", "supply", "ground"]);
-const BOOL_FLAGS = new Set(["include-fill", "json", "no-scale-voltages", "keep-widths", "help", "post-layout", "fill", "no-seal", "save", "remove"]);
+const VALUE_FLAGS = new Set(["archive", "svg", "cell", "corner", "engine", "format", "out", "to", "testbench", "check", "shuttle", "pdk", "map", "die", "pads", "supply", "ground"]);
+const BOOL_FLAGS = new Set(["include-fill", "json", "no-scale-voltages", "keep-widths", "help", "post-layout", "fill", "no-seal", "save", "remove", "export-only", "no-substrate-c"]);
 
 function parseArgs(argv: string[]): Args {
   const pos: string[] = [];
@@ -275,6 +294,12 @@ const USAGE = `Latchworks CLI
   padring <projectDir> [--cell name] [--pads S:analog:in,E:vdd,...] [--die WxH µm] [--supply net] [--ground net] [--no-seal]
           [--check drc-klayout|drc-magic|lvs-klayout|...] [--out dir] [--save | --remove] [--json]
   diff-layout <projectBefore> <projectAfter> [--cell name] [--include-fill] [--svg out.svg] [--json]
+  em      <projectDir> [--cell name] [--solver openems|palace|fasthenry|rlc] [--fstart GHz] [--fstop GHz] [--points n] [--out dir] [--export-only] [--no-substrate-c] [--json]
+          FastHenry runs here when it is installed (bundled, on PATH or LATCHWORKS_FASTHENRY): L(f), R(f), Q(f), SRF,
+          and with --out the Touchstone network, the SPICE model and a summary JSON. --export-only writes the deck only.
+          openEMS runs here too when installed (the openEMS add-on, PATH or LATCHWORKS_OPENEMS): S-parameters, L, Q, the model.
+  addons  [list|status|install <id>|remove <id>] [--archive file.tar.gz] [--json]
+          On-demand programs (openEMS, Xyce): pinned archives checked by SHA-256 before anything is unpacked.
 `;
 
 interface Io {
@@ -321,7 +346,7 @@ async function cmdSim(a: Args, io: Io): Promise<number> {
   const corner = typeof a.flags.corner === "string" ? a.flags.corner : project.corner;
   if (!pdk.simulator.ngspice.corners[corner]) throw new UsageError(`${pdk.manifest.name} has no corner "${corner}". Corners: ${Object.keys(pdk.simulator.ngspice.corners).join(", ")}.`);
   const cells = typeof a.flags.cell === "string" ? pickCells(project, a.flags.cell) : [project.cells[0]];
-  const report: { cell: string; ok: boolean; engine?: SimulatorEngine; seconds?: number; runs?: number; figures?: Record<string, number>; measurements?: Record<string, Measured>; message?: string; warnings?: string[] }[] = [];
+  const report: { cell: string; ok: boolean; engine?: SimulatorEngine; seconds?: number; runs?: number; figures?: Record<string, number>; measurements?: Record<string, Measured>; message?: string; warnings?: string[]; phaseNoise?: ReturnType<typeof phaseNoiseSummary>; loadPull?: ReturnType<typeof loadPullSummary> }[] = [];
   let failed = false;
   let missingEngine = false;
   for (const cell of cells) {
@@ -342,7 +367,9 @@ async function cmdSim(a: Args, io: Io): Promise<number> {
       const plots = runs.flatMap((r, i) => r.plots.map((p) => (plan.runs[i].run ? { ...p, run: plan.runs[i].run } : p)));
       const ms = cell.specs?.measurements ?? [];
       const measurements = ms.length ? measureAll(ms, contextOf(plots, cell.sim, sourcesFor(cell, env))) : undefined;
-      report.push({ cell: cell.name, ok: true, ...(cellEngine !== engine ? { engine: cellEngine } : {}), seconds: runs.reduce((s, r) => s + r.seconds, 0), runs: runs.length, figures: quickFigures(runs[0].plots), ...(measurements ? { measurements } : {}), warnings: [...new Set(runs.flatMap((r) => r.warnings))] });
+      const pn = runs[0].phaseNoise;
+      const lp = cell.sim.loadPull?.on ? loadPullSummary(await loadPullOfPlots(plots, cell, env)) : undefined;
+      report.push({ cell: cell.name, ok: true, ...(cellEngine !== engine ? { engine: cellEngine } : {}), seconds: runs.reduce((s, r) => s + r.seconds, 0), runs: runs.length, figures: quickFigures(runs[0].plots), ...(measurements ? { measurements } : {}), ...(pn ? { phaseNoise: phaseNoiseSummary(pn) } : {}), ...(lp ? { loadPull: lp } : {}), warnings: [...new Set(runs.flatMap((r) => r.warnings))] });
     } catch (e) {
       failed = true;
       if ((e as { install?: boolean }).install) missingEngine = true;
@@ -359,6 +386,19 @@ async function cmdSim(a: Args, io: Io): Promise<number> {
       io.out.push(`${r.cell}: ${r.runs} ${r.runs === 1 ? "run" : "runs"} on ${r.engine ?? engine} (${pdk.manifest.name}, corner ${corner}) in ${r.seconds!.toFixed(2)} s`);
       for (const w of r.warnings ?? []) io.out.push(`  note: ${w}`);
       for (const [k, v] of Object.entries(r.figures ?? {})) io.out.push(`  ${k.padEnd(28)} ${Number(v.toPrecision(5))}`);
+      if (r.phaseNoise) {
+        const pn = r.phaseNoise;
+        io.out.push(`  ${"oscillation frequency".padEnd(28)} ${formatValue(pn.fOscHz, "Hz")}`);
+        io.out.push(`  ${"period jitter (rms)".padEnd(28)} ${formatValue(pn.jitter.periodRmsS, "s")}`);
+        for (const a of pn.phaseNoiseDbcHz) io.out.push(`  ${`phase noise at ${formatValue(a.offsetHz, "Hz")}`.padEnd(28)} ${a.dbcHz} dBc/Hz`);
+        for (const f of pn.fomDb ?? []) io.out.push(`  ${`FoM at ${formatValue(f.offsetHz, "Hz")}`.padEnd(28)} ${f.dB} dB`);
+      }
+      if (r.loadPull) {
+        const show = (what: string, p: NonNullable<typeof r.loadPull.optimumPout>) =>
+          io.out.push(`  ${what.padEnd(28)} Γ ${p.gamma.mag}∠${p.gamma.angleDeg}° (Z ${p.zOhm.re}${(p.zOhm.im ?? 0) < 0 ? "−" : "+"}j${Math.abs(p.zOhm.im ?? 0)} Ω): Pout ${p.poutDbm} dBm, gain ${p.gainDb} dB${p.paePct !== null ? `, PAE ${p.paePct} %, η ${p.drainEffPct} %` : ""}`);
+        if (r.loadPull.optimumPout) show("load-pull best Pout", r.loadPull.optimumPout);
+        if (r.loadPull.optimumPae) show("load-pull best PAE", r.loadPull.optimumPae);
+      }
       const ms = cells.find((c) => c.name === r.cell)?.specs?.measurements ?? [];
       for (const m of ms) {
         const got = r.measurements?.[m.id];
@@ -885,6 +925,152 @@ function cmdDiffLayout(a: Args, io: Io): number {
   return regression ? 1 : 0;
 }
 
+/**
+ * RF / EM extraction of a cell's layout: the RLCK model here, a FastHenry run here (when it is
+ * installed and --export-only is not given), or a deck for openEMS, Palace or FastHenry.
+ */
+async function cmdEm(a: Args, io: Io): Promise<number> {
+  const { project, pdk, env } = load(a.dir);
+  const [cell] = pickCells(project, typeof a.flags.cell === "string" ? a.flags.cell : project.cells[0]?.name);
+  if (!cell) throw new UsageError("The project has no cells. Draw a schematic first.");
+  const solver = String(a.flags.solver ?? "rlc");
+  if (solver !== "rlc" && !EM_SOLVERS.some((s) => s.id === solver)) throw new UsageError(`--solver takes rlc, ${EM_SOLVERS.map((s) => s.id).join(", ")} (got "${solver}").`);
+  const ghz = (k: string, d: number) => {
+    if (a.flags[k] === undefined) return d;
+    const v = Number(a.flags[k]);
+    if (!(v > 0)) throw new UsageError(`--${k} takes a frequency in GHz above 0 (got "${String(a.flags[k])}").`);
+    return v;
+  };
+  const fStartGhz = ghz("fstart", 0.1), fStopGhz = ghz("fstop", 20);
+  if (fStopGhz <= fStartGhz) throw new UsageError(`--fstop (${fStopGhz} GHz) must be above --fstart (${fStartGhz} GHz).`);
+  const points = a.flags.points !== undefined ? Number(a.flags.points) : undefined;
+  if (points !== undefined && !(Number.isInteger(points) && points >= 2)) throw new UsageError(`--points takes a whole number of 2 or more (got "${String(a.flags.points)}").`);
+  if (a.flags.out !== undefined && typeof a.flags.out !== "string") throw new UsageError("--out <dir> needs a folder.");
+  const layout = cell.layout ?? generateLayoutFromCell(toCircuit(cell, env).circuit, { pdk });
+  if (!layout.shapes.length && !layout.refs?.length) throw new UsageError(`${cell.name} has no layout. Draw or insert one (Layout → RF), then extract again.`);
+  const root = typeof a.flags.out === "string" ? resolve(a.flags.out) : undefined;
+  const base = cell.name.replace(/[^A-Za-z0-9_-]+/g, "_") || "cell";
+  if (solver === "rlc") {
+    // The skin effect at the sweep's geometric centre.
+    const fGhz = Number(Math.sqrt(fStartGhz * fStopGhz).toPrecision(3));
+    const x = extractRfParasitics(layout, pdk, { fGhz });
+    let file: string | undefined;
+    if (root) {
+      mkdirSync(root, { recursive: true });
+      file = safeExportPath(root, `${base}_rlck.sp`);
+      writeFileSync(file, x.subckt);
+    }
+    if (a.flags.json) io.out.push(JSON.stringify({ ok: x.branches.length > 0, pdk: pdk.id, cell: cell.name, solver, fGhz, ports: x.ports, branches: x.branches, couplings: x.couplings, subcktName: x.subcktName, subckt: x.subckt, notes: x.notes, summary: x.summary, ...(file ? { file } : {}) }, null, 2));
+    else {
+      io.out.push(x.summary);
+      for (const b of x.branches) io.out.push(`  ${b.name} ${b.from}→${b.to}: L ${b.lNh.toFixed(4)} nH, R ${b.rOhm.toFixed(4)} Ω (DC ${b.rDcOhm.toFixed(4)} Ω), C ${b.cFf.toFixed(2)} fF, Q ${b.q.toFixed(2)}, ${b.lengthUm.toFixed(1)} µm`);
+      for (const c of x.couplings) io.out.push(`  k(${c.a}, ${c.b}) = ${c.k.toFixed(4)} (M ${c.mNh.toFixed(4)} nH)`);
+      for (const n of x.notes) io.out.push(`  note: ${n}`);
+      io.out.push(file ? `  wrote ${file}` : "  (add --out <dir> to write the subcircuit)");
+    }
+    return x.branches.length ? 0 : 1;
+  }
+  const job = buildEmJob(layout, pdk, { solver: solver as EmSolver, fStartGhz, fStopGhz, ...(points ? { points } : {}) });
+  const launch = job.runnable && !a.flags["export-only"] ? emToolLaunch(job.steps[0].tool) : null;
+  const required = !!(process.env.LATCHWORKS_EM_REQUIRED || process.env.LATCHWORKS_SIGNOFF_REQUIRED);
+  if (launch) {
+    const run = await runEmJob(job);
+    const r = readEmRun(job, run, { substrateC: !a.flags["no-substrate-c"] });
+    const files: string[] = [];
+    if (root) {
+      mkdirSync(root, { recursive: true });
+      const put = (name: string, text: string) => {
+        const file = safeExportPath(root, name);
+        writeFileSync(file, text);
+        files.push(file);
+      };
+      for (const f of job.files) put(f.name, f.content);
+      if (r.raw) put("Zc.mat", r.raw);
+      if (r.touchstoneText && r.touchstoneName) put(r.touchstoneName, r.touchstoneText);
+      if (r.model) put(`${r.model.subcktName}.sp`, r.model.subckt);
+      put(`${base}_em.json`, JSON.stringify({ pdk: pdk.id, ...emReportJson(r, 1000) }, null, 2) + "\n");
+    }
+    if (a.flags.json) io.out.push(JSON.stringify({ pdk: pdk.id, ran: true, program: launch.program, ...emReportJson(r), ...(files.length ? { files } : {}) }, null, 2));
+    else {
+      io.out.push(r.summary);
+      if (r.fix) io.out.push(`  ${r.fix}`);
+      for (const p of r.ports) {
+        io.out.push(`  ${p.plus}→${p.minus}:`);
+        const step = Math.max(1, Math.ceil(p.points.length / 12));
+        for (const [i, q] of p.points.entries()) if (i % step === 0 || i === p.points.length - 1) {
+          const se = p.singleEnded?.points[i];
+          io.out.push(`    ${q.fGhz.toPrecision(4).padStart(8)} GHz  L ${q.lNh.toFixed(4)} nH  R ${q.rOhm.toFixed(4)} Ω  Q ${q.q.toFixed(2)}${se ? `  (single-ended L ${se.lNh.toFixed(4)} nH, Q ${se.q.toFixed(2)})` : ""}`);
+        }
+      }
+      if (r.model) io.out.push(`  model ${r.model.subcktName}: ${r.model.ports} ports, fit error ${(r.model.maxError * 100).toFixed(2)} % at ${r.model.part.sparamFitOrder} poles per decade, ${r.model.passive ? "passive" : "NOT passive"}`);
+      if (!r.ok && r.log) io.out.push(r.log.split("\n").map((l) => `  | ${l}`).join("\n"));
+      io.out.push(files.length ? `  wrote ${files.length} files to ${root}` : "  (add --out <dir> to write the Touchstone network, the SPICE model and the deck)");
+    }
+    return r.ok ? 0 : 1;
+  }
+  if (job.runnable && !a.flags["export-only"]) {
+    const info = EM_TOOL_INFO[job.steps[0].tool];
+    const how = info.addon ? `Install the ${info.label} add-on (\`node tools/cli.ts addons install ${info.addon}\`)` : "Run `npm run setup`";
+    const msg = `${info.label} is not installed here, so only the deck is written. ${how}, put \`${info.program}\` on PATH or set ${info.env} to solve it here; --export-only writes the deck without this note.`;
+    if (required) throw new UsageError(msg); // exit 2: setup
+    job.notes.unshift(msg);
+  }
+  const written: string[] = [];
+  if (root) {
+    mkdirSync(root, { recursive: true });
+    for (const f of job.files) {
+      const file = safeExportPath(root, f.name);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, f.content);
+      written.push(file);
+    }
+  }
+  if (a.flags.json) io.out.push(JSON.stringify({ ok: true, pdk: pdk.id, cell: cell.name, solver, command: job.command, output: job.output, ports: job.ports, files: root ? written : job.files.map((f) => f.name), notes: job.notes, summary: job.summary }, null, 2));
+  else {
+    io.out.push(job.summary);
+    for (const n of job.notes) io.out.push(`  note: ${n}`);
+    if (root) io.out.push(`  wrote ${written.length} files to ${root}`);
+    else io.out.push("  (add --out <dir> to write the deck)");
+  }
+  return 0;
+}
+
+/** `addons [list|status|install <id>|remove <id>]`: the on-demand add-ons (core/addons.ts). */
+async function cmdAddons(a: Args, io: Io): Promise<number> {
+  const sub = a.dir || "list";
+  const id = a.rest[0];
+  if (sub === "list" || sub === "status") {
+    const all = listAddons().filter((s) => !id || s.id === id);
+    if (id && !all.length) throw new UsageError(`There is no add-on "${id}". Add-ons: ${ADDONS.map((x) => x.id).join(", ")}.`);
+    if (a.flags.json) io.out.push(JSON.stringify({ release: ADDONS_RELEASE, dir: addonsDir(), addons: all }, null, 2));
+    else {
+      io.out.push(`Add-ons (${ADDONS_RELEASE}, in ${addonsDir()}):`);
+      for (const s of all) io.out.push(`  ${formatAddonStatus(s)}`);
+    }
+    return 0;
+  }
+  if (sub === "install" || sub === "remove") {
+    if (!id) throw new UsageError(`addons ${sub} needs an add-on: ${ADDONS.map((x) => x.id).join(", ")}.`);
+    if (!ADDONS.some((x) => x.id === id)) throw new UsageError(`There is no add-on "${id}". Add-ons: ${ADDONS.map((x) => x.id).join(", ")}.`);
+    let last = 0;
+    const r = sub === "remove" ? removeAddon(id) : await installAddon(id, {
+      ...(typeof a.flags.archive === "string" ? { archive: resolve(a.flags.archive) } : {}),
+      onProgress: a.flags.json ? undefined : (n, total) => {
+        if (n - last < 16 * 1024 * 1024) return;
+        last = n;
+        process.stderr.write(`  ${formatBytes(n)}${total ? ` of ${formatBytes(total)}` : ""}\n`);
+      },
+    });
+    if (a.flags.json) io.out.push(JSON.stringify(r, null, 2));
+    else {
+      (r.ok ? io.out : io.err).push(r.message);
+      if (r.fix) (r.ok ? io.out : io.err).push(`  ${r.fix}`);
+    }
+    return r.ok ? 0 : 1;
+  }
+  throw new UsageError(`addons takes list, status, install <id> or remove <id>, not "${sub}".`);
+}
+
 /** Runs the CLI with the given arguments (without "node tools/cli.ts"). Never exits the process. */
 export async function runCli(argv: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
   const io: Io = { out: [], err: [] };
@@ -895,8 +1081,9 @@ export async function runCli(argv: string[]): Promise<{ code: number; stdout: st
       io.out.push(USAGE);
       code = a.cmd ? 0 : 2;
     } else {
-      if (!a.dir) throw new UsageError(`"${a.cmd}" needs ${a.cmd === "import-gds" ? "a .gds or .oas file" : "a project folder"}.\n\n${USAGE}`);
-      if (a.cmd === "check") code = cmdCheck(a, io);
+      if (a.cmd === "addons") code = await cmdAddons(a, io);
+      else if (!a.dir) throw new UsageError(`"${a.cmd}" needs ${a.cmd === "import-gds" ? "a .gds or .oas file" : "a project folder"}.\n\n${USAGE}`);
+      else if (a.cmd === "check") code = cmdCheck(a, io);
       else if (a.cmd === "sim") code = await cmdSim(a, io);
       else if (a.cmd === "verify") code = await cmdVerify(a, io);
       else if (a.cmd === "signoff") code = cmdSignoff(a, io);
@@ -906,6 +1093,7 @@ export async function runCli(argv: string[]): Promise<{ code: number; stdout: st
       else if (a.cmd === "import-gds") code = cmdImportGds(a, io);
       else if (a.cmd === "padring") code = cmdPadring(a, io);
       else if (a.cmd === "diff-layout") code = cmdDiffLayout(a, io);
+      else if (a.cmd === "em") code = await cmdEm(a, io);
       else throw new UsageError(`Unknown command "${a.cmd}".\n\n${USAGE}`);
     }
   } catch (e) {

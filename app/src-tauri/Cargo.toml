@@ -17,6 +17,9 @@ base64 = "0.23"
 getrandom = "0.3"
 # Unpacks the large foundry cell files the bundle ships as `.br`; already linked through tauri-utils.
 brotli-decompressor = "6"
+# On-demand add-ons (src/addons.rs): the archive's SHA-256 and its .tar.gz; both already in Cargo.lock.
+sha2 = "0.10"
+flate2 = "1"
 
 [profile.release]
 opt-level = "s"

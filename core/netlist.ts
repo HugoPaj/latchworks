@@ -72,6 +72,11 @@ export interface BlockInstance {
   nets: string[];
   /** Optional parameter overrides emitted on the X... call (for parameterized subcircuits). */
   params?: Record<string, number | string>;
+  /**
+   * A Touchstone S-parameter block (the file name): its subcircuit in `rawSubckts` is a model
+   * synthesized from measured or EM-extracted data, not a layout.
+   */
+  touchstone?: string;
 }
 
 /** Linear controlled source: E (vcvs), G (vccs), H (ccvs), F (cccs). */
@@ -119,6 +124,17 @@ export interface PortInstance {
   sine?: SourceInstance["sine"];
   pulse?: SourceInstance["pulse"];
   pwl?: SourceInstance["pwl"];
+  /**
+   * A second tone in series with the port's own source (two-tone IMD3 / IP3 tests): an
+   * open-circuit peak `amplitude` (V) at `freq`, phase in degrees, behind the same Z0.
+   */
+  tone2?: { amplitude: number; freq: number; phase?: number };
+  /**
+   * A complex port impedance z0 + j·x0 at `xFreq` (Hz): a series inductor (x0 > 0) or
+   * capacitor (x0 < 0) between the port's source and its plus net.
+   */
+  x0?: number;
+  xFreq?: number;
 }
 
 /** Ideal single-pole op-amp behavioral macro. */
@@ -211,7 +227,14 @@ export type Analysis =
   | ({ type: "sp"; doNoise?: boolean } & FrequencySweep)
   | ({ type: "stb"; probe: string } & FrequencySweep)
   /** Harmonic balance (engines with that capability, see core/simulators.ts): one tone, or two for a mixer. */
-  | { type: "hb"; tones: number[]; harmonics: number; startupPeriods?: number }
+  | {
+      type: "hb";
+      tones: number[];
+      harmonics: number;
+      startupPeriods?: number;
+      /** Autonomous (oscillator) harmonic balance; `node` is where the phase is pinned (Xyce's REFNODE, required). */
+      oscillator?: { node?: string };
+    }
   /**
    * Poles and zeros of the transfer from `input` to `output` (nets, against ground or the
    * reference nets): a voltage gain ("vol") or a transimpedance ("cur"). Engines with `poleZero`.
@@ -411,26 +434,44 @@ function switchLines(inst: SwitchInstance, net: (n: string) => string): string[]
   ];
 }
 
-function portLine(inst: PortInstance, pdk: Pdk, net: (n: string) => string): string {
+/**
+ * An RF port: `V… p n dc … ac … portnum N z0 Z0 [sin|pulse|pwl]`, a source with internal
+ * resistance Z0. A second tone is a plain sine source in series on the minus side, so both
+ * tones sit behind the same Z0 in every analysis (.sp sees a 0 V short; .tran and Xyce's .hb
+ * see the sum).
+ */
+function portLines(inst: PortInstance, pdk: Pdk, net: (n: string) => string): string[] {
   if (!(inst.port >= 1) || !Number.isInteger(inst.port)) throw new Error(`${inst.id}: port number must be a positive integer`);
   if (!(inst.z0 > 0)) throw new Error(`${inst.id}: port impedance Z0 must be above zero`);
-  const head = `V${inst.id} ${net(inst.conn.p)} ${net(inst.conn.n)}`;
+  const t2 = inst.tone2;
+  if (t2 && !(t2.freq > 0)) throw new Error(`${inst.id}: the second tone's frequency must be above zero`);
+  if (t2 && !(t2.amplitude >= 0)) throw new Error(`${inst.id}: the second tone's power must be a number`);
+  const inner = t2 ? `_rf2_${inst.id.toLowerCase()}` : net(inst.conn.n);
+  const extra = t2 ? [`V${inst.id}_tone2 ${inner} ${net(inst.conn.n)} dc 0 sin(${[0, t2.amplitude, t2.freq, 0, 0, t2.phase ?? 0].map(fmt).join(" ")})`] : [];
+  const x0 = inst.x0 ?? 0;
+  if (x0 !== 0 && !(inst.xFreq !== undefined && inst.xFreq > 0)) throw new Error(`${inst.id}: a port with a reactance needs the frequency it applies at. Set the port's frequency.`);
+  const pNode = x0 !== 0 ? `_rfx_${inst.id.toLowerCase()}` : net(inst.conn.p);
+  if (x0 > 0) extra.push(`L${inst.id}_x ${pNode} ${net(inst.conn.p)} ${fmt(x0 / (2 * Math.PI * inst.xFreq!))}`);
+  else if (x0 < 0) extra.push(`C${inst.id}_x ${pNode} ${net(inst.conn.p)} ${fmt(-1 / (2 * Math.PI * inst.xFreq! * x0))}`);
+  const head = `V${inst.id} ${pNode} ${inner}`;
   const portPart = ` portnum ${inst.port} z0 ${fmt(inst.z0)}`;
   const ac = inst.ac && inst.ac.mag !== 0 ? ` ac ${fmt(inst.ac.mag)} ${fmt(inst.ac.phase ?? 0)}` : "";
+  let line: string;
   if (inst.sine) {
     const s = inst.sine;
+    if (!(s.freq > 0)) throw new Error(`${inst.id}: the sine frequency must be above zero`);
     const v = [resolveValue(s.offset, pdk), s.amplitude, s.freq, s.delay ?? 0, s.damping ?? 0, s.phase ?? 0];
-    return `${head} dc ${fmt(resolveValue(inst.dc ?? s.offset, pdk))}${ac}${portPart} sin(${v.map(fmt).join(" ")})`;
-  }
-  if (inst.pulse) {
+    line = `${head} dc ${fmt(resolveValue(inst.dc ?? s.offset, pdk))}${ac}${portPart} sin(${v.map(fmt).join(" ")})`;
+  } else if (inst.pulse) {
     const p = inst.pulse;
     const v = [resolveValue(p.v1, pdk), resolveValue(p.v2, pdk), p.delay, p.rise, p.fall, p.width, p.period];
-    return `${head} dc ${fmt(resolveValue(inst.dc ?? p.v1, pdk))}${ac}${portPart} pulse(${v.map(fmt).join(" ")})`;
+    line = `${head} dc ${fmt(resolveValue(inst.dc ?? p.v1, pdk))}${ac}${portPart} pulse(${v.map(fmt).join(" ")})`;
+  } else if (inst.pwl && inst.pwl.length) {
+    line = `${head} dc ${fmt(resolveValue(inst.dc ?? inst.pwl[0][1], pdk))}${ac}${portPart} pwl(${inst.pwl.map(([t, v]) => `${fmt(t)} ${fmt(v)}`).join(" ")})`;
+  } else {
+    line = `${head} dc ${fmt(resolveValue(inst.dc ?? 0, pdk))}${ac}${portPart}`;
   }
-  if (inst.pwl && inst.pwl.length) {
-    return `${head} dc ${fmt(resolveValue(inst.dc ?? inst.pwl[0][1], pdk))}${ac}${portPart} pwl(${inst.pwl.map(([t, v]) => `${fmt(t)} ${fmt(v)}`).join(" ")})`;
-  }
-  return `${head} dc ${fmt(resolveValue(inst.dc ?? 0, pdk))}${ac}${portPart}`;
+  return [line, ...extra];
 }
 
 function opampLines(inst: OpampInstance, pdk: Pdk, net: (n: string) => string): string[] {
@@ -513,7 +554,7 @@ function instanceLines(inst: Instance, pdk: Pdk, net: (n: string) => string, ext
   if ("behavioral" in inst) return [behavioralLine(inst, net)];
   if ("switch" in inst) return switchLines(inst, net);
   if ("probe" in inst) return [`V${inst.id} ${net(inst.conn.p)} ${net(inst.conn.n)} dc 0`];
-  if ("port" in inst) return [portLine(inst, pdk, net)];
+  if ("port" in inst) return portLines(inst, pdk, net);
   if ("opamp" in inst) return opampLines(inst, pdk, net);
   if ("tline" in inst) return [tlineLine(inst, net)];
   if ("balun" in inst) return balunLines(inst, net);
@@ -610,9 +651,14 @@ function analysisLine(a: Analysis, circuit: Circuit, net: (n: string) => string)
       const n = (x?: string) => (x ? net(x) : "0");
       return `.pz ${n(a.input)} ${n(a.inputRef)} ${n(a.output)} ${n(a.outputRef)} ${a.transfer} ${a.find ?? "pz"}`;
     }
-    case "hb":
+    case "hb": {
       // Xyce syntax: ngspice has no harmonic balance, and the planner only offers it on engines that do.
-      return buildHarmonicBalanceDirective(a.tones.map((freq) => ({ freq, harmonics: a.harmonics })), { startupPeriods: a.startupPeriods }).join("\n");
+      const lines = buildHarmonicBalanceDirective(a.tones.map((freq) => ({ freq, harmonics: a.harmonics })), {
+        startupPeriods: a.startupPeriods,
+        ...(a.oscillator ? { oscillator: { node: a.oscillator.node ? net(a.oscillator.node) : undefined } } : {}),
+      });
+      return lines.join("\n");
+    }
   }
 }
 

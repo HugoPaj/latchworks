@@ -1,0 +1,169 @@
+name: Add-ons
+
+# Builds the on-demand add-ons (core/addons.ts, core/addons.json): programs too large to ship in
+# every installer, which the app downloads when the user asks (Help → Add-ons, or
+# `node tools/cli.ts addons install <id>`):
+#   openems-<platform>.tar.gz   openEMS, the full-wave FDTD solver of the layout's EM jobs, headless
+#                               (no Python, no GUI): tools/addons/build-openems.sh
+#   xyce-<platform>.tar.gz      Xyce, serial, for harmonic balance and .LIN: tools/addons/build-xyce.sh
+# Each archive holds `<id>/tool.json` (how to start it), the program and its libraries, MANIFEST
+# (sources, commits, each file's SHA-256) and LICENSE. Each build runs its smoke deck, then the
+# packed copy is installed through the app's own installer (core/addons-node.ts, a local
+# archive) in a clean folder and runs its engine test with nothing else on PATH.
+#
+# Publishing uploads the archives to the prerelease named by ADDONS_RELEASE and prints each one's
+# SHA-256 and size; pin them in core/addons.json (the app refuses an archive whose pin is null or
+# does not match). A new build goes into a new release (addons-v2, ...), never over the old one.
+
+on:
+  workflow_dispatch:
+    inputs:
+      parts:
+        description: Which add-ons to build
+        type: choice
+        options: [all, openems, xyce]
+        default: all
+      publish:
+        description: Upload the archives to the prerelease (only when it has none yet)
+        type: boolean
+        default: false
+
+env:
+  ADDONS_RELEASE: addons-v1
+  OPENEMS_COMMIT: c4f1f50576dab7a630de5a816eac6ee7320068aa
+  CSXCAD_COMMIT: 7a24c756a47a293ce9e451b38cca5a6670cf5a62
+  FPARSER_COMMIT: 4b9c845b449b520c4b8c5f23c74cd04820084f81
+  XYCE_VERSION: 7.9.0
+
+jobs:
+  openems:
+    name: openEMS for ${{ matrix.platform }}
+    if: inputs.parts == 'all' || inputs.parts == 'openems'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux-x64, os: ubuntu-24.04 }
+          - { platform: darwin-arm64, os: macos-15 }
+          - { platform: win32-x64, os: windows-2022 }
+    defaults:
+      run:
+        shell: ${{ matrix.os == 'windows-2022' && 'msys2 {0}' || 'bash' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Build tools (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y build-essential cmake git patchelf libboost-all-dev libhdf5-dev libtinyxml-dev zlib1g-dev
+      - name: Build tools (macOS)
+        if: runner.os == 'macOS'
+        run: brew install cmake boost hdf5 tinyxml
+      - name: Build tools (Windows)
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          path-type: inherit
+          install: >-
+            git make
+            mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-boost mingw-w64-ucrt-x86_64-hdf5
+            mingw-w64-ucrt-x86_64-tinyxml mingw-w64-ucrt-x86_64-zlib
+      # Builds, runs the smoke deck (a 50 Ω microstrip thru, both ports) and packs it.
+      - name: Build
+        run: JOBS=4 bash tools/addons/build-openems.sh "$RUNNER_TEMP/oems-work" pack
+      - name: npm ci
+        run: npm ci
+      - name: Archive
+        run: |
+          COPYFILE_DISABLE=1 tar -C pack -czf "openems-${{ matrix.platform }}.tar.gz" openems
+          ls -l openems-*.tar.gz
+      # The app's installer on the archive, then the smoke deck from the installed copy alone.
+      - name: Install with the app's installer and run from it
+        run: |
+          addons=$(mktemp -d)
+          LATCHWORKS_ADDONS="$addons" node tools/cli.ts addons install openems --archive "openems-${{ matrix.platform }}.tar.gz"
+          LATCHWORKS_ADDONS="$addons" node tools/cli.ts addons status openems
+          LATCHWORKS_ADDONS="$addons" LATCHWORKS_OPENEMS_REQUIRED=1 node --test test/em-openems-engine.test.ts test/em-job.test.ts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openems-${{ matrix.platform }}
+          path: openems-*.tar.gz
+          if-no-files-found: error
+
+  xyce:
+    name: Xyce for ${{ matrix.platform }}
+    if: inputs.parts == 'all' || inputs.parts == 'xyce'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux-x64, os: ubuntu-24.04 }
+          - { platform: darwin-arm64, os: macos-15 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Build tools (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y build-essential cmake git gfortran bison flex patchelf libblas-dev liblapack-dev libfftw3-dev libsuitesparse-dev
+      - name: Build tools (macOS)
+        if: runner.os == 'macOS'
+        run: brew install cmake bison flex fftw suite-sparse lapack gcc
+      # Trilinos (the pieces Xyce needs, static), then serial Xyce; its smoke deck is a driven .HB.
+      - name: Build
+        run: JOBS=4 bash tools/addons/build-xyce.sh "$RUNNER_TEMP/xyce-work" pack
+      - name: npm ci
+        run: npm ci
+      - name: Archive
+        run: |
+          COPYFILE_DISABLE=1 tar -C pack -czf "xyce-${{ matrix.platform }}.tar.gz" xyce
+          ls -l xyce-*.tar.gz
+      - name: Install with the app's installer and run the harmonic balance engine tests from it
+        run: |
+          addons=$(mktemp -d)
+          LATCHWORKS_ADDONS="$addons" node tools/cli.ts addons install xyce --archive "xyce-${{ matrix.platform }}.tar.gz"
+          LATCHWORKS_ADDONS="$addons" LATCHWORKS_XYCE_REQUIRED=1 node --test test/xyce-hb-engine.test.ts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xyce-${{ matrix.platform }}
+          path: xyce-*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    name: Publish to the prerelease
+    if: ${{ !cancelled() && inputs.publish && inputs.parts == 'all' }}
+    needs: [openems, xyce]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          ls -l dist
+          if gh release view "$ADDONS_RELEASE" >/dev/null 2>&1; then
+            echo "$ADDONS_RELEASE exists already: publish a new build as the next release." >&2
+            exit 1
+          fi
+          gh release create "$ADDONS_RELEASE" dist/*.tar.gz --prerelease --target "$GITHUB_SHA" \
+            --title "Latchworks add-ons (openEMS ${OPENEMS_COMMIT:0:7}, Xyce $XYCE_VERSION)" \
+            --notes "On-demand programs the Latchworks app installs when asked, built by .github/workflows/addons.yml at $GITHUB_SHA: openEMS (GPL-3.0-or-later, https://github.com/thliebig/openEMS/tree/$OPENEMS_COMMIT, with CSXCAD $CSXCAD_COMMIT and fparser $FPARSER_COMMIT, LGPL-3.0-or-later) and Xyce $XYCE_VERSION serial (GPL-3.0-or-later, https://github.com/Xyce/Xyce/tree/Release-$XYCE_VERSION). Each archive's MANIFEST lists its sources. Not an app release."
+      - name: The pins for core/addons.json
+        run: |
+          for f in dist/*.tar.gz; do
+            printf '%s  "sha256": "%s", "size": %s\n' "$(basename "$f")" "$(sha256sum "$f" | cut -d' ' -f1)" "$(stat -c %s "$f")"
+          done | tee -a "$GITHUB_STEP_SUMMARY"

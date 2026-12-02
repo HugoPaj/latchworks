@@ -21,6 +21,8 @@ const PREFIX: Partial<Record<Part["kind"], string>> = {
   opamp: "U",
   tline: "T",
   balun: "K",
+  sparam: "SP",
+  mutual: "K",
   verilog: "VL",
   extsubckt: "X",
   block: "X",

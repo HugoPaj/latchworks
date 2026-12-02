@@ -12,6 +12,8 @@ import { actions, derived, useApp } from "../store.ts";
 import { ShareDialog } from "../collab/Share.tsx";
 import { Dialog } from "./Dialog.tsx";
 import { GmidAssistantBody } from "./GmidAssistant.tsx";
+import { RfAssistantBody } from "./RfAssistant.tsx";
+import { RfMatchBody } from "./RfMatchPanel.tsx";
 import { PdkToolsBody } from "./PdkToolsModal.tsx";
 import { SimSetupBody } from "./SimSetup.tsx";
 import { SymbolEditorBody } from "./SymbolEditor.tsx";
@@ -21,19 +23,33 @@ import { VerificationToolsBody } from "./VerificationToolsModal.tsx";
 import { AgentConnectBody } from "./AgentConnectModal.tsx";
 import { RunHistoryBody } from "./RunHistory.tsx";
 import { GdsImportBody } from "./GdsImport.tsx";
+import { AddonsBody } from "./Addons.tsx";
 
-function Shell(props: { title: string; children: React.ReactNode; wide?: boolean; className?: string }) {
+function Shell(props: { title: string; children: React.ReactNode; wide?: boolean; className?: string; floating?: boolean; windowName?: string }) {
   return (
-    <Dialog title={props.title} wide={props.wide} className={props.className} onClose={() => useApp.setState({ modal: null })}>
+    <Dialog
+      title={props.title}
+      wide={props.wide}
+      className={props.className}
+      floating={props.floating}
+      windowName={props.windowName}
+      onClose={() => useApp.setState({ modal: null })}
+    >
       {props.children}
     </Dialog>
   );
 }
 
 function Shortcuts() {
-  const groups = ["Place", "Edit", "Simulate", "View", "File", "Help"] as const;
+  const workspace = useApp((s) => s.workspace);
+  const groups =
+    workspace === "layout"
+      ? (["Layout", "View", "Edit", "File", "Place", "Simulate", "Digital", "Help"] as const)
+      : workspace === "digital"
+        ? (["Digital", "View", "Edit", "File", "Place", "Simulate", "Layout", "Help"] as const)
+        : (["Place", "Edit", "Simulate", "View", "File", "Layout", "Digital", "Help"] as const);
   return (
-    <Shell title="Keyboard shortcuts" wide>
+    <Shell title="Keyboard shortcuts" wide floating windowName="lw-shortcuts">
       <div className="shortcut-grid">
         {groups.map((g) => (
           <section key={g}>
@@ -48,6 +64,7 @@ function Shortcuts() {
           <div className="shortcut"><span>Start a wire</span><kbd>Click a pin</kbd></div>
           <div className="shortcut"><span>Plot a net</span><kbd>Double-click a wire</kbd></div>
           <div className="shortcut"><span>Open a block</span><kbd>Double-click it</kbd></div>
+          <div className="shortcut"><span>Context menu</span><kbd>Right-click</kbd></div>
           <div className="shortcut"><span>Pan</span><kbd>Right-drag or Space-drag</kbd></div>
           <div className="shortcut"><span>Zoom</span><kbd>Scroll</kbd></div>
           <div className="shortcut"><span>Add to selection</span><kbd>Shift-click</kbd></div>
@@ -105,7 +122,7 @@ function SimSetup() {
   const d = derived();
   if (!d) return null;
   return (
-    <Shell title="Simulation settings" className="sim-dialog">
+    <Shell title="Simulation settings" className="sim-dialog" floating windowName="lw-sim-setup">
       <SimSetupBody />
     </Shell>
   );
@@ -127,7 +144,7 @@ function Netlist() {
   const log = sim.cellId === d.cell.id ? sim.log || sim.error?.log || "" : "";
   const shown = tab === "netlist" ? text : log;
   return (
-    <Shell title={`What the simulator sees: “${d.cell.name}”`} wide>
+    <Shell title={`SPICE netlist · “${d.cell.name}”`} wide floating windowName="lw-netlist">
       <div className="row-between">
         <div className="seg" role="group">
           <button className={tab === "netlist" ? "on" : ""} onClick={() => setTab("netlist")}>SPICE netlist</button>
@@ -137,7 +154,7 @@ function Netlist() {
       </div>
       {tab === "netlist" && problem && <p className="form-error">The netlist cannot be built yet: {problem}</p>}
       <pre className="log tall">{shown || (tab === "log" ? "No simulation has been run for this schematic yet." : "")}</pre>
-      {tab === "netlist" && <p className="muted small"><code>{"{models}"}</code> stands for the folder holding the {d.env.pdk.manifest.name} model files; Latchworks fills it in when it runs the simulator.</p>}
+      {tab === "netlist" && <p className="muted small"><code>{"{models}"}</code> resolves to the {d.env.pdk.manifest.name} model directory during simulation.</p>}
     </Shell>
   );
 }
@@ -168,7 +185,7 @@ function SymbolEditorModal() {
   const d = derived();
   if (!d) return null;
   return (
-    <Shell title={`Symbol for “${d.cell.name}”`} wide>
+    <Shell title={`Symbol for “${d.cell.name}”`} wide floating windowName="lw-symbol">
       <SymbolEditorBody />
     </Shell>
   );
@@ -198,7 +215,7 @@ function ImportXschemModal() {
   const count = Object.keys(files).length;
   return (
     <Shell title="Import Xschem schematics (.sch / .sym)" wide>
-      <p className="muted">Choose one or more <code>.sch</code> and <code>.sym</code> files (e.g. from Tiny Tapeout or IIC-OSIC-TOOLS), or paste a schematic below. PDK devices, wires, pins, labels and hierarchical blocks are converted automatically.</p>
+      <p className="muted">Select <code>.sch</code> / <code>.sym</code> files or paste a schematic below. PDK devices, wires, pins, labels, and hierarchy are converted automatically.</p>
       <div className="row" style={{ gap: 8, margin: "8px 0" }}>
         <input
           type="file"
@@ -257,7 +274,7 @@ function ImportSubcktModal() {
 
   return (
     <Shell title="Import SPICE .subckt library" wide>
-      <p className="muted">Import standard cells (SKY130/GF180/IHP stdcells), third-party macromodels, or post-layout extracted SPICE subcircuits. Imported subcircuits appear in the Project Browser under <b>SPICE Libraries</b> ready to place.</p>
+      <p className="muted">Import standard cells, macromodels, or extracted SPICE subcircuits. Added under <b>SPICE Libraries</b> in the Project Browser.</p>
       <div className="row" style={{ gap: 8, margin: "8px 0" }}>
         <input
           type="file"
@@ -298,13 +315,16 @@ export function Modals() {
   if (modal === "symbol") return <SymbolEditorModal />;
   if (modal === "import-xschem") return <ImportXschemModal />;
   if (modal === "import-subckt") return <ImportSubcktModal />;
-  if (modal === "gmid") return <Shell title="gm/ID Transistor Sizing Assistant" wide><GmidAssistantBody /></Shell>;
-  if (modal === "pdk-tools") return <Shell title="PDKs" wide><PdkToolsBody /></Shell>;
+  if (modal === "gmid") return <Shell title="gm/ID Transistor Sizing Assistant" wide floating windowName="lw-gmid"><GmidAssistantBody /></Shell>;
+  if (modal === "rf-sizing") return <Shell title="RF Transistor Sizing · fT, fmax, NFmin" wide floating windowName="lw-rf-sizing"><RfAssistantBody /></Shell>;
+  if (modal === "rf-match") return <Shell title="Impedance Matching Network" wide floating windowName="lw-rf-match"><RfMatchBody /></Shell>;
+  if (modal === "pdk-tools") return <Shell title="PDKs" wide floating windowName="lw-pdk-tools"><PdkToolsBody /></Shell>;
   if (modal === "templates") return <NewCellDialog template={STARTER_TEMPLATES[0].id} />;
-  if (modal === "verification") return <Shell title="Analog Verification · Optimizer, Sensitivity & SOA Lint" wide><VerificationToolsBody /></Shell>;
-  if (modal === "tapeout") return <Shell title="Tapeout & Ecosystem Export" wide><TapeoutModalBody /></Shell>;
+  if (modal === "verification") return <Shell title="Analog Verification · Optimizer, Sensitivity & SOA Lint" wide floating windowName="lw-verification"><VerificationToolsBody /></Shell>;
+  if (modal === "tapeout") return <Shell title="Tapeout & Ecosystem Export" wide floating windowName="lw-tapeout"><TapeoutModalBody /></Shell>;
   if (modal === "agent") return <Shell title="Connect AI Agent (MCP)" wide><AgentConnectBody /></Shell>;
-  if (modal === "runs") return <Shell title="Run history" wide><RunHistoryBody /></Shell>;
+  if (modal === "runs") return <Shell title="Run history" wide floating windowName="lw-runs"><RunHistoryBody /></Shell>;
   if (modal === "gds-import") return <Shell title="Import GDS or OASIS" wide><GdsImportBody /></Shell>;
+  if (modal === "addons") return <Shell title="Add-ons · openEMS, Xyce" wide><AddonsBody /></Shell>;
   return null;
 }

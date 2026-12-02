@@ -1,10 +1,8 @@
 // Bottom panel tab: live design checks. Click one to jump to it.
 
-import { Icon } from "./Icon.tsx";
 import { addPart } from "../../../core/model/edit.ts";
 import type { Issue } from "../../../core/model/checks.ts";
 import { actions, derived, useApp } from "../store.ts";
-import { copyBrief } from "./AgentConnectModal.tsx";
 
 export function useIssues(): Issue[] {
   useApp((s) => s.project);
@@ -22,15 +20,12 @@ function checksSummary(issues: { severity: string }[]): string {
 export function Checks() {
   const issues = useIssues();
   const empty = useApp((s) => (derived(s)?.cell.parts.length ?? 0) === 0);
-  if (empty) return <div className="checks-empty muted">Checks appear here while you draw. Start by placing a transistor from the list on the left.</div>;
+  if (empty) return <div className="checks-empty muted">Checks run live as you draw.</div>;
   if (issues.length === 0) return <div className="checks-empty good">No problems found. Ready to simulate.</div>;
   return (
     <div className="checks-wrap">
     <div className="checks-bar">
       <span className="muted small">{checksSummary(issues)} Click one to show it on the sheet.</span>
-      <button className="ghost small with-ico" data-agent="copy-checks" title="Copy a compact context packet about these issues to paste into an AI agent" onClick={() => copyBrief("general", { checks: true, specs: false, op: true, drc: false })}>
-        <Icon name="copy" size={13} /> Copy for AI
-      </button>
     </div>
     <ul className="checks">
       {issues.map((issue) => (

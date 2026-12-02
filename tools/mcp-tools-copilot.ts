@@ -170,7 +170,7 @@ export function parseConstraint(o: Record<string, any>, list: LayoutConstraint[]
   if (kind === "device") {
     if (!o.device) throw new ToolError(`${where}.device is required.`);
     if (o.orientation !== undefined && !ORIENTATIONS.includes(o.orientation)) throw new ToolError(`${where}.orientation must be one of ${ORIENTATIONS.join(", ")}.`);
-    return { id: o.id ?? freeConstraintId(list, kind), kind, device: String(o.device), ...bool("dummies"), ...bool("guardRing"), ...bool("isolatedWell"), ...(o.orientation ? { orientation: o.orientation } : {}), ...(o.folds !== undefined ? { folds: Number(o.folds) } : {}) };
+    return { id: o.id ?? freeConstraintId(list, kind), kind, device: String(o.device), ...bool("dummies"), ...bool("guardRing"), ...bool("isolatedWell"), ...bool("doubleGateContact"), ...(o.orientation ? { orientation: o.orientation } : {}), ...(o.folds !== undefined ? { folds: Number(o.folds) } : {}) };
   }
   throw new ToolError(`${where}.kind must be matched-group, symmetry, net or device.`);
 }
@@ -229,7 +229,7 @@ function applyOp(L: LayoutCell, op: Record<string, any>, ctx: PatchCtx): { layou
     case "regenerate_device": {
       if (!op.device || !L.devices.some((d) => d.id === op.device)) throw new ToolError(`regenerate_device needs device: one of ${L.devices.map((d) => d.id).join(", ")}.`);
       const patch: Record<string, unknown> = {};
-      for (const k of ["dummies", "guardRing", "isolatedWell"]) if (op[k] !== undefined) patch[k] = !!op[k];
+      for (const k of ["dummies", "guardRing", "isolatedWell", "doubleGateContact"]) if (op[k] !== undefined) patch[k] = !!op[k];
       if (op.orientation !== undefined) {
         if (!ORIENTATIONS.includes(op.orientation)) throw new ToolError(`orientation must be one of ${ORIENTATIONS.join(", ")}.`);
         patch.orientation = op.orientation;

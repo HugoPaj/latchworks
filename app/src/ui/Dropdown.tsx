@@ -7,13 +7,14 @@ export function Dropdown(props: { button: ReactNode; className?: string; title?:
   const ref = useRef<HTMLSpanElement>(null);
   useEffect(() => {
     if (!open) return;
+    const win = ref.current?.ownerDocument.defaultView ?? window;
     const away = (e: PointerEvent) => !ref.current?.contains(e.target as Node) && setOpen(false);
     const key = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
-    window.addEventListener("pointerdown", away);
-    window.addEventListener("keydown", key);
+    win.addEventListener("pointerdown", away);
+    win.addEventListener("keydown", key);
     return () => {
-      window.removeEventListener("pointerdown", away);
-      window.removeEventListener("keydown", key);
+      win.removeEventListener("pointerdown", away);
+      win.removeEventListener("keydown", key);
     };
   }, [open]);
   // A menu that would run past the edge of the window is moved back inside it; one taller
@@ -22,24 +23,25 @@ export function Dropdown(props: { button: ReactNode; className?: string; title?:
   useLayoutEffect(() => {
     const el = menu.current;
     if (!open || !el) return;
+    const win = el.ownerDocument.defaultView ?? window;
     const fit = () => {
       el.style.marginLeft = "";
       el.style.maxHeight = "";
       const r = el.getBoundingClientRect();
       const edge = 8;
-      const over = r.right - (window.innerWidth - edge);
+      const over = r.right - (win.innerWidth - edge);
       const dx = over > 0 ? -Math.min(over, Math.max(0, r.left - edge)) : r.left < edge ? edge - r.left : 0;
       if (dx) el.style.marginLeft = `${dx}px`;
-      if (r.bottom > window.innerHeight - edge) {
-        el.style.maxHeight = `${Math.max(120, window.innerHeight - edge - r.top)}px`;
+      if (r.bottom > win.innerHeight - edge) {
+        el.style.maxHeight = `${Math.max(120, win.innerHeight - edge - r.top)}px`;
         el.style.overflowY = "auto";
       }
     };
     fit();
     // Inside a scrolling panel the menu may open below the fold: bring it into view.
     el.scrollIntoView({ block: "nearest" });
-    window.addEventListener("resize", fit);
-    return () => window.removeEventListener("resize", fit);
+    win.addEventListener("resize", fit);
+    return () => win.removeEventListener("resize", fit);
   }, [open]);
   return (
     <span className="menu-wrap" ref={ref}>

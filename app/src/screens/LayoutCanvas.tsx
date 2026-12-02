@@ -2,7 +2,7 @@
 // (select, move, route, ruler, rectangle, polygon, path, via, stretch) through the layout store.
 // Drawing is in layout-draw.ts; the view transform and drag state in layout-view.ts.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { drdSnapAndHalos, flattenLayout, LAYER, LAYERS, routeWidthOn, shapeNets, wireParasitics, type DrcViolation, type LayerName, type LayoutCell, type LayoutDevice, type WireTech } from "../../../core/layout.ts";
 import { grow, SpatialIndex } from "../../../core/layout-spatial.ts";
 import { placementContext } from "../../../core/layout-hierarchy.ts";
@@ -11,6 +11,8 @@ import { refAt } from "../../../core/layout-hierarchy.ts";
 import { clearHighlight, highlightDevice, highlightNet, highlightNetAndDevice, requestPlotSignal } from "../model/crossprobe.ts";
 import { useCrossProbe } from "../model/use-crossprobe.ts";
 import { layerAndNetAt, layoutActions, layoutExtraction, markedNets, useLayout, type LayoutDrawOptions, type LayoutTool } from "../model/layout-store.ts";
+import { layoutXlActions } from "../model/layout-xl-store.ts";
+import { usePanels } from "../ui/panels.ts";
 import { actions, derived, useApp } from "../store.ts";
 import { drawLayout, type LayoutFrame } from "./layout-draw.ts";
 import { LayoutGl, type GlLayer } from "./layout-webgl.ts";
@@ -36,10 +38,12 @@ export interface LayoutCanvasProps {
   /** External route session state shared with toolbar/shortcuts. */
   activeRoute?: ActiveRoute | null;
   setActiveRoute?: React.Dispatch<React.SetStateAction<ActiveRoute | null>>;
+  /** Optional status-bar coordinate span updated directly on pointer move. */
+  coordsRef?: RefObject<HTMLSpanElement | null>;
 }
 
 /** Canvas2D view of a layout: pan / zoom, GDS layers, ratsnest, rulers, DRC markers, interactive editing. */
-export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiveRoute: setExtRoute }: LayoutCanvasProps) {
+export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiveRoute: setExtRoute, coordsRef }: LayoutCanvasProps) {
   const wrap = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const glCanvas = useRef<HTMLCanvasElement>(null);
@@ -49,7 +53,6 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
   const snapRef = useRef<SnapTarget | null>(null);
   const halosRef = useRef<LayoutFrame["halos"]>(null);
   const tipRef = useRef<HTMLDivElement>(null);
-  const coordsRef = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ w: 600, h: 400 });
   const viewRef = useRef<View | null>(null);
   const dragRef = useRef<DragState | null>(null);
@@ -60,6 +63,9 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
   const [localRoute, setLocalRoute] = useState<ActiveRoute | null>(null);
   const activeRoute = extRoute !== undefined ? extRoute : localRoute;
   const setActiveRoute = setExtRoute ?? setLocalRoute;
+  const [ctxMenu, setCtxMenu] = useState<{ sx: number; sy: number; wx: number; wy: number; hasTarget: boolean; isRef: boolean } | null>(null);
+  const hints = usePanels((s) => s.hints);
+  const clipboard = useLayout((s) => s.clipboard);
 
   const storeVisible = useLayout((s) => s.visible);
   const storeTool = useLayout((s) => s.tool);
@@ -165,7 +171,8 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
     if (!useGl) return [];
     const out: GlLayer[] = [];
     for (const def of LAYERS) {
-      const list = shapesByLayer.get(def.name);
+      // 45° polygons stay on the Canvas2D overlay (layout-draw.ts): WebGL draws boxes only.
+      const list = shapesByLayer.get(def.name)?.filter((s) => !s.points);
       if (!list?.length) continue;
       const rects = new Float32Array(list.length * 4);
       let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity;
@@ -220,15 +227,10 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
         tip.style.display = "none";
       }
     }
-    const coords = coordsRef.current;
+    const coords = coordsRef?.current;
     const cur = cursorRef.current;
     if (coords) {
-      if (cur && layout) {
-        coords.style.display = "";
-        coords.textContent = `${fmtUm(cur.x)}, ${fmtUm(cur.y)}`;
-      } else {
-        coords.style.display = "none";
-      }
+      coords.textContent = cur && layout ? `${fmtUm(cur.x)}, ${fmtUm(cur.y)}` : "—";
     }
     const c = canvas.current;
     if (c) {
@@ -246,7 +248,7 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
                   ? "default"
                   : "crosshair";
     }
-  }, [layout, tool]);
+  }, [layout, tool, coordsRef]);
 
   // Cancel in-progress route when leaving route mode
   useEffect(() => {
@@ -492,6 +494,7 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
   };
 
   const onDown = (e: React.MouseEvent) => {
+    if (ctxMenu) setCtxMenu(null);
     const view = viewRef.current;
     if (!view) return;
     const { sx, sy } = point(e);
@@ -499,9 +502,9 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
     const sp = snapAt(w);
     const x = sp.x, y = sp.y;
 
-    // Middle/right button always pans
+    // Middle/right button pans (right click without drag opens context menu on mouseup)
     if (e.button === 1 || e.button === 2) {
-      setDragState({ kind: "pan", sx, sy, ov: { ...view } });
+      setDragState({ kind: "pan", sx, sy, ov: { ...view }, right: e.button === 2, moved: false });
       return;
     }
     if (readOnly) {
@@ -692,6 +695,8 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
     cursorRef.current = { x: w.x, y: w.y };
     const drag = dragRef.current;
     if (drag?.kind === "pan") {
+      const moved = drag.moved || Math.hypot(sx - drag.sx, sy - drag.sy) > 4;
+      dragRef.current = { ...drag, moved };
       viewRef.current = { ...drag.ov, ox: drag.ov.ox + (sx - drag.sx), oy: drag.ov.oy + (sy - drag.sy) };
       syncDomOverlays();
       scheduleDraw();
@@ -802,10 +807,25 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
     if (el.textContent !== text) el.textContent = text;
   };
 
-  const onUp = () => {
+  const onUp = (e: React.MouseEvent) => {
     const drag = dragRef.current;
     if (!drag) return;
-    if (drag.kind === "rect") layoutActions.addRect({ x1: drag.x, y1: drag.y, x2: drag.cx, y2: drag.cy });
+    if (drag.kind === "pan" && drag.right && !drag.moved && !readOnly && layout) {
+      viewRef.current = drag.ov;
+      const { sx, sy } = point(e);
+      const w = toWorld(drag.ov, sx, sy);
+      const shapeId = hitShape(w.x, w.y);
+      const dev = hitDevice(w.x, w.y);
+      const ref = !shapeId && !dev ? refAt(layout, w) : null;
+      if (ref) {
+        if (selectedRef !== ref.id) layoutActions.selectRef(ref.id);
+      } else if (shapeId || dev) {
+        if (!(shapeId && selected.includes(shapeId)) && !(dev && selectedInstance === dev.id)) {
+          layoutActions.select(shapeId ? [shapeId] : [], dev?.id ?? undefined);
+        }
+      }
+      setCtxMenu({ sx, sy, wx: w.x, wy: w.y, hasTarget: !!(shapeId || dev || ref), isRef: !!ref });
+    } else if (drag.kind === "rect") layoutActions.addRect({ x1: drag.x, y1: drag.y, x2: drag.cx, y2: drag.cy });
     else if (drag.kind === "chop") {
       if (drag.x !== drag.cx && drag.y !== drag.cy) layoutActions.chop({ x1: drag.x, y1: drag.y, x2: drag.cx, y2: drag.cy });
     } else if (drag.kind === "pinbox") {
@@ -830,6 +850,7 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
   };
 
   const onWheel = (e: React.WheelEvent) => {
+    if (ctxMenu) setCtxMenu(null);
     const view = viewRef.current;
     if (!view) return;
     const { sx, sy } = point(e);
@@ -839,6 +860,23 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
     viewRef.current = { scale, ox: sx - w.x * scale, oy: sy + w.y * scale };
     scheduleDraw();
   };
+
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const onWinDown = (e: MouseEvent) => {
+      if ((e.target as HTMLElement | null)?.closest(".ctx-menu")) return;
+      setCtxMenu(null);
+    };
+    const onWinKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setCtxMenu(null);
+    };
+    window.addEventListener("mousedown", onWinDown);
+    window.addEventListener("keydown", onWinKey);
+    return () => {
+      window.removeEventListener("mousedown", onWinDown);
+      window.removeEventListener("keydown", onWinKey);
+    };
+  }, [ctxMenu]);
 
   const drawOpts = useMemo<LayoutDrawOptions>(() => ({ viaFrom, viaTo, pathScale, arrayOpen: false, rows: 1, cols: 2, pitchX: 0, pitchY: 0 }), [viaFrom, viaTo, pathScale]);
 
@@ -866,36 +904,71 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
       />
       {!layout && <div className="si-empty">No layout yet.</div>}
       <div ref={tipRef} className="si-tip" style={{ display: "none" }} />
-      {!readOnly && tool === "route" && (
+      {!readOnly && hints && tool === "route" && (
         <div className="si-route-hint">
           {activeRoute
             ? routeMode === "assisted"
-              ? `Assisted route of ${activeRoute.net || "the net"}: click the end; the router goes round the other nets · Esc cancels`
-              : `Routing ${activeRoute.net || "net"} on ${activeRoute.layer}${routeMode === "manual" ? "" : ` (${routeMode})`} · Space flips elbow · 1-7 switches metal + via · Enter / dbl-click finishes · Esc cancels`
+              ? `Assisted route of ${activeRoute.net || "the net"}: click end · Esc cancels`
+              : `Routing ${activeRoute.net || "net"} on ${activeRoute.layer} · Space flips elbow · 1–7 metal+via · Enter/dbl-click finishes`
             : routeMode === "shield"
-              ? "Shield: click a routed wire to put shield wires of the shield net beside it"
-              : `Route (${activeLayer}, ${routeMode}): click to start · 1-7 switches metal`}
+              ? "Shield: click a routed wire to add shield wires"
+              : `Route (${activeLayer}, ${routeMode}): click to start · 1–7 switches metal`}
         </div>
       )}
-      {!readOnly && TOOL_HINT[tool] && <div className="si-route-hint" data-layout="tool-hint">{TOOL_HINT[tool]!(activeLayer, drawOpts)}</div>}
-      <div ref={coordsRef} className="si-coords" style={{ display: "none" }} />
+      {!readOnly && hints && TOOL_HINT[tool] && <div className="si-route-hint" data-layout="tool-hint">{TOOL_HINT[tool]!(activeLayer, drawOpts)}</div>}
       <div ref={hudRef} className="si-hud" style={{ display: "none" }} data-layout="hud" />
-      {!readOnly && layout && <HeatLegend mode={overlayMode} overlay={overlay} />}
+      {!readOnly && layout && overlayMode !== "none" && <HeatLegend mode={overlayMode} overlay={overlay} />}
+      {ctxMenu && (
+        <div
+          className="ctx-menu"
+          role="menu"
+          data-layout="ctx-menu"
+          style={{
+            left: Math.max(4, Math.min(ctxMenu.sx, size.w - 190)),
+            top: Math.max(4, Math.min(ctxMenu.sy, size.h - 260)),
+          }}
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          {ctxMenu.hasTarget ? (
+            <>
+              <button role="menuitem" onClick={() => { setCtxMenu(null); layoutXlActions.toggleInspector(true); }}><span>Inspect</span><kbd>Q</kbd></button>
+              <button role="menuitem" onClick={() => { setCtxMenu(null); layoutActions.rotateInstance(); }}><span>Rotate</span><kbd>R</kbd></button>
+              <button role="menuitem" onClick={() => { setCtxMenu(null); layoutActions.flipInstance(undefined, "x"); }}><span>Flip H</span><kbd>H</kbd></button>
+              <button role="menuitem" onClick={() => { setCtxMenu(null); layoutActions.flipInstance(undefined, "y"); }}><span>Flip V</span><kbd>Shift+H</kbd></button>
+              {ctxMenu.isRef && <button role="menuitem" onClick={() => { setCtxMenu(null); layoutActions.descend(); }}><span>Descend</span><kbd>X</kbd></button>}
+              <button role="menuitem" onClick={() => { setCtxMenu(null); layoutActions.markNetAt({ x: ctxMenu.wx, y: ctxMenu.wy }, false); }}><span>Mark Net</span></button>
+              <hr />
+              <button role="menuitem" onClick={() => { setCtxMenu(null); layoutActions.duplicateSelection(); }}><span>Duplicate</span><kbd>Ctrl+D</kbd></button>
+              <button role="menuitem" className="danger" onClick={() => { setCtxMenu(null); layoutActions.deleteSelected(); }}><span>Delete</span><kbd>Del</kbd></button>
+            </>
+          ) : (
+            <>
+              <button role="menuitem" onClick={() => { setCtxMenu(null); layoutActions.setTool("route"); }}><span>Route</span><kbd>W</kbd></button>
+              <button role="menuitem" onClick={() => { setCtxMenu(null); layoutActions.setTool("select"); }}><span>Select</span><kbd>V</kbd></button>
+              <button role="menuitem" onClick={() => { setCtxMenu(null); layoutActions.zoomTo(); }}><span>Fit</span><kbd>F</kbd></button>
+              {clipboard && <button role="menuitem" onClick={() => { setCtxMenu(null); layoutActions.paste(); }}><span>Paste</span><kbd>Ctrl+V</kbd></button>}
+              <hr />
+              <button role="menuitem" onClick={() => { setCtxMenu(null); layoutActions.setShowRatsnest(!showRatsnest); }}><span>Toggle Ratsnest</span></button>
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 }
 
 const OVERLAY_LABEL: Record<OverlayMode, string> = { none: "No overlay", ir: "IR drop", em: "EM current density", impact: "Parasitic impact" };
 
-/** The overlay picker and, with an overlay on, its colour bar (min → limit or worst) and the jump to the worst place. */
+/** When an overlay is active, its colour bar (min → limit or worst) and the jump to the worst place. */
 function HeatLegend({ mode, overlay }: { mode: OverlayMode; overlay: Overlay | null }) {
   const busy = usePexTools((s) => s.heatBusy);
   return (
     <div className="si-heat" data-layout="overlay" onMouseDown={(e) => e.stopPropagation()}>
-      <select aria-label="Heatmap overlay" value={mode} data-layout="overlay-mode" onChange={(e) => pexTools.setOverlay(e.target.value as OverlayMode)}>
-        {(Object.keys(OVERLAY_LABEL) as OverlayMode[]).map((m) => <option key={m} value={m}>{OVERLAY_LABEL[m]}</option>)}
-      </select>
-      {mode !== "none" && !overlay && <div className="si-heat-note">{busy ? "Solving the operating point…" : mode === "impact" ? "Rank nets by spec impact (PEX drawer) to see this." : "Compute IR drop & EM (PEX drawer) to see this."}</div>}
+      <div className="si-heat-head">
+        <span>{OVERLAY_LABEL[mode]}</span>
+        <button className="x" title="Clear overlay" aria-label="Close overlay" onClick={() => pexTools.setOverlay("none")}>×</button>
+      </div>
+      {!overlay && <div className="si-heat-note">{busy ? "Solving the operating point…" : mode === "impact" ? "Rank nets by spec impact (PEX drawer) to see this." : "Compute IR drop & EM (PEX drawer) to see this."}</div>}
       {overlay && (
         <>
           <div className="si-heat-bar" style={{ background: heatGradient() }} />

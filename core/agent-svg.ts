@@ -117,6 +117,9 @@ function symbolBody(part: Part, env: Env, ink: string): string {
       return `${L(0, 0, 0, -4)}`;
     case "noconn":
       return `${L(-6, -6, 6, 6)}${L(-6, 6, 6, -6)}`;
+    case "mutual":
+      // Two coupled coils with the coupling bars between them.
+      return `<path d="M-16,-12 a4,3 0 0 1 0,8 a4,3 0 0 1 0,8 a4,3 0 0 1 0,8" fill="none"/><path d="M16,-12 a4,3 0 0 0 0,8 a4,3 0 0 0 0,8 a4,3 0 0 0 0,8" fill="none"/>${L(-3, -12, -3, 12)}${L(3, -12, 3, 12)}`;
     default: {
       // Boxes for blocks, Verilog, controlled sources, switches, lines...
       const b = safePartBox({ ...part, x: 0, y: 0, rot: 0, flip: false }, env, { x1: -30, y1: -20, x2: 30, y2: 20 });
@@ -153,6 +156,9 @@ function partValue(part: Part, env: Env): string {
   }
   if (part.kind === "block") return env.project.cells.find((c) => c.id === part.cell)?.name ?? "block";
   if (part.kind === "opamp") return `A=${eng(part.gain ?? 0)}`;
+  if (part.kind === "sparam") return part.touchstoneName ?? (part.touchstone ? `${part.ports ?? 2}-port` : "no file");
+  if (part.kind === "mutual") return `k=${part.k ?? 0.7} (${part.l1 || "?"}, ${part.l2 || "?"})`;
+  if (part.kind === "tline") return `${part.z0 ?? 50} Ω ${eng(part.td ?? 1e-9, "s")}`;
   return "";
 }
 

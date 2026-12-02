@@ -2,7 +2,9 @@
 // kept `keepout` from the drawn shapes of their layer (and from the other layers the package names),
 // `spacing` from each other, inside the chip area, until the layer meets its density limits.
 // Fill shapes carry no net (role "fill"): extraction leaves them out, so LVS does not change, and
-// GDS export writes them on the foundry's fill datatype. Pure: PDK-agnostic.
+// GDS export writes them on the foundry's fill datatype. A shape with role "keepout" (an RF
+// inductor's magnetic keep-out) blocks fill on its layer, or on every layer when it is drawn on a
+// marker layer. Pure: PDK-agnostic.
 
 import type { Pdk } from "./pdk.ts";
 import { chipArea, densityReport, densityRules, unionArea, type DensityReport } from "./density.ts";
@@ -57,6 +59,12 @@ export function addFill(layout: LayoutCell, pdk: Pdk, opts: FillOptions = {}): F
     const flat = flattenLayout({ ...cell, shapes }).shapes;
     const keep: Box[] = [];
     for (const s of flat) {
+      // An RF keep-out (an inductor's, a transformer's, a line's) on a marker layer (GUARD,
+      // BOUNDARY): no fill of any layer inside it. On a mask layer it blocks that layer's fill.
+      if (s.role === "keepout" && LAYER[s.layer].kind === "marker") {
+        keep.push(grow(s, f.spacing));
+        continue;
+      }
       if (s.layer === layer) keep.push(grow(s, s.role === "fill" ? f.spacing : f.keepout));
       // Other layers' fill is no obstacle (the foundries space fill from drawn shapes only).
       const extra = s.role === "fill" ? undefined : f.keepoutLayers?.[s.layer];

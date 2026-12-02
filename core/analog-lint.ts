@@ -1,7 +1,8 @@
 // Safe-operating-area (SOA) and analog tapeout linter: gate-oxide / junction overstress in
 // the DC operating point and in transient peaks, current-mirror and differential-pair
 // matching, bulk ties and floating gates, self-biased loops without a startup path, and
-// electromigration current density of the routed metal.
+// electromigration current density of the routed metal; and RF checks: two-port stability
+// over an S-parameter sweep, AC-coupled nets left without a DC path, and RF port impedances.
 //
 // PDK-agnostic: voltage limits come from each device's ratings and supply domain in the
 // PDK package; nothing here names a specific PDK. Pure: runs in the UI and in Node.
@@ -13,9 +14,10 @@ import { findDevice, type Pdk, type PdkDevice } from "./pdk.ts";
 import { flattenCircuit, type FlatDevice } from "./sensitivity.ts";
 import type { PlotLike } from "./optimizer.ts";
 import { irDrop, formatVolts, type IrDropReport } from "./ir-drop.ts";
+import { twoPortMetrics, type ComplexSeries } from "./rf.ts";
 
 export type LintSeverity = "error" | "warning" | "info";
-export type LintCategory = "soa" | "matching" | "bulk" | "bias" | "em" | "ir";
+export type LintCategory = "soa" | "matching" | "bulk" | "bias" | "em" | "ir" | "rf";
 
 export interface AnalogLintFinding {
   /** Stable id: category, rule and subject. */
@@ -88,6 +90,8 @@ export interface AnalogLintInput {
   /** Current through each device (A), by path; read from `op` when left out. */
   deviceCurrents?: Record<string, number>;
   options?: AnalogLintOptions;
+  /** Two-port S-parameters (ports 1 and 2) over frequency, for the RF stability check. */
+  sp?: { freq: ArrayLike<number>; s11: ComplexSeries; s12: ComplexSeries; s21: ComplexSeries; s22: ComplexSeries } | null;
 }
 
 // ---------- helpers ----------
@@ -446,6 +450,9 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
     add({ severity: hasSources ? "error" : "info", category: "bias", rule: "floating-gate", device: t.path, net: t.g, message: `${t.path}: gate net ${t.g} is not driven by anything (only gates or capacitors connect to it). Its voltage is undefined, set by leakage and charge.`, fix: "Connect the gate to a bias, a signal source or a defined node; tie unused devices off to their source rail." });
   }
 
+  // ---------- RF ----------
+  rfChecks(input, flat, railV, ports, drivers, mos, add);
+
   // ---------- startup risk of self-biased loops ----------
   const biasNets = new Set(mos.filter((t) => t.d === t.g).map((t) => t.g));
   const edges = new Map<string, Set<string>>();
@@ -591,7 +598,7 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
 
   const order: Record<LintSeverity, number> = { error: 0, warning: 1, info: 2 };
   findings.sort((a, b) => order[a.severity] - order[b.severity] || a.category.localeCompare(b.category) || (a.device ?? a.net ?? "").localeCompare(b.device ?? b.net ?? ""));
-  const byCategory: Record<LintCategory, number> = { soa: 0, matching: 0, bulk: 0, bias: 0, em: 0, ir: 0 };
+  const byCategory: Record<LintCategory, number> = { soa: 0, matching: 0, bulk: 0, bias: 0, em: 0, ir: 0, rf: 0 };
   for (const f of findings) byCategory[f.category]++;
   return {
     findings,
@@ -605,6 +612,137 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
     checked: { devices: mos.length + others.length, dc: dcChecked, transient: tranChecked, layout: layoutChecked },
     ...(ir ? { irDrop: ir } : {}),
   };
+}
+
+// ---------- RF ----------
+
+type AddFinding = (f: Omit<AnalogLintFinding, "id"> & { id?: string }) => void;
+
+/** Pins of an instance that conduct DC between each other (groups), for the DC-path check. */
+function dcGroups(f: FlatDevice, pdk: Pdk): string[][] {
+  const inst = f.inst as unknown as Record<string, unknown>;
+  const n = f.nets;
+  const all = Object.values(n);
+  if ("passive" in inst) return inst.passive === "c" ? [] : [all];
+  if ("source" in inst) return inst.source === "voltage" ? [all] : [];
+  if ("port" in inst || "probe" in inst || "switch" in inst || "balun" in inst) return [all];
+  if ("controlled" in inst) return inst.controlled === "vcvs" || inst.controlled === "ccvs" ? [[n.p, n.n]] : [];
+  if ("behavioral" in inst) return inst.behavioral === "voltage" ? [[n.p, n.n]] : [];
+  if ("opamp" in inst) return [[n.out, "0"]];
+  if ("tline" in inst) return [[n.p1, n.p2], [n.n1, n.n2]];
+  if ("device" in inst) {
+    let dev: PdkDevice;
+    try {
+      dev = findDevice(pdk, (inst as unknown as DeviceInstance).device);
+    } catch {
+      return [all];
+    }
+    if (dev.kind === "capacitor") return [];
+    if (dev.kind === "nmos" || dev.kind === "pmos") return [dev.pins.filter((p) => p.role !== "gate").map((p) => n[p.name]).filter(Boolean)];
+    return [all];
+  }
+  if ("block" in inst || "nets" in inst) return [Object.values(n)];
+  return [];
+}
+
+function rfChecks(input: AnalogLintInput, flat: FlatDevice[], railV: Map<string, number>, ports: Set<string>, drivers: Map<string, number>, mos: Mos[], add: AddFinding) {
+  // Two-port stability across the whole S-parameter sweep.
+  const sp = input.sp;
+  if (sp && sp.freq.length) {
+    const met = twoPortMetrics(sp.s11, sp.s12, sp.s21, sp.s22);
+    let worst = -1;
+    for (let i = 0; i < met.mu.length; i++) if (Number.isFinite(met.mu[i]) && (worst < 0 || met.mu[i] < met.mu[worst])) worst = i;
+    let worstK = -1;
+    for (let i = 0; i < met.k.length; i++) if (Number.isFinite(met.k[i]) && (worstK < 0 || met.k[i] < met.k[worstK])) worstK = i;
+    const fq = (i: number) => `${Number((sp.freq[i] / 1e9).toPrecision(3))} GHz`;
+    if (worst >= 0 && (met.mu[worst] < 1 || (worstK >= 0 && met.k[worstK] < 1))) {
+      const mu = met.mu[worst];
+      add({
+        id: "rf-rf-stability",
+        severity: mu < 1 ? "error" : "warning",
+        category: "rf",
+        rule: "rf-stability",
+        value: mu,
+        limit: 1,
+        unit: "",
+        message: `The two-port is only conditionally stable: µ falls to ${mu.toFixed(3)} at ${fq(worst)}${worstK >= 0 ? ` and Rollett K to ${met.k[worstK].toFixed(3)} at ${fq(worstK)}` : ""}. Some source or load impedances make it oscillate.`,
+        fix: "Add resistive loading or feedback where µ dips (a series gate resistor, a shunt RC at the drain or a resistor in the LC tank), or improve the reverse isolation with a cascode. Check the stability circles on the Smith chart.",
+      });
+    }
+  }
+
+  // AC-coupled nets with no DC path to ground or a supply.
+  const parent = new Map<string, string>();
+  const find = (a: string): string => {
+    let r = a;
+    while (parent.has(r) && parent.get(r) !== r) r = parent.get(r)!;
+    parent.set(a, r);
+    return r;
+  };
+  const union = (a: string, b: string) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent.set(ra, rb);
+  };
+  const nets = new Set<string>();
+  const capNets = new Map<string, string[]>();
+  for (const f of flat) {
+    for (const v of Object.values(f.nets)) {
+      nets.add(v);
+      if (!parent.has(v)) parent.set(v, v);
+    }
+    for (const g of dcGroups(f, input.pdk)) for (let i = 1; i < g.length; i++) union(g[0], g[i]);
+    const isCap = ("passive" in f.inst && (f.inst as { passive: string }).passive === "c") || ("device" in f.inst && (() => {
+      try {
+        return findDevice(input.pdk, (f.inst as DeviceInstance).device).kind === "capacitor";
+      } catch {
+        return false;
+      }
+    })());
+    if (isCap) for (const v of Object.values(f.nets)) capNets.set(v, [...(capNets.get(v) ?? []), f.path]);
+  }
+  const anchors = new Set<string>(["0", ...railV.keys(), ...ports, ...(input.options?.supplyNets ?? []).map(lc), ...(input.circuit.globals ?? []).map(lc)]);
+  const grounded = new Set<string>();
+  for (const a of anchors) if (parent.has(a)) grounded.add(find(a));
+  const gateOnly = new Set(mos.filter((t) => !drivers.has(t.g)).map((t) => t.g));
+  const islands = new Map<string, string[]>();
+  for (const n of nets) {
+    if (anchors.has(n) || gateOnly.has(n)) continue;
+    const r = find(n);
+    if (grounded.has(r)) continue;
+    islands.set(r, [...(islands.get(r) ?? []), n]);
+  }
+  for (const group of islands.values()) {
+    const caps = [...new Set(group.flatMap((n) => capNets.get(n) ?? []))];
+    if (!caps.length) continue;
+    const gates = mos.filter((t) => group.includes(t.g)).map((t) => t.path);
+    const name = group.sort()[0];
+    add({
+      id: `rf-rf-floating-dc-${name}`,
+      severity: "warning",
+      category: "rf",
+      rule: "rf-floating-dc",
+      net: name,
+      devices: [...caps, ...gates],
+      message: `${group.length > 1 ? `Nets ${group.slice(0, 4).join(", ")}${group.length > 4 ? "…" : ""} have` : `Net ${name} has`} no DC path to ground or a supply: ${caps.length > 1 ? "capacitors" : "capacitor"} ${caps.slice(0, 4).join(", ")} AC-couple ${group.length > 1 ? "them" : "it"}${gates.length ? ` into the gate of ${gates.join(", ")}` : ""}. The DC voltage is undefined (the simulator holds it with leakage alone).`,
+      fix: `Add a bias path to ${name}: a large resistor (10–100 kΩ) or an RF choke (an inductor well above the signal's reactance) to a bias voltage or to ground, or a bias tee.`,
+    });
+  }
+
+  // RF ports: impedance and numbering.
+  const seen = new Map<number, string>();
+  for (const f of flat) {
+    if (!("port" in f.inst)) continue;
+    const pi = f.inst as unknown as { id: string; port: number; z0: number };
+    if (!(pi.z0 > 0)) {
+      add({ id: `rf-rf-port-z0-${f.path}`, severity: "error", category: "rf", rule: "rf-port-z0", device: f.path, value: pi.z0, unit: "Ω", message: `RF port ${f.path} has Z0 = ${pi.z0} Ω; a port needs a positive reference impedance.`, fix: "Set the port's Z0 to the system impedance, usually 50 Ω." });
+    } else if (pi.z0 < 5 || pi.z0 > 500) {
+      add({ id: `rf-rf-port-z0-${f.path}`, severity: "warning", category: "rf", rule: "rf-port-z0", device: f.path, value: pi.z0, unit: "Ω", message: `RF port ${f.path} has an unusual Z0 of ${Number(pi.z0.toPrecision(4))} Ω; S-parameters and powers are referred to it.`, fix: "Use 50 Ω (or 75 Ω / 100 Ω differential) unless the port really faces that impedance; put a matching network in the schematic instead." });
+    }
+    const other = seen.get(pi.port);
+    if (other) add({ id: `rf-rf-port-num-${pi.port}`, severity: "error", category: "rf", rule: "rf-port-z0", device: f.path, devices: [other, f.path], message: `RF ports ${other} and ${f.path} both have port number ${pi.port}; S-parameters cannot tell them apart.`, fix: "Number the RF ports 1, 2, 3… once each." });
+    else seen.set(pi.port, f.path);
+  }
 }
 
 // ---------- building the input from simulator results ----------
@@ -628,7 +766,7 @@ export function vectorToNet(vector: string): string | null {
  * Lint input from a run's plots: device operating points and net voltages from the operating
  * point, and net waveforms from the first transient analysis.
  */
-export function lintInputFromPlots(circuit: Circuit, pdk: Pdk, plots: PlotLike[]): Pick<AnalogLintInput, "op" | "netVoltages" | "transient"> {
+export function lintInputFromPlots(circuit: Circuit, pdk: Pdk, plots: PlotLike[]): Pick<AnalogLintInput, "op" | "netVoltages" | "transient" | "sp"> {
   const opPlot = plots.find((p) => /operating point/i.test(p.name) || (plots.length === 1 && p.data.every((c) => c.length === 1)));
   let op: OpValues[] | null = null;
   let netVoltages: Record<string, number> | null = null;
@@ -663,5 +801,16 @@ export function lintInputFromPlots(circuit: Circuit, pdk: Pdk, plots: PlotLike[]
       transient = { time: tran.data[ti], nets };
     }
   }
-  return { op, netVoltages, transient };
+  let sp: AnalogLintInput["sp"] = null;
+  const spPlot = plots.find((p) => /^sp analysis/i.test(p.name));
+  if (spPlot?.imag) {
+    const names = plotVars(spPlot).map(lc);
+    const c = (n: string): ComplexSeries | null => {
+      const i = names.indexOf(n);
+      return i >= 0 && spPlot.imag?.[i] ? { re: spPlot.data[i], im: spPlot.imag[i] } : null;
+    };
+    const [s11, s12, s21, s22] = ["s_1_1", "s_1_2", "s_2_1", "s_2_2"].map(c);
+    if (s11 && s12 && s21 && s22) sp = { freq: spPlot.data[0], s11, s12, s21, s22 };
+  }
+  return { op, netVoltages, transient, sp };
 }

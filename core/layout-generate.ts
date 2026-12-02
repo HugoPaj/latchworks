@@ -72,6 +72,8 @@ export interface GenerateOptions {
   pinEdges?: Record<string, PinEdge>;
   /** Matched groups (modgens), symmetry and per-device overrides (`core/layout-constraints.ts`). */
   layoutConstraints?: LayoutConstraint[];
+  /** RF: gate contacts at both ends of every single MOS strip's fingers (a device override can set it per transistor). */
+  doubleGateContact?: boolean;
 }
 
 /**
@@ -196,7 +198,7 @@ export function buildUnits(circuit: Circuit, env: LayoutEnv, opts: GenerateOptio
   const rest = mos.filter((s) => !used.has(s.id)).sort((a, b) => (a.kind === b.kind ? 0 : a.kind === "pmos" ? -1 : 1));
   for (const sp of rest) {
     const dc = devC.get(sp.id);
-    const o = { dummies: dc?.dummies ?? !!opts.addDummies, guard: dc?.guardRing ?? !!opts.guardRings };
+    const o = { dummies: dc?.dummies ?? !!opts.addDummies, guard: dc?.guardRing ?? !!opts.guardRings, doubleGate: dc?.doubleGateContact ?? !!opts.doubleGateContact };
     let u: Unit | null = null;
     if (dc?.folds && dc.folds > 1) {
       try {

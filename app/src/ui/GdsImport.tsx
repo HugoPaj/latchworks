@@ -10,6 +10,7 @@ import type { GdsLibrary } from "../../../core/gds.ts";
 import { LAYERS, layerTitle, maskLayer, type LayerName } from "../../../core/layout.ts";
 import { layoutActions } from "../model/layout-store.ts";
 import { actions, derived, useApp } from "../store.ts";
+import { Select } from "./Select.tsx";
 
 interface GdsImportState {
   name: string;
@@ -75,10 +76,12 @@ export function GdsImportBody() {
         {name}: {cells.length} cell{cells.length === 1 ? "" : "s"}. The imported cell replaces the layout of the open schematic cell; Ctrl+Z brings the old one back. Polygons and paths become the rectangles the editor draws with.
       </p>
       <label className="field">
-        <span>Cell to import</span>
-        <select data-gds="cell" value={cell} onChange={(e) => useGdsImport.setState({ cell: e.target.value })}>
-          {cells.map((c) => <option key={c} value={c}>{c}</option>)}
-        </select>
+        <span className="field-label">Cell to import</span>
+        <span className="field-input">
+          <Select data-gds="cell" value={cell} onChange={(e) => useGdsImport.setState({ cell: e.target.value })}>
+            {cells.map((c) => <option key={c} value={c}>{c}</option>)}
+          </Select>
+        </span>
       </label>
       {use.unmapped.length ? (
         <>
@@ -95,7 +98,7 @@ export function GdsImportBody() {
                     <td>{k}{u.name ? ` (${u.name})` : ""}</td>
                     <td>{u.shapes + u.texts}</td>
                     <td>
-                      <select aria-label={`Read ${k} as`} value={map[k] ?? ""} onChange={(e) => {
+                      <Select aria-label={`Read ${k} as`} value={map[k] ?? ""} onChange={(e) => {
                         const next = { ...map };
                         if (e.target.value) next[k] = e.target.value as LayerName;
                         else delete next[k];
@@ -103,7 +106,7 @@ export function GdsImportBody() {
                       }}>
                         <option value="">Leave out</option>
                         {layers.map((l) => <option key={l.name} value={l.name}>{layerTitle(pdk, l.name)}</option>)}
-                      </select>
+                      </Select>
                     </td>
                     <td className="muted">{map[k] ? `Read as ${layerTitle(pdk, map[k])}.` : u.fix}</td>
                   </tr>

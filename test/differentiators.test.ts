@@ -39,10 +39,11 @@ function inverterNetlist(pdk: Pdk, sim?: Partial<Cell["sim"]>) {
 }
 
 test("harmonic-balance directive lists the tones and their harmonics", () => {
-  assert.deepEqual(buildHarmonicBalanceDirective([1e9]), [".hb 1000000000", ".options hbint numfreq=7 tahb=0"]);
+  assert.deepEqual(buildHarmonicBalanceDirective([1e9]), [".hb 1000000000", ".options hbint numfreq=7"]);
+  assert.deepEqual(buildHarmonicBalanceDirective([1e9], { method: "hb", startupPeriods: 3 }), [".hb 1000000000", ".options hbint numfreq=7 tahb=2"]);
   assert.deepEqual(buildHarmonicBalanceDirective([{ freq: 2.4e9, harmonics: 9 }, { freq: 2.41e9, harmonics: 3 }], { startupPeriods: 2, method: "tahb" }), [
     ".hb 2400000000 2410000000",
-    ".options hbint numfreq={9,3} startupperiods=2 tahb=1",
+    ".options hbint numfreq=9,3 startupperiods=2 tahb=1",
   ]);
   assert.throws(() => buildHarmonicBalanceDirective([]), /at least one tone/);
   assert.throws(() => buildHarmonicBalanceDirective([-1]), /above zero/);
@@ -166,7 +167,7 @@ test("listSimulators reports all three engines with capabilities; missing engine
     const r = await runOnEngine("xyce", inverterNetlist(first), first);
     assert.equal(r.ok, false);
     if (!r.ok) {
-      assert.match(r.install!, /Install it from/);
+      assert.match(r.install!, /Xyce add-on.*install it from https:\/\/xyce\.sandia\.gov/);
       assert.match(r.netlist, /\.print tran/, "the adapted netlist comes back for inspection");
     }
     assert.throws(() => simulatorAdapter("spectre"), /Unknown simulator/);
@@ -431,8 +432,8 @@ test("the validator explains what is wrong with a broken package", () => {
 
 // ---------- starter templates ----------
 
-test("the starter library has seven templates in four categories", () => {
-  assert.deepEqual(STARTER_TEMPLATES.map((t) => t.id), ["miller_opamp", "folded_cascode", "ring_vco", "strongarm", "ldo", "bandgap", "rf_lna"]);
+test("the starter library has ten templates in four categories", () => {
+  assert.deepEqual(STARTER_TEMPLATES.map((t) => t.id), ["miller_opamp", "folded_cascode", "ring_vco", "strongarm", "ldo", "bandgap", "rf_lna", "rf_lc_vco", "rf_mixer", "rf_pa"]);
   assert.deepEqual([...new Set(STARTER_TEMPLATES.map((t) => t.category))].sort(), ["Analog", "Mixed-Signal", "Oscillators", "RF"]);
   for (const t of STARTER_TEMPLATES) assert.ok(t.description.length > 40 && t.highlights.length >= 3 && t.analyses.length >= 1);
   assert.throws(() => createTemplateCell("nope", first), /No starter circuit/);
@@ -442,7 +443,7 @@ test("the starter library has seven templates in four categories", () => {
 });
 
 for (const id of ids) {
-  test(`all seven starter templates pass the design checks and plan on ${id}`, () => {
+  test(`all ten starter templates pass the design checks and plan on ${id}`, () => {
     const pdk = pdks[id];
     for (const t of STARTER_TEMPLATES) {
       const project = templateProject(t.id, pdk);
@@ -451,7 +452,7 @@ for (const id of ids) {
       const issues = runChecks(cell, env);
       assert.deepEqual(issues.filter((i) => i.severity === "error").map((i) => i.title), [], `${t.id}: no errors`);
       // The only warning: ideal parts inside the cell that the layout will not hold (the loads are off chip).
-      const noLayout: Record<string, string[]> = { miller_opamp: ["CC", "RZ"], ldo: ["U1", "R1", "R2"], bandgap: ["R1", "R2", "U1"], rf_lna: ["LS", "LD", "RD", "CD", "COUT", "CIN", "LG", "CEX", "RB"] };
+      const noLayout: Record<string, string[]> = { miller_opamp: ["CC", "RZ"], ldo: ["U1", "R1", "R2"], bandgap: ["R1", "R2", "U1"], rf_lna: ["LS", "LD", "RD", "CD", "COUT", "CIN", "LG", "CEX", "RB"], rf_lc_vco: ["L1", "R1", "L2", "R2", "CT"], rf_mixer: ["RL1", "RL2", "CL", "CIN", "RB1", "CLO", "RB2"], rf_pa: ["LD", "RD", "CD", "COUT", "LM", "CM", "CIN", "LG", "RB"] };
       const want = noLayout[cell.name] ?? [];
       assert.deepEqual(issues.filter((i) => i.id !== "no-layout").map((i) => i.title), [], `${t.id}: no other warnings`);
       const warned = issues.find((i) => i.id === "no-layout");

@@ -1,0 +1,37 @@
+{
+  "release": "addons-v1",
+  "baseUrl": "https://github.com/HugoPaj/latchworks/releases/download/addons-v1",
+  "addons": [
+    {
+      "id": "openems",
+      "name": "openEMS",
+      "description": "Full-wave 3-D electromagnetic solver (FDTD). Runs the layout's EM jobs (Verify → PEX → EM, `cli em --solver openems`): S-parameters of inductors, transformers, lines and pads up to tens of GHz, where FastHenry's quasi-static answer stops.",
+      "version": "0.0.36-c4f1f50",
+      "capabilities": ["em-fdtd"],
+      "license": "GPL-3.0-or-later",
+      "homepage": "https://www.openems.de",
+      "program": "openEMS",
+      "env": "LATCHWORKS_OPENEMS",
+      "archives": {
+        "linux-x64": { "file": "openems-linux-x64.tar.gz", "sha256": null, "size": null },
+        "darwin-arm64": { "file": "openems-darwin-arm64.tar.gz", "sha256": null, "size": null },
+        "win32-x64": { "file": "openems-win32-x64.tar.gz", "sha256": null, "size": null }
+      }
+    },
+    {
+      "id": "xyce",
+      "name": "Xyce",
+      "description": "Sandia's SPICE engine, serial build. Adds harmonic balance (single- and multi-tone .HB, oscillator HB) and .LIN S-parameters as an engine choice (Simulate → Analyses → Advanced → Engine).",
+      "version": "7.9.0",
+      "capabilities": ["hb", "hb-multitone", "hb-oscillator", "lin", "noise"],
+      "license": "GPL-3.0-or-later",
+      "homepage": "https://xyce.sandia.gov",
+      "program": "Xyce",
+      "env": "LATCHWORKS_XYCE",
+      "archives": {
+        "linux-x64": { "file": "xyce-linux-x64.tar.gz", "sha256": null, "size": null },
+        "darwin-arm64": { "file": "xyce-darwin-arm64.tar.gz", "sha256": null, "size": null }
+      }
+    }
+  ]
+}

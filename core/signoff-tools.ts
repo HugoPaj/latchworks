@@ -1,5 +1,7 @@
 // The sign-off programs that ship with Latchworks (KLayout, Magic, Netgen; built by
-// .github/workflows/signoff-tools.yml, installed by `npm run setup`, bundled by tools/bundle.ts).
+// .github/workflows/signoff-tools.yml, installed by `npm run setup`, bundled by tools/bundle.ts),
+// and the EM solver FastHenry beside them (`fasthenry/`, from signoff-tools-v2 on: optional, a
+// build without it runs EM jobs only with a FastHenry the user installs).
 // Each tool's folder holds a `tool.json` saying how to start it:
 //
 //   { "tool": "magic", "version": "8.3.709",
@@ -16,9 +18,14 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { cacheRoot, platformKey, resourcesRoot } from "./pdk-node.ts";
 
+// Once signoff-tools-v2 (with fasthenry-<platform>.tar.zst) is published: set "signoff-tools-v2"
+// here and run `node tools/setup.ts --update-lock` to pin its archives in tools/engines.lock.json.
 export const SIGNOFF_TOOLS_RELEASE = "signoff-tools-v1";
 export type BundledToolName = "klayout" | "magic" | "netgen";
 export const BUNDLED_TOOLS: BundledToolName[] = ["klayout", "magic", "netgen"];
+/** Programs that may sit beside the sign-off tools but that a release need not have. */
+export type OptionalToolName = "fasthenry";
+export const OPTIONAL_BUNDLED_TOOLS: OptionalToolName[] = ["fasthenry"];
 
 export interface ToolSpec {
   tool: string;
@@ -34,8 +41,8 @@ export interface ToolSpec {
 export interface ToolLaunch {
   program: string;
   version: string | null;
-  /** Where it came from: the bundled folder, LATCHWORKS_<TOOL>, or PATH. */
-  source: "bundled" | "env" | "path";
+  /** Where it came from: the bundled folder, LATCHWORKS_<TOOL>, an add-on (core/addons.ts), or PATH. */
+  source: "bundled" | "env" | "path" | "addon";
   prefixArgs: string[];
   env: Record<string, string>;
   argStyle?: "strmrun";
@@ -61,7 +68,7 @@ export function signoffToolsDir(): string | null {
 
 /** A bundled tool's start-up, read from `<signoff>/<tool>/tool.json`; null when it is not bundled. */
 export function bundledTool(name: string, root = signoffToolsDir()): ToolLaunch | null {
-  if (!root || !(BUNDLED_TOOLS as string[]).includes(name)) return null;
+  if (!root || !([...BUNDLED_TOOLS, ...OPTIONAL_BUNDLED_TOOLS] as string[]).includes(name)) return null;
   const dir = join(root, name);
   let spec: ToolSpec;
   try {

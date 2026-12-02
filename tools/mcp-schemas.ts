@@ -72,6 +72,7 @@ const CONSTRAINT = S.obj(
     isolatedWell: S.bool("device: a well of its own (PMOS)."),
     orientation: S.str("device: orientation.", { enum: ["R0", "R90", "R180", "R270", "MX", "MY"] }),
     folds: S.num("device: rows (MOS) or legs (resistor)."),
+    doubleGateContact: S.bool("device: RF MOS gate contacts at both ends of the fingers (about a quarter of the gate resistance)."),
   },
   ["kind"],
   "A layout constraint.",
@@ -169,7 +170,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
     title: "Patch schematic",
     description: [
       "Semantic, netlist-first schematic editing: never give coordinates. Ops run in order; parts are auto-placed on free grid spots, wired with stubs + net labels (nets named 0/gnd become ground, vdd/vdd_<supply> become supply symbols), beautified and design-checked. Atomic by default: if the patch adds new check errors nothing changes.",
-      'Ops: {op:"add_device", name?, device:"nmos"|"pmos"|<pdk id>, params:{w,l,nf,m} (µm), connections:{d:"out",g:"in",s:"0",b:"0"}} · {op:"add_part", kind:"res|cap|ind|vsource|isource|vdd|gnd|pin|label|iprobe|port|opamp|verilog|block", name?, props:{value:"10k"|dc:1.8|"vdd"|ac:1|pulse:{v1,v2,period,...}|sine:{...}|dir:"in|out|inout|power|ground"|cell:"child"}, connections:{p:"out",n:"0"}} · {op:"remove_part", name} · {op:"set_params", name, params:{w:2,l:0.5}|{value:"2p"}|{dc:0.9,ac:1}|{offChip:true} (offChip: a testbench part, such as a load, that the chip does not need)} · {op:"set_vars", vars:{wn:"2"}, scope:"cell"|"project"} · {op:"connect", net:"out", pins:["M1.d","M2.d"]} (moves those pins onto the net) · {op:"rename_net", from, to} · {op:"insert_template", templateId, cellName?, mode:"new_cell"|"replace"}.',
+      'Ops: {op:"add_device", name?, device:"nmos"|"pmos"|<pdk id>, params:{w,l,nf,m} (µm), connections:{d:"out",g:"in",s:"0",b:"0"}} · {op:"add_part", kind:"res|cap|ind|vsource|isource|vdd|gnd|pin|label|iprobe|port|opamp|tline|balun|sparam|mutual|verilog|block", name?, props:{value:"10k"|dc:1.8|"vdd"|ac:1|pulse:{v1,v2,period,...}|sine:{...}|dir:"in|out|inout|power|ground"|cell:"child"|port: powerDbm,freq,power2Dbm,freq2,z0|sparam: touchstone (file text),touchstoneName,ports (pins p1..pN)|mutual: l1,l2 (inductor names),k}, connections:{p:"out",n:"0"}} · {op:"remove_part", name} · {op:"set_params", name, params:{w:2,l:0.5}|{value:"2p"}|{dc:0.9,ac:1}|{offChip:true} (offChip: a testbench part, such as a load, that the chip does not need)} · {op:"set_vars", vars:{wn:"2"}, scope:"cell"|"project"} · {op:"connect", net:"out", pins:["M1.d","M2.d"]} (moves those pins onto the net) · {op:"rename_net", from, to} · {op:"insert_template", templateId, cellName?, mode:"new_cell"|"replace"}.',
       `Templates: ${STARTER_TEMPLATES.map((x) => x.id).join(", ")}. Pin names: d/g/s/b (MOS), p/n (two-terminal, also +/-), inp/inn/out (opamp).`,
     ].join("\n"),
     inputSchema: S.obj(
@@ -184,7 +185,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
               }),
               name: S.str("Part name (e.g. M1, R1, VIN)."),
               device: S.str("add_device: role (nmos, pmos, ...) or PDK device id."),
-              kind: S.str("add_part: part kind (res, cap, ind, vsource, isource, vdd, gnd, pin, label, iprobe, port, opamp, verilog, block)."),
+              kind: S.str("add_part: part kind (res, cap, ind, vsource, isource, vdd, gnd, pin, label, iprobe, port, opamp, tline, balun, sparam, mutual, verilog, block)."),
               params: S.obj(
                 {
                   w: S.num("MOS width in µm (SI strings also accepted)."),
@@ -234,7 +235,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
   },
   set_analyses: {
     title: "Set analyses",
-    description: "Configures simulation of a cell. Give an object to turn an analysis on (merged with defaults), or pass {on:false} / false to turn it off. tran:{stop,step,uic?} · op:true · dc:{source,start,stop,step} · ac:{input,start,stop,points} · noise:{output,input,start,stop} · stb:{probe} · sp:{start,stop} · hb:{f1,f2?,harmonics} (harmonic balance, Xyce) · pz:{input,output,transfer:'vol'|'cur'} (poles and zeros, ngspice; runs alone) · tranNoise:{source,density,fmax} (white noise on a DC source during tran, ngspice) · sweep:{target:'temp'|'V1'|'M1.w'|'var:x',start,stop,count,scale} · mc:{runs,seed} · engine:ngspice|xyce|vacask · temp (°C) · corner (project-wide).",
+    description: "Configures simulation of a cell. Give an object to turn an analysis on (merged with defaults), or pass {on:false} / false to turn it off. tran:{stop,step,uic?} · op:true · dc:{source,start,stop,step} · ac:{input,start,stop,points} · noise:{output,input,start,stop} · stb:{probe} · sp:{start,stop} · hb:{f1,f2?,harmonics} (harmonic balance, Xyce) · pz:{input,output,transfer:'vol'|'cur'} (poles and zeros, ngspice; runs alone) · tranNoise:{source,density,fmax} (white noise on a DC source during tran, ngspice) · pnoise:{output,ref?,settle?,scale?,extraDensity?,offsets?} (oscillator phase noise from transient noise on every resistor, ngspice; turns tran on; result: phaseNoise with f_osc, jitter, L(Δf), FoM) · loadPull:{port,input?,f0,grid:'polar'|'list',magMax?,rings?,spokes?,center?:{mag,angleDeg},points?:[{mag,angleDeg}]} (one transient per load Γ; result: loadPull with Γopt for Pout and PAE, contours) · sweep:{target:'temp'|'V1'|'M1.w'|'var:x',start,stop,count,scale} · mc:{runs,seed} · engine:ngspice|xyce|vacask · temp (°C) · corner (project-wide).",
     inputSchema: S.obj({
       cell: CELL,
       experiment: EXPERIMENT,
@@ -248,6 +249,8 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
       hb: S.obj({ on: S.bool("Set false to disable (default true)."), f1: S.num("Fundamental tone frequency (Hz)."), f2: S.num("Optional second tone frequency (Hz)."), harmonics: S.num("Number of harmonics (default 7).") }, [], "Harmonic balance settings (Xyce)."),
       pz: S.obj({ on: S.bool("Set false to disable (default true)."), input: S.str("Input net."), output: S.str("Output net."), transfer: S.str("Transfer type.", { enum: ["vol", "cur"] }) }, [], "Pole-zero analysis settings (ngspice)."),
       tranNoise: S.obj({ on: S.bool("Set false to disable (default true)."), source: S.str("DC source name."), density: S.num("Noise density (V/√Hz or A/√Hz)."), fmax: S.num("Max noise frequency (Hz).") }, [], "Transient noise settings (ngspice)."),
+      pnoise: S.obj({ on: S.bool("Set false to disable (default true)."), output: S.str("Oscillator output net."), ref: S.str("Reference net for a differential output (default ground)."), settle: S.num("Start-up time left out (s)."), scale: S.num("Amplitude scale of the injected noise, taken off afterwards (default 1)."), fmax: S.num("Noise bandwidth (Hz; default 1/(4·step))."), extraDensity: S.num("Extra white noise current across the output for active devices (A/√Hz)."), offsets: S.arr(S.num("Offset (Hz)."), "Offsets to report L at.") }, [], "Phase noise from transient noise (ngspice)."),
+      loadPull: S.obj({ on: S.bool("Set false to disable (default true)."), port: S.str("Load port name."), input: S.str("Driving RF port (default: the other port with a power)."), f0: S.num("Fundamental (Hz)."), grid: S.str("Point grid.", { enum: ["polar", "list"] }), magMax: S.num("Largest |Γ| (polar)."), rings: S.num("Rings (polar)."), spokes: S.num("Points per ring (polar)."), center: S.obj({ mag: S.num("|Γ| of the centre."), angleDeg: S.num("Angle of the centre (°).") }, ["mag", "angleDeg"], "Centre of the polar grid."), points: S.arr(S.obj({ mag: S.num("|Γ|."), angleDeg: S.num("Angle (°).") }, ["mag", "angleDeg"], "A load point."), "Load points (list).") }, [], "Load-pull settings (transient per load point)."),
       sweep: S.obj({ on: S.bool("Set false to disable (default true)."), target: S.str("Sweep target: 'temp', source name, 'M1.w', or 'var:name'."), start: S.num("Start value."), stop: S.num("Stop value."), count: S.num("Point count."), scale: S.str("Sweep scale.", { enum: ["lin", "log"] }) }, [], "Parameter sweep settings."),
       mc: S.obj({ on: S.bool("Set false to disable (default true)."), runs: S.num("Monte Carlo runs."), seed: S.num("Random seed.") }, [], "Monte Carlo settings."),
       engine: S.str("Simulator engine.", { enum: [...SIMULATOR_ENGINES] }),
@@ -454,7 +457,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
   },
   set_layout_constraints: {
     title: "Set layout constraints",
-    description: "Adds, updates (by id), replaces, removes (ids) or clears the cell's layout constraints: matched-group {devices, pattern common-centroid-1d|common-centroid-2d|interdigitated, dummies?, guardRing?} · symmetry {axis, pairs:[[a,b]], selfSymmetric?} · net {net, role diff-pair|shielded|supply|clock, partnerNet?, minWidthUm?, shieldNet?} · device {device, dummies?, guardRing?, isolatedWell?, orientation?, folds?}. Validated against the schematic (refused when a device or net is unknown unless force=true) and saved on the cell (a live session with review mode on shows it as a proposal). Returns how the current layout meets them.",
+    description: "Adds, updates (by id), replaces, removes (ids) or clears the cell's layout constraints: matched-group {devices, pattern common-centroid-1d|common-centroid-2d|interdigitated, dummies?, guardRing?} · symmetry {axis, pairs:[[a,b]], selfSymmetric?} · net {net, role diff-pair|shielded|supply|clock, partnerNet?, minWidthUm?, shieldNet?} · device {device, dummies?, guardRing?, isolatedWell?, orientation?, folds?, doubleGateContact?}. Validated against the schematic (refused when a device or net is unknown unless force=true) and saved on the cell (a live session with review mode on shows it as a proposal). Returns how the current layout meets them.",
     inputSchema: S.obj(
       {
         action: S.str("What to do.", { enum: ["add", "update", "replace", "remove", "clear"] }),

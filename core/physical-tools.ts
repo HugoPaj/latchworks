@@ -4,12 +4,14 @@
 // A tool is found as LATCHWORKS_<TOOL>, else the bundled copy, else on PATH.
 // Do not import this module from browser code: it uses node:child_process.
 
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import type { SignoffJob, SignoffRun, SignoffStepResult } from "./signoff.ts";
+import { EM_TOOL_INFO, EM_TOOLS, type EmJob, type EmRun, type EmStepResult, type EmTool, type EmToolInfo } from "./em-job.ts";
 import { bundledTool, launchCommand, TECH_LINK, techNeedsLink, type ToolLaunch } from "./signoff-tools.ts";
+import { addonLaunch } from "./addons-node.ts";
 
 export type PhysicalTool = "klayout" | "netgen" | "magic" | "yosys" | "openroad";
 
@@ -20,8 +22,8 @@ export interface ToolInfo {
   path: string | null;
   /** What Latchworks would use it for. */
   role: string;
-  /** Where it was found: the copy bundled with Latchworks, LATCHWORKS_<TOOL>, or PATH. */
-  source?: "bundled" | "env" | "path";
+  /** Where it was found: the copy bundled with Latchworks, LATCHWORKS_<TOOL>, an add-on, or PATH. */
+  source?: "bundled" | "env" | "path" | "addon";
 }
 
 const TOOLS: Record<PhysicalTool, { args: string[]; role: string; env: string }> = {
@@ -240,4 +242,126 @@ function unlinkDir(at: string) {
   } catch {
     // already gone
   }
+}
+
+// ---------- EM jobs (core/em-job.ts) ----------
+
+/**
+ * How to start an EM program: LATCHWORKS_<TOOL> when it names a file, else the installed add-on
+ * (openEMS, core/addons.ts), else the bundled copy (FastHenry), else PATH.
+ */
+export function emToolLaunch(tool: EmTool, path?: string): ToolLaunch | null {
+  const info = EM_TOOL_INFO[tool];
+  if (!info) return null;
+  const fromEnv = process.env[info.env];
+  if (fromEnv && existsSync(fromEnv) && statSync(fromEnv).isFile()) return { program: fromEnv, version: null, source: "env", prefixArgs: [], env: {}, paths: "native" };
+  const addon = info.addon ? addonLaunch(info.addon) : null;
+  if (addon) return addon;
+  const bundled = info.bundled ? bundledTool(tool) : null;
+  if (bundled) return bundled;
+  const found = which(info.program, path);
+  return found ? { program: found, version: null, source: "path", prefixArgs: [], env: {}, paths: "native" } : null;
+}
+
+/** Which EM programs are here (nothing is run). */
+export function detectEmTools(path?: string): Record<EmTool, EmToolInfo> {
+  return Object.fromEntries(
+    EM_TOOLS.map((t) => {
+      const l = emToolLaunch(t, path);
+      return [t, { name: t, available: !!l, path: l?.program ?? null, version: l?.version ?? null, source: l?.source ?? null }];
+    }),
+  ) as Record<EmTool, EmToolInfo>;
+}
+
+const PLAIN = /^[A-Za-z0-9_.$-]+$/;
+
+/**
+ * Runs an EM job: writes its files into a fresh folder, runs each step's program there with
+ * nothing on its input and reads the outputs back. `signal` stops it (the result then says
+ * `cancelled`); `timeoutMs` (default 30 minutes) per step. Never rejects: a missing program is
+ * reported in the result. The folder is removed afterwards.
+ */
+export async function runEmJob(job: EmJob, opts: { timeoutMs?: number; path?: string; signal?: AbortSignal } = {}): Promise<EmRun> {
+  const started = Date.now();
+  const steps: EmStepResult[] = [];
+  const outputs: Record<string, string> = {};
+  if (!job.steps?.length) return { steps, outputs, durationMs: 0 };
+  const dir = mkdtempSync(join(tmpdir(), `latchworks-em-${job.solver}-`));
+  let cancelled = false;
+  try {
+    for (const f of job.files) if (PLAIN.test(f.name)) writeFileSync(join(dir, f.name), f.content);
+    for (const step of job.steps) {
+      if (opts.signal?.aborted) {
+        cancelled = true;
+        break;
+      }
+      const launch = (EM_TOOLS as string[]).includes(step.tool) ? emToolLaunch(step.tool, opts.path) : null;
+      if (!launch) {
+        steps.push({ tool: step.tool, code: null, stdout: "", stderr: (EM_TOOLS as string[]).includes(step.tool) ? "" : "Not an EM program.", missing: true });
+        break;
+      }
+      const cmd = launchCommand(launch, step.args.filter((a) => typeof a === "string"));
+      const r = await runProcess(cmd.program, cmd.args, { cwd: dir, env: cmd.env, timeoutMs: opts.timeoutMs ?? 1_800_000, signal: opts.signal });
+      steps.push({ tool: step.tool, code: r.code, stdout: r.stdout, stderr: r.stderr, program: launch.program, source: launch.source });
+      if (r.cancelled) {
+        cancelled = true;
+        break;
+      }
+      if (r.code !== 0) break;
+    }
+    if (!cancelled) for (const name of job.outputs) {
+      const f = join(dir, name);
+      if (PLAIN.test(name) && existsSync(f)) outputs[name] = readFileSync(f, "utf8");
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  return { steps, outputs, durationMs: Date.now() - started, ...(cancelled ? { cancelled: true } : {}) };
+}
+
+/** Runs a program to its end (or the timeout, or the signal); output is kept to its last 4 MB. */
+function runProcess(program: string, args: string[], o: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number; signal?: AbortSignal }): Promise<{ code: number | null; stdout: string; stderr: string; cancelled: boolean }> {
+  return new Promise((done) => {
+    const keep = (s: string) => (s.length > 4_000_000 ? s.slice(-4_000_000) : s);
+    let stdout = "", stderr = "", cancelled = false, timedOut = false;
+    let child: ReturnType<typeof spawn>;
+    try {
+      // Its own process group on Unix, so a cancel stops a wrapper script's children too.
+      child = spawn(program, args, { cwd: o.cwd, env: o.env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, detached: process.platform !== "win32" });
+    } catch (e) {
+      done({ code: null, stdout: "", stderr: `Could not start ${program}: ${(e as Error).message}`, cancelled: false });
+      return;
+    }
+    child.stdout!.setEncoding("utf8").on("data", (d: string) => (stdout = keep(stdout + d)));
+    child.stderr!.setEncoding("utf8").on("data", (d: string) => (stderr = keep(stderr + d)));
+    const killAll = () => {
+      try {
+        if (process.platform !== "win32" && child.pid) process.kill(-child.pid, "SIGKILL");
+        else child.kill();
+      } catch {
+        child.kill();
+      }
+    };
+    const stop = () => {
+      cancelled = true;
+      killAll();
+    };
+    if (o.signal?.aborted) stop();
+    else o.signal?.addEventListener("abort", stop, { once: true });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killAll();
+    }, o.timeoutMs);
+    let settled = false;
+    const finish = (code: number | null, extra = "") => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      o.signal?.removeEventListener("abort", stop);
+      const note = cancelled ? "\nCancelled." : timedOut ? `\nStopped after ${Math.round(o.timeoutMs / 1000)} seconds.` : "";
+      done({ code: cancelled || timedOut ? null : code, stdout, stderr: stderr + extra + note, cancelled });
+    };
+    child.on("error", (e) => finish(null, `\nCould not start ${program}: ${e.message}`));
+    child.on("close", (code) => finish(code));
+  });
 }

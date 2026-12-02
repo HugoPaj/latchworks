@@ -4,13 +4,20 @@ name: Sign-off tools
 #   klayout-<platform>.tar.zst       KLayout (batch only: strmrun, no Qt, no Python, no GUI)
 #                                    with the Ruby it runs the decks in;
 #   magic-netgen-<platform>.tar.zst  Magic and Netgen, headless (Tcl only), on one Tcl runtime
-#                                    (Windows: built under Cygwin, with its runtime DLLs).
+#                                    (Windows: built under Cygwin, with its runtime DLLs);
+#   fasthenry-<platform>.tar.zst     FastHenry, the EM solver of the app's EM jobs (plain C, no
+#                                    libraries; Windows: MSYS2 UCRT64, linked statically).
 # Each tool's folder has a tool.json that core/signoff-tools.ts and the desktop backend read.
-# Then every PDK's foundry decks run with them on every OS (test/signoff-engine.test.ts).
+# Then every PDK's foundry decks run with them on every OS (test/signoff-engine.test.ts), and
+# FastHenry solves every PDK's spiral against the built-in extraction
+# (test/em-correlation-engine.test.ts).
 #
 # The archives are published as assets of the prerelease named by SIGNOFF_RELEASE (when run
 # with "publish"); tools/engines.lock.json pins their SHA-256 and `npm run setup` installs them.
 # A new build of the tools goes into a new release (signoff-tools-v2, ...), never over v1.
+# v2 adds FastHenry; publish it with "all" (the app takes every archive from one release), then
+# set SIGNOFF_TOOLS_RELEASE in core/signoff-tools.ts to it and run
+# `node tools/setup.ts --update-lock` to pin the archives in tools/engines.lock.json.
 
 on:
   workflow_dispatch:
@@ -18,7 +25,7 @@ on:
       parts:
         description: Which builds to run (the decks run only with "all")
         type: choice
-        options: [all, klayout, magic-netgen]
+        options: [all, klayout, magic-netgen, fasthenry]
         default: all
       publish:
         description: Upload the archives to the prerelease (only when it has none yet)
@@ -30,12 +37,14 @@ env:
   TCL_VERSION: 8.6.16
   MAGIC_VERSION: 8.3.709
   NETGEN_VERSION: 1.5.272
-  SIGNOFF_RELEASE: signoff-tools-v1
+  FASTHENRY_VERSION: 3.0.1
+  FASTHENRY_COMMIT: 363e43ed57ad3b9affa11cba5a86624fad0edaa9
+  SIGNOFF_RELEASE: signoff-tools-v2
 
 jobs:
   klayout:
     name: KLayout for ${{ matrix.platform }}
-    if: inputs.parts != 'magic-netgen'
+    if: inputs.parts == 'all' || inputs.parts == 'klayout'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -181,7 +190,7 @@ jobs:
 
   magic-netgen:
     name: Magic and Netgen for ${{ matrix.platform }}
-    if: inputs.parts != 'klayout'
+    if: inputs.parts == 'all' || inputs.parts == 'magic-netgen'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -272,10 +281,65 @@ jobs:
           path: magic-netgen-*.tar.zst
           if-no-files-found: error
 
-  # Every PDK's foundry decks, run with the packed tools only (nothing else on PATH).
+  fasthenry:
+    name: FastHenry for ${{ matrix.platform }}
+    if: inputs.parts == 'all' || inputs.parts == 'fasthenry'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux-x64, os: ubuntu-24.04 }
+          - { platform: darwin-arm64, os: macos-15 }
+          - { platform: win32-x64, os: windows-2022 }
+    defaults:
+      run:
+        shell: ${{ matrix.os == 'windows-2022' && 'msys2 {0}' || 'bash' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build tools (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y build-essential zstd
+      - name: Build tools (macOS)
+        if: runner.os == 'macOS'
+        run: brew install zstd
+      - name: Build tools (Windows)
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            git make perl zstd
+            mingw-w64-ucrt-x86_64-gcc
+      # Builds, smoke-tests (a straight wire: R and L against their closed forms) and packs it.
+      - name: Build
+        run: bash tools/signoff-tools/build-fasthenry.sh "$RUNNER_TEMP/fh-work" pack
+      - name: Run FastHenry from the pack, in another folder
+        run: |
+          dir=$(mktemp -d)
+          cp -R pack/. "$dir/"
+          prog=$(sed -n 's/.*"program": "\([^"]*\)".*/\1/p' "$dir/fasthenry/tool.json")
+          t=$(mktemp -d)
+          printf '.units um\nN1 x=0 y=0 z=0\nN2 x=500 y=0 z=0\nE1 N1 N2 w=5 h=1 sigma=58 nwinc=3 nhinc=1\n.external N1 N2 P1\n.freq fmin=1e9 fmax=1e9 ndec=1\n.end\n' > "$t/w.inp"
+          (cd "$t" && PATH=/usr/bin:/bin "$dir/fasthenry/$prog" w.inp)
+          grep -q "Impedance matrix for frequency = 1e+09 1 x 1" "$t/Zc.mat"
+          cat "$t/Zc.mat"
+      - name: Archive
+        run: |
+          COPYFILE_DISABLE=1 tar -C pack -cf - . | zstd -19 -T0 -o "fasthenry-${{ matrix.platform }}.tar.zst"
+          ls -l fasthenry-*.tar.zst
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fasthenry-${{ matrix.platform }}
+          path: fasthenry-*.tar.zst
+          if-no-files-found: error
+
+  # Every PDK's foundry decks, run with the packed tools only (nothing else on PATH), and
+  # FastHenry's solve of every PDK's spiral against the built-in extraction.
   decks:
     name: ${{ matrix.pdk }} decks on ${{ matrix.platform }}
-    needs: [klayout, magic-netgen]
+    needs: [klayout, magic-netgen, fasthenry]
     # Also when another OS's build did not run (GitHub's macOS runners are often unavailable):
     # each platform's decks need only its own archives, and fail without them.
     if: ${{ !cancelled() && inputs.parts == 'all' }}
@@ -323,6 +387,15 @@ jobs:
           LATCHWORKS_SIGNOFF_REQUIRED: "1"
           LATCHWORKS_PDKS: ${{ matrix.pdk }}
         run: node --test --test-concurrency=1 test/signoff-engine.test.ts
+      # FastHenry from the pack (setup put it beside the sign-off tools): every PDK's spiral
+      # against the Grover extraction, passive S-parameters. (The ngspice part skips here: the
+      # job installs no simulator.)
+      - name: Run the EM correlation
+        shell: bash
+        env:
+          LATCHWORKS_EM_REQUIRED: "1"
+          LATCHWORKS_PDKS: ${{ matrix.pdk }}
+        run: node --test --test-concurrency=1 test/em-correlation-engine.test.ts
 
   # The bundled KLayout is strmrun with klayout_batch_prelude.rb standing in for RBA::Application.
   # Every PDK's KLayout decks run on the same layouts with it and with the full KLayout of the
@@ -330,7 +403,7 @@ jobs:
   # must flag; any difference in status, cleanliness or findings per rule fails the run.
   compare:
     name: Bundled KLayout against klayout -b (linux-x64)
-    needs: [klayout, magic-netgen]
+    needs: [klayout, magic-netgen, fasthenry]
     if: ${{ !cancelled() && inputs.parts == 'all' }}
     runs-on: ubuntu-24.04
     env:
@@ -392,5 +465,5 @@ jobs:
             exit 1
           fi
           gh release create "$SIGNOFF_RELEASE" dist/*.tar.zst --prerelease --target "$GITHUB_SHA" \
-            --title "Sign-off tools (KLayout $KLAYOUT_VERSION, Magic $MAGIC_VERSION, Netgen $NETGEN_VERSION)" \
-            --notes "Sign-off programs the Latchworks desktop app ships with, built by .github/workflows/signoff-tools.yml at $GITHUB_SHA: KLayout $KLAYOUT_VERSION (batch, GPL-3.0-or-later, source https://github.com/KLayout/klayout/tree/v$KLAYOUT_VERSION), Magic $MAGIC_VERSION and Netgen $NETGEN_VERSION (https://github.com/RTimothyEdwards) on Tcl $TCL_VERSION. Not an app release."
+            --title "Sign-off tools (KLayout $KLAYOUT_VERSION, Magic $MAGIC_VERSION, Netgen $NETGEN_VERSION, FastHenry $FASTHENRY_VERSION)" \
+            --notes "Sign-off programs the Latchworks desktop app ships with, built by .github/workflows/signoff-tools.yml at $GITHUB_SHA: KLayout $KLAYOUT_VERSION (batch, GPL-3.0-or-later, source https://github.com/KLayout/klayout/tree/v$KLAYOUT_VERSION), Magic $MAGIC_VERSION and Netgen $NETGEN_VERSION (https://github.com/RTimothyEdwards) on Tcl $TCL_VERSION, and the EM solver FastHenry $FASTHENRY_VERSION (M.I.T. 2003 licence, source https://github.com/ediloren/FastHenry2/tree/$FASTHENRY_COMMIT). Not an app release."

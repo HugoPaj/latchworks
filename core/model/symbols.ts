@@ -4,6 +4,7 @@
 import { deviceSummary, type DeviceKind, type Pdk, type PdkDevice, type PinRole } from "../pdk.ts";
 import { parseVerilog } from "../verilog.ts";
 import { eng } from "../format.ts";
+import { sparamPorts } from "./sparam.ts";
 import type { Cell, CustomSymbol, Part, PinDir, Project, SymbolPreset, SymbolShape, Wave } from "./types.ts";
 
 /** Value of an ideal resistor (ohm), capacitor (farad) or inductor (henry) that has none set yet. */
@@ -186,7 +187,8 @@ const ROLE_AT: Record<DeviceKind, Partial<Record<PinRole, [number, number]>>> = 
   nmos: { gate: [-30, 0], drain: [0, -30], source: [0, 30], bulk: [20, 0] },
   pmos: { gate: [-30, 0], source: [0, -30], drain: [0, 30], bulk: [20, 0] },
   resistor: { plus: [0, -30], minus: [0, 30], substrate: [20, 0] },
-  capacitor: { plus: [0, -30], minus: [0, 30], substrate: [20, 0] },
+  // A varactor's tuning terminal (its well) is the "bulk", on the left.
+  capacitor: { plus: [0, -30], minus: [0, 30], substrate: [20, 0], bulk: [-20, 0] },
   diode: { anode: [0, -30], cathode: [0, 30], substrate: [20, 0] },
   npn: { base: [-30, 0], collector: [0, -30], emitter: [0, 30], substrate: [20, 0] },
   pnp: { base: [-30, 0], emitter: [0, -30], collector: [0, 30], substrate: [20, 0] },
@@ -227,6 +229,26 @@ export function verilogLayout(code: string | undefined) {
     ...outs.map((p, i) => ({ name: p.name, x: BLOCK_PIN_X, y: ys(outs.length)[i] })),
   ];
   return { pins, h, modName };
+}
+
+/** Pin x of a Touchstone block (pins sit on the box's left and right edges). */
+export const SPARAM_PIN_X = 40;
+
+/**
+ * Pins p1..pN of a Touchstone S-parameter block: one port on the left; two ports p1 left and
+ * p2 right; more ports split top to bottom, the first half on the left, the rest on the right.
+ */
+export function sparamLayout(part: Pick<Part, "ports">): { pins: Pin[]; halfH: number; left: number; right: number } {
+  const n = sparamPorts(part);
+  const left = n === 1 ? 1 : Math.ceil(n / 2);
+  const right = n - left;
+  const rows = Math.max(left, right, 1);
+  const ys = (k: number) => Array.from({ length: k }, (_, i) => Math.round(((i - (k - 1) / 2) * 20) / 10) * 10);
+  const pins: Pin[] = [
+    ...ys(left).map((y, i) => ({ name: `p${i + 1}`, x: -SPARAM_PIN_X, y })),
+    ...ys(right).map((y, i) => ({ name: `p${left + i + 1}`, x: SPARAM_PIN_X, y })),
+  ];
+  return { pins, halfH: Math.max(20, rows * 10 + 10), left, right };
 }
 
 /** Pins in the symbol's own coordinates. */
@@ -284,6 +306,10 @@ export function localPins(part: Part, env: Env): Pin[] {
         { name: "dp", x: 30, y: -10 },
         { name: "dn", x: 30, y: 10 },
       ];
+    case "sparam":
+      return sparamLayout(part).pins;
+    case "mutual":
+      return [];
     case "verilog":
       return verilogLayout(part.verilog).pins;
     case "extsubckt":
@@ -319,6 +345,12 @@ function localBox(part: Part, env: Env): Box {
       return { x1: -30, y1: -20, x2: 30, y2: 20 };
     case "vswitch":
       return { x1: -30, y1: -30, x2: 30, y2: 30 };
+    case "sparam": {
+      const { halfH } = sparamLayout(part);
+      return { x1: -SPARAM_PIN_X, y1: -halfH, x2: SPARAM_PIN_X, y2: halfH };
+    }
+    case "mutual":
+      return { x1: -24, y1: -16, x2: 24, y2: 16 };
     case "opamp":
       return { x1: -30, y1: -22, x2: 30, y2: 22 };
     case "verilog": {
@@ -396,6 +428,15 @@ export function waveSummary(w: Wave | undefined, pdk: Pdk, unit: "V" | "A" = "V"
   }
 }
 
+/** "50 Ω", or with RF power "50 Ω · −20 dBm @ 2.4 GHz" (and the second tone). */
+export function portSummary(part: Pick<Part, "z0" | "powerDbm" | "freq" | "power2Dbm" | "freq2">): string {
+  const z = `${part.z0 ?? 50} Ω`;
+  if (part.powerDbm === undefined) return z;
+  const tone = (p: number, f: number | undefined) => `${Number(p.toFixed(2))} dBm${f ? ` @ ${eng(f, "Hz")}` : ""}`;
+  const two = part.power2Dbm !== undefined ? ` + ${tone(part.power2Dbm, part.freq2)}` : "";
+  return `${z} · ${tone(part.powerDbm, part.freq)}${two}`;
+}
+
 const PASSIVE_UNIT = { res: "Ω", cap: "F", ind: "H" } as const;
 export const passiveSummary = (kind: "res" | "cap" | "ind", value: number): string => eng(value, PASSIVE_UNIT[kind]);
 
@@ -432,7 +473,7 @@ export function sideLabels(part: Part, env: Env): { at: LabelSpots; name: string
     case "bsource":
       return { at: { name: [20, -7], sub: [20, 8] }, name: part.name, sub: `${part.behavKind === "current" ? "I" : "V"}=${(part.expr ?? "0").slice(0, 18)}` };
     case "port":
-      return { at: { name: [20, -7], sub: [20, 8] }, name: part.name, sub: `${part.z0 ?? 50} Ω` };
+      return { at: { name: [20, -7], sub: [20, 8] }, name: part.name, sub: portSummary(part) };
     default:
       return null;
   }

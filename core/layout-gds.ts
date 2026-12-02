@@ -25,7 +25,9 @@ import {
 import {
   SpatialIndex,
   bboxOf,
+  boxOfPoints,
   contains,
+  isManhattan,
   decomposeRectilinear,
   flattenLayout,
   grow,
@@ -209,10 +211,14 @@ function cellToGds(layout: LayoutCell, opts: GdsExportOptions): GdsCell {
     return m ? { layer: m.gds[0], datatype: m.gds[1], pin: m.pin, label: m.label ?? m.gds } : null;
   };
   const boxes: GdsCell["boxes"] = [];
+  const polygons: NonNullable<GdsCell["polygons"]> = [];
   for (const s of layout.shapes) {
     if ((opts.dropBoundary && s.layer === "BOUNDARY") || isOpaqueShape(s)) continue;
     const m = map(s.layer, s.role);
-    if (m) boxes.push({ layer: m.layer, datatype: m.datatype, x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2 });
+    if (!m) continue;
+    // A 45° (or any-angle) shape is written as its true polygon: a GDSII BOUNDARY / OASIS POLYGON.
+    if (s.points && s.points.length >= 3) polygons.push({ layer: m.layer, datatype: m.datatype, points: s.points.map(([x, y]): [number, number] => [x, y]) });
+    else boxes.push({ layer: m.layer, datatype: m.datatype, x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2 });
   }
   if (pl) for (const d of derivedMaskShapes(layout, pl)) boxes.push({ layer: d.layer, datatype: d.datatype, ...d.box });
   for (const p of layout.pins) {
@@ -229,7 +235,7 @@ function cellToGds(layout: LayoutCell, opts: GdsExportOptions): GdsCell {
     if (!def) throw new Error(`${r.id} places cell ${r.cell}, which is not in the layout's library. Delete ${r.id} and place the cell again.`);
     return { cell: def.foundry ? def.foundry.structure : gdsCellName(def), x: r.x, y: r.y, ...(r.rot ? { angle: r.rot } : {}), ...(r.mirror ? { reflect: true } : {}) };
   });
-  return { name: gdsCellName(layout), boxes, texts, ...(refs.length ? { refs } : {}) };
+  return { name: gdsCellName(layout), boxes, texts, ...(polygons.length ? { polygons } : {}), ...(refs.length ? { refs } : {}) };
 }
 
 /** One-click `.gds` bytes for a layout. */
@@ -302,6 +308,15 @@ export function gdsToLayout(bytes: Uint8Array, pdk: Pdk, opts: GdsExportOptions 
 
     for (const p of cell.polygons ?? []) {
       const pts = p.points.map(([x, y]) => ({ x: s(x), y: s(y) }));
+      // A polygon with slanted (45°) edges stays one shape with its true vertices.
+      const ring: [number, number][] = pts.map((q) => [q.x, q.y]);
+      if (ring.length >= 3 && !isManhattan(ring)) {
+        const l = lookup(p.layer, p.datatype, "shape");
+        if (l) {
+          shapes.push({ id: newShapeId("g"), layer: l, ...boxOfPoints(ring), points: ring, ...tieRole(p.layer, p.datatype) });
+          continue;
+        }
+      }
       const decomposed = decomposeRectilinear(pts);
       const boxes = decomposed.length ? decomposed : [bboxOf(pts.map((pt) => ({ x1: pt.x, y1: pt.y, x2: pt.x, y2: pt.y })))].filter((b) => b.x2 > b.x1 && b.y2 > b.y1);
       const l = lookup(p.layer, p.datatype, "shape");

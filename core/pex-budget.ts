@@ -17,7 +17,7 @@
 import { emCheck } from "./em-check.ts";
 import { eng } from "./format.ts";
 import { SpatialIndex } from "./layout-spatial.ts";
-import { extractLayout, flattenLayout, LAYER, METAL_STACK, ROUTING, type Box, type Extraction, type LayerName, type LayoutCell, type LayoutConstraint, type LayoutEnv } from "./layout.ts";
+import { extractLayout, flattenLayout, rectilinearView, LAYER, METAL_STACK, ROUTING, type Box, type Extraction, type LayerName, type LayoutCell, type LayoutConstraint, type LayoutEnv } from "./layout.ts";
 import type { Circuit } from "./netlist.ts";
 import { overlapCapacitance } from "./pex-overlap.ts";
 import { backAnnotate, netParasitics, scaleNetParasitics, type ParasiticTech, type PexResult } from "./pex.ts";
@@ -115,7 +115,7 @@ const boxOf = (b: Box): Box => ({ x1: b.x1, y1: b.y1, x2: b.x2, y2: b.y2 });
 
 /** The layout as extraction sees it: flattened, without dummy fill and foundry keep-outs. */
 function prepared(layout: LayoutCell): LayoutCell {
-  const flat = flattenLayout(layout);
+  const flat = rectilinearView(flattenLayout(layout));
   return flat.shapes.some((s) => s.role === "fill" || s.role === "keepout") ? { ...flat, shapes: flat.shapes.filter((s) => s.role !== "fill" && s.role !== "keepout") } : flat;
 }
 

@@ -30,7 +30,17 @@ export {
   refNet,
   flattenLayout,
   layoutLibrary,
+  boxOfPoints,
+  isManhattan,
+  mapPoints,
+  pointInPolygon,
+  polygonSignedArea,
+  polygonSlabs,
+  rectilinearView,
+  sourceShapeId,
+  withMappedPoints,
   type FlattenOptions,
+  type PolyPoints,
 } from "./layout-spatial.ts";
 export * from "./layout-extract.ts";
 export * from "./layout-drc.ts";
@@ -48,6 +58,8 @@ export { flipLayoutInstance, moveLayoutInstance, rotateLayoutInstance } from "./
 export { addRouteSegment, defaultRouteWidth, deleteLayoutShape, deleteNetRoutes, measureRuler, type RouteSegmentOptions } from "./layout-route.ts";
 export * from "./layout-router.ts";
 export * from "./layout-diff.ts";
+export * from "./layout-octo.ts";
+export * from "./layout-rf.ts";
 export { AUTOFIX_RULES, autofixLayoutDrc, isAutofixEditable, type AutofixAction, type AutofixKind, type AutofixOptions, type AutofixResult, type AutofixRule, type AutofixSkip, type FoundryFinding } from "./layout-autofix.ts";
 
 // Building blocks for the editing operations in layout-edit.ts.

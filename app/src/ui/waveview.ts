@@ -5,7 +5,15 @@ import { acMeasures, bode, delays, integrateNoise, stats } from "../../../core/m
 import { dbv, hbAmplitude, hbConversionGain, hbStems, hbThd } from "../../../core/harmonic-balance.ts";
 import { returnLossDb, twoPortMetrics } from "../../../core/rf.ts";
 import { computeFft, evalWaveExpr, sliceEye, waveExprDeps, type FftResult, type WindowKind } from "../../../core/wavemath.ts";
-import { isUserVariable, traceVariable, variableLabel, variableUnit, type ResultSet } from "../model/results.ts";
+import { isRfDerived, isUserVariable, traceVariable, variableLabel, variableUnit, type ResultSet } from "../model/results.ts";
+import { hbLevel, hbTwoTone, spSummary } from "./wave-rf.ts";
+
+/** RF options of the viewer: the reference impedance and the unit of harmonic-balance spectra. */
+export interface RfViewOptions {
+  z0: number;
+  hbUnit: "dBV" | "dBm";
+}
+const RF_DEFAULT: RfViewOptions = { z0: 50, hbUnit: "dBV" };
 import { eng } from "../../../core/format.ts";
 
 export interface Curve {
@@ -41,14 +49,15 @@ const log10 = (v: number) => Math.log10(Math.max(v, 1e-300));
 
 /** Signals shown for a set: the chosen traces that exist in it; noise/stb/sp have sensible defaults. */
 export function shownVariables(set: ResultSet, traces: string[]): string[] {
-  if (set.kind === "noise") return ["onoise_spectrum", "inoise_spectrum"].filter((v) => set.variables.includes(v));
+  if (set.kind === "noise") return set.variables.includes("phase_noise") ? ["phase_noise"] : ["onoise_spectrum", "inoise_spectrum"].filter((v) => set.variables.includes(v));
   if (set.kind === "stb") return set.variables.includes("loop_gain") ? ["loop_gain"] : [];
   const have = new Set(set.variables);
   const picked = traces
     .map(traceVariable)
     .filter((v) => (v.startsWith("=") ? waveExprDeps(v.slice(1)).every((dep) => have.has(dep)) : have.has(v)));
   if (set.kind === "sp" && picked.length === 0) {
-    return set.variables.filter((v) => /^s_\d+_\d+$/.test(v));
+    const derived = set.variables.filter(isRfDerived);
+    return derived.length ? derived : set.variables.filter((v) => /^s_\d+_\d+$/.test(v));
   }
   if (set.kind === "hb" && picked.length === 0) return set.variables.filter((v) => /^v\([^.)]+\)$/.test(v)).slice(0, 4);
   return picked;
@@ -76,7 +85,7 @@ export function addableVariables(set: ResultSet, traces: string[]): { trace: str
     .map((v) => ({ trace: /^v\((.*)\)$/.exec(v)?.[1] ?? v, label: variableLabel(v) }));
 }
 
-export function buildLanes(set: ResultSet, traces: string[], stacked: boolean): Lane[] {
+export function buildLanes(set: ResultSet, traces: string[], stacked: boolean, rf: RfViewOptions = RF_DEFAULT): Lane[] {
   const vars = shownVariables(set, traces);
   const curves: Curve[] = [];
   const isComplexPlot = set.kind === "ac" || set.kind === "stb" || set.kind === "sp";
@@ -113,13 +122,13 @@ export function buildLanes(set: ResultSet, traces: string[], stacked: boolean): 
       const base = { signal: s, family: f, familyLabel: fam.label, x, rx };
       const label = variableLabel(name);
       if (set.kind === "hb" && col.im) {
-        // A spectrum: one stem per tone, its peak amplitude in dBV.
+        // A spectrum: one stem per tone, its peak amplitude in dBV (or dBm into Z0).
         const im = col.im;
-        const level = Array.from(col.re, (r, i) => dbv(Math.hypot(r, im[i])));
+        const level = Array.from(col.re, (r, i) => hbLevel(Math.hypot(r, im[i]), rf.hbUnit, rf.z0));
         const top = Math.max(...level);
         const floor = Math.max(Math.min(...level), top - 120) - 10;
         const st = hbStems(rx, level.map((v) => Math.max(v, floor)), floor);
-        curves.push({ ...base, x: st.x, rx: st.x, key: `${name}|${f}`, label, unit: "dBV", role: "value", y: st.y, ry: st.y });
+        curves.push({ ...base, x: st.x, rx: st.x, key: `${name}|${f}`, label, unit: rf.hbUnit, role: "value", y: st.y, ry: st.y });
         return;
       }
       if (isComplexPlot && col.im && name !== "nf" && name !== "nfmin") {
@@ -140,22 +149,31 @@ export function buildLanes(set: ResultSet, traces: string[], stacked: boolean): 
     const gainCurves = curves.filter((c) => c.role === "gain");
     const phaseCurves = curves.filter((c) => c.role === "phase");
     const otherCurves = curves.filter((c) => c.role === "value");
+    // Real-valued RF curves (noise figure, CMRR, Z / Y parts, L, C, Q): one lane per unit.
+    const title = (unit: string, list: Curve[]) =>
+      list.every((c) => /^(?:Noise figure|Minimum NF)/.test(c.label)) ? "RF Noise" : ({ "Ω": "Impedance", S: "Admittance", H: "Inductance", F: "Capacitance", "": "Quality factor", dB: "dB" } as Record<string, string>)[unit] ?? unit;
+    const units = [...new Set(otherCurves.map((c) => c.unit))];
     return [
       { title: set.kind === "sp" ? "Magnitude" : "Gain", unit: "dB", log: false, curves: gainCurves },
       { title: "Phase", unit: "°", log: false, curves: phaseCurves },
-      ...(otherCurves.length ? [{ title: "RF Noise", unit: otherCurves[0].unit || "dB", log: false, curves: otherCurves }] : []),
+      ...units.map((unit) => {
+        const list = otherCurves.filter((c) => c.unit === unit);
+        return { title: title(unit, list), unit: unit || "", log: false, curves: list };
+      }),
     ].filter((l) => l.curves.length);
   }
-  const log = set.kind === "noise";
+  // Noise densities on a log axis; phase noise (already in dBc/Hz) on a linear one.
+  const logFor = (unit: string) => set.kind === "noise" && unit !== "dBc/Hz";
   if (stacked) {
     return vars.map((name, s) => {
       const mine = curves.filter((c) => c.signal === s);
-      return { title: variableLabel(name), unit: mine[0]?.unit ?? variableUnit(name), log, curves: mine };
+      const unit = mine[0]?.unit ?? variableUnit(name);
+      return { title: variableLabel(name), unit, log: logFor(unit), curves: mine };
     }).filter((l) => l.curves.length);
   }
   // Overlay: one lane per unit, so volts and amps never share an axis.
   const units = [...new Set(curves.map((c) => c.unit))];
-  return units.map((unit) => ({ title: "", unit, log, curves: curves.filter((c) => c.unit === unit) }));
+  return units.map((unit) => ({ title: unit === "dBc/Hz" ? "Phase noise" : "", unit, log: logFor(unit), curves: curves.filter((c) => c.unit === unit) }));
 }
 
 /** Builds FFT spectrum lanes and spectral metrics (THD, SNR, SNDR, SFDR, ENOB) from transient lanes. */
@@ -293,7 +311,7 @@ const MAX_COLUMNS = 8;
  * Measurements for a set. `from`/`to` are in real units (seconds, hertz, volts...);
  * `scope` names what they are ("between A and B", "visible range", "whole run").
  */
-export function measure(set: ResultSet, lanes: Lane[], from: number, to: number, scope: string): MeasureTable {
+export function measure(set: ResultSet, lanes: Lane[], from: number, to: number, scope: string, rf: RfViewOptions = RF_DEFAULT): MeasureTable {
   const all = lanes.flatMap((l) => l.curves);
   const many = set.families.length > 1;
   const name = (c: Curve, label = c.label) => (many && c.familyLabel ? `${label} · ${c.familyLabel}` : label);
@@ -335,11 +353,24 @@ export function measure(set: ResultSet, lanes: Lane[], from: number, to: number,
       const a = at(sg, f0);
       return a === null ? "–" : `${Number(dbv(a).toFixed(2))} dBV`;
     }));
+    row("Fund. power", `Power of the fundamental into ${rf.z0} Ω`, signals.map((sg) => {
+      const a = at(sg, f0);
+      return a === null ? "–" : `${Number(hbLevel(a, "dBm", rf.z0).toFixed(2))} dBm`;
+    }));
     row("THD", "Harmonics 2, 3, … of the fundamental against the fundamental", signals.map((sg) => {
       const t = sg && f0 !== null ? hbThd(sg, f0) : null;
       return t ? `${Number((100 * t.ratio).toPrecision(4))} %` : "–";
     }));
     const f2 = set.tones?.[1];
+    if (f0 !== null && f2 !== undefined) {
+      // Two tones: third-order intermodulation of each signal; IIP3 refers each to the first signal (the input).
+      const tt = signals.map((sg, i) => (sg ? hbTwoTone(sg, f0, f2, i > 0 ? signals[0] : null, rf.z0) : null));
+      if (tt.some((t) => t?.imd3 !== null && t?.imd3 !== undefined)) {
+        row("IMD3", `Worst third-order product (2f1 − f2 or 2f2 − f1) against the tones, in dBc`, tt.map((t) => (t?.imd3 != null ? `${Number(t.imd3.toFixed(2))} dBc` : "–")));
+        row("OIP3", `Output third-order intercept into ${rf.z0} Ω: P_out + |IMD3| / 2`, tt.map((t) => (t?.oip3 != null ? `${Number(t.oip3.toFixed(2))} dBm` : "–")));
+        if (signals.length >= 2) row("IIP3", `Input-referred intercept: OIP3 minus the gain from ${table.columns[0]?.label ?? "the first signal"}`, tt.map((t, i) => (i === 0 ? "input" : t?.iip3 != null ? `${Number(t.iip3.toFixed(2))} dBm` : "–")));
+      }
+    }
     if (f0 !== null && f2 !== undefined && signals.length >= 2 && signals[0]) {
       const fIf = Math.abs(f2 - f0);
       const g = signals.slice(1).map((sg) => (sg ? hbConversionGain(sg, fIf, signals[0]!, f0) : null));
@@ -388,6 +419,7 @@ export function measure(set: ResultSet, lanes: Lane[], from: number, to: number,
       for (let i = 0; i < nf.re.length; i++) if (Number.isFinite(nf.re[i]) && nf.re[i] < minNf) minNf = nf.re[i];
       if (Number.isFinite(minNf)) table.extra.push({ name: "Min Noise Figure (NF)", tip: "Lowest RF noise figure over the sweep", value: fmtValue(minNf, "dB") });
     }
+    table.extra.push(...spSummary(set, rf.z0, (v, unit) => fmtValue(v, unit)));
     return table;
   }
 

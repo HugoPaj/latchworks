@@ -4,7 +4,7 @@
 // Pure; nothing here names a specific PDK.
 
 import { LAYER, type Box, type LayoutCell, type LayoutDevice, type LayoutPin, type LayoutRect, type LayoutRef, type RefRotation } from "./layout-types.ts";
-import { bboxOf, composePlacement, contains, grow, inside, refBounds, refPoint as placePoint, snapGrid } from "./layout-spatial.ts";
+import { bboxOf, composePlacement, contains, grow, inside, refBounds, refPoint as placePoint, snapGrid, withMappedPoints } from "./layout-spatial.ts";
 
 export const snapToGrid = (v: number, gridNm: number) => Math.round(v / gridNm) * gridNm || 0;
 export const resolveGridNm = (gridUm?: number) => (gridUm && gridUm > 0 ? Math.max(1, Math.round(gridUm * 1000)) : 5);
@@ -139,7 +139,7 @@ export function moveLayoutInstance(
   const { dev, ids, owned } = grp;
   const mvBox = (b: Box): Box => ({ x1: b.x1 + sdx, y1: b.y1 + sdy, x2: b.x2 + sdx, y2: b.y2 + sdy });
 
-  const shapes = layout.shapes.map((s) => (owned.has(s.id) ? { ...s, ...mvBox(s) } : s));
+  const shapes = layout.shapes.map((s) => (owned.has(s.id) ? withMappedPoints(s, mvBox(s), (x, y) => ({ x: x + sdx, y: y + sdy })) : s));
   const labels = layout.labels.map((l) => (contains(dev.bbox, l.x, l.y) ? { ...l, x: l.x + sdx, y: l.y + sdy } : l));
   const pins = layout.pins.map((p) => (inside(p, dev.bbox) ? { ...p, ...mvBox(p) } : p));
   const terminals = layout.terminals.map((t) => (ids.has(t.device) ? { ...t, x: t.x + sdx, y: t.y + sdy } : t));
@@ -180,7 +180,7 @@ export function rotateLayoutInstance(
     return normBox(a.x, a.y, c.x, c.y);
   };
 
-  const shapes = layout.shapes.map((s) => (owned.has(s.id) ? { ...s, ...rotBox(s) } : s));
+  const shapes = layout.shapes.map((s) => (owned.has(s.id) ? withMappedPoints(s, rotBox(s), rotPt) : s));
   const labels = layout.labels.map((l) => {
     if (!contains(dev.bbox, l.x, l.y)) return l;
     const p = rotPt(l.x, l.y);
@@ -221,7 +221,7 @@ export function flipLayoutInstance(
     return normBox(a.x, a.y, c.x, c.y);
   };
 
-  const shapes = layout.shapes.map((s) => (owned.has(s.id) ? { ...s, ...flipBox(s) } : s));
+  const shapes = layout.shapes.map((s) => (owned.has(s.id) ? withMappedPoints(s, flipBox(s), flipPt) : s));
   const labels = layout.labels.map((l) => {
     if (!contains(dev.bbox, l.x, l.y)) return l;
     const p = flipPt(l.x, l.y);

@@ -27,6 +27,7 @@ export function DigitalWorkspace(_props: { onBack?: () => void }) {
   const [nativeTools, setNativeTools] = useState<Record<PhysicalToolName, PhysicalToolInfo> | null>(null);
   const [nativeBusy, setNativeBusy] = useState<PhysicalToolName | null>(null);
   const [nativeResult, setNativeResult] = useState<RunPhysicalToolResult | null>(null);
+  const [rightTab, setRightTab] = useState<"summary" | "precheck" | "tools">("summary");
 
   useEffect(() => {
     let active = true;
@@ -127,6 +128,13 @@ export function DigitalWorkspace(_props: { onBack?: () => void }) {
           <span>Clock</span>
           <span className="si-unit"><input type="number" min={1} max={2000} value={clockMHz} onChange={(e) => setClockMHz(Math.max(1, Number(e.target.value) || 1))} /><i>MHz</i></span>
         </label>
+        <button className="primary" data-digital="run-toolbar" disabled={busy} title="Run RTL to GDS flow (F5)" onClick={run}>{busy ? "Running…" : "Run Flow"}</button>
+        {result && (
+          <>
+            <button className="ghost small" onClick={() => void download()}>GDSII</button>
+            <button className="ghost small" onClick={() => void downloadNetlist()}>Netlist</button>
+          </>
+        )}
         <span className="spacer" />
         <span className="si-status" title="The shuttle's die size">{template.dieWidth} × {template.dieHeight} µm · {pdk.manifest.name}</span>
       </div>
@@ -143,73 +151,90 @@ export function DigitalWorkspace(_props: { onBack?: () => void }) {
             <LayoutCanvas layout={result.layout} readOnly />
           ) : (
             <div className="si-empty-state">
-              <p>Run the flow to synthesize the RTL, place and route it, and write GDSII.</p>
+              <p>Synthesize RTL, place &amp; route, and generate GDSII.</p>
               <button className="primary" data-digital="run" disabled={busy} onClick={run}>{busy ? "Running…" : "Run flow"}</button>
             </div>
           )}
         </main>
         {result && st && (
           <aside className="si-right">
+            <div className="seg si-tabs" role="tablist" aria-label="Digital results">
+              <button role="tab" aria-selected={rightTab === "summary"} className={rightTab === "summary" ? "on" : ""} onClick={() => setRightTab("summary")}>Summary</button>
+              <button role="tab" aria-selected={rightTab === "precheck"} className={rightTab === "precheck" ? "on" : ""} onClick={() => setRightTab("precheck")}>Precheck</button>
+              <button role="tab" aria-selected={rightTab === "tools"} className={rightTab === "tools" ? "on" : ""} onClick={() => setRightTab("tools")}>Tools &amp; Log</button>
+            </div>
             <div className="si-panel">
-              <div className="si-group-head">Synthesis</div>
-              <div className="si-cols">
-                <div><b>{st.cellCount}</b> <span className="muted">cells</span></div>
-                <div><b>{st.transistors}</b> <span className="muted">transistors</span></div>
-                <div><b>{st.cellArea.toFixed(0)}</b> <span className="muted">µm² cells</span></div>
-                <div><b>{st.dieArea.toFixed(0)}</b> <span className="muted">µm² die</span></div>
-              </div>
-              <table className="si-table">
-                <thead><tr><th>Cell</th><th className="num">Count</th></tr></thead>
-                <tbody>{Object.entries(st.byType).sort((a, b) => b[1] - a[1]).map(([t, n]) => <tr key={t}><td>{t}</td><td className="num">{n}</td></tr>)}</tbody>
-              </table>
-              <div className="si-group-head">Timing and power</div>
-              <div className="si-line">Critical path <b>{st.criticalPathPs.toFixed(0)} ps</b> → f<sub>max</sub> ≈ <b>{Number.isFinite(st.fmaxMHz) ? st.fmaxMHz.toFixed(0) : "∞"} MHz</b>{Number.isFinite(st.fmaxMHz) && st.fmaxMHz < clockMHz ? <span className="si-bad"> (slower than the {clockMHz} MHz clock)</span> : null}</div>
-              <div className="si-line muted small">Path: {st.criticalPath.slice(-6).join(" → ") || "—"}</div>
-              <div className="si-line">Power ≈ <b>{st.power.totalUw.toFixed(2)} µW</b> <span className="muted">({st.power.dynamicUw.toFixed(2)} dynamic at {clockMHz} MHz, {st.power.leakageUw.toFixed(3)} leakage)</span></div>
-              <div className="si-line muted small">Estimates from τ = {st.tauPs.toFixed(1)} ps per inverter delay and a generic cell library.</div>
-              {precheck && (
+              {rightTab === "summary" && (
                 <>
-                  <div className="si-group-head">Tapeout precheck · {precheck.template.name}</div>
-                  <div className={`si-badge ${precheck.pass ? "good" : "bad"}`}>{precheck.summary}</div>
-                  <ul className="si-checklist" data-digital="precheck">
-                    {precheck.items.map((i) => (
-                      <li key={i.id} className={i.status}>
-                        <span className="si-check-icon">{STATUS_ICON[i.status]}</span>
-                        <span><b>{i.label}</b><br /><span className="muted small">{i.detail}</span></span>
-                      </li>
-                    ))}
-                  </ul>
+                  <div className="si-group-head">Synthesis</div>
+                  <div className="si-cols">
+                    <div><b>{st.cellCount}</b> <span className="muted">cells</span></div>
+                    <div><b>{st.transistors}</b> <span className="muted">transistors</span></div>
+                    <div><b>{st.cellArea.toFixed(0)}</b> <span className="muted">µm² cells</span></div>
+                    <div><b>{st.dieArea.toFixed(0)}</b> <span className="muted">µm² die</span></div>
+                  </div>
+                  <table className="si-table">
+                    <thead><tr><th>Cell</th><th className="num">Count</th></tr></thead>
+                    <tbody>{Object.entries(st.byType).sort((a, b) => b[1] - a[1]).map(([t, n]) => <tr key={t}><td>{t}</td><td className="num">{n}</td></tr>)}</tbody>
+                  </table>
+                  <div className="si-group-head">Timing and power</div>
+                  <div className="si-line">Critical path <b>{st.criticalPathPs.toFixed(0)} ps</b> → f<sub>max</sub> ≈ <b>{Number.isFinite(st.fmaxMHz) ? st.fmaxMHz.toFixed(0) : "∞"} MHz</b>{Number.isFinite(st.fmaxMHz) && st.fmaxMHz < clockMHz ? <span className="si-bad"> (slower than {clockMHz} MHz)</span> : null}</div>
+                  <div className="si-line muted small">Path: {st.criticalPath.slice(-6).join(" → ") || "—"}</div>
+                  <div className="si-line">Power ≈ <b>{st.power.totalUw.toFixed(2)} µW</b> <span className="muted">({st.power.dynamicUw.toFixed(2)} dynamic @ {clockMHz} MHz, {st.power.leakageUw.toFixed(3)} leakage)</span></div>
+                  <div className="si-line muted small">Estimated from τ = {st.tauPs.toFixed(1)} ps/inv and generic standard cells.</div>
+                  {result.warnings.length > 0 && (
+                    <details className="si-details"><summary>{result.warnings.length} warning{result.warnings.length > 1 ? "s" : ""}</summary>{result.warnings.map((w, i) => <div key={i} className="muted small">{w}</div>)}</details>
+                  )}
                 </>
               )}
-              {result.warnings.length > 0 && (
-                <details className="si-details"><summary>{result.warnings.length} warning{result.warnings.length > 1 ? "s" : ""}</summary>{result.warnings.map((w, i) => <div key={i} className="muted small">{w}</div>)}</details>
+              {rightTab === "precheck" && (
+                precheck ? (
+                  <>
+                    <div className="si-group-head">Tapeout precheck · {precheck.template.name}</div>
+                    <div className={`si-badge ${precheck.pass ? "good" : "bad"}`}>{precheck.summary}</div>
+                    <ul className="si-checklist" data-digital="precheck">
+                      {precheck.items.map((i) => (
+                        <li key={i.id} className={i.status}>
+                          <span className="si-check-icon">{STATUS_ICON[i.status]}</span>
+                          <span><b>{i.label}</b><br /><span className="muted small">{i.detail}</span></span>
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                ) : (
+                  <p className="muted small" data-digital="precheck">No precheck results yet.</p>
+                )
               )}
-              <details className="si-details"><summary>Flow log</summary>{result.log.map((l, i) => <div key={i} className="small">{l}</div>)}</details>
-              <div className="si-group-head">Native RTL-to-GDS tools</div>
-              <div className="si-bar">
-                {(["yosys", "openroad"] as const).map((t) => {
-                  const info = nativeTools?.[t];
-                  return (
-                    <button
-                      key={t}
-                      className="ghost small"
-                      disabled={nativeBusy !== null}
-                      title={info?.available ? `${info.path ?? t}${info.version ? ` (${info.version})` : ""}` : `${t} not detected on PATH`}
-                      onClick={() => void runNativeDigital(t)}
-                    >
-                      {nativeBusy === t ? "Running…" : t}
-                      {info ? (info.available ? " ✓" : " ·") : ""}
-                    </button>
-                  );
-                })}
-              </div>
-              {nativeResult && (
-                <div className="si-line">
-                  <span className={`si-badge ${nativeResult.ok ? "good" : nativeResult.available ? "bad" : ""}`}>
-                    {nativeResult.tool}: {nativeResult.ok ? "pass" : nativeResult.available ? "failed" : "not installed"}
-                  </span>
-                  {nativeResult.log && <details className="si-details"><summary>Native tool log</summary><pre className="si-pre">{nativeResult.log}</pre></details>}
-                </div>
+              {rightTab === "tools" && (
+                <>
+                  <div className="si-group-head">Native RTL-to-GDS tools</div>
+                  <div className="si-bar">
+                    {(["yosys", "openroad"] as const).map((t) => {
+                      const info = nativeTools?.[t];
+                      return (
+                        <button
+                          key={t}
+                          className="ghost small"
+                          disabled={nativeBusy !== null}
+                          title={info?.available ? `${info.path ?? t}${info.version ? ` (${info.version})` : ""}` : `${t} not detected on PATH`}
+                          onClick={() => void runNativeDigital(t)}
+                        >
+                          {nativeBusy === t ? "Running…" : t}
+                          {info ? (info.available ? " ✓" : " ·") : ""}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {nativeResult && (
+                    <div className="si-line">
+                      <span className={`si-badge ${nativeResult.ok ? "good" : nativeResult.available ? "bad" : ""}`}>
+                        {nativeResult.tool}: {nativeResult.ok ? "pass" : nativeResult.available ? "failed" : "not installed"}
+                      </span>
+                      {nativeResult.log && <details className="si-details"><summary>Native tool log</summary><pre className="si-pre">{nativeResult.log}</pre></details>}
+                    </div>
+                  )}
+                  <details className="si-details" open><summary>Flow log</summary>{result.log.map((l, i) => <div key={i} className="small">{l}</div>)}</details>
+                </>
               )}
             </div>
           </aside>

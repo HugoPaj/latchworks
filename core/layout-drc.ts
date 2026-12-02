@@ -20,6 +20,7 @@ import {
   cx,
   cy,
   flattenLayout,
+  rectilinearView,
   grow,
   overlaps,
   subtract,
@@ -59,14 +60,16 @@ function pushMap<K, V>(map: Map<K, V[]>, key: K, val: V) {
  * device well spacing, and minimum island area. With `region`, only shapes near it are checked.
  */
 export function runDrc(layout: LayoutCell, rules: DrcRules = layout.rules, opts: { region?: Box; limit?: number } = {}): DrcViolation[] {
-  layout = flattenLayout(layout);
+  // 45° polygons are checked as the rectangles inscribed in them.
+  layout = rectilinearView(flattenLayout(layout));
   const out: DrcViolation[] = [];
   const limit = opts.limit ?? 5000;
   const region = opts.region;
   const inRegion = (s: Box) => !region || overlaps(grow(region, rules.lambda * 10), s) || touches(region, s);
   // A fixed foundry cell is checked by its keep-out only: the shapes inside it are the
   // foundry's, and its pins (pieces of its metal) only cover the vias that land on them.
-  const keepouts = layout.shapes.filter((s) => s.role === "keepout");
+  // An RF keep-out on a marker layer (an inductor's fill exclusion) only blocks dummy fill.
+  const keepouts = layout.shapes.filter((s) => s.role === "keepout" && LAYER[s.layer].kind !== "marker");
   const all = layout.shapes.filter((s) => s.layer !== "BOUNDARY" && s.role !== "keepout");
   const isPin = (s: LayoutRect) => s.role === "pin";
   const byLayer = new Map<LayerName, LayoutRect[]>();

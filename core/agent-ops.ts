@@ -13,6 +13,7 @@
 // rolled back and the original cell is returned untouched.
 
 import { isMos, type Pdk, type PdkDevice } from "./pdk.ts";
+import { parseTouchstone, portsFromFileName } from "./touchstone.ts";
 import { paramChoices, paramValueProblem } from "./device-offer.ts";
 import { findCell } from "./agent-experiments.ts";
 import { runChecks, type Issue } from "./model/checks.ts";
@@ -75,7 +76,7 @@ export type PatchOp =
   | { op: "add_device"; name?: string; device: string; params?: Record<string, number | string>; connections: PinNetMap; x?: number; y?: number }
   | {
       op: "add_part";
-      kind: "res" | "cap" | "ind" | "vsource" | "isource" | "vdd" | "gnd" | "pin" | "label" | "iprobe" | "port" | "opamp" | "verilog" | "block";
+      kind: "res" | "cap" | "ind" | "vsource" | "isource" | "vdd" | "gnd" | "pin" | "label" | "iprobe" | "port" | "opamp" | "tline" | "balun" | "sparam" | "mutual" | "verilog" | "block";
       name?: string;
       props?: Record<string, unknown>;
       connections?: PinNetMap;
@@ -382,7 +383,28 @@ function sourceFields(props: Record<string, unknown>, pdk: Pdk, prev?: Part): Pa
   return out;
 }
 
-const NUMERIC_FIELDS = ["gain", "gbw", "vt", "vh", "ron", "roff", "portNum", "z0", "td", "ratio"] as const;
+const NUMERIC_FIELDS = ["gain", "gbw", "vt", "vh", "ron", "roff", "portNum", "z0", "td", "ratio", "powerDbm", "freq", "phase", "power2Dbm", "freq2", "k", "ports", "sparamFitOrder"] as const;
+/** Text fields an agent may set on a part (inductor names of a coupling, a Touchstone file). */
+const TEXT_FIELDS = ["expr", "verilog", "l1", "l2", "touchstone", "touchstoneName"] as const;
+
+/** Touchstone props of an `sparam` part: the file text, its name, and the port count from the name or the data. */
+function sparamFields(props: Record<string, unknown>, into: Partial<Part>) {
+  if (typeof props.touchstone === "string") into.touchstone = props.touchstone;
+  if (typeof props.touchstoneName === "string") into.touchstoneName = props.touchstoneName;
+  if (props.enforcePassivity !== undefined) into.enforcePassivity = props.enforcePassivity !== false && props.enforcePassivity !== "false";
+  if (into.ports === undefined && props.ports === undefined && into.touchstone) {
+    const fromName = into.touchstoneName ? portsFromFileName(into.touchstoneName) : null;
+    let n = fromName;
+    if (n === null) {
+      try {
+        n = parseTouchstone(into.touchstone).ports;
+      } catch {
+        n = null;
+      }
+    }
+    if (n !== null) into.ports = n;
+  }
+}
 
 function partProto(d: Draft, op: Extract<PatchOp, { op: "add_part" }>): Omit<Part, "id" | "name"> & { name?: string } {
   const props = { ...(op.props ?? {}) };
@@ -423,6 +445,25 @@ function partProto(d: Draft, op: Extract<PatchOp, { op: "add_part" }>): Omit<Par
       proto.gain = parseQuantity(props.gain) ?? 1e5;
       proto.gbw = parseQuantity(props.gbw) ?? 10e6;
       break;
+    case "tline":
+      proto.z0 = parseQuantity(props.z0) ?? 50;
+      proto.td = parseQuantity(props.td) ?? 1e-9;
+      break;
+    case "balun":
+      proto.ratio = parseQuantity(props.ratio) ?? 1;
+      break;
+    case "sparam":
+      sparamFields(props, proto);
+      if (props.offChip === true || props.offChip === "true") proto.offChip = true;
+      break;
+    case "mutual": {
+      const ref = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+      proto.l1 = ref(props.l1);
+      proto.l2 = ref(props.l2);
+      proto.k = parseQuantity(props.k) ?? 0.7;
+      if (!proto.l1 || !proto.l2) throw new PatchError("add_part mutual needs props.l1 and props.l2 naming two inductors of the cell (e.g. L1, L2).");
+      break;
+    }
     case "verilog":
       if (typeof props.verilog === "string") proto.verilog = props.verilog;
       proto.vdd = props.vdd !== undefined ? voltOf(props.vdd, pdk) : { supply: pdk.defaultSupply };
@@ -556,8 +597,14 @@ function setParams(d: Draft, name: string, params: Record<string, unknown>) {
   } else {
     for (const [k, v] of Object.entries(params)) {
       if ((NUMERIC_FIELDS as readonly string[]).includes(k)) (patch as Record<string, unknown>)[k] = parseQuantity(v);
-      else if (k === "expr" || k === "verilog") (patch as Record<string, unknown>)[k] = String(v);
+      else if ((TEXT_FIELDS as readonly string[]).includes(k)) (patch as Record<string, unknown>)[k] = String(v);
+      else if (k === "enforcePassivity") patch.enforcePassivity = v !== false && v !== "false";
       else d.warnings.push(`${part.name}: ignored "${k}".`);
+    }
+    if (part.kind === "sparam" && typeof params.touchstone === "string" && params.ports === undefined) {
+      const p: Partial<Part> = { touchstone: String(params.touchstone), ...(typeof params.touchstoneName === "string" ? { touchstoneName: params.touchstoneName } : {}) };
+      sparamFields(p as Record<string, unknown>, p);
+      if (p.ports !== undefined) patch.ports = p.ports;
     }
   }
   d.cell = { ...d.cell, parts: d.cell.parts.map((p) => (p.id === part.id ? cleanUndefined({ ...p, ...patch }) : p)) };

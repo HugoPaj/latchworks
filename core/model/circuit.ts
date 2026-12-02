@@ -11,6 +11,7 @@ import { trnoiseFromDensity } from "../pole-zero.ts";
 import type {
   BlockInstance,
   Circuit,
+  InductorCoupling,
   DeviceInstance,
   Instance,
   PassiveInstance,
@@ -23,7 +24,10 @@ import { evalParamExpr, parseSpiceSubckts, resolveDesignVars } from "../subckt.t
 import { compileVerilogSubckt, parseVerilog } from "../verilog.ts";
 import { toAnalyses } from "./analyses.ts";
 import { connectivity, type Connectivity } from "./connectivity.ts";
-import { cellPorts, DEFAULT_VERILOG, PASSIVE_DEFAULT, supplyNetName, type Env } from "./symbols.ts";
+import { dbmToPeakVoltage } from "../rf.ts";
+import { resistorNoiseDensity } from "../rf-phase-noise.ts";
+import { sparamPorts, sparamSubckt } from "./sparam.ts";
+import { cellPorts, DEFAULT_VERILOG, PASSIVE_DEFAULT, sparamLayout, supplyNetName, type Env } from "./symbols.ts";
 import { isControlled, isElectrical, isSource, type Cell, type Part, type Volt } from "./types.ts";
 
 const value = (v: Volt): Value => v;
@@ -195,10 +199,12 @@ function ensureBlockSubckt(
   collectCellSupplies(child, env, ctx.supplies);
 
   const childInstances = buildInstances(child, childConn, childVars, false, ctx, [...trail, child.id]) as Subcircuit["instances"];
+  const childCouplings = cellCouplings(child);
   ctx.subcircuits.push({
     name,
     ports: defaultSpicePorts,
     instances: childInstances,
+    ...(childCouplings.length ? { couplings: childCouplings } : {}),
   });
   return { subcktName: name, spicePortOrder: defaultSpicePorts };
 }
@@ -300,12 +306,38 @@ function buildInstances(
         z0: part.z0 ?? 50,
         conn: { p: scalarNetOf(part.id, "p"), n: scalarNetOf(part.id, "n") },
       };
-      if (w.type === "dc") inst.dc = value(w.v);
+      if (part.gamma) {
+        // A load-pull / source-pull impedance given as a reflection against z0: Z = z0 (1 + Γ) / (1 − Γ).
+        const { mag, angleDeg } = part.gamma;
+        if (!(mag >= 0 && mag < 1)) throw new Error(`${part.name}: the port's |Γ| must be from 0 to just below 1.`);
+        const gr = mag * Math.cos((angleDeg * Math.PI) / 180);
+        const gi = mag * Math.sin((angleDeg * Math.PI) / 180);
+        const d = (1 - gr) ** 2 + gi * gi;
+        inst.z0 = (inst.z0 * (1 - gr * gr - gi * gi)) / d;
+        inst.x0 = ((part.z0 ?? 50) * 2 * gi) / d;
+      } else if (part.x0) inst.x0 = part.x0;
+      if (inst.x0) inst.xFreq = part.freq;
+      if (part.powerDbm !== undefined) {
+        // RF power: a sine of the open-circuit voltage that delivers powerDbm into a matched Z0, riding on the DC bias.
+        const bias = w.type === "dc" ? value(w.v) : 0;
+        inst.dc = bias;
+        inst.sine = { offset: bias, amplitude: dbmToPeakVoltage(part.powerDbm, inst.z0), freq: part.freq ?? 0, delay: 0, damping: 0, phase: part.phase ?? 0 };
+        if (part.power2Dbm !== undefined) inst.tone2 = { amplitude: dbmToPeakVoltage(part.power2Dbm, inst.z0), freq: part.freq2 ?? 0, phase: 0 };
+      } else if (w.type === "dc") inst.dc = value(w.v);
       else if (w.type === "pulse") inst.pulse = { v1: value(w.v1), v2: value(w.v2), delay: w.delay, rise: w.rise, fall: w.fall, width: w.width, period: w.period };
       else if (w.type === "sine") inst.sine = { offset: value(w.offset), amplitude: w.amplitude, freq: w.freq, delay: w.delay, damping: w.damping, phase: w.phase };
       else inst.pwl = w.points;
       if (part.ac && part.ac.mag !== 0) inst.ac = { mag: part.ac.mag, phase: part.ac.phase };
       out.push(inst);
+    } else if (part.kind === "sparam") {
+      const model = sparamSubckt(part);
+      const key = `sparam:${model.subcktName}`;
+      if (!ctx.rawAdded.has(key)) {
+        ctx.rawAdded.add(key);
+        ctx.rawSubckts.push(`* Touchstone ${part.touchstoneName ?? "S-parameter block"} (${sparamPorts(part)} ports)\n${model.subckt.trim()}`);
+      }
+      const nets = sparamLayout(part).pins.map((p) => scalarNetOf(part.id, p.name));
+      out.push({ id: part.name, block: model.subcktName, nets, touchstone: part.touchstoneName ?? "" });
     } else if (part.kind === "opamp") {
       out.push({
         id: part.name,
@@ -399,11 +431,37 @@ function buildInstances(
   return out;
 }
 
+/** Mutual inductances (`mutual` parts) of a cell as K-element couplings between its inductors. */
+export function cellCouplings(cell: Cell): InductorCoupling[] {
+  return cell.parts
+    .filter((p) => p.kind === "mutual")
+    .map((p) => ({ id: p.name, l1: (p.l1 ?? "").trim(), l2: (p.l2 ?? "").trim(), k: p.k ?? 0.7 }));
+}
+
 /** The cell's ports and its parts marked off-chip, for telling chip parts from the testbench (core/chip-parts.ts). */
 function cellScope(cell: Cell): Pick<Circuit, "ports" | "offChip"> {
   const ports = expandedCellPorts(cell).flatMap((p) => p.spicePorts);
   const offChip = cell.parts.filter((p) => p.offChip && isElectrical(p.kind)).map((p) => p.name);
   return { ...(ports.length ? { ports } : {}), ...(offChip.length ? { offChip } : {}) };
+}
+
+/**
+ * The white noise currents a phase-noise transient adds (`sim.pnoise`): √(4kT/R)·scale in
+ * parallel with every top-level resistor, and `extraDensity`·scale between the output and its
+ * reference. Bandwidth `fmax`, by default a quarter of 1 / the time step.
+ */
+export function phaseNoiseSources(instances: Instance[], pn: NonNullable<Cell["sim"]["pnoise"]>, step: number, celsius: number): SourceInstance[] {
+  const fmax = pn.fmax ?? 1 / (4 * step);
+  const scale = pn.scale ?? 1;
+  const out: SourceInstance[] = [];
+  for (const i of instances) {
+    if (!("passive" in i) || i.passive !== "r" || !(i.value > 0)) continue;
+    out.push({ id: `pn_${i.id}`, source: "current", conn: { p: i.conn.p, n: i.conn.n }, dc: 0, trnoise: trnoiseFromDensity(scale * resistorNoiseDensity(i.value, celsius), fmax) });
+  }
+  if (pn.extraDensity && pn.extraDensity > 0 && pn.output) {
+    out.push({ id: "pn_extra", source: "current", conn: { p: spiceNetName(pn.output), n: pn.ref ? spiceNetName(pn.ref) : "0" }, dc: 0, trnoise: trnoiseFromDensity(scale * pn.extraDensity, fmax) });
+  }
+  return out;
 }
 
 export function toCircuit(cell: Cell, env: Env): { circuit: Circuit; conn: Connectivity } {
@@ -441,6 +499,12 @@ export function toCircuit(cell: Cell, env: Env): { circuit: Circuit; conn: Conne
     return out;
   });
 
+  // Phase noise on the transient: each resistor's thermal noise, and any extra device noise across the output.
+  const pn = cell.sim.pnoise?.on && cell.sim.tran ? cell.sim.pnoise : null;
+  if (pn) stimulated.push(...phaseNoiseSources(stimulated, pn, cell.sim.step, cell.sim.temperature ?? env.pdk.simulator.ngspice.temperature.default));
+
+  const couplings = cellCouplings(cell);
+
   // Emit clean numeric top-level .param declarations (deduplicated to lower-case keys).
   const paramMap: Record<string, number> = {};
   for (const k of Object.keys({ ...(env.project.params ?? {}), ...(cell.params ?? {}) })) {
@@ -464,6 +528,7 @@ export function toCircuit(cell: Cell, env: Env): { circuit: Circuit; conn: Conne
       ...(cell.sim.ic?.length ? { ic: cell.sim.ic.filter((x) => x.net).map((x) => ({ net: spiceNetName(x.net), value: x.value })) } : {}),
       ...(cell.sim.nodeset?.length ? { nodeset: cell.sim.nodeset.filter((x) => x.net).map((x) => ({ net: spiceNetName(x.net), value: x.value })) } : {}),
       ...(cell.sim.probeNets?.length ? { probeNets: cell.sim.probeNets } : {}),
+      ...(couplings.length ? { couplings } : {}),
     },
   };
 }

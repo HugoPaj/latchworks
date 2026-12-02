@@ -90,7 +90,8 @@ import { runAnalyses } from "./run.ts";
 import { contextOf, measureAll, sourcesOf } from "./specs.ts";
 import { backend } from "../bridge.ts";
 import { foundryFileMismatch, missingFoundryFiles, pinnedTechFileSha256, provideFoundryGds } from "../../../core/foundry-cells.ts";
-import { chipCore, padNetlistFile, generatePadRing as generatePadRingCore, removePadRing as removePadRingCore, type PadRingOptions } from "../../../core/pad-ring.ts";
+import { chipCore, padNetlistFile, generatePadRing as generatePadRingCore, removePadRing as removePadRingCore, generateRfProbeFrame as generateRfProbeFrameCore, removeRfProbeFrame as removeRfProbeFrameCore, type PadRingOptions, type RfProbeFrameOptions } from "../../../core/pad-ring.ts";
+import { buildRfCell, type RfCellRequest } from "./rf-layout.ts";
 import { foundryCellView } from "../../../core/gds-import.ts";
 import { useSpecs } from "../specs-run.ts";
 import { actions, currentCell, derived, pdkOf, useApp } from "../store.ts";
@@ -135,7 +136,7 @@ export interface LayoutDrawOptions {
   pitchX: number;
   pitchY: number;
 }
-export type LayoutDrawer = "drc" | "lvs" | "pex" | "finish" | "export";
+export type LayoutDrawer = "inspect" | "drc" | "lvs" | "pex" | "finish" | "export";
 
 export interface LayoutPt {
   x: number;
@@ -180,6 +181,10 @@ export interface LayoutState {
   placeOpen: boolean;
   /** The Pad Ring dialog is open. */
   padRingOpen: boolean;
+  /** Which form the Pad Ring dialog opens on: the foundry's I/O ring or RF probe pads. */
+  padRingMode: "io" | "rf";
+  /** The RF device dialog (inductor, transformer, line, MOM capacitor) is open. */
+  rfOpen: boolean;
   drc: DrcViolation[];
   drcAt: string | null;
   liveDrc: boolean;
@@ -269,6 +274,8 @@ const initialLayoutState = (): LayoutState => ({
   foundryPeek: null,
   placeOpen: false,
   padRingOpen: false,
+  padRingMode: "io",
+  rfOpen: false,
   drc: [],
   drcAt: null,
   liveDrc: true,
@@ -1355,12 +1362,13 @@ export const layoutActions = {
     set({ selectedRef: id, ...(id ? { selected: [], selectedInstance: null } : {}) });
   },
 
-  setPadRingOpen(open: boolean) {
+  setPadRingOpen(open: boolean, mode?: "io" | "rf") {
     if (open && !currentLayout()) {
       actions.toast("Generate or draw this cell's layout first (Layout, Generate), then put the pad ring around it.");
       return;
     }
-    set({ padRingOpen: open });
+    const l = currentLayout();
+    set({ padRingOpen: open, ...(open ? { padRingMode: mode ?? (l?.rfProbe ? "rf" : "io") } : {}) });
   },
 
   /**
@@ -1377,7 +1385,7 @@ export const layoutActions = {
     }
     let message = "";
     const ok = applyEdit((l) => {
-      const r = generatePadRingCore(chipCore(l), pdk, opts);
+      const r = generatePadRingCore(l.rfProbe ? removeRfProbeFrameCore(l) : chipCore(l), pdk, opts);
       const d = r.die;
       message = [`Pad ring: ${(d.x2 - d.x1) / 1000} × ${(d.y2 - d.y1) / 1000} µm die, ${r.layout.chip?.pads.length ?? 0} pads${r.layout.chip?.sealRing ? " and a seal ring" : ""}. Run DRC and LVS (Verify), then the foundry decks.`, ...r.notes].join(" ");
       return r.layout;
@@ -1399,6 +1407,94 @@ export const layoutActions = {
       set({ padRingOpen: false, selectedRef: null, zoomRequest: { n: get().zoomRequest.n + 1 } });
       actions.toast("Removed the pad ring and seal ring; the core is this cell's layout again. Undo puts them back.");
     }
+  },
+
+  /**
+   * Puts RF probe pads (GSG or GSGSG) around this cell's core layout as one undoable step: the
+   * frame with the core placed in it becomes the cell's layout. Again on a frame redraws it.
+   */
+  generateRfProbeFrame(opts: RfProbeFrameOptions) {
+    let pdk: ReturnType<typeof schematicCircuit>["env"]["pdk"];
+    try {
+      pdk = schematicCircuit().env.pdk;
+    } catch (e) {
+      fail(e);
+      return false;
+    }
+    let message = "";
+    const ok = applyEdit((l) => {
+      if (l.chip) throw new Error("This layout has an I/O pad ring. Remove it first (Pad Ring, Remove), then put the RF probe frame around the core.");
+      const r = generateRfProbeFrameCore(l.rfProbe ? removeRfProbeFrameCore(l) : l, pdk, opts);
+      const f = r.layout.rfProbe!;
+      message = [`RF probe frame: ${f.pattern}, ${f.pads.length} pads at ${f.pitch / 1000} µm pitch. Run DRC and LVS (Verify).`, ...r.notes].join(" ");
+      return r.layout;
+    }, { select: "keep" });
+    if (!ok) return false;
+    set({ padRingOpen: false, selected: [], selectedInstance: null, selectedRef: null, zoomRequest: { n: get().zoomRequest.n + 1 } });
+    actions.toast(message);
+    return true;
+  },
+
+  /** Removes the RF probe frame: the core is the cell's layout again (undoable). */
+  removeRfProbeFrame() {
+    const l = currentLayout();
+    if (!l?.rfProbe) {
+      actions.toast("This layout has no RF probe frame. Use Pad Ring → RF Probe Frame to add one.");
+      return;
+    }
+    if (applyEdit((x) => removeRfProbeFrameCore(x), { select: "keep" })) {
+      set({ padRingOpen: false, selectedRef: null, zoomRequest: { n: get().zoomRequest.n + 1 } });
+      actions.toast("Removed the RF probe frame; the core is this cell's layout again. Undo puts it back.");
+    }
+  },
+
+  setRfOpen(open: boolean) {
+    set({ rfOpen: open });
+  },
+
+  /**
+   * Draws an RF device (spiral or symmetric inductor, transformer balun, CPW or microstrip line,
+   * MOM capacitor) and places it in this cell's layout to the right of what is there, as one
+   * undoable step; in a cell with no layout yet, the device becomes its layout.
+   */
+  insertRfCell(req: RfCellRequest) {
+    let pdk: ReturnType<typeof schematicCircuit>["env"]["pdk"];
+    try {
+      pdk = schematicCircuit().env.pdk;
+    } catch (e) {
+      fail(e);
+      return false;
+    }
+    let built: ReturnType<typeof buildRfCell>;
+    try {
+      built = buildRfCell(pdk, req);
+    } catch (e) {
+      fail(e);
+      return false;
+    }
+    const cell = currentCell();
+    const here = currentLayout();
+    if (!here || (!here.shapes.length && !here.refs?.length && !here.devices.length)) {
+      if (!cell) return false;
+      putLayout({ ...built.layout, name: cell.name });
+      set({ rfOpen: false, selected: [], selectedInstance: null, selectedRef: null, lvs: null, error: null, zoomRequest: { n: get().zoomRequest.n + 1 } });
+      if (get().liveDrc) layoutActions.runDrcNow();
+      actions.toast(`${built.title} is this cell's layout: ${built.readout}. Its pins are ${built.layout.ports.join(", ")}.`);
+      return true;
+    }
+    let placed = "";
+    const ok = applyEdit((l) => {
+      const taken = new Set([...(l.refs ?? []).map((r) => r.cell), ...Object.keys(l.library ?? {})]);
+      let name = built.layout.name;
+      for (let i = 2; taken.has(name) && JSON.stringify(l.library?.[name]) !== JSON.stringify(built.layout); i++) name = `${built.layout.name}_${i}`;
+      const r = placeSubcell(l, { ...built.layout, name }, { x: l.bbox.x2 + 20 * l.lambda, y: l.bbox.y1 });
+      placed = r.id;
+      return r.layout;
+    });
+    if (!ok) return false;
+    set({ rfOpen: false, selectedRef: placed, selected: [], selectedInstance: null, zoomRequest: { n: get().zoomRequest.n + 1 } });
+    actions.toast(`Placed ${built.title} as ${placed}: ${built.readout}. Its pins join the nets of the same name; rename them in the placement (Inspector) and route to them.`);
+    return true;
   },
 
   setPlaceOpen(open: boolean) {

@@ -1,7 +1,7 @@
 // The schematic sheet: Canvas2D rendering and all pointer interaction.
 // It draws straight from the store, outside React's render cycle, so editing stays smooth.
 
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { busWidth, isBusName } from "../../../core/bus.ts";
 import type { Net } from "../../../core/model/connectivity.ts";
 import { junctions } from "../../../core/model/connectivity.ts";
@@ -343,15 +343,51 @@ function findBusRippers(cell: Cell, conn: { byWire: Map<string, Net> }): BusRipp
   return rippers;
 }
 
+type CtxMenu =
+  | { x: number; y: number; kind: "part"; part: Part }
+  | { x: number; y: number; kind: "wire"; net: Net | null }
+  | { x: number; y: number; kind: "empty" };
+
 export function SchematicCanvas() {
   const ref = useRef<HTMLCanvasElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [menu, setMenu] = useState<CtxMenu | null>(null);
+  const traces = useApp((s) => s.traces);
+  const hasClip = useApp((s) => !!s.clip);
   // Subscribe React lifecycle to cross-probe state as well as imperative canvas redraws.
   useCrossProbe();
+
+  useLayoutEffect(() => {
+    const el = menuRef.current;
+    const canvas = ref.current;
+    if (!el || !canvas || !menu) return;
+    const left = Math.max(6, Math.min(canvas.clientWidth - el.offsetWidth - 6, menu.x));
+    const top = Math.max(6, Math.min(canvas.clientHeight - el.offsetHeight - 6, menu.y));
+    el.style.left = `${left}px`;
+    el.style.top = `${top}px`;
+  }, [menu]);
+
+  useEffect(() => {
+    if (!menu) return;
+    const onDownOutside = (e: PointerEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenu(null);
+    };
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenu(null);
+    };
+    window.addEventListener("pointerdown", onDownOutside, true);
+    window.addEventListener("keydown", onEsc, true);
+    return () => {
+      window.removeEventListener("pointerdown", onDownOutside, true);
+      window.removeEventListener("keydown", onEsc, true);
+    };
+  }, [menu]);
 
   useEffect(() => {
     const canvas = ref.current!;
     const ctx = canvas.getContext("2d")!;
     let mode: Mode = { type: "idle" };
+    let rightPan: { sx: number; sy: number; moved: boolean } | null = null;
     let mouse = { x: 0, y: 0, inside: false };
     let spaceDown = false;
     let colors = cssColors();
@@ -475,6 +511,8 @@ export function SchematicCanvas() {
       if (s.cellId !== lastCell) {
         lastCell = s.cellId;
         mode = { type: "idle" };
+        rightPan = null;
+        setMenu(null);
       }
       if (s.viewRequest.n !== lastViewRequest) {
         lastViewRequest = s.viewRequest.n;
@@ -970,6 +1008,7 @@ export function SchematicCanvas() {
 
     function onDown(e: PointerEvent) {
       canvas.focus();
+      setMenu(null);
       const p = local(e);
       mouse = { ...p, inside: true };
       const s = useApp.getState();
@@ -978,6 +1017,7 @@ export function SchematicCanvas() {
       const v = view();
       const w = toWorld(p.x, p.y);
       if (e.button === 1 || e.button === 2 || spaceDown) {
+        if (e.button === 2) rightPan = { sx: p.x, sy: p.y, moved: false };
         mode = { type: "pan", sx: p.x, sy: p.y, vx: v.x, vy: v.y };
         canvas.setPointerCapture(e.pointerId);
         return redraw();
@@ -1132,6 +1172,9 @@ export function SchematicCanvas() {
       const v = view();
       const w = toWorld(p.x, p.y);
       if (mode.type === "pan") {
+        if (rightPan && !rightPan.moved && Math.hypot(p.x - rightPan.sx, p.y - rightPan.sy) > 4) {
+          rightPan.moved = true;
+        }
         v.x = mode.vx - (p.x - mode.sx) / v.zoom;
         v.y = mode.vy - (p.y - mode.sy) / v.zoom;
       } else if (mode.type === "drag") {
@@ -1166,6 +1209,24 @@ export function SchematicCanvas() {
         mode = { type: "idle" };
       } else if (mode.type === "pan") {
         mode = { type: "idle" };
+        const cleanRight = e.button === 2 && rightPan && !rightPan.moved;
+        rightPan = null;
+        if (cleanRight && d) {
+          const p = local(e);
+          const v = view();
+          const w = toWorld(p.x, p.y);
+          const part = hitPart(d.cell, d.env, w.x, w.y);
+          const wire = part ? null : hitWire(d.cell, w.x, w.y, 5 / v.zoom);
+          if (part) {
+            if (!s.selection.parts.includes(part.id)) actions.select([part.id], []);
+            setMenu({ x: p.x, y: p.y, kind: "part", part });
+          } else if (wire) {
+            if (!s.selection.wires.includes(wire.id)) actions.select([], [wire.id]);
+            setMenu({ x: p.x, y: p.y, kind: "wire", net: d.conn.byWire.get(wire.id) ?? null });
+          } else {
+            setMenu({ x: p.x, y: p.y, kind: "empty" });
+          }
+        }
       }
       if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
       redraw();
@@ -1188,6 +1249,7 @@ export function SchematicCanvas() {
 
     function onWheel(e: WheelEvent) {
       e.preventDefault();
+      setMenu(null);
       const p = local(e);
       const v = view();
       const before = toWorld(p.x, p.y);
@@ -1259,5 +1321,56 @@ export function SchematicCanvas() {
     };
   }, []);
 
-  return <canvas ref={ref} className="sheet" tabIndex={0} aria-label="Schematic" />;
+  const run = (fn: () => void) => {
+    setMenu(null);
+    fn();
+  };
+
+  return (
+    <>
+      <canvas ref={ref} className="sheet" tabIndex={0} aria-label="Schematic" />
+      {menu && (
+        <div ref={menuRef} className="ctx-menu" role="menu" style={{ left: menu.x, top: menu.y }}>
+          {menu.kind === "part" && (
+            <>
+              <button role="menuitem" onClick={() => run(() => panelActions.showProps(true))}>Properties<kbd>Q</kbd></button>
+              <button role="menuitem" onClick={() => run(() => actions.transform("rotate"))}>Rotate<kbd>R</kbd></button>
+              <button role="menuitem" onClick={() => run(() => actions.transform("flip"))}>Mirror<kbd>M</kbd></button>
+              {menu.part.kind === "block" && menu.part.cell && (
+                <button role="menuitem" onClick={() => run(() => actions.descendBlock(menu.part.cell!, menu.part.name))}>Descend</button>
+              )}
+              <hr />
+              <button role="menuitem" onClick={() => run(() => actions.duplicate())}>Duplicate<kbd>Ctrl+D</kbd></button>
+              <button role="menuitem" className="danger" onClick={() => run(() => actions.deleteSelection())}>Delete<kbd>Del</kbd></button>
+            </>
+          )}
+          {menu.kind === "wire" && (
+            <>
+              <button role="menuitem" onClick={() => run(() => panelActions.showProps(true))}>Properties<kbd>Q</kbd></button>
+              {menu.net && !menu.net.isGround && (
+                <button role="menuitem" onClick={() => run(() => actions.toggleTrace(menu.net!.name))}>
+                  {traces.includes(menu.net.name) ? "Remove from plot" : "Plot net"}
+                </button>
+              )}
+              <hr />
+              <button role="menuitem" className="danger" onClick={() => run(() => actions.deleteSelection())}>Delete<kbd>Del</kbd></button>
+            </>
+          )}
+          {menu.kind === "empty" && (
+            <>
+              <button role="menuitem" onClick={() => run(() => actions.setTool({ type: "wire" }))}>Wire<kbd>W</kbd></button>
+              <button role="menuitem" onClick={() => run(() => actions.setTool({ type: "select" }))}>Select<kbd>Esc</kbd></button>
+              <button role="menuitem" onClick={() => run(() => actions.zoomTo())}>Zoom to fit<kbd>F</kbd></button>
+              {hasClip && (
+                <>
+                  <hr />
+                  <button role="menuitem" onClick={() => run(() => actions.paste())}>Paste<kbd>Ctrl+V</kbd></button>
+                </>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </>
+  );
 }

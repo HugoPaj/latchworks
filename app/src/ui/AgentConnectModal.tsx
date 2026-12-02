@@ -154,7 +154,7 @@ function QuickSetup({ executable, repo }: { executable: string | null; repo: str
   const lines = useMemo(() => claudeCodeSetup({ executable, repoPath: repo, projectDir: dir }), [executable, repo, dir]);
   const [shell, setShell] = useState(() => stored("latchworks.agent.shell", lines[0].shell));
   const line = lines.find((l) => l.shell === shell) ?? lines[0];
-  if (!dir) return <p className="field-note bad">Save this project to a folder first (or open one); the agent works on the project folder.</p>;
+  if (!dir) return <p className="field-note bad">Save or open a project folder first.</p>;
   return (
     <div className="agent-quick">
       <h4>1. Run this once in a terminal</h4>
@@ -167,15 +167,15 @@ function QuickSetup({ executable, repo }: { executable: string | null; repo: str
       )}
       <CopyLine text={line.command} label="Copy the setup command" done="Command copied. Paste it into a terminal and press Enter." testId="setup-command" />
       {line.note && <p className="field-note bad" data-agent="shell-note">{line.note}</p>}
-      <p className="muted small">Adds Latchworks to Claude Code for every folder (already added? run <code>claude mcp remove latchworks -s user</code> first).</p>
+      <p className="muted small">Installs Latchworks globally for Claude Code (reset: <code>claude mcp remove latchworks -s user</code>).</p>
       <h4>2. Start Claude Code and ask it something</h4>
       <CopyLine text={STARTER_PROMPT} label="Copy the starter prompt" done="Prompt copied. Paste it into Claude Code." testId="starter-prompt" />
       <p className="muted small" data-agent="link-status">
         {agents.length
-          ? `${agents.map((a) => a.name).join(", ")} ${agents.length === 1 ? "is" : "are"} connected: edits appear here as they are made, and Ctrl+Z undoes them.`
+          ? `${agents.map((a) => a.name).join(", ")} connected — live edits undo with Ctrl+Z.`
           : agentLink
-            ? "While this window has the project open, the agent's edits appear here live and Ctrl+Z undoes them. With the app closed it works on the folder, and you see its changes when you open the project."
-            : "This build cannot host agents live; the agent works on the folder and this window reloads it when it changes."}
+            ? "Live edits appear here and undo with Ctrl+Z while open; offline edits reload from disk."
+            : "Offline mode: edits on disk reload when files change."}
       </p>
     </div>
   );
@@ -215,7 +215,7 @@ function RelaySetup({ executable, repo, agentName, setAgentName }: { executable:
   const config = buildMcpConfigs({ executable, repoPath: repo, sessionLink: link || null, mode: "session", agentName }).find((c) => c.client === "claude-code")!;
   return (
     <>
-      <p className="muted small">For an agent on another computer: it joins a live session through a relay, like a person. On this computer you do not need this.</p>
+      <p className="muted small">Only needed for agents on another machine via a live relay.</p>
       {!sharing ? (
         project ? (
           <div className="field">
@@ -227,7 +227,7 @@ function RelaySetup({ executable, repo, agentName, setAgentName }: { executable:
               <input value={relay} spellCheck={false} placeholder="ws://192.168.1.20:5245" aria-label="Relay address" onChange={(e) => (setRelay(e.target.value), setError(""))} />
               <button className="ghost" disabled={!relay.trim()} onClick={() => start()}>Use this relay</button>
             </span>
-            <span className={`field-note${error ? " bad" : ""}`}>{error || "Hosting starts a relay inside Latchworks that computers on your network can reach. Or enter one your lab runs (see the relay folder of the Latchworks source)."}</span>
+            <span className={`field-note${error ? " bad" : ""}`}>{error || "Starts a local LAN relay, or enter an existing relay URL."}</span>
           </div>
         ) : (
           <p className="field-note">Open a project first.</p>
@@ -274,7 +274,7 @@ function ConnectTab() {
           <span className="field-input">
             <input value={repo} spellCheck={false} placeholder="/path/to/latchworks" aria-label="Latchworks checkout" onChange={(e) => (setRepo(e.target.value), keep("latchworks.agent.repo", e.target.value))} />
           </span>
-          <span className="field-note">The folder holding tools/mcp-server.ts (Node 24 or later). The desktop app needs none of this: it ships the server.</span>
+          <span className="field-note">Folder containing tools/mcp-server.ts (Node 24+). Not needed in the desktop app.</span>
         </label>
       )}
       <QuickSetup executable={executable} repo={repo} />
@@ -316,7 +316,7 @@ function PeersTab() {
   const changes = useCollab((s) => s.agentChanges);
   const cells = useApp((s) => s.project?.cells ?? []);
   const where = (cell: string) => cells.find((c) => c.id === cell)?.name ?? "";
-  if (status === "off" && !changes.length) return <p className="muted">No agent is connected. Set one up on the Connect tab; it shows up here as soon as it connects to this project.</p>;
+  if (status === "off" && !changes.length) return <p className="muted">No agent connected. Set one up in Connect MCP to see it here.</p>;
   return (
     <>
       <ul className="people-list">
@@ -355,7 +355,7 @@ function PeersTab() {
           </ul>
         </>
       )}
-      <p className="muted small">{status === "local" ? "Agents on this computer work for you: Ctrl+Z undoes their edits too." : "In a session through a relay, each person's undo takes back only their own edits."} To review everything an agent changed, compare against a kept version.</p>
+      <p className="muted small">{status === "local" ? "Local agent edits undo with Ctrl+Z." : "Relay peers undo only their own edits."} Compare against a kept version to review all changes.</p>
       <div className="dialog-foot left">
         <button className="ghost" onClick={() => useApp.setState({ modal: "compare" })}>Compare with a kept version…</button>
       </div>

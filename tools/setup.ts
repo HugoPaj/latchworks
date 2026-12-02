@@ -1,7 +1,8 @@
 // Installs what a simulation needs, with every download pinned by SHA-256:
 //   - the ngspice engine for this OS
 //   - the sign-off programs (KLayout, Magic, Netgen) for this OS, from the signoff-tools
-//     prerelease built by .github/workflows/signoff-tools.yml
+//     prerelease built by .github/workflows/signoff-tools.yml, and the EM solver FastHenry when
+//     the release has it (signoff-tools-v2 on; tools/engines.lock.json pins it)
 //   - each PDK package's model files
 //   - each PDK package's simulator plug-ins (OSDI), compiled with OpenVAF
 //
@@ -18,7 +19,7 @@ import { availableParallelism } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { gunzipSync, zstdDecompressSync } from "node:zlib";
 import { NGSPICE_VERSION } from "../core/ngspice.ts";
-import { BUNDLED_TOOLS, SIGNOFF_TOOLS_RELEASE } from "../core/signoff-tools.ts";
+import { BUNDLED_TOOLS, OPTIONAL_BUNDLED_TOOLS, SIGNOFF_TOOLS_RELEASE } from "../core/signoff-tools.ts";
 import { gdsSubset } from "../core/gds.ts";
 import { cacheRoot, loadPdk, pdksDir, platformKey, pluginPath, type LoadedPdk } from "../core/pdk-node.ts";
 import { measurePdk, printReport, writeAvt } from "./measure-avt.ts";
@@ -223,12 +224,34 @@ async function installOpenvaf(): Promise<string> {
 const SIGNOFF_TOOLS_URL = `https://github.com/HugoPaj/latchworks/releases/download/${SIGNOFF_TOOLS_RELEASE}`;
 /** The archives of one platform, as .github/workflows/signoff-tools.yml names them. */
 const signoffArchives = (p: string) => [`klayout-${p}.tar.zst`, `magic-netgen-${p}.tar.zst`];
+/**
+ * Archives a release may have beside them (FastHenry, from signoff-tools-v2 on): installed when
+ * tools/engines.lock.json pins them (or --signoff-tools-from has them, or --update-lock finds them).
+ */
+const optionalArchives = (p: string) => OPTIONAL_BUNDLED_TOOLS.map((t) => ({ tool: t, file: `${t}-${p}.tar.zst` }));
 
 async function installSignoffTools(): Promise<void> {
   const dir = join(enginesDir, `${SIGNOFF_TOOLS_RELEASE}-${platform}`);
   const complete = () => BUNDLED_TOOLS.every((t) => existsSync(join(dir, t, "tool.json")));
-  if (!signoffToolsFrom && complete()) return console.log(`sign-off tools (${SIGNOFF_TOOLS_RELEASE}): already installed`);
   const lock = readLock(enginesLock);
+  const optional = optionalArchives(platform).filter(({ file }) => (signoffToolsFrom ? existsSync(join(signoffToolsFrom, file)) : !!lock[`${SIGNOFF_TOOLS_URL}/${file}`] || updateLock));
+  /** Unpacks an optional archive into `into`; an unpinned one that is not published is skipped. */
+  const addOptional = async (into: string, { tool, file }: { tool: string; file: string }) => {
+    let buf: Buffer;
+    try {
+      buf = signoffToolsFrom ? readFileSync(join(signoffToolsFrom, file)) : await download(`${SIGNOFF_TOOLS_URL}/${file}`, enginesLock);
+    } catch (e) {
+      if (lock[`${SIGNOFF_TOOLS_URL}/${file}`]) throw e;
+      return console.log(`${file}: not in ${SIGNOFF_TOOLS_RELEASE} (${(e as Error).message.split("\n")[0]}); ${tool} is left to the user (LATCHWORKS_${tool.toUpperCase()} or PATH)`);
+    }
+    if (signoffToolsFrom) console.log(`${file}: SHA-256 ${createHash("sha256").update(buf).digest("hex")} (from ${signoffToolsFrom}, not checked)`);
+    console.log(`${file}: ${untar(zstdDecompressSync(buf), into, () => true)} files`);
+  };
+  if (!signoffToolsFrom && complete()) {
+    // An install from before the lock pinned an optional program (FastHenry) gets it added.
+    for (const o of optional) if (!existsSync(join(dir, o.tool, "tool.json"))) await addOptional(dir, o);
+    return console.log(`sign-off tools (${SIGNOFF_TOOLS_RELEASE}): already installed`);
+  }
   const files = signoffArchives(platform);
   if (!signoffToolsFrom && !files.every((f) => lock[`${SIGNOFF_TOOLS_URL}/${f}`]) && !updateLock) {
     console.log(`sign-off tools: none are published for ${platform}; DRC and LVS with the foundry decks need KLayout, Magic and Netgen installed by hand`);
@@ -243,10 +266,11 @@ async function installSignoffTools(): Promise<void> {
     const n = untar(zstdDecompressSync(buf), tmp, () => true);
     console.log(`${f}: ${n} files`);
   }
+  for (const o of optional) await addOptional(tmp, o);
   rmSync(dir, { recursive: true, force: true });
   renameSync(tmp, dir);
   if (!complete()) throw new Error(`The sign-off tool archives for ${platform} lack a tool.json for one of ${BUNDLED_TOOLS.join(", ")}.`);
-  console.log(`sign-off tools: installed to ${dir}`);
+  console.log(`sign-off tools: installed to ${dir}${OPTIONAL_BUNDLED_TOOLS.filter((t) => existsSync(join(dir, t, "tool.json"))).map((t) => ` (with ${t})`).join("")}`);
 }
 
 // ---------- PDK packages ----------

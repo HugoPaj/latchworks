@@ -5,6 +5,7 @@ import type { Analysis, SimOptions } from "../netlist.ts";
 import type { Pdk } from "../pdk.ts";
 import { ENGINE_CAPABILITIES, type SimulatorEngine } from "../simulators.ts";
 import type { Cell, SimSettings } from "./types.ts";
+import { loadPullProblems } from "../rf-loadpull.ts";
 
 export type SimulatorId = SimulatorEngine;
 
@@ -33,13 +34,20 @@ export const ANALYSIS_LABEL: Record<AnalysisId, string> = {
   pz: "Pole-zero",
 };
 
-/** Whether the engine can run harmonic balance (Xyce can; the bundled ngspice 47 has neither .hb nor .pss). */
+/** Whether the engine can run driven harmonic balance (Xyce can; the bundled ngspice 47 has neither .hb nor .pss). */
 export const engineHasHb = (engine: SimulatorId) => ENGINE_CAPABILITIES[engine]?.harmonicBalance ?? false;
+/** Whether the engine runs harmonic balance with two tones (Xyce: `.HB f1 f2`, `NUMFREQ=h1,h2`). */
+export const engineHasHbMultiTone = (engine: SimulatorId) => ENGINE_CAPABILITIES[engine]?.hbMultiTone ?? false;
+/** Whether the engine runs oscillator (autonomous) harmonic balance (Xyce's HBOSC option, experimental). */
+export const engineHasHbOscillator = (engine: SimulatorId) => ENGINE_CAPABILITIES[engine]?.hbOscillator ?? false;
 /** Whether the engine has a pole-zero analysis (the bundled ngspice does; Xyce and VACASK do not). */
 export const engineHasPz = (engine: SimulatorId) => ENGINE_CAPABILITIES[engine]?.poleZero ?? false;
 /** Whether the engine adds noise to sources during a transient run (ngspice's trnoise). */
 export const engineHasTranNoise = (engine: SimulatorId) => ENGINE_CAPABILITIES[engine]?.transientNoise ?? false;
-/** Whether any engine here computes phase noise; none does yet, so the settings say so instead of offering it. */
+/**
+ * Whether the engine has a phase-noise analysis of its own. None does today (Xyce has no
+ * `.HBNOISE`): phase noise comes from a transient with noise (`sim.pnoise`, engines with `transientNoise`).
+ */
 export const engineHasPhaseNoise = (engine: SimulatorId) => ENGINE_CAPABILITIES[engine]?.phaseNoise ?? false;
 
 /** A tab of the simulation settings dialog. */
@@ -62,6 +70,8 @@ export const defaultHb = (): NonNullable<SimSettings["hb"]> => ({ on: true, f1: 
 export const defaultMc = (): NonNullable<SimSettings["mc"]> => ({ on: true, runs: 20, seed: 1 });
 export const defaultPz = (input: string, output: string): NonNullable<SimSettings["pz"]> => ({ on: true, input, output, transfer: "vol" });
 export const defaultTranNoise = (source: string): NonNullable<SimSettings["tranNoise"]> => ({ on: true, source, density: 10e-9, fmax: 1e9 });
+export const defaultPnoise = (output: string, ref?: string): NonNullable<SimSettings["pnoise"]> => ({ on: true, output, ...(ref ? { ref } : {}), scale: 1, offsets: [1e5, 1e6, 1e7] });
+export { defaultLoadPull } from "../rf-loadpull.ts";
 
 /** Most runs one press of Simulate may start. */
 export const MAX_RUNS = 500;
@@ -93,7 +103,16 @@ export function toAnalyses(sim: SimSettings): { analyses: Analysis[]; options?: 
   if (sim.noise?.on) analyses.push({ type: "noise", output: sim.noise.output, input: sim.noise.input, scale: sim.noise.scale, points: sim.noise.points, start: sim.noise.start, stop: sim.noise.stop });
   if (sim.sp?.on) analyses.push({ type: "sp", doNoise: !!sim.sp.doNoise, scale: sim.sp.scale, points: sim.sp.points, start: sim.sp.start, stop: sim.sp.stop });
   if (sim.stb?.on) analyses.push({ type: "stb", probe: sim.stb.probe, scale: sim.stb.scale, points: sim.stb.points, start: sim.stb.start, stop: sim.stb.stop });
-  if (sim.hb?.on) analyses.push({ type: "hb", tones: hbTones(sim.hb), harmonics: Math.round(sim.hb.harmonics) });
+  if (sim.hb?.on) {
+    const hb = sim.hb;
+    // `hb.noise` (HB phase noise) is never netlisted: no engine has it (simProblems says what to use instead).
+    analyses.push({
+      type: "hb",
+      tones: hbTones(hb),
+      harmonics: Math.round(hb.harmonics),
+      ...(hb.oscillator ? { oscillator: { node: hb.oscNode || undefined }, startupPeriods: 20 } : {}),
+    });
+  }
   if (sim.pz?.on) analyses.push({ type: "pz", input: sim.pz.input, output: sim.pz.output, transfer: sim.pz.transfer });
   const { maxStep: _maxStep, ...rest } = sim.options ?? {};
   const options = Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== undefined && v !== null)) as SimOptions;
@@ -142,6 +161,8 @@ export function sweepChoices(cell: Cell, pdk: Pdk, projectParams?: Record<string
     out.push({ value: `var:${v}`, label: `Variable ${v}`, unit: "" });
   }
   for (const s of sourceChoices(cell, pdk)) out.push(s.unit === "A" ? { value: s.value, label: `${s.value} current`, unit: "A" } : { value: s.value, label: `${s.label} voltage`, unit: "V" });
+  // RF ports driven by a power: their available power, for P1dB / AM-AM / AM-PM / PAE sweeps.
+  for (const p of cell.parts) if (p.kind === "port" && p.name && p.powerDbm !== undefined) out.push({ value: powerSweepTarget(p.name), label: `${p.name} RF power`, unit: "dBm", min: -100, max: 50 });
   for (const p of cell.parts) {
     if (p.kind !== "device") continue;
     const dev = pdk.devices.find((d) => d.id === p.device);
@@ -152,6 +173,14 @@ export function sweepChoices(cell: Cell, pdk: Pdk, projectParams?: Record<string
     }
   }
   return out;
+}
+
+/** The sweep target that steps an RF port's available power (dBm). */
+export const powerSweepTarget = (port: string) => `${port}.powerDbm`;
+/** The port a power-sweep target names, or null when the target is something else. */
+export function powerSweepPort(cell: Cell, target: string): string | null {
+  const m = /^(.+)\.powerDbm$/.exec(target);
+  return m && cell.parts.some((p) => p.kind === "port" && p.name === m[1]) ? m[1] : null;
 }
 
 /** The values a parameter sweep steps through. */
@@ -236,6 +265,13 @@ export function simProblems(cell: Cell, pdk: Pdk, projectParams?: Record<string,
     if (hb.f2 !== undefined && !(hb.f2 > 0)) out.push({ tab: "hb", message: "Harmonic balance: the second tone must be above zero, or left empty for a single tone." });
     if (hb.f2 !== undefined && hb.f2 === hb.f1) out.push({ tab: "hb", message: "Harmonic balance: the two tones are the same frequency. Change one, or leave the second empty." });
     if (!(Number.isInteger(hb.harmonics) && hb.harmonics >= 1 && hb.harmonics <= 64)) out.push({ tab: "hb", message: "Harmonic balance: harmonics must be a whole number from 1 to 64 (7 is usual)." });
+    if (hb.f2 !== undefined && engineHasHb(engine) && !engineHasHbMultiTone(engine)) out.push({ tab: "hb", message: `Harmonic balance: ${engine} runs one tone only. Clear the second tone, or choose Xyce under Advanced → Engine.` });
+    if (hb.oscillator) {
+      if (!engineHasHbOscillator(engine)) out.push({ tab: "hb", message: `Oscillator harmonic balance: ${engine} has none. Choose Xyce under Advanced → Engine, or simulate the oscillator with a transient (Transient → Phase noise gives its frequency and phase noise).` });
+      if (hb.f2 !== undefined) out.push({ tab: "hb", message: "Oscillator harmonic balance has one tone, the guess of the oscillation frequency: clear the second tone." });
+      if (!hb.oscNode) out.push({ tab: "hb", message: "Oscillator harmonic balance: pick a net of the oscillator (Xyce pins its phase there)." });
+    }
+    if (hb.noise?.on) out.push({ tab: "hb", message: "Harmonic balance phase noise: no simulator Latchworks runs has it (Xyce has no HB noise). Turn it off here and use Transient → Phase noise, which measures the oscillator's phase noise from a transient with noise on ngspice." });
     const others = enabledAnalyses(sim).filter((a) => a !== "hb");
     if (others.length) out.push({ tab: "hb", message: `Harmonic balance runs on its own: turn off ${others.map((a) => ANALYSIS_LABEL[a]).join(", ")}, or run them in another pass.` });
   }
@@ -261,6 +297,24 @@ export function simProblems(cell: Cell, pdk: Pdk, projectParams?: Record<string,
     if (!(tn.density >= 0)) out.push({ tab: "tran", message: "Transient noise: the density must be zero or more." });
     if (!(tn.fmax > 0)) out.push({ tab: "tran", message: "Transient noise: the bandwidth must be above zero." });
     else if (sim.tran && sim.step > 0 && 1 / (2 * tn.fmax) < sim.step / 1000) out.push({ tab: "tran", message: "Transient noise: that bandwidth needs a time step a thousand times finer than the transient's. Lower the bandwidth or shorten the run." });
+  }
+  if (sim.pnoise?.on) {
+    const pn = sim.pnoise;
+    const engine = simEngine(sim);
+    if (!engineHasTranNoise(engine)) out.push({ tab: "tran", message: `Phase noise from transient noise: ${engine} cannot add noise to a transient. Choose ngspice under Advanced → Engine${engineHasPhaseNoise(engine) ? ", or use harmonic balance phase noise (Harmonic balance → Phase noise)" : ""}.` });
+    if (!sim.tran) out.push({ tab: "tran", message: "Phase noise rides on the transient analysis: turn it on and simulate for a few thousand cycles." });
+    if (!pn.output) out.push({ tab: "tran", message: "Phase noise: choose the oscillator's output net." });
+    if (pn.ref && pn.ref === pn.output) out.push({ tab: "tran", message: "Phase noise: the output and its reference are the same net. Choose the other side of the oscillator, or leave the reference empty." });
+    if (pn.settle !== undefined && sim.tran && !(pn.settle >= 0 && pn.settle < sim.stop)) out.push({ tab: "tran", message: "Phase noise: the settling time must be from zero to below the simulated time." });
+    if (pn.scale !== undefined && !(pn.scale > 0)) out.push({ tab: "tran", message: "Phase noise: the noise scale must be above zero (1 is the physical level)." });
+    if (pn.fmax !== undefined && !(pn.fmax > 0)) out.push({ tab: "tran", message: "Phase noise: the noise bandwidth must be above zero." });
+    if (pn.extraDensity !== undefined && !(pn.extraDensity >= 0)) out.push({ tab: "tran", message: "Phase noise: the extra noise density must be zero or more." });
+    if (sim.sweep?.on || sim.mc?.on || sim.loadPull?.on) out.push({ tab: "tran", message: "Phase noise runs on a single transient: turn off the sweep, Monte Carlo and load-pull, or run them in another pass." });
+  }
+  if (sim.loadPull?.on) {
+    if (!sim.tran) out.push({ tab: "tran", message: "Load-pull measures the steady state of a transient: turn the transient on and simulate for at least 20 periods of the fundamental." });
+    for (const message of loadPullProblems(cell, sim.loadPull)) out.push({ tab: "tran", message });
+    if (sim.sweep?.on || sim.mc?.on) out.push({ tab: "tran", message: "Load-pull steps the load itself: turn off the parameter sweep and Monte Carlo, or run them in another pass." });
   }
   if (sim.temperature !== undefined && (sim.temperature < temp.min || sim.temperature > temp.max)) {
     out.push({ tab: "options", message: `Temperature: ${pdk.manifest.name} is characterised from ${temp.min} °C to ${temp.max} °C.` });

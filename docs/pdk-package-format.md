@@ -121,7 +121,11 @@ for; spec runs use `min`, `nominal` and `max` as the low, nominal and high suppl
 ```
 
 - `defaultDevices` lets a circuit say "an NMOS" and get the right one for each PDK.
-  It is also the device map used when a project switches PDK.
+  It is also the device map used when a project switches PDK. Optional roles beyond
+  `nmos`/`pmos`: `varactor` names a differential MOS varactor (a `capacitor` with `plus`
+  and `minus` gate pins and a `bulk` tuning well, and no `simNote`); the LC VCO starter puts
+  it across its tank with the well on a tuning source, and keeps an ideal capacitor when the
+  package names none.
 - `params` drive the side panel: label, unit, default, limits, step. A value outside
   the limits is rejected with a sentence, not a simulator error.
 - `spice` is the only place a SPICE line is written. `{name}` is the instance name,
@@ -791,9 +795,10 @@ is left out of the export, and the app says which.
   RF transistors, SRAM and flash cells, the metal-finger (vpp) capacitors, metal
   resistors and inductors. GF180MCU: the MOS capacitors (`cap_nmos_*`, `cap_pmos_*`;
   ngspice 47 rejects the voltage-dependent expression in their models), the 10 V LDMOS
-  devices, metal resistors and the eFuse. IHP SG13G2: the MOS varactor, the MOM and RF
-  MIM capacitors and the five-terminal HBTs (they need the `mosvar`, `cap_cmomi`,
-  `cap_cmomf` and `psp103_nqs` plug-ins) and the Schottky diode. GF180MCU has no ESD
+  devices, metal resistors and the eFuse. IHP SG13G2: the MOM and RF MIM capacitors and the
+  five-terminal HBTs (they need the `cap_cmomi`, `cap_cmomf` and `psp103_nqs` plug-ins) and
+  the Schottky diode. Its MOS varactor `sg13_hv_svaricap` simulates through the `mosvar`
+  plug-in (compiled by setup from `verilog-a/mosvar`) but has no layout generator yet. GF180MCU has no ESD
   devices: its pinned models (`sm141064.spice`) have none. SKY130's ESD transistors
   (`esd_nfet_g5v0d10v5`, `esd_pfet_g5v0d10v5`) are `signoff`; the three widest
   `esd_nfet_g5v0d10v5` widths (30.25, 40.31 and 50.99 µm) are `withheld`: with one finger they

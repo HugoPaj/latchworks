@@ -161,5 +161,10 @@
   "https://raw.githubusercontent.com/IHP-GmbH/IHP-Open-PDK/266cbed6138836b16a0e19f3728d1f515007870a/ihp-sg13g2/libs.ref/sg13g2_io/gds/sg13g2_io.gds": "25ecbd87d8286d273fbdd3d24cf819d480fb479d6636bcd8cea721de75a57815",
   "https://raw.githubusercontent.com/IHP-GmbH/IHP-Open-PDK/266cbed6138836b16a0e19f3728d1f515007870a/ihp-sg13g2/libs.ref/sg13g2_io/cdl/sg13g2_io.cdl": "d0175a0b07234af9f2c9c30e7a725ed38d213c94eb03535de7af9b9936ba7d1e",
   "https://raw.githubusercontent.com/IHP-GmbH/IHP-Open-PDK/266cbed6138836b16a0e19f3728d1f515007870a/ihp-sg13g2/libs.ref/sg13g2_io/lef/sg13g2_io.lef": "1100f050cd477b0db6072e1b2b53ee1e13d7e5473e7b5d20f27534cc27806320",
-  "https://raw.githubusercontent.com/IHP-GmbH/IHP-Open-PDK/266cbed6138836b16a0e19f3728d1f515007870a/ihp-sg13g2/libs.ref/sg13g2_pr/gds/sg13g2_pr.gds": "3c640413b455354da11ec4db01c25f165489bcfd4cdec0f79559a9f78331ab42"
+  "https://raw.githubusercontent.com/IHP-GmbH/IHP-Open-PDK/266cbed6138836b16a0e19f3728d1f515007870a/ihp-sg13g2/libs.ref/sg13g2_pr/gds/sg13g2_pr.gds": "3c640413b455354da11ec4db01c25f165489bcfd4cdec0f79559a9f78331ab42",
+  "https://raw.githubusercontent.com/IHP-GmbH/IHP-Open-PDK/266cbed6138836b16a0e19f3728d1f515007870a/ihp-sg13g2/libs.tech/verilog-a/mosvar/mosvar.va": "146eec0c2a9c3c437c53109f8ec42af68f75bd9d341e79797d2feda0340a19f6",
+  "https://raw.githubusercontent.com/IHP-GmbH/IHP-Open-PDK/266cbed6138836b16a0e19f3728d1f515007870a/ihp-sg13g2/libs.tech/verilog-a/mosvar/mosvarpspMacros.va": "c981ee834d00424c43fef2638b6e924d412f29115d2c8f40f8854efafe154cf5",
+  "https://raw.githubusercontent.com/IHP-GmbH/IHP-Open-PDK/266cbed6138836b16a0e19f3728d1f515007870a/ihp-sg13g2/libs.tech/verilog-a/mosvar/macrosAndDefines_cmc.va": "dda168152714f25ec1c92f75166f22627ff568a3aebe73581c95cef3caaf655a",
+  "https://raw.githubusercontent.com/IHP-GmbH/IHP-Open-PDK/266cbed6138836b16a0e19f3728d1f515007870a/ihp-sg13g2/libs.tech/verilog-a/mosvar/discipline.h": "c57d71f2da4fe1dcd8212259cdfed8d5ec9846db93b9cc83ab3f5ca64cfda330",
+  "https://raw.githubusercontent.com/IHP-GmbH/IHP-Open-PDK/266cbed6138836b16a0e19f3728d1f515007870a/ihp-sg13g2/libs.tech/verilog-a/mosvar/Changelog": "6fad40a4f10a5e41ac761973ab47afa316dd057e37d7f802986132c70547526f"
 }

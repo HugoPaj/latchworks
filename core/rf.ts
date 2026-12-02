@@ -129,6 +129,9 @@ export function twoPortMetrics(s11: ComplexSeries, s12: ComplexSeries, s21: Comp
       const ratio = m21 / m12;
       const g = stable ? ratio * (kv - Math.sqrt(Math.max(0, kv * kv - 1))) : ratio;
       gmaxDb[i] = 10 * Math.log10(Math.max(g, 1e-300));
+    } else if (m21 > 1e-30 && m11_2 < 1 && m22_2 < 1) {
+      // Unilateral (S12 = 0): the maximum unilateral transducer gain |S21|² / ((1 − |S11|²)(1 − |S22|²)).
+      gmaxDb[i] = 10 * Math.log10(Math.max((m21 * m21) / ((1 - m11_2) * (1 - m22_2)), 1e-300));
     } else {
       gmaxDb[i] = NaN;
     }
@@ -394,6 +397,191 @@ export function noiseCircle(nfMinDb: number, gammaOpt: Complex, rn: number, nfDb
   const cy = gammaOpt.im / (1 + N);
   const radSq = Math.max(0, N * (N + 1 - cAbs2(gammaOpt)));
   return { cx, cy, radius: Math.sqrt(radSq) / (1 + N), nfDb, nfMinDb };
+}
+
+// ---------- h21 / fT / fmax ----------
+
+/** Short-circuit current gain h21 from 2-port S-parameters: -2·S21 / ((1 - S11)(1 + S22) + S12·S21). */
+export function h21FromS(s11: Complex, s12: Complex, s21: Complex, s22: Complex): Complex {
+  const den = cAdd(cMul(cSub(C1, s11), cAdd(C1, s22)), cMul(s12, s21));
+  return cDiv(cScale(s21, -2), den);
+}
+
+/** |h21| in dB across a frequency series. */
+export function h21Db(s11: ComplexSeries, s12: ComplexSeries, s21: ComplexSeries, s22: ComplexSeries): Float64Array {
+  const n = Math.min(s11.re.length, s12.re.length, s21.re.length, s22.re.length);
+  const out = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const h = h21FromS({ re: s11.re[i], im: s11.im[i] }, { re: s12.re[i], im: s12.im[i] }, { re: s21.re[i], im: s21.im[i] }, { re: s22.re[i], im: s22.im[i] });
+    out[i] = 20 * Math.log10(Math.max(cAbs(h), 1e-300));
+  }
+  return out;
+}
+
+/**
+ * First frequency where `db` falls through 0 dB (from above), interpolated linearly in
+ * log-frequency (gain rolls off in dB per decade). Null when it never crosses in the sweep.
+ */
+export function zeroDbCrossing(freq: ArrayLike<number>, db: ArrayLike<number>): number | null {
+  for (let i = 1; i < Math.min(freq.length, db.length); i++) {
+    const a = db[i - 1];
+    const b = db[i];
+    if (!Number.isFinite(a) || !Number.isFinite(b)) continue;
+    if (a > 0 && b <= 0) {
+      const t = a / (a - b);
+      const f0 = freq[i - 1];
+      const f1 = freq[i];
+      if (f0 > 0 && f1 > 0) return Math.pow(10, Math.log10(f0) + t * (Math.log10(f1) - Math.log10(f0)));
+      return f0 + t * (f1 - f0);
+    }
+  }
+  return null;
+}
+
+/** Transition frequency fT (Hz) where |h21| = 1, from 2-port S-parameters; null when |h21| never falls through 0 dB. */
+export function transitionFrequency(freq: ArrayLike<number>, s11: ComplexSeries, s12: ComplexSeries, s21: ComplexSeries, s22: ComplexSeries): number | null {
+  return zeroDbCrossing(freq, h21Db(s11, s12, s21, s22));
+}
+
+/** Maximum oscillation frequency fmax (Hz) where Mason's U falls through 0 dB; null when it never does in the sweep. */
+export function maxOscillationFrequency(freq: ArrayLike<number>, s11: ComplexSeries, s12: ComplexSeries, s21: ComplexSeries, s22: ComplexSeries): number | null {
+  return zeroDbCrossing(freq, masonGain(s11, s12, s21, s22).uDb);
+}
+
+// ---------- passive characterization (inductors, capacitors, transformers) ----------
+
+/** 1-port input impedance Z = z0 · (1 + S11) / (1 - S11). */
+export function oneportZ(s11: Complex, z0 = 50): Complex {
+  return gammaToZ(s11.re, s11.im, z0);
+}
+
+/** 1-port input admittance Y = (1 - S11) / (z0 · (1 + S11)). */
+export function oneportY(s11: Complex, z0 = 50): Complex {
+  return cScale(cDiv(cSub(C1, s11), cAdd(C1, s11)), 1 / z0);
+}
+
+export interface PassiveMetrics {
+  /** Input impedance the metrics are computed from (ohm). */
+  zRe: Float64Array;
+  zIm: Float64Array;
+  /** Effective inductance Im(Z) / (2πf) in henry (negative where the part is capacitive). */
+  lEff: Float64Array;
+  /** Effective capacitance -1 / (2πf · Im(Z)) in farad (negative where the part is inductive). */
+  cEff: Float64Array;
+  /** Quality factor |Im(Z) / Re(Z)|. */
+  q: Float64Array;
+  /** Peak Q and where it occurs. */
+  qPeak: number | null;
+  qPeakFreq: number | null;
+  /** Self-resonant frequency: the first frequency where Im(Z) changes sign; null when it does not within the sweep. */
+  srf: number | null;
+}
+
+/** L_eff, C_eff, Q and SRF of a passive from its input impedance across frequency. */
+export function passiveMetricsFromZ(freq: ArrayLike<number>, zRe: ArrayLike<number>, zIm: ArrayLike<number>): PassiveMetrics {
+  const n = Math.min(freq.length, zRe.length, zIm.length);
+  const out: PassiveMetrics = {
+    zRe: Float64Array.from({ length: n }, (_, i) => zRe[i]),
+    zIm: Float64Array.from({ length: n }, (_, i) => zIm[i]),
+    lEff: new Float64Array(n),
+    cEff: new Float64Array(n),
+    q: new Float64Array(n),
+    qPeak: null,
+    qPeakFreq: null,
+    srf: null,
+  };
+  for (let i = 0; i < n; i++) {
+    const w = 2 * Math.PI * freq[i];
+    const x = zIm[i];
+    const r = zRe[i];
+    out.lEff[i] = w > 0 ? x / w : NaN;
+    out.cEff[i] = w > 0 && x !== 0 ? -1 / (w * x) : NaN;
+    out.q[i] = r !== 0 ? Math.abs(x / r) : Infinity;
+    if (Number.isFinite(out.q[i]) && (out.qPeak === null || out.q[i] > out.qPeak)) {
+      out.qPeak = out.q[i];
+      out.qPeakFreq = freq[i];
+    }
+    if (out.srf === null && i > 0) {
+      const a = zIm[i - 1];
+      if (Number.isFinite(a) && Number.isFinite(x) && a !== 0 && Math.sign(a) !== Math.sign(x)) {
+        const t = a / (a - x);
+        const f0 = freq[i - 1];
+        const f1 = freq[i];
+        out.srf = f0 > 0 && f1 > 0 ? Math.pow(10, Math.log10(f0) + t * (Math.log10(f1) - Math.log10(f0))) : f0 + t * (f1 - f0);
+      }
+    }
+  }
+  return out;
+}
+
+/** Passive metrics of a 1-port from its S11 (Z = z0·(1+S11)/(1-S11)). */
+export function oneportPassiveMetrics(freq: ArrayLike<number>, s11: ComplexSeries, z0 = 50): PassiveMetrics {
+  const n = Math.min(freq.length, s11.re.length);
+  const zRe = new Float64Array(n);
+  const zIm = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const z = oneportZ({ re: s11.re[i], im: s11.im[i] }, z0);
+    zRe[i] = z.re;
+    zIm[i] = z.im;
+  }
+  return passiveMetricsFromZ(freq, zRe, zIm);
+}
+
+/**
+ * Passive metrics of a 2-port measured with port 2 grounded (the usual way to characterize a
+ * spiral inductor): Z_in = 1 / Y11, so Q = -Im(Y11) / Re(Y11) and L_eff = Im(1/Y11) / ω.
+ */
+export function twoPortGroundedPassiveMetrics(freq: ArrayLike<number>, s11: ComplexSeries, s12: ComplexSeries, s21: ComplexSeries, s22: ComplexSeries, z0 = 50): PassiveMetrics {
+  const n = Math.min(freq.length, s11.re.length, s12.re.length, s21.re.length, s22.re.length);
+  const zRe = new Float64Array(n);
+  const zIm = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const y = sToY2(
+      [
+        [{ re: s11.re[i], im: s11.im[i] }, { re: s12.re[i], im: s12.im[i] }],
+        [{ re: s21.re[i], im: s21.im[i] }, { re: s22.re[i], im: s22.im[i] }],
+      ],
+      z0,
+    );
+    const z = cDiv(C1, y[0][0]);
+    zRe[i] = z.re;
+    zIm[i] = z.im;
+  }
+  return passiveMetricsFromZ(freq, zRe, zIm);
+}
+
+/** Z (or Y) parameter matrices of a 2-port S-parameter series, as per-element complex series. */
+export function twoPortNetworkSeries(kind: "z" | "y", s11: ComplexSeries, s12: ComplexSeries, s21: ComplexSeries, s22: ComplexSeries, z0 = 50): { re: Float64Array; im: Float64Array }[][] {
+  const n = Math.min(s11.re.length, s12.re.length, s21.re.length, s22.re.length);
+  const out = [0, 1].map(() => [0, 1].map(() => ({ re: new Float64Array(n), im: new Float64Array(n) })));
+  for (let i = 0; i < n; i++) {
+    const s: Matrix2 = [
+      [{ re: s11.re[i], im: s11.im[i] }, { re: s12.re[i], im: s12.im[i] }],
+      [{ re: s21.re[i], im: s21.im[i] }, { re: s22.re[i], im: s22.im[i] }],
+    ];
+    const m = kind === "z" ? sToZ2(s, z0) : sToY2(s, z0);
+    for (let r = 0; r < 2; r++)
+      for (let c = 0; c < 2; c++) {
+        out[r][c].re[i] = m[r][c].re;
+        out[r][c].im[i] = m[r][c].im;
+      }
+  }
+  return out;
+}
+
+// ---------- RF power ----------
+
+/**
+ * Open-circuit (Thevenin) peak voltage of a source of impedance `z0` that delivers `dbm` of
+ * available power into a matched load: V_pk = sqrt(8 · z0 · P_avail).
+ */
+export function dbmToPeakVoltage(dbm: number, z0 = 50): number {
+  return Math.sqrt(8 * z0 * Math.pow(10, (dbm - 30) / 10));
+}
+
+/** Available power in dBm of a source of impedance `z0` with open-circuit peak voltage `vpk`. */
+export function peakVoltageToDbm(vpk: number, z0 = 50): number {
+  return 10 * Math.log10(Math.max((vpk * vpk) / (8 * z0), 1e-300)) + 30;
 }
 
 export { cAdd, cSub, cMul, cDiv, cAbs, cConj };

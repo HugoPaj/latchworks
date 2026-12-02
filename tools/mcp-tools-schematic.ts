@@ -7,7 +7,7 @@ import { renderLayoutSvg, renderPlotSvg, renderSchematicSvg } from "../core/agen
 import { computeRatsnest, runDrc } from "../core/layout.ts";
 import { isBundledPdk, listPdkIds } from "../core/pdk-node.ts";
 import { SIMULATOR_ENGINES } from "../core/simulators.ts";
-import { defaultAc, defaultDc, defaultHb, defaultMc, defaultNoise, defaultPz, defaultSp, defaultStb, defaultTranNoise, enabledAnalyses } from "../core/model/analyses.ts";
+import { defaultAc, defaultDc, defaultHb, defaultMc, defaultNoise, defaultPz, defaultSp, defaultStb, defaultTranNoise, defaultPnoise, defaultLoadPull, enabledAnalyses } from "../core/model/analyses.ts";
 import { STARTER_TEMPLATES } from "../core/model/templates.ts";
 import { uid, type Measurement, type SimSettings, type SpecMatrix } from "../core/model/types.ts";
 import { type ToolDef, defTool, ToolError, pdkOf, num, optNum, target, cellArg, runtimeOf, replaceCell, presence } from "./mcp-core.ts";
@@ -178,6 +178,11 @@ export const schematicTools: ToolDef[] = [
     merge("hb", a.hb, () => defaultHb(), ["f1", "f2", "harmonics"]);
     merge("pz", a.pz, () => defaultPz(cell.parts.find((p) => p.kind === "pin" && p.dir === "in")?.name ?? "in", cell.parts.find((p) => p.kind === "pin" && p.dir === "out")?.name ?? "out"), []);
     merge("tranNoise", a.tranNoise, () => defaultTranNoise(firstSource), ["density", "fmax"]);
+    merge("pnoise", a.pnoise, () => defaultPnoise(sim.hb?.oscNode ?? "out"), ["settle", "scale", "fmax", "extraDensity"]);
+    const rfPorts = cell.parts.filter((p) => p.kind === "port");
+    merge("loadPull", a.loadPull, () => defaultLoadPull([...rfPorts].sort((x, y) => (y.portNum ?? 0) - (x.portNum ?? 0))[0]?.name ?? "P2", rfPorts.find((p) => p.powerDbm !== undefined)?.freq ?? 1e9), ["f0", "magMax", "rings", "spokes"]);
+    if (a.pnoise && typeof a.pnoise === "object" && !isOff(a.pnoise) && !a.tran) sim.tran = true;
+    if (a.loadPull && typeof a.loadPull === "object" && !isOff(a.loadPull) && !a.tran) sim.tran = true;
     merge("sweep", a.sweep, () => ({ on: true, target: "temp", start: -40, stop: 125, count: 5, scale: "lin" as const }), ["start", "stop", "count"]);
     merge("mc", a.mc, () => defaultMc(), ["runs", "seed"]);
     if (a.engine !== undefined) {

@@ -5,7 +5,7 @@
 // ready to simulate on any PDK.
 
 import { clampParam } from "../gmid.ts";
-import type { DeviceKind, Pdk, PdkDevice } from "../pdk.ts";
+import type { DeviceKind, Pdk, PdkDevice, PinRole } from "../pdk.ts";
 import { addPart, addWires } from "./edit.ts";
 import { connectivity, type Net } from "./connectivity.ts";
 import { partPins, type Env } from "./symbols.ts";
@@ -90,6 +90,33 @@ export const STARTER_TEMPLATES: StarterTemplate[] = [
     highlights: ["Inductive source degeneration + CEX", "Cascode for isolation", "LC output tank", "50 Ω ports 1 and 2", "S-parameters + noise figure"],
     analyses: ["Operating point", "S-parameters (S21, NF)"],
   },
+  {
+    id: "rf_lc_vco",
+    name: "Cross-coupled LC VCO",
+    category: "Oscillators",
+    description: "NMOS cross-coupled pair across a differential LC tank (two inductors to the supply, a tank capacitor and loss resistors), fed by a tail current source. When the PDK names a differential varactor (`defaultDevices.varactor`), it sits across the tank beside CT with its well on a tuning source VTUNE; otherwise CT alone sets the frequency. Initial conditions kick the tank so the transient starts oscillating at once.",
+    summary: "Differential LC oscillator around 2.5 GHz.",
+    highlights: ["Cross-coupled NMOS negative resistance", "Differential LC tank with loss resistors", "The PDK's MOS varactor on a tuning voltage", "Tail current source", "Initial-condition start-up kick", "Frequency and swing measurements"],
+    analyses: ["Transient (frequency, swing)", "Phase noise (transient noise on ngspice)"],
+  },
+  {
+    id: "rf_mixer",
+    name: "Single-balanced active mixer",
+    category: "RF",
+    description: "NMOS RF transconductor under an LO-switched differential pair with a resistive IF load and an IF capacitor. A 50 Ω RF port (−30 dBm at 2.4 GHz) and a 50 Ω LO port (0 dBm at 2.3 GHz) drive it through DC blocks, so the IF comes out at 100 MHz.",
+    summary: "Gilbert-style down-converter with 50 Ω RF and LO ports.",
+    highlights: ["RF transconductor + LO switching pair", "RF and LO ports in dBm", "Resistive IF load with an IF capacitor", "Gate bias through resistors", "Transient now, harmonic balance with Xyce"],
+    analyses: ["Transient (IF swing)", "Harmonic balance (conversion gain) with Xyce"],
+  },
+  {
+    id: "rf_pa",
+    name: "Cascode class-AB power amplifier",
+    category: "RF",
+    description: "Cascode NMOS power stage biased near threshold (class AB) with a loaded drain tank, a capacitive output match to a 50 Ω port and a gate-inductor input match; about 12–16 dB of gain at 2.4 GHz, unconditionally stable. Set up for S-parameters, with the input port's power ready to sweep for P1dB, AM-AM / AM-PM and PAE.",
+    summary: "Tuned cascode PA between 50 Ω ports.",
+    highlights: ["Class-AB bias near threshold", "Cascode for breakdown and isolation", "Drain tank loaded for stability", "Output and input matching to 50 Ω", "Power sweep for P1dB / PAE ready"],
+    analyses: ["Operating point", "S-parameters (S21, S11, K)", "Power sweep (P1dB, PAE)"],
+  },
 ];
 
 // ---------- building ----------
@@ -135,7 +162,7 @@ class Sheet {
    * other parts) to its net. A transistor's body is tied to its source when they share a net,
    * and otherwise gets its own rail symbol.
    */
-  put(x: number, y: number, proto: Proto, nets: Record<string, NetSpec>, o: { rot?: Part["rot"]; flip?: boolean } = {}): Placed {
+  put(x: number, y: number, proto: Proto, nets: Record<string, NetSpec>, o: { rot?: Part["rot"]; flip?: boolean; bodyByHand?: boolean } = {}): Placed {
     const r = addPart(this.cell, { ...proto, rot: o.rot ?? 0, flip: !!o.flip, x, y });
     this.cell = r.cell;
     const dev = proto.kind === "device" ? this.env.pdk.devices.find((d) => d.id === proto.device) : undefined;
@@ -162,6 +189,8 @@ class Sheet {
       const b = placed.at(body);
       const net = nets[body] ?? "0";
       const mate = ["source", "emitter"].find((k) => placed.has(k) && nets[k] === net);
+      // A body on a signal (a varactor's tuning well) is wired by the caller.
+      if (o.bodyByHand && !mate && !isRail(net)) continue;
       if (mate) {
         const s = placed.at(mate);
         const corner = b.x === x && s.y !== y ? pt(s.x, b.y) : pt(b.x, s.y);
@@ -248,14 +277,23 @@ function deviceOf(pdk: Pdk, kind: DeviceKind, supply?: string): PdkDevice | unde
 }
 
 /** Parameters for a device: its defaults, with the sizes asked for clamped to what the PDK allows. */
-function sized(dev: PdkDevice, want: { w?: number; l?: number | "min"; m?: number }): Record<string, number> {
+function sized(dev: PdkDevice, want: { w?: number; l?: number | "min"; m?: number; nx?: number }): Record<string, number> {
   const out: Record<string, number> = {};
   for (const [k, def] of Object.entries(dev.params)) out[k] = def.default;
   const lmin = dev.params.l ? (dev.params.l.choices?.length ? Math.min(...dev.params.l.choices) : dev.params.l.min ?? dev.params.l.default) : 0;
   if (dev.params.l && want.l !== undefined) out.l = clampParam(dev.params.l, want.l === "min" ? lmin : Math.max(lmin, want.l));
   if (dev.params.w && want.w !== undefined) out.w = clampParam(dev.params.w, want.w);
   if (dev.params.m && want.m !== undefined) out.m = clampParam(dev.params.m, want.m);
+  if (dev.params.nx && want.nx !== undefined) out.nx = clampParam(dev.params.nx, want.nx);
   return out;
+}
+
+/** The package's differential varactor: `defaultDevices.varactor`, a capacitor with plus, minus and a bulk (tuning) pin. */
+function varactorOf(pdk: Pdk): PdkDevice | undefined {
+  const id = pdk.defaultDevices.varactor;
+  const dev = id ? pdk.devices.find((d) => d.id === id && d.kind === "capacitor") : undefined;
+  const roles = new Set(dev?.pins.map((p) => p.role));
+  return dev && !dev.simNote && ["plus", "minus", "bulk"].every((r) => roles.has(r as PinRole)) ? dev : undefined;
 }
 
 /** Analog channel length: at least 0.5 µm and twice the minimum. */
@@ -772,6 +810,177 @@ function rfLna(pdk: Pdk, name: string): Cell {
   ]);
 }
 
+function rfLcVco(pdk: Pdk, name: string): Cell {
+  const { n } = mosParts(pdk);
+  const vdd = pdk.supplies[pdk.defaultSupply].nominal;
+  const ic = [{ net: "outp", value: vdd }, { net: "outn", value: r3(vdd - 0.3) }];
+  const s = new Sheet(base(name, { tran: true, stop: 20e-9, step: 2e-12, op: false, uic: true, ic, hb: { on: false, f1: 2.5e9, harmonics: 7, oscillator: true, oscNode: "outp" } }), pdk);
+  const dev = sized(n, { w: 10, l: "min", m: 4 });
+  const m1 = mos(s, 300, 300, "M1", n, dev, { d: "outp", g: "outn", s: "tail", b: "0" });
+  const m2 = mos(s, 500, 300, "M2", n, dev, { d: "outn", g: "outp", s: "tail", b: "0" }, true);
+  s.wire(m1.at("source"), pt(300, 360), pt(500, 360), m2.at("source"));
+  const i1 = s.put(400, 420, { kind: "isource", name: "I1", wave: dcV(2e-3) }, { p: "tail", n: "0" });
+  s.wire(pt(400, 360), i1.at("p"));
+  s.gnd(i1.at("n"));
+  // The tank: an inductor and a loss resistor from the supply to each side, a capacitor across.
+  const l1 = s.put(300, 200, { kind: "ind", name: "L1", value: 2e-9 }, { p: "vdd", n: "outp" });
+  const r1 = s.put(240, 200, { kind: "res", name: "R1", value: 500 }, { p: "vdd", n: "outp" });
+  const l2 = s.put(500, 200, { kind: "ind", name: "L2", value: 2e-9 }, { p: "vdd", n: "outn" });
+  const r2 = s.put(560, 200, { kind: "res", name: "R2", value: 500 }, { p: "vdd", n: "outn" });
+  for (const x of [l1, r1, l2, r2]) s.vdd(x.at("p"));
+  s.wire(r1.at("n"), l1.at("n"), m1.at("drain"));
+  s.wire(r2.at("n"), l2.at("n"), m2.at("drain"));
+  // A differential varactor (gates on the tank, well on VTUNE) takes about 0.4 pF of the 1 pF.
+  const vk = varactorOf(pdk);
+  const ct = s.put(400, 250, { kind: "cap", name: "CT", value: vk ? 0.6e-12 : 1e-12 }, { p: "outp", n: "outn" }, { rot: 3 });
+  s.wire(pt(300, 250), ct.at("p"));
+  s.wire(ct.at("n"), pt(500, 250));
+  if (vk) {
+    const cv = s.put(400, 130, { kind: "device", name: "CV1", device: vk.id, params: sized(vk, { w: 1e9, l: 1e9, m: 2, nx: 1e9 }) }, { plus: "outp", minus: "outn", bulk: "vtune", substrate: "0" }, { rot: 1, bodyByHand: true });
+    s.wire(cv.at("plus"), pt(cv.at("plus").x + 50, cv.at("plus").y));
+    s.label(pt(cv.at("plus").x + 50, cv.at("plus").y), "outp");
+    s.wire(cv.at("minus"), pt(cv.at("minus").x - 50, cv.at("minus").y));
+    s.label(pt(cv.at("minus").x - 50, cv.at("minus").y), "outn");
+    const vt = s.put(660, 140, { kind: "vsource", name: "VTUNE", wave: dcV(vdd) }, { p: "vtune", n: "0" });
+    s.gnd(vt.at("n"));
+    s.wire(cv.at("bulk"), pt(cv.at("bulk").x, 60), pt(vt.at("p").x, 60), vt.at("p"));
+  }
+  // Cross-coupling by name: each gate sits on the other side's output.
+  s.wire(m1.at("gate"), pt(240, 300));
+  s.wire(m2.at("gate"), pt(560, 300));
+  s.label(pt(240, 300), "outn");
+  s.label(pt(560, 300), "outp");
+  s.label(pt(340, 250), "outp");
+  s.label(pt(460, 250), "outn");
+  return withSpecs(s.done(), [
+    { name: "Oscillation frequency", analysis: "tran", kind: "freq", signal: "outp", from: 8e-9, min: 0.5e9, max: 10e9 },
+    { name: "Single-ended swing", analysis: "tran", kind: "pkpk", signal: "outp", from: 8e-9, min: r3(0.1 * vdd) },
+  ]);
+}
+
+/** An RF port driven by a tone: available power in dBm at `freq`, on 0 V DC. */
+const rfPort = (name: string, portNum: number, powerDbm: number, freq: number): Proto => ({ kind: "port", name, portNum, z0: 50, wave: dcV(0), powerDbm, freq });
+
+function rfMixer(pdk: Pdk, name: string): Cell {
+  const { n } = mosParts(pdk);
+  const vdd = pdk.supplies[pdk.defaultSupply].nominal;
+  const vb1 = r3(Math.max(0.55, 0.4 * vdd));
+  const vb2 = r3(0.75 * vdd);
+  const s = new Sheet(base(name, { tran: true, stop: 40e-9, step: 5e-12, op: false, hb: { on: false, f1: 2.4e9, f2: 2.3e9, harmonics: 5 } }), pdk);
+  // IF load and the IF capacitor.
+  const rl1 = s.put(400, 100, { kind: "res", name: "RL1", value: 1e3 }, { p: "vdd", n: "ifp" });
+  const rl2 = s.put(600, 100, { kind: "res", name: "RL2", value: 1e3 }, { p: "vdd", n: "ifn" });
+  s.vdd(rl1.at("p"));
+  s.vdd(rl2.at("p"));
+  const cl = s.put(500, 140, { kind: "cap", name: "CL", value: 0.5e-12 }, { p: "ifp", n: "ifn" }, { rot: 3 });
+  // LO switching pair over the RF transconductor.
+  const sw = sized(n, { w: 4, l: "min" });
+  const m2 = mos(s, 400, 220, "M2", n, sw, { d: "ifp", g: "lop", s: "tail", b: "0" });
+  const m3 = mos(s, 600, 220, "M3", n, sw, { d: "ifn", g: "vb2", s: "tail", b: "0" }, true);
+  s.wire(rl1.at("n"), m2.at("drain"));
+  s.wire(rl2.at("n"), m3.at("drain"));
+  s.wire(pt(400, 140), cl.at("p"));
+  s.wire(cl.at("n"), pt(600, 140));
+  s.wire(m2.at("source"), pt(400, 280), pt(600, 280), m3.at("source"));
+  const m1 = mos(s, 500, 340, "M1", n, sized(n, { w: 8, l: "min" }), { d: "tail", g: "g1", s: "0", b: "0" });
+  s.wire(pt(500, 280), m1.at("drain"));
+  s.gnd(m1.at("source"));
+  // RF in: port 1 through a DC block, gate bias through RB1.
+  const p1 = s.put(300, 380, rfPort("P1", 1, -30, 2.4e9), { p: "rfin", n: "0" });
+  const cin = s.put(380, 340, { kind: "cap", name: "CIN", value: 5e-12 }, { p: "rfin", n: "g1" }, { rot: 3 });
+  s.wire(p1.at("p"), pt(300, 340), cin.at("p"));
+  s.gnd(p1.at("n"));
+  s.wire(cin.at("n"), m1.at("gate"));
+  const rb1 = s.put(440, 410, { kind: "res", name: "RB1", value: 5e3 }, { p: "g1", n: "vb1" });
+  s.wire(rb1.at("p"), pt(440, 340));
+  const v1 = s.put(440, 500, { kind: "vsource", name: "VB1", wave: dcV(vb1) }, { p: "vb1", n: "0" });
+  s.wire(rb1.at("n"), v1.at("p"));
+  s.gnd(v1.at("n"));
+  // LO in: port 2 through a DC block onto M2; M3's gate is held at the LO bias.
+  const p2 = s.put(200, 260, rfPort("P2", 2, 0, 2.3e9), { p: "loin", n: "0" });
+  const clo = s.put(300, 220, { kind: "cap", name: "CLO", value: 5e-12 }, { p: "loin", n: "lop" }, { rot: 3 });
+  s.wire(p2.at("p"), pt(200, 220), clo.at("p"));
+  s.gnd(p2.at("n"));
+  s.wire(clo.at("n"), m2.at("gate"));
+  const rb2 = s.put(350, 160, { kind: "res", name: "RB2", value: 5e3 }, { p: "vb2", n: "lop" });
+  s.wire(rb2.at("n"), pt(350, 220));
+  s.wire(rb2.at("p"), pt(350, 110));
+  s.label(pt(350, 110), "vb2");
+  const v2 = s.put(700, 300, { kind: "vsource", name: "VB2", wave: dcV(vb2) }, { p: "vb2", n: "0" });
+  s.wire(m3.at("gate"), pt(700, 220), v2.at("p"));
+  s.gnd(v2.at("n"));
+  s.label(pt(670, 220), "vb2");
+  s.label(pt(450, 140), "ifp");
+  s.label(pt(550, 140), "ifn");
+  return withSpecs(s.done(), [
+    { name: "IF swing", analysis: "tran", kind: "pkpk", signal: "ifp", from: 20e-9, min: 1e-3 },
+    { name: "IF bias", analysis: "op", kind: "op", signal: "ifp", min: r3(0.2 * vdd), max: vdd },
+  ]);
+}
+
+function rfPa(pdk: Pdk, name: string): Cell {
+  const { n } = mosParts(pdk);
+  const vdd = pdk.supplies[pdk.defaultSupply].nominal;
+  const vbias = r3(0.25 * vdd + 0.3);
+  const sim: SimSettings = {
+    tran: false,
+    stop: 20e-9,
+    step: 2e-12,
+    op: true,
+    sp: { on: true, doNoise: false, scale: "dec", points: 20, start: 500e6, stop: 10e9 },
+    // Ready for a power sweep of P1 (P1dB, AM-AM / AM-PM, PAE): turn it on with a transient or harmonic balance.
+    sweep: { on: false, target: "P1.powerDbm", start: -30, stop: 10, count: 21, scale: "lin" },
+    hb: { on: false, f1: 2.4e9, harmonics: 7 },
+  };
+  const s = new Sheet(base(name, sim), pdk);
+  const big = sized(n, { w: 10, l: "min", m: 8 });
+  const m2 = mos(s, 400, 220, "M2", n, big, { d: "out", g: "vdd", s: "dm", b: "0" });
+  const m1 = mos(s, 400, 330, "M1", n, big, { d: "dm", g: "g", s: "0", b: "0" });
+  s.wire(m2.at("source"), m1.at("drain"));
+  s.gnd(m1.at("source"));
+  s.wire(m2.at("gate"), pt(370, 190));
+  s.vdd(pt(370, 190));
+  // Drain tank (LD with CD and the drain capacitance, near 2.4 GHz) and a capacitive output match: series COUT, shunt CM.
+  const ld = s.put(400, 110, { kind: "ind", name: "LD", value: 2.7e-9 }, { p: "vdd", n: "out" });
+  s.vdd(ld.at("p"));
+  s.wire(ld.at("n"), m2.at("drain"));
+  // RD loads the tank: it sets the load line and keeps the stage stable.
+  const rd = s.put(340, 110, { kind: "res", name: "RD", value: 430 }, { p: "vdd", n: "out" });
+  s.vdd(rd.at("p"));
+  s.wire(rd.at("n"), ld.at("n"));
+  const cd = s.put(480, 170, { kind: "cap", name: "CD", value: 0.6e-12 }, { p: "out", n: "0" });
+  s.wire(ld.at("n"), pt(480, 140), cd.at("p"));
+  s.gnd(cd.at("n"));
+  const cout = s.put(540, 140, { kind: "cap", name: "COUT", value: 1e-12 }, { p: "out", n: "o2" }, { rot: 3 });
+  s.wire(pt(480, 140), cout.at("p"));
+  const lm = s.put(630, 140, { kind: "ind", name: "LM", value: 0.2e-9 }, { p: "o2", n: "rfout" }, { rot: 3 });
+  s.wire(cout.at("n"), lm.at("p"));
+  const cm = s.put(700, 190, { kind: "cap", name: "CM", value: 1.6e-12 }, { p: "rfout", n: "0" });
+  s.wire(lm.at("n"), pt(700, 140), cm.at("p"));
+  s.gnd(cm.at("n"));
+  const p2 = s.put(760, 190, { kind: "port", name: "P2", portNum: 2, z0: 50, wave: dcV(0) }, { p: "rfout", n: "0" });
+  s.wire(pt(700, 140), pt(760, 140), p2.at("p"));
+  s.gnd(p2.at("n"));
+  // Input: port 1 (−20 dBm at 2.4 GHz), DC block and a gate inductor resonating the gate capacitance; class-AB bias through RB.
+  const p1 = s.put(100, 370, rfPort("P1", 1, -20, 2.4e9), { p: "rfin", n: "0" });
+  const cin = s.put(170, 330, { kind: "cap", name: "CIN", value: 100e-12 }, { p: "rfin", n: "gi" }, { rot: 3 });
+  s.wire(p1.at("p"), pt(100, 330), cin.at("p"));
+  s.gnd(p1.at("n"));
+  const lg = s.put(260, 330, { kind: "ind", name: "LG", value: 27e-9 }, { p: "gi", n: "g" }, { rot: 3 });
+  s.wire(cin.at("n"), lg.at("p"));
+  s.wire(lg.at("n"), m1.at("gate"));
+  const rb = s.put(330, 270, { kind: "res", name: "RB", value: 2e3 }, { p: "vb", n: "g" });
+  s.wire(rb.at("n"), pt(330, 330));
+  const vb = s.put(250, 240, { kind: "vsource", name: "VB", wave: dcV(vbias) }, { p: "vb", n: "0" });
+  s.wire(rb.at("p"), pt(330, 210), pt(250, 210), vb.at("p"));
+  s.gnd(vb.at("n"));
+  return withSpecs(s.done(), [
+    { name: "S21 at 2.4 GHz", analysis: "sp", kind: "gain_at", signal: "s_2_1", at: 2.4e9, min: 6 },
+    { name: "Output return loss at 2.4 GHz", analysis: "sp", kind: "sp_rl", signal: "s_2_2", at: 2.4e9, min: 6 },
+    { name: "Min stability K", analysis: "sp", kind: "sp_k", min: 1 },
+  ]);
+}
+
 const BUILDERS: Record<string, (pdk: Pdk, name: string) => Cell> = {
   miller_opamp: millerOpamp,
   folded_cascode: foldedCascode,
@@ -780,6 +989,9 @@ const BUILDERS: Record<string, (pdk: Pdk, name: string) => Cell> = {
   ldo,
   bandgap,
   rf_lna: rfLna,
+  rf_lc_vco: rfLcVco,
+  rf_mixer: rfMixer,
+  rf_pa: rfPa,
 };
 
 /** A new cell holding the template, built for `pdk`. `name` defaults to the template id. */

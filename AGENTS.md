@@ -57,6 +57,8 @@ node tools/cli.ts migrate <projectDir> --to <pdkId> --out <dir>
 node tools/cli.ts import-gds <file.gds|file.oas> --pdk <pdkId> [--cell name] [--map 81/4=MET2,...] [--json]
 node tools/cli.ts padring <projectDir> [--cell name] [--pads S:analog:in,E:vdd,...] [--die WxH] [--supply net] [--ground net] [--no-seal] [--check id] [--out dir] [--save | --remove] [--json]
 node tools/cli.ts diff-layout <projectBefore> <projectAfter> [--cell name] [--include-fill] [--svg out.svg] [--json]
+node tools/cli.ts em      <projectDir> [--cell name] [--solver openems|palace|fasthenry|rlc] [--fstart GHz] [--fstop GHz] [--points n] [--export-only] [--no-substrate-c] [--out dir] [--json]
+node tools/cli.ts addons  [list|status|install <id>|remove <id>] [--archive file.tar.gz] [--json]
 ```
 
 Exit codes: 0 success, 1 a check, spec or simulation failed, 2 bad usage or setup.
@@ -368,6 +370,68 @@ changed layout's summary (`app/src/model/layout-review.ts`) and "Inspect layout 
 `diff-layout` exits 1 when the change adds DRC violations, worsens LVS or breaks a constraint.
 Tests: `test/layout-diff.test.ts` (every PDK, the CLI).
 
+RF layout (pure, in `core/`):
+- 45° geometry: a `LayoutRect` may carry `points` (an octilinear outline; its box is the bounding
+  box). `core/layout-octo.ts` makes wire outlines on the grid (`octOutline`); `addPolygonShape` and
+  `addOctagonalPath` in `layout-edit.ts` draw them. Flatten, instance and placement transforms,
+  copy/paste, GDS/OASIS export and import keep the points. The built-in DRC, extraction, PEX and
+  density see a polygon through `rectilinearView` (inscribed slabs, ids `<id>~k`). The canvas
+  draws polygons with Canvas2D even when WebGL draws the rectangles.
+- PCells in `core/layout-rf.ts` (re-exported by `layout.ts`): `spiralInductorCell` (single or
+  symmetric with a centre tap, PGS, guard ring, Mohan estimate), `transformerBalunCell`
+  (interleaved or stacked), `cpwLineCell` (CPW with a via fence, or microstrip), `momCapCell`. Each
+  carries a GUARD keep-out (`role: "keepout"`), which blocks fill on every layer. RF transistors can
+  have their gate contacted at both ends (`doubleGateContact`: a layout constraint, a generator option).
+- `core/pad-ring-rf.ts` (re-exported by `pad-ring.ts`): `generateRfProbeFrame` puts GSG/GSGSG
+  probe pads, a ground ring and 45° launches around a core on every PDK (`LayoutCell.rfProbe`).
+- Stackup: `layout.stackup` in each `pdk.json` (substrate, oxide, metal heights, thicknesses,
+  conductivities), read by `core/rf-stackup.ts`.
+- `core/pex-rf.ts` `extractRfParasitics`: Grover self and mutual inductance along each pin-to-pin
+  path, K couplings, skin effect, substrate C, written as an RLCK subcircuit.
+- `core/em-extract.ts` `buildEmJob`: openEMS, Palace (`config.json`, `geometry.json`, Gmsh
+  `mesh.py`) and FastHenry (`.inp`) decks. `parseFastHenryZ` reads `Zc.mat` as S-parameters.
+  `emTouchstoneToCellModel` turns a result into a SPICE model and an `sparam` part. Palace has not
+  run here yet; the tests check its deck's structure (and that the Python parses).
+- openEMS (`core/em-openems.ts`, pure): CSXCAD XML openEMS runs itself, no Python
+  (`openEmsDeckXml`: metals as `LinPoly` extrusions with their thickness meshed, lumped ports as
+  openEMS's Python `AddLumpedPort` builds them, `smoothMeshLines` graded ≤ 1.5×), one
+  `<cell>_p<k>.xml` per excited port, each leaving `e<k>_port_ut<j>` / `e<k>_port_it<j>` probes;
+  `openEmsSParameters` takes their DFT to waves and S (openEMS's own `calcPort` conventions). The
+  `_openems.py` script stays beside the XML. `tools/addons/openems-smoke.ts` is the 50 Ω microstrip
+  thru every openEMS build must pass (`test/em-openems-engine.test.ts`, |S11| < 0.1, |S21| > 0.95,
+  passive, reciprocal; skipped without openEMS unless `LATCHWORKS_OPENEMS_REQUIRED=1`).
+- EM jobs, modelled on SignoffJob: `core/em-job.ts` (pure) gives the FastHenry job (files, `steps`,
+  `outputs: ["Zc.mat"]`, `terminals`, `substrateCFf`) and the openEMS job (a step per port, the
+  probe files as outputs, `points`); Palace jobs are `runnable: false`)
+  and `readEmRun` (never throws: `ok`, `missing`, `failed`, `cancelled`, `manual`, each with a fix):
+  FastHenry's floating series impedance (`parseFastHenryImpedance`) becomes a ground-referenced
+  network between the pins with half of each branch's substrate C per pin, then L(f), R(f), Q(f),
+  the single-ended self-resonance (pin driven, the next grounded, the others open), passivity, a
+  Touchstone file and the sparam model (fitted at the fewest poles per decade within 2 %); openEMS's
+  probes become S (passive within 1 %), each port's Z (L, R, Q, the resonance) and the same file and
+  model (`<cell>_openems.s<N>p`). A backend
+  only runs it: `runEmJob` in `core/physical-tools.ts` (CLI, dev backend; a cancel kills the process
+  group) and `app/src-tauri/src/em.rs` (`run_em_job`, `detect_em_tools`, sharing the sign-off
+  cancel registry). FastHenry is found as `LATCHWORKS_FASTHENRY`, else the bundled
+  `fasthenry/tool.json` beside the sign-off tools (an optional archive: `OPTIONAL_BUNDLED_TOOLS`),
+  else PATH; openEMS as `LATCHWORKS_OPENEMS`, else its add-on, else PATH. `cli em --solver fasthenry|openems` runs it when found and
+  otherwise writes the deck (`--export-only` always does; `LATCHWORKS_EM_REQUIRED=1` makes a
+  missing solver exit 2). In the app the PEX drawer's EM section runs it as a job, shows the
+  report and inserts the S-parameter block in one step. FastHenry 3.0.1 is built by
+  `tools/signoff-tools/build-fasthenry.sh` (the `fasthenry` part of `signoff-tools.yml`, released
+  as `signoff-tools-v2`; `npm run setup` installs it only when the lock pins it, so v1 keeps
+  working: set `SIGNOFF_TOOLS_RELEASE` in `core/signoff-tools.ts` to `signoff-tools-v2` and run
+  `node tools/setup.ts --update-lock`). Tests: `test/em-job.test.ts` (Zc.mat captured from real
+  FastHenry in `test/fixtures/em`, a stand-in program, the CLI) and
+  `test/em-correlation-engine.test.ts` (every PDK's spiral against Grover: L ±8 %, DC R ±3 %, R at
+  5 GHz ±15 %, passive, the model in ngspice; skipped without FastHenry unless
+  `LATCHWORKS_EM_REQUIRED=1`).
+
+UI: `app/src/ui/RfLayoutDialog.tsx` (Layout → RF → RF Device, with a live L/Q/k/Z0/C readout;
+`insertRfCell` in `layout-store.ts`, one undo step), the RF Probe Frame form in `PadRing.tsx`, and
+`app/src/screens/RfEmSection.tsx` in the PEX drawer. Tests: `test/rf-phase3.test.ts` (every PDK;
+the RLCK model in ngspice when installed; the CLI).
+
 ## Review tools, run history, testbenches, E2EE live sessions
 
 Pure logic in `app/src/model/` (`run-history.ts`, `comments.ts`, `jobs.ts`, `testbenches.ts`),
@@ -400,19 +464,73 @@ Chromium aborts page loads with `ERR_NETWORK_CHANGED` while network interfaces c
 (for example Docker containers starting); run a browser test in its own network namespace
 then: `unshare -rn sh -c 'ip link set lo up && node test/review.e2e.ts'`.
 
+## Load-pull and oscillator phase noise on any engine
+
+`core/rf-loadpull.ts` (pure): `sim.loadPull` steps the load port's Γ_L over a polar grid or a
+list (`loadPullGammas`), drawing each as R_L > 0 with a series L or C at f0 (`synthesizeLoad`,
+`withLoadGamma`); `planRuns` makes one transient per point (sweep target `loadpull`, the family
+value is the point's index), and `loadPullFromRuns` / `analyzeLoadPull` read Pout = ½|V|²·Re(1/Z_L)
+from the steady-state tone, G_T, drain efficiency and PAE from the `supply_*` sources, the optimum
+loads and the Pout / PAE contours. `core/rf-phase-noise.ts` (pure): `sim.pnoise` injects each
+top-level resistor's 4kT/R (times `scale`, taken off again) as `trnoise` current sources
+(`phaseNoiseSources` in `core/model/circuit.ts`), and `transientPhaseNoise` turns the zero
+crossings after the settling time into f_osc, jitter, L(Δf) (Welch PSD of the excess phase) and
+FoM; the run gets a plot named like Xyce's HB noise, so the `hb_pnoise` spec and the Noise view
+read either. `app/src/model/rf-results.ts` shares the summaries with the CLI (`sim` prints and
+returns `loadPull` / `phaseNoise`) and the MCP `simulate` tool; `app/src/ui/LoadPullView.tsx` draws
+the Smith chart (model in `loadPullChart`, `wave-rf.ts`); the settings are in the Transient tab.
+Tests: `test/rf-roadmap.test.ts`, and `test/rf-roadmap-engine.test.ts` (the MOSVAR C-V curve, the
+IHP VCO, a through load-pull against 1 − |Γ|², the PA on every PDK, an ideal LC oscillator against
+Leeson). The ngspice path injects resistor noise only: transistor channel noise is not in the
+transient, so add it as `extraDensity` across the output for a realistic L(Δf).
+
 ## Harmonic balance and Tauri backend parity
 
 Harmonic balance is offered when the cell's engine has `capabilities.harmonicBalance`
-(Xyce; the bundled ngspice 47 has neither `.hb` nor `.pss`). The netlister writes `.hb` in
-Xyce syntax, `adaptForXyce` adds `.print hb`, and `core/harmonic-balance.ts` reads Xyce's
-`circuit.cir.HB.FD.prn` into one-sided peak phasors (fundamental, THD, conversion gain).
+(Xyce; the bundled ngspice 47 has neither `.hb` nor `.pss`; VACASK 0.3.4 has `hb`/`pss` but
+Latchworks does not drive them yet). What Xyce 7.9 has, from its source and regression decks:
+driven `.HB f1 [f2 ...]` with `.options hbint numfreq=h1,h2 startupperiods tahb` (`hbMultiTone`),
+oscillator HB through `hbosc=1 refnode="V(node)"` (`hbOscillator`: in the code and the nightly
+regression, not in the Reference Guide, so the UI calls it experimental and requires the
+reference net), and no `.HBNOISE`/`.PNOISE`/`.PSS`: phase noise is the ngspice transient path
+(`core/rf-phase-noise.ts`), and an old `hb.noise` setting is a check that says so. Xyce refuses
+`-r` with `.HB` or `.LIN`, so `xyceCommandArgs` / `xyce_args` leave it out there and the results
+come from `circuit.cir.HB.FD.prn` / `.HB.TD.prn` (`xyceTextPlots`, read with paren-aware
+`xyceHeaderColumns`; real tables in `test/fixtures/xyce`) into one-sided peak phasors
+(fundamental, THD, IM3, OIP3, conversion gain). `test/xyce-hb-engine.test.ts` runs the decks on
+a real Xyce (RC corner, a clipper's THD, a cubic's IM3/OIP3 against the closed form, an LC
+oscillator, `.HBNOISE` refused); skipped without Xyce unless `LATCHWORKS_XYCE_REQUIRED=1`, which
+`.github/workflows/xyce-verify.yml` sets after building serial Xyce (`tools/addons/build-xyce.sh`).
 The desktop backend (`app/src-tauri/src/main.rs`, `sim.rs`, `signoff.rs`) matches the dev
 backend and CLI across commands: `save_custom_pdk`, `delete_custom_pdk`,
 `characterize_gmid`, `find_xyce`, `find_vacask`, `list_simulators`, `simulate` (ngspice,
-user's Xyce via `LATCHWORKS_XYCE`, and user's VACASK via `LATCHWORKS_VACASK`, passing HB
+Xyce via `LATCHWORKS_XYCE` or its add-on, and user's VACASK via `LATCHWORKS_VACASK`, passing HB
 tables in the result header's `files`), and `run_physical_tool` (`klayout`, `magic`,
 `netgen`, `yosys`, `openroad`). `test/harmonic-balance.test.ts` and `cargo test` use
-hand-written tables and stand-in binaries; nothing here has run a real Xyce or VACASK yet.
+Xyce's own tables and stand-in binaries; nothing on this machine has run a real Xyce or VACASK.
+
+## On-demand add-ons (openEMS, Xyce)
+
+`core/addons.json` is the catalog (release `addons-v1`; per add-on its version, capabilities,
+licence and one `.tar.gz` per platform pinned by `sha256` and `size`; `null` = not published),
+read by `core/addons.ts` (pure: `addonSource`, `checkAddonArchive`, `safeEntryPath`,
+`safeLinkTarget`, `AddonStatus`), `core/addons-node.ts` (`listAddons`, `installAddon`,
+`removeAddon`, `addonLaunch`, `untarSafe`) and `app/src-tauri/src/addons.rs` (`include_str!`;
+commands `addons_status`, `addons_install`, `addons_remove`; curl downloads). An add-on is
+`<LATCHWORKS_ADDONS or <cache>/addons>/<id>/tool.json` plus its files. Install = download into a
+staging folder, refuse unless hash and size match the pin (a placeholder or missing pin is
+refused; `--archive` installs a local build only while the pin is null), unpack with no entry or
+link leaving the folder, check `tool.json` and the program, then rename into place (the old copy
+is put back on failure). Programs are found as `LATCHWORKS_<TOOL>`, else the add-on, else the
+bundled copy, else PATH (`emToolLaunch`, `find_em_tool`, Xyce's `detect`, `find_xyce`). UI:
+Help → Add-ons (`app/src/ui/Addons.tsx`), and `AddonInstallPrompt` in the HB tab of
+Simulate → Analyses and in the PEX drawer's EM section (`useAddonsRevision` re-detects after an
+install). `.github/workflows/addons.yml` (by hand) builds openEMS (`tools/addons/build-openems.sh`:
+linux-x64, darwin-arm64, win32-x64) and Xyce (`build-xyce.sh`: linux-x64, darwin-arm64), installs
+each archive with the CLI and runs its engine test from it, and with "publish" uploads them to
+the prerelease and prints the pins to put in `core/addons.json`. A new build goes into a new
+release, never over the old one. Tests: `test/addons.test.ts` (stand-in fetch, no network) and
+`cargo test` (`addons::tests`).
 
 ## MCP server
 
