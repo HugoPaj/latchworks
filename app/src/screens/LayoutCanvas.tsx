@@ -3,7 +3,7 @@
 // Drawing is in layout-draw.ts; the view transform and drag state in layout-view.ts.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { drdSnapAndHalos, flattenLayout, LAYER, LAYERS, routeWidthOn, shapeNets, type DrcViolation, type LayerName, type LayoutCell, type LayoutDevice, type WireTech } from "../../../core/layout.ts";
+import { drdSnapAndHalos, flattenLayout, LAYER, LAYERS, routeWidthOn, shapeNets, wireParasitics, type DrcViolation, type LayerName, type LayoutCell, type LayoutDevice, type WireTech } from "../../../core/layout.ts";
 import { grow, SpatialIndex } from "../../../core/layout-spatial.ts";
 import { placementContext } from "../../../core/layout-hierarchy.ts";
 import { nearestEdge, pinOrLabelAt } from "../../../core/layout-edit.ts";
@@ -16,6 +16,7 @@ import { drawLayout, type LayoutFrame } from "./layout-draw.ts";
 import { LayoutGl, type GlLayer } from "./layout-webgl.ts";
 import { emOverlay, heatGradient, impactOverlay, irOverlay, overlayHit, type Overlay } from "./layout-overlay.ts";
 import { pexTools, usePexTools, type OverlayMode } from "../model/pex-tools.ts";
+import { previewWarnings } from "../model/pex-budget-store.ts";
 import { ALL_LAYERS_VISIBLE, fitView, fmtUm, freshFindings, hudLines, LAYER_ORDER, manhattanPts, routeSegmentsOf, snapPoint, stippleFor, toWorld, TOOL_HINT, type ActiveRoute, type DragState, type SnapTarget, type View } from "./layout-view.ts";
 
 /** Above this many shapes the mask shapes are drawn with WebGL2 (when the browser has it). */
@@ -776,7 +777,11 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
       if (activeRoute && tool === "route") {
         const last = activeRoute.points[activeRoute.points.length - 1];
         const run = activeRoute.points.slice(1).reduce((a, p, i) => a + Math.abs(p.x - activeRoute.points[i].x) + Math.abs(p.y - activeRoute.points[i].y), 0);
-        lines = hudLines(last, t, activeRoute.layer, routeWidthOn(layout, activeRoute.layer), tech, run + Math.abs(t.x - last.x) + Math.abs(t.y - last.y));
+        const len = run + Math.abs(t.x - last.x) + Math.abs(t.y - last.y);
+        lines = hudLines(last, t, activeRoute.layer, routeWidthOn(layout, activeRoute.layer), tech, len);
+        // The live spec budget: what this wire would do to the specs and the matched pairs.
+        const w = wireParasitics(tech, activeRoute.layer, len, routeWidthOn(layout, activeRoute.layer));
+        lines.push(...previewWarnings(activeRoute.net ? { net: activeRoute.net, deltaC_F: w.c * 1e-15, deltaR_Ohm: w.r } : null));
       } else if (draft.length && tool === "path") {
         const last = draft[draft.length - 1];
         lines = hudLines(last, t, activeLayer, Math.ceil(((layout.rules.minWidth[activeLayer] ?? 3 * layout.lambda) * pathScale) / snapStep) * snapStep, tech);
@@ -786,6 +791,7 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
       }
     }
     if (!lines) {
+      previewWarnings(null);
       el.style.display = "none";
       return;
     }

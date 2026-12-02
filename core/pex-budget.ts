@@ -1,0 +1,991 @@
+// Live spec risk while a layout is edited: "edit → live PEX → spec risk" in milliseconds.
+//
+// 1. A fast, geometry-only parasitic snapshot per net (R, C to ground, coupling), the same
+//    formulas as core/pex.ts but without devices, LVS or a netlist, with an incremental update
+//    that recomputes only the nets an edit touched (and the nets it lies over, under or beside).
+// 2. A calibration: the post-layout specs are simulated once, then once per critical net with
+//    its C, its R, or a coupling raised a little, giving each spec's first-order sensitivity
+//    (dM/dC, dM/dR, dM/dCc) and each net's remaining budget before the tightest spec fails.
+// 3. A linear predictor over the calibration: every spec's estimate for the snapshot now (and
+//    for a wire being drawn), classified ok / tight / risk, with the nets that drove it.
+// 4. Parasitic mismatch of differential pairs and symmetric devices (no simulation needed).
+// 5. Supply IR drop and electromigration from cached operating-point currents.
+//
+// Everything process-specific comes from the layout's rules and the PDK package's parasitics.
+// Pure: no DOM, Node or app imports; runs in the UI, a worker, the CLI and tests.
+
+import { emCheck } from "./em-check.ts";
+import { eng } from "./format.ts";
+import { SpatialIndex } from "./layout-spatial.ts";
+import { extractLayout, flattenLayout, LAYER, METAL_STACK, ROUTING, type Box, type Extraction, type LayerName, type LayoutCell, type LayoutConstraint, type LayoutEnv } from "./layout.ts";
+import type { Circuit } from "./netlist.ts";
+import { overlapCapacitance } from "./pex-overlap.ts";
+import { backAnnotate, netParasitics, scaleNetParasitics, type ParasiticTech, type PexResult } from "./pex.ts";
+import type { Pdk } from "./pdk.ts";
+
+// ---------- fast per-net parasitics ----------
+
+/** One net's parasitics in the snapshot: wire and via resistance (Ω), capacitance to ground (F), total coupling (F). */
+export interface FastNetParasitic {
+  r: number;
+  c: number;
+  cc: number;
+}
+
+interface FastPiece {
+  id: string;
+  shape: string;
+  layer: LayerName;
+  box: Box;
+  net: string;
+  channel?: boolean;
+}
+
+interface FastCut {
+  shape: string;
+  layer: LayerName;
+  box: Box;
+  net: string;
+}
+
+/** What an incremental update needs from the last snapshot (plain data, so it crosses a worker boundary). */
+export interface FastPexState {
+  pieces: FastPiece[];
+  cuts: FastCut[];
+  /** Shape id -> a signature of its layer, box, net and role, to find what an edit changed. */
+  sigs: Record<string, string>;
+  /** Shape id -> the net extraction gave it. */
+  netOfShape: Record<string, string>;
+  /** Drawn active diffusion (not taps or guard rings): poly over it is a gate. */
+  active: Box[];
+  couplingRange: number;
+  overlapLevels: number;
+  minCap: number;
+}
+
+export interface FastPexSnapshot {
+  /** By net name as extraction gives it. */
+  nets: Record<string, FastNetParasitic>;
+  /** Coupling capacitance between two nets (F), keyed by `couplingKey(a, b)`. */
+  coupling: Record<string, number>;
+  /** Time the computation took (ms). */
+  computedMs: number;
+  /** "full": the whole layout extracted; "incremental": only `recomputed` nets. */
+  mode: "full" | "incremental";
+  /** The nets whose values were recomputed. */
+  recomputed: string[];
+  /** Why an incremental update fell back to a full computation. */
+  fallback?: string;
+  state?: FastPexState;
+}
+
+export interface FastPexOptions {
+  /** A ready extraction of this layout (the app keeps one cached); extracted here when left out. */
+  extraction?: Extraction;
+  env?: LayoutEnv;
+  /** Couple wires up to this many minimum spacings apart (default 3, as core/pex.ts). */
+  couplingRange?: number;
+  /** As `PexOptions.overlap` (default: neighbouring layers). */
+  overlap?: boolean | number;
+  /** Ignore coupling below this (F, default 1e-18). */
+  minCap?: number;
+  /** Leave the incremental state out of the result (smaller, when no update will follow). */
+  stateless?: boolean;
+}
+
+/** Key of a pair of nets in `FastPexSnapshot.coupling` (order-independent). */
+export const couplingKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
+export const couplingNets = (key: string): [string, string] => {
+  const i = key.indexOf("|");
+  return [key.slice(0, i), key.slice(i + 1)];
+};
+
+const WIRES = new Set<LayerName>(ROUTING);
+const METALS = new Set<LayerName>(METAL_STACK);
+const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
+
+function layerTech(tech: ParasiticTech | undefined, layer: LayerName) {
+  const d = LAYER[layer];
+  const o = tech?.layers?.[layer] ?? {};
+  return { sheetRes: o.sheetRes ?? d.sheetRes ?? 0, areaCap: o.areaCap ?? d.areaCap ?? 0, fringeCap: o.fringeCap ?? d.fringeCap ?? 0, couplingCap: o.couplingCap ?? d.couplingCap ?? 0, cutRes: o.cutRes ?? d.cutRes ?? 0 };
+}
+
+const ovl = (a: Box, b: Box) => Math.max(0, Math.min(a.x2, b.x2) - Math.max(a.x1, b.x1)) * Math.max(0, Math.min(a.y2, b.y2) - Math.max(a.y1, b.y1));
+const boxOf = (b: Box): Box => ({ x1: b.x1, y1: b.y1, x2: b.x2, y2: b.y2 });
+
+/** The layout as extraction sees it: flattened, without dummy fill and foundry keep-outs. */
+function prepared(layout: LayoutCell): LayoutCell {
+  const flat = flattenLayout(layout);
+  return flat.shapes.some((s) => s.role === "fill" || s.role === "keepout") ? { ...flat, shapes: flat.shapes.filter((s) => s.role !== "fill" && s.role !== "keepout") } : flat;
+}
+
+const sigOf = (s: LayoutCell["shapes"][number]) => `${s.layer}:${s.x1},${s.y1},${s.x2},${s.y2}:${s.net ?? ""}:${s.role ?? ""}:${s.device ?? ""}`;
+const activeOf = (layout: LayoutCell) => layout.shapes.filter((s) => s.layer === "DIFF" && s.role !== "tap" && s.role !== "guard").map(boxOf);
+
+interface ScopeResult {
+  r: Map<string, number>;
+  /** aF */
+  c: Map<string, number>;
+  /** aF, per pair key; only pairs with at least one net in scope. */
+  coup: Map<string, number>;
+}
+
+/**
+ * R, C and coupling of the nets in `scope` (every net when null), with the formulas of
+ * `extractParasiticSubckt`: sheet resistance along each piece, clusters of cuts in parallel,
+ * area and fringe capacitance less the gate poly and the area shielded by the layer below,
+ * junction capacitance of drawn diffusion pads, side-by-side coupling within `couplingRange`
+ * minimum spacings, and overlap coupling between layers.
+ */
+function computeScope(pieces: FastPiece[], cuts: FastCut[], active: Box[], layout: Pick<LayoutCell, "rules" | "lambda">, tech: ParasiticTech | undefined, st: Pick<FastPexState, "couplingRange" | "overlapLevels">, scope: Set<string> | null): ScopeResult {
+  const inScope = (n: string) => !scope || scope.has(n);
+  const lam = layout.lambda;
+  const r = new Map<string, number>();
+  const c = new Map<string, number>();
+  const coup = new Map<string, number>();
+  const mine = scope ? pieces.filter((p) => scope.has(p.net)) : pieces;
+
+  // Resistance: pieces, then cut clusters.
+  for (const p of mine) {
+    if (!WIRES.has(p.layer)) continue;
+    const t = layerTech(tech, p.layer);
+    const w = p.box.x2 - p.box.x1, h = p.box.y2 - p.box.y1;
+    r.set(p.net, (r.get(p.net) ?? 0) + (t.sheetRes * Math.max(w, h)) / Math.max(1, Math.min(w, h)));
+  }
+  const cutsBy = new Map<string, { net: string; layer: LayerName; boxes: Box[] }>();
+  for (const k of cuts) {
+    if (!inScope(k.net)) continue;
+    const key = `${k.net}\u0000${k.layer}`;
+    const e = cutsBy.get(key);
+    if (e) e.boxes.push(k.box);
+    else cutsBy.set(key, { net: k.net, layer: k.layer, boxes: [k.box] });
+  }
+  for (const { net, layer, boxes } of cutsBy.values()) {
+    const rc = layerTech(tech, layer).cutRes;
+    const parent = boxes.map((_, i) => i);
+    const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+    const idx = new SpatialIndex(boxes.map((b, i) => ({ ...b, i })), Math.max(500, 6 * lam));
+    for (let i = 0; i < boxes.length; i++) {
+      const a = boxes[i];
+      for (const b of idx.query({ x1: a.x1 - 3 * lam, y1: a.y1 - 3 * lam, x2: a.x2 + 3 * lam, y2: a.y2 + 3 * lam })) {
+        if (b.i <= i) continue;
+        const gap = Math.max(Math.max(a.x1, b.x1) - Math.min(a.x2, b.x2), Math.max(a.y1, b.y1) - Math.min(a.y2, b.y2));
+        if (gap <= 3 * lam) parent[find(b.i)] = find(i);
+      }
+    }
+    const sizes = new Map<number, number>();
+    for (let i = 0; i < boxes.length; i++) sizes.set(find(i), (sizes.get(find(i)) ?? 0) + 1);
+    let sum = 0;
+    for (const n of sizes.values()) sum += rc / n;
+    r.set(net, (r.get(net) ?? 0) + sum);
+  }
+
+  // Overlap between layers: on the scope's pieces and everything over or under them.
+  const wires = pieces.filter((p) => WIRES.has(p.layer));
+  let ctx = wires;
+  if (scope) {
+    const idx = new SpatialIndex(wires.map((p) => ({ ...p.box, p })));
+    const set = new Set<FastPiece>();
+    for (const p of mine) {
+      if (!WIRES.has(p.layer)) continue;
+      set.add(p);
+      for (const q of idx.query(p.box)) if (ovl(q.p.box, p.box) > 0) set.add(q.p);
+    }
+    ctx = [...set];
+  }
+  const ov = st.overlapLevels > 0 ? overlapCapacitance(ctx, tech, { levels: st.overlapLevels }) : null;
+
+  // Capacitance to ground.
+  const activeIdx = new SpatialIndex(active.map((b) => ({ ...b })));
+  const channels = pieces.filter((p) => p.layer === "DIFF" && p.channel);
+  const channelIdx = new SpatialIndex(channels.map((p) => ({ ...p.box, p })));
+  const addC = (net: string, aF: number) => c.set(net, (c.get(net) ?? 0) + aF);
+  for (const p of mine) {
+    if (!WIRES.has(p.layer)) continue;
+    const t = layerTech(tech, p.layer);
+    const wUm = (p.box.x2 - p.box.x1) / 1000, hUm = (p.box.y2 - p.box.y1) / 1000;
+    let area = wUm * hUm, edge = 2 * (wUm + hUm);
+    if (p.layer === "POLY")
+      for (const a of activeIdx.query(p.box)) {
+        const o = { x1: Math.max(p.box.x1, a.x1), y1: Math.max(p.box.y1, a.y1), x2: Math.min(p.box.x2, a.x2), y2: Math.min(p.box.y2, a.y2) };
+        if (o.x2 <= o.x1 || o.y2 <= o.y1) continue;
+        area -= ((o.x2 - o.x1) * (o.y2 - o.y1)) / 1e6;
+        edge -= ((o.x1 === p.box.x1 ? o.y2 - o.y1 : 0) + (o.x2 === p.box.x2 ? o.y2 - o.y1 : 0) + (o.y1 === p.box.y1 ? o.x2 - o.x1 : 0) + (o.y2 === p.box.y2 ? o.x2 - o.x1 : 0)) / 1000;
+      }
+    if (ov) area -= ov.shielded.get(p.id) ?? 0;
+    addC(p.net, Math.max(0, area) * t.areaCap + Math.max(0, edge) * t.fringeCap);
+  }
+  const cj = tech?.junctionCap ?? LAYER.DIFF.areaCap ?? 0;
+  for (const p of mine) {
+    if (p.layer !== "DIFF" || p.channel) continue;
+    const ch = channelIdx.query(p.box).filter((q) => ovl(q.p.box, p.box) > 0);
+    if (!ch.length) continue;
+    const excess = ((p.box.x2 - p.box.x1) * (p.box.y2 - p.box.y1) - ch.reduce((a, q) => a + ovl(q.p.box, p.box), 0)) / 1e6;
+    if (excess > 0) addC(p.net, excess * cj);
+  }
+
+  // Side-by-side coupling on each layer.
+  const range = st.couplingRange;
+  const byLayer = new Map<LayerName, FastPiece[]>();
+  for (const p of wires) {
+    const l = byLayer.get(p.layer);
+    if (l) l.push(p);
+    else byLayer.set(p.layer, [p]);
+  }
+  const order = new Map<FastPiece, number>();
+  pieces.forEach((p, i) => order.set(p, i));
+  for (const [layer, list] of byLayer) {
+    const sources = scope ? list.filter((p) => scope.has(p.net)) : list;
+    if (!sources.length) continue;
+    const t = layerTech(tech, layer);
+    const smin = layout.rules.minSpacing[layer] ?? 3 * lam;
+    const reach = smin * range;
+    const idx = new SpatialIndex(list.map((p) => ({ ...p.box, p })), Math.max(2000, reach * 2));
+    for (const a of sources) {
+      for (const q of idx.query({ x1: a.box.x1 - reach, y1: a.box.y1 - reach, x2: a.box.x2 + reach, y2: a.box.y2 + reach })) {
+        const b = q.p;
+        if (b === a || a.net === b.net) continue;
+        // Each pair once: when both are sources, from the earlier piece.
+        if (inScope(b.net) && order.get(b)! < order.get(a)!) continue;
+        const ox = Math.min(a.box.x2, b.box.x2) - Math.max(a.box.x1, b.box.x1);
+        const oy = Math.min(a.box.y2, b.box.y2) - Math.max(a.box.y1, b.box.y1);
+        let gap: number, run: number;
+        if (ox > 0 && oy <= 0) {
+          gap = -oy;
+          run = ox;
+        } else if (oy > 0 && ox <= 0) {
+          gap = -ox;
+          run = oy;
+        } else continue;
+        if (gap <= 0 || gap > reach) continue;
+        const k = couplingKey(a.net, b.net);
+        coup.set(k, (coup.get(k) ?? 0) + t.couplingCap * (run / 1000) * (smin / gap));
+      }
+    }
+  }
+  if (ov)
+    for (const [k, aF] of ov.pairs) {
+      const i = k.indexOf("\u0000");
+      const a = k.slice(0, i), b = k.slice(i + 1);
+      if (!inScope(a) && !inScope(b)) continue;
+      const key = couplingKey(a, b);
+      coup.set(key, (coup.get(key) ?? 0) + aF);
+    }
+  return { r, c, coup };
+}
+
+function assemble(nets: Iterable<string>, prevNets: Record<string, FastNetParasitic> | null, res: ScopeResult, prevCoupling: Record<string, number> | null, scope: Set<string> | null, minCap: number): Pick<FastPexSnapshot, "nets" | "coupling"> {
+  const out: Record<string, FastNetParasitic> = {};
+  for (const n of nets) {
+    if (scope && !scope.has(n) && prevNets?.[n]) out[n] = { r: prevNets[n].r, c: prevNets[n].c, cc: 0 };
+    else out[n] = { r: res.r.get(n) ?? 0, c: (res.c.get(n) ?? 0) * 1e-18, cc: 0 };
+  }
+  const coupling: Record<string, number> = {};
+  if (prevCoupling)
+    for (const [k, v] of Object.entries(prevCoupling)) {
+      const [a, b] = couplingNets(k);
+      if (scope && (scope.has(a) || scope.has(b))) continue;
+      if (out[a] && out[b]) coupling[k] = v;
+    }
+  for (const [k, aF] of res.coup) {
+    const f = aF * 1e-18;
+    if (f >= minCap) coupling[k] = f;
+  }
+  for (const [k, v] of Object.entries(coupling)) {
+    const [a, b] = couplingNets(k);
+    if (out[a]) out[a].cc += v;
+    if (out[b]) out[b].cc += v;
+  }
+  return { nets: out, coupling };
+}
+
+/**
+ * Per-net R, C and coupling of a layout from its geometry alone (no devices, no LVS, no
+ * netlist): the same numbers as `extractParasiticSubckt`'s lumped `nets` and `coupling`.
+ * `tech` is the PDK package's `layout.parasitics` (generic estimates when left out).
+ */
+export function computeFastNetParasitics(layout: LayoutCell, tech?: ParasiticTech, opts: FastPexOptions = {}): FastPexSnapshot {
+  const t0 = now();
+  const flat = prepared(layout);
+  const ex = opts.extraction ?? extractLayout(layout, opts.env);
+  const pieces: FastPiece[] = ex.pieces.map((p) => ({ id: p.id, shape: p.shape, layer: p.layer, box: p.box, net: p.net, ...(p.channel ? { channel: true } : {}) }));
+  const cuts: FastCut[] = ex.cuts.map((k) => ({ shape: k.shape, layer: k.layer, box: boxOf(k.box), net: k.net }));
+  const active = activeOf(flat);
+  const st = { couplingRange: opts.couplingRange ?? 3, overlapLevels: opts.overlap === false ? 0 : typeof opts.overlap === "number" ? opts.overlap : 1, minCap: opts.minCap ?? 1e-18 };
+  const res = computeScope(pieces, cuts, active, flat, tech, st, null);
+  const netNames = new Set([...pieces.map((p) => p.net), ...cuts.map((k) => k.net)]);
+  const { nets, coupling } = assemble(netNames, null, res, null, null, st.minCap);
+  const snap: FastPexSnapshot = { nets, coupling, computedMs: 0, mode: "full", recomputed: [...netNames] };
+  if (!opts.stateless) {
+    const sigs: Record<string, string> = {};
+    for (const s of flat.shapes) sigs[s.id] = sigOf(s);
+    snap.state = { pieces, cuts, sigs, netOfShape: Object.fromEntries(ex.netOfShape), active, ...st };
+  }
+  snap.computedMs = now() - t0;
+  return snap;
+}
+
+const CUT_LAYERS = new Set<LayerName>(["VIA1", "VIA2", "VIA3", "VIA4", "TOPVIA1", "TOPVIA2"]);
+
+/**
+ * The snapshot after an edit, recomputing only `dirtyNets`, the nets of every shape the edit
+ * added, moved, resized or removed, and the nets lying over, under or within coupling range of
+ * them; the rest is carried over. Edits to metal and vias are updated in place (a new shape
+ * takes the net of the shape it replaces, its own `net`, or the net of the metal it touches);
+ * an edit to devices, diffusion or poly, or a shape whose net cannot be told, falls back to a
+ * full computation (`fallback` says why). Joins and splits of nets show at the next full one.
+ */
+export function updateFastNetParasitics(prev: FastPexSnapshot | null | undefined, layout: LayoutCell, dirtyNets: Iterable<string> = [], tech?: ParasiticTech, opts: FastPexOptions = {}): FastPexSnapshot {
+  const full = (why: string) => ({ ...computeFastNetParasitics(layout, tech, opts), fallback: why });
+  const extraDirty = [...dirtyNets];
+  const st = prev?.state;
+  if (!prev || !st) return full("no earlier snapshot to update");
+  const t0 = now();
+  const flat = prepared(layout);
+  const changed: LayoutCell["shapes"] = [];
+  const present = new Set<string>();
+  for (const s of flat.shapes) {
+    present.add(s.id);
+    if (st.sigs[s.id] !== sigOf(s)) changed.push(s);
+  }
+  const removed = Object.keys(st.sigs).filter((id) => !present.has(id));
+  const gone = new Set([...removed, ...changed.map((s) => s.id)]);
+  for (const s of changed) {
+    if (!METALS.has(s.layer) && !CUT_LAYERS.has(s.layer) && LAYER[s.layer]?.kind !== "marker") return full(`${LAYER[s.layer]?.label ?? s.layer} changed`);
+    if (s.device && s.role !== "route" && s.role !== "via" && s.role !== "user") return full(`device ${s.device} changed`);
+  }
+  for (const id of removed) {
+    const p = st.pieces.find((x) => x.shape === id) ?? st.cuts.find((x) => x.shape === id);
+    if (p && !METALS.has(p.layer) && !CUT_LAYERS.has(p.layer)) return full(`${LAYER[p.layer].label} removed`);
+  }
+  if (!changed.length && !removed.length && !extraDirty.length) return { ...prev, computedMs: now() - t0, mode: "incremental", recomputed: [] };
+
+  const keptPieces = st.pieces.filter((p) => !gone.has(p.shape));
+  const keptCuts = st.cuts.filter((k) => !gone.has(k.shape));
+  const metalIdx = new SpatialIndex(keptPieces.filter((p) => METALS.has(p.layer)).map((p) => ({ ...p.box, p })));
+  const touching = (b: Box, layers: (l: LayerName) => boolean) => metalIdx.query(b).find((q) => layers(q.p.layer) && q.p.box.x1 <= b.x2 && b.x1 <= q.p.box.x2 && q.p.box.y1 <= b.y2 && b.y1 <= q.p.box.y2)?.p.net;
+  const pieces = [...keptPieces];
+  const cuts = [...keptCuts];
+  const netOfShape = { ...st.netOfShape };
+  const sigs = { ...st.sigs };
+  for (const id of removed) {
+    delete sigs[id];
+    delete netOfShape[id];
+  }
+  const dirty = new Set<string>(extraDirty);
+  const touched: Box[] = [];
+  for (const id of gone) {
+    const n = st.netOfShape[id];
+    if (n) dirty.add(n);
+    for (const p of st.pieces) if (p.shape === id) touched.push(p.box);
+    for (const k of st.cuts) if (k.shape === id) touched.push(k.box);
+  }
+  let seq = 0;
+  for (const s of changed) {
+    sigs[s.id] = sigOf(s);
+    if (LAYER[s.layer]?.kind === "marker") continue;
+    const box = boxOf(s);
+    const linked = (l: LayerName) => (METALS.has(s.layer) ? l === s.layer : true);
+    const net = st.netOfShape[s.id] ?? s.net ?? touching(box, linked);
+    if (!net) return full(`the net of the new ${LAYER[s.layer].label} shape ${s.id} is not known`);
+    netOfShape[s.id] = net;
+    dirty.add(net);
+    touched.push(box);
+    if (METALS.has(s.layer)) pieces.push({ id: `u${seq++}:${s.id}`, shape: s.id, layer: s.layer, box, net });
+    else cuts.push({ shape: s.id, layer: s.layer, box, net });
+  }
+  // Nets over or under what changed: the area shielded from the substrate moved, so their
+  // capacitance to ground did. (Side-by-side neighbours change only in their coupling to the
+  // dirty nets, which is recomputed from the dirty side.)
+  const allIdx = new SpatialIndex(pieces.filter((p) => WIRES.has(p.layer)).map((p) => ({ ...p.box, p })));
+  const scope = new Set(dirty);
+  for (const b of touched) for (const q of allIdx.query(b)) if (ovl(q.p.box, b) > 0) scope.add(q.p.net);
+  const res = computeScope(pieces, cuts, st.active, flat, tech, st, scope);
+  const netNames = new Set([...pieces.map((p) => p.net), ...cuts.map((k) => k.net)]);
+  const { nets, coupling } = assemble(netNames, prev.nets, res, prev.coupling, scope, st.minCap);
+  const snap: FastPexSnapshot = { nets, coupling, computedMs: 0, mode: "incremental", recomputed: [...scope].filter((n) => netNames.has(n)), state: { ...st, pieces, cuts, sigs, netOfShape } };
+  snap.computedMs = now() - t0;
+  return snap;
+}
+
+// ---------- calibration: sensitivities and budgets ----------
+
+export interface SpecDef {
+  name: string;
+  min?: number;
+  max?: number;
+  unit?: string;
+}
+
+export interface NetSensitivity {
+  net: string;
+  /** The net's parasitics at calibration (from the extraction). */
+  base: FastNetParasitic;
+  /** The perturbations used (F, Ω); 0 when that one was not run. */
+  dC: number;
+  dR: number;
+  /** Spec change per farad of capacitance to ground, by spec name. */
+  dM_dC: Record<string, number>;
+  /** Spec change per ohm of the net's resistance, by spec name. */
+  dM_dR: Record<string, number>;
+  /** Extra capacitance the net can take before the tightest spec fails (F); null when no spec limits it. */
+  capBudgetF: number | null;
+  /** Extra resistance the net can take (Ω); null when no spec limits it. */
+  resBudgetOhm: number | null;
+  /** The spec that sets `capBudgetF` (or, failing that, `resBudgetOhm`). */
+  limitingSpec: string | null;
+  limitingSpecR: string | null;
+}
+
+export interface CouplingSensitivity {
+  a: string;
+  b: string;
+  base: number;
+  dCc: number;
+  /** Spec change per farad of coupling between a and b. */
+  dM_dCc: Record<string, number>;
+}
+
+export interface SpecBudgetCalibration {
+  version: 1;
+  /** The calibration holds until the schematic or the specs change. */
+  schematicHash: string;
+  specsHash: string;
+  specs: SpecDef[];
+  /** Post-layout specs at calibration, by name. */
+  baseMetrics: Record<string, number>;
+  /** Parasitics the deltas are taken from (the fast snapshot at calibration when given, else the extraction). */
+  baseNets: Record<string, FastNetParasitic>;
+  baseCoupling: Record<string, number>;
+  nets: NetSensitivity[];
+  couplings: CouplingSensitivity[];
+  /** Simulations run. */
+  simulations: number;
+  createdAt: number;
+}
+
+/** A short, stable hash of any JSON value (FNV-1a over its JSON text). */
+export function stableHash(value: unknown): string {
+  const text = JSON.stringify(value) ?? "";
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(16).padStart(8, "0");
+}
+
+/** What a calibration depends on in the schematic: its parts, blocks and analyses. */
+export const schematicHashOf = (circuit: Circuit) => stableHash({ instances: circuit.instances, subcircuits: circuit.subcircuits ?? [], analyses: circuit.analyses });
+
+export const specsHashOf = (specs: SpecDef[]) => stableHash(specs.map((s) => [s.name, s.min ?? null, s.max ?? null]));
+
+const finite = (m: Record<string, number | null>) => Object.fromEntries(Object.entries(m).filter(([, v]) => typeof v === "number" && Number.isFinite(v))) as Record<string, number>;
+const lcKey = (s: string) => s.toLowerCase();
+
+/** How far `value` can move in the direction `slope` (per unit) before the spec fails: units of the parameter; Infinity when it never does. */
+function headroom(spec: SpecDef, value: number, slope: number): number {
+  if (!slope || !Number.isFinite(slope)) return Infinity;
+  if (slope > 0 && spec.max !== undefined) return (spec.max - value) / slope;
+  if (slope < 0 && spec.min !== undefined) return (value - spec.min) / -slope;
+  return Infinity;
+}
+
+/** The tightest budget over the specs for one parameter, given each spec's value now. */
+function budgetOf(specs: SpecDef[], values: Record<string, number>, slopes: Record<string, number>): { budget: number | null; spec: string | null } {
+  let best = Infinity, which: string | null = null;
+  for (const s of specs) {
+    const v = values[s.name];
+    if (v === undefined) continue;
+    const h = headroom(s, v, slopes[s.name] ?? 0);
+    if (h < best) {
+      best = h;
+      which = s.name;
+    }
+  }
+  return Number.isFinite(best) ? { budget: Math.max(0, best), spec: which } : { budget: null, spec: null };
+}
+
+/**
+ * Measures how each spec moves with the parasitics of the critical nets. The post-layout
+ * circuit is simulated once, then once per perturbation: a net's C raised by max(10 fF, 25 %),
+ * its R by max(10 Ω, 25 %), and the largest couplings between critical nets by max(10 fF, 25 %).
+ * `measure` simulates a circuit and returns the specs by name (as `rankParasiticNets`).
+ */
+export async function calibrateParasiticBudget(opts: {
+  circuit: Circuit;
+  pex: PexResult;
+  pdk: Pdk;
+  specs: SpecDef[];
+  measure: (circuit: Circuit) => Promise<Record<string, number | null>>;
+  /** Nets to calibrate (default 8): constrained nets first, then the largest C and R. */
+  limit?: number;
+  /** Coupling pairs to calibrate (default 3). */
+  couplingLimit?: number;
+  /** Nets to put first (diff pairs, nets with constraints). */
+  criticalNets?: string[];
+  /** The fast snapshot of the same layout: deltas are taken from it, so its own bias cancels. */
+  fast?: FastPexSnapshot;
+  schematicHash?: string;
+  concurrency?: number;
+  cancelled?: () => boolean;
+  onProgress?: (done: number, total: number) => void;
+}): Promise<SpecBudgetCalibration> {
+  const { circuit, pex, pdk, specs } = opts;
+  const skip = new Set([circuit.ground, "0", ...(circuit.globals ?? [])].map(lcKey));
+  const per = netParasitics(pex);
+  const critical = new Set((opts.criticalNets ?? []).map(lcKey));
+  const candidates = [...per.values()]
+    .filter((n) => !skip.has(lcKey(n.net)))
+    .sort((a, b) => Number(critical.has(lcKey(b.net))) - Number(critical.has(lcKey(a.net))) || b.c + b.cc - (a.c + a.cc) || b.r - a.r)
+    .slice(0, opts.limit ?? 8);
+  const chosen = new Set(candidates.map((n) => lcKey(n.net)));
+  const pairs = pex.coupling
+    .filter((k) => chosen.has(lcKey(k.a)) && chosen.has(lcKey(k.b)))
+    .sort((x, y) => y.c - x.c)
+    .slice(0, opts.couplingLimit ?? 3);
+
+  type Task = { kind: "C" | "R" | "Cc"; idx: number; delta: number; pex: PexResult };
+  const tasks: Task[] = [];
+  candidates.forEach((n, idx) => {
+    const dC = Math.max(10e-15, 0.25 * n.c);
+    tasks.push({ kind: "C", idx, delta: dC, pex: scaleNetParasitics(pex, pdk, { net: n.net, addC: dC }) });
+    if (n.r > 0.01) {
+      const dR = Math.max(10, 0.25 * n.r);
+      tasks.push({ kind: "R", idx, delta: dR, pex: scaleNetParasitics(pex, pdk, { net: n.net, scaleR: (n.r + dR) / n.r }) });
+    }
+  });
+  pairs.forEach((k, idx) => {
+    const d = Math.max(10e-15, 0.25 * k.c);
+    tasks.push({ kind: "Cc", idx, delta: d, pex: scaleNetParasitics(pex, pdk, { net: k.a, couple: { net: k.b, c: d } }) });
+  });
+  const total = tasks.length + 1;
+  const base = finite(await opts.measure(backAnnotate(circuit, pex)));
+  opts.onProgress?.(1, total);
+  const results: (Record<string, number> | undefined)[] = new Array(tasks.length);
+  let next = 0, done = 1;
+  const worker = async () => {
+    while (!opts.cancelled?.()) {
+      const i = next++;
+      if (i >= tasks.length) break;
+      results[i] = finite(await opts.measure(backAnnotate(circuit, tasks[i].pex)));
+      opts.onProgress?.(++done, total);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(tasks.length || 1, Math.floor(opts.concurrency ?? 4))) }, () => worker()));
+  if (opts.cancelled?.()) throw new Error("Calibration stopped. Press Calibrate again to measure the specs' sensitivities.");
+
+  const slope = (m: Record<string, number> | undefined, d: number) => {
+    const out: Record<string, number> = {};
+    if (!m) return out;
+    for (const s of specs) if (m[s.name] !== undefined && base[s.name] !== undefined) out[s.name] = (m[s.name] - base[s.name]) / d;
+    return out;
+  };
+  const nets: NetSensitivity[] = candidates.map((n) => ({ net: n.net, base: { r: n.r, c: n.c, cc: n.cc }, dC: 0, dR: 0, dM_dC: {}, dM_dR: {}, capBudgetF: null, resBudgetOhm: null, limitingSpec: null, limitingSpecR: null }));
+  const couplings: CouplingSensitivity[] = pairs.map((k) => ({ a: k.a, b: k.b, base: k.c, dCc: 0, dM_dCc: {} }));
+  tasks.forEach((t, i) => {
+    if (t.kind === "C") Object.assign(nets[t.idx], { dC: t.delta, dM_dC: slope(results[i], t.delta) });
+    else if (t.kind === "R") Object.assign(nets[t.idx], { dR: t.delta, dM_dR: slope(results[i], t.delta) });
+    else Object.assign(couplings[t.idx], { dCc: t.delta, dM_dCc: slope(results[i], t.delta) });
+  });
+  for (const n of nets) {
+    const bc = budgetOf(specs, base, n.dM_dC), br = budgetOf(specs, base, n.dM_dR);
+    n.capBudgetF = bc.budget;
+    n.limitingSpec = bc.spec;
+    n.resBudgetOhm = br.budget;
+    n.limitingSpecR = br.spec;
+  }
+  let baseNets: Record<string, FastNetParasitic>, baseCoupling: Record<string, number>;
+  if (opts.fast) {
+    baseNets = opts.fast.nets;
+    baseCoupling = opts.fast.coupling;
+  } else {
+    baseNets = Object.fromEntries([...per.values()].map((n) => [n.net, { r: n.r, c: n.c, cc: n.cc }]));
+    baseCoupling = {};
+    for (const k of pex.coupling) baseCoupling[couplingKey(k.a, k.b)] = (baseCoupling[couplingKey(k.a, k.b)] ?? 0) + k.c;
+  }
+  return {
+    version: 1,
+    schematicHash: opts.schematicHash ?? schematicHashOf(circuit),
+    specsHash: specsHashOf(specs),
+    specs,
+    baseMetrics: base,
+    baseNets: { ...baseNets },
+    baseCoupling: { ...baseCoupling },
+    nets,
+    couplings,
+    simulations: total,
+    createdAt: Date.now(),
+  };
+}
+
+/** Whether a calibration still holds for this schematic and these specs. */
+export function calibrationValid(cal: SpecBudgetCalibration | null | undefined, schematicHash: string, specs: SpecDef[]): boolean {
+  return !!cal && cal.schematicHash === schematicHash && cal.specsHash === specsHashOf(specs);
+}
+
+/**
+ * Moves the calibration's anchor to a verified run: the specs measured by SPICE on the layout as
+ * it is now, and that layout's snapshot. The sensitivities are kept.
+ */
+export function reanchorCalibration(cal: SpecBudgetCalibration, metrics: Record<string, number | null>, snapshot: FastPexSnapshot): SpecBudgetCalibration {
+  const baseMetrics = { ...cal.baseMetrics, ...finite(metrics) };
+  const nets = cal.nets.map((n) => {
+    const bc = budgetOf(cal.specs, baseMetrics, n.dM_dC), br = budgetOf(cal.specs, baseMetrics, n.dM_dR);
+    return { ...n, capBudgetF: bc.budget, limitingSpec: bc.spec, resBudgetOhm: br.budget, limitingSpecR: br.spec };
+  });
+  return { ...cal, baseMetrics, baseNets: { ...snapshot.nets }, baseCoupling: { ...snapshot.coupling }, nets, createdAt: Date.now() };
+}
+
+// ---------- the live predictor ----------
+
+/** A change not yet in the snapshot: the wire being drawn or dragged. */
+export interface PreviewDelta {
+  net: string;
+  deltaC_F?: number;
+  deltaR_Ohm?: number;
+}
+
+export type RiskStatus = "ok" | "tight" | "risk";
+
+export interface SpecDriver {
+  net: string;
+  kind: "C" | "R" | "Cc";
+  /** The other net of a coupling. */
+  other?: string;
+  /** Change of the parasitic since calibration (F or Ω). */
+  delta: number;
+  /** What it moved the spec by. */
+  shift: number;
+}
+
+export interface SpecRisk {
+  name: string;
+  unit?: string;
+  min?: number;
+  max?: number;
+  /** At calibration (or the last verified run). */
+  base: number;
+  predicted: number;
+  status: RiskStatus;
+  /** Distance to the nearest limit (negative: violated), in the spec's unit; null without limits. */
+  margin: number | null;
+  /** `margin` as a share of the spec's scale (its window, or its limit). */
+  marginPct: number | null;
+  topDrivers: SpecDriver[];
+  /** False: a linear estimate; true: the last SPICE run. */
+  verified: boolean;
+}
+
+export interface SpecRiskReport {
+  specs: SpecRisk[];
+  /** Tightest first. */
+  worst: SpecRisk | null;
+  status: RiskStatus;
+  /** One line for the cursor HUD when a preview threatens a spec. */
+  previewWarning?: string;
+  computedMs: number;
+}
+
+/** Status, margin and share of a spec's value against its limits. */
+export function classifySpec(spec: SpecDef, value: number, tightFraction = 0.15): { status: RiskStatus; margin: number | null; marginPct: number | null } {
+  const { min, max } = spec;
+  if (min === undefined && max === undefined) return { status: "ok", margin: null, marginPct: null };
+  const margin = Math.min(min !== undefined ? value - min : Infinity, max !== undefined ? max - value : Infinity);
+  const scale = min !== undefined && max !== undefined ? Math.abs(max - min) : Math.abs((min ?? max)!) || Math.abs(value) || 1;
+  const marginPct = margin / (scale || 1);
+  return { status: margin < 0 ? "risk" : marginPct < tightFraction ? "tight" : "ok", margin, marginPct };
+}
+
+const RANK: Record<RiskStatus, number> = { ok: 0, tight: 1, risk: 2 };
+
+/** A spec value with its unit: "61.8°", "12.3 MHz". */
+export function formatSpecValue(v: number, unit?: string): string {
+  if (unit && /^(°|%|dB|deg)$/.test(unit)) return `${Number(v.toPrecision(3))}${unit === "deg" ? "°" : unit}`;
+  return eng(v, unit ?? "", 3);
+}
+
+function signedEng(v: number, unit: string) {
+  return `${v >= 0 ? "+" : "−"}${eng(Math.abs(v), unit, 3)}`;
+}
+
+/**
+ * Every spec's estimate for the snapshot now (and the preview, a wire being drawn):
+ * `base + Σ dM/dC·ΔC + Σ dM/dR·ΔR + Σ dM/dCc·ΔCc`, the deltas taken from the calibration's
+ * parasitics. Sub-millisecond: no extraction and no simulation.
+ */
+export function predictSpecRisk(cal: SpecBudgetCalibration, snapshot: Pick<FastPexSnapshot, "nets" | "coupling"> | null, opts: { preview?: PreviewDelta | PreviewDelta[] | null; tightFraction?: number; verified?: Record<string, number> | null } = {}): SpecRiskReport {
+  const t0 = now();
+  const tf = opts.tightFraction ?? 0.15;
+  const previews = opts.preview ? (Array.isArray(opts.preview) ? opts.preview : [opts.preview]) : [];
+  const snapNets = new Map(Object.entries(snapshot?.nets ?? {}).map(([k, v]) => [lcKey(k), v]));
+  const baseNets = new Map(Object.entries(cal.baseNets).map(([k, v]) => [lcKey(k), v]));
+  const snapCoup = new Map(Object.entries(snapshot?.coupling ?? {}).map(([k, v]) => [lcKey(k), v]));
+  const baseCoup = new Map(Object.entries(cal.baseCoupling).map(([k, v]) => [lcKey(k), v]));
+  const delta = (n: string, kind: "c" | "r") => {
+    const s = snapNets.get(lcKey(n)), b = baseNets.get(lcKey(n));
+    return snapshot && s && b ? s[kind] - b[kind] : 0;
+  };
+  // Per driver: the change since calibration, without and with the preview.
+  type Drv = { net: string; kind: "C" | "R" | "Cc"; other?: string; d: number; dp: number; slopes: Record<string, number> };
+  const drivers: Drv[] = [];
+  for (const n of cal.nets) {
+    const pc = previews.filter((p) => lcKey(p.net) === lcKey(n.net)).reduce((a, p) => a + (p.deltaC_F ?? 0), 0);
+    const pr = previews.filter((p) => lcKey(p.net) === lcKey(n.net)).reduce((a, p) => a + (p.deltaR_Ohm ?? 0), 0);
+    const dc = delta(n.net, "c"), dr = delta(n.net, "r");
+    drivers.push({ net: n.net, kind: "C", d: dc, dp: dc + pc, slopes: n.dM_dC });
+    drivers.push({ net: n.net, kind: "R", d: dr, dp: dr + pr, slopes: n.dM_dR });
+  }
+  for (const k of cal.couplings) {
+    const key = lcKey(couplingKey(k.a, k.b));
+    const d = snapshot ? (snapCoup.get(key) ?? 0) - (baseCoup.get(key) ?? 0) : 0;
+    drivers.push({ net: k.a, other: k.b, kind: "Cc", d, dp: d, slopes: k.dM_dCc });
+  }
+  const specs: SpecRisk[] = [];
+  const noPreview: Record<string, number> = {};
+  for (const s of cal.specs) {
+    const base = cal.baseMetrics[s.name];
+    if (base === undefined) continue;
+    let pred = base, predP = base;
+    const shifts: SpecDriver[] = [];
+    for (const d of drivers) {
+      const k = d.slopes[s.name];
+      if (!k) continue;
+      pred += k * d.d;
+      predP += k * d.dp;
+      if (d.dp) shifts.push({ net: d.net, kind: d.kind, ...(d.other ? { other: d.other } : {}), delta: d.dp, shift: k * d.dp });
+    }
+    noPreview[s.name] = pred;
+    const verified = opts.verified?.[s.name];
+    const value = verified !== undefined && !previews.length ? verified : predP;
+    shifts.sort((a, b) => Math.abs(b.shift) - Math.abs(a.shift));
+    const cls = classifySpec(s, value, tf);
+    specs.push({ name: s.name, ...(s.unit ? { unit: s.unit } : {}), ...(s.min !== undefined ? { min: s.min } : {}), ...(s.max !== undefined ? { max: s.max } : {}), base, predicted: value, ...cls, topDrivers: shifts.slice(0, 3), verified: verified !== undefined && !previews.length });
+  }
+  const sorted = [...specs].sort((a, b) => RANK[b.status] - RANK[a.status] || (a.marginPct ?? Infinity) - (b.marginPct ?? Infinity));
+  const worst = sorted[0] ?? null;
+  let previewWarning: string | undefined;
+  if (previews.length) {
+    // The spec the preview pushes furthest toward (or past) a limit, when it ends tight or failing.
+    let best: { s: SpecRisk; before: number; push: number } | null = null;
+    for (const s of specs) {
+      if (s.status === "ok") continue;
+      const before = noPreview[s.name];
+      const scale = s.min !== undefined && s.max !== undefined ? Math.abs(s.max - s.min) : Math.abs((s.min ?? s.max) ?? 1) || 1;
+      const push = ((s.min !== undefined && s.predicted < before ? before - s.predicted : 0) + (s.max !== undefined && s.predicted > before ? s.predicted - before : 0)) / scale;
+      if (push > 0 && (!best || RANK[s.status] > RANK[best.s.status] || (s.status === best.s.status && push > best.push))) best = { s, before, push };
+    }
+    if (best) {
+      const p = previews.find((x) => x.deltaC_F) ?? previews[0];
+      const what = p.deltaC_F ? signedEng(p.deltaC_F, "F") : signedEng(p.deltaR_Ohm ?? 0, "Ω");
+      const s = best.s;
+      const limit = s.min !== undefined && s.predicted < (s.min + (s.max ?? Infinity)) / 2 ? `below ${formatSpecValue(s.min, s.unit)}` : s.max !== undefined ? `above ${formatSpecValue(s.max, s.unit)}` : "";
+      const tail = s.status === "risk" ? ` (${limit})` : ` (${Math.max(0, (s.marginPct ?? 0) * 100).toFixed(0)}% margin left)`;
+      previewWarning = `${p.net}: ${what} → est. ${s.name} ${formatSpecValue(best.before, s.unit)} → ${formatSpecValue(s.predicted, s.unit)}${tail}`;
+    }
+  }
+  return { specs: sorted, worst, status: worst?.status ?? "ok", ...(previewWarning ? { previewWarning } : {}), computedMs: now() - t0 };
+}
+
+export interface NetBudgetRow {
+  net: string;
+  /** Extra C and R the net can take now before the tightest spec fails (null: no spec limits it). */
+  capBudgetF: number | null;
+  resBudgetOhm: number | null;
+  limitingSpec: string | null;
+  limitingSpecR: string | null;
+  /** Change since calibration. */
+  deltaC: number;
+  deltaR: number;
+}
+
+/** Each calibrated net's remaining C and R budget against the specs' current estimates. */
+export function netBudgets(cal: SpecBudgetCalibration, report: SpecRiskReport | null, snapshot?: Pick<FastPexSnapshot, "nets"> | null): NetBudgetRow[] {
+  const values: Record<string, number> = { ...cal.baseMetrics };
+  for (const s of report?.specs ?? []) values[s.name] = s.predicted;
+  const snapNets = new Map(Object.entries(snapshot?.nets ?? {}).map(([k, v]) => [lcKey(k), v]));
+  const baseNets = new Map(Object.entries(cal.baseNets).map(([k, v]) => [lcKey(k), v]));
+  return cal.nets.map((n) => {
+    const bc = budgetOf(cal.specs, values, n.dM_dC), br = budgetOf(cal.specs, values, n.dM_dR);
+    const s = snapNets.get(lcKey(n.net)), b = baseNets.get(lcKey(n.net));
+    return { net: n.net, capBudgetF: bc.budget, resBudgetOhm: br.budget, limitingSpec: bc.spec, limitingSpecR: br.spec, deltaC: s && b ? s.c - b.c : 0, deltaR: s && b ? s.r - b.r : 0 };
+  });
+}
+
+// ---------- differential pairs and symmetry ----------
+
+export interface MismatchPair {
+  a: string;
+  b: string;
+  source: "diff-pair" | "symmetry";
+  /** Total capacitance of each net (to ground and coupling, F) and their difference. */
+  cA: number;
+  cB: number;
+  dC: number;
+  dCPct: number;
+  rA: number;
+  rB: number;
+  dR: number;
+  dRPct: number;
+  capFlagged: boolean;
+  resFlagged: boolean;
+  flagged: boolean;
+  message: string;
+  fix?: string;
+}
+
+export interface MismatchReport {
+  pairs: MismatchPair[];
+  alerts: MismatchPair[];
+  /** One line for the cursor HUD when the preview unbalances a pair. */
+  previewWarning?: string;
+}
+
+export interface MismatchOptions {
+  /** C mismatch flagged above both (default 5 % and 0.5 fF). */
+  capPct?: number;
+  capAbsF?: number;
+  /** R mismatch flagged above both (default 5 % and 1 Ω). */
+  resPct?: number;
+  resAbsOhm?: number;
+  /** For symmetry pairs: the layout's devices and their nets. */
+  layout?: Pick<LayoutCell, "devices">;
+  /** Nets never compared (supplies, ground). */
+  exclude?: string[];
+  preview?: PreviewDelta | PreviewDelta[] | null;
+}
+
+/** The net pairs a layout's constraints say should match: diff pairs, and the nets symmetric devices connect to. */
+export function matchedNetPairs(constraints: LayoutConstraint[] | undefined, layout?: Pick<LayoutCell, "devices">, exclude: string[] = []): { a: string; b: string; source: "diff-pair" | "symmetry" }[] {
+  const out: { a: string; b: string; source: "diff-pair" | "symmetry" }[] = [];
+  const seen = new Set<string>();
+  const skip = new Set(exclude.map(lcKey));
+  for (const c of constraints ?? []) if (c.kind === "net" && c.role === "supply") skip.add(lcKey(c.net));
+  const add = (a: string, b: string, source: "diff-pair" | "symmetry") => {
+    if (!a || !b || lcKey(a) === lcKey(b) || skip.has(lcKey(a)) || skip.has(lcKey(b))) return;
+    const k = couplingKey(lcKey(a), lcKey(b));
+    if (seen.has(k)) return;
+    seen.add(k);
+    out.push({ a, b, source });
+  };
+  for (const c of constraints ?? []) if (c.kind === "net" && c.role === "diff-pair" && c.partnerNet) add(c.net, c.partnerNet, "diff-pair");
+  const devs = new Map((layout?.devices ?? []).map((d) => [lcKey(d.id), d]));
+  for (const c of constraints ?? []) {
+    if (c.kind !== "symmetry") continue;
+    for (const [x, y] of c.pairs) {
+      const da = devs.get(lcKey(x)), db = devs.get(lcKey(y));
+      if (!da || !db) continue;
+      for (const [pin, na] of Object.entries(da.nets)) {
+        const nb = db.nets[pin];
+        // A net both devices share (a tail, a supply) is balanced by construction.
+        if (nb && Object.values(db.nets).every((n) => lcKey(n) !== lcKey(na)) && Object.values(da.nets).every((n) => lcKey(n) !== lcKey(nb))) add(na, nb, "symmetry");
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Parasitic mismatch of the nets that should match (differential pairs and the nets of
+ * symmetric devices), straight from the snapshot: no simulation needed.
+ */
+export function checkParasiticMismatch(constraints: LayoutConstraint[] | undefined, snapshot: Pick<FastPexSnapshot, "nets"> | null, opts: MismatchOptions = {}): MismatchReport {
+  const capPct = opts.capPct ?? 0.05, capAbs = opts.capAbsF ?? 0.5e-15, resPct = opts.resPct ?? 0.05, resAbs = opts.resAbsOhm ?? 1;
+  const nets = new Map(Object.entries(snapshot?.nets ?? {}).map(([k, v]) => [lcKey(k), v]));
+  const previews = opts.preview ? (Array.isArray(opts.preview) ? opts.preview : [opts.preview]) : [];
+  const valueOf = (n: string, withPreview: boolean) => {
+    const v = nets.get(lcKey(n));
+    let c = v ? v.c + v.cc : 0, r = v?.r ?? 0;
+    if (withPreview)
+      for (const p of previews)
+        if (lcKey(p.net) === lcKey(n)) {
+          c += p.deltaC_F ?? 0;
+          r += p.deltaR_Ohm ?? 0;
+        }
+    return { c, r, known: !!v };
+  };
+  const measure = (a: string, b: string, source: "diff-pair" | "symmetry", withPreview: boolean): MismatchPair | null => {
+    const va = valueOf(a, withPreview), vb = valueOf(b, withPreview);
+    if (!va.known && !vb.known) return null;
+    const dC = Math.abs(va.c - vb.c), dR = Math.abs(va.r - vb.r);
+    const dCPct = dC / Math.max(va.c, vb.c, 1e-30), dRPct = dR / Math.max(va.r, vb.r, 1e-30);
+    const capFlagged = dCPct > capPct && dC > capAbs, resFlagged = dRPct > resPct && dR > resAbs;
+    const heavier = va.c > vb.c ? a : b, longer = va.r > vb.r ? a : b;
+    const parts = [capFlagged ? `ΔC ${eng(dC, "F", 2)} (${(dCPct * 100).toFixed(0)}%)` : "", resFlagged ? `ΔR ${eng(dR, "Ω", 2)} (${(dRPct * 100).toFixed(0)}%)` : ""].filter(Boolean);
+    const flagged = capFlagged || resFlagged;
+    return {
+      a,
+      b,
+      source,
+      cA: va.c,
+      cB: vb.c,
+      dC,
+      dCPct,
+      rA: va.r,
+      rB: vb.r,
+      dR,
+      dRPct,
+      capFlagged,
+      resFlagged,
+      flagged,
+      message: flagged ? `${a} and ${b} (${source === "diff-pair" ? "differential pair" : "symmetric devices"}) are unbalanced: ${parts.join(", ")}.` : `${a} and ${b} are balanced (ΔC ${eng(dC, "F", 2)}, ΔR ${eng(dR, "Ω", 2)}).`,
+      ...(flagged ? { fix: `Route ${a} and ${b} alike: the same layers, lengths and vias (Route → Diff pair or Symmetric mode); ${capFlagged ? `${heavier} carries more wire or neighbours` : `${longer} has the longer or narrower wiring`}.` } : {}),
+    };
+  };
+  const pairs: MismatchPair[] = [];
+  let previewWarning: string | undefined;
+  for (const p of matchedNetPairs(constraints, opts.layout, opts.exclude)) {
+    const m = measure(p.a, p.b, p.source, true);
+    if (!m) continue;
+    pairs.push(m);
+    if (previews.length && m.flagged && previews.some((x) => lcKey(x.net) === lcKey(p.a) || lcKey(x.net) === lcKey(p.b))) {
+      const before = measure(p.a, p.b, p.source, false);
+      if (!before || m.dC > before.dC || m.dR > before.dR) {
+        const mine = previews.find((x) => lcKey(x.net) === lcKey(p.a)) ? p.a : p.b;
+        const other = mine === p.a ? p.b : p.a;
+        const w = m.capFlagged ? `ΔC ${eng(m.dC, "F", 2)}` : `ΔR ${eng(m.dR, "Ω", 2)}`;
+        previewWarning ??= `${w} vs ${other} (${mine})`;
+      }
+    }
+  }
+  return { pairs, alerts: pairs.filter((p) => p.flagged), ...(previewWarning ? { previewWarning } : {}) };
+}
+
+// ---------- supply IR drop and electromigration ----------
+
+export interface SupplyRisk {
+  status: RiskStatus;
+  /** Worst IR drop: the net, the drop (V), its limit (V) and drop/limit. */
+  worstIr: { net: string; drop: number; limit: number; utilization: number } | null;
+  /** Worst electromigration hotspot: utilization of its limit. */
+  worstEm: { net: string; layer: LayerName; utilization: number; kind: "wire" | "via"; id: string } | null;
+  /** A short label for a badge. */
+  label: string;
+  message: string;
+  computedMs: number;
+}
+
+/**
+ * Worst supply IR drop and electromigration of the layout as it is now, with the devices
+ * drawing the operating-point currents from the last simulation: moving or widening a rail
+ * updates them without simulating again. Null without currents.
+ */
+export function estimateSupplyRisk(circuit: Circuit, layout: LayoutCell, env: LayoutEnv, cachedDeviceCurrents: Record<string, number> | null | undefined, opts: { tech?: ParasiticTech; limitFraction?: number; tightAt?: number } = {}): SupplyRisk | null {
+  if (!cachedDeviceCurrents || !Object.keys(cachedDeviceCurrents).length) return null;
+  const t0 = now();
+  const r = emCheck(circuit, layout, env, { deviceCurrents: cachedDeviceCurrents, ...(opts.tech ? { tech: opts.tech } : {}), ...(opts.limitFraction !== undefined ? { limitFraction: opts.limitFraction } : {}) });
+  const tightAt = opts.tightAt ?? 0.8;
+  const ir = [...r.ir.nets].map((n) => ({ net: n.net, drop: n.worstDrop, limit: n.limit, utilization: n.limit > 0 ? n.worstDrop / n.limit : 0 })).sort((a, b) => b.utilization - a.utilization)[0] ?? null;
+  const em = r.worst ? { net: r.worst.net, layer: r.worst.layer, utilization: r.worst.utilization, kind: r.worst.kind, id: r.worst.id } : null;
+  const u = Math.max(ir?.utilization ?? 0, em?.utilization ?? 0);
+  const status: RiskStatus = u > 1 ? "risk" : u > tightAt ? "tight" : "ok";
+  const parts = [ir ? `IR ${eng(ir.drop, "V", 2)} on ${ir.net} (${Math.round(ir.utilization * 100)}% of limit)` : "", em ? `EM ${Math.round(em.utilization * 100)}% on ${em.net}` : ""].filter(Boolean);
+  return {
+    status,
+    worstIr: ir,
+    worstEm: em,
+    label: ir ? `IR ${eng(ir.drop, "V", 2)}` + (em ? ` · EM ${Math.round(em.utilization * 100)}%` : "") : em ? `EM ${Math.round(em.utilization * 100)}%` : "IR —",
+    message: parts.length ? `${parts.join("; ")}.${status !== "ok" ? " Widen the rail or add straps and vias where the drop is worst (PEX drawer, IR drop overlay)." : ""}` : "No supply nets to check.",
+    computedMs: now() - t0,
+  };
+}

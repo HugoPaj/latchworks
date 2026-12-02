@@ -13,7 +13,7 @@ import { derived, useApp } from "../store.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { freshFindings } from "./layout-view.ts";
 import { pexTools } from "../model/pex-tools.ts";
-import { CornersSection, HeatSection, PexDetails, PexModeSelect, SignoffPexSection, ViewConfigSection } from "./PexTools.tsx";
+import { CornersSection, HeatSection, PexDetails, PexModeSelect, SignoffPexSection, SpecBudgetSection, ViewConfigSection } from "./PexTools.tsx";
 
 /** The PDK of the open project (stable while the project and PDK list do not change). */
 export function usePdk(): Pdk | null {
@@ -396,6 +396,7 @@ export function PexPanel() {
         </div>
       )}
       <CornersSection />
+      <SpecBudgetSection />
       {pex && (
         <>
           <PexDetails pex={pex} />

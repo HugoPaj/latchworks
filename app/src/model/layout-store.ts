@@ -429,7 +429,7 @@ export function layoutExtraction(layout: LayoutCell): { ex: Extraction; flightli
 const clean = (m: Record<string, number | null>) => Object.fromEntries(Object.entries(m).filter(([, v]) => typeof v === "number" && Number.isFinite(v))) as Record<string, number>;
 
 /** What a post-layout spec run needs: the cell, its circuit, the extraction and a measuring run. */
-function postLayoutPrep() {
+export function postLayoutPrep() {
   const layout = currentLayout();
   if (!layout) {
     actions.toast("Generate or draw this cell's layout first (Layout, Generate), then run the specs with its parasitics.");

@@ -525,6 +525,37 @@ export function pexOnlyNets(pex: PexResult, pdk: Pdk, nets: string[]): PexResult
 }
 
 /**
+ * The extraction with one net's parasitics changed, for a finite-difference sensitivity
+ * (core/pex-budget.ts): `addC` farads more to ground on the net's centre node, every resistor of
+ * the net (and only of it) scaled by `scaleR`, and `couple` a capacitor of `c` farads between
+ * the net and another net. Nothing else of the netlist changes.
+ */
+export function scaleNetParasitics(pex: PexResult, pdk: Pdk, change: { net: string; addC?: number; scaleR?: number; couple?: { net: string; c: number } }): PexResult {
+  const lc = change.net.toLowerCase();
+  const nodeOf = (net: string) => (net === "0" ? "0" : sanitize(net));
+  const groundCap = pex.subckt.instances.find((i): i is PassiveInstance => "passive" in i && i.passive === "c" && i.id.startsWith("pexg"));
+  const ground = (groundCap?.conn as Record<string, string> | undefined)?.n ?? "0";
+  const instances: Subcircuit["instances"] = pex.subckt.instances.map((i) => {
+    if (change.scaleR === undefined || !("passive" in i) || i.passive !== "r") return i;
+    const own = pex.owners[i.id];
+    if (!own || own.length !== 1 || own[0].toLowerCase() !== lc) return i;
+    return { ...i, value: Math.max(1e-3, (i.value as number) * change.scaleR) } as PassiveInstance;
+  });
+  const owners = { ...pex.owners };
+  if (change.addC && change.addC > 0) {
+    owners.pexsensc = [change.net];
+    instances.push({ id: "pexsensc", passive: "c", conn: { p: nodeOf(change.net), n: ground }, value: change.addC } as PassiveInstance);
+  }
+  if (change.couple && change.couple.c > 0) {
+    owners.pexsensk = [change.net, change.couple.net];
+    instances.push({ id: "pexsensk", passive: "c", conn: { p: nodeOf(change.net), n: nodeOf(change.couple.net) }, value: change.couple.c } as PassiveInstance);
+  }
+  const subckt: Subcircuit = { ...pex.subckt, instances };
+  const spice = subcktSpice(subckt, "0", pdk, [`* Parasitics of ${change.net} changed for a sensitivity run`]);
+  return { ...pex, subckt, spice, owners, stats: parsePexStats(spice) };
+}
+
+/**
  * The circuit simulated with its layout: the laid-out devices (and the blocks that the layout
  * places) are replaced by the extracted subcircuit on the same nets; sources, loads and other
  * test-bench parts stay. Throws when a port of the extraction has no net in the circuit.

@@ -10,8 +10,11 @@ import { blockViewRows, describeViewConfig, VIEW_CHOICE_LABEL, type ViewChoice }
 import type { PexResult } from "../../../core/pex.ts";
 import { currentHeat, pexTools, usePexTools, type PexMode } from "../model/pex-tools.ts";
 import { currentLayout, useLayout } from "../model/layout-store.ts";
-import { derived, useApp } from "../store.ts";
+import { currentCell, derived, useApp } from "../store.ts";
 import { usePdk } from "./LayoutPanels.tsx";
+import { eng } from "../../../core/format.ts";
+import { netBudgets } from "../../../core/pex-budget.ts";
+import { activeCalibration, pexBudget, specDefsOf, usePexBudget } from "../model/pex-budget-store.ts";
 
 const num = (x: number, p = 3) => Number(x.toPrecision(p)).toString();
 
@@ -227,6 +230,54 @@ export function CornersSection() {
           </table>
         </>
       )}
+    </div>
+  );
+}
+
+/** The Live Spec Budget block of the PEX drawer: per-net remaining budget, Calibrate, Clear, Auto-verify. */
+export function SpecBudgetSection() {
+  const st = usePexBudget();
+  const project = useApp((s) => s.project);
+  void project;
+  const cell = currentCell();
+  const cal = activeCalibration(st);
+  const rows = cal ? netBudgets(cal, st.report, st.snapshot?.snap) : [];
+  const busy = st.calibrating;
+  const fmtBudget = (v: number | null, unit: string) => (v === null ? "—" : eng(v, unit, 3));
+  return (
+    <div className="si-group" data-layout="spec-budget-section">
+      <div className="si-group-head">Live spec budget</div>
+      <p className="muted small">
+        How much more capacitance and resistance each critical net can take before its tightest spec fails, estimated as you edit from one calibration (a few simulations). Diff pairs and symmetric devices are checked for mismatch without simulating.
+      </p>
+      <div className="si-bar">
+        <button className="small" data-layout="budget-calibrate" disabled={!!busy || !specDefsOf(cell).length} onClick={() => void pexBudget.calibrate()} title={specDefsOf(cell).length ? "Measure each spec's sensitivity to the critical nets' parasitics" : "Give the cell's specs a min or max first (Specs panel)"}>
+          {busy ? `Calibrating ${busy.done}/${busy.total}` : cal ? "Recalibrate" : "Calibrate"}
+        </button>
+        <button className="ghost small" disabled={!cal} onClick={() => pexBudget.clear()}>Clear</button>
+        <button className="ghost small" disabled={!cal || st.verifying} onClick={() => void pexBudget.verifyNow()}>{st.verifying ? "Verifying…" : "Verify now"}</button>
+        <label className="small"><input type="checkbox" checked={st.autoVerify} disabled={!cal} onChange={(e) => pexBudget.setAutoVerify(e.target.checked)} /> Auto-verify</label>
+        <label className="small"><input type="checkbox" data-layout="budget-strip-toggle" checked={st.stripForced} onChange={(e) => pexBudget.setStripForced(e.target.checked)} /> Show strip</label>
+      </div>
+      {rows.length > 0 && (
+        <table className="si-table" data-layout="budget-table">
+          <thead><tr><th>Net</th><th className="num">C left</th><th>Limited by</th><th className="num">R left</th><th>Limited by</th><th className="num">ΔC since</th></tr></thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.net} onClick={() => pexBudget.probeDriver(r.net)} style={{ cursor: "pointer" }} title="Click to probe the net">
+                <td>{r.net}</td>
+                <td className={`num${r.capBudgetF !== null && r.capBudgetF <= 0 ? " si-bad" : ""}`}>{fmtBudget(r.capBudgetF, "F")}</td>
+                <td>{r.limitingSpec ?? "—"}</td>
+                <td className={`num${r.resBudgetOhm !== null && r.resBudgetOhm <= 0 ? " si-bad" : ""}`}>{fmtBudget(r.resBudgetOhm, "Ω")}</td>
+                <td>{r.limitingSpecR ?? "—"}</td>
+                <td className="num">{r.deltaC ? eng(r.deltaC, "F", 2) : "0"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {cal && <p className="muted small">Calibrated with {cal.simulations} simulations on {cal.nets.length} nets{cal.couplings.length ? ` and ${cal.couplings.length} couplings` : ""}; holds until the schematic or the specs change.</p>}
+      {st.error && <p className="si-bad small">{st.error}</p>}
     </div>
   );
 }

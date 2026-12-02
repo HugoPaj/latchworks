@@ -331,6 +331,24 @@ Layout copilot (agents drive the layout engine with intent, verified at every st
   constraints.
 - Tests: `test/layout-copilot.test.ts` (every PDK, the MCP workflow in-process).
 
+Live spec budget (edit → live PEX → spec risk):
+- `core/pex-budget.ts` (pure): `computeFastNetParasitics` (per-net R, C and coupling from geometry
+  alone, the same numbers as `extractParasiticSubckt`'s lumped nets) and `updateFastNetParasitics`
+  (recomputes only the nets an edit touched and the nets over or under it; device, diffusion or
+  poly edits fall back to a full computation); `calibrateParasiticBudget` (finite differences on
+  C, R and coupling of the critical nets through `scaleNetParasitics` in `core/pex.ts`, with each
+  net's remaining fF / Ω budget, anchored to `schematicHashOf` and `specsHashOf`);
+  `predictSpecRisk` (linear estimate, ok / tight / risk, top drivers, a HUD line for a wire being
+  drawn); `checkParasiticMismatch` (diff pairs and symmetric devices, no simulation);
+  `estimateSupplyRisk` (IR drop / EM from cached operating-point currents).
+- App: `drc.worker.ts` also answers `{ kind: "pex-fast" }` (and keeps the incremental state per
+  cell); `app/src/model/pex-budget-store.ts` schedules it on layout edits, holds calibrations,
+  Auto-verify (SPICE after 1.5 s still, a job in `jobs-store.ts`) and the HUD's preview warnings;
+  `app/src/screens/SpecBudgetBar.tsx` is the strip under the routing bar (shown only with a
+  calibration, matched nets, or "Show strip" in the PEX drawer); `SpecBudgetSection` in
+  `PexTools.tsx` is the per-net budget table.
+- Tests: `test/pex-budget.test.ts` (every PDK; analytic spec models with exact derivatives).
+
 ## Review tools, run history, testbenches, E2EE live sessions
 
 Pure logic in `app/src/model/` (`run-history.ts`, `comments.ts`, `jobs.ts`, `testbenches.ts`),

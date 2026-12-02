@@ -17,6 +17,7 @@ import { PadRingDialog } from "../ui/PadRing.tsx";
 import { selectedOrientationNote, type ActiveRoute } from "./layout-view.ts";
 import { commitRouteInMode, LayoutCanvas } from "./LayoutCanvas.tsx";
 import { LayoutInspector } from "./LayoutInspector.tsx";
+import { SpecBudgetBar } from "./SpecBudgetBar.tsx";
 import { layoutXlActions, sourceDiff, useLayoutXl } from "../model/layout-xl-store.ts";
 import { DrcPanel, ExportPanel, FinishPanel, LayerPalette, LvsPanel, PexPanel, SignoffLvs, usePdk } from "./LayoutPanels.tsx";
 import "../ui/silicon.css";
@@ -411,6 +412,7 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
         )}
       </div>
       {layout && !peek && <RoutingBar />}
+      {layout && !peek && !compact && <PanelBoundary panel="layout-spec-budget" label="spec budget strip"><SpecBudgetBar /></PanelBoundary>}
       <div className="si-body">
         {!compact && (
           <aside className="si-left">
