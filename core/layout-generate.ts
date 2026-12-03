@@ -502,7 +502,7 @@ export function channelGeometry(rules: DrcRules): { trackW: number; trackGap: nu
   };
   const trackW = ceilGrid(Math.max(4 * lam, rules.minWidth.MET3 ?? 0, side("VIA2"), side("VIA3")), g);
   const trackGap = ceilGrid(Math.max(3 * lam, rules.minSpacing.MET3 ?? 0), g);
-  return { trackW, trackGap, endGap: trackGap, pitch: trackW + trackGap, base: ceilGrid(Math.max(4 * lam, rules.minSpacing.MET3 ?? 0, rules.minSpacing.MET2 ?? 0), g) };
+  return { trackW, trackGap, endGap: trackGap, pitch: trackW + trackGap, base: ceilGrid(Math.max(4 * lam, trackW / 2 + (rules.minSpacing.MET3 ?? 0), rules.minSpacing.MET2 ?? 0), g) };
 }
 
 export function downColumnShapes(rules: DrcRules, c: { x1: number; x2: number; net: string }, ay: number, ty: number, trackW = channelGeometry(rules).trackW): LayoutRect[] {

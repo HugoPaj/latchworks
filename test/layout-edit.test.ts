@@ -5,7 +5,8 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { flipLayoutInstance, generateLayoutFromCell, LAYER, rotateLayoutInstance, runDrc, runLvs, type Box, type LayerName, type LayoutCell } from "../core/layout.ts";
+import { addRouteSegment, flipLayoutInstance, generateLayoutFromCell, LAYER, rotateLayoutInstance, runDrc, runLvs, type Box, type LayerName, type LayoutCell } from "../core/layout.ts";
+import { channelGeometry } from "../core/layout-generate.ts";
 import type { Circuit } from "../core/netlist.ts";
 import {
   addPath,
@@ -227,5 +228,23 @@ for (const pdk of PDKS) {
       }
     }
     assert.equal(cases.length, 30);
+  });
+
+  test(`[${pdk.id}] channel base leaves full MET3 spacing above device terminals during interactive routing`, () => {
+    const { layout: base } = inverter(pdk);
+    const ch = channelGeometry(base.rules);
+    assert.ok(ch.base >= ch.trackW / 2 + (base.rules.minSpacing.MET3 ?? 0), `base ${ch.base} < trackW/2 + minSpacing.MET3`);
+    const t = base.terminals[0]!;
+    const g = gridNm(base);
+    for (const dx of [0, g, -g]) {
+      const routed = addRouteSegment(base, {
+        points: [{ x: t.x, y: t.y }, { x: t.x + dx, y: t.y - 25 * base.lambda }],
+        layer: "MET3",
+        startLayer: t.layer,
+        net: t.net,
+        gridUm: base.gridUm,
+      });
+      assert.deepEqual(drcOf(routed), [], `dx=${dx}`);
+    }
   });
 }
