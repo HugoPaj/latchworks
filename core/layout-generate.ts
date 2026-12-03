@@ -30,7 +30,7 @@ import {
   type MatchedGroupConstraint,
   type SymmetryConstraint,
 } from "./layout-types.ts";
-import { bboxOf, ceil5, ceilGrid, flattenLayout, grow, refBoxOf, snap } from "./layout-spatial.ts";
+import { bboxOf, ceil5, ceilGrid, flattenLayout, grow, refBoxOf, snap, snapGrid } from "./layout-spatial.ts";
 import { Builder, type Column, type Unit } from "./layout-pcell.ts";
 import { findPairs, mosSpec, mosStrip, pairOrder, type MosSpec } from "./layout-mos.ts";
 import { modgenOrder, mosFolded, mosModgen } from "./layout-modgen.ts";
@@ -42,12 +42,19 @@ export type Floorplan = "row" | "2d-rows" | "symmetric";
 export type PinEdge = "N" | "S" | "E" | "W";
 
 export interface GenerateOptions {
-  /** Dummy poly fingers at both ends of every MOS strip. */
+  /**
+   * Dummy fingers at both ends of every MOS strip: real transistor fingers with gate, source,
+   * drain and bulk on the bulk net (LVS compares them as dummies).
+   */
   addDummies?: boolean;
   /** Lay matched pairs (shared source, same size) out together: true = common-centroid. */
   matchPairs?: boolean | "common-centroid" | "interdigitated";
-  /** A guard ring (substrate / well tie) around every MOS device or pair. */
-  guardRings?: boolean;
+  /**
+   * A guard ring (substrate / well tie) around every MOS device or pair. "double": a second ring
+   * of the other type around it (an N-well ring on the supply around an NMOS, a substrate ring on
+   * ground outside a PMOS's well), to collect minority carriers.
+   */
+  guardRings?: boolean | "double";
   /** Route every net in a metal-3 channel above the devices (default true). */
   route?: boolean;
   /**
@@ -149,7 +156,11 @@ export function buildUnits(circuit: Circuit, env: LayoutEnv, opts: GenerateOptio
       withheld.add(inst.id);
       notes.push(`${inst.id}: ${paramValueProblem(pdk, dev.id, k, v, { fixedCell: false })} This one is drawn as a placeholder, not for tapeout.`);
     }
-    if (dev.kind === "nmos" || dev.kind === "pmos") mos.push(mosSpec(pdk, inst, dev, rules));
+    if (dev.kind === "nmos" || dev.kind === "pmos") {
+      const spec = mosSpec(pdk, inst, dev, rules, circuit.ground);
+      if (spec.bulkDefaulted) notes.push(`${inst.id}: its bulk pin is not connected, so its ${spec.kind === "pmos" ? `N-well is tied to its source (${spec.b || "no net"})` : `body is the substrate (${spec.b})`}. Connect the bulk in the schematic; LVS compares the bulk the schematic gives.`);
+      mos.push(spec);
+    }
     else others.push({ inst, dev });
   }
 
@@ -187,10 +198,21 @@ export function buildUnits(circuit: Circuit, env: LayoutEnv, opts: GenerateOptio
     }
   }
 
+  // The second ring of a double guard ring: on the supply around an NMOS, on ground around a PMOS.
+  const supply = supplyNets(circuit).find((n) => n !== circuit.ground && n !== "0");
+  const outerRing = (kind: "nmos" | "pmos", ids: string[]) => {
+    if (opts.guardRings !== "double") return undefined;
+    const net = kind === "nmos" ? supply : circuit.ground;
+    if (!net) {
+      notes.push(`${ids.join(", ")}: a double guard ring needs a supply net for its N-well ring, and the circuit has none; one ring is drawn. Add a global supply net (vdd) or use single rings.`);
+      return undefined;
+    }
+    return { net };
+  };
   const style = opts.matchPairs === "interdigitated" ? "interdigitated" : "common-centroid";
   if (opts.matchPairs) {
     for (const [a, b] of findPairs(mos.filter((s) => !used.has(s.id) && !devC.has(s.id)))) {
-      units.push(mosStrip(rules, [a, b], pairOrder(a.nf, style), { dummies: !!opts.addDummies, guard: !!opts.guardRings }));
+      units.push(mosStrip(rules, [a, b], pairOrder(a.nf, style), { dummies: !!opts.addDummies, guard: !!opts.guardRings, outerRing: outerRing(a.kind, [a.id, b.id]) }));
       used.add(a.id);
       used.add(b.id);
     }
@@ -198,7 +220,12 @@ export function buildUnits(circuit: Circuit, env: LayoutEnv, opts: GenerateOptio
   const rest = mos.filter((s) => !used.has(s.id)).sort((a, b) => (a.kind === b.kind ? 0 : a.kind === "pmos" ? -1 : 1));
   for (const sp of rest) {
     const dc = devC.get(sp.id);
-    const o = { dummies: dc?.dummies ?? !!opts.addDummies, guard: dc?.guardRing ?? !!opts.guardRings, doubleGate: dc?.doubleGateContact ?? !!opts.doubleGateContact };
+    const guard = dc?.guardRing ?? !!opts.guardRings;
+    const o = { dummies: dc?.dummies ?? !!opts.addDummies, guard, doubleGate: dc?.doubleGateContact ?? !!opts.doubleGateContact, outerRing: guard ? outerRing(sp.kind, [sp.id]) : undefined };
+    if (o.dummies && o.doubleGate) {
+      notes.push(`${sp.id}: dummies are not drawn with gate contacts at both ends (both gate bars run past the strip's ends, where a dummy's gate contact goes). Clear one of the two for this device.`);
+      o.dummies = false;
+    }
     let u: Unit | null = null;
     if (dc?.folds && dc.folds > 1) {
       try {
@@ -208,7 +235,7 @@ export function buildUnits(circuit: Circuit, env: LayoutEnv, opts: GenerateOptio
       }
     }
     u ??= mosStrip(rules, [sp], Array(sp.nf).fill(0), o);
-    if (dc?.isolatedWell && sp.kind === "nmos") notes.push(`${sp.id}: an isolated well for an NMOS needs a deep N-well, which the generator does not draw. Draw it by hand or clear "isolated well".`);
+    if (dc?.isolatedWell && sp.kind === "nmos") notes.push(`${sp.id}: an isolated well for an NMOS needs a deep N-well (or N-buried layer) around a P-well of its own. Latchworks has no deep N-well layer yet, so it neither draws nor extracts one, and this NMOS is laid out on the common substrate. Clear "isolated well" on ${sp.id}, or isolate it by hand in the foundry's own editor and check it with the foundry decks.`);
     units.push(oriented(u, [sp.id]));
   }
 
@@ -312,13 +339,21 @@ export function blockUnit(child: LayoutCell, id: string, nets: Record<string, st
   };
 }
 
-/** A floating poly finger of a resistor body's size beside a matched array (no net, no marker). */
-function dummyResistor(rules: DrcRules, like: Unit): Unit {
-  const body = like.shapes.find((s) => s.layer === "POLY" && s.role === "body");
-  const g = new Builder(rules);
-  const w = body ? body.x2 - body.x1 : 4 * rules.lambda, h = body ? body.y2 - body.y1 : 2 * rules.lambda;
-  g.r("POLY", 0, 0, w, h, undefined, "dummy");
-  return g.finish([]);
+/**
+ * A dummy beside a matched resistor array: the resistor unit's own poly (heads, body and bends)
+ * at the same place in the same footprint, so the array's outer units see the same neighbours at
+ * the same pitch as the inner ones. It has no contacts, no resistor marker and no net (floating
+ * poly), so it is no device for LVS.
+ */
+export function dummyResistor(rules: DrcRules, like: Unit): Unit {
+  const shapes: LayoutRect[] = like.shapes
+    .filter((s) => s.layer === "POLY")
+    .map((s) => ({ id: newShapeId(), layer: "POLY", x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2, role: "dummy" }));
+  if (!shapes.length) {
+    const lam = rules.lambda;
+    shapes.push({ id: newShapeId(), layer: "POLY", x1: 0, y1: -6 * lam, x2: 4 * lam, y2: -4 * lam, role: "dummy" });
+  }
+  return { shapes, columns: [], devices: [], yMax: like.yMax, extent: bboxOf(like.shapes) };
 }
 
 /** A column as placed: where its riser meets the channel (`ay`), and whether it hangs down from a row above. */
@@ -414,7 +449,7 @@ function placeRow(rules: DrcRules, units: Unit[], gaps?: number[]): Placement {
   const out: Placement = { shapes: [], columns: [], devices: [], refs: [], library: {} };
   let cursor = 0;
   units.forEach((u, i) => {
-    const bb = bboxOf(u.shapes);
+    const bb = u.extent ?? bboxOf(u.shapes);
     const dx = cursor - bb.x1, dy = -u.yMax;
     putUnit(out, u, dx, dy);
     cursor = bb.x2 + dx + (gaps?.[i] ?? Math.max(10 * lam, ceil5(wellGapBetween(rules, u, units[i + 1]))));
@@ -451,13 +486,32 @@ export function trackOverhang(rules: DrcRules): number {
   return ceilGrid(Math.max(0, (rules.cutSize?.VIA3 ?? 2 * lam) / 2 + encOf(rules, "VIA3", "MET3") - 2 * lam), g);
 }
 
-export function downColumnShapes(rules: DrcRules, c: { x1: number; x2: number; net: string }, ay: number, ty: number): LayoutRect[] {
+/**
+ * The metal-3 routing channel's geometry from the rules: a track wide enough for the metal's
+ * minimum width and a via 2 or via 3 with its side enclosure across it (at least 4 lambda), the
+ * gap between tracks and between two tracks' ends on one line (the metal's spacing, at least
+ * 3 lambda), their pitch, and the channel's margin below the first track.
+ */
+export function channelGeometry(rules: DrcRules): { trackW: number; trackGap: number; endGap: number; pitch: number; base: number } {
+  const lam = rules.lambda;
+  const g = rules.grid && rules.grid > 0 ? rules.grid : 5;
+  const side = (cut: LayerName) => {
+    let v = 0;
+    for (const r of rules.minEnclosure) if (r.inner === cut && r.outer.includes("MET3") && !r.only && (!r.where || r.where === "MET3")) v = Math.max(v, r.value);
+    return (rules.cutSize?.[cut] ?? 2 * lam) + 2 * v;
+  };
+  const trackW = ceilGrid(Math.max(4 * lam, rules.minWidth.MET3 ?? 0, side("VIA2"), side("VIA3")), g);
+  const trackGap = ceilGrid(Math.max(3 * lam, rules.minSpacing.MET3 ?? 0), g);
+  return { trackW, trackGap, endGap: trackGap, pitch: trackW + trackGap, base: ceilGrid(Math.max(4 * lam, rules.minSpacing.MET3 ?? 0, rules.minSpacing.MET2 ?? 0), g) };
+}
+
+export function downColumnShapes(rules: DrcRules, c: { x1: number; x2: number; net: string }, ay: number, ty: number, trackW = channelGeometry(rules).trackW): LayoutRect[] {
   const lam = rules.lambda;
   const g = rules.grid && rules.grid > 0 ? rules.grid : 5;
   const h = (cut: LayerName, layer: LayerName) => ceilGrid(Math.max(2 * lam, (rules.cutSize?.[cut] ?? 2 * lam) / 2 + encOf(rules, cut, layer)), g);
   const mid = snap((c.x1 + c.x2) / 2);
   const y3lo = ay - landingHeight(rules);
-  const v2 = ay - h("VIA2", "MET3"), v3 = y3lo + h("VIA3", "MET3"), tc = ty + 2 * lam;
+  const v2 = ay - h("VIA2", "MET3"), v3 = y3lo + h("VIA3", "MET3"), tc = snapGrid(ty + trackW / 2, g);
   const cut = (layer: LayerName, y: number): LayoutRect => ({ id: newShapeId(), layer, ...cutBox(rules, layer, { x1: mid - lam, y1: y - lam, x2: mid + lam, y2: y + lam }), net: c.net, role: "via" });
   const wire = (layer: LayerName, y1: number, y2: number): LayoutRect => ({ id: newShapeId(), layer, x1: c.x1, y1, x2: c.x2, y2, net: c.net, role: "route" });
   return [
@@ -483,7 +537,7 @@ function placeTwoRows(rules: DrcRules, units: Unit[], top: number, isolated: Set
   let cursor = 0;
   let prevWell: Box | null = null, prevNet: string | undefined, prevOwn = false;
   upper.forEach((u, i) => {
-    const bb = bboxOf(u.shapes);
+    const bb = u.extent ?? bboxOf(u.shapes);
     const dx = cursor - bb.x1, dy = top + u.yMax;
     const before = out.shapes.length;
     putUnit(out, u, dx, dy, true);
@@ -562,9 +616,10 @@ function generateCell(circuit: Circuit, env: LayoutEnv, opts: GenerateOptions, t
       spans.push({ net, x1, x2, track: -1, ...(e ? { edge: e } : {}) });
     }
   spans.sort((a, b) => a.x1 - b.x1);
+  const ch = channelGeometry(rules);
   const trackEnd: number[] = [];
   for (const sp of spans) {
-    let t = trackEnd.findIndex((end) => end + 3 * lam <= sp.x1);
+    let t = trackEnd.findIndex((end) => end + ch.endGap <= sp.x1);
     if (t < 0) {
       t = trackEnd.length;
       trackEnd.push(0);
@@ -572,9 +627,8 @@ function generateCell(circuit: Circuit, env: LayoutEnv, opts: GenerateOptions, t
     trackEnd[t] = sp.x2;
     sp.track = t;
   }
-  const pitch = 7 * lam;
-  const base = 4 * lam;
-  const tracksTop = trackEnd.length ? base + (trackEnd.length - 1) * pitch + 4 * lam : base;
+  const { pitch, base, trackW } = ch;
+  const tracksTop = trackEnd.length ? base + (trackEnd.length - 1) * pitch + trackW : base;
   const y3lo = tracksTop + ceil5(Math.max(3 * lam, rules.minSpacing.MET3 ?? 0, rules.minSpacing.MET2 ?? 0));
   const channelTop = y3lo + landingHeight(rules);
   const placed = floorplan === "2d-rows" ? placeTwoRows(rules, units, channelTop, isolated) : trial;
@@ -594,20 +648,21 @@ function generateCell(circuit: Circuit, env: LayoutEnv, opts: GenerateOptions, t
   const pins: LayoutPin[] = [];
   for (const sp of spans) {
     const ty = lift + base + sp.track * pitch;
-    shapes.push({ id: newShapeId(), layer: "MET3", x1: sp.x1, y1: ty, x2: sp.x2, y2: ty + 4 * lam, net: sp.net, role: "route" });
+    shapes.push({ id: newShapeId(), layer: "MET3", x1: sp.x1, y1: ty, x2: sp.x2, y2: ty + trackW, net: sp.net, role: "route" });
+    const tc = snap(ty + trackW / 2);
     for (const c of nets.get(sp.net) ?? []) {
       const mid = (c.x1 + c.x2) / 2;
       if (!c.down) {
-        shapes.push({ id: newShapeId(), layer: "MET2", x1: c.x1, y1: c.ay, x2: c.x2, y2: ty + 4 * lam, net: sp.net, role: "route" });
-        shapes.push({ id: newShapeId(), layer: "VIA2", ...cutBox(rules, "VIA2", { x1: mid - lam, y1: ty + lam, x2: mid + lam, y2: ty + 3 * lam }), net: sp.net, role: "via" });
+        shapes.push({ id: newShapeId(), layer: "MET2", x1: c.x1, y1: c.ay, x2: c.x2, y2: ty + trackW, net: sp.net, role: "route" });
+        shapes.push({ id: newShapeId(), layer: "VIA2", ...cutBox(rules, "VIA2", { x1: mid - lam, y1: tc - lam, x2: mid + lam, y2: tc + lam }), net: sp.net, role: "via" });
         continue;
       }
       // Hanging down from the row above: metal 2, via 2, a metal-3 landing, via 3, metal 4 down to the track.
-      shapes.push(...downColumnShapes(rules, c, c.ay, ty));
+      shapes.push(...downColumnShapes(rules, c, c.ay, ty, trackW));
     }
     if (sp.edge === "E" || sp.edge === "W") {
-      const x1 = sp.edge === "W" ? sp.x1 : sp.x2 - 4 * lam;
-      pins.push({ name: sp.net, net: sp.net, layer: "MET3", x1, y1: ty, x2: x1 + 4 * lam, y2: ty + 4 * lam });
+      const x1 = sp.edge === "W" ? sp.x1 : sp.x2 - trackW;
+      pins.push({ name: sp.net, net: sp.net, layer: "MET3", x1, y1: ty, x2: x1 + trackW, y2: ty + trackW });
     }
   }
 

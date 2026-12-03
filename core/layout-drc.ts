@@ -1,10 +1,16 @@
-// Built-in DRC engine: width, spacing, same-net notch, cut-size, off-grid, enclosure, tap distance, device well spacing, and area.
+// Built-in DRC engine: width, spacing (corner to corner too), notches inside one piece of metal, cut-size,
+// off-grid, enclosure, tap distance, device well spacing, area, spacing between layers, spacing to wide
+// wires and the process antenna, all from the package's rules.
 // Pure: PDK-agnostic.
 
 import {
+  CUT_LINKS,
+  DEFAULT_ANTENNA_RATIO,
   LAYER,
   LAYERS,
+  METAL_STACK,
   tapDistanceFor,
+  type AntennaRule,
   type Box,
   type DrcRules,
   type LayerName,
@@ -30,7 +36,7 @@ import {
 
 export interface DrcViolation {
   id: string;
-  rule: "width" | "spacing" | "notch" | "enclosure" | "area" | "tap-distance" | "off-grid" | "cut-size" | "keepout";
+  rule: "width" | "spacing" | "notch" | "enclosure" | "area" | "tap-distance" | "off-grid" | "cut-size" | "keepout" | "layer-spacing" | "wide-spacing" | "antenna";
   layer: LayerName;
   bbox: Box;
   /** Measured and required values (nm, or nm^2 for area). */
@@ -59,7 +65,7 @@ function pushMap<K, V>(map: Map<K, V[]>, key: K, val: V) {
  * of different nets, and between cuts), same-net notches, enclosure, latch-up tap distance,
  * device well spacing, and minimum island area. With `region`, only shapes near it are checked.
  */
-export function runDrc(layout: LayoutCell, rules: DrcRules = layout.rules, opts: { region?: Box; limit?: number } = {}): DrcViolation[] {
+export function runDrc(layout: LayoutCell, rules: DrcRules = layout.rules, opts: { region?: Box; limit?: number; skipAntenna?: boolean } = {}): DrcViolation[] {
   // 45° polygons are checked as the rectangles inscribed in them.
   layout = rectilinearView(flattenLayout(layout));
   const out: DrcViolation[] = [];
@@ -71,7 +77,17 @@ export function runDrc(layout: LayoutCell, rules: DrcRules = layout.rules, opts:
   // An RF keep-out on a marker layer (an inductor's fill exclusion) only blocks dummy fill.
   const keepouts = layout.shapes.filter((s) => s.role === "keepout" && LAYER[s.layer].kind !== "marker");
   const all = layout.shapes.filter((s) => s.layer !== "BOUNDARY" && s.role !== "keepout");
-  const isPin = (s: LayoutRect) => s.role === "pin";
+  // A pin is the foundry's own metal only where a keep-out of the same cell covers it; a shape
+  // marked "pin" anywhere else is checked like any other shape.
+  const ownerOf = (s: LayoutRect) => (s.id.includes("/") ? s.id.slice(0, s.id.lastIndexOf("/")) : "");
+  const keepoutIx = new SpatialIndex(keepouts);
+  const keepoutOf = new Map<LayoutRect, LayoutRect>();
+  for (const s of layout.shapes) {
+    if (s.role !== "pin") continue;
+    const k = keepoutIx.query(s).find((k) => k.layer === s.layer && ownerOf(k) === ownerOf(s) && s.x1 >= k.x1 && s.x2 <= k.x2 && s.y1 >= k.y1 && s.y2 <= k.y2);
+    if (k) keepoutOf.set(s, k);
+  }
+  const isPin = (s: LayoutRect) => keepoutOf.has(s);
   const byLayer = new Map<LayerName, LayoutRect[]>();
   for (const s of all) pushMap(byLayer, s.layer, s);
   const index = new Map<LayerName, SpatialIndex<LayoutRect>>();
@@ -201,16 +217,22 @@ export function runDrc(layout: LayoutCell, rules: DrcRules = layout.rules, opts:
     }
     const queryDist = layer === "NWELL" ? Math.max(min, extraWellReach) : min;
     for (const a of list) {
-      if (!inRegion(a) || isPin(a)) continue;
+      if (!inRegion(a)) continue;
       const islA = !cutLayers.has(layer) ? (layer === "NWELL" ? wuf.find(isl.get(a)!) : island.find(isl.get(a)!)) : -1;
       for (const b of ix.query(grow(a, queryDist))) {
-        if (a === b || isPin(b)) continue;
+        if (a === b) continue;
+        // A foundry pin is checked only against our shapes of another net that stay out of its
+        // cell's keep-out (the keep-out check reports the ones inside it).
+        if (isPin(a) || isPin(b)) {
+          const [pin, other] = isPin(a) ? [a, b] : [b, a];
+          if (isPin(other) || other.net === undefined || other.net === pin.net || overlaps(other, keepoutOf.get(pin)!)) continue;
+        }
         const key = a.id < b.id ? `${a.id}|${b.id}` : `${b.id}|${a.id}`;
         if (seen.has(key)) continue;
         seen.add(key);
         if (touches(a, b) || overlaps(a, b)) continue;
         const islB = !cutLayers.has(layer) ? (layer === "NWELL" ? wuf.find(isl.get(b)!) : island.find(isl.get(b)!)) : -2;
-        if (!cutLayers.has(layer) && islA === islB) continue;
+        const sameIsland = !cutLayers.has(layer) && islA === islB;
 
         const req = layer === "NWELL" ? Math.max(min, wellSpacingReq.get(islA) ?? 0, wellSpacingReq.get(islB) ?? 0) : min;
         const dx = Math.max(0, Math.max(a.x1, b.x1) - Math.min(a.x2, b.x2));
@@ -225,12 +247,38 @@ export function runDrc(layout: LayoutCell, rules: DrcRules = layout.rules, opts:
         };
 
         const isWellDeviceSpacing = layer === "NWELL" && (wellSpacingReq.has(islA) || wellSpacingReq.has(islB)) && req > min;
-        const sameNet = !cutLayers.has(layer) && a.net !== undefined && a.net === b.net && !isWellDeviceSpacing;
+        const sameNet = !cutLayers.has(layer) && ((a.net !== undefined && a.net === b.net) || sameIsland) && !isWellDeviceSpacing;
         if (sameNet) {
-          // Only report a notch when the parallel facing gap (or narrow slit) is not bridged by same-layer geometry.
-          if (gapBox.x2 > gapBox.x1 && gapBox.y2 > gapBox.y1 && covered(gapBox, ix.query(gapBox))) continue;
-          // Ignore non-orthogonal corner proximity between separate rectangles of the same net unless orthogonal gap exists.
-          if (dx > 0 && dy > 0) continue;
+          // Two parts of one piece of metal: a notch only where they face each other across a slit
+          // no same-layer shape fills (a U or a comb); corner to corner inside one piece is its outline.
+          // The slabs a 45° polygon is checked as (ids "<id>~k") step along its slanted edge: those
+          // steps are not slits.
+          if (sameIsland && (dx > 0 && dy > 0 || gapBox.x2 <= gapBox.x1 || gapBox.y2 <= gapBox.y1 || a.id.includes("~") || b.id.includes("~"))) continue;
+          if (gapBox.x2 > gapBox.x1 && gapBox.y2 > gapBox.y1) {
+            const fill = ix.query(gapBox);
+            if (covered(gapBox, fill)) continue;
+            // A slit that other shapes partly fill: measure what is left of it.
+            if (sameIsland) {
+              let rest: Box[] = [gapBox];
+              for (const f of fill) rest = rest.flatMap((r) => subtract(r, f));
+              const open = rest.filter((r) => r.x2 > r.x1 && r.y2 > r.y1 && (dx > 0 ? r.x1 === gapBox.x1 && r.x2 === gapBox.x2 : r.y1 === gapBox.y1 && r.y2 === gapBox.y2));
+              if (!open.length) continue;
+            }
+          }
+          // Separate pieces of one net corner to corner: the foundry measures that as spacing.
+          if (dx > 0 && dy > 0) {
+            push({
+              rule: "spacing",
+              layer,
+              bbox: gapBox,
+              value: Math.round(d),
+              required: req,
+              shapes: [a.id, b.id],
+              message: `${LAYER[layer].label} shapes on net ${a.net ?? "?"} are ${um(Math.round(d))} apart corner to corner; the minimum is ${um(req)}.`,
+              fix: `Move them apart by ${um(Math.ceil(req - d))} more, or join them with an overlap.`,
+            });
+            continue;
+          }
           push({
             rule: "notch",
             layer,
@@ -238,7 +286,7 @@ export function runDrc(layout: LayoutCell, rules: DrcRules = layout.rules, opts:
             value: Math.round(d),
             required: req,
             shapes: [a.id, b.id],
-            message: `${LAYER[layer].label} shapes on net ${a.net} have a ${um(Math.round(d))} notch/gap; the minimum is ${um(req)}.`,
+            message: `${LAYER[layer].label} shapes on net ${a.net ?? b.net ?? "?"} have a ${um(Math.round(d))} notch/gap; the minimum is ${um(req)}.`,
             fix: `Widen the gap to at least ${um(req)}, or fill the notch between them.`,
           });
           continue;
@@ -403,5 +451,266 @@ export function runDrc(layout: LayoutCell, rules: DrcRules = layout.rules, opts:
       }
     }
   }
+  // spacing between two layers: field poly to diffusion, a poly contact to diffusion, N-well to diffusion outside it
+  const dist = (a: Box, b: Box) => Math.hypot(Math.max(0, Math.max(a.x1, b.x1) - Math.min(a.x2, b.x2)), Math.max(0, Math.max(a.y1, b.y1) - Math.min(a.y2, b.y2)));
+  const gapOf = (a: Box, b: Box): Box => ({
+    x1: Math.min(a.x2, b.x2, Math.max(a.x1, b.x1)),
+    y1: Math.min(a.y2, b.y2, Math.max(a.y1, b.y1)),
+    x2: Math.max(a.x1, b.x1, Math.min(a.x2, b.x2)),
+    y2: Math.max(a.y1, b.y1, Math.min(a.y2, b.y2)),
+  });
+  const islandsOf = new Map<LayerName, (s: LayoutRect) => number>();
+  const islandOf = (layer: LayerName) => {
+    let f = islandsOf.get(layer);
+    if (!f) {
+      const list = byLayer.get(layer) ?? [];
+      const uf = new UnionFind();
+      const id = new Map<LayoutRect, number>();
+      for (const s of list) id.set(s, uf.make());
+      for (const a of list) for (const b of idx(layer).query(a)) if (a !== b && touches(a, b)) uf.union(id.get(a)!, id.get(b)!);
+      f = (s: LayoutRect) => uf.find(id.get(s)!);
+      islandsOf.set(layer, f);
+    }
+    return f;
+  };
+  const real = (s: LayoutRect) => s.role !== "fill" && !isPin(s);
+  for (const rule of rules.layerSpacing ?? []) {
+    const isle = islandOf(rule.a);
+    // the a-islands that touch each b shape belong to it (its own gate, its own well), so they are not "unrelated"
+    const touching = new Map<number, Set<LayoutRect>>();
+    for (const a of byLayer.get(rule.a) ?? []) {
+      for (const b of idx(rule.b).query(a)) {
+        if (!overlaps(a, b) && !touches(a, b)) continue;
+        const k = isle(a);
+        let set = touching.get(k);
+        if (!set) touching.set(k, (set = new Set()));
+        set.add(b);
+      }
+    }
+    const bOk = (b: LayoutRect) => {
+      if (!real(b)) return false;
+      if (rule.bOutside && idx(rule.bOutside).query(b).some((o) => contains(o, cx(b), cy(b)))) return false;
+      if (rule.bType) {
+        const p = pimps.query(b).some((o) => contains(o, cx(b), cy(b)));
+        if ((rule.bType === "p") !== p) return false;
+      }
+      return true;
+    };
+    for (const a of byLayer.get(rule.a) ?? []) {
+      if (!inRegion(a) || !real(a)) continue;
+      if (rule.aOn && !idx(rule.aOn).query(a).some((o) => overlaps(o, a))) continue;
+      const own = touching.get(isle(a));
+      for (const b of idx(rule.b).query(grow(a, rule.value))) {
+        if (overlaps(a, b) || touches(a, b) || own?.has(b) || !bOk(b)) continue;
+        const d = dist(a, b);
+        if (d >= rule.value) continue;
+        push({
+          rule: "layer-spacing",
+          layer: rule.a,
+          bbox: gapOf(a, b),
+          value: Math.round(d),
+          required: rule.value,
+          shapes: [a.id, b.id],
+          message: `${rule.note}: ${LAYER[rule.a].label} is ${um(Math.round(d))} from ${LAYER[rule.b].label.toLowerCase()}; the minimum is ${um(rule.value)}.`,
+          fix: `Move the ${LAYER[rule.a].label.toLowerCase()} ${um(Math.ceil(rule.value - d))} further from this ${LAYER[rule.b].label.toLowerCase()}.`,
+        });
+      }
+    }
+  }
+
+  // spacing to wide wires
+  for (const rule of rules.wideSpacing ?? []) {
+    const isle = islandOf(rule.layer);
+    for (const a of byLayer.get(rule.layer) ?? []) {
+      if (!inRegion(a) || !real(a) || a.x2 - a.x1 <= rule.width || a.y2 - a.y1 <= rule.width) continue;
+      for (const b of idx(rule.layer).query(grow(a, rule.value))) {
+        if (b === a || !real(b) || overlaps(a, b) || touches(a, b) || isle(a) === isle(b)) continue;
+        const d = dist(a, b);
+        if (d >= rule.value) continue;
+        push({
+          rule: "wide-spacing",
+          layer: rule.layer,
+          bbox: gapOf(a, b),
+          value: Math.round(d),
+          required: rule.value,
+          shapes: [a.id, b.id],
+          message: `${rule.note}: ${LAYER[rule.layer].label} is ${um(Math.round(d))} from a wire wider than ${um(rule.width)}; the minimum there is ${um(rule.value)}.`,
+          fix: `Move it ${um(Math.ceil(rule.value - d))} further from the wide wire, or slot the wide wire below ${um(rule.width)}.`,
+        });
+      }
+    }
+  }
+
+  // process antenna
+  if (!opts.skipAntenna) for (const v of antennaViolations(layout, all, rules, inRegion)) push(v);
   return out;
 }
+
+/** The antenna rules a check uses: the package's, else an area ratio of DEFAULT_ANTENNA_RATIO on every metal. */
+export function antennaRules(rules: DrcRules): AntennaRule[] {
+  if (rules.antenna?.length) return rules.antenna;
+  return METAL_STACK.filter((l) => rules.minWidth[l] !== undefined).map((l) => ({ layer: l, ratio: DEFAULT_ANTENNA_RATIO, mode: "area", note: `${LAYER[l].label} antenna (no limit in the PDK package; ${DEFAULT_ANTENNA_RATIO}× the gate area assumed)` }));
+}
+
+/**
+ * Process antenna: while the chip is built bottom up, a gate's conductor collects charge until a
+ * diffusion joins it. For each layer with a rule, the conductors made so far (poly, contacts, the
+ * metals up to that one and the vias between them) are joined; every piece that reaches a gate
+ * but no diffusion (and no foundry cell's pin, whose cell may protect it) is measured against the
+ * gate area it reaches: the layer's drawn area ("area", poly counted only off the gates), its
+ * perimeter times its thickness ("sidewall"), or with `cumulative` the metals up to it summed.
+ */
+function antennaViolations(layout: LayoutCell, all: LayoutRect[], rules: DrcRules, inRegion: (s: Box) => boolean): Omit<DrcViolation, "id">[] {
+  const list = antennaRules(rules);
+  if (!list.length) return [];
+  const out: Omit<DrcViolation, "id">[] = [];
+  const by = new Map<LayerName, LayoutRect[]>();
+  for (const s of all) if (s.role !== "fill") pushMap(by, s.layer, s);
+  const diffs = by.get("DIFF") ?? [];
+  const polys = by.get("POLY") ?? [];
+  const diffIx = new SpatialIndex(diffs);
+  // gates: poly over diffusion
+  const gates: { poly: LayoutRect; box: Box }[] = [];
+  for (const p of polys) {
+    for (const d of diffIx.query(p)) {
+      if (!overlaps(p, d)) continue;
+      gates.push({ poly: p, box: { x1: Math.max(p.x1, d.x1), y1: Math.max(p.y1, d.y1), x2: Math.min(p.x2, d.x2), y2: Math.min(p.y2, d.y2) } });
+    }
+  }
+  if (!gates.length) return [];
+  const stack: LayerName[] = ["POLY", ...METAL_STACK.filter((l) => by.has(l))];
+  const ruleFor = new Map(list.map((r) => [r.layer, r]));
+  const top = Math.max(...list.map((r) => stack.indexOf(r.layer)));
+  if (top < 0) return [];
+  const cutsUpTo = (k: number) => CUT_LINKS.filter(([, ls]) => ls.filter((l) => l !== "DIFF").every((l) => stack.indexOf(l) >= 0 && stack.indexOf(l) <= k));
+  const sizeOf = (r: AntennaRule, shapes: LayoutRect[]) => {
+    if (r.mode === "sidewall") {
+      const t = r.thickness ?? 0;
+      return perimeterOf(shapes) * t;
+    }
+    return unionArea(shapes);
+  };
+  const last = stack.length - 1;
+  const cumulative = list.filter((r) => r.cumulative && stack.includes(r.layer)).sort((x, y) => stack.indexOf(x.layer) - stack.indexOf(y.layer));
+  for (let k = 0; k <= last; k++) {
+    const layer = stack[k];
+    const rule = ruleFor.get(layer);
+    const perLayer = rule && !rule.cumulative && k <= top;
+    if (!perLayer && !(k === last && cumulative.length)) continue;
+    const layers = stack.slice(0, k + 1);
+    const shapes = layers.flatMap((l) => by.get(l) ?? []);
+    const cuts = cutsUpTo(k).flatMap(([c]) => (by.get(c) ?? []).map((s) => ({ s, links: CUT_LINKS.find(([n]) => n === c)![1] })));
+    const uf = new UnionFind();
+    const id = new Map<LayoutRect, number>();
+    for (const s of shapes) id.set(s, uf.make());
+    const ix = new Map<LayerName, SpatialIndex<LayoutRect>>();
+    for (const l of layers) ix.set(l, new SpatialIndex(by.get(l) ?? []));
+    for (const s of shapes) for (const o of ix.get(s.layer)!.query(s)) if (o !== s && touches(o, s)) uf.union(id.get(o)!, id.get(s)!);
+    const protectedRoots = new Set<number>();
+    for (const { s: c, links } of cuts) {
+      let first: number | undefined;
+      let onDiff = false;
+      for (const l of links) {
+        if (l === "DIFF") {
+          if (diffIx.query(c).some((d) => overlaps(d, c))) onDiff = true;
+          continue;
+        }
+        for (const o of ix.get(l)?.query(c) ?? []) {
+          if (!overlaps(o, c)) continue;
+          if (first === undefined) first = id.get(o)!;
+          else uf.union(first, id.get(o)!);
+        }
+      }
+      if (onDiff && first !== undefined) protectedRoots.add(first);
+    }
+    const isProtected = new Set([...protectedRoots].map((r) => uf.find(r)));
+    // A foundry cell's pin: its cell (a pad's ESD diodes) may protect the net.
+    for (const s of shapes) if (s.role === "pin") isProtected.add(uf.find(id.get(s)!));
+    const groups = new Map<number, LayoutRect[]>();
+    for (const s of shapes) pushMap(groups, uf.find(id.get(s)!), s);
+    const gatesOf = new Map<number, Box[]>();
+    for (const g of gates) pushMap(gatesOf, uf.find(id.get(g.poly)!), g.box);
+    for (const [root, members] of groups) {
+      const g = gatesOf.get(root);
+      if (!g || isProtected.has(root)) continue;
+      const gateArea = unionArea(g.map((b, i) => ({ ...b, id: `g${i}`, layer: "POLY" as LayerName })));
+      if (gateArea <= 0) continue;
+      const net = members.find((s) => s.net)?.net;
+      const report = (r: AntennaRule, on: LayoutRect[], ratio: number, what: string) =>
+        out.push({
+          rule: "antenna",
+          layer: r.layer,
+          bbox: bboxOf(on),
+          value: Math.round(ratio),
+          required: r.ratio,
+          shapes: on.map((s) => s.id),
+          message: `${r.note}: ${net ? `net ${net} ` : ""}reaches ${Math.round(ratio)}× its gate area ${what}; the limit is ${r.ratio}×.`,
+          fix: `Jump the long run up to a higher metal near the gate, so it is built after a diffusion joins the net, or add an antenna diode on the net next to the gate.`,
+        });
+      if (perLayer) {
+        const on = members.filter((s) => s.layer === layer);
+        if (on.length && on.some(inRegion)) {
+          const size = layer === "POLY" && rule.mode === "area" ? Math.max(0, unionArea(on) - gateArea) : sizeOf(rule, on);
+          if (size / gateArea > rule.ratio) report(rule, on, size / gateArea, `on ${LAYER[layer].label.toLowerCase()} before any diffusion joins it`);
+        }
+      }
+      // Cumulative limits are on the whole net (as the foundry deck measures them), reported once
+      // at the lowest metal where the sum first goes over.
+      if (k === last && cumulative.length && members.some(inRegion)) {
+        let sum = 0;
+        let upTo = 0;
+        for (const r of cumulative) {
+          const at = stack.indexOf(r.layer);
+          for (; upTo <= at; upTo++) if (stack[upTo] !== "POLY") sum += sizeOf(r, members.filter((s) => s.layer === stack[upTo]));
+          if (sum / gateArea > r.ratio) {
+            const on = members.filter((s) => s.layer !== "POLY" && stack.indexOf(s.layer) <= at);
+            report(r, on, sum / gateArea, `in metal up to ${LAYER[r.layer].label.toLowerCase()} with no diffusion on the net`);
+            break;
+          }
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/** Outline length of the union of the shapes (nm). */
+function perimeterOf(shapes: Box[]): number {
+  if (!shapes.length) return 0;
+  const xs = [...new Set(shapes.flatMap((s) => [s.x1, s.x2]))].sort((a, b) => a - b);
+  let p = 0;
+  // vertical edges: sweep columns, count changes of coverage across each x
+  const coverY = (x0: number, x1: number) => {
+    const iv = shapes.filter((s) => s.x1 <= x0 && s.x2 >= x1).map((s) => [s.y1, s.y2] as [number, number]).sort((a, b) => a[0] - b[0]);
+    const merged: [number, number][] = [];
+    for (const [a, b] of iv) {
+      const last = merged[merged.length - 1];
+      if (last && a <= last[1]) last[1] = Math.max(last[1], b);
+      else merged.push([a, b]);
+    }
+    return merged;
+  };
+  const len = (iv: [number, number][]) => iv.reduce((t, [a, b]) => t + b - a, 0);
+  const symDiff = (a: [number, number][], b: [number, number][]) => {
+    // length covered by exactly one of the two interval lists
+    const pts = [...new Set([...a, ...b].flat())].sort((x, y) => x - y);
+    let t = 0;
+    const inside = (iv: [number, number][], y: number) => iv.some(([p, q]) => p <= y && y < q);
+    for (let i = 0; i + 1 < pts.length; i++) {
+      const m = (pts[i] + pts[i + 1]) / 2;
+      if (inside(a, m) !== inside(b, m)) t += pts[i + 1] - pts[i];
+    }
+    return t;
+  };
+  let prev: [number, number][] = [];
+  for (let i = 0; i + 1 < xs.length; i++) {
+    const cur = coverY(xs[i], xs[i + 1]);
+    p += symDiff(prev, cur); // vertical edges at xs[i]
+    // horizontal edges across this column: two per covered interval
+    p += 2 * cur.length * (xs[i + 1] - xs[i]);
+    prev = cur;
+  }
+  p += len(prev); // the last column's right edges
+  return p;
+}
+

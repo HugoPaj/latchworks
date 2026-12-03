@@ -46,14 +46,18 @@ function lengthLimits(dev: PdkDevice): { min: number; max: number } {
   return { min: l?.min ?? l?.default ?? 0.1, max: l?.max ?? 10 };
 }
 
-/** Parameters for a device with the sized W, L and multiplier, keeping any others. */
-function sizedParams(dev: PdkDevice, base: Record<string, number> | undefined, w: number, l: number, m: number): Record<string, number> {
+/** Parameters for a device with the sized W, L, fingers and multiplier, keeping any others. */
+function sizedParams(dev: PdkDevice, base: Record<string, number> | undefined, sizing: GmidSizing): Record<string, number> {
   const out: Record<string, number> = {};
   for (const [k, def] of Object.entries(dev.params)) out[k] = base?.[k] ?? def.default;
-  out.w = w;
-  out.l = l;
-  if (dev.params.m) out.m = clampParam(dev.params.m, m);
+  for (const [k, v] of Object.entries(sizing.params ?? { w: sizing.w, l: sizing.l, m: sizing.m })) if (k in dev.params) out[k] = clampParam(dev.params[k], v);
   return out;
+}
+
+/** "W = 20 µm (4 × 5 µm) × 2": the total width, its fingers and the multiplier. */
+function shapeText(s: GmidSizing): string {
+  const fingers = s.fingers ?? 1;
+  return `${s.w} µm${fingers > 1 ? ` (${fingers} × ${s.wFinger} µm)` : ""}${s.m > 1 ? ` × ${s.m}` : ""}`;
 }
 
 /** A small log-x / linear-y line chart with a marker. */
@@ -231,13 +235,13 @@ export function GmidAssistantBody(props: { onClose?: () => void } = {}) {
 
   const apply = () => {
     if (!ok || !selected) return;
-    const params = sizedParams(dev, selected.params, ok.w, ok.l, ok.m);
+    const params = sizedParams(dev, selected.params, ok);
     actions.edit((c) => updatePart(c, selected.id, { device: dev.id, params }));
-    actions.toast(`${selected.name}: W = ${ok.w} µm, L = ${ok.l} µm${ok.m > 1 ? `, m = ${ok.m}` : ""}`);
+    actions.toast(`${selected.name}: W = ${shapeText(ok)}, L = ${ok.l} µm`);
   };
   const place = () => {
     if (!ok) return;
-    actions.setTool({ type: "place", proto: { kind: "device", device: dev.id, params: sizedParams(dev, undefined, ok.w, ok.l, ok.m), rot: 0, flip: false } });
+    actions.setTool({ type: "place", proto: { kind: "device", device: dev.id, params: sizedParams(dev, undefined, ok), rot: 0, flip: false } });
     close();
   };
 
@@ -310,7 +314,7 @@ export function GmidAssistantBody(props: { onClose?: () => void } = {}) {
             <span className="muted small" title={isLive ? `Corner ${active.corner}, VDS = ${active.vds} V, Wref = ${active.wRef} µm` : "EKV analytical estimate"}>{isLive ? `ngspice, corner ${active.corner}` : "Estimate"}</span>
           </div>
           <div className="figures">
-            <div className="figure"><span>Width W</span><b>{ok.w} µm{ok.m > 1 ? ` × ${ok.m}` : ""}</b></div>
+            <div className="figure"><span>Width W</span><b>{shapeText(ok)}</b></div>
             <div className="figure"><span>Length L</span><b>{ok.l} µm</b></div>
             <div className="figure"><span>Drain current I<sub>D</sub></span><b>{eng(ok.id, "A")}</b></div>
             <div className="figure"><span>g<sub>m</sub></span><b>{eng(ok.gm, "S")}</b></div>
@@ -318,7 +322,7 @@ export function GmidAssistantBody(props: { onClose?: () => void } = {}) {
             <div className="figure"><span>Intrinsic gain g<sub>m</sub>r<sub>o</sub></span><b>{ok.gmRo.toFixed(1)} ({(20 * Math.log10(Math.max(ok.gmRo, 1e-9))).toFixed(1)} dB)</b></div>
             <div className="figure"><span>V<sub>GS</sub></span><b>{eng(ok.vgs, "V")}</b></div>
             <div className="figure"><span>V<sub>ov</sub></span><b>{eng(ok.vov, "V")}</b></div>
-            <div className="figure" title="Estimate"><span>f<sub>T</sub></span><b>{eng(ok.ft, "Hz")}</b></div>
+            <div className="figure" title={ok.ftEstimated ? "Estimated from the oxide the supply implies, not from the models' gate capacitance" : "gm / (2π Cgg) from the models"}><span>f<sub>T</sub>{ok.ftEstimated ? " (est.)" : ""}</span><b>{eng(ok.ft, "Hz")}</b></div>
             <div className="figure"><span>I<sub>D</sub>/W</span><b>{eng(ok.idPerW, "A/µm")}</b></div>
           </div>
           {ok.warnings.map((w) => (

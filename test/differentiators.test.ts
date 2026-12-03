@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { buildNetlist } from "../core/netlist.ts";
 import { buildAnalyticalGmidTable, clampParam, interpolateGmid, inversionRegion, mosDevices, sizeFromGmid, usableBranch } from "../core/gmid.ts";
+import { fingerKey } from "../core/pdk.ts";
 import { COMMUNITY_PDK_PRESETS, mapCorner, mapSupply, matchDevice, migrateProjectPdk, presetJson, validateCustomPdk } from "../core/pdk-migrate.ts";
 import { findDevice, type Pdk } from "../core/pdk.ts";
 import { listPdkIds, loadPdk, pdksDir } from "../core/pdk-node.ts";
@@ -226,6 +227,22 @@ for (const id of ids) {
       assert.ok(tiny.warnings.some((w) => /minimum/.test(w)));
       const huge = sizeFromGmid(t, { gmId: 8, id: 0.2 }, pdk);
       assert.ok(huge.m > 1 && huge.w <= dev.params.w.max!);
+      // An analytical table's fT is an estimate, and says so.
+      assert.ok(t.ftEstimated && s.ftEstimated);
+      // Wider than the characterised finger: split into fingers about that wide, the total
+      // (the package's w) within its maximum and every finger at least its minimum.
+      const fk = fingerKey(dev)!;
+      const wide = sizeFromGmid(t, { gmId: 10, id: 40 * t.wRef * interpolateGmid(t, 10).point.idPerW }, pdk);
+      assert.ok(wide.fingers > 1, `${dev.id}: ${wide.fingers} fingers for ${wide.w} µm × ${wide.m}`);
+      assert.equal(wide.params[fk], wide.fingers);
+      assert.equal(wide.params.w, wide.w);
+      assert.ok(Math.abs(wide.w - wide.fingers * wide.wFinger) < 1e-9);
+      assert.ok(wide.wFinger >= dev.params.w.min! - 1e-9 && wide.w <= dev.params.w.max! + 1e-9);
+      assert.ok(Math.abs(wide.wFinger - t.wRef) <= 0.5 * t.wRef, `${dev.id}: fingers ${wide.wFinger} µm near the ${t.wRef} µm reference`);
+      assert.ok(Math.abs(wide.idPerW * wide.w * wide.m - wide.id) / wide.id < 1e-9);
+      // Narrower than the minimum finger: one finger at the minimum width.
+      assert.equal(tiny.fingers, 1);
+      assert.equal(tiny.wFinger, dev.params.w.min);
       // Out-of-range gm/ID is clamped with a warning.
       assert.ok(sizeFromGmid(t, { gmId: 60, id: 1e-6 }, pdk).warnings.some((w) => /weak inversion/.test(w)));
     }

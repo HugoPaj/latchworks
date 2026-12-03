@@ -223,6 +223,11 @@ export interface ChipRing {
   ground?: string;
   /** The net each of the ring's rails carries (rail name, as in `layout.padRing.rails` -> net). */
   rails?: Record<string, string>;
+  /**
+   * A core with more than one supply or ground domain: each domain, whether the ring's core
+   * rail carries it, and the pads (placement ids) that bring it in.
+   */
+  domains?: { net: string; role: "supply" | "ground"; rail: boolean; pads: string[] }[];
 }
 
 /** A foundry cell as placed in a flattened layout (`flattenLayout` lists them in `LayoutCell.opaque`). */
@@ -391,6 +396,11 @@ export interface LayoutCell {
   layoutConstraints?: LayoutConstraint[];
   /** Set on a layout made by `generateRfProbeFrame` (`core/pad-ring-rf.ts`): the RF probe pads around a placed core. */
   rfProbe?: RfProbeFrameInfo;
+  /**
+   * Set when the geometry only stands in for the real thing (the digital flow's abstract standard
+   * cells): what it is. The tapeout precheck never passes such a layout.
+   */
+  abstract?: string;
 }
 
 /** One pad of an RF probe frame. */
@@ -477,7 +487,43 @@ export interface DrcRules {
   deviceWellSpacing?: Record<string, number>;
   /** Latch-up: the farthest transistor diffusion may be from a tie (see PdkTapDistanceRule). */
   tapDistance?: TapDistanceRule[];
+  /** Spacing between two layers (see PdkLayerSpacingRule). */
+  layerSpacing?: LayerSpacingRule[];
+  /** Spacing to wide wires (see PdkWideSpacingRule). */
+  wideSpacing?: WideSpacingRule[];
+  /** Process antenna limits (see PdkAntennaRule); the built-in check uses DEFAULT_ANTENNA when absent. */
+  antenna?: AntennaRule[];
 }
+
+export interface LayerSpacingRule {
+  a: LayerName;
+  b: LayerName;
+  value: number;
+  aOn?: LayerName;
+  bType?: "n" | "p";
+  bOutside?: LayerName;
+  note: string;
+}
+
+export interface WideSpacingRule {
+  layer: LayerName;
+  width: number;
+  value: number;
+  note: string;
+}
+
+export interface AntennaRule {
+  layer: LayerName;
+  ratio: number;
+  mode: "area" | "sidewall";
+  /** nm; for "sidewall". */
+  thickness?: number;
+  cumulative?: boolean;
+  note: string;
+}
+
+/** The antenna limit the built-in check uses when the PDK declares none: drawn metal area 400 times the gate area, per metal layer. */
+export const DEFAULT_ANTENNA_RATIO = 400;
 
 export interface TapDistanceRule {
   tie: "well" | "substrate";
@@ -529,6 +575,24 @@ export function deriveRules(pdk: Pdk): DrcRules {
       deviceWell: Object.fromEntries(Object.entries(pl.devices ?? {}).filter(([, d]) => d.well !== undefined).map(([id, d]) => [id, d.well!])),
       deviceWellSpacing: Object.fromEntries(Object.entries(pl.devices ?? {}).filter(([, d]) => d.wellSpacing !== undefined).map(([id, d]) => [id, d.wellSpacing!])),
       ...(pl.rules.tapDistance?.length ? { tapDistance: pl.rules.tapDistance.map((r) => ({ tie: r.tie, value: r.value, ...(r.devices ? { devices: [...r.devices] } : {}), note: r.note })) } : {}),
+      ...(pl.rules.layerSpacing?.length
+        ? {
+            layerSpacing: pl.rules.layerSpacing
+              .filter((r) => isLayer(r.a) && isLayer(r.b) && (!r.aOn || isLayer(r.aOn)) && (!r.bOutside || isLayer(r.bOutside)))
+              .map((r) => ({ a: r.a as LayerName, b: r.b as LayerName, value: r.value, ...(r.aOn ? { aOn: r.aOn as LayerName } : {}), ...(r.bType ? { bType: r.bType } : {}), ...(r.bOutside ? { bOutside: r.bOutside as LayerName } : {}), note: r.note })),
+          }
+        : {}),
+      ...(pl.rules.wideSpacing?.length ? { wideSpacing: pl.rules.wideSpacing.filter((r) => isLayer(r.layer)).map((r) => ({ layer: r.layer as LayerName, width: r.width, value: r.value, note: r.note })) } : {}),
+      ...(pl.rules.antenna?.length
+        ? {
+            antenna: pl.rules.antenna
+              .filter((r) => isLayer(r.layer))
+              .map((r) => {
+                const t = r.thicknessUm ?? pl.stackup?.layers?.[r.layer]?.thicknessUm;
+                return { layer: r.layer as LayerName, ratio: r.ratio, mode: r.mode ?? "area", ...(t !== undefined ? { thickness: Math.round(t * 1000) } : {}), ...(r.cumulative ? { cumulative: true } : {}), note: r.note };
+              }),
+          }
+        : {}),
     };
   }
   const lam = Math.max(5, Math.floor(minGateLength(pdk) / 2 / 5) * 5);
@@ -599,7 +663,7 @@ export function paramsOf(dev: PdkDevice, inst: DeviceInstance): Record<string, n
 }
 
 /** Parameter key carrying the finger count on a PDK device, if any. */
-export const fingerKey = (dev: PdkDevice) => ["nf", "ng", "fingers", "nfing"].find((k) => k in dev.params);
+export { fingerKey } from "./pdk.ts";
 
 /** First pin name with the given electrical role on a PDK device. */
 export const pinOfRole = (dev: PdkDevice, role: PinRole) => dev.pins.find((p) => p.role === role)?.name;

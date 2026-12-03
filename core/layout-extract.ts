@@ -27,7 +27,9 @@ import {
   rectilinearView,
   inside,
   overlaps,
+  subtract,
   touches,
+  unionArea,
 } from "./layout-spatial.ts";
 
 export interface ExtractedNet {
@@ -54,6 +56,11 @@ export interface ExtractedDevice {
   device?: string;
   /** Sorted device-flavor marker layer names (e.g. lvtn, hvtp, hvi, Dualgate, ThickGateOx) enclosing this device. */
   flavors?: string[];
+  /**
+   * A dummy transistor: gate, source, drain and bulk all on one net, so it carries no current and
+   * has no electrical effect. LVS leaves such devices out of the comparison on both sides.
+   */
+  dummy?: boolean;
 }
 
 export interface Extraction {
@@ -125,15 +132,56 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
   const polyIndex = new SpatialIndex(conductPolys);
 
   // Diffusion: split under gates (poly crossing the whole diffusion).
-  type Gate = Box & { polyPiece: Piece; poly: LayoutRect; left?: Piece; right?: Piece; p: boolean; vertical: boolean };
+  // `w`/`l` (nm) when the gate is not one straight crossing (a bent gate).
+  type Gate = Box & { polyPiece: Piece; poly: LayoutRect; left?: Piece; right?: Piece; p: boolean; vertical: boolean; w?: number; l?: number };
   const gates: Gate[] = [];
+  const bentGates = (d: LayoutRect) => {
+    const clips: (Box & { polyPiece: Piece })[] = polyIndex
+      .query(d)
+      .filter((p) => overlaps(p, d))
+      .map((p) => ({ x1: Math.max(p.x1, d.x1), y1: Math.max(p.y1, d.y1), x2: Math.min(p.x2, d.x2), y2: Math.min(p.y2, d.y2), polyPiece: p }));
+    // Source/drain: the diffusion outside the poly, in connected regions.
+    let rest: Box[] = [d];
+    for (const c of clips) rest = rest.flatMap((r) => subtract(r, c));
+    rest = rest.filter((r) => r.x2 > r.x1 && r.y2 > r.y1);
+    const restPieces = rest.map((r) => add(d, r, true));
+    for (const a of restPieces) for (const b of restPieces) if (a !== b && touches(a, b)) uf.union(a.idx, b.idx);
+    // Gates: touching clips of one poly island are one gate.
+    const cu = new UnionFind();
+    const cid = clips.map(() => cu.make());
+    clips.forEach((a, i) => clips.forEach((b, j) => { if (i < j && (touches(a, b) || overlaps(a, b))) cu.union(cid[i], cid[j]); }));
+    const groups = new Map<number, typeof clips>();
+    clips.forEach((c, i) => pushMap(groups, cu.find(cid[i]), c));
+    for (const g of groups.values()) {
+      const side = new Map<number, Piece>();
+      for (const r of restPieces) if (g.some((c) => touches(c, r))) side.set(uf.find(r.idx), side.get(uf.find(r.idx)) ?? r);
+      // Poly over the diffusion's edge that splits nothing is not a transistor.
+      if (side.size !== 2) continue;
+      const [left, right] = [...side.values()];
+      // L: across each straight crossing, else the poly's drawn width; W: the gate area over L.
+      const full = g.filter((c) => (c.y1 === d.y1 && c.y2 === d.y2) || (c.x1 === d.x1 && c.x2 === d.x2));
+      const across = (c: Box & { polyPiece: Piece }) => (c.y1 === d.y1 && c.y2 === d.y2 ? c.x2 - c.x1 : c.x1 === d.x1 && c.x2 === d.x2 ? c.y2 - c.y1 : Math.min(c.polyPiece.x2 - c.polyPiece.x1, c.polyPiece.y2 - c.polyPiece.y1));
+      const l = Math.min(...(full.length ? full : g).map(across));
+      const area = unionArea(g);
+      const box = bboxOf(g);
+      gates.push({ ...box, polyPiece: g[0].polyPiece, poly: g[0].polyPiece.shape, left, right, p: pimp.query(box).some((r) => contains(r, cx(box), cy(box))), vertical: box.y2 - box.y1 >= box.x2 - box.x1, w: Math.round(area / l), l });
+    }
+  };
   for (const d of of("DIFF")) {
     const vcuts: { a: number; b: number; polyPiece: Piece }[] = [];
     const hcuts: { a: number; b: number; polyPiece: Piece }[] = [];
+    let partial = false;
     for (const p of polyIndex.query(d)) {
       if (!overlaps(p, d)) continue;
       if (p.y1 <= d.y1 && p.y2 >= d.y2) vcuts.push({ a: Math.max(p.x1, d.x1), b: Math.min(p.x2, d.x2), polyPiece: p });
       else if (p.x1 <= d.x1 && p.x2 >= d.x2) hcuts.push({ a: Math.max(p.y1, d.y1), b: Math.min(p.y2, d.y2), polyPiece: p });
+      else partial = true;
+    }
+    // Poly that crosses this diffusion both ways, or only part of the way (a bent or L-shaped
+    // gate): split the diffusion by all of it.
+    if (partial || (vcuts.length && hcuts.length)) {
+      bentGates(d);
+      continue;
     }
     const vertical = vcuts.length >= hcuts.length;
     const use = (vertical ? vcuts : hcuts).sort((a, b) => a.a - b.a);
@@ -171,13 +219,15 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
 
   // Cuts across the entire metal stack + contacts.
   const cutList: { shape: LayoutRect; layer: LayerName; piece?: Piece }[] = [];
-  // A cut inside a MIM capacitor's top plate lands on the plate, not on the bottom plate below
-  // it: it joins only the metal above (the top plate's net), never the two plates.
+  // A cut of the MIM's own via layer inside its top plate lands on the plate, not on the bottom
+  // plate below it: it joins only the metal above (the top plate's net), never the two plates.
+  // Cuts of every other layer under or over the capacitor connect as usual.
   const mimIdx = new SpatialIndex(of("MIM"));
+  const mimVias = mimViaLayers(pdk, of("MIM"), of, (l) => byLayer.get(l));
   for (const [cut, layers] of CUT_LINKS) {
     for (const c of of(cut)) {
       const hit: Piece[] = [];
-      const onPlate = mimIdx.query(c).some((m) => inside(c, m));
+      const onPlate = mimVias.has(cut) && mimIdx.query(c).some((m) => inside(c, m));
       for (const l of onPlate ? layers.slice(1) : layers) for (const q of byLayer.get(l)!.query(c)) if (overlaps(q, c)) hit.push(q);
       for (let i = 1; i < hit.length; i++) uf.union(hit[0].idx, hit[i].idx);
       cutList.push({ shape: c, layer: cut, piece: hit[0] });
@@ -279,6 +329,11 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
   }
   const netOf = (p?: Piece) => (p ? nameOf.get(uf.find(p.idx))! : "?");
   const subName = nameOf.get(subRoot)!;
+  // The body under a passive or a bipolar: the N-well it sits in, else the substrate.
+  const bodyOf = (b: Box) => {
+    const w = wellOf(b);
+    return w ? netOf(w) : subName;
+  };
 
   // Device flavor markers (from layout.markers + pdk.layout.devices annotations on layout.devices).
   const markerIdx = layout.markers?.length ? new SpatialIndex<LayoutMarker>(layout.markers) : null;
@@ -301,8 +356,8 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
   const fings: Fing[] = [];
   for (const gt of gates) {
     const vertical = gt.vertical;
-    const W = vertical ? gt.y2 - gt.y1 : gt.x2 - gt.x1;
-    const L = vertical ? gt.x2 - gt.x1 : gt.y2 - gt.y1;
+    const W = gt.w ?? (vertical ? gt.y2 - gt.y1 : gt.x2 - gt.x1);
+    const L = gt.l ?? (vertical ? gt.x2 - gt.x1 : gt.y2 - gt.y1);
     const well = wellOf(gt);
     const [s, d] = [netOf(gt.left), netOf(gt.right)];
     const { device, flavors } = flavorsOfGate(gt, gt.poly.device);
@@ -315,7 +370,8 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
       W,
       L,
       box: gt,
-      ...(gt.poly.device ? { tag: gt.poly.device } : {}),
+      // A dummy finger belongs to no schematic device (its shape names the strip's for the model only).
+      ...(gt.poly.device && gt.poly.role !== "dummy" ? { tag: gt.poly.device } : {}),
       ...(device ? { device } : {}),
       flavors,
     });
@@ -329,8 +385,10 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
   let mi = 0;
   for (const fs of groups.values()) {
     const f = fs[0];
+    const dummy = f.g === f.s && f.s === f.d && f.d === f.b && f.g !== "?";
     devices.push({
       id: f.tag ?? `M${++mi}`,
+      ...(dummy ? { dummy: true } : {}),
       kind: f.kind,
       w: fs.reduce((a, x) => a + x.W, 0) / 1000,
       l: f.L / 1000,
@@ -361,7 +419,7 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
       l: (horiz ? b.x2 - b.x1 : b.y2 - b.y1) / 1000,
       fingers: 1,
       m: 1,
-      terms: { plus: netOf(pa), minus: netOf(pb), substrate: subName },
+      terms: { plus: netOf(pa), minus: netOf(pb), substrate: bodyOf(b) },
       bbox: b,
       ...(b.device ? { tag: b.device } : {}),
       ...(ld ? { device: ld.device } : {}),
@@ -408,7 +466,7 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
       l: (m.y2 - m.y1) / 1000,
       fingers: 1,
       m: 1,
-      terms: { plus: netOf(top), minus: netOf(bot), substrate: subName },
+      terms: { plus: netOf(top), minus: netOf(bot), substrate: bodyOf(m) },
       bbox: m,
       ...(m.device ? { tag: m.device } : {}),
       ...(ld ? { device: ld.device } : {}),
@@ -451,7 +509,7 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
       l: e ? (e.y2 - e.y1) / 1000 : 0,
       fingers: 1,
       m: 1,
-      terms: { emitter: netOf(e), base: netOf(b), collector: netOf(c), substrate: subName },
+      terms: { emitter: netOf(e), base: netOf(b), collector: netOf(c), substrate: bodyOf(mk) },
       bbox: mk,
       ...(mk.device ? { tag: mk.device } : {}),
       ...(ld ? { device: ld.device } : {}),
@@ -676,4 +734,25 @@ export function markNet(layout: LayoutCell, target: string | { x: number; y: num
     shortedWith,
     layers: LAYERS.map((l) => l.name).filter((l) => layerSet.has(l)),
   };
+}
+
+/**
+ * The cut layers that land on a MIM capacitor's top plate: the package's `mim.via` of each device,
+ * else, per drawn MIM, the cut up from the highest metal under it that encloses the whole plate
+ * (its bottom plate) when such cuts sit inside the plate.
+ */
+function mimViaLayers(pdk: Pdk | undefined, mims: LayoutRect[], of: (l: LayerName) => LayoutRect[], index: (l: LayerName) => SpatialIndex<{ x1: number; y1: number; x2: number; y2: number }> | undefined): Set<LayerName> {
+  const out = new Set<LayerName>();
+  for (const d of Object.values(pdk?.layout?.devices ?? {})) if (d.mim?.via && (CUT_LINKS as [string, LayerName[]][]).some(([c]) => c === d.mim!.via)) out.add(d.mim.via as LayerName);
+  if (out.size || !mims.length) return out;
+  for (const m of mims) {
+    let best: LayerName | undefined;
+    for (const [cut, [lower]] of CUT_LINKS) {
+      if (!METAL_STACK.includes(lower)) continue;
+      const encloses = (index(lower)?.query(m) ?? []).some((q) => q.x1 <= m.x1 && q.y1 <= m.y1 && q.x2 >= m.x2 && q.y2 >= m.y2);
+      if (encloses && of(cut).some((c) => inside(c, m))) best = cut;
+    }
+    if (best) out.add(best);
+  }
+  return out;
 }

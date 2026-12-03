@@ -77,6 +77,7 @@ function IoPadRingForm({ layout, pdk, bar }: { layout: LayoutCell; pdk: Pdk; bar
   const [supply, setSupply] = useState(layout.chip?.supply ?? guessed.supply ?? "");
   const [ground, setGround] = useState(layout.chip?.ground ?? guessed.ground ?? "");
   const supplies = { ...(supply ? { supply } : {}), ...(ground ? { ground } : {}) };
+  const domainsNow = useMemo(() => coreSupplies(core, supplies), [core, supply, ground]);
   const kinds = info.kinds;
   const role = (k: string) => kinds.find((x) => x.id === k)?.role;
   const nets = core.ports;
@@ -134,7 +135,7 @@ function IoPadRingForm({ layout, pdk, bar }: { layout: LayoutCell; pdk: Pdk; bar
                 </Select>
               </td>
               <td>
-                <Select value={p.kind} data-field="kind" onChange={(e) => update(i, { kind: e.target.value })}>
+                <Select value={p.kind} data-field="kind" onChange={(e) => update(i, { kind: e.target.value, ...(role(e.target.value) === role(p.kind) ? {} : { net: undefined }) })}>
                   {kinds.map((k) => <option key={k.id} value={k.id}>{k.label}</option>)}
                 </Select>
               </td>
@@ -144,6 +145,19 @@ function IoPadRingForm({ layout, pdk, bar }: { layout: LayoutCell; pdk: Pdk; bar
                     <option value="">choose…</option>
                     {nets.map((n) => <option key={n} value={n}>{n}</option>)}
                   </Select>
+                ) : role(p.kind) === "core-supply" || role(p.kind) === "core-ground" ? (
+                  (() => {
+                    // A core with several supply or ground domains: the pad serves the rail's, or brings another in on its own pad.
+                    const rail = role(p.kind) === "core-supply" ? supply : ground;
+                    const domains = role(p.kind) === "core-supply" ? domainsNow.supplies : domainsNow.grounds;
+                    return domains.length > 1 ? (
+                      <Select value={p.net ?? rail} data-field="domain" title="The ring's core rail carries one supply and one ground; another domain comes in on its own pad" onChange={(e) => update(i, { net: e.target.value === rail ? undefined : e.target.value })}>
+                        {domains.map((n) => <option key={n} value={n}>{n === rail ? `${n} (ring rail)` : n}</option>)}
+                      </Select>
+                    ) : (
+                      <span className="muted small">{role(p.kind)?.replace("-", " ")}</span>
+                    );
+                  })()
                 ) : (
                   <span className="muted small">{role(p.kind)?.replace("-", " ")}</span>
                 )}
@@ -179,6 +193,10 @@ function IoPadRingForm({ layout, pdk, bar }: { layout: LayoutCell; pdk: Pdk; bar
 /** A supply pad carries no core net of its own. */
 function cleanPad(p: PadRequest, role: (k: string) => string | undefined): PadRequest {
   if (role(p.kind) === "signal") return p;
+  if (role(p.kind) === "core-supply" || role(p.kind) === "core-ground") {
+    const { nets: _m, ...rest } = p;
+    return rest;
+  }
   const { net: _n, nets: _m, ...rest } = p;
   return rest;
 }

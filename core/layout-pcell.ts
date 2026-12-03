@@ -37,6 +37,8 @@ export interface Unit {
   ref?: LayoutRef;
   /** A placed foundry cell: its definition; the unit's own shapes (all but the keep-out) are drawn. */
   library?: LayoutCell;
+  /** The footprint placement spaces the unit by, when not its shapes' box (a dummy that stands in for a whole unit). */
+  extent?: Box;
 }
 
 export class Builder {

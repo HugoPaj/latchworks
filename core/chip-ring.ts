@@ -46,10 +46,13 @@ export function checkChipRing(layout: LayoutCell): ChipRingProblem[] {
       continue;
     }
     const pins = cell.pins;
-    const inner = Math.max(...pins.map((p) => p.y2));
+    // The bond pin sits on the bond (outer) edge; the pins the ring wires are the innermost ones of
+    // each name, in the core-side half of the cell (the pad cell is drawn with its core side up).
+    const mid = (cell.bbox.y1 + cell.bbox.y2) / 2;
+    const innermost = new Map<string, number>();
+    for (const p of pins) innermost.set(p.name, Math.max(innermost.get(p.name) ?? -Infinity, p.y2));
     for (const p of pins) {
-      // The bond pin sits on the bond edge; the pins the ring wires are the innermost ones of each name.
-      if (p.y2 < inner - 5000) continue;
+      if (p.y2 < innermost.get(p.name)! - (p.y2 - p.y1) || (p.y1 + p.y2) / 2 < mid) continue;
       const net = ref.nets?.[p.name];
       if (!net || net.startsWith(`${pad.id}/`)) continue;
       pieces.push({ ...refBoxOf(ref, p), layer: p.layer, net, what: `${pad.id} ${p.name}` });

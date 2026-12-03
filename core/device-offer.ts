@@ -60,6 +60,62 @@ export function paramValueProblem(pdk: Pdk, deviceRef: string, name: string, val
 }
 
 /**
+ * Why a device's combination of sizes is not modelled (`sizePairs`: the models exist only at
+ * some combinations of two parameters), in a sentence that lists the combinations that are;
+ * null when the combination is modelled, the device has no such list, or a value is missing.
+ * `values` holds the part's parameter values (defaults filled in by the caller or here).
+ */
+export function sizePairProblem(pdk: Pdk, deviceRef: string, values: Record<string, number | undefined>): string | null {
+  const dev = deviceOf(pdk, deviceRef);
+  const sp = dev?.sizePairs;
+  if (!dev || !sp) return null;
+  const [a, b] = sp.params;
+  const da = dev.params[a], db = dev.params[b];
+  if (!da || !db) return null;
+  const va = values[a] ?? da.default, vb = values[b] ?? db.default;
+  if (sp.pairs.some(([x, y]) => same(x, va) && same(y, vb))) return null;
+  const withA = sp.pairs.filter(([x]) => same(x, va)).map(([, y]) => y);
+  const list = sp.pairs.map(([x, y]) => `${x}/${y}`).join(", ");
+  const hint = withA.length ? ` With ${da.label} ${va}${unitOf(da)}, choose ${db.label} ${listOf(withA, db)}.` : "";
+  return `${dev.label} is not modelled at ${da.label} ${va}${unitOf(da)} with ${db.label} ${vb}${unitOf(db)}${sp.reason ? `: ${sp.reason}` : "."}${hint} Modelled ${a}/${b}${unitOf(da)}: ${list}.`;
+}
+
+/**
+ * The values of `name` that make a modelled combination with the part's other paired value,
+ * when the device lists `sizePairs` and `name` is one of them; undefined otherwise.
+ */
+export function pairedChoices(pdk: Pdk, deviceRef: string, name: string, values: Record<string, number | undefined>): number[] | undefined {
+  const dev = deviceOf(pdk, deviceRef);
+  const sp = dev?.sizePairs;
+  if (!dev || !sp) return undefined;
+  const i = sp.params.indexOf(name);
+  if (i < 0) return undefined;
+  const other = sp.params[1 - i];
+  const ov = values[other] ?? dev.params[other]?.default;
+  if (ov === undefined) return undefined;
+  return sp.pairs.filter((p) => same(p[1 - i], ov)).map((p) => p[i]);
+}
+
+/**
+ * The parameters after `changed` was set, with the other paired parameter moved to the nearest
+ * value that makes a modelled combination when the combination is not (`sizePairs`). Returns the
+ * values unchanged when they already pair or the device has no list.
+ */
+export function fitSizePair(pdk: Pdk, deviceRef: string, values: Record<string, number>, changed: string): Record<string, number> {
+  const dev = deviceOf(pdk, deviceRef);
+  const sp = dev?.sizePairs;
+  if (!dev || !sp || !sp.params.includes(changed) || !sizePairProblem(pdk, deviceRef, values)) return values;
+  const i = sp.params.indexOf(changed);
+  const other = sp.params[1 - i];
+  const v = values[changed] ?? dev.params[changed]?.default;
+  const cur = values[other] ?? dev.params[other]?.default ?? 0;
+  const options = sp.pairs.filter((p) => same(p[i], v)).map((p) => p[1 - i]);
+  if (!options.length) return values;
+  const best = options.reduce((x, y) => (Math.abs(Math.log(y / cur)) < Math.abs(Math.log(x / cur)) ? y : x));
+  return { ...values, [other]: best };
+}
+
+/**
  * The warning for a value the package withholds (`params.<name>.withheld`): the models have it,
  * so it simulates, but it cannot be laid out as drawn; why, and the values that can. Null for
  * any other value. The schematic check and the netlister warn with it; layout generation,

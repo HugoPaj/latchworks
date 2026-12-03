@@ -84,7 +84,8 @@ test("Monte Carlo uses each PDK's statistical models, or says why it cannot", ()
   assert.doesNotMatch(mc, /mc_mm_switch=0/);
   assert.match(mc, /^\.options seed=7$/m);
   assert.match(buildNetlist(amp, loadPdk("gf180mcu"), { monteCarlo: { seed: 1 } }), /sm141064\.spice" statistical/);
-  assert.match(buildNetlist(amp, loadPdk("ihp-sg13g2"), { monteCarlo: { seed: 1 } }), /mos_tt_stat/);
+  assert.match(buildNetlist(amp, loadPdk("ihp-sg13g2"), { monteCarlo: { seed: 1 } }), /sg13g2_moslv_stat\.lib/);
+  assert.match(buildNetlist(amp, loadPdk("ihp-sg13g2"), { monteCarlo: { seed: 1, mode: "process" } }), /mos_tt_stat/);
 
   const { monteCarlo: _removed, ...ngspice } = sky.simulator.ngspice;
   const without = { ...sky, simulator: { ngspice } };

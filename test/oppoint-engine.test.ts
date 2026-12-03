@@ -108,6 +108,58 @@ for (const id of ids) {
     }
   });
 
+  // BSIM4 adds RSH·NRD and RSH·NRS of the whole instance (not per finger), so with the package's
+  // NRD = NRS = L/W the series resistance is the same for every nf at the same total width.
+  test(`the drain and source diffusion resistance does not change with the finger count on ${id}`, () => {
+    const vds = 0.01;
+    for (const dev of mosDevices) {
+      if (!dev.params.nf || !/\bnrd=/i.test(dev.spice)) continue;
+      const vdd = pdk.supplies[dev.supply].nominal;
+      const w = dev.params.w.choices ? dev.params.w.default : Math.max(dev.params.w.default, 4 * (dev.params.w.min ?? 0), 8);
+      const added: number[] = [];
+      for (const nf of [1, 2, 3, 4]) {
+        const nl = buildNetlist({ format: "latchworks.circuit/0", name: "t", ground: "0", instances: biased(pdk, dev, vdd, vds, { w, nf }), analyses: [{ type: "op" }] }, pdk);
+        const squares = /nrd=(\S+) nrs=(\S+)/.exec(nl)!;
+        const r = (src: string) => {
+          const plot = runNetlist(src, pdk).plots[0];
+          return vds / Math.abs(plot.data[plot.variables.findIndex((v) => v.name === "i(vsdrain)")][0]);
+        };
+        // The resistance the squares add, against the same device without them.
+        added.push(r(nl) - r(nl.replace(squares[0], "nrd=0 nrs=0")));
+      }
+      assert.ok(added[0] > 0, `${dev.id}: the diffusion squares add resistance (${added[0]} Ω)`);
+      for (const [k, ohms] of added.entries()) within(ohms, added[0], 0.01, `${dev.id} diffusion resistance at nf=${k + 1}`);
+    }
+  });
+
+  if (id === ids[0]) {
+    test("BSIM4 in ngspice takes NRD/NRS for the whole instance, and its own finger geometry agrees with L/W", () => {
+      // A plain BSIM4 with only the sheet resistance in series: RSH = 100 Ω/sq, stripes 0.29 µm long.
+      const model = (name: string, extra: string) => `.model ${name} nmos level=54 version=4.8 rdsmod=0 rdsw=0 rdswmin=0 rdw=0 rdwmin=0 rsw=0 rswmin=0 wint=0 dwj=0 ${extra}`;
+      const lines = [
+        "* nrd and nf",
+        model("bare", "rsh=0 rgeomod=0"),
+        model("sq", "rsh=100 rgeomod=0"),
+        model("geo", "rsh=100 rgeomod=1 dmcg=0.29u dmci=0.29u dmdg=0 dmcgt=0"),
+        "vd d 0 0.01",
+        "vg g 0 1.8",
+      ];
+      const devs: string[] = [];
+      for (const nf of [1, 2, 3, 4]) {
+        lines.push(`m0_${nf} d g 0 0 bare w=4u l=1u nf=${nf}`, `msq_${nf} d g 0 0 sq w=4u l=1u nf=${nf} nrd=${0.29 / 4} nrs=${0.29 / 4}`, `mgeo_${nf} d g 0 0 geo w=4u l=1u nf=${nf} geomod=0 rgeomod=1`);
+        devs.push(`m0_${nf}`, `msq_${nf}`, `mgeo_${nf}`);
+      }
+      lines.push(`.save ${devs.map((d) => `@${d}[id]`).join(" ")}`, ".op", ".end");
+      const plot = runNetlist(lines.join("\n"), pdk).plots[0];
+      const r = (d: string) => 0.01 / plot.data[plot.variables.findIndex((v) => v.name === `i(@${d}[id])`)][0];
+      for (const nf of [1, 2, 3, 4]) {
+        // 100 Ω/sq × (0.29 / 4 + 0.29 / 4) squares, whatever nf is.
+        within(r(`msq_${nf}`) - r(`m0_${nf}`), 14.5, 0.005, `RSH·(NRD+NRS) at nf=${nf}`);
+        within(r(`mgeo_${nf}`) - r(`m0_${nf}`), 14.5, 0.005, `BSIM4's own diffusion resistance at nf=${nf}`);
+      }
+    });
+  }
+
   test(`gm equals the slope of the drain current between two operating points on ${id}`, () => {
     for (const dev of mosDevices) {
       const vdd = pdk.supplies[dev.supply].nominal;

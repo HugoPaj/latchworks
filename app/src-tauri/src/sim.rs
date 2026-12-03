@@ -1005,15 +1005,22 @@ struct GmidTable {
     points: Vec<GmidPoint>,
     w_ref: f64,
     source: &'static str,
+    /// fT comes from an oxide estimate, not the models: the package declares no `cgg`.
+    ft_estimated: bool,
     vth: f64,
 }
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct GmidSizing {
+    /// Total width of one instance across its fingers (the package's `w`), µm.
     w: f64,
     l: f64,
+    fingers: usize,
+    w_finger: f64,
     m: usize,
+    /// The parameters to put on the part, by the package's own names.
+    params: serde_json::Map<String, Value>,
     id: f64,
     gm: f64,
     gm_id: f64,
@@ -1022,6 +1029,7 @@ struct GmidSizing {
     vov: f64,
     vgs: f64,
     ft: f64,
+    ft_estimated: bool,
     id_per_w: f64,
     warnings: Vec<String>,
 }
@@ -1341,7 +1349,8 @@ struct GmidBench {
     gm_vec: Option<String>,
     gds_vec: Option<String>,
     vth_vec: Option<String>,
-    cgg_vec: Option<String>,
+    /// The package's total gate capacitance expression (`op.values.cgg`) and the vector of each name in it.
+    cgg: Option<(String, Vec<(String, String)>)>,
     w: f64,
     l: f64,
     vds: f64,
@@ -1424,7 +1433,7 @@ fn build_gmid_bench(pdk: &Value, dev: &Value, w_opt: Option<f64>, l_opt: Option<
     let mut gm_vec = None;
     let mut gds_vec = None;
     let mut vth_vec = None;
-    let mut cgg_vec = None;
+    let mut cgg = None;
     let mut saves = Vec::new();
     if let Some(el_tmpl) = dev["op"]["element"].as_str() {
         let first_letter = dev["spice"].as_str().unwrap_or("x").trim_start().chars().next().unwrap_or('x').to_ascii_lowercase();
@@ -1448,10 +1457,15 @@ fn build_gmid_bench(pdk: &Value, dev: &Value, w_opt: Option<f64>, l_opt: Option<
             saves.push(v.clone());
             vth_vec = Some(v);
         }
-        if with_caps && (gm_vec.is_some() || gds_vec.is_some()) {
-            let v = format!("@{el}[cgg]");
-            saves.push(v.clone());
-            cgg_vec = Some(v);
+        // The total gate capacitance as the package declares it (intrinsic plus overlap terms).
+        if let Some(expr) = op_vals["cgg"].as_str().filter(|_| with_caps) {
+            let names: Vec<(String, String)> = expr_names(expr).into_iter().map(|n| (n.clone(), format!("@{el}[{}]", n.to_ascii_lowercase()))).collect();
+            for (_, v) in &names {
+                if !saves.contains(v) {
+                    saves.push(v.clone());
+                }
+            }
+            cgg = Some((expr.to_string(), names));
         }
     }
 
@@ -1468,7 +1482,7 @@ fn build_gmid_bench(pdk: &Value, dev: &Value, w_opt: Option<f64>, l_opt: Option<
         gm_vec,
         gds_vec,
         vth_vec,
-        cgg_vec,
+        cgg,
         w,
         l,
         vds,
@@ -1510,6 +1524,38 @@ fn run_gmid_ngspice(root: &Path, pdk: &Value, pdk_id: &str, netlist: &str) -> Re
         out.push((name, vars, cols));
     }
     Ok(out)
+}
+
+/// Names an expression refers to (not the functions it calls), as `core/oppoint.ts` reads them.
+fn expr_names(src: &str) -> Vec<String> {
+    let bytes = src.as_bytes();
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_digit() || b == b'.' {
+            // A number, with its exponent (1e3 is not a name).
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'.') {
+                i += 1;
+            }
+        } else if b.is_ascii_alphabetic() || b == b'_' {
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let mut j = i;
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            let name = &src[start..i];
+            if bytes.get(j) != Some(&b'(') && !out.iter().any(|n| n == name) {
+                out.push(name.to_string());
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out
 }
 
 fn analytical_cgg(pdk: &Value, dev: &Value, w: f64, l: f64) -> f64 {
@@ -1558,7 +1604,10 @@ fn gmid_table_from_plot(pdk: &Value, dev: &Value, bench: &GmidBench, vars: &[Str
     let gm_col = col(bench.gm_vec.as_deref());
     let gds_col = col(bench.gds_vec.as_deref());
     let vth_col = col(bench.vth_vec.as_deref());
-    let cgg_col = col(bench.cgg_vec.as_deref());
+    let cgg_cols: Option<(&str, Vec<(&str, &[f64])>)> = bench.cgg.as_ref().and_then(|(expr, names)| {
+        let cols: Option<Vec<(&str, &[f64])>> = names.iter().map(|(n, v)| col(Some(v)).map(|c| (n.as_str(), c))).collect();
+        cols.map(|c| (expr.as_str(), c))
+    });
     let at = |c: Option<&[f64]>, k: usize| -> f64 { c.and_then(|s| s.get(base + order[k])).map(|v| v.abs()).unwrap_or(f64::NAN) };
 
     let gm: Vec<f64> = (0..n)
@@ -1601,15 +1650,34 @@ fn gmid_table_from_plot(pdk: &Value, dev: &Value, bench: &GmidBench, vars: &[Str
         vth = x[best];
     }
 
+    // The models' total gate capacitance at point k, or NaN when the run lacks any part of it.
+    let cgg_at = |k: usize| -> f64 {
+        let Some((expr, cols)) = cgg_cols.as_ref() else { return f64::NAN };
+        let mut vars = HashMap::new();
+        for (n, c) in cols {
+            match c.get(base + order[k]) {
+                Some(v) => {
+                    vars.insert((*n).to_string(), *v);
+                }
+                None => return f64::NAN,
+            }
+        }
+        eval_spice_expr(expr, &vars).map(f64::abs).unwrap_or(f64::NAN)
+    };
     let cgg_fallback = analytical_cgg(pdk, dev, bench.w, bench.l);
+    let mut ft_estimated = false;
     let mut points = Vec::new();
     for k in 0..n {
         let id = id0[k];
         if !(id > 1e-12 * bench.w) || !(gm[k] > 0.0) {
             continue;
         }
-        let c = at(cgg_col, k);
-        let cgg = if c.is_finite() && c > 0.0 { c } else { cgg_fallback };
+        let c = cgg_at(k);
+        let simulated = c.is_finite() && c > 0.0;
+        if !simulated {
+            ft_estimated = true;
+        }
+        let cgg = if simulated { c } else { cgg_fallback };
         let gm_id = gm[k] / id;
         points.push(GmidPoint {
             vgs: x[k],
@@ -1635,6 +1703,7 @@ fn gmid_table_from_plot(pdk: &Value, dev: &Value, bench: &GmidBench, vars: &[Str
         points,
         w_ref: bench.w,
         source: "ngspice",
+        ft_estimated,
         vth,
     })
 }
@@ -1719,10 +1788,10 @@ fn size_from_gmid(table: &GmidTable, dev: &Value, target_gmid: f64, target_id: O
     let gm_id = point.gm_id;
     let id_target = if has_id { target_id.unwrap() } else { target_gm.unwrap() / gm_id };
     let want_w = id_target / point.id_per_w;
-    let w_def = dev["params"].get("w");
+    let label = dev["label"].as_str().unwrap_or("device");
+    let w_def = dev["params"].get("w").filter(|v| !v.is_null());
     let mut m = 1usize;
-    let mut w = want_w;
-    if let Some(wd) = w_def.filter(|v| !v.is_null()) {
+    if let Some(wd) = w_def {
         let wmax = wd["choices"]
             .as_array()
             .and_then(|c| c.iter().filter_map(|x| x.as_f64()).reduce(f64::max))
@@ -1733,26 +1802,28 @@ fn size_from_gmid(table: &GmidTable, dev: &Value, target_gmid: f64, target_id: O
                 if let Some(m_max) = dev["params"]["m"]["max"].as_f64().map(|v| v as usize) {
                     if m > m_max {
                         m = m_max;
-                        warnings.push(format!("The width needed ({want_w:.2} µm) is more than {} allows even with {m} in parallel.", dev["label"].as_str().unwrap_or("device")));
+                        warnings.push(format!("The width needed ({want_w:.2} µm) is more than {label} allows even with {m} in parallel."));
                     }
                 }
-                w = want_w / (m as f64);
             }
         }
-        let rounded = clamp_param(Some(wd), w);
-        let step = wd["step"].as_f64().unwrap_or(0.0);
-        if (rounded - w).abs() > (step / 2.0 + 1e-9).max(1e-9) && rounded > w {
-            warnings.push(format!("The width {w:.3} µm is below the minimum {rounded} µm; the current rises to keep gm/ID."));
-        }
-        w = rounded;
-    } else {
-        w = precision_round(w, 4);
     }
+    let w_inst = want_w / (m as f64);
+    let (fingers, w_finger) = finger_split(dev, w_inst, table.w_ref);
+    if let Some(wd) = w_def {
+        let step = wd["step"].as_f64().unwrap_or(0.0);
+        let per = w_inst / (fingers as f64);
+        if w_finger > per + (step / 2.0 + 1e-9).max(1e-9) && w_finger <= min_of(Some(wd), 0.0) + 1e-9 {
+            warnings.push(format!("The width {per:.3} µm is below the minimum {w_finger} µm; the current rises to keep gm/ID."));
+        }
+    }
+    let w = precision_round(w_finger * (fingers as f64), 10);
     let w_total = w * (m as f64);
     let id_actual = point.id_per_w * w_total;
     if (id_actual - id_target).abs() / id_target > 0.02 {
         warnings.push(format!(
-            "With W = {w} µm{} the drain current is {:.3} µA.",
+            "With W = {w} µm{}{} the drain current is {:.3} µA.",
+            if fingers > 1 { format!(" ({fingers} × {w_finger} µm)") } else { String::new() },
             if m > 1 { format!(" × {m}") } else { String::new() },
             id_actual * 1e6
         ));
@@ -1763,10 +1834,25 @@ fn size_from_gmid(table: &GmidTable, dev: &Value, target_gmid: f64, target_id: O
     if point.vov < -0.05 && gm_id < 10.0 {
         warnings.push("The device is near threshold at this length; check the result with an operating-point run.".into());
     }
+    if table.ft_estimated && table.source == "ngspice" {
+        warnings.push(format!("fT is an estimate: {label} declares no gate capacitance (cgg) in its package, so ngspice could not give it. Add cgg to the device's op.values in pdk.json."));
+    }
+    let mut params = serde_json::Map::new();
+    params.insert("w".into(), json!(w));
+    params.insert("l".into(), json!(table.l));
+    if let Some(fk) = finger_key(dev) {
+        params.insert(fk.into(), json!(fingers));
+    }
+    if !dev["params"]["m"].is_null() {
+        params.insert("m".into(), json!(m));
+    }
     Ok(GmidSizing {
         w,
         l: table.l,
+        fingers,
+        w_finger,
         m,
+        params,
         id: id_actual,
         gm,
         gm_id,
@@ -1775,9 +1861,45 @@ fn size_from_gmid(table: &GmidTable, dev: &Value, target_gmid: f64, target_id: O
         vov: point.vov,
         vgs: point.vgs,
         ft: point.ft,
+        ft_estimated: table.ft_estimated,
         id_per_w: point.id_per_w,
         warnings,
     })
+}
+
+/// Parameter key carrying a transistor's finger count (`fingerKey` in core/pdk.ts).
+fn finger_key(dev: &Value) -> Option<&'static str> {
+    ["nf", "ng", "fingers", "nfing"].into_iter().find(|k| !dev["params"][*k].is_null())
+}
+
+/// Splits one instance's total width into fingers about as wide as the characterised single
+/// finger (`fingerSplit` in core/gmid.ts): each finger at least the package's minimum width,
+/// the finger count within its limits, the total within the package's maximum.
+fn finger_split(dev: &Value, w_inst: f64, w_ref: f64) -> (usize, f64) {
+    let Some(wd) = dev["params"].get("w").filter(|v| !v.is_null()) else {
+        return (1, precision_round(w_inst, 4));
+    };
+    let wmin = min_of(Some(wd), 0.0);
+    let has_choices = wd["choices"].as_array().is_some_and(|c| !c.is_empty());
+    let wmax = wd["choices"]
+        .as_array()
+        .and_then(|c| c.iter().filter_map(|x| x.as_f64()).reduce(f64::max))
+        .or_else(|| wd["max"].as_f64());
+    let mut fingers = 1usize;
+    if let Some(fk) = finger_key(dev) {
+        if w_ref > 0.0 {
+            let by_ref = (w_inst / w_ref).round().max(1.0);
+            let by_min = if wmin > 0.0 { (w_inst / wmin + 1e-9).floor().max(1.0) } else { by_ref };
+            fingers = clamp_param(dev["params"].get(fk), by_ref.min(by_min)).round().max(1.0) as usize;
+        }
+    }
+    let mut w_finger = clamp_param(Some(wd), w_inst / (fingers as f64));
+    if let (Some(wm), Some(step)) = (wmax, wd["step"].as_f64().filter(|s| *s > 0.0 && !has_choices)) {
+        while w_finger * (fingers as f64) > wm + 1e-9 && w_finger - step >= wmin - 1e-12 {
+            w_finger = precision_round(w_finger - step, 10);
+        }
+    }
+    (fingers, w_finger)
 }
 
 fn characterize_once(root: &Path, pdk: &Value, dev: &Value, req: &CharacterizeGmidReq, w_override: Option<f64>) -> Result<GmidTable, String> {
@@ -1785,7 +1907,7 @@ fn characterize_once(root: &Path, pdk: &Value, dev: &Value, req: &CharacterizeGm
     let plots = match run_gmid_ngspice(root, pdk, &req.pdk_id, &bench.netlist) {
         Ok(p) => p,
         Err(e) => {
-            if bench.cgg_vec.is_none() {
+            if bench.cgg.is_none() {
                 return Err(e);
             }
             bench = build_gmid_bench(pdk, dev, w_override.or(req.w), req.length, req.vds, req.corner.as_deref(), req.temp, req.steps, false)?;
@@ -1810,13 +1932,14 @@ pub fn characterize_gmid(root: &Path, req_val: Value) -> Result<Value, String> {
     if has_target {
         let gmid = req.target_gmid.unwrap();
         let mut sizing = size_from_gmid(&table, dev, gmid, req.target_id, req.target_gm)?;
+        // The table is taken on one finger: re-characterise at the finger width chosen.
         for _ in 0..4 {
-            if (sizing.w - table.w_ref).abs() <= 0.02 * sizing.w {
+            if (sizing.w_finger - table.w_ref).abs() <= 0.02 * sizing.w_finger {
                 break;
             }
-            table = characterize_once(root, &pdk, dev, &req, Some(sizing.w))?;
+            table = characterize_once(root, &pdk, dev, &req, Some(sizing.w_finger))?;
             let next = size_from_gmid(&table, dev, gmid, req.target_id, req.target_gm)?;
-            let settled = (next.w - sizing.w).abs() < 1e-12 && next.m == sizing.m;
+            let settled = (next.w - sizing.w).abs() < 1e-12 && next.m == sizing.m && next.fingers == sizing.fingers;
             sizing = next;
             if settled {
                 break;
@@ -2087,9 +2210,46 @@ mod tests {
         let data = vec![sweep, id_col];
         let table = gmid_table_from_plot(&pdk, dev, &bench, &vars, &data).unwrap();
         assert!(table.points.len() >= 5);
+        // The package declares no gate capacitance: fT is the oxide estimate, and says so.
+        assert!(table.ft_estimated);
         let sizing = size_from_gmid(&table, dev, 10.0, Some(50e-6), None).unwrap();
         assert!(sizing.w >= 0.4 && sizing.m >= 1);
         assert!(sizing.id > 0.0 && sizing.gm > 0.0);
+        assert!(sizing.ft_estimated && sizing.warnings.iter().any(|w| w.contains("cgg")));
+        assert_eq!(sizing.fingers, 1);
+
+        // With `cgg` (intrinsic plus overlap) in op.values, the bench saves each term and fT is the models'.
+        let mut pdk2 = pdk.clone();
+        pdk2["devices"][0]["op"] = json!({ "element": "{element}", "values": { "gm": "gm", "gds": "gds", "cgg": "cgg + cgso + cgdo" } });
+        pdk2["devices"][0]["params"]["nf"] = json!({ "label": "Fingers", "unit": "", "default": 1, "min": 1, "max": 16, "step": 1, "integer": true });
+        let dev2 = find_mos_device(&pdk2, "nfet").unwrap();
+        let bench2 = build_gmid_bench(&pdk2, dev2, None, None, None, None, None, Some(21), true).unwrap();
+        for v in ["@mm1[cgg]", "@mm1[cgso]", "@mm1[cgdo]"] {
+            assert!(bench2.netlist.contains(v), "saves {v}");
+        }
+        let len = data[0].len();
+        let mut vars2 = vars.clone();
+        let mut data2 = data.clone();
+        for (name, c) in [("@mm1[cgg]", 6e-15), ("@mm1[cgso]", 1e-15), ("@mm1[cgdo]", 1e-15)] {
+            vars2.push(name.to_string());
+            data2.push(vec![c; len]);
+        }
+        let table2 = gmid_table_from_plot(&pdk2, dev2, &bench2, &vars2, &data2).unwrap();
+        assert!(!table2.ft_estimated);
+        let p = &table2.points[table2.points.len() / 2];
+        assert!((p.ft - p.gm / (2.0 * std::f64::consts::PI * 8e-15)).abs() < 1e-6 * p.ft);
+        // 200 µm at a 5 µm reference: fingers about 5 µm wide, within w.max = 50 µm per instance.
+        let big = size_from_gmid(&table2, dev2, 10.0, Some(50e-6 * 200.0 / sizing.w.max(1e-9)), None).unwrap();
+        assert!(big.fingers > 1, "{} fingers", big.fingers);
+        assert!(big.w <= 50.0 + 1e-9 && big.w_finger >= 0.4 - 1e-9);
+        assert!((big.w - big.w_finger * big.fingers as f64).abs() < 1e-9);
+        assert_eq!(big.params["nf"], json!(big.fingers));
+    }
+
+    #[test]
+    fn expression_names_skip_functions_and_numbers() {
+        assert_eq!(expr_names("cgg + cgso + cgdo + cgbo"), vec!["cgg", "cgso", "cgdo", "cgbo"]);
+        assert_eq!(expr_names("abs(cbe) + 1e-15 + cbex"), vec!["cbe", "cbex"]);
     }
 
     /// A stand-in Xyce (a shell script): writes the harmonic balance table, or fails.

@@ -20,7 +20,7 @@ import { LAYER, deriveRules, newShapeId, type Box, type DrcRules, type Enclosure
 import { bboxOf, boxOfPoints, decomposeRectilinear, grow, isManhattan } from "./layout-spatial.ts";
 import { pushViaStack } from "./layout-via-stack.ts";
 import { OCT_NORMALS, octCorner, octOutline, pathLength, type OctOutlineOptions, type OctPoint } from "./layout-octo.ts";
-import { C0, EPS0, MU0, layerSheetRes, layerSubstrateCap, rfMetalsTopDown, skinFactor, stackLayer, stackupOf } from "./rf-stackup.ts";
+import { C0, EPS0, MU0, lateralCapPerM, layerSheetRes, layerSubstrateCap, rfMetalsTopDown, shuntAdmittance, skinFactor, stackLayer, stackupOf, substrateConductivity, substrateUnder, type SubstrateShunt } from "./rf-stackup.ts";
 
 // ---------- shared drawing ----------
 
@@ -99,8 +99,8 @@ function metals(pdk: Pdk, need: number, what: string): LayerName[] {
   return m;
 }
 
-/** A substrate guard ring (P+ diffusion, metal 1, contacts) around `inner`, `width` nm wide. */
-function guardRingAround(c: Ctx, inner: Box, width: number, net: string, bottom: LayerName): void {
+/** A substrate guard ring (P+ diffusion, metal 1, contacts) around `inner`, `width` nm wide; returns the width drawn. */
+function guardRingAround(c: Ctx, inner: Box, width: number, net: string, bottom: LayerName): number {
   const { rules, g } = c;
   const cut = rules.cutSize?.CONT ?? rules.minWidth.CONT ?? 2 * rules.lambda;
   const space = Math.ceil((rules.minSpacing.CONT ?? cut) / g) * g;
@@ -130,10 +130,15 @@ function guardRingAround(c: Ctx, inner: Box, width: number, net: string, bottom:
       rect(c, "CONT", horizontal ? { x1: t, y1: mid, x2: t + cut, y2: mid + cut } : { x1: mid, y1: t, x2: mid + cut, y2: t + cut }, net, "contact");
     }
   }
+  return w;
 }
 
-/** A patterned ground shield on `layer`: strips across the spiral's sides in four triangles, tied by an X spine (no closed loop). */
-function patternedGroundShield(c: Ctx, half: number, layer: LayerName, net: string): void {
+/**
+ * A patterned ground shield on `layer`: strips across the spiral's sides in four triangles, tied by
+ * an X spine (no closed loop). Returns its corner tab (where the ground pin is) and the fraction of
+ * the area its strips cover.
+ */
+function patternedGroundShield(c: Ctx, half: number, layer: LayerName, net: string): { tab: Box; at: OctPoint; strip: number; fill: number } {
   const { g, rules } = c;
   const minW = rules.minWidth[layer] ?? 3 * rules.lambda;
   const minS = rules.minSpacing[layer] ?? 3 * rules.lambda;
@@ -151,8 +156,10 @@ function patternedGroundShield(c: Ctx, half: number, layer: LayerName, net: stri
     rect(c, layer, { x1: reach, y1: x, x2: R, y2: x + sw }, net, "user");
   }
   // A tab at the lower-left corner for the ground pin.
-  rect(c, layer, { x1: -R - sw, y1: -R - sw, x2: -R + sw, y2: -R + sw }, net, "user");
+  const tab: Box = { x1: -R - sw, y1: -R - sw, x2: -R + sw, y2: -R + sw };
+  rect(c, layer, tab, net, "user");
   pin(c, net, layer, [-R, -R], sw);
+  return { tab, at: [-R, -R], strip: sw, fill: sw / (sw + slot) };
 }
 
 // ---------- estimates ----------
@@ -170,35 +177,126 @@ export function mohanInductanceNh(turns: number, outerUm: number, innerUm: numbe
 export interface InductorEstimate {
   lNh: number;
   rDcOhm: number;
-  /** Quality factor at `fGhz` (conductor loss with skin effect only; the substrate lowers it further). */
+  /**
+   * Quality factor at `fGhz`, driven at one port with the other grounded: the conductor loss (skin
+   * effect), the oxide and silicon under the coil (C_ox + R_sub ∥ C_sub, or a shield's capacitance
+   * where a patterned ground shield lies under it) and the capacitance across the coil, which roll it
+   * off towards the self-resonance.
+   */
   qEst: number;
+  /** The highest Q of the same model, and where. */
+  qPeak: number;
+  qPeakGhz: number;
   fGhz: number;
-  /** Self-resonance from the coil's capacitance to the substrate and its underpass overlap. */
+  /** Self-resonance of the same model (the reactance turns capacitive). */
   srfGhz: number;
+  /** Capacitance across the coil, fF: the inter-turn and underpass capacitance weighted by the voltage between them. */
+  cParallelFf: number;
+  /** Oxide capacitance to the substrate (or the shield), fF, the whole coil. */
+  cOxFf: number;
   outerDiameterUm: number;
   innerDiameterUm: number;
   /** Centerline length of the coil on its top metal, µm. */
   lengthUm: number;
 }
 
-function coilEstimate(pdk: Pdk, o: { turns: number; outer: number; inner: number; top: LayerName; under: LayerName; lenTop: number; lenUnder: number; w: number; fGhz: number; areaTop: number; overlap: number }): InductorEstimate {
+interface CoilGeometry {
+  turns: number;
+  outer: number;
+  inner: number;
+  top: LayerName;
+  under: LayerName;
+  lenTop: number;
+  lenUnder: number;
+  w: number;
+  /** Space between neighbouring turns, nm. */
+  space: number;
+  fGhz: number;
+  areaTop: number;
+  /** Where the underpass (or crossings) overlap the turns, µm². */
+  overlap: number;
+  /** A patterned ground shield under the coil: its layer and the fraction of the area it covers. */
+  shield?: { layer: LayerName; fill: number };
+}
+
+/**
+ * The single-ended impedance of a coil's Π model at `f`: R(f) + jωL across, with the parallel
+ * capacitance, and at the driven port half of the coil's shunt to ground (oxide in series with the
+ * silicon, and the shield capacitance).
+ */
+function coilImpedance(f: number, L: number, rDcTop: number, rDcUnder: number, skin: (f: number) => [number, number], cPar: number, shunt: SubstrateShunt, cShield: number): { re: number; im: number } {
+  const w = 2 * Math.PI * f;
+  const [kt, ku] = skin(f);
+  const zs = { re: rDcTop * kt + rDcUnder * ku, im: w * L };
+  const m = zs.re * zs.re + zs.im * zs.im;
+  const ysh = shuntAdmittance({ cOx: shunt.cOx / 2, cSub: shunt.cSub / 2, gSub: shunt.gSub / 2 }, w);
+  const y = { re: zs.re / m + ysh.re, im: -zs.im / m + w * cPar + ysh.im + (w * cShield) / 2 };
+  const d = y.re * y.re + y.im * y.im;
+  return { re: y.re / d, im: -y.im / d };
+}
+
+function coilEstimate(pdk: Pdk, o: CoilGeometry): InductorEstimate {
   const st = stackupOf(pdk);
   const lt = stackLayer(pdk, o.top, st), lu = stackLayer(pdk, o.under, st);
   const L = mohanInductanceNh(o.turns, o.outer / 1000, o.inner / 1000) * 1e-9;
   const rTop = (layerSheetRes(pdk, o.top) * o.lenTop) / o.w, rUnder = (layerSheetRes(pdk, o.under) * o.lenUnder) / o.w;
-  const f = o.fGhz * 1e9;
-  const rAc = rTop * skinFactor(f, lt.conductivitySm, lt.thicknessUm * 1e-6) + rUnder * skinFactor(f, lu.conductivitySm, lu.thicknessUm * 1e-6);
+  const skin = (f: number): [number, number] => [skinFactor(f, lt.conductivitySm, lt.thicknessUm * 1e-6, o.w * 1e-9), skinFactor(f, lu.conductivitySm, lu.thicknessUm * 1e-6, o.w * 1e-9)];
   const sub = layerSubstrateCap(pdk, o.top);
-  const cOx = (sub.area * (o.areaTop / 1e6) + sub.fringe * (2 * o.lenTop) / 1000) * 1e-18;
+  // The shield takes its share of the coil's field off the silicon.
+  let open = 1, cShield = 0;
+  if (o.shield) {
+    const ls = stackLayer(pdk, o.shield.layer, st);
+    const gap = lt.zUm - (ls.zUm + ls.thicknessUm);
+    if (gap > 0) {
+      open = 1 - o.shield.fill;
+      cShield = (EPS0 * st.oxideEr * o.shield.fill * o.areaTop * 1e-12) / (gap * 1e-6);
+    }
+  }
+  const cOx = open * (sub.area * (o.areaTop / 1e6) + sub.fringe * (2 * o.lenTop) / 1000) * 1e-18;
+  const su = substrateUnder(st, { areaUm2: open * o.areaTop, widthUm: o.w / 1000, heightUm: lt.zUm, spanUm: o.outer / 1000 });
+  const shunt: SubstrateShunt = { cOx, cSub: su.cSub, gSub: su.gSub };
+  // Capacitance across the coil: neighbouring turns differ by about 1/N of the coil's voltage, and the
+  // underpass (at the inner end) crosses turn k from the outside at about (k + 1/2)/N along it.
+  const N = Math.max(1, o.turns);
+  const cLat = o.turns > 1 ? ((o.lenTop * 1e-9 * (N - 1)) / N) * lateralCapPerM(st.oxideEr, lt.thicknessUm * 1e-6, o.space * 1e-9, o.w * 1e-9) : 0;
   const dz = Math.max(0.2, lt.zUm - (lu.zUm + lu.thicknessUm));
   const cOv = (EPS0 * st.oxideEr * (o.overlap * 1e-12)) / (dz * 1e-6);
-  const cTot = cOx / 2 + cOv;
+  const cPar = cLat / (N * N) + (cOv * (4 * N * N - 1)) / (12 * N * N);
+  const f = o.fGhz * 1e9;
+  const z = (fh: number) => coilImpedance(fh, L, rTop, rUnder, skin, cPar, shunt, cShield);
+  const zf = z(f);
+  // Self-resonance: where Im Z turns negative, bracketed on a log grid and bisected.
+  const cAll = cPar + shunt.cOx / 2 + cShield / 2;
+  let srf = 1 / (2 * Math.PI * Math.sqrt(L * Math.max(cAll, 1e-18)));
+  let lo = 1e7, prev = z(lo).im;
+  let qPeak = 0, qPeakF = lo;
+  for (let fh = lo * 1.05; fh < 2e12; fh *= 1.05) {
+    const zz = z(fh);
+    const q = zz.re > 0 ? zz.im / zz.re : 0;
+    if (q > qPeak) (qPeak = q), (qPeakF = fh);
+    if (prev > 0 && zz.im <= 0) {
+      let a = lo, b = fh;
+      for (let k = 0; k < 50; k++) {
+        const mid = Math.sqrt(a * b);
+        if (z(mid).im > 0) a = mid;
+        else b = mid;
+      }
+      srf = Math.sqrt(a * b);
+      break;
+    }
+    lo = fh;
+    prev = zz.im;
+  }
   return {
     lNh: fmt(L * 1e9, 3),
     rDcOhm: fmt(rTop + rUnder, 3),
-    qEst: fmt((2 * Math.PI * f * L) / Math.max(rAc, 1e-9), 2),
+    qEst: fmt(zf.re > 0 ? zf.im / zf.re : 0, 2),
+    qPeak: fmt(qPeak, 2),
+    qPeakGhz: fmt(qPeakF / 1e9, 2),
     fGhz: o.fGhz,
-    srfGhz: fmt(1 / (2 * Math.PI * Math.sqrt(L * Math.max(cTot, 1e-18))) / 1e9, 2),
+    srfGhz: fmt(srf / 1e9, 2),
+    cParallelFf: fmt(cPar * 1e15, 2),
+    cOxFf: fmt((cOx + cShield) * 1e15, 2),
     outerDiameterUm: fmt(o.outer / 1000, 3),
     innerDiameterUm: fmt(o.inner / 1000, 3),
     lengthUm: fmt(o.lenTop / 1000, 2),
@@ -403,22 +501,31 @@ export function spiralInductorCell(pdk: Pdk, opts: SpiralInductorOptions = {}): 
   }
   const outer = 2 * (aOut + w / 2);
   const half = Math.ceil((aOut + w / 2 + w) / g) * g;
-  if (opts.pgs) {
-    const pgsLayer = opts.pgsLayer ?? m[m.length - 1];
-    patternedGroundShield(c, half, pgsLayer, nets.gnd);
-  }
+  const pgsLayer = opts.pgsLayer ?? m[m.length - 1];
+  const shield = opts.pgs ? patternedGroundShield(c, half, pgsLayer, nets.gnd) : null;
   const ko = Math.round(((opts.keepoutUm ?? 10) * 1000) / g) * g;
   const keep: Box = grow({ x1: -half, y1: -half, x2: half, y2: half }, ko);
   c.shapes.push({ id: newShapeId("k"), layer: "GUARD", ...keep, role: "keepout" });
   if (opts.guardRing) {
-    guardRingAround(c, keep, widthNm(2, g), nets.gnd, m[m.length - 1]);
+    const ringMetal = m[m.length - 1];
+    const ringW = guardRingAround(c, keep, widthNm(2, g), nets.gnd, ringMetal);
+    if (shield) {
+      // Tie the shield to the ring: a strap on the ring's metal from the ring's left side to the
+      // shield's corner tab (and a via stack up to the shield when it is on another metal), so
+      // neither floats and both reach ground through the one pin.
+      const sw = shield.strip;
+      rect(c, ringMetal, { x1: keep.x1 - ringW, y1: shield.tab.y1, x2: shield.at[0] + (pgsLayer === ringMetal ? 0 : Math.ceil(sw / 2 / g) * g), y2: shield.tab.y2 }, nets.gnd, "guard");
+      if (pgsLayer !== ringMetal) via(c, shield.at, ringMetal, pgsLayer, nets.gnd, sw);
+      c.notes.push(`The ground shield is tied to the guard ring on ${LAYER[ringMetal].label}; ${nets.gnd} is their one pin.`);
+    }
     if (!c.pins.some((p) => p.net === nets.gnd)) {
       const gx = keep.x1 - Math.floor(widthNm(2, g) / 2 / g) * g;
-      pin(c, nets.gnd, m[m.length - 1], [gx, 0], Math.min(widthNm(2, g), w));
+      pin(c, nets.gnd, ringMetal, [gx, 0], Math.min(widthNm(2, g), w));
     }
+    c.notes.push("The guard ring is a closed loop around the coil: its eddy current lowers L and Q (the RF PEX and FastHenry include it). Leave it out, or cut it, where Q matters most.");
   }
   c.notes.push(`The built-in LVS sees the coil as a wire (${nets.p} and ${nets.n} one net); model it from the estimate, the RF PEX or an EM job.`);
-  const estimate = coilEstimate(pdk, { turns, outer, inner: din, top: T, under: U, lenTop, lenUnder, w, fGhz, areaTop: (lenTop * w) / 1e6, overlap: overlap });
+  const estimate = coilEstimate(pdk, { turns, outer, inner: din, top: T, under: U, lenTop, lenUnder, w, space: pitch - w, fGhz, areaTop: (lenTop * w) / 1e6, overlap, ...(shield ? { shield: { layer: pgsLayer, fill: shield.fill } } : {}) });
   const name = opts.name ?? `ind_${topology === "symmetric" ? "sym" : "oct"}_${String(turns).replace(".", "p")}t_${Math.round(din / 1000)}u`;
   return { layout: finish(c, name), estimate };
 }
@@ -578,9 +685,13 @@ export interface LineOptions {
 
 export interface LineEstimate {
   z0Ohm: number;
+  /** Effective permittivity (real part, lossless silicon). */
   epsEff: number;
   delayPs: number;
+  /** Total attenuation: the conductors and the silicon. */
   lossDbPerMm: number;
+  /** Of which the conducting silicon under the oxide. */
+  substrateLossDbPerMm: number;
   lengthUm: number;
   fGhz: number;
 }
@@ -592,29 +703,71 @@ function ellipticRatio(k: number): number {
   return Math.log((2 * (1 + Math.sqrt(k))) / (1 - Math.sqrt(k))) / Math.PI;
 }
 
-/** Quasi-static CPW (conformal mapping, half-space dielectric) and microstrip (Hammerstad) line parameters. */
-export function lineEstimate(o: { kind: "cpw" | "microstrip"; w: number; gap: number; h: number; er: number; lengthUm: number; rsOhmSq: number; sigma: number; t: number; fGhz: number; groundW: number }): LineEstimate {
+/**
+ * Filling factor of a dielectric layer `hUm` thick right under a CPW (signal `w`, gaps `gap`, µm):
+ * q = ½·[K(k_h)/K(k_h')] / [K(k0)/K(k0')], k_h = sinh(πa/2h)/sinh(πb/2h), a = w/2, b = w/2 + gap
+ * (Simons' partial capacitances); ½ for an infinitely thick layer.
+ */
+export function cpwFillingFactor(w: number, gap: number, hUm: number): number {
+  if (!(hUm > 0)) return 0;
+  const a = w / 2, b = w / 2 + gap;
+  const k0 = a / b;
+  const x = (Math.PI * a) / (2 * hUm), y = (Math.PI * b) / (2 * hUm);
+  // sinh ratio without overflow: for large arguments sinh(x)/sinh(y) → e^(x−y).
+  const kh = y > 300 ? Math.exp(x - y) : Math.sinh(x) / Math.sinh(y);
+  if (!(kh > 0)) return 0;
+  return Math.min(0.5, (0.5 * ellipticRatio(Math.min(kh, k0))) / ellipticRatio(k0));
+}
+
+/**
+ * Quasi-static CPW and microstrip (Hammerstad) line parameters.
+ * CPW: the signal on an oxide `h` µm thick (`er`) over silicon (`subEr`, `subThicknessUm`,
+ * `subSigma` S/m), air above. Partial capacitances give ε_eff = 1 + q_t(ε_si − 1) + q_ox(ε_ox − ε_si)
+ * (q_t for the oxide and silicon together, q_ox for the oxide alone): (ε_ox + 1)/2 over thick oxide,
+ * rising towards (ε_si + 1)/2 as the oxide thins. The silicon's conductivity makes its permittivity
+ * complex (ε_si − jσ/ωε0); the imaginary part of √ε_eff is its attenuation. Without the substrate
+ * fields the oxide is a half space, as before.
+ * Microstrip: over its ground plane on a lower metal, which screens the silicon.
+ */
+export function lineEstimate(o: { kind: "cpw" | "microstrip"; w: number; gap: number; h: number; er: number; lengthUm: number; rsOhmSq: number; sigma: number; t: number; fGhz: number; groundW: number; subEr?: number; subThicknessUm?: number; subSigma?: number | null; hOxUm?: number }): LineEstimate {
   let z0: number, eeff: number;
+  const f = o.fGhz * 1e9;
+  const w0 = 2 * Math.PI * f;
+  let alphaSub = 0;
   if (o.kind === "cpw") {
     const k = o.w / (o.w + 2 * o.gap);
-    eeff = (o.er + 1) / 2;
+    const hOx = o.hOxUm;
+    if (hOx !== undefined && hOx > 0 && o.subEr) {
+      const qOx = cpwFillingFactor(o.w, o.gap, hOx);
+      const qAll = cpwFillingFactor(o.w, o.gap, hOx + (o.subThicknessUm ?? 250));
+      const qSi = Math.max(0, qAll - qOx);
+      eeff = 1 + qAll * (o.subEr - 1) + qOx * (o.er - o.subEr);
+      if (o.subSigma && o.subSigma > 0 && w0 > 0) {
+        // √(ε_eff − j·q_si·σ/(ωε0)): its imaginary part times k0 is the attenuation (Np/m).
+        const im = -(qSi * o.subSigma) / (w0 * EPS0);
+        const mag = Math.hypot(eeff, im);
+        const sqIm = -Math.sqrt(Math.max(0, (mag - eeff) / 2));
+        alphaSub = (-sqIm * w0) / C0;
+      }
+    } else eeff = (o.er + 1) / 2;
     z0 = (30 * Math.PI) / Math.sqrt(eeff) / ellipticRatio(k);
   } else {
     const u = o.w / o.h;
     eeff = (o.er + 1) / 2 + ((o.er - 1) / 2) / Math.sqrt(1 + 12 / u);
     z0 = u <= 1 ? (60 / Math.sqrt(eeff)) * Math.log(8 / u + u / 4) : (120 * Math.PI) / (Math.sqrt(eeff) * (u + 1.393 + 0.667 * Math.log(u + 1.444)));
   }
-  const f = o.fGhz * 1e9;
-  const sf = skinFactor(f, o.sigma, o.t);
+  const sf = skinFactor(f, o.sigma, o.t, o.w * 1e-6);
+  const sfRet = skinFactor(f, o.sigma, o.t, (o.kind === "cpw" ? o.groundW : o.groundW) * 1e-6);
   // Conductor loss: the signal, plus the return (the two grounds in parallel, or the plane).
   const rSig = (o.rsOhmSq * sf) / (o.w * 1e-6);
-  const rRet = o.kind === "cpw" ? (o.rsOhmSq * sf) / (2 * o.groundW * 1e-6) : (o.rsOhmSq * sf) / (o.groundW * 1e-6);
-  const alpha = (rSig + rRet) / (2 * z0);
+  const rRet = o.kind === "cpw" ? (o.rsOhmSq * sfRet) / (2 * o.groundW * 1e-6) : (o.rsOhmSq * sfRet) / (o.groundW * 1e-6);
+  const alpha = (rSig + rRet) / (2 * z0) + alphaSub;
   return {
     z0Ohm: fmt(z0, 2),
     epsEff: fmt(eeff, 3),
     delayPs: fmt(((o.lengthUm * 1e-6 * Math.sqrt(eeff)) / C0) * 1e12, 3),
     lossDbPerMm: fmt(8.686 * alpha * 1e-3, 4),
+    substrateLossDbPerMm: fmt(8.686 * alphaSub * 1e-3, 4),
     lengthUm: fmt(o.lengthUm, 2),
     fGhz: o.fGhz,
   };
@@ -683,7 +836,11 @@ export function cpwLineCell(pdk: Pdk, opts: LineOptions = {}): { layout: LayoutC
   const st = stackupOf(pdk);
   const lt = stackLayer(pdk, T, st), lb = stackLayer(pdk, B, st);
   const h = Math.max(0.5, lt.zUm - (lb.zUm + lb.thicknessUm));
-  const estimate = lineEstimate({ kind, w: w / 1000, gap: gap / 1000, h, er: st.oxideEr, lengthUm: pathLength(pts) / 1000, rsOhmSq: layerSheetRes(pdk, T), sigma: lt.conductivitySm, t: lt.thicknessUm * 1e-6, fGhz, groundW: (kind === "cpw" ? gw : 2 * gw + w) / 1000 });
+  const estimate = lineEstimate({
+    kind, w: w / 1000, gap: gap / 1000, h, er: st.oxideEr, lengthUm: pathLength(pts) / 1000, rsOhmSq: layerSheetRes(pdk, T), sigma: lt.conductivitySm, t: lt.thicknessUm * 1e-6, fGhz, groundW: (kind === "cpw" ? gw : 2 * gw + w) / 1000,
+    // The CPW's field reaches through the oxide (to the top metal's bottom) into the silicon.
+    hOxUm: lt.zUm, subEr: st.substrate.er, subThicknessUm: st.substrate.thicknessUm, subSigma: substrateConductivity(st),
+  });
   const name = opts.name ?? `${kind}_${Math.round(L / 1000)}u_w${String(w / 1000).replace(".", "p")}`;
   return { layout: finish(c, name), estimate };
 }

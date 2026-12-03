@@ -458,6 +458,25 @@ const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object
 const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const isStr = (v: unknown): v is string => typeof v === "string" && v.length > 0;
 
+function checkSizePairs(where: string, sp: unknown, params: Record<string, unknown>, errors: string[]) {
+  const shape = `${where}: { "params": ["w", "l"], "pairs": [[w, l], ...], "reason": "why only these" }`;
+  if (!isObj(sp) || !Array.isArray(sp.params) || sp.params.length !== 2 || !sp.params.every(isStr) || !Array.isArray(sp.pairs) || !sp.pairs.length) return void errors.push(shape);
+  if (sp.reason !== undefined && !isStr(sp.reason)) errors.push(`${where}.reason: text`);
+  const names = sp.params as string[];
+  const [a, b] = names;
+  const defs = [params[a], params[b]].map((d) => (isObj(d) ? d : null));
+  names.forEach((name, i) => !defs[i] && errors.push(`${where}.params: the device has no parameter "${name}"`));
+  for (const pair of sp.pairs as unknown[]) {
+    if (!Array.isArray(pair) || pair.length !== 2 || !pair.every(isNum)) return void errors.push(`${where}.pairs: each pair is two numbers, e.g. [1, 0.5]`);
+    pair.forEach((v, i) => {
+      const choices = defs[i]?.choices;
+      if (Array.isArray(choices) && !choices.includes(v)) errors.push(`${where}.pairs: ${names[i]} ${v} in [${pair.join(", ")}] is not one of its choices`);
+    });
+  }
+  const da = defs[0]?.default, db = defs[1]?.default;
+  if (isNum(da) && isNum(db) && !(sp.pairs as number[][]).some((p) => Array.isArray(p) && p[0] === da && p[1] === db)) errors.push(`${where}: the defaults ${a} ${da} and ${b} ${db} are not one of the pairs`);
+}
+
 function checkParam(where: string, p: unknown, errors: string[]) {
   if (!isObj(p)) return void errors.push(`${where}: must be an object`);
   if (!isStr(p.label)) errors.push(`${where}.label: text required`);
@@ -560,7 +579,51 @@ export function validateCustomPdk(raw: unknown): { ok: true; pdk: Pdk } | { ok: 
       for (const r of (set.requires as unknown[]) ?? []) if (typeof r !== "string" || !(r in modelSets)) errors.push(`simulator.ngspice.modelSets.${k}.requires: "${String(r)}" is not a model set`);
       if (isObj(set.corners)) for (const c of Object.keys(set.corners)) if (!cornerIds.includes(c)) errors.push(`simulator.ngspice.modelSets.${k}.corners: "${c}" is not a corner`);
     }
-    if (ng.monteCarlo !== undefined && (!isObj(ng.monteCarlo) || !isStr(ng.monteCarlo.varies))) errors.push("simulator.ngspice.monteCarlo: { varies, lines?, replace? }");
+    // Statistical model lines: per mode for the base models and for each model set.
+    const statProblems = (at: string, v: unknown): void => {
+      if (!isObj(v)) return void errors.push(`${at}: { lines?, corners?, replace? } required`);
+      const lineList = (x: unknown, where: string) => {
+        if (!Array.isArray(x) || !x.every(isStr)) return void errors.push(`${where}: list of lines required`);
+        for (const l of x as string[]) if (/^\s*\.(control|shell|system)\b|^\s*!/i.test(l)) errors.push(`${where}: "${l}" runs commands and is not allowed`);
+      };
+      if (v.lines !== undefined) lineList(v.lines, `${at}.lines`);
+      if (v.corners !== undefined) {
+        if (!isObj(v.corners)) errors.push(`${at}.corners: { <corner>: [lines] } required`);
+        else for (const [c, ls] of Object.entries(v.corners)) {
+          if (!cornerIds.includes(c)) errors.push(`${at}.corners: "${c}" is not a corner`);
+          lineList(ls, `${at}.corners.${c}`);
+        }
+      }
+      if (v.replace !== undefined && (!Array.isArray(v.replace) || !(v.replace as unknown[]).every((r) => Array.isArray(r) && r.length === 2 && r.every(isStr)))) errors.push(`${at}.replace: [[from, to], ...] required`);
+    };
+    const MODES = ["both", "mismatch", "process"];
+    for (const [k, set] of Object.entries(modelSets)) {
+      if (!isObj(set) || set.monteCarlo === undefined) continue;
+      if (!isObj(set.monteCarlo)) errors.push(`simulator.ngspice.modelSets.${k}.monteCarlo: { both?, mismatch?, process? } required`);
+      else for (const [m, v] of Object.entries(set.monteCarlo)) {
+        if (!MODES.includes(m)) errors.push(`simulator.ngspice.modelSets.${k}.monteCarlo: "${m}" is not a Monte Carlo mode (both, mismatch, process)`);
+        else statProblems(`simulator.ngspice.modelSets.${k}.monteCarlo.${m}`, v);
+      }
+    }
+    if (ng.monteCarlo !== undefined && (!isObj(ng.monteCarlo) || !isStr(ng.monteCarlo.varies))) errors.push("simulator.ngspice.monteCarlo: { varies, lines?, replace?, modes? }");
+    else if (isObj(ng.monteCarlo)) {
+      const mc = ng.monteCarlo;
+      if (mc.lines !== undefined || mc.replace !== undefined) statProblems("simulator.ngspice.monteCarlo", { lines: mc.lines, replace: mc.replace });
+      if (mc.modes !== undefined) {
+        if (!isObj(mc.modes) || !Object.keys(mc.modes).length) errors.push("simulator.ngspice.monteCarlo.modes: { both?, mismatch?, process? } with at least one mode");
+        else for (const [m, v] of Object.entries(mc.modes)) {
+          const at = `simulator.ngspice.monteCarlo.modes.${m}`;
+          if (!MODES.includes(m)) errors.push(`simulator.ngspice.monteCarlo.modes: "${m}" is not a Monte Carlo mode (both, mismatch, process)`);
+          else if (!isObj(v) || !isStr(v.varies)) errors.push(`${at}: { varies, lines?, corners?, replace?, deviceParams? } required`);
+          else {
+            statProblems(at, v);
+            if (v.deviceParams !== undefined && (!isObj(v.deviceParams) || !Object.values(v.deviceParams).every(isStr))) errors.push(`${at}.deviceParams: { <device id>: "text" } required`);
+            if (v.note !== undefined && !isStr(v.note)) errors.push(`${at}.note: text required`);
+          }
+        }
+      }
+      if (mc.defaultMode !== undefined && !(isStr(mc.defaultMode) && isObj(mc.modes) && mc.defaultMode in mc.modes)) errors.push("simulator.ngspice.monteCarlo.defaultMode: name one of the package's modes");
+    }
     if (ng.mismatch !== undefined && (!isObj(ng.mismatch) || !Array.isArray(ng.mismatch.replace) || !(ng.mismatch.replace as unknown[]).every((r) => Array.isArray(r) && r.length === 2 && r.every(isStr)))) errors.push("simulator.ngspice.mismatch: { replace: [[from, to], ...] }");
   }
 
@@ -593,6 +656,7 @@ export function validateCustomPdk(raw: unknown): { ok: true; pdk: Pdk } | { ok: 
       for (const r of REQUIRED_ROLES[dev.kind as DeviceKind]) if (!roles.has(r)) errors.push(`${at}.pins: a ${dev.kind} needs a "${r}" pin`);
       if (!isObj(dev.params)) errors.push(`${at}.params: object required (may be empty)`);
       else for (const [k, p] of Object.entries(dev.params)) checkParam(`${at}.params.${k}`, p, errors);
+      if (dev.sizePairs !== undefined) checkSizePairs(`${at}.sizePairs`, dev.sizePairs, isObj(dev.params) ? dev.params : {}, errors);
       if (!isStr(dev.spice)) errors.push(`${at}.spice: template required`);
       else {
         if (!dev.spice.includes("{name}")) errors.push(`${at}.spice: must contain {name}`);

@@ -118,7 +118,11 @@ test("MCP over real stdio: closed-loop sky130 design → optimize → lint → l
       assert.equal(g.structuredContent.table.source, "ngspice");
       assert.ok(sz.w_um >= 0.42 && sz.w_um <= 100, `W ${sz.w_um}`);
       assert.ok(Math.abs(sz.gmId - 10) < 1, `gm/ID ${sz.gmId}`);
-      assert.deepEqual(g.structuredContent.applied, [`set MN: w=${sz.w_um}, l=0.15`]);
+      // W, L, the finger count and m by the package's names; fT from the models' gate capacitance.
+      assert.deepEqual(sz.params, { w: sz.w_um, l: 0.15, nf: sz.fingers, m: sz.m });
+      assert.ok(sz.wFinger_um * sz.fingers - sz.w_um < 1e-9);
+      assert.equal(sz.ftEstimated, false);
+      assert.deepEqual(g.structuredContent.applied, [`set MN: w=${sz.w_um}, l=0.15, nf=${sz.fingers}, m=${sz.m}`]);
 
       // 5. Simulate: OP table with regions, spec value, custom measure.
       const s1 = await c.call("run_sim", { cell: "amp", measures: ["op: twice = 2*vmax(out)"], signals: ["out"] });

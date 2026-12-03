@@ -6,9 +6,10 @@
 // Everything here is pure except `characterizeGmidNgspice`, which loads the Node-only
 // runner on demand, so UI code can import this file.
 
+import { evalExpr } from "./expr.ts";
 import { buildNetlist, type Circuit } from "./netlist.ts";
-import { opPlan } from "./oppoint.ts";
-import { findDevice, isMos, type Pdk, type PdkDevice, type PdkParam } from "./pdk.ts";
+import { expressionNames, opPlan } from "./oppoint.ts";
+import { findDevice, fingerKey, isMos, type Pdk, type PdkDevice, type PdkParam } from "./pdk.ts";
 
 export interface GmidPoint {
   /** Gate-source voltage magnitude, V. */
@@ -27,7 +28,7 @@ export interface GmidPoint {
   gmRo: number;
   /** Overdrive VGS − VTH, V (negative in weak inversion). */
   vov: number;
-  /** Transit frequency estimate gm / (2π Cgg), Hz. */
+  /** Transit frequency gm / (2π Cgg), Hz (Cgg estimated when the table's `ftEstimated` is set). */
   ft: number;
 }
 
@@ -44,16 +45,28 @@ export interface GmidTable {
   wRef: number;
   /** Where the numbers come from. */
   source: "ngspice" | "analytical";
+  /**
+   * True when fT is not the models' own: the gate capacitance was estimated from the oxide
+   * implied by the supply (an analytical table, or a package that declares no `cgg` in its
+   * device's `op.values`), so fT is a rough guide only.
+   */
+  ftEstimated: boolean;
   /** Threshold voltage estimate, V. */
   vth: number;
 }
 
 export interface GmidSizing {
-  /** Width per finger-group, µm (rounded to the PDK step and clamped). */
+  /** Total width of one instance across its fingers, µm: the package's `w`. */
   w: number;
   l: number;
+  /** Fingers per instance (1 when the device has no finger parameter). */
+  fingers: number;
+  /** Width of each finger, w / fingers, µm (rounded to the PDK step and clamped). */
+  wFinger: number;
   /** Multiplier needed when the width exceeds the PDK's maximum. */
   m: number;
+  /** The parameters to put on the part, by the package's own names (w, l, the finger count, m). */
+  params: Record<string, number>;
   id: number;
   gm: number;
   gmId: number;
@@ -62,6 +75,8 @@ export interface GmidSizing {
   vov: number;
   vgs: number;
   ft: number;
+  /** fT is an estimate, not the models' own (see GmidTable.ftEstimated). */
+  ftEstimated: boolean;
   idPerW: number;
   warnings: string[];
 }
@@ -123,8 +138,11 @@ function referenceWidth(dev: PdkDevice): number {
 
 export interface GmidBench {
   netlist: string;
-  /** Vector names to read, as the simulator writes them (lower case). */
-  vectors: { id: string; gm?: string; gds?: string; vth?: string; cgg?: string };
+  /**
+   * Vector names to read, as the simulator writes them (lower case). `cgg` is the package's
+   * total gate capacitance expression (`op.values.cgg`) with the vector of each of its names.
+   */
+  vectors: { id: string; gm?: string; gds?: string; vth?: string; cgg?: { expr: string; vars: Record<string, string> } };
   vg: number[];
   w: number;
   l: number;
@@ -180,9 +198,14 @@ export function buildGmidBench(pdk: Pdk, deviceId: string, opts: GmidOptions = {
     vectors.gm = pick(["gm"]);
     vectors.gds = pick(["gds"]);
     vectors.vth = pick(["vth"]);
-    const element = (vectors.gm ?? vectors.gds)?.replace(/\[[^\]]+\]$/, "");
-    if (element && withCaps) vectors.cgg = `${element}[cgg]`;
-    for (const v of [vectors.gm, vectors.gds, vectors.vth, vectors.cgg]) if (v) saves.push(v);
+    // The total gate capacitance as the package declares it (intrinsic plus overlap terms).
+    const cggExpr = entry.values.find(([k]) => k === "cgg")?.[1];
+    if (cggExpr && withCaps) {
+      const vars: Record<string, string> = {};
+      for (const n of expressionNames(cggExpr)) if (entry.vars[n]?.startsWith("@")) vars[n] = entry.vars[n].toLowerCase();
+      if (Object.keys(vars).length === expressionNames(cggExpr).length) vectors.cgg = { expr: cggExpr, vars };
+    }
+    for (const v of [vectors.gm, vectors.gds, vectors.vth, ...Object.values(vectors.cgg?.vars ?? {})]) if (v && !saves.includes(v)) saves.push(v);
   }
   if (saves.length) netlist = netlist.replace(/\n\.end\n?$/, `\n.save all ${saves.join(" ")}\n.end\n`);
   const vg = Array.from({ length: Math.round(vdd / step) + 1 }, (_, i) => i * step);
@@ -229,8 +252,18 @@ export function gmidTableFromPlot(pdk: Pdk, deviceId: string, bench: GmidBench, 
   const gmCol = col(bench.vectors.gm);
   const gdsCol = col(bench.vectors.gds);
   const vthCol = col(bench.vectors.vth);
-  const cggCol = col(bench.vectors.cgg);
+  const cggCols = bench.vectors.cgg ? Object.entries(bench.vectors.cgg.vars).map(([name, vec]) => [name, col(vec)] as const) : [];
   const at = (c: ArrayLike<number> | null, k: number) => (c ? Math.abs(c[base + order[k]]) : NaN);
+  /** The models' total gate capacitance at point k, or NaN when the run lacks any part of it. */
+  const cggAt = (k: number) => {
+    if (!bench.vectors.cgg || !cggCols.length || cggCols.some(([, c]) => !c)) return NaN;
+    const vars = Object.fromEntries(cggCols.map(([name, c]) => [name, c![base + order[k]]]));
+    try {
+      return Math.abs(evalExpr(bench.vectors.cgg.expr, vars));
+    } catch {
+      return NaN;
+    }
+  };
   const gm = x.map((_, k) => {
     const m = at(gmCol, k);
     return Number.isFinite(m) && m > 0 ? m : Math.max(0, deriv(x, id0, k));
@@ -258,16 +291,20 @@ export function gmidTableFromPlot(pdk: Pdk, deviceId: string, bench: GmidBench, 
   const dev = mosDevice(pdk, deviceId);
   const caps = analyticalParams(pdk, dev);
   const points: GmidPoint[] = [];
+  // fT is the models' own only when every point has the package's gate capacitance.
+  let ftEstimated = false;
   for (let k = 0; k < n; k++) {
     const id = id0[k];
     if (!(id > 1e-12 * bench.w) || !(gm[k] > 0)) continue;
-    const c = at(cggCol, k);
-    const cgg = Number.isFinite(c) && c > 0 ? c : caps.cgg(bench.w, bench.l);
+    const c = cggAt(k);
+    const simulated = Number.isFinite(c) && c > 0;
+    if (!simulated) ftEstimated = true;
+    const cgg = simulated ? c : caps.cgg(bench.w, bench.l);
     const gmId = gm[k] / id;
     points.push({ vgs: x[k], id, idPerW: id / bench.w, gm: gm[k], gds: gds[k], gmId, gmRo: gm[k] / gds[k], vov: x[k] - vth, ft: gm[k] / (2 * Math.PI * cgg) });
   }
   if (points.length < 5) throw new Error(`${dev.label} conducts too little in this sweep to build a gm/ID table.`);
-  return { pdkId: pdk.id, deviceId: dev.id, l: bench.l, vds: bench.vds, corner: bench.corner, points, wRef: bench.w, source: "ngspice", vth };
+  return { pdkId: pdk.id, deviceId: dev.id, l: bench.l, vds: bench.vds, corner: bench.corner, points, wRef: bench.w, source: "ngspice", ftEstimated, vth };
 }
 
 /**
@@ -370,7 +407,7 @@ export function buildAnalyticalGmidTable(pdk: Pdk, deviceId: string, l?: number,
     if (id < 1e-13) continue;
     points.push({ vgs, id, idPerW: id / w, gm: gmS, gds, gmId: gmS / id, gmRo: gmS / gds, vov: vgs - a.vth, ft: gmS / (2 * Math.PI * a.cgg(w, len)) });
   }
-  return { pdkId: pdk.id, deviceId: dev.id, l: len, vds, corner: pdk.simulator.ngspice.defaultCorner, points, wRef: w, source: "analytical", vth: a.vth };
+  return { pdkId: pdk.id, deviceId: dev.id, l: len, vds, corner: pdk.simulator.ngspice.defaultCorner, points, wRef: w, source: "analytical", ftEstimated: true, vth: a.vth };
 }
 
 // ---------- inverse sizing ----------
@@ -422,9 +459,39 @@ export function inversionRegion(gmId: number): "weak" | "moderate" | "strong" {
 }
 
 /**
+ * Splits the total width one instance needs into fingers. The table was taken on a single
+ * finger `wRef` wide, so fingers about that wide keep the current density it reports;
+ * each finger stays at least the package's minimum width, the finger count within its
+ * limits and the total within the package's maximum (the package's `w` is the total width
+ * of an instance across its fingers). Without a finger parameter the instance is one finger.
+ */
+export function fingerSplit(dev: PdkDevice | undefined, wInst: number, wRef: number): { fingers: number; wFinger: number } {
+  const wDef = dev?.params.w;
+  if (!wDef) return { fingers: 1, wFinger: Number(wInst.toPrecision(4)) };
+  const fk = dev ? fingerKey(dev) : undefined;
+  const fDef = fk ? dev!.params[fk] : undefined;
+  const wmin = minOf(wDef, 0);
+  const wmax = wDef.choices?.length ? Math.max(...wDef.choices) : wDef.max;
+  let fingers = 1;
+  if (fDef && wRef > 0) {
+    const byRef = Math.max(1, Math.round(wInst / wRef));
+    const byMin = wmin > 0 ? Math.max(1, Math.floor(wInst / wmin + 1e-9)) : byRef;
+    fingers = Math.max(1, Math.round(clampParam(fDef, Math.min(byRef, byMin))));
+  }
+  let wFinger = clampParam(wDef, wInst / fingers);
+  // Rounding each finger up must not take the total past the package's maximum.
+  if (wmax !== undefined && wDef.step && !wDef.choices?.length) {
+    while (wFinger * fingers > wmax + 1e-9 && wFinger - wDef.step >= wmin - 1e-12) wFinger = Number((wFinger - wDef.step).toPrecision(10));
+  }
+  return { fingers, wFinger };
+}
+
+/**
  * Sizes a transistor for a gm/ID and either a drain current or a transconductance:
  * reads the current density at that gm/ID from the table and solves for the width,
- * rounded and clamped to what the PDK allows (with a multiplier beyond the maximum width).
+ * rounded and clamped to what the PDK allows: split into fingers about as wide as the
+ * characterised device when the device has a finger parameter, with a multiplier when the
+ * total is beyond the widest instance the package allows.
  */
 export function sizeFromGmid(table: GmidTable, target: { gmId: number; id?: number; gm?: number }, pdk?: Pdk): GmidSizing {
   const warnings: string[] = [];
@@ -439,7 +506,6 @@ export function sizeFromGmid(table: GmidTable, target: { gmId: number; id?: numb
   const dev = pdk ? pdk.devices.find((d) => d.id === table.deviceId) : undefined;
   const wDef = dev?.params.w;
   let m = 1;
-  let w = wantW;
   if (wDef) {
     const wmax = wDef.choices?.length ? Math.max(...wDef.choices) : wDef.max;
     if (wmax !== undefined && wantW > wmax) {
@@ -449,32 +515,37 @@ export function sizeFromGmid(table: GmidTable, target: { gmId: number; id?: numb
         m = mDef.max;
         warnings.push(`The width needed (${wantW.toFixed(2)} µm) is more than ${dev!.label} allows even with ${m} in parallel.`);
       }
-      w = wantW / m;
     }
-    const rounded = clampParam(wDef, w);
-    if (Math.abs(rounded - w) > Math.max(1e-9, (wDef.step ?? 0) / 2 + 1e-9) && rounded > w) {
-      warnings.push(`The width ${w.toFixed(3)} µm is below the minimum ${rounded} µm; the current rises to keep gm/ID.`);
-    }
-    w = rounded;
-  } else {
-    w = Number(w.toPrecision(4));
   }
+  const wInst = wantW / m;
+  const { fingers, wFinger } = fingerSplit(dev, wInst, table.wRef);
+  if (wDef && wFinger > wInst / fingers + Math.max(1e-9, (wDef.step ?? 0) / 2 + 1e-9) && wFinger <= minOf(wDef, 0) + 1e-9) {
+    warnings.push(`The width ${(wInst / fingers).toFixed(3)} µm is below the minimum ${wFinger} µm; the current rises to keep gm/ID.`);
+  }
+  const w = Number((wFinger * fingers).toPrecision(10));
   // Keep the gm/ID (the bias point): the current follows the width actually used.
   const wTotal = w * m;
   const idActual = point.idPerW * wTotal;
-  if (Math.abs(idActual - id) / id > 0.02) warnings.push(`With W = ${w} µm${m > 1 ? ` × ${m}` : ""} the drain current is ${(idActual * 1e6).toPrecision(3)} µA.`);
+  const shape = `W = ${w} µm${fingers > 1 ? ` (${fingers} × ${wFinger} µm)` : ""}${m > 1 ? ` × ${m}` : ""}`;
+  if (Math.abs(idActual - id) / id > 0.02) warnings.push(`With ${shape} the drain current is ${(idActual * 1e6).toPrecision(3)} µA.`);
   id = idActual;
   const gm = gmId * id;
   const gds = point.gds * (wTotal / table.wRef);
   const ro = gds > 0 ? 1 / gds : Infinity;
   if (point.vov < -0.05 && gmId < 10) warnings.push("The device is near threshold at this length; check the result with an operating-point run.");
-  return { w, l: table.l, m, id, gm, gmId, ro, gmRo: gm * ro, vov: point.vov, vgs: point.vgs, ft: point.ft, idPerW: point.idPerW, warnings };
+  const ftEstimated = table.ftEstimated ?? table.source !== "ngspice";
+  if (ftEstimated && table.source === "ngspice") warnings.push(`fT is an estimate: ${dev?.label ?? table.deviceId} declares no gate capacitance (cgg) in its package, so ngspice could not give it. Add cgg to the device's op.values in pdk.json.`);
+  const params: Record<string, number> = { w, l: table.l };
+  const fk = dev ? fingerKey(dev) : undefined;
+  if (fk) params[fk] = fingers;
+  if (!dev || dev.params.m) params.m = m;
+  return { w, l: table.l, fingers, wFinger, m, params, id, gm, gmId, ro, gmRo: gm * ro, vov: point.vov, vgs: point.vgs, ft: point.ft, ftEstimated, idPerW: point.idPerW, warnings };
 }
 
 /**
  * Inverse sizing checked against the real models: sizes from a characterisation, then
- * re-characterises at the width found (narrow and short devices do not scale linearly
- * with W) until the width settles. Usually one or two extra runs of about 50 ms.
+ * re-characterises at the finger width found (narrow and short devices do not scale
+ * linearly with W) until the size settles. Usually one or two extra runs of about 50 ms.
  */
 export async function sizeFromGmidNgspice(
   pdk: Pdk,
@@ -486,10 +557,11 @@ export async function sizeFromGmidNgspice(
 ): Promise<{ sizing: GmidSizing; table: GmidTable }> {
   let table = start && start.source === "ngspice" && start.deviceId === deviceId ? start : await characterizeGmidNgspice(pdk, deviceId, opts, run);
   let sizing = sizeFromGmid(table, target, pdk);
-  for (let i = 0; i < 4 && Math.abs(sizing.w - table.wRef) > 0.02 * sizing.w; i++) {
-    table = await characterizeGmidNgspice(pdk, deviceId, { ...opts, l: table.l, vds: table.vds, corner: table.corner, w: sizing.w }, run);
+  // The table is taken on one finger: re-characterise at the finger width chosen.
+  for (let i = 0; i < 4 && Math.abs(sizing.wFinger - table.wRef) > 0.02 * sizing.wFinger; i++) {
+    table = await characterizeGmidNgspice(pdk, deviceId, { ...opts, l: table.l, vds: table.vds, corner: table.corner, w: sizing.wFinger }, run);
     const next = sizeFromGmid(table, target, pdk);
-    const settled = next.w === sizing.w && next.m === sizing.m;
+    const settled = next.w === sizing.w && next.m === sizing.m && next.fingers === sizing.fingers;
     sizing = next;
     if (settled) break;
   }

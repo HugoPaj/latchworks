@@ -106,6 +106,8 @@ export function TitleBar() {
             <hr />
             <MenuItem id="export-spice" close={close} label="Export SPICE netlist…" />
             <MenuItem id="export-xschem" close={close} label="Export xschem files (.sch / .sym)" />
+            <MenuItem id="export-svg" close={close} label="Export schematic as SVG…" />
+            <MenuItem id="print-schematic" close={close} label="Print schematic / PDF…" />
             <MenuItem id="export-png" close={close} label="Export waveforms as PNG…" />
             <MenuItem id="export-csv" close={close} label="Export waveforms as CSV…" />
             <hr />

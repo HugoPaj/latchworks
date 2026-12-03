@@ -6,6 +6,7 @@ import { describeCircuit, formatDigestText, patchProject, type PatchOp } from ".
 import { renderLayoutSvg, renderPlotSvg, renderSchematicSvg } from "../core/agent-svg.ts";
 import { computeRatsnest, runDrc } from "../core/layout.ts";
 import { isBundledPdk, listPdkIds } from "../core/pdk-node.ts";
+import { MONTE_CARLO_MODES, monteCarloMode, monteCarloModes, type MonteCarloMode } from "../core/pdk.ts";
 import { SIMULATOR_ENGINES } from "../core/simulators.ts";
 import { defaultAc, defaultDc, defaultHb, defaultMc, defaultNoise, defaultPz, defaultSp, defaultStb, defaultTranNoise, defaultPnoise, defaultLoadPull, enabledAnalyses } from "../core/model/analyses.ts";
 import { STARTER_TEMPLATES } from "../core/model/templates.ts";
@@ -32,6 +33,7 @@ export const schematicTools: ToolDef[] = [
           devices: kinds,
           defaultDevices: p.defaultDevices,
           monteCarlo: !!p.simulator.ngspice.monteCarlo,
+          monteCarloModes: monteCarloModes(p),
           tapeout: p.manifest.tapeout.possible ? p.manifest.tapeout.shuttles.map((s) => s.name) : [],
           goodFor: p.manifest.goodFor,
         };
@@ -184,6 +186,20 @@ export const schematicTools: ToolDef[] = [
     if (a.pnoise && typeof a.pnoise === "object" && !isOff(a.pnoise) && !a.tran) sim.tran = true;
     if (a.loadPull && typeof a.loadPull === "object" && !isOff(a.loadPull) && !a.tran) sim.tran = true;
     merge("sweep", a.sweep, () => ({ on: true, target: "temp", start: -40, stop: 125, count: 5, scale: "lin" as const }), ["start", "stop", "count"]);
+    // The outer sweep of a nested sweep: on unless it says otherwise, its numbers read as numbers.
+    if (sim.sweep?.second && typeof a.sweep === "object" && a.sweep && "second" in (a.sweep as object)) {
+      const o = sim.sweep.second as unknown as Record<string, unknown>;
+      if (isOff(o)) sim.sweep.second = { ...sim.sweep.second, on: false };
+      else {
+        for (const k of ["start", "stop", "count"]) if (o[k] !== undefined) o[k] = num(o[k], `sweep.second.${k}`);
+        sim.sweep.second = { target: "temp", start: -40, stop: 125, count: 3, scale: "lin", ...(o as object), on: o.on !== false } as NonNullable<NonNullable<SimSettings["sweep"]>["second"]>;
+      }
+    }
+    if (a.mc && typeof a.mc === "object" && (a.mc as { mode?: unknown }).mode !== undefined) {
+      const mode = (a.mc as { mode?: unknown }).mode;
+      if (!MONTE_CARLO_MODES.includes(mode as MonteCarloMode)) throw new ToolError(`mc.mode must be one of ${MONTE_CARLO_MODES.join(", ")}.`);
+      if (!monteCarloMode(t.pdk, mode as MonteCarloMode)) throw new ToolError(`${t.pdk.manifest.name} has no statistical models for mc.mode "${String(mode)}". Modes: ${monteCarloModes(t.pdk).join(", ") || "none"}.`);
+    }
     merge("mc", a.mc, () => defaultMc(), ["runs", "seed"]);
     if (a.engine !== undefined) {
       if (!SIMULATOR_ENGINES.includes(a.engine)) throw new ToolError(`engine must be one of ${SIMULATOR_ENGINES.join(", ")}.`);

@@ -75,7 +75,10 @@ test("the plan lists every device at every depth with the vectors it needs", () 
   assert.equal(by.M1.device, nmos);
   assert.equal(by.M1.vars.gm, `@m.xm1.msky130_fd_pr__${nmos}[gm]`);
   assert.equal(by["B1/M1"].vars.vth, `@m.xb1.xm1.msky130_fd_pr__${nmos}[vth]`);
-  assert.deepEqual(by.M1.values.map(([k]) => k), ["id", "vgs", "vds", "vth", "vov", "vdsat", "gm", "gds", "gmb", "gm_id"]);
+  assert.deepEqual(by.M1.values.map(([k]) => k), ["id", "vgs", "vds", "vth", "vov", "vdsat", "gm", "gds", "gmb", "gm_id", "cgg"]);
+  // The total gate capacitance is the intrinsic part plus the overlaps, each its own vector.
+  assert.equal(by.M1.values.find(([k]) => k === "cgg")?.[1], "cgg + cgso + cgdo + cgbo");
+  assert.equal(by.M1.vars.cgso, `@m.xm1.msky130_fd_pr__${nmos}[cgso]`);
 
   // A process resistor at the top level: its current is measured at its terminal.
   assert.deepEqual(by.R1.vars, { v_p: "v(vdd)", v_n: "v(d)", i_p: "i(xr1:r0)" });
@@ -167,6 +170,28 @@ test("values are read as the simulator names them, and what is missing is left o
   assert.ok(off.values.some(([k, v]) => k === "id" && v === 0));
 });
 
+test("fT comes from the package's total gate capacitance, and is left out without it", () => {
+  const plan = opPlan(circuit, sky);
+  const m = `m.xm1.msky130_fd_pr__${nmos}`;
+  const vectors: Record<string, number> = {
+    [`i(@${m}[id])`]: 100e-6,
+    [`@${m}[gm]`]: 1e-3,
+    [`@${m}[cgg]`]: 4e-15,
+    [`@${m}[cgso]`]: 1e-15,
+    [`@${m}[cgdo]`]: 1e-15,
+    [`@${m}[cgbo]`]: 0,
+  };
+  const mos = Object.fromEntries(readOp([plan.entries[0]], (n) => vectors[n])[0].values);
+  // Intrinsic plus overlap: 6 fF, so fT = 1 mS / (2π · 6 fF).
+  assert.ok(Math.abs(mos.cgg - 6e-15) < 1e-27);
+  assert.ok(Math.abs(mos.ft - 1e-3 / (2 * Math.PI * 6e-15)) < 1e-3 * mos.ft);
+  // One overlap term missing: no Cgg, so no fT, rather than an fT from part of the capacitance.
+  const partial = Object.fromEntries(readOp([plan.entries[0]], (n) => (n.endsWith("[cgdo]") ? undefined : vectors[n]))[0].values);
+  assert.equal(partial.cgg, undefined);
+  assert.equal(partial.ft, undefined);
+
+});
+
 test("region of a MOSFET from its own values", () => {
   const base = { vth: 0.5, vdsat: 0.2 };
   assert.equal(mosRegion({ ...base, vgs: 0.9, vds: 1.0, id: 1e-4 }), "saturation");
@@ -203,7 +228,8 @@ test("every device of every PDK package says how its operating point is read", (
       // At the top level every declared quantity resolves to vectors: no name is left dangling.
       assert.deepEqual(entry.values.map(([k]) => k), Object.keys(dev.op.values), `${id}/${dev.id}`);
       const keys = entry.values.map(([k]) => k);
-      if (dev.kind === "nmos" || dev.kind === "pmos") for (const k of ["id", "vgs", "vds", "vth", "vdsat", "gm", "gds", "gm_id"]) assert.ok(keys.includes(k), `${id}/${dev.id} reports ${k}`);
+      // Every transistor gives its input capacitance, so the operating point has its fT.
+      if (dev.kind === "nmos" || dev.kind === "pmos") for (const k of ["id", "vgs", "vds", "vth", "vdsat", "gm", "gds", "gm_id", "cgg"]) assert.ok(keys.includes(k), `${id}/${dev.id} reports ${k}`);
       if (dev.kind === "npn" || dev.kind === "pnp") assert.deepEqual(keys, ["ic", "ib", "vbe", "vce", "gm", "beta"], `${id}/${dev.id}`);
       if (dev.kind === "resistor") assert.deepEqual(keys, ["v", "i", "p", "r"], `${id}/${dev.id}`);
       if (dev.kind === "diode") for (const k of ["v", "i", "p"]) assert.ok(keys.includes(k), `${id}/${dev.id} reports ${k}`);

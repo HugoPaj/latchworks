@@ -5,9 +5,10 @@
 import type { ResultSet } from "../model/results.ts";
 import { valueAt } from "../../../core/measure.ts";
 import { traceColor } from "./colors.ts";
-import { pyramidOf, walk } from "./envelope.ts";
+import { walk } from "./envelope.ts";
 import { fmtValue, type Curve, type Lane } from "./waveview.ts";
 import { axisFormat, BOTTOM, decadeLabel, FONT, indexAt, LANE_GAP, LEFT, logTicks, MAX_LABELS, MAX_LEGEND, RIGHT, ticks, TOP, type Hover, type PlotMode, type Ticks } from "./wave-axes.ts";
+import { visibleYRange, type YRange } from "./wave-yrange.ts";
 import { drawSmithChart, drawSmithHover, type SmithOptions, type SmithPoint } from "./wave-smith.ts";
 
 /** The theme colours the plot is drawn in. */
@@ -28,7 +29,8 @@ export interface PlotMeta {
   ph: number;
   axisY: number;
   laneH: number;
-  laneScale: { top: number; yOf: (v: number) => number }[];
+  /** Per lane: its top, height, the value range drawn (plot coordinates) and value -> pixel. */
+  laneScale: { top: number; height: number; lo: number; hi: number; yOf: (v: number) => number }[];
   xt: Ticks;
   xa: { fmt: (v: number) => string; base: number | null } | null;
   smithPoints: SmithPoint[];
@@ -37,8 +39,10 @@ export interface PlotMeta {
 /** Draws the static plot onto `canvas` and returns its geometry (null when it is too small to draw). */
 export function drawPlot(
   canvas: HTMLCanvasElement,
-  { set, mode, shown, lanes, points, x0, x1, xLog, xUnit, palette, families, colour, alpha, smith }: {
+  { set, mode, shown, lanes, points, x0, x1, xLog, xUnit, palette, families, colour, alpha, smith, yViews }: {
     set: ResultSet;
+    /** A manual value range per lane (index as in `lanes`); a lane without one is ranged to what is visible. */
+    yViews?: (YRange | null | undefined)[];
     smith?: SmithOptions;
     mode: PlotMode;
     shown: string[];
@@ -103,18 +107,15 @@ export function drawPlot(
   const xfmt = xl ? (xl.inside ? (v: number) => fmtValue(10 ** v, xUnit, 4) : (v: number) => decadeLabel(v, xUnit)) : xa!.fmt;
   c.lineWidth = 1;
 
-  const laneScale: { top: number; yOf: (v: number) => number }[] = [];
+  const laneScale: PlotMeta["laneScale"] = [];
   for (let li = 0; li < count; li++) {
     const lane: Lane | undefined = lanes[li];
     const y0 = laneTop(li);
-    let lo = Infinity;
-    let hi = -Infinity;
-    // The range of each curve is worked out once and kept (see envelope.ts).
-    for (const s of lane?.curves ?? []) {
-      const r = pyramidOf(s.y);
-      if (r.min < lo) lo = r.min;
-      if (r.max > hi) hi = r.max;
-    }
+    const manual = yViews?.[li] ?? null;
+    // The range of what is inside the x window on screen (the whole curve for XY plots).
+    const seen = manual ? { min: manual[0], max: manual[1] } : visibleYRange(lane?.curves ?? [], x0, x1, mode === "xy");
+    let lo = seen.min;
+    let hi = seen.max;
     if (!Number.isFinite(lo)) {
       lo = 0;
       hi = 1;
@@ -127,16 +128,18 @@ export function drawPlot(
     const wantY = Math.max(1, Math.floor(laneH / 20));
     const yl = lane?.log ? logTicks(lo, hi, wantY) : null;
     const yt: Ticks = yl ?? ticks(lo, hi, wantY);
-    const pad = Math.max((hi - lo) * 0.06, ((hi - lo) / laneH) * 6);
     const unit = lane?.unit ?? "V";
     const ya = yl ? null : axisFormat(lo, hi, yt.step, unit);
     const yfmt = yl ? (yl.inside ? (v: number) => fmtValue(10 ** v, unit, 3) : (v: number) => decadeLabel(v, unit)) : ya!.fmt;
-    lo -= pad;
-    // Room above the highest point for the lane's name tags, so that they never cover the curve.
-    const head = laneH >= 70 ? 20 / laneH : 0;
-    hi += Math.max(pad, (head * (hi - lo)) / (1 - head));
+    if (!manual) {
+      const pad = Math.max((hi - lo) * 0.06, ((hi - lo) / laneH) * 6);
+      lo -= pad;
+      // Room above the highest point for the lane's name tags, so that they never cover the curve.
+      const head = laneH >= 70 ? 20 / laneH : 0;
+      hi += Math.max(pad, (head * (hi - lo)) / (1 - head));
+    }
     const yOf = (v: number) => y0 + laneH - ((v - lo) / (hi - lo)) * laneH;
-    laneScale.push({ top: y0, yOf });
+    laneScale.push({ top: y0, height: laneH, lo, hi, yOf });
     const inLane = (v: number) => v >= lo && v <= hi;
 
     // Grid: minor lines faint, major lines stronger, zero line strongest.

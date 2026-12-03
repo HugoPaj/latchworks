@@ -216,17 +216,67 @@ export interface HbSignal {
   im: ArrayLike<number>;
 }
 
+/** A complex number: a peak phasor (V or A) or an impedance (Ω). */
+export interface HbComplex {
+  re: number;
+  im: number;
+}
+
+/** Index of the tone at frequency `f`, or -1. */
+function toneIndex(s: HbSignal, f: number): number {
+  for (let i = 0; i < s.freq.length; i++) if (same(s.freq[i], f)) return i;
+  return -1;
+}
+
 /** Peak amplitude at frequency `f`, or null when the result has no tone there. */
 export function hbAmplitude(s: HbSignal, f: number): number | null {
-  for (let i = 0; i < s.freq.length; i++) if (same(s.freq[i], f)) return Math.hypot(s.re[i], s.im[i]);
-  return null;
+  const i = toneIndex(s, f);
+  return i < 0 ? null : Math.hypot(s.re[i], s.im[i]);
+}
+
+/** One-sided peak phasor at frequency `f`, or null when the result has no tone there. */
+export function hbPhasor(s: HbSignal, f: number): HbComplex | null {
+  const i = toneIndex(s, f);
+  return i < 0 ? null : { re: s.re[i], im: s.im[i] };
 }
 
 /** Peak amplitude in dBV (dB relative to 1 V peak). */
 export const dbv = (amplitude: number) => 20 * Math.log10(Math.max(amplitude, 1e-300));
 
-/** Power in dBm of a peak sinusoidal voltage across load impedance `z0` (default 50 Ω). */
-export const dbm = (amplitude: number, z0 = 50) => 10 * Math.log10(Math.max((amplitude * amplitude) / (2 * z0) * 1000, 1e-300));
+/** Watts in dBm. */
+export const wattsToDbm = (w: number) => 10 * Math.log10(Math.max(w * 1000, 1e-300));
+
+const asZ = (z: number | HbComplex): HbComplex => (typeof z === "number" ? { re: z, im: 0 } : z);
+
+/**
+ * Power (W) a sinusoid of peak voltage `amplitude` across impedance Z = R + jX delivers into it:
+ * ½·|V|²·R / |Z|² (½·|V|²/R for a resistor; the peak, not RMS, convention of the HB phasors).
+ */
+export function deliveredPowerW(amplitude: number, z: number | HbComplex): number {
+  const { re, im } = asZ(z);
+  const m2 = re * re + im * im;
+  return m2 > 0 ? (0.5 * amplitude * amplitude * re) / m2 : 0;
+}
+
+/** Power in dBm of a peak sinusoidal voltage across load impedance `z0` (default 50 Ω; complex allowed). */
+export const dbm = (amplitude: number, z0: number | HbComplex = 50) => wattsToDbm(deliveredPowerW(amplitude, z0));
+
+/**
+ * Power (W) of the wave incident on a circuit at frequency `f`, from the port's terminal voltage `v`
+ * and the current `iInto` flowing from the port into the circuit, referred to the source impedance
+ * `zs` (Kurokawa power waves): a = (V + Zs·I) / (2·√Re Zs), P = ½·|a|². For a source of EMF Vs
+ * behind Zs, V + Zs·I = Vs, so this is the source's available power |Vs|² / (8·Re Zs) under any
+ * input mismatch, reactive or not. Null when either signal has no tone at `f`.
+ */
+export function hbIncidentPowerW(v: HbSignal, iInto: HbSignal, zs: number | HbComplex, f: number): number | null {
+  const V = hbPhasor(v, f);
+  const I = hbPhasor(iInto, f);
+  const z = asZ(zs);
+  if (!V || !I || !(z.re > 0)) return null;
+  const re = V.re + z.re * I.re - z.im * I.im;
+  const im = V.im + z.re * I.im + z.im * I.re;
+  return (re * re + im * im) / (8 * z.re);
+}
 
 /**
  * Total harmonic distortion of the tone at `f0`: √(Σ A(k·f0)², k = 2..) / A(f0), over all
@@ -254,11 +304,11 @@ export function hbThd(s: HbSignal, f0: number, maxHarmonic = Infinity): { ratio:
 
 /** Two-tone 3rd-order intermodulation distortion at `2·min - max` and `2·max - min`. */
 export interface HbImd3Result {
-  /** Worst-case IM3 amplitude divided by RMS fundamental tone amplitude. */
+  /** Worst-case IM3 amplitude divided by the power-mean fundamental amplitude √((A1² + A2²) / 2). */
   ratio: number;
   /** IM3 relative to fundamental in dBc (negative for linear circuits). */
   dbc: number;
-  /** Amplitude of the lower IM3 product (2·f_lo - f_hi), or null if absent / non-positive frequency. */
+  /** Amplitude of the lower IM3 product (at |2·f_lo − f_hi|), or null if absent or on a fundamental. */
   im3Low: number | null;
   /** Amplitude of the upper IM3 product (2·f_hi - f_lo), or null if absent. */
   im3High: number | null;
@@ -266,18 +316,27 @@ export interface HbImd3Result {
   fHigh: number;
 }
 
-/** Computes two-tone 3rd-order intermodulation (IMD3) for fundamental tones `f1` and `f2`. */
-export function hbImd3(s: HbSignal, f1: number, f2: number): HbImd3Result | null {
-  if (!(f1 > 0) || !(f2 > 0) || same(f1, f2)) return null;
+/** Power-mean of the two output tones' peak amplitudes, √((A1² + A2²) / 2), or null. */
+function toneMean(s: HbSignal, f1: number, f2: number): number | null {
   const a1 = hbAmplitude(s, f1);
   const a2 = hbAmplitude(s, f2);
   if (a1 === null || a2 === null || !(a1 > 0 && a2 > 0)) return null;
-  const aFund = Math.sqrt((a1 * a1 + a2 * a2) / 2);
+  return Math.sqrt((a1 * a1 + a2 * a2) / 2);
+}
+
+/** Computes two-tone 3rd-order intermodulation (IMD3) for fundamental tones `f1` and `f2`. */
+export function hbImd3(s: HbSignal, f1: number, f2: number): HbImd3Result | null {
+  if (!(f1 > 0) || !(f2 > 0) || same(f1, f2)) return null;
+  const aFund = toneMean(s, f1, f2);
+  if (aFund === null) return null;
   const lo = Math.min(f1, f2);
   const hi = Math.max(f1, f2);
-  const fLow = 2 * lo - hi;
+  // 2·f_lo − f_hi below zero is a real product at its magnitude (cos is even), unless it lands on
+  // DC or on a fundamental (f_hi = 3·f_lo), where it cannot be told apart from the tone.
+  const fLow = Math.abs(2 * lo - hi);
   const fHigh = 2 * hi - lo;
-  const im3Low = fLow > 0 ? hbAmplitude(s, fLow) : null;
+  const lowUsable = fLow > 0 && !same(fLow, 0) && !same(fLow, lo) && !same(fLow, hi);
+  const im3Low = lowUsable ? hbAmplitude(s, fLow) : null;
   const im3High = hbAmplitude(s, fHigh);
   if (im3Low === null && im3High === null) return null;
   const worst = Math.max(im3Low ?? 0, im3High ?? 0);
@@ -293,40 +352,67 @@ export function hbImd3(s: HbSignal, f1: number, f2: number): HbImd3Result | null
 }
 
 /**
- * Output-referred 3rd-order intercept point (OIP3) from a two-tone HB spectrum.
- * Returns dBm when `z0` is given, otherwise dBV (consistent with `dbv`).
+ * Output-referred 3rd-order intercept point (OIP3) from a two-tone HB spectrum: the power-mean
+ * output tone + |IMD3| / 2. Returns dBm of the power delivered into `zLoad` (Ω, complex allowed)
+ * when given, otherwise dBV (consistent with `dbv`).
  */
-export function hbOip3(out: HbSignal, f1: number, f2: number, z0?: number): number | null {
+export function hbOip3(out: HbSignal, f1: number, f2: number, zLoad?: number | HbComplex): number | null {
   const imd = hbImd3(out, f1, f2);
   if (!imd) return null;
-  const a1 = hbAmplitude(out, f1)!;
-  const a2 = hbAmplitude(out, f2)!;
-  const aFund = Math.sqrt((a1 * a1 + a2 * a2) / 2);
-  const pFund = z0 !== undefined ? dbm(aFund, z0) : dbv(aFund);
+  const aFund = toneMean(out, f1, f2)!;
+  const pFund = zLoad !== undefined ? dbm(aFund, zLoad) : dbv(aFund);
   return pFund - imd.dbc / 2;
 }
 
 /**
- * Input-referred 3rd-order intercept point (IIP3) from a two-tone HB spectrum and either
- * the input spectrum `input` or a known small-signal power/voltage gain `gainDb`.
- * Returns dBm when `z0` is given, otherwise dBV.
+ * What IIP3 is referred to:
+ * - `availableDbm`: the power available from the source at each tone (dBm; one number for equal
+ *   tones). The result is power-referred, in dBm: P_avs − IMD3 / 2, which is OIP3 minus the
+ *   transducer gain P_out / P_avs whatever the input match and the port impedances.
+ * - `voltage`: the input node's spectrum. The result is voltage-referred, in dBV: the input tone's
+ *   amplitude − IMD3 / 2 (OIP3 in dBV minus the voltage gain). Never a dBm figure: a node
+ *   voltage alone does not tell the power that drives it.
+ * - `gainDb`: a known gain from input to output, subtracted from OIP3. With `zLoad` OIP3 is in dBm
+ *   and `gainDb` must be the transducer power gain; without it OIP3 is in dBV and `gainDb` the
+ *   voltage gain.
  */
-export function hbIip3(out: HbSignal, f1: number, f2: number, input: HbSignal | number, z0?: number): number | null {
-  const oip3 = hbOip3(out, f1, f2, z0);
-  if (oip3 === null) return null;
-  if (typeof input === "number") return oip3 - input;
-  const out1 = hbAmplitude(out, f1);
-  const out2 = hbAmplitude(out, f2);
-  const in1 = hbAmplitude(input, f1);
-  const in2 = hbAmplitude(input, f2);
-  if (out1 === null || out2 === null || in1 === null || in2 === null || !(in1 > 0 && in2 > 0)) return null;
-  const outFund = Math.sqrt((out1 * out1 + out2 * out2) / 2);
-  const inFund = Math.sqrt((in1 * in1 + in2 * in2) / 2);
-  const gainDb = dbv(outFund) - dbv(inFund);
-  return oip3 - gainDb;
+export type HbIip3Reference =
+  | { availableDbm: number | readonly [number, number] }
+  | { voltage: HbSignal }
+  | { gainDb: number; zLoad?: number | HbComplex };
+
+/** Input-referred 3rd-order intercept point (IIP3) of a two-tone HB spectrum: see HbIip3Reference for the unit. */
+export function hbIip3(out: HbSignal, f1: number, f2: number, ref: HbIip3Reference): number | null {
+  const imd = hbImd3(out, f1, f2);
+  if (!imd) return null;
+  if ("gainDb" in ref) {
+    const oip3 = hbOip3(out, f1, f2, ref.zLoad);
+    return oip3 === null || !Number.isFinite(ref.gainDb) ? null : oip3 - ref.gainDb;
+  }
+  if ("voltage" in ref) {
+    const inFund = toneMean(ref.voltage, f1, f2);
+    return inFund === null ? null : dbv(inFund) - imd.dbc / 2;
+  }
+  const [p1, p2] = typeof ref.availableDbm === "number" ? [ref.availableDbm, ref.availableDbm] : ref.availableDbm;
+  if (!Number.isFinite(p1) || !Number.isFinite(p2)) return null;
+  // The same power mean as the output tones in IMD3: (P1 + P2) / 2 in watts.
+  const pIn = 10 * Math.log10((10 ** (p1 / 10) + 10 ** (p2 / 10)) / 2);
+  return pIn - imd.dbc / 2;
 }
 
-/** Conversion gain in dB: the output tone at `fOut` over the input tone at `fIn` (e.g. IF over RF for a mixer). */
+/**
+ * Transducer power gain (dB) at a tone: the power delivered into `zLoad` by the output tone at
+ * `fOut` over the power available from the source at the input, `availableDbm`.
+ */
+export function hbTransducerGain(out: HbSignal, fOut: number, zLoad: number | HbComplex, availableDbm: number): number | null {
+  const a = hbAmplitude(out, fOut);
+  return a === null || !Number.isFinite(availableDbm) ? null : dbm(a, zLoad) - availableDbm;
+}
+
+/**
+ * Voltage conversion gain in dB: the output tone's amplitude at `fOut` over the input tone's at
+ * `fIn` (e.g. IF over RF for a mixer). A ratio of two node voltages, not a power gain.
+ */
 export function hbConversionGain(out: HbSignal, fOut: number, input: HbSignal, fIn: number): number | null {
   const a = hbAmplitude(out, fOut);
   const b = hbAmplitude(input, fIn);

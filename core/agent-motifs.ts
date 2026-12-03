@@ -302,7 +302,7 @@ const ANALYSIS_DETAIL = (sim: Cell["sim"]): Record<string, unknown> => {
   if (sim.stb?.on) d.stb = { probe: sim.stb.probe };
   if (sim.sp?.on) d.sp = { start: sim.sp.start, stop: sim.sp.stop };
   if (sim.sweep?.on) d.sweep = { target: sim.sweep.target, start: sim.sweep.start, stop: sim.sweep.stop, count: sim.sweep.count };
-  if (sim.mc?.on) d.mc = { runs: sim.mc.runs, seed: sim.mc.seed };
+  if (sim.mc?.on) d.mc = { runs: sim.mc.runs, seed: sim.mc.seed, ...(sim.mc.mode ? { mode: sim.mc.mode } : {}) };
   return d;
 };
 

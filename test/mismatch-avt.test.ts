@@ -39,7 +39,7 @@ test("the netlist uses the Monte Carlo models, plus the package's switches that 
   const ih = avtNetlist(ihp, findDevice(ihp, "sg13_hv_nmos"), { w: 1, l: 1 }, 1, 2);
   assert.match(ih, /cornerMOSlv\.lib" mos_tt_mismatch/);
   assert.match(ih, /cornerMOShv\.lib" mos_tt_mismatch/);
-  assert.match(ih, /sg13_hv_nmos mm_ok=1 w=1u/);
+  assert.match(ih, /sg13_hv_nmos w=1u .*mm_ok=1$/m);
   assert.doesNotMatch(ih, /mos_tt_stat/);
 });
 

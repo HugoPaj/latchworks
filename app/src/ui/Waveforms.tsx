@@ -13,7 +13,7 @@ import { RESULT_LABEL, variableLabel, type ResultKind } from "../model/results.t
 import { clearHighlight, highlightDevice, highlightNet, parseTraceTarget } from "../model/crossprobe.ts";
 import { actions, simData, useApp } from "../store.ts";
 import { usePanels } from "./panels.ts";
-import { addableVariables, fmtValue, shownVariables, type Curve } from "./waveview.ts";
+import { addableVariables, checkCalcExpr, fmtValue, shownVariables, type Curve } from "./waveview.ts";
 import { RunStatus } from "./RunStatus.tsx";
 import { OverlayMenu } from "./RunHistory.tsx";
 import { Dropdown } from "./Dropdown.tsx";
@@ -21,10 +21,11 @@ import { Icon } from "./Icon.tsx";
 import { Select } from "./Select.tsx";
 import { saveFromViewer, takeMarks, wantedView } from "../specs-run.ts";
 import { valueAt } from "../../../core/measure.ts";
-import { evalWaveExpr, type WindowKind } from "../../../core/wavemath.ts";
+import type { WindowKind } from "../../../core/wavemath.ts";
 import { eng } from "../../../core/format.ts";
 import { familyColor, LEFT, MAX_LEGEND, RIGHT, type Hover, type PlotMode } from "./wave-axes.ts";
 import { drawOverlay, drawPlot, type PlotMeta } from "./wave-draw.ts";
+import { panY, valueAtPixel, zoomY, type YRange } from "./wave-yrange.ts";
 import { addButton, Choice, PoleZeroTable } from "./WaveParts.tsx";
 import { useExportEvent, useProbedSignals, useStopOnEscape, useWaveView } from "./wave-hooks.ts";
 import { SP_VIEW_LABEL, spViews, type SpView } from "./wave-rf.ts";
@@ -37,6 +38,9 @@ import "./analyses.css";
 
 /** Measurements shown before any are added. Analyses not listed here show all of theirs. */
 const DEFAULT_MEAS: Partial<Record<ResultKind, string[]>> = { tran: ["Pk-Pk", "Period", "Rise", "Fall"] };
+/** Curves listed in the signal table before "Show all". */
+const MAX_ROWS = 200;
+
 /** The measurements chosen per view, kept while the app is open. */
 let savedMeas: Record<string, string[] | "all"> = {};
 
@@ -64,6 +68,9 @@ export function Waveforms() {
   const [calcErr, setCalcErr] = useState<string | null>(null);
   const [calcOpen, setCalcOpen] = useState(false);
   const [range, setRange] = useState<[number, number] | null>(null);
+  // Manual value ranges, per lane (`laneKey`); a lane without one follows what is visible.
+  const [yZoom, setYZoom] = useState<Record<string, YRange>>({});
+  const [allRows, setAllRows] = useState(false);
   const [cursors, setCursors] = useState<{ a: number | null; b: number | null }>({ a: null, b: null });
   const hoverRef = useRef<Hover | null>(null);
   const bandRef = useRef<[number, number] | null>(null);
@@ -108,8 +115,12 @@ export function Waveforms() {
   const resultKey = sim.plots.length ? `${sim.plots.length}|${sim.seconds}|${sim.plots[0].points}` : "";
   useEffect(() => {
     setRange(null);
+    setYZoom({});
     setCursors({ a: null, b: null });
   }, [set?.kind, mode, resultKey]);
+  const laneKeys = lanes.map((l, i) => `${i}:${l.title}`);
+  const yViews = useMemo(() => laneKeys.map((k) => yZoom[k] ?? null), [laneKeys.join("|"), yZoom]);
+  const yZoomed = laneKeys.some((k) => yZoom[k]);
 
   const runningNow = sim.status === "running";
   useStopOnEscape(runningNow);
@@ -150,9 +161,9 @@ export function Waveforms() {
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || !set) return;
-    plotMetaRef.current = drawPlot(canvas, { set, mode, shown, lanes, points, x0, x1, xLog, xUnit, palette, families, colour, alpha, smith });
+    plotMetaRef.current = drawPlot(canvas, { set, mode, shown, lanes, points, x0, x1, xLog, xUnit, palette, families, colour, alpha, smith, yViews });
     drawOverlayRef.current();
-  }, [set, mode, shown, lanes, points, x0, x1, palette, size, smith]);
+  }, [set, mode, shown, lanes, points, x0, x1, palette, size, smith, yViews]);
 
   // ---------- drawing (lightweight overlay: zoom band, cursors, hover crosshair & readout) ----------
   drawOverlayRef.current = () => {
@@ -180,6 +191,20 @@ export function Waveforms() {
     return [lo, lo + span];
   };
   const drag = useRef<{ x: number; t: number; moved: boolean; cursor: "a" | "b" | null } | null>(null);
+  /** The lane under a pointer height, with where it is drawn and the range it shows. */
+  const laneAt = (clientY: number) => {
+    const meta = plotMetaRef.current;
+    if (!meta) return null;
+    const py = clientY - overlayRef.current!.getBoundingClientRect().top;
+    const i = meta.laneScale.findIndex((l) => py >= l.top && py <= l.top + l.height);
+    if (i < 0 || !laneKeys[i]) return null;
+    const l = meta.laneScale[i];
+    return { key: laneKeys[i], py, top: l.top, height: l.height, range: [l.lo, l.hi] as YRange };
+  };
+  /** True over the value-axis strip left of the plot. */
+  const onAxis = (clientX: number) => clientX - overlayRef.current!.getBoundingClientRect().left < LEFT;
+  // Dragging on the value axis: pans that lane's values (Shift: scales them).
+  const yDrag = useRef<{ key: string; py: number; top: number; height: number; range: YRange; scale: boolean } | null>(null);
   /** The cursor whose line is within a few pixels of the pointer. */
   const cursorNear = (clientX: number): "a" | "b" | null => {
     const r = overlayRef.current!.getBoundingClientRect();
@@ -203,9 +228,19 @@ export function Waveforms() {
     if (!el || !set) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+      if (mode === "smith") return;
+      if (e.shiftKey || onAxis(e.clientX)) {
+        // Zoom the value axis of the lane under the pointer, around the value at the pointer.
+        const lane = laneAt(e.clientY);
+        if (!lane) return;
+        const delta = e.deltaY || e.deltaX;
+        const at = valueAtPixel(lane.range, lane.top, lane.height, lane.py);
+        setYZoom((z) => ({ ...z, [lane.key]: zoomY(lane.range, at, Math.exp(delta * 0.0015)) }));
+        return;
+      }
+      if (e.altKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
         // Pan.
-        const d = ((e.shiftKey ? e.deltaY || e.deltaX : e.deltaX) / (el.clientWidth - LEFT - RIGHT)) * (x1 - x0);
+        const d = ((e.altKey ? e.deltaY || e.deltaX : e.deltaX) / (el.clientWidth - LEFT - RIGHT)) * (x1 - x0);
         if (range) setRange(clampRange(x0 + d, x1 + d));
         return;
       }
@@ -218,8 +253,17 @@ export function Waveforms() {
   });
 
   async function exportPng() {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
+    const base = canvasRef.current;
+    if (!base) return;
+    // The plot and its overlay (cursors, markers, value labels) as one picture.
+    const overlay = overlayRef.current;
+    const canvas = document.createElement("canvas");
+    canvas.width = base.width;
+    canvas.height = base.height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.drawImage(base, 0, 0);
+    if (overlay && overlay.width && overlay.height) ctx.drawImage(overlay, 0, 0, overlay.width, overlay.height, 0, 0, canvas.width, canvas.height);
     const blob: Blob | null = await new Promise((r) => canvas.toBlob(r, "image/png"));
     if (blob) await (await backend()).saveFile(`${cellName}-${set?.kind ?? "waveforms"}.png`, new Uint8Array(await blob.arrayBuffer()), dir ?? undefined);
   }
@@ -287,7 +331,7 @@ export function Waveforms() {
   }
 
   const dx = cursors.a !== null && cursors.b !== null ? real(cursors.b) - real(cursors.a) : null;
-  const rows = curves.slice(0, 200);
+  const rows = allRows ? curves : curves.slice(0, MAX_ROWS);
   const valueOf = (c: Curve, at: number | null) => {
     if (at === null || c.x.length === 0 || at < c.x[0] || at > c.x[c.x.length - 1]) return null;
     const v = valueAt(c.x, c.y, at);
@@ -314,23 +358,13 @@ export function Waveforms() {
     const raw = calcExpr.trim();
     if (!raw) return;
     const expr = raw.startsWith("=") ? raw.slice(1).trim() : raw;
-    const fam = set.families[0];
-    if (fam) {
-      try {
-        evalWaveExpr(
-          expr,
-          fam.x,
-          (vn) => {
-            const c = fam.columns.get(vn);
-            return c ? { re: c.re, ...(c.im ? { im: c.im } : {}) } : null;
-          },
-          set.x.unit,
-        );
-      } catch (e) {
-        setCalcErr((e as Error).message);
-        return;
-      }
+    const checked = checkCalcExpr(set, expr);
+    if ("error" in checked) {
+      setCalcErr(checked.error);
+      return;
     }
+    // Signals a large result has not sent yet are fetched now; the trace plots when they arrive.
+    if (checked.pending.length) void actions.loadSignals(checked.pending);
     setCalcErr(null);
     actions.toggleTrace(`=${expr}`);
     setCalcExpr("");
@@ -505,7 +539,12 @@ export function Waveforms() {
             </table>
           </div>
         )}
-        {mode !== "smith" && curves.length > rows.length && <p className="muted small">Showing {rows.length} of {curves.length} curves in this table.</p>}
+        {mode !== "smith" && curves.length > MAX_ROWS && (
+          <p className="wave-rows" data-wave="rows">
+            {allRows ? `All ${curves.length} curves listed.` : `Showing ${rows.length} of ${curves.length} curves in this table; the plot draws all of them.`}
+            <button className="link" onClick={() => setAllRows(!allRows)}>{allRows ? `Show first ${MAX_ROWS}` : "Show all"}</button>
+          </p>
+        )}
         {mode === "default" && set.kind === "tran" && dx !== null && dx !== 0 && <div className="cursor-read"><span>1/Δt</span>{fmtValue(1 / Math.abs(dx), "Hz", 6)}</div>}
         {mode !== "smith" && xLog && cursors.a !== null && cursors.b !== null && cursors.a !== cursors.b && <div className="cursor-read"><span>2 ÷ 1</span>{`${Number((10 ** (cursors.b - cursors.a)).toPrecision(5))} × (${Number((cursors.b - cursors.a).toFixed(3))} decades)`}</div>}
         {mode !== "smith" && curves.length === 0 && <p className="wave-none">Nothing plotted yet. Double-click a wire in the drawing{addable.length > 0 ? ", or add a signal above" : ""}.</p>}
@@ -583,7 +622,7 @@ export function Waveforms() {
             )}
           </>
         )}
-        {hints && <p className="wave-foot">{mode === "smith" ? "Hover over a trace to read impedance (Z), admittance (Y), return loss and VSWR · circle = start freq, square = stop freq" : "Drag to zoom · wheel zooms · Shift + wheel pans · drag a cursor to move it"}</p>}
+        {hints && <p className="wave-foot">{mode === "smith" ? "Hover over a trace to read impedance (Z), admittance (Y), return loss and VSWR · circle = start freq, square = stop freq" : "Drag to zoom · wheel zooms · Alt + wheel pans · Shift + wheel or the value axis zooms values · drag the value axis to pan it · double-click to fit"}</p>}
       </div>
       <div className="wave-main">
         <div className="wave-bar wave-toolbar">
@@ -631,7 +670,8 @@ export function Waveforms() {
             <>
               {canOverlay && <button className={`ghost${stacked ? "" : " on"}`} onClick={() => setStacked(!stacked)} aria-pressed={!stacked} title="Draw every signal on one axis instead of one lane each">Overlay</button>}
               <button className={`ghost${points ? " on" : ""}`} onClick={() => setPoints(!points)} aria-pressed={points} title="Mark every point the simulator calculated">Points</button>
-              <button className="ghost" onClick={() => setRange(null)} disabled={!range} title="Show the whole simulation (or double-click the plot)">Fit</button>
+              <button className="ghost" onClick={() => setYZoom({})} disabled={!yZoomed} title="Range the value axes to what is visible again (or double-click the value axis)">Auto Y</button>
+              <button className="ghost" onClick={() => (setRange(null), setYZoom({}))} disabled={!range && !yZoomed} title="Show the whole simulation (or double-click the plot)">Fit</button>
             </>
           )}
           <OverlayMenu />
@@ -651,6 +691,14 @@ export function Waveforms() {
             className="wave-canvas"
             onPointerDown={(e) => {
               if (e.button !== 0 || mode === "smith") return;
+              if (onAxis(e.clientX)) {
+                const lane = laneAt(e.clientY);
+                if (lane) {
+                  yDrag.current = { ...lane, scale: e.shiftKey };
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                }
+                return;
+              }
               drag.current = { x: e.clientX, t: xAt(e.clientX), moved: false, cursor: e.shiftKey ? null : cursorNear(e.clientX) };
               e.currentTarget.setPointerCapture(e.pointerId);
             }}
@@ -659,6 +707,22 @@ export function Waveforms() {
                 const r = e.currentTarget.getBoundingClientRect();
                 smithPtrRef.current = { x: e.clientX - r.left, y: e.clientY - r.top };
                 e.currentTarget.style.cursor = "crosshair";
+                scheduleOverlay();
+                return;
+              }
+              const yd = yDrag.current;
+              if (yd) {
+                const py = e.clientY - e.currentTarget.getBoundingClientRect().top;
+                const span = yd.range[1] - yd.range[0];
+                const next = yd.scale
+                  ? zoomY(yd.range, valueAtPixel(yd.range, yd.top, yd.height, yd.py), Math.exp((yd.py - py) * 0.01))
+                  : panY(yd.range, ((py - yd.py) / yd.height) * span);
+                setYZoom((z) => ({ ...z, [yd.key]: next }));
+                return;
+              }
+              if (!drag.current && onAxis(e.clientX)) {
+                e.currentTarget.style.cursor = "ns-resize";
+                hoverRef.current = null;
                 scheduleOverlay();
                 return;
               }
@@ -678,6 +742,10 @@ export function Waveforms() {
             }}
             onPointerUp={(e) => {
               if (mode === "smith") return;
+              if (yDrag.current) {
+                yDrag.current = null;
+                return;
+              }
               const d = drag.current;
               drag.current = null;
               bandRef.current = null;
@@ -692,7 +760,16 @@ export function Waveforms() {
               smithPtrRef.current = null;
               scheduleOverlay();
             }}
-            onDoubleClick={() => mode !== "smith" && setRange(null)}
+            onDoubleClick={(e) => {
+              if (mode === "smith") return;
+              if (onAxis(e.clientX)) {
+                const lane = laneAt(e.clientY);
+                if (lane) setYZoom(({ [lane.key]: _, ...rest }) => rest);
+                return;
+              }
+              setRange(null);
+              setYZoom({});
+            }}
           />
         </div>
       </div>

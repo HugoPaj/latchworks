@@ -9,7 +9,7 @@ import { deflateRawSync } from "node:zlib";
 import type { GdsLibrary } from "../core/gds.ts";
 import { exportGds, exportOasis, flattenLayout, gdsToLayout, generateLayoutFromCell, layoutToGds, type LayoutCell } from "../core/layout.ts";
 import { flipRef, rotateRef } from "../core/layout-hierarchy.ts";
-import { isOasis, OasisError, readOasis, writeOasis } from "../core/oasis.ts";
+import { isOasis, OasisError, pathOutline, readOasis, writeOasis } from "../core/oasis.ts";
 import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
 import { sampleLibrary } from "./fixtures/oasis-sample.ts";
 import { toCircuit } from "../core/model/circuit.ts";
@@ -48,8 +48,26 @@ test("OASIS: every element reads back as written", () => {
 test("OASIS: names and widths it cannot hold are refused with what to change", () => {
   const lib = sampleLibrary();
   assert.throws(() => writeOasis({ ...lib, cells: [{ ...lib.cells[0], name: "has space" }] }), (e: Error) => e instanceof OasisError && /rename "has space"/.test(e.message));
-  assert.throws(() => writeOasis({ ...lib, cells: [{ name: "c", paths: [{ layer: 1, datatype: 0, width: 15, points: [[0, 0], [10, 0]] }] }] }), /needs an even width/);
   assert.throws(() => writeOasis({ ...lib, cells: [{ name: "c", texts: [{ layer: 1, texttype: 0, x: 0, y: 0, text: "µ" }] }] }), /printable ASCII/);
+});
+
+test("OASIS: a path of odd width is written as the polygon it covers", () => {
+  const lib = sampleLibrary();
+  const odd = { ...lib, cells: [{ name: "c", paths: [{ layer: 1, datatype: 0, width: 15, points: [[0, 0], [100, 0], [100, 100]] as [number, number][] }, { layer: 2, datatype: 0, width: 15, pathtype: 2 as const, points: [[0, 0], [100, 0]] as [number, number][] }] }] };
+  const back = readOasis(writeOasis(odd)).cells[0];
+  assert.equal(back.paths?.length ?? 0, 0);
+  assert.equal(back.polygons!.length, 2);
+  const area = (pts: [number, number][]) => Math.abs(pts.reduce((a, p, i) => a + p[0] * pts[(i + 1) % pts.length][1] - pts[(i + 1) % pts.length][0] * p[1], 0)) / 2;
+  // The bent path, 15 wide (7 on its left, 8 on its right), mitred at the bend: a 108 × 15 bar and
+  // a 15 × 93 leg.
+  const bent = back.polygons!.find((p) => p.layer === 1)!.points;
+  assert.equal(area(bent), 108 * 15 + 15 * 93);
+  // The flush ends: exactly 15 across, the extended one 15 longer.
+  const ext = back.polygons!.find((p) => p.layer === 2)!.points;
+  const ys = ext.map((p) => p[1]), xs = ext.map((p) => p[0]);
+  assert.equal(Math.max(...ys) - Math.min(...ys), 15);
+  assert.ok(Math.abs(Math.max(...xs) - Math.min(...xs) - 115) <= 1);
+  assert.deepEqual(pathOutline([[0, 0], [100, 0]], 15, false), [[0, 7], [100, 7], [100, -8], [0, -8]]);
 });
 
 test("OASIS: CBLOCK decompression round-trips, and corrupt, cut-short or foreign files say what to do", () => {

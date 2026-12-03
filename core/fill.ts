@@ -7,7 +7,7 @@
 // marker layer. Pure: PDK-agnostic.
 
 import type { Pdk } from "./pdk.ts";
-import { chipArea, densityReport, densityRules, unionArea, type DensityReport } from "./density.ts";
+import { chipArea, densityReport, densityRules, unionArea, windowsOver, type DensityReport } from "./density.ts";
 import { SpatialIndex, bboxOf, flattenLayout, grow, overlaps } from "./layout-spatial.ts";
 import { LAYER, newShapeId, type Box, type LayerName, type LayoutCell, type LayoutRect } from "./layout-types.ts";
 
@@ -80,7 +80,14 @@ export function addFill(layout: LayoutCell, pdk: Pdk, opts: FillOptions = {}): F
     const nx = Math.floor((area.x2 - area.x1 - 2 * margin + f.spacing) / px), ny = Math.floor((area.y2 - area.y1 - 2 * margin + f.spacing) / py);
     // Centre the array in the chip, then take every free site; stop short of the layer's maximum.
     const x0 = snap(area.x1 + (area.x2 - area.x1 - (nx * px - f.spacing)) / 2), y0 = snap(area.y1 + (area.y2 - area.y1 - (ny * py - f.spacing)) / 2);
-    const target = r.max !== undefined ? r.max - 0.05 : Infinity;
+    // Fill each window toward just under its maximum: a margin of 5 % of the chip, or half the
+    // window between the limits when they are closer than that, so the target stays inside [min, max].
+    const target = r.max !== undefined ? r.max - Math.min(0.05, Math.max(0, r.max - (r.min ?? 0)) / 2) : Infinity;
+    const wins = windowsOver(area, r.window, r.step ?? r.window / 2);
+    const winIx = new SpatialIndex(wins.map((w, k) => ({ ...w, k })));
+    const winCovered = wins.map((w) => unionArea(drawn, w));
+    const winArea = wins.map((w) => (w.x2 - w.x1) * (w.y2 - w.y1));
+    const clip = (a: Box, b: Box) => Math.max(0, Math.min(a.x2, b.x2) - Math.max(a.x1, b.x1)) * Math.max(0, Math.min(a.y2, b.y2) - Math.max(a.y1, b.y1));
     const sites: Box[] = [];
     if (f.over) {
       // A stripe across each fill shape of the other layer, past both its ends.
@@ -99,15 +106,24 @@ export function addFill(layout: LayoutCell, pdk: Pdk, opts: FillOptions = {}): F
     const ordered = [...sites.filter((_, k) => (k + Math.floor(k / Math.max(1, nx))) % 2 === 0), ...sites.filter((_, k) => (k + Math.floor(k / Math.max(1, nx))) % 2 === 1)];
     let n = 0;
     for (const b of ordered) {
-      if (covered / chip >= target) break;
+      // Per window: a site goes in where a window it touches is still under the target and none
+      // it touches would go over it.
+      const inWins = winIx.query(b).filter((w) => clip(w, b) > 0);
+      if (!inWins.length) continue;
+      if (!inWins.some((w) => winCovered[w.k] / winArea[w.k] < target)) continue;
+      if (inWins.some((w) => (winCovered[w.k] + clip(w, b)) / winArea[w.k] > target)) continue;
       if (blocked.query(b).some((k) => overlaps(k, b))) continue;
       shapes.push({ id: newShapeId("f"), layer, ...b, role: "fill" } satisfies LayoutRect);
       covered += (b.x2 - b.x1) * (b.y2 - b.y1);
+      for (const w of inWins) winCovered[w.k] += clip(w, b);
       n++;
     }
     added[layer] = n;
+    const low = r.min !== undefined ? wins.filter((w, k) => winCovered[k] / winArea[k] < r.min!).length : 0;
     if (r.min !== undefined && covered / chip < r.min)
       notes.push(`${LAYER[layer].label}: fill reaches ${((covered / chip) * 100).toFixed(1)}%, short of ${(r.min * 100).toFixed(0)}% (${r.rule ?? "density"}): the drawn shapes and their keep-out leave too little room. Make the chip area larger, or draw wider ${LAYER[layer].label} straps, then fill again.`);
+    else if (low)
+      notes.push(`${LAYER[layer].label}: ${low} density window${low === 1 ? "" : "s"} stay below ${(r.min! * 100).toFixed(0)}% (${r.rule ?? "density"}) after fill: drawn shapes and their keep-out crowd them. Move or spread the shapes there, or draw ${LAYER[layer].label} straps in them, then fill again.`);
   }
   const out = { ...cell, shapes };
   const after = densityReport(out, pdk);

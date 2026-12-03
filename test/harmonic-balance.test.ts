@@ -232,9 +232,10 @@ test("hbThd skips missing even harmonics in differential circuits and hbImd3/OIP
   close(imd.im3High, 1e-3);
   close(imd.dbc, -60);
   close(hbOip3(out, 10e6, 11e6), 30, 1e-9); // 0 dBV + 60/2 = +30 dBV
-  close(hbIip3(out, 10e6, 11e6, inp), 10, 1e-9); // +30 - 20 = +10 dBV
+  close(hbIip3(out, 10e6, 11e6, { voltage: inp }), 10, 1e-9); // +30 - 20 = +10 dBV
   close(hbOip3(out, 10e6, 11e6, 50), dbm(1.0, 50) + 30, 1e-9);
-  close(hbIip3(out, 10e6, 11e6, 20, 50), dbm(1.0, 50) + 10, 1e-9);
+  close(hbIip3(out, 10e6, 11e6, { gainDb: 20, zLoad: 50 }), dbm(1.0, 50) + 10, 1e-9);
+  close(hbIip3(out, 10e6, 11e6, { availableDbm: -20 }), -20 + 30, 1e-9); // P_avs + |IMD3| / 2
 });
 
 test("adaptForXyce strips .pz and trnoise with warnings, includes i(*) in HB_PRINT when requested, and adaptForVacask keeps 4-terminal BJTs", () => {

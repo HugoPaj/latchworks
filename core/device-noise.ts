@@ -1,0 +1,353 @@
+// The noise a phase-noise transient injects (`sim.pnoise`, ngspice `trnoise`): every resistor's
+// thermal noise and every transistor's own noise, at the top level and inside every block.
+// Pure: runs in the UI, the CLI and tests.
+//
+// - Resistors (ideal and the package's): 4kT/R as a white current in parallel; a package
+//   resistor's R comes from its measured `noise.resistance`.
+// - MOSFETs: drain-current thermal and 1/f noise, cyclostationary: a 0 V source senses the drain
+//   current and a B-source between drain and source draws unit noise times √S(Id(t)), with
+//   S(Id) read from the package's measured tables (core/pdk.ts PdkDeviceNoise) through ngspice's
+//   pwl() over ln|Id|. The noise follows the device through the cycle (none while it is off), as
+//   a real oscillator's does.
+// - Bipolars: collector and base shot noise 2q|Ic(t)| and 2q|Ib(t)|, and base 1/f noise.
+//
+// ngspice's trnoise, as measured on ngspice 47 (test/phase-noise-engine.test.ts):
+//   trnoise(NA NT 0 0)      white, one-sided S = 2·NA²·NT up to 1/(2·NT);
+//   trnoise(0 NT α NAMP)    1/f^α, one-sided S(f) = 2·NT·NAMP²·(2π·f·NT)^−α (Kasdin's filter;
+//                           1/(π·f) at NAMP = 1, α = 1, whatever NT).
+// A B-source multiplies a unit source (rms 1) by the coefficient that gives the density.
+
+import type { Circuit, DeviceInstance, Instance, SourceInstance, Subcircuit } from "./netlist.ts";
+import { findDevice, type Pdk, type PdkDevice, type PdkDeviceNoise, type PdkMosNoiseTable } from "./pdk.ts";
+import { fmt } from "./expr.ts";
+
+/** Boltzmann's constant, J/K, and the elementary charge, C. */
+export const BOLTZMANN = 1.380649e-23;
+export const ELECTRON = 1.602176634e-19;
+
+/** One-sided density (units²/Hz) of ngspice's trnoise(NA NT 0 0) below 1/(2·NT). */
+export const whiteDensity = (na: number, nt: number) => 2 * na * na * nt;
+
+/** One-sided density at f of ngspice's trnoise(0 NT α NAMP). */
+export const flickerDensity = (namp: number, nt: number, alpha: number, f: number) => 2 * nt * namp * namp * (2 * Math.PI * f * nt) ** -alpha;
+
+/**
+ * Transient-noise source settings for a white density (V/√Hz or A/√Hz) up to `fmax`, plus an
+ * optional 1/f^alpha part whose density is `flicker.k / f^alpha` (units²/Hz): samples every
+ * 1/(2·fmax) seconds, with the rms and the 1/f amplitude that give those densities.
+ */
+export function trnoiseFromDensity(density: number, fmax: number, flicker?: { k: number; alpha: number }): { rms: number; step: number; alpha?: number; amp?: number } {
+  if (!(density >= 0) || !(fmax > 0)) throw new Error("Transient noise needs a density of zero or more and a bandwidth above zero.");
+  const step = 1 / (2 * fmax);
+  const out: { rms: number; step: number; alpha?: number; amp?: number } = { rms: density * Math.sqrt(fmax), step };
+  if (flicker && flicker.k > 0) {
+    if (!(flicker.alpha > 0 && flicker.alpha < 2)) throw new Error("Transient 1/f noise needs an exponent above 0 and below 2 (ngspice's trnoise).");
+    out.alpha = flicker.alpha;
+    out.amp = Math.sqrt(flicker.k / flickerDensity(1, step, flicker.alpha, 1));
+  }
+  return out;
+}
+
+/** White thermal-noise current density of a resistor, A/√Hz (one-sided): √(4kT/R). */
+export const resistorNoiseDensity = (ohms: number, celsius = 27) => Math.sqrt((4 * BOLTZMANN * (celsius + 273.15)) / ohms);
+
+/** g(j, b) = j / (0.5 + √(0.25 + j/b)): the EKV shape of a MOSFET's gm against its current per square. */
+export const ekvShape = (j: number, b: number) => j / (0.5 + Math.sqrt(0.25 + j / b));
+
+type MosNoise = Extract<PdkDeviceNoise, { kind: "mos" }>;
+
+/** Current per µm of width the tables are read over at run time: 10⁻¹⁶ A/µm (off) up to ten times the highest measured. */
+const J_FLOOR = 1e-16;
+
+/**
+ * Generic long-channel MOS noise for a device the package has not measured, as a table at the
+ * given length: thermal 4kT·γ·gm with γ/n ≈ ½ (2q·Id in weak inversion, 4kT·⅔·gm/1.3 in strong)
+ * over the EKV shape with a specific current of 0.3 µA per square; no 1/f noise.
+ */
+export function genericMosNoise(l: number): MosNoise {
+  const j = Array.from({ length: 21 }, (_, k) => 10 ** (-12 + k / 2));
+  return { kind: "mos", lengths: [{ l, j, th: j.map((x) => (2 * ELECTRON * ekvShape(x * l, 3e-7)) / l) }], celsius: 27, measured: "generic long-channel estimate" };
+}
+
+/** ln S at ln j on one length's table: linear between points, slope `lowSlope` below the first, the last segment's slope above. */
+function lnAt(t: PdkMosNoiseTable, ys: number[], lowSlope: number, lnj: number): number {
+  const x = t.j.map(Math.log);
+  const y = ys.map((v) => Math.log(Math.max(v, 1e-300)));
+  if (lnj <= x[0]) return y[0] + lowSlope * (lnj - x[0]);
+  for (let i = 1; i < x.length; i++) if (lnj <= x[i]) return y[i - 1] + ((y[i] - y[i - 1]) * (lnj - x[i - 1])) / (x[i] - x[i - 1]);
+  const n = x.length - 1;
+  return y[n] + ((y[n] - y[n - 1]) / (x[n] - x[n - 1] || 1)) * (lnj - x[n]);
+}
+
+/** ln S per µm of width at length l and current per µm j: log-log between the two nearest lengths (the end ones outside). */
+function lnPerWidth(noise: MosNoise, l: number, j: number, which: "th" | "fl"): number | null {
+  const tables = [...noise.lengths].sort((a, b) => a.l - b.l).filter((t) => (which === "th" ? t.th : t.fl)?.length === t.j.length);
+  if (!tables.length) return null;
+  const lnj = Math.log(Math.max(j, 1e-300));
+  const read = (t: PdkMosNoiseTable) => lnAt(t, which === "th" ? t.th : t.fl!, which === "th" ? 1 : 2, lnj);
+  if (l <= tables[0].l) return read(tables[0]);
+  for (let i = 1; i < tables.length; i++) {
+    if (l <= tables[i].l) {
+      const a = Math.log(tables[i - 1].l), b = Math.log(tables[i].l);
+      return read(tables[i - 1]) + ((read(tables[i]) - read(tables[i - 1])) * (Math.log(l) - a)) / (b - a);
+    }
+  }
+  return read(tables[tables.length - 1]);
+}
+
+/** Drain thermal and 1/f noise of a MOSFET at drain current `id`, A²/Hz (1/f part at 1 Hz). */
+export function mosNoise(noise: MosNoise, w: number, l: number, m: number, id: number, celsius = noise.celsius): { thermal: number; flicker1Hz: number; ef: number } {
+  const wm = w * m;
+  const j = Math.abs(id) / wm;
+  const th = lnPerWidth(noise, l, j, "th");
+  const fl = lnPerWidth(noise, l, j, "fl");
+  const tRatio = (celsius + 273.15) / (noise.celsius + 273.15);
+  return { thermal: th === null ? 0 : wm * Math.exp(th) * tRatio, flicker1Hz: fl === null ? 0 : wm * Math.exp(fl), ef: noise.ef ?? 1 };
+}
+
+/** The current grid (per µm of width) a device's run-time table uses: the measured currents of its nearest length, and the ends. */
+function runGrid(noise: MosNoise, l: number): number[] {
+  const near = [...noise.lengths].sort((a, b) => Math.abs(Math.log(a.l / l)) - Math.abs(Math.log(b.l / l)))[0];
+  const js = [...near.j].sort((a, b) => a - b);
+  return [J_FLOOR, ...js.filter((x) => x > J_FLOOR), 10 * js[js.length - 1]];
+}
+
+/** A package resistor's resistance from its measured noise data, Ω. */
+export function pdkResistance(noise: Extract<PdkDeviceNoise, { kind: "resistor" }>, w: number, l: number, m: number): number {
+  const r = noise.resistance;
+  return (r.rsh * l + r.rc) / Math.max(w - r.dw, 1e-3 * w) / Math.max(m, 1);
+}
+
+export interface PhaseNoiseInjectionOptions {
+  /** Bandwidth of the white noise, Hz. */
+  fmax: number;
+  /** Amplitude scale of every source (taken off the result again). */
+  scale: number;
+  celsius: number;
+  /** Length of the transient, s: bounds the 1/f sources' sample count. */
+  stop: number;
+  /** Transistors' own noise (default on). */
+  devices?: boolean;
+  /** Their 1/f noise (default on). */
+  flicker?: boolean;
+  /** Extra white density between the output and its reference, A/√Hz. */
+  extra?: { density: number; p: string; n: string };
+}
+
+/** What the phase-noise transient was given: shown with the result so nobody mistakes what was modelled. */
+export interface PhaseNoiseInjection {
+  /** Ideal resistors with 4kT/R. */
+  resistors: number;
+  /** The package's resistors with 4kT/R from their measured resistance. */
+  pdkResistors: number;
+  /** MOSFETs with drain thermal noise (cyclostationary). */
+  mos: number;
+  /** Bipolars with collector and base shot noise. */
+  bjt: number;
+  /** Devices with 1/f noise. */
+  flicker: number;
+  /** White-noise bandwidth, Hz. */
+  fmaxHz: number;
+  /** Highest frequency of the 1/f sources, Hz (their sample count is bounded). */
+  flickerFmaxHz: number | null;
+  /** Extra density across the output, A/√Hz. */
+  extraDensity: number | null;
+  scale: number;
+  /** Parts given noise from an estimate, and why. */
+  assumed: string[];
+  /** Parts left noiseless, and why (diodes, capacitors and inductors are noiseless by nature). */
+  skipped: string[];
+}
+
+/** The most 1/f samples a source may draw (ngspice holds them all: 8 bytes each). */
+export const FLICKER_MAX_SAMPLES = 2 ** 20;
+
+const safe = (id: string) => id.replace(/[^A-Za-z0-9_]/g, "_");
+
+interface Ctx {
+  pdk: Pdk;
+  o: Required<Omit<PhaseNoiseInjectionOptions, "extra">>;
+  /** White unit source: trnoise(1 nt 0 0); density 2·nt. */
+  nt: number;
+  /** 1/f unit sources' step. */
+  ntf: number;
+  summary: PhaseNoiseInjection;
+  assumedDevices: Set<string>;
+}
+
+const deviceParams = (dev: PdkDevice, inst: DeviceInstance) => {
+  const p: Record<string, number> = {};
+  for (const [k, def] of Object.entries(dev.params)) p[k] = inst.params?.[k] ?? def.default;
+  return p;
+};
+const pinOf = (dev: PdkDevice, role: string) => dev.pins.find((p) => p.role === role)?.name;
+
+/** Unit sources (white, and 1/f of exponent `ef`), each `V<name> <name> 0`. */
+function unitWhite(name: string, ctx: Ctx): SourceInstance {
+  return { id: name, source: "voltage", conn: { p: name, n: "0" }, dc: 0, trnoise: { rms: 1, step: ctx.nt, alpha: 0, amp: 0 } };
+}
+function unitFlicker(name: string, ef: number, ctx: Ctx): SourceInstance {
+  return { id: name, source: "voltage", conn: { p: name, n: "0" }, dc: 0, trnoise: { rms: 0, step: ctx.ntf, alpha: ef, amp: 1 } };
+}
+
+/** `sqrt(i(V)²+i0²)`: the sensed current's magnitude, smooth through zero. */
+const magnitude = (sense: string, i0: number) => `sqrt(i(V${sense})*i(V${sense})+${fmt(i0 * i0)})`;
+
+function injectMos(inst: DeviceInstance, dev: PdkDevice, ctx: Ctx): Instance[] | null {
+  const d = pinOf(dev, "drain");
+  const s = pinOf(dev, "source");
+  if (!d || !s) return null;
+  const p = deviceParams(dev, inst);
+  const w = p.w, l = p.l, m = p.m ?? 1;
+  if (!(w > 0) || !(l > 0)) return null;
+  const measured = dev.noise?.kind === "mos" ? dev.noise : null;
+  const noise = measured ?? genericMosNoise(l);
+  if (!measured && !ctx.assumedDevices.has(dev.id)) {
+    ctx.assumedDevices.add(dev.id);
+    ctx.summary.assumed.push(`${dev.id}: no measured noise in the package, so a generic long-channel estimate (thermal only, no 1/f). Run node tools/measure-noise.ts ${ctx.pdk.id} --write.`);
+  }
+  const wm = w * m;
+  const id = safe(inst.id);
+  const sense = `pns_${id}`, inner = `pnd_${id}`, uw = `pnw_${id}`, uf = `pnf_${id}`;
+  const dNet = inst.conn[d];
+  const sNet = inst.conn[s];
+  // The B-source draws the unit source times √(S/density of the unit source): exp(½·(ln S − ln density)),
+  // ln S read by pwl() over ln(|Id|/(W·m)) from a table made for this device's size.
+  const grid = runGrid(noise, l);
+  const lnj = `ln(${magnitude(sense, J_FLOOR * wm)}*${fmt(1 / wm)})`;
+  const tRatio = (ctx.o.celsius + 273.15) / (noise.celsius + 273.15);
+  const table = (which: "th" | "fl", unitDensity: number) => grid.map((j) => `${fmt(Math.log(j))},${fmt(0.5 * ((lnPerWidth(noise, l, j, which) ?? -700) + Math.log(wm) - Math.log(unitDensity)))}`).join(",");
+  const terms = [`v(${uw})*exp(pwl(${lnj},${table("th", (2 * ctx.nt) / tRatio)}))`];
+  const out: Instance[] = [
+    { ...inst, conn: { ...inst.conn, [d]: inner } },
+    { id: sense, source: "voltage", conn: { p: dNet, n: inner }, dc: 0 },
+    unitWhite(uw, ctx),
+  ];
+  const hasFlicker = noise.lengths.some((t) => t.fl?.length === t.j.length);
+  if (hasFlicker && ctx.o.flicker) {
+    const ef = Math.min(Math.max(noise.ef ?? 1, 0.05), 1.95);
+    terms.push(`v(${uf})*exp(pwl(${lnj},${table("fl", flickerDensity(1, ctx.ntf, ef, 1))}))`);
+    out.push(unitFlicker(uf, ef, ctx));
+    ctx.summary.flicker++;
+  }
+  out.push({ id: `pn_${id}`, behavioral: "current", conn: { p: dNet, n: sNet }, expr: `${fmt(ctx.o.scale)}*(${terms.join("+")})` });
+  ctx.summary.mos++;
+  return out;
+}
+
+function injectBjt(inst: DeviceInstance, dev: PdkDevice, ctx: Ctx): Instance[] | null {
+  const c = pinOf(dev, "collector");
+  const b = pinOf(dev, "base");
+  const e = pinOf(dev, "emitter");
+  if (!c || !b || !e) return null;
+  const noise = dev.noise?.kind === "bjt" ? dev.noise : null;
+  if (!noise?.flicker && ctx.o.flicker && !ctx.assumedDevices.has(dev.id)) {
+    ctx.assumedDevices.add(dev.id);
+    ctx.summary.assumed.push(`${dev.id}: shot noise only; the package has no measured base 1/f noise. Run node tools/measure-noise.ts ${ctx.pdk.id} --write.`);
+  }
+  const id = safe(inst.id);
+  const sc = `pnsc_${id}`, sb = `pnsb_${id}`, ic = `pnic_${id}`, ib = `pnib_${id}`;
+  const wc = `pnwc_${id}`, wb = `pnwb_${id}`, fb = `pnfb_${id}`;
+  const cNet = inst.conn[c], bNet = inst.conn[b], eNet = inst.conn[e];
+  const k = (2 * ELECTRON) / (2 * ctx.nt);
+  const i0 = 1e-15;
+  const baseTerms = [`v(${wb})*sqrt(${fmt(k)}*${magnitude(sb, i0)})`];
+  const out: Instance[] = [
+    { ...inst, conn: { ...inst.conn, [c]: ic, [b]: ib } },
+    { id: sc, source: "voltage", conn: { p: cNet, n: ic }, dc: 0 },
+    { id: sb, source: "voltage", conn: { p: bNet, n: ib }, dc: 0 },
+    unitWhite(wc, ctx),
+    unitWhite(wb, ctx),
+    { id: `pnc_${id}`, behavioral: "current", conn: { p: cNet, n: eNet }, expr: `${fmt(ctx.o.scale)}*v(${wc})*sqrt(${fmt(k)}*${magnitude(sc, i0)})` },
+  ];
+  const fl = noise?.flicker;
+  if (fl && ctx.o.flicker) {
+    const p = deviceParams(dev, inst);
+    const mult = Math.max(1, (p.m ?? 1) * (p.nx ?? 1));
+    const ef = Math.min(Math.max(fl.ef, 0.05), 1.95);
+    // N uncorrelated parallel emitters sharing total base current Ib = N·Ib1 have PSD
+    // N·kf·(Ib/N)^af = kf·Ib^af·N^(1−af), so amplitude scales by N^((1−af)/2).
+    const kfl = Math.sqrt(fl.kf / flickerDensity(1, ctx.ntf, ef, 1)) * Math.pow(mult, (1 - fl.af) / 2);
+    // √(kf·|Ib|^af) = √kf·|Ib|^(af/2)
+    baseTerms.push(`v(${fb})*${fmt(kfl)}*exp(${fmt(fl.af / 2)}*ln(${magnitude(sb, i0)}))`);
+    out.push(unitFlicker(fb, ef, ctx));
+    ctx.summary.flicker++;
+  }
+  out.push({ id: `pnb_${id}`, behavioral: "current", conn: { p: bNet, n: eNet }, expr: `${fmt(ctx.o.scale)}*(${baseTerms.join("+")})` });
+  ctx.summary.bjt++;
+  return out;
+}
+
+function resistorSource(id: string, p: string, n: string, ohms: number, ctx: Ctx): SourceInstance {
+  return { id: `pn_${safe(id)}`, source: "current", conn: { p, n }, dc: 0, trnoise: trnoiseFromDensity(ctx.o.scale * resistorNoiseDensity(ohms, ctx.o.celsius), ctx.o.fmax) };
+}
+
+function injectList<T extends Instance>(instances: T[], ctx: Ctx, scope: string): Instance[] {
+  const out: Instance[] = [];
+  const where = (id: string) => (scope ? `${scope}/${id}` : id);
+  for (const inst of instances) {
+    if ("passive" in inst && inst.passive === "r") {
+      out.push(inst);
+      if (inst.value > 0) {
+        out.push(resistorSource(inst.id, inst.conn.p, inst.conn.n, inst.value, ctx));
+        ctx.summary.resistors++;
+      }
+      continue;
+    }
+    if (!("device" in inst)) {
+      out.push(inst);
+      continue;
+    }
+    const devInst = inst as DeviceInstance;
+    let dev: PdkDevice;
+    try {
+      dev = findDevice(ctx.pdk, devInst.device);
+    } catch {
+      out.push(inst);
+      continue;
+    }
+    if (dev.kind === "resistor") {
+      out.push(inst);
+      const p = deviceParams(dev, devInst);
+      const plus = pinOf(dev, "plus"), minus = pinOf(dev, "minus");
+      if (dev.noise?.kind === "resistor" && plus && minus && p.w > 0 && p.l > 0) {
+        out.push(resistorSource(devInst.id, devInst.conn[plus], devInst.conn[minus], pdkResistance(dev.noise, p.w, p.l, p.m ?? 1), ctx));
+        ctx.summary.pdkResistors++;
+      } else ctx.summary.skipped.push(`${where(devInst.id)} (${dev.id}): no measured resistance in the package, so no thermal noise. Run node tools/measure-noise.ts ${ctx.pdk.id} --write.`);
+      continue;
+    }
+    if (!ctx.o.devices || (dev.kind !== "nmos" && dev.kind !== "pmos" && dev.kind !== "npn" && dev.kind !== "pnp")) {
+      out.push(inst);
+      continue;
+    }
+    const made = dev.kind === "nmos" || dev.kind === "pmos" ? injectMos(devInst, dev, ctx) : injectBjt(devInst, dev, ctx);
+    if (made) out.push(...made);
+    else {
+      out.push(inst);
+      ctx.summary.skipped.push(`${where(devInst.id)} (${dev.id}): its pins or size could not be read, so it is noiseless.`);
+    }
+  }
+  return out;
+}
+
+/**
+ * The circuit with its noise for a phase-noise transient: every resistor's and (with `devices`)
+ * every transistor's, at the top level and inside every block it defines (each placement of a
+ * block draws its own noise). Raw SPICE blocks stay noiseless and are listed in `skipped`.
+ */
+export function injectPhaseNoise(circuit: Circuit, pdk: Pdk, opts: PhaseNoiseInjectionOptions): { circuit: Circuit; injection: PhaseNoiseInjection } {
+  if (!(opts.fmax > 0)) throw new Error("Phase noise: the noise bandwidth must be above zero.");
+  const nt = 1 / (2 * opts.fmax);
+  const ntf = Math.max(nt, opts.stop > 0 ? opts.stop / FLICKER_MAX_SAMPLES : nt);
+  const summary: PhaseNoiseInjection = { resistors: 0, pdkResistors: 0, mos: 0, bjt: 0, flicker: 0, fmaxHz: opts.fmax, flickerFmaxHz: null, extraDensity: null, scale: opts.scale, assumed: [], skipped: [] };
+  const ctx: Ctx = { pdk, o: { fmax: opts.fmax, scale: opts.scale, celsius: opts.celsius, stop: opts.stop, devices: opts.devices ?? true, flicker: opts.flicker ?? true }, nt, ntf, summary, assumedDevices: new Set() };
+  const subcircuits: Subcircuit[] = (circuit.subcircuits ?? []).map((s) => ({ ...s, instances: injectList(s.instances, ctx, s.name) as Subcircuit["instances"] }));
+  const instances = injectList(circuit.instances, ctx, "");
+  if (opts.extra && opts.extra.density > 0) {
+    instances.push({ id: "pn_extra", source: "current", conn: { p: opts.extra.p, n: opts.extra.n }, dc: 0, trnoise: trnoiseFromDensity(opts.scale * opts.extra.density, opts.fmax) });
+    summary.extraDensity = opts.extra.density;
+  }
+  if (summary.flicker) summary.flickerFmaxHz = 1 / (2 * ntf);
+  if (circuit.rawSubckts?.length) summary.skipped.push(`${circuit.rawSubckts.length} SPICE block${circuit.rawSubckts.length > 1 ? "s" : ""} written as text: noiseless (their parts cannot be read).`);
+  return { circuit: { ...circuit, instances, ...(circuit.subcircuits ? { subcircuits } : {}) }, injection: summary };
+}

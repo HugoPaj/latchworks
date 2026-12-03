@@ -111,7 +111,7 @@ export interface PlotData {
   /** Imaginary parts, present only for complex plots. */
   imag?: Float64Array[];
   /** Which point of a parameter sweep, temperature sweep or Monte Carlo run this plot is. */
-  run?: { index: number; value: number; label: string };
+  run?: { index: number; value: number; label: string; /** A nested sweep's outer value. */ outer?: { value: number; label: string } };
   /** Large results only: where the columns that were not sent can be fetched from. */
   pending?: { result: number; plot: number; missing: number[] };
 }

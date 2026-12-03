@@ -8,6 +8,12 @@
 // any OASIS file: CBLOCK (RFC 1951 deflate) streams, name tables (wherever they sit), modal
 // variables, absolute and relative coordinates, all repetition and point-list kinds,
 // trapezoids, ctrapezoids (as polygons), circles (as polygons), properties and extensions.
+//
+// A path of odd width has no OASIS form (OASIS stores half the width as a whole number): it is
+// written as the polygon it covers (its outline, the extra unit on its left side). A foundry
+// cell copied record for record into GDS (`GdsCell.raw`) is written here from its parsed view:
+// every box, polygon, path, text and placement on its own layer and datatype, but not its GDS
+// properties, which OASIS keeps elsewhere and nothing here reads.
 
 import type { GdsCell, GdsLibrary, GdsRef } from "./gds.ts";
 
@@ -125,8 +131,20 @@ export function writeOasis(lib: GdsLibrary): Uint8Array {
       o.sint(pts[0][1]);
     }
     for (const p of cell.paths ?? []) {
-      if (p.width % 2) throw new OasisError(`OASIS keeps a path's half width as a whole number: the ${p.width} nm path in ${cell.name} needs an even width.`);
       if (p.points.length < 2) throw new OasisError(`A path in ${cell.name} needs at least 2 points.`);
+      if (p.width % 2) {
+        const pts = pathOutline(p.points, p.width, p.pathtype === 2 || p.pathtype === 1);
+        o.byte(REC.POLYGON);
+        o.byte(0b0011_1011); // P X Y D L
+        o.uint(p.layer);
+        o.uint(p.datatype);
+        o.uint(4); // g-deltas
+        o.uint(pts.length - 1);
+        for (let i = 1; i < pts.length; i++) o.gdelta(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+        o.sint(pts[0][0]);
+        o.sint(pts[0][1]);
+        continue;
+      }
       const ext = p.pathtype === 2 || p.pathtype === 1 ? 2 : 1; // flush or half-width (round is written as half-width)
       o.byte(REC.PATH);
       o.byte(0b1111_1011); // E W P X Y D L
@@ -175,6 +193,46 @@ export function writeOasis(lib: GdsLibrary): Uint8Array {
   for (let i = 0; i < pad; i++) o.byte(0);
   o.uint(0);
   return o.bytes();
+}
+
+/**
+ * The outline of a path as a polygon (whole database units): `width` across, the left side
+ * floor(width/2) and the right side the rest from the centre line, mitred at each bend, ending
+ * flush or `extend`ed by half the width past both ends. Repeated points are dropped.
+ */
+export function pathOutline(points: [number, number][], width: number, extend: boolean): [number, number][] {
+  const pts = points.filter((p, i) => i === 0 || p[0] !== points[i - 1][0] || p[1] !== points[i - 1][1]);
+  if (pts.length < 2) throw new OasisError("A path needs two different points.");
+  const left = Math.floor(width / 2), right = width - left;
+  const dir = (a: [number, number], b: [number, number]) => {
+    const dx = b[0] - a[0], dy = b[1] - a[1], n = Math.hypot(dx, dy);
+    return [dx / n, dy / n] as const;
+  };
+  const dirs = pts.slice(1).map((p, i) => dir(pts[i], p));
+  const ends = pts.map((p) => [p[0], p[1]] as [number, number]);
+  if (extend) {
+    const [dx0, dy0] = dirs[0], [dx1, dy1] = dirs[dirs.length - 1];
+    const h = width / 2;
+    ends[0] = [pts[0][0] - dx0 * h, pts[0][1] - dy0 * h];
+    const k = ends.length - 1;
+    ends[k] = [pts[k][0] + dx1 * h, pts[k][1] + dy1 * h];
+  }
+  // One side of the path: offset `d` to the left (positive) of the direction of travel.
+  const side = (d: number): [number, number][] => {
+    const out: [number, number][] = [];
+    for (let i = 0; i < ends.length; i++) {
+      const a = dirs[Math.max(0, i - 1)], b = dirs[Math.min(dirs.length - 1, i)];
+      const na = [-a[1], a[0]], nb = [-b[1], b[0]];
+      // Mitre: the point on both offset lines.
+      const mx = na[0] + nb[0], my = na[1] + nb[1];
+      const dot = mx * nb[0] + my * nb[1];
+      const s = Math.abs(dot) < 1e-9 ? 1 : 1 / dot;
+      out.push([Math.round(ends[i][0] + mx * s * d), Math.round(ends[i][1] + my * s * d)]);
+    }
+    return out;
+  };
+  const l = side(left), r = side(-right).reverse();
+  return [...l, ...r];
 }
 
 // ---------- RFC 1951 raw deflate inflater (browser + Node) ----------

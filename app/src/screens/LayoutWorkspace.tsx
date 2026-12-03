@@ -10,7 +10,7 @@ import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { LAYER, lvsVerdictText, routingStack, type LayerName } from "../../../core/layout.ts";
 import { clearHighlight, toggleSplitLayout } from "../model/crossprobe.ts";
 import { useCrossProbe } from "../model/use-crossprobe.ts";
-import { currentLayout, layoutActions, layoutExtraction, ROUTE_MODES, useLayout, type LayoutTool, type SnapMode } from "../model/layout-store.ts";
+import { currentLayout, layoutActions, layoutExtraction, layoutPointer, ROUTE_MODES, useLayout, type LayoutTool, type SnapMode } from "../model/layout-store.ts";
 import { useApp } from "../store.ts";
 import { Dropdown } from "../ui/Dropdown.tsx";
 import { PanelBoundary } from "../ui/ErrorBoundary.tsx";
@@ -29,8 +29,8 @@ import { useVerifyIssues, VerifyPanel } from "./LayoutVerify.tsx";
 import "../ui/silicon.css";
 
 const TOOLS: [LayoutTool, string, string][] = [
-  ["select", "Select", "Select shapes/instances to cross-probe (V); Shift/Alt+click net to plot"],
-  ["move", "Move", "Drag instances on grid with live ratsnest (M)"],
+  ["select", "Select", "Select shapes/instances to cross-probe and drag them on the grid (V); Shift/Alt+click net to plot"],
+  ["move", "Move", "Drag instances, wires, vias and shapes on grid with live ratsnest (M)"],
   ["route", "Route", "Click-to-route Manhattan metal with auto-vias (W)"],
   ["ruler", "Ruler", "Measure Δx, Δy and distance in µm (K)"],
   ["rect", "Rect", "Draw a rectangle on the active layer (B)"],
@@ -41,6 +41,7 @@ const TOOLS: [LayoutTool, string, string][] = [
   ["pin", "Pin", "Drag a pin box on the metal (Shift+L)"],
   ["label", "Label", "Click to label the net on the metal (L)"],
   ["marknet", "Mark", "Mark a net through vias and placed cells (N; Shift adds)"],
+  ["zoombox", "Zoom box", "Drag a box to zoom into it (Z; Alt+Shift+drag with any tool)"],
 ];
 
 const COMPACT_TOOLS = TOOLS.slice(0, 4);
@@ -345,7 +346,7 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
       if ((e.ctrlKey || e.metaKey) && !e.altKey && (low === "c" || low === "v" || low === "d")) {
         e.preventDefault();
         if (low === "c") layoutActions.copySelection();
-        else if (low === "v") layoutActions.paste();
+        else if (low === "v") layoutActions.paste(layoutPointer.at ?? undefined);
         else layoutActions.duplicateSelection();
         return;
       }
@@ -399,6 +400,7 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
       else if (low === "m") layoutActions.setTool("move");
       else if (low === "w") layoutActions.setTool("route");
       else if (low === "k") layoutActions.setTool("ruler");
+      else if (low === "z" && !e.shiftKey) layoutActions.setTool("zoombox");
       else if (/^[1-7]$/.test(e.key) && !e.shiftKey) {
         const q = quick[Number(e.key) - 1];
         if (q) switchRouteLayer(q[0]);

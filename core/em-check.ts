@@ -44,29 +44,69 @@ export interface EmLimits {
   /** Per layer: "pdk" when the package gives the limit, "generic" when it is the fallback. */
   from: Partial<Record<LayerName, "pdk" | "generic">>;
   source: string;
+  /** Temperature the limits are for (°C), and the factor the reference limits were scaled by. */
+  temperature: number;
+  derating: number;
 }
 
-/** The limits a check uses: the package's `layout.em`, the generic ones where it is silent, then the caller's. */
-export function emLimits(pdk: Pdk | undefined, override?: Partial<Record<LayerName, EmLimit>>): EmLimits {
+/** Reference temperature of the limits when the package gives none (°C). */
+export const EM_REFERENCE_C = 110;
+
+/**
+ * Black's equation, MTTF ∝ J⁻ⁿ·exp(Ea/kT): the factor that keeps the lifetime of a limit given at
+ * `refC` when the wire runs at `tC` (below 1 when hotter). Ea in eV.
+ */
+export function emDerating(tC: number, refC = EM_REFERENCE_C, activationEv = 0.9, exponent = 2): number {
+  const k = 8.617333262e-5; // eV/K
+  const t = tC + 273.15, r = refC + 273.15;
+  return Math.exp((activationEv / (exponent * k)) * (1 / t - 1 / r));
+}
+
+/**
+ * Generic current density of a metal for a package that gives no limit, mA per µm of width per µm
+ * of thickness (0.25 MA/cm², Al-Cu DC at 110 °C, kept low on purpose): a 0.36 µm metal gets
+ * 0.9 mA/µm, a 3 µm top metal 7.5 mA/µm, a 0.1 µm local interconnect 0.25 mA/µm.
+ */
+export const GENERIC_EM_DENSITY = 2.5;
+
+/**
+ * The limits a check uses: the package's `layout.em`, the generic ones where it is silent (from
+ * each metal's stackup thickness when the package gives it), then the caller's; all derated from
+ * the limits' temperature to `temperature` (default: the limits' own).
+ */
+export function emLimits(pdk: Pdk | undefined, override?: Partial<Record<LayerName, EmLimit>>, opts: { temperature?: number } = {}): EmLimits {
   const declared = pdk?.layout?.em;
   const limits: Partial<Record<LayerName, EmLimit>> = {};
   const from: EmLimits["from"] = {};
+  const stack = pdk?.layout?.stackup?.layers ?? {};
   for (const [layer, l] of Object.entries(GENERIC_EM_LIMITS) as [LayerName, EmLimit][]) {
-    limits[layer] = { ...l };
+    const t = stack[layer]?.thicknessUm;
+    limits[layer] = l.jmax !== undefined && t !== undefined && t > 0 ? { ...l, jmax: Number((GENERIC_EM_DENSITY * t).toPrecision(3)) } : { ...l };
     from[layer] = "generic";
   }
   for (const [layer, l] of Object.entries(declared?.layers ?? {}) as [LayerName, EmLimit][]) {
     limits[layer] = { ...limits[layer], ...l };
     from[layer] = "pdk";
   }
+  const refC = declared?.temperature ?? EM_REFERENCE_C;
+  const temperature = opts.temperature ?? refC;
+  const derating = emDerating(temperature, refC, declared?.activationEv, declared?.currentExponent);
+  if (derating !== 1) {
+    for (const l of Object.values(limits)) {
+      if (!l) continue;
+      if (l.jmax !== undefined) l.jmax *= derating;
+      if (l.cutMax !== undefined) l.cutMax *= derating;
+    }
+  }
   for (const [layer, l] of Object.entries(override ?? {}) as [LayerName, EmLimit][]) {
     limits[layer] = { ...limits[layer], ...l };
     from[layer] = "pdk";
   }
+  const at = derating !== 1 ? `, derated ×${Number(derating.toPrecision(3))} to ${temperature} °C` : "";
   const source = declared
-    ? `${declared.source ?? `the ${pdk!.manifest.name} package's layout.em limits`}${declared.temperature !== undefined ? ` at ${declared.temperature} °C` : ""}`
-    : "generic conservative limits, because this PDK package declares no layout.em section";
-  return { limits, from, source };
+    ? `${declared.source ?? `the ${pdk!.manifest.name} package's layout.em limits`} at ${refC} °C${at}`
+    : `generic conservative limits at ${refC} °C${at}, because this PDK package declares no layout.em section`;
+  return { limits, from, source, temperature, derating };
 }
 
 export interface EmShape {
@@ -142,6 +182,8 @@ export interface EmReport {
 export interface EmOptions {
   /** Limits per layer, over the package's. */
   limits?: Partial<Record<LayerName, EmLimit>>;
+  /** Wire temperature (°C); the limits are derated to it (default: the limits' own temperature). */
+  temperature?: number;
   /** Fraction of the limit at which a shape is listed as a warning (default 0.8). */
   warnAt?: number;
 }
@@ -151,7 +193,7 @@ const fmt = (x: number) => Number(x.toPrecision(3)).toString();
 
 /** The electromigration check of the meshes of an IR-drop report (run with `branches: true`). */
 export function emFromIrDrop(report: IrDropReport, pdk: Pdk | undefined, opts: EmOptions = {}): EmReport {
-  const { limits, from, source } = emLimits(pdk, opts.limits);
+  const { limits, from, source } = emLimits(pdk, opts.limits, opts.temperature !== undefined ? { temperature: opts.temperature } : {});
   const warnAt = opts.warnAt ?? 0.8;
   const shapes: Record<string, EmShape> = {};
   const vias: EmVia[] = [];

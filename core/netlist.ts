@@ -4,7 +4,7 @@
 import { withheldValueWarning } from "./device-offer.ts";
 import { evalExpr, fmt } from "./expr.ts";
 import { opPlan } from "./oppoint.ts";
-import { findDevice, modelSetLines, type Pdk } from "./pdk.ts";
+import { defaultMonteCarloMode, findDevice, modelSetLines, monteCarloMode, statKeepsCorner, statLines, MONTE_CARLO_MODE_LABELS, type MonteCarloMode, type Pdk } from "./pdk.ts";
 import { applyLdeToLine, lengthSuffix } from "./pex-lde.ts";
 import { buildHarmonicBalanceDirective } from "./simulators.ts";
 import { compileVerilogSubckt, parseVerilog } from "./verilog.ts";
@@ -197,7 +197,8 @@ export interface Subcircuit {
   ports: string[];
   /** Default subcircuit parameters emitted as `params: k=v ...` on the `.subckt` header. */
   params?: Record<string, number | string>;
-  instances: Exclude<Instance, SourceInstance | PortInstance>[];
+  /** No sources are drawn inside a block; the phase-noise transient adds its noise sources there (core/device-noise.ts). */
+  instances: Exclude<Instance, PortInstance>[];
   /** Mutual inductance couplings (K-elements) between inductors inside this subcircuit. */
   couplings?: InductorCoupling[];
 }
@@ -248,6 +249,36 @@ export interface SimOptions {
   vntol?: number;
   gmin?: number;
   method?: "trap" | "gear";
+  /** DC operating-point Newton iteration limit (ngspice default 100). */
+  itl1?: number;
+  /** DC transfer-curve iteration limit per point (default 50). */
+  itl2?: number;
+  /** Transient iteration limit per time point (default 10). */
+  itl4?: number;
+  /** Capacitance from every node to ground (F), to tame floating or very fast nodes. */
+  cshunt?: number;
+  /** Conductance from every node to ground (S), for floating nodes and singular matrices. */
+  gshunt?: number;
+  /** Resistance from every node to ground (Ω): the same as gshunt = 1 / rshunt. */
+  rshunt?: number;
+  /** Gmin stepping steps for the operating point (0 skips gmin stepping). */
+  gminsteps?: number;
+  /** Source stepping steps for the operating point (0 skips source stepping). */
+  srcsteps?: number;
+  /** Skip the plain Newton iteration and go straight to gmin stepping. */
+  noopiter?: boolean;
+  /** Transient truncation-error tolerance factor (default 7). */
+  trtol?: number;
+}
+
+/** The convergence options and the order they are written in. */
+export const CONVERGENCE_OPTIONS = ["itl1", "itl2", "itl4", "gminsteps", "srcsteps", "noopiter", "gshunt", "rshunt", "cshunt", "trtol"] as const;
+
+/** One `.options` entry: `name=value`, a bare flag for true, nothing for false. */
+function optionText(k: string, v: string | number | boolean): string | null {
+  if (typeof v === "boolean") return v ? k : null;
+  if (typeof v === "number") return `${k}=${/^(itl\d|gminsteps|srcsteps)$/.test(k) ? String(Math.round(v)) : fmt(v)}`;
+  return `${k}=${v}`;
 }
 
 export interface Circuit {
@@ -298,8 +329,11 @@ export interface NetlistOptions {
   devicePoints?: boolean;
   /** Also save top-level device pin currents (via .probe I(X...) and passive @r[i]). */
   pinCurrents?: boolean;
-  /** Statistical models with this random seed, for one run of a Monte Carlo analysis. */
-  monteCarlo?: { seed: number };
+  /**
+   * Statistical models with this random seed, for one run of a Monte Carlo analysis. `mode`
+   * picks what varies (default: the package's `defaultMode`, else "both", process and mismatch).
+   */
+  monteCarlo?: { seed: number; mode?: MonteCarloMode };
 }
 
 export function resolveValue(v: Value, pdk: Pdk): number {
@@ -597,14 +631,19 @@ const chunked = (head: string, all: string[], per = 12): string[] => {
   return lines;
 };
 
-/** Name of a source's element in the netlist, as analyses refer to it. */
-export function elementName(inst: SourceInstance): string {
-  return `${inst.source === "current" ? "I" : "V"}${inst.id}`;
+/** Name of a source's element in the netlist, as analyses refer to it (an RF port is a `V` source). */
+export function elementName(inst: SourceInstance | PortInstance): string {
+  return `${"source" in inst && inst.source === "current" ? "I" : "V"}${inst.id}`;
 }
 
-function findSource(circuit: Circuit, id: string, what: string): SourceInstance {
-  const inst = circuit.instances.find((i): i is SourceInstance => "source" in i && i.id === id);
-  if (!inst) throw new Error(id ? `${what} uses source "${id}", which is not in the drawing.` : `${what} needs a source: pick one in the simulation settings.`);
+/** The source an analysis names; `ports` also accepts an RF port (the AC and noise input). */
+function findSource(circuit: Circuit, id: string, what: string, ports = false): SourceInstance | PortInstance {
+  const inst = circuit.instances.find((i): i is SourceInstance | PortInstance => ("source" in i || (ports && "port" in i)) && i.id === id);
+  if (!inst) {
+    const port = !ports && circuit.instances.some((i) => "port" in i && i.id === id);
+    if (port) throw new Error(`${what} cannot sweep the RF port "${id}". Sweep a voltage or current source instead.`);
+    throw new Error(id ? `${what} uses source "${id}", which is not in the drawing.` : `${what} needs a source: pick one in the simulation settings.`);
+  }
   return inst;
 }
 
@@ -636,7 +675,7 @@ function analysisLine(a: Analysis, circuit: Circuit, net: (n: string) => string)
     case "noise": {
       if (!a.output) throw new Error("The noise analysis needs an output net: pick one in the simulation settings.");
       const out = a.reference ? `v(${net(a.output)},${net(a.reference)})` : `v(${net(a.output)})`;
-      return `.noise ${out} ${elementName(findSource(circuit, a.input, "The noise analysis"))} ${frequencyText(a, "The noise analysis")}`;
+      return `.noise ${out} ${elementName(findSource(circuit, a.input, "The noise analysis", true))} ${frequencyText(a, "The noise analysis")}`;
     }
     case "sp": {
       const ports = circuit.instances.filter((i): i is PortInstance => "port" in i);
@@ -667,15 +706,58 @@ export function monteCarloUnsupported(pdk: Pdk): string {
   return `The models that come with ${pdk.manifest.name} do not describe manufacturing variation, so Monte Carlo is not available for this process.`;
 }
 
-/** The model lines for a run: the corner's, or the PDK's statistical ones for Monte Carlo. */
-function modelLines(pdk: Pdk, cornerId: string, monteCarlo: boolean): string[] {
+/** Plain-language reason shown when a PDK's models have statistical models, but not for this mode. */
+export function monteCarloModeUnsupported(pdk: Pdk, mode: MonteCarloMode): string {
+  return `The models that come with ${pdk.manifest.name} have no statistical models for "${MONTE_CARLO_MODE_LABELS[mode]}". Pick another Monte Carlo mode in the simulation settings.`;
+}
+
+/**
+ * The corner a Monte Carlo run of this mode actually uses: the selected one when the mode keeps
+ * it (mismatch at a corner), else the package's default (statistical models drawn around typical).
+ */
+export function monteCarloCorner(pdk: Pdk, cornerId: string, mode: MonteCarloMode = defaultMonteCarloMode(pdk)): string {
+  if (!pdk.simulator.ngspice.corners[cornerId]) throw new Error(`PDK "${pdk.id}" has no corner "${cornerId}"`);
+  const spec = monteCarloMode(pdk, mode);
+  if (!spec) throw new Error(pdk.simulator.ngspice.monteCarlo ? monteCarloModeUnsupported(pdk, mode) : monteCarloUnsupported(pdk));
+  return statKeepsCorner(spec) ? cornerId : pdk.simulator.ngspice.defaultCorner;
+}
+
+/** The base model lines for a run: the corner's, or the PDK's statistical ones for Monte Carlo. */
+function modelLines(pdk: Pdk, cornerId: string, monteCarlo?: MonteCarloMode): string[] {
   const sim = pdk.simulator.ngspice;
   const corner = sim.corners[cornerId];
   if (!corner) throw new Error(`PDK "${pdk.id}" has no corner "${cornerId}"`);
   if (!monteCarlo) return corner.lines;
-  const mc = sim.monteCarlo;
-  if (!mc) throw new Error(monteCarloUnsupported(pdk));
-  return (mc.lines ?? corner.lines).map((l) => (mc.replace ?? []).reduce((t, [from, to]) => t.replaceAll(from, to), l));
+  const spec = monteCarloMode(pdk, monteCarlo);
+  if (!spec) throw new Error(sim.monteCarlo ? monteCarloModeUnsupported(pdk, monteCarlo) : monteCarloUnsupported(pdk));
+  return statLines(spec, corner.lines, cornerId);
+}
+
+/** The model token of a device's SPICE template (the first word that is not the name or a pin). */
+function templateModel(spice: string): string | null {
+  const words = spice.trim().split(/\s+/).slice(1);
+  return words.find((w) => !w.includes("{") && !w.includes("=")) ?? null;
+}
+
+/**
+ * Adds a Monte Carlo mode's per-device text (`deviceParams`) to every instance line of those
+ * devices, including the ones inside extracted (PEX) subcircuits.
+ */
+function withDeviceParams(lines: string[], pdk: Pdk, deviceParams: Record<string, string> | undefined): string[] {
+  const rules = Object.entries(deviceParams ?? {}).flatMap(([id, text]) => {
+    const dev = pdk.devices.find((d) => d.id === id);
+    const model = dev ? templateModel(dev.spice) : null;
+    const trimmed = text.trim();
+    return dev && model && trimmed ? [{ lead: dev.spice.trim()[0].toLowerCase(), model: model.toLowerCase(), text: trimmed, tokens: trimmed.toLowerCase().split(/\s+/) }] : [];
+  });
+  if (!rules.length) return lines;
+  return lines.map((line) => {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("*") || trimmed.startsWith(".") || trimmed.startsWith("+")) return line;
+    const words = trimmed.toLowerCase().split(/\s+/);
+    const rule = rules.find((r) => words[0].startsWith(r.lead) && words.slice(1).includes(r.model));
+    return rule && !rule.tokens.every((t) => words.includes(t)) ? `${line} ${rule.text}` : line;
+  });
 }
 
 /**
@@ -819,11 +901,13 @@ export function withValue(circuit: Circuit, target: string, value: number): Circ
 
 export function buildNetlist(circuit: Circuit, pdk: Pdk, opts: NetlistOptions = {}): string {
   const sim = pdk.simulator.ngspice;
-  const cornerId = opts.corner ?? sim.defaultCorner;
-  const models = modelLines(pdk, cornerId, !!opts.monteCarlo);
+  const mcMode = opts.monteCarlo ? (opts.monteCarlo.mode ?? defaultMonteCarloMode(pdk)) : undefined;
+  const cornerId = mcMode ? monteCarloCorner(pdk, opts.corner ?? sim.defaultCorner, mcMode) : (opts.corner ?? sim.defaultCorner);
+  const models = modelLines(pdk, cornerId, mcMode);
+  const deviceParams = mcMode ? monteCarloMode(pdk, mcMode)?.deviceParams : undefined;
   const net = (n: string) => (n === circuit.ground ? "0" : n);
 
-  const lines = [`* ${circuit.name} | ${pdk.id} ${pdk.version} | corner ${cornerId}${opts.monteCarlo ? ` | monte carlo seed ${opts.monteCarlo.seed}` : ""}`];
+  const lines = [`* ${circuit.name} | ${pdk.id} ${pdk.version} | corner ${cornerId}${opts.monteCarlo ? ` | monte carlo seed ${opts.monteCarlo.seed}, ${mcMode}` : ""}`];
   // Model sets: only the files the devices in this circuit need, so small circuits load fast.
   const used = new Set<string>();
   for (const inst of [...circuit.instances, ...(circuit.subcircuits ?? []).flatMap((s) => s.instances)]) {
@@ -837,15 +921,16 @@ export function buildNetlist(circuit: Circuit, pdk: Pdk, opts: NetlistOptions = 
       }
     }
   }
-  for (const l of [...models, ...modelSetLines(pdk, used, cornerId)]) lines.push(opts.modelsDir ? l.replaceAll("{models}", opts.modelsDir) : l);
+  for (const l of [...models, ...modelSetLines(pdk, used, cornerId, mcMode)]) lines.push(opts.modelsDir ? l.replaceAll("{models}", opts.modelsDir) : l);
   lines.push(`.temp ${fmt(opts.temperature ?? sim.temperature.default)}`);
   const designParams = Object.entries(circuit.params ?? {}).filter(([, v]) => v !== undefined && v !== "");
   if (designParams.length) {
     lines.push(`.param ${designParams.map(([k, v]) => `${k}=${typeof v === "number" ? fmt(v) : v}`).join(" ")}`);
   }
-  const options: [string, string | number][] = Object.entries(circuit.options ?? {}).filter(([, v]) => v !== undefined);
+  const options: [string, string | number | boolean][] = Object.entries(circuit.options ?? {}).filter(([, v]) => v !== undefined && v !== null);
   if (opts.monteCarlo) options.push(["seed", Math.max(1, Math.round(opts.monteCarlo.seed))]);
-  if (options.length) lines.push(`.options ${options.map(([k, v]) => `${k}=${typeof v === "number" ? fmt(v) : v}`).join(" ")}`);
+  const optionWords = options.map(([k, v]) => optionText(k, v)).filter((t): t is string => !!t);
+  if (optionWords.length) lines.push(`.options ${optionWords.join(" ")}`);
   const globals = (circuit.globals ?? []).filter((g) => g !== circuit.ground);
   if (globals.length) lines.push(`.global ${globals.join(" ")}`);
 
@@ -863,7 +948,7 @@ export function buildNetlist(circuit: Circuit, pdk: Pdk, opts: NetlistOptions = 
   const topLines: string[] = [];
   for (const inst of circuit.instances) topLines.push(...instanceLines(inst, pdk, net, extraSubckts));
   for (const c of circuit.couplings ?? []) topLines.push(couplingLine(c, circuit.instances));
-  lines.push(...extraSubckts, ...subLines, ...topLines);
+  lines.push(...withDeviceParams([...extraSubckts, ...subLines, ...topLines].flatMap((l) => l.split("\n")), pdk, deviceParams));
 
   if (circuit.nodeset?.length) {
     lines.push(`.nodeset ${circuit.nodeset.map((x) => `v(${net(x.net)})=${fmt(x.value)}`).join(" ")}`);

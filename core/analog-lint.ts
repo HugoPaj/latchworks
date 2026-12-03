@@ -1,19 +1,21 @@
 // Safe-operating-area (SOA) and analog tapeout linter: gate-oxide / junction overstress in
 // the DC operating point and in transient peaks, current-mirror and differential-pair
 // matching, bulk ties and floating gates, self-biased loops without a startup path, and
-// electromigration current density of the routed metal; and RF checks: two-port stability
+// electromigration current density of the routed metal and its contacts and vias (on the DC
+// operating point's currents, derated to the wire temperature); and RF checks: two-port stability
 // over an S-parameter sweep, AC-coupled nets left without a DC path, and RF port impedances.
 //
 // PDK-agnostic: voltage limits come from each device's ratings and supply domain in the
 // PDK package; nothing here names a specific PDK. Pure: runs in the UI and in Node.
 
-import { LAYER, type LayerName, type LayoutCell } from "./layout.ts";
+import { LAYER, type LayerName, type LayoutCell, type LayoutRect } from "./layout.ts";
 import { resolveValue, type Circuit, type DeviceInstance, type SourceInstance } from "./netlist.ts";
 import { opPlan, readOp, type OpValues } from "./oppoint.ts";
 import { findDevice, type Pdk, type PdkDevice } from "./pdk.ts";
 import { flattenCircuit, type FlatDevice } from "./sensitivity.ts";
 import type { PlotLike } from "./optimizer.ts";
 import { irDrop, formatVolts, type IrDropReport } from "./ir-drop.ts";
+import { emLimits } from "./em-check.ts";
 import { twoPortMetrics, type ComplexSeries } from "./rf.ts";
 
 export type LintSeverity = "error" | "warning" | "info";
@@ -66,6 +68,10 @@ export interface AnalogLintOptions {
   errorFraction?: number;
   /** Electromigration limits per metal layer, mA per µm of width (overrides the defaults). */
   emLimits?: Partial<Record<LayerName, number>>;
+  /** Electromigration limits per contact or via layer, mA per cut (overrides the defaults). */
+  emCutLimits?: Partial<Record<LayerName, number>>;
+  /** Wire temperature for the electromigration limits (°C); default the limits' own (the package's, else 110 °C). */
+  temperature?: number;
   /** Extra nets to treat as supply rails. */
   supplyNets?: string[];
   /** Nets driven from outside the circuit (cell ports), never "floating". */
@@ -127,18 +133,63 @@ function param(inst: DeviceInstance, dev: PdkDevice, keys: string[], fallback: n
   return fallback;
 }
 
-/** Default EM limits (mA/µm of metal width) at the reference node, before technology scaling. */
-const EM_BASE: Partial<Record<LayerName, number>> = { MET1: 1.0, MET2: 1.0, MET3: 2.0 };
+/**
+ * EM limits (mA/µm of metal width) at the reference node for a call without a PDK package, before
+ * technology scaling: thin lower metals, thicker upper and top metals.
+ */
+const EM_BASE: Partial<Record<LayerName, number>> = { MET1: 1.0, MET2: 1.0, MET3: 2.0, MET4: 2.0, MET5: 2.0, TOPMETAL1: 4.0, TOPMETAL2: 8.0 };
 
-/** Coarser nodes use thicker metal: scale the limits by λ relative to a 75 nm λ node (×0.5…×2). */
-export function emLimitsFor(layout: LayoutCell | null | undefined, overrides?: Partial<Record<LayerName, number>>): Partial<Record<LayerName, number>> {
+/**
+ * Metal EM limits, mA per µm of width. With the PDK package: its `layout.em` limits, else generic
+ * ones from each metal's stackup thickness (core/em-check.ts `emLimits`; a thin local interconnect
+ * gets a low limit), derated to `temperature` by Black's equation. Without one: EM_BASE scaled by the
+ * feature size (×0.5…×2 relative to a 75 nm λ node, since coarser nodes use thicker metal).
+ */
+export function emLimitsFor(layout: LayoutCell | null | undefined, overrides?: Partial<Record<LayerName, number>>, opts: { pdk?: Pdk; temperature?: number } = {}): Partial<Record<LayerName, number>> {
+  const out: Partial<Record<LayerName, number>> = {};
+  if (opts.pdk) {
+    const { limits } = emLimits(opts.pdk, undefined, opts.temperature !== undefined ? { temperature: opts.temperature } : {});
+    for (const [layer, l] of Object.entries(limits) as [LayerName, { jmax?: number }][]) if (l.jmax !== undefined && LAYER[layer]?.kind === "metal") out[layer] = l.jmax;
+    return { ...out, ...(overrides ?? {}) };
+  }
   // Scales with the process feature size (half the narrowest gate poly), not the routing unit.
   const poly = layout?.rules?.minWidth?.POLY;
   const lam = poly ? poly / 2 : (layout?.lambda ?? layout?.rules?.lambda ?? 75);
   const k = Math.min(2, Math.max(0.5, lam / 75));
-  const out: Partial<Record<LayerName, number>> = {};
   for (const [layer, j] of Object.entries(EM_BASE) as [LayerName, number][]) out[layer] = j * k;
   return { ...out, ...(overrides ?? {}) };
+}
+
+/** Contact and via EM limits, mA per cut: the package's, else generic (core/em-check.ts), derated to `temperature`. */
+export function emCutLimitsFor(pdk: Pdk | undefined, overrides?: Partial<Record<LayerName, number>>, temperature?: number): Partial<Record<LayerName, number>> {
+  const { limits } = emLimits(pdk, undefined, temperature !== undefined ? { temperature } : {});
+  const out: Partial<Record<LayerName, number>> = {};
+  for (const [layer, l] of Object.entries(limits) as [LayerName, { cutMax?: number }][]) if (l.cutMax !== undefined && LAYER[layer]?.kind === "cut") out[layer] = l.cutMax;
+  return { ...out, ...(overrides ?? {}) };
+}
+
+/**
+ * Electromigration and IR drop here use the DC operating point's currents. A circuit driven by
+ * time-varying sources (a clock, a pulse, a sine) draws its real current while it switches, which the
+ * operating point does not see: when such a circuit draws almost nothing at DC, say so.
+ */
+function dcBasisNote(circuit: Circuit, deviceCurrents: Record<string, number>, haveTransient: boolean): AnalogLintFinding | null {
+  const sources = circuit.instances.filter((x): x is SourceInstance => "source" in x || "pulse" in x || "sine" in x || "pwl" in x) as SourceInstance[];
+  const dynamic = sources.filter((x) => x.pulse || x.sine || x.pwl);
+  if (!dynamic.length) return null;
+  const total = Object.values(deviceCurrents).reduce((a, b) => a + Math.abs(b), 0);
+  if (total >= 1e-6) return null;
+  return {
+    id: "em-dc-basis",
+    severity: "info",
+    category: "em",
+    rule: "em-dc-basis",
+    devices: dynamic.map((x) => x.id),
+    value: total,
+    unit: "A",
+    message: `Electromigration and IR drop were checked on the DC operating point, where the devices draw ${Number((total * 1e6).toPrecision(3))} µA in all; ${dynamic.map((x) => x.id).join(", ")} ${dynamic.length === 1 ? "drives" : "drive"} the circuit with a time-varying waveform, so its switching current is not covered${haveTransient ? " (the transient run is used for the voltage checks only)" : ""}.`,
+    fix: "Run a transient, take each net's average (for electromigration) and peak (for IR drop) current, and pass them as netCurrents / deviceCurrents to check the wiring under switching.",
+  };
 }
 
 // ---------- main entry ----------
@@ -503,6 +554,7 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
 
   // ---------- electromigration ----------
   let layoutChecked = false;
+  let emCuts: AnalogLintFinding[] | undefined;
   let irCurrents: Record<string, number> | undefined;
   if (input.layout) {
     const devI: Record<string, number> = { ...(input.deviceCurrents ?? {}) };
@@ -522,7 +574,9 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
       for (const f of flat) {
         const i = devI[f.path] ?? devI[lc(f.path)];
         if (i === undefined) continue;
-        for (const n of new Set(Object.values(f.nets))) {
+        // A transistor's DC current flows drain to source: its gate and bulk carry none.
+        const t = mos.find((x) => x.path === f.path);
+        for (const n of new Set(t ? [t.d, t.s] : Object.values(f.nets))) {
           if (isRail(n)) sumOnRail.set(n, (sumOnRail.get(n) ?? 0) + i);
           else netI.set(n, Math.max(netI.get(n) ?? 0, i));
         }
@@ -532,7 +586,9 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
       const g = sumOnRail.get("0");
       if (g !== undefined) for (const alias of ["0", "gnd", "vss", lc(circuit.ground)]) netI.set(alias, Math.max(netI.get(alias) ?? 0, g));
     }
-    const limits = emLimitsFor(input.layout, o.emLimits);
+    const temperature = o.temperature;
+    const limits = emLimitsFor(input.layout, o.emLimits, { pdk, ...(temperature !== undefined ? { temperature } : {}) });
+    const cutLimits = emCutLimitsFor(pdk, o.emCutLimits, temperature);
     const worst = new Map<string, { shape: string; layer: LayerName; width: number; cap: number; i: number }>();
     for (const s of input.layout.shapes) {
       if (!s.net) continue;
@@ -566,6 +622,57 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
         fix: `Widen the ${LAYER[w.layer].label} route on ${net} to at least ${Number((need * 1.25).toPrecision(3))} µm (25 % margin), strap it on a second layer, or move it to a thicker metal.`,
       });
     }
+
+    // Contacts and vias: the net's current is taken to divide over all its cuts on a layer (parallel
+    // fingers and straps); the IR-drop mesh (core/em-check.ts) solves the supplies' real split.
+    emCuts = [];
+    const cutsBy = new Map<string, LayoutRect[]>();
+    for (const s of input.layout.shapes) {
+      if (!s.net || LAYER[s.layer]?.kind !== "cut" || cutLimits[s.layer] === undefined) continue;
+      const i = netI.get(lc(s.net));
+      if (i === undefined || i <= 0) continue;
+      const key = `${lc(s.net)}|${s.layer}`;
+      const list = cutsBy.get(key);
+      if (list) list.push(s);
+      else cutsBy.set(key, [s]);
+    }
+    const worstCut = new Map<string, { layer: LayerName; cuts: number; perCut: number; limit: number; i: number; at: LayoutRect }>();
+    for (const [key, cuts] of cutsBy) {
+      const [net, layer] = key.split("|") as [string, LayerName];
+      const i = netI.get(net)!;
+      const limit = cutLimits[layer]!;
+      const perCut = (i * 1e3) / cuts.length;
+      layoutChecked = true;
+      const prev = worstCut.get(net);
+      if (!prev || perCut / limit > prev.perCut / prev.limit) worstCut.set(net, { layer, cuts: cuts.length, perCut, limit, i, at: cuts[0] });
+    }
+    for (const [net, w] of worstCut) {
+      const use = w.perCut / w.limit;
+      const sev: LintSeverity | null = use > 1 ? "error" : use > 0.8 ? "warning" : null;
+      if (!sev) continue;
+      const need = Math.ceil((w.i * 1e3 * 1.25) / w.limit);
+      emCuts.push({
+        id: `em-cut-${net}`,
+        severity: sev,
+        category: "em",
+        rule: "em-cut",
+        net,
+        value: w.perCut,
+        limit: w.limit,
+        unit: "mA/cut",
+        message: `Net ${net} carries ${Number((w.i * 1e3).toPrecision(3))} mA through ${w.cuts} ${LAYER[w.layer].label.toLowerCase()} cut${w.cuts === 1 ? "" : "s"}: ${Number(w.perCut.toPrecision(3))} mA per cut against the ${Number(w.limit.toPrecision(3))} mA electromigration limit.`,
+        fix: `Use at least ${need} ${LAYER[w.layer].label.toLowerCase()} cuts on ${net} (25 % margin): a wider via array where the current enters and leaves, or more contacts along the diffusion.`,
+      });
+    }
+  }
+
+  // ---------- contacts and vias ----------
+  if (input.layout && emCuts) {
+    for (const v of emCuts) add(v);
+  }
+  if (input.layout && (layoutChecked || (irCurrents && Object.keys(irCurrents).length))) {
+    const basis = dcBasisNote(circuit, irCurrents ?? {}, !!input.transient);
+    if (basis) add(basis);
   }
 
   // ---------- static IR drop ----------

@@ -53,7 +53,7 @@ import { plotKind } from "../app/src/model/results.ts";
 import { phaseNoiseOfRun, planRuns, type PlannedRun } from "../app/src/model/run.ts";
 import { loadPullOfPlots, loadPullSummary, phaseNoiseSummary } from "../app/src/model/rf-results.ts";
 import type { TransientPhaseNoise } from "../core/rf-phase-noise.ts";
-import { caceTemplateName, contextOf, finishRun, formatValue, measureAll, passes, pendingRun, planMatrix, summarise, toCaceYaml, unitOf, type Measured, type RunResult } from "../app/src/model/specs.ts";
+import { caceTemplateName, contextOf, finishRun, formatValue, measureAll, passes, pendingRun, planMatrix, sourcesOf, summarise, toCaceYaml, unitOf, type Measured, type RunResult } from "../app/src/model/specs.ts";
 import { cellPerTestbench, listTestbenches } from "../app/src/model/testbenches.ts";
 import type { Env } from "../core/model/symbols.ts";
 import type { Cell, Project } from "../core/model/types.ts";
@@ -366,7 +366,7 @@ async function cmdSim(a: Args, io: Io): Promise<number> {
       for (const planned of plan.runs) runs.push(await runPlannedHeadless(planned, pdk, cellEngine));
       const plots = runs.flatMap((r, i) => r.plots.map((p) => (plan.runs[i].run ? { ...p, run: plan.runs[i].run } : p)));
       const ms = cell.specs?.measurements ?? [];
-      const measurements = ms.length ? measureAll(ms, contextOf(plots, cell.sim, sourcesFor(cell, env))) : undefined;
+      const measurements = ms.length ? measureAll(ms, contextOf(plots, cell.sim, sourcesOf(cell, env))) : undefined;
       const pn = runs[0].phaseNoise;
       const lp = cell.sim.loadPull?.on ? loadPullSummary(await loadPullOfPlots(plots, cell, env)) : undefined;
       report.push({ cell: cell.name, ok: true, ...(cellEngine !== engine ? { engine: cellEngine } : {}), seconds: runs.reduce((s, r) => s + r.seconds, 0), runs: runs.length, figures: quickFigures(runs[0].plots), ...(measurements ? { measurements } : {}), ...(pn ? { phaseNoise: phaseNoiseSummary(pn) } : {}), ...(lp ? { loadPull: lp } : {}), warnings: [...new Set(runs.flatMap((r) => r.warnings))] });
@@ -389,6 +389,10 @@ async function cmdSim(a: Args, io: Io): Promise<number> {
       if (r.phaseNoise) {
         const pn = r.phaseNoise;
         io.out.push(`  ${"oscillation frequency".padEnd(28)} ${formatValue(pn.fOscHz, "Hz")}`);
+        if (pn.modelled) io.out.push(`  ${"noise modelled".padEnd(28)} ${pn.modelled.text}`);
+        for (const a of pn.modelled?.assumed ?? []) io.out.push(`  note: ${a}`);
+        for (const a of pn.modelled?.skipped ?? []) io.out.push(`  note: ${a}`);
+        for (const w of pn.warnings) io.out.push(`  note: ${w}`);
         io.out.push(`  ${"period jitter (rms)".padEnd(28)} ${formatValue(pn.jitter.periodRmsS, "s")}`);
         for (const a of pn.phaseNoiseDbcHz) io.out.push(`  ${`phase noise at ${formatValue(a.offsetHz, "Hz")}`.padEnd(28)} ${a.dbcHz} dBc/Hz`);
         for (const f of pn.fomDb ?? []) io.out.push(`  ${`FoM at ${formatValue(f.offsetHz, "Hz")}`.padEnd(28)} ${f.dB} dB`);
@@ -407,14 +411,6 @@ async function cmdSim(a: Args, io: Io): Promise<number> {
     }
   }
   return missingEngine ? 2 : failed ? 1 : 0;
-}
-
-function sourcesFor(cell: Cell, env: Env) {
-  const { circuit } = toCircuit(cell, env);
-  const out: Record<string, { p: string; n: string }> = {};
-  const node = (n: string) => (n === circuit.ground ? "0" : n.toLowerCase());
-  for (const inst of circuit.instances) if ("source" in inst && inst.source === "voltage") out[inst.id.toLowerCase()] = { p: node(inst.conn.p), n: node(inst.conn.n) };
-  return out;
 }
 
 /**

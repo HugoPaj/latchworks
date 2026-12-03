@@ -6,6 +6,7 @@ import { backend } from "./bridge.ts";
 import { buildNetlist } from "../../core/netlist.ts";
 import { toCircuit } from "../../core/model/circuit.ts";
 import { exportXschem, xschemAnalyses, xschemSkipped } from "../../core/model/xschem.ts";
+import { schematicPrintHtml, schematicSvgFile } from "./model/schematic-export.ts";
 import { setupOpen, type SetupTab } from "../../core/model/analyses.ts";
 import type { Part } from "../../core/model/types.ts";
 import type { IconName } from "./ui/Icon.tsx";
@@ -13,7 +14,7 @@ import { actions, derived, pdkOf, useApp, type Tool } from "./store.ts";
 import { keepVersionNow } from "./versions.ts";
 import { opActions } from "./opstate.ts";
 import { runAll as runSpecs, useSpecs } from "./specs-run.ts";
-import { layoutActions, useLayout } from "./model/layout-store.ts";
+import { layoutActions, layoutPointer, useLayout } from "./model/layout-store.ts";
 import { layoutXlActions } from "./model/layout-xl-store.ts";
 import { pexTools } from "./model/pex-tools.ts";
 import { toggleSplitLayout } from "./model/crossprobe.ts";
@@ -197,6 +198,51 @@ export async function exportSpice() {
   } catch (e) {
     actions.toast(`Could not export: ${(e as Error).message}`);
   }
+}
+
+/** Saves the open schematic as an SVG picture. */
+export async function exportSchematicSvg() {
+  const s = useApp.getState();
+  const d = derived(s);
+  if (!d) return;
+  try {
+    if (await (await backend()).saveFile(`${d.cell.name}.svg`, schematicSvgFile(d.cell, d.env), s.dir ?? undefined)) actions.toast("Schematic saved as SVG.");
+  } catch (e) {
+    actions.toast(`Could not export the schematic: ${(e as Error).message}`);
+  }
+}
+
+/** Opens the print dialog on the open schematic (black on white, one landscape page; "Save as PDF" there makes a PDF). */
+export function printSchematic() {
+  const s = useApp.getState();
+  const d = derived(s);
+  if (!d) return;
+  let html: string;
+  try {
+    html = schematicPrintHtml(d.cell, d.env);
+  } catch (e) {
+    actions.toast(`Could not draw the schematic for printing: ${(e as Error).message}`);
+    return;
+  }
+  // A hidden frame prints the page alone, without the app around it, and works where pop-ups are blocked.
+  const frame = document.createElement("iframe");
+  frame.setAttribute("aria-hidden", "true");
+  frame.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden";
+  document.body.appendChild(frame);
+  const done = () => setTimeout(() => frame.remove(), 1000);
+  frame.onload = () => {
+    const w = frame.contentWindow;
+    if (!w) return done();
+    w.addEventListener("afterprint", done);
+    try {
+      w.focus();
+      w.print();
+    } catch {
+      actions.toast("This window cannot print. Use Export SVG and print the file instead.");
+      done();
+    }
+  };
+  frame.srcdoc = html;
 }
 
 export async function exportXschemFiles() {
@@ -383,6 +429,7 @@ export const commands: Command[] = [
   { id: "netlist", group: "Simulate", label: "View the SPICE netlist and simulator log", short: "Netlist", icon: "netlist", hint: "See exactly what is sent to the simulator", run: () => useApp.setState({ modal: "netlist" }) },
 
   { id: "fit", group: "View", label: "Zoom to fit", short: "Fit", icon: "fit", keys: "F", match: plain("f"), run: () => actions.zoomTo() },
+  { id: "zoom-box", group: "View", label: "Zoom to box", short: "Zoom box", icon: "zoomBox", keys: "Z", hint: "Drag a box to fill the view with it (or Alt+Shift+drag with any tool)", match: plain("z"), run: () => actions.setTool({ type: "zoombox" }) },
   { id: "zoom-in", group: "View", label: "Zoom in", short: "Zoom in", icon: "zoomIn", keys: "+", match: (e) => !e.ctrlKey && !e.metaKey && (e.key === "+" || e.key === "="), run: () => actions.zoomBy(1.25) },
   { id: "zoom-out", group: "View", label: "Zoom out", short: "Zoom out", icon: "zoomOut", keys: "-", match: (e) => !e.ctrlKey && !e.metaKey && e.key === "-", run: () => actions.zoomBy(0.8) },
   { id: "grid", group: "View", label: "Show / hide the grid", short: "Grid", icon: "grid", run: () => useApp.setState((s) => ({ grid: !s.grid })) },
@@ -398,6 +445,8 @@ export const commands: Command[] = [
   { id: "save", group: "File", label: "Save (changes are saved automatically)", keys: "Ctrl+S", match: ctrl("s"), run: () => actions.toast("Saved. Latchworks saves every change automatically.") },
   { id: "export-spice", group: "File", label: "Export SPICE netlist", short: "SPICE", icon: "export", hint: "Save the netlist of this schematic", run: () => void exportSpice() },
   { id: "export-xschem", group: "File", label: "Export for xschem (.sch / .sym)", short: "Export xschem", icon: "schematic", hint: "Write .sch and .sym files into the project folder", run: () => void exportXschemFiles() },
+  { id: "export-svg", group: "File", label: "Export schematic as SVG picture", short: "SVG", icon: "image", hint: "Save the schematic as a crisp vector drawing for documents and slides", run: () => void exportSchematicSvg() },
+  { id: "print-schematic", group: "File", label: "Print schematic / save as PDF", short: "Print / PDF", icon: "print", keys: "Ctrl+P", hint: "Print the schematic on one landscape page; choose Save as PDF in the print dialog for a PDF", match: (e) => (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "p", run: () => printSchematic() },
   { id: "import-xschem", group: "File", label: "Import xschem schematics (.sch / .sym)", short: "Import xschem", icon: "schematic", hint: "Bring existing xschem schematics into this project", run: () => useApp.setState({ modal: "import-xschem" }) },
   { id: "import-subckt", group: "File", label: "Import SPICE .subckt library", short: "Import .subckt", icon: "block", hint: "Import standard cells, third-party models or PEX subcircuits", run: () => useApp.setState({ modal: "import-subckt" }) },
   { id: "export-png", group: "File", label: "Export waveforms as PNG image", short: "Plot PNG", icon: "image", run: () => exportWaves("png") },
@@ -429,7 +478,7 @@ export const commands: Command[] = [
   { id: "lay-m7", group: "Layout", label: "Route on Metal 7", short: "Metal 7", icon: "layers", keys: "7", hint: "7th routing metal in the PDK stack", run: () => inLayout(() => layoutActions.setStackMetal(6)) },
   { id: "lay-route-mode", group: "Layout", label: "Cycle routing mode", short: "Route mode", icon: "wire", hint: "Switch between manual, assisted (A*), diff pair, symmetric, bus, and shield", run: () => inLayout(() => layoutActions.cycleRouteMode()) },
   { id: "lay-copy", group: "Layout", label: "Copy shapes", short: "Copy", icon: "copy", keys: "Ctrl+C", run: () => inLayout(() => layoutActions.copySelection()) },
-  { id: "lay-paste", group: "Layout", label: "Paste shapes", short: "Paste", icon: "paste", keys: "Ctrl+V", run: () => inLayout(() => layoutActions.paste()) },
+  { id: "lay-paste", group: "Layout", label: "Paste shapes", short: "Paste", icon: "paste", keys: "Ctrl+V", run: () => inLayout(() => layoutActions.paste(layoutPointer.at ?? undefined)) },
   { id: "lay-duplicate", group: "Layout", label: "Duplicate shapes", short: "Duplicate", icon: "duplicate", keys: "Ctrl+D", run: () => inLayout(() => layoutActions.duplicateSelection()) },
   { id: "lay-merge", group: "Layout", label: "Merge shapes", short: "Merge", icon: "rect", keys: "Shift+M", hint: "Merge overlapping shapes on the same net and layer", run: () => inLayout(() => layoutActions.mergeSelection()) },
   { id: "lay-chop", group: "Layout", label: "Chop shapes", short: "Chop", icon: "stretch", keys: "Shift+C", run: () => inLayout(() => layoutActions.setTool("chop")) },
@@ -460,6 +509,7 @@ export const commands: Command[] = [
   { id: "lay-delete", group: "Layout", label: "Delete selection", short: "Delete", icon: "trash", keys: "Del", run: () => inLayout(() => layoutActions.deleteSelected()) },
   { id: "lay-undo", group: "Layout", label: "Undo (layout)", short: "Undo", icon: "undoBig", run: () => inLayout(() => layoutActions.undo()) },
   { id: "lay-redo", group: "Layout", label: "Redo (layout)", short: "Redo", icon: "redoBig", run: () => inLayout(() => layoutActions.redo()) },
+  { id: "lay-zoombox", group: "Layout", label: "Zoom layout to a box", short: "Zoom box", icon: "zoomBox", keys: "Z", hint: "Drag a box to fill the view with it (or Alt+Shift+drag with any tool)", run: () => inLayout(() => layoutActions.setTool("zoombox")) },
   { id: "lay-fit", group: "Layout", label: "Zoom layout to fit", short: "Fit", icon: "fit", keys: "F", run: () => inLayout(() => layoutActions.zoomTo()) },
   { id: "lay-ratsnest", group: "Layout", label: "Toggle ratsnest", short: "Ratsnest", icon: "ratsnest", run: () => inLayout(() => layoutActions.setShowRatsnest(!useLayout.getState().showRatsnest)) },
   { id: "lay-clear-rulers", group: "Layout", label: "Clear rulers", short: "Clear rulers", icon: "trash", run: () => inLayout(() => layoutActions.clearRulers()) },

@@ -1,24 +1,28 @@
-// Oscillator phase noise from a transient run with noise on (ngspice `trnoise`): the rising
-// zero crossings after start-up give the oscillation period and each cycle's timing error, the
-// timing error is the excess phase φ(t), and a Welch spectrum of φ gives single-sideband phase
-// noise L(Δf) = S_φ(Δf) / 2 in dBc/Hz. Pure: runs in the UI, the CLI and tests. It is the one
+// Oscillator phase noise from a transient run with noise on (ngspice `trnoise`). The output is
+// band-pass filtered around the oscillation frequency f0 (an analytic signal over f0 ± f0/2),
+// its phase θ(t) sampled once a cycle, and the excess phase φ (θ less the fitted ideal clock)
+// gives single-sideband phase noise L(Δf) = S_φ(Δf) / 2 in dBc/Hz by a Welch spectrum, the
+// jitter, and the frequency. The filter keeps what a spectrum analyser sees around the carrier:
+// without it, sampling the zero crossings once a cycle folds every bit of additive noise on the
+// output, up to the simulator's bandwidth, onto offsets below f0/2 as a flat floor (`filter:
+// false` gives that raw crossing method). Pure: runs in the UI, the CLI and tests. It is the one
 // phase-noise path in Latchworks: Xyce has no HB noise (no `.HBNOISE`, no PNOISE; checked against
 // its parser and Reference Guide), and VACASK's `pnoise` / `hbnoise` are not in a release yet.
 //
-// The noise a run injects (core/model/circuit.ts, `sim.pnoise`) is the thermal noise of the
-// drawn resistors, 4kT/R, as a white current in parallel with each, optionally scaled up by
-// `scale` (amplitude) to rise above the simulator's numerical noise; the phase noise is then
-// `20·log10(scale)` dB too high and this module takes it off again (it is linear in the noise
-// power while L(Δf) is well below 0 dBc/Hz).
+// The noise a run injects (core/device-noise.ts, `sim.pnoise`) is every resistor's thermal noise
+// and every transistor's own thermal / shot and 1/f noise, following its current through the
+// cycle; optionally scaled up by `scale` (amplitude) to rise above the simulator's numerical
+// noise; the phase noise is then `20·log10(scale)` dB too high and this module takes it off again
+// (it is linear in the noise power while L(Δf) is well below 0 dBc/Hz).
 
 import type { Plot } from "./simulators.ts";
 import { HB_PNOISE_PLOT_NAME } from "./harmonic-balance.ts";
 import { spiceNetName } from "./bus.ts";
 import { voltageColumn, type SupplyProbe } from "./rf-loadpull.ts";
 import type { SimSettings } from "./model/types.ts";
+import { BOLTZMANN, type PhaseNoiseInjection } from "./device-noise.ts";
 
-/** Boltzmann's constant, J/K. */
-export const BOLTZMANN = 1.380649e-23;
+export { BOLTZMANN, resistorNoiseDensity } from "./device-noise.ts";
 
 export interface PhaseNoiseOptions {
   /** Start of the analysed window (after start-up), seconds. Default: a fifth of the run. */
@@ -37,6 +41,13 @@ export interface PhaseNoiseOptions {
   pdcW?: number;
   /** Points per decade of the smoothed curve. Default 10. */
   perDecade?: number;
+  /**
+   * Band-pass the output around f0 before reading its phase (default true): f0 ± f0/2, flat to
+   * f0 ± 0.4·f0. False reads the raw zero crossings, which fold all additive noise in.
+   */
+  filter?: boolean;
+  /** What the run injected, carried into the result. */
+  injection?: PhaseNoiseInjection;
 }
 
 export interface TransientPhaseNoise {
@@ -66,6 +77,12 @@ export interface TransientPhaseNoise {
   fom: { offset: number; dB: number }[] | null;
   /** dB taken off for the noise scale. */
   correctionDb: number;
+  /** How the phase was read: the band-pass analytic phase (and its band, Hz) or the raw crossings. */
+  extraction: { method: "bandpass"; bandHz: [number, number]; flatHz: [number, number] } | { method: "crossings" };
+  /** The noise the run injected (resistors, transistors' thermal and 1/f), when known. */
+  injection?: PhaseNoiseInjection;
+  /** What may make the result wrong, with what to do. */
+  warnings: string[];
 }
 
 /** The rising crossings of `level`, linearly interpolated, with a hysteresis band so noise cannot count one edge twice. */
@@ -204,6 +221,108 @@ function dbAt(f: Float64Array, db: Float64Array, at: number): number | null {
   return db[db.length - 1];
 }
 
+/** Least-squares line y = a + slope·k over k = 0…n−1: the slope and the residuals. */
+function lineResidual(y: ArrayLike<number>): { slope: number; residual: Float64Array } {
+  const m = y.length;
+  const kMean = (m - 1) / 2;
+  let yMean = 0;
+  for (let k = 0; k < m; k++) yMean += y[k];
+  yMean /= m;
+  let sxy = 0, sxx = 0;
+  for (let k = 0; k < m; k++) {
+    sxy += (k - kMean) * (y[k] - yMean);
+    sxx += (k - kMean) ** 2;
+  }
+  const slope = sxy / sxx;
+  return { slope, residual: Float64Array.from(y, (v, k) => v - (yMean + slope * (k - kMean))) };
+}
+
+/** Linear interpolation of (time, wave) at t, with a moving cursor for rising t. */
+function sampler(time: ArrayLike<number>, wave: ArrayLike<number>) {
+  let i = 1;
+  const n = Math.min(time.length, wave.length);
+  return (t: number) => {
+    while (i < n - 1 && time[i] < t) i++;
+    while (i > 1 && time[i - 1] > t) i--;
+    const t0 = time[i - 1], t1 = time[i];
+    const a = t1 > t0 ? Math.min(Math.max((t - t0) / (t1 - t0), 0), 1) : 0;
+    return wave[i - 1] + a * (wave[i] - wave[i - 1]);
+  };
+}
+
+/** The largest record the band-pass extraction transforms at once (complex doubles: 64 MB). */
+export const BANDPASS_MAX_POINTS = 2 ** 22;
+
+/**
+ * The unwrapped phase of the output's analytic signal over f0 ± f0/2 (flat to ± 0.4·f0), sampled
+ * once a nominal period from `start` to `stop`: the waveform resampled at its own median step,
+ * transformed, every bin outside the band dropped (and the negative ones), transformed back.
+ */
+export function bandpassPhase(time: ArrayLike<number>, wave: ArrayLike<number>, from: number, to: number, f0: number, mean: number): { theta: Float64Array; t0: number; period: number; dt: number } {
+  const n = Math.min(time.length, wave.length);
+  let inWindow = 0;
+  for (let k = 0; k < n; k++) if (time[k] >= from && time[k] <= to) inWindow++;
+  const span = to - from;
+  let dt = span / Math.max(inWindow - 1, 1);
+  // Enough samples a period to keep the harmonics (each carrying k·φ) from folding onto f0.
+  dt = Math.min(dt, 1 / (16 * f0));
+  let size = 1;
+  while (size < span / dt + 1) size *= 2;
+  if (size > BANDPASS_MAX_POINTS) {
+    size = BANDPASS_MAX_POINTS;
+    dt = span / (size - 1);
+  }
+  const count = Math.min(size, Math.floor(span / dt) + 1);
+  const re = new Float64Array(size);
+  const im = new Float64Array(size);
+  const at = sampler(time, wave);
+  for (let k = 0; k < count; k++) re[k] = at(from + k * dt) - mean;
+  fft(re, im);
+  const df = 1 / (size * dt);
+  const lo = 0.5 * f0, hi = 1.5 * f0, flat = 0.4 * f0;
+  for (let b = 0; b < size; b++) {
+    const f = b <= size / 2 ? b * df : -(size - b) * df;
+    let h = 0;
+    if (f > lo && f < hi) {
+      const off = Math.abs(f - f0);
+      h = off <= flat ? 2 : 2 * (0.5 + 0.5 * Math.cos((Math.PI * (off - flat)) / (0.5 * f0 - flat)));
+    }
+    re[b] *= h;
+    im[b] *= h;
+  }
+  // Inverse transform: conj(fft(conj(X))) / N.
+  for (let b = 0; b < size; b++) im[b] = -im[b];
+  fft(re, im);
+  // The filter rings for a few 1/(0.1·f0) at each end of the record: leave those out.
+  const trim = Math.min(40 / f0, span / 4);
+  const period = 1 / f0;
+  const t0 = from + trim;
+  const cycles = Math.floor((span - 2 * trim) / period) + 1;
+  const theta = new Float64Array(Math.max(cycles, 0));
+  // Unwrap along the fine grid, then read once a period.
+  let last = 0, unwrapped = 0, k = Math.max(0, Math.floor(trim / dt) - 1);
+  last = Math.atan2(-im[k], re[k]);
+  unwrapped = last;
+  for (let c = 0; c < cycles; c++) {
+    const t = t0 + c * period;
+    const kt = (t - from) / dt;
+    while (k + 1 <= Math.min(Math.floor(kt) + 1, count - 1)) {
+      k++;
+      const a = Math.atan2(-im[k], re[k]);
+      let d = a - last;
+      d -= 2 * Math.PI * Math.round(d / (2 * Math.PI));
+      unwrapped += d;
+      last = a;
+    }
+    // θ at t: back from sample k by the fraction (k − kt), at the local phase rate.
+    const prev = k > 0 ? Math.atan2(-im[k - 1], re[k - 1]) : last;
+    let d = last - prev;
+    d -= 2 * Math.PI * Math.round(d / (2 * Math.PI));
+    theta[c] = unwrapped - (k - kt) * d;
+  }
+  return { theta, t0, period, dt };
+}
+
 /**
  * Phase noise, frequency, amplitude and jitter of an oscillator from a transient waveform (a
  * single-ended net, or the difference of a differential pair). Throws with a plain message when
@@ -233,31 +352,42 @@ export function transientPhaseNoise(time: ArrayLike<number>, wave: ArrayLike<num
   if (!(amplitude > 0)) throw new Error("Phase noise: the output does not swing after the settling time. Check that the oscillator starts (initial conditions, enough loop gain).");
   const level = opts.threshold ?? mean;
   const crossings = risingCrossings(time, wave, level, 0.1 * amplitude, from, end);
-  if (crossings.length < 64) throw new Error(`Phase noise: only ${crossings.length} oscillation cycles after the settling time. Simulate for longer (a few thousand cycles give offsets down to about a hundredth of the frequency).`);
-  // The ideal clock: t_k = a + T·k by least squares; the residual is the timing error.
-  const m = crossings.length;
-  const kMean = (m - 1) / 2;
-  const tMean = crossings.reduce((s, t) => s + t, 0) / m;
-  let sxy = 0, sxx = 0;
-  for (let k = 0; k < m; k++) {
-    sxy += (k - kMean) * (crossings[k] - tMean);
-    sxx += (k - kMean) ** 2;
-  }
-  const period = sxy / sxx;
-  const fOsc = 1 / period;
-  const err = Float64Array.from(crossings, (t, k) => t - (tMean + period * (k - kMean)));
-  const periods = Float64Array.from({ length: m - 1 }, (_, k) => crossings[k + 1] - crossings[k]);
+  const tooFew = (c: number) => new Error(`Phase noise: only ${c} oscillation cycles after the settling time. Simulate for longer (a few thousand cycles give offsets down to about a hundredth of the frequency).`);
+  if (crossings.length < 64) throw tooFew(crossings.length);
+  const warnings: string[] = [];
+  // Jitter is what an oscilloscope reads: the raw crossings against the fitted ideal clock.
+  const raw = lineResidual(crossings);
   const rms = (a: ArrayLike<number>, centre = 0) => Math.sqrt(Array.from(a).reduce((s, v) => s + (v - centre) ** 2, 0) / Math.max(1, a.length));
-  const periodRms = rms(periods, period);
+  const periods = Float64Array.from({ length: crossings.length - 1 }, (_, k) => crossings[k + 1] - crossings[k]);
   const c2c = Float64Array.from({ length: periods.length - 1 }, (_, k) => periods[k + 1] - periods[k]);
-  const jitter = { periodRms, cycleToCycleRms: rms(c2c), accumulatedRms: rms(err) };
-  // Excess phase in radians, one sample per cycle.
-  const phi = Float64Array.from(err, (e) => (2 * Math.PI * e) / period);
+  const jitter = { periodRms: rms(periods, raw.slope), cycleToCycleRms: rms(c2c), accumulatedRms: rms(raw.residual) };
+  // The excess phase, one sample a cycle, in radians; and the period.
+  let phi: Float64Array;
+  let period: number;
+  let extraction: TransientPhaseNoise["extraction"];
+  if (opts.filter ?? true) {
+    const f0 = 1 / raw.slope;
+    const bp = bandpassPhase(time, wave, from, end, f0, level);
+    if (bp.theta.length < 64) throw tooFew(bp.theta.length);
+    // θ_k = 2π·f·T0·k + φ_k: the fitted slope gives the frequency, the residual the excess phase.
+    const fit = lineResidual(bp.theta);
+    period = (2 * Math.PI * bp.period) / fit.slope;
+    phi = fit.residual;
+    extraction = { method: "bandpass", bandHz: [0.5 * f0, 1.5 * f0], flatHz: [0.6 * f0, 1.4 * f0] };
+  } else {
+    period = raw.slope;
+    // A late edge is a phase lag.
+    phi = Float64Array.from(raw.residual, (e) => (-2 * Math.PI * e) / period);
+    extraction = { method: "crossings" };
+    warnings.push("The phase was read from the raw zero crossings: additive noise on the output up to the noise bandwidth folds onto offsets below f0/2 as a flat floor. Leave the band-pass filter on for L(Δf).");
+  }
+  const fOsc = 1 / period;
+  const m = phi.length;
   const { f, psd, segmentLength } = welchPsd(phi, fOsc, opts.segments ?? 8);
   const scale = opts.noiseScale ?? 1;
   if (!(scale > 0)) throw new Error("Phase noise: the noise scale must be above zero.");
   const correctionDb = 20 * Math.log10(scale);
-  // The first bins carry the detrending and the window's leakage; the top end, aliasing.
+  // The first bins carry the detrending and the window's leakage; above 0.4·f0 the filter's edge (or, raw, aliasing).
   const fMin = (2 * fOsc) / segmentLength;
   const fMax = 0.4 * fOsc;
   const keep = Array.from(f.keys()).filter((i) => f[i] >= fMin && f[i] <= fMax);
@@ -272,8 +402,14 @@ export function transientPhaseNoise(time: ArrayLike<number>, wave: ArrayLike<num
     const v = dbAt(bins.f, dbcHz, o);
     if (v !== null) at.push({ offset: o, dbcHz: v });
   }
+  const inj = opts.injection;
+  if (inj) {
+    if (inj.fmaxHz < 2 * fOsc) warnings.push(`The noise bandwidth (${inj.fmaxHz.toPrecision(3)} Hz) is below twice the oscillation frequency: the noise around f0 and its harmonics, which sets the 1/Δf² phase noise, is left out. Raise the bandwidth or leave it empty.`);
+    if (!inj.resistors && !inj.pdkResistors && !inj.mos && !inj.bjt && !inj.extraDensity) warnings.push("Nothing in the circuit had noise: the result is the simulator's numerical noise. Draw the resistors and transistors whose noise counts, or give an extra density.");
+    if (inj.flickerFmaxHz !== null && inj.flickerFmaxHz < fOsc) warnings.push(`The 1/f sources stop at ${inj.flickerFmaxHz.toPrecision(3)} Hz (their sample count is bounded): enough for the 1/f³ region, not for 1/f noise near f0.`);
+  }
   const fom = opts.pdcW !== undefined && opts.pdcW > 0 ? at.map((a) => ({ offset: a.offset, dB: a.dbcHz - 20 * Math.log10(fOsc / a.offset) + 10 * Math.log10(opts.pdcW! / 1e-3) })) : null;
-  return { fOsc, amplitude, cycles: m, window: { from, to: end }, jitter, offset: bins.f, dbcHz, range, at, fom, correctionDb };
+  return { fOsc, amplitude, cycles: m, window: { from, to: end }, jitter, offset: bins.f, dbcHz, range, at, fom, correctionDb, extraction, ...(inj ? { injection: inj } : {}), warnings };
 }
 
 /** The phase-noise result as a plot: it reads as a noise result over the offset frequency, like a noise result over the offset (the Noise view and the `hb_pnoise` spec read it). */
@@ -286,9 +422,6 @@ export function phaseNoisePlot(pn: TransientPhaseNoise): Plot {
     data: [Float64Array.from(pn.offset), Float64Array.from(pn.dbcHz)],
   };
 }
-
-/** White thermal-noise current density of a resistor, A/√Hz (one-sided): √(4kT/R). */
-export const resistorNoiseDensity = (ohms: number, celsius = 27) => Math.sqrt((4 * BOLTZMANN * (celsius + 273.15)) / ohms);
 
 /**
  * Phase noise of an ideal parallel LC oscillator whose only noise is its loss resistor R (the
@@ -311,7 +444,7 @@ export function phaseNoiseColumns(pn: PhaseNoiseSettings, supplies: SupplyProbe[
 }
 
 /** Phase noise of a transient run with `sim.pnoise` on: v(output) − v(ref) after the settling time, the FoM from the supplies' power. */
-export function phaseNoiseFromRun(pn: PhaseNoiseSettings, time: ArrayLike<number>, column: (name: string) => ArrayLike<number> | null, supplies: SupplyProbe[] = []): TransientPhaseNoise {
+export function phaseNoiseFromRun(pn: PhaseNoiseSettings, time: ArrayLike<number>, column: (name: string) => ArrayLike<number> | null, supplies: SupplyProbe[] = [], injection?: PhaseNoiseInjection): TransientPhaseNoise {
   const n = time.length;
   const v = (net: string) => {
     const c = voltageColumn(spiceNetName(net));
@@ -337,5 +470,5 @@ export function phaseNoiseFromRun(pn: PhaseNoiseSettings, time: ArrayLike<number
     }
     pdcW = (pdcW ?? 0) + e / Math.max(time[n - 1] - from, 1e-300);
   }
-  return transientPhaseNoise(time, wave, { from, noiseScale: pn.scale ?? 1, offsets: pn.offsets, pdcW: pdcW !== undefined && pdcW > 0 ? pdcW : undefined });
+  return transientPhaseNoise(time, wave, { from, noiseScale: pn.scale ?? 1, offsets: pn.offsets, pdcW: pdcW !== undefined && pdcW > 0 ? pdcW : undefined, filter: pn.filter ?? true, ...(injection ? { injection } : {}) });
 }

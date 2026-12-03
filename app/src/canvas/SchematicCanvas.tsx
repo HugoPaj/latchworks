@@ -27,6 +27,7 @@ import { drawPresence } from "../collab/presence.ts";
 import { commentPins, drawCommentPins } from "./comment-pins.ts";
 import { reportPointer, useCollab } from "../collab/session.ts";
 import type { Region } from "../../../core/oppoint.ts";
+import { boxFromCorners, schematicViewForBox } from "./zoom-box.ts";
 import { annotateMode, annotationLines, opKindLabel, opRows, REGIONS, regionVar, type AnnotateMode } from "../model/oppoint.ts";
 import { opView, useOp, type OpView } from "../opstate.ts";
 import { annotationFont, drawAnnotations, layoutAnnotations, placeLabels, type Annotation, type LabelPlace } from "./annotate.ts";
@@ -42,7 +43,7 @@ const views = new Map<string, View>();
 type Mode =
   | { type: "idle" }
   | { type: "pan"; sx: number; sy: number; vx: number; vy: number }
-  | { type: "box"; x0: number; y0: number; x1: number; y1: number; add: boolean }
+  | { type: "box"; x0: number; y0: number; x1: number; y1: number; add: boolean; zoom?: boolean }
   | { type: "drag"; x0: number; y0: number; dx: number; dy: number; moved: boolean }
   | { type: "wire"; x: number; y: number; vertFirst: boolean; fromSelect: boolean };
 
@@ -909,9 +910,11 @@ export function SchematicCanvas() {
         ctx.fillStyle = colors.select + "14";
         ctx.strokeStyle = colors.select;
         ctx.lineWidth = 1 / v.zoom;
+        ctx.setLineDash(mode.zoom ? [4 / v.zoom, 3 / v.zoom] : []);
         const bx = Math.min(mode.x0, mode.x1), by = Math.min(mode.y0, mode.y1);
         ctx.fillRect(bx, by, Math.abs(mode.x1 - mode.x0), Math.abs(mode.y1 - mode.y0));
         ctx.strokeRect(bx, by, Math.abs(mode.x1 - mode.x0), Math.abs(mode.y1 - mode.y0));
+        ctx.setLineDash([]);
       }
 
       // Name of the net under the pointer.
@@ -979,7 +982,7 @@ export function SchematicCanvas() {
       }
 
       canvas.style.cursor =
-        mode.type === "pan" ? "grabbing" : spaceDown ? "grab" : s.tool.type === "place" || s.tool.type === "wire" || mode.type === "wire" || hot ? "crosshair" : s.tool.type === "probe" ? "cell" : "default";
+        mode.type === "pan" ? "grabbing" : spaceDown ? "grab" : s.tool.type === "zoombox" ? "zoom-in" : s.tool.type === "place" || s.tool.type === "wire" || mode.type === "wire" || hot ? "crosshair" : s.tool.type === "probe" ? "cell" : "default";
     }
 
     // Speed tests set window.latchworksFrames = [] and read back how long each draw took.
@@ -1023,6 +1026,12 @@ export function SchematicCanvas() {
         return redraw();
       }
       if (e.button !== 0) return;
+      // Zoom to box: the tool, or Alt+Shift+drag with any tool.
+      if (s.tool.type === "zoombox" || (e.altKey && e.shiftKey && mode.type !== "wire")) {
+        mode = { type: "box", x0: w.x, y0: w.y, x1: w.x, y1: w.y, add: false, zoom: true };
+        canvas.setPointerCapture(e.pointerId);
+        return redraw();
+      }
       // Seven pixels on screen, but never so far in the drawing that a click on a part's body grabs one of its pins (zoomed far out).
       const pinTol = Math.min(7 / Math.min(v.zoom, 1.5), 8);
       const pin = hitPin(d.cell, d.env, w.x, w.y, pinTol);
@@ -1116,7 +1125,10 @@ export function SchematicCanvas() {
           }
           if (sig) {
             if (isElectrical(pin.part.kind) && pin.part.name) highlightDevice(pin.part.name);
-            requestPlotSignal(sig);
+            // A net voltage inside a descended block is plotted under its hierarchical name.
+            const netV = /^v\((.+)\)$/.exec(sig)?.[1];
+            if (netV) actions.plotNet(netV);
+            else requestPlotSignal(sig);
             return redraw();
           }
         }
@@ -1125,7 +1137,7 @@ export function SchematicCanvas() {
           const net = d.conn.byWire.get(shiftWire.id);
           if (net && !net.isGround) {
             highlightNet(net.name);
-            requestPlotSignal(`v(${net.name})`);
+            actions.plotNet(net.name);
             return redraw();
           }
         }
@@ -1195,6 +1207,14 @@ export function SchematicCanvas() {
         const m = mode;
         mode = { type: "idle" };
         if (m.moved && d) actions.edit((c) => moveSelection(c, d.env, s.selection.parts, s.selection.wires, m.dx, m.dy));
+      } else if (mode.type === "box" && mode.zoom) {
+        const v = view();
+        const { w: cw, h: ch } = size();
+        const next = schematicViewForBox(boxFromCorners({ x: mode.x0, y: mode.y0 }, { x: mode.x1, y: mode.y1 }), cw, ch, { zoomNow: v.zoom });
+        if (next) Object.assign(v, next);
+        mode = { type: "idle" };
+        // The tool zooms once, then hands back to Select.
+        if (s.tool.type === "zoombox") actions.setTool({ type: "select" });
       } else if (mode.type === "box" && d) {
         const x1 = Math.min(mode.x0, mode.x1), x2 = Math.max(mode.x0, mode.x1);
         const y1 = Math.min(mode.y0, mode.y1), y2 = Math.max(mode.y0, mode.y1);

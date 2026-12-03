@@ -294,6 +294,207 @@ export function cascadeAbcd2(a: Matrix2, b: Matrix2): Matrix2 {
   ];
 }
 
+// ---------- de-embedding ----------
+
+const sub2 = (a: Matrix2, b: Matrix2): Matrix2 => [
+  [cSub(a[0][0], b[0][0]), cSub(a[0][1], b[0][1])],
+  [cSub(a[1][0], b[1][0]), cSub(a[1][1], b[1][1])],
+];
+
+/** The inverse of a 2x2 complex matrix (a chain matrix, Y or Z). */
+export const invert2 = (m: Matrix2): Matrix2 => inv2(m);
+
+/**
+ * Open-short de-embedding of the pads and their feed lines, on Y-parameters:
+ * Y_DUT = ((Y_meas − Y_open)⁻¹ − (Y_short − Y_open)⁻¹)⁻¹. The open dummy holds the pads' shunt
+ * parasitics, the short dummy their series ones as well.
+ */
+export function deembedOpenShortY(yMeas: Matrix2, yOpen: Matrix2, yShort: Matrix2): Matrix2 {
+  return inv2(sub2(inv2(sub2(yMeas, yOpen)), inv2(sub2(yShort, yOpen))));
+}
+
+/** Open-short de-embedding on S-parameters referred to `z0` (each converted to Y and back). */
+export function deembedOpenShort(sMeas: Matrix2, sOpen: Matrix2, sShort: Matrix2, z0 = 50): Matrix2 {
+  return yToS2(deembedOpenShortY(sToY2(sMeas, z0), sToY2(sOpen, z0), sToY2(sShort, z0)), z0);
+}
+
+/**
+ * Removes known fixtures on either side of a DUT by chain (ABCD) matrices:
+ * ABCD_DUT = ABCD_left⁻¹ · ABCD_meas · ABCD_right⁻¹. `sLeft` runs from port 1 to the DUT,
+ * `sRight` from the DUT to port 2; leave one out when there is a fixture on one side only.
+ */
+export function deembedCascade(sMeas: Matrix2, sLeft: Matrix2 | null, sRight: Matrix2 | null, z0 = 50): Matrix2 {
+  let m = sToAbcd2(sMeas, z0);
+  if (sLeft) m = cascadeAbcd2(inv2(sToAbcd2(sLeft, z0)), m);
+  if (sRight) m = cascadeAbcd2(m, inv2(sToAbcd2(sRight, z0)));
+  return abcdToS2(m, z0);
+}
+
+/** The roots of a·w² + b·w + c = 0 over the complex numbers (one root when a vanishes). */
+function quadraticRoots(a: Complex, b: Complex, c: Complex): Complex[] {
+  if (cAbs(a) < 1e-300) return cAbs(b) < 1e-300 ? [] : [cDiv(cScale(c, -1), b)];
+  const disc = cSub(cMul(b, b), cScale(cMul(a, c), 4));
+  const r = Math.sqrt(cAbs(disc));
+  const th = Math.atan2(disc.im, disc.re) / 2;
+  const sq = { re: r * Math.cos(th), im: r * Math.sin(th) };
+  // The numerically stable form: q = −(b + sign·√disc) / 2, roots q/a and c/q.
+  const sign = b.re * sq.re + b.im * sq.im >= 0 ? 1 : -1;
+  const q = cScale(cAdd(b, cScale(sq, sign)), -0.5);
+  return cAbs(q) < 1e-300 ? [cScale(cDiv(b, a), -0.5)] : [cDiv(q, a), cDiv(c, q)];
+}
+
+/** The eigenvalues and eigenvectors (as [x, 1] ratios, or [1, 0]) of a 2x2 complex matrix. */
+function eigen2(m: Matrix2): { value: Complex; ratio: Complex | null }[] {
+  const [[a, b], [c, d]] = m;
+  const tr = cAdd(a, d);
+  const det = cSub(cMul(a, d), cMul(b, c));
+  return quadraticRoots(C1, cScale(tr, -1), det).map((value) => {
+    // (M − λ)v = 0: v = [b, λ − a] or [λ − d, c]; the ratio v0 / v1.
+    const v0 = cAbs(b) >= cAbs(c) ? b : cSub(value, d);
+    const v1 = cAbs(b) >= cAbs(c) ? cSub(value, a) : c;
+    return { value, ratio: cAbs(v1) < 1e-300 ? null : cDiv(v0, v1) };
+  });
+}
+
+export interface TrlStandards {
+  /** The thru (zero length: the two reference planes meet), measured S. */
+  thru: Matrix2;
+  /** The line: a matched line of the reference impedance, longer than the thru, measured S. */
+  line: Matrix2;
+  /** The same reflect on port 1 and on port 2, measured Γ (S11 and S22 of the reflect measurement). */
+  reflect: [Complex, Complex];
+  /** What the reflect roughly is: +1 for an open, −1 for a short (picks the root). */
+  reflectGuess?: number;
+}
+
+export interface TrlCalibration {
+  /** Chain matrix of the error box from port 1 to the DUT, up to a scale that cancels. */
+  left: Matrix2;
+  /** Chain matrix of the error box from the DUT to port 2 (left⁻¹ · thru), same scale. */
+  right: Matrix2;
+  /** e^(−γl) of the line found from the measurements. */
+  lineTransmission: Complex;
+  /** The reflect's Γ at the reference plane. */
+  reflectGamma: Complex;
+}
+
+/**
+ * Thru-Reflect-Line calibration (Engen and Hoer) from the three measured standards, on chain
+ * matrices: line · thru⁻¹ = X · L · X⁻¹, whose eigenvectors fix the left error box X up to one
+ * unknown, which the reflect (the same one-port on both sides) sets. The reference impedance is
+ * the line's, taken as `z0`. The line's eigenvalue e^(−γl) is the one inside the unit circle,
+ * or with a phase lag for a lossless line: the line should differ from the thru by 20° to 160°.
+ * Null when the standards do not determine the error boxes (a line as long as the thru, or a
+ * half wavelength longer).
+ */
+export function trlCalibrate(std: TrlStandards, z0 = 50): TrlCalibration | null {
+  const mT = sToAbcd2(std.thru, z0);
+  const mL = sToAbcd2(std.line, z0);
+  const n = cascadeAbcd2(mL, inv2(mT));
+  const eig = eigen2(n);
+  if (eig.length !== 2 || !eig[0].ratio || !eig[1].ratio) return null;
+  // e^(+γl) belongs to the eigenvector X·[Z, 1], e^(−γl) to X·[−Z, 1].
+  const lagFirst = (e: { value: Complex }) => {
+    const m = cAbs(e.value);
+    return Math.abs(m - 1) > 1e-6 ? m : 1 + (e.value.im < 0 ? -1e-3 : 1e-3);
+  };
+  const [minus, plus] = lagFirst(eig[0]) <= lagFirst(eig[1]) ? [eig[0], eig[1]] : [eig[1], eig[0]];
+  if (cAbs(cSub(minus.value, plus.value)) < 1e-9 * Math.max(1, cAbs(plus.value))) return null;
+  const r1 = plus.ratio!;
+  const r2 = minus.ratio!;
+  const Z = z0;
+  // X up to scale, with one unknown w: X(w) = [[(r1 − r2·w) / 2Z, (r1 + r2·w) / 2], [(1 − w) / 2Z, (1 + w) / 2]].
+  const xOf = (w: Complex): Matrix2 => [
+    [cScale(cSub(r1, cMul(r2, w)), 1 / (2 * Z)), cScale(cAdd(r1, cMul(r2, w)), 0.5)],
+    [cScale(cSub(C1, w), 1 / (2 * Z)), cScale(cAdd(C1, w), 0.5)],
+  ];
+  // Projective reflect impedances Zm = v / i with v = Z·(1 + Γ), i = 1 − Γ, so an ideal open
+  // (Γ = +1, i = 0) stays finite instead of dividing by zero.
+  const v1 = cScale(cAdd(C1, std.reflect[0]), Z), i1 = cSub(C1, std.reflect[0]);
+  const v2 = cScale(cAdd(C1, std.reflect[1]), Z), i2 = cSub(C1, std.reflect[1]);
+  // The reflect's impedance seen through X from port 1, as num / den (both linear in w).
+  const zr = (x: Matrix2) => ({ num: cSub(cMul(i1, x[0][1]), cMul(v1, x[1][1])), den: cSub(cMul(v1, x[1][0]), cMul(i1, x[0][0])) });
+  // The right error box ∝ adj(X) · thru (the scale cancels in the impedances).
+  const adj = (x: Matrix2): Matrix2 => [[x[1][1], cScale(x[0][1], -1)], [cScale(x[1][0], -1), x[0][0]]];
+  const f = (w: Complex): Complex => {
+    const x = xOf(w);
+    const { num, den } = zr(x);
+    const y = cascadeAbcd2(adj(x), mT);
+    // Port 2 looks back through the right box: Zin2 = (D·Zr + B) / (C·Zr + A).
+    return cSub(cMul(v2, cAdd(cMul(y[1][0], num), cMul(y[0][0], den))), cMul(i2, cAdd(cMul(y[1][1], num), cMul(y[0][1], den))));
+  };
+  const c0 = f({ re: 0, im: 0 });
+  const fp = f(C1);
+  const fm = f({ re: -1, im: 0 });
+  const qa = cSub(cScale(cAdd(fp, fm), 0.5), c0);
+  const qb = cScale(cSub(fp, fm), 0.5);
+  const guess = std.reflectGuess ?? 1;
+  let best: TrlCalibration | null = null;
+  let bestDist = Infinity;
+  for (const w of quadraticRoots(qa, qb, c0)) {
+    const x = xOf(w);
+    const { num, den } = zr(x);
+    const zDen = cScale(den, Z);
+    const gDen = cAdd(num, zDen);
+    if (cAbs(gDen) < 1e-300) continue;
+    const g = cDiv(cSub(num, zDen), gDen);
+    const dist = Math.hypot(g.re - guess, g.im);
+    const ix = inv2(x);
+    if (!ix.flat().every((v) => Number.isFinite(v.re) && Number.isFinite(v.im))) continue;
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = { left: x, right: cascadeAbcd2(ix, mT), lineTransmission: minus.value, reflectGamma: g };
+    }
+  }
+  return best;
+}
+
+/** The DUT's S-parameters from a measurement and a TRL calibration of the same frequency. */
+export function deembedTrl(sMeas: Matrix2, cal: TrlCalibration, z0 = 50): Matrix2 {
+  return abcdToS2(cascadeAbcd2(cascadeAbcd2(inv2(cal.left), sToAbcd2(sMeas, z0)), inv2(cal.right)), z0);
+}
+
+// ---------- two-port noise parameters ----------
+
+/**
+ * Noise figure (dB) with a source of reflection `gammaS`, from the noise parameters:
+ * F = Fmin + 4·rn·|Γs − Γopt|² / ((1 − |Γs|²)·|1 + Γopt|²), rn = Rn / Z0.
+ */
+export function noiseFigureDb(nfMinDb: number, gammaOpt: Complex, rnOhm: number, gammaS: Complex = { re: 0, im: 0 }, z0 = 50): number {
+  const fMin = 10 ** (nfMinDb / 10);
+  const rn = rnOhm / z0;
+  const den = (1 - cAbs2(gammaS)) * cAbs2(cAdd(C1, gammaOpt));
+  if (!(den > 0)) return Infinity;
+  return 10 * Math.log10(fMin + (4 * rn * cAbs2(cSub(gammaS, gammaOpt))) / den);
+}
+
+export interface NoiseParams {
+  nfMinDb: number;
+  gammaOpt: Complex;
+  /** Optimum source impedance (Ω). */
+  zOpt: Complex;
+  /** Equivalent noise resistance (Ω) and normalised to Z0. */
+  rnOhm: number;
+  rn: number;
+  /** Noise figure with a Z0 source (Γs = 0), dB. */
+  nf50Db: number;
+}
+
+/**
+ * The noise parameters at one frequency as ngspice's .sp writes them (NFmin in dB, Γopt as
+ * `sopt`, Rn in ohms), with Zopt and the noise figure from a Z0 source.
+ */
+export function twoPortNoiseParams(nfMinDb: number, gammaOpt: Complex, rnOhm: number, z0 = 50): NoiseParams {
+  return {
+    nfMinDb,
+    gammaOpt,
+    zOpt: gammaToZ(gammaOpt.re, gammaOpt.im, z0),
+    rnOhm,
+    rn: rnOhm / z0,
+    nf50Db: noiseFigureDb(nfMinDb, gammaOpt, rnOhm, { re: 0, im: 0 }, z0),
+  };
+}
+
 // ---------- mixed-mode differential S-parameters ----------
 
 export interface MixedModeTwoPort {

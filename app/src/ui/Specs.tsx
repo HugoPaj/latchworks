@@ -5,7 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { histogram } from "../../../core/specmath.ts";
 import { backend } from "../bridge.ts";
 import type { ResultKind } from "../model/results.ts";
-import { RESULT_LABEL } from "../model/results.ts";
+import { RESULT_LABEL, traceVariable } from "../model/results.ts";
 import {
   atUnit,
   contextOf,
@@ -16,6 +16,7 @@ import {
   formatValue,
   fromCaceYaml,
   hasLimits,
+  isExpressionSignal,
   kindOf,
   KINDS,
   limitsText,
@@ -44,6 +45,7 @@ import { moveMeasurement, openRun, removeMeasurement, runAll, saveMeasurement, s
 import { activeTestbench, addTestbench, freeTestbenchName, listTestbenches, placeMeasurements, removeTestbench, renameTestbench, switchTestbench } from "../model/testbenches.ts";
 import { actions, derived, useApp } from "../store.ts";
 import { eng, parseEng } from "../../../core/format.ts";
+import { MONTE_CARLO_MODE_LABELS, defaultMonteCarloMode, monteCarloMode, monteCarloModes, type MonteCarloMode } from "../../../core/pdk.ts";
 import { Dialog } from "./Dialog.tsx";
 import { Icon } from "./Icon.tsx";
 import "./specs.css";
@@ -545,13 +547,21 @@ function MeasurementForm({ cell, id }: { cell: Cell; id: string }) {
   const spOptions = spNums.flatMap((i) => spNums.map((j) => ({ value: `s_${i}_${j}`, label: `S${i}${j}` })));
   const optionsFor = (analysis: ResultKind, signal: KindDef["signal"] | undefined) =>
     signal === "source" ? sourceOptions : signal === "noise" ? noiseOptions : analysis === "stb" ? stbOptions : analysis === "sp" ? spOptions : netOptions;
-  const signalOptions = optionsFor(m.analysis, k?.signal);
+  // A net-like signal may also be an expression over signals, e.g. v(outp) - v(outn) or v(out)/v(in).
+  const exprOk = k?.signal === "net" && (m.analysis === "tran" || m.analysis === "dc" || m.analysis === "ac" || m.analysis === "hb");
+  const exprSignal = isExpressionSignal(m.signal);
+  const signalOptions = [...optionsFor(m.analysis, k?.signal), ...(exprOk ? [{ value: EXPR_SIGNAL, label: "Expression…" }] : [])];
+  const pickSignal = (signal: string) => {
+    if (signal !== EXPR_SIGNAL) return patch({ signal, unit: undefined });
+    const was = m.signal && !exprSignal ? traceVariable(m.signal) : "";
+    patch({ signal: `=${was}` });
+  };
 
   /** Changing what is measured keeps what still applies and fills in what is newly needed. */
   const retarget = (analysis: ResultKind, kind: string) => {
     const nk = kindOf(kind)!;
     const options = optionsFor(analysis, nk.signal);
-    const keep = nk.signal && options.some((o) => o.value === m.signal) ? m.signal : nk.signal ? options[nk.signal === "net" && nk.reference && options.length > 1 ? 1 : 0]?.value : undefined;
+    const keep = nk.signal === "net" && isExpressionSignal(m.signal) ? m.signal : nk.signal && options.some((o) => o.value === m.signal) ? m.signal : nk.signal ? options[nk.signal === "net" && nk.reference && options.length > 1 ? 1 : 0]?.value : undefined;
     setM((x) => ({
       id: x.id,
       name: x.name,
@@ -564,7 +574,7 @@ function MeasurementForm({ cell, id }: { cell: Cell; id: string }) {
       ...(nk.at ? { at: nk.at.fallback ?? (kindOf(x.kind)?.at?.unit === nk.at.unit ? x.at : undefined) } : {}),
       ...(nk.window && x.from !== undefined ? { from: x.from } : {}),
       ...(nk.window && x.to !== undefined ? { to: x.to } : {}),
-      ...(kind === "expr" ? { expr: x.expr ?? "", unit: x.unit ?? "" } : {}),
+      ...(kind === "expr" ? { expr: x.expr ?? "", unit: x.unit ?? "" } : isExpressionSignal(keep) && x.unit ? { unit: x.unit } : {}),
       ...(x.target !== undefined ? { target: x.target } : {}),
     }));
   };
@@ -572,7 +582,7 @@ function MeasurementForm({ cell, id }: { cell: Cell; id: string }) {
 
   const name = named && m.name.trim() ? m.name.trim() : suggestName(m, taken);
   const clash = taken.includes(name);
-  const problem = !k ? "Choose what to measure." : clash ? "Another measurement already has that name." : k.signal && !m.signal ? "Choose a signal." : k.reference && !m.reference ? (k.refSource ? "Choose the supply source." : "Choose the signal the delay starts from.") : m.kind === "expr" && !(m.expr ?? "").trim() ? "Enter an expression." : k.at && k.at.fallback === undefined && !k.at.optional && m.at === undefined ? `Enter ${k.at.label.toLowerCase()}.` : m.min !== undefined && m.max !== undefined && m.min > m.max ? "The minimum is above the maximum." : null;
+  const problem = !k ? "Choose what to measure." : clash ? "Another measurement already has that name." : k.signal && !m.signal ? "Choose a signal." : isExpressionSignal(m.signal) && !(m.signal ?? "").replace(/^=/, "").trim() ? "Enter the signal expression." : k.reference && !m.reference ? (k.refSource ? "Choose the supply source." : "Choose the signal the delay starts from.") : m.kind === "expr" && !(m.expr ?? "").trim() ? "Enter an expression." : k.at && k.at.fallback === undefined && !k.at.optional && m.at === undefined ? `Enter ${k.at.label.toLowerCase()}.` : m.min !== undefined && m.max !== undefined && m.min > m.max ? "The minimum is above the maximum." : null;
 
   // The figure in the simulation that is on screen, as a check that the form says what is meant.
   const preview = useMemo(() => {
@@ -606,13 +616,25 @@ function MeasurementForm({ cell, id }: { cell: Cell; id: string }) {
         <div className="sim-grid">
           {k?.reference && <Select label={k.refSource ? "Supply source" : m.analysis === "hb" ? "Input signal" : "From signal"} name="reference" value={m.reference ?? ""} options={k.refSource ? sourceOptions : netOptions} onChange={(reference) => patch({ reference })} />}
           {k?.refEdge && <Select label="From edge" name="refEdge" value={m.refEdge ?? "either"} options={EDGES} onChange={(refEdge) => patch({ refEdge })} />}
-          {k?.signal && <Select label={k.reference ? (m.analysis === "hb" ? "Output signal" : "To signal") : k.signal === "source" ? "Source" : k.signal === "noise" ? "Noise" : m.analysis === "sp" ? "Reflection" : "Signal"} name="signal" value={m.signal ?? ""} options={signalOptions} onChange={(signal) => patch({ signal })} />}
+          {k?.signal && <Select label={k.reference ? (m.analysis === "hb" ? "Output signal" : "To signal") : k.signal === "source" ? "Source" : k.signal === "noise" ? "Noise" : m.analysis === "sp" ? "Reflection" : "Signal"} name="signal" value={exprSignal ? EXPR_SIGNAL : m.signal ?? ""} options={signalOptions} onChange={pickSignal} />}
           {k?.edge && <Select label={k.reference ? "To edge" : "Edge"} name="edge" value={m.edge ?? "either"} options={EDGES} onChange={(edge) => patch({ edge })} />}
           {k?.at && <OptNumber label={k.at.label} name="at" value={m.at ?? k.at.fallback} unit={atUnit(m)} onChange={(at) => patch({ at })} {...(k.at.optional ? { note: k.at.optional } : {})} />}
           {k?.nth && <OptNumber label="Which occurrence" name="nth" value={m.nth ?? 1} unit="" onChange={(nth) => patch({ nth: nth && nth > 1 ? Math.round(nth) : undefined })} note="1 is the first" />}
           {k?.window && <OptNumber label={m.analysis === "noise" || m.analysis === "sp" ? "From frequency" : "Window from"} name="from" value={m.from} unit={m.analysis === "noise" || m.analysis === "sp" ? "Hz" : m.analysis === "dc" ? "V" : "s"} onChange={(from) => patch({ from })} note="Empty: the start" />}
           {k?.window && <OptNumber label={m.analysis === "noise" || m.analysis === "sp" ? "To frequency" : "Window to"} name="to" value={m.to} unit={m.analysis === "noise" || m.analysis === "sp" ? "Hz" : m.analysis === "dc" ? "V" : "s"} onChange={(to) => patch({ to })} note="Empty: the end" />}
         </div>
+        {exprOk && exprSignal && (
+          <div className="sim-grid">
+            <label className="field" title={m.analysis === "ac" ? "Over the signals of the run, point by point. In AC give the complex ratio, e.g. v(out)/v(in) or (v(outp)-v(outn))/(v(inp)-v(inn)): gain and phase are taken from it." : "Over the signals of the run, point by point: + − * / ( ), abs, sqrt, db20, deriv, integ, smooth. Example: v(outp) - v(outn)"}>
+              <span className="field-label">Signal expression</span>
+              <span className="field-input"><input value={(m.signal ?? "").replace(/^=/, "")} data-specs="signal-expr" spellCheck={false} placeholder={m.analysis === "ac" ? "v(out)/v(in)" : "v(outp) - v(outn)"} onChange={(e) => patch({ signal: `=${e.target.value}` })} /></span>
+            </label>
+            <label className="field specs-unit">
+              <span className="field-label">Unit</span>
+              <span className="field-input"><input value={m.unit ?? ""} placeholder="V, A, …" onChange={(e) => patch({ unit: e.target.value.trim() || undefined })} /></span>
+            </label>
+          </div>
+        )}
         {m.kind === "expr" && (
           <>
             <label className="field" title={`${EXPRESSION_HELP}${others.length ? ` Measurements: ${others.map((o) => exprName(o.name)).join(", ")}.` : ""}`}>
@@ -645,6 +667,9 @@ function MeasurementForm({ cell, id }: { cell: Cell; id: string }) {
     </Dialog>
   );
 }
+
+/** The signal menu's entry that turns the signal into an expression. */
+const EXPR_SIGNAL = "__expression";
 
 const sourceName = (id: string) => (/^supply_/i.test(id) ? `${id.replace(/^supply_/i, "").toUpperCase()} supply` : id.toUpperCase());
 
@@ -720,6 +745,17 @@ function Conditions({ cell, onClose }: { cell: Cell; onClose: () => void }) {
               <input className="specs-filter narrow" defaultValue={r.mc} key={r.mc} inputMode="numeric" onBlur={(e) => { const n = Math.round(Number(e.target.value)); if (Number.isFinite(n) && n >= 2) setMatrix({ mc: Math.min(n, MAX_SPEC_RUNS) }); }} onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()} />
             </label>
           )}
+          {r.mc > 0 && monteCarloModes(pdk).length > 1 && (() => {
+            const mode: MonteCarloMode = r.mcMode ?? cell.sim.mc?.mode ?? defaultMonteCarloMode(pdk);
+            return (
+              <label className="specs-inline" title={monteCarloMode(pdk, mode)?.varies}>
+                varies
+                <Picker value={mode} aria-label="What the Monte Carlo runs vary" data-specs="cond-mc-mode" onChange={(e) => setMatrix({ mcMode: e.target.value as MonteCarloMode })}>
+                  {monteCarloModes(pdk).map((m) => <option key={m} value={m}>{MONTE_CARLO_MODE_LABELS[m]}</option>)}
+                </Picker>
+              </label>
+            );
+          })()}
         </div>
         <div className="dialog-foot">
           <span className="sim-summary">

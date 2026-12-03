@@ -9,6 +9,7 @@ import { get, set, type Tool } from "./state.ts";
 import { currentCell } from "./derived.ts";
 import { afterChange, designChanged, runtime, scheduleSave } from "./persistence.ts";
 import { actions } from "../store.ts";
+import { hierarchicalNetName, requestPlotSignal } from "../model/crossprobe.ts";
 
 export const editActions = {
   /** Replace the whole project (undoable). `merge` coalesces rapid edits of the same kind. */
@@ -154,9 +155,20 @@ export const editActions = {
     set({ selection: sel });
   },
 
+  /** Copies the selection beside itself; the clipboard keeps what was copied (Ctrl+D). */
   duplicate() {
-    actions.copy();
-    actions.paste();
+    const dx = 20, dy = 20;
+    const cell = currentCell();
+    const { parts, wires } = get().selection;
+    if (!cell || (!parts.length && !wires.length)) return;
+    const clip = ops.copySelection(cell, parts, wires);
+    let sel = { parts: [] as string[], wires: [] as string[] };
+    actions.edit((c) => {
+      const r = ops.paste(c, clip, dx, dy);
+      sel = { parts: r.parts, wires: r.wires };
+      return r.cell;
+    });
+    set({ selection: sel });
   },
 
   selectAll() {
@@ -252,30 +264,18 @@ export const editActions = {
   /** Probes a net in the current view; when descended into a block, saves & toggles the hierarchical net v(x1.net). */
   probeNet(netName: string) {
     if (!netName || netName === "0") return;
-    const s = get();
-    if (s.hierarchyStack.length === 0) {
-      actions.toggleTrace(netName);
-      return;
-    }
-    const rootCellId = s.hierarchyStack[0].cellId;
-    const prefix = s.hierarchyStack.map((f) => `x${f.instanceName.toLowerCase()}`).join(".");
-    const hierNet = `${prefix}.${netName.toLowerCase()}`;
-    const vec = `v(${hierNet})`;
-    // Register hierarchical probe net on the root cell so the next simulation saves it.
-    actions.editProject(
-      (p) => ({
-        ...p,
-        cells: p.cells.map((c) => {
-          if (c.id !== rootCellId) return c;
-          const prev = c.sim.probeNets ?? [];
-          if (prev.includes(hierNet)) return c;
-          return { ...c, sim: { ...c.sim, probeNets: [...prev, hierNet] } };
-        }),
-      }),
-      "probe-net",
-    );
-    actions.toggleTrace(vec);
-    actions.toast(`Probing hierarchical net ${hierNet.toUpperCase()} (re-simulate top cell if not yet saved).`);
+    const vec = registerHierProbe(netName);
+    actions.toggleTrace(vec ?? netName);
+  },
+
+  /**
+   * Plots a net (Shift+click in the schematic, Alt/Shift+click in the layout) without taking it
+   * off when it is already shown; inside a descended block it plots the hierarchical net.
+   */
+  plotNet(netName: string) {
+    if (!netName || netName === "0") return;
+    const vec = registerHierProbe(netName);
+    requestPlotSignal(vec ?? `v(${hierarchicalNetName([], netName)})`);
   },
 
   addCell(name: string) {
@@ -321,3 +321,28 @@ export const editActions = {
     set((s) => ({ viewRequest: { n: s.viewRequest.n + 1, zoom: factor } }));
   },
 };
+
+/**
+ * Inside a descended block, registers the net's hierarchical name on the top cell (so the next
+ * simulation saves it) and returns its vector `v(x1.net)`; at the top level returns null.
+ */
+function registerHierProbe(netName: string): string | null {
+  const s = get();
+  if (s.hierarchyStack.length === 0 && !netName.includes("/")) return null;
+  const hierNet = hierarchicalNetName(s.hierarchyStack, netName);
+  const rootCellId = s.hierarchyStack[0]?.cellId ?? s.cellId;
+  actions.editProject(
+    (p) => ({
+      ...p,
+      cells: p.cells.map((c) => {
+        if (c.id !== rootCellId) return c;
+        const prev = c.sim.probeNets ?? [];
+        if (prev.includes(hierNet)) return c;
+        return { ...c, sim: { ...c.sim, probeNets: [...prev, hierNet] } };
+      }),
+    }),
+    "probe-net",
+  );
+  actions.toast(`Probing hierarchical net ${hierNet.toUpperCase()} (re-simulate top cell if not yet saved).`);
+  return `v(${hierNet})`;
+}

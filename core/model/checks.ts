@@ -5,7 +5,7 @@ import { evalExpr } from "../expr.ts";
 import { chipScope } from "../chip-parts.ts";
 import { resolveValue, type Instance } from "../netlist.ts";
 import { isMos, ratedVoltage, type PdkDevice } from "../pdk.ts";
-import { paramValueProblem, withheldValueWarning } from "../device-offer.ts";
+import { paramValueProblem, sizePairProblem, withheldValueWarning } from "../device-offer.ts";
 import { evalParamExpr } from "../subckt.ts";
 import { parseVerilog } from "../verilog.ts";
 import { eng } from "../format.ts";
@@ -239,6 +239,25 @@ export function runChecks(cell: Cell, env: Env, conn: Connectivity = connectivit
     });
   }
 
+  // DC islands: nets joined only through resistors, inductors, switches and probes, with no DC path
+  // to ground, a supply, a source, a port, a cell pin or a transistor's channel. The simulator
+  // cannot find their voltage (a singular matrix at the operating point).
+  for (const island of dcIslands(cell, conn, env)) {
+    const names = island.nets.map((n) => n.name.toUpperCase());
+    const shown = names.length > 3 ? `${names.slice(0, 3).join(", ")} and ${names.length - 3} more` : names.join(", ");
+    const first = island.parts[0];
+    push({
+      id: `dc-island-${island.nets[0].name}`,
+      severity: "error",
+      stopsSimulation: true,
+      title: `${names.length === 1 ? `Net ${shown}` : `Nets ${shown}`} ${names.length === 1 ? "has" : "have"} no DC path to ground or a source`,
+      fix: "Connect the group to a source, a supply or ground through a resistor (or tie it to a cell pin), so the simulator can find its DC voltage. A capacitor alone does not set a DC voltage.",
+      parts: island.parts.map((p) => p.id),
+      wires: island.nets.flatMap((n) => n.wires),
+      ...(first ? { at: { x: first.x, y: first.y } } : {}),
+    });
+  }
+
   // Pins: duplicates, unconnected, outputs nobody drives.
   const pins = cell.parts.filter((p) => p.kind === "pin");
   const seen = new Map<string, Part>();
@@ -432,6 +451,8 @@ export function runChecks(cell: Cell, env: Env, conn: Connectivity = connectivit
   for (const part of cell.parts.filter((p) => p.kind === "device")) {
     const dev = pdk.devices.find((d) => d.id === part.device);
     if (dev?.simNote) push({ id: `nosim-${part.id}`, severity: "warning", title: `${part.name}: the installed ${pdk.manifest.name} models cannot simulate ${dev.label} yet`, fix: dev.simNote, parts: [part.id], stopsSimulation: true });
+    const vals: Record<string, number> = {};
+    let offList = false;
     for (const [name, def] of Object.entries(dev?.params ?? {})) {
       let v = part.params?.[name] ?? def.default;
       const expr = part.paramExprs?.[name]?.trim();
@@ -440,9 +461,12 @@ export function runChecks(cell: Cell, env: Env, conn: Connectivity = connectivit
           v = evalParamExpr(expr, designVars, evalExpr);
         } catch (e) {
           push({ id: `paramexpr-${part.id}-${name}`, severity: "error", title: `${part.name}.${name} expression "${expr}": ${(e as Error).message}`, fix: "Fix the expression or define the missing variable.", parts: [part.id] });
+          offList = true;
           continue;
         }
       }
+      vals[name] = v;
+      if (def.choices && !def.choices.includes(v)) offList = true;
       const withheld = withheldValueWarning(pdk, dev!.id, name, v);
       if (withheld) {
         // A value the package withholds: the models have it, so it simulates; the layout cannot draw it, and the check says why.
@@ -475,6 +499,19 @@ export function runChecks(cell: Cell, env: Env, conn: Connectivity = connectivit
             parts: [part.id],
           });
       }
+    }
+    // Each value is offered, but the models exist only at some combinations of them.
+    const pairOff = dev && !offList ? sizePairProblem(pdk, dev.id, vals) : null;
+    if (pairOff && dev?.sizePairs) {
+      const [a, b] = dev.sizePairs.params;
+      push({
+        id: `sizepair-${part.id}`,
+        severity: "error",
+        stopsSimulation: true,
+        title: `${part.name}: ${dev.label} has no model at ${a.toUpperCase()} ${vals[a]} with ${b.toUpperCase()} ${vals[b]} ${dev.params[a]?.unit === "um" ? "µm" : dev.params[a]?.unit ?? ""}`.trim(),
+        fix: pairOff,
+        parts: [part.id],
+      });
     }
   }
   for (const part of cell.parts.filter((p) => isPassive(p.kind) && p.valueExpr?.trim())) {
@@ -540,4 +577,97 @@ export function runChecks(cell: Cell, env: Env, conn: Connectivity = connectivit
   }
 
   return issues.sort((a, b) => (a.severity === b.severity ? 0 : a.severity === "error" ? -1 : 1));
+}
+
+/**
+ * Groups of nets that carry DC current only among themselves: a search from every net something
+ * sets (ground, a supply, a source, a controlled source, a port, a cell pin, a block, a
+ * transistor's drain, source, collector, emitter or a diode) through the elements that conduct at
+ * DC (resistors, inductors, switches, current probes, a package's resistors). A group is returned
+ * when it holds at least one such element; nets that only reach gates are reported on their own.
+ */
+export function dcIslands(cell: Cell, conn: Connectivity, env: Env): { nets: Net[]; parts: Part[] }[] {
+  const { pdk } = env;
+  const deviceOf = (part: Part) => (part.kind === "device" ? pdk.devices.find((d) => d.id === part.device) : undefined);
+  const anchored = new Set<Net>();
+  const edges = new Map<Net, { to: Net; part: Part }[]>();
+  const link = (a: Net | undefined, b: Net | undefined, part: Part) => {
+    if (!a || !b) return;
+    edges.set(a, [...(edges.get(a) ?? []), { to: b, part }]);
+    edges.set(b, [...(edges.get(b) ?? []), { to: a, part }]);
+  };
+  const netOf = (part: Part, pin: string) => conn.byPin.get(`${part.id}.${pin}`);
+  const conductors: Part[] = [];
+  for (const net of conn.nets) {
+    if (net.isGround || net.supply !== null) anchored.add(net);
+    for (const p of net.pins) {
+      const k = p.part.kind;
+      if (
+        isSource(k) ||
+        isControlled(k) ||
+        k === "bsource" ||
+        k === "port" ||
+        k === "opamp" ||
+        k === "tline" ||
+        k === "balun" ||
+        k === "sparam" ||
+        k === "verilog" ||
+        k === "extsubckt" ||
+        k === "block" ||
+        k === "pin"
+      ) {
+        anchored.add(net);
+        continue;
+      }
+      if (k !== "device") continue;
+      const dev = deviceOf(p.part);
+      if (!dev || dev.kind === "capacitor" || dev.kind === "resistor") continue;
+      const role = dev.pins.find((x) => x.name === p.pin)?.role;
+      if (role !== undefined && role !== "gate" && role !== "bulk" && role !== "substrate") anchored.add(net);
+    }
+  }
+  for (const part of cell.parts) {
+    if (part.kind === "res" || part.kind === "ind" || part.kind === "vswitch" || part.kind === "iprobe") {
+      link(netOf(part, "p"), netOf(part, "n"), part);
+      conductors.push(part);
+    } else if (part.kind === "device") {
+      const dev = deviceOf(part);
+      if (dev?.kind !== "resistor") continue;
+      const ends = dev.pins.filter((x) => x.role === "plus" || x.role === "minus").map((x) => netOf(part, x.name));
+      if (ends.length === 2) {
+        link(ends[0], ends[1], part);
+        conductors.push(part);
+      }
+    }
+  }
+  // Everything reachable from a net that something sets is fine.
+  const reached = new Set<Net>(anchored);
+  const queue = [...anchored];
+  while (queue.length) {
+    const n = queue.pop()!;
+    for (const e of edges.get(n) ?? []) if (!reached.has(e.to)) (reached.add(e.to), queue.push(e.to));
+  }
+  const islands: { nets: Net[]; parts: Part[] }[] = [];
+  const openWires = new Set(conn.dangling.map((d) => d.wire));
+  const done = new Set<Net>();
+  for (const start of conn.nets) {
+    if (reached.has(start) || done.has(start) || !edges.has(start)) continue;
+    const nets: Net[] = [];
+    const parts = new Set<Part>();
+    const stack = [start];
+    done.add(start);
+    while (stack.length) {
+      const n = stack.pop()!;
+      nets.push(n);
+      for (const e of edges.get(n) ?? []) {
+        parts.add(e.part);
+        if (!done.has(e.to)) (done.add(e.to), stack.push(e.to));
+      }
+    }
+    // A group with an end left open (a lone pin, a wire ending in mid-air) is still being drawn
+    // and is reported as such; a no-connect group is on purpose.
+    if (nets.some((n) => n.pins.length <= 1 || n.noConnect || n.wires.some((w) => openWires.has(w)))) continue;
+    islands.push({ nets, parts: conductors.filter((c) => parts.has(c)) });
+  }
+  return islands;
 }

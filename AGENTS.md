@@ -34,6 +34,7 @@ Node 24 or later runs the TypeScript directly; there is no build step for `core/
 | Unit tests (fast, no simulator) | `npm test` |
 | Install ngspice, PDK models, sign-off decks, plug-ins; measure each transistor's AVt | `npm run setup` |
 | Re-measure AVt from the models (`--write` updates `pdks/*/pdk.json`) | `node tools/measure-avt.ts [pdk-id] [--write]` |
+| Re-measure device noise for phase noise (`--write` updates `pdks/*/pdk.json`) | `node tools/measure-noise.ts [pdk-id] [--write]` |
 | Simulator tests on every PDK | `npm run test:engine` |
 | Built-in DRC/LVS/PEX vs Magic, KLayout, Netgen (writes `docs/correlation.md`) | `node tools/correlation.ts` |
 | App type-check / tests / web build | `cd app && npm ci && npm run typecheck && npm test && npm run build` |
@@ -140,7 +141,8 @@ offers per device is pure logic in `core/device-offer.ts`, shared by the propert
 device menu, the checks, the netlister, agent edits (`core/agent-ops.ts`), the generator, the
 tapeout precheck, the CLI and the MCP server: `paramChoices` (the models' `choices`, or a fixed
 cell's one size), `paramValueProblem` (why a value is not offered: a value the package
-`withheld`s with its reason, a fixed cell's size), and `deviceSignoff` (ready or not, and the note:
+`withheld`s with its reason, a fixed cell's size), `sizePairProblem` / `pairedChoices` / `fitSizePair` (a device's
+`sizePairs`: the W/L combinations its binned models exist at; any other is a check error that stops the run), and `deviceSignoff` (ready or not, and the note:
 `signoffNote`, or for a ready foundry cell boxed for Netgen how it is checked and its
 `foundryFindings` count). A device whose foundry cell has `foundryFindings` may be `signoff` with
 exactly that many findings per placement inside the cell and none outside: `buildSignoffJob` puts
@@ -257,6 +259,22 @@ in `core/layout-instance.ts`: the route and via shapes that touch only that devi
 and strap of a pin on ground, not shared rails).
 `test/layout-edit.test.ts` keeps them DRC- and LVS-clean on every PDK, and
 `app/test/layout.e2e.ts` drives them with the mouse and keyboard.
+
+MOS strips (`mosStrip` in `core/layout-mos.ts`): a finger starts its island on the terminal the
+next finger cannot share (a series stack shares its middle diffusion), except in a modgen
+(`gateOrder`), where sharing one side only would move a centroid. Dummy fingers are real
+transistors with gate, source, drain and bulk on the strip's bulk (own island and tie when the
+end diffusion is another net); extraction marks such a transistor `dummy`, the built-in LVS
+leaves shorted transistors out on both sides (`LvsReport.dummies`), and `buildSignoffJob` adds
+the layout's dummies to the schematic the foundry decks compare (`job.dummyDevices`: Netgen and
+both KLayout decks count a shorted transistor as a device). Guard rings take their width,
+contact pitch and clearance from the rules; `guardRings: "double"` adds the opposite ring (an
+N-well ring on the supply around NMOS, a substrate ring on ground around PMOS). Dummy resistors
+copy their neighbour's poly (`dummyResistor`), and the metal-3 channel's tracks come from
+`channelGeometry`. The built-in DRC also checks notches inside one piece of metal,
+corner-to-corner spacing, `rules.layerSpacing`, `rules.wideSpacing` and the process antenna
+(`rules.antenna`, layer by layer bottom up; `cumulative` over the whole net), and exempts a
+`pin` only where its foundry cell's keep-out covers it. `test/physical-blind-spots.test.ts`.
 
 Layout XL: `core/layout-modgen.ts` (pure) draws matched MOS groups as one modgen (1D and 2D
 common centroid, interdigitated, ratioed mirrors) and folds a transistor into rows;
@@ -381,18 +399,30 @@ RF layout (pure, in `core/`):
   density see a polygon through `rectilinearView` (inscribed slabs, ids `<id>~k`). The canvas
   draws polygons with Canvas2D even when WebGL draws the rectangles.
 - PCells in `core/layout-rf.ts` (re-exported by `layout.ts`): `spiralInductorCell` (single or
-  symmetric with a centre tap, PGS, guard ring, Mohan estimate), `transformerBalunCell`
-  (interleaved or stacked), `cpwLineCell` (CPW with a via fence, or microstrip), `momCapCell`. Each
+  symmetric with a centre tap, PGS tied to the guard ring when both are on, a Mohan estimate whose
+  Q and SRF include the substrate, the shield and the inter-turn and underpass C), `transformerBalunCell`
+  (interleaved or stacked), `cpwLineCell` (CPW with a via fence, or microstrip; ε_eff of the oxide over
+  the silicon and the silicon's loss), `momCapCell`. Each
   carries a GUARD keep-out (`role: "keepout"`), which blocks fill on every layer. RF transistors can
   have their gate contacted at both ends (`doubleGateContact`: a layout constraint, a generator option).
 - `core/pad-ring-rf.ts` (re-exported by `pad-ring.ts`): `generateRfProbeFrame` puts GSG/GSGSG
   probe pads, a ground ring and 45° launches around a core on every PDK (`LayoutCell.rfProbe`).
 - Stackup: `layout.stackup` in each `pdk.json` (substrate, oxide, metal heights, thicknesses,
-  conductivities), read by `core/rf-stackup.ts`.
+  conductivities), read by `core/rf-stackup.ts` (also the skin effect of a rectangular conductor,
+  solved on its cross-section's filaments as FastHenry does, and the C_ox + (R_sub ∥ C_sub) shunt).
 - `core/pex-rf.ts` `extractRfParasitics`: Grover self and mutual inductance along each pin-to-pin
-  path, K couplings, skin effect, substrate C, written as an RLCK subcircuit.
-- `core/em-extract.ts` `buildEmJob`: openEMS, Palace (`config.json`, `geometry.json`, Gmsh
-  `mesh.py`) and FastHenry (`.inp`) decks. `parseFastHenryZ` reads `Zc.mat` as S-parameters.
+  path (Neumann's integral for segments at an angle), K couplings, skin effect, each wire's shunt
+  as C_ox in series with R_sub ∥ C_sub (C_ox alone when the stackup gives no resistivity), a
+  shield's C, inter-turn and underpass C lumped by energy, and closed grounded loops (guard rings)
+  as shorted turns coupled to the coil, written as an RLCK subcircuit; `network`,
+  `rfNetworkImpedance` and `rfImpedanceSweep` give Z, Q(f) and the SRF of the same network.
+- `core/em-extract.ts` `buildEmJob`: openEMS, Palace (`config.json` with every metal and via a
+  `Boundaries.Conductivity` surface of its conductivity and thickness, `geometry.json`, Gmsh
+  `mesh.py`) and FastHenry (`.inp`, with guard rings as closed loops and the PEX's substrate network
+  and pin capacitances carried into the report) decks. A port to ground returns to the nearest
+  on-chip ground (`groundNet`, a ground pin's net, a guard ring) by a short bridge, or to a contact
+  at the silicon surface with a note, never through the wafer; each port keeps its own `z0`
+  (`zToS` / `sToZ` take one per port). `parseFastHenryZ` reads `Zc.mat` as S-parameters.
   `emTouchstoneToCellModel` turns a result into a SPICE model and an `sparam` part. Palace has not
   run here yet; the tests check its deck's structure (and that the Python parses).
 - openEMS (`core/em-openems.ts`, pure): CSXCAD XML openEMS runs itself, no Python
@@ -474,18 +504,28 @@ list (`loadPullGammas`), drawing each as R_L > 0 with a series L or C at f0 (`sy
 `withLoadGamma`); `planRuns` makes one transient per point (sweep target `loadpull`, the family
 value is the point's index), and `loadPullFromRuns` / `analyzeLoadPull` read Pout = ½|V|²·Re(1/Z_L)
 from the steady-state tone, G_T, drain efficiency and PAE from the `supply_*` sources, the optimum
-loads and the Pout / PAE contours. `core/rf-phase-noise.ts` (pure): `sim.pnoise` injects each
-top-level resistor's 4kT/R (times `scale`, taken off again) as `trnoise` current sources
-(`phaseNoiseSources` in `core/model/circuit.ts`), and `transientPhaseNoise` turns the zero
-crossings after the settling time into f_osc, jitter, L(Δf) (Welch PSD of the excess phase) and
+loads and the Pout / PAE contours. `core/device-noise.ts` (pure): `sim.pnoise` has `planRuns` call `injectPhaseNoise`, which
+adds `trnoise` sources (times `scale`, taken off again) at the top level and inside every
+subcircuit: each resistor's 4kT/R (a package resistor's R from its measured `noise`), each MOSFET's
+white and 1/f drain noise and each bipolar's 2q·Ic, 2q·Ib and base 1/f noise. These are B-sources that follow the
+device's current through the cycle, through a sense source in series with its drain or collector,
+read from the package's `noise` tables (`PdkDevice.noise`, measured with ngspice `.noise` by
+`core/noise-measure.ts` / `node tools/measure-noise.ts [pdk] --write`). The run's `injection`
+lists what was modelled, what was assumed and what was left out, with the bandwidths. White sources run to `fmax`
+(default 1 / (4 × step); a warning below 2·f0), and the 1/f sources use at most 2^20 samples.
+`core/rf-phase-noise.ts` (pure): `transientPhaseNoise` reads the excess phase from the output
+band-passed to f0 ± f0/2 (an analytic signal, so additive noise off the carrier does not fold;
+`filter: false` uses the raw zero crossings), jitter from the raw crossings, and L(Δf) (Welch PSD), f_osc and
 FoM; the run gets a plot named like Xyce's HB noise, so the `hb_pnoise` spec and the Noise view
 read either. `app/src/model/rf-results.ts` shares the summaries with the CLI (`sim` prints and
 returns `loadPull` / `phaseNoise`) and the MCP `simulate` tool; `app/src/ui/LoadPullView.tsx` draws
 the Smith chart (model in `loadPullChart`, `wave-rf.ts`); the settings are in the Transient tab.
 Tests: `test/rf-roadmap.test.ts`, and `test/rf-roadmap-engine.test.ts` (the MOSVAR C-V curve, the
 IHP VCO, a through load-pull against 1 − |Γ|², the PA on every PDK, an ideal LC oscillator against
-Leeson). The ngspice path injects resistor noise only: transistor channel noise is not in the
-transient, so add it as `extraDensity` across the output for a realistic L(Δf).
+Leeson), `test/phase-noise.test.ts` and `test/phase-noise-engine.test.ts` (trnoise
+calibration, injected MOS noise against ngspice `.noise` on every PDK, the LC tank with its
+resistor at the top level, in a block and as a package resistor, a CMOS ring's thermal and 1/f
+regions, the stored `noise` against a fresh measurement).
 
 ## Harmonic balance and Tauri backend parity
 

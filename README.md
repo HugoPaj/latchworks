@@ -243,17 +243,20 @@ CLI and MCP server generate and export hierarchical layouts but cannot place cel
 The IR-drop check is static (DC currents from the operating point, no transient peaks, no
 via-array current crowding) and uses the same sheet and cut resistances as the PEX; it has
 not been compared with a foundry IR tool. Ranking nets by spec impact runs one simulation
-per net. OASIS files are written without compression or name tables, and a compressed
-OASIS file cannot be read (save it uncompressed or as GDSII). Harmonic balance, Xyce, and VACASK in the desktop app
+per net. OASIS files are written without compression or name tables (any OASIS file is read,
+compressed ones included), and a path of odd width is written as the polygon it covers. Harmonic balance, Xyce, and VACASK in the desktop app
 are checked against their documented output formats and stand-in programs, not yet
-against real Xyce/VACASK runs. Phase
-noise is not offered: none of the supported engines has it. Mismatch contributions use the
+against real Xyce/VACASK runs. Oscillator phase noise comes from an ngspice transient with
+the devices' own noise injected (resistors, MOSFET white and 1/f noise, bipolar shot and 1/f
+noise, from each package's measured tables) and the carrier band-passed out; neither ngspice
+nor Xyce has HB or PSS noise (`.hbnoise`, `.pnoise`), so there is no small-signal phase noise
+analysis. SKY130's native transistors are modelled only at the W/L pairs the foundry's model
+bins define; the checks refuse any other pair and list the ones there are. Mismatch contributions use the
 AVt measured from each package's mismatch models; where the models carry none (SKY130 and
 GF180MCU native and ESD transistors) or do not scale as Pelgrom says (SKY130
 `nfet_03v3_nvt`), they fall back to an oxide estimate and say so. They are a linear
 estimate; Monte Carlo remains the check. Agents that join a live session through a relay
-are not held by review mode (only agents on this computer and the project folder are). Run
-history is kept in memory, not in the project. GDS import reads into the open schematic
+are not held by review mode (only agents on this computer and the project folder are). GDS import reads into the open schematic
 cell's layout (layouts are saved per cell in the project folder; MCP `edit_layout`
 edits stay in memory), stores slanted edges as staircases,
 and has no MCP tool. The CACE templates have not been run

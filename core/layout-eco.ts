@@ -269,7 +269,7 @@ function attach(layout: LayoutCell, a: Access): { layout: LayoutCell; ok: boolea
     // Hanging from the row above: metal 2 to a via 2, a metal-3 landing, a via 3, metal 4 down to the track.
     const y3lo = a.ay - landingHeight(rules);
     if (y3lo - ceil5(Math.max(3 * lam, rules.minSpacing.MET3 ?? 0)) < t.y2) return null;
-    const pieces = downColumnShapes(rules, a, a.ay, t.y1);
+    const pieces = downColumnShapes(rules, a, a.ay, t.y1, t.y2 - t.y1);
     if (pieces.some((p) => LAYER[p.layer].kind === "metal" && p.layer !== "MET3" && blocked(layout, { ...p, net: a.net })) || blocked(layout, { ...pieces.find((p) => p.layer === "MET3")!, net: a.net })) return null;
     out.push(...pieces);
     return out;

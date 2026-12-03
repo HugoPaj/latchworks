@@ -9,7 +9,7 @@ import { parseVerilog, type ParsedVerilog } from "./verilog.ts";
 import type { Pdk } from "./pdk.ts";
 import { validateGds, type GdsLibrary } from "./gds.ts";
 import { bboxOf, cutBox, deriveRules, exportGds, extractLayout, layoutToGds, newShapeId, runDrc, tapDistanceFor, TIE_REACH_USE, tieShapes, type DrcViolation, type LayerName, type LayoutCell, type LayoutLabel, type LayoutPin, type LayoutRect, type LvsReport } from "./layout.ts";
-import { unprovenDeviceReasons } from "./signoff.ts";
+import { unprovenDeviceReasons, type SignoffReport } from "./signoff.ts";
 import { checkChipRing } from "./chip-ring.ts";
 
 // ---------- standard cells ----------
@@ -820,6 +820,7 @@ export function runDigitalFlow(verilog: string, pdk: Pdk, opts: DigitalFlowOptio
     bbox,
     rules,
     notes: ["Abstract standard cells: rails, wells, implants, gates and pin access; not a foundry cell library."],
+    abstract: "The cells are Latchworks' abstract standard cells (rails, wells, gates and pin access), not the foundry's library: the transistors inside them are not real.",
   };
   const drc = runDrc(layout);
   log.push(`Placed ${placed.length} cells in ${rows} row${rows > 1 ? "s" : ""}; routed ${[...pinsOf.values()].filter((p) => p.length > 1).length} nets; DRC ${drc.length ? `${drc.length} violations` : "clean"}.`);
@@ -979,7 +980,7 @@ function expandPins(list: string[]): string[] {
 export type CheckStatus = "pass" | "fail" | "warn" | "skip";
 
 export interface PrecheckItem {
-  id: "area" | "drc" | "lvs" | "pins" | "power" | "gds" | "devices" | "name" | "padring" | "sealring";
+  id: "area" | "drc" | "lvs" | "pins" | "power" | "gds" | "devices" | "name" | "padring" | "sealring" | "abstract" | "signoff";
   label: string;
   status: CheckStatus;
   detail: string;
@@ -1003,6 +1004,11 @@ export interface PrecheckOptions {
   lvs?: LvsReport | { clean: boolean; opens: string[]; shorts: string[][] };
   /** The design's top-level ports (bit names); the layout's pins when left out. */
   designPorts?: string[];
+  /**
+   * Results of the foundry's own decks on this layout (core/signoff.ts `readSignoffRun`). Without
+   * them the precheck rests on the built-in checks alone and says so.
+   */
+  signoff?: Pick<SignoffReport, "check" | "status" | "clean" | "summary">[];
 }
 
 /** The pad ring and seal ring items of the precheck: what the shuttle expects against what the layout has. */
@@ -1038,8 +1044,10 @@ export function runTapeoutPrecheck(opts: PrecheckOptions): PrecheckResult {
   const w = (L.bbox.x2 - L.bbox.x1) / 1000, h = (L.bbox.y2 - L.bbox.y1) / 1000;
   const fits = (w <= template.dieWidth && h <= template.dieHeight) || (h <= template.dieWidth && w <= template.dieHeight);
   items.push({ id: "area", label: "Die area within the shuttle budget", status: fits ? "pass" : "fail", detail: `${w.toFixed(1)} × ${h.toFixed(1)} µm (${((100 * w * h) / (template.dieWidth * template.dieHeight)).toFixed(1)} % of ${template.dieWidth} × ${template.dieHeight} µm)` });
+  // Geometry that stands in for the foundry's (abstract standard cells) is never ready.
+  if (L.abstract) items.push({ id: "abstract", label: "Foundry geometry, not abstract cells", status: "fail", detail: `${L.abstract} Place the foundry's standard-cell library (Digital flow → Tools → OpenROAD) and check the result again.` });
   const drc = opts.drc ?? runDrc(L);
-  items.push({ id: "drc", label: "DRC clean", status: drc.length ? "fail" : "pass", detail: drc.length ? `${drc.length} violation${drc.length > 1 ? "s" : ""}, first: ${drc[0].message}` : "No violations" });
+  items.push({ id: "drc", label: "DRC clean (built-in rules)", status: drc.length ? "fail" : "pass", detail: drc.length ? `${drc.length} violation${drc.length > 1 ? "s" : ""}, first: ${drc[0].message}` : "No violations" });
   if (!opts.lvs) {
     const needLvs = L.devices.length > 0 || !!L.chip || opts.requireLvs === true;
     items.push({
@@ -1097,7 +1105,8 @@ export function runTapeoutPrecheck(opts: PrecheckOptions): PrecheckResult {
     items.push({ id: "power", label: "Power rails present", status: pMissing.length ? "fail" : "pass", detail: pMissing.length ? `No ${pMissing.join(" / ")} rail or pin` : `${pwr} and ${gnd} rails found` });
   }
   items.push(...finishingItems(template, L));
-  const gds = opts.gds ?? exportGds(L);
+  items.push(signoffItem(opts.signoff));
+  const gds = opts.gds ?? exportGds(L, opts.pdk ? { pdk: opts.pdk } : {});
   const v = validateGds(gds);
   items.push({ id: "gds", label: "GDSII stream valid", status: v.ok ? "pass" : "fail", detail: v.ok ? `${v.cells} cell${v.cells > 1 ? "s" : ""}, ${v.shapes} shapes, ${v.texts} labels, ${(gds.length / 1024).toFixed(1)} KiB` : v.error ?? "Invalid" });
   if (template.topPrefix) {
@@ -1106,5 +1115,27 @@ export function runTapeoutPrecheck(opts: PrecheckOptions): PrecheckResult {
   }
   const pass = items.every((i) => i.status === "pass" || i.status === "warn" || i.status === "skip");
   const failed = items.filter((i) => i.status === "fail");
-  return { pass, template, items, summary: pass ? `Ready for ${template.name}: every check passed.` : `${failed.length} check${failed.length > 1 ? "s" : ""} failed: ${failed.map((f) => f.label).join(", ")}.` };
+  const foundry = items.find((i) => i.id === "signoff")?.status === "pass";
+  return {
+    pass,
+    template,
+    items,
+    summary: pass
+      ? foundry
+        ? `Ready for ${template.name}: every check passed, the foundry's decks included.`
+        : `Passes the built-in checks for ${template.name}; run the foundry's DRC and LVS decks before submitting.`
+      : `${failed.length} check${failed.length > 1 ? "s" : ""} failed: ${failed.map((f) => f.label).join(", ")}.`,
+  };
+}
+
+/** The foundry sign-off item: the decks' results when given, else a warning that only the built-in checks ran. */
+function signoffItem(runs: PrecheckOptions["signoff"]): PrecheckItem {
+  const label = "Foundry DRC and LVS decks";
+  if (!runs?.length) return { id: "signoff", label, status: "warn", detail: "Only the built-in checks ran. Run the foundry's decks (Layout → Verify, or `cli signoff`) and give their results to the precheck." };
+  const bad = runs.filter((r) => r.status !== "ran" || !r.clean);
+  const kinds = new Set(runs.map((r) => (r.check.startsWith("lvs") ? "lvs" : r.check.startsWith("drc") ? "drc" : "other")));
+  const lacking = (["drc", "lvs"] as const).filter((k) => !kinds.has(k));
+  if (bad.length) return { id: "signoff", label, status: "fail", detail: `${bad.map((r) => `${r.check}: ${r.status !== "ran" ? r.status : "not clean"} (${r.summary})`).join("; ")}. Fix the findings and run the decks again.` };
+  if (lacking.length) return { id: "signoff", label, status: "warn", detail: `${runs.map((r) => r.check).join(", ")} clean; no foundry ${lacking.join(" or ").toUpperCase()} result given. Run it before submitting.` };
+  return { id: "signoff", label, status: "pass", detail: `${runs.map((r) => r.check).join(", ")}: clean` };
 }

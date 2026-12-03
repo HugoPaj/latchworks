@@ -102,7 +102,8 @@ for (const id of ids) {
       const peak = branch[0].gmId;
       assert.ok(peak > 15 && peak < 40, `${dev.id}: weak-inversion gm/ID ${peak}`);
       assert.ok(branch.at(-1)!.gmId < 10, `${dev.id}: reaches strong inversion`);
-      assert.ok(table.points.every((p) => Number.isFinite(p.gmRo) && p.ft >= 0));
+      assert.ok(table.points.every((p) => Number.isFinite(p.gmRo) && p.ft > 0));
+      assert.equal(table.ftEstimated, false, `${dev.id}: fT from the models' gate capacitance`);
 
       // Size for a target, then simulate the sized device at the predicted bias point.
       for (const gmId of [8, 12, 18]) {
@@ -110,9 +111,8 @@ for (const id of ids) {
         // Narrow devices do not scale linearly with W (the reference-width table alone can be
         // 10–30 % off), so the sizer re-characterises at the width it found.
         const { sizing: s } = await sizeFromGmidNgspice(pdk, dev.id, { gmId, id: 20e-6 }, { l: 0.5 }, undefined, table);
-        const params: Record<string, number> = { w: s.w, l: s.l };
-        if (dev.params.m) params.m = s.m;
-        const op = opAt(pdk, dev, s.vgs, table.vds, params);
+        // W, L, the finger count and m by the package's own names.
+        const op = opAt(pdk, dev, s.vgs, table.vds, s.params);
         within(op.drainCurrent, s.id, 0.02, `${dev.id} at gm/ID ${gmId}: simulated ID`);
         within(op.drainCurrent, 20e-6, 0.06, `${dev.id} at gm/ID ${gmId}: target ID`);
         within(op.gm / op.drainCurrent, gmId, 0.04, `${dev.id} at gm/ID ${gmId}: simulated gm/ID`);

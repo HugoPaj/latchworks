@@ -12,7 +12,7 @@
 import { buildAnalyticalGmidTable, clampParam } from "./gmid.ts";
 import { buildNetlist, type Circuit, type Instance } from "./netlist.ts";
 import { findDevice, type Pdk, type PdkDevice, type PdkParam } from "./pdk.ts";
-import { h21FromS, masonGainPoint, type Complex } from "./rf.ts";
+import { h21FromS, masonGainPoint, sToY2, type Complex } from "./rf.ts";
 
 export type RfDeviceKind = "mos" | "bjt";
 
@@ -26,14 +26,28 @@ export interface RfPoint {
    * emitter (or per device when it has no emitter count) for a bipolar.
    */
   density: number;
-  /** Transconductance at the reference size, S. */
+  /**
+   * Transconductance at the reference size, S. From ngspice: the short-circuit Re(Y21) at the
+   * lowest frequency, so the terminal gm with the output conductance, the input loading and
+   * the series (emitter, source) resistances taken into account.
+   */
   gm: number;
   ft: number;
-  fmax: number;
+  /**
+   * Maximum oscillation frequency, Hz, or null when the run cannot give it: Mason's U has no
+   * finite value (models without gate or base resistance have no input loss) or never falls
+   * at −20 dB/decade in the swept band. Never stands in for fT.
+   */
+  fmax: number | null;
   /** Minimum noise figure at the table's frequency, dB. */
   nfMinDb: number;
   /** Optimum source impedance at the reference size, ohms. */
   zOpt: Complex;
+  /**
+   * Where NFmin and Zopt come from: the models' own noise (ngspice .sp with noise), or the
+   * analytical estimate at the same density when the run gave none.
+   */
+  noise: "ngspice" | "analytical";
 }
 
 export interface RfTable {
@@ -54,6 +68,8 @@ export interface RfTable {
   source: "ngspice" | "analytical";
   /** "µA/µm" or "mA/emitter" — how the UI shows `density`. */
   densityUnit: "µA/µm" | "mA/emitter" | "mA/device";
+  /** What in the table is not the models' own, and why (empty when everything is). */
+  notes: string[];
 }
 
 export type RfMode = "peak_ft" | "peak_fmax" | "min_nf" | "custom";
@@ -83,9 +99,12 @@ export interface RfSizing {
   density: number;
   gm: number;
   ft: number;
-  fmax: number;
+  /** null when the table has no fmax at this bias (see RfPoint.fmax). */
+  fmax: number | null;
   nfMinDb: number;
   zOpt: Complex;
+  /** Where NFmin and Zopt come from. */
+  noise: "ngspice" | "analytical";
   vbias: number;
   warnings: string[];
 }
@@ -171,9 +190,9 @@ export function buildAnalyticalRfTable(pdk: Pdk, deviceId: string, opts: RfCharO
       // Channel noise (γ = 2, δ = 4, |c| = 0.395, α ≈ 0.85): Fmin ≈ 1 + 2.3·f/fT, plus the gate resistance.
       const fmin = 1 + 2.3 * (freq / ft) * Math.sqrt(1 + 2 * p.gm * rg);
       const wc = w * Math.max(cgs, 1e-18);
-      points.push({ vbias: p.vgs, current: p.id, density: p.idPerW, gm: p.gm, ft, fmax, nfMinDb: 10 * Math.log10(fmin), zOpt: { re: 0.288 / wc + rg, im: 0.707 / wc } });
+      points.push({ vbias: p.vgs, current: p.id, density: p.idPerW, gm: p.gm, ft, fmax, nfMinDb: 10 * Math.log10(fmin), zOpt: { re: 0.288 / wc + rg, im: 0.707 / wc }, noise: "analytical" });
     }
-    return { pdkId: pdk.id, deviceId: dev.id, kind: "mos", polarity: dev.kind === "nmos" ? 1 : -1, freq, l, wRef, vds: g.vds, corner, points, source: "analytical", densityUnit: "µA/µm" };
+    return { pdkId: pdk.id, deviceId: dev.id, kind: "mos", polarity: dev.kind === "nmos" ? 1 : -1, freq, l, wRef, vds: g.vds, corner, points, source: "analytical", densityUnit: "µA/µm", notes: [] };
   }
   // Bipolar: per emitter (SiGe HBT) or per device.
   const hbt = isHbt(dev);
@@ -199,9 +218,9 @@ export function buildAnalyticalRfTable(pdk: Pdk, deviceId: string, opts: RfCharO
     const r = freq / ft;
     const a = 1 / beta + r * r;
     const fmin = 1 + 1 / beta + Math.sqrt(2 * gm * rb * a);
-    points.push({ vbias: vt * Math.log(ic / is), current: ic, density: ic, gm, ft, fmax, nfMinDb: 10 * Math.log10(fmin), zOpt: { re: Math.sqrt(2 * gm * rb + 1) / (gm * Math.sqrt(a)), im: r / (gm * a) } });
+    points.push({ vbias: vt * Math.log(ic / is), current: ic, density: ic, gm, ft, fmax, nfMinDb: 10 * Math.log10(fmin), zOpt: { re: Math.sqrt(2 * gm * rb + 1) / (gm * Math.sqrt(a)), im: r / (gm * a) }, noise: "analytical" });
   }
-  return { pdkId: pdk.id, deviceId: dev.id, kind: "bjt", polarity: dev.kind === "npn" ? 1 : -1, freq, nxRef: 1, vds, corner, points, source: "analytical", densityUnit: dev.params.nx ? "mA/emitter" : "mA/device" };
+  return { pdkId: pdk.id, deviceId: dev.id, kind: "bjt", polarity: dev.kind === "npn" ? 1 : -1, freq, nxRef: 1, vds, corner, points, source: "analytical", densityUnit: dev.params.nx ? "mA/emitter" : "mA/device", notes: [] };
 }
 
 // ---------- characterisation through ngspice ----------
@@ -218,6 +237,8 @@ export interface RfPlotLike {
 export interface RfBench {
   netlist: string;
   vbias: number;
+  /** The bench as a circuit (the device is X1), for an operating point of the same bias. */
+  circuit: Circuit;
 }
 
 const BIG_L = 10e-3;
@@ -274,7 +295,7 @@ export function buildRfBench(pdk: Pdk, deviceId: string, vbias: number, opts: Rf
     instances,
     analyses: [{ type: "op" }, { type: "sp", doNoise: true, scale: "dec", points: 10, start: freq / 20, stop: freq * 4 }],
   };
-  return { netlist: buildNetlist(circuit, pdk, { corner, temperature: opts.temperature, save: "all", devicePoints: false }), vbias };
+  return { netlist: buildNetlist(circuit, pdk, { corner, temperature: opts.temperature, save: "all", devicePoints: false }), vbias, circuit };
 }
 
 const varNames = (p: RfPlotLike) => (p.vars ?? p.variables ?? []).map((v) => v.name.toLowerCase());
@@ -283,24 +304,60 @@ function col(p: RfPlotLike, name: string): { re: ArrayLike<number>; im?: ArrayLi
   return i >= 0 ? { re: p.data[i], im: p.imag?.[i] } : null;
 }
 
-/** fT and fmax by extrapolation: f·|h21| and f·√U averaged where they fall at −20 dB/decade. */
-function extrapolate(freq: ArrayLike<number>, s: { re: ArrayLike<number>; im: ArrayLike<number> }[]): { ft: number; fmax: number } {
+/**
+ * fT and fmax by extrapolation: f·|h21| and f·√U averaged where they fall at −20 dB/decade.
+ * U is read where 1.5 < U < 10⁴ (at most two decades of extrapolation) and f·√U holds within
+ * 15 % of a neighbouring point (the −20 dB/decade slope); above that range the input loss is
+ * too small for the fmax it implies to mean anything. `uFinite` says whether U had a finite
+ * value anywhere, `uHigh` whether it stayed above the range.
+ */
+function extrapolate(freq: ArrayLike<number>, s: { re: ArrayLike<number>; im: ArrayLike<number> }[]): { ft: number; fmax: number; uFinite: boolean; uHigh: boolean } {
   const fts: number[] = [];
-  const fmaxs: number[] = [];
+  const fu: number[] = [];
+  const us: number[] = [];
   for (let k = 0; k < freq.length; k++) {
     const at = (c: { re: ArrayLike<number>; im: ArrayLike<number> }): Complex => ({ re: c.re[k], im: c.im[k] });
     const h = h21FromS(at(s[0]), at(s[1]), at(s[2]), at(s[3]));
     const mag = Math.hypot(h.re, h.im);
     if (mag > 1.2 && mag < 40) fts.push(freq[k] * mag);
     const u = masonGainPoint(at(s[0]), at(s[1]), at(s[2]), at(s[3])).u;
-    if (u > 1.5 && u < 2000) fmaxs.push(freq[k] * Math.sqrt(u));
+    us.push(u);
+    fu.push(Number.isFinite(u) && u > 0 ? freq[k] * Math.sqrt(u) : NaN);
   }
+  const fmaxs: number[] = [];
+  const slope = (k: number, j: number) => j >= 0 && j < fu.length && Number.isFinite(fu[j]) && Math.abs(Math.log(fu[k] / fu[j])) < Math.log(1.15);
+  for (let k = 0; k < fu.length; k++) if (us[k] > 1.5 && us[k] < 1e4 && (slope(k, k - 1) || slope(k, k + 1))) fmaxs.push(fu[k]);
+  const finite = us.filter((u) => Number.isFinite(u) && u > 0);
   const median = (a: number[]) => (a.length ? a.sort((x, y) => x - y)[a.length >> 1] : NaN);
-  return { ft: median(fts), fmax: median(fmaxs) };
+  return { ft: median(fts), fmax: median(fmaxs), uFinite: finite.length > 0, uHigh: finite.length > 0 && Math.min(...finite) >= 1e4 };
 }
 
-/** Reads one bias point from a bench's plots (null when the run lacks what is needed). */
-export function rfPointFromPlots(table: Pick<RfTable, "freq">, vbias: number, density: (current: number) => number, plots: RfPlotLike[]): RfPoint | null {
+/**
+ * Why a point has no fmax, for the table's notes: Mason's U has no finite value ("no-u"), stays
+ * above the range it is read in across the sweep ("u-high": almost no input loss, so the fmax
+ * it implies is not physical), or below it ("u-low": fmax under the sweep).
+ */
+export type FmaxMissing = "no-u" | "u-high" | "u-low";
+
+/**
+ * The short-circuit transconductance from the two-port: Re(Y21) at the lowest frequency.
+ * Port 1 drives the gate (base) and port 2 sits on the drain (collector), so Y21 = ∂I2/∂V1 with
+ * the output shorted — gm itself, with no 50 Ω loading or output conductance in it, the input
+ * loading (rπ, Rb) and the series resistances of the device included. Positive for every
+ * polarity (a rising gate voltage draws current into the drain of an n-type device and lets
+ * less out of a p-type one). NaN when the S-parameters are missing.
+ */
+export function gmFromS(s11: Complex, s12: Complex, s21: Complex, s22: Complex, z0 = 50): number {
+  const y = sToY2([[s11, s12], [s21, s22]], z0);
+  return y[1][0].re;
+}
+
+/**
+ * Reads one bias point from a bench's plots (null when the run lacks what is needed). NFmin and
+ * Zopt are NaN when the run has no noise parameters; `fmax` is null when U gives none (`missing`
+ * says why).
+ */
+export function rfPointFromPlots(table: Pick<RfTable, "freq">, vbias: number, density: (current: number) => number, plots: RfPlotLike[]): (RfPoint & { fmaxMissing?: FmaxMissing }) | null {
   const op = plots.find((p) => (p.name ?? "").toLowerCase().startsWith("operating point"));
   const sp = plots.find((p) => (p.name ?? "").toLowerCase().startsWith("sp"));
   if (!sp) return null;
@@ -308,10 +365,14 @@ export function rfPointFromPlots(table: Pick<RfTable, "freq">, vbias: number, de
   const ss = ["s_1_1", "s_1_2", "s_2_1", "s_2_2"].map((n) => col(sp, n));
   if (ss.some((c) => !c?.im)) return null;
   const s = ss.map((c) => ({ re: c!.re, im: c!.im! }));
-  const { ft, fmax } = extrapolate(freq, s);
+  const { ft, fmax, uFinite, uHigh } = extrapolate(freq, s);
   const id = op ? Math.abs(col(op, "i(vvd)")?.re[0] ?? NaN) : NaN;
-  if (!(id > 0) || !Number.isFinite(ft)) return null;
+  const at0 = (c: { re: ArrayLike<number>; im: ArrayLike<number> }): Complex => ({ re: c.re[0], im: c.im[0] });
+  const gm = gmFromS(at0(s[0]), at0(s[1]), at0(s[2]), at0(s[3]));
+  if (!(id > 0) || !Number.isFinite(ft) || !(gm > 0)) return null;
   // Noise parameters at the table frequency (log interpolation between the sweep points).
+  // ngspice's .sp with noise writes nfmin in dB, sopt as the complex optimum reflection
+  // coefficient and rn in ohms.
   let k = 0;
   while (k < freq.length - 2 && freq[k + 1] < table.freq) k++;
   const t = Math.log(table.freq / freq[k]) / Math.log(freq[k + 1] / freq[k]);
@@ -321,16 +382,18 @@ export function rfPointFromPlots(table: Pick<RfTable, "freq">, vbias: number, de
   const gOpt: Complex = { re: lerp(sopt?.re), im: lerp(sopt?.im) };
   const d = (1 - gOpt.re) ** 2 + gOpt.im ** 2;
   const zOpt = Number.isFinite(gOpt.re) && d > 1e-12 ? { re: (50 * (1 - gOpt.re ** 2 - gOpt.im ** 2)) / d, im: (50 * 2 * gOpt.im) / d } : { re: NaN, im: NaN };
-  // gm from S21 at the lowest frequency: S21 ≈ −2·gm·Z0 / (1 + gds·Z0) for a short-circuit-ish load.
-  const s21lo = Math.hypot(s[2].re[0], s[2].im[0]);
-  return { vbias, current: id, density: density(id), gm: s21lo / (2 * 50), ft, fmax: Number.isFinite(fmax) ? fmax : NaN, nfMinDb: lerp(nfmin?.re), zOpt };
+  const point: RfPoint & { fmaxMissing?: FmaxMissing } = { vbias, current: id, density: density(id), gm, ft, fmax: Number.isFinite(fmax) ? fmax : null, nfMinDb: lerp(nfmin?.re), zOpt, noise: "ngspice" };
+  if (point.fmax === null) point.fmaxMissing = !uFinite ? "no-u" : uHigh ? "u-high" : "u-low";
+  return point;
 }
 
 /**
  * Characterises a transistor with the package's real models: a two-port S-parameter and noise
  * run at each bias (VGS or VBE) through ngspice. `run` replaces the bundled runner (the app's
  * backend); without it the PDK must be a loaded package or one whose id is installed. Bias
- * points where a run fails or the models report no noise keep the analytical NFmin and Zopt.
+ * points where a run fails are left out. Where the models report no noise, NFmin and Zopt come
+ * from the analytical estimate at the same density, marked on the point (`noise`) and in the
+ * table's notes; a point whose fmax cannot be read keeps fmax null.
  */
 export async function characterizeRfNgspice(pdk: Pdk, deviceId: string, opts: RfCharOptions = {}, run?: (netlist: string) => Promise<RfPlotLike[]>): Promise<RfTable> {
   const dev = rfDevice(pdk, deviceId);
@@ -353,28 +416,43 @@ export async function characterizeRfNgspice(pdk: Pdk, deviceId: string, opts: Rf
   const benchOpts = { ...opts, l: analytic.l, vds: analytic.vds, wRef, nxRef: 1 };
   const density = (i: number) => (isMos(dev) ? i / (wRef ?? 1) : i);
   const points: RfPoint[] = [];
+  let noLoss = 0;
+  let uLow = 0;
+  let failed = 0;
   for (let i = 0; i < steps; i++) {
     const vb = Number((lo + ((hi - lo) * i) / (steps - 1)).toFixed(4));
     let plots: RfPlotLike[];
     try {
       plots = await runner(buildRfBench(pdk, deviceId, vb, benchOpts).netlist);
     } catch {
+      failed++;
       continue;
     }
-    const p = rfPointFromPlots(analytic, vb, density, plots);
-    if (!p) continue;
+    const read = rfPointFromPlots(analytic, vb, density, plots);
+    if (!read) continue;
+    const { fmaxMissing, ...p } = read;
+    if (fmaxMissing === "no-u" || fmaxMissing === "u-high") noLoss++;
+    if (fmaxMissing === "u-low") uLow++;
     if (!Number.isFinite(p.nfMinDb) || !Number.isFinite(p.zOpt.re)) {
-      // The models gave no noise parameters: take them from the estimate at the same density.
+      // The models gave no noise parameters: take both from the estimate at the same density, and say so.
       const near = analytic.points.reduce((a, b) => (Math.abs(Math.log(b.density / p.density)) < Math.abs(Math.log(a.density / p.density)) ? b : a));
-      if (!Number.isFinite(p.nfMinDb)) p.nfMinDb = near.nfMinDb;
-      if (!Number.isFinite(p.zOpt.re)) p.zOpt = near.zOpt;
+      p.nfMinDb = near.nfMinDb;
+      p.zOpt = near.zOpt;
+      p.noise = "analytical";
     }
-    if (!Number.isFinite(p.fmax)) p.fmax = p.ft;
     points.push(p);
   }
   if (points.length < 2) throw new Error(`ngspice gave no usable RF points for ${dev.label}. Check the models are installed (npm run setup), or use the analytical estimate.`);
   points.sort((a, b) => a.density - b.density);
-  return { ...analytic, points, source: "ngspice" };
+  const notes: string[] = [];
+  const n = points.length;
+  const band = `${(analytic.freq / 20 / 1e9).toPrecision(3)}–${((analytic.freq * 4) / 1e9).toPrecision(3)} GHz`;
+  if (noLoss) notes.push(`fmax is not available at ${noLoss} of ${n} biases: ${dev.label}'s models carry little or no gate (base) resistance, so Mason's gain U has no finite value or stays far above 0 dB across ${band}, and the fmax it implies is not physical. Size for peak fT or a chosen density, and read fmax from a post-layout run, where extraction adds the gate resistance.`);
+  if (uLow) notes.push(`fmax is not available at ${uLow} of ${n} biases: Mason's gain U does not fall at −20 dB/decade across ${band}. Characterise at a frequency nearer fmax.`);
+  const est = points.filter((p) => p.noise === "analytical").length;
+  if (est) notes.push(`NFmin and Zopt at ${est} of ${n} biases are analytical estimates: ngspice gave no noise parameters there. Check that the models carry noise.`);
+  if (failed) notes.push(`${failed} of ${steps} bias runs failed in ngspice and are left out.`);
+  return { ...analytic, points, source: "ngspice", notes };
 }
 
 // ---------- sizing ----------
@@ -387,8 +465,11 @@ export function rfBiasPoint(table: RfTable, target: Pick<RfTarget, "mode" | "den
   switch (target.mode) {
     case "peak_ft":
       return best((p) => p.ft);
-    case "peak_fmax":
-      return best((p) => (Number.isFinite(p.fmax) ? p.fmax : -Infinity));
+    case "peak_fmax": {
+      const withFmax = pts.filter((p) => p.fmax !== null && Number.isFinite(p.fmax));
+      if (!withFmax.length) throw new Error("This table has no fmax at any bias (see its notes). Size for peak fT or a chosen density instead.");
+      return withFmax.reduce((a, b) => (b.fmax! > a.fmax! ? b : a));
+    }
     case "min_nf":
       return best((p) => (Number.isFinite(p.nfMinDb) ? -p.nfMinDb : -Infinity));
     case "custom": {
@@ -404,7 +485,8 @@ export function rfBiasPoint(table: RfTable, target: Pick<RfTarget, "mode" | "den
       const t = Math.log(d / a.density) / Math.log(b.density / a.density);
       const lin = (x: number, y: number) => x + t * (y - x);
       const log = (x: number, y: number) => (x > 0 && y > 0 ? Math.exp(lin(Math.log(x), Math.log(y))) : lin(x, y));
-      return { vbias: lin(a.vbias, b.vbias), current: log(a.current, b.current), density: d, gm: log(a.gm, b.gm), ft: log(a.ft, b.ft), fmax: log(a.fmax, b.fmax), nfMinDb: lin(a.nfMinDb, b.nfMinDb), zOpt: { re: log(a.zOpt.re, b.zOpt.re), im: lin(a.zOpt.im, b.zOpt.im) } };
+      const fmax = a.fmax !== null && b.fmax !== null ? log(a.fmax, b.fmax) : null;
+      return { vbias: lin(a.vbias, b.vbias), current: log(a.current, b.current), density: d, gm: log(a.gm, b.gm), ft: log(a.ft, b.ft), fmax, nfMinDb: lin(a.nfMinDb, b.nfMinDb), zOpt: { re: log(a.zOpt.re, b.zOpt.re), im: lin(a.zOpt.im, b.zOpt.im) }, noise: a.noise === "ngspice" && b.noise === "ngspice" ? "ngspice" : "analytical" };
     }
   }
 }
@@ -472,7 +554,11 @@ export function sizeForRfTarget(table: RfTable, pdk: Pdk, deviceId: string, targ
     Object.assign(out, { nx });
   }
   if (table.source === "analytical") warnings.push("These numbers are an analytical estimate. Characterise with ngspice before committing the size.");
+  else {
+    if (pt.noise === "analytical") warnings.push("NFmin and Zopt here are analytical estimates: ngspice gave no noise parameters at this bias.");
+    if (pt.fmax === null) warnings.push("fmax is not available at this bias from these models; see the table's notes.");
+  }
   const zOpt = { re: pt.zOpt.re / scale, im: pt.zOpt.im / scale };
   if (table.freq > pt.ft / 3) warnings.push(`At ${(table.freq / 1e9).toPrecision(3)} GHz the device runs above fT/3; expect little gain. Use a faster device or a lower frequency.`);
-  return { kind: table.kind, ...out, m, params, current, density: pt.density, gm: gmPerI * current, ft: pt.ft, fmax: pt.fmax, nfMinDb: pt.nfMinDb, zOpt, vbias: pt.vbias, warnings };
+  return { kind: table.kind, ...out, m, params, current, density: pt.density, gm: gmPerI * current, ft: pt.ft, fmax: pt.fmax, nfMinDb: pt.nfMinDb, zOpt, noise: pt.noise, vbias: pt.vbias, warnings };
 }

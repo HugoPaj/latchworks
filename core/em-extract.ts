@@ -4,11 +4,17 @@
 // - openEMS (FDTD): CSXCAD XML decks (core/em-openems.ts), one per excited port, that the
 //   `openEMS` program runs as is (no Python); core/em-job.ts turns the port probes into S. A
 //   Python script that builds the same structure goes beside them for anyone who wants to edit it.
-// - Palace (FEM): `config.json` (driven solve, lumped ports, materials) and `geometry.json`, with
-//   `mesh.py` that builds `geometry.msh` from it in Gmsh with the attributes the config names.
+// - Palace (FEM): `config.json` (driven solve, lumped ports, materials, each metal layer's skin a
+//   finite-conductivity surface impedance with its thickness) and `geometry.json`, with `mesh.py`
+//   that builds `geometry.msh` from it in Gmsh with the attributes the config names.
 // - FastHenry (partial-inductance, quasi-static): an `.inp` deck of the wiring along each branch
-//   (core/pex-rf.ts), with each conductor's ends as a port; `parseFastHenryZ` turns its `Zc.mat`
-//   into S-parameters.
+//   (core/pex-rf.ts), with each conductor's ends as a port and closed loops nearby (guard rings) as
+//   shorted meshes; `parseFastHenryZ` turns its `Zc.mat` into S-parameters, and core/em-job.ts adds
+//   the RLCK extraction's shunts (oxide + substrate) and inter-turn capacitance.
+// A port to "ground" in openEMS and Palace is referred to the nearest on-chip ground conductor
+// (a guard ring, a shield, a ground pin's metal: a short lumped port and, where they are not in
+// line, a PEC bridge), or with none, to a contact on the silicon surface under the pin, never
+// through the wafer to its backside.
 // `emTouchstoneToCellModel` turns a solver's Touchstone result into a SPICE model (a rational fit,
 // `synthesizeTouchstoneSubckt`) and an `sparam` part for the schematic.
 // Pure and PDK-agnostic: a job is files, steps and the outputs to read back, shaped like a
@@ -21,8 +27,11 @@ import { CUT_LINKS, LAYER, type LayerName, type LayoutCell, type LayoutPin } fro
 import { flattenLayout } from "./layout-spatial.ts";
 import { formatTouchstone, synthesizeTouchstoneSubckt, type TouchstoneData } from "./touchstone.ts";
 import type { Complex } from "./rf.ts";
-import { extractRfParasitics } from "./pex-rf.ts";
+import { extractRfParasitics, type RfNetwork } from "./pex-rf.ts";
 import { stackLayer, stackupOf, type RfStackup } from "./rf-stackup.ts";
+import { cadd, cmatmul, csub, cx, invertComplex } from "./complex-matrix.ts";
+
+export { invertComplex };
 import { openEmsDeckXml, openEmsProbeFiles, probeName, smoothMeshLines, type OpenEmsDeck } from "./em-openems.ts";
 
 export type EmSolver = "openems" | "palace" | "fasthenry";
@@ -46,7 +55,10 @@ export interface EmPort {
   name: string;
   /** The pin the port drives. */
   plus: string;
-  /** The return: another pin, or "ground" (the substrate's backside for openEMS and Palace). */
+  /**
+   * The return: another pin, or "ground": for openEMS and Palace the nearest on-chip ground
+   * conductor (EmJobOptions.groundNet, a guard ring), else a contact on the silicon under the pin.
+   */
   minus: string;
   /** Reference impedance, Ω (default the job's z0). */
   z0?: number;
@@ -69,6 +81,17 @@ export interface EmJobOptions {
   meshUm?: number;
   /** Names the run, so a backend can cancel it while it goes (`cancel([job])`). */
   job?: string;
+  /** The net of the on-chip ground a port to "ground" returns to (default: a pin named like gnd/vss, and guard rings). */
+  groundNet?: string;
+}
+
+/** The oxide + substrate shunt at a pin for the FastHenry network (core/pex-rf.ts), fF and Ω. */
+export interface EmShunt {
+  cOxFf: number;
+  cSubFf: number;
+  /** Infinity over an ideal ground. */
+  rSubOhm: number;
+  cShieldFf: number;
 }
 
 export interface EmJob {
@@ -95,8 +118,12 @@ export interface EmJob {
    * them, each referred to ground (core/em-job.ts), so it drops into an `sparam` part as is.
    */
   terminals: string[];
-  /** FastHenry: the substrate capacitance at each pin, fF (half of each branch's, as core/pex-rf.ts puts it). */
+  /** FastHenry: the capacitance to ground at each pin at low frequency (oxide and shield), fF (half of each branch's, as core/pex-rf.ts puts it). */
   substrateCFf: Record<string, number>;
+  /** FastHenry: the shunt at each pin, oxide in series with the silicon (R_sub ∥ C_sub), and a shield's capacitance. */
+  substrateNetwork?: Record<string, EmShunt>;
+  /** FastHenry: the inter-turn and overlap capacitance between pins, fF (lumped by energy, core/pex-rf.ts). */
+  pinCapsFf?: { a: string; b: string; cFf: number }[];
   fStartGhz: number;
   fStopGhz: number;
   /** Frequency points of the result (openEMS: linear from start to stop). */
@@ -207,6 +234,8 @@ export function buildEmJob(layout: LayoutCell, pdk: Pdk, opts: EmJobOptions): Em
   let outputFiles: string[] | null = null;
   const terminals: string[] = [];
   const substrateCFf: Record<string, number> = {};
+  let substrateNetwork: Record<string, EmShunt> | undefined;
+  let pinCapsFf: { a: string; b: string; cFf: number }[] | undefined;
   const margin = opts.marginUm ?? 100;
   const bb = layout.bbox;
   const box = { x1: um(bb.x1) - margin, y1: um(bb.y1) - margin, x2: um(bb.x2) + margin, y2: um(bb.y2) + margin };
@@ -215,29 +244,98 @@ export function buildEmJob(layout: LayoutCell, pdk: Pdk, opts: EmJobOptions): Em
   const oxideTop = metalTop + (stack.passivation?.thicknessUm ?? 1);
   const subT = stack.substrate.thicknessUm;
   const kappaSub = stack.substrate.resistivityOhmCm > 0 ? 100 / stack.substrate.resistivityOhmCm : 0;
-  /** A port's geometry, µm: a vertical strip from the backside to the pin, or a horizontal one between two pins. */
-  const portGeom = (p: EmPort) => {
+  // The on-chip ground a single-ended port returns to: the metal of the ground net, and guard rings.
+  const portNets = new Set(ports.flatMap((p) => [p.plus, p.minus]).map((nm) => layout.pins.find((q) => q.name === nm || q.net === nm)?.net ?? nm));
+  const groundNets = new Set(opts.groundNet ? [opts.groundNet] : layout.pins.map((q) => q.net).filter((nt) => GROUND_NET.test(nt) && !portNets.has(nt)));
+  const groundShapes = solver === "fasthenry" ? [] : flattenLayout(layout).shapes.filter((sh) => LAYER[sh.layer]?.kind === "metal" && sh.role !== "fill" && sh.role !== "keepout" && ((sh.net && groundNets.has(sh.net)) || sh.role === "guard")).map((sh) => {
+    const l = stackLayer(pdk, sh.layer, stack);
+    return { layer: sh.layer, net: sh.net, x1: um(sh.x1), y1: um(sh.y1), x2: um(sh.x2), y2: um(sh.y2), z: l.zUm, t: l.thicknessUm };
+  });
+  const refNotes = new Set<string>();
+  /**
+   * A port's geometry, µm. Between two pins: a horizontal strip from one to the other. To ground: a
+   * short lumped port from the nearest on-chip ground conductor to the pin (vertical when it lies
+   * under or over the pin, else horizontal at the pin's height with a PEC bridge into the ground
+   * metal when they are not in line), or, with no on-chip ground, a vertical port from a contact pad
+   * on the silicon surface (z = 0) up to the pin. The return side is `start`, the pin `stop`.
+   */
+  const portGeom = (p: EmPort): PortGeom => {
     const a = pinOf(layout, p.plus);
     const la = stackLayer(pdk, a.layer, stack);
     const ax = um((a.x1 + a.x2) / 2), ay = um((a.y1 + a.y2) / 2);
     const hw = Math.max(0.5, Math.min(um(a.x2 - a.x1), um(a.y2 - a.y1)) / 2);
-    if (p.minus === "ground") return { start: [ax - hw, ay - hw, -subT], stop: [ax + hw, ay + hw, la.zUm], dir: "z" as const };
+    if (p.minus === "ground") {
+      const px1 = ax - hw, px2 = ax + hw, py1 = ay - hw, py2 = ay + hw;
+      let best: (typeof groundShapes)[number] | null = null, bd = Infinity, bz = Infinity;
+      for (const g of groundShapes) {
+        if (g.net && g.net === a.net) continue;
+        const sameZ = g.z < la.zUm + la.thicknessUm && la.zUm < g.z + g.t;
+        const dx = Math.max(0, g.x1 - px2, px1 - g.x2), dy = Math.max(0, g.y1 - py2, py1 - g.y2);
+        if (sameZ && dx === 0 && dy === 0) continue;
+        const d = Math.hypot(dx, dy), dz = Math.abs(g.z - la.zUm);
+        if (d < bd - 1e-9 || (Math.abs(d - bd) <= 1e-9 && dz < bz)) (best = g), (bd = d), (bz = dz);
+      }
+      if (!best) {
+        refNotes.add(`No on-chip ground conductor near ${p.plus}: its port returns to a contact on the silicon surface under it (z = 0), so the substrate is in its path. Add a ground ring or a ground pin beside the device for a cleaner reference.`);
+        const pad = hw + Math.max(1, hw);
+        return { start: [ax - hw, ay - hw, 0], stop: [ax + hw, ay + hw, la.zUm], dir: "z", bridge: { start: [ax - pad, ay - pad, 0], stop: [ax + pad, ay + pad, 0] }, reference: "a contact on the silicon surface" };
+      }
+      const g = best;
+      const reference = `${g.net ?? "the guard ring"} on ${LAYER[g.layer].label}`;
+      refNotes.add(`Ports to ground return to the on-chip ground (${reference}) by the shortest local path, not through the wafer.`);
+      if (bd === 0) {
+        // Under (or over) the pin: a vertical port where they overlap.
+        const ox1 = Math.max(px1, g.x1), ox2 = Math.min(px2, g.x2), oy1 = Math.max(py1, g.y1), oy2 = Math.min(py2, g.y2);
+        const cx0 = (ox1 + ox2) / 2, cy0 = (oy1 + oy2) / 2, h = Math.max(0.05, Math.min(hw, (ox2 - ox1) / 2, (oy2 - oy1) / 2));
+        const below = g.z + g.t <= la.zUm;
+        return below
+          ? { start: [cx0 - h, cy0 - h, g.z + g.t], stop: [cx0 + h, cy0 + h, la.zUm], dir: "z", reference }
+          : { start: [cx0 - h, cy0 - h, g.z], stop: [cx0 + h, cy0 + h, la.zUm + la.thicknessUm], dir: "z", reference };
+      }
+      // Beside it: a horizontal port at the pin's height across the gap, along the axis the gap is widest.
+      const dx = Math.max(g.x1 - px2, px1 - g.x2), dy = Math.max(g.y1 - py2, py1 - g.y2);
+      const z0p = la.zUm, z1p = la.zUm + la.thicknessUm;
+      const zLo = Math.min(z0p, g.z), zHi = Math.max(z1p, g.z + g.t);
+      const sameZ = g.z <= z0p + 1e-9 && g.z + g.t >= z1p - 1e-9;
+      if (dx >= dy) {
+        const right = g.x1 >= px2;
+        const xg = right ? g.x1 : g.x2, xp = right ? px2 : px1;
+        const inLine = ay - hw >= g.y1 && ay + hw <= g.y2;
+        const depth = Math.min(2 * hw, g.x2 - g.x1);
+        const yg = Math.min(Math.max(ay, g.y1 + Math.min(hw, (g.y2 - g.y1) / 2)), g.y2 - Math.min(hw, (g.y2 - g.y1) / 2));
+        const geom: PortGeom = { start: [xg, ay - hw, z0p], stop: [xp, ay + hw, z1p], dir: "x", reference };
+        if (!(sameZ && inLine)) geom.bridge = { start: [right ? xg : xg - depth, Math.min(ay - hw, yg - hw), zLo], stop: [right ? xg + depth : xg, Math.max(ay + hw, yg + hw), zHi] };
+        return geom;
+      }
+      const up = g.y1 >= py2;
+      const yg0 = up ? g.y1 : g.y2, yp = up ? py2 : py1;
+      const inLine = ax - hw >= g.x1 && ax + hw <= g.x2;
+      const depth = Math.min(2 * hw, g.y2 - g.y1);
+      const xg = Math.min(Math.max(ax, g.x1 + Math.min(hw, (g.x2 - g.x1) / 2)), g.x2 - Math.min(hw, (g.x2 - g.x1) / 2));
+      const geom: PortGeom = { start: [ax - hw, yg0, z0p], stop: [ax + hw, yp, z1p], dir: "y", reference };
+      if (!(sameZ && inLine)) geom.bridge = { start: [Math.min(ax - hw, xg - hw), up ? yg0 : yg0 - depth, zLo], stop: [Math.max(ax + hw, xg + hw), up ? yg0 + depth : yg0, zHi] };
+      return geom;
+    }
     const b = pinOf(layout, p.minus);
     const bx = um((b.x1 + b.x2) / 2), by = um((b.y1 + b.y2) / 2);
     const dir = Math.abs(bx - ax) >= Math.abs(by - ay) ? ("x" as const) : ("y" as const);
     const z = la.zUm, t = la.thicknessUm;
     return dir === "x"
-      ? { start: [Math.min(ax, bx), Math.min(ay, by) - hw, z], stop: [Math.max(ax, bx), Math.max(ay, by) + hw, z + t], dir }
-      : { start: [Math.min(ax, bx) - hw, Math.min(ay, by), z], stop: [Math.max(ax, bx) + hw, Math.max(ay, by), z + t], dir };
+      ? { start: [Math.min(ax, bx), Math.min(ay, by) - hw, z], stop: [Math.max(ax, bx), Math.max(ay, by) + hw, z + t], dir, reference: p.minus }
+      : { start: [Math.min(ax, bx) - hw, Math.min(ay, by), z], stop: [Math.max(ax, bx) + hw, Math.max(ay, by), z + t], dir, reference: p.minus };
   };
+  const zRef = z0;
+  const mixedZ0 = ports.some((p) => (p.z0 ?? z0) !== z0);
 
   if (solver === "openems") {
     const mesh = opts.meshUm ?? 10;
     const geom = ports.map((p) => ({ name: p.name, z0: p.z0 ?? z0, ...portGeom(p) }));
+    const bridges = geom.flatMap((g) => (g.bridge ? [g.bridge] : []));
     const py = [
       `# openEMS deck for ${layout.name} (${pdk.manifest.name}), written by Latchworks.`,
       `# Run: python3 ${name}_openems.py   (needs openEMS with its Python modules CSXCAD and openEMS)`,
-      `# Each port is excited in turn; the S-parameters go to ${touchstone} next to this file.`,
+      `# Each port is excited in turn; the S-parameters go to ${touchstone} next to this file,`,
+      `# each port measured against its own z0 and renormalised to ${zRef} ohm for the file.`,
       "import os",
       "import numpy as np",
       "from CSXCAD import ContinuousStructure",
@@ -246,16 +344,22 @@ export function buildEmJob(layout: LayoutCell, pdk: Pdk, opts: EmJobOptions): Em
       "UNIT = 1e-6  # coordinates in um",
       `F_START, F_STOP, N_FREQ = ${num(fStartGhz * 1e9)}, ${num(fStopGhz * 1e9)}, ${points}`,
       `MESH_MAX = ${mesh}`,
+      `Z_REF = ${zRef}`,
       `BOX = ${JSON.stringify([box.x1, box.y1, box.x2, box.y2])}`,
       `SUBSTRATE = dict(t=${subT}, er=${stack.substrate.er}, kappa=${num(kappaSub)})`,
       `OXIDE = dict(top=${num(oxideTop)}, er=${stack.oxideEr})`,
       `AIR_ABOVE = ${Math.max(200, margin)}`,
       "# layer, z bottom, thickness, conductivity S/m, outline [[x, y], ...]",
       "SOLIDS = [",
-      ...solids.map((s) => `    (${JSON.stringify(s.layer)}, ${num(s.z)}, ${num(s.t)}, ${num(s.sigma)}, ${JSON.stringify(s.points)}),`),
+      ...solids.map((sd) => `    (${JSON.stringify(sd.layer)}, ${num(sd.z)}, ${num(sd.t)}, ${num(sd.sigma)}, ${JSON.stringify(sd.points)}),`),
       "]",
+      "# Each port runs from its return (start) to its pin (stop): the on-chip ground, or a contact on the silicon.",
       "PORTS = [",
       ...geom.map((g) => `    dict(name=${JSON.stringify(g.name)}, z0=${g.z0}, start=${JSON.stringify(g.start.map(num))}, stop=${JSON.stringify(g.stop.map(num))}, dir=${JSON.stringify(g.dir)}),`),
+      "]",
+      "# PEC bridges from a port to its ground metal, and contact pads on the silicon",
+      "BRIDGES = [",
+      ...bridges.map((b) => `    (${JSON.stringify(b.start.map(num))}, ${JSON.stringify(b.stop.map(num))}),`),
       "]",
       "HERE = os.path.dirname(os.path.abspath(__file__))",
       "",
@@ -282,6 +386,11 @@ export function buildEmJob(layout: LayoutCell, pdk: Pdk, opts: EmJobOptions): Em
       "        p = np.array(pts, dtype=float).T",
       "        mats[layer].AddLinPoly(points=p, norm_dir='z', elevation=z, length=t, priority=10)",
       "        xs.update(p[0]); ys.update(p[1]); zs.update([z, z + t])",
+      "    if BRIDGES:",
+      "        pec = csx.AddMetal('port_ground')",
+      "        for a, b in BRIDGES:",
+      "            pec.AddBox(a, b, priority=15)",
+      "            xs.update([a[0], b[0]]); ys.update([a[1], b[1]]); zs.update([a[2], b[2]])",
       "    ports = []",
       "    for k, pt in enumerate(PORTS):",
       "        ports.append(fdtd.AddLumpedPort(k + 1, pt['z0'], pt['start'], pt['stop'], pt['dir'], excite=1.0 if k == excite else 0, priority=20))",
@@ -296,18 +405,27 @@ export function buildEmJob(layout: LayoutCell, pdk: Pdk, opts: EmJobOptions): Em
       "def main():",
       "    f = np.linspace(F_START, F_STOP, N_FREQ)",
       "    n = len(PORTS)",
+      "    z0 = np.array([pt['z0'] for pt in PORTS], dtype=float)",
       "    s = np.zeros((len(f), n, n), dtype=complex)",
       "    for e in range(n):",
       "        fdtd, ports = build(e)",
       "        d = os.path.join(HERE, 'sim', 'port%d' % (e + 1))",
       "        fdtd.Run(d, cleanup=True)",
-      "        for p in ports:",
-      "            p.CalcPort(d, f, ref_impedance=PORTS[0]['z0'])",
+      "        # Each port's waves against its own reference impedance",
+      "        for k, p in enumerate(ports):",
+      "            p.CalcPort(d, f, ref_impedance=z0[k])",
       "        for k, p in enumerate(ports):",
       "            s[:, k, e] = p.uf_ref / ports[e].uf_inc",
+      "    # Z = D (I + S)(I - S)^-1 D with D = diag(sqrt(z0)), then S again against Z_REF on every port",
+      "    if np.any(z0 != Z_REF):",
+      "        D = np.diag(np.sqrt(z0))",
+      "        I = np.eye(n)",
+      "        for i in range(len(f)):",
+      "            Z = D @ (I + s[i]) @ np.linalg.inv(I - s[i]) @ D",
+      "            s[i] = (Z - Z_REF * I) @ np.linalg.inv(Z + Z_REF * I)",
       `    with open(os.path.join(HERE, ${JSON.stringify(touchstone)}), 'w') as out:`,
       `        out.write('! ${layout.name}: openEMS, written by Latchworks\\n')`,
-      "        out.write('# HZ S RI R %g\\n' % PORTS[0]['z0'])",
+      "        out.write('# HZ S RI R %g\\n' % Z_REF)",
       "        for i, fi in enumerate(f):",
       "            vals = []",
       "            # Touchstone 1.1 orders 2-ports by column (S11 S21 S12 S22), others row by row",
@@ -331,10 +449,11 @@ export function buildEmJob(layout: LayoutCell, pdk: Pdk, opts: EmJobOptions): Em
       materials: [
         { name: "substrate", epsilon: stack.substrate.er, kappa: kappaSub, primitives: [{ kind: "box", start: [box.x1, box.y1, -subT], stop: [box.x2, box.y2, 0], priority: 1 }] },
         { name: "oxide", epsilon: stack.oxideEr, primitives: [{ kind: "box", start: [box.x1, box.y1, 0], stop: [box.x2, box.y2, oxideTop], priority: 1 }] },
-        ...[...new Set(solids.map((s) => s.layer))].map((layer) => {
-          const own = solids.filter((s) => s.layer === layer);
-          return { name: layer, kappa: own[0].sigma, primitives: own.map((s) => ({ kind: "linpoly" as const, points: s.points, elevation: s.z, length: s.t, priority: 10 })) };
+        ...[...new Set(solids.map((sd) => sd.layer))].map((layer) => {
+          const own = solids.filter((sd) => sd.layer === layer);
+          return { name: layer, kappa: own[0].sigma, primitives: own.map((sd) => ({ kind: "linpoly" as const, points: sd.points, elevation: sd.z, length: sd.t, priority: 10 })) };
         }),
+        ...(bridges.length ? [{ name: "port_ground", pec: true, primitives: bridges.map((b) => ({ kind: "box" as const, start: b.start as [number, number, number], stop: b.stop as [number, number, number], priority: 15 })) }] : []),
       ],
       ports: geom.map((g, k) => ({ number: k + 1, name: g.name, z0: g.z0, start: g.start as [number, number, number], stop: g.stop as [number, number, number], dir: g.dir })),
       mesh: { x: [], y: [], z: [] },
@@ -343,11 +462,12 @@ export function buildEmJob(layout: LayoutCell, pdk: Pdk, opts: EmJobOptions): Em
     };
     const air = oxideTop + Math.max(200, margin);
     const lx = [box.x1, box.x2], ly = [box.y1, box.y2], lz = [-subT, 0, oxideTop, air];
-    for (const s of solids) {
-      for (const [x, y] of s.points) lx.push(x), ly.push(y);
-      lz.push(s.z, s.z + s.t);
+    for (const sd of solids) {
+      for (const [x, y] of sd.points) lx.push(x), ly.push(y);
+      lz.push(sd.z, sd.z + sd.t);
     }
     for (const g of geom) lx.push(g.start[0], g.stop[0]), ly.push(g.start[1], g.stop[1]), lz.push(g.start[2], g.stop[2]);
+    for (const b of bridges) lx.push(b.start[0], b.stop[0]), ly.push(b.start[1], b.stop[1]), lz.push(b.start[2], b.stop[2]);
     deck.mesh = { x: smoothMeshLines(lx, mesh), y: smoothMeshLines(ly, mesh), z: smoothMeshLines(lz, mesh) };
     const cells = (deck.mesh.x.length - 1) * (deck.mesh.y.length - 1) * (deck.mesh.z.length - 1);
     for (const p of deck.ports) files.push({ name: `${name}_p${p.number}.xml`, content: openEmsDeckXml(deck, p.number) });
@@ -360,10 +480,16 @@ export function buildEmJob(layout: LayoutCell, pdk: Pdk, opts: EmJobOptions): Em
     notes.push(`openEMS runs ${n} deck${n === 1 ? "" : "s"} (${n === 1 ? "" : "one per excited port, "}${name}_p<k>.xml) on a ${deck.mesh.x.length - 1}×${deck.mesh.y.length - 1}×${deck.mesh.z.length - 1} mesh (${cells.toLocaleString("en-US")} cells); ${name}_openems.py builds the same structure in Python.`);
     if (cells > 20e6) notes.push(`The mesh has ${(cells / 1e6).toFixed(0)} million cells: the run needs several GB and hours. Raise the mesh step or cut the margin.`);
     if (ports.some((p) => p.minus !== "ground")) notes.push("A port between two pins is a differential port: the S-parameters are between those ports, not each pin to ground.");
-    notes.push(`openEMS drives each port against ${ports.some((p) => p.minus === "ground") ? "a PEC backside under the substrate" : "its return pin"}; the substrate is lossy (${stack.substrate.resistivityOhmCm} Ω·cm).`);
+    notes.push(...refNotes);
+    notes.push(`The substrate is lossy (${stack.substrate.resistivityOhmCm} Ω·cm) over a PEC backside.`);
+    if (mixedZ0) notes.push(`The ports have their own reference impedances (${geom.map((g) => g.z0).join(", ")} Ω): each is measured against its own, and the Touchstone file is renormalised to ${zRef} Ω.`);
   } else if (solver === "palace") {
     const mesh = opts.meshUm ?? 20;
     const geom = ports.map((p, i) => ({ name: p.name, index: i + 1, attribute: 100 + i + 1, z0: p.z0 ?? z0, ...portGeom(p) }));
+    const bridges = geom.flatMap((g) => (g.bridge ? [g.bridge] : []));
+    // One boundary attribute per conductor layer, so each skin gets its own conductivity and thickness.
+    const layers = [...new Set(solids.map((sd) => sd.layer))];
+    const layerAttr = Object.fromEntries(layers.map((l, i) => [l, 20 + i]));
     const geometry = {
       cell: layout.name,
       pdk: pdk.id,
@@ -373,13 +499,24 @@ export function buildEmJob(layout: LayoutCell, pdk: Pdk, opts: EmJobOptions): Em
       substrate: { thicknessUm: subT, er: stack.substrate.er, conductivitySm: kappaSub, attribute: 1 },
       oxide: { topUm: oxideTop, er: stack.oxideEr, attribute: 2 },
       air: { aboveUm: Math.max(200, margin), attribute: 3 },
-      metalAttribute: 10,
+      metalAttributes: layerAttr,
       backsideAttribute: 11,
       farFieldAttribute: 12,
-      solids: solids.map((s) => ({ layer: s.layer, zUm: s.z, thicknessUm: s.t, conductivitySm: s.sigma, points: s.points })),
+      portGroundAttribute: 13,
+      solids: solids.map((sd) => ({ layer: sd.layer, attribute: layerAttr[sd.layer], zUm: sd.z, thicknessUm: sd.t, conductivitySm: sd.sigma, points: sd.points })),
+      bridges,
       ports: geom,
     };
     const step = (fStopGhz - fStartGhz) / Math.max(1, points - 1);
+    const conductivity = layers.map((l) => {
+      const own = solids.find((sd) => sd.layer === l)!;
+      // A metal's volume is cut out of the mesh, so its top and bottom faces are separate exterior
+      // skins sharing its current: each one a slab of half the thickness (Thickness is in mesh
+      // units, µm here), which gives the sheet resistance at DC and the skin effect above.
+      return LAYER[l]?.kind === "metal"
+        ? { Attributes: [layerAttr[l]], Conductivity: num(own.sigma), Permeability: 1.0, Thickness: num(own.t / 2), External: true }
+        : { Attributes: [layerAttr[l]], Conductivity: num(own.sigma), Permeability: 1.0 };
+    });
     const config = {
       Problem: { Type: "Driven", Verbose: 2, Output: "postpro" },
       Model: { Mesh: "geometry.msh", L0: 1e-6 },
@@ -391,10 +528,12 @@ export function buildEmJob(layout: LayoutCell, pdk: Pdk, opts: EmJobOptions): Em
         ],
       },
       Boundaries: {
-        // Metals as perfect conductors (their volumes are cut out of the dielectric); the backside is ground.
-        PEC: { Attributes: [10, 11] },
+        // The backside (and any port bridge or contact pad) is a perfect conductor; every metal and
+        // via is a finite-conductivity surface (its volume is cut out of the dielectric).
+        PEC: { Attributes: bridges.length ? [11, 13] : [11] },
+        Conductivity: conductivity,
         Absorbing: { Attributes: [12], Order: 1 },
-        LumpedPort: geom.map((g, i) => ({ Index: g.index, R: g.z0, Excitation: i === 0 ? true : false, Attributes: [g.attribute], Direction: `+${g.dir.toUpperCase()}` })),
+        LumpedPort: geom.map((g, i) => ({ Index: g.index, R: g.z0, Excitation: i === 0 ? true : false, Attributes: [g.attribute], Direction: `${g.stop[AXIS[g.dir]] >= g.start[AXIS[g.dir]] ? "+" : "-"}${g.dir.toUpperCase()}` })),
       },
       Solver: {
         Order: 2,
@@ -418,13 +557,38 @@ export function buildEmJob(layout: LayoutCell, pdk: Pdk, opts: EmJobOptions): Em
       "sub = occ.addBox(x1, y1, -ts, x2 - x1, y2 - y1, ts)",
       "ox = occ.addBox(x1, y1, 0, x2 - x1, y2 - y1, top)",
       "airv = occ.addBox(x1, y1, top, x2 - x1, y2 - y1, air)",
-      "metals = []",
+      "",
+      "",
+      "def rect(c):",
+      "    pts = [occ.addPoint(*q) for q in c]",
+      "    lines = [occ.addLine(pts[i], pts[(i + 1) % 4]) for i in range(4)]",
+      "    return occ.addPlaneSurface([occ.addCurveLoop(lines)])",
+      "",
+      "",
+      "metals = []  # (attribute, (3, tag))",
       "for s in g['solids']:",
       "    pts = [occ.addPoint(x, y, s['zUm']) for x, y in s['points']]",
       "    lines = [occ.addLine(pts[i], pts[(i + 1) % len(pts)]) for i in range(len(pts))]",
       "    surf = occ.addPlaneSurface([occ.addCurveLoop(lines)])",
       "    ext = occ.extrude([(2, surf)], 0, 0, s['thicknessUm'])",
-      "    metals += [e for e in ext if e[0] == 3]",
+      "    metals += [(s['attribute'], e) for e in ext if e[0] == 3]",
+      "# PEC bridges to the on-chip ground (boxes), contact pads on the silicon (sheets)",
+      "bridges = []",
+      "for b in g['bridges']:",
+      "    lo = [min(b['start'][i], b['stop'][i]) for i in range(3)]",
+      "    hi = [max(b['start'][i], b['stop'][i]) for i in range(3)]",
+      "    d = [hi[i] - lo[i] for i in range(3)]",
+      "    if min(d) > 1e-9:",
+      "        bridges.append((3, occ.addBox(lo[0], lo[1], lo[2], d[0], d[1], d[2])))",
+      "    else:",
+      "        k = d.index(min(d))",
+      "        u, v = [i for i in range(3) if i != k]",
+      "        c = []",
+      "        for (a, b2) in [(lo[u], lo[v]), (hi[u], lo[v]), (hi[u], hi[v]), (lo[u], hi[v])]:",
+      "            q = list(lo)",
+      "            q[u], q[v] = a, b2",
+      "            c.append(tuple(q))",
+      "        bridges.append((2, rect(c)))",
       "ports = []",
       "for p in g['ports']:",
       "    (a, b) = (p['start'], p['stop'])",
@@ -434,29 +598,47 @@ export function buildEmJob(layout: LayoutCell, pdk: Pdk, opts: EmJobOptions): Em
       "    else:",
       "        zm = (a[2] + b[2]) / 2",
       "        c = [(a[0], a[1], zm), (b[0], a[1], zm), (b[0], b[1], zm), (a[0], b[1], zm)]",
-      "    pts = [occ.addPoint(*q) for q in c]",
-      "    lines = [occ.addLine(pts[i], pts[(i + 1) % 4]) for i in range(4)]",
-      "    ports.append((p['attribute'], occ.addPlaneSurface([occ.addCurveLoop(lines)])))",
-      "# Merge metal solids of one net into one, fragment everything so faces are shared",
-      "if metals:",
-      "    metals, _ = occ.fuse(metals[:1], metals[1:]) if len(metals) > 1 else (metals, None)",
+      "    ports.append((p['attribute'], rect(c)))",
+      "# Fragment everything so touching solids share their faces",
       "dielectrics = [(3, sub), (3, ox), (3, airv)]",
-      "out, out_map = occ.fragment(dielectrics, metals + [(2, s) for _, s in ports])",
+      "tools = [e for _, e in metals] + bridges + [(2, s) for _, s in ports]",
+      "out, out_map = occ.fragment(dielectrics, tools)",
       "occ.synchronize()",
-      "n_d = len(dielectrics)",
+      "n_d, n_m, n_b = len(dielectrics), len(metals), len(bridges)",
       "vol_of = lambda i: [e[1] for e in out_map[i] if e[0] == 3]",
-      "metal_vols = set(t for i in range(n_d, n_d + len(metals)) for t in vol_of(i))",
+      "by_attr = {}",
+      "for k, (attr, _) in enumerate(metals):",
+      "    by_attr.setdefault(attr, set()).update(vol_of(n_d + k))",
+      "metal_vols = set().union(*by_attr.values()) if by_attr else set()",
+      "bridge_vols = set(t for k in range(n_b) for t in vol_of(n_d + n_m + k)) - metal_vols",
+      "sheets = [e[1] for k in range(n_b) for e in out_map[n_d + n_m + k] if e[0] == 2]",
+      "removed = metal_vols | bridge_vols",
       "for i, attr in enumerate([g['substrate']['attribute'], g['oxide']['attribute'], g['air']['attribute']]):",
-      "    vols = [v for v in vol_of(i) if v not in metal_vols]",
+      "    vols = [v for v in vol_of(i) if v not in removed]",
       "    gmsh.model.addPhysicalGroup(3, vols, attr)",
-      "# The metals are perfect conductors: their volumes leave the mesh, their skins carry the PEC attribute",
-      "skins = gmsh.model.getBoundary([(3, v) for v in metal_vols], oriented=False) if metal_vols else []",
-      "gmsh.model.removeEntities([(3, v) for v in metal_vols])",
-      "gmsh.model.addPhysicalGroup(2, sorted(set(abs(s[1]) for s in skins)), g['metalAttribute'])",
+      "# The conductors leave the mesh; each layer's skin carries its own attribute (a finite-conductivity",
+      "# surface in config.json), the bridges' skins the PEC one. A face two conductors share is inside metal.",
+      "skins = {}",
+      "groups = list(by_attr.items()) + ([(g['portGroundAttribute'], bridge_vols)] if bridge_vols else [])",
+      "for attr, vols in groups:",
+      "    skins[attr] = set(abs(s[1]) for s in gmsh.model.getBoundary([(3, v) for v in vols], oriented=False)) if vols else set()",
+      "count = {}",
+      "for faces in skins.values():",
+      "    for f in faces:",
+      "        count[f] = count.get(f, 0) + 1",
+      "gmsh.model.removeEntities([(3, v) for v in removed])",
+      "for attr, faces in skins.items():",
+      "    keep = sorted(f for f in faces if count[f] == 1)",
+      "    if attr == g['portGroundAttribute']:",
+      "        keep += sheets",
+      "    if keep:",
+      "        gmsh.model.addPhysicalGroup(2, keep, attr)",
+      "if sheets and not bridge_vols:",
+      "    gmsh.model.addPhysicalGroup(2, sheets, g['portGroundAttribute'])",
       "for k, (attr, _) in enumerate(ports):",
-      "    faces = [e[1] for e in out_map[n_d + len(metals) + k] if e[0] == 2]",
+      "    faces = [e[1] for e in out_map[n_d + n_m + n_b + k] if e[0] == 2]",
       "    gmsh.model.addPhysicalGroup(2, faces, attr)",
-      "outer = gmsh.model.getBoundary([(3, v) for i in range(n_d) for v in vol_of(i) if v not in metal_vols], oriented=False)",
+      "outer = gmsh.model.getBoundary([(3, v) for i in range(n_d) for v in vol_of(i) if v not in removed], oriented=False)",
       "eps = 1e-6",
       "back, far = [], []",
       "for d, t in outer:",
@@ -479,7 +661,8 @@ export function buildEmJob(layout: LayoutCell, pdk: Pdk, opts: EmJobOptions): Em
     files.push({ name: "mesh.py", content: meshPy.join("\n") });
     command = ["sh", "-c", "python3 mesh.py && palace config.json"];
     output = "postpro/port-S.csv";
-    notes.push("Palace solves with the metals as perfect conductors (no conductor loss); use FastHenry or the RLCK extraction for the series resistance. Its S-parameters land in postpro/port-S.csv.");
+    notes.push("Palace solves each metal and via as a finite-conductivity surface (its conductivity and thickness from the stackup: the DC resistance and the skin effect), so the conductor loss and Q are in the result. Its S-parameters land in postpro/port-S.csv.");
+    notes.push(...refNotes);
     if (n > 1) notes.push(`Palace excites port 1 only in this deck; for the full ${n}×${n} matrix set "Excitation" on each LumpedPort in turn (or an index per port in Palace 0.13+).`);
   } else {
     // FastHenry: the branches' oriented centerlines, joined at their ends.
@@ -507,37 +690,51 @@ export function buildEmJob(layout: LayoutCell, pdk: Pdk, opts: EmJobOptions): Em
       let prevW = s0.w / 1000, prevT = s0.tUm, prevSigma = stackLayer(pdk, s0.layer, stack).conductivitySm;
       // The path's via cuts (their resistance from core/pex-rf.ts) are shared by its layer changes:
       // a link of metal alone would leave them out (FastHenry's R on IHP's spiral came out 9 % low).
-      const changes = p.segs.filter((s, k) => k > 0 && s.layer !== p.segs[k - 1].layer).length;
+      const changes = p.segs.filter((sg, k) => k > 0 && sg.layer !== p.segs[k - 1].layer).length;
       const viaOhm = x.branches.find((b) => b.name === p.branch)?.viaOhm ?? 0;
       const viaEach = changes > 0 && viaOhm > 0 ? viaOhm / changes : 0;
       let prevLayer = s0.layer;
-      p.segs.forEach((s, k) => {
-        const sigma = stackLayer(pdk, s.layer, stack).conductivitySm;
-        const a: [number, number, number] = [um(s.sx), um(s.sy), s.zUm + s.tUm / 2];
-        const b: [number, number, number] = [um(s.ex), um(s.ey), s.zUm + s.tUm / 2];
+      p.segs.forEach((sg, k) => {
+        const sigma = stackLayer(pdk, sg.layer, stack).conductivitySm;
+        const a: [number, number, number] = [um(sg.sx), um(sg.sy), sg.zUm + sg.tUm / 2];
+        const b: [number, number, number] = [um(sg.ex), um(sg.ey), sg.zUm + sg.tUm / 2];
         // A jump (a via, or the gap between overlapping pieces) as a short link of the narrower wire;
         // across a via, with the conductivity that gives it the cuts' resistance.
         const jump = Math.hypot(a[0] - prevP[0], a[1] - prevP[1], a[2] - prevP[2]);
         if (jump > 1e-3) {
           const na = node(...a);
-          const w = Math.min(prevW, s.w / 1000), h = Math.min(prevT, s.tUm);
-          const viaSigma = viaEach > 0 && s.layer !== prevLayer ? (jump / (viaEach * w * h)) * 1e6 : 0;
+          const w = Math.min(prevW, sg.w / 1000), h = Math.min(prevT, sg.tUm);
+          const viaSigma = viaEach > 0 && sg.layer !== prevLayer ? (jump / (viaEach * w * h)) * 1e6 : 0;
           seg(prev, na, w, h, viaSigma > 0 ? viaSigma : Math.min(prevSigma, sigma));
           prev = na;
         }
-        prevLayer = s.layer;
+        prevLayer = sg.layer;
         const last = k === p.segs.length - 1;
         const nb = last && stopNode.has(p.to) ? stopNode.get(p.to)! : node(...b);
-        seg(prev, nb, s.w / 1000, s.tUm, sigma);
+        seg(prev, nb, sg.w / 1000, sg.tUm, sigma);
         prev = nb;
         prevP = b;
-        prevW = s.w / 1000;
-        prevT = s.tUm;
+        prevW = sg.w / 1000;
+        prevT = sg.tUm;
         prevSigma = sigma;
         if (last && !stopNode.has(p.to)) {
           stopNode.set(p.to, nb);
           nodeAt.set(p.to, b);
         }
+      });
+    }
+    // Closed loops off the paths (guard rings) as shorted meshes: FastHenry solves their eddy current.
+    for (const g of x.loops) {
+      lines.push(`* ${g.name}: closed loop${g.net ? ` (${g.net})` : ""}, no port: its induced current is solved with the rest`);
+      let first: string | null = null, prev: string | null = null;
+      g.segs.forEach((sg, k) => {
+        const sigma = stackLayer(pdk, sg.layer, stack).conductivitySm;
+        const a = node(um(sg.sx), um(sg.sy), sg.zUm + sg.tUm / 2);
+        if (prev) seg(prev, a, sg.w / 1000, sg.tUm, sigma);
+        first ??= a;
+        const b = k === g.segs.length - 1 ? first : node(um(sg.ex), um(sg.ey), sg.zUm + sg.tUm / 2);
+        seg(a, b, sg.w / 1000, sg.tUm, sigma);
+        prev = b;
       });
     }
     lines.push("");
@@ -556,8 +753,12 @@ export function buildEmJob(layout: LayoutCell, pdk: Pdk, opts: EmJobOptions): Em
     steps = [{ tool: "fasthenry", args: [`${name}.inp`] }];
     output = "Zc.mat";
     for (const p of ports) for (const pin of [p.plus, p.minus]) if (!terminals.includes(pin)) terminals.push(pin);
-    for (const b of x.branches) for (const pin of [b.from, b.to]) if (terminals.includes(pin)) substrateCFf[pin] = (substrateCFf[pin] ?? 0) + b.cFf / 2;
-    notes.push("FastHenry gives the series R and L of each port's conductor (no capacitance): read Zc.mat with parseFastHenryZ, then add the substrate capacitance from the RLCK extraction if you need it.");
+    const mapped = networkAtTerminals(x.network, terminals);
+    substrateNetwork = mapped.shunts;
+    pinCapsFf = mapped.caps;
+    for (const [pin, sh] of Object.entries(mapped.shunts)) substrateCFf[pin] = sh.cOxFf + sh.cShieldFf;
+    notes.push("FastHenry gives the series R and L of each port's conductor (no capacitance); the report adds the RLCK extraction's shunts at each pin (oxide in series with the silicon, R_sub ∥ C_sub) and the inter-turn and underpass capacitance between the pins.");
+    if (x.loops.length) notes.push(`${x.loops.map((g) => g.name).join(", ")}: closed loop${x.loops.length === 1 ? "" : "s"} around the wiring (a guard ring), in the deck as ${x.loops.length === 1 ? "a shorted mesh" : "shorted meshes"}, so FastHenry includes ${x.loops.length === 1 ? "its" : "their"} eddy current.`);
     notes.push(...x.notes);
   }
   const readme = [
@@ -572,46 +773,89 @@ export function buildEmJob(layout: LayoutCell, pdk: Pdk, opts: EmJobOptions): Em
   const summary = `${EM_SOLVERS.find((s) => s.id === solver)!.label} deck for ${layout.name}: ${files.length} files, ${n} port${n === 1 ? "" : "s"}, ${fStartGhz}–${fStopGhz} GHz. Run "${command.join(" ")}" in the folder, then load ${output}.`;
   return {
     solver, cell: layout.name, pdkId: pdk.id, ...(opts.job ? { job: opts.job } : {}), files, command, steps, runnable: steps.length > 0, output, outputs: outputFiles ?? [output],
-    ports, terminals, substrateCFf, fStartGhz, fStopGhz, points, z0, notes, summary,
+    ports, terminals, substrateCFf, ...(substrateNetwork ? { substrateNetwork } : {}), ...(pinCapsFf ? { pinCapsFf } : {}), fStartGhz, fStopGhz, points, z0, notes, summary,
   };
+}
+
+const AXIS = { x: 0, y: 1, z: 2 } as const;
+/** Nets an on-chip ground is recognised by when the job names none. */
+const GROUND_NET = /^(?:[ad]?gnd|vss|ground|0)[!_a-z0-9]*$/i;
+
+interface PortGeom {
+  start: number[];
+  stop: number[];
+  dir: "x" | "y" | "z";
+  /** A PEC box joining the port to its ground metal, or a contact pad on the silicon (zero thickness). */
+  bridge?: { start: number[]; stop: number[] };
+  /** What the port returns to, for the notes. */
+  reference: string;
+}
+
+/**
+ * The RLCK extraction's shunts and capacitors at a FastHenry job's terminals: what sits on a node
+ * that is not a terminal (a centre tap's junction) is shared out among the terminals of the
+ * branches that meet there. fF and Ω.
+ */
+export function networkAtTerminals(net: RfNetwork, terminals: string[]): { shunts: Record<string, EmShunt>; caps: { a: string; b: string; cFf: number }[] } {
+  const isT = new Set(terminals);
+  const near = (node: string): string[] => {
+    if (isT.has(node)) return [node];
+    const seen = new Set([node]);
+    let front = [node];
+    while (front.length) {
+      const next: string[] = [];
+      for (const n0 of front) for (const e of net.inductors) for (const [u, v] of [[e.a, e.b], [e.b, e.a]]) if (u === n0 && v !== "0" && !seen.has(v)) (seen.add(v), next.push(v));
+      const hit = next.filter((n1) => isT.has(n1));
+      if (hit.length) return hit;
+      front = next;
+    }
+    return [];
+  };
+  const acc = new Map<string, { cOx: number; cSub: number; gSub: number; cSh: number }>();
+  for (const sh of net.shunts) {
+    const to = near(sh.node);
+    for (const t of to) {
+      const a = acc.get(t) ?? acc.set(t, { cOx: 0, cSub: 0, gSub: 0, cSh: 0 }).get(t)!;
+      a.cOx += sh.cOx / to.length;
+      a.cSub += sh.cSub / to.length;
+      a.gSub += sh.gSub / to.length;
+      a.cSh += sh.cShield / to.length;
+    }
+  }
+  const shunts: Record<string, EmShunt> = {};
+  for (const [t, a] of acc) shunts[t] = { cOxFf: a.cOx * 1e15, cSubFf: a.cSub * 1e15, rSubOhm: a.gSub > 0 ? 1 / a.gSub : Infinity, cShieldFf: a.cSh * 1e15 };
+  const capAcc = new Map<string, number>();
+  for (const c of net.caps) {
+    const as = near(c.a), bs = near(c.b);
+    for (const a of as) for (const b of bs) {
+      if (a === b) continue;
+      const key = a < b ? `${a}\u0000${b}` : `${b}\u0000${a}`;
+      capAcc.set(key, (capAcc.get(key) ?? 0) + c.c / (as.length * bs.length));
+    }
+  }
+  const caps = [...capAcc].map(([key, c]) => {
+    const [a, b] = key.split("\u0000");
+    return { a, b, cFf: c * 1e15 };
+  });
+  return { shunts, caps };
 }
 
 // ---------- results ----------
 
-const cadd = (a: Complex, b: Complex): Complex => ({ re: a.re + b.re, im: a.im + b.im });
-const csub = (a: Complex, b: Complex): Complex => ({ re: a.re - b.re, im: a.im - b.im });
-const cmul = (a: Complex, b: Complex): Complex => ({ re: a.re * b.re - a.im * b.im, im: a.re * b.im + a.im * b.re });
-const cdiv = (a: Complex, b: Complex): Complex => {
-  const d = b.re * b.re + b.im * b.im;
-  return { re: (a.re * b.re + a.im * b.im) / d, im: (a.im * b.re - a.re * b.im) / d };
-};
-
-/** Inverse of a complex matrix (Gauss–Jordan with partial pivoting). */
-export function invertComplex(m: Complex[][]): Complex[][] {
-  const n = m.length;
-  const a = m.map((row, i) => [...row.map((c) => ({ ...c })), ...Array.from({ length: n }, (_, j) => ({ re: i === j ? 1 : 0, im: 0 }))]);
-  for (let c = 0; c < n; c++) {
-    let p = c;
-    for (let r = c + 1; r < n; r++) if (Math.hypot(a[r][c].re, a[r][c].im) > Math.hypot(a[p][c].re, a[p][c].im)) p = r;
-    if (Math.hypot(a[p][c].re, a[p][c].im) < 1e-300) throw new Error("The impedance matrix is singular: two ports short each other. Check the ports' pins.");
-    [a[c], a[p]] = [a[p], a[c]];
-    const piv = a[c][c];
-    for (let j = 0; j < 2 * n; j++) a[c][j] = cdiv(a[c][j], piv);
-    for (let r = 0; r < n; r++) if (r !== c) {
-      const f = a[r][c];
-      for (let j = 0; j < 2 * n; j++) a[r][j] = csub(a[r][j], cmul(f, a[c][j]));
-    }
-  }
-  return a.map((row) => row.slice(n));
-}
-
-/** S = (Z − z0·I)(Z + z0·I)⁻¹ for one reference impedance. */
-export function zToS(z: Complex[][], z0 = 50): Complex[][] {
+/**
+ * S = D⁻¹(Z − Z_R)(Z + Z_R)⁻¹D with Z_R = diag(z0) and D = diag(√z0): one reference impedance for
+ * every port, or one per port (the power waves openEMS's ports measure).
+ */
+export function zToS(z: Complex[][], z0: number | number[] = 50): Complex[][] {
   const n = z.length;
-  const id = (i: number, j: number): Complex => ({ re: i === j ? z0 : 0, im: 0 });
-  const minus = z.map((row, i) => row.map((c, j) => csub(c, id(i, j))));
-  const plusInv = invertComplex(z.map((row, i) => row.map((c, j) => cadd(c, id(i, j)))));
-  return minus.map((row) => plusInv[0].map((_, j) => row.reduce((acc, c, k) => cadd(acc, cmul(c, plusInv[k][j])), { re: 0, im: 0 })));
+  const r = (i: number) => (Array.isArray(z0) ? z0[i] : z0);
+  const minus = z.map((row, i) => row.map((c, j) => (i === j ? csub(c, cx(r(i))) : c)));
+  const plusInv = invertComplex(z.map((row, i) => row.map((c, j) => (i === j ? cadd(c, cx(r(i))) : c))));
+  const s = cmatmul(minus, plusInv);
+  return s.map((row, i) => row.map((c, j) => {
+    const k = Math.sqrt(r(j) / r(i));
+    return cx(c.re * k, c.im * k);
+  }));
 }
 
 /** FastHenry's impedance matrices as it wrote them: one n×n Z per frequency, and its ports. */

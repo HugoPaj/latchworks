@@ -6,10 +6,12 @@
 // passive Touchstone network and the SPICE model of an `sparam` part.
 //
 // FastHenry solves the magneto-quasistatic problem: the impedance between the two ends of each
-// conductor, floating (no ground). `readEmRun` makes that a network between the pins, each
-// referred to ground, and puts the substrate capacitance of the RLCK extraction (core/pex-rf.ts)
-// at each pin unless asked not to, so the result has a self-resonance and drops into a
-// schematic as an `sparam` part wired to the pins' nets.
+// conductor, floating (no ground), with the eddy currents of closed loops nearby (guard rings).
+// `readEmRun` makes that a network between the pins, each referred to ground, and adds the RLCK
+// extraction's capacitance (core/pex-rf.ts) unless asked not to: at each pin the oxide in series
+// with the silicon (R_sub ∥ C_sub) and any shield's capacitance, and between the pins the
+// inter-turn and underpass capacitance. So the result has the substrate loss and a self-resonance,
+// and drops into a schematic as an `sparam` part wired to the pins' nets.
 //
 // openEMS solves the full-wave problem in the time domain: one run per excited port, each leaving
 // voltage and current probes at every port; `readEmRun` turns them into S (core/em-openems.ts),
@@ -19,12 +21,13 @@
 // by tools/signoff-tools/build-fasthenry.sh); openEMS is an on-demand add-on (core/addons.ts,
 // built by tools/addons/build-openems.sh) or the user's own.
 
-import { emTouchstoneToCellModel, invertComplex, parseFastHenryImpedance, type EmCellModel, type EmJob, type EmTool, type FastHenryImpedance } from "./em-extract.ts";
+import { emTouchstoneToCellModel, invertComplex, parseFastHenryImpedance, zToS, type EmCellModel, type EmJob, type EmShunt, type EmTool, type FastHenryImpedance } from "./em-extract.ts";
+import { shuntAdmittance } from "./rf-stackup.ts";
 import type { Complex } from "./rf.ts";
 import { checkTouchstonePassivity, formatTouchstone, type TouchstoneData } from "./touchstone.ts";
 import { linearFrequencies, openEmsSParameters, probeName } from "./em-openems.ts";
 
-export { buildEmJob, EM_SOLVERS, type EmJob, type EmJobOptions, type EmPort, type EmSolver, type EmStep, type EmTool } from "./em-extract.ts";
+export { buildEmJob, EM_SOLVERS, type EmJob, type EmJobOptions, type EmPort, type EmShunt, type EmSolver, type EmStep, type EmTool } from "./em-extract.ts";
 
 /** The EM programs a backend may run, in the order it looks for them. */
 export const EM_TOOLS: EmTool[] = ["fasthenry", "openems"];
@@ -107,8 +110,11 @@ export interface EmReport {
   ports: EmPortResult[];
   /** The Touchstone ports, in order: pin names. */
   terminals: string[];
-  /** The substrate capacitance (fF per pin) put into the network; empty when left out. */
+  /** The capacitance to ground at each pin (oxide and shield, fF) put into the network; empty when left out. */
   substrateCFf: Record<string, number>;
+  /** The shunts (oxide in series with the silicon) and the capacitance between the pins put into the network. */
+  substrateNetwork?: Record<string, EmShunt>;
+  pinCapsFf?: { a: string; b: string; cFf: number }[];
   touchstone?: TouchstoneData;
   /** The network as a Touchstone file (`touchstoneName`), its ports referred to ground. */
   touchstoneText?: string;
@@ -142,11 +148,20 @@ const inv1 = (a: Complex) => {
 };
 const matmul = (a: Complex[][], b: Complex[][]) => a.map((row) => b[0].map((_, j) => row.reduce((s, x, k) => add(s, mul(x, b[k][j])), c(0))));
 
+/** What the network adds to FastHenry's series impedance: shunts to ground at the pins and capacitors between them. */
+export interface NetworkExtras {
+  /** At a pin: the oxide in series with the silicon (R_sub ∥ C_sub), and a shield's capacitance (fF, Ω). */
+  shunts?: Record<string, EmShunt>;
+  /** Between two pins, fF. */
+  caps?: { a: string; b: string; cFf: number }[];
+}
+
 /**
  * The admittance between the pins, each referred to ground: Y = Aᵀ Z⁻¹ A, where row k of A is
- * +1 at port k's `plus` pin and −1 at its `minus` pin, plus jωC at each pin.
+ * +1 at port k's `plus` pin and −1 at its `minus` pin, plus jωC at each pin (`cF`, F), the
+ * oxide + substrate shunt at each pin and the capacitors between pins (`extra`).
  */
-export function terminalAdmittance(z: Complex[][], ports: { plus: string; minus: string }[], terminals: string[], fHz: number, cF: Record<string, number> = {}): Complex[][] {
+export function terminalAdmittance(z: Complex[][], ports: { plus: string; minus: string }[], terminals: string[], fHz: number, cF: Record<string, number> = {}, extra: NetworkExtras = {}): Complex[][] {
   const n = terminals.length;
   const yp = invertComplex(z);
   const a = ports.map((p) => terminals.map((t) => c(t === p.plus ? 1 : t === p.minus ? -1 : 0)));
@@ -154,6 +169,21 @@ export function terminalAdmittance(z: Complex[][], ports: { plus: string; minus:
   const y = matmul(matmul(at, yp), a);
   const w = 2 * Math.PI * fHz;
   for (let i = 0; i < n; i++) y[i][i] = add(y[i][i], c(0, w * (cF[terminals[i]] ?? 0)));
+  for (const [pin, sh] of Object.entries(extra.shunts ?? {})) {
+    const i = terminals.indexOf(pin);
+    if (i < 0) continue;
+    const ys = shuntAdmittance({ cOx: sh.cOxFf * 1e-15, cSub: sh.cSubFf * 1e-15, gSub: Number.isFinite(sh.rSubOhm) && sh.rSubOhm > 0 ? 1 / sh.rSubOhm : 0 }, w);
+    y[i][i] = add(y[i][i], c(ys.re, ys.im + w * sh.cShieldFf * 1e-15));
+  }
+  for (const cap of extra.caps ?? []) {
+    const i = terminals.indexOf(cap.a), j = terminals.indexOf(cap.b);
+    if (i < 0 || j < 0 || i === j) continue;
+    const yc = w * cap.cFf * 1e-15;
+    y[i][i] = add(y[i][i], c(0, yc));
+    y[j][j] = add(y[j][j], c(0, yc));
+    y[i][j] = add(y[i][j], c(0, -yc));
+    y[j][i] = add(y[j][i], c(0, -yc));
+  }
   return y;
 }
 
@@ -166,15 +196,22 @@ export function admittanceToS(y: Complex[][], z0 = 50): Complex[][] {
   return matmul(invertComplex(plus), minus);
 }
 
-/** FastHenry's impedances as the network between a job's pins (Touchstone S, ports = `job.terminals`). */
-export function fastHenryNetwork(fh: FastHenryImpedance, job: Pick<EmJob, "ports" | "terminals" | "z0" | "cell">, cFf: Record<string, number> = {}): { touchstone: TouchstoneData; y: Complex[][][] } {
+/**
+ * FastHenry's impedances as the network between a job's pins (Touchstone S, ports = `job.terminals`):
+ * with `extra`, the shunts take the place of a plain capacitance at the pins they name.
+ */
+export function fastHenryNetwork(fh: FastHenryImpedance, job: Pick<EmJob, "ports" | "terminals" | "z0" | "cell">, cFf: Record<string, number> = {}, extra: NetworkExtras = {}): { touchstone: TouchstoneData; y: Complex[][][] } {
   if (fh.z[0].length !== job.ports.length) throw new Error(`FastHenry wrote ${fh.z[0].length} port${fh.z[0].length === 1 ? "" : "s"} but the job has ${job.ports.length}. The Zc.mat is from another deck: run the job again.`);
-  const cF = Object.fromEntries(Object.entries(cFf).map(([k, v]) => [k, v * 1e-15]));
-  const y = fh.z.map((z, i) => terminalAdmittance(z, job.ports, job.terminals, fh.freq[i], cF));
+  const cF = Object.fromEntries(Object.entries(cFf).filter(([k]) => !extra.shunts?.[k]).map(([k, v]) => [k, v * 1e-15]));
+  const y = fh.z.map((z, i) => terminalAdmittance(z, job.ports, job.terminals, fh.freq[i], cF, extra));
+  const sh = extra.shunts ?? {};
   const comments = [
     `${job.cell}: FastHenry, written by Latchworks`,
     ...job.terminals.map((t, i) => `port ${i + 1}: pin ${t}, referred to ground`),
-    Object.keys(cFf).length ? `substrate capacitance from the RLCK extraction: ${job.terminals.map((t) => `${t} ${(cFf[t] ?? 0).toFixed(2)} fF`).join(", ")}` : "no substrate capacitance (FastHenry's series impedance only)",
+    Object.keys(sh).length
+      ? `shunts from the RLCK extraction (oxide in series with R_sub || C_sub, and shield): ${job.terminals.map((t) => (sh[t] ? `${t} Cox ${sh[t].cOxFf.toFixed(2)} fF, Csub ${sh[t].cSubFf.toFixed(2)} fF, Rsub ${Number.isFinite(sh[t].rSubOhm) ? sh[t].rSubOhm.toFixed(1) : "inf"} ohm, Cshield ${sh[t].cShieldFf.toFixed(2)} fF` : `${t} none`)).join("; ")}`
+      : Object.keys(cFf).length ? `substrate capacitance from the RLCK extraction: ${job.terminals.map((t) => `${t} ${(cFf[t] ?? 0).toFixed(2)} fF`).join(", ")}` : "no substrate capacitance (FastHenry's series impedance only)",
+    ...(extra.caps?.length ? [`capacitance between the pins (inter-turn and underpass): ${extra.caps.map((q) => `${q.a}-${q.b} ${q.cFf.toFixed(2)} fF`).join(", ")}`] : []),
   ];
   return { touchstone: { version: "1.1", ports: job.terminals.length, parameter: "S", z0: job.z0, freq: [...fh.freq], matrix: y.map((m) => admittanceToS(m, job.z0)), comments, freqUnit: "GHZ", format: "RI" }, y };
 }
@@ -233,9 +270,10 @@ export function readEmRun(job: EmJob, run: EmRun, opts: ReadEmOptions = {}): EmR
   if (job.solver === "openems") return readOpenEmsRun(job, run, base, opts);
   try {
     const fh = parseFastHenryImpedance(text);
-    const withC = (opts.substrateC ?? true) && Object.values(job.substrateCFf).some((v) => v > 0);
+    const withC = (opts.substrateC ?? true) && (Object.values(job.substrateCFf).some((v) => v > 0) || !!job.pinCapsFf?.length);
     const cFf = withC ? job.substrateCFf : {};
-    const { touchstone, y } = fastHenryNetwork(fh, job, cFf);
+    const extra: NetworkExtras = withC ? { ...(job.substrateNetwork ? { shunts: job.substrateNetwork } : {}), ...(job.pinCapsFf ? { caps: job.pinCapsFf } : {}) } : {};
+    const { touchstone, y } = fastHenryNetwork(fh, job, cFf, extra);
     const ports: EmPortResult[] = job.ports.map((p, k) => {
       const points = fh.freq.map((f, i) => {
         const z = fh.z[i][k][k];
@@ -251,9 +289,24 @@ export function readEmRun(job: EmJob, run: EmRun, opts: ReadEmOptions = {}): EmR
         // The resonance is where the susceptance −Im(1/Z) (smooth, unlike L) goes through zero.
         let srfGhz = firstDownCrossing(se.map((s) => s.fGhz), zse.map((z) => -inv1(z).im));
         let srfFrom: "sweep" | "estimate" | null = srfGhz === null ? null : "sweep";
-        const cPlus = (cFf[p.plus] ?? 0) * 1e-15;
-        // Above the sweep: L with the capacitance at the driven pin (and none else).
-        const est = cPlus > 0 && r.lNh > 0 ? 1 / (2 * Math.PI * Math.sqrt(r.lNh * 1e-9 * cPlus)) / 1e9 : null;
+        // At low frequency the shunt is the oxide (and shield) capacitance, with the pin capacitors across.
+        const cPlus = ((cFf[p.plus] ?? 0) + (job.pinCapsFf ?? []).filter((q) => q.a === p.plus || q.b === p.plus).reduce((s0, q) => s0 + q.cFf, 0)) * 1e-15;
+        // Above the sweep: L with the capacitance at the driven pin (and none else), the shunt's
+        // capacitance taken at the resonance itself (the silicon under the oxide lowers it as f rises).
+        const shP = extra.shunts?.[p.plus];
+        const pinC = (job.pinCapsFf ?? []).filter((q) => q.a === p.plus || q.b === p.plus).reduce((s0, q) => s0 + q.cFf, 0) * 1e-15;
+        const cAt = (fHz: number) => {
+          if (!shP) return cPlus;
+          const w = 2 * Math.PI * fHz;
+          const ys = shuntAdmittance({ cOx: shP.cOxFf * 1e-15, cSub: shP.cSubFf * 1e-15, gSub: Number.isFinite(shP.rSubOhm) && shP.rSubOhm > 0 ? 1 / shP.rSubOhm : 0 }, w);
+          return ys.im / w + shP.cShieldFf * 1e-15 + pinC;
+        };
+        let est: number | null = null;
+        if (cPlus > 0 && r.lNh > 0) {
+          let fe = 1 / (2 * Math.PI * Math.sqrt(r.lNh * 1e-9 * cPlus));
+          for (let k = 0; k < 30; k++) fe = 1 / (2 * Math.PI * Math.sqrt(r.lNh * 1e-9 * Math.max(cAt(fe), 1e-18)));
+          est = fe / 1e9;
+        }
         if (srfGhz === null && est !== null && est > fh.freq[fh.freq.length - 1] / 1e9) {
           srfGhz = est;
           srfFrom = "estimate";
@@ -287,7 +340,8 @@ export function readEmRun(job: EmJob, run: EmRun, opts: ReadEmOptions = {}): EmR
     });
     const summary = `FastHenry solved ${job.cell}: ${lines.join("; ")}. ${touchstone.ports}-port network (${job.terminals.map(pin).join(", ")}), ${pass.passive ? "passive" : `NOT passive (|S| up to ${pass.maxSigma.toFixed(4)})`}.`;
     return {
-      ...base, ok: pass.passive, status: pass.passive ? "ok" : "failed", summary, ports, substrateCFf: cFf, touchstone, touchstoneText, touchstoneName: name, maxSigma: pass.maxSigma, passive: pass.passive,
+      ...base, ok: pass.passive, status: pass.passive ? "ok" : "failed", summary, ports, substrateCFf: cFf, ...(extra.shunts ? { substrateNetwork: extra.shunts } : {}), ...(extra.caps ? { pinCapsFf: extra.caps } : {}),
+      touchstone, touchstoneText, touchstoneName: name, maxSigma: pass.maxSigma, passive: pass.passive,
       ...(model ? { model } : {}), raw: text, notes,
       ...(pass.passive ? {} : { fix: "A quasi-static solve is passive by construction: check the deck's segments (overlaps, zero widths) and run it again." }),
     };
@@ -296,12 +350,19 @@ export function readEmRun(job: EmJob, run: EmRun, opts: ReadEmOptions = {}): EmR
   }
 }
 
-/** Z = z0·(I + S)(I − S)⁻¹: each port's impedance with the other ports open. */
-export function sToZ(s: Complex[][], z0 = 50): Complex[][] {
+/**
+ * Z = D(I + S)(I − S)⁻¹D with D = diag(√z0ᵢ): each port's impedance with the other ports open, for
+ * one reference impedance or one per port (the power waves a = (V + z0·I)/2√z0 openEMS measures).
+ */
+export function sToZ(s: Complex[][], z0: number | number[] = 50): Complex[][] {
   const id = (i: number, j: number) => (i === j ? 1 : 0);
+  const r = (i: number) => (Array.isArray(z0) ? z0[i] : z0);
   const plus = s.map((row, i) => row.map((v, j) => c(id(i, j) + v.re, v.im)));
   const minus = s.map((row, i) => row.map((v, j) => c(id(i, j) - v.re, -v.im)));
-  return matmul(plus, invertComplex(minus)).map((row) => row.map((v) => c(z0 * v.re, z0 * v.im)));
+  return matmul(plus, invertComplex(minus)).map((row, i) => row.map((v, j) => {
+    const k = Math.sqrt(r(i) * r(j));
+    return c(k * v.re, k * v.im);
+  }));
 }
 
 /** An openEMS run read back: S from the port probes, each port's self impedance, the network and its model. */
@@ -311,10 +372,13 @@ function readOpenEmsRun(job: EmJob, run: EmRun, base: Omit<EmReport, "ok" | "sta
     const freqs = linearFrequencies(job.fStartGhz * 1e9, job.fStopGhz * 1e9, points).filter((f) => f > 0);
     const ports = job.ports.map((p, k) => ({ number: k + 1, z0: p.z0 ?? job.z0 }));
     const s = openEmsSParameters(ports, freqs, (e, k, kind) => run.outputs[probeName(e, k, kind)] ?? null);
-    const comments = [`${job.cell}: openEMS (FDTD), written by Latchworks`, ...job.ports.map((p, i) => `port ${i + 1}: ${p.plus} to ${p.minus === "ground" ? "the backside (ground)" : p.minus}`)];
-    if (ports.some((p) => p.z0 !== job.z0)) comments.push(`reference impedances ${ports.map((p) => p.z0).join(", ")} Ω`);
-    const touchstone: TouchstoneData = { version: "1.1", ports: ports.length, parameter: "S", z0: job.z0, freq: freqs, matrix: s, comments, freqUnit: "GHZ", format: "RI" };
-    const z = s.map((m) => sToZ(m, job.z0));
+    const comments = [`${job.cell}: openEMS (FDTD), written by Latchworks`, ...job.ports.map((p, i) => `port ${i + 1}: ${p.plus} to ${p.minus === "ground" ? "the on-chip ground" : p.minus}`)];
+    // Each port's waves are against its own z0: Z from those, and the file's S against the job's one z0.
+    const z0s = ports.map((p) => p.z0);
+    const z = s.map((m) => sToZ(m, z0s));
+    const mixed = z0s.some((v) => v !== job.z0);
+    if (mixed) comments.push(`measured against ${z0s.join(", ")} ohm per port, renormalised to ${job.z0} ohm`);
+    const touchstone: TouchstoneData = { version: "1.1", ports: ports.length, parameter: "S", z0: job.z0, freq: freqs, matrix: mixed ? z.map((m) => zToS(m, job.z0)) : s, comments, freqUnit: "GHZ", format: "RI" };
     const portResults: EmPortResult[] = job.ports.map((p, k) => {
       const pts = freqs.map((f, i) => {
         const zk = z[i][k][k];
@@ -346,7 +410,7 @@ function readOpenEmsRun(job: EmJob, run: EmRun, base: Omit<EmReport, "ok" | "sta
       }
     }
     const mag = (v: Complex) => Math.hypot(v.re, v.im);
-    const lines = portResults.map((p, k) => `${p.name} (${p.plus}): |S${k + 1}${k + 1}| ${mag(s[0][k][k]).toFixed(3)} at ${fmtGhz(freqs[0])}, L ${p.lNh.toFixed(3)} nH, Q peak ${Number.isFinite(p.peakQ) ? p.peakQ.toFixed(1) : "∞"} at ${fmtGhz(p.peakQGhz)}${p.singleEnded?.srfGhz ? `, SRF ${p.singleEnded.srfGhz.toFixed(2)} GHz` : ""}`);
+    const lines = portResults.map((p, k) => `${p.name} (${p.plus}): |S${k + 1}${k + 1}| ${mag(touchstone.matrix[0][k][k]).toFixed(3)} at ${fmtGhz(freqs[0])}, L ${p.lNh.toFixed(3)} nH, Q peak ${Number.isFinite(p.peakQ) ? p.peakQ.toFixed(1) : "∞"} at ${fmtGhz(p.peakQGhz)}${p.singleEnded?.srfGhz ? `, SRF ${p.singleEnded.srfGhz.toFixed(2)} GHz` : ""}`);
     const summary = `openEMS solved ${job.cell}: ${lines.join("; ")}. ${touchstone.ports}-port network, ${pass.passive ? "passive" : `NOT passive (|S| up to ${pass.maxSigma.toFixed(4)})`}.`;
     return {
       ...base, ok: pass.passive, status: pass.passive ? "ok" : "failed", summary, ports: portResults, substrateCFf: {}, touchstone, touchstoneText, touchstoneName: name, maxSigma: pass.maxSigma, passive: pass.passive,

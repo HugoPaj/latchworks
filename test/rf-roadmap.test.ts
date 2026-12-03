@@ -189,22 +189,26 @@ test("a phase-noise transient puts each resistor's thermal noise in the netlist,
   const sim = { tran: true, stop: 1e-3, step: 4e-9, op: false, uic: true, ic: [{ net: "out", value: 1 }], pnoise: { ...defaultPnoise("out"), scale: 100, extraDensity: 1e-12 } };
   const { cell, env } = vanDerPol(sky, { l: 1e-6, c: 1e-9, r: 1e3, amplitude: 1, sim });
   assert.deepEqual(simProblems(cell, sky), []);
-  const net = buildNetlist(toCircuit(cell, env).circuit, sky, { corner: "tt", analyses: toAnalyses(cell.sim).analyses });
+  // The noise goes in when the run is planned, not into the drawn circuit (layout and LVS read that).
+  assert.doesNotMatch(buildNetlist(toCircuit(cell, env).circuit, sky, { corner: "tt", analyses: toAnalyses(cell.sim).analyses }), /trnoise/);
+  const plan = planRuns(cell, env, { corner: "tt" });
+  const net = plan.runs[0].netlist;
   const fmax = 1 / (4 * 4e-9);
   const m = /^Ipn_R1 out 0 dc 0 trnoise\(([^ ]+) ([^ ]+) 0 0\)/m.exec(net);
   assert.ok(m, net);
   close(Number(m[1]), 100 * resistorNoiseDensity(1e3, 27) * Math.sqrt(fmax), 1e-3 * Number(m[1]), "rms");
   close(Number(m[2]), 1 / (2 * fmax), 1e-15, "step");
   assert.match(net, /^Ipn_extra out 0 dc 0 trnoise\(/m);
-  // The run carries the phase-noise settings for the extraction.
-  const plan = planRuns(cell, env, { corner: "tt" });
+  // The run carries the phase-noise settings and what it injected for the extraction.
   assert.equal(plan.runs[0].pnoise?.settings.output, "out");
+  assert.equal(plan.runs[0].pnoise?.injection?.resistors, 1);
+  assert.equal(plan.runs[0].pnoise?.injection?.extraDensity, 1e-12);
   // Checks: the engine must add noise to a transient, the output must be set, and it runs alone.
   assert.match(simProblems({ ...cell, sim: { ...cell.sim, engine: "xyce" } }, sky).map((p) => p.message).join(" "), /cannot add noise to a transient.*Choose ngspice/);
   assert.match(simProblems({ ...cell, sim: { ...cell.sim, pnoise: { ...cell.sim.pnoise!, output: "" } } }, sky).map((p) => p.message).join(" "), /output net/);
   assert.match(simProblems({ ...cell, sim: { ...cell.sim, sweep: { on: true, target: "temp", start: 0, stop: 50, count: 2, scale: "lin" } } }, sky).map((p) => p.message).join(" "), /single transient/);
   // Off: no noise sources.
-  const quiet = buildNetlist(toCircuit({ ...cell, sim: { ...cell.sim, pnoise: undefined } }, env).circuit, sky, { corner: "tt", analyses: toAnalyses(cell.sim).analyses });
+  const quiet = planRuns({ ...cell, sim: { ...cell.sim, pnoise: undefined } }, env, { corner: "tt" }).runs[0].netlist;
   assert.doesNotMatch(quiet, /trnoise/);
 });
 

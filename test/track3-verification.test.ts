@@ -3,7 +3,8 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { runAnalogLint, lintInputFromPlots, vectorToNet, emLimitsFor } from "../core/analog-lint.ts";
+import { runAnalogLint, lintInputFromPlots, vectorToNet, emLimitsFor, emCutLimitsFor } from "../core/analog-lint.ts";
+import { emDerating } from "../core/em-check.ts";
 import { deriveRules, type LayoutCell } from "../core/layout.ts";
 import type { Circuit, Instance } from "../core/netlist.ts";
 import {
@@ -426,21 +427,78 @@ function fakeLayout(widthNm: number, layer: "MET1" | "MET3" = "MET1"): LayoutCel
 test("lint EM: an under-sized metal trace on a current-carrying net is an error; a wide one passes", () => {
   const c = circ([v("VDD", "vdd", 1.8), v("VIN", "in", 1.8), nmos("M1", "out", "in", "0", "0", { w: 100, l: 0.15 }), { id: "RL", passive: "r", conn: { p: "vdd", n: "out" }, value: 1e3 }]);
   const op = [{ path: "M1", kind: "nmos" as const, values: [["id", 1.2e-3]] as [string, number][] }];
+  // Without a package: the base limits scaled by the feature size, on every metal.
   const lim = emLimitsFor(fakeLayout(200));
   near(lim.MET1!, 1.0, 1e-12, "sky130 λ = 75 nm keeps the 1 mA/µm M1 default");
   near(lim.MET3!, 2.0, 1e-12, "M3 2 mA/µm");
+  for (const l of ["MET4", "MET5", "TOPMETAL1", "TOPMETAL2"] as const) assert.ok(lim[l]! >= 2, `${l} has a limit`);
+  // With the package: from each metal's stackup thickness (sky130's MET1 is the 0.1 µm local interconnect).
+  const pk = emLimitsFor(fakeLayout(200), undefined, { pdk: sky });
+  near(pk.MET1!, 0.25, 1e-9, "0.1 µm li × 2.5 mA/µm²");
+  near(pk.MET2!, 0.9, 1e-9, "0.36 µm metal × 2.5 mA/µm²");
+  assert.ok(pk.TOPMETAL1! > pk.MET4! && pk.MET4! > pk.MET2!, "thicker metal carries more");
+  const cuts = emCutLimitsFor(sky);
+  for (const l of ["CONT", "VIA1", "VIA2", "VIA3", "VIA4", "TOPVIA1"] as const) assert.ok(cuts[l]! > 0, `${l} has a per-cut limit`);
+  // Hotter wires carry less (Black's equation, Ea 0.9 eV, n = 2), colder ones more.
+  const hot = emLimitsFor(fakeLayout(200), undefined, { pdk: sky, temperature: 125 });
+  const cold = emLimitsFor(fakeLayout(200), undefined, { pdk: sky, temperature: 85 });
+  near(hot.MET2! / pk.MET2!, emDerating(125), 1e-12, "derated to 125 °C");
+  assert.ok(hot.MET2! < pk.MET2! && cold.MET2! > pk.MET2!);
+  near(emDerating(110), 1, 1e-12, "no derating at the reference");
+  near(emDerating(125), Math.exp((0.9 / (2 * 8.617333262e-5)) * (1 / 398.15 - 1 / 383.15)), 1e-12, "Black's equation");
+
   const bad = runAnalogLint({ circuit: c, pdk: sky, op, layout: fakeLayout(200) });
   const f = bad.findings.find((x) => x.rule === "em-width" && x.net === "out");
   assert.ok(f, rules(bad).join(", "));
   assert.equal(f!.severity, "error");
-  near(f!.limit!, 0.2e-3, 1e-12, "0.2 µm × 1 mA/µm");
-  assert.match(f!.fix, /at least 1\.5 µm/);
-  const ok = runAnalogLint({ circuit: c, pdk: sky, op, layout: fakeLayout(3000) });
+  near(f!.limit!, 0.05e-3, 1e-12, "0.2 µm × 0.25 mA/µm");
+  assert.match(f!.fix, /at least 6 µm/);
+  // The gate net carries no DC current.
+  assert.ok(!bad.findings.some((x) => x.category === "em" && x.net === "in"), "no EM finding on the gate net");
+  const ok = runAnalogLint({ circuit: c, pdk: sky, op, layout: fakeLayout(8000) });
   assert.equal(ok.findings.filter((x) => x.category === "em").length, 0);
   // Explicit net currents and layer limits override the derived ones.
-  const thick = runAnalogLint({ circuit: c, pdk: sky, netCurrents: { out: 1.2e-3 }, layout: fakeLayout(1000, "MET3") });
-  assert.equal(thick.findings.filter((x) => x.category === "em").length, 0, "1 µm of M3 carries 2 mA");
+  const thick = runAnalogLint({ circuit: c, pdk: sky, netCurrents: { out: 1.2e-3 }, layout: fakeLayout(2000, "MET3") });
+  assert.equal(thick.findings.filter((x) => x.category === "em").length, 0, "2 µm of 0.36 µm metal carries 1.8 mA");
   assert.ok(thick.checked.layout);
+  const over = runAnalogLint({ circuit: c, pdk: sky, netCurrents: { out: 1.2e-3 }, layout: fakeLayout(1000, "MET3"), options: { emLimits: { MET3: 2 } } });
+  assert.equal(over.findings.filter((x) => x.category === "em").length, 0, "an override of 2 mA/µm");
+});
+
+test("lint EM: a single via carrying a large current is an error, an array of cuts passes", () => {
+  const c = circ([v("VDD", "vdd", 1.8), v("VIN", "in", 1.8), nmos("M1", "out", "in", "0", "0", { w: 100, l: 0.15 }), { id: "RL", passive: "r", conn: { p: "vdd", n: "out" }, value: 1e3 }]);
+  const op = [{ path: "M1", kind: "nmos" as const, values: [["id", 1.2e-3]] as [string, number][] }];
+  const withCuts = (n: number): LayoutCell => {
+    const l = fakeLayout(8000);
+    const cuts = Array.from({ length: n }, (_, k) => ({ id: `v${k}`, layer: "VIA2" as const, x1: k * 400, y1: 0, x2: k * 400 + 150, y2: 150, net: "out", role: "via" as const }));
+    return { ...l, shapes: [...l.shapes, ...cuts] };
+  };
+  const one = runAnalogLint({ circuit: c, pdk: sky, op, layout: withCuts(1) });
+  const f = one.findings.find((x) => x.rule === "em-cut" && x.net === "out");
+  assert.ok(f, rules(one).join(", "));
+  assert.equal(f!.severity, "error");
+  const need = Math.ceil((1.2 * 1.25) / emCutLimitsFor(sky).VIA2!);
+  assert.match(f!.fix, new RegExp(`at least ${need} `));
+  const many = runAnalogLint({ circuit: c, pdk: sky, op, layout: withCuts(need) });
+  assert.ok(!many.findings.some((x) => x.rule === "em-cut"), rules(many).join(", "));
+});
+
+test("lint EM: a clocked circuit that draws nothing at DC is told its switching current is not checked", () => {
+  const clocked = circ([
+    v("VDD", "vdd", 1.8),
+    { id: "VCLK", source: "voltage", conn: { p: "clk", n: "0" }, pulse: { v1: 0, v2: 1.8, delay: 0, rise: 1e-10, fall: 1e-10, width: 5e-9, period: 1e-8 } },
+    nmos("M1", "out", "clk", "0", "0"),
+    pmos("M2", "out", "clk", "vdd", "vdd"),
+  ]);
+  const op = [{ path: "M1", kind: "nmos" as const, values: [["id", 1e-12]] as [string, number][] }, { path: "M2", kind: "pmos" as const, values: [["id", 1e-12]] as [string, number][] }];
+  const r = runAnalogLint({ circuit: clocked, pdk: sky, op, layout: fakeLayout(8000) });
+  const note = r.findings.find((x) => x.rule === "em-dc-basis");
+  assert.ok(note, rules(r).join(", "));
+  assert.equal(note!.severity, "info");
+  assert.match(note!.message, /VCLK/);
+  // A DC-biased circuit gets no such note.
+  const dc = circ([v("VDD", "vdd", 1.8), v("VIN", "in", 1.8), nmos("M1", "out", "in", "0", "0"), { id: "RL", passive: "r", conn: { p: "vdd", n: "out" }, value: 1e3 }]);
+  assert.ok(!runAnalogLint({ circuit: dc, pdk: sky, op: [{ path: "M1", kind: "nmos", values: [["id", 1e-3]] }], layout: fakeLayout(8000) }).findings.some((x) => x.rule === "em-dc-basis"));
 });
 
 test("lint input from plots: op net voltages, device op and transient waveforms; hierarchy is flattened", () => {

@@ -71,11 +71,5 @@ export function readPoleZero(plots: PlotLike[]): PoleZeroResult | null {
   return { poles, zeros, summary, stable: !unstable.length };
 }
 
-/**
- * Transient-noise source settings from a white-noise density (V/√Hz or A/√Hz) up to `fmax`:
- * samples every 1/(2·fmax) seconds, with the rms that gives that density over that band.
- */
-export function trnoiseFromDensity(density: number, fmax: number): { rms: number; step: number } {
-  if (!(density >= 0) || !(fmax > 0)) throw new Error("Transient noise needs a density of zero or more and a bandwidth above zero.");
-  return { rms: density * Math.sqrt(fmax), step: 1 / (2 * fmax) };
-}
+/** Transient-noise source settings from a density (core/device-noise.ts). */
+export { trnoiseFromDensity } from "./device-noise.ts";

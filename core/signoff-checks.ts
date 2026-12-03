@@ -121,6 +121,14 @@ export interface SignoffJob {
   foundryCells?: SignoffFoundryCell[];
   /** KLayout LVS of a chip: the core alone is compared first, into this report file, so the result can say whether the core matches. */
   coreReport?: string;
+  /**
+   * LVS: the layout's dummy transistors (gate, source, drain and bulk on one net) written into the
+   * schematic netlist the deck compares, as the dummies a designer puts in a schematic. None of
+   * the decks leaves a shorted device out on its own, so without them each would be an extra
+   * device; with them the deck still checks that every dummy is tied off (a dummy with a terminal
+   * on another net shows as a difference).
+   */
+  dummyDevices?: number;
 }
 
 /** A foundry cell the layout places, and where (nm, the top cell's coordinates). */

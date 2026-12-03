@@ -5,7 +5,7 @@
 // here so the bundle is built identically, and synchronously, in Node and in the browser.
 
 import { chipCircuit } from "./chip-parts.ts";
-import { runTapeoutPrecheck, shuttleOffered, SHUTTLE_TEMPLATES, type PrecheckResult, type ShuttleTemplate } from "./digital-flow.ts";
+import { runTapeoutPrecheck, shuttleOffered, SHUTTLE_TEMPLATES, type PrecheckOptions, type PrecheckResult, type ShuttleTemplate } from "./digital-flow.ts";
 import { layoutArea, layoutToGds, runDrc, type DrcViolation, type GdsExportOptions, type LayoutCell, type LvsReport } from "./layout.ts";
 import { writeGds } from "./gds.ts";
 import { generateLef, generateLiberty, guessPin, characterizeLibertyAnalytical, type LefOptions, type LibertyLibrary } from "./macro-char.ts";
@@ -287,6 +287,8 @@ export interface TapeoutBundleInput {
   gdsOptions?: GdsExportOptions;
   drc?: DrcViolation[];
   lvs?: LvsReport | { clean: boolean; opens: string[]; shorts: string[][] };
+  /** Results of the foundry's own decks on the layout, for the precheck (`PrecheckOptions.signoff`). */
+  signoff?: PrecheckOptions["signoff"];
   designPorts?: string[];
   /** Power and ground net names of this design (the shuttle's when left out). */
   powerNets?: [string, string];
@@ -485,7 +487,7 @@ export function buildTapeoutBundle(input: TapeoutBundleInput): TapeoutBundleResu
 
   const gds = writeGds(layoutToGds(layout, { pdk: input.pdk, ...input.gdsOptions }));
   const drc = input.drc ?? runDrc(layout);
-  const precheck = runTapeoutPrecheck({ template, pdk, layout, gds, drc, ...(input.lvs ? { lvs: input.lvs } : {}), ...(input.designPorts ? { designPorts: input.designPorts } : {}) });
+  const precheck = runTapeoutPrecheck({ template, pdk, layout, gds, drc, ...(input.lvs ? { lvs: input.lvs } : {}), ...(input.designPorts ? { designPorts: input.designPorts } : {}), ...(input.signoff ? { signoff: input.signoff } : {}) });
 
   const [pwr, gnd] = template.powerNets;
   const lefOpts: LefOptions = {

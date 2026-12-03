@@ -40,6 +40,7 @@ Each option can also be set as an environment variable, for example
 | `--max-document` | `67108864` | Largest stored design per session, in bytes. |
 | `--rate` | `120` | Sustained messages per second per connection (bursts of ten times that are allowed). |
 | `--idle-minutes` | `60` | How long an empty session stays in memory. |
+| `--trust-proxy` | off | Behind a reverse proxy, count connections per person by the address in `X-Forwarded-For` (also `TRUST_PROXY=1`). Leave it off when people connect directly. |
 
 ## Use TLS for anything beyond your own network
 
@@ -51,6 +52,11 @@ relay.example.com {
     reverse_proxy 127.0.0.1:5245
 }
 ```
+
+Behind a proxy every connection arrives from the proxy's address, so start the relay with
+`--trust-proxy` (or `TRUST_PROXY=1`) to have the per-address connection limit count the client
+address the proxy adds to `X-Forwarded-For`. Without a proxy leave it off: anyone can send that
+header.
 
 The desktop app on macOS and Linux may refuse plain `ws://` addresses other than
 `localhost`, as browsers do for secure pages.

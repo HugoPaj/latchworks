@@ -253,10 +253,14 @@ export function readOp(entries: OpEntry[], lookup: (vector: string) => number | 
         values.push(["ro", 1 / map.gds]);
         if (map.gm !== undefined && !("gain" in map)) values.push(["gain", map.gm / map.gds]);
       }
+      // Transit frequency from the package's total gate capacitance (intrinsic plus overlap).
       if (map.cgg !== undefined && Math.abs(map.cgg) > 1e-22 && map.gm !== undefined && !("ft" in map)) {
         values.push(["ft", Math.abs(map.gm) / (2 * Math.PI * Math.abs(map.cgg))]);
       }
     }
+    // No fT for a bipolar from its operating point: gm / (2π (Cπ + Cμ)) leaves out the emitter
+    // and collector resistances, which in a SiGe HBT (gm·RE near 1) multiply the extrinsic
+    // capacitances and put it 50–60 % above the measured fT. core/rf-char.ts measures it (h21).
     const item: OpValues = { path: e.path, kind: e.kind, values, ...(e.device ? { device: e.device } : {}), ...(e.units ? { units: e.units } : {}) };
     if (e.kind === "nmos" || e.kind === "pmos") {
       const region = mosRegion(Object.fromEntries(values));

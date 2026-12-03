@@ -76,6 +76,41 @@ export function requiredVariables(set: ResultSet, traces: string[]): string[] {
   return out;
 }
 
+/**
+ * Checks a calculator expression against the whole result, not only the signals fetched so far:
+ * a signal whose values are still pending stands in as zeros, so a large result's unfetched
+ * columns can be plotted (the viewer fetches them once the trace is added). Returns the error
+ * message, or the signals that still have to be fetched.
+ */
+export function checkCalcExpr(set: ResultSet, expr: string): { error: string } | { pending: string[] } {
+  const fam = set.families[0];
+  if (!fam) return { pending: [] };
+  const known = new Set(set.variables.map((v) => v.toLowerCase()));
+  const pendingOf = new Set((fam.pending ?? []).map((v) => v.toLowerCase()));
+  const pending: string[] = [];
+  const zeros = new Float64Array(fam.x.length);
+  try {
+    evalWaveExpr(
+      expr,
+      fam.x,
+      (vn) => {
+        const c = fam.columns.get(vn) ?? fam.columns.get(vn.toLowerCase());
+        if (c) return { re: c.re, ...(c.im ? { im: c.im } : {}) };
+        const low = vn.toLowerCase();
+        if (pendingOf.has(low) || known.has(low)) {
+          if (!pending.includes(vn)) pending.push(vn);
+          return { re: zeros };
+        }
+        return null;
+      },
+      set.x.unit,
+    );
+  } catch (e) {
+    return { error: (e as Error).message };
+  }
+  return { pending };
+}
+
 /** Variables that can still be added to the plot. */
 export function addableVariables(set: ResultSet, traces: string[]): { trace: string; label: string }[] {
   if (set.kind === "noise" || set.kind === "stb") return [];
@@ -368,7 +403,7 @@ export function measure(set: ResultSet, lanes: Lane[], from: number, to: number,
       if (tt.some((t) => t?.imd3 !== null && t?.imd3 !== undefined)) {
         row("IMD3", `Worst third-order product (2f1 − f2 or 2f2 − f1) against the tones, in dBc`, tt.map((t) => (t?.imd3 != null ? `${Number(t.imd3.toFixed(2))} dBc` : "–")));
         row("OIP3", `Output third-order intercept into ${rf.z0} Ω: P_out + |IMD3| / 2`, tt.map((t) => (t?.oip3 != null ? `${Number(t.oip3.toFixed(2))} dBm` : "–")));
-        if (signals.length >= 2) row("IIP3", `Input-referred intercept: OIP3 minus the gain from ${table.columns[0]?.label ?? "the first signal"}`, tt.map((t, i) => (i === 0 ? "input" : t?.iip3 != null ? `${Number(t.iip3.toFixed(2))} dBm` : "–")));
+        if (signals.length >= 2) row("IIP3 (V)", `Input-referred intercept as a voltage at ${table.columns[0]?.label ?? "the first signal"}: its tone amplitude + |IMD3| / 2, in dB relative to 1 V peak. For IIP3 in dBm, add the spec "IIP3 (HB, two-tone)" referred to the RF port that drives the input.`, tt.map((t, i) => (i === 0 ? "input" : t?.iip3 != null ? `${Number(t.iip3.toFixed(2))} dBV` : "–")));
       }
     }
     if (f0 !== null && f2 !== undefined && signals.length >= 2 && signals[0]) {

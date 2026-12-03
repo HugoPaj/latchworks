@@ -20,7 +20,7 @@ import {
   synthesizeTMatch,
 } from "../core/rf-match.ts";
 import { analyzePowerSweep, averagePower, dbmToWatts, extractToneFromTransient, loadPullContours, loadPullGrid, wattsToDbm, type PowerSweepPoint } from "../core/rf-sweeps.ts";
-import { buildAnalyticalRfTable, characterizeRfNgspice, rfDevices, sizeForRfTarget } from "../core/rf-char.ts";
+import { buildAnalyticalRfTable, characterizeRfNgspice, gmFromS, rfDevices, rfPointFromPlots, sizeForRfTarget } from "../core/rf-char.ts";
 import { phaseNoiseAt, dbm } from "../core/harmonic-balance.ts";
 import { adaptForXyce, buildHarmonicBalanceDirective, SIMULATOR_META } from "../core/simulators.ts";
 import { buildNetlist } from "../core/netlist.ts";
@@ -34,7 +34,7 @@ import { runAnalogLint } from "../core/analog-lint.ts";
 import { findNgspice } from "../core/ngspice.ts";
 import { kindOf, measureAll, type EvalContext } from "../app/src/model/specs.ts";
 import type { Family, ResultSet } from "../app/src/model/results.ts";
-import type { Complex } from "../core/rf.ts";
+import { yToS2, type Complex } from "../core/rf.ts";
 
 const PDKS = ["sky130", "gf180mcu", "ihp-sg13g2"].map((id) => loadPdk(id));
 const ihp = PDKS[2];
@@ -349,7 +349,7 @@ test("RF sizing: analytical tables and sizes for MOSFETs and bipolars on every P
       const t = buildAnalyticalRfTable(pdk, dev.id, { freq: 2.4e9 });
       assert.equal(t.source, "analytical");
       assert.ok(t.points.length >= 8);
-      for (const p of t.points) assert.ok(p.ft > 0 && p.fmax > 0 && Number.isFinite(p.nfMinDb) && p.current > 0, `${dev.id} point`);
+      for (const p of t.points) assert.ok(p.ft > 0 && p.fmax !== null && p.fmax > 0 && Number.isFinite(p.nfMinDb) && p.current > 0 && p.noise === "analytical", `${dev.id} point`);
       for (const mode of ["peak_ft", "peak_fmax", "min_nf"] as const) {
         const s = sizeForRfTarget(t, pdk, dev.id, { mode, current: 2e-3 });
         // A bipolar without an emitter count comes in whole devices, so its current is rounded.
@@ -379,6 +379,45 @@ test("RF sizing: ngspice characterisation of IHP's NMOS and HBT", { skip: !ngspi
   assert.ok(peakB > 100e9, `npn13G2 fT ${peakB / 1e9} GHz`);
   const s = sizeForRfTarget(hbt, ihp, "npn13G2", { mode: "peak_ft", current: 5e-3 });
   assert.ok(s.nx! >= 1 && !s.warnings.some((w) => /analytical/.test(w)));
+  // Noise and fmax are the models' own: nothing in the table is filled in from the estimate.
+  assert.ok(hbt.points.every((p) => p.noise === "ngspice" && p.fmax !== p.ft), JSON.stringify(hbt.points));
+});
+
+test("RF points: gm is Re(Y21), fmax is null rather than fT, and noise is marked where it is estimated", async () => {
+  // An ideal transconductor with output conductance, 50 Ω ports: Y = [[jωC, 0], [gm, gds]].
+  const freqs = [1e8, 2e8, 4e8, 8e8, 1.6e9, 3.2e9];
+  const gm = 10e-3;
+  const gds = 2e-3;
+  const cin = 50e-15;
+  const s = freqs.map((f) => yToS2([[{ re: 0, im: 2 * Math.PI * f * cin }, { re: 0, im: 0 }], [{ re: gm, im: 0 }, { re: gds, im: 0 }]]));
+  const col = (i: number, j: number) => ({ re: s.map((m) => m[i][j].re), im: s.map((m) => m[i][j].im) });
+  const names = ["s_1_1", "s_1_2", "s_2_1", "s_2_2"];
+  const cols = [col(0, 0), col(0, 1), col(1, 0), col(1, 1)];
+  const sp = { name: "SP Analysis", vars: [{ name: "frequency" }, ...names.map((name) => ({ name }))], data: [freqs, ...cols.map((c) => c.re)], imag: [freqs.map(() => 0), ...cols.map((c) => c.im)] };
+  const op = { name: "Operating Point", vars: [{ name: "i(vvd)" }], data: [[1e-3]] };
+  const p = rfPointFromPlots({ freq: 1e9 }, 0.8, (i) => i, [op, sp])!;
+  // The old |S21| / (2·Z0) read gm / (1 + gds·Z0) = 9.09 mS here; Y21 gives gm itself.
+  close(p.gm, gm, 1e-9 * gm, "gm from Y21");
+  close(gmFromS(s[0][0][0], s[0][0][1], s[0][1][0], s[0][1][1]), gm, 1e-9 * gm, "gmFromS");
+  close(p.ft, gm / (2 * Math.PI * cin), 1e-3 * p.ft, "fT from h21");
+  // No input loss: U has no finite value, so there is no fmax, and nothing stands in for it.
+  assert.equal(p.fmax, null);
+  assert.ok(p.fmaxMissing === "no-u" || p.fmaxMissing === "u-high", p.fmaxMissing);
+  // No noise columns: NFmin and Zopt are not numbers here; nothing is estimated at this level.
+  assert.ok(Number.isNaN(p.nfMinDb) && Number.isNaN(p.zOpt.re));
+
+  // Through the characterisation (a stand-in runner giving the same two-port at every bias):
+  // the noise comes from the estimate, marked per point and in the notes; fmax stays null.
+  const t = await characterizeRfNgspice(ihp, "sg13_lv_nmos", { steps: 4 }, async () => [op, sp]);
+  assert.equal(t.source, "ngspice");
+  assert.ok(t.points.every((q) => q.noise === "analytical" && Number.isFinite(q.nfMinDb) && q.fmax === null));
+  assert.ok(t.notes.some((n) => /NFmin and Zopt at 4 of 4 biases are analytical estimates/.test(n)), t.notes.join("\n"));
+  assert.ok(t.notes.some((n) => /fmax is not available at 4 of 4 biases/.test(n)), t.notes.join("\n"));
+  assert.throws(() => sizeForRfTarget(t, ihp, "sg13_lv_nmos", { mode: "peak_fmax", current: 1e-3 }), /no fmax/);
+  const sized = sizeForRfTarget(t, ihp, "sg13_lv_nmos", { mode: "peak_ft", current: 1e-3 });
+  assert.equal(sized.fmax, null);
+  assert.equal(sized.noise, "analytical");
+  assert.ok(sized.warnings.some((w) => /NFmin and Zopt here are analytical/.test(w)) && sized.warnings.some((w) => /fmax is not available/.test(w)), sized.warnings.join("\n"));
 });
 
 // ---------- lint ----------

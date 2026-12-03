@@ -6,16 +6,17 @@
 import { evalExpr } from "../../../core/expr.ts";
 import { acMeasures, bode, integrateNoise, stats, valueAt, valueAtLog } from "../../../core/measure.ts";
 import type { StabilityNetlists } from "../../../core/netlist.ts";
-import type { Pdk } from "../../../core/pdk.ts";
-import { maxOscillationFrequency, returnLossDb, transitionFrequency, twoPortMetrics, vswr } from "../../../core/rf.ts";
+import type { MonteCarloMode, Pdk } from "../../../core/pdk.ts";
+import { maxOscillationFrequency, peakVoltageToDbm, returnLossDb, transitionFrequency, twoPortMetrics, twoPortNoiseParams, vswr } from "../../../core/rf.ts";
 import { cpk, crossingTime, delayBetween, distribution, meanProduct, overshoot, settlingTime, slewRate } from "../../../core/specmath.ts";
-import { computeFft } from "../../../core/wavemath.ts";
-import { dbm, hbAmplitude, hbConversionGain, hbIip3, hbImd3, hbOip3, hbThd, phaseNoiseAt } from "../../../core/harmonic-balance.ts";
+import { computeFft, evalWaveExpr } from "../../../core/wavemath.ts";
+import { dbm, hbAmplitude, hbConversionGain, hbIip3, hbImd3, hbOip3, hbThd, phaseNoiseAt, type HbComplex } from "../../../core/harmonic-balance.ts";
 import { analyzePowerSweep, averagePower, extractToneFromTransient, type PowerSweepPoint } from "../../../core/rf-sweeps.ts";
 import type { PlotData } from "../bridge.ts";
 import { toCircuit } from "../../../core/model/circuit.ts";
 import { opPoint, RESULT_LABEL, resultSets, traceVariable, variableLabel, variableUnit, type ResultKind, type ResultSet } from "./results.ts";
 import { planRuns } from "./run.ts";
+import { powerSweepPort, sweepRunCount } from "../../../core/model/analyses.ts";
 import type { Env } from "../../../core/model/symbols.ts";
 import type { Cell, Measurement, SimSettings, SpecMatrix, SpecSettings, SupplyLevel } from "../../../core/model/types.ts";
 import { uid } from "../../../core/model/types.ts";
@@ -90,20 +91,25 @@ export const KINDS: KindDef[] = [
   { id: "sp_ft", label: "fT (|h21| = 0 dB)", about: "Transition frequency: where the short-circuit current gain h21 = −2·S21 / ((1 − S11)(1 + S22) + S12·S21) falls to 0 dB.", analyses: ["sp"], signal: null, unit: "Hz" },
   { id: "sp_rl", label: "Return loss (worst)", about: "Lowest return loss −20·log10|Sii| of a reflection over the frequency window, or at one frequency.", analyses: ["sp"], signal: "net", at: { label: "Frequency", unit: "x", optional: "Empty: worst in the window" }, window: true, unit: "dB" },
   { id: "sp_vswr", label: "VSWR (worst)", about: "Highest VSWR (1 + |Sii|) / (1 − |Sii|) of a reflection over the frequency window, or at one frequency.", analyses: ["sp"], signal: "net", at: { label: "Frequency", unit: "x", optional: "Empty: worst in the window" }, window: true, unit: "" },
+  { id: "sp_nf50", label: "NF from Z0 at", about: "Noise figure with a source of the reference impedance (Γs = 0), from the noise parameters: NFmin + 4·Rn/Z0·|Γopt|² / |1 + Γopt|².", analyses: ["sp"], signal: null, at: { label: "Frequency", unit: "x" }, unit: "dB" },
+  { id: "sp_rn", label: "Noise resistance Rn at", about: "Equivalent noise resistance Rn: how fast the noise figure rises as the source moves away from Γopt.", analyses: ["sp"], signal: null, at: { label: "Frequency", unit: "x" }, unit: "Ω" },
+  { id: "sp_gopt", label: "|Γopt| at", about: "Magnitude of the optimum source reflection coefficient Γopt (the source match that gives NFmin).", analyses: ["sp"], signal: null, at: { label: "Frequency", unit: "x" }, unit: "" },
+  { id: "sp_gopt_phase", label: "∠Γopt at", about: "Angle of the optimum source reflection coefficient Γopt.", analyses: ["sp"], signal: null, at: { label: "Frequency", unit: "x" }, unit: "°" },
   { id: "sp_nfmin", label: "NFmin at", about: "Minimum noise figure (with the optimum source match) at one frequency.", analyses: ["sp"], signal: null, at: { label: "Frequency", unit: "x" }, unit: "dB" },
   { id: "noise", label: "Integrated noise", about: "RMS noise over a frequency range.", analyses: ["noise"], signal: "noise", window: true, unit: "V" },
   { id: "noise_at", label: "Noise density at", about: "Noise density at one frequency.", analyses: ["noise"], signal: "noise", at: { label: "Frequency", unit: "x" }, unit: "V/√Hz" },
   { id: "hb_fund", label: "Fundamental (HB)", about: "Peak amplitude at the fundamental tone of a harmonic balance run.", analyses: ["hb"], signal: "net", unit: "V" },
   { id: "hb_thd", label: "THD (HB)", about: "Harmonics 2, 3, … of the fundamental against the fundamental, from harmonic balance.", analyses: ["hb"], signal: "net", unit: "%" },
-  { id: "hb_power", label: "Tone power (HB)", about: "Power of a tone into 50 Ω, in dBm: the fundamental, or the frequency given.", analyses: ["hb"], signal: "net", at: { label: "Tone frequency", unit: "x", optional: "Empty: the fundamental (f1)" }, unit: "dBm" },
+  { id: "hb_power", label: "Tone power (HB)", about: "Power of a tone delivered into the RF port on that net (its Z0), or into 50 Ω when it has none, in dBm: the fundamental, or the frequency given.", analyses: ["hb"], signal: "net", at: { label: "Tone frequency", unit: "x", optional: "Empty: the fundamental (f1)" }, unit: "dBm" },
   { id: "hb_imd3", label: "IMD3 (HB, two-tone)", about: "Worst third-order intermodulation product (2f1 − f2 or 2f2 − f1) against the two tones f1 and f2, in dBc.", analyses: ["hb"], signal: "net", unit: "dBc" },
-  { id: "hb_oip3", label: "OIP3 (HB, two-tone)", about: "Output third-order intercept into 50 Ω: tone power + |IMD3| / 2, in dBm.", analyses: ["hb"], signal: "net", unit: "dBm" },
-  { id: "hb_iip3", label: "IIP3 (HB, two-tone)", about: "Input third-order intercept: OIP3 of the output (the signal) minus its gain from the input (the reference), in dBm.", analyses: ["hb"], signal: "net", reference: true, unit: "dBm" },
+  { id: "hb_oip3", label: "OIP3 (HB, two-tone)", about: "Output third-order intercept: tone power into the RF port on that net (its Z0; 50 Ω when it has none) + |IMD3| / 2, in dBm.", analyses: ["hb"], signal: "net", unit: "dBm" },
+  { id: "hb_iip3", label: "IIP3 (HB, two-tone)", about: "Input third-order intercept referred to the power available from the RF port driving the input (the reference: the port, or the net on its plus pin): P_avs + |IMD3| / 2 of the output (the signal), in dBm. That is OIP3 minus the transducer gain, whatever the input match.", analyses: ["hb"], signal: "net", reference: true, unit: "dBm" },
+  { id: "hb_iip3_v", label: "IIP3 as voltage (HB, two-tone)", about: "Input third-order intercept referred to the voltage at an input net (the reference): its tone amplitude + |IMD3| / 2 of the output (the signal), in dBV (dB relative to 1 V peak). OIP3 in dBV minus the voltage gain.", analyses: ["hb"], signal: "net", reference: true, unit: "dBV" },
   { id: "hb_pnoise", label: "Phase noise at offset", about: "Single-sideband phase noise L(f) of the carrier at an offset frequency: from a transient with noise on (ngspice: Transient → Phase noise). No simulator here has HB noise (Xyce has no .HBNOISE).", analyses: ["hb", "tran"], signal: null, at: { label: "Offset", unit: "Hz" }, unit: "dBc/Hz" },
   { id: "rf_ip1db", label: "Input P1dB (power sweep)", about: "Input power at 1 dB gain compression, from a sweep of an RF port's power (harmonic balance, or the steady state of a transient). The tone is HB's f1, or the frequency given.", analyses: ["hb", "tran"], signal: "net", at: { label: "Tone frequency", unit: "Hz", optional: "Empty: HB's f1 (enter it for a transient)" }, unit: "dBm" },
-  { id: "rf_op1db", label: "Output P1dB (power sweep)", about: "Output power into 50 Ω at 1 dB gain compression, from a sweep of an RF port's power.", analyses: ["hb", "tran"], signal: "net", at: { label: "Tone frequency", unit: "Hz", optional: "Empty: HB's f1 (enter it for a transient)" }, unit: "dBm" },
+  { id: "rf_op1db", label: "Output P1dB (power sweep)", about: "Output power into the RF port on that net (its Z0; 50 Ω when it has none) at 1 dB gain compression, from a sweep of an RF port's power.", analyses: ["hb", "tran"], signal: "net", at: { label: "Tone frequency", unit: "Hz", optional: "Empty: HB's f1 (enter it for a transient)" }, unit: "dBm" },
   { id: "rf_pae", label: "Peak PAE (power sweep)", about: "Highest power-added efficiency (Pout − Pin) / PDC over a sweep of an RF port's power; PDC from the supply source chosen (its current must be recorded).", analyses: ["hb", "tran"], signal: "net", reference: true, refSource: true, at: { label: "Tone frequency", unit: "Hz", optional: "Empty: HB's f1 (enter it for a transient)" }, unit: "%" },
-  { id: "hb_conv", label: "Conversion gain (HB)", about: "Output tone (the signal, at the frequency given; |f2 − f1| when left empty) over the input tone (the reference, at f1).", analyses: ["hb"], signal: "net", reference: true, at: { label: "Output frequency", unit: "x" }, unit: "dB" },
+  { id: "hb_conv", label: "Conversion gain (HB)", about: "Voltage conversion gain: the output tone's amplitude (the signal, at the frequency given; |f2 − f1| when left empty) over the input tone's (the reference, at f1).", analyses: ["hb"], signal: "net", reference: true, at: { label: "Output frequency", unit: "x" }, unit: "dB" },
   { id: "expr", label: "Expression", about: "A calculation over other measurements and signals.", analyses: ALL, signal: null, unit: "" },
 ];
 
@@ -116,6 +122,7 @@ export function unitOf(m: Measurement): string {
   const k = kindOf(m.kind);
   if (!k) return "";
   if (m.kind === "expr") return m.unit ?? "";
+  if (isExpressionSignal(m.signal) && (k.unit === "signal" || (k.unit === "V/s" && m.unit))) return k.unit === "V/s" ? `${m.unit}/s` : m.unit ?? "";
   if (k.unit === "signal") return m.signal ? variableUnit(traceVariable(m.signal)) : "V";
   if (k.unit === "x") return X_UNIT[m.analysis];
   if (k.unit === "V/s" && m.signal && variableUnit(traceVariable(m.signal)) === "A") return "A/s";
@@ -129,13 +136,14 @@ export function atUnit(m: Measurement): string {
   if (a.unit === "%") return "%";
   if (a.unit === "x") return X_UNIT[m.analysis];
   if (a.unit === "Hz") return "Hz";
+  if (isExpressionSignal(m.signal)) return m.unit ?? "";
   return m.signal ? variableUnit(traceVariable(m.signal)) : "V";
 }
 
 /** "1.234 ns", "45.2 %", "62.1°", "–" for nothing. */
 export function formatValue(v: number | null | undefined, unit: string, digits = 4): string {
   if (v === null || v === undefined || !Number.isFinite(v)) return "–";
-  if (unit === "%" || unit === "dB" || unit === "dBm" || unit === "dBc" || unit === "dBc/Hz" || unit === "bits") return `${Number(v.toPrecision(digits))} ${unit}`;
+  if (unit === "%" || unit === "dB" || unit === "dBm" || unit === "dBV" || unit === "dBc" || unit === "dBc/Hz" || unit === "bits") return `${Number(v.toPrecision(digits))} ${unit}`;
   if (unit === "°") return `${Number(v.toPrecision(digits))}°`;
   if (unit === "°C") return `${Number(v.toPrecision(digits))} °C`;
   if (!unit) return String(Number(v.toPrecision(digits)));
@@ -185,8 +193,30 @@ export interface EvalContext {
   sets: ResultSet[];
   /** The operating point, when that analysis ran. */
   op: Map<string, number> | null;
-  /** Voltage sources by lower-case name: the nets on their plus and minus pins, as in the netlist. */
-  sources: Record<string, { p: string; n: string }>;
+  /**
+   * Voltage sources and RF ports by lower-case name: the nets on their plus and minus pins, as in
+   * the netlist, and for a port its impedance and the power it makes available at each tone.
+   */
+  sources: Record<string, SourceInfo>;
+  /** The RF port whose available power the run's sweep steps (each family's value, dBm), if any. */
+  powerSweepPort?: string;
+}
+
+export interface SourceInfo {
+  p: string;
+  n: string;
+  port?: RfPortInfo;
+}
+
+/** An RF port as the measurements see it. */
+export interface RfPortInfo {
+  /** Resistance of the port's impedance (Ω): the part that absorbs and sources power. */
+  r: number;
+  /** Series reactance (Ω) at `xFreq` (Hz): an inductor when positive, a capacitor when negative. */
+  x?: number;
+  xFreq?: number;
+  /** The tones the port drives: open-circuit EMF turned into available power, |Vs|² / (8·R), in dBm. */
+  tones: { freq: number; dbm: number }[];
 }
 
 export interface Measured {
@@ -201,10 +231,40 @@ const none = (why: string): Measured => ({ value: null, why });
 
 /** Results of one simulator run, ready to be measured. */
 export function contextOf(plots: PlotData[], sim: SimSettings, sources: EvalContext["sources"]): EvalContext {
-  return { sets: resultSets(plots, null, sim), op: opPoint(plots), sources };
+  const swept = sim.sweep?.on ? /^(.+)\.powerDbm$/.exec(sim.sweep.target)?.[1] : undefined;
+  return { sets: resultSets(plots, null, sim), op: opPoint(plots), sources, ...(swept ? { powerSweepPort: swept } : {}) };
 }
 
+/**
+ * A signal written as an expression ("=v(outp) - v(outn)", "=v(out)/v(in)", "=deriv(out)"), worked
+ * out point by point over the run with the waveform calculator, or why it cannot be. In AC, S-
+ * parameter and stability results the expression stays complex, so gain and phase come from it.
+ */
+export function expressionColumn(set: ResultSet, expr: string): { x: Num; re: Num; im?: Num } | string {
+  const f = set.families[0];
+  if (!f) return "The result is empty.";
+  const text = expr.replace(/^=/, "").trim();
+  if (!text) return "Enter the signal expression.";
+  try {
+    const ev = evalWaveExpr(text, f.x, (vn) => {
+      const c = f.columns.get(vn) ?? f.columns.get(vn.toLowerCase());
+      return c ? { re: c.re, ...(c.im ? { im: c.im } : {}), unit: variableUnit(vn) } : null;
+    }, set.x.unit);
+    const complexKind = set.kind === "ac" || set.kind === "stb" || set.kind === "sp";
+    return { x: f.x, re: ev.re, ...(ev.im ? { im: ev.im } : complexKind ? { im: new Float64Array(ev.re.length) } : {}) };
+  } catch (e) {
+    return `The expression ${text} could not be worked out: ${(e as Error).message.replace(/\.$/, "")}.`;
+  }
+}
+
+/** True for a signal written as an expression ("=…"). */
+export const isExpressionSignal = (s: string | undefined) => !!s && s.trim().startsWith("=");
+
 function column(set: ResultSet, name: string): { x: Num; re: Num; im?: Num } | null {
+  if (isExpressionSignal(name)) {
+    const c = expressionColumn(set, name);
+    return typeof c === "string" ? null : c;
+  }
   const f = set.families[0];
   const c = f?.columns.get(name) ?? f?.columns.get(name.toLowerCase());
   return c ? { x: f.x, re: c.re, im: c.im } : null;
@@ -226,12 +286,61 @@ function sourceCurves(set: ResultSet, ctx: EvalContext, name: string): { x: Num;
   return { x: i.x, v, i: i.re };
 }
 
-/** Reference impedance of the harmonic-balance power figures (dBm, OIP3, IIP3). */
+/** Load impedance of the harmonic-balance power figures (dBm, OIP3, P1dB) on a net with no RF port. */
 const HB_Z0 = 50;
 
+const sameFreq = (a: number, b: number) => Math.abs(a - b) <= 1e-6 * Math.max(Math.abs(a), Math.abs(b));
+
+/** The RF port a reference names: by its name, or by the net on its plus pin. */
+function portOf(ctx: EvalContext, ref: string): { name: string; info: RfPortInfo } | null {
+  const want = ref.toLowerCase();
+  const byName = ctx.sources[want];
+  if (byName?.port) return { name: want, info: byName.port };
+  for (const [name, s] of Object.entries(ctx.sources)) if (s.port && s.p === want && s.n === "0") return { name, info: s.port };
+  return null;
+}
+
+/** A port's impedance at frequency `f`: R plus its series inductor's or capacitor's reactance there. */
+function portImpedance(info: RfPortInfo, f: number): HbComplex {
+  const x = info.x ?? 0;
+  if (x === 0 || !(info.xFreq! > 0) || !(f > 0)) return { re: info.r, im: x };
+  return { re: info.r, im: x > 0 ? (x * f) / info.xFreq! : (x * info.xFreq!) / f };
+}
+
+/** What a net's tone power is delivered into: the RF port on it (to ground), else 50 Ω. */
+function loadAt(ctx: EvalContext, signal: string, f: number): number | HbComplex {
+  const want = signal.toLowerCase();
+  for (const s of Object.values(ctx.sources)) if (s.port && s.p === want && s.n === "0") return portImpedance(s.port, f);
+  return HB_Z0;
+}
+
+/**
+ * The power (dBm) a port makes available at tone `f` in this result: from its settings, or the
+ * family's swept value when the run steps that port's power. Null when it drives no tone at `f`.
+ */
+function availableAt(ctx: EvalContext, set: ResultSet, port: { name: string; info: RfPortInfo }, f: number): number | null {
+  const i = port.info.tones.findIndex((t) => sameFreq(t.freq, f));
+  if (i < 0) return null;
+  const swept = set.families[0]?.value;
+  if (i === 0 && ctx.powerSweepPort?.toLowerCase() === port.name && swept !== null && swept !== undefined && Number.isFinite(swept)) return swept;
+  return port.info.tones[i].dbm;
+}
+
 /** The S-parameter figures: stability, gains, fT / fmax, reflections and noise. */
-function measureSp(m: Measurement, set: ResultSet): Measured {
+function measureSp(m: Measurement, set: ResultSet, z0 = 50): Measured {
   const inRange = (x: Num, f: number) => f >= x[0] && f <= x[x.length - 1];
+  if (m.kind === "sp_nf50" || m.kind === "sp_rn" || m.kind === "sp_gopt" || m.kind === "sp_gopt_phase") {
+    if (m.at === undefined) return none("Enter the frequency.");
+    const nfmin = column(set, "nfmin");
+    const sopt = column(set, "sopt") ?? column(set, "gopt") ?? column(set, "gammaopt");
+    const rn = column(set, "rn");
+    if (!nfmin || !sopt?.im || !rn) return none("The noise parameters were not calculated: turn on RF noise in the S-parameter settings.");
+    if (!inRange(nfmin.x, m.at)) return none("That frequency is outside the simulated range.");
+    const at = (y: Num) => valueAtLog(nfmin.x, y, m.at!);
+    const p = twoPortNoiseParams(at(nfmin.re), { re: at(sopt.re), im: at(sopt.im!) }, at(rn.re), z0);
+    const value = m.kind === "sp_nf50" ? p.nf50Db : m.kind === "sp_rn" ? p.rnOhm : m.kind === "sp_gopt" ? Math.hypot(p.gammaOpt.re, p.gammaOpt.im) : (Math.atan2(p.gammaOpt.im, p.gammaOpt.re) * 180) / Math.PI;
+    return Number.isFinite(value) ? { value, marks: [m.at] } : none("The noise parameters at that frequency give no finite value.");
+  }
   if (m.kind === "sp_nf" || m.kind === "sp_nfmin") {
     if (m.at === undefined) return none("Enter the frequency.");
     const nf = column(set, m.kind === "sp_nf" ? "nf" : "nfmin");
@@ -335,7 +444,7 @@ function measurePowerSweep(m: Measurement, ctx: EvalContext): Measured {
       }
     }
     if (amp === null) return none(`The result has no tone at ${formatValue(f0, "Hz")}.`);
-    const p: PowerSweepPoint = { pinDbm: fam.value!, poutDbm: dbm(amp, HB_Z0), phaseDeg: phase };
+    const p: PowerSweepPoint = { pinDbm: fam.value!, poutDbm: dbm(amp, loadAt(ctx, m.signal, f0)), phaseDeg: phase };
     if (m.kind === "rf_pae") {
       if (!m.reference) return none("Choose the supply source whose power the amplifier draws.");
       const s = ctx.sources[m.reference.toLowerCase()];
@@ -406,7 +515,11 @@ function measureOne(m: Measurement, ctx: EvalContext): Measured {
     return mean === null ? none("The window is outside the simulated time.") : { value: -mean };
   }
 
-  if (m.analysis === "sp" && m.kind.startsWith("sp_")) return measureSp(m, set);
+  if (m.analysis === "sp" && m.kind.startsWith("sp_")) {
+    // The reference impedance of the noise figure: the RF ports' (when they agree), else 50 Ω.
+    const rs = [...new Set(Object.values(ctx.sources).flatMap((s) => (s.port ? [s.port.r] : [])))];
+    return measureSp(m, set, rs.length === 1 && rs[0] > 0 ? rs[0] : 50);
+  }
 
   if (m.analysis === "hb") {
     const f1 = set.tones?.[0];
@@ -430,21 +543,33 @@ function measureOne(m: Measurement, ctx: EvalContext): Measured {
     if (m.kind === "hb_power") {
       const f = m.at ?? f1;
       const a = hbAmplitude(out, f);
-      return a === null ? none(`The result has no tone at ${formatValue(f, "Hz")}. Enter a frequency that ran (a harmonic or mixing product).`) : { value: dbm(a, HB_Z0), marks: [f] };
+      return a === null ? none(`The result has no tone at ${formatValue(f, "Hz")}. Enter a frequency that ran (a harmonic or mixing product).`) : { value: dbm(a, loadAt(ctx, m.signal, f)), marks: [f] };
     }
-    if (m.kind === "hb_imd3" || m.kind === "hb_oip3" || m.kind === "hb_iip3") {
+    if (m.kind === "hb_imd3" || m.kind === "hb_oip3" || m.kind === "hb_iip3" || m.kind === "hb_iip3_v") {
       if (f2 === undefined) return none("IMD3 and IP3 need a two-tone run: set the second tone f2 in the harmonic balance settings (and a second tone on the RF port).");
       if (!hbImd3(out, f1, f2)) return none(`${sig(m.signal)} has no third-order product at 2f1 − f2 or 2f2 − f1: raise the number of harmonics, or check that both tones reach it.`);
       if (m.kind === "hb_imd3") return { value: hbImd3(out, f1, f2)!.dbc, marks: [f1, f2] };
       if (m.kind === "hb_oip3") {
-        const v = hbOip3(out, f1, f2, HB_Z0);
+        // The two tones are close together: the load at their mean frequency.
+        const v = hbOip3(out, f1, f2, loadAt(ctx, m.signal, (f1 + f2) / 2));
         return v === null ? none("OIP3 could not be computed.") : { value: v, marks: [f1, f2] };
       }
-      if (!m.reference) return none("Choose the input signal as the reference.");
-      const input = phasor(m.reference);
-      if (!input) return none(`${sig(m.reference)} is not in the harmonic balance results.`);
-      const v = hbIip3(out, f1, f2, input, HB_Z0);
-      return v === null ? none(`${sig(m.reference)} has no tone at f1 and f2, so the gain to the output is unknown.`) : { value: v, marks: [f1, f2] };
+      if (!m.reference) return none(m.kind === "hb_iip3" ? "Choose the RF port that drives the input (or the net on its plus pin) as the reference." : "Choose the input net as the reference.");
+      if (m.kind === "hb_iip3_v") {
+        const input = phasor(m.reference);
+        if (!input) return none(`${sig(m.reference)} is not in the harmonic balance results.`);
+        const v = hbIip3(out, f1, f2, { voltage: input });
+        return v === null ? none(`${sig(m.reference)} has no tone at f1 and f2: choose the net the two tones drive.`) : { value: v, marks: [f1, f2] };
+      }
+      // Power-referred: the power the source makes available, never the input node's voltage,
+      // which depends on the input match (an open gate sees twice the matched voltage).
+      const port = portOf(ctx, m.reference);
+      if (!port) return none(`IIP3 in dBm is referred to the power an RF port makes available, and ${sig(m.reference)} is not driven by one. Drive the input from an RF port with a power set, and choose it as the reference; or measure "IIP3 as voltage" (dBV) at this net.`);
+      const p1 = availableAt(ctx, set, port, f1);
+      const p2 = availableAt(ctx, set, port, f2);
+      if (p1 === null || p2 === null) return none(`The RF port ${port.name.toUpperCase()} does not drive both tones (${formatValue(f1, "Hz")} and ${formatValue(f2, "Hz")}): set its frequency and second tone to the harmonic balance tones f1 and f2.`);
+      const v = hbIip3(out, f1, f2, { availableDbm: [p1, p2] });
+      return v === null ? none("IIP3 could not be computed.") : { value: v, marks: [f1, f2] };
     }
     const fOut = m.at ?? (f2 !== undefined ? Math.abs(f2 - f1) : f1);
     if (!m.reference) return none("Choose the input signal as the reference.");
@@ -457,6 +582,10 @@ function measureOne(m: Measurement, ctx: EvalContext): Measured {
   const wantSignal = m.analysis === "stb" ? m.signal || "loop_gain" : m.signal;
   if (!wantSignal) return none("Choose a signal.");
   const name = k.signal === "noise" ? wantSignal : traceVariable(wantSignal);
+  if (k.signal === "net" && isExpressionSignal(name)) {
+    const ec = expressionColumn(set, name);
+    if (typeof ec === "string") return none(ec);
+  }
   const c = column(set, name);
   if (!c) return none(`${k.signal === "noise" ? "That noise curve" : sig(wantSignal)} is not in the ${RESULT_LABEL[m.analysis].toLowerCase()} results.`);
   const { x, re } = c;
@@ -715,7 +844,17 @@ export function sourcesOf(cell: Cell, env: Env): EvalContext["sources"] {
   const { circuit } = toCircuit(cell, env);
   const sources: EvalContext["sources"] = {};
   const node = (n: string) => (n === circuit.ground ? "0" : n.toLowerCase());
-  for (const inst of circuit.instances) if ("source" in inst && inst.source === "voltage") sources[inst.id.toLowerCase()] = { p: node(inst.conn.p), n: node(inst.conn.n) };
+  for (const inst of circuit.instances) {
+    if ("source" in inst && inst.source === "voltage") sources[inst.id.toLowerCase()] = { p: node(inst.conn.p), n: node(inst.conn.n) };
+    else if ("port" in inst && "z0" in inst) {
+      // The port's sine (and second tone) is an open-circuit EMF behind its resistance.
+      const tones: RfPortInfo["tones"] = [];
+      if (inst.sine && inst.sine.amplitude > 0 && inst.sine.freq > 0) tones.push({ freq: inst.sine.freq, dbm: peakVoltageToDbm(inst.sine.amplitude, inst.z0) });
+      if (inst.tone2 && inst.tone2.amplitude > 0 && inst.tone2.freq > 0) tones.push({ freq: inst.tone2.freq, dbm: peakVoltageToDbm(inst.tone2.amplitude, inst.z0) });
+      const port: RfPortInfo = { r: inst.z0, tones, ...(inst.x0 ? { x: inst.x0, xFreq: inst.xFreq } : {}) };
+      sources[inst.id.toLowerCase()] = { p: node(inst.conn.p), n: node(inst.conn.n), port };
+    }
+  }
   return sources;
 }
 
@@ -725,6 +864,8 @@ export interface ResolvedMatrix {
   supplies: SupplyLevel[];
   sweep: boolean;
   mc: number;
+  /** What the Monte Carlo runs vary, when the matrix says (else the cell's Monte Carlo setting). */
+  mcMode?: MonteCarloMode;
 }
 
 /** The matrix with its defaults filled in: every corner, the default temperature, nominal supply. */
@@ -741,6 +882,7 @@ export function resolveMatrix(matrix: SpecMatrix | undefined, pdk: Pdk, cell: Ce
     supplies: supplies.length ? supplies : ["nom"],
     sweep: !!matrix?.sweep && !!cell.sim.sweep,
     mc: sim.monteCarlo ? Math.max(0, Math.round(matrix?.mc ?? 0)) : 0,
+    ...(matrix?.mcMode ? { mcMode: matrix.mcMode } : {}),
   };
 }
 
@@ -749,7 +891,7 @@ export const MAX_SPEC_RUNS = 2000;
 
 /** How many runs a matrix makes, without planning them. */
 export function matrixSize(r: ResolvedMatrix, cell: Cell): number {
-  const per = r.mc > 0 ? r.mc : r.sweep && cell.sim.sweep ? Math.max(1, Math.round(cell.sim.sweep.count)) : 1;
+  const per = r.mc > 0 ? r.mc : r.sweep && cell.sim.sweep ? sweepRunCount({ ...cell.sim.sweep, on: true }) : 1;
   return r.corners.length * r.temperatures.length * r.supplies.length * per;
 }
 
@@ -763,7 +905,8 @@ export function specSim(cell: Cell, r: ResolvedMatrix): SimSettings {
   if (ms.some((m) => m.analysis === "sp") && sim.sp) sim.sp = { ...sim.sp, on: true };
   if (ms.some((m) => m.analysis === "hb") && sim.hb) sim.hb = { ...sim.hb, on: true };
   sim.sweep = r.sweep && !r.mc && cell.sim.sweep ? { ...cell.sim.sweep, on: true } : cell.sim.sweep ? { ...cell.sim.sweep, on: false } : undefined;
-  sim.mc = r.mc > 0 ? { on: true, runs: Math.max(2, r.mc), seed: cell.sim.mc?.seed ?? 1 } : cell.sim.mc ? { ...cell.sim.mc, on: false } : undefined;
+  const mode = r.mcMode ?? cell.sim.mc?.mode;
+  sim.mc = r.mc > 0 ? { on: true, runs: Math.max(2, r.mc), seed: cell.sim.mc?.seed ?? 1, ...(mode ? { mode } : {}) } : cell.sim.mc ? { ...cell.sim.mc, on: false } : undefined;
   return sim;
 }
 
@@ -789,7 +932,10 @@ export function planMatrix(cell: Cell, env: Env): MatrixRun[] {
         const plan = planRuns(cell, at, { corner, temperature, sim });
         const parts = [ng.corners[corner]?.label ?? corner, `${temperature} °C`];
         if (r.supplies.length > 1) parts.push(`${Number(supplyVolts(pdk, pdk.defaultSupply, supply).toPrecision(4))} V`);
+        const sweptPort = plan.sweep?.kind === "sweep" ? powerSweepPort(cell, plan.sweep.target) : null;
         plan.runs.forEach((p, i) => {
+          // A run of an RF power sweep: the port makes that run's power available.
+          const runSources = sweptPort && p.run ? sourcesOf({ ...cell, sim, parts: cell.parts.map((q) => (q.kind === "port" && q.name === sweptPort ? { ...q, powerDbm: p.run!.value } : q)) }, at) : sources;
           const sub = p.run && plan.sweep ? { kind: plan.sweep.kind, label: plan.sweep.kind === "mc" ? p.run.label : `${plan.sweep.label} ${p.run.label}`, value: p.run.value } : undefined;
           runs.push({
             key: [corner, temperature, supply, sub ? i : ""].join("|"),
@@ -804,7 +950,7 @@ export function planMatrix(cell: Cell, env: Env): MatrixRun[] {
             ...(p.stability ? { stability: p.stability } : {}),
             cacheKey: p.stability ? `${p.netlist}\n---\n${p.stability.pass1}\n---\n${p.stability.pass2}` : p.netlist,
             sim,
-            sources,
+            sources: runSources,
           });
         });
       }

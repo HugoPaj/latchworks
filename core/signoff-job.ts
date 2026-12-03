@@ -4,8 +4,9 @@
 // it is the backend's part. Pure; nothing here names a PDK.
 
 import { chipCircuit } from "./chip-parts.ts";
-import { exportGds, flattenBlocks, type LayoutCell } from "./layout.ts";
-import { buildNetlist, type Circuit, type Subcircuit } from "./netlist.ts";
+import { exportGds, extractLayout, flattenBlocks, isShortedMos, schematicDevices, type LayoutCell } from "./layout.ts";
+import { buildNetlist, type Circuit, type DeviceInstance, type Subcircuit } from "./netlist.ts";
+import { fingerKey, findDevice } from "./pdk.ts";
 import { chipCore, padRingCircuit } from "./pad-ring.ts";
 import { refBoxOf } from "./layout-spatial.ts";
 import { foundryCellsOf, foundryGdsBytes } from "./foundry-cells.ts";
@@ -359,6 +360,39 @@ function magicExtractScript(cell: string, rename: string[] = []): string {
   ].join("\n");
 }
 
+// ---------- dummies ----------
+
+/**
+ * The layout's dummy transistors (gate, source, drain and bulk on one net) as schematic devices
+ * on that net: the PDK model the dummy was drawn for (the package's default transistor of its
+ * kind for one drawn by hand), its total width, length and finger count. A dummy on the
+ * substrate is on the circuit's ground; one on a net with no name is left out (the deck reports
+ * it, as it should). Dummies of a model and net the schematic already has (the designer drew
+ * them) are not added again.
+ */
+export function layoutDummyDevices(circuit: Circuit, layout: LayoutCell, pdk: Pdk): DeviceInstance[] {
+  const ex = extractLayout(layout.chip ? chipCore(layout) : layout, pdk);
+  if (!ex.devices.some((d) => d.dummy)) return [];
+  const drawn = new Set(schematicDevices(circuit, pdk).filter(isShortedMos).map((d) => `${d.device}|${d.terms.gate}`));
+  const out: DeviceInstance[] = [];
+  for (const d of ex.devices) {
+    if (!d.dummy || (d.kind !== "nmos" && d.kind !== "pmos")) continue;
+    const raw = d.terms.gate!;
+    if (raw !== ex.substrate && /^net\d+$/.test(raw)) continue;
+    const net = raw === ex.substrate && d.kind === "nmos" ? circuit.ground : raw.replace(/\//g, "_");
+    const id = d.device && pdk.devices.some((x) => x.id === d.device) ? d.device : pdk.defaultDevices[d.kind];
+    if (!id || drawn.has(`${id}|${net}`)) continue;
+    const dev = findDevice(pdk, id);
+    const conn: Record<string, string> = {};
+    for (const p of dev.pins) if (p.role === "gate" || p.role === "source" || p.role === "drain" || p.role === "bulk") conn[p.name] = net;
+    const fk = fingerKey(dev);
+    out.push({ id: `LWDUMMY${out.length + 1}`, device: id, conn, params: { w: Number(d.w.toFixed(4)), l: Number(d.l.toFixed(4)), ...(fk ? { [fk]: d.fingers } : {}) } });
+  }
+  return out;
+}
+
+const withDummies = (circuit: Circuit, dummies: DeviceInstance[]): Circuit => (dummies.length ? { ...circuit, instances: [...circuit.instances, ...dummies] } : circuit);
+
 // ---------- jobs ----------
 
 export interface SignoffInput {
@@ -418,25 +452,29 @@ export function buildSignoffJob(check: SignoffCheck, input: SignoffInput): Signo
     return { ...base, files: [gds], steps: [{ tool: "klayout", args: ["-b", "-r", `{tech}/${t.file}`, ...rd], env: toolEnv(t) }], outputs: [KLAYOUT_REPORT] };
   }
   if (!input.circuit) throw new Error("LVS needs the schematic. Open the cell's schematic and run the check again.");
+  // The layout's dummy transistors go into the schematic the deck compares (see `layoutDummyDevices`).
+  const dummies = layoutDummyDevices(input.circuit, layout, pdk);
+  const dummyInfo = dummies.length ? { dummyDevices: dummies.length } : {};
   // A chip with a pad ring is compared with its pads: each one an instance of the foundry's own pad subcircuit.
-  const circuit = padRingCircuit(input.circuit, layout, pdk);
+  const circuit = withDummies(padRingCircuit(input.circuit, layout, pdk), dummies);
   if (check === "lvs-klayout") {
     const t = so.klayoutLvs!;
     const vars = { gds: `${cell}.gds`, report: KLAYOUT_LVS_REPORT, cell, schematic: LVS_SCHEMATIC, netlist: KLAYOUT_LVS_LAYOUT };
     const chipVars = layout.chip?.pads.length ? pdk.layout?.padRing?.lvsVariables : undefined;
     const rd = Object.entries({ ...(t.variables ?? {}), ...deviceLvsVariables(pdk, layout), ...(chipVars ?? {}) }).flatMap(([k, v]) => ["-rd", `${k}=${fill(v, vars)}`]);
-    const chip = { ...base, files: [gds, { name: LVS_SCHEMATIC, text: klayoutLvsSchematicNetlist(circuit, pdk, cell, layout.ports) }], outputs: [KLAYOUT_LVS_REPORT, KLAYOUT_LVS_LAYOUT] };
+    const chip = { ...base, ...dummyInfo, files: [gds, { name: LVS_SCHEMATIC, text: klayoutLvsSchematicNetlist(circuit, pdk, cell, layout.ports) }], outputs: [KLAYOUT_LVS_REPORT, KLAYOUT_LVS_LAYOUT] };
     const step: SignoffStep = { tool: "klayout", args: ["-b", "-r", `{tech}/${t.file}`, ...rd], env: toolEnv(t) };
     if (!layout.chip?.pads.length) return { ...chip, steps: [step] };
     // A chip: its core alone first, with the deck's own settings, so the report can tell the
     // core's result from the full chip's (which includes the foundry's pad cells).
     const core = chipCore(layout), coreCell = signoffCellName(core);
     const coreVars = { gds: `core_${coreCell}.gds`, report: KLAYOUT_CORE_REPORT, cell: coreCell, schematic: `core_${LVS_SCHEMATIC}`, netlist: `core_${KLAYOUT_LVS_LAYOUT}` };
-    const coreRd = Object.entries(t.variables ?? {}).flatMap(([k, v]) => ["-rd", `${k}=${fill(v, coreVars)}`]);
+    // The core's own devices ask for the same process options as in the full run (a poly resistor's, a MIM cap's).
+    const coreRd = Object.entries({ ...(t.variables ?? {}), ...deviceLvsVariables(pdk, core) }).flatMap(([k, v]) => ["-rd", `${k}=${fill(v, coreVars)}`]);
     return {
       ...chip,
       coreReport: KLAYOUT_CORE_REPORT,
-      files: [...chip.files, { name: coreVars.gds, base64: toBase64(exportGds(core, { pdk, flatten: true })) }, { name: coreVars.schematic, text: klayoutLvsSchematicNetlist(input.circuit, pdk, coreCell, core.ports) }],
+      files: [...chip.files, { name: coreVars.gds, base64: toBase64(exportGds(core, { pdk, flatten: true })) }, { name: coreVars.schematic, text: klayoutLvsSchematicNetlist(withDummies(input.circuit, dummies), pdk, coreCell, core.ports) }],
       steps: [{ tool: "klayout", args: ["-b", "-r", `{tech}/${t.file}`, ...coreRd], env: toolEnv(t) }, step],
       outputs: [...chip.outputs, KLAYOUT_CORE_REPORT],
     };
@@ -451,9 +489,10 @@ export function buildSignoffJob(check: SignoffCheck, input: SignoffInput): Signo
     if (lefFile && !lef) throw new Error(`The foundry cells' LEF (${lefFile}) of the ${pdk.id} package is not installed, and LVS needs it to compare the pad, corner and filler cells. Run \`npm run setup ${pdk.id}\` (or reinstall the PDK in the app), then run LVS again.`);
     const fromPins = boxed.filter((s) => decls.get(s)?.fromPins).map((s) => decls.get(s)!.id);
     const abstracts = [lef ? abstractLef(new TextDecoder().decode(lef)) : "", fromPins.length ? pinAbstractLef(pdk, fromPins) : ""].filter(Boolean).join("\n");
-    const boxedCircuit = boxedDeviceCircuit(padRingCircuit(input.circuit, layout, pdk, { blackBox: boxed }), pdk);
+    const boxedCircuit = boxedDeviceCircuit(withDummies(padRingCircuit(input.circuit, layout, pdk, { blackBox: boxed }), dummies), pdk);
     return {
       ...base,
+      ...dummyInfo,
       blackBoxes: boxed,
       ...(fromPins.length ? { blackBoxDevices: boxed.filter((s) => decls.get(s)?.fromPins) } : {}),
       files: [gds, { name: LVS_ABSTRACTS, text: abstracts }, { name: "extract.tcl", text: magicBlackBoxExtractScript(cell, rename) }, { name: LVS_SCHEMATIC, text: lvsSchematicNetlist(boxedCircuit, pdk, cell, layout.ports) }],
@@ -467,6 +506,7 @@ export function buildSignoffJob(check: SignoffCheck, input: SignoffInput): Signo
   }
   return {
     ...base,
+    ...dummyInfo,
     files: [gds, { name: "extract.tcl", text: magicExtractScript(cell, rename) }, { name: LVS_SCHEMATIC, text: lvsSchematicNetlist(circuit, pdk, cell, layout.ports) }],
     steps: [
       { tool: "magic", args: magicArgs(m, "extract.tcl"), env: toolEnv(m) },

@@ -3,6 +3,7 @@
 // Shared by the result viewer, the CLI and the MCP server; the numbers come from
 // core/rf-loadpull.ts and core/rf-phase-noise.ts.
 
+import type { PhaseNoiseInjection } from "../../../core/device-noise.ts";
 import type { PlotData } from "../bridge.ts";
 import { toCircuit } from "../../../core/model/circuit.ts";
 import type { Env } from "../../../core/model/symbols.ts";
@@ -48,5 +49,33 @@ export function phaseNoiseSummary(pn: TransientPhaseNoise) {
     phaseNoiseDbcHz: pn.at.map((a) => ({ offsetHz: a.offset, dbcHz: r(a.dbcHz, 2) })),
     fomDb: pn.fom?.map((f) => ({ offsetHz: f.offset, dB: r(f.dB, 2) })) ?? null,
     noiseScaleCorrectionDb: r(pn.correctionDb, 2),
+    extraction: pn.extraction.method === "bandpass" ? { method: "bandpass" as const, bandHz: pn.extraction.bandHz.map((f) => Number(f.toPrecision(4))) } : { method: "crossings" as const },
+    ...(pn.injection ? { modelled: phaseNoiseModelled(pn.injection) } : {}),
+    warnings: pn.warnings,
+  };
+}
+
+/** What a phase-noise run gave noise to, as plain JSON and one line of text. */
+export function phaseNoiseModelled(inj: PhaseNoiseInjection) {
+  const parts = [
+    inj.resistors ? `${inj.resistors} resistor${inj.resistors > 1 ? "s" : ""}` : "",
+    inj.pdkResistors ? `${inj.pdkResistors} package resistor${inj.pdkResistors > 1 ? "s" : ""}` : "",
+    inj.mos ? `${inj.mos} MOSFET${inj.mos > 1 ? "s" : ""} (thermal${inj.flicker ? ", 1/f" : ""})` : "",
+    inj.bjt ? `${inj.bjt} bipolar${inj.bjt > 1 ? "s" : ""} (shot${inj.flicker ? ", base 1/f" : ""})` : "",
+    inj.extraDensity ? `${Number(inj.extraDensity.toPrecision(3))} A/√Hz across the output` : "",
+  ].filter(Boolean);
+  return {
+    resistors: inj.resistors,
+    pdkResistors: inj.pdkResistors,
+    mosfets: inj.mos,
+    bipolars: inj.bjt,
+    flicker: inj.flicker,
+    extraDensity: inj.extraDensity,
+    bandwidthHz: Number(inj.fmaxHz.toPrecision(4)),
+    flickerBandwidthHz: inj.flickerFmaxHz === null ? null : Number(inj.flickerFmaxHz.toPrecision(4)),
+    noiseScale: inj.scale,
+    assumed: inj.assumed,
+    skipped: inj.skipped,
+    text: `${parts.length ? parts.join(", ") : "nothing"}, white up to ${inj.fmaxHz.toPrecision(3)} Hz`,
   };
 }

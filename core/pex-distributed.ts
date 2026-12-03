@@ -2,10 +2,17 @@
 // conductors become the resistor mesh of core/rc-mesh.ts (segments along each wire, joins
 // between touching wires, contacts and vias as their cut resistance), each wire's capacitance
 // is spread over its own nodes, and every device terminal lands on the node where the device
-// touches the net. The mesh is then reduced so the netlist stays small: nodes joined by less
-// than `minR` are merged, parallel resistors combined, and internal nodes with one or two
-// neighbours eliminated (their capacitance shared out by conductance, the series resistance
-// kept exact). Ports and terminals are never eliminated. Pure: runs in the UI and in Node.
+// touches the net. The mesh is then reduced so the netlist stays small, in two steps:
+//  1. Exact: parallel resistors combined, internal nodes with one or two neighbours eliminated
+//     (their capacitance shared out by conductance, the series resistance summed exactly).
+//     Ports and terminals are never eliminated here.
+//  2. Resolution: a resistor still below `minR` after that is folded away. A node with two
+//     neighbours (a tap on a wire) slides onto its neighbour and its other resistor takes the
+//     series sum, so the resistance end to end is kept and only the tap moves; a dangling stub
+//     or a jumper between junctions is merged. Each merged group keeps its spread (the largest
+//     resistance from its node to anything merged into it) below `minR`, so a long chain of
+//     small segments keeps its whole resistance however finely it was meshed.
+// Pure: runs in the UI and in Node.
 
 import type { Box, LayerName } from "./layout-types.ts";
 import type { ParasiticTech } from "./pex.ts";
@@ -28,7 +35,7 @@ export interface RcNetSpec {
   tech?: ParasiticTech;
   /** Most mesh nodes along one wire before reduction (default 16). */
   maxSegments?: number;
-  /** Resistors below this are merged away (Ω, default 0.5). */
+  /** Resolution: resistors still below this after the exact reduction are folded away (Ω, default 0.5). */
   minR?: number;
   /** Eliminate series and dangling nodes (default true). */
   reduce?: boolean;
@@ -64,7 +71,8 @@ export function distributedNet(spec: RcNetSpec): RcNetResult {
     const s = mesh.segs[i];
     for (let k = 0; k < s.n; k++) cap[s.first + k] += c / s.n;
   });
-  // Merge nodes joined by a negligible resistance (union-find).
+  // Merge nodes joined by no resistance at all (diffusion here); every other resistor stays
+  // until the exact reduction has summed the chains it is part of.
   const parent = Int32Array.from({ length: n }, (_, i) => i);
   const find = (i: number): number => {
     while (parent[i] !== i) {
@@ -73,7 +81,7 @@ export function distributedNet(spec: RcNetSpec): RcNetResult {
     }
     return i;
   };
-  for (const e of mesh.edges) if (e.r < minR) parent[find(e.b)] = find(e.a);
+  for (const e of mesh.edges) if (!(e.r > 1e-9)) parent[find(e.b)] = find(e.a);
   // Port node: the first pin that lands on the net.
   const nearest = (x: number, y: number, pick: (k: number) => boolean) => {
     let best = -1, bd = Infinity;
@@ -124,7 +132,7 @@ export function distributedNet(spec: RcNetSpec): RcNetResult {
     capOf.set(r, (capOf.get(r) ?? 0) + cap[k]);
     if (!adj.has(r)) adj.set(r, new Map());
   }
-  for (const e of mesh.edges) link(find(e.a), find(e.b), 1 / e.r);
+  for (const e of mesh.edges) if (e.r > 1e-9) link(find(e.a), find(e.b), 1 / e.r);
   const alias = new Map<number, number>();
   const resolve = (k: number): number => {
     let r = find(k);
@@ -154,7 +162,8 @@ export function distributedNet(spec: RcNetSpec): RcNetResult {
         walk(r);
       }
   }
-  if (spec.reduce !== false) {
+  /** Exact reduction: dangling and series internal nodes eliminated. */
+  const eliminate = () => {
     let changed = true;
     while (changed) {
       changed = false;
@@ -177,18 +186,71 @@ export function distributedNet(spec: RcNetSpec): RcNetResult {
           link(a, b, (g1 * g2) / (g1 + g2));
           alias.set(x, g1 >= g2 ? a : b);
         } else {
-          alias.set(x, find(port));
-          capOf.set(find(port), (capOf.get(find(port)) ?? 0) + c);
+          alias.set(x, resolve(port));
+          capOf.set(resolve(port), (capOf.get(resolve(port)) ?? 0) + c);
         }
         adj.delete(x);
         capOf.delete(x);
         changed = true;
       }
     }
+  };
+  /**
+   * Resolution: fold away resistors still below `minR`. `spread` is, per surviving node, the
+   * largest resistance from it to any node merged into it; a merge is made only while the
+   * merged group's spread stays below `minR`.
+   */
+  const spread = new Map<number, number>();
+  const fold = () => {
+    const small: [number, number, number][] = [];
+    for (const [a, nb] of adj) for (const [b, g] of nb) if (a < b && 1 / g < minR) small.push([a, b, 1 / g]);
+    small.sort((p, q) => p[2] - q[2]);
+    const portRep = () => resolve(port);
+    let changed = false;
+    for (const [a0, b0] of small) {
+      const ga = adj.get(a0)?.get(b0);
+      if (ga === undefined) continue;
+      const r = 1 / ga;
+      if (r >= minR) continue;
+      const da = spread.get(a0) ?? 0, db = spread.get(b0) ?? 0;
+      if (da + r + db >= minR) continue;
+      // The node that moves: the one with fewer neighbours, never the port when it can be helped.
+      const degA = adj.get(a0)!.size, degB = adj.get(b0)!.size;
+      let x = b0, y = a0;
+      if (degA < degB || (degA === degB && b0 === portRep())) [x, y] = [a0, b0];
+      const nx = adj.get(x)!;
+      const ny = adj.get(y)!;
+      if (nx.size === 2) {
+        // A tap on a wire: it slides onto y, and its other resistor takes the series sum.
+        const [c, g2] = [...nx].find(([m]) => m !== y)!;
+        adj.get(c)!.delete(x);
+        ny.delete(x);
+        link(y, c, 1 / (r + 1 / g2));
+      } else {
+        // A dangling stub (one neighbour) or a jumper between junctions.
+        for (const [m, g] of nx) {
+          adj.get(m)!.delete(x);
+          if (m !== y) link(y, m, g);
+        }
+        ny.delete(x);
+      }
+      capOf.set(y, (capOf.get(y) ?? 0) + (capOf.get(x) ?? 0));
+      capOf.delete(x);
+      adj.delete(x);
+      alias.set(x, y);
+      if (keep.has(x)) keep.add(y);
+      spread.set(y, Math.max(spread.get(y) ?? 0, (spread.get(x) ?? 0) + r));
+      changed = true;
+    }
+    return changed;
+  };
+  if (spec.reduce !== false) {
+    eliminate();
+    while (fold()) eliminate();
   }
   // Names: the port's, a terminal's, or an internal one.
   const name = new Map<number, string>();
-  name.set(find(port), spec.portName);
+  name.set(resolve(port), spec.portName);
   let internal = 0;
   const termAlias = new Map<string, string>();
   for (const [t, k] of termNode) {

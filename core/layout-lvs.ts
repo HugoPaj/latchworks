@@ -45,6 +45,12 @@ export interface LvsReport {
   devicesMatch: boolean;
   /** Schematic parts with no layout: those the chip needs, and the testbench around it. */
   unlaid: ChipScope;
+  /**
+   * Dummy transistors left out of the comparison (gate, source, drain and bulk on one net: no
+   * current, no effect), counted in fingers per side. A dummy whose terminals are not all on one net is not
+   * one: it is compared, and shows as an extra device.
+   */
+  dummies: { layout: number; schematic: number };
 }
 
 /** How a verdict is shown: badge text, a short status, and its tone. */
@@ -134,6 +140,13 @@ export function schematicDevices(circuit: Circuit, pdk: Pdk): LvsDevice[] {
 }
 
 const SD_KINDS = new Set<DeviceKind>(["nmos", "pmos"]);
+
+/** A transistor with gate, source, drain and bulk all on one net (a dummy). */
+export function isShortedMos(d: Pick<LvsDevice, "kind" | "terms">): boolean {
+  if (!SD_KINDS.has(d.kind)) return false;
+  const t = d.terms;
+  return !!t.gate && t.gate === t.source && t.source === t.drain && t.drain === t.bulk;
+}
 
 function flavorsMatch(s: Pick<LvsDevice, "kind" | "device" | "flavors" | "fixed">, l: Pick<LvsDevice, "kind" | "device" | "flavors">): boolean {
   const sf = (s.flavors ?? []).join(",");
@@ -274,8 +287,12 @@ export function runLvs(circuit: Circuit, layout: LayoutCell, env: LayoutEnv): Lv
     }
   }
   const ex = extractLayout(layout, env.pdk);
-  const sch = schematicDevices(circuit, env.pdk);
-  const lay: LvsDevice[] = ex.devices.map((d) => ({
+  // Dummy transistors (every terminal on one net) are left out on both sides, as the foundry
+  // decks' "purge shorted devices" options do.
+  const allSch = schematicDevices(circuit, env.pdk);
+  const sch = allSch.filter((d) => !isShortedMos(d));
+  const dummies = { layout: ex.devices.filter((d) => d.dummy).reduce((n, d) => n + d.fingers, 0), schematic: allSch.filter(isShortedMos).reduce((n, d) => n + d.fingers, 0) };
+  const lay: LvsDevice[] = ex.devices.filter((d) => !d.dummy).map((d) => ({
     id: d.id,
     kind: d.kind,
     w: d.w,
@@ -389,8 +406,39 @@ export function runLvs(circuit: Circuit, layout: LayoutCell, env: LayoutEnv): Lv
     if (SD_KINDS.has(s.kind) ? s.fingers !== l.fingers : s.m !== l.m) diffs.push(SD_KINDS.has(s.kind) ? { param: "fingers", a: s.fingers, b: l.fingers } : { param: "m", a: s.m, b: l.m });
     return diffs;
   };
-  // pass 1: same terminals, flavor and parameters; pass 2: same terminals and flavor
+  // Transistors in parallel (same gate, source/drain pair and bulk) are one device drawn with
+  // more fingers, however they are split: separate schematic devices against one extracted device
+  // of their summed W and fingers (an imported layout has no tags to keep them apart), or one
+  // schematic device against several extracted ones.
+  const parallelPass = () => {
+    const sameNets = (a: LvsDevice, b: LvsDevice) => a.kind === b.kind && flavorsMatch(a, b) && (() => { const t = termsMatch(a, b); return t.equal === t.total; })();
+    const combine = (one: LvsDevice, many: LvsDevice[]) =>
+      many.length > 1 && many.every((x) => closeEnough(x.l, one.l)) && closeEnough(many.reduce((t, x) => t + x.w, 0), one.w) && many.reduce((t, x) => t + x.fingers, 0) === one.fingers;
+    for (const l of [...freeL]) {
+      if (!SD_KINDS.has(l.kind)) continue;
+      const group = [...freeS].filter((s) => sameNets(s, l));
+      if (!combine(l, group)) continue;
+      freeL.delete(l);
+      for (const s of group) {
+        freeS.delete(s);
+        matched.push({ schematic: s.id, layout: l.id, kind: s.kind });
+      }
+    }
+    for (const s of [...freeS]) {
+      if (!SD_KINDS.has(s.kind)) continue;
+      const group = [...freeL].filter((l) => sameNets(s, l));
+      if (!combine(s, group)) continue;
+      freeS.delete(s);
+      for (const l of group) {
+        freeL.delete(l);
+        matched.push({ schematic: s.id, layout: l.id, kind: s.kind });
+      }
+    }
+  };
+  // pass 1: same terminals, flavor and parameters; then parallel transistors combined; pass 2:
+  // same terminals and flavor
   for (const strict of [true, false]) {
+    if (!strict) parallelPass();
     for (const s of [...freeS]) {
       const cands = [...freeL].filter((l) => l.kind === s.kind && flavorsMatch(s, l) && (() => { const t = termsMatch(s, l); return t.equal === t.total; })());
       const pick = cands.find((l) => !strict || paramDiff(s, l).length === 0) ?? (strict ? undefined : cands[0]);
@@ -444,7 +492,7 @@ export function runLvs(circuit: Circuit, layout: LayoutCell, env: LayoutEnv): Lv
   const verdict = !devicesMatch ? "mismatch" : unlaid.chip.length ? "incomplete" : "clean";
   const clean = verdict === "clean";
   const parts: string[] = [];
-  parts.push(`${matched.length} of ${sch.length} schematic devices matched`);
+  parts.push(`${new Set(matched.map((x) => x.schematic)).size} of ${sch.length} schematic devices matched`);
   if (flavorMismatches.length) parts.push(`device type/flavor mismatch (${flavorMismatches.join("; ")})`);
   if (missing.length) parts.push(`${missing.length} missing in layout (${missing.map((d) => d.id).join(", ")})`);
   if (extra.length) parts.push(`${extra.length} extra in layout`);
@@ -452,17 +500,19 @@ export function runLvs(circuit: Circuit, layout: LayoutCell, env: LayoutEnv): Lv
   if (netMis.length) parts.push(`${netMis.length} net problem${netMis.length > 1 ? "s" : ""}`);
   if (unlaid.chip.length) parts.push(`${unlaid.chip.length} schematic part${unlaid.chip.length > 1 ? "s" : ""} inside the cell with no layout (${listIds(unlaid.chip)})`);
   const n = unlaid.chip.length;
+  const dummyNote = dummies.layout || dummies.schematic ? ` ${count(dummies.layout, "dummy finger")} in the layout${dummies.schematic ? ` and ${dummies.schematic} in the schematic` : ""} (gate, source, drain and bulk on one net) left out.` : "";
   const summary =
-    verdict === "clean"
+    (verdict === "clean"
       ? `LVS clean: ${count(sch.length, "device")} and ${count(schNets.size, "net")} match.`
       : verdict === "incomplete"
         ? `Laid-out devices match (${count(sch.length, "device")}, ${count(schNets.size, "net")}), but ${n} schematic part${n > 1 ? "s" : ""} inside the cell ${n > 1 ? "have" : "has"} no layout: ${listIds(unlaid.chip)}. Replace ${n > 1 ? "them" : "it"} with PDK devices, or mark ${n > 1 ? "them" : "it"} off-chip if ${n > 1 ? "they are" : "it is"} part of the testbench.`
-        : parts.join("; ") + ".";
+        : parts.join("; ") + ".") + dummyNote;
   return {
     clean,
     verdict,
     devicesMatch,
     unlaid,
+    dummies,
     matchedDevices: matched,
     missingInLayout: missing,
     extraInLayout: extra,

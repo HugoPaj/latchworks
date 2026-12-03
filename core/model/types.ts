@@ -1,6 +1,7 @@
 // The document: what gets saved in the project folder.
 
 import type { LayoutCell, LayoutConstraint } from "../layout.ts";
+import type { MonteCarloMode } from "../pdk.ts";
 
 /** A voltage: a number, or "the PDK's supply" (so a circuit survives a PDK change). */
 export type Volt = number | { supply: string };
@@ -164,6 +165,15 @@ export interface FrequencyRange {
   stop: number;
 }
 
+/** One stepped quantity of a parameter sweep: what it steps and over which values. */
+export interface SweepAxis {
+  target: string;
+  start: number;
+  stop: number;
+  count: number;
+  scale: "lin" | "log";
+}
+
 /** What a DC sweep steps: the name of a source ("V1", or "supply_<key>" for a supply), or "temp". */
 export interface DcRange {
   source: string;
@@ -181,6 +191,17 @@ export interface SimOptionSettings {
   method?: "trap" | "gear";
   /** Largest time step of the transient analysis, in seconds. */
   maxStep?: number;
+  /** Convergence aids (ngspice names; see SimOptions in core/netlist.ts for what each does). */
+  itl1?: number;
+  itl2?: number;
+  itl4?: number;
+  cshunt?: number;
+  gshunt?: number;
+  rshunt?: number;
+  gminsteps?: number;
+  srcsteps?: number;
+  noopiter?: boolean;
+  trtol?: number;
 }
 
 export interface SimSettings {
@@ -195,7 +216,8 @@ export interface SimSettings {
   /** Small-signal frequency response; `input` is the source that gets the 1 V stimulus. */
   ac?: { on: boolean; input: string } & FrequencyRange;
   /** Noise at net `output`, referred to source `input`. */
-  noise?: { on: boolean; output: string; input: string } & FrequencyRange;
+  /** Noise at net `output` (against net `reference`, ground when left out), referred to source `input`. */
+  noise?: { on: boolean; output: string; reference?: string; input: string } & FrequencyRange;
   /** Loop stability (Tian-Middlebrook) around an `iprobe` part. */
   stb?: { on: boolean; probe: string } & FrequencyRange;
   /** RF S-parameters (.sp) between RF `port` parts. */
@@ -224,7 +246,17 @@ export interface SimSettings {
    * Poles and zeros (.pz) of the transfer from net `input` to net `output`: voltage gain
    * ("vol") or transimpedance from a current into `input` ("cur"). Engines with `poleZero`.
    */
-  pz?: { on: boolean; input: string; output: string; transfer: "vol" | "cur" };
+  pz?: {
+    on: boolean;
+    input: string;
+    output: string;
+    transfer: "vol" | "cur";
+    /** The nets the input and output are taken against (ground when left out). */
+    inputRef?: string;
+    outputRef?: string;
+    /** Poles and zeros (default), poles only or zeros only. */
+    find?: "pz" | "pol" | "zer";
+  };
   /**
    * Transient noise: white noise of `density` (V/√Hz, or A/√Hz on a current source) up to
    * `fmax` on DC source `source` during the transient run. Engines with `transientNoise`.
@@ -232,11 +264,13 @@ export interface SimSettings {
   tranNoise?: { on: boolean; source: string; density: number; fmax: number };
   /**
    * Oscillator phase noise, on engines with transient noise (ngspice). It rides on the
-   * transient: every top-level resistor gets its thermal noise 4kT/R as a white current in
-   * parallel (times `scale` in amplitude, taken off again afterwards), `extraDensity` A/√Hz
-   * more goes between `output` and `ref` (ground) for the active devices' noise, and the
-   * zero crossings of v(output) − v(ref) after `settle` seconds give L(Δf), the frequency and
-   * the jitter (core/rf-phase-noise.ts). It is the only phase-noise path: no engine has HB noise.
+   * transient: every resistor (ideal or the package's, at any depth) gets its thermal noise
+   * 4kT/R, and every transistor its own thermal / shot and 1/f noise following its current
+   * through the cycle (core/device-noise.ts), all times `scale` in amplitude (taken off again
+   * afterwards); `extraDensity` A/√Hz more goes between `output` and `ref` (ground). The phase
+   * of v(output) − v(ref) after `settle` seconds, band-pass filtered around f0, gives L(Δf), the
+   * frequency and the jitter (core/rf-phase-noise.ts). It is the only phase-noise path: no
+   * engine has HB noise.
    */
   pnoise?: {
     on: boolean;
@@ -246,9 +280,15 @@ export interface SimSettings {
     settle?: number;
     /** Amplitude scale of the injected noise (default 1). */
     scale?: number;
-    /** Noise bandwidth, Hz (default: a quarter of 1 / the time step). */
+    /** Noise bandwidth, Hz (default: a quarter of 1 / the time step). Keep it above 2·f0. */
     fmax?: number;
     extraDensity?: number;
+    /** Transistors' own noise (default true); false leaves only the resistors and `extraDensity`. */
+    devices?: boolean;
+    /** The transistors' 1/f noise (default true). */
+    flicker?: boolean;
+    /** Band-pass the output around f0 before reading its phase (default true). */
+    filter?: boolean;
     /** Offsets to report, Hz (default 100 kHz, 1 MHz, 10 MHz). */
     offsets?: number[];
   };
@@ -272,11 +312,17 @@ export interface SimSettings {
   };
   /**
    * Repeats every analysis while stepping one quantity: "temp", a source name (its DC
-   * value) or "<part>.<parameter>" for a device parameter.
+   * value) or "<part>.<parameter>" for a device parameter. `second` nests it in an outer sweep
+   * of another quantity: every value of the outer sweep repeats the whole inner sweep, so the
+   * runs are count × second.count (at most MAX_RUNS).
    */
-  sweep?: { on: boolean; target: string; start: number; stop: number; count: number; scale: "lin" | "log" };
-  /** Repeats every analysis with random manufacturing variation. */
-  mc?: { on: boolean; runs: number; seed: number };
+  sweep?: { on: boolean; target: string; start: number; stop: number; count: number; scale: "lin" | "log"; second?: SweepAxis & { on: boolean } };
+  /**
+   * Repeats every analysis with random manufacturing variation. `mode` picks what varies:
+   * "both" (process and device mismatch), "mismatch" or "process"; left out, the PDK's default
+   * (`monteCarlo.defaultMode`, else "both").
+   */
+  mc?: { on: boolean; runs: number; seed: number; mode?: MonteCarloMode };
   /** Temperature in °C; the PDK's default when left out. */
   temperature?: number;
   /** Save top-level device pin currents for probing. */
@@ -337,6 +383,8 @@ export interface SpecMatrix {
   sweep?: boolean;
   /** Monte Carlo runs at each condition; 0 or absent for none. */
   mc?: number;
+  /** What the Monte Carlo runs vary; the cell's Monte Carlo setting (else the PDK's default) when left out. */
+  mcMode?: MonteCarloMode;
 }
 
 export interface SpecSettings {

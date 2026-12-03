@@ -246,7 +246,7 @@ function fmtSweep(v: number, unit: string): string {
 export function resultSets(plots: PlotData[], sweep: SweepInfo | null, sim: SimSettings | null, unitOf: (source: string) => string = sweepUnit): ResultSet[] {
   const sets: ResultSet[] = [];
   const of = (kind: ResultKind | "noise-total") => plots.filter((p) => plotKind(p) === kind);
-  const outerName = sweep ? sweep.label : null;
+  const outerName = sweep ? (sweep.outer ? `${sweep.label}, ${sweep.outer.label}` : sweep.label) : null;
   const outerLabel = (p: PlotData) => p.run?.label ?? "";
   const has = (f: Family, v: string) => f.columns.has(v) || !!f.pending?.includes(v);
   const common = (families: Family[]) => (families.length ? [...families[0].columns.keys(), ...(families[0].pending ?? [])].filter((v) => families.every((f) => has(f, v))) : []);
@@ -311,13 +311,24 @@ export function resultSets(plots: PlotData[], sweep: SweepInfo | null, sim: SimS
   const op = of("op");
   if (op.length > 1 && sweep) {
     const names = op[0].vars.map((v) => v.name).filter((n) => op.every((p) => p.vars.some((v) => v.name === n)));
-    const columns = new Map<string, { re: Float64Array }>();
-    for (const n of names) columns.set(n, { re: Float64Array.from(op, (p) => scalar(p, n) ?? NaN) });
+    // A nested sweep: one curve per outer value, against the inner value.
+    const groups = new Map<string, { value: number | null; plots: PlotData[] }>();
+    for (const p of op) {
+      const key = sweep.outer && p.run?.outer ? p.run.outer.label : "";
+      const g = groups.get(key) ?? { value: sweep.outer ? p.run?.outer?.value ?? null : null, plots: [] };
+      g.plots.push(p);
+      groups.set(key, g);
+    }
+    const families: Family[] = [...groups].map(([label, g]) => {
+      const columns = new Map<string, { re: Float64Array }>();
+      for (const n of names) columns.set(n, { re: Float64Array.from(g.plots, (p) => scalar(p, n) ?? NaN) });
+      return { label, value: g.value, x: Float64Array.from(g.plots, (p) => p.run?.value ?? 0), columns };
+    });
     sets.push({
       kind: "op",
       x: { name: sweep.label, unit: sweep.unit, log: false },
-      familyName: null,
-      families: [{ label: "", value: null, x: Float64Array.from(op, (p) => p.run?.value ?? 0), columns }],
+      familyName: families.length > 1 && sweep.outer ? sweep.outer.label : null,
+      families,
       variables: names,
     });
   }

@@ -173,7 +173,7 @@ export const simTools: ToolDef[] = [
     const { sizing, table } = await sizeFromGmidNgspice(t.pdk, dev.id, target_, { ...(a.l !== undefined ? { l: num(a.l, "l") } : {}), ...(a.vds !== undefined ? { vds: num(a.vds, "vds") } : {}), ...(a.corner ? { corner: a.corner } : {}) });
     let applied: string[] = [];
     if (Array.isArray(a.applyTo) && a.applyTo.length) {
-      const ops: PatchOp[] = a.applyTo.map((name: string) => ({ op: "set_params", name, params: { w: sizing.w, l: sizing.l, ...(sizing.m > 1 ? { m: sizing.m } : {}) } }));
+      const ops: PatchOp[] = a.applyTo.map((name: string) => ({ op: "set_params", name, params: { ...sizing.params } }));
       const res = patchProject(t.project, a.cell, ops, t.pdk, { createIfMissing: false });
       if (!res.ok) throw new ToolError(`Sizing found but not applied: ${res.errors.join("; ")}`);
       t.save(res.project);
@@ -184,8 +184,8 @@ export const simTools: ToolDef[] = [
       json: {
         device: dev.id,
         region: inversionRegion(sizing.gmId),
-        sizing: { w_um: sizing.w, l_um: sizing.l, m: sizing.m, id_A: sig(sizing.id), gm_S: sig(sizing.gm), gmId: sig(sizing.gmId), vgs_V: sig(sizing.vgs), vov_V: sig(sizing.vov), ro_ohm: sig(sizing.ro), gmRo: sig(sizing.gmRo), ft_Hz: sig(sizing.ft), idPerW_A_per_um: sig(sizing.idPerW) },
-        table: { source: table.source, l_um: table.l, vds_V: table.vds, corner: table.corner, vth_V: sig(table.vth), wRef_um: table.wRef },
+        sizing: { w_um: sizing.w, l_um: sizing.l, fingers: sizing.fingers, wFinger_um: sizing.wFinger, m: sizing.m, params: sizing.params, id_A: sig(sizing.id), gm_S: sig(sizing.gm), gmId: sig(sizing.gmId), vgs_V: sig(sizing.vgs), vov_V: sig(sizing.vov), ro_ohm: sig(sizing.ro), gmRo: sig(sizing.gmRo), ft_Hz: sig(sizing.ft), ftEstimated: sizing.ftEstimated, idPerW_A_per_um: sig(sizing.idPerW) },
+        table: { source: table.source, ftEstimated: table.ftEstimated, l_um: table.l, vds_V: table.vds, corner: table.corner, vth_V: sig(table.vth), wRef_um: table.wRef },
         ...(sizing.warnings.length ? { warnings: sizing.warnings } : {}),
         ...(applied.length ? { applied } : {}),
       },

@@ -24,11 +24,14 @@ import {
   simEngine,
   simProblems,
   sourceChoices,
+  inputChoices,
   sweepChoices,
+  sweepRunCount,
+  MAX_RUNS,
   type AnalysisId,
 } from "../../../core/model/analyses.ts";
 import { cellDesignVars } from "../../../core/model/circuit.ts";
-import type { DcRange, FrequencyRange, SimOptionSettings, SimSettings } from "../../../core/model/types.ts";
+import type { DcRange, FrequencyRange, SimOptionSettings, SimSettings, SweepAxis } from "../../../core/model/types.ts";
 import { backend } from "../bridge.ts";
 import type { SimulatorInfo } from "../../../core/simulators.ts";
 import { actions, derived, useApp } from "../store.ts";
@@ -36,6 +39,8 @@ import { NumberField, SelectField } from "./Fields.tsx";
 import { Switch } from "./Switch.tsx";
 import { Icon } from "./Icon.tsx";
 import { eng, parseEng } from "../../../core/format.ts";
+import { CONVERGENCE_OPTIONS } from "../../../core/netlist.ts";
+import { MONTE_CARLO_MODE_LABELS, defaultMonteCarloMode, monteCarloMode, monteCarloModes, type MonteCarloMode } from "../../../core/pdk.ts";
 import "./analyses.css";
 import { Select } from "./Select.tsx";
 import { AddonInstallPrompt, useAddonsRevision } from "./Addons.tsx";
@@ -106,6 +111,9 @@ function Pair(props: { label: string; children: [React.ReactNode, React.ReactNod
 }
 
 /** A switch in the same label column as the fields; `about` explains it in the tooltip. */
+/** A whole number of at least `min`, or nothing for an empty or invalid field. */
+const intOrUndefined = (v: number | undefined, min = 1) => (v === undefined || !Number.isFinite(v) ? undefined : Math.max(min, Math.round(v)));
+
 function CheckRow(props: { label: string; text: string; about?: string; checked: boolean; onChange: (on: boolean) => void }) {
   return (
     <div className="sim-row" title={props.about}>
@@ -207,6 +215,7 @@ export function SimSetupBody() {
 
   const sources = sourceChoices(cell, pdk);
   const probes = probeChoices(cell);
+  const inputs = inputChoices(cell, pdk);
   const sweepable = [...sources, { value: "temp", label: "Temperature", unit: "°C" }];
   const unitOfSource = (name: string) => sources.find((s) => s.value === name)?.unit ?? "V";
   /** A fresh range for a source or the temperature, in that quantity's usual span. */
@@ -284,7 +293,7 @@ export function SimSetupBody() {
     const next = Object.fromEntries(Object.entries({ ...options, ...patch }).filter(([, v]) => v !== undefined)) as SimOptionSettings;
     setSim({ options: Object.keys(next).length ? next : undefined });
   };
-  const runs = sim.mc?.on ? sim.mc.runs : sim.sweep?.on ? sim.sweep.count : 1;
+  const runs = sim.mc?.on ? sim.mc.runs : sim.sweep?.on ? sweepRunCount(sim.sweep) : 1;
   const canMc = !!pdk.simulator.ngspice.monteCarlo;
 
   /** The fields of one section. */
@@ -308,7 +317,7 @@ export function SimSetupBody() {
                   </div>
                 </>
               )}
-              <CheckRow label="Phase noise" text="Oscillator phase noise from transient noise" about="Every resistor gets its thermal noise (4kT/R) during the transient; the zero crossings of the output after the settling time give the frequency, the jitter and L(Δf) in dBc/Hz. Simulate a few thousand cycles: the lowest offset is about 2 × f₀ / 1000 per 4000 cycles. A noise scale above 1 lifts the noise over the simulator's numerical noise and is taken off again." checked={!!sim.pnoise?.on} onChange={(v) => setSim({ pnoise: { ...pnV, on: v }, ...(v ? { tran: true } : {}) })} />
+              <CheckRow label="Phase noise" text="Oscillator phase noise from transient noise" about="Every resistor gets its thermal noise (4kT/R) and every transistor its own thermal or shot and 1/f noise, measured from the package's models and following the device's current through the cycle, in every block. The phase of the output after the settling time, filtered around f₀, gives the frequency, the jitter and L(Δf) in dBc/Hz. Simulate a few thousand cycles: the lowest offset is about 2 × f₀ / 1000 per 4000 cycles. A noise scale above 1 lifts the noise over the simulator's numerical noise and is taken off again." checked={!!sim.pnoise?.on} onChange={(v) => setSim({ pnoise: { ...pnV, on: v }, ...(v ? { tran: true } : {}) })} />
               {sim.pnoise?.on && (
                 <>
                   {!engineHasTranNoise(engine) && <p className="notice" data-sim="pnoise-engine">{engine} cannot add noise to a transient. Choose ngspice under Advanced → Engine: no simulator has a phase-noise analysis of its own.</p>}
@@ -317,9 +326,12 @@ export function SimSetupBody() {
                     <SelectField label="Reference" value={pnV.ref ?? ""} options={[{ value: "", label: "Ground (single-ended)" }, ...nets.filter((n) => n.value !== pnV.output)]} onChange={(ref) => setSim({ pnoise: { ...pnV, ref: ref || undefined } })} />
                     <OptionalNumber label="Settling time" unit="s" value={pnV.settle} placeholder="a fifth of the run" onChange={(settle) => setSim({ pnoise: { ...pnV, settle } })} />
                     <NumberField label="Noise scale" value={pnV.scale ?? 1} min={1e-3} onChange={(scale) => setSim({ pnoise: { ...pnV, scale } })} />
-                    <OptionalNumber label="Device noise" unit="A/√Hz" value={pnV.extraDensity} placeholder="none" note="Across the output, for the active devices" onChange={(extraDensity) => setSim({ pnoise: { ...pnV, extraDensity } })} />
+                    <OptionalNumber label="Extra noise" unit="A/√Hz" value={pnV.extraDensity} placeholder="none" note="Across the output" onChange={(extraDensity) => setSim({ pnoise: { ...pnV, extraDensity } })} />
                     <OptionalNumber label="Noise bandwidth" unit="Hz" value={pnV.fmax} placeholder="1 / (4 × time step)" onChange={(fmax) => setSim({ pnoise: { ...pnV, fmax } })} />
                   </div>
+                  <CheckRow label="Transistor noise" text="Thermal or shot noise of every transistor" about="Each MOSFET's drain noise and each bipolar's collector and base shot noise, from its current at each instant (none while it is off). Off, only the resistors and the extra noise remain." checked={pnV.devices ?? true} onChange={(devices) => setSim({ pnoise: { ...pnV, devices } })} />
+                  <CheckRow label="1/f noise" text="Flicker noise of every transistor" about="Up-converted by the oscillator into the 1/Δf³ region close to the carrier. Turn it off to see how much of the phase noise it makes." checked={pnV.flicker ?? true} onChange={(flicker) => setSim({ pnoise: { ...pnV, flicker } })} />
+                  <CheckRow label="Band-pass" text="Read the phase around f₀ only" about="The output is filtered to f₀ ± f₀/2 before its phase is read, as a spectrum analyser sees it. Off, the raw zero crossings fold all additive noise on the output into a flat floor." checked={pnV.filter ?? true} onChange={(filter) => setSim({ pnoise: { ...pnV, filter } })} />
                 </>
               )}
               <CheckRow label="Load-pull" text="Step the load impedance over the Smith chart" about="One transient per load: the load port becomes ZL = Z0 (1 + Γ) / (1 − Γ) at the fundamental. The steady-state tone gives Pout, the gain from the drive's available power, and with the supplies' power the drain efficiency and PAE; the results show the optimum loads and the contours on a Smith chart." checked={!!sim.loadPull?.on} onChange={(v) => setSim({ loadPull: { ...lpV, on: v }, ...(v ? { tran: true } : {}) })} />
@@ -363,7 +375,7 @@ export function SimSetupBody() {
 
           {tab === "ac" && (
             <>
-              <SelectField label="Input source" value={acV.input} options={[...(sources.some((s) => s.value === acV.input) ? [] : [{ value: acV.input, label: acV.input ? `${acV.input} (missing)` : "Choose…", missing: true }]), ...sources]} onChange={(input) => setSim({ ac: { ...acV, input } })} />
+              <SelectField label="Input source" value={acV.input} options={[...(inputs.some((s) => s.value === acV.input) ? [] : [{ value: acV.input, label: acV.input ? `${acV.input} (missing)` : "Choose…", missing: true }]), ...inputs]} onChange={(input) => setSim({ ac: { ...acV, input } })} />
               <Frequency value={acV} onChange={(patch) => setSim({ ac: { ...acV, ...patch } })} />
             </>
           )}
@@ -372,7 +384,8 @@ export function SimSetupBody() {
             <>
               <div className="sim-grid">
                 <SelectField label="Output net" value={noiseV.output} options={[...(nets.some((n) => n.value === noiseV.output) ? [] : [{ value: noiseV.output, label: noiseV.output ? `${noiseV.output.toUpperCase()} (missing)` : "Choose…", missing: true }]), ...nets]} onChange={(output) => setSim({ noise: { ...noiseV, output } })} />
-                <SelectField label="Input source" value={noiseV.input} options={[...(sources.some((s) => s.value === noiseV.input) ? [] : [{ value: noiseV.input, label: noiseV.input ? `${noiseV.input} (missing)` : "Choose…", missing: true }]), ...sources]} onChange={(input) => setSim({ noise: { ...noiseV, input } })} />
+                <SelectField label="Against" title="The output is v(output) − v(this net): ground for a single-ended output, the other side of a differential one." value={noiseV.reference ?? "0"} options={[{ value: "0", label: "Ground" }, ...nets.filter((n) => n.value !== noiseV.output && n.value !== "0")]} onChange={(reference) => setSim({ noise: { ...noiseV, reference: reference === "0" ? undefined : reference } })} />
+                <SelectField label="Input source" value={noiseV.input} options={[...(inputs.some((s) => s.value === noiseV.input) ? [] : [{ value: noiseV.input, label: noiseV.input ? `${noiseV.input} (missing)` : "Choose…", missing: true }]), ...inputs]} onChange={(input) => setSim({ noise: { ...noiseV, input } })} />
               </div>
               <Frequency value={noiseV} onChange={(patch) => setSim({ noise: { ...noiseV, ...patch } })} />
             </>
@@ -435,9 +448,12 @@ export function SimSetupBody() {
             <>
               {!engineHasPz(engine) && <p className="notice" data-sim="pz-engine">{engine} has no pole-zero analysis. Choose ngspice under Advanced → Engine.</p>}
               <div className="sim-grid">
-                <SelectField label="Input net" title="Both nets are taken against ground." value={pzV.input} options={[...(nets.some((n) => n.value === pzV.input) ? [] : [{ value: pzV.input, label: pzV.input ? `${pzV.input.toUpperCase()} (missing)` : "Choose…", missing: true }]), ...nets]} onChange={(input) => setSim({ pz: { ...pzV, input } })} />
+                <SelectField label="Input net" value={pzV.input} options={[...(nets.some((n) => n.value === pzV.input) ? [] : [{ value: pzV.input, label: pzV.input ? `${pzV.input.toUpperCase()} (missing)` : "Choose…", missing: true }]), ...nets]} onChange={(input) => setSim({ pz: { ...pzV, input } })} />
                 <SelectField label="Output net" value={pzV.output} options={[...(nets.some((n) => n.value === pzV.output) ? [] : [{ value: pzV.output, label: pzV.output ? `${pzV.output.toUpperCase()} (missing)` : "Choose…", missing: true }]), ...nets]} onChange={(output) => setSim({ pz: { ...pzV, output } })} />
                 <SelectField label="Transfer" value={pzV.transfer} options={[{ value: "vol", label: "Voltage gain (output / input voltage)" }, { value: "cur", label: "Transimpedance (output voltage / input current)" }]} onChange={(transfer) => setSim({ pz: { ...pzV, transfer } })} />
+                <SelectField label="Input against" value={pzV.inputRef ?? "0"} options={[{ value: "0", label: "Ground" }, ...nets.filter((n) => n.value !== pzV.input && n.value !== "0")]} onChange={(inputRef) => setSim({ pz: { ...pzV, inputRef: inputRef === "0" ? undefined : inputRef } })} />
+                <SelectField label="Output against" value={pzV.outputRef ?? "0"} options={[{ value: "0", label: "Ground" }, ...nets.filter((n) => n.value !== pzV.output && n.value !== "0")]} onChange={(outputRef) => setSim({ pz: { ...pzV, outputRef: outputRef === "0" ? undefined : outputRef } })} />
+                <SelectField label="Find" value={pzV.find ?? "pz"} options={[{ value: "pz", label: "Poles and zeros" }, { value: "pol", label: "Poles only" }, { value: "zer", label: "Zeros only" }]} onChange={(find) => setSim({ pz: { ...pzV, find: find === "pz" ? undefined : (find as "pol" | "zer") } })} />
               </div>
             </>
           )}
@@ -445,31 +461,57 @@ export function SimSetupBody() {
           {tab === "sweep" && (() => {
             const s = sweepV;
             const choices = sweepChoices(cell, pdk, d.env.project.params);
-            const choice = choices.find((c) => c.value === s.target);
-            const unit = choice ? (choice.unit === "um" ? "µm" : choice.unit) : "";
+            /** What one sweep steps and its values: the sweep itself, or the outer sweep. */
+            const axisFields = (a: SweepAxis, set: (next: SweepAxis) => void, label: string) => {
+              const choice = choices.find((c) => c.value === a.target);
+              const unit = choice ? (choice.unit === "um" ? "µm" : choice.unit) : "";
+              return (
+                <>
+                  <SelectField
+                    label={label}
+                    value={a.target}
+                    options={[...(choice ? [] : [{ value: a.target, label: a.target ? `${a.target} (missing)` : "Choose…", missing: true }]), ...choices.map((c) => ({ value: c.value, label: c.label }))]}
+                    onChange={(target) => set({ ...a, target, ...sweepStartStop(target) })}
+                  />
+                  <div className="sim-grid">
+                    <Pair label="Range">
+                      <NumberField label="From" value={a.start} unit={unit} mode={unit === "A" ? "eng" : undefined} onChange={(start) => set({ ...a, start })} />
+                      <NumberField label="To" value={a.stop} unit={unit} mode={unit === "A" ? "eng" : undefined} onChange={(stop) => set({ ...a, stop })} />
+                    </Pair>
+                    <NumberField label="Number of values" value={a.count} integer min={2} max={MAX_RUNS} onChange={(count) => set({ ...a, count })} />
+                    <SelectField label="Spacing" value={a.scale} options={[{ value: "lin", label: "Linear" }, { value: "log", label: "Logarithmic" }]} onChange={(scale) => set({ ...a, scale })} />
+                  </div>
+                </>
+              );
+            };
+            /** A fresh range for a newly chosen quantity: the temperature range, around a device's value, or the supply. */
+            const sweepStartStop = (target: string) => {
+              const c = choices.find((x) => x.value === target);
+              const base = c && target.includes(".") ? cell.parts.find((p) => p.name === target.split(".")[0])?.params?.[target.split(".")[1]] ?? pdk.devices.find((dv) => dv.id === cell.parts.find((p) => p.name === target.split(".")[0])?.device)?.params[target.split(".")[1]]?.default : undefined;
+              if (target === "temp") return { start: temp.min, stop: temp.max };
+              if (base !== undefined) return { start: base, stop: Math.min(base * 4, c?.max ?? base * 4) };
+              if (c?.unit === "A") return { start: 10e-6, stop: 100e-6 };
+              return { start: 0, stop: vdd };
+            };
+            const second = s.second;
             return (
               <>
-                <SelectField
-                  label="Step this"
-                  value={s.target}
-                  options={[...(choice ? [] : [{ value: s.target, label: s.target ? `${s.target} (missing)` : "Choose…", missing: true }]), ...choices.map((c) => ({ value: c.value, label: c.label }))]}
-                  onChange={(target) => {
-                    const c = choices.find((x) => x.value === target);
-                    const base = c && target.includes(".") ? cell.parts.find((p) => p.name === target.split(".")[0])?.params?.[target.split(".")[1]] ?? pdk.devices.find((dv) => dv.id === cell.parts.find((p) => p.name === target.split(".")[0])?.device)?.params[target.split(".")[1]]?.default : undefined;
-                    if (target === "temp") setSim({ sweep: { ...s, target, start: temp.min, stop: temp.max } });
-                    else if (base !== undefined) setSim({ sweep: { ...s, target, start: base, stop: Math.min(base * 4, c?.max ?? base * 4) } });
-                    else if (c?.unit === "A") setSim({ sweep: { ...s, target, start: 10e-6, stop: 100e-6 } });
-                    else setSim({ sweep: { ...s, target, start: 0, stop: vdd } });
+                {axisFields(s, (next) => setSim({ sweep: { ...s, ...next } }), "Step this")}
+                <CheckRow
+                  label="Nested"
+                  text="Repeat for a second quantity"
+                  checked={!!second?.on}
+                  onChange={(on) => {
+                    const other = choices.find((c) => c.value !== s.target)?.value ?? "temp";
+                    const fresh: SweepAxis = { target: other, count: 3, scale: "lin", ...sweepStartStop(other) };
+                    setSim({ sweep: { ...s, second: { ...(second ?? fresh), on } } });
                   }}
                 />
-                <div className="sim-grid">
-                  <Pair label="Range">
-                    <NumberField label="From" value={s.start} unit={unit} mode={unit === "A" ? "eng" : undefined} onChange={(start) => setSim({ sweep: { ...s, start } })} />
-                    <NumberField label="To" value={s.stop} unit={unit} mode={unit === "A" ? "eng" : undefined} onChange={(stop) => setSim({ sweep: { ...s, stop } })} />
-                  </Pair>
-                  <NumberField label="Number of values" value={s.count} integer min={2} max={500} onChange={(count) => setSim({ sweep: { ...s, count } })} />
-                  <SelectField label="Spacing" value={s.scale} options={[{ value: "lin", label: "Linear" }, { value: "log", label: "Logarithmic" }]} onChange={(scale) => setSim({ sweep: { ...s, scale } })} />
-                </div>
+                {second?.on && (
+                  <div>
+                    {axisFields(second, (next) => setSim({ sweep: { ...s, second: { ...second, ...next } } }), "Outer")}
+                  </div>
+                )}
               </>
             );
           })()}
@@ -481,8 +523,21 @@ export function SimSetupBody() {
                   <div className="sim-grid">
                     <NumberField label="Runs" value={mcV.runs} integer min={2} max={500} onChange={(n) => setSim({ mc: { ...mcV, runs: n } })} />
                     <NumberField label="Seed" value={mcV.seed} integer min={1} onChange={(seed) => setSim({ mc: { ...mcV, seed } })} />
+                    {(() => {
+                      const mode: MonteCarloMode = mcV.mode ?? defaultMonteCarloMode(pdk);
+                      const offered = monteCarloModes(pdk);
+                      const options = [
+                        ...(offered.includes(mode) ? [] : [{ value: mode, label: `${MONTE_CARLO_MODE_LABELS[mode]} (not offered)`, missing: true }]),
+                        ...offered.map((m) => ({ value: m, label: MONTE_CARLO_MODE_LABELS[m] })),
+                      ];
+                      return <SelectField label="Varies" value={mode} options={options} title={monteCarloMode(pdk, mode)?.varies} onChange={(m) => setSim({ mc: { ...mcV, mode: m } })} />;
+                    })()}
                   </div>
                 )}
+                {(() => {
+                  const note = monteCarloMode(pdk, mcV.mode ?? defaultMonteCarloMode(pdk))?.note;
+                  return note ? <p className="notice" data-sim="mc-note">{note}</p> : null;
+                })()}
               </>
             ) : (
               <p className="notice">The models that come with {pdk.manifest.name} do not describe manufacturing variation. Use the corner list in the ribbon instead.</p>
@@ -575,6 +630,23 @@ export function SimSetupBody() {
                 <SelectField label="Method" value={options.method ?? ""} options={[{ value: "", label: "Default (trapezoidal)" }, { value: "trap", label: "Trapezoidal" }, { value: "gear", label: "Gear" }]} onChange={(method) => setOption({ method: method === "" ? undefined : method })} />
                 <OptionalNumber label="Max time step" unit="s" value={options.maxStep} placeholder="the time step" onChange={(maxStep) => setOption({ maxStep })} />
               </div>
+              <div className="sec-h" title="ngspice's convergence aids. Leave empty for the simulator's defaults. Xyce takes the iteration limits and steps gmin and sources by itself; VACASK takes the tolerances only.">
+                <span>Convergence</span>
+                <span className="spacer" />
+                {CONVERGENCE_OPTIONS.some((k) => options[k] !== undefined) && <button className="link" data-sim="conv-reset" onClick={() => setOption(Object.fromEntries(CONVERGENCE_OPTIONS.map((k) => [k, undefined])))}>Defaults</button>}
+              </div>
+              <div className="sim-grid" data-sim="convergence">
+                <OptionalNumber label="itl1 (DC iterations)" value={options.itl1} placeholder="100" onChange={(itl1) => setOption({ itl1: intOrUndefined(itl1) })} />
+                <OptionalNumber label="itl2 (DC sweep iterations)" value={options.itl2} placeholder="50" onChange={(itl2) => setOption({ itl2: intOrUndefined(itl2) })} />
+                <OptionalNumber label="itl4 (transient iterations)" value={options.itl4} placeholder="10" onChange={(itl4) => setOption({ itl4: intOrUndefined(itl4) })} />
+                <OptionalNumber label="gminsteps" value={options.gminsteps} placeholder="10" onChange={(gminsteps) => setOption({ gminsteps: intOrUndefined(gminsteps, 0) })} />
+                <OptionalNumber label="srcsteps" value={options.srcsteps} placeholder="10" onChange={(srcsteps) => setOption({ srcsteps: intOrUndefined(srcsteps, 0) })} />
+                <OptionalNumber label="trtol" value={options.trtol} placeholder="7" onChange={(trtol) => setOption({ trtol })} />
+                <OptionalNumber label="gshunt" unit="S" value={options.gshunt} placeholder="none" onChange={(gshunt) => setOption({ gshunt })} />
+                <OptionalNumber label="rshunt" unit="Ω" value={options.rshunt} placeholder="none" onChange={(rshunt) => setOption({ rshunt })} />
+                <OptionalNumber label="cshunt" unit="F" value={options.cshunt} placeholder="none" onChange={(cshunt) => setOption({ cshunt })} />
+              </div>
+              <CheckRow label="noopiter" text="Go straight to gmin stepping" about="Skips the plain Newton iteration of the operating point (ngspice only)." checked={!!options.noopiter} onChange={(v) => setOption({ noopiter: v || undefined })} />
               <NetHintList label="Initial conditions (.ic)" items={sim.ic ?? []} nets={nets} onChange={(ic) => setSim({ ic: ic.length ? ic : undefined })} />
               <NetHintList label="Node bias hints (.nodeset)" items={sim.nodeset ?? []} nets={nets} onChange={(nodeset) => setSim({ nodeset: nodeset.length ? nodeset : undefined })} />
             </>

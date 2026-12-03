@@ -9,7 +9,8 @@ import { computeRatsnest, exportGds, generateLayoutFromCell, runDrc, runLvs, typ
 import { checkChipRing } from "../core/chip-ring.ts";
 import { provideFoundryGds } from "../core/foundry-cells.ts";
 import { readGds, writeGds, type GdsCell } from "../core/gds.ts";
-import { chipCore, chipFinishing, generatePadRing, padRingCircuit, readSubckts, removePadRing, sealRingDepth, sealRingGds, suggestPads, type PadRequest } from "../core/pad-ring.ts";
+import { chipCore, chipFinishing, coreSupplies, domainPadKind, generatePadRing, padRingCircuit, readSubckts, removePadRing, sealRingDepth, sealRingGds, suggestPads, type PadRequest } from "../core/pad-ring.ts";
+import { addPin, addRectangle } from "../core/layout-edit.ts";
 import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
 import type { Pdk } from "../core/pdk.ts";
 import { abstractLef, buildSignoffJob, klayoutLvsSchematicNetlist, lvsBlackBoxes, lvsSchematicNetlist, readSignoffRun, signoffFoundryCells, type SignoffJob, type SignoffRun } from "../core/signoff.ts";
@@ -99,6 +100,47 @@ test("a suggested pad plan gives every signal port a pad and the ring its suppli
   const signals = pads.filter((p) => pr.kinds[p.kind].role === "signal").map((p) => p.net).sort();
   assert.deepEqual(signals, core.ports.filter((p) => p !== "vdd" && p !== "0").sort());
   for (const req of pr.required!) assert.ok(pads.some((p) => p.kind === req), req);
+});
+
+test("a core with a second supply domain gets its own pad for it; one domain stays as it was", () => {
+  // The inverter's core with an analog supply avdd beside vdd, brought out as a pin.
+  const box = { x1: 7400, y1: -400, x2: 7800, y2: 0 };
+  const two = addPin(addRectangle(core, "MET2", box, { net: "avdd" }).layout, { name: "avdd", layer: "MET2", ...box });
+  assert.deepEqual(coreSupplies(core), { supply: "vdd", ground: "0", supplies: ["vdd"], grounds: ["0"] });
+  assert.deepEqual(coreSupplies(two), { supply: "vdd", ground: "0", supplies: ["vdd", "avdd"], grounds: ["0"] });
+  // Named domains win over the guess; the rail is the first named; a net the core lacks is dropped.
+  assert.deepEqual(coreSupplies(two, { supplies: ["avdd", "vdd", "nowhere"] }), { supply: "avdd", ground: "0", supplies: ["avdd", "vdd"], grounds: ["0"] });
+  assert.equal(domainPadKind(ihp), "analog");
+
+  const pads = suggestPads(two, ihp);
+  const avdd = pads.find((p) => p.net === "avdd")!;
+  assert.equal(pr.kinds[avdd.kind].role, "core-supply");
+  assert.equal(pads.filter((p) => pr.kinds[p.kind].role === "core-supply").length, 2);
+  const { layout, notes } = generatePadRing(two, ihp, { pads });
+  const chip = layout.chip!;
+  assert.ok(notes.some((n) => /avdd is a supply domain of its own: the ring's core rail carries vdd/.test(n)), notes.join("\n"));
+  // The avdd pad is the domain pad kind, wired to the avdd core pin; vdd stays on the ring's rail.
+  assert.deepEqual(chip.domains!.map((d) => [d.net, d.role, d.rail, d.pads.length]), [["vdd", "supply", true, 1], ["avdd", "supply", false, 1], ["0", "ground", true, 1]]);
+  const avddPad = chip.pads.find((p) => p.id === chip.domains![1].pads[0])!;
+  assert.equal(avddPad.kind, "analog");
+  assert.ok(Object.values(avddPad.nets).includes("avdd"));
+  assert.equal(chip.supply, "vdd");
+  assert.deepEqual(checkChipRing(layout), []);
+  assert.deepEqual(runDrc(layout).map((v) => v.message), []);
+  // A ring of one domain is unchanged: no domain list, and a supply pad naming the rail is a plain supply pad.
+  const one = generatePadRing(core, ihp, { pads: suggestPads(core, ihp) });
+  assert.equal(one.layout.chip!.domains, undefined);
+  const named = generatePadRing(core, ihp, { pads: suggestPads(core, ihp).map((p) => (p.kind === "vdd" ? { ...p, net: "vdd" } : p)) });
+  assert.deepEqual(named.layout.chip!.pads.map((p) => [p.kind, p.nets]), one.layout.chip!.pads.map((p) => [p.kind, p.nets]));
+  // A domain with no pad is named in the notes; a pad on a net that is no domain, or a package with no pad for a second domain, is refused with what to do.
+  const missing = generatePadRing(two, ihp, { pads: pads.filter((p) => p.net !== "avdd") });
+  assert.ok(missing.notes.some((n) => /supply domain avdd has no pad: add a core supply pad serving avdd/.test(n)), missing.notes.join("\n"));
+  assert.throws(() => generatePadRing(two, ihp, { pads: pads.map((p) => (p.net === "avdd" ? { ...p, net: "in" } : p)) }), /serves "in", which is not one of the core's supply domains \(vdd, avdd\)/);
+  const noDomainPad: Pdk = structuredClone(ihp);
+  for (const k of Object.values(noDomainPad.layout!.padRing!.kinds)) if (/analog/i.test(k.label)) k.label = "Pass-through";
+  delete noDomainPad.layout!.padRing!.domainPad;
+  assert.equal(domainPadKind(noDomainPad), undefined);
+  assert.throws(() => generatePadRing(two, noDomainPad, { pads: pads.map((p) => (p.net && pr.kinds[p.kind].role === "signal" ? { ...p, kind: "input" } : p)) }), /declares no pad to bring a second domain in on its own.*domainPad/);
 });
 
 test("the ring closes around the core: corners, pads and fillers abut on every side, the core is wired to its pads, and the built-in checks pass", () => {

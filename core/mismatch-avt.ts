@@ -8,9 +8,10 @@
 // copies together (a global process draw) does not widen it. AVt = σ · √(W·L), checked at a
 // couple of sizes: Pelgrom scaling holds when AVt comes out the same at each.
 //
-// The PDK's Monte Carlo mode (simulator.ngspice.monteCarlo) is used as is, plus
-// `simulator.ngspice.mismatch.replace` where that mode leaves device mismatch off. A PDK whose
-// models carry no mismatch gives a spread of zero: no AVt, and the oxide estimate stays
+// The PDK's "mismatch" Monte Carlo mode (simulator.ngspice.monteCarlo.modes.mismatch) is used:
+// device mismatch only, at the default corner. An older single-mode package uses its one mode,
+// plus `simulator.ngspice.mismatch.replace` where that mode leaves device mismatch off. A PDK
+// whose models carry no mismatch gives a spread of zero: no AVt, and the oxide estimate stays
 // (core/sensitivity.ts estimateAvt).
 //
 // The netlist and statistics here are pure; `measureAvt` runs ngspice (core/ngspice.ts).
@@ -72,6 +73,9 @@ export function avtCircuit(dev: PdkDevice, size: AvtSize, count = AVT_COUNT, iUn
 
 /** The Monte Carlo netlist for one size, with the PDK's mismatch switches applied. */
 export function avtNetlist(pdk: Pdk, dev: PdkDevice, size: AvtSize, seed: number, count = AVT_COUNT): string {
+  if (pdk.simulator.ngspice.monteCarlo?.modes) {
+    return buildNetlist(avtCircuit(dev, size, count), pdk, { monteCarlo: { seed, mode: "mismatch" }, save: "nets" });
+  }
   const netlist = buildNetlist(avtCircuit(dev, size, count), pdk, { monteCarlo: { seed }, save: "nets" });
   return (pdk.simulator.ngspice.mismatch?.replace ?? []).reduce((t, [from, to]) => t.replaceAll(from, to), netlist);
 }

@@ -101,7 +101,7 @@ function layerTitle(pdk: Pdk, l: LayerName) {
 }
 
 /** Windows of `size` stepped by `step` over `area`, the last row and column flush with its far edges. */
-function windowsOver(area: Box, size: number, step: number): Box[] {
+export function windowsOver(area: Box, size: number, step: number): Box[] {
   const w = area.x2 - area.x1, h = area.y2 - area.y1;
   if (w <= size && h <= size) return [area];
   const starts = (lo: number, span: number) => {

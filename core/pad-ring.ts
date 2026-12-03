@@ -34,7 +34,11 @@ export interface PadRequest {
   /** A pad kind of the package (`layout.padRing.kinds`). */
   kind: string;
   side: PadSide;
-  /** The core net on the pad's main core pin (signal pads). */
+  /**
+   * The core net on the pad's main core pin (signal pads). On a core supply or ground pad, the
+   * supply domain it serves: the ring's core rail net (the default), or another of the core's
+   * supply or ground nets, which then comes in on its own domain pad (`layout.padRing.domainPad`).
+   */
   net?: string;
   /** Nets on the pad's other core pins, by pin name (an output pad's enable, ...). */
   nets?: Record<string, string>;
@@ -46,9 +50,16 @@ export interface PadRingOptions {
   die?: { width: number; height: number };
   /** Draw the seal ring (default: when the package has one). */
   sealRing?: boolean;
-  /** The core's supply and ground nets (default: guessed from the core's ports). */
+  /** The core's supply and ground nets the ring's core rails carry (default: guessed from the core's ports). */
   supply?: string;
   ground?: string;
+  /**
+   * Every supply and ground domain of the core (vdda and vddd, vssa and vssd, ...), the rail
+   * nets first; default: every port named like a supply or a ground. The others each need a pad
+   * of their own: the ring's rails carry one supply and one ground.
+   */
+  supplies?: string[];
+  grounds?: string[];
   /** Name of the chip cell (default `<core>_chip`). */
   name?: string;
 }
@@ -60,12 +71,39 @@ export interface PadRingResult {
   notes: string[];
 }
 
-/** The core's supply and ground nets: given, else guessed from its ports (and the ground "0"). */
-export function coreSupplies(core: LayoutCell, opts: { supply?: string; ground?: string } = {}): { supply?: string; ground?: string } {
+const SUPPLY_NAME = /^(vdd|vcc|vdda|vddd|avdd|dvdd|vpwr|vccd\d?|vdd\d)$/i;
+const SUPPLY_LIKE = /^(vdd|vcc|vpwr|avdd|dvdd)[a-z0-9_]{0,4}$/i;
+const GROUND_NAME = /^(vss|gnd|vssa|vssd|agnd|dgnd|vgnd|vssd\d?)$/i;
+const GROUND_LIKE = /^(vss|gnd|agnd|dgnd|vgnd)[a-z0-9_]{0,4}$/i;
+
+/** The supply and ground domains of a core: the nets the ring's core rails carry, and every other supply and ground domain. */
+export interface CoreSupplies {
+  supply?: string;
+  ground?: string;
+  /** Every supply domain, the rail's first. */
+  supplies: string[];
+  /** Every ground domain, the rail's first. */
+  grounds: string[];
+}
+
+/**
+ * The core's supply and ground nets: given, else guessed from its ports (and the ground "0"),
+ * with every supply and ground domain it has (a core with vdda and vddd has two).
+ */
+export function coreSupplies(core: LayoutCell, opts: { supply?: string; ground?: string; supplies?: string[]; grounds?: string[] } = {}): CoreSupplies {
   const ports = core.ports;
-  const supply = opts.supply ?? ports.find((p) => /^(vdd|vcc|vdda|vddd|avdd|dvdd|vpwr|vccd\d?|vdd\d)$/i.test(p)) ?? ports.find((p) => /^v(dd|cc)/i.test(p));
-  const ground = opts.ground ?? (ports.includes("0") ? "0" : ports.find((p) => /^(vss|gnd|vssa|vssd|agnd|dgnd|vgnd|vssd\d?)$/i.test(p)) ?? ports.find((p) => /^(v?ss|gnd)/i.test(p)));
-  return { ...(supply ? { supply } : {}), ...(ground ? { ground } : {}) };
+  const supply = opts.supply ?? opts.supplies?.[0] ?? ports.find((p) => SUPPLY_NAME.test(p)) ?? ports.find((p) => /^v(dd|cc)/i.test(p));
+  const ground = opts.ground ?? opts.grounds?.[0] ?? (ports.includes("0") ? "0" : ports.find((p) => GROUND_NAME.test(p)) ?? ports.find((p) => /^(v?ss|gnd)/i.test(p)));
+  const domains = (first: string | undefined, given: string[] | undefined, like: RegExp, other: string | undefined) =>
+    [...new Set([...(first ? [first] : []), ...(given ?? ports.filter((p) => like.test(p)))])].filter((n) => n !== other && (n === first || ports.includes(n)));
+  return { ...(supply ? { supply } : {}), ...(ground ? { ground } : {}), supplies: domains(supply, opts.supplies, SUPPLY_LIKE, ground), grounds: domains(ground, opts.grounds, GROUND_LIKE, supply) };
+}
+
+/** The pad kind that brings a further supply or ground domain in on its own: the package's `domainPad`, else its analog signal pad. */
+export function domainPadKind(pdk: Pdk): string | undefined {
+  const pr = padRingOf(pdk);
+  if (pr.domainPad && pr.kinds[pr.domainPad]?.role === "signal" && (pr.kinds[pr.domainPad].core?.length ?? 0) >= 1) return pr.domainPad;
+  return Object.entries(pr.kinds).find(([, k]) => k.role === "signal" && /analog/i.test(k.label))?.[0];
 }
 
 /**
@@ -73,9 +111,11 @@ export function coreSupplies(core: LayoutCell, opts: { supply?: string; ground?:
  * ordered along the side as the pins are, then the ring's supply pads (a core supply, a core
  * ground and the I/O supplies) on the sides with the fewest pads.
  */
-export function suggestPads(core: LayoutCell, pdk: Pdk, opts: { supply?: string; ground?: string } = {}): PadRequest[] {
+export function suggestPads(core: LayoutCell, pdk: Pdk, opts: { supply?: string; ground?: string; supplies?: string[]; grounds?: string[] } = {}): PadRequest[] {
   const pr = padRingOf(pdk);
-  const { supply, ground } = coreSupplies(core, opts);
+  const { supply, ground, supplies, grounds } = coreSupplies(core, opts);
+  // A further supply or ground domain comes in on a supply or ground pad naming it (generatePadRing gives it its own pad).
+  const domainRole = (net: string) => (net !== supply && supplies.includes(net) ? "core-supply" : net !== ground && grounds.includes(net) ? "core-ground" : null);
   const kindOf = (role: PdkPadKind["role"]) => Object.entries(pr.kinds).find(([, k]) => k.role === role)?.[0];
   const signal = Object.entries(pr.kinds).find(([, k]) => k.role === "signal" && /analog/i.test(k.label))?.[0] ?? kindOf("signal");
   const b = core.bbox, mx = (b.x1 + b.x2) / 2, my = (b.y1 + b.y2) / 2;
@@ -89,7 +129,9 @@ export function suggestPads(core: LayoutCell, pdk: Pdk, opts: { supply?: string;
   for (const net of core.ports) {
     if (net === supply || net === ground || !signal) continue;
     const e = edgeOf(net);
-    if (e) out.push({ kind: signal, net, ...e });
+    const dr = domainRole(net);
+    const dk = dr ? kindOf(dr) : undefined;
+    if (e) out.push({ kind: dk && domainPadKind(pdk) ? dk : signal, net, ...e });
   }
   // The core's supply and ground pads go on the side their core pin faces (their tie runs there).
   for (const role of ["core-supply", "core-ground"] as const) {
@@ -160,7 +202,27 @@ export function generatePadRing(core: LayoutCell, pdk: Pdk, opts: PadRingOptions
   const grid = pdk.layout?.grid && pdk.layout.grid > 0 ? pdk.layout.grid : 5;
   const snap = (v: number) => Math.round(v / grid) * grid;
   const notes: string[] = [];
-  const { supply, ground } = coreSupplies(core, opts);
+  const { supply, ground, supplies, grounds } = coreSupplies(core, opts);
+  // A supply or ground pad naming another domain than the ring's rails is that domain's own pad.
+  const domainKind = domainPadKind(pdk);
+  const requested = opts.pads;
+  opts = {
+    ...opts,
+    pads: requested.map((p, i) => {
+      const k = pr.kinds[p.kind];
+      if (!k || (k.role !== "core-supply" && k.role !== "core-ground") || !p.net) return p;
+      const rail = k.role === "core-supply" ? supply : ground;
+      if (p.net === rail) {
+        const { net: _n, ...rest } = p;
+        return rest;
+      }
+      const domain = k.role === "core-supply" ? supplies : grounds;
+      if (!domain.includes(p.net)) throw new Error(`Pad ${i + 1} (${k.label}) serves "${p.net}", which is not one of the core's ${k.role === "core-supply" ? "supply" : "ground"} domains (${domain.join(", ") || "none"}). Pick one of them, or name "${p.net}" among the ${k.role === "core-supply" ? "supplies" : "grounds"}, then generate again.`);
+      if (!domainKind) throw new Error(`Pad ${i + 1} (${k.label}) serves ${p.net}, but the ring's core rail carries ${rail ?? "nothing"} and the ${pr.library} library declares no pad to bring a second domain in on its own. Give the package a \`layout.padRing.domainPad\` (a signal pad kind), or use ${rail} for this pad, then generate again.`);
+      notes.push(`${p.net} is a ${k.role === "core-supply" ? "supply" : "ground"} domain of its own: the ring's core rail carries ${rail}, so pad ${i + 1} brings ${p.net} in on its own pad (${pr.kinds[domainKind].label.toLowerCase()}) wired to its core pin.`);
+      return { kind: domainKind, side: p.side, net: p.net };
+    }),
+  };
   const withSeal = opts.sealRing ?? !!pdk.layout?.sealRing;
   if (withSeal && !pdk.layout?.sealRing) throw new Error(chipFinishing(pdk).sealRingNote!);
   const H = pr.route.horizontal, V = pr.route.vertical;
@@ -200,7 +262,11 @@ export function generatePadRing(core: LayoutCell, pdk: Pdk, opts: PadRingOptions
     return nets;
   });
   const reached = new Set(padNets.flatMap((n) => Object.values(n)));
-  for (const port of core.ports) if (port !== supply && port !== ground && !reached.has(port)) notes.push(`Core port ${port} has no pad; it stays inside the chip.`);
+  for (const port of core.ports) {
+    if (port === supply || port === ground || reached.has(port)) continue;
+    const domain = supplies.includes(port) ? "supply" : grounds.includes(port) ? "ground" : null;
+    notes.push(domain ? `The core's ${domain} domain ${port} has no pad: add a core ${domain} pad serving ${port} (it comes in on its own pad), then generate again.` : `Core port ${port} has no pad; it stays inside the chip.`);
+  }
 
   // Sizes.
   const depth = pr.depth, edge = pr.edge, site = pr.site;
@@ -397,7 +463,16 @@ export function generatePadRing(core: LayoutCell, pdk: Pdk, opts: PadRingOptions
     { id: newShapeId("b"), layer: "BOUNDARY", ...die, role: "cell" },
   ];
   const rails = Object.fromEntries(Object.keys(pr.rails).map((r) => [r, ioNet(r)]));
-  const chip: ChipRing = { die, core: coreRef.id, library: pr.library, pads: chipPads, sealRing: withSeal, ...(supply ? { supply } : {}), ...(ground ? { ground } : {}), rails };
+  // Every supply and ground domain with the pads that serve it: the rail's through the ring, the others through their own pads.
+  const domainList: NonNullable<ChipRing["domains"]> = [
+    ...supplies.map((net) => ({ net, role: "supply" as const })),
+    ...grounds.map((net) => ({ net, role: "ground" as const })),
+  ].map((d) => ({
+    ...d,
+    rail: d.net === supply || d.net === ground,
+    pads: chipPads.filter((p) => (d.net === supply ? pr.kinds[p.kind]?.role === "core-supply" : d.net === ground ? pr.kinds[p.kind]?.role === "core-ground" : pr.kinds[p.kind]?.role === "signal" && Object.values(p.nets).includes(d.net))).map((p) => p.id),
+  }));
+  const chip: ChipRing = { die, core: coreRef.id, library: pr.library, pads: chipPads, sealRing: withSeal, ...(supply ? { supply } : {}), ...(ground ? { ground } : {}), rails, ...(domainList.length > 2 || supplies.length > 1 || grounds.length > 1 ? { domains: domainList } : {}) };
   const layout: LayoutCell = {
     name,
     pdk: pdk.id,

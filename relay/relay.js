@@ -53,7 +53,29 @@ export const DEFAULTS = {
   rate: 120,
   /** Minutes an empty room is kept in memory. */
   idleMinutes: 60,
+  /**
+   * Behind a reverse proxy (nginx, Caddy, a load balancer) every connection comes from the
+   * proxy's address, so the per-address limit would count everyone as one. With this on, the
+   * client's address is read from X-Forwarded-For instead. Leave it off when people connect to
+   * the relay directly: anyone can send that header.
+   */
+  trustProxy: false,
 };
+
+/**
+ * The address a connection counts against for the per-address limit: the socket's peer, or with
+ * `trustProxy` the last address in X-Forwarded-For (the one the trusted proxy added; earlier
+ * entries come from the client and could be anything).
+ */
+export function clientAddress(req, trustProxy = false) {
+  const socketIp = req?.socket?.remoteAddress || "unknown";
+  if (!trustProxy) return socketIp;
+  const header = req?.headers?.["x-forwarded-for"];
+  const value = Array.isArray(header) ? header.join(",") : header;
+  if (!value) return socketIp;
+  const hops = String(value).split(",").map((h) => h.trim()).filter(Boolean);
+  return hops.at(-1) || socketIp;
+}
 
 function awarenessExceedsLimit(update, controlled, maxClients) {
   const dec = decoding.createDecoder(update);
@@ -492,7 +514,7 @@ export function startRelay(options = {}) {
   const wss = new WebSocketServer({ server: http, maxPayload: config.maxMessage });
 
   wss.on("connection", (ws, req) => {
-    const ip = req.socket?.remoteAddress || "unknown";
+    const ip = clientAddress(req, config.trustProxy);
     if (totalConnections >= config.maxConnections) {
       refuse(ws, "server-full");
       return;

@@ -6,6 +6,7 @@
 // can be imported by UI code without pulling in the file system.
 
 import { parseXyceHbFd, parseXyceHbTd, xyceHeaderColumns } from "./harmonic-balance.ts";
+import { parseEng } from "./format.ts";
 import type { Pdk } from "./pdk.ts";
 import SIMULATOR_META from "./simulators.json" with { type: "json" };
 import { parseTouchstone, portsFromFileName } from "./touchstone.ts";
@@ -261,6 +262,7 @@ function xyceOptions(line: string, warnings: string[]): string[] {
   const device: string[] = [];
   const timeint: string[] = [];
   const nonlin: string[] = [];
+  const nonlinTran: string[] = [];
   for (const kv of line.replace(/^\.options?\s*/i, "").split(/\s+/).filter(Boolean)) {
     const [k, v] = kv.split("=");
     const key = k.toLowerCase();
@@ -270,11 +272,17 @@ function xyceOptions(line: string, warnings: string[]): string[] {
     else if (key === "vntol") nonlin.push(`deltaxtol=${v}`);
     else if (key === "method") timeint.push(`method=${v?.toLowerCase() === "gear" ? "gear" : "trap"}`);
     else if (key === "seed") out.push(`.options sampling seed=${v}`);
+    // Newton step limits: Xyce's DC (nonlin) and transient (nonlin-tran) MAXSTEP.
+    else if (key === "itl1") nonlin.push(`maxstep=${v}`);
+    else if (key === "itl4") nonlinTran.push(`maxstep=${v}`);
+    // Xyce falls back to gmin and source stepping (continuation) on its own when Newton fails.
+    else if (key === "gminsteps" || key === "srcsteps" || key === "noopiter") warnings.push(`Option ${kv} was left out: Xyce chooses its own gmin and source stepping when the operating point does not converge.`);
     else warnings.push(`Option ${kv} has no Xyce equivalent and was left out.`);
   }
   if (device.length) out.push(`.options device ${device.join(" ")}`);
   if (timeint.length) out.push(`.options timeint ${timeint.join(" ")}`);
   if (nonlin.length) out.push(`.options nonlin ${nonlin.join(" ")}`);
+  if (nonlinTran.length) out.push(`.options nonlin-tran ${nonlinTran.join(" ")}`);
   return out;
 }
 
@@ -283,20 +291,83 @@ function xyceOptions(line: string, warnings: string[]): string[] {
  * (`P... p n [dc V] port=1 z0=50 [sin(...)]`): its bias and transient stimulus stay on it, so
  * a port driven by RF power still drives .tran and .hb.
  */
-function xycePort(line: string): string | null {
+function xycePort(line: string, keepAc = true): string | null {
   const m = /^v(\S+)\s+(\S+)\s+(\S+)\s+(.*)$/i.exec(line);
   if (!m || !/\bportnum\b/i.test(m[4])) return null;
   const rest = m[4];
   const num = /\bportnum\s*=?\s*(\d+)/i.exec(rest)?.[1] ?? "1";
   const z0 = /\bz0\s*=?\s*([^\s]+)/i.exec(rest)?.[1] ?? "50";
   const dc = /\bdc\s+([^\s]+)/i.exec(rest)?.[1];
+  const ac = /\bac\s+([^\s]+)(?:\s+([-+]?[0-9.][^\s]*))?/i.exec(rest);
   const tran = /\b(sin|pulse|pwl)\s*\([^)]*\)/i.exec(rest)?.[0];
   const parts = [`P${m[1]} ${m[2]} ${m[3]}`];
-  // A non-zero bias stays on the port; .lin makes its own small-signal excitation, so "ac" is left out.
+  // A non-zero bias stays on the port.
   if (dc !== undefined && Number(dc) !== 0) parts.push(`dc ${dc}`);
+  // The small-signal stimulus stays too, so a port drives .ac and is the input of .noise; an
+  // S-parameter run (.lin) makes its own excitation, so there it is left out.
+  if (keepAc && ac && Number(ac[1]) !== 0) parts.push(`ac ${ac[1]}${ac[2] !== undefined ? ` ${ac[2]}` : ""}`);
   parts.push(`port=${num} z0=${z0}`);
   if (tran) parts.push(tran);
   return parts.join(" ");
+}
+
+/**
+ * ngspice's switch model (`.model m sw vt= vh= ron= roff=`, abrupt with hysteresis) as Xyce's
+ * VSWITCH (`von`/`voff`, a smooth transition between them, no hysteresis). The switch line
+ * itself (`S… p n cp cn model`) is the same in both.
+ */
+export function xyceSwitchModel(line: string): { line: string; warning: string } | null {
+  const m = /^\.model\s+(\S+)\s+sw\b(.*)$/i.exec(line.trim());
+  if (!m) return null;
+  const param = (k: string) => {
+    const v = new RegExp(`\\b${k}\\s*=\\s*([^\\s)]+)`, "i").exec(m[2])?.[1];
+    const n = v === undefined ? NaN : parseEng(v) ?? NaN;
+    return Number.isFinite(n) ? n : undefined;
+  };
+  const vt = param("vt") ?? 0;
+  const vh = Math.abs(param("vh") ?? 0);
+  const band = Math.max(vh, 1e-3);
+  const ron = param("ron") ?? 1;
+  const roff = param("roff") ?? 1e12;
+  return {
+    line: `.model ${m[1]} vswitch von=${vt + band} voff=${vt - band} ron=${ron} roff=${roff}`,
+    warning: `Switch model ${m[1]}: Xyce's switch has no hysteresis; it turns on smoothly between ${vt - band} V and ${vt + band} V instead of at ${vt} V ± ${vh} V. Choose ngspice where the hysteresis matters.`,
+  };
+}
+
+/** ngspice-only functions in a behavioral source, with Xyce's name where it has one. */
+const NGSPICE_ONLY_B: { re: RegExp; xyce?: string; name: string }[] = [
+  { re: /\bu\s*\(/gi, xyce: "stp(", name: "u()" },
+  { re: /\bternary_fcn\s*\(/gi, name: "ternary_fcn()" },
+  { re: /\bpwl\s*\(/gi, name: "pwl()" },
+  { re: /\bnint\s*\(/gi, name: "nint()" },
+];
+
+/**
+ * A behavioral source (`B… p n V = expr`) that uses what Xyce cannot read: ngspice's `u()` becomes
+ * Xyce's `stp()`; device vectors (`@m1[id]`) and the other ngspice-only functions are kept as they
+ * are and reported, since Xyce will refuse them. Null when the line needs nothing.
+ */
+export function xyceBehavioralProblem(line: string): { line: string; warning: string } | null {
+  const name = line.split(/\s+/)[0];
+  let out = line;
+  const renamed: string[] = [];
+  const unsupported: string[] = [];
+  for (const f of NGSPICE_ONLY_B) {
+    f.re.lastIndex = 0;
+    if (!f.re.test(out)) continue;
+    f.re.lastIndex = 0;
+    if (f.xyce) {
+      out = out.replace(f.re, f.xyce);
+      renamed.push(`${f.name} → ${f.xyce})`);
+    } else unsupported.push(f.name);
+  }
+  if (/@[a-z]/i.test(line)) unsupported.push("device vectors (@…)");
+  if (!renamed.length && !unsupported.length) return null;
+  const parts: string[] = [];
+  if (renamed.length) parts.push(`${renamed.join(", ")} was rewritten for Xyce`);
+  if (unsupported.length) parts.push(`${unsupported.join(", ")} ${unsupported.length === 1 ? "is" : "are"} ngspice-only and Xyce will refuse ${unsupported.length === 1 ? "it" : "them"}; rewrite the expression without ${unsupported.length === 1 ? "it" : "them"} or choose ngspice`);
+  return { line: out, warning: `Behavioral source ${name}: ${parts.join("; ")}.` };
 }
 
 /**
@@ -415,6 +486,9 @@ export function adaptForXyce(netlist: string, opts: AdaptOptions = {}): AdaptedN
   let hasHb = false;
   let sawEnd = false;
   let inControl = false;
+  let savedDeviceWarned = false;
+  let hasOp = false;
+  const spRun = /^\.sp\b/im.test(netlist);
   for (const raw of lines) {
     const line = raw.trim();
     const low = line.toLowerCase();
@@ -435,7 +509,15 @@ export function adaptForXyce(netlist: string, opts: AdaptOptions = {}): AdaptedN
       sawEnd = true;
       continue;
     }
-    if (low.startsWith(".save") || low.startsWith(".probe")) continue; // Xyce writes every node to the raw file.
+    if (low.startsWith(".save") || low.startsWith(".probe")) {
+      // Xyce writes every node and source current to the raw file; ngspice's device vectors it cannot.
+      const vecs = line.match(/@[^\s]+/g);
+      if (vecs?.length && !savedDeviceWarned) {
+        savedDeviceWarned = true;
+        warnings.push(`Device vectors such as ${vecs[0]} (device pin currents, saved with .save @…) are ngspice-only; Xyce does not write them. Choose ngspice to plot them.`);
+      }
+      continue;
+    }
     if (low.startsWith(".pz ") || low === ".pz") {
       warnings.push("Pole-zero analysis (.pz) is not supported by Xyce and was left out; choose ngspice for .pz.");
       continue;
@@ -487,7 +569,24 @@ export function adaptForXyce(netlist: string, opts: AdaptOptions = {}): AdaptedN
     }
     if (low.startsWith(".op")) {
       out.push(".op");
+      hasOp = true;
       continue;
+    }
+    if (low.startsWith(".model")) {
+      const sw = xyceSwitchModel(line);
+      if (sw) {
+        out.push(sw.line);
+        warnings.push(sw.warning);
+        continue;
+      }
+    }
+    if (/^b/i.test(line)) {
+      const problem = xyceBehavioralProblem(line);
+      if (problem) {
+        warnings.push(problem.warning);
+        out.push(problem.line);
+        continue;
+      }
     }
     if (low.startsWith(".sp ") || low === ".sp") {
       // Xyce computes S-parameters from an AC sweep with .lin and P ports.
@@ -501,7 +600,7 @@ export function adaptForXyce(netlist: string, opts: AdaptOptions = {}): AdaptedN
       continue;
     }
     if (/^v/i.test(line)) {
-      const port = xycePort(line);
+      const port = xycePort(line, !spRun);
       if (port) {
         out.push(port);
         continue;
@@ -519,6 +618,8 @@ export function adaptForXyce(netlist: string, opts: AdaptOptions = {}): AdaptedN
     out.push(...buildHarmonicBalanceDirective(opts.hb.tones, opts.hb));
     prints.push(hbPrint);
   }
+  // A bare .op writes nothing to the output file in Xyce; on its own, its DC print carries the operating point.
+  if (hasOp && !prints.length && !hasHb) prints.push(".print dc format=raw v(*) i(*)");
   if (hasSp) warnings.push("S-parameters are written as a Touchstone file next to the netlist (circuit.cir.s2p).");
   out.push(...[...new Set(prints)], ".end", "");
   if (!sawEnd) warnings.push("The netlist had no .end line; one was added.");
@@ -543,16 +644,33 @@ const VACASK_PRIMITIVE: Record<string, { model: string; value?: string; ports: n
   g: { model: "vccs", value: "gain", ports: 4 },
 };
 
+/** What the elements VACASK has no device for are, for the warning that leaves them out. */
+const VACASK_UNSUPPORTED: Record<string, string> = {
+  s: "voltage-controlled switch",
+  w: "current-controlled switch",
+  h: "current-controlled voltage source",
+  f: "current-controlled current source",
+  k: "inductor coupling",
+  t: "transmission line",
+  o: "lossy transmission line",
+  b: "behavioral source",
+  a: "XSPICE code model",
+};
+
 function vacaskSource(name: string, nodes: string[], rest: string, warnings: string[]): string {
   const params: string[] = [];
   const dc = /\bdc\s+([^\s]+)/i.exec(rest)?.[1];
-  const ac = /\bac\s+([^\s]+)/i.exec(rest)?.[1];
+  const acm = /\bac\s+([^\s]+)(?:\s+([-+]?[0-9.][^\s]*))?/i.exec(rest);
+  const ac = acm?.[1];
+  const acPhase = acm?.[2];
   const pulse = /\bpulse\s*\(([^)]*)\)/i.exec(rest)?.[1];
   const sin = /\bsin\s*\(([^)]*)\)/i.exec(rest)?.[1];
   const pwl = /\bpwl\s*\(([^)]*)\)/i.exec(rest)?.[1];
   if (dc) params.push(`dc=${dc}`);
   else if (/^[-+0-9.]/.test(rest.trim()) && !pulse && !sin && !pwl) params.push(`dc=${rest.trim().split(/\s+/)[0]}`);
   if (ac) params.push(`mag=${ac}`);
+  // VACASK's AC phase is in degrees, as in SPICE.
+  if (ac && acPhase !== undefined && Number(acPhase) !== 0) params.push(`phase=${acPhase}`);
   if (pulse) {
     const [v1, v2, td, tr, tf, pw, per] = pulse.trim().split(/[\s,]+/);
     params.push(`type="pulse"`, `val0=${v1}`, `val1=${v2}`, `delay=${td ?? 0}`, `rise=${tr ?? 0}`, `fall=${tf ?? 0}`, `width=${pw ?? 0}`, `period=${per ?? 0}`);
@@ -683,6 +801,10 @@ export function adaptForVacask(netlist: string, opts: AdaptOptions = {}): Adapte
       out.push(`model ${p[1]} ${p[2]} ${vacaskParams(p.slice(3).join(" ").replace(/[()]/g, " "))}`.trim());
       continue;
     }
+    if (low.startsWith(".pz ") || low === ".pz") {
+      warnings.push("Pole-zero analysis (.pz) is not available in VACASK and was left out. Choose ngspice under Advanced → Engine for poles and zeros.");
+      continue;
+    }
     if (low.startsWith(".tran") || low.startsWith(".ac") || low.startsWith(".dc") || low.startsWith(".op") || low.startsWith(".noise") || low.startsWith(".sp")) {
       if (opts.hb && low.startsWith(".tran")) {
         warnings.push("VACASK has no harmonic balance in this release; the transient analysis was kept instead.");
@@ -739,7 +861,7 @@ export function adaptForVacask(netlist: string, opts: AdaptOptions = {}): Adapte
       out.push(`${name} (${nodes.join(" ")}) ${model} ${vacaskParams(tokens.slice(2 + ports).join(" "))}`.trim());
       continue;
     }
-    warnings.push(`Element ${name} (${letter.toUpperCase()}) has no VACASK equivalent and was left out.`);
+    warnings.push(`Element ${name} (${VACASK_UNSUPPORTED[letter] ?? letter.toUpperCase()}) has no VACASK equivalent and was left out; the results will not include it. Choose ngspice under Advanced → Engine to simulate it.`);
   }
   if (globals.length) out.splice(2, 0, `global ${globals.filter((g) => g !== "0").join(" ")}`);
   out.push("", "control");

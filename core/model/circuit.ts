@@ -25,7 +25,6 @@ import { compileVerilogSubckt, parseVerilog } from "../verilog.ts";
 import { toAnalyses } from "./analyses.ts";
 import { connectivity, type Connectivity } from "./connectivity.ts";
 import { dbmToPeakVoltage } from "../rf.ts";
-import { resistorNoiseDensity } from "../rf-phase-noise.ts";
 import { sparamPorts, sparamSubckt } from "./sparam.ts";
 import { cellPorts, DEFAULT_VERILOG, PASSIVE_DEFAULT, sparamLayout, supplyNetName, type Env } from "./symbols.ts";
 import { isControlled, isElectrical, isSource, type Cell, type Part, type Volt } from "./types.ts";
@@ -445,25 +444,6 @@ function cellScope(cell: Cell): Pick<Circuit, "ports" | "offChip"> {
   return { ...(ports.length ? { ports } : {}), ...(offChip.length ? { offChip } : {}) };
 }
 
-/**
- * The white noise currents a phase-noise transient adds (`sim.pnoise`): √(4kT/R)·scale in
- * parallel with every top-level resistor, and `extraDensity`·scale between the output and its
- * reference. Bandwidth `fmax`, by default a quarter of 1 / the time step.
- */
-export function phaseNoiseSources(instances: Instance[], pn: NonNullable<Cell["sim"]["pnoise"]>, step: number, celsius: number): SourceInstance[] {
-  const fmax = pn.fmax ?? 1 / (4 * step);
-  const scale = pn.scale ?? 1;
-  const out: SourceInstance[] = [];
-  for (const i of instances) {
-    if (!("passive" in i) || i.passive !== "r" || !(i.value > 0)) continue;
-    out.push({ id: `pn_${i.id}`, source: "current", conn: { p: i.conn.p, n: i.conn.n }, dc: 0, trnoise: trnoiseFromDensity(scale * resistorNoiseDensity(i.value, celsius), fmax) });
-  }
-  if (pn.extraDensity && pn.extraDensity > 0 && pn.output) {
-    out.push({ id: "pn_extra", source: "current", conn: { p: spiceNetName(pn.output), n: pn.ref ? spiceNetName(pn.ref) : "0" }, dc: 0, trnoise: trnoiseFromDensity(scale * pn.extraDensity, fmax) });
-  }
-  return out;
-}
-
 export function toCircuit(cell: Cell, env: Env): { circuit: Circuit; conn: Connectivity } {
   const conn = connectivity(cell, env);
   const { values: topVars, errors } = cellDesignVars(cell, env);
@@ -489,6 +469,8 @@ export function toCircuit(cell: Cell, env: Env): { circuit: Circuit; conn: Conne
   const { analyses, options, acInput } = toAnalyses(cell.sim);
   const tn = cell.sim.tranNoise?.on && cell.sim.tran ? cell.sim.tranNoise : null;
   const stimulated = top.map((i) => {
+    // An RF port chosen as the AC or noise input gets the unit stimulus too.
+    if ("port" in i) return acInput && i.id === acInput && !i.ac ? { ...i, ac: { mag: 1, phase: 0 } } : i;
     if (!("source" in i)) return i;
     // ngspice's pole-zero analysis shorts an input source that has no AC value; give it one.
     const pzIn = cell.sim.pz?.on ? cell.sim.pz.input.toLowerCase() : null;
@@ -499,9 +481,8 @@ export function toCircuit(cell: Cell, env: Env): { circuit: Circuit; conn: Conne
     return out;
   });
 
-  // Phase noise on the transient: each resistor's thermal noise, and any extra device noise across the output.
-  const pn = cell.sim.pnoise?.on && cell.sim.tran ? cell.sim.pnoise : null;
-  if (pn) stimulated.push(...phaseNoiseSources(stimulated, pn, cell.sim.step, cell.sim.temperature ?? env.pdk.simulator.ngspice.temperature.default));
+  // Phase noise (sim.pnoise) adds its noise sources when the run is planned (planRuns,
+  // core/device-noise.ts), so layout, LVS and checks see the drawn circuit only.
 
   const couplings = cellCouplings(cell);
 

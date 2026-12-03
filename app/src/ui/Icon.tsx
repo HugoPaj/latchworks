@@ -107,6 +107,8 @@ const TOOL = {
   theme: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 3v18M12 7l5 5-5 5",
   export: "M12 15V4M8 8l4-4 4 4M5 14v6h14v-6",
   image: "M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15 9h.01",
+  print: "M7 9V3h10v6M7 17H4v-8h16v8h-3M7 14h10v7H7z",
+  zoomBox: "M4 4h9v9H4zM13 13l7 7M16.5 20H20v-3.5",
   table: "M4 5h16v14H4zM4 10h16M4 15h16M10 5v14",
   tutorial: "M2 9l10-5 10 5-10 5zM6 11.5V16c2 2 10 2 12 0v-4.5",
   keyboard: "M3 7h18v10H3zM7 11h.01M11 11h.01M15 11h.01M8 14h8",

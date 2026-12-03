@@ -132,6 +132,19 @@ for; spec runs use `min`, `nominal` and `max` as the low, nominal and high suppl
   `{pin.x}` a net, and anything else is arithmetic over the parameters (`int`, `min`,
   `max`, `floor`, `ceil`, `abs`; no other access). Unit conventions live here too:
   SKY130 takes bare microns, GF180MCU and IHP take `{w}u`.
+- A BSIM4 transistor's diffusion terms describe the whole instance. With `nf` fingers of
+  `w/nf` and stripes of length `L` from gate to contact (0.29 µm in SKY130, 0.18 µm in
+  GF180MCU), there are `int((nf+1)/2)` drain and `int((nf+2)/2)` source stripes, so
+  `ad = int((nf+1)/2)·(w/nf)·L` and `pd = 2·int((nf+1)/2)·(w/nf + L)` (and the same for the
+  source). `nrd = nrs = L/w` for every `nf`. BSIM4 adds `RSH·NRD` and `RSH·NRS` once per
+  instance, without dividing by `nf`, and each finger's gate edge has its own path of
+  `L/(w/nf)` squares, so the `nf` edges in parallel give `L/w`. BSIM4's own finger geometry
+  (`rgeomod=1`) gives the same resistance. `sa=0 sb=0 sd=0` turns off BSIM4's
+  length-of-diffusion stress, so the models behave as they were extracted until a layout
+  gives real values. `test/unit.test.ts` checks these terms against each other for every
+  `nf`, and `test/oppoint-engine.test.ts` checks the resistance in ngspice. A model that
+  works its areas out itself, such as PSP103 behind IHP's `sg13_lv_nmos`, which uses `w`
+  and `ng`, takes none of these terms.
 - `lvs` (optional) replaces `spice` in the schematic netlist the LVS decks read, when the
   deck extracts the device in another form than the model takes it (SKY130 diodes come
   out of Magic as subcircuits with `area` in µm² and `perim` in µm; the GF180MCU
@@ -182,12 +195,19 @@ Further fields, all optional except where noted:
   `core/device-offer.ts`). It stays an error for the layout: the generator draws the device as a
   placeholder with a note, the sign-off coverage note and the tapeout precheck fail on it. The
   properties panel offers only the other values, and an agent edit to one is refused.
+- `sizePairs` on a device: `{ "params": ["w", "l"], "pairs": [[w, l], ...], "reason": "..." }`,
+  when the models exist only at some combinations of two parameters' `choices` (a binned model
+  with no fit between its bins, such as SKY130's native transistors). Every pair's values must be
+  in the parameters' `choices`, and the defaults must be one of the pairs. Another combination is
+  an error in the checks that stops the simulation (`sizePairProblem` in `core/device-offer.ts`),
+  an agent edit to one comes back with a warning listing the pairs, and the properties panel moves
+  the other size to the nearest pair when one is changed (`fitSizePair`).
 - `ratings`: transistors give `vgsMax` and `vdsMax`; every other device gives `vMax`, the
   highest voltage between any two of its pins. The over-voltage check uses the largest.
 - `mismatch` (optional, transistors): `{ "avt": <mV·µm>, "measured": "<how>" }`, the
   Pelgrom threshold-mismatch coefficient measured from the package's own mismatch models.
   Do not type it in: `node tools/measure-avt.ts <id> --write` (run by `npm run setup`)
-  writes it. It runs a Monte Carlo of 1000 diode-connected copies at 100 nA·W/L and three
+  writes it. It runs a Monte Carlo (the package's `mismatch` mode) of 1000 diode-connected copies at 100 nA·W/L and three
   sizes (about 1, 4 and 16 µm²), takes σ(Vgs) across the copies of one run (a global process
   draw moves them all together, so it drops out) and keeps σ·√(W·L) when it scales as
   Pelgrom says (within a factor 1.5 across the sizes); a device whose models carry no
@@ -195,6 +215,24 @@ Further fields, all optional except where noted:
   Sensitivity) uses it and says it was measured; without it, it estimates about 1 mV·µm per
   nm of gate oxide and says that instead. `test/mismatch-avt-engine.test.ts` checks the
   stored values against a run with other random draws.
+- `noise` (optional, transistors and resistors): the device's noise, measured with ngspice
+  `.noise` from the package's own models, which the oscillator phase noise injects into the
+  transient (`core/device-noise.ts`). Do not type it in: `node tools/measure-noise.ts [pdk-id]
+  --write` writes it (`--json` prints it; it exits 1 when a stored value is stale). Values are
+  at `celsius` and scaled to the run's temperature.
+  - MOS: `{ "kind": "mos", "lengths": [{ "l", "j", "th", "fl" }], "ef", "celsius", "measured" }`.
+    Per channel length (the default L × 1, 2, 4, 10 and 30, or the length `choices`), the drain
+    current per µm of width `j` (A/µm) at 12 gate voltages with Vds = Vdd/2, the white drain noise
+    `th` (A²/Hz per µm) and the 1/f noise at 1 Hz `fl` (A²/Hz per µm, falling as 1/f^`ef`).
+    Between lengths and currents the tables are read log-log; below the smallest current the
+    noise falls as j (white) and j² (1/f). A transistor without `noise` uses a generic
+    long-channel model, which the run reports as assumed.
+  - Bipolar: `{ "kind": "bjt", "flicker": { "kf", "af", "ef" }, "celsius", "measured" }`. Shot
+    noise 2q·Ic and 2q·Ib needs no data; `flicker` is the base 1/f noise kf·Ib^af / f^ef, absent when the
+    models have none.
+  - Resistor: `{ "kind": "resistor", "resistance": { "rsh", "rc", "dw" }, "celsius", "measured" }`,
+    so R·(w − dw) = rsh·l + rc gives each instance's 4kT/R. A resistor without it is listed as
+    left out.
 - `models`: the model sets (see Simulator setup) a netlist needs when it uses this
   device. Without it, the device must be covered by the corner's own lines.
 - `display`: the text drawn beside the symbol, with `{param}` placeholders. Without it
@@ -212,7 +250,8 @@ or element name of any PDK. A device without `op` simply shows nothing.
   "element": "m.{x}.msky130_fd_pr__nfet_01v8",
   "values": {
     "id": "id", "vgs": "vgs", "vds": "vds", "vth": "vth", "vov": "vgs - vth",
-    "vdsat": "vdsat", "gm": "gm", "gds": "gds", "gmb": "gmbs", "gm_id": "gm / id"
+    "vdsat": "vdsat", "gm": "gm", "gds": "gds", "gmb": "gmbs", "gm_id": "gm / id",
+    "cgg": "cgg + cgso + cgdo + cgbo"
   }
 }
 ```
@@ -252,6 +291,16 @@ Rules the editor relies on:
   and `gm / id` are exact; an estimated quantity does not belong here. When a vector is
   missing from a result, or an expression is not a finite number at that bias, the
   quantity is left out and nothing is shown in its place.
+- **`cgg` is the total gate capacitance**, intrinsic plus overlap, in farads. The editor
+  derives `ft = gm / (2π cgg)` from it (and `ro`, `gain` from `gds`), the gm/ID assistant
+  reads it at every point of its sweep, and without it their fT is an oxide estimate,
+  marked as such. Models report the parts under different names: ngspice's BSIM4 gives
+  the intrinsic `cgg` with the overlaps apart (`cgg + cgso + cgdo + cgbo`), PSP 103 its
+  intrinsic `cgg` with `cgsol` and `cgdol` (`cgg + cgsol + cgdol`; its own `fug` is
+  `gm / (2π` of that sum`)`). Every term scales with `m` as `gm` does, so fT does not.
+  Bipolars declare no fT: `gm / (2π (Cπ + Cμ))` leaves out the emitter and collector
+  resistances, which put it 50–60 % above the measured fT of a SiGe HBT; the RF assistant
+  measures fT from h21 instead.
 - Quantity names used by the editor for the short "key values" form: `id vgs vds gm`
   (MOSFET), `ic vbe vce` (bipolar), `v i` (resistor, diode), `v` (capacitor).
 
@@ -331,24 +380,93 @@ declaration.
   has a second one, `r3_cmc`, for its polysilicon resistors.
 - `monteCarlo` (optional) declares that the bundled models describe manufacturing
   variation and how to switch it on. Leave it out when they do not: the Monte Carlo tab
-  then says so in plain language instead of offering a run that would fail.
+  then says so in plain language instead of offering a run that would fail. A run picks
+  what varies (Simulate → Monte Carlo → Varies, `sim.mc.mode` in the cell file, `mc.mode`
+  in the MCP `set_simulation` tool):
+  - `both`: process and device mismatch. Each run draws one global process point (every
+    device of a kind moves together) and each device its own mismatch.
+  - `mismatch`: device mismatch only, usually at the selected corner. This is what the AVt
+    measurement uses.
+  - `process`: the global process draw only. Identical devices stay identical.
 
 ```json
 "monteCarlo": {
-  "varies": "transistor mismatch (threshold voltage and current factor), at the selected corner",
-  "replace": [["mc_mm_switch=0", "mc_mm_switch=1"]]
+  "varies": "process and device mismatch, or either alone",
+  "defaultMode": "both",
+  "modes": {
+    "both": {
+      "varies": "process and device mismatch, around the typical process (the corner is not used)",
+      "lines": [".param sw_stat_global=1 sw_stat_mismatch=1", ".lib \"{models}/sm141064.spice\" statistical"]
+    },
+    "mismatch": {
+      "varies": "device mismatch, at the selected corner",
+      "corners": { "tt": [".lib \"{models}/cornerMOSlv.lib\" mos_tt_mismatch"], "ff": ["..."] },
+      "deviceParams": { "sg13_lv_nmos": "mm_ok=1" }
+    },
+    "process": {
+      "varies": "process, around the typical process (the corner is not used)",
+      "lines": [".lib \"{models}/cornerMOSlv.lib\" mos_tt_stat"],
+      "note": "What to know before using this mode."
+    }
+  }
 }
 ```
 
-  `varies` is shown to the user. `replace` is a list of text substitutions applied to
-  the selected corner's lines (SKY130 flips its mismatch switch this way); `lines`
-  replaces the corner's lines altogether (GF180MCU and IHP SG13G2 select their
-  statistical model libraries this way). Each run gets `.options seed=<n>`, so a run
-  can be reproduced.
-- `mismatch` (optional) turns the device-mismatch models on for the AVt measurement when
-  `monteCarlo` leaves them off: `{ "replace": [[from, to], ...] }`, text substitutions on the
-  whole Monte Carlo netlist, model and device lines alike. IHP SG13G2 uses it to load its
-  `mos_tt_mismatch` sections and set `mm_ok=1` on each transistor.
+  Each mode stands in for the corner's lines, in one of three ways:
+  - `lines` replaces them. The run then draws around the package's `defaultCorner`, and the
+    corner list does not apply.
+  - `corners[<corner>]` replaces them per corner, after any `lines`. The run keeps the
+    selected corner.
+  - Neither: the corner's own lines are kept. `replace` (`[[from, to], ...]`, text
+    substitutions) applies to whichever lines are used. SKY130 turns its mismatch switch on
+    this way (`mc_mm_switch=0` → `1`).
+
+  The other fields of a mode:
+  - `varies`: shown with the setting.
+  - `note`: shown under the setting.
+  - `deviceParams`: text added to the instance line of each named device, including devices
+    inside extracted (PEX) subcircuits. IHP SG13G2 adds `mm_ok=1`, without which its
+    `*_mod_mismatch.lib` models draw no mismatch.
+
+  A saved run without a mode uses `defaultMode`, else `both`. A package offering only some
+  modes lists only those, and the settings check names them when a cell asks for another.
+  A package with no `modes` (`{ "varies", "lines"?, "replace"? }`, the older form) has one
+  setup that answers every mode. Each run gets `.options seed=<n>`, so a run can be
+  reproduced.
+
+  Every model set can have the same per-mode statistical lines (`lines`, `corners`,
+  `replace`), so resistors, capacitors and bipolars vary as well:
+
+```json
+"modelSets": {
+  "res": {
+    "corners": { "tt": [".lib \"{models}/cornerRES.lib\" res_typ"], "ff": ["..."] },
+    "monteCarlo": {
+      "both":     { "lines": [".lib \"{models}/cornerRES.lib\" res_stat_mismatch"] },
+      "mismatch": { "corners": { "tt": [".lib \"{models}/cornerRES.lib\" res_typ_mismatch"], "ff": ["..."] } },
+      "process":  { "lines": [".lib \"{models}/cornerRES.lib\" res_stat"] }
+    }
+  }
+}
+```
+
+  A set without lines for the run's mode reads its normal lines. A statistical section must
+  stand in for the nominal one, never sit beside it: ngspice keeps the first `.subckt` of a
+  name and ignores a redefinition, so a nominal library read beside the statistical one
+  silently cancels the variation.
+
+  What the bundled packages' foundry files offer, and how each mode reads them
+  (`test/monte-carlo-engine.test.ts` checks every row on ngspice):
+
+  | Package | Process | Mismatch | Notes |
+  |---|---|---|---|
+  | SKY130 | `parameters/critical.spice` + `montecarlo.spice` (upstream's `.lib mc`, with `mc_pr_switch=1`), plus each device's `__mismatch.corner.spice`. Covers MOS, resistors, MIM and bipolars, not the junction diodes. | The corner's lines with `mc_mm_switch=1`, at the selected corner. Covers MOS, poly resistors, MIM and bipolars. | The process models are binned only at the sizes the foundry characterized (for example `nfet_01v8` at L = 0.15, 0.18, 0.25, 0.5, 1, 2, 4, 8 or 20 µm, each with its own widths). Any other size fails with "could not find a valid modelname", so `defaultMode` is `mismatch` and process/both carry a `note`. `res_high_po` moves by 125 % per σ there (`res_high_po__var = 1.25·ic_res`). Reading the mc files adds about 4.7 s per run. |
+  | GF180MCU | `statistical` (MOS), `res_statistical`, `mimcap_statistical`, `bjt_statistical` of `sm141064.spice`, with `sw_stat_global=1`. | `sw_stat_mismatch=1` at the selected corner. Covers MOS (`fets_mm`) and the vertical pnp (`mis_is`, `mis_bf`). | The npn, resistors and MIM have no mismatch models, and the diodes no statistics. The pnp mismatch is small (σ(Is) 0.077 % for 10 × 10 µm). |
+  | IHP SG13G2 | `mos_tt_stat` (LV, HV), `res_stat`, `cap_typ_stat`, `hbt_typ_stat`, `dio_tt_stat`. | `mos_<corner>_mismatch`, `res_{typ,bcs,wcs}_mismatch`, `cap_*_mismatch`, `hbt_*_mismatch`, with `mm_ok=1` on the devices. | The foundry has no process-and-mismatch MOS, MIM or HBT section. `both` reads the `_stat` section's nominal parameters, the statistical parameter file and the mismatch model file, and takes the HBT `_var_mm` values from `hbt_typ_mismatch`. `dio_tt_stat` covers the Schottky diode only. The junction diodes have no statistics. |
+- `mismatch` (optional, legacy) turns the device-mismatch models on for the AVt measurement
+  in a package without `modes`: `{ "replace": [[from, to], ...] }`, text substitutions on the
+  whole Monte Carlo netlist, model and device lines alike. A package with `modes` measures
+  AVt in its `mismatch` mode instead.
 
 ### Design-check rules
 
@@ -439,10 +557,14 @@ All lengths are in nanometres and areas in nm².
 | `rules.cut` | Cut layers whose cuts must be exactly this size. Generated cells and the router draw them at that size. |
 | `rules.enclosure` | `outer` must surround `inner` by `value`. `ends` is a larger value needed on two opposite sides. `where` limits the rule to cuts that land on that layer; `only` limits it to PMOS diffusion (`"pmos"`) or to ties (`"tap"`). `note` is the sentence the violation shows, so write it for a person and include the foundry's rule name. |
 | `rules.tapDistance` | Latch-up: how far (`value`, nm) any point of transistor diffusion may be from a tie. `tie` is `"well"` (P-diffusion to an N-well tie in the same well) or `"substrate"` (N-diffusion to a substrate tie). `devices` limits a rule to those device ids (thick-oxide transistors often have a shorter limit); the rule without `devices` covers the rest. The generator places ties along long devices to meet it and the built-in DRC checks it. `note` names the foundry rule. |
+| `rules.layerSpacing` | Spacing (`value`, nm) between two layout layers `a` and `b`, measured as the true (corner-to-corner) distance between shapes that neither touch nor overlap: field poly to diffusion, a poly contact to diffusion (`aOn: "POLY"`: only `a` shapes on poly), an N-well to diffusion outside it (`bOutside: "NWELL"`, `bType: "n"` for N+ or `"p"` for P+ diffusion). An `a` shape whose same-layer piece touches the `b` shape (a transistor's own gate) is not measured against it. The built-in DRC checks it; `note` names the foundry rule. |
+| `rules.wideSpacing` | Spacing (`value`) to a wire of `layer` wider than `width` in both directions (the foundry's wide-metal rule). |
+| `rules.antenna` | Process antenna limits per layer: `ratio` of the conductor that reaches a gate before any diffusion joins it to the gate's area. `mode` `"area"` (drawn area; poly counts only off the gate) or `"sidewall"` (outline length times `thicknessUm`, else the stackup's thickness). `cumulative` sums metal 1 up to the layer over the whole net, as decks that measure the finished net do. The built-in DRC walks the layers bottom up; without the key it assumes an area ratio of 400 on every metal. A pin of a foundry cell (a pad's ESD) counts as protection. |
+| `em` | Electromigration limits per layout layer: `layers.<layer>.jmax` (mA per µm of wire width) and `cutMax` (mA per contact or via cut), at `temperature` °C (default 110), with `activationEv` (default 0.9) and `currentExponent` (default 2) for Black's-equation derating to another temperature. Layers left out get generic limits: 2.5 mA/µm² times the stackup's thickness for a metal (so a 0.1 µm local interconnect gets 0.25 mA/µm), fixed conservative values per cut. Used by the IR-drop EM check and the analog lint; both work on the DC operating point's currents. |
 | `derived` | Mask layers the foundry wants but nobody draws: `grow` nm around every `from` shape (only those over `over`), merging shapes closer than `merge`. |
 | `devices.<id>.layers` | Extra mask layers for one device (threshold implants, thick-oxide markers, resistor and diode markers), `grow` nm around its transistor diffusion (one box per junction for a diode), around the whole device with `"around": "cell"`, around each resistor body with `"around": "body"`, around each body with its contacted heads with `"around": "unit"`, or around each contacted head but not into the body with `"around": "heads"` (a high-resistance poly's implant, which stops where the body begins). With `"body"`, `across` nm replaces `grow` across the resistor's width only (a salicide block that overhangs the poly while its ends stay on the body's ends). `grow` may be negative. |
 | `devices.<id>.junction` | Draws a diode as one junction plus a tie: `terminal` (`anode` or `cathode`) is the junction diffusion, `other` (`substrate` or `well`) where the other terminal is tied. Without it a diode is a placeholder. |
-| `devices.<id>.mim` | Draws a MIM capacitor as the foundry's device: the `MIM` layer (the top-plate mask) over a `bottom` metal plate that reaches past it by `bottomEnclosure`, a grid of `via` cuts (pitch `viaPitch`, else the via's own rules) kept `viaEnclosure` inside the MIM shape, the `top` metal plate over them, and a strap that leaves the bottom plate `clearance` away before it drops to the routing metal. `minSide` is the smallest plate side. Extraction treats a cut inside the MIM shape as reaching the top plate only, and the two highest metals over the MIM shape as the plates. Without it a capacitor is a placeholder. |
+| `devices.<id>.mim` | Draws a MIM capacitor as the foundry's device: the `MIM` layer (the top-plate mask) over a `bottom` metal plate that reaches past it by `bottomEnclosure`, a grid of `via` cuts (pitch `viaPitch`, else the via's own rules) kept `viaEnclosure` inside the MIM shape, the `top` metal plate over them, and a strap that leaves the bottom plate `clearance` away before it drops to the routing metal. `minSide` is the smallest plate side. Extraction treats a cut of the `via` layer inside the MIM shape as reaching the top plate only (cuts of other layers under or over the capacitor connect as usual), and the two highest metals over the MIM shape as the plates. Without it a capacitor is a placeholder. |
 | `devices.<id>.contactGap` | Extra space in nm between a resistor's head contacts and its body, for decks that keep contacts away from a salicide block or resistor marker. |
 | `devices.<id>.tieGap` | The least distance in nm from the device to the diffusion of its tie, when the foundry asks for more than the diffusion rules give: from a resistor's head to its substrate tie (room for a layer around the heads, GF180MCU's `ppolyf_u_1k`), or from a junction diode's diffusion to the tie of its other terminal (SKY130's 11 V `diode_pw2nd_11v0`, whose MV diffusion keeps 0.37 µm from a p+ tap). |
 | `devices.<id>.lvsVariables` | `-rd` variables the KLayout LVS deck needs to compare this device: GF180MCU extracts one value per run of `poly_res` (`1k`, `2k`, `3k`) and of `mim_cap` (`1`, `1.5`, `2`), so `ppolyf_u_2k` carries `{ "poly_res": "2k" }`. They are added to the deck's own variables for a layout that holds the device. A layout whose devices ask for two values of one variable cannot be compared in one run, and the job says so (check them in separate cells). |
@@ -595,6 +717,7 @@ Pad Ring**, `node tools/cli.ts padring`, MCP `pad_ring`). IHP SG13G2 declares bo
 | `edge` | Distance from the die edge to the ring's bond edge, which holds the bond pads and the seal ring. |
 | `kinds` | The pads offered: `cell` (a key of `cells`), `role` (`signal`, `core-supply`, `core-ground`, `io-supply`, `io-ground`), `ports` (the subcircuit's pins in netlist order), `bond` (the pin on the bond pad: the chip's terminal), `core` (the core-side pins the core's nets reach, the pad's own net first) and `tie` (the rail pin a supply pad ties the core's supply to). |
 | `rails` | The rails every ring cell carries and joins by abutment: the core's supply and ground, and the ring's own I/O supplies (with the chip's net name). |
+| `domainPad` | Optional: the `signal` kind (with a `core` pin) that brings a further supply or ground domain of the core in on its own pad. The core rails join every ring cell by abutment, so they carry one supply and one ground; a core with more domains (`vdda` and `vddd`) gets a core-supply or core-ground pad naming the other net, which the generator turns into this kind wired to that net's core pin (`ChipRing.domains` lists each domain with its pads). Left out, the library's analog signal pad is used. |
 | `required` | Kinds a ring needs at least one of; the generator refuses a plan without them and says which to add. |
 | `netlist` | The foundry's CDL of the pad cells (below the installed `tech` folder). For LVS, every pad, corner and filler becomes an instance of its subcircuit, and the subcircuits it calls are written into the schematic netlist the decks compare. Missing, it stops the check and says to run `npm run setup`. |
 | `substrate` | The CDL's substrate net (`sub!`): made a port of every subcircuit that uses it and tied to the core's ground. |

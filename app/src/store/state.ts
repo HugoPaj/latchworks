@@ -13,6 +13,8 @@ export type Tool =
   | { type: "select" }
   | { type: "wire" }
   | { type: "probe" }
+  /** Drag a box to zoom into it; hands back to Select after one zoom. */
+  | { type: "zoombox" }
   | { type: "place"; proto: Omit<Part, "id" | "x" | "y" | "name"> & { name?: string } };
 
 export interface SimState {

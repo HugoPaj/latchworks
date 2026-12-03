@@ -84,6 +84,18 @@ export function toggleSplitLayout(on?: boolean): boolean {
   return next;
 }
 
+/**
+ * The simulator's name for a net seen inside descended blocks: the instance path of the
+ * hierarchy stack in front (`x1.x2.net`), lower case. A placed layout sub-cell's private net
+ * (`X1/mid`) becomes `x1.mid`. At the top level the name is returned as it is.
+ */
+export function hierarchicalNetName(stack: readonly { instanceName: string }[], net: string): string {
+  const local = net.replace(/\//g, ".");
+  if (!stack.length) return local === net ? net : local.toLowerCase();
+  const prefix = stack.map((f) => `x${f.instanceName.toLowerCase()}`).join(".");
+  return `${prefix}.${local.toLowerCase()}`;
+}
+
 /** Requests plotting a signal (e.g. "v(out)" or "i(xm1:1)") in the Waveform viewer. */
 export function requestPlotSignal(signal: string): void {
   const clean = signal.trim();

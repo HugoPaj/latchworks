@@ -13,8 +13,9 @@ import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
 import type { Pdk } from "../core/pdk.ts";
 import { backAnnotate, extractParasiticSubckt, netParasitics, pexOnlyNets, type ParasiticTech } from "../core/pex.ts";
 import { distributedNet } from "../core/pex-distributed.ts";
-import { applyLdeToLine, extractLde, ldeParamsOf, lengthSuffix, wpeIntegrals } from "../core/pex-lde.ts";
-import { overlapCapacitance, overlapDensity } from "../core/pex-overlap.ts";
+import { applyLdeToLine, bsim4InvSa, extractLde, ldeParamsOf, ldeValues, lengthSuffix, wpeIntegrals, wpeOfGates } from "../core/pex-lde.ts";
+import { overlapCapacitance, overlapDensity, subtractBoxes, unshieldedRun } from "../core/pex-overlap.ts";
+import { computeFastNetParasitics, couplingKey, updateFastNetParasitics } from "../core/pex-budget.ts";
 import { comparePrePostCorners } from "../core/pex-corners.ts";
 import { buildMagicPexJob, magicPexAvailable, MAGIC_PEX_OUT, readMagicPexNetlist, readMagicPexRun, readSignoffRun, SIGNOFF_PEX_VIEW, signoffChecks } from "../core/signoff.ts";
 import { toCircuit } from "../core/model/circuit.ts";
@@ -64,10 +65,11 @@ test("extraction covers metal 4, metal 5 and the top metals, with overlap betwee
   assert.ok(pex.overlap!.some((o) => [o.a, o.b].sort().join() === "aux4,aux5"));
   // TOPMETAL2 over TOPMETAL1: 3 µm × 3 µm.
   close(pex.coupling.find((k) => [k.a, k.b].sort().join() === "auxt1,auxt2")!.c, 9 * (1 / (1 / 4 - 1 / 5)) * 1e-18, 1e-9);
-  // MET5 under TOPMETAL2 is two layers apart (TOPMETAL1 between): only with a wider reach.
-  assert.equal(pex.coupling.some((k) => [k.a, k.b].sort().join() === "aux5,auxt2"), false);
-  const wide = extractParasiticSubckt(circuit, big, { pdk }, { tech, overlap: 2 });
-  assert.ok(wide.coupling.some((k) => [k.a, k.b].sort().join() === "aux5,auxt2"));
+  // MET5 under TOPMETAL2 is two layers apart, with no TOPMETAL1 between them there: they
+  // couple directly (2 µm × 3 µm at 1/(1/4 − 1/8) = 8 aF/µm²), unless the reach is one layer.
+  close(pex.coupling.find((k) => [k.a, k.b].sort().join() === "aux5,auxt2")!.c, 6 * 8e-18, 1e-9);
+  const near = extractParasiticSubckt(circuit, big, { pdk }, { tech, overlap: 1 });
+  assert.equal(near.coupling.some((k) => [k.a, k.b].sort().join() === "aux5,auxt2"), false);
   // The upper wire's plate over the lower one is shielded from the substrate: 2 µm² × 8 aF less.
   const none = extractParasiticSubckt(circuit, big, { pdk }, { tech, overlap: false });
   close(none.nets.find((x) => x.net === "aux5")!.c - net("aux5").c, 2 * 8e-18, 1e-6);
@@ -88,6 +90,119 @@ test("overlap of a wire over its own net couples nothing but still shields", () 
   close(r.shielded.get("b")!, 1, 1e-12);
   close(r.shielded.get("a")!, 1, 1e-12);
   assert.ok([...r.pairs.keys()][0].includes("m"));
+});
+
+test("overlap reaches across the stack: metal 3 over metal 1 couples where no metal 2 lies between", () => {
+  const tech: ParasiticTech = { layers: { MET1: { areaCap: 40 }, MET2: { areaCap: 20 }, MET3: { areaCap: 10 } } };
+  const m1 = { id: "m1", layer: "MET1" as const, box: { x1: 0, y1: 0, x2: 10_000, y2: 2000 }, net: "low" };
+  const m3 = { id: "m3", layer: "MET3" as const, box: { x1: 0, y1: 0, x2: 10_000, y2: 2000 }, net: "high" };
+  const d31 = overlapDensity(tech, "MET3", "MET1");
+  close(d31, 1 / (1 / 10 - 1 / 40), 1e-12);
+  // No metal 2: 20 µm² of direct metal 3 to metal 1, and metal 3's plate shielded from the substrate.
+  const open = overlapCapacitance([m1, m3], tech);
+  close(open.pairs.get("high\u0000low")!, 20 * d31, 1e-12);
+  close(open.shielded.get("m3")!, 20, 1e-12);
+  // One layer of reach only (the old default) misses it, and leaves the plate on the substrate.
+  assert.equal(overlapCapacitance([m1, m3], tech, { levels: 1 }).pairs.size, 0);
+  assert.equal(overlapCapacitance([m1, m3], tech, { levels: 1 }).shielded.get("m3"), undefined);
+  // A metal 2 shield over all of it: no direct coupling, metal 3 to metal 2 and metal 2 to metal 1 instead.
+  const m2 = { id: "m2", layer: "MET2" as const, box: { x1: -1000, y1: -1000, x2: 11_000, y2: 3000 }, net: "shield" };
+  const shielded = overlapCapacitance([m1, m2, m3], tech);
+  assert.equal(shielded.pairs.get("high\u0000low"), undefined);
+  close(shielded.pairs.get("high\u0000shield")!, 20 * overlapDensity(tech, "MET3", "MET2"), 1e-12);
+  close(shielded.pairs.get("low\u0000shield")!, 20 * overlapDensity(tech, "MET2", "MET1"), 1e-12);
+  assert.ok(shielded.overlaps.every((o) => !(o.upper === "m3" && o.lower === "m1")));
+  // Half covered: half the direct coupling is left, the rest goes through the shield.
+  const half = { ...m2, box: { x1: -1000, y1: -1000, x2: 5000, y2: 3000 } };
+  const partial = overlapCapacitance([m1, half, m3], tech);
+  close(partial.pairs.get("high\u0000low")!, 10 * d31, 1e-12);
+  close(partial.pairs.get("high\u0000shield")!, 10 * overlapDensity(tech, "MET3", "MET2"), 1e-12);
+  close(partial.shielded.get("m3")!, 20, 1e-12);
+  // The shield on the same net as one side still takes the field (and couples nothing itself).
+  const ownNet = overlapCapacitance([m1, { ...m2, net: "low" }, m3], tech);
+  assert.deepEqual([...ownNet.pairs.keys()], ["high\u0000low"]);
+  close(ownNet.pairs.get("high\u0000low")!, 20 * overlapDensity(tech, "MET3", "MET2"), 1e-12);
+});
+
+test("rectangle subtraction and the open run between two wires", () => {
+  const box = { x1: 0, y1: 0, x2: 10, y2: 10 };
+  const area = (bs: { x1: number; y1: number; x2: number; y2: number }[]) => bs.reduce((a, b) => a + (b.x2 - b.x1) * (b.y2 - b.y1), 0);
+  assert.equal(area(subtractBoxes(box, [{ x1: 2, y1: 2, x2: 4, y2: 4 }])), 96);
+  assert.equal(area(subtractBoxes(box, [{ x1: -5, y1: -5, x2: 20, y2: 20 }])), 0);
+  assert.equal(area(subtractBoxes(box, [{ x1: 0, y1: 0, x2: 5, y2: 10 }, { x1: 3, y1: 0, x2: 8, y2: 10 }])), 20);
+  const a = { x1: 0, y1: 0, x2: 100, y2: 10 }, b = { x1: 20, y1: 40, x2: 140, y2: 50 };
+  assert.deepEqual(unshieldedRun(a, b, []), { gap: 30, run: 80, open: 80, horizontal: true, intervals: [[20, 100]] });
+  // A wire in the gap over [50, 70] interrupts the run; one beside the gap does not.
+  const r = unshieldedRun(a, b, [{ x1: 50, y1: 15, x2: 70, y2: 25 }, { x1: 0, y1: 60, x2: 200, y2: 70 }])!;
+  assert.equal(r.open, 60);
+  assert.deepEqual(r.intervals, [[20, 50], [70, 100]]);
+  assert.equal(unshieldedRun(a, { x1: 120, y1: 40, x2: 140, y2: 50 }, []), null, "corner to corner: no facing run");
+});
+
+test("side-by-side coupling: a wire of the same layer between two others shields them", () => {
+  const pdk = loadPdk("ihp-sg13g2");
+  const { circuit, layout } = inverter(pdk);
+  const sMin = layout.rules.minSpacing.MET4!;
+  const y = layout.bbox.y2 + 20_000;
+  const w = 1000;
+  const strip = (id: string, net: string, x1: number, y1: number, x2: number, y2: number) => ({ id, layer: "MET4" as const, net, role: "user" as const, x1, y1, x2, y2 });
+  const pin = (net: string, x: number, yy: number) => ({ name: net, net, layer: "MET4" as const, x1: x - 100, y1: yy - 100, x2: x + 100, y2: yy + 100 });
+  // Aggressor and victim 3 spacings apart (inside the coupling range), the shield in the middle.
+  const yv = y + w + 3 * sMin;
+  const build = (shieldTo: number | null): LayoutCell => ({
+    ...layout,
+    shapes: [
+      ...layout.shapes,
+      strip("aggr", "aggr", 0, y, 40_000, y + w),
+      strip("vict", "vict", 0, yv, 40_000, yv + w),
+      ...(shieldTo !== null ? [strip("shield", "shield", 0, y + w + sMin, shieldTo, y + w + 2 * sMin)] : []),
+    ],
+    pins: [...layout.pins, pin("aggr", 500, y + 500), pin("vict", 500, yv + 500), ...(shieldTo !== null ? [pin("shield", 500, y + w + 1.5 * sMin)] : [])],
+    bbox: { ...layout.bbox, y2: yv + w, x2: Math.max(layout.bbox.x2, 40_000) },
+  });
+  const tech: ParasiticTech = { layers: { MET4: { couplingCap: 60, fringeCap: 0, areaCap: 10 } } };
+  const cc = (lay: LayoutCell) => extractParasiticSubckt(circuit, lay, { pdk }, { tech }).coupling.find((k) => [k.a, k.b].sort().join() === "aggr,vict")?.c ?? 0;
+  const bare = cc(build(null));
+  close(bare, 60 * 40 * (1 / 3) * 1e-18, 1e-9);
+  assert.equal(cc(build(40_000)), 0, "a full-length shield leaves no direct coupling");
+  close(cc(build(10_000)), (bare * 3) / 4, 1e-9);
+  // The shield itself couples to both, at one spacing.
+  const shielded = extractParasiticSubckt(circuit, build(40_000), { pdk }, { tech });
+  close(shielded.coupling.find((k) => [k.a, k.b].sort().join() === "aggr,shield")!.c, 60 * 40 * 1e-18, 1e-9);
+  // The fast snapshot agrees, and moving the shield away brings the coupling back without
+  // either of the two nets being edited (the update recomputes the shield's neighbours).
+  const fastTech = { ...pdk.layout?.parasitics, ...tech } as ParasiticTech;
+  const full = computeFastNetParasitics(build(10_000), fastTech, { env: { pdk } });
+  close(full.coupling[couplingKey("aggr", "vict")], (bare * 3) / 4, 1e-9);
+  const moved = build(10_000);
+  moved.shapes = moved.shapes.map((s) => (s.id === "shield" ? { ...s, x1: 60_000, x2: 70_000 } : s));
+  const inc = updateFastNetParasitics(full, moved, [], fastTech, { env: { pdk } });
+  assert.equal(inc.mode, "incremental", inc.fallback);
+  close(inc.coupling[couplingKey("aggr", "vict")], bare, 1e-9);
+  assert.deepEqual(inc.coupling, computeFastNetParasitics(moved, fastTech, { env: { pdk } }).coupling);
+});
+
+test("diffusion pad junction capacitance goes to the device's body, not ground", () => {
+  const pdk = loadPdk("sky130");
+  const { circuit, layout } = inverter(pdk);
+  const ex = extractLayout(layout);
+  // A pad drawn over the PMOS drain, reaching out of it: its extra area is a junction to the n-well (vdd).
+  const drain = ex.pieces.find((p) => p.layer === "DIFF" && p.channel && p.net === "out" && ex.devices.some((d) => d.kind === "pmos" && d.bbox.x1 <= p.box.x2 && p.box.x1 <= d.bbox.x2 && d.bbox.y1 <= p.box.y2 && p.box.y1 <= d.bbox.y2))!;
+  const pad = { id: "pad", layer: "DIFF" as const, role: "user" as const, x1: drain.box.x1, y1: drain.box.y1 - 2000, x2: drain.box.x2, y2: drain.box.y1 + 200 };
+  const lay: LayoutCell = { ...layout, shapes: [...layout.shapes, pad] };
+  const want = ((drain.box.x2 - drain.box.x1) * 2000 * (pdk.layout?.parasitics?.junctionCap ?? 0)) / 1e6;
+  assert.ok(want > 0);
+  for (const mode of ["lumped", "distributed"] as const) {
+    const pex = extractParasiticSubckt(circuit, lay, { pdk }, { ports: ["in", "out"], mode });
+    const toBody = pex.subckt.instances.filter((i) => "passive" in i && i.passive === "c" && i.id.startsWith("pexb"));
+    assert.equal(toBody.length, 1, mode);
+    const c = toBody[0] as { conn: Record<string, string>; value: number };
+    assert.equal(c.conn.n, "vdd", mode);
+    close(c.value, want * 1e-18, 1e-9);
+    // Still counted in the net's capacitance.
+    const base = extractParasiticSubckt(circuit, layout, { pdk }, { ports: ["in", "out"], mode });
+    close(pex.nets.find((n) => n.net === "out")!.c - base.nets.find((n) => n.net === "out")!.c, want * 1e-18, 1e-6);
+  }
 });
 
 // ---------- distributed RC ----------
@@ -125,6 +240,46 @@ test("distributed: a 100 µm strip reduces to the exact series resistance, capac
   const merged = distributedNet({ ...spec, minR: 10 });
   assert.equal(merged.nodes, 1);
   assert.equal(merged.alias.get("a_M1_gate"), "a");
+});
+
+test("distributed: a finely meshed low-resistance wire keeps its whole resistance", () => {
+  // 17 nodes, 16 segments of 0.25 Ω each: every one below minR (0.5 Ω), 4 Ω end to end.
+  const spec = {
+    net: "a",
+    portName: "a",
+    nodePrefix: "a_d",
+    pieces: [{ id: "p", shape: "s", layer: "MET1" as const, box: { x1: 0, y1: 0, x2: 100_000, y2: 1000 } }],
+    cuts: [],
+    pins: [{ x: 500, y: 500, layer: "MET1" as const }],
+    terminals: [{ name: "a_M1_gate", box: { x1: 99_000, y1: 0, x2: 100_000, y2: 1000 } }],
+    pieceCap: new Map([["p", 1000]]),
+    tech: { layers: { MET1: { sheetRes: (0.25 * 17) / 100 } } },
+    maxSegments: 17,
+  };
+  const raw = distributedNet({ ...spec, reduce: false });
+  assert.equal(raw.resistors.length, 16);
+  for (const r of raw.resistors) close(r.r, 0.25, 1e-9);
+  const r = distributedNet(spec);
+  assert.equal(r.nodes, 2);
+  assert.equal(r.resistors.length, 1);
+  close(r.resistors[0].r, 4, 1e-9);
+  close(r.caps.reduce((a, c) => a + c.aF, 0), 1000, 1e-9);
+  // A tap at every node: the taps may slide onto a neighbour, but the chain keeps its resistance
+  // (at most minR lost at each end, where a stub is folded onto the port or the last tap).
+  const taps = Array.from({ length: 15 }, (_, k) => {
+    const x = ((k + 1.5) * 100_000) / 17;
+    return { name: `t${k}`, box: { x1: x - 100, y1: 0, x2: x + 100, y2: 1000 } };
+  });
+  const tapped = distributedNet({ ...spec, terminals: [...spec.terminals, ...taps] });
+  const total = tapped.resistors.reduce((a, x) => a + x.r, 0);
+  assert.equal(tapped.resistors.length, tapped.nodes - 1, "still a chain");
+  assert.ok(total >= 4 - 2 * 0.5 && total <= 4 + 1e-9, `${total} Ω`);
+  assert.ok(tapped.nodes < 17, "and smaller than the mesh");
+  // Every tap still lands on a node of the chain.
+  for (const t of taps) assert.ok(tapped.alias.get(t.name));
+  close(tapped.caps.reduce((a, c) => a + c.aF, 0), 1000, 1e-9);
+  // A resolution coarser than the whole wire folds it into one node.
+  assert.equal(distributedNet({ ...spec, minR: 5 }).nodes, 1);
 });
 
 for (const id of listPdkIds()) {
@@ -215,18 +370,112 @@ test("SA, SB and SD are measured from each gate finger to the edges of its diffu
 test("well proximity: the distance to an N-well edge and its SCA/SCB/SCC integrals", () => {
   const pdk = loadPdk("sky130");
   const { layout } = inverter(pdk);
-  // A well 2 µm to the right of the gates (they span x 1.0 … 2.0 µm, 1 µm tall).
+  // A well 2 µm to the right of the second finger (fingers x 1.0–1.15 and 1.85–2.0 µm, 1 µm wide).
   const lay = twoFinger(layout, { x1: 4000, y1: -3000, x2: 8000, y2: 4000 });
   const [l] = extractLde(lay, extractLayout(lay));
   assert.equal(l.inWell, false);
   close(l.wellEdge!, 2.0);
+  // Each finger faces the edge across its own length (0.15 µm), not its width, nor the box over
+  // both fingers with the diffusion between them.
+  const a = wpeIntegrals(2.85, 0.15), b = wpeIntegrals(2.0, 0.15);
+  close(l.sca, Math.round(((a.sca + b.sca) / 2) * 1e6) / 1e6, 1e-9);
+  close(l.scb, Math.round(((a.scb + b.scb) / 2) * 1e6) / 1e6, 1e-9);
+  // Closed form for SCA: SCref²/D·(1/SC − 1/(SC+D)).
   const i = wpeIntegrals(2.0, 1.0);
-  close(l.sca, Math.round(i.sca * 1e6) / 1e6, 1e-9);
-  // Closed form for SCA: SCref²/W·(1/SC − 1/(SC+W)).
   close(i.sca, 1 / 2 - 1 / 3, 1e-12);
   assert.ok(i.scb > 0 && i.scc > 0 && i.scc < i.scb);
   // Nearer, stronger.
   assert.ok(wpeIntegrals(0.5, 1).sca > i.sca);
+});
+
+/** (1/(W·L)) ∬ f(distance to the edge) over a gate, by midpoint quadrature (µm). */
+function wpeQuadrature(depth: number, sc: number, n = 4000) {
+  const f = { a: (x: number) => 1 / (x * x), b: (x: number) => x * Math.exp(-10 * x), c: (x: number) => x * Math.exp(-20 * x) };
+  const out = { sca: 0, scb: 0, scc: 0 };
+  for (let k = 0; k < n; k++) {
+    const x = sc + ((k + 0.5) / n) * depth;
+    out.sca += f.a(x) / n;
+    out.scb += f.b(x) / n;
+    out.scc += f.c(x) / n;
+  }
+  return out;
+}
+
+test("WPE: an edge parallel to the poly is integrated across L, so a wide gate keeps its SCA", () => {
+  // Vertical poly, L = 0.15 µm along x; a well edge 1 µm to the right, tall enough to face it all.
+  const well = { x1: 1150 + 1000, y1: -20000, x2: 9000, y2: 40000 };
+  const narrow = wpeOfGates([{ x1: 1000, y1: 0, x2: 1150, y2: 1000 }], [well]);
+  const wide = wpeOfGates([{ x1: 1000, y1: 0, x2: 1150, y2: 20000 }], [well]);
+  const q = wpeQuadrature(0.15, 1.0);
+  for (const r of [narrow, wide]) {
+    close(r.sca, q.sca, 1e-6);
+    close(r.scb, q.scb, 1e-6);
+    close(r.scc, q.scc, 1e-6);
+    close(r.wellEdge!, 1.0);
+  }
+  // Not the 1/W the side length gave: 20× wider, the same SCA.
+  close(wide.sca, narrow.sca, 1e-12);
+  // An edge across the poly (above the gate) is integrated across W, and there SCA does fall with W.
+  const above = { x1: -20000, y1: 0, x2: 20000, y2: 9000 };
+  const up = (w: number) => wpeOfGates([{ x1: 1000, y1: -w - 1000, x2: 1150, y2: -1000 }], [above]);
+  close(up(1000).sca, wpeQuadrature(1.0, 1.0).sca, 1e-6);
+  close(up(20000).sca, wpeQuadrature(20, 1.0).sca, 1e-5);
+  assert.ok(up(20000).sca < up(1000).sca / 10);
+});
+
+test("WPE: an edge facing part of a gate side counts for that part; fingers average by area", () => {
+  const gate = { x1: 0, y1: 0, x2: 500, y2: 4000 };
+  // A well to the right facing only the top quarter of the 4 µm side.
+  const part = wpeOfGates([gate], [{ x1: 1500, y1: 3000, x2: 9000, y2: 9000 }]);
+  const full = wpeIntegrals(1.0, 0.5);
+  close(part.sca, full.sca / 4, 1e-9);
+  // (Its x span starts past the gate's, so the top side faces nothing.)
+  // Two fingers at different distances: the area-weighted mean of each alone.
+  const well = { x1: 3000, y1: -9000, x2: 9000, y2: 9000 };
+  const f1 = { x1: 0, y1: 0, x2: 200, y2: 1000 }, f2 = { x1: 1000, y1: 0, x2: 1200, y2: 1000 };
+  const both = wpeOfGates([f1, f2], [well]);
+  const one = wpeOfGates([f1], [well]), two = wpeOfGates([f2], [well]);
+  close(both.sca, (one.sca + two.sca) / 2, 1e-12);
+  close(both.wellEdge!, 1.8);
+  // A box over both fingers would have been 1.2 µm deep at 1.8 µm: a different (wrong) number.
+  assert.ok(Math.abs(both.sca - wpeIntegrals(1.8, 1.2).sca) > 0.01);
+});
+
+test("WPE: a PMOS sees the edges of the well it sits in, an NMOS the edges of the wells beside it", () => {
+  const gate = { x1: 0, y1: 0, x2: 150, y2: 1000 };
+  // PMOS: the well drawn as two abutting shapes; their shared edge is not a well edge.
+  const pw = wpeOfGates([gate], [{ x1: -2000, y1: -3000, x2: 75, y2: 4000 }, { x1: 75, y1: -3000, x2: 1150, y2: 4000 }]);
+  const want = [wpeIntegrals(2.0, 0.15), wpeIntegrals(1.0, 0.15), wpeIntegrals(3.0, 1.0), wpeIntegrals(3.0, 1.0)];
+  close(pw.sca, want.reduce((a, w) => a + w.sca, 0), 1e-9);
+  close(pw.wellEdge!, 1.0);
+  // NMOS outside: only the facing edge of the well on its left counts, not its far side.
+  const nm = wpeOfGates([gate], [{ x1: -4000, y1: -3000, x2: -1500, y2: 4000 }]);
+  close(nm.sca, wpeIntegrals(1.5, 0.15).sca, 1e-9);
+  // No well within 10 µm: nothing.
+  assert.deepEqual(wpeOfGates([gate], [{ x1: 20000, y1: 0, x2: 30000, y2: 1000 }]), { sca: 0, scb: 0, scc: 0 });
+});
+
+test("LOD: the written SA/SB/SD give BSIM4's own multi-finger average the measured value", () => {
+  const dev = { spice: "X{name} d g s b nch L={l} W={w} nf={nf} sa=0 sb=0 sd=0" };
+  const base = { device: "M1", kind: "nmos" as const, axis: "x" as const, inWell: false, sca: 0, scb: 0, scc: 0, l: 0.15 };
+  // Two fingers in one diffusion: written as measured, and BSIM4's sum is the per-finger mean.
+  const shared = { ...base, fingers: 2, sharedDiffusion: true, sa: 1, sb: 1, sd: 0.7, saEff: 1 / ((1 / 1.075 + 1 / 1.925) / 2) - 0.075, sbEff: 1 / ((1 / 1.075 + 1 / 1.925) / 2) - 0.075 };
+  assert.deepEqual(ldeValues(dev, shared, 2), { sa: 1, sb: 1, sd: 0.7 });
+  close(bsim4InvSa(1, 0.7, 0.15, 2), 1 / (shared.saEff + 0.075), 1e-9);
+  // Four fingers each in its own diffusion, 0.5 µm to each edge: SD is 0 and SA is chosen so
+  // that BSIM4's sum over 4 fingers spaced L apart still averages 1/(0.5 + L/2).
+  const apart = { ...base, fingers: 4, sharedDiffusion: false, sa: 0.5, sb: 0.5, sd: 0, saEff: 0.5, sbEff: 0.5 };
+  const v = ldeValues(dev, apart, 4);
+  assert.equal(v.sd, 0);
+  close(bsim4InvSa(v.sa, 0, 0.15, 4), 1 / (0.5 + 0.075), 1e-5);
+  close(bsim4InvSa(v.sb, 0, 0.15, 4), 1 / (0.5 + 0.075), 1e-5);
+  assert.ok(v.sa < 0.5, "the first finger is set closer to the edge than any finger is, as the others sit further in");
+  // Written as one finger: the effective value itself.
+  close(ldeValues(dev, apart, 1).sa, 0.5, 1e-5);
+  // Shared, but split into parallel copies of fewer fingers: refitted to the measured average.
+  const split = ldeValues(dev, shared, 1);
+  close(split.sa, shared.saEff, 1e-5);
+  assert.equal(split.sd, 0);
 });
 
 for (const id of listPdkIds()) {

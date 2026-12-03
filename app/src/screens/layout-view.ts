@@ -28,6 +28,19 @@ export function fitView(b: Box, w: number, h: number): View {
   return { scale: s, ox: w / 2 - ((b.x1 + b.x2) / 2) * s, oy: h / 2 + ((b.y1 + b.y2) / 2) * s };
 }
 
+/**
+ * The view that fits a box dragged with the zoom-box tool into a `w` x `h` canvas (as `fitView`,
+ * at most 50 px per nm like the wheel). Null when the box is under `minPx` pixels across at the
+ * current view (a click, not a drag).
+ */
+export function zoomBoxView(b: Box, w: number, h: number, current: View, minPx = 6): View | null {
+  if (Math.max(b.x2 - b.x1, b.y2 - b.y1) * current.scale < minPx) return null;
+  const v = fitView(b, w, h);
+  if (v.scale <= 50) return v;
+  const s = 50;
+  return { scale: s, ox: w / 2 - ((b.x1 + b.x2) / 2) * s, oy: h / 2 + ((b.y1 + b.y2) / 2) * s };
+}
+
 export const fmtUm = (nm: number) => `${(nm / 1000).toFixed(3).replace(/\.?0+$/, "") || "0"} µm`;
 export const fmtUmVal = (um: number) => `${um.toFixed(3).replace(/\.?0+$/, "") || "0"} µm`;
 
@@ -54,9 +67,13 @@ export type DragState =
   | { kind: "pan"; sx: number; sy: number; ov: View; right?: boolean; moved?: boolean }
   | { kind: "move"; instId: string; x0: number; y0: number; dx: number; dy: number; moved: boolean }
   | { kind: "moveRef"; ref: string; x0: number; y0: number; dx: number; dy: number; moved: boolean }
+  /** Dragging the selection: `ghost` are the shapes drawn moved while dragging. */
+  | { kind: "moveShapes"; ghost: string[]; x0: number; y0: number; dx: number; dy: number; moved: boolean }
+  | { kind: "movePin"; pin: { kind: "pin" | "label"; index: number }; x0: number; y0: number; dx: number; dy: number; moved: boolean }
   | { kind: "rect"; x: number; y: number; cx: number; cy: number }
   | { kind: "ruler"; a: LayoutPt; b: LayoutPt }
   | { kind: "area"; a: LayoutPt; b: LayoutPt; add: boolean; sx: number; sy: number; moved: boolean }
+  | { kind: "zoombox"; a: LayoutPt; b: LayoutPt }
   | { kind: "stretch"; ids: string[]; edge: Edge; x0: number; y0: number; d: number }
   | { kind: "chop" | "pinbox"; x: number; y: number; cx: number; cy: number };
 
@@ -73,6 +90,7 @@ export const TOOL_HINT: Partial<Record<LayoutTool, (layer: LayerName, d: LayoutD
   pin: (l) => `Pin (${LAYER[l].label}): drag pin box or click pin to select`,
   label: (l) => `Label (${LAYER[l].label}): click metal to place or select label`,
   marknet: () => "Mark Net: click shape to trace (Shift adds · Shift+N clears)",
+  zoombox: () => "Zoom to box: drag a box to fill the view (Alt+Shift+drag with any tool) · F fits all",
 };
 
 /** The stipple a layer is drawn with, so stacked layers stay legible: by kind, and alternating by metal level. */

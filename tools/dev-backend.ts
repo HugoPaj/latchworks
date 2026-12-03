@@ -2,7 +2,7 @@
 // Same operations as app/src-tauri, implemented with the Node engine code.
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -303,6 +303,29 @@ export const LOCAL_DATA_IGNORE = "# Latchworks' local working data (run history,
 const OLD_RUNS_IGNORE = "# Run history kept by Latchworks (large, local)";
 
 /** Writes `.latchworks/.gitignore`; leaves one that ignores everything, or one the user wrote, alone; replaces the old `runs/` entry. */
+/**
+ * A whole-project save (one that carries `project.json`) removes the `cells/*.json` files no
+ * longer in the project, so a deleted or renamed cell does not come back on the next load. Only
+ * regular files directly inside a real `cells` folder go; links and folders stay. Mirrors
+ * `prune_stale_cells` in app/src-tauri/src/main.rs.
+ */
+export function pruneStaleCells(root: string, files: Record<string, string>) {
+  if (!Object.prototype.hasOwnProperty.call(files, "project.json")) return;
+  const cells = join(root, "cells");
+  let dir;
+  try {
+    dir = lstatSync(cells);
+  } catch {
+    return;
+  }
+  if (!dir.isDirectory()) return;
+  for (const entry of readdirSync(cells, { withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
+    if (Object.prototype.hasOwnProperty.call(files, `cells/${entry.name}`)) continue;
+    unlinkSync(join(cells, entry.name));
+  }
+}
+
 export function ignoreLocalData(latchworks: string) {
   const file = join(latchworks, ".gitignore");
   if (!existsSync(file)) {
@@ -637,6 +660,7 @@ export const handlers: Record<string, Handler> = {
       mkdirSync(dirname(out), { recursive: true });
       writeFileSync(out, text);
     }
+    pruneStaleCells(root, files as Record<string, string>);
     seen(root);
     return null;
   },

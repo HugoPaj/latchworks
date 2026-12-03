@@ -19,7 +19,7 @@ import { eng } from "./format.ts";
 import { SpatialIndex } from "./layout-spatial.ts";
 import { extractLayout, flattenLayout, rectilinearView, LAYER, METAL_STACK, ROUTING, type Box, type Extraction, type LayerName, type LayoutCell, type LayoutConstraint, type LayoutEnv } from "./layout.ts";
 import type { Circuit } from "./netlist.ts";
-import { overlapCapacitance } from "./pex-overlap.ts";
+import { corridorOf, overlapCapacitance, unshieldedRun } from "./pex-overlap.ts";
 import { backAnnotate, netParasitics, scaleNetParasitics, type ParasiticTech, type PexResult } from "./pex.ts";
 import type { Pdk } from "./pdk.ts";
 
@@ -85,7 +85,7 @@ export interface FastPexOptions {
   env?: LayoutEnv;
   /** Couple wires up to this many minimum spacings apart (default 3, as core/pex.ts). */
   couplingRange?: number;
-  /** As `PexOptions.overlap` (default: neighbouring layers). */
+  /** As `PexOptions.overlap` (default: every pair of layers, shielded by the layers between). */
   overlap?: boolean | number;
   /** Ignore coupling below this (F, default 1e-18). */
   minCap?: number;
@@ -133,8 +133,9 @@ interface ScopeResult {
 /**
  * R, C and coupling of the nets in `scope` (every net when null), with the formulas of
  * `extractParasiticSubckt`: sheet resistance along each piece, clusters of cuts in parallel,
- * area and fringe capacitance less the gate poly and the area shielded by the layer below,
- * junction capacitance of drawn diffusion pads, side-by-side coupling within `couplingRange`
+ * area and fringe capacitance less the gate poly and the area shielded by conductors below,
+ * junction capacitance of drawn diffusion pads, side-by-side coupling (less the run a wire
+ * between them shields) within `couplingRange`
  * minimum spacings, and overlap coupling between layers.
  */
 function computeScope(pieces: FastPiece[], cuts: FastCut[], active: Box[], layout: Pick<LayoutCell, "rules" | "lambda">, tech: ParasiticTech | undefined, st: Pick<FastPexState, "couplingRange" | "overlapLevels">, scope: Set<string> | null): ScopeResult {
@@ -247,19 +248,11 @@ function computeScope(pieces: FastPiece[], cuts: FastCut[], active: Box[], layou
         if (b === a || a.net === b.net) continue;
         // Each pair once: when both are sources, from the earlier piece.
         if (inScope(b.net) && order.get(b)! < order.get(a)!) continue;
-        const ox = Math.min(a.box.x2, b.box.x2) - Math.max(a.box.x1, b.box.x1);
-        const oy = Math.min(a.box.y2, b.box.y2) - Math.max(a.box.y1, b.box.y1);
-        let gap: number, run: number;
-        if (ox > 0 && oy <= 0) {
-          gap = -oy;
-          run = ox;
-        } else if (oy > 0 && ox <= 0) {
-          gap = -ox;
-          run = oy;
-        } else continue;
-        if (gap <= 0 || gap > reach) continue;
+        // Only the part of the run no wire of the layer shields (as core/pex.ts).
+        const run = unshieldedRun(a.box, b.box, idx.query(corridorOf(a.box, b.box)).filter((s) => s.p !== a && s.p !== b).map((s) => s.p.box));
+        if (!run || run.gap > reach || run.open <= 0) continue;
         const k = couplingKey(a.net, b.net);
-        coup.set(k, (coup.get(k) ?? 0) + t.couplingCap * (run / 1000) * (smin / gap));
+        coup.set(k, (coup.get(k) ?? 0) + t.couplingCap * (run.open / 1000) * (smin / run.gap));
       }
     }
   }
@@ -311,7 +304,7 @@ export function computeFastNetParasitics(layout: LayoutCell, tech?: ParasiticTec
   const pieces: FastPiece[] = ex.pieces.map((p) => ({ id: p.id, shape: p.shape, layer: p.layer, box: p.box, net: p.net, ...(p.channel ? { channel: true } : {}) }));
   const cuts: FastCut[] = ex.cuts.map((k) => ({ shape: k.shape, layer: k.layer, box: boxOf(k.box), net: k.net }));
   const active = activeOf(flat);
-  const st = { couplingRange: opts.couplingRange ?? 3, overlapLevels: opts.overlap === false ? 0 : typeof opts.overlap === "number" ? opts.overlap : 1, minCap: opts.minCap ?? 1e-18 };
+  const st = { couplingRange: opts.couplingRange ?? 3, overlapLevels: opts.overlap === false ? 0 : typeof opts.overlap === "number" ? opts.overlap : ROUTING.length, minCap: opts.minCap ?? 1e-18 };
   const res = computeScope(pieces, cuts, active, flat, tech, st, null);
   const netNames = new Set([...pieces.map((p) => p.net), ...cuts.map((k) => k.net)]);
   const { nets, coupling } = assemble(netNames, null, res, null, null, st.minCap);
@@ -373,12 +366,12 @@ export function updateFastNetParasitics(prev: FastPexSnapshot | null | undefined
     delete netOfShape[id];
   }
   const dirty = new Set<string>(extraDirty);
-  const touched: Box[] = [];
+  const touched: { box: Box; layer: LayerName }[] = [];
   for (const id of gone) {
     const n = st.netOfShape[id];
     if (n) dirty.add(n);
-    for (const p of st.pieces) if (p.shape === id) touched.push(p.box);
-    for (const k of st.cuts) if (k.shape === id) touched.push(k.box);
+    for (const p of st.pieces) if (p.shape === id) touched.push({ box: p.box, layer: p.layer });
+    for (const k of st.cuts) if (k.shape === id) touched.push({ box: k.box, layer: k.layer });
   }
   let seq = 0;
   for (const s of changed) {
@@ -390,16 +383,21 @@ export function updateFastNetParasitics(prev: FastPexSnapshot | null | undefined
     if (!net) return full(`the net of the new ${LAYER[s.layer].label} shape ${s.id} is not known`);
     netOfShape[s.id] = net;
     dirty.add(net);
-    touched.push(box);
+    touched.push({ box, layer: s.layer });
     if (METALS.has(s.layer)) pieces.push({ id: `u${seq++}:${s.id}`, shape: s.id, layer: s.layer, box, net });
     else cuts.push({ shape: s.id, layer: s.layer, box, net });
   }
   // Nets over or under what changed: the area shielded from the substrate moved, so their
-  // capacitance to ground did. (Side-by-side neighbours change only in their coupling to the
-  // dirty nets, which is recomputed from the dirty side.)
+  // capacitance to ground did. Side-by-side neighbours on the same layer too: a wire between
+  // two others shields them from each other, so their coupling changes with it.
   const allIdx = new SpatialIndex(pieces.filter((p) => WIRES.has(p.layer)).map((p) => ({ ...p.box, p })));
   const scope = new Set(dirty);
-  for (const b of touched) for (const q of allIdx.query(b)) if (ovl(q.p.box, b) > 0) scope.add(q.p.net);
+  for (const { box: b, layer } of touched) {
+    for (const q of allIdx.query(b)) if (ovl(q.p.box, b) > 0) scope.add(q.p.net);
+    if (!WIRES.has(layer)) continue;
+    const reach = (flat.rules.minSpacing[layer] ?? 3 * flat.lambda) * st.couplingRange;
+    for (const q of allIdx.query({ x1: b.x1 - reach, y1: b.y1 - reach, x2: b.x2 + reach, y2: b.y2 + reach })) if (q.p.layer === layer) scope.add(q.p.net);
+  }
   const res = computeScope(pieces, cuts, st.active, flat, tech, st, scope);
   const netNames = new Set([...pieces.map((p) => p.net), ...cuts.map((k) => k.net)]);
   const { nets, coupling } = assemble(netNames, prev.nets, res, prev.coupling, scope, st.minCap);

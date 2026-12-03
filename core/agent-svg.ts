@@ -30,11 +30,13 @@ function eng(v: number, unit = ""): string {
   return `${v.toExponential(2)}${unit}`;
 }
 
-export type Theme = "dark" | "light";
+export type Theme = "dark" | "light" | "print";
 
 const THEMES = {
   dark: { bg: "#14161a", grid: "#23262d", ink: "#d6dae1", dim: "#8b93a1", wire: "#5fb3ff", label: "#ffcf5c", accent: "#ff7ab6", warn: "#ffb020", err: "#ff4d4f", ok: "#3ddc84", axis: "#9aa3b2" },
   light: { bg: "#ffffff", grid: "#eef0f3", ink: "#1f2328", dim: "#6b7280", wire: "#1d6fd6", label: "#b45309", accent: "#c2185b", warn: "#d97706", err: "#dc2626", ok: "#15803d", axis: "#4b5563" },
+  // Paper: black ink, wires in dark blue, no dot grid (see `renderSchematicSvg`'s `grid`).
+  print: { bg: "#ffffff", grid: "#e5e7eb", ink: "#000000", dim: "#404040", wire: "#0b3d91", label: "#7c2d12", accent: "#9d174d", warn: "#b45309", err: "#b91c1c", ok: "#166534", axis: "#262626" },
 };
 
 // ---------- schematic ----------
@@ -51,6 +53,12 @@ export interface SchematicSvgOptions {
   theme?: Theme;
   /** Show automatic net names on wires (default false). */
   netNames?: boolean;
+  /** The dot grid behind the drawing (default: on, except for the print theme). */
+  grid?: boolean;
+  /** The cell and PDK name in the top-left corner (default true). */
+  caption?: boolean;
+  /** Size the SVG in millimetres for a page this wide (A4 landscape: 277) instead of pixels. */
+  pageWidthMm?: number;
 }
 
 const REGION_COLOR: Record<string, string> = { saturation: "#3ddc84", triode: "#ffb020", subthreshold: "#5fb3ff", cutoff: "#9aa3b2" };
@@ -206,15 +214,18 @@ export function renderSchematicSvg(cell: Cell, env: Env, opts: SchematicSvgOptio
   const vh = y2 - y1;
   const width = opts.width ?? Math.min(1600, Math.max(480, Math.round(vw * 1.2)));
   const height = opts.height ?? Math.round((width * vh) / vw);
+  const size = opts.pageWidthMm ? `width="${r1(opts.pageWidthMm)}mm" height="${r1((opts.pageWidthMm * vh) / vw)}mm"` : `width="${width}" height="${height}"`;
 
   const out: string[] = [];
-  out.push(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="${x1} ${y1} ${vw} ${vh}" width="${width}" height="${height}" font-family="Inter, ui-sans-serif, system-ui, sans-serif">`);
+  out.push(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="${x1} ${y1} ${vw} ${vh}" ${size} font-family="Inter, ui-sans-serif, system-ui, sans-serif" text-rendering="geometricPrecision" shape-rendering="geometricPrecision">`);
   out.push(`<title>${esc(cell.name)} schematic</title>`);
   out.push(`<rect x="${x1}" y="${y1}" width="${vw}" height="${vh}" fill="${T.bg}"/>`);
   // Dot grid every 50 units, kept light.
-  out.push(`<g fill="${T.grid}">`);
-  for (let gx = Math.ceil(x1 / 50) * 50; gx <= x2; gx += 50) for (let gy = Math.ceil(y1 / 50) * 50; gy <= y2; gy += 50) out.push(`<circle cx="${gx}" cy="${gy}" r="1.2"/>`);
-  out.push(`</g>`);
+  if (opts.grid ?? opts.theme !== "print") {
+    out.push(`<g fill="${T.grid}">`);
+    for (let gx = Math.ceil(x1 / 50) * 50; gx <= x2; gx += 50) for (let gy = Math.ceil(y1 / 50) * 50; gy <= y2; gy += 50) out.push(`<circle cx="${gx}" cy="${gy}" r="1.2"/>`);
+    out.push(`</g>`);
+  }
 
   // Wires (buses thicker) and junctions.
   out.push(`<g stroke-linecap="round" fill="none">`);
@@ -292,7 +303,7 @@ export function renderSchematicSvg(cell: Cell, env: Env, opts: SchematicSvgOptio
       if (w) out.push(`<text x="${(w.x1 + w.x2) / 2 + 3}" y="${(w.y1 + w.y2) / 2 - 3}" font-size="9" fill="${T.dim}" font-style="italic">${esc(net.name)}</text>`);
     }
   }
-  out.push(`<text x="${x1 + 8}" y="${y1 + 16}" font-size="12" fill="${T.dim}">${esc(cell.name)} · ${esc(env.pdk.manifest.name)}</text>`);
+  if (opts.caption !== false) out.push(`<text x="${x1 + 8}" y="${y1 + 16}" font-size="12" fill="${T.dim}">${esc(cell.name)} · ${esc(env.pdk.manifest.name)}</text>`);
   out.push(`</svg>`);
   return out.join("\n");
 }

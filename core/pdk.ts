@@ -64,6 +64,13 @@ export interface PdkDevice {
   supply: string;
   pins: { name: string; role: PinRole }[];
   params: Record<string, PdkParam>;
+  /**
+   * When the models exist only at some combinations of two parameters' `choices` (a binned
+   * model without a fit between its bins): the parameters and every combination they come in,
+   * and optionally why. Any other combination is refused (`sizePairProblem` in
+   * core/device-offer.ts), even when each value alone is one of the choices.
+   */
+  sizePairs?: PdkSizePairs;
   /** SPICE line template. {name}, {pin.<pin>}, or {<expression over params>}. */
   spice: string;
   /**
@@ -79,6 +86,12 @@ export interface PdkDevice {
    * The mismatch contribution analysis estimates it from the oxide when left out.
    */
   mismatch?: { avt: number; measured?: string };
+  /**
+   * Noise of the device for phase noise from a transient (core/device-noise.ts), measured from
+   * the package's own models with ngspice `.noise` by `node tools/measure-noise.ts`, which says
+   * how in `measured`. Left out, a transistor gets a generic long-channel estimate and says so.
+   */
+  noise?: PdkDeviceNoise;
   /** Model sets (keys of simulator.ngspice.modelSets) a netlist needs when it uses this device. */
   models?: string[];
   /** Text shown beside the symbol, with {param} placeholders, e.g. "{w}/{l}". */
@@ -92,6 +105,16 @@ export interface PdkDevice {
   simNote?: string;
 }
 
+/** The combinations two device parameters are modelled at (`PdkDevice.sizePairs`). */
+export interface PdkSizePairs {
+  /** The two parameter names, e.g. ["w", "l"]. */
+  params: [string, string];
+  /** Every modelled combination, in the order of `params`. */
+  pairs: [number, number][];
+  /** Why only these combinations, in a sentence (for example, which model file defines them). */
+  reason?: string;
+}
+
 /** Model files that are only read when a device that needs them is in the circuit. */
 export interface PdkModelSet {
   /** Other sets that must be read first. */
@@ -100,6 +123,64 @@ export interface PdkModelSet {
   lines?: string[];
   /** Extra netlist lines per corner id. */
   corners?: Record<string, string[]>;
+  /**
+   * The set's statistical models per Monte Carlo mode, when the foundry ships them. A mode left
+   * out reads the set's normal lines (at the corner the run uses).
+   */
+  monteCarlo?: Partial<Record<MonteCarloMode, PdkStatLines>>;
+}
+
+/**
+ * What a Monte Carlo run varies: "process" draws one global (wafer-to-wafer) variation per run
+ * that moves every device together; "mismatch" gives every device its own local variation;
+ * "both" does both, as a real die sees them.
+ */
+export type MonteCarloMode = "both" | "mismatch" | "process";
+export const MONTE_CARLO_MODES: readonly MonteCarloMode[] = ["both", "mismatch", "process"];
+export const MONTE_CARLO_MODE_LABELS: Record<MonteCarloMode, string> = {
+  both: "Process and mismatch",
+  mismatch: "Mismatch only",
+  process: "Process only",
+};
+
+/**
+ * Model lines for one Monte Carlo mode. With `lines` or `corners` the normal lines are left out
+ * (`lines: []` reads nothing); without either, the normal lines are read with `replace` applied.
+ */
+export interface PdkStatLines {
+  /** Lines for every corner. */
+  lines?: string[];
+  /** Lines per corner id, after `lines`. A mode with these keeps the run's corner. */
+  corners?: Record<string, string[]>;
+  /** Text replacements, applied to the lines read. */
+  replace?: [string, string][];
+}
+
+/** One Monte Carlo mode of a package: its base model lines and what it switches on per device. */
+export interface PdkMonteCarloMode extends PdkStatLines {
+  /** What varies, in a few words, for the settings and the run's header. */
+  varies: string;
+  /** What to know before using the mode (a limit of the foundry's models), shown with the settings. */
+  note?: string;
+  /**
+   * Text added to the instance line of these devices (by device id), for models that switch a
+   * device's own mismatch on per instance (such as `mm_ok=1`).
+   */
+  deviceParams?: Record<string, string>;
+}
+
+/** The package's Monte Carlo setup (simulator.ngspice.monteCarlo). */
+export interface PdkMonteCarlo {
+  /** What varies (packages with a single statistical mode, and the summary of the others). */
+  varies: string;
+  /** Single-mode packages: lines that replace the corner's (the run is then not tied to the corner). */
+  lines?: string[];
+  /** Single-mode packages: text replacements on the lines used. */
+  replace?: [string, string][];
+  /** The modes the models offer. Without it, the lines above are the package's only mode. */
+  modes?: Partial<Record<MonteCarloMode, PdkMonteCarloMode>>;
+  /** The mode a run uses when its settings name none ("both" when left out and offered). */
+  defaultMode?: MonteCarloMode;
 }
 
 export interface PdkPlugin {
@@ -170,6 +251,47 @@ export interface PdkTapDistanceRule {
   value: number;
   /** Only these device ids (the rule for higher-voltage devices); a rule without it covers the rest. */
   devices?: string[];
+  note: string;
+}
+
+/**
+ * Spacing between shapes of two different layers (nm), measured as the Euclidean distance between
+ * shapes that neither touch nor overlap: field poly to diffusion, a poly contact to diffusion,
+ * an N-well to N+ diffusion outside it.
+ */
+export interface PdkLayerSpacingRule {
+  a: string;
+  b: string;
+  value: number;
+  /** Only `a` shapes that overlap this layer (a contact on poly). */
+  aOn?: string;
+  /** Only `b` diffusion of this type (n: outside any P+ implant; p: inside one). */
+  bType?: "n" | "p";
+  /** Only `b` shapes outside this layer (diffusion outside the N-well). */
+  bOutside?: string;
+  note: string;
+}
+
+/** A larger spacing next to a wide wire: to any shape of `layer` from one wider than `width` in both directions (nm). */
+export interface PdkWideSpacingRule {
+  layer: string;
+  width: number;
+  value: number;
+  note: string;
+}
+
+/**
+ * Process antenna limit for one layer: the ratio of the layer's conductor connected to a gate
+ * (before a diffusion connects to it) to that gate's area. "area": drawn area; "sidewall": the
+ * perimeter times the layer's thickness (`thicknessUm`, else the stackup's). `cumulative`: the
+ * layers from metal 1 up to this one are summed.
+ */
+export interface PdkAntennaRule {
+  layer: string;
+  ratio: number;
+  mode?: "area" | "sidewall";
+  thicknessUm?: number;
+  cumulative?: boolean;
   note: string;
 }
 
@@ -323,6 +445,12 @@ export interface PdkPadRing {
   rails: Record<string, { role: "core-supply" | "core-ground" | "io-supply" | "io-ground"; net?: string }>;
   /** Pad kinds a chip must have at least one of (the ring's supplies). */
   required?: string[];
+  /**
+   * The signal pad kind that brings a further core supply or ground domain in on its own pad,
+   * wired straight to that domain's core pin (the ring's core rails carry one supply and one
+   * ground). Left out, the library's analog signal pad.
+   */
+  domainPad?: string;
   /**
    * The pad cells' subcircuits for LVS, below the installed tech folder (the foundry's CDL):
    * written into the schematic netlist the decks compare, as the foundry's flow does.
@@ -480,6 +608,12 @@ export interface PdkLayout {
     area?: Record<string, number>;
     /** Latch-up: the farthest transistor diffusion may be from a well or substrate tie. */
     tapDistance?: PdkTapDistanceRule[];
+    /** Spacing between two layers (field poly to diffusion, poly contact to diffusion, N-well to N+ diffusion). */
+    layerSpacing?: PdkLayerSpacingRule[];
+    /** Spacing to wide wires. */
+    wideSpacing?: PdkWideSpacingRule[];
+    /** Process antenna limits per layer. Without them the built-in check uses an area ratio of 400 on every metal. */
+    antenna?: PdkAntennaRule[];
   };
   derived?: PdkDerivedLayer[];
   /** Per device id. */
@@ -525,8 +659,12 @@ export interface PdkLayout {
    */
   em?: {
     layers: Record<string, { jmax?: number; cutMax?: number }>;
-    /** Temperature the limits hold at (°C), for the report. */
+    /** Temperature the limits hold at (°C); a check at another temperature derates them (Black's equation). Default 110. */
     temperature?: number;
+    /** Activation energy of the metal's electromigration (eV) for the derating. Default 0.9 (Al-Cu). */
+    activationEv?: number;
+    /** Current exponent n of Black's equation for the derating. Default 2. */
+    currentExponent?: number;
     /** Where the numbers come from, for the report. */
     source?: string;
   };
@@ -612,15 +750,14 @@ export interface Pdk {
       defaultCorner: string;
       temperature: { default: number; min: number; max: number };
       /**
-       * How to switch the models to statistical (Monte Carlo) mode; absent when the
-       * bundled models cannot do it. `lines` replace the corner's lines (the run is then
-       * not tied to the selected corner); `replace` is applied to whichever lines are used.
+       * How to switch the models to statistical (Monte Carlo) mode; absent when the bundled
+       * models cannot do it. See PdkMonteCarlo and the model sets' own `monteCarlo`.
        */
-      monteCarlo?: { varies: string; lines?: string[]; replace?: [string, string][] };
+      monteCarlo?: PdkMonteCarlo;
       /**
-       * Turns on the device-mismatch models in a Monte Carlo netlist, for measuring AVt
-       * (core/mismatch-avt.ts), when the Monte Carlo mode above leaves them off: text
-       * replacements applied to the whole netlist (model lines and device lines).
+       * Older single-mode packages only: turns on the device-mismatch models for measuring AVt
+       * (core/mismatch-avt.ts) when their Monte Carlo lines leave them off: text replacements
+       * applied to the whole netlist. A package with `monteCarlo.modes.mismatch` uses that.
        */
       mismatch?: { replace: [string, string][] };
     };
@@ -650,6 +787,13 @@ export function ratedVoltage(dev: PdkDevice): number {
 
 export const isMos = (dev: PdkDevice | undefined): boolean => dev?.kind === "nmos" || dev?.kind === "pmos";
 
+/**
+ * Parameter key carrying a transistor's finger count, if it has one. A package's `w` is the
+ * total width of one instance across its fingers (each finger is w / fingers wide), which is
+ * how the netlist templates, the layout generator and LVS read it.
+ */
+export const fingerKey = (dev: PdkDevice): string | undefined => ["nf", "ng", "fingers", "nfing"].find((k) => k in dev.params);
+
 /** Text for a device's key values, from its `display` template (or W/L when it has both). */
 export function deviceSummary(dev: PdkDevice, params: Record<string, number> | undefined): string {
   const value = (k: string) => String(params?.[k] ?? dev.params[k]?.default ?? "");
@@ -657,8 +801,47 @@ export function deviceSummary(dev: PdkDevice, params: Record<string, number> | u
   return dev.params.w && dev.params.l ? `${value("w")}/${value("l")}` : "";
 }
 
-/** Netlist lines of the model sets the given devices need, each set once, dependencies first. */
-export function modelSetLines(pdk: Pdk, deviceIds: Iterable<string>, corner: string): string[] {
+/** The Monte Carlo modes a package offers, in menu order (none when it has no statistical models). */
+export function monteCarloModes(pdk: Pdk): MonteCarloMode[] {
+  const mc = pdk.simulator.ngspice.monteCarlo;
+  if (!mc) return [];
+  if (!mc.modes) return ["both"];
+  return MONTE_CARLO_MODES.filter((m) => mc.modes![m]);
+}
+
+/** The mode a Monte Carlo run uses when its settings name none: the package's default, else "both". */
+export function defaultMonteCarloMode(pdk: Pdk): MonteCarloMode {
+  const mc = pdk.simulator.ngspice.monteCarlo;
+  const offered = monteCarloModes(pdk);
+  if (mc?.defaultMode && offered.includes(mc.defaultMode)) return mc.defaultMode;
+  return offered.includes("both") || !offered.length ? "both" : offered[0];
+}
+
+/**
+ * The package's setup for one Monte Carlo mode, or null when it does not offer that mode. A
+ * single-mode package (no `modes`) answers every mode with its one setup.
+ */
+export function monteCarloMode(pdk: Pdk, mode: MonteCarloMode = defaultMonteCarloMode(pdk)): PdkMonteCarloMode | null {
+  const mc = pdk.simulator.ngspice.monteCarlo;
+  if (!mc) return null;
+  if (!mc.modes) return { varies: mc.varies, ...(mc.lines ? { lines: mc.lines } : {}), ...(mc.replace ? { replace: mc.replace } : {}) };
+  return mc.modes[mode] ?? null;
+}
+
+/** True when the lines keep the run's corner (they are the normal lines edited, or listed per corner). */
+export const statKeepsCorner = (s: PdkStatLines): boolean => s.corners !== undefined || s.lines === undefined;
+
+/** The lines a statistical variant reads at a corner, given the normal lines it stands in for. */
+export function statLines(s: PdkStatLines, normal: string[], corner: string): string[] {
+  const base = s.lines === undefined && s.corners === undefined ? normal : [...(s.lines ?? []), ...(s.corners?.[corner] ?? [])];
+  return base.map((l) => (s.replace ?? []).reduce((t, [from, to]) => t.replaceAll(from, to), l));
+}
+
+/**
+ * Netlist lines of the model sets the given devices need, each set once, dependencies first.
+ * With a Monte Carlo mode, a set that has statistical models for it reads those instead.
+ */
+export function modelSetLines(pdk: Pdk, deviceIds: Iterable<string>, corner: string, monteCarlo?: MonteCarloMode): string[] {
   const sets = pdk.simulator.ngspice.modelSets ?? {};
   const done = new Set<string>();
   const lines: string[] = [];
@@ -669,7 +852,9 @@ export function modelSetLines(pdk: Pdk, deviceIds: Iterable<string>, corner: str
     if (trail.includes(name)) throw new Error(`PDK "${pdk.id}": model set "${name}" requires itself`);
     for (const r of set.requires ?? []) add(r, [...trail, name]);
     done.add(name);
-    lines.push(...(set.lines ?? []), ...(set.corners?.[corner] ?? []));
+    const normal = [...(set.lines ?? []), ...(set.corners?.[corner] ?? [])];
+    const stat = monteCarlo ? set.monteCarlo?.[monteCarlo] : undefined;
+    lines.push(...(stat ? statLines(stat, normal, corner) : normal));
   };
   for (const id of deviceIds) for (const name of findDevice(pdk, id).models ?? []) add(name, []);
   return lines;
@@ -680,4 +865,29 @@ export function findDevice(pdk: Pdk, ref: string): PdkDevice {
   const dev = pdk.devices.find((d) => d.id === id);
   if (!dev) throw new Error(`PDK "${pdk.id}" has no device "${ref}"`);
   return dev;
+}
+
+/**
+ * A device's noise, measured from its models (`node tools/measure-noise.ts`). W and L in µm,
+ * currents in A, densities one-sided in A²/Hz, at `celsius`.
+ *
+ * - `mos`: drain-current noise against the current per µm of width j = |Id|/(W·m), measured at
+ *   several gate lengths (`lengths`, each at a sweep of Vgs): thermal S = W·m·th(j) and 1/f
+ *   S = W·m·fl(j) / f^ef, read log-log between the measured points and lengths (both scale with
+ *   width at a fixed length; below the lowest current thermal noise goes as j, 1/f as j²).
+ * - `bjt`: collector and base shot noise are 2q|Ic| and 2q|Ib| (no data needed); base 1/f
+ *   noise S = kf·|Ib|^af / f^ef.
+ * - `resistor`: R = (rsh·l + rc) / (w − dw) / m, for its thermal noise 4kT/R.
+ */
+export type PdkDeviceNoise =
+  | { kind: "mos"; lengths: PdkMosNoiseTable[]; ef?: number; celsius: number; measured: string }
+  | { kind: "bjt"; flicker?: { kf: number; af: number; ef: number }; celsius: number; measured: string }
+  | { kind: "resistor"; resistance: { rsh: number; rc: number; dw: number }; celsius: number; measured: string };
+
+/** One gate length of a MOSFET's measured noise: current per µm of width, and thermal and 1/f (at 1 Hz) density per µm. */
+export interface PdkMosNoiseTable {
+  l: number;
+  j: number[];
+  th: number[];
+  fl?: number[];
 }

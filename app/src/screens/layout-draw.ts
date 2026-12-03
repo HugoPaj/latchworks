@@ -174,7 +174,10 @@ export function drawLayout(c: HTMLCanvasElement, frame: LayoutFrame) {
   const moving = drag?.kind === "move" && drag.moved ? drag : null;
   const movingDev = moving ? layout.devices.find((d) => d.id === moving.instId) : null;
   const movingIds = new Set<string>(movingDev ? [movingDev.id, ...(movingDev.matchedWith ? [movingDev.matchedWith] : [])] : []);
+  const movingSel = drag?.kind === "moveShapes" && drag.moved ? drag : null;
+  const ghostIds = new Set(movingSel?.ghost ?? []);
   const isMovingShape = (s: LayoutCell["shapes"][number]) => {
+    if (ghostIds.has(s.id)) return true;
     if (!movingDev || s.layer === "BOUNDARY") return false;
     if (s.device && movingIds.has(s.device)) return true;
     if (!s.device && s.role !== "route" && s.role !== "user" && s.role !== "cell") {
@@ -189,9 +192,9 @@ export function drawLayout(c: HTMLCanvasElement, frame: LayoutFrame) {
 
   const movingRef = drag?.kind === "moveRef" && drag.moved ? drag : null;
   const ofMovingRef = (s: { id: string }) => !!movingRef && s.id.startsWith(`${movingRef.ref}/`);
-  const dxMove = moving ? moving.dx : movingRef ? movingRef.dx : 0;
-  const dyMove = moving ? moving.dy : movingRef ? movingRef.dy : 0;
-  const queryBox: Box = moving || movingRef
+  const dxMove = moving ? moving.dx : movingRef ? movingRef.dx : movingSel ? movingSel.dx : 0;
+  const dyMove = moving ? moving.dy : movingRef ? movingRef.dy : movingSel ? movingSel.dy : 0;
+  const queryBox: Box = moving || movingRef || movingSel
     ? { x1: Math.min(tl.x, tl.x - dxMove), y1: Math.min(br.y, br.y - dyMove), x2: Math.max(br.x, br.x - dxMove), y2: Math.max(tl.y, tl.y - dyMove) }
     : { x1: tl.x, y1: br.y, x2: br.x, y2: tl.y };
 
@@ -487,7 +490,11 @@ export function drawLayout(c: HTMLCanvasElement, frame: LayoutFrame) {
     g.font = "600 10px ui-sans-serif, system-ui, sans-serif";
     g.textAlign = "left";
     g.textBaseline = "bottom";
-    layout.pins.forEach((p, i) => {
+    // A pin or label being dragged is drawn where it would land.
+    const pinDrag = drag?.kind === "movePin" && drag.moved ? drag : null;
+    layout.pins.forEach((p0, i) => {
+      const off = pinDrag?.pin.kind === "pin" && pinDrag.pin.index === i;
+      const p = off ? { ...p0, x1: p0.x1 + pinDrag!.dx, x2: p0.x2 + pinDrag!.dx, y1: p0.y1 + pinDrag!.dy, y2: p0.y2 + pinDrag!.dy } : p0;
       if (!visible[p.layer] || !inView(p)) return;
       const on = frame.selectedPin?.kind === "pin" && frame.selectedPin.index === i;
       const a = toScreen(view, p.x1, p.y2);
@@ -502,7 +509,8 @@ export function drawLayout(c: HTMLCanvasElement, frame: LayoutFrame) {
     });
     const sl = frame.selectedPin?.kind === "label" ? layout.labels[frame.selectedPin.index] : undefined;
     if (sl) {
-      const q = toScreen(view, sl.x, sl.y);
+      const lOff = pinDrag?.pin.kind === "label" && pinDrag.pin.index === frame.selectedPin!.index;
+      const q = toScreen(view, sl.x + (lOff ? pinDrag!.dx : 0), sl.y + (lOff ? pinDrag!.dy : 0));
       g.strokeStyle = palette.select;
       g.lineWidth = 2;
       g.strokeRect(q.x - 6, q.y - 8, 12, 16);
@@ -645,8 +653,8 @@ export function drawLayout(c: HTMLCanvasElement, frame: LayoutFrame) {
     if (drag?.kind === "ruler") drawRuler(drag.a, drag.b, true);
   }
 
-  // Area select preview
-  if (drag?.kind === "area" && drag.moved) {
+  // Area select and zoom-box preview
+  if ((drag?.kind === "area" && drag.moved) || drag?.kind === "zoombox") {
     const a = toScreen(view, drag.a.x, drag.a.y), b = toScreen(view, drag.b.x, drag.b.y);
     g.save();
     g.strokeStyle = palette.select;

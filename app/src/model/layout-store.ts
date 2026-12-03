@@ -73,6 +73,8 @@ import {
   gridNm,
   placeVia as placeViaCore,
   selectionItems,
+  movePinOrLabel as movePinOrLabelCore,
+  translateItems,
   shapesInside,
   stretchShapes,
   type AlignMode,
@@ -100,7 +102,7 @@ import { clearHighlight, highlightNetAndDevice } from "./crossprobe.ts";
 import { cellPorts } from "../../../core/model/symbols.ts";
 import type { Cell, CellView, Project } from "../../../core/model/types.ts";
 
-export type LayoutTool = "select" | "move" | "route" | "ruler" | "rect" | "polygon" | "path" | "via" | "stretch" | "chop" | "pin" | "label" | "marknet";
+export type LayoutTool = "select" | "move" | "route" | "ruler" | "rect" | "polygon" | "path" | "via" | "stretch" | "chop" | "pin" | "label" | "marknet" | "zoombox";
 
 /** How the Route tool draws: by hand, with the A* router, or one of the analog modes. */
 export type RouteMode = "manual" | "assisted" | "diffpair" | "symmetric" | "bus" | "shield";
@@ -325,6 +327,12 @@ const get = useLayout.getState;
 const set = useLayout.setState;
 
 /** Clears all layout, DRC, LVS, PEX, signoff, and selection state when closing or switching projects. */
+/**
+ * Where the pointer is over the layout canvas, in nm (null when it is off the canvas). Kept
+ * outside the store so moving the mouse does not re-render; Ctrl+V pastes there.
+ */
+export const layoutPointer: { at: LayoutPt | null } = { at: null };
+
 export function resetLayoutStore() {
   exCache = null;
   drcSeq++;
@@ -875,6 +883,22 @@ export const layoutActions = {
     const inst = items.find((i) => i.kind === "instance")?.id ?? null;
     const ref = !next.length && !inst ? refsInside(layout, box)[0] ?? null : null;
     set({ selected: next, selectedInstance: inst, selectedRef: ref });
+  },
+
+  /**
+   * Moves the selection (free shapes, wires, vias and polygons, and whole devices for any
+   * device shape in it) by (dx, dy) nm on the grid as one undo step; a pin or label selected
+   * alone moves by itself.
+   */
+  moveSelection(dx: number, dy: number) {
+    const pin = get().selectedPin;
+    if (pin && !get().selected.length) {
+      applyEdit((l) => movePinOrLabelCore(l, pin, dx, dy), { select: "keep" });
+      return;
+    }
+    const items = selectedItems();
+    if (!items.length) return;
+    applyEdit((l) => translateItems(l, items, dx, dy), { select: "keep" });
   },
 
   /** Aligns the selected shapes and instances. */

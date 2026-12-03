@@ -14,7 +14,7 @@
 
 import { isMos, type Pdk, type PdkDevice } from "./pdk.ts";
 import { parseTouchstone, portsFromFileName } from "./touchstone.ts";
-import { paramChoices, paramValueProblem } from "./device-offer.ts";
+import { paramChoices, paramValueProblem, sizePairProblem } from "./device-offer.ts";
 import { findCell } from "./agent-experiments.ts";
 import { runChecks, type Issue } from "./model/checks.ts";
 import { connectivity } from "./model/connectivity.ts";
@@ -579,6 +579,9 @@ function setParams(d: Draft, name: string, params: Record<string, unknown>) {
     }
     patch.params = nums;
     patch.paramExprs = Object.keys(exprs).length ? exprs : undefined;
+    // Sizes the models exist at only in some combinations: say which ones go together.
+    const pairOff = dev ? sizePairProblem(pdk, patch.device ?? dev.id, nums) : null;
+    if (pairOff) d.warnings.push(`${part.name}: ${pairOff}`);
   } else if (part.kind === "res" || part.kind === "cap" || part.kind === "ind") {
     for (const [k, v] of Object.entries(params)) {
       if (["value", "r", "c", "l", "resistance", "capacitance", "inductance"].includes(k.toLowerCase())) {

@@ -168,8 +168,12 @@ for (const pdk of PDKS) {
       const r1 = ex.devices.find((d) => d.kind === "resistor")!;
       const rDev = byKind(pdk, "resistor");
       assert.ok(Math.abs(r1.l - rDev.params.l.default) < 0.01, "resistor body length");
-      // two dummy poly fingers and one guard ring per MOS strip
-      assert.equal(lay.shapes.filter((s) => s.role === "dummy").length, 2 * 5);
+      // two dummy fingers per MOS strip, each a real transistor with gate, source, drain and bulk
+      // on the strip's bulk (so the foundry decks see it tied off), and one guard ring per strip
+      const dummies = ex.devices.filter((d) => d.dummy);
+      assert.equal(dummies.reduce((n, d) => n + (d.fingers ?? 1), 0), 2 * 5, "dummy fingers");
+      for (const d of dummies) assert.ok(d.g === d.s && d.s === d.d && d.d === d.b, `dummy ${d.tag} tied off: ${d.g} ${d.s} ${d.d} ${d.b}`);
+      assert.equal(lvs.dummies?.layout, 2 * 5, "LVS leaves the dummies out");
       assert.equal(lay.shapes.filter((s) => s.layer === "GUARD").length, 5);
       assert.ok(lay.devices.every((d) => d.kind === "nmos" || d.kind === "pmos" ? d.guardRing && d.dummies : true));
     }
@@ -460,7 +464,10 @@ for (const pdk of PDKS) {
     assert.equal(status.name, "pass");
     const w = (r.layout.bbox.x2 - r.layout.bbox.x1) / 1000, h = (r.layout.bbox.y2 - r.layout.bbox.y1) / 1000;
     assert.equal(status.area, (w <= tt.dieWidth && h <= tt.dieHeight) || (h <= tt.dieWidth && w <= tt.dieHeight) ? "pass" : "fail");
-    assert.equal(pc.pass, status.area === "pass");
+    // Abstract standard cells are never ready for a shuttle, however clean they are.
+    assert.ok(r.layout.abstract, "the flow marks its cells abstract");
+    assert.equal(status.abstract, "fail");
+    assert.equal(pc.pass, false);
   });
 }
 
@@ -469,7 +476,26 @@ test("tapeout precheck fails on area, missing pins, missing power, DRC and broke
   const caravel = SHUTTLE_TEMPLATES.find((t) => t.id === "caravel")!;
   const r = runDigitalFlow(caravel.exampleVerilog, pdk, { template: caravel });
   const ok = runTapeoutPrecheck({ template: caravel, layout: r.layout, gds: r.gds, lvs: r.connectivity, designPorts: r.netlist.ports.flatMap((p) => p.bits) });
-  assert.equal(ok.pass, true, ok.summary);
+  assert.equal(ok.pass, false, "abstract cells");
+  assert.deepEqual(ok.items.filter((i) => i.status === "fail").map((i) => i.id), ["abstract"], ok.summary);
+  // The same layout with real cells passes on the built-in checks, and says the foundry decks are still to run.
+  const real = { ...r.layout, abstract: undefined };
+  const builtIn = runTapeoutPrecheck({ template: caravel, layout: real, gds: r.gds, lvs: r.connectivity, designPorts: r.netlist.ports.flatMap((p) => p.bits) });
+  assert.equal(builtIn.pass, true, builtIn.summary);
+  assert.equal(builtIn.items.find((i) => i.id === "signoff")!.status, "warn");
+  assert.match(builtIn.summary, /built-in checks.*foundry/);
+  const decks = (clean: boolean) => [
+    { check: "drc-magic" as const, status: "ran" as const, clean, summary: clean ? "clean" : "3 findings" },
+    { check: "lvs-netgen" as const, status: "ran" as const, clean: true, summary: "match" },
+  ];
+  const signed = runTapeoutPrecheck({ template: caravel, layout: real, gds: r.gds, lvs: r.connectivity, designPorts: r.netlist.ports.flatMap((p) => p.bits), signoff: decks(true) });
+  assert.equal(signed.items.find((i) => i.id === "signoff")!.status, "pass");
+  assert.match(signed.summary, /foundry's decks included/);
+  const dirty = runTapeoutPrecheck({ template: caravel, layout: real, gds: r.gds, lvs: r.connectivity, designPorts: r.netlist.ports.flatMap((p) => p.bits), signoff: decks(false) });
+  assert.equal(dirty.pass, false);
+  assert.match(dirty.items.find((i) => i.id === "signoff")!.detail, /drc-magic: not clean/);
+  const drcOnly = runTapeoutPrecheck({ template: caravel, layout: real, gds: r.gds, lvs: r.connectivity, signoff: decks(true).slice(0, 1) });
+  assert.match(drcOnly.items.find((i) => i.id === "signoff")!.detail, /no foundry LVS/);
   const tiny = { ...caravel, id: "tiny", dieWidth: 5, dieHeight: 5 };
   assert.equal(runTapeoutPrecheck({ template: tiny, layout: r.layout }).items.find((i) => i.id === "area")!.status, "fail");
   const tt = SHUTTLE_TEMPLATES.find((t) => t.id === "tinytapeout")!;

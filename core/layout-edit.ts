@@ -293,6 +293,35 @@ export function translateItems(layout: LayoutCell, items: LayoutItem[], dx: numb
   return next;
 }
 
+/**
+ * The ids of the shapes that move with `items` (what a drag of the selection previews): the
+ * selected free shapes, and every shape of each device instance (with its matched partner)
+ * as `translateItems` / `moveLayoutInstance` move them.
+ */
+export function movingShapeIds(layout: LayoutCell, items: LayoutItem[]): string[] {
+  const ids = new Set(items.filter((i) => i.kind === "shape").map((i) => i.id));
+  for (const it of items) {
+    if (it.kind !== "instance") continue;
+    for (const s of instanceGroup(layout, it.id, ids)?.owned ?? []) ids.add(s);
+  }
+  return [...ids];
+}
+
+/** Moves one pin or label by (dx, dy) nm on the grid (a pin keeps its size). */
+export function movePinOrLabel(layout: LayoutCell, which: { kind: "pin" | "label"; index: number }, dx: number, dy: number): LayoutCell {
+  const g = gridNm(layout);
+  const sdx = snapTo(dx, g), sdy = snapTo(dy, g);
+  if (!sdx && !sdy) return layout;
+  if (which.kind === "pin") {
+    const p = layout.pins[which.index];
+    if (!p) throw new Error("That pin is no longer in the layout. Select it again.");
+    return updatePin(layout, which.index, { x1: p.x1 + sdx, x2: p.x2 + sdx, y1: p.y1 + sdy, y2: p.y2 + sdy });
+  }
+  const l = layout.labels[which.index];
+  if (!l) throw new Error("That label is no longer in the layout. Select it again.");
+  return updateLabel(layout, which.index, { x: l.x + sdx, y: l.y + sdy });
+}
+
 // ---------- stretch ----------
 
 export type Edge = "left" | "right" | "bottom" | "top";

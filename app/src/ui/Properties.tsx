@@ -5,7 +5,7 @@ import { dbmToPeakVoltage } from "../../../core/rf.ts";
 import { parseTouchstone, portsFromFileName } from "../../../core/touchstone.ts";
 import { sparamModel, sparamSubckt } from "../../../core/model/sparam.ts";
 import { isMos, ratedVoltage, type Pdk } from "../../../core/pdk.ts";
-import { deviceOrientationNote, deviceSignoff, paramChoices, paramValueProblem } from "../../../core/device-offer.ts";
+import { deviceOrientationNote, deviceSignoff, fitSizePair, pairedChoices, paramChoices, paramValueProblem, sizePairProblem } from "../../../core/device-offer.ts";
 import { updatePart } from "../../../core/model/edit.ts";
 import { fmtVolt, DEFAULT_VERILOG, PASSIVE_DEFAULT } from "../../../core/model/symbols.ts";
 import { isControlled, isElectrical, type Part, type Volt, type Wave } from "../../../core/model/types.ts";
@@ -146,6 +146,7 @@ function PartProps({ part, pdk }: { part: Part; pdk: Pdk }) {
     const rated = ratedVoltage(dev);
     const signoff = deviceSignoff(pdk, dev.id);
     const orientation = deviceOrientationNote(pdk, dev.id);
+    const pairProblem = sizePairProblem(pdk, dev.id, part.params ?? {});
     return (
       <>
         <h3 title={dev.description}>{dev.label}</h3>
@@ -171,6 +172,7 @@ function PartProps({ part, pdk }: { part: Part; pdk: Pdk }) {
           const unit = def.unit ? ` ${def.unit === "um" ? "µm" : def.unit}` : "";
           const current = part.params?.[key] ?? def.default;
           const problem = choices ? paramValueProblem(pdk, dev.id, key, current) : null;
+          const paired = choices ? pairedChoices(pdk, dev.id, key, part.params ?? {}) : undefined;
           return choices ? (
             <div key={key} data-param={key}>
               {choices.length === 1 && !problem ? (
@@ -185,12 +187,14 @@ function PartProps({ part, pdk }: { part: Part; pdk: Pdk }) {
                   options={[
                     // A saved value the package does not offer stays visible (marked), so the project still loads and says how to fix it.
                     ...(problem ? [{ value: String(current), label: `${current}${unit} (not offered)`, missing: true }] : []),
-                    ...choices.map((v) => ({ value: String(v), label: `${v}${unit}` })),
+                    ...choices.map((v) => ({ value: String(v), label: `${v}${unit}${paired && !paired.some((x) => Math.abs(x - v) < 1e-9) ? " (moves the other size)" : ""}` })),
                   ]}
-                  onChange={(v) => patch({ params: { ...part.params, [key]: Number(v) } }, false)}
+                  // A combination the models do not have moves the other size to the nearest one that pairs.
+                  onChange={(v) => patch({ params: fitSizePair(pdk, dev.id, { ...(part.params ?? {}), [key]: Number(v) }, key) }, false)}
                 />
               )}
               {problem && <p className="small field-problem" data-param-problem={key}>{problem}</p>}
+              {!problem && key === dev.sizePairs?.params[1] && pairProblem && <p className="small field-problem" data-param-problem="size-pair">{pairProblem}</p>}
             </div>
           ) : (
             <div key={key}>

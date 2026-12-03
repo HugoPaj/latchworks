@@ -2,7 +2,11 @@
 // Latchworks relay: passes live edits between the people working on the same project.
 // The relay itself is relay.js; this file runs it from the command line.
 //
-//   node server.js [--port 5245] [--host 0.0.0.0] [--data <folder>]
+//   node server.js [--port 5245] [--host 0.0.0.0] [--data <folder>] [--trust-proxy]
+//
+// --trust-proxy (or TRUST_PROXY=1): behind a reverse proxy, count connections per client by the
+// X-Forwarded-For address the proxy adds. Off by default: a client talking to the relay
+// directly could otherwise pick any address it likes.
 //
 // Every setting can also come from LATCHWORKS_RELAY_<NAME> (for example LATCHWORKS_RELAY_PORT).
 // Licence: Apache-2.0.
@@ -13,6 +17,11 @@ function option(name, fallback) {
   const i = process.argv.indexOf(`--${name}`);
   if (i >= 0 && process.argv[i + 1]) return process.argv[i + 1];
   return process.env[`LATCHWORKS_RELAY_${name.toUpperCase().replaceAll("-", "_")}`] ?? fallback;
+}
+
+/** "1", "true", "yes" or "on" turn a switch on. */
+function truthy(value) {
+  return /^(1|true|yes|on)$/i.test(String(value).trim());
 }
 
 const relay = await startRelay({
@@ -30,6 +39,7 @@ const relay = await startRelay({
   maxAwarenessClients: Number(option("max-awareness-clients", DEFAULTS.maxAwarenessClients)),
   rate: Number(option("rate", DEFAULTS.rate)),
   idleMinutes: Number(option("idle-minutes", DEFAULTS.idleMinutes)),
+  trustProxy: process.argv.includes("--trust-proxy") || truthy(option("trust-proxy", process.env.TRUST_PROXY ?? "")),
 });
 console.log(`Latchworks relay listening on ${relay.url}${relay.data ? `, keeping rooms in ${relay.data}` : ", rooms in memory only"}`);
 

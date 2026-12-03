@@ -3,13 +3,16 @@
 // anything that needs results for a given corner and temperature can call it.
 
 import { buildNetlist, buildStabilityNetlists, withValue, type Circuit, type NetlistOptions, type StabilityNetlists } from "../../../core/netlist.ts";
+import { defaultMonteCarloMode } from "../../../core/pdk.ts";
 import { tianLoopGain } from "../../../core/stability.ts";
 import { backend, type PlotData } from "../bridge.ts";
-import { powerSweepPort, simEngine, simProblems, sweepChoices, sweepValues, type SimulatorId } from "../../../core/model/analyses.ts";
+import { powerSweepPort, secondSweep, simEngine, simProblems, sweepChoices, sweepValues, type SimulatorId } from "../../../core/model/analyses.ts";
 import { toCircuit } from "../../../core/model/circuit.ts";
 import { column, fetchColumns, imagColumn, plotKind, resultIds } from "./results.ts";
 import { LOAD_PULL_TARGET, gammaLabel, loadPullGammas, supplyProbes, withLoadGamma, type SupplyProbe } from "../../../core/rf-loadpull.ts";
 import { phaseNoiseColumns, phaseNoiseFromRun, phaseNoisePlot, type PhaseNoiseSettings, type TransientPhaseNoise } from "../../../core/rf-phase-noise.ts";
+import { injectPhaseNoise, type PhaseNoiseInjection } from "../../../core/device-noise.ts";
+import { spiceNetName } from "../../../core/bus.ts";
 import type { Env } from "../../../core/model/symbols.ts";
 import type { Cell, SimSettings } from "../../../core/model/types.ts";
 
@@ -74,6 +77,12 @@ export interface SweepInfo {
   label: string;
   unit: string;
   values: number[];
+  /**
+   * A nested sweep's outer quantity: each of its values repeats the whole inner sweep
+   * (`values`), so run k has inner value values[k % values.length] and outer value
+   * outer.values[floor(k / values.length)].
+   */
+  outer?: { target: string; label: string; unit: string; values: number[] };
 }
 
 export interface PlannedRun {
@@ -82,9 +91,9 @@ export interface PlannedRun {
   /** Two-pass Tian-Middlebrook stability netlists when stability analysis is enabled. */
   stability?: StabilityNetlists;
   /** Position in the sweep, with the stepped value and how to show it. */
-  run?: { index: number; value: number; label: string };
+  run?: { index: number; value: number; label: string; /** A nested sweep's outer value. */ outer?: { value: number; label: string } };
   /** Phase noise from the transient (sim.pnoise): read after the run and added as a phase-noise plot. */
-  pnoise?: { settings: PhaseNoiseSettings; supplies: SupplyProbe[] };
+  pnoise?: { settings: PhaseNoiseSettings; supplies: SupplyProbe[]; injection?: PhaseNoiseInjection };
 }
 
 export interface Plan {
@@ -121,11 +130,12 @@ export function planRuns(cell: Cell, env: Env, opts: RunOptions): Plan {
   if (sim.mc?.on) {
     const runs = Math.round(sim.mc.runs);
     const seed = Math.max(1, Math.round(sim.mc.seed));
+    const mode = sim.mc.mode ?? defaultMonteCarloMode(env.pdk);
     return {
       engine,
       sweep: { kind: "mc", target: "run", label: "Monte Carlo run", unit: "", values: Array.from({ length: runs }, (_, i) => i + 1) },
       runs: Array.from({ length: runs }, (_, i) => ({
-        ...make(circuit, { ...base, monteCarlo: { seed: seed + i } }),
+        ...make(circuit, { ...base, monteCarlo: { seed: seed + i, mode } }),
         run: { index: i, value: i + 1, label: `run ${i + 1}` },
       })),
     };
@@ -144,41 +154,69 @@ export function planRuns(cell: Cell, env: Env, opts: RunOptions): Plan {
     };
   }
   if (sim.sweep?.on) {
-    const target = sim.sweep.target;
-    const choice = sweepChoices(subject, env.pdk, env.project.params).find((c) => c.value === target)!;
-    const unit = unitText(choice.unit);
-    const values = sweepValues(sim.sweep);
-    return {
-      engine,
-      sweep: { kind: "sweep", target, label: choice.label, unit, values },
-      runs: values.map((value, index) => {
-        if (target === "temp") return { ...make(circuit, { ...base, temperature: value }), run: { index, value, label: `${Number(value.toPrecision(6))}${unit ? ` ${unit}` : ""}` } };
-        const port = powerSweepPort(subject, target);
-        if (port) {
-          // An RF power sweep: the port's available power steps (P1dB, AM-AM / AM-PM, PAE).
-          const steppedCell: Cell = { ...subject, parts: subject.parts.map((p) => (p.kind === "port" && p.name === port ? { ...p, powerDbm: value } : p)) };
-          const stepped = toCircuit(steppedCell, env).circuit;
-          return { ...make(opts.transform ? opts.transform(stepped) : stepped, base), run: { index, value, label: `${Number(value.toPrecision(6))} dBm` } };
-        }
-        if (target.startsWith("var:")) {
-          const varName = target.slice(4);
-          const steppedCell: Cell = { ...subject, params: { ...(subject.params ?? {}), [varName]: String(value) } };
-          const steppedEnv: Env = {
-            ...env,
-            project: {
-              ...env.project,
-              params: { ...(env.project.params ?? {}), [varName]: String(value) },
-            },
-          };
-          const steppedCircuit = toCircuit(steppedCell, steppedEnv).circuit;
-          return { ...make(steppedCircuit, base), run: { index, value, label: `${Number(value.toPrecision(6))}${unit ? ` ${unit}` : ""}` } };
-        }
-        return { ...make(withValue(circuit, target, value), base), run: { index, value, label: `${Number(value.toPrecision(6))}${unit ? ` ${unit}` : ""}` } };
-      }),
+    const choices = sweepChoices(subject, env.pdk, env.project.params);
+    const axisOf = (target: string) => {
+      const choice = choices.find((c) => c.value === target)!;
+      return { target, label: choice.label, unit: unitText(choice.unit) };
     };
+    const inner = axisOf(sim.sweep.target);
+    const values = sweepValues(sim.sweep);
+    const second = secondSweep(sim.sweep);
+    const outer = second ? { ...axisOf(second.target), values: sweepValues(second) } : null;
+    const valueLabel = (target: string, unit: string, value: number) => (powerSweepPort(subject, target) ? `${Number(value.toPrecision(6))} dBm` : `${Number(value.toPrecision(6))}${unit ? ` ${unit}` : ""}`);
+    // One run's netlist with each swept quantity set: the drawing's own changes (an RF port's
+    // power, a design variable) first, then the device and source values, then the temperature.
+    const stepped = (steps: [string, number][]) => {
+      let c: Cell = subject;
+      let e: Env = env;
+      let o: NetlistOptions = base;
+      const late: [string, number][] = [];
+      for (const [target, value] of steps) {
+        const port = powerSweepPort(subject, target);
+        if (target === "temp") o = { ...o, temperature: value };
+        else if (port) c = { ...c, parts: c.parts.map((p) => (p.kind === "port" && p.name === port ? { ...p, powerDbm: value } : p)) };
+        else if (target.startsWith("var:")) {
+          const varName = target.slice(4);
+          c = { ...c, params: { ...(c.params ?? {}), [varName]: String(value) } };
+          e = { ...e, project: { ...e.project, params: { ...(e.project.params ?? {}), [varName]: String(value) } } };
+        } else late.push([target, value]);
+      }
+      let circ = circuit;
+      if (c !== subject || e !== env) {
+        const drawnAgain = toCircuit(c, e).circuit;
+        circ = opts.transform ? opts.transform(drawnAgain) : drawnAgain;
+      }
+      for (const [target, value] of late) circ = withValue(circ, target, value);
+      return make(circ, o);
+    };
+    const runs: PlannedRun[] = [];
+    for (const [k, ov] of (outer ? outer.values : [null]).entries()) {
+      values.forEach((value, i) => {
+        const label = valueLabel(inner.target, inner.unit, value);
+        const index = k * values.length + i;
+        if (outer && ov !== null) {
+          const outerLabel = valueLabel(outer.target, outer.unit, ov);
+          runs.push({ ...stepped([[outer.target, ov], [inner.target, value]]), run: { index, value, label: `${label}, ${outerLabel}`, outer: { value: ov, label: outerLabel } } });
+        } else runs.push({ ...stepped([[inner.target, value]]), run: { index, value, label } });
+      });
+    }
+    return { engine, sweep: { kind: "sweep", ...inner, values, ...(outer ? { outer } : {}) }, runs };
   }
-  const pnoise = sim.pnoise?.on && sim.tran ? { settings: sim.pnoise, supplies: supplyProbes(circuit) } : undefined;
-  return { engine, sweep: null, runs: [{ ...make(circuit, base), ...(pnoise ? { pnoise } : {}) }] };
+  if (sim.pnoise?.on && sim.tran) {
+    // Phase noise: every resistor's and transistor's noise on the transient (core/device-noise.ts).
+    const pn = sim.pnoise;
+    const { circuit: noisy, injection } = injectPhaseNoise(circuit, env.pdk, {
+      fmax: pn.fmax ?? 1 / (4 * sim.step),
+      scale: pn.scale ?? 1,
+      celsius: opts.temperature ?? sim.temperature ?? env.pdk.simulator.ngspice.temperature.default,
+      stop: sim.stop,
+      devices: pn.devices ?? true,
+      flicker: pn.flicker ?? true,
+      ...(pn.extraDensity && pn.extraDensity > 0 && pn.output ? { extra: { density: pn.extraDensity, p: spiceNetName(pn.output), n: pn.ref ? spiceNetName(pn.ref) : "0" } } : {}),
+    });
+    return { engine, sweep: null, runs: [{ ...make(noisy, base), pnoise: { settings: pn, supplies: supplyProbes(circuit), injection } }] };
+  }
+  return { engine, sweep: null, runs: [make(circuit, base)] };
 }
 
 /**
@@ -190,7 +228,7 @@ export async function phaseNoiseOfRun(plots: PlotData[], pn: NonNullable<Planned
   if (!tran) return { error: "Phase noise: the run has no transient result." };
   const [full] = await fetchColumns([tran], phaseNoiseColumns(pn.settings, pn.supplies));
   try {
-    const result = phaseNoiseFromRun(pn.settings, full.data[0], (name) => column(full, name), pn.supplies);
+    const result = phaseNoiseFromRun(pn.settings, full.data[0], (name) => column(full, name), pn.supplies, pn.injection);
     const p = phaseNoisePlot(result);
     return { plot: { name: p.name, vars: p.variables, points: p.points, data: p.data }, result };
   } catch (e) {
@@ -256,7 +294,7 @@ export async function runPlan(pdkId: string, plan: Plan, opts: Pick<RunOptions, 
           control?.jobs.delete(job);
         }
       };
-      const where = planned.run ? ` (${plan.sweep?.kind === "mc" ? "Monte Carlo " : `${plan.sweep?.label} = `}${planned.run.label})` : "";
+      const where = planned.run ? ` (${plan.sweep?.kind === "mc" ? "Monte Carlo " : plan.sweep?.outer ? `${plan.sweep.label}, ${plan.sweep.outer.label} = ` : `${plan.sweep?.label} = `}${planned.run.label})` : "";
       const collected: PlotData[] = [];
       let log = "";
       let seconds = 0;

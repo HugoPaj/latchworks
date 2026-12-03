@@ -174,14 +174,18 @@ export function spSummary(set: ResultSet, z0: number, fmt: (v: number | null, un
 /** Peak amplitude -> level in the unit chosen for harmonic-balance spectra. */
 export const hbLevel = (amplitude: number, unit: "dBV" | "dBm", z0 = 50) => (unit === "dBm" ? dbm(amplitude, z0) : dbv(amplitude));
 
-/** Two-tone figures of one HB output against an optional input signal (IIP3), in dBc and dBm. */
+/**
+ * Two-tone figures of one HB output: IMD3 (dBc), OIP3 and tone power into `z0` (dBm), and IIP3
+ * referred to the voltage of an optional input signal (dBV: the viewer knows the nets, not the
+ * power the source makes available, so it never turns a voltage gain into a dBm figure).
+ */
 export function hbTwoTone(out: HbSignal, f1: number, f2: number, input: HbSignal | null, z0 = 50): { imd3: number | null; oip3: number | null; iip3: number | null; pout: number | null } {
   const imd = hbImd3(out, f1, f2);
   const a1 = hbAmplitude(out, f1);
   return {
     imd3: imd ? imd.dbc : null,
     oip3: hbOip3(out, f1, f2, z0),
-    iip3: input ? hbIip3(out, f1, f2, input, z0) : null,
+    iip3: input ? hbIip3(out, f1, f2, { voltage: input }) : null,
     pout: a1 === null ? null : dbm(a1, z0),
   };
 }

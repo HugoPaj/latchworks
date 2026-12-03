@@ -7,7 +7,10 @@
 //
 // Currents come from a simulation's operating point (core/analog-lint.ts reads them from the
 // plots); a transistor's drain current leaves through its drain and source, a resistor's or
-// diode's through both of its ends. Pure: runs in the UI and in Node.
+// diode's through both of its ends. This is a static (DC) drop: a switching or clocked circuit's
+// dynamic current (its average for electromigration, its peaks for drop) is not in the operating
+// point, so pass `deviceCurrents` taken from a transient for those; the analog lint says so when
+// such a circuit draws almost nothing at DC. Pure: runs in the UI and in Node.
 
 import { extractLayout, flattenLayout, runLvs, type Box, type LayerName, type LayoutCell, type LayoutEnv } from "./layout.ts";
 import { resolveValue, type Circuit, type SourceInstance } from "./netlist.ts";

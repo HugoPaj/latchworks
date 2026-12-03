@@ -44,9 +44,10 @@ const MATRIX_SCHEMA = S.obj(
     supplies: S.arr(S.str("Supply level.", { enum: ["min", "nom", "max"] }), "Supply levels."),
     sweep: S.bool("Also step through the cell's parameter sweep at each condition."),
     mc: S.num("Monte Carlo runs per condition (0 to disable)."),
+    mcMode: S.str("What the Monte Carlo runs vary (default: the cell's Monte Carlo setting, else the PDK's default).", { enum: ["both", "mismatch", "process"] }),
   },
   [],
-  "PVT matrix: corners, temperatures, supplies, sweep, mc.",
+  "PVT matrix: corners, temperatures, supplies, sweep, mc, mcMode.",
 );
 
 const PT = S.obj({ x: S.num("µm"), y: S.num("µm") }, ["x", "y"], "A point in µm.");
@@ -235,7 +236,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
   },
   set_analyses: {
     title: "Set analyses",
-    description: "Configures simulation of a cell. Give an object to turn an analysis on (merged with defaults), or pass {on:false} / false to turn it off. tran:{stop,step,uic?} · op:true · dc:{source,start,stop,step} · ac:{input,start,stop,points} · noise:{output,input,start,stop} · stb:{probe} · sp:{start,stop} · hb:{f1,f2?,harmonics} (harmonic balance, Xyce) · pz:{input,output,transfer:'vol'|'cur'} (poles and zeros, ngspice; runs alone) · tranNoise:{source,density,fmax} (white noise on a DC source during tran, ngspice) · pnoise:{output,ref?,settle?,scale?,extraDensity?,offsets?} (oscillator phase noise from transient noise on every resistor, ngspice; turns tran on; result: phaseNoise with f_osc, jitter, L(Δf), FoM) · loadPull:{port,input?,f0,grid:'polar'|'list',magMax?,rings?,spokes?,center?:{mag,angleDeg},points?:[{mag,angleDeg}]} (one transient per load Γ; result: loadPull with Γopt for Pout and PAE, contours) · sweep:{target:'temp'|'V1'|'M1.w'|'var:x',start,stop,count,scale} · mc:{runs,seed} · engine:ngspice|xyce|vacask · temp (°C) · corner (project-wide).",
+    description: "Configures simulation of a cell. Give an object to turn an analysis on (merged with defaults), or pass {on:false} / false to turn it off. tran:{stop,step,uic?} · op:true · dc:{source,start,stop,step} · ac:{input,start,stop,points} · noise:{output,reference?,input,start,stop} · stb:{probe} · sp:{start,stop} · hb:{f1,f2?,harmonics} (harmonic balance, Xyce) · pz:{input,output,transfer:'vol'|'cur',inputRef?,outputRef?,find?:'pz'|'pol'|'zer'} (poles and zeros, ngspice; runs alone) · tranNoise:{source,density,fmax} (white noise on a DC source during tran, ngspice) · pnoise:{output,ref?,settle?,scale?,extraDensity?,offsets?,devices?,flicker?,filter?} (oscillator phase noise from transient noise, ngspice: every resistor's 4kT/R and every transistor's own thermal/shot and 1/f noise following its current, at any depth; turns tran on; result: phaseNoise with f_osc, jitter, L(Δf), FoM, what was modelled and warnings) · loadPull:{port,input?,f0,grid:'polar'|'list',magMax?,rings?,spokes?,center?:{mag,angleDeg},points?:[{mag,angleDeg}]} (one transient per load Γ; result: loadPull with Γopt for Pout and PAE, contours) · sweep:{target:'temp'|'V1'|'M1.w'|'var:x',start,stop,count,scale,second?:{on,target,start,stop,count,scale}} (second: an outer sweep, count × second.count runs, at most 500) · mc:{runs,seed,mode?:'both'|'mismatch'|'process'} · engine:ngspice|xyce|vacask · temp (°C) · corner (project-wide).",
     inputSchema: S.obj({
       cell: CELL,
       experiment: EXPERIMENT,
@@ -243,16 +244,16 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
       op: S.bool("Operating point."),
       dc: S.obj({ on: S.bool("Set false to disable (default true)."), source: S.str("Source name or 'temp'."), start: S.num("Start value."), stop: S.num("Stop value."), step: S.num("Step size.") }, [], "DC sweep settings."),
       ac: S.obj({ on: S.bool("Set false to disable (default true)."), input: S.str("AC input source."), scale: FREQ_SCALE, start: S.num("Start frequency (Hz)."), stop: S.num("Stop frequency (Hz)."), points: S.num("Points per decade/octave or total.") }, [], "AC analysis settings."),
-      noise: S.obj({ on: S.bool("Set false to disable (default true)."), output: S.str("Output net."), input: S.str("Input source."), scale: FREQ_SCALE, start: S.num("Start frequency (Hz)."), stop: S.num("Stop frequency (Hz)."), points: S.num("Points.") }, [], "Noise analysis settings."),
+      noise: S.obj({ on: S.bool("Set false to disable (default true)."), output: S.str("Output net."), reference: S.str("Net the output is taken against, for a differential output (default ground)."), input: S.str("Input source."), scale: FREQ_SCALE, start: S.num("Start frequency (Hz)."), stop: S.num("Stop frequency (Hz)."), points: S.num("Points.") }, [], "Noise analysis settings."),
       stb: S.obj({ on: S.bool("Set false to disable (default true)."), probe: S.str("iprobe part name."), scale: FREQ_SCALE, start: S.num("Start frequency (Hz)."), stop: S.num("Stop frequency (Hz)."), points: S.num("Points.") }, [], "Loop stability (Tian) settings."),
       sp: S.obj({ on: S.bool("Set false to disable (default true)."), doNoise: S.bool("Compute RF noise figure."), scale: FREQ_SCALE, start: S.num("Start frequency (Hz)."), stop: S.num("Stop frequency (Hz)."), points: S.num("Points.") }, [], "S-parameter analysis settings."),
       hb: S.obj({ on: S.bool("Set false to disable (default true)."), f1: S.num("Fundamental tone frequency (Hz)."), f2: S.num("Optional second tone frequency (Hz)."), harmonics: S.num("Number of harmonics (default 7).") }, [], "Harmonic balance settings (Xyce)."),
-      pz: S.obj({ on: S.bool("Set false to disable (default true)."), input: S.str("Input net."), output: S.str("Output net."), transfer: S.str("Transfer type.", { enum: ["vol", "cur"] }) }, [], "Pole-zero analysis settings (ngspice)."),
+      pz: S.obj({ on: S.bool("Set false to disable (default true)."), input: S.str("Input net."), output: S.str("Output net."), transfer: S.str("Transfer type.", { enum: ["vol", "cur"] }), inputRef: S.str("Net the input is taken against (default ground)."), outputRef: S.str("Net the output is taken against (default ground)."), find: S.str("Poles and zeros (pz, default), poles only (pol) or zeros only (zer).", { enum: ["pz", "pol", "zer"] }) }, [], "Pole-zero analysis settings (ngspice)."),
       tranNoise: S.obj({ on: S.bool("Set false to disable (default true)."), source: S.str("DC source name."), density: S.num("Noise density (V/√Hz or A/√Hz)."), fmax: S.num("Max noise frequency (Hz).") }, [], "Transient noise settings (ngspice)."),
-      pnoise: S.obj({ on: S.bool("Set false to disable (default true)."), output: S.str("Oscillator output net."), ref: S.str("Reference net for a differential output (default ground)."), settle: S.num("Start-up time left out (s)."), scale: S.num("Amplitude scale of the injected noise, taken off afterwards (default 1)."), fmax: S.num("Noise bandwidth (Hz; default 1/(4·step))."), extraDensity: S.num("Extra white noise current across the output for active devices (A/√Hz)."), offsets: S.arr(S.num("Offset (Hz)."), "Offsets to report L at.") }, [], "Phase noise from transient noise (ngspice)."),
+      pnoise: S.obj({ on: S.bool("Set false to disable (default true)."), output: S.str("Oscillator output net."), ref: S.str("Reference net for a differential output (default ground)."), settle: S.num("Start-up time left out (s)."), scale: S.num("Amplitude scale of the injected noise, taken off afterwards (default 1)."), fmax: S.num("Noise bandwidth (Hz; default 1/(4·step))."), extraDensity: S.num("Extra white noise current across the output (A/√Hz)."), offsets: S.arr(S.num("Offset (Hz)."), "Offsets to report L at."), devices: S.bool("Transistors' own thermal/shot and 1/f noise (default true)."), flicker: S.bool("The transistors' 1/f noise (default true)."), filter: S.bool("Band-pass the output around f0 before reading its phase (default true); false reads raw zero crossings, which fold additive noise in.") }, [], "Phase noise from transient noise (ngspice)."),
       loadPull: S.obj({ on: S.bool("Set false to disable (default true)."), port: S.str("Load port name."), input: S.str("Driving RF port (default: the other port with a power)."), f0: S.num("Fundamental (Hz)."), grid: S.str("Point grid.", { enum: ["polar", "list"] }), magMax: S.num("Largest |Γ| (polar)."), rings: S.num("Rings (polar)."), spokes: S.num("Points per ring (polar)."), center: S.obj({ mag: S.num("|Γ| of the centre."), angleDeg: S.num("Angle of the centre (°).") }, ["mag", "angleDeg"], "Centre of the polar grid."), points: S.arr(S.obj({ mag: S.num("|Γ|."), angleDeg: S.num("Angle (°).") }, ["mag", "angleDeg"], "A load point."), "Load points (list).") }, [], "Load-pull settings (transient per load point)."),
-      sweep: S.obj({ on: S.bool("Set false to disable (default true)."), target: S.str("Sweep target: 'temp', source name, 'M1.w', or 'var:name'."), start: S.num("Start value."), stop: S.num("Stop value."), count: S.num("Point count."), scale: S.str("Sweep scale.", { enum: ["lin", "log"] }) }, [], "Parameter sweep settings."),
-      mc: S.obj({ on: S.bool("Set false to disable (default true)."), runs: S.num("Monte Carlo runs."), seed: S.num("Random seed.") }, [], "Monte Carlo settings."),
+      sweep: S.obj({ on: S.bool("Set false to disable (default true)."), target: S.str("Sweep target: 'temp', source name, 'M1.w', or 'var:name'."), start: S.num("Start value."), stop: S.num("Stop value."), count: S.num("Point count."), scale: S.str("Sweep scale.", { enum: ["lin", "log"] }), second: S.obj({ on: S.bool("Set false to turn the outer sweep off (default true)."), target: S.str("Outer sweep target, another quantity than target."), start: S.num("Start value."), stop: S.num("Stop value."), count: S.num("Point count."), scale: S.str("Sweep scale.", { enum: ["lin", "log"] }) }, [], "Outer sweep: each of its values repeats the whole sweep.") }, [], "Parameter sweep settings."),
+      mc: S.obj({ on: S.bool("Set false to disable (default true)."), runs: S.num("Monte Carlo runs."), seed: S.num("Random seed."), mode: S.str("What varies: both (process and device mismatch, default), mismatch (device mismatch only, at the corner), process (global process only).", { enum: ["both", "mismatch", "process"] }) }, [], "Monte Carlo settings."),
       engine: S.str("Simulator engine.", { enum: [...SIMULATOR_ENGINES] }),
       temp: S.num("Temperature in °C."),
       corner: S.str("Process corner for the whole project."),
@@ -260,7 +261,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
   },
   set_specs: {
     title: "Set specs",
-    description: "Adds, updates or removes named spec measurements (by name) and the PVT matrix. Measurement fields: name, analysis (tran|dc|ac|noise|op|stb|sp|hb), kind (min max pkpk mean rms value cross freq period duty rise fall delay settle overshoot slew thd snr sndr sfdr enob current power op gain bandwidth ugf pm gm gain_at phase_at noise noise_at sp_k sp_nf hb_fund hb_thd hb_conv expr), signal (net, or source for current/power), reference, at, from, to, edge, expr (over other specs by lower_snake name and vmin(x) vmax(x) avg(x) rms(x) final(x) at(x,t)), unit, min, max, target. matrix: {corners, temperatures, supplies:[min,nom,max], mc, sweep}.",
+    description: "Adds, updates or removes named spec measurements (by name) and the PVT matrix. Measurement fields: name, analysis (tran|dc|ac|noise|op|stb|sp|hb), kind (min max pkpk mean rms value cross freq period duty rise fall delay settle overshoot slew thd snr sndr sfdr enob current power op gain bandwidth ugf pm gm gain_at phase_at noise noise_at sp_k sp_nf sp_nfmin sp_nf50 sp_rn sp_gopt sp_gopt_phase hb_fund hb_thd hb_power hb_imd3 hb_oip3 hb_iip3 hb_iip3_v hb_conv expr), signal (net, or source for current/power), reference, at, from, to, edge, expr (over other specs by lower_snake name and vmin(x) vmax(x) avg(x) rms(x) final(x) at(x,t)), unit, min, max, target. matrix: {corners, temperatures, supplies:[min,nom,max], mc, mcMode, sweep}. A net signal may be an expression: signal '=v(outp)-v(outn)'.",
     inputSchema: S.obj({
       cell: CELL,
       experiment: EXPERIMENT,
@@ -270,8 +271,8 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
             name: S.str("Spec name."),
             analysis: S.str("Analysis name.", { enum: ["tran", "dc", "ac", "noise", "op", "stb", "sp", "hb"] }),
             kind: S.str("Measurement kind (op, min, max, gain, ugf, pm, bandwidth, hb_fund, hb_thd, hb_conv, expr, ...)."),
-            signal: S.str("Signal net or source name."),
-            reference: S.str("Reference signal (for delay or hb_conv)."),
+            signal: S.str("Signal net or source name; for net kinds also an expression over signals starting with '=', e.g. '=v(outp)-v(outn)' (tran/dc) or '=v(out)/v(in)' (ac: gain and phase from the complex ratio)."),
+            reference: S.str("Reference signal (for delay, hb_conv and hb_iip3_v: the input net; for hb_iip3: the RF port driving the input, or the net on its plus pin)."),
             at: S.num("Target x value, crossing level, or settling tolerance %."),
             from: S.num("Window start."),
             to: S.num("Window end."),
@@ -279,7 +280,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
             refEdge: S.str("Reference edge direction.", { enum: ["rise", "fall", "either"] }),
             nth: S.num("Edge occurrence index (1-based)."),
             expr: S.str("Calculator expression (for kind='expr')."),
-            unit: S.str("Unit string (for kind='expr')."),
+            unit: S.str("Unit string (for kind='expr', or a signal given as an '=' expression)."),
             min: S.num("Lower spec limit."),
             max: S.num("Upper spec limit."),
             target: S.num("Target value."),
@@ -320,7 +321,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
   },
   size_with_gmid: {
     title: "gm/ID sizing",
-    description: "Sizes a MOSFET from a gm/ID target with live 2-pass ngspice characterization (re-characterizes at the found width). Give gmId (5–25 /V: ~5-8 strong inversion/fast, 10-15 moderate, 18+ weak/efficient) and the drain current id (A) or gm (S). Returns W, L, m, Vgs, Vov, gm, ro, intrinsic gain, fT; applyTo writes W/L/m onto parts.",
+    description: "Sizes a MOSFET from a gm/ID target with live 2-pass ngspice characterization (re-characterizes at the found finger width). Give gmId (5–25 /V: ~5-8 strong inversion/fast, 10-15 moderate, 18+ weak/efficient) and the drain current id (A) or gm (S). Returns W (total width per instance), its fingers (nf/ng) and finger width, L, m, Vgs, Vov, gm, ro, intrinsic gain and fT (ftEstimated when the package gives no gate capacitance); applyTo writes W, L, fingers and m onto parts.",
     inputSchema: S.obj(
       {
         device: S.str("nmos, pmos or a PDK device id."),

@@ -214,3 +214,53 @@ test("every device of every PDK package is complete and netlists with its defaul
   }
   for (const id of Object.keys(seen)) for (const kind of ["nmos", "pmos", "resistor", "capacitor", "diode", "npn", "pnp"]) assert.ok(seen[id].has(kind), `${id} offers a ${kind}`);
 });
+
+// BSIM4 adds RSH·NRD in series with the drain (and RSH·NRS with the source) of the whole
+// instance: ngspice 47 does not divide NRD/NRS by nf, and m divides the result like the
+// device. Every finger has its own gate edge on a stripe of the same length L from gate to
+// contact, so the nf edges of width W/nf are in parallel: NRD = NRS = L/W for every nf (BSIM4's
+// own rgeomod geometry gives the same; test/oppoint-engine.test.ts checks both in ngspice).
+// The stripe length is the one the junction areas use: nd = int((nf+1)/2) drain stripes and
+// ns = int((nf+2)/2) source stripes of W/nf by L.
+test("MOS diffusion squares, areas and perimeters agree with each other for every finger count", () => {
+  const unit: Record<string, number> = { f: 1e-15, p: 1e-12, n: 1e-9, u: 1e-6, m: 1e-3 };
+  const num = (s: string) => {
+    const m = /^([-+0-9.eE]+)([fpnum]?)$/.exec(s);
+    assert.ok(m, `a SPICE number: ${s}`);
+    return Number(m[1]) * (m[2] ? unit[m[2]] : 1);
+  };
+  let checked = 0;
+  for (const id of ["sky130", "gf180mcu", "ihp-sg13g2"]) {
+    const pdk = loadPdk(id);
+    for (const dev of pdk.devices.filter((d) => d.kind === "nmos" || d.kind === "pmos")) {
+      if (!/\bnrd=/i.test(dev.spice)) {
+        // A model that takes no NRD/NRS (PSP103 behind IHP's wrappers) works out its own areas from w and ng.
+        assert.doesNotMatch(dev.spice, /\b(ad|as|pd|ps)=/i, `${id}/${dev.id}: areas without squares`);
+        continue;
+      }
+      const conn = Object.fromEntries(dev.pins.map((p) => [p.name, `n_${p.name}`]));
+      for (const nf of dev.params.nf ? [1, 2, 3, 4] : [1]) {
+        const where = `${id}/${dev.id} nf=${nf}`;
+        const line = buildNetlist(bench([{ id: "M1", device: dev.id, conn, params: dev.params.nf ? { nf } : {} }]), pdk).split("\n").find((l) => /^XM1 /.test(l))!;
+        const v = Object.fromEntries([...line.matchAll(/\b(w|nf|ad|as|pd|ps|nrd|nrs|sa|sb|sd)=(\S+)/gi)].map(([, k, x]) => [k.toLowerCase(), num(x)]));
+        assert.equal(v.nf, nf, `${where} passes nf`);
+        assert.ok(v.nrd > 0 && v.nrs > 0, `${where}: nrd ${v.nrd} and nrs ${v.nrs}`);
+        const len = v.nrd; // L / W, in squares; with W in the same unit as the areas below
+        const nd = Math.floor((nf + 1) / 2);
+        const ns = Math.floor((nf + 2) / 2);
+        const near = (a: number, b: number, what: string) => assert.ok(Math.abs(a - b) <= 1e-4 * Math.abs(b), `${where}: ${what} ${a}, expected ${b}`);
+        near(v.nrs, len, "nrs (the source stripe is as long as the drain stripe)");
+        // Squares are the whole device's, not one finger's: they do not grow with nf.
+        near(v.ad / v.w ** 2, (nd / nf) * len, "ad / w² (nd stripes of w/nf by L)");
+        near(v.as / v.w ** 2, (ns / nf) * len, "as / w²");
+        near(v.pd / v.w, 2 * nd * (1 / nf + len), "pd / w (nd stripes of 2·(w/nf + L))");
+        near(v.ps / v.w, 2 * ns * (1 / nf + len), "ps / w");
+        // sa = sb = 0 switches BSIM4's length-of-diffusion stress off: the models' as-extracted
+        // reference, until a layout gives real values.
+        assert.deepEqual([v.sa, v.sb, v.sd], [0, 0, 0], `${where}: sa, sb, sd`);
+        checked++;
+      }
+    }
+  }
+  assert.ok(checked > 40, `checked ${checked} templates`);
+});

@@ -273,7 +273,7 @@ fn write_project(link: Link<'_>, dir: String, files: BTreeMap<String, String>) -
             return Err(format!("{CHANGED_ON_DISK}: another program changed the project folder; reloading it before saving."));
         }
     }
-    for (rel, text) in files {
+    for (rel, text) in &files {
         if rel.contains('\0')
             || Path::new(&rel).is_absolute()
             || Path::new(&rel).components().any(|c| matches!(c, Component::ParentDir))
@@ -281,9 +281,9 @@ fn write_project(link: Link<'_>, dir: String, files: BTreeMap<String, String>) -
         {
             return Err(format!("Refusing to write outside the project folder: {rel}"));
         }
-        let out = root.join(&rel);
+        let out = root.join(rel);
         // Unchanged files keep their times, so git and folder watchers see only real edits.
-        if fs::read_to_string(&out).is_ok_and(|old| old == text) {
+        if fs::read_to_string(&out).is_ok_and(|old| old == *text) {
             continue;
         }
         if let Some(parent) = out.parent() {
@@ -291,8 +291,37 @@ fn write_project(link: Link<'_>, dir: String, files: BTreeMap<String, String>) -
         }
         atomic_write_bytes(&out, text.as_bytes())?;
     }
+    prune_stale_cells(&root, &files)?;
     if let Some(link) = link.inner() {
         link.seen(&root, agent_link::signature(&root));
+    }
+    Ok(())
+}
+
+/// A whole-project save (one that carries `project.json`) removes the `cells/*.json` files no
+/// longer in the project, so a deleted or renamed cell does not come back on the next load.
+/// Only regular files directly inside a real `cells` folder are removed; symbolic links, folders
+/// and other files are left alone. Saves of a few files (spec results, exports) prune nothing.
+fn prune_stale_cells(root: &Path, files: &BTreeMap<String, String>) -> Result<(), String> {
+    if !files.contains_key("project.json") {
+        return Ok(());
+    }
+    let cells = root.join("cells");
+    match fs::symlink_metadata(&cells) {
+        Ok(meta) if meta.file_type().is_dir() => {}
+        _ => return Ok(()),
+    }
+    let Ok(entries) = fs::read_dir(&cells) else { return Ok(()) };
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else { continue };
+        if !kind.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.ends_with(".json") || files.contains_key(&format!("cells/{name}")) {
+            continue;
+        }
+        fs::remove_file(entry.path()).map_err(|e| format!("Could not remove the old cell file {}: {e}", entry.path().display()))?;
     }
     Ok(())
 }
@@ -763,6 +792,41 @@ mod tests {
         assert!(write_file(format!("{}/.ssh/authorized_keys", dir.display()), b"ssh-rsa AAAA".to_vec()).is_err());
         assert!(write_file(format!("{}/../escape.txt", dir.display()), b"x".to_vec()).is_err());
         assert!(write_file("/etc/latchworks-denied".into(), b"x".to_vec()).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn whole_project_save_removes_stale_cell_files() {
+        let dir = std::env::temp_dir().join(format!("latchworks-prune-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let cells = dir.join("cells");
+        fs::create_dir_all(cells.join("nested.json")).unwrap();
+        fs::write(cells.join("amp.cell.json"), "{}").unwrap();
+        fs::write(cells.join("old_name.cell.json"), "{}").unwrap();
+        fs::write(cells.join("notes.txt"), "keep").unwrap();
+        let outside = dir.join("outside.json");
+        fs::write(&outside, "keep").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, cells.join("link.json")).unwrap();
+
+        // A save of a few files (spec results) prunes nothing.
+        let mut partial = BTreeMap::new();
+        partial.insert("results/amp.json".to_string(), "{}".to_string());
+        prune_stale_cells(&dir, &partial).unwrap();
+        assert!(cells.join("old_name.cell.json").exists());
+
+        let mut whole = BTreeMap::new();
+        whole.insert("project.json".to_string(), "{}".to_string());
+        whole.insert("cells/amp.cell.json".to_string(), "{}".to_string());
+        prune_stale_cells(&dir, &whole).unwrap();
+        assert!(cells.join("amp.cell.json").exists());
+        assert!(!cells.join("old_name.cell.json").exists(), "a renamed or deleted cell's file is removed");
+        assert!(cells.join("notes.txt").exists());
+        assert!(cells.join("nested.json").is_dir(), "folders are left alone");
+        assert!(outside.exists());
+        #[cfg(unix)]
+        assert!(fs::symlink_metadata(cells.join("link.json")).is_ok(), "symbolic links are left alone");
 
         let _ = fs::remove_dir_all(&dir);
     }

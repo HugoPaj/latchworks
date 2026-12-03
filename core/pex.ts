@@ -9,7 +9,8 @@ import { fmt } from "./expr.ts";
 import { buildNetlist, type Circuit, type DeviceInstance, type PassiveInstance, type Subcircuit } from "./netlist.ts";
 import { findDevice, type Pdk, type PinRole } from "./pdk.ts";
 import { LAYER, ROUTING, flatDeviceInstances, flattenLayout, rectilinearView, runLvs, type Box, type ExtractedDevice, type LayerName, type LayoutCell, type LayoutEnv } from "./layout.ts";
-import { overlapCapacitance } from "./pex-overlap.ts";
+import { SpatialIndex } from "./layout-spatial.ts";
+import { corridorOf, overlapCapacitance, unshieldedRun } from "./pex-overlap.ts";
 import { distributedNet, type RcNetResult } from "./pex-distributed.ts";
 import { extractLde, ldeValues, type LdeDevice } from "./pex-lde.ts";
 
@@ -45,7 +46,8 @@ export interface PexOptions {
   mode?: "lumped" | "distributed";
   /**
    * Overlap capacitance between conductors on different layers of the stack: true (default)
-   * for neighbouring layers, a number for that many layers apart, false for none.
+   * for every pair of layers, a number for at most that many layers apart, false for none.
+   * Conductors on the layers between a pair shield it (core/pex-overlap.ts).
    */
   overlap?: boolean | number;
   /** Write the transistors' layout-dependent effects (SA/SB/SD, well proximity) where their models take them (default true). */
@@ -169,7 +171,7 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
   }
 
   // Overlap capacitance between layers, and the area of each wire it shields from the substrate.
-  const overlapLevels = opts.overlap === false ? 0 : typeof opts.overlap === "number" ? opts.overlap : 1;
+  const overlapLevels = opts.overlap === false ? 0 : typeof opts.overlap === "number" ? opts.overlap : WIRES.length;
   const ov = overlapLevels > 0 ? overlapCapacitance(pieces.filter((p) => WIRES.includes(p.layer)), tech, { levels: overlapLevels }) : null;
 
   // Capacitance to ground per net (aF), and per piece for the distributed network.
@@ -198,16 +200,34 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
       }
     // Where a conductor lies right below, this wire's plate sees it, not the substrate.
     if (ov) area -= ov.shielded.get(p.id) ?? 0;
+    // The fringe term is each edge's field to the substrate. A neighbour close beside an edge
+    // takes part of that field too (counted as coupling below), so the two overlap a little;
+    // the packages' couplingCap is the sidewall term alone, and totals stay within the Magic
+    // correlation (docs/correlation.md: built-in at or below Magic on most nets), so the fringe
+    // is kept whole rather than shared out by a guessed shielding factor.
     addC(p.net, Math.max(0, area) * t.areaCap + Math.max(0, edge) * t.fringeCap, p.id);
   }
-  // Junction capacitance of diffusion the device models do not count (dogbone pads)
+  // Junction capacitance of diffusion the device models do not count (dogbone pads: the
+  // models' ad/as/pd/ps cover the source and drain next to the gate, not a pad drawn over
+  // them). The junction's other plate is the device's body: the well (bulk) net of a PMOS in
+  // its n-well, the substrate of an NMOS, so the capacitor goes there, not to ground.
   const cj = tech?.junctionCap ?? LAYER.DIFF.areaCap ?? 0;
+  const mosDevices = ex.devices.filter((d) => d.kind === "nmos" || d.kind === "pmos");
+  const touches = (a: Box, b: Box) => a.x1 <= b.x2 && b.x1 <= a.x2 && a.y1 <= b.y2 && b.y1 <= a.y2;
+  /** Junction capacitance (aF) per diffusion piece, with the net of its body plate. */
+  const junction = new Map<string, { net: string; body: string; aF: number }>();
   for (const p of pieces) {
     if (p.layer !== "DIFF" || p.channel) continue;
     const ch = channels.filter((c) => ovl(c.box, p.box) > 0);
     if (!ch.length) continue;
     const excess = ((p.box.x2 - p.box.x1) * (p.box.y2 - p.box.y1) - ch.reduce((a, c) => a + ovl(c.box, p.box), 0)) / 1e6;
-    if (excess > 0) addC(p.net, excess * cj, p.id);
+    if (excess <= 0) continue;
+    const dev = mosDevices.find((d) => ch.some((c) => touches(d.bbox, c.box)) && d.terms.bulk && d.terms.bulk !== "?");
+    // A pad on the body net itself (a source tied to its bulk) stays on ground as before.
+    const body = dev?.terms.bulk && dev.terms.bulk !== p.net ? dev.terms.bulk : ground;
+    const toBody = body !== ground && excess * cj * 1e-18 >= minCap;
+    addC(p.net, excess * cj, toBody ? undefined : p.id);
+    if (toBody) junction.set(p.id, { net: p.net, body, aF: excess * cj });
   }
   // Coupling between neighbouring wires of different nets (aF), per net pair and per piece pair.
   const coup = new Map<string, number>();
@@ -218,45 +238,26 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
     const smin = layout.rules.minSpacing[layer] ?? 3 * lam;
     const list = pieces.filter((p) => p.layer === layer);
     if (!list.length) continue;
-    const bin = Math.max(2000, smin * range * 2);
-    const grid = new Map<string, number[]>();
-    list.forEach((p, i) => {
-      for (let gx = Math.floor((p.box.x1 - smin * range) / bin); gx <= Math.floor((p.box.x2 + smin * range) / bin); gx++)
-        for (let gy = Math.floor((p.box.y1 - smin * range) / bin); gy <= Math.floor((p.box.y2 + smin * range) / bin); gy++) {
-          const k = `${gx},${gy}`;
-          const l = grid.get(k);
-          if (l) l.push(i);
-          else grid.set(k, [i]);
-        }
+    const reach = smin * range;
+    const idx = new SpatialIndex(list.map((p, i) => ({ ...p.box, i })), Math.max(2000, reach * 2));
+    list.forEach((a, i) => {
+      for (const q of idx.query({ x1: a.box.x1 - reach, y1: a.box.y1 - reach, x2: a.box.x2 + reach, y2: a.box.y2 + reach })) {
+        if (q.i <= i) continue;
+        const b = list[q.i];
+        if (a.net === b.net) continue;
+        // Parallel run: overlap in one axis, a gap in the other; a wire of the layer between
+        // them (any net) shields that part of the run.
+        const run = unshieldedRun(a.box, b.box, idx.query(corridorOf(a.box, b.box)).filter((s) => s.i !== i && s.i !== q.i).map((s) => list[s.i].box));
+        if (!run || run.gap > reach || run.open <= 0) continue;
+        const c = t.couplingCap * (run.open / 1000) * (smin / run.gap);
+        const nk = [a.net, b.net].sort().join("\u0000");
+        coup.set(nk, (coup.get(nk) ?? 0) + c);
+        // The capacitor sits at the middle of the open part of the run.
+        const along = (run.intervals[0][0] + run.intervals[run.intervals.length - 1][1]) / 2;
+        const across = run.horizontal ? (Math.min(a.box.y2, b.box.y2) + Math.max(a.box.y1, b.box.y1)) / 2 : (Math.min(a.box.x2, b.box.x2) + Math.max(a.box.x1, b.box.x1)) / 2;
+        coupPieces.push({ a: a.id, b: b.id, aF: c, x: run.horizontal ? along : across, y: run.horizontal ? across : along });
+      }
     });
-    const seen = new Set<string>();
-    for (const cell of grid.values())
-      for (let x = 0; x < cell.length; x++)
-        for (let y = x + 1; y < cell.length; y++) {
-          const i = Math.min(cell[x], cell[y]), j = Math.max(cell[x], cell[y]);
-          const key = `${i},${j}`;
-          if (seen.has(key)) continue;
-          seen.add(key);
-          const a = list[i], b = list[j];
-          if (a.net === b.net) continue;
-          // parallel run: overlap in one axis, a gap in the other
-          const ox = Math.min(a.box.x2, b.box.x2) - Math.max(a.box.x1, b.box.x1);
-          const oy = Math.min(a.box.y2, b.box.y2) - Math.max(a.box.y1, b.box.y1);
-          let gap: number, run: number;
-          if (ox > 0 && oy <= 0) {
-            gap = -oy;
-            run = ox;
-          } else if (oy > 0 && ox <= 0) {
-            gap = -ox;
-            run = oy;
-          } else continue;
-          if (gap <= 0 || gap > smin * range) continue;
-          const c = t.couplingCap * (run / 1000) * (smin / gap);
-          const nk = [a.net, b.net].sort().join("\u0000");
-          coup.set(nk, (coup.get(nk) ?? 0) + c);
-          const mx = (Math.max(a.box.x1, b.box.x1) + Math.min(a.box.x2, b.box.x2)) / 2, my = (Math.max(a.box.y1, b.box.y1) + Math.min(a.box.y2, b.box.y2)) / 2;
-          coupPieces.push({ a: a.id, b: b.id, aF: c, x: mx, y: my });
-        }
   }
   // Overlap between layers couples nets too.
   const pieceById = new Map(pieces.map((p) => [p.id, p]));
@@ -325,6 +326,14 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
         instances.push({ id: `pexg${cix}`, passive: "c", conn: { p: c.node, n: ground }, value: f } as PassiveInstance);
       }
     }
+    // Junction capacitance of diffusion pads to the device body (well or substrate net).
+    for (const [pid, j] of junction) {
+      const p = pieceById.get(pid)!;
+      const f = j.aF * 1e-18;
+      const node = nets.get(j.net)?.nodeAt(pid, (p.box.x1 + p.box.x2) / 2, (p.box.y1 + p.box.y2) / 2) ?? centre(j.net);
+      owners[`pexb${++cix}`] = [j.net];
+      instances.push({ id: `pexb${cix}`, passive: "c", conn: { p: node, n: centre(j.body) }, value: f } as PassiveInstance);
+    }
     // Coupling capacitors land on the nodes nearest where the wires run side by side or cross.
     const nodeOf = (pieceId: string, x: number, y: number) => {
       const p = pieceById.get(pieceId)!;
@@ -353,8 +362,16 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
     for (const net of allNets) {
       const terms = termsOn.get(net) ?? [];
       const R = rNet.get(net) ?? 0;
-      const C = (cNet.get(net) ?? 0) * 1e-18;
-      netStats.push({ net, r: R, c: C, terminals: terms.length });
+      const Ctotal = (cNet.get(net) ?? 0) * 1e-18;
+      netStats.push({ net, r: R, c: Ctotal, terminals: terms.length });
+      // Junction capacitance to a body other than ground goes to that net.
+      const body = new Map<string, number>();
+      for (const j of junction.values()) if (j.net === net) body.set(j.body, (body.get(j.body) ?? 0) + j.aF * 1e-18);
+      for (const [b, f] of body) {
+        owners[`pexb${++cix}`] = [net];
+        instances.push({ id: `pexb${cix}`, passive: "c", conn: { p: centre(net), n: centre(b) }, value: f } as PassiveInstance);
+      }
+      const C = Ctotal - [...body.values()].reduce((a, f) => a + f, 0);
       const branch = Math.max(1e-3, R / Math.max(1, terms.length));
       for (const t of terms) {
         owners[`pex${++ri}`] = [net];
@@ -425,7 +442,7 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
     }
     const id = sanitize(schId ?? `${d.id}_x${++xi}`);
     const l = ldeOf.get(d.id);
-    const written = l && opts.includeLde !== false ? ldeValues(dev, l) : {};
+    const written = l && opts.includeLde !== false ? ldeValues(dev, l, fk ? params[fk] : 1) : {};
     const hasLde = Object.keys(written).length > 0;
     instances.push({ id, device: dev.id, conn, params, ...(hasLde ? { lde: written } : {}) } as DeviceInstance);
     if (hasLde) ldeParams[id] = written;

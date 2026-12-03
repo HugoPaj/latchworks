@@ -14,7 +14,7 @@ import * as awarenessProtocol from "y-protocols/awareness";
 import * as syncProtocol from "y-protocols/sync";
 import { WebSocket } from "ws";
 import * as Y from "yjs";
-import { startRelay } from "../relay.js";
+import { clientAddress, startRelay } from "../relay.js";
 
 const script = fileURLToPath(new URL("../server.js", import.meta.url));
 let nextPort = 5270 + Math.floor(Math.random() * 200);
@@ -36,9 +36,9 @@ async function relay(...args) {
 }
 
 /** A minimal client: the handshake, then Yjs sync for one document. */
-function client(url, room, key) {
+function client(url, room, key, headers) {
   const doc = new Y.Doc();
-  const ws = new WebSocket(url);
+  const ws = new WebSocket(url, headers ? { headers } : undefined);
   const texts = [];
   let synced;
   const whenSynced = new Promise((r) => (synced = r));
@@ -483,6 +483,43 @@ test("E2EE frame compaction replaces older frames while preserving unacked concu
     assert.equal(e.frames.length, 1);
     assert.equal(e.frames[0][0], 2);
     e.ws.close();
+  } finally {
+    await r.close();
+  }
+});
+
+test("trustProxy: the per-address limit counts X-Forwarded-For only when turned on", async () => {
+  const req = (xff, ip = "10.0.0.1") => ({ socket: { remoteAddress: ip }, headers: xff === undefined ? {} : { "x-forwarded-for": xff } });
+  assert.equal(clientAddress(req("203.0.113.9")), "10.0.0.1", "off by default: the header is ignored");
+  assert.equal(clientAddress(req("203.0.113.9"), true), "203.0.113.9");
+  assert.equal(clientAddress(req("6.6.6.6, 203.0.113.9"), true), "203.0.113.9", "the address the proxy added, not one the client wrote");
+  assert.equal(clientAddress(req(undefined), true), "10.0.0.1");
+  assert.equal(clientAddress(req(" , "), true), "10.0.0.1");
+
+  // Behind a proxy: two people through the same proxy address are counted apart.
+  let r = await startRelay({ port: 0, host: "127.0.0.1", maxConnectionsPerIp: 1, trustProxy: true });
+  try {
+    const a = client(r.url, "room-proxy-0001", KEY, { "x-forwarded-for": "198.51.100.1" });
+    const b = client(r.url, "room-proxy-0001", KEY, { "x-forwarded-for": "198.51.100.2" });
+    await Promise.all([a.whenSynced, b.whenSynced]);
+    const c = client(r.url, "room-proxy-0001", KEY, { "x-forwarded-for": "198.51.100.1" });
+    assert.equal(await c.closed, 4401);
+    assert.equal(c.texts[0].reason, "too-many-connections");
+    a.ws.close();
+    b.ws.close();
+  } finally {
+    await r.close();
+  }
+
+  // Without it a forged header changes nothing: both count against the socket's address.
+  r = await startRelay({ port: 0, host: "127.0.0.1", maxConnectionsPerIp: 1 });
+  try {
+    const a = client(r.url, "room-proxy-0002", KEY, { "x-forwarded-for": "198.51.100.1" });
+    await a.whenSynced;
+    const b = client(r.url, "room-proxy-0002", KEY, { "x-forwarded-for": "198.51.100.2" });
+    assert.equal(await b.closed, 4401);
+    assert.equal(b.texts[0].reason, "too-many-connections");
+    a.ws.close();
   } finally {
     await r.close();
   }

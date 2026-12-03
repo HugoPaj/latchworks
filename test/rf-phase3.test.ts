@@ -28,16 +28,18 @@ import {
   runLvs,
   spiralInductorCell,
   transformerBalunCell,
+  LAYER,
   type LayoutCell,
 } from "../core/layout.ts";
+import { cpwFillingFactor, lineEstimate } from "../core/layout-rf.ts";
 import { placeSubcell, flipRef, rotateRef } from "../core/layout-hierarchy.ts";
 import { addOctagonalPath, addPolygonShape, copyShapes, pasteShapes, translateItems } from "../core/layout-edit.ts";
 import { importGds } from "../core/gds-import.ts";
 import { addFill } from "../core/fill.ts";
 import { generateRfProbeFrame, removeRfProbeFrame } from "../core/pad-ring.ts";
-import { barSelfInductance, extractRfParasitics, parallelMutual, polygonCenterline } from "../core/pex-rf.ts";
+import { barSelfInductance, extractRfParasitics, parallelMutual, polygonCenterline, rfImpedanceSweep, rfNetworkImpedance } from "../core/pex-rf.ts";
 import { buildEmJob, emTouchstoneToCellModel, parseFastHenryZ, zToS } from "../core/em-extract.ts";
-import { skinFactor, stackupOf } from "../core/rf-stackup.ts";
+import { skinDepth, skinFactor, slabSkinFactor, stackupOf } from "../core/rf-stackup.ts";
 import { findNgspice, runNetlist } from "../core/ngspice.ts";
 import { loadPdk } from "../core/pdk-node.ts";
 import { inverterCell } from "../app/src/model/examples.ts";
@@ -194,7 +196,11 @@ for (const id of PDKS) {
       assert.equal(info.pattern, pattern);
       assert.equal(info.pads.filter((p) => p.kind !== "DC").length, pattern === "GSG" ? 6 : 10);
       assert.ok(info.pads.some((p) => p.kind === "S" && p.net === "in") && info.pads.some((p) => p.kind === "S" && p.net === "out"));
-      assert.equal(drcCount(r.layout), 0, `${pattern} DRC`);
+      // A signal pad on a gate-only input is a real process antenna (the pad's metal, no
+      // diffusion on the net): the built-in DRC reports exactly that and nothing else.
+      const drc = runDrc(r.layout);
+      assert.deepEqual(drc.filter((v) => v.rule !== "antenna").map((v) => v.message), [], `${pattern} DRC`);
+      assert.ok(drc.some((v) => v.rule === "antenna" && /net in /.test(v.message)), `${pattern}: the gate-only input pad is an antenna`);
       const lvs = runLvs(circuit, r.layout, { pdk });
       assert.ok(lvs.clean, `${pattern} LVS: ${lvs.summary}`);
       assert.ok(r.layout.shapes.some((s) => s.points && !isManhattan(s.points)), "45° tapers");
@@ -387,4 +393,207 @@ test("cli em: the RLCK model and an openEMS deck of a saved inductor layout", as
   const bad = await runCli(["em", dir, "--solver", "hfss"]);
   assert.equal(bad.code, 2);
   assert.match(bad.stderr, /--solver takes rlc/);
+});
+
+// ---------- RF physics: substrate, inter-turn capacitance, eddy loops, shields, lines ----------
+
+/** A copy of a package with another substrate resistivity (0: no resistivity given, the oxide ends on ideal ground). */
+function withSubstrate(id: string, resistivityOhmCm: number) {
+  const pdk = loadPdk(id);
+  const layout = structuredClone(pdk.layout!);
+  layout.stackup = { ...layout.stackup!, substrate: { ...layout.stackup!.substrate, resistivityOhmCm } };
+  return { ...pdk, layout };
+}
+
+test("skin effect of a rectangular conductor: the exact slab factor, and the 2-D cross-section against FastHenry", () => {
+  const sigma = 3e7;
+  const delta = skinDepth(1e10, sigma);
+  // x = t/2δ = 1: x·(sinh 2x + sin 2x)/(cosh 2x − cos 2x) = 1.0857.
+  assert.ok(Math.abs(slabSkinFactor(1e10, sigma, 2 * delta) - 1.08572) < 1e-4, String(slabSkinFactor(1e10, sigma, 2 * delta)));
+  assert.equal(slabSkinFactor(0, sigma, 3e-6), 1);
+  // Many skin depths thick: t/2δ.
+  assert.ok(Math.abs(slabSkinFactor(1e10, sigma, 40 * delta) / 20 - 1) < 1e-3);
+  // An isolated strip crowds its current to the edges, so it loses more than a slab of its thickness.
+  // FastHenry 3.0.1 (15 × 11 graded filaments, σ = 3.03e7 S/m, 4.87 GHz) on a straight strip 3 µm thick:
+  for (const [wUm, tUm, fh] of [[3, 3, 1.0608], [6, 3, 1.2113], [20, 3, 1.5903], [1, 0.5, 1.0002]]) {
+    const k = skinFactor(4.87e9, 3.03e7, tUm * 1e-6, wUm * 1e-6);
+    assert.ok(Math.abs(k / fh - 1) < 0.03, `${wUm} × ${tUm} µm: ${k} vs FastHenry ${fh}`);
+  }
+  assert.ok(skinFactor(4.87e9, 3.03e7, 3e-6, 20e-6) > slabSkinFactor(4.87e9, 3.03e7, 3e-6));
+  // Many skin depths across: more than the perimeter shell 2δ(w + t) gives, by the edges' crowding.
+  const shell = (6e-6 * 3e-6) / (2 * skinDepth(1e11, sigma) * 9e-6);
+  const deep = skinFactor(1e11, sigma, 3e-6, 6e-6);
+  assert.ok(deep > shell && deep < 1.6 * shell, `${deep} vs shell ${shell}`);
+  assert.equal(skinFactor(0, sigma, 3e-6, 6e-6), 1);
+  let prev = 1;
+  for (const f of [1e8, 1e9, 5e9, 2e10, 1e11]) {
+    const k = skinFactor(f, sigma, 3e-6, 6e-6);
+    assert.ok(k >= prev, `${f}: ${k}`);
+    prev = k;
+  }
+});
+
+test("RF PEX: oxide in series with the silicon (R_sub ∥ C_sub), inter-turn and underpass capacitance, a SPICE model that matches its network", () => {
+  for (const id of PDKS) {
+    const pdk = loadPdk(id);
+    const x = extractRfParasitics(spiralInductorCell(pdk, {}).layout, pdk, { fGhz: 5 });
+    const [b] = x.branches;
+    assert.ok(b.cFf > 10 && b.cSubFf > 0 && Number.isFinite(b.rSubOhm) && b.rSubOhm > 10, `${id}: Cox ${b.cFf} fF, Csub ${b.cSubFf} fF, Rsub ${b.rSubOhm} Ω`);
+    // The silicon's relaxation time ε_si·ε0·ρ is the material's, whatever the geometry.
+    const st = stackupOf(pdk);
+    const tau = 8.8541878128e-12 * st.substrate.er * (st.substrate.resistivityOhmCm / 100);
+    assert.ok(Math.abs((b.rSubOhm * b.cSubFf * 1e-15) / tau - 1) < 1e-6);
+    assert.match(x.subckt, /^COX_p p p_sub /m);
+    assert.match(x.subckt, /^RSUB_p p_sub 0 /m);
+    assert.match(x.subckt, /^CSUB_p p_sub 0 /m);
+    // Neighbouring turns and the underpass crossing them, lumped across the coil by their energy.
+    assert.ok(x.lateralCFf > 5 && x.overlapCFf > 0.1, `${id}: lateral ${x.lateralCFf} fF, overlap ${x.overlapCFf} fF`);
+    const cpn = x.network.caps.find((c) => [c.a, c.b].sort().join() === "n,p");
+    assert.ok(cpn && cpn.c > 0 && cpn.c * 1e15 < x.lateralCFf + x.overlapCFf, `${id}: ${JSON.stringify(x.network.caps)}`);
+    assert.match(x.subckt, /^CC1 (p n|n p) /m);
+  }
+  // No substrate resistivity in the stackup: the oxide ends on ideal ground, and the report says so.
+  const ideal = withSubstrate("sky130", 0);
+  const xi = extractRfParasitics(spiralInductorCell(ideal, {}).layout, ideal);
+  assert.equal(xi.branches[0].cSubFf, 0);
+  assert.equal(xi.branches[0].rSubOhm, Infinity);
+  assert.match(xi.subckt, /^C_p p 0 /m);
+  assert.doesNotMatch(xi.subckt, /RSUB_/);
+  assert.ok(xi.notes.some((n) => /no substrate resistivity/.test(n)));
+});
+
+test("RF PEX: Q peaks and rolls off towards the self-resonance, and lossy silicon takes it down", () => {
+  const freqs = Array.from({ length: 120 }, (_, i) => 0.5e9 * (i + 1));
+  const sweep = (pdk: ReturnType<typeof loadPdk>) => rfImpedanceSweep(extractRfParasitics(spiralInductorCell(pdk, {}).layout, pdk, { fGhz: 5 }).network, freqs, "p", "n");
+  const lossy = sweep(loadPdk("ihp-sg13g2"));
+  assert.ok(lossy.srfGhz && lossy.srfGhz > 15 && lossy.srfGhz < 60, `SRF ${lossy.srfGhz}`);
+  assert.ok(lossy.peakQGhz < 0.6 * lossy.srfGhz!, `peak at ${lossy.peakQGhz} GHz, SRF ${lossy.srfGhz}`);
+  const near = lossy.points.find((p) => p.fGhz >= 0.85 * lossy.srfGhz!)!;
+  assert.ok(near.q < lossy.peakQ / 2, `Q ${near.q} near the resonance against ${lossy.peakQ} at the peak`);
+  for (let i = 1; i < lossy.points.length && lossy.points[i].fGhz < lossy.peakQGhz; i++) assert.ok(lossy.points[i].q > lossy.points[i - 1].q * 0.999, "Q rises up to its peak");
+  // Lossy silicon against an ideal ground under the oxide and against nearly insulating silicon.
+  const ideal = sweep(withSubstrate("ihp-sg13g2", 0));
+  const insulating = sweep(withSubstrate("ihp-sg13g2", 1e7));
+  assert.ok(lossy.peakQ < 0.9 * ideal.peakQ && lossy.peakQ < 0.9 * insulating.peakQ, `peak Q ${lossy.peakQ} (20 Ω·cm), ${ideal.peakQ} (ideal ground), ${insulating.peakQ} (insulating)`);
+});
+
+test("the RLCK subcircuit with its substrate network simulates in ngspice as its own network computes", { skip: ngspice ? false : "ngspice is not installed (npm run setup)" }, () => {
+  const pdk = loadPdk("ihp-sg13g2");
+  const x = extractRfParasitics(spiralInductorCell(pdk, { guardRing: true }).layout, pdk, { fGhz: 5 });
+  assert.match(x.subckt, /^LG1 G1_m 0 /m);
+  const net = ["* rlck substrate check", x.subckt, `X1 a 0 ${x.subcktName}`, "I1 0 a AC 1", ".ac lin 3 2e9 1e10", ".end"].join("\n");
+  const r = runNetlist(net, pdk);
+  const plot = r.plots[0];
+  const vi = plot.variables.findIndex((v) => v.name.toLowerCase() === "v(a)");
+  assert.ok(vi >= 0 && plot.imag);
+  for (let k = 0; k < plot.data[0].length; k++) {
+    const f = plot.data[0][k];
+    const z = rfNetworkImpedance(x.network, f, "p", "n");
+    const re = plot.data[vi][k], im = plot.imag![vi][k];
+    assert.ok(Math.hypot(re - z.re, im - z.im) / Math.hypot(z.re, z.im) < 0.01, `${f / 1e9} GHz: ngspice ${re}+j${im}, network ${z.re}+j${z.im}`);
+  }
+});
+
+test("RF PEX: a guard ring is a shorted turn (its eddy current lowers L and Q, coupled as Neumann's integral says); a patterned shield screens the silicon", () => {
+  for (const id of PDKS) {
+    const pdk = loadPdk(id);
+    const bare = extractRfParasitics(spiralInductorCell(pdk, {}).layout, pdk, { fGhz: 5 });
+    const ring = extractRfParasitics(spiralInductorCell(pdk, { guardRing: true }).layout, pdk, { fGhz: 5 });
+    assert.equal(bare.loops.length, 0);
+    assert.equal(ring.loops.length, 1, `${id}: the ring is found as a closed loop`);
+    const g = ring.loops[0];
+    assert.equal(g.net, "gnd");
+    assert.ok(g.lNh > 0.3 && g.lNh < 2 && g.rOhm > 0, JSON.stringify({ ...g, segs: g.segs.length }));
+    const k = ring.couplings.find((c) => c.b === g.name)!;
+    assert.ok(k && Math.abs(k.k) > 0.1 && Math.abs(k.k) < 0.5, `${id}: k ${k?.k}`);
+    // Against a brute-force Neumann double sum over the two centerlines.
+    let m = 0;
+    for (const a of ring.paths[0].segs) for (const o of g.segs) m += neumann(a, o);
+    assert.ok(Math.abs(Math.abs(k.mNh) / (Math.abs(m) * 1e9) - 1) < 0.02, `${id}: M ${k.mNh} nH, Neumann ${m * 1e9} nH`);
+    const [b] = ring.branches;
+    assert.ok(b.lEffNh < b.lNh && b.rEffOhm >= b.rOhm && b.qEff <= b.q, `${id}: ${JSON.stringify(b)}`);
+    assert.match(ring.subckt, new RegExp(`^K\\d+ LB1 L${g.name} `, "m"));
+    // The shield: part of the coil couples to it instead of the silicon.
+    const pgs = extractRfParasitics(spiralInductorCell(pdk, { pgs: true }).layout, pdk, { fGhz: 5 });
+    const [p] = pgs.branches;
+    assert.ok(p.cShieldFf > 1 && p.cFf < bare.branches[0].cFf && p.rSubOhm > bare.branches[0].rSubOhm, `${id}: ${JSON.stringify(p)}`);
+    assert.equal(pgs.loops.length, 0, "a patterned shield has no closed loop around the coil");
+  }
+});
+
+/** Neumann's mutual inductance of two centerline segments (nm), by a plain midpoint sum (H). */
+function neumann(a: { sx: number; sy: number; ex: number; ey: number; zUm: number; tUm: number }, b: typeof a): number {
+  const N = 160;
+  const la = Math.hypot(a.ex - a.sx, a.ey - a.sy), lb = Math.hypot(b.ex - b.sx, b.ey - b.sy);
+  if (!la || !lb) return 0;
+  const cos = ((a.ex - a.sx) * (b.ex - b.sx) + (a.ey - a.sy) * (b.ey - b.sy)) / (la * lb);
+  if (Math.abs(cos) < 1e-9) return 0;
+  const dz = (a.zUm + a.tUm / 2 - b.zUm - b.tUm / 2) * 1000;
+  let s = 0;
+  for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) {
+    const ta = (i + 0.5) / N, tb = (j + 0.5) / N;
+    s += 1 / Math.max(500, Math.hypot(a.sx + ta * (a.ex - a.sx) - b.sx - tb * (b.ex - b.sx), a.sy + ta * (a.ey - a.sy) - b.sy - tb * (b.ey - b.sy), dz));
+  }
+  return 1e-7 * cos * s * (la / N) * (lb / N) * 1e-9;
+}
+
+test("spiral inductor: a shield and a guard ring together are one grounded conductor (tied, DRC clean)", () => {
+  for (const id of PDKS) {
+    const pdk = loadPdk(id);
+    const { layout, estimate } = spiralInductorCell(pdk, { pgs: true, guardRing: true });
+    assert.equal(runDrc(layout).length, 0, id);
+    const ex = extractLayout(layout, pdk);
+    // A 45° shape is extracted as its slabs (`<id>~k`).
+    const netOf = (id: string) => ex.netOfShape.get(id) ?? ex.netOfShape.get(`${id}~0`);
+    const shieldNets = new Set(layout.shapes.filter((s) => s.role === "user" && s.net === "gnd").map((s) => netOf(s.id)));
+    const ringNets = new Set(layout.shapes.filter((s) => s.role === "guard" && LAYER[s.layer]?.kind === "metal").map((s) => netOf(s.id)));
+    assert.equal(shieldNets.size, 1, `${id}: the shield is one piece`);
+    assert.deepEqual([...ringNets], [...shieldNets], `${id}: the ring is on the shield's net`);
+    assert.ok(!shieldNets.has(undefined), `${id}: every shield shape is extracted`);
+    assert.equal(ex.opens.length, 0, `${id}: ${JSON.stringify(ex.opens)}`);
+    assert.ok(!ex.shorts.some((s) => s.labels.includes("gnd")), `${id}: ${JSON.stringify(ex.shorts)}`);
+    assert.ok(layout.notes?.some((n) => /tied to the guard ring/.test(n)));
+    assert.equal(layout.pins.filter((p) => p.net === "gnd").length, 1, "one ground pin");
+    assert.ok(Number.isFinite(estimate.qEst));
+  }
+});
+
+test("spiral estimate: Q with the substrate, the shield and the capacitance across the coil, peaking below its self-resonance", () => {
+  for (const id of PDKS) {
+    const pdk = loadPdk(id);
+    const e = spiralInductorCell(pdk, { freqGhz: 5 }).estimate;
+    // The conductor alone at 5 GHz: ωL/R(f) is above what the coil keeps with its shunts.
+    const st = stackupOf(pdk);
+    assert.ok(e.cParallelFf > 1 && e.cOxFf > 10, JSON.stringify(e));
+    assert.ok(e.qPeakGhz < e.srfGhz && e.qPeak >= e.qEst - 1e-9, JSON.stringify(e));
+    // The plain LC with the oxide's half at the port, and nothing else, resonates higher than with the parallel capacitance added.
+    const lc = (c: number) => 1 / (2 * Math.PI * Math.sqrt(e.lNh * 1e-9 * c)) / 1e9;
+    assert.ok(e.srfGhz < lc(e.cParallelFf * 1e-15), `${id}: SRF ${e.srfGhz} vs ${lc(e.cParallelFf * 1e-15)}`);
+    // Ideal ground under the oxide: no silicon loss, higher Q.
+    const ideal = spiralInductorCell(withSubstrate(id, 0), { freqGhz: 5 }).estimate;
+    assert.ok(ideal.qPeak > e.qPeak, `${id}: ${ideal.qPeak} (ideal ground) vs ${e.qPeak}`);
+    // A patterned shield on lossy silicon raises the peak Q.
+    const pgs = spiralInductorCell(pdk, { pgs: true, freqGhz: 5 }).estimate;
+    assert.ok(pgs.qPeak > e.qPeak, `${id}: with a shield ${pgs.qPeak}, without ${e.qPeak} (${st.substrate.resistivityOhmCm} Ω·cm)`);
+  }
+});
+
+test("CPW: the effective permittivity rises as the oxide over the silicon thins, and conductive silicon adds loss", () => {
+  const base = { kind: "cpw" as const, w: 10, gap: 6, h: 5, er: 4, lengthUm: 200, rsOhmSq: 0.01, sigma: 3e7, t: 3e-6, fGhz: 10, groundW: 20, subEr: 11.9, subThicknessUm: 250, subSigma: 10 };
+  const eps = [1000, 50, 10, 5, 2, 0.5].map((h) => lineEstimate({ ...base, hOxUm: h }).epsEff);
+  for (let i = 1; i < eps.length; i++) assert.ok(eps[i] > eps[i - 1], eps.join(", "));
+  assert.ok(Math.abs(eps[0] - (4 + 1) / 2) < 0.02, "thick oxide: (ε_ox + 1)/2");
+  assert.ok(eps[eps.length - 1] > 5.5 && eps[eps.length - 1] < (11.9 + 1) / 2 + 1e-9, "thin oxide: towards (ε_si + 1)/2");
+  assert.ok(Math.abs(cpwFillingFactor(10, 6, 1e6) - 0.5) < 1e-3);
+  const lossy = lineEstimate({ ...base, hOxUm: 5 }), lossless = lineEstimate({ ...base, hOxUm: 5, subSigma: 0 });
+  assert.ok(lossy.substrateLossDbPerMm > 0.1 && lossless.substrateLossDbPerMm === 0 && lossy.lossDbPerMm > lossless.lossDbPerMm);
+  // Without the substrate fields the oxide is a half space, as before.
+  assert.equal(lineEstimate(base).epsEff, 2.5);
+  for (const id of PDKS) {
+    const pdk = loadPdk(id);
+    const e = cpwLineCell(pdk, {}).estimate;
+    assert.ok(e.epsEff > (stackupOf(pdk).oxideEr + 1) / 2, `${id}: ε_eff ${e.epsEff}`);
+    assert.ok(e.substrateLossDbPerMm > 0 && e.lossDbPerMm > e.substrateLossDbPerMm, JSON.stringify(e));
+    assert.equal(cpwLineCell(pdk, { kind: "microstrip" }).estimate.substrateLossDbPerMm, 0, "the plane screens the silicon");
+  }
 });

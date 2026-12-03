@@ -6,11 +6,11 @@ import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } fro
 import { drdSnapAndHalos, flattenLayout, LAYER, LAYERS, routeWidthOn, shapeNets, wireParasitics, type DrcViolation, type LayerName, type LayoutCell, type LayoutDevice, type WireTech } from "../../../core/layout.ts";
 import { grow, SpatialIndex } from "../../../core/layout-spatial.ts";
 import { placementContext } from "../../../core/layout-hierarchy.ts";
-import { nearestEdge, pinOrLabelAt } from "../../../core/layout-edit.ts";
+import { movingShapeIds, nearestEdge, pinOrLabelAt, selectionItems } from "../../../core/layout-edit.ts";
 import { refAt } from "../../../core/layout-hierarchy.ts";
-import { clearHighlight, highlightDevice, highlightNet, highlightNetAndDevice, requestPlotSignal } from "../model/crossprobe.ts";
+import { clearHighlight, highlightDevice, highlightNet, highlightNetAndDevice } from "../model/crossprobe.ts";
 import { useCrossProbe } from "../model/use-crossprobe.ts";
-import { layerAndNetAt, layoutActions, layoutExtraction, markedNets, useLayout, type LayoutDrawOptions, type LayoutTool } from "../model/layout-store.ts";
+import { layerAndNetAt, layoutActions, layoutExtraction, layoutPointer, markedNets, useLayout, type LayoutDrawOptions, type LayoutTool } from "../model/layout-store.ts";
 import { layoutXlActions } from "../model/layout-xl-store.ts";
 import { usePanels } from "../ui/panels.ts";
 import { actions, derived, useApp } from "../store.ts";
@@ -19,7 +19,7 @@ import { LayoutGl, type GlLayer } from "./layout-webgl.ts";
 import { emOverlay, heatGradient, impactOverlay, irOverlay, overlayHit, type Overlay } from "./layout-overlay.ts";
 import { pexTools, usePexTools, type OverlayMode } from "../model/pex-tools.ts";
 import { previewWarnings } from "../model/pex-budget-store.ts";
-import { ALL_LAYERS_VISIBLE, fitView, fmtUm, freshFindings, hudLines, LAYER_ORDER, manhattanPts, routeSegmentsOf, snapPoint, stippleFor, toWorld, TOOL_HINT, type ActiveRoute, type DragState, type SnapTarget, type View } from "./layout-view.ts";
+import { ALL_LAYERS_VISIBLE, fitView, zoomBoxView, fmtUm, freshFindings, hudLines, LAYER_ORDER, manhattanPts, routeSegmentsOf, snapPoint, stippleFor, toWorld, TOOL_HINT, type ActiveRoute, type DragState, type SnapTarget, type View } from "./layout-view.ts";
 
 /** Above this many shapes the mask shapes are drawn with WebGL2 (when the browser has it). */
 const GL_THRESHOLD = 20000;
@@ -240,7 +240,7 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
           ? "grabbing"
           : drag?.kind === "stretch"
             ? drag.edge === "left" || drag.edge === "right" ? "ew-resize" : "ns-resize"
-            : drag?.kind === "move" || drag?.kind === "moveRef"
+            : drag?.kind === "move" || drag?.kind === "moveRef" || drag?.kind === "moveShapes" || drag?.kind === "movePin"
               ? "move"
               : tool === "move"
                 ? "grab"
@@ -493,6 +493,22 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
     scheduleDraw();
   };
 
+  /** Starts dragging the shapes `ids` (and the devices any of them stand for), drawn moved until released. */
+  const startShapeDrag = (ids: string[], x: number, y: number) => {
+    if (!layout || !ids.length) return;
+    const ghost = movingShapeIds(layout, selectionItems(layout, ids));
+    setDragState({ kind: "moveShapes", ghost, x0: x, y0: y, dx: 0, dy: 0, moved: false });
+  };
+  /** Starts dragging the selected pin or label when the pointer is on it. */
+  const startPinDrag = (w: { x: number; y: number }, x: number, y: number): boolean => {
+    const view = viewRef.current;
+    if (!layout || !selectedPin || !view) return false;
+    const hit = pinOrLabelAt(layout, w, 6 / view.scale);
+    if (!hit || hit.kind !== selectedPin.kind || hit.index !== selectedPin.index) return false;
+    setDragState({ kind: "movePin", pin: hit, x0: x, y0: y, dx: 0, dy: 0, moved: false });
+    return true;
+  };
+
   const onDown = (e: React.MouseEvent) => {
     if (ctxMenu) setCtxMenu(null);
     const view = viewRef.current;
@@ -505,6 +521,11 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
     // Middle/right button pans (right click without drag opens context menu on mouseup)
     if (e.button === 1 || e.button === 2) {
       setDragState({ kind: "pan", sx, sy, ov: { ...view }, right: e.button === 2, moved: false });
+      return;
+    }
+    // Zoom to box: the tool, or Alt+Shift+drag with any tool (read-only previews too).
+    if (tool === "zoombox" || (e.altKey && e.shiftKey)) {
+      setDragState({ kind: "zoombox", a: { x: w.x, y: w.y }, b: { x: w.x, y: w.y } });
       return;
     }
     if (readOnly) {
@@ -622,7 +643,16 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
 
     // Move tool: grab device instance and drag
     if (tool === "move") {
+      if (startPinDrag(w, x, y)) return;
+      const shapeId = hitShape(w.x, w.y);
       const dev = hitDevice(w.x, w.y);
+      // A wire, via, rectangle or polygon of no device moves as a shape (with the rest of the selection when it is in it).
+      if (shapeId && layout && (selectionItems(layout, [shapeId])[0]?.kind === "shape" || !dev)) {
+        const ids = selected.includes(shapeId) ? selected : [shapeId];
+        if (ids !== selected) layoutActions.select(ids, null);
+        startShapeDrag(ids, x, y);
+        return;
+      }
       const ref = !dev && layout ? refAt(layout, w) : null;
       if (dev) {
         layoutActions.select([], dev.id);
@@ -637,6 +667,7 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
     }
 
     // Select tool
+    if (!e.shiftKey && !e.altKey && startPinDrag(w, x, y)) return;
     const shapeId = hitShape(w.x, w.y);
     const dev = hitDevice(w.x, w.y);
     // A placed sub-cell is picked as a whole: select it and drag to move it.
@@ -662,14 +693,20 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
       const rawNet = netOfShape.get(shapeId) ?? shape?.net;
       if (rawNet && rawNet !== "0" && !/^net\d+$/.test(rawNet)) {
         highlightNet(rawNet);
-        requestPlotSignal(`v(${rawNet})`);
-        actions.toast(`Probing v(${rawNet}) in Waveforms`);
+        actions.plotNet(rawNet);
+        const stack = useApp.getState().hierarchyStack;
+        if (!stack.length && !rawNet.includes("/")) actions.toast(`Probing v(${rawNet}) in Waveforms`);
         return;
       }
     }
 
+    // A free shape (wire, via, rectangle, polygon) drags the selection it is in; a device's own shape drags the device.
+    const freeShape = !!shapeId && !!layout && (selectionItems(layout, [shapeId])[0]?.kind === "shape" || !dev);
     if (shapeId) {
-      layoutActions.select(e.shiftKey ? [...new Set([...selected, shapeId])] : [shapeId], dev?.id ?? undefined);
+      const keep = !e.shiftKey && selected.includes(shapeId) && selected.length > 1;
+      const nextSel = e.shiftKey ? [...new Set([...selected, shapeId])] : keep ? selected : [shapeId];
+      if (!keep) layoutActions.select(nextSel, dev?.id ?? undefined);
+      if (freeShape) startShapeDrag(nextSel, x, y);
       const shape = layout?.shapes.find((s) => s.id === shapeId);
       const rawNet = netOfShape.get(shapeId) ?? shape?.net ?? null;
       const net = rawNet && !/^net\d+$/.test(rawNet) ? rawNet : shape?.net ?? null;
@@ -682,7 +719,7 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
     }
 
     // Allow dragging an instance directly from Select mode as well
-    if (dev) {
+    if (dev && !freeShape) {
       setDragState({ kind: "move", instId: dev.id, x0: x, y0: y, dx: 0, dy: 0, moved: false });
     }
   };
@@ -693,6 +730,7 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
     const { sx, sy } = point(e);
     const w = toWorld(view, sx, sy);
     cursorRef.current = { x: w.x, y: w.y };
+    layoutPointer.at = { x: w.x, y: w.y };
     const drag = dragRef.current;
     if (drag?.kind === "pan") {
       const moved = drag.moved || Math.hypot(sx - drag.sx, sy - drag.sy) > 4;
@@ -702,7 +740,7 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
       scheduleDraw();
       return;
     }
-    if (drag?.kind === "move" || drag?.kind === "moveRef") {
+    if (drag?.kind === "move" || drag?.kind === "moveRef" || drag?.kind === "moveShapes" || drag?.kind === "movePin") {
       const dx = snapW(w.x) - drag.x0;
       const dy = snapW(w.y) - drag.y0;
       dragRef.current = { ...drag, dx, dy, moved: drag.moved || dx !== 0 || dy !== 0 };
@@ -732,6 +770,12 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
       const t = snapAt(w);
       snapRef.current = t;
       dragRef.current = { ...drag, b: { x: t.x, y: t.y } };
+      syncDomOverlays();
+      scheduleDraw();
+      return;
+    }
+    if (drag?.kind === "zoombox") {
+      dragRef.current = { ...drag, b: { x: w.x, y: w.y } };
       syncDomOverlays();
       scheduleDraw();
       return;
@@ -834,7 +878,19 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
     }
     else if (drag.kind === "move" && drag.moved) layoutActions.moveInstance(drag.instId, drag.dx, drag.dy);
     else if (drag.kind === "moveRef" && drag.moved) layoutActions.moveRef(drag.ref, drag.dx, drag.dy);
+    else if ((drag.kind === "moveShapes" || drag.kind === "movePin") && drag.moved) layoutActions.moveSelection(drag.dx, drag.dy);
     else if (drag.kind === "ruler") layoutActions.addRuler(drag.a, drag.b);
+    else if (drag.kind === "zoombox" && viewRef.current) {
+      const box = { x1: Math.min(drag.a.x, drag.b.x), y1: Math.min(drag.a.y, drag.b.y), x2: Math.max(drag.a.x, drag.b.x), y2: Math.max(drag.a.y, drag.b.y) };
+      const next = zoomBoxView(box, size.w, size.h, viewRef.current);
+      if (next) {
+        viewRef.current = next;
+        syncDomOverlays();
+        scheduleDraw();
+      }
+      // The tool zooms once, then hands back to Select.
+      if (tool === "zoombox") layoutActions.setTool("select");
+    }
     else if (drag.kind === "area" && drag.moved) layoutActions.selectArea({ x1: Math.min(drag.a.x, drag.b.x), y1: Math.min(drag.a.y, drag.b.y), x2: Math.max(drag.a.x, drag.b.x), y2: Math.max(drag.a.y, drag.b.y) }, drag.add);
     else if (drag.kind === "stretch" && drag.d) layoutActions.stretch(drag.ids, drag.edge, drag.d);
     halosRef.current = null;
@@ -894,6 +950,7 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
         onMouseLeave={() => {
           hoverRef.current = null;
           cursorRef.current = null;
+          layoutPointer.at = null;
           snapRef.current = null;
           if (hudRef.current) hudRef.current.style.display = "none";
           syncDomOverlays();
@@ -946,7 +1003,7 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
               <button role="menuitem" onClick={() => { setCtxMenu(null); layoutActions.setTool("route"); }}><span>Route</span><kbd>W</kbd></button>
               <button role="menuitem" onClick={() => { setCtxMenu(null); layoutActions.setTool("select"); }}><span>Select</span><kbd>V</kbd></button>
               <button role="menuitem" onClick={() => { setCtxMenu(null); layoutActions.zoomTo(); }}><span>Fit</span><kbd>F</kbd></button>
-              {clipboard && <button role="menuitem" onClick={() => { setCtxMenu(null); layoutActions.paste(); }}><span>Paste</span><kbd>Ctrl+V</kbd></button>}
+              {clipboard && <button role="menuitem" onClick={() => { const at = { x: ctxMenu.wx, y: ctxMenu.wy }; setCtxMenu(null); layoutActions.paste(at); }}><span>Paste</span><kbd>Ctrl+V</kbd></button>}
               <hr />
               <button role="menuitem" onClick={() => { setCtxMenu(null); layoutActions.setShowRatsnest(!showRatsnest); }}><span>Toggle Ratsnest</span></button>
             </>

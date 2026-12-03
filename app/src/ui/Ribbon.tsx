@@ -93,7 +93,7 @@ const TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
     id: "view",
     label: "View",
     groups: [
-      { label: "Zoom", items: ["fit", "zoom-in", "zoom-out"] },
+      { label: "Zoom", items: ["fit", "zoom-box", "zoom-in", "zoom-out"] },
       { label: "Show", items: ["grid", "browser", "bottom"] },
       // One menu for everything about the operating point, so the tab stays one row.
       { label: "Annotate", items: [{ special: "annotate" }] },
@@ -105,7 +105,7 @@ const TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
     label: "Export",
     groups: [
       { label: "Import", items: ["import-xschem", "import-subckt", "pdk-tools"] },
-      { label: "Schematic", items: ["export-spice", "export-xschem"] },
+      { label: "Schematic", items: ["export-spice", "export-xschem", "export-svg", "print-schematic"] },
       { label: "Tapeout", items: ["tapeout"] },
       { label: "Waveforms", items: ["export-png", "export-csv"] },
     ],
@@ -124,7 +124,7 @@ const LAYOUT_TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
       { label: "Draw", items: ["lay-rect", "lay-path", "lay-via", { special: "layout-shapes" }] },
       { label: "Insert", items: [{ special: "layout-insert" }] },
       { label: "Arrange", items: ["lay-rotate", "lay-flip"] },
-      { label: "View", items: ["lay-fit", "lay-ratsnest", "lay-marknet", { special: "layout-clear" }] },
+      { label: "View", items: ["lay-fit", "lay-zoombox", "lay-ratsnest", "lay-marknet", { special: "layout-clear" }] },
     ],
   },
   {

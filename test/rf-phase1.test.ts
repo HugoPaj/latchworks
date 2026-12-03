@@ -253,7 +253,7 @@ test("S-parameter specs: µ, Gmax, U, fmax, fT, worst return loss / VSWR and NFm
   // A 1-port result cannot give 2-port figures, and says why.
   const one = measureAll([meas("sp_ft")], { sets: [spSet(freq, { s_1_1: fet.s11 })], op: null, sources: {} });
   assert.match(one.sp_ft.why!, /2-port/);
-  for (const k of ["sp_mu", "sp_gmax", "sp_u", "sp_fmax", "sp_ft", "sp_rl", "sp_vswr", "sp_nfmin", "hb_power", "hb_imd3", "hb_oip3", "hb_iip3"]) assert.ok(kindOf(k), `${k} is a spec kind`);
+  for (const k of ["sp_mu", "sp_gmax", "sp_u", "sp_fmax", "sp_ft", "sp_rl", "sp_vswr", "sp_nfmin", "hb_power", "hb_imd3", "hb_oip3", "hb_iip3", "hb_iip3_v"]) assert.ok(kindOf(k), `${k} is a spec kind`);
 });
 
 test("harmonic-balance specs: tone power in dBm, IMD3 in dBc, OIP3 and IIP3 in dBm", () => {
@@ -268,7 +268,9 @@ test("harmonic-balance specs: tone power in dBm, IMD3 in dBc, OIP3 and IIP3 in d
     ]),
   };
   const two: ResultSet = { kind: "hb", x: { name: "Frequency", unit: "Hz", log: false }, familyName: null, families: [fam], variables: ["v(out)", "v(in)"], tones: [10e6, 11e6] };
-  const ctx: EvalContext = { sets: [two], op: null, sources: {} };
+  // The input is driven by an RF port making −10 dBm available at each tone (50 Ω, matched: 0.1 V peak at IN).
+  const port = { r: 50, tones: [{ freq: 10e6, dbm: -10 }, { freq: 11e6, dbm: -10 }] };
+  const ctx: EvalContext = { sets: [two], op: null, sources: { p1: { p: "in", n: "0", port } } };
   const r = measureAll(
     [
       meas("hb_power", { signal: "out" }, "hb"),
@@ -276,6 +278,7 @@ test("harmonic-balance specs: tone power in dBm, IMD3 in dBc, OIP3 and IIP3 in d
       meas("hb_imd3", { signal: "out" }, "hb"),
       meas("hb_oip3", { signal: "out" }, "hb"),
       meas("hb_iip3", { signal: "out", reference: "in" }, "hb"),
+      meas("hb_iip3_v", { signal: "out", reference: "in" }, "hb"),
       meas("hb_power", { id: "p_missing", signal: "out", at: 5e6 }, "hb"),
     ],
     ctx,
@@ -284,7 +287,9 @@ test("harmonic-balance specs: tone power in dBm, IMD3 in dBc, OIP3 and IIP3 in d
   close(r.p12.value, dbm(1e-3, 50), 1e-9, "IM3 tone power");
   close(r.hb_imd3.value, -60, 1e-9, "IMD3");
   close(r.hb_oip3.value, 40, 1e-9, "OIP3 = 10 dBm + 60/2");
-  close(r.hb_iip3.value, 20, 1e-9, "IIP3 = OIP3 − 20 dB gain");
+  // Matched, and one impedance on both sides: the voltage gain is the transducer gain here.
+  close(r.hb_iip3.value, 20, 1e-9, "IIP3 = P_avs + 60/2 = OIP3 − 20 dB transducer gain");
+  close(r.hb_iip3_v.value, 10, 1e-9, "IIP3 as voltage = −20 dBV + 60/2");
   assert.equal(r.p_missing.value, null);
   // One tone: IMD3 asks for the second one.
   const one = measureAll([meas("hb_imd3", { signal: "out" }, "hb")], { sets: [{ ...two, tones: [10e6] }], op: null, sources: {} });

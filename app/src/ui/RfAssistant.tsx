@@ -176,12 +176,15 @@ export function RfAssistantBody(props: { onClose?: () => void } = {}) {
         </div>
         <div className="tool-plots">
           <MiniPlot title="fT vs density" xs={densities} ys={pts.map((p) => p.ft / 1e9)} xLabel={densityLabel} yLabel="fT (GHz)" logX marker={marker(ok ? ok.ft / 1e9 : 0)} />
-          <MiniPlot title="fmax vs density" xs={densities} ys={pts.map((p) => p.fmax / 1e9)} xLabel={densityLabel} yLabel="fmax (GHz)" logX marker={marker(ok ? ok.fmax / 1e9 : 0)} />
+          <MiniPlot title="fmax vs density" xs={densities} ys={pts.map((p) => (p.fmax === null ? NaN : p.fmax / 1e9))} xLabel={densityLabel} yLabel="fmax (GHz)" logX marker={ok && ok.fmax !== null ? marker(ok.fmax / 1e9) : null} />
           <MiniPlot title={`NFmin at ${eng(freq, "Hz")}`} xs={densities} ys={pts.map((p) => p.nfMinDb)} xLabel={densityLabel} yLabel="NFmin (dB)" logX marker={marker(ok ? ok.nfMinDb : 0)} />
         </div>
       </div>
 
       {note && <div className="note warn"><Icon name="help" size={14} /><span className="note-text">{note}</span></div>}
+      {isLive && (table.notes ?? []).map((n) => (
+        <div key={n} className="note warn"><Icon name="help" size={14} /><span className="note-text">{n}</span></div>
+      ))}
       {sizing && "error" in sizing && <div className="note bad"><Icon name="help" size={14} /><span className="note-text">{sizing.error}</span></div>}
       {ok && (
         <>
@@ -207,9 +210,9 @@ export function RfAssistantBody(props: { onClose?: () => void } = {}) {
             <div className="figure"><span>g<sub>m</sub></span><b>{eng(ok.gm, "S")}</b></div>
             <div className="figure"><span>{ok.kind === "mos" ? <>V<sub>GS</sub></> : <>V<sub>BE</sub></>}</span><b>{eng(ok.vbias, "V")}</b></div>
             <div className="figure"><span>f<sub>T</sub></span><b>{eng(ok.ft, "Hz")}</b></div>
-            <div className="figure"><span>f<sub>max</sub></span><b>{eng(ok.fmax, "Hz")}</b></div>
-            <div className="figure"><span>NF<sub>min</sub></span><b>{ok.nfMinDb.toFixed(2)} dB</b></div>
-            <div className="figure"><span>Z<sub>opt</sub></span><b>{eng(ok.zOpt.re, "Ω")} {ok.zOpt.im >= 0 ? "+" : "−"} j{eng(Math.abs(ok.zOpt.im), "Ω")}</b></div>
+            <div className="figure" title={ok.fmax === null ? "Not available from these models at this bias" : undefined}><span>f<sub>max</sub></span><b>{ok.fmax === null ? "—" : eng(ok.fmax, "Hz")}</b></div>
+            <div className="figure" title={isLive && ok.noise === "analytical" ? "Analytical estimate: ngspice gave no noise parameters at this bias" : undefined}><span>NF<sub>min</sub>{isLive && ok.noise === "analytical" ? " (est.)" : ""}</span><b>{ok.nfMinDb.toFixed(2)} dB</b></div>
+            <div className="figure" title={isLive && ok.noise === "analytical" ? "Analytical estimate: ngspice gave no noise parameters at this bias" : undefined}><span>Z<sub>opt</sub>{isLive && ok.noise === "analytical" ? " (est.)" : ""}</span><b>{eng(ok.zOpt.re, "Ω")} {ok.zOpt.im >= 0 ? "+" : "−"} j{eng(Math.abs(ok.zOpt.im), "Ω")}</b></div>
           </div>
           {ok.warnings.map((w) => (
             <div key={w} className="note warn"><Icon name="help" size={14} /><span className="note-text">{w}</span></div>

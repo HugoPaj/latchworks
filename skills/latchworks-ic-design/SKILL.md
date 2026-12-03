@@ -28,8 +28,10 @@ Make risky changes in an experiment (below), not on the live design.
    (`as: "image"`) when a picture helps. Call `review_comments {action: "list"}` before
    changing a reviewed design to see comments pinned to parts, nets, or layout spots.
 2. **`size_with_gmid`.** Pick gm/ID per role: about 5–8 for speed or mirrors, 10–15 for
-   gain or matching, 15–20 for low power. Give `id` and `l`, and get W from live device
-   characterization. Pass `applyTo: ["M1"]` to write it into the schematic.
+   gain or matching, 15–20 for low power. Give `id` and `l`, and get W (the total width),
+   its fingers and m from live device characterization; `params` holds them by the
+   package's names. Pass `applyTo: ["M1"]` to write them into the schematic. `ftEstimated`
+   means the package gave no gate capacitance, so fT is a rough guide.
 3. **`patch_schematic`.** Add devices by pin→net map. You never place coordinates; the
    tool wires stubs and labels for you. Patches are atomic: if an op fails or adds a check
    error, nothing changes and you get the reason. Fix the op and retry rather than passing
@@ -37,7 +39,9 @@ Make risky changes in an experiment (below), not on the live design.
 4. **`set_analyses` / `set_specs`, then `run_sim`.** Configure standard analyses (`tran`,
    `op`, `dc`, `ac`, `noise`, `stb`, `sp`, `sweep`, `mc`) plus `hb` (harmonic balance on
    Xyce), `pz` (pole-zero on ngspice), and `tranNoise` (transient noise on a DC source in
-   ngspice). Check the OP table. Every amplifying device should be `sat`, and nothing
+   ngspice). `mc.mode` picks what Monte Carlo varies: `both` (process and mismatch),
+   `mismatch` (matching, at the selected corner) or `process`; `get_pdk` lists the modes a
+   PDK offers. Check the OP table. Every amplifying device should be `sat`, and nothing
    should sit in `triode` or `off` by accident. Pass `testbench` to `run_sim` when a cell
    defines multiple testbenches. Ask for `signals` to get numbers back, and use custom
    `measures` (`"tran: tr = rise(out, 0.1, 0.9)"`) for one-off questions.
