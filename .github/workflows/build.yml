@@ -69,7 +69,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential m4 csh tcl-dev tk-dev libx11-dev libcairo2-dev
-          curl -fsSL -o /tmp/klayout.deb "https://www.klayout.org/downloads/Ubuntu-24/klayout_${KLAYOUT_VERSION}-1_amd64.deb"
+          curl -fsSL --retry 4 --retry-delay 5 --retry-all-errors -o /tmp/klayout.deb "https://www.klayout.org/downloads/Ubuntu-24/klayout_${KLAYOUT_VERSION}-1_amd64.deb"
           sudo apt-get install -y /tmp/klayout.deb
           klayout -b -v
       - name: Build Magic ${{ env.MAGIC_VERSION }} and Netgen ${{ env.NETGEN_VERSION }}

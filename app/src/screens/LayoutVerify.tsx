@@ -259,10 +259,15 @@ export function VerifyPanel({ layout, drawer }: { layout: LayoutCell; drawer: La
   const density = useMemo(() => (pdk ? densityReport(layout, pdk, dieUm ? { area: dieAround(layout, Math.round(dieUm * 1000)) } : {}) : null), [layout, pdk, dieUm]);
   const drcGroups = useMemo(() => groupBy(drc, (v) => `${v.rule} · ${pdk ? layerTitle(pdk, v.layer) : LAYER[v.layer].label} · built-in`), [drc, pdk]);
 
-  // The ribbon's "DRC", "LVS" and "Density" open the rows of that kind.
+  // The ribbon's "DRC", "LVS" and "Density" open the rows of that kind immediately on the same commit.
   const focusOf = (d: LayoutDrawer) => (d === "drc" || d === "lvs" || d === "finish" ? [BUILT_IN[d], ...checks.filter(FOCUS[d]).map((c) => c.check)] : []);
   const [open, setOpen] = useState<Set<string>>(() => new Set(focusOf(drawer)));
-  useEffect(() => setOpen((o) => new Set([...o, ...focusOf(drawer)])), [drawer, checks]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [focused, setFocused] = useState(() => ({ drawer, checks }));
+  if (focused.drawer !== drawer || focused.checks !== checks) {
+    setFocused({ drawer, checks });
+    const next = new Set([...open, ...focusOf(drawer)]);
+    if (next.size !== open.size) setOpen(next);
+  }
   const toggle = (id: string) => setOpen((o) => { const n = new Set(o); if (n.has(id)) n.delete(id); else n.add(id); return n; });
 
   const drcState: { tone: Tone; text: string } = drcBusy ? { tone: "run", text: "Checking…" } : drc.length ? { tone: "bad", text: plural(drc.length, "violation") } : { tone: "good", text: "Clean" };

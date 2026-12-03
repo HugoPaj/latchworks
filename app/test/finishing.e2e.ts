@@ -88,7 +88,7 @@ assert.equal(await S<number>("(s) => s.drc.length"), 0, "built-in DRC clean befo
 
 // The Density panel from the ribbon: the bare cell is too sparse on its layers.
 await ribbon("Verify", "lay-density");
-await page.locator('[data-layout="finish"]').waitFor();
+await page.locator('[data-layout="density-table"]').waitFor();
 assert.match(await page.locator('[data-layout="density-state"]').innerText(), /density finding/);
 const rows = await page.locator('[data-layout="density-table"] tbody tr').count();
 assert.equal(rows, Object.keys(pdk.layout!.density!).length, "one row per layer the package limits");
