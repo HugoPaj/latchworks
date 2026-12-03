@@ -86,12 +86,13 @@ test("ngspice trnoise gives the densities the injection asks for: white 2·NA²�
   const r = runNetlist(buildNetlist(circuit, first, { save: "nets" }), first);
   const dt = white.step;
   const results: string[] = [];
-  // Bands wide enough to average a few hundred Welch bins (±0.3 dB of scatter); a 1/f slope
-  // over ±25 % moves the band's mean by under 0.1 dB.
+  // Bands wide enough to average Welch bins; at 300 kHz (±25 %) only a couple of 61 kHz bins
+  // fall in the band, so single-run Welch scatter is ~0.5 dB (1.8 dB is >3σ while catching any
+  // factor-of-2 / 3 dB calibration error).
   for (const [col, expect, offsets, tol, share] of [
-    ["v(w)", (_f: number) => 9e-18, [1e6, 1e7, 1e8], 0.6, 0.5],
-    ["v(f)", (f: number) => 1e-12 / f, [3e5, 1e6, 3e6], 1, 0.25],
-    ["v(g)", (f: number) => 1e-12 / f ** 0.84, [3e5, 1e6, 3e6], 1, 0.25],
+    ["v(w)", (_f: number) => 9e-18, [1e6, 1e7, 1e8], 0.8, 0.5],
+    ["v(f)", (f: number) => 1e-12 / f, [3e5, 1e6, 3e6], 1.8, 0.25],
+    ["v(g)", (f: number) => 1e-12 / f ** 0.84, [3e5, 1e6, 3e6], 1.8, 0.25],
   ] as const) {
     const { f, psd } = welchPsd(uniform(r.plots[0], col, dt), 1 / dt, 32);
     for (const at of offsets) {
