@@ -5,8 +5,9 @@
 // RF starter templates on every PDK. ngspice runs only when it is installed.
 
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { test } from "node:test";
-import { loadPdk } from "../core/pdk-node.ts";
+import { loadPdk, modelsDir } from "../core/pdk-node.ts";
 import type { Pdk } from "../core/pdk.ts";
 import {
   allMatchSolutions,
@@ -369,7 +370,7 @@ test("RF sizing: analytical tables and sizes for MOSFETs and bipolars on every P
   assert.throws(() => sizeForRfTarget(t, ihp, "sg13_lv_nmos", { mode: "custom", current: 1e-3 }), /density/);
 });
 
-test("RF sizing: ngspice characterisation of IHP's NMOS and HBT", { skip: !ngspice && "ngspice is not installed (npm run setup)" }, async () => {
+test("RF sizing: ngspice characterisation of IHP's NMOS and HBT", { skip: (!ngspice || !existsSync(modelsDir(ihp))) && "ngspice or IHP models are not installed (npm run setup)" }, async () => {
   const mos = await characterizeRfNgspice(ihp, "sg13_lv_nmos", { steps: 5 });
   assert.equal(mos.source, "ngspice");
   const peak = Math.max(...mos.points.map((p) => p.ft));

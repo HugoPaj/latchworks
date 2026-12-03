@@ -41,7 +41,7 @@ import { barSelfInductance, extractRfParasitics, parallelMutual, polygonCenterli
 import { buildEmJob, emTouchstoneToCellModel, parseFastHenryZ, zToS } from "../core/em-extract.ts";
 import { skinDepth, skinFactor, slabSkinFactor, stackupOf } from "../core/rf-stackup.ts";
 import { findNgspice, runNetlist } from "../core/ngspice.ts";
-import { loadPdk } from "../core/pdk-node.ts";
+import { loadPdk, modelsDir } from "../core/pdk-node.ts";
 import { inverterCell } from "../app/src/model/examples.ts";
 import { toCircuit } from "../core/model/circuit.ts";
 import { runCli, writeProjectDir } from "../tools/cli.ts";
@@ -271,7 +271,9 @@ const ngspice = (() => {
   }
 })();
 
-test("the RLCK subcircuit simulates in ngspice and gives back its inductance", { skip: ngspice ? false : "ngspice is not installed (npm run setup)" }, () => {
+const skipNgspiceFor = (id: string) => (!ngspice || !existsSync(modelsDir(loadPdk(id)))) && `ngspice or ${id} models are not installed (npm run setup)`;
+
+test("the RLCK subcircuit simulates in ngspice and gives back its inductance", { skip: skipNgspiceFor("sky130") }, () => {
   const pdk = loadPdk("sky130");
   const tr = transformerBalunCell(pdk, {});
   const x = extractRfParasitics(tr.layout, pdk, { fGhz: 1 });
@@ -477,7 +479,7 @@ test("RF PEX: Q peaks and rolls off towards the self-resonance, and lossy silico
   assert.ok(lossy.peakQ < 0.9 * ideal.peakQ && lossy.peakQ < 0.9 * insulating.peakQ, `peak Q ${lossy.peakQ} (20 Ω·cm), ${ideal.peakQ} (ideal ground), ${insulating.peakQ} (insulating)`);
 });
 
-test("the RLCK subcircuit with its substrate network simulates in ngspice as its own network computes", { skip: ngspice ? false : "ngspice is not installed (npm run setup)" }, () => {
+test("the RLCK subcircuit with its substrate network simulates in ngspice as its own network computes", { skip: skipNgspiceFor("ihp-sg13g2") }, () => {
   const pdk = loadPdk("ihp-sg13g2");
   const x = extractRfParasitics(spiralInductorCell(pdk, { guardRing: true }).layout, pdk, { fGhz: 5 });
   assert.match(x.subckt, /^LG1 G1_m 0 /m);
