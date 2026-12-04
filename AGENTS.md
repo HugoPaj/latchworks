@@ -21,6 +21,7 @@ relay/     self-hostable relay for live sessions (plaintext and E2EE opaque room
 tools/     cli.ts, MCP server (mcp-server.ts and mcp-*.ts), setup, bundling, CI checks, dev backend
 test/      unit (*.test.ts) and simulator (*-engine.test.ts) suites
 skills/    agent skills (latchworks-ic-design)
+examples/  example projects; tt-analog-testchip/ is a test chip built by one script (build.ts)
 ```
 
 Nothing in `app/` or `core/` names a PDK; everything process-specific comes from `pdks/`.
@@ -296,6 +297,19 @@ inverter passes Tiny Tapeout's precheck on both packages; no stripes, a top cell
 info.yaml's and a Metal5 shape fail it; skipped unless installed, unless
 `LATCHWORKS_TT_PRECHECK_REQUIRED=1`).
 
+The tapeout netlist (`circuitToSpiceSubckt` in `core/tapeout.ts`, `spice/<top>.spice` in the
+bundle) is what LVS compares the GDS with: the chip circuit (`chipCircuit`: the testbench left out
+of the cell and of every block, `Subcircuit.offChip`; each probe a wire, `joinProbeNets`), a
+harnessed core's nets under the harness's pin names (`harnessCircuit`), the supplies passed to
+blocks as ports instead of `.global` (`globalsAsPorts`: Netgen keeps a global apart from a port of
+the same name), and devices under their LVS names (`lvsNaming`, as `buildSignoffJob` writes them).
+`examples/tt-analog-testchip/` is a SKY130 test chip for the analog tile built with Latchworks alone
+(`build.ts`: the schematics through the MCP tools in process, each block from the generator, the
+blocks placed and routed with `placeSubcell` and `assistRoute`, the harness and the submission
+through the CLI), with `crosscheck.sh` (Magic DRC, Magic extraction with Netgen LVS, and KLayout
+DRC driven by the stock open_pdks files the precheck installs) and a README of predicted
+measurements and what was and was not verified.
+
 Fixed foundry cells (`layout.cells` in a package, `layout.devices.<id>.cell`): the SKY130 and
 GF180MCU bipolars are placed as the foundry's own GDS structures. `core/foundry-cells.ts`
 makes the stand-in library cell (outline, pins as conductors, keep-out shapes with role
@@ -316,8 +330,13 @@ foundry decks.
 supply nets on a resistor mesh of the drawn conductors (the PEX's sheet and cut resistances)
 with the operating-point currents; the analog lint runs it when it has a layout.
 Back-annotation is in `core/pex.ts`: `backAnnotate` swaps the laid-out devices and blocks for
-the extraction (`backAnnotatePorts` lists the nets it must bring out), `pexOnlyNets` keeps one
-net's parasitics, and `rankParasiticNets` ranks nets by how far they alone move the specs;
+the extraction (`backAnnotatePorts` lists the nets it must bring out; a loop probe is a wire in the
+layout, so its two nets are one and a probe left on one net, with its loop-gain analysis, is
+dropped), `pexOnlyNets` keeps one net's parasitics, and `rankParasiticNets` ranks nets by how far
+they alone move the specs. Each extracted transistor gets its drawn layout-dependent values
+(`core/pex-lde.ts`): SA/SB/SD, the well proximity, and AD/AS/PD/PS from the drawn diffusion (a
+region shared with another transistor counts half to each), written only where the device's
+template passes them;
 `test/back-annotation-engine.test.ts` shows the delay growing through ngspice and
 `app/test/parasitics.e2e.ts` drives it, the wire properties, the IR-drop table and the OASIS
 export in the UI.

@@ -1,0 +1,46 @@
+{
+  "format": "latchworks.project/0",
+  "name": "tt-analog-testchip",
+  "pdk": {
+    "id": "sky130",
+    "version": "2026.11.20-4"
+  },
+  "corner": "tt",
+  "cells": [
+    {
+      "id": "cmx9n9trt21y",
+      "name": "ring",
+      "file": "cells/ring.cell.json"
+    },
+    {
+      "id": "cmx9n9tsd473w",
+      "name": "div2",
+      "file": "cells/div2.cell.json"
+    },
+    {
+      "id": "cmx9n9tsl79bx",
+      "name": "drv",
+      "file": "cells/drv.cell.json"
+    },
+    {
+      "id": "cmx9n9tsp8qxf",
+      "name": "osc",
+      "file": "cells/osc.cell.json"
+    },
+    {
+      "id": "cmx9n9tss9ols",
+      "name": "opamp",
+      "file": "cells/opamp.cell.json"
+    },
+    {
+      "id": "cmx9n9tt6d2t7",
+      "name": "dut",
+      "file": "cells/dut.cell.json"
+    },
+    {
+      "id": "cmx9n9tt8dz5r",
+      "name": "chip",
+      "file": "cells/chip.cell.json"
+    }
+  ]
+}

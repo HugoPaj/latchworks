@@ -160,6 +160,12 @@ It follows the pattern of current CAD tools:
   commit). Also `cli harness` and the MCP tool `harness`. The 13 pad cells (41.7 MB of GDS)
   ship Brotli-compressed in the app (2.0 MB) and are checked against the package's pinned
   SHA-256 when they are unpacked.
+- **Test chip** ([`examples/tt-analog-testchip/`](examples/tt-analog-testchip/README.md)): an
+  analog test chip for Tiny Tapeout's SKY130 analog tile, built with Latchworks alone by one
+  script: a ring oscillator divided by 8, a two-stage Miller op-amp as a buffer, and a bare NMOS
+  and PMOS. It passes Tiny Tapeout's own precheck and a separate Magic, Netgen and KLayout check
+  with the stock PDK files, and its README lists the predicted measurements at each corner. It has
+  not been fabricated.
 - **Digital flow workspace:** RTL → GDS for small Verilog blocks (synthesis, placement and routing on
   an abstract cell library; floorplan-accurate, not foundry sign-off).
 - **GDS import:** Layout → Export → Import GDS (Ctrl+Shift+G) reads a GDSII or OASIS cell
