@@ -99,6 +99,11 @@ for (const pdk of withHarness) {
     const L = placed.layout;
     assert.deepEqual(L.bbox, info.die, "the top cell is the area's own outline");
     assert.equal(L.pins.filter((p) => p.name !== "VPWR" && p.name !== "VGND").length, info.analogPins.length + info.otherPins.length, "every pin of the frame is drawn");
+    const tie = pdk.layout!.harnesses![info.id].tie!;
+    const tied = L.pins.filter((p) => tie.pins.some((pre) => p.name.startsWith(pre)));
+    assert.equal(tied.length, 24);
+    assert.ok(tied.every((p) => p.net === tie.net), "unused outputs are tied to ground");
+    assert.deepEqual(L.harness!.tied!.length, 24);
     const declared = pdk.layout!.harnesses![info.id].pins;
     for (const d of declared) {
       const p = L.pins.find((q) => q.name === d.name)!;
@@ -110,7 +115,16 @@ for (const pdk of withHarness) {
     assert.ok(lvs.clean, lvs.summary);
     assert.deepEqual(checkHarnessWiring(L), []);
     assert.ok(placed.notes.some((n) => n.includes(info.source.url)), "the notes name the template the frame came from");
-    assert.ok(placed.notes.some((n) => /power stripes/.test(n)), "the notes say the stripes are left to draw");
+    const st = pdk.layout!.harnesses![info.id].stripes!;
+    assert.ok(placed.notes.some((n) => n.includes("stripe") && n.includes(st.source)), "the notes say which stripes were drawn, and from what rule");
+    assert.deepEqual(L.harness!.stripes!.map((x) => x.net).sort(), ["VGND", "VPWR"]);
+    for (const r of L.harness!.stripes!) {
+      const pin = L.pins.find((p) => p.name === r.net)!;
+      assert.deepEqual([pin.layer, pin.x1, pin.y1, pin.x2, pin.y2], [st.layer, r.box.x1, r.box.y1, r.box.x2, r.box.y2], `${r.net}: the stripe is the supply's pin`);
+      assert.ok(r.box.y1 - info.die.y1 <= st.reach && info.die.y2 - r.box.y2 <= st.reach && r.box.x2 - r.box.x1 >= st.minWidth, `${r.net}: reaches both edges, wide enough`);
+    }
+    assert.equal(L.pins.filter((p) => p.name === "VPWR" || p.name === "VGND").length, 2, "the stripes are the only supply pins");
+    assert.ok(L.name.startsWith("tt_um_"), "the top cell takes the shuttle's form of name");
     assert.equal(harnessCore(L), core);
     // The decks compare the top cell under the harness's names.
     const named = harnessCircuit(circuit, L);

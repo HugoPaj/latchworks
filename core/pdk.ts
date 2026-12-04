@@ -544,6 +544,42 @@ export interface PdkHarness {
   route: { horizontal: string; vertical: string; width: number; spacing: number; margin: number };
   /** The shuttle's own rules the generator does not check, in plain words, each with where it is written. */
   requirements: string[];
+  /**
+   * The supply stripes the shuttle takes power from: one vertical stripe per supply in `power`,
+   * on `layout layer` `layer`, `width` wide (the shuttle accepts no less than `minWidth`), its ends
+   * `inset` from the area's bottom and top edges (the shuttle accepts no more than `reach`),
+   * `spacing` apart. Placing draws them beside the core and wires each to the core's supply pin.
+   */
+  stripes?: { layer: string; width: number; minWidth: number; inset: number; reach: number; spacing: number; source: string };
+  /** Frame pins the shuttle wants tied to a supply when the design leaves them unwired (name prefixes), and that supply. */
+  tie?: { net: string; pins: string[]; source: string };
+  /** How many analog pins, from the first, a design may wire. */
+  analogUsable?: number;
+  /** Layout layers a design in the area may not draw on (the shuttle's own power grid uses them). */
+  forbiddenLayers?: string[];
+  /** What the shuttle's project repository takes, written by `harnessSubmission` (`core/harness-submission.ts`). */
+  submission?: PdkHarnessSubmission;
+}
+
+/**
+ * The files a shuttle's project repository takes for a harnessed design. Paths and texts may use
+ * `{top}` (the top cell's name), `{title}`, `{author}`, `{description}`, `{analogPins}` (how many
+ * analog pins are wired) and `{pin:<frame pin>|<another>}` (what the design uses the first of those
+ * pins it wires for, "" when none); values are escaped for a double-quoted YAML string.
+ */
+export interface PdkHarnessSubmission {
+  /** The top cell's name starts with this, and holds only letters, digits and "_". */
+  topPrefix: string;
+  /** Repository paths of the layout (GDSII), its abstract (LEF), the Verilog black box and the project description. */
+  files: { gds: string; lef: string; verilog: string; info?: string; doc?: string };
+  /** Direction of the supply ports in the Verilog black box. */
+  supplyDirection: "input" | "inout";
+  /** The project description file's lines (`files.info`), with the placeholders above. */
+  info?: string[];
+  /** The documentation file's lines (`files.doc`): also `{pinTable}` (the wired pins), `{howToTest}` and `{externalHardware}`. */
+  doc?: string[];
+  /** Where the format is defined. */
+  source: string;
 }
 
 /**

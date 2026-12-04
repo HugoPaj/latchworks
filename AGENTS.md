@@ -53,7 +53,7 @@ node tools/cli.ts sim     <projectDir> [--cell name] [--corner id] [--engine ngs
 node tools/cli.ts verify  <projectDir> [--cell name] [--testbench name] [--json]
 node tools/cli.ts signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen|lvs-klayout|antenna-magic|antenna-klayout|density-klayout] [--fill] [--die µm] [--json]
 node tools/cli.ts density <projectDir> [--cell name] [--die µm] [--fill] [--out dir] [--json]
-node tools/cli.ts export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir>
+node tools/cli.ts export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir> [--unpack] [--top name] [--title t] [--author a] [--description d] [--uses pin=what,...]
 node tools/cli.ts migrate <projectDir> --to <pdkId> --out <dir>
 node tools/cli.ts import-gds <file.gds|file.oas> --pdk <pdkId> [--cell name] [--map 81/4=MET2,...] [--json]
 node tools/cli.ts padring <projectDir> [--cell name] [--pads S:analog:in,E:vdd,...] [--die WxH] [--supply net] [--ground net] [--no-seal] [--check id] [--out dir] [--save | --remove] [--json]
@@ -270,14 +270,31 @@ the template's names, with `LayoutCell.harness` holding the choice; `harnessCore
 back and `harnessCircuit` gives the decks the schematic with the core's nets named as wired
 (`buildSignoffJob` uses it). The built-in LVS on a harness compares the core and adds
 `checkHarnessWiring` (`core/chip-ring.ts`); the precheck has a `harness` item and checks the
-area's outline. The power stripes are not drawn (the notes say so). CLI `harness`, MCP
+area's outline. Supply stripes come from `layout.harnesses.<id>.stripes` (vertical, beside the
+core, clear of the wired pins, joined to the core's supply pins with `Hookup.direct`; they are the
+only supply pins) and the unused outputs the shuttle wants tied from `tie` (a bus to the tie
+net's stripe; the tied pins carry no label). A harnessed layout keeps the area's outline through
+edits (`withUpdatedBounds`). `core/harness-submission.ts` (pure) writes what the shuttle's
+repository takes (`submission`: GDS with the top cell renamed, LEF with the frame's directions,
+Verilog black box, info.yaml and docs from the package's templates) and lists, before writing,
+what the shuttle's precheck would reject (`harnessSubmissionProblems`, which the precheck's
+`harness` item and `buildTapeoutBundle` use). `cli export --format tapeout --unpack` and MCP
+`build_tapeout_bundle` write those files; a harnessed layout goes to its harness's shuttle by
+default. `tools/tt-precheck.ts` installs Tiny Tapeout's own precheck at a pinned commit with its
+pinned PDKs (`setup`, into `<cache>/tt-precheck`, `LATCHWORKS_TT_PRECHECK` moves it) and runs it
+on a submission folder as Tiny Tapeout's action stages it (`run <folder> --pdk <id>`; Magic and
+KLayout from PATH, `LATCHWORKS_TT_PRECHECK_PATH` prepends a folder). CLI `harness`, MCP
 `harness`, and in the app the Shuttle Harness tab of the Pad Ring dialog (`HarnessForm` in
 `app/src/ui/PadRing.tsx`; Layout → Chip → Harness; store actions `placeInHarness` /
 `removeHarness`, one undo step each). Tests: `test/harness.test.ts` (frame against the fixtures,
 DEF orientation, placement DRC/LVS-clean on both packages, wrong wiring, precheck, CLI), the MCP
 `harness` test in `test/track5-mcp-agent.test.ts`, and the "harness" tests in
 `test/signoff-engine.test.ts` (every DRC, LVS and antenna deck clean; pins named the other way
-round fail LVS).
+round fail LVS); `test/harness-submission.test.ts` (stripes, tie-offs, each rejection, the files,
+the bundle, the CLI) and `test/tt-precheck-engine.test.ts` (in `npm run test:engine`: the harnessed
+inverter passes Tiny Tapeout's precheck on both packages; no stripes, a top cell other than
+info.yaml's and a Metal5 shape fail it; skipped unless installed, unless
+`LATCHWORKS_TT_PRECHECK_REQUIRED=1`).
 
 Fixed foundry cells (`layout.cells` in a package, `layout.devices.<id>.cell`): the SKY130 and
 GF180MCU bipolars are placed as the foundry's own GDS structures. `core/foundry-cells.ts`

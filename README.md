@@ -147,13 +147,17 @@ It follows the pattern of current CAD tools:
 - **Shuttle harness** (SKY130, GF180MCU): Layout → Chip → Harness (or the Shuttle Harness tab of
   the Pad Ring dialog) places the core in Tiny Tapeout's analog tile: the tile's outline and every
   pin of its frame where Tiny Tapeout's own template file puts them, the analog pins you choose
-  wired to the core's pins, and the core's supply and ground brought out as `VPWR` and `VGND`
+  wired to the core's pins, the core's supply and ground brought out as `VPWR` and `VGND`
+  stripes on the layer, width and reach the tile asks for, and the unused outputs tied to ground
   (one undo step; Remove takes the core out). The frame is copied from that template, which
   `npm run setup` downloads with its hash pinned and checks the frame against. The built-in LVS
   checks the wiring, the foundry decks compare the tile with the core's nets named as wired, and
-  the tapeout precheck for Tiny Tapeout asks for it. The power stripes and Tiny Tapeout's own
-  rules and precheck are left to you, and the notes say so. Also `cli harness` and the MCP tool
-  `harness`. The 13 pad cells (41.7 MB of GDS)
+  the tapeout precheck for Tiny Tapeout asks for it and fails on what Tiny Tapeout would reject
+  (the top cell's name, the stripes, the analog pins, forbidden layers). `cli export --format
+  tapeout --unpack` writes the project repository's files (`gds/`, `lef/`, `src/project.v`,
+  `info.yaml`, `docs/info.md`), and `node tools/tt-precheck.ts run <folder> --pdk <id>` runs Tiny
+  Tapeout's own precheck on them (`node tools/tt-precheck.ts setup` installs it at a pinned
+  commit). Also `cli harness` and the MCP tool `harness`. The 13 pad cells (41.7 MB of GDS)
   ship Brotli-compressed in the app (2.0 MB) and are checked against the package's pinned
   SHA-256 when they are unpacked.
 - **Digital flow workspace:** RTL → GDS for small Verilog blocks (synthesis, placement and routing on
@@ -256,8 +260,10 @@ ring that is wrong (the same three cases) fails with expected against found. The
 for the ring the engine test draws (its supply pads on 4 µm fillers); another arrangement whose
 neighbours change them fails, and its findings need reviewing before they are recorded. On
 SKY130 and GF180MCU the inverter placed in Tiny Tapeout's analog tile is clean in every DRC,
-LVS and antenna deck of its package, and pins named the other way round fail LVS; the tile's
-power stripes are not drawn and Tiny Tapeout's own precheck has not been run on it.
+LVS and antenna deck of its package, and pins named the other way round fail LVS; its files pass
+every item of Tiny Tapeout's own precheck (tt-support-tools 53ac72e), and submissions without the
+stripes, with the wrong top cell or (GF180MCU) with Metal5 fail it
+(`test/tt-precheck-engine.test.ts`). Nothing has been submitted to a shuttle.
 says. SKY130 has no density deck installed, so its density is not
 checked, and the digital flow uses an abstract cell library, not a foundry one. There is no hosted relay
 or accounts for live sessions yet: you run the relay yourself. Some PDK devices are left

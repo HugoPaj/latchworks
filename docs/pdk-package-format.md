@@ -860,7 +860,19 @@ template file does, and names that file:
     "power": [{ "net": "VGND", "use": "ground" }, { "net": "VPWR", "use": "power" }],
     "analogPrefix": "ua[",
     "route": { "horizontal": "MET4", "vertical": "MET5", "width": 400, "spacing": 400, "margin": 2000 },
-    "requirements": ["The shuttle's own rules, for the notes and the precheck"]
+    "requirements": ["The shuttle's own rules, for the notes and the precheck"],
+    "stripes": { "layer": "MET5", "width": 2000, "minWidth": 1200, "inset": 5000, "reach": 10000, "spacing": 1000, "source": "Where the shuttle states the rule" },
+    "tie": { "net": "VGND", "pins": ["uo_out[", "uio_out[", "uio_oe["], "source": "..." },
+    "analogUsable": 6,
+    "forbiddenLayers": [],
+    "submission": {
+      "topPrefix": "tt_um_",
+      "files": { "gds": "gds/{top}.gds", "lef": "lef/{top}.lef", "verilog": "src/project.v", "info": "info.yaml", "doc": "docs/info.md" },
+      "supplyDirection": "input",
+      "info": ["yaml_version: 6", "project:", "  top_module: \"{top}\"", "..."],
+      "doc": ["## How it works", "{description}", "..."],
+      "source": "..."
+    }
   }
 }
 ```
@@ -870,17 +882,27 @@ template file does, and names that file:
 | `label`, `shuttles` | What the app calls it, and the precheck templates (`SHUTTLE_TEMPLATES`) it is the user area of. |
 | `source` | The template file below the installed `tech` folder and its pinned URL. A `files` source installs it with its hash in `sources.lock.json`, and setup then compares the declared frame with it (`harnessFrameProblems`: the outline, each pin's layer, rectangle and direction, the special nets) and fails on any difference. |
 | `die`, `pins` | The area's outline and every pin of the template (DEF `PINS`, placed with their orientation, nm), on the layout layer the template's layer name maps to through `layout.layers[*].name` (SKY130's `met4` is `MET5`, `li1` being `MET1`). |
-| `power` | The supply and ground nets the template names without geometry (DEF `SPECIALNETS`). The core's supply and ground pins are brought out under these names; the power stripes are left to draw. |
+| `power` | The supply and ground nets the template names without geometry (DEF `SPECIALNETS`). The core's supply and ground are brought out under these names: as stripes when `stripes` is given, else as pins on the core's own rails. |
 | `analogPrefix` | Pins meant for analog signals; the suggestion wires the core's signal ports to them first. |
 | `route` | The wiring from pin to core, as for a pad ring: tracks on `horizontal` and `vertical` at `width` and `spacing`, starting `margin` outside the core. |
-| `requirements` | The shuttle's own rules a person checks (stripes, unused outputs, the shuttle's precheck); shown in the notes. |
+| `requirements` | The shuttle's own rules a person checks (the analog path's limits, running the shuttle's precheck); shown in the notes. |
+| `stripes` | The supply stripes the shuttle takes power from: one per `power` net, vertical on `layer`, `width` wide (the shuttle accepts `minWidth`), from `inset` above the bottom edge to `inset` below the top (the shuttle asks for within `reach` of each), `spacing` from other wiring. They are drawn beside the core, clear of the wired pins, joined to the core's supply pins on the route layers, and are the only supply pins. |
+| `tie` | Frame pins (names starting with one of `pins`) the shuttle wants tied to `net` when unused: each is wired to a bus joined to that net's stripe. The tied pins keep their pin shapes but carry no label, so the decks do not see one port under many names. |
+| `analogUsable` | How many analog pins (from the first) the shuttle connects to pads. |
+| `forbiddenLayers` | Layers the shuttle keeps for itself (its power grid). |
+| `submission` | What the shuttle's project repository takes (`core/harness-submission.ts`): the top cell's required name prefix, the paths of the GDS, LEF, Verilog black box, project description and documentation (`{top}` stands for the top cell), the supplies' direction in the black box, and the description's and documentation's templates (`{top}`, `{title}`, `{author}`, `{description}`, `{analogPins}`, `{pinTable}`, `{howToTest}`, `{externalHardware}`, `{pin:a|b}`: what the design uses the first wired of those pins for). |
 
 Placing draws the outline, every pin of the frame where the template puts it, the wiring of the
 chosen pins to the core and the core's supply pins under the template's names, and keeps the
 choice in `LayoutCell.harness`; the built-in LVS compares the core and checks the wiring
 (`checkHarnessWiring`: opens, shorts, missing), and the foundry decks get the schematic with
 the core's nets named as the harness wires them (`harnessCircuit`). The precheck has a
-`harness` item for a shuttle whose area the package declares.
+`harness` item for a shuttle whose area the package declares; it fails, with what to do, on what
+the shuttle's own precheck would reject that the layout already shows (`harnessSubmissionProblems`:
+the top cell's name, the stripes, the analog pins wired, forbidden layers, floating outputs, cell
+names, shapes outside the area). `cli export --format tapeout --unpack` (MCP
+`build_tapeout_bundle`) writes the `submission` files, and `node tools/tt-precheck.ts run <folder>
+--pdk <id>` runs Tiny Tapeout's own precheck on them.
 
 ### Sources
 
@@ -989,8 +1011,7 @@ is left out of the export, and the app says which.
 - Pad rings for SKY130 and GF180MCU: their I/O libraries (`sky130_fd_io`, `gf180mcu_fd_io`)
   are not declared, so the generator refuses with what to do (place the core in a shuttle's
   harness, which provides the pads). Only Tiny Tapeout's analog tile is declared as a harness;
-  Caravel's user project area and wafer.space's are not, and the power stripes the tile asks
-  for are not drawn. Seal rings for SKY130 and
+  Caravel's user project area and wafer.space's are not. Seal rings for SKY130 and
   GF180MCU: no rules declared (the shuttles add them).
 - Symbols and pin geometry: the editor draws one generic symbol per `kind`.
 - Devices the packages leave out. SKY130: the 16 V and 20 V extended-drain transistors,

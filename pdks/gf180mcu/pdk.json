@@ -2855,7 +2855,101 @@
         "power": [{"net": "VPWR", "use": "power"}, {"net": "VGND", "use": "ground"}],
         "analogPrefix": "ua[",
         "route": {"horizontal": "MET3", "vertical": "MET4", "width": 500, "spacing": 500, "margin": 2000},
-        "requirements": ["Tiny Tapeout's analog specification (https://tinytapeout.com/specs/analog/) sets which supplies an analog design uses, how its power stripes are drawn and how unused outputs are tied; none of that is in the template, so check it there.", "Run Tiny Tapeout's own precheck (tt-support-tools) on the exported GDS before submitting."],
+        "requirements": ["Tiny Tapeout's analog specification (https://tinytapeout.com/specs/analog/): the path from each ua pin to its pad has under 500 Ω and 5 pF and carries at most 4 mA; design for that, the layout cannot show it.", "Run Tiny Tapeout's own precheck (tt-support-tools, PDK gf180mcuD) on the submission folder before submitting: node tools/tt-precheck.ts run <folder>."],
+        "stripes": {"layer": "MET4", "width": 2000, "minWidth": 800, "inset": 5000, "reach": 10000, "spacing": 1000, "source": "Tiny Tapeout's analog specification, Power pins (https://tinytapeout.com/specs/analog/): vertical Metal4 stripes starting within the bottom 10 µm and reaching the top 10 µm, at least 0.8 µm wide; tt-support-tools precheck/pin_check.py; the 5 µm inset and 2 µm width are those of tt-support-tools' magic_init_project.tcl"},
+        "tie": {"net": "VGND", "pins": ["uo_out[", "uio_out[", "uio_oe["], "source": "Tiny Tapeout's analog specification, Pin locations: connect any unused uo_out, uio_out and uio_oe pins to GND"},
+        "analogUsable": 6,
+        "forbiddenLayers": ["MET5"],
+        "submission": {
+          "topPrefix": "tt_um_",
+          "files": {"gds": "gds/{top}.gds", "lef": "lef/{top}.lef", "verilog": "src/project.v", "info": "info.yaml", "doc": "docs/info.md"},
+          "supplyDirection": "input",
+          "info": [
+            "# Tiny Tapeout project information (written by Latchworks)",
+            "project:",
+            "  title:        \"{title}\"",
+            "  author:       \"{author}\"",
+            "  discord:      \"\"",
+            "  description:  \"{description}\"",
+            "  language:     \"Analog\"",
+            "  clock_hz:     0",
+            "",
+            "  # How many tiles your design occupies",
+            "  tiles: \"1x2\"",
+            "",
+            "  # How many analog pins your project uses",
+            "  analog_pins: {analogPins}",
+            "  uses_vapwr: false",
+            "",
+            "  top_module:  \"{top}\"",
+            "",
+            "  source_files:",
+            "    - \"project.v\"",
+            "",
+            "# The pinout of your project. Leave unused pins blank. DO NOT delete or add any pins.",
+            "pinout:",
+            "  # Inputs",
+            "  ui[0]: \"{pin:ui_in[0]}\"",
+            "  ui[1]: \"{pin:ui_in[1]}\"",
+            "  ui[2]: \"{pin:ui_in[2]}\"",
+            "  ui[3]: \"{pin:ui_in[3]}\"",
+            "  ui[4]: \"{pin:ui_in[4]}\"",
+            "  ui[5]: \"{pin:ui_in[5]}\"",
+            "  ui[6]: \"{pin:ui_in[6]}\"",
+            "  ui[7]: \"{pin:ui_in[7]}\"",
+            "",
+            "  # Outputs",
+            "  uo[0]: \"{pin:uo_out[0]}\"",
+            "  uo[1]: \"{pin:uo_out[1]}\"",
+            "  uo[2]: \"{pin:uo_out[2]}\"",
+            "  uo[3]: \"{pin:uo_out[3]}\"",
+            "  uo[4]: \"{pin:uo_out[4]}\"",
+            "  uo[5]: \"{pin:uo_out[5]}\"",
+            "  uo[6]: \"{pin:uo_out[6]}\"",
+            "  uo[7]: \"{pin:uo_out[7]}\"",
+            "",
+            "  # Bidirectional pins",
+            "  uio[0]: \"{pin:uio_in[0]|uio_out[0]|uio_oe[0]}\"",
+            "  uio[1]: \"{pin:uio_in[1]|uio_out[1]|uio_oe[1]}\"",
+            "  uio[2]: \"{pin:uio_in[2]|uio_out[2]|uio_oe[2]}\"",
+            "  uio[3]: \"{pin:uio_in[3]|uio_out[3]|uio_oe[3]}\"",
+            "  uio[4]: \"{pin:uio_in[4]|uio_out[4]|uio_oe[4]}\"",
+            "  uio[5]: \"{pin:uio_in[5]|uio_out[5]|uio_oe[5]}\"",
+            "  uio[6]: \"{pin:uio_in[6]|uio_out[6]|uio_oe[6]}\"",
+            "  uio[7]: \"{pin:uio_in[7]|uio_out[7]|uio_oe[7]}\"",
+            "",
+            "  # Analog pins",
+            "  ua[0]: \"{pin:ua[0]}\"",
+            "  ua[1]: \"{pin:ua[1]}\"",
+            "  ua[2]: \"{pin:ua[2]}\"",
+            "  ua[3]: \"{pin:ua[3]}\"",
+            "  ua[4]: \"{pin:ua[4]}\"",
+            "  ua[5]: \"{pin:ua[5]}\"",
+            "",
+            "# Do not change!",
+            "yaml_version: 6"
+          ],
+          "doc": [
+            "<!---",
+            "Written by Latchworks. This file is used to generate your project datasheet.",
+            "-->",
+            "",
+            "## How it works",
+            "",
+            "{description}",
+            "",
+            "{pinTable}",
+            "",
+            "## How to test",
+            "",
+            "{howToTest}",
+            "",
+            "## External hardware",
+            "",
+            "{externalHardware}"
+          ],
+          "source": "Tiny Tapeout's analog templates (github.com/TinyTapeout/ttgf-analog-template): info.yaml, src/project.v, gds/ and lef/ named after the top module; tt-gds-action custom_gds"
+        },
         "pins": [
         {"name": "clk", "layer": "MET4", "box": [331090, 324360, 331390, 325360], "direction": "input"},
         {"name": "ena", "layer": "MET4", "box": [338370, 324360, 338670, 325360], "direction": "input"},
@@ -2966,6 +3060,7 @@
           34,
           0
         ],
+        "pin": [34, 10],
         "label": [
           34,
           10
@@ -2984,6 +3079,7 @@
           36,
           0
         ],
+        "pin": [36, 10],
         "label": [
           36,
           10
@@ -3002,6 +3098,7 @@
           42,
           0
         ],
+        "pin": [42, 10],
         "label": [
           42,
           10
@@ -3020,6 +3117,7 @@
           46,
           0
         ],
+        "pin": [46, 10],
         "label": [
           46,
           10
@@ -3038,6 +3136,7 @@
           81,
           0
         ],
+        "pin": [81, 10],
         "label": [
           81,
           10

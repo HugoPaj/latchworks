@@ -222,6 +222,10 @@ export interface HarnessPlacement {
   connections: Record<string, string>;
   /** Harness supply or ground net -> the core net brought out under that name. */
   power: Record<string, string>;
+  /** The supply stripes drawn (the package's `stripes`): net and rectangle. */
+  stripes?: { net: string; layer: LayerName; box: Box }[];
+  /** Frame pins tied to a supply because the design leaves them unwired (the package's `tie`). */
+  tied?: string[];
 }
 
 export interface ChipRing {

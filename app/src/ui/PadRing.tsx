@@ -116,7 +116,7 @@ function HarnessForm({ layout, pdk, bar }: { layout: LayoutCell; pdk: Pdk; bar: 
           <label>Harness <Select value={id} data-field="harness" onChange={(e) => pick(e.target.value)}>{list.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}</Select></label>
         ) : null}
         {info.power.map((p) => (
-          <label key={p.net} title={`The core net brought out as ${p.net}; draw the shuttle's power stripes on it before submitting`}>{p.net} <Select value={power[p.net] ?? ""} data-harness-power={p.net} onChange={(e) => setPower((m) => set(m, p.net, e.target.value))}><option value="">none</option>{nets.map((n) => <option key={n} value={n}>{n}</option>)}</Select></label>
+          <label key={p.net} title={`The core net brought out as ${p.net} (as the shuttle's power stripe, where the package declares one)`}>{p.net} <Select value={power[p.net] ?? ""} data-harness-power={p.net} onChange={(e) => setPower((m) => set(m, p.net, e.target.value))}><option value="">none</option>{nets.map((n) => <option key={n} value={n}>{n}</option>)}</Select></label>
         ))}
         {info.analogPins.length && info.otherPins.length ? <Switch label="Digital pins too" title={`Also list ${info.otherPins.length} digital and control pins`} checked={all} onChange={setAll} data-field="all-pins" /> : null}
       </div>

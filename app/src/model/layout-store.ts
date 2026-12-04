@@ -1616,7 +1616,7 @@ export const layoutActions = {
       const h = r.layout.harness!;
       const n = Object.keys(h.connections).length;
       // The notes (the template, unwired pins, the shuttle's own rules) are long; the toast keeps what to do next.
-      message = `${h.label}: ${n} pin${n === 1 ? "" : "s"} wired to the core, supplies brought out as ${Object.keys(h.power).join(" and ") || "nothing (choose them in the form)"}. Draw the power stripes the shuttle asks for, run DRC and LVS (Verify) and the foundry decks, then the shuttle's own precheck.`;
+      message = `${h.label}: ${n} pin${n === 1 ? "" : "s"} wired to the core, supplies brought out as ${h.stripes?.length ? `${h.stripes.map((s) => s.net).join(" and ")} stripes` : Object.keys(h.power).join(" and ") || "nothing (choose them in the form)"}${h.tied?.length ? `, ${h.tied.length} unused outputs tied off` : ""}. ${h.stripes?.length ? "" : "Draw the power stripes the shuttle asks for, then "}Run DRC and LVS (Verify) and the foundry decks, then export the tapeout bundle and run the shuttle's own precheck on it.`;
       void r.notes;
       return r.layout;
     }, { select: "keep" });

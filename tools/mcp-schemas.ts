@@ -624,7 +624,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
   },
   build_tapeout_bundle: {
     title: "Tapeout bundle",
-    description: "Generates the tapeout bundle for a cell: GDSII, LEF, Liberty .lib, SPICE (+ PEX), CACE YAML from specs, datasheet (HTML/Markdown), SHA-256 manifest and the shuttle precheck, packed into one ZIP written to the output folder.",
+    description: "Generates the tapeout bundle for a cell: GDSII, LEF, Liberty .lib, SPICE (+ PEX), CACE YAML from specs, datasheet (HTML/Markdown), SHA-256 manifest and the shuttle precheck, packed into one ZIP written to the output folder. A core placed in a shuttle harness (the harness tool) also gets the shuttle's repository files at its paths (for Tiny Tapeout: gds/<top>.gds, lef/<top>.lef, src/project.v, info.yaml, docs/info.md), and the bundle goes to that shuttle by default.",
     inputSchema: S.obj({
       cell: CELL,
       experiment: EXPERIMENT,
@@ -632,6 +632,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
       outDir: S.str("Folder for the ZIP (must stay inside the project or configured --out folder; default: <project>/tapeout)."),
       author: S.str("Author."),
       description: S.str("Design description."),
+      top: S.str("Top cell name in the files (default: the layout's name; a shuttle harness may require a form such as tt_um_<name>)."),
     }),
   },
   export_design: {

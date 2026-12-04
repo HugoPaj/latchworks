@@ -120,8 +120,11 @@ export function checkHarnessWiring(layout: LayoutCell): ChipRingProblem[] {
   const firstCore = pieces.length;
   for (const p of core.pins) pieces.push({ ...refBoxOf(coreRef, p), layer: p.layer, net: top(p.net), what: `the core's ${p.net} pin` });
   const firstPin = pieces.length;
-  const wired = new Set(Object.keys(hp.connections));
-  for (const p of layout.pins) if (wired.has(p.name)) pieces.push({ x1: p.x1, y1: p.y1, x2: p.x2, y2: p.y2, layer: p.layer, net: p.net, what: `pin ${p.name}` });
+  // The wired pins, the supply stripes (which must reach the core's supply pins) and the frame pins tied to a supply.
+  const striped = new Set((hp.stripes ?? []).map((s) => s.net));
+  const tied = new Set(hp.tied ?? []);
+  const wired = new Set([...Object.keys(hp.connections), ...striped, ...layout.pins.filter((p) => tied.has(p.name)).map((p) => p.net)]);
+  for (const p of layout.pins) if (hp.connections[p.name] || striped.has(p.name) || tied.has(p.name)) pieces.push({ x1: p.x1, y1: p.y1, x2: p.x2, y2: p.y2, layer: p.layer, net: p.net, what: striped.has(p.name) ? `the ${p.name} stripe` : `pin ${p.name}` });
   const parent = pieces.map((_, i) => i);
   const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])));
   const cut = (l: LayerName) => LAYER[l].kind === "cut";

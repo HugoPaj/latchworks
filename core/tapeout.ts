@@ -5,6 +5,7 @@
 // here so the bundle is built identically, and synchronously, in Node and in the browser.
 
 import { chipCircuit } from "./chip-parts.ts";
+import { harnessSubmission, harnessSubmissionProblems } from "./harness-submission.ts";
 import { runTapeoutPrecheck, shuttleOffered, SHUTTLE_TEMPLATES, type PrecheckOptions, type PrecheckResult, type ShuttleTemplate } from "./digital-flow.ts";
 import { layoutArea, layoutToGds, runDrc, type DrcViolation, type GdsExportOptions, type LayoutCell, type LvsReport } from "./layout.ts";
 import { writeGds } from "./gds.ts";
@@ -302,6 +303,10 @@ export interface TapeoutBundleInput {
   include?: Partial<Record<Deliverable, boolean>>;
   /** Extra files to add as-is (path -> content). */
   extraFiles?: Record<string, string | Uint8Array>;
+  /** The top cell's name in the files (the layout's name when left out); a shuttle harness may require a form (`tt_um_...`). */
+  top?: string;
+  /** For a core in a shuttle harness: frame pin -> what the design uses it for, written to the shuttle's project description. */
+  pinUses?: Record<string, string>;
 }
 
 export interface ManifestFile {
@@ -474,7 +479,7 @@ ${c.files.map((f) => row([esc(f.path), kib(f.bytes), `<code>${f.sha256}</code>`]
 export function buildTapeoutBundle(input: TapeoutBundleInput): TapeoutBundleResult {
   const template0 = resolveShuttle(input.shuttle, input.pdk);
   const template: ShuttleTemplate = input.powerNets ? { ...template0, powerNets: input.powerNets } : template0;
-  const layout = input.layout;
+  const layout = input.top ? { ...input.layout, name: input.top } : input.layout;
   const pdk = input.pdk;
   const name = safe(layout.name);
   const want = (d: Deliverable) => input.include?.[d] !== false;
@@ -495,8 +500,19 @@ export function buildTapeoutBundle(input: TapeoutBundleInput): TapeoutBundleResu
     powerNets: input.lefOptions?.powerNets ?? [...new Set([pwr, ...layout.pins.map((p) => p.name).filter((n) => guessPin(n).use === "POWER")])],
     groundNets: input.lefOptions?.groundNets ?? [...new Set([gnd, ...layout.pins.map((p) => p.name).filter((n) => guessPin(n).use === "GROUND")])],
   };
-  if (want("gds")) put(`gds/${name}.gds`, "gds", gds);
-  if (want("lef")) put(`lef/${name}.lef`, "lef", input.lef ?? generateLef(layout, lefOpts));
+  // A core in a shuttle harness whose package declares the shuttle's repository: its files, at its paths.
+  const sub = layout.harness && pdk.layout?.harnesses?.[layout.harness.id]?.submission && !harnessSubmissionProblems(layout, pdk).length
+    ? harnessSubmission(layout, pdk, { top: layout.name, title: input.project ?? layout.name, ...(input.author ? { author: input.author } : {}), ...(input.description ? { description: input.description } : {}), ...(input.pinUses ? { pins: input.pinUses } : {}) })
+    : null;
+  if (sub) {
+    for (const [path, content] of Object.entries(sub.files)) {
+      const kind: ManifestFile["kind"] = path === sub.paths.gds ? "gds" : path === sub.paths.lef ? "lef" : path === sub.paths.doc ? "docs" : "extra";
+      if (kind === "extra" || want(kind as Deliverable)) put(path, kind, content);
+    }
+  } else {
+    if (want("gds")) put(`gds/${name}.gds`, "gds", gds);
+    if (want("lef")) put(`lef/${name}.lef`, "lef", input.lef ?? generateLef(layout, lefOpts));
+  }
   let libertySource: "spice" | "analytical" | undefined;
   if (want("lib")) {
     const lib = input.liberty ?? characterizeLibertyAnalytical({ pdk, layout, cellName: name, power: pwr, ground: gnd });

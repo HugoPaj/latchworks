@@ -7,7 +7,8 @@
 
 import { refBoxOf } from "./layout-spatial.ts";
 import type { Circuit } from "./netlist.ts";
-import { LAYER, deriveRules, isLayer, newShapeId, type Box, type LayerName, type LayoutCell, type LayoutLabel, type LayoutPin, type LayoutRect, type LayoutRef } from "./layout-types.ts";
+import { LAYER, deriveRules, isLayer, newShapeId, type Box, type HarnessPlacement, type LayerName, type LayoutCell, type LayoutLabel, type LayoutPin, type LayoutRect, type LayoutRef } from "./layout-types.ts";
+import { pushViaStack } from "./layout-via-stack.ts";
 import type { Pdk, PdkHarness } from "./pdk.ts";
 import { PAD_SIDE_NAMES, um, type PadSide } from "./pad-ring-package.ts";
 import { checkRouteWires, pinApproaches, routeHookups, type Hookup, type Wire } from "./pad-ring-route.ts";
@@ -145,8 +146,10 @@ export interface HarnessOptions {
   power?: Record<string, string>;
   /** Where the core's lower left corner goes, nm in the area's coordinates; the middle of the area when left out. */
   at?: { x: number; y: number };
-  /** Name of the top cell (default `<core>_<harness>`). */
+  /** Name of the top cell (default: the package's `submission.topPrefix` and the core's name, else `<core>_<harness>`). */
   name?: string;
+  /** Tie the frame pins the package's `tie` names to their supply when they are left unwired (default true). */
+  tie?: boolean;
 }
 
 export interface HarnessResult {
@@ -224,7 +227,16 @@ export function placeInHarness(core: LayoutCell, pdk: Pdk, opts: HarnessOptions)
     const s = sideOf(b, die);
     return s === "S" ? b.y2 - die.y1 : s === "N" ? die.y2 - b.y1 : s === "W" ? b.x2 - die.x1 : s === "E" ? die.x2 - b.x1 : 0;
   }));
-  const channel = h.route.margin + (usedPins.length + 1) * pitch;
+  // The supply stripes the shuttle requires (the package's `stripes`), each wired to the core's
+  // supply pin through a track of its own, and the frame pins the shuttle wants tied off.
+  const st = h.stripes;
+  const powerOut = Object.entries(power);
+  if (st && (!isLayer(st.layer) || st.layer !== V)) throw new Error(`The ${h.label}'s stripes are on ${st.layer}, which is not its vertical routing layer ${V}. Fix layout.harnesses.${opts.harness}.stripes in the package.`);
+  const striped = st ? powerOut : [];
+  const tieNet = h.tie && opts.tie !== false && striped.some(([n]) => n === h.tie!.net) ? h.tie.net : undefined;
+  const tied = tieNet ? h.pins.filter((p) => h.tie!.pins.some((pre) => p.name.startsWith(pre)) && !opts.connections[p.name] && isLayer(p.layer)) : [];
+  for (const p of tied) if (!["S", "N"].includes(sideOf(boxOf(p.box), die) ?? "")) throw new Error(`The ${h.label}'s pin ${p.name} is to be tied to ${tieNet} but is not on the area's north or south edge. Fix layout.harnesses.${opts.harness}.tie in the package.`);
+  const channel = h.route.margin + (usedPins.length + striped.length + 1) * pitch;
   // Unless placed, the core sits as near its pins as the routing allows (short wires keep the
   // antenna ratio of a gate wired to a pin low): beside the edge most of them are on, centred on them.
   const cw = cb.x2 - cb.x1, ch = cb.y2 - cb.y1;
@@ -280,33 +292,132 @@ export function placeInHarness(core: LayoutCell, pdk: Pdk, opts: HarnessOptions)
     }
     k.band = side;
   }
+
+  // Stripes: beside the core's wiring channel (left of it, else right), clear of every frame pin
+  // whose wiring comes into the area, one per supply, joined to the core's supply pin on a track.
+  const stripes: { net: string; x1: number; x2: number; hook: Hookup }[] = [];
+  if (st && striped.length) {
+    const space = Math.max(rules.minSpacing[V] ?? 0, h.route.spacing);
+    const busy = [...usedPins, ...tied].map((p) => boxOf(p.box)).filter((b) => sideOf(b, die) === "S" || sideOf(b, die) === "N").map((b) => ({ x1: b.x1 - trackW - space, x2: b.x2 + trackW + space }));
+    const zone = { x1: coreBox.x1 - channel, x2: coreBox.x2 + channel };
+    const clear = (x1: number, x2: number) => x1 >= die.x1 + space && x2 <= die.x2 - space && !busy.some((c) => x1 < c.x2 && c.x1 < x2) && (x2 + space <= zone.x1 || x1 - space >= zone.x2);
+    const place = (dir: -1 | 1): number[] | null => {
+      const xs: number[] = [];
+      let x = dir < 0 ? Math.floor((zone.x1 - space - st.width) / grid) * grid : Math.ceil((zone.x2 + space) / grid) * grid;
+      while (xs.length < striped.length) {
+        if (x < die.x1 || x + st.width > die.x2) return null;
+        if (clear(x, x + st.width) && xs.every((o) => x + st.width + st.spacing <= o || o + st.width + st.spacing <= x)) {
+          xs.push(x);
+          x += dir * (st.width + st.spacing);
+        } else x += dir * grid;
+      }
+      return xs;
+    };
+    const xs = place(-1) ?? place(1);
+    if (!xs) throw new Error(`There is no room in the ${h.label} for ${striped.length} supply stripe${striped.length > 1 ? "s" : ""} ${um(st.width)} wide beside the core, clear of the wired pins. Lay the core out smaller, or wire fewer pins, then place it again.`);
+    striped.forEach(([name, net], i) => {
+      const cps = core.pins.filter((q) => q.net === net);
+      const cp = cps.find((q) => (approaches.get(net) ?? []).length) ?? cps[0];
+      const band = (approaches.get(net) ?? [])[0];
+      if (!band) throw new Error(`The core's ${net} pin cannot be reached from outside the core to join the ${name} stripe: every straight way out crosses other nets. Move the pin to the core's edge, then place it again.`);
+      const side: PadSide = band === "N" ? "N" : "S";
+      const x1 = xs[i], x2 = x1 + st.width;
+      const foot = side === "S" ? { x1, x2, y1: die.y1, y2: die.y1 + 1 } : { x1, x2, y1: die.y2 - 1, y2: die.y2 };
+      const hook: Hookup = { net: name, side, pin: foot, layer: V, what: `the ${name} stripe`, core: { ...cp, ...refBoxOf(coreRef, cp), net: name }, band, direct: true };
+      hookups.push(hook);
+      stripes.push({ net: name, x1, x2, hook });
+    });
+  }
   const wires = routeHookups(hookups, { die, edge: 0, depth, coreBox, H, V, w: trackW, pitch, margin: h.route.margin, rules, grid });
-  // The frame's pins are metal of their own nets: the wiring keeps its spacing from the others.
-  const pinWires: Wire[] = h.pins.filter((p) => isLayer(p.layer)).map((p) => ({ layer: p.layer as LayerName, box: boxOf(p.box), net: p.name }));
-  checkRouteWires([...wires, ...pinWires.filter((p) => !opts.connections[p.net])], core, coreRef, coreBox, rules, `the ${h.label}'s pin`);
+
+  // Tie-offs: each tied pin's own metal runs in to a bus on the horizontal layer, which joins its supply's stripe.
+  const tieWires: Wire[] = [];
+  const reach = 3 * trackW, half = Math.floor(trackW / 2 / grid) * grid;
+  const stripeTop = new Map<string, number>(), stripeBottom = new Map<string, number>();
+  if (tieNet && tied.length) {
+    const s0 = stripes.find((x) => x.net === tieNet)!;
+    const sx = snap((s0.x1 + s0.x2) / 2);
+    for (const side of ["S", "N"] as PadSide[]) {
+      const mine = tied.filter((p) => sideOf(boxOf(p.box), die) === side);
+      if (!mine.length) continue;
+      const yb = side === "S" ? snap(die.y1 + depth + reach) : snap(die.y2 - depth - reach);
+      const xsOf: number[] = [sx];
+      for (const p of mine) {
+        const b = boxOf(p.box);
+        const px = snap(Math.min(Math.max((b.x1 + b.x2) / 2, b.x1 + half), b.x2 - (trackW - half)));
+        const over = { x1: Math.max(b.x1, px - half), x2: Math.min(b.x2, px + trackW - half) };
+        tieWires.push({ layer: p.layer as LayerName, net: tieNet, box: side === "S" ? { ...over, y1: b.y1, y2: yb + trackW - half } : { ...over, y1: yb - half, y2: b.y2 } });
+        const added: LayoutRect[] = [];
+        pushViaStack(added, px, yb, p.layer as LayerName, H, tieNet, rules, grid);
+        for (const r of added) tieWires.push({ layer: r.layer, net: tieNet, box: { x1: r.x1, y1: r.y1, x2: r.x2, y2: r.y2 } });
+        xsOf.push(px);
+      }
+      tieWires.push({ layer: H, net: tieNet, box: { x1: Math.min(...xsOf) - half, x2: Math.max(...xsOf) + trackW - half, y1: yb - half, y2: yb + trackW - half } });
+      const added: LayoutRect[] = [];
+      pushViaStack(added, sx, yb, H, V, tieNet, rules, grid);
+      for (const r of added) tieWires.push({ layer: r.layer, net: tieNet, box: { x1: r.x1, y1: r.y1, x2: r.x2, y2: r.y2 } });
+      if (side === "N") stripeTop.set(tieNet, yb + trackW - half);
+      else stripeBottom.set(tieNet, yb - half);
+    }
+  }
+
+  // The stripes' metal: from `inset` off each edge, or further out to take in their track and tie bus.
+  const stripeWires: Wire[] = [];
+  const stripeRecs: NonNullable<HarnessPlacement["stripes"]> = [];
+  for (const s of stripes) {
+    const own = [...wires, ...tieWires].filter((x) => x.net === s.net && x.layer === V && x.box.x1 >= s.x1 && x.box.x2 <= s.x2);
+    const y1 = Math.min(die.y1 + st!.inset, stripeBottom.get(s.net) ?? Infinity, ...own.map((x) => x.box.y1));
+    const y2 = Math.max(die.y2 - st!.inset, stripeTop.get(s.net) ?? -Infinity, ...own.map((x) => x.box.y2));
+    const floor = depth + (rules.minSpacing[V] ?? 0);
+    if (y1 < die.y1 + floor || y2 > die.y2 - floor) throw new Error(`The ${s.net} stripe would come within ${um(floor)} of the area's edge, where the frame's pins are. Lay the core out smaller or move it towards the middle, then place it again.`);
+    const box = { x1: s.x1, x2: s.x2, y1: snap(y1), y2: snap(y2) };
+    stripeWires.push({ layer: V, net: s.net, box });
+    stripeRecs.push({ net: s.net, layer: V, box });
+  }
+
+  // The frame's pins are metal of their own nets (a tied pin's is its supply's): the wiring keeps its spacing from the others.
+  const tiedSet = new Set(tied.map((p) => p.name));
+  const pinWires: (Wire & { name: string })[] = h.pins.filter((p) => isLayer(p.layer)).map((p) => ({ layer: p.layer as LayerName, box: boxOf(p.box), net: tiedSet.has(p.name) ? tieNet! : p.name, name: p.name }));
+  checkRouteWires([...wires, ...tieWires, ...stripeWires, ...pinWires.filter((p) => !opts.connections[p.name])], core, coreRef, coreBox, rules, `the ${h.label}'s pin`);
 
   // The top cell.
   const shapes: LayoutRect[] = [
-    ...wires.map((x) => ({ id: newShapeId("hw"), layer: x.layer, ...x.box, net: x.net, role: "route" as const })),
+    ...[...wires, ...tieWires, ...stripeWires].map((x) => ({ id: newShapeId("hw"), layer: x.layer, ...x.box, net: x.net, role: "route" as const })),
     ...pinWires.map((x) => ({ id: newShapeId("hp"), layer: x.layer, ...x.box, net: x.net, role: "route" as const })),
     { id: newShapeId("b"), layer: "BOUNDARY", ...die, role: "cell" },
   ];
-  const pins: LayoutPin[] = pinWires.map((x) => ({ name: x.net, net: x.net, layer: x.layer, ...x.box }));
-  const labels: LayoutLabel[] = pinWires.map((x) => ({ text: x.net, layer: x.layer, x: snap((x.box.x1 + x.box.x2) / 2), y: snap((x.box.y1 + x.box.y2) / 2) }));
-  // Supplies: the core's own supply pins, under the template's names.
-  for (const [name, net] of Object.entries(power)) {
-    for (const p of core.pins.filter((q) => q.net === net)) {
-      const b = refBoxOf(coreRef, p);
-      pins.push({ name, net: name, layer: p.layer, ...b });
+  const pins: LayoutPin[] = pinWires.map((x) => ({ name: x.name, net: x.net, layer: x.layer, ...x.box }));
+  // A tied pin keeps its pin shape (the shuttle finds its port there) but no text: a second name
+  // on the supply's net would make the decks see two ports joined.
+  const labels: LayoutLabel[] = pinWires.filter((x) => !tiedSet.has(x.name)).map((x) => ({ text: x.name, layer: x.layer, x: snap((x.box.x1 + x.box.x2) / 2), y: snap((x.box.y1 + x.box.y2) / 2) }));
+  if (stripeRecs.length) {
+    // The stripes are the supplies' pins.
+    for (const r of stripeRecs) {
+      pins.push({ name: r.net, net: r.net, layer: r.layer, ...r.box });
+      labels.push({ text: r.net, layer: r.layer, x: snap((r.box.x1 + r.box.x2) / 2), y: snap((r.box.y1 + r.box.y2) / 2) });
+    }
+  } else {
+    // Supplies: the core's own supply pins, under the template's names.
+    for (const [name, net] of powerOut) {
+      for (const p of core.pins.filter((q) => q.net === net)) {
+        const b = refBoxOf(coreRef, p);
+        pins.push({ name, net: name, layer: p.layer, ...b });
+      }
     }
   }
-  const unwired = h.pins.filter((p) => !opts.connections[p.name]).map((p) => p.name);
+  const unwired = h.pins.filter((p) => !opts.connections[p.name] && !tiedSet.has(p.name)).map((p) => p.name);
   notes.push(`Pin frame and outline from ${h.source.file} (${h.source.url}); setup downloads that file with its hash pinned and checks this frame against it.`);
-  if (unwired.length) notes.push(`${unwired.length} pin${unwired.length === 1 ? " is" : "s are"} drawn but not wired (${unwired.slice(0, 8).join(", ")}${unwired.length > 8 ? ", ..." : ""}); tie off or drive the ones the shuttle requires.`);
-  const powerOut = Object.entries(power);
-  if (h.power.length) notes.push(powerOut.length ? `${powerOut.map(([n, c]) => `${c} is brought out as ${n}`).join("; ")}, on the core's own rail pins. The template gives the supplies no geometry: draw the power stripes the shuttle asks for (layer, width, place) before submitting.` : `The template names ${h.power.map((p) => p.net).join(" and ")} with no geometry: bring the core's supply and ground out under those names (the power option) and draw the stripes the shuttle asks for.`);
+  if (tied.length) notes.push(`${tied.length} unwired pin${tied.length === 1 ? " is" : "s are"} tied to ${tieNet} as the shuttle asks (${h.tie!.pins.join(", ")}...; ${h.tie!.source}).`);
+  if (unwired.length) notes.push(`${unwired.length} pin${unwired.length === 1 ? " is" : "s are"} drawn but not wired (${unwired.slice(0, 8).join(", ")}${unwired.length > 8 ? ", ..." : ""}); the shuttle leaves them unconnected.`);
+  if (stripeRecs.length) {
+    notes.push(`${stripeRecs.map((r) => `${r.net}: a ${um(r.box.x2 - r.box.x1)} stripe on ${LAYER[r.layer].label} at x = ${um(r.box.x1)}–${um(r.box.x2)}, y = ${um(r.box.y1)}–${um(r.box.y2)}, wired to the core's ${power[r.net]} pin`).join("; ")} (${st!.source}).`);
+  } else if (h.power.length) {
+    notes.push(powerOut.length ? `${powerOut.map(([n, c]) => `${c} is brought out as ${n}`).join("; ")}, on the core's own rail pins. The package declares no supply stripes for this area: draw the ones the shuttle asks for (layer, width, place) before submitting.` : `The template names ${h.power.map((p) => p.net).join(" and ")} with no geometry: bring the core's supply and ground out under those names (the power option)${st ? " and the stripes are drawn" : " and draw the stripes the shuttle asks for"}.`);
+  }
   for (const r of h.requirements) notes.push(r);
-  const name = (opts.name ?? `${core.name}_${opts.harness}`).replace(/[^A-Za-z0-9_$]/g, "_");
+  // The shuttle's own form of the top cell's name when the package declares one (`tt_um_<core>`).
+  const prefix = h.submission?.topPrefix;
+  const name = (opts.name ?? (prefix ? `${prefix}${core.name.startsWith(prefix) ? core.name.slice(prefix.length) : core.name}` : `${core.name}_${opts.harness}`)).replace(/[^A-Za-z0-9_$]/g, "_");
   const layout: LayoutCell = {
     name,
     pdk: pdk.id,
@@ -322,7 +433,7 @@ export function placeInHarness(core: LayoutCell, pdk: Pdk, opts: HarnessOptions)
     notes: [],
     refs: [coreRef],
     library: { [core.name]: core },
-    harness: { id: opts.harness, label: h.label, die, core: coreRef.id, connections: { ...opts.connections }, power: { ...power } },
+    harness: { id: opts.harness, label: h.label, die, core: coreRef.id, connections: { ...opts.connections }, power: { ...power }, ...(stripeRecs.length ? { stripes: stripeRecs } : {}), ...(tied.length ? { tied: tied.map((p) => p.name) } : {}) },
   };
   return { layout, notes };
 }

@@ -5,7 +5,7 @@
 //   node tools/cli.ts verify  <projectDir> [--cell name] [--testbench name] [--engine ngspice|xyce|vacask] [--json]
 //   node tools/cli.ts signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen|lvs-klayout|antenna-magic|antenna-klayout|density-klayout] [--fill] [--die µm] [--json]
 //   node tools/cli.ts density <projectDir> [--cell name] [--die µm] [--fill] [--out dir] [--json]
-//   node tools/cli.ts export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir> [--cell name] [--shuttle id]
+//   node tools/cli.ts export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir> [--cell name] [--shuttle id] [--unpack] [--top name] [--title t] [--author a] [--description d] [--uses pin=what,...]
 //   node tools/cli.ts migrate <projectDir> --to <pdkId> --out <dir> [--no-scale-voltages] [--keep-widths]
 //   node tools/cli.ts import-gds <file.gds|file.oas> --pdk <pdkId> [--cell name] [--map 81/4=MET2,...] [--json]
 //   node tools/cli.ts padring <projectDir> [--cell name] [--pads S:analog:in,E:vdd,...] [--die WxH] [--no-seal] [--check id] [--out dir] [--save | --remove] [--json]
@@ -256,7 +256,7 @@ interface Args {
 }
 
 const VALUE_FLAGS = new Set(["archive", "svg", "cell", "corner", "engine", "format", "out", "to", "testbench", "check", "shuttle", "pdk", "map", "die", "pads", "supply", "ground", "child", "at", "id", "rot", "nets", "array", "pitch", "delete", "names"]);
-const BOOL_FLAGS = new Set(["include-fill", "json", "no-scale-voltages", "keep-widths", "help", "post-layout", "fill", "no-seal", "save", "remove", "export-only", "no-substrate-c", "mirror"]);
+const BOOL_FLAGS = new Set(["include-fill", "json", "no-scale-voltages", "keep-widths", "help", "post-layout", "fill", "no-seal", "save", "remove", "export-only", "no-substrate-c", "mirror", "unpack"]);
 
 function parseArgs(argv: string[]): Args {
   const pos: string[] = [];
@@ -292,7 +292,7 @@ const USAGE = `Latchworks CLI
   verify  <projectDir> [--cell name] [--testbench name] [--engine ${SIMULATOR_ENGINES.join("|")}] [--json]
   signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen|lvs-klayout|antenna-magic|antenna-klayout|density-klayout] [--fill] [--die µm] [--json]
   density <projectDir> [--cell name] [--die µm] [--fill] [--out dir] [--json]
-  export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir> [--cell name] [--shuttle id]
+  export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir> [--cell name] [--shuttle id] [--unpack] [--top name] [--title t] [--author a] [--description d] [--uses pin=what,...]
   migrate <projectDir> --to <pdkId> --out <dir> [--no-scale-voltages] [--keep-widths]
   import-gds <file.gds|file.oas> --pdk <pdkId> [--cell name] [--map 81/4=MET2,...] [--json]
   padring <projectDir> [--cell name] [--pads S:analog:in,E:vdd,...] [--die WxH µm] [--supply net] [--ground net] [--no-seal]
@@ -439,7 +439,7 @@ function cmdSignoff(a: Args, io: Io): number {
   for (const cell of cells) {
     const { circuit } = toCircuit(cell, env);
     const layout = finishLayout(storedChip(cell) ?? generateLayoutFromCell(circuit, { pdk }), pdk, a);
-    if (!layout.devices.length && !layout.chip) continue;
+    if (!layout.devices.length && !layout.chip && !layout.harness) continue;
     const drc = runDrc(layout);
     const lvs = runLvs(circuit, layout, { pdk });
     const reports = checks.map((c) => {
@@ -589,7 +589,10 @@ async function cmdVerify(a: Args, io: Io): Promise<number> {
   return missingEngine && results.every((r) => r.runs > 0) && failing ? 2 : failing ? 1 : 0;
 }
 
-export function defaultShuttleForPdk(pdk: LoadedPdk): string {
+export function defaultShuttleForPdk(pdk: LoadedPdk, layout?: LayoutCell): string {
+  // A core placed in a shuttle's user area goes to that shuttle.
+  const placed = layout?.harness ? pdk.layout?.harnesses?.[layout.harness.id]?.shuttles.find((id) => SHUTTLE_TEMPLATES.some((t) => t.id === id)) : undefined;
+  if (placed) return placed;
   for (const offered of pdk.manifest.tapeout.shuttles) {
     const hit = SHUTTLE_TEMPLATES.find((t) => t.match.test(offered.name) || t.match.test(offered.url));
     if (hit) return hit.id;
@@ -643,9 +646,9 @@ function cmdExport(a: Args, io: Io): number {
       writeFileSync(f, format === "gds" ? exportGds(layout, { pdk }) : exportOasis(layout, { pdk }));
       written.push(f);
     } else if (format === "lef") {
-      const layout = generateLayoutFromCell(toCircuit(cell, env).circuit, { pdk });
+      const layout = storedChip(cell) ?? generateLayoutFromCell(toCircuit(cell, env).circuit, { pdk });
       const f = safeExportPath(outRoot, `${safe(cell.name)}.lef`);
-      writeFileSync(f, generateLef(layout));
+      writeFileSync(f, generateLef(layout, { pdk }));
       written.push(f);
     } else if (format === "lib") {
       const layout = generateLayoutFromCell(toCircuit(cell, env).circuit, { pdk });
@@ -656,7 +659,9 @@ function cmdExport(a: Args, io: Io): number {
     } else if (format === "tapeout") {
       const circuit = toCircuit(cell, env).circuit;
       const layout = storedChip(cell) ?? generateLayoutFromCell(circuit, { pdk });
-      const shuttle = typeof a.flags.shuttle === "string" ? a.flags.shuttle : defaultShuttleForPdk(pdk);
+      const shuttle = typeof a.flags.shuttle === "string" ? a.flags.shuttle : defaultShuttleForPdk(pdk, layout);
+      const str = (k: string) => (typeof a.flags[k] === "string" ? (a.flags[k] as string) : undefined);
+      const uses = str("uses") ? Object.fromEntries(str("uses")!.split(",").map((kv) => kv.split("=")).map(([k, ...v]) => [k.trim(), v.join("=").trim()])) : undefined;
       const bundle = buildTapeoutBundle({
         shuttle,
         pdk,
@@ -664,10 +669,27 @@ function cmdExport(a: Args, io: Io): number {
         circuit,
         lvs: runLvs(circuit, layout, { pdk }),
         ...(cell.specs?.measurements.length ? { caceYaml: toCaceYaml(cell, pdk) } : {}),
+        ...(str("top") ? { top: str("top") } : {}),
+        ...(str("title") ? { project: str("title") } : {}),
+        ...(str("author") ? { author: str("author") } : {}),
+        ...(str("description") ? { description: str("description") } : {}),
+        ...(uses ? { pinUses: uses } : {}),
       });
-      const f = safeExportPath(outRoot, `${safe(cell.name)}-tapeout-${bundle.manifest.shuttle.id}.zip`);
-      writeFileSync(f, bundle.zipBytes);
-      written.push(f);
+      if (a.flags.unpack) {
+        // The files themselves (a shuttle's project repository takes them as they are).
+        for (const [path, bytes] of Object.entries(bundle.files)) {
+          const dest = resolve(outRoot, path);
+          if (relative(outRoot, dest).startsWith("..") || isAbsolute(relative(outRoot, dest))) throw new UsageError(`Refusing to write ${path} outside the output folder.`);
+          mkdirSync(dirname(dest), { recursive: true });
+          writeFileSync(dest, bytes);
+          written.push(dest);
+        }
+      } else {
+        const f = safeExportPath(outRoot, `${safe(cell.name)}-tapeout-${bundle.manifest.shuttle.id}.zip`);
+        writeFileSync(f, bundle.zipBytes);
+        written.push(f);
+      }
+      if (!a.flags.json) for (const i of bundle.precheck.items.filter((x) => x.status === "fail")) io.out.push(`precheck: ${i.label}: ${i.detail}`);
     } else {
       if (!listTestbenches(cell).some((t) => t.specs?.measurements.length) && typeof a.flags.cell !== "string") continue;
       const f = safeExportPath(outRoot, cells.length === 1 ? "cace.yaml" : `${safe(cell.name)}.cace.yaml`);
@@ -746,8 +768,9 @@ function cmdImportGds(a: Args, io: Io): number {
 }
 
 /** The chip (core, pad ring and seal ring) saved as the cell's layout by `padring --save` or the app's Pad Ring dialog. */
+/** The layout saved with a cell that the generator cannot make again: a chip with its pad ring, or a core placed in a shuttle harness. */
 function storedChip(cell: Cell): LayoutCell | null {
-  return cell.layout?.chip ? cell.layout : null;
+  return cell.layout?.chip || cell.layout?.harness ? cell.layout : null;
 }
 
 /** `--pads S:analog:in,S:vdd,E:output:out:c2p_en=en`: side, pad kind, the core net and other core pins. */

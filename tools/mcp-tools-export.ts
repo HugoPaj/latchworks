@@ -41,7 +41,7 @@ export const exportTools: ToolDef[] = [
     const cell = cellArg(t.project, a.cell);
     const circuit = toCircuit(cell, t.env).circuit;
     const rt = runtimeOf(server, t.key(cell.name));
-    const layout = rt.layout ?? (cell.layout?.chip ? cell.layout : undefined) ?? generateLayoutFromCell(circuit, { pdk: t.pdk }, { ports: layoutPorts(circuit, cell), name: cell.name.replace(/[^A-Za-z0-9_]/g, "_") });
+    const layout = rt.layout ?? (cell.layout?.chip || cell.layout?.harness ? cell.layout : undefined) ?? generateLayoutFromCell(circuit, { pdk: t.pdk }, { ports: layoutPorts(circuit, cell), name: cell.name.replace(/[^A-Za-z0-9_]/g, "_") });
     rt.layout = layout;
     const drc = runDrc(layout);
     const lvs = runLvs(circuit, layout, { pdk: t.pdk });
@@ -49,7 +49,7 @@ export const exportTools: ToolDef[] = [
     try {
       pexSpice = extractParasiticSubckt(circuit, layout, { pdk: t.pdk }, { ports: layout.ports.filter((p) => p !== "0") }).spice;
     } catch {}
-    const shuttle = a.shuttle ?? defaultShuttleForPdk(t.pdk);
+    const shuttle = a.shuttle ?? defaultShuttleForPdk(t.pdk, layout);
     const supplies = (circuit.globals ?? [])[0];
     const bundle = buildTapeoutBundle({
       shuttle,
@@ -63,6 +63,7 @@ export const exportTools: ToolDef[] = [
       ...(rt.specs ? { specs: rt.specs } : {}),
       ...(supplies ? { powerNets: [supplies, "0"] as [string, string] } : {}),
       project: t.project.name,
+      ...(a.top ? { top: String(a.top) } : {}),
       ...(a.author ? { author: a.author } : {}),
       ...(a.description ? { description: a.description } : {}),
     });
@@ -100,11 +101,11 @@ export const exportTools: ToolDef[] = [
         }
       }
     } else {
-      const layout = rt.layout ?? (cell.layout?.chip ? cell.layout : undefined) ?? generateLayoutFromCell(circuit, { pdk: t.pdk }, { ports: layoutPorts(circuit, cell), name: cell.name.replace(/[^A-Za-z0-9_]/g, "_") });
+      const layout = rt.layout ?? (cell.layout?.chip || cell.layout?.harness ? cell.layout : undefined) ?? generateLayoutFromCell(circuit, { pdk: t.pdk }, { ports: layoutPorts(circuit, cell), name: cell.name.replace(/[^A-Za-z0-9_]/g, "_") });
       rt.layout = layout;
       if (format === "gds") binaryFiles[`${safe}.gds`] = exportGds(layout, { pdk: t.pdk });
       else if (format === "oasis") binaryFiles[`${safe}.oas`] = exportOasis(layout, { pdk: t.pdk });
-      else if (format === "lef") textFiles[`${safe}.lef`] = generateLef(layout);
+      else if (format === "lef") textFiles[`${safe}.lef`] = generateLef(layout, { pdk: t.pdk });
       else if (format === "lib") textFiles[`${safe}.lib`] = generateLiberty(characterizeLibertyAnalytical({ pdk: t.pdk, cellName: safe, layout }));
     }
 

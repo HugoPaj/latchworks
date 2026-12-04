@@ -1,0 +1,219 @@
+// What a shuttle's project repository takes for a core placed in its user area: the layout
+// (GDSII, its top cell named as the shuttle asks), its abstract (LEF, with the frame's pin
+// directions and the supply stripes as the supply pins), a Verilog black box of the frame's
+// ports and the project description, all from the package's `layout.harnesses.<id>.submission`.
+// `harnessSubmissionProblems` lists, before anything is written, what the shuttle's own precheck
+// would reject that the layout already shows. Pure; nothing here names a PDK or a shuttle.
+
+import { bboxOf, flattenLayout } from "./layout-spatial.ts";
+import { exportGds } from "./layout-gds.ts";
+import { LAYER, type Box, type LayoutCell } from "./layout-types.ts";
+import { generateLef, type LefDirection } from "./macro-char.ts";
+import type { Pdk, PdkHarness } from "./pdk.ts";
+
+export interface SubmissionOptions {
+  /** The top cell's (and top module's) name; the layout's own name when left out. */
+  top?: string;
+  title?: string;
+  author?: string;
+  description?: string;
+  /** Frame pin -> what the design uses it for (the core net wired to it when left out). */
+  pins?: Record<string, string>;
+  howToTest?: string;
+  externalHardware?: string;
+}
+
+export interface HarnessSubmission {
+  top: string;
+  /** Repository path -> contents. */
+  files: Record<string, string | Uint8Array>;
+  /** The paths of the layout, abstract and black box (the shuttle's precheck reads them side by side). */
+  paths: { gds: string; lef: string; verilog: string; info?: string; doc?: string };
+}
+
+export interface SubmissionProblem {
+  id: "name" | "stripes" | "analog" | "layers" | "tie" | "cells" | "outline" | "format";
+  message: string;
+}
+
+const TOP_CHARS = /^[A-Za-z0-9_]+$/;
+const CELL_CHARS = /^[A-Za-z0-9_$-]+$/;
+
+function harnessOfLayout(layout: LayoutCell, pdk: Pdk): PdkHarness {
+  const id = layout.harness?.id;
+  const h = id ? pdk.layout?.harnesses?.[id] : undefined;
+  if (!layout.harness) throw new Error(`${layout.name} is not placed in a shuttle harness. Place the core in the harness first (Layout → Chip → Harness, or "harness <project> --save"), then write the submission.`);
+  if (!h) throw new Error(`The ${pdk.manifest.name} package has no harness "${id}". Place the core in one of its harnesses again.`);
+  return h;
+}
+
+/** The analog pins a harnessed layout wires, by index (from the package's `analogPrefix`). */
+function wiredAnalog(layout: LayoutCell, h: PdkHarness): number[] {
+  const pre = h.analogPrefix;
+  if (!pre) return [];
+  const all = h.pins.filter((p) => p.name.startsWith(pre)).map((p) => p.name);
+  return Object.keys(layout.harness!.connections).filter((p) => p.startsWith(pre)).map((p) => all.indexOf(p)).filter((i) => i >= 0).sort((a, b) => a - b);
+}
+
+
+/**
+ * What the shuttle's own precheck would reject that the layout already shows: the top cell's
+ * name, the supply stripes (layer, width, reach to both edges), the analog pins wired (from the
+ * first, no more than the shuttle allows), forbidden layers, frame pins the shuttle wants tied
+ * off, cell names and shapes outside the area. Each message says what to do. Empty when there is
+ * nothing to fix, or when the package declares no submission for the harness.
+ */
+export function harnessSubmissionProblems(layout: LayoutCell, pdk: Pdk, top = layout.name): SubmissionProblem[] {
+  if (!layout.harness) return [];
+  const h = pdk.layout?.harnesses?.[layout.harness.id];
+  if (!h) return [];
+  const out: SubmissionProblem[] = [];
+  const sub = h.submission;
+  if (sub && (!top.startsWith(sub.topPrefix) || !TOP_CHARS.test(top) || top === sub.topPrefix)) {
+    out.push({ id: "name", message: `The top cell is called "${top}"; the shuttle takes a name that starts with ${sub.topPrefix} and holds only letters, digits and "_". Give it one (export with --top ${sub.topPrefix}<name>, or rename the layout), then export again.` });
+  }
+  const die = layout.bbox;
+  if (h.stripes) {
+    const st = h.stripes;
+    for (const p of h.power) {
+      const own = layout.pins.filter((q) => q.name === p.net);
+      const good = own.filter((q) => q.layer === st.layer && q.x2 - q.x1 >= st.minWidth && q.y1 - die.y1 <= st.reach && die.y2 - q.y2 <= st.reach && q.x1 >= die.x1 && q.x2 <= die.x2 && q.y1 >= die.y1 && q.y2 <= die.y2);
+      if (!good.length) {
+        const why = !own.length ? "has no pin" : own.some((q) => q.layer !== st.layer) ? `has pins on ${LAYER[own[0].layer].label}, not on ${LAYER[st.layer as keyof typeof LAYER]?.label ?? st.layer}` : "has no pin wide and long enough";
+        out.push({ id: "stripes", message: `${p.net} ${why}: the shuttle takes power from vertical stripes on ${LAYER[st.layer as keyof typeof LAYER]?.label ?? st.layer} at least ${st.minWidth / 1000} µm wide, from within ${st.reach / 1000} µm of the bottom edge to within ${st.reach / 1000} µm of the top. Place the core in the harness again (it draws them), then export again.` });
+      }
+      const bad = own.filter((q) => !good.includes(q));
+      if (good.length && bad.length) out.push({ id: "stripes", message: `${p.net} also has ${bad.length} pin${bad.length > 1 ? "s" : ""} that ${bad.length > 1 ? "are" : "is"} not a stripe the shuttle accepts (on ${LAYER[bad[0].layer].label} near ${(bad[0].x1 / 1000).toFixed(2)}, ${(bad[0].y1 / 1000).toFixed(2)} µm). Remove ${bad.length > 1 ? "them" : "it"}, then export again.` });
+    }
+  }
+  const wired = wiredAnalog(layout, h);
+  const usable = h.analogUsable;
+  if (wired.length) {
+    const gaps = wired.some((k, i) => k !== i);
+    if (gaps) out.push({ id: "analog", message: `The analog pins wired are ${wired.map((k) => `${h.analogPrefix}${k}]`).join(", ")}; the shuttle connects them from ${h.analogPrefix}0] up, without gaps. Wire them in order, then place the core in the harness again.` });
+    if (usable !== undefined && wired[wired.length - 1] >= usable) out.push({ id: "analog", message: `${h.analogPrefix}${wired[wired.length - 1]}] is wired, but the shuttle connects only the first ${usable} analog pins to pads. Use ${h.analogPrefix}0] to ${h.analogPrefix}${usable - 1}], then place the core in the harness again.` });
+  }
+  if (h.forbiddenLayers?.length) {
+    const flat = flattenLayout(layout);
+    const used = new Set([...flat.shapes.map((s) => s.layer), ...flat.pins.map((p) => p.layer)]);
+    for (const l of h.forbiddenLayers) if (used.has(l as never)) out.push({ id: "layers", message: `The layout draws on ${LAYER[l as keyof typeof LAYER]?.label ?? l}, which the shuttle keeps for its own power grid. Route that wiring on a lower layer (or generate the core with fewer metal layers), then place it again.` });
+  }
+  if (h.tie) {
+    const tied = new Set(layout.harness.tied ?? []);
+    const loose = h.pins.filter((p) => h.tie!.pins.some((pre) => p.name.startsWith(pre)) && !layout.harness!.connections[p.name] && !tied.has(p.name)).map((p) => p.name);
+    if (loose.length) out.push({ id: "tie", message: `${loose.length} output pin${loose.length > 1 ? "s are" : " is"} left floating (${loose.slice(0, 4).join(", ")}${loose.length > 4 ? ", ..." : ""}); the shuttle asks for unused ones tied to ${h.tie.net}. Place the core in the harness again with tie-offs on, then export again.` });
+  }
+  const names = [layout.name === top ? top : top, ...Object.keys(layout.library ?? {})];
+  const badNames = names.filter((n) => !CELL_CHARS.test(n));
+  if (badNames.length) out.push({ id: "cells", message: `Cell name${badNames.length > 1 ? "s" : ""} ${badNames.join(", ")} hold characters the foundry does not take (only letters, digits, "_", "$" and "-"). Rename ${badNames.length > 1 ? "them" : "it"}, then export again.` });
+  const d = h.die;
+  const area: Box = { x1: d[0], y1: d[1], x2: d[2], y2: d[3] };
+  const flat = flattenLayout(layout);
+  const drawn: Box[] = [...flat.shapes.filter((x) => x.layer !== "BOUNDARY"), ...flat.pins];
+  const fb = drawn.length ? bboxOf(drawn) : flat.bbox;
+  if (fb.x1 < area.x1 || fb.y1 < area.y1 || fb.x2 > area.x2 || fb.y2 > area.y2) out.push({ id: "outline", message: `Shapes reach outside the ${h.label} (${(fb.x1 / 1000).toFixed(2)}, ${(fb.y1 / 1000).toFixed(2)})–(${(fb.x2 / 1000).toFixed(2)}, ${(fb.y2 / 1000).toFixed(2)}) µm. Place the core in the harness again, then export again.` });
+  return out;
+}
+
+/** A value in a double-quoted YAML string (and safe in Markdown). */
+const yamlText = (s: string) => s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/[\r\n]+/g, " ");
+
+/** The Verilog black box of the frame: the supplies, then each bus or single pin in the frame's order, with its direction. */
+export function harnessVerilogStub(h: PdkHarness, top: string): string {
+  const sub = h.submission;
+  const order: string[] = [];
+  const buses = new Map<string, { dir: string; width: number }>();
+  for (const p of h.pins) {
+    const m = /^(.+)\[(\d+)\]$/.exec(p.name);
+    const base = m ? m[1] : p.name;
+    const prev = buses.get(base);
+    if (!prev) order.push(base);
+    buses.set(base, { dir: p.direction, width: Math.max(prev?.width ?? 0, m ? Number(m[2]) + 1 : 0) });
+  }
+  // The shuttle's stub lists the dedicated pins in this order; any other frame pin follows.
+  const preferred = ["ui_in", "uo_out", "uio_in", "uio_out", "uio_oe", "ua", "ena", "clk", "rst_n"];
+  order.sort((a, b) => (preferred.indexOf(a) < 0 ? 99 : preferred.indexOf(a)) - (preferred.indexOf(b) < 0 ? 99 : preferred.indexOf(b)));
+  const supplies = [...h.power].sort((a, b) => (a.use === "ground" ? 0 : 1) - (b.use === "ground" ? 0 : 1));
+  const lines = [
+    ...supplies.map((p) => `    ${(sub?.supplyDirection ?? "inout").padEnd(6)} wire       ${p.net}`),
+    ...order.map((n) => {
+      const b = buses.get(n)!;
+      const dir = b.dir === "input" ? "input " : b.dir === "output" ? "output" : "inout ";
+      return `    ${dir} wire ${b.width ? `[${b.width - 1}:0]`.padEnd(5) : "     "} ${n}`;
+    }),
+  ];
+  return [
+    "/*",
+    ` * ${top}: black box of the layout (written by Latchworks).`,
+    " * The shuttle wires the design by these ports; the layout is the GDS beside it.",
+    " */",
+    "",
+    "`default_nettype none",
+    "",
+    `module ${top} (`,
+    lines.map((l, i) => (i < lines.length - 1 ? `${l},` : l)).join("\n"),
+    ");",
+    "",
+    "endmodule",
+    "",
+  ].join("\n");
+}
+
+/** The pins a design wires and what for: frame pin -> description. */
+function pinUses(layout: LayoutCell, opts: SubmissionOptions): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [pin, net] of Object.entries(layout.harness!.connections)) out[pin] = opts.pins?.[pin] ?? net;
+  for (const [pin, d] of Object.entries(opts.pins ?? {})) if (d && layout.harness!.connections[pin]) out[pin] = d;
+  return out;
+}
+
+function fill(lines: string[], vars: Record<string, string>, uses: Record<string, string>): string {
+  return lines
+    .join("\n")
+    .replace(/\{pin:([^}]+)\}/g, (_, list: string) => yamlText(list.split("|").map((p) => uses[p]).find((v) => v) ?? ""))
+    .replace(/\{(\w+)\}/g, (m, k: string) => (k in vars ? vars[k] : m)) + "\n";
+}
+
+/**
+ * The files of the shuttle's project repository for a harnessed layout, at the paths the
+ * package's `submission` names: the GDSII (top cell renamed to `top`), the LEF (frame pins with
+ * the frame's directions, the stripes as supply pins), the Verilog black box, and the project
+ * description and documentation from the package's templates. Throws with what to do when the
+ * layout is not harnessed, the package declares no submission, or `harnessSubmissionProblems`
+ * finds something the shuttle would reject.
+ */
+export function harnessSubmission(layout: LayoutCell, pdk: Pdk, opts: SubmissionOptions = {}): HarnessSubmission {
+  const h = harnessOfLayout(layout, pdk);
+  const sub = h.submission;
+  if (!sub) throw new Error(`The ${h.label} declares no submission format in the ${pdk.manifest.name} package. Export the GDS and LEF (export --format gds / lef) and write the shuttle's other files by hand.`);
+  const top = opts.top ?? layout.name;
+  const problems = harnessSubmissionProblems(layout, pdk, top);
+  if (problems.length) throw new Error(`The submission would be rejected: ${problems.map((p) => p.message).join(" ")}`);
+  const L: LayoutCell = { ...layout, name: top };
+  const paths = Object.fromEntries(Object.entries(sub.files).map(([k, v]) => [k, v.replace(/\{top\}/g, top)])) as HarnessSubmission["paths"];
+  const files: Record<string, string | Uint8Array> = {};
+  files[paths.gds] = exportGds(L, { pdk });
+  const directions: Record<string, LefDirection> = {};
+  for (const p of h.pins) directions[p.name] = p.direction === "input" ? "INPUT" : p.direction === "output" ? "OUTPUT" : "INOUT";
+  for (const p of h.power) directions[p.net] = "INOUT";
+  const powerNets = h.power.filter((p) => p.use === "power").map((p) => p.net);
+  const groundNets = h.power.filter((p) => p.use === "ground").map((p) => p.net);
+  files[paths.lef] = generateLef(L, { pdk, pinDirections: directions, powerNets, groundNets, cellClass: "BLOCK" });
+  files[paths.verilog] = harnessVerilogStub(h, top);
+  const uses = pinUses(layout, opts);
+  const analog = wiredAnalog(layout, h);
+  const pinTable = Object.keys(uses).length ? ["| Pin | Use |", "|---|---|", ...Object.entries(uses).map(([p, u]) => `| ${p} | ${u.replace(/\|/g, "\\|")} |`)].join("\n") : "No pins are wired.";
+  const vars: Record<string, string> = {
+    top,
+    title: yamlText(opts.title ?? top),
+    author: yamlText(opts.author ?? ""),
+    description: yamlText(opts.description ?? `${layout.harness!.label}: ${top}`),
+    analogPins: String(analog.length ? analog[analog.length - 1] + 1 : 0),
+    pinTable,
+    howToTest: opts.howToTest ?? "Power the tile, then measure the analog pins listed above.",
+    externalHardware: opts.externalHardware ?? "None beyond the measurement instruments.",
+  };
+  if (paths.info && sub.info) files[paths.info] = fill(sub.info, vars, uses);
+  if (paths.doc && sub.doc) files[paths.doc] = fill(sub.doc, { ...vars, description: opts.description ?? vars.description }, uses);
+  return { top, files, paths };
+}

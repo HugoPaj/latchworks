@@ -18,6 +18,12 @@ export function withUpdatedBounds(layout: LayoutCell, shapes: LayoutRect[], extr
     if (b) nonBoundary.push(b);
   }
   const g = layout.rules.grid && layout.rules.grid > 0 ? layout.rules.grid : 5;
+  // A layout placed in a shuttle's area keeps the area's outline (the BOUNDARY the shuttle
+  // checks); its box only grows when a shape leaves the area, so the checks can flag it.
+  if (merged.harness) {
+    const b = nonBoundary.length ? bboxOf([layout.bbox, ...nonBoundary]) : layout.bbox;
+    return { ...layout, ...extras, shapes, bbox: b };
+  }
   const raw = nonBoundary.length ? grow(bboxOf(nonBoundary), 2 * layout.lambda) : { x1: 0, y1: 0, x2: 0, y2: 0 };
   const bbox: Box = { x1: snapGrid(raw.x1, g), y1: snapGrid(raw.y1, g), x2: snapGrid(raw.x2, g), y2: snapGrid(raw.y2, g) };
   const hasBoundary = shapes.some((s) => s.layer === "BOUNDARY");

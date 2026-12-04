@@ -26,6 +26,14 @@ export interface Hookup {
   core: LayoutPin;
   /** The core edge the connection reaches the core pin across (the edge nearest the pin). */
   band: PadSide;
+  /**
+   * The pin is a conductor on the vertical (or, on the E/W sides, horizontal) routing layer that
+   * runs past every track of its side (a supply stripe): no landing is drawn, the wiring starts
+   * with the via onto its track at the pin's centre line, and the caller draws the conductor.
+   */
+  direct?: boolean;
+  /** Set by `routeHookups`: the track (y on the S/N sides, x on E/W) the connection runs along first. */
+  track?: number;
 }
 
 export const isVertical = (s: PadSide) => s === "S" || s === "N";
@@ -110,14 +118,22 @@ export function routeHookups(hooks: Hookup[], env: RouteEnv): Wire[] {
       // Landing: over the pin, then out from its core-side edge to a via.
       const px = snap(Math.min(Math.max((h.pin.x1 + h.pin.x2) / 2, h.pin.x1 + half), h.pin.x2 - (w - half)));
       const dir = h.side === "S" ? 1 : -1;
-      const over = { x1: Math.max(h.pin.x1, px - half), x2: Math.min(h.pin.x2, px + w - half), y1: h.pin.y1, y2: h.pin.y2 };
-      out.push({ layer: h.layer, net: n, box: over });
-      const vy = snap(inner[h.side as "S" | "N"] + dir * reach);
-      out.push({ layer: h.layer, net: n, box: h.side === "S" ? { x1: over.x1, x2: over.x2, y1: h.pin.y2, y2: vy + w - half } : { x1: over.x1, x2: over.x2, y1: vy - half, y2: h.pin.y1 } });
-      via(px, vy, h.layer, V, n);
-      const t = track(h.side);
-      seg(V, px, vy, px, t, n);
-      via(px, t, V, H, n);
+      if (!h.direct) {
+        const over = { x1: Math.max(h.pin.x1, px - half), x2: Math.min(h.pin.x2, px + w - half), y1: h.pin.y1, y2: h.pin.y2 };
+        out.push({ layer: h.layer, net: n, box: over });
+        const vy = snap(inner[h.side as "S" | "N"] + dir * reach);
+        out.push({ layer: h.layer, net: n, box: h.side === "S" ? { x1: over.x1, x2: over.x2, y1: h.pin.y2, y2: vy + w - half } : { x1: over.x1, x2: over.x2, y1: vy - half, y2: h.pin.y1 } });
+        via(px, vy, h.layer, V, n);
+        const t0 = track(h.side);
+        seg(V, px, vy, px, t0, n);
+        via(px, t0, V, H, n);
+        h.track = t0;
+      } else {
+        // A stripe on the vertical layer: it crosses the track itself; only the via is needed.
+        h.track = track(h.side);
+        via(px, h.track, h.layer, H, n);
+      }
+      const t = h.track;
       if (h.band === h.side) {
         seg(H, px, t, cxp, t, n);
         via(cxp, t, H, coreLayer, n);
@@ -131,6 +147,7 @@ export function routeHookups(hooks: Hookup[], env: RouteEnv): Wire[] {
         stub(h, tv, cyp);
       }
     } else {
+      if (h.direct) throw new Error(`${h.what} runs along the ${PAD_SIDE_NAMES[h.side]} side; a stripe can only be joined from the north or south side. Fix the stripe's side, then place it again.`);
       const py = snap(Math.min(Math.max((h.pin.y1 + h.pin.y2) / 2, h.pin.y1 + half), h.pin.y2 - (w - half)));
       const dir = h.side === "W" ? 1 : -1;
       const over = { y1: Math.max(h.pin.y1, py - half), y2: Math.min(h.pin.y2, py + w - half), x1: h.pin.x1, x2: h.pin.x2 };

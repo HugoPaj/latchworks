@@ -11,6 +11,7 @@ import { validateGds, type GdsLibrary } from "./gds.ts";
 import { bboxOf, cutBox, deriveRules, exportGds, extractLayout, layoutToGds, newShapeId, runDrc, tapDistanceFor, TIE_REACH_USE, tieShapes, type DrcViolation, type LayerName, type LayoutCell, type LayoutLabel, type LayoutPin, type LayoutRect, type LvsReport } from "./layout.ts";
 import { unprovenDeviceReasons, type SignoffReport } from "./signoff.ts";
 import { checkChipRing, checkHarnessWiring } from "./chip-ring.ts";
+import { harnessSubmissionProblems } from "./harness-submission.ts";
 
 // ---------- standard cells ----------
 
@@ -1019,11 +1020,21 @@ function finishingItems(template: ShuttleTemplate, L: LayoutCell, pdk?: Pdk): Pr
   if (L.harness) {
     const wiring = checkHarnessWiring(L);
     const mine = areas.some(([id]) => id === L.harness!.id);
+    // What the shuttle's own precheck would reject that the layout already shows (name, stripes, analog pins, layers, tie-offs).
+    const shuttle = pdk ? harnessSubmissionProblems(L, pdk) : [];
+    const n = Object.keys(L.harness.connections).length;
+    const drawn = [L.harness.stripes?.length ? `${L.harness.stripes.map((s) => s.net).join(" and ")} stripes` : "", L.harness.tied?.length ? `${L.harness.tied.length} unused outputs tied to ${pdk?.layout?.harnesses?.[L.harness.id]?.tie?.net ?? "ground"}` : ""].filter(Boolean);
     out.push({
       id: "harness",
       label: `Placed in the ${L.harness.label}`,
-      status: !mine ? "fail" : wiring.length ? "fail" : "pass",
-      detail: !mine ? `The ${L.harness.label} is not ${template.name}'s user area${areas.length ? ` (${areas.map(([, h]) => h.label).join(", ")})` : ""}: take the core out and place it in the right one` : wiring.length ? `${wiring.length} problem${wiring.length > 1 ? "s" : ""}, first: ${wiring[0].message}` : `${Object.keys(L.harness.connections).length} pin${Object.keys(L.harness.connections).length === 1 ? "" : "s"} wired to the core; check the shuttle's own rules for power stripes and unused pins, and run its precheck`,
+      status: !mine || wiring.length || shuttle.length ? "fail" : "pass",
+      detail: !mine
+        ? `The ${L.harness.label} is not ${template.name}'s user area${areas.length ? ` (${areas.map(([, h]) => h.label).join(", ")})` : ""}: take the core out and place it in the right one`
+        : wiring.length
+          ? `${wiring.length} problem${wiring.length > 1 ? "s" : ""}, first: ${wiring[0].message}`
+          : shuttle.length
+            ? `${template.name}'s precheck would reject it (${shuttle.length} problem${shuttle.length > 1 ? "s" : ""}), first: ${shuttle[0].message}`
+            : `${n} pin${n === 1 ? "" : "s"} wired to the core${drawn.length ? `, ${drawn.join(", ")}` : ""}; run ${template.name}'s own precheck on the exported files before submitting`,
     });
   } else if (areas.length) {
     out.push({ id: "harness", label: `Placed in the ${areas[0][1].label}`, status: "warn", detail: `${template.name} takes the core inside its user area: place it there (Layout → Chip → Harness; "harness <project> --save" on the command line, the harness tool for an agent), then run the precheck again` });
