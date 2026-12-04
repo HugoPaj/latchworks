@@ -51,6 +51,9 @@ export function trnoiseFromDensity(density: number, fmax: number, flicker?: { k:
 /** White thermal-noise current density of a resistor, A/√Hz (one-sided): √(4kT/R). */
 export const resistorNoiseDensity = (ohms: number, celsius = 27) => Math.sqrt((4 * BOLTZMANN * (celsius + 273.15)) / ohms);
 
+/** Gate-oxide capacitance assumed for a transistor whose package has none measured, F/µm². */
+export const ASSUMED_COX = 1e-14;
+
 /** White thermal-noise voltage density of a resistance, V/√Hz (one-sided): √(4kTR). */
 export const voltageNoiseDensity = (ohms: number, celsius = 27) => Math.sqrt(4 * BOLTZMANN * (celsius + 273.15) * ohms);
 
@@ -205,6 +208,8 @@ interface Ctx {
   ntf: number;
   summary: PhaseNoiseInjection;
   assumedDevices: Set<string>;
+  /** Devices whose oxide capacitance was assumed (said once each). */
+  assumedCox: Set<string>;
 }
 
 const deviceParams = (dev: PdkDevice, inst: DeviceInstance) => {
@@ -269,7 +274,12 @@ function injectMos(inst: DeviceInstance, dev: PdkDevice, ctx: Ctx): Instance[] |
     // isolated RC-limited dummy capacitor branch (zero circuit loading; exact ω² spectrum up to fmax).
     const cDum = 1e-15;
     const rDum = 1 / (4 * Math.PI * ctx.o.fmax * cDum);
-    const coxPerUm2 = 1.0e-14; // ~10 fF/µm² typical CMOS gate oxide capacitance
+    // The channel's oxide capacitance per area, measured from the package's models (tools/measure-noise.ts).
+    const coxPerUm2 = noise.cox ?? ASSUMED_COX;
+    if (measured && noise.cox === undefined && !ctx.assumedCox.has(dev.id)) {
+      ctx.assumedCox.add(dev.id);
+      ctx.summary.assumed.push(`${dev.id}: induced gate noise with an assumed oxide capacitance of ${ASSUMED_COX * 1e15} fF/µm²; the package has no measured one. Run node tools/measure-noise.ts ${ctx.pdk.id} --write.`);
+    }
     const cgs = (2 / 3) * coxPerUm2 * wm * l;
     const igSrc = `pnigv_${id}`, igMid = `pnigm_${id}`, igCap = `pnigc_${id}`;
     const kT = BOLTZMANN * (ctx.o.celsius + 273.15);
@@ -423,7 +433,7 @@ export function injectPhaseNoise(circuit: Circuit, pdk: Pdk, opts: PhaseNoiseInj
   const nt = 1 / (2 * opts.fmax);
   const ntf = Math.max(nt, opts.stop > 0 ? opts.stop / FLICKER_MAX_SAMPLES : nt);
   const summary: PhaseNoiseInjection = { resistors: 0, pdkResistors: 0, mos: 0, bjt: 0, flicker: 0, gateBase: 0, fmaxHz: opts.fmax, flickerFmaxHz: null, extraDensity: null, scale: opts.scale, assumed: [], skipped: [] };
-  const ctx: Ctx = { pdk, o: { fmax: opts.fmax, scale: opts.scale, celsius: opts.celsius, stop: opts.stop, devices: opts.devices ?? true, flicker: opts.flicker ?? true, gateBaseNoise: opts.gateBaseNoise ?? true }, nt, ntf, summary, assumedDevices: new Set() };
+  const ctx: Ctx = { pdk, o: { fmax: opts.fmax, scale: opts.scale, celsius: opts.celsius, stop: opts.stop, devices: opts.devices ?? true, flicker: opts.flicker ?? true, gateBaseNoise: opts.gateBaseNoise ?? true }, nt, ntf, summary, assumedDevices: new Set(), assumedCox: new Set() };
   const subcircuits: Subcircuit[] = (circuit.subcircuits ?? []).map((s) => ({ ...s, instances: injectList(s.instances, ctx, s.name) as Subcircuit["instances"] }));
   const instances = injectList(circuit.instances, ctx, "");
   if (opts.extra && opts.extra.density > 0) {

@@ -1016,7 +1016,7 @@ export function findDevice(pdk: Pdk, ref: string): PdkDevice {
  * - `resistor`: R = (rsh·l + rc) / (w − dw) / m, for its thermal noise 4kT/R.
  */
 export type PdkDeviceNoise =
-  | { kind: "mos"; lengths: PdkMosNoiseTable[]; ef?: number; celsius: number; measured: string }
+  | { kind: "mos"; lengths: PdkMosNoiseTable[]; ef?: number; /** Gate-oxide capacitance of the channel, F/µm² (from the models' Cgg in strong inversion). */ cox?: number; celsius: number; measured: string }
   | { kind: "bjt"; flicker?: { kf: number; af: number; ef: number }; rb?: number; celsius: number; measured: string }
   | { kind: "resistor"; resistance: { rsh: number; rc: number; dw: number }; celsius: number; measured: string };
 

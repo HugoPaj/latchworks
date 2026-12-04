@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { loadPdk } from "../core/pdk-node.ts";
 import { buildNetlist, type Circuit } from "../core/netlist.ts";
 import { ekvShape, ELECTRON, flickerDensity, genericMosNoise, injectPhaseNoise, mosNoise, pdkResistance, resistorNoiseDensity, trnoiseFromDensity, whiteDensity } from "../core/device-noise.ts";
-import { copySpectra, fitSpectrum, mosLengths, noiseFromPoints, resistanceFit } from "../core/noise-measure.ts";
+import { copySpectra, coxFromGateCaps, fitSpectrum, mosLengths, noiseFromPoints, resistanceFit } from "../core/noise-measure.ts";
 import { transientPhaseNoise } from "../core/rf-phase-noise.ts";
 import { writeNoise } from "../tools/measure-noise.ts";
 import { gaussian } from "./rf-cells.ts";
@@ -39,6 +39,9 @@ test("every transistor and resistor of every package carries measured noise", ()
       assert.match(n.measured, /^ngspice .* models at 27 °C/);
       if (dev.kind === "nmos" || dev.kind === "pmos") {
         assert.equal(n.kind, "mos");
+        // The oxide capacitance the induced gate noise uses: from the models, 1.5 to 15 fF/µm² (thick to thin oxide).
+        const cox = (n as { cox?: number }).cox;
+        assert.ok(cox !== undefined && cox > 1.5e-15 && cox < 15e-15, `${pdk.id} ${dev.id} oxide capacitance ${cox}: run node tools/measure-noise.ts ${pdk.id} --write`);
         // 4kT·γ·gm with gm below its weak-inversion bound Id/UT and γ from ⅓ to 3: S_id within [0.001·2q·Id, 12·q·Id] (series resistance lowers it in wide devices at high current).
         // At the default size, from 10 nA to 100 µA per square.
         const w = dev.params.w.default, l = dev.params.l.default;
@@ -172,6 +175,27 @@ test("a transistor without measured noise gets the generic estimate and the resu
   assert.equal(injection.mos, 1);
   assert.equal(injection.flicker, 0);
   assert.match(injection.assumed.join(" "), new RegExp(`${nmos.id}: no measured noise.*measure-noise`));
+});
+
+test("the oxide capacitance is the slope of Cgg against length, and a package without one is said to be assumed", () => {
+  // Cgg = Cox·W·L plus 3 fF of overlap: the slope leaves the overlap out; one length alone cannot.
+  const cgg = (l: number) => 8e-15 * 2 * l + 3e-15;
+  assert.equal(coxFromGateCaps(2, [{ l: 0.5, cgg: cgg(0.5) }, { l: 2, cgg: cgg(2) }, { l: 5, cgg: -cgg(5) }]), 8e-15);
+  assert.ok(coxFromGateCaps(2, [{ l: 0.5, cgg: cgg(0.5) }])! > 8e-15);
+  assert.equal(coxFromGateCaps(2, [{ l: 1, cgg: NaN }]), null);
+  const pdk = structuredClone(pdks[0]);
+  const nmos = pdk.devices.find((d) => d.kind === "nmos")!;
+  const circuit: Circuit = { format: "latchworks.circuit/0", name: "t", ground: "0", instances: [{ id: "M1", device: nmos.id, conn: { d: "a", g: "a", s: "0", b: "0" } }], analyses: [] };
+  const o = { fmax: 1e10, scale: 1, celsius: 27, stop: 1e-7 };
+  const withCox = injectPhaseNoise(circuit, pdk, o);
+  assert.deepEqual(withCox.injection.assumed, []);
+  const gateNoise = (c: Circuit) => (c.instances.find((i) => i.id === "pnig_M1") as { expr: string }).expr;
+  // Half the capacitance: the induced gate current (∝ Cgs) falls by ln 2 in every table entry.
+  const stored = (nmos.noise as { cox: number }).cox;
+  (nmos.noise as { cox?: number }).cox = stored / 2;
+  assert.notEqual(gateNoise(injectPhaseNoise(circuit, pdk, o).circuit), gateNoise(withCox.circuit));
+  delete (nmos.noise as { cox?: number }).cox;
+  assert.match(injectPhaseNoise(circuit, pdk, o).injection.assumed.join(" "), new RegExp(`${nmos.id}: induced gate noise with an assumed oxide capacitance of 10 fF/µm².*measure-noise`));
 });
 
 test("noise fits: a spectrum's white and 1/f parts, a resistor's sheet and end resistance, a bipolar's base 1/f", () => {

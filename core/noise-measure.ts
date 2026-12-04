@@ -15,6 +15,7 @@
 
 import { buildNetlist, type Circuit, type Instance } from "./netlist.ts";
 import { ELECTRON, mosNoise } from "./device-noise.ts";
+import { opPlan, readOp } from "./oppoint.ts";
 import { findDevice, type Pdk, type PdkDevice, type PdkDeviceNoise, type PdkMosNoiseTable } from "./pdk.ts";
 import type { LoadedPdk } from "./pdk-node.ts";
 
@@ -176,6 +177,36 @@ export function fitSpectrum(f: ArrayLike<number>, s: ArrayLike<number>, fixedE?:
     if (err < best.err) best = { sw, k, e, err };
   }
   return best;
+}
+
+/**
+ * The circuit that reads a MOSFET's gate capacitance: one device per length, gate at the full
+ * supply and every other pin on ground (strong inversion, no drain voltage), so Cgg is the oxide
+ * over the whole channel plus the overlaps.
+ */
+export function gateCapCircuit(pdk: Pdk, dev: PdkDevice, w: number, lengths: number[]): Circuit {
+  const sign = dev.kind === "pmos" ? -1 : 1;
+  const instances: Instance[] = [{ id: "VG", source: "voltage", conn: { p: "g", n: "0" }, dc: sign * supplyOf(pdk, dev) }];
+  lengths.forEach((l, k) => {
+    const conn: Record<string, string> = {};
+    for (const p of dev.pins) conn[p.name] = "0";
+    conn[pin(dev, "gate")] = "g";
+    instances.push({ id: `MC${k}`, device: dev.id, conn, params: { ...defaults(dev), w, l } });
+  });
+  return { format: "latchworks.circuit/0", name: `cgg_${dev.id}`, ground: "0", instances, analyses: [{ type: "op" }] };
+}
+
+/**
+ * Oxide capacitance per channel area, F/µm², from Cgg at the given lengths (µm) and width `w` (µm):
+ * the slope of Cgg against L between the two longest (the overlaps and edge terms cancel), or
+ * Cgg / (W·L) when there is one length only. Null when the values give no positive capacitance.
+ */
+export function coxFromGateCaps(w: number, points: { l: number; cgg: number }[]): number | null {
+  const ok = points.filter((p) => Number.isFinite(p.cgg) && Math.abs(p.cgg) > 0 && p.l > 0).map((p) => ({ l: p.l, cgg: Math.abs(p.cgg) })).sort((a, b) => a.l - b.l);
+  if (!ok.length || !(w > 0)) return null;
+  const b = ok[ok.length - 1], a = ok[ok.length - 2];
+  const cox = a && b.l > a.l ? (b.cgg - a.cgg) / (w * (b.l - a.l)) : b.cgg / (w * b.l);
+  return cox > 0 && Number.isFinite(cox) ? Number(cox.toPrecision(4)) : null;
 }
 
 /** The gate lengths a MOSFET is measured at: its default and 2, 4, 10 and 30 times it, within its limits (and its offered values), up to 10 µm. */
@@ -340,6 +371,22 @@ export async function measureDeviceNoise(pdk: LoadedPdk, deviceId: string): Prom
   const points = raw.map(toPoint);
   const result = noiseFromPoints(dev, points, `${how}, ${mos ? "drain" : "base"} current at ${control.length} biases`, w);
   if (!mos || result.noise?.kind !== "mos") return result;
+  // Oxide capacitance, for the induced gate noise: Cgg in strong inversion at the lengths of the tables.
+  try {
+    const ls = result.noise.lengths.map((t) => t.l);
+    const circuit = gateCapCircuit(pdk, dev, w, ls);
+    const run = runNetlist(buildNetlist(circuit, pdk, { temperature: NOISE_CELSIUS, save: "nets" }), pdk);
+    const opPlot = run.plots[0];
+    const values = readOp(opPlan(circuit, pdk).entries, (name) => columnOf(opPlot, name)?.[0]);
+    const cox = coxFromGateCaps(w, ls.map((l, k) => ({ l, cgg: values.find((v) => v.path === `MC${k}`)?.values.find(([key]) => key === "cgg")?.[1] ?? NaN })));
+    if (cox !== null) {
+      const text = `${result.quality}; Cox ${(cox * 1e15).toFixed(2)} fF/µm²`;
+      result.noise = { ...result.noise, cox, measured: result.noise.measured.replace(result.quality, text) };
+      result.quality = text;
+    }
+  } catch {
+    // No gate capacitance from these models: the injection then assumes one and says so.
+  }
   // Width: the same at four times the width (default length) should be four times the noise.
   const l0 = dev.params.l.default;
   const wp = dev.params.w;

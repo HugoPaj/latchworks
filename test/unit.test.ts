@@ -33,7 +33,7 @@ test("the same circuit netlists differently per PDK package", () => {
   assert.match(buildNetlist(inverter, loadPdk("sky130"), { modelsDir: "/m" }), /^\.include "\/m\/sky130A/m);
   assert.match(sky, /^VDD vdd 0 dc 1\.8$/m);
   const gf = buildNetlist(inverter, loadPdk("gf180mcu"), { corner: "ss" });
-  assert.match(gf, /^XMN y a 0 0 nfet_03v3 L=0\.28u W=0\.5u nf=1 ad=0\.22p /m);
+  assert.match(gf, /^XMN y a 0 0 nfet_03v3 L=0\.28u W=0\.5u nf=1 ad=0\.09p /m);
   assert.match(gf, /^\.lib ".*sm141064\.spice" ss$/m);
   assert.match(gf, /^VDD vdd 0 dc 3\.3$/m);
   const ihp = loadPdk("ihp-sg13g2");

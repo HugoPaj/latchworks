@@ -581,7 +581,8 @@ adds `trnoise` sources (times `scale`, taken off again) at the top level and ins
 subcircuit: each resistor's 4kT/R (a package resistor's R from its measured `noise`), each MOSFET's
 white and 1/f drain noise and each bipolar's 2q·Ic, 2q·Ib and base 1/f noise. These are B-sources that follow the
 device's current through the cycle, through a sense source in series with its drain or collector,
-read from the package's `noise` tables (`PdkDevice.noise`, measured with ngspice `.noise` by
+read from the package's `noise` tables (`PdkDevice.noise`, with a MOSFET's oxide capacitance `cox` for the
+induced gate noise, from Cgg in strong inversion; measured with ngspice `.noise` by
 `core/noise-measure.ts` / `node tools/measure-noise.ts [pdk] --write`). The run's `injection`
 lists what was modelled, what was assumed and what was left out, with the bandwidths. White sources run to `fmax`
 (default 1 / (4 × step); a warning below 2·f0), and the 1/f sources use at most 2^20 samples.
