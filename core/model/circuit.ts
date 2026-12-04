@@ -199,11 +199,13 @@ function ensureBlockSubckt(
 
   const childInstances = buildInstances(child, childConn, childVars, false, ctx, [...trail, child.id]) as Subcircuit["instances"];
   const childCouplings = cellCouplings(child);
+  const childOffChip = cellScope(child).offChip;
   ctx.subcircuits.push({
     name,
     ports: defaultSpicePorts,
     instances: childInstances,
     ...(childCouplings.length ? { couplings: childCouplings } : {}),
+    ...(childOffChip?.length ? { offChip: childOffChip } : {}),
   });
   return { subcktName: name, spicePortOrder: defaultSpicePorts };
 }

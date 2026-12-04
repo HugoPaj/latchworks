@@ -1032,6 +1032,11 @@ export function modelSetLines(pdk: Pdk, deviceIds: Iterable<string>, corner: str
   return lines;
 }
 
+/** The package with each device written as its `lvs` line, where it has one: how the PDK's extraction names it. */
+export function lvsNaming(pdk: Pdk): Pdk {
+  return pdk.devices.some((d) => d.lvs) ? { ...pdk, devices: pdk.devices.map((d) => (d.lvs ? { ...d, spice: d.lvs } : d)) } : pdk;
+}
+
 export function findDevice(pdk: Pdk, ref: string): PdkDevice {
   const id = pdk.defaultDevices[ref] ?? ref;
   const dev = pdk.devices.find((d) => d.id === id);

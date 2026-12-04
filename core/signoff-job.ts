@@ -6,7 +6,7 @@
 import { chipCircuit } from "./chip-parts.ts";
 import { exportGds, extractLayout, flattenBlocks, isShortedMos, schematicDevices, type LayoutCell } from "./layout.ts";
 import { buildNetlist, type Circuit, type DeviceInstance, type Subcircuit } from "./netlist.ts";
-import { fingerKey, findDevice } from "./pdk.ts";
+import { fingerKey, findDevice, lvsNaming } from "./pdk.ts";
 import { chipCore, padRingCircuit } from "./pad-ring.ts";
 import { harnessCircuit } from "./harness.ts";
 import { flattenLayout, refBoxOf } from "./layout-spatial.ts";
@@ -114,8 +114,7 @@ export function lvsSchematicNetlist(circuit: Circuit, pdk: Pdk, cell: string, po
   const dut = circuit.instances as Subcircuit["instances"];
   const sub: Subcircuit = { name: cell, ports: ports.filter((p) => p !== circuit.ground), instances: dut };
   // A device with an `lvs` line is written the way the PDK's extraction writes it.
-  const lvsPdk: Pdk = { ...pdk, devices: pdk.devices.map((d) => (d.lvs ? { ...d, spice: d.lvs } : d)) };
-  const deck = buildNetlist({ ...circuit, name: cell, subcircuits: [...(circuit.subcircuits ?? []), sub], instances: [], analyses: [] }, lvsPdk).split("\n");
+  const deck = buildNetlist({ ...circuit, name: cell, subcircuits: [...(circuit.subcircuits ?? []), sub], instances: [], analyses: [] }, lvsNaming(pdk)).split("\n");
   const first = deck.findIndex((l) => new RegExp(`^\\.subckt\\s+${cell}(\\s|$)`, "i").test(l));
   let last = -1;
   deck.forEach((l, i) => {

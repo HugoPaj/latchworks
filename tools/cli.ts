@@ -361,11 +361,13 @@ async function cmdSim(a: Args, io: Io): Promise<number> {
     try {
       // --engine wins; otherwise the engine the cell's settings choose.
       const cellEngine: SimulatorEngine = typeof a.flags.engine === "string" ? engine : (cell.sim.engine ?? "ngspice");
-      // --post-layout: the generated layout's extraction in place of the laid-out devices.
+      // --post-layout: the layout's extraction in place of the laid-out devices: the cell's saved
+      // layout (the core of one placed in a harness), else a generated one.
       let transform: ((c: Circuit) => Circuit) | undefined;
       if (a.flags["post-layout"]) {
         const circuit = toCircuit(cell, env).circuit;
-        const layout = generateLayoutFromCell(circuit, { pdk });
+        const saved = cell.layout && !cell.layout.chip ? (cell.layout.harness ? harnessCore(cell.layout) : cell.layout) : undefined;
+        const layout = saved ?? generateLayoutFromCell(circuit, { pdk });
         const pex = extractParasiticSubckt(circuit, layout, { pdk }, { ports: backAnnotatePorts(circuit) });
         transform = (c) => backAnnotate(c, pex);
       }

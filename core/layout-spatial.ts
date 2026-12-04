@@ -553,6 +553,9 @@ export function flattenLayout(layout: LayoutCell, opts: FlattenOptions = {}, tra
   const opaque: OpaqueInstance[] = [...(layout.opaque ?? [])];
   const notes = [...layout.notes];
   const boxes: Box[] = [layout.bbox];
+  // For the foundry tools a net the cell names with its own pin keeps that one name: a placed
+  // cell's labels on it would be more ports of the same name, which Magic renames apart (VGND_uq1).
+  const ownPins = new Set(keep ? [] : layout.pins.map((p) => p.net));
   for (const ref of layout.refs) {
     const def = layout.library?.[ref.cell];
     if (!def) {
@@ -575,12 +578,12 @@ export function flattenLayout(layout: LayoutCell, opts: FlattenOptions = {}, tra
     for (const l of child.labels) {
       const t = net(l.text);
       const isPort = !!ref.nets && Object.prototype.hasOwnProperty.call(ref.nets, l.text);
-      if (t === null || (!keep && !isPort)) continue;
+      if (t === null || (!keep && !isPort) || ownPins.has(t)) continue;
       labels.push({ ...l, text: t, ...tp(l.x, l.y) });
     }
     for (const p of child.pins) {
       const t = net(p.net);
-      if (t === null) continue;
+      if (t === null || ownPins.has(t)) continue;
       const c = tp((p.x1 + p.x2) / 2, (p.y1 + p.y2) / 2);
       labels.push({ text: t, layer: p.layer, x: c.x, y: c.y });
     }

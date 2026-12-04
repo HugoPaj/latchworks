@@ -2688,7 +2688,7 @@
           "spacing": 400,
           "margin": 2000
         },
-        "requirements": ["Tiny Tapeout's analog specification (https://tinytapeout.com/specs/analog/): the path from each ua pin to its pad has under 500 Ω and 5 pF and carries at most 4 mA; design for that, the layout cannot show it.", "Run Tiny Tapeout's own precheck (tt-support-tools, PDK sky130A) on the submission folder before submitting: node tools/tt-precheck.ts run <folder>."],
+        "requirements": ["Tiny Tapeout's analog specification (https://tinytapeout.com/specs/analog/): the path from each ua pin to its pad has under 500 Ω and 5 pF and carries at most 4 mA; design for that, the layout cannot show it.", "Run Tiny Tapeout's own precheck (tt-support-tools, PDK sky130A) on the submission folder before submitting: node tools/tt-precheck.ts run <folder> --pdk sky130."],
         "stripes": {"layer": "MET5", "width": 2000, "minWidth": 1200, "inset": 5000, "reach": 10000, "spacing": 1000, "source": "Tiny Tapeout's analog specification, Power pins (https://tinytapeout.com/specs/analog/): vertical met4 stripes starting within the bottom 10 µm and reaching the top 10 µm, at least 1.2 µm wide; tt-support-tools precheck/pin_check.py; the 5 µm inset and 2 µm width are those of tt-support-tools' magic_init_project.tcl"},
         "tie": {"net": "VGND", "pins": ["uo_out[", "uio_out[", "uio_oe["], "source": "Tiny Tapeout's analog specification, Pin locations: connect any unused uo_out, uio_out and uio_oe pins to GND"},
         "analogUsable": 6,
@@ -3617,7 +3617,7 @@
         "variables": {
           "input": "{gds}",
           "report": "{report}",
-          "topcell": "{cell}",
+          "top_cell": "{cell}",
           "feol": "true",
           "beol": "true",
           "offgrid": "true"

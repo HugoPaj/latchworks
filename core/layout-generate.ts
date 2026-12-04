@@ -4,7 +4,7 @@
 // rows with the channel between; or symmetric about an axis), joined by a channel router, with
 // pins and labels. Pure; nothing here names a specific PDK.
 
-import { chipScope } from "./chip-parts.ts";
+import { chipScope, joinProbeNets } from "./chip-parts.ts";
 import type { Circuit, DeviceInstance } from "./netlist.ts";
 import { findDevice, type PdkDevice } from "./pdk.ts";
 import { foundryCellMismatch } from "./foundry-cells.ts";
@@ -90,7 +90,8 @@ export interface GenerateOptions {
  * sources and behavioural parts have no layout and are listed in `notes`.
  */
 export function generateLayoutFromCell(circuit: Circuit, env: LayoutEnv, opts: GenerateOptions = {}): LayoutCell {
-  return generateCell(circuit, env, opts, []);
+  // A loop probe is a plain wire on the chip: its two nets are drawn as one.
+  return generateCell(joinProbeNets(circuit), env, opts, []);
 }
 
 /** The nets a block's sub-cell brings out: its ports, then the ground and global nets it uses. */

@@ -458,12 +458,23 @@ export function harnessCircuit(circuit: Circuit, layout: LayoutCell): Circuit {
   for (const [pin, net] of Object.entries(hp.connections)) map.set(net, pin);
   for (const [name, net] of Object.entries(hp.power)) map.set(net, name);
   const r = (n: string) => map.get(n) ?? n;
+  // Inside a block only the supplies are the harness's (a block reaches them by their global
+  // names); its own nets keep theirs, even when one is called like a wired net of the cell.
+  const globals = new Set(circuit.globals ?? []);
+  const supply = (n: string) => (n === "0" || n === circuit.ground || globals.has(n) ? r(n) : n);
+  type Inst = Circuit["instances"][number];
+  const renamed = <T extends Inst>(list: readonly T[], f: (n: string) => string): T[] =>
+    list.map((i) => ("nets" in i && Array.isArray(i.nets) ? { ...i, nets: i.nets.map(f) } : "conn" in i ? { ...i, conn: Object.fromEntries(Object.entries(i.conn).map(([k, v]) => [k, f(v)])) } : i)) as T[];
+  const supplies = [...globals, circuit.ground].filter((n) => map.has(n)).map(r);
   return {
     ...circuit,
     // The ground keeps its simulator name: a netlist writes the ground as node 0, and the decks
     // must see the harness's own name for it instead.
     ground: circuit.ground,
-    instances: circuit.instances.map((i) => ("nets" in i && Array.isArray(i.nets) ? { ...i, nets: i.nets.map(r) } : "conn" in i ? { ...i, conn: Object.fromEntries(Object.entries(i.conn).map(([k, v]) => [k, r(v)])) } : i)) as Circuit["instances"],
+    instances: renamed(circuit.instances, r),
+    ...(circuit.subcircuits ? { subcircuits: circuit.subcircuits.map((s) => ({ ...s, instances: renamed(s.instances, supply) })) } : {}),
+    // The supplies under their new names stay global, so opening the blocks keeps them one net.
+    ...(supplies.length || circuit.globals ? { globals: [...new Set([...(circuit.globals ?? []).map(r), ...supplies])] } : {}),
     ...(circuit.ports ? { ports: circuit.ports.map(r) } : {}),
   };
 }

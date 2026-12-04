@@ -6,12 +6,13 @@
 
 import { chipCircuit } from "./chip-parts.ts";
 import { harnessSubmission, harnessSubmissionProblems } from "./harness-submission.ts";
+import { harnessCircuit } from "./harness.ts";
 import { runTapeoutPrecheck, shuttleOffered, SHUTTLE_TEMPLATES, type PrecheckOptions, type PrecheckResult, type ShuttleTemplate } from "./digital-flow.ts";
 import { layoutArea, layoutToGds, runDrc, type DrcViolation, type GdsExportOptions, type LayoutCell, type LvsReport } from "./layout.ts";
 import { writeGds } from "./gds.ts";
 import { generateLef, generateLiberty, guessPin, characterizeLibertyAnalytical, type LefOptions, type LibertyLibrary } from "./macro-char.ts";
 import { buildNetlist, type Circuit, type Subcircuit } from "./netlist.ts";
-import type { Pdk } from "./pdk.ts";
+import { lvsNaming, type Pdk } from "./pdk.ts";
 import { formatTouchstone, rfResultToTouchstone, summarizeRf, touchstoneToRfResult, type RfResult, type TouchstoneData } from "./touchstone.ts";
 
 // =====================================================================================
@@ -345,9 +346,12 @@ const safe = (s: string) => s.replace(/[^A-Za-z0-9_.-]/g, "_") || "design";
 
 /** The schematic of a circuit as a single `.subckt` (model includes and the testbench left out: sources, probes, loads, off-chip parts). */
 export function circuitToSpiceSubckt(circuit: Circuit, pdk: Pdk, ports: string[], name = circuit.name): string {
-  const dut = chipCircuit(circuit).instances as Subcircuit["instances"];
-  const sub: Subcircuit = { name: safe(name), ports: ports.filter((p) => p !== circuit.ground), instances: dut };
-  const deck = buildNetlist({ ...circuit, name: safe(name), subcircuits: [...(circuit.subcircuits ?? []), sub], instances: [], analyses: [] }, pdk);
+  // The chip alone: the testbench left out of the cell and of every block, each probe a wire;
+  // the supplies passed to each block as ports (see `globalsAsPorts`).
+  const chip = globalsAsPorts(chipCircuit(circuit));
+  const sub: Subcircuit = { name: safe(name), ports: ports.filter((p) => p !== circuit.ground), instances: chip.instances as Subcircuit["instances"] };
+  // Devices under the names the PDK's extraction gives them, so the file is what LVS compares a layout with.
+  const deck = buildNetlist({ ...chip, name: safe(name), subcircuits: [...(chip.subcircuits ?? []), sub], instances: [], analyses: [] }, lvsNaming(pdk));
   const lines = deck.split("\n");
   const first = lines.findIndex((l) => /^\.subckt\b/i.test(l));
   let last = -1;
@@ -357,6 +361,38 @@ export function circuitToSpiceSubckt(circuit: Circuit, pdk: Pdk, ports: string[]
   const body = first >= 0 && last >= first ? lines.slice(first, last + 1) : [];
   const globalGround = circuit.ground !== "0" ? [`* ground net "${circuit.ground}" is node 0`] : [];
   return [`* ${safe(name)}: schematic netlist (Latchworks) | PDK ${pdk.id} ${pdk.version}`, `* Device models: include the ${pdk.manifest.name} model library before this file.`, ...globalGround, ...body, ""].join("\n");
+}
+
+/**
+ * The circuit with each global net (other than ground) a port of every block that uses it, in
+ * itself or in a block inside, and passed in by name; no globals left. A netlist written so needs
+ * no `.global` line, which LVS tools read differently: Netgen keeps a global net apart from a
+ * port of the same name, so a top cell whose supply pin is also global would leave that pin open.
+ */
+export function globalsAsPorts(circuit: Circuit): Circuit {
+  const globals = (circuit.globals ?? []).filter((g) => g !== circuit.ground);
+  if (!globals.length || !circuit.subcircuits?.length) return circuit;
+  type Inst = Circuit["instances"][number];
+  const netsOf = (i: Inst): string[] => ("nets" in i && Array.isArray(i.nets) ? i.nets : "conn" in i && i.conn ? Object.values(i.conn as Record<string, string>) : []);
+  const byName = new Map(circuit.subcircuits.map((s) => [s.name, s]));
+  const uses = new Map<string, string[]>();
+  const used = (name: string, trail: string[] = []): string[] => {
+    if (uses.has(name)) return uses.get(name)!;
+    const s = byName.get(name);
+    if (!s || trail.includes(name)) return [];
+    const own = new Set(s.instances.flatMap(netsOf));
+    for (const i of s.instances) if ("block" in i) for (const g of used(i.block, [...trail, name])) own.add(g);
+    const list = globals.filter((g) => own.has(g) && !s.ports.includes(g));
+    uses.set(name, list);
+    return list;
+  };
+  const pass = <T extends Inst>(list: readonly T[]): T[] => list.map((i) => ("block" in i && used(i.block).length ? { ...i, nets: [...i.nets, ...used(i.block)] } : i));
+  return {
+    ...circuit,
+    globals: (circuit.globals ?? []).filter((g) => !globals.includes(g)),
+    instances: pass(circuit.instances),
+    subcircuits: circuit.subcircuits.map((s) => ({ ...s, ports: [...s.ports, ...used(s.name)], instances: pass(s.instances) })),
+  };
 }
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -523,7 +559,9 @@ export function buildTapeoutBundle(input: TapeoutBundleInput): TapeoutBundleResu
   }
   if (want("spice")) {
     const ports = input.designPorts ?? (layout.ports.length ? layout.ports : layout.pins.map((p) => p.net));
-    const spice = input.spice ?? (input.circuit ? circuitToSpiceSubckt(input.circuit, pdk, ports, name) : undefined);
+    // A core in a harness: its nets under the names of the harness pins they are wired to.
+    const circuit = input.circuit && layout.harness ? harnessCircuit(chipCircuit(input.circuit), layout) : input.circuit;
+    const spice = input.spice ?? (circuit ? circuitToSpiceSubckt(circuit, pdk, ports, name) : undefined);
     if (spice) put(`spice/${name}.spice`, "spice", spice);
   }
   if (want("pex") && input.pexSpice) put(`spice/${name}_pex.spice`, "pex", input.pexSpice);

@@ -102,6 +102,13 @@ for (const pdk of PDKS) {
     assert.equal(lvs.counts.schematicDevices, 10);
     const nets = extractLayout(layout).nets.map((n) => n.name);
     for (const n of ["X1/n1", "X2/n1", "y1", "y2", "z"]) assert.ok(nets.includes(n), `${n} in ${nets.join(", ")}`);
+    // For the foundry tools a net the parent names with its own pin is named once: the placed
+    // cells' labels on it would be more ports of one name, which Magic renames apart (vdd_uq1).
+    const flat = flattenLayout(layout, { internalLabels: false });
+    for (const net of new Set(layout.pins.map((p) => p.net))) {
+      const own = layout.labels.filter((l) => l.text === net).length;
+      assert.equal(flat.labels.filter((l) => l.text === net).length, own, `${net}: only the parent's own labels`);
+    }
     // Swapping which nets X2 joins is an LVS error.
     const swapped = editRef(layout, "X2", { nets: { ...layout.refs![1].nets!, a: "c", b: "y1" } });
     assert.equal(runLvs(circuit, swapped, { pdk }).verdict, "mismatch");

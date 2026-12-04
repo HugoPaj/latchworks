@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { chipCircuit, chipPartsNote, chipScope, listIds } from "../core/chip-parts.ts";
+import { chipCircuit, chipPartsNote, chipScope, joinProbeNets, listIds } from "../core/chip-parts.ts";
 import { generateLayoutFromCell, lvsVerdictText, runLvs } from "../core/layout.ts";
 import type { Circuit, Instance } from "../core/netlist.ts";
 import { loadPdk } from "../core/pdk-node.ts";
@@ -115,4 +115,55 @@ test("a cell made only of PDK devices (and its testbench) is LVS clean", () => {
     assert.equal(lvs.verdict, "clean", `${id}: ${lvs.summary}`);
     assert.deepEqual(lvs.unlaid.chip, []);
   }
+});
+
+/** A unity-gain buffer: the amplifier's inverting input is the output, through a loop probe. */
+function buffer(): Circuit {
+  return {
+    format: "latchworks.circuit/0",
+    name: "buf",
+    ground: "0",
+    globals: ["vdd"],
+    ports: ["inp", "out"],
+    instances: [
+      mos("M1", nmos, "o1", "fb", "t", "0"),
+      mos("M2", nmos, "out", "inp", "t", "0"),
+      mos("M3", pmos, "o1", "o1", "vdd", "vdd"),
+      mos("M4", pmos, "out", "o1", "vdd", "vdd"),
+      mos("M5", nmos, "t", "vdd", "0", "0"),
+      { id: "IP", probe: true, conn: { p: "out", n: "fb" } } as Instance,
+    ],
+    analyses: [],
+  };
+}
+
+test("a loop probe is a wire on the chip: the generator draws its two nets as one, keeping the port's name, and LVS compares them so", () => {
+  const c = buffer();
+  const layout = generateLayoutFromCell(c, { pdk });
+  assert.ok(!layout.ports.includes("fb") && layout.ports.includes("out"), `ports ${layout.ports.join(", ")}: the probe's inner net is not brought out apart`);
+  assert.equal(runLvs(c, layout, { pdk }).verdict, "clean");
+  // A layout that leaves the loop open (the input on a pin of its own) does not match.
+  const open = { ...c, ports: [...c.ports!, "fb"], instances: c.instances.filter((i) => i.id !== "IP") };
+  assert.notEqual(runLvs(c, generateLayoutFromCell(open, { pdk }), { pdk }).verdict, "clean");
+  const joined = joinProbeNets(c);
+  const m1 = joined.instances.find((i) => i.id === "M1") as { conn: Record<string, string> };
+  assert.equal(m1.conn[nmos.pins[1].name], "out", "the port keeps its name");
+  assert.equal(joinProbeNets(open), open, "nothing to join: the same circuit");
+});
+
+test("inside a block, the block's own off-chip parts and probes are its testbench too", () => {
+  const inner = buffer();
+  const top: Circuit = {
+    ...inner,
+    name: "top",
+    ports: ["a", "y"],
+    instances: [{ id: "X1", block: "buf", nets: ["a", "y"] } as Instance],
+    subcircuits: [{ name: "buf", ports: ["inp", "out"], instances: [...inner.instances, cap("CL", "out", "0"), cap("CC", "o1", "out")] as never, offChip: ["CC"] }],
+  };
+  const sub = chipCircuit(top).subcircuits![0];
+  assert.deepEqual(sub.instances.map((i) => i.id).sort(), ["M1", "M2", "M3", "M4", "M5"], "the block's port load, off-chip part and probe are gone");
+  const m1 = sub.instances.find((i) => i.id === "M1") as { conn: Record<string, string> };
+  assert.equal(m1.conn[nmos.pins[1].name], "out", "the probe's nets are one inside the block");
+  assert.deepEqual(chipScope(top).testbench, [], "the block's testbench is not the cell's");
+  assert.deepEqual(chipScope(top).chip, []);
 });

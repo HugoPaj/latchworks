@@ -17,7 +17,7 @@ import { checkHarnessWiring } from "../core/chip-ring.ts";
 import { harnessesOf, placeInHarness, suggestHarnessConnections } from "../core/harness.ts";
 import { harnessSubmission, harnessSubmissionProblems, harnessVerilogStub } from "../core/harness-submission.ts";
 import { runTapeoutPrecheck } from "../core/digital-flow.ts";
-import { buildTapeoutBundle } from "../core/tapeout.ts";
+import { buildTapeoutBundle, circuitToSpiceSubckt, globalsAsPorts } from "../core/tapeout.ts";
 import { loadPdk } from "../core/pdk-node.ts";
 import type { Pdk, PdkHarness } from "../core/pdk.ts";
 import { runCli, writeProjectDir } from "../tools/cli.ts";
@@ -183,4 +183,49 @@ test("tt-precheck: reads the report and info.yaml, and says what to install when
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+for (const pdk of withHarness) {
+  test(`${pdk.id}: the bundle's netlist names the harnessed core's nets as its pins, so LVS can compare it with the GDS`, () => {
+    const { circuit, L, s } = placed(pdk);
+    const bundle = buildTapeoutBundle({ layout: L, pdk, shuttle: "tinytapeout", circuit, project: "t", top: "tt_um_lw_inv" });
+    const key = Object.keys(bundle.files).find((k) => /^spice\/[^/]+\.spice$/.test(k) && !k.includes("_pex"))!;
+    const text = new TextDecoder().decode(bundle.files[key] as Uint8Array);
+    const body = text.split("\n").filter((l) => /^X/i.test(l)).join("\n");
+    for (const pin of Object.keys(s.connections)) assert.ok(body.includes(` ${pin} `), `${pin} wired in the body:\n${text}`);
+    for (const supply of Object.keys(s.power)) assert.ok(body.includes(` ${supply} `), `${supply} in the body:\n${text}`);
+    assert.doesNotMatch(text, /^\.global/m);
+  });
+}
+
+test("the netlist of a cell with blocks: the supplies are block ports, the blocks' testbench is left out, devices under their LVS names", () => {
+  const pdk = withHarness[0];
+  const nmos = pdk.devices.find((d) => d.kind === "nmos")!;
+  const res = pdk.devices.find((d) => d.lvs?.includes("{w|p2}"))!;
+  const pins = (d: typeof nmos, nets: string[]) => Object.fromEntries(d.pins.map((p, k) => [p.name, nets[k] ?? nets[nets.length - 1]]));
+  const circuit = {
+    format: "latchworks.circuit/0", name: "top", ground: "0", globals: ["vdd"], ports: ["a", "vdd"], analyses: [],
+    instances: [{ id: "X1", block: "outer", nets: ["a"] }],
+    subcircuits: [
+      { name: "inner", ports: ["x"], instances: [
+        { id: "M1", device: nmos.id, conn: pins(nmos, ["x", "vdd", "0", "0"]), params: { w: 1, l: 0.5 } },
+        { id: "R1", device: res.id, conn: pins(res, ["x", "y", "0"]), params: { w: 1.41, l: 5 } },
+        { id: "CB", passive: "c", value: 1e-12, conn: { p: "y", n: "0" } },
+        { id: "IP", probe: true, conn: { p: "y", n: "x" } },
+      ], offChip: ["CB"] },
+      { name: "outer", ports: ["p"], instances: [{ id: "X2", block: "inner", nets: ["p"] }] },
+    ],
+  } as unknown as Parameters<typeof globalsAsPorts>[0];
+  const g = globalsAsPorts(circuit);
+  assert.deepEqual(g.subcircuits!.map((x) => x.ports), [["x", "vdd"], ["p", "vdd"]], "vdd reaches inner through outer");
+  assert.deepEqual((g.instances[0] as { nets: string[] }).nets, ["a", "vdd"]);
+  assert.deepEqual(g.globals, []);
+  const text = circuitToSpiceSubckt(circuit, pdk, ["a", "vdd"], "top");
+  assert.doesNotMatch(text, /^\.global/m);
+  assert.match(text, /^\.subckt inner x vdd$/m);
+  assert.match(text, /^XX1 a vdd outer$/m);
+  assert.doesNotMatch(text, /^CCB|^VIP/m, "the block's off-chip part and probe are its testbench");
+  const r = text.split("\n").find((l) => /^XR1 /.test(l))!;
+  assert.match(r, /^XR1 x x /, "the probe's two nets are one");
+  assert.match(r, /_1p41 /, `the resistor as the PDK's extraction names it: ${r}`);
 });

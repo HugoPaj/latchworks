@@ -227,3 +227,20 @@ test("cli harness: places, checks, saves and removes; bad pins exit 2 with what 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("the decks see the harness's supply names inside blocks too, and a block's own nets keep theirs", () => {
+  const m = (id: string, conn: Record<string, string>) => ({ id, device: "nmos", conn, params: {} });
+  const circuit = {
+    format: "latchworks.circuit/0", name: "core", ground: "0", globals: ["vdd"], ports: ["y"], analyses: [],
+    instances: [{ id: "X1", block: "buf", nets: ["y"] }, m("M1", { d: "y", g: "vdd", s: "0", b: "0" })],
+    subcircuits: [{ name: "buf", ports: ["out"], instances: [m("M2", { d: "out", g: "y", s: "0", b: "0" }), m("M3", { d: "vdd", g: "vdd", s: "out", b: "0" })] }],
+  } as unknown as Parameters<typeof harnessCircuit>[0];
+  const layout = { harness: { connections: { "ua[0]": "y" }, power: { VPWR: "vdd", VGND: "0" } } } as unknown as LayoutCell;
+  const named = harnessCircuit(circuit, layout);
+  const conn = (list: readonly unknown[], id: string) => (list as { id: string; conn: Record<string, string> }[]).find((i) => i.id === id)!.conn;
+  assert.deepEqual(conn(named.instances, "M1"), { d: "ua[0]", g: "VPWR", s: "VGND", b: "VGND" });
+  assert.deepEqual(conn(named.subcircuits![0].instances, "M2"), { d: "out", g: "y", s: "VGND", b: "VGND" }, "the block's own net y is not the cell's y");
+  assert.deepEqual(conn(named.subcircuits![0].instances, "M3"), { d: "VPWR", g: "VPWR", s: "out", b: "VGND" });
+  assert.ok(named.globals!.includes("VPWR"), "the supply stays global under its new name");
+  assert.equal(named.ground, "0");
+});

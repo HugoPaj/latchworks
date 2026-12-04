@@ -202,6 +202,8 @@ export interface Subcircuit {
   instances: Exclude<Instance, PortInstance>[];
   /** Mutual inductance couplings (K-elements) between inductors inside this subcircuit. */
   couplings?: InductorCoupling[];
+  /** Parts of the block's own cell marked off-chip (`Circuit.offChip`): its testbench, not the chip. */
+  offChip?: string[];
 }
 
 /** A frequency sweep: `points` per decade or octave, or in total for "lin". */

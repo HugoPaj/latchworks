@@ -119,7 +119,7 @@ export function chipScope(circuit: Circuit, opts: ChipScopeOptions = {}, depth =
   for (const inst of circuit.instances) {
     if (!("block" in inst) || !isLaidOut(inst) || !subs.has(inst.block)) continue;
     const sub = subs.get(inst.block)!;
-    const inner = chipScope({ ...circuit, instances: sub.instances, ports: sub.ports, offChip: [] }, opts, depth + 1);
+    const inner = chipScope({ ...circuit, instances: sub.instances, ports: sub.ports, offChip: sub.offChip ?? [] }, opts, depth + 1);
     const pre = (p: UnlaidPart): UnlaidPart => ({ ...p, id: `${inst.id}/${p.id}`, fix: p.fix.replaceAll(p.id, `${inst.id}/${p.id}`) });
     out.chip.push(...inner.chip.map(pre));
   }
@@ -142,19 +142,53 @@ export function chipPartsNote(scope: ChipScope): string {
 
 /**
  * The circuit the chip is: the testbench parts left out, and each loop probe (a short on
- * the chip) replaced by joining its two nets. What LVS compares a layout with.
+ * the chip) replaced by joining its two nets, in the cell and inside every block it uses
+ * (a block's own loads, sources and probes are its testbench too). What LVS compares a layout with.
  */
 export function chipCircuit(circuit: Circuit, scope: ChipScope = chipScope(circuit)): Circuit {
+  const instances = chipInstances(circuit, scope);
+  if (!circuit.subcircuits?.length) return { ...circuit, instances };
+  // Every block (the list holds nested ones too), as `chipScope` sorts its parts: its ports
+  // bound it, and its own cell's off-chip parts are off the chip.
+  const subcircuits = circuit.subcircuits.map((s) => {
+    const inner: Circuit = { ...circuit, instances: s.instances, ports: s.ports, offChip: s.offChip ?? [] };
+    return { ...s, instances: chipInstances(inner, chipScope(inner)) as typeof s.instances };
+  });
+  return { ...circuit, instances, subcircuits };
+}
+
+function chipInstances(circuit: Circuit, scope: ChipScope): Instance[] {
   const drop = new Set(scope.testbench.map((p) => p.id));
+  return probesJoined(circuit, circuit.instances).filter((i) => !drop.has(i.id));
+}
+
+/**
+ * The circuit with each loop probe's two nets joined into one (on the chip a probe is a plain
+ * wire), in the cell and inside every block, keeping the name the outside sees. The probes stay
+ * (on one net); nothing else changes. What the layout generator draws, and LVS compares with.
+ */
+export function joinProbeNets(circuit: Circuit): Circuit {
+  const has = (list: readonly Instance[]) => list.some((i) => "probe" in i);
+  if (!has(circuit.instances) && !(circuit.subcircuits ?? []).some((s) => has(s.instances))) return circuit;
+  return {
+    ...circuit,
+    instances: probesJoined(circuit, circuit.instances),
+    ...(circuit.subcircuits ? { subcircuits: circuit.subcircuits.map((s) => ({ ...s, instances: probesJoined({ ...circuit, ports: s.ports }, s.instances) as typeof s.instances })) } : {}),
+  };
+}
+
+function probesJoined(circuit: Circuit, list: readonly Instance[]): Instance[] {
   const join = new Map<string, string>();
   const find = (n: string): string => (join.has(n) ? find(join.get(n)!) : n);
-  for (const inst of circuit.instances) if ("probe" in inst) {
+  // A probe's two nets become one, keeping the name the outside sees: ground, else a port or global.
+  const outside = new Set([circuit.ground, "0", ...(circuit.globals ?? []), ...(circuit.ports ?? [])]);
+  for (const inst of list) if ("probe" in inst) {
     const a = find(inst.conn.p), b = find(inst.conn.n);
-    if (a !== b) join.set(b === circuit.ground ? a : b, b === circuit.ground ? b : a);
+    if (a === b) continue;
+    const keepB = b === circuit.ground || (outside.has(b) && a !== circuit.ground && !outside.has(a));
+    join.set(keepB ? a : b, keepB ? b : a);
   }
+  if (!join.size) return [...list];
   const map = (n: string) => find(n);
-  const instances = circuit.instances
-    .filter((i) => !drop.has(i.id))
-    .map((i) => ("block" in i ? { ...i, nets: i.nets.map(map) } : { ...i, conn: Object.fromEntries(Object.entries((i as { conn: Record<string, string> }).conn).map(([k, v]) => [k, map(v)])) })) as Instance[];
-  return { ...circuit, instances };
+  return list.map((i) => ("block" in i ? { ...i, nets: i.nets.map(map) } : { ...i, conn: Object.fromEntries(Object.entries((i as { conn: Record<string, string> }).conn).map(([k, v]) => [k, map(v)])) })) as Instance[];
 }

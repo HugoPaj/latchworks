@@ -4,7 +4,7 @@
 
 import type { Circuit, DeviceInstance } from "./netlist.ts";
 import { findDevice, type DeviceKind, type Pdk } from "./pdk.ts";
-import { chipScope, listIds, type ChipScope, type ChipScopeOptions } from "./chip-parts.ts";
+import { chipScope, joinProbeNets, listIds, type ChipScope, type ChipScopeOptions } from "./chip-parts.ts";
 import { fingerKey, paramsOf, type LayoutCell, type LayoutEnv } from "./layout-types.ts";
 import { extractLayout, type ExtractedDevice, type Extraction, type TermRole } from "./layout-extract.ts";
 import { checkChipRing, checkHarnessWiring } from "./chip-ring.ts";
@@ -303,7 +303,8 @@ export function runLvs(circuit: Circuit, layout: LayoutCell, env: LayoutEnv): Lv
   const ex = extractLayout(layout, env.pdk);
   // Dummy transistors (every terminal on one net) are left out on both sides, as the foundry
   // decks' "purge shorted devices" options do.
-  const allSch = schematicDevices(circuit, env.pdk);
+  // A loop probe is a plain wire on the chip: its two nets are one, as the foundry decks see them.
+  const allSch = schematicDevices(joinProbeNets(circuit), env.pdk);
   const sch = allSch.filter((d) => !isShortedMos(d));
   const dummies = { layout: ex.devices.filter((d) => d.dummy).reduce((n, d) => n + d.fingers, 0), schematic: allSch.filter(isShortedMos).reduce((n, d) => n + d.fingers, 0) };
   const lay: LvsDevice[] = ex.devices.filter((d) => !d.dummy).map((d) => ({

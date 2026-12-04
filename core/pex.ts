@@ -7,6 +7,7 @@
 
 import { fmt } from "./expr.ts";
 import { buildNetlist, type Circuit, type DeviceInstance, type PassiveInstance, type Subcircuit } from "./netlist.ts";
+import { joinProbeNets } from "./chip-parts.ts";
 import { findDevice, type Pdk, type PinRole } from "./pdk.ts";
 import { LAYER, ROUTING, flatDeviceInstances, flattenLayout, rectilinearView, runLvs, type Box, type ExtractedDevice, type LayerName, type LayoutCell, type LayoutEnv } from "./layout.ts";
 import { SpatialIndex } from "./layout-spatial.ts";
@@ -776,6 +777,8 @@ export function scaleNetParasitics(pex: PexResult, pdk: Pdk, change: { net: stri
  * not ground or global nets, which reach inside by name.
  */
 export function backAnnotatePorts(circuit: Circuit): string[] {
+  // A loop probe is a wire on the chip: the layout has its two nets as one.
+  circuit = joinProbeNets(circuit);
   const defined = new Set((circuit.subcircuits ?? []).map((s) => s.name));
   const laid = (i: Circuit["instances"][number]) => "device" in i || ("block" in i && defined.has(i.block));
   const netsOf = (i: Circuit["instances"][number]) => ("nets" in i && Array.isArray(i.nets) ? i.nets : "conn" in i && i.conn ? Object.values(i.conn as Record<string, string>) : []);
@@ -788,6 +791,9 @@ export function backAnnotatePorts(circuit: Circuit): string[] {
 }
 
 export function backAnnotate(circuit: Circuit, pex: Pick<PexResult, "name" | "ports" | "spice">): Circuit {
+  // The layout draws a loop probe as a wire, so its two nets are one in the extraction too (a
+  // loop-gain analysis through it sees the loop closed inside the layout; read the loop from the schematic).
+  circuit = joinProbeNets(circuit);
   const nets = new Set<string>([circuit.ground, ...(circuit.ports ?? []), ...(circuit.globals ?? [])]);
   for (const i of circuit.instances) {
     if ("conn" in i && i.conn) for (const n of Object.values(i.conn as Record<string, string>)) nets.add(n);
@@ -802,8 +808,12 @@ export function backAnnotate(circuit: Circuit, pex: Pick<PexResult, "name" | "po
   const missing = backAnnotatePorts(circuit).filter((n) => !pex.ports.some((p) => p.toLowerCase() === sanitize(n).toLowerCase()));
   if (missing.length) throw new Error(`The extraction does not bring out ${missing.join(", ")}, which the rest of the circuit drives or loads. Extract with those nets as ports (and pins on them in the layout), then run again.`);
   const defined = new Set((circuit.subcircuits ?? []).map((s) => s.name));
-  const instances = circuit.instances.filter((i) => !("device" in i) && !("block" in i && defined.has(i.block)));
-  return { ...circuit, rawSubckts: [...(circuit.rawSubckts ?? []), pex.spice], instances: [...instances, { id: "PEX", block: pex.name, nets: portNets }] };
+  // A probe now on one net is the wire it stands for (a source shorted on itself stops the
+  // simulator), and a loop-gain analysis through it has no loop left to break.
+  const shorted = new Set(circuit.instances.filter((i) => "probe" in i && i.conn.p === i.conn.n).map((i) => i.id));
+  const instances = circuit.instances.filter((i) => !("device" in i) && !("block" in i && defined.has(i.block)) && !shorted.has(i.id));
+  const analyses = circuit.analyses.filter((a) => !(a.type === "stb" && shorted.has(a.probe)));
+  return { ...circuit, analyses, rawSubckts: [...(circuit.rawSubckts ?? []), pex.spice], instances: [...instances, { id: "PEX", block: pex.name, nets: portNets }] };
 }
 
 export interface NetImpactRow extends NetParasitic {

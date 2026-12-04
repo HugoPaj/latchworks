@@ -121,7 +121,8 @@ export function planRuns(cell: Cell, env: Env, opts: RunOptions): Plan {
   const circuit = opts.transform ? opts.transform(drawn) : drawn;
   const base: NetlistOptions = { corner: opts.corner, temperature: opts.temperature ?? sim.temperature, pinCurrents: !!sim.pinCurrents };
   const hasMain = circuit.analyses.some((a) => a.type !== "stb");
-  const stbSpec = sim.stb?.on ? sim.stb : null;
+  // Loop gain needs its analysis in the circuit run (a post-layout circuit drops it when the layout closes the loop).
+  const stbSpec = sim.stb?.on && circuit.analyses.some((a) => a.type === "stb") ? sim.stb : null;
   const make = (c: typeof circuit, o: NetlistOptions): Pick<PlannedRun, "netlist" | "stability"> => ({
     netlist: hasMain ? buildNetlist(c, env.pdk, o) : "",
     ...(stbSpec ? { stability: buildStabilityNetlists(c, env.pdk, stbSpec.probe, stbSpec, o) } : {}),
