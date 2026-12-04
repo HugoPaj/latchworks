@@ -10,6 +10,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { generateLayoutFromCell, runDrc, runLvs, type LayoutCell } from "../core/layout.ts";
 import { checkHarnessWiring } from "../core/chip-ring.ts";
 import { harnessCircuit, harnessCore, harnessesOf, harnessFrameProblems, harnessNote, parseDefPins, placeInHarness, suggestHarnessConnections } from "../core/harness.ts";
@@ -23,7 +24,7 @@ import { toCircuit } from "../core/model/circuit.ts";
 import { inverterCell } from "../app/src/model/examples.ts";
 import type { Project } from "../core/model/types.ts";
 
-const ROOT = new URL("..", import.meta.url).pathname;
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const withHarness = ["sky130", "gf180mcu"].map((id) => loadPdk(id));
 const fixture = (pdk: Pdk) => readFileSync(join(ROOT, "test/fixtures/harness", `${pdk.id}-tt_analog_1x2.def`), "utf8");
 
