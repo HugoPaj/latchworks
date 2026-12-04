@@ -18,17 +18,22 @@ test("assertSafeDir and isBlockedNormalizedPath mirror versions.rs protected dir
   assert.equal(assertSafeDir(tmp), tmp);
 
   // OS system dirs and sensitive dotfiles are refused.
-  for (const bad of ["/etc", "/etc/passwd", "/usr/local", "/root", join(homedir(), ".ssh"), join(tmp, ".git"), `${tmp}/../escape`]) {
+  // (On Windows "/etc" is a folder of the current drive, not a system one: its own are tried there.)
+  const windows = process.platform === "win32";
+  const system = windows ? ["C:\\Windows", "C:\\Windows\\System32", "C:\\Program Files\\App"] : ["/etc", "/etc/passwd", "/usr/local", "/root"];
+  for (const bad of [...system, join(homedir(), ".ssh"), join(tmp, ".git"), `${tmp}/../escape`]) {
     assert.throws(() => assertSafeDir(bad), `expected assertSafeDir to reject ${bad}`);
   }
   assert.equal(isBlockedNormalizedPath("C:\\Windows\\System32"), true);
   assert.equal(isBlockedNormalizedPath("C:\\Program Files\\App"), true);
+  assert.equal(isBlockedNormalizedPath("/etc/passwd"), true);
 
   // A symlink pointing into a protected directory must also be refused.
+  const protectedDir = windows ? "C:\\Windows" : "/etc";
   const link = join(tmp, "etc-link");
-  symlinkSync("/etc", link);
-  assert.throws(() => assertSafeDir(link), "symlink to /etc must be refused");
-  assert.throws(() => assertSafeDir(join(link, "sub")), "descendant through symlink to /etc must be refused");
+  symlinkSync(protectedDir, link, "junction");
+  assert.throws(() => assertSafeDir(link), "symlink to a system folder must be refused");
+  assert.throws(() => assertSafeDir(join(link, "sub")), "descendant through the symlink must be refused");
 });
 
 test("assertSafeRelPath blocks .git segments, traversal, absolute paths, and leading dashes", () => {
