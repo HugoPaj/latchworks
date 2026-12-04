@@ -97,6 +97,13 @@ assert.equal(await S<string>("(s) => s.tool"), "marknet");
 const a = on(nets[0]), b = on(nets[1]);
 let q = await L(a.x, a.y);
 await page.mouse.click(q.x, q.y);
+// The first mark opens a bar above the canvas, and the view re-centres a moment later: wait for it to rest.
+for (let last = "", k = 0; k < 40; k++) {
+  const now = JSON.stringify(await page.evaluate("window.latchworksLayoutView()"));
+  if (now === last) break;
+  last = now;
+  await page.waitForTimeout(150);
+}
 q = await L(b.x, b.y);
 await page.keyboard.down("Shift");
 await page.mouse.click(q.x, q.y);

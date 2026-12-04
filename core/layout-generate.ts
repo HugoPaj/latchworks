@@ -8,7 +8,7 @@ import { chipScope } from "./chip-parts.ts";
 import type { Circuit, DeviceInstance } from "./netlist.ts";
 import { findDevice, type PdkDevice } from "./pdk.ts";
 import { foundryCellMismatch } from "./foundry-cells.ts";
-import { paramValueProblem } from "./device-offer.ts";
+import { paramValueProblem, signoffExceptionAt } from "./device-offer.ts";
 import {
   cutBox,
   deriveRules,
@@ -34,9 +34,10 @@ import { bboxOf, ceil5, ceilGrid, flattenLayout, grow, refBoxOf, snap, snapGrid 
 import { Builder, type Column, type Unit } from "./layout-pcell.ts";
 import { findPairs, mosSpec, mosStrip, pairOrder, type MosSpec } from "./layout-mos.ts";
 import { modgenOrder, mosFolded, mosModgen } from "./layout-modgen.ts";
-import { bipolarUnit, capacitorUnit, diodeUnit, junctionDiodeUnit, mimUnit, resistorUnit, serpentineResistorUnit } from "./layout-passives.ts";
+import { bipolarUnit, capacitorUnit, diffResistorUnit, diodeUnit, wellResistorUnit, junctionDiodeUnit, mimUnit, mosVaractorUnit, pairVaractorUnit, resistorUnit, schottkyUnit, serpentineResistorUnit, slotResistorUnit } from "./layout-passives.ts";
 import { foundryUnit } from "./layout-foundry-place.ts";
 import { addSupplyPins, supplyNets } from "./layout-supply-pins.ts";
+import { runAntennaCheck } from "./layout-drc.ts";
 
 export type Floorplan = "row" | "2d-rows" | "symmetric";
 export type PinEdge = "N" | "S" | "E" | "W";
@@ -185,6 +186,11 @@ export function buildUnits(circuit: Circuit, env: LayoutEnv, opts: GenerateOptio
       if (!only) notes.push(`${grp.id}: ${grp.devices.filter((_, i) => !members[i]).join(", ")} ${grp.devices.length - members.filter(Boolean).length > 1 ? "are" : "is"} not a transistor of this cell; a MOS modgen holds transistors only. Edit the group.`);
       continue;
     }
+    const split = members.find((m) => pdk.layout?.devices?.[m!.device]?.splitFingers);
+    if (split) {
+      if (!only) notes.push(`${grp.id}: ${split!.id} is drawn one finger per strip (no poly may join two of its gates), so it cannot share a modgen; its group is drawn one device at a time. Match it by hand, or use another transistor.`);
+      continue;
+    }
     if (members.length < 2 || members.some((m) => used.has(m!.id))) {
       notes.push(`${grp.id}: a matched group needs two or more devices, each in one group only. Edit the group.`);
       continue;
@@ -211,7 +217,7 @@ export function buildUnits(circuit: Circuit, env: LayoutEnv, opts: GenerateOptio
   };
   const style = opts.matchPairs === "interdigitated" ? "interdigitated" : "common-centroid";
   if (opts.matchPairs) {
-    for (const [a, b] of findPairs(mos.filter((s) => !used.has(s.id) && !devC.has(s.id)))) {
+    for (const [a, b] of findPairs(mos.filter((s) => !used.has(s.id) && !devC.has(s.id) && !pdk.layout?.devices?.[s.device]?.splitFingers))) {
       units.push(mosStrip(rules, [a, b], pairOrder(a.nf, style), { dummies: !!opts.addDummies, guard: !!opts.guardRings, outerRing: outerRing(a.kind, [a.id, b.id]) }));
       used.add(a.id);
       used.add(b.id);
@@ -225,6 +231,12 @@ export function buildUnits(circuit: Circuit, env: LayoutEnv, opts: GenerateOptio
     if (o.dummies && o.doubleGate) {
       notes.push(`${sp.id}: dummies are not drawn with gate contacts at both ends (both gate bars run past the strip's ends, where a dummy's gate contact goes). Clear one of the two for this device.`);
       o.dummies = false;
+    }
+    // A transistor no poly may join two gates of (`splitFingers`): one strip per finger and copy.
+    if (sp.nf > 1 && pdk.layout?.devices?.[sp.device]?.splitFingers) {
+      if (dc?.folds && dc.folds > 1) notes.push(`${sp.id}: drawn one finger per strip, so its folds are not used.`);
+      for (let k = 0; k < sp.nf; k++) units.push(oriented(mosStrip(rules, [{ ...sp, nf: 1 }], [0], { ...o, dummies: false }), [sp.id]));
+      continue;
     }
     let u: Unit | null = null;
     if (dc?.folds && dc.folds > 1) {
@@ -255,6 +267,12 @@ export function buildUnits(circuit: Circuit, env: LayoutEnv, opts: GenerateOptio
     }
     const dc = devC.get(inst.id);
     let legs = dev.kind === "resistor" && dc?.folds && dc.folds > 1 ? Math.round(dc.folds) : 0;
+    const slot = pdk.layout?.devices?.[dev.id]?.contactSlot;
+    const diffBody = pdk.layout?.devices?.[dev.id]?.diffusionBody;
+    if (legs && (slot || diffBody)) {
+      notes.push(`${inst.id}: ${dev.label ?? dev.id} is drawn straight: ${slot ? "its heads hold the foundry's slot contacts" : "its body is diffusion"}, and the generator folds poly bodies only. Clear its folds, or split it into resistors in series.`);
+      legs = 0;
+    }
     if (legs && lNm / legs <= wNm) {
       notes.push(`${inst.id}: ${legs} legs of ${(lNm / legs / 1000).toFixed(3)} µm would be shorter than the body is wide; it is drawn straight. Use fewer legs.`);
       legs = 0;
@@ -264,17 +282,27 @@ export function buildUnits(circuit: Circuit, env: LayoutEnv, opts: GenerateOptio
       const unitId = inst.id;
       const devLayout = pdk.layout?.devices?.[dev.id];
       if (cellId) list.push(foundryUnit(pdk, rules, k ? `${inst.id}_${k + 1}` : inst.id, inst.id, dev, nets, cellId, m));
+      else if (dev.kind === "resistor" && diffBody?.layer === "NWELL") list.push(wellResistorUnit(rules, unitId, dev, nets, wNm, lNm, p, diffBody, devLayout?.tieGap ?? 0));
+      else if (dev.kind === "resistor" && diffBody) list.push(diffResistorUnit(rules, unitId, dev, nets, wNm, lNm, p, diffBody, devLayout?.contactGap ?? 0, devLayout?.tieGap ?? 0));
+      else if (dev.kind === "resistor" && slot) list.push(slotResistorUnit(rules, unitId, dev, nets, wNm, lNm, p, slot, devLayout?.tieGap ?? 0));
       else if (dev.kind === "resistor" && legs) list.push(serpentineResistorUnit(rules, unitId, dev, nets, wNm, lNm, p, legs, devLayout?.contactGap ?? 0, devLayout?.tieGap ?? 0));
       else if (dev.kind === "resistor") list.push(resistorUnit(rules, unitId, dev, nets, wNm, lNm, p, devLayout?.contactGap ?? 0, devLayout?.tieGap ?? 0));
       else if (dev.kind === "capacitor") {
         const rec = devLayout?.mim;
-        list.push(rec ? mimUnit(rules, unitId, dev, nets, wNm, lNm, p, rec) : capacitorUnit(rules, unitId, dev, nets, wNm, lNm, p));
+        const vrec = devLayout?.mosVaractor, prec = devLayout?.varactorPair;
+        list.push(rec ? mimUnit(rules, unitId, dev, nets, wNm, lNm, p, rec) : vrec ? mosVaractorUnit(rules, unitId, dev, nets, wNm, lNm, p, vrec) : prec ? pairVaractorUnit(rules, unitId, dev, nets, wNm, lNm, p, prec) : capacitorUnit(rules, unitId, dev, nets, wNm, lNm, p));
       } else if (dev.kind === "diode") {
-        const rec = devLayout?.junction;
-        list.push(rec ? junctionDiodeUnit(rules, unitId, dev, nets, wNm, lNm, p, rec, devLayout?.tieGap ?? 0) : diodeUnit(rules, unitId, dev, nets, wNm, lNm, p));
+        const rec = devLayout?.junction, sch = devLayout?.schottky;
+        list.push(sch ? schottkyUnit(rules, unitId, dev, nets, wNm, lNm, p, sch, circuit.ground) : rec ? junctionDiodeUnit(rules, unitId, dev, nets, wNm, lNm, p, rec, devLayout?.tieGap ?? 0) : diodeUnit(rules, unitId, dev, nets, wNm, lNm, p));
       } else list.push(bipolarUnit(rules, unitId, dev, nets, p));
     }
     if (off.length) for (const u of list) for (const d of u.devices) d.placeholder = true;
+    // A value the package signs the device off without (`signoffExcept`): drawn as the foundry does, but unproven, and said so.
+    const except = !off.length && !cellId ? signoffExceptionAt(pdk, dev.id, p) : null;
+    if (except) {
+      notes.push(`${inst.id}: not proven at this size. ${except} Use another size before tapeout, or check this one with the foundry's decks and accept what they report.`);
+      for (const u of list) for (const d of u.devices) d.placeholder = true;
+    }
     passive.set(inst.id, list.map((u) => (dc?.orientation === "MY" ? mirrorUnitX(u) : u)));
   }
   // Matched groups of passives: their unit cells in a common-centroid or interdigitated order.
@@ -525,6 +553,36 @@ export function downColumnShapes(rules: DrcRules, c: { x1: number; x2: number; n
 }
 
 /**
+ * A column going up from the row below to its track, bridged for the process antenna: a short
+ * metal-2 riser to a via 2, a metal-3 landing in the band under the channel (from `y3lo`), a
+ * via 3, and metal 4 up to a via 3 on the track (`ty`: the track's bottom). The gate's metal 2
+ * stays short, and the long run is built after the track has joined the net's diffusion.
+ */
+export function upColumnShapes(rules: DrcRules, c: { x1: number; x2: number; net: string }, ay: number, y3lo: number, ty: number, trackW = channelGeometry(rules).trackW): LayoutRect[] {
+  const lam = rules.lambda;
+  const g = rules.grid && rules.grid > 0 ? rules.grid : 5;
+  const h = (cut: LayerName, layer: LayerName) => ceilGrid(Math.max(2 * lam, (rules.cutSize?.[cut] ?? 2 * lam) / 2 + encOf(rules, cut, layer)), g);
+  const mid = snap((c.x1 + c.x2) / 2);
+  const y3hi = y3lo + landingHeight(rules);
+  const v2 = y3lo + h("VIA2", "MET3"), v3 = y3hi - h("VIA3", "MET3"), tc = snapGrid(ty + trackW / 2, g);
+  const cut = (layer: LayerName, y: number): LayoutRect => ({ id: newShapeId(), layer, ...cutBox(rules, layer, { x1: mid - lam, y1: y - lam, x2: mid + lam, y2: y + lam }), net: c.net, role: "via" });
+  const wire = (layer: LayerName, y1: number, y2: number): LayoutRect => ({ id: newShapeId(), layer, x1: c.x1, y1, x2: c.x2, y2, net: c.net, role: "route" });
+  return [
+    wire("MET2", ay, v2 + h("VIA2", "MET2")),
+    cut("VIA2", v2),
+    wire("MET3", y3lo, y3hi),
+    cut("VIA3", v3),
+    wire("MET4", v3 - h("VIA3", "MET4"), Math.max(ty + trackW, tc + h("VIA3", "MET4"))),
+    cut("VIA3", tc),
+  ];
+}
+
+/** Appends `items` one by one (a spread of a large list overflows the call stack). */
+function pushAll<T>(into: T[], items: readonly T[]): void {
+  for (const it of items) into.push(it);
+}
+
+/**
  * Two rows with the channel between: NMOS (and passives, blocks) below with risers up to
  * y = 0, PMOS above mirrored top to bottom so their risers hang down to y = `top`. Neighbouring
  * PMOS wells on one net are merged (the gap filled with well) where neither needs its own.
@@ -600,126 +658,192 @@ function generateCell(circuit: Circuit, env: LayoutEnv, opts: GenerateOptions, t
   const isolated = new Set([...devC.values()].filter((c) => c.isolatedWell).map((c) => c.device));
   const trial = floorplan === "2d-rows" ? placeTwoRows(rules, units, 0, isolated) : placeRow(rules, units, gaps);
   const byNet = new Map<string, PlacedColumn[]>();
-  for (const c of trial.columns) byNet.set(c.net, [...(byNet.get(c.net) ?? []), c]);
-  const xmin = Math.min(...trial.shapes.map((s) => s.x1), ...trial.refs.map((r) => refBoxOf(r, library[r.cell]?.bbox ?? { x1: 0, y1: 0, x2: 0, y2: 0 }).x1), 0);
-  const xmax = Math.max(...trial.shapes.map((s) => s.x2), ...trial.refs.map((r) => refBoxOf(r, library[r.cell]?.bbox ?? { x1: 0, y1: 0, x2: 0, y2: 0 }).x2), 0);
-  type Span = { net: string; x1: number; x2: number; track: number; edge?: PinEdge };
-  const spans: Span[] = [];
-  if (route)
-    for (const [net, cs] of byNet) {
-      const e = edges[net];
-      if (cs.length < 2 && e !== "E" && e !== "W") continue;
-      // A via 3 at a track's end needs the track to reach past it by its end enclosure.
-      const over = cs.some((c) => c.down) ? trackOverhang(rules) : 0;
-      const x1 = e === "W" ? xmin : Math.min(...cs.map((c) => c.x1)) - over;
-      const x2 = e === "E" ? xmax : Math.max(...cs.map((c) => c.x2)) + over;
-      spans.push({ net, x1, x2, track: -1, ...(e ? { edge: e } : {}) });
-    }
-  spans.sort((a, b) => a.x1 - b.x1);
-  const ch = channelGeometry(rules);
-  const trackEnd: number[] = [];
-  for (const sp of spans) {
-    let t = trackEnd.findIndex((end) => end + ch.endGap <= sp.x1);
-    if (t < 0) {
-      t = trackEnd.length;
-      trackEnd.push(0);
-    }
-    trackEnd[t] = sp.x2;
-    sp.track = t;
+  for (const c of trial.columns) {
+    const list = byNet.get(c.net);
+    if (list) list.push(c);
+    else byNet.set(c.net, [c]);
   }
-  const { pitch, base, trackW } = ch;
-  const tracksTop = trackEnd.length ? base + (trackEnd.length - 1) * pitch + trackW : base;
-  const y3lo = tracksTop + ceil5(Math.max(3 * lam, rules.minSpacing.MET3 ?? 0, rules.minSpacing.MET2 ?? 0));
-  const channelTop = y3lo + landingHeight(rules);
-  const placed = floorplan === "2d-rows" ? placeTwoRows(rules, units, channelTop, isolated) : trial;
-  for (const [k, v] of Object.entries(placed.library)) library[k] = v;
-  const shapes = placed.shapes;
-  const columns = placed.columns;
-  const devices = placed.devices;
-  const refs = placed.refs;
-  // In one row the channel sits above everything the units drew (a block's pins may stand above y = 0).
-  const lift = floorplan === "2d-rows" ? 0 : Math.max(0, bboxOf(shapes.length ? shapes : [{ x1: 0, y1: 0, x2: 0, y2: 0 }]).y2);
-
-  const terminals: LayoutTerminal[] = [];
-  for (const c of columns) for (const p of c.pins) terminals.push({ device: p.device, pin: p.pin, net: c.net, x: (c.x1 + c.x2) / 2, y: c.ay, layer: "MET2" });
-
-  const nets = new Map<string, PlacedColumn[]>();
-  for (const c of columns) nets.set(c.net, [...(nets.get(c.net) ?? []), c]);
-  const pins: LayoutPin[] = [];
-  for (const sp of spans) {
-    const ty = lift + base + sp.track * pitch;
-    shapes.push({ id: newShapeId(), layer: "MET3", x1: sp.x1, y1: ty, x2: sp.x2, y2: ty + trackW, net: sp.net, role: "route" });
-    const tc = snap(ty + trackW / 2);
-    for (const c of nets.get(sp.net) ?? []) {
-      const mid = (c.x1 + c.x2) / 2;
-      if (!c.down) {
-        shapes.push({ id: newShapeId(), layer: "MET2", x1: c.x1, y1: c.ay, x2: c.x2, y2: ty + trackW, net: sp.net, role: "route" });
-        shapes.push({ id: newShapeId(), layer: "VIA2", ...cutBox(rules, "VIA2", { x1: mid - lam, y1: tc - lam, x2: mid + lam, y2: tc + lam }), net: sp.net, role: "via" });
-        continue;
+  // Loops, not Math.min(...shapes): spreading every shape overflows the call stack on a large cell.
+  let xmin = 0, xmax = 0;
+  for (const s of trial.shapes) {
+    if (s.x1 < xmin) xmin = s.x1;
+    if (s.x2 > xmax) xmax = s.x2;
+  }
+  for (const r of trial.refs) {
+    const b = refBoxOf(r, library[r.cell]?.bbox ?? { x1: 0, y1: 0, x2: 0, y2: 0 });
+    if (b.x1 < xmin) xmin = b.x1;
+    if (b.x2 > xmax) xmax = b.x2;
+  }
+  // A column joined to its track: a metal-2 riser, or (`bridge`, for a gate the riser would
+  // give an antenna) a short riser, a metal-3 landing under the channel and metal 4 up to the track.
+  const colKey = (c: PlacedColumn) => `${c.net}|${c.x1}|${c.down ? "d" : "u"}`;
+  const draw = (bridge: Set<string>): { cell: LayoutCell; risers: Map<string, { key: string; net: string }> } => {
+    const risers = new Map<string, { key: string; net: string }>();
+    type Span = { net: string; x1: number; x2: number; track: number; edge?: PinEdge };
+    const spans: Span[] = [];
+    if (route)
+      for (const [net, cs] of byNet) {
+        const e = edges[net];
+        if (cs.length < 2 && e !== "E" && e !== "W") continue;
+        // A via 3 at a track's end needs the track to reach past it by its end enclosure.
+        const over = cs.some((c) => c.down || bridge.has(colKey(c))) ? trackOverhang(rules) : 0;
+        const x1 = e === "W" ? xmin : cs.reduce((m, c) => Math.min(m, c.x1), Infinity) - over;
+        const x2 = e === "E" ? xmax : cs.reduce((m, c) => Math.max(m, c.x2), -Infinity) + over;
+        spans.push({ net, x1, x2, track: -1, ...(e ? { edge: e } : {}) });
       }
-      // Hanging down from the row above: metal 2, via 2, a metal-3 landing, via 3, metal 4 down to the track.
-      shapes.push(...downColumnShapes(rules, c, c.ay, ty, trackW));
+    spans.sort((a, b) => a.x1 - b.x1);
+    const ch = channelGeometry(rules);
+    const trackEnd: number[] = [];
+    for (const sp of spans) {
+      let t = trackEnd.findIndex((end) => end + ch.endGap <= sp.x1);
+      if (t < 0) {
+        t = trackEnd.length;
+        trackEnd.push(0);
+      }
+      trackEnd[t] = sp.x2;
+      sp.track = t;
     }
-    if (sp.edge === "E" || sp.edge === "W") {
-      const x1 = sp.edge === "W" ? sp.x1 : sp.x2 - trackW;
-      pins.push({ name: sp.net, net: sp.net, layer: "MET3", x1, y1: ty, x2: x1 + trackW, y2: ty + trackW });
-    }
-  }
+    const { pitch, base, trackW } = ch;
+    // Bridged columns land on metal 3 in a band under the first track.
+    const band = bridge.size ? landingHeight(rules) + base : 0;
+    const tracksTop = band + (trackEnd.length ? base + (trackEnd.length - 1) * pitch + trackW : base);
+    const y3lo = tracksTop + ceil5(Math.max(3 * lam, rules.minSpacing.MET3 ?? 0, rules.minSpacing.MET2 ?? 0));
+    const channelTop = y3lo + landingHeight(rules);
+    const placed = floorplan === "2d-rows" ? placeTwoRows(rules, units, channelTop, isolated) : trial;
+    for (const [k, v] of Object.entries(placed.library)) library[k] = v;
+    const shapes = [...placed.shapes];
+    const columns = placed.columns;
+    const devices = placed.devices;
+    const refs = placed.refs;
+    // In one row the channel sits above everything the units drew (a block's pins may stand above y = 0).
+    const lift = floorplan === "2d-rows" ? 0 : Math.max(0, bboxOf(shapes.length ? shapes : [{ x1: 0, y1: 0, x2: 0, y2: 0 }]).y2);
 
-  const labels: LayoutLabel[] = columns.map((c) => ({ text: c.net, layer: "MET2" as LayerName, x: (c.x1 + c.x2) / 2, y: c.down ? c.ay + 2 * lam : c.ay - 2 * lam }));
-  const allNets = [...nets.keys()];
-  const supplies = supplyNets(circuit);
-  const ports = (opts.ports ? [...new Set([...opts.ports, ...supplies])] : allNets).filter((p) => nets.has(p));
-  const refBoxes = refs.map((r) => refBoxOf(r, library[r.cell].bbox));
-  const columnPin = (net: string): LayoutPin => {
-    const cs = nets.get(net)!;
-    const c = cs.find((x) => !x.down) ?? cs[0];
-    return c.down ? { name: net, net, layer: "MET2", x1: c.x1, y1: c.ay, x2: c.x2, y2: c.ay + 4 * lam } : { name: net, net, layer: "MET2", x1: c.x1, y1: c.ay - 4 * lam, x2: c.x2, y2: c.ay };
-  };
-  if (opts.portsOnTop) {
-    // Each pin's column goes on up past the channel to the top edge, where the parent meets it.
-    const gap = ceil5(Math.max(4 * lam, rules.minSpacing.MET2 ?? 0, rules.minSpacing.MET3 ?? 0));
-    const yTop = snap(Math.max(0, bboxOf([...shapes, ...refBoxes]).y2) + gap);
-    for (const net of ports) {
-      const c = nets.get(net)![0];
-      shapes.push({ id: newShapeId(), layer: "MET2", x1: c.x1, y1: c.ay, x2: c.x2, y2: yTop, net, role: "route" });
-      labels.push({ text: net, layer: "MET2", x: (c.x1 + c.x2) / 2, y: yTop - 2 * lam });
-      pins.push({ name: net, net, layer: "MET2", x1: c.x1, y1: yTop - 4 * lam, x2: c.x2, y2: yTop });
+    const terminals: LayoutTerminal[] = [];
+    for (const c of columns) for (const p of c.pins) terminals.push({ device: p.device, pin: p.pin, net: c.net, x: (c.x1 + c.x2) / 2, y: c.ay, layer: "MET2" });
+
+    const nets = new Map<string, PlacedColumn[]>();
+    for (const c of columns) {
+      const list = nets.get(c.net);
+      if (list) list.push(c);
+      else nets.set(c.net, [c]);
     }
-  } else {
-    const yTop = snap(Math.max(0, bboxOf([...shapes, ...refBoxes]).y2) + ceil5(Math.max(4 * lam, rules.minSpacing.MET2 ?? 0, rules.minSpacing.MET3 ?? 0)));
-    for (const net of ports) {
-      if (pins.some((p) => p.net === net)) continue;
-      if (edges[net] === "N") {
-        const c = nets.get(net)!.find((x) => !x.down)!;
+    const pins: LayoutPin[] = [];
+    for (const sp of spans) {
+      const ty = lift + band + base + sp.track * pitch;
+      shapes.push({ id: newShapeId(), layer: "MET3", x1: sp.x1, y1: ty, x2: sp.x2, y2: ty + trackW, net: sp.net, role: "route" });
+      const tc = snap(ty + trackW / 2);
+      for (const c of nets.get(sp.net) ?? []) {
+        const mid = (c.x1 + c.x2) / 2;
+        if (!c.down && bridge.has(colKey(c))) {
+          pushAll(shapes, upColumnShapes(rules, c, c.ay, lift + base, ty, trackW));
+          continue;
+        }
+        if (!c.down) {
+          const riser: LayoutRect = { id: newShapeId(), layer: "MET2", x1: c.x1, y1: c.ay, x2: c.x2, y2: ty + trackW, net: sp.net, role: "route" };
+          risers.set(riser.id, { key: colKey(c), net: c.net });
+          shapes.push(riser);
+          shapes.push({ id: newShapeId(), layer: "VIA2", ...cutBox(rules, "VIA2", { x1: mid - lam, y1: tc - lam, x2: mid + lam, y2: tc + lam }), net: sp.net, role: "via" });
+          continue;
+        }
+        // Hanging down from the row above: metal 2, via 2, a metal-3 landing, via 3, metal 4 down to the track.
+        pushAll(shapes, downColumnShapes(rules, c, c.ay, ty, trackW));
+      }
+      if (sp.edge === "E" || sp.edge === "W") {
+        const x1 = sp.edge === "W" ? sp.x1 : sp.x2 - trackW;
+        pins.push({ name: sp.net, net: sp.net, layer: "MET3", x1, y1: ty, x2: x1 + trackW, y2: ty + trackW });
+      }
+    }
+
+    const labels: LayoutLabel[] = columns.map((c) => ({ text: c.net, layer: "MET2" as LayerName, x: (c.x1 + c.x2) / 2, y: c.down ? c.ay + 2 * lam : c.ay - 2 * lam }));
+    const allNets = [...nets.keys()];
+    const supplies = supplyNets(circuit);
+    const ports = (opts.ports ? [...new Set([...opts.ports, ...supplies])] : allNets).filter((p) => nets.has(p));
+    const refBoxes = refs.map((r) => refBoxOf(r, library[r.cell].bbox));
+    const columnPin = (net: string): LayoutPin => {
+      const cs = nets.get(net)!;
+      const c = cs.find((x) => !x.down) ?? cs[0];
+      return c.down ? { name: net, net, layer: "MET2", x1: c.x1, y1: c.ay, x2: c.x2, y2: c.ay + 4 * lam } : { name: net, net, layer: "MET2", x1: c.x1, y1: c.ay - 4 * lam, x2: c.x2, y2: c.ay };
+    };
+    if (opts.portsOnTop) {
+      // Each pin's column goes on up past the channel to the top edge, where the parent meets it.
+      const gap = ceil5(Math.max(4 * lam, rules.minSpacing.MET2 ?? 0, rules.minSpacing.MET3 ?? 0));
+      const yTop = snap(Math.max(0, bboxOf([...shapes, ...refBoxes]).y2) + gap);
+      for (const net of ports) {
+        const c = nets.get(net)![0];
         shapes.push({ id: newShapeId(), layer: "MET2", x1: c.x1, y1: c.ay, x2: c.x2, y2: yTop, net, role: "route" });
         labels.push({ text: net, layer: "MET2", x: (c.x1 + c.x2) / 2, y: yTop - 2 * lam });
         pins.push({ name: net, net, layer: "MET2", x1: c.x1, y1: yTop - 4 * lam, x2: c.x2, y2: yTop });
-        continue;
       }
-      pins.push(columnPin(net));
+    } else {
+      const yTop = snap(Math.max(0, bboxOf([...shapes, ...refBoxes]).y2) + ceil5(Math.max(4 * lam, rules.minSpacing.MET2 ?? 0, rules.minSpacing.MET3 ?? 0)));
+      for (const net of ports) {
+        if (pins.some((p) => p.net === net)) continue;
+        if (edges[net] === "N") {
+          const c = nets.get(net)!.find((x) => !x.down)!;
+          shapes.push({ id: newShapeId(), layer: "MET2", x1: c.x1, y1: c.ay, x2: c.x2, y2: yTop, net, role: "route" });
+          labels.push({ text: net, layer: "MET2", x: (c.x1 + c.x2) / 2, y: yTop - 2 * lam });
+          pins.push({ name: net, net, layer: "MET2", x1: c.x1, y1: yTop - 4 * lam, x2: c.x2, y2: yTop });
+          continue;
+        }
+        pins.push(columnPin(net));
+      }
+    }
+    const bb = grow(bboxOf([...shapes, ...refBoxes]), 2 * lam);
+    const bbox = { x1: snap(bb.x1), y1: snap(bb.y1), x2: snap(bb.x2), y2: snap(bb.y2) };
+    shapes.push({ id: newShapeId(), layer: "BOUNDARY", ...bbox, role: "cell" });
+    for (const d of devices) if (withheld.has(d.id)) d.placeholder = true;
+    const cell: LayoutCell = {
+      name: opts.name ?? circuit.name,
+      pdk: pdk.id,
+      lambda: lam,
+      shapes,
+      labels,
+      pins,
+      devices,
+      terminals,
+      ports,
+      bbox,
+      rules,
+      notes,
+      ...(refs.length ? { refs, library } : {}),
+      ...(constraints.length ? { layoutConstraints: constraints } : {}),
+    };
+    // A supply that reaches no routed column (only taps and rails): its rail is the pin.
+    return { cell: addSupplyPins(cell, supplies).layout, risers };
+  };
+  let drawn = draw(new Set());
+  if (!route) return drawn.cell;
+  // The band under the channel lengthens every other riser a little, which can tip one more
+  // over the limit: bridge those too (the band does not grow again, so this settles at once).
+  const bridge = new Set<string>();
+  for (let pass = 0; pass < 3; pass++) {
+    const more = [...antennaBridges(drawn.cell, drawn.risers, trial.columns)].filter((k) => !bridge.has(k));
+    if (!more.length) break;
+    for (const k of more) bridge.add(k);
+    drawn = draw(bridge);
+  }
+  return drawn.cell;
+}
+
+/** Device terminals that land on a diffusion (they discharge the net while the chip is built). */
+const onDiffusion = (kind: LayoutDevice["kind"], pin: string) => (kind === "nmos" || kind === "pmos" ? pin !== "g" : kind !== "resistor" && kind !== "capacitor");
+
+/**
+ * The up-going columns to draw bridged (`draw`'s `bridge`): the ones in an antenna finding of the
+ * generated cell whose net has a diffusion somewhere (with none, as on an input nothing drives,
+ * no routing can help: that is for an antenna diode).
+ */
+function antennaBridges(cell: LayoutCell, risers: Map<string, { key: string; net: string }>, columns: PlacedColumn[]): Set<string> {
+  const out = new Set<string>();
+  if (!risers.size) return out;
+  const kindOf = new Map(cell.devices.map((d) => [d.id, d.kind]));
+  const diffNets = new Set<string>();
+  for (const c of columns) if (c.pins.some((p) => { const k = kindOf.get(p.device); return k === undefined || onDiffusion(k, p.pin); })) diffNets.add(c.net);
+  for (const v of runAntennaCheck(cell)) {
+    for (const id of v.shapes) {
+      const r = risers.get(id);
+      if (r && diffNets.has(r.net)) out.add(r.key);
     }
   }
-  const bb = grow(bboxOf([...shapes, ...refBoxes]), 2 * lam);
-  const bbox = { x1: snap(bb.x1), y1: snap(bb.y1), x2: snap(bb.x2), y2: snap(bb.y2) };
-  shapes.push({ id: newShapeId(), layer: "BOUNDARY", ...bbox, role: "cell" });
-  for (const d of devices) if (withheld.has(d.id)) d.placeholder = true;
-  const cell: LayoutCell = {
-    name: opts.name ?? circuit.name,
-    pdk: pdk.id,
-    lambda: lam,
-    shapes,
-    labels,
-    pins,
-    devices,
-    terminals,
-    ports,
-    bbox,
-    rules,
-    notes,
-    ...(refs.length ? { refs, library } : {}),
-    ...(constraints.length ? { layoutConstraints: constraints } : {}),
-  };
-  // A supply that reaches no routed column (only taps and rails): its rail is the pin.
-  return addSupplyPins(cell, supplies).layout;
+  return out;
 }

@@ -143,6 +143,48 @@ const top = lib.cells[lib.cells.length - 1];
 assert.ok(lib.cells.length >= 2, `one structure per cell: ${lib.cells.map((c) => c.name).join(", ")}`);
 assert.equal(top.refs?.length, 2, "two references in the top cell");
 
+// ---------- array a placed cell, then align and distribute placed cells ----------
+
+const second = placed.refs![1].id;
+await page.evaluate(`window.latchworks.layoutActions.selectRef(${JSON.stringify(second)})`);
+await ribbon("Edit", "lay-array");
+await page.locator('[data-layout="array-dialog"]').waitFor();
+assert.match(await page.locator('[data-layout="array-dialog"]').innerText(), new RegExp(`Array ${second}`));
+await page.locator('[data-layout="array-dialog"] [data-field="rows"]').fill("1");
+await page.locator('[data-layout="array-dialog"] [data-field="cols"]').fill("3");
+await page.locator('[data-layout="array-apply"]').click();
+const arrayed = await layout();
+assert.equal(arrayed.refs?.length, 4, "two copies of the placed cell were added");
+const copies = arrayed.refs!.filter((r) => r.id.startsWith(`${second}_`)).map((r) => r.id);
+assert.deepEqual(copies, [`${second}_0_1`, `${second}_0_2`]);
+assert.deepEqual(await drcList(), [], "the array is DRC clean at the default pitch");
+// Knock the middle one off the row and off the pitch, then select the three: a click, and Shift+clicks.
+await page.evaluate(`window.latchworks.layoutActions.moveRef(${JSON.stringify(copies[0])}, -700, 900)`);
+const trio = [second, ...copies];
+for (const [k, id] of trio.entries()) {
+  const b = await refBox(id);
+  const at = await L((b.x1 + b.x2) / 2, b.y1 + (b.y2 - b.y1) / 4);
+  if (k) await page.keyboard.down("Shift");
+  await page.mouse.click(at.x, at.y);
+  if (k) await page.keyboard.up("Shift");
+}
+assert.deepEqual(await S<string[]>("(s) => s.refsWith === s.selected ? s.selectedRefs : []"), trio, "Shift+click selects several placed cells");
+await page.locator(".rb-tab", { hasText: /^Edit$/ }).click();
+await page.locator('[data-tut-id="rb-layout-align"]').click();
+await page.locator('[data-tut-id="rb-lay-align-bottom"]').click();
+await page.locator('[data-tut-id="rb-layout-align"]').click();
+await page.locator('[data-tut-id="rb-lay-distribute-x"]').click();
+const tidy = await Promise.all(trio.map((id) => refBox(id)));
+assert.equal(new Set(tidy.map((b) => b.y1)).size, 1, `bottoms on one line: ${JSON.stringify(tidy)}`);
+assert.ok(Math.abs(tidy[1].x1 - tidy[0].x2 - (tidy[2].x1 - tidy[1].x2)) <= 10, `equal gaps: ${JSON.stringify(tidy)}`);
+assert.deepEqual(await drcList(), [], "still DRC clean");
+await shot("4-arrayed");
+// Delete removes every selected placed cell, as one undo step.
+await page.keyboard.press("Delete");
+assert.equal((await layout()).refs?.length, 1, "the three selected cells are gone");
+await page.keyboard.press("Control+z");
+assert.equal((await layout()).refs?.length, 4, "undo brings them back");
+
 assert.deepEqual(errors, [], "no errors in the browser console");
 await browser.close();
 console.log(`${card}: layout hierarchy through the UI OK (${lib.cells.map((c) => c.name).join(", ")}; ${lvs.summary})`);

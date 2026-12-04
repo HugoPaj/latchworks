@@ -514,9 +514,11 @@ test("tapeout precheck fails on area, missing pins, missing power, DRC and broke
   assert.equal(noLvsAnalog.items.find((i) => i.id === "lvs")!.status, "fail");
   assert.equal(runTapeoutPrecheck({ template: caravel, layout: r.layout, requireLvs: true }).items.find((i) => i.id === "lvs")!.status, "fail");
   // Unproven placeholder devices fail precheck with their names.
-  const unprovenDev = pdk.devices.find((d) => !pdk.layout?.devices?.[d.id]?.signoff)!;
+  // Every shipped device is signed off, so a copy of the package takes one back.
+  const unprovenDev = pdk.devices.find((d) => d.id !== pdk.defaultDevices.nmos && d.id !== pdk.defaultDevices.pmos && pdk.layout?.devices?.[d.id])!;
+  const unproven = { ...pdk, layout: { ...pdk.layout!, devices: { ...pdk.layout!.devices, [unprovenDev.id]: { ...pdk.layout!.devices![unprovenDev.id], signoff: false, signoffExcept: undefined, signoffNote: "Magic DRC flags it (a stand-in reason for this test). Draw it by hand." } } } };
   const withPlaceholder = { ...analog, devices: [...analog.devices, { ...analog.devices[0], id: "X9", device: unprovenDev.id }] };
-  const devCheck = runTapeoutPrecheck({ template: caravel, pdk, layout: withPlaceholder, lvs: runLvs(inverterCircuit(pdk), analog, { pdk }) });
+  const devCheck = runTapeoutPrecheck({ template: caravel, pdk: unproven, layout: withPlaceholder, lvs: runLvs(inverterCircuit(pdk), analog, { pdk }) });
   assert.equal(devCheck.pass, false);
   const devItem = devCheck.items.find((i) => i.id === "devices")!;
   assert.equal(devItem.status, "fail");

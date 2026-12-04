@@ -10,7 +10,7 @@ import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { LAYER, lvsVerdictText, routingStack, type LayerName } from "../../../core/layout.ts";
 import { clearHighlight, toggleSplitLayout } from "../model/crossprobe.ts";
 import { useCrossProbe } from "../model/use-crossprobe.ts";
-import { currentLayout, layoutActions, layoutExtraction, layoutPointer, ROUTE_MODES, useLayout, type LayoutTool, type SnapMode } from "../model/layout-store.ts";
+import { currentLayout, layoutActions, layoutPointer, liveAnalysis, ROUTE_MODES, useLayout, type LayoutTool, type SnapMode } from "../model/layout-store.ts";
 import { useApp } from "../store.ts";
 import { Dropdown } from "../ui/Dropdown.tsx";
 import { PanelBoundary } from "../ui/ErrorBoundary.tsx";
@@ -69,10 +69,11 @@ function ArrayDialog() {
   const [cols, setCols] = useState(String(d.cols));
   const [px, setPx] = useState(String(d.pitchX / 1000));
   const [py, setPy] = useState(String(d.pitchY / 1000));
+  const placed = useLayout((s) => (s.selected.length ? null : s.selectedRef));
   const apply = () => layoutActions.arraySelection(Number(rows), Number(cols), Math.round(Number(px) * 1000), Math.round(Number(py) * 1000));
   return (
     <div className="si-dialog" style={drag.style} data-layout="array-dialog" onKeyDown={(e) => e.key === "Enter" && apply()}>
-      <div className="si-group-head" {...drag.headProps}>Array the selected shapes</div>
+      <div className="si-group-head" {...drag.headProps}>{placed ? `Array ${placed}` : "Array the selected shapes"}</div>
       <div className="si-form">
         <label>Rows <input type="number" min={1} step={1} value={rows} onChange={(e) => setRows(e.target.value)} data-field="rows" /></label>
         <label>Columns <input type="number" min={1} step={1} value={cols} onChange={(e) => setCols(e.target.value)} data-field="cols" /></label>
@@ -302,7 +303,7 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
   const dragRight = useDrag("x", () => rightW, setRight, true);
 
   const orientation = useMemo(() => selectedOrientationNote(pdkForRing, layout, selectedInst, selectedRef), [pdkForRing, layout, selectedInst, selectedRef]);
-  const ratsnestCount = useMemo(() => (layout ? layoutExtraction(layout).ratsnest.length : 0), [layout]);
+  const ratsnestCount = useLayout((s) => liveAnalysis(s)?.ratsnest.length ?? 0);
 
   const quick = useMemo(() => quickLayers(layout), [layout?.rules]);
 
@@ -508,7 +509,7 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
               {!peek && <StatusBar coordsRef={coordsRef} />}
               {arrayOpen && <PanelBoundary panel="layout-array" label="array dialog"><ArrayDialog /></PanelBoundary>}
               {placeOpen && <PanelBoundary panel="layout-place" label="Place cell dialog"><PlaceCellDialog /></PanelBoundary>}
-              {padRingOpen && pdkForRing && <PanelBoundary panel="layout-padring" label="Pad Ring dialog"><PadRingDialog key={`${cellId}:${layout.chip ? "chip" : layout.rfProbe ? "rf" : layout.ports.join(",")}`} layout={layout} pdk={pdkForRing} /></PanelBoundary>}
+              {padRingOpen && pdkForRing && <PanelBoundary panel="layout-padring" label="Pad Ring dialog"><PadRingDialog key={`${cellId}:${layout.chip ? "chip" : layout.rfProbe ? "rf" : layout.harness ? "harness" : layout.ports.join(",")}`} layout={layout} pdk={pdkForRing} /></PanelBoundary>}
               {rfOpen && pdkForRing && <PanelBoundary panel="layout-rf" label="RF device dialog"><RfLayoutDialog pdk={pdkForRing} /></PanelBoundary>}
             </>
           ) : (

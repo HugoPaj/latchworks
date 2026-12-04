@@ -26,13 +26,15 @@ export const um = (nm: number) => `${(nm / 1000).toFixed(3).replace(/\.?0+$/, ""
 export function chipFinishing(pdk: Pdk): ChipFinishingInfo {
   const pr = pdk.layout?.padRing;
   const name = pdk.manifest.name;
+  const areas = Object.values(pdk.layout?.harnesses ?? {}).map((h) => h.label);
+  const harness = areas.length ? ` To place the core in a shuttle's user area the package declares (${areas.join(", ")}), use Harness instead (Layout → Chip → Harness; "harness <project>" on the command line; the harness tool for an agent).` : "";
   return {
     padRing: !!pr,
     sealRing: !!pdk.layout?.sealRing,
     ...(pr ? { library: pr.library } : {}),
     kinds: pr ? Object.entries(pr.kinds).map(([id, k]) => ({ id, label: k.label, role: k.role, core: k.core ?? [] })) : [],
     required: pr?.required ?? [],
-    ...(pr ? {} : { padRingNote: pdk.layout?.chipNotes?.padRing ?? `The ${name} package declares no pad library, so Latchworks cannot draw a pad ring for it. Submit the core to a shuttle that supplies the pad ring (its harness has the pads), or add the foundry's I/O cells under layout.padRing in the package (docs/pdk-package-format.md).` }),
+    ...(pr ? {} : { padRingNote: (pdk.layout?.chipNotes?.padRing ?? `The ${name} package declares no pad library, so Latchworks cannot draw a pad ring for it. Submit the core to a shuttle that supplies the pad ring (its harness has the pads), or add the foundry's I/O cells under layout.padRing in the package (docs/pdk-package-format.md).`) + harness }),
     ...(pdk.layout?.sealRing ? {} : { sealRingNote: pdk.layout?.chipNotes?.sealRing ?? `The ${name} package describes no seal ring, so Latchworks cannot draw one. Ask the shuttle whether it adds the seal ring (most multi-project runs do), or add the foundry's seal-ring rules under layout.sealRing in the package (docs/pdk-package-format.md).` }),
   };
 }

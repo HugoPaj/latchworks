@@ -131,7 +131,9 @@ for; spec runs use `min`, `nominal` and `max` as the low, nominal and high suppl
 - `spice` is the only place a SPICE line is written. `{name}` is the instance name,
   `{pin.x}` a net, and anything else is arithmetic over the parameters (`int`, `min`,
   `max`, `floor`, `ceil`, `abs`; no other access). Unit conventions live here too:
-  SKY130 takes bare microns, GF180MCU and IHP take `{w}u`.
+  SKY130 takes bare microns, GF180MCU and IHP take `{w}u`. `{w|p2}` writes a value with two
+  decimals and the point as `p` (0.35 becomes `0p35`), for a model named by its size (SKY130's
+  `lvs` line for `res_high_po`: `sky130_fd_pr__res_high_po_{w|p2}`).
 - A BSIM4 transistor's diffusion terms describe the whole instance. With `nf` fingers of
   `w/nf` and stripes of length `L` from gate to contact (0.29 µm in SKY130, 0.18 µm in
   GF180MCU), there are `int((nf+1)/2)` drain and `int((nf+2)/2)` source stripes, so
@@ -555,16 +557,19 @@ All lengths are in nanometres and areas in nm².
 | `tap` | The mask layer for well and substrate ties, when the process draws them on a layer of their own. |
 | `rules.width`, `rules.spacing`, `rules.area` | Minimum width, spacing and area per layout layer. |
 | `rules.cut` | Cut layers whose cuts must be exactly this size. Generated cells and the router draw them at that size. |
-| `rules.enclosure` | `outer` must surround `inner` by `value`. `ends` is a larger value needed on two opposite sides. `where` limits the rule to cuts that land on that layer; `only` limits it to PMOS diffusion (`"pmos"`) or to ties (`"tap"`). `note` is the sentence the violation shows, so write it for a person and include the foundry's rule name. |
+| `rules.enclosure` | `outer` must surround `inner` by `value`. `ends` is a larger value needed on two opposite sides. `where` limits the rule to cuts that land on that layer; `only` limits it to PMOS diffusion (`"pmos"`) or to ties (`"tap"`). `bareIn` (a marker layer) exempts an inner shape inside that marker that none of the `outer` layers touch at all, the foundry's own exception for an unimplanted Schottky anode (GF180MCU's DF.12 exempts COMP under the Schottky marker); one partly covered is still checked. `note` is the sentence the violation shows, so write it for a person and include the foundry's rule name. |
 | `rules.tapDistance` | Latch-up: how far (`value`, nm) any point of transistor diffusion may be from a tie. `tie` is `"well"` (P-diffusion to an N-well tie in the same well) or `"substrate"` (N-diffusion to a substrate tie). `devices` limits a rule to those device ids (thick-oxide transistors often have a shorter limit); the rule without `devices` covers the rest. The generator places ties along long devices to meet it and the built-in DRC checks it. `note` names the foundry rule. |
 | `rules.layerSpacing` | Spacing (`value`, nm) between two layout layers `a` and `b`, measured as the true (corner-to-corner) distance between shapes that neither touch nor overlap: field poly to diffusion, a poly contact to diffusion (`aOn: "POLY"`: only `a` shapes on poly), an N-well to diffusion outside it (`bOutside: "NWELL"`, `bType: "n"` for N+ or `"p"` for P+ diffusion). An `a` shape whose same-layer piece touches the `b` shape (a transistor's own gate) is not measured against it. The built-in DRC checks it; `note` names the foundry rule. |
 | `rules.wideSpacing` | Spacing (`value`) to a wire of `layer` wider than `width` in both directions (the foundry's wide-metal rule). |
 | `rules.antenna` | Process antenna limits per layer: `ratio` of the conductor that reaches a gate before any diffusion joins it to the gate's area. `mode` `"area"` (drawn area; poly counts only off the gate) or `"sidewall"` (outline length times `thicknessUm`, else the stackup's thickness). `cumulative` sums metal 1 up to the layer over the whole net, as decks that measure the finished net do. The built-in DRC walks the layers bottom up; without the key it assumes an area ratio of 400 on every metal. A pin of a foundry cell (a pad's ESD) counts as protection. |
 | `em` | Electromigration limits per layout layer: `layers.<layer>.jmax` (mA per µm of wire width) and `cutMax` (mA per contact or via cut), at `temperature` °C (default 110), with `activationEv` (default 0.9) and `currentExponent` (default 2) for Black's-equation derating to another temperature. Layers left out get generic limits: 2.5 mA/µm² times the stackup's thickness for a metal (so a 0.1 µm local interconnect gets 0.25 mA/µm), fixed conservative values per cut. Used by the IR-drop EM check and the analog lint; both work on the DC operating point's currents. |
 | `derived` | Mask layers the foundry wants but nobody draws: `grow` nm around every `from` shape (only those over `over`), merging shapes closer than `merge`. |
-| `devices.<id>.layers` | Extra mask layers for one device (threshold implants, thick-oxide markers, resistor and diode markers), `grow` nm around its transistor diffusion (one box per junction for a diode), around the whole device with `"around": "cell"`, around each resistor body with `"around": "body"`, around each body with its contacted heads with `"around": "unit"`, or around each contacted head but not into the body with `"around": "heads"` (a high-resistance poly's implant, which stops where the body begins). With `"body"`, `across` nm replaces `grow` across the resistor's width only (a salicide block that overhangs the poly while its ends stay on the body's ends). `grow` may be negative. |
-| `devices.<id>.junction` | Draws a diode as one junction plus a tie: `terminal` (`anode` or `cathode`) is the junction diffusion, `other` (`substrate` or `well`) where the other terminal is tied. Without it a diode is a placeholder. |
-| `devices.<id>.mim` | Draws a MIM capacitor as the foundry's device: the `MIM` layer (the top-plate mask) over a `bottom` metal plate that reaches past it by `bottomEnclosure`, a grid of `via` cuts (pitch `viaPitch`, else the via's own rules) kept `viaEnclosure` inside the MIM shape, the `top` metal plate over them, and a strap that leaves the bottom plate `clearance` away before it drops to the routing metal. `minSide` is the smallest plate side. Extraction treats a cut of the `via` layer inside the MIM shape as reaching the top plate only (cuts of other layers under or over the capacitor connect as usual), and the two highest metals over the MIM shape as the plates. Without it a capacitor is a placeholder. |
+| `devices.<id>.layers` | Extra mask layers for one device (threshold implants, thick-oxide markers, resistor and diode markers), `grow` nm around its transistor diffusion (one box per junction for a diode), around the whole device with `"around": "cell"`, around each resistor body with `"around": "body"`, around each body with its contacted heads with `"around": "unit"`, or around each contacted head but not into the body with `"around": "heads"` (a high-resistance poly's implant, which stops where the body begins), around each gate (the device's poly over its diffusion, ties included) with `"around": "gate"` (SKY130's `hvtp` over the `cap_var_hvt` gate), around the device's own N-well with `"around": "well"` (with a negative `grow`, a buried layer inside it: IHP's `nBuLay` under the varactor), or around its drawn diode marker with `"around": "marker"` (GF180MCU's Schottky marker and the deep N-well around `sc_diode`). With `"body"`, `across` nm replaces `grow` across the resistor's width only (a salicide block that overhangs the poly while its ends stay on the body's ends). `grow` may be negative. `min` nm widens a box narrower than that about its centre (a mask whose least width is larger than the device: SKY130's `rpm` around a 0.35 µm `res_high_po`). `merge` nm joins two boxes of the mask (from any devices) that are closer than that, by filling the gap where they face each other: GF180MCU's `Dualgate` (DV.2, 0.44 µm), whose native transistor grows it 2 µm and so ends nearer a neighbour's than the others do. |
+| `devices.<id>.junction` | Draws a diode as one junction plus a tie: `terminal` (`anode` or `cathode`) is the junction diffusion, `other` (`substrate` or `well`) where the other terminal is tied. `"wellBeside"` (with `terminal: "anode"`) draws an N-well diode as its deck recognises it: the p+ anode diffusion (w × l, the area the deck measures) on the substrate and an N-well of the same size beside it whose n+ tie carries the cathode, both under the device's marker layers (GF180MCU's `diode_nw2ps_03v3`, `diode_nw2ps_06v0`). Without it a diode is a placeholder. |
+| `devices.<id>.mim` | Draws a MIM capacitor as the foundry's device: the `MIM` layer (the top-plate mask) over a `bottom` metal plate that reaches past it by `bottomEnclosure`, a grid of `via` cuts (pitch `viaPitch`, else the via's own rules) kept `viaEnclosure` inside the MIM shape, the `top` metal plate over them, and a strap that leaves the bottom plate `clearance` away before it drops to the routing metal. `minSide` is the smallest plate side. Extraction treats a cut of the `via` layer inside the MIM shape as reaching the top plate only (cuts of other layers under or over the capacitor connect as usual), and the two highest metals over the MIM shape as the plates. `plate` (`{ "name", "gds" }`) writes the top plate to another mask than the `MIM` layer's (SKY130's `cap_mim_m3_2`, whose plate is `capm2` between metal 4 and metal 5). Without it a capacitor is a placeholder. |
+| `devices.<id>.contactSlot` | Resistors whose heads hold the foundry's slot contacts (a high-resistance poly, SKY130's `res_high_po` and `res_xhigh_po`): each head is the body's width and `length` + `enclosure` long and holds `layer` cuts `width` × `length` nm along the body, `spacing` apart across the head and `enclosure` inside it; metal 1 covers the head. The built-in DRC takes such a cut as a slot, not as a contact of the wrong size. Without it a head holds square contacts. |
+| `devices.<id>.diffusionBody` | Resistors whose body is not poly: `implant` (`NIMP` or `PIMP`) over a diffusion body and its contacted heads, `well: true` to put it in an N-well whose tie is its substrate pin, or `layer: "NWELL"` for a well resistor (the body is the N-well, each end a well tie on `implant`). Extraction recognises the body under the device's marker layer. SKY130's `res_generic_nd`/`pd`, GF180MCU's `nplus_u`, `pplus_u`, `nplus_s`, `pplus_s` and `nwell`. |
+| `devices.<id>.splitFingers` | Transistors: each finger and multiplier copy is its own one-finger strip, so no poly joins two gates (GF180MCU's native `nfet_06v0_nvt`, whose NAT layer may not hold a shared poly bar: NAT.9). Not in a modgen or matched pair, and without dummies. |
 | `devices.<id>.contactGap` | Extra space in nm between a resistor's head contacts and its body, for decks that keep contacts away from a salicide block or resistor marker. |
 | `devices.<id>.tieGap` | The least distance in nm from the device to the diffusion of its tie, when the foundry asks for more than the diffusion rules give: from a resistor's head to its substrate tie (room for a layer around the heads, GF180MCU's `ppolyf_u_1k`), or from a junction diode's diffusion to the tie of its other terminal (SKY130's 11 V `diode_pw2nd_11v0`, whose MV diffusion keeps 0.37 µm from a p+ tap). |
 | `devices.<id>.lvsVariables` | `-rd` variables the KLayout LVS deck needs to compare this device: GF180MCU extracts one value per run of `poly_res` (`1k`, `2k`, `3k`) and of `mim_cap` (`1`, `1.5`, `2`), so `ppolyf_u_2k` carries `{ "poly_res": "2k" }`. They are added to the deck's own variables for a layout that holds the device. A layout whose devices ask for two values of one variable cannot be compared in one run, and the job says so (check them in separate cells). |
@@ -572,6 +577,12 @@ All lengths are in nanometres and areas in nm².
 | `devices.<id>.cell` | Places this device as a fixed foundry cell (an entry of `cells`) instead of drawing it: one placement per multiplier, each routed to the cell's pins. |
 | `cells.<id>` | A fixed ("opaque") foundry cell, placed exactly as the foundry drew it: see [Foundry cells](#foundry-cells-cells). |
 | `devices.<id>.signoff` | The generated cell for this device passes the foundry's DRC and LVS decks. Set it only after running them: the app warns about every device in a layout that lacks it. |
+| `devices.<id>.mosVaractor` | Draws a MOS varactor (a `capacitor` with `plus`, `minus` and `substrate` pins) as one gate (the plus pin) across n+ diffusion drawn as the tie of its own N-well (the minus pin), contacted `contactGap` nm from the gate on both sides, the gate contacted on a head above the diffusion, the N-well `wellPastPoly` nm past all of the gate's poly, and a substrate tie beside the well (`tieGap`): SKY130's `cap_var_lvt` and `cap_var_hvt`. w is the gate's width along the diffusion, l its length. |
+| `devices.<id>.varactorPair` | Draws a differential MOS varactor (a `capacitor` with `plus`, `minus`, `bulk` and `substrate` pins; the `nx` parameter counts finger pairs) as two interleaved poly combs, so each plate is one piece of poly: the plus fingers rise from a contacted bar below an n+ diffusion (the N-well's tie, the bulk pin), the minus fingers hang from one above it, `fingerSpacing` nm apart. The varactor's core ends `coreInset` nm inside the diffusion (write it with a `layers` entry around `"well"` grown -(`wellEnclosure` + `coreInset`): IHP's `nBuLay`); each finger runs w into the core and stops `endGap` nm (or a contact and its `contactGap`s, if more) short of its far edge, where well contacts stand between the other plate's fingers. Well contacts also stand in a column on each side `contactGap` from the outer fingers; the N-well reaches `wellEnclosure` past the diffusion, a substrate tie `tieGap` beyond it. Extraction measures w inside the core: IHP's `sg13_hv_svaricap`. |
+| `devices.<id>.schottky` | Draws a Schottky diode: the cathode an n+ diffusion of w × l (the area the deck measures), the anode an unimplanted diffusion of the same size at least `anodeGap` nm beside it, both contacted, under one diode marker; write the foundry's Schottky marker and the deep N-well (`wellEnclosure` past the marker) with `layers` entries around `"marker"`. A substrate-tie ring on the circuit's ground stands `ringGap` nm outside the deep well (GF180MCU's DN.3, DF.18, DF.19 and NW.3): GF180MCU's `sc_diode`. Give the package's implant enclosure rule `bareIn` so the built-in DRC takes the bare anode as the foundry does. |
+| `devices.<id>.text` | A text the foundry's decks recognise the device by (`{ "text": "SVaricap", "gds": [63, 0] }`), written on the middle of the device's diffusion's left edge. |
+| `devices.<id>.uncompared` | Sign-off checks that cannot compare this device, by check, each with why: `{ "lvs-netgen": "..." }`. The check leaves the device out of the schematic it compares and its result says so with the reason (`job.uncompared`); everything else is still compared. Use it only where the foundry's own setup cannot compare the device (IHP's Magic writes `sg13_hv_svaricap` as a Verilog-A device that Netgen 1.5 skips) and another LVS check of the package does. |
+| `devices.<id>.signoffExcept` | Values of a parameter at which a `signoff` device is drawn as the foundry draws it but a deck still fails, with which deck and what it flags: `{ "w": { "values": [0.35, 0.69], "note": "..." } }`. An instance at one of them is unproven (the sign-off coverage note and the tapeout precheck name it with the note); every other value is signed off. |
 | `devices.<id>.signoffNote` | Why the device is not `signoff`: which deck fails, and on what (or what the generator cannot draw yet). Every device without `signoff` carries one. The app shows it where the device is met: a "not sign-off ready" mark with the reason in the device menu, the properties panel, the sign-off coverage note and the tapeout precheck; the MCP server's `get_pdk_devices` gives `signoff: { ready, note }` (`deviceSignoff` in `core/device-offer.ts`). |
 | `devices.<id>.foundryFindings` | For a device laid out as a foundry cell: findings a deck reports inside each placement of that cell, by check (`{ "drc-magic": { "count": 4, "rules": ["LU.d, LU.d1"] } }`; each rule as `readSignoffRun` names it: Magic's code in parentheses, or its message when it has none), the foundry's own as delivered. Such a device may be `signoff` when nothing is flagged outside the cell. A run then passes when every finding lies inside a foundry cell and each placement holds exactly what the package records (the count and, when given, the same set of rules); the report says how many are the foundry's. More, fewer, another rule, or findings inside a cell that records none fail, with expected against found and what to do (reinstall with `npm run setup <pdk>`, or record the new findings after reviewing them). Its note (generated, shown with the device) says the count, and the engine tests require exactly that per placement. |
 | `density.<layer>` | Density limits for one layout layer over the whole chip: `min` and `max` (0..1), checked in `window` × `window` nm squares stepped by `step` (default half a window; a chip smaller than a window is one window), with the foundry's `rule` name. `fill` describes its dummy fill: squares of `size` (`height` for a stripe), `spacing` apart, `keepout` from drawn shapes of the layer and `keepoutLayers` from drawn shapes of others, `edge` from the chip edge, on the foundry's fill layer (`name`, `gds`). `over` puts each square on the fill of another layer (poly fill on active fill), `overhang` past it; without `height` it covers that shape whole. |
@@ -804,6 +815,73 @@ shuttle, required, or ask): a missing ring fails where it is required, warns whe
 fails where the shuttle provides one. Export writes one structure per ring cell, the bond pads and the
 seal ring; the foundry decks get the GDS flattened with the pads as the foundry's cells.
 
+#### Recorded findings inside foundry cells (`cells.<id>.foundryFindings`)
+
+Some findings of a deck inside a foundry cell depend on what abuts it: IHP's Magic DRC flags
+its I/O supply cells where their layers meet a neighbour's, and its KLayout LVS measures the
+substrate tie of a supply pad merged with its neighbours' and compares it with the CDL's value
+for the cell alone. A package records those per cell and per check, exactly:
+
+```json
+"io_vdd": { "...": "...",
+  "foundryFindings": {
+    "drc-magic": { "findings": [{ "rule": "Can't overlap those layers", "box": [0, 65000, 340, 87330] }, { "rule": "Can't overlap those layers", "box": [79665, 65000, 80000, 87330] }],
+                   "note": "Where it was recorded, and why it is the foundry's own" },
+    "lvs-klayout": { "devices": [{ "device": "ptap1", "layout": { "A": 243.2736, "P": 1614.214 }, "schematic": { "A": 242.835, "P": 252.8 } }],
+                     "note": "..." } } }
+```
+
+`findings` are boxes in the cell's own coordinates (nm, as drawn for the south side); a run
+passes a placement only when it finds exactly those there, each once (the box turned with the
+placement; `cellLocalBox`), and nothing else inside or outside the cell. `devices` are KLayout
+LVS device differences inside a placement: the class (`ptap1`) with the layout's values (as
+extracted, inside that placement) and the schematic's values, matched exactly (relative 1e-9);
+a chip whose core compares clean and whose every device difference is one of those records is
+clean, the net differences KLayout lists alongside following from them, and the report says
+so. Any other difference, a record not found, or a count that differs fails with expected
+against found. The records hold for the arrangement the note names (IHP: the inverter test
+ring with its supply pads on 4 µm fillers); another arrangement that changes them fails, and
+its findings must be reviewed before they are recorded.
+
+#### Shuttle harnesses (`harnesses`)
+
+When the shuttle provides the pads (Tiny Tapeout on SKY130 and GF180MCU), the core is placed
+in the shuttle's user area instead of a pad ring (`core/harness.ts`; Layout → Chip → Harness,
+`node tools/cli.ts harness`, MCP `harness`). The package declares the area as the shuttle's own
+template file does, and names that file:
+
+```json
+"harnesses": {
+  "tt-analog-1x2": {
+    "label": "Tiny Tapeout analog tile (1 × 2)", "shuttles": ["tinytapeout"],
+    "source": { "file": "harness/tech/sky130A/def/analog/tt_analog_1x2.def", "url": "https://raw.githubusercontent.com/TinyTapeout/tt-support-tools/<commit>/tech/sky130A/def/analog/tt_analog_1x2.def" },
+    "die": [0, 0, 161000, 225760],
+    "pins": [{ "name": "clk", "layer": "MET5", "box": [143830, 224760, 144130, 225760], "direction": "input" }, "..."],
+    "power": [{ "net": "VGND", "use": "ground" }, { "net": "VPWR", "use": "power" }],
+    "analogPrefix": "ua[",
+    "route": { "horizontal": "MET4", "vertical": "MET5", "width": 400, "spacing": 400, "margin": 2000 },
+    "requirements": ["The shuttle's own rules, for the notes and the precheck"]
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `label`, `shuttles` | What the app calls it, and the precheck templates (`SHUTTLE_TEMPLATES`) it is the user area of. |
+| `source` | The template file below the installed `tech` folder and its pinned URL. A `files` source installs it with its hash in `sources.lock.json`, and setup then compares the declared frame with it (`harnessFrameProblems`: the outline, each pin's layer, rectangle and direction, the special nets) and fails on any difference. |
+| `die`, `pins` | The area's outline and every pin of the template (DEF `PINS`, placed with their orientation, nm), on the layout layer the template's layer name maps to through `layout.layers[*].name` (SKY130's `met4` is `MET5`, `li1` being `MET1`). |
+| `power` | The supply and ground nets the template names without geometry (DEF `SPECIALNETS`). The core's supply and ground pins are brought out under these names; the power stripes are left to draw. |
+| `analogPrefix` | Pins meant for analog signals; the suggestion wires the core's signal ports to them first. |
+| `route` | The wiring from pin to core, as for a pad ring: tracks on `horizontal` and `vertical` at `width` and `spacing`, starting `margin` outside the core. |
+| `requirements` | The shuttle's own rules a person checks (stripes, unused outputs, the shuttle's precheck); shown in the notes. |
+
+Placing draws the outline, every pin of the frame where the template puts it, the wiring of the
+chosen pins to the core and the core's supply pins under the template's names, and keeps the
+choice in `LayoutCell.harness`; the built-in LVS compares the core and checks the wiring
+(`checkHarnessWiring`: opens, shorts, missing), and the foundry decks get the schematic with
+the core's nets named as the harness wires them (`harnessCircuit`). The precheck has a
+`harness` item for a shuttle whose area the package declares.
+
 ### Sources
 
 ```json
@@ -889,29 +967,30 @@ is left out of the export, and the app says which.
 | N+ implant mask | `nsdm` | `Nplus` | none (N is the default) |
 | Sign-off decks | Magic DRC, KLayout DRC, Netgen LVS, Magic antenna | KLayout DRC, KLayout LVS, KLayout antenna and density | Magic DRC, KLayout DRC, Netgen LVS, KLayout LVS, KLayout antenna and density |
 | Density limits and fill | none (no density deck among the installed ones) | COMP, Poly2, Metal1–5 | Activ, GatPoly, Metal1–5, TopMetal1–2 |
-| Foundry-proven devices | 15: 1.8 V and 5 V MOS (7), `res_generic_po`, `cap_mim_m3_1`, two 5.5 V diodes, four bipolars (`npn_05v5_W1p00L1p00`, `npn_05v5_W1p00L2p00`, `pnp_05v5_W0p68L0p68`, `pnp_05v5_W3p40L3p40`, foundry cells) | 25: 3.3, 5 and 6 V MOS (6), four poly resistors, `cap_mim_2f0_m4m5_noshield`, four diodes, ten bipolars (six NPN, four PNP, foundry cells) | 10: LV and HV MOS (4), `rsil`, `rppd`, `rhigh`, `cap_cmim`, `dantenna`, `dpantenna` |
+| Foundry-proven devices | 28 of 28; `res_high_po` and `res_xhigh_po` except at w = 0.35 and 0.69 µm (`signoffExcept`) | 39 of 39 | 19 of 19; Netgen LVS does not compare `sg13_hv_svaricap` (`uncompared`), KLayout LVS does |
 | Foundry cells (`cells`) | the four bipolars, cut from `sky130_fd_pr.gds` (83 kB) | the ten bipolars, one GDS each from `gf180mcu_fd_pr` (209 kB) | the 13 cells of an `sg13g2_io` ring (corner, five fillers, analog, input, 4 mA output, core and I/O supply pads), cut from `sg13g2_io.gds` (41.7 MB), and their CDL (38.8 kB) |
-| Pad ring and seal ring | none (the shuttle's harness provides them) | none (the shuttle's harness provides them) | `padRing` (`sg13g2_io`) and `sealRing` (IHP's seal ring generator) |
+| Pad ring and seal ring | none: `harnesses` (Tiny Tapeout's analog tile, `tt_analog_1x2.def`) | none: `harnesses` (Tiny Tapeout's analog tile, `tt_analog_1x2.def`) | `padRing` (`sg13g2_io`) and `sealRing` (IHP's seal ring generator), with the supply pads' recorded findings |
 | Installed size | 28.2 MB (five corners; 9.8 MB before the full device set) | 0.8 MB | 0.4 MB + 1.0 MB of plug-ins, + 41.8 MB of I/O cells and 0.4 MB of device cells (`sg13g2_pr`: the HBTs, `pnpMPA` and the ESD diodes) |
 
 ## Not in the format yet
 
-- Foundry geometry for the devices no package marks `signoff`: the layout engine draws a
-  placeholder for them (the app warns about each one in a layout). Use the foundry's own cell
-  for those before tapeout. Each one's `signoffNote` says why. SKY130: `res_high_po` and
-  `res_xhigh_po` (fixed widths with the foundry's own contact heads), `res_generic_nd` and
-  `res_generic_pd` (the generator draws resistor bodies on poly only), `cap_mim_m3_2` (its plate
-  is the second MIM layer, `capm2`) and the varactors (`cap_var_lvt`, `cap_var_hvt`).
-  GF180MCU: `nfet_06v0_nvt` (clean at m=1, but with a multiplier or fingers the gates share a
-  poly bar under NAT, which NAT.9 forbids), the diffusion and well resistors (`nplus_u`,
-  `pplus_u`, `nplus_s`, `pplus_s`, `nwell`), `diode_nw2ps_03v3`, `diode_nw2ps_06v0` (a well
-  diode the generator does not draw yet) and `sc_diode`. IHP SG13G2 has none: its HBTs and
-  ESD diodes are signed off as IHP's own cells, compared by Netgen as closed boxes
-  (`lvsBlackBox.fromPins`), with Magic's latch-up findings inside the HBT cells declared as
-  IHP's (`foundryFindings`: 4 per `npn13G2`, 5 per `npn13G2l` and `npn13G2v`).
+- Every device of the three packages is marked `signoff` (a package device without it is drawn
+  as a placeholder, and its `signoffNote` says which deck fails and on what). IHP's Netgen LVS
+  does not compare `sg13_hv_svaricap` (`uncompared`: Magic extracts it as a Verilog-A device that
+  Netgen 1.5 skips); its KLayout LVS does. SKY130's `res_high_po` and
+  `res_xhigh_po` are signed off except at w = 0.35 and 0.69 µm, where Magic DRC flags rpm.1 on
+  a lone resistor (`signoffExcept`). IHP's HBTs and ESD diodes are signed off as IHP's own
+  cells, compared by Netgen as closed boxes (`lvsBlackBox.fromPins`), with Magic's latch-up
+  findings inside the HBT cells declared as IHP's (`foundryFindings`: 4 per `npn13G2`, 5 per
+  `npn13G2l` and `npn13G2v`).
+- The junction diodes' area: GF180MCU's KLayout LVS deck does not compare a diode's area or
+  perimeter (a 2 × 2 µm layout diode matches a 2 × 3 µm schematic one), so its LVS proves the
+  diode's kind and nets only; the built-in LVS compares the size.
 - Pad rings for SKY130 and GF180MCU: their I/O libraries (`sky130_fd_io`, `gf180mcu_fd_io`)
-  are not declared, so the generator refuses with what to do (submit the core to a shuttle that
-  provides the pads, as Caravel and wafer.space's harness do). Seal rings for SKY130 and
+  are not declared, so the generator refuses with what to do (place the core in a shuttle's
+  harness, which provides the pads). Only Tiny Tapeout's analog tile is declared as a harness;
+  Caravel's user project area and wafer.space's are not, and the power stripes the tile asks
+  for are not drawn. Seal rings for SKY130 and
   GF180MCU: no rules declared (the shuttles add them).
 - Symbols and pin geometry: the editor draws one generic symbol per `kind`.
 - Devices the packages leave out. SKY130: the 16 V and 20 V extended-drain transistors,

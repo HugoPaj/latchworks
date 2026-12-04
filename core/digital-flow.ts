@@ -10,7 +10,7 @@ import type { Pdk } from "./pdk.ts";
 import { validateGds, type GdsLibrary } from "./gds.ts";
 import { bboxOf, cutBox, deriveRules, exportGds, extractLayout, layoutToGds, newShapeId, runDrc, tapDistanceFor, TIE_REACH_USE, tieShapes, type DrcViolation, type LayerName, type LayoutCell, type LayoutLabel, type LayoutPin, type LayoutRect, type LvsReport } from "./layout.ts";
 import { unprovenDeviceReasons, type SignoffReport } from "./signoff.ts";
-import { checkChipRing } from "./chip-ring.ts";
+import { checkChipRing, checkHarnessWiring } from "./chip-ring.ts";
 
 // ---------- standard cells ----------
 
@@ -980,7 +980,7 @@ function expandPins(list: string[]): string[] {
 export type CheckStatus = "pass" | "fail" | "warn" | "skip";
 
 export interface PrecheckItem {
-  id: "area" | "drc" | "lvs" | "pins" | "power" | "gds" | "devices" | "name" | "padring" | "sealring" | "abstract" | "signoff";
+  id: "area" | "drc" | "lvs" | "pins" | "power" | "gds" | "devices" | "name" | "padring" | "sealring" | "harness" | "abstract" | "signoff";
   label: string;
   status: CheckStatus;
   detail: string;
@@ -1012,8 +1012,22 @@ export interface PrecheckOptions {
 }
 
 /** The pad ring and seal ring items of the precheck: what the shuttle expects against what the layout has. */
-function finishingItems(template: ShuttleTemplate, L: LayoutCell): PrecheckItem[] {
+function finishingItems(template: ShuttleTemplate, L: LayoutCell, pdk?: Pdk): PrecheckItem[] {
   const out: PrecheckItem[] = [];
+  // A shuttle whose user area the package declares (`layout.harnesses`): the core belongs in it.
+  const areas = Object.entries(pdk?.layout?.harnesses ?? {}).filter(([, h]) => h.shuttles.includes(template.id));
+  if (L.harness) {
+    const wiring = checkHarnessWiring(L);
+    const mine = areas.some(([id]) => id === L.harness!.id);
+    out.push({
+      id: "harness",
+      label: `Placed in the ${L.harness.label}`,
+      status: !mine ? "fail" : wiring.length ? "fail" : "pass",
+      detail: !mine ? `The ${L.harness.label} is not ${template.name}'s user area${areas.length ? ` (${areas.map(([, h]) => h.label).join(", ")})` : ""}: take the core out and place it in the right one` : wiring.length ? `${wiring.length} problem${wiring.length > 1 ? "s" : ""}, first: ${wiring[0].message}` : `${Object.keys(L.harness.connections).length} pin${Object.keys(L.harness.connections).length === 1 ? "" : "s"} wired to the core; check the shuttle's own rules for power stripes and unused pins, and run its precheck`,
+    });
+  } else if (areas.length) {
+    out.push({ id: "harness", label: `Placed in the ${areas[0][1].label}`, status: "warn", detail: `${template.name} takes the core inside its user area: place it there (Layout → Chip → Harness; "harness <project> --save" on the command line, the harness tool for an agent), then run the precheck again` });
+  }
   const hasPads = !!L.chip?.pads.length;
   const ring = hasPads ? checkChipRing(L) : [];
   const f = template.finishing;
@@ -1035,6 +1049,11 @@ function finishingItems(template: ShuttleTemplate, L: LayoutCell): PrecheckItem[
   return out;
 }
 
+const pdkHarnessFor = (pdk: Pdk | undefined, id: string, shuttle: string) => {
+  const h = pdk?.layout?.harnesses?.[id];
+  return h && h.shuttles.includes(shuttle) ? h : undefined;
+};
+
 /** Tapeout precheck: area budget, DRC, LVS, pins, power rails and GDSII validity. */
 export function runTapeoutPrecheck(opts: PrecheckOptions): PrecheckResult {
   const template = typeof opts.template === "string" ? SHUTTLE_TEMPLATES.find((t) => t.id === opts.template) : opts.template;
@@ -1042,14 +1061,21 @@ export function runTapeoutPrecheck(opts: PrecheckOptions): PrecheckResult {
   const L = opts.layout;
   const items: PrecheckItem[] = [];
   const w = (L.bbox.x2 - L.bbox.x1) / 1000, h = (L.bbox.y2 - L.bbox.y1) / 1000;
-  const fits = (w <= template.dieWidth && h <= template.dieHeight) || (h <= template.dieWidth && w <= template.dieHeight);
-  items.push({ id: "area", label: "Die area within the shuttle budget", status: fits ? "pass" : "fail", detail: `${w.toFixed(1)} × ${h.toFixed(1)} µm (${((100 * w * h) / (template.dieWidth * template.dieHeight)).toFixed(1)} % of ${template.dieWidth} × ${template.dieHeight} µm)` });
+  // A core in the shuttle's user area is held to that area's outline, not the generic budget.
+  const area = L.harness ? pdkHarnessFor(opts.pdk, L.harness.id, template.id) : undefined;
+  if (area) {
+    const d = area.die, same = L.bbox.x1 === d[0] && L.bbox.y1 === d[1] && L.bbox.x2 === d[2] && L.bbox.y2 === d[3];
+    items.push({ id: "area", label: `Outline of the ${area.label}`, status: same ? "pass" : "fail", detail: same ? `${w.toFixed(2)} × ${h.toFixed(2)} µm, the area's own outline` : `${w.toFixed(2)} × ${h.toFixed(2)} µm, but the ${area.label} is ${((d[2] - d[0]) / 1000).toFixed(2)} × ${((d[3] - d[1]) / 1000).toFixed(2)} µm: place the core in the harness again` });
+  } else {
+    const fits = (w <= template.dieWidth && h <= template.dieHeight) || (h <= template.dieWidth && w <= template.dieHeight);
+    items.push({ id: "area", label: "Die area within the shuttle budget", status: fits ? "pass" : "fail", detail: `${w.toFixed(1)} × ${h.toFixed(1)} µm (${((100 * w * h) / (template.dieWidth * template.dieHeight)).toFixed(1)} % of ${template.dieWidth} × ${template.dieHeight} µm)` });
+  }
   // Geometry that stands in for the foundry's (abstract standard cells) is never ready.
   if (L.abstract) items.push({ id: "abstract", label: "Foundry geometry, not abstract cells", status: "fail", detail: `${L.abstract} Place the foundry's standard-cell library (Digital flow → Tools → OpenROAD) and check the result again.` });
   const drc = opts.drc ?? runDrc(L);
   items.push({ id: "drc", label: "DRC clean (built-in rules)", status: drc.length ? "fail" : "pass", detail: drc.length ? `${drc.length} violation${drc.length > 1 ? "s" : ""}, first: ${drc[0].message}` : "No violations" });
   if (!opts.lvs) {
-    const needLvs = L.devices.length > 0 || !!L.chip || opts.requireLvs === true;
+    const needLvs = L.devices.length > 0 || !!L.chip || !!L.harness || opts.requireLvs === true;
     items.push({
       id: "lvs",
       label: "LVS clean",
@@ -1104,7 +1130,7 @@ export function runTapeoutPrecheck(opts: PrecheckOptions): PrecheckResult {
     const pMissing = [pwr, gnd].filter((n) => !hasNet(n));
     items.push({ id: "power", label: "Power rails present", status: pMissing.length ? "fail" : "pass", detail: pMissing.length ? `No ${pMissing.join(" / ")} rail or pin` : `${pwr} and ${gnd} rails found` });
   }
-  items.push(...finishingItems(template, L));
+  items.push(...finishingItems(template, L, opts.pdk));
   items.push(signoffItem(opts.signoff));
   const gds = opts.gds ?? exportGds(L, opts.pdk ? { pdk: opts.pdk } : {});
   const v = validateGds(gds);

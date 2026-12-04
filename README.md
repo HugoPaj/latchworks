@@ -103,8 +103,9 @@ It follows the pattern of current CAD tools:
   schematic ⇄ layout cross-probing;
   live **DRC**, **LVS** and **parasitic extraction** (the PDK's own sheet resistances and
   capacitances). **Hierarchy:** a block whose cell is in the project becomes a placed
-  sub-cell; place cells (I), move, turn (T) and mirror them, descend into one (X) to edit it
-  and return (Shift+X); DRC, LVS, PEX and the foundry decks see through the placements, and
+  sub-cell; place cells (I), move, turn (T) and mirror them, array one into rows and columns,
+  align and distribute several (Shift+click), descend into one (X) to edit it and return
+  (Shift+X); the CLI (`place`) and the MCP server (`patch_layout`) place and array cells too; DRC, LVS, PEX and the foundry decks see through the placements, and
   GDSII keeps one structure per cell. **Back-annotation:** the specs run on the schematic
   and again with the extracted layout in place of its devices, side by side; the nets are
   ranked by how much their parasitics alone move a spec, and a wire's properties show its
@@ -142,7 +143,17 @@ It follows the pattern of current CAD tools:
   checks the pads and seal ring against the shuttle (a shuttle that needs them drawn, such as
   IHP's MPW, fails a chip without them and says how to add them), and export writes the foundry's own cells.
   Also `cli padring` and the MCP tool `pad_ring`. SKY130 and GF180MCU declare no pad library
-  (their shuttles' harnesses provide the pads) and say so. The 13 pad cells (41.7 MB of GDS)
+  (their shuttles provide the pads) and say so.
+- **Shuttle harness** (SKY130, GF180MCU): Layout → Chip → Harness (or the Shuttle Harness tab of
+  the Pad Ring dialog) places the core in Tiny Tapeout's analog tile: the tile's outline and every
+  pin of its frame where Tiny Tapeout's own template file puts them, the analog pins you choose
+  wired to the core's pins, and the core's supply and ground brought out as `VPWR` and `VGND`
+  (one undo step; Remove takes the core out). The frame is copied from that template, which
+  `npm run setup` downloads with its hash pinned and checks the frame against. The built-in LVS
+  checks the wiring, the foundry decks compare the tile with the core's nets named as wired, and
+  the tapeout precheck for Tiny Tapeout asks for it. The power stripes and Tiny Tapeout's own
+  rules and precheck are left to you, and the notes say so. Also `cli harness` and the MCP tool
+  `harness`. The 13 pad cells (41.7 MB of GDS)
   ship Brotli-compressed in the app (2.0 MB) and are checked against the package's pinned
   SHA-256 when they are unpacked.
 - **Digital flow workspace:** RTL → GDS for small Verilog blocks (synthesis, placement and routing on
@@ -175,7 +186,7 @@ It follows the pattern of current CAD tools:
   spot (`Ctrl+Alt+M`), with replies and resolve; everyone in a live session sees them,
   agents read and write them through MCP (`review_comments`), and they are saved in
   `project.json`.
-- **Headless CLI** (`node tools/cli.ts check|sim|verify|signoff|density|export|migrate|import-gds|padring`) for CI;
+- **Headless CLI** (`node tools/cli.ts check|sim|verify|signoff|density|export|migrate|import-gds|padring|harness`) for CI;
   `sim --post-layout` simulates with the generated layout's parasitics.
 - **Compare versions** from kept versions or git history; **plain files** (a project is
   a folder of readable JSON that records the PDK and its version).
@@ -185,14 +196,19 @@ It follows the pattern of current CAD tools:
 
 ### Not there yet
 
-Foundry sign-off covers 69 of the 85 devices (SKY130 21 of 28, GF180MCU 30 of 39, IHP
-SG13G2 18 of 18): the transistors (SKY130's native `nfet_03v3_nvt` and `nfet_05v0_nvt` and
-its ESD transistors included), the junction diodes (SKY130's 11 V ones included), the poly
-resistors, the MIM capacitors and the bipolars each package marks `signoff: true` (SKY130:
-`res_generic_po`, `cap_mim_m3_1`, the 5 V and 11 V junction diodes and the four
+Foundry sign-off covers 82 of the 86 devices (SKY130 26 of 28, GF180MCU 38 of 39, IHP
+SG13G2 18 of 19): the transistors (SKY130's native `nfet_03v3_nvt` and `nfet_05v0_nvt`, its ESD
+transistors and GF180MCU's native `nfet_06v0_nvt`, drawn one finger per strip, included), the
+junction diodes (SKY130's 11 V ones and GF180MCU's N-well diodes `diode_nw2ps_03v3` and
+`_06v0` included), the poly, diffusion and well resistors, the MIM capacitors and the bipolars
+each package marks `signoff: true` (SKY130: `res_generic_po`, `res_generic_nd`,
+`res_generic_pd`, `res_high_po` and `res_xhigh_po` with the foundry's slot contacts (except at
+w = 0.35 and 0.69 µm, where Magic DRC flags rpm.1 on a lone resistor; the app names such an
+instance), `cap_mim_m3_1`, `cap_mim_m3_2`, the 5 V and 11 V junction diodes and the four
 `npn_05v5`/`pnp_05v5` cells; GF180MCU: the four `*polyf_s`/`*polyf_u` resistors, the
-high-resistance `ppolyf_u_1k`, `_2k` and `_3k`, the 2 fF, 1.5 fF and 1 fF MIM capacitors, the
-3.3 V / 6 V nd2ps and pd2nw diodes and the ten `npn_*`/`pnp_*` cells; IHP SG13G2: `rsil`,
+high-resistance `ppolyf_u_1k`, `_2k` and `_3k`, `nplus_u`, `pplus_u`, `nplus_s`, `pplus_s`,
+`nwell`, the 2 fF, 1.5 fF and 1 fF MIM capacitors, the 3.3 V / 6 V nd2ps, pd2nw and nw2ps
+diodes and the ten `npn_*`/`pnp_*` cells; IHP SG13G2: `rsil`,
 `rppd`, `rhigh`, `cap_cmim`, `dantenna`, `dpantenna`, and IHP's own `pnpMPA`, `npn13G2`,
 `npn13G2l`, `npn13G2v`, `diodevdd_2kv`, `diodevdd_4kv`, `diodevss_2kv` and `diodevss_4kv` cells).
 IHP's HBT and ESD diode cells are checked by Netgen as closed boxes (each copy present, of the
@@ -206,13 +222,15 @@ the properties panel and the layout's side panel say so when one is selected (as
 device list): mirror it or turn it 180° instead. SKY130's ESD NMOS is offered at its five widths
 up to 26.5 µm only (30.25, 40.31 and 50.99 µm break latch-up rule LU.2 with one finger); an old
 project with one of those widths still simulates, with a warning, but its layout is a
-placeholder, and sign-off and the tapeout precheck fail on it. Still drawn as placeholders (the app marks them in the device menu and
-the properties panel with the reason, and says so on every layout that has one, so use the
-foundry's cells for those): SKY130 `res_high_po`, `res_xhigh_po`, `res_generic_nd`,
-`res_generic_pd`, `cap_mim_m3_2`, `cap_var_lvt`, `cap_var_hvt`; GF180MCU `nfet_06v0_nvt`,
-`nplus_u`, `pplus_u`, `nplus_s`, `pplus_s`, `nwell`, `diode_nw2ps_03v3`, `diode_nw2ps_06v0`,
-`sc_diode`. Each package says why per device (`signoffNote`); the reasons are also in
-[docs/pdk-package-format.md](docs/pdk-package-format.md#not-in-the-format-yet). The GF180MCU
+placeholder, and sign-off and the tapeout precheck fail on it. Every device of the three
+packages is drawn: the MOS varactors (SKY130 `cap_var_lvt` and `cap_var_hvt`, a gate across an
+N-well tie; IHP SG13G2 `sg13_hv_svaricap`, two interleaved poly combs over IHP's buried layer,
+with the `SVaricap` text its decks look for) and GF180MCU's Schottky diode `sc_diode` (an n+
+cathode and an unimplanted anode under the Schottky marker in a deep N-well, inside a substrate
+ring) pass every deck of their package alone and beside an inverter, with their sizes compared.
+IHP's Netgen LVS cannot compare `sg13_hv_svaricap`: the foundry's Magic extraction writes it as a
+Verilog-A device, which Netgen 1.5 skips. That check leaves it out of its schematic and says so
+in its result (`uncompared`); IHP's KLayout LVS compares it, with w, l and Nx. The GF180MCU
 KLayout LVS deck does not compare a diode's area, and IHP's Netgen setup does not compare a
 `cap_cmim`'s size (its KLayout LVS does), so a resized device there is not caught by that
 deck; the built-in LVS does catch both (`test/foundry-cells.test.ts`). The installers include KLayout 0.30.14 (batch only, with its own Ruby), Magic 8.3.709 and
@@ -221,25 +239,31 @@ runtime), built by `.github/workflows/signoff-tools.yml`; `LATCHWORKS_MAGIC`,
 `LATCHWORKS_KLAYOUT` and `LATCHWORKS_NETGEN` still choose another copy, and a build without them
 runs the ones on your PATH.
 The pad ring and seal ring are IHP SG13G2 only (SKY130 and GF180MCU declare no pad library or
-seal ring; their shuttles' harnesses provide both). On IHP, the inverter with its ring is clean
-in KLayout DRC and passes LVS with Magic and Netgen, which compares IHP's pad, corner and filler
-cells as closed boxes (present, of the right kind, on the right nets; their insides are taken
-from the foundry as delivered; a wire of yours through a pad's inside is left to the built-in
-DRC, which flags it) and the core device for device; a pad on the wrong net, a pad
-missing and a pad of the wrong kind each fail it. Magic DRC flags 4 spots inside IHP's own pad
-cells, which the report labels as inside the foundry's cells, apart from your own layout; the
-package does not record them (Magic's count inside a pad cell depends on its neighbours: alone,
-IOPadVdd gives 2, IOPadIn 1, IOPadVss 108), so that check fails on a ringed chip. IHP's KLayout LVS deck has no black-box option: on a chip it compares the core
-alone (which matches) and the full chip, which does not match because the deck compares the
-substrate-tie areas of the abutted ring cells exactly with the per-cell values in IHP's CDL
-(0.18 % apart): 8 differences, its 3 device differences all inside the pad cells, as the report
+seal ring; Tiny Tapeout's analog tile, declared as a harness, stands in for them there, and
+Caravel's and wafer.space's user areas are not declared). On IHP, the inverter with its ring is
+clean in KLayout DRC and passes LVS with Magic and Netgen, which compares IHP's pad, corner and
+filler cells as closed boxes (present, of the right kind, on the right nets; their insides are
+taken from the foundry as delivered; a wire of yours through a pad's inside is left to the
+built-in DRC, which flags it) and the core device for device; a pad on the wrong net, a pad
+missing and a pad of the wrong kind each fail it. Magic DRC flags 4 spots inside IHP's own
+supply pad cells where they meet their neighbours, and IHP's KLayout LVS deck (which has no
+black-box option) finds 3 device differences inside them: it compares the substrate-tie area of
+each abutted supply pad merged with its neighbours' exactly with the per-cell value in IHP's
+CDL. The package records each of those exactly (Magic's by rule and box in the cell, KLayout's
+by device class with the layout's and the schematic's values), so the ringed inverter passes
+both with them marked as the foundry's, and any other finding, a recorded one missing, or a
+ring that is wrong (the same three cases) fails with expected against found. The records hold
+for the ring the engine test draws (its supply pads on 4 µm fillers); another arrangement whose
+neighbours change them fails, and its findings need reviewing before they are recorded. On
+SKY130 and GF180MCU the inverter placed in Tiny Tapeout's analog tile is clean in every DRC,
+LVS and antenna deck of its package, and pins named the other way round fail LVS; the tile's
+power stripes are not drawn and Tiny Tapeout's own precheck has not been run on it.
 says. SKY130 has no density deck installed, so its density is not
 checked, and the digital flow uses an abstract cell library, not a foundry one. There is no hosted relay
 or accounts for live sessions yet: you run the relay yourself. Some PDK devices are left
 out (for example extended-drain and RF devices, and ESD devices on GF180MCU, whose pinned
-models have none); the PDK package files list what is in. Layout hierarchy has no
-array placements, and align/distribute act on shapes and devices, not on placed cells; the
-CLI and MCP server generate and export hierarchical layouts but cannot place cells by hand.
+models have none); the PDK package files list what is in. An array of placed cells is
+stored as separate placements (GDSII gets one SREF per copy, not an AREF).
 The IR-drop check is static (DC currents from the operating point, no transient peaks, no
 via-array current crowding) and uses the same sheet and cut resistances as the PEX; it has
 not been compared with a foundry IR tool. Ranking nets by spec impact runs one simulation

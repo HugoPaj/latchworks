@@ -133,10 +133,12 @@ for (const pdk of PDKS) {
 test("devices without foundry-proven geometry are named, with what to do", () => {
   const pdk = PDKS[0];
   const { layout } = inverter(pdk);
-  const other = pdk.devices.find((d) => !pdk.layout!.devices?.[d.id]?.signoff)!;
+  // Every device of the shipped packages is signed off: mark one unready in a copy.
+  const other = pdk.devices.find((d) => d.kind === "resistor")!;
+  const unready: Pdk = { ...pdk, layout: { ...pdk.layout!, devices: { ...pdk.layout!.devices, [other.id]: { signoff: false, signoffNote: "A stand-in reason for this test." } } } };
   const mixed = { ...layout, devices: [...layout.devices, { ...layout.devices[0], id: "X9", device: other.id }] };
-  assert.deepEqual(unprovenDevices(pdk, mixed), [other.label]);
-  assert.match(signoffCoverageNote(pdk, mixed)!, /placeholder.*foundry's own cell before tapeout/);
+  assert.deepEqual(unprovenDevices(unready, mixed), [other.label]);
+  assert.match(signoffCoverageNote(unready, mixed)!, /placeholder.*foundry's own cell before tapeout/);
   assert.match(signoffCoverageNote({ ...pdk, layout: undefined }, layout)!, /no layout section.*pdk\.json/);
   assert.throws(() => buildSignoffJob("drc-magic", { pdk: { ...pdk, layout: undefined }, layout }), /no deck for this check/);
 });

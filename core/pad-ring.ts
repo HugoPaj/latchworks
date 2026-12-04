@@ -17,11 +17,11 @@
 
 import type { Pdk, PdkPadKind, PdkPadRing } from "./pdk.ts";
 import { foundryCellLayout } from "./foundry-cells.ts";
-import { bboxOf, composePlacement, flattenLayout, overlaps, refBoxOf, SpatialIndex } from "./layout-spatial.ts";
+import { bboxOf, composePlacement, refBoxOf } from "./layout-spatial.ts";
 import { LAYER, deriveRules, isLayer, newShapeId, type Box, type ChipPad, type ChipRing, type LayerName, type LayoutCell, type LayoutLabel, type LayoutPin, type LayoutRect, type LayoutRef } from "./layout-types.ts";
 import { PAD_SIDES, PAD_SIDE_NAMES, cellWidth, chipFinishing, padRingOf, um, type PadSide } from "./pad-ring-package.ts";
 import { bondpadCell, sealRingCell, sealRingDepth } from "./pad-ring-drawn.ts";
-import { gap, grow, isVertical, pinApproaches, routeHookups, touchesOrOverlaps, type Hookup } from "./pad-ring-route.ts";
+import { checkRouteWires, isVertical, pinApproaches, routeHookups, type Hookup } from "./pad-ring-route.ts";
 
 export { PAD_SIDES, PAD_SIDE_NAMES, chipFinishing, type ChipFinishingInfo, type PadSide } from "./pad-ring-package.ts";
 export { bondpadCell, sealRingCell, sealRingDepth, sealRingGds } from "./pad-ring-drawn.ts";
@@ -198,6 +198,7 @@ function innerPin(decl: { pins: { name: string; layer: string; box: [number, num
 export function generatePadRing(core: LayoutCell, pdk: Pdk, opts: PadRingOptions): PadRingResult {
   const pr = padRingOf(pdk);
   if (core.chip) throw new Error(`${core.name} is already a chip with a pad ring. Remove its pad ring first (Pad Ring → Remove), then generate again.`);
+  if (core.harness) throw new Error(`${core.name} is placed in the ${core.harness.label}, whose shuttle provides the pads. Take the core out of the harness first (Shuttle Harness → Remove), then generate the pad ring.`);
   const rules = deriveRules(pdk);
   const grid = pdk.layout?.grid && pdk.layout.grid > 0 ? pdk.layout.grid : 5;
   const snap = (v: number) => Math.round(v / grid) * grid;
@@ -417,35 +418,7 @@ export function generatePadRing(core: LayoutCell, pdk: Pdk, opts: PadRingOptions
   }
 
   const wires = routeHookups(hookups, { die, edge, depth, coreBox, H, V, w: trackW, pitch, margin: pr.route.margin, rules, grid });
-  // Nothing of ours may cross the core's own shapes on a layer, except on the net itself.
-  const flatCore = flattenLayout({ ...core, shapes: core.shapes });
-  const coreShapes = flatCore.shapes.filter((s) => s.layer !== "BOUNDARY").map((s) => ({ ...s, ...refBoxOf(coreRef, s) }));
-  const coreIdx = new SpatialIndex(coreShapes);
-  for (const s of wires) {
-    if (!overlaps(s.box, grow(coreBox, rules.minSpacing[s.layer] ?? 0))) continue;
-    const space = rules.minSpacing[s.layer] ?? 0;
-    for (const c of coreIdx.query(grow(s.box, space))) {
-      if (c.layer !== s.layer || (c.net && c.net === s.net) || c.role === "keepout") continue;
-      if (gap(c, s.box) >= space && !overlaps(c, s.box)) continue;
-      if (!c.net && touchesOrOverlaps(c, s.box)) {
-        // A shape of the core without a net that our wire lands on: only the pin's own metal may.
-        const pin = core.pins.find((p) => p.net === s.net);
-        if (pin && overlaps(refBoxOf(coreRef, pin), c)) continue;
-      }
-      throw new Error(`The wire from the pad ring to the core's ${s.net} pin would touch the core's ${LAYER[s.layer].label}${c.net ? ` of net ${c.net}` : ""} near (${um(c.x1)}, ${um(c.y1)}). Move the core's ${s.net} pin to the core's edge, or clear the metal above it, then generate again.`);
-    }
-  }
-  // Two of our wires of different nets must keep apart on every layer.
-  const own = new SpatialIndex(wires.map((x, i) => ({ ...x.box, i })));
-  for (const [i, a] of wires.entries()) {
-    const space = rules.minSpacing[a.layer] ?? 0;
-    for (const o of own.query(grow(a.box, space))) {
-      const b = wires[o.i];
-      if (o.i <= i || b.layer !== a.layer || b.net === a.net) continue;
-      if (gap(a.box, b.box) >= space) continue;
-      throw new Error(`The connections of ${a.net} and ${b.net} would cross on ${LAYER[a.layer].label} near (${um(Math.max(a.box.x1, b.box.x1))}, ${um(Math.max(a.box.y1, b.box.y1))}). Put one of their pads on another side, or swap their order on the side, then generate again.`);
-    }
-  }
+  checkRouteWires(wires, core, coreRef, coreBox, rules, "the pad ring");
 
   // Seal ring over the whole die.
   if (withSeal) {

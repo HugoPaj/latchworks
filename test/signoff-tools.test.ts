@@ -8,9 +8,9 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { detectTool, runSignoffJob, toolLaunch } from "../core/physical-tools.ts";
+import { detectTool, runSignoffJob, runSignoffJobAsync, toolLaunch } from "../core/physical-tools.ts";
 import { bundledTool, cygwinPath, launchCommand, signoffToolsDir, strmrunArgs } from "../core/signoff-tools.ts";
-import type { SignoffJob } from "../core/signoff.ts";
+import { readSignoffRun, type SignoffJob } from "../core/signoff.ts";
 
 function withEnv(vars: Record<string, string | undefined>, fn: () => void) {
   const saved = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
@@ -84,6 +84,47 @@ test("a job runs through the bundled tool with its arguments and variables", { s
       assert.equal(run.steps[0].code, 0, run.steps[0].stderr);
       assert.equal(run.outputs["out.txt"], `args: -v input=a.gds ${tech}/deck.drc\nruby: ${dir}/lib/ruby\n`);
     });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a running job is cancelled: its program is stopped, nothing is read back, and the report says cancelled with what to do", { skip: process.platform === "win32" ? "the stand-in tool is a shell script" : false }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "latchworks-bundled-cancel-"));
+  try {
+    const dir = join(root, "klayout");
+    mkdirSync(dir, { recursive: true });
+    // Writes its output, then runs far longer than the test.
+    writeFileSync(join(dir, "strmrun"), '#!/bin/sh\necho started > out.txt\nexec sleep 60\n');
+    chmodSync(join(dir, "strmrun"), 0o755);
+    writeFileSync(join(dir, "tool.json"), JSON.stringify({ tool: "klayout", version: "0.30.14", program: "strmrun", argStyle: "strmrun" }));
+    const tech = join(root, "tech");
+    mkdirSync(tech);
+    const job = { check: "drc-klayout", pdkId: "p", title: "DRC with KLayout", files: [], steps: [{ tool: "klayout", args: ["-b", "-r", "{tech}/deck.drc"] }], outputs: ["out.txt"] } as unknown as SignoffJob;
+    const saved = { tools: process.env.LATCHWORKS_SIGNOFF_TOOLS, klayout: process.env.LATCHWORKS_KLAYOUT };
+    process.env.LATCHWORKS_SIGNOFF_TOOLS = root;
+    delete process.env.LATCHWORKS_KLAYOUT;
+    try {
+      const stop = new AbortController();
+      const t = Date.now();
+      const pending = runSignoffJobAsync(job, { techDir: tech, path: "", signal: stop.signal });
+      setTimeout(() => stop.abort(), 300);
+      const run = await pending;
+      assert.ok(Date.now() - t < 20_000, "the program was stopped, not waited for");
+      assert.equal(run.cancelled, true);
+      assert.deepEqual(run.outputs, {});
+      const rep = readSignoffRun(job, run);
+      assert.equal(rep.status, "cancelled");
+      assert.equal(rep.clean, false);
+      assert.match(rep.summary, /cancelled/);
+      assert.match(rep.fix ?? "", /Run the check again/);
+      // Stopped before it starts: nothing runs at all.
+      const early = await runSignoffJobAsync(job, { techDir: tech, path: "", signal: AbortSignal.abort() });
+      assert.deepEqual([early.cancelled, early.steps.length], [true, 0]);
+    } finally {
+      saved.tools === undefined ? delete process.env.LATCHWORKS_SIGNOFF_TOOLS : (process.env.LATCHWORKS_SIGNOFF_TOOLS = saved.tools);
+      saved.klayout === undefined ? delete process.env.LATCHWORKS_KLAYOUT : (process.env.LATCHWORKS_KLAYOUT = saved.klayout);
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

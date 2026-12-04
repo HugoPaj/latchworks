@@ -41,6 +41,20 @@ test("the same circuit netlists differently per PDK package", () => {
   assert.match(buildInit(ihp, ["C:\\data\\psp103.osdi"]), /^osdi '.*psp103\.osdi'$/m);
 });
 
+test("a netlist of 150 000 parts is written (a spread of its lines overflowed the call stack)", () => {
+  // The size of a large chain's PEX subcircuit: every R and C becomes a line.
+  const n = 150_000;
+  const big: Circuit = {
+    format: "latchworks.circuit/0",
+    name: "big",
+    ground: "gnd",
+    instances: Array.from({ length: n }, (_, i) => ({ id: `R${i}`, passive: "r" as const, conn: { p: `n${i}`, n: `n${i + 1}` }, value: 1 })),
+    analyses: [{ type: "op" }],
+  };
+  const text = buildNetlist(big, loadPdk("sky130"));
+  assert.ok(text.includes("\nRR149999 n149999 n150000 1\n"), "the last part is written");
+});
+
 test("parameter limits and missing pins are reported in plain language", () => {
   const sky = loadPdk("sky130");
   const tooSmall = structuredClone(inverter);

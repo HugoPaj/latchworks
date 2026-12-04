@@ -1182,6 +1182,7 @@
         }
       },
       "spice": "X{name} {pin.p} {pin.n} {pin.b} nplus_u r_width={w}u r_length={l}u m={m}",
+      "lvs": "R{name} {pin.p} {pin.n} {pin.b} nplus_u R=0 W={w}u L={l}u PAR={m}",
       "ratings": {
         "vMax": 6.6
       },
@@ -1251,6 +1252,7 @@
         }
       },
       "spice": "X{name} {pin.p} {pin.n} {pin.b} pplus_u r_width={w}u r_length={l}u m={m}",
+      "lvs": "R{name} {pin.p} {pin.n} {pin.b} pplus_u R=0 W={w}u L={l}u PAR={m}",
       "ratings": {
         "vMax": 6.6
       },
@@ -1320,6 +1322,7 @@
         }
       },
       "spice": "X{name} {pin.p} {pin.n} {pin.b} nplus_s r_width={w}u r_length={l}u m={m}",
+      "lvs": "R{name} {pin.p} {pin.n} {pin.b} nplus_s R=0 W={w}u L={l}u PAR={m}",
       "ratings": {
         "vMax": 6.6
       },
@@ -1389,6 +1392,7 @@
         }
       },
       "spice": "X{name} {pin.p} {pin.n} {pin.b} pplus_s r_width={w}u r_length={l}u m={m}",
+      "lvs": "R{name} {pin.p} {pin.n} {pin.b} pplus_s R=0 W={w}u L={l}u PAR={m}",
       "ratings": {
         "vMax": 6.6
       },
@@ -1458,6 +1462,7 @@
         }
       },
       "spice": "X{name} {pin.p} {pin.n} {pin.b} nwell r_width={w}u r_length={l}u m={m}",
+      "lvs": "R{name} {pin.p} {pin.n} {pin.b} nwell R=0 W={w}u L={l}u PAR={m}",
       "ratings": {
         "vMax": 6.6
       },
@@ -2829,6 +2834,71 @@
     }
   },
   "layout": {
+    "harnesses": {
+      "tt-analog-1x2": {
+        "label": "Tiny Tapeout analog tile (1 × 2)",
+        "shuttles": ["tinytapeout"],
+        "source": {"file": "harness/tech/gf180mcuD/def/analog/tt_analog_1x2.def", "url": "https://raw.githubusercontent.com/TinyTapeout/tt-support-tools/53ac72e47ea11d042505263ca35e0a7683d12a86/tech/gf180mcuD/def/analog/tt_analog_1x2.def"},
+        "die": [0, 0, 346640, 325360],
+        "power": [{"net": "VPWR", "use": "power"}, {"net": "VGND", "use": "ground"}],
+        "analogPrefix": "ua[",
+        "route": {"horizontal": "MET3", "vertical": "MET4", "width": 500, "spacing": 500, "margin": 2000},
+        "requirements": ["Tiny Tapeout's analog specification (https://tinytapeout.com/specs/analog/) sets which supplies an analog design uses, how its power stripes are drawn and how unused outputs are tied; none of that is in the template, so check it there.", "Run Tiny Tapeout's own precheck (tt-support-tools) on the exported GDS before submitting."],
+        "pins": [
+        {"name": "clk", "layer": "MET4", "box": [331090, 324360, 331390, 325360], "direction": "input"},
+        {"name": "ena", "layer": "MET4", "box": [338370, 324360, 338670, 325360], "direction": "input"},
+        {"name": "rst_n", "layer": "MET4", "box": [323810, 324360, 324110, 325360], "direction": "input"},
+        {"name": "ua[0]", "layer": "MET4", "box": [325820, 0, 328820, 1000], "direction": "inout"},
+        {"name": "ua[1]", "layer": "MET4", "box": [282140, 0, 285140, 1000], "direction": "inout"},
+        {"name": "ua[2]", "layer": "MET4", "box": [238460, 0, 241460, 1000], "direction": "inout"},
+        {"name": "ua[3]", "layer": "MET4", "box": [194780, 0, 197780, 1000], "direction": "inout"},
+        {"name": "ua[4]", "layer": "MET4", "box": [151100, 0, 154100, 1000], "direction": "inout"},
+        {"name": "ua[5]", "layer": "MET4", "box": [107420, 0, 110420, 1000], "direction": "inout"},
+        {"name": "ua[6]", "layer": "MET4", "box": [63740, 0, 66740, 1000], "direction": "inout"},
+        {"name": "ua[7]", "layer": "MET4", "box": [20060, 0, 23060, 1000], "direction": "inout"},
+        {"name": "ui_in[0]", "layer": "MET4", "box": [316530, 324360, 316830, 325360], "direction": "input"},
+        {"name": "ui_in[1]", "layer": "MET4", "box": [309250, 324360, 309550, 325360], "direction": "input"},
+        {"name": "ui_in[2]", "layer": "MET4", "box": [301970, 324360, 302270, 325360], "direction": "input"},
+        {"name": "ui_in[3]", "layer": "MET4", "box": [294690, 324360, 294990, 325360], "direction": "input"},
+        {"name": "ui_in[4]", "layer": "MET4", "box": [287410, 324360, 287710, 325360], "direction": "input"},
+        {"name": "ui_in[5]", "layer": "MET4", "box": [280130, 324360, 280430, 325360], "direction": "input"},
+        {"name": "ui_in[6]", "layer": "MET4", "box": [272850, 324360, 273150, 325360], "direction": "input"},
+        {"name": "ui_in[7]", "layer": "MET4", "box": [265570, 324360, 265870, 325360], "direction": "input"},
+        {"name": "uio_in[0]", "layer": "MET4", "box": [258290, 324360, 258590, 325360], "direction": "input"},
+        {"name": "uio_in[1]", "layer": "MET4", "box": [251010, 324360, 251310, 325360], "direction": "input"},
+        {"name": "uio_in[2]", "layer": "MET4", "box": [243730, 324360, 244030, 325360], "direction": "input"},
+        {"name": "uio_in[3]", "layer": "MET4", "box": [236450, 324360, 236750, 325360], "direction": "input"},
+        {"name": "uio_in[4]", "layer": "MET4", "box": [229170, 324360, 229470, 325360], "direction": "input"},
+        {"name": "uio_in[5]", "layer": "MET4", "box": [221890, 324360, 222190, 325360], "direction": "input"},
+        {"name": "uio_in[6]", "layer": "MET4", "box": [214610, 324360, 214910, 325360], "direction": "input"},
+        {"name": "uio_in[7]", "layer": "MET4", "box": [207330, 324360, 207630, 325360], "direction": "input"},
+        {"name": "uio_oe[0]", "layer": "MET4", "box": [83570, 324360, 83870, 325360], "direction": "output"},
+        {"name": "uio_oe[1]", "layer": "MET4", "box": [76290, 324360, 76590, 325360], "direction": "output"},
+        {"name": "uio_oe[2]", "layer": "MET4", "box": [69010, 324360, 69310, 325360], "direction": "output"},
+        {"name": "uio_oe[3]", "layer": "MET4", "box": [61730, 324360, 62030, 325360], "direction": "output"},
+        {"name": "uio_oe[4]", "layer": "MET4", "box": [54450, 324360, 54750, 325360], "direction": "output"},
+        {"name": "uio_oe[5]", "layer": "MET4", "box": [47170, 324360, 47470, 325360], "direction": "output"},
+        {"name": "uio_oe[6]", "layer": "MET4", "box": [39890, 324360, 40190, 325360], "direction": "output"},
+        {"name": "uio_oe[7]", "layer": "MET4", "box": [32610, 324360, 32910, 325360], "direction": "output"},
+        {"name": "uio_out[0]", "layer": "MET4", "box": [141810, 324360, 142110, 325360], "direction": "output"},
+        {"name": "uio_out[1]", "layer": "MET4", "box": [134530, 324360, 134830, 325360], "direction": "output"},
+        {"name": "uio_out[2]", "layer": "MET4", "box": [127250, 324360, 127550, 325360], "direction": "output"},
+        {"name": "uio_out[3]", "layer": "MET4", "box": [119970, 324360, 120270, 325360], "direction": "output"},
+        {"name": "uio_out[4]", "layer": "MET4", "box": [112690, 324360, 112990, 325360], "direction": "output"},
+        {"name": "uio_out[5]", "layer": "MET4", "box": [105410, 324360, 105710, 325360], "direction": "output"},
+        {"name": "uio_out[6]", "layer": "MET4", "box": [98130, 324360, 98430, 325360], "direction": "output"},
+        {"name": "uio_out[7]", "layer": "MET4", "box": [90850, 324360, 91150, 325360], "direction": "output"},
+        {"name": "uo_out[0]", "layer": "MET4", "box": [200050, 324360, 200350, 325360], "direction": "output"},
+        {"name": "uo_out[1]", "layer": "MET4", "box": [192770, 324360, 193070, 325360], "direction": "output"},
+        {"name": "uo_out[2]", "layer": "MET4", "box": [185490, 324360, 185790, 325360], "direction": "output"},
+        {"name": "uo_out[3]", "layer": "MET4", "box": [178210, 324360, 178510, 325360], "direction": "output"},
+        {"name": "uo_out[4]", "layer": "MET4", "box": [170930, 324360, 171230, 325360], "direction": "output"},
+        {"name": "uo_out[5]", "layer": "MET4", "box": [163650, 324360, 163950, 325360], "direction": "output"},
+        {"name": "uo_out[6]", "layer": "MET4", "box": [156370, 324360, 156670, 325360], "direction": "output"},
+        {"name": "uo_out[7]", "layer": "MET4", "box": [149090, 324360, 149390, 325360], "direction": "output"}
+        ]
+      }
+    },
     "grid": 5,
     "unit": 140,
     "layers": {
@@ -3111,7 +3181,8 @@
             "PIMP"
           ],
           "value": 160,
-          "note": "Diffusion needs an implant around it (NP.5, PP.5)"
+          "bareIn": "DIODE",
+          "note": "Diffusion needs an implant around it (NP.5, PP.5; DF.12 exempts COMP under the Schottky marker)"
         },
         {
           "inner": "DIFF",
@@ -3160,28 +3231,51 @@
     },
     "devices": {
       "sc_diode": {
-        "signoffNote": "Not drawn yet: the Schottky diode needs the foundry's Schottky marker and its own diffusion structure, which the generator has no form for."
+        "signoff": true,
+        "schottky": { "wellEnclosure": 660, "ringGap": 3200 },
+        "layers": [{ "name": "Schottky_diode", "gds": [241, 0], "grow": 0, "around": "marker" }, { "name": "DNWELL", "gds": [12, 0], "grow": 660, "around": "marker" }]
       },
       "diode_nw2ps_06v0": {
-        "signoffNote": "The deck extracts this diode from a well-diode marker around an N-well (with its n+ tap) and the p+ tie beside it; the generator does not draw that structure yet."
+        "junction": { "terminal": "anode", "other": "wellBeside" },
+        "layers": [{ "name": "Well_Diode_MK", "gds": [153, 51], "grow": 0, "around": "cell" }, { "name": "Dualgate", "gds": [55, 0], "grow": 400, "merge": 440, "around": "cell" }],
+        "signoff": true
       },
       "diode_nw2ps_03v3": {
-        "signoffNote": "The deck extracts this diode from a well-diode marker around an N-well (with its n+ tap) and the p+ tie beside it; the generator does not draw that structure yet."
+        "junction": { "terminal": "anode", "other": "wellBeside" },
+        "layers": [{ "name": "Well_Diode_MK", "gds": [153, 51], "grow": 0, "around": "cell" }],
+        "signoff": true
       },
       "nwell": {
-        "signoffNote": "The generator draws resistor bodies on poly only; a N-well body (with its own contacts and the deck's marker layers) is not drawn yet, so the decks see no nwell resistor."
+        "signoff": true,
+        "diffusionBody": { "implant": "NIMP", "layer": "NWELL" },
+        "tieGap": 1000,
+        "layers": [{ "name": "RES_MK", "gds": [110, 5], "grow": 0, "around": "body" }]
       },
       "pplus_s": {
-        "signoffNote": "The generator draws resistor bodies on poly only; a diffusion body (with its own contacts and the deck's marker layers) is not drawn yet, so the decks see no pplus_s."
+        "signoff": true,
+        "diffusionBody": { "implant": "PIMP", "well": true },
+        "contactGap": 220,
+        "layers": [{ "name": "RES_MK", "gds": [110, 5], "grow": 0, "around": "body" }]
       },
       "nplus_s": {
-        "signoffNote": "The generator draws resistor bodies on poly only; a diffusion body (with its own contacts and the deck's marker layers) is not drawn yet, so the decks see no nplus_s."
+        "signoff": true,
+        "diffusionBody": { "implant": "NIMP" },
+        "contactGap": 220,
+        "layers": [{ "name": "RES_MK", "gds": [110, 5], "grow": 0, "around": "body" }]
       },
       "pplus_u": {
-        "signoffNote": "The generator draws resistor bodies on poly only; a diffusion body (with its own contacts and the deck's marker layers) is not drawn yet, so the decks see no pplus_u."
+        "signoff": true,
+        "diffusionBody": { "implant": "PIMP", "well": true },
+        "contactGap": 220,
+        "tieGap": 900,
+        "layers": [{ "name": "RES_MK", "gds": [110, 5], "grow": 0, "around": "body" }, { "name": "SAB", "gds": [49, 0], "grow": 0, "across": 600, "around": "body" }]
       },
       "nplus_u": {
-        "signoffNote": "The generator draws resistor bodies on poly only; a diffusion body (with its own contacts and the deck's marker layers) is not drawn yet, so the decks see no nplus_u."
+        "signoff": true,
+        "diffusionBody": { "implant": "NIMP" },
+        "contactGap": 220,
+        "tieGap": 900,
+        "layers": [{ "name": "RES_MK", "gds": [110, 5], "grow": 0, "around": "body" }, { "name": "SAB", "gds": [49, 0], "grow": 0, "across": 600, "around": "body" }]
       },
       "nfet_03v3": {
         "signoff": true
@@ -3198,6 +3292,7 @@
               0
             ],
             "grow": 400,
+            "merge": 440,
             "around": "cell"
           },
           {
@@ -3221,6 +3316,7 @@
               0
             ],
             "grow": 400,
+            "merge": 440,
             "around": "cell"
           },
           {
@@ -3244,6 +3340,7 @@
               0
             ],
             "grow": 400,
+            "merge": 440,
             "around": "cell"
           }
         ],
@@ -3258,6 +3355,7 @@
               0
             ],
             "grow": 400,
+            "merge": 440,
             "around": "cell"
           }
         ],
@@ -3275,12 +3373,12 @@
       },
       "diode_nd2ps_06v0": {
         "junction": { "terminal": "cathode", "other": "substrate" },
-        "layers": [{ "name": "LVPWELL", "gds": [204, 0], "grow": 430, "around": "cell" }, { "name": "Diode_MK", "gds": [115, 5], "grow": 0 }, { "name": "Dualgate", "gds": [55, 0], "grow": 400, "around": "cell" }],
+        "layers": [{ "name": "LVPWELL", "gds": [204, 0], "grow": 430, "around": "cell" }, { "name": "Diode_MK", "gds": [115, 5], "grow": 0 }, { "name": "Dualgate", "gds": [55, 0], "grow": 400, "merge": 440, "around": "cell" }],
         "signoff": true
       },
       "diode_pd2nw_06v0": {
         "junction": { "terminal": "anode", "other": "well" },
-        "layers": [{ "name": "Diode_MK", "gds": [115, 5], "grow": 0 }, { "name": "Dualgate", "gds": [55, 0], "grow": 400, "around": "cell" }],
+        "layers": [{ "name": "Diode_MK", "gds": [115, 5], "grow": 0 }, { "name": "Dualgate", "gds": [55, 0], "grow": 400, "merge": 440, "around": "cell" }],
         "signoff": true
       },
       "npolyf_s": {
@@ -3308,8 +3406,9 @@
         "signoff": true
       },
       "nfet_06v0_nvt": {
-        "layers": [{ "name": "Dualgate", "gds": [55, 0], "grow": 2000, "around": "cell" }, { "name": "NAT", "gds": [5, 0], "grow": 2000 }],
-        "signoffNote": "Clean on both decks at m=1 and beside other devices, but with a multiplier or fingers the gates share a poly bar under NAT, which KLayout DRC rejects (NAT.9); the generator would have to contact each gate on its own."
+        "layers": [{ "name": "Dualgate", "gds": [55, 0], "grow": 2000, "merge": 440, "around": "cell" }, { "name": "NAT", "gds": [5, 0], "grow": 2000 }],
+        "splitFingers": true,
+        "signoff": true
       },
       "ppolyf_u_1k": {
         "contactGap": 320,
@@ -3787,6 +3886,12 @@
     }
   },
   "sources": [
+    {
+      "type": "files",
+      "baseUrl": "https://raw.githubusercontent.com/TinyTapeout/tt-support-tools/53ac72e47ea11d042505263ca35e0a7683d12a86/",
+      "files": ["tech/gf180mcuD/def/analog/tt_analog_1x2.def"],
+      "dest": "tech/harness"
+    },
     {
       "type": "files",
       "baseUrl": "https://raw.githubusercontent.com/fossi-foundation/globalfoundries-pdk-libs-gf180mcu_fd_pr/ad8d90a375cc3d2d55e3d7b78f42e96964654e75/models/ngspice/",

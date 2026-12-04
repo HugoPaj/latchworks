@@ -130,6 +130,73 @@ export function flipRef(layout: LayoutCell, id: string, axis: "x" | "y" = "x"): 
   return transformAboutCentre(layout, id, axis === "x" ? [1, 0, 0, -1] : [-1, 0, 0, 1]);
 }
 
+export interface ArrayRefOptions {
+  /**
+   * The parent's nets per copy, over the placement's own: a value may hold `{r}` (row, from 0),
+   * `{c}` (column, from 0) and `{i}` (copy number, from 0, row by row), so `{ out: "out{i}" }`
+   * gives every copy its own output. Without it every copy joins the nets of the original.
+   */
+  nets?: Record<string, string>;
+  /** Names for the copies: `{r}`, `{c}`, `{i}` as above (default: `<id>_<r>_<c>`). */
+  name?: string;
+}
+
+/**
+ * A pitch that keeps copies of a placement apart by the largest minimum spacing of the layers
+ * the cell draws, so the array is clean as it stands. A pitch of exactly the cell's size abuts
+ * the copies (cells drawn to share their rails).
+ */
+export function defaultRefPitch(layout: LayoutCell, id: string): { x: number; y: number } {
+  const ref = findRef(layout, id);
+  const box = refBounds(layout, ref);
+  if (!box) return { x: 0, y: 0 };
+  const g = gridOf(layout);
+  const layers = new Set(flattenLayout({ ...layout, shapes: [], devices: [], refs: [ref] }).shapes.map((s) => s.layer));
+  const space = Math.max(0, ...[...layers].map((l) => layout.rules.minSpacing[l] ?? 0));
+  const up = (v: number) => Math.ceil(v / g) * g;
+  return { x: up(box.x2 - box.x1 + space), y: up(box.y2 - box.y1 + space) };
+}
+
+/**
+ * Copies a placement into `rows` x `cols` positions, `pitchX` / `pitchY` nm apart (the original
+ * is the bottom-left one, and keeps its name). Every copy places the same library cell with the
+ * same turn and mirror. The copies are real instances: LVS counts their devices, so the
+ * schematic needs as many instances of the cell (or the multiplier that stands for them).
+ */
+export function arrayRef(layout: LayoutCell, id: string, rows: number, cols: number, pitchX: number, pitchY: number, opts: ArrayRefOptions = {}): { layout: LayoutCell; added: string[] } {
+  const src = findRef(layout, id);
+  const box = refBounds(layout, src);
+  if (!box) throw new Error(`${id} places ${src.cell}, which is not in the layout's library. Delete ${id} and place the cell again.`);
+  rows = Math.floor(rows);
+  cols = Math.floor(cols);
+  if (!(rows >= 1 && cols >= 1) || rows * cols < 2) throw new Error("An array needs at least two copies. Set rows and columns (for example 1 x 4).");
+  if (rows * cols > 10000) throw new Error(`${rows} x ${cols} is more than 10 000 copies. Use fewer rows or columns.`);
+  const g = gridOf(layout);
+  const px = snapTo(pitchX, g), py = snapTo(pitchY, g);
+  if ((cols > 1 && Math.abs(px) < box.x2 - box.x1) || (rows > 1 && Math.abs(py) < box.y2 - box.y1))
+    throw new Error(`The pitch (${px / 1000} x ${py / 1000} µm) is smaller than ${id} (${(box.x2 - box.x1) / 1000} x ${(box.y2 - box.y1) / 1000} µm), so the copies would overlap. Use a pitch of at least the cell's size.`);
+  const fill = (t: string, r: number, c: number) => t.replace(/\{r\}/g, String(r)).replace(/\{c\}/g, String(c)).replace(/\{i\}/g, String(r * cols + c));
+  const taken = new Set([...(layout.refs ?? []).map((r) => r.id.toLowerCase()), ...layout.devices.map((d) => d.id.toLowerCase())]);
+  const copies: LayoutRef[] = [];
+  let first: LayoutRef = src;
+  for (let r = 0; r < rows; r++)
+    for (let c = 0; c < cols; c++) {
+      const nets = opts.nets ? { ...(src.nets ?? {}), ...Object.fromEntries(Object.entries(opts.nets).map(([k, v]) => [k, fill(v, r, c)])) } : src.nets;
+      if (!r && !c) {
+        first = { ...src, ...(nets ? { nets } : {}) };
+        continue;
+      }
+      const name = fill(opts.name ?? `${id}_{r}_{c}`, r, c).trim();
+      if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(name)) throw new Error(`"${name}" cannot name a placed cell: start with a letter and use letters, digits and _.`);
+      if (taken.has(name.toLowerCase())) throw new Error(`${layout.name} already has an instance called ${name}. Give the copies another name pattern (for example ${id}b_{r}_{c}), or delete the old array first.`);
+      taken.add(name.toLowerCase());
+      // A copy of a foundry cell that stands for a schematic device is a device of its own name.
+      const { device: _device, ...copy } = src;
+      copies.push({ ...copy, id: name, x: src.x + c * px, y: src.y + r * py, ...(nets ? { nets } : {}) });
+    }
+  return { layout: withRefs(layout, [...layout.refs!.map((q) => (q === src ? first : q)), ...copies]), added: copies.map((q) => q.id) };
+}
+
 /** Removes a placement (and its library cell when nothing else places it). */
 export function removeRef(layout: LayoutCell, id: string): LayoutCell {
   findRef(layout, id);

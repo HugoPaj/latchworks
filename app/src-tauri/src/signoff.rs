@@ -770,14 +770,16 @@ pub fn run(root: &Path, job: &Job) -> Value {
             break;
         }
     }
-    if !active.stop.load(Ordering::SeqCst) {
-        for name in &job.outputs {
-            if !plain_name(name) {
-                continue;
-            }
-            if let Ok(bytes) = fs::read(dir.join(name)) {
-                outputs.insert(name.clone(), json!(String::from_utf8_lossy(&bytes)));
-            }
+    // A run stopped on request (`cancel_jobs`) reads nothing back and says so (core/signoff-read.ts reports it as cancelled).
+    if active.stop.load(Ordering::SeqCst) {
+        return json!({ "steps": steps, "outputs": outputs, "cancelled": true });
+    }
+    for name in &job.outputs {
+        if !plain_name(name) {
+            continue;
+        }
+        if let Ok(bytes) = fs::read(dir.join(name)) {
+            outputs.insert(name.clone(), json!(String::from_utf8_lossy(&bytes)));
         }
     }
     json!({ "steps": steps, "outputs": outputs })
@@ -1253,6 +1255,7 @@ mod tests {
         let res = handle.join().unwrap();
         std::env::remove_var("LATCHWORKS_MAGIC");
         assert!(res["steps"][0]["stderr"].as_str().unwrap_or("").contains("Cancelled"));
+        assert_eq!(res["cancelled"], json!(true), "the run says it was cancelled, so the app reports it as such and not as a failure");
         let _ = fs::remove_dir_all(&root);
     }
 }

@@ -199,6 +199,7 @@ function deckState(c: SignoffCheckInfo, r: { report: { status: string; clean: bo
   if (r.layout !== layout) return { tone: "none", text: "Out of date" };
   const rep = r.report;
   if (rep.status === "missing") return { tone: "warn", text: "Not found" };
+  if (rep.status === "cancelled") return { tone: "none", text: "Cancelled" };
   if (rep.status !== "ran") return { tone: "warn", text: "Stopped" };
   const theirs = rep.findings.filter((f) => f.foundryCell).length;
   if (rep.clean) return { tone: "good", text: theirs ? `Clean · ${theirs} the foundry's own` : "Clean" };
@@ -224,6 +225,7 @@ function DeckBody({ c, layout }: { c: SignoffCheckInfo; layout: LayoutCell }) {
       <FindingGroups groups={groups} />
       {rep?.log && (rep.status !== "ran" || !rep.clean) && <details className="si-details"><summary>Tool output</summary><pre className="si-pre">{rep.log.slice(-20000)}</pre></details>}
       <div className="si-actions">
+        {busy.includes(c.check) && <button className="ghost small" data-cancel-check={c.check} onClick={() => layoutActions.cancelSignoff(c.check)}>Cancel</button>}
         <button className="ghost small" data-run-check={c.check} disabled={busy.includes(c.check)} onClick={() => void layoutActions.runSignoff(c.check)}>{rep ? "Run again" : "Run"}</button>
       </div>
     </>
@@ -248,6 +250,7 @@ export function VerifyPanel({ layout, drawer }: { layout: LayoutCell; drawer: La
   const pdk = usePdk();
   const drc = useLayout((s) => s.drc);
   const drcBusy = useLayout((s) => s.drcBusy);
+  const lvsBusy = useLayout((s) => s.lvsBusy);
   const live = useLayout((s) => s.liveDrc);
   const lvs = useLayout((s) => s.lvs);
   const signoff = useLayout((s) => s.signoff);
@@ -272,7 +275,7 @@ export function VerifyPanel({ layout, drawer }: { layout: LayoutCell; drawer: La
 
   const drcState: { tone: Tone; text: string } = drcBusy ? { tone: "run", text: "Checking…" } : drc.length ? { tone: "bad", text: plural(drc.length, "violation") } : { tone: "good", text: "Clean" };
   const lvsText = lvs ? lvsVerdictText(lvs) : null;
-  const lvsState: { tone: Tone; text: ReactNode } = lvsText ? { tone: lvsText.tone, text: <span data-lvs-verdict={lvs!.verdict}>{lvsText.badge}</span> } : { tone: "none", text: "Not run" };
+  const lvsState: { tone: Tone; text: ReactNode } = lvsBusy ? { tone: "run", text: "Checking…" } : lvsText ? { tone: lvsText.tone, text: <span data-lvs-verdict={lvs!.verdict}>{lvsText.badge}</span> } : { tone: "none", text: "Not run" };
   const densityLimits = !!density && density.layers.length > 0;
   const densityState: { tone: Tone; text: string } = !density || !densityLimits ? { tone: "none", text: "No limits" } : density.findings.length ? { tone: "bad", text: plural(density.findings.length, "density finding") } : { tone: "good", text: "Density within limits" };
   const decks = checks.map((c) => {
@@ -284,7 +287,7 @@ export function VerifyPanel({ layout, drawer }: { layout: LayoutCell; drawer: La
   const clean = tones.filter((t) => t === "good").length;
   const runAll = () => {
     void layoutActions.runDrcNow();
-    layoutActions.runLvsNow();
+    void layoutActions.runLvsNow();
     if (checks.length) void layoutActions.runSignoff("all");
   };
 

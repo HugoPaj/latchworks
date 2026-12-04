@@ -21,16 +21,47 @@ export function currentCell(s: State = get()): Cell | null {
   return s.project?.cells.find((c) => c.id === s.cellId) ?? null;
 }
 
-let cache: { project: Project; cellId: string; env: Env; conn: Connectivity; issues: Issue[] } | null = null;
+let cache: { project: Project; cellId: string; env: Env; inputs: unknown[]; conn: Connectivity; issues: Issue[] } | null = null;
+
+/**
+ * What connectivity and the checks read: the package, the project's libraries and parameters,
+ * and every field of the cell and of each block cell it uses (directly or deeper), except their
+ * layouts. A layout edit replaces the cell (and the project) but none of these, so the checks are
+ * not run again for it; a schematic edit, here or in a block, changes one of them.
+ */
+function checkInputs(cell: Cell, project: Project, pdk: Pdk): unknown[] {
+  const out: unknown[] = [pdk, project.libraries, project.params];
+  const seen = new Set<string>([cell.id]);
+  const visit = (c: Cell) => {
+    for (const [k, v] of Object.entries(c)) if (k !== "layout") out.push(k, v);
+    for (const part of c.parts) {
+      const id = part.kind === "block" ? part.cell : undefined;
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      const child = project.cells.find((x) => x.id === id);
+      out.push(id, child ?? null);
+      if (child) visit(child);
+    }
+  };
+  visit(cell);
+  return out;
+}
+
+const sameInputs = (a: unknown[], b: unknown[]) => a.length === b.length && a.every((v, i) => v === b[i]);
 
 export function derived(s: State = get()): { env: Env; cell: Cell; conn: Connectivity; issues: Issue[] } | null {
   const cell = currentCell(s);
   const pdk = pdkOf(s.project, s.pdks);
   if (!s.project || !cell || !pdk) return null;
   if (!cache || cache.project !== s.project || cache.cellId !== s.cellId || cache.env.pdk !== pdk) {
+    // The env always holds the current project (callers read other cells through it).
     const env: Env = { pdk, project: s.project };
-    const conn = connectivity(cell, env);
-    cache = { project: s.project, cellId: s.cellId, env, conn, issues: runChecks(cell, env, conn) };
+    const inputs = checkInputs(cell, s.project, pdk);
+    if (cache && cache.cellId === s.cellId && sameInputs(cache.inputs, inputs)) cache = { ...cache, project: s.project, env, inputs };
+    else {
+      const conn = connectivity(cell, env);
+      cache = { project: s.project, cellId: s.cellId, env, inputs, conn, issues: runChecks(cell, env, conn) };
+    }
   }
   return { env: cache.env, cell, conn: cache.conn, issues: cache.issues };
 }

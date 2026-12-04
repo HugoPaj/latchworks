@@ -149,6 +149,8 @@ export interface DeviceSignoff {
   note: string | null;
 }
 
+const checkWords = (check: string) => ({ "lvs-netgen": "Netgen LVS", "lvs-klayout": "KLayout LVS", "drc-magic": "Magic DRC", "drc-klayout": "KLayout DRC" })[check] ?? check;
+
 const possessive = (name: string) => (/s$/i.test(name) ? `${name}'` : `${name}'s`);
 
 /**
@@ -163,6 +165,9 @@ export function deviceSignoff(pdk: Pdk, deviceRef: string): DeviceSignoff {
   const dl = pdk.layout?.devices?.[dev.id];
   if (!pdk.layout) return { ready: false, note: `The ${pdk.manifest.name} package has no layout section, so no device of it is proven on the foundry's decks. Add a "layout" section to its pdk.json (docs/pdk-package-format.md).` };
   if (!dl?.signoff) return { ready: false, note: dl?.signoffNote ?? `The ${pdk.manifest.name} package does not mark ${dev.label} as passing the foundry's decks. Run the sign-off checks on it before tapeout.` };
+  const except = signoffExceptions(pdk, dev.id);
+  const unc = Object.entries(dl.uncompared ?? {}).map(([check, why]) => `${checkWords(check)} does not compare it: ${why}`);
+  if (except.length || unc.length) return { ready: true, note: [...except.map((e) => `Sign-off ready except at ${e.what}: ${e.note}`), ...unc].join(" ") };
   const cell = fixedCell(pdk, dev);
   const boxed = !!cell && (pdk.layout.lvsBlackBox?.fromPins ?? []).includes(cell.id);
   const findings = Object.entries(dl.foundryFindings ?? {});
@@ -171,9 +176,28 @@ export function deviceSignoff(pdk: Pdk, deviceRef: string): DeviceSignoff {
   const parts = [`Sign-off ready as ${foundry} own cell ${cell.structure}, placed exactly as delivered.`];
   if (boxed) parts.push(`Netgen LVS checks it as a closed box: each copy must be there, of the right kind and wired to the right nets, and what is inside it is not compared (KLayout LVS compares it whole).`);
   for (const [check, f] of findings) {
-    const tool = check === "drc-magic" ? "Magic DRC" : check === "drc-klayout" ? "KLayout DRC" : check;
+    const tool = checkWords(check);
     parts.push(`${tool} reports ${f.count} finding${f.count === 1 ? "" : "s"} (${f.rules.map((r) => `"${r}"`).join(", ")}) inside ${foundry} own cell for each copy: they are ${foundry}, and the package records them, so the check passes when it finds exactly those in each copy and nothing outside the cell (any other count or rule fails).`);
   }
   parts.push(findings.length ? "The other decks are clean on it." : "Every deck is clean on it.");
   return { ready: true, note: parts.join(" ") };
+}
+
+/** The parameter values at which a `signoff` device is not proven (`signoffExcept`), each with the package's note. */
+export function signoffExceptions(pdk: Pdk, deviceRef: string): { param: string; values: number[]; what: string; note: string }[] {
+  const dev = deviceOf(pdk, deviceRef);
+  if (!dev) return [];
+  return Object.entries(pdk.layout?.devices?.[dev.id]?.signoffExcept ?? {}).map(([param, e]) => {
+    const def = dev.params[param];
+    return { param, values: e.values, what: `${def?.label ?? param} ${def ? listOf(e.values, def) : e.values.join(", ")}`, note: e.note };
+  });
+}
+
+/** The package's note when these parameter values make a `signoff` device unproven (`signoffExcept`); null when they do not. */
+export function signoffExceptionAt(pdk: Pdk, deviceRef: string, params: Record<string, number | undefined>): string | null {
+  for (const e of signoffExceptions(pdk, deviceRef)) {
+    const v = params[e.param];
+    if (v !== undefined && e.values.some((x) => same(x, v))) return `${e.what}: ${e.note}`;
+  }
+  return null;
 }

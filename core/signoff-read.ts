@@ -235,6 +235,9 @@ export function magicLoadProblem(job: SignoffJob, run: SignoffRun): string | nul
 export function readSignoffRun(job: SignoffJob, run: SignoffRun): SignoffReport {
   const log = run.steps.map((s) => [`$ ${s.tool}`, s.stdout.trim(), s.stderr.trim()].filter(Boolean).join("\n")).join("\n\n");
   const base = { check: job.check, title: job.title, findings: [] as SignoffFinding[], log };
+  if (run.cancelled) {
+    return { ...base, status: "cancelled", clean: false, summary: `${job.title}: cancelled before it finished.`, fix: "Nothing was checked. Run the check again when you want its result (Verify, the deck's Run button)." };
+  }
   if (run.techMissing) {
     return { ...base, status: "missing", clean: false, summary: `${job.title}: the PDK's tech files are not installed.`, fix: "Run `npm run setup` (or reinstall Latchworks) to install the PDK's rule decks, then run the check again." };
   }
@@ -269,7 +272,7 @@ export function readSignoffRun(job: SignoffJob, run: SignoffRun): SignoffReport 
     if (!theirs.length && !record.differences.length) return { ...base, status: "ran", clean: !placed.length, findings: placed, summary: placed.length ? `${job.title}: ${n(placed.length)}.` : `${job.title}: clean.` };
     const kinds = [...new Set(theirs.map((f) => f.foundryCell!))].join(", ");
     const inside = `${theirs.length} finding${theirs.length === 1 ? "" : "s"} inside the foundry's cells`;
-    const differ = `the findings inside the foundry's own cells are not what the package records (${record.differences.join("; ")}). Either the foundry's cell or the deck differs from what the package was checked with, or the package does not record these findings yet: reinstall the PDK (\`npm run setup ${job.pdkId}\`) and run the check again, and if they stay, review them and, when they are the foundry's own, record them in the package (\`layout.devices.<id>.foundryFindings\`, docs/pdk-package-format.md)`;
+    const differ = `the findings inside the foundry's own cells are not what the package records (${record.differences.join("; ")}). Either the foundry's cell or the deck differs from what the package was checked with, or the package does not record these findings yet: reinstall the PDK (\`npm run setup ${job.pdkId}\`) and run the check again, and if they stay, review them and, when they are the foundry's own, record them in the package (\`layout.devices.<id>.foundryFindings\`, or \`layout.cells.<id>.foundryFindings\` with each finding's box; docs/pdk-package-format.md)`;
     if (ours)
       return {
         ...base,
@@ -324,6 +327,22 @@ export function readSignoffRun(job: SignoffJob, run: SignoffRun): SignoffReport 
     const coreWords = !core.done ? "The core alone could not be compared (see the tool output)" : core.clean ? "The core alone matches its schematic" : `The core alone does not match its schematic (${core.findings.length} difference${core.findings.length > 1 ? "s" : ""}: ${core.findings.map((f) => f.message).join(" ")})`;
     const ring = "The ring's wiring (each pad, corner and filler present, of the right kind and on the right nets) is compared by LVS with Magic and Netgen, which checks those cells as closed boxes.";
     if (r.clean) return { ...base, status: "ran", clean: true, findings: r.findings, summary: `${job.title}: the chip matches the schematic.`, note: `${coreWords}, and so does the full chip, the foundry's pad cells included.` };
+    // The package may record the device differences the foundry's own cells give in the full chip
+    // (substrate ties that merge where ring cells abut): when the core matches and every device
+    // difference is exactly a recorded one, the chip passes.
+    const recorded = (job.foundryCells ?? []).some((c) => c.expected?.devices?.length);
+    const devs = recorded ? klayoutLvsDeviceDifferences(text) : null;
+    const rec = devs ? lvsDeviceRecord(devs, job.foundryCells ?? []) : null;
+    if (rec && core.done && core.clean && devs!.layout.length && !rec.differences.length)
+      return {
+        ...base,
+        status: "ran",
+        clean: true,
+        findings: r.findings.map((f) => ({ ...f, foundryRecorded: true, fix: "Nothing to do: this difference follows from device differences the package records inside the foundry's pad cells, and the run matched that record exactly." })),
+        summary: `${job.title}: the chip matches the schematic, apart from ${devs!.layout.length} device difference${devs!.layout.length === 1 ? "" : "s"} inside the foundry's cells that the package records.`,
+        note: `${coreWords}. In the full chip the foundry's pad cells give exactly the device differences the package records (${rec.matched.join("; ")}): the foundry's own, from its cells as they abut, so the check passes. KLayout pairs nets by their devices, so the net differences it also lists (${r.findings.filter((f) => !/devices? (are|is) connected/.test(f.message)).length}) follow from those devices and are not held to a record one by one. ${ring} A run with any other device difference fails.`,
+      };
+    const recordNote = rec && rec.differences.length ? ` The device differences are not what the package records for the foundry's cells (${rec.differences.join("; ")}).` : "";
     const where = klayoutLvsDifferencesInFoundryCells(text, job.foundryCells ?? []);
     const placed = where ? `${where.devices} device difference${where.devices === 1 ? "" : "s"} ${where.inside === where.devices ? `${where.devices === 1 ? "lies" : "all lie"} inside the foundry's cells (${where.cells.join(", ")})` : `(${where.inside} inside the foundry's cells, ${where.devices - where.inside} in your own layout)`}` : "";
     const differs = core.clean && where && where.devices > 0 && where.inside === where.devices && !where.unplaced;
@@ -333,7 +352,7 @@ export function readSignoffRun(job: SignoffJob, run: SignoffRun): SignoffReport 
       clean: false,
       findings: r.findings,
       summary: `${job.title}: ${core.clean ? "the core matches; " : ""}the full chip has ${differences}${differs ? `, its ${where.devices} device difference${where.devices === 1 ? "" : "s"} inside the foundry's pad cells` : ""}.`,
-      note: `${coreWords}. The full chip, with the foundry's pad cells extracted from their layout, has ${differences}${placed ? `; its ${placed}` : ""}${where?.unplaced ? `; ${where.unplaced} schematic device${where.unplaced === 1 ? "" : "s"} could not be placed` : ""}. ${differs ? "The check is not clean, and the difference comes from inside the foundry's cells, not from your layout. " : ""}${ring}`,
+      note: `${coreWords}. The full chip, with the foundry's pad cells extracted from their layout, has ${differences}${placed ? `; its ${placed}` : ""}${where?.unplaced ? `; ${where.unplaced} schematic device${where.unplaced === 1 ? "" : "s"} could not be placed` : ""}. ${differs ? "The check is not clean, and the difference comes from inside the foundry's cells, not from your layout. " : ""}${recordNote ? `${recordNote.trim()} ` : ""}${ring}`,
     };
   }
   if (job.check === "pex-magic") {
@@ -346,50 +365,106 @@ export function readSignoffRun(job: SignoffJob, run: SignoffRun): SignoffReport 
   const r = parseNetgenReport(run.outputs[LVS_REPORT] ?? "", job.check);
   if (!r.done) return failedStep("stopped before the comparison finished");
   const summary = r.clean ? `${job.title}: the layout matches the schematic.` : `${job.title}: ${r.findings.length} difference${r.findings.length > 1 ? "s" : ""}.`;
-  if (!job.blackBoxes?.length) return { ...base, status: "ran", clean: r.clean, findings: r.findings, summary };
+  if (!job.blackBoxes?.length) return withUncompared(job, { ...base, status: "ran", clean: r.clean, findings: r.findings, summary });
   const devices = new Set(job.blackBoxDevices ?? []);
   const ring = job.blackBoxes.filter((s) => !devices.has(s));
   if (!ring.length) {
     // Only device cells (bipolars, ESD diodes) boxed: the rest of the layout is compared device for device.
     const what = `The foundry's device cells (${[...devices].join(", ")}) were compared as closed boxes with their terminals as pins: each copy must be present, of the right kind and wired to the right nets; what is inside them is the foundry's own, taken as delivered.`;
     const blindDev = "This comparison does not look inside those cells, and it does not see a wire of yours drawn through one; the built-in DRC flags such a wire (each cell's keep-out), so run it too.";
-    return {
+    return withUncompared(job, {
       ...base,
       status: "ran",
       clean: r.clean,
       findings: r.findings,
       summary: r.clean ? `${job.title}: the layout matches the schematic (foundry device cells compared as closed boxes).` : `${summary} (foundry device cells compared as closed boxes)`,
       note: r.clean ? `${what} They are, and the rest of the layout matches its schematic device for device. ${blindDev}` : `${what} The differences below are in the wiring of those cells or in the rest of the layout. ${blindDev}`,
-    };
+    });
   }
   const boxes = `The foundry's ring cells (${ring.join(", ")}) were compared as closed boxes: each must be present, of the right kind and wired to the right nets; what is inside them is the foundry's own, taken as delivered.${devices.size ? ` So were its device cells (${[...devices].join(", ")}), with their terminals as pins.` : ""}`;
   const blind = "This comparison does not look inside those cells: it does not check the foundry's circuits there, and it does not see a wire of yours drawn through a pad, corner or filler. The built-in DRC flags such a wire (each cell's keep-out), so run it too.";
-  return {
+  return withUncompared(job, {
     ...base,
     status: "ran",
     clean: r.clean,
     findings: r.findings,
     summary: r.clean ? `${job.title}: the core and the ring's wiring match the schematic (pad cells compared as closed boxes).` : `${summary} (pad cells compared as closed boxes)`,
     note: r.clean ? `${boxes} They are, and your core matches its schematic device for device. ${blind}` : `${boxes} The differences below are in your core or in the ring's wiring. ${blind}`,
+  });
+}
+
+/** A check that left devices out (`job.uncompared`) says so, and why, in its summary and note. */
+function withUncompared(job: SignoffJob, res: SignoffReport): SignoffReport {
+  const u = job.uncompared ?? [];
+  if (!u.length || res.status !== "ran") return res;
+  const names = [...new Set(u.map((d) => d.label))].join(", ");
+  const why = u.map((d) => `${d.label}: ${d.why}`).join(" ");
+  // Netgen refuses a cell with no devices on either side ("has no elements and/or nodes. Not checked"):
+  // with every device left out there was nothing for it to compare, which is not a difference.
+  if (!res.clean && res.findings.length > 0 && res.findings.every((f) => /no elements and\/or nodes/.test(f.message)))
+    return {
+      ...res,
+      clean: true,
+      findings: [],
+      summary: `${res.title}: nothing to compare (${names} not compared by this check).`,
+      note: `Every device of this layout is one this check cannot compare (${names}): ${why} Run the package's other LVS check to compare ${u.length === 1 ? "it" : "them"}.`,
+    };
+  return {
+    ...res,
+    summary: `${res.summary.replace(/\.$/, "")} (${names} not compared by this check).`,
+    note: `${res.note ? `${res.note} ` : ""}This check does not compare ${names}: ${why} It compares everything else; run the other LVS check of this package to compare ${u.length === 1 ? "that device" : "those devices"}.`,
   };
 }
+
+/** A box of the top cell in a placed foundry cell's own coordinates (the inverse of its placement). */
+export function cellLocalBox(place: NonNullable<SignoffFoundryCell["place"]>, b: { x1: number; y1: number; x2: number; y2: number }) {
+  const inv = (x: number, y: number) => {
+    const qx = x - place.x, qy = y - place.y;
+    const [ux, uy] = place.rot === 90 ? [qy, -qx] : place.rot === 180 ? [-qx, -qy] : place.rot === 270 ? [-qy, qx] : [qx, qy];
+    return { x: ux + 0, y: (place.mirror ? -uy : uy) + 0 };
+  };
+  const a = inv(b.x1, b.y1), c = inv(b.x2, b.y2);
+  return { x1: Math.min(a.x, c.x), y1: Math.min(a.y, c.y), x2: Math.max(a.x, c.x), y2: Math.max(a.y, c.y) };
+}
+
+const boxWords = (b: { x1: number; y1: number; x2: number; y2: number }) => `(${[b.x1, b.y1, b.x2, b.y2].map((v) => (v / 1000).toFixed(3).replace(/\.?0+$/, "")).join(", ")}) µm`;
 
 /**
  * Holds the findings inside each foundry placement to what the package records for it
  * (`SignoffFoundryCell.expected`; none when absent): the same count and, when the package names
- * them, the same rules. `differences` says, per placement that differs, what was expected and
- * what was found; `matched` describes each placement that has recorded findings and matched.
+ * them, the same rules. When the record gives each finding's box (`expected.findings`), every
+ * finding must lie exactly at a recorded box in the cell's own coordinates, each recorded one
+ * found once, so a new finding of the same rule elsewhere in the cell still fails. `differences`
+ * says, per placement that differs, what was expected and what was found; `matched` describes
+ * each placement that has recorded findings and matched.
  */
 export function foundryRecord(findings: SignoffFinding[], cells: SignoffFoundryCell[]): { differences: string[]; matched: string[] } {
   const differences: string[] = [], same = new Map<string, string[]>();
   const words = (count: number, rules: string[]) => (count ? `${count} finding${count === 1 ? "" : "s"}${rules.length ? ` (${rules.map((r) => `"${r}"`).join(", ")})` : ""}` : "none");
   for (const c of cells) {
     const got = findings.filter((f) => f.foundryPlacement === c.id);
-    const want = c.expected ?? { count: 0, rules: [] };
+    // LVS device records are matched by the LVS reader, not here.
+    const want = c.expected && !c.expected.devices ? c.expected : { count: 0, rules: [] };
     const gotRules = [...new Set(got.map((f) => f.rule))].sort();
     const wantRules = [...new Set(want.rules)].sort();
     const rulesMatch = !wantRules.length || (gotRules.length === wantRules.length && gotRules.every((r, i) => r === wantRules[i]));
-    if (got.length === want.count && rulesMatch) {
+    let placesMatch = true;
+    if (want.count && "findings" in want && want.findings && c.place) {
+      const left = [...want.findings];
+      const extra: string[] = [];
+      for (const f of got) {
+        const local = f.bbox ? cellLocalBox(c.place, f.bbox) : null;
+        const k = local ? left.findIndex((w) => w.rule === f.rule && w.box.x1 === local.x1 && w.box.y1 === local.y1 && w.box.x2 === local.x2 && w.box.y2 === local.y2) : -1;
+        if (k >= 0) left.splice(k, 1);
+        else extra.push(`"${f.rule}" at ${local ? boxWords(local) : "no place"}`);
+      }
+      if (left.length || extra.length) {
+        placesMatch = false;
+        differences.push(`${c.id} (${c.structure}): ${extra.length ? `found ${extra.join(", ")}, which the package does not record there` : ""}${extra.length && left.length ? "; " : ""}${left.length ? `the package records ${left.map((w) => `"${w.rule}" at ${boxWords(w.box)}`).join(", ")}, which the run did not find` : ""} (in the cell's own coordinates)`);
+        continue;
+      }
+    }
+    if (got.length === want.count && rulesMatch && placesMatch) {
       const key = `${words(want.count, wantRules)} in ${c.structure}`;
       if (want.count) same.set(key, [...(same.get(key) ?? []), c.id]);
       continue;
@@ -415,6 +490,99 @@ function inFoundryCells(findings: SignoffFinding[], cells: SignoffFoundryCell[] 
       fix: `This is in the foundry's own cell as it delivers it. If none of your shapes reach into ${c.id} here, leave the cell unchanged and confirm with the foundry (or its other DRC deck) that this is expected; if yours do, move them out of the cell and run the check again.`,
     };
   });
+}
+
+/**
+ * The devices KLayout LVS could not pair exactly (another size, or no partner), on each side:
+ * the layout's with their class, compared values and place, the schematic's with class and
+ * values. The two lists are kept apart: the database's cross-reference does not always pair a
+ * differing layout device with its like-for-like schematic device.
+ */
+export interface KlayoutDeviceDifferences {
+  layout: { device: string; values: Record<string, number>; at: { x: number; y: number } | null }[];
+  schematic: { device: string; values: Record<string, number> }[];
+}
+
+/** The device differences of a KLayout LVS database. Null when the database has no comparison. */
+export function klayoutLvsDeviceDifferences(text: string): KlayoutDeviceDifferences | null {
+  const at = text.search(/^Z\(/m), layoutEnd = text.search(/^H\(/m);
+  if (at < 0 || layoutEnd < 0) return null;
+  const unit = Number(/^\s*U\(([\d.eE+-]+)\)/m.exec(text)?.[1] ?? "0.001") * 1000;
+  type Dev = { device: string; values: Record<string, number>; at: { x: number; y: number } | null };
+  const devices = (part: string, placed: boolean) => {
+    const out = new Map<string, Dev>();
+    let open: Dev | null = null;
+    for (const line of part.split(/\r?\n/)) {
+      const d = /^  D\((\d+) (\S+)/.exec(line);
+      if (d) {
+        open = { device: d[2].replace(/^D\$/, "").replace(/\$\d+$/, "").toLowerCase(), values: {}, at: null };
+        out.set(d[1], open);
+        continue;
+      }
+      if (!open) continue;
+      if (/^  \)/.test(line)) {
+        open = null;
+        continue;
+      }
+      const y = placed && /^   Y\((-?\d+) (-?\d+)\)/.exec(line);
+      if (y) open.at = { x: Number(y[1]) * unit, y: Number(y[2]) * unit };
+      const e = /^   E\((\w+) ([-\d.eE+]+)\)/.exec(line);
+      if (e) open.values[e[1]] = Number(e[2]);
+    }
+    return out;
+  };
+  const lay = devices(text.slice(0, layoutEnd), true), sch = devices(text.slice(layoutEnd, at), false);
+  const out: KlayoutDeviceDifferences = { layout: [], schematic: [] };
+  for (const m of text.slice(at).matchAll(/^\s*D\((\S+)\s+(\S+)\s+(\S+)\)/gm)) {
+    const [, l, s, st] = m;
+    if (!(l === "()" || s === "()" || st === "W" || st === "X")) continue;
+    const L = l === "()" ? undefined : lay.get(l), S = s === "()" ? undefined : sch.get(s);
+    if (L) out.layout.push(L);
+    if (S) out.schematic.push({ device: S.device, values: S.values });
+  }
+  return out;
+}
+
+/**
+ * Holds a chip's KLayout LVS device differences to what the package records inside the foundry
+ * cells (`SignoffFoundryCell.expected.devices`): each differing layout device must lie in a
+ * placement whose record has a device of that class with exactly those values, each recorded
+ * one found once, and the differing schematic devices must be exactly the recorded schematic
+ * sides. `differences` says what does not match.
+ */
+export function lvsDeviceRecord(found: KlayoutDeviceDifferences, cells: SignoffFoundryCell[]): { differences: string[]; matched: string[] } {
+  const differences: string[] = [], matched: string[] = [];
+  const left = new Map(cells.filter((c) => c.expected?.devices?.length).map((c) => [c.id, [...c.expected!.devices!]]));
+  const same = (want: Record<string, number>, got: Record<string, number>) => Object.entries(want).every(([k, v]) => got[k] !== undefined && Math.abs(got[k] - v) <= 1e-9 * Math.max(1, Math.abs(v)));
+  const vals = (p: Record<string, number>) => Object.entries(p).map(([k, v]) => `${k}=${v}`).join(" ") || "none";
+  const schematic = [...found.schematic];
+  for (const d of found.layout) {
+    const c = d.at && cells.find((c) => d.at!.x >= c.box.x1 && d.at!.x <= c.box.x2 && d.at!.y >= c.box.y1 && d.at!.y <= c.box.y2);
+    if (!c) {
+      differences.push(`a ${d.device} device (${vals(d.values)}) ${d.at ? `at (${(d.at.x / 1000).toFixed(3)}, ${(d.at.y / 1000).toFixed(3)}) µm, outside the foundry's cells` : "with no place"}`);
+      continue;
+    }
+    const list = left.get(c.id) ?? [];
+    const k = list.findIndex((w) => w.device === d.device && same(w.layout, d.values));
+    if (k < 0) {
+      differences.push(`${c.id} (${c.structure}): a ${d.device} device with ${vals(d.values)}, which the package does not record there`);
+      continue;
+    }
+    const w = list.splice(k, 1)[0];
+    const j = schematic.findIndex((x) => x.device === w.device && same(w.schematic, x.values));
+    if (j < 0) {
+      differences.push(`${c.id} (${c.structure}): the ${d.device} device's schematic side is not the recorded ${vals(w.schematic)}`);
+      continue;
+    }
+    schematic.splice(j, 1);
+    matched.push(`${c.id} (${c.structure}): ${d.device}, layout ${vals(w.layout)} against schematic ${vals(w.schematic)}`);
+  }
+  for (const x of schematic) differences.push(`a schematic ${x.device} device (${vals(x.values)}) that no recorded difference accounts for`);
+  for (const [id, list] of left) {
+    const c = cells.find((x) => x.id === id)!;
+    for (const w of list) differences.push(`${id} (${c.structure}): the package records a ${w.device} device with layout ${vals(w.layout)} against schematic ${vals(w.schematic)}, which the run did not find`);
+  }
+  return { differences, matched };
 }
 
 /**

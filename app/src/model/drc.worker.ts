@@ -1,70 +1,71 @@
-import { runDrc, type Box, type DrcViolation, type LayoutCell } from "../../../core/layout.ts";
+// The layout workspace's worker: the live DRC, the extraction behind the ratsnest, net lookups,
+// DRD halos and marked nets, the built-in LVS, the PEX extraction and the fast per-net
+// parasitics of the live spec budget. layout-worker.ts sends every request, so one copy of a
+// layout serves them all. The heavy work of an edit runs here, so the canvas never waits for it.
+
+import { computeFlightlines, computeRatsnest, extractLayout, runDrc, runLvs, type LayoutCell } from "../../../core/layout.ts";
 import { computeFastNetParasitics, updateFastNetParasitics, type FastPexSnapshot } from "../../../core/pex-budget.ts";
-import type { ParasiticTech } from "../../../core/pex.ts";
+import { extractParasiticSubckt } from "../../../core/pex.ts";
+import { HELD_LAYOUTS, type LayoutAnalysis, type LayoutWorkerRequest, type LayoutWorkerResponse } from "./layout-worker-protocol.ts";
 
-/** Live DRC (the original protocol: no `kind`). */
-export interface DrcWorkerRequest {
-  kind?: "drc";
-  id: number;
-  layout: LayoutCell;
-  region?: Box;
+/** The last fast-parasitics snapshot per cell: the next one only recomputes the nets an edit touched. */
+const lastByCell = new Map<string, FastPexSnapshot>();
+const held = new Map<number, LayoutCell>();
+
+/** Keeps `layout` under `key` as the most recent, dropping the oldest past HELD_LAYOUTS. */
+function hold(key: number, layout: LayoutCell) {
+  held.delete(key);
+  held.set(key, layout);
+  while (held.size > HELD_LAYOUTS) held.delete(held.keys().next().value!);
 }
 
-export interface DrcWorkerResponse {
-  id: number;
-  violations: DrcViolation[];
-  error?: string;
-}
-
-/**
- * Fast per-net parasitics for the live spec budget (core/pex-budget.ts). With `prev` (or the
- * snapshot this worker last made under the same `key`), only the nets the edit touched are
- * recomputed; the reply leaves out the incremental state, which stays here.
- */
-export interface PexFastRequest {
-  kind: "pex-fast";
-  id: number;
-  layout: LayoutCell;
-  tech?: ParasiticTech;
-  prev?: FastPexSnapshot | null;
-  dirtyNets?: string[];
-  /** Cache key (the cell): the last snapshot under it is the default `prev`. */
-  key?: string;
-}
-
-export interface PexFastResponse {
-  kind: "pex-fast";
-  id: number;
-  snapshot: FastPexSnapshot | null;
-  error?: string;
-}
-
-const lastByKey = new Map<string, FastPexSnapshot>();
-
-self.onmessage = (e: MessageEvent<DrcWorkerRequest | PexFastRequest>) => {
-  const req = e.data;
-  if (req.kind === "pex-fast") {
-    try {
-      const prev = req.prev ?? (req.key ? lastByKey.get(req.key) : undefined);
-      const snap = prev ? updateFastNetParasitics(prev, req.layout, req.dirtyNets ?? [], req.tech) : computeFastNetParasitics(req.layout, req.tech);
-      if (req.key) lastByKey.set(req.key, snap);
-      const { state: _state, ...light } = snap;
-      const res: PexFastResponse = { kind: "pex-fast", id: req.id, snapshot: light };
-      self.postMessage(res);
-    } catch (err) {
-      if (req.key) lastByKey.delete(req.key);
-      const res: PexFastResponse = { kind: "pex-fast", id: req.id, snapshot: null, error: (err as Error).message };
-      self.postMessage(res);
+function answer(req: LayoutWorkerRequest, layout: LayoutCell): unknown {
+  switch (req.kind) {
+    case "layout-drc":
+      return req.region ? runDrc(layout, layout.rules, { region: req.region }) : runDrc(layout);
+    case "extract": {
+      const ex = extractLayout(layout);
+      return { ex, flightlines: computeFlightlines(layout, ex), ratsnest: computeRatsnest(layout, ex) } satisfies LayoutAnalysis;
     }
+    case "lvs":
+      return runLvs(req.circuit, layout, { pdk: req.pdk });
+    case "pex":
+      return extractParasiticSubckt(req.circuit, layout, { pdk: req.pdk }, req.opts);
+    case "fast-pex": {
+      const prev = lastByCell.get(req.cell);
+      try {
+        const snap = prev ? updateFastNetParasitics(prev, layout, [], req.tech) : computeFastNetParasitics(layout, req.tech);
+        lastByCell.set(req.cell, snap);
+        // The incremental state stays here; the reply leaves it out.
+        const { state: _state, ...light } = snap;
+        return light;
+      } catch (err) {
+        lastByCell.delete(req.cell);
+        throw err;
+      }
+    }
+  }
+}
+
+self.onmessage = (e: MessageEvent<LayoutWorkerRequest>) => {
+  const req = e.data;
+  if (req.layout) hold(req.key, req.layout);
+  const layout = held.get(req.key);
+  if (!layout) {
+    self.postMessage({ kind: "layout", id: req.id, missing: true } satisfies LayoutWorkerResponse);
     return;
   }
-  const { id, layout, region } = req;
+  hold(req.key, layout);
+  let result: unknown;
   try {
-    const violations = region ? runDrc(layout, layout.rules, { region }) : runDrc(layout);
-    const res: DrcWorkerResponse = { id, violations };
-    self.postMessage(res);
+    result = answer(req, layout);
   } catch (err) {
-    const res: DrcWorkerResponse = { id, violations: [], error: (err as Error).message };
-    self.postMessage(res);
+    self.postMessage({ kind: "layout", id: req.id, error: (err as Error).message } satisfies LayoutWorkerResponse);
+    return;
+  }
+  try {
+    self.postMessage({ kind: "layout", id: req.id, result } satisfies LayoutWorkerResponse);
+  } catch {
+    self.postMessage({ kind: "layout", id: req.id, unsent: true } satisfies LayoutWorkerResponse);
   }
 };

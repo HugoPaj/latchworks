@@ -21,6 +21,7 @@
 // shared by core/pex.ts and core/pex-budget.ts. Pure: runs in the UI and in Node.
 
 import { LAYER, ROUTING, type Box, type LayerName } from "./layout-types.ts";
+import { SpatialIndex } from "./layout-spatial.ts";
 import type { ParasiticTech } from "./pex.ts";
 
 export interface OverlapPiece {
@@ -81,6 +82,39 @@ export function subtractBoxes(box: Box, cutters: Iterable<Box>): Box[] {
 }
 
 const areaUm2 = (boxes: Box[]) => boxes.reduce((a, b) => a + (b.x2 - b.x1) * (b.y2 - b.y1), 0) / 1e6;
+const boxArea = (b: Box) => (b.x2 - b.x1) * (b.y2 - b.y1);
+
+/**
+ * Area (nm²) of the union of `boxes`, swept along x with the boxes open at each step: near
+ * linear when few boxes stand over any one x (the pieces under a long wire).
+ */
+function sweptUnionArea(boxes: Box[]): number {
+  if (!boxes.length) return 0;
+  const xs = [...new Set(boxes.flatMap((b) => [b.x1, b.x2]))].sort((a, b) => a - b);
+  const byStart = [...boxes].sort((a, b) => a.x1 - b.x1);
+  let next = 0;
+  let open: Box[] = [];
+  let total = 0;
+  for (let i = 0; i + 1 < xs.length; i++) {
+    const xa = xs[i], xb = xs[i + 1];
+    while (next < byStart.length && byStart[next].x1 <= xa) open.push(byStart[next++]);
+    open = open.filter((b) => b.x2 > xa);
+    const spans = open.filter((b) => b.x2 >= xb).map((b) => [b.y1, b.y2] as [number, number]).sort((a, b) => a[0] - b[0]);
+    let len = 0, lo = 0, hi = 0, have = false;
+    for (const [s, e] of spans) {
+      if (!have || s > hi) {
+        if (have) len += hi - lo;
+        lo = s; hi = e; have = true;
+      } else if (e > hi) hi = e;
+    }
+    if (have) len += hi - lo;
+    total += len * (xb - xa);
+  }
+  return total;
+}
+
+/** Below this many pieces under one wire the rectangle differences are taken directly. */
+const MANY_BELOW = 24;
 
 /**
  * Overlap capacitance among the pieces of the routing stack. `levels` is how many layers apart
@@ -131,19 +165,36 @@ export function overlapCapacitance(pieces: OverlapPiece[], tech: ParasiticTech |
         }
     if (!below.length) continue;
     below.sort((a, b) => b.i - a.i || order.get(a.p)! - order.get(b.p)!);
+    // A long wire over many pieces: the same areas, from the union of the shields (exact in
+    // whole nm², so the sums come out as the rectangle differences give them), with each
+    // piece's shields looked up near it.
+    const many = below.length > MANY_BELOW;
     // The upper plate over any of them no longer sees the substrate.
-    const open = subtractBoxes(u.box, below.map((b) => b.o));
-    shielded.set(u.id, areaUm2([u.box]) - areaUm2(open));
+    if (many) shielded.set(u.id, areaUm2([u.box]) - (boxArea(u.box) - sweptUnionArea(below.map((b) => b.o))) / 1e6);
+    else shielded.set(u.id, areaUm2([u.box]) - areaUm2(subtractBoxes(u.box, below.map((b) => b.o))));
+    const belowIdx = many ? new SpatialIndex(below.map((b, m) => ({ ...b.o, m })), Math.max(bin, Math.ceil(Math.max(u.box.x2 - u.box.x1, u.box.y2 - u.box.y1) / 256))) : null;
     for (let k = 0; k < below.length; k++) {
       const { p: l, i, o } = below[k];
       if (l.net === u.net) continue;
       // Shields: conductors on the layers between, and a piece of this layer already counted.
-      const cutters: Box[] = [];
-      for (let m = 0; m < below.length; m++) {
-        const b = below[m];
-        if (b.i > i || (b.i === i && m < k)) cutters.push(b.o);
+      let area: number;
+      if (belowIdx) {
+        const cutters: Box[] = [];
+        for (const c of belowIdx.query(o)) {
+          const b = below[c.m];
+          if (!(b.i > i || (b.i === i && c.m < k))) continue;
+          const x = intersect(o, b.o);
+          if (x) cutters.push(x);
+        }
+        area = (boxArea(o) - sweptUnionArea(cutters)) / 1e6;
+      } else {
+        const cutters: Box[] = [];
+        for (let m = 0; m < below.length; m++) {
+          const b = below[m];
+          if (b.i > i || (b.i === i && m < k)) cutters.push(b.o);
+        }
+        area = areaUm2(subtractBoxes(o, cutters));
       }
-      const area = areaUm2(subtractBoxes(o, cutters));
       if (area <= 0) continue;
       const aF = area * densityOf(u.layer, l.layer);
       if (aF <= 0) continue;

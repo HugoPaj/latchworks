@@ -375,6 +375,9 @@ function deviceLines(inst: DeviceInstance, pdk: Pdk, net: (n: string) => string)
   const line = dev.spice.replace(/\{([^}]+)\}/g, (_, body: string) => {
     if (body === "name") return inst.id;
     if (body.startsWith("pin.")) return net(inst.conn[body.slice(4)]);
+    // "{w|p2}": the value with two decimals and the point written "p" (0.35 -> 0p35), for a model named by its size.
+    const named = /^(.+)\|p(\d)$/.exec(body);
+    if (named) return evalExpr(named[1], params).toFixed(Number(named[2])).replace(".", "p");
     return fmt(evalExpr(body, params));
   });
   return [...warnings, inst.lde && Object.keys(inst.lde).length ? applyLdeToLine(line, inst.lde, lengthSuffix(dev)) : line];
@@ -566,7 +569,7 @@ function verilogLines(inst: VerilogInstance, pdk: Pdk, net: (n: string) => strin
   const parsed = parseVerilog(inst.verilog);
   const subName = `vlog_${inst.id.toLowerCase()}_${parsed.name.toLowerCase()}`;
   const vdd = resolveValue(inst.vdd ?? { supply: "default" }, pdk);
-  extraSubckts.push(...compileVerilogSubckt(parsed, subName, vdd));
+  pushAll(extraSubckts, compileVerilogSubckt(parsed, subName, vdd));
   const nets = parsed.ports.map((p) => {
     const conn = inst.conn[p.name] ?? inst.conn[p.name.toLowerCase()];
     if (!conn) throw new Error(`${inst.id}: Verilog port "${p.name}" is not connected`);
@@ -743,6 +746,11 @@ function templateModel(spice: string): string | null {
  * Adds a Monte Carlo mode's per-device text (`deviceParams`) to every instance line of those
  * devices, including the ones inside extracted (PEX) subcircuits.
  */
+/** Appends `items` to `into` one by one: `push(...items)` overflows the call stack on a large design. */
+function pushAll<T>(into: T[], items: readonly T[]): void {
+  for (const it of items) into.push(it);
+}
+
 function withDeviceParams(lines: string[], pdk: Pdk, deviceParams: Record<string, string> | undefined): string[] {
   const rules = Object.entries(deviceParams ?? {}).flatMap(([id, text]) => {
     const dev = pdk.devices.find((d) => d.id === id);
@@ -941,14 +949,14 @@ export function buildNetlist(circuit: Circuit, pdk: Pdk, opts: NetlistOptions = 
       ? " params: " + Object.entries(sub.params).map(([k, v]) => `${k}=${typeof v === "number" ? fmt(v) : v}`).join(" ")
       : "";
     subLines.push(`.subckt ${sub.name} ${sub.ports.join(" ")}${pStr}`);
-    for (const inst of sub.instances) subLines.push(...instanceLines(inst, pdk, net, extraSubckts));
+    for (const inst of sub.instances) pushAll(subLines, instanceLines(inst, pdk, net, extraSubckts));
     for (const c of sub.couplings ?? []) subLines.push(couplingLine(c, sub.instances));
     subLines.push(`.ends ${sub.name}`);
   }
   const topLines: string[] = [];
-  for (const inst of circuit.instances) topLines.push(...instanceLines(inst, pdk, net, extraSubckts));
+  for (const inst of circuit.instances) pushAll(topLines, instanceLines(inst, pdk, net, extraSubckts));
   for (const c of circuit.couplings ?? []) topLines.push(couplingLine(c, circuit.instances));
-  lines.push(...withDeviceParams([...extraSubckts, ...subLines, ...topLines].flatMap((l) => l.split("\n")), pdk, deviceParams));
+  pushAll(lines, withDeviceParams([...extraSubckts, ...subLines, ...topLines].flatMap((l) => l.split("\n")), pdk, deviceParams));
 
   if (circuit.nodeset?.length) {
     lines.push(`.nodeset ${circuit.nodeset.map((x) => `v(${net(x.net)})=${fmt(x.value)}`).join(" ")}`);
@@ -959,7 +967,7 @@ export function buildNetlist(circuit: Circuit, pdk: Pdk, opts: NetlistOptions = 
 
   const realAnalyses = circuit.analyses.filter((a) => a.type !== "stb");
   const nets = (opts.save ?? (realAnalyses.every((a) => a.type === "tran" || a.type === "op") ? "nets" : "all")) === "nets";
-  if (nets) lines.push(...saveLines(circuit, net, pdk, !!opts.pinCurrents));
+  if (nets) pushAll(lines, saveLines(circuit, net, pdk, !!opts.pinCurrents));
   else if (opts.pinCurrents) {
     const probes: string[] = [];
     const extraSaves: string[] = [];
@@ -974,7 +982,9 @@ export function buildNetlist(circuit: Circuit, pdk: Pdk, opts: NetlistOptions = 
       }
     }
     if (extraSaves.length || probes.length) {
-      lines.push(".save all", ...chunked(".save", extraSaves, 8), ...chunked(".probe", probes, 8));
+      lines.push(".save all");
+      pushAll(lines, chunked(".save", extraSaves, 8));
+      pushAll(lines, chunked(".probe", probes, 8));
     }
   }
   // Device operating points: the vectors each device's package asks for, at every depth.
@@ -982,9 +992,9 @@ export function buildNetlist(circuit: Circuit, pdk: Pdk, opts: NetlistOptions = 
     const plan = opPlan(circuit, pdk);
     if (plan.save.length) {
       if (!nets) lines.push(".save all");
-      lines.push(...chunked(".save", plan.save, 6));
+      pushAll(lines, chunked(".save", plan.save, 6));
     }
-    lines.push(...chunked(".probe", plan.probe, 8));
+    pushAll(lines, chunked(".probe", plan.probe, 8));
   }
   for (const a of circuit.analyses) {
     const line = analysisLine(a, circuit, net);

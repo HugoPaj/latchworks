@@ -21,6 +21,7 @@ import { readGds, validateGds } from "../../core/gds.ts";
 import { generateLayoutFromCell, supplyNets, type LayoutCell } from "../../core/layout.ts";
 import { toCircuit } from "../../core/model/circuit.ts";
 import { chipFinishing } from "../../core/pad-ring.ts";
+import { harnessesOf } from "../../core/harness.ts";
 import { loadPdk } from "../../core/pdk-node.ts";
 import { writeProjectDir } from "../../tools/cli.ts";
 
@@ -70,11 +71,33 @@ if (!info.padRing) {
   // No pad library: the dialog says why and what to do, and nothing changes.
   assert.match(await dialog.locator('[data-padring="no-pads"]').innerText(), /declares no pad library.*shuttle that supplies the pad ring/s);
   await shot(`${pdkId}-none`);
-  await dialog.getByRole("button", { name: "Close" }).click();
   assert.equal(await S<number>("(s, l) => l.shapes.length"), coreShapes, "the layout is unchanged");
+  const harnessed = harnessesOf(pdk).length > 0;
+  if (harnessed) {
+    // The package declares a shuttle harness: the refusal offers it, and Place puts the core in it.
+    await dialog.locator('[data-padring="to-harness"]').click();
+    await page.locator('[data-layout="padring-dialog"][data-harness="form"]').waitFor();
+    assert.equal(await selectValue(dialog.locator('[data-harness-pin="ua[0]"] [data-field="net"]')), "out", "the core's output on the first analog pin");
+    assert.equal(await selectValue(dialog.locator('[data-harness-power="VPWR"]')), "vdd");
+    assert.equal(await selectValue(dialog.locator('[data-harness-power="VGND"]')), "0");
+    await shot(`${pdkId}-harness-form`);
+    await dialog.locator('[data-harness="place"]').click();
+    await page.waitForFunction(() => !document.querySelector('[data-layout="padring-dialog"]'));
+    const h = await S<{ id: string; connections: Record<string, string>; power: Record<string, string> } | null>("(s, l) => l.harness ?? null");
+    assert.ok(h, "the cell's layout is the harness");
+    assert.deepEqual(h!.connections, { "ua[0]": "out" });
+    assert.deepEqual(h!.power, { VPWR: "vdd", VGND: "0" });
+    assert.ok(await S<boolean>("(s, l) => l.pins.some((p) => p.name === 'clk') && l.refs.length === 1"), "every frame pin drawn, the core placed once");
+    await shot(`${pdkId}-harness`);
+    await page.keyboard.press("Control+z");
+    await page.waitForFunction(() => { const w = (window as any).latchworks; return !w.useLayout.getState().layouts[w.useApp.getState().cellId].harness; });
+    assert.equal(await S<number>("(s, l) => l.shapes.length"), coreShapes, "one undo step takes the core out again");
+  } else {
+    await dialog.getByRole("button", { name: "Close" }).click();
+  }
   assert.deepEqual(errors, [], "no errors in the browser console");
   await browser.close();
-  console.log(`${card}: the Pad Ring dialog says the package has no pad library and what to do`);
+  console.log(`${card}: the Pad Ring dialog says the package has no pad library and what to do${harnessed ? ", and places the core in its shuttle harness" : ""}`);
   process.exit(0);
 }
 

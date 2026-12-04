@@ -103,3 +103,61 @@ function adjacent(a: LayerName, b: LayerName): boolean {
 }
 
 const STACK: LayerName[] = ["POLY", "CONT", "MET1", "VIA1", "MET2", "VIA2", "MET3", "VIA3", "MET4", "VIA4", "MET5", "TOPVIA1", "TOPMETAL1", "TOPVIA2", "TOPMETAL2"];
+
+/**
+ * Opens and shorts in the wiring between a harness's pins and the core placed in it
+ * (`core/harness.ts`): every connected pin reaches the core pin of its net, and no piece of the
+ * wiring joins two nets. Empty for a layout not placed in a harness.
+ */
+export function checkHarnessWiring(layout: LayoutCell): ChipRingProblem[] {
+  const hp = layout.harness;
+  if (!hp) return [];
+  const coreRef = layout.refs?.find((r) => r.id === hp.core);
+  const core = coreRef ? layout.library?.[coreRef.cell] : undefined;
+  if (!coreRef || !core) return [{ kind: "missing", nets: [], message: `The layout has lost its core (${hp.core}). Place the core's layout in the harness again.` }];
+  const top = (n: string) => coreRef.nets?.[n] ?? n;
+  const pieces: Piece[] = layout.shapes.filter((s) => s.layer !== "BOUNDARY" && s.role !== "keepout" && s.role !== "pin").map((s) => ({ layer: s.layer, x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2 }));
+  const firstCore = pieces.length;
+  for (const p of core.pins) pieces.push({ ...refBoxOf(coreRef, p), layer: p.layer, net: top(p.net), what: `the core's ${p.net} pin` });
+  const firstPin = pieces.length;
+  const wired = new Set(Object.keys(hp.connections));
+  for (const p of layout.pins) if (wired.has(p.name)) pieces.push({ x1: p.x1, y1: p.y1, x2: p.x2, y2: p.y2, layer: p.layer, net: p.net, what: `pin ${p.name}` });
+  const parent = pieces.map((_, i) => i);
+  const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+  const cut = (l: LayerName) => LAYER[l].kind === "cut";
+  const sorted = pieces.map((_, i) => i).sort((a, b) => pieces[a].x1 - pieces[b].x1);
+  for (let a = 0; a < sorted.length; a++) {
+    const i = sorted[a], p = pieces[i];
+    for (let b = a + 1; b < sorted.length; b++) {
+      const j = sorted[b], q = pieces[j];
+      if (q.x1 > p.x2) break;
+      const joined = p.layer === q.layer ? meets(p, q) : (cut(p.layer) || cut(q.layer)) && overlaps(p, q) && adjacent(p.layer, q.layer);
+      if (joined) parent[find(i)] = find(j);
+    }
+  }
+  const problems: ChipRingProblem[] = [];
+  const netsOf = new Map<number, Map<string, string>>();
+  pieces.forEach((p, i) => {
+    // Core pins of nets the harness does not wire stay inside the core.
+    if (!p.net || (i >= firstCore && i < firstPin && !wired.has(p.net))) return;
+    const m = netsOf.get(find(i)) ?? new Map<string, string>();
+    if (!m.has(p.net)) m.set(p.net, p.what!);
+    netsOf.set(find(i), m);
+  });
+  for (const m of netsOf.values()) {
+    if (m.size < 2) continue;
+    const nets = [...m.keys()];
+    problems.push({ kind: "short", nets, message: `The harness wiring joins ${nets.join(" and ")} (${[...m.values()].join(", ")}). Place the core in the harness again, or move the wire that joins them.` });
+  }
+  for (let i = firstPin; i < pieces.length; i++) {
+    const p = pieces[i];
+    const corePins = pieces.slice(firstCore, firstPin).map((c, k) => ({ c, k: firstCore + k })).filter((x) => x.c.net === p.net);
+    if (!corePins.length) {
+      problems.push({ kind: "missing", nets: [p.net!], message: `${p.what} is wired to a core net the core has no pin for. Place the core in the harness again.` });
+      continue;
+    }
+    if (corePins.some((x) => find(x.k) === find(i))) continue;
+    problems.push({ kind: "open", nets: [p.net!], message: `${p.what} (near ${um(p.x1)}, ${um(p.y1)}) does not reach ${corePins[0].c.what}. Place the core in the harness again, or draw the missing wire.` });
+  }
+  return problems;
+}

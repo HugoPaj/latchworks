@@ -7,7 +7,7 @@ import { findDevice, type DeviceKind, type Pdk } from "./pdk.ts";
 import { chipScope, listIds, type ChipScope, type ChipScopeOptions } from "./chip-parts.ts";
 import { fingerKey, paramsOf, type LayoutCell, type LayoutEnv } from "./layout-types.ts";
 import { extractLayout, type ExtractedDevice, type Extraction, type TermRole } from "./layout-extract.ts";
-import { checkChipRing } from "./chip-ring.ts";
+import { checkChipRing, checkHarnessWiring } from "./chip-ring.ts";
 
 export interface LvsDevice {
   id: string;
@@ -134,7 +134,8 @@ export function schematicDevices(circuit: Circuit, pdk: Pdk): LvsDevice[] {
       const fk = fingerKey(dev);
       out.push({ id: inst.id, kind: dev.kind, device: dev.id, ...(flavors ? { flavors } : {}), w: (p.w ?? 1) * m, l: p.l ?? 0, fingers: Math.max(1, Math.round(fk ? p[fk] : 1)) * m, m: 1, terms });
     } else if (pdk.layout?.devices?.[dev.id]?.cell) out.push({ id: inst.id, kind: dev.kind, device: dev.id, ...(flavors ? { flavors } : {}), w: 0, l: 0, fingers: 1, m, terms, fixed: true });
-    else out.push({ id: inst.id, kind: dev.kind, device: dev.id, ...(flavors ? { flavors } : {}), w: p.w ?? (dev.kind === "diode" ? 1 : 0), l: p.l ?? (dev.kind === "diode" ? 1 : 0), fingers: 1, m, terms });
+    // A capacitor of finger pairs (a differential varactor's `nx`) compares them as fingers.
+    else out.push({ id: inst.id, kind: dev.kind, device: dev.id, ...(flavors ? { flavors } : {}), w: p.w ?? (dev.kind === "diode" ? 1 : 0), l: p.l ?? (dev.kind === "diode" ? 1 : 0), fingers: dev.kind === "capacitor" && "nx" in dev.params ? Math.max(1, Math.round(p.nx ?? 1)) : 1, m, terms });
   }
   return out;
 }
@@ -286,6 +287,19 @@ export function runLvs(circuit: Circuit, layout: LayoutCell, env: LayoutEnv): Lv
       return { ...report, clean: false, verdict: "mismatch", netMismatches: [...report.netMismatches, ...ring], summary: `${report.summary} Pad ring: ${n} problem${n > 1 ? "s" : ""} between the pads and the core.` };
     }
   }
+  // A core placed in a shuttle harness: the core is compared with the schematic, and the
+  // wiring from the harness pins to the core pins is checked.
+  if (layout.harness) {
+    const ref = layout.refs?.find((r) => r.id === layout.harness!.core);
+    const core = ref ? layout.library?.[ref.cell] : undefined;
+    if (core) {
+      const report = runLvs(circuit, core, env);
+      const wiring = checkHarnessWiring(layout);
+      if (!wiring.length) return report;
+      const n = wiring.length;
+      return { ...report, clean: false, verdict: "mismatch", netMismatches: [...report.netMismatches, ...wiring], summary: `${report.summary} Harness: ${n} problem${n > 1 ? "s" : ""} between the pins and the core.` };
+    }
+  }
   const ex = extractLayout(layout, env.pdk);
   // Dummy transistors (every terminal on one net) are left out on both sides, as the foundry
   // decks' "purge shorted devices" options do.
@@ -404,6 +418,7 @@ export function runLvs(circuit: Circuit, layout: LayoutCell, env: LayoutEnv): Lv
     if (!closeEnough(s.w, l.w)) diffs.push({ param: "w", a: s.w, b: l.w });
     if (!closeEnough(s.l, l.l)) diffs.push({ param: "l", a: s.l, b: l.l });
     if (SD_KINDS.has(s.kind) ? s.fingers !== l.fingers : s.m !== l.m) diffs.push(SD_KINDS.has(s.kind) ? { param: "fingers", a: s.fingers, b: l.fingers } : { param: "m", a: s.m, b: l.m });
+    if (s.kind === "capacitor" && s.fingers !== l.fingers) diffs.push({ param: "fingers", a: s.fingers, b: l.fingers });
     return diffs;
   };
   // Transistors in parallel (same gate, source/drain pair and bulk) are one device drawn with

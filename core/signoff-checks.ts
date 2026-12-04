@@ -66,7 +66,8 @@ export function unprovenDeviceReasons(pdk: Pdk, layout: LayoutCell): { id: strin
   return ids.map((id) => {
     const label = pdk.devices.find((d) => d.id === id)?.label ?? id;
     const s = deviceSignoff(pdk, id);
-    const reason = !s.ready && s.note ? s.note : "Drawn as a placeholder at a size the package does not offer for it; the layout's notes say which instance and the value to use.";
+    const except = s.ready && pdk.layout?.devices?.[id]?.signoffExcept ? s.note : null;
+    const reason = !s.ready && s.note ? s.note : except ? `${except} The layout's notes say which instance.` : "Drawn as a placeholder at a size the package does not offer for it; the layout's notes say which instance and the value to use.";
     return { id, label, reason };
   });
 }
@@ -86,7 +87,7 @@ export function signoffCoverageNote(pdk: Pdk, layout: LayoutCell): string | null
   const list = unprovenDeviceReasons(pdk, layout);
   if (!list.length) return null;
   const why = list.map((d) => `${d.label}: ${d.reason}`).join(" ");
-  return `${list.map((d) => d.label).join(", ")}: the generated shape is a placeholder, not the foundry's device. Run the sign-off checks, and replace ${list.length > 1 ? "these devices" : "this device"} with the foundry's own cell before tapeout. Why: ${why}`;
+  return `${list.map((d) => d.label).join(", ")}: the generated shape is not proven on the foundry's decks (a placeholder, or a size a deck still flags). Run the sign-off checks, and replace ${list.length > 1 ? "these devices" : "this device"} with the foundry's own cell before tapeout. Why: ${why}`;
 }
 
 export interface SignoffFile {
@@ -107,6 +108,8 @@ export interface SignoffJob {
   check: SignoffCheck;
   pdkId: string;
   title: string;
+  /** Names the run so a backend's `cancel([job])` can stop it while it is going (the run then says `cancelled`). */
+  job?: string;
   /** Written into an empty run folder first. */
   files: SignoffFile[];
   /** Run in order, in the run folder; a failed step stops the job. */
@@ -115,6 +118,8 @@ export interface SignoffJob {
   outputs: string[];
   /** LVS: the foundry cells (structures) compared as closed boxes, when the layout places any (`lvsBlackBoxes`). */
   blackBoxes?: string[];
+  /** LVS: devices of the layout this check cannot compare (`layout.devices.<id>.uncompared`), left out of its schematic, with why. */
+  uncompared?: { device: string; label: string; why: string }[];
   /** Those of `blackBoxes` that are device cells (bipolars, ESD diodes) boxed from the package's declared pins (`lvsBlackBox.fromPins`). */
   blackBoxDevices?: string[];
   /** Where the layout places the foundry's own cells (pads, corners, fillers, bipolars), so findings inside them are told apart from the user's. */
@@ -138,12 +143,24 @@ export interface SignoffFoundryCell {
   /** The foundry's structure name. */
   structure: string;
   box: Box;
+  /** How the cell is placed (nm, quarter turns), to read a finding in the cell's own coordinates. */
+  place?: { x: number; y: number; rot?: 0 | 90 | 180 | 270; mirror?: boolean };
   /**
    * The findings the package records for this check inside each placement of the cell
-   * (`layout.devices.<id>.foundryFindings`): exactly this many, with these rule names. Absent:
-   * the package records none, so any finding inside the cell is unexpected.
+   * (`layout.devices.<id>.foundryFindings`, or `layout.cells.<id>.foundryFindings` with each
+   * finding's box): exactly this many, with these rule names. With `findings`, each one at its
+   * box in the cell's own coordinates; with `devices`, the KLayout LVS device differences in the
+   * cell, by class and values. Absent: the package records none, so any finding inside the cell
+   * is unexpected.
    */
-  expected?: { count: number; rules: string[] };
+  expected?: { count: number; rules: string[]; findings?: { rule: string; box: Box }[]; devices?: SignoffRecordedDevice[]; note?: string };
+}
+
+/** A KLayout LVS device difference the package records inside a foundry cell: the device class and the compared values on each side. */
+export interface SignoffRecordedDevice {
+  device: string;
+  layout: Record<string, number>;
+  schematic: Record<string, number>;
 }
 
 export interface SignoffStepResult {
@@ -161,6 +178,8 @@ export interface SignoffRun {
   outputs: Record<string, string>;
   /** The PDK's tech files are not installed. */
   techMissing?: boolean;
+  /** The run was stopped on request (`cancel`) before it finished: it is no result. */
+  cancelled?: boolean;
 }
 
 export interface SignoffFinding {
@@ -184,8 +203,8 @@ export interface SignoffFinding {
 export interface SignoffReport {
   check: SignoffCheck;
   title: string;
-  /** "ran": the deck ran to the end; "missing": a program or the tech files are not installed; "failed": a program stopped with an error. */
-  status: "ran" | "missing" | "failed";
+  /** "ran": the deck ran to the end; "missing": a program or the tech files are not installed; "failed": a program stopped with an error; "cancelled": it was stopped on request. */
+  status: "ran" | "missing" | "failed" | "cancelled";
   /** The deck ran and found nothing. */
   clean: boolean;
   findings: SignoffFinding[];

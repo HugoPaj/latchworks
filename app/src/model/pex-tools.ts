@@ -10,7 +10,7 @@ import { lintInputFromPlots } from "../../../core/analog-lint.ts";
 import { emCheck, opDeviceCurrents, type EmReport } from "../../../core/em-check.ts";
 import type { IrDropReport } from "../../../core/ir-drop.ts";
 import type { Box, LayoutCell } from "../../../core/layout.ts";
-import { backAnnotate, backAnnotatePorts, extractParasiticSubckt } from "../../../core/pex.ts";
+import { backAnnotate, backAnnotatePorts } from "../../../core/pex.ts";
 import { comparePrePostCorners, type MultiCornerPrePost } from "../../../core/pex-corners.ts";
 import { buildMagicPexJob, magicPexUnavailableReason, readMagicPexRun, signoffCellName, SIGNOFF_PEX_VIEW, type SignoffPex, type SignoffReport } from "../../../core/signoff.ts";
 import { applyViewConfig, type ViewChoice, type ViewConfig } from "../../../core/model/view-config.ts";
@@ -21,7 +21,7 @@ import type { Circuit } from "../../../core/netlist.ts";
 import { backend, type PlotData } from "../bridge.ts";
 import { actions, derived, useApp } from "../store.ts";
 import { emptySim } from "../store/state.ts";
-import { currentLayout, layoutActions, loadFoundryCells, useLayout } from "./layout-store.ts";
+import { currentLayout, extractPex, layoutActions, loadFoundryCells, useLayout } from "./layout-store.ts";
 import { runAnalyses, type RunOutcome } from "./run.ts";
 import { contextOf, measureAll, resolveMatrix, sourcesOf } from "./specs.ts";
 
@@ -105,7 +105,7 @@ export const pexTools = {
   },
 
   /** Extracts with the chosen mode into the cell's "extracted" view (as the layout store's Extract does, lumped). */
-  extract() {
+  async extract(): Promise<void> {
     const layout = currentLayout();
     if (!layout) {
       actions.toast("Generate or draw this cell's layout first (Layout, Generate), then extract.");
@@ -116,7 +116,8 @@ export const pexTools = {
       if (!d) throw new Error("Open a schematic first.");
       const { circuit } = toCircuit(d.cell, d.env);
       const ports = cellPorts(d.cell).map((p) => p.name);
-      const pex = extractParasiticSubckt(circuit, layout, { pdk: d.env.pdk }, { ports: ports.length ? ports : undefined, name: pexName(d.cell), mode: get().mode });
+      const pex = await extractPex(circuit, layout, d.env.pdk, { ports: ports.length ? ports : undefined, name: pexName(d.cell), mode: get().mode });
+      if (useApp.getState().cellId !== d.cell.id) return;
       const view: CellView = { id: "extracted", name: "Extracted (PEX)", kind: "extracted", code: pex.spice, subckt: pex.name };
       actions.setCellViews([...(d.cell.views ?? []).filter((v) => v.id !== "extracted"), view]);
       useLayout.setState({ pex, drawer: "pex", drawerOpen: true });
@@ -281,7 +282,7 @@ export const pexTools = {
     if (prep.missing.length) actions.toast(`${prep.missing.map((m) => `${m.instance} has no ${m.choice} view`).join(", ")}; simulating its own view there.`);
     let pex;
     try {
-      pex = extractParasiticSubckt(circuit, layout, { pdk: env.pdk }, { ports: backAnnotatePorts(circuit), name: pexName(cell), mode: get().mode });
+      pex = await extractPex(circuit, layout, env.pdk, { ports: backAnnotatePorts(circuit), name: pexName(cell), mode: get().mode });
       useLayout.setState({ pex });
     } catch (e) {
       fail(e);

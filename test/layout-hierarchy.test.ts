@@ -21,7 +21,8 @@ import {
   runLvs,
   type LayoutCell,
 } from "../core/layout.ts";
-import { editRef, flipRef, freeRefId, hierarchyDepth, moveRef, placeSubcell, refAt, refsInside, removeRef, rotateRef, updateSubcell } from "../core/layout-hierarchy.ts";
+import { alignItems, distributeItems, itemBox, type LayoutItem } from "../core/layout-edit.ts";
+import { arrayRef, defaultRefPitch, editRef, flipRef, freeRefId, hierarchyDepth, moveRef, placeSubcell, refAt, refsInside, removeRef, rotateRef, updateSubcell } from "../core/layout-hierarchy.ts";
 import { extractParasiticSubckt } from "../core/pex.ts";
 import type { Circuit } from "../core/netlist.ts";
 import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
@@ -29,6 +30,13 @@ import type { Pdk } from "../core/pdk.ts";
 import { toCircuit } from "../core/model/circuit.ts";
 import { inverterCell, nand2BenchCell, nand2Cell } from "../app/src/model/examples.ts";
 import type { Project } from "../core/model/types.ts";
+
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { patchProject, type PatchOp } from "../core/agent-ops.ts";
+import { createMcpServer, handleJsonRpc } from "../tools/mcp-server.ts";
+import { readProjectDir, runCli, writeProjectDir } from "../tools/cli.ts";
 
 const PDKS = listPdkIds().map((id) => loadPdk(id));
 
@@ -156,6 +164,49 @@ for (const pdk of PDKS) {
     assert.throws(() => placeSubcell(empty, { ...child, pdk: "other" }, { x: 0, y: 0 }), /drawn for other/);
   });
 
+  test(`[${pdk.id}] a placement arrays into rows and columns, and placed cells align and distribute`, () => {
+    const circuit = bench(pdk);
+    const child = generateLayoutFromCell({ ...circuit, ...{ name: "nand", instances: circuit.subcircuits![0].instances, ports: circuit.subcircuits![0].ports } }, { pdk }, { name: "nand" });
+    const empty: LayoutCell = { ...child, name: "top", shapes: [], labels: [], pins: [], devices: [], terminals: [], ports: [], notes: [], bbox: { x1: 0, y1: 0, x2: 0, y2: 0 } };
+    const grid = child.rules.grid ?? 5;
+    const one = placeSubcell(empty, child, { x: 0, y: 0 }).layout;
+    const pitch = defaultRefPitch(one, "I1");
+    const out = child.ports.find((p) => !/^(0|vdd|vss|gnd)/i.test(p)) ?? child.ports[0];
+    const arr = arrayRef(one, "I1", 2, 3, pitch.x, pitch.y, { nets: { [out]: `${out}_{i}` } });
+    assert.equal(arr.layout.refs!.length, 6);
+    assert.deepEqual(arr.added, ["I1_0_1", "I1_0_2", "I1_1_0", "I1_1_1", "I1_1_2"]);
+    assert.equal(Object.keys(arr.layout.library!).length, 1, "every copy places the one library cell");
+    assert.deepEqual(arr.layout.refs!.map((r) => r.nets![out]), [0, 1, 2, 3, 4, 5].map((i) => `${out}_${i}`), "each copy's own net");
+    for (const r of arr.layout.refs!) assert.ok(r.x % grid === 0 && r.y % grid === 0, "on the grid");
+    assert.equal(arr.layout.refs![5].x - arr.layout.refs![0].x, 2 * pitch.x);
+    assert.equal(arr.layout.refs![5].y - arr.layout.refs![0].y, pitch.y);
+    assert.deepEqual(runDrc(arr.layout), [], "the default pitch keeps the copies clean");
+    const flat = extractLayout(flattenLayout(arr.layout));
+    assert.equal(flat.devices.length, 6 * extractLayout(flattenLayout(one)).devices.length, "the copies are real instances");
+    for (let i = 0; i < 6; i++) assert.ok(flat.nets.some((n) => n.name === `${out}_${i}`), `net ${out}_${i} in ${flat.nets.map((n) => n.name).join(" ")}`);
+    // The copies without their own nets join the original's.
+    assert.deepEqual(arrayRef(one, "I1", 1, 2, pitch.x, pitch.y).layout.refs![1].nets, one.refs![0].nets);
+    assert.throws(() => arrayRef(one, "I1", 1, 1, pitch.x, pitch.y), /at least two copies/);
+    assert.throws(() => arrayRef(one, "I1", 1, 2, 100, pitch.y), /the copies would overlap/);
+    assert.throws(() => arrayRef(arr.layout, "I1", 1, 2, 4 * pitch.x, pitch.y, { name: "I1_0_1" }), /already has an instance called I1_0_1/);
+    assert.throws(() => arrayRef(one, "nope", 1, 2, pitch.x, pitch.y), /no placed cell called nope/);
+
+    // Align and distribute move placed cells like any other item.
+    let three = placeSubcell(one, child, { x: pitch.x + 137, y: 4 * grid * 7 }).layout;
+    three = placeSubcell(three, child, { x: 4 * pitch.x, y: -3 * grid * 5 }).layout;
+    const items: LayoutItem[] = three.refs!.map((r) => ({ kind: "ref", id: r.id }));
+    const box = (l: LayoutCell, id: string) => itemBox(l, { kind: "ref", id })!;
+    const aligned = alignItems(three, items, "bottom");
+    assert.deepEqual(new Set(aligned.refs!.map((r) => box(aligned, r.id).y1)).size, 1, "bottoms on one line");
+    assert.equal(box(aligned, "I1").y1, Math.min(...three.refs!.map((r) => box(three, r.id).y1)));
+    const spread = distributeItems(aligned, items, "x");
+    const [a, b2, c] = ["I1", "I2", "I3"].map((id) => box(spread, id));
+    assert.ok(Math.abs(b2.x1 - a.x2 - (c.x1 - b2.x2)) <= grid, "equal gaps");
+    assert.deepEqual([box(spread, "I1").x1, box(spread, "I3").x2], [box(aligned, "I1").x1, box(aligned, "I3").x2], "the outer two stay");
+    assert.deepEqual(runDrc(spread), []);
+    assert.ok(spread.bbox.x2 >= c.x2, "the parent's box follows");
+  });
+
   test(`[${pdk.id}] GDS keeps the hierarchy: one structure per cell, references with their orientation, and reads back`, () => {
     const circuit = chainOfBlocks(pdk);
     let layout = generateLayoutFromCell(circuit, { pdk }, { ports: circuit.ports, name: "chain" });
@@ -200,3 +251,112 @@ test("the schematic is compared through its blocks: devices X1/M1, private nets 
   assert.deepEqual(chipScope(withR).chip.map((p) => p.id), ["X1/R9", "X2/R9"]);
   assert.match(chipScope(withR).chip[0].fix, /X1\/R9/);
 });
+
+// ---------- placing cells by hand: MCP patch_layout and the CLI ----------
+
+/** Two cells, each an inverter of its own: `unit` to place, and `top` to place it in. */
+function twoCells(pdk: Pdk): Project {
+  const inv = (i: string, o: string): PatchOp[] => [
+    { op: "add_device", name: "M1", device: "nmos", params: {}, connections: { d: o, g: i, s: "0", b: "0" } },
+    { op: "add_device", name: "M2", device: "pmos", params: {}, connections: { d: o, g: i, s: "vdd", b: "vdd" } },
+    { op: "add_part", kind: "pin", name: i, props: { dir: "in" } },
+    { op: "add_part", kind: "pin", name: o, props: { dir: "out" } },
+  ];
+  let project: Project = { format: "latchworks.project/0", name: "place", pdk: { id: pdk.id, version: pdk.version }, corner: pdk.simulator.ngspice.defaultCorner, cells: [] };
+  for (const [name, ops] of [["top", inv("a", "y")], ["unit", inv("in", "out")]] as const) {
+    const r = patchProject(project, name, ops, pdk);
+    assert.equal(r.ok, true, r.errors.join("; "));
+    project = r.project;
+  }
+  return project;
+}
+
+for (const pdk of PDKS) {
+  test(`[${pdk.id}] MCP patch_layout places, arrays, aligns, distributes and removes sub-cells`, async () => {
+    const server = await createMcpServer({ project: twoCells(pdk), log: () => {} });
+    let n = 1;
+    const patch = async (ops: Record<string, unknown>[], extra: Record<string, unknown> = {}) => {
+      const r = (await handleJsonRpc(server, { jsonrpc: "2.0", id: n++, method: "tools/call", params: { name: "patch_layout", arguments: { cell: "top", ops, allowLvsRegression: true, ...extra } } })) as { result?: { structuredContent?: any } };
+      assert.ok(r.result?.structuredContent, JSON.stringify(r));
+      return r.result.structuredContent;
+    };
+    const digest = async () => ((await handleJsonRpc(server, { jsonrpc: "2.0", id: n++, method: "tools/call", params: { name: "inspect_layout_digest", arguments: { cell: "top" } } })) as { result: { structuredContent: any } }).result.structuredContent;
+    const made = (await handleJsonRpc(server, { jsonrpc: "2.0", id: n++, method: "tools/call", params: { name: "generate_and_verify_layout", arguments: { cell: "top" } } })) as { result?: { isError?: boolean } };
+    assert.ok(made.result && !made.result.isError, JSON.stringify(made).slice(0, 400));
+    const d0 = await digest();
+    const x0 = d0.cell.widthUm + 20, pitch = 60;
+    const placed = await patch([
+      { op: "place_cell", cell: "unit", at: [x0, 0], id: "U1", placementNets: { in: "y", out: "z0" } },
+      { op: "array_placement", ref: "U1", rows: 1, cols: 3, pitchUm: [pitch, 0], placementNets: { out: "z{i}" }, namePattern: "U{i}b" },
+    ]);
+    assert.equal(placed.committed, true, JSON.stringify(placed));
+    assert.equal(placed.after.drc, 0, JSON.stringify(placed.drc));
+    assert.deepEqual(placed.ops[1].added, ["U1b", "U2b"]);
+    let d = await digest();
+    assert.deepEqual(d.refs.map((r: { id: string }) => r.id), ["U1", "U1b", "U2b"]);
+    assert.deepEqual(d.refs.map((r: { nets: Record<string, string> }) => r.nets.out), ["z0", "z1", "z2"]);
+    assert.ok(d.refs.every((r: { cell: string; nets: Record<string, string> }) => r.cell === "unit" && r.nets.in === "y"));
+    // Move one off the row and off the pitch, then bring the three back with align and distribute.
+    const tidy = await patch([
+      { op: "move", ref: "U1b", dx: -7, dy: 9 },
+      { op: "align", items: ["U1", "U1b", "U2b"], mode: "bottom" },
+      { op: "distribute", items: ["U1", "U1b", "U2b"], axis: "x" },
+    ]);
+    assert.equal(tidy.committed, true, JSON.stringify(tidy));
+    d = await digest();
+    const boxes = d.refs.map((r: { bboxUm: number[] | { x1: number; y1: number; x2: number; y2: number } }) => (Array.isArray(r.bboxUm) ? { x1: r.bboxUm[0], y1: r.bboxUm[1], x2: r.bboxUm[2], y2: r.bboxUm[3] } : r.bboxUm));
+    assert.equal(new Set(boxes.map((b: { y1: number }) => b.y1)).size, 1, JSON.stringify(boxes));
+    assert.ok(Math.abs(boxes[1].x1 - boxes[0].x2 - (boxes[2].x1 - boxes[1].x2)) < 0.011, JSON.stringify(boxes));
+    // A failing op rolls the whole patch back and says what to do.
+    const bad = await patch([{ op: "remove_placement", ref: "U1" }, { op: "place_cell", cell: "top", at: [0, 0] }]);
+    assert.equal(bad.committed, false);
+    assert.match(bad.error, /cannot be placed inside itself/);
+    assert.equal((await digest()).refs.length, 3);
+    assert.match((await patch([{ op: "array_placement", ref: "U1", rows: 2, cols: 1, pitchUm: [0, 0.1] }])).error, /the copies would overlap/);
+    assert.match((await patch([{ op: "align", items: ["U1", "nope"], mode: "left" }])).error, /"nope" is not a device, placed sub-cell or shape/);
+    const gone = await patch([{ op: "remove_placement", ref: "U1b" }, { op: "set_placement", ref: "U2b", newName: "U3", placementNets: { in: "y", out: "z9" } }]);
+    assert.equal(gone.committed, true, JSON.stringify(gone));
+    d = await digest();
+    assert.deepEqual(d.refs.map((r: { id: string; nets: Record<string, string> }) => `${r.id}:${r.nets.out}`), ["U1:z0", "U3:z9"]);
+  });
+
+  test(`[${pdk.id}] CLI place: places a cell, arrays it, removes one and saves`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lw-place-"));
+    try {
+      writeProjectDir(dir, twoCells(pdk));
+      const run = async (...args: string[]) => { const r = await runCli(["place", dir, "--cell", "top", ...args, "--json"]); return { code: r.code, json: r.stdout ? JSON.parse(r.stdout) : null, err: r.stderr }; };
+      const p = await run("--child", "unit", "--id", "U1", "--nets", "in=y,out=z0", "--save");
+      assert.equal(p.code, 0, p.err);
+      assert.deepEqual(p.json.added, ["U1"]);
+      assert.equal(p.json.builtin.drc, 0);
+      const saved = readProjectDir(dir).cells.find((c) => c.name === "top")!.layout!;
+      assert.equal(saved.refs!.length, 1);
+      assert.deepEqual(saved.refs![0].nets, { in: "y", out: "z0" });
+      assert.ok(saved.devices.length > 0, "the cell's own devices are kept");
+      const arr = await run("--id", "U1", "--array", "2x2", "--nets", "out=z{i}", "--save");
+      assert.equal(arr.code, 0, arr.err);
+      assert.equal(arr.json.placements.length, 4);
+      assert.equal(arr.json.builtin.drc, 0);
+      assert.deepEqual(arr.json.placements.map((x: { nets: Record<string, string> }) => x.nets.out), ["z0", "z1", "z2", "z3"]);
+      const del = await run("--delete", "U1_1_1", "--save");
+      assert.equal(del.code, 0, del.err);
+      assert.equal(readProjectDir(dir).cells.find((c) => c.name === "top")!.layout!.refs!.length, 3);
+      // Not saved without --save, and wrong input says what to do.
+      await run("--delete", "U1");
+      assert.equal(readProjectDir(dir).cells.find((c) => c.name === "top")!.layout!.refs!.length, 3);
+      for (const [args, re] of [
+        [["--child", "top"], /cannot be placed inside itself/],
+        [["--child", "nope"], /No cell called "nope"/],
+        [["--id", "U1", "--array", "4"], /rows x columns, like --array 2x4/],
+        [["--delete", "U9"], /no placed cell called U9/],
+        [[], /place needs one of --child/],
+      ] as const) {
+        const r = await run(...args);
+        assert.equal(r.code, 2);
+        assert.match(r.err, re);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}

@@ -56,7 +56,7 @@ export function guardRingWidth(rules: DrcRules): number {
 }
 
 /** One ring of tie diffusion, implant, contacts and metal 1 around `inner` (its inside edge). */
-function ringOf(g: Builder, inner: Box, w: number, imp: LayerName, net: string) {
+export function ringOf(g: Builder, inner: Box, w: number, imp: LayerName, net: string) {
   const rules = g.rules;
   const lam = g.lam;
   const grid = rules.grid && rules.grid > 0 ? rules.grid : 5;

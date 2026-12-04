@@ -2,8 +2,9 @@
 // in tracks around the core, with via stacks, merged cuts and notch fills; and which core edges
 // each core pin can be reached across (`pinApproaches`). Pure and PDK-agnostic.
 
-import { LAYER, deriveRules, type Box, type LayerName, type LayoutCell, type LayoutPin, type LayoutRect } from "./layout-types.ts";
-import { flattenLayout, overlaps, SpatialIndex } from "./layout-spatial.ts";
+import { LAYER, deriveRules, type Box, type LayerName, type LayoutCell, type LayoutPin, type LayoutRect, type LayoutRef } from "./layout-types.ts";
+import { um } from "./pad-ring-package.ts";
+import { flattenLayout, overlaps, refBoxOf, SpatialIndex } from "./layout-spatial.ts";
 import { pushViaStack } from "./layout-via-stack.ts";
 import { PAD_SIDES, PAD_SIDE_NAMES, type PadSide } from "./pad-ring-package.ts";
 
@@ -219,4 +220,45 @@ export function pinApproaches(core: LayoutCell, w: number): Map<string, PadSide[
     if (!out.has(pin.net)) out.set(pin.net, sides);
   }
   return out;
+}
+
+/**
+ * Holds wires drawn around a placed core to two rules: nothing crosses the core's own shapes on
+ * a layer except on the wire's net (and only the pin's own metal where a core shape has no net),
+ * and wires of different nets keep the layer's spacing. Throws with what to do. `what` names the
+ * wiring in messages ("the pad ring").
+ */
+export function checkRouteWires(wires: Wire[], core: LayoutCell, coreRef: Pick<LayoutRef, "x" | "y" | "rot" | "mirror"> & { nets?: Record<string, string> }, coreBox: Box, rules: ReturnType<typeof deriveRules>, what: string): void {
+  // A core net as the wiring names it (a placement may rename the core's nets).
+  const top = (n: string | undefined) => (n === undefined ? undefined : coreRef.nets?.[n] ?? n);
+  // Nothing of ours may cross the core's own shapes on a layer, except on the net itself.
+  const flatCore = flattenLayout({ ...core, shapes: core.shapes });
+  const coreShapes = flatCore.shapes.filter((s) => s.layer !== "BOUNDARY").map((s) => ({ ...s, ...refBoxOf(coreRef, s), net: top(s.net) }));
+  const coreIdx = new SpatialIndex(coreShapes);
+  for (const s of wires) {
+    if (!overlaps(s.box, grow(coreBox, rules.minSpacing[s.layer] ?? 0))) continue;
+    const space = rules.minSpacing[s.layer] ?? 0;
+    for (const c of coreIdx.query(grow(s.box, space))) {
+      if (c.layer !== s.layer || (c.net && c.net === s.net) || c.role === "keepout") continue;
+      if (gap(c, s.box) >= space && !overlaps(c, s.box)) continue;
+      if (!c.net && touchesOrOverlaps(c, s.box)) {
+        // A shape of the core without a net that our wire lands on: only the pin's own metal may.
+        const pin = core.pins.find((p) => top(p.net) === s.net);
+        if (pin && overlaps(refBoxOf(coreRef, pin), c)) continue;
+      }
+      throw new Error(`The wire from ${what} to the core's ${s.net} pin would touch the core's ${LAYER[s.layer].label}${c.net ? ` of net ${c.net}` : ""} near (${um(c.x1)}, ${um(c.y1)}). Move the core's ${s.net} pin to the core's edge, or clear the metal above it, then generate again.`);
+    }
+  }
+  // Two of our wires of different nets must keep apart on every layer.
+  const own = new SpatialIndex(wires.map((x, i) => ({ ...x.box, i })));
+  for (const [i, a] of wires.entries()) {
+    const space = rules.minSpacing[a.layer] ?? 0;
+    for (const o of own.query(grow(a.box, space))) {
+      const b = wires[o.i];
+      if (o.i <= i || b.layer !== a.layer || b.net === a.net) continue;
+      if (gap(a.box, b.box) >= space) continue;
+      throw new Error(`The connections of ${a.net} and ${b.net} would cross on ${LAYER[a.layer].label} near (${um(Math.max(a.box.x1, b.box.x1))}, ${um(Math.max(a.box.y1, b.box.y1))}). Put one of their pads on another side, or swap their order on the side, then generate again.`);
+    }
+  }
+
 }

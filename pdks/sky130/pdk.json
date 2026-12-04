@@ -1075,6 +1075,7 @@
         }
       },
       "spice": "X{name} {pin.p} {pin.n} {pin.b} sky130_fd_pr__res_high_po w={w} l={l} mult={m} m={m}",
+      "lvs": "X{name} {pin.p} {pin.n} {pin.b} sky130_fd_pr__res_high_po_{w|p2} l={l} mult={m} m={m}",
       "ratings": {
         "vMax": 5.5
       },
@@ -1148,6 +1149,7 @@
         }
       },
       "spice": "X{name} {pin.p} {pin.n} {pin.b} sky130_fd_pr__res_xhigh_po w={w} l={l} mult={m} m={m}",
+      "lvs": "X{name} {pin.p} {pin.n} {pin.b} sky130_fd_pr__res_xhigh_po_{w|p2} l={l} mult={m} m={m}",
       "ratings": {
         "vMax": 5.5
       },
@@ -1531,6 +1533,7 @@
         }
       },
       "spice": "X{name} {pin.p} {pin.n} {pin.b} sky130_fd_pr__cap_var_lvt w={w} l={l} vm={m} m={m}",
+      "lvs": "X{name} {pin.p} {pin.n} {pin.b} sky130_fd_pr__cap_var_lvt w={w} l={l} m={m}",
       "ratings": {
         "vMax": 1.95
       },
@@ -1592,6 +1595,7 @@
         }
       },
       "spice": "X{name} {pin.p} {pin.n} {pin.b} sky130_fd_pr__cap_var_hvt w={w} l={l} vm={m} m={m}",
+      "lvs": "X{name} {pin.p} {pin.n} {pin.b} sky130_fd_pr__cap_var_hvt w={w} l={l} m={m}",
       "ratings": {
         "vMax": 1.95
       },
@@ -2659,6 +2663,83 @@
     }
   },
   "layout": {
+    "harnesses": {
+      "tt-analog-1x2": {
+        "label": "Tiny Tapeout analog tile (1 × 2)",
+        "shuttles": ["tinytapeout"],
+        "source": {
+          "file": "harness/tech/sky130A/def/analog/tt_analog_1x2.def",
+          "url": "https://raw.githubusercontent.com/TinyTapeout/tt-support-tools/53ac72e47ea11d042505263ca35e0a7683d12a86/tech/sky130A/def/analog/tt_analog_1x2.def"
+        },
+        "die": [0, 0, 161000, 225760],
+        "power": [
+          { "net": "VGND", "use": "ground" },
+          { "net": "VPWR", "use": "power" }
+        ],
+        "analogPrefix": "ua[",
+        "route": {
+          "horizontal": "MET4",
+          "vertical": "MET5",
+          "width": 400,
+          "spacing": 400,
+          "margin": 2000
+        },
+        "requirements": ["Tiny Tapeout's analog specification (https://tinytapeout.com/specs/analog/) sets which supplies an analog design uses, how its power stripes are drawn and how unused outputs are tied; none of that is in the template, so check it there.", "Run Tiny Tapeout's own precheck (tt-support-tools) on the exported GDS before submitting."],
+        "pins": [
+          { "name": "clk", "layer": "MET5", "box": [143830, 224760, 144130, 225760], "direction": "input" },
+          { "name": "ena", "layer": "MET5", "box": [146590, 224760, 146890, 225760], "direction": "input" },
+          { "name": "rst_n", "layer": "MET5", "box": [141070, 224760, 141370, 225760], "direction": "input" },
+          { "name": "ua[0]", "layer": "MET5", "box": [151810, 0, 152710, 1000], "direction": "inout" },
+          { "name": "ua[1]", "layer": "MET5", "box": [132490, 0, 133390, 1000], "direction": "inout" },
+          { "name": "ua[2]", "layer": "MET5", "box": [113170, 0, 114070, 1000], "direction": "inout" },
+          { "name": "ua[3]", "layer": "MET5", "box": [93850, 0, 94750, 1000], "direction": "inout" },
+          { "name": "ua[4]", "layer": "MET5", "box": [74530, 0, 75430, 1000], "direction": "inout" },
+          { "name": "ua[5]", "layer": "MET5", "box": [55210, 0, 56110, 1000], "direction": "inout" },
+          { "name": "ua[6]", "layer": "MET5", "box": [35890, 0, 36790, 1000], "direction": "inout" },
+          { "name": "ua[7]", "layer": "MET5", "box": [16570, 0, 17470, 1000], "direction": "inout" },
+          { "name": "ui_in[0]", "layer": "MET5", "box": [138310, 224760, 138610, 225760], "direction": "input" },
+          { "name": "ui_in[1]", "layer": "MET5", "box": [135550, 224760, 135850, 225760], "direction": "input" },
+          { "name": "ui_in[2]", "layer": "MET5", "box": [132790, 224760, 133090, 225760], "direction": "input" },
+          { "name": "ui_in[3]", "layer": "MET5", "box": [130030, 224760, 130330, 225760], "direction": "input" },
+          { "name": "ui_in[4]", "layer": "MET5", "box": [127270, 224760, 127570, 225760], "direction": "input" },
+          { "name": "ui_in[5]", "layer": "MET5", "box": [124510, 224760, 124810, 225760], "direction": "input" },
+          { "name": "ui_in[6]", "layer": "MET5", "box": [121750, 224760, 122050, 225760], "direction": "input" },
+          { "name": "ui_in[7]", "layer": "MET5", "box": [118990, 224760, 119290, 225760], "direction": "input" },
+          { "name": "uio_in[0]", "layer": "MET5", "box": [116230, 224760, 116530, 225760], "direction": "input" },
+          { "name": "uio_in[1]", "layer": "MET5", "box": [113470, 224760, 113770, 225760], "direction": "input" },
+          { "name": "uio_in[2]", "layer": "MET5", "box": [110710, 224760, 111010, 225760], "direction": "input" },
+          { "name": "uio_in[3]", "layer": "MET5", "box": [107950, 224760, 108250, 225760], "direction": "input" },
+          { "name": "uio_in[4]", "layer": "MET5", "box": [105190, 224760, 105490, 225760], "direction": "input" },
+          { "name": "uio_in[5]", "layer": "MET5", "box": [102430, 224760, 102730, 225760], "direction": "input" },
+          { "name": "uio_in[6]", "layer": "MET5", "box": [99670, 224760, 99970, 225760], "direction": "input" },
+          { "name": "uio_in[7]", "layer": "MET5", "box": [96910, 224760, 97210, 225760], "direction": "input" },
+          { "name": "uio_oe[0]", "layer": "MET5", "box": [49990, 224760, 50290, 225760], "direction": "output" },
+          { "name": "uio_oe[1]", "layer": "MET5", "box": [47230, 224760, 47530, 225760], "direction": "output" },
+          { "name": "uio_oe[2]", "layer": "MET5", "box": [44470, 224760, 44770, 225760], "direction": "output" },
+          { "name": "uio_oe[3]", "layer": "MET5", "box": [41710, 224760, 42010, 225760], "direction": "output" },
+          { "name": "uio_oe[4]", "layer": "MET5", "box": [38950, 224760, 39250, 225760], "direction": "output" },
+          { "name": "uio_oe[5]", "layer": "MET5", "box": [36190, 224760, 36490, 225760], "direction": "output" },
+          { "name": "uio_oe[6]", "layer": "MET5", "box": [33430, 224760, 33730, 225760], "direction": "output" },
+          { "name": "uio_oe[7]", "layer": "MET5", "box": [30670, 224760, 30970, 225760], "direction": "output" },
+          { "name": "uio_out[0]", "layer": "MET5", "box": [72070, 224760, 72370, 225760], "direction": "output" },
+          { "name": "uio_out[1]", "layer": "MET5", "box": [69310, 224760, 69610, 225760], "direction": "output" },
+          { "name": "uio_out[2]", "layer": "MET5", "box": [66550, 224760, 66850, 225760], "direction": "output" },
+          { "name": "uio_out[3]", "layer": "MET5", "box": [63790, 224760, 64090, 225760], "direction": "output" },
+          { "name": "uio_out[4]", "layer": "MET5", "box": [61030, 224760, 61330, 225760], "direction": "output" },
+          { "name": "uio_out[5]", "layer": "MET5", "box": [58270, 224760, 58570, 225760], "direction": "output" },
+          { "name": "uio_out[6]", "layer": "MET5", "box": [55510, 224760, 55810, 225760], "direction": "output" },
+          { "name": "uio_out[7]", "layer": "MET5", "box": [52750, 224760, 53050, 225760], "direction": "output" },
+          { "name": "uo_out[0]", "layer": "MET5", "box": [94150, 224760, 94450, 225760], "direction": "output" },
+          { "name": "uo_out[1]", "layer": "MET5", "box": [91390, 224760, 91690, 225760], "direction": "output" },
+          { "name": "uo_out[2]", "layer": "MET5", "box": [88630, 224760, 88930, 225760], "direction": "output" },
+          { "name": "uo_out[3]", "layer": "MET5", "box": [85870, 224760, 86170, 225760], "direction": "output" },
+          { "name": "uo_out[4]", "layer": "MET5", "box": [83110, 224760, 83410, 225760], "direction": "output" },
+          { "name": "uo_out[5]", "layer": "MET5", "box": [80350, 224760, 80650, 225760], "direction": "output" },
+          { "name": "uo_out[6]", "layer": "MET5", "box": [77590, 224760, 77890, 225760], "direction": "output" },
+          { "name": "uo_out[7]", "layer": "MET5", "box": [74830, 224760, 75130, 225760], "direction": "output" }
+        ]
+      }
+    },
     "grid": 5,
     "unit": 90,
     "layers": {
@@ -3111,25 +3192,43 @@
     ],
     "devices": {
       "cap_var_hvt": {
-        "signoffNote": "Not drawn yet: a varactor is a gate over an N-well with n+ contacts and the foundry's varactor layers, which the generator has no form for."
+        "signoff": true,
+        "layers": [{ "name": "hvtp", "gds": [78, 44], "grow": 180, "around": "gate" }],
+        "mosVaractor": { "contactGap": 250, "wellPastPoly": 150 }
       },
       "cap_var_lvt": {
-        "signoffNote": "Not drawn yet: a varactor is a gate over an N-well with n+ contacts and the foundry's varactor layers, which the generator has no form for."
+        "signoff": true,
+        "mosVaractor": { "contactGap": 250, "wellPastPoly": 150 }
       },
       "cap_mim_m3_2": {
-        "signoffNote": "Its top plate is the second MIM layer (capm2, between metal 4 and metal 5), and the package maps the layout's one MIM layer to capm; a per-device plate layer is not supported yet."
+        "signoff": true,
+        "mim": { "bottom": "MET5", "top": "TOPMETAL1", "via": "TOPVIA1", "bottomEnclosure": 140, "viaEnclosure": 200, "clearance": 1300, "minSide": 2000, "plate": { "name": "capm2", "gds": [97, 44] } }
       },
       "res_generic_pd": {
-        "signoffNote": "The generator draws resistor bodies on poly only; a diffusion body (with its own contacts and the deck's marker layers) is not drawn yet, so the decks see no res_generic_pd."
+        "signoff": true,
+        "diffusionBody": { "implant": "PIMP", "well": true },
+        "contactGap": 285,
+        "layers": [{ "name": "diffres", "gds": [65, 13], "grow": 0, "around": "body" }]
       },
       "res_generic_nd": {
-        "signoffNote": "The generator draws resistor bodies on poly only; a diffusion body (with its own contacts and the deck's marker layers) is not drawn yet, so the decks see no res_generic_nd."
+        "signoff": true,
+        "diffusionBody": { "implant": "NIMP" },
+        "contactGap": 285,
+        "layers": [{ "name": "diffres", "gds": [65, 13], "grow": 0, "around": "body" }]
       },
       "res_xhigh_po": {
-        "signoffNote": "The foundry draws this resistor only in fixed widths with its own long contact heads (Magic recognises only those shapes as xres); the generator does not draw those heads yet."
+        "signoff": true,
+        "signoffExcept": { "w": { "values": [0.35, 0.69], "note": "Magic DRC (drc(full)) flags rpm.1 (RPM narrower than 1.27 um) on a lone resistor this narrow: it rebuilds RPM from the poly grown by 0.2 um instead of reading the drawn mask. The written RPM is 1.27 um wide and KLayout DRC and Netgen LVS are clean; the foundry's own Magic cell of this width gets the same finding." } },
+        "contactSlot": { "layer": "CONT", "width": 190, "length": 2000, "spacing": 520, "enclosure": 80 },
+        "layers": [{ "name": "poly.res", "gds": [66, 13], "grow": 0, "around": "body" }, { "name": "urpm", "gds": [79, 20], "grow": 200, "min": 1270, "around": "unit" }, { "name": "psdm", "gds": [94, 20], "grow": 110, "around": "unit" }, { "name": "npc", "gds": [95, 20], "grow": 95, "around": "unit" }],
+        "tieGap": 700
       },
       "res_high_po": {
-        "signoffNote": "The foundry draws this resistor only in fixed widths with its own long contact heads (Magic recognises only those shapes as ppres); the generator does not draw those heads yet."
+        "signoff": true,
+        "signoffExcept": { "w": { "values": [0.35, 0.69], "note": "Magic DRC (drc(full)) flags rpm.1 (RPM narrower than 1.27 um) on a lone resistor this narrow: it rebuilds RPM from the poly grown by 0.2 um instead of reading the drawn mask. The written RPM is 1.27 um wide and KLayout DRC and Netgen LVS are clean; the foundry's own Magic cell of this width gets the same finding." } },
+        "contactSlot": { "layer": "CONT", "width": 190, "length": 2000, "spacing": 520, "enclosure": 80 },
+        "layers": [{ "name": "poly.res", "gds": [66, 13], "grow": 0, "around": "body" }, { "name": "rpm", "gds": [86, 20], "grow": 200, "min": 1270, "around": "unit" }, { "name": "psdm", "gds": [94, 20], "grow": 110, "around": "unit" }, { "name": "npc", "gds": [95, 20], "grow": 95, "around": "unit" }],
+        "tieGap": 700
       },
       "nfet_01v8": {
         "signoff": true
@@ -3433,6 +3532,12 @@
     }
   },
   "sources": [
+    {
+      "type": "files",
+      "baseUrl": "https://raw.githubusercontent.com/TinyTapeout/tt-support-tools/53ac72e47ea11d042505263ca35e0a7683d12a86/",
+      "files": ["tech/sky130A/def/analog/tt_analog_1x2.def"],
+      "dest": "tech/harness"
+    },
     {
       "type": "tar.zst",
       "url": "https://github.com/fossi-foundation/ciel-releases/releases/download/sky130-2fdf40d5736413bb321c31418462aefc17b919b8/common.tar.zst",

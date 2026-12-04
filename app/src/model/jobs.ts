@@ -1,10 +1,10 @@
-// The job queue: every simulation the app runs (Simulate, each condition of a spec run, an EM solve,
+// The job queue: every simulation the app runs (Simulate, each condition of a spec run, an EM solve, a foundry sign-off deck,
 // opening a spec run's waveforms), with what is running and waiting, how far each has got,
 // and each one's simulator log. Pure: app/src/jobs-store.ts holds the list and the cancel
 // handles.
 
 export type JobStatus = "queued" | "running" | "done" | "failed" | "cancelled";
-export type JobKind = "simulate" | "spec" | "open-run" | "em";
+export type JobKind = "simulate" | "spec" | "open-run" | "em" | "signoff";
 
 export interface Job {
   id: string;

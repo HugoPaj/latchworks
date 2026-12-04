@@ -122,21 +122,30 @@ export function derivedMaskShapes(layout: LayoutCell, pl: PdkLayout): { name: st
     for (const box of mergeClose(src.map((s) => grow(s, d.grow)), d.merge ?? 0)) out.push({ name: d.name, layer: d.gds[0], datatype: d.gds[1], box });
   }
   const seen = new Set<string>();
+  const bridged = new Map<string, number>();
   for (const dev of layout.devices) {
     const extra = pl.devices?.[dev.device]?.layers;
     if (!extra?.length) continue;
     const ids = new Set([dev.id, ...(dev.matchedWith ? [dev.matchedWith] : [])]);
     const active = drawn.filter((s) => s.layer === "DIFF" && !isTieRole(s.role) && s.device !== undefined && ids.has(s.device));
     const bodies = drawn.filter((s) => s.role === "body" && s.device !== undefined && ids.has(s.device));
-    if (!active.length && !bodies.length) continue;
-    const bb = bboxOf(active.length ? active : bodies);
+    const poly = drawn.filter((s) => s.layer === "POLY" && s.device !== undefined && ids.has(s.device));
+    // Gates: the device's poly over its diffusion, ties included (a varactor's diffusion is a well tie).
+    const gates = extra.some((l) => l.around === "gate")
+      ? drawn
+          .filter((s) => s.layer === "DIFF" && s.device !== undefined && ids.has(s.device))
+          .flatMap((d) => poly.filter((p) => overlaps(p, d)).map((p) => ({ x1: Math.max(p.x1, d.x1), y1: Math.max(p.y1, d.y1), x2: Math.min(p.x2, d.x2), y2: Math.min(p.y2, d.y2) })))
+      : [];
+    const wells = extra.some((l) => l.around === "well") ? drawn.filter((s) => s.layer === "NWELL" && s.device !== undefined && ids.has(s.device)) : [];
+    const markers = extra.some((l) => l.around === "marker") ? drawn.filter((s) => (s.layer === "DIODE" || s.layer === "BJT") && s.device !== undefined && ids.has(s.device)) : [];
+    if (!active.length && !bodies.length && !gates.length && !wells.length && !markers.length) continue;
+    const bb = bboxOf(active.length ? active : bodies.length ? bodies : gates);
     const cell = bboxOf(drawn.filter((s) => (s.layer === "DIFF" || s.layer === "NWELL" || s.layer === "POLY") && inside(s, dev.bbox)));
     const mos = dev.kind === "nmos" || dev.kind === "pmos";
-    const poly = drawn.filter((s) => s.layer === "POLY" && s.device !== undefined && ids.has(s.device));
     const units = bodies.map((b) => bboxOf([b, ...poly.filter((s) => overlaps(grow(b, 1), s))]));
     const heads = poly.filter((s) => s.role === "head");
     for (const l of extra) {
-      const boxes = l.around === "cell" ? [cell] : l.around === "body" ? bodies : l.around === "unit" ? units : l.around === "heads" ? heads : mos ? [bb] : active;
+      const boxes = l.around === "gate" ? gates : l.around === "well" ? wells : l.around === "marker" ? markers : l.around === "cell" ? [cell] : l.around === "body" ? bodies : l.around === "unit" ? units : l.around === "heads" ? heads : mos ? [bb] : active;
       for (const b of boxes) {
         let box = grow(b, l.grow);
         // A head's layer stops where the body begins (a high-resistance poly's implant ends at the body).
@@ -152,12 +161,29 @@ export function derivedMaskShapes(layout: LayoutCell, pl: PdkLayout): { name: st
           const alongX = unit.x2 - unit.x1 > b.x2 - b.x1 || (unit.y2 - unit.y1 === b.y2 - b.y1 && b.x2 - b.x1 >= b.y2 - b.y1);
           box = alongX ? { ...box, y1: b.y1 - l.across, y2: b.y2 + l.across } : { ...box, x1: b.x1 - l.across, x2: b.x2 + l.across };
         }
+        // A layer with a least width is widened about its centre to it (a resistor implant narrower than the body allows).
+        if (l.min && box.x2 - box.x1 < l.min) box = { ...box, x1: box.x1 - Math.ceil((l.min - (box.x2 - box.x1)) / 10) * 5, x2: box.x2 + Math.ceil((l.min - (box.x2 - box.x1)) / 10) * 5 };
+        if (l.min && box.y2 - box.y1 < l.min) box = { ...box, y1: box.y1 - Math.ceil((l.min - (box.y2 - box.y1)) / 10) * 5, y2: box.y2 + Math.ceil((l.min - (box.y2 - box.y1)) / 10) * 5 };
         const key = `${l.gds[0]}/${l.gds[1]}:${box.x1},${box.y1},${box.x2},${box.y2}`;
         if (seen.has(key)) continue;
         seen.add(key);
         out.push({ name: l.name, layer: l.gds[0], datatype: l.gds[1], box });
+        if (l.merge) bridged.set(`${l.gds[0]}/${l.gds[1]}`, Math.max(l.merge, bridged.get(`${l.gds[0]}/${l.gds[1]}`) ?? 0));
       }
     }
+  }
+  // Device layers with `merge`: two boxes of one mask closer than that (two thick-oxide devices side
+  // by side, one grown further than the other) are joined across the gap where they face each other,
+  // so the deck sees one shape instead of a spacing error. Only the gap is filled, never past either box.
+  for (const [key, gap] of bridged) {
+    const mine = out.filter((o) => `${o.layer}/${o.datatype}` === key);
+    for (let i = 0; i < mine.length; i++)
+      for (let j = i + 1; j < mine.length; j++) {
+        const a = mine[i].box, b = mine[j].box;
+        const ys = Math.max(a.y1, b.y1), ye = Math.min(a.y2, b.y2), xs = Math.max(a.x1, b.x1), xe = Math.min(a.x2, b.x2);
+        const box = ye > ys && xs - xe > 0 && xs - xe < gap ? { x1: xe, y1: ys, x2: xs, y2: ye } : xe > xs && ys - ye > 0 && ys - ye < gap ? { x1: xs, y1: ye, x2: xe, y2: ys } : null;
+        if (box) out.push({ name: mine[i].name, layer: mine[i].layer, datatype: mine[i].datatype, box });
+      }
   }
   return out;
 }
@@ -212,9 +238,16 @@ function cellToGds(layout: LayoutCell, opts: GdsExportOptions): GdsCell {
   };
   const boxes: GdsCell["boxes"] = [];
   const polygons: NonNullable<GdsCell["polygons"]> = [];
+  // A MIM capacitor whose top plate is another mask (`mim.plate`, a second MIM layer) writes its MIM shape there.
+  const plateOf = new Map<string, [number, number]>();
+  for (const d of layout.devices) {
+    const plate = pl?.devices?.[d.device]?.mim?.plate;
+    if (plate) plateOf.set(d.id, plate.gds);
+  }
   for (const s of layout.shapes) {
     if ((opts.dropBoundary && s.layer === "BOUNDARY") || isOpaqueShape(s)) continue;
-    const m = map(s.layer, s.role);
+    const plate = s.layer === "MIM" && s.device !== undefined ? plateOf.get(s.device) : undefined;
+    const m = plate ? { layer: plate[0], datatype: plate[1] } : map(s.layer, s.role);
     if (!m) continue;
     // A 45° (or any-angle) shape is written as its true polygon: a GDSII BOUNDARY / OASIS POLYGON.
     if (s.points && s.points.length >= 3) polygons.push({ layer: m.layer, datatype: m.datatype, points: s.points.map(([x, y]): [number, number] => [x, y]) });
@@ -229,6 +262,14 @@ function cellToGds(layout: LayoutCell, opts: GdsExportOptions): GdsCell {
   for (const t of layout.labels) {
     const m = map(t.layer);
     if (m?.label) texts.push({ layer: m.label[0], texttype: m.label[1], x: Math.round(t.x), y: Math.round(t.y), text: t.text });
+  }
+  // A device the foundry's decks recognise by a text (`layout.devices.<id>.text`): on the middle
+  // of its largest diffusion's left edge, where it marks the diffusion but names none of its nets.
+  for (const d of layout.devices) {
+    const tx = pl?.devices?.[d.device]?.text;
+    if (!tx) continue;
+    const diff = layout.shapes.filter((s) => s.layer === "DIFF" && s.device === d.id).sort((a, b) => (b.x2 - b.x1) * (b.y2 - b.y1) - (a.x2 - a.x1) * (a.y2 - a.y1))[0];
+    if (diff) texts.push({ layer: tx.gds[0], texttype: tx.gds[1], x: diff.x1, y: Math.round((diff.y1 + diff.y2) / 2), text: tx.text });
   }
   const refs: GdsCell["refs"] = (layout.refs ?? []).map((r) => {
     const def = layout.library?.[r.cell];

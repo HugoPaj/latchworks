@@ -9,6 +9,8 @@
 //   node tools/cli.ts migrate <projectDir> --to <pdkId> --out <dir> [--no-scale-voltages] [--keep-widths]
 //   node tools/cli.ts import-gds <file.gds|file.oas> --pdk <pdkId> [--cell name] [--map 81/4=MET2,...] [--json]
 //   node tools/cli.ts padring <projectDir> [--cell name] [--pads S:analog:in,E:vdd,...] [--die WxH] [--no-seal] [--check id] [--out dir] [--save | --remove] [--json]
+//   node tools/cli.ts harness <projectDir> [--cell name] [--harness id] [--pins ua[0]=in,...] [--power VPWR=vdd,VGND=0] [--check id] [--out dir] [--save | --remove] [--json]
+//   node tools/cli.ts place   <projectDir> [--cell parent] (--child name [--at x,y] [--id name] [--rot 0|90|180|270] [--mirror] [--nets a=b,...] | --id name --array RxC [--pitch x,y] [--nets a=b{i},...] [--names pattern] | --delete name) [--save] [--json]
 //   node tools/cli.ts diff-layout <projectBefore> <projectAfter> [--cell name] [--include-fill] [--svg out.svg] [--json]
 //   node tools/cli.ts addons  [list|status|install <id>|remove <id>] [--archive file.tar.gz] [--json]
 //   node tools/cli.ts em      <projectDir> [--cell name] [--solver openems|palace|fasthenry|rlc] [--fstart GHz] [--fstop GHz] [--points n] [--out dir] [--export-only] [--no-substrate-c] [--json]
@@ -22,6 +24,7 @@ import { ADDONS, ADDONS_RELEASE, formatAddonStatus, formatBytes } from "../core/
 import { addonsDir, installAddon, listAddons, removeAddon } from "../core/addons-node.ts";
 import { SHUTTLE_TEMPLATES, shuttleOffered } from "../core/digital-flow.ts";
 import { hbAmplitude, hbThd } from "../core/harmonic-balance.ts";
+import { arrayRef, defaultRefPitch, placeSubcell, removeRef } from "../core/layout-hierarchy.ts";
 import { addSupplyPins, diffLayouts, exportGds, exportOasis, formatCapDelta, formatResDelta, generateLayoutFromCell, layoutDiffJson, renderLayoutDiffSvg, runDrc, runLvs, supplyNets, type LayerName, type LayoutCell } from "../core/layout.ts";
 import { importGds, type GdsImport } from "../core/gds-import.ts";
 import { densityReport, dieAround } from "../core/density.ts";
@@ -45,6 +48,7 @@ import { buildTapeoutBundle } from "../core/tapeout.ts";
 import { buildEmJob, EM_SOLVERS, type EmSolver } from "../core/em-extract.ts";
 import { extractRfParasitics } from "../core/pex-rf.ts";
 import { chipFinishing, generatePadRing, PAD_SIDES, removePadRing, suggestPads, chipCore, type PadRequest, type PadSide } from "../core/pad-ring.ts";
+import { harnessCore, harnessesOf, harnessNote, placeInHarness, suggestHarnessConnections } from "../core/harness.ts";
 import type { PlotData } from "../app/src/bridge.ts";
 import { runChecks, type Issue } from "../core/model/checks.ts";
 import { toCircuit } from "../core/model/circuit.ts";
@@ -251,8 +255,8 @@ interface Args {
   flags: Record<string, string | true>;
 }
 
-const VALUE_FLAGS = new Set(["archive", "svg", "cell", "corner", "engine", "format", "out", "to", "testbench", "check", "shuttle", "pdk", "map", "die", "pads", "supply", "ground"]);
-const BOOL_FLAGS = new Set(["include-fill", "json", "no-scale-voltages", "keep-widths", "help", "post-layout", "fill", "no-seal", "save", "remove", "export-only", "no-substrate-c"]);
+const VALUE_FLAGS = new Set(["archive", "svg", "cell", "corner", "engine", "format", "out", "to", "testbench", "check", "shuttle", "pdk", "map", "die", "pads", "supply", "ground", "child", "at", "id", "rot", "nets", "array", "pitch", "delete", "names"]);
+const BOOL_FLAGS = new Set(["include-fill", "json", "no-scale-voltages", "keep-widths", "help", "post-layout", "fill", "no-seal", "save", "remove", "export-only", "no-substrate-c", "mirror"]);
 
 function parseArgs(argv: string[]): Args {
   const pos: string[] = [];
@@ -293,6 +297,10 @@ const USAGE = `Latchworks CLI
   import-gds <file.gds|file.oas> --pdk <pdkId> [--cell name] [--map 81/4=MET2,...] [--json]
   padring <projectDir> [--cell name] [--pads S:analog:in,E:vdd,...] [--die WxH µm] [--supply net] [--ground net] [--no-seal]
           [--check drc-klayout|drc-magic|lvs-klayout|...] [--out dir] [--save | --remove] [--json]
+  harness <projectDir> [--cell name] [--harness id] [--pins ua[0]=in,...] [--power VPWR=vdd,VGND=0]
+          [--check drc-klayout|drc-magic|lvs-klayout|...] [--out dir] [--save | --remove] [--json]
+  place <projectDir> [--cell parent] --child name [--at x,y µm] [--id name] [--rot 0|90|180|270] [--mirror] [--nets a=b,...]
+        | --id name --array RxC [--pitch x,y µm] [--nets a=b{i},...] [--names pattern]  | --delete name    [--save] [--json]
   diff-layout <projectBefore> <projectAfter> [--cell name] [--include-fill] [--svg out.svg] [--json]
   em      <projectDir> [--cell name] [--solver openems|palace|fasthenry|rlc] [--fstart GHz] [--fstop GHz] [--points n] [--out dir] [--export-only] [--no-substrate-c] [--json]
           FastHenry runs here when it is installed (bundled, on PATH or LATCHWORKS_FASTHENRY): L(f), R(f), Q(f), SRF,
@@ -841,6 +849,186 @@ function cmdPadring(a: Args, io: Io): number {
   return failing ? 1 : missing ? 2 : 0;
 }
 
+/**
+ * Places another cell of the project in a cell's layout as a sub-cell (--child, with its
+ * lower-left corner at --at; default: to the right of what is there), copies a placement into
+ * rows and columns (--id with --array RxC; the pitch defaults to the cell's size plus its
+ * layers' spacing, and --nets values may hold {r}, {c}, {i}), or removes one (--delete). Prints
+ * the built-in DRC and LVS of the result; --save stores it as the cell's layout. Exit 1 when the
+ * result has more DRC violations than before.
+ */
+function cmdPlace(a: Args, io: Io): number {
+  const { project, pdk, env } = load(a.dir);
+  const [cell] = pickCells(project, typeof a.flags.cell === "string" ? a.flags.cell : project.cells[0]?.name);
+  if (!cell) throw new UsageError("The project has no cells. Draw a schematic first.");
+  const str = (k: string) => (typeof a.flags[k] === "string" ? (a.flags[k] as string) : undefined);
+  const pair = (k: string): { x: number; y: number } | undefined => {
+    const v = str(k);
+    if (v === undefined) return undefined;
+    const [x, y] = v.split(",").map(Number);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) throw new UsageError(`--${k} takes two numbers in µm, like --${k} 12.5,0.`);
+    return { x: Math.round(x * 1000), y: Math.round(y * 1000) };
+  };
+  const nets = (): Record<string, string> | undefined => {
+    const v = str("nets");
+    if (v === undefined) return undefined;
+    const out: Record<string, string> = {};
+    for (const part of v.split(",").map((x) => x.trim()).filter(Boolean)) {
+      const [k, n] = part.split("=");
+      if (!k || !n) throw new UsageError(`--nets: "${part}" should be childNet=net, like out=n1.`);
+      out[k] = n;
+    }
+    return out;
+  };
+  const { circuit } = toCircuit(cell, env);
+  const layoutOf = (c: typeof cell) => c.layout ?? generateLayoutFromCell(toCircuit(c, env).circuit, { pdk }, c.layoutConstraints?.length ? { layoutConstraints: c.layoutConstraints } : {});
+  const start = layoutOf(cell);
+  const modes = [str("child") !== undefined, str("array") !== undefined, str("delete") !== undefined].filter(Boolean).length;
+  if (modes !== 1) throw new UsageError("place needs one of --child <cell> (place it), --id <name> --array RxC (copy a placement), or --delete <name> (remove one).");
+  let next: LayoutCell;
+  let what: string;
+  let added: string[] = [];
+  try {
+    if (str("child") !== undefined) {
+      const [child] = pickCells(project, str("child"));
+      if (child === cell) throw new UsageError(`${cell.name} cannot be placed inside itself. Pick another cell with --child.`);
+      const rot = Number(str("rot") ?? 0);
+      if (![0, 90, 180, 270].includes(rot)) throw new UsageError("--rot must be 0, 90, 180 or 270.");
+      const def = layoutOf(child);
+      const at = pair("at") ?? { x: start.bbox.x2 + (start.devices.length || start.refs?.length ? 10 * start.lambda : 0), y: start.bbox.y1 };
+      const r = placeSubcell(start, def, at, { ...(str("id") ? { id: str("id")! } : {}), ...(nets() ? { nets: nets()! } : {}), rot: rot as 0 | 90 | 180 | 270, mirror: !!a.flags.mirror, source: child.id });
+      next = r.layout;
+      added = [r.id];
+      what = `placed ${child.name} as ${r.id}`;
+    } else if (str("array") !== undefined) {
+      const id = str("id");
+      if (!id) throw new UsageError(`--array needs --id <placement>. Placed cells: ${start.refs?.map((r) => r.id).join(", ") || "none"}.`);
+      const m = /^(\d+)x(\d+)$/i.exec(str("array")!);
+      if (!m) throw new UsageError("--array takes rows x columns, like --array 2x4.");
+      const pitch = pair("pitch") ?? defaultRefPitch(start, id);
+      const r = arrayRef(start, id, Number(m[1]), Number(m[2]), pitch.x, pitch.y, { ...(nets() ? { nets: nets()! } : {}), ...(str("names") ? { name: str("names")! } : {}) });
+      next = r.layout;
+      added = r.added;
+      what = `arrayed ${id} into ${m[1]} x ${m[2]} at a ${pitch.x / 1000} x ${pitch.y / 1000} µm pitch`;
+    } else {
+      next = removeRef(start, str("delete")!);
+      what = `removed ${str("delete")}`;
+    }
+  } catch (e) {
+    if (e instanceof UsageError) throw e;
+    throw new UsageError((e as Error).message);
+  }
+  const before = runDrc(start).length;
+  const drc = runDrc(next);
+  const lvs = runLvs(circuit, next, { pdk });
+  if (a.flags.save) writeProjectDir(resolve(a.dir), { ...project, cells: project.cells.map((c) => (c === cell ? { ...c, layout: next } : c)) });
+  const placements = (next.refs ?? []).map((r) => ({ id: r.id, cell: r.cell, xUm: r.x / 1000, yUm: r.y / 1000, rot: r.rot, mirror: !!r.mirror, nets: r.nets ?? {} }));
+  if (a.flags.json) {
+    io.out.push(JSON.stringify({ ok: drc.length <= before, cell: cell.name, action: what, added, saved: !!a.flags.save, placements, builtin: { drc: drc.length, drcBefore: before, lvsClean: lvs.clean, lvs: lvs.summary } }, null, 2));
+  } else {
+    io.out.push(`${cell.name}: ${what}`);
+    for (const p of placements) io.out.push(`  ${p.id.padEnd(12)} ${p.cell} at (${p.xUm}, ${p.yUm}) µm${p.rot ? `, turned ${p.rot}°` : ""}${p.mirror ? ", mirrored" : ""}`);
+    io.out.push(`  Built-in DRC: ${drc.length ? `${drc.length} violation${drc.length > 1 ? "s" : ""} (${before} before)` : "clean"}`);
+    for (const v of drc.slice(0, 10)) io.out.push(`    ${v.message} ${v.fix}`);
+    io.out.push(`  Built-in LVS: ${lvs.summary}`);
+    io.out.push(a.flags.save ? `  saved as the layout of ${cell.name}` : "  not saved; add --save to keep it as the cell's layout");
+  }
+  return drc.length > before ? 1 : 0;
+}
+
+/**
+ * A cell's core placed in a shuttle's user area (`layout.harnesses` of the package): the area's
+ * outline and every pin of its frame, the pins in --pins wired to the core (default: the core's
+ * signal ports on the analog pins in order), the core's supply and ground brought out under the
+ * template's supply names (--power). Checks it (built-in DRC, built-in LVS with the wiring check,
+ * the foundry decks with --check), writes the GDS to --out and, with --save, stores it as the
+ * cell's layout; --remove puts the core back. Exit 1 when a check fails.
+ */
+function cmdHarness(a: Args, io: Io): number {
+  const { project, pdk, env } = load(a.dir);
+  const [cell] = pickCells(project, typeof a.flags.cell === "string" ? a.flags.cell : project.cells[0]?.name);
+  if (!cell) throw new UsageError("The project has no cells. Draw a schematic first.");
+  if (a.flags.save && a.flags.remove) throw new UsageError("Use --save or --remove, not both.");
+  if (a.flags.remove) {
+    if (!cell.layout?.harness) throw new UsageError(`${cell.name} is not saved in a harness.`);
+    const core = harnessCore(cell.layout);
+    writeProjectDir(resolve(a.dir), { ...project, cells: project.cells.map((c) => (c === cell ? { ...c, layout: core } : c)) });
+    io.out.push(a.flags.json ? JSON.stringify({ ok: true, cell: cell.name, removed: true }, null, 2) : `${cell.name}: took the core out of the harness; the core layout is the cell's layout again.`);
+    return 0;
+  }
+  const list = harnessesOf(pdk);
+  if (!list.length) throw new UsageError(harnessNote(pdk)!);
+  const id = typeof a.flags.harness === "string" ? a.flags.harness : list[0].id;
+  if (!list.some((h) => h.id === id)) throw new UsageError(`The ${pdk.manifest.name} package has no harness "${id}". Its harnesses: ${list.map((h) => h.id).join(", ")}.`);
+  const { circuit } = toCircuit(cell, env);
+  if (cell.layout?.chip) throw new UsageError(`${cell.name} is saved with a pad ring; the shuttle provides the pads. Remove it first (padring --remove), then place the core in the harness.`);
+  const base = cell.layout?.harness ? harnessCore(cell.layout) : cell.layout;
+  const core = base ? addSupplyPins(base, supplyNets(circuit)).layout : generateLayoutFromCell(circuit, { pdk });
+  if (!core.devices.length && !core.refs?.length) throw new UsageError(`${cell.name} has no layout to place. Draw a schematic with devices first.`);
+  const suggested = suggestHarnessConnections(core, pdk, id, supplyNets(circuit));
+  const pairs = (flag: string, spec: unknown) => {
+    if (spec === undefined) return null;
+    if (typeof spec !== "string") throw new UsageError(`--${flag} takes pin=net pairs, like ua[0]=in,ua[1]=out.`);
+    const out: Record<string, string> = {};
+    for (const part of spec.split(",").map((x) => x.trim()).filter(Boolean)) {
+      const [k, v] = part.split("=");
+      if (!k || !v) throw new UsageError(`--${flag}: "${part}" should be pin=net, like ua[0]=in.`);
+      out[k] = v;
+    }
+    return out;
+  };
+  const connections = pairs("pins", a.flags.pins) ?? suggested.connections;
+  const power = pairs("power", a.flags.power) ?? suggested.power;
+  let placed;
+  try {
+    placed = placeInHarness(core, pdk, { harness: id, connections, power });
+  } catch (e) {
+    throw new UsageError((e as Error).message);
+  }
+  const top = placed.layout;
+  const drc = runDrc(top);
+  const lvs = runLvs(circuit, top, { pdk });
+  const want = typeof a.flags.check === "string" ? a.flags.check : null;
+  const all = signoffChecks(pdk);
+  if (want && !all.some((c) => c.check === want)) throw new UsageError(`The ${pdk.manifest.name} package has no "${want}" check. Its sign-off checks: ${all.map((c) => c.check).join(", ") || "none"}.`);
+  const reports = want ? [want].map((c) => {
+    const job = buildSignoffJob(c as Parameters<typeof buildSignoffJob>[0], { pdk, layout: top, circuit });
+    return readSignoffRun(job, runSignoffJob(job, { techDir: techDir(pdk), timeoutMs: 3_600_000 }));
+  }) : [];
+  let file: string | undefined;
+  if (a.flags.out !== undefined) {
+    if (typeof a.flags.out !== "string") throw new UsageError("--out <dir> needs a folder.");
+    const root = resolve(a.flags.out);
+    mkdirSync(root, { recursive: true });
+    file = safeExportPath(root, `${top.name.replace(/[^A-Za-z0-9_-]+/g, "_") || "harness"}.gds`);
+    writeFileSync(file, exportGds(top, { pdk }));
+  }
+  if (a.flags.save) writeProjectDir(resolve(a.dir), { ...project, cells: project.cells.map((c) => (c === cell ? { ...c, layout: top } : c)) });
+  const failing = drc.length > 0 || !lvs.clean || reports.some((r) => r.status === "failed" || (r.status === "ran" && !r.clean));
+  const missing = reports.some((r) => r.status === "missing");
+  const hp = top.harness!;
+  const w = (hp.die.x2 - hp.die.x1) / 1000, h = (hp.die.y2 - hp.die.y1) / 1000;
+  if (a.flags.json) {
+    io.out.push(JSON.stringify({ ok: !failing && !missing, cell: cell.name, layout: top.name, harness: id, label: hp.label, die: { width: w, height: h }, connections: hp.connections, power: hp.power, notes: placed.notes, builtin: { drc: drc.length, lvs: lvs.clean, lvsSummary: lvs.summary }, reports: reports.map(({ log: _log, ...r }) => r), ...(file ? { file } : {}), saved: !!a.flags.save }, null, 2));
+  } else {
+    io.out.push(`${top.name}: ${cell.name} in the ${hp.label} (${w} × ${h} µm)`);
+    for (const [pin, net] of Object.entries(hp.connections)) io.out.push(`  ${pin.padEnd(12)} ${net}`);
+    for (const [name, net] of Object.entries(hp.power)) io.out.push(`  ${name.padEnd(12)} ${net} (supply)`);
+    for (const n of placed.notes) io.out.push(`  note: ${n}`);
+    io.out.push(`  Built-in DRC: ${drc.length ? `${drc.length} violation${drc.length > 1 ? "s" : ""}` : "clean"}`);
+    for (const v of drc.slice(0, 10)) io.out.push(`    ${v.message} ${v.fix}`);
+    io.out.push(`  Built-in LVS: ${lvs.summary}`);
+    for (const r of reports) {
+      io.out.push(`  ${r.summary}${r.fix ? ` ${r.fix}` : ""}`);
+      if (r.note) io.out.push(`    ${r.note}`);
+      for (const v of r.findings.slice(0, 10)) io.out.push(`    ${v.rule}: ${v.message}. ${v.fix}`);
+    }
+    if (file) io.out.push(`  wrote ${file}`);
+    io.out.push(a.flags.save ? `  saved as the layout of ${cell.name}; export, signoff and tapeout use it (harness --remove puts the core back)` : "  not saved; add --save to keep it as the cell's layout");
+  }
+  return failing ? 1 : missing ? 2 : 0;
+}
+
 // ---------- layout diff ----------
 
 /** The layout a cell has: the stored one, else the one generated from its schematic (null without devices). */
@@ -1088,6 +1276,8 @@ export async function runCli(argv: string[]): Promise<{ code: number; stdout: st
       else if (a.cmd === "migrate") code = cmdMigrate(a, io);
       else if (a.cmd === "import-gds") code = cmdImportGds(a, io);
       else if (a.cmd === "padring") code = cmdPadring(a, io);
+      else if (a.cmd === "harness") code = cmdHarness(a, io);
+      else if (a.cmd === "place") code = cmdPlace(a, io);
       else if (a.cmd === "diff-layout") code = cmdDiffLayout(a, io);
       else if (a.cmd === "em") code = await cmdEm(a, io);
       else throw new UsageError(`Unknown command "${a.cmd}".\n\n${USAGE}`);

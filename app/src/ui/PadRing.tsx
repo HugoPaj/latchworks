@@ -4,9 +4,13 @@
 //   (core/pad-ring.ts), Remove takes them away again.
 // - RF Probe Frame (GSG): probe pads for on-wafer RF probes on every PDK (core/pad-ring-rf.ts):
 //   the pattern, pitch and pad size, the core nets on the signal and DC pads, and the ground.
+// - Shuttle Harness: on a package that declares a shuttle's user area (core/harness.ts), which
+//   core net goes to which of the area's pins and which core nets are its supplies; Place puts
+//   the core in the area with its pin frame and wiring, Remove takes it out again.
 
 import { useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from "react";
 import { chipCore, chipFinishing, chipPadRequests, coreSupplies, PAD_SIDE_NAMES, PAD_SIDES, removeRfProbeFrame, suggestPads, type PadRequest, type PadSide } from "../../../core/pad-ring.ts";
+import { harnessCore, harnessesOf, suggestHarnessConnections } from "../../../core/harness.ts";
 import type { LayoutCell } from "../../../core/layout-types.ts";
 import type { Pdk } from "../../../core/pdk.ts";
 import { layoutActions, useLayout } from "../model/layout-store.ts";
@@ -46,14 +50,101 @@ export function useDialogDrag() {
 }
 
 export function PadRingDialog({ layout, pdk }: { layout: LayoutCell; pdk: Pdk }) {
-  const mode = useLayout((s) => s.padRingMode);
+  const mode0 = useLayout((s) => s.padRingMode);
+  const hasHarness = useMemo(() => harnessesOf(pdk).length > 0, [pdk]);
+  const mode = mode0 === "harness" && !hasHarness ? "io" : mode0;
   const bar = (
     <div className="si-padring-mode si-bar" role="tablist" data-padring="mode">
       <button role="tab" aria-selected={mode === "io"} className={`ghost small${mode === "io" ? " on" : ""}`} data-padring-mode="io" onClick={() => useLayout.setState({ padRingMode: "io" })}>I/O Pad Ring</button>
+      {hasHarness ? <button role="tab" aria-selected={mode === "harness"} className={`ghost small${mode === "harness" ? " on" : ""}`} data-padring-mode="harness" title="Place the core in a shuttle's user area, whose pads the shuttle provides" onClick={() => useLayout.setState({ padRingMode: "harness" })}>Shuttle Harness</button> : null}
       <button role="tab" aria-selected={mode === "rf"} className={`ghost small${mode === "rf" ? " on" : ""}`} data-padring-mode="rf" onClick={() => useLayout.setState({ padRingMode: "rf" })}>RF Probe Frame (GSG)</button>
     </div>
   );
-  return mode === "rf" ? <RfProbeFrameForm layout={layout} bar={bar} /> : <IoPadRingForm layout={layout} pdk={pdk} bar={bar} />;
+  return mode === "rf" ? <RfProbeFrameForm layout={layout} bar={bar} /> : mode === "harness" ? <HarnessForm layout={layout} pdk={pdk} bar={bar} /> : <IoPadRingForm layout={layout} pdk={pdk} bar={bar} />;
+}
+
+function HarnessForm({ layout, pdk, bar }: { layout: LayoutCell; pdk: Pdk; bar: ReactNode }) {
+  const list = useMemo(() => harnessesOf(pdk), [pdk]);
+  const core = useMemo(() => harnessCore(layout.rfProbe ? removeRfProbeFrame(layout) : layout), [layout]);
+  const error = useLayout((s) => s.error);
+  const [id, setId] = useState(layout.harness?.id ?? list[0].id);
+  const info = list.find((h) => h.id === id) ?? list[0];
+  const suggest = (hid: string) => {
+    try {
+      return suggestHarnessConnections(core, pdk, hid);
+    } catch {
+      return { connections: {}, power: {} };
+    }
+  };
+  const [pins, setPins] = useState<Record<string, string>>(() => (layout.harness ? { ...layout.harness.connections } : suggest(id).connections));
+  const [power, setPower] = useState<Record<string, string>>(() => (layout.harness ? { ...layout.harness.power } : suggest(id).power));
+  const [all, setAll] = useState(() => Object.keys(pins).some((p) => !info.analogPins.includes(p)));
+  const shown = all || !info.analogPins.length ? [...info.analogPins, ...info.otherPins] : info.analogPins;
+  const nets = core.ports;
+  const drag = useDialogDrag();
+  const close = () => layoutActions.setPadRingOpen(false);
+  const pick = (hid: string) => {
+    setId(hid);
+    const s = suggest(hid);
+    setPins(s.connections);
+    setPower(s.power);
+  };
+  const set = (map: Record<string, string>, key: string, net: string) => {
+    const next = { ...map };
+    if (net) next[key] = net;
+    else delete next[key];
+    return next;
+  };
+  const place = () => layoutActions.placeInHarness({ harness: info.id, connections: pins, power });
+  const w = (info.die.x2 - info.die.x1) / 1000, h = (info.die.y2 - info.die.y1) / 1000;
+  if (layout.chip) {
+    return (
+      <div className="si-dialog si-padring" style={drag.style} data-layout="padring-dialog" onKeyDown={(e) => e.key === "Escape" && close()}>
+        <div className="si-group-head" {...drag.headProps}>Shuttle harness</div>
+        {bar}
+        <p className="small" data-harness="has-ring">This layout has a pad ring, and the shuttle provides the pads. Remove the pad ring (I/O Pad Ring, Remove), then place the core here.</p>
+        <div className="si-bar"><button className="ghost small" onClick={close}>Close</button></div>
+      </div>
+    );
+  }
+  return (
+    <div className="si-dialog si-padring" style={drag.style} data-layout="padring-dialog" data-harness="form" onKeyDown={(e) => e.key === "Escape" && close()}>
+      <div className="si-group-head" {...drag.headProps} title={`${info.source.file} · ${info.source.url}`}>Shuttle harness · {info.label} · {w} × {h} µm</div>
+      {bar}
+      <div className="si-form">
+        {list.length > 1 ? (
+          <label>Harness <Select value={id} data-field="harness" onChange={(e) => pick(e.target.value)}>{list.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}</Select></label>
+        ) : null}
+        {info.power.map((p) => (
+          <label key={p.net} title={`The core net brought out as ${p.net}; draw the shuttle's power stripes on it before submitting`}>{p.net} <Select value={power[p.net] ?? ""} data-harness-power={p.net} onChange={(e) => setPower((m) => set(m, p.net, e.target.value))}><option value="">none</option>{nets.map((n) => <option key={n} value={n}>{n}</option>)}</Select></label>
+        ))}
+        {info.analogPins.length && info.otherPins.length ? <Switch label="Digital pins too" title={`Also list ${info.otherPins.length} digital and control pins`} checked={all} onChange={setAll} data-field="all-pins" /> : null}
+      </div>
+      <table className="si-table si-padring-table">
+        <thead><tr><th>Pin</th><th>Core net</th></tr></thead>
+        <tbody>
+          {shown.map((pin) => (
+            <tr key={pin} data-harness-pin={pin}>
+              <td>{pin}</td>
+              <td>
+                <Select value={pins[pin] ?? ""} data-field="net" onChange={(e) => setPins((m) => set(m, pin, e.target.value))}>
+                  <option value="">not wired</option>
+                  {nets.map((n) => <option key={n} value={n}>{n}</option>)}
+                </Select>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {error ? <p className="si-bad small" data-harness="error">{error}</p> : null}
+      <div className="si-bar">
+        <button className="primary small" data-harness="place" title={info.requirements.join(" ")} onClick={place}>{layout.harness ? "Place again" : "Place"}</button>
+        <button className="ghost small" data-harness="suggest" title="The core's signal ports on the first analog pins, its supply and ground on the area's supplies" onClick={() => pick(id)}>Suggest</button>
+        <button className="ghost small" data-harness="remove" disabled={!layout.harness} title="Take the core out of the harness; the core is the cell's layout again" onClick={() => layoutActions.removeHarness()}>Remove</button>
+        <button className="ghost small" onClick={close}>Cancel</button>
+      </div>
+    </div>
+  );
 }
 
 function IoPadRingForm({ layout, pdk, bar }: { layout: LayoutCell; pdk: Pdk; bar: ReactNode }) {
@@ -104,7 +195,10 @@ function IoPadRingForm({ layout, pdk, bar }: { layout: LayoutCell; pdk: Pdk; bar
         {bar}
         <p className="small" data-padring="no-pads">{info.padRingNote}</p>
         {info.sealRingNote ? <p className="small muted">{info.sealRingNote}</p> : null}
-        <div className="si-bar"><button className="ghost small" onClick={close}>Close</button></div>
+        <div className="si-bar">
+          {harnessesOf(pdk).length ? <button className="primary small" data-padring="to-harness" onClick={() => useLayout.setState({ padRingMode: "harness" })}>Place in shuttle harness</button> : null}
+          <button className="ghost small" onClick={close}>Close</button>
+        </div>
       </div>
     );
   }

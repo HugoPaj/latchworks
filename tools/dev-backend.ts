@@ -19,7 +19,7 @@ import {
   detectEmTools,
   runEmJob,
   runNativeTool,
-  runSignoffJob,
+  runSignoffJobAsync,
   type PhysicalTool,
 } from "../core/physical-tools.ts";
 import { lastSweepValue, scanRawFile, type PlotInfo } from "../core/rawfile.ts";
@@ -38,7 +38,7 @@ export type Handler = (args: any) => unknown;
 
 /** Runs in progress, by the name the UI gave them. */
 const jobs = new Map<string, Run>();
-/** EM jobs running, by the name the UI gave them (core/em-job.ts). */
+/** EM and sign-off jobs running, by the name the UI gave them (core/em-job.ts, core/signoff.ts). */
 const emJobs = new Map<string, AbortController>();
 /** Jobs that were told to stop before they had started. */
 const stoppedEarly = new Set<string>();
@@ -480,14 +480,23 @@ export const handlers: Record<string, Handler> = {
   detectPhysicalTools: () => detectPhysicalTools(),
   runPhysicalTool: (args) => executePhysicalTool(args ?? {}),
   // One sign-off job (a foundry deck in Magic, KLayout or Netgen), built by core/signoff.ts.
-  runSignoff: ({ job }) => {
+  // Named (`job.job`) so `cancel` can stop it, like an EM job; the result then says `cancelled`.
+  runSignoff: async ({ job }) => {
     let dir: string;
     try {
       dir = techDir(loadPdk(String(job?.pdkId ?? "")));
     } catch {
       return { steps: [], outputs: {}, techMissing: true };
     }
-    return runSignoffJob(job, { techDir: dir });
+    const stop = new AbortController();
+    const name = typeof job?.job === "string" ? job.job : null;
+    if (name && stoppedEarly.delete(name)) stop.abort();
+    if (name) emJobs.set(name, stop);
+    try {
+      return await runSignoffJobAsync(job, { techDir: dir, signal: stop.signal });
+    } finally {
+      if (name && emJobs.get(name) === stop) emJobs.delete(name);
+    }
   },
   // On-demand add-ons (core/addons.ts): openEMS and Xyce, pinned archives checked before unpacking.
   addonsStatus: () => addonsReport(),

@@ -21,6 +21,7 @@ import { gunzipSync, zstdDecompressSync } from "node:zlib";
 import { NGSPICE_VERSION } from "../core/ngspice.ts";
 import { BUNDLED_TOOLS, OPTIONAL_BUNDLED_TOOLS, SIGNOFF_TOOLS_RELEASE } from "../core/signoff-tools.ts";
 import { gdsSubset } from "../core/gds.ts";
+import { harnessFrameProblems } from "../core/harness.ts";
 import { cacheRoot, loadPdk, pdksDir, platformKey, pluginPath, type LoadedPdk } from "../core/pdk-node.ts";
 import { measurePdk, printReport, writeAvt } from "./measure-avt.ts";
 
@@ -355,6 +356,14 @@ async function installPdk(pdk: LoadedPdk): Promise<void> {
       writeFileSync(file, again);
       console.log(`${pdk.id}: ${sub.to} cut again with the fixed date; it matches the pinned SHA-256`);
     }
+  }
+  // Shuttle harnesses: the package's pin frame must be exactly the downloaded template's.
+  for (const [id, h] of Object.entries(pdk.layout?.harnesses ?? {})) {
+    const file = join(pdk.dataDir, "tech", h.source.file);
+    if (!existsSync(file)) throw new Error(`${pdk.id}: the ${h.label} template ${h.source.file} is missing after setup. Check the "files" source for it in pdks/${pdk.id}/pdk.json and run setup again.`);
+    const problems = harnessFrameProblems(pdk, id, readFileSync(file, "utf8"));
+    if (problems.length) throw new Error(`${pdk.id}: the ${h.label} declared in pdks/${pdk.id}/pdk.json differs from its template ${h.source.file}: ${problems.slice(0, 6).join("; ")}${problems.length > 6 ? `; and ${problems.length - 6} more` : ""}. Copy the frame from the template again (docs/pdk-package-format.md, Harnesses).`);
+    console.log(`${pdk.id}: ${h.label}: the package's frame matches ${h.source.file} (${h.pins.length} pins)`);
   }
   for (const plugin of pdk.simulator.ngspice.plugins) {
     const out = pluginPath(pdk, plugin);

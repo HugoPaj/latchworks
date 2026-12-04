@@ -82,16 +82,22 @@ import {
   type EditResult,
   type LayoutItem,
 } from "../../../core/layout-edit.ts";
-import { flipRef as flipRefCore, moveRef as moveRefCore, placeSubcell, refsInside, removeRef as removeRefCore, rotateRef as rotateRefCore, updateSubcell } from "../../../core/layout-hierarchy.ts";
+import { arrayRef as arrayRefCore, defaultRefPitch, flipRef as flipRefCore, moveRef as moveRefCore, placeSubcell, refsInside, removeRef as removeRefCore, rotateRef as rotateRefCore, updateSubcell } from "../../../core/layout-hierarchy.ts";
+import { hasLayoutWorker, NoWorker, runInWorker } from "./layout-worker.ts";
+import type { LayoutAnalysis } from "./layout-worker-protocol.ts";
+import { finishJob, patchJob, queueJobs, cancelJob, wasCancelled } from "../jobs-store.ts";
+import { uid } from "../../../core/model/types.ts";
 import { buildSignoffJob, lvsBlackBoxLef, readSignoffRun, signoffChecks, type SignoffCheck, type SignoffReport } from "../../../core/signoff.ts";
 import { dieAround } from "../../../core/density.ts";
 import { addFill as addFillCore, removeFill as removeFillCore } from "../../../core/fill.ts";
-import { backAnnotate, backAnnotatePorts, comparePrePost, extractParasiticSubckt, parsePexStats, rankParasiticNets, type NetImpactRow, type PexResult, type PexStats, type PrePostComparison } from "../../../core/pex.ts";
+import { backAnnotate, backAnnotatePorts, comparePrePost, extractParasiticSubckt, parsePexStats, rankParasiticNets, type NetImpactRow, type PexOptions, type PexResult, type PexStats, type PrePostComparison } from "../../../core/pex.ts";
+import type { Pdk } from "../../../core/pdk.ts";
 import type { Circuit } from "../../../core/netlist.ts";
 import { runAnalyses } from "./run.ts";
 import { contextOf, measureAll, sourcesOf } from "./specs.ts";
 import { backend } from "../bridge.ts";
 import { foundryFileMismatch, missingFoundryFiles, pinnedTechFileSha256, provideFoundryGds } from "../../../core/foundry-cells.ts";
+import { harnessCore, placeInHarness as placeInHarnessCore, type HarnessOptions } from "../../../core/harness.ts";
 import { chipCore, padNetlistFile, generatePadRing as generatePadRingCore, removePadRing as removePadRingCore, generateRfProbeFrame as generateRfProbeFrameCore, removeRfProbeFrame as removeRfProbeFrameCore, type PadRingOptions, type RfProbeFrameOptions } from "../../../core/pad-ring.ts";
 import { buildRfCell, type RfCellRequest } from "./rf-layout.ts";
 import { foundryCellView } from "../../../core/gds-import.ts";
@@ -101,6 +107,9 @@ import { toCircuit } from "../../../core/model/circuit.ts";
 import { clearHighlight, highlightNetAndDevice } from "./crossprobe.ts";
 import { cellPorts } from "../../../core/model/symbols.ts";
 import type { Cell, CellView, Project } from "../../../core/model/types.ts";
+
+/** An extraction of one of the cell's layouts (layout-worker-protocol.ts), and which. */
+export type LiveAnalysis = LayoutAnalysis & { cellId: string; layout: LayoutCell };
 
 export type LayoutTool = "select" | "move" | "route" | "ruler" | "rect" | "polygon" | "path" | "via" | "stretch" | "chop" | "pin" | "label" | "marknet" | "zoombox";
 
@@ -177,6 +186,13 @@ export interface LayoutState {
   selectedInstance: string | null;
   /** Selected placed sub-cell (layout hierarchy), by instance name. */
   selectedRef: string | null;
+  /**
+   * Every placed sub-cell selected (Shift+click, or a box around several), `selectedRef` among
+   * them. It counts only while `refsWith` is still the `selected` array it was made with, so
+   * any other selection change drops it: read it through `selectedRefIds`.
+   */
+  selectedRefs: string[];
+  refsWith: string[] | null;
   /** A foundry cell (bipolar, pad) opened read-only from one of its placements: its real geometry. */
   foundryPeek: { ref: string; cell: string; label: string; layout: LayoutCell } | null;
   /** The Place cell dialog is open. */
@@ -184,7 +200,7 @@ export interface LayoutState {
   /** The Pad Ring dialog is open. */
   padRingOpen: boolean;
   /** Which form the Pad Ring dialog opens on: the foundry's I/O ring or RF probe pads. */
-  padRingMode: "io" | "rf";
+  padRingMode: "io" | "rf" | "harness";
   /** The RF device dialog (inductor, transformer, line, MOM capacitor) is open. */
   rfOpen: boolean;
   drc: DrcViolation[];
@@ -193,6 +209,14 @@ export interface LayoutState {
   /** A DRC run is on its way (it runs off the main thread); `drc` is the last finished one. */
   drcBusy: boolean;
   lvs: LvsReport | null;
+  /** The built-in LVS is running (off the main thread). */
+  lvsBusy: boolean;
+  /**
+   * The open layout's extraction with its flightlines and ratsnest, made off the main thread
+   * after each edit (`requestAnalysis`). Until the one for the current layout arrives this is the
+   * last one made for the cell, which the canvas keeps showing.
+   */
+  analysis: LiveAnalysis | null;
   /** Cross-probe: highlighted net / device, shared with the schematic selection. */
   highlightedNet: string | null;
   highlightedDevice: string | null;
@@ -273,6 +297,8 @@ const initialLayoutState = (): LayoutState => ({
   selected: [],
   selectedInstance: null,
   selectedRef: null,
+  selectedRefs: [],
+  refsWith: null,
   foundryPeek: null,
   placeOpen: false,
   padRingOpen: false,
@@ -283,6 +309,8 @@ const initialLayoutState = (): LayoutState => ({
   liveDrc: true,
   drcBusy: false,
   lvs: null,
+  lvsBusy: false,
+  analysis: null,
   highlightedNet: null,
   highlightedDevice: null,
   showRatsnest: true,
@@ -336,8 +364,11 @@ export const layoutPointer: { at: LayoutPt | null } = { at: null };
 export function resetLayoutStore() {
   exCache = null;
   drcSeq++;
-  pendingDrc?.resolve();
-  pendingDrc = null;
+  drcPendingResolve?.();
+  drcPendingResolve = null;
+  drcQueued = null;
+  analysisInFlight = null;
+  analysisQueued = false;
   set(initialLayoutState());
 }
 
@@ -349,7 +380,8 @@ const upgraded = new WeakMap<LayoutCell, LayoutCell>();
  * hand edits stay). The project takes the pins with the cell's next layout edit.
  */
 export function withSupplyPins(project: Project, cell: Cell, layout: LayoutCell): LayoutCell {
-  if (layout.chip) return layout;
+  // A chip or a harness is drawn around its core, whose own pins are what the decks see.
+  if (layout.chip || layout.harness) return layout;
   const hit = upgraded.get(layout);
   if (hit) return hit;
   const pdk = pdkOf(project);
@@ -428,7 +460,13 @@ export function canRedo(s: LayoutState = get()): boolean {
 
 // Extraction, flightlines and ratsnest are cached on the layout object identity.
 let exCache: { layout: LayoutCell; ex: Extraction; fl: Flightline[]; rn: RatsnestLine[] } | null = null;
+/**
+ * The extraction of `layout`, now: for a click that looks up a net. It is the worker's
+ * (`requestAnalysis`) when that has arrived for this very layout, else made here.
+ */
 export function layoutExtraction(layout: LayoutCell): { ex: Extraction; flightlines: Flightline[]; ratsnest: RatsnestLine[] } {
+  const a = get().analysis;
+  if (a?.layout === layout && exCache?.layout !== layout) exCache = { layout, ex: a.ex, fl: a.flightlines, rn: a.ratsnest };
   if (!exCache || exCache.layout !== layout) {
     const ex = extractLayout(layout);
     exCache = {
@@ -441,10 +479,82 @@ export function layoutExtraction(layout: LayoutCell): { ex: Extraction; flightli
   return { ex: exCache.ex, flightlines: exCache.fl, ratsnest: exCache.rn };
 }
 
+/**
+ * The last extraction made for the open cell (see `LayoutState.analysis`): the canvas draws the
+ * ratsnest, marked nets and DRD halos from it, and keeps the previous one while the worker
+ * extracts the edited layout. Null before the first arrives.
+ */
+export function liveAnalysis(s: LayoutState = get()): LiveAnalysis | null {
+  const a = s.analysis;
+  return a && a.cellId === useApp.getState().cellId && s.layouts[a.cellId] ? a : null;
+}
+
+let analysisInFlight: LayoutCell | null = null;
+let analysisQueued = false;
+
+/**
+ * Extracts the open layout in the worker (one at a time: an edit made meanwhile is extracted
+ * when the running one ends), and puts the result in `analysis`. Never blocks: without a worker
+ * in a browser it runs after the current frame; in Node (the unit tests) nothing asks for it.
+ */
+export function requestAnalysis() {
+  const layout = currentLayout();
+  if (!layout || get().analysis?.layout === layout || analysisInFlight === layout) return;
+  if (analysisInFlight) {
+    analysisQueued = true;
+    return;
+  }
+  const cellId = useApp.getState().cellId;
+  const accept = (r: LayoutAnalysis) => {
+    if (!exCache || exCache.layout !== layout) exCache = { layout, ex: r.ex, fl: r.flightlines, rn: r.ratsnest };
+    if (useApp.getState().cellId === cellId && get().layouts[cellId]) set({ analysis: { ...r, cellId, layout } });
+  };
+  const onMain = () => {
+    if (typeof window === "undefined") return;
+    setTimeout(() => {
+      if (currentLayout() !== layout) return;
+      try {
+        const { ex, flightlines, ratsnest } = layoutExtraction(layout);
+        accept({ ex, flightlines, ratsnest });
+      } catch {
+        // A layout that does not extract shows no ratsnest; the checks say why.
+      }
+    }, 0);
+  };
+  if (!hasLayoutWorker()) {
+    onMain();
+    return;
+  }
+  analysisInFlight = layout;
+  runInWorker("extract", layout, {})
+    .then(accept, (e) => {
+      if (e instanceof NoWorker) onMain();
+    })
+    .finally(() => {
+      if (analysisInFlight === layout) analysisInFlight = null;
+      if (analysisQueued) {
+        analysisQueued = false;
+        requestAnalysis();
+      }
+    });
+}
+
+/** The PEX extraction of `layout`, in the worker when there is one (else here). */
+export async function extractPex(circuit: Circuit, layout: LayoutCell, pdk: Pdk, opts: PexOptions): Promise<PexResult> {
+  if (hasLayoutWorker()) {
+    try {
+      return await runInWorker("pex", layout, { circuit, pdk, opts });
+    } catch (e) {
+      if (!(e instanceof NoWorker)) throw e;
+    }
+  }
+  return extractParasiticSubckt(circuit, layout, { pdk }, opts);
+}
+
 const clean = (m: Record<string, number | null>) => Object.fromEntries(Object.entries(m).filter(([, v]) => typeof v === "number" && Number.isFinite(v))) as Record<string, number>;
 
 /** What a post-layout spec run needs: the cell, its circuit, the extraction and a measuring run. */
-export function postLayoutPrep() {
+export async function postLayoutPrep() {
   const layout = currentLayout();
   if (!layout) {
     actions.toast("Generate or draw this cell's layout first (Layout, Generate), then run the specs with its parasitics.");
@@ -467,7 +577,7 @@ export function postLayoutPrep() {
   let pex: PexResult;
   try {
     // The cell's ports and every net the test bench drives or loads.
-    pex = extractParasiticSubckt(circuit, layout, { pdk: env.pdk }, { ports: backAnnotatePorts(circuit), name: pexName(cell) });
+    pex = await extractPex(circuit, layout, env.pdk, { ports: backAnnotatePorts(circuit), name: pexName(cell) });
     useLayout.setState({ pex });
   } catch (e) {
     fail(e);
@@ -502,42 +612,15 @@ function putLayout(layout: LayoutCell, record = true, id = useApp.getState().cel
   actions.setCellLayout(id, layout);
 }
 
-let drcWorker: Worker | null = null;
-let drcSeq = 0;
-let drcWorkerFailed = false;
-let pendingDrc: { id: number; layout: LayoutCell; region?: Box; apply: (fresh: DrcViolation[], target: LayoutCell) => void; resolve: () => void } | null = null;
+/** The job (jobs-store.ts) of each foundry deck running or waiting, for its Cancel button. */
+const signoffJobs = new Map<SignoffCheck, string>();
 
-function getDrcWorker(): Worker | null {
-  if (drcWorkerFailed || typeof Worker === "undefined") return null;
-  if (!drcWorker) {
-    try {
-      drcWorker = new Worker(new URL("./drc.worker.ts", import.meta.url), { type: "module" });
-      drcWorker.onerror = () => {
-        drcWorkerFailed = true;
-        drcWorker?.terminate();
-        drcWorker = null;
-        const job = pendingDrc;
-        pendingDrc = null;
-        if (job) {
-          if (job.id === drcSeq && currentLayout() === job.layout) {
-            try {
-              const fresh = job.region ? runDrc(job.layout, job.layout.rules, { region: job.region }) : runDrc(job.layout);
-              job.apply(fresh, job.layout);
-            } catch (e) {
-              fail(e);
-            }
-          }
-          job.resolve();
-        }
-        set({ drcBusy: false });
-      };
-    } catch {
-      drcWorkerFailed = true;
-      return null;
-    }
-  }
-  return drcWorker;
-}
+let drcSeq = 0;
+/** Resolves the promise of the DRC run on its way, which a newer run replaces. */
+let drcPendingResolve: (() => void) | null = null;
+/** A DRC run is in the worker, and the run to start when it ends (the latest asked for meanwhile). */
+let drcInFlight = false;
+let drcQueued: (() => void) | null = null;
 
 export function fail(e: unknown) {
   const message = e instanceof Error ? e.message : String(e);
@@ -561,10 +644,19 @@ const boxOf = (ids: string[], layout: LayoutCell): Box | null => {
  * selects what it made (or keeps the selection), clears the stale LVS result and re-runs live DRC.
  * An operation that throws shows its message (which says what to do) instead.
  */
-export function applyEdit(fn: (layout: LayoutCell) => LayoutCell | EditResult, opts: { select?: "added" | "keep" } = {}): boolean {
+export function applyEdit(
+  fn: (layout: LayoutCell) => LayoutCell | EditResult,
+  opts: {
+    select?: "added" | "keep";
+    /** Says nothing when there is no layout, and leaves the last error shown (moving, turning or mirroring a device, routing). */
+    quiet?: boolean;
+    /** How a refused edit is reported: `fail` (the error line and a toast, the default) or a toast alone. */
+    onError?: "fail" | "toast";
+  } = {},
+): boolean {
   const layout = currentLayout();
   if (!layout) {
-    actions.toast("Generate the layout first (Layout tab, Generate), then edit it.");
+    if (!opts.quiet) actions.toast("Generate the layout first (Layout tab, Generate), then edit it.");
     return false;
   }
   try {
@@ -573,11 +665,12 @@ export function applyEdit(fn: (layout: LayoutCell) => LayoutCell | EditResult, o
     if (next === layout) return false;
     putLayout(next);
     const added = "added" in out ? (out as EditResult).added : null;
-    set({ lvs: null, error: null, ...(opts.select !== "keep" && added?.length ? { selected: added, selectedInstance: null } : {}) });
+    set({ lvs: null, ...(opts.quiet ? {} : { error: null }), ...(opts.select !== "keep" && added?.length ? { selected: added, selectedInstance: null } : {}) });
     if (get().liveDrc) layoutActions.runDrcNow();
     return true;
   } catch (e) {
-    fail(e);
+    if (opts.onError === "toast") actions.toast((e as Error).message);
+    else fail(e);
     return false;
   }
 }
@@ -604,20 +697,27 @@ export function layerAndNetAt(layout: LayoutCell, p: LayoutPt, layers?: LayerNam
 }
 
 /** The marked nets traced through the open layout (Mark Net), each with its colour. */
-export function markedNets(layout: LayoutCell | null, marked: { net: string; color: string }[]): (MarkedNet & { color: string })[] {
+export function markedNets(layout: LayoutCell | null, marked: { net: string; color: string }[], extraction?: Extraction): (MarkedNet & { color: string })[] {
   if (!layout || !marked.length) return [];
-  const { ex } = layoutExtraction(layout);
+  const ex = extraction ?? layoutExtraction(layout).ex;
   return marked.flatMap((m) => {
     const r = markNet(layout, m.net, ex);
     return r ? [{ ...r, color: m.color }] : [];
   });
 }
 
-/** What the selection stands for: drawn shapes, and whole devices for any device shape selected. */
+/** The placed sub-cells selected: all of a multiple selection while it stands, else the one selected. */
+export function selectedRefIds(s: Pick<LayoutState, "selected" | "selectedRef" | "selectedRefs" | "refsWith"> = get()): string[] {
+  if (s.refsWith === s.selected && s.selectedRefs.length && (!s.selectedRef || s.selectedRefs.includes(s.selectedRef))) return s.selectedRefs;
+  return s.selectedRef ? [s.selectedRef] : [];
+}
+
+/** What the selection stands for: drawn shapes, whole devices for any device shape selected, and placed sub-cells. */
 export function selectedItems(s: LayoutState = get()): LayoutItem[] {
   const layout = currentLayout(s);
   if (!layout) return [];
-  return selectionItems(layout, s.selected, s.selectedInstance && !s.selected.length ? [s.selectedInstance] : []);
+  const refs = selectedRefIds(s).filter((id) => layout.refs?.some((r) => r.id === id));
+  return [...selectionItems(layout, s.selected, s.selectedInstance && !s.selected.length ? [s.selectedInstance] : []), ...refs.map((id) => ({ kind: "ref" as const, id }))];
 }
 
 /**
@@ -757,13 +857,7 @@ export const layoutActions = {
 
   /** Moves a device instance by `(dx, dy)` nm snapped to grid, recording undo and re-running live DRC. */
   moveInstance(instId: string, dx: number, dy: number) {
-    const layout = currentLayout();
-    if (!layout) return;
-    const next = moveLayoutInstance(layout, instId, dx, dy, { gridUm: gridNm(layout) / 1000 });
-    if (next === layout) return;
-    putLayout(next);
-    set({ selectedInstance: instId, lvs: null });
-    if (get().liveDrc) layoutActions.runDrcNow();
+    if (applyEdit((l) => moveLayoutInstance(l, instId, dx, dy, { gridUm: gridNm(l) / 1000 }), { select: "keep", quiet: true })) set({ selectedInstance: instId });
   },
 
   /** Rotates a device instance 90° clockwise around its grid-snapped center. */
@@ -773,21 +867,10 @@ export const layoutActions = {
       applyEdit((l) => rotateRefCore(l, ref), { select: "keep" });
       return;
     }
-    const layout = currentLayout();
     const target = instId ?? get().selectedInstance ?? get().highlightedDevice;
-    if (!layout || !target) return;
-    let next: LayoutCell;
-    try {
-      next = rotateLayoutInstance(layout, target, { gridUm: gridNm(layout) / 1000 });
-    } catch (e) {
-      // A foundry cell a deck reads by orientation cannot be turned a quarter: say why and what to do.
-      actions.toast((e as Error).message);
-      return;
-    }
-    if (next === layout) return;
-    putLayout(next);
-    set({ selectedInstance: target, lvs: null });
-    if (get().liveDrc) layoutActions.runDrcNow();
+    if (!currentLayout() || !target) return;
+    // A foundry cell a deck reads by orientation cannot be turned a quarter: the toast says why and what to do.
+    if (applyEdit((l) => rotateLayoutInstance(l, target, { gridUm: gridNm(l) / 1000 }), { select: "keep", quiet: true, onError: "toast" })) set({ selectedInstance: target });
   },
 
   /** Mirrors a device instance across its center axis (`"x"` or `"y"`). */
@@ -797,40 +880,24 @@ export const layoutActions = {
       applyEdit((l) => flipRefCore(l, ref, axis), { select: "keep" });
       return;
     }
-    const layout = currentLayout();
     const target = instId ?? get().selectedInstance ?? get().highlightedDevice;
-    if (!layout || !target) return;
-    const next = flipLayoutInstance(layout, target, axis, { gridUm: gridNm(layout) / 1000 });
-    if (next === layout) return;
-    putLayout(next);
-    set({ selectedInstance: target, lvs: null });
-    if (get().liveDrc) layoutActions.runDrcNow();
+    if (!currentLayout() || !target) return;
+    if (applyEdit((l) => flipLayoutInstance(l, target, axis, { gridUm: gridNm(l) / 1000 }), { select: "keep", quiet: true })) set({ selectedInstance: target });
   },
 
   /** Commits one or more Manhattan route segments (with automatic PDK via stacks) in a single undoable step. */
   commitRoute(segments: RouteSegmentOptions | RouteSegmentOptions[]) {
-    const layout = currentLayout();
-    if (!layout) return;
     const list = Array.isArray(segments) ? segments : [segments];
-    let next = layout;
-    for (const seg of list) {
-      next = addRouteSegment(next, { gridUm: gridNm(layout) / 1000, ...seg });
-    }
-    if (next === layout) return;
-    putLayout(next);
-    set({ lvs: null });
-    if (get().liveDrc) layoutActions.runDrcNow();
+    applyEdit((layout) => {
+      let next = layout;
+      for (const seg of list) next = addRouteSegment(next, { gridUm: gridNm(layout) / 1000, ...seg });
+      return next;
+    }, { select: "keep", quiet: true });
   },
 
   /** Deletes all route/via shapes for a given net without removing device PCells. */
   deleteNetRoutes(net: string) {
-    const layout = currentLayout();
-    if (!layout) return;
-    const next = deleteNetRoutesCore(layout, net);
-    if (next === layout) return;
-    putLayout(next);
-    set({ lvs: null });
-    if (get().liveDrc) layoutActions.runDrcNow();
+    applyEdit((layout) => deleteNetRoutesCore(layout, net), { select: "keep", quiet: true });
   },
 
   /** Draws a rectangle on the active layer (manual layout editing). */
@@ -881,8 +948,11 @@ export const layoutActions = {
     const next = add ? [...new Set([...get().selected, ...ids])] : ids;
     const items = selectionItems(layout, next);
     const inst = items.find((i) => i.kind === "instance")?.id ?? null;
-    const ref = !next.length && !inst ? refsInside(layout, box)[0] ?? null : null;
-    set({ selected: next, selectedInstance: inst, selectedRef: ref });
+    // Placed sub-cells inside the box are selected with the shapes, so align, distribute and move take them along.
+    const inside = refsInside(layout, box);
+    const refs = add ? [...new Set([...selectedRefIds(), ...inside])] : inside;
+    const ref = !next.length && !inst ? refs[0] ?? null : null;
+    set({ selected: next, selectedInstance: inst, selectedRef: ref, selectedRefs: refs, refsWith: next });
   },
 
   /**
@@ -954,8 +1024,14 @@ export const layoutActions = {
   openArray() {
     const layout = currentLayout();
     const items = selectedItems();
+    const ref = layout && !items.some((i) => i.kind === "shape") ? get().selectedRef : null;
+    if (layout && ref && layout.refs?.some((r) => r.id === ref)) {
+      const p = defaultRefPitch(layout, ref);
+      set({ draw: { ...get().draw, arrayOpen: true, pitchX: p.x, pitchY: p.y } });
+      return;
+    }
     if (!layout || !items.some((i) => i.kind === "shape")) {
-      actions.toast("Select drawn shapes to array first (drag a box around a via or wire). Device instances come from the schematic: raise their m or fingers there.");
+      actions.toast("Select drawn shapes or a placed cell to array first (drag a box around a via or wire, or click a placed cell's outline). Device instances come from the schematic: raise their m or fingers there.");
       return;
     }
     const p = defaultArrayPitch(layout, items);
@@ -965,6 +1041,20 @@ export const layoutActions = {
   /** Copies the selected shapes into rows x columns at the Array dialog's pitch. */
   arraySelection(rows = get().draw.rows, cols = get().draw.cols, pitchX = get().draw.pitchX, pitchY = get().draw.pitchY) {
     const items = selectedItems();
+    const ref = !items.some((i) => i.kind === "shape") ? get().selectedRef : null;
+    if (ref) {
+      let copies = 0;
+      const done = applyEdit((l) => {
+        const r = arrayRefCore(l, ref, rows, cols, pitchX, pitchY);
+        copies = r.added.length;
+        return r.layout;
+      }, { select: "keep" });
+      if (done) {
+        set({ draw: { ...get().draw, rows, cols, pitchX, pitchY, arrayOpen: false } });
+        actions.toast(`Arrayed ${ref} into ${rows} x ${cols} (${copies} cop${copies === 1 ? "y" : "ies"} added). LVS counts every copy: the schematic needs as many instances of the cell.`);
+      }
+      return;
+    }
     let skipped = 0;
     const ok = applyEdit((l) => {
       const r = arrayItems(l, items, rows, cols, pitchX, pitchY);
@@ -999,9 +1089,9 @@ export const layoutActions = {
       if (applyEdit((l) => (pin.kind === "pin" ? deletePinCore(l, pin.index) : deleteLabelCore(l, pin.index)), { select: "keep" })) set({ selectedPin: null });
       return;
     }
-    const ref = get().selectedRef;
-    if (ref && !get().selected.length) {
-      if (applyEdit((l) => removeRefCore(l, ref), { select: "keep" })) set({ selectedRef: null });
+    const refs = selectedRefIds();
+    if (refs.length && !get().selected.length) {
+      if (applyEdit((l) => refs.reduce((cur, id) => (cur.refs?.some((r) => r.id === id) ? removeRefCore(cur, id) : cur), l), { select: "keep" })) set({ selectedRef: null, selectedRefs: [], refsWith: null });
       return;
     }
     const layout = currentLayout();
@@ -1110,9 +1200,9 @@ export const layoutActions = {
     if (!layout) return Promise.resolve();
     const reqId = ++drcSeq;
     // The run this one replaces never reports, so this one checks the whole layout, not only its own region.
-    if (pendingDrc) region = undefined;
-    pendingDrc?.resolve();
-    pendingDrc = null;
+    if (drcPendingResolve) region = undefined;
+    drcPendingResolve?.();
+    drcPendingResolve = null;
     const apply = (fresh: DrcViolation[], target: LayoutCell) => {
       if (!region) {
         set({ drc: fresh, drcAt: new Date().toISOString() });
@@ -1123,56 +1213,95 @@ export const layoutActions = {
       const seen = new Set(keep.map((v) => `${v.rule}|${v.layer}|${[...v.shapes].sort().join(",")}`));
       set({ drc: [...keep, ...fresh.filter((v) => !seen.has(`${v.rule}|${v.layer}|${[...v.shapes].sort().join(",")}`))], drcAt: new Date().toISOString() });
     };
-    const worker = getDrcWorker();
-    if (worker) {
-      return new Promise<void>((resolve) => {
-        try {
-          pendingDrc = { id: reqId, layout, region, apply, resolve };
-          worker.onmessage = (e: MessageEvent<{ id: number; violations: DrcViolation[]; error?: string }>) => {
-            if (e.data.id !== drcSeq) return;
-            const done = pendingDrc?.id === e.data.id ? pendingDrc : null;
-            if (done) pendingDrc = null;
-            if (currentLayout() === layout) {
-              if (e.data.error) fail(new Error(e.data.error));
-              else apply(e.data.violations, layout);
-            }
+    const onMain = () => {
+      try {
+        const fresh = region ? runDrc(layout, layout.rules, { region }) : runDrc(layout);
+        apply(fresh, layout);
+      } catch (e) {
+        fail(e);
+      }
+    };
+    if (!hasLayoutWorker()) {
+      onMain();
+      return Promise.resolve();
+    }
+    // The extraction goes first: the canvas wants it sooner, and it carries the layout to the
+    // worker, which this DRC then names without sending it again.
+    requestAnalysis();
+    set({ drcBusy: true });
+    return new Promise<void>((resolve) => {
+      drcPendingResolve = resolve;
+      const start = () => {
+        // Replaced while it waited (a newer edit, or the project closed): nothing to check.
+        if (reqId !== drcSeq) return resolve();
+        drcInFlight = true;
+        runInWorker("layout-drc", layout, region ? { region } : {})
+        .then(
+          (fresh) => {
+            if (reqId === drcSeq && currentLayout() === layout) apply(fresh, layout);
+          },
+          (e) => {
+            if (reqId !== drcSeq || currentLayout() !== layout) return;
+            if (e instanceof NoWorker) onMain();
+            else fail(e);
+          },
+        )
+        .finally(() => {
+          drcInFlight = false;
+          if (reqId === drcSeq) {
+            drcPendingResolve = null;
             set({ drcBusy: false });
-            done?.resolve();
-          };
-          worker.postMessage({ id: reqId, layout, region });
-          set({ drcBusy: true });
-        } catch {
-          pendingDrc = null;
-          set({ drcBusy: false });
-          try {
-            const fresh = region ? runDrc(layout, layout.rules, { region }) : runDrc(layout);
-            apply(fresh, layout);
-          } catch (e) {
-            fail(e);
           }
           resolve();
-        }
-      });
-    }
-    try {
-      const fresh = region ? runDrc(layout, layout.rules, { region }) : runDrc(layout);
-      apply(fresh, layout);
-    } catch (e) {
-      fail(e);
-    }
-    return Promise.resolve();
+          const next = drcQueued;
+          drcQueued = null;
+          next?.();
+        });
+      };
+      // One run in the worker at a time: of the edits made while it runs only the last is checked,
+      // so quick edits on a large layout do not queue a run each behind the extraction.
+      if (drcInFlight) drcQueued = start;
+      else start();
+    });
   },
 
-  runLvsNow() {
+  /** The built-in LVS of the open layout, in the worker when there is one (resolves when the result is in `lvs`). */
+  async runLvsNow(): Promise<void> {
     const layout = currentLayout();
     if (!layout) return;
+    let prep: ReturnType<typeof schematicCircuit>;
     try {
-      const { circuit, env } = schematicCircuit();
-      const lvs = runLvs(circuit, layout, { pdk: env.pdk });
-      set({ lvs, drawer: "lvs", drawerOpen: true });
-      actions.toast(lvs.summary);
+      prep = schematicCircuit();
     } catch (e) {
       fail(e);
+      return;
+    }
+    const { circuit, env } = prep;
+    const show = (lvs: LvsReport) => {
+      set({ lvs, drawer: "lvs", drawerOpen: true });
+      actions.toast(lvs.summary);
+    };
+    const onMain = () => {
+      try {
+        show(runLvs(circuit, layout, { pdk: env.pdk }));
+      } catch (e) {
+        fail(e);
+      }
+    };
+    if (!hasLayoutWorker()) {
+      onMain();
+      return;
+    }
+    set({ lvsBusy: true });
+    try {
+      const lvs = await runInWorker("lvs", layout, { circuit, pdk: env.pdk });
+      // An edit made meanwhile cleared the result: this one is for a layout no longer shown.
+      if (currentLayout() === layout) show(lvs);
+    } catch (e) {
+      if (e instanceof NoWorker) onMain();
+      else fail(e);
+    } finally {
+      set({ lvsBusy: false });
     }
   },
 
@@ -1219,20 +1348,43 @@ export const layoutActions = {
       fail(e);
       return;
     }
-    for (const c of checks) {
-      if (get().signoffBusy.includes(c.check)) continue;
-      set({ signoffBusy: [...get().signoffBusy, c.check] });
+    // One job per deck in the Jobs tab, run one after another (each in its own folder; the
+    // decks are heavy, so they do not compete for the machine). Cancel stops the one running
+    // (the backend kills its program) or takes a waiting one off the queue.
+    const todo = checks.filter((c) => !get().signoffBusy.includes(c.check));
+    if (!todo.length) return;
+    set({ signoffBusy: [...get().signoffBusy, ...todo.map((c) => c.check)] });
+    const runs = todo.map((c) => ({ c, name: uid("signoff") }));
+    const jobIds = queueJobs(runs.map(({ c, name }) => ({ kind: "signoff" as const, label: `${c.title} ${layout.name}`, cellId, cancel: () => void api.cancel([name]) })));
+    runs.forEach(({ c }, i) => signoffJobs.set(c.check, jobIds[i]));
+    for (const [i, { c, name }] of runs.entries()) {
+      const jobId = jobIds[i];
       try {
-        const built = buildSignoffJob(c.check, { pdk: job.pdk, layout, circuit: job.circuit });
+        if (wasCancelled(jobId)) {
+          actions.toast(`${c.title}: cancelled before it ran. Run it again from Verify when you want its result.`);
+          continue;
+        }
+        patchJob(jobId, { status: "running" });
+        const built = { ...buildSignoffJob(c.check, { pdk: job.pdk, layout, circuit: job.circuit }), job: name };
         const report = readSignoffRun(built, await api.runSignoff(built));
         set({ signoff: { ...get().signoff, [c.check]: { report, cellId, layout } } });
-        actions.toast(report.fix ? `${report.summary} ${report.fix}` : report.summary);
+        const message = report.fix ? `${report.summary} ${report.fix}` : report.summary;
+        finishJob(jobId, report.status === "cancelled" ? "cancelled" : report.status === "ran" ? "done" : "failed", { log: report.log, message });
+        actions.toast(message);
       } catch (e) {
+        finishJob(jobId, "failed", { message: `${e instanceof Error ? e.message : String(e)} Run the check again; if it fails again, export the GDS and run the deck by hand.` });
         fail(e);
       } finally {
+        if (signoffJobs.get(c.check) === jobId) signoffJobs.delete(c.check);
         set({ signoffBusy: get().signoffBusy.filter((x) => x !== c.check) });
       }
     }
+  },
+
+  /** Stops a foundry deck that is running or waiting (its job in the Jobs tab, the same). */
+  cancelSignoff(check: SignoffCheck) {
+    const id = signoffJobs.get(check);
+    if (id) cancelJob(id);
   },
 
   clearSignoff() {
@@ -1240,13 +1392,14 @@ export const layoutActions = {
   },
 
   /** Extracts parasitics and stores the result as the cell's "extracted" view. */
-  extractPexToCellView() {
+  async extractPexToCellView(): Promise<void> {
     const layout = currentLayout();
     if (!layout) return;
     try {
       const { circuit, cell, env } = schematicCircuit();
       const ports = cellPorts(cell).map((p) => p.name);
-      const pex = extractParasiticSubckt(circuit, layout, { pdk: env.pdk }, { ports: ports.length ? ports : undefined, name: pexName(cell) });
+      const pex = await extractPex(circuit, layout, env.pdk, { ports: ports.length ? ports : undefined, name: pexName(cell) });
+      if (useApp.getState().cellId !== cell.id) return;
       const view: CellView = { id: "extracted", name: "Extracted (PEX)", kind: "extracted", code: pex.spice, subckt: pex.name };
       const views = [...(cell.views ?? []).filter((v) => v.id !== "extracted"), view];
       actions.setCellViews(views);
@@ -1262,7 +1415,7 @@ export const layoutActions = {
    * devices (back-annotated), and shows the two side by side.
    */
   async runSpecsPostLayout() {
-    const prep = postLayoutPrep();
+    const prep = await postLayoutPrep();
     if (!prep) return;
     set({ postLayoutBusy: true });
     try {
@@ -1280,7 +1433,7 @@ export const layoutActions = {
 
   /** Ranks the nets by how much their parasitics alone move the specs (one run per net). */
   async rankPexNets(limit = 6) {
-    const prep = postLayoutPrep();
+    const prep = await postLayoutPrep();
     if (!prep) return;
     const cellId = prep.cell.id;
     set({ pexRank: { cellId, running: true, done: 0, total: Math.min(limit, prep.pex.nets.length) + 1, pre: {}, rows: [] } });
@@ -1381,18 +1534,26 @@ export const layoutActions = {
 
   // ---------- hierarchy ----------
 
-  /** Selects a placed sub-cell (null clears it). */
-  selectRef(id: string | null) {
-    set({ selectedRef: id, ...(id ? { selected: [], selectedInstance: null } : {}) });
+  /** Selects a placed sub-cell (null clears it); `add` (Shift+click) adds it to the selection, or takes it out. */
+  selectRef(id: string | null, add = false) {
+    if (id && add) {
+      const now = selectedRefIds();
+      const refs = now.includes(id) ? now.filter((x) => x !== id) : [...now, id];
+      const selected = get().selected;
+      set({ selectedRef: refs.includes(id) ? id : refs[refs.length - 1] ?? null, selectedRefs: refs, refsWith: selected });
+      return;
+    }
+    const selected: string[] = id ? [] : get().selected;
+    set({ selectedRef: id, selectedRefs: id ? [id] : [], refsWith: selected, ...(id ? { selected, selectedInstance: null } : {}) });
   },
 
-  setPadRingOpen(open: boolean, mode?: "io" | "rf") {
+  setPadRingOpen(open: boolean, mode?: "io" | "rf" | "harness") {
     if (open && !currentLayout()) {
       actions.toast("Generate or draw this cell's layout first (Layout, Generate), then put the pad ring around it.");
       return;
     }
     const l = currentLayout();
-    set({ padRingOpen: open, ...(open ? { padRingMode: mode ?? (l?.rfProbe ? "rf" : "io") } : {}) });
+    set({ padRingOpen: open, ...(open ? { padRingMode: mode ?? (l?.rfProbe ? "rf" : l?.harness ? "harness" : "io") } : {}) });
   },
 
   /**
@@ -1434,6 +1595,51 @@ export const layoutActions = {
   },
 
   /**
+   * Places this cell's core in a shuttle's user area the package declares (core/harness.ts) as
+   * one undoable step: the area with its pin frame, the wiring and the core becomes the cell's
+   * layout. Again on a harnessed layout places its core afresh.
+   */
+  placeInHarness(opts: HarnessOptions) {
+    let circuit: ReturnType<typeof schematicCircuit>["circuit"];
+    let pdk: ReturnType<typeof schematicCircuit>["env"]["pdk"];
+    try {
+      ({ circuit, env: { pdk } } = schematicCircuit());
+    } catch (e) {
+      fail(e);
+      return false;
+    }
+    let message = "";
+    const ok = applyEdit((l) => {
+      if (l.chip) throw new Error("This layout has a pad ring, and the shuttle provides the pads. Remove the pad ring first (Pad Ring, Remove), then place the core in the harness.");
+      const core = addSupplyPins(harnessCore(l.rfProbe ? removeRfProbeFrameCore(l) : l), supplyNets(circuit)).layout;
+      const r = placeInHarnessCore(core, pdk, opts);
+      const h = r.layout.harness!;
+      const n = Object.keys(h.connections).length;
+      // The notes (the template, unwired pins, the shuttle's own rules) are long; the toast keeps what to do next.
+      message = `${h.label}: ${n} pin${n === 1 ? "" : "s"} wired to the core, supplies brought out as ${Object.keys(h.power).join(" and ") || "nothing (choose them in the form)"}. Draw the power stripes the shuttle asks for, run DRC and LVS (Verify) and the foundry decks, then the shuttle's own precheck.`;
+      void r.notes;
+      return r.layout;
+    }, { select: "keep" });
+    if (!ok) return false;
+    set({ padRingOpen: false, selected: [], selectedInstance: null, selectedRef: null, zoomRequest: { n: get().zoomRequest.n + 1 } });
+    actions.toast(message);
+    return true;
+  },
+
+  /** Takes the core out of its harness: the core is the cell's layout again (undoable). */
+  removeHarness() {
+    const l = currentLayout();
+    if (!l?.harness) {
+      actions.toast("This layout is not placed in a harness. Use Pad Ring, Shuttle Harness to place it.");
+      return;
+    }
+    if (applyEdit((x) => harnessCore(x), { select: "keep" })) {
+      set({ padRingOpen: false, selectedRef: null, zoomRequest: { n: get().zoomRequest.n + 1 } });
+      actions.toast("Took the core out of the harness; it is this cell's layout again. Undo puts it back.");
+    }
+  },
+
+  /**
    * Puts RF probe pads (GSG or GSGSG) around this cell's core layout as one undoable step: the
    * frame with the core placed in it becomes the cell's layout. Again on a frame redraws it.
    */
@@ -1448,6 +1654,7 @@ export const layoutActions = {
     let message = "";
     const ok = applyEdit((l) => {
       if (l.chip) throw new Error("This layout has an I/O pad ring. Remove it first (Pad Ring, Remove), then put the RF probe frame around the core.");
+      if (l.harness) throw new Error(`This layout is placed in the ${l.harness.label}. Take the core out first (Pad Ring, Shuttle Harness, Remove), then put the RF probe frame around it.`);
       const r = generateRfProbeFrameCore(l.rfProbe ? removeRfProbeFrameCore(l) : l, pdk, opts);
       const f = r.layout.rfProbe!;
       message = [`RF probe frame: ${f.pattern}, ${f.pads.length} pads at ${f.pitch / 1000} µm pitch. Run DRC and LVS (Verify).`, ...r.notes].join(" ");

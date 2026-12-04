@@ -24,6 +24,7 @@ import {
   cx,
   cy,
   flattenLayout,
+  grow,
   rectilinearView,
   inside,
   overlaps,
@@ -130,6 +131,7 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
     else conductPolys.push(add(p, p));
   }
   const polyIndex = new SpatialIndex(conductPolys);
+  const nwells = of("NWELL");
 
   // Diffusion: split under gates (poly crossing the whole diffusion).
   // `w`/`l` (nm) when the gate is not one straight crossing (a bent gate).
@@ -155,9 +157,11 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
     for (const g of groups.values()) {
       const side = new Map<number, Piece>();
       for (const r of restPieces) if (g.some((c) => touches(c, r))) side.set(uf.find(r.idx), side.get(uf.find(r.idx)) ?? r);
-      // Poly over the diffusion's edge that splits nothing is not a transistor.
-      if (side.size !== 2) continue;
-      const [left, right] = [...side.values()];
+      // Poly over the diffusion's edge that splits nothing is not a transistor; poly lying on
+      // n-type diffusion in an N-well (a MOS varactor's finger) is a gate with the well on both sides.
+      const lone = side.size === 1 && !pimp.query(d).some((r) => contains(r, cx(d), cy(d))) && nwells.some((w) => contains(w, cx(d), cy(d)));
+      if (side.size !== 2 && !lone) continue;
+      const [left, right] = lone ? [[...side.values()][0], [...side.values()][0]] : [...side.values()];
       // L: across each straight crossing, else the poly's drawn width; W: the gate area over L.
       const full = g.filter((c) => (c.y1 === d.y1 && c.y2 === d.y2) || (c.x1 === d.x1 && c.x2 === d.x2));
       const across = (c: Box & { polyPiece: Piece }) => (c.y1 === d.y1 && c.y2 === d.y2 ? c.x2 - c.x1 : c.x1 === d.x1 && c.x2 === d.x2 ? c.y2 - c.y1 : Math.min(c.polyPiece.x2 - c.polyPiece.x1, c.polyPiece.y2 - c.polyPiece.y1));
@@ -168,6 +172,11 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
     }
   };
   for (const d of of("DIFF")) {
+    // A diffusion resistor's body (inside a RES marker) does not conduct either.
+    if (resIdx.query(d).some((r) => inside(d, r))) {
+      bodies.push(d);
+      continue;
+    }
     const vcuts: { a: number; b: number; polyPiece: Piece }[] = [];
     const hcuts: { a: number; b: number; polyPiece: Piece }[] = [];
     let partial = false;
@@ -203,7 +212,12 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
       gates.push({ ...gb, polyPiece: c.polyPiece, poly: c.polyPiece.shape, left: between[k], right: between[k + 1], p: pimp.query(gb).some((r) => contains(r, cx(gb), cy(gb))), vertical });
     });
   }
-  for (const layer of [...METAL_STACK, "NWELL"] as LayerName[]) for (const s of of(layer)) add(s, s);
+  for (const layer of [...METAL_STACK, "NWELL"] as LayerName[])
+    for (const s of of(layer)) {
+      // A well resistor's body (N-well inside a RES marker) does not conduct.
+      if (layer === "NWELL" && resIdx.query(s).some((r) => inside(s, r))) bodies.push(s);
+      else add(s, s);
+    }
 
   // Same-layer connectivity (indexed per layer).
   const piecesByLayer = new Map<LayerName, Piece[]>();
@@ -235,6 +249,8 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
   }
 
   const isP = (b: Box) => pimp.query(b).some((r) => contains(r, cx(b), cy(b)));
+  const nimp = new SpatialIndex(of("NIMP"));
+  const isN = (b: Box) => nimp.query(b).some((r) => contains(r, cx(b), cy(b)));
   const nwellIdx = byLayer.get("NWELL")!;
   const wellOf = (b: Box) => nwellIdx.query(b).find((p) => contains(p, cx(b), cy(b)));
   const inDevMark = (b: Box) => devMarksIdx.query(b).some((m) => contains(m, cx(b), cy(b)));
@@ -246,7 +262,8 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
     if (p.layer !== "DIFF" || inDevMark(p)) continue;
     const w = wellOf(p);
     const pType = isP(p);
-    if (w && !pType && !p.channel) uf.union(w.idx, p.idx);
+    // N-type diffusion in an N-well is a tie of the well, under a gate too (a MOS varactor's).
+    if (w && !pType) uf.union(w.idx, p.idx);
     if (!w && pType && !p.channel) {
       uf.union(substrate, p.idx);
       hasSubTap = true;
@@ -354,11 +371,33 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
   const devices: ExtractedDevice[] = [];
   type Fing = { kind: "nmos" | "pmos"; g: string; s: string; d: string; b: string; W: number; L: number; box: Box; tag?: string; device?: string; flavors: string[] };
   const fings: Fing[] = [];
+  // A gate over an N-well's own n-type tie is a MOS varactor (a capacitor between the gate and
+  // the well), not a transistor: one per gate, its parallel copies joined into a multiplier below.
+  const varactors: ExtractedDevice[] = [];
+  const varactorWell = new Map<ExtractedDevice, number>();
   for (const gt of gates) {
     const vertical = gt.vertical;
     const W = gt.w ?? (vertical ? gt.y2 - gt.y1 : gt.x2 - gt.x1);
     const L = gt.l ?? (vertical ? gt.x2 - gt.x1 : gt.y2 - gt.y1);
     const well = wellOf(gt);
+    if (!gt.p && well) {
+      const ld = gt.poly.device ? devById.get(gt.poly.device) : undefined;
+      const vd: ExtractedDevice = {
+        id: gt.poly.device ?? `CV${varactors.length + 1}`,
+        kind: "capacitor",
+        w: W / 1000,
+        l: L / 1000,
+        fingers: 1,
+        m: 1,
+        terms: { plus: netOf(gt.polyPiece), minus: netOf(well), substrate: subName },
+        bbox: { x1: gt.x1, y1: gt.y1, x2: gt.x2, y2: gt.y2 },
+        ...(gt.poly.device ? { tag: gt.poly.device } : {}),
+        ...(ld ? { device: ld.device } : {}),
+      };
+      varactors.push(vd);
+      varactorWell.set(vd, well.idx);
+      continue;
+    }
     const [s, d] = [netOf(gt.left), netOf(gt.right)];
     const { device, flavors } = flavorsOfGate(gt, gt.poly.device);
     fings.push({
@@ -402,15 +441,54 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
     });
   }
 
+  // A differential varactor (a package device with a bulk pin besides its two plates): its gates
+  // of one instance are one device, the leftmost gate's net the plus plate, the other the minus
+  // plate, the well the bulk; `fingers` counts the pairs.
+  const twoGate = (dev?: string) => {
+    const pd = dev ? pdk?.devices.find((x) => x.id === dev) : undefined;
+    return !!pd && pd.kind === "capacitor" && pd.pins.some((p) => p.role === "bulk");
+  };
+  const byTag = new Map<string, ExtractedDevice[]>();
+  // One device per instance and well (each multiplier copy has its own well).
+  for (const v of varactors) if (v.tag && twoGate(v.device)) pushMap(byTag, `${v.tag}\u0000${varactorWell.get(v)}`, v);
+  for (const [key, vs] of byTag) {
+    const tag = key.split("\u0000")[0];
+    vs.sort((a, b) => a.bbox.x1 - b.bbox.x1 || a.bbox.y1 - b.bbox.y1);
+    const plus = vs[0].terms.plus!, minusGate = vs.find((v) => v.terms.plus !== plus);
+    // A varactor pair's fingers run past its core (`varactorPair.coreInset`): w is what lies inside it.
+    const vp = vs[0].device ? pdk?.layout?.devices?.[vs[0].device]?.varactorPair : undefined;
+    const wellBox = nwells.find((w) => contains(w, cx(vs[0].bbox), cy(vs[0].bbox)));
+    let w = vs[0].w;
+    if (vp && wellBox) {
+      const core = grow(wellBox, -(vp.wellEnclosure + vp.coreInset));
+      const b = vs[0].bbox;
+      w = (b.y2 - b.y1 >= b.x2 - b.x1 ? Math.min(b.y2, core.y2) - Math.max(b.y1, core.y1) : Math.min(b.x2, core.x2) - Math.max(b.x1, core.x1)) / 1000;
+    }
+    const one: ExtractedDevice = {
+      ...vs[0],
+      w,
+      id: tag,
+      fingers: Math.max(1, Math.floor(vs.length / 2)),
+      terms: { plus, minus: minusGate?.terms.plus ?? "?", bulk: vs[0].terms.minus!, substrate: subName },
+      bbox: bboxOf(vs.map((v) => v.bbox)),
+    };
+    varactors.splice(0, varactors.length, ...varactors.filter((v) => !vs.includes(v)), one);
+  }
+  devices.push(...varactors);
+
   // Resistors
-  const polyPieceIdx = byLayer.get("POLY")!;
   let ri = 0;
   for (const b of bodies) {
-    const horiz = b.x2 - b.x1 >= b.y2 - b.y1;
-    const ends: Box[] = horiz
+    const polyPieceIdx = byLayer.get(b.layer)!;
+    // The current runs between the two ends that poly heads touch: along the longer side unless
+    // only the shorter sides have heads (a body wider than it is long).
+    const endsOf = (h: boolean): Box[] => (h
       ? [{ x1: b.x1 - 1, y1: b.y1, x2: b.x1, y2: b.y2 }, { x1: b.x2, y1: b.y1, x2: b.x2 + 1, y2: b.y2 }]
-      : [{ x1: b.x1, y1: b.y1 - 1, x2: b.x2, y2: b.y1 }, { x1: b.x1, y1: b.y2, x2: b.x2, y2: b.y2 + 1 }];
-    const [pa, pb] = ends.map((e) => polyPieceIdx.query(e).find((p) => touches(p, e) && overlaps(p, e)));
+      : [{ x1: b.x1, y1: b.y1 - 1, x2: b.x2, y2: b.y1 }, { x1: b.x1, y1: b.y2, x2: b.x2, y2: b.y2 + 1 }]);
+    const headsAt = (h: boolean) => endsOf(h).map((e) => polyPieceIdx.query(e).find((p) => touches(p, e) && overlaps(p, e)));
+    let horiz = b.x2 - b.x1 >= b.y2 - b.y1;
+    if (headsAt(horiz).some((p) => !p) && headsAt(!horiz).every(Boolean)) horiz = !horiz;
+    const [pa, pb] = headsAt(horiz);
     const ld = b.device ? devById.get(b.device) : undefined;
     devices.push({
       id: b.device ?? `R${++ri}`,
@@ -419,7 +497,7 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
       l: (horiz ? b.x2 - b.x1 : b.y2 - b.y1) / 1000,
       fingers: 1,
       m: 1,
-      terms: { plus: netOf(pa), minus: netOf(pb), substrate: bodyOf(b) },
+      terms: { plus: netOf(pa), minus: netOf(pb), substrate: b.layer === "NWELL" ? subName : bodyOf(b) },
       bbox: b,
       ...(b.device ? { tag: b.device } : {}),
       ...(ld ? { device: ld.device } : {}),
@@ -479,10 +557,32 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
   for (const mk of of("DIODE")) {
     const ds = diffIdx.query(mk).filter((p) => inside(p, mk));
     const tie = ds.find((p) => p.shape.role === "tap");
+    // A Schottky diode: an unimplanted diffusion (the metal-to-semiconductor anode) beside an n+ one (the cathode).
+    const nPlus = ds.filter((p) => !isP(p) && p !== tie && isN(p));
+    const bare = nPlus.length ? ds.find((p) => !isP(p) && !isN(p) && p !== tie) : undefined;
+    if (bare) {
+      const k = nPlus[0];
+      const ld = mk.device ? devById.get(mk.device) : undefined;
+      devices.push({
+        id: mk.device ?? `D${++di}`,
+        kind: "diode",
+        w: (k.x2 - k.x1) / 1000,
+        l: (k.y2 - k.y1) / 1000,
+        fingers: 1,
+        m: 1,
+        terms: { anode: netOf(bare), cathode: netOf(k) },
+        bbox: mk,
+        ...(mk.device ? { tag: mk.device } : {}),
+        ...(ld ? { device: ld.device } : {}),
+      });
+      continue;
+    }
     const an = ds.find((p) => isP(p) && p !== tie), ca = ds.find((p) => !isP(p) && p !== tie);
     const junction = an ?? ca;
+    // An N-well diode drawn beside its p+ (the well's n+ tie inside the marker is the cathode).
+    const wellTie = !ca && an && !wellOf(an) && tie && !isP(tie) && wellOf(tie) ? tie : undefined;
     const anode = an ? netOf(an) : ca && !wellOf(ca) ? subName : "?";
-    const cathode = ca ? netOf(ca) : an && wellOf(an) ? netOf(wellOf(an)) : "?";
+    const cathode = ca ? netOf(ca) : an && wellOf(an) ? netOf(wellOf(an)) : wellTie ? netOf(wellTie) : "?";
     const ld = mk.device ? devById.get(mk.device) : undefined;
     devices.push({
       id: mk.device ?? `D${++di}`,
@@ -491,7 +591,7 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
       l: junction ? (junction.y2 - junction.y1) / 1000 : 0,
       fingers: 1,
       m: 1,
-      terms: { anode, cathode, ...(tie ? { substrate: netOf(tie) } : {}) },
+      terms: { anode, cathode, ...(tie && !wellTie ? { substrate: netOf(tie) } : {}) },
       bbox: mk,
       ...(mk.device ? { tag: mk.device } : {}),
       ...(ld ? { device: ld.device } : {}),

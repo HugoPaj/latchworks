@@ -1,6 +1,7 @@
 // Deterministic local DRC autofix: repairs the common built-in DRC findings (off-grid edges,
 // exact cut sizes, minimum width and area, cut enclosure, same-net notches, spacing between
-// nets, latch-up tap distance) with small local edits, and maps foundry findings onto them.
+// nets, latch-up tap distance, process antenna) with small local edits, and maps foundry
+// findings onto them.
 //
 // Every fix is tried speculatively and kept only when the built-in DRC count strictly drops,
 // no short or open appears (extraction and ratsnest), and LVS does not get worse (when a
@@ -14,14 +15,15 @@ import { bboxOf, grow, overlaps, touches } from "./layout-spatial.ts";
 import { runDrc, type DrcViolation } from "./layout-drc.ts";
 import { computeRatsnest, extractLayout } from "./layout-extract.ts";
 import { runLvs, type LvsReport } from "./layout-lvs.ts";
-import { applyRouteSegments, assistRoute, drdSnapAndHalos, shapeNets } from "./layout-router.ts";
+import { applyRouteSegments, assistRoute, drdSnapAndHalos, routeWidthOn, routingStack, shapeNets } from "./layout-router.ts";
+import { addRouteSegment } from "./layout-route.ts";
 import { withUpdatedBounds } from "./layout-instance.ts";
 import { tieShapes } from "./layout-pcell.ts";
 
-export type AutofixRule = "off-grid" | "cut-size" | "width" | "area" | "enclosure" | "notch" | "spacing" | "tap-distance";
+export type AutofixRule = "off-grid" | "cut-size" | "width" | "area" | "enclosure" | "notch" | "spacing" | "tap-distance" | "antenna";
 
 /** Every rule the autofixer knows, in the order it works on them. */
-export const AUTOFIX_RULES: AutofixRule[] = ["off-grid", "cut-size", "width", "enclosure", "notch", "area", "spacing", "tap-distance"];
+export const AUTOFIX_RULES: AutofixRule[] = ["off-grid", "cut-size", "width", "enclosure", "notch", "area", "spacing", "tap-distance", "antenna"];
 
 /** A finding from a foundry deck (Magic, KLayout): its rule name, layer and where it is (nm). */
 export interface FoundryFinding {
@@ -45,7 +47,7 @@ export interface AutofixOptions {
   maxFixes?: number;
 }
 
-export type AutofixKind = "snap" | "resize-cut" | "widen" | "extend" | "enclose" | "bridge" | "nudge" | "trim" | "reroute" | "tap";
+export type AutofixKind = "snap" | "resize-cut" | "widen" | "extend" | "enclose" | "bridge" | "nudge" | "trim" | "reroute" | "tap" | "jump";
 
 export interface AutofixAction {
   rule: string;
@@ -256,7 +258,16 @@ export function autofixLayoutDrc(layout: LayoutCell, opts: AutofixOptions = {}):
       tried.clear();
       break;
     }
-    if (!done) reasons.set(key, { reason: `No local fix kept: ${why || "none of the edits helped"}.`, fix: v.rule === "spacing" ? `${v.fix} This needs a reroute or a placement change (assist_route around it, move a device).` : v.fix });
+    if (!done)
+      reasons.set(key, {
+        reason: `No local fix kept: ${why || "none of the edits helped"}.`,
+        fix:
+          v.rule === "spacing"
+            ? `${v.fix} This needs a reroute or a placement change (assist_route around it, move a device).`
+            : v.rule === "antenna"
+              ? `${v.fix} No jump to the next metal cleared it (a cumulative rule, or a net with no diffusion, needs a diode): draw an antenna diode on the net beside the gate, or route the net down to a diffusion before the long run.`
+              : v.fix,
+      });
   }
 
   for (const v of cur.drc) {
@@ -476,6 +487,54 @@ function proposals(v: DrcViolation, ctx: Ctx): Candidate[] {
               const without = withUpdatedBounds(L0, L0.shapes.filter((q) => q.id !== sid));
               const r = assistRoute(without, { net, from: { x: roundTo(from.x, g), y: roundTo(from.y, g) }, to: { x: roundTo(to.x, g), y: roundTo(to.y, g) }, startLayer: s.layer, endLayer: s.layer, width, maxNodes: 60_000 });
               return r.ok ? applyRouteSegments(without, r.segments) : null;
+            },
+          });
+        }
+      }
+      return out;
+    }
+    case "antenna": {
+      // Break the long run on its layer and jump the gap on the next metal up: the part that
+      // stays with the gate is short, and the rest joins it only when the upper metal is built.
+      // Tried near either end and in the middle (the gate may be on either side), on the longest
+      // editable wires of the island; the DRC, open/short and LVS checks pick one that clears it.
+      const stack = routingStack(L);
+      const upper = v.layer === "POLY" ? stack[0] : stack[stack.indexOf(v.layer) + 1];
+      if (!upper || (v.layer !== "POLY" && !stack.includes(v.layer))) return [];
+      const len = (s: LayoutRect) => Math.max(s.x2 - s.x1, s.y2 - s.y1);
+      const wires = v.shapes
+        .map(top)
+        .filter((s): s is LayoutRect => !!s && isAutofixEditable(s) && s.layer === v.layer && !s.points)
+        .sort((a, b) => len(b) - len(a) || (a.id < b.id ? -1 : 1))
+        .slice(0, 3);
+      const sp = ceilTo(L.rules.minSpacing[v.layer] ?? 3 * lam, g);
+      const pad = ceilTo(Math.max(routeWidthOn(L, upper), routeWidthOn(L, v.layer)), g) * 2;
+      for (const s of wires) {
+        const net = netFor(s);
+        if (!net) continue;
+        const horiz = s.x2 - s.x1 >= s.y2 - s.y1;
+        const a0 = horiz ? s.x1 : s.y1, a1 = horiz ? s.x2 : s.y2;
+        const across = roundTo(horiz ? (s.y1 + s.y2) / 2 : (s.x1 + s.x2) / 2, g);
+        const reach = 2 * pad + sp;
+        if (a1 - a0 < 2 * reach + sp) continue;
+        const centres = [a0 + reach, roundTo((a0 + a1) / 2, g), a1 - reach].map((c) => roundTo(c, g));
+        for (const c of [...new Set(centres)]) {
+          const gap1 = c - Math.floor(sp / 2 / g) * g, gap2 = gap1 + sp;
+          if (gap1 - a0 < pad || a1 - gap2 < pad) continue;
+          const pa = horiz ? { x: gap1 - pad / 2, y: across } : { x: across, y: gap1 - pad / 2 };
+          const pb = horiz ? { x: gap2 + pad / 2, y: across } : { x: across, y: gap2 + pad / 2 };
+          const sid = s.id;
+          out.push({
+            kind: "jump",
+            message: `Broke ${sid} (${LAYER[s.layer].label}) on net ${net} ${um(Math.min(gap1 - a0, a1 - gap2))} from its end and jumped the gap on ${LAYER[upper].label}, so the long run joins the gate only when ${LAYER[upper].label} is built.`,
+            remove: [sid],
+            add: [],
+            net,
+            make: (L0) => {
+              const first = horiz ? { ...s, x2: gap1 } : { ...s, y2: gap1 };
+              const second = { ...s, id: newShapeId("af"), ...(horiz ? { x1: gap2 } : { y1: gap2 }) };
+              const cut = withUpdatedBounds(L0, [...L0.shapes.filter((q) => q.id !== sid), first, second]);
+              return addRouteSegment(cut, { net, layer: upper, points: [pa, pb], startLayer: v.layer, endLayer: v.layer, gridUm: g / 1000 });
             },
           });
         }

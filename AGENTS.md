@@ -57,6 +57,8 @@ node tools/cli.ts export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|
 node tools/cli.ts migrate <projectDir> --to <pdkId> --out <dir>
 node tools/cli.ts import-gds <file.gds|file.oas> --pdk <pdkId> [--cell name] [--map 81/4=MET2,...] [--json]
 node tools/cli.ts padring <projectDir> [--cell name] [--pads S:analog:in,E:vdd,...] [--die WxH] [--supply net] [--ground net] [--no-seal] [--check id] [--out dir] [--save | --remove] [--json]
+node tools/cli.ts harness <projectDir> [--cell name] [--harness id] [--pins ua[0]=in,...] [--power VPWR=vdd,VGND=0] [--check id] [--out dir] [--save | --remove] [--json]
+node tools/cli.ts place   <projectDir> [--cell parent] (--child name [--at x,y] [--id name] [--rot 0|90|180|270] [--mirror] [--nets a=b,...] | --id name --array RxC [--pitch x,y] [--nets a=b{i},...] [--names pattern] | --delete name) [--save] [--json]
 node tools/cli.ts diff-layout <projectBefore> <projectAfter> [--cell name] [--include-fill] [--svg out.svg] [--json]
 node tools/cli.ts em      <projectDir> [--cell name] [--solver openems|palace|fasthenry|rlc] [--fstart GHz] [--fstop GHz] [--points n] [--export-only] [--no-substrate-c] [--out dir] [--json]
 node tools/cli.ts addons  [list|status|install <id>|remove <id>] [--archive file.tar.gz] [--json]
@@ -70,7 +72,8 @@ Mask layers, design rules, parasitics and the foundry decks come from the `layou
 of each `pdks/<id>/pdk.json` ([docs/pdk-package-format.md](docs/pdk-package-format.md)).
 `core/layout.ts` is the entry every importer uses; it holds no code of its own and re-exports
 the split pure modules: `core/layout-types.ts` (layers, `deriveRules`, `maskLayer`),
-`core/layout-spatial.ts` (geometry, `SpatialIndex`, `flattenLayout`), `core/layout-extract.ts`,
+`core/layout-spatial.ts` (geometry, `SpatialIndex`: a grid with coarser levels for long shapes, so
+a query never scans every large one; `flattenLayout`), `core/layout-extract.ts`,
 `core/layout-drc.ts`, `core/layout-lvs.ts`, `core/layout-gds.ts`, and the PCell generator:
 `core/layout-pcell.ts` (the unit `Builder`, ties, `tieShapes`), `core/layout-mos.ts`
 (transistor strips, matched pairs, guard rings), `core/layout-passives.ts` (resistors, plate
@@ -87,7 +90,12 @@ builds a job (files, steps, outputs) for Magic DRC, KLayout DRC, Netgen LVS or K
 LVS (`layout.signoff.klayoutLvs`: GF180MCU and IHP SG13G2, so both run DRC and LVS with KLayout
 alone) and
 reads the result; a backend only runs it: `runSignoffJob` in `core/physical-tools.ts`
-(CLI, MCP server, dev backend) and `app/src-tauri/src/signoff.rs` (desktop app). The
+(CLI, MCP server), `runSignoffJobAsync` there (dev backend: an `AbortSignal` stops it) and
+`app/src-tauri/src/signoff.rs` (desktop app). In the app each deck run is a job in the Jobs tab
+(`runSignoff` in `layout-store.ts`, one after another); Cancel (the job, or the deck's row in
+Verify) calls the backend's `cancel` with the job's name (`SignoffJob.job`), which kills the
+program, and the run comes back `cancelled` (`readSignoffRun`: status `cancelled`, with what to
+do). The
 decks are installed by `npm run setup` into `<pdk data>/tech` and bundled into
 `resources/pdk-data/<id>/tech` (foundry cell files over 1 MB, such as the IHP pad library,
 as Brotli `<file>.br`, unpacked by `readTechFile` in `core/pdk-node.ts` and by
@@ -149,8 +157,16 @@ exactly that many findings per placement inside the cell and none outside: `buil
 the record on each placement (`SignoffFoundryCell.expected`) and `readSignoffRun` passes the run
 when every placement matches it exactly (count and rules, `foundryRecord`; findings marked
 `foundryRecorded`) and fails it with expected against found otherwise, so the app, the CLI exit
-code and the MCP results follow `clean` (the engine tests hold every run to it; IHP's pad cells
-record none, their count depends on their neighbours). A cell with `upright` refuses a quarter turn
+code and the MCP results follow `clean` (the engine tests hold every run to it). A fixed cell
+whose findings depend on its neighbours records them on the cell itself
+(`layout.cells.<id>.foundryFindings.<check>`): `findings` by rule and box in the cell's own
+coordinates (`cellLocalBox` turns a run's box back; IHP's supply pads under Magic DRC) and
+`devices`, KLayout LVS device differences by class with the layout's and the schematic's values
+(`klayoutLvsDeviceDifferences` reads them from the lvsdb, `lvsDeviceRecord` matches the layout
+side inside the placement and the schematic side from the records, each exactly; IHP's merged
+substrate ties of the supply pads). A KLayout LVS chip run whose core matches and whose every
+device difference is recorded is clean; anything else fails with expected against found. The
+records hold for the ring the engine test draws, and its three wrong rings fail both decks. A cell with `upright` refuses a quarter turn
 (`refuseQuarterTurn`), and `deviceOrientationNote` says so before (properties panel, the layout's
 side panel, MCP `get_pdk_devices`). A `withheld` value simulates with a warning
 (`withheldValueWarning`: checks and netlist) and stays an error for layout, sign-off and the
@@ -162,7 +178,15 @@ The generator makes a placed sub-cell of every block whose subcircuit the circui
 `flattenLayout` copies the placements in (ids `X1/…`), and extraction, DRC, LVS, PEX and the
 ratsnest work on that; the schematic side is `flattenBlocks`. GDSII and OASIS keep one
 structure per cell, but the foundry decks are given a flattened GDS. Placing, moving,
-turning, mirroring and updating placements are pure functions in `core/layout-hierarchy.ts`;
+turning, mirroring, arraying (`arrayRef`: rows x columns of one placement, each copy a real
+instance with its own name and, with `{r}`/`{c}`/`{i}` in `nets`, its own nets; `defaultRefPitch`
+keeps the copies a layer spacing apart) and updating placements are pure functions in
+`core/layout-hierarchy.ts`; a placed cell is also a `LayoutItem` (`kind: "ref"`), so
+`alignItems`, `distributeItems` and `translateItems` in `core/layout-edit.ts` arrange it with
+shapes and devices. By hand: the app (Insert → Cell, Edit → Array on a selected placed cell,
+Shift+click or a box to select several, `selectedRefIds` in `layout-store.ts`), the CLI's `place`,
+and MCP `patch_layout` ops `place_cell`, `remove_placement`, `set_placement`, `array_placement`,
+`align` and `distribute`;
 `test/layout-hierarchy.test.ts` keeps them DRC/LVS/PEX-clean on every PDK, the "placed
 sub-cells" tests in `test/signoff-engine.test.ts` run the foundry decks on them, and
 `app/test/hierarchy.e2e.ts` drives place, descend and return in the UI.
@@ -180,8 +204,17 @@ Fill (one undo step) and the decks. `test/chip-finishing.test.ts` covers MIM cap
 density, fill, the CLI, the MCP tools and the antenna/density parsers on captured output;
 the "fill … clean" and "Antenna" tests in `test/signoff-engine.test.ts` run the real decks;
 `app/test/finishing.e2e.ts` drives it in the UI (GF180MCU and IHP SG13G2). MIM capacitors
-are drawn from `layout.devices.<id>.mim`; the devices still drawn as placeholders are listed in
-docs/pdk-package-format.md and README.md.
+are drawn from `layout.devices.<id>.mim`, MOS varactors from `mosVaractor` (one gate across an
+N-well tie) and `varactorPair` (two poly combs; the buried layer written around the well marks
+the core, and extraction measures w inside it), a Schottky diode from `schottky` (an n+ cathode
+and an unimplanted anode under the diode marker, a substrate ring around the deep N-well the
+package writes around that marker; `bareIn` exempts the anode from the implant rule). No device
+of the three packages is a placeholder now. A device a check cannot compare (`uncompared`: IHP's
+varactor in Netgen, which skips the Verilog-A line Magic writes for it) is left out of that
+check's schematic (`job.uncompared`), and `readSignoffRun` says so in the summary and note; a
+KLayout LVS schematic C line with four nets and a numeric one is wrapped in a subcircuit the deck
+flattens (its reader takes at most three nets on a C line). The "LVS decks flag" tests in
+`test/signoff-engine.test.ts` hold a wrong varactor or Schottky diode to failing.
 
 Pad ring and seal ring: `core/pad-ring.ts` (pure; the entry, which plans and places the ring
 and re-exports `core/pad-ring-package.ts` (`chipFinishing`, pad sides), `core/pad-ring-drawn.ts`
@@ -222,6 +255,29 @@ from Magic and Netgen and KLayout's chip result in `test/fixtures/signoff`), the
 test in `test/track5-mcp-agent.test.ts`, the "pad ring" tests in `test/signoff-engine.test.ts`
 (real decks, IHP: the chip through every deck, and a pad on the wrong net, a pad missing and a
 pad of the wrong kind that black-box LVS must fail), and `app/test/pad-ring.e2e.ts` (IHP and SKY130).
+
+Shuttle harness: `core/harness.ts` (pure) places a core in a shuttle's user area the package
+declares (`layout.harnesses`: outline, every pin of the template's frame with its layer and
+direction, the supply names, routing layers, the shuttle's own requirements; SKY130 and GF180MCU
+declare Tiny Tapeout's analog tile, `tt_analog_1x2.def`). `parseDefPins` reads the template DEF
+(pins placed with their orientation, layer names mapped through `layout.layers[*].name`),
+`harnessFrameProblems` compares it with the declared frame (setup downloads the file, pinned in
+`sources.lock.json`, and fails on any difference; `test/fixtures/harness` holds copies),
+`suggestHarnessConnections` wires the core's signal ports to the analog pins, and
+`placeInHarness` draws the outline, every frame pin, the wiring (the pad ring's router:
+`routeHookups`, `checkRouteWires` in `core/pad-ring-route.ts`) and the core's supply pins under
+the template's names, with `LayoutCell.harness` holding the choice; `harnessCore` takes the core
+back and `harnessCircuit` gives the decks the schematic with the core's nets named as wired
+(`buildSignoffJob` uses it). The built-in LVS on a harness compares the core and adds
+`checkHarnessWiring` (`core/chip-ring.ts`); the precheck has a `harness` item and checks the
+area's outline. The power stripes are not drawn (the notes say so). CLI `harness`, MCP
+`harness`, and in the app the Shuttle Harness tab of the Pad Ring dialog (`HarnessForm` in
+`app/src/ui/PadRing.tsx`; Layout → Chip → Harness; store actions `placeInHarness` /
+`removeHarness`, one undo step each). Tests: `test/harness.test.ts` (frame against the fixtures,
+DEF orientation, placement DRC/LVS-clean on both packages, wrong wiring, precheck, CLI), the MCP
+`harness` test in `test/track5-mcp-agent.test.ts`, and the "harness" tests in
+`test/signoff-engine.test.ts` (every DRC, LVS and antenna deck clean; pins named the other way
+round fail LVS).
 
 Fixed foundry cells (`layout.cells` in a package, `layout.devices.<id>.cell`): the SKY130 and
 GF180MCU bipolars are placed as the foundry's own GDS structures. `core/foundry-cells.ts`
@@ -271,7 +327,10 @@ both KLayout decks count a shorted transistor as a device). Guard rings take the
 contact pitch and clearance from the rules; `guardRings: "double"` adds the opposite ring (an
 N-well ring on the supply around NMOS, a substrate ring on ground around PMOS). Dummy resistors
 copy their neighbour's poly (`dummyResistor`), and the metal-3 channel's tracks come from
-`channelGeometry`. The built-in DRC also checks notches inside one piece of metal,
+`channelGeometry`. A metal-2 riser whose net has a diffusion and which would trip the antenna
+rule (`runAntennaCheck` on the drawn cell, up to three passes) is drawn as a bridge instead: a
+short riser to a metal-3 landing in a band under the channel, then metal 4 up to its track, so
+the long run joins the gate only after a diffusion has. The built-in DRC also checks notches inside one piece of metal,
 corner-to-corner spacing, `rules.layerSpacing`, `rules.wideSpacing` and the process antenna
 (`rules.antenna`, layer by layer bottom up; `cumulative` over the whole net), and exempts a
 `pin` only where its foundry cell's keep-out covers it. `test/physical-blind-spots.test.ts`.
@@ -292,6 +351,18 @@ one device with its overrides) and abuts two transistors (`abutInstances`). In t
 inspector (Q), and the toolbar and ribbon show "Update from schematic" with a badge while the
 two differ. Tests: `test/layout-modgen-constraints.test.ts` and `test/layout-eco.test.ts`
 (DRC- and LVS-clean on every PDK), `app/test/layout-xl.e2e.ts` in the UI.
+
+The layout's heavy work runs in one worker (`app/src/model/drc.worker.ts`, reached only through
+`layout-worker.ts`'s `runInWorker`; the messages are in `layout-worker-protocol.ts`): the live DRC,
+the extraction with its flightlines and ratsnest (`requestAnalysis` after each edit; the canvas
+draws the ratsnest, net names, marked nets and DRD halos from `LayoutState.analysis`, the last
+one, until the edited layout's arrives), the built-in LVS (`runLvsNow`), the PEX extraction
+(`extractPex`) and the live spec budget's fast parasitics. A layout is sent once and named by a
+key after that (the worker holds the last three); without a worker (or when a request does not
+clone) the work runs on the main thread. A click that needs a net now (`layoutExtraction`) uses
+the worker's extraction when it is of the same layout object, else extracts.
+`test/layout-scale.test.ts` (in `npm run test:engine`) holds moving a device, extraction, the
+built-in DRC and the PEX of a 2 000-transistor chain to budgets and to growth with the layout.
 
 The layout UI: `app/src/screens/LayoutWorkspace.tsx` is the screen (toolbar, dialogs,
 keyboard shortcuts); `LayoutCanvas.tsx` the interactive canvas (it sets
@@ -337,7 +408,8 @@ Tests:
 Layout copilot (agents drive the layout engine with intent, verified at every step):
 - `core/layout-autofix.ts` (pure, re-exported by `layout.ts`): `autofixLayoutDrc` repairs
   built-in DRC findings (off-grid, cut size, width, area, enclosure, notch, spacing,
-  tap distance) with local edits to routed and hand-drawn shapes, or metal added beside the
+  tap distance, antenna: a long run broken near either end or in the middle and the gap jumped on
+  the next metal up) with local edits to routed and hand-drawn shapes, or metal added beside the
   device's own; device geometry (gates, channels, diffusion) is never edited. A fix is kept
   only when the DRC count strictly drops, no short or open appears and LVS does not get
   worse; the result lists every action and every skip with why and what to do. Foundry
@@ -365,8 +437,8 @@ Live spec budget (edit → live PEX → spec risk):
   `predictSpecRisk` (linear estimate, ok / tight / risk, top drivers, a HUD line for a wire being
   drawn); `checkParasiticMismatch` (diff pairs and symmetric devices, no simulation);
   `estimateSupplyRisk` (IR drop / EM from cached operating-point currents).
-- App: `drc.worker.ts` also answers `{ kind: "pex-fast" }` (and keeps the incremental state per
-  cell); `app/src/model/pex-budget-store.ts` schedules it on layout edits, holds calibrations,
+- App: the layout worker also answers `fast-pex` (`runInWorker`; it keeps the incremental state
+  per cell); `app/src/model/pex-budget-store.ts` schedules it on layout edits, holds calibrations,
   Auto-verify (SPICE after 1.5 s still, a job in `jobs-store.ts`) and the HUD's preview warnings;
   `app/src/screens/SpecBudgetBar.tsx` is the strip under the routing bar (shown only with a
   calibration, matched nets, or "Show strip" in the PEX drawer); `SpecBudgetSection` in
@@ -577,7 +649,7 @@ release, never over the old one. Tests: `test/addons.test.ts` (stand-in fetch, n
 
 ## MCP server
 
-`tools/mcp-server.ts` (stdio) exposes 31 tools to MCP clients, with strict single-type JSON
+`tools/mcp-server.ts` (stdio) exposes 32 tools to MCP clients, with strict single-type JSON
 Schemas and metadata defined in `tools/mcp-schemas.ts` (and `outDir` path containment
 enforced by `resolveOutDir` in `tools/mcp-core.ts` / `safeExportPath`). `mcp-server.ts`
 creates the server and runs the command line, and re-exports the public API; the rest is split

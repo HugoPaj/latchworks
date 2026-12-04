@@ -142,7 +142,7 @@ const LAYOUT_TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
     groups: [
       { label: "Verify", items: ["lay-drc", "lay-lvs", "lay-density", "lay-signoff"] },
       { label: "PEX", items: ["lay-pex", "lay-heatmaps", "lay-post-specs"] },
-      { label: "Chip", items: ["lay-padring", "lay-padring-remove", "lay-fill", "lay-unfill"] },
+      { label: "Chip", items: ["lay-padring", "lay-harness", "lay-padring-remove", "lay-fill", "lay-unfill"] },
       { label: "Panel", items: ["lay-panel", "comments"] },
     ],
   },
@@ -230,7 +230,7 @@ function layoutButtonMask(l: LayoutState, id: string, cellId: string, descended:
   let disabled: boolean = !LAYOUT_NO_LAYOUT_OK.has(id) && !hasLayout;
   if (!disabled) {
     if (id === "lay-rotate" || id === "lay-flip") disabled = !l.selectedInstance && !l.selectedRef;
-    else if (id.startsWith("lay-align-") || id.startsWith("lay-distribute-")) disabled = l.selected.length === 0 && !l.selectedInstance;
+    else if (id.startsWith("lay-align-") || id.startsWith("lay-distribute-")) disabled = l.selected.length === 0 && !l.selectedInstance && !l.selectedRef;
     else if (id === "lay-array" || id === "lay-delete") disabled = l.selected.length === 0 && !l.selectedRef;
     else if (id === "lay-undo") disabled = (l.past[cellId]?.length ?? 0) === 0;
     else if (id === "lay-redo") disabled = (l.future[cellId]?.length ?? 0) === 0;
@@ -610,7 +610,7 @@ function LayoutInsert() {
           ))}
           <hr />
           <p className="menu-title">Chip &amp; RF</p>
-          {(["lay-padring", "lay-rf-device", "lay-rf-probe"] as const).map((id) => (
+          {(["lay-padring", "lay-harness", "lay-rf-device", "lay-rf-probe"] as const).map((id) => (
             <CommandMenuItem key={id} id={id} close={close} />
           ))}
         </div>

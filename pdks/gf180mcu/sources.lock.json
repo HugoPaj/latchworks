@@ -86,5 +86,6 @@
   "https://raw.githubusercontent.com/fossi-foundation/globalfoundries-pdk-libs-gf180mcu_fd_pr/ad8d90a375cc3d2d55e3d7b78f42e96964654e75/cells/klayout/pymacros/cells/bjt/pnp_10p00x10p00.gds": "7bd08a2c0ca61a59108bc26c1ebc1d00d3fb339e3d00d19262eb08bb62fd3733",
   "https://raw.githubusercontent.com/fossi-foundation/globalfoundries-pdk-libs-gf180mcu_fd_pr/ad8d90a375cc3d2d55e3d7b78f42e96964654e75/cells/klayout/pymacros/cells/bjt/pnp_05p00x05p00.gds": "59e36ad406b03027054754627051686ea5a605f045d1a8f164e877a4da3008a9",
   "https://raw.githubusercontent.com/fossi-foundation/globalfoundries-pdk-libs-gf180mcu_fd_pr/ad8d90a375cc3d2d55e3d7b78f42e96964654e75/cells/klayout/pymacros/cells/bjt/pnp_10p00x00p42.gds": "971738acb17a5d63795c825a75e17d64dd61842e01e673b64198bf1ff7f31a09",
-  "https://raw.githubusercontent.com/fossi-foundation/globalfoundries-pdk-libs-gf180mcu_fd_pr/ad8d90a375cc3d2d55e3d7b78f42e96964654e75/cells/klayout/pymacros/cells/bjt/pnp_05p00x00p42.gds": "0d14324ee79eae6cac43a56b815c737621bd0461e1dcd13895da6b1001619c4e"
+  "https://raw.githubusercontent.com/fossi-foundation/globalfoundries-pdk-libs-gf180mcu_fd_pr/ad8d90a375cc3d2d55e3d7b78f42e96964654e75/cells/klayout/pymacros/cells/bjt/pnp_05p00x00p42.gds": "0d14324ee79eae6cac43a56b815c737621bd0461e1dcd13895da6b1001619c4e",
+  "https://raw.githubusercontent.com/TinyTapeout/tt-support-tools/53ac72e47ea11d042505263ca35e0a7683d12a86/tech/gf180mcuD/def/analog/tt_analog_1x2.def": "482a4daa330ae746487a5b43fd40bec12284885fd3039410308f6aa87e03756e"
 }

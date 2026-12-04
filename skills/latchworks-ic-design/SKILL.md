@@ -79,7 +79,8 @@ Make risky changes in an experiment (below), not on the live design.
    clusters, LVS, top parasitics, `next` steps; `violationIndex`, `net` or `device` crops the
    SVG). Edit with one atomic `patch_layout` (`route_diff_pair`, `mirror_route`, `route_bus`,
    `assist_route`, `shield_net`, `abut`, `regenerate_device`, `update_from_schematic`,
-   `fix_drc`, ...): a failing op, an LVS regression or more DRC violations roll the whole
+   `fix_drc`, ...; blocks by hand with `place_cell`, `array_placement`, `align`,
+   `distribute`, `set_placement`, `remove_placement`): a failing op, an LVS regression or more DRC violations roll the whole
    patch back with the reason, so read it and resend. `fix_drc` repairs off-grid, width,
    area, enclosure, notch, spacing and tap-distance findings deterministically and lists what
    it could not fix; feed foundry deck findings to it with `foundry`. Use `save: true` to

@@ -365,10 +365,27 @@ export const sourceShapeId = (id: string) => id.replace(/~\d+$/, "");
 
 const MAX_BINS_PER_SHAPE = 64;
 
-/** Bucket grid for "which shapes are near this box" queries, with an overflow bucket for huge shapes (rails/rings). */
+/** Coarse cells per side a large shape may span on its own level of the index. */
+const LARGE_CELLS = 8;
+/** One number per bin (i, j): exact for |j| < 2^31 and |i| < 2^20. */
+const binKey = (i: number, j: number) => i * 4294967296 + j;
+
+interface LargeEntry<T> { it: T; seq: number }
+interface LargeLevel<T> { sx: number; sy: number; cells: Map<number, LargeEntry<T>[]> }
+
+/**
+ * Bucket grid for "which shapes are near this box" queries. A shape spanning more than
+ * MAX_BINS_PER_SHAPE bins (a rail, a ring, a channel track) goes on a coarser grid of its own
+ * proportions instead, so a long layout's many long wires are not all scanned by every query.
+ * `query` gives every shape in the bins the box reaches (in bin order, then insertion order),
+ * then the large shapes the box touches, in the order they were inserted.
+ */
 export class SpatialIndex<T extends Box> {
-  bins = new Map<string, T[]>();
-  large: T[] = [];
+  bins = new Map<number, T[]>();
+  levels = new Map<number, LargeLevel<T>>();
+  /** Large shapes that fit no level (a coordinate that is not finite): scanned by every query. */
+  huge: LargeEntry<T>[] = [];
+  largeCount = 0;
   items: T[];
   bin: number;
   constructor(items: T[], bin = 2000) {
@@ -379,16 +396,38 @@ export class SpatialIndex<T extends Box> {
   insert(it: T) {
     const ix1 = Math.floor(it.x1 / this.bin), ix2 = Math.floor(it.x2 / this.bin);
     const iy1 = Math.floor(it.y1 / this.bin), iy2 = Math.floor(it.y2 / this.bin);
-    if ((ix2 - ix1 + 1) * (iy2 - iy1 + 1) > MAX_BINS_PER_SHAPE) {
-      this.large.push(it);
+    const nx = ix2 - ix1 + 1, ny = iy2 - iy1 + 1;
+    if (nx * ny > MAX_BINS_PER_SHAPE) {
+      this.insertLarge(it, nx, ny);
       return;
     }
     for (let i = ix1; i <= ix2; i++)
       for (let j = iy1; j <= iy2; j++) {
-        const k = `${i},${j}`;
+        const k = binKey(i, j);
         const list = this.bins.get(k);
         if (list) list.push(it);
         else this.bins.set(k, [it]);
+      }
+  }
+  private insertLarge(it: T, nx: number, ny: number) {
+    const entry = { it, seq: this.largeCount++ };
+    if (!Number.isFinite(nx) || !Number.isFinite(ny)) {
+      this.huge.push(entry);
+      return;
+    }
+    const p = nx > LARGE_CELLS ? Math.ceil(Math.log2(nx / LARGE_CELLS)) : 0;
+    const q = ny > LARGE_CELLS ? Math.ceil(Math.log2(ny / LARGE_CELLS)) : 0;
+    const lk = p * 64 + q;
+    let level = this.levels.get(lk);
+    if (!level) this.levels.set(lk, (level = { sx: this.bin * 2 ** p, sy: this.bin * 2 ** q, cells: new Map() }));
+    const cx1 = Math.floor(it.x1 / level.sx), cx2 = Math.floor(it.x2 / level.sx);
+    const cy1 = Math.floor(it.y1 / level.sy), cy2 = Math.floor(it.y2 / level.sy);
+    for (let i = cx1; i <= cx2; i++)
+      for (let j = cy1; j <= cy2; j++) {
+        const k = binKey(i, j);
+        const list = level.cells.get(k);
+        if (list) list.push(entry);
+        else level.cells.set(k, [entry]);
       }
   }
   query(b: Box): T[] {
@@ -396,11 +435,26 @@ export class SpatialIndex<T extends Box> {
     const by1 = Math.floor(b.y1 / this.bin), by2 = Math.floor(b.y2 / this.bin);
     const seen = new Set<T>();
     for (let i = bx1; i <= bx2; i++)
-      for (let j = by1; j <= by2; j++)
-        for (const it of this.bins.get(`${i},${j}`) ?? []) seen.add(it);
-    for (const it of this.large) {
-      if (it.x1 <= b.x2 && b.x1 <= it.x2 && it.y1 <= b.y2 && b.y1 <= it.y2) seen.add(it);
+      for (let j = by1; j <= by2; j++) {
+        const list = this.bins.get(binKey(i, j));
+        if (list) for (const it of list) seen.add(it);
+      }
+    if (!this.largeCount) return [...seen];
+    const hit = (it: T) => it.x1 <= b.x2 && b.x1 <= it.x2 && it.y1 <= b.y2 && b.y1 <= it.y2;
+    const found: LargeEntry<T>[] = [];
+    const got = new Set<number>();
+    for (const e of this.huge) if (hit(e.it)) { got.add(e.seq); found.push(e); }
+    for (const level of this.levels.values()) {
+      const cx1 = Math.floor(b.x1 / level.sx), cx2 = Math.floor(b.x2 / level.sx);
+      const cy1 = Math.floor(b.y1 / level.sy), cy2 = Math.floor(b.y2 / level.sy);
+      for (let i = cx1; i <= cx2; i++)
+        for (let j = cy1; j <= cy2; j++) {
+          const list = level.cells.get(binKey(i, j));
+          if (list) for (const e of list) if (!got.has(e.seq) && hit(e.it)) { got.add(e.seq); found.push(e); }
+        }
     }
+    if (found.length > 1) found.sort((x, y) => x.seq - y.seq);
+    for (const e of found) seen.add(e.it);
     return [...seen];
   }
 }

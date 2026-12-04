@@ -210,6 +210,20 @@ export interface ChipPad {
  * Set on a chip made by `generatePadRing`: the die, the core it was made around, the pads and
  * whether a seal ring was drawn. Density, fill, tapeout and LVS read it.
  */
+/** A core placed in a shuttle's user area (`core/harness.ts`). */
+export interface HarnessPlacement {
+  /** Key of the package's `layout.harnesses`. */
+  id: string;
+  label: string;
+  die: Box;
+  /** Placement id of the core. */
+  core: string;
+  /** Harness pin -> the core net wired to it. */
+  connections: Record<string, string>;
+  /** Harness supply or ground net -> the core net brought out under that name. */
+  power: Record<string, string>;
+}
+
 export interface ChipRing {
   die: Box;
   /** Placement id of the core. */
@@ -396,6 +410,8 @@ export interface LayoutCell {
   layoutConstraints?: LayoutConstraint[];
   /** Set on a layout made by `generateRfProbeFrame` (`core/pad-ring-rf.ts`): the RF probe pads around a placed core. */
   rfProbe?: RfProbeFrameInfo;
+  /** Set on a layout made by `placeInHarness` (`core/harness.ts`): the core placed in a shuttle's user area. */
+  harness?: HarnessPlacement;
   /**
    * Set when the geometry only stands in for the real thing (the digital flow's abstract standard
    * cells): what it is. The tapeout precheck never passes such a layout.
@@ -464,6 +480,8 @@ export interface EnclosureRule {
   only?: "pmos" | "tap";
   /** Only check inner shapes that overlap this layer (a contact on poly, a contact on diffusion). */
   where?: LayerName;
+  /** Exempt an inner shape inside this marker layer that none of the outer layers touch (the foundry's own exception: an unimplanted Schottky anode). */
+  bareIn?: LayerName;
   note: string;
 }
 
@@ -477,6 +495,8 @@ export interface DrcRules {
   minArea: Partial<Record<LayerName, number>>;
   /** Cut layers whose cuts must be exactly this size (nm). */
   cutSize?: Partial<Record<LayerName, number>>;
+  /** Slot cuts a device of the package may also draw on a cut layer: [width, length] in nm, either way round (a resistor head's `contactSlot`). */
+  cutSlots?: Partial<Record<LayerName, [number, number][]>>;
   /** Manufacturing grid in nm (5 when absent). */
   grid?: number;
   /** "pdk": the PDK package's own rules; "scalable": lambda rules for a package without them. */
@@ -569,9 +589,18 @@ export function deriveRules(pdk: Pdk): DrcRules {
       minSpacing: pick(pl.rules.spacing),
       minEnclosure: pl.rules.enclosure
         .filter((r) => isLayer(r.inner) && r.outer.every(isLayer))
-        .map((r) => ({ inner: r.inner as LayerName, outer: r.outer as LayerName[], value: r.value, ...(r.ends !== undefined ? { ends: r.ends } : {}), ...(r.only ? { only: r.only } : {}), ...(r.where && isLayer(r.where) ? { where: r.where } : {}), note: r.note })),
+        .map((r) => ({ inner: r.inner as LayerName, outer: r.outer as LayerName[], value: r.value, ...(r.ends !== undefined ? { ends: r.ends } : {}), ...(r.only ? { only: r.only } : {}), ...(r.where && isLayer(r.where) ? { where: r.where } : {}), ...(r.bareIn && isLayer(r.bareIn) ? { bareIn: r.bareIn } : {}), note: r.note })),
       minArea: pick(pl.rules.area),
       cutSize,
+      ...(Object.values(pl.devices ?? {}).some((d) => d.contactSlot && isLayer(d.contactSlot.layer))
+        ? {
+            cutSlots: Object.values(pl.devices ?? {}).reduce<Partial<Record<LayerName, [number, number][]>>>((acc, d) => {
+              const s = d.contactSlot;
+              if (s && isLayer(s.layer) && !(acc[s.layer] ?? []).some(([w, l]) => w === s.width && l === s.length)) acc[s.layer] = [...(acc[s.layer] ?? []), [s.width, s.length]];
+              return acc;
+            }, {}),
+          }
+        : {}),
       deviceWell: Object.fromEntries(Object.entries(pl.devices ?? {}).filter(([, d]) => d.well !== undefined).map(([id, d]) => [id, d.well!])),
       deviceWellSpacing: Object.fromEntries(Object.entries(pl.devices ?? {}).filter(([, d]) => d.wellSpacing !== undefined).map(([id, d]) => [id, d.wellSpacing!])),
       ...(pl.rules.tapDistance?.length ? { tapDistance: pl.rules.tapDistance.map((r) => ({ tie: r.tie, value: r.value, ...(r.devices ? { devices: [...r.devices] } : {}), note: r.note })) } : {}),

@@ -6,8 +6,8 @@
 // alone (twice in parallel, m=2) and beside an inverter. A layout with placed sub-cells (two
 // NAND2 blocks beside the parent's own transistors, one turned and mirrored) is given to the
 // decks flattened and must be clean too. On a package with a pad library (IHP SG13G2) the
-// inverter with its pad ring, bond pads and seal ring goes through every DRC and LVS deck;
-// results that are not clean for a reason outside Latchworks are listed in KNOWN_PAD_RING.
+// inverter with its pad ring, bond pads and seal ring goes through every DRC and LVS deck,
+// passing only with exactly the findings the package records inside the foundry's cells.
 //
 // Needs the decks (`npm run setup`) and the programs on PATH (or LATCHWORKS_MAGIC /
 // LATCHWORKS_KLAYOUT / LATCHWORKS_NETGEN). A check whose program is not installed is
@@ -35,24 +35,17 @@ import type { LayoutCell } from "../core/layout-types.ts";
 import { generatePadRing, suggestPads } from "../core/pad-ring.ts";
 import { foundryGdsBytes, missingFoundryFiles } from "../core/foundry-cells.ts";
 import { refBoxOf } from "../core/layout-spatial.ts";
+import { placeInHarness, suggestHarnessConnections } from "../core/harness.ts";
 
 /**
- * Pad-ring results that are not clean for a reason outside Latchworks, by "<pdk>/<check>". The
- * test still runs and checks that the report says so: "magic-cells" means findings inside the
- * foundry's own I/O cells only (nothing of ours is flagged, and the report labels them as the
- * foundry's); "klayout-cells" means the core alone matches and every device difference of the
- * full chip lies inside the foundry's pad cells, and the report says that with the numbers.
+ * Pad-ring results that are not clean for a reason outside Latchworks, by "<pdk>/<check>" (none
+ * now). IHP's Magic DRC flags its own I/O cells where they abut, and its KLayout LVS compares the
+ * ring cells' merged substrate-tie areas exactly with the CDL's per-cell values; the package
+ * records exactly those (`layout.cells.<id>.foundryFindings`: each Magic finding by rule and box
+ * in the cell, each KLayout device difference by class and values), so the chip passes with them
+ * marked `foundryRecorded`, and the negative tests below hold a ring that is wrong to failing.
  */
-const KNOWN_PAD_RING: Record<string, string> = {
-  // 4 findings, 0.34 µm × 22.33 µm, at the edges of the pad cells 65–87.33 µm from their bond edge. Not recorded in the package:
-  // the count per cell depends on its neighbours (alone, IOPadVdd gives 2, IOPadIn 1, IOPadVss 108, IOPadOut4mA 114), so the check fails.
-  "ihp-sg13g2/drc-magic": "magic-cells: Magic's IHP tech file reports \"Can't overlap those layers\" inside IHP's own pad cells",
-  // The deck compares substrate-tie areas exactly (no tolerance, unlike its diodes' 1 %). Where the ring cells abut, their
-  // ties merge into areas that differ from the CDL's per-cell values (vss 243.2736 vs 242.835 µm², iovss 76581.67 vs
-  // 76448.92 µm²), so it reports 3 devices of another size and, from them, 8 differences; the same without the seal ring.
-  // The deck has no black-box option (its variables are listed in docs/pdk-package-format.md).
-  "ihp-sg13g2/lvs-klayout": "klayout-cells: IHP's deck compares the ring cells' merged substrate-tie areas exactly with the CDL's per-cell values (0.18 % apart)",
-};
+const KNOWN_PAD_RING: Record<string, string> = {};
 
 const ids = process.env.LATCHWORKS_PDKS ? process.env.LATCHWORKS_PDKS.split(",") : listPdkIds();
 const required = !!process.env.LATCHWORKS_SIGNOFF_REQUIRED;
@@ -207,10 +200,21 @@ function chain(pdk: Pdk, devices: Pdk["devices"], from: string, to: string, para
     for (const p of d.pins) {
       if (p.role === "substrate" || p.role === "bulk" || substrate.has(p.name)) conn[p.name] = "0";
       else if (junction?.other === "substrate" && p.role !== junction.terminal) conn[p.name] = "0";
+      else if (junction?.other === "wellBeside" && p.role === "anode") conn[p.name] = "0"; // the anode is the substrate
       else conn[p.name] = ends.shift() ?? "0";
     }
-    return { id: `X${i + 1}`, device: d.id, conn, params };
+    return { id: `X${i + 1}`, device: d.id, conn, params: { ...provenParams(pdk, d), ...params } };
   });
+}
+
+/** For a device signed off except at some values (`signoffExcept`), the first offered value of each such parameter that is proven. */
+function provenParams(pdk: Pdk, d: Pdk["devices"][number]): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const [k, e] of Object.entries(pdk.layout?.devices?.[d.id]?.signoffExcept ?? {})) {
+    const v = (d.params[k]?.choices ?? []).find((c) => !e.values.includes(c));
+    if (v !== undefined) out[k] = v;
+  }
+  return out;
 }
 
 for (const id of ids) {
@@ -250,9 +254,59 @@ for (const id of ids) {
         assertSignedOff(pdk, layout, c.check, rep, what);
         // A foundry cell the package boxes for Netgen is compared as a closed box, and the report says so.
         if (c.check === "lvs-netgen" && job.blackBoxDevices?.length) assert.match(rep.summary, /\(foundry device cells compared as closed boxes\)/, what);
+        // A device the check cannot compare (`uncompared`) is left out of its schematic, and the report says so.
+        if (job.uncompared?.length) assert.match(rep.summary, /not compared by this check\)\.$/, what);
       }
     });
   }
+}
+
+// The varactors and the Schottky diode drawn from the packages' rules: a schematic that differs
+// from the drawing must be flagged by every LVS deck that compares the device (and by the
+// built-in LVS). GF180MCU's KLayout deck compares a diode's terminals but not its area, so the
+// Schottky diode's control swaps its anode and cathode.
+const wrongDevice: Record<string, { device: string; drawn: Record<string, number>; wrong: Record<string, number>; swap?: boolean; what: string }[]> = {
+  sky130: [
+    { device: "cap_var_lvt", drawn: {}, wrong: { w: 2 }, what: "a schematic varactor narrower than drawn" },
+    { device: "cap_var_hvt", drawn: {}, wrong: { l: 1 }, what: "a schematic varactor longer than drawn" },
+  ],
+  "ihp-sg13g2": [
+    { device: "sg13_hv_svaricap", drawn: { nx: 2 }, wrong: { nx: 2, w: 5 }, what: "a schematic varactor wider than drawn" },
+    { device: "sg13_hv_svaricap", drawn: { nx: 2 }, wrong: { nx: 3 }, what: "a schematic varactor with another finger count" },
+  ],
+  gf180mcu: [{ device: "sc_diode", drawn: {}, wrong: {}, swap: true, what: "a schematic Schottky diode turned round" }],
+};
+for (const id of ids) {
+  const pdk = loadPdk(id);
+  const controls = (wrongDevice[id] ?? []).filter((k) => pdk.layout?.devices?.[k.device]?.signoff);
+  if (!controls.length) continue;
+  const checks = signoffChecks(pdk).filter((c) => c.kind === "lvs");
+  const absent = [...new Set(checks.flatMap((c) => c.tools))].filter((t) => !toolPath(t));
+  test(`[${id}] LVS decks flag ${controls.map((k) => k.what).join("; ")}`, { skip: absent.length && !required ? `${absent.join(", ")} not installed` : false, timeout: 1_800_000 }, () => {
+    for (const k of controls) {
+      const d = pdk.devices.find((x) => x.id === k.device)!;
+      const circuit = (params: Record<string, number>, swap = false): Circuit => {
+        const ends = swap ? ["b", "a"] : ["a", "b"];
+        const conn: Record<string, string> = {};
+        for (const p of d.pins) conn[p.name] = p.role === "substrate" || p.role === "bulk" ? "0" : ends.shift() ?? "0";
+        return { format: "latchworks.circuit/0", name: "alone", ground: "0", instances: [{ id: "X1", device: d.id, conn, params: { m: 2, ...params } }], analyses: [] } as Circuit;
+      };
+      const right = circuit(k.drawn), wrong = circuit(k.wrong, k.swap);
+      const layout = generateLayoutFromCell(right, { pdk });
+      if (!k.swap) assert.equal(runLvs(wrong, layout, { pdk }).clean, false, `${k.what}: built-in LVS`);
+      for (const c of checks) {
+        if (pdk.layout?.devices?.[d.id]?.uncompared?.[c.check]) continue;
+        const read = (circ: Circuit) => {
+          const job = buildSignoffJob(c.check, { pdk, layout, circuit: circ });
+          return readSignoffRun(job, runSignoffJob(job, { techDir: techDir(pdk) }));
+        };
+        assertSignedOff(pdk, layout, c.check, read(right), `${k.device} as drawn: ${c.check}`);
+        const rep = read(wrong);
+        assert.equal(rep.status, "ran", `${k.what}: ${c.check}: ${rep.summary}`);
+        assert.equal(rep.clean, false, `${k.what}: ${c.check} must flag it (${rep.summary})`);
+      }
+    }
+  });
 }
 
 // Every signed-off transistor other than the package's default pair (threshold, voltage and
@@ -522,24 +576,13 @@ for (const id of ids) {
       const job = buildSignoffJob(c.check, { pdk, layout: chip, circuit });
       const rep = readSignoffRun(job, runSignoffJob(job, { techDir: techDir(pdk), timeoutMs: 3_600_000 }));
       assert.equal(rep.status, "ran", `${rep.summary} ${rep.fix ?? ""}\n${rep.log.slice(-3000)}`);
-      if (known && /^magic-cells/.test(known)) {
-        // Magic flags IHP's own I/O cells where they abut (the same on a lone pad cell): nothing of ours may be flagged.
-        const ours = rep.findings.filter((f) => !f.bbox || !inside(f.bbox));
-        assert.deepEqual(ours.map((f) => `${f.rule}: ${f.message} ${JSON.stringify(f.bbox)}`), [], rep.summary);
-        // The report tells them apart: each is labelled as inside a foundry cell, and the summary says nothing of ours was flagged.
-        if (rep.findings.length) {
-          assert.ok(rep.findings.every((f) => f.foundryCell && /^Inside the foundry's cell /.test(f.message)), JSON.stringify(rep.findings.slice(0, 3)));
-          // The package records no findings inside the pad cells (Magic's count there depends on the neighbouring cells): not a pass.
-          assert.match(rep.summary, /nothing in your own layout; \d+ inside the foundry's cells, not what the package records\.$/);
-          assert.match(rep.note ?? "", /the package records none, the run found \d+ findings?/);
-          assert.equal(rep.clean, false, "findings the package does not record are not a pass");
-        }
-        return;
-      }
-      if (known && /^klayout-cells/.test(known) && !rep.clean) {
-        // Never a pass: the core alone matches, and every device difference lies inside the foundry's pad cells.
-        assert.match(rep.summary, /the core matches; the full chip has \d+ differences?, its \d+ device differences? inside the foundry's pad cells/, `${rep.summary}\n${rep.note}`);
-        assert.match(rep.note ?? "", /The core alone matches its schematic\. .* \d+ device differences? (lies|all lie) inside the foundry's cells \(/, rep.note);
+      // Findings the package records inside the foundry's cells pass only as recorded, and only there.
+      const recorded = rep.findings.filter((f) => f.foundryRecorded);
+      if (recorded.length) {
+        assert.equal(rep.clean, true, `${rep.summary}\n${rep.note}`);
+        assert.match(rep.note ?? "", /exactly (what|the device differences) the package records/, rep.note);
+        if (c.kind === "drc") assert.ok(recorded.every((f) => f.foundryCell && f.bbox && inside(f.bbox)), JSON.stringify(recorded.slice(0, 3)));
+        assert.equal(recorded.length, rep.findings.length, "every finding is a recorded one");
         return;
       }
       if (job.blackBoxes) {
@@ -630,5 +673,58 @@ for (const id of ids) {
         assert.match(rep.summary, /\(pad cells compared as closed boxes\)/);
       });
     }
+    // KLayout LVS of the chip passes on the package's recorded device differences only: the same
+    // wrong rings must still fail there, with the record's expected against found.
+    const kl = signoffChecks(pdk).find((c) => c.check === "lvs-klayout");
+    if (kl) {
+      const klAbsent = kl.tools.filter((t) => !toolPath(t));
+      const klSkip = notInstalled.length ? (required ? false : `${notInstalled.join(", ")} not installed (npm run setup ${id})`) : klAbsent.length && !required ? `${klAbsent.join(", ")} not installed` : false;
+      for (const k of cases) {
+        test(`[${id}] ${kl.title} of the chip with recorded pad-cell differences: ${k.what} fails`, { skip: klSkip, timeout: 900_000 }, () => {
+          const job = buildSignoffJob("lvs-klayout", { pdk, layout: k.layout, circuit });
+          const rep = readSignoffRun(job, runSignoffJob(job, { techDir: techDir(pdk), timeoutMs: 600_000 }));
+          assert.equal(rep.status, "ran", `${rep.summary} ${rep.fix ?? ""}\n${rep.log.slice(-3000)}`);
+          assert.equal(rep.clean, false, `${k.what} must fail: ${rep.summary}`);
+          assert.match(rep.note ?? "", /The device differences are not what the package records for the foundry's cells \(/, rep.note);
+          assert.ok(!rep.findings.some((f) => f.foundryRecorded), "nothing is marked recorded on a failing run");
+        });
+      }
+    }
+  }
+}
+
+// Shuttle harness (core/harness.ts): on a package that declares a shuttle's user area, the
+// inverter placed in it with two pins wired goes through every DRC and LVS deck clean, and a
+// record that names the pins the other way round (the schematic the decks get swaps them) must
+// fail every LVS deck.
+for (const id of ids) {
+  const pdk = loadPdk(id);
+  const harnessId = Object.keys(pdk.layout?.harnesses ?? {})[0];
+  if (!harnessId) continue;
+  const project: Project = { format: "latchworks.project/0", name: "t", pdk: { id: pdk.id, version: pdk.version }, corner: pdk.simulator.ngspice.defaultCorner, cells: [] };
+  const cell = inverterCell(pdk);
+  project.cells.push(cell);
+  const circuit = toCircuit(cell, { pdk, project }).circuit;
+  const core = generateLayoutFromCell(circuit, { pdk });
+  const s = suggestHarnessConnections(core, pdk, harnessId);
+  const placed = placeInHarness(core, pdk, { harness: harnessId, ...s }).layout;
+  const [p0, p1] = Object.keys(s.connections);
+  const swapped: LayoutCell = { ...placed, harness: { ...placed.harness!, connections: { [p0]: s.connections[p1], [p1]: s.connections[p0] } } };
+  for (const c of signoffChecks(pdk).filter((c) => c.kind === "drc" || c.kind === "lvs" || c.kind === "antenna")) {
+    const absent = c.tools.filter((t) => !toolPath(t));
+    test(`[${id}] ${c.title}: the inverter in the ${harnessId} harness is clean${c.kind === "lvs" ? ", pins named the other way round fail" : ""}`, { skip: absent.length && !required ? `${absent.join(", ")} not installed` : false, timeout: 1_800_000 }, () => {
+      assert.deepEqual(runDrc(placed), [], "built-in DRC");
+      assert.equal(runLvs(circuit, placed, { pdk }).clean, true, "built-in LVS");
+      const job = buildSignoffJob(c.check, { pdk, layout: placed, circuit });
+      const rep = readSignoffRun(job, runSignoffJob(job, { techDir: techDir(pdk), timeoutMs: 1_800_000 }));
+      assert.equal(rep.status, "ran", `${rep.summary} ${rep.fix ?? ""}\n${rep.log.slice(-3000)}`);
+      assert.deepEqual(rep.findings.map((f) => `${f.rule}: ${f.message}`), [], rep.summary);
+      assert.equal(rep.clean, true);
+      if (c.kind !== "lvs") return;
+      const bad = buildSignoffJob(c.check, { pdk, layout: swapped, circuit });
+      const differs = readSignoffRun(bad, runSignoffJob(bad, { techDir: techDir(pdk), timeoutMs: 1_800_000 }));
+      assert.equal(differs.status, "ran", differs.summary);
+      assert.equal(differs.clean, false, "the deck sees the pins named the other way round");
+    });
   }
 }

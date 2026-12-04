@@ -61,7 +61,16 @@ const TOLERANCE = { lo: 0.5, hi: 2.0 };
  * Disagreements that are understood, each with the reason. A listed difference that goes
  * away fails the run too, so this list stays true.
  */
-const KNOWN_DIFFERENCES: KnownDifference[] = [];
+const KNOWN_DIFFERENCES: KnownDifference[] = [
+  {
+    pdk: "ihp-sg13g2",
+    circuit: "rf_lc_vco",
+    check: "PEX",
+    variant: "as generated",
+    reference: "Magic PEX",
+    why: "Magic's IHP extraction counts the varactor's gate area and edges as poly-to-N-well coupling (its allpoly includes the varactor types), which the varactor's own model already holds; the built-in PEX leaves the gate to the model. Only the varactor's bulk net n1 differs (outn and outp agree).",
+  },
+];
 
 // ---------- tools ----------
 

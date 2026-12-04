@@ -238,6 +238,12 @@ export interface PdkEnclosureRule {
   only?: "pmos" | "tap";
   /** Only inner shapes that overlap this layout layer (a contact on poly, a contact on diffusion). */
   where?: string;
+  /**
+   * An inner shape inside this marker layer with none of the outer layers over it at all is
+   * exempt: the foundry's own exception (an unimplanted Schottky anode under its marker). One
+   * partly covered is still checked.
+   */
+  bareIn?: string;
   note: string;
 }
 
@@ -315,12 +321,18 @@ export interface PdkDeviceLayout {
    * Drawn `grow` nm past the device's transistor or junction diffusion ("active", the
    * default; one box per junction for a diode), past each resistor body ("body"), past each
    * resistor body with its contacted heads ("unit"), past each contacted head of a resistor
-   * but not into its body ("heads": a high-resistance poly's implant), or past all of its diffusion, ties, well
+   * but not into its body ("heads": a high-resistance poly's implant), past each gate (poly over
+   * the device's diffusion, ties included: "gate", a varactor's threshold implant), past the
+   * device's own N-well ("well"; with a negative `grow`, a buried layer inside it), past its drawn
+   * diode or bipolar marker ("marker"), or past all of its diffusion, ties, well
    * and poly ("cell"). `grow` may be negative. With "body",
    * `across` (nm) replaces `grow` across the resistor's width, so a block can overhang the
-   * poly sideways while its ends stay on the body's ends.
+   * poly sideways while its ends stay on the body's ends. `min` (nm) widens a box narrower than
+   * that about its centre (a mask with a least width larger than the device, such as a poly resistor's implant).
+   * `merge` (nm): boxes of this mask (from any device) closer than that are joined across the gap
+   * where they face each other (the mask's own spacing rule, a thick-oxide marker's say).
    */
-  layers?: { name: string; gds: [number, number]; grow: number; around?: "active" | "cell" | "body" | "unit" | "heads"; across?: number }[];
+  layers?: { name: string; gds: [number, number]; grow: number; around?: "active" | "cell" | "body" | "unit" | "heads" | "gate" | "well" | "marker"; across?: number; min?: number; merge?: number }[];
   /** N-well enclosure of this device's diffusion in nm, when it needs more than the rule for ordinary devices. */
   well?: number;
   /** Spacing from this device's N-well to any other N-well in nm, when it needs more than the rule (a high-voltage well). */
@@ -329,11 +341,68 @@ export interface PdkDeviceLayout {
    * A junction diode drawn as the foundry's device: diffusion on `terminal` (n+ for a cathode,
    * p+ for an anode) whose other side is the substrate (`"substrate"`: a substrate tie beside
    * it carries the anode) or an N-well (`"well"`: the well around the junction, with a well
-   * tie, carries the cathode). Without it a diode is drawn as a placeholder.
+   * tie, carries the cathode). `"wellBeside"` (an anode): an N-well diode whose deck marks a
+   * p+ diffusion and an N-well beside it as one device: the p+ (w × l, the area the deck
+   * measures) and an N-well of the same size beside it, its n+ tie carrying the cathode.
+   * Without it a diode is drawn as a placeholder.
    */
-  junction?: { terminal: "anode" | "cathode"; other: "substrate" | "well" };
+  junction?: { terminal: "anode" | "cathode"; other: "substrate" | "well" | "wellBeside" };
+  /**
+   * A MOS varactor drawn as the foundry's device: one gate (the plus pin, `POLY`) across n+
+   * diffusion drawn as a tie of its own N-well (the minus pin; the tie mask, the n implant),
+   * contacted on both sides `contactGap` nm from the gate, the gate contacted on a poly head
+   * above the diffusion, the N-well reaching `wellPastPoly` nm past all of the gate's poly (head
+   * included), and a substrate tie beside the well (the substrate pin) at least `tieGap` nm
+   * from it. w is the gate's width along the diffusion, l its length.
+   */
+  mosVaractor?: { contactGap: number; wellPastPoly: number; tieGap?: number };
+  /**
+   * A Schottky diode (a diode): the cathode an n+ diffusion of w x l, the anode an unimplanted
+   * diffusion of the same size beside it at least `anodeGap` nm away, both contacted and under
+   * one diode marker (written to the foundry's mask with a `layers` entry around "marker"; so is
+   * the deep well, grown `wellEnclosure` nm past the marker). A substrate-tie ring `ringGap` nm
+   * outside that well, on the circuit's ground, surrounds it.
+   */
+  schottky?: { anodeGap?: number; wellEnclosure: number; ringGap: number };
+  /**
+   * A differential MOS varactor: `nx` plus and `nx` minus gate fingers, l wide, interleaved
+   * `fingerSpacing` nm apart on one n+ diffusion in an N-well (the bulk pin), drawn as two poly
+   * combs so each plate is one piece of poly: the plus fingers rise from a contacted bar below the
+   * diffusion, the minus fingers hang from one above it. The varactor's core (a buried layer the
+   * package writes around the well with a `layers` entry grown -(wellEnclosure + coreInset)) ends
+   * `coreInset` nm inside the diffusion; each finger runs w into it and stops `endGap` nm (or a
+   * contact and its gaps, if more) short of its far edge, where well contacts stand between the
+   * other plate's fingers. A column of well contacts `contactGap` nm from the outer fingers stands
+   * on each side, the N-well reaches `wellEnclosure` nm past the diffusion, and a substrate tie
+   * `tieGap` nm from the well carries the substrate pin.
+   */
+  varactorPair?: { fingerSpacing: number; endGap: number; contactGap: number; wellEnclosure: number; tieGap: number; coreInset: number };
+  /**
+   * Sign-off checks that cannot compare this device, by check ("lvs-netgen"), each with why (the
+   * deck's own extraction of it, quoted). The check leaves the device out of the schematic it
+   * compares, and its report says so with this reason: the check still compares everything else,
+   * and the device is compared by the other LVS checks.
+   */
+  uncompared?: Record<string, string>;
+  /** A text the foundry's decks recognise the device by (a varactor's recognition text), written on this mask on the middle of its diffusion's left edge (marking the diffusion without naming a net). */
+  text?: { text: string; gds: [number, number] };
   /** Resistors: the least distance from the body's end to a contact in the head, nm (when the foundry asks for more than the contact rules give). */
   contactGap?: number;
+  /**
+   * Resistors whose body is diffusion (not poly): body and contacted heads on `implant`; with
+   * `well` the resistor sits in an N-well whose tie is its substrate pin. `contactGap` spaces
+   * the head's contacts from the body. With `layer: "NWELL"` the body is the N-well itself (a
+   * well resistor), each end a well tie on `implant`.
+   */
+  diffusionBody?: { implant: "NIMP" | "PIMP"; well?: boolean; layer?: "DIFF" | "NWELL" };
+  /**
+   * Resistors whose heads hold the foundry's slot contacts (a high-resistance poly): each head
+   * is the body's width and `length` + `enclosure` long, and holds `layer` cuts `width` ×
+   * `length` (nm) running along the body from the body's end outward, `spacing` apart across
+   * the head and kept `enclosure` inside it. Metal 1 covers the head and reaches `enclosure`
+   * over the body. Without it a resistor head holds one square contact.
+   */
+  contactSlot?: { layer: string; width: number; length: number; spacing: number; enclosure: number };
   /**
    * The least distance to the tie's diffusion, nm, when the foundry asks for more than the
    * diffusion rules give: from a resistor's head to its substrate tie (a layer around the heads
@@ -347,9 +416,10 @@ export interface PdkDeviceLayout {
    * distance is nm. `bottomEnclosure`: bottom plate past the top plate; `viaEnclosure`: top
    * plate past each cut; `clearance`: from the bottom plate to other metal on its layer (where
    * the top plate's connection goes down). `viaPitch` spaces the cuts (cut + spacing when absent).
-   * Without it a capacitor is drawn as a placeholder.
+   * `plate` writes the top plate to another mask than the `MIM` layer's (a second MIM layer
+   * between higher metals). Without it a capacitor is drawn as a placeholder.
    */
-  mim?: { bottom: string; top: string; via: string; bottomEnclosure: number; viaEnclosure: number; clearance: number; viaPitch?: number; minSide?: number };
+  mim?: { bottom: string; top: string; via: string; bottomEnclosure: number; viaEnclosure: number; clearance: number; viaPitch?: number; minSide?: number; plate?: { name: string; gds: [number, number] } };
   /**
    * Lay the device out as this fixed foundry cell (a key of `layout.cells`) instead of
    * generating it. Each of its multiplier copies is one placement of the cell.
@@ -361,10 +431,23 @@ export interface PdkDeviceLayout {
    * A layout whose devices ask for different values of one variable cannot be compared in one run.
    */
   lvsVariables?: Record<string, string>;
+  /**
+   * Transistors: draw each finger and each multiplier copy as its own one-finger strip, so no
+   * poly joins two gates (a native NMOS whose marker forbids that). Not in a modgen or a
+   * matched pair; dummies are not drawn.
+   */
+  splitFingers?: boolean;
   /** The generated cell is meant to pass the PDK's own DRC and LVS decks. */
   signoff?: boolean;
   /** Why the package does not mark this device `signoff` (which deck fails, and on what). */
   signoffNote?: string;
+  /**
+   * Values of a parameter at which a `signoff` device is drawn as the foundry draws it but a deck
+   * still fails (`{ "w": { "values": [0.35], "note": "which deck, what it flags" } }`). An
+   * instance with one of them is marked unproven: the sign-off coverage note and the tapeout
+   * precheck name it with the note; every other value is signed off.
+   */
+  signoffExcept?: Record<string, { values: number[]; note: string }>;
   /**
    * Findings a deck reports inside each placement of the device's foundry cell (`cell`), by
    * check ("drc-magic"): the foundry's own, as it delivers the cell. The count is per placement
@@ -414,6 +497,51 @@ export interface PdkFoundryCell {
    * other values (the multiplier aside) is drawn as a placeholder, and the app says so.
    */
   params?: Record<string, number>;
+  /**
+   * What a foundry deck reports inside this cell as the foundry delivers it, per check
+   * ("drc-magic", "lvs-klayout"), recorded exactly so a run can be held to it: `findings` are DRC
+   * findings by rule and box in the cell's own coordinates (nm), `devices` are KLayout LVS device
+   * differences whose layout device lies in the cell, by device class and the compared parameter
+   * values on each side. A placement passes only when the run finds exactly these there (each
+   * finding once, at its box; each device with these values) and nothing else. Findings that
+   * depend on what abuts the cell (merged substrate ties, edge effects) are recorded as they come
+   * out beside the neighbours `note` names; another arrangement that changes them fails.
+   */
+  foundryFindings?: Record<string, PdkRecordedFindings>;
+}
+
+/** Findings a foundry deck reports inside a fixed foundry cell (`PdkFoundryCell.foundryFindings`). */
+export interface PdkRecordedFindings {
+  findings?: { rule: string; box: [number, number, number, number] }[];
+  devices?: { device: string; layout: Record<string, number>; schematic: Record<string, number> }[];
+  /** Where these were recorded (the deck, the arrangement) and why they are the foundry's own. */
+  note: string;
+}
+
+/**
+ * A shuttle's user area for an analog core (Tiny Tapeout's analog tile, a harness's user
+ * project area): its outline and the pins the shuttle wires to, as its template file declares
+ * them. Distances are nm, in the area's own coordinates (its lower left corner at 0, 0).
+ * See docs/pdk-package-format.md.
+ */
+export interface PdkHarness {
+  label: string;
+  /** Precheck template ids (`SHUTTLE_TEMPLATES` in core/digital-flow.ts) this area is for. */
+  shuttles: string[];
+  /** The template file the frame is copied from: below the installed tech folder, and where it came from (pinned in sources.lock.json). */
+  source: { file: string; url: string };
+  /** The area's outline: [x1, y1, x2, y2]. */
+  die: [number, number, number, number];
+  /** Every pin of the template: name, layout layer, rectangle and direction. */
+  pins: { name: string; layer: string; box: [number, number, number, number]; direction: "input" | "output" | "inout" }[];
+  /** Supply and ground nets the template names without geometry (DEF SPECIALNETS). */
+  power: { net: string; use: "power" | "ground" }[];
+  /** Pins meant for analog signals (a prefix: "ua["); the rest are the digital interface. */
+  analogPrefix?: string;
+  /** Routing from the core to the pins: one layer per direction, wire width, spacing and the margin around the core (nm). */
+  route: { horizontal: string; vertical: string; width: number; spacing: number; margin: number };
+  /** The shuttle's own rules the generator does not check, in plain words, each with where it is written. */
+  requirements: string[];
 }
 
 /**
@@ -633,6 +761,12 @@ export interface PdkLayout {
   lvsBlackBox?: { lef?: string; cells: string[]; fromPins?: string[] };
   /** The foundry's I/O pad library, for a pad ring around a core (`core/pad-ring.ts`). */
   padRing?: PdkPadRing;
+  /**
+   * Shuttle harnesses a core is placed in when the shuttle provides the pads (`core/harness.ts`):
+   * the user area's outline and pin frame, copied from the shuttle's own template file, which
+   * setup downloads (pinned in the package's sources.lock.json) and checks the frame against.
+   */
+  harnesses?: Record<string, PdkHarness>;
   /** The seal ring, drawn from the package's rules around the die. */
   sealRing?: PdkSealRing;
   /** Why the package has no pad ring or seal ring, and what to do instead (shown by the command). */

@@ -8,12 +8,12 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { deviceOrientationNote, deviceSignoff, paramChoices, paramValueProblem, withheldValueWarning } from "../core/device-offer.ts";
+import { deviceOrientationNote, deviceSignoff, paramChoices, signoffExceptionAt, signoffExceptions, paramValueProblem, withheldValueWarning } from "../core/device-offer.ts";
 import { flipLayoutInstance, generateLayoutFromCell, rotateLayoutInstance, runDrc } from "../core/layout.ts";
 import { flipRef, rotateRef } from "../core/layout-hierarchy.ts";
 import { buildNetlist, type Circuit } from "../core/netlist.ts";
 import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
-import { boxedDeviceCircuit, buildSignoffJob, lvsBlackBoxes, lvsBlackBoxLef, parseNetgenReport, pinAbstractLef, readSignoffRun, signoffCoverageNote, signoffFoundryCells, signoffRemarks, unprovenDeviceReasons, type SignoffJob } from "../core/signoff.ts";
+import { boxedDeviceCircuit, buildSignoffJob, cellLocalBox, foundryRecord, klayoutLvsDeviceDifferences, lvsDeviceRecord, lvsBlackBoxes, lvsBlackBoxLef, parseNetgenReport, pinAbstractLef, readSignoffRun, signoffCoverageNote, signoffFoundryCells, signoffRemarks, unprovenDeviceReasons, type SignoffJob } from "../core/signoff.ts";
 import { runChecks } from "../core/model/checks.ts";
 import { patchSchematic } from "../core/agent-ops.ts";
 import { toCircuit } from "../core/model/circuit.ts";
@@ -29,6 +29,11 @@ const ihp = loadPdk("ihp-sg13g2");
 provideStandIns([sky, ihp]);
 const fixture = (name: string) => readFileSync(new URL(`./fixtures/signoff/${name}`, import.meta.url), "utf8");
 const ESD = "esd_nfet_g5v0d10v5";
+/** A copy of a package with one device not signed off, and why (every device of the shipped packages is). */
+const withUnready = (pdk: Pdk, id: string): Pdk => ({
+  ...pdk,
+  layout: { ...pdk.layout!, devices: { ...pdk.layout!.devices, [id]: { ...pdk.layout!.devices?.[id], signoff: false, signoffExcept: undefined, signoffNote: "Magic DRC flags it (a stand-in reason for this test). Draw it by hand." } } },
+});
 const one = (pdk: Pdk, device: string, conn: Record<string, string>, params: Record<string, number> = {}): Circuit => ({ format: "latchworks.circuit/0", name: "one", ground: "0", instances: [{ id: "X1", device, conn, params }], analyses: [] }) as Circuit;
 const projectOf = (pdk: Pdk): Project => ({ format: "latchworks.project/0", name: "t", pdk: { id: pdk.id, version: pdk.version }, corner: pdk.simulator.ngspice.defaultCorner, cells: [] });
 
@@ -104,7 +109,7 @@ test("a withheld width: it simulates with a warning (checks, netlist); layout, s
   const clean = generateLayoutFromCell(one(sky, ESD, conn, { w: 26.5, l: 0.55 }), { pdk: sky });
   assert.ok(!clean.devices.some((d) => d.placeholder));
   assert.deepEqual(runDrc(clean), []);
-  assert.match(signoffCoverageNote(sky, layout)!, /ESD NMOS 5 V: the generated shape is a placeholder.*Why: ESD NMOS 5 V: Drawn as a placeholder at a size the package does not offer/);
+  assert.match(signoffCoverageNote(sky, layout)!, /ESD NMOS 5 V: the generated shape is not proven on the foundry.s decks.*Why: ESD NMOS 5 V: Drawn as a placeholder at a size the package does not offer/);
   // ... and the tapeout precheck fails on it.
   const pre = runTapeoutPrecheck({ template: SHUTTLE_TEMPLATES[0], layout, pdk: sky });
   assert.equal(pre.pass, false);
@@ -158,8 +163,10 @@ test("every device's sign-off standing: not ready says why; ready foundry cells 
       assert.equal(s.ready, !!pdk.layout?.devices?.[d.id]?.signoff, `${pdk.id} ${d.id}`);
       if (!s.ready) assert.equal(s.note, pdk.layout!.devices![d.id].signoffNote, `${pdk.id} ${d.id}: the package's own reason`);
     }
-  const notReady = sky.devices.find((d) => !sky.layout!.devices?.[d.id]?.signoff)!;
-  assert.equal(deviceSignoff(sky, notReady.id).note, sky.layout!.devices![notReady.id].signoffNote);
+  // Every SKY130 device is signed off now; one marked unready in a copy of the package gives its own note.
+  const unready = withUnready(sky, ESD);
+  assert.equal(deviceSignoff(unready, ESD).ready, false);
+  assert.equal(deviceSignoff(unready, ESD).note, unready.layout!.devices![ESD].signoffNote);
   assert.equal(deviceSignoff(sky, sky.defaultDevices.nmos).note, null, "a plain signed-off transistor needs no note");
   assert.match(deviceSignoff({ ...sky, layout: undefined }, ESD).note!, /no layout section/);
   // IHP's HBTs and ESD diodes: Netgen checks them as closed boxes; Magic's findings inside IHP's cell are counted.
@@ -180,16 +187,18 @@ test("the coverage note and the tapeout precheck say why each placeholder is one
   const cell = inverterCell(sky);
   const inv = toCircuit(cell, { pdk: sky, project: { ...project, cells: [cell] } }).circuit;
   const layout = generateLayoutFromCell(inv, { pdk: sky });
-  const other = sky.devices.find((d) => !sky.layout!.devices?.[d.id]?.signoff)!;
+  // Every SKY130 device is signed off now: mark one unready in a copy of the package.
+  const pkg = withUnready(sky, ESD);
+  const other = pkg.devices.find((d) => d.id === ESD)!;
   const mixed = { ...layout, devices: [...layout.devices, { ...layout.devices[0], id: "X9", device: other.id }] };
-  const reasons = unprovenDeviceReasons(sky, mixed);
+  const reasons = unprovenDeviceReasons(pkg, mixed);
   assert.deepEqual(reasons.map((r) => r.id), [other.id]);
-  assert.equal(reasons[0].reason, sky.layout!.devices![other.id].signoffNote);
-  assert.ok(signoffCoverageNote(sky, mixed)!.endsWith(`Why: ${other.label}: ${sky.layout!.devices![other.id].signoffNote}`));
-  const pre = runTapeoutPrecheck({ template: SHUTTLE_TEMPLATES[0], layout: mixed, pdk: sky });
+  assert.equal(reasons[0].reason, pkg.layout!.devices![other.id].signoffNote);
+  assert.ok(signoffCoverageNote(pkg, mixed)!.endsWith(`Why: ${other.label}: ${pkg.layout!.devices![other.id].signoffNote}`));
+  const pre = runTapeoutPrecheck({ template: SHUTTLE_TEMPLATES[0], layout: mixed, pdk: pkg });
   const item = pre.items.find((i) => i.id === "devices")!;
   assert.equal(item.status, "fail");
-  assert.ok(item.detail.includes(sky.layout!.devices![other.id].signoffNote!), item.detail);
+  assert.ok(item.detail.includes(pkg.layout!.devices![other.id].signoffNote!), item.detail);
   // a layout of IHP's closed-box cells: no placeholder, and the remarks say how each is checked
   const hbt = generateLayoutFromCell(one(ihp, "npn13G2", { c: "a", b: "b", e: "0", s: "0" }), { pdk: ihp });
   assert.equal(signoffCoverageNote(ihp, hbt), null);
@@ -351,4 +360,60 @@ test("Magic DRC with findings inside the foundry's cells (captured, two npn13G2L
   assert.deepEqual(ours.findings.filter((f) => !f.foundryCell).map((f) => f.rule), ["M1.b"]);
   // the device's note says the same rule
   assert.match(deviceSignoff(ihp, "npn13G2l").note!, /passes when it finds exactly those in each copy and nothing outside the cell \(any other count or rule fails\)/);
+});
+
+test("a device signed off except at some sizes (signoffExcept): ready, the note names the sizes, and those sizes are drawn and reported as unproven", () => {
+  const s = deviceSignoff(sky, "res_high_po");
+  assert.equal(s.ready, true);
+  assert.match(s.note!, /^Sign-off ready except at /);
+  assert.deepEqual(signoffExceptions(sky, "res_high_po").map((e) => [e.param, e.values]), [["w", [0.35, 0.69]]]);
+  assert.match(signoffExceptionAt(sky, "res_high_po", { w: 0.35, l: 5 })!, /rpm\.1/);
+  assert.equal(signoffExceptionAt(sky, "res_high_po", { w: 1.41, l: 5 }), null);
+  const narrow = generateLayoutFromCell(one(sky, "res_high_po", { p: "a", n: "0", b: "0" }, { w: 0.35, l: 5 }), { pdk: sky });
+  assert.ok(narrow.devices.every((d) => d.placeholder), "a width a deck still flags is marked unproven");
+  assert.match(unprovenDeviceReasons(sky, narrow)[0].reason, /rpm\.1.*The layout's notes say which instance\./);
+  const wide = generateLayoutFromCell(one(sky, "res_high_po", { p: "a", n: "0", b: "0" }, { w: 1.41, l: 5 }), { pdk: sky });
+  assert.deepEqual(unprovenDeviceReasons(sky, wide), []);
+});
+
+test("findings recorded with their box in a foundry cell: matched exactly in the cell's own coordinates, whatever the placement's turn; one elsewhere in the cell fails", () => {
+  const rule = "Can't overlap those layers";
+  const cell = (place: { x: number; y: number; rot?: 0 | 90 | 180 | 270 }, box: { x1: number; y1: number; x2: number; y2: number }) => ({
+    id: "PAD_W1", structure: "pad", box, place,
+    expected: { count: 2, rules: [rule], findings: [{ rule, box: { x1: 0, y1: 65000, x2: 340, y2: 87330 } }, { rule, box: { x1: 79665, y1: 65000, x2: 80000, y2: 87330 } }] },
+  });
+  // A pad 80 × 180 µm turned 270° (the west side of a ring), as IHP's IOPadVdd in the test ring.
+  const c = cell({ x: 125000, y: 385000, rot: 270 }, { x1: 125000, y1: 305000, x2: 305000, y2: 385000 });
+  assert.deepEqual(cellLocalBox(c.place, { x1: 190000, y1: 384660, x2: 212330, y2: 385000 }), { x1: 0, y1: 65000, x2: 340, y2: 87330 });
+  const f = (bbox: { x1: number; y1: number; x2: number; y2: number }) => ({ id: "f", check: "drc-magic" as const, tool: "magic" as const, rule, message: rule, fix: "", bbox, foundryCell: "pad", foundryPlacement: "PAD_W1" });
+  const both = [f({ x1: 190000, y1: 384660, x2: 212330, y2: 385000 }), f({ x1: 190000, y1: 305000, x2: 212330, y2: 305335 })];
+  const ok = foundryRecord(both, [c]);
+  assert.deepEqual(ok.differences, []);
+  assert.equal(ok.matched.length, 1);
+  // the same rule and count, one of them elsewhere in the cell: fails, saying where
+  const moved = foundryRecord([both[0], f({ x1: 200000, y1: 305000, x2: 222330, y2: 305335 })], [c]);
+  assert.equal(moved.differences.length, 1);
+  assert.match(moved.differences[0], /^PAD_W1 \(pad\): found "Can't overlap those layers" at \(79\.665, 75, 80, 97\.33\) µm, which the package does not record there; the package records "Can't overlap those layers" at \(79\.665, 65, 80, 87\.33\) µm, which the run did not find \(in the cell's own coordinates\)$/);
+  // one missing
+  assert.match(foundryRecord([both[0]], [c]).differences[0], /which the run did not find/);
+});
+
+test("KLayout LVS device differences recorded inside foundry cells: read from the database, matched by class and exact values, anything else fails", () => {
+  const db = (layoutA: number, schematicA: number, x = 150) => [
+    "#%lvsdb-klayout", "J(", " X(top", `  D(7 D$ptap1$5`, `   D(D$ptap1$6 Y(1 2))`, `   Y(${x} 200)`, `   E(A ${layoutA})`, "   T(TIE 1)", "  )", " )", ")",
+    "H(", " K(PTAP1 RES 1", "  E(A 1 0)", " )", " X(TOP", "  D(3 PTAP1", "   I(PAD.R1)", `   E(A ${schematicA})`, "  )", " )", ")",
+    "Z(", " X(top TOP X", "  Z(", "   D(7 3 W)", "  )", " )", ")",
+  ].join("\n");
+  const found = klayoutLvsDeviceDifferences(db(243.2736, 242.835))!;
+  assert.deepEqual(found, { layout: [{ device: "ptap1", values: { A: 243.2736 }, at: { x: 150, y: 200 } }], schematic: [{ device: "ptap1", values: { A: 242.835 } }] });
+  const cells = [{ id: "PAD_W1", structure: "pad", box: { x1: 0, y1: 0, x2: 1000, y2: 1000 }, expected: { count: 1, rules: ["ptap1"], devices: [{ device: "ptap1", layout: { A: 243.2736 }, schematic: { A: 242.835 } }] } }];
+  const ok = lvsDeviceRecord(found, cells);
+  assert.deepEqual(ok.differences, []);
+  assert.deepEqual(ok.matched, ["PAD_W1 (pad): ptap1, layout A=243.2736 against schematic A=242.835"]);
+  // another merged area (another neighbour), another schematic value, or the device outside the cell: each fails
+  assert.match(lvsDeviceRecord(klayoutLvsDeviceDifferences(db(219.2736, 242.835))!, cells).differences.join(" "), /a ptap1 device with A=219\.2736, which the package does not record there/);
+  assert.match(lvsDeviceRecord(klayoutLvsDeviceDifferences(db(243.2736, 240))!, cells).differences.join(" "), /schematic side is not the recorded A=242\.835/);
+  assert.match(lvsDeviceRecord(klayoutLvsDeviceDifferences(db(243.2736, 242.835, 5000))!, cells).differences.join(" "), /outside the foundry's cells/);
+  // nothing found where the package records one
+  assert.match(lvsDeviceRecord({ layout: [], schematic: [] }, cells).differences[0], /which the run did not find/);
 });

@@ -54,7 +54,7 @@ let diffCache: { layout: LayoutCell; cell: Cell; diff: EcoDiff | null } | null =
 
 /** What differs between the open cell's schematic and its layout, or null when it cannot tell (no layout, a schematic that does not netlist). */
 export function sourceDiff(layout: LayoutCell | null = currentLayout(), cell: Cell | null | undefined = currentCell(useApp.getState())): EcoDiff | null {
-  if (!layout || !cell || layout.chip) return null;
+  if (!layout || !cell || layout.chip || layout.harness) return null;
   if (diffCache && diffCache.layout === layout && diffCache.cell === cell) return diffCache.diff;
   let diff: EcoDiff | null = null;
   try {

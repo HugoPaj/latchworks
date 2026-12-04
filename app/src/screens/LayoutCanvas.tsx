@@ -3,14 +3,14 @@
 // Drawing is in layout-draw.ts; the view transform and drag state in layout-view.ts.
 
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { drdSnapAndHalos, flattenLayout, LAYER, LAYERS, routeWidthOn, shapeNets, wireParasitics, type DrcViolation, type LayerName, type LayoutCell, type LayoutDevice, type WireTech } from "../../../core/layout.ts";
+import { drdSnapAndHalos, flattenLayout, LAYER, LAYERS, routeWidthOn, shapeNets, wireParasitics, type DrcViolation, type Extraction, type LayerName, type LayoutCell, type LayoutDevice, type WireTech } from "../../../core/layout.ts";
 import { grow, SpatialIndex } from "../../../core/layout-spatial.ts";
 import { placementContext } from "../../../core/layout-hierarchy.ts";
 import { movingShapeIds, nearestEdge, pinOrLabelAt, selectionItems } from "../../../core/layout-edit.ts";
 import { refAt } from "../../../core/layout-hierarchy.ts";
 import { clearHighlight, highlightDevice, highlightNet, highlightNetAndDevice } from "../model/crossprobe.ts";
 import { useCrossProbe } from "../model/use-crossprobe.ts";
-import { layerAndNetAt, layoutActions, layoutExtraction, layoutPointer, markedNets, useLayout, type LayoutDrawOptions, type LayoutTool } from "../model/layout-store.ts";
+import { layerAndNetAt, layoutActions, layoutExtraction, layoutPointer, liveAnalysis, markedNets, requestAnalysis, selectedRefIds, useLayout, type LayoutDrawOptions, type LayoutTool } from "../model/layout-store.ts";
 import { layoutXlActions } from "../model/layout-xl-store.ts";
 import { usePanels } from "../ui/panels.ts";
 import { actions, derived, useApp } from "../store.ts";
@@ -23,6 +23,8 @@ import { ALL_LAYERS_VISIBLE, fitView, zoomBoxView, fmtUm, freshFindings, hudLine
 
 /** Above this many shapes the mask shapes are drawn with WebGL2 (when the browser has it). */
 const GL_THRESHOLD = 20000;
+/** Before the first extraction arrives: every shape keeps its own net. */
+const NO_EXTRACTION = { netOfShape: new Map<string, string>() } as unknown as Extraction;
 /** Tools whose clicks snap to the grid, corners, centre lines and pins. */
 const SNAPPING: LayoutTool[] = ["route", "ruler", "rect", "polygon", "path", "via", "chop", "pin", "label"];
 
@@ -78,6 +80,8 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
   const selected = useLayout((s) => s.selected);
   const selectedInstance = useLayout((s) => s.selectedInstance);
   const selectedRef = useLayout((s) => s.selectedRef);
+  const selectedRefsKey = useLayout((s) => selectedRefIds(s).join("\n"));
+  const selectedRefs = useMemo(() => (selectedRefsKey ? selectedRefsKey.split("\n") : []), [selectedRefsKey]);
   const highlightedNet = useLayout((s) => s.highlightedNet);
   const highlightedDevice = useLayout((s) => s.highlightedDevice);
   const hoverViolation = useLayout((s) => s.hoverViolation);
@@ -118,8 +122,19 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
       return null;
     }
   }, [readOnly, layout, overlayMode, heat, pexRank, shownCell]);
-  const ratsnest = useMemo(() => (layout && !readOnly && showRatsnest ? layoutExtraction(layout).ratsnest : []), [layout, readOnly, showRatsnest]);
-  const netOfShape = useMemo(() => (layout ? layoutExtraction(layout).ex.netOfShape : new Map<string, string>()), [layout]);
+  // The editable canvas draws from the worker's extraction (`analysis`), the previous one until
+  // the edited layout's arrives, so an edit never waits for it. A read-only view (Compare) shows
+  // another layout and extracts it here.
+  const analysis = useLayout((s) => (readOnly ? null : liveAnalysis(s)));
+  useEffect(() => {
+    if (!readOnly && layout) requestAnalysis();
+  }, [readOnly, layout]);
+  const ratsnest = useMemo(() => (layout && !readOnly && showRatsnest ? (analysis?.ratsnest ?? []) : []), [layout, readOnly, showRatsnest, analysis]);
+  const netOfShape = useMemo(() => {
+    if (!layout) return new Map<string, string>();
+    if (!readOnly) return analysis?.ex.netOfShape ?? new Map<string, string>();
+    return layoutExtraction(layout).ex.netOfShape;
+  }, [layout, readOnly, analysis]);
   // Group own shapes and placed sub-cell shapes by layer once per layout change.
   const shapesByLayer = useMemo(() => {
     const map = new Map<LayerName, LayoutCell["shapes"]>();
@@ -161,9 +176,9 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
     for (const s of ctx.shapes) (map.get(s.layer) ?? map.set(s.layer, []).get(s.layer)!).push(s);
     return map;
   }, [readOnly, eip, parentLayout, hierarchyStack, layout]);
-  const marked = useMemo(() => (readOnly ? [] : markedNets(layout, markedSel)), [readOnly, layout, markedSel]);
-  // Net owners for the DRD halos, built once per layout from the cached extraction.
-  const drdNets = useMemo(() => (layout && !readOnly ? shapeNets(layout, layoutExtraction(layout).ex) : null), [layout, readOnly]);
+  const marked = useMemo(() => (readOnly || !analysis ? [] : markedNets(analysis.layout, markedSel, analysis.ex)), [readOnly, analysis, markedSel]);
+  // Net owners for the DRD halos, from the last extraction (a shape it has not seen yet keeps its own net).
+  const drdNets = useMemo(() => (layout && !readOnly ? shapeNets(layout, analysis?.ex ?? NO_EXTRACTION) : null), [layout, readOnly, analysis]);
   const totalShapes = useMemo(() => [...shapesByLayer.values()].reduce((a, l) => a + l.length, 0), [shapesByLayer]);
   const useGl = !readOnly && renderer === "auto" && totalShapes >= GL_THRESHOLD;
   // The WebGL2 layers: each layer's rectangles, packed once per layout.
@@ -388,6 +403,7 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
       selected,
       selectedInstance,
       selectedRef,
+      selectedRefs,
       drag: dragRef.current,
       cursor: cursorRef.current,
       visible,
@@ -426,6 +442,7 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
     selected,
     selectedInstance,
     selectedRef,
+    selectedRefs,
     hoverViolation,
     activeLayer,
     rulers,
@@ -673,6 +690,11 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
     // A placed sub-cell is picked as a whole: select it and drag to move it.
     const ref = !shapeId && !dev && layout ? refAt(layout, w) : null;
     if (ref) {
+      // Shift+click adds a placed cell to the selection (or takes it out), for align and distribute.
+      if (e.shiftKey) {
+        layoutActions.selectRef(ref.id, true);
+        return;
+      }
       layoutActions.selectRef(ref.id);
       setDragState({ kind: "moveRef", ref: ref.id, x0: x, y0: y, dx: 0, dy: 0, moved: false });
       return;

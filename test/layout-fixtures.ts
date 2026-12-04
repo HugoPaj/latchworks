@@ -9,7 +9,9 @@ export const dev = (pdk: Pdk, kind: "nmos" | "pmos") => pdk.devices.find((d) => 
 
 /** A drawable resistor and MIM capacitor the package signs off (drawn from rules, not a fixed cell). */
 export function passives(pdk: Pdk): { res: PdkDevice; cap: PdkDevice | undefined } {
-  const ok = (d: PdkDevice) => pdk.layout?.devices?.[d.id]?.signoff && !pdk.layout?.devices?.[d.id]?.cell;
+  // A plain poly resistor (the generator folds, matches and draws dummies of those): not a fixed
+  // cell, and neither slot contacts nor a diffusion or well body.
+  const ok = (d: PdkDevice) => { const l = pdk.layout?.devices?.[d.id]; return !!l?.signoff && !l.cell && !l.contactSlot && !l.diffusionBody; };
   const res = pdk.devices.find((d) => d.kind === "resistor" && ok(d) && d.pins.length === 3) ?? pdk.devices.find((d) => d.kind === "resistor" && ok(d))!;
   const cap = pdk.devices.find((d) => d.kind === "capacitor" && ok(d) && !!pdk.layout?.devices?.[d.id]?.mim);
   return { res, cap };

@@ -37,6 +37,8 @@ export interface LayoutFrame {
   selected: string[];
   selectedInstance: string | null;
   selectedRef: string | null;
+  /** Every placed sub-cell selected (a multiple selection); `selectedRef` alone when left out. */
+  selectedRefs?: string[];
   drag: DragState | null;
   cursor: { x: number; y: number } | null;
   visible: Record<LayerName, boolean>;
@@ -375,7 +377,7 @@ export function drawLayout(c: HTMLCanvasElement, frame: LayoutFrame) {
     const dragged = movingRef && movingRef.ref === r.id;
     const a = toScreen(view, b.x1 + (dragged ? movingRef.dx : 0), b.y2 + (dragged ? movingRef.dy : 0));
     const w = (b.x2 - b.x1) * view.scale, h = (b.y2 - b.y1) * view.scale;
-    const isRefSel = !readOnly && selectedRef === r.id;
+    const isRefSel = !readOnly && (selectedRef === r.id || !!frame.selectedRefs?.includes(r.id));
     g.save();
     g.strokeStyle = isRefSel ? palette.select : palette.accent;
     g.lineWidth = isRefSel ? 2 : 1.2;

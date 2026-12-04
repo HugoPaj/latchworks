@@ -109,6 +109,7 @@ export function floorplanSummary(layout: LayoutCell): string {
   if (modgens.size) parts.push(`${modgens.size} modgen${modgens.size > 1 ? "s" : ""}`);
   if (layout.refs?.length) parts.push(`${layout.refs.length} placed sub-cell${layout.refs.length > 1 ? "s" : ""}`);
   if (layout.chip) parts.push(`pad ring with ${layout.chip.pads.length} pads`);
+  if (layout.harness) parts.push(`placed in the ${layout.harness.label}, ${Object.keys(layout.harness.connections).length} pins wired`);
   return parts.join("; ");
 }
 

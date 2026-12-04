@@ -25,6 +25,7 @@ export {
   type SignoffFile,
   type SignoffFinding,
   type SignoffFoundryCell,
+  type SignoffRecordedDevice,
   type SignoffJob,
   type SignoffReport,
   type SignoffRun,
@@ -47,8 +48,12 @@ export {
   type SignoffInput,
 } from "./signoff-job.ts";
 export {
+  cellLocalBox,
   foundryRecord,
+  klayoutLvsDeviceDifferences,
   klayoutLvsDifferencesInFoundryCells,
+  lvsDeviceRecord,
+  type KlayoutDeviceDifferences,
   parseKlayoutLvsReport,
   parseKlayoutReport,
   magicLoadProblem,

@@ -182,7 +182,8 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
     if (piece) pieceCap.set(piece, (pieceCap.get(piece) ?? 0) + aF);
   };
   const channels = pieces.filter((p) => p.layer === "DIFF" && p.channel);
-  const active = layout.shapes.filter((s) => s.layer === "DIFF" && s.role !== "tap" && s.role !== "guard");
+  // A tie under poly is a MOS varactor's (its gate over the well's own tie), whose model holds that area too.
+  const active = layout.shapes.filter((s) => s.layer === "DIFF" && s.role !== "guard");
   for (const p of pieces) {
     if (!WIRES.includes(p.layer)) continue;
     const t = layerTech(tech, p.layer);

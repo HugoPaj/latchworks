@@ -48,8 +48,8 @@ import {
   type RouteSegmentOptions,
   type SymmetryConstraint,
 } from "../core/layout.ts";
-import { addLabel, addPin, addRectangle, chopShapes, deletePin, gridNm, mergeShapes, placeVia, updatePin } from "../core/layout-edit.ts";
-import { flipRef, moveRef, rotateRef } from "../core/layout-hierarchy.ts";
+import { addLabel, addPin, addRectangle, alignItems, chopShapes, deletePin, distributeItems, gridNm, mergeShapes, placeVia, updatePin, type AlignMode, type LayoutItem } from "../core/layout-edit.ts";
+import { arrayRef, defaultRefPitch, editRef, flipRef, moveRef, placeSubcell, removeRef, rotateRef } from "../core/layout-hierarchy.ts";
 import { describeLayoutDigest, digestFocus } from "../core/layout-digest.ts";
 import { renderLayoutSvg } from "../core/agent-svg.ts";
 import { rankLayoutVariants, type LayoutVariantMetrics } from "../core/agent-experiments.ts";
@@ -206,7 +206,26 @@ interface PatchCtx {
   /** The cell's constraints as the transaction changes them. */
   constraints: LayoutConstraint[] | undefined;
   genArgs: Record<string, any>;
+  /** The layout of another cell of the project, to place: its saved one, else generated. */
+  childLayout: (name: string) => { layout: LayoutCell; source: string };
 }
+
+/** Shapes, devices and placed sub-cells named by id, as the items align and distribute arrange. */
+function itemsArg(L: LayoutCell, v: unknown, kind: string): LayoutItem[] {
+  if (!Array.isArray(v) || !v.length) throw new ToolError(`${kind} needs items: ids of devices, placed sub-cells or shapes.`);
+  return v.map((x) => {
+    const id = String(x);
+    if (L.devices.some((d) => d.id === id)) return { kind: "instance" as const, id };
+    if (L.refs?.some((r) => r.id === id)) return { kind: "ref" as const, id };
+    if (L.shapes.some((sh) => sh.id === id)) return { kind: "shape" as const, id };
+    throw new ToolError(`${kind}: "${id}" is not a device, placed sub-cell or shape. Devices: ${L.devices.map((d) => d.id).join(", ") || "none"}; sub-cells: ${L.refs?.map((r) => r.id).join(", ") || "none"}.`);
+  });
+}
+
+const strMap = (v: unknown, name: string): Record<string, string> => {
+  if (!v || typeof v !== "object" || Array.isArray(v)) throw new ToolError(`${name} must map the placed cell's nets to this layout's nets, like {"out": "n1"}.`);
+  return Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, x]) => [k, String(x)]));
+};
 
 function applyOp(L: LayoutCell, op: Record<string, any>, ctx: PatchCtx): { layout: LayoutCell; result: OpResult } {
   const kind = String(op.op ?? "");
@@ -247,6 +266,66 @@ function applyOp(L: LayoutCell, op: Record<string, any>, ctx: PatchCtx): { layou
         return ok(r.layout, `Abutted ${b} to ${a} with a ${r.gap / 1000} µm gap.`, { gapUm: r.gap / 1000 });
       } catch (e) {
         throw new ToolError((e as Error).message);
+      }
+    }
+    case "place_cell": {
+      if (!op.cell) throw new ToolError("place_cell needs cell (a cell of the project) and at (µm, the lower-left corner).");
+      const { layout: child, source } = ctx.childLayout(String(op.cell));
+      const rot = Number(op.rot ?? 0);
+      if (![0, 90, 180, 270].includes(rot)) throw new ToolError("place_cell: rot must be 0, 90, 180 or 270.");
+      try {
+        const r = placeSubcell(L, child, ptArg(op.at ?? [op.xUm, op.yUm], "at"), { ...(op.id ? { id: String(op.id) } : {}), ...(op.placementNets ? { nets: strMap(op.placementNets, "placementNets") } : {}), rot: rot as 0 | 90 | 180 | 270, mirror: !!op.mirror, source });
+        const ref = r.layout.refs!.find((x) => x.id === r.id)!;
+        return ok(r.layout, `Placed ${child.name} as ${r.id}. Its pins join the nets ${Object.entries(ref.nets ?? {}).map(([k, v]) => `${k}→${v}`).join(", ") || "of the same name"}: route to them, then check LVS.`, { id: r.id });
+      } catch (e) {
+        throw new ToolError(`place_cell: ${(e as Error).message}`);
+      }
+    }
+    case "remove_placement": {
+      const id = op.ref ?? op.id;
+      if (!id) throw new ToolError("remove_placement needs ref (a placed sub-cell id).");
+      try {
+        return ok(removeRef(L, String(id)), `Removed ${id}.`);
+      } catch (e) {
+        throw new ToolError(`remove_placement: ${(e as Error).message}`);
+      }
+    }
+    case "set_placement": {
+      const id = op.ref ?? op.id;
+      if (!id) throw new ToolError("set_placement needs ref, and newName and/or nets.");
+      try {
+        return ok(editRef(L, String(id), { ...(op.newName ? { id: String(op.newName) } : {}), ...(op.placementNets ? { nets: strMap(op.placementNets, "placementNets") } : {}) }), `Updated ${id}.`);
+      } catch (e) {
+        throw new ToolError(`set_placement: ${(e as Error).message}`);
+      }
+    }
+    case "array_placement": {
+      const id = op.ref ?? op.id;
+      if (!id) throw new ToolError("array_placement needs ref, rows and cols.");
+      try {
+        const def = defaultRefPitch(L, String(id));
+        const pitch = op.pitchUm !== undefined ? ptArg(op.pitchUm, "pitchUm") : def;
+        const r = arrayRef(L, String(id), Number(op.rows ?? 1), Number(op.cols ?? 1), pitch.x, pitch.y, { ...(op.placementNets ? { nets: strMap(op.placementNets, "placementNets") } : {}), ...(op.namePattern ? { name: String(op.namePattern) } : {}) });
+        return ok(r.layout, `Arrayed ${id} into ${Math.floor(Number(op.rows ?? 1))} x ${Math.floor(Number(op.cols ?? 1))} at a ${pitch.x / 1000} x ${pitch.y / 1000} µm pitch (${r.added.length} copies added). LVS counts every copy: the schematic needs as many instances.`, { added: r.added, pitchUm: [pitch.x / 1000, pitch.y / 1000] });
+      } catch (e) {
+        throw new ToolError(`array_placement: ${(e as Error).message}`);
+      }
+    }
+    case "align": {
+      const modes = ["left", "right", "top", "bottom", "hcenter", "vcenter"];
+      if (!modes.includes(op.mode)) throw new ToolError(`align needs mode: one of ${modes.join(", ")}.`);
+      try {
+        return ok(alignItems(L, itemsArg(L, op.items, "align"), op.mode as AlignMode), `Aligned ${op.items.length} items (${op.mode}).`);
+      } catch (e) {
+        throw new ToolError(`align: ${(e as Error).message}`);
+      }
+    }
+    case "distribute": {
+      const axis = op.axis === "y" || op.axis === "vertical" ? "y" : "x";
+      try {
+        return ok(distributeItems(L, itemsArg(L, op.items, "distribute"), axis), `Spread ${op.items.length} items with equal gaps along ${axis}.`);
+      } catch (e) {
+        throw new ToolError(`distribute: ${(e as Error).message}`);
       }
     }
     case "move": {
@@ -395,7 +474,7 @@ function applyOp(L: LayoutCell, op: Record<string, any>, ctx: PatchCtx): { layou
       return ok(r.layout, r.summary, { fixed: r.fixed, remaining: r.remaining, applied: r.applied.slice(0, 20).map((x) => ({ rule: x.rule, layer: x.layer, kind: x.kind, message: x.message, atUm: x.atUm, ...(x.foundry ? { foundry: x.foundry } : {}) })), skipped: r.skipped.slice(0, 20).map((x) => ({ rule: x.rule, layer: x.layer, atUm: x.atUm, reason: x.reason, fix: x.fix })) });
     }
     default:
-      throw new ToolError(`Unknown op "${kind}". Ops: update_from_schematic, regenerate_device, abut, move, rotate, flip, assist_route, route_diff_pair, route_bus, mirror_route, shield_net, route, delete_net_routes, add_rect, add_via, merge, chop, add_pin, update_pin, delete_pin, add_label, fix_drc.`);
+      throw new ToolError(`Unknown op "${kind}". Ops: update_from_schematic, regenerate_device, abut, place_cell, remove_placement, set_placement, array_placement, align, distribute, move, rotate, flip, assist_route, route_diff_pair, route_bus, mirror_route, shield_net, route, delete_net_routes, add_rect, add_via, merge, chop, add_pin, update_pin, delete_pin, add_label, fix_drc.`);
   }
 }
 
@@ -520,7 +599,18 @@ export const copilotTools: ToolDef[] = [
     const rt = runtimeOf(server, t.key(cell.name));
     const start = workingLayout(server, t, cell);
     const atomic = a.atomic ?? true;
-    const ctx: PatchCtx = { circuit, env, cell, constraints: cell.layoutConstraints, genArgs: a };
+    const childLayout = (name: string): { layout: LayoutCell; source: string } => {
+      const child = cellArg(t.project, name);
+      if (child === cell) throw new ToolError(`place_cell: ${cell.name} cannot be placed inside itself. Pick another cell.`);
+      const known = runtimeOf(server, t.key(child.name)).layout ?? child.layout;
+      if (known) return { layout: known, source: child.id };
+      try {
+        return { layout: generateLayoutFromCell(toCircuit(child, t.env).circuit, { pdk: t.pdk }, child.layoutConstraints?.length ? { layoutConstraints: child.layoutConstraints } : {}), source: child.id };
+      } catch (e) {
+        throw new ToolError(`place_cell: ${child.name} has no layout and none could be generated: ${(e as Error).message}`);
+      }
+    };
+    const ctx: PatchCtx = { circuit, env, cell, constraints: cell.layoutConstraints, genArgs: a, childLayout };
     const before = verifySummary(circuit, start, env, cell.layoutConstraints);
     const results: OpResult[] = [];
     let L = start;

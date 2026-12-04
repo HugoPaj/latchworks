@@ -4,7 +4,7 @@
 // Pure; nothing here names a specific PDK.
 
 import { LAYER, type Box, type LayoutCell, type LayoutDevice, type LayoutPin, type LayoutRect, type LayoutRef, type RefRotation } from "./layout-types.ts";
-import { bboxOf, composePlacement, contains, grow, inside, refBounds, refPoint as placePoint, snapGrid, withMappedPoints } from "./layout-spatial.ts";
+import { bboxOf, composePlacement, contains, grow, inside, refBounds, refPoint as placePoint, snapGrid, SpatialIndex, withMappedPoints } from "./layout-spatial.ts";
 
 export const snapToGrid = (v: number, gridNm: number) => Math.round(v / gridNm) * gridNm || 0;
 export const resolveGridNm = (gridUm?: number) => (gridUm && gridUm > 0 ? Math.max(1, Math.round(gridUm * 1000)) : 5);
@@ -57,6 +57,9 @@ export function instanceGroup(layout: LayoutCell, instId: string, skip?: Set<str
 function ownWiring(layout: LayoutCell, owned: Set<string>, bbox: Box): string[] {
   const wires = layout.shapes.filter((s) => !s.device && (s.role === "route" || s.role === "via") && !owned.has(s.id));
   if (!wires.length) return [];
+  const wireIds = new Set(wires.map((w) => w.id));
+  const others = layout.shapes.filter((s) => s.layer !== "BOUNDARY" && !wireIds.has(s.id));
+  const seedShapes = others.filter((s) => owned.has(s.id));
   const touch = (a: LayoutRect, b: LayoutRect | LayoutPin) => {
     const meet = a.x1 <= b.x2 && b.x1 <= a.x2 && a.y1 <= b.y2 && b.y1 <= a.y2;
     if (!meet) return false;
@@ -65,22 +68,50 @@ function ownWiring(layout: LayoutCell, owned: Set<string>, bbox: Box): string[] 
     const cut = LAYER[a.layer].kind === "cut" || LAYER[b.layer].kind === "cut";
     return cut && a.x1 < b.x2 && b.x1 < a.x2 && a.y1 < b.y2 && b.y1 < a.y2 && (!a.net || !b.net || a.net === b.net);
   };
-  const parent = wires.map((_, i) => i);
-  const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])));
-  for (let i = 0; i < wires.length; i++) for (let j = i + 1; j < wires.length; j++) if (wires[i].net === wires[j].net && touch(wires[i], wires[j])) parent[find(i)] = find(j);
-  const groups = new Map<number, LayoutRect[]>();
-  wires.forEach((w, i) => groups.set(find(i), [...(groups.get(find(i)) ?? []), w]));
-  const wireIds = new Set(wires.map((w) => w.id));
-  const others = layout.shapes.filter((s) => s.layer !== "BOUNDARY" && !wireIds.has(s.id));
-  const out: string[] = [];
-  for (const group of groups.values()) {
-    const reached = others.filter((o) => group.some((w) => touch(w, o)));
-    if (!reached.length || reached.some((o) => !owned.has(o.id))) continue;
-    if (layout.pins.some((p) => !inside(p, bbox) && group.some((w) => touch(w, p)))) continue;
-    if ((layout.refs ?? []).some((r) => !r.device && group.some((w) => { const b = refBounds(layout, r); return !!b && w.x1 < b.x2 && b.x1 < w.x2 && w.y1 < b.y2 && b.y1 < w.y2; }))) continue;
-    out.push(...group.map((w) => w.id));
+  // A group of wires (connected among themselves, net by net) is kept only when every shape it
+  // touches is owned, so only groups that touch an owned shape can be kept: walk out from those,
+  // and give up on a group at its first wire that reaches anything else.
+  const wireIdx = new SpatialIndex(wires);
+  const othersIdx = new SpatialIndex(others);
+  const pinsOut = layout.pins.filter((p) => !inside(p, bbox));
+  const refBoxes = (layout.refs ?? []).filter((r) => !r.device).map((r) => refBounds(layout, r)).filter((b): b is Box => !!b);
+  const ownOnly = (w: LayoutRect) =>
+    othersIdx.query(w).every((o) => !touch(w, o) || owned.has(o.id)) &&
+    !pinsOut.some((p) => touch(w, p)) &&
+    !refBoxes.some((b) => w.x1 < b.x2 && b.x1 < w.x2 && w.y1 < b.y2 && b.y1 < w.y2);
+  const order = new Map<LayoutRect, number>();
+  wires.forEach((w, i) => order.set(w, i));
+  // Every wire walked: a kept group is a whole group, so reaching a wire walked before means
+  // reaching a group already given up on.
+  const seen = new Set<LayoutRect>();
+  const kept: LayoutRect[][] = [];
+  for (const o of seedShapes) {
+    for (const start of wireIdx.query(o)) {
+      if (seen.has(start) || !touch(start, o)) continue;
+      seen.add(start);
+      const group = [start];
+      const inGroup = new Set(group);
+      let ok = ownOnly(start);
+      for (let k = 0; ok && k < group.length; k++) {
+        const w = group[k];
+        for (const v of wireIdx.query(w)) {
+          if (v.net !== w.net || !touch(w, v)) continue;
+          if (seen.has(v)) {
+            if (!inGroup.has(v)) ok = false;
+            continue;
+          }
+          seen.add(v);
+          inGroup.add(v);
+          group.push(v);
+          if (!ownOnly(v)) { ok = false; break; }
+        }
+      }
+      if (ok) kept.push(group.sort((a, b) => order.get(a)! - order.get(b)!));
+    }
   }
-  return out;
+  // In the order of the layout's shapes: groups by their first wire, wires within a group.
+  kept.sort((a, b) => order.get(a[0])! - order.get(b[0])!);
+  return kept.flatMap((g) => g.map((w) => w.id));
 }
 
 /**

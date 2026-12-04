@@ -23,13 +23,14 @@ import {
   type LayoutPin,
   type LayoutRect,
 } from "./layout.ts";
+import { refBounds } from "./layout-spatial.ts";
 import { boxOfPoints, isManhattan, manhattanize, decomposeRectilinear, overlaps, polygonSignedArea, subtract, touches, UnionFind, withMappedPoints, type PolyPoints, type Pt } from "./layout-spatial.ts";
 import { octOutline } from "./layout-octo.ts";
 
 export type { Pt };
 
-/** A thing the user can arrange: a drawn shape, or a device instance (with its matched partner). */
-export type LayoutItem = { kind: "shape"; id: string } | { kind: "instance"; id: string };
+/** A thing the user can arrange: a drawn shape, a device instance (with its matched partner), or a placed sub-cell. */
+export type LayoutItem = { kind: "shape"; id: string } | { kind: "instance"; id: string } | { kind: "ref"; id: string };
 
 export interface EditResult {
   layout: LayoutCell;
@@ -254,6 +255,10 @@ export function itemBox(layout: LayoutCell, item: LayoutItem): Box | null {
     const s = layout.shapes.find((x) => x.id === item.id);
     return s ? { x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2 } : null;
   }
+  if (item.kind === "ref") {
+    const r = layout.refs?.find((x) => x.id === item.id);
+    return r ? refBounds(layout, r) : null;
+  }
   const grp = instanceGroup(layout, item.id);
   if (!grp) return null;
   return bboxOf(layout.devices.filter((d) => grp.ids.has(d.id)).map((d) => d.bbox));
@@ -290,6 +295,10 @@ export function translateItems(layout: LayoutCell, items: LayoutItem[], dx: numb
     next = withUpdatedBounds(next, next.shapes.map((s) => (shapeIds.has(s.id) ? withMappedPoints(s, { x1: s.x1 + sdx, x2: s.x2 + sdx, y1: s.y1 + sdy, y2: s.y2 + sdy }, (x, y) => ({ x: x + sdx, y: y + sdy })) : s)), { labels, pins });
   }
   for (const it of items) if (it.kind === "instance") next = moveLayoutInstance(next, it.id, sdx, sdy, { gridUm: g / 1000, skip: shapeIds });
+  const refIds = new Set(items.filter((i) => i.kind === "ref").map((i) => i.id));
+  if (refIds.size && next.refs?.some((r) => refIds.has(r.id))) {
+    next = withUpdatedBounds({ ...next, refs: next.refs.map((r) => (refIds.has(r.id) ? { ...r, x: r.x + sdx, y: r.y + sdy } : r)) }, next.shapes);
+  }
   return next;
 }
 
@@ -371,10 +380,10 @@ export function stretchShapes(layout: LayoutCell, ids: string[], edge: Edge, del
 
 export type AlignMode = "left" | "right" | "top" | "bottom" | "hcenter" | "vcenter";
 
-/** Aligns items to the edge (or centre line) of the box around all of them. */
+/** Aligns items (shapes, device instances, placed sub-cells) to the edge (or centre line) of the box around all of them. */
 export function alignItems(layout: LayoutCell, items: LayoutItem[], mode: AlignMode): LayoutCell {
   const boxes = items.map((it) => ({ it, b: itemBox(layout, it) })).filter((x): x is { it: LayoutItem; b: Box } => !!x.b);
-  if (boxes.length < 2) throw new Error("Select at least two shapes or instances to align (drag a box around them, or Shift+click).");
+  if (boxes.length < 2) throw new Error("Select at least two shapes, instances or placed cells to align (drag a box around them, or Shift+click).");
   const all = bboxOf(boxes.map((x) => x.b));
   let next = layout;
   for (const { it, b } of boxes) {
@@ -388,7 +397,7 @@ export function alignItems(layout: LayoutCell, items: LayoutItem[], mode: AlignM
 /** Spreads items along x or y so the gaps between neighbours are equal; the outer two stay put. */
 export function distributeItems(layout: LayoutCell, items: LayoutItem[], axis: "x" | "y"): LayoutCell {
   const boxes = items.map((it) => ({ it, b: itemBox(layout, it) })).filter((x): x is { it: LayoutItem; b: Box } => !!x.b);
-  if (boxes.length < 3) throw new Error("Select at least three shapes or instances to distribute (drag a box around them, or Shift+click).");
+  if (boxes.length < 3) throw new Error("Select at least three shapes, instances or placed cells to distribute (drag a box around them, or Shift+click).");
   const lo = (b: Box) => (axis === "x" ? b.x1 : b.y1), hi = (b: Box) => (axis === "x" ? b.x2 : b.y2);
   boxes.sort((a, b) => lo(a.b) + hi(a.b) - (lo(b.b) + hi(b.b)));
   const span = hi(boxes[boxes.length - 1].b) - lo(boxes[0].b);

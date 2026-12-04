@@ -141,49 +141,113 @@ export function runNativeTool(tool: ToolInfo, args: string[], opts: { cwd?: stri
 
 // ---------- sign-off jobs (core/signoff.ts) ----------
 
-/**
- * Runs a sign-off job: writes its files into a fresh folder, runs each program there and
- * reads the outputs back. `techDir` is the PDK's installed tech folder ("{tech}" in the
- * job). Never throws; a missing program or tech folder is reported in the result.
- */
-export function runSignoffJob(job: SignoffJob, opts: { techDir: string; timeoutMs?: number; path?: string }): SignoffRun {
-  if (!existsSync(opts.techDir)) return { steps: [], outputs: {}, techMissing: true };
-  const tech = opts.techDir.replace(/\\/g, "/");
+/** A sign-off job's folder, set up: its files written and, where Magic or Netgen need it, the tech folder placed. */
+function prepareSignoffRun(job: SignoffJob, techDir: string): { dir: string; links: string[]; fillFor: (tool: string) => (s: string) => string } {
+  const tech = techDir.replace(/\\/g, "/");
   const dir = mkdtempSync(join(tmpdir(), `latchworks-${job.check}-`));
   // A tech path with a space reaches Magic and Netgen through a link in the job folder.
   const links: string[] = [];
-  const linked = job.steps.some((s) => techNeedsLink(tech, s.tool)) && placeTech(opts.techDir, join(dir, TECH_LINK), magicRcFolder(job), links);
+  const linked = job.steps.some((s) => techNeedsLink(tech, s.tool)) && placeTech(techDir, join(dir, TECH_LINK), magicRcFolder(job), links);
   const fillFor = (tool: string) => (s: string) => s.replaceAll("{tech}", linked && techNeedsLink(tech, tool) ? TECH_LINK : tech);
-  const steps: SignoffStepResult[] = [];
-  const outputs: Record<string, string> = {};
   try {
     for (const f of job.files) {
       if (!/^[A-Za-z0-9_.$-]+$/.test(f.name)) continue;
       writeFileSync(join(dir, f.name), f.base64 !== undefined ? Buffer.from(f.base64, "base64") : (f.text ?? ""));
     }
+  } catch (e) {
+    removeSignoffRun(dir, links);
+    throw e;
+  }
+  return { dir, links, fillFor };
+}
+
+function readSignoffOutputs(job: SignoffJob, dir: string): Record<string, string> {
+  const outputs: Record<string, string> = {};
+  for (const name of job.outputs) {
+    const f = join(dir, name);
+    if (/^[A-Za-z0-9_.$-]+$/.test(name) && existsSync(f)) outputs[name] = readFileSync(f, "utf8");
+  }
+  return outputs;
+}
+
+function removeSignoffRun(dir: string, links: string[]) {
+  // The links go first, on their own, so nothing behind them is touched.
+  for (const l of links) unlinkDir(l);
+  rmSync(dir, { recursive: true, force: true });
+}
+
+/**
+ * Runs a sign-off job: writes its files into a fresh folder, runs each program there and
+ * reads the outputs back. `techDir` is the PDK's installed tech folder ("{tech}" in the
+ * job). Never throws; a missing program or tech folder is reported in the result.
+ * (The CLI and the MCP server wait for it; a backend that must stay responsive and stop a run
+ * on request uses `runSignoffJobAsync`.)
+ */
+export function runSignoffJob(job: SignoffJob, opts: { techDir: string; timeoutMs?: number; path?: string }): SignoffRun {
+  if (!existsSync(opts.techDir)) return { steps: [], outputs: {}, techMissing: true };
+  const steps: SignoffStepResult[] = [];
+  let run: ReturnType<typeof prepareSignoffRun> | null = null;
+  try {
+    run = prepareSignoffRun(job, opts.techDir);
     for (const step of job.steps) {
       const launch = toolLaunch(step.tool, opts.path);
       if (!launch) {
         steps.push({ tool: step.tool, code: null, stdout: "", stderr: "", missing: true });
         break;
       }
-      const fill = fillFor(step.tool);
+      const fill = run.fillFor(step.tool);
       const stepEnv = Object.fromEntries(Object.entries(step.env ?? {}).map(([k, v]) => [k, fill(v)]));
       const cmd = launchCommand(launch, step.args.map(fill), stepEnv);
-      const r = spawnSync(cmd.program, cmd.args, { cwd: dir, env: cmd.env, encoding: "utf8", timeout: opts.timeoutMs ?? 600_000, windowsHide: true, input: "", maxBuffer: 64 * 1024 * 1024 });
+      const r = spawnSync(cmd.program, cmd.args, { cwd: run.dir, env: cmd.env, encoding: "utf8", timeout: opts.timeoutMs ?? 600_000, windowsHide: true, input: "", maxBuffer: 64 * 1024 * 1024 });
       steps.push({ tool: step.tool, code: r.status, stdout: r.stdout ?? "", stderr: (r.stderr ?? "") + (r.error ? `\n${r.error.message}` : "") });
       if (r.error) break;
     }
-    for (const name of job.outputs) {
-      const f = join(dir, name);
-      if (/^[A-Za-z0-9_.$-]+$/.test(name) && existsSync(f)) outputs[name] = readFileSync(f, "utf8");
-    }
+    return { steps, outputs: readSignoffOutputs(job, run.dir) };
   } finally {
-    // The links go first, on their own, so nothing behind them is touched.
-    for (const l of links) unlinkDir(l);
-    rmSync(dir, { recursive: true, force: true });
+    if (run) removeSignoffRun(run.dir, run.links);
   }
-  return { steps, outputs };
+}
+
+/**
+ * `runSignoffJob` without blocking: each program runs in its own process group, and `signal`
+ * stops the run (the program and its children are killed, nothing is read back, and the result
+ * says `cancelled`). Never rejects.
+ */
+export async function runSignoffJobAsync(job: SignoffJob, opts: { techDir: string; timeoutMs?: number; path?: string; signal?: AbortSignal }): Promise<SignoffRun> {
+  if (!existsSync(opts.techDir)) return { steps: [], outputs: {}, techMissing: true };
+  if (opts.signal?.aborted) return { steps: [], outputs: {}, cancelled: true };
+  const steps: SignoffStepResult[] = [];
+  let run: ReturnType<typeof prepareSignoffRun> | null = null;
+  let cancelled = false;
+  try {
+    run = prepareSignoffRun(job, opts.techDir);
+    for (const step of job.steps) {
+      if (opts.signal?.aborted) {
+        cancelled = true;
+        break;
+      }
+      const launch = toolLaunch(step.tool, opts.path);
+      if (!launch) {
+        steps.push({ tool: step.tool, code: null, stdout: "", stderr: "", missing: true });
+        break;
+      }
+      const fill = run.fillFor(step.tool);
+      const stepEnv = Object.fromEntries(Object.entries(step.env ?? {}).map(([k, v]) => [k, fill(v)]));
+      const cmd = launchCommand(launch, step.args.map(fill), stepEnv);
+      const r = await runProcess(cmd.program, cmd.args, { cwd: run.dir, env: cmd.env, timeoutMs: opts.timeoutMs ?? 600_000, signal: opts.signal, keepBytes: 64 * 1024 * 1024 });
+      steps.push({ tool: step.tool, code: r.code, stdout: r.stdout, stderr: r.stderr });
+      if (r.cancelled) {
+        cancelled = true;
+        break;
+      }
+      if (r.code === null) break;
+    }
+    return { steps, outputs: cancelled ? {} : readSignoffOutputs(job, run.dir), ...(cancelled ? { cancelled: true } : {}) };
+  } catch (e) {
+    return { steps: [...steps, { tool: job.steps[0]?.tool ?? "magic", code: null, stdout: "", stderr: `Could not set up the run: ${(e as Error).message}` }], outputs: {} };
+  } finally {
+    if (run) removeSignoffRun(run.dir, run.links);
+  }
 }
 
 /**
@@ -319,10 +383,11 @@ export async function runEmJob(job: EmJob, opts: { timeoutMs?: number; path?: st
   return { steps, outputs, durationMs: Date.now() - started, ...(cancelled ? { cancelled: true } : {}) };
 }
 
-/** Runs a program to its end (or the timeout, or the signal); output is kept to its last 4 MB. */
-function runProcess(program: string, args: string[], o: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number; signal?: AbortSignal }): Promise<{ code: number | null; stdout: string; stderr: string; cancelled: boolean }> {
+/** Runs a program to its end (or the timeout, or the signal); output is kept to its last `keepBytes` (default 4 MB). */
+function runProcess(program: string, args: string[], o: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number; signal?: AbortSignal; keepBytes?: number }): Promise<{ code: number | null; stdout: string; stderr: string; cancelled: boolean }> {
   return new Promise((done) => {
-    const keep = (s: string) => (s.length > 4_000_000 ? s.slice(-4_000_000) : s);
+    const most = o.keepBytes ?? 4_000_000;
+    const keep = (s: string) => (s.length > most ? s.slice(-most) : s);
     let stdout = "", stderr = "", cancelled = false, timedOut = false;
     let child: ReturnType<typeof spawn>;
     try {

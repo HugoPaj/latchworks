@@ -2,6 +2,7 @@
 // post-layout simulation), ranking parasitic nets, editing the layout, density and fill, and
 // the pad ring.
 
+import { harnessCore, harnessesOf, harnessNote, placeInHarness, suggestHarnessConnections } from "../core/harness.ts";
 import { addRouteSegment, addSupplyPins, checkLayoutConstraints, computeRatsnest, deleteNetRoutes, flipLayoutInstance, generateLayoutFromCell, moveLayoutInstance, rotateLayoutInstance, runDrc, runLvs, supplyNets, type Floorplan, type GenerateOptions, type LayerName, type PinEdge } from "../core/layout.ts";
 import { emCheck, opDeviceCurrents } from "../core/em-check.ts";
 import type { Circuit } from "../core/netlist.ts";
@@ -379,5 +380,55 @@ export const layoutTools: ToolDef[] = [
     }
     const d = ring.die;
     return { json: { cell: cell.name, chip: ring.layout.name, dieUm: [(d.x2 - d.x1) / 1000, (d.y2 - d.y1) / 1000], sealRing: ring.layout.chip?.sealRing ?? false, pads: ring.layout.chip?.pads.map((p) => ({ id: p.id, kind: p.kind, side: p.side, net: p.bond })), notes: ring.notes, drc: { violations: drc.length, first: drc.slice(0, 5).map((v) => `${v.message} ${v.fix}`) }, lvs: { clean: lvs.clean, summary: lvs.summary }, ...(deck ? { deck } : {}), saved: !!a.save, note: a.save ? "Stored as the cell's layout." : "The chip is this server's session layout; pass save=true to store it in the project." } };
+  }),
+  defTool("harness", (server, a) => {
+    const t = target(server, a);
+    const cell = cellArg(t.project, a.cell);
+    const circuit = toCircuit(cell, t.env).circuit;
+    const rt = runtimeOf(server, t.key(cell.name));
+    const op = String(a.op ?? "");
+    const current = rt.layout ?? cell.layout ?? generateLayoutFromCell(circuit, { pdk: t.pdk }, { ports: layoutPorts(circuit, cell), name: cell.name.replace(/[^A-Za-z0-9_]/g, "_") });
+    if (op === "remove") {
+      if (!current.harness) throw new ToolError(`${cell.name} is not placed in a harness.`);
+      rt.layout = harnessCore(current);
+      if (a.save) t.save(replaceCell(t.project, { ...cell, layout: rt.layout }));
+      return { json: { cell: cell.name, removed: true, saved: !!a.save } };
+    }
+    const list = harnessesOf(t.pdk);
+    if (!list.length) throw new ToolError(harnessNote(t.pdk)!);
+    if (current.chip) throw new ToolError(`${cell.name} has a pad ring; the shuttle provides the pads. Remove it first (pad_ring op=remove), then place the core in the harness.`);
+    const core = addSupplyPins(harnessCore(current), supplyNets(circuit)).layout;
+    const id = typeof a.harness === "string" ? a.harness : list[0].id;
+    if (!list.some((h) => h.id === id)) throw new ToolError(`The ${t.pdk.manifest.name} package has no harness "${id}". Its harnesses: ${list.map((h) => h.id).join(", ")}.`);
+    const suggested = suggestHarnessConnections(core, t.pdk, id, supplyNets(circuit));
+    if (op === "plan") {
+      return { json: { cell: cell.name, harnesses: list.map((h) => ({ id: h.id, label: h.label, shuttles: h.shuttles, dieUm: [(h.die.x2 - h.die.x1) / 1000, (h.die.y2 - h.die.y1) / 1000], analogPins: h.analogPins, otherPins: h.otherPins, power: h.power, requirements: h.requirements, source: h.source })), suggested: { harness: id, pins: suggested.connections, power: suggested.power }, corePorts: core.ports } };
+    }
+    if (op !== "place") throw new ToolError(`Unknown op "${op}". Use plan, place or remove.`);
+    const strMap = (v: unknown, name: string) => {
+      if (v === undefined) return undefined;
+      if (!v || typeof v !== "object" || Array.isArray(v)) throw new ToolError(`${name} must be an object of pin -> net.`);
+      return Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, x]) => [k, String(x)]));
+    };
+    let placed;
+    try {
+      placed = placeInHarness(core, t.pdk, { harness: id, connections: strMap(a.pins, "pins") ?? suggested.connections, power: strMap(a.power, "power") ?? suggested.power });
+    } catch (e) {
+      throw new ToolError((e as Error).message);
+    }
+    rt.layout = placed.layout;
+    if (a.save) t.save(replaceCell(t.project, { ...cell, layout: placed.layout }));
+    const drc = runDrc(placed.layout);
+    const lvs = runLvs(circuit, placed.layout, { pdk: t.pdk });
+    let deck: Record<string, unknown> | undefined;
+    if (typeof a.check === "string") {
+      const c = signoffChecks(t.pdk).find((x) => x.check === a.check);
+      if (!c) throw new ToolError(`The ${t.pdk.manifest.name} package has no "${a.check}" check. Its checks: ${signoffChecks(t.pdk).map((x) => x.check).join(", ") || "none"}.`);
+      const job = buildSignoffJob(c.check, { pdk: t.pdk, layout: placed.layout, circuit });
+      const r = readSignoffRun(job, runSignoffJob(job, { techDir: techDir(t.pdk), timeoutMs: 3_600_000 }));
+      deck = { check: r.check, status: r.status, clean: r.clean, summary: r.summary, ...(r.fix ? { fix: r.fix } : {}), ...(r.note ? { note: r.note } : {}), findings: r.findings.slice(0, 20).map((f) => `${f.rule}: ${f.message}. ${f.fix}`) };
+    }
+    const hp = placed.layout.harness!;
+    return { json: { cell: cell.name, layout: placed.layout.name, harness: id, label: hp.label, dieUm: [(hp.die.x2 - hp.die.x1) / 1000, (hp.die.y2 - hp.die.y1) / 1000], pins: hp.connections, power: hp.power, notes: placed.notes, drc: { violations: drc.length, first: drc.slice(0, 5).map((v) => `${v.message} ${v.fix}`) }, lvs: { clean: lvs.clean, summary: lvs.summary }, ...(deck ? { deck } : {}), saved: !!a.save, note: a.save ? "Stored as the cell's layout." : "The result is this server's session layout; pass save=true to store it in the project." } };
   }),
 ];

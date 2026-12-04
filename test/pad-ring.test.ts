@@ -464,9 +464,11 @@ test("KLayout LVS of a chip compares the core alone first; the captured full-chi
 
 test("DRC findings inside the foundry's cells are labelled as the foundry's, apart from the user's own; inside pad cells the package records none for, the check fails", () => {
   const chip = generatePadRing(core, ihp, { pads: suggestPads(core, ihp) }).layout;
-  const cells = signoffFoundryCells(chip);
+  const cells = signoffFoundryCells(chip, { pdk: ihp, check: "drc-magic" });
   assert.equal(cells.length, chip.refs!.filter((r) => chip.library![r.cell].foundry && !chip.library![r.cell].foundry!.drawn).length);
-  const pad = cells.find((c) => /IOPad/.test(c.structure))!;
+  // A pad the package records no Magic findings for (the core supply pads record theirs, by box).
+  const pad = cells.find((c) => /IOPad/.test(c.structure) && !c.expected && c.box.y2 - c.box.y1 > 100000)!;
+  assert.ok(cells.some((c) => c.expected?.findings?.length), "the supply pads record theirs");
   const job = buildSignoffJob("drc-magic", { pdk: ihp, layout: chip });
   assert.deepEqual(job.foundryCells, cells);
   const um = (v: number) => (v / 1000).toString();
@@ -479,14 +481,14 @@ test("DRC findings inside the foundry's cells are labelled as the foundry's, apa
   assert.equal(theirs.findings[0].foundryCell, pad.structure);
   assert.match(theirs.findings[0].message, new RegExp(`^Inside the foundry's cell ${pad.structure} \\(${pad.id}\\): Can't overlap`));
   assert.equal(theirs.summary, "DRC with Magic: nothing in your own layout; 1 inside the foundry's cells, not what the package records.");
-  // The package records no findings inside the pad cells (Magic's count there depends on the neighbouring cells), so any is a difference.
-  assert.ok(cells.every((c) => !c.expected), "no pad, corner or filler records findings");
-  assert.match(theirs.note!, new RegExp(`^Nothing in your own layout was flagged, but the findings inside the foundry's own cells are not what the package records \\(${pad.id} \\(${pad.structure}\\): the package records none, the run found 1 finding \\("Can't overlap those layers"\\)\\)\\. .*npm run setup ihp-sg13g2.* Until then the check does not pass\\.$`));
+  // The package records none inside this pad, so any is a difference; the supply pads, which record theirs, now miss them.
+  assert.match(theirs.note!, new RegExp(`^Nothing in your own layout was flagged, but the findings inside the foundry's own cells are not what the package records \\(.*${pad.id} \\(${pad.structure}\\): the package records none, the run found 1 finding \\("Can't overlap those layers"\\).*\\)\\. .*npm run setup ihp-sg13g2.* Until then the check does not pass\\.$`));
   const both = read([inPad, inCore]);
   assert.equal(both.findings.filter((f) => f.foundryCell).length, 1);
   assert.equal(both.summary, "DRC with Magic: 1 violation in your own layout; 1 inside the foundry's cells.");
   const ours = read([inCore]);
-  assert.equal(ours.note, undefined);
+  // The supply pads' recorded findings are missing from this run: said after the user's own.
+  assert.match(ours.note!, /^1 violation is in your own layout: fix it first\. Also, the findings inside the foundry's own cells are not what the package records \(PAD_S1 \(sg13g2_IOPadIOVdd\): the package records "Can't overlap those layers" at \(0, 65, 0\.34, 87\.33\) µm, .* which the run did not find/);
   assert.equal(ours.summary, "DRC with Magic: 1 violation.");
 });
 

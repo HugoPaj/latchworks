@@ -298,8 +298,8 @@ test("MCP in-process: initialize, tools, resources, prompts and errors", async (
 
   const tools = (await rpc(server, "tools/list")).result.tools as { name: string; description: string; inputSchema: Record<string, unknown> }[];
   const names = tools.map((t) => t.name);
-  for (const n of ["list_pdks", "get_pdk_devices", "describe_circuit", "render_view_svg", "patch_schematic", "set_analyses", "set_specs", "run_sim", "run_specs_matrix", "size_with_gmid", "optimize_circuit", "analyze_sensitivity_and_noise", "run_analog_lint", "generate_and_verify_layout", "rank_parasitic_nets", "edit_layout", "check_density", "add_fill", "run_digital_flow", "build_tapeout_bundle", "export_design", "migrate_pdk", "experiment", "diff_versions", "review_comments", "pad_ring", "get_layout_constraints", "set_layout_constraints", "patch_layout", "inspect_layout_digest", "layout_experiment"]) assert.ok(names.includes(n), n);
-  assert.equal(names.length, 31);
+  for (const n of ["list_pdks", "get_pdk_devices", "describe_circuit", "render_view_svg", "patch_schematic", "set_analyses", "set_specs", "run_sim", "run_specs_matrix", "size_with_gmid", "optimize_circuit", "analyze_sensitivity_and_noise", "run_analog_lint", "generate_and_verify_layout", "rank_parasitic_nets", "edit_layout", "check_density", "add_fill", "run_digital_flow", "build_tapeout_bundle", "export_design", "migrate_pdk", "experiment", "diff_versions", "review_comments", "pad_ring", "harness", "get_layout_constraints", "set_layout_constraints", "patch_layout", "inspect_layout_digest", "layout_experiment"]) assert.ok(names.includes(n), n);
+  assert.equal(names.length, 32);
   assert.deepEqual(TOOL_NAMES, names);
   const checkStrictSchema = (node: Record<string, unknown>, path: string) => {
     assert.equal(typeof node.type, "string", `${path} must have a single string type`);
@@ -447,7 +447,7 @@ test("MCP stdio transport: newline-delimited and Content-Length framing", async 
   const body2Start = Buffer.byteLength(out.slice(0, start));
   const framed = JSON.parse(Buffer.from(out).subarray(body2Start, body2Start + Number(m[1])).toString());
   assert.equal(framed.id, 2);
-  assert.equal(framed.result.tools.length, 31);
+  assert.equal(framed.result.tools.length, 32);
   const afterFramed = Buffer.from(out).subarray(body2Start + Number(m[1])).toString();
   const m2 = /Content-Length: (\d+)\r\n\r\n/.exec(afterFramed)!;
   assert.ok(m2, afterFramed);
@@ -568,6 +568,39 @@ test("MCP pad_ring: plan, generate (session and saved), tapeout uses the chip, r
   const again = await callTool(server, "pad_ring", { op: "remove" });
   assert.equal(again.isError, true);
   assert.match(again.content[0].text!, /no pad ring to remove/);
+});
+
+test("MCP harness: plan, place (session and saved), bad pins refused, remove; a package without one says what to do", async () => {
+  const server = await createMcpServer({ project: inverterProject(), log: () => {} });
+  const plan = (await callTool(server, "harness", { op: "plan" })).structuredContent;
+  assert.equal(plan.harnesses.length, 1);
+  assert.ok(plan.harnesses[0].shuttles.includes("tinytapeout"));
+  assert.deepEqual(Object.values(plan.suggested.pins).sort(), ["in", "out"]);
+  const placed = (await callTool(server, "harness", { op: "place" })).structuredContent;
+  assert.equal(placed.drc.violations, 0, JSON.stringify(placed.drc));
+  assert.equal(placed.lvs.clean, true, placed.lvs.summary);
+  assert.equal(placed.saved, false);
+  assert.equal(server.store.read().cells[0].layout, undefined, "not saved without save=true");
+  const pin = Object.keys(plan.suggested.pins)[0];
+  const chosen = (await callTool(server, "harness", { op: "place", pins: { [pin]: "out" }, save: true })).structuredContent;
+  assert.deepEqual(chosen.pins, { [pin]: "out" });
+  assert.equal(server.store.read().cells[0].layout?.harness?.connections[pin], "out");
+  const bad = await callTool(server, "harness", { op: "place", pins: { nope: "in" } });
+  assert.equal(bad.isError, true);
+  assert.match(bad.content[0].text!, /has no pin "nope"/);
+  const removed = (await callTool(server, "harness", { op: "remove", save: true })).structuredContent;
+  assert.equal(removed.removed, true);
+  assert.equal(server.store.read().cells[0].layout?.harness, undefined);
+  const again = await callTool(server, "harness", { op: "remove" });
+  assert.equal(again.isError, true);
+  assert.match(again.content[0].text!, /not placed in a harness/);
+
+  const ihp = loadPdk("ihp-sg13g2");
+  const base: Project = { format: "latchworks.project/0", name: "t5", pdk: { id: ihp.id, version: ihp.version }, corner: ihp.simulator.ngspice.defaultCorner, cells: [] };
+  const r = patchProject(base, "inv", INVERTER.map((o) => (o.op === "add_device" ? { ...o, params: { w: o.params!.w, l: 0.13 } } : o)), ihp);
+  const none = await callTool(await createMcpServer({ project: r.project, log: () => {} }), "harness", { op: "plan" });
+  assert.equal(none.isError, true);
+  assert.match(none.content[0].text!, /declares no shuttle harness/);
 });
 
 test("MCP layout tools: save=true persists cell.layout and a fresh server falls back to saved cell.layout", async () => {

@@ -1,5 +1,5 @@
 // Unit tests for the constraint-driven layout copilot on every PDK package: the deterministic
-// DRC autofixer (off-grid, width, area, spacing, notch and via enclosure repaired without
+// DRC autofixer (off-grid, width, area, spacing, notch, via enclosure and antenna repaired without
 // breaking LVS or touching transistor gates), the layout digest and cropped layout SVGs, the
 // layout variant ranking, and the MCP copilot workflow in-process (constraints, generation with
 // a 2D common-centroid modgen and a floorplan, atomic patch_layout with rollback, the digest
@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { autofixLayoutDrc, generateLayoutFromCell, routingStack, runDrc, runLvs, withUpdatedBounds, type LayerName, type LayoutCell, type LayoutRect } from "../core/layout.ts";
+import { addRouteSegment, autofixLayoutDrc, extractLayout, generateLayoutFromCell, routingStack, runDrc, runLvs, withUpdatedBounds, type LayerName, type LayoutCell, type LayoutRect } from "../core/layout.ts";
 import { describeLayoutDigest, digestFocus } from "../core/layout-digest.ts";
 import { renderLayoutSvg } from "../core/agent-svg.ts";
 import { rankLayoutVariants } from "../core/agent-experiments.ts";
@@ -144,6 +144,39 @@ for (const pdk of PDKS) {
     // Region: only the violations in it.
     const reg = autofixLayoutDrc(layout, { region: notch.bbox });
     assert.ok(reg.applied.length >= 1 && reg.applied.every((a) => a.rule === "notch"), reg.applied.map((a) => a.rule).join(","));
+  });
+
+  test(`[${pdk.id}] the autofixer breaks a long run that trips the antenna rule and jumps it on the next metal`, () => {
+    const { circuit, layout: base } = inverter(pdk);
+    const ex = extractLayout(base);
+    const m1 = base.shapes.find((s) => s.layer === "MET1" && ex.netOfShape.get(s.id) === "in")!;
+    const g = base.rules.grid ?? 5;
+    const at = (v: number) => Math.round(v / g) * g;
+    const x = at((m1.x1 + m1.x2) / 2), top = at(base.bbox.y2 + 20 * base.lambda);
+    // A 2 mm metal 2 run on the input, which reaches only gates.
+    const layout = addRouteSegment(base, { net: "in", layer: "MET2", points: [{ x, y: at((m1.y1 + m1.y2) / 2) }, { x, y: top }, { x: x + 2_000_000, y: top }], startLayer: "MET1" });
+    const before = runDrc(layout);
+    assert.deepEqual(before.map((v) => v.rule), ["antenna"], "the run trips the antenna rule and nothing else");
+    const res = autofixLayoutDrc(layout, { circuit, env: { pdk } });
+    assert.deepEqual(deviceCore(res.layout), deviceCore(layout), "no gate, channel or diffusion changed");
+    assert.ok(runLvs(circuit, res.layout, { pdk }).clean, "LVS still clean");
+    if (/no diffusion on the net/.test(before[0].message)) {
+      // A cumulative rule counts every metal: no jump helps a net that never reaches a diffusion.
+      assert.equal(res.applied.length, 0);
+      assert.equal(res.remaining, 1);
+      const skip = res.skipped.find((s) => s.rule === "antenna")!;
+      assert.match(skip.reason, /No local fix kept/);
+      assert.match(skip.fix, /antenna diode/);
+    } else {
+      assert.deepEqual(runDrc(res.layout), [], res.summary);
+      assert.equal(res.remaining, 0);
+      assert.deepEqual(res.applied.map((a) => a.kind), ["jump"]);
+      assert.ok(res.applied[0].after < res.applied[0].before);
+      assert.match(res.applied[0].message, /jumped the gap on/);
+    }
+    // Only asked for other rules: the antenna finding is left, with why.
+    const other = autofixLayoutDrc(layout, { rules: ["width"] });
+    assert.ok(other.skipped.some((s) => s.rule === "antenna" && /not asked/.test(s.reason)));
   });
 
   test(`[${pdk.id}] the layout digest is compact and structured, and cropped SVGs focus on a spot`, () => {

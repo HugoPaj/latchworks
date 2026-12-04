@@ -464,8 +464,8 @@ test("IHP's MOS varactor simulates through the MOSVAR plug-in and tunes the LC V
   assert.ok(ihp.sources.some((s) => s.dest === "src/verilog-a/mosvar" && s.files?.includes("mosvar.va")), "the MOSVAR source is downloaded");
   assert.equal(ihp.defaultDevices.varactor, "sg13_hv_svaricap");
   const lay = ihp.layout?.devices?.sg13_hv_svaricap;
-  assert.equal(lay?.signoff, false);
-  assert.ok(lay?.signoffNote);
+  assert.equal(lay?.signoff, true, "drawn as the foundry's decks extract it");
+  assert.ok(lay?.uncompared?.["lvs-netgen"], "the package says why Netgen cannot compare it");
   const project = templateProject("rf_lc_vco", ihp);
   const cell = project.cells[0];
   const cv = cell.parts.find((p) => p.kind === "device" && p.device === "sg13_hv_svaricap");

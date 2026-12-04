@@ -34,7 +34,7 @@ import {
 } from "../../../core/pex-budget.ts";
 import { finishJob, onCancel, startJob, wasCancelled } from "../jobs-store.ts";
 import { actions, derived, useApp } from "../store.ts";
-import type { PexFastRequest, PexFastResponse } from "./drc.worker.ts";
+import { hasLayoutWorker, NoWorker, runInWorker } from "./layout-worker.ts";
 import { currentLayout, layoutActions, postLayoutPrep, useLayout } from "./layout-store.ts";
 import { runAnalyses } from "./run.ts";
 import { KINDS } from "./specs.ts";
@@ -135,39 +135,9 @@ const techOf = (): ParasiticTech | undefined => derived()?.env.pdk.layout?.paras
 
 // ---------- the fast snapshot, off the main thread ----------
 
-let worker: Worker | null = null;
-let workerFailed = false;
-let seq = 0;
 let inFlight = false;
 let queued = false;
 let mainPrev: FastPexSnapshot | null = null;
-
-function getWorker(): Worker | null {
-  if (workerFailed || typeof Worker === "undefined") return null;
-  if (!worker) {
-    try {
-      worker = new Worker(new URL("./drc.worker.ts", import.meta.url), { type: "module" });
-      worker.onmessage = (e: MessageEvent<PexFastResponse>) => {
-        if (e.data?.kind !== "pex-fast") return;
-        inFlight = false;
-        if (e.data.id === seq && e.data.snapshot) accept(e.data.snapshot);
-        else if (e.data.error) set({ error: e.data.error });
-        if (queued) refresh();
-      };
-      worker.onerror = () => {
-        workerFailed = true;
-        worker?.terminate();
-        worker = null;
-        inFlight = false;
-        refresh();
-      };
-    } catch {
-      workerFailed = true;
-      return null;
-    }
-  }
-  return worker;
-}
 
 let pendingFor: { cellId: string; layout: LayoutCell } | null = null;
 
@@ -191,15 +161,30 @@ export function refresh() {
   }
   queued = false;
   pendingFor = { cellId, layout };
-  const id = ++seq;
-  const w = getWorker();
   const tech = techOf();
-  if (w) {
+  if (hasLayoutWorker()) {
+    // The layout worker: the copy of this layout it already holds for the live DRC serves this too.
     inFlight = true;
-    const req: PexFastRequest = { kind: "pex-fast", id, layout, ...(tech ? { tech } : {}), key: cellId };
-    w.postMessage(req);
+    runInWorker("fast-pex", layout, { ...(tech ? { tech } : {}), cell: cellId })
+      .then(
+        (snap) => {
+          if (pendingFor?.layout === layout) accept(snap);
+        },
+        (e) => {
+          if (e instanceof NoWorker) onMain(layout, tech);
+          else set({ error: e instanceof Error ? e.message : String(e) });
+        },
+      )
+      .finally(() => {
+        inFlight = false;
+        if (queued) refresh();
+      });
     return;
   }
+  onMain(layout, tech);
+}
+
+function onMain(layout: LayoutCell, tech: ReturnType<typeof techOf>) {
   try {
     mainPrev = mainPrev ? updateFastNetParasitics(mainPrev, layout, [], tech) : computeFastNetParasitics(layout, tech);
     accept(mainPrev);
@@ -349,7 +334,7 @@ export const pexBudget = {
       actions.toast("Give the cell's specs a minimum or maximum (Specs panel) first: the budget is how far each net can go before a spec fails.");
       return;
     }
-    const prep = postLayoutPrep();
+    const prep = await postLayoutPrep();
     if (!prep || get().calibrating) return;
     const { cell, env, circuit, pex, measure } = prep;
     const layout = currentLayout()!;
@@ -418,7 +403,7 @@ export const pexBudget = {
     }
     if (get().verifying) return;
     const layout = currentLayout();
-    const prep = postLayoutPrep();
+    const prep = await postLayoutPrep();
     if (!prep || !layout) return;
     const job = startJob({ kind: "spec", label: `Verify the live spec estimates of ${prep.cell.name}`, cellId: prep.cell.id });
     set({ verifying: true });

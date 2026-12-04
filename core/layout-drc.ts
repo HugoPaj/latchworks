@@ -28,6 +28,7 @@ import {
   flattenLayout,
   rectilinearView,
   grow,
+  inside,
   overlaps,
   subtract,
   touches,
@@ -137,6 +138,7 @@ export function runDrc(layout: LayoutCell, rules: DrcRules = layout.rules, opts:
       if (!inRegion(s)) continue;
       const w = s.x2 - s.x1, h = s.y2 - s.y1;
       if (w === exact && h === exact) continue;
+      if ((rules.cutSlots?.[layer] ?? []).some(([a, b]) => (w === a && h === b) || (w === b && h === a))) continue;
       const measured = w !== exact && h !== exact ? Math.min(w, h) : w !== exact ? w : h;
       push({
         rule: "cut-size",
@@ -320,6 +322,7 @@ export function runDrc(layout: LayoutCell, rules: DrcRules = layout.rules, opts:
       const ends = rule.ends ?? rule.value;
       const reach = Math.max(rule.value, ends);
       const cover = rule.outer.flatMap((l) => idx(l).query(grow(s, reach)));
+      if (rule.bareIn && !cover.some((o) => overlaps(o, s)) && idx(rule.bareIn).query(s).some((m) => inside(s, m))) continue;
       const wide = (ex: number, ey: number): Box => ({ x1: s.x1 - ex, y1: s.y1 - ey, x2: s.x2 + ex, y2: s.y2 + ey });
       const outerNames = rule.outer.map((l) => LAYER[l].label.toLowerCase()).join(" or ");
       if (!covered(grow(s, rule.value), cover)) {
@@ -546,6 +549,16 @@ export function runDrc(layout: LayoutCell, rules: DrcRules = layout.rules, opts:
   return out;
 }
 
+/**
+ * The process-antenna part of `runDrc` alone (the same findings, without ids): for the generator,
+ * which bridges a gate's long riser up a layer where it finds one, and for the antenna repair.
+ */
+export function runAntennaCheck(layout: LayoutCell, rules: DrcRules = layout.rules): Omit<DrcViolation, "id">[] {
+  layout = rectilinearView(flattenLayout(layout));
+  const all = layout.shapes.filter((s) => s.layer !== "BOUNDARY" && s.role !== "keepout");
+  return antennaViolations(layout, all, rules, () => true);
+}
+
 /** The antenna rules a check uses: the package's, else an area ratio of DEFAULT_ANTENNA_RATIO on every metal. */
 export function antennaRules(rules: DrcRules): AntennaRule[] {
   if (rules.antenna?.length) return rules.antenna;
@@ -592,38 +605,48 @@ function antennaViolations(layout: LayoutCell, all: LayoutRect[], rules: DrcRule
   };
   const last = stack.length - 1;
   const cumulative = list.filter((r) => r.cumulative && stack.includes(r.layer)).sort((x, y) => stack.indexOf(x.layer) - stack.indexOf(y.layer));
+  // Built bottom up: each level adds its layer and the cuts that now have both ends, to one
+  // union of what is joined so far (a level's islands are the last level's, joined further).
+  const uf = new UnionFind();
+  const id = new Map<LayoutRect, number>();
+  const ix = new Map<LayerName, SpatialIndex<LayoutRect>>();
+  const shapes: LayoutRect[] = [];
+  const cutDone = new Set<LayerName>();
+  const protectedMembers: number[] = [];
   for (let k = 0; k <= last; k++) {
     const layer = stack[k];
+    const added = by.get(layer) ?? [];
+    for (const s of added) {
+      id.set(s, uf.make());
+      shapes.push(s);
+    }
+    const lix = new SpatialIndex(added);
+    ix.set(layer, lix);
+    for (const s of added) for (const o of lix.query(s)) if (o !== s && touches(o, s)) uf.union(id.get(o)!, id.get(s)!);
+    for (const [c, links] of cutsUpTo(k)) {
+      if (cutDone.has(c)) continue;
+      cutDone.add(c);
+      for (const cut of by.get(c) ?? []) {
+        let first: number | undefined;
+        let onDiff = false;
+        for (const l of links) {
+          if (l === "DIFF") {
+            if (diffIx.query(cut).some((d) => overlaps(d, cut))) onDiff = true;
+            continue;
+          }
+          for (const o of ix.get(l)?.query(cut) ?? []) {
+            if (!overlaps(o, cut)) continue;
+            if (first === undefined) first = id.get(o)!;
+            else uf.union(first, id.get(o)!);
+          }
+        }
+        if (onDiff && first !== undefined) protectedMembers.push(first);
+      }
+    }
     const rule = ruleFor.get(layer);
     const perLayer = rule && !rule.cumulative && k <= top;
     if (!perLayer && !(k === last && cumulative.length)) continue;
-    const layers = stack.slice(0, k + 1);
-    const shapes = layers.flatMap((l) => by.get(l) ?? []);
-    const cuts = cutsUpTo(k).flatMap(([c]) => (by.get(c) ?? []).map((s) => ({ s, links: CUT_LINKS.find(([n]) => n === c)![1] })));
-    const uf = new UnionFind();
-    const id = new Map<LayoutRect, number>();
-    for (const s of shapes) id.set(s, uf.make());
-    const ix = new Map<LayerName, SpatialIndex<LayoutRect>>();
-    for (const l of layers) ix.set(l, new SpatialIndex(by.get(l) ?? []));
-    for (const s of shapes) for (const o of ix.get(s.layer)!.query(s)) if (o !== s && touches(o, s)) uf.union(id.get(o)!, id.get(s)!);
-    const protectedRoots = new Set<number>();
-    for (const { s: c, links } of cuts) {
-      let first: number | undefined;
-      let onDiff = false;
-      for (const l of links) {
-        if (l === "DIFF") {
-          if (diffIx.query(c).some((d) => overlaps(d, c))) onDiff = true;
-          continue;
-        }
-        for (const o of ix.get(l)?.query(c) ?? []) {
-          if (!overlaps(o, c)) continue;
-          if (first === undefined) first = id.get(o)!;
-          else uf.union(first, id.get(o)!);
-        }
-      }
-      if (onDiff && first !== undefined) protectedRoots.add(first);
-    }
-    const isProtected = new Set([...protectedRoots].map((r) => uf.find(r)));
+    const isProtected = new Set(protectedMembers.map((r) => uf.find(r)));
     // A foundry cell's pin: its cell (a pad's ESD diodes) may protect the net.
     for (const s of shapes) if (s.role === "pin") isProtected.add(uf.find(id.get(s)!));
     const groups = new Map<number, LayoutRect[]>();
