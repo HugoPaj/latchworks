@@ -636,7 +636,7 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
     }
     const id = sanitize(schId ?? `${d.id}_x${++xi}`);
     const l = ldeOf.get(d.id);
-    const written = l && opts.includeLde !== false ? ldeValues(dev, l, fk ? params[fk] : 1) : {};
+    const written = l && opts.includeLde !== false ? ldeValues(dev, l, fk ? params[fk] : 1, params.m ?? 1) : {};
     const hasLde = Object.keys(written).length > 0;
     instances.push({ id, device: dev.id, conn, params, ...(hasLde ? { lde: written } : {}) } as DeviceInstance);
     if (hasLde) ldeParams[id] = written;

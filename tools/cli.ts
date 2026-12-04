@@ -25,7 +25,7 @@ import { addonsDir, installAddon, listAddons, removeAddon } from "../core/addons
 import { SHUTTLE_TEMPLATES, shuttleOffered } from "../core/digital-flow.ts";
 import { hbAmplitude, hbThd } from "../core/harmonic-balance.ts";
 import { arrayRef, defaultRefPitch, placeSubcell, removeRef } from "../core/layout-hierarchy.ts";
-import { addSupplyPins, diffLayouts, exportGds, exportOasis, formatCapDelta, formatResDelta, generateLayoutFromCell, layoutDiffJson, renderLayoutDiffSvg, runDrc, runLvs, supplyNets, type LayerName, type LayoutCell } from "../core/layout.ts";
+import { addSupplyPins, diffLayouts, exportGds, exportOasis, flattenLayout, formatCapDelta, formatResDelta, generateLayoutFromCell, layoutDiffJson, renderLayoutDiffSvg, runDrc, runLvs, supplyNets, type LayerName, type LayoutCell } from "../core/layout.ts";
 import { importGds, type GdsImport } from "../core/gds-import.ts";
 import { densityReport, dieAround } from "../core/density.ts";
 import { addFill } from "../core/fill.ts";
@@ -441,7 +441,9 @@ function cmdSignoff(a: Args, io: Io): number {
   for (const cell of cells) {
     const { circuit } = toCircuit(cell, env);
     const layout = finishLayout(storedChip(cell) ?? generateLayoutFromCell(circuit, { pdk }), pdk, a);
-    if (!layout.devices.length && !layout.chip && !layout.harness) continue;
+    // Devices in placed sub-cells count: a cell of blocks has none of its own.
+    const devices = flattenLayout(layout).devices.length;
+    if (!devices && !layout.chip && !layout.harness) continue;
     const drc = runDrc(layout);
     const lvs = runLvs(circuit, layout, { pdk });
     const reports = checks.map((c) => {
@@ -451,9 +453,9 @@ function cmdSignoff(a: Args, io: Io): number {
     if (drc.length || !lvs.clean || reports.some((r) => r.status === "failed" || (r.status === "ran" && !r.clean))) failing = true;
     if (reports.some((r) => r.status === "missing")) missing = true;
     const note = signoffCoverageNote(pdk, layout);
-    out.push({ cell: cell.name, devices: layout.devices.length, builtin: { drc: drc.length, lvs: lvs.clean, lvsVerdict: lvs.verdict, lvsSummary: lvs.summary, noLayout: lvs.unlaid.chip.map((p) => ({ id: p.id, what: p.what, fix: p.fix })) }, note, reports });
+    out.push({ cell: cell.name, devices, builtin: { drc: drc.length, lvs: lvs.clean, lvsVerdict: lvs.verdict, lvsSummary: lvs.summary, noLayout: lvs.unlaid.chip.map((p) => ({ id: p.id, what: p.what, fix: p.fix })) }, note, reports });
     if (!a.flags.json) {
-      io.out.push(`${cell.name}: ${layout.devices.length} devices`);
+      io.out.push(`${cell.name}: ${devices} devices`);
       io.out.push(`  Built-in DRC: ${drc.length ? `${drc.length} violation${drc.length > 1 ? "s" : ""}` : "clean"}`);
       for (const v of drc.slice(0, 10)) io.out.push(`    ${v.message} ${v.fix}`);
       io.out.push(`  Built-in LVS: ${lvs.summary}`);

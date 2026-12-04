@@ -2,7 +2,9 @@
 // (core/pex.ts): the length of diffusion (LOD, the BSIM4 stress parameters SA, SB and SD)
 // measured from each gate finger to the edges of the diffusion it sits in, and the well
 // proximity effect (WPE: the distance from the gates to the nearest N-well edge, and the
-// BSIM4 SCA, SCB and SCC integrals over every edge facing them, `wpeOfGates`). Values are in µm
+// BSIM4 SCA, SCB and SCC integrals over every edge facing them, `wpeOfGates`), and the drawn
+// drain and source diffusion (AD, AS, PD, PS: each region from a gate to the diffusion's edge or
+// to the next gate, half of one shared with another transistor). Values are in µm and µm²
 // (SCA/SCB/SCC have no unit).
 //
 // Emitting them is the PDK's choice: a value is written into a device line only where the
@@ -42,6 +44,16 @@ export interface LdeDevice {
   sca: number;
   scb: number;
   scc: number;
+  /**
+   * Drawn drain and source diffusion over every finger (µm², µm; the perimeter goes all round,
+   * gate edge included, as the PDK templates and Magic count it). The regions alternate along each
+   * diffusion: the odd ones (between the first two fingers, ...) are the drain's, as in a two-finger
+   * device whose drain is shared in the middle.
+   */
+  ad: number;
+  as: number;
+  pd: number;
+  ps: number;
 }
 
 const um = (nm: number) => nm / 1000;
@@ -211,6 +223,7 @@ function deviceLde(d: ExtractedDevice, active: Box[], polys: (Box & { id: string
   const cx = (gb.x1 + gb.x2) / 2, cy = (gb.y1 + gb.y2) / 2;
   const home = wells.some((w) => cx >= w.x1 && cx <= w.x2 && cy >= w.y1 && cy <= w.y2);
   const { sca, scb, scc, wellEdge } = wpeOfGates(fs.map((f) => f.g), wells);
+  const j = junctions(fs, polys, vertical);
   const r = (v: number) => Math.round(v * 1e6) / 1e6;
   return {
     device: d.id,
@@ -229,12 +242,61 @@ function deviceLde(d: ExtractedDevice, active: Box[], polys: (Box & { id: string
     sca: r(sca),
     scb: r(scb),
     scc: r(scc),
+    ad: r(j.ad),
+    as: r(j.as),
+    pd: r(j.pd),
+    ps: r(j.ps),
   };
 }
 
+/**
+ * The drawn drain and source diffusion of a device's fingers (µm², µm). Along each unbroken
+ * diffusion, a region runs from a finger's gate to the diffusion's edge or to the next poly that
+ * crosses it; a region that ends on another transistor's gate is shared with it, so half of it
+ * counts here.
+ */
+function junctions(fs: { g: Box; od: [number, number] }[], polys: Box[], vertical: boolean): { ad: number; as: number; pd: number; ps: number } {
+  const lo = (b: Box) => (vertical ? b.x1 : b.y1), hi = (b: Box) => (vertical ? b.x2 : b.y2);
+  const across = (b: Box) => (vertical ? [b.y1, b.y2] : [b.x1, b.x2]);
+  const out = { ad: 0, as: 0, pd: 0, ps: 0 };
+  const strips = new Map<string, { g: Box; od: [number, number] }[]>();
+  for (const f of fs) {
+    const [a, b] = across(f.g);
+    const k = `${f.od[0]}:${f.od[1]}:${a}:${b}`;
+    strips.set(k, [...(strips.get(k) ?? []), f]);
+  }
+  for (const list of strips.values()) {
+    const [a, b] = across(list[0].g);
+    const W = um(b - a);
+    const od = list[0].od;
+    // Every poly crossing this diffusion: the device's own fingers and other transistors' gates.
+    const gates = polys
+      .filter((p) => (vertical ? p.y1 <= a && p.y2 >= b : p.x1 <= a && p.x2 >= b) && hi(p) > od[0] && lo(p) < od[1])
+      .map((p): [number, number] => [Math.max(lo(p), od[0]), Math.min(hi(p), od[1])]);
+    const own = list.map((f) => [lo(f.g), hi(f.g)] as [number, number]).sort((x, y) => x[0] - y[0]);
+    const isOwn = (x1: number) => own.some(([o]) => o === x1);
+    // Regions: before the first finger, between fingers, after the last.
+    const bounds: { from: number; to: number; share: number }[] = [];
+    const prevGate = (x: number) => gates.filter(([, h]) => h <= x).reduce<[number, number] | null>((m, gg) => (!m || gg[1] > m[1] ? gg : m), null);
+    const nextGate = (x: number) => gates.filter(([l]) => l >= x).reduce<[number, number] | null>((m, gg) => (!m || gg[0] < m[0] ? gg : m), null);
+    const first = own[0], last = own[own.length - 1];
+    const before = prevGate(first[0]);
+    bounds.push({ from: before ? before[1] : od[0], to: first[0], share: before && !isOwn(before[0]) ? 0.5 : 1 });
+    for (let i = 1; i < own.length; i++) bounds.push({ from: own[i - 1][1], to: own[i][0], share: 1 });
+    const after = nextGate(last[1]);
+    bounds.push({ from: last[1], to: after ? after[0] : od[1], share: after && !isOwn(after[0]) ? 0.5 : 1 });
+    bounds.forEach((r, i) => {
+      const len = um(Math.max(0, r.to - r.from));
+      const area = W * len * r.share, per = 2 * (W + len) * r.share;
+      if (i % 2) { out.ad += area; out.pd += per; } else { out.as += area; out.ps += per; }
+    });
+  }
+  return out;
+}
+
 /** LDE parameters a device's SPICE template passes to its model (`sa=…` written in the template). */
-export function ldeParamsOf(dev: Pick<PdkDevice, "spice">): ("sa" | "sb" | "sd" | "sca" | "scb" | "scc")[] {
-  return (["sa", "sb", "sd", "sca", "scb", "scc"] as const).filter((k) => new RegExp(`(^|\\s)${k}=`, "i").test(dev.spice));
+export function ldeParamsOf(dev: Pick<PdkDevice, "spice">): ("sa" | "sb" | "sd" | "sca" | "scb" | "scc" | "ad" | "as" | "pd" | "ps")[] {
+  return (["sa", "sb", "sd", "sca", "scb", "scc", "ad", "as", "pd", "ps"] as const).filter((k) => new RegExp(`(^|\\s)${k}=`, "i").test(dev.spice));
 }
 
 /**
@@ -271,12 +333,14 @@ function solveSa(target: number, sd: number, l: number, nf: number): number {
  * SD is 0 and SA and SB are chosen so that BSIM4's average equals the measured one over every
  * finger (for one finger that is the effective SA/SB).
  */
-export function ldeValues(dev: Pick<PdkDevice, "spice">, lde: LdeDevice, nf: number = lde.fingers): Record<string, number> {
+export function ldeValues(dev: Pick<PdkDevice, "spice">, lde: LdeDevice, nf: number = lde.fingers, copies = 1): Record<string, number> {
   const out: Record<string, number> = {};
   const raw = lde.sharedDiffusion && Math.round(nf) === lde.fingers;
   const fit = (eff: number) => Number(solveSa(1 / (eff + 0.5 * lde.l), 0, lde.l, nf).toPrecision(6));
   for (const k of ldeParamsOf(dev)) {
-    const v = k === "sa" ? (raw ? lde.sa : fit(lde.saEff)) : k === "sb" ? (raw ? lde.sb : fit(lde.sbEff)) : k === "sd" ? (raw ? lde.sd : 0) : lde[k];
+    // The drawn diffusion is the whole device's; an instance split into parallel copies has its share.
+    const junction = k === "ad" || k === "as" || k === "pd" || k === "ps";
+    const v = k === "sa" ? (raw ? lde.sa : fit(lde.saEff)) : k === "sb" ? (raw ? lde.sb : fit(lde.sbEff)) : k === "sd" ? (raw ? lde.sd : 0) : junction ? (lde[k] ?? NaN) / Math.max(1, copies) : lde[k];
     if (Number.isFinite(v) && v >= 0) out[k] = v;
   }
   return out;
@@ -292,7 +356,10 @@ export function applyLdeToLine(line: string, values: Record<string, number>, suf
   let out = line;
   for (const [k, v] of Object.entries(values)) {
     const dimensionless = k === "sca" || k === "scb" || k === "scc";
-    const text = `${Number(v.toPrecision(6))}${dimensionless ? "" : suffix}`;
+    // Areas take the square of the length unit: µm² is "p" where lengths are "u" (other units: left as the template writes them).
+    const area = k === "ad" || k === "as";
+    if (area && suffix !== "u" && suffix !== "") continue;
+    const text = `${Number(v.toPrecision(6))}${dimensionless ? "" : area ? (suffix === "u" ? "p" : "") : suffix}`;
     out = out.replace(new RegExp(`(^|\\s)${k}=\\S+`, "i"), (_, sp: string) => `${sp}${k}=${text}`);
   }
   return out;

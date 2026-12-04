@@ -365,6 +365,28 @@ test("SA, SB and SD are measured from each gate finger to the edges of its diffu
   close(l.saEff, 1 / ((1 / (1 + 0.075) + 1 / (1.85 + 0.075)) / 2) - 0.075, 1e-5);
   assert.equal(l.wellEdge, undefined, "no well near");
   assert.equal(l.sca, 0);
+  // The drawn diffusion, 1 µm wide: the two outer regions (1 µm each) and the shared one between the fingers (0.7 µm).
+  close(l.as, 2.0);
+  close(l.ps, 8.0);
+  close(l.ad, 0.7);
+  close(l.pd, 3.4);
+});
+
+test("a diffusion shared by two transistors in series counts half to each", () => {
+  const pdk = loadPdk("sky130");
+  const { layout } = inverter(pdk);
+  // The same strip with the two gates apart (no poly between them, no metal joining the ends): two devices.
+  const two = twoFinger(layout);
+  const lay = { ...two, shapes: two.shapes.filter((x) => x.id !== "gb" && x.id !== "m") };
+  const ex = extractLayout(lay);
+  const lde = extractLde(lay, ex).sort((a, b) => a.sa - b.sa);
+  assert.equal(lde.length, 2, JSON.stringify(ex.devices.map((d) => d.id)));
+  const [a, b] = lde;
+  // Each: its own 1 µm outer region whole, the 0.7 µm one between the gates half.
+  close(a.as + a.ad, 1.0 + 0.35);
+  close(b.as + b.ad, 1.0 + 0.35);
+  close(a.ps + a.pd, 4.0 + 1.7);
+  close(b.ps + b.pd, 4.0 + 1.7);
 });
 
 test("well proximity: the distance to an N-well edge and its SCA/SCB/SCC integrals", () => {
@@ -488,7 +510,13 @@ for (const id of listPdkIds()) {
       assert.ok(l.sa > 0 && l.sb > 0, JSON.stringify(l));
       const dev = pdk.devices.find((d) => d.id === pdk.defaultDevices[l.kind])!;
       const takes = ldeParamsOf(dev);
-      assert.deepEqual(Object.keys(l.written).sort(), takes.filter((k) => k === "sa" || k === "sb" || k === "sd").sort());
+      assert.deepEqual(Object.keys(l.written).sort(), takes.filter((k) => ["sa", "sb", "sd", "ad", "as", "pd", "ps"].includes(k)).sort());
+      // The drawn diffusion of one finger: W × the length to the diffusion's edge, the perimeter all round.
+      const w = l.ps / 2 - l.sa;
+      assert.ok(w > 0, JSON.stringify(l));
+      close(l.as, w * l.sa, 1e-6);
+      close(l.ad, (l.pd / 2 - l.sb) * l.sb, 1e-6);
+      close(l.pd / 2 - l.sb, w, 1e-6);
     }
     const lines = pex.spice.split("\n").filter((l) => /^X/i.test(l) && /(nmos|pmos|fet)/i.test(l));
     assert.equal(lines.length, 2);
@@ -497,6 +525,8 @@ for (const id of listPdkIds()) {
       const takes = ldeParamsOf(dev);
       for (const k of ["sa", "sb", "sd", "sca", "scb", "scc"]) assert.equal(new RegExp(`\\s${k}=`, "i").test(line), takes.includes(k as never), `${k} on ${line}`);
       if (takes.includes("sa")) assert.match(line, new RegExp(`\\ssa=[0-9.]+${lengthSuffix(dev)}(\\s|$)`), "a measured value in the template's unit");
+      // Areas in the square of the template's length unit (µm² is "p" where lengths are "u").
+      if (takes.includes("ad")) assert.match(line, new RegExp(`\\sad=[0-9.]+${lengthSuffix(dev) === "u" ? "p" : ""}\\s`), line);
     }
     // Turned off: the template's own values stay.
     const off = extractParasiticSubckt(circuit, layout, { pdk }, { ports: ["in", "out"], includeLde: false });

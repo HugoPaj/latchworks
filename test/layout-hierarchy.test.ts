@@ -367,3 +367,20 @@ for (const pdk of PDKS) {
     }
   });
 }
+
+test("cli signoff checks a cell made only of placed blocks, and counts the devices inside them", async () => {
+  const pdk = PDKS[0];
+  const nand = nand2Cell(pdk);
+  const bench = nand2BenchCell(nand);
+  const dir = mkdtempSync(join(tmpdir(), "lw-signoff-blocks-"));
+  try {
+    writeProjectDir(dir, { format: "latchworks.project/0", name: "t", pdk: { id: pdk.id, version: pdk.version }, corner: pdk.simulator.ngspice.defaultCorner, cells: [nand, bench] });
+    const r = await runCli(["signoff", dir, "--cell", bench.name, "--check", "drc-klayout", "--json"]);
+    const json = JSON.parse(r.stdout);
+    assert.equal(json.cells.length, 1, `the bench is checked, not skipped: ${r.stdout}${r.stderr}`);
+    assert.equal(json.cells[0].devices, 4, "the NAND2's transistors, inside the placed block");
+    assert.equal(json.cells[0].builtin.lvs, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
