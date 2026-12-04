@@ -237,10 +237,13 @@ function ring(pdk: LoadedPdk, size: { wn: number; wp: number; l: number }, sim: 
 }
 
 const sky = ids.includes("sky130") ? loadPdk("sky130") : null;
+/** Offsets from 1 to 10 MHz the ring's thermal slope is fitted over. */
+const DECADE = [1e6, 1.5e6, 2e6, 3e6, 5e6, 7e6, 1e7];
+
 test("sky130 CMOS ring oscillator, no resistor: the transistors' own thermal and 1/f noise give its phase noise", { skip: !sky ? "SKY130 not selected" : skipFor(sky) }, async (t) => {
   const pdk = sky!;
   const stop = 40e-6, step = 1e-10;
-  const sim = (pnoise: Record<string, unknown>) => ({ tran: true, stop, step, op: false, uic: true, ic: [{ net: "n0", value: 0 }], options: { maxStep: step }, pnoise: { on: true, output: "n0", settle: stop / 10, scale: 10, offsets: [3e5, 1e6, 1e7], ...pnoise } });
+  const sim = (pnoise: Record<string, unknown>) => ({ tran: true, stop, step, op: false, uic: true, ic: [{ net: "n0", value: 0 }], options: { maxStep: step }, pnoise: { on: true, output: "n0", settle: stop / 10, scale: 10, offsets: [3e5, ...DECADE], ...pnoise } });
   const size = { wn: 0.42, wp: 0.42, l: 0.15 };
   const run = async (pnoise: Record<string, unknown>) => {
     const { cell, env } = ring(pdk, size, sim(pnoise));
@@ -258,8 +261,12 @@ test("sky130 CMOS ring oscillator, no resistor: the transistors' own thermal and
   const at = (pn: typeof all, o: number) => pn.at.find((a) => a.offset === o)!.dbcHz;
   for (const [name, pn] of [["thermal + 1/f", all], ["thermal", thermal], ["no device noise", none]] as const) t.diagnostic(`${name}: f0 ${(pn.fOsc / 1e6).toFixed(2)} MHz, ${pn.at.map((a) => `${a.offset / 1e6} MHz ${a.dbcHz.toFixed(1)}`).join(", ")} dBc/Hz, accumulated jitter ${(pn.jitter.accumulatedRms * 1e12).toFixed(1)} ps`);
   // The transistors' thermal noise: about −20 dB/decade from 1 to 10 MHz, and far above the simulator's own noise.
-  const slope = at(thermal, 1e7) - at(thermal, 1e6);
-  assert.ok(slope < -16 && slope > -24, `thermal: ${at(thermal, 1e6).toFixed(1)} → ${at(thermal, 1e7).toFixed(1)} dBc/Hz`);
+  // A line through seven offsets of the decade: two points alone scatter by several dB (eight Welch
+  // averages over 36 µs), which made this slope miss its range on some runs.
+  const xs = DECADE.map((o) => Math.log10(o)), ys = DECADE.map((o) => at(thermal, o));
+  const xm = xs.reduce((a, v) => a + v, 0) / xs.length, ym = ys.reduce((a, v) => a + v, 0) / ys.length;
+  const slope = xs.reduce((a, v, i) => a + (v - xm) * (ys[i] - ym), 0) / xs.reduce((a, v) => a + (v - xm) ** 2, 0);
+  assert.ok(slope < -16 && slope > -24, `thermal: ${slope.toFixed(1)} dB/decade (${DECADE.map((o) => at(thermal, o).toFixed(1)).join(", ")} dBc/Hz)`);
   assert.match(none.warnings.join(" "), /Nothing in the circuit had noise/);
   assert.ok(at(thermal, 1e6) > at(none, 1e6) + 20, `device noise ${at(thermal, 1e6)} vs none ${at(none, 1e6)}`);
   // 1/f noise adds at low offsets (up-converted into 1/Δf³) and hardly at high ones.
