@@ -1,6 +1,7 @@
 // Circuit (PDK-agnostic) + PDK package -> ngspice netlist and init file.
 // Pure: runs in the UI and in Node.
 
+import { parseIteratedName } from "./bus.ts";
 import { withheldValueWarning } from "./device-offer.ts";
 import { evalExpr, fmt } from "./expr.ts";
 import { opPlan } from "./oppoint.ts";
@@ -530,7 +531,7 @@ function opampLines(inst: OpampInstance, pdk: Pdk, net: (n: string) => string): 
     const vl = resolveValue(inst.vlow, pdk);
     const midV = (vh + vl) / 2;
     const span = Math.max(Math.abs(vh - vl) / 2, 1e-3);
-    lines.push(`B${inst.id}_out ${out} 0 V = ${fmt(midV)} + ${fmt(span)} * tanh((v(${mid}) - ${fmt(midV)}) / ${fmt(span)})`);
+    lines.push(`B${inst.id}_out ${out} 0 V = ${fmt(midV)} + ${fmt(span)} * tanh(v(${mid}) / ${fmt(span)})`);
   } else {
     lines.push(`E${inst.id}_out ${out} 0 ${mid} 0 1`);
   }
@@ -599,13 +600,36 @@ function instanceLines(inst: Instance, pdk: Pdk, net: (n: string) => string, ext
   return deviceLines(inst, pdk, net);
 }
 
-/** `.save` lines for the top-level nets and source currents, a few per line. */
+/** `.save` lines for all schematic nets (top-level and inside subcircuit blocks) and source currents. */
 function saveLines(circuit: Circuit, net: (n: string) => string, pdk?: Pdk, pinCurrents = false): string[] {
   const names = new Set<string>();
   const probes: string[] = [];
+  const subs = new Map((circuit.subcircuits ?? []).map((s) => [s.name, s]));
+  const globals = new Set(circuit.globals ?? []);
+  const walkNets = (instances: Instance[], xpath: string, resolve: (n: string) => string, depth = 0) => {
+    if (depth > 32) return;
+    for (const inst of instances) {
+      const nets = "block" in inst ? inst.nets : Object.values(inst.conn);
+      for (const n of nets) {
+        const r = resolve(n);
+        if (r !== "0") names.add(`v(${r})`);
+      }
+      if ("block" in inst) {
+        const sub = subs.get(inst.block);
+        if (!sub) continue;
+        const x = `${xpath ? xpath + "." : ""}x${inst.id}`.toLowerCase();
+        const outer = inst.nets.map(resolve);
+        walkNets(sub.instances, x, (n) => {
+          if (n === circuit.ground || n === "0") return "0";
+          const port = sub.ports.indexOf(n);
+          if (port >= 0) return outer[port] ?? "0";
+          return globals.has(n) ? net(n) : `${x}.${n.toLowerCase()}`;
+        }, depth + 1);
+      }
+    }
+  };
+  walkNets(circuit.instances, "", net);
   for (const inst of circuit.instances) {
-    const nets = "block" in inst ? inst.nets : Object.values(inst.conn);
-    for (const n of nets) if (net(n) !== "0") names.add(`v(${net(n)})`);
     if ("source" in inst && inst.source === "voltage") names.add(`i(V${inst.id})`);
     if ("probe" in inst || "port" in inst) names.add(`i(V${inst.id})`);
     if (pinCurrents) {
@@ -780,8 +804,8 @@ export function withValue(circuit: Circuit, target: string, value: number): Circ
   if (!target) throw new Error("The sweep needs something to change: pick it in the simulation settings.");
 
   // Explicit .param / .var target.
-  if (target.startsWith("param.") || target.startsWith("var.")) {
-    const name = target.slice(target.indexOf(".") + 1);
+  if (target.startsWith("param.") || target.startsWith("var.") || target.startsWith("var:")) {
+    const name = target.slice(target.indexOf(target.startsWith("var:") ? ":" : ".") + 1);
     if (!name) throw new Error(`The sweep changes "${target}", which names no parameter.`);
     return { ...circuit, params: { ...(circuit.params ?? {}), [name]: value } };
   }
@@ -806,10 +830,12 @@ export function withValue(circuit: Circuit, target: string, value: number): Circ
       param = parts[parts.length - 1];
       pathSegs = parts.slice(0, -1);
     } else if (parts.length === 2) {
-      // Could be "M1.w", "R1.value", "B1.w", or "B1.V1" (block.source).
-      const firstIsBlock = circuit.instances.some((i) => i.id === parts[0] && "block" in i);
-      const subHasSecond = firstIsBlock && (circuit.subcircuits ?? []).some((s) =>
-        s.name === (circuit.instances.find((i) => i.id === parts[0]) as BlockInstance).block &&
+      // Could be "M1.w", "R1.value", "B1.w", or "B1.V1" / "B1<1:0>.V1" (block.source).
+      const firstIter = parseIteratedName(parts[0]);
+      const firstIds = firstIter.count > 1 ? new Set(firstIter.indices.map((idx) => `${firstIter.base}_${idx}`)) : null;
+      const firstBlock = circuit.instances.find((i): i is BlockInstance => "block" in i && (i.id === parts[0] || Boolean(firstIds?.has(i.id))));
+      const subHasSecond = Boolean(firstBlock) && (circuit.subcircuits ?? []).some((s) =>
+        s.name === firstBlock!.block &&
         s.instances.some((si) => si.id === parts[1]),
       );
       if (subHasSecond) {
@@ -877,9 +903,11 @@ export function withValue(circuit: Circuit, target: string, value: number): Circ
 
   const walk = (list: Instance[], segs: string[], prefix: string, scopeCouplings?: InductorCoupling[]): { instances: Instance[]; couplings?: InductorCoupling[] } => {
     const [head, ...rest] = segs;
+    const iter = parseIteratedName(head);
+    const iterIds = iter.count > 1 ? new Set(iter.indices.map((idx) => `${iter.base}_${idx}`)) : null;
     let nextCouplings = scopeCouplings;
     const instances = list.map((inst): Instance => {
-      if (inst.id !== head) return inst;
+      if (inst.id !== head && !iterIds?.has(inst.id)) return inst;
       if (rest.length === 0) return applyLeaf(inst);
       if (!("block" in inst)) return inst;
       const orig = subMap.get(inst.block);

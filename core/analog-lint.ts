@@ -287,6 +287,8 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
       { key: "vgd", label: "|VGD|", v: vg !== undefined && vd !== undefined ? Math.abs(vg - vd) : undefined, lim: vgsLim, what: "gate oxide (drain side)" },
       { key: "vgb", label: "|VGB|", v: vg !== undefined && vb !== undefined ? Math.abs(vg - vb) : undefined, lim: vgsLim, what: "gate oxide (to the well)" },
       { key: "vds", label: "|VDS|", v: vd !== undefined && vs !== undefined ? Math.abs(vd - vs) : op?.vds !== undefined ? Math.abs(op.vds) : undefined, lim: vdsLim, what: "drain-source (hot-carrier / punch-through)" },
+      { key: "vdb", label: "|VDB|", v: vd !== undefined && vb !== undefined ? Math.abs(vd - vb) : undefined, lim: vdsLim, what: "drain-bulk junction" },
+      { key: "vsb", label: "|VSB|", v: vs !== undefined && vb !== undefined ? Math.abs(vs - vb) : undefined, lim: vdsLim, what: "source-bulk junction" },
     ];
     for (const p of pairs) {
       if (p.v === undefined) continue;
@@ -304,6 +306,28 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
         message: `${t.path} (${t.dev.label}): ${p.label} = ${fmtV(p.v)} in the operating point exceeds the ${p.what} rating of ${fmtV(p.lim)}${sev === "error" ? ` by more than ${Math.round((errF - 1) * 100)} %` : ""}.`,
         fix: `Use a device rated for this voltage (e.g. a thick-oxide / I/O device of the ${pdk.manifest.name} PDK), or add a cascode / reduce the bias so ${p.label} stays below ${fmtV(p.lim)}.`,
       });
+    }
+    if (vb !== undefined) {
+      const fwdD = vd !== undefined ? (t.kind === "nmos" ? vb - vd : vd - vb) : -Infinity;
+      const fwdS = vs !== undefined ? (t.kind === "nmos" ? vb - vs : vs - vb) : -Infinity;
+      const fwd = Math.max(fwdD, fwdS);
+      if (Number.isFinite(fwd)) {
+        dcChecked = true;
+        const sev: LintSeverity | null = fwd > 0.6 ? "error" : fwd > 0.4 ? "warning" : null;
+        if (sev) {
+          add({
+            severity: sev,
+            category: "soa",
+            rule: "soa-dc-bulk-fwd",
+            device: t.path,
+            value: fwd,
+            limit: 0.4,
+            unit: "V",
+            message: `${t.path} (${t.dev.label}): bulk-channel junction is forward-biased by ${fmtV(fwd)} in the operating point (${t.kind === "nmos" ? "V_B above D/S" : "D/S above V_B"}), risking latchup and parasitic substrate current.`,
+            fix: `Tie ${t.path}'s bulk (${t.b ?? "B"}) to the ${t.kind === "nmos" ? "lowest potential (ground / source)" : "highest potential (VDD / well)"}, or use an isolated well.`,
+          });
+        }
+      }
     }
   }
   for (const x of others) {
@@ -360,6 +384,8 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
         ["vgd", "|VGD|", t.g, t.d, vgsLim],
         ["vgb", "|VGB|", t.g, t.b, vgsLim],
         ["vds", "|VDS|", t.d, t.s, vdsLim],
+        ["vdb", "|VDB|", t.d, t.b, vdsLim],
+        ["vsb", "|VSB|", t.s, t.b, vdsLim],
       ];
       for (const [key, label, a, b, lim] of pairs) {
         const pk = peak(a, b);
@@ -378,6 +404,37 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
           message: `${t.path} (${t.dev.label}): ${label} peaks at ${fmtV(pk.v)} at t = ${Number(pk.t.toPrecision(3))} s during the transient, above the ${fmtV(lim)} rating.`,
           fix: `Limit the overshoot (slower edges, series resistance, clamp diode) or use a device rated above ${fmtV(pk.v)}.`,
         });
+      }
+      if (t.b) {
+        let bestFwd = -Infinity;
+        let whenFwd = 0;
+        for (let i = 0; i < tr.time.length; i++) {
+          const vb = at(t.b, i);
+          if (vb === undefined) { bestFwd = -Infinity; break; }
+          const vd = t.d ? at(t.d, i) : undefined;
+          const vs = t.s ? at(t.s, i) : undefined;
+          const d1 = vd !== undefined ? (t.kind === "nmos" ? vb - vd : vd - vb) : -Infinity;
+          const d2 = vs !== undefined ? (t.kind === "nmos" ? vb - vs : vs - vb) : -Infinity;
+          const d = Math.max(d1, d2);
+          if (d > bestFwd) { bestFwd = d; whenFwd = tr.time[i]; }
+        }
+        if (Number.isFinite(bestFwd)) {
+          tranChecked = true;
+          const sev: LintSeverity | null = bestFwd > 0.6 ? "error" : bestFwd > 0.4 ? "warning" : null;
+          if (sev) {
+            add({
+              severity: sev,
+              category: "soa",
+              rule: "soa-tran-bulk-fwd",
+              device: t.path,
+              value: bestFwd,
+              limit: 0.4,
+              unit: "V",
+              message: `${t.path} (${t.dev.label}): bulk-channel junction is forward-biased up to ${fmtV(bestFwd)} at t = ${Number(whenFwd.toPrecision(3))} s during the transient.`,
+              fix: `Tie ${t.path}'s bulk (${t.b}) properly or clamp the transient undershoot/overshoot so the junction stays below 0.4 V forward bias.`,
+            });
+          }
+        }
       }
     }
     for (const x of others) {
@@ -569,18 +626,51 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
     const netI = new Map<string, number>();
     if (input.netCurrents) for (const [n, i] of Object.entries(input.netCurrents)) netI.set(lc(n), Math.abs(i));
     else {
-      // Rails carry the sum of the device currents they feed; signal nets the largest one.
+      // Rails carry the sum of the device currents they feed; signal nets obey KCL
+      // (sum(|i_k|)/2, floored at max(|i_k|) when one side of a node is unmeasured).
       const sumOnRail = new Map<string, number>();
+      const maxSignal = new Map<string, number>();
+      const sumSignal = new Map<string, number>();
+      const addBranch = (n: string, branchI: number) => {
+        if (branchI <= 0) return;
+        if (isRail(n)) sumOnRail.set(n, (sumOnRail.get(n) ?? 0) + branchI);
+        else {
+          maxSignal.set(n, Math.max(maxSignal.get(n) ?? 0, branchI));
+          sumSignal.set(n, (sumSignal.get(n) ?? 0) + branchI);
+        }
+      };
       for (const f of flat) {
         const i = devI[f.path] ?? devI[lc(f.path)];
         if (i === undefined) continue;
-        // A transistor's DC current flows drain to source: its gate and bulk carry none.
+        // A MOSFET's DC current flows drain to source: its gate and bulk carry none.
         const t = mos.find((x) => x.path === f.path);
-        for (const n of new Set(t ? [t.d, t.s] : Object.values(f.nets))) {
-          if (isRail(n)) sumOnRail.set(n, (sumOnRail.get(n) ?? 0) + i);
-          else netI.set(n, Math.max(netI.get(n) ?? 0, i));
+        if (t) {
+          for (const n of new Set([t.d, t.s])) addBranch(n, i);
+          continue;
         }
+        // A BJT's collector carries Ic, base carries Ib, emitter carries Ie = Ic + Ib, substrate carries 0.
+        const dev = "device" in f.inst ? (() => { try { return findDevice(pdk, (f.inst as DeviceInstance).device); } catch { return null; } })() : null;
+        if (dev && (dev.kind === "npn" || dev.kind === "pnp")) {
+          const op = opBy.get(lc(f.path));
+          const ic = op?.ic !== undefined && Number.isFinite(op.ic) ? Math.abs(op.ic) : i;
+          const ib = op?.ib !== undefined && Number.isFinite(op.ib) ? Math.abs(op.ib) : 0;
+          const ie = op?.ie !== undefined && Number.isFinite(op.ie) ? Math.abs(op.ie) : ic + ib;
+          for (const pin of dev.pins) {
+            const n = f.nets[pin.name];
+            if (!n) continue;
+            if (pin.role === "collector") addBranch(n, ic);
+            else if (pin.role === "base") addBranch(n, ib);
+            else if (pin.role === "emitter") addBranch(n, ie);
+          }
+          continue;
+        }
+        // Exclude substrate/bulk pins on PDK resistors and diodes: their body current flows through their main terminals.
+        const emNets = dev
+          ? dev.pins.filter((p) => p.role !== "substrate" && p.role !== "bulk").map((p) => f.nets[p.name]).filter(Boolean)
+          : Object.values(f.nets);
+        for (const n of new Set(emNets)) addBranch(n, i);
       }
+      for (const [n, sum] of sumSignal) netI.set(n, Math.max(maxSignal.get(n) ?? 0, sum / 2));
       for (const [n, i] of sumOnRail) netI.set(n, Math.max(netI.get(n) ?? 0, i));
       // Ground shapes in a layout are named after the circuit's ground net, or gnd / vss / 0.
       const g = sumOnRail.get("0");
@@ -745,7 +835,7 @@ function dcGroups(f: FlatDevice, pdk: Pdk): string[][] {
       return [all];
     }
     if (dev.kind === "capacitor") return [];
-    if (dev.kind === "nmos" || dev.kind === "pmos") return [dev.pins.filter((p) => p.role !== "gate").map((p) => n[p.name]).filter(Boolean)];
+    if (dev.kind === "nmos" || dev.kind === "pmos") return [dev.pins.filter((p) => p.role === "drain" || p.role === "source").map((p) => n[p.name]).filter(Boolean)];
     return [all];
   }
   if ("block" in inst || "nets" in inst) return [Object.values(n)];

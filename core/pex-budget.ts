@@ -20,7 +20,7 @@ import { SpatialIndex } from "./layout-spatial.ts";
 import { extractLayout, flattenLayout, rectilinearView, LAYER, METAL_STACK, ROUTING, type Box, type Extraction, type LayerName, type LayoutCell, type LayoutConstraint, type LayoutEnv } from "./layout.ts";
 import type { Circuit } from "./netlist.ts";
 import { corridorOf, overlapCapacitance, unshieldedRun } from "./pex-overlap.ts";
-import { backAnnotate, netParasitics, scaleNetParasitics, type ParasiticTech, type PexResult } from "./pex.ts";
+import { backAnnotate, effectiveNetResistance, netParasitics, scaleNetParasitics, type ParasiticTech, type PexResult } from "./pex.ts";
 import type { Pdk } from "./pdk.ts";
 
 // ---------- fast per-net parasitics ----------
@@ -58,6 +58,8 @@ export interface FastPexState {
   netOfShape: Record<string, string>;
   /** Drawn active diffusion (not taps or guard rings): poly over it is a gate. */
   active: Box[];
+  /** Device terminal, pin and label anchors per net for effective resistance. */
+  anchors?: Record<string, { x: number; y: number }[]>;
   couplingRange: number;
   overlapLevels: number;
   minCap: number;
@@ -138,7 +140,7 @@ interface ScopeResult {
  * between them shields) within `couplingRange`
  * minimum spacings, and overlap coupling between layers.
  */
-function computeScope(pieces: FastPiece[], cuts: FastCut[], active: Box[], layout: Pick<LayoutCell, "rules" | "lambda">, tech: ParasiticTech | undefined, st: Pick<FastPexState, "couplingRange" | "overlapLevels">, scope: Set<string> | null): ScopeResult {
+function computeScope(pieces: FastPiece[], cuts: FastCut[], active: Box[], layout: Pick<LayoutCell, "rules" | "lambda">, tech: ParasiticTech | undefined, st: Pick<FastPexState, "couplingRange" | "overlapLevels">, scope: Set<string> | null, anchorsByNet?: Map<string, { x: number; y: number }[]>): ScopeResult {
   const inScope = (n: string) => !scope || scope.has(n);
   const lam = layout.lambda;
   const r = new Map<string, number>();
@@ -146,39 +148,30 @@ function computeScope(pieces: FastPiece[], cuts: FastCut[], active: Box[], layou
   const coup = new Map<string, number>();
   const mine = scope ? pieces.filter((p) => scope.has(p.net)) : pieces;
 
-  // Resistance: pieces, then cut clusters.
+  // Resistance: effective end-to-end resistance per net (matching core/pex.ts).
+  const wireByNet = new Map<string, FastPiece[]>();
   for (const p of mine) {
     if (!WIRES.has(p.layer)) continue;
-    const t = layerTech(tech, p.layer);
-    const w = p.box.x2 - p.box.x1, h = p.box.y2 - p.box.y1;
-    r.set(p.net, (r.get(p.net) ?? 0) + (t.sheetRes * Math.max(w, h)) / Math.max(1, Math.min(w, h)));
+    const list = wireByNet.get(p.net);
+    if (list) list.push(p);
+    else wireByNet.set(p.net, [p]);
   }
-  const cutsBy = new Map<string, { net: string; layer: LayerName; boxes: Box[] }>();
+  const cutsByNet = new Map<string, FastCut[]>();
   for (const k of cuts) {
-    if (!inScope(k.net)) continue;
-    const key = `${k.net}\u0000${k.layer}`;
-    const e = cutsBy.get(key);
-    if (e) e.boxes.push(k.box);
-    else cutsBy.set(key, { net: k.net, layer: k.layer, boxes: [k.box] });
+    if (!inScope(k.net) || k.layer === "CONT") continue;
+    const list = cutsByNet.get(k.net);
+    if (list) list.push(k);
+    else cutsByNet.set(k.net, [k]);
   }
-  for (const { net, layer, boxes } of cutsBy.values()) {
-    const rc = layerTech(tech, layer).cutRes;
-    const parent = boxes.map((_, i) => i);
-    const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])));
-    const idx = new SpatialIndex(boxes.map((b, i) => ({ ...b, i })), Math.max(500, 6 * lam));
-    for (let i = 0; i < boxes.length; i++) {
-      const a = boxes[i];
-      for (const b of idx.query({ x1: a.x1 - 3 * lam, y1: a.y1 - 3 * lam, x2: a.x2 + 3 * lam, y2: a.y2 + 3 * lam })) {
-        if (b.i <= i) continue;
-        const gap = Math.max(Math.max(a.x1, b.x1) - Math.min(a.x2, b.x2), Math.max(a.y1, b.y1) - Math.min(a.y2, b.y2));
-        if (gap <= 3 * lam) parent[find(b.i)] = find(i);
-      }
-    }
-    const sizes = new Map<number, number>();
-    for (let i = 0; i < boxes.length; i++) sizes.set(find(i), (sizes.get(find(i)) ?? 0) + 1);
-    let sum = 0;
-    for (const n of sizes.values()) sum += rc / n;
-    r.set(net, (r.get(net) ?? 0) + sum);
+  for (const net of new Set([...wireByNet.keys(), ...cutsByNet.keys()])) {
+    const wp = wireByNet.get(net) ?? [];
+    const nc = cutsByNet.get(net) ?? [];
+    r.set(net, effectiveNetResistance(
+      wp.map((p) => ({ shape: p.shape, layer: p.layer, box: p.box })),
+      nc.map((k) => ({ layer: k.layer, box: k.box, shape: k.shape })),
+      anchorsByNet?.get(net) ?? [],
+      tech,
+    ));
   }
 
   // Overlap between layers: on the scope's pieces and everything over or under them.
@@ -305,14 +298,26 @@ export function computeFastNetParasitics(layout: LayoutCell, tech?: ParasiticTec
   const cuts: FastCut[] = ex.cuts.map((k) => ({ shape: k.shape, layer: k.layer, box: boxOf(k.box), net: k.net }));
   const active = activeOf(flat);
   const st = { couplingRange: opts.couplingRange ?? 3, overlapLevels: opts.overlap === false ? 0 : typeof opts.overlap === "number" ? opts.overlap : ROUTING.length, minCap: opts.minCap ?? 1e-18 };
-  const res = computeScope(pieces, cuts, active, flat, tech, st, null);
+  const anchorsByNet = new Map<string, { x: number; y: number }[]>();
+  const addAnchor = (net: string, pt: { x: number; y: number }) => {
+    const list = anchorsByNet.get(net);
+    if (list) list.push(pt);
+    else anchorsByNet.set(net, [pt]);
+  };
+  for (const d of ex.devices) {
+    const pt = { x: (d.bbox.x1 + d.bbox.x2) / 2, y: (d.bbox.y1 + d.bbox.y2) / 2 };
+    for (const net of Object.values(d.terms)) if (net && net !== "?") addAnchor(net, pt);
+  }
+  for (const p of flat.pins) addAnchor(p.net, { x: (p.x1 + p.x2) / 2, y: (p.y1 + p.y2) / 2 });
+  for (const l of flat.labels) addAnchor(l.text, { x: l.x, y: l.y });
+  const res = computeScope(pieces, cuts, active, flat, tech, st, null, anchorsByNet);
   const netNames = new Set([...pieces.map((p) => p.net), ...cuts.map((k) => k.net)]);
   const { nets, coupling } = assemble(netNames, null, res, null, null, st.minCap);
   const snap: FastPexSnapshot = { nets, coupling, computedMs: 0, mode: "full", recomputed: [...netNames] };
   if (!opts.stateless) {
     const sigs: Record<string, string> = {};
     for (const s of flat.shapes) sigs[s.id] = sigOf(s);
-    snap.state = { pieces, cuts, sigs, netOfShape: Object.fromEntries(ex.netOfShape), active, ...st };
+    snap.state = { pieces, cuts, sigs, netOfShape: Object.fromEntries(ex.netOfShape), active, anchors: Object.fromEntries(anchorsByNet), ...st };
   }
   snap.computedMs = now() - t0;
   return snap;
@@ -398,7 +403,8 @@ export function updateFastNetParasitics(prev: FastPexSnapshot | null | undefined
     const reach = (flat.rules.minSpacing[layer] ?? 3 * flat.lambda) * st.couplingRange;
     for (const q of allIdx.query({ x1: b.x1 - reach, y1: b.y1 - reach, x2: b.x2 + reach, y2: b.y2 + reach })) if (q.p.layer === layer) scope.add(q.p.net);
   }
-  const res = computeScope(pieces, cuts, st.active, flat, tech, st, scope);
+  const anchorsByNet = st.anchors ? new Map(Object.entries(st.anchors)) : undefined;
+  const res = computeScope(pieces, cuts, st.active, flat, tech, st, scope, anchorsByNet);
   const netNames = new Set([...pieces.map((p) => p.net), ...cuts.map((k) => k.net)]);
   const { nets, coupling } = assemble(netNames, prev.nets, res, prev.coupling, scope, st.minCap);
   const snap: FastPexSnapshot = { nets, coupling, computedMs: 0, mode: "incremental", recomputed: [...scope].filter((n) => netNames.has(n)), state: { ...st, pieces, cuts, sigs, netOfShape } };

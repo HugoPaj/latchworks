@@ -689,6 +689,14 @@ for (const id of ids) {
           assert.ok(!rep.findings.some((f) => f.foundryRecorded), "nothing is marked recorded on a failing run");
         });
       }
+      test(`[${id}] ${kl.title} of the chip with recorded pad-cell differences: an open pad-to-core wire fails`, { skip: klSkip, timeout: 900_000 }, () => {
+        const openChip: LayoutCell = { ...chip, shapes: chip.shapes.filter((s) => !(s.net === inPad.bond && s.role === "route")) };
+        const job = buildSignoffJob("lvs-klayout", { pdk, layout: openChip, circuit });
+        const rep = readSignoffRun(job, runSignoffJob(job, { techDir: techDir(pdk), timeoutMs: 600_000 }));
+        assert.equal(rep.status, "ran", `${rep.summary} ${rep.fix ?? ""}\n${rep.log.slice(-3000)}`);
+        assert.equal(rep.clean, false, `open pad-to-core wire must fail: ${rep.summary}`);
+        assert.ok(!rep.findings.some((f) => f.foundryRecorded), "nothing is marked recorded on a failing run");
+      });
     }
   }
 }

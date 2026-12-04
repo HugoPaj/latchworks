@@ -381,6 +381,8 @@ export function renderCorrelationMarkdown(rep: CorrelationReport): string {
     `- **PEX**: built-in total capacitance per net (to ground plus coupling) divided by Magic's extraction`,
     `  (\`extract all; ext2spice cthresh 0\`), min–max over the nets. Tolerance: ${rep.tolerance.lo}–${rep.tolerance.hi}. Magic reports diffusion`,
     "  junction capacitance as device parameters, not capacitors, so only wiring capacitance is in its totals.",
+    "  Wire resistance (`ext2spice rthresh infinite`) and per-pair coupling-C breakdown are not correlated",
+    "  against Magic or KLayout here.",
     "- **†**: the layout holds devices whose generated shape is a placeholder, not the foundry's cell",
     "  (the devices a package does not mark `signoff: true`; its `signoffNote` says why for each), so differences there are expected.",
     "- **known difference**: understood and listed with its reason in `KNOWN_DIFFERENCES` (tools/correlation.ts); the run fails if one goes away, so the list stays true.",

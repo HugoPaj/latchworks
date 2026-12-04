@@ -19,7 +19,7 @@ import { LayoutGl, type GlLayer } from "./layout-webgl.ts";
 import { emOverlay, heatGradient, impactOverlay, irOverlay, overlayHit, type Overlay } from "./layout-overlay.ts";
 import { pexTools, usePexTools, type OverlayMode } from "../model/pex-tools.ts";
 import { previewWarnings } from "../model/pex-budget-store.ts";
-import { ALL_LAYERS_VISIBLE, fitView, zoomBoxView, fmtUm, freshFindings, hudLines, LAYER_ORDER, manhattanPts, routeSegmentsOf, snapPoint, stippleFor, toWorld, TOOL_HINT, type ActiveRoute, type DragState, type SnapTarget, type View } from "./layout-view.ts";
+import { ALL_LAYERS_VISIBLE, fitView, zoomBoxView, fmtUm, freshFindings, hudLines, manhattanPts, pickRouteTargetAt, pickShapeAt, routeSegmentsOf, snapPoint, stippleFor, toWorld, TOOL_HINT, type ActiveRoute, type DragState, type SnapTarget, type View } from "./layout-view.ts";
 
 /** Above this many shapes the mask shapes are drawn with WebGL2 (when the browser has it). */
 const GL_THRESHOLD = 20000;
@@ -165,6 +165,15 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
     }
     return map;
   }, [shapesByLayer, layout?.lambda]);
+
+  const deviceIndex = useMemo(() => {
+    if (!layout || layout.devices.length <= 64) return null;
+    const bin = Math.max(4000, (layout.lambda || 50) * 80);
+    return new SpatialIndex(
+      layout.devices.map((d) => ({ ...d.bbox, device: d })),
+      bin,
+    );
+  }, [layout]);
 
   // Edit in place: the parent around the placed cell being edited, in this cell's coordinates.
   const context = useMemo(() => {
@@ -324,10 +333,28 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
     (window as unknown as { latchworksLayoutRenderer?: () => string }).latchworksLayoutRenderer = () => (glActive.current ? "webgl2" : "canvas2d");
   }, [readOnly]);
 
-  useEffect(() => () => {
-    glRef.current?.dispose();
-    glRef.current = undefined;
-  }, []);
+  useEffect(() => {
+    const el = glCanvas.current;
+    if (!useGl || !el) return;
+    const onLost = (e: Event) => {
+      e.preventDefault();
+      glRef.current?.dispose();
+      glRef.current = null;
+      scheduleDraw();
+    };
+    const onRestored = () => {
+      glRef.current = undefined;
+      scheduleDraw();
+    };
+    el.addEventListener("webglcontextlost", onLost);
+    el.addEventListener("webglcontextrestored", onRestored);
+    return () => {
+      el.removeEventListener("webglcontextlost", onLost);
+      el.removeEventListener("webglcontextrestored", onRestored);
+      glRef.current?.dispose();
+      glRef.current = undefined;
+    };
+  }, [useGl, scheduleDraw]);
 
   /** Where a click of a drawing tool lands: the snap target under the cursor, or the grid. */
   const snapAt = (w: { x: number; y: number }): SnapTarget => {
@@ -471,19 +498,17 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
 
   const hitShape = (x: number, y: number) => {
     if (!layout) return null;
-    let best: { id: string; area: number; order: number } | null = null;
-    for (const s of layout.shapes) {
-      if (!visible[s.layer] || selectable[s.layer] === false || s.layer === "BOUNDARY") continue;
-      if (x < s.x1 || x > s.x2 || y < s.y1 || y > s.y2) continue;
-      const area = (s.x2 - s.x1) * (s.y2 - s.y1);
-      const o = LAYER_ORDER.get(s.layer) ?? 0;
-      if (!best || o > best.order || (o === best.order && area < best.area)) best = { id: s.id, area, order: o };
-    }
-    return best?.id ?? null;
+    return pickShapeAt(x, y, shapesByLayer, shapeIndexByLayer, visible, selectable);
   };
 
   const hitDevice = (x: number, y: number): LayoutDevice | null => {
     if (!layout) return null;
+    if (deviceIndex) {
+      for (const entry of deviceIndex.query({ x1: x, y1: y, x2: x, y2: y })) {
+        if (x >= entry.x1 && x <= entry.x2 && y >= entry.y1 && y <= entry.y2) return entry.device;
+      }
+      return null;
+    }
     for (const d of layout.devices) {
       if (x >= d.bbox.x1 && x <= d.bbox.x2 && y >= d.bbox.y1 && y <= d.bbox.y2) return d;
     }
@@ -558,10 +583,10 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
         return;
       }
       if (!activeRoute) {
-        const { ex } = layoutExtraction(layout);
-        const hit = ex.pieces.find((p) => (p.layer === activeLayer || LAYER[p.layer].kind === "metal" || p.layer === "POLY") && x >= p.box.x1 && x <= p.box.x2 && y >= p.box.y1 && y <= p.box.y2);
+        const netMap = analysis?.ex.netOfShape ?? (totalShapes < 2000 ? layoutExtraction(layout).ex.netOfShape : netOfShape);
+        const hit = pickRouteTargetAt(x, y, activeLayer, shapesByLayer, shapeIndexByLayer, netMap);
         const term = layout.terminals.find((t) => Math.hypot(t.x - x, t.y - y) <= 4 * layout.lambda);
-        const net = term?.net ?? (hit && !/^net\d+$/.test(hit.net) ? hit.net : "");
+        const net = term?.net ?? (hit?.net && !/^net\d+$/.test(hit.net) ? hit.net : "");
         const startLayer = term?.layer ?? hit?.layer ?? activeLayer;
         setActiveRoute({
           net,

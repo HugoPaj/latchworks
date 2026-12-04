@@ -86,7 +86,8 @@ for (const id of listPdkIds()) {
     assert.ok(inc.recomputed.includes("out"));
     const full = computeFastNetParasitics(edited, tech, { env: { pdk } });
     sameSnapshot(inc, full, "added wire");
-    assert.ok(inc.nets.out.c > base.nets.out.c && inc.nets.out.r > base.nets.out.r);
+    assert.ok(inc.nets.out.c > base.nets.out.c);
+    assert.ok(inc.nets.out.r <= base.nets.out.r + 1e-9, "a dangling stub adds capacitance without increasing end-to-end resistance");
 
     // Moved: the same shapes shifted along x.
     const added = new Set(edited.shapes.filter((s) => !layout.shapes.some((o) => o.id === s.id)).map((s) => s.id));

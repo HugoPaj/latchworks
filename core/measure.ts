@@ -266,6 +266,39 @@ export function acMeasures(freq: Num, db: Num, phase: Num): AcMeasures | null {
   };
 }
 
+/**
+ * Stability margins from a sign-normalized Tian loop gain T(jω) (0° = negative feedback,
+ * ±180° = positive feedback). Uses 0° as the phase reference so DC positive feedback
+ * reports negative/unstable margins and AC-coupled loops starting near +90° do not produce
+ * a spurious 180° crossing at midband.
+ */
+export function stbMeasures(freq: Num, db: Num, phase: Num): AcMeasures | null {
+  if (freq.length < 2) return null;
+  const lowGain = db[0];
+  // Wrap positive-feedback DC phase (+180° branch of atan2) to -180° so lag is >= 180°.
+  // Match the 150° threshold used for dcPositiveFeedback so stable AC-coupled loops
+  // starting between +90° and +150° with positive gain are not shifted by -360°.
+  const dcPositiveFeedback = lowGain > 0 && Math.abs(phase[0]) > 150;
+  const shift = dcPositiveFeedback && phase[0] > 0 ? -360 : 0;
+  const lag = Array.from(phase, (p) => -(p + shift));
+  const unityFreq = firstCrossing(freq, db, 0, "down");
+  const rawCross = firstCrossing(freq, lag, 180, "up");
+  const phaseCrossFreq = rawCross ?? (lag[0] >= 180 || dcPositiveFeedback ? freq[0] : null);
+  let phaseMargin = unityFreq === null ? null : 180 - valueAtLog(freq, lag, unityFreq);
+  if (dcPositiveFeedback && phaseMargin !== null && phaseMargin > 0) {
+    // Unstable at DC: ensure phase margin is never reported as positive.
+    phaseMargin = 0;
+  }
+  return {
+    lowGain,
+    bandwidth: firstCrossing(freq, db, lowGain - HALF_POWER_DB, "down"),
+    unityFreq,
+    phaseMargin,
+    phaseCrossFreq,
+    gainMargin: phaseCrossFreq === null ? null : -valueAtLog(freq, db, phaseCrossFreq),
+  };
+}
+
 // ---------- noise ----------
 
 /**

@@ -91,11 +91,13 @@ export interface SimRunOptions extends AdaptOptions {
   keepDir?: boolean;
   /** Seconds before the run is stopped. */
   timeout?: number;
+  /** Aborts an external engine run (Xyce / VACASK) cleanly. */
+  signal?: AbortSignal;
 }
 
 export type SimRunResult =
   | { ok: true; engine: SimulatorEngine; plots: Plot[]; log: string; seconds: number; netlist: string; warnings: string[]; files?: Record<string, string> }
-  | { ok: false; engine: SimulatorEngine; message: string; log: string; netlist: string; warnings: string[]; install?: string };
+  | { ok: false; engine: SimulatorEngine; message: string; log: string; netlist: string; warnings: string[]; install?: string; cancelled?: boolean };
 
 export interface SimulatorAdapter {
   id: SimulatorEngine;
@@ -171,9 +173,26 @@ interface SpawnResult {
   stdout?: string;
   stderr?: string;
   error?: Error;
+  cancelled?: boolean;
+  timedOut?: boolean;
+}
+interface ChildStream {
+  setEncoding?(enc: string): void;
+  on(event: "data", cb: (chunk: string | Uint8Array) => void): void;
+}
+interface SpawnedChild {
+  pid?: number;
+  stdout: ChildStream | null;
+  stderr: ChildStream | null;
+  kill(signal?: string): boolean;
+  on(event: "error", cb: (err: Error) => void): void;
+  on(event: "close", cb: (code: number | null) => void): void;
 }
 interface NodeDeps {
-  cp: { spawnSync(cmd: string, args: string[], opts: Record<string, unknown>): SpawnResult };
+  cp: {
+    spawnSync(cmd: string, args: string[], opts: Record<string, unknown>): SpawnResult;
+    spawn(cmd: string, args: string[], opts: Record<string, unknown>): SpawnedChild;
+  };
   fs: {
     existsSync(p: string): boolean;
     statSync(p: string): { isFile(): boolean };
@@ -189,6 +208,7 @@ interface NodeDeps {
 interface NodeProcess {
   env: Record<string, string | undefined>;
   platform: string;
+  kill?(pid: number, signal?: string | number): boolean;
 }
 const nodeProcess = (): NodeProcess => (globalThis as unknown as { process: NodeProcess }).process;
 
@@ -906,6 +926,68 @@ interface ExternalResultCtx {
   files: Record<string, string>;
 }
 
+async function spawnAsync(
+  cp: NodeDeps["cp"],
+  command: string,
+  args: string[],
+  opts: { cwd: string; timeoutMs: number; signal?: AbortSignal },
+): Promise<SpawnResult> {
+  if (opts.signal?.aborted) return { status: null, stdout: "", stderr: "", cancelled: true };
+  return await new Promise<SpawnResult>((resolve) => {
+    let stdout = "";
+    let stderr = "";
+    let done = false;
+    let cancelled = false;
+    let timedOut = false;
+    let killTimer: ReturnType<typeof setTimeout> | null = null;
+    const proc = nodeProcess();
+    const useGroup = proc.platform !== "win32";
+    const child = cp.spawn(command, args, { cwd: opts.cwd, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, ...(useGroup ? { detached: true } : {}) });
+    const killTree = (sig: string) => {
+      if (useGroup && child.pid && proc.kill) {
+        try {
+          proc.kill(-child.pid, sig);
+          return;
+        } catch {}
+      }
+      try {
+        child.kill(sig);
+      } catch {}
+    };
+    const stopChild = () => {
+      killTree("SIGTERM");
+      if (!killTimer) {
+        killTimer = setTimeout(() => {
+          killTree("SIGKILL");
+        }, 2000);
+      }
+    };
+    const onAbort = () => {
+      cancelled = true;
+      stopChild();
+    };
+    opts.signal?.addEventListener("abort", onAbort, { once: true });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      stopChild();
+    }, opts.timeoutMs);
+    const finish = (res: SpawnResult) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
+      opts.signal?.removeEventListener("abort", onAbort);
+      resolve(res);
+    };
+    child.stdout?.setEncoding?.("utf8");
+    child.stderr?.setEncoding?.("utf8");
+    child.stdout?.on("data", (d) => { stdout += typeof d === "string" ? d : new TextDecoder().decode(d); });
+    child.stderr?.on("data", (d) => { stderr += typeof d === "string" ? d : new TextDecoder().decode(d); });
+    child.on("error", (error) => finish({ status: null, stdout, stderr, error, cancelled, timedOut }));
+    child.on("close", (status) => finish({ status, stdout, stderr, cancelled, timedOut }));
+  });
+}
+
 async function runExternal(
   engine: SimulatorEngine,
   command: string,
@@ -922,6 +1004,9 @@ async function runExternal(
   const { parseRaw } = await rawModule();
   let netlist = adapted.netlist;
   const warnings = [...adapted.warnings];
+  if (opts.signal?.aborted) {
+    return { ok: false, engine, message: "Stopped.", log: "", netlist, warnings, cancelled: true };
+  }
   let modelsDiagnostic: string | null = null;
   if (netlist.includes("{models}")) {
     try {
@@ -942,9 +1027,11 @@ async function runExternal(
   try {
     fs.writeFileSync(path.join(dir, "circuit.cir"), netlist);
     const started = performance.now();
-    const proc = cp.spawnSync(command, args(dir), { cwd: dir, encoding: "utf8", timeout: (opts.timeout ?? 3600) * 1000, windowsHide: true });
+    const proc = await spawnAsync(cp, command, args(dir), { cwd: dir, timeoutMs: (opts.timeout ?? 3600) * 1000, signal: opts.signal });
     const seconds = (performance.now() - started) / 1000;
     const log = (proc.stdout ?? "") + (proc.stderr ?? "");
+    if (proc.cancelled) return { ok: false, engine, message: "Stopped.", log, netlist, warnings, cancelled: true };
+    if (proc.timedOut) return { ok: false, engine, message: `${engine} took too long and was stopped.`, log, netlist, warnings };
     if (proc.error) return { ok: false, engine, message: `Could not start ${engine}: ${proc.error.message}`, log, netlist, warnings };
     const raw = rawName ? path.join(dir, rawName) : null;
     const files: Record<string, string> = {};

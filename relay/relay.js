@@ -25,7 +25,10 @@ import * as Y from "yjs";
 const MESSAGE_SYNC = 0;
 const MESSAGE_AWARENESS = 1;
 const MESSAGE_SNAPSHOT = 2;
+const E2EE_PACKET_VERSION = 1;
 const E2EE_MIN_PACKET_BYTES = 1 + 12 + 16; // version + 96-bit IV + 128-bit GCM tag
+const E2EE_MIN_SYNC_CIPHERTEXT = 1;
+const E2EE_MIN_SNAPSHOT_CIPHERTEXT = 2; // smallest valid Yjs update is 2 bytes ([0, 0])
 
 /** Defaults of every setting; the command line and LATCHWORKS_RELAY_* override them in server.js. */
 export const DEFAULTS = {
@@ -421,7 +424,9 @@ export function startRelay(options = {}) {
       const type = bytes[0];
       const payload = bytes.subarray(1);
       if (type === MESSAGE_SYNC) {
-        if (payload.byteLength < E2EE_MIN_PACKET_BYTES) return refuse(ws, "bad-message");
+        if (payload.byteLength < E2EE_MIN_PACKET_BYTES + E2EE_MIN_SYNC_CIPHERTEXT || payload[0] !== E2EE_PACKET_VERSION) {
+          return refuse(ws, "bad-message");
+        }
         if (room.bytes + data.byteLength > config.maxDocument) return refuse(ws, "room-too-large");
         if (totalBytes + data.byteLength > config.maxTotalBytes) return refuse(ws, "server-full");
         const copy = Buffer.from(bytes);
@@ -432,19 +437,21 @@ export function startRelay(options = {}) {
         room.broadcast(copy, ws, seq);
         room.scheduleSave();
       } else if (type === MESSAGE_SNAPSHOT) {
-        if (payload.byteLength < 4 + E2EE_MIN_PACKET_BYTES) return refuse(ws, "bad-message");
+        if (payload.byteLength < 4 + E2EE_MIN_PACKET_BYTES + E2EE_MIN_SNAPSHOT_CIPHERTEXT) return refuse(ws, "bad-message");
         const appliedRemote = (payload[0] << 24 | payload[1] << 16 | payload[2] << 8 | payload[3]) >>> 0;
         const packet = payload.subarray(4);
+        if (packet[0] !== E2EE_PACKET_VERSION) return refuse(ws, "bad-message");
         const st = room.e2eeState.get(ws);
         if (!st) return refuse(ws, "bad-message");
+        // appliedRemote must be monotonically non-decreasing for a connection.
+        if (appliedRemote < st.baseCount) return refuse(ws, "bad-message");
         let trueAckedSeq = st.baseSeq;
+        let consume = 0;
         if (appliedRemote > st.baseCount) {
           const rel = appliedRemote - st.baseCount;
           if (rel <= st.broadcastSeqs.length) {
             trueAckedSeq = st.broadcastSeqs[rel - 1];
-            st.broadcastSeqs.splice(0, rel);
-            st.baseCount += rel;
-            st.baseSeq = trueAckedSeq;
+            consume = rel;
           } else if (st.capped && st.broadcastSeqs.length > 0) {
             trueAckedSeq = st.broadcastSeqs[st.broadcastSeqs.length - 1];
           } else {
@@ -457,10 +464,22 @@ export function startRelay(options = {}) {
         }
         const snapSeq = Math.max(trueAckedSeq, maxOwnSeq);
         const kept = room.frames.filter((f) => f.seq > trueAckedSeq && f.sender !== ws);
+        // Ignore stale or redundant snapshots that supersede no frames or trail an existing snapshot.
+        // A snapshot may be far smaller than the frames it replaces (deleted content is collected),
+        // so its size is not held against theirs.
+        if (kept.length === room.frames.length) return;
+        if (kept.some((f) => f.buf[0] === MESSAGE_SNAPSHOT && f.seq >= snapSeq)) return;
+        if (room.frames.length === 1 && room.frames[0].buf[0] === MESSAGE_SNAPSHOT && snapSeq <= room.frames[0].seq) return;
         let nextBytes = packet.byteLength;
         for (const f of kept) nextBytes += f.buf.byteLength - 1;
         if (nextBytes > config.maxDocument) return refuse(ws, "room-too-large");
         if (totalBytes - room.bytes + nextBytes > config.maxTotalBytes) return refuse(ws, "server-full");
+        // Commit peer ack progress only after all validations succeed.
+        if (consume > 0) {
+          st.broadcastSeqs.splice(0, consume);
+          st.baseCount += consume;
+          st.baseSeq = trueAckedSeq;
+        }
         const snapshotBuf = Buffer.allocUnsafe(1 + packet.byteLength);
         snapshotBuf[0] = MESSAGE_SNAPSHOT;
         snapshotBuf.set(packet, 1);
@@ -470,7 +489,9 @@ export function startRelay(options = {}) {
         room.scheduleSave();
       } else if (type === MESSAGE_AWARENESS) {
         if (data.byteLength > config.maxAwareness) return refuse(ws, "bad-message");
-        if (payload.byteLength < E2EE_MIN_PACKET_BYTES) return refuse(ws, "bad-message");
+        if (payload.byteLength < E2EE_MIN_PACKET_BYTES + E2EE_MIN_SYNC_CIPHERTEXT || payload[0] !== E2EE_PACKET_VERSION) {
+          return refuse(ws, "bad-message");
+        }
         const copy = Buffer.from(bytes);
         room.e2eeAwareness.set(ws, copy);
         room.broadcast(copy, ws);

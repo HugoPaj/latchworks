@@ -83,10 +83,10 @@ test("the plan lists every device at every depth with the vectors it needs", () 
   // A process resistor at the top level: its current is measured at its terminal.
   assert.deepEqual(by.R1.vars, { v_p: "v(vdd)", v_n: "v(d)", i_p: "i(xr1:r0)" });
   assert.deepEqual(plan.probe, ["I(XR1)"]);
-  // Inside a block the terminal current cannot be measured: only the voltage is offered.
-  assert.deepEqual(by["B1/R1"].values, [["v", "v_p - v_n"]]);
+  // Inside a block the terminal current falls back to the internal element current.
+  assert.deepEqual(by["B1/R1"].values, [["v", "v_p - v_n"], ["i", "i_p"], ["p", "(v_p - v_n) * i_p"], ["r", "(v_p - v_n) / i_p"]]);
   // Ports resolve to the outer net, inner nets to their hierarchical name, supplies stay global.
-  assert.deepEqual(by["B1/R1"].vars, { v_p: "v(o2)", v_n: "v(xb1.mid)" });
+  assert.deepEqual(by["B1/R1"].vars, { v_p: "v(o2)", v_n: "v(xb1.mid)", i_p: "@r.xb1.xr1.rhead[i]" });
   assert.deepEqual(by["B1/R2"].vars, { v_p: "v(vdd)", v_n: "v(o2)", i: "@r.xb1.rr2[i]" });
 
   assert.deepEqual(by.R3.vars, { v_p: "v(g)", v_n: "0", i: "@rr3[i]" });

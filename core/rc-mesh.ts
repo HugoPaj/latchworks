@@ -7,6 +7,7 @@
 // The whole routing stack is meshed, top metals included. Pure: runs in the UI and in Node.
 
 import { LAYER, type Box, type LayerName } from "./layout-types.ts";
+import { SpatialIndex } from "./layout-spatial.ts";
 import type { ParasiticTech } from "./pex.ts";
 
 /** Layers a mesh is made of: diffusion, poly and every routing metal. */
@@ -136,13 +137,32 @@ export function buildRcMesh(pieces: MeshPiece[], cuts: MeshCut[], tech: Parasiti
       }
   }
   // Through contacts and vias: each cut connects all overlapping lower and upper segments.
+  type SegItem = Box & { seg: MeshSeg };
+  const segIdxByLayer = new Map<LayerName, SpatialIndex<SegItem>>();
+  for (const l of MESH_LAYERS) {
+    const items: SegItem[] = [];
+    for (const s of segs) if (s.layer === l) items.push({ ...s.box, seg: s });
+    if (items.length) segIdxByLayer.set(l, new SpatialIndex(items));
+  }
   cuts.forEach((c, ci) => {
     const link = MESH_CUTS[c.layer];
     if (!link) return;
     const px = (c.box.x1 + c.box.x2) / 2, py = (c.box.y1 + c.box.y2) / 2;
-    const lowers = segs.filter((s) => link[0].includes(s.layer) && (inBox(s.box, px, py) || overlapsOpen(s.box, c.box)));
-    const uppers = segs.filter((s) => s.layer === link[1] && (inBox(s.box, px, py) || overlapsOpen(s.box, c.box)));
-    if (!lowers.length || !uppers.length) return;
+    const lowers: MeshSeg[] = [];
+    for (const ll of link[0]) {
+      const idx = segIdxByLayer.get(ll);
+      if (!idx) continue;
+      for (const item of idx.query(c.box)) {
+        if (inBox(item.seg.box, px, py) || overlapsOpen(item.seg.box, c.box)) lowers.push(item.seg);
+      }
+    }
+    const upperIdx = segIdxByLayer.get(link[1]);
+    if (!lowers.length || !upperIdx) return;
+    const uppers: MeshSeg[] = [];
+    for (const item of upperIdx.query(c.box)) {
+      if (inBox(item.seg.box, px, py) || overlapsOpen(item.seg.box, c.box)) uppers.push(item.seg);
+    }
+    if (!uppers.length) return;
     const r = Math.max(1e-6, cutResOf(tech, c.layer)) * lowers.length * uppers.length;
     for (const lower of lowers) {
       const nl = nodeIn(lower, px, py);

@@ -30,7 +30,7 @@ import { importGds, type GdsImport } from "../core/gds-import.ts";
 import { densityReport, dieAround } from "../core/density.ts";
 import { addFill } from "../core/fill.ts";
 import { characterizeLibertyAnalytical, generateLef, generateLiberty } from "../core/macro-char.ts";
-import { acMeasures, bode } from "../core/measure.ts";
+import { acMeasures, bode, stbMeasures } from "../core/measure.ts";
 import { buildNetlist } from "../core/netlist.ts";
 import { backAnnotate, backAnnotatePorts, extractParasiticSubckt } from "../core/pex.ts";
 import { runNetlist } from "../core/ngspice.ts";
@@ -194,7 +194,7 @@ function quickFigures(plots: PlotData[]): Record<string, number> {
       });
     } else if (kind === "stb" || p.name === "Stability Analysis") {
       const b = bode(p.data[1], p.imag![1]);
-      const m = acMeasures(p.data[0], b.db, b.phase);
+      const m = stbMeasures(p.data[0], b.db, b.phase);
       if (m) {
         out["stb loop gain (dB)"] = m.lowGain;
         if (m.unityFreq !== null) out["stb UGF (Hz)"] = m.unityFreq;

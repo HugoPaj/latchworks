@@ -13,7 +13,7 @@ import { RESULT_LABEL, variableLabel, type ResultKind } from "../model/results.t
 import { clearHighlight, highlightDevice, highlightNet, parseTraceTarget } from "../model/crossprobe.ts";
 import { actions, simData, useApp } from "../store.ts";
 import { usePanels } from "./panels.ts";
-import { addableVariables, checkCalcExpr, fmtValue, shownVariables, type Curve } from "./waveview.ts";
+import { addableVariables, checkCalcExpr, fmtValue, reconcileWaveViewport, shownVariables, type Curve } from "./waveview.ts";
 import { RunStatus } from "./RunStatus.tsx";
 import { OverlayMenu } from "./RunHistory.tsx";
 import { Dropdown } from "./Dropdown.tsx";
@@ -111,13 +111,27 @@ export function Waveforms() {
     return { ...smithOpts, marker, z0 };
   }, [smithOpts, z0, rawSet]);
 
-  // The view is kept when signal values arrive, and reset when a new result does.
-  const resultKey = sim.plots.length ? `${sim.plots.length}|${sim.seconds}|${sim.plots[0].points}` : "";
+  // Keep zoom and cursors across re-simulations of the same cell/analysis/mode; reset only when
+  // switching cell, analysis kind, plot mode, or x-axis, or when the old view no longer overlaps.
+  const viewKey = set ? `${sim.cellId ?? ""}|${set.kind}|${mode}|${xAxisName}|${xLog ? 1 : 0}` : null;
+  const lastViewKeyRef = useRef<string | null>(null);
   useEffect(() => {
-    setRange(null);
-    setYZoom({});
-    setCursors({ a: null, b: null });
-  }, [set?.kind, mode, resultKey]);
+    if (!viewKey) return;
+    if (lastViewKeyRef.current !== null && lastViewKeyRef.current !== viewKey) {
+      setRange(null);
+      setYZoom({});
+      setCursors({ a: null, b: null });
+    }
+    lastViewKeyRef.current = viewKey;
+  }, [viewKey]);
+  const fullMin = full[0];
+  const fullMax = full[1];
+  const hasSet = set !== null;
+  useEffect(() => {
+    if (!hasSet) return;
+    setRange((prev) => reconcileWaveViewport(prev, { a: null, b: null }, [fullMin, fullMax]).range);
+    setCursors((prev) => reconcileWaveViewport(null, prev, [fullMin, fullMax]).cursors);
+  }, [hasSet, fullMin, fullMax]);
   const laneKeys = lanes.map((l, i) => `${i}:${l.title}`);
   const yViews = useMemo(() => laneKeys.map((k) => yZoom[k] ?? null), [laneKeys.join("|"), yZoom]);
   const yZoomed = laneKeys.some((k) => yZoom[k]);

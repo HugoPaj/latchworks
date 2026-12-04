@@ -420,8 +420,8 @@ function Preferences() {
 // ---------- Shell ----------
 
 /** Joining a session replaces the open project, so close it first (it is already saved). */
-function joinSession() {
-  if (useApp.getState().project) actions.closeProject();
+async function joinSession() {
+  if (useApp.getState().project) await actions.closeProject();
   useApp.setState({ modal: "share" });
 }
 

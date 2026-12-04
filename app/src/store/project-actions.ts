@@ -49,7 +49,7 @@ export const projectActions = {
     if (!info) throw new Error("Pick a process (PDK) first.");
     const b = await backend();
     if (await b.readProject(dir)) throw new Error("That folder already contains a project. Choose another folder or open it instead.");
-    actions.closeProject();
+    await actions.closeProject();
     const cell: Cell = opts.template && !tutorial ? createTemplateCell(opts.template, info.pdk) : { id: uid("c"), name: tutorial ? "inverter" : "main", parts: [], wires: [], sim: defaultSim() };
     const project: Project = {
       format: "latchworks.project/0",
@@ -67,11 +67,20 @@ export const projectActions = {
   },
 
   async openProject(dir: string) {
+    // Reopening the same folder must flush unsaved edits before reading from disk.
+    const cur = get();
+    if (cur.project && cur.dir && samePath(cur.dir, dir) && (runtime.saveTimer || cur.saveState !== "saved" || runtime.activeSave)) {
+      if (runtime.saveTimer) {
+        clearTimeout(runtime.saveTimer);
+        runtime.saveTimer = null;
+      }
+      await saveNow();
+    }
     const files = await (await backend()).readProject(dir);
     if (!files) throw new Error("That folder does not contain a Latchworks project (no project.json).");
     const project = fromFiles(files);
     if (!pdkOf(project)) throw new Error(`This project uses the PDK "${project.pdk.id}", which is not installed.`);
-    actions.closeProject();
+    await actions.closeProject();
     remember(dir, project);
     runtime.onDisk = { dir, project };
     hydrateLayouts(project);
@@ -80,9 +89,9 @@ export const projectActions = {
   },
 
   /** Show a project received from a live session. It has no folder until a copy is saved. */
-  openShared(project: Project) {
+  async openShared(project: Project) {
     if (!pdkOf(project)) throw new Error(`This session uses the PDK "${project.pdk.id}", which is not installed here.`);
-    actions.closeProject();
+    await actions.closeProject();
     hydrateLayouts(project);
     set({ project, dir: null, cellId: project.cells[0].id, past: [], future: [], selection: { parts: [], wires: [] }, sim: emptySim, traces: [], tool: { type: "select" }, modal: null, tutorial: false, saveState: "saved" });
     set((s) => ({ viewRequest: { n: s.viewRequest.n + 1 } }));
@@ -116,15 +125,25 @@ export const projectActions = {
     set({ backstage: page, modal: null });
   },
 
-  closeProject() {
-    const closing = get();
+  async closeProject(): Promise<void> {
+    const hadTimer = runtime.saveTimer !== null;
     if (runtime.saveTimer) {
       clearTimeout(runtime.saveTimer);
       runtime.saveTimer = null;
-      if (closing.project && closing.dir) {
-        const { dir, project } = closing;
-        void backend().then((b) => b.writeProject(dir, toFiles(project))).catch(() => {});
+    }
+    const epoch = runtime.projectEpoch;
+    const closing = get();
+    if (closing.project && closing.dir && (hadTimer || closing.saveState !== "saved" || runtime.activeSave)) {
+      if (hadTimer || closing.saveState !== "saved") {
+        await saveNow();
+      } else if (runtime.activeSave) {
+        await runtime.activeSave;
       }
+      if (runtime.projectEpoch !== epoch) return;
+    }
+    if (runtime.saveTimer) {
+      clearTimeout(runtime.saveTimer);
+      runtime.saveTimer = null;
     }
     if (runtime.runTimer) {
       clearTimeout(runtime.runTimer);

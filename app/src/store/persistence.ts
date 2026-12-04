@@ -12,7 +12,7 @@ import { actions } from "../store.ts";
 
 /** While a live session runs it applies and undoes edits through the shared document (collab/session.ts). */
 export interface SharedHooks {
-  apply(prev: Project, next: Project, coalesce: boolean): void;
+  apply(prev: Project, next: Project, coalesce: boolean, trackUndo?: boolean): void;
   undo(): void;
   redo(): void;
 }
@@ -21,6 +21,8 @@ export interface SharedHooks {
 export const runtime = {
   /** The runs in flight, so that they can be stopped. */
   activeRun: null as RunControl | null,
+  /** The save currently writing to disk, so concurrent saves and closeProject() serialize cleanly. */
+  activeSave: null as Promise<void> | null,
   /** Incremented on close/open so late async saves or simulations never touch a different project session. */
   projectEpoch: 0,
   /** Signals being fetched, so that the same ones are not asked for twice. */
@@ -90,7 +92,7 @@ export const sameFiles = (a: Project, b: Project) => {
   return keys.length === Object.keys(fb).length && keys.every((k) => fa[k] === fb[k]);
 };
 
-export async function saveNow(retry = true) {
+async function runSave(retry: boolean): Promise<void> {
   const epoch = runtime.projectEpoch;
   const { project, dir } = get();
   if (!project || !dir) return;
@@ -99,7 +101,13 @@ export async function saveNow(retry = true) {
     await (await backend()).writeProject(dir, toFiles(project));
     if (runtime.projectEpoch !== epoch) return;
     runtime.onDisk = { dir, project };
-    if (get().project === project) set({ saveState: "saved" });
+    if (get().project === project) {
+      if (runtime.saveTimer) {
+        clearTimeout(runtime.saveTimer);
+        runtime.saveTimer = null;
+      }
+      set({ saveState: "saved" });
+    }
   } catch (e) {
     if (runtime.projectEpoch !== epoch) return;
     const message = (e as Error).message ?? String(e);
@@ -107,9 +115,24 @@ export async function saveNow(retry = true) {
     if (retry && message.includes(CHANGED_ON_DISK)) {
       await actions.reloadFromDisk(dir);
       if (runtime.projectEpoch !== epoch) return;
-      return saveNow(false);
+      return runSave(false);
     }
     set({ saveState: "error", toast: `Could not save: ${message}` });
+  }
+}
+
+export async function saveNow(retry = true): Promise<void> {
+  const epoch = runtime.projectEpoch;
+  while (runtime.activeSave) {
+    await runtime.activeSave;
+    if (runtime.projectEpoch !== epoch) return;
+  }
+  const p = runSave(retry);
+  runtime.activeSave = p;
+  try {
+    await p;
+  } finally {
+    if (runtime.activeSave === p) runtime.activeSave = null;
   }
 }
 

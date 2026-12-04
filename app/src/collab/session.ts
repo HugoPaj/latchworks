@@ -123,6 +123,7 @@ export function parseLink(link: string): { relay: string; room: string; key: str
 }
 
 const LOCAL = "local";
+const LOCAL_LAYOUT = "local-layout";
 
 interface Live {
   doc: Y.Doc;
@@ -237,13 +238,15 @@ function hook(l: Live) {
   live = l;
   l.shown = true;
   setSharedHooks({
-    apply(prev, next, coalesce) {
+    apply(prev, next, coalesce, trackUndo = true) {
       // A zero capture time gives one undo step per edit; a long one folds this edit into the last.
       l.undo.captureTimeout = coalesce ? 60_000 : 0;
       // Which testbench is shown is this person's own: kept here, not written to the document.
       l.shared.remember(next);
       l.gate?.remember(next);
-      l.doc.transact(() => writeProject(l.doc, prev, next), LOCAL);
+      // Layout edits manage their own undo stack (layout-store.ts); using a separate origin keeps
+      // them synced to peers without pushing onto or getting reverted by the schematic UndoManager.
+      l.doc.transact(() => writeProject(l.doc, prev, next), trackUndo ? LOCAL : LOCAL_LAYOUT);
       l.undo.captureTimeout = 0;
     },
     undo() {
@@ -290,7 +293,7 @@ export const collab = {
     try {
       await l.connection!.whenSynced(12_000);
       if (!l.shared.ready()) throw new Error("That session has ended, or the link is wrong.");
-      actions.openShared(l.shared.read());
+      await actions.openShared(l.shared.read());
     } catch (e) {
       teardown();
       throw e;

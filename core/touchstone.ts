@@ -861,6 +861,113 @@ export interface TouchstoneSubcktResult {
   worstFreq: number;
   maxError: number;
   warnings: string[];
+  /** Rational fits per S-matrix entry (after passivity enforcement, if applied). */
+  fits?: (RationalFit | null)[][];
+}
+
+/** Dominant singular triple (sigma_max, u, v) of a complex n×n matrix S. */
+function dominantSingularTriple(matrix: Complex[][]): { sigma: number; u: Complex[]; v: Complex[] } {
+  const n = matrix.length;
+  const sigma = maxSingularValue(matrix);
+  if (n === 0 || sigma === 0) {
+    return { sigma, u: Array.from({ length: n }, () => ({ re: 0, im: 0 })), v: Array.from({ length: n }, () => ({ re: 0, im: 0 })) };
+  }
+  if (n === 1) {
+    const a = matrix[0][0];
+    return { sigma, u: [{ re: a.re / sigma, im: a.im / sigma }], v: [{ re: 1, im: 0 }] };
+  }
+  // Start v from the column of S with largest norm (robust against sparse/triangular S).
+  let bestCol = 0, bestNorm = -1;
+  for (let j = 0; j < n; j++) {
+    let s2 = 0;
+    for (let i = 0; i < n; i++) s2 += matrix[i][j].re ** 2 + matrix[i][j].im ** 2;
+    if (s2 > bestNorm) { bestNorm = s2; bestCol = j; }
+  }
+  let v: Complex[] = Array.from({ length: n }, (_, j) => ({ re: j === bestCol ? 1 : 0, im: 0 }));
+  let u: Complex[] = Array.from({ length: n }, () => ({ re: 0, im: 0 }));
+  for (let it = 0; it < 20; it++) {
+    // u = S * v
+    let uNorm = 0;
+    for (let i = 0; i < n; i++) {
+      let re = 0, im = 0;
+      for (let j = 0; j < n; j++) {
+        re += matrix[i][j].re * v[j].re - matrix[i][j].im * v[j].im;
+        im += matrix[i][j].re * v[j].im + matrix[i][j].im * v[j].re;
+      }
+      u[i] = { re, im };
+      uNorm += re * re + im * im;
+    }
+    uNorm = Math.sqrt(uNorm);
+    if (uNorm === 0) break;
+    for (let i = 0; i < n; i++) u[i] = { re: u[i].re / uNorm, im: u[i].im / uNorm };
+    // v = S^H * u
+    let vNorm = 0;
+    const vNext: Complex[] = Array.from({ length: n }, () => ({ re: 0, im: 0 }));
+    for (let j = 0; j < n; j++) {
+      let re = 0, im = 0;
+      for (let i = 0; i < n; i++) {
+        re += matrix[i][j].re * u[i].re + matrix[i][j].im * u[i].im;
+        im += matrix[i][j].re * u[i].im - matrix[i][j].im * u[i].re;
+      }
+      vNext[j] = { re, im };
+      vNorm += re * re + im * im;
+    }
+    vNorm = Math.sqrt(vNorm);
+    if (vNorm === 0) break;
+    for (let j = 0; j < n; j++) v[j] = { re: vNext[j].re / vNorm, im: vNext[j].im / vNorm };
+  }
+  return { sigma, u, v };
+}
+
+/** Basis values of all real and complex-pole residues of `fit` at angular frequency `w`, with dimensionless pole scaling. */
+function fitResidueBasis(fit: RationalFit, w: number): { basis: Complex[]; scale: number[] } {
+  const basis: Complex[] = [];
+  const scale: number[] = [];
+  for (let k = 0; k < fit.poles.length; k++) {
+    const a = fit.poles[k];
+    const den = a * a + w * w;
+    basis.push({ re: (a * a) / den, im: (-a * w) / den });
+    scale.push(a);
+  }
+  for (const cp of fit.complexPoles ?? []) {
+    const sc = Math.hypot(cp.alpha, cp.omega);
+    const dm = cp.alpha * cp.alpha + (w - cp.omega) * (w - cp.omega);
+    const dp = cp.alpha * cp.alpha + (w + cp.omega) * (w + cp.omega);
+    const invSum = 1 / dm + 1 / dp;
+    const invDiff = 1 / dm - 1 / dp;
+    const wMinus = (w - cp.omega) / dm;
+    const wPlus = (w + cp.omega) / dp;
+    basis.push({ re: sc * cp.alpha * invSum, im: -sc * (wMinus + wPlus) });
+    scale.push(sc);
+    basis.push({ re: sc * (wMinus - wPlus), im: sc * cp.alpha * invDiff });
+    scale.push(sc);
+  }
+  return { basis, scale };
+}
+
+/** Builds a dense passivity check grid including inter-sample points and complex-pole resonances. */
+function buildPassivityGrid(freq: number[], fits: (RationalFit | null)[][]): number[] {
+  const set = new Set<number>([0]);
+  const pos = freq.filter((f) => f > 0).sort((a, b) => a - b);
+  for (const f of pos) set.add(f);
+  for (let i = 0; i + 1 < pos.length; i++) {
+    const a = pos[i], b = pos[i + 1];
+    if (b <= a) continue;
+    for (let k = 1; k <= 3; k++) set.add(a * Math.pow(b / a, k / 4));
+  }
+  for (const row of fits) {
+    for (const fit of row) {
+      for (const cp of fit?.complexPoles ?? []) {
+        const f0 = cp.omega / (2 * Math.PI);
+        const bw = cp.alpha / (2 * Math.PI);
+        for (const mult of [-2, -1, -0.5, -0.25, 0, 0.25, 0.5, 1, 2]) {
+          const fc = f0 + mult * bw;
+          if (fc > 0) set.add(fc);
+        }
+      }
+    }
+  }
+  return [...set].sort((a, b) => a - b);
 }
 
 /**
@@ -884,26 +991,29 @@ export function synthesizeTouchstoneSubckt(ts: TouchstoneData, subcktName: strin
     }
   }
 
-  // Evaluate passivity of the rational fit at all data points, DC, and high-frequency asymptote.
+  // Evaluate passivity of the rational fit across data points, inter-sample points,
+  // resonant complex-pole neighborhoods, DC, and the high-frequency asymptote.
   const inputPassivity = checkTouchstonePassivity(ts, 1e-4);
-  const checkFreqs = [0, ...ts.freq];
+  const checkFreqs = buildPassivityGrid(ts.freq, fits);
+  const evalMat = (f: number): Complex[][] =>
+    Array.from({ length: n }, (_, i) =>
+      Array.from({ length: n }, (_, j) => (fits[i][j] ? evalRationalFit(fits[i][j]!, f) : { re: 0, im: 0 })),
+    );
+  const evalInfMat = (): Complex[][] =>
+    Array.from({ length: n }, (_, i) =>
+      Array.from({ length: n }, (_, j) => ({ re: fits[i][j]?.d ?? 0, im: 0 })),
+    );
   const measureFitPassivity = () => {
     let maxS = 0;
     let wFreq = checkFreqs[0] ?? 0;
     for (const f of checkFreqs) {
-      const mat: Complex[][] = Array.from({ length: n }, (_, i) =>
-        Array.from({ length: n }, (_, j) => (fits[i][j] ? evalRationalFit(fits[i][j]!, f) : { re: 0, im: 0 })),
-      );
-      const s = maxSingularValue(mat);
+      const s = maxSingularValue(evalMat(f));
       if (s > maxS) {
         maxS = s;
         wFreq = f;
       }
     }
-    const dMat: Complex[][] = Array.from({ length: n }, (_, i) =>
-      Array.from({ length: n }, (_, j) => ({ re: fits[i][j]?.d ?? 0, im: 0 })),
-    );
-    const sInf = maxSingularValue(dMat);
+    const sInf = maxSingularValue(evalInfMat());
     if (sInf > maxS) {
       maxS = sInf;
       wFreq = Infinity;
@@ -915,27 +1025,99 @@ export function synthesizeTouchstoneSubckt(ts: TouchstoneData, subcktName: strin
   let passive = maxSigma <= 1 + 1e-4;
   if (!passive) {
     if (inputPassivity.passive && opts.enforcePassivity !== false) {
-      const scale = 1 / (maxSigma * (1 + 1e-6));
+      const origMaxSigma = maxSigma;
+      const origWorstFreq = worstFreq;
+      // 1. If the high-frequency asymptote D violates passivity, clamp D alone first.
+      const sInf0 = maxSingularValue(evalInfMat());
+      if (sInf0 > 1 + 1e-4) {
+        const dScale = 1 / (sInf0 * (1 + 1e-5));
+        for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) if (fits[i][j]) fits[i][j]!.d *= dScale;
+      }
+      // 2. Iterative localized singular-value perturbation: moves only residues responsive at
+      // worstFreq, projected orthogonal to the DC basis when worstFreq > 0 so DC is preserved.
+      const dcPassive = maxSingularValue(evalMat(0)) <= 1 + 1e-4;
+      for (let iter = 0; iter < 32; iter++) {
+        const cur = measureFitPassivity();
+        maxSigma = cur.maxS;
+        worstFreq = cur.wFreq;
+        if (maxSigma <= 1 + 1e-4 || !Number.isFinite(worstFreq)) break;
+        const w = 2 * Math.PI * worstFreq;
+        const { sigma, u, v } = dominantSingularTriple(evalMat(worstFreq));
+        if (sigma <= 1 + 1e-4) break;
+        const preserveDc = worstFreq > 0 && dcPassive;
+        const grads: number[][][] = Array.from({ length: n }, () => Array.from({ length: n }, () => []));
+        const scales: number[][][] = Array.from({ length: n }, () => Array.from({ length: n }, () => []));
+        let gradNorm2 = 0;
+        for (let i = 0; i < n; i++) {
+          for (let j = 0; j < n; j++) {
+            const fit = fits[i][j];
+            if (!fit) continue;
+            const { basis: bw, scale: sc } = fitResidueBasis(fit, w);
+            if (!bw.length) continue;
+            // conj(u_i) * v_j
+            const cr = u[i].re * v[j].re + u[i].im * v[j].im;
+            const ci = u[i].re * v[j].im - u[i].im * v[j].re;
+            const g = bw.map((b) => cr * b.re - ci * b.im);
+            if (preserveDc && g.length > 1) {
+              const b0 = fitResidueBasis(fit, 0).basis.map((b) => b.re);
+              let dot = 0, b02 = 0;
+              for (let k = 0; k < g.length; k++) { dot += g[k] * b0[k]; b02 += b0[k] * b0[k]; }
+              if (b02 > 1e-30) {
+                const proj = dot / b02;
+                for (let k = 0; k < g.length; k++) g[k] -= proj * b0[k];
+              }
+            }
+            grads[i][j] = g;
+            scales[i][j] = sc;
+            for (const x of g) gradNorm2 += x * x;
+          }
+        }
+        if (gradNorm2 <= 1e-30) break;
+        const eta = (0.9 * (sigma - (1 - 2e-4))) / gradNorm2;
+        for (let i = 0; i < n; i++) {
+          for (let j = 0; j < n; j++) {
+            const fit = fits[i][j];
+            const g = grads[i][j];
+            const sc = scales[i][j];
+            if (!fit || !g.length) continue;
+            let idx = 0;
+            for (let k = 0; k < fit.poles.length; k++) { fit.residues[k] -= eta * g[idx] * sc[idx]; idx++; }
+            for (const cp of fit.complexPoles ?? []) {
+              cp.re -= eta * g[idx] * sc[idx]; idx++;
+              cp.im -= eta * g[idx] * sc[idx]; idx++;
+            }
+          }
+        }
+      }
+      // 3. Fallback global scaling only if localized perturbation could not resolve a violation (e.g. DC-only or 0-pole fit).
+      let rechecked = measureFitPassivity();
+      if (rechecked.maxS > 1 + 1e-4) {
+        const scale = 1 / (rechecked.maxS * (1 + 1e-6));
+        for (let i = 0; i < n; i++) {
+          for (let j = 0; j < n; j++) {
+            const fit = fits[i][j];
+            if (!fit) continue;
+            fit.d *= scale;
+            fit.residues = fit.residues.map((r) => r * scale);
+            if (fit.complexPoles) fit.complexPoles = fit.complexPoles.map((cp) => ({ ...cp, re: cp.re * scale, im: cp.im * scale }));
+          }
+        }
+        rechecked = measureFitPassivity();
+      }
       for (let i = 0; i < n; i++) {
         for (let j = 0; j < n; j++) {
           const fit = fits[i][j];
           if (!fit) continue;
-          fit.d *= scale;
-          fit.residues = fit.residues.map((r) => r * scale);
-          if (fit.complexPoles) {
-            fit.complexPoles = fit.complexPoles.map((cp) => ({ ...cp, re: cp.re * scale, im: cp.im * scale }));
-          }
           let err = 0;
           for (let m = 0; m < ts.freq.length; m++) {
             const e = evalRationalFit(fit, ts.freq[m]);
             err = Math.max(err, Math.hypot(e.re - ts.matrix[m][i][j].re, e.im - ts.matrix[m][i][j].im));
           }
           fit.maxError = err;
-          fit.passive = true;
+          fit.passive = rechecked.maxS <= 1 + 1e-4;
         }
       }
-      warnings.push(`Non-passive rational fit overshoot (||S||_2 = ${maxSigma.toFixed(4)} at ${Number.isFinite(worstFreq) ? `${worstFreq.toExponential(2)} Hz` : "inf"}) was clamped to enforce passivity.`);
-      const rechecked = measureFitPassivity();
+      warnings.push(`Non-passive rational fit overshoot (||S||_2 = ${origMaxSigma.toFixed(4)} at ${Number.isFinite(origWorstFreq) ? `${origWorstFreq.toExponential(2)} Hz` : "inf"}) was perturbed locally to enforce passivity.`);
       maxSigma = rechecked.maxS;
       worstFreq = rechecked.wFreq;
       passive = maxSigma <= 1 + 1e-4;
@@ -1005,7 +1187,7 @@ export function synthesizeTouchstoneSubckt(ts: TouchstoneData, subcktName: strin
   }
   lines.push(`.ends ${name}`);
   lines.splice(3, 0, `* worst-case fit error |dS| = ${worst.toExponential(2)}`);
-  return { subckt: lines.join("\n") + "\n", passive, maxSigma, worstFreq, maxError: worst, warnings };
+  return { subckt: lines.join("\n") + "\n", passive, maxSigma, worstFreq, maxError: worst, warnings, fits };
 }
 
 /**

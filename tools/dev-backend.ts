@@ -2,7 +2,8 @@
 // Same operations as app/src-tauri, implemented with the Node engine code.
 
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -51,6 +52,7 @@ const cleanUp = () => {
     run.cancel();
     rmSync(run.dir, { recursive: true, force: true });
   }
+  for (const ctrl of emJobs.values()) ctrl.abort();
   for (const r of results.values()) rmSync(r.dir, { recursive: true, force: true });
 };
 process.on("exit", cleanUp);
@@ -265,30 +267,129 @@ function executePhysicalTool(args: {
   }
 }
 
-// ---------- path validation ----------
+// ---------- path validation (mirrors app/src-tauri/src/versions.rs) ----------
 
-function assertSafeDir(dir: unknown): string {
+const SENSITIVE_DOT_COMPONENTS = new Set([
+  ".ssh", ".aws", ".gnupg", ".gpg", ".kube", ".docker", ".azure", ".gcloud", ".pki",
+  ".password-store", ".git", ".svn", ".hg", ".cargo", ".rustup", ".npm", ".nvm",
+  ".pyenv", ".rbenv", ".conda", ".mozilla", ".thunderbird", ".config",
+  ".bashrc", ".bash_profile", ".zshrc", ".zshenv", ".zprofile", ".profile", ".login",
+  ".bash_history", ".zsh_history", ".netrc", ".npmrc", ".pypirc", ".git-credentials",
+  ".env", ".xauthority", ".iceauthority",
+]);
+
+const BLOCKED_UNIX_PREFIXES = [
+  "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/lib32", "/boot", "/dev", "/proc", "/sys",
+  "/root", "/run", "/var/log", "/var/run", "/var/spool", "/var/db", "/var/root", "/var/lib",
+  "/private/etc", "/private/var/root", "/private/var/db", "/private/var/log", "/private/var/run",
+  "/system", "/library", "/applications", "/cores",
+];
+
+const BLOCKED_WINDOWS_DIRS = new Set([
+  "windows", "program files", "program files (x86)", "programdata",
+  "recovery", "system volume information", "boot", "perflogs",
+]);
+
+function normalizeForPolicy(p: string): string {
+  let s = p;
+  if (s.startsWith("\\\\?\\UNC\\")) s = "//" + s.slice(8);
+  else if (s.startsWith("\\\\?\\")) s = s.slice(4);
+  return s.replaceAll("\\", "/").toLowerCase();
+}
+
+export function isBlockedNormalizedPath(rawPath: string): boolean {
+  const norm = normalizeForPolicy(rawPath);
+  if (!norm || norm === "/" || norm.startsWith("//")) return true;
+  const clean = norm.replace(/\/+$/, "");
+  if (!clean) return true;
+  for (const prefix of BLOCKED_UNIX_PREFIXES) {
+    if (clean === prefix || clean.startsWith(`${prefix}/`)) return true;
+  }
+  if (/^[a-z]:/.test(clean)) {
+    const rest = clean.slice(2).replace(/^\/+/, "");
+    if (!rest) return true;
+    const first = rest.split("/")[0] ?? "";
+    if (BLOCKED_WINDOWS_DIRS.has(first)) return true;
+  }
+  for (const seg of clean.split("/")) {
+    if (seg && SENSITIVE_DOT_COMPONENTS.has(seg)) return true;
+  }
+  return false;
+}
+
+/** Resolves symlinks on the deepest existing ancestor so a symlink to a protected directory cannot bypass checks. */
+function realpathOrAncestor(abs: string): string {
+  try {
+    return realpathSync(abs);
+  } catch {
+    const tail: string[] = [];
+    let cur = abs;
+    while (true) {
+      const parent = dirname(cur);
+      if (parent === cur) return abs;
+      tail.unshift(cur.slice(parent.length).replace(/^[\\/]+/, ""));
+      cur = parent;
+      try {
+        return join(realpathSync(cur), ...tail);
+      } catch {
+        // climb further
+      }
+    }
+  }
+}
+
+export function assertSafeDir(dir: unknown): string {
   if (typeof dir !== "string" || !dir.trim() || dir.includes("\0")) {
     throw new Error("Invalid project directory path.");
   }
-  if (dir.split(/[\\/]/).includes("..")) {
+  if (dir.startsWith("\\\\") && !dir.startsWith("\\\\?\\")) {
+    throw new Error("Refusing UNC network path as project directory.");
+  }
+  const segs = dir.split(/[\\/]/);
+  if (segs.includes("..")) {
     throw new Error("Refusing directory path containing '..' traversal.");
+  }
+  if (segs.some((s) => s && SENSITIVE_DOT_COMPONENTS.has(s.toLowerCase()))) {
+    throw new Error(`Refusing protected directory: ${dir}`);
   }
   const abs = resolve(dir);
   if (dirname(abs) === abs) {
     throw new Error("Refusing filesystem root as project directory.");
   }
+  const canonical = realpathOrAncestor(abs);
+  if (isBlockedNormalizedPath(canonical)) {
+    throw new Error(`Refusing protected directory: ${canonical}`);
+  }
   return abs;
 }
 
-function assertSafeRelPath(rel: unknown): string {
+export function assertSafeRelPath(rel: unknown): string {
   if (typeof rel !== "string" || !rel || rel.includes("\0") || rel.startsWith("-") || isAbsolute(rel)) {
     throw new Error("Bad path");
   }
-  if (rel.split(/[\\/]/).includes("..")) {
+  const segs = rel.split(/[\\/]/);
+  if (segs.includes("..") || segs.some((s) => s && SENSITIVE_DOT_COMPONENTS.has(s.toLowerCase()))) {
     throw new Error("Bad path");
   }
   return rel;
+}
+
+function atomicWriteFile(out: string, text: string) {
+  try {
+    if (lstatSync(out).isSymbolicLink()) throw new Error(`Refusing to write through symbolic link: ${out}`);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+  }
+  const tmp = `${out}.tmp.${process.pid}.${randomBytes(6).toString("hex")}`;
+  try {
+    writeFileSync(tmp, text);
+    renameSync(tmp, out);
+  } catch (e) {
+    try {
+      unlinkSync(tmp);
+    } catch {}
+    throw e;
+  }
 }
 
 function insideDir(root: string, target: string): boolean {
@@ -534,18 +635,25 @@ export const handlers: Record<string, Handler> = {
       return failureFrame(`Unknown simulator engine "${String(engine)}". Choose one of: ${SIMULATOR_ENGINES.join(", ")}.`, "");
     }
     if (selectedEngine !== "ngspice") {
+      const stop = new AbortController();
+      const name = typeof job === "string" && job ? job : null;
+      if (name && stoppedEarly.delete(name)) stop.abort();
+      if (name) emJobs.set(name, stop);
       try {
         const pdk = loadPdk(pdkId);
-        const out = await runOnEngine(selectedEngine, netlist, pdk);
+        const out = await runOnEngine(selectedEngine, netlist, pdk, { signal: stop.signal });
         if (!out.ok) {
-          const message = out.install ? `${out.message} ${out.install}` : out.message;
           const log = [out.warnings.join("\n"), out.log].filter(Boolean).join("\n");
+          if (out.cancelled || stop.signal.aborted) return failureFrame("Stopped.", log, true);
+          const message = out.install ? `${out.message} ${out.install}` : out.message;
           return failureFrame(message, log);
         }
         const log = [out.warnings.length ? `Warnings (${selectedEngine}):\n${out.warnings.join("\n")}` : "", out.log].filter(Boolean).join("\n\n");
         return plotsResultFrame(out.plots, { log, seconds: out.seconds });
       } catch (e) {
         return failureFrame((e as Error).message, "");
+      } finally {
+        if (name && emJobs.get(name) === stop) emJobs.delete(name);
       }
     }
     let run: Run;
@@ -638,6 +746,8 @@ export const handlers: Record<string, Handler> = {
     const chosen = typeof dir === "string" && dir ? dir : existsSync(docs) ? docs : homedir();
     if (chosen.includes("\0") || chosen.split(/[\\/]/).includes("..")) throw new Error("Invalid directory path.");
     const at = resolve(chosen);
+    const canonical = realpathOrAncestor(at);
+    if (isBlockedNormalizedPath(canonical)) throw new Error(`Refusing protected directory: ${canonical}`);
     const folders = readdirSync(at, { withFileTypes: true })
       .filter((e) => e.isDirectory() && !e.name.startsWith("."))
       .map((e) => ({ name: e.name, project: existsSync(join(at, e.name, "project.json")) }))
@@ -665,9 +775,9 @@ export const handlers: Record<string, Handler> = {
       const cleanRel = assertSafeRelPath(rel);
       const out = resolve(root, cleanRel);
       if (!insideDir(root, out)) throw new Error("Bad path");
-      if (existsSync(out) && readFileSync(out, "utf8") === text) continue;
+      if (existsSync(out) && !lstatSync(out).isSymbolicLink() && readFileSync(out, "utf8") === text) continue;
       mkdirSync(dirname(out), { recursive: true });
-      writeFileSync(out, text);
+      atomicWriteFile(out, text);
     }
     pruneStaleCells(root, files as Record<string, string>);
     seen(root);

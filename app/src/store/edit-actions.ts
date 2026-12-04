@@ -60,7 +60,7 @@ export const editActions = {
       }),
     };
     if (runtime.shared) {
-      runtime.shared.apply(s.project, next, false);
+      runtime.shared.apply(s.project, next, false, false);
     } else {
       set({ project: next });
       afterChange(false);

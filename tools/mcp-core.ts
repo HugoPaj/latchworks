@@ -9,7 +9,7 @@ import { ExperimentManager, findCell, parseQuantity } from "../core/agent-ops.ts
 import type { AnalogLintReport } from "../core/analog-lint.ts";
 import { hbAmplitude, hbThd } from "../core/harmonic-balance.ts";
 import type { LayoutCell } from "../core/layout.ts";
-import { acMeasures, bode } from "../core/measure.ts";
+import { acMeasures, bode, stbMeasures } from "../core/measure.ts";
 import { listPdkIds, loadPdk, type LoadedPdk } from "../core/pdk-node.ts";
 import type { SimulatorEngine } from "../core/simulators.ts";
 import type { SpecSummaryRow } from "../core/tapeout.ts";
@@ -231,7 +231,7 @@ export function quickFigures(plots: PlotData[]): Record<string, number | null> {
     if (kind === "stb" || p.name === "Stability Analysis") {
       if (!p.imag?.[1]) continue;
       const b = bode(p.data[1], p.imag[1]);
-      const m = acMeasures(p.data[0], b.db, b.phase);
+      const m = stbMeasures(p.data[0], b.db, b.phase);
       if (m) {
         out["loop_gain_db"] = sig(m.lowGain);
         out["ugf_hz"] = sig(m.unityFreq);
@@ -294,7 +294,7 @@ export function signalStats(plots: PlotData[], signals: string[]) {
       const re = Array.from(p.data[i]);
       if (p.imag?.[i] && (kind === "ac" || kind === "stb" || kind === "sp")) {
         const b = bode(p.data[i], p.imag[i]);
-        const m = acMeasures(p.data[0], b.db, b.phase);
+        const m = kind === "stb" ? stbMeasures(p.data[0], b.db, b.phase) : acMeasures(p.data[0], b.db, b.phase);
         out[`${s} [${kind}]`] = { gain_db: sig(m?.lowGain), bw_hz: sig(m?.bandwidth), ugf_hz: sig(m?.unityFreq), pm_deg: sig(m?.phaseMargin) };
       } else {
         let lo = Infinity, hi = -Infinity;

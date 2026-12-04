@@ -166,8 +166,8 @@ function termsMatch(s: LvsDevice, l: LvsDevice | ExtractedDevice): { equal: numb
   const roles = Object.keys(s.terms) as TermRole[];
   const pairUnordered = (a: TermRole, b: TermRole) => {
     total += 2;
-    const sa = [s.terms[a], s.terms[b]].sort().join(","), la = [l.terms[a], l.terms[b]].sort().join(",");
-    if (sa === la) equal += 2;
+    const sa = [s.terms[a], s.terms[b]].sort(), la = [l.terms[a], l.terms[b]].sort();
+    if (sa[0] === la[0] && sa[1] === la[1]) equal += 2;
     else if (s.terms[a] === l.terms[a] || s.terms[a] === l.terms[b] || s.terms[b] === l.terms[a] || s.terms[b] === l.terms[b]) equal += 1;
   };
   const done = new Set<TermRole>();
@@ -417,7 +417,8 @@ export function runLvs(circuit: Circuit, layout: LayoutCell, env: LayoutEnv): Lv
     }
     if (!closeEnough(s.w, l.w)) diffs.push({ param: "w", a: s.w, b: l.w });
     if (!closeEnough(s.l, l.l)) diffs.push({ param: "l", a: s.l, b: l.l });
-    if (SD_KINDS.has(s.kind) ? s.fingers !== l.fingers : s.m !== l.m) diffs.push(SD_KINDS.has(s.kind) ? { param: "fingers", a: s.fingers, b: l.fingers } : { param: "m", a: s.m, b: l.m });
+    const splitModgen = SD_KINDS.has(s.kind) && closeEnough(s.w, l.w) && l.fingers === 2 * s.fingers && layout.devices.some((d) => d.id === s.id && d.modgen);
+    if (SD_KINDS.has(s.kind) ? s.fingers !== l.fingers && !splitModgen : s.m !== l.m) diffs.push(SD_KINDS.has(s.kind) ? { param: "fingers", a: s.fingers, b: l.fingers } : { param: "m", a: s.m, b: l.m });
     if (s.kind === "capacitor" && s.fingers !== l.fingers) diffs.push({ param: "fingers", a: s.fingers, b: l.fingers });
     return diffs;
   };
@@ -476,12 +477,29 @@ export function runLvs(circuit: Circuit, layout: LayoutCell, env: LayoutEnv): Lv
     freeS.delete(s);
     freeL.delete(best.l);
     matched.push({ schematic: s.id, layout: best.l.id, kind: s.kind });
+    const doneRoles = new Set<TermRole>();
+    const reportPair = (a: TermRole, b: TermRole) => {
+      doneRoles.add(a);
+      doneRoles.add(b);
+      const sa = s.terms[a], sb = s.terms[b], la = best.l.terms[a], lb = best.l.terms[b];
+      if ((sa === la && sb === lb) || (sa === lb && sb === la)) return;
+      const mis = (role: TermRole, want: string | undefined, got: string | undefined) =>
+        netMis.push({ kind: "terminal", nets: [want ?? "", got ?? ""], device: s.id, message: `${s.id}.${role} is on ${want} in the schematic but on ${got} in the layout.` });
+      if (sa === la) mis(b, sb, lb);
+      else if (sb === lb) mis(a, sa, la);
+      else if (sa === lb) mis(b, sb, la);
+      else if (sb === la) mis(a, sa, lb);
+      else {
+        mis(a, sa, la);
+        mis(b, sb, lb);
+      }
+    };
+    if (SD_KINDS.has(s.kind)) reportPair("source", "drain");
+    else if (s.kind === "resistor") reportPair("plus", "minus");
     for (const role of Object.keys(s.terms) as TermRole[]) {
+      if (doneRoles.has(role)) continue;
       const want = s.terms[role], got = best.l.terms[role];
-      if (want === got) continue;
-      if ((role === "source" || role === "drain") && (want === best.l.terms.source || want === best.l.terms.drain)) continue;
-      if ((role === "plus" || role === "minus") && (want === best.l.terms.plus || want === best.l.terms.minus)) continue;
-      netMis.push({ kind: "terminal", nets: [want ?? "", got ?? ""], device: s.id, message: `${s.id}.${role} is on ${want} in the schematic but on ${got} in the layout.` });
+      if (want !== got) netMis.push({ kind: "terminal", nets: [want ?? "", got ?? ""], device: s.id, message: `${s.id}.${role} is on ${want} in the schematic but on ${got} in the layout.` });
     }
     for (const d of paramDiff(s, best.l)) params.push({ schematic: s.id, layout: best.l.id, param: d.param, schematicValue: d.a, layoutValue: d.b });
   }

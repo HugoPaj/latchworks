@@ -1084,6 +1084,7 @@
       ],
       "display": "{w}/{l}",
       "op": {
+        "element": "r.{x}.rhead",
         "terminals": {
           "p": "r0",
           "n": "r1"
@@ -1158,6 +1159,7 @@
       ],
       "display": "{w}/{l}",
       "op": {
+        "element": "r.{x}.rend1",
         "terminals": {
           "p": "r0",
           "n": "r1"
@@ -1290,6 +1292,7 @@
       ],
       "display": "{w}/{l}",
       "op": {
+        "element": "r.{x}.r0",
         "terminals": {
           "p": "t1",
           "n": "t2"
@@ -1359,6 +1362,7 @@
       ],
       "display": "{w}/{l}",
       "op": {
+        "element": "r.{x}.r0",
         "terminals": {
           "p": "t1",
           "n": "t2"

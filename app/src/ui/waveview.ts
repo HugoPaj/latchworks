@@ -1,7 +1,7 @@
 // What the result viewer draws and measures for one result set: lanes of curves in plot
 // coordinates (log10 where an axis is logarithmic), and the measurement table.
 
-import { acMeasures, bode, delays, integrateNoise, stats } from "../../../core/measure.ts";
+import { acMeasures, bode, delays, integrateNoise, stats, stbMeasures } from "../../../core/measure.ts";
 import { dbv, hbAmplitude, hbConversionGain, hbStems, hbThd } from "../../../core/harmonic-balance.ts";
 import { returnLossDb, twoPortMetrics } from "../../../core/rf.ts";
 import { computeFft, evalWaveExpr, sliceEye, waveExprDeps, type FftResult, type WindowKind } from "../../../core/wavemath.ts";
@@ -12,6 +12,22 @@ import { hbLevel, hbTwoTone, spSummary } from "./wave-rf.ts";
 export interface RfViewOptions {
   z0: number;
   hbUnit: "dBV" | "dBm";
+}
+
+/** Keeps zoom range and cursors across re-simulations when they still lie on the new x-axis domain. */
+export function reconcileWaveViewport(
+  range: [number, number] | null,
+  cursors: { a: number | null; b: number | null },
+  full: [number, number],
+): { range: [number, number] | null; cursors: { a: number | null; b: number | null } } {
+  const [fMin, fMax] = full;
+  if (!(fMax > fMin)) return { range, cursors };
+  const nextRange = range && range[1] > fMin && range[0] < fMax ? range : null;
+  const keep = (v: number | null) => (v !== null && v >= fMin && v <= fMax ? v : null);
+  const nextA = keep(cursors.a);
+  const nextB = keep(cursors.b);
+  const nextCursors = nextA === cursors.a && nextB === cursors.b ? cursors : { a: nextA, b: nextB };
+  return { range: nextRange, cursors: nextCursors };
 }
 const RF_DEFAULT: RfViewOptions = { z0: 50, hbUnit: "dBV" };
 import { eng } from "../../../core/format.ts";
@@ -359,7 +375,7 @@ export function measure(set: ResultSet, lanes: Lane[], from: number, to: number,
     table.columns = gains.map((c) => ({ label: name(c, c.label.replace(/ gain$/, "")), curve: c }));
     const m = gains.map((g) => {
       const phase = all.find((c) => c.role === "phase" && c.signal === g.signal && c.family === g.family);
-      return phase ? acMeasures(g.rx, g.ry, phase.ry) : null;
+      return phase ? (set.kind === "stb" ? stbMeasures(g.rx, g.ry, phase.ry) : acMeasures(g.rx, g.ry, phase.ry)) : null;
     });
     row("Low-freq gain", "Gain at the lowest simulated frequency", m.map((x) => fmtValue(x?.lowGain, "dB")));
     row("−3 dB bandwidth", "Where the gain has fallen to half power (3.01 dB below the low-frequency gain)", m.map((x) => fmtValue(x?.bandwidth, "Hz")));

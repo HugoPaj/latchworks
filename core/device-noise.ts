@@ -51,6 +51,34 @@ export function trnoiseFromDensity(density: number, fmax: number, flicker?: { k:
 /** White thermal-noise current density of a resistor, A/√Hz (one-sided): √(4kT/R). */
 export const resistorNoiseDensity = (ohms: number, celsius = 27) => Math.sqrt((4 * BOLTZMANN * (celsius + 273.15)) / ohms);
 
+/** White thermal-noise voltage density of a resistance, V/√Hz (one-sided): √(4kTR). */
+export const voltageNoiseDensity = (ohms: number, celsius = 27) => Math.sqrt(4 * BOLTZMANN * (celsius + 273.15) * ohms);
+
+/**
+ * Effective lumped gate resistance Rg (Ω) of a MOSFET from the PDK's poly sheet resistance and
+ * contact resistance: distributed one-side-contacted finger resistance R_sh·(W/nf)/(3·L) + R_cont,
+ * divided across nf·m parallel fingers.
+ */
+export function mosGateResistance(pdk: Pdk, dev: PdkDevice, inst: DeviceInstance): number {
+  const p = deviceParams(dev, inst);
+  const w = p.w, l = p.l;
+  if (!(w > 0) || !(l > 0)) return 0;
+  const nf = Math.max(1, p.nf ?? p.ng ?? 1);
+  const m = Math.max(1, p.m ?? 1);
+  const wf = w / nf;
+  const rshPoly = pdk.layout?.parasitics?.layers?.POLY?.sheetRes ?? 10;
+  const rCont = pdk.layout?.parasitics?.layers?.CONT?.cutRes ?? 15;
+  return ((rshPoly * wf) / (3 * l) + rCont) / (nf * m);
+}
+
+/** Effective base resistance Rb (Ω) of a BJT/HBT, scaled by m·nx parallel emitters. */
+export function bjtBaseResistance(dev: PdkDevice, inst: DeviceInstance): number {
+  const p = deviceParams(dev, inst);
+  const mult = Math.max(1, (p.m ?? 1) * (p.nx ?? 1));
+  const rb1 = dev.noise?.kind === "bjt" && dev.noise.rb !== undefined ? dev.noise.rb : 50;
+  return rb1 > 0 ? rb1 / mult : 0;
+}
+
 /** g(j, b) = j / (0.5 + √(0.25 + j/b)): the EKV shape of a MOSFET's gm against its current per square. */
 export const ekvShape = (j: number, b: number) => j / (0.5 + Math.sqrt(0.25 + j / b));
 
@@ -130,6 +158,8 @@ export interface PhaseNoiseInjectionOptions {
   devices?: boolean;
   /** Their 1/f noise (default on). */
   flicker?: boolean;
+  /** Gate (Rg + induced gate) and base (Rb) thermal resistance noise (default on). */
+  gateBaseNoise?: boolean;
   /** Extra white density between the output and its reference, A/√Hz. */
   extra?: { density: number; p: string; n: string };
 }
@@ -146,6 +176,8 @@ export interface PhaseNoiseInjection {
   bjt: number;
   /** Devices with 1/f noise. */
   flicker: number;
+  /** MOSFETs/BJTs with gate (Rg + induced gate) or base (Rb) thermal noise. */
+  gateBase: number;
   /** White-noise bandwidth, Hz. */
   fmaxHz: number;
   /** Highest frequency of the 1/f sources, Hz (their sample count is bounded). */
@@ -195,6 +227,7 @@ const magnitude = (sense: string, i0: number) => `sqrt(i(V${sense})*i(V${sense})
 
 function injectMos(inst: DeviceInstance, dev: PdkDevice, ctx: Ctx): Instance[] | null {
   const d = pinOf(dev, "drain");
+  const g = pinOf(dev, "gate");
   const s = pinOf(dev, "source");
   if (!d || !s) return null;
   const p = deviceParams(dev, inst);
@@ -211,6 +244,7 @@ function injectMos(inst: DeviceInstance, dev: PdkDevice, ctx: Ctx): Instance[] |
   const sense = `pns_${id}`, inner = `pnd_${id}`, uw = `pnw_${id}`, uf = `pnf_${id}`;
   const dNet = inst.conn[d];
   const sNet = inst.conn[s];
+  const gNet = g ? inst.conn[g] : undefined;
   // The B-source draws the unit source times √(S/density of the unit source): exp(½·(ln S − ln density)),
   // ln S read by pwl() over ln(|Id|/(W·m)) from a table made for this device's size.
   const grid = runGrid(noise, l);
@@ -218,10 +252,53 @@ function injectMos(inst: DeviceInstance, dev: PdkDevice, ctx: Ctx): Instance[] |
   const tRatio = (ctx.o.celsius + 273.15) / (noise.celsius + 273.15);
   const table = (which: "th" | "fl", unitDensity: number) => grid.map((j) => `${fmt(Math.log(j))},${fmt(0.5 * ((lnPerWidth(noise, l, j, which) ?? -700) + Math.log(wm) - Math.log(unitDensity)))}`).join(",");
   const terms = [`v(${uw})*exp(pwl(${lnj},${table("th", (2 * ctx.nt) / tRatio)}))`];
+  const rg = g && gNet && ctx.o.gateBaseNoise ? mosGateResistance(ctx.pdk, dev, inst) : 0;
+  const conn: Record<string, string> = { ...inst.conn, [d]: inner };
+  const extraGate: Instance[] = [];
+  if (rg > 0 && g && gNet) {
+    const pg = `png_${id}`;
+    conn[g] = pg;
+    extraGate.push({
+      id: `pnrg_${id}`,
+      source: "voltage",
+      conn: { p: gNet, n: pg },
+      dc: 0,
+      trnoise: trnoiseFromDensity(ctx.o.scale * voltageNoiseDensity(rg, ctx.o.celsius), ctx.o.fmax),
+    });
+    // Cyclostationary induced gate current noise (S_ig = 4kT·δ·(ω·Cgs)²/(5·gm), δ=4/3) via an
+    // isolated RC-limited dummy capacitor branch (zero circuit loading; exact ω² spectrum up to fmax).
+    const cDum = 1e-15;
+    const rDum = 1 / (4 * Math.PI * ctx.o.fmax * cDum);
+    const coxPerUm2 = 1.0e-14; // ~10 fF/µm² typical CMOS gate oxide capacitance
+    const cgs = (2 / 3) * coxPerUm2 * wm * l;
+    const igSrc = `pnigv_${id}`, igMid = `pnigm_${id}`, igCap = `pnigc_${id}`;
+    const kT = BOLTZMANN * (ctx.o.celsius + 273.15);
+    const delta = 4 / 3;
+    const gamma = 2 / 3;
+    // Channel inversion onset (EKV specific current per µm): below jSpec, Cgs_ch ∝ j so Cgs_ch²/gm ∝ j → 0 smoothly.
+    const jSpec = 3e-7 / Math.max(l, 0.05);
+    const igTable = grid.map((j) => {
+      const lnSth = lnPerWidth(noise, l, j, "th") ?? -700;
+      const sid = wm * Math.exp(lnSth) * tRatio;
+      const gmEst = Math.max(sid / (4 * kT * gamma), 1e-15);
+      const onFrac = j / (j + jSpec);
+      const sigPerW2 = ((4 * kT * delta) / (5 * gmEst)) * (cgs * onFrac) ** 2;
+      const gain = Math.sqrt(Math.max(sigPerW2 / (2 * ctx.nt * cDum * cDum), 1e-300));
+      return `${fmt(Math.log(j))},${fmt(Math.log(gain))}`;
+    }).join(",");
+    extraGate.push(
+      unitWhite(igSrc, ctx),
+      { id: `pnigr_${id}`, passive: "r", conn: { p: igSrc, n: igMid }, value: rDum },
+      { id: igCap, passive: "c", conn: { p: igMid, n: "0" }, value: cDum },
+      { id: `pnig_${id}`, behavioral: "current", conn: { p: gNet, n: sNet }, expr: `${fmt(ctx.o.scale)}*i(V${igSrc})*exp(pwl(${lnj},${igTable}))` },
+    );
+    ctx.summary.gateBase++;
+  }
   const out: Instance[] = [
-    { ...inst, conn: { ...inst.conn, [d]: inner } },
+    { ...inst, conn },
     { id: sense, source: "voltage", conn: { p: dNet, n: inner }, dc: 0 },
     unitWhite(uw, ctx),
+    ...extraGate,
   ];
   const hasFlicker = noise.lengths.some((t) => t.fl?.length === t.j.length);
   if (hasFlicker && ctx.o.flicker) {
@@ -252,14 +329,20 @@ function injectBjt(inst: DeviceInstance, dev: PdkDevice, ctx: Ctx): Instance[] |
   const k = (2 * ELECTRON) / (2 * ctx.nt);
   const i0 = 1e-15;
   const baseTerms = [`v(${wb})*sqrt(${fmt(k)}*${magnitude(sb, i0)})`];
+  const rb = ctx.o.gateBaseNoise ? bjtBaseResistance(dev, inst) : 0;
+  const bDevNet = rb > 0 ? `pnibr_${id}` : ib;
   const out: Instance[] = [
-    { ...inst, conn: { ...inst.conn, [c]: ic, [b]: ib } },
+    { ...inst, conn: { ...inst.conn, [c]: ic, [b]: bDevNet } },
     { id: sc, source: "voltage", conn: { p: cNet, n: ic }, dc: 0 },
     { id: sb, source: "voltage", conn: { p: bNet, n: ib }, dc: 0 },
+    ...(rb > 0
+      ? [{ id: `pnrb_${id}`, source: "voltage" as const, conn: { p: ib, n: bDevNet }, dc: 0, trnoise: trnoiseFromDensity(ctx.o.scale * voltageNoiseDensity(rb, ctx.o.celsius), ctx.o.fmax) }]
+      : []),
     unitWhite(wc, ctx),
     unitWhite(wb, ctx),
     { id: `pnc_${id}`, behavioral: "current", conn: { p: cNet, n: eNet }, expr: `${fmt(ctx.o.scale)}*v(${wc})*sqrt(${fmt(k)}*${magnitude(sc, i0)})` },
   ];
+  if (rb > 0) ctx.summary.gateBase++;
   const fl = noise?.flicker;
   if (fl && ctx.o.flicker) {
     const p = deviceParams(dev, inst);
@@ -339,8 +422,8 @@ export function injectPhaseNoise(circuit: Circuit, pdk: Pdk, opts: PhaseNoiseInj
   if (!(opts.fmax > 0)) throw new Error("Phase noise: the noise bandwidth must be above zero.");
   const nt = 1 / (2 * opts.fmax);
   const ntf = Math.max(nt, opts.stop > 0 ? opts.stop / FLICKER_MAX_SAMPLES : nt);
-  const summary: PhaseNoiseInjection = { resistors: 0, pdkResistors: 0, mos: 0, bjt: 0, flicker: 0, fmaxHz: opts.fmax, flickerFmaxHz: null, extraDensity: null, scale: opts.scale, assumed: [], skipped: [] };
-  const ctx: Ctx = { pdk, o: { fmax: opts.fmax, scale: opts.scale, celsius: opts.celsius, stop: opts.stop, devices: opts.devices ?? true, flicker: opts.flicker ?? true }, nt, ntf, summary, assumedDevices: new Set() };
+  const summary: PhaseNoiseInjection = { resistors: 0, pdkResistors: 0, mos: 0, bjt: 0, flicker: 0, gateBase: 0, fmaxHz: opts.fmax, flickerFmaxHz: null, extraDensity: null, scale: opts.scale, assumed: [], skipped: [] };
+  const ctx: Ctx = { pdk, o: { fmax: opts.fmax, scale: opts.scale, celsius: opts.celsius, stop: opts.stop, devices: opts.devices ?? true, flicker: opts.flicker ?? true, gateBaseNoise: opts.gateBaseNoise ?? true }, nt, ntf, summary, assumedDevices: new Set() };
   const subcircuits: Subcircuit[] = (circuit.subcircuits ?? []).map((s) => ({ ...s, instances: injectList(s.instances, ctx, s.name) as Subcircuit["instances"] }));
   const instances = injectList(circuit.instances, ctx, "");
   if (opts.extra && opts.extra.density > 0) {

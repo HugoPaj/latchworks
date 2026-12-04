@@ -2,7 +2,8 @@
 // state of a drag and of a route in progress, Manhattan elbows, µm formatting, the hint each
 // drawing tool shows, and which foundry-deck findings belong to the layout on screen.
 
-import { LAYER, LAYERS, wireParasitics, type Box, type LayerDef, type LayerName, type LayoutCell, type LayoutRect, type RouteSegmentOptions, type WireTech } from "../../../core/layout.ts";
+import { LAYER, LAYERS, pointInPolygon, wireParasitics, type Box, type LayerDef, type LayerName, type LayoutCell, type LayoutRect, type RouteSegmentOptions, type WireTech } from "../../../core/layout.ts";
+import type { SpatialIndex } from "../../../core/layout-spatial.ts";
 import type { Edge } from "../../../core/layout-edit.ts";
 import type { SignoffFinding } from "../../../core/signoff.ts";
 import type { Pdk } from "../../../core/pdk.ts";
@@ -192,4 +193,70 @@ export function selectedOrientationNote(pdk: Pdk | null, layout: LayoutCell | nu
   const device = r ? layout.library?.[r.cell]?.foundry?.device : undefined;
   const note = device ? deviceOrientationNote(pdk, device) : null;
   return r && note ? { id: r.device ?? r.id, note } : null;
+}
+
+/**
+ * Spatial hit-test for own shapes at world point `(x, y)`: highest layer wins, then smallest area,
+ * using per-layer SpatialIndex when built and exact point-in-polygon for 45° shapes.
+ */
+export function pickShapeAt(
+  x: number,
+  y: number,
+  shapesByLayer: Map<LayerName, LayoutRect[]>,
+  shapeIndexByLayer: Map<LayerName, SpatialIndex<LayoutRect>>,
+  visible: Record<LayerName, boolean>,
+  selectable: Partial<Record<LayerName, boolean>>,
+): string | null {
+  const pt = { x1: x, y1: y, x2: x, y2: y };
+  for (let i = LAYERS.length - 1; i >= 0; i--) {
+    const layer = LAYERS[i].name;
+    if (layer === "BOUNDARY" || !visible[layer] || selectable[layer] === false) continue;
+    const list = shapesByLayer.get(layer);
+    if (!list?.length) continue;
+    const ix = shapeIndexByLayer.get(layer);
+    const candidates = ix ? ix.query(pt) : list;
+    let best: { id: string; area: number } | null = null;
+    for (const s of candidates) {
+      if (s.id.includes("/")) continue;
+      if (x < s.x1 || x > s.x2 || y < s.y1 || y > s.y2) continue;
+      if (s.points && !pointInPolygon(x, y, s.points)) continue;
+      const area = (s.x2 - s.x1) * (s.y2 - s.y1);
+      if (!best || area < best.area) best = { id: s.id, area };
+    }
+    if (best) return best.id;
+  }
+  return null;
+}
+
+/**
+ * Spatial hit-test for starting a route at `(x, y)` without running synchronous extraction:
+ * checks `activeLayer` first, then conductive layers (metal/poly), resolving net from `netOfShape`.
+ */
+export function pickRouteTargetAt(
+  x: number,
+  y: number,
+  activeLayer: LayerName,
+  shapesByLayer: Map<LayerName, LayoutRect[]>,
+  shapeIndexByLayer: Map<LayerName, SpatialIndex<LayoutRect>>,
+  netOfShape: Map<string, string>,
+): { layer: LayerName; net: string } | null {
+  const pt = { x1: x, y1: y, x2: x, y2: y };
+  const layers: LayerName[] = [activeLayer];
+  for (let i = LAYERS.length - 1; i >= 0; i--) {
+    const def = LAYERS[i];
+    if (def.name !== activeLayer && (def.kind === "metal" || def.name === "POLY")) layers.push(def.name);
+  }
+  for (const layer of layers) {
+    const list = shapesByLayer.get(layer);
+    if (!list?.length) continue;
+    const ix = shapeIndexByLayer.get(layer);
+    const candidates = ix ? ix.query(pt) : list;
+    for (const s of candidates) {
+      if (x < s.x1 || x > s.x2 || y < s.y1 || y > s.y2) continue;
+      if (s.points && !pointInPolygon(x, y, s.points)) continue;
+      const net = netOfShape.get(s.id) ?? s.net ?? "";
+      return { layer, net };
+    }
+  }
+  return null;
 }

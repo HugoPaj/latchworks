@@ -524,3 +524,71 @@ test("trustProxy: the per-address limit counts X-Forwarded-For only when turned 
     await r.close();
   }
 });
+
+test("E2EE snapshot hardening: accepts a smaller snapshot, rejects bad version/empty frames and non-monotonic appliedRemote", async () => {
+  const makeEncPacket = (plainLen, tag, ver = 1) => {
+    const buf = Buffer.alloc(1 + 12 + 16 + plainLen, tag);
+    buf[0] = ver;
+    return buf;
+  };
+  const makeSync = (plainLen, tag, ver = 1) => Buffer.concat([Buffer.from([0]), makeEncPacket(plainLen, tag, ver)]);
+  const makeSnap = (appliedRemote, plainLen, tag, ver = 1) => {
+    const hdr = Buffer.alloc(5);
+    hdr[0] = 2;
+    hdr.writeUInt32BE(appliedRemote, 1);
+    return Buffer.concat([hdr, makeEncPacket(plainLen, tag, ver)]);
+  };
+
+  const r = await startRelay({ port: 0, host: "127.0.0.1" });
+  try {
+    const join = (room) =>
+      new Promise((resolve) => {
+        const ws = new WebSocket(r.url);
+        const frames = [];
+        ws.on("open", () => ws.send(JSON.stringify({ t: "hello", room, key: KEY, e2ee: true })));
+        ws.on("message", (d, isBin) => {
+          if (!isBin) {
+            if (JSON.parse(d.toString()).t === "synced") resolve({ ws, frames });
+          } else {
+            frames.push(Buffer.from(d));
+          }
+        });
+      });
+
+    const a = await join("harden-room-001");
+    const b = await join("harden-room-001");
+
+    // A uploads a substantial 512-byte encrypted document frame.
+    const bigFrame = makeSync(512, 0x21);
+    a.ws.send(bigFrame);
+    await until(() => b.frames.length === 1);
+
+    // 1. A snapshot far smaller than the frame it replaces is a document whose content was deleted
+    // (Yjs collects it): it is accepted, and a new peer gets it instead of the old frame.
+    const smallSnap = makeSnap(1, 2, 0xee);
+    b.ws.send(smallSnap);
+    await wait(40);
+    const c = await join("harden-room-001");
+    assert.equal(c.frames.length, 1);
+    assert.deepEqual(c.frames[0], Buffer.concat([Buffer.from([2]), smallSnap.subarray(5)]), "the smaller snapshot replaced the frame it covers");
+
+    // 2. Wrong E2EE version byte is refused.
+    const badVer = await join("harden-room-001");
+    const badVerClosed = new Promise((res) => badVer.ws.once("close", res));
+    badVer.ws.send(makeSync(16, 0x33, 99));
+    assert.equal(await badVerClosed, 4401, "unknown packet version must be refused");
+
+    // 3. Non-monotonic appliedRemote (going backwards after acking 1 remote frame) is refused.
+    a.ws.send(makeSync(16, 0x44));
+    await until(() => c.frames.length === 2);
+    c.ws.send(makeSnap(1, 520, 0x55)); // valid compaction acking A's new frame
+    await wait(40);
+    const cClosed = new Promise((res) => c.ws.once("close", res));
+    c.ws.send(makeSnap(0, 520, 0x66)); // appliedRemote went backwards: 0 < baseCount(1)
+    assert.equal(await cClosed, 4401, "non-monotonic appliedRemote must be refused");
+
+    a.ws.close();
+  } finally {
+    await r.close();
+  }
+});

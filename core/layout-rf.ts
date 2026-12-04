@@ -646,7 +646,19 @@ export function transformerBalunCell(pdk: Pdk, opts: TransformerOptions = {}): {
   const lp = mohanInductanceNh(Np, outer / 1000, din / 1000);
   const ls = mohanInductanceNh(Ns, (2 * (sec.aOut + w / 2)) / 1000, dinS / 1000);
   const rho = (outer - din) / (outer + din);
-  const kEst = topology === "interleaved" ? Math.min(0.9, 0.55 + 0.35 * rho) : Math.min(0.95, 0.72 + 0.25 * rho);
+  const st = stackupOf(pdk);
+  const lt = stackLayer(pdk, T, st), lu = stackLayer(pdk, U, st);
+  const sym = Math.sqrt(Math.min(Np, Ns) / Math.max(Np, Ns));
+  let kEst: number;
+  if (topology === "interleaved") {
+    const gapFactor = Math.exp(-0.35 * (s0 / Math.max(w, 1)));
+    const thickBoost = 1 + 0.02 * Math.min(lt.thicknessUm, 4);
+    kEst = Math.max(0.35, Math.min(0.92, (0.62 + 0.30 * rho) * gapFactor * thickBoost * sym));
+  } else {
+    const dzUm = Math.max(0.1, lt.zUm - (lu.zUm + lu.thicknessUm));
+    const vertFactor = Math.exp(-0.35 * (dzUm / Math.max(w / 1000, 1)));
+    kEst = Math.max(0.35, Math.min(0.95, (0.76 + 0.22 * rho) * vertFactor * sym));
+  }
   const name = opts.name ?? `xfmr_${topology === "stacked" ? "stk" : "il"}_${Np}to${Ns}_${Math.round(din / 1000)}u`;
   return {
     layout: finish(c, name),
@@ -729,7 +741,7 @@ export function cpwFillingFactor(w: number, gap: number, hUm: number): number {
  * fields the oxide is a half space, as before.
  * Microstrip: over its ground plane on a lower metal, which screens the silicon.
  */
-export function lineEstimate(o: { kind: "cpw" | "microstrip"; w: number; gap: number; h: number; er: number; lengthUm: number; rsOhmSq: number; sigma: number; t: number; fGhz: number; groundW: number; subEr?: number; subThicknessUm?: number; subSigma?: number | null; hOxUm?: number }): LineEstimate {
+export function lineEstimate(o: { kind: "cpw" | "microstrip"; w: number; gap: number; h: number; er: number; lengthUm: number; rsOhmSq: number; sigma: number; t: number; fGhz: number; groundW: number; retRsOhmSq?: number; retSigma?: number; retT?: number; subEr?: number; subThicknessUm?: number; subSigma?: number | null; hOxUm?: number }): LineEstimate {
   let z0: number, eeff: number;
   const f = o.fGhz * 1e9;
   const w0 = 2 * Math.PI * f;
@@ -757,10 +769,15 @@ export function lineEstimate(o: { kind: "cpw" | "microstrip"; w: number; gap: nu
     z0 = u <= 1 ? (60 / Math.sqrt(eeff)) * Math.log(8 / u + u / 4) : (120 * Math.PI) / (Math.sqrt(eeff) * (u + 1.393 + 0.667 * Math.log(u + 1.444)));
   }
   const sf = skinFactor(f, o.sigma, o.t, o.w * 1e-6);
-  const sfRet = skinFactor(f, o.sigma, o.t, (o.kind === "cpw" ? o.groundW : o.groundW) * 1e-6);
-  // Conductor loss: the signal, plus the return (the two grounds in parallel, or the plane).
+  const retRs = o.retRsOhmSq ?? o.rsOhmSq;
+  const retSigma = o.retSigma ?? o.sigma;
+  const retT = o.retT ?? o.t;
+  // Microstrip return current crowds beneath the strip (~w + 2h) on the lower ground plane;
+  // CPW splits return across the two coplanar side grounds on the signal metal.
+  const effRetW = o.kind === "microstrip" ? Math.min(o.groundW, o.w + 2 * o.h) : o.groundW;
+  const sfRet = skinFactor(f, retSigma, retT, effRetW * 1e-6);
   const rSig = (o.rsOhmSq * sf) / (o.w * 1e-6);
-  const rRet = o.kind === "cpw" ? (o.rsOhmSq * sfRet) / (2 * o.groundW * 1e-6) : (o.rsOhmSq * sfRet) / (o.groundW * 1e-6);
+  const rRet = o.kind === "cpw" ? (retRs * sfRet) / (2 * effRetW * 1e-6) : (retRs * sfRet) / (effRetW * 1e-6);
   const alpha = (rSig + rRet) / (2 * z0) + alphaSub;
   return {
     z0Ohm: fmt(z0, 2),
@@ -838,6 +855,7 @@ export function cpwLineCell(pdk: Pdk, opts: LineOptions = {}): { layout: LayoutC
   const h = Math.max(0.5, lt.zUm - (lb.zUm + lb.thicknessUm));
   const estimate = lineEstimate({
     kind, w: w / 1000, gap: gap / 1000, h, er: st.oxideEr, lengthUm: pathLength(pts) / 1000, rsOhmSq: layerSheetRes(pdk, T), sigma: lt.conductivitySm, t: lt.thicknessUm * 1e-6, fGhz, groundW: (kind === "cpw" ? gw : 2 * gw + w) / 1000,
+    ...(kind === "microstrip" ? { retRsOhmSq: layerSheetRes(pdk, B), retSigma: lb.conductivitySm, retT: lb.thicknessUm * 1e-6 } : {}),
     // The CPW's field reaches through the oxide (to the top metal's bottom) into the silicon.
     hOxUm: lt.zUm, subEr: st.substrate.er, subThicknessUm: st.substrate.thicknessUm, subSigma: substrateConductivity(st),
   });
@@ -878,10 +896,13 @@ export function momCapCell(pdk: Pdk, opts: MomCapOptions = {}): { layout: Layout
   const cutMax = Math.max(...layers.map((l) => rules.cutSize?.[l] ?? 0), ...["VIA1", "VIA2", "VIA3", "VIA4", "TOPVIA1"].map((v) => rules.cutSize?.[v as LayerName] ?? 0));
   const bw = Math.max(2 * w, widthNm((cutMax + 4 * rules.lambda) / 1000, g));
   const span = n * w + (n - 1) * s;
-  for (const l of layers) {
+  for (let li = 0; li < layers.length; li++) {
+    const l = layers[li];
     for (let i = 0; i < n; i++) {
       const x = i * (w + s);
-      const isP = i % 2 === 0;
+      // Alternate finger polarity on consecutive metal layers (checkerboard MOM) so every finger
+      // couples both laterally to its neighbours and vertically to the opposite-net finger above/below.
+      const isP = (i + li) % 2 === 0;
       rect(c, l, { x1: x, y1: isP ? -s : 0, x2: x + w, y2: isP ? Lf : Lf + s }, isP ? nets.p : nets.n, "plate");
     }
     rect(c, l, { x1: 0, y1: -s - bw, x2: span, y2: -s }, nets.p, "plate");
@@ -900,10 +921,17 @@ export function momCapCell(pdk: Pdk, opts: MomCapOptions = {}): { layout: Layout
   pin(c, nets.n, top, [snapTo(span / 2, g), snapTo(Lf + s + bw / 2, g)], Math.min(bw, w * 2));
   const st = stackupOf(pdk);
   let cF = 0;
-  for (const l of layers) {
-    const t = stackLayer(pdk, l, st).thicknessUm * 1e-6;
-    // Lateral plates between neighbouring fingers, with 25% for the fringe of the finger ends and the other faces.
-    cF += 1.25 * (n - 1) * ((EPS0 * st.oxideEr * t * (Lf * 1e-9)) / (s * 1e-9));
+  for (let li = 0; li < layers.length; li++) {
+    const cur = stackLayer(pdk, layers[li], st);
+    const t = cur.thicknessUm * 1e-6;
+    // Lateral plates between neighbouring fingers on the same layer, plus end fringe.
+    cF += 1.2 * (n - 1) * ((EPS0 * st.oxideEr * t * (Lf * 1e-9)) / (s * 1e-9));
+    // Vertical inter-layer parallel-plate capacitance between opposite-polarity stacked fingers.
+    if (li + 1 < layers.length) {
+      const next = stackLayer(pdk, layers[li + 1], st);
+      const dz = Math.max(0.05, next.zUm - (cur.zUm + cur.thicknessUm)) * 1e-6;
+      cF += n * ((EPS0 * st.oxideEr * (w * 1e-9) * (Lf * 1e-9)) / dz);
+    }
   }
   const name = opts.name ?? `mom_${n}f_${Math.round(Lf / 1000)}u_${layers.length}m`;
   const layout = finish(c, name);

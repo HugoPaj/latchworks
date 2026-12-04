@@ -352,8 +352,24 @@ export function matchTrajectory(zLoad: Complex, elements: MatchElement[], freqHz
         zk = applyElement(z, { ...e, thetaDeg: t * e.thetaDeg }, freqHz);
       } else {
         const st = e as Extract<MatchElement, { kind: "stub-open" | "stub-short" }>;
-        const full = st.kind === "stub-open" ? Math.tan((st.thetaDeg * Math.PI) / 180) / st.z0 : -1 / (st.z0 * Math.tan((st.thetaDeg * Math.PI) / 180));
-        zk = inv(add(inv(z), c(0, t * full)));
+        if (k === 0) {
+          zk = z;
+        } else {
+          const rad = (st.thetaDeg * Math.PI) / 180;
+          const tanVal = Math.tan(rad);
+          const full = st.kind === "stub-open" ? tanVal / st.z0 : -1 / (st.z0 * tanVal);
+          if (!Number.isFinite(full) || Math.abs(full) > 1e12) {
+            if (k === samples) {
+              zk = c(0, 0);
+            } else {
+              const sign = st.kind === "stub-open" ? (Math.sin(rad) >= 0 ? 1 : -1) : -1;
+              const b = (sign * Math.tan((Math.PI / 2) * t)) / st.z0;
+              zk = inv(add(inv(z), c(0, b)));
+            }
+          } else {
+            zk = inv(add(inv(z), c(0, t * full)));
+          }
+        }
       }
       zs.push(zk);
     }

@@ -45,6 +45,8 @@ export interface PdkOp {
   elements?: Record<string, string>;
   /** Device pin -> port name of the device's subcircuit, to measure the current into that pin. */
   terminals?: Record<string, string>;
+  /** Hierarchical fallback when `terminals` cannot be probed inside a subcircuit. */
+  hierCurrent?: { param?: string; sign?: number; perM?: boolean };
   /**
    * Quantity -> expression, in display order. Names are parameters of `element` (or
    * "<alias>_<parameter>" with `elements`), "v_<pin>" (voltage on a pin) or "i_<pin>"
@@ -1015,7 +1017,7 @@ export function findDevice(pdk: Pdk, ref: string): PdkDevice {
  */
 export type PdkDeviceNoise =
   | { kind: "mos"; lengths: PdkMosNoiseTable[]; ef?: number; celsius: number; measured: string }
-  | { kind: "bjt"; flicker?: { kf: number; af: number; ef: number }; celsius: number; measured: string }
+  | { kind: "bjt"; flicker?: { kf: number; af: number; ef: number }; rb?: number; celsius: number; measured: string }
   | { kind: "resistor"; resistance: { rsh: number; rc: number; dw: number }; celsius: number; measured: string };
 
 /** One gate length of a MOSFET's measured noise: current per µm of width, and thermal and 1/f (at 1 Hz) density per µm. */

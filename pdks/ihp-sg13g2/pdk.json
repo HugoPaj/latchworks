@@ -455,6 +455,12 @@
       ],
       "display": "{w}/{l}",
       "op": {
+        "element": "n.{x}.nr1",
+        "hierCurrent": {
+          "param": "ibody",
+          "sign": -1,
+          "perM": true
+        },
         "terminals": {
           "p": "1",
           "n": "2"
@@ -524,6 +530,12 @@
       ],
       "display": "{w}/{l}",
       "op": {
+        "element": "n.{x}.nr1",
+        "hierCurrent": {
+          "param": "ibody",
+          "sign": -1,
+          "perM": true
+        },
         "terminals": {
           "p": "1",
           "n": "2"
@@ -593,6 +605,12 @@
       ],
       "display": "{w}/{l}",
       "op": {
+        "element": "n.{x}.nr1",
+        "hierCurrent": {
+          "param": "ibody",
+          "sign": -1,
+          "perM": true
+        },
         "terminals": {
           "p": "1",
           "n": "2"

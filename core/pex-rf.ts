@@ -92,10 +92,97 @@ export interface RfLoop {
   segs: RfPath["segs"];
 }
 
+/** Two-stage Foster parallel-RL skin-effect ladder matching R_dc at DC, R(f0) at f0, and √f growth across the band. */
+export interface SkinLadder {
+  rDc: number;
+  sections: { r: number; l: number }[];
+  /** Main coupled inductance (H), reduced by the ladder's reactance at f0 so total L(f0) matches L_tot. */
+  lMain: number;
+}
+
+/** Synthesizes a passive 2-stage Foster RL ladder for skin effect when R(f0) exceeds R_dc. */
+export function buildSkinLadder(rDcOhm: number, rAtFOhm: number, lTotH: number, fHz: number): SkinLadder {
+  const rDc = Math.max(rDcOhm, 1e-6);
+  const dR = rAtFOhm - rDc;
+  if (!(dR > 0.01 * rDc) || !(fHz > 0)) {
+    return { rDc: Math.max(rAtFOhm, 1e-6), sections: [], lMain: lTotH };
+  }
+  const w0 = 2 * Math.PI * fHz;
+  // Two geometric corner frequencies ω1 = ω0 / 2.5 and ω2 = 2.5 ω0 with equal R1 = R2 = dR:
+  // Re{Z(jω0)} = rDc + dR * (2.5²/(1+2.5²) + 0.4²/(1+0.4²)) = rDc + dR = rAtFOhm identically,
+  // while Z(0) = rDc exactly and Re{Z(jω)} tracks √f across [f0/4, 4 f0].
+  const w1 = w0 / 2.5;
+  const w2 = w0 * 2.5;
+  const r1 = dR, r2 = dR;
+  const l1 = r1 / w1, l2 = r2 / w2;
+  const lAtF = l1 / (1 + 2.5 * 2.5) + l2 / (1 + 0.4 * 0.4);
+  const lMain = lTotH > 2 * lAtF ? lTotH - lAtF : Math.max(0.5 * lTotH, lTotH - lAtF);
+  return { rDc, sections: [{ r: r1, l: l1 }, { r: r2, l: l2 }], lMain };
+}
+
+/**
+ * Ensures the symmetric normalized coupling matrix K (K_ii = 1, K_ij = k_ij) across all coupled
+ * inductors is strictly positive-definite (λ_min >= minEig) so SPICE mutual-inductance matrices
+ * never cause transient/AC divergence. When non-PD, uniformly scales off-diagonal couplings by
+ * α = (1 - minEig) / (1 - λ_min), preserving all pairwise coupling ratios.
+ */
+export function enforcePositiveDefiniteCouplings(
+  names: string[],
+  couplings: RfCoupling[],
+  minEig = 1e-3,
+): { couplings: RfCoupling[]; shrunk: boolean; minEigenvalue: number } {
+  const m = names.length;
+  if (m < 2 || !couplings.length) return { couplings, shrunk: false, minEigenvalue: 1 };
+  const idx = new Map(names.map((n, i) => [n, i]));
+  const A: number[][] = Array.from({ length: m }, (_, i) => Array.from({ length: m }, (_, j) => (i === j ? 1 : 0)));
+  for (const c of couplings) {
+    const i = idx.get(c.a), j = idx.get(c.b);
+    if (i === undefined || j === undefined || i === j) continue;
+    A[i][j] = c.k;
+    A[j][i] = c.k;
+  }
+  // Cyclic Jacobi eigenvalues of symmetric m×m matrix A.
+  for (let sweep = 0; sweep < 24; sweep++) {
+    let changed = false;
+    for (let p = 0; p < m - 1; p++) {
+      for (let q = p + 1; q < m; q++) {
+        const apq = A[p][q];
+        if (Math.abs(apq) < 1e-14) continue;
+        changed = true;
+        const tau = (A[q][q] - A[p][p]) / (2 * apq);
+        const t = tau >= 0 ? 1 / (tau + Math.sqrt(1 + tau * tau)) : -1 / (-tau + Math.sqrt(1 + tau * tau));
+        const cs = 1 / Math.sqrt(1 + t * t);
+        const sn = t * cs;
+        const app = A[p][p], aqq = A[q][q];
+        A[p][p] = app - t * apq;
+        A[q][q] = aqq + t * apq;
+        A[p][q] = A[q][p] = 0;
+        for (let r = 0; r < m; r++) {
+          if (r === p || r === q) continue;
+          const arp = A[r][p], arq = A[r][q];
+          A[r][p] = A[p][r] = cs * arp - sn * arq;
+          A[r][q] = A[q][r] = sn * arp + cs * arq;
+        }
+      }
+    }
+    if (!changed) break;
+  }
+  let minLambda = Infinity;
+  for (let i = 0; i < m; i++) if (A[i][i] < minLambda) minLambda = A[i][i];
+  if (minLambda >= minEig) return { couplings, shrunk: false, minEigenvalue: minLambda };
+  const targetEig = Math.min(0.5, minEig * 1.05 + 1e-6);
+  const alpha = (1 - targetEig) / (1 - minLambda);
+  return {
+    couplings: couplings.map((c) => ({ ...c, k: c.k * alpha, mNh: c.mNh * alpha })),
+    shrunk: true,
+    minEigenvalue: minLambda,
+  };
+}
+
 /** The model as a circuit: series R–L elements (mutually coupled), shunts to ground and capacitors, node "0" ground. */
 export interface RfNetwork {
-  /** Series R + jωL between `a` and `b`; a loop's `a` and `b` are both "0". */
-  inductors: { name: string; a: string; b: string; rOhm: number; lH: number }[];
+  /** Series R + jωL (or broadband Foster skin-effect RL ladder) between `a` and `b`; a loop's `a` and `b` are both "0". */
+  inductors: { name: string; a: string; b: string; rOhm: number; lH: number; skin?: SkinLadder }[];
   /** Mutual inductance between two `inductors` (by name), H. */
   mutuals: { a: string; b: string; mH: number }[];
   /** At a node: the oxide capacitance in series with the silicon (G ∥ C) to ground, and a shield capacitance to ground. F, S. */
@@ -732,11 +819,18 @@ export function extractRfParasitics(layout: LayoutCell, pdk: Pdk, opts: RfParasi
     const b0 = branches[0];
     notes.push(`${g.name}${g.net ? ` (${g.net})` : ""} is a closed loop of metal around the wiring (${g.lengthUm.toFixed(0)} µm, ${g.lNh.toFixed(3)} nH, ${g.rOhm.toFixed(2)} Ω): its eddy current is coupled in${b0 ? `, taking ${b0.name} from ${b0.lNh.toFixed(3)} to ${b0.lEffNh.toFixed(3)} nH and Q ${b0.q.toFixed(1)} to ${b0.qEff.toFixed(1)} at ${fGhz} GHz` : ""}. Open the ring (a gap) if it should not carry current.`);
   }
+  // Enforce positive-definiteness of the mutual-inductance K matrix across all branches and eddy loops.
+  const pdCheck = enforcePositiveDefiniteCouplings([...branches.map((b) => b.name), ...loops.map((g) => g.name)], couplings);
+  const pdCouplings = pdCheck.couplings;
+  if (pdCheck.shrunk) {
+    notes.push(`Mutual-inductance matrix had λ_min = ${pdCheck.minEigenvalue.toFixed(4)} <= 0; couplings were uniformly scaled to keep L/M strictly positive-definite for SPICE.`);
+  }
   // The circuit.
   const network: RfNetwork = { inductors: [], mutuals: [], shunts: [], caps: [] };
-  for (const b of branches) network.inductors.push({ name: b.name, a: b.from, b: b.to, rOhm: Math.max(b.rOhm, 1e-6), lH: b.lNh * 1e-9 });
+  const branchSkins = branches.map((b) => buildSkinLadder(b.rDcOhm, b.rOhm, b.lNh * 1e-9, f));
+  branches.forEach((b, i) => network.inductors.push({ name: b.name, a: b.from, b: b.to, rOhm: Math.max(b.rOhm, 1e-6), lH: b.lNh * 1e-9, skin: branchSkins[i] }));
   for (const g of loops) network.inductors.push({ name: g.name, a: "0", b: "0", rOhm: Math.max(g.rOhm, 1e-6), lH: g.lNh * 1e-9 });
-  for (const c of couplings) network.mutuals.push({ a: c.a, b: c.b, mH: c.mNh * 1e-9 });
+  for (const c of pdCouplings) network.mutuals.push({ a: c.a, b: c.b, mH: c.mNh * 1e-9 });
   const shuntAt = new Map<string, RfNetwork["shunts"][number]>();
   for (const b of branches) for (const pin of [b.from, b.to]) {
     const s0 = shuntAt.get(pin) ?? shuntAt.set(pin, { node: pin, cOx: 0, cSub: 0, gSub: 0, cShield: 0 }).get(pin)!;
@@ -755,14 +849,27 @@ export function extractRfParasitics(layout: LayoutCell, pdk: Pdk, opts: RfParasi
   const subcktName = spiceName(opts.subcktName ?? layout.name);
   const node = (pin: string) => (pin === "0" ? "0" : spiceName(pin));
   const lines = [
-    `* RLCK model of ${layout.name} at ${fGhz} GHz (Latchworks RF extraction: Grover partial inductance, skin effect, oxide + substrate (R_sub || C_sub) shunts, inter-turn and overlap capacitance${loops.length ? ", eddy loops" : ""})`,
+    `* RLCK model of ${layout.name} at ${fGhz} GHz (Latchworks RF extraction: Grover partial inductance, Foster RL skin-effect ladder, oxide + substrate (R_sub || C_sub) shunts, inter-turn and overlap capacitance${loops.length ? ", eddy loops" : ""})`,
     `.subckt ${subcktName} ${ports.map(node).join(" ")}`,
   ];
-  for (const b of branches) {
-    lines.push(`* ${b.name}: ${b.from} -> ${b.to}, ${b.lengthUm.toFixed(1)} um on ${b.layers.join("/")}, L=${b.lNh.toFixed(4)} nH, Rdc=${b.rDcOhm.toFixed(4)} ohm, Q=${b.q.toFixed(2)}`);
-    lines.push(`R${b.name} ${node(b.from)} ${b.name}_m ${fmt(Math.max(b.rOhm, 1e-6))}`);
-    lines.push(`L${b.name} ${b.name}_m ${node(b.to)} ${fmt(b.lNh * 1e-9)}`);
-  }
+  branches.forEach((b, i) => {
+    const sk = branchSkins[i];
+    lines.push(`* ${b.name}: ${b.from} -> ${b.to}, ${b.lengthUm.toFixed(1)} um on ${b.layers.join("/")}, L=${b.lNh.toFixed(4)} nH, Rdc=${b.rDcOhm.toFixed(4)} ohm, R(${fGhz}GHz)=${b.rOhm.toFixed(4)} ohm, Q=${b.q.toFixed(2)}`);
+    if (sk.sections.length) {
+      let cur = `${b.name}_s0`;
+      lines.push(`R${b.name}_dc ${node(b.from)} ${cur} ${fmt(sk.rDc)}`);
+      sk.sections.forEach((sec, si) => {
+        const next = si + 1 < sk.sections.length ? `${b.name}_s${si + 1}` : `${b.name}_m`;
+        lines.push(`R${b.name}_sk${si + 1} ${cur} ${next} ${fmt(sec.r)}`);
+        lines.push(`L${b.name}_sk${si + 1} ${cur} ${next} ${fmt(sec.l)}`);
+        cur = next;
+      });
+      lines.push(`L${b.name} ${b.name}_m ${node(b.to)} ${fmt(sk.lMain)}`);
+    } else {
+      lines.push(`R${b.name} ${node(b.from)} ${b.name}_m ${fmt(Math.max(b.rOhm, 1e-6))}`);
+      lines.push(`L${b.name} ${b.name}_m ${node(b.to)} ${fmt(b.lNh * 1e-9)}`);
+    }
+  });
   for (const sh of network.shunts) {
     const nd = node(sh.node);
     if (sh.cOx > 0 && (sh.gSub > 0 || sh.cSub > 0)) {
@@ -778,17 +885,17 @@ export function extractRfParasitics(layout: LayoutCell, pdk: Pdk, opts: RfParasi
     lines.push(`R${g.name} 0 ${g.name}_m ${fmt(Math.max(g.rOhm, 1e-6))}`);
     lines.push(`L${g.name} ${g.name}_m 0 ${fmt(g.lNh * 1e-9)}`);
   }
-  couplings.forEach((c, i) => lines.push(`K${i + 1} L${c.a} L${c.b} ${fmt(c.k)}`));
+  pdCouplings.forEach((c, i) => lines.push(`K${i + 1} L${c.a} L${c.b} ${fmt(c.k)}`));
   lines.push(`.ends ${subcktName}`);
   const summary = branches.length
-    ? `${layout.name}: ${branches.map((b) => `${b.from}–${b.to} ${b.lNh.toFixed(3)} nH, ${b.rOhm.toFixed(3)} Ω, Q ${b.q.toFixed(1)} at ${fGhz} GHz${loops.length ? ` (${b.qEff.toFixed(1)} with the eddy loops)` : ""}`).join("; ")}${couplings.length ? `; ${couplings.map((c) => `k(${c.a},${c.b}) ${c.k.toFixed(3)}`).join(", ")}` : ""}; ${(lateralC * 1e15).toFixed(1)} fF lateral and ${(overlapC * 1e15).toFixed(1)} fF overlap between the wires.`
+    ? `${layout.name}: ${branches.map((b) => `${b.from}–${b.to} ${b.lNh.toFixed(3)} nH, ${b.rOhm.toFixed(3)} Ω, Q ${b.q.toFixed(1)} at ${fGhz} GHz${loops.length ? ` (${b.qEff.toFixed(1)} with the eddy loops)` : ""}`).join("; ")}${pdCouplings.length ? `; ${pdCouplings.map((c) => `k(${c.a},${c.b}) ${c.k.toFixed(3)}`).join(", ")}` : ""}; ${(lateralC * 1e15).toFixed(1)} fF lateral and ${(overlapC * 1e15).toFixed(1)} fF overlap between the wires.`
     : `${layout.name}: nothing to extract. ${notes[notes.length - 1] ?? ""}`;
   const rfPaths: RfPath[] = paths.map((p, i) => ({
     branch: branches[i].name, from: p.from, to: p.to,
     segs: p.segs.map((a) => ({ layer: a.seg.layer, sx: a.sx, sy: a.sy, ex: a.sx + a.ux * a.len, ey: a.sy + a.uy * a.len, w: a.seg.w, zUm: layerOf(a.seg.layer).zUm, tUm: a.t / 1000 })),
   }));
   return {
-    cell: layout.name, fGhz, ports, branches, couplings, subcktName, subckt: lines.join("\n") + "\n", segments: segments.length, paths: rfPaths, loops,
+    cell: layout.name, fGhz, ports, branches, couplings: pdCouplings, subcktName, subckt: lines.join("\n") + "\n", segments: segments.length, paths: rfPaths, loops,
     lateralCFf: lateralC * 1e15, overlapCFf: overlapC * 1e15, network, notes, summary,
   };
 }
@@ -905,7 +1012,23 @@ export function rfNetworkImpedance(net: RfNetwork, fHz: number, plus: string, mi
   const nb = net.inductors.length;
   if (nb) {
     const k = new Map(net.inductors.map((e, i) => [e.name, i]));
-    const Zb = net.inductors.map((e, i) => net.inductors.map((_, j) => (i === j ? cx(Math.max(e.rOhm, 1e-9), w * e.lH) : cx(0))));
+    const Zb = net.inductors.map((e, i) =>
+      net.inductors.map((_, j) => {
+        if (i !== j) return cx(0);
+        if (e.skin?.sections.length) {
+          let zRe = e.skin.rDc;
+          let zIm = w * e.skin.lMain;
+          for (const sec of e.skin.sections) {
+            const wl = w * sec.l;
+            const den = sec.r * sec.r + wl * wl;
+            zRe += (sec.r * wl * wl) / den;
+            zIm += (wl * sec.r * sec.r) / den;
+          }
+          return cx(Math.max(zRe, 1e-9), zIm);
+        }
+        return cx(Math.max(e.rOhm, 1e-9), w * e.lH);
+      }),
+    );
     for (const m of net.mutuals) {
       const i = k.get(m.a), j = k.get(m.b);
       if (i === undefined || j === undefined || i === j) continue;

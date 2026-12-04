@@ -12,7 +12,8 @@ import { actions, derived, pdkOf, useApp, type RibbonTab } from "../store.ts";
 import { Dropdown } from "./Dropdown.tsx";
 import { Icon, type IconName } from "./Icon.tsx";
 import { AnnotateMenu } from "./OperatingPoint.tsx";
-import { layoutActions, useLayout, type LayoutState } from "../model/layout-store.ts";
+import { layoutActions, useLayout } from "../model/layout-store.ts";
+import { LAYOUT_NO_LAYOUT_OK, layoutButtonMask } from "./ribbon-state.ts";
 import { useDigitalFlow } from "./digital-bridge.ts";
 import { LAYER, layerTitle, type LayerName } from "../../../core/layout.ts";
 import { VIA_LAYERS } from "../../../core/layout-edit.ts";
@@ -217,31 +218,6 @@ function appButtonMask(s: AppState, id: string): number {
   return (active ? 1 : 0) | (disabled ? 2 : 0) | (stop ? 4 : 0);
 }
 
-const LAYOUT_TOOLS = new Set(["select", "move", "route", "ruler", "rect", "polygon", "path", "via", "stretch"]);
-const LAYOUT_NO_LAYOUT_OK = new Set(["lay-generate", "lay-split", "lay-pre", "lay-pex-import"]);
-
-function layoutButtonMask(l: LayoutState, id: string, cellId: string, descended: boolean): number {
-  const active =
-    (LAYOUT_TOOLS.has(id.slice(4)) && l.tool === id.slice(4)) ||
-    (/^lay-m\d$/.test(id) && l.activeLayer === `MET${id.slice(5)}`) ||
-    (id === "lay-ratsnest" && l.showRatsnest) ||
-    (id === "lay-panel" && l.drawerOpen);
-  const hasLayout = !!l.layouts[cellId];
-  let disabled: boolean = !LAYOUT_NO_LAYOUT_OK.has(id) && !hasLayout;
-  if (!disabled) {
-    if (id === "lay-rotate" || id === "lay-flip") disabled = !l.selectedInstance && !l.selectedRef;
-    else if (id.startsWith("lay-align-") || id.startsWith("lay-distribute-")) disabled = l.selected.length === 0 && !l.selectedInstance && !l.selectedRef;
-    else if (id === "lay-array" || id === "lay-delete") disabled = l.selected.length === 0 && !l.selectedRef;
-    else if (id === "lay-undo") disabled = (l.past[cellId]?.length ?? 0) === 0;
-    else if (id === "lay-redo") disabled = (l.future[cellId]?.length ?? 0) === 0;
-    else if (id === "lay-clear-rulers") disabled = l.rulers.length === 0;
-    else if (id === "lay-descend") disabled = !l.selectedRef;
-    else if (id === "lay-return") disabled = !descended && !l.foundryPeek;
-    else if (id === "lay-update-placed") disabled = !l.layouts[cellId]?.refs?.length;
-  }
-  return (active ? 1 : 0) | (disabled ? 2 : 0);
-}
-
 function ButtonView({ id, active, disabled, stop, busy, badge }: { id: string; active: boolean; disabled: boolean; stop?: boolean; busy?: boolean; badge?: string }) {
   const c = command(id);
   return (
@@ -260,7 +236,7 @@ function ButtonView({ id, active, disabled, stop, busy, badge }: { id: string; a
 }
 
 function LayoutButton({ id }: { id: string }) {
-  const cellId = useApp((s) => (id === "lay-return" || LAYOUT_NO_LAYOUT_OK.has(id) ? "" : s.cellId));
+  const cellId = useApp((s) => (LAYOUT_NO_LAYOUT_OK.has(id) ? "" : s.cellId));
   const descended = useApp((s) => (id === "lay-return" ? s.hierarchyStack.length > 0 : false));
   const mask = useLayout((l) => layoutButtonMask(l, id, cellId, descended));
   return <ButtonView id={id} active={(mask & 1) !== 0} disabled={(mask & 2) !== 0} />;
@@ -276,8 +252,9 @@ function EcoButton() {
 }
 
 function InspectorButton() {
+  const cellId = useApp((s) => s.cellId);
   const open = useLayoutXl((s) => s.inspectorOpen);
-  const has = useLayout((l) => !!l.layouts[useApp.getState().cellId]);
+  const has = useLayout((l) => !!l.layouts[cellId]);
   return <ButtonView id="lay-inspector" active={open} disabled={!has} />;
 }
 

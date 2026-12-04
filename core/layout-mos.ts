@@ -218,10 +218,11 @@ export function mosStrip(rules: DrcRules, specs: MosSpec[], order: number[], opt
   order.forEach((i, k) => {
     const sp = specs[i];
     const last = cur?.regions[cur.regions.length - 1];
-    if (!cur || (last !== sp.s && last !== sp.d)) {
+    const sameDev = k > 0 && order[k - 1] === i;
+    if (!cur || (opts.gateOrder ? !sameDev : last !== sp.s && last !== sp.d)) {
       // Look ahead: start the island on the terminal the next finger cannot share, so they share
-      // the other. A matched group (a modgen, `gateOrder`) keeps every finger's orientation as
-      // drawn: sharing one side only would move one device's centroid off the other's.
+      // the other. A matched group (a modgen, `gateOrder`) only shares diffusion within runs of
+      // the same device, keeping diffusion breaks symmetric around the center.
       const nx = k + 1 < order.length && !opts.gateOrder ? specs[order[k + 1]] : undefined;
       const fits = (end: string) => !nx || end === nx.s || end === nx.d;
       cur = { regions: [!fits(sp.d) && fits(sp.s) ? sp.d : sp.s], fingers: [] };

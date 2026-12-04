@@ -118,7 +118,7 @@
           "integer": true
         }
       },
-      "spice": "X{name} {pin.d} {pin.g} {pin.s} {pin.b} nfet_03v3 L={l}u W={w}u nf={nf} ad={int((nf+1)/2)*w/nf*0.18}p as={int((nf+2)/2)*w/nf*0.18}p pd={2*int((nf+1)/2)*(w/nf+0.18)}u ps={2*int((nf+2)/2)*(w/nf+0.18)}u nrd={0.18/w} nrs={0.18/w} sa=0 sb=0 sd=0 m={m}",
+      "spice": "X{name} {pin.d} {pin.g} {pin.s} {pin.b} nfet_03v3 L={l}u W={w}u nf={nf} ad={int((nf+1)/2)*w/nf*0.44}p as={int((nf+2)/2)*w/nf*0.44}p pd={2*int((nf+1)/2)*(w/nf+0.44)}u ps={2*int((nf+2)/2)*(w/nf+0.44)}u nrd={0.44/w} nrs={0.44/w} sa=0 sb=0 sd=0 m={m}",
       "ratings": {
         "vgsMax": 3.63,
         "vdsMax": 3.63
@@ -202,7 +202,7 @@
           "integer": true
         }
       },
-      "spice": "X{name} {pin.d} {pin.g} {pin.s} {pin.b} pfet_03v3 L={l}u W={w}u nf={nf} ad={int((nf+1)/2)*w/nf*0.18}p as={int((nf+2)/2)*w/nf*0.18}p pd={2*int((nf+1)/2)*(w/nf+0.18)}u ps={2*int((nf+2)/2)*(w/nf+0.18)}u nrd={0.18/w} nrs={0.18/w} sa=0 sb=0 sd=0 m={m}",
+      "spice": "X{name} {pin.d} {pin.g} {pin.s} {pin.b} pfet_03v3 L={l}u W={w}u nf={nf} ad={int((nf+1)/2)*w/nf*0.44}p as={int((nf+2)/2)*w/nf*0.44}p pd={2*int((nf+1)/2)*(w/nf+0.44)}u ps={2*int((nf+2)/2)*(w/nf+0.44)}u nrd={0.44/w} nrs={0.44/w} sa=0 sb=0 sd=0 m={m}",
       "ratings": {
         "vgsMax": 3.63,
         "vdsMax": 3.63
@@ -286,7 +286,7 @@
           "integer": true
         }
       },
-      "spice": "X{name} {pin.d} {pin.g} {pin.s} {pin.b} nfet_05v0 L={l}u W={w}u nf={nf} ad={int((nf+1)/2)*w/nf*0.18}p as={int((nf+2)/2)*w/nf*0.18}p pd={2*int((nf+1)/2)*(w/nf+0.18)}u ps={2*int((nf+2)/2)*(w/nf+0.18)}u nrd={0.18/w} nrs={0.18/w} sa=0 sb=0 sd=0 m={m}",
+      "spice": "X{name} {pin.d} {pin.g} {pin.s} {pin.b} nfet_05v0 L={l}u W={w}u nf={nf} ad={int((nf+1)/2)*w/nf*0.44}p as={int((nf+2)/2)*w/nf*0.44}p pd={2*int((nf+1)/2)*(w/nf+0.44)}u ps={2*int((nf+2)/2)*(w/nf+0.44)}u nrd={0.44/w} nrs={0.44/w} sa=0 sb=0 sd=0 m={m}",
       "ratings": {
         "vgsMax": 5.5,
         "vdsMax": 5.5
@@ -370,7 +370,7 @@
           "integer": true
         }
       },
-      "spice": "X{name} {pin.d} {pin.g} {pin.s} {pin.b} pfet_05v0 L={l}u W={w}u nf={nf} ad={int((nf+1)/2)*w/nf*0.18}p as={int((nf+2)/2)*w/nf*0.18}p pd={2*int((nf+1)/2)*(w/nf+0.18)}u ps={2*int((nf+2)/2)*(w/nf+0.18)}u nrd={0.18/w} nrs={0.18/w} sa=0 sb=0 sd=0 m={m}",
+      "spice": "X{name} {pin.d} {pin.g} {pin.s} {pin.b} pfet_05v0 L={l}u W={w}u nf={nf} ad={int((nf+1)/2)*w/nf*0.44}p as={int((nf+2)/2)*w/nf*0.44}p pd={2*int((nf+1)/2)*(w/nf+0.44)}u ps={2*int((nf+2)/2)*(w/nf+0.44)}u nrd={0.44/w} nrs={0.44/w} sa=0 sb=0 sd=0 m={m}",
       "ratings": {
         "vgsMax": 5.5,
         "vdsMax": 5.5
@@ -454,7 +454,7 @@
           "integer": true
         }
       },
-      "spice": "X{name} {pin.d} {pin.g} {pin.s} {pin.b} nfet_06v0 L={l}u W={w}u nf={nf} ad={int((nf+1)/2)*w/nf*0.18}p as={int((nf+2)/2)*w/nf*0.18}p pd={2*int((nf+1)/2)*(w/nf+0.18)}u ps={2*int((nf+2)/2)*(w/nf+0.18)}u nrd={0.18/w} nrs={0.18/w} sa=0 sb=0 sd=0 m={m}",
+      "spice": "X{name} {pin.d} {pin.g} {pin.s} {pin.b} nfet_06v0 L={l}u W={w}u nf={nf} ad={int((nf+1)/2)*w/nf*0.44}p as={int((nf+2)/2)*w/nf*0.44}p pd={2*int((nf+1)/2)*(w/nf+0.44)}u ps={2*int((nf+2)/2)*(w/nf+0.44)}u nrd={0.44/w} nrs={0.44/w} sa=0 sb=0 sd=0 m={m}",
       "ratings": {
         "vgsMax": 6.6,
         "vdsMax": 6.6
@@ -538,7 +538,7 @@
           "integer": true
         }
       },
-      "spice": "X{name} {pin.d} {pin.g} {pin.s} {pin.b} pfet_06v0 L={l}u W={w}u nf={nf} ad={int((nf+1)/2)*w/nf*0.18}p as={int((nf+2)/2)*w/nf*0.18}p pd={2*int((nf+1)/2)*(w/nf+0.18)}u ps={2*int((nf+2)/2)*(w/nf+0.18)}u nrd={0.18/w} nrs={0.18/w} sa=0 sb=0 sd=0 m={m}",
+      "spice": "X{name} {pin.d} {pin.g} {pin.s} {pin.b} pfet_06v0 L={l}u W={w}u nf={nf} ad={int((nf+1)/2)*w/nf*0.44}p as={int((nf+2)/2)*w/nf*0.44}p pd={2*int((nf+1)/2)*(w/nf+0.44)}u ps={2*int((nf+2)/2)*(w/nf+0.44)}u nrd={0.44/w} nrs={0.44/w} sa=0 sb=0 sd=0 m={m}",
       "ratings": {
         "vgsMax": 6.6,
         "vdsMax": 6.6
@@ -621,7 +621,7 @@
           "integer": true
         }
       },
-      "spice": "X{name} {pin.d} {pin.g} {pin.s} {pin.b} nfet_06v0_nvt L={l}u W={w}u nf={nf} ad={int((nf+1)/2)*w/nf*0.18}p as={int((nf+2)/2)*w/nf*0.18}p pd={2*int((nf+1)/2)*(w/nf+0.18)}u ps={2*int((nf+2)/2)*(w/nf+0.18)}u nrd={0.18/w} nrs={0.18/w} sa=0 sb=0 sd=0 m={m}",
+      "spice": "X{name} {pin.d} {pin.g} {pin.s} {pin.b} nfet_06v0_nvt L={l}u W={w}u nf={nf} ad={int((nf+1)/2)*w/nf*0.44}p as={int((nf+2)/2)*w/nf*0.44}p pd={2*int((nf+1)/2)*(w/nf+0.44)}u ps={2*int((nf+2)/2)*(w/nf+0.44)}u nrd={0.44/w} nrs={0.44/w} sa=0 sb=0 sd=0 m={m}",
       "ratings": {
         "vgsMax": 6.6,
         "vdsMax": 6.6
@@ -701,6 +701,7 @@
       ],
       "display": "{w}/{l}",
       "op": {
+        "element": "r.{x}.rt1",
         "terminals": {
           "p": "1",
           "n": "2"
@@ -771,6 +772,7 @@
       ],
       "display": "{w}/{l}",
       "op": {
+        "element": "r.{x}.rt1",
         "terminals": {
           "p": "1",
           "n": "2"
@@ -841,6 +843,7 @@
       ],
       "display": "{w}/{l}",
       "op": {
+        "element": "r.{x}.rt1",
         "terminals": {
           "p": "1",
           "n": "2"
@@ -911,6 +914,7 @@
       ],
       "display": "{w}/{l}",
       "op": {
+        "element": "r.{x}.rt1",
         "terminals": {
           "p": "1",
           "n": "2"
@@ -981,6 +985,7 @@
       ],
       "display": "{w}/{l}",
       "op": {
+        "element": "r.{x}.rt1",
         "terminals": {
           "p": "1",
           "n": "2"
@@ -1051,6 +1056,7 @@
       ],
       "display": "{w}/{l}",
       "op": {
+        "element": "r.{x}.rt1",
         "terminals": {
           "p": "1",
           "n": "2"
@@ -1121,6 +1127,7 @@
       ],
       "display": "{w}/{l}",
       "op": {
+        "element": "r.{x}.rt1",
         "terminals": {
           "p": "1",
           "n": "2"
@@ -1191,6 +1198,7 @@
       ],
       "display": "{w}/{l}",
       "op": {
+        "element": "r.{x}.rt1",
         "terminals": {
           "p": "1",
           "n": "2"
@@ -1261,6 +1269,7 @@
       ],
       "display": "{w}/{l}",
       "op": {
+        "element": "r.{x}.rt1",
         "terminals": {
           "p": "1",
           "n": "2"
@@ -1331,6 +1340,7 @@
       ],
       "display": "{w}/{l}",
       "op": {
+        "element": "r.{x}.rt1",
         "terminals": {
           "p": "1",
           "n": "2"
@@ -1401,6 +1411,7 @@
       ],
       "display": "{w}/{l}",
       "op": {
+        "element": "r.{x}.rt1",
         "terminals": {
           "p": "1",
           "n": "2"
@@ -1471,6 +1482,7 @@
       ],
       "display": "{w}/{l}",
       "op": {
+        "element": "r.{x}.rt1",
         "terminals": {
           "p": "1",
           "n": "2"
@@ -4022,27 +4034,27 @@
     "devices": {
       "nfet_03v3": {
         "symbol": "symbols/nfet_03v3.sym",
-        "attrs": "L={l}u W={w}u nf={nf} m={m} ad={int((nf+1)/2)*w/nf*0.18}p as={int((nf+2)/2)*w/nf*0.18}p pd={2*int((nf+1)/2)*(w/nf+0.18)}u ps={2*int((nf+2)/2)*(w/nf+0.18)}u nrd={0.18/w} nrs={0.18/w} sa=0 sb=0 sd=0 model=nfet_03v3 spiceprefix=X"
+        "attrs": "L={l}u W={w}u nf={nf} m={m} ad={int((nf+1)/2)*w/nf*0.44}p as={int((nf+2)/2)*w/nf*0.44}p pd={2*int((nf+1)/2)*(w/nf+0.44)}u ps={2*int((nf+2)/2)*(w/nf+0.44)}u nrd={0.44/w} nrs={0.44/w} sa=0 sb=0 sd=0 model=nfet_03v3 spiceprefix=X"
       },
       "pfet_03v3": {
         "symbol": "symbols/pfet_03v3.sym",
-        "attrs": "L={l}u W={w}u nf={nf} m={m} ad={int((nf+1)/2)*w/nf*0.18}p as={int((nf+2)/2)*w/nf*0.18}p pd={2*int((nf+1)/2)*(w/nf+0.18)}u ps={2*int((nf+2)/2)*(w/nf+0.18)}u nrd={0.18/w} nrs={0.18/w} sa=0 sb=0 sd=0 model=pfet_03v3 spiceprefix=X"
+        "attrs": "L={l}u W={w}u nf={nf} m={m} ad={int((nf+1)/2)*w/nf*0.44}p as={int((nf+2)/2)*w/nf*0.44}p pd={2*int((nf+1)/2)*(w/nf+0.44)}u ps={2*int((nf+2)/2)*(w/nf+0.44)}u nrd={0.44/w} nrs={0.44/w} sa=0 sb=0 sd=0 model=pfet_03v3 spiceprefix=X"
       },
       "nfet_05v0": {
         "symbol": "symbols/nfet_05v0.sym",
-        "attrs": "L={l}u W={w}u nf={nf} ad={int((nf+1)/2)*w/nf*0.18}p as={int((nf+2)/2)*w/nf*0.18}p pd={2*int((nf+1)/2)*(w/nf+0.18)}u ps={2*int((nf+2)/2)*(w/nf+0.18)}u nrd={0.18/w} nrs={0.18/w} sa=0 sb=0 sd=0 m={m} model=nfet_05v0 spiceprefix=X"
+        "attrs": "L={l}u W={w}u nf={nf} ad={int((nf+1)/2)*w/nf*0.44}p as={int((nf+2)/2)*w/nf*0.44}p pd={2*int((nf+1)/2)*(w/nf+0.44)}u ps={2*int((nf+2)/2)*(w/nf+0.44)}u nrd={0.44/w} nrs={0.44/w} sa=0 sb=0 sd=0 m={m} model=nfet_05v0 spiceprefix=X"
       },
       "nfet_06v0": {
         "symbol": "symbols/nfet_06v0.sym",
-        "attrs": "L={l}u W={w}u nf={nf} ad={int((nf+1)/2)*w/nf*0.18}p as={int((nf+2)/2)*w/nf*0.18}p pd={2*int((nf+1)/2)*(w/nf+0.18)}u ps={2*int((nf+2)/2)*(w/nf+0.18)}u nrd={0.18/w} nrs={0.18/w} sa=0 sb=0 sd=0 m={m} model=nfet_06v0 spiceprefix=X"
+        "attrs": "L={l}u W={w}u nf={nf} ad={int((nf+1)/2)*w/nf*0.44}p as={int((nf+2)/2)*w/nf*0.44}p pd={2*int((nf+1)/2)*(w/nf+0.44)}u ps={2*int((nf+2)/2)*(w/nf+0.44)}u nrd={0.44/w} nrs={0.44/w} sa=0 sb=0 sd=0 m={m} model=nfet_06v0 spiceprefix=X"
       },
       "pfet_06v0": {
         "symbol": "symbols/pfet_06v0.sym",
-        "attrs": "L={l}u W={w}u nf={nf} ad={int((nf+1)/2)*w/nf*0.18}p as={int((nf+2)/2)*w/nf*0.18}p pd={2*int((nf+1)/2)*(w/nf+0.18)}u ps={2*int((nf+2)/2)*(w/nf+0.18)}u nrd={0.18/w} nrs={0.18/w} sa=0 sb=0 sd=0 m={m} model=pfet_06v0 spiceprefix=X"
+        "attrs": "L={l}u W={w}u nf={nf} ad={int((nf+1)/2)*w/nf*0.44}p as={int((nf+2)/2)*w/nf*0.44}p pd={2*int((nf+1)/2)*(w/nf+0.44)}u ps={2*int((nf+2)/2)*(w/nf+0.44)}u nrd={0.44/w} nrs={0.44/w} sa=0 sb=0 sd=0 m={m} model=pfet_06v0 spiceprefix=X"
       },
       "nfet_06v0_nvt": {
         "symbol": "symbols/nfet_06v0_nvt.sym",
-        "attrs": "L={l}u W={w}u nf={nf} ad={int((nf+1)/2)*w/nf*0.18}p as={int((nf+2)/2)*w/nf*0.18}p pd={2*int((nf+1)/2)*(w/nf+0.18)}u ps={2*int((nf+2)/2)*(w/nf+0.18)}u nrd={0.18/w} nrs={0.18/w} sa=0 sb=0 sd=0 m={m} model=nfet_06v0_nvt spiceprefix=X"
+        "attrs": "L={l}u W={w}u nf={nf} ad={int((nf+1)/2)*w/nf*0.44}p as={int((nf+2)/2)*w/nf*0.44}p pd={2*int((nf+1)/2)*(w/nf+0.44)}u ps={2*int((nf+2)/2)*(w/nf+0.44)}u nrd={0.44/w} nrs={0.44/w} sa=0 sb=0 sd=0 m={m} model=nfet_06v0_nvt spiceprefix=X"
       },
       "npolyf_u": {
         "symbol": "symbols/npolyf_u.sym",

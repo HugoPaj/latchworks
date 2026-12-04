@@ -28,7 +28,7 @@ import { flattenLayout } from "./layout-spatial.ts";
 import { formatTouchstone, synthesizeTouchstoneSubckt, type TouchstoneData } from "./touchstone.ts";
 import type { Complex } from "./rf.ts";
 import { extractRfParasitics, type RfNetwork } from "./pex-rf.ts";
-import { stackLayer, stackupOf, type RfStackup } from "./rf-stackup.ts";
+import { skinDepth, stackLayer, stackupOf, type RfStackup } from "./rf-stackup.ts";
 import { cadd, cmatmul, csub, cx, invertComplex } from "./complex-matrix.ts";
 
 export { invertComplex };
@@ -317,12 +317,27 @@ export function buildEmJob(layout: LayoutCell, pdk: Pdk, opts: EmJobOptions): Em
       return geom;
     }
     const b = pinOf(layout, p.minus);
+    const lb = stackLayer(pdk, b.layer, stack);
     const bx = um((b.x1 + b.x2) / 2), by = um((b.y1 + b.y2) / 2);
     const dir = Math.abs(bx - ax) >= Math.abs(by - ay) ? ("x" as const) : ("y" as const);
     const z = la.zUm, t = la.thicknessUm;
-    return dir === "x"
-      ? { start: [Math.min(ax, bx), Math.min(ay, by) - hw, z], stop: [Math.max(ax, bx), Math.max(ay, by) + hw, z + t], dir, reference: p.minus }
-      : { start: [Math.min(ax, bx) - hw, Math.min(ay, by), z], stop: [Math.max(ax, bx) + hw, Math.max(ay, by), z + t], dir, reference: p.minus };
+    const zLo = Math.min(la.zUm, lb.zUm), zHi = Math.max(la.zUm + la.thicknessUm, lb.zUm + lb.thicknessUm);
+    const sameZ = Math.abs(la.zUm - lb.zUm) < 1e-6 && Math.abs(la.thicknessUm - lb.thicknessUm) < 1e-6;
+    // Keep the lumped port as a narrow strip (2*hw) along `dir` at the plus pin's transverse axis;
+    // when the minus pin is offset transversely or on another layer, route to it via a narrow PEC bridge
+    // instead of expanding the port box across the full 2D (ax..bx, ay..by) rectangle.
+    if (dir === "x") {
+      const geom: PortGeom = { start: [Math.min(ax, bx), ay - hw, z], stop: [Math.max(ax, bx), ay + hw, z + t], dir, reference: p.minus };
+      if (Math.abs(by - ay) > 1e-3 || !sameZ) {
+        geom.bridge = { start: [bx - hw, Math.min(ay, by) - hw, zLo], stop: [bx + hw, Math.max(ay, by) + hw, zHi] };
+      }
+      return geom;
+    }
+    const geom: PortGeom = { start: [ax - hw, Math.min(ay, by), z], stop: [ax + hw, Math.max(ay, by), z + t], dir, reference: p.minus };
+    if (Math.abs(bx - ax) > 1e-3 || !sameZ) {
+      geom.bridge = { start: [Math.min(ax, bx) - hw, by - hw, zLo], stop: [Math.max(ax, bx) + hw, by + hw, zHi] };
+    }
+    return geom;
   };
   const zRef = z0;
   const mixedZ0 = ports.some((p) => (p.z0 ?? z0) !== z0);
@@ -386,6 +401,12 @@ export function buildEmJob(layout: LayoutCell, pdk: Pdk, opts: EmJobOptions): Em
       "        p = np.array(pts, dtype=float).T",
       "        mats[layer].AddLinPoly(points=p, norm_dir='z', elevation=z, length=t, priority=10)",
       "        xs.update(p[0]); ys.update(p[1]); zs.update([z, z + t])",
+      "        delta_um = (1.0 / np.sqrt(np.pi * F_STOP * 4e-7 * np.pi * sigma)) * 1e6 if sigma > 0 else float('inf')",
+      "        if t > 0.25 and t > delta_um:",
+      "            h = min(t / 3.0, max(t / 10.0, delta_um / 3.0))",
+      "            zs.update([z + h, z + t - h])",
+      "            if t - 2.0 * h > 2.5 * h:",
+      "                zs.add(z + 0.5 * t)",
       "    if BRIDGES:",
       "        pec = csx.AddMetal('port_ground')",
       "        for a, b in BRIDGES:",
@@ -462,9 +483,17 @@ export function buildEmJob(layout: LayoutCell, pdk: Pdk, opts: EmJobOptions): Em
     };
     const air = oxideTop + Math.max(200, margin);
     const lx = [box.x1, box.x2], ly = [box.y1, box.y2], lz = [-subT, 0, oxideTop, air];
+    const fStopHz = fStopGhz * 1e9;
     for (const sd of solids) {
       for (const [x, y] of sd.points) lx.push(x), ly.push(y);
       lz.push(sd.z, sd.z + sd.t);
+      // Subdivide metal thickness when thicker than skin depth at fStop so volumetric Kappa resolves skin effect.
+      const deltaUm = sd.sigma > 0 ? skinDepth(fStopHz, sd.sigma) * 1e6 : Infinity;
+      if (sd.t > 0.25 && sd.t > deltaUm) {
+        const h = Math.min(sd.t / 3, Math.max(sd.t / 10, deltaUm / 3));
+        lz.push(sd.z + h, sd.z + sd.t - h);
+        if (sd.t - 2 * h > 2.5 * h) lz.push(sd.z + 0.5 * sd.t);
+      }
     }
     for (const g of geom) lx.push(g.start[0], g.stop[0]), ly.push(g.start[1], g.stop[1]), lz.push(g.start[2], g.stop[2]);
     for (const b of bridges) lx.push(b.start[0], b.stop[0]), ly.push(b.start[1], b.stop[1]), lz.push(b.start[2], b.stop[2]);

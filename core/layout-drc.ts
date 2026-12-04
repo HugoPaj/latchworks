@@ -353,20 +353,62 @@ export function runDrc(layout: LayoutCell, rules: DrcRules = layout.rules, opts:
     }
   }
 
-  // latch-up: every transistor diffusion within reach of a tie of its own well (or of the substrate)
+  // latch-up: every device diffusion within reach of a tie of its own well (or of the substrate)
   if (rules.tapDistance?.length) {
     const diffs = byLayer.get("DIFF") ?? [];
     const cuts = idx("CONT");
+    const nimps = idx("NIMP"), pimps = idx("PIMP");
+    const m1List = byLayer.get("MET1") ?? [];
+    const m1Idx = idx("MET1");
+    const tapDiffs = diffs.filter(isTie);
+    const tapDiffIdx = new SpatialIndex(tapDiffs);
+    // A tap's MET1 must be electrically connected (not a floating orphan): trace MET1 islands and
+    // check whether they touch a pin, label, VIA1, or non-tap CONT (using SpatialIndex so DRC stays O(N)).
+    const m1Uf = new UnionFind();
+    const m1Id = new Map<LayoutRect, number>();
+    for (const m of m1List) m1Id.set(m, m1Uf.make());
+    for (const a of m1List) for (const b of m1Idx.query(a)) if (a !== b && touches(a, b)) m1Uf.union(m1Id.get(a)!, m1Id.get(b)!);
+    const connectedM1Roots = new Set<number>();
+    const markM1 = (box: Box, pred: (m: LayoutRect) => boolean) => {
+      for (const m of m1Idx.query(box)) if (pred(m)) connectedM1Roots.add(m1Uf.find(m1Id.get(m)!));
+    };
+    for (const p of layout.pins) if (p.layer === "MET1") markM1(p, (m) => overlaps(p, m));
+    for (const l of layout.labels) if (l.layer === "MET1") markM1({ x1: l.x, y1: l.y, x2: l.x, y2: l.y }, (m) => contains(m, l.x, l.y));
+    for (const v of byLayer.get("VIA1") ?? []) markM1(v, (m) => overlaps(v, m));
+    for (const c of byLayer.get("CONT") ?? []) {
+      // Tap contacts often carry role === "contact", so check geometric overlap with tap DIFF too.
+      if (isTie(c) || tapDiffIdx.query(c).some((d) => overlaps(c, d))) continue;
+      markM1(c, (m) => overlaps(c, m));
+    }
+    const usesNimp = rules.minWidth.NIMP !== undefined || rules.minEnclosure.some((e) => e.outer.includes("NIMP"));
     const tieCuts: (Box & { well: number })[] = [];
-    for (const d of diffs) if (isTie(d)) for (const c of cuts.query(d)) if (overlaps(c, d)) tieCuts.push({ x1: c.x1, y1: c.y1, x2: c.x2, y2: c.y2, well: wellOf(d) });
+    for (const d of diffs) {
+      if (!isTie(d)) continue;
+      const w = wellOf(d);
+      // Implant polarity: N-well taps require NIMP (when the process has an NIMP layer) and no PIMP;
+      // substrate taps require PIMP and no NIMP.
+      const hasRightImplant = w >= 0
+        ? (!usesNimp || covered(d, nimps.query(d))) && !pimps.query(d).some((p) => overlaps(p, d))
+        : covered(d, pimps.query(d)) && !nimps.query(d).some((n) => overlaps(n, d));
+      if (!hasRightImplant) continue;
+      for (const c of cuts.query(d)) {
+        if (!overlaps(c, d)) continue;
+        // Electrical connectivity: the contact must land on a connected MET1 shape.
+        const onConnectedM1 = m1Idx.query(c).some((m) => overlaps(m, c) && connectedM1Roots.has(m1Uf.find(m1Id.get(m)!)));
+        if (!onConnectedM1) continue;
+        tieCuts.push({ x1: c.x1, y1: c.y1, x2: c.x2, y2: c.y2, well: w });
+      }
+    }
     const tix = new SpatialIndex(tieCuts);
     const deviceOf = new Map(layout.devices.map((d) => [d.id, d]));
     for (const s of diffs) {
-      // Dummy fill crossed by poly fill is not a transistor.
-      if (!inRegion(s) || isTie(s) || s.role === "fill") continue;
+      // Dummy fill crossed by poly fill is not a device diffusion.
+      if (!inRegion(s) || isTie(s) || s.role === "fill" || s.role === "keepout") continue;
       const owner = s.device ? deviceOf.get(s.device) : undefined;
-      if (owner ? owner.kind !== "nmos" && owner.kind !== "pmos" : s.role !== "channel" && s.role !== "sd" && !polys.query(s).some((p) => overlaps(p, s))) continue;
+      if (!owner && s.role !== "channel" && s.role !== "sd" && !polys.query(s).some((p) => overlaps(p, s))) continue;
       const well = wellOf(s);
+      // Majority-carrier diffusion (P+ in P-substrate, N+ in N-well) is not a latch-up victim.
+      if (well >= 0 ? (!pimps.query(s).some((p) => overlaps(p, s)) && nimps.query(s).some((n) => overlaps(n, s))) : (!nimps.query(s).some((n) => overlaps(n, s)) && pimps.query(s).some((p) => overlaps(p, s)))) continue;
       const tie = well >= 0 ? "well" : "substrate";
       const rule = tapDistanceFor(rules, tie, owner?.device);
       if (!rule) continue;

@@ -89,11 +89,12 @@ const IDEAL: Record<string, { kind: OpKind; letter: string; op: PdkOp }> = {
   l: { kind: "inductor", letter: "l", op: { element: "{element}", values: { i: "i", v: "v_p - v_n" } } },
 };
 
-function entryFor(path: string, kind: OpKind, device: string | undefined, op: PdkOp, spiceLine: string, id: string, xpath: string, pinNode: Record<string, string>, top: boolean): { entry: OpEntry; probe: string | null } {
+function entryFor(path: string, kind: OpKind, device: string | undefined, op: PdkOp, spiceLine: string, id: string, xpath: string, pinNode: Record<string, string>, top: boolean, m = 1): { entry: OpEntry; probe: string | null } {
   const vars: Record<string, string> = {};
   const element = op.element ? resolveElement(op.element, spiceLine, id, xpath) : null;
   let probe: string | null = null;
   const values: [string, string][] = [];
+  const hierSub = new Map<string, string>();
   for (const [key, expr] of Object.entries(op.values)) {
     let ok = true;
     for (const name of expressionNames(expr)) {
@@ -102,12 +103,17 @@ function entryFor(path: string, kind: OpKind, device: string | undefined, op: Pd
       const pinI = /^i_(.+)$/.exec(name);
       if (pinV && pinV[1] in pinNode) vars[name] = pinNode[pinV[1]] === "0" ? "0" : `v(${pinNode[pinV[1]]})`;
       else if (pinI && op.terminals?.[pinI[1]] !== undefined) {
-        // Terminal currents can only be measured on a device of the top level.
-        if (!top) ok = false;
-        else {
+        if (top) {
           probe = `I(X${id})`;
           vars[name] = `i(x${id}:${op.terminals[pinI[1]]})`.toLowerCase();
-        }
+        } else if (element) {
+          const hc = op.hierCurrent;
+          vars[name] = `@${element}[${hc?.param ?? "i"}]`;
+          if (hc && (hc.sign === -1 || (hc.perM && m !== 1))) {
+            const signed = hc.sign === -1 ? `(0 - ${name})` : name;
+            hierSub.set(name, hc.perM && m !== 1 ? `(${signed} * ${m})` : signed);
+          }
+        } else ok = false;
       } else {
         const alias = Object.keys(op.elements ?? {}).find((a) => name.startsWith(a + "_"));
         if (alias) vars[name] = `@${resolveElement(op.elements![alias], spiceLine, id, xpath)}[${name.slice(alias.length + 1).toLowerCase()}]`;
@@ -115,7 +121,11 @@ function entryFor(path: string, kind: OpKind, device: string | undefined, op: Pd
         else ok = false;
       }
     }
-    if (ok) values.push([key, expr]);
+    if (ok) {
+      let finalExpr = expr;
+      for (const [n, rep] of hierSub) finalExpr = finalExpr.replace(new RegExp(`\\b${n}\\b`, "g"), rep);
+      values.push([key, finalExpr]);
+    }
   }
   // Drop variables only used by quantities that were left out.
   const used = new Set(values.flatMap(([, e]) => expressionNames(e)));
@@ -163,8 +173,10 @@ export function opPlan(circuit: Circuit, pdk: Pdk): OpPlan {
       for (const [pin, n] of Object.entries(inst.conn)) pinNode[pin] = node(n);
       let made: { entry: OpEntry; probe: string | null } | null = null;
       if ("device" in inst) {
-        const dev = findDevice(pdk, (inst as DeviceInstance).device);
-        if (dev.op) made = entryFor(path, dev.kind, dev.id, dev.op, dev.spice, inst.id, xpath, pinNode, top);
+        const devInst = inst as DeviceInstance;
+        const dev = findDevice(pdk, devInst.device);
+        const m = typeof devInst.params?.m === "number" ? devInst.params.m : 1;
+        if (dev.op) made = entryFor(path, dev.kind, dev.id, dev.op, dev.spice, inst.id, xpath, pinNode, top, m);
       } else if ("passive" in inst) {
         const ideal = IDEAL[(inst as PassiveInstance).passive];
         made = entryFor(path, ideal.kind, undefined, ideal.op, ideal.letter, inst.id, xpath, pinNode, top);

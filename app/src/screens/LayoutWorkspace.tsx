@@ -329,7 +329,7 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
-      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
       // In split/compact mode only capture shortcuts when focus is inside the layout pane.
       if (compact && rootRef.current && !rootRef.current.contains(document.activeElement)) return;
       const low = e.key.toLowerCase();

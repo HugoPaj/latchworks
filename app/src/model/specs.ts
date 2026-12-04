@@ -4,7 +4,7 @@
 // Everything here is pure, so the engine tests use the same code as the Specs panel.
 
 import { evalExpr } from "../../../core/expr.ts";
-import { acMeasures, bode, integrateNoise, stats, valueAt, valueAtLog } from "../../../core/measure.ts";
+import { acMeasures, bode, integrateNoise, stats, stbMeasures, valueAt, valueAtLog } from "../../../core/measure.ts";
 import type { StabilityNetlists } from "../../../core/netlist.ts";
 import type { MonteCarloMode, Pdk } from "../../../core/pdk.ts";
 import { maxOscillationFrequency, peakVoltageToDbm, returnLossDb, transitionFrequency, twoPortMetrics, twoPortNoiseParams, vswr } from "../../../core/rf.ts";
@@ -598,7 +598,7 @@ function measureOne(m: Measurement, ctx: EvalContext): Measured {
       if (m.at < x[0] || m.at > x[x.length - 1]) return none("That frequency is outside the simulated range.");
       return { value: valueAtLog(x, m.kind === "gain_at" ? db : phase, m.at), marks: [m.at] };
     }
-    const a = acMeasures(x, db, phase);
+    const a = m.analysis === "stb" ? stbMeasures(x, db, phase) : acMeasures(x, db, phase);
     if (!a) return none(`The ${RESULT_LABEL[m.analysis]} analysis has too few points.`);
     if (m.kind === "gain") return { value: a.lowGain, marks: [x[0]] };
     if (m.kind === "bandwidth") return a.bandwidth === null ? none("The gain never falls 3 dB within the simulated range.") : { value: a.bandwidth, marks: [a.bandwidth] };

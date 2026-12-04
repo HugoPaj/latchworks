@@ -376,7 +376,15 @@ export function runChecks(cell: Cell, env: Env, conn: Connectivity = connectivit
   }
 
   // Mutual inductances: two distinct inductors of this cell, |k| <= 1.
-  const inductors = new Map(cell.parts.filter((p) => p.kind === "ind").map((p) => [p.name.toLowerCase(), p]));
+  const inductors = new Map<string, Part>();
+  for (const p of cell.parts) {
+    if (p.kind !== "ind") continue;
+    inductors.set(p.name.toLowerCase(), p);
+    const iter = parseIteratedName(p.name);
+    if (iter.count > 1) {
+      for (const idx of iter.indices) inductors.set(`${iter.base}_${idx}`.toLowerCase(), p);
+    }
+  }
   for (const part of cell.parts.filter((p) => p.kind === "mutual")) {
     const k = part.k ?? 0.7;
     const refs = [part.l1, part.l2].map((r) => (r ?? "").trim());

@@ -165,10 +165,22 @@ export function mosRows(rules: DrcRules, specs: MosSpec[], rowOrders: number[][]
 }
 
 /** A matched group of MOS devices as one modgen unit, in the pattern asked for. */
-export function mosModgen(rules: DrcRules, specs: MosSpec[], pattern: ModgenPattern, opts: { dummies: boolean; guard: boolean; group?: string }): Unit {
+export function mosModgen(rules: DrcRules, specs: MosSpec[], pattern: ModgenPattern, opts: { dummies: boolean; guard: boolean; group?: string; minFingerW?: number }): Unit {
   const problem = mosModgenProblem(specs);
   if (problem) throw new Error(problem);
-  return mosRows(rules, specs, modgenRows(specs.map((s) => s.nf), pattern), opts);
+  let effective = specs;
+  const oddCount = specs.filter((s) => s.nf % 2 === 1).length;
+  if (pattern === "common-centroid-1d" && oddCount > 1) {
+    const grid = rules.grid && rules.grid > 0 ? rules.grid : 5;
+    // A half finger must still be a width the device exists at (`minFingerW`, nm), not only a legal diffusion.
+    const minW = Math.max(rules.minWidth.DIFF ?? 3 * rules.lambda, opts.minFingerW ?? 0);
+    if (specs.every((s) => s.wf % (2 * grid) === 0 && s.wf / 2 >= minW)) {
+      effective = specs.map((s) => ({ ...s, nf: s.nf * 2, wf: s.wf / 2 }));
+    } else {
+      throw new Error(`A 1D common-centroid modgen with multiple odd finger counts (${specs.map((s) => s.nf).join(":")}) needs even finger counts or wider fingers to split in half.`);
+    }
+  }
+  return mosRows(rules, effective, modgenRows(effective.map((s) => s.nf), pattern), opts);
 }
 
 /** One MOS device folded into `rows` rows (its fingers split evenly; the finger count stays). */

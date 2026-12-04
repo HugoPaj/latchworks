@@ -12,6 +12,7 @@ import { LAYER, ROUTING, flatDeviceInstances, flattenLayout, rectilinearView, ru
 import { SpatialIndex } from "./layout-spatial.ts";
 import { corridorOf, overlapCapacitance, unshieldedRun } from "./pex-overlap.ts";
 import { distributedNet, type RcNetResult } from "./pex-distributed.ts";
+import { buildRcMesh, solveMesh, type MeshCut, type MeshPiece } from "./rc-mesh.ts";
 import { extractLde, ldeValues, type LdeDevice } from "./pex-lde.ts";
 
 export interface ParasiticTech {
@@ -95,6 +96,170 @@ export interface PexResult {
 
 const sanitize = (n: string) => (n === "0" ? "0" : n.replace(/[^A-Za-z0-9_]/g, "_"));
 
+/**
+ * Computes effective end-to-end resistance (Ohm) of a net from its RC mesh conductance matrix,
+ * combining parallel metal paths and redundant via clusters in parallel.
+ */
+export function effectiveNetResistance(
+  pieces: MeshPiece[],
+  cuts: MeshCut[],
+  anchors: { x: number; y: number; layer?: LayerName }[],
+  tech: ParasiticTech | undefined,
+): number {
+  if (!pieces.length && !cuts.length) return 0;
+  if (pieces.length === 1 && !cuts.length) {
+    const p = pieces[0];
+    const t = layerTech(tech, p.layer);
+    const w = p.box.x2 - p.box.x1, h = p.box.y2 - p.box.y1;
+    return (t.sheetRes * Math.max(w, h)) / Math.max(1, Math.min(w, h));
+  }
+  const maxSeg = pieces.length > 24 ? 1 : 6;
+  const mesh = buildRcMesh(pieces, cuts, tech, { maxSegments: maxSeg });
+  if (mesh.nodes < 2 || !mesh.edges.length) return 0;
+  // Contract zero-resistance edges (e.g. touching same-layer joins) first.
+  const parent = Array.from({ length: mesh.nodes }, (_, i) => i);
+  const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+  for (const e of mesh.edges) if (e.r <= 1e-9) parent[find(e.b)] = find(e.a);
+  // Group positive-resistance edges into connected components of supernodes.
+  const compUf = Array.from({ length: mesh.nodes }, (_, i) => find(i));
+  const cfind = (i: number): number => (compUf[i] === i ? i : (compUf[i] = cfind(compUf[i])));
+  const posEdges = mesh.edges.filter((e) => e.r > 1e-9 && find(e.a) !== find(e.b));
+  if (!posEdges.length) return 0;
+  for (const e of posEdges) compUf[cfind(find(e.b))] = cfind(find(e.a));
+
+  // For huge nets (power rails with hundreds of devices), reduce anchors to geometric extremes
+  // + a small sample so anchor lookup stays O(N) rather than O(A * N).
+  let pickedAnchors = anchors;
+  if (anchors.length > 16) {
+    let minX = anchors[0], maxX = anchors[0], minY = anchors[0], maxY = anchors[0];
+    for (const a of anchors) {
+      if (a.x < minX.x) minX = a;
+      if (a.x > maxX.x) maxX = a;
+      if (a.y < minY.y) minY = a;
+      if (a.y > maxY.y) maxY = a;
+    }
+    const set = new Set([minX, maxX, minY, maxY]);
+    const step = Math.max(1, Math.floor(anchors.length / 8));
+    for (let i = 0; i < anchors.length; i += step) set.add(anchors[i]);
+    pickedAnchors = [...set];
+  }
+
+  const nearestSuper = (pt: { x: number; y: number; layer?: LayerName }) => {
+    let bestLayer = -1, bestLayerD = Infinity;
+    let best = 0, bestD = Infinity;
+    for (let i = 0; i < mesh.nodes; i++) {
+      const d = Math.hypot(mesh.x[i] - pt.x, mesh.y[i] - pt.y);
+      if (pt.layer && mesh.layer[i] === pt.layer && d < bestLayerD) { bestLayerD = d; bestLayer = i; }
+      if (d < bestD) { bestD = d; best = i; }
+    }
+    return find(bestLayer >= 0 ? bestLayer : best);
+  };
+  const anchorSuper = [...new Set(pickedAnchors.map(nearestSuper))];
+
+  const byComp = new Map<number, typeof posEdges>();
+  for (const e of posEdges) {
+    const c = cfind(find(e.a));
+    const list = byComp.get(c);
+    if (list) list.push(e);
+    else byComp.set(c, [e]);
+  }
+
+  let totalR = 0;
+  for (const edges of byComp.values()) {
+    const nodes = [...new Set(edges.flatMap((e) => [find(e.a), find(e.b)]))];
+    if (nodes.length < 2) continue;
+    const idxOf = new Map(nodes.map((n, i) => [n, i]));
+    let compAnchors = anchorSuper.filter((n) => idxOf.has(n)).map((n) => idxOf.get(n)!);
+    if (compAnchors.length < 2) compAnchors = [0, nodes.length - 1];
+    const N = nodes.length;
+    if (N <= 48 && compAnchors.length <= 16) {
+      // Exact nodal conductance solve for small/medium nets.
+      const ref = compAnchors[0];
+      const map = nodes.map((_, i) => (i === ref ? -1 : i < ref ? i : i - 1));
+      const M = N - 1;
+      const A = Array.from({ length: M }, () => new Float64Array(M));
+      for (const e of edges) {
+        const u = map[idxOf.get(find(e.a))!], v = map[idxOf.get(find(e.b))!];
+        const g = 1 / e.r;
+        if (u >= 0) A[u][u] += g;
+        if (v >= 0) A[v][v] += g;
+        if (u >= 0 && v >= 0) { A[u][v] -= g; A[v][u] -= g; }
+      }
+      const targets = compAnchors.slice(1).map((a) => map[a]);
+      const rhs = targets.map((t) => {
+        const b = new Float64Array(M);
+        b[t] = 1;
+        return b;
+      });
+      const sol = solveLinearMulti(A, rhs);
+      let maxR = 0;
+      for (let i = 0; i < targets.length; i++) {
+        const r0i = sol[i][targets[i]];
+        if (r0i > maxR) maxR = r0i;
+        for (let j = i + 1; j < targets.length; j++) {
+          const rij = sol[i][targets[i]] + sol[j][targets[j]] - 2 * sol[i][targets[j]];
+          if (rij > maxR) maxR = rij;
+        }
+      }
+      totalR += maxR;
+    } else {
+      // Sparse Jacobi-PCG solve (O(E * iters)) for large meshes (e.g. chip-wide power rails).
+      const localEdges = edges.map((e) => ({ a: idxOf.get(find(e.a))!, b: idxOf.get(find(e.b))!, r: e.r }));
+      let minX = compAnchors[0], maxX = compAnchors[0], minY = compAnchors[0], maxY = compAnchors[0];
+      for (const a of compAnchors) {
+        const ni = nodes[a];
+        if (mesh.x[ni] < mesh.x[nodes[minX]]) minX = a;
+        if (mesh.x[ni] > mesh.x[nodes[maxX]]) maxX = a;
+        if (mesh.y[ni] < mesh.y[nodes[minY]]) minY = a;
+        if (mesh.y[ni] > mesh.y[nodes[maxY]]) maxY = a;
+      }
+      const pairs: [number, number][] = [];
+      if (minX !== maxX) pairs.push([minX, maxX]);
+      if (minY !== maxY && !(minY === minX && maxY === maxX) && !(minY === maxX && maxY === minX)) pairs.push([minY, maxY]);
+      if (!pairs.length) pairs.push([compAnchors[0], compAnchors[compAnchors.length - 1]]);
+      let maxR = 0;
+      for (const [a, b] of pairs) {
+        const load = new Float64Array(N);
+        load[b] = 1;
+        const sol = solveMesh(N, localEdges, load, new Set([a]), Math.min(2000, 4 * N + 100));
+        if (sol.x[b] > maxR) maxR = sol.x[b];
+      }
+      totalR += maxR;
+    }
+  }
+  return totalR;
+}
+
+function solveLinearMulti(A: Float64Array[], B: Float64Array[]): Float64Array[] {
+  const n = A.length;
+  const M = A.map((r) => Float64Array.from(r));
+  const R = B.map((b) => Float64Array.from(b));
+  for (let i = 0; i < n; i++) {
+    let piv = i;
+    for (let r = i + 1; r < n; r++) if (Math.abs(M[r][i]) > Math.abs(M[piv][i])) piv = r;
+    if (piv !== i) [M[i], M[piv]] = [M[piv], M[i]];
+    if (piv !== i) for (const b of R) [b[i], b[piv]] = [b[piv], b[i]];
+    const diag = M[i][i];
+    if (Math.abs(diag) < 1e-18) continue;
+    for (let j = i + 1; j < n; j++) {
+      const f = M[j][i] / diag;
+      if (!f) continue;
+      for (let k = i; k < n; k++) M[j][k] -= f * M[i][k];
+      for (const b of R) b[j] -= f * b[i];
+    }
+  }
+  for (let i = n - 1; i >= 0; i--) {
+    const diag = M[i][i];
+    if (Math.abs(diag) < 1e-18) continue;
+    for (const b of R) {
+      let s = b[i];
+      for (let k = i + 1; k < n; k++) s -= M[i][k] * b[k];
+      b[i] = s / diag;
+    }
+  }
+  return R;
+}
+
 function layerTech(tech: ParasiticTech | undefined, layer: LayerName) {
   const d = LAYER[layer];
   const o = tech?.layers?.[layer] ?? {};
@@ -137,37 +302,57 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
       termsOn.set(net, [...(termsOn.get(net) ?? []), { dev: d, role }]);
     }
 
-  // Resistance per net
+  // Resistance per net: single-piece nets use exact L/W sheet resistance; multi-piece or cut
+  // nets compute effective end-to-end resistance from the RC mesh conductance matrix so parallel
+  // straps and redundant via clusters combine in parallel rather than in series.
   const rNet = new Map<string, number>();
+  const lc = (s: string) => s.toLowerCase();
+  const wireSet = new Set(WIRES);
+  const wirePiecesByNet = new Map<string, MeshPiece[]>();
   for (const p of pieces) {
-    if (!WIRES.includes(p.layer)) continue;
-    const t = layerTech(tech, p.layer);
-    const w = p.box.x2 - p.box.x1, h = p.box.y2 - p.box.y1;
-    const r = (t.sheetRes * Math.max(w, h)) / Math.max(1, Math.min(w, h));
-    rNet.set(p.net, (rNet.get(p.net) ?? 0) + r);
+    if (!wireSet.has(p.layer)) continue;
+    let list = wirePiecesByNet.get(p.net);
+    if (!list) wirePiecesByNet.set(p.net, (list = []));
+    list.push({ shape: p.shape, layer: p.layer, box: p.box });
   }
-  // Cuts: clusters of nearby cuts are in parallel
-  const cutsBy = new Map<string, Box[]>();
+  const cutsByNet = new Map<string, MeshCut[]>();
   for (const c of ex.cuts) {
-    const k = `${c.net}|${c.layer}`;
-    cutsBy.set(k, [...(cutsBy.get(k) ?? []), c.box]);
+    if (c.layer === "CONT") continue;
+    let list = cutsByNet.get(c.net);
+    if (!list) cutsByNet.set(c.net, (list = []));
+    list.push({ layer: c.layer, box: c.box, shape: c.shape });
   }
-  for (const [k, boxes] of cutsBy) {
-    const [net, layer] = k.split("|") as [string, LayerName];
-    const rc = layerTech(tech, layer).cutRes;
-    const parent = boxes.map((_, i) => i);
-    const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])));
-    for (let i = 0; i < boxes.length; i++)
-      for (let j = i + 1; j < boxes.length; j++) {
-        const a = boxes[i], b = boxes[j];
-        const gap = Math.max(Math.max(a.x1, b.x1) - Math.min(a.x2, b.x2), Math.max(a.y1, b.y1) - Math.min(a.y2, b.y2));
-        if (gap <= 3 * lam) parent[find(j)] = find(i);
-      }
-    const sizes = new Map<number, number>();
-    for (let i = 0; i < boxes.length; i++) sizes.set(find(i), (sizes.get(find(i)) ?? 0) + 1);
-    let r = 0;
-    for (const n of sizes.values()) r += rc / n;
-    rNet.set(net, (rNet.get(net) ?? 0) + r);
+  const pinsByNetLc = new Map<string, { x: number; y: number; layer: LayerName }[]>();
+  for (const p of layout.pins) {
+    const k = lc(p.net);
+    let list = pinsByNetLc.get(k);
+    if (!list) pinsByNetLc.set(k, (list = []));
+    list.push({ x: (p.x1 + p.x2) / 2, y: (p.y1 + p.y2) / 2, layer: p.layer });
+  }
+  const labelsByNetLc = new Map<string, { x: number; y: number; layer: LayerName }[]>();
+  for (const l of layout.labels) {
+    const k = lc(l.text);
+    let list = labelsByNetLc.get(k);
+    if (!list) labelsByNetLc.set(k, (list = []));
+    list.push({ x: l.x, y: l.y, layer: l.layer });
+  }
+  for (const net of new Set([...netList, ...termsOn.keys()])) {
+    const wirePieces = wirePiecesByNet.get(net) ?? [];
+    const netCuts = cutsByNet.get(net) ?? [];
+    if (!wirePieces.length && !netCuts.length) continue;
+    if (wirePieces.length === 1 && !netCuts.length) {
+      const p = wirePieces[0];
+      const t = layerTech(tech, p.layer);
+      const w = p.box.x2 - p.box.x1, h = p.box.y2 - p.box.y1;
+      rNet.set(net, (t.sheetRes * Math.max(w, h)) / Math.max(1, Math.min(w, h)));
+      continue;
+    }
+    const anchors = [
+      ...(termsOn.get(net) ?? []).map((t) => ({ x: (t.dev.bbox.x1 + t.dev.bbox.x2) / 2, y: (t.dev.bbox.y1 + t.dev.bbox.y2) / 2 })),
+      ...(pinsByNetLc.get(lc(net)) ?? []),
+      ...(labelsByNetLc.get(lc(net)) ?? []),
+    ];
+    rNet.set(net, effectiveNetResistance(wirePieces, netCuts, anchors, tech));
   }
 
   // Overlap capacitance between layers, and the area of each wire it shields from the substrate.
@@ -419,16 +604,23 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
       if ("l" in dev.params) params.l = round(d.l);
       if (fk) params[fk] = d.fingers;
       if ("m" in dev.params) params.m = 1;
-      // A device wider than the model allows in one instance (a 40-finger pass device): the
-      // same fingers as `m` parallel copies, each within the limit.
+      // A device wider than the model allows in one instance (a 40-finger pass device or a
+      // single-finger wide transistor): split into `m` parallel copies, each within the limit.
       const wMax = dev.params.w?.max;
-      if (wMax && "w" in dev.params && "m" in dev.params && d.w > wMax && d.fingers > 1) {
+      if (wMax && "w" in dev.params && "m" in dev.params && d.w > wMax) {
         let k = 1;
         for (let n = 2; n <= d.fingers; n++) if (d.fingers % n === 0 && d.w / n <= wMax) { k = n; break; }
-        if (k === 1) k = d.fingers;
-        params.w = round(d.w / k);
-        if (fk) params[fk] = d.fingers / k;
-        params.m = k;
+        if (k === 1) {
+          k = Math.ceil(d.w / wMax);
+          params.w = round(d.w / k);
+          if (fk) params[fk] = 1;
+          params.m = k;
+        } else {
+          params.w = round(d.w / k);
+          if (fk) params[fk] = d.fingers / k;
+          params.m = k;
+        }
+        for (const ak of ["ad", "as", "pd", "ps"]) if (inst?.params?.[ak] !== undefined) params[ak] = round(inst.params[ak] / k);
       }
     } else if (d.kind === "resistor" || d.kind === "capacitor" || d.kind === "diode") {
       if ("w" in dev.params) params.w = round(d.w);

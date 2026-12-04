@@ -60,14 +60,14 @@ export async function runSmoke(dir: string): Promise<{ ok: boolean; results: unk
       // Wait for the autosave, then read everything back from disk.
       await new Promise((r) => setTimeout(r, 1500));
       const before = useApp.getState().project!;
-      actions.closeProject();
+      await actions.closeProject();
       await new Promise((r) => setTimeout(r, 300));
       await actions.openProject(folder);
       const after = useApp.getState().project!;
       entry.cells = after.cells.map((c) => `${c.name}:${c.parts.length}p/${c.wires.length}w`);
       const shape = (p: typeof before) => JSON.stringify(p.cells.map((c) => [c.name, c.parts.length, c.wires.length]));
       if (shape(after) !== shape(before) || after.pdk.version !== pdk.version) throw new Error("the project read back from disk differs");
-      actions.closeProject();
+      await actions.closeProject();
       entry.pass = true;
     } catch (e) {
       ok = false;
@@ -142,7 +142,7 @@ export async function runAgentSmoke(dir: string): Promise<{ ok: boolean; results
     entry.error = String((e as Error).message ?? e);
     entry.cc = cc();
   }
-  actions.closeProject();
+  await actions.closeProject();
   if (recent === null) localStorage.removeItem("latchworks.recent");
   else localStorage.setItem("latchworks.recent", recent);
   return { ok: entry.pass === true, results: [entry] };

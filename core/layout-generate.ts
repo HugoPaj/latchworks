@@ -197,7 +197,8 @@ export function buildUnits(circuit: Circuit, env: LayoutEnv, opts: GenerateOptio
     }
     try {
       const specs = members as MosSpec[];
-      units.push(oriented(mosModgen(rules, specs, grp.pattern, { dummies: grp.dummies ?? !!opts.addDummies, guard: grp.guardRing ?? !!opts.guardRings, group: grp.id }), grp.devices));
+      const wMin = findDevice(pdk, specs[0].device).params.w?.min;
+      units.push(oriented(mosModgen(rules, specs, grp.pattern, { dummies: grp.dummies ?? !!opts.addDummies, guard: grp.guardRing ?? !!opts.guardRings, group: grp.id, minFingerW: wMin ? Math.round(wMin * 1000) : undefined }), grp.devices));
       for (const s of specs) used.add(s.id);
     } catch (e) {
       notes.push(`${grp.id}: ${(e as Error).message} Its devices are drawn one by one.`);

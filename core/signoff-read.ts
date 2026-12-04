@@ -333,7 +333,8 @@ export function readSignoffRun(job: SignoffJob, run: SignoffRun): SignoffReport 
     const recorded = (job.foundryCells ?? []).some((c) => c.expected?.devices?.length);
     const devs = recorded ? klayoutLvsDeviceDifferences(text) : null;
     const rec = devs ? lvsDeviceRecord(devs, job.foundryCells ?? []) : null;
-    if (rec && core.done && core.clean && devs!.layout.length && !rec.differences.length)
+    const unexplained = devs ? klayoutLvsUnexplainedNets(text, Math.max(0, devs.schematic.length - 1)) : 0;
+    if (rec && core.done && core.clean && devs!.layout.length && !rec.differences.length && unexplained === 0)
       return {
         ...base,
         status: "ran",
@@ -342,7 +343,7 @@ export function readSignoffRun(job: SignoffJob, run: SignoffRun): SignoffReport 
         summary: `${job.title}: the chip matches the schematic, apart from ${devs!.layout.length} device difference${devs!.layout.length === 1 ? "" : "s"} inside the foundry's cells that the package records.`,
         note: `${coreWords}. In the full chip the foundry's pad cells give exactly the device differences the package records (${rec.matched.join("; ")}): the foundry's own, from its cells as they abut, so the check passes. KLayout pairs nets by their devices, so the net differences it also lists (${r.findings.filter((f) => !/devices? (are|is) connected/.test(f.message)).length}) follow from those devices and are not held to a record one by one. ${ring} A run with any other device difference fails.`,
       };
-    const recordNote = rec && rec.differences.length ? ` The device differences are not what the package records for the foundry's cells (${rec.differences.join("; ")}).` : "";
+    const recordNote = rec && rec.differences.length ? ` The device differences are not what the package records for the foundry's cells (${rec.differences.join("; ")}).` : unexplained > 0 ? ` The chip has ${unexplained} net difference${unexplained === 1 ? "" : "s"} not explained by the recorded foundry-cell device differences (an open or short in the pad ring).` : "";
     const where = klayoutLvsDifferencesInFoundryCells(text, job.foundryCells ?? []);
     const placed = where ? `${where.devices} device difference${where.devices === 1 ? "" : "s"} ${where.inside === where.devices ? `${where.devices === 1 ? "lies" : "all lie"} inside the foundry's cells (${where.cells.join(", ")})` : `(${where.inside} inside the foundry's cells, ${where.devices - where.inside} in your own layout)`}` : "";
     const differs = core.clean && where && where.devices > 0 && where.inside === where.devices && !where.unplaced;
@@ -365,7 +366,7 @@ export function readSignoffRun(job: SignoffJob, run: SignoffRun): SignoffReport 
   const r = parseNetgenReport(run.outputs[LVS_REPORT] ?? "", job.check);
   if (!r.done) return failedStep("stopped before the comparison finished");
   const summary = r.clean ? `${job.title}: the layout matches the schematic.` : `${job.title}: ${r.findings.length} difference${r.findings.length > 1 ? "s" : ""}.`;
-  if (!job.blackBoxes?.length) return withUncompared(job, { ...base, status: "ran", clean: r.clean, findings: r.findings, summary });
+  if (!job.blackBoxes?.length) return withUncompared(job, { ...base, status: "ran", clean: r.clean, findings: r.findings, summary }, run);
   const devices = new Set(job.blackBoxDevices ?? []);
   const ring = job.blackBoxes.filter((s) => !devices.has(s));
   if (!ring.length) {
@@ -379,7 +380,7 @@ export function readSignoffRun(job: SignoffJob, run: SignoffRun): SignoffReport 
       findings: r.findings,
       summary: r.clean ? `${job.title}: the layout matches the schematic (foundry device cells compared as closed boxes).` : `${summary} (foundry device cells compared as closed boxes)`,
       note: r.clean ? `${what} They are, and the rest of the layout matches its schematic device for device. ${blindDev}` : `${what} The differences below are in the wiring of those cells or in the rest of the layout. ${blindDev}`,
-    });
+    }, run);
   }
   const boxes = `The foundry's ring cells (${ring.join(", ")}) were compared as closed boxes: each must be present, of the right kind and wired to the right nets; what is inside them is the foundry's own, taken as delivered.${devices.size ? ` So were its device cells (${[...devices].join(", ")}), with their terminals as pins.` : ""}`;
   const blind = "This comparison does not look inside those cells: it does not check the foundry's circuits there, and it does not see a wire of yours drawn through a pad, corner or filler. The built-in DRC flags such a wire (each cell's keep-out), so run it too.";
@@ -390,18 +391,33 @@ export function readSignoffRun(job: SignoffJob, run: SignoffRun): SignoffReport 
     findings: r.findings,
     summary: r.clean ? `${job.title}: the core and the ring's wiring match the schematic (pad cells compared as closed boxes).` : `${summary} (pad cells compared as closed boxes)`,
     note: r.clean ? `${boxes} They are, and your core matches its schematic device for device. ${blind}` : `${boxes} The differences below are in your core or in the ring's wiring. ${blind}`,
-  });
+  }, run);
 }
 
 /** A check that left devices out (`job.uncompared`) says so, and why, in its summary and note. */
-function withUncompared(job: SignoffJob, res: SignoffReport): SignoffReport {
+function withUncompared(job: SignoffJob, res: SignoffReport, run?: SignoffRun): SignoffReport {
   const u = job.uncompared ?? [];
   if (!u.length || res.status !== "ran") return res;
   const names = [...new Set(u.map((d) => d.label))].join(", ");
   const why = u.map((d) => `${d.label}: ${d.why}`).join(" ");
   // Netgen refuses a cell with no devices on either side ("has no elements and/or nodes. Not checked"):
-  // with every device left out there was nothing for it to compare, which is not a difference.
-  if (!res.clean && res.findings.length > 0 && res.findings.every((f) => /no elements and\/or nodes/.test(f.message)))
+  // only accept that when the extracted layout netlist actually contains the uncompared device(s)
+  // (e.g. N-lines for Verilog-A) and no unexpected devices or shorted/missing subcircuit ports.
+  if (!res.clean && res.findings.length > 0 && res.findings.every((f) => /no elements and\/or nodes/.test(f.message))) {
+    const laySpice = run?.outputs[LVS_LAYOUT] ?? "";
+    const schSpice = job.files.find((f) => f.name.endsWith(".spice") || f.name.endsWith(".cdl"))?.text ?? "";
+    const hasUncompared = /^\s*N\S+/im.test(laySpice);
+    const hasOther = /^\s*[MQRCDLX]\S+/im.test(laySpice.replace(/^\s*\..*$/gm, ""));
+    const layPorts = /^\s*\.subckt\s+\S+(.*)$/im.exec(laySpice)?.[1]?.trim().split(/\s+/).filter(Boolean) ?? [];
+    const schPorts = /^\s*\.subckt\s+\S+(.*)$/im.exec(schSpice)?.[1]?.trim().split(/\s+/).filter(Boolean) ?? [];
+    if (!hasUncompared || hasOther || (schPorts.length > 0 && layPorts.length < schPorts.length)) {
+      return {
+        ...res,
+        clean: false,
+        summary: `${res.title}: nothing compared, and the extracted layout does not match the expected uncompared device(s).`,
+        note: `Netgen could not compare ${names} (${why}), and the extracted layout ${!hasUncompared ? "contains no uncompared device" : hasOther ? "contains unexpected devices" : `has ${layPorts.length} port(s) instead of ${schPorts.length}`}.`,
+      };
+    }
     return {
       ...res,
       clean: true,
@@ -409,6 +425,7 @@ function withUncompared(job: SignoffJob, res: SignoffReport): SignoffReport {
       summary: `${res.title}: nothing to compare (${names} not compared by this check).`,
       note: `Every device of this layout is one this check cannot compare (${names}): ${why} Run the package's other LVS check to compare ${u.length === 1 ? "it" : "them"}.`,
     };
+  }
   return {
     ...res,
     summary: `${res.summary.replace(/\.$/, "")} (${names} not compared by this check).`,
@@ -541,6 +558,28 @@ export function klayoutLvsDeviceDifferences(text: string): KlayoutDeviceDifferen
     if (S) out.schematic.push({ device: S.device, values: S.values });
   }
   return out;
+}
+
+/**
+ * Counts net and pin differences in a KLayout LVS database that are not explained by the recorded
+ * foundry-cell device differences: any unpaired layout net (`N(l () ...)`), any pin mismatch
+ * (`P(l s 0|X)`), plus any unpaired schematic nets (`N(() s ...)`) beyond `allowedSchOnly`.
+ */
+export function klayoutLvsUnexplainedNets(text: string, allowedSchOnly = 0): number {
+  const at = text.search(/^Z\(/m);
+  if (at < 0) return 0;
+  const xref = text.slice(at);
+  let layOnly = 0, schOnly = 0, pinBad = 0;
+  for (const m of xref.matchAll(/^\s*N\((\S+)\s+(\S+)\s+(\S+)\)/gm)) {
+    const [, l, s] = m;
+    if (l !== "()" && s === "()") layOnly++;
+    else if (l === "()" && s !== "()") schOnly++;
+  }
+  for (const m of xref.matchAll(/^\s*P\((\S+)\s+(\S+)\s+(\S+)\)/gm)) {
+    const [, , , st] = m;
+    if (st !== "1") pinBad++;
+  }
+  return layOnly + pinBad + Math.max(0, schOnly - allowedSchOnly);
 }
 
 /**
