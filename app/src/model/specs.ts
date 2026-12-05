@@ -77,6 +77,7 @@ export const KINDS: KindDef[] = [
   { id: "op", label: "Resting value", about: "The value at the operating point.", analyses: ["op"], signal: "net", unit: "signal" },
   { id: "gain", label: "Low-frequency gain", about: "Gain at the lowest simulated frequency.", analyses: ["ac", "stb"], signal: "net", unit: "dB" },
   { id: "bandwidth", label: "−3 dB bandwidth", about: "Where the gain has fallen to half power.", analyses: ["ac", "stb"], signal: "net", unit: "Hz" },
+  { id: "peaking", label: "Peaking", about: "How far the gain rises above its low-frequency value (0 dB when it never does).", analyses: ["ac"], signal: "net", unit: "dB" },
   { id: "ugf", label: "Unity-gain frequency", about: "Where the gain falls through 0 dB.", analyses: ["ac", "stb"], signal: "net", unit: "Hz" },
   { id: "pm", label: "Phase margin", about: "180° minus the phase lag at the unity-gain frequency.", analyses: ["ac", "stb"], signal: "net", unit: "°" },
   { id: "gm", label: "Gain margin", about: "How far the gain is below 0 dB where the phase lag reaches 180°.", analyses: ["ac", "stb"], signal: "net", unit: "dB" },
@@ -601,6 +602,11 @@ function measureOne(m: Measurement, ctx: EvalContext): Measured {
     const a = m.analysis === "stb" ? stbMeasures(x, db, phase) : acMeasures(x, db, phase);
     if (!a) return none(`The ${RESULT_LABEL[m.analysis]} analysis has too few points.`);
     if (m.kind === "gain") return { value: a.lowGain, marks: [x[0]] };
+    if (m.kind === "peaking") {
+      let k = 0;
+      for (let i = 1; i < db.length; i++) if (db[i] > db[k]) k = i;
+      return { value: db[k] - a.lowGain, marks: [x[k]] };
+    }
     if (m.kind === "bandwidth") return a.bandwidth === null ? none("The gain never falls 3 dB within the simulated range.") : { value: a.bandwidth, marks: [a.bandwidth] };
     if (m.kind === "ugf") return a.unityFreq === null ? none("The gain never falls through 0 dB within the simulated range.") : { value: a.unityFreq, marks: [a.unityFreq] };
     if (m.kind === "pm") return a.phaseMargin === null ? none("The gain never falls through 0 dB, so there is no phase margin to read.") : { value: a.phaseMargin, marks: [a.unityFreq!] };

@@ -189,6 +189,20 @@ test("frequency-response measurements of a one-pole amplifier", () => {
   assert.match(value(m("ac", "gain_at", { signal: "out", at: 1e12 })).why!, /outside the simulated range/);
 });
 
+test("peaking: how far a resonant response rises above its low-frequency gain", () => {
+  // Second order, Q = 2: the peak is Q / sqrt(1 - 1/(4 Q^2)) above the DC gain.
+  const q = 2;
+  const h = freq.map((f) => {
+    const u = f / 1e3, re = 1 - u * u, im = u / q, d = re * re + im * im;
+    return [re / d, -im / d];
+  });
+  const res: PlotData = { name: "AC Analysis", vars: ["frequency", "v(res)"].map((name) => ({ name, type: "x" })), data: [freq, h.map((z) => z[0])].map((c) => Float64Array.from(c)), imag: [freq.map(() => 0), h.map((z) => z[1])] };
+  const rc = contextOf([res], sim, sources);
+  const pk = m("ac", "peaking", { signal: "res" });
+  close(measureAll([pk], rc)[pk.id].value, 20 * Math.log10(q / Math.sqrt(1 - 1 / (4 * q * q))), 1e-2);
+  close(value(m("ac", "peaking", { signal: "out" })).value, 0, 1e-9);
+});
+
 test("noise measurements", () => {
   close(value(m("noise", "noise", { signal: "onoise_spectrum", from: 10, to: 1e4 })).value, 1e-6 * Math.sqrt(9990), 1e-6);
   close(value(m("noise", "noise", { signal: "onoise_spectrum" })).value, 1e-6 * Math.sqrt(1e6 - 1), 1e-6);
