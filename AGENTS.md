@@ -315,9 +315,11 @@ harnessed core's nets under the harness's pin names (`harnessCircuit`), the supp
 blocks as ports instead of `.global` (`globalsAsPorts`: Netgen keeps a global apart from a port of
 the same name), and devices under their LVS names (`lvsNaming`, as `buildSignoffJob` writes them). A chip with a
 pad ring is written by `padRingChipSpice` (the core as its own subcircuit under its GDS name, the
-top placing it and every ring cell as the foundry's CDL subcircuit), and for a package with
-`klayoutLvs.elements` the bundle adds `spice/<top>.cdl` (`klayoutElementNetlist`: devices as
-elements), which the foundry's own KLayout LVS deck reads.
+top placing it and every ring cell as the foundry's CDL subcircuit); the ground is passed to
+every block as a port `0` (`globalsAsPorts` with `ground`), since Netgen reads a `0` inside a
+subcircuit as that subcircuit's own net. For a package with `klayoutLvs.elements` the bundle adds
+`spice/<top>.cdl`, the schematic the sign-off job gives KLayout (`klayoutLvsSchematicNetlist`:
+blocks opened up, devices as elements), which the foundry's own KLayout LVS deck reads.
 `examples/tt-analog-testchip/` is a SKY130 test chip for the analog tile built with Latchworks alone
 (`build.ts`: the schematics through the MCP tools in process, each block from the generator, the
 blocks placed and routed with `placeSubcell` and `assistRoute`, the harness and the submission
@@ -357,7 +359,8 @@ template passes them;
 `test/back-annotation-engine.test.ts` shows the delay growing through ngspice,
 `test/post-layout-engine.test.ts` runs `cli sim --post-layout` (`postLayout` in `tools/cli.ts`: the
 cell's saved layout, the core of one in a harness, else a generated one; `--pex magic` simulates the
-package's Magic extraction, `core/signoff-pex.ts`) with the Miller op-amp's loop gain after layout, and
+package's Magic extraction, `core/signoff-pex.ts`, which refuses a layout with a device cell Magic
+leaves a terminal of open, `magicPexUnextracted`) with the Miller op-amp's loop gain after layout, and
 `app/test/parasitics.e2e.ts` drives it, the wire properties, the IR-drop table and the OASIS
 export in the UI.
 
