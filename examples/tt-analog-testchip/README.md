@@ -64,7 +64,7 @@ highest over the corners with the corner that gives them.
 | NMOS 2/0.5 diode current at 0.9 V, into ua[4] | µA | 36.9 (25.3 fs … 51.3 sf) | 33.0 (22.4 fs … 46.3 sf) | 36.9 (25.3 fs … 51.3 sf) |
 | PMOS 2/0.5 diode current, ua[5] at 0.9 V (\|V<sub>GS</sub>\| = 0.9 V) | nA | 211 (82.2 sf … 518 fs) | 457 (189 sf … 1058 fs) | 211 (82.2 sf … 518 fs) |
 | PMOS 2/0.5 diode current, ua[5] at 0.6 V (\|V<sub>GS</sub>\| = 1.2 V) | µA | 9.44 (5.93 sf … 14.3 fs) | 12.7 (8.31 sf … 18.7 fs) | 9.44 (5.93 sf … 14.3 fs) |
-| Output driver rise time into 500 Ω + 5 pF | ns | 13.2 (10.2 fs … 17.7 sf) | 13.0 (10.2 fs … 17.3 sf) | 13.2 (10.2 fs … 17.8 sf) |
+| Output driver rise time into 5 pF | ns | 13.2 (10.2 fs … 17.7 sf) | 13.0 (10.2 fs … 17.3 sf) | 13.2 (10.2 fs … 17.8 sf) |
 
 ### Mismatch, temperature and supply
 
@@ -202,8 +202,8 @@ examples/tt-analog-testchip/crosscheck.sh <out> tt_um_latchworks_testchip <work 
    process. The op-amp is the `miller_opamp` starter circuit, whose inner nets are named (`ib`,
    `tail`, `x`, `o1`, `cz`, `fb`), so the pins connect to them by name. Its compensation capacitor
    and nulling resistor are replaced by the package's MIM capacitor and high-resistance poly (the
-   starter uses ideal parts). The resistor is 1.41 µm wide because the 0.35 µm one trips Magic's
-   `rpm.1` rule (a known exception in the package). The starter's load becomes the pad path.
+   starter uses ideal parts). The resistor is 1.41 µm wide because the 0.35 and 0.69 µm widths trip
+   Magic's `rpm.1` rule (and are now withheld in the package, with 1.41 µm as the default). The starter's load becomes the pad path.
 2. **Leaf layouts** from `generate_and_verify_layout`, each DRC and LVS clean.
 3. **Composition** also from `generate_and_verify_layout`, with `useSavedBlocks` (each block's saved
    layout) and `blockRows`: the oscillator's dividers in two rows over the ring and the driver, and
@@ -219,8 +219,7 @@ examples/tt-analog-testchip/crosscheck.sh <out> tt_um_latchworks_testchip <work 
 
 ### Bugs in Latchworks this chip found (all fixed)
 
-Each fix has a unit test, except `cli sim --post-layout` using the saved layout, which only this
-chip's post-layout runs exercise.
+Each fix has an automated test:
 
 - The chip circuit left out only the top cell's testbench parts: a block's own off-chip
   capacitor and loop probe reached the LVS schematic (Netgen saw three ideal capacitors).

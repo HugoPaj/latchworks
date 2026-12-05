@@ -475,16 +475,23 @@ export function sidewallCoupling(couplingCap: number, offset: number | undefined
  */
 export function overWells<W extends { box: Box; net: string }>(box: Box, wells: W[]): { well: W; net: string; box: Box; areaUm2: number; edgeUm: number }[] {
   const out: { well: W; net: string; box: Box; areaUm2: number; edgeUm: number }[] = [];
+  const seen: Box[] = [];
   for (const w of wells) {
     const o = intersect(box, w.box);
     if (!o) continue;
-    const within = (v: number, lo: number, hi: number) => v >= lo && v <= hi;
-    let edge = 0;
-    if (within(box.y1, w.box.y1, w.box.y2)) edge += o.x2 - o.x1;
-    if (within(box.y2, w.box.y1, w.box.y2)) edge += o.x2 - o.x1;
-    if (within(box.x1, w.box.x1, w.box.x2)) edge += o.y2 - o.y1;
-    if (within(box.x2, w.box.x1, w.box.x2)) edge += o.y2 - o.y1;
-    out.push({ well: w, net: w.net, box: w.box, areaUm2: ((o.x2 - o.x1) * (o.y2 - o.y1)) / 1e6, edgeUm: edge / 1000 });
+    // Overlapping N-well shapes must not count the same wire area or edge twice.
+    const fresh = seen.length ? subtractBoxes(o, seen) : [o];
+    seen.push(o);
+    if (!fresh.length) continue;
+    let area = 0, edge = 0;
+    for (const f of fresh) {
+      area += (f.x2 - f.x1) * (f.y2 - f.y1);
+      if (f.y1 === box.y1) edge += f.x2 - f.x1;
+      if (f.y2 === box.y2) edge += f.x2 - f.x1;
+      if (f.x1 === box.x1) edge += f.y2 - f.y1;
+      if (f.x2 === box.x2) edge += f.y2 - f.y1;
+    }
+    out.push({ well: w, net: w.net, box: w.box, areaUm2: area / 1e6, edgeUm: edge / 1000 });
   }
   return out;
 }

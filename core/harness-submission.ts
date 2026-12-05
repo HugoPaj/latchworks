@@ -93,8 +93,8 @@ export function harnessSubmissionProblems(layout: LayoutCell, pdk: Pdk, top = la
     if (gaps) out.push({ id: "analog", message: `The analog pins wired are ${wired.map((k) => `${h.analogPrefix}${k}]`).join(", ")}; the shuttle connects them from ${h.analogPrefix}0] up, without gaps. Wire them in order, then place the core in the harness again.` });
     if (usable !== undefined && wired[wired.length - 1] >= usable) out.push({ id: "analog", message: `${h.analogPrefix}${wired[wired.length - 1]}] is wired, but the shuttle connects only the first ${usable} analog pins to pads. Use ${h.analogPrefix}0] to ${h.analogPrefix}${usable - 1}], then place the core in the harness again.` });
   }
+  const flat = flattenLayout(layout);
   if (h.forbiddenLayers?.length) {
-    const flat = flattenLayout(layout);
     const used = new Set([...flat.shapes.map((s) => s.layer), ...flat.pins.map((p) => p.layer)]);
     for (const l of h.forbiddenLayers) if (used.has(l as never)) out.push({ id: "layers", message: `The layout draws on ${LAYER[l as keyof typeof LAYER]?.label ?? l}, which the shuttle keeps for its own power grid. Route that wiring on a lower layer (or generate the core with fewer metal layers), then place it again.` });
   }
@@ -103,12 +103,11 @@ export function harnessSubmissionProblems(layout: LayoutCell, pdk: Pdk, top = la
     const loose = h.pins.filter((p) => h.tie!.pins.some((pre) => p.name.startsWith(pre)) && !layout.harness!.connections[p.name] && !tied.has(p.name)).map((p) => p.name);
     if (loose.length) out.push({ id: "tie", message: `${loose.length} output pin${loose.length > 1 ? "s are" : " is"} left floating (${loose.slice(0, 4).join(", ")}${loose.length > 4 ? ", ..." : ""}); the shuttle asks for unused ones tied to ${h.tie.net}. Place the core in the harness again with tie-offs on, then export again.` });
   }
-  const names = [layout.name === top ? top : top, ...Object.keys(layout.library ?? {})];
+  const names = [top, ...Object.keys(layout.library ?? {})];
   const badNames = names.filter((n) => !CELL_CHARS.test(n));
   if (badNames.length) out.push({ id: "cells", message: `Cell name${badNames.length > 1 ? "s" : ""} ${badNames.join(", ")} hold characters the foundry does not take (only letters, digits, "_", "$" and "-"). Rename ${badNames.length > 1 ? "them" : "it"}, then export again.` });
   const d = h.die;
   const area: Box = { x1: d[0], y1: d[1], x2: d[2], y2: d[3] };
-  const flat = flattenLayout(layout);
   const drawn: Box[] = [...flat.shapes.filter((x) => x.layer !== "BOUNDARY"), ...flat.pins];
   const fb = drawn.length ? bboxOf(drawn) : flat.bbox;
   if (fb.x1 < area.x1 || fb.y1 < area.y1 || fb.x2 > area.x2 || fb.y2 > area.y2) out.push({ id: "outline", message: `Shapes reach outside the ${h.label} (${(fb.x1 / 1000).toFixed(2)}, ${(fb.y1 / 1000).toFixed(2)})–(${(fb.x2 / 1000).toFixed(2)}, ${(fb.y2 / 1000).toFixed(2)}) µm. Place the core in the harness again, then export again.` });

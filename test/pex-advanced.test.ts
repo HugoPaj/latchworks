@@ -14,7 +14,7 @@ import type { Pdk } from "../core/pdk.ts";
 import { backAnnotate, extractParasiticSubckt, netParasitics, pexOnlyNets, type ParasiticTech } from "../core/pex.ts";
 import { distributedNet } from "../core/pex-distributed.ts";
 import { applyLdeToLine, bsim4InvSa, extractLde, ldeParamsOf, ldeValues, lengthSuffix, wpeIntegrals, wpeOfGates } from "../core/pex-lde.ts";
-import { overlapCapacitance, overlapDensity, subtractBoxes, unshieldedRun } from "../core/pex-overlap.ts";
+import { edgeFringe, overlapCapacitance, overlapDensity, overWells, sidewallCoupling, subtractBoxes, unshieldedRun } from "../core/pex-overlap.ts";
 import { computeFastNetParasitics, couplingKey, updateFastNetParasitics } from "../core/pex-budget.ts";
 import { comparePrePostCorners } from "../core/pex-corners.ts";
 import { buildMagicPexJob, magicPexAvailable, MAGIC_PEX_OUT, readMagicPexNetlist, readMagicPexRun, readSignoffRun, SIGNOFF_PEX_VIEW, signoffChecks } from "../core/signoff.ts";
@@ -671,4 +671,54 @@ test("pre vs post across corners: each measurement's worst corner and the overal
   assert.equal(r.measurements[0].name, "delay", "worst first");
   assert.match(r.summary, /Over 3 corners, 2 of 3 measurements degrade.*delay at Slow \(40\.0 %\)/);
   assert.match(comparePrePostCorners([]).summary, /Nothing to compare/);
+});
+
+// ---------- side overlap, fringe shielding, sidewall offset and well plates ----------
+
+test("overWells subtracts overlapping N-well regions so wire area and edge are never double-counted", () => {
+  const wire = { x1: 0, y1: 0, x2: 10_000, y2: 2000 }; // 20 µm², perimeter 24 µm
+  const wells = [
+    { id: "w1", net: "vdd", box: { x1: -1000, y1: -1000, x2: 6000, y2: 3000 } },
+    { id: "w2", net: "vdd", box: { x1: 4000, y1: -1000, x2: 11_000, y2: 3000 } },
+  ];
+  const got = overWells(wire, wells);
+  assert.equal(got.length, 2);
+  close(got.reduce((a, w) => a + w.areaUm2, 0), 20, 1e-9);
+  close(got.reduce((a, w) => a + w.edgeUm, 0), 24, 1e-9);
+  // A completely redundant second well adds nothing.
+  const dup = overWells(wire, [wells[0], { id: "w3", net: "vdd", box: { x1: 0, y1: 0, x2: 6000, y2: 2000 } }]);
+  assert.equal(dup.length, 1);
+  close(dup[0].areaUm2, 12, 1e-9);
+});
+
+test("edgeFringe couples an edge to plates below, shields substrate fringe, and honours intermediate-layer and same-layer shields", () => {
+  const tech: ParasiticTech = {
+    layers: {
+      MET1: { areaCap: 40, fringeCap: 30 },
+      MET2: { areaCap: 25, fringeCap: 35 },
+      MET3: { areaCap: 15, fringeCap: 30 },
+    },
+    overlapCap: { "MET3/MET1": 25, "MET3/MET2": 50, "MET2/MET1": 50 },
+    sideOverlapCap: { "MET3/MET1": 40, "MET3/MET2": 50 },
+    fringeHalo: 4,
+  };
+  const m3 = { id: "m3", layer: "MET3" as const, net: "a", box: { x1: 0, y1: 0, x2: 10_000, y2: 1000 } };
+  const m1 = { id: "m1", layer: "MET1" as const, net: "b", box: { x1: 0, y1: 1500, x2: 10_000, y2: 3500 } };
+  const unshielded = edgeFringe([m3, m1], tech);
+  const cAB = unshielded.pairs.get("a\u0000b") ?? 0;
+  assert.ok(cAB > 0, "MET3 edge couples to MET1 plate within fringeHalo");
+  assert.ok((unshielded.substrate.get("m3") ?? 0) > 0, "MET1 below shields part of MET3's substrate fringe");
+  // A MET2 shield covering the whole corridor between MET3 and MET1 blocks the direct MET3/MET1 coupling.
+  const shield = { id: "m2", layer: "MET2" as const, net: "vdd", box: { x1: 0, y1: 1000, x2: 10_000, y2: 4000 } };
+  const shielded = edgeFringe([m3, m1, shield], tech);
+  assert.equal(shielded.pairs.get("a\u0000b") ?? 0, 0, "intermediate MET2 shields MET3 from MET1");
+  assert.ok((shielded.pairs.get("a\u0000vdd") ?? 0) > 0, "MET3 couples to the MET2 shield instead");
+  // A same-layer neighbour right against MET3's north edge turns it into an interior boundary (no coupling across it).
+  const abut = { id: "m3b", layer: "MET3" as const, net: "a", box: { x1: 0, y1: 1000, x2: 10_000, y2: 2000 } };
+  const abutted = edgeFringe([m3, m1, abut], tech, { sources: [m3] });
+  assert.equal(abutted.pairs.get("a\u0000b") ?? 0, 0, "an abutting same-layer piece removes the edge");
+  // sidewallCoupling scales as (smin + offset) / (gap + offset) and equals couplingCap * open at smin.
+  close(sidewallCoupling(100, 0.2, 300, 300, 5000), 500, 1e-9);
+  close(sidewallCoupling(100, 0.2, 300, 800, 5000), 500 * (500 / 1000), 1e-9);
+  close(sidewallCoupling(100, undefined, 300, 600, 5000), 250, 1e-9);
 });

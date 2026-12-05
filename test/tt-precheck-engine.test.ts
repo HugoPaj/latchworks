@@ -25,7 +25,7 @@ import { precheckMissing, runTtPrecheck, type TtPrecheckResult } from "../tools/
 
 const required = process.env.LATCHWORKS_TT_PRECHECK_REQUIRED === "1";
 const PDKS = ["sky130", "gf180mcu"];
-const missing = PDKS.flatMap((id) => precheckMissing(id));
+const missing = [...new Set(PDKS.flatMap((id) => precheckMissing(id)))];
 if (missing.length && required) throw new Error(`LATCHWORKS_TT_PRECHECK_REQUIRED=1 but Tiny Tapeout's precheck is not ready: ${missing.join("; ")}. Run node tools/tt-precheck.ts setup and put magic and klayout on PATH.`);
 const skip = missing.length ? `Tiny Tapeout's precheck is not installed (${missing.join("; ")})` : false;
 
