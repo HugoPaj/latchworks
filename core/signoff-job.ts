@@ -9,7 +9,7 @@ import { buildNetlist, type Circuit, type DeviceInstance, type Subcircuit } from
 import { fingerKey, findDevice, lvsNaming } from "./pdk.ts";
 import { chipCore, padRingCircuit } from "./pad-ring.ts";
 import { harnessCircuit } from "./harness.ts";
-import { flattenLayout, refBoxOf } from "./layout-spatial.ts";
+import { flattenLayout } from "./layout-spatial.ts";
 import { foundryCellsOf, foundryGdsBytes } from "./foundry-cells.ts";
 import type { Pdk, PdkSignoffTool } from "./pdk.ts";
 import {
@@ -150,6 +150,15 @@ function templateModel(template: string): string | null {
  * (`layout.signoff.klayoutLvs.elements`, e.g. "M" for transistors).
  */
 export function klayoutLvsSchematicNetlist(circuit: Circuit, pdk: Pdk, cell: string, ports: string[]): string {
+  return klayoutElementNetlist(lvsSchematicNetlist(circuit, pdk, cell, ports), pdk, cell);
+}
+
+/**
+ * A netlist with each PDK device's subcircuit call ("X") turned into the element the package's
+ * KLayout LVS reader expects (`layout.signoff.klayoutLvs.elements`): the CDL form the foundry's
+ * deck reads. Wrappers it needs go before the subcircuit `before` (default: the first one).
+ */
+export function klayoutElementNetlist(text: string, pdk: Pdk, before?: string): string {
   const elements = pdk.layout?.signoff?.klayoutLvs?.elements ?? {};
   const letter = new Map<string, string>();
   for (const d of pdk.devices) {
@@ -177,7 +186,7 @@ export function klayoutLvsSchematicNetlist(circuit: Circuit, pdk: Pdk, cell: str
     }
     return `X${words[0]} ${nets.join(" ")} ${name}`;
   };
-  const lines = lvsSchematicNetlist(circuit, pdk, cell, ports)
+  const lines = text
     .split("\n")
     .map((line) => {
       // An ideal R, C or L ("R1 a b 2k") gets a model name of its own, so a reader that keys
@@ -207,7 +216,8 @@ export function klayoutLvsSchematicNetlist(circuit: Circuit, pdk: Pdk, cell: str
     });
   if (!wrappers.size) return lines.join("\n");
   // The wrappers go before the cell's own subcircuit.
-  const head = lines.findIndex((l) => new RegExp(`^\\.subckt\\s+${cell}(\\s|$)`, "i").test(l));
+  const at = lines.findIndex((l) => (before ? new RegExp(`^\\.subckt\\s+${before}(\\s|$)`, "i") : /^\.subckt\b/i).test(l));
+  const head = at < 0 ? 0 : at;
   const defs = [...wrappers].flatMap(([body, name]) => {
     const n = body.split(/\s+/).filter((w) => /^t\d+$/.test(w)).length;
     return [`.subckt ${name} ${Array.from({ length: n }, (_, i) => `t${i + 1}`).join(" ")}`, body, `.ends ${name}`];
@@ -318,9 +328,10 @@ export function boxedDeviceCircuit(circuit: Circuit, pdk: Pdk): Circuit {
  */
 export function signoffFoundryCells(layout: LayoutCell, declared?: { pdk: Pdk; check: SignoffCheck }): SignoffFoundryCell[] {
   const out: SignoffFoundryCell[] = [];
-  for (const r of layout.refs ?? []) {
-    const def = layout.library?.[r.cell];
-    if (!def?.foundry || def.foundry.drawn) continue;
+  // Every placement, also one inside a placed block (a bipolar of a block in a chip's core: `CORE/XHBT/Q1`).
+  for (const o of flattenLayout(layout).opaque ?? []) {
+    const def = { foundry: o.foundry };
+    if (def.foundry.drawn) continue;
     const dev = def.foundry.device;
     const byDevice = declared && dev ? declared.pdk.layout?.devices?.[dev]?.foundryFindings?.[declared.check] : undefined;
     const byCell = declared ? declared.pdk.layout?.cells?.[def.foundry.cell]?.foundryFindings?.[declared.check] : undefined;
@@ -335,7 +346,7 @@ export function signoffFoundryCells(layout: LayoutCell, declared?: { pdk: Pdk; c
       : byDevice
         ? { count: byDevice.count, rules: [...byDevice.rules] }
         : undefined;
-    out.push({ id: r.id, structure: def.foundry.structure, box: refBoxOf(r, def.bbox), place: { x: r.x, y: r.y, ...(r.rot ? { rot: r.rot } : {}), ...(r.mirror ? { mirror: true } : {}) }, ...(expected ? { expected } : {}) });
+    out.push({ id: o.id, structure: def.foundry.structure, box: o.bbox, place: { x: o.x, y: o.y, ...(o.rot ? { rot: o.rot } : {}), ...(o.mirror ? { mirror: true } : {}) }, ...(expected ? { expected } : {}) });
   }
   return out;
 }
@@ -523,6 +534,7 @@ export function buildSignoffJob(check: SignoffCheck, input: SignoffInput): Signo
     return {
       ...chip,
       coreReport: KLAYOUT_CORE_REPORT,
+      ...(t.mergedTies?.length ? { mergedTies: [...t.mergedTies] } : {}),
       files: [...chip.files, { name: coreVars.gds, base64: toBase64(exportGds(core, { pdk, flatten: true })) }, { name: coreVars.schematic, text: klayoutLvsSchematicNetlist(withDummies(input.circuit, dummies), pdk, coreCell, core.ports) }],
       steps: [{ tool: "klayout", args: ["-b", "-r", `{tech}/${t.file}`, ...coreRd], env: toolEnv(t) }, step],
       outputs: [...chip.outputs, KLAYOUT_CORE_REPORT],

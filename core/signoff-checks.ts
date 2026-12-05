@@ -126,6 +126,8 @@ export interface SignoffJob {
   foundryCells?: SignoffFoundryCell[];
   /** KLayout LVS of a chip: the core alone is compared first, into this report file, so the result can say whether the core matches. */
   coreReport?: string;
+  /** KLayout LVS of a chip: the ring cells' tie devices that may differ by how they merge (`klayoutLvs.mergedTies`). */
+  mergedTies?: string[];
   /**
    * LVS: the layout's dummy transistors (gate, source, drain and bulk on one net) written into the
    * schematic netlist the deck compares, as the dummies a designer puts in a schematic. None of

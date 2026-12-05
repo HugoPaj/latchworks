@@ -165,10 +165,14 @@ whose findings depend on its neighbours records them on the cell itself
 coordinates (`cellLocalBox` turns a run's box back; IHP's supply pads under Magic DRC) and
 `devices`, KLayout LVS device differences by class with the layout's and the schematic's values
 (`klayoutLvsDeviceDifferences` reads them from the lvsdb, `lvsDeviceRecord` matches the layout
-side inside the placement and the schematic side from the records, each exactly; IHP's merged
-substrate ties of the supply pads). A KLayout LVS chip run whose core matches and whose every
-device difference is recorded is clean; anything else fails with expected against found. The
-records hold for the ring the engine test draws, and its three wrong rings fail both decks. A cell with `upright` refuses a quarter turn
+side inside the placement and the schematic side from the records, each exactly; IHP's ground
+pad's antenna diode). The ring's substrate ties, which the deck merges where ring cells abut
+(so their perimeter, and which cell holds them, depend on the ring), are not recorded: a tie
+device of `signoff.klayoutLvs.mergedTies` inside a ring cell pairs with a schematic tie of its
+class whose area is within 1 %, on any ring. A KLayout LVS chip run whose core matches and whose
+every device difference is recorded or such a tie is clean; anything else fails with expected
+against found. The engine test's ring and the IHP test chip's pass, and the test's three wrong
+rings fail both decks. A cell with `upright` refuses a quarter turn
 (`refuseQuarterTurn`), and `deviceOrientationNote` says so before (properties panel, the layout's
 side panel, MCP `get_pdk_devices`). A `withheld` value simulates with a warning
 (`withheldValueWarning`: checks and netlist) and stays an error for layout, sign-off and the

@@ -330,9 +330,9 @@ export function readSignoffRun(job: SignoffJob, run: SignoffRun): SignoffReport 
     // The package may record the device differences the foundry's own cells give in the full chip
     // (substrate ties that merge where ring cells abut): when the core matches and every device
     // difference is exactly a recorded one, the chip passes.
-    const recorded = (job.foundryCells ?? []).some((c) => c.expected?.devices?.length);
+    const recorded = (job.foundryCells ?? []).some((c) => c.expected?.devices?.length) || !!job.mergedTies?.length;
     const devs = recorded ? klayoutLvsDeviceDifferences(text) : null;
-    const rec = devs ? lvsDeviceRecord(devs, job.foundryCells ?? []) : null;
+    const rec = devs ? lvsDeviceRecord(devs, job.foundryCells ?? [], job.mergedTies ?? []) : null;
     const unexplained = devs ? klayoutLvsUnexplainedNets(text, Math.max(0, devs.schematic.length - 1)) : 0;
     if (rec && core.done && core.clean && devs!.layout.length && !rec.differences.length && unexplained === 0)
       return {
@@ -340,8 +340,8 @@ export function readSignoffRun(job: SignoffJob, run: SignoffRun): SignoffReport 
         status: "ran",
         clean: true,
         findings: r.findings.map((f) => ({ ...f, foundryRecorded: true, fix: "Nothing to do: this difference follows from device differences the package records inside the foundry's pad cells, and the run matched that record exactly." })),
-        summary: `${job.title}: the chip matches the schematic, apart from ${devs!.layout.length} device difference${devs!.layout.length === 1 ? "" : "s"} inside the foundry's cells that the package records.`,
-        note: `${coreWords}. In the full chip the foundry's pad cells give exactly the device differences the package records (${rec.matched.join("; ")}): the foundry's own, from its cells as they abut, so the check passes. KLayout pairs nets by their devices, so the net differences it also lists (${r.findings.filter((f) => !/devices? (are|is) connected/.test(f.message)).length}) follow from those devices and are not held to a record one by one. ${ring} A run with any other device difference fails.`,
+        summary: `${job.title}: the chip matches the schematic, apart from ${devs!.layout.length} device difference${devs!.layout.length === 1 ? "" : "s"} inside the foundry's cells that the package records${rec.merged ? " or that are the ring's merged substrate ties" : ""}.`,
+        note: `${coreWords}. In the full chip the foundry's pad cells give exactly the device differences the package records${rec.merged ? ", or ties merged where the ring cells abut (each with the area of a schematic tie of its class, within 1 %; only how the deck measures a merged tie's perimeter differs)" : ""} (${rec.matched.join("; ")}): the foundry's own, from its cells as they abut, so the check passes. KLayout pairs nets by their devices, so the net differences it also lists (${r.findings.filter((f) => !/devices? (are|is) connected/.test(f.message)).length}) follow from those devices and are not held to a record one by one. ${ring} A run with any other device difference fails.`,
       };
     const recordNote = rec && rec.differences.length ? ` The device differences are not what the package records for the foundry's cells (${rec.differences.join("; ")}).` : unexplained > 0 ? ` The chip has ${unexplained} net difference${unexplained === 1 ? "" : "s"} not explained by the recorded foundry-cell device differences (an open or short in the pad ring).` : "";
     const where = klayoutLvsDifferencesInFoundryCells(text, job.foundryCells ?? []);
@@ -587,10 +587,14 @@ export function klayoutLvsUnexplainedNets(text: string, allowedSchOnly = 0): num
  * cells (`SignoffFoundryCell.expected.devices`): each differing layout device must lie in a
  * placement whose record has a device of that class with exactly those values, each recorded
  * one found once, and the differing schematic devices must be exactly the recorded schematic
- * sides. `differences` says what does not match.
+ * sides. A tie device of `mergedTies` (the package's `klayoutLvs.mergedTies`) inside a foundry
+ * cell that no record matches pairs instead with a schematic tie of its class whose area is
+ * within 1 % (`merged` counts them): the ring's substrate tie, merged where its cells abut.
+ * `differences` says what does not match.
  */
-export function lvsDeviceRecord(found: KlayoutDeviceDifferences, cells: SignoffFoundryCell[]): { differences: string[]; matched: string[] } {
+export function lvsDeviceRecord(found: KlayoutDeviceDifferences, cells: SignoffFoundryCell[], mergedTies: string[] = []): { differences: string[]; matched: string[]; merged: number } {
   const differences: string[] = [], matched: string[] = [];
+  let merged = 0;
   const left = new Map(cells.filter((c) => c.expected?.devices?.length).map((c) => [c.id, [...c.expected!.devices!]]));
   const same = (want: Record<string, number>, got: Record<string, number>) => Object.entries(want).every(([k, v]) => got[k] !== undefined && Math.abs(got[k] - v) <= 1e-9 * Math.max(1, Math.abs(v)));
   const vals = (p: Record<string, number>) => Object.entries(p).map(([k, v]) => `${k}=${v}`).join(" ") || "none";
@@ -603,6 +607,18 @@ export function lvsDeviceRecord(found: KlayoutDeviceDifferences, cells: SignoffF
     }
     const list = left.get(c.id) ?? [];
     const k = list.findIndex((w) => w.device === d.device && same(w.layout, d.values));
+    // A tie of the ring merged across abutting cells: it pairs with a schematic tie of its class
+    // whose area is within 1 % of its own (its perimeter is measured over the merged shape).
+    const area = (v: Record<string, number>) => v.A ?? v.a;
+    const tie = k < 0 && mergedTies.includes(d.device) && area(d.values) !== undefined
+      ? schematic.findIndex((x) => x.device === d.device && area(x.values) !== undefined && (x.values.m ?? 1) === (d.values.m ?? 1) && Math.abs(area(x.values)! - area(d.values)!) <= 0.01 * Math.max(Math.abs(area(x.values)!), Math.abs(area(d.values)!)))
+      : -1;
+    if (tie >= 0) {
+      const x = schematic.splice(tie, 1)[0];
+      merged++;
+      matched.push(`${c.id} (${c.structure}): ${d.device} merged across abutting ring cells, layout ${vals(d.values)} against schematic ${vals(x.values)}`);
+      continue;
+    }
     if (k < 0) {
       differences.push(`${c.id} (${c.structure}): a ${d.device} device with ${vals(d.values)}, which the package does not record there`);
       continue;
@@ -621,7 +637,7 @@ export function lvsDeviceRecord(found: KlayoutDeviceDifferences, cells: SignoffF
     const c = cells.find((x) => x.id === id)!;
     for (const w of list) differences.push(`${id} (${c.structure}): the package records a ${w.device} device with layout ${vals(w.layout)} against schematic ${vals(w.schematic)}, which the run did not find`);
   }
-  return { differences, matched };
+  return { differences, matched, merged };
 }
 
 /**

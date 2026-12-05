@@ -808,6 +808,13 @@ foundry's cell ...") and counted apart from the user's own; they still make the 
 deck's reader expects (IHP: `ptap1` and `ntap1` are written as `R` so the reader keeps the
 CDL's substrate ties).
 
+`signoff.klayoutLvs.mergedTies` names the ring cells' tie devices (IHP: `["ptap1", "ntap1"]`).
+Where ring cells abut, IHP's deck extracts their substrate ties as one merged device, placed in
+one of them, whose perimeter is measured over the merged shape and so is not the CDL's per-cell
+value; which cells merge depends on the ring. On a chip, a difference in such a device inside a
+ring cell passes when a schematic tie of the same class (and multiplier) has its area within
+1 %, whatever the arrangement; a tie with no such partner, or one outside the ring cells, fails.
+
 What each part does with a chip (`LayoutCell.chip`): the core is a placed cell (`CORE`), and
 the cell's layout is the chip, saved with the project (Remove puts the core back). Built-in
 LVS compares the core with the schematic and checks the ring's wiring (`core/chip-ring.ts`:
@@ -821,24 +828,24 @@ seal ring; the foundry decks get the GDS flattened with the pads as the foundry'
 
 #### Recorded findings inside foundry cells (`cells.<id>.foundryFindings`)
 
-Some findings of a deck inside a foundry cell depend on what abuts it: IHP's Magic DRC flags
-its I/O supply cells where their layers meet a neighbour's, and its KLayout LVS measures the
-substrate tie of a supply pad merged with its neighbours' and compares it with the CDL's value
-for the cell alone. A package records those per cell and per check, exactly:
+Some findings of a deck inside a foundry cell are the foundry's own: IHP's Magic DRC flags
+its I/O supply cells where their layers meet a neighbour's, and its KLayout LVS extracts the
+core ground pad's antenna diode at an area its CDL rounds. A package records those per cell and
+per check, exactly (merged substrate ties are matched by area instead: `mergedTies` above):
 
 ```json
 "io_vdd": { "...": "...",
   "foundryFindings": {
     "drc-magic": { "findings": [{ "rule": "Can't overlap those layers", "box": [0, 65000, 340, 87330] }, { "rule": "Can't overlap those layers", "box": [79665, 65000, 80000, 87330] }],
                    "note": "Where it was recorded, and why it is the foundry's own" },
-    "lvs-klayout": { "devices": [{ "device": "ptap1", "layout": { "A": 243.2736, "P": 1614.214 }, "schematic": { "A": 242.835, "P": 252.8 } }],
+    "lvs-klayout": { "devices": [{ "device": "dantenna", "layout": { "A": 35.0028, "P": 58.08, "m": 2 }, "schematic": { "A": 35.003, "P": 58.08, "m": 2 } }],
                      "note": "..." } } }
 ```
 
 `findings` are boxes in the cell's own coordinates (nm, as drawn for the south side); a run
 passes a placement only when it finds exactly those there, each once (the box turned with the
 placement; `cellLocalBox`), and nothing else inside or outside the cell. `devices` are KLayout
-LVS device differences inside a placement: the class (`ptap1`) with the layout's values (as
+LVS device differences inside a placement: the class (`dantenna`) with the layout's values (as
 extracted, inside that placement) and the schematic's values, matched exactly (relative 1e-9);
 a chip whose core compares clean and whose every device difference is one of those records is
 clean, the net differences KLayout lists alongside following from them, and the report says

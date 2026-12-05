@@ -22,6 +22,8 @@ import { SHUTTLE_TEMPLATES, runTapeoutPrecheck } from "../core/digital-flow.ts";
 import type { Project } from "../core/model/types.ts";
 import type { Pdk } from "../core/pdk.ts";
 import { provideStandIns } from "./fixtures/foundry-standin.ts";
+import { foundryCellLayout } from "../core/foundry-cells.ts";
+import type { LayoutCell } from "../core/layout.ts";
 
 const sky = loadPdk("sky130");
 const ihp = loadPdk("ihp-sg13g2");
@@ -438,4 +440,38 @@ test("KLayout LVS device differences recorded inside foundry cells: read from th
   assert.match(lvsDeviceRecord(klayoutLvsDeviceDifferences(db(243.2736, 242.835, 5000))!, cells).differences.join(" "), /outside the foundry's cells/);
   // nothing found where the package records one
   assert.match(lvsDeviceRecord({ layout: [], schematic: [] }, cells).differences[0], /which the run did not find/);
+});
+
+test("a foundry cell inside a placed block is a placement of the chip for sign-off: its findings are held to the package's record", () => {
+  const npn = foundryCellLayout(ihp, "npn13G2");
+  const box = { x1: -10_000, y1: -10_000, x2: 10_000, y2: 10_000 };
+  const cell = (name: string, refs: LayoutCell["refs"], library: LayoutCell["library"]): LayoutCell => ({ ...npn, name, foundry: undefined, shapes: [{ id: `b${name}`, layer: "BOUNDARY", ...box, role: "cell" }], pins: [], ports: [], refs, library, bbox: box });
+  const block = cell("blk", [{ id: "Q1", cell: npn.name, x: 1000, y: 0, rot: 0 }], { [npn.name]: npn });
+  const top = cell("top", [{ id: "X1", cell: "blk", x: 50_000, y: 20_000, rot: 90 }], { blk: block, [npn.name]: npn });
+  const cells = signoffFoundryCells(top, { pdk: ihp, check: "drc-magic" });
+  assert.equal(cells.length, 1);
+  assert.equal(cells[0].id, "X1/Q1");
+  assert.deepEqual(cells[0].expected, { count: 4, rules: ["LU.d, LU.d1"] }, "the package's record for npn13G2");
+  // its box is where the block puts it: turned a quarter with the block
+  const [x1, y1, x2, y2] = ihp.layout!.cells!.npn13G2.bbox;
+  assert.deepEqual(cells[0].box, { x1: 50_000 - y2, y1: 20_000 + 1000 + x1, x2: 50_000 - y1, y2: 20_000 + 1000 + x2 });
+});
+
+test("KLayout LVS ring ties merged across abutting cells: paired with a schematic tie of their class by area within 1 %, on any ring", () => {
+  const found = (layoutA: number, schematicA: number, x = 150, device = "ptap1") => ({ layout: [{ device, values: { A: layoutA, P: 900 }, at: { x, y: 200 } }], schematic: [{ device, values: { A: schematicA, P: 120 } }] });
+  // no record for this ring's cells: the tie pairs by its area (the perimeter of the merged shape differs)
+  const cells = [{ id: "PAD_W1", structure: "pad", box: { x1: 0, y1: 0, x2: 1000, y2: 1000 } }];
+  const ok = lvsDeviceRecord(found(243.2736, 242.835), cells, ["ptap1", "ntap1"]);
+  assert.deepEqual(ok.differences, []);
+  assert.equal(ok.merged, 1);
+  assert.match(ok.matched[0], /^PAD_W1 \(pad\): ptap1 merged across abutting ring cells, layout A=243\.2736 P=900 against schematic A=242\.835 P=120$/);
+  // without the package naming the class, more than 1 % apart, another class, or outside the cells: each fails
+  assert.match(lvsDeviceRecord(found(243.2736, 242.835), cells).differences.join(" "), /which the package does not record there/);
+  assert.match(lvsDeviceRecord(found(250, 242.835), cells, ["ptap1"]).differences.join(" "), /which the package does not record there/);
+  assert.match(lvsDeviceRecord(found(243.2736, 242.835, 150, "dantenna"), cells, ["ptap1"]).differences.join(" "), /a dantenna device/);
+  assert.match(lvsDeviceRecord(found(243.2736, 242.835, 5000), cells, ["ptap1"]).differences.join(" "), /outside the foundry's cells/);
+  // a recorded difference still matches its record first
+  const recorded = [{ ...cells[0], expected: { count: 1, rules: ["ptap1"], devices: [{ device: "ptap1", layout: { A: 243.2736, P: 900 }, schematic: { A: 242.835, P: 120 } }] } }];
+  const r = lvsDeviceRecord(found(243.2736, 242.835), recorded, ["ptap1"]);
+  assert.deepEqual([r.differences, r.merged], [[], 0]);
 });

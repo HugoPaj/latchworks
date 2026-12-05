@@ -39,6 +39,7 @@ export {
   buildSignoffJob,
   deviceLvsVariables,
   klayoutLvsSchematicNetlist,
+  klayoutElementNetlist,
   lvsBlackBoxDecls,
   lvsBlackBoxes,
   lvsBlackBoxLef,

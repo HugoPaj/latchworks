@@ -755,6 +755,14 @@ export interface PdkSignoffTool {
    * otherwise drop (`{ "ptap1": "R" }`: the pad cells' substrate taps).
    */
   models?: Record<string, string>;
+  /**
+   * KLayout LVS of a chip: the substrate and well tie devices of the foundry's ring cells
+   * (`["ptap1", "ntap1"]`). Where ring cells abut, the deck extracts their ties as one merged
+   * device whose perimeter (and, slightly, area) is not the CDL's per-cell value, and how they
+   * merge depends on the ring. A difference in such a device inside a ring cell passes when a
+   * schematic tie of the same class has its area within 1 %, whatever the ring's arrangement.
+   */
+  mergedTies?: string[];
 }
 
 export interface PdkLayout {
