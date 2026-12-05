@@ -80,7 +80,8 @@ for (const id of listPdkIds()) {
 
   test(`${id}: the dirty-net update matches a full recomputation, in milliseconds`, () => {
     const base = computeFastNetParasitics(layout, tech, { env: { pdk } });
-    const edited = withWire(layout, "out", 40_000);
+    // Long enough that its far end lies beyond the reach of the package's fringe halo.
+    const edited = withWire(layout, "out", layout.bbox.x2 - layout.bbox.x1 + 40_000);
     const inc = updateFastNetParasitics(base, edited, [], tech, { env: { pdk } });
     assert.equal(inc.mode, "incremental", inc.fallback);
     assert.ok(inc.recomputed.includes("out"));

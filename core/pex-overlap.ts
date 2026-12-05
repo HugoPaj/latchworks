@@ -249,3 +249,242 @@ export function unshieldedRun(a: Box, b: Box, others: Iterable<Box>): { gap: num
   const open = intervals.reduce((n, [s, e]) => n + (e - s), 0);
   return { gap: c2 - c1, run: hi - lo, open, horizontal, intervals };
 }
+
+// Fringe from a wire's edges to the conductors beside it on other layers (side overlap), and
+// the substrate fringe those conductors, and the same layer's neighbours, take away. This is
+// the model of Magic's extractor (ExtCouple.c), driven only by what the package declares:
+//
+// - `sideOverlapCap["EDGE/PLATE"]` (aF/µm): an edge on EDGE couples to a plate on PLATE that
+//   lies outside it (above or below, on another net).
+// - `fringeHalo` (µm, Magic's `fringeshieldhalo`): the fringe field spreads out from the edge.
+//   A plate from dnear to dfar out takes (2/π)(atan(m·dfar) − atan(m·dnear)) of it, with
+//   m = 0.02 · the two layers' overlap density per µm; the same fraction (with m from the edge
+//   layer's area capacitance) is taken off the edge's fringe to the substrate when the plate
+//   lies below it, and a neighbour on the edge's own layer at d takes 1 − (2/π)atan(m·d) of
+//   that fringe and stops the search there. Without it (Magic's older model), only a plate
+//   right at the edge takes the fringe, all of it over the length it runs along the edge.
+//
+// An edge with metal of its own layer right against it is no edge (the wire goes on), so it
+// loses its fringe when either key is declared. Conductors on the layers between the edge and
+// the plate shield that part of the plate. Pure.
+
+export interface EdgeFringeResult {
+  /** Side-overlap coupling between nets (aF), keyed as `OverlapResult.pairs`. */
+  pairs: Map<string, number>;
+  /** Per piece id: the fringe to the substrate (aF) that plates below and neighbours take away. */
+  substrate: Map<string, number>;
+  /** Each coupling, edge piece to plate piece, with where it sits. */
+  couplings: { edge: string; plate: string; aF: number; x: number; y: number }[];
+}
+
+/** Whether the package declares the side-overlap model, and its halo (nm; null without one). */
+export function edgeFringeModel(tech: ParasiticTech | undefined): { halo: number | null } | null {
+  if (!tech?.sideOverlapCap && tech?.fringeHalo === undefined) return null;
+  return { halo: tech.fringeHalo !== undefined && tech.fringeHalo > 0 ? tech.fringeHalo * 1000 : null };
+}
+
+const fringeCapOf = (tech: ParasiticTech | undefined, l: LayerName) => tech?.layers?.[l]?.fringeCap ?? LAYER[l].fringeCap ?? 0;
+const spread = (x: number) => (2 / Math.PI) * Math.atan(x);
+
+type Side = "N" | "S" | "E" | "W";
+const SIDES: Side[] = ["N", "S", "E", "W"];
+
+/**
+ * Side-overlap coupling and the substrate fringe it (and the same layer's neighbours) takes
+ * away, for the edges of `sources` (default: every piece) against all `pieces`. Empty when the
+ * package declares no side-overlap model (`edgeFringeModel`). `levels` as in
+ * `overlapCapacitance`.
+ */
+export function edgeFringe(pieces: OverlapPiece[], tech: ParasiticTech | undefined, opts: { levels?: number; sources?: Iterable<OverlapPiece> } = {}): EdgeFringeResult {
+  const out: EdgeFringeResult = { pairs: new Map(), substrate: new Map(), couplings: [] };
+  const model = edgeFringeModel(tech);
+  if (!model) return out;
+  const levels = Math.max(1, Math.floor(opts.levels ?? ROUTING.length));
+  const level = new Map(ROUTING.map((l, i) => [l, i]));
+  const stack = pieces.filter((p) => level.has(p.layer));
+  const halo = model.halo;
+  // A plain grid over the pieces, with a stamp per piece so each one is listed once per query.
+  const cell = Math.max(2000, halo ?? 0);
+  const grid = new Map<number, number[]>();
+  const key = (i: number, j: number) => i * 1_000_003 + j;
+  stack.forEach((p, k) => {
+    for (let i = Math.floor(p.box.x1 / cell); i <= Math.floor(p.box.x2 / cell); i++)
+      for (let j = Math.floor(p.box.y1 / cell); j <= Math.floor(p.box.y2 / cell); j++) {
+        const list = grid.get(key(i, j));
+        if (list) list.push(k);
+        else grid.set(key(i, j), [k]);
+      }
+  });
+  const stamp = new Int32Array(stack.length).fill(-1);
+  let visit = 0;
+  const query = (q: Box): OverlapPiece[] => {
+    const found: OverlapPiece[] = [];
+    visit++;
+    for (let i = Math.floor(q.x1 / cell); i <= Math.floor(q.x2 / cell); i++)
+      for (let j = Math.floor(q.y1 / cell); j <= Math.floor(q.y2 / cell); j++)
+        for (const k of grid.get(key(i, j)) ?? []) {
+          if (stamp[k] === visit) continue;
+          stamp[k] = visit;
+          const b = stack[k].box;
+          if (b.x1 <= q.x2 && q.x1 <= b.x2 && b.y1 <= q.y2 && q.y1 <= b.y2) found.push(stack[k]);
+        }
+    return found;
+  };
+  const byLayer = new Map<LayerName, true>();
+  for (const p of stack) byLayer.set(p.layer, true);
+  const sideCap = tech?.sideOverlapCap ?? {};
+  // Per edge layer: the plate layers it sees (coupling or shielded from the substrate), each
+  // with the layers between, its side-overlap density and its falloff.
+  type Plate = { layer: LayerName; key: string; couples: boolean; below: boolean; between: LayerName[]; m: number };
+  const platesOf = new Map<LayerName, Plate[]>();
+  for (const a of byLayer.keys()) {
+    const la = level.get(a)!;
+    const list: Plate[] = [];
+    for (const l of byLayer.keys()) {
+      const lb = level.get(l)!;
+      if (l === a || Math.abs(lb - la) > levels) continue;
+      const key = `${a}/${l}`, couples = sideCap[key] !== undefined, below = lb < la;
+      if (!couples && !below) continue;
+      const between = [...byLayer.keys()].filter((x) => level.get(x)! > Math.min(la, lb) && level.get(x)! < Math.max(la, lb));
+      list.push({ layer: l, key, couples, below, between, m: 0.02 * overlapDensity(tech, below ? a : l, below ? l : a) });
+    }
+    platesOf.set(a, list);
+  }
+  for (const p of opts.sources ?? stack) {
+    const la = level.get(p.layer);
+    if (la === undefined) continue;
+    const fringe = fringeCapOf(tech, p.layer);
+    const mSub = 0.02 * areaCapOf(tech, p.layer);
+    const plates = platesOf.get(p.layer) ?? [];
+    let taken = 0;
+    const b = p.box;
+    // Everything near enough on each layer, looked up once per piece.
+    const h = Math.max(halo ?? 0, 1);
+    const around = { x1: b.x1 - h, y1: b.y1 - h, x2: b.x2 + h, y2: b.y2 + h };
+    const around_ = query(around);
+    const reach = halo ?? 1;
+    for (const s of SIDES) {
+      // In the edge's own frame: `a` along the edge, `o` out from it (Box x = along, y = out).
+      const horiz = s === "N" || s === "S";
+      const lo = horiz ? b.x1 : b.y1, hi = horiz ? b.x2 : b.y2;
+      const global = (a: number, o: number) => (s === "N" ? { x: a, y: b.y2 + o } : s === "S" ? { x: a, y: b.y1 - o } : s === "E" ? { x: b.x2 + o, y: a } : { x: b.x1 - o, y: a });
+      // Every conductor out beyond this edge, within reach, beside some of its length.
+      const same: { d: number; a1: number; a2: number }[] = [];
+      const side = new Map<LayerName, { q: OverlapPiece; r: Box }[]>();
+      for (const q of around_) {
+        if (q === p) continue;
+        const qb = q.box;
+        // Cheap rejection in place before the local box is made.
+        const a1 = horiz ? qb.x1 : qb.y1, a2 = horiz ? qb.x2 : qb.y2;
+        if (a2 <= lo || a1 >= hi) continue;
+        const f = s === "N" ? qb.y2 - b.y2 : s === "S" ? b.y1 - qb.y1 : s === "E" ? qb.x2 - b.x2 : b.x1 - qb.x1;
+        const n = s === "N" ? qb.y1 - b.y2 : s === "S" ? b.y1 - qb.y2 : s === "E" ? qb.x1 - b.x2 : b.x1 - qb.x2;
+        if (f <= 0 || n >= reach) continue;
+        const r: Box = { x1: a1, x2: a2, y1: n, y2: f };
+        if (q.layer === p.layer) same.push({ d: Math.max(0, r.y1), a1: Math.max(lo, r.x1), a2: Math.min(hi, r.x2) });
+        else {
+          const list = side.get(q.layer);
+          if (list) list.push({ q, r });
+          else side.set(q.layer, [{ q, r }]);
+        }
+      }
+      same.sort((x, y) => x.d - y.d);
+      // The same layer's nearest conductor out from each part of the edge.
+      let open: [number, number][] = [[lo, hi]];
+      const segs: { s: number; e: number; d: number | null }[] = [];
+      for (const c of same) {
+        if (!open.length) break;
+        const next: [number, number][] = [];
+        for (const [u, v] of open) {
+          const a = Math.max(u, c.a1), z = Math.min(v, c.a2);
+          if (z <= a) {
+            next.push([u, v]);
+            continue;
+          }
+          segs.push({ s: a, e: z, d: c.d });
+          if (u < a) next.push([u, a]);
+          if (z < v) next.push([z, v]);
+        }
+        open = next;
+      }
+      for (const [u, v] of open) segs.push({ s: u, e: v, d: null });
+      for (const g of segs) {
+        const len = (g.e - g.s) / 1000;
+        if (g.d === 0) {
+          // Metal of this layer right against it: not an edge.
+          taken += fringe * len;
+          continue;
+        }
+        if (halo !== null && g.d !== null) taken += fringe * (1 - spread((mSub * g.d) / 1000)) * len;
+        const box: Box = { x1: g.s, x2: g.e, y1: 0, y2: halo === null ? 1 : (g.d ?? halo) };
+        for (const { layer: l, key, couples, below, between, m } of plates) {
+          for (const { q, r: qr } of side.get(l) ?? []) {
+            const o = intersect(box, qr);
+            if (!o) continue;
+            const shields: Box[] = [];
+            for (const x of between) for (const w of side.get(x) ?? []) {
+              const c = intersect(o, w.r);
+              if (c) shields.push(c);
+            }
+            for (const r of shields.length ? subtractBoxes(o, shields) : [o]) {
+              const rl = (r.x2 - r.x1) / 1000;
+              if (rl <= 0) continue;
+              const dn = r.y1 / 1000, df = r.y2 / 1000;
+              const cfrac = halo === null ? 1 : spread(m * df) - spread(m * dn);
+              if (below) taken += fringe * (halo === null ? 1 : spread(mSub * df) - spread(mSub * dn)) * rl;
+              if (!couples || q.net === p.net || cfrac <= 0) continue;
+              const aF = sideCap[key] * cfrac * rl;
+              const k = p.net < q.net ? `${p.net}\u0000${q.net}` : `${q.net}\u0000${p.net}`;
+              out.pairs.set(k, (out.pairs.get(k) ?? 0) + aF);
+              const at = global((r.x1 + r.x2) / 2, (r.y1 + r.y2) / 2);
+              out.couplings.push({ edge: p.id, plate: q.id, aF, x: at.x, y: at.y });
+            }
+          }
+        }
+      }
+    }
+    if (taken > 0) out.substrate.set(p.id, taken);
+  }
+  return out;
+}
+
+/**
+ * How far side-by-side coupling reaches on a layer (nm): `range` minimum spacings when the
+ * caller gives one, else the package's `couplingHalo` (or 3 minimum spacings without one).
+ */
+export function couplingReach(tech: ParasiticTech | undefined, smin: number, range?: number): number {
+  if (range !== undefined || !tech?.couplingHalo) return smin * (range ?? 3);
+  return Math.max(3 * smin, tech.couplingHalo * 1000);
+}
+
+/**
+ * Sidewall coupling (aF) of a run `open` nm long at `gap` nm: `couplingCap` (aF/µm at the minimum
+ * spacing) scaled as 1/(gap + offset) (Magic's sidewall form; `offset` in µm, plain 1/gap
+ * without one). A gap under the minimum is held where the formula would blow up.
+ */
+export function sidewallCoupling(couplingCap: number, offset: number | undefined, smin: number, gap: number, open: number): number {
+  const off = (offset ?? 0) * 1000;
+  const den = Math.max(gap + off, (smin + off) / 4, 1);
+  return couplingCap * (open / 1000) * ((smin + off) / den);
+}
+
+/**
+ * How much of a wire lies over each N-well: area (µm²) and edge length (µm) inside the well.
+ * Where the package declares Magic's fringe model (`edgeFringeModel`), the well is a conductor
+ * as in Magic's decks: the wire's capacitance there goes to the well's net, not to ground.
+ */
+export function overWells<W extends { box: Box; net: string }>(box: Box, wells: W[]): { well: W; net: string; box: Box; areaUm2: number; edgeUm: number }[] {
+  const out: { well: W; net: string; box: Box; areaUm2: number; edgeUm: number }[] = [];
+  for (const w of wells) {
+    const o = intersect(box, w.box);
+    if (!o) continue;
+    const within = (v: number, lo: number, hi: number) => v >= lo && v <= hi;
+    let edge = 0;
+    if (within(box.y1, w.box.y1, w.box.y2)) edge += o.x2 - o.x1;
+    if (within(box.y2, w.box.y1, w.box.y2)) edge += o.x2 - o.x1;
+    if (within(box.x1, w.box.x1, w.box.x2)) edge += o.y2 - o.y1;
+    if (within(box.x2, w.box.x1, w.box.x2)) edge += o.y2 - o.y1;
+    out.push({ well: w, net: w.net, box: w.box, areaUm2: ((o.x2 - o.x1) * (o.y2 - o.y1)) / 1e6, edgeUm: edge / 1000 });
+  }
+  return out;
+}

@@ -181,6 +181,46 @@ export function builtinNetCaps(pex: Pick<PexResult, "nets" | "coupling">, ground
   return out;
 }
 
+const pairKey = (a: string, b: string) => (a < b ? `${a} / ${b}` : `${b} / ${a}`);
+
+/** Coupling between every two nets (neither of them ground), in F, from Magic's ext2spice output; keyed "a / b", sorted. */
+export function parseMagicCoupling(spice: string, ground = "0"): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const line of spice.split(/\r?\n/)) {
+    const f = line.trim().split(/\s+/);
+    if (!/^C/i.test(f[0] ?? "") || f.length < 4 || f[1] === f[2] || isGround(f[1], ground) || isGround(f[2], ground)) continue;
+    const c = spiceValue(f[3]);
+    if (c === null) continue;
+    const k = pairKey(f[1], f[2]);
+    out.set(k, (out.get(k) ?? 0) + c);
+  }
+  return out;
+}
+
+/** The same from the built-in extraction's coupling capacitors. */
+export function builtinCoupling(pex: Pick<PexResult, "coupling">, ground = "0"): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const c of pex.coupling) {
+    if (c.a === c.b || isGround(c.a, ground) || isGround(c.b, ground)) continue;
+    const k = pairKey(c.a, c.b);
+    out.set(k, (out.get(k) ?? 0) + c.c);
+  }
+  return out;
+}
+
+/**
+ * Built-in vs reference coupling for every pair of nets the reference couples by at least
+ * `minF` (smaller couplings are left out: a few aF either way say nothing), with the ratio.
+ */
+export function compareCoupling(builtin: Map<string, number>, reference: Map<string, number>, tolerance: { lo: number; hi: number }, minF: number): CapRatio[] {
+  const pairs = [...reference.keys()].filter((k) => reference.get(k)! >= minF).sort();
+  return pairs.map((net) => {
+    const b = builtin.get(net) ?? 0, r = reference.get(net)!;
+    const ratio = b / r;
+    return { net, builtin: b, reference: r, ratio, within: ratio >= tolerance.lo && ratio <= tolerance.hi };
+  });
+}
+
 export interface CapRatio {
   net: string;
   builtin: number;
@@ -241,6 +281,8 @@ export interface CorrelationRow {
   references: DeckOutcome[];
   /** PEX only: per-net ratios against the reference. */
   caps?: CapRatio[];
+  /** PEX only: per pair of nets, the coupling ratio against the reference (`CapRatio.net` is "a / b"). */
+  coupling?: CapRatio[];
   outcome: Outcome;
   note?: string;
 }
@@ -258,9 +300,9 @@ export interface KnownDifference {
 const knownKey = (k: { pdk: string; circuit: string; check: string; variant: string; reference: string }) => `${k.pdk}|${k.circuit}|${k.check}|${k.variant}|${k.reference}`;
 
 /** Does this reference agree with the built-in check on this row? null when it did not run. */
-export function referenceAgrees(row: Pick<CorrelationRow, "check" | "variant" | "builtin" | "caps">, ref: DeckOutcome): boolean | null {
+export function referenceAgrees(row: Pick<CorrelationRow, "check" | "variant" | "builtin" | "caps" | "coupling">, ref: DeckOutcome): boolean | null {
   if (ref.status !== "ran") return null;
-  if (row.check === "PEX") return !!row.caps?.length && row.caps.every((c) => c.within);
+  if (row.check === "PEX") return !!row.caps?.length && row.caps.every((c) => c.within) && (row.coupling ?? []).every((c) => c.within);
   if (ref.clean !== (ref.against ?? row.builtin).clean) return false;
   // An injected DRC fault: both must point at it.
   if (row.check === "DRC" && row.variant !== "as generated") return !!ref.located && !!row.builtin.located;
@@ -303,6 +345,8 @@ export interface CorrelationReport {
   tools: { name: string; version: string | null }[];
   pdks: { id: string; version: string }[];
   tolerance: { lo: number; hi: number };
+  /** Per-pair coupling: the tolerance, and the smallest reference coupling compared (F). */
+  coupling?: { lo: number; hi: number; minF: number };
   rows: CorrelationRow[];
   /** Tools that were not installed, so their columns could not be filled. */
   missing: string[];
@@ -317,7 +361,8 @@ function cellFor(row: CorrelationRow, ref: DeckOutcome | undefined): string {
   if (row.check === "PEX") {
     const ratios = (row.caps ?? []).map((c) => c.ratio).filter((x): x is number => x !== null);
     if (!ratios.length) return "no common nets";
-    return `${Math.min(...ratios).toFixed(2)}–${Math.max(...ratios).toFixed(2)}`;
+    const pairs = (row.coupling ?? []).map((c) => c.ratio).filter((x): x is number => x !== null);
+    return `${Math.min(...ratios).toFixed(2)}–${Math.max(...ratios).toFixed(2)}${pairs.length ? `; coupling ${Math.min(...pairs).toFixed(2)}–${Math.max(...pairs).toFixed(2)} (${pairs.length} pair${pairs.length > 1 ? "s" : ""})` : ""}`;
   }
   if (row.check === "LVS") return ref.clean ? "match" : `mismatch${ref.count ? ` (${ref.count})` : ""}`;
   const base = ref.clean ? "clean" : `${ref.count ?? "?"} found`;
@@ -384,8 +429,13 @@ export function renderCorrelationMarkdown(rep: CorrelationReport): string {
     `- **PEX**: built-in total capacitance per net (to ground plus coupling) divided by Magic's extraction`,
     `  (\`extract all; ext2spice cthresh 0\`), min–max over the nets. Tolerance: ${rep.tolerance.lo}–${rep.tolerance.hi}. Magic reports diffusion`,
     "  junction capacitance as device parameters, not capacitors, so only wiring capacitance is in its totals.",
-    "  Wire resistance (`ext2spice rthresh infinite`) and per-pair coupling-C breakdown are not correlated",
-    "  against Magic or KLayout here.",
+    ...(rep.coupling
+      ? [
+          `  After the totals, the coupling between each pair of nets Magic couples by at least ${(rep.coupling.minF * 1e15).toFixed(1)} fF, built-in / Magic`,
+          `  (tolerance ${rep.coupling.lo}–${rep.coupling.hi}): sidewall, overlap and side-overlap (fringe) capacitance between nets.`,
+        ]
+      : []),
+    "  Wire resistance (`ext2spice rthresh infinite`) is not correlated against Magic or KLayout here.",
     "- **†**: the layout holds devices whose generated shape is a placeholder, not the foundry's cell",
     "  (the devices a package does not mark `signoff: true`; its `signoffNote` says why for each), so differences there are expected.",
     "- **known difference**: understood and listed with its reason in `KNOWN_DIFFERENCES` (tools/correlation.ts); the run fails if one goes away, so the list stays true.",
@@ -403,6 +453,16 @@ export function renderCorrelationMarkdown(rep: CorrelationReport): string {
     "| --- | --- | --- | --- | --- | --- |",
     ...pex.flatMap((r) => (r.caps ?? []).map((c) => `| ${r.pdk} | ${r.circuit}${r.placeholders.length ? " †" : ""} | ${c.net} | ${fF(c.builtin)} | ${fF(c.reference)} | ${c.ratio === null ? "n/a" : c.ratio.toFixed(2)}${c.within ? "" : " **out of tolerance**"} |`)),
     "",
+    ...(pex.some((r) => r.coupling?.length)
+      ? [
+          "### PEX coupling per pair of nets",
+          "",
+          "| PDK | Circuit | Nets | Built-in (fF) | Magic (fF) | Ratio |",
+          "| --- | --- | --- | --- | --- | --- |",
+          ...pex.flatMap((r) => (r.coupling ?? []).map((c) => `| ${r.pdk} | ${r.circuit}${r.placeholders.length ? " †" : ""} | ${c.net} | ${fF(c.builtin)} | ${fF(c.reference)} | ${c.ratio === null ? "n/a" : c.ratio.toFixed(2)}${c.within ? "" : " **out of tolerance**"} |`)),
+          "",
+        ]
+      : []),
   ];
   return lines.join("\n");
 }

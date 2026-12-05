@@ -3552,7 +3552,8 @@
           "sheetRes": 48.2,
           "areaCap": 105.86,
           "fringeCap": 47.175,
-          "couplingCap": 72.9
+          "couplingCap": 72.9,
+          "couplingOffset": -0.063
         },
         "CONT": {
           "cutRes": 152
@@ -3561,7 +3562,8 @@
           "sheetRes": 12.8,
           "areaCap": 36.888,
           "fringeCap": 35.149,
-          "couplingCap": 87.5
+          "couplingCap": 87.5,
+          "couplingOffset": 0.038
         },
         "VIA1": {
           "cutRes": 9.3
@@ -3570,7 +3572,8 @@
           "sheetRes": 0.125,
           "areaCap": 26.009,
           "fringeCap": 36.253,
-          "couplingCap": 111.7
+          "couplingCap": 111.7,
+          "couplingOffset": 0.268
         },
         "VIA2": {
           "cutRes": 4.5
@@ -3579,36 +3582,109 @@
           "sheetRes": 0.125,
           "areaCap": 18.43,
           "fringeCap": 32.926,
-          "couplingCap": 111.7
+          "couplingCap": 111.7,
+          "couplingOffset": 0.308
         },
         "VIA3": {
           "cutRes": 3.4
         },
         "MET4": {
           "sheetRes": 0.047,
-          "areaCap": 12.6,
-          "fringeCap": 31.0,
-          "couplingCap": 95.0
+          "areaCap": 13.292,
+          "fringeCap": 36.47,
+          "couplingCap": 106.6,
+          "couplingOffset": 0.488
         },
         "VIA4": {
           "cutRes": 3.4
         },
         "MET5": {
           "sheetRes": 0.047,
-          "areaCap": 9.2,
-          "fringeCap": 29.0,
-          "couplingCap": 95.0
+          "areaCap": 9.153,
+          "fringeCap": 32.609,
+          "couplingCap": 107.3,
+          "couplingOffset": 0.579
         },
         "TOPVIA1": {
           "cutRes": 0.38
         },
         "TOPMETAL1": {
           "sheetRes": 0.029,
-          "areaCap": 6.4,
-          "fringeCap": 38.0,
-          "couplingCap": 60.0
+          "areaCap": 6.785,
+          "fringeCap": 36.431,
+          "couplingCap": 79.3,
+          "couplingOffset": -0.106
         }
       },
+      "overlapCap": {
+        "MET1/POLY": 92.869,
+        "MET2/POLY": 45.234,
+        "MET2/MET1": 116.95,
+        "MET3/POLY": 26.372,
+        "MET3/MET1": 41.047,
+        "MET3/MET2": 147.57,
+        "MET4/POLY": 16.98,
+        "MET4/MET1": 22.057,
+        "MET4/MET2": 36.034,
+        "MET4/MET3": 88.54,
+        "MET5/POLY": 10.763,
+        "MET5/MET1": 12.601,
+        "MET5/MET2": 16.188,
+        "MET5/MET3": 22.068,
+        "MET5/MET4": 93.081,
+        "TOPMETAL1/POLY": 7.632,
+        "TOPMETAL1/MET1": 8.512,
+        "TOPMETAL1/MET2": 10.011,
+        "TOPMETAL1/MET3": 11.986,
+        "TOPMETAL1/MET4": 20.466,
+        "TOPMETAL1/MET5": 70.131
+      },
+      "sideOverlapCap": {
+        "MET1/POLY": 45.141,
+        "POLY/MET1": 24.427,
+        "MET2/POLY": 41.989,
+        "POLY/MET2": 15.982,
+        "MET2/MET1": 54.599,
+        "MET1/MET2": 35.009,
+        "MET3/POLY": 36.033,
+        "POLY/MET3": 11.037,
+        "MET3/MET1": 40.436,
+        "MET1/MET3": 20.374,
+        "MET3/MET2": 57.285,
+        "MET2/MET3": 47.24,
+        "MET4/POLY": 38.95,
+        "POLY/MET4": 7.895,
+        "MET4/MET1": 41.841,
+        "MET1/MET4": 13.818,
+        "MET4/MET2": 48.005,
+        "MET2/MET4": 24.769,
+        "MET4/MET3": 61.869,
+        "MET3/MET4": 39.946,
+        "MET5/POLY": 34.019,
+        "POLY/MET5": 5.425,
+        "MET5/MET1": 35.477,
+        "MET1/MET5": 9.252,
+        "MET5/MET2": 37.976,
+        "MET2/MET5": 15.322,
+        "MET5/MET3": 41.397,
+        "MET3/MET5": 20.562,
+        "MET5/MET4": 62.163,
+        "MET4/MET5": 51.533,
+        "TOPMETAL1/POLY": 37.627,
+        "POLY/TOPMETAL1": 4.024,
+        "TOPMETAL1/MET1": 38.795,
+        "MET1/TOPMETAL1": 6.796,
+        "TOPMETAL1/MET2": 40.634,
+        "MET2/TOPMETAL1": 10.961,
+        "TOPMETAL1/MET3": 42.831,
+        "MET3/TOPMETAL1": 14.157,
+        "TOPMETAL1/MET4": 50.407,
+        "MET4/TOPMETAL1": 26.553,
+        "TOPMETAL1/MET5": 74.635,
+        "MET5/TOPMETAL1": 47.87
+      },
+      "couplingHalo": 8,
+      "fringeHalo": 8,
       "junctionCap": 1040
     },
     "signoff": {

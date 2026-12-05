@@ -728,6 +728,8 @@ export interface PdkLayerParasitics {
   fringeCap?: number;
   /** Capacitance to a neighbour on the same layer at minimum spacing, aF per um of parallel run. */
   couplingCap?: number;
+  /** Sidewall offset, um: at a gap g the coupling is couplingCap * (s_min + offset) / (g + offset) (Magic's `sidewall`); 1/g without one. */
+  couplingOffset?: number;
   /** Cut layers: resistance of one cut, ohm. */
   cutRes?: number;
 }
@@ -819,6 +821,12 @@ export interface PdkLayout {
     layers: Record<string, PdkLayerParasitics>;
     /** Capacitance between two layers where they overlap, aF per um^2, keyed "UPPER/LOWER" ("MET2/MET1"); derived from areaCap when left out. */
     overlapCap?: Record<string, number>;
+    /** Side-by-side coupling reaches this far, um (Magic's `sidehalo`); 3 minimum spacings when left out. */
+    couplingHalo?: number;
+    /** Fringe from an edge to a plate of another layer outside it, aF per um of edge, keyed "EDGE/PLATE" (Magic's `sideoverlap`). */
+    sideOverlapCap?: Record<string, number>;
+    /** How far an edge's fringe spreads, um (Magic's `fringeshieldhalo`): plates take it by distance, and the layer's neighbours shield it. Without it only a plate at the edge takes it. */
+    fringeHalo?: number;
     /** Junction capacitance of drawn diffusion, aF per um^2. */
     junctionCap?: number;
     /** Where the numbers come from, for the report. */

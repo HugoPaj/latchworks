@@ -19,8 +19,10 @@ import { listPdkIds, loadPdk, techDir, type LoadedPdk } from "../core/pdk-node.t
 import { detectTool, runSignoffJob } from "../core/physical-tools.ts";
 import { buildSignoffJob, readSignoffRun, signoffCellName, signoffChecks, unprovenDevices, type SignoffCheck, type SignoffJob } from "../core/signoff.ts";
 import {
+  builtinCoupling,
   builtinNetCaps,
   compareCaps,
+  compareCoupling,
   correlationFailures,
   injectDrcFault,
   judgeRow,
@@ -29,6 +31,7 @@ import {
   MAGIC_PEX_OUT,
   magicPexScript,
   parseMagicCaps,
+  parseMagicCoupling,
   removeDevice,
   renderCorrelationMarkdown,
   resizeSchematicDevice,
@@ -56,6 +59,8 @@ const allowMissing = args.includes("--allow-missing");
 
 /** Built-in total capacitance per net / Magic's, per net. */
 const TOLERANCE = { lo: 0.5, hi: 2.0 };
+/** Coupling between two nets: compared where Magic gives at least 0.5 fF, within the same band. */
+const COUPLING = { lo: 0.5, hi: 2.0, minF: 0.5e-15 };
 
 /**
  * Disagreements that are understood, each with the reason. A listed difference that goes
@@ -69,6 +74,30 @@ const KNOWN_DIFFERENCES: KnownDifference[] = [
     variant: "as generated",
     reference: "Magic PEX",
     why: "Magic's IHP extraction counts the varactor's gate area and edges as poly-to-N-well coupling (its allpoly includes the varactor types), which the varactor's own model already holds; the built-in PEX leaves the gate to the model. Only the varactor's bulk net n1 differs (outn and outp agree).",
+  },
+  {
+    pdk: "ihp-sg13g2",
+    circuit: "ldo",
+    check: "PEX",
+    variant: "as generated",
+    reference: "Magic PEX",
+    why: "Magic's IHP extraction counts each transistor's gate against its own source and drain (its allpoly includes the FET types, so the gate's edges over the active area and the well become coupling), which the transistor model's overlap capacitance already holds; the built-in PEX leaves them to the model. The pairs out of tolerance are the pass PMOS's gate n1 against its source vdd and its drain vout, and so n1's total is low by the same amount; vdd / vout and every net's capacitance to ground agree.",
+  },
+  {
+    pdk: "ihp-sg13g2",
+    circuit: "rf_lna",
+    check: "PEX",
+    variant: "as generated",
+    reference: "Magic PEX",
+    why: "Magic's IHP extraction counts each transistor's gate against its own source and drain (its allpoly includes the FET types, so the gate's edges over the active area and the well become coupling), which the transistor model's overlap capacitance already holds; the built-in PEX leaves them to the model. The pairs out of tolerance are the cascode's gate vdd against its source n4, and the input transistor's gate n5 against its source n8; every other pair and the nets to ground agree.",
+  },
+  {
+    pdk: "ihp-sg13g2",
+    circuit: "rf_pa",
+    check: "PEX",
+    variant: "as generated",
+    reference: "Magic PEX",
+    why: "Magic's IHP extraction counts each transistor's gate against its own source and drain (its allpoly includes the FET types, so the gate's edges over the active area and the well become coupling), which the transistor model's overlap capacitance already holds; the built-in PEX leaves them to the model. The pairs out of tolerance are the cascode's gate vdd against its drain n1 and its source n5, and the input transistor's gate n6 against its drain n5; every other pair and the nets to ground agree.",
   },
 ];
 
@@ -108,7 +137,7 @@ function deckOutcome(pdk: LoadedPdk, check: SignoffCheck, layout: LayoutCell, ci
 }
 
 /** Magic's extraction of every capacitance, read back as totals per net. */
-function magicPex(pdk: LoadedPdk, layout: LayoutCell): { outcome: DeckOutcome; caps?: Map<string, number> } {
+function magicPex(pdk: LoadedPdk, layout: LayoutCell): { outcome: DeckOutcome; caps?: Map<string, number>; coupling?: Map<string, number> } {
   const magic = pdk.layout?.signoff?.magic;
   if (!magic) return { outcome: { name: "Magic PEX", status: "none", detail: "the PDK ships no Magic tech file" } };
   const cell = signoffCellName(layout);
@@ -126,7 +155,7 @@ function magicPex(pdk: LoadedPdk, layout: LayoutCell): { outcome: DeckOutcome; c
   if (run.steps.some((s) => s.missing)) return { outcome: { name: "Magic PEX", status: "missing", detail: "magic not installed" } };
   const spice = run.outputs[MAGIC_PEX_OUT];
   if (!spice || run.steps.some((s) => s.code !== 0)) return { outcome: { name: "Magic PEX", status: "failed", detail: (run.steps[0]?.stderr ?? "").slice(-300) } };
-  return { outcome: { name: "Magic PEX", status: "ran" }, caps: parseMagicCaps(spice) };
+  return { outcome: { name: "Magic PEX", status: "ran" }, caps: parseMagicCaps(spice), coupling: parseMagicCoupling(spice) };
 }
 
 // ---------- rows ----------
@@ -178,8 +207,9 @@ for (const id of pdkIds) {
     const ours = builtinNetCaps(pex, circuit.ground);
     const ref = magicPex(pdk, layout);
     const caps = ref.caps ? compareCaps(ours, ref.caps, TOLERANCE) : undefined;
+    const coupling = ref.coupling ? compareCoupling(builtinCoupling(pex, circuit.ground), ref.coupling, COUPLING, COUPLING.minF) : undefined;
     const total = [...ours.values()].reduce((a, b) => a + b, 0);
-    push({ ...base, check: "PEX", variant: "as generated", builtin: { detail: `${(total * 1e15).toFixed(1)} fF on ${ours.size} nets` }, references: [ref.outcome], caps });
+    push({ ...base, check: "PEX", variant: "as generated", builtin: { detail: `${(total * 1e15).toFixed(1)} fF on ${ours.size} nets` }, references: [ref.outcome], caps, coupling });
 
     if (!FAULT_CIRCUITS.has(cell.name)) continue;
 
@@ -221,6 +251,7 @@ const md = renderCorrelationMarkdown({
   tools: tools.map((t) => ({ name: { magic: "Magic", klayout: "KLayout", netgen: "Netgen" }[t.name as "magic" | "klayout" | "netgen"], version: t.version })),
   pdks: pdkIds.map((id) => ({ id, version: loadPdk(id).version })),
   tolerance: TOLERANCE,
+  coupling: COUPLING,
   rows,
   missing,
 });

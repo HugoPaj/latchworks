@@ -342,11 +342,15 @@ for (const pdk of PDKS) {
     assert.notEqual(real.stats.totalC, generic.stats.totalC);
     assert.notEqual(real.stats.totalR, generic.stats.totalR);
     // the capacitance of a net follows the package's numbers: doubling them doubles the wire part
-    const P = pdk.layout!.parasitics!;
+    // (with the side-overlap model left out, whose falloff depends on the densities themselves)
+    const { sideOverlapCap, fringeHalo, ...P } = pdk.layout!.parasitics!;
+    assert.ok(sideOverlapCap && Object.keys(sideOverlapCap).length, "the package declares Magic's side overlap");
+    const plain = extractParasiticSubckt(circuit, layout, { pdk }, { tech: P });
+    assert.notEqual(plain.stats.totalC, real.stats.totalC, "side overlap changes the capacitance");
     const twice = { ...P, layers: Object.fromEntries(Object.entries(P.layers).map(([k, v]) => [k, { ...v, areaCap: 2 * (v.areaCap ?? 0), fringeCap: 2 * (v.fringeCap ?? 0), couplingCap: 2 * (v.couplingCap ?? 0) }])), junctionCap: 2 * (P.junctionCap ?? 0) };
     const doubled = extractParasiticSubckt(circuit, layout, { pdk }, { tech: twice });
     const cOf = (r: typeof real, net: string) => r.nets.find((n) => n.net === net)!.c;
-    assert.ok(Math.abs(cOf(doubled, "out") / cOf(real, "out") - 2) < 1e-6, "ground capacitance scales with the package's values");
+    assert.ok(Math.abs(cOf(doubled, "out") / cOf(plain, "out") - 2) < 1e-6, "ground capacitance scales with the package's values");
     assert.match(doubled.spice, /\* Wire parasitics: /);
   });
 }
