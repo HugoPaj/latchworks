@@ -253,6 +253,8 @@ export interface LayoutState {
   drawerOpen: boolean;
   /** The Tcl console docked under the canvas. */
   consoleOpen: boolean;
+  /** The layer palette on the left. */
+  leftOpen: boolean;
   /** Side of the die (µm) that Fill and the density estimate treat the cell as; 0: the cell's own area. */
   dieUm: number;
   /** Bumped to ask the canvas to zoom to a box (or fit when absent). */
@@ -341,6 +343,7 @@ const initialLayoutState = (): LayoutState => ({
   drawer: "drc",
   drawerOpen: true,
   consoleOpen: false,
+  leftOpen: true,
   dieUm: 0,
   zoomRequest: { n: 0 },
   hoverViolation: null,
@@ -861,6 +864,9 @@ export const layoutActions = {
   },
   setConsoleOpen(open: boolean) {
     set({ consoleOpen: open });
+  },
+  setLeftOpen(open: boolean) {
+    set({ leftOpen: open });
   },
   toggleDrawer() {
     set({ drawerOpen: !get().drawerOpen });

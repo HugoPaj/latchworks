@@ -302,6 +302,10 @@ button.app-mark:hover { background: var(--hover); }
   background: var(--field); color: var(--ink-faint); font-size: 12px; width: 220px; min-width: 0; flex: 0 1 auto; overflow: hidden; white-space: nowrap; box-shadow: var(--shadow-xs);
 }
 .rb-search .ico { flex: none; }
+/* Panel toggles (ui/PanelToggles.tsx) beside the command search: the icon shows the state (pane
+   filled when shown), so no background either way; hidden on narrow windows, the keys remain. */
+.rb-panels { flex: none; display: inline-flex; gap: 2px; margin-right: 8px; }
+@container (max-width: 700px) { .rb-panels { display: none; } }
 .rb-search-text { overflow: hidden; text-overflow: ellipsis; }
 .rb-search kbd { margin-left: auto; flex: none; }
 /* Narrow windows: the search box gives up its shortcut hint, then its text, before the tabs move. */

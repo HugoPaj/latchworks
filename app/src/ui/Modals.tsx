@@ -25,7 +25,6 @@ import { RunHistoryBody } from "./RunHistory.tsx";
 import { GdsImportBody } from "./GdsImport.tsx";
 import { AddonsBody } from "./Addons.tsx";
 import { PanelBoundary } from "./ErrorBoundary.tsx";
-import { TclConsoleBody } from "./TclConsole.tsx";
 
 function Shell(props: { title: string; children: React.ReactNode; wide?: boolean; className?: string; floating?: boolean; windowName?: string }) {
   return (
@@ -82,7 +81,7 @@ function CommandPalette() {
   const [index, setIndex] = useState(0);
   const list = useMemo(() => {
     const words = q.toLowerCase().split(/\s+/).filter(Boolean);
-    return commands.filter((c) => c.id !== "commands" && c.id !== "escape" && words.every((w) => `${c.group} ${c.label}`.toLowerCase().includes(w)));
+    return commands.filter((c) => c.id !== "commands" && c.id !== "escape" && words.every((w) => `${c.group} ${c.label} ${c.hint ?? ""}`.toLowerCase().includes(w)));
   }, [q]);
   const run = (i: number) => {
     const cmd = list[i];
@@ -325,6 +324,5 @@ export function Modals() {
   if (modal === "runs") return <Shell title="Run history" wide floating windowName="lw-runs"><RunHistoryBody /></Shell>;
   if (modal === "gds-import") return <Shell title="Import GDS or OASIS" wide><GdsImportBody /></Shell>;
   if (modal === "addons") return <Shell title="Add-ons" wide><AddonsBody /></Shell>;
-  if (modal === "tcl-console") return <Shell title="Tcl console" wide floating windowName="lw-tcl"><PanelBoundary panel="tcl-console" label="Tcl console"><TclConsoleBody /></PanelBoundary></Shell>;
   return null;
 }

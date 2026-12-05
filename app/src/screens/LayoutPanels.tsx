@@ -21,10 +21,9 @@ export function usePdk(): Pdk | null {
 }
 
 const PRESETS: [LayerPreset, string, string][] = [
-  ["all", "All", "Show every layer"],
   ["devices", "Devices", "Wells, diffusion, poly, implants, contacts and metal 1"],
   ["routing", "M1–M3", "The lower routing metals and their vias"],
-  ["top", "Top / Power", "The upper metals, their vias and MIM"],
+  ["top", "Top", "The upper metals and their vias, MIM and the power grid"],
 ];
 
 export function LayerPalette() {
@@ -46,12 +45,6 @@ export function LayerPalette() {
   };
   return (
     <div className="si-section">
-      <div className="si-head">
-        <span>Layers</span>
-        <span className="spacer" />
-        <button className="link small" onClick={() => layoutActions.setAllLayersVisible(true)}>All</button>
-        <button className="link small" onClick={() => layoutActions.setAllLayersVisible(false)}>None</button>
-      </div>
       <div className="si-presets" role="group" aria-label="Layer presets" data-layout="layer-presets">
         {PRESETS.map(([id, label, title]) => (
           <button key={id} className="ghost small" data-preset={id} title={title} onClick={() => layoutActions.applyLayerPreset(id, present)}>{label}</button>

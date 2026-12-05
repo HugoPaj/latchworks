@@ -14,10 +14,11 @@ import { useCrossProbe } from "../model/use-crossprobe.ts";
 import { currentLayout, layoutActions, layoutPointer, liveAnalysis, ROUTE_MODES, useLayout, type LayoutTool, type SnapMode } from "../model/layout-store.ts";
 import { useApp } from "../store.ts";
 import { Dropdown } from "../ui/Dropdown.tsx";
+import { Icon } from "../ui/Icon.tsx";
 import { PanelBoundary } from "../ui/ErrorBoundary.tsx";
 import { PadRingDialog, useDialogDrag } from "../ui/PadRing.tsx";
 import { RfLayoutDialog } from "../ui/RfLayoutDialog.tsx";
-import { TclConsoleBody } from "../ui/TclConsole.tsx";
+import { runScriptFromFile, TclConsole } from "../ui/TclConsole.tsx";
 import { Select } from "../ui/Select.tsx";
 import { selectedOrientationNote, type ActiveRoute } from "./layout-view.ts";
 import { commitRouteInMode, LayoutCanvas } from "./LayoutCanvas.tsx";
@@ -230,10 +231,42 @@ const OVERLAY_OPTS: [OverlayMode, string][] = [
 ];
 
 /** Slim 28px status bar below the canvas: cursor coordinates, Snap dropdown, DRD, and heatmap overlay. */
+/**
+ * The generator's notes, as the Layers card shows them: each ideal part inside the cell (the chip
+ * needs a real device there) as one row, and any other note as it is. Testbench parts are left
+ * out: they never go on the chip. The full notes stay on the layout for the CLI and MCP.
+ */
+function NotLaidOut({ notes }: { notes: string[] }) {
+  const ideal: { id: string; what: string }[] = [];
+  const other: string[] = [];
+  for (const n of notes) {
+    const m = /^(\S+): no physical layout \((.+) inside the cell;/.exec(n);
+    if (m) ideal.push({ id: m[1], what: m[2] });
+    else if (!/^\S+: no physical layout \(.+, testbench\)$/.test(n)) other.push(n);
+  }
+  if (!ideal.length && !other.length) return null;
+  return (
+    <div className="si-section" data-layout="not-laid-out">
+      {ideal.length > 0 && (
+        <>
+          <div className="si-head" title="Ideal parts have no layout. Replace each with a PDK device in the schematic, then update the layout.">
+            <span>Needs a PDK device</span><span className="spacer" /><span className="si-tab-n">{ideal.length}</span>
+          </div>
+          {ideal.map((p) => (
+            <div key={p.id} className="si-kv" title={`${p.id} (${p.what}) is inside the cell, so the chip needs a real one. Replace it with a PDK device in the schematic.`}>
+              <b>{p.id}</b><span className="muted">{p.what.replace(/^ideal /, "Ideal ")}</span>
+            </div>
+          ))}
+        </>
+      )}
+      {other.map((n, i) => <div key={i} className="muted small">{n}</div>)}
+    </div>
+  );
+}
+
 function StatusBar({ coordsRef }: { coordsRef: RefObject<HTMLSpanElement | null> }) {
   const snap = useLayout((s) => s.snap);
   const drd = useLayout((s) => s.drd);
-  const consoleOpen = useLayout((s) => s.consoleOpen);
   const overlayMode = usePexTools((s) => s.overlay);
   const activeSnaps = SNAPS.filter(([id]) => snap[id]);
   const snapSummary = activeSnaps.length === 0
@@ -243,8 +276,6 @@ function StatusBar({ coordsRef }: { coordsRef: RefObject<HTMLSpanElement | null>
       : `Snap (${activeSnaps.length})`;
   return (
     <div className="si-statusbar" data-layout="statusbar">
-      <span ref={coordsRef} className="si-status-coords">—</span>
-      <span className="si-sep" aria-hidden />
       <Dropdown
         className={`ghost small si-snap-btn${activeSnaps.length ? " on" : ""}`}
         title="Snap targets"
@@ -268,8 +299,9 @@ function StatusBar({ coordsRef }: { coordsRef: RefObject<HTMLSpanElement | null>
         )}
       </Dropdown>
       <button className={`ghost small${drd ? " on" : ""}`} data-layout="drd" title="Design-rule-driven spacing halos and corner snap" onClick={() => layoutActions.setDrd(!drd)}>DRD</button>
-      <button className={`ghost small${consoleOpen ? " on" : ""}`} data-layout="console-toggle" title={consoleOpen ? "Hide the Tcl console" : "Tcl console: Magic's layout commands on this cell"} onClick={() => layoutActions.setConsoleOpen(!consoleOpen)}>Console</button>
       <span className="spacer" />
+      {/* The cursor's position, written by the canvas while the pointer is over it; empty otherwise. */}
+      <span ref={coordsRef} className="si-status-coords" title="Cursor position" />
       <span className="si-sep" aria-hidden />
       <label className="si-status-overlay">
         <span className="muted">Overlay</span>
@@ -331,12 +363,21 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
   const dragLeft = useDrag("x", () => leftW, setLeft);
   const dragRight = useDrag("x", () => rightW, setRight, true);
   const consoleOpen = useLayout((s) => s.consoleOpen);
-  const [consoleH, setConsoleH] = useState(() => readPanelW("siConsole", 220, 120, 600));
+  const leftOpen = useLayout((s) => s.leftOpen);
+  const [consoleH, setConsoleH] = useState(() => readPanelW("siConsole", 164, 86, 480));
   const setConsole = (v: number) => {
     setConsoleH(v);
     writePanelW("siConsole", v);
   };
-  const dragConsole = useDrag("y", () => consoleH, (v) => setConsole(clamp(v, 120, 600)), true);
+  const dragConsole = useDrag("y", () => consoleH, (v) => setConsole(clamp(v, 86, 480)), true);
+  const consoleDock = (
+    <>
+      <div className="splitter splitter-y" role="separator" aria-orientation="horizontal" aria-label="Resize console" {...dragConsole} onDoubleClick={() => setConsole(164)} />
+      <div className="si-console" style={{ height: consoleH }}>
+        <PanelBoundary panel="layout-console" label="Tcl console"><TclConsole /></PanelBoundary>
+      </div>
+    </>
+  );
 
   const orientation = useMemo(() => selectedOrientationNote(pdkForRing, layout, selectedInst, selectedRef), [pdkForRing, layout, selectedInst, selectedRef]);
   const ratsnestCount = useLayout((s) => liveAnalysis(s)?.ratsnest.length ?? 0);
@@ -461,81 +502,89 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
   const probeNetLabel = probeNets[0] ?? hiNet;
 
   return (
-    <div className={`silicon${compact ? " compact" : ""}`} ref={rootRef} tabIndex={0} data-layout="workspace">
-      <div className="si-toolbar">
-        <b className="si-title">Layout · {cellName}</b>
-        <HierarchyBar />
-        {compact && (
-          <>
-            <div className="seg" role="group" aria-label="Layout tools">
-              {COMPACT_TOOLS.map(([id, label, title]) => (
-                <button key={id} className={tool === id ? "on" : ""} title={title} onClick={() => layoutActions.setTool(id)}>
-                  {label}
-                </button>
-              ))}
-            </div>
-            <label className="si-status-metal" title="Active routing metal (1–7)">
-              <i className="si-swatch-dot" style={{ background: LAYER[activeLayer].color }} />
-              <Select aria-label="Routing metal layer" value={activeLayer} onChange={(e) => switchRouteLayer(e.target.value as LayerName)}>
-                {quick.map(([layer, label]) => <option key={layer} value={layer}>{label}</option>)}
-                {!quick.some(([l]) => l === activeLayer) && <option value={activeLayer}>{LAYER[activeLayer].label}</option>}
-              </Select>
-            </label>
-            <button className="ghost small" onClick={() => layoutActions.zoomTo()} title="Zoom to fit (F)">Fit</button>
-          </>
-        )}
-        <span className="spacer" />
-        {(probeNetLabel || probeDevLabel) && (
-          <span className="si-probe">
-            Probing {probeDevLabel ? <b>{probeDevLabel}</b> : null}
-            {probeDevLabel && probeNetLabel ? " · " : ""}
-            {probeNetLabel ? <>net <b>{probeNetLabel}</b></> : null}{" "}
-            <button className="link small" onClick={() => { layoutActions.probe(null, null); clearHighlight(); }}>clear</button>
-          </span>
-        )}
-        {compact ? (
-          <button className="ghost small" disabled={!layout} onClick={() => { layoutActions.runDrcNow(); layoutActions.openDrawer("drc"); }}>
-            DRC {layout ? (drcCount ? `(${drcCount})` : "✓") : ""}
-          </button>
-        ) : layout && (
-          <span className="si-status">
-            {drcCount ? `${drcCount} DRC ${drcCount === 1 ? "error" : "errors"}` : "DRC clean"}
-            {lvs ? ` · ${lvsVerdictText(lvs).status}` : ""}
-            {ratsnestCount > 0 ? ` · ${ratsnestCount} unrouted` : ""}
-          </span>
-        )}
-        {layout && eco && !eco.inSync && (
-          <button className="ghost small" data-layout="eco" onClick={() => layoutXlActions.updateFromSource()} title={`The schematic changed: ${eco.summary}. Update the layout in place, keeping placement and hand edits.`}>
-            Update from schematic<i className="si-eco-badge" aria-label="out of sync" />
-          </button>
-        )}
-        {!compact && layout && (
-          <button className={`ghost small${drawerOpen ? " on" : ""}`} data-layout="inspector-toggle" onClick={() => layoutActions.toggleDrawer()} title={drawerOpen ? "Hide side panel" : "Show side panel (Q for Inspect)"}>Panel</button>
-        )}
-        {compact && (
-          <>
-            <button className="ghost small" onClick={() => layoutActions.generateFromSchematic()} title="Regenerate layout from schematic">
-              {layout ? "Regenerate" : "Generate"}
-            </button>
-            <button className="ghost small" onClick={() => toggleSplitLayout(false)} title="Close split layout view">×</button>
-          </>
-        )}
-      </div>
-      {layout && !peek && <RoutingBar />}
-      {layout && !peek && !compact && <PanelBoundary panel="layout-spec-budget" label="spec budget strip"><SpecBudgetBar /></PanelBoundary>}
+    <div className={`silicon${compact ? " compact" : " si-cards"}`} ref={rootRef} tabIndex={0} data-layout="workspace">
       <div className="si-body">
-        {!compact && (
+        {!compact && leftOpen && (
           <>
-            <aside className="si-left" style={{ width: leftW }}>
-              {/* Above the layer list, so it is seen without scrolling. */}
-              {orientation && <div className="si-section" data-layout="orientation-note"><div className="si-head"><span>{orientation.id}</span></div><div className="small si-signoff-fix">{orientation.note}</div></div>}
-              <PanelBoundary panel="layout-layers" label="layer palette"><LayerPalette /></PanelBoundary>
-              {layout?.notes.length ? <div className="si-section"><div className="si-head"><span>Not laid out</span></div>{layout.notes.map((n, i) => <div key={i} className="muted small">{n}</div>)}</div> : null}
+            <aside className="si-left card" style={{ width: leftW }} aria-label="Layers">
+              <div className="card-head">
+                <b>Layers</b>
+                <span className="card-head-end">
+                  <button className="icon small" data-layout="layers-all" title="Show every layer" aria-label="Show every layer" onClick={() => layoutActions.setAllLayersVisible(true)}><Icon name="eye" size={14} /></button>
+                  <button className="icon small" title="Hide every layer" aria-label="Hide every layer" onClick={() => layoutActions.setAllLayersVisible(false)}><Icon name="eyeOff" size={14} /></button>
+                </span>
+              </div>
+              <div className="si-inset">
+                {/* Above the layer list, so it is seen without scrolling. */}
+                {orientation && <div className="si-section" data-layout="orientation-note"><div className="si-head"><span>{orientation.id}</span></div><div className="small si-signoff-fix">{orientation.note}</div></div>}
+                <PanelBoundary panel="layout-layers" label="layer palette"><LayerPalette /></PanelBoundary>
+                {layout && <NotLaidOut notes={layout.notes} />}
+              </div>
             </aside>
             <div className="splitter splitter-x" role="separator" aria-orientation="vertical" aria-label="Resize left panel" {...dragLeft} onDoubleClick={() => setLeft(210)} />
           </>
         )}
+        <div className="si-center">
         <main className="si-main">
+          <div className="si-toolbar">
+            <b className="si-title">Layout · {cellName}</b>
+            <HierarchyBar />
+            {compact && (
+              <>
+                <div className="seg" role="group" aria-label="Layout tools">
+                  {COMPACT_TOOLS.map(([id, label, title]) => (
+                    <button key={id} className={tool === id ? "on" : ""} title={title} onClick={() => layoutActions.setTool(id)}>
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <label className="si-status-metal" title="Active routing metal (1–7)">
+                  <i className="si-swatch-dot" style={{ background: LAYER[activeLayer].color }} />
+                  <Select aria-label="Routing metal layer" value={activeLayer} onChange={(e) => switchRouteLayer(e.target.value as LayerName)}>
+                    {quick.map(([layer, label]) => <option key={layer} value={layer}>{label}</option>)}
+                    {!quick.some(([l]) => l === activeLayer) && <option value={activeLayer}>{LAYER[activeLayer].label}</option>}
+                  </Select>
+                </label>
+                <button className="ghost small" onClick={() => layoutActions.zoomTo()} title="Zoom to fit (F)">Fit</button>
+              </>
+            )}
+            <span className="spacer" />
+            {(probeNetLabel || probeDevLabel) && (
+              <span className="si-probe">
+                Probing {probeDevLabel ? <b>{probeDevLabel}</b> : null}
+                {probeDevLabel && probeNetLabel ? " · " : ""}
+                {probeNetLabel ? <>net <b>{probeNetLabel}</b></> : null}{" "}
+                <button className="link small" onClick={() => { layoutActions.probe(null, null); clearHighlight(); }}>clear</button>
+              </span>
+            )}
+            {compact ? (
+              <button className="ghost small" disabled={!layout} onClick={() => { layoutActions.runDrcNow(); layoutActions.openDrawer("drc"); }}>
+                DRC {layout ? (drcCount ? `(${drcCount})` : "✓") : ""}
+              </button>
+            ) : layout && (
+              <span className="si-status">
+                {drcCount ? `${drcCount} DRC ${drcCount === 1 ? "error" : "errors"}` : "DRC clean"}
+                {lvs ? ` · ${lvsVerdictText(lvs).status}` : ""}
+                {ratsnestCount > 0 ? ` · ${ratsnestCount} unrouted` : ""}
+              </span>
+            )}
+            {layout && eco && !eco.inSync && (
+              <button className="ghost small" data-layout="eco" onClick={() => layoutXlActions.updateFromSource()} title={`The schematic changed: ${eco.summary}. Update the layout in place, keeping placement and hand edits.`}>
+                Update from schematic<i className="si-eco-badge" aria-label="out of sync" />
+              </button>
+            )}
+            {compact && (
+              <>
+                <button className="ghost small" onClick={() => layoutActions.generateFromSchematic()} title="Regenerate layout from schematic">
+                  {layout ? "Regenerate" : "Generate"}
+                </button>
+                <button className="ghost small" onClick={() => toggleSplitLayout(false)} title="Close split layout view">×</button>
+              </>
+            )}
+          </div>
+          {layout && !peek && <RoutingBar />}
+          {layout && !peek && !compact && <PanelBoundary panel="layout-spec-budget" label="spec budget strip"><SpecBudgetBar /></PanelBoundary>}
+          <div className="si-stage">
           {/* The split view has no side panel: the selected device's orientation note sits above the canvas. */}
           {compact && orientation && <div className="small si-signoff-fix" data-layout="orientation-note">{orientation.id}: {orientation.note}</div>}
           {layout ? (
@@ -543,14 +592,6 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
               <PanelBoundary panel="layout-canvas" label="layout canvas" className="si-canvas">
                 {peek && layout.refs?.some((r) => r.id === peek.ref) ? <LayoutCanvas layout={peek.layout} readOnly coordsRef={coordsRef} /> : <LayoutCanvas layout={layout} activeRoute={activeRoute} setActiveRoute={setActiveRoute} coordsRef={coordsRef} />}
               </PanelBoundary>
-              {!peek && !compact && consoleOpen && (
-                <>
-                  <div className="splitter splitter-y" role="separator" aria-orientation="horizontal" aria-label="Resize console" {...dragConsole} onDoubleClick={() => setConsole(220)} />
-                  <div className="si-console" style={{ height: consoleH }}>
-                    <PanelBoundary panel="layout-console" label="Tcl console"><TclConsoleBody docked /></PanelBoundary>
-                  </div>
-                </>
-              )}
               {!peek && <StatusBar coordsRef={coordsRef} />}
               {arrayOpen && <PanelBoundary panel="layout-array" label="array dialog"><ArrayDialog /></PanelBoundary>}
               {placeOpen && <PanelBoundary panel="layout-place" label="Place cell dialog"><PlaceCellDialog /></PanelBoundary>}
@@ -559,19 +600,25 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
             </>
           ) : (
             <div className="si-empty-state">
-              <p>No layout for <b>{cellName}</b> yet. Generate it from the schematic.</p>
-              <button className="primary" data-layout="generate" onClick={() => layoutActions.generateFromSchematic()}>Generate layout</button>
-              <button className="ghost" data-layout="rf-device" onClick={() => layoutActions.setRfOpen(true)} title="Make this cell an RF device: inductor, transformer, line or MOM capacitor">Insert RF device</button>
+              <p><b>{cellName}</b> has no layout yet. Generate it from the schematic.</p>
+              <div className="si-empty-actions">
+                <button className="primary" data-layout="generate" onClick={() => layoutActions.generateFromSchematic()}>Generate layout</button>
+                <button className="ghost" data-layout="rf-device" onClick={() => layoutActions.setRfOpen(true)} title="Make this cell an RF device: inductor, transformer, line or MOM capacitor">Insert RF device</button>
+                <button className="ghost" data-layout="run-script" onClick={runScriptFromFile} title="Run a Tcl script with Magic's layout commands, such as Tiny Tapeout's template">Run Tcl script</button>
+              </div>
               {error && <p className="si-bad small">{error}</p>}
               {rfOpen && pdkForRing && <PanelBoundary panel="layout-rf" label="RF device dialog"><RfLayoutDialog pdk={pdkForRing} /></PanelBoundary>}
             </div>
           )}
+          </div>
         </main>
+        {!peek && !compact && consoleOpen && consoleDock}
+        </div>
         {!compact && layout && drawerOpen && (
           <>
             <div className="splitter splitter-x" role="separator" aria-orientation="vertical" aria-label="Resize right panel" {...dragRight} onDoubleClick={() => setRight(350)} />
-            <aside className="si-right" style={{ width: rightW }} data-layout={drawer === "inspect" ? "inspector-panel" : undefined}>
-              <div className="si-tabs-row">
+            <aside className="si-right card" style={{ width: rightW }} data-layout={drawer === "inspect" ? "inspector-panel" : undefined}>
+              <div className="card-head si-tabs-row">
                 <div className="seg si-tabs" role="tablist" aria-label="Layout panels">
                   <button role="tab" aria-selected={drawer === "inspect"} className={drawer === "inspect" ? "on" : ""} onClick={() => layoutActions.openDrawer("inspect")}>Inspect</button>
                   <button role="tab" aria-selected={isVerify} className={isVerify ? "on" : ""} onClick={() => layoutActions.openDrawer(lastVerifyRef.current)}>
@@ -582,12 +629,14 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
                 </div>
                 <button className="x" title="Hide panel" aria-label="Close panel" onClick={() => layoutActions.toggleDrawer()}>×</button>
               </div>
-              <PanelBoundary key={isVerify ? "verify" : drawer} panel={`layout-${isVerify ? "verify" : drawer}`} label={`${isVerify ? "Verify" : drawer === "inspect" ? "Inspect" : drawer.toUpperCase()} panel`}>
-                {drawer === "inspect" && <LayoutInspector layout={layout} />}
-                {isVerify && <VerifyPanel layout={layout} drawer={drawer} />}
-                {drawer === "pex" && <PexPanel />}
-                {drawer === "export" && <ExportPanel layout={layout} onBack={onBack} />}
-              </PanelBoundary>
+              <div className="si-inset">
+                <PanelBoundary key={isVerify ? "verify" : drawer} panel={`layout-${isVerify ? "verify" : drawer}`} label={`${isVerify ? "Verify" : drawer === "inspect" ? "Inspect" : drawer.toUpperCase()} panel`}>
+                  {drawer === "inspect" && <LayoutInspector layout={layout} />}
+                  {isVerify && <VerifyPanel layout={layout} drawer={drawer} />}
+                  {drawer === "pex" && <PexPanel />}
+                  {drawer === "export" && <ExportPanel layout={layout} onBack={onBack} />}
+                </PanelBoundary>
+              </div>
             </aside>
           </>
         )}

@@ -254,7 +254,7 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
     const coords = coordsRef?.current;
     const cur = cursorRef.current;
     if (coords) {
-      coords.textContent = cur && layout ? `${fmtUm(cur.x)}, ${fmtUm(cur.y)}` : "—";
+      coords.textContent = cur && layout ? `${fmtUm(cur.x)}, ${fmtUm(cur.y)}` : "";
     }
     const c = canvas.current;
     if (c) {

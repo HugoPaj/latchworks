@@ -6,6 +6,7 @@
 // hand-drawn shapes, routing, pins) stays as it is. Also abutment of two transistors.
 // Pure; nothing here names a specific PDK.
 
+import { joinProbeNets } from "./chip-parts.ts";
 import type { Circuit } from "./netlist.ts";
 import {
   CUT_LINKS,
@@ -96,6 +97,8 @@ const blockRefs = (layout: LayoutCell) => (layout.refs ?? []).filter((r) => !r.d
  * to the layout's geometry are not differences.
  */
 export function diffLayoutAgainstSource(circuit: Circuit, layout: LayoutCell, env: LayoutEnv): EcoDiff {
+  // A loop probe is a wire on the chip: the generator and LVS draw its two nets as one, and so does this.
+  circuit = joinProbeNets(circuit);
   const src = sourceInstances(circuit, env);
   const expected = expectedDevices(circuit, env, src.devices);
   const laid = new Map(layout.devices.map((d) => [d.id, d]));
@@ -536,6 +539,7 @@ function unitMates(layout: LayoutCell, constraints: LayoutConstraint[], id: stri
  * not change are kept; the summary says what was done.
  */
 export function updateLayoutFromSource(circuit: Circuit, layout: LayoutCell, env: LayoutEnv, opts: EcoOptions = {}): { layout: LayoutCell; summary: EcoSummary; diff: EcoDiff } {
+  circuit = joinProbeNets(circuit);
   const diff = diffLayoutAgainstSource(circuit, layout, env);
   const summary: EcoSummary = { added: [], removed: [], regenerated: [], relocated: [], rewired: [], kept: [], unrouted: [], notes: [] };
   const force = (opts.regenerate ?? []).filter((id) => layout.devices.some((d) => d.id === id));

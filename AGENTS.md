@@ -90,11 +90,13 @@ lambda (twice the package grid, 10 nm on all three packages, as in their Magic t
 `10i`, `3l`) are read as written. Tiny Tapeout's analog template
 (`examples/scripts/tt_analog_init.tcl`, unchanged) gives the GDS, LEF and .mag that Magic 8.3.709
 writes from it (`test/fixtures/tcl`, compared in `test/tcl-magic.test.ts`). CLI `script` runs a
-file from the current folder; the app's console is Layout → Edit → Script or Console in the status bar, a panel docked under
-the layout canvas (`consoleOpen` in `layout-store.ts`; a dialog while the cell has no layout; `app/src/ui/TclConsole.tsx`: a typed command is echoed, a
-script only named, an in-memory folder, Add file, each written file saved through the
-backend, each run that changes the layout one undo step; `app/test/tcl-console.e2e.ts`).
-`test/tcl.test.ts` covers the language.
+file from the current folder; the app's console (`app/src/ui/TclConsole.tsx`) is a transcript with a
+command line docked under the layout canvas, shown with Ctrl+J or the panel toggles
+(`consoleOpen` in `layout-store.ts`): Enter runs a command once its braces and quotes balance,
+Up and Down walk the history, Layout → Edit → Run script picks a .tcl with its inputs and
+sources it, each written file is a transcript row with Save and the Files menu lists the
+console's in-memory folder; each run that changes the layout is one undo step
+(`app/test/tcl-console.e2e.ts`). `test/tcl.test.ts` covers the language.
 
 ## Layout and sign-off
 
@@ -480,7 +482,10 @@ transform, drag and route state and tool hints of `layout-view.ts`; `LayoutPanel
 layer palette and the PEX and Export tabs; `LayoutVerify.tsx` the Verify tab (the built-in DRC, LVS
 and density and every foundry deck on one list; the ribbon's DRC, LVS and Density open their rows);
 `LayoutInspector.tsx` the Inspect tab. Each right-hand tab is a pane with its actions in a pinned
-footer (DESIGN.md, Panels).
+footer (DESIGN.md, Panels). The panels are the schematic's cards (`.card`, a `card-head` and the
+body inset as `.si-inset`; `.si-cards` in `silicon.css`): Layers, the canvas with its toolbar, the
+Tcl console and the right-hand panel, each its own card; the split view and the digital workspace
+keep one frame.
 
 Interactive routing and editing (pure, in `core/`): `pushViaStack` and `addRouteSegment` put an
 N x M array of cuts under a wide wire (`cutsAcross`, `cutBetween`). `core/layout-router.ts`
@@ -651,6 +656,14 @@ UI: `app/src/ui/RfLayoutDialog.tsx` (Layout → RF → RF Device, with a live L/
 `insertRfCell` in `layout-store.ts`, one undo step), the RF Probe Frame form in `PadRing.tsx`, and
 `app/src/screens/RfEmSection.tsx` in the PEX drawer. Tests: `test/rf-phase3.test.ts` (every PDK;
 the RLCK model in ngspice when installed; the CLI).
+
+Panel toggles: `app/src/ui/PanelToggles.tsx` is the one global way to show and hide the open
+workspace's left, bottom and right panels: three icons beside the ribbon's command search (the
+pane filled while shown; none in the digital workspace; hidden below 700 px) and Ctrl+B, Ctrl+J
+and Ctrl+Shift+B (schematic: Browser, Results, Properties; layout: Layers, Tcl console, the
+Inspect/Verify/PEX/Export panel; `leftOpen`, `consoleOpen`, `drawerOpen` in `layout-store.ts`).
+Each panel keeps only its own close control (×, the results chevron); Q still opens Properties
+and Inspect. Command search also matches a command's `hint`.
 
 ## Review tools, run history, testbenches, E2EE live sessions
 

@@ -1,32 +1,40 @@
-/* The Tcl console (ui/TclConsole.tsx): an output log over a script editor, both in a fixed-width face. */
-.tcl-console { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-.tcl-console .tcl-out,
+/* The Tcl console (ui/TclConsole.tsx), docked under the layout canvas: a transcript and a
+   command line, on the panel surface with hairlines only. Commands and output are monospace. */
+.si-console { flex: none; min-height: 0; display: flex; border-top: 1px solid var(--line); background: var(--panel); }
+.tcl-console { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.tcl-console .tcl-log,
 .tcl-console .tcl-in {
   font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
   font-size: 12px;
-  line-height: 1.5;
-  border: 1px solid var(--line);
-  border-radius: 8px;
+  line-height: 18px;
 }
-.tcl-console .tcl-out { height: 220px; overflow: auto; padding: 8px 10px; background: var(--sheet); color: var(--ink); user-select: text; }
-.tcl-console .tcl-line { white-space: pre-wrap; overflow-wrap: anywhere; }
-.tcl-console .tcl-line.in { color: var(--ink-dim); }
-.tcl-console .tcl-line.err { color: var(--error); }
-.tcl-console .tcl-line.info { color: var(--ink-dim); }
-.tcl-console .tcl-in { resize: vertical; min-height: 120px; padding: 8px 10px; background: var(--field); color: var(--ink); outline: none; }
-.tcl-console .tcl-in:focus { border-color: var(--accent); box-shadow: var(--ring); }
-.tcl-console .tcl-files { max-height: 140px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
-.tcl-console .tcl-file { display: flex; align-items: center; gap: 8px; padding: 4px 6px 4px 10px; border-top: 1px solid var(--line); }
-.tcl-console .tcl-file:first-child { border-top: 0; }
-.tcl-console .tcl-file-name { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 12px; }
-/* Docked under the layout canvas (.si-console): a header row, then script | output | files side by side. */
-.si-console { flex: none; min-height: 0; display: flex; border-top: 1px solid var(--line); background: var(--shell); }
-.tcl-console.docked { flex: 1; min-height: 0; gap: 0; }
-.tcl-console.docked .tcl-head { flex: none; display: flex; align-items: center; gap: 6px; padding: 6px 8px 6px 12px; font-size: 12.5px; }
-.tcl-console.docked .tcl-head b { font-weight: 600; margin-right: 6px; }
-.tcl-console.docked .tcl-head .spacer { flex: 1; }
-.tcl-console.docked .tcl-head button { display: inline-flex; align-items: center; gap: 5px; }
-.tcl-console.docked .tcl-body { flex: 1; min-height: 0; display: flex; gap: 8px; padding: 0 8px 8px; }
-.tcl-console.docked .tcl-in { flex: 1 1 0; min-width: 200px; min-height: 0; resize: none; }
-.tcl-console.docked .tcl-out { flex: 1.2 1 0; min-width: 200px; height: auto; }
-.tcl-console.docked .tcl-files { flex: 0 0 240px; max-height: none; align-self: stretch; }
+.tcl-console .tcl-log { flex: 1; min-height: 0; overflow: auto; padding: 6px 10px; color: var(--ink); user-select: text; }
+.tcl-console .tcl-row { display: flex; align-items: baseline; gap: 6px; }
+.tcl-console .tcl-row .tcl-text { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.tcl-console .tcl-row.in .tcl-text { font-weight: 550; }
+.tcl-console .tcl-row.err { color: var(--error); }
+.tcl-console .tcl-row.err svg { flex: none; align-self: center; }
+.tcl-console .tcl-empty { color: var(--ink-dim); }
+.tcl-console .tcl-row .link { flex: none; font-family: inherit; font-size: 12px; }
+.tcl-console .tcl-prompt { font-style: normal; color: var(--ink-faint); flex: none; }
+.tcl-console .tcl-cmd { flex: none; display: flex; align-items: flex-end; gap: 6px; min-height: 32px; padding: 0 6px 0 10px; border-top: 1px solid var(--line); }
+/* Focus: an accent hairline along the top of the command line, with the prompt in accent. */
+.tcl-console .tcl-cmd { transition: border-color 0.12s; }
+.tcl-console .tcl-cmd:focus-within { border-top-color: var(--accent); }
+.tcl-console .tcl-cmd:focus-within .tcl-prompt { color: var(--accent); }
+.tcl-console .tcl-cmd .tcl-prompt { font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; font-size: 12px; line-height: 32px; }
+/* Every control is 24 px and sits 4 px off the bottom, level with the first line however tall the input grows. */
+.tcl-console .tcl-cmd > button, .tcl-console .tcl-cmd > .menu-wrap { flex: none; margin-bottom: 4px; }
+.tcl-console .tcl-in,
+.tcl-console .tcl-in:hover,
+.tcl-console .tcl-in:focus { flex: 1; min-width: 0; resize: none; border: 0; border-radius: 0; outline: none; box-shadow: none; background: transparent; color: var(--ink); padding: 6px 0; height: 32px; max-height: 150px; overflow-y: auto; white-space: pre; }
+/* Files: the status bar's small ghost button (silicon.css), with a count; 21 px tall, so it sits a
+   little higher off the bottom than the 24 px icons to share their centre line. */
+.tcl-console .tcl-files-btn { display: inline-flex; align-items: center; gap: 4px; }
+.tcl-console .tcl-cmd > .menu-wrap { margin-bottom: 5px; }
+/* The Files menu opens upward, like the status bar's. */
+.tcl-console .tcl-cmd .menu { top: auto; bottom: calc(100% + 6px); min-width: 260px; }
+.tcl-console .tcl-file { display: flex; align-items: center; gap: 12px; width: 100%; }
+.tcl-console .tcl-file-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.tcl-console .tcl-file-act { color: var(--ink-dim); font-size: 12px; }
+.tcl-console .tcl-file.input { padding: 6px 10px; font-size: 13px; color: var(--ink-dim); cursor: default; }

@@ -32,8 +32,7 @@ export function layoutButtonMask(l: LayoutState, id: string, cellId: string, des
   const active =
     (LAYOUT_TOOLS.has(id.slice(4)) && l.tool === id.slice(4)) ||
     (/^lay-m\d$/.test(id) && l.activeLayer === `MET${id.slice(5)}`) ||
-    (id === "lay-ratsnest" && l.showRatsnest) ||
-    (id === "lay-panel" && l.drawerOpen);
+    (id === "lay-ratsnest" && l.showRatsnest);
   const hasLayout = !!l.layouts[cellId];
   let disabled: boolean = !LAYOUT_NO_LAYOUT_OK.has(id) && !hasLayout;
   if (!disabled) {

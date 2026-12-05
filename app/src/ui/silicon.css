@@ -138,8 +138,11 @@
 }
 
 /* Digital workspace before its first run. */
+/* No layout yet: one sentence, then one row: the primary action and its two alternatives as ghosts. */
 .si-empty-state { margin: auto; display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 24px; text-align: center; }
-.si-empty-state p { margin: 0; max-width: 360px; color: var(--ink-dim); }
+.si-empty-state p { margin: 0; max-width: 46ch; color: var(--ink-dim); text-wrap: balance; }
+.si-empty-state p b { color: var(--ink); font-weight: 600; }
+.si-empty-actions { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px; }
 
 /* Sign-off checks (the PDK's own decks) */
 .si-signoff-fix { color: var(--warn); }
@@ -198,8 +201,10 @@
 /* Slim 28px bottom status bar under the canvas */
 .si-sep { width: 1px; height: 14px; background: var(--line-strong); flex: none; margin: 0 2px; }
 .si-statusbar { height: 28px; flex: none; display: flex; align-items: center; gap: 6px; padding: 0 8px; border-top: 1px solid var(--line); background: var(--panel); font-size: 11.5px; white-space: nowrap; }
-.si-status-coords { min-width: 148px; font-variant-numeric: tabular-nums; font-size: 11.5px; color: var(--ink-dim); flex: none; }
-.si-statusbar .ghost.small { padding: 1px 6px; font-size: 11.5px; }
+.si-status-coords { min-width: 148px; text-align: right; font-variant-numeric: tabular-nums; font-size: 11.5px; color: var(--ink-dim); flex: none; }
+.si-status-coords:empty + .si-sep { display: none; }
+/* Small buttons along the bottom edge: the status bar's and the Tcl console's command line (Files). */
+.si-statusbar .ghost.small, .tcl-cmd .ghost.small { padding: 1px 6px; font-size: 11.5px; }
 .si-statusbar .ghost.small.on { border-color: color-mix(in srgb, var(--accent) 40%, transparent); color: var(--accent); background: var(--accent-soft); }
 .si-snap-btn { display: inline-flex; align-items: center; gap: 4px; }
 .si-caret { font-size: 10.5px; opacity: 0.7; line-height: 1; }
@@ -373,3 +378,26 @@
 .si-meter .num { min-width: 58px; text-align: right; font-variant-numeric: tabular-nums; }
 .si-pane .si-table tfoot td { background: var(--sheet); border-top: 1px solid var(--line); border-bottom: 0; padding: 6px 10px; font-weight: 600; }
 .si-pane .si-table td.si-dim { color: var(--ink-faint); font-weight: 400; }
+
+/* The layout workspace's panels are the schematic's cards (styles.css .card): each on the work
+   area's background with an 8 px gutter, a header on the card's shell and the body inset on the
+   panel surface. Layers left, the canvas (with its toolbar) and the Tcl console in the middle,
+   Inspect/Verify/PEX/Export right. The split view (.compact) and the digital workspace keep the
+   single frame. */
+.work > .silicon.si-cards { border: 0; border-radius: 0; box-shadow: none; overflow: visible; background: none; }
+.si-cards > .si-body { gap: 0; }
+.si-cards .si-left, .si-cards .si-right { background: var(--shell); border: 1px solid var(--line); overflow: hidden; display: flex; flex-direction: column; min-height: 0; }
+.si-cards .si-left > .si-inset { overflow-y: auto; }
+.si-inset { flex: 1; min-height: 0; display: flex; flex-direction: column; margin: 0 3px 3px; background: var(--panel); border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
+.si-inset > .si-section:last-child { border-bottom: 0; }
+.si-cards .si-right > .card-head.si-tabs-row { margin: 0; padding: 6px 6px 6px 6px; }
+.si-cards .si-right .si-pane { margin-top: 0; border-top: 0; }
+.si-cards .si-right .si-foot { background: var(--panel); }
+.si-center { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.si-cards .si-main { flex: 1; min-height: 0; background: var(--shell); border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--shadow-sm); }
+.si-cards .si-toolbar, .si-cards .si-routebar { background: none; border-bottom: 0; }
+.si-cards .si-toolbar { padding: 6px 10px 5px 13px; }
+.si-stage { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
+.si-cards .si-stage { margin: 0 3px 3px; background: var(--sheet); border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
+.si-cards .si-console { border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--shadow-sm); background: var(--shell); padding: 3px; }
+.si-cards .si-console .tcl-console { background: var(--panel); border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }

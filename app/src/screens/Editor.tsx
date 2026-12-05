@@ -40,7 +40,6 @@ const RESULT_TAB_LABEL: Record<string, string> = { waves: "waveforms", checks: "
 function ViewBar() {
   const tool = useApp((s) => s.tool);
   const grid = useApp((s) => s.grid);
-  const propsOpen = usePanels((s) => s.props);
   const splitLayout = useCrossProbe().splitLayout;
   const item = (id: string, on = false) => {
     const c = command(id);
@@ -61,15 +60,6 @@ function ViewBar() {
       {item("fit")}
       {item("grid", grid)}
       <span className="tb-sep" />
-      <button
-        className={`icon${propsOpen ? " on" : ""}`}
-        title="Properties inspector (Q)"
-        aria-label="Properties inspector"
-        aria-pressed={propsOpen}
-        onClick={() => panelActions.showProps(!propsOpen)}
-      >
-        <Icon name="setup" size={17} />
-      </button>
       <button
         className={`icon${splitLayout ? " on" : ""}`}
         title="Split layout: schematic and layout side by side, cross-probed"
@@ -212,7 +202,7 @@ export function Editor() {
               </div>
               <span className="spacer" />
               {bottomOpen && <MaxButton id="results" label="results" small />}
-              {max !== "results" && <button className="icon small" title={bottomOpen ? "Hide results (B)" : "Show results (B)"} onClick={() => useApp.setState({ bottomOpen: !bottomOpen })}><Icon name={bottomOpen ? "down" : "up"} size={13} /></button>}
+              {max !== "results" && <button className="icon small" title={bottomOpen ? "Hide results (Ctrl+J)" : "Show results (Ctrl+J)"} onClick={() => useApp.setState({ bottomOpen: !bottomOpen })}><Icon name={bottomOpen ? "down" : "up"} size={13} /></button>}
             </div>
             {bottomOpen && (
               <div className="bottom-body">

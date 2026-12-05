@@ -14,7 +14,9 @@ import { actions, derived, pdkOf, useApp, type Tool } from "./store.ts";
 import { keepVersionNow } from "./versions.ts";
 import { opActions } from "./opstate.ts";
 import { runAll as runSpecs, useSpecs } from "./specs-run.ts";
-import { currentLayout, layoutActions, layoutPointer, useLayout } from "./model/layout-store.ts";
+import { layoutActions, layoutPointer, useLayout } from "./model/layout-store.ts";
+import { runScriptFromFile } from "./ui/TclConsole.tsx";
+import { togglePanel } from "./ui/PanelToggles.tsx";
 import { layoutXlActions } from "./model/layout-xl-store.ts";
 import { pexTools } from "./model/pex-tools.ts";
 import { toggleSplitLayout } from "./model/crossprobe.ts";
@@ -433,8 +435,9 @@ export const commands: Command[] = [
   { id: "zoom-in", group: "View", label: "Zoom in", short: "Zoom in", icon: "zoomIn", keys: "+", match: (e) => !e.ctrlKey && !e.metaKey && (e.key === "+" || e.key === "="), run: () => actions.zoomBy(1.25) },
   { id: "zoom-out", group: "View", label: "Zoom out", short: "Zoom out", icon: "zoomOut", keys: "-", match: (e) => !e.ctrlKey && !e.metaKey && e.key === "-", run: () => actions.zoomBy(0.8) },
   { id: "grid", group: "View", label: "Show / hide the grid", short: "Grid", icon: "grid", run: () => useApp.setState((s) => ({ grid: !s.grid })) },
-  { id: "browser", group: "View", label: "Show / hide the browser", short: "Browser", icon: "panelLeft", run: () => useApp.setState((s) => ({ browserOpen: !s.browserOpen })) },
-  { id: "bottom", group: "View", label: "Show / hide the results panel", short: "Results", icon: "panelBottom", keys: "B", match: plain("b"), run: () => useApp.setState((s) => ({ bottomOpen: !s.bottomOpen })) },
+  { id: "panel-left", group: "View", label: "Show / hide the left panel", short: "Left panel", icon: "panelLeft", hint: "Browser in the schematic, layers in the layout", keys: "Ctrl+B", match: (e) => (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "b", run: () => togglePanel("left") },
+  { id: "panel-bottom", group: "View", label: "Show / hide the bottom panel", short: "Bottom panel", icon: "panelBottom", hint: "Results in the schematic, the Tcl console in the layout", keys: "Ctrl+J", match: (e) => (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "j", run: () => togglePanel("bottom") },
+  { id: "panel-right", group: "View", label: "Show / hide the right panel", short: "Right panel", icon: "panelRight", hint: "Properties in the schematic, Inspect, Verify, PEX and Export in the layout", keys: "Ctrl+Shift+B", match: (e) => (e.ctrlKey || e.metaKey) && !e.altKey && e.shiftKey && e.key.toLowerCase() === "b", run: () => togglePanel("right") },
   { id: "theme", group: "View", label: "Switch light / dark theme", short: "Theme", icon: "theme", run: () => actions.setTheme(useApp.getState().theme === "dark" ? "light" : "dark") },
   { id: "annotate-off", group: "View", label: "Operating point beside devices: off", icon: "opPoint", run: () => opActions.setMode("off") },
   { id: "annotate-region", group: "View", label: "Operating point beside devices: region only", icon: "opPoint", run: () => opActions.setMode("region") },
@@ -540,9 +543,8 @@ export const commands: Command[] = [
   { id: "lay-heatmaps", group: "Layout", label: "IR-drop & EM heatmaps", short: "IR / EM heatmaps", icon: "pex", run: () => inLayout(() => (pexTools.setPexTab("power"), layoutActions.openDrawer("pex"), void pexTools.computeHeatmaps())) },
   { id: "lay-post-corners", group: "Layout", label: "Pre vs. post-layout corners", short: "Pre vs post corners", icon: "table", run: () => inLayout(() => (pexTools.setPexTab("impact"), layoutActions.openDrawer("pex"), pexTools.setAllCorners(true), void pexTools.runSpecsPostLayoutCorners())) },
   { id: "lay-rank-nets", group: "Layout", label: "Rank parasitic nets", short: "Rank nets", icon: "table", run: () => inLayout(() => (pexTools.setPexTab("impact"), layoutActions.openDrawer("pex"), void layoutActions.rankPexNets())) },
-  { id: "lay-panel", group: "Layout", label: "Toggle checks panel", short: "Checks panel", icon: "panelBottom", run: () => inLayout(() => layoutActions.toggleDrawer()) },
   { id: "lay-gds", group: "Layout", label: "Export GDSII", short: "GDSII", icon: "export", run: () => inLayout(() => void layoutActions.downloadGds()) },
-  { id: "lay-script", group: "Layout", label: "Tcl script console", short: "Script", icon: "netlist", hint: "Run Tcl with Magic's layout commands (box, paint, label, port, def read, gds write, lef write) on this cell", run: () => inLayout(() => (currentLayout() ? layoutActions.setConsoleOpen(!useLayout.getState().consoleOpen) : useApp.setState({ modal: "tcl-console" }))) },
+  { id: "lay-script", group: "Layout", label: "Run Tcl script", short: "Run script", icon: "netlist", hint: "Run a Tcl script with Magic's layout commands on this cell", run: () => inLayout(() => runScriptFromFile()) },
   { id: "lay-import-gds", group: "Layout", label: "Import GDSII or OASIS", short: "Import GDS", icon: "folderOpen", keys: "Ctrl+Shift+G", hint: "Import a GDSII or OASIS cell onto PDK layers", match: ctrl("g", true), run: () => inLayout(() => pickGdsFile()) },
   { id: "lay-oasis", group: "Layout", label: "Export OASIS", short: "OASIS", icon: "export", run: () => inLayout(() => void layoutActions.downloadOasis()) },
   { id: "lay-split", group: "Layout", label: "Split view (schematic & layout)", short: "Split view", icon: "split", run: () => (toggleSplitLayout(true), actions.setWorkspace("schematic")) },
@@ -578,6 +580,9 @@ export async function openProjectDialog() {
 
 /** Keys that work in the layout workspace too (the rest belong to the schematic editor). */
 const LAYOUT_GLOBAL_KEYS = new Set([
+  "panel-left",
+  "panel-bottom",
+  "panel-right",
   "commands",
   "save",
   "shortcuts",
@@ -609,7 +614,7 @@ export function installShortcuts(): () => void {
       if (inLayout && !LAYOUT_GLOBAL_KEYS.has(cmd.id)) continue;
       if (inLayout && cmd.id === "escape" && !s.modal) continue;
       // While typing, only Escape and Ctrl-combos that are not text editing keys apply.
-      if (typing && !(cmd.id === "escape" || cmd.id === "simulate" || cmd.id === "commands" || cmd.id === "save" || cmd.id.startsWith("workspace-"))) return;
+      if (typing && !(cmd.id === "escape" || cmd.id === "simulate" || cmd.id === "commands" || cmd.id === "save" || cmd.id.startsWith("workspace-") || cmd.id.startsWith("panel-"))) return;
       if (s.modal && BLOCKING_MODALS.has(s.modal) && cmd.id !== "escape") return;
       e.preventDefault();
       cmd.run();

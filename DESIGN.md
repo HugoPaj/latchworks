@@ -345,7 +345,7 @@ a Close or Cancel button that does the same. Sections inside a dialog start with
 
 | Pattern | Use |
 |---|---|
-| `actions.toast()` | A one-line result of an action ("Version kept. Compare with it from Edit → Compare."). Never use a toast for errors that need reading or action; put those in the panel, or in Checks. |
+| `actions.toast()` | A one-line result of an action ("Version kept. Compare with it from Edit → Compare."). Never use a toast for errors that need reading or action; put those in the panel, or in Checks. It sits 16 px above the bottom of the drawing area in view (the schematic sheet or the layout canvas), centred on it, and never over a status bar, the results or the console. |
 | `.badge`, `.count` (`.error`, `.warn`, `.ok`) | Status counts on tabs and in lists |
 | `.tag` | Neutral metadata (PDK name, region) |
 | `.note` (`.warn`, `.bad`, `.good`) | Inline notices: the status's soft background, a 1 px hairline of the same hue all round, 8 px radius, `--ink` text, an `Icon` first and the text in `.note-text`; an optional small button at the end. `.signoff-note` is the same look for the sign-off status. |
@@ -378,7 +378,7 @@ cells right-aligned, `tr.warn` / `tr.bad` tinted):
 - **SMALL** icons use a 16 px grid and are for chrome. **TOOL** icons use a 24 px grid and are
   drawn at 22 px in the ribbon and 16 px in menus and the browser.
 - The style is a 1.3 stroke, round caps and joins, `currentColor`, and no fill (only play and
-  stop are filled).
+  stop are filled, and the pane of a panel toggle while its panel is shown: `PANE` in `Icon.tsx`).
 - Icons take their colour from the text. They are `--ink-dim` at rest and `--ink` on hover or
   when on.
 - A new icon is a single path in the matching grid, drawn to the same optical weight as its
@@ -425,7 +425,7 @@ the top centre.
 
 ```
 title row   mark · project + PDK · File · document tabs ·············· Share · Simulate
-ribbon      workspace ▾ | tabs ······························· Search commands Ctrl K
+ribbon      workspace ▾ | tabs ················ panel toggles ◧ ⬓ ◨ · Search commands Ctrl K
             [ group | group | group ······························· More ]
 work        Browser (left) | canvas / workspace | floating panels and docks
             bottom panel: Waveforms · Checks · Operating point · Specs

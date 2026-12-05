@@ -20,6 +20,7 @@ import {
 } from "../core/layout.ts";
 import type { Circuit, DeviceInstance } from "../core/netlist.ts";
 import { toCircuit } from "../core/model/circuit.ts";
+import { templateProject } from "../core/model/templates.ts";
 import type { Project } from "../core/model/types.ts";
 import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
 import type { Pdk } from "../core/pdk.ts";
@@ -159,3 +160,14 @@ for (const pdk of PDKS) {
     assert.ok(!(r3.layout.refs ?? []).some((r) => r.id === "X1"));
   });
 }
+
+test("a loop probe is a wire: a fresh layout of a cell with one is in sync", () => {
+  const pdk = loadPdk("sky130");
+  const project = templateProject("miller_opamp", pdk);
+  const { circuit } = toCircuit(project.cells[0], { pdk, project });
+  assert.ok(circuit.instances.some((i) => "probe" in i), "the template has a loop probe");
+  const layout = generateLayoutFromCell(circuit, { pdk }, { route: true, name: project.cells[0].name });
+  const diff = diffLayoutAgainstSource(circuit, layout, { pdk });
+  assert.ok(diff.inSync, diff.summary);
+  assert.equal(updateLayoutFromSource(circuit, layout, { pdk }).layout, layout, "nothing to update");
+});

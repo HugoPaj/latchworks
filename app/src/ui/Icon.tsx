@@ -15,6 +15,13 @@ const SMALL = {
   check: "m3.5 8.5 3 3 6-7",
   close: "m4 4 8 8M12 4l-8 8",
   search: "M7 12A5 5 0 1 0 7 2a5 5 0 0 0 0 10zm3.5-1.5L14 14",
+  // Panel toggles: the window with its panel's divider; the "On" forms also fill the pane (PANE).
+  panelLeft: "M2 3h12v10H2zM6 3v10",
+  panelBottom: "M2 3h12v10H2zM2 9h12",
+  panelRight: "M2 3h12v10H2zM10 3v10",
+  panelLeftOn: "M2 3h12v10H2zM6 3v10",
+  panelBottomOn: "M2 3h12v10H2zM2 9h12",
+  panelRightOn: "M2 3h12v10H2zM10 3v10",
   sun: "M8 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM8 1v1.5M8 13.5V15M1 8h1.5M13.5 8H15M3 3l1 1M12 12l1 1M3 13l1-1M12 4l1-1",
   moon: "M13.5 9.5A6 6 0 0 1 6.5 2.5a6 6 0 1 0 7 7z",
   help: "M6 6a2 2 0 1 1 3 1.7c-.7.4-1 .8-1 1.6M8 12h.01",
@@ -92,8 +99,6 @@ const TOOL = {
   zoomIn: "M10.5 18a7.5 7.5 0 1 0 0-15 7.5 7.5 0 0 0 0 15zM16 16l5 5M10.5 7.5v6M7.5 10.5h6",
   zoomOut: "M10.5 18a7.5 7.5 0 1 0 0-15 7.5 7.5 0 0 0 0 15zM16 16l5 5M7.5 10.5h6",
   grid: "M4 4h16v16H4zM9.3 4v16M14.7 4v16M4 9.3h16M4 14.7h16",
-  panelLeft: "M4 5h16v14H4zM9 5v14",
-  panelBottom: "M4 5h16v14H4zM4 14h16",
   split: "M4 5h16v14H4zM12 5v14",
   maximize: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5",
   generate: "M3 5h7v7H3zM14 12h7v7h-7zM10 8.5h4.5V12M6.5 12v4.5H14",
@@ -147,6 +152,12 @@ const TOOL = {
 export type IconName = keyof typeof SMALL | keyof typeof TOOL;
 
 const FILLED: IconName[] = ["play", "stop"];
+/** A filled sub-shape drawn over the outline: the pane of a panel toggle that is shown. */
+const PANE: Partial<Record<IconName, string>> = {
+  panelLeftOn: "M2 3h4v10H2z",
+  panelBottomOn: "M2 9h12v4H2z",
+  panelRightOn: "M10 3h4v10h-4z",
+};
 
 export function Icon({ name, size }: { name: IconName; size?: number }) {
   const small = name in SMALL;
@@ -156,6 +167,7 @@ export function Icon({ name, size }: { name: IconName; size?: number }) {
   return (
     <svg className="ico" width={px} height={px} viewBox={`0 0 ${box} ${box}`} fill={FILLED.includes(name) ? "currentColor" : "none"} stroke="currentColor" strokeWidth={name === "more" ? 2 : 1.3} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d={d} />
+      {PANE[name] && <path d={PANE[name]} fill="currentColor" stroke="none" />}
     </svg>
   );
 }

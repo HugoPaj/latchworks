@@ -2,6 +2,7 @@
 // Buttons are views of the command list in shortcuts.ts, so the ribbon, the keyboard and
 // the command search always agree.
 
+import { PanelToggles } from "./PanelToggles.tsx";
 import { deviceSignoff } from "../../../core/device-offer.ts";
 import { useLayoutEffect, useRef, useState } from "react";
 import { canUseAsBlock } from "../../../core/model/edit.ts";
@@ -94,8 +95,7 @@ const TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
     id: "view",
     label: "View",
     groups: [
-      { label: "Zoom", items: ["fit", "zoom-box", "zoom-in", "zoom-out"] },
-      { label: "Show", items: ["grid", "browser", "bottom"] },
+      { label: "Zoom", items: ["fit", "zoom-box", "zoom-in", "zoom-out", "grid"] },
       // One menu for everything about the operating point, so the tab stays one row.
       { label: "Annotate", items: [{ special: "annotate" }] },
       { label: "Appearance", items: ["theme"] },
@@ -142,10 +142,9 @@ const LAYOUT_TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
     id: "verify",
     label: "Verify",
     groups: [
-      { label: "Verify", items: ["lay-drc", "lay-lvs", "lay-density", "lay-signoff"] },
+      { label: "Verify", items: ["lay-drc", "lay-lvs", "lay-density", "lay-signoff", "comments"] },
       { label: "PEX", items: ["lay-pex", "lay-heatmaps", "lay-post-specs"] },
       { label: "Chip", items: ["lay-padring", "lay-harness", "lay-padring-remove", "lay-fill", "lay-unfill"] },
-      { label: "Panel", items: ["lay-panel", "comments"] },
     ],
   },
   {
@@ -200,8 +199,6 @@ function appButtonMask(s: AppState, id: string): number {
     case "out": active = placing?.kind === "pin" && placing.dir === "out"; break;
     case "autorun": active = s.autoRun; break;
     case "grid": active = s.grid; break;
-    case "browser": active = s.browserOpen; break;
-    case "bottom": active = s.bottomOpen; break;
     case "tutorial": active = s.tutorial; break;
   }
   let disabled = false;
@@ -865,6 +862,7 @@ export function Ribbon() {
             <button key={t.id} role="tab" aria-selected={t.id === current.id} className={`rb-tab${t.id === current.id ? " on" : ""}`} onClick={() => useApp.setState({ ribbonTab: t.id })}>{t.label}</button>
           ))}
           <span className="spacer" />
+          <PanelToggles />
           <button className="rb-search" title="Search commands (Ctrl+K)" onClick={() => useApp.setState({ modal: "commands" })}>
             <Icon name="search" size={13} /><span className="rb-search-text">Search commands</span><kbd>Ctrl K</kbd>
           </button>
