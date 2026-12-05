@@ -13,6 +13,7 @@ import { newShapeId } from "../core/layout-types.ts";
 import { placeSubcell } from "../core/layout-hierarchy.ts";
 import { blockNets } from "../core/layout-generate.ts";
 import { importGds } from "../core/gds-import.ts";
+import { readGds } from "../core/gds.ts";
 import { generateLef, parseLef } from "../core/macro-char.ts";
 import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
 import type { Pdk } from "../core/pdk.ts";
@@ -131,3 +132,15 @@ test("a supply used only inside blocks of blocks is a supply of every level abov
   // Placing mid in top maps its supplies too, so its layout's vdd pin joins top's vdd.
   assert.deepEqual(blockNets(circuit, mid as never, { nets: ["out"] }), { y: "out", vdd: "vdd", "0": "0" });
 });
+
+for (const pdk of PDKS)
+  test(`[${pdk.id}] a pin without a label of its own is named in the GDS`, () => {
+    // As a pin added by hand or by the block composer: the box, no label.
+    const { layout } = inverter(pdk);
+    const bare: LayoutCell = { ...layout, labels: [] };
+    const texts = readGds(exportGds(bare, { pdk })).cells.at(-1)!.texts.map((t) => t.text);
+    for (const p of bare.pins) assert.ok(texts.includes(p.net), `${p.net} has a text in the GDS`);
+    // A pin that has its label is not named twice.
+    const once = readGds(exportGds(layout, { pdk })).cells.at(-1)!.texts.filter((t) => t.text === layout.pins[0].net).length;
+    assert.equal(once, layout.labels.filter((t) => t.text === layout.pins[0].net).length || 1);
+  });

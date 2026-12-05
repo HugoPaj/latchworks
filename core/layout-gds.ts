@@ -263,6 +263,14 @@ function cellToGds(layout: LayoutCell, opts: GdsExportOptions): GdsCell {
     const m = map(t.layer);
     if (m?.label) texts.push({ layer: m.label[0], texttype: m.label[1], x: Math.round(t.x), y: Math.round(t.y), text: t.text });
   }
+  // A pin with no label of its net on it (one added by hand or by the block composer) gets one
+  // at its middle: without a text the foundry tools see the pin's box but not its name.
+  for (const p of layout.pins) {
+    const named = layout.labels.some((t) => t.text === p.net && t.layer === p.layer && t.x >= p.x1 && t.x <= p.x2 && t.y >= p.y1 && t.y <= p.y2);
+    const m = map(p.layer);
+    if (named || !m?.label) continue;
+    texts.push({ layer: m.label[0], texttype: m.label[1], x: Math.round((p.x1 + p.x2) / 2), y: Math.round((p.y1 + p.y2) / 2), text: p.net });
+  }
   // A device the foundry's decks recognise by a text (`layout.devices.<id>.text`): on the middle
   // of its largest diffusion's left edge, where it marks the diffusion but names none of its nets.
   for (const d of layout.devices) {
