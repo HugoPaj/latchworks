@@ -20,6 +20,7 @@ import { comparePrePostCorners } from "../core/pex-corners.ts";
 import { foundryCellLayout } from "../core/foundry-cells.ts";
 import { buildMagicPexJob, magicPexAvailable, magicPexUnextracted, MAGIC_PEX_OUT, readMagicPexNetlist, readMagicPexRun, readSignoffRun, SIGNOFF_PEX_VIEW, signoffChecks } from "../core/signoff.ts";
 import { toCircuit } from "../core/model/circuit.ts";
+import { provideStandIns } from "./fixtures/foundry-standin.ts";
 import { applyViewConfig, blockViewRows, describeViewConfig, SIGNOFF_PEX_VIEW_ID } from "../core/model/view-config.ts";
 import { inverterCell, nand2BenchCell, nand2Cell } from "../app/src/model/examples.ts";
 import type { Project } from "../core/model/types.ts";
@@ -586,6 +587,7 @@ test("the Magic extraction job runs the package's start-up file and keeps every 
 
 test("Magic's extraction renames a foundry device cell before it extracts, and refuses one it leaves a terminal of open", () => {
   const ihp = loadPdk("ihp-sg13g2");
+  provideStandIns([ihp]);
   const box = { x1: -20_000, y1: -20_000, x2: 20_000, y2: 20_000 };
   const placed = (id: string): LayoutCell => {
     const lib = foundryCellLayout(ihp, id);
