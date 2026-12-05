@@ -1,0 +1,46 @@
+{
+  "format": "latchworks.project/0",
+  "name": "ihp-sg13g2-testchip",
+  "pdk": {
+    "id": "ihp-sg13g2",
+    "version": "0.4.0-2"
+  },
+  "corner": "tt",
+  "cells": [
+    {
+      "id": "cmxaaj9r92p1",
+      "name": "hbt",
+      "file": "cells/hbt.cell.json"
+    },
+    {
+      "id": "cmxaaj9rp21x4",
+      "name": "ring",
+      "file": "cells/ring.cell.json"
+    },
+    {
+      "id": "cmxaaj9ry66tv",
+      "name": "div2",
+      "file": "cells/div2.cell.json"
+    },
+    {
+      "id": "cmxaaj9s4984q",
+      "name": "drv",
+      "file": "cells/drv.cell.json"
+    },
+    {
+      "id": "cmxaaj9s7auc0",
+      "name": "osc",
+      "file": "cells/osc.cell.json"
+    },
+    {
+      "id": "cmxaaj9sbc31p",
+      "name": "opamp",
+      "file": "cells/opamp.cell.json"
+    },
+    {
+      "id": "cmxaaj9snfkt6",
+      "name": "chip",
+      "file": "cells/chip.cell.json"
+    }
+  ]
+}
