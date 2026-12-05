@@ -171,7 +171,7 @@ for (const id of ids) {
     assert.equal(lib.cells[0].name, "inverter");
     assert.ok(lib.cells[0].area > 0, "area from the layout");
     assert.deepEqual(lib.cells[0].pins.find((p) => p.name === "out")!.timing[0].cellRise, char.library.cells[0].pins.find((p) => p.name === "out")!.timing[0].cellRise);
-    assert.match(d.decode(files["spice/inverter.spice"]), /^\.subckt inverter in out vdd$/m);
+    assert.match(d.decode(files["spice/inverter.spice"]), /^\.subckt inverter in out vdd 0$/m);
     assert.match(d.decode(files["spice/inverter_pex.spice"]), /\.subckt/);
     assert.match(d.decode(files["cace/cace.yaml"]), /cace_format: 5\.2/);
     const html = d.decode(files["docs/datasheet.html"]);
