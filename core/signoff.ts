@@ -69,6 +69,7 @@ export {
   magicPexAvailable,
   magicPexScript,
   magicPexUnavailableReason,
+  magicPexUnextracted,
   readMagicPexNetlist,
   readMagicPexRun,
   type SignoffPex,

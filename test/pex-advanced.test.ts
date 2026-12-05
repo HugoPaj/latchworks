@@ -17,7 +17,8 @@ import { applyLdeToLine, bsim4InvSa, extractLde, ldeParamsOf, ldeValues, lengthS
 import { edgeFringe, overlapCapacitance, overlapDensity, overWells, sidewallCoupling, subtractBoxes, unshieldedRun } from "../core/pex-overlap.ts";
 import { computeFastNetParasitics, couplingKey, updateFastNetParasitics } from "../core/pex-budget.ts";
 import { comparePrePostCorners } from "../core/pex-corners.ts";
-import { buildMagicPexJob, magicPexAvailable, MAGIC_PEX_OUT, readMagicPexNetlist, readMagicPexRun, readSignoffRun, SIGNOFF_PEX_VIEW, signoffChecks } from "../core/signoff.ts";
+import { foundryCellLayout } from "../core/foundry-cells.ts";
+import { buildMagicPexJob, magicPexAvailable, magicPexUnextracted, MAGIC_PEX_OUT, readMagicPexNetlist, readMagicPexRun, readSignoffRun, SIGNOFF_PEX_VIEW, signoffChecks } from "../core/signoff.ts";
 import { toCircuit } from "../core/model/circuit.ts";
 import { applyViewConfig, blockViewRows, describeViewConfig, SIGNOFF_PEX_VIEW_ID } from "../core/model/view-config.ts";
 import { inverterCell, nand2BenchCell, nand2Cell } from "../app/src/model/examples.ts";
@@ -581,6 +582,22 @@ test("the Magic extraction job runs the package's start-up file and keeps every 
     assert.equal(signoffChecks(pdk).some((c) => c.check === ("pex-magic" as never)), false);
   }
   assert.ok(listPdkIds().some((id) => magicPexAvailable(loadPdk(id))), "at least one package runs it");
+});
+
+test("Magic's extraction renames a foundry device cell before it extracts, and refuses one it leaves a terminal of open", () => {
+  const ihp = loadPdk("ihp-sg13g2");
+  const box = { x1: -20_000, y1: -20_000, x2: 20_000, y2: 20_000 };
+  const placed = (id: string): LayoutCell => {
+    const lib = foundryCellLayout(ihp, id);
+    return { ...lib, name: "top", foundry: undefined, shapes: [{ id: "b", layer: "BOUNDARY", ...box, role: "cell" }], pins: [], ports: [], refs: [{ id: "Q1", cell: lib.name, x: 0, y: 0, rot: 0 }], library: { [lib.name]: lib }, bbox: box };
+  };
+  // A PNP Magic extracts whole: its cell gets another name, so its subcircuit is not the model's.
+  const pnp = buildMagicPexJob({ pdk: ihp, layout: placed("pnpMPA") });
+  assert.match(pnp.files.find((f) => f.name === "pex.tcl")!.text!, /^cellname rename pnpMPA pnpMPA_foundry$/m);
+  assert.deepEqual(magicPexUnextracted(ihp, placed("pnpMPA")), []);
+  // The npn13G2, which the package boxes for Netgen because Magic leaves its emitter open: refused, with what to do.
+  assert.deepEqual(magicPexUnextracted(ihp, placed("npn13G2")), ["npn13G2"]);
+  assert.throws(() => buildMagicPexJob({ pdk: ihp, layout: placed("npn13G2") }), /leaves a terminal of npn13G2 unconnected.*--pex builtin/);
 });
 
 test("Magic's netlist is read back as a subcircuit to simulate, renamed, with its models listed", () => {

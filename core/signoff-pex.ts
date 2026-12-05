@@ -10,7 +10,8 @@ import { exportGds, type LayoutCell } from "./layout.ts";
 import type { Pdk } from "./pdk.ts";
 import { PEX_DEVICES_TAG, parsePexStats, type PexStats } from "./pex.ts";
 import { MAGIC_PEX_OUT, signoffCellName, type SignoffJob, type SignoffReport, type SignoffRun } from "./signoff-checks.ts";
-import { signoffFoundryCells } from "./signoff-job.ts";
+import { foundryCellsOf } from "./foundry-cells.ts";
+import { lvsBlackBoxDecls, signoffFoundryCells } from "./signoff-job.ts";
 import { readSignoffRun } from "./signoff-read.ts";
 
 export { MAGIC_PEX_OUT };
@@ -35,10 +36,25 @@ function toBase64(bytes: Uint8Array): string {
   return btoa(out);
 }
 
-/** Magic's script: read the GDS, extract with the tech file's parasitics, and write SPICE with every R and C. */
-export function magicPexScript(cell: string): string {
+/**
+ * The foundry device cells on a layout that Magic's extraction does not give back whole: those the
+ * package compares as closed boxes in Netgen for that reason (`lvsBlackBox.fromPins`, IHP's HBTs
+ * and ESD diodes). A netlist from it would hold such a device with a terminal left open.
+ */
+export function magicPexUnextracted(pdk: Pdk, layout: LayoutCell): string[] {
+  const decls = lvsBlackBoxDecls(pdk);
+  return [...new Set(foundryCellsOf(layout).filter((f) => f.device && decls.get(f.structure)?.fromPins).map((f) => f.structure))];
+}
+
+/**
+ * Magic's script: read the GDS, extract with the tech file's parasitics, and write SPICE with every
+ * R and C. Foundry device cells (`rename`) get another name first, so the subcircuit Magic writes
+ * for one does not take the name of the device model inside it.
+ */
+export function magicPexScript(cell: string, rename: string[] = []): string {
   return [
     `gds read ${cell}.gds`,
+    ...rename.map((s) => `cellname rename ${s} ${s}_foundry`),
     `load ${cell}`,
     "select top cell",
     "expand",
@@ -65,13 +81,17 @@ export function buildMagicPexJob(input: { pdk: Pdk; layout: LayoutCell }): Signo
   if (why) throw new Error(why);
   const t = pdk.layout!.signoff!.magic!;
   const cell = signoffCellName(layout);
+  const unextracted = magicPexUnextracted(pdk, layout);
+  if (unextracted.length)
+    throw new Error(`Magic's extraction of the ${pdk.manifest.name} package leaves a terminal of ${unextracted.join(", ")} unconnected inside the foundry's cell (its sign-off compares ${unextracted.length === 1 ? "it" : "them"} as closed boxes), so a netlist from it would not simulate ${unextracted.length === 1 ? "that device" : "those devices"}. Use the built-in extraction for this cell (--pex builtin), or extract the blocks without it with Magic.`);
+  const rename = [...new Set(foundryCellsOf(layout).filter((f) => !f.drawn && f.device).map((f) => f.structure))];
   const cells = signoffFoundryCells(layout);
   return {
     check: "pex-magic",
     pdkId: pdk.id,
     title: "PEX with Magic",
     ...(cells.length ? { foundryCells: cells } : {}),
-    files: [{ name: `${cell}.gds`, base64: toBase64(exportGds(layout, { pdk, flatten: true })) }, { name: "pex.tcl", text: magicPexScript(cell) }],
+    files: [{ name: `${cell}.gds`, base64: toBase64(exportGds(layout, { pdk, flatten: true })) }, { name: "pex.tcl", text: magicPexScript(cell, rename) }],
     steps: [{ tool: "magic", args: ["-dnull", "-noconsole", "-rcfile", `{tech}/${t.file}`, "pex.tcl"], env: { ...(t.env ?? {}) } }],
     outputs: [MAGIC_PEX_OUT],
   };
