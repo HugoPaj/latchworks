@@ -198,8 +198,10 @@ export function runSignoffJob(job: SignoffJob, opts: { techDir: string; timeoutM
       const fill = run.fillFor(step.tool);
       const stepEnv = Object.fromEntries(Object.entries(step.env ?? {}).map(([k, v]) => [k, fill(v)]));
       const cmd = launchCommand(launch, step.args.map(fill), stepEnv);
-      const r = spawnSync(cmd.program, cmd.args, { cwd: run.dir, env: cmd.env, encoding: "utf8", timeout: opts.timeoutMs ?? 600_000, windowsHide: true, input: "", maxBuffer: 64 * 1024 * 1024 });
-      steps.push({ tool: step.tool, code: r.status, stdout: r.stdout ?? "", stderr: (r.stderr ?? "") + (r.error ? `\n${r.error.message}` : "") });
+      const limit = opts.timeoutMs ?? 600_000;
+      const r = spawnSync(cmd.program, cmd.args, { cwd: run.dir, env: cmd.env, encoding: "utf8", timeout: limit, windowsHide: true, input: "", maxBuffer: 64 * 1024 * 1024 });
+      const timedOut = (r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT";
+      steps.push({ tool: step.tool, code: timedOut ? null : r.status, stdout: r.stdout ?? "", stderr: (r.stderr ?? "") + (r.error ? `\n${r.error.message}` : ""), ...(timedOut ? { timedOutMin: limit / 60_000 } : {}) });
       if (r.error) break;
     }
     return { steps, outputs: readSignoffOutputs(job, run.dir) };
@@ -234,8 +236,9 @@ export async function runSignoffJobAsync(job: SignoffJob, opts: { techDir: strin
       const fill = run.fillFor(step.tool);
       const stepEnv = Object.fromEntries(Object.entries(step.env ?? {}).map(([k, v]) => [k, fill(v)]));
       const cmd = launchCommand(launch, step.args.map(fill), stepEnv);
-      const r = await runProcess(cmd.program, cmd.args, { cwd: run.dir, env: cmd.env, timeoutMs: opts.timeoutMs ?? 600_000, signal: opts.signal, keepBytes: 64 * 1024 * 1024 });
-      steps.push({ tool: step.tool, code: r.code, stdout: r.stdout, stderr: r.stderr });
+      const limit = opts.timeoutMs ?? 600_000;
+      const r = await runProcess(cmd.program, cmd.args, { cwd: run.dir, env: cmd.env, timeoutMs: limit, signal: opts.signal, keepBytes: 64 * 1024 * 1024 });
+      steps.push({ tool: step.tool, code: r.code, stdout: r.stdout, stderr: r.stderr, ...(r.timedOut ? { timedOutMin: limit / 60_000 } : {}) });
       if (r.cancelled) {
         cancelled = true;
         break;
@@ -384,7 +387,7 @@ export async function runEmJob(job: EmJob, opts: { timeoutMs?: number; path?: st
 }
 
 /** Runs a program to its end (or the timeout, or the signal); output is kept to its last `keepBytes` (default 4 MB). */
-function runProcess(program: string, args: string[], o: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number; signal?: AbortSignal; keepBytes?: number }): Promise<{ code: number | null; stdout: string; stderr: string; cancelled: boolean }> {
+function runProcess(program: string, args: string[], o: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number; signal?: AbortSignal; keepBytes?: number }): Promise<{ code: number | null; stdout: string; stderr: string; cancelled: boolean; timedOut?: boolean }> {
   return new Promise((done) => {
     const most = o.keepBytes ?? 4_000_000;
     const keep = (s: string) => (s.length > most ? s.slice(-most) : s);
@@ -424,7 +427,7 @@ function runProcess(program: string, args: string[], o: { cwd: string; env: Node
       clearTimeout(timer);
       o.signal?.removeEventListener("abort", stop);
       const note = cancelled ? "\nCancelled." : timedOut ? `\nStopped after ${Math.round(o.timeoutMs / 1000)} seconds.` : "";
-      done({ code: cancelled || timedOut ? null : code, stdout, stderr: stderr + extra + note, cancelled });
+      done({ code: cancelled || timedOut ? null : code, stdout, stderr: stderr + extra + note, cancelled, ...(timedOut ? { timedOut } : {}) });
     };
     child.on("error", (e) => finish(null, `\nCould not start ${program}: ${e.message}`));
     child.on("close", (code) => finish(code));

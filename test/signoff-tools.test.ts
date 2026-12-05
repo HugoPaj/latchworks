@@ -130,6 +130,38 @@ test("a running job is cancelled: its program is stopped, nothing is read back, 
   }
 });
 
+test("a deck stopped at the time limit is reported as such, with how to give it more time", { skip: process.platform === "win32" ? "the stand-in tool is a shell script" : false }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "latchworks-bundled-timeout-"));
+  try {
+    const dir = join(root, "klayout");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "strmrun"), '#!/bin/sh\necho started > out.txt\nexec sleep 30\n');
+    chmodSync(join(dir, "strmrun"), 0o755);
+    writeFileSync(join(dir, "tool.json"), JSON.stringify({ tool: "klayout", version: "0.30.14", program: "strmrun", argStyle: "strmrun" }));
+    const tech = join(root, "tech");
+    mkdirSync(tech);
+    const job = { check: "drc-klayout", pdkId: "p", title: "DRC with KLayout", files: [], steps: [{ tool: "klayout", args: ["-b", "-r", "{tech}/deck.drc"] }], outputs: ["out.txt"] } as unknown as SignoffJob;
+    const saved = { tools: process.env.LATCHWORKS_SIGNOFF_TOOLS, klayout: process.env.LATCHWORKS_KLAYOUT };
+    process.env.LATCHWORKS_SIGNOFF_TOOLS = root;
+    delete process.env.LATCHWORKS_KLAYOUT;
+    try {
+      for (const run of [runSignoffJob(job, { techDir: tech, path: "", timeoutMs: 300 }), await runSignoffJobAsync(job, { techDir: tech, path: "", timeoutMs: 300 })]) {
+        assert.equal(run.steps[0].timedOutMin, 0.005);
+        assert.equal(run.steps[0].code, null);
+        const rep = readSignoffRun(job, run);
+        assert.equal(rep.status, "failed");
+        assert.match(rep.summary, /^DRC with KLayout: KLayout did not finish within the 0\.3-second limit, so there is no result\.$/);
+        assert.match(rep.fix ?? "", /signoff --timeout <minutes>/);
+      }
+    } finally {
+      saved.tools === undefined ? delete process.env.LATCHWORKS_SIGNOFF_TOOLS : (process.env.LATCHWORKS_SIGNOFF_TOOLS = saved.tools);
+      saved.klayout === undefined ? delete process.env.LATCHWORKS_KLAYOUT : (process.env.LATCHWORKS_KLAYOUT = saved.klayout);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("from a tech folder with a space in its path, Magic and Netgen get a link without one", { skip: process.platform === "win32" ? "the stand-in tools are shell scripts" : false }, () => {
   const root = mkdtempSync(join(tmpdir(), "latchworks-spaced-"));
   try {

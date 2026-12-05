@@ -262,6 +262,13 @@ export function readSignoffRun(job: SignoffJob, run: SignoffRun): SignoffReport 
     const t = s ? SIGNOFF_TOOL_INFO[s.tool].label : "The tool";
     return { ...base, status: "failed", clean: false, summary: `${job.title}: ${t} ${why}.`, fix: "Open the tool output below to see why; a version too old for the PDK's deck is the usual cause, so update the tool and run the check again." };
   };
+  // Stopped at the time limit: a big layout, not a broken tool.
+  const late = run.steps.find((s) => s.timedOutMin !== undefined);
+  if (late) {
+    const t = SIGNOFF_TOOL_INFO[late.tool].label, m = late.timedOutMin!;
+    const limit = m >= 1 ? `${Math.round(m)}-minute` : `${Math.round(m * 600) / 10}-second`;
+    return { ...base, status: "failed", clean: false, summary: `${job.title}: ${t} did not finish within the ${limit} limit, so there is no result.`, fix: `Run the check again with more time (the command line's \`signoff --timeout <minutes>\`); a whole chip with fill can take an hour in Magic.` };
+  }
   // A deck that stopped part-way can leave a report behind; it is not a result.
   if (run.steps.length < job.steps.length || run.steps.some((s) => s.code !== 0)) return failedStep("stopped with an error");
   const drcReport = (findings: SignoffFinding[]): SignoffReport => {

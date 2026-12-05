@@ -3,7 +3,7 @@
 //   node tools/cli.ts check   <projectDir> [--cell name] [--json]
 //   node tools/cli.ts sim     <projectDir> [--cell name] [--corner id] [--engine ngspice|xyce|vacask] [--post-layout [--pex builtin|magic]] [--json]
 //   node tools/cli.ts verify  <projectDir> [--cell name] [--testbench name] [--engine ngspice|xyce|vacask] [--json]
-//   node tools/cli.ts signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen|lvs-klayout|antenna-magic|antenna-klayout|density-klayout] [--fill] [--die µm] [--json]
+//   node tools/cli.ts signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen|lvs-klayout|antenna-magic|antenna-klayout|density-klayout] [--fill] [--die µm] [--timeout minutes] [--json]
 //   node tools/cli.ts density <projectDir> [--cell name] [--die µm] [--fill [--save]] [--out dir] [--json]
 //   node tools/cli.ts export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir> [--cell name] [--shuttle id] [--unpack] [--top name] [--title t] [--author a] [--description d] [--uses pin=what,...]
 //   node tools/cli.ts migrate <projectDir> --to <pdkId> --out <dir> [--no-scale-voltages] [--keep-widths]
@@ -291,7 +291,7 @@ const USAGE = `Latchworks CLI
   check   <projectDir> [--cell name] [--json]
   sim     <projectDir> [--cell name] [--corner id] [--engine ${SIMULATOR_ENGINES.join("|")}] [--post-layout [--pex builtin|magic]] [--json]
   verify  <projectDir> [--cell name] [--testbench name] [--engine ${SIMULATOR_ENGINES.join("|")}] [--json]
-  signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen|lvs-klayout|antenna-magic|antenna-klayout|density-klayout] [--fill] [--die µm] [--json]
+  signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen|lvs-klayout|antenna-magic|antenna-klayout|density-klayout] [--fill] [--die µm] [--timeout minutes] [--json]
   density <projectDir> [--cell name] [--die µm] [--fill [--save]] [--out dir] [--json]
   export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir> [--cell name] [--shuttle id] [--unpack] [--top name] [--title t] [--author a] [--description d] [--uses pin=what,...]
   migrate <projectDir> --to <pdkId> --out <dir> [--no-scale-voltages] [--keep-widths]
@@ -492,6 +492,9 @@ function cmdSignoff(a: Args, io: Io): number {
   const all = signoffChecks(pdk);
   const want = typeof a.flags.check === "string" ? a.flags.check : null;
   if (want && !all.some((c) => c.check === want)) throw new UsageError(`The ${pdk.manifest.name} package has no "${want}" check. Its sign-off checks: ${all.map((c) => c.check).join(", ") || "none (add a layout.signoff section to its pdk.json)"}.`);
+  // --timeout minutes per deck step: a whole chip with fill takes Magic far longer than a block.
+  const minutes = a.flags.timeout === undefined ? 60 : Number(a.flags.timeout);
+  if (!Number.isFinite(minutes) || minutes <= 0) throw new UsageError(`--timeout takes the minutes each deck may run, like --timeout 120 (got "${String(a.flags.timeout)}").`);
   const cells = pickCells(project, a.flags.cell);
   const out: { cell: string; devices: number; builtin: { drc: number; lvs: boolean; lvsVerdict: string; lvsSummary: string; noLayout: { id: string; what: string; fix: string }[] }; note: string | null; reports: SignoffReport[] }[] = [];
   let failing = false, missing = false;
@@ -509,7 +512,7 @@ function cmdSignoff(a: Args, io: Io): number {
     const checks = all.filter((c) => (want ? c.check === want : c.kind !== "density" || wholeChip));
     const reports = checks.map((c) => {
       const job = buildSignoffJob(c.check, { pdk, layout, circuit });
-      return readSignoffRun(job, runSignoffJob(job, { techDir: techDir(pdk) }));
+      return readSignoffRun(job, runSignoffJob(job, { techDir: techDir(pdk), timeoutMs: minutes * 60_000 }));
     });
     if (drc.length || !lvs.clean || reports.some((r) => r.status === "failed" || (r.status === "ran" && !r.clean))) failing = true;
     if (reports.some((r) => r.status === "missing")) missing = true;

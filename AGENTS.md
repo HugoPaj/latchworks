@@ -52,7 +52,7 @@ New unit suites must be added to the `test` script in `package.json`; CI runs ex
 node tools/cli.ts check   <projectDir> [--cell name] [--json]
 node tools/cli.ts sim     <projectDir> [--cell name] [--corner id] [--engine ngspice|xyce|vacask] [--post-layout [--pex builtin|magic]] [--json]
 node tools/cli.ts verify  <projectDir> [--cell name] [--testbench name] [--json]
-node tools/cli.ts signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen|lvs-klayout|antenna-magic|antenna-klayout|density-klayout] [--fill] [--die µm] [--json]
+node tools/cli.ts signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen|lvs-klayout|antenna-magic|antenna-klayout|density-klayout] [--fill] [--die µm] [--timeout minutes] [--json]
 node tools/cli.ts density <projectDir> [--cell name] [--die µm] [--fill [--save]] [--out dir] [--json]
 node tools/cli.ts export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir> [--unpack] [--top name] [--title t] [--author a] [--description d] [--uses pin=what,...]
 node tools/cli.ts migrate <projectDir> --to <pdkId> --out <dir>

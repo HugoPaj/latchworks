@@ -173,6 +173,8 @@ export interface SignoffStepResult {
   stderr: string;
   /** The program is not installed. */
   missing?: boolean;
+  /** The program was stopped at the run's time limit (minutes), before it finished. */
+  timedOutMin?: number;
 }
 
 export interface SignoffRun {
