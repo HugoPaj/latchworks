@@ -15,6 +15,7 @@ import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
 import type { Pdk } from "../core/pdk.ts";
 import { abstractLef, buildSignoffJob, klayoutLvsSchematicNetlist, lvsBlackBoxes, lvsSchematicNetlist, readSignoffRun, signoffFoundryCells, type SignoffJob, type SignoffRun } from "../core/signoff.ts";
 import { runTapeoutPrecheck } from "../core/digital-flow.ts";
+import { buildTapeoutBundle, padRingChipSpice } from "../core/tapeout.ts";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -285,6 +286,27 @@ test("the chip's GDS holds the foundry's cells, the bond pads and the seal ring;
   assert.throws(() => padRingCircuit(circuit, l2, bare), /not installed.*npm run setup/);
 });
 
+
+test("a chip's tapeout netlist holds its pad ring: the core as its own subcircuit, every ring cell the foundry's, and a CDL the KLayout deck reads", () => {
+  const { layout } = generatePadRing(core, ihp, { pads: suggestPads(core, ihp) });
+  const ports = layout.ports;
+  const spice = padRingChipSpice(circuit, layout, ihp, ports, "chip_top");
+  const coreName = chipCore(layout).name;
+  assert.match(spice, new RegExp(`^\\.subckt ${coreName} `, "m"), "the core under its GDS structure's name");
+  assert.match(spice, /^\.subckt sg13g2_IOPadVss vdd vss iovdd iovss$/m, "the foundry's subcircuits copied in");
+  assert.match(spice, new RegExp(`^\\.subckt chip_top ${ports.filter((p) => p !== circuit.ground).join(" ")}$`, "m"));
+  assert.match(spice, new RegExp(`^X${layout.chip!.core} .* ${coreName}$`, "m"), "the top places the core");
+  for (const p of layout.chip!.pads) assert.match(spice, new RegExp(`^X${p.id} .*${ihp.layout!.cells![pr.kinds[p.kind].cell].structure}$`, "m"), `pad ${p.id}`);
+  assert.equal(spice.match(/^\.ends chip_top$/gm)?.length, 1);
+  // The bundle writes it, and the CDL beside it with the core's devices as elements, not calls.
+  const bundle = buildTapeoutBundle({ shuttle: "ihp-mpw", pdk: ihp, layout, circuit, top: "chip_top" });
+  const text = (p: string) => new TextDecoder().decode(bundle.files[p]);
+  assert.equal(text("spice/chip_top.spice"), spice);
+  const cdl = text("spice/chip_top.cdl");
+  assert.match(cdl, /^M\S+ \S+ \S+ \S+ \S+ sg13_lv_[np]mos /m, "transistors as M elements");
+  assert.doesNotMatch(cdl, /^X\S+ .* sg13_lv_[np]mos/m);
+  assert.match(cdl, /^XPAD_\w+ .* sg13g2_IOPadVss$/m, "the ring cells stay subcircuit calls");
+});
 
 test("the tapeout precheck reads the shuttle's pad and seal ring rules: a chip passes on IHP's MPW, a core alone fails, a ring on a shuttle that provides one fails", () => {
   const chip = generatePadRing(core, ihp, { pads: suggestPads(core, ihp) }).layout;

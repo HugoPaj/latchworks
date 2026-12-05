@@ -313,7 +313,11 @@ bundle) is what LVS compares the GDS with: the chip circuit (`chipCircuit`: the 
 of the cell and of every block, `Subcircuit.offChip`; each probe a wire, `joinProbeNets`), a
 harnessed core's nets under the harness's pin names (`harnessCircuit`), the supplies passed to
 blocks as ports instead of `.global` (`globalsAsPorts`: Netgen keeps a global apart from a port of
-the same name), and devices under their LVS names (`lvsNaming`, as `buildSignoffJob` writes them).
+the same name), and devices under their LVS names (`lvsNaming`, as `buildSignoffJob` writes them). A chip with a
+pad ring is written by `padRingChipSpice` (the core as its own subcircuit under its GDS name, the
+top placing it and every ring cell as the foundry's CDL subcircuit), and for a package with
+`klayoutLvs.elements` the bundle adds `spice/<top>.cdl` (`klayoutElementNetlist`: devices as
+elements), which the foundry's own KLayout LVS deck reads.
 `examples/tt-analog-testchip/` is a SKY130 test chip for the analog tile built with Latchworks alone
 (`build.ts`: the schematics through the MCP tools in process, each block from the generator, the
 blocks placed and routed with `placeSubcell` and `assistRoute`, the harness and the submission

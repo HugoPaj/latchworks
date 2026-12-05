@@ -7,6 +7,8 @@
 import { chipCircuit } from "./chip-parts.ts";
 import { harnessSubmission, harnessSubmissionProblems } from "./harness-submission.ts";
 import { harnessCircuit } from "./harness.ts";
+import { chipCore, padRingCircuit } from "./pad-ring.ts";
+import { klayoutElementNetlist } from "./signoff-job.ts";
 import { runTapeoutPrecheck, shuttleOffered, SHUTTLE_TEMPLATES, type PrecheckOptions, type PrecheckResult, type ShuttleTemplate } from "./digital-flow.ts";
 import { layoutArea, layoutToGds, runDrc, type DrcViolation, type GdsExportOptions, type LayoutCell, type LvsReport } from "./layout.ts";
 import { writeGds } from "./gds.ts";
@@ -364,6 +366,33 @@ export function circuitToSpiceSubckt(circuit: Circuit, pdk: Pdk, ports: string[]
 }
 
 /**
+ * The netlist of a chip with its pad ring, as LVS compares the chip's GDS with: the core as its own
+ * `.subckt` (named like the core's GDS structure), the top cell placing it and every ring cell (pads,
+ * corners, fillers) as an instance of the foundry's own subcircuit, and those subcircuits copied
+ * from the package's pad netlist (the CDL), the substrate threaded through as the decks do.
+ */
+export function padRingChipSpice(circuit: Circuit, layout: LayoutCell, pdk: Pdk, ports: string[], name = circuit.name): string {
+  const core = chipCore(layout);
+  const coreName = safe(core.name);
+  const corePorts = core.ports.filter((p) => p !== circuit.ground);
+  const coreText = circuitToSpiceSubckt(circuit, pdk, corePorts, coreName).split("\n").filter((l) => !/^\*/.test(l));
+  const ring = padRingCircuit({ format: circuit.format, name: circuit.name, ground: circuit.ground, instances: [], analyses: [] } as Circuit, layout, pdk);
+  const net = (n: string) => (n === circuit.ground ? "0" : n);
+  const lines = [
+    `* ${safe(name)}: schematic netlist of the chip with its pad ring (Latchworks) | PDK ${pdk.id} ${pdk.version}`,
+    `* Device models: include the ${pdk.manifest.name} model library before this file. The ring cells' subcircuits are the foundry's (${pdk.layout?.padRing?.netlist ?? "pad netlist"}).`,
+    ...coreText.filter((l) => l.trim()),
+    ...(ring.rawSubckts ?? []),
+    `.subckt ${safe(name)} ${ports.filter((p) => p !== circuit.ground).join(" ")}`,
+    `X${safe(layout.chip!.core)} ${corePorts.join(" ")} ${coreName}`,
+    ...ring.instances.map((i) => ("block" in i ? `X${safe(i.id)} ${i.nets.map(net).join(" ")} ${i.block}` : "")).filter(Boolean),
+    `.ends ${safe(name)}`,
+    "",
+  ];
+  return lines.join("\n");
+}
+
+/**
  * The circuit with each global net (other than ground) a port of every block that uses it, in
  * itself or in a block inside, and passed in by name; no globals left. A netlist written so needs
  * no `.global` line, which LVS tools read differently: Netgen keeps a global net apart from a
@@ -561,8 +590,11 @@ export function buildTapeoutBundle(input: TapeoutBundleInput): TapeoutBundleResu
     const ports = input.designPorts ?? (layout.ports.length ? layout.ports : layout.pins.map((p) => p.net));
     // A core in a harness: its nets under the names of the harness pins they are wired to.
     const circuit = input.circuit && layout.harness ? harnessCircuit(chipCircuit(input.circuit), layout) : input.circuit;
-    const spice = input.spice ?? (circuit ? circuitToSpiceSubckt(circuit, pdk, ports, name) : undefined);
+    const spice = input.spice ?? (circuit ? (layout.chip?.pads.length ? padRingChipSpice(circuit, layout, pdk, ports, name) : circuitToSpiceSubckt(circuit, pdk, ports, name)) : undefined);
     if (spice) put(`spice/${name}.spice`, "spice", spice);
+    // The same netlist in the CDL form a package's KLayout LVS deck reads (devices as M, R, C, Q, D
+    // elements), which the deck finds next to the GDS by the top cell's name.
+    if (spice && pdk.layout?.signoff?.klayoutLvs?.elements) put(`spice/${name}.cdl`, "spice", klayoutElementNetlist(spice, pdk));
   }
   if (want("pex") && input.pexSpice) put(`spice/${name}_pex.spice`, "pex", input.pexSpice);
   if (want("cace") && input.caceYaml) put("cace/cace.yaml", "cace", input.caceYaml);
