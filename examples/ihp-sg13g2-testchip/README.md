@@ -197,7 +197,7 @@ labels, so the decks never saw those pin shapes. The built-in DRC now checks pin
 
 Tests run on the final code:
 
-- `npm test`: 919 tests pass.
+- `npm test`: 920 tests pass.
 - `cd app && npm run typecheck && npm test`: clean; 53 tests pass.
 - The IHP SG13G2 engine tests (`LATCHWORKS_SIGNOFF_REQUIRED=1 node --test
   --test-name-pattern="\[ihp-sg13g2\]" test/signoff-engine.test.ts`, the real decks): 50 tests pass, none skipped (15 minutes).

@@ -120,7 +120,7 @@ export function windowsOver(area: Box, size: number | undefined, step = (size ??
   return out;
 }
 
-const viewCache = new WeakMap<LayoutCell, LayoutCell>();
+const viewCache = new WeakMap<LayoutCell, WeakMap<Pdk, LayoutCell>>();
 
 /**
  * The layout as the density decks see it: flattened, in rectangles, with each placed foundry cell
@@ -129,7 +129,8 @@ const viewCache = new WeakMap<LayoutCell, LayoutCell>();
  * loaded keeps its keep-out boxes (an over-estimate). Other keep-outs (an RF coil's) are no mask.
  */
 export function densityView(layout: LayoutCell, pdk: Pdk): LayoutCell {
-  const hit = viewCache.get(layout);
+  let byPdk = viewCache.get(layout);
+  const hit = byPdk?.get(pdk);
   if (hit) return hit;
   const flat = rectilinearView(flattenLayout(layout));
   const missing: Box[] = [];
@@ -145,7 +146,11 @@ export function densityView(layout: LayoutCell, pdk: Pdk): LayoutCell {
   const touches = (s: Box, b: Box) => s.x1 < b.x2 && s.x2 > b.x1 && s.y1 < b.y2 && s.y2 > b.y1;
   const own = flat.shapes.filter((s) => s.role !== "keepout" || missing.some((b) => touches(s, b)));
   const view = { ...flat, shapes: [...own, ...shapes] };
-  viewCache.set(layout, view);
+  if (!byPdk) {
+    byPdk = new WeakMap();
+    viewCache.set(layout, byPdk);
+  }
+  byPdk.set(pdk, view);
   return view;
 }
 

@@ -71,8 +71,9 @@ function pushMap<K, V>(map: Map<K, V[]>, key: K, val: V) {
  */
 export function runDrc(layout: LayoutCell, rules: DrcRules = layout.rules, opts: { region?: Box; limit?: number; skipAntenna?: boolean } = {}): DrcViolation[] {
   const unflattened = layout;
+  const flat = flattenLayout(unflattened);
   // 45° polygons are checked as the rectangles inscribed in them.
-  layout = rectilinearView(flattenLayout(layout));
+  layout = rectilinearView(flat);
   const out: DrcViolation[] = [];
   const limit = opts.limit ?? 5000;
   const region = opts.region;
@@ -505,7 +506,7 @@ export function runDrc(layout: LayoutCell, rules: DrcRules = layout.rules, opts:
   // it with no drawn shape under it is a pin of nothing (IHP's Pin.a–h). The pins of placed cells
   // too, where they land in this cell; a foundry cell's pins are its own GDS's.
   // A 45° polygon covers what is inside its outline (the checks above see it as inscribed slabs).
-  const polygons = flattenLayout(unflattened).shapes.filter((s) => s.points && s.points.length >= 3);
+  const polygons = flat.shapes.filter((s) => s.points && s.points.length >= 3);
   const inPolygon = (b: Box, layer: LayerName) =>
     polygons.some((q) => q.layer === layer && overlaps(q, b) && [[b.x1, b.y1], [b.x2, b.y1], [b.x1, b.y2], [b.x2, b.y2]].every(([x, y]) => pointInPolygon(x + Math.sign(cx(b) - x), y + Math.sign(cy(b) - y), q.points!)));
   for (const p of placedPins(unflattened)) {
