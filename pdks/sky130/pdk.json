@@ -1025,7 +1025,7 @@
     {
       "id": "res_high_po",
       "kind": "resistor",
-      "noise": {"kind":"resistor","resistance":{"rsh":319,"rc":353,"dw":0.01608},"celsius":27,"measured":"ngspice 47 operating point of the SKY130 2026.11.20-4 models at 27 °C; R within 0.9 % at W/L 0.35/3.5, 0.35/14, 1.41/3.5, 1.41/14 µm (4359, 14560, 1064, 3426 Ω)"},
+      "noise": {"kind":"resistor","resistance":{"rsh":319.8,"rc":406.4,"dw":-0.0196},"celsius":27,"measured":"ngspice 47 operating point of the SKY130 2026.11.20-4 models at 27 °C; R within 0.3 % at W/L 1.41/3.5, 1.41/14, 5.73/3.5, 5.73/14 µm (1064, 3426, 266.1, 846.9 Ω)"},
       "label": "Poly resistor (high, about 320 ohm/sq)",
       "description": "P+ polysilicon resistor, about 320 ohm per square plus the contact heads. The foundry draws it at fixed widths. B is the well or substrate under it.",
       "supply": "core",
@@ -1105,7 +1105,7 @@
     {
       "id": "res_xhigh_po",
       "kind": "resistor",
-      "noise": {"kind":"resistor","resistance":{"rsh":1974,"rc":3.315,"dw":0.08092},"celsius":27,"measured":"ngspice 47 operating point of the SKY130 2026.11.20-4 models at 27 °C; R within 0.3 % at W/L 0.35/3.5, 0.35/14, 1.41/3.5, 1.41/14 µm (25600, 103100, 5218, 20730 Ω)"},
+      "noise": {"kind":"resistor","resistance":{"rsh":2017,"rc":124.5,"dw":0.038},"celsius":27,"measured":"ngspice 47 operating point of the SKY130 2026.11.20-4 models at 27 °C; R within 0.3 % at W/L 1.41/3.5, 1.41/14, 5.73/3.5, 5.73/14 µm (5218, 20730, 1266, 4967 Ω)"},
       "label": "Poly resistor (extra high, about 2 kohm/sq)",
       "description": "Lightly doped polysilicon resistor, about 2000 ohm per square. The foundry draws it at fixed widths. B is the well or substrate under it.",
       "supply": "core",

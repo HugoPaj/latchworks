@@ -343,7 +343,8 @@ test("checks cover the new parts: bad values, sizes without a model, over-voltag
   assert.deepEqual(titles(res()), []);
   assert.ok(titles(res({ w: 1 })).some((t) => /Width of R1 is 1 um/.test(t)), "a width without a model is reported");
   const fix = runChecks(res({ w: 1 }), env).find((i) => i.id.startsWith("param-"))!.fix;
-  assert.match(fix, /only modelled at 0\.35, 0\.69, 1\.41, 2\.85, 5\.73 um/);
+  // The package withholds 0.35 and 0.69 µm (Magic's rpm.1), so the fix offers the other widths.
+  assert.match(fix, /only modelled at 1\.41, 2\.85, 5\.73 um/);
 
   // An unconnected end is named by what it is.
   const wired = drawing(env, "c", [{ proto: { kind: "device", device: "pnp_05v5_W3p40L3p40", name: "Q?" }, nets: { e: "e", b: "0", c: "0" } }]);
