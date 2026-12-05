@@ -676,7 +676,8 @@ const conductsOrMarks = (layer: LayerName) => LAYER[layer].kind === "metal" || L
 function checkPin(layout: LayoutCell, p: LayoutPin): LayoutPin {
   const g = gridNm(layout);
   const name = p.name.trim();
-  if (!name || !PIN_NAME.test(name)) throw new Error(`"${p.name}" is not a pin name. Use letters, digits and _ (for example out or vdd), starting with a letter.`);
+  // "0" is ground's name, as the schematic, the generator and the netlist call it.
+  if (!name || (name !== "0" && !PIN_NAME.test(name))) throw new Error(`"${p.name}" is not a pin name. Use letters, digits and _ (for example out or vdd), starting with a letter, or 0 for ground.`);
   if (!conductsOrMarks(p.layer)) throw new Error(`A pin sits on a conducting layer (metal, poly or diffusion), not ${LAYER[p.layer].label}. Pick a metal in the Layers list.`);
   const b = { x1: snapTo(Math.min(p.x1, p.x2), g), y1: snapTo(Math.min(p.y1, p.y2), g), x2: snapTo(Math.max(p.x1, p.x2), g), y2: snapTo(Math.max(p.y1, p.y2), g) };
   if (b.x2 - b.x1 < g || b.y2 - b.y1 < g) throw new Error("Drag a pin box larger than the grid, over the metal it names.");

@@ -154,6 +154,12 @@ for (const pdk of PDKS) {
     l = deletePin(l, i);
     assert.ok(!l.pins.some((q) => q.name === "enable") && !l.ports.includes("enable"));
     assert.throws(() => addPin(l, { name: "1bad", layer: "MET2", x1: p.x, y1: p.y, x2: p.x + 100, y2: p.y + 100 }), /not a pin name/);
+    // Ground's pin is called 0, as the schematic and the generator call it.
+    const g = addPin(l, { name: "0", layer: "MET2", x1: p.x, y1: p.y, x2: p.x + 5 * lam, y2: p.y + 5 * lam });
+    assert.equal(g.pins.length, l.pins.length + 1);
+    assert.deepEqual([g.pins.at(-1)!.name, g.pins.at(-1)!.net], ["0", "0"]);
+    assert.ok(g.ports.includes("0"));
+    assert.throws(() => addPin(l, { name: "00", layer: "MET2", x1: p.x, y1: p.y, x2: p.x + 100, y2: p.y + 100 }), /not a pin name/);
     assert.throws(() => addPin(l, { name: "ok", layer: "NIMP", x1: p.x, y1: p.y, x2: p.x + 100, y2: p.y + 100 }), /conducting layer/);
     // labels
     const n = l.labels.length;
