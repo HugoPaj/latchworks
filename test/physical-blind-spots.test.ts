@@ -199,13 +199,18 @@ for (const pdk of PDKS) {
       const nd = R("DIFF", 14000 + nw.value - 20, 0, 14000 + nw.value - 20 + 1000, 1000);
       assert.ok(runDrc(cellOf(pdk, [well, nd])).some((x) => x.rule === "layer-spacing" && x.message.startsWith(nw.note)));
     }
-    const wide = rules.wideSpacing![0];
-    const big = R(wide.layer, 0, 10000, wide.width + 1000, 10000 + wide.width + 1000);
-    const small = R(wide.layer, wide.width + 1000 + wide.value - 20, 10000, wide.width + 1000 + wide.value - 20 + 1000, 11000);
-    const wv = runDrc(cellOf(pdk, [big, small]));
-    assert.ok(wv.some((x) => x.rule === "wide-spacing"), wv.map((x) => x.message).join(" | "));
-    const narrow = { ...big, x2: big.x1 + wide.width - 100 };
-    assert.ok(!runDrc(cellOf(pdk, [narrow, { ...small, x1: narrow.x2 + wide.value - 20, x2: narrow.x2 + wide.value + 980 }])).some((x) => x.rule === "wide-spacing"), "a narrow wire keeps the normal spacing");
+    // Each rule: a wire wider than its threshold both ways needs its spacing; one under it (and the
+    // piece beside it, kept under every threshold) keeps the normal spacing.
+    for (const wide of rules.wideSpacing!) {
+      const big = R(wide.layer, 0, 10000, wide.width + 1000, 10000 + wide.width + 1000);
+      const h = Math.min(1000, wide.width);
+      const small = R(wide.layer, wide.width + 1000 + wide.value - 20, 10000, wide.width + 1000 + wide.value - 20 + 1000, 10000 + h);
+      const wv = runDrc(cellOf(pdk, [big, small]));
+      assert.ok(wv.some((x) => x.rule === "wide-spacing" && x.message.startsWith(wide.note)), `${wide.note}: ${wv.map((x) => x.message).join(" | ")}`);
+      const narrow = { ...big, x2: big.x1 + wide.width - 100 };
+      const near = runDrc(cellOf(pdk, [narrow, { ...small, x1: narrow.x2 + wide.value - 20, x2: narrow.x2 + wide.value + 980 }]));
+      assert.ok(!near.some((x) => x.rule === "wide-spacing" && x.message.startsWith(wide.note)), `${wide.note}: a narrow wire keeps the normal spacing`);
+    }
   });
 
   test(`[${pdk.id}] DRC: a long wire on a gate-only net is a process antenna; on a net with a drain it is not`, () => {

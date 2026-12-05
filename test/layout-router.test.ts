@@ -29,6 +29,7 @@ import {
   routingStack,
   runDrc,
   runLvs,
+  spacingBetween,
   symmetryAxisOf,
   wireParasitics,
   type LayerName,
@@ -144,7 +145,9 @@ for (const pdk of PDKS) {
     assert.ok(r.halos.some((h) => h.shape === wall.added[0]), "the other net's halo is shown");
     assert.ok(r.snapped, "snapped");
     assert.equal(r.violations.length, 0, "clear after the snap");
-    assert.equal(boxGap(r.box, l.shapes.find((s) => s.id === wall.added[0])!), s2, "exactly at the minimum spacing");
+    // the minimum spacing, or the wide-wire spacing the package gives next to a wall this wide
+    const sw = spacingBetween(l.rules, "MET2", l.shapes.find((s) => s.id === wall.added[0])!, near);
+    assert.equal(boxGap(r.box, l.shapes.find((s) => s.id === wall.added[0])!), Math.max(s2, sw), "exactly at the spacing");
     const drawn = addRectangle(l, "MET2", r.box, { net: "mine" });
     assert.deepEqual(drcOf(drawn.layout), [], "drawing the snapped box is clean");
     // the same net has no halo: touching it connects
@@ -158,7 +161,7 @@ for (const pdk of PDKS) {
     // a clear box within the snap distance is pulled in to exactly the spacing (the magnet)
     const loose = { ...near, x1: near.x1 + 4 * g, x2: near.x2 + 4 * g };
     const m = drdSnapAndHalos(l, loose, "MET2", "mine", { snapNm: 10 * g });
-    assert.equal(boxGap(m.box, l.shapes.find((s) => s.id === wall.added[0])!), s2);
+    assert.equal(boxGap(m.box, l.shapes.find((s) => s.id === wall.added[0])!), Math.max(s2, sw));
   });
 
   test(`[${pdk.id}] the assisted router goes around other nets and stays DRC clean`, () => {

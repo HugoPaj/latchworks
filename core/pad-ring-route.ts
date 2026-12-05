@@ -2,7 +2,7 @@
 // in tracks around the core, with via stacks, merged cuts and notch fills; and which core edges
 // each core pin can be reached across (`pinApproaches`). Pure and PDK-agnostic.
 
-import { LAYER, deriveRules, type Box, type LayerName, type LayoutCell, type LayoutPin, type LayoutRect, type LayoutRef } from "./layout-types.ts";
+import { LAYER, deriveRules, spacingBetween, type Box, type LayerName, type LayoutCell, type LayoutPin, type LayoutRect, type LayoutRef } from "./layout-types.ts";
 import { um } from "./pad-ring-package.ts";
 import { flattenLayout, overlaps, refBoxOf, SpatialIndex } from "./layout-spatial.ts";
 import { pushViaStack } from "./layout-via-stack.ts";
@@ -224,6 +224,7 @@ export function pinApproaches(core: LayoutCell, w: number): Map<string, PadSide[
   const out = new Map<string, PadSide[]>();
   for (const pin of core.pins) {
     const space = rules.minSpacing[pin.layer] ?? 0;
+    const reach = Math.max(space, ...(rules.wideSpacing ?? []).filter((r) => r.layer === pin.layer).map((r) => r.value));
     const sides = edgesByDistance(pin, b).filter((side) => {
       const sw = Math.min(w, isVertical(side) ? pin.x2 - pin.x1 : pin.y2 - pin.y1);
       const cx = (pin.x1 + pin.x2) / 2, cy = (pin.y1 + pin.y2) / 2;
@@ -232,7 +233,7 @@ export function pinApproaches(core: LayoutCell, w: number): Map<string, PadSide[
         : side === "N" ? { x1: cx - sw / 2, x2: cx + sw / 2, y1: pin.y1, y2: b.y2 + space }
         : side === "W" ? { y1: cy - sw / 2, y2: cy + sw / 2, x1: b.x1 - space, x2: pin.x2 }
         : { y1: cy - sw / 2, y2: cy + sw / 2, x1: pin.x1, x2: b.x2 + space };
-      return !idx.query(grow(run, space)).some((c) => c.layer === pin.layer && c.net !== pin.net && (overlaps(c, run) || gap(c, run) < space));
+      return !idx.query(grow(run, reach)).some((c) => c.layer === pin.layer && c.net !== pin.net && (overlaps(c, run) || gap(c, run) < spacingBetween(rules, pin.layer, c, run)));
     });
     if (!out.has(pin.net)) out.set(pin.net, sides);
   }
@@ -254,10 +255,10 @@ export function checkRouteWires(wires: Wire[], core: LayoutCell, coreRef: Pick<L
   const coreIdx = new SpatialIndex(coreShapes);
   for (const s of wires) {
     if (!overlaps(s.box, grow(coreBox, rules.minSpacing[s.layer] ?? 0))) continue;
-    const space = rules.minSpacing[s.layer] ?? 0;
+    const space = Math.max(rules.minSpacing[s.layer] ?? 0, ...(rules.wideSpacing ?? []).filter((r) => r.layer === s.layer).map((r) => r.value));
     for (const c of coreIdx.query(grow(s.box, space))) {
       if (c.layer !== s.layer || (c.net && c.net === s.net) || c.role === "keepout") continue;
-      if (gap(c, s.box) >= space && !overlaps(c, s.box)) continue;
+      if (gap(c, s.box) >= spacingBetween(rules, s.layer, c, s.box) && !overlaps(c, s.box)) continue;
       if (!c.net && touchesOrOverlaps(c, s.box)) {
         // A shape of the core without a net that our wire lands on: only the pin's own metal may.
         const pin = core.pins.find((p) => top(p.net) === s.net);
@@ -269,11 +270,11 @@ export function checkRouteWires(wires: Wire[], core: LayoutCell, coreRef: Pick<L
   // Two of our wires of different nets must keep apart on every layer.
   const own = new SpatialIndex(wires.map((x, i) => ({ ...x.box, i })));
   for (const [i, a] of wires.entries()) {
-    const space = rules.minSpacing[a.layer] ?? 0;
+    const space = Math.max(rules.minSpacing[a.layer] ?? 0, ...(rules.wideSpacing ?? []).filter((r) => r.layer === a.layer).map((r) => r.value));
     for (const o of own.query(grow(a.box, space))) {
       const b = wires[o.i];
       if (o.i <= i || b.layer !== a.layer || b.net === a.net) continue;
-      if (gap(a.box, b.box) >= space) continue;
+      if (gap(a.box, b.box) >= spacingBetween(rules, a.layer, a.box, b.box)) continue;
       throw new Error(`The connections of ${a.net} and ${b.net} would cross on ${LAYER[a.layer].label} near (${um(Math.max(a.box.x1, b.box.x1))}, ${um(Math.max(a.box.y1, b.box.y1))}). Put one of their pads on another side, or swap their order on the side, then generate again.`);
     }
   }

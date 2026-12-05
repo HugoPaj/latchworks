@@ -12,6 +12,7 @@ import { paramValueProblem, signoffExceptionAt } from "./device-offer.ts";
 import {
   cutBox,
   deriveRules,
+  wideWireThreshold,
   newShapeId,
   paramsOf,
   type Box,
@@ -546,7 +547,12 @@ export function channelGeometry(rules: DrcRules): { trackW: number; trackGap: nu
     for (const r of rules.minEnclosure) if (r.inner === cut && r.outer.includes("MET3") && !r.only && (!r.where || r.where === "MET3")) v = Math.max(v, r.value);
     return (rules.cutSize?.[cut] ?? 2 * lam) + 2 * v;
   };
-  const trackW = ceilGrid(Math.max(4 * lam, rules.minWidth.MET3 ?? 0, side("VIA2"), side("VIA3")), g);
+  // At most the narrowest wide-wire threshold of metals 3 and 4 when the cuts' landings fit in it,
+  // so tracks at the minimum spacing need no wide-wire spacing.
+  const need = Math.max(rules.minWidth.MET3 ?? 0, side("VIA2"), side("VIA3"));
+  const caps = [wideWireThreshold(rules, "MET3"), wideWireThreshold(rules, "MET4")].filter((c): c is number => c !== undefined);
+  const cap = caps.length ? Math.min(...caps) : Infinity;
+  const trackW = ceilGrid(Math.max(need <= cap ? Math.min(4 * lam, cap) : 4 * lam, need), g);
   const trackGap = ceilGrid(Math.max(3 * lam, rules.minSpacing.MET3 ?? 0), g);
   return { trackW, trackGap, endGap: trackGap, pitch: trackW + trackGap, base: ceilGrid(Math.max(4 * lam, trackW / 2 + (rules.minSpacing.MET3 ?? 0), rules.minSpacing.MET2 ?? 0), g) };
 }

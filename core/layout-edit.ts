@@ -24,6 +24,7 @@ import {
   type LayoutRect,
 } from "./layout.ts";
 import { refBounds } from "./layout-spatial.ts";
+import { clearanceOf } from "./layout-types.ts";
 import { boxOfPoints, isManhattan, manhattanize, decomposeRectilinear, overlaps, polygonSignedArea, subtract, touches, UnionFind, withMappedPoints, type PolyPoints, type Pt } from "./layout-spatial.ts";
 import { octOutline } from "./layout-octo.ts";
 
@@ -422,7 +423,7 @@ export function defaultArrayPitch(layout: LayoutCell, items: LayoutItem[]): { x:
   const shapes = layout.shapes.filter((s) => items.some((i) => i.kind === "shape" && i.id === s.id));
   if (!shapes.length) return { x: 10 * layout.lambda, y: 10 * layout.lambda };
   const b = bboxOf(shapes);
-  const space = Math.max(0, ...shapes.map((s) => layout.rules.minSpacing[s.layer] ?? 0));
+  const space = Math.max(0, ...shapes.map((s) => clearanceOf(layout.rules, s.layer, [s])));
   return { x: ceilTo(b.x2 - b.x1 + space, g), y: ceilTo(b.y2 - b.y1 + space, g) };
 }
 
@@ -567,7 +568,7 @@ export function defaultDuplicateOffset(layout: LayoutCell, ids: string[]): { dx:
   const { shapes } = freeShapes(layout, ids);
   if (!shapes.length) return { dx: 10 * layout.lambda, dy: 0 };
   const b = bboxOf(shapes);
-  const space = Math.max(0, ...shapes.map((s) => layout.rules.minSpacing[s.layer] ?? 0));
+  const space = Math.max(0, ...shapes.map((s) => clearanceOf(layout.rules, s.layer, [s])));
   return { dx: ceilTo(b.x2 - b.x1 + space, gridNm(layout)), dy: 0 };
 }
 

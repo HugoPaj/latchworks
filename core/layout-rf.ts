@@ -16,7 +16,7 @@
 // Pure; nothing here names a specific PDK: the metals are the package's top ones.
 
 import type { Pdk } from "./pdk.ts";
-import { LAYER, deriveRules, newShapeId, type Box, type DrcRules, type EnclosureRule, type LayerName, type LayoutCell, type LayoutPin, type LayoutRect } from "./layout-types.ts";
+import { LAYER, clearanceOf, deriveRules, newShapeId, type Box, type DrcRules, type EnclosureRule, type LayerName, type LayoutCell, type LayoutPin, type LayoutRect } from "./layout-types.ts";
 import { bboxOf, boxOfPoints, decomposeRectilinear, grow, isManhattan } from "./layout-spatial.ts";
 import { pushViaStack } from "./layout-via-stack.ts";
 import { OCT_NORMALS, octCorner, octOutline, pathLength, type OctOutlineOptions, type OctPoint } from "./layout-octo.ts";
@@ -896,6 +896,9 @@ export function momCapCell(pdk: Pdk, opts: MomCapOptions = {}): { layout: Layout
   const cutMax = Math.max(...layers.map((l) => rules.cutSize?.[l] ?? 0), ...["VIA1", "VIA2", "VIA3", "VIA4", "TOPVIA1"].map((v) => rules.cutSize?.[v as LayerName] ?? 0));
   const bw = Math.max(2 * w, widthNm((cutMax + 4 * rules.lambda) / 1000, g));
   const span = n * w + (n - 1) * s;
+  // A finger's tip keeps the spacing a bus this wide asks for (some packages space wide metal further).
+  const busBox = { x1: 0, y1: 0, x2: span, y2: bw };
+  const e = Math.ceil(Math.max(s, ...layers.map((l) => clearanceOf(rules, l, [busBox]))) / g) * g;
   for (let li = 0; li < layers.length; li++) {
     const l = layers[li];
     for (let i = 0; i < n; i++) {
@@ -903,7 +906,7 @@ export function momCapCell(pdk: Pdk, opts: MomCapOptions = {}): { layout: Layout
       // Alternate finger polarity on consecutive metal layers (checkerboard MOM) so every finger
       // couples both laterally to its neighbours and vertically to the opposite-net finger above/below.
       const isP = (i + li) % 2 === 0;
-      rect(c, l, { x1: x, y1: isP ? -s : 0, x2: x + w, y2: isP ? Lf : Lf + s }, isP ? nets.p : nets.n, "plate");
+      rect(c, l, { x1: x, y1: isP ? -s : e - s, x2: x + w, y2: isP ? Lf - e + s : Lf + s }, isP ? nets.p : nets.n, "plate");
     }
     rect(c, l, { x1: 0, y1: -s - bw, x2: span, y2: -s }, nets.p, "plate");
     rect(c, l, { x1: 0, y1: Lf + s, x2: span, y2: Lf + s + bw }, nets.n, "plate");

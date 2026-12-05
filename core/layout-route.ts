@@ -1,7 +1,7 @@
 // Routing edits: a Manhattan wire along points with via stacks at its ends, deleting one shape
 // or a net's routing, and the ruler. Pure; nothing here names a specific PDK.
 
-import { newShapeId, type LayerName, type LayoutCell, type LayoutRect } from "./layout-types.ts";
+import { newShapeId, wideWireThreshold, type LayerName, type LayoutCell, type LayoutRect } from "./layout-types.ts";
 import { inside } from "./layout-spatial.ts";
 import { resolveGridNm, snapToGrid, withUpdatedBounds } from "./layout-instance.ts";
 import { pushViaStack } from "./layout-via-stack.ts";
@@ -22,9 +22,12 @@ export interface RouteSegmentOptions {
 /** The routing width `addRouteSegment` draws on a layer when no width is given (nm, not grid-snapped). */
 export function defaultRouteWidth(layout: Pick<LayoutCell, "lambda" | "rules">, layer: LayerName): number {
   const lam = layout.lambda;
-  return layer === "POLY"
-    ? Math.max(2 * lam, layout.rules.minWidth.POLY ?? 2 * lam)
-    : Math.max(4 * lam, layout.rules.minWidth[layer] ?? 3 * lam);
+  if (layer === "POLY") return Math.max(2 * lam, layout.rules.minWidth.POLY ?? 2 * lam);
+  const min = layout.rules.minWidth[layer] ?? 3 * lam;
+  // No wider than the narrowest wide-wire spacing threshold (a wire over it needs more than the
+  // minimum spacing), so routes at the minimum spacing stay legal.
+  const cap = wideWireThreshold(layout.rules, layer);
+  return Math.max(min, cap !== undefined ? Math.min(4 * lam, cap) : 4 * lam);
 }
 
 /**

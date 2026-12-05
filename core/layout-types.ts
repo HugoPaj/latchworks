@@ -536,6 +536,34 @@ export interface WideSpacingRule {
   note: string;
 }
 
+/**
+ * The widest a wire on `layer` can be without a wide-wire spacing rule applying to it (the
+ * narrowest `wideSpacing` threshold of the layer), on the grid; undefined without such a rule.
+ */
+export function wideWireThreshold(rules: Pick<DrcRules, "wideSpacing" | "grid">, layer: LayerName): number | undefined {
+  const ws = (rules.wideSpacing ?? []).filter((r) => r.layer === layer).map((r) => r.width);
+  if (!ws.length) return undefined;
+  const g = rules.grid && rules.grid > 0 ? rules.grid : 5;
+  return Math.floor(Math.min(...ws) / g) * g;
+}
+
+/**
+ * The spacing two shapes of a layer need: the layer's minimum, or a wide-wire spacing
+ * (`wideSpacing`) when either of them is wider than its threshold both ways.
+ */
+export function spacingBetween(rules: Pick<DrcRules, "minSpacing" | "wideSpacing">, layer: LayerName, a: Box, b: Box): number {
+  let v = rules.minSpacing[layer] ?? 0;
+  const wide = (x: Box, w: number) => x.x2 - x.x1 > w && x.y2 - x.y1 > w;
+  for (const r of rules.wideSpacing ?? []) if (r.layer === layer && (wide(a, r.width) || wide(b, r.width))) v = Math.max(v, r.value);
+  return v;
+}
+
+/** The spacing a group of shapes of a layer needs around it: the minimum, or a wide-wire spacing when one of them is wide. */
+export function clearanceOf(rules: Pick<DrcRules, "minSpacing" | "wideSpacing">, layer: LayerName, boxes: Box[]): number {
+  const none = { x1: 0, y1: 0, x2: 0, y2: 0 };
+  return Math.max(rules.minSpacing[layer] ?? 0, ...boxes.map((b) => spacingBetween(rules, layer, b, none)));
+}
+
 export interface AntennaRule {
   layer: LayerName;
   ratio: number;

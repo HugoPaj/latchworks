@@ -5,7 +5,7 @@
 // spacings, cut sizes, enclosures): nothing here names a specific PDK.
 // Pure: no DOM, no Node; the app, the CLI and the tests share it.
 
-import { LAYER, METAL_STACK, newShapeId, type Box, type LayerName, type LayoutCell, type LayoutRect, type NetConstraint, type SymmetryConstraint } from "./layout-types.ts";
+import { LAYER, METAL_STACK, newShapeId, clearanceOf, spacingBetween, type Box, type LayerName, type LayoutCell, type LayoutRect, type NetConstraint, type SymmetryConstraint } from "./layout-types.ts";
 import { bboxOf, flattenLayout, grow, overlaps, SpatialIndex, subtract } from "./layout-spatial.ts";
 import { extractLayout } from "./layout-extract.ts";
 import { runDrc, type DrcViolation } from "./layout-drc.ts";
@@ -131,9 +131,11 @@ export function drdSnapAndHalos(layout: LayoutCell, movingBox: Box, layer: Layer
     const n = netOf(s);
     // Cuts keep their spacing whatever their net; other layers only from other nets.
     if (!isCut && net && n && baseNet(n) === baseNet(net)) continue;
-    halos.push({ shape: s.id, ...(n ? { net: n } : {}), layer, box: { x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2 }, halo: grow(s, spacing) });
+    // A wide shape (or a wide moving box) keeps the wide-wire spacing.
+    const sp = isCut ? spacing : Math.max(spacing, spacingBetween(layout.rules, layer, s, movingBox));
+    halos.push({ shape: s.id, ...(n ? { net: n } : {}), layer, box: { x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2 }, halo: grow(s, sp) });
   }
-  const intrudes = (b: Box) => halos.filter((h) => boxGap(b, h.box) < spacing);
+  const intrudes = (b: Box) => halos.filter((h) => boxGap(b, h.box) < h.box.x1 - h.halo.x1);
   const shift = (b: Box, dx: number, dy: number): Box => ({ x1: b.x1 + dx, y1: b.y1 + dy, x2: b.x2 + dx, y2: b.y2 + dy });
   const xs = new Set<number>([0]), ys = new Set<number>([0]);
   const m = movingBox;
@@ -327,10 +329,12 @@ export function assistRoute(layout: LayoutCell, opts: AssistRouteOptions): Assis
     (byLayer.get(s.layer) ?? byLayer.set(s.layer, []).get(s.layer)!).push(s);
   }
   for (const [l, list] of byLayer) layerObs.set(l, new SpatialIndex(list, Math.max(2000, pitch * 8)));
+  // Clear of every obstacle by `space`, or by a wide-wire spacing where the obstacle or the piece is wide.
+  const wideOn = (layer: LayerName) => Math.max(0, ...(layout.rules.wideSpacing ?? []).filter((r) => r.layer === layer).map((r) => r.value));
   const clearOn = (layer: LayerName, b: Box, space: number) => {
     const ix = layerObs.get(layer);
     if (!ix) return true;
-    for (const o of ix.query(grow(b, space))) if (boxGap(b, o) < space) return false;
+    for (const o of ix.query(grow(b, Math.max(space, wideOn(layer))))) if (boxGap(b, o) < Math.max(space, spacingBetween(layout.rules, layer, b, o))) return false;
     return true;
   };
 
@@ -812,7 +816,7 @@ export function addShielding(layout: LayoutCell, opts: ShieldOptions): ShieldRes
   const carve = (layer: LayerName, b: Box, space: number): Box[] => {
     let pieces: Box[] = [b];
     for (const o of obs(layer)) {
-      const k = grow(o, space);
+      const k = grow(o, Math.max(space, clearanceOf(layout.rules, layer, [o])));
       if (!overlaps(k, grow(b, 0))) continue;
       pieces = pieces.flatMap((p) => (overlaps(p, k) ? subtract(p, k) : [p]));
     }
@@ -822,7 +826,7 @@ export function addShielding(layout: LayoutCell, opts: ShieldOptions): ShieldRes
   const carveAlong = (layer: LayerName, b: Box, space: number, horiz: boolean): Box[] => {
     let spans: [number, number][] = [horiz ? [b.x1, b.x2] : [b.y1, b.y2]];
     for (const o of obs(layer)) {
-      const k = grow(o, space);
+      const k = grow(o, Math.max(space, clearanceOf(layout.rules, layer, [o])));
       if (!overlaps(k, b)) continue;
       const [c1, c2] = horiz ? [k.x1, k.x2] : [k.y1, k.y2];
       spans = spans.flatMap(([a1, a2]) => (c2 <= a1 || c1 >= a2 ? [[a1, a2]] : [...(c1 > a1 ? [[a1, c1]] : []), ...(c2 < a2 ? [[c2, a2]] : [])]) as [number, number][]);
@@ -837,10 +841,13 @@ export function addShielding(layout: LayoutCell, opts: ShieldOptions): ShieldRes
   const railIds = new Set<string>();
   for (const t of targets) {
     const layer = t.layer;
-    const s = layout.rules.minSpacing[layer] ?? 0;
     const wr = ceilTo(Math.max(opts.width ?? 0, layout.rules.minWidth[layer] ?? 3 * layout.lambda), g);
-    const s0 = ceilTo(s, g);
     const horiz = t.x2 - t.x1 >= t.y2 - t.y1;
+    // The rail's spacing from the wire it shields, and from other nets it is cut back from: the
+    // minimum, or the wide-wire spacing where the wire, the rail or the other shape is wide.
+    const railBox = horiz ? { x1: 0, y1: 0, x2: t.x2 - t.x1, y2: wr } : { x1: 0, y1: 0, x2: wr, y2: t.y2 - t.y1 };
+    const s = clearanceOf(layout.rules, layer, [t, railBox]);
+    const s0 = ceilTo(s, g);
     const sides: Box[] = horiz
       ? [{ x1: t.x1, y1: t.y2 + s0, x2: t.x2, y2: t.y2 + s0 + wr }, { x1: t.x1, y1: t.y1 - s0 - wr, x2: t.x2, y2: t.y1 - s0 }]
       : [{ x1: t.x1 - s0 - wr, y1: t.y1, x2: t.x1 - s0, y2: t.y2 }, { x1: t.x2 + s0, y1: t.y1, x2: t.x2 + s0 + wr, y2: t.y2 }];

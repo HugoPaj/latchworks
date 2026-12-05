@@ -2318,6 +2318,11 @@
         {"a": "NWELL", "b": "DIFF", "bType": "p", "bOutside": "NWELL", "value": 240, "note": "NWell to P+Activ outside it (NW.f)"}
       ],
       "wideSpacing": [
+        {"layer": "MET1", "width": 300, "value": 220, "note": "Space to Metal1 wider than 0.3 µm (M1.e)"},
+        {"layer": "MET2", "width": 390, "value": 240, "note": "Space to Metal2 wider than 0.39 µm (Mn.e)"},
+        {"layer": "MET3", "width": 390, "value": 240, "note": "Space to Metal3 wider than 0.39 µm (Mn.e)"},
+        {"layer": "MET4", "width": 390, "value": 240, "note": "Space to Metal4 wider than 0.39 µm (Mn.e)"},
+        {"layer": "MET5", "width": 390, "value": 240, "note": "Space to Metal5 wider than 0.39 µm (Mn.e)"},
         {"layer": "MET1", "width": 10000, "value": 600, "note": "Space to Metal1 wider than 10 µm (M1.f)"},
         {"layer": "MET2", "width": 10000, "value": 600, "note": "Space to Metal2 wider than 10 µm (Mn.f)"},
         {"layer": "MET3", "width": 10000, "value": 600, "note": "Space to Metal3 wider than 10 µm (Mn.f)"},

@@ -451,6 +451,12 @@ In the app, the store (`layout-store.ts`) keeps:
 - `snap`, `drd`, `marked`, `selectable`, `usedOnly`, the layer presets and `clipboard`;
 - `selectedPin`, which the Inspector edits.
 
+Spacing to wide metal (`rules.wideSpacing`) is `spacingBetween` / `clearanceOf` in
+`core/layout-types.ts`: the assisted router, the DRD halos, shields, the pad ring's wiring and the
+array, duplicate and placement pitches use it, and `defaultRouteWidth` and the channel's tracks
+stay at most a package's narrowest wide-wire width (`wideWireThreshold`), so plain routing never
+needs the wider spacing.
+
 Keys 1–7 pick the package's metals bottom up. `commitRouteInMode` in `LayoutCanvas.tsx` commits
 a drawn route in the current mode. Above 20 000 shapes the canvas draws the mask shapes with the
 WebGL2 instanced renderer `layout-webgl.ts` under the Canvas2D overlay, and falls back to Canvas2D

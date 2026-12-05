@@ -10,6 +10,7 @@
 
 import { flattenLayout, layoutLibrary, refBounds, refBoxOf, withMappedPoints, withUpdatedBounds, type Box, type LayoutCell, type LayoutRect, type LayoutRef, type RefRotation } from "./layout.ts";
 import { refuseQuarterTurn } from "./layout-instance.ts";
+import { clearanceOf } from "./layout-types.ts";
 
 const gridOf = (layout: LayoutCell) => (layout.rules.grid && layout.rules.grid > 0 ? layout.rules.grid : 5);
 const snapTo = (v: number, g: number) => Math.round(v / g) * g || 0;
@@ -108,15 +109,20 @@ function transformAboutCentre(layout: LayoutCell, id: string, t: M): LayoutCell 
   const box = refBounds(layout, r);
   if (!box) throw new Error(`${id} places ${r.cell}, which is not in the layout's library. Delete ${id} and place the cell again.`);
   const g = gridOf(layout);
-  const cx = snapTo((box.x1 + box.x2) / 2, g), cy = snapTo((box.y1 + box.y2) / 2, g);
+  // The centre on the grid, the same before and after (half the size rounded down from the
+  // lower-left corner), so turns and flips undo exactly whatever the cell's size.
+  const half = (v: number) => Math.floor(v / 2 / g) * g;
+  const cx = box.x1 + half(box.x2 - box.x1), cy = box.y1 + half(box.y2 - box.y1);
   const { rot, mirror } = fromMat(mul(t, matOf(r)));
   if ((rot === 90 || rot === 270) && rot !== r.rot) refuseQuarterTurn(layout, [r]);
-  // New origin: the old one carried around the centre.
+  // New origin: the old one carried around the centre, then moved so the centre stays put.
   const ox = r.x - cx, oy = r.y - cy;
-  const x = t[0] * ox + t[1] * oy + cx, y = t[2] * ox + t[3] * oy + cy;
-  const next: LayoutRef = { ...r, x: snapTo(x, g), y: snapTo(y, g), rot };
+  const next: LayoutRef = { ...r, x: snapTo(t[0] * ox + t[1] * oy + cx, g), y: snapTo(t[2] * ox + t[3] * oy + cy, g), rot };
   if (mirror) next.mirror = true;
   else delete next.mirror;
+  const nb = refBounds(layout, next)!;
+  next.x += cx - half(nb.x2 - nb.x1) - nb.x1;
+  next.y += cy - half(nb.y2 - nb.y1) - nb.y1;
   return withRefs(layout, layout.refs!.map((q) => (q.id === id ? next : q)));
 }
 
@@ -151,8 +157,9 @@ export function defaultRefPitch(layout: LayoutCell, id: string): { x: number; y:
   const box = refBounds(layout, ref);
   if (!box) return { x: 0, y: 0 };
   const g = gridOf(layout);
-  const layers = new Set(flattenLayout({ ...layout, shapes: [], devices: [], refs: [ref] }).shapes.map((s) => s.layer));
-  const space = Math.max(0, ...[...layers].map((l) => layout.rules.minSpacing[l] ?? 0));
+  const placed = flattenLayout({ ...layout, shapes: [], devices: [], refs: [ref] }).shapes;
+  const layers = new Set(placed.map((s) => s.layer));
+  const space = Math.max(0, ...[...layers].map((l) => clearanceOf(layout.rules, l, placed.filter((s) => s.layer === l))));
   const up = (v: number) => Math.ceil(v / g) * g;
   return { x: up(box.x2 - box.x1 + space), y: up(box.y2 - box.y1 + space) };
 }
