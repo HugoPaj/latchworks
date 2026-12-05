@@ -164,9 +164,19 @@ export function composeBlockRows(template: LayoutCell, blocks: BlockPlacement[],
     const cp = L.library![ref.cell].pins.find((q) => q.net === childNet);
     if (!cp) continue;
     const b = refBoxOf(ref as LayoutRef, cp);
-    const x = snapGrid((b.x1 + b.x2) / 2, g * 2);
+    const x0 = snapGrid((b.x1 + b.x2) / 2, g * 2);
     const edgeY = edge === "N" ? box.y2 + 2000 : box.y1 - 2000;
-    const res = assistRoute(L, { net, from: { x, y: (b.y1 + b.y2) / 2 }, to: { x, y: edgeY }, startLayer: cp.layer, endLayer: layers[0], allowedLayers: layers });
+    // Straight out first; when another port's wire is in the way, the pin moves along the edge.
+    let x = x0;
+    let res = assistRoute(L, { net, from: { x: x0, y: (b.y1 + b.y2) / 2 }, to: { x: x0, y: edgeY }, startLayer: cp.layer, endLayer: layers[0], allowedLayers: layers });
+    for (const dx of [-2000, 2000, -4000, 4000, -8000, 8000]) {
+      if (res.ok) break;
+      const r2 = assistRoute(L, { net, from: { x: x0, y: (b.y1 + b.y2) / 2 }, to: { x: x0 + dx, y: edgeY }, startLayer: cp.layer, endLayer: layers[0], allowedLayers: layers });
+      if (r2.ok) {
+        res = r2;
+        x = x0 + dx;
+      }
+    }
     if (!res.ok) {
       notes.push(`Port ${net}: ${res.message} Its pin stays on the block.`);
       continue;

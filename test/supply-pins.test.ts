@@ -11,6 +11,7 @@ import { test } from "node:test";
 import { addSupplyPins, exportGds, flattenLayout, generateLayoutFromCell, runDrc, runLvs, supplyNets, type LayoutCell } from "../core/layout.ts";
 import { newShapeId } from "../core/layout-types.ts";
 import { placeSubcell } from "../core/layout-hierarchy.ts";
+import { blockNets } from "../core/layout-generate.ts";
 import { importGds } from "../core/gds-import.ts";
 import { generateLef, parseLef } from "../core/macro-char.ts";
 import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
@@ -108,3 +109,25 @@ for (const pdk of PDKS) {
     for (const net of ["out", "vdd", "0"]) assert.ok(imported.pins.some((p) => p.net === net) && imported.ports.includes(net), `${net} read back (${imported.ports.join(", ")})`);
   });
 }
+
+test("a supply used only inside blocks of blocks is a supply of every level above", () => {
+  // The devices sit two levels down; neither level above names vdd as a port.
+  const dev = (id: string, d: string, g: string, s: string) => ({ id, device: "nmos", model: "n", params: {}, conn: { d, g, s, b: "0" } });
+  const circuit = {
+    name: "top",
+    ground: "0",
+    globals: ["vdd"],
+    ports: ["out"],
+    instances: [{ id: "XMID", block: "mid", nets: ["out"] }],
+    subcircuits: [
+      { name: "leaf", ports: ["y"], instances: [dev("M1", "y", "vdd", "vdd")] },
+      { name: "mid", ports: ["y"], instances: [{ id: "XL", block: "leaf", nets: ["y"] }] },
+    ],
+    analyses: [],
+  } as never;
+  assert.deepEqual(supplyNets(circuit).sort(), ["0", "vdd"]);
+  const mid = { name: "mid", ports: ["y"], instances: [{ id: "XL", block: "leaf", nets: ["y"] }] };
+  assert.deepEqual(supplyNets({ ...(circuit as object), instances: mid.instances } as never).sort(), ["0", "vdd"]);
+  // Placing mid in top maps its supplies too, so its layout's vdd pin joins top's vdd.
+  assert.deepEqual(blockNets(circuit, mid as never, { nets: ["out"] }), { y: "out", vdd: "vdd", "0": "0" });
+});

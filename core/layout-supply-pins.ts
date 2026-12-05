@@ -9,10 +9,27 @@ import type { Box, LayerName, LayoutCell, LayoutRect } from "./layout-types.ts";
  * The supply and ground nets of a circuit that its devices use: its global nets (the supply
  * symbols) and its ground. A generated layout always brings these out as pins.
  */
-export function supplyNets(circuit: Pick<Circuit, "instances" | "globals" | "ground">): string[] {
-  const used = new Set<string>();
-  for (const i of circuit.instances) if ("device" in i) for (const n of Object.values(i.conn)) used.add(n);
+export function supplyNets(circuit: Pick<Circuit, "instances" | "globals" | "ground" | "subcircuits">): string[] {
+  const used = devicesNets(circuit, circuit.instances);
   return [...new Set([...(circuit.globals ?? []), circuit.ground ?? "0"])].filter((n) => n && used.has(n));
+}
+
+/**
+ * The nets the devices of `instances` use, and those of every block below them (a global such as
+ * the supply reaches a block's devices without being one of its ports).
+ */
+export function devicesNets(circuit: Pick<Circuit, "subcircuits">, instances: Circuit["instances"], trail: string[] = []): Set<string> {
+  const used = new Set<string>();
+  const subs = new Map((circuit.subcircuits ?? []).map((sc) => [sc.name, sc]));
+  for (const i of instances) {
+    if ("device" in i) for (const n of Object.values(i.conn)) used.add(n);
+    else if ("block" in i) {
+      const sub = subs.get(i.block);
+      if (!sub || trail.includes(sub.name) || trail.length > 16) continue;
+      for (const n of devicesNets(circuit, sub.instances, [...trail, sub.name])) used.add(n);
+    }
+  }
+  return used;
 }
 
 const PIN_ROLES: (LayoutRect["role"] | undefined)[] = ["rail", "route", "strap", "bus", "riser", "user", undefined];

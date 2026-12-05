@@ -36,7 +36,7 @@ import { findPairs, mosSpec, mosStrip, pairOrder, type MosSpec } from "./layout-
 import { modgenOrder, mosFolded, mosModgen } from "./layout-modgen.ts";
 import { bipolarUnit, capacitorUnit, diffResistorUnit, diodeUnit, wellResistorUnit, junctionDiodeUnit, mimUnit, mosVaractorUnit, pairVaractorUnit, resistorUnit, schottkyUnit, serpentineResistorUnit, slotResistorUnit } from "./layout-passives.ts";
 import { foundryUnit } from "./layout-foundry-place.ts";
-import { addSupplyPins, supplyNets } from "./layout-supply-pins.ts";
+import { addSupplyPins, devicesNets, supplyNets } from "./layout-supply-pins.ts";
 import { runAntennaCheck } from "./layout-drc.ts";
 import { composeBlockRows } from "./layout-compose.ts";
 
@@ -112,13 +112,11 @@ export function blockNets(circuit: Circuit, sub: NonNullable<Circuit["subcircuit
   const nets: Record<string, string> = {};
   sub.ports.forEach((p, k) => (nets[p] = inst.nets[k] ?? circuit.ground));
   const globals = new Set(circuit.globals ?? []);
-  for (const i of sub.instances) {
-    if (!("device" in i)) continue;
-    for (const n of Object.values(i.conn)) {
-      if (n in nets) continue;
-      if (n === "0" || n === circuit.ground) nets[n] = circuit.ground;
-      else if (globals.has(n)) nets[n] = n;
-    }
+  // The supplies the block's devices use, also inside its own blocks.
+  for (const n of devicesNets(circuit, sub.instances, [sub.name])) {
+    if (n in nets) continue;
+    if (n === "0" || n === circuit.ground) nets[n] = circuit.ground;
+    else if (globals.has(n)) nets[n] = n;
   }
   return nets;
 }
