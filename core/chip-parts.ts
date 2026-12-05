@@ -167,22 +167,23 @@ function chipInstances(circuit: Circuit, scope: ChipScope): Instance[] {
  * wire), in the cell and inside every block, keeping the name the outside sees. The probes stay
  * (on one net); nothing else changes. What the layout generator draws, and LVS compares with.
  */
-export function joinProbeNets(circuit: Circuit): Circuit {
+export function joinProbeNets(circuit: Circuit, opts: { keep?: ReadonlySet<string> } = {}): Circuit {
   const has = (list: readonly Instance[]) => list.some((i) => "probe" in i);
   if (!has(circuit.instances) && !(circuit.subcircuits ?? []).some((s) => has(s.instances))) return circuit;
   return {
     ...circuit,
-    instances: probesJoined(circuit, circuit.instances),
+    // `keep`: probes of the cell itself left on their two nets (a post-layout loop-gain run breaks the loop there).
+    instances: probesJoined(circuit, circuit.instances, opts.keep),
     ...(circuit.subcircuits ? { subcircuits: circuit.subcircuits.map((s) => ({ ...s, instances: probesJoined({ ...circuit, ports: s.ports }, s.instances) as typeof s.instances })) } : {}),
   };
 }
 
-function probesJoined(circuit: Circuit, list: readonly Instance[]): Instance[] {
+function probesJoined(circuit: Circuit, list: readonly Instance[], keep?: ReadonlySet<string>): Instance[] {
   const join = new Map<string, string>();
   const find = (n: string): string => (join.has(n) ? find(join.get(n)!) : n);
   // A probe's two nets become one, keeping the name the outside sees: ground, else a port or global.
   const outside = new Set([circuit.ground, "0", ...(circuit.globals ?? []), ...(circuit.ports ?? [])]);
-  for (const inst of list) if ("probe" in inst) {
+  for (const inst of list) if ("probe" in inst && !keep?.has(inst.id)) {
     const a = find(inst.conn.p), b = find(inst.conn.n);
     if (a === b) continue;
     const keepB = b === circuit.ground || (outside.has(b) && a !== circuit.ground && !outside.has(a));

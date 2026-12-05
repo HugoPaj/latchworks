@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { generateLayoutFromCell } from "../core/layout.ts";
 import { buildNetlist } from "../core/netlist.ts";
 import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
-import { backAnnotate, backAnnotatePorts, extractParasiticSubckt, netParasitics, parsePexStats, pexOnlyNets, rankParasiticNets } from "../core/pex.ts";
+import { backAnnotate, backAnnotatePorts, extractParasiticSubckt, loopBreaks, netParasitics, parsePexStats, pexOnlyNets, rankParasiticNets } from "../core/pex.ts";
 import type { Pdk } from "../core/pdk.ts";
 import { toCircuit } from "../core/model/circuit.ts";
 import { inverterCell, nand2BenchCell, nand2Cell } from "../app/src/model/examples.ts";
@@ -122,20 +122,42 @@ test("the extraction must bring out every net the test bench drives: the ports a
   assert.doesNotThrow(() => backAnnotate(circuit, full));
 });
 
-test("a loop probe is a wire in the layout: the post-layout circuit joins its nets, drops the probe and its loop-gain analysis", () => {
+test("a loop probe is a wire in the layout; a loop-gain analysis through it keeps it as a break in the extraction (its other side a port of its own)", () => {
   const pdk = loadPdk(listPdkIds()[0]);
   const base = toCircuit(inverterCell(pdk), { pdk, project: project(pdk, []) }).circuit;
   // The inverter's output reaches a load through a probe; a loop-gain analysis breaks it there.
-  const circuit = {
+  const withProbe = {
     ...base,
     instances: base.instances.map((i) => ("device" in i ? { ...i, conn: Object.fromEntries(Object.entries(i.conn).map(([k, v]) => [k, v === "out" ? "core" : v])) } : i)).concat([{ id: "IP", probe: true, conn: { p: "core", n: "out" } } as never]),
-    analyses: [...base.analyses, { type: "stb", probe: "IP", sweep: "dec", points: 10, start: 1, stop: 1e9 } as never],
   } as typeof base;
-  assert.ok(!backAnnotatePorts(circuit).includes("core"), "the probe's inner net is not a port of its own");
+  const circuit = { ...withProbe, analyses: [...base.analyses, { type: "stb", probe: "IP", scale: "dec", points: 10, start: 1, stop: 1e9 } as never] } as typeof base;
   const layout = generateLayoutFromCell(circuit, { pdk });
-  const pex = extractParasiticSubckt(circuit, layout, { pdk }, { ports: backAnnotatePorts(circuit) });
+  assert.ok(!layout.pins.some((p) => p.net === "core"), "the layout draws the probe as a wire: no pin of its own");
+
+  // Without a loop-gain analysis: one net, the probe dropped.
+  assert.ok(!backAnnotatePorts(withProbe).includes("core"), "the probe's inner net is not a port of its own");
+  const plain = extractParasiticSubckt(withProbe, layout, { pdk }, { ports: backAnnotatePorts(withProbe) });
+  assert.equal(plain.loopBreaks, undefined);
+  const joined = backAnnotate(withProbe, plain);
+  assert.ok(!joined.instances.some((i) => i.id === "IP"), "the probe, now on one net, is gone (a shorted source stops ngspice)");
+  assert.doesNotMatch(buildNetlist(joined, pdk), /^VIP /im);
+
+  // With one: the transistors' drains (on "core" in the schematic) move to a port core; the wire stays on out.
+  assert.deepEqual(loopBreaks(circuit).map((b) => [b.probe, b.net, b.side, b.terminals.map((t) => `${t.device}.${t.pin}`).sort()]), [["IP", "out", "core", base.instances.filter((i) => "device" in i).map((i) => `${i.id}.${Object.entries((i as { conn: Record<string, string> }).conn).find(([, n]) => n === "out")![0]}`).sort()]]);
+  const ports = backAnnotatePorts(circuit);
+  assert.ok(ports.includes("core") && ports.includes("out"), ports.join(", "));
+  const pex = extractParasiticSubckt(circuit, layout, { pdk }, { ports });
+  assert.equal(pex.loopBreaks?.[0].probe, "IP");
+  assert.ok(pex.ports.includes("core"));
+  const drains = pex.subckt.instances.filter((i) => "device" in i).map((i) => Object.values((i as { conn: Record<string, string> }).conn));
+  assert.ok(drains.every((c) => c.includes("core")), "every drain on the break's port");
+  assert.match(pex.spice, /^\* Loop probe IP kept as a break/m);
   const post = backAnnotate(circuit, pex);
-  assert.ok(!post.instances.some((i) => i.id === "IP"), "the probe, now on one net, is gone (a shorted source stops ngspice)");
-  assert.ok(!post.analyses.some((a) => a.type === "stb"), "no loop left to break");
-  assert.doesNotMatch(buildNetlist(post, pdk), /^VIP /im);
+  assert.ok(post.instances.some((i) => i.id === "IP"), "the probe stays between the two ports");
+  assert.ok(post.analyses.some((a) => a.type === "stb"), "the loop-gain analysis runs after layout");
+  assert.match(buildNetlist(post, pdk), /^VIP core out /im);
+  // Ports that leave the side out (an extracted view with the cell's own pins): no break, as before.
+  const own = extractParasiticSubckt(circuit, layout, { pdk }, { ports: ["out", "in"] });
+  assert.equal(own.loopBreaks, undefined);
+  assert.ok(!backAnnotate(circuit, { ...own, ports: own.ports }).analyses.some((a) => a.type === "stb"));
 });
