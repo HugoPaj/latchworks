@@ -181,10 +181,21 @@ export function composeBlockRows(template: LayoutCell, blocks: BlockPlacement[],
       notes.push(`Port ${net}: ${res.message} Its pin stays on the block.`);
       continue;
     }
+    const before = new Set(L.shapes.map((s) => s.id));
     L = applyRouteSegments(L, res.segments);
     const w = Math.max(L.rules.minWidth[layers[0]] ?? 4 * L.lambda, 4 * L.lambda);
     const half = snapGrid(w / 2, g);
-    L = addPin(L, { name: net, net, layer: layers[0], x1: x - half, x2: x + half, y1: edge === "N" ? edgeY - 2 * half : edgeY, y2: edge === "N" ? edgeY : edgeY + 2 * half });
+    const pin = { x1: x - half, x2: x + half, y1: edge === "N" ? edgeY - 2 * half : edgeY, y2: edge === "N" ? edgeY : edgeY + 2 * half };
+    // The pin stays on the wire that reaches the edge: a pin wider than its metal is a pin shape
+    // with no metal under it, which the foundry decks flag (IHP's Pin.f) and the GDS keeps apart.
+    const wire = L.shapes.find((s) => !before.has(s.id) && s.layer === layers[0] && s.x1 <= x && s.x2 >= x && s.y1 <= edgeY && s.y2 >= edgeY);
+    if (wire) {
+      pin.x1 = Math.max(pin.x1, wire.x1);
+      pin.x2 = Math.min(pin.x2, wire.x2);
+      pin.y1 = Math.max(pin.y1, wire.y1);
+      pin.y2 = Math.min(pin.y2, wire.y2);
+    }
+    L = addPin(L, { name: net, net, layer: layers[0], ...pin });
   }
   const bounded = withUpdatedBounds(L, L.shapes);
   return { layout: { ...bounded, shapes: [...bounded.shapes.filter((s) => s.layer !== "BOUNDARY"), { id: newShapeId(), layer: "BOUNDARY", ...bounded.bbox, role: "cell" }] }, notes };

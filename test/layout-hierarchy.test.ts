@@ -420,6 +420,12 @@ for (const pdk of PDKS) {
     assert.ok(lvs.clean, lvs.summary);
     for (const p of ["a", "b", "y4"]) assert.ok(wrapped.pins.some((q) => q.net === p), `pin ${p}`);
     assert.ok(wrapped.pins.find((q) => q.net === "y4")!.y2 <= wrapped.bbox.y1 + 3000, "a signal pin on the south edge");
+    // Each pin lies on its own metal: a pin shape past its wire is a pin with no metal under it in
+    // the GDS (IHP's KLayout deck flags it as Pin.f).
+    for (const p of wrapped.pins) {
+      const on = wrapped.shapes.some((s) => s.layer === p.layer && s.x1 <= p.x1 && s.x2 >= p.x2 && s.y1 <= p.y1 && s.y2 >= p.y2);
+      assert.ok(on, `pin ${p.net} (${p.x1}..${p.x2}, ${p.y1}..${p.y2}) lies on drawn ${p.layer}`);
+    }
     // Rows by name, top first.
     const named = generateLayoutFromCell(circuit, { pdk }, { blockRows: [["X4"], ["X1", "X2", "X3"]] });
     const y = (id: string) => named.refs!.find((r) => r.id === id)!.y;
