@@ -469,7 +469,8 @@ export function runDrc(layout: LayoutCell, rules: DrcRules = layout.rules, opts:
     }
   }
   // keep-out of fixed foundry cells: nothing of ours on a layer the cell occupies, except a via
-  // landing that stays on one of the cell's pins.
+  // landing that stays on one of the cell's pins, and dummy fill: it carries no net, and Fill keeps
+  // it clear of the cell's real metal (from the foundry's GDS), which the foundry decks check.
   if (keepouts.length) {
     const pinsByLayer = new Map<LayerName, LayoutRect[]>();
     for (const s of all) if (isPin(s)) pushMap(pinsByLayer, s.layer, s);
@@ -481,7 +482,7 @@ export function runDrc(layout: LayoutCell, rules: DrcRules = layout.rules, opts:
       for (const s of idx(k.layer).query(k)) {
         // Another foundry cell's pin is its real metal: it may not sit in this cell's keep-out.
         const foreignPin = isPin(s) && owner(s) !== owner(k);
-        if ((isPin(s) && !foreignPin) || s.role === "keepout" || !overlaps(s, k)) continue;
+        if ((isPin(s) && !foreignPin) || s.role === "keepout" || s.role === "fill" || !overlaps(s, k)) continue;
         if (pins.some((p) => s.x1 >= p.x1 && s.x2 <= p.x2 && s.y1 >= p.y1 && s.y2 <= p.y2)) continue;
         push({
           rule: "keepout",

@@ -2435,6 +2435,7 @@
         "max": 0.55,
         "fill": {
           "name": "Activ.filler",
+          "deviceCellKeepout": 1000,
           "gds": [
             1,
             22
@@ -2451,17 +2452,16 @@
       },
       "POLY": {
         "rule": "GFil.g",
-        "window": 800000,
         "min": 0.15,
-        "fill": { "name": "GatPoly.filler", "gds": [5, 22], "size": 3400, "height": 1400, "spacing": 1100, "keepout": 1100, "over": "DIFF", "overhang": 200, "keepoutLayers": { "DIFF": 1100, "CONT": 1100, "PIMP": 1100, "NWELL": 1100 } }
+        "fill": { "name": "GatPoly.filler", "deviceCellKeepout": 1100, "gds": [5, 22], "size": 3400, "spacing": 1100, "keepout": 1100, "over": "DIFF", "overhang": 200, "keepoutLayers": { "DIFF": 1100, "CONT": 1100, "PIMP": 1100, "NWELL": 1100 } }
       },
       "MET1": {
         "rule": "M1.j",
-        "window": 800000,
         "min": 0.35,
         "max": 0.6,
         "fill": {
           "name": "Metal1.filler",
+          "deviceCellKeepout": 1000,
           "gds": [
             8,
             22
@@ -2473,11 +2473,11 @@
       },
       "MET2": {
         "rule": "Mn.j",
-        "window": 800000,
         "min": 0.35,
         "max": 0.6,
         "fill": {
           "name": "Metal2.filler",
+          "deviceCellKeepout": 1000,
           "gds": [
             10,
             22
@@ -2489,11 +2489,11 @@
       },
       "MET3": {
         "rule": "Mn.j",
-        "window": 800000,
         "min": 0.35,
         "max": 0.6,
         "fill": {
           "name": "Metal3.filler",
+          "deviceCellKeepout": 1000,
           "gds": [
             30,
             22
@@ -2505,11 +2505,11 @@
       },
       "MET4": {
         "rule": "Mn.j",
-        "window": 800000,
         "min": 0.35,
         "max": 0.6,
         "fill": {
           "name": "Metal4.filler",
+          "deviceCellKeepout": 1000,
           "gds": [
             50,
             22
@@ -2521,11 +2521,11 @@
       },
       "MET5": {
         "rule": "Mn.j",
-        "window": 800000,
         "min": 0.35,
         "max": 0.6,
         "fill": {
           "name": "Metal5.filler",
+          "deviceCellKeepout": 1000,
           "gds": [
             67,
             22
@@ -2537,11 +2537,11 @@
       },
       "TOPMETAL1": {
         "rule": "TM1.c",
-        "window": 800000,
         "min": 0.25,
         "max": 0.7,
         "fill": {
           "name": "TopMetal1.filler",
+          "deviceCellKeepout": 4900,
           "gds": [
             126,
             22
@@ -2553,11 +2553,11 @@
       },
       "TOPMETAL2": {
         "rule": "TM2.c",
-        "window": 800000,
         "min": 0.25,
         "max": 0.7,
         "fill": {
           "name": "TopMetal2.filler",
+          "deviceCellKeepout": 4900,
           "gds": [
             134,
             22

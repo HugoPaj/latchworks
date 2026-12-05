@@ -4,7 +4,7 @@
 //   node tools/cli.ts sim     <projectDir> [--cell name] [--corner id] [--engine ngspice|xyce|vacask] [--post-layout [--pex builtin|magic]] [--json]
 //   node tools/cli.ts verify  <projectDir> [--cell name] [--testbench name] [--engine ngspice|xyce|vacask] [--json]
 //   node tools/cli.ts signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen|lvs-klayout|antenna-magic|antenna-klayout|density-klayout] [--fill] [--die µm] [--json]
-//   node tools/cli.ts density <projectDir> [--cell name] [--die µm] [--fill] [--out dir] [--json]
+//   node tools/cli.ts density <projectDir> [--cell name] [--die µm] [--fill [--save]] [--out dir] [--json]
 //   node tools/cli.ts export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir> [--cell name] [--shuttle id] [--unpack] [--top name] [--title t] [--author a] [--description d] [--uses pin=what,...]
 //   node tools/cli.ts migrate <projectDir> --to <pdkId> --out <dir> [--no-scale-voltages] [--keep-widths]
 //   node tools/cli.ts import-gds <file.gds|file.oas> --pdk <pdkId> [--cell name] [--map 81/4=MET2,...] [--json]
@@ -292,7 +292,7 @@ const USAGE = `Latchworks CLI
   sim     <projectDir> [--cell name] [--corner id] [--engine ${SIMULATOR_ENGINES.join("|")}] [--post-layout [--pex builtin|magic]] [--json]
   verify  <projectDir> [--cell name] [--testbench name] [--engine ${SIMULATOR_ENGINES.join("|")}] [--json]
   signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen|lvs-klayout|antenna-magic|antenna-klayout|density-klayout] [--fill] [--die µm] [--json]
-  density <projectDir> [--cell name] [--die µm] [--fill] [--out dir] [--json]
+  density <projectDir> [--cell name] [--die µm] [--fill [--save]] [--out dir] [--json]
   export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir> [--cell name] [--shuttle id] [--unpack] [--top name] [--title t] [--author a] [--description d] [--uses pin=what,...]
   migrate <projectDir> --to <pdkId> --out <dir> [--no-scale-voltages] [--keep-widths]
   import-gds <file.gds|file.oas> --pdk <pdkId> [--cell name] [--map 81/4=MET2,...] [--json]
@@ -492,19 +492,21 @@ function cmdSignoff(a: Args, io: Io): number {
   const all = signoffChecks(pdk);
   const want = typeof a.flags.check === "string" ? a.flags.check : null;
   if (want && !all.some((c) => c.check === want)) throw new UsageError(`The ${pdk.manifest.name} package has no "${want}" check. Its sign-off checks: ${all.map((c) => c.check).join(", ") || "none (add a layout.signoff section to its pdk.json)"}.`);
-  // Density limits are the whole chip's: without --die or --fill a cell alone would always fail them.
-  const checks = all.filter((c) => (want ? c.check === want : c.kind !== "density" || a.flags.die !== undefined || !!a.flags.fill));
   const cells = pickCells(project, a.flags.cell);
   const out: { cell: string; devices: number; builtin: { drc: number; lvs: boolean; lvsVerdict: string; lvsSummary: string; noLayout: { id: string; what: string; fix: string }[] }; note: string | null; reports: SignoffReport[] }[] = [];
   let failing = false, missing = false;
   for (const cell of cells) {
     const { circuit } = toCircuit(cell, env);
-    const layout = finishLayout(storedChip(cell) ?? generateLayoutFromCell(circuit, { pdk }), pdk, a);
+    const layout = finishLayout(cellLayout(cell, circuit, pdk), pdk, a);
     // Devices in placed sub-cells count: a cell of blocks has none of its own.
     const devices = flattenLayout(layout).devices.length;
     if (!devices && !layout.chip && !layout.harness) continue;
     const drc = runDrc(layout);
     const lvs = runLvs(circuit, layout, { pdk });
+    // Density limits are the whole chip's: a cell alone would always fail them, so they are checked
+    // on a die (--die), on fill (--fill, or fill saved with the layout) and on a chip with its pad ring.
+    const wholeChip = a.flags.die !== undefined || !!a.flags.fill || !!layout.chip || layout.shapes.some((s) => s.role === "fill");
+    const checks = all.filter((c) => (want ? c.check === want : c.kind !== "density" || wholeChip));
     const reports = checks.map((c) => {
       const job = buildSignoffJob(c.check, { pdk, layout, circuit });
       return readSignoffRun(job, runSignoffJob(job, { techDir: techDir(pdk) }));
@@ -529,7 +531,7 @@ function cmdSignoff(a: Args, io: Io): number {
     }
   }
   if (!out.length) throw new UsageError("No cell has devices to lay out. Draw a schematic with transistors first.");
-  if (!checks.length && !a.flags.json) io.out.push(`The ${pdk.manifest.name} package declares no sign-off decks, so only the built-in checks ran.`);
+  if (!all.length && !a.flags.json) io.out.push(`The ${pdk.manifest.name} package declares no sign-off decks, so only the built-in checks ran.`);
   if (a.flags.json) io.out.push(JSON.stringify({ ok: !failing && !missing, pdk: pdk.id, cells: out.map((c) => ({ ...c, reports: c.reports.map(({ log: _log, ...r }) => r) })) }, null, 2));
   return failing ? 1 : missing ? 2 : 0;
 }
@@ -550,24 +552,29 @@ function finishLayout(layout: LayoutCell, pdk: LoadedPdk, a: Args): LayoutCell {
 }
 
 /**
- * Layer density of each cell's generated layout against the package's limits (the built-in window
- * estimate), optionally after dummy fill (--fill), with the filled GDS written to --out.
+ * Layer density of each cell's layout (its saved one, else a generated one) against the package's
+ * limits (the built-in window estimate), optionally after dummy fill (--fill), with the filled GDS
+ * written to --out and, with --save, the filled layout kept as the cell's layout (sign-off and
+ * export then use it). A chip with its pad ring is filled over its die.
  * Exit 1 when a layer is outside its limits.
  */
 function cmdDensity(a: Args, io: Io): number {
   const { project, pdk, env } = load(a.dir);
   const cells = pickCells(project, a.flags.cell);
   if (a.flags.out !== undefined && typeof a.flags.out !== "string") throw new UsageError("--out <dir> needs a folder.");
+  if (a.flags.save && !a.flags.fill) throw new UsageError("--save keeps the filled layout: add --fill (density <project> --fill --save).");
   const out: Record<string, unknown>[] = [];
+  const saved = new Map<Cell, LayoutCell>();
   let failing = false;
   for (const cell of cells) {
     const { circuit } = toCircuit(cell, env);
-    const drawn = generateLayoutFromCell(circuit, { pdk });
-    if (!drawn.devices.length) continue;
+    const drawn = cellLayout(cell, circuit, pdk);
+    if (!drawn.devices.length && !drawn.refs?.length) continue;
     const area = dieOf(a, drawn);
     const filled = a.flags.fill ? addFill(drawn, pdk, area ? { area } : {}) : null;
     const report = filled ? filled.after : densityReport(drawn, pdk, area ? { area } : {});
     if (report.findings.length) failing = true;
+    if (filled && a.flags.save) saved.set(cell, filled.layout);
     let file: string | undefined;
     if (typeof a.flags.out === "string") {
       const root = resolve(a.flags.out);
@@ -575,7 +582,7 @@ function cmdDensity(a: Args, io: Io): number {
       file = safeExportPath(root, `${cell.name.replace(/[^A-Za-z0-9_-]+/g, "_") || "cell"}${filled ? "-filled" : ""}.gds`);
       writeFileSync(file, exportGds(filled?.layout ?? finishLayout(drawn, pdk, a), { pdk }));
     }
-    out.push({ cell: cell.name, area: report.area, layers: report.layers, findings: report.findings, summary: report.summary, ...(filled ? { fill: { added: filled.added, notes: filled.notes, summary: filled.summary } } : {}), ...(file ? { file } : {}) });
+    out.push({ cell: cell.name, area: report.area, layers: report.layers, findings: report.findings, summary: report.summary, ...(filled ? { fill: { added: filled.added, notes: filled.notes, summary: filled.summary } } : {}), ...(file ? { file } : {}), saved: saved.has(cell) });
     if (!a.flags.json) {
       io.out.push(`${cell.name}: ${((report.area.x2 - report.area.x1) / 1000).toFixed(1)} × ${((report.area.y2 - report.area.y1) / 1000).toFixed(1)} µm`);
       if (filled) {
@@ -587,9 +594,11 @@ function cmdDensity(a: Args, io: Io): number {
       if (report.findings.length > 20) io.out.push(`    and ${report.findings.length - 20} more; use --json for all of them`);
       io.out.push(`  ${report.summary}`);
       if (file) io.out.push(`  wrote ${file}`);
+      if (saved.has(cell)) io.out.push(`  saved the filled layout as the layout of ${cell.name}; signoff and export use it`);
     }
   }
   if (!out.length) throw new UsageError("No cell has devices to lay out. Draw a schematic with transistors first.");
+  if (saved.size) writeProjectDir(resolve(a.dir), { ...project, cells: project.cells.map((c) => (saved.has(c) ? { ...c, layout: saved.get(c)! } : c)) });
   if (a.flags.json) io.out.push(JSON.stringify({ ok: !failing, pdk: pdk.id, cells: out }, null, 2));
   return failing ? 1 : 0;
 }
@@ -704,12 +713,12 @@ function cmdExport(a: Args, io: Io): number {
         written.push(f);
       }
     } else if (format === "gds" || format === "oasis") {
-      const layout = storedChip(cell) ?? generateLayoutFromCell(toCircuit(cell, env).circuit, { pdk });
+      const layout = cellLayout(cell, toCircuit(cell, env).circuit, pdk);
       const f = safeExportPath(outRoot, `${safe(cell.name)}.${format === "gds" ? "gds" : "oas"}`);
       writeFileSync(f, format === "gds" ? exportGds(layout, { pdk }) : exportOasis(layout, { pdk }));
       written.push(f);
     } else if (format === "lef") {
-      const layout = storedChip(cell) ?? generateLayoutFromCell(toCircuit(cell, env).circuit, { pdk });
+      const layout = cellLayout(cell, toCircuit(cell, env).circuit, pdk);
       const f = safeExportPath(outRoot, `${safe(cell.name)}.lef`);
       writeFileSync(f, generateLef(layout, { pdk }));
       written.push(f);
@@ -721,7 +730,7 @@ function cmdExport(a: Args, io: Io): number {
       written.push(f);
     } else if (format === "tapeout") {
       const circuit = toCircuit(cell, env).circuit;
-      const layout = storedChip(cell) ?? generateLayoutFromCell(circuit, { pdk });
+      const layout = cellLayout(cell, circuit, pdk);
       const shuttle = typeof a.flags.shuttle === "string" ? a.flags.shuttle : defaultShuttleForPdk(pdk, layout);
       const str = (k: string) => (typeof a.flags[k] === "string" ? (a.flags[k] as string) : undefined);
       const uses = str("uses") ? Object.fromEntries(str("uses")!.split(",").map((kv) => kv.split("=")).map(([k, ...v]) => [k.trim(), v.join("=").trim()])) : undefined;
@@ -834,6 +843,14 @@ function cmdImportGds(a: Args, io: Io): number {
 /** The layout saved with a cell that the generator cannot make again: a chip with its pad ring, or a core placed in a shuttle harness. */
 function storedChip(cell: Cell): LayoutCell | null {
   return cell.layout?.chip || cell.layout?.harness ? cell.layout : null;
+}
+
+/**
+ * The layout sign-off, density and export work on: the cell's saved one (a chip, a core in a
+ * harness, blocks composed in rows, hand edits, dummy fill), else one generated from its schematic.
+ */
+function cellLayout(cell: Cell, circuit: Circuit, pdk: LoadedPdk): LayoutCell {
+  return cell.layout ?? generateLayoutFromCell(circuit, { pdk });
 }
 
 /** `--pads S:analog:in,S:vdd,E:output:out:c2p_en=en`: side, pad kind, the core net and other core pins. */

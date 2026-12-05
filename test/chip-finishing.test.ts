@@ -7,8 +7,9 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { readGds } from "../core/gds.ts";
-import { densityReport, unionArea } from "../core/density.ts";
+import { readGds, writeGds } from "../core/gds.ts";
+import { foundryCellLayout, provideFoundryGds } from "../core/foundry-cells.ts";
+import { densityReport, densityView, unionArea, windowsOver } from "../core/density.ts";
 import { addFill, removeFill } from "../core/fill.ts";
 import { exportGds, extractLayout, generateLayoutFromCell, runDrc, runLvs, type LayoutCell } from "../core/layout.ts";
 import type { Circuit } from "../core/netlist.ts";
@@ -123,6 +124,69 @@ for (const id of ["ihp-sg13g2", "gf180mcu"]) {
   });
 }
 
+test("density: a rule without a window is global; the package's global limits are checked over the whole die", () => {
+  const area = { x1: 0, y1: 0, x2: 2_000_000, y2: 2_000_000 };
+  assert.deepEqual(windowsOver(area, undefined), [area]);
+  assert.equal(windowsOver(area, 800_000, 400_000).length, 16);
+  const pdk = loadPdk("ihp-sg13g2");
+  const { layout } = inverter(pdk);
+  const r = densityReport(layout, pdk, { area });
+  // Activ has the deck's 800 µm windows (AFil.g); GatPoly and the metals are global only (GFil.g, M1.j, Mn.j, TMn.c)
+  assert.equal(r.layers.find((l) => l.layer === "DIFF")!.windows, 16);
+  for (const l of r.layers.filter((l) => l.layer !== "DIFF")) assert.equal(l.windows, 1, l.layer);
+});
+
+// A pad-ring filler as the foundry draws it: Metal 1 over its left half, nothing on Metal 2. Its
+// stand-in keep-out covers both layers whole; density and fill go by the real metal.
+function fillerChip(pdk: Pdk): LayoutCell {
+  const decl = pdk.layout!.cells!.io_fill20;
+  provideFoundryGds(pdk.id, decl.file, writeGds({ name: "standin", userUnit: 0.001, dbUnit: 1e-9, cells: [{ name: decl.structure, boxes: [{ layer: 8, datatype: 0, x1: 0, y1: 0, x2: 10_000, y2: 180_000 }] }] }));
+  const lib = foundryCellLayout(pdk, "io_fill20");
+  const area = { x1: -20_000, y1: -10_000, x2: 40_000, y2: 190_000 };
+  return { ...lib, name: "top", foundry: undefined, shapes: [{ id: "b", layer: "BOUNDARY", ...area, role: "cell" }], pins: [], ports: [], refs: [{ id: "F1", cell: lib.name, x: 0, y: 0, rot: 0 }], library: { [lib.name]: lib }, bbox: area };
+}
+
+test("density and fill see a placed foundry cell's real geometry, not its keep-out; fill enters its empty metal and DRC accepts it", () => {
+  const pdk = loadPdk("ihp-sg13g2");
+  const chip = fillerChip(pdk);
+  const view = densityView(chip, pdk);
+  assert.ok(!view.shapes.some((s) => s.role === "keepout"), "the keep-out boxes are no mask");
+  assert.equal(unionArea(view.shapes.filter((s) => s.layer === "MET1"), chip.bbox), 10_000 * 180_000);
+  assert.equal(unionArea(view.shapes.filter((s) => s.layer === "MET3"), chip.bbox), 0, "nothing of the filler on Metal 3, whatever its keep-out says");
+  const met1 = densityReport(chip, pdk).layers.find((l) => l.layer === "MET1")!;
+  assert.ok(Math.abs(met1.global - (10_000 * 180_000) / (60_000 * 200_000)) < 1e-9);
+  const r = addFill(chip, pdk, { layers: ["MET1", "MET2"] });
+  const fill = (l: string) => r.layout.shapes.filter((s) => s.role === "fill" && s.layer === l);
+  const inFiller = (s: { x1: number; x2: number }) => s.x1 < 20_000 && s.x2 > 0;
+  // Metal 2: the filler has none, so fill goes inside its box; Metal 1: only clear of its real metal (500 nm keep-out)
+  assert.ok(fill("MET2").some(inFiller), "Metal 2 fill inside the filler");
+  assert.ok(fill("MET1").some(inFiller), "Metal 1 fill in the filler's empty right half");
+  const clear = (s: { x1: number; y1: number; x2: number; y2: number }) => s.x1 >= 10_500 || s.x2 <= -500 || s.y1 >= 180_500 || s.y2 <= -500;
+  assert.ok(fill("MET1").every(clear), "Metal 1 fill keeps clear of the filler's own Metal 1");
+  // the built-in DRC checks the keep-out against drawn wiring only: fill carries no net
+  assert.deepEqual(runDrc(r.layout).filter((v) => v.rule === "keepout"), []);
+  const wire = { ...chip, shapes: [...chip.shapes, { id: "w", layer: "MET3" as const, x1: 5_000, y1: 50_000, x2: 15_000, y2: 51_000, net: "a" }] };
+  assert.ok(runDrc(wire).some((v) => v.rule === "keepout"), "a wire through the cell is still flagged");
+});
+
+test("fill keeps the package's clearance from a placed foundry device cell (IHP's bipolar: 1 µm on Metal 1, 4.9 µm on TopMetal1)", () => {
+  const pdk = loadPdk("ihp-sg13g2");
+  const npn = foundryCellLayout(pdk, "npn13G2");
+  const area = { x1: -30_000, y1: -30_000, x2: 30_000, y2: 30_000 };
+  const chip: LayoutCell = { ...npn, name: "top", foundry: undefined, shapes: [{ id: "b", layer: "BOUNDARY", ...area, role: "cell" }], pins: [], ports: [], refs: [{ id: "Q1", cell: npn.name, x: 0, y: 0, rot: 0 }], library: { [npn.name]: npn }, bbox: area };
+  const [x1, y1, x2, y2] = pdk.layout!.cells!.npn13G2.bbox;
+  const r = addFill(chip, pdk, { layers: ["MET1", "TOPMETAL1"] });
+  const gap = (s: { x1: number; y1: number; x2: number; y2: number }) => Math.max(x1 - s.x2, s.x1 - x2, y1 - s.y2, s.y1 - y2);
+  for (const [layer, rule] of [["MET1", "MET1"], ["TOPMETAL1", "TOPMETAL1"]] as const) {
+    const keep = pdk.layout!.density![rule]!.fill!.deviceCellKeepout!;
+    const fill = r.layout.shapes.filter((s) => s.role === "fill" && s.layer === layer);
+    assert.ok(fill.length > 0, `${layer} filled`);
+    assert.ok(fill.every((s) => gap(s) >= keep), `${layer} fill at least ${keep} nm from the transistor`);
+    assert.ok(fill.some((s) => gap(s) < keep + 6_000), `${layer} fill comes close to that clearance`);
+  }
+  assert.equal(pdk.layout!.density!.TOPMETAL1!.fill!.deviceCellKeepout, 4900);
+});
+
 test("fill: a package without fill says what to add; a die too crowded to fill says what to do", () => {
   const sky = loadPdk("sky130");
   const { layout } = inverter(sky);
@@ -184,6 +248,20 @@ test("CLI: density reports each layer against its limits, --fill brings a die in
   assert.equal(filled.code, 0, filled.stdout + filled.stderr);
   assert.match(filled.stdout, /every layer within its density limits/);
   assert.ok(existsSync(join(out, `${cell.name}-filled.gds`)));
+  // --save keeps the filled layout as the cell's: density then reads it as is, and export writes its fill
+  const noFill = await runCli(["density", dir, "--save"]);
+  assert.equal(noFill.code, 2);
+  assert.match(noFill.stderr, /--save keeps the filled layout: add --fill/);
+  const saved = await runCli(["density", dir, "--die", "120", "--fill", "--save", "--json"]);
+  assert.equal(saved.code, 0, saved.stdout + saved.stderr);
+  assert.equal(JSON.parse(saved.stdout).cells[0].saved, true);
+  const again = JSON.parse((await runCli(["density", dir, "--json"])).stdout);
+  assert.equal(again.ok, true, "the saved layout, fill and die included, is within the limits");
+  assert.equal((again.cells[0].area.x2 - again.cells[0].area.x1) / 1000, 120);
+  const gdsOut = join(dir, "gds");
+  assert.equal((await runCli(["export", dir, "--format", "gds", "--out", gdsOut])).code, 0);
+  const fillMask = pdk.layout!.density!.MET1.fill!.gds;
+  assert.ok(readGds(readFileSync(join(gdsOut, `${cell.name}.gds`))).cells.some((c) => (c.boxes ?? []).some((b) => b.layer === fillMask[0] && b.datatype === fillMask[1])), "the export writes the saved fill");
   const bad = await runCli(["density", dir, "--die", "wide"]);
   assert.equal(bad.code, 2);
   assert.match(bad.stderr, /--die takes the die's side in µm/);

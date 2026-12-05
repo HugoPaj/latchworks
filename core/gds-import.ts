@@ -8,8 +8,8 @@
 
 import { decomposeRectilinear } from "./layout-edit.ts";
 import { gdsSubset, readGds, writeGds, type GdsBox, type GdsCell, type GdsLibrary, type GdsPolygon } from "./gds.ts";
-import { foundryGdsBytes } from "./foundry-cells.ts";
-import { gdsToLayout, LAYER, LAYERS, layerTitle, maskLayer, runDrc, type DrcViolation, type LayerName, type LayoutCell } from "./layout.ts";
+import { foundryGdsBytes, foundryStructures } from "./foundry-cells.ts";
+import { flattenLayout, gdsToLayout, LAYER, LAYERS, layerTitle, maskLayer, rectilinearView, runDrc, type DrcViolation, type LayerName, type LayoutCell } from "./layout.ts";
 import { isOasis, readOasis } from "./oasis.ts";
 import type { Pdk } from "./pdk.ts";
 import type { Box, LayoutFoundry } from "./layout.ts";
@@ -299,4 +299,28 @@ export function foundryCellView(pdk: Pdk, f: Pick<LayoutFoundry, "file" | "struc
   const bytes = foundryGdsBytes(pdk.id, f.file);
   if (!bytes) throw new Error(`The foundry cell ${f.structure} needs ${f.file} from the ${pdk.id} package, which is not installed. Reinstall the PDK (or run \`npm run setup ${pdk.id}\`), then open it again.`);
   return importGds(gdsSubset(bytes, [f.structure]), pdk, { cell: f.structure }).layout;
+}
+
+const geometryCache = new WeakMap<Uint8Array, Map<string, LayoutCell>>();
+const drawnGeometryCache = new WeakMap<GdsCell, LayoutCell>();
+
+/**
+ * A foundry cell's real mask geometry on the layout layers, flattened and in rectangles, in the
+ * cell's own coordinates: what the foundry decks see where a layout shows the cell's keep-out.
+ * Cached per structure of the loaded file; null when its GDS file is not loaded (a drawn cell,
+ * such as a seal ring, always has its geometry).
+ */
+export function foundryCellGeometry(pdk: Pdk, f: Pick<LayoutFoundry, "file" | "structure" | "drawn">): LayoutCell | null {
+  const bytes = f.drawn ? null : foundryGdsBytes(pdk.id, f.file);
+  if (!f.drawn && !bytes) return null;
+  const byStructure = bytes ? (geometryCache.get(bytes) ?? new Map<string, LayoutCell>()) : null;
+  if (bytes) geometryCache.set(bytes, byStructure!);
+  const hit = f.drawn ? drawnGeometryCache.get(f.drawn) : byStructure!.get(f.structure);
+  if (hit) return hit;
+  const cells = foundryStructures(pdk.id, f);
+  const flat = toRectangles({ name: "foundry", userUnit: 0.001, dbUnit: 1e-9, cells }, {}, pdk);
+  const layout = rectilinearView(flattenLayout(gdsToLayout(writeGds(flat.lib), pdk, { cell: f.structure })));
+  if (f.drawn) drawnGeometryCache.set(f.drawn, layout);
+  else byStructure!.set(f.structure, layout);
+  return layout;
 }

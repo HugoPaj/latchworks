@@ -7,8 +7,9 @@
 // marker layer. Pure: PDK-agnostic.
 
 import type { Pdk } from "./pdk.ts";
-import { chipArea, densityReport, densityRules, unionArea, windowsOver, type DensityReport } from "./density.ts";
-import { SpatialIndex, bboxOf, flattenLayout, grow, overlaps } from "./layout-spatial.ts";
+import { chipArea, densityReport, densityRules, densityView, unionArea, windowsOver, type DensityReport } from "./density.ts";
+import { SpatialIndex, bboxOf, flattenLayout, grow, overlaps, refBoxOf } from "./layout-spatial.ts";
+import { foundryCellGeometry } from "./gds-import.ts";
 import { LAYER, newShapeId, type Box, type LayerName, type LayoutCell, type LayoutRect } from "./layout-types.ts";
 
 export interface FillOptions {
@@ -54,10 +55,22 @@ export function addFill(layout: LayoutCell, pdk: Pdk, opts: FillOptions = {}): F
   // FEOL first: poly fill keeps clear of active fill, metals of nothing but their own layer.
   const order: LayerName[] = ["DIFF", "POLY", "MET1", "MET2", "MET3", "MET4", "MET5", "TOPMETAL1", "TOPMETAL2"];
   rules.sort((a, b) => order.indexOf(a[0]) - order.indexOf(b[0]));
+  // Placed foundry cells that are not devices (a pad ring's pads, corners and fillers) whose real
+  // geometry is installed: metal fill keeps clear of their metal instead of their whole box, so the
+  // ring's empty metal (an I/O library's corners and fillers carry no Metal 2) can be filled.
+  const open = (flattenLayout(cell).opaque ?? []).filter((o) => !o.foundry.drawn && !o.foundry.device).flatMap((o) => {
+    const g = foundryCellGeometry(pdk, o.foundry);
+    return g ? [{ prefix: `${o.id}/`, place: o, shapes: g.shapes }] : [];
+  });
+  const devices = (flattenLayout(cell).opaque ?? []).filter((o) => o.foundry.device);
   for (const [layer, r] of rules) {
     const f = r.fill!;
     const flat = flattenLayout({ ...cell, shapes }).shapes;
     const keep: Box[] = [];
+    const metal = LAYER[layer].kind === "metal";
+    if (metal) for (const o of open) for (const s of o.shapes) if (s.layer === layer) keep.push(grow(refBoxOf(o.place, s), f.keepout));
+    // Placed foundry device cells (bipolar transistors): the package's clearance from their outline.
+    if (f.deviceCellKeepout !== undefined) for (const o of devices) keep.push(grow(o.bbox, f.deviceCellKeepout));
     for (const s of flat) {
       // An RF keep-out (an inductor's, a transformer's, a line's) on a marker layer (GUARD,
       // BOUNDARY): no fill of any layer inside it. On a mask layer it blocks that layer's fill.
@@ -65,13 +78,16 @@ export function addFill(layout: LayoutCell, pdk: Pdk, opts: FillOptions = {}): F
         keep.push(grow(s, f.spacing));
         continue;
       }
+      // An open foundry cell's metal keep-out box gives way to its real metal (above).
+      if (metal && s.layer === layer && s.role === "keepout" && open.some((o) => s.id.startsWith(o.prefix))) continue;
       if (s.layer === layer) keep.push(grow(s, s.role === "fill" ? f.spacing : f.keepout));
       // Other layers' fill is no obstacle (the foundries space fill from drawn shapes only).
       const extra = s.role === "fill" ? undefined : f.keepoutLayers?.[s.layer];
       if (extra !== undefined) keep.push(grow(s, extra));
     }
     const blocked = new SpatialIndex(keep);
-    const drawn = flat.filter((s) => s.layer === layer);
+    // What covers the layer already: drawn shapes and the foundry cells' real geometry (not their keep-out).
+    const drawn = densityView({ ...cell, shapes }, pdk).shapes.filter((s) => s.layer === layer);
     const chip = (area.x2 - area.x1) * (area.y2 - area.y1);
     let covered = unionArea(drawn, area);
     const h = f.height ?? f.size;
@@ -83,7 +99,7 @@ export function addFill(layout: LayoutCell, pdk: Pdk, opts: FillOptions = {}): F
     // Fill each window toward just under its maximum: a margin of 5 % of the chip, or half the
     // window between the limits when they are closer than that, so the target stays inside [min, max].
     const target = r.max !== undefined ? r.max - Math.min(0.05, Math.max(0, r.max - (r.min ?? 0)) / 2) : Infinity;
-    const wins = windowsOver(area, r.window, r.step ?? r.window / 2);
+    const wins = windowsOver(area, r.window, r.step);
     const winIx = new SpatialIndex(wins.map((w, k) => ({ ...w, k })));
     const winCovered = wins.map((w) => unionArea(drawn, w));
     const winArea = wins.map((w) => (w.x2 - w.x1) * (w.y2 - w.y1));

@@ -874,8 +874,11 @@ export interface PdkDensityRule {
   /** Least and most covered share of every window (0..1). */
   min?: number;
   max?: number;
-  /** Window side and step, nm (the foundry deck's window; the step defaults to half the window). */
-  window: number;
+  /**
+   * Window side and step, nm (the foundry deck's window; the step defaults to half the window).
+   * Without a window the limits are global: the whole chip is one window.
+   */
+  window?: number;
   step?: number;
   /** Rule name in the foundry's manual ("M1.j"), for the messages. */
   rule?: string;
@@ -889,6 +892,8 @@ export interface PdkDensityRule {
     /** Draw this fill over each fill shape of layer `over` (poly fill over active fill) instead of on its own grid: a `height` stripe across it `overhang` nm past both ends, or without `height` covering it whole, `overhang` past every side. */
     over?: string;
     overhang?: number;
+    /** Clearance (nm) of this fill from the outline of each placed foundry device cell (a bipolar transistor: IHP's AFil.e, MFil.d, TM1Fil.d ...). */
+    deviceCellKeepout?: number;
   };
 }
 

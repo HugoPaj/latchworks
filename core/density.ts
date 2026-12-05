@@ -4,8 +4,9 @@
 // Pure: PDK-agnostic (the limits and the fill shapes come from the package).
 
 import type { Pdk, PdkDensityRule } from "./pdk.ts";
-import { SpatialIndex, bboxOf, flattenLayout, rectilinearView } from "./layout-spatial.ts";
-import { LAYER, isLayer, type Box, type LayerName, type LayoutCell } from "./layout-types.ts";
+import { SpatialIndex, bboxOf, flattenLayout, rectilinearView, refBoxOf } from "./layout-spatial.ts";
+import { LAYER, isLayer, type Box, type LayerName, type LayoutCell, type LayoutRect } from "./layout-types.ts";
+import { foundryCellGeometry } from "./gds-import.ts";
 
 export interface DensityLayer {
   layer: LayerName;
@@ -100,10 +101,13 @@ function layerTitle(pdk: Pdk, l: LayerName) {
   return m ? `${LAYER[l].label} (${m.name})` : LAYER[l].label;
 }
 
-/** Windows of `size` stepped by `step` over `area`, the last row and column flush with its far edges. */
-export function windowsOver(area: Box, size: number, step: number): Box[] {
+/**
+ * Windows of `size` stepped by `step` (default half a window) over `area`, the last row and column
+ * flush with its far edges; without a size, the area itself (a global limit).
+ */
+export function windowsOver(area: Box, size: number | undefined, step = (size ?? 0) / 2): Box[] {
   const w = area.x2 - area.x1, h = area.y2 - area.y1;
-  if (w <= size && h <= size) return [area];
+  if (!size || (w <= size && h <= size)) return [area];
   const starts = (lo: number, span: number) => {
     if (span <= size) return [lo];
     const out: number[] = [];
@@ -116,12 +120,41 @@ export function windowsOver(area: Box, size: number, step: number): Box[] {
   return out;
 }
 
+const viewCache = new WeakMap<LayoutCell, LayoutCell>();
+
+/**
+ * The layout as the density decks see it: flattened, in rectangles, with each placed foundry cell
+ * (pads, corners, fillers, the seal ring, fixed device cells) as its real geometry from the
+ * installed GDS instead of the keep-out boxes that stand for it. A foundry cell whose file is not
+ * loaded keeps its keep-out boxes (an over-estimate). Other keep-outs (an RF coil's) are no mask.
+ */
+export function densityView(layout: LayoutCell, pdk: Pdk): LayoutCell {
+  const hit = viewCache.get(layout);
+  if (hit) return hit;
+  const flat = rectilinearView(flattenLayout(layout));
+  const missing: Box[] = [];
+  const shapes: LayoutRect[] = [];
+  for (const o of flat.opaque ?? []) {
+    const g = foundryCellGeometry(pdk, o.foundry);
+    if (!g) {
+      missing.push(o.bbox);
+      continue;
+    }
+    for (const s of g.shapes) if (s.layer !== "BOUNDARY") shapes.push({ id: `${o.id}/${s.id}`, layer: s.layer, ...refBoxOf(o, s) });
+  }
+  const touches = (s: Box, b: Box) => s.x1 < b.x2 && s.x2 > b.x1 && s.y1 < b.y2 && s.y2 > b.y1;
+  const own = flat.shapes.filter((s) => s.role !== "keepout" || missing.some((b) => touches(s, b)));
+  const view = { ...flat, shapes: [...own, ...shapes] };
+  viewCache.set(layout, view);
+  return view;
+}
+
 /**
  * The density of every layer the package gives limits for, over the chip and over each window,
  * with a finding (and its fix) for each limit a layer misses.
  */
 export function densityReport(layout: LayoutCell, pdk: Pdk, opts: { area?: Box } = {}): DensityReport {
-  const flat = rectilinearView(flattenLayout(layout));
+  const flat = densityView(layout, pdk);
   const area = opts.area ?? chipArea(flat);
   const chip = Math.max(1, (area.x2 - area.x1) * (area.y2 - area.y1));
   const layers: DensityLayer[] = [];
@@ -132,7 +165,7 @@ export function densityReport(layout: LayoutCell, pdk: Pdk, opts: { area?: Box }
     const index = new SpatialIndex(shapes);
     const covered = (b: Box) => unionArea(index.query(b), b) / Math.max(1, (b.x2 - b.x1) * (b.y2 - b.y1));
     const global = unionArea(shapes, area) / chip;
-    const wins = windowsOver(area, r.window, r.step ?? r.window / 2);
+    const wins = windowsOver(area, r.window, r.step);
     let low = Infinity, high = -Infinity;
     const title = layerTitle(pdk, layer);
     const rule = r.rule ?? `${layer} density`;

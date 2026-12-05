@@ -53,7 +53,7 @@ node tools/cli.ts check   <projectDir> [--cell name] [--json]
 node tools/cli.ts sim     <projectDir> [--cell name] [--corner id] [--engine ngspice|xyce|vacask] [--post-layout [--pex builtin|magic]] [--json]
 node tools/cli.ts verify  <projectDir> [--cell name] [--testbench name] [--json]
 node tools/cli.ts signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen|lvs-klayout|antenna-magic|antenna-klayout|density-klayout] [--fill] [--die µm] [--json]
-node tools/cli.ts density <projectDir> [--cell name] [--die µm] [--fill] [--out dir] [--json]
+node tools/cli.ts density <projectDir> [--cell name] [--die µm] [--fill [--save]] [--out dir] [--json]
 node tools/cli.ts export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir> [--unpack] [--top name] [--title t] [--author a] [--description d] [--uses pin=what,...]
 node tools/cli.ts migrate <projectDir> --to <pdkId> --out <dir>
 node tools/cli.ts import-gds <file.gds|file.oas> --pdk <pdkId> [--cell name] [--map 81/4=MET2,...] [--json]
@@ -202,7 +202,8 @@ Chip finishing: `core/density.ts` (pure) measures each layer's density over the 
 stepped windows against the package's `layout.density` limits, with a fix per finding;
 `core/fill.ts` (pure) adds dummy fill (role `"fill"`: extraction, LVS and PEX ignore it, the
 built-in DRC skips it in tap-distance and enclosure rules, GDS export writes it on the
-package's fill layer). The antenna and density decks (`antenna-magic`, `antenna-klayout`,
+package's fill layer; it keeps `fill.deviceCellKeepout` from each placed foundry device cell, such
+as a bipolar transistor). The antenna and density decks (`antenna-magic`, `antenna-klayout`,
 `density-klayout`) are SignoffJobs like DRC; "run every check" (app, CLI without `--check`,
 MCP `generate_and_verify_layout`) leaves density out unless a die or fill is given, because
 its limits are the whole chip's. The Density row of the layout workspace's Verify tab (`DensityBody` in
