@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { generateLayoutFromCell, runDrc, runLvs, type LayoutCell } from "../core/layout.ts";
+import { addRectangle } from "../core/layout-edit.ts";
 import { checkHarnessWiring } from "../core/chip-ring.ts";
 import { harnessCircuit, harnessCore, harnessesOf, harnessFrameProblems, harnessNote, parseDefPins, placeInHarness, suggestHarnessConnections } from "../core/harness.ts";
 import { chipFinishing } from "../core/pad-ring.ts";
@@ -19,7 +20,7 @@ import { runTapeoutPrecheck } from "../core/digital-flow.ts";
 import { loadPdk } from "../core/pdk-node.ts";
 import type { Pdk } from "../core/pdk.ts";
 import { buildSignoffJob } from "../core/signoff.ts";
-import { readProjectDir, runCli, writeProjectDir } from "../tools/cli.ts";
+import { postLayout, readProjectDir, runCli, writeProjectDir } from "../tools/cli.ts";
 import { toCircuit } from "../core/model/circuit.ts";
 import { inverterCell } from "../app/src/model/examples.ts";
 import type { Project } from "../core/model/types.ts";
@@ -243,4 +244,40 @@ test("the decks see the harness's supply names inside blocks too, and a block's 
   assert.deepEqual(conn(named.subcircuits![0].instances, "M3"), { d: "VPWR", g: "VPWR", s: "out", b: "VGND" });
   assert.ok(named.globals!.includes("VPWR"), "the supply stays global under its new name");
   assert.equal(named.ground, "0");
+});
+
+test("cli sim --post-layout extracts the cell's saved layout (the core of one placed in a harness), not a fresh one from the generator", () => {
+  const pdk = withHarness[0];
+  const p = project(pdk);
+  const env = { pdk, project: p };
+  const cell = p.cells[0];
+  const circuit = toCircuit(cell, env).circuit;
+  // A saved layout that differs from what the generator draws: a long metal 2 wire on the output.
+  const fresh = generateLayoutFromCell(circuit, { pdk });
+  const out = fresh.pins.find((q) => q.net === "out")!;
+  const w = Math.max(out.x2 - out.x1, out.y2 - out.y1);
+  const saved: LayoutCell = addRectangle(fresh, out.layer, { x1: out.x1, y1: out.y1, x2: out.x1 + w, y2: out.y1 - 200_000 }).layout;
+  const capOn = (spice: string) => [...spice.matchAll(/^Cpex[gj]\S* out\S* 0 (\S+)/gim)].reduce((a, m) => a + Number(m[1]), 0);
+
+  const generated = postLayout(cell, env);
+  assert.equal(generated.summary.layout, "generated");
+  assert.match(generated.summary.text, /generated layout \(the cell has none saved\)/);
+
+  const fromSaved = postLayout({ ...cell, layout: saved }, env);
+  assert.equal(fromSaved.summary.layout, "saved");
+  assert.deepEqual(fromSaved.layout, saved);
+  const spiceOf = (post: ReturnType<typeof postLayout>) => (post.transform(circuit).rawSubckts ?? []).join("\n");
+  assert.ok(capOn(spiceOf(fromSaved)) > capOn(spiceOf(generated)) + 10e-15, "the saved layout's extra wire is in the extraction");
+
+  // In a harness: the core inside it, with its own wiring.
+  const [info] = harnessesOf(pdk);
+  const inTile = placeInHarness(fresh, pdk, { harness: info.id, ...suggestHarnessConnections(fresh, pdk, info.id) }).layout;
+  const coreCell = inTile.refs!.find((r) => r.id === inTile.harness!.core)!.cell;
+  // The core as saved in the harness (edited there after placing), not the generator's.
+  const placed: LayoutCell = { ...inTile, library: { ...inTile.library, [coreCell]: { ...saved, name: inTile.library![coreCell].name } } };
+  const inHarness = postLayout({ ...cell, layout: placed }, env);
+  assert.equal(inHarness.summary.layout, "harness core");
+  assert.deepEqual(inHarness.layout, harnessCore(placed));
+  assert.notDeepEqual(inHarness.layout, placed, "the core, not the tile");
+  assert.ok(capOn(spiceOf(inHarness)) > capOn(spiceOf(generated)) + 10e-15, "the core's extra wire is in the extraction");
 });

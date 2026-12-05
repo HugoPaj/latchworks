@@ -1,7 +1,7 @@
 // Latchworks headless CLI, for CI and automation:
 //
 //   node tools/cli.ts check   <projectDir> [--cell name] [--json]
-//   node tools/cli.ts sim     <projectDir> [--cell name] [--corner id] [--engine ngspice|xyce|vacask] [--post-layout] [--json]
+//   node tools/cli.ts sim     <projectDir> [--cell name] [--corner id] [--engine ngspice|xyce|vacask] [--post-layout [--pex builtin|magic]] [--json]
 //   node tools/cli.ts verify  <projectDir> [--cell name] [--testbench name] [--engine ngspice|xyce|vacask] [--json]
 //   node tools/cli.ts signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen|lvs-klayout|antenna-magic|antenna-klayout|density-klayout] [--fill] [--die µm] [--json]
 //   node tools/cli.ts density <projectDir> [--cell name] [--die µm] [--fill] [--out dir] [--json]
@@ -39,7 +39,7 @@ import { listPdkIds, loadPdk, techDir, type LoadedPdk } from "../core/pdk-node.t
 import { emToolLaunch, runEmJob, runSignoffJob } from "../core/physical-tools.ts";
 import { EM_TOOL_INFO, emReportJson, readEmRun } from "../core/em-job.ts";
 import { readPoleZero } from "../core/pole-zero.ts";
-import { buildSignoffJob, readSignoffRun, signoffChecks, signoffCoverageNote, type SignoffReport } from "../core/signoff.ts";
+import { buildMagicPexJob, buildSignoffJob, magicPexUnavailableReason, readMagicPexRun, readSignoffRun, signoffCellName, signoffChecks, signoffCoverageNote, type SignoffReport } from "../core/signoff.ts";
 import type { Plot } from "../core/rawfile.ts";
 import { runOnEngine, SIMULATOR_ENGINES, type SimulatorEngine } from "../core/simulators.ts";
 import type { Circuit, StabilityNetlists } from "../core/netlist.ts";
@@ -288,7 +288,7 @@ function parseArgs(argv: string[]): Args {
 const USAGE = `Latchworks CLI
 
   check   <projectDir> [--cell name] [--json]
-  sim     <projectDir> [--cell name] [--corner id] [--engine ${SIMULATOR_ENGINES.join("|")}] [--post-layout] [--json]
+  sim     <projectDir> [--cell name] [--corner id] [--engine ${SIMULATOR_ENGINES.join("|")}] [--post-layout [--pex builtin|magic]] [--json]
   verify  <projectDir> [--cell name] [--testbench name] [--engine ${SIMULATOR_ENGINES.join("|")}] [--json]
   signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen|lvs-klayout|antenna-magic|antenna-klayout|density-klayout] [--fill] [--die µm] [--json]
   density <projectDir> [--cell name] [--die µm] [--fill] [--out dir] [--json]
@@ -347,14 +347,71 @@ function cmdCheck(a: Args, io: Io): number {
   return errors ? 1 : 0;
 }
 
+export const PEX_KINDS = ["builtin", "magic"] as const;
+export type PexKind = (typeof PEX_KINDS)[number];
+
+export interface PostLayout {
+  /** The cell's layout the extraction ran on. */
+  layout: LayoutCell;
+  transform: (c: Circuit) => Circuit;
+  summary: {
+    /** Where the layout came from: the cell's saved layout, the core of the one placed in a harness, or a fresh one from the generator. */
+    layout: "saved" | "harness core" | "generated";
+    extraction: PexKind;
+    /** Loop probes kept as a break, so the loop-gain analysis runs on the laid-out circuit. */
+    loopBreaks: string[];
+    text: string;
+  };
+}
+
+/**
+ * The extraction a post-layout run simulates in place of the laid-out devices: of the cell's
+ * saved layout (the core of one placed in a harness; a pad-ring chip is not simulated), else of
+ * a generated one, by the built-in extraction (which keeps a loop-gain analysis's probe as a
+ * break) or by the package's Magic deck. Throws with what to do when Magic cannot run.
+ */
+export function postLayout(cell: Cell, env: Env, opts: { pex?: PexKind; runJob?: typeof runSignoffJob } = {}): PostLayout {
+  const pdk = env.pdk as LoadedPdk;
+  const circuit = toCircuit(cell, env).circuit;
+  const saved = cell.layout && !cell.layout.chip ? cell.layout : undefined;
+  const layout = saved ? (saved.harness ? harnessCore(saved) : saved) : generateLayoutFromCell(circuit, { pdk });
+  const from: PostLayout["summary"]["layout"] = saved ? (saved.harness ? "harness core" : "saved") : "generated";
+  const where = from === "generated" ? "a generated layout (the cell has none saved)" : from === "saved" ? "the saved layout" : "the core of the saved layout (in its harness)";
+  if (opts.pex === "magic") {
+    const job = buildMagicPexJob({ pdk, layout });
+    const { report, pex } = readMagicPexRun(job, (opts.runJob ?? runSignoffJob)(job, { techDir: techDir(pdk) }), pdk, signoffCellName(layout));
+    if (!pex) throw Object.assign(new Error(`${report.summary} ${report.fix ?? ""}`.trim()), report.status === "missing" ? { install: true } : {});
+    const stb = circuit.analyses.some((x) => x.type === "stb");
+    return {
+      layout,
+      transform: (c) => backAnnotate(c, pex),
+      summary: { layout: from, extraction: "magic", loopBreaks: [], text: `Magic's extraction of ${where} (${pex.stats.resistors} R, ${pex.stats.capacitors} C)${stb ? "; Magic's netlist has a loop probe's two nets as one wire, so the loop-gain analysis is left out (run it with --pex builtin)" : ""}` },
+    };
+  }
+  const pex = extractParasiticSubckt(circuit, layout, { pdk }, { ports: backAnnotatePorts(circuit) });
+  const breaks = (pex.loopBreaks ?? []).map((b) => b.probe);
+  return {
+    layout,
+    transform: (c) => backAnnotate(c, pex),
+    summary: { layout: from, extraction: "builtin", loopBreaks: breaks, text: `the built-in extraction of ${where} (${pex.stats.resistors} R, ${pex.stats.capacitors} C)${breaks.length ? `; loop probe ${breaks.join(", ")} kept as the loop's break` : ""}` },
+  };
+}
+
 async function cmdSim(a: Args, io: Io): Promise<number> {
   const { project, pdk, env } = load(a.dir);
   const engine = (typeof a.flags.engine === "string" ? a.flags.engine : "ngspice") as SimulatorEngine;
   if (!SIMULATOR_ENGINES.includes(engine)) throw new UsageError(`Unknown engine "${engine}". Choose ${SIMULATOR_ENGINES.join(", ")}.`);
   const corner = typeof a.flags.corner === "string" ? a.flags.corner : project.corner;
+  const pexKind = (typeof a.flags.pex === "string" ? a.flags.pex : "builtin") as PexKind;
+  if (!PEX_KINDS.includes(pexKind)) throw new UsageError(`Unknown extraction "${pexKind}". Choose ${PEX_KINDS.join(" or ")} (with --post-layout).`);
+  if (a.flags.pex !== undefined && !a.flags["post-layout"]) throw new UsageError("--pex chooses the extraction of a post-layout run: add --post-layout.");
+  if (pexKind === "magic") {
+    const why = magicPexUnavailableReason(pdk);
+    if (why) throw new UsageError(why);
+  }
   if (!pdk.simulator.ngspice.corners[corner]) throw new UsageError(`${pdk.manifest.name} has no corner "${corner}". Corners: ${Object.keys(pdk.simulator.ngspice.corners).join(", ")}.`);
   const cells = typeof a.flags.cell === "string" ? pickCells(project, a.flags.cell) : [project.cells[0]];
-  const report: { cell: string; ok: boolean; engine?: SimulatorEngine; seconds?: number; runs?: number; figures?: Record<string, number>; measurements?: Record<string, Measured>; message?: string; warnings?: string[]; phaseNoise?: ReturnType<typeof phaseNoiseSummary>; loadPull?: ReturnType<typeof loadPullSummary> }[] = [];
+  const report: { cell: string; ok: boolean; postLayout?: PostLayout["summary"]; engine?: SimulatorEngine; seconds?: number; runs?: number; figures?: Record<string, number>; measurements?: Record<string, Measured>; message?: string; warnings?: string[]; phaseNoise?: ReturnType<typeof phaseNoiseSummary>; loadPull?: ReturnType<typeof loadPullSummary> }[] = [];
   let failed = false;
   let missingEngine = false;
   for (const cell of cells) {
@@ -364,12 +421,10 @@ async function cmdSim(a: Args, io: Io): Promise<number> {
       // --post-layout: the layout's extraction in place of the laid-out devices: the cell's saved
       // layout (the core of one placed in a harness), else a generated one.
       let transform: ((c: Circuit) => Circuit) | undefined;
+      let post: PostLayout | undefined;
       if (a.flags["post-layout"]) {
-        const circuit = toCircuit(cell, env).circuit;
-        const saved = cell.layout && !cell.layout.chip ? (cell.layout.harness ? harnessCore(cell.layout) : cell.layout) : undefined;
-        const layout = saved ?? generateLayoutFromCell(circuit, { pdk });
-        const pex = extractParasiticSubckt(circuit, layout, { pdk }, { ports: backAnnotatePorts(circuit) });
-        transform = (c) => backAnnotate(c, pex);
+        post = postLayout(cell, env, { pex: pexKind });
+        transform = post.transform;
       }
       const plan = planRuns(cell, env, { corner, engine: cellEngine, ...(transform ? { transform } : {}) });
       const runs: HeadlessRun[] = [];
@@ -379,7 +434,7 @@ async function cmdSim(a: Args, io: Io): Promise<number> {
       const measurements = ms.length ? measureAll(ms, contextOf(plots, cell.sim, sourcesOf(cell, env))) : undefined;
       const pn = runs[0].phaseNoise;
       const lp = cell.sim.loadPull?.on ? loadPullSummary(await loadPullOfPlots(plots, cell, env)) : undefined;
-      report.push({ cell: cell.name, ok: true, ...(cellEngine !== engine ? { engine: cellEngine } : {}), seconds: runs.reduce((s, r) => s + r.seconds, 0), runs: runs.length, figures: quickFigures(runs[0].plots), ...(measurements ? { measurements } : {}), ...(pn ? { phaseNoise: phaseNoiseSummary(pn) } : {}), ...(lp ? { loadPull: lp } : {}), warnings: [...new Set(runs.flatMap((r) => r.warnings))] });
+      report.push({ cell: cell.name, ok: true, ...(post ? { postLayout: post.summary } : {}), ...(cellEngine !== engine ? { engine: cellEngine } : {}), seconds: runs.reduce((s, r) => s + r.seconds, 0), runs: runs.length, figures: quickFigures(runs[0].plots), ...(measurements ? { measurements } : {}), ...(pn ? { phaseNoise: phaseNoiseSummary(pn) } : {}), ...(lp ? { loadPull: lp } : {}), warnings: [...new Set(runs.flatMap((r) => r.warnings))] });
     } catch (e) {
       failed = true;
       if ((e as { install?: boolean }).install) missingEngine = true;
@@ -394,6 +449,7 @@ async function cmdSim(a: Args, io: Io): Promise<number> {
         continue;
       }
       io.out.push(`${r.cell}: ${r.runs} ${r.runs === 1 ? "run" : "runs"} on ${r.engine ?? engine} (${pdk.manifest.name}, corner ${corner}) in ${r.seconds!.toFixed(2)} s`);
+      if (r.postLayout) io.out.push(`  after layout: ${r.postLayout.text}`);
       for (const w of r.warnings ?? []) io.out.push(`  note: ${w}`);
       for (const [k, v] of Object.entries(r.figures ?? {})) io.out.push(`  ${k.padEnd(28)} ${Number(v.toPrecision(5))}`);
       if (r.phaseNoise) {

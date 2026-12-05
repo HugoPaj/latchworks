@@ -50,7 +50,7 @@ New unit suites must be added to the `test` script in `package.json`; CI runs ex
 
 ```
 node tools/cli.ts check   <projectDir> [--cell name] [--json]
-node tools/cli.ts sim     <projectDir> [--cell name] [--corner id] [--engine ngspice|xyce|vacask] [--post-layout] [--json]
+node tools/cli.ts sim     <projectDir> [--cell name] [--corner id] [--engine ngspice|xyce|vacask] [--post-layout [--pex builtin|magic]] [--json]
 node tools/cli.ts verify  <projectDir> [--cell name] [--testbench name] [--json]
 node tools/cli.ts signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen|lvs-klayout|antenna-magic|antenna-klayout|density-klayout] [--fill] [--die µm] [--json]
 node tools/cli.ts density <projectDir> [--cell name] [--die µm] [--fill] [--out dir] [--json]
@@ -331,13 +331,18 @@ supply nets on a resistor mesh of the drawn conductors (the PEX's sheet and cut 
 with the operating-point currents; the analog lint runs it when it has a layout.
 Back-annotation is in `core/pex.ts`: `backAnnotate` swaps the laid-out devices and blocks for
 the extraction (`backAnnotatePorts` lists the nets it must bring out; a loop probe is a wire in the
-layout, so its two nets are one and a probe left on one net, with its loop-gain analysis, is
-dropped), `pexOnlyNets` keeps one net's parasitics, and `rankParasiticNets` ranks nets by how far
+layout, so its two nets are one and a probe left on one net is dropped, except a probe of the cell
+that a loop-gain analysis uses, kept as a break (`loopBreaks`): the extraction moves the device pins
+the schematic has on its other side to a port of their own, so the probe and its analysis run after
+layout), `pexOnlyNets` keeps one net's parasitics, and `rankParasiticNets` ranks nets by how far
 they alone move the specs. Each extracted transistor gets its drawn layout-dependent values
 (`core/pex-lde.ts`): SA/SB/SD, the well proximity, and AD/AS/PD/PS from the drawn diffusion (a
 region shared with another transistor counts half to each), written only where the device's
 template passes them;
-`test/back-annotation-engine.test.ts` shows the delay growing through ngspice and
+`test/back-annotation-engine.test.ts` shows the delay growing through ngspice,
+`test/post-layout-engine.test.ts` runs `cli sim --post-layout` (`postLayout` in `tools/cli.ts`: the
+cell's saved layout, the core of one in a harness, else a generated one; `--pex magic` simulates the
+package's Magic extraction, `core/signoff-pex.ts`) with the Miller op-amp's loop gain after layout, and
 `app/test/parasitics.e2e.ts` drives it, the wire properties, the IR-drop table and the OASIS
 export in the UI.
 
