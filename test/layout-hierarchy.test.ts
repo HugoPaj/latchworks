@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { chipScope } from "../core/chip-parts.ts";
 import { readGds } from "../core/gds.ts";
 import {
+  computeRatsnest,
   exportGds,
   extractLayout,
   flatDeviceInstances,
@@ -17,6 +18,7 @@ import {
   layoutToGds,
   refBounds,
   refPoint,
+  routeOpenNets,
   runDrc,
   runLvs,
   type LayoutCell,
@@ -384,3 +386,104 @@ test("cli signoff checks a cell made only of placed blocks, and counts the devic
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+/** Four NAND2 blocks in a chain and nothing else: a cell made only of blocks. */
+function fourBlocks(pdk: Pdk): Circuit {
+  const b = bench(pdk);
+  const sub = b.subcircuits![0];
+  return {
+    ...b,
+    name: "four",
+    ports: ["a", "b", "y4"],
+    instances: [
+      { id: "X1", block: sub.name, nets: ["a", "b", "y1"] },
+      { id: "X2", block: sub.name, nets: ["y1", "b", "y2"] },
+      { id: "X3", block: sub.name, nets: ["y2", "b", "y3"] },
+      { id: "X4", block: sub.name, nets: ["y3", "b", "y4"] },
+    ] as Circuit["instances"],
+  };
+}
+
+for (const pdk of PDKS) {
+  test(`[${pdk.id}] a cell of blocks wraps into rows at maxWidth (or the rows given), routed and pinned: DRC and LVS clean`, () => {
+    const circuit = fourBlocks(pdk);
+    const row = generateLayoutFromCell(circuit, { pdk });
+    const w = row.bbox.x2 - row.bbox.x1;
+    const child = row.library![row.refs![0].cell];
+    const cw = child.bbox.x2 - child.bbox.x1;
+    // Two blocks per row.
+    const wrapped = generateLayoutFromCell(circuit, { pdk }, { maxWidth: 2 * cw + 8000, ports: ["a", "b", "y4"] });
+    assert.ok(wrapped.bbox.x2 - wrapped.bbox.x1 < w * 0.75, `${(wrapped.bbox.x2 - wrapped.bbox.x1) / 1000} µm wide against ${w / 1000} µm in one row`);
+    assert.equal(new Set(wrapped.refs!.map((r) => r.y)).size, 2, "two rows");
+    assert.deepEqual(runDrc(wrapped), []);
+    const lvs = runLvs(circuit, wrapped, { pdk });
+    assert.ok(lvs.clean, lvs.summary);
+    for (const p of ["a", "b", "y4"]) assert.ok(wrapped.pins.some((q) => q.net === p), `pin ${p}`);
+    assert.ok(wrapped.pins.find((q) => q.net === "y4")!.y2 <= wrapped.bbox.y1 + 3000, "a signal pin on the south edge");
+    // Rows by name, top first.
+    const named = generateLayoutFromCell(circuit, { pdk }, { blockRows: [["X4"], ["X1", "X2", "X3"]] });
+    const y = (id: string) => named.refs!.find((r) => r.id === id)!.y;
+    assert.ok(y("X4") > y("X1") && y("X1") === y("X3"));
+    assert.ok(runLvs(circuit, named, { pdk }).clean);
+    // A saved layout of the block is placed as it is.
+    const saved = { ...child, name: "nand_saved" };
+    const fromSaved = generateLayoutFromCell(circuit, { pdk }, { maxWidth: 2 * cw + 8000, blockLayouts: { [circuit.subcircuits![0].name]: saved } });
+    assert.deepEqual([...new Set(fromSaved.refs!.map((r) => r.cell))], ["nand_saved"]);
+    assert.ok(runLvs(circuit, fromSaved, { pdk }).clean);
+  });
+
+  test(`[${pdk.id}] route_open joins placed blocks: MCP patch_layout and cli route`, async () => {
+    const circuit = fourBlocks(pdk);
+    const row = generateLayoutFromCell(circuit, { pdk });
+    // The blocks without their wiring: everything between them is open.
+    const bare: LayoutCell = { ...row, shapes: row.shapes.filter((s) => s.layer === "BOUNDARY"), labels: [], pins: [] };
+    assert.ok(computeRatsnest(bare).length > 0);
+    const r = routeOpenNets(bare);
+    assert.deepEqual(r.failed, []);
+    assert.equal(computeRatsnest(r.layout).length, 0);
+    assert.deepEqual(runDrc(r.layout), []);
+    // Only some nets.
+    const one = routeOpenNets(bare, { nets: ["y1"] });
+    assert.ok(computeRatsnest(one.layout).every((x) => x.net !== "y1") && computeRatsnest(one.layout).some((x) => x.net === "y2"));
+
+    // Through the command line: the NAND2 bench with its block placed bare by place.
+    const dir = mkdtempSync(join(tmpdir(), "lw-route-"));
+    try {
+      const nand = nand2Cell(pdk);
+      const top = nand2BenchCell(nand);
+      const project: Project = { format: "latchworks.project/0", name: "t", pdk: { id: pdk.id, version: pdk.version }, corner: pdk.simulator.ngspice.defaultCorner, cells: [top, nand] };
+      // The bench's layout before anything is placed: its pins only, away from where the block goes.
+      const gen = generateLayoutFromCell(toCircuit(top, { pdk, project }).circuit, { pdk });
+      const empty: LayoutCell = { ...gen, shapes: [], labels: [], pins: [], refs: [], library: {}, ports: [], bbox: { x1: 0, y1: 0, x2: 0, y2: 0 } };
+      writeProjectDir(dir, { ...project, cells: [{ ...top, layout: empty }, nand] });
+      const placed = await runCli(["place", dir, "--cell", top.name, "--child", nand.name, "--id", "X1", "--save"]);
+      assert.equal(placed.code, 0, placed.stderr);
+      const routed = await runCli(["route", dir, "--cell", top.name, "--json", "--save"]);
+      const j = JSON.parse(routed.stdout);
+      assert.equal(routed.code, 0, routed.stdout + routed.stderr);
+      assert.equal(j.open.length, 0);
+      assert.equal(j.builtin.drc, 0);
+      assert.equal(computeRatsnest(readProjectDir(dir).cells.find((c) => c.name === top.name)!.layout!).length, 0, "saved routed");
+      const bad = await runCli(["route", dir, "--cell", top.name, "--layers", "NOPE"]);
+      assert.equal(bad.code, 2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+
+    // MCP: patch_layout route_open on a cell whose layout has open connections.
+    const mdir = mkdtempSync(join(tmpdir(), "lw-route-mcp-"));
+    try {
+      const nand = nand2Cell(pdk);
+      const top = nand2BenchCell(nand);
+      // The four blocks, unwired, as the cell's working layout.
+      writeProjectDir(mdir, { format: "latchworks.project/0", name: "t", pdk: { id: pdk.id, version: pdk.version }, corner: pdk.simulator.ngspice.defaultCorner, cells: [{ ...top, layout: { ...bare, name: top.name } }, nand] });
+      const server = await createMcpServer({ projectDir: mdir, log: () => {} });
+      const res: any = await handleJsonRpc(server, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "patch_layout", arguments: { cell: top.name, ops: [{ op: "route_open", nets: ["y1", "y2"] }], allowLvsRegression: true, allowDrcIncrease: true } } });
+      const text = res.result.content.map((c: any) => c.text).join("\n");
+      assert.ok(!res.result.isError, text);
+      assert.match(text, /Routed \d+ open connection/);
+    } finally {
+      rmSync(mdir, { recursive: true, force: true });
+    }
+  });
+}

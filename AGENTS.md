@@ -60,6 +60,7 @@ node tools/cli.ts import-gds <file.gds|file.oas> --pdk <pdkId> [--cell name] [--
 node tools/cli.ts padring <projectDir> [--cell name] [--pads S:analog:in,E:vdd,...] [--die WxH] [--supply net] [--ground net] [--no-seal] [--check id] [--out dir] [--save | --remove] [--json]
 node tools/cli.ts harness <projectDir> [--cell name] [--harness id] [--pins ua[0]=in,...] [--power VPWR=vdd,VGND=0] [--check id] [--out dir] [--save | --remove] [--json]
 node tools/cli.ts place   <projectDir> [--cell parent] (--child name [--at x,y] [--id name] [--rot 0|90|180|270] [--mirror] [--nets a=b,...] | --id name --array RxC [--pitch x,y] [--nets a=b{i},...] [--names pattern] | --delete name) [--save] [--json]
+node tools/cli.ts route   <projectDir> [--cell name] [--nets a,b,...] [--layers MET2,MET3,...] [--save] [--json]
 node tools/cli.ts diff-layout <projectBefore> <projectAfter> [--cell name] [--include-fill] [--svg out.svg] [--json]
 node tools/cli.ts em      <projectDir> [--cell name] [--solver openems|palace|fasthenry|rlc] [--fstart GHz] [--fstop GHz] [--points n] [--export-only] [--no-substrate-c] [--out dir] [--json]
 node tools/cli.ts addons  [list|status|install <id>|remove <id>] [--archive file.tar.gz] [--json]
@@ -175,7 +176,11 @@ tapeout precheck. `test/device-offer.test.ts` covers this.
 
 Layout hierarchy: a `LayoutCell` may place other cells (`refs`, each with rotation, mirror
 and a map from the child's nets to the parent's; the placed layouts are kept in `library`).
-The generator makes a placed sub-cell of every block whose subcircuit the circuit defines.
+The generator makes a placed sub-cell of every block whose subcircuit the circuit defines; a cell
+made only of blocks goes into rows with `maxWidth` (or `blockRows` by instance name), routed by
+`routeOpenNets` with each port on a pin at the N or S edge (`composeBlockRows` in
+`core/layout-compose.ts`; MCP `generate_and_verify_layout` `maxWidthUm`, `blockRows`, and
+`useSavedBlocks` to place the blocks' saved layouts, `blockLayouts`).
 `flattenLayout` copies the placements in (ids `X1/…`), and extraction, DRC, LVS, PEX and the
 ratsnest work on that; the schematic side is `flattenBlocks`. GDSII and OASIS keep one
 structure per cell, but the foundry decks are given a flattened GDS. Placing, moving,
@@ -185,9 +190,10 @@ keeps the copies a layer spacing apart) and updating placements are pure functio
 `core/layout-hierarchy.ts`; a placed cell is also a `LayoutItem` (`kind: "ref"`), so
 `alignItems`, `distributeItems` and `translateItems` in `core/layout-edit.ts` arrange it with
 shapes and devices. By hand: the app (Insert → Cell, Edit → Array on a selected placed cell,
-Shift+click or a box to select several, `selectedRefIds` in `layout-store.ts`), the CLI's `place`,
-and MCP `patch_layout` ops `place_cell`, `remove_placement`, `set_placement`, `array_placement`,
-`align` and `distribute`;
+Shift+click or a box to select several, `selectedRefIds` in `layout-store.ts`), the CLI's `place`
+and `route`, and MCP `patch_layout` ops `place_cell`, `remove_placement`, `set_placement`,
+`array_placement`, `align`, `distribute` and `route_open` (`routeOpenNets` in
+`core/layout-compose.ts`: every open connection, shortest first, with the assisted router);
 `test/layout-hierarchy.test.ts` keeps them DRC/LVS/PEX-clean on every PDK, the "placed
 sub-cells" tests in `test/signoff-engine.test.ts` run the foundry decks on them, and
 `app/test/hierarchy.e2e.ts` drives place, descend and return in the UI.

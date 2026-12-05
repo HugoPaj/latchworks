@@ -16,6 +16,7 @@
 //   layout-modgen.ts         modgens: matched MOS strips and rows, folded devices, unit orders
 //   layout-constraints.ts    matched groups, symmetry, net and device constraints, checked
 //   layout-eco.ts            schematic-to-layout sync in place (ECO) and abutment
+//   layout-compose.ts        a cell of blocks in rows, routed (routeOpenNets) and pinned
 //   layout-router.ts         DRD halos and snap, the A* assisted router, diff pairs, buses,
 //                            symmetric routes and shields
 //   layout-autofix.ts        the deterministic local DRC autofixer
@@ -57,6 +58,7 @@ export { addSupplyPins, supplyNets } from "./layout-supply-pins.ts";
 export { flipLayoutInstance, moveLayoutInstance, rotateLayoutInstance } from "./layout-instance.ts";
 export { addRouteSegment, defaultRouteWidth, deleteLayoutShape, deleteNetRoutes, measureRuler, type RouteSegmentOptions } from "./layout-route.ts";
 export * from "./layout-router.ts";
+export { blockRoutingLayers, composeBlockRows, routeOpenNets, type BlockPlacement, type ComposeOptions, type RouteOpenOptions, type RouteOpenResult } from "./layout-compose.ts";
 export * from "./layout-diff.ts";
 export * from "./layout-octo.ts";
 export * from "./layout-rf.ts";

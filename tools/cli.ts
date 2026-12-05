@@ -10,6 +10,7 @@
 //   node tools/cli.ts import-gds <file.gds|file.oas> --pdk <pdkId> [--cell name] [--map 81/4=MET2,...] [--json]
 //   node tools/cli.ts padring <projectDir> [--cell name] [--pads S:analog:in,E:vdd,...] [--die WxH] [--no-seal] [--check id] [--out dir] [--save | --remove] [--json]
 //   node tools/cli.ts harness <projectDir> [--cell name] [--harness id] [--pins ua[0]=in,...] [--power VPWR=vdd,VGND=0] [--check id] [--out dir] [--save | --remove] [--json]
+//   node tools/cli.ts route   <projectDir> [--cell name] [--nets a,b,...] [--layers MET2,MET3,...] [--save] [--json]
 //   node tools/cli.ts place   <projectDir> [--cell parent] (--child name [--at x,y] [--id name] [--rot 0|90|180|270] [--mirror] [--nets a=b,...] | --id name --array RxC [--pitch x,y] [--nets a=b{i},...] [--names pattern] | --delete name) [--save] [--json]
 //   node tools/cli.ts diff-layout <projectBefore> <projectAfter> [--cell name] [--include-fill] [--svg out.svg] [--json]
 //   node tools/cli.ts addons  [list|status|install <id>|remove <id>] [--archive file.tar.gz] [--json]
@@ -25,7 +26,7 @@ import { addonsDir, installAddon, listAddons, removeAddon } from "../core/addons
 import { SHUTTLE_TEMPLATES, shuttleOffered } from "../core/digital-flow.ts";
 import { hbAmplitude, hbThd } from "../core/harmonic-balance.ts";
 import { arrayRef, defaultRefPitch, placeSubcell, removeRef } from "../core/layout-hierarchy.ts";
-import { addSupplyPins, diffLayouts, exportGds, exportOasis, flattenLayout, formatCapDelta, formatResDelta, generateLayoutFromCell, layoutDiffJson, renderLayoutDiffSvg, runDrc, runLvs, supplyNets, type LayerName, type LayoutCell } from "../core/layout.ts";
+import { addSupplyPins, routeOpenNets, diffLayouts, exportGds, exportOasis, flattenLayout, formatCapDelta, formatResDelta, generateLayoutFromCell, layoutDiffJson, renderLayoutDiffSvg, runDrc, runLvs, supplyNets, type LayerName, type LayoutCell } from "../core/layout.ts";
 import { importGds, type GdsImport } from "../core/gds-import.ts";
 import { densityReport, dieAround } from "../core/density.ts";
 import { addFill } from "../core/fill.ts";
@@ -301,6 +302,8 @@ const USAGE = `Latchworks CLI
           [--check drc-klayout|drc-magic|lvs-klayout|...] [--out dir] [--save | --remove] [--json]
   place <projectDir> [--cell parent] --child name [--at x,y µm] [--id name] [--rot 0|90|180|270] [--mirror] [--nets a=b,...]
         | --id name --array RxC [--pitch x,y µm] [--nets a=b{i},...] [--names pattern]  | --delete name    [--save] [--json]
+  route   <projectDir> [--cell name] [--nets a,b,...] [--layers MET2,MET3,...] [--save] [--json]
+          routes the layout's open connections (placed blocks after place) with the assisted router
   diff-layout <projectBefore> <projectAfter> [--cell name] [--include-fill] [--svg out.svg] [--json]
   em      <projectDir> [--cell name] [--solver openems|palace|fasthenry|rlc] [--fstart GHz] [--fstop GHz] [--points n] [--out dir] [--export-only] [--no-substrate-c] [--json]
           FastHenry runs here when it is installed (bundled, on PATH or LATCHWORKS_FASTHENRY): L(f), R(f), Q(f), SRF,
@@ -940,6 +943,39 @@ function cmdPadring(a: Args, io: Io): number {
  * the built-in DRC and LVS of the result; --save stores it as the cell's layout. Exit 1 when the
  * result has more DRC violations than before.
  */
+/**
+ * Routes the open connections of a cell's layout (its saved one, else a generated one) with the
+ * assisted router, shortest first: what joins placed blocks after `place`. Exit 1 when one stays open.
+ */
+function cmdRoute(a: Args, io: Io): number {
+  const { project, pdk, env } = load(a.dir);
+  const [cell] = pickCells(project, typeof a.flags.cell === "string" ? a.flags.cell : project.cells[0]?.name);
+  if (!cell) throw new UsageError("The project has no cells. Draw a schematic first.");
+  const { circuit } = toCircuit(cell, env);
+  const start = cell.layout ?? generateLayoutFromCell(circuit, { pdk });
+  if (start.harness || start.chip) throw new UsageError(`${cell.name}'s layout is placed in a ${start.harness ? "harness" : "pad ring"}; route its core cell instead.`);
+  const list = (k: string) => (typeof a.flags[k] === "string" ? (a.flags[k] as string).split(",").map((x) => x.trim()).filter(Boolean) : undefined);
+  const layers = list("layers")?.map((l) => l.toUpperCase() as LayerName);
+  const stack = new Set(Object.keys(start.rules.minWidth));
+  for (const l of layers ?? []) if (!stack.has(l)) throw new UsageError(`--layers: ${l} is not a layer of ${pdk.manifest.name}'s layout. Use MET1, MET2, ...`);
+  const nets = list("nets");
+  const r = routeOpenNets(start, { ...(nets ? { nets } : {}), ...(layers ? { layers } : {}) });
+  const drc = runDrc(r.layout);
+  const lvs = runLvs(circuit, r.layout, { pdk });
+  if (a.flags.save) writeProjectDir(resolve(a.dir), { ...project, cells: project.cells.map((c) => (c === cell ? { ...c, layout: r.layout } : c)) });
+  const length = r.routed.reduce((s, x) => s + x.lengthNm, 0);
+  if (a.flags.json) {
+    io.out.push(JSON.stringify({ ok: !r.failed.length, cell: cell.name, routed: r.routed.length, lengthUm: length / 1000, open: r.failed.map((f) => ({ net: f.net, fromUm: [f.from.x / 1000, f.from.y / 1000], toUm: [f.to.x / 1000, f.to.y / 1000], why: f.why })), saved: !!a.flags.save, builtin: { drc: drc.length, lvsClean: lvs.clean, lvs: lvs.summary } }, null, 2));
+  } else {
+    io.out.push(`${cell.name}: routed ${r.routed.length} open connection${r.routed.length === 1 ? "" : "s"} (${length / 1000} µm)`);
+    for (const f of r.failed) io.out.push(`  left open: ${f.net}: ${f.why}`);
+    io.out.push(`  Built-in DRC: ${drc.length ? `${drc.length} violation${drc.length > 1 ? "s" : ""}` : "clean"}`);
+    io.out.push(`  Built-in LVS: ${lvs.summary}`);
+    io.out.push(a.flags.save ? `  saved as the layout of ${cell.name}` : "  not saved; add --save to keep it as the cell's layout");
+  }
+  return r.failed.length ? 1 : 0;
+}
+
 function cmdPlace(a: Args, io: Io): number {
   const { project, pdk, env } = load(a.dir);
   const [cell] = pickCells(project, typeof a.flags.cell === "string" ? a.flags.cell : project.cells[0]?.name);
@@ -1361,6 +1397,7 @@ export async function runCli(argv: string[]): Promise<{ code: number; stdout: st
       else if (a.cmd === "padring") code = cmdPadring(a, io);
       else if (a.cmd === "harness") code = cmdHarness(a, io);
       else if (a.cmd === "place") code = cmdPlace(a, io);
+      else if (a.cmd === "route") code = cmdRoute(a, io);
       else if (a.cmd === "diff-layout") code = cmdDiffLayout(a, io);
       else if (a.cmd === "em") code = await cmdEm(a, io);
       else throw new UsageError(`Unknown command "${a.cmd}".\n\n${USAGE}`);

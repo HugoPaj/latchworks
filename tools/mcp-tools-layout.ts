@@ -14,10 +14,10 @@ import { addFill, removeFill } from "../core/fill.ts";
 import { chipCore, chipFinishing, generatePadRing, PAD_SIDES, removePadRing, suggestPads, type PadRequest, type PadSide } from "../core/pad-ring.ts";
 import { backAnnotate, comparePrePost, extractParasiticSubckt, rankParasiticNets } from "../core/pex.ts";
 import type { PlotData } from "../app/src/bridge.ts";
-import { toCircuit } from "../core/model/circuit.ts";
+import { baseSubcktName, toCircuit } from "../core/model/circuit.ts";
 import { planRuns } from "../app/src/model/run.ts";
 import { cellPorts } from "../core/model/symbols.ts";
-import type { Cell } from "../core/model/types.ts";
+import type { Cell, Project } from "../core/model/types.ts";
 import { runPlannedHeadless } from "./cli.ts";
 import { type ToolDef, defTool, ToolError, sig, num, optNum, target, cellArg, runtimeOf, replaceCell, presence, simulateCell, measureByName } from "./mcp-core.ts";
 
@@ -27,6 +27,9 @@ export function layoutPorts(circuit: Circuit, cell: Cell): string[] {
   for (const g of circuit.globals ?? []) names.add(g);
   const devNets = new Set<string>();
   for (const i of circuit.instances) if ("device" in i) for (const n of Object.values(i.conn)) devNets.add(n);
+  // A block's nets reach the layout through its placed sub-cell.
+  const defined = new Set((circuit.subcircuits ?? []).map((s) => s.name));
+  for (const i of circuit.instances) if ("block" in i && defined.has(i.block)) for (const n of i.nets) devNets.add(n);
   // Nets that reach non-device parts (sources, ideal passives) must be ports too.
   for (const i of circuit.instances) if (!("device" in i) && "conn" in i) for (const n of Object.values((i as { conn: Record<string, string> }).conn)) if (devNets.has(n)) names.add(n);
   names.add("0");
@@ -41,7 +44,7 @@ const PIN_EDGES: PinEdge[] = ["N", "S", "E", "W"];
  * dummies, the floorplan and pin edges, with the cell's own layout constraints (matched groups,
  * symmetry, per-device overrides) always honoured.
  */
-export function generateOptionsFromArgs(circuit: Circuit, cell: Cell, a: Record<string, any>): GenerateOptions {
+export function generateOptionsFromArgs(circuit: Circuit, cell: Cell, a: Record<string, any>, project?: Project): GenerateOptions {
   const ports: string[] = a.ports?.length ? a.ports : layoutPorts(circuit, cell);
   const matchPairs = a.matchPairs === undefined || a.matchPairs === "none" || a.matchPairs === false ? undefined : a.matchPairs === "true" || a.matchPairs === true ? true : a.matchPairs;
   if (a.floorplan !== undefined && !FLOORPLANS.includes(a.floorplan)) throw new ToolError(`floorplan must be one of ${FLOORPLANS.join(", ")}.`);
@@ -63,7 +66,21 @@ export function generateOptionsFromArgs(circuit: Circuit, cell: Cell, a: Record<
     ...(a.floorplan && a.floorplan !== "row" ? { floorplan: a.floorplan as Floorplan } : {}),
     ...(pinEdges && Object.keys(pinEdges).length ? { pinEdges } : {}),
     ...(cell.layoutConstraints?.length ? { layoutConstraints: cell.layoutConstraints } : {}),
+    ...blockRowOptions(a, project),
   };
+}
+
+/** A cell of blocks in rows: `maxWidthUm`, `blockRows`, `blockGapUm`, and `useSavedBlocks` (the project's saved layouts of the blocks). */
+function blockRowOptions(a: Record<string, any>, project?: Project): Partial<GenerateOptions> {
+  const out: Partial<GenerateOptions> = {};
+  if (a.maxWidthUm !== undefined) out.maxWidth = Math.round(num(a.maxWidthUm, "maxWidthUm") * 1000);
+  if (a.blockGapUm !== undefined) out.blockGap = Math.round(num(a.blockGapUm, "blockGapUm") * 1000);
+  if (a.blockRows !== undefined) {
+    if (!Array.isArray(a.blockRows) || !a.blockRows.every((r: unknown) => Array.isArray(r) && r.every((x) => typeof x === "string"))) throw new ToolError("blockRows is a list of rows, each a list of block instance names, top row first.");
+    out.blockRows = a.blockRows;
+  }
+  if (a.useSavedBlocks && project) out.blockLayouts = Object.fromEntries(project.cells.filter((c) => c.layout && !c.layout.chip && !c.layout.harness).map((c) => [baseSubcktName(c), c.layout!]));
+  return out;
 }
 
 /** Device currents (A) for IR drop and EM: given ones, else the last operating point's. */
@@ -87,7 +104,7 @@ export const layoutTools: ToolDef[] = [
     const t = target(server, a);
     const cell = cellArg(t.project, a.cell);
     const circuit = toCircuit(cell, t.env).circuit;
-    const gen = generateOptionsFromArgs(circuit, cell, a);
+    const gen = generateOptionsFromArgs(circuit, cell, a, t.project);
     const layout = generateLayoutFromCell(circuit, { pdk: t.pdk }, gen);
     const rt = runtimeOf(server, t.key(cell.name));
     rt.layout = layout;
@@ -97,7 +114,7 @@ export const layoutTools: ToolDef[] = [
     const out: Record<string, unknown> = {
       cell: cell.name,
       saved: !!a.save,
-      layout: { devices: layout.devices.length, shapes: layout.shapes.length, widthUm: (layout.bbox.x2 - layout.bbox.x1) / 1000, heightUm: (layout.bbox.y2 - layout.bbox.y1) / 1000, ports: layout.ports, notes: layout.notes, floorplan: gen.floorplan ?? "row", ...(gen.pinEdges ? { pinEdges: gen.pinEdges } : {}) },
+      layout: { devices: layout.devices.length, shapes: layout.shapes.length, widthUm: (layout.bbox.x2 - layout.bbox.x1) / 1000, heightUm: (layout.bbox.y2 - layout.bbox.y1) / 1000, ports: layout.ports, notes: layout.notes, floorplan: gen.maxWidth !== undefined || gen.blockRows ? "block rows" : gen.floorplan ?? "row", ...(gen.pinEdges ? { pinEdges: gen.pinEdges } : {}) },
       drc: { clean: drc.length === 0, violations: drc.length, first: drc.slice(0, 6).map((v) => `${v.rule} ${v.layer}: ${v.message}`) },
       lvs: {
         clean: lvs.clean,

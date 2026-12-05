@@ -9,6 +9,7 @@ import {
   addShielding,
   addRouteSegment,
   applyRouteSegments,
+  routeOpenNets,
   assistRoute,
   autofixLayoutDrc,
   AUTOFIX_RULES,
@@ -374,6 +375,14 @@ function applyOp(L: LayoutCell, op: Record<string, any>, ctx: PatchCtx): { layou
       if (!routed) throw new ToolError(`assist_route: ${net} has no open connections; give fromUm and toUm to route a new path.`);
       return ok(cur, `Routed ${routed} open connection${routed > 1 ? "s" : ""} of ${net} (${length / 1000} µm).`, { connections: routed, lengthUm: length / 1000 });
     }
+    case "route_open": {
+      const allowed = Array.isArray(op.layers) ? op.layers.map((l: unknown, i: number) => layerArg(L, l, `layers[${i}]`)) : undefined;
+      const nets = Array.isArray(op.nets) ? op.nets.map(String) : undefined;
+      const r = routeOpenNets(L, { ...(nets ? { nets } : {}), ...(allowed ? { layers: allowed } : {}) });
+      if (!r.routed.length && !r.failed.length) throw new ToolError(`route_open: ${nets ? nets.join(", ") + " has" : "the layout has"} no open connections.`);
+      const length = r.routed.reduce((a, x) => a + x.lengthNm, 0);
+      return ok(r.layout, `Routed ${r.routed.length} open connection${r.routed.length === 1 ? "" : "s"} (${length / 1000} µm)${r.failed.length ? `; ${r.failed.length} left open` : ""}.`, { connections: r.routed.length, lengthUm: length / 1000, ...(r.failed.length ? { open: r.failed.map((f) => ({ net: f.net, fromUm: [f.from.x / 1000, f.from.y / 1000], toUm: [f.to.x / 1000, f.to.y / 1000], why: f.why })) } : {}) });
+    }
     case "route_diff_pair": {
       if (!op.netA || !op.netB) throw new ToolError("route_diff_pair needs netA, netB, points and layer.");
       try {
@@ -474,7 +483,7 @@ function applyOp(L: LayoutCell, op: Record<string, any>, ctx: PatchCtx): { layou
       return ok(r.layout, r.summary, { fixed: r.fixed, remaining: r.remaining, applied: r.applied.slice(0, 20).map((x) => ({ rule: x.rule, layer: x.layer, kind: x.kind, message: x.message, atUm: x.atUm, ...(x.foundry ? { foundry: x.foundry } : {}) })), skipped: r.skipped.slice(0, 20).map((x) => ({ rule: x.rule, layer: x.layer, atUm: x.atUm, reason: x.reason, fix: x.fix })) });
     }
     default:
-      throw new ToolError(`Unknown op "${kind}". Ops: update_from_schematic, regenerate_device, abut, place_cell, remove_placement, set_placement, array_placement, align, distribute, move, rotate, flip, assist_route, route_diff_pair, route_bus, mirror_route, shield_net, route, delete_net_routes, add_rect, add_via, merge, chop, add_pin, update_pin, delete_pin, add_label, fix_drc.`);
+      throw new ToolError(`Unknown op "${kind}". Ops: update_from_schematic, regenerate_device, abut, place_cell, remove_placement, set_placement, array_placement, align, distribute, move, rotate, flip, assist_route, route_open, route_diff_pair, route_bus, mirror_route, shield_net, route, delete_net_routes, add_rect, add_via, merge, chop, add_pin, update_pin, delete_pin, add_label, fix_drc.`);
   }
 }
 

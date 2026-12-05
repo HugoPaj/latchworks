@@ -80,7 +80,7 @@ const CONSTRAINT = S.obj(
 );
 const LAYOUT_OP = S.obj(
   {
-    op: S.str("Operation.", { enum: ["update_from_schematic", "regenerate_device", "abut", "place_cell", "remove_placement", "set_placement", "array_placement", "align", "distribute", "move", "rotate", "flip", "assist_route", "route_diff_pair", "route_bus", "mirror_route", "shield_net", "route", "delete_net_routes", "add_rect", "add_via", "merge", "chop", "add_pin", "update_pin", "delete_pin", "add_label", "fix_drc"] }),
+    op: S.str("Operation.", { enum: ["update_from_schematic", "regenerate_device", "abut", "place_cell", "remove_placement", "set_placement", "array_placement", "align", "distribute", "move", "rotate", "flip", "assist_route", "route_open", "route_diff_pair", "route_bus", "mirror_route", "shield_net", "route", "delete_net_routes", "add_rect", "add_via", "merge", "chop", "add_pin", "update_pin", "delete_pin", "add_label", "fix_drc"] }),
     device: S.str("move/rotate/flip/regenerate_device: device id (or a placed sub-cell id)."),
     ref: S.str("move/rotate/flip/remove_placement/set_placement/array_placement: placed sub-cell id."),
     cell: S.str("place_cell: the project cell to place (its saved layout, else a generated one)."),
@@ -109,7 +109,7 @@ const LAYOUT_OP = S.obj(
     net: S.str("Net (assist_route, mirror_route, shield_net, route, delete_net_routes, add_rect, add_via, add_pin)."),
     netA: S.str("route_diff_pair: first net (left of travel)."),
     netB: S.str("route_diff_pair: second net."),
-    nets: S.arr(S.str("Net."), "route_bus: the bus nets, in order."),
+    nets: S.arr(S.str("Net."), "route_bus: the bus nets, in order. route_open: only these nets (default every open net)."),
     partnerNet: S.str("mirror_route: the net of the mirror image (default: from the constraints)."),
     shieldNet: S.str("shield_net: the shield's net (usually ground)."),
     coaxial: S.bool("shield_net: also a plate on the metal above."),
@@ -118,7 +118,7 @@ const LAYOUT_OP = S.obj(
     points: PTS,
     at: PT,
     layer: S.str("Layer (MET1, MET2, MET3, ...)."),
-    layers: S.arr(S.str("Layer."), "assist_route: metals it may use."),
+    layers: S.arr(S.str("Layer."), "assist_route / route_open: metals it may use (route_open: metal 2 to metal 4 by default)."),
     startLayer: S.str("Layer at the start (a via stack joins it)."),
     endLayer: S.str("Layer at the end."),
     from: S.str("add_via: bottom layer."),
@@ -406,7 +406,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
   },
   generate_and_verify_layout: {
     title: "Layout + DRC/LVS/PEX",
-    description: "Schematic → PCell layout on the PDK's real mask layers and rules (optional common-centroid/interdigitated matched pairs, dummies, guard rings; the cell's layout constraints are always honoured: matched groups as modgens, symmetry, per-device overrides; floorplan row | 2d-rows | symmetric, pinEdges) → DRC → LVS → parasitic extraction (per-net R/C, from the PDK package's numbers). LVS verdict \"incomplete\" means the laid-out devices match but parts inside the cell (ideal R, C, L, op-amps) have no layout: lvs.noLayout lists them with the fix (use a PDK device, or set the part off-chip with patch_schematic if it is testbench). signoff=true also runs the foundry decks in Magic/KLayout/Netgen. With simulate=true also runs the specs pre- and post-layout (backAnnotate PEX netlist in place of devices and blocks) and reports the deltas. pexMode=distributed for RC networks along the wires, includeLde for layout-dependent effects, checkEmIr for IR drop and electromigration hot spots.",
+    description: "Schematic → PCell layout on the PDK's real mask layers and rules (optional common-centroid/interdigitated matched pairs, dummies, guard rings; the cell's layout constraints are always honoured: matched groups as modgens, symmetry, per-device overrides; floorplan row | 2d-rows | symmetric, pinEdges; a cell of blocks in rows with maxWidthUm or blockRows, useSavedBlocks to place their saved layouts) → DRC → LVS → parasitic extraction (per-net R/C, from the PDK package's numbers). LVS verdict \"incomplete\" means the laid-out devices match but parts inside the cell (ideal R, C, L, op-amps) have no layout: lvs.noLayout lists them with the fix (use a PDK device, or set the part off-chip with patch_schematic if it is testbench). signoff=true also runs the foundry decks in Magic/KLayout/Netgen. With simulate=true also runs the specs pre- and post-layout (backAnnotate PEX netlist in place of devices and blocks) and reports the deltas. pexMode=distributed for RC networks along the wires, includeLde for layout-dependent effects, checkEmIr for IR drop and electromigration hot spots.",
     inputSchema: S.obj({
       cell: CELL,
       experiment: EXPERIMENT,
@@ -420,6 +420,10 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
       save: S.bool("Store the generated layout as the cell's layout in the project (default false)."),
       floorplan: S.str("Placement: row (default, one row under the routing channel), 2d-rows (PMOS row above the channel, NMOS below) or symmetric (the symmetry constraint's pairs mirrored about its axis).", { enum: ["row", "2d-rows", "symmetric"] }),
       pinEdges: S.map("string", "Net -> cell edge its pin goes on: N, S, E or W."),
+      maxWidthUm: S.num("A cell made only of blocks: wrap them into rows no wider than this (µm), every connection routed and each pin on the N or S edge (supplies N, signals S unless pinEdges says otherwise)."),
+      blockRows: S.arr(S.arr(S.str("Block instance name."), "One row, left to right."), "A cell made only of blocks: its rows by instance name, top row first."),
+      blockGapUm: S.num("maxWidthUm / blockRows: space between blocks and rows (µm, default 6)."),
+      useSavedBlocks: S.bool("Place each block's saved layout (from its own cell) instead of generating one (default false)."),
       pexMode: S.str("Parasitics: lumped (default, one node per net) or distributed (an RC network along the wires).", { enum: ["lumped", "distributed"] }),
       includeLde: S.bool("Write the transistors' layout-dependent effects (SA/SB/SD, well proximity) into the extracted netlist (default true)."),
       checkEmIr: S.bool("Also run static IR drop and electromigration on the supply nets with the last operating point's currents (run_sim op=true first) or deviceCurrents."),
@@ -484,7 +488,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
   },
   patch_layout: {
     title: "Patch layout (atomic)",
-    description: "An atomic layout transaction (µm units), like patch_schematic for layout: ops in order — update_from_schematic (ECO in place) · regenerate_device {device, dummies?, guardRing?, orientation?, folds?, isolatedWell?} (saved as the device's override) · abut {a, b} · place_cell {cell, at, id?, rot?, mirror?, placementNets?} (another cell of the project as a sub-cell, lower-left corner at `at`) · remove_placement {ref} · set_placement {ref, newName?, placementNets?} · array_placement {ref, rows, cols, pitchUm?, placementNets?, namePattern?} (copies edge to edge by default; LVS counts every copy) · align {items, mode} · distribute {items, axis} (devices, placed sub-cells and shapes) · move {device|ref, dx, dy} · rotate {device|ref, turns} · flip {device|ref, axis} · assist_route {net, fromUm?, toUm?, layers?, widthUm?} (A* around other nets; without endpoints it routes the net's open ratsnest) · route_diff_pair {netA, netB, points, layer} · route_bus {nets, points, layer} · mirror_route {net, points, layer, partnerNet?, atUm?} (the route and its mirror image about the symmetry axis) · shield_net {net, shieldNet, coaxial?} · route {net, layer, points} · delete_net_routes {net} · add_rect {layer, bboxUm, net?} · add_via {at, from, to, net?} · merge/chop {shapes, bboxUm} · add_pin/update_pin/delete_pin · add_label · fix_drc {rules?, regionUm?, foundry?} (deterministic DRC autofix). After all ops it runs DRC, LVS and the layout constraints; with atomic=true (default) a failing op, an LVS regression (unless allowLvsRegression) or more DRC violations (unless allowDrcIncrease) roll the whole patch back, with before/after counts. save=true stores the layout in the project (through review when review mode is on).",
+    description: "An atomic layout transaction (µm units), like patch_schematic for layout: ops in order — update_from_schematic (ECO in place) · regenerate_device {device, dummies?, guardRing?, orientation?, folds?, isolatedWell?} (saved as the device's override) · abut {a, b} · place_cell {cell, at, id?, rot?, mirror?, placementNets?} (another cell of the project as a sub-cell, lower-left corner at `at`) · remove_placement {ref} · set_placement {ref, newName?, placementNets?} · array_placement {ref, rows, cols, pitchUm?, placementNets?, namePattern?} (copies edge to edge by default; LVS counts every copy) · align {items, mode} · distribute {items, axis} (devices, placed sub-cells and shapes) · move {device|ref, dx, dy} · rotate {device|ref, turns} · flip {device|ref, axis} · assist_route {net, fromUm?, toUm?, layers?, widthUm?} (A* around other nets; without endpoints it routes the net's open ratsnest) · route_open {nets?, layers?} (every open connection, shortest first, as for placed sub-cells; one it cannot make stays open and is listed) · route_diff_pair {netA, netB, points, layer} · route_bus {nets, points, layer} · mirror_route {net, points, layer, partnerNet?, atUm?} (the route and its mirror image about the symmetry axis) · shield_net {net, shieldNet, coaxial?} · route {net, layer, points} · delete_net_routes {net} · add_rect {layer, bboxUm, net?} · add_via {at, from, to, net?} · merge/chop {shapes, bboxUm} · add_pin/update_pin/delete_pin · add_label · fix_drc {rules?, regionUm?, foundry?} (deterministic DRC autofix). After all ops it runs DRC, LVS and the layout constraints; with atomic=true (default) a failing op, an LVS regression (unless allowLvsRegression) or more DRC violations (unless allowDrcIncrease) roll the whole patch back, with before/after counts. save=true stores the layout in the project (through review when review mode is on).",
     inputSchema: S.obj(
       {
         cell: CELL,

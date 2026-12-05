@@ -64,7 +64,8 @@ export function usedCells(cell: Cell, env: Env, trail: string[] = []): Cell[] {
   return out;
 }
 
-const baseSubcktName = (cell: Cell) => `cell_${cell.name.toLowerCase().replace(/[^a-z0-9_]+/g, "_")}`;
+/** The subcircuit a cell becomes when another cell places it as a block (`cell_<name>`). */
+export const baseSubcktName = (cell: Pick<Cell, "name">) => `cell_${cell.name.toLowerCase().replace(/[^a-z0-9_]+/g, "_")}`;
 
 /** Expands a cell's port list (including bus pins like `d[3:0]`) into scalar SPICE port names. */
 function expandedCellPorts(cell: Cell): { portName: string; bits: string[]; spicePorts: string[] }[] {

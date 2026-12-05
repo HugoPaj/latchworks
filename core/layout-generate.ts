@@ -38,6 +38,7 @@ import { bipolarUnit, capacitorUnit, diffResistorUnit, diodeUnit, wellResistorUn
 import { foundryUnit } from "./layout-foundry-place.ts";
 import { addSupplyPins, supplyNets } from "./layout-supply-pins.ts";
 import { runAntennaCheck } from "./layout-drc.ts";
+import { composeBlockRows } from "./layout-compose.ts";
 
 export type Floorplan = "row" | "2d-rows" | "symmetric";
 export type PinEdge = "N" | "S" | "E" | "W";
@@ -82,6 +83,18 @@ export interface GenerateOptions {
   layoutConstraints?: LayoutConstraint[];
   /** RF: gate contacts at both ends of every single MOS strip's fingers (a device override can set it per transistor). */
   doubleGateContact?: boolean;
+  /**
+   * A cell made only of blocks: wrap them into rows no wider than this (nm), top row first,
+   * every connection routed with the assisted router and each port on a pin at the N or S edge
+   * (`core/layout-compose.ts`). Without it (and `blockRows`) the blocks stand in one row.
+   */
+  maxWidth?: number;
+  /** A cell made only of blocks: its rows by instance name, top row first (`maxWidth` is then not needed). */
+  blockRows?: string[][];
+  /** Space between the blocks and the rows of `maxWidth` / `blockRows` (nm; default 6 µm). */
+  blockGap?: number;
+  /** A block's layout to place instead of generating one, by subcircuit (the cell's saved layout). */
+  blockLayouts?: Record<string, LayoutCell>;
 }
 
 /**
@@ -337,6 +350,7 @@ export function buildUnits(circuit: Circuit, env: LayoutEnv, opts: GenerateOptio
   // Blocks of subcircuits this circuit defines: each is generated once as a sub-cell with its
   // pins on top, and placed like a device, its pins standing in for risers.
   const library: Record<string, LayoutCell> = {};
+  const bySub = new Map<string, LayoutCell>();
   const subs = new Map((circuit.subcircuits ?? []).map((sc) => [sc.name, sc]));
   for (const inst of circuit.instances) {
     if (!("block" in inst) || (only && !only.has(inst.id))) continue;
@@ -344,11 +358,15 @@ export function buildUnits(circuit: Circuit, env: LayoutEnv, opts: GenerateOptio
     if (!sub) continue;
     if (trail.includes(sub.name) || trail.length > 16) throw new Error(`Block ${inst.id} (${sub.name}) contains itself. Remove that block from its own schematic.`);
     const nets = blockNets(circuit, sub, inst);
-    let child = library[sub.name];
-    if (!child) {
+    let child = bySub.get(sub.name) ?? opts.blockLayouts?.[sub.name];
+    if (child) {
+      bySub.set(sub.name, child);
+      library[child.name] = child;
+    } else {
       const subCircuit: Circuit = { ...circuit, name: sub.name, instances: sub.instances, ports: sub.ports, offChip: [], analyses: [] };
-      child = generateCell(subCircuit, env, { ...opts, name: sub.name, ports: Object.keys(nets), portsOnTop: true, floorplan: "row", pinEdges: undefined, layoutConstraints: undefined }, [...trail, circuit.name]);
+      child = generateCell(subCircuit, env, { ...opts, name: sub.name, ports: Object.keys(nets), portsOnTop: true, floorplan: "row", pinEdges: undefined, layoutConstraints: undefined, maxWidth: undefined, blockRows: undefined }, [...trail, circuit.name]);
       library[sub.name] = child;
+      bySub.set(sub.name, child);
     }
     units.push(blockUnit(child, inst.id, nets));
   }
@@ -630,6 +648,22 @@ function generateCell(circuit: Circuit, env: LayoutEnv, opts: GenerateOptions, t
   const constraints = opts.layoutConstraints ?? [];
   const devC = deviceConstraintsOf(constraints);
   const route = opts.route ?? true;
+
+  // A cell of blocks only, in rows: placed, routed and pinned by the composer.
+  if ((opts.maxWidth !== undefined || opts.blockRows?.length) && built.units.length) {
+    if (built.units.every((u) => u.ref)) {
+      const supplies = supplyNets(circuit);
+      // The cell's own pins (every net the blocks share when it names none), and its supplies.
+      const own = opts.ports ?? (circuit.ports?.length ? circuit.ports : [...new Set(built.units.flatMap((u) => Object.values(u.ref!.nets ?? {})))]);
+      const ports = [...new Set([...own, ...supplies])];
+      const template: LayoutCell = { name: opts.name ?? circuit.name, pdk: pdk.id, lambda: lam, shapes: [], labels: [], pins: [], devices: [], terminals: [], ports: [], bbox: { x1: 0, y1: 0, x2: 0, y2: 0 }, rules, notes: [] };
+      const blocks = built.units.map((u) => ({ id: u.ref!.id, child: library[u.ref!.cell], nets: u.ref!.nets ?? {} }));
+      const edges = Object.fromEntries(ports.map((p) => [p, opts.pinEdges?.[p] ?? (supplies.includes(p) ? "N" : "S")])) as Record<string, PinEdge>;
+      const r = composeBlockRows(template, blocks, { ...(opts.maxWidth !== undefined ? { maxWidth: opts.maxWidth } : {}), ...(opts.blockRows?.length ? { rows: opts.blockRows } : {}), ...(opts.blockGap !== undefined ? { gap: opts.blockGap } : {}), ports, pinEdges: edges });
+      return { ...r.layout, notes: [...notes, ...r.notes], ...(constraints.length ? { layoutConstraints: constraints } : {}) };
+    }
+    notes.push("Rows: maxWidth and blockRows arrange a cell made only of blocks; this cell has devices of its own, so it is laid out in one row.");
+  }
 
   let floorplan: Floorplan = opts.floorplan ?? "row";
   if (floorplan === "2d-rows" && (opts.portsOnTop || !built.units.some(onlyPmos) || built.units.every(onlyPmos))) {
