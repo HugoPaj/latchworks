@@ -222,8 +222,9 @@ test("the netlist of a cell with blocks: the supplies are block ports, the block
   assert.deepEqual(g.globals, []);
   const text = circuitToSpiceSubckt(circuit, pdk, ["a", "vdd"], "top");
   assert.doesNotMatch(text, /^\.global/m);
-  assert.match(text, /^\.subckt inner x vdd$/m);
-  assert.match(text, /^XX1 a vdd outer$/m);
+  assert.match(text, /^\.subckt inner x vdd 0$/m, "the ground too: Netgen reads a 0 inside a subcircuit as its own net");
+  assert.match(text, /^\.subckt outer p vdd 0$/m);
+  assert.match(text, /^XX1 a vdd 0 outer$/m);
   assert.doesNotMatch(text, /^CCB|^VIP/m, "the block's off-chip part and probe are its testbench");
   const r = text.split("\n").find((l) => /^XR1 /.test(l))!;
   assert.match(r, /^XR1 x x /, "the probe's two nets are one");

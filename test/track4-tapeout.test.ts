@@ -428,7 +428,7 @@ for (const pdk of PDKS) {
     assert.equal(parseLef(d.decode(res.files["lef/tt_um_inv.lef"]))[0].name, "tt_um_inv");
     assert.equal(parseLiberty(d.decode(res.files["lib/tt_um_inv.lib"])).cells[0].name, "tt_um_inv");
     const spice = d.decode(res.files["spice/tt_um_inv.spice"]);
-    assert.match(spice, /^\.subckt tt_um_inv in out vdd$/m);
+    assert.match(spice, /^\.subckt tt_um_inv in out vdd 0$/m);
     assert.match(spice, /^\.ends tt_um_inv$/m);
     assert.equal(touchstoneToRfResult(parseTouchstone(d.decode(res.files["rf/tt_um_inv.s2p"]))).ports, 2);
     // Precheck: DRC/LVS clean, power present, area fits the slot.

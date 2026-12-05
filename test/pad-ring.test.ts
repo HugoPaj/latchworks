@@ -294,18 +294,21 @@ test("a chip's tapeout netlist holds its pad ring: the core as its own subcircui
   const coreName = chipCore(layout).name;
   assert.match(spice, new RegExp(`^\\.subckt ${coreName} `, "m"), "the core under its GDS structure's name");
   assert.match(spice, /^\.subckt sg13g2_IOPadVss vdd vss iovdd iovss$/m, "the foundry's subcircuits copied in");
-  assert.match(spice, new RegExp(`^\\.subckt chip_top ${ports.filter((p) => p !== circuit.ground).join(" ")}$`, "m"));
+  assert.match(spice, new RegExp(`^\\.subckt chip_top ${ports.map((p) => (p === circuit.ground ? "0" : p)).join(" ")}$`, "m"), "the ground a port, as node 0");
   assert.match(spice, new RegExp(`^X${layout.chip!.core} .* ${coreName}$`, "m"), "the top places the core");
   for (const p of layout.chip!.pads) assert.match(spice, new RegExp(`^X${p.id} .*${ihp.layout!.cells![pr.kinds[p.kind].cell].structure}$`, "m"), `pad ${p.id}`);
   assert.equal(spice.match(/^\.ends chip_top$/gm)?.length, 1);
-  // The bundle writes it, and the CDL beside it with the core's devices as elements, not calls.
+  // The bundle writes it, and beside it the CDL the KLayout deck compares the GDS with: the
+  // sign-off job's own schematic (blocks opened up, devices as elements, the pads the foundry's).
   const bundle = buildTapeoutBundle({ shuttle: "ihp-mpw", pdk: ihp, layout, circuit, top: "chip_top" });
   const text = (p: string) => new TextDecoder().decode(bundle.files[p]);
   assert.equal(text("spice/chip_top.spice"), spice);
   const cdl = text("spice/chip_top.cdl");
+  assert.equal(cdl, klayoutLvsSchematicNetlist(padRingCircuit(circuit, layout, ihp), ihp, "chip_top", ports));
   assert.match(cdl, /^M\S+ \S+ \S+ \S+ \S+ sg13_lv_[np]mos /m, "transistors as M elements");
   assert.doesNotMatch(cdl, /^X\S+ .* sg13_lv_[np]mos/m);
   assert.match(cdl, /^XPAD_\w+ .* sg13g2_IOPadVss$/m, "the ring cells stay subcircuit calls");
+  assert.match(spice, new RegExp(`^\\.subckt ${coreName} (\\S+ )*0( |$)`, "m"), "the SPICE gives Netgen the ground as a port");
 });
 
 test("the tapeout precheck reads the shuttle's pad and seal ring rules: a chip passes on IHP's MPW, a core alone fails, a ring on a shuttle that provides one fails", () => {

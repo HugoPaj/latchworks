@@ -8,7 +8,7 @@ import { chipCircuit } from "./chip-parts.ts";
 import { harnessSubmission, harnessSubmissionProblems } from "./harness-submission.ts";
 import { harnessCircuit } from "./harness.ts";
 import { chipCore, padRingCircuit } from "./pad-ring.ts";
-import { klayoutElementNetlist } from "./signoff-job.ts";
+import { klayoutElementNetlist, klayoutLvsSchematicNetlist, layoutDummyDevices } from "./signoff-job.ts";
 import { runTapeoutPrecheck, shuttleOffered, SHUTTLE_TEMPLATES, type PrecheckOptions, type PrecheckResult, type ShuttleTemplate } from "./digital-flow.ts";
 import { layoutArea, layoutToGds, runDrc, type DrcViolation, type GdsExportOptions, type LayoutCell, type LvsReport } from "./layout.ts";
 import { writeGds } from "./gds.ts";
@@ -349,9 +349,10 @@ const safe = (s: string) => s.replace(/[^A-Za-z0-9_.-]/g, "_") || "design";
 /** The schematic of a circuit as a single `.subckt` (model includes and the testbench left out: sources, probes, loads, off-chip parts). */
 export function circuitToSpiceSubckt(circuit: Circuit, pdk: Pdk, ports: string[], name = circuit.name): string {
   // The chip alone: the testbench left out of the cell and of every block, each probe a wire;
-  // the supplies passed to each block as ports (see `globalsAsPorts`).
-  const chip = globalsAsPorts(chipCircuit(circuit));
-  const sub: Subcircuit = { name: safe(name), ports: ports.filter((p) => p !== circuit.ground), instances: chip.instances as Subcircuit["instances"] };
+  // the supplies and the ground passed to each block as ports (see `globalsAsPorts`); the ground
+  // is a port of the cell too when the layout has a pin on it, as its extraction does.
+  const chip = globalsAsPorts(chipCircuit(circuit), { ground: true });
+  const sub: Subcircuit = { name: safe(name), ports, instances: chip.instances as Subcircuit["instances"] };
   // Devices under the names the PDK's extraction gives them, so the file is what LVS compares a layout with.
   const deck = buildNetlist({ ...chip, name: safe(name), subcircuits: [...(chip.subcircuits ?? []), sub], instances: [], analyses: [] }, lvsNaming(pdk));
   const lines = deck.split("\n");
@@ -374,7 +375,7 @@ export function circuitToSpiceSubckt(circuit: Circuit, pdk: Pdk, ports: string[]
 export function padRingChipSpice(circuit: Circuit, layout: LayoutCell, pdk: Pdk, ports: string[], name = circuit.name): string {
   const core = chipCore(layout);
   const coreName = safe(core.name);
-  const corePorts = core.ports.filter((p) => p !== circuit.ground);
+  const corePorts = core.ports;
   const coreText = circuitToSpiceSubckt(circuit, pdk, corePorts, coreName).split("\n").filter((l) => !/^\*/.test(l));
   const ring = padRingCircuit({ format: circuit.format, name: circuit.name, ground: circuit.ground, instances: [], analyses: [] } as Circuit, layout, pdk);
   const net = (n: string) => (n === circuit.ground ? "0" : n);
@@ -383,8 +384,8 @@ export function padRingChipSpice(circuit: Circuit, layout: LayoutCell, pdk: Pdk,
     `* Device models: include the ${pdk.manifest.name} model library before this file. The ring cells' subcircuits are the foundry's (${pdk.layout?.padRing?.netlist ?? "pad netlist"}).`,
     ...coreText.filter((l) => l.trim()),
     ...(ring.rawSubckts ?? []),
-    `.subckt ${safe(name)} ${ports.filter((p) => p !== circuit.ground).join(" ")}`,
-    `X${safe(layout.chip!.core)} ${corePorts.join(" ")} ${coreName}`,
+    `.subckt ${safe(name)} ${ports.map(net).join(" ")}`,
+    `X${safe(layout.chip!.core)} ${corePorts.map(net).join(" ")} ${coreName}`,
     ...ring.instances.map((i) => ("block" in i ? `X${safe(i.id)} ${i.nets.map(net).join(" ")} ${i.block}` : "")).filter(Boolean),
     `.ends ${safe(name)}`,
     "",
@@ -397,9 +398,11 @@ export function padRingChipSpice(circuit: Circuit, layout: LayoutCell, pdk: Pdk,
  * itself or in a block inside, and passed in by name; no globals left. A netlist written so needs
  * no `.global` line, which LVS tools read differently: Netgen keeps a global net apart from a
  * port of the same name, so a top cell whose supply pin is also global would leave that pin open.
+ * With `ground`, the ground (node 0) is passed the same way: Netgen reads a `0` inside each
+ * subcircuit as a net of its own, where an extracted layout has the ground as a port.
  */
-export function globalsAsPorts(circuit: Circuit): Circuit {
-  const globals = (circuit.globals ?? []).filter((g) => g !== circuit.ground);
+export function globalsAsPorts(circuit: Circuit, opts: { ground?: boolean } = {}): Circuit {
+  const globals = [...(circuit.globals ?? []).filter((g) => g !== circuit.ground), ...(opts.ground ? [circuit.ground] : [])];
   if (!globals.length || !circuit.subcircuits?.length) return circuit;
   type Inst = Circuit["instances"][number];
   const netsOf = (i: Inst): string[] => ("nets" in i && Array.isArray(i.nets) ? i.nets : "conn" in i && i.conn ? Object.values(i.conn as Record<string, string>) : []);
@@ -592,9 +595,20 @@ export function buildTapeoutBundle(input: TapeoutBundleInput): TapeoutBundleResu
     const circuit = input.circuit && layout.harness ? harnessCircuit(chipCircuit(input.circuit), layout) : input.circuit;
     const spice = input.spice ?? (circuit ? (layout.chip?.pads.length ? padRingChipSpice(circuit, layout, pdk, ports, name) : circuitToSpiceSubckt(circuit, pdk, ports, name)) : undefined);
     if (spice) put(`spice/${name}.spice`, "spice", spice);
-    // The same netlist in the CDL form a package's KLayout LVS deck reads (devices as M, R, C, Q, D
-    // elements), which the deck finds next to the GDS by the top cell's name.
-    if (spice && pdk.layout?.signoff?.klayoutLvs?.elements) put(`spice/${name}.cdl`, "spice", klayoutElementNetlist(spice, pdk));
+    // For a package whose KLayout LVS reads CDL elements: the netlist its deck compares the GDS
+    // with, as the sign-off job writes it (blocks opened up, devices as M, R, C, Q, D elements,
+    // the ring cells as the foundry's subcircuits, the layout's dummies added). The deck matches a
+    // flat layout far better against a flat schematic than against the hierarchy above.
+    if (pdk.layout?.signoff?.klayoutLvs?.elements && (circuit || spice)) {
+      const cdl = circuit
+        ? (() => {
+            const ring = layout.chip?.pads.length ? padRingCircuit(circuit, layout, pdk) : circuit;
+            const dummies = layoutDummyDevices(circuit, layout, pdk);
+            return klayoutLvsSchematicNetlist(dummies.length ? { ...ring, instances: [...ring.instances, ...dummies] } : ring, pdk, name, ports);
+          })()
+        : klayoutElementNetlist(spice!, pdk);
+      put(`spice/${name}.cdl`, "spice", cdl);
+    }
   }
   if (want("pex") && input.pexSpice) put(`spice/${name}_pex.spice`, "pex", input.pexSpice);
   if (want("cace") && input.caceYaml) put("cace/cace.yaml", "cace", input.caceYaml);
