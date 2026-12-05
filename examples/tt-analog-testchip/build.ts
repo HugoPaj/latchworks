@@ -1,7 +1,7 @@
 // Builds the Tiny Tapeout analog test chip with Latchworks alone: the schematics through the MCP
-// server's tools (in process), each block's layout from the generator, the blocks placed and
-// routed into one core with Latchworks' hierarchy and router functions, the core placed in the
-// analog tile, and the submission files. See README.md for what it is, the commands to reproduce
+// server's tools (in process), each block's layout from the generator, the blocks placed in rows
+// and routed into one core by the same tool, the core placed in the analog tile, and the
+// submission files. See README.md for what it is, the commands to reproduce
 // every number in it, and what has and has not been verified.
 //
 //   node examples/tt-analog-testchip/build.ts <projectDir> [all|schematics|layout|compose|harness|export <outDir>]
@@ -10,13 +10,6 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { createMcpServer, handleJsonRpc } from "../../tools/mcp-server.ts";
 import { readProjectDir, runCli, writeProjectDir } from "../../tools/cli.ts";
-import { applyRouteSegments, assistRoute, computeRatsnest, runDrc, runLvs, type LayerName, type LayoutCell } from "../../core/layout.ts";
-import { placeSubcell } from "../../core/layout-hierarchy.ts";
-import { addPin } from "../../core/layout-edit.ts";
-import { refBoxOf } from "../../core/layout-spatial.ts";
-import { loadPdk } from "../../core/pdk-node.ts";
-import { toCircuit } from "../../core/model/circuit.ts";
-import type { Project } from "../../core/model/types.ts";
 
 const [dir, stage = "all"] = process.argv.slice(2);
 if (!dir) {
@@ -52,8 +45,19 @@ const inv = (n: string, a: string, y: string, wn: number, wp: number, l: number,
 
 // ---------- the design ----------
 
-/** Ring stages, their sizes, and the divider's depth. */
-export const DESIGN = { stages: 7, ringL: 1, ringWn: 0.42, ringWp: 0.84, dividers: 3, padC: 5e-12 };
+/**
+ * Ring stages, their sizes, the divider's depth, and Tiny Tapeout's path from each analog pin to
+ * its pad (up to 500 Ω in series, 5 pF at the pad).
+ */
+export const DESIGN = { stages: 7, ringL: 1, ringWn: 0.42, ringWp: 0.84, dividers: 4, padR: 500, padC: 5e-12 };
+
+/** The pad path off the chip: `net` through the series resistance to `pad`, loaded there. */
+const padPath = (net: string, pad = "pad") => [
+  { op: "add_part", kind: "res", name: "RPAD", props: { value: String(DESIGN.padR) }, connections: { p: net, n: pad } },
+  { op: "set_params", name: "RPAD", params: { offChip: true } },
+  { op: "add_part", kind: "cap", name: "CPAD", props: { value: String(DESIGN.padC) }, connections: { p: pad, n: "0" } },
+  { op: "set_params", name: "CPAD", params: { offChip: true } },
+];
 
 async function schematics() {
   const { stages, ringL, ringWn, ringWp } = DESIGN;
@@ -101,52 +105,53 @@ async function schematics() {
   ] });
 
   // The oscillator: ring, divider chain and driver, loaded by the pad.
-  const { dividers, padC } = DESIGN;
+  const { dividers } = DESIGN;
   const clocks = ["fring", ...Array.from({ length: dividers }, (_, i) => `d${i + 1}`)];
   await patch("osc", [
     pin("fout", "out"),
     block("XRING", "ring", { out: "fring" }),
     ...Array.from({ length: dividers }, (_, i) => block(`XD${i + 1}`, "div2", { clk: clocks[i], out: clocks[i + 1] })),
     block("XDRV", "drv", { a: clocks[dividers], y: "fout" }),
-    { op: "add_part", kind: "cap", name: "CPAD", props: { value: String(padC) }, connections: { p: "fout", n: "0" } },
-    { op: "set_params", name: "CPAD", params: { offChip: true } },
+    ...padPath("fout"),
   ]);
-  await call("set_analyses", { cell: "osc", tran: { stop: 1.2e-6, step: 20e-12, uic: true } });
+  // Long enough for the slowest corner after layout to show several output periods.
+  await call("set_analyses", { cell: "osc", tran: { stop: 2.4e-6, step: 25e-12, uic: true } });
   await call("set_specs", { cell: "osc", upsert: [
-    { name: "Output frequency", analysis: "tran", kind: "freq", signal: "fout", from: 400e-9, min: 1e6, max: 60e6 },
-    // Enough to count: the schematic runs 2.5x faster than the layout, and at sf its edges into the
-    // pad do not settle to the rails (1.47 V); after layout every corner swings the full 1.8 V.
-    { name: "Output swing", analysis: "tran", kind: "pkpk", signal: "fout", from: 400e-9, min: 1.4 },
-    { name: "Supply current", analysis: "tran", kind: "mean", signal: "i(vsupply_core)", from: 400e-9 },
+    // Measured at the pad, past the 500 Ω, as a probe on the board sees it.
+    { name: "Output frequency", analysis: "tran", kind: "freq", signal: "pad", from: 600e-9, min: 1e6, max: 30e6 },
+    { name: "Output swing", analysis: "tran", kind: "pkpk", signal: "pad", from: 600e-9, min: 1.5 },
+    { name: "Supply current", analysis: "tran", kind: "mean", signal: "i(vsupply_core)", from: 600e-9 },
+    { name: "Peak supply current", analysis: "tran", kind: "min", signal: "i(vsupply_core)", from: 600e-9, min: -4e-3 },
   ] });
 
   // Two-stage Miller op-amp from the starter circuit, as a unity-gain buffer: the bias current
   // comes in on a pin, the compensation capacitor and nulling resistor are the package's MIM
   // capacitor and high-resistance poly, and the load is the pad.
   await patch("opamp", [{ op: "insert_template", templateId: "miller_opamp", cellName: "opamp", mode: "replace" }]);
+  // The starter names its inner nets (ib, tail, x, o1, cz, fb), so the pins connect by name.
   await patch("opamp", [
-    { op: "connect", net: "ib", pins: ["M5.d", "M5.g", "M6.g", "M8.g", "I1.n"] },
-    { op: "connect", net: "o1", pins: ["M2.d", "M4.d", "M7.g", "CC.p"] },
-    { op: "connect", net: "cz", pins: ["CC.n", "RZ.p"] },
-    { op: "connect", net: "inp", pins: ["M2.g", "V1.p"] },
-    { op: "connect", net: "fb", pins: ["M1.g", "IP1.n"] },
     pin("ib", "in"), pin("inp", "in"), pin("out", "out"),
     { op: "remove_part", name: "CC" }, { op: "add_device", name: "CC", device: "cap_mim_m3_1", params: { w: 22, l: 22 }, connections: { p: "o1", n: "cz" } },
     { op: "remove_part", name: "RZ" }, { op: "add_device", name: "RZ", device: "res_high_po", params: { w: 1.41, l: 7.7 }, connections: { p: "cz", n: "out", b: "0" } },
-    { op: "set_params", name: "CL", params: { value: String(padC) } },
+    // The starter's load becomes the pad path: 500 Ω to the pad, 5 pF there.
+    { op: "remove_part", name: "CL" },
+    ...padPath("out"),
     // A 0.4 V step on the input for the slew rate; the operating point stays at mid-supply.
     { op: "remove_part", name: "V1" },
     { op: "add_part", kind: "vsource", name: "V1", props: { pulse: { v1: 0.9, v2: 1.3, delay: 100e-9, period: 2e-6, width: 1e-6, rise: 1e-9, fall: 1e-9 }, ac: 1 }, connections: { p: "inp", n: "0" } },
   ]);
+  // The starter's loop-gain analysis (stb at the probe IP1) stays on; after layout the probe is
+  // kept as the loop's break in the extraction.
   await call("set_analyses", { cell: "opamp", op: true, tran: { stop: 2e-6, step: 1e-9 }, dc: { source: "V1", start: 0, stop: 1.8, step: 0.01 }, ac: { input: "V1", start: 1e3, stop: 1e9, points: 20 } });
   await call("set_specs", { cell: "opamp", upsert: [
     // The input rests at 0.9 V, so the offset is this less 0.9 V.
     { name: "Output at rest", analysis: "op", kind: "op", signal: "out", min: 0.89, max: 0.91 },
-    { name: "Slew rate (rising)", analysis: "tran", kind: "slew", signal: "out", edge: "rise", from: 50e-9, to: 1e-6, min: 5e6 },
-    { name: "Slew rate (falling)", analysis: "tran", kind: "slew", signal: "out", edge: "fall", from: 1.05e-6, to: 2e-6, min: 5e6 },
-    // The follower's closed-loop bandwidth: the gain-bandwidth seen from outside, after layout too
-    // (the loop-gain analysis breaks the loop at a probe, which the layout draws as a wire).
-    { name: "Closed-loop bandwidth", analysis: "ac", kind: "bandwidth", signal: "out", min: 10e6 },
+    // Transient and AC at the pad, past the 500 Ω, as the board sees them.
+    { name: "Slew rate (rising)", analysis: "tran", kind: "slew", signal: "pad", edge: "rise", from: 50e-9, to: 1e-6, min: 5e6 },
+    { name: "Slew rate (falling)", analysis: "tran", kind: "slew", signal: "pad", edge: "fall", from: 1.05e-6, to: 2e-6, min: 5e6 },
+    { name: "Step overshoot", analysis: "tran", kind: "overshoot", signal: "pad", from: 50e-9, to: 1e-6, max: 20 },
+    { name: "Closed-loop bandwidth", analysis: "ac", kind: "bandwidth", signal: "pad", min: 10e6 },
+    { name: "Closed-loop peaking", analysis: "ac", kind: "peaking", signal: "pad", max: 3 },
     ...[0.2, 0.4, 0.6, 1.2, 1.4, 1.6].map((v) => ({ name: `Output at ${v} V in`, analysis: "dc", kind: "value", signal: "out", at: v })),
   ] });
 
@@ -158,7 +163,9 @@ async function schematics() {
     { op: "add_part", kind: "vsource", name: "VN", props: { dc: 0.9 }, connections: { p: "nd", n: "0" } },
     { op: "add_part", kind: "vsource", name: "VP", props: { dc: 0.9 }, connections: { p: "pd", n: "0" } },
   ]);
-  await call("set_analyses", { cell: "dut", op: true, tran: false });
+  // A sweep of the PMOS pin for its curve; the specs read it at two points: near threshold
+  // (|Vgs| = 0.9 V) and above it (|Vgs| = 1.2 V, the pin at 0.6 V).
+  await call("set_analyses", { cell: "dut", op: true, tran: false, dc: { source: "VP", start: 0, stop: 1.8, step: 0.01 } });
   // The chip: the three blocks side by side, sharing only the supplies.
   await patch("chip", [
     ...["fout", "ib", "inp", "out", "nd", "pd"].map((n) => pin(n, n === "fout" || n === "out" ? "out" : n === "ib" || n === "inp" ? "in" : "inout")),
@@ -171,6 +178,7 @@ async function schematics() {
   await call("set_specs", { cell: "dut", upsert: [
     { name: "NMOS current at 0.9 V", analysis: "op", kind: "current", signal: "VN" },
     { name: "PMOS current at 0.9 V", analysis: "op", kind: "current", signal: "VP" },
+    ...[0.9, 0.6].map((v) => ({ name: `PMOS current, pin at ${v} V`, analysis: "dc", kind: "value", signal: "i(vvp)", at: v })),
   ] });
 }
 
@@ -186,106 +194,32 @@ async function leafLayouts() {
 
 // ---------- composing blocks into one layout ----------
 
-interface Row { blocks: { id: string; cell: string; nets: Nets }[] }
-interface Composition { cell: string; rows: Row[]; ports: { net: string; edge: "N" | "S" }[] }
-
-const um = (v: number) => Math.round(v * 1000);
-const GAP = um(6);
-
 /**
- * One cell's layout from its blocks' saved layouts, placed in rows (top row first, left to right,
- * GAP apart), every net between them routed with the built-in router (ratsnest, shortest first,
- * on metal 1 to metal 3), and each port brought out to a pin on the north or south edge.
+ * The oscillator and the chip from their blocks' saved layouts, with the generator's block rows
+ * (top row first): every connection between the blocks routed, supplies on the north edge and
+ * signals on the south, each checked with the built-in DRC and LVS and saved.
  */
-function compose(project: Project, c: Composition): LayoutCell {
-  const leaf = (name: string) => {
-    const cell = project.cells.find((x) => x.name === name);
-    if (!cell?.layout) throw new Error(`${name} has no saved layout; run the layout stage first.`);
-    return cell.layout;
+async function composeAll() {
+  const rows: Record<string, string[][]> = {
+    osc: [["XD3", "XD4"], ["XD1", "XD2"], ["XRING", "XDRV"]],
+    // The tile's analog pins are on its south edge: the blocks with the most of them go at the bottom.
+    chip: [["XOSC"], ["XOPA", "XDUT"]],
   };
-  const first = leaf(c.rows[0].blocks[0].cell);
-  let L: LayoutCell = { ...first, name: c.cell, shapes: [], labels: [], pins: [], devices: [], terminals: [], ports: [], refs: [], library: {}, notes: [], markers: [], bbox: { x1: 0, y1: 0, x2: 0, y2: 0 } };
-  delete L.layoutConstraints;
-  let y = 0;
-  for (const row of c.rows) {
-    const h = Math.max(...row.blocks.map((b) => leaf(b.cell).bbox.y2 - leaf(b.cell).bbox.y1));
-    let x = 0;
-    for (const b of row.blocks) {
-      const child = leaf(b.cell);
-      const source = project.cells.find((x) => x.name === b.cell)!.id;
-      L = placeSubcell(L, child, { x, y: y - h }, { id: b.id, nets: b.nets, source }).layout;
-      x += child.bbox.x2 - child.bbox.x1 + GAP;
-    }
-    y -= h + GAP;
+  for (const [cell, blockRows] of Object.entries(rows)) {
+    const r = await call("generate_and_verify_layout", { cell, save: true, pex: false, useSavedBlocks: true, blockRows });
+    const j = JSON.parse(r.text.slice(r.text.indexOf("{")));
+    console.log(`${cell}: ${j.layout.widthUm} x ${j.layout.heightUm} µm, DRC ${j.drc.violations}, LVS ${j.lvs.verdict}${j.layout.notes?.length ? `\n  ${j.layout.notes.join("\n  ")}` : ""}`);
+    if (!j.drc.clean || !j.lvs.clean) throw new Error(`${cell}: ${JSON.stringify({ drc: j.drc, lvs: j.lvs })}`);
+    // Every port must reach the edge (the harness wires the tile's pins to them).
+    const stuck = (j.layout.notes ?? []).filter((n: string) => /^(Port|Routing) /.test(n));
+    if (stuck.length) throw new Error(`${cell}: ${stuck.join(" ")}`);
   }
-  const metals: LayerName[] = ["MET2", "MET3", "MET4"];
-  // Every connection between blocks, shortest first.
-  for (let k = 0; k < 200; k++) {
-    const open = computeRatsnest(L).sort((a, b) => Math.abs(a.to.x - a.from.x) + Math.abs(a.to.y - a.from.y) - (Math.abs(b.to.x - b.from.x) + Math.abs(b.to.y - b.from.y)));
-    if (!open.length) break;
-    const r = assistRoute(L, { net: open[0].net, from: open[0].from, to: open[0].to, startLayer: "MET2", endLayer: "MET2", allowedLayers: metals });
-    if (!r.ok) throw new Error(`${c.cell}: routing ${open[0].net}: ${r.message}`);
-    L = applyRouteSegments(L, r.segments);
-  }
-  // Ports: from the block's pin straight out to the edge, a pin there.
-  const box = L.bbox;
-  for (const p of c.ports) {
-    const ref = L.refs!.find((r) => Object.entries(r.nets ?? {}).some(([, n]) => n === p.net))!;
-    const childNet = Object.entries(ref.nets!).find(([, n]) => n === p.net)![0];
-    const cp = L.library![ref.cell].pins.find((q) => q.net === childNet)!;
-    const b = refBoxOf(ref, cp);
-    const x = Math.round((b.x1 + b.x2) / 2 / 10) * 10;
-    const edgeY = p.edge === "N" ? box.y2 + um(2) : box.y1 - um(2);
-    const r = assistRoute(L, { net: p.net, from: { x, y: (b.y1 + b.y2) / 2 }, to: { x, y: edgeY }, startLayer: cp.layer, endLayer: "MET2", allowedLayers: metals });
-    if (!r.ok) throw new Error(`${c.cell}: port ${p.net}: ${r.message}`);
-    L = applyRouteSegments(L, r.segments);
-    const w = um(0.36);
-    const pinBox = { x1: x - w / 2, x2: x + w / 2, y1: p.edge === "N" ? edgeY - w : edgeY, y2: p.edge === "N" ? edgeY : edgeY + w };
-    // Ground's pin is called 0, as the generator calls it (addPin takes names that start with a letter).
-    L = p.net === "0" ? { ...L, pins: [...L.pins, { name: "0", net: "0", layer: "MET2", ...pinBox }], ports: [...new Set([...L.ports, "0"])] } : addPin(L, { name: p.net, net: p.net, layer: "MET2", ...pinBox });
-  }
-  return L;
-}
-
-/** Composes the oscillator and the chip from their blocks and saves both layouts, checked. */
-function composeAll() {
+  // The MCP server starts a new project with an empty cell; the chip does not use it.
   const project = readProjectDir(dir);
   project.name = "tt-analog-testchip";
-  // The MCP server starts a new project with an empty cell; the chip does not use it.
   const unused = project.cells.filter((c) => c.name === "top" && !c.parts.length);
   project.cells = project.cells.filter((c) => !unused.includes(c));
   for (const c of unused) rmSync(join(dir, "cells", `${c.name}.cell.json`), { force: true });
-  const pdk = loadPdk("sky130");
-  const save = (L: LayoutCell) => {
-    const cell = project.cells.find((x) => x.name === L.name)!;
-    const { circuit } = toCircuit(cell, { pdk, project });
-    const drc = runDrc(L);
-    const lvs = runLvs(circuit, L, { pdk });
-    console.log(`${L.name}: ${((L.bbox.x2 - L.bbox.x1) / 1000).toFixed(2)} x ${((L.bbox.y2 - L.bbox.y1) / 1000).toFixed(2)} µm, DRC ${drc.length}, LVS ${lvs.clean ? "clean" : "FAILS"}`);
-    if (drc.length || !lvs.clean) throw new Error(`${L.name}: ${JSON.stringify({ drc: drc.slice(0, 5), lvs: { opens: lvs.opens, shorts: lvs.shorts, summary: (lvs as any).summary } })}`);
-    cell.layout = L;
-  };
-  const sup = { vdd: "vdd", "0": "0" };
-  const osc = compose(project, {
-    cell: "osc",
-    rows: [
-      { blocks: [{ id: "XD3", cell: "div2", nets: { ...sup, clk: "d2", out: "d3" } }] },
-      { blocks: [{ id: "XD1", cell: "div2", nets: { ...sup, clk: "fring", out: "d1" } }, { id: "XD2", cell: "div2", nets: { ...sup, clk: "d1", out: "d2" } }] },
-      { blocks: [{ id: "XRING", cell: "ring", nets: { ...sup, out: "fring" } }, { id: "XDRV", cell: "drv", nets: { ...sup, a: "d3", y: "fout" } }] },
-    ],
-    ports: [{ net: "vdd", edge: "N" }, { net: "0", edge: "N" }, { net: "fout", edge: "S" }],
-  });
-  save(osc);
-  const chip = compose(project, {
-    cell: "chip",
-    // The tile's analog pins are on its south edge: the blocks with the most of them go at the bottom.
-    rows: [
-      { blocks: [{ id: "XOSC", cell: "osc", nets: { ...sup, fout: "fout" } }] },
-      { blocks: [{ id: "XOPA", cell: "opamp", nets: { ...sup, ib: "ib", inp: "inp", out: "out" } }, { id: "XDUT", cell: "dut", nets: { ...sup, nd: "nd", pd: "pd" } }] },
-    ],
-    ports: [{ net: "vdd", edge: "N" }, { net: "0", edge: "N" }, ...["ib", "inp", "out", "nd", "pd", "fout"].map((net) => ({ net, edge: "S" as const }))],
-  });
-  save(chip);
   writeProjectDir(dir, project);
 }
 
@@ -302,13 +236,13 @@ const TOP = "tt_um_latchworks_testchip";
 
 if (stage === "schematics" || stage === "all") await schematics();
 if (stage === "layout" || stage === "all") await leafLayouts();
-if (stage === "compose" || stage === "all") composeAll();
+if (stage === "compose" || stage === "all") await composeAll();
 if (stage === "harness" || stage === "all") await cli(["harness", dir, "--cell", "chip", "--pins", PINS, "--power", "VPWR=vdd,VGND=0", "--save"]);
 if (stage === "export") {
   const out = process.argv[4];
   if (!out) throw new Error("Give the folder for the submission files: build.ts <projectDir> export <outDir>");
   await cli(["export", dir, "--cell", "chip", "--format", "tapeout", "--unpack", "--out", out, "--top", TOP, "--title", "Latchworks analog test chip",
-    "--description", "Ring oscillator divided by 8, two-stage Miller op-amp as a unity-gain buffer, diode-connected NMOS and PMOS",
-    "--uses", "ua[0]=oscillator output (ring / 8),ua[1]=op-amp input,ua[2]=op-amp output,ua[3]=op-amp bias (drive 20 uA into it),ua[4]=NMOS 2/0.5 diode,ua[5]=PMOS 2/0.5 diode"]);
+    "--description", "Ring oscillator divided by 16, two-stage Miller op-amp as a unity-gain buffer, diode-connected NMOS and PMOS",
+    "--uses", "ua[0]=oscillator output (ring / 16),ua[1]=op-amp input,ua[2]=op-amp output,ua[3]=op-amp bias (drive 20 uA into it),ua[4]=NMOS 2/0.5 diode,ua[5]=PMOS 2/0.5 diode"]);
 }
 process.exit(0);
