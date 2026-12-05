@@ -182,7 +182,7 @@ Layout hierarchy: a `LayoutCell` may place other cells (`refs`, each with rotati
 and a map from the child's nets to the parent's; the placed layouts are kept in `library`).
 The generator makes a placed sub-cell of every block whose subcircuit the circuit defines; a cell
 made only of blocks goes into rows with `maxWidth` (or `blockRows` by instance name), routed by
-`routeOpenNets` with each port on a pin at the N or S edge (`composeBlockRows` in
+`routeOpenNets` with each port on a pin at the N or S edge, cut to the wire it ends on (`composeBlockRows` in
 `core/layout-compose.ts`; MCP `generate_and_verify_layout` `maxWidthUm`, `blockRows`, and
 `useSavedBlocks` to place the blocks' saved layouts, `blockLayouts`).
 `flattenLayout` copies the placements in (ids `X1/…`), and extraction, DRC, LVS, PEX and the
@@ -392,7 +392,10 @@ short riser to a metal-3 landing in a band under the channel, then metal 4 up to
 the long run joins the gate only after a diffusion has. The built-in DRC also checks notches inside one piece of metal,
 corner-to-corner spacing, `rules.layerSpacing`, `rules.wideSpacing` and the process antenna
 (`rules.antenna`, layer by layer bottom up; `cumulative` over the whole net), and exempts a
-`pin` only where its foundry cell's keep-out covers it. `test/physical-blind-spots.test.ts`.
+`pin` only where its foundry cell's keep-out covers it. Rule `pin`: every pin, the cell's own and
+those of the cells it places (not foundry cells), lies on drawn metal of its layer (a polygon covers
+its outline), since the decks' flattened GDS turns placed cells' pins into labels and only the
+exported GDS keeps them as pin shapes. `test/physical-blind-spots.test.ts`.
 
 Layout XL: `core/layout-modgen.ts` (pure) draws matched MOS groups as one modgen (1D and 2D
 common centroid, interdigitated, ratioed mirrors) and folds a transistor into rows;

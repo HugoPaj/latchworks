@@ -323,3 +323,23 @@ test("fill keeps every window inside close density limits", () => {
   assert.ok(m2.global >= 0.35 && m2.global <= 0.38, `MET2 at ${m2.global}`);
   assert.ok(m2.high <= 0.38 + 1e-9, `no window over the maximum (${m2.high})`);
 });
+
+// ---------- pins on their metal ----------
+
+test("a pin must lie on its layer's metal, in the cell and in every cell it places", async () => {
+  const { placeSubcell } = await import("../core/layout-hierarchy.ts");
+  const pdk = pdkOf("ihp-sg13g2");
+  // A 0.39 µm wire with a 0.4 µm pin on it: 5 nm of pin on each side has no metal under it.
+  const wire = R("MET2", 0, 0, 390, 4000, { net: "a" });
+  const child: LayoutCell = { ...cellOf(pdk, [wire]), name: "blk", bbox: { x1: 0, y1: 0, x2: 390, y2: 4000 }, ports: ["a"], pins: [{ name: "a", net: "a", layer: "MET2", x1: -5, y1: 3600, x2: 395, y2: 4000 }] };
+  const own = runDrc(child).filter((v) => v.rule === "pin");
+  assert.equal(own.length, 1, drcOf(child).join("\n"));
+  assert.match(own[0].message, /Pin a has metal 2 pin area with no metal 2 under it/);
+  assert.match(own[0].fix, /Shrink pin a/);
+  assert.deepEqual(runDrc({ ...child, pins: [{ ...child.pins[0], x1: 0, x2: 390 }] }).filter((v) => v.rule === "pin"), [], "a pin on its wire passes");
+  // Placed in a parent, whose flattened view (what the decks get) keeps the pin as a label only.
+  const parent = placeSubcell({ ...cellOf(pdk, []), name: "top", bbox: { x1: 0, y1: 0, x2: 10000, y2: 10000 } }, child, { x: 2000, y: 2000 }).layout;
+  const placed = runDrc(parent).filter((v) => v.rule === "pin");
+  assert.equal(placed.length, 1);
+  assert.match(placed[0].message, /Pin \w+\/a /);
+});
