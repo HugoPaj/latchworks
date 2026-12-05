@@ -24,7 +24,7 @@ import {
   type LayoutCell,
 } from "../core/layout.ts";
 import { alignItems, distributeItems, itemBox, type LayoutItem } from "../core/layout-edit.ts";
-import { arrayRef, defaultRefPitch, editRef, flipRef, freeRefId, hierarchyDepth, moveRef, placeSubcell, refAt, refsInside, removeRef, rotateRef, updateSubcell } from "../core/layout-hierarchy.ts";
+import { arrayRef, defaultRefPitch, editRef, placementBeside, flipRef, freeRefId, hierarchyDepth, moveRef, placeSubcell, refAt, refsInside, removeRef, rotateRef, updateSubcell } from "../core/layout-hierarchy.ts";
 import { extractParasiticSubckt } from "../core/pex.ts";
 import type { Circuit } from "../core/netlist.ts";
 import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
@@ -171,6 +171,30 @@ for (const pdk of PDKS) {
     assert.throws(() => placeSubcell(layout, child, { x: 0, y: 0 }, { id: "I1" }), /already has an instance called I1/);
     assert.throws(() => moveRef(layout, "nope", 1, 1), /no placed cell called nope/);
     assert.throws(() => placeSubcell(empty, { ...child, pdk: "other" }, { x: 0, y: 0 }), /drawn for other/);
+  });
+
+  test(`[${pdk.id}] a cell placed beside another (Insert, Cell) is DRC clean as it lands`, () => {
+    const circuit = bench(pdk);
+    const child = generateLayoutFromCell({ ...circuit, ...{ name: "nand", instances: circuit.subcircuits![0].instances, ports: circuit.subcircuits![0].ports } }, { pdk }, { name: "nand" });
+    const empty: LayoutCell = { ...child, name: "top", shapes: [], labels: [], pins: [], devices: [], terminals: [], ports: [], notes: [], bbox: { x1: 0, y1: 0, x2: 0, y2: 0 } };
+    const one = placeSubcell(empty, child, { x: 0, y: 0 }).layout;
+    const two = placeSubcell(one, child, placementBeside(one, child, 10 * one.lambda)).layout;
+    assert.equal(two.refs!.length, 2);
+    assert.ok(two.refs![1].x > two.refs![0].x, "to the right");
+    assert.deepEqual(runDrc(two), [], "the two placements keep every layer's spacing");
+    // A device whose N-well needs more than the rule from any other well (a high-voltage PMOS).
+    const pmos = child.devices.find((d) => child.shapes.some((s) => s.layer === "NWELL" && s.x1 < d.bbox.x2 && d.bbox.x1 < s.x2 && s.y1 < d.bbox.y2 && d.bbox.y1 < s.y2));
+    if (pmos) {
+      // As much as the cell's own wells allow, so the cell stays clean alone.
+      const wells = child.shapes.filter((s) => s.layer === "NWELL");
+      const inner = wells.flatMap((a) => wells.map((b) => (a === b ? Infinity : Math.max(b.x1 - a.x2, b.y1 - a.y2, 0) || Infinity)));
+      const rules = { ...child.rules, deviceWellSpacing: { ...child.rules.deviceWellSpacing, [pmos.device]: Math.min(3000, ...inner) } };
+      const hv: LayoutCell = { ...child, rules };
+      const top = placeSubcell({ ...empty, rules }, hv, { x: 0, y: 0 }).layout;
+      assert.deepEqual(runDrc(placeSubcell(top, hv, placementBeside(top, hv, 10 * top.lambda)).layout), [], "beside: the device's well spacing is kept");
+      const pitch = defaultRefPitch(top, "I1");
+      assert.deepEqual(runDrc(arrayRef(top, "I1", 2, 2, pitch.x, pitch.y).layout), [], "array: the device's well spacing is kept");
+    }
   });
 
   test(`[${pdk.id}] a placement arrays into rows and columns, and placed cells align and distribute`, () => {

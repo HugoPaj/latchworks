@@ -86,7 +86,7 @@ import {
   type EditResult,
   type LayoutItem,
 } from "../../../core/layout-edit.ts";
-import { arrayRef as arrayRefCore, defaultRefPitch, flipRef as flipRefCore, moveRef as moveRefCore, placeSubcell, refsInside, removeRef as removeRefCore, rotateRef as rotateRefCore, updateSubcell } from "../../../core/layout-hierarchy.ts";
+import { arrayRef as arrayRefCore, defaultRefPitch, placementBeside, flipRef as flipRefCore, moveRef as moveRefCore, placeSubcell, refsInside, removeRef as removeRefCore, rotateRef as rotateRefCore, updateSubcell } from "../../../core/layout-hierarchy.ts";
 import { hasLayoutWorker, NoWorker, runInWorker } from "./layout-worker.ts";
 import type { LayoutAnalysis } from "./layout-worker-protocol.ts";
 import { finishJob, patchJob, queueJobs, cancelJob, wasCancelled } from "../jobs-store.ts";
@@ -1798,7 +1798,7 @@ export const layoutActions = {
       const taken = new Set([...(l.refs ?? []).map((r) => r.cell), ...Object.keys(l.library ?? {})]);
       let name = built.layout.name;
       for (let i = 2; taken.has(name) && JSON.stringify(l.library?.[name]) !== JSON.stringify(built.layout); i++) name = `${built.layout.name}_${i}`;
-      const r = placeSubcell(l, { ...built.layout, name }, { x: l.bbox.x2 + 20 * l.lambda, y: l.bbox.y1 });
+      const r = placeSubcell(l, { ...built.layout, name }, placementBeside(l, built.layout, 20 * l.lambda));
       placed = r.id;
       return r.layout;
     });
@@ -1845,7 +1845,7 @@ export const layoutActions = {
       // A cell placed here already: another copy of the same version (Update placed cells brings in a newer one).
       const same = (l.refs ?? []).find((r) => placedCellId(currentCell(), r) === cellId);
       const use = same && l.library?.[same.cell] ? l.library[same.cell] : def!;
-      const r = placeSubcell(l, use, { x: l.bbox.x2 + 10 * l.lambda, y: l.bbox.y1 }, { source: cellId });
+      const r = placeSubcell(l, use, placementBeside(l, use, 10 * l.lambda), { source: cellId });
       placed = r.id;
       return r.layout;
     });

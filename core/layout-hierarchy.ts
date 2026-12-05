@@ -148,20 +148,52 @@ export interface ArrayRefOptions {
 }
 
 /**
- * A pitch that keeps copies of a placement apart by the largest minimum spacing of the layers
- * the cell draws, so the array is clean as it stands. A pitch of exactly the cell's size abuts
- * the copies (cells drawn to share their rails).
+ * The gap that keeps two drawings apart whatever faces what: the largest clearance of any layer
+ * they draw (wide metal included), any spacing between two layers they draw, and the N-well
+ * spacing of the devices in them that need more than the rule.
+ */
+function drawingGap(layout: LayoutCell, drawings: { shapes: LayoutRect[]; devices: LayoutCell["devices"] }[]): number {
+  const rules = layout.rules;
+  const shapes = drawings.flatMap((d) => d.shapes);
+  const layers = new Set(shapes.map((s) => s.layer));
+  const same = [...layers].map((l) => clearanceOf(rules, l, shapes.filter((s) => s.layer === l)));
+  const cross = (rules.layerSpacing ?? []).filter((r) => layers.has(r.a) && layers.has(r.b)).map((r) => r.value);
+  const wells = drawings.flatMap((d) => d.devices).map((d) => rules.deviceWellSpacing?.[d.device] ?? 0);
+  return Math.max(0, ...same, ...cross, ...wells);
+}
+
+/**
+ * Where `placeSubcell` should put `child` (unturned) to land to the right of everything the
+ * layout draws, with its bottom on the layout's: the drawn shapes of both sides (a well can reach
+ * past a cell's box) kept apart by `drawingGap`, and by at least `minGap`.
+ */
+export function placementBeside(layout: LayoutCell, child: LayoutCell, minGap = 0): { x: number; y: number } {
+  const mine = flattenLayout(layout), theirs = flattenLayout(child);
+  const gap = Math.max(minGap, drawingGap(layout, [mine, theirs]));
+  const right = Math.max(layout.bbox.x2, ...mine.shapes.map((s) => s.x2));
+  // How far the child's drawing reaches left of its box's corner, which placeSubcell puts at the point.
+  const overhang = Math.max(0, child.bbox.x1 - Math.min(child.bbox.x1, ...theirs.shapes.map((s) => s.x1)));
+  const g = gridOf(layout);
+  return { x: Math.ceil((right + gap + overhang) / g) * g, y: layout.bbox.y1 };
+}
+
+/**
+ * A pitch that keeps copies of a placement apart, so the array is clean as it stands: the
+ * placement's drawn extent (its box, and any layer reaching past it) plus `drawingGap`. A pitch
+ * of exactly the cell's size abuts the copies (cells drawn to share their rails).
  */
 export function defaultRefPitch(layout: LayoutCell, id: string): { x: number; y: number } {
   const ref = findRef(layout, id);
   const box = refBounds(layout, ref);
   if (!box) return { x: 0, y: 0 };
   const g = gridOf(layout);
-  const placed = flattenLayout({ ...layout, shapes: [], devices: [], refs: [ref] }).shapes;
-  const layers = new Set(placed.map((s) => s.layer));
-  const space = Math.max(0, ...[...layers].map((l) => clearanceOf(layout.rules, l, placed.filter((s) => s.layer === l))));
+  const placed = flattenLayout({ ...layout, shapes: [], devices: [], refs: [ref] });
+  const gap = drawingGap(layout, [placed]);
+  const all = [box, ...placed.shapes];
+  const x = Math.max(...all.map((s) => s.x2)) - Math.min(...all.map((s) => s.x1)) + gap;
+  const y = Math.max(...all.map((s) => s.y2)) - Math.min(...all.map((s) => s.y1)) + gap;
   const up = (v: number) => Math.ceil(v / g) * g;
-  return { x: up(box.x2 - box.x1 + space), y: up(box.y2 - box.y1 + space) };
+  return { x: up(x), y: up(y) };
 }
 
 /**
