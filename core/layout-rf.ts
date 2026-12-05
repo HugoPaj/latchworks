@@ -71,6 +71,15 @@ function enc(rules: DrcRules, inner: LayerName, outer: LayerName, least: number,
 }
 
 function finish(c: Ctx, name: string): LayoutCell {
+  // A pin square centred on a line's end reaches past the metal: it is cut to the drawn metal under
+  // its centre, so no part of the pin marks bare field (the decks' Pin rules).
+  c.pins = c.pins.map((p) => {
+    const mx = (p.x1 + p.x2) / 2, my = (p.y1 + p.y2) / 2;
+    const area = (s: Box) => Math.max(0, Math.min(s.x2, p.x2) - Math.max(s.x1, p.x1)) * Math.max(0, Math.min(s.y2, p.y2) - Math.max(s.y1, p.y1));
+    // A 45° wire's outline ends square at its box, so its box bounds the pin as well.
+    const under = c.shapes.filter((s) => s.layer === p.layer && s.role !== "keepout" && s.x1 <= mx && s.x2 >= mx && s.y1 <= my && s.y2 >= my).sort((a, b) => area(b) - area(a))[0];
+    return under ? { ...p, x1: Math.max(p.x1, under.x1), y1: Math.max(p.y1, under.y1), x2: Math.min(p.x2, under.x2), y2: Math.min(p.y2, under.y2) } : p;
+  });
   const solid = c.shapes.filter((s) => s.layer !== "BOUNDARY");
   const raw = grow(bboxOf([...solid, ...c.pins]), 2 * c.rules.lambda);
   const bbox: Box = { x1: snapTo(raw.x1, c.g), y1: snapTo(raw.y1, c.g), x2: snapTo(raw.x2, c.g), y2: snapTo(raw.y2, c.g) };

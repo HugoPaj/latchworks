@@ -15,6 +15,7 @@ import {
   type DrcRules,
   type LayerName,
   type LayoutCell,
+  type LayoutPin,
   type LayoutRect,
 } from "./layout-types.ts";
 import {
@@ -27,9 +28,11 @@ import {
   cy,
   flattenLayout,
   rectilinearView,
+  refBoxOf,
   grow,
   inside,
   overlaps,
+  pointInPolygon,
   subtract,
   touches,
   unionArea,
@@ -37,7 +40,7 @@ import {
 
 export interface DrcViolation {
   id: string;
-  rule: "width" | "spacing" | "notch" | "enclosure" | "area" | "tap-distance" | "off-grid" | "cut-size" | "keepout" | "layer-spacing" | "wide-spacing" | "antenna";
+  rule: "width" | "spacing" | "notch" | "enclosure" | "area" | "tap-distance" | "off-grid" | "cut-size" | "keepout" | "layer-spacing" | "wide-spacing" | "antenna" | "pin";
   layer: LayerName;
   bbox: Box;
   /** Measured and required values (nm, or nm^2 for area). */
@@ -67,6 +70,7 @@ function pushMap<K, V>(map: Map<K, V[]>, key: K, val: V) {
  * device well spacing, and minimum island area. With `region`, only shapes near it are checked.
  */
 export function runDrc(layout: LayoutCell, rules: DrcRules = layout.rules, opts: { region?: Box; limit?: number; skipAntenna?: boolean } = {}): DrcViolation[] {
+  const unflattened = layout;
   // 45° polygons are checked as the rectangles inscribed in them.
   layout = rectilinearView(flattenLayout(layout));
   const out: DrcViolation[] = [];
@@ -497,6 +501,30 @@ export function runDrc(layout: LayoutCell, rules: DrcRules = layout.rules, opts:
       }
     }
   }
+  // A pin lies on its own layer's metal: the GDS writes a pin as a pin-purpose box, and a part of
+  // it with no drawn shape under it is a pin of nothing (IHP's Pin.a–h). The pins of placed cells
+  // too, where they land in this cell; a foundry cell's pins are its own GDS's.
+  // A 45° polygon covers what is inside its outline (the checks above see it as inscribed slabs).
+  const polygons = flattenLayout(unflattened).shapes.filter((s) => s.points && s.points.length >= 3);
+  const inPolygon = (b: Box, layer: LayerName) =>
+    polygons.some((q) => q.layer === layer && overlaps(q, b) && [[b.x1, b.y1], [b.x2, b.y1], [b.x1, b.y2], [b.x2, b.y2]].every(([x, y]) => pointInPolygon(x + Math.sign(cx(b) - x), y + Math.sign(cy(b) - y), q.points!)));
+  for (const p of placedPins(unflattened)) {
+    if (!inRegion(p) || LAYER[p.layer]?.kind === "marker") continue;
+    const under = idx(p.layer).query(p).concat(keepouts.filter((k) => k.layer === p.layer && overlaps(k, p)));
+    const bare = uncovered(p, under).filter((b) => !inPolygon(b, p.layer));
+    if (!bare.length) continue;
+    push({
+      rule: "pin",
+      layer: p.layer,
+      bbox: bboxOf(bare),
+      value: 0,
+      required: 0,
+      shapes: [],
+      message: `Pin ${p.net} has ${LAYER[p.layer].label.toLowerCase()} pin area with no ${LAYER[p.layer].label.toLowerCase()} under it.`,
+      fix: `Shrink pin ${p.net} to the ${LAYER[p.layer].label.toLowerCase()} it marks, or draw the metal under all of it.`,
+    });
+  }
+
   // spacing between two layers: field poly to diffusion, a poly contact to diffusion, N-well to diffusion outside it
   const dist = (a: Box, b: Box) => Math.hypot(Math.max(0, Math.max(a.x1, b.x1) - Math.min(a.x2, b.x2)), Math.max(0, Math.max(a.y1, b.y1) - Math.min(a.y2, b.y2)));
   const gapOf = (a: Box, b: Box): Box => ({
@@ -780,3 +808,24 @@ function perimeterOf(shapes: Box[]): number {
   return p;
 }
 
+
+/** The pins of a layout and of every cell it places (not foundry cells), where they land in it. */
+function placedPins(layout: LayoutCell, trail: string[] = []): LayoutPin[] {
+  const out: LayoutPin[] = [...layout.pins];
+  for (const ref of layout.refs ?? []) {
+    const def = layout.library?.[ref.cell];
+    if (!def || def.foundry || trail.includes(def.name) || trail.length > 32) continue;
+    for (const p of placedPins(def, [...trail, layout.name])) out.push({ ...p, net: `${ref.id}/${p.net}`, ...refBoxOf(ref, p) });
+  }
+  return out;
+}
+
+/** The parts of `box` that no rectangle of `cover` covers. */
+function uncovered(box: Box, cover: Box[]): Box[] {
+  let rest: Box[] = [{ x1: box.x1, y1: box.y1, x2: box.x2, y2: box.y2 }];
+  for (const c of cover) {
+    rest = rest.flatMap((r) => subtract(r, c));
+    if (!rest.length) break;
+  }
+  return rest.filter((r) => r.x2 > r.x1 && r.y2 > r.y1);
+}
