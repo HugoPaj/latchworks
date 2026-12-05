@@ -1047,14 +1047,19 @@
         "w": {
           "label": "Width",
           "unit": "um",
-          "default": 0.35,
+          "default": 1.41,
           "choices": [
-            0.35,
-            0.69,
             1.41,
             2.85,
             5.73
-          ]
+          ],
+          "withheld": {
+            "values": [
+              0.35,
+              0.69
+            ],
+            "reason": "the models exist at this width, but Magic DRC (drc(full)) flags rpm.1 (RPM narrower than 1.27 um) on a lone resistor this narrow: Magic rebuilds RPM from the poly grown by 0.2 um instead of reading the drawn mask, so the generated layout fails Magic DRC and Tiny Tapeout's precheck (the foundry's own Magic cell of this width gets the same finding). For a narrower-looking resistor, use 1.41 um with a shorter length, or several in series."
+          }
         },
         "l": {
           "label": "Length",
@@ -1122,14 +1127,19 @@
         "w": {
           "label": "Width",
           "unit": "um",
-          "default": 0.35,
+          "default": 1.41,
           "choices": [
-            0.35,
-            0.69,
             1.41,
             2.85,
             5.73
-          ]
+          ],
+          "withheld": {
+            "values": [
+              0.35,
+              0.69
+            ],
+            "reason": "the models exist at this width, but Magic DRC (drc(full)) flags rpm.1 (RPM narrower than 1.27 um) on a lone resistor this narrow: Magic rebuilds RPM from the poly grown by 0.2 um instead of reading the drawn mask, so the generated layout fails Magic DRC and Tiny Tapeout's precheck (the foundry's own Magic cell of this width gets the same finding). For a narrower-looking resistor, use 1.41 um with a shorter length, or several in series."
+          }
         },
         "l": {
           "label": "Length",
@@ -3315,14 +3325,12 @@
       },
       "res_xhigh_po": {
         "signoff": true,
-        "signoffExcept": { "w": { "values": [0.35, 0.69], "note": "Magic DRC (drc(full)) flags rpm.1 (RPM narrower than 1.27 um) on a lone resistor this narrow: it rebuilds RPM from the poly grown by 0.2 um instead of reading the drawn mask. The written RPM is 1.27 um wide and KLayout DRC and Netgen LVS are clean; the foundry's own Magic cell of this width gets the same finding." } },
         "contactSlot": { "layer": "CONT", "width": 190, "length": 2000, "spacing": 520, "enclosure": 80 },
         "layers": [{ "name": "poly.res", "gds": [66, 13], "grow": 0, "around": "body" }, { "name": "urpm", "gds": [79, 20], "grow": 200, "min": 1270, "around": "unit" }, { "name": "psdm", "gds": [94, 20], "grow": 110, "around": "unit" }, { "name": "npc", "gds": [95, 20], "grow": 95, "around": "unit" }],
         "tieGap": 700
       },
       "res_high_po": {
         "signoff": true,
-        "signoffExcept": { "w": { "values": [0.35, 0.69], "note": "Magic DRC (drc(full)) flags rpm.1 (RPM narrower than 1.27 um) on a lone resistor this narrow: it rebuilds RPM from the poly grown by 0.2 um instead of reading the drawn mask. The written RPM is 1.27 um wide and KLayout DRC and Netgen LVS are clean; the foundry's own Magic cell of this width gets the same finding." } },
         "contactSlot": { "layer": "CONT", "width": 190, "length": 2000, "spacing": 520, "enclosure": 80 },
         "layers": [{ "name": "poly.res", "gds": [66, 13], "grow": 0, "around": "body" }, { "name": "rpm", "gds": [86, 20], "grow": 200, "min": 1270, "around": "unit" }, { "name": "psdm", "gds": [94, 20], "grow": 110, "around": "unit" }, { "name": "npc", "gds": [95, 20], "grow": 95, "around": "unit" }],
         "tieGap": 700

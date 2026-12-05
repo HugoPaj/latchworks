@@ -363,17 +363,39 @@ test("Magic DRC with findings inside the foundry's cells (captured, two npn13G2L
 });
 
 test("a device signed off except at some sizes (signoffExcept): ready, the note names the sizes, and those sizes are drawn and reported as unproven", () => {
-  const s = deviceSignoff(sky, "res_high_po");
+  // A stand-in exception on a size the package offers (no package device has one now).
+  const id = "res_high_po";
+  const pdk: Pdk = { ...sky, layout: { ...sky.layout!, devices: { ...sky.layout!.devices, [id]: { ...sky.layout!.devices![id], signoffExcept: { w: { values: [2.85], note: "Magic DRC flags rpm.1 at this width (a stand-in reason for this test)." } } } } } };
+  const s = deviceSignoff(pdk, id);
   assert.equal(s.ready, true);
   assert.match(s.note!, /^Sign-off ready except at /);
-  assert.deepEqual(signoffExceptions(sky, "res_high_po").map((e) => [e.param, e.values]), [["w", [0.35, 0.69]]]);
-  assert.match(signoffExceptionAt(sky, "res_high_po", { w: 0.35, l: 5 })!, /rpm\.1/);
-  assert.equal(signoffExceptionAt(sky, "res_high_po", { w: 1.41, l: 5 }), null);
-  const narrow = generateLayoutFromCell(one(sky, "res_high_po", { p: "a", n: "0", b: "0" }, { w: 0.35, l: 5 }), { pdk: sky });
+  assert.deepEqual(signoffExceptions(pdk, id).map((e) => [e.param, e.values]), [["w", [2.85]]]);
+  assert.match(signoffExceptionAt(pdk, id, { w: 2.85, l: 5 })!, /rpm\.1/);
+  assert.equal(signoffExceptionAt(pdk, id, { w: 1.41, l: 5 }), null);
+  const narrow = generateLayoutFromCell(one(pdk, id, { p: "a", n: "0", b: "0" }, { w: 2.85, l: 5 }), { pdk });
   assert.ok(narrow.devices.every((d) => d.placeholder), "a width a deck still flags is marked unproven");
-  assert.match(unprovenDeviceReasons(sky, narrow)[0].reason, /rpm\.1.*The layout's notes say which instance\./);
-  const wide = generateLayoutFromCell(one(sky, "res_high_po", { p: "a", n: "0", b: "0" }, { w: 1.41, l: 5 }), { pdk: sky });
-  assert.deepEqual(unprovenDeviceReasons(sky, wide), []);
+  assert.match(unprovenDeviceReasons(pdk, narrow)[0].reason, /rpm\.1.*The layout's notes say which instance\./);
+  const wide = generateLayoutFromCell(one(pdk, id, { p: "a", n: "0", b: "0" }, { w: 1.41, l: 5 }), { pdk });
+  assert.deepEqual(unprovenDeviceReasons(pdk, wide), []);
+});
+
+test("SKY130's high-resistance poly withholds the widths Magic flags rpm.1 on: it simulates with a warning, the layout and the checks refuse it, and the default is offered", () => {
+  for (const id of ["res_high_po", "res_xhigh_po"]) {
+    const dev = sky.devices.find((d) => d.id === id)!;
+    assert.deepEqual(paramChoices(sky, id, "w"), [1.41, 2.85, 5.73]);
+    assert.equal(dev.params.w.default, 1.41, "the default width is one the decks pass");
+    for (const w of [0.35, 0.69]) {
+      assert.match(paramValueProblem(sky, id, "w", w)!, /not offered.*rpm\.1.*Choose one of 1\.41/);
+      assert.match(withheldValueWarning(sky, id, "w", w)!, /simulates.*cannot be laid out as drawn.*rpm\.1/);
+    }
+    assert.equal(paramValueProblem(sky, id, "w", 1.41), null);
+    assert.equal(withheldValueWarning(sky, id, "w", 1.41), null);
+    assert.deepEqual(signoffExceptions(sky, id), [], "no width is left signed off with an exception");
+    assert.equal(deviceSignoff(sky, id).note, null);
+    // Drawn at a withheld width, the generator leaves a placeholder that says why.
+    const narrow = generateLayoutFromCell(one(sky, id, { p: "a", n: "0", b: "0" }, { w: 0.35, l: 5 }), { pdk: sky });
+    assert.ok(narrow.devices.every((d) => d.placeholder));
+  }
 });
 
 test("findings recorded with their box in a foundry cell: matched exactly in the cell's own coordinates, whatever the placement's turn; one elsewhere in the cell fails", () => {

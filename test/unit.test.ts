@@ -175,7 +175,7 @@ test("only the model files of the devices in a circuit are read", () => {
   const count = (text: string, re: RegExp) => (text.match(re) ?? []).length;
 
   const withRes = buildNetlist(bench([{ id: "R1", device: "res_high_po", conn: { p: "a", n: "0", b: "0" } }, { id: "D1", device: "diode_pw2nd_05v5", conn: { a: "0", k: "a" } }]), sky);
-  assert.match(withRes, /^XR1 a 0 0 sky130_fd_pr__res_high_po w=0\.35 l=3\.5 mult=1 m=1$/m);
+  assert.match(withRes, /^XR1 a 0 0 sky130_fd_pr__res_high_po w=1\.41 l=3\.5 mult=1 m=1$/m);
   assert.match(withRes, /^DD1 0 a sky130_fd_pr__diode_pw2nd_05v5 area=1 pj=4 m=1$/m);
   assert.equal(count(withRes, /corners\/tt\/nonfet\.spice/g), 1, "a set two devices share is read once");
   assert.ok(withRes.indexOf("pfet_01v8__tt") < withRes.indexOf("nonfet.spice"), "a set's requirements come first");
@@ -197,7 +197,7 @@ test("a size the models do not cover is refused with the sizes that exist", () =
   const sky = loadPdk("sky130");
   const res = (w: number) => bench([{ id: "R1", device: "res_xhigh_po", conn: { p: "a", n: "0", b: "0" }, params: { w } }]);
   assert.match(buildNetlist(res(1.41), sky), /sky130_fd_pr__res_xhigh_po w=1\.41 /);
-  assert.throws(() => buildNetlist(res(1), sky), /R1: Width 1 um is not available for .*; choose one of 0\.35, 0\.69, 1\.41, 2\.85, 5\.73 um/);
+  assert.throws(() => buildNetlist(res(1), sky), /R1: Width 1 um is not available for .*; choose one of 1\.41, 2\.85, 5\.73 um/);
 });
 
 test("every device of every PDK package is complete and netlists with its defaults", () => {
