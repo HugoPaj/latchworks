@@ -8,7 +8,7 @@ import { characterizeLibertyAnalytical, generateLef, generateLiberty } from "../
 import { buildNetlist } from "../core/netlist.ts";
 import { migrateProjectPdk } from "../core/pdk-migrate.ts";
 import { extractParasiticSubckt } from "../core/pex.ts";
-import { buildTapeoutBundle, sha256Hex, unpackZip } from "../core/tapeout.ts";
+import { buildTapeoutBundle, cellPinDirections, sha256Hex, unpackZip } from "../core/tapeout.ts";
 import { toCircuit } from "../core/model/circuit.ts";
 import { caceTemplateName, toCaceYaml } from "../app/src/model/specs.ts";
 import { cellPerTestbench } from "../app/src/model/testbenches.ts";
@@ -58,6 +58,7 @@ export const exportTools: ToolDef[] = [
       circuit,
       drc,
       lvs,
+      lefOptions: { pinDirections: cellPinDirections(cell) },
       ...(pexSpice ? { pexSpice } : {}),
       ...(cell.specs?.measurements.length ? { caceYaml: toCaceYaml(cell, t.pdk) } : {}),
       ...(rt.specs ? { specs: rt.specs } : {}),
@@ -105,7 +106,7 @@ export const exportTools: ToolDef[] = [
       rt.layout = layout;
       if (format === "gds") binaryFiles[`${safe}.gds`] = exportGds(layout, { pdk: t.pdk });
       else if (format === "oasis") binaryFiles[`${safe}.oas`] = exportOasis(layout, { pdk: t.pdk });
-      else if (format === "lef") textFiles[`${safe}.lef`] = generateLef(layout, { pdk: t.pdk });
+      else if (format === "lef") textFiles[`${safe}.lef`] = generateLef(layout, { pdk: t.pdk, pinDirections: cellPinDirections(cell) });
       else if (format === "lib") textFiles[`${safe}.lib`] = generateLiberty(characterizeLibertyAnalytical({ pdk: t.pdk, cellName: safe, layout }));
     }
 

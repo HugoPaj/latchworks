@@ -12,7 +12,9 @@ import { klayoutElementNetlist, klayoutLvsSchematicNetlist, layoutDummyDevices }
 import { runTapeoutPrecheck, shuttleOffered, SHUTTLE_TEMPLATES, type PrecheckOptions, type PrecheckResult, type ShuttleTemplate } from "./digital-flow.ts";
 import { layoutArea, layoutToGds, runDrc, type DrcViolation, type GdsExportOptions, type LayoutCell, type LvsReport } from "./layout.ts";
 import { writeGds } from "./gds.ts";
-import { generateLef, generateLiberty, guessPin, characterizeLibertyAnalytical, type LefOptions, type LibertyLibrary } from "./macro-char.ts";
+import { generateLef, generateLiberty, guessPin, characterizeLibertyAnalytical, type LefDirection, type LefOptions, type LibertyLibrary } from "./macro-char.ts";
+import { cellPorts } from "./model/symbols.ts";
+import type { Cell } from "./model/types.ts";
 import { buildNetlist, type Circuit, type Subcircuit } from "./netlist.ts";
 import { lvsNaming, type Pdk } from "./pdk.ts";
 import { formatTouchstone, rfResultToTouchstone, summarizeRf, touchstoneToRfResult, type RfResult, type TouchstoneData } from "./touchstone.ts";
@@ -544,6 +546,14 @@ ${c.files.map((f) => row([esc(f.path), kib(f.bytes), `<code>${f.sha256}</code>`]
  * Builds the shuttle submission bundle of a layout: runs the tapeout precheck, writes every
  * deliverable, hashes them into manifest.json and packs everything into a ZIP.
  */
+/**
+ * The LEF direction of each of a cell's pins, from the schematic's pins (in, out, inout; supplies
+ * inout), for `lefOptions.pinDirections`: without it a pin's direction is guessed from its name.
+ */
+export function cellPinDirections(cell: Cell): Record<string, LefDirection> {
+  return Object.fromEntries(cellPorts(cell).map((p) => [p.name, p.dir === "in" ? "INPUT" : p.dir === "out" ? "OUTPUT" : "INOUT"]));
+}
+
 export function buildTapeoutBundle(input: TapeoutBundleInput): TapeoutBundleResult {
   const template0 = resolveShuttle(input.shuttle, input.pdk);
   const template: ShuttleTemplate = input.powerNets ? { ...template0, powerNets: input.powerNets } : template0;

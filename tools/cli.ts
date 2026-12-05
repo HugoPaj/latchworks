@@ -45,7 +45,7 @@ import type { Plot } from "../core/rawfile.ts";
 import { runOnEngine, SIMULATOR_ENGINES, type SimulatorEngine } from "../core/simulators.ts";
 import type { Circuit, StabilityNetlists } from "../core/netlist.ts";
 import { tianLoopGain } from "../core/stability.ts";
-import { buildTapeoutBundle } from "../core/tapeout.ts";
+import { buildTapeoutBundle, cellPinDirections } from "../core/tapeout.ts";
 import { buildEmJob, EM_SOLVERS, type EmSolver } from "../core/em-extract.ts";
 import { extractRfParasitics } from "../core/pex-rf.ts";
 import { chipFinishing, generatePadRing, PAD_SIDES, removePadRing, suggestPads, chipCore, type PadRequest, type PadSide } from "../core/pad-ring.ts";
@@ -723,7 +723,7 @@ function cmdExport(a: Args, io: Io): number {
     } else if (format === "lef") {
       const layout = cellLayout(cell, toCircuit(cell, env).circuit, pdk);
       const f = safeExportPath(outRoot, `${safe(cell.name)}.lef`);
-      writeFileSync(f, generateLef(layout, { pdk }));
+      writeFileSync(f, generateLef(layout, { pdk, pinDirections: cellPinDirections(cell) }));
       written.push(f);
     } else if (format === "lib") {
       const layout = generateLayoutFromCell(toCircuit(cell, env).circuit, { pdk });
@@ -743,6 +743,7 @@ function cmdExport(a: Args, io: Io): number {
         layout,
         circuit,
         lvs: runLvs(circuit, layout, { pdk }),
+        lefOptions: { pinDirections: cellPinDirections(cell) },
         ...(cell.specs?.measurements.length ? { caceYaml: toCaceYaml(cell, pdk) } : {}),
         ...(str("top") ? { top: str("top") } : {}),
         ...(str("title") ? { project: str("title") } : {}),

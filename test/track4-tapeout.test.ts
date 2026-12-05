@@ -11,7 +11,7 @@ import { characterizeLibertyAnalytical, generateLef, generateLiberty, lefLayerNa
 import type { Circuit } from "../core/netlist.ts";
 import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
 import type { Pdk, PdkDevice } from "../core/pdk.ts";
-import { buildTapeoutBundle, crc32, packZip, resolveShuttle, sha256Hex, unpackZip } from "../core/tapeout.ts";
+import { buildTapeoutBundle, cellPinDirections, crc32, packZip, resolveShuttle, sha256Hex, unpackZip } from "../core/tapeout.ts";
 import {
   checkTouchstonePassivity,
   evalRationalFit,
@@ -484,4 +484,33 @@ test("buildTapeoutBundle honours deselected deliverables and reports Tiny Tapeou
   const withSpiceLib = buildTapeoutBundle({ shuttle: "caravel", pdk, layout, lvs, powerNets: ["vdd", "0"], liberty: spiceLib });
   assert.equal(withSpiceLib.manifest.libertySource, "spice");
   assert.equal(withSpiceLib.precheck.pass, true, withSpiceLib.precheck.summary);
+});
+
+test("cli export: the LEF and the datasheet give each pin the direction its schematic pin has, whatever its name", async () => {
+  const { mkdtempSync, readFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { runCli, writeProjectDir } = await import("../tools/cli.ts");
+  const { inverterCell } = await import("../app/src/model/examples.ts");
+  const pdk = loadPdk("ihp-sg13g2");
+  // "aout" does not look like an output by its name (the guess said INPUT).
+  const cell = inverterCell(pdk);
+  cell.parts = cell.parts.map((p) => (p.kind === "pin" && p.name === "out" ? { ...p, name: "aout" } : p));
+  assert.deepEqual(cellPinDirections(cell).aout, "OUTPUT");
+  const dir = mkdtempSync(join(tmpdir(), "lw-pindir-"));
+  try {
+    writeProjectDir(dir, { format: "latchworks.project/0", name: "t", pdk: { id: pdk.id, version: pdk.version }, corner: pdk.simulator.ngspice.defaultCorner, cells: [cell] });
+    const out = join(dir, "out");
+    const r = await runCli(["export", dir, "--format", "tapeout", "--unpack", "--out", out, "--top", "inv"]);
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    const pins = parseLef(readFileSync(join(out, "lef/inv.lef"), "utf8"))[0].pins;
+    assert.equal(pins.find((p) => p.name === "aout")?.direction, "OUTPUT");
+    assert.equal(pins.find((p) => p.name === "in")?.direction, "INPUT");
+    assert.match(readFileSync(join(out, "docs/report.md"), "utf8"), /^\| aout \| OUTPUT \| SIGNAL \|/m);
+    const lef = await runCli(["export", dir, "--format", "lef", "--out", join(dir, "lef")]);
+    assert.equal(lef.code, 0, lef.stdout + lef.stderr);
+    assert.equal(parseLef(readFileSync(join(dir, "lef", `${cell.name}.lef`), "utf8"))[0].pins.find((p) => p.name === "aout")?.direction, "OUTPUT");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
