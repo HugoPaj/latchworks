@@ -23,7 +23,9 @@ import {
   type LayoutPin,
   type LayoutRect,
 } from "./layout.ts";
-import { refBounds } from "./layout-spatial.ts";
+import { flattenLayout, refBounds } from "./layout-spatial.ts";
+import { Builder, tieRow } from "./layout-pcell.ts";
+import { runDrc } from "./layout-drc.ts";
 import { clearanceOf } from "./layout-types.ts";
 import { boxOfPoints, isManhattan, manhattanize, decomposeRectilinear, overlaps, polygonSignedArea, subtract, touches, UnionFind, withMappedPoints, type PolyPoints, type Pt } from "./layout-spatial.ts";
 import { octOutline } from "./layout-octo.ts";
@@ -758,4 +760,264 @@ export function pinOrLabelAt(layout: LayoutCell, p: Pt, reach: number): { kind: 
     if (d <= reach && (!best || d < best.d)) best = { kind: "label", index, d };
   });
   return best ? { kind: (best as { kind: "pin" | "label" }).kind, index: (best as { index: number }).index } : null;
+}
+
+// ---------- taps ----------
+
+export type TapKind = "substrate" | "well";
+
+export interface TapOptions {
+  /** Where the tap goes (nm); with `to`, one end of a tap row. */
+  at: Pt;
+  /** The other end of a tap row: horizontal or vertical, whichever is the longer way. */
+  to?: Pt;
+  /** Substrate (P+ outside any N-well) or N-well (N+ inside one): from where `at` lies when left out. */
+  kind?: TapKind;
+  /** The net: the well's (well tap) or the cell's NMOS bulk (substrate tap) when left out. */
+  net?: string;
+}
+
+export interface TapResult extends EditResult {
+  kind: TapKind;
+  net: string;
+  /** An N-well was drawn around (or out to) the tap. */
+  wellAdded: boolean;
+}
+
+const MOS_BULK_PINS = ["b", "B", "bulk", "body", "sub", "SUB"];
+/** A MOS device's bulk net (its `b`/`bulk`/`body` pin). */
+function bulkNet(d: { nets: Record<string, string> }): string | undefined {
+  for (const p of MOS_BULK_PINS) if (d.nets[p]) return d.nets[p];
+  return undefined;
+}
+const insideBox = (inner: Box, outer: Box) => inner.x1 >= outer.x1 && inner.x2 <= outer.x2 && inner.y1 >= outer.y1 && inner.y2 <= outer.y2;
+const growBox = (b: Box, d: number): Box => ({ x1: b.x1 - d, y1: b.y1 - d, x2: b.x2 + d, y2: b.y2 + d });
+const centreIn = (b: Box, w: Box) => (b.x1 + b.x2) / 2 >= w.x1 && (b.x1 + b.x2) / 2 <= w.x2 && (b.y1 + b.y2) / 2 >= w.y1 && (b.y1 + b.y2) / 2 <= w.y2;
+
+/** The enclosure of a tie's diffusion by the N-well (the rules' largest, at least λ). */
+function wellEnclosure(layout: LayoutCell): number {
+  let v = layout.lambda;
+  for (const r of layout.rules.minEnclosure) if (r.inner === "DIFF" && r.outer.includes("NWELL") && (!r.only || r.only === "tap")) v = Math.max(v, r.value);
+  return ceilTo(v, gridNm(layout));
+}
+
+/** A box grown to at least the layer's minimum width each way, about its centre, on the grid. */
+function atLeastWidth(layout: LayoutCell, b: Box, layer: LayerName): Box {
+  const g = gridNm(layout);
+  const w = layout.rules.minWidth[layer] ?? 0;
+  const fix = (lo: number, hi: number): [number, number] => {
+    if (hi - lo >= w) return [lo, hi];
+    const add = ceilTo((w - (hi - lo)) / 2, g);
+    return [lo - add, hi + add];
+  };
+  const [x1, x2] = fix(b.x1, b.x2), [y1, y2] = fix(b.y1, b.y2);
+  return { x1, y1, x2, y2 };
+}
+
+/** The tap's own shapes (diffusion, implant, contacts, metal 1, and a via 1 with a metal-2 pad to route from), not yet in the layout. */
+function tapShapes(layout: LayoutCell, kind: TapKind, net: string, a: Pt, b?: Pt): LayoutRect[] {
+  const g = gridNm(layout);
+  const lam = layout.lambda;
+  const implant: LayerName = kind === "well" ? "NIMP" : "PIMP";
+  const B = new Builder(layout.rules);
+  const ax = snapTo(a.x, g), ay = snapTo(a.y, g);
+  const vertical = !!b && Math.abs(b.y - a.y) > Math.abs(b.x - a.x);
+  const lo = b ? snapTo(Math.min(vertical ? a.y : a.x, vertical ? b.y : b.x), g) : 0;
+  const hi = b ? snapTo(Math.max(vertical ? a.y : a.x, vertical ? b.y : b.x), g) : 0;
+  if (!b || hi - lo < 4 * lam) {
+    B.tap(ax, ay, implant, net, "tap", true);
+    return B.shapes;
+  }
+  // A row is drawn left to right along y = across, then turned when it runs up.
+  const across = vertical ? ax : ay;
+  tieRow(B, lo, hi, across, implant, net);
+  B.via1(snapTo((lo + hi) / 2, g), across, net);
+  return vertical ? B.shapes.map((s) => ({ ...s, x1: s.y1, x2: s.y2, y1: s.x1, y2: s.x2 })) : B.shapes;
+}
+
+/** The N-well under a point (top-level and placed cells' wells), if any. */
+function wellAt(flat: LayoutCell, p: Pt): LayoutRect | undefined {
+  return flat.shapes.find((s) => s.layer === "NWELL" && p.x >= s.x1 && p.x <= s.x2 && p.y >= s.y1 && p.y <= s.y2);
+}
+
+/** The net a well tap in `well` defaults to: the well's own, else the bulk of the PMOS devices in it. */
+function wellNet(layout: LayoutCell, well: Box & { net?: string }): string | undefined {
+  if (well.net) return well.net;
+  const count = new Map<string, number>();
+  for (const d of layout.devices) if (d.kind === "pmos" && centreIn(d.bbox, well)) {
+    const n = bulkNet(d);
+    if (n) count.set(n, (count.get(n) ?? 0) + 1);
+  }
+  return [...count].sort((p, q) => q[1] - p[1])[0]?.[0];
+}
+
+/** The bulk most of the cell's NMOS (substrate tap) or PMOS (a well tap in a new well) devices use. */
+function commonBulk(layout: LayoutCell, kind: "nmos" | "pmos"): string | undefined {
+  const count = new Map<string, number>();
+  for (const d of layout.devices) if (d.kind === kind) {
+    const n = bulkNet(d);
+    if (n) count.set(n, (count.get(n) ?? 0) + 1);
+  }
+  return [...count].sort((p, q) => q[1] - p[1])[0]?.[0];
+}
+
+/**
+ * The N-well a well tap needs, or null when the wells it lies in already enclose it: the tap's
+ * diffusion grown by the enclosure, at least the well's width, and stretched out to `toward`
+ * (the well it extends) so the two are one well.
+ */
+function wellFor(layout: LayoutCell, flat: LayoutCell, shapes: LayoutRect[], net: string, toward?: Box): LayoutRect | null {
+  const diff = bboxOf(shapes.filter((s) => s.layer === "DIFF"));
+  let need = growBox(diff, wellEnclosure(layout));
+  if (flat.shapes.some((s) => s.layer === "NWELL" && insideBox(need, s))) return null;
+  if (toward) {
+    const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi);
+    const px1 = clamp(need.x1, toward.x1, toward.x2), px2 = clamp(need.x2, toward.x1, toward.x2);
+    const py1 = clamp(need.y1, toward.y1, toward.y2), py2 = clamp(need.y2, toward.y1, toward.y2);
+    need = { x1: Math.min(need.x1, px1), y1: Math.min(need.y1, py1), x2: Math.max(need.x2, px2), y2: Math.max(need.y2, py2) };
+  }
+  return { id: newShapeId("u"), layer: "NWELL", ...atLeastWidth(layout, need, "NWELL"), net, role: "well" };
+}
+
+/**
+ * Places a substrate tap (P+ diffusion outside any N-well) or an N-well tap (N+ inside one) at
+ * a point, snapped to the grid, or a row of them from `at` to `to` with contacts at the contact
+ * pitch and one via 1 in its middle. The kind follows from whether the point lies in an N-well;
+ * a well tap outside every well gets an N-well drawn around it. The net defaults to the well's
+ * (well tap) or the bulk most of the cell's NMOS devices use (substrate tap). The tap is not
+ * wired: its metal-2 pad is where the ratsnest (and `routeOpenNets`) joins it to its net.
+ */
+export function addTap(layout: LayoutCell, opts: TapOptions): TapResult {
+  const flat = flattenLayout(layout);
+  const g = gridNm(layout);
+  const at = { x: snapTo(opts.at.x, g), y: snapTo(opts.at.y, g) };
+  const well = wellAt(flat, at);
+  const kind: TapKind = opts.kind ?? (well ? "well" : "substrate");
+  if (kind === "substrate" && well)
+    throw new Error("A substrate tap goes outside every N-well, and this point is inside one. Place it outside the well, or place an N-well tap here.");
+  const net = opts.net?.trim() || (kind === "well" ? (well ? wellNet(layout, well) : undefined) ?? commonBulk(layout, "pmos") : commonBulk(layout, "nmos"));
+  if (!net)
+    throw new Error(
+      kind === "well"
+        ? "No PMOS in this cell (or in this N-well) says which net the well is on. Give the tap a net (for example vdd)."
+        : "No NMOS in this cell says which net the substrate is on. Give the tap a net (for example 0 or vss).",
+    );
+  const shapes = tapShapes(layout, kind, net, at, opts.to);
+  // The tap's diffusion and metal must not land on other conductors: that would short them.
+  const conductors = new Set<LayerName>(["DIFF", "POLY", "CONT", "MET1", "VIA1", "MET2"]);
+  for (const t of shapes) {
+    if (!conductors.has(t.layer)) continue;
+    // Diffusion under poly would be a transistor's channel, under other diffusion a short.
+    const hit = flat.shapes.find((s) => (s.layer === t.layer || (t.layer === "DIFF" && s.layer === "POLY")) && s.role !== "keepout" && overlaps(s, t) && (t.layer === "DIFF" || s.net !== net));
+    if (hit)
+      throw new Error(`The tap would land on ${LAYER[hit.layer].label}${hit.net ? ` of net ${hit.net}` : ""}${hit.device ? ` (${hit.device})` : ""}. Place it in a free spot, at least the diffusion spacing from other shapes.`);
+  }
+  if (kind === "substrate") {
+    const diff = bboxOf(shapes.filter((s) => s.layer === "DIFF"));
+    const w = flat.shapes.find((s) => s.layer === "NWELL" && overlaps(s, diff));
+    if (w) throw new Error("A substrate tap goes outside every N-well, and this one overlaps a well. Move it clear of the well.");
+  }
+  const nw = kind === "well" ? wellFor(layout, flat, shapes, net, well) : null;
+  const added = nw ? [nw, ...shapes] : shapes;
+  return { layout: withUpdatedBounds(layout, [...layout.shapes, ...added]), added: added.map((s) => s.id), kind, net, wellAdded: !!nw };
+}
+
+export interface BodyTapsResult {
+  layout: LayoutCell;
+  /** The taps placed, one or more per device. */
+  placed: { device: string; kind: TapKind; net: string; at: Pt; wellAdded: boolean; shapes: string[] }[];
+  /** Devices left without a tap within reach, each with why and what to do. */
+  skipped: { device: string; why: string }[];
+}
+
+const farArea = (vs: { bbox: Box }[]) => vs.reduce((a, v) => a + (v.bbox.x2 - v.bbox.x1) * (v.bbox.y2 - v.bbox.y1) + 1, 0);
+const violationKey = (v: { rule: string; layer: string; bbox: Box }) => `${v.rule}|${v.layer}|${v.bbox.x1},${v.bbox.y1},${v.bbox.x2},${v.bbox.y2}`;
+
+/**
+ * Places a tap beside every MOS device whose body has no tie within the tap distance (the
+ * built-in DRC's tap-distance rule): a substrate tap beside an NMOS, an N-well tap inside a
+ * PMOS's well (the well stretched out to it when the tap sits beside it), each on the device's
+ * bulk net, in a spot clear of other shapes by their spacing and checked with the built-in DRC
+ * so it adds no violation. The taps are not wired: the ratsnest shows them, and `routeOpenNets`
+ * or the assisted router joins them to their nets. `devices` limits it to those instances.
+ */
+export function addBodyTaps(layout: LayoutCell, opts: { devices?: string[] } = {}): BodyTapsResult {
+  const placed: BodyTapsResult["placed"] = [];
+  const skipped: BodyTapsResult["skipped"] = [];
+  const g = gridNm(layout);
+  const lam = layout.lambda;
+  const want = opts.devices?.length ? new Set(opts.devices.map((d) => d.toLowerCase())) : null;
+  const shapeDevice = new Map(layout.shapes.filter((s) => s.device).map((s) => [s.id, s.device!]));
+  const needing = new Set<string>();
+  for (const v of runDrc(layout)) if (v.rule === "tap-distance") for (const id of v.shapes ?? []) {
+    const d = shapeDevice.get(id);
+    if (d) needing.add(d);
+  }
+  const far = (L: LayoutCell, dev: { id: string; bbox: Box }) =>
+    runDrc(L, L.rules, { region: dev.bbox }).filter((v) => v.rule === "tap-distance" && (v.shapes ?? []).some((id) => shapeDevice.get(id) === dev.id));
+  for (const dev of layout.devices) {
+    if (!needing.has(dev.id) || (want && !want.has(dev.id.toLowerCase()))) continue;
+    if (dev.kind !== "nmos" && dev.kind !== "pmos") {
+      skipped.push({ device: dev.id, why: `${dev.id} is a ${dev.kind}, not a transistor; Add body taps only ties MOS bodies. Place a tap beside it with the Tap tool.` });
+      continue;
+    }
+    const net = bulkNet(dev);
+    if (!net) {
+      skipped.push({ device: dev.id, why: `${dev.id} has no bulk net in the layout. Update the layout from the schematic, or place a tap by hand with the Tap tool and give it a net.` });
+      continue;
+    }
+    const kind: TapKind = dev.kind === "pmos" ? "well" : "substrate";
+    let rest = far(layout, dev);
+    for (let round = 0; rest.length && round < 8; round++) {
+      const flat = flattenLayout(layout);
+      const diffs = layout.shapes.filter((s) => s.device === dev.id && s.layer === "DIFF" && s.role !== "tap" && s.role !== "guard");
+      const D = diffs.length ? bboxOf(diffs) : dev.bbox;
+      const well = kind === "well" ? flat.shapes.find((s) => s.layer === "NWELL" && centreIn(D, s)) : undefined;
+      const fb = bboxOf(rest.map((v) => v.bbox));
+      const fx = snapTo((fb.x1 + fb.x2) / 2, g), fy = snapTo((fb.y1 + fb.y2) / 2, g);
+      // Beside the far part of the diffusion: below, above, left, right, stepping out.
+      const spots: Pt[] = [];
+      for (let k = 0; k < 16; k++) {
+        const o = 4 * lam + k * 2 * lam;
+        spots.push({ x: fx, y: snapTo(D.y1 - o, g) }, { x: fx, y: snapTo(D.y2 + o, g) }, { x: snapTo(D.x1 - o, g), y: fy }, { x: snapTo(D.x2 + o, g), y: fy });
+      }
+      let done = false;
+      for (const p of spots) {
+        const shapes = tapShapes(layout, kind, net, p);
+        const nw = kind === "well" ? wellFor(layout, flat, shapes, net, well) : null;
+        // Same-layer clearance from everything drawn, before the slower DRC check.
+        const blocked = shapes.some((t) => {
+          if (LAYER[t.layer].kind === "implant") return false;
+          const sp = Math.max(layout.rules.minSpacing[t.layer] ?? 2 * lam, t.layer === "DIFF" ? 3 * lam : 0);
+          const gb = growBox(t, sp);
+          return flat.shapes.some((s) => (s.layer === t.layer || (t.layer === "DIFF" && s.layer === "POLY")) && s.role !== "keepout" && overlaps(s, gb));
+        });
+        if (blocked) continue;
+        if (kind === "substrate") {
+          const diff = bboxOf(shapes.filter((s) => s.layer === "DIFF"));
+          if (flat.shapes.some((s) => s.layer === "NWELL" && overlaps(s, diff))) continue;
+        }
+        const added = nw ? [nw, ...shapes] : shapes;
+        const region = bboxOf(added);
+        const before = new Set(runDrc(layout, layout.rules, { region }).filter((v) => v.rule !== "tap-distance").map(violationKey));
+        const next = withUpdatedBounds(layout, [...layout.shapes, ...added]);
+        if (runDrc(next, next.rules, { region }).some((v) => v.rule !== "tap-distance" && !before.has(violationKey(v)))) continue;
+        const left = far(next, dev);
+        // Kept only when it brings some of the far diffusion within reach.
+        if (farArea(left) >= farArea(rest)) continue;
+        layout = next;
+        placed.push({ device: dev.id, kind, net, at: p, wellAdded: !!nw, shapes: added.map((s) => s.id) });
+        rest = left;
+        done = true;
+        break;
+      }
+      if (!done) break;
+    }
+    if (rest.length)
+      skipped.push({
+        device: dev.id,
+        why: `No free spot within reach of ${dev.id}'s diffusion for ${kind === "well" ? "an N-well" : "a substrate"} tap on ${net}. Move its neighbours apart (at least the diffusion spacing) and run Add body taps again, or place one by hand with the Tap tool.`,
+      });
+  }
+  return { layout, placed, skipped };
 }

@@ -726,6 +726,21 @@ export function drawLayout(c: HTMLCanvasElement, frame: LayoutFrame) {
     g.restore();
   }
 
+  // A tap row being dragged: its run, the longer way from where the drag started
+  if (drag?.kind === "tap" && (drag.a.x !== drag.b.x || drag.a.y !== drag.b.y)) {
+    const a = toScreen(view, drag.a.x, drag.a.y), b = toScreen(view, drag.b.x, drag.b.y);
+    g.save();
+    g.strokeStyle = palette.select;
+    g.lineWidth = 6;
+    g.globalAlpha = 0.35;
+    g.lineCap = "round";
+    g.beginPath();
+    g.moveTo(a.x, a.y);
+    g.lineTo(b.x, b.y);
+    g.stroke();
+    g.restore();
+  }
+
   // Chop box and pin box being dragged
   if (drag?.kind === "chop" || drag?.kind === "pinbox") {
     const a = toScreen(view, drag.x, drag.y), b = toScreen(view, drag.cx, drag.cy);

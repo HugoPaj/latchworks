@@ -216,7 +216,7 @@ test("pad plans that cannot be built are refused with what to do", () => {
     [[...ok, { kind: "input", side: "S" }], {}, /needs a core net on its pin "p2c"/],
     [[...ok, { kind: "input", side: "S", net: "nope" }], {}, /no port "nope".*Pick one of its ports/],
     [ok, { die: { width: 500_000, height: 500_000 } }, /too small.*at least/],
-    [ok, { die: { width: 1_000_500, height: 1_000_000 } }, /multiple of 1 µm/],
+    [ok, { die: { width: 1_100_500, height: 1_100_000 } }, /multiple of 1 µm/],
   ];
   for (const [pads, opts, re] of fails) assert.throws(() => generatePadRing(core, ihp, { pads, ...opts }), re);
   // A core whose `in` pin can only be left downward: its pad cannot sit on the top side.
@@ -226,8 +226,8 @@ test("pad plans that cannot be built are refused with what to do", () => {
   assert.ok(suggestPads(blocked, ihp).some((p) => p.net === "in" && p.side === "S"), "the suggestion puts it below");
   assert.throws(() => generatePadRing(generatePadRing(core, ihp, { pads: ok }).layout, ihp, { pads: ok }), /already a chip.*Remove its pad ring first/);
   // A larger die is accepted as given, and more pads per side are spread along it.
-  const big = generatePadRing(core, ihp, { pads: [...ok, { kind: "analog", side: "N", net: "in" }, { kind: "vdd", side: "W" }], die: { width: 1_000_000, height: 1_000_000 } });
-  assert.deepEqual(big.die, { x1: 0, y1: 0, x2: 1_000_000, y2: 1_000_000 });
+  const big = generatePadRing(core, ihp, { pads: [...ok, { kind: "analog", side: "N", net: "in" }, { kind: "vdd", side: "W" }], die: { width: 1_100_000, height: 1_100_000 } });
+  assert.deepEqual(big.die, { x1: 0, y1: 0, x2: 1_100_000, y2: 1_100_000 });
   assert.deepEqual(runDrc(big.layout).map((v) => v.message), []);
   assert.deepEqual(checkChipRing(big.layout), []);
 });

@@ -3,7 +3,9 @@
 // a device (undo / redo), routes with an automatic via, draws a rectangle, a polygon and a
 // path, places a via stack, area-selects and arrays it, aligns, distributes and stretches
 // shapes, makes a DRC error and zooms to it from the DRC list, then runs LVS, extracts
-// parasitics and exports GDSII (read back and checked against the PDK's layer map).
+// parasitics and exports GDSII (read back and checked against the PDK's layer map). Then the
+// Tap tool places a tap and a tap row, and on a layout generated without body ties, Add body
+// taps and Route open nets make it DRC- and LVS-clean.
 // Needs `npm run dev` and `npm run backend`.
 //
 //   PDK_CARD="GF180MCU" node test/layout.e2e.ts [screenshot-dir]
@@ -347,6 +349,63 @@ for (const layer of ["MET2", "MET3", "VIA1"] as LayerName[]) {
   assert.ok(shapesOn(mask.gds) >= n, `${layer} written as ${mask.name} ${mask.gds.join("/")}: ${shapesOn(mask.gds)} of ${n}`);
 }
 await shot("6-done");
+
+// ---------- taps: the Tap tool (T) places one with a click and a row with a drag ----------
+
+await page.keyboard.press("f");
+await page.mouse.move(canvas.x + canvas.width / 2, canvas.y + canvas.height / 2);
+await page.mouse.wheel(0, 700);
+await page.waitForTimeout(100);
+const tv = (await page.evaluate("window.latchworksLayoutView()")) as { scale: number; ox: number; oy: number };
+const lowest = (tv.oy - canvas.height) / tv.scale;
+const tapY = Math.round((final.bbox.y1 - 3 * um) / g) * g;
+assert.ok(tapY - 4 * um > lowest, "room below the cell for the taps");
+await page.keyboard.press("t");
+assert.equal(await S<string>("(s) => s.tool"), "tap");
+let steps = await history();
+before = await layout();
+await lclick(final.bbox.x1 + 2 * um, tapY);
+added = await addedSince(before);
+assert.ok(added.some((s) => s.layer === "DIFF" && s.role === "tap" && s.net === "0"), "a substrate tap on the NMOS bulk");
+onGrid(g, added);
+assert.equal(await history(), steps + 1, "one undo step");
+await expectClean("a tap");
+before = await layout();
+await ldrag({ x: final.bbox.x1 + 2 * um, y: tapY - 3 * um }, { x: final.bbox.x1 + 7 * um, y: tapY - 3 * um - 200 });
+added = await addedSince(before);
+const tapRow = added.filter((s) => s.layer === "DIFF");
+assert.equal(tapRow.length, 1);
+assert.ok(tapRow[0].x2 - tapRow[0].x1 > 4 * um, "a horizontal row of taps");
+assert.ok(added.filter((s) => s.layer === "CONT").length >= 5, "contacts along the row");
+await expectClean("a tap row");
+await shot("7-taps");
+
+// ---------- Add body taps and Route open nets on a layout generated without body ties ----------
+
+await page.evaluate(`window.latchworks.layoutActions.setGen({ bodyTies: false })`);
+await ribbon("Layout", "lay-generate");
+await page.waitForFunction(`window.latchworks.useLayout.getState().layouts[window.latchworks.useApp.getState().cellId].shapes.every((s) => s.role !== "tap")`);
+assert.ok((await drcList()).some((m) => /tap/.test(m)), "bare transistors break the tap distance");
+const insertMenu = async (id: string) => {
+  await page.locator(".rb-tab", { hasText: /^Layout$/ }).click();
+  await page.locator('.rb-btn', { hasText: /^Insert/ }).first().click();
+  await page.locator(`[data-tut-id="rb-${id}"]`).click();
+};
+steps = await history();
+await insertMenu("lay-body-taps");
+await page.waitForFunction(`window.latchworks.useLayout.getState().layouts[window.latchworks.useApp.getState().cellId].shapes.filter((s) => s.layer === "DIFF" && s.role === "tap").length === 2`);
+assert.equal(await history(), steps + 1, "Add body taps is one undo step");
+await expectClean("body taps");
+steps = await history();
+await insertMenu("lay-route-open");
+await page.waitForFunction(`(window.latchworks.useLayout.getState().past[window.latchworks.useApp.getState().cellId] ?? []).length === ${steps + 1}`);
+await expectClean("body taps routed");
+await ribbon("Verify", "lay-lvs");
+await page.waitForFunction(`!!window.latchworks.useLayout.getState().lvs`);
+const tappedLvs = await S<{ clean: boolean; summary: string }>("(s) => s.lvs");
+assert.ok(tappedLvs.clean, `LVS after body taps: ${tappedLvs.summary}`);
+await page.evaluate(`window.latchworks.layoutActions.setGen({ bodyTies: true })`);
+await shot("8-body-taps");
 
 // ---------- ideal parts inside the cell: LVS is incomplete, and says what to do ----------
 

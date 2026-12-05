@@ -1,0 +1,32 @@
+/* The Tcl console (ui/TclConsole.tsx): an output log over a script editor, both in a fixed-width face. */
+.tcl-console { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.tcl-console .tcl-out,
+.tcl-console .tcl-in {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.tcl-console .tcl-out { height: 220px; overflow: auto; padding: 8px 10px; background: var(--sheet); color: var(--ink); user-select: text; }
+.tcl-console .tcl-line { white-space: pre-wrap; overflow-wrap: anywhere; }
+.tcl-console .tcl-line.in { color: var(--ink-dim); }
+.tcl-console .tcl-line.err { color: var(--error); }
+.tcl-console .tcl-line.info { color: var(--ink-dim); }
+.tcl-console .tcl-in { resize: vertical; min-height: 120px; padding: 8px 10px; background: var(--field); color: var(--ink); outline: none; }
+.tcl-console .tcl-in:focus { border-color: var(--accent); box-shadow: var(--ring); }
+.tcl-console .tcl-files { max-height: 140px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+.tcl-console .tcl-file { display: flex; align-items: center; gap: 8px; padding: 4px 6px 4px 10px; border-top: 1px solid var(--line); }
+.tcl-console .tcl-file:first-child { border-top: 0; }
+.tcl-console .tcl-file-name { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 12px; }
+/* Docked under the layout canvas (.si-console): a header row, then script | output | files side by side. */
+.si-console { flex: none; min-height: 0; display: flex; border-top: 1px solid var(--line); background: var(--shell); }
+.tcl-console.docked { flex: 1; min-height: 0; gap: 0; }
+.tcl-console.docked .tcl-head { flex: none; display: flex; align-items: center; gap: 6px; padding: 6px 8px 6px 12px; font-size: 12.5px; }
+.tcl-console.docked .tcl-head b { font-weight: 600; margin-right: 6px; }
+.tcl-console.docked .tcl-head .spacer { flex: 1; }
+.tcl-console.docked .tcl-head button { display: inline-flex; align-items: center; gap: 5px; }
+.tcl-console.docked .tcl-body { flex: 1; min-height: 0; display: flex; gap: 8px; padding: 0 8px 8px; }
+.tcl-console.docked .tcl-in { flex: 1 1 0; min-width: 200px; min-height: 0; resize: none; }
+.tcl-console.docked .tcl-out { flex: 1.2 1 0; min-width: 200px; height: auto; }
+.tcl-console.docked .tcl-files { flex: 0 0 240px; max-height: none; align-self: stretch; }

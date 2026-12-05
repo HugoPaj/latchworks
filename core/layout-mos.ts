@@ -37,6 +37,13 @@ function sideEnc(rules: DrcRules, inner: LayerName, outer: LayerName, least: num
   return ceilGrid(v, rules.grid && rules.grid > 0 ? rules.grid : 5);
 }
 
+/**
+ * Diffusion not shared between transistors: "devices" gives every transistor of a strip its own
+ * island (a matched pair's two devices apart), "fingers" every finger its own island. Islands sit
+ * at the diffusion spacing, each region fully contacted; the strip's metal still joins a net's regions.
+ */
+export type DiffusionSplit = "devices" | "fingers";
+
 /** A guard ring's second ring: a ring of the other type (an N-well ring around an NMOS, a substrate ring around a PMOS's well) on `net`. */
 export interface OuterRing {
   net: string;
@@ -187,7 +194,7 @@ export const wellDiffusion = (g: Builder, bulk: string) => bboxOf(g.shapes.filte
  * sits on an island of its own at the diffusion spacing, with a tie beside it. Each dummy gate
  * is contacted above the diffusion and joined to its diffusion by a metal-1 plate.
  */
-export function mosStrip(rules: DrcRules, specs: MosSpec[], order: number[], opts: { dummies: boolean; guard: boolean; gateOrder?: string[]; tie?: boolean; doubleGate?: boolean; outerRing?: OuterRing }): Unit {
+export function mosStrip(rules: DrcRules, specs: MosSpec[], order: number[], opts: { dummies: boolean; guard: boolean; gateOrder?: string[]; tie?: boolean; doubleGate?: boolean; outerRing?: OuterRing; split?: DiffusionSplit }): Unit {
   const first = specs[0];
   const lam = rules.lambda;
   const grid = rules.grid && rules.grid > 0 ? rules.grid : 5;
@@ -219,11 +226,12 @@ export function mosStrip(rules: DrcRules, specs: MosSpec[], order: number[], opt
     const sp = specs[i];
     const last = cur?.regions[cur.regions.length - 1];
     const sameDev = k > 0 && order[k - 1] === i;
-    if (!cur || (opts.gateOrder ? !sameDev : last !== sp.s && last !== sp.d)) {
+    if (!cur || opts.split === "fingers" || (opts.gateOrder || opts.split === "devices" ? !sameDev : last !== sp.s && last !== sp.d)) {
       // Look ahead: start the island on the terminal the next finger cannot share, so they share
       // the other. A matched group (a modgen, `gateOrder`) only shares diffusion within runs of
-      // the same device, keeping diffusion breaks symmetric around the center.
-      const nx = k + 1 < order.length && !opts.gateOrder ? specs[order[k + 1]] : undefined;
+      // the same device, keeping diffusion breaks symmetric around the center; `split` breaks it
+      // between devices, or between every finger.
+      const nx = k + 1 < order.length && !opts.gateOrder && !opts.split ? specs[order[k + 1]] : undefined;
       const fits = (end: string) => !nx || end === nx.s || end === nx.d;
       cur = { regions: [!fits(sp.d) && fits(sp.s) ? sp.d : sp.s], fingers: [] };
       islands.push(cur);
@@ -235,12 +243,12 @@ export function mosStrip(rules: DrcRules, specs: MosSpec[], order: number[], opt
   // Dummy fingers (-1) at both ends: on the end region's diffusion when it is the bulk, else on an island of their own.
   if (dummies) {
     const a = islands[0];
-    if (a.regions[0] === bulk) {
+    if (a.regions[0] === bulk && !opts.split) {
       a.regions.unshift(bulk);
       a.fingers.unshift(-1);
     } else islands.unshift({ regions: [bulk, bulk], fingers: [-1], dummy: true });
     const b = islands[islands.length - 1];
-    if (!b.dummy && b.regions[b.regions.length - 1] === bulk) {
+    if (!b.dummy && !opts.split && b.regions[b.regions.length - 1] === bulk) {
       b.regions.push(bulk);
       b.fingers.push(-1);
     } else islands.push({ regions: [bulk, bulk], fingers: [-1], dummy: true });

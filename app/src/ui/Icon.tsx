@@ -141,6 +141,7 @@ const TOOL = {
   unfill: "M4 4h16v16H4zM7 7l10 10",
   density: "M3 20h18M5 20v-7M9.5 20V6M14 20v-9M18.5 20V9M3 9h18",
   antenna: "M12 21V10M12 10L6 3M12 10l6-7M12 10V3M8 21h8",
+  tap: "M3 8h18v8H3zM6.5 10.5h3v3h-3zM14.5 10.5h3v3h-3zM12 16v5M8 21h8",
 } as const;
 
 export type IconName = keyof typeof SMALL | keyof typeof TOOL;

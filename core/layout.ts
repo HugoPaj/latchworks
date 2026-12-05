@@ -50,7 +50,7 @@ export * from "./layout-gds.ts";
 export * from "./foundry-cells.ts";
 
 export { TIE_REACH_USE, tieShapes } from "./layout-pcell.ts";
-export { buildUnits, generateLayoutFromCell, type Floorplan, type GenerateOptions, type PinEdge } from "./layout-generate.ts";
+export { buildUnits, generateLayoutFromCell, type Floorplan, type GenerateOptions, type PinEdge, type Wiring } from "./layout-generate.ts";
 export { modgenOrder, modgenRows, mosFolded, mosModgen, mosModgenProblem, mosRows } from "./layout-modgen.ts";
 export * from "./layout-constraints.ts";
 export { abutInstances, deviceAccesses, diffLayoutAgainstSource, regenerateDevice, updateLayoutFromSource, type EcoDiff, type EcoNetChange, type EcoOptions, type EcoParamChange, type EcoSummary } from "./layout-eco.ts";

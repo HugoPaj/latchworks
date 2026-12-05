@@ -24,7 +24,7 @@ import {
   type MatchedGroupConstraint,
 } from "./layout-types.ts";
 import { bboxOf, ceil5, contains, grow, overlaps, refBounds, SpatialIndex, touches } from "./layout-spatial.ts";
-import { blockNets, blockUnit, buildUnits, downColumnShapes, landingHeight, putUnit, trackOverhang, wellGapBetween, type GenerateOptions, type Placement, type PlacedColumn } from "./layout-generate.ts";
+import { blockNets, blockUnit, buildUnits, wiringOf, downColumnShapes, landingHeight, putUnit, trackOverhang, wellGapBetween, type GenerateOptions, type Placement, type PlacedColumn } from "./layout-generate.ts";
 import type { Unit } from "./layout-pcell.ts";
 import { instanceGroup, moveLayoutInstance, withUpdatedBounds } from "./layout-instance.ts";
 import { runDrc } from "./layout-drc.ts";
@@ -407,8 +407,8 @@ function putInto(layout: LayoutCell, u: Unit, dx: number, dy: number, flipY: boo
   putUnit(out, u, dx, dy, flipY);
   out.shapes.push(...(wellBridges(layout, u, dx, dy, flipY, false) ?? []));
   const terminals: LayoutTerminal[] = [];
-  for (const c of out.columns) for (const p of c.pins) terminals.push({ device: p.device, pin: p.pin, net: c.net, x: (c.x1 + c.x2) / 2, y: c.ay, layer: "MET2" });
-  const labels: LayoutLabel[] = out.columns.map((c) => ({ text: c.net, layer: "MET2", x: (c.x1 + c.x2) / 2, y: c.down ? c.ay + 2 * lam : c.ay - 2 * lam }));
+  for (const c of out.columns) for (const p of c.pins) terminals.push({ device: p.device, pin: p.pin, net: c.net, x: (c.x1 + c.x2) / 2, y: c.at ?? c.ay, layer: "MET2" });
+  const labels: LayoutLabel[] = out.columns.map((c) => ({ text: c.net, layer: "MET2", x: (c.x1 + c.x2) / 2, y: c.at ?? (c.down ? c.ay + 2 * lam : c.ay - 2 * lam) }));
   const devices = [...layout.devices];
   for (const d of out.devices) {
     const i = devices.findIndex((e) => e.id === d.id);
@@ -461,6 +461,8 @@ function repairPinsAndLabels(layout: LayoutCell, ports: string[]): LayoutCell {
     if (!t) return null;
     const a = deviceAccesses(layout, new Set([t.device])).find((x) => x.net === net && t.x >= x.x1 && t.x <= x.x2);
     if (!a) return null;
+    // A devices-only terminal sits in the middle of its metal-2 pad, no riser under it.
+    if (!layout.shapes.some((s) => s.layer === "MET2" && s.role === "riser" && t.x > s.x1 && t.x < s.x2 && (s.y1 === t.y || s.y2 === t.y))) return { name: net, net, layer: "MET2", x1: a.x1, y1: t.y - 2 * lam, x2: a.x2, y2: t.y + 2 * lam };
     return a.down ? { name: net, net, layer: "MET2", x1: a.x1, y1: a.ay, x2: a.x2, y2: a.ay + 4 * lam } : { name: net, net, layer: "MET2", x1: a.x1, y1: a.ay - 4 * lam, x2: a.x2, y2: a.ay };
   };
   const pins: LayoutPin[] = [];
@@ -540,7 +542,10 @@ export function updateLayoutFromSource(circuit: Circuit, layout: LayoutCell, env
   if (diff.inSync && !force.length) return { layout, summary, diff };
   const constraints = opts.layoutConstraints ?? layout.layoutConstraints ?? [];
   const genOpts: GenerateOptions = { ...opts, layoutConstraints: constraints };
-  const route = opts.route ?? true;
+  const wiring = wiringOf(opts);
+  const route = wiring === "full";
+  // Devices only: redrawn devices keep their own box's place, new ones go on the generator's access edge (y = 0), nothing joined.
+  const bare = wiring === "devices-only";
   let L = layout;
   const unrouted = new Set<string>();
   const join = (cols: Access[]) => {
@@ -588,7 +593,7 @@ export function updateLayoutFromSource(circuit: Circuit, layout: LayoutCell, env
     L = removeDevices(L, idSet);
     for (const u of built.units) {
       const bb = bboxOf(u.shapes);
-      const dy = flipY ? ay + u.yMax : ay - u.yMax;
+      const dy = bare ? anchor.y1 - bb.y1 : flipY ? ay + u.yMax : ay - u.yMax;
       let dx = anchor.x1 - bb.x1;
       const ids2 = [...new Set(u.devices.map((d) => d.id))];
       const apart = ids2.some((d) => constraints.some((c) => c.kind === "device" && c.device === d && c.isolatedWell));
@@ -596,7 +601,7 @@ export function updateLayoutFromSource(circuit: Circuit, layout: LayoutCell, env
         dx = freeX(L, u) - bb.x1;
         summary.relocated.push(...ids2);
         const placedFlip = false;
-        const dyFree = mainAccessY(L) - u.yMax;
+        const dyFree = (bare ? 0 : mainAccessY(L)) - u.yMax;
         const put = putInto(L, u, dx, dyFree, placedFlip);
         L = put.layout;
         join(put.columns);
@@ -637,7 +642,7 @@ export function updateLayoutFromSource(circuit: Circuit, layout: LayoutCell, env
         else L = { ...L, library: { ...(L.library ?? {}), [u.ref.cell]: built.library[u.ref.cell] } };
       }
       const bb = bboxOf(u.shapes);
-      const put = putInto(L, u, freeX(L, u) - bb.x1, mainAccessY(L) - u.yMax, false);
+      const put = putInto(L, u, freeX(L, u) - bb.x1, (bare ? 0 : mainAccessY(L)) - u.yMax, false);
       L = put.layout;
       join(put.columns);
       summary.added.push(u.ref?.id ?? u.devices[0]?.id ?? "?");
@@ -721,25 +726,37 @@ export function abutInstances(layout: LayoutCell, a: string, b: string): { layou
     const mini: LayoutCell = { ...layout, shapes, refs: undefined, library: undefined, pins: [], labels: [], devices: layout.devices.filter((d) => grpA.ids.has(d.id) || grpB.ids.has(d.id)) };
     return runDrc(mini).length === 0;
   };
-  // The closest gap, in lambda steps, at which the two are clean together.
+  // The closest gap, in lambda steps, at which the two are clean together, and the whole cell,
+  // rewired to its channel, has no more findings than before (a moved riser can land a notch away
+  // from a neighbour's on the same net).
   const limit = Math.max(start, ceil5(layout.rules.minSpacing.NWELL ?? 0)) + 10 * lam;
-  let gap = -1;
-  for (let g = 0; g <= limit; g += lam) if (cleanAt(g)) {
-    gap = g;
-    break;
+  const baseline = runDrc(layout).length;
+  let inWayAt: LayoutDevice[] = [];
+  const build = (gap: number): LayoutCell | null => {
+    const dx = place(gap);
+    const target = { x1: B.bbox.x1 + dx, y1: B.bbox.y1 + dy, x2: B.bbox.x2 + dx, y2: B.bbox.y2 + dy };
+    const inWay = layout.devices.filter((d) => !grpA.ids.has(d.id) && !grpB.ids.has(d.id) && overlaps(grow(target, 10 * lam - 1), d.bbox));
+    if (inWay.length) {
+      inWayAt = inWay;
+      return null;
+    }
+    let L = detach(layout, accB);
+    L = moveLayoutInstance(L, b, dx, dy, { gridUm: (layout.rules.grid ?? 5) / 1000 });
+    L = { ...L, shapes: [...L.shapes, ...bridges(gap)] };
+    for (const c of deviceAccesses(L, grpB.ids)) L = attach(L, c).layout;
+    return L;
+  };
+  let gap = -1, L: LayoutCell | null = null, firstClean = -1;
+  for (let g = 0; g <= limit && !L; g += lam) {
+    if (!cleanAt(g)) continue;
+    if (firstClean < 0) firstClean = g;
+    const built = build(g);
+    if (built && runDrc(built).length <= baseline) [gap, L] = [g, built];
   }
-  if (gap < 0) throw new Error(`${b} cannot sit beside ${a} cleanly. Move it by hand and check DRC.`);
-  const dx = place(gap);
-  const target = { x1: B.bbox.x1 + dx, y1: B.bbox.y1 + dy, x2: B.bbox.x2 + dx, y2: B.bbox.y2 + dy };
-  const inWay = layout.devices.filter((d) => !grpA.ids.has(d.id) && !grpB.ids.has(d.id) && overlaps(grow(target, 10 * lam - 1), d.bbox));
-  if (inWay.length) throw new Error(`${inWay.map((d) => d.id).join(", ")} ${inWay.length > 1 ? "are" : "is"} in the way beside ${a}. Move ${inWay.length > 1 ? "them" : "it"} first, then abut.`);
-  let L = detach(layout, accB);
-  L = moveLayoutInstance(L, b, dx, dy, { gridUm: (layout.rules.grid ?? 5) / 1000 });
-  L = { ...L, shapes: [...L.shapes, ...bridges(gap)] };
-  const moved = deviceAccesses(L, grpB.ids);
-  for (const c of moved) {
-    const r = attach(L, c);
-    L = r.layout;
+  if (!L) {
+    if (inWayAt.length) throw new Error(`${inWayAt.map((d) => d.id).join(", ")} ${inWayAt.length > 1 ? "are" : "is"} in the way beside ${a}. Move ${inWayAt.length > 1 ? "them" : "it"} first, then abut.`);
+    if (firstClean < 0) throw new Error(`${b} cannot sit beside ${a} cleanly. Move it by hand and check DRC.`);
+    throw new Error(`${b} sits beside ${a} cleanly, but its wiring to the channel would then break a rule at every gap tried. Move it by hand and check DRC.`);
   }
   L = repairPinsAndLabels(L, L.ports);
   return { layout: withUpdatedBounds(L, L.shapes), gap };

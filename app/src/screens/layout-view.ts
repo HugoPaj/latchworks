@@ -73,6 +73,8 @@ export type DragState =
   | { kind: "movePin"; pin: { kind: "pin" | "label"; index: number }; x0: number; y0: number; dx: number; dy: number; moved: boolean }
   | { kind: "rect"; x: number; y: number; cx: number; cy: number }
   | { kind: "ruler"; a: LayoutPt; b: LayoutPt }
+  /** The Tap tool: a click places one tap at `a`, a drag a row from `a` along the longer way to `b`. */
+  | { kind: "tap"; a: LayoutPt; b: LayoutPt; sx: number; sy: number }
   | { kind: "area"; a: LayoutPt; b: LayoutPt; add: boolean; sx: number; sy: number; moved: boolean }
   | { kind: "zoombox"; a: LayoutPt; b: LayoutPt }
   | { kind: "stretch"; ids: string[]; edge: Edge; x0: number; y0: number; d: number }
@@ -86,6 +88,7 @@ export const TOOL_HINT: Partial<Record<LayoutTool, (layer: LayerName, d: LayoutD
   polygon: (l) => `Polygon (${LAYER[l].label}): click corners · Enter or dbl-click closes · Backspace undoes`,
   path: (l, d) => `Path (${LAYER[l].label}, ${d.pathScale}× min W): click points · Enter or dbl-click ends`,
   via: (_l, d) => `Via (${LAYER[d.viaFrom].label} → ${LAYER[d.viaTo].label}): click to place stack`,
+  tap: () => "Tap: click for one tap, drag for a row · substrate outside an N-well, well tap inside",
   stretch: () => "Stretch: drag an edge of selected shapes",
   chop: () => "Chop: drag box across selected shapes (Shift+M merges)",
   pin: (l) => `Pin (${LAYER[l].label}): drag pin box or click pin to select`,

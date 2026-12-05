@@ -367,7 +367,9 @@ for (const id of ids) {
   const circuit = blocks(pdk);
   const layout = generateLayoutFromCell(circuit, { pdk }, { ports: circuit.ports, name: "blocks" });
   // X2 turned a quarter and mirrored: unwired (and without the parent's pins, which stay where X2 was), so for DRC only.
-  const turned = flipRef(rotateRef({ ...layout, pins: [], ports: [] }, "X2"), "X2", "y");
+  // Turned in place, it needs room beside it: in the schematic's order nothing of the parent's is that close.
+  const spaced = generateLayoutFromCell(circuit, { pdk }, { ports: circuit.ports, name: "blocks", placement: "schematic" });
+  const turned = flipRef(rotateRef({ ...spaced, pins: [], ports: [] }, "X2"), "X2", "y");
   for (const c of signoffChecks(pdk).filter((c) => c.kind === "drc" || c.kind === "lvs")) {
     const absent = c.tools.filter((t) => !toolPath(t));
     test(`[${id}] ${c.title}: a layout with placed sub-cells is clean${c.kind === "drc" ? ", also with one turned and mirrored" : ""}`, { skip: absent.length && !required ? `${absent.join(", ")} not installed` : false, timeout: 900_000 }, () => {

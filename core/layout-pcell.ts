@@ -25,6 +25,11 @@ export interface Column {
   x2: number;
   /** Bottom of the riser; it is extended up to the unit's access edge. */
   y1: number;
+  /**
+   * Devices-only wiring (`bareUnit`): the riser is gone and the column is reached on the metal-2
+   * pad at its foot; this is the pad's centre (y), where its terminal, label and pin go.
+   */
+  at?: number;
 }
 
 export interface Unit {

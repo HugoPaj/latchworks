@@ -11,6 +11,7 @@ export const LAYOUT_TOOLS = new Set([
   "polygon",
   "path",
   "via",
+  "tap",
   "stretch",
   "chop",
   "pin",

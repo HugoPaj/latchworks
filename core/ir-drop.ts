@@ -12,7 +12,7 @@
 // point, so pass `deviceCurrents` taken from a transient for those; the analog lint says so when
 // such a circuit draws almost nothing at DC. Pure: runs in the UI and in Node.
 
-import { extractLayout, flattenLayout, runLvs, type Box, type LayerName, type LayoutCell, type LayoutEnv } from "./layout.ts";
+import { extractLayout, flatDeviceInstances, flattenLayout, runLvs, type Box, type LayerName, type LayoutCell, type LayoutEnv } from "./layout.ts";
 import { resolveValue, type Circuit, type SourceInstance } from "./netlist.ts";
 import type { Pdk } from "./pdk.ts";
 import type { ParasiticTech } from "./pex.ts";
@@ -299,6 +299,17 @@ export function irDrop(circuit: Circuit, layout: LayoutCell, env: LayoutEnv, opt
   const ex = extractLayout(layout);
   const lvs = runLvs(circuit, layout, env);
   const schOf = new Map(lvs.matchedDevices.map((m) => [m.layout, m.schematic]));
+  // A transistor's source and drain are one diffusion to the extraction, which names them by
+  // where they lie (a mirrored device swaps them): the schematic says which is which.
+  const schConn = new Map(flatDeviceInstances(circuit).map((d) => [normPath(d.id), d.conn]));
+  const sdRole = (sch: string | undefined, role: string, names: Set<string>) => {
+    if (role !== "source" && role !== "drain") return role;
+    const conn = sch !== undefined ? schConn.get(normPath(sch)) : undefined;
+    if (!conn) return role;
+    const on = (re: RegExp) => Object.entries(conn).some(([pin, n]) => re.test(pin) && names.has(lc(n)));
+    const s = on(/^s(ource)?$/i), d = on(/^d(rain)?$/i);
+    return s && !d ? "source" : d && !s ? "drain" : role;
+  };
   const currents = new Map(Object.entries(opts.deviceCurrents).map(([k, v]) => [normPath(k), v]));
   const supplies = opts.supplies ?? supplyVoltages(circuit, env.pdk);
   const groundAliases = new Set([lc(circuit.ground), "0", "gnd", "vss"]);
@@ -332,7 +343,7 @@ export function irDrop(circuit: Circuit, layout: LayoutCell, env: LayoutEnv, opt
       const sch = schOf.get(d.id) ?? d.tag;
       const i = sch !== undefined ? currents.get(normPath(sch)) : undefined;
       if (!i) continue;
-      for (const [role] of roles) loads.push({ device: sch!, role, box: d.bbox, current: i / roles.length });
+      for (const [role] of roles) loads.push({ device: sch!, role: sdRole(sch, role, names), box: d.bbox, current: i / roles.length });
     }
     // Every conductor of the net (a transistor's source and drain are pieces of its split diffusion).
     const pieces = ex.pieces.filter((p) => p.net === net && MESH_LAYERS.includes(p.layer)).map((p) => ({ shape: p.shape, layer: p.layer, box: p.box }));

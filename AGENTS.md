@@ -64,9 +64,37 @@ node tools/cli.ts route   <projectDir> [--cell name] [--nets a,b,...] [--layers 
 node tools/cli.ts diff-layout <projectBefore> <projectAfter> [--cell name] [--include-fill] [--svg out.svg] [--json]
 node tools/cli.ts em      <projectDir> [--cell name] [--solver openems|palace|fasthenry|rlc] [--fstart GHz] [--fstop GHz] [--points n] [--export-only] [--no-substrate-c] [--out dir] [--json]
 node tools/cli.ts addons  [list|status|install <id>|remove <id>] [--archive file.tar.gz] [--json]
+node tools/cli.ts script  <file.tcl> [--project dir] [--cell name] [--pdk id] [--save] [--json]
 ```
 
 Exit codes: 0 success, 1 a check, spec or simulation failed, 2 bad usage or setup.
+
+## Tcl scripting (Magic's layout commands)
+
+`core/tcl.ts` (pure) is a Tcl interpreter: Tcl's word and substitution rules, lists, `expr`
+(integers apart from doubles, `eq`/`ne`/`in`, `?:`, the math functions), procedures, `upvar`,
+`uplevel`, `catch`, arrays, `string`, `format`, `switch`, `regexp`, `file`, `source`; errors carry
+the script line and Tcl's trace. Not there: namespaces (beyond `::name`), `dict`, `clock`, `scan`,
+`trace`, channels other than stdout/stderr, 64-bit integers (numbers are JavaScript's). The
+embedder registers commands and gives it a `TclFs`. `core/tcl-magic.ts` (pure) adds Magic's
+layout commands over a `LayoutCell`: `box`, `paint`/`erase` (Magic's layer names through the
+package's `layout.layers[*].name`: met4 is SKY130's MET5; a contact paints its cuts and both
+layers), `label`, `port make|use|class|connections|index|remove`, `def read` (`parseDefPins`:
+DIEAREA as the fixed box and a BOUNDARY shape, pins as painted, labelled ports with the DEF's
+direction and use), `cellname rename`, `load`, `select`/`delete`, `property FIXED_BBOX`,
+`drc check|count|why` (built-in DRC), `gds write|read`, `lef write [-hide]` (BLOCK, pins in port
+order with their class and use) and `save`/`writeall` (a Magic .mag file: metal, li, poly and
+well paint, port labels, FIXED_BBOX; anything else is refused with what to do). Bare numbers are
+lambda (twice the package grid, 10 nm on all three packages, as in their Magic techs);
+`snap internal|lambda|user` and `units microns` change that; suffixes (`2um`, `0.25u`, `5nm`,
+`10i`, `3l`) are read as written. Tiny Tapeout's analog template
+(`examples/scripts/tt_analog_init.tcl`, unchanged) gives the GDS, LEF and .mag that Magic 8.3.709
+writes from it (`test/fixtures/tcl`, compared in `test/tcl-magic.test.ts`). CLI `script` runs a
+file from the current folder; the app's console is Layout → Edit → Script or Console in the status bar, a panel docked under
+the layout canvas (`consoleOpen` in `layout-store.ts`; a dialog while the cell has no layout; `app/src/ui/TclConsole.tsx`: a typed command is echoed, a
+script only named, an in-memory folder, Add file, each written file saved through the
+backend, each run that changes the layout one undo step; `app/test/tcl-console.e2e.ts`).
+`test/tcl.test.ts` covers the language.
 
 ## Layout and sign-off
 
@@ -81,7 +109,11 @@ a query never scans every large one; `flattenLayout`), `core/layout-extract.ts`,
 (transistor strips, matched pairs, guard rings), `core/layout-passives.ts` (resistors, plate
 and MIM capacitors, diodes, bipolars), `core/layout-foundry-place.ts` (a fixed foundry cell
 placed as a device), `core/layout-via-stack.ts` (`pushViaStack`), `core/layout-generate.ts`
-(`generateLayoutFromCell`: placement in a row, the metal-3 channel router, pins),
+(`generateLayoutFromCell`: placement in a row, the metal-3 channel router, pins; `bodyTies: false`
+draws the transistors without their own taps), `core/layout-place.ts` (`optimizePlacement`: the
+order and mirroring of the units, by default, for the fewest channel tracks and the shortest
+tracks; `placement: "schematic"` keeps the schematic's order; matched pairs, modgens and a
+device's set orientation are never mirrored; `test/layout-placement.test.ts`),
 `core/layout-supply-pins.ts` (`supplyNets`, `addSupplyPins`), `core/layout-instance.ts`
 (move, turn, mirror an instance; `instanceGroup`, `withUpdatedBounds`) and
 `core/layout-route.ts` (`addRouteSegment`, deleting shapes and net routing, the ruler).
@@ -372,12 +404,27 @@ DRC, and writes `cell.layout` into the project (`app/src/model/files.ts` persist
 Moving, turning or mirroring a device in place takes its own wiring with it (`instanceGroup`
 in `core/layout-instance.ts`: the route and via shapes that touch only that device, such as the tie
 and strap of a pin on ground, not shared rails).
+Taps: `addTap` places a substrate tap (outside any N-well) or an N-well tap (inside one; a well
+tap outside every well gets its own N-well), or a row of them between two points, on the well's
+net or the NMOS bulk by default, with a via 1 and metal-2 pad to route from; `addBodyTaps` puts
+one beside every MOS device the built-in DRC's tap-distance rule flags, on its bulk net (in a
+PMOS's well, stretched out to it), checked with a region DRC, and lists what it could not place.
+They are not wired: a tap with no device is a ratsnest anchor (`buildNetMst`), so
+`routeOpenNets` joins it, and a layout generated with `bodyTies: false`, given body taps and
+routed, is DRC- and LVS-clean. App: the Tap tool (T: click one, drag a row) and Insert → Add
+body taps / Route open nets; MCP `patch_layout` ops `add_tap` and `add_body_taps`.
 `test/layout-edit.test.ts` keeps them DRC- and LVS-clean on every PDK, and
 `app/test/layout.e2e.ts` drives them with the mouse and keyboard.
 
 MOS strips (`mosStrip` in `core/layout-mos.ts`): a finger starts its island on the terminal the
 next finger cannot share (a series stack shares its middle diffusion), except in a modgen
-(`gateOrder`), where sharing one side only would move a centroid. Dummy fingers are real
+(`gateOrder`), where sharing one side only would move a centroid. `split` (the generator's
+`diffusion: "per-device" | "per-finger"`) breaks the diffusion between devices or between every
+finger, dummies then on islands of their own. The generator's `wiring` (`route: false` is
+"no-channel") "devices-only" draws no channel and no risers (`bareUnit` in `layout-generate.ts`):
+each device keeps its own gate bar, rails and buses, and each column ends on its metal-2 pad
+(`Column.at`: terminal, label and pin); `updateLayoutFromSource` honours it
+(`test/layout-generate-options.test.ts`). Dummy fingers are real
 transistors with gate, source, drain and bulk on the strip's bulk (own island and tie when the
 end diffusion is another net); extraction marks such a transistor `dummy`, the built-in LVS
 leaves shorted transistors out on both sides (`LvsReport.dummies`), and `buildSignoffJob` adds

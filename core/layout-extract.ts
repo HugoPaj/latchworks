@@ -720,6 +720,12 @@ function buildNetMst(
     }
     const terminalNets = new Set(layout.terminals.map((t) => t.net));
     for (const s of layout.shapes) {
+      // A hand-placed tap (no device of its own) is an anchor of its net even on a net devices
+      // reach: it has to be wired to the rest, which the ratsnest and `routeOpenNets` then do.
+      if (s.net && s.layer === "DIFF" && s.role === "tap" && !s.device) {
+        addAnchor(s.net, cx(s), cy(s), extraction.netOfShape.get(s.id) ?? `shape:${s.id}`);
+        continue;
+      }
       if (!s.net || !routingSet.has(s.layer) || terminalNets.has(s.net)) continue;
       const part = extraction.netOfShape.get(s.id) ?? `shape:${s.id}`;
       addAnchor(s.net, cx(s), cy(s), part);

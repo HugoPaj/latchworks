@@ -66,7 +66,8 @@ export type Modal =
   | "agent"
   | "runs"
   | "gds-import"
-  | "addons";
+  | "addons"
+  | "tcl-console";
 
 export type WorkspaceId = "schematic" | "layout" | "digital";
 

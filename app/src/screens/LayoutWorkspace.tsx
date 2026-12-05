@@ -7,7 +7,8 @@
 // and the DRC / LVS / PEX / density / export drawers are LayoutPanels.tsx.
 
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { LAYER, lvsVerdictText, routingStack, type LayerName } from "../../../core/layout.ts";
+import { LAYER, layerTitle, lvsVerdictText, routingStack, type LayerName } from "../../../core/layout.ts";
+import { VIA_LAYERS } from "../../../core/layout-edit.ts";
 import { clearHighlight, toggleSplitLayout } from "../model/crossprobe.ts";
 import { useCrossProbe } from "../model/use-crossprobe.ts";
 import { currentLayout, layoutActions, layoutPointer, liveAnalysis, ROUTE_MODES, useLayout, type LayoutTool, type SnapMode } from "../model/layout-store.ts";
@@ -16,6 +17,7 @@ import { Dropdown } from "../ui/Dropdown.tsx";
 import { PanelBoundary } from "../ui/ErrorBoundary.tsx";
 import { PadRingDialog, useDialogDrag } from "../ui/PadRing.tsx";
 import { RfLayoutDialog } from "../ui/RfLayoutDialog.tsx";
+import { TclConsoleBody } from "../ui/TclConsole.tsx";
 import { Select } from "../ui/Select.tsx";
 import { selectedOrientationNote, type ActiveRoute } from "./layout-view.ts";
 import { commitRouteInMode, LayoutCanvas } from "./LayoutCanvas.tsx";
@@ -36,6 +38,7 @@ const TOOLS: [LayoutTool, string, string][] = [
   ["rect", "Rect", "Draw a rectangle on the active layer (B)"],
   ["path", "Path", "Draw a path on the active layer (P)"],
   ["via", "Via", "Place a via stack (O)"],
+  ["tap", "Tap", "Click a substrate or well tap, drag a row of them (T)"],
   ["stretch", "Stretch", "Stretch an edge of the selected shapes (S)"],
   ["chop", "Chop", "Cut a box out of the selected shapes (Shift+C)"],
   ["pin", "Pin", "Drag a pin box on the metal (Shift+L)"],
@@ -153,7 +156,30 @@ const SNAPS: [SnapMode, string, string][] = [
   ["centerline", "Center", "Snap to a wire's centre line"],
 ];
 
-/** Contextual bar for Route, Pin, Label, Mark Net, or edit-in-place. */
+/** The Via tool's two layers, any pair of the package's conductors bottom up. */
+function ViaLayers() {
+  const pdk = usePdk();
+  const viaFrom = useLayout((s) => s.draw.viaFrom);
+  const viaTo = useLayout((s) => s.draw.viaTo);
+  const layers = VIA_LAYERS.filter((l) => !pdk?.layout || pdk.layout.layers[l]);
+  const at = (l: LayerName) => layers.indexOf(l);
+  const pickFrom = (l: LayerName) => {
+    const above = layers.slice(at(l) + 1).filter((x) => x !== "POLY");
+    layoutActions.setDraw({ viaFrom: l, ...(at(viaTo) <= at(l) && above.length ? { viaTo: above[0] } : {}) });
+  };
+  return (
+    <span className="si-routebar-group" data-layout="via-layers">
+      <label className="small">Via from <Select aria-label="Via from" data-field="via-from" value={viaFrom} onChange={(e) => pickFrom(e.target.value as LayerName)}>
+        {layers.slice(0, -1).map((l) => <option key={l} value={l}>{layerTitle(pdk ?? undefined, l)}</option>)}
+      </Select></label>
+      <label className="small">to <Select aria-label="Via to" data-field="via-to" value={viaTo} onChange={(e) => layoutActions.setDraw({ viaTo: e.target.value as LayerName })}>
+        {layers.filter((l) => l !== "DIFF" && l !== "POLY" && at(l) > at(viaFrom)).map((l) => <option key={l} value={l}>{layerTitle(pdk ?? undefined, l)}</option>)}
+      </Select></label>
+    </span>
+  );
+}
+
+/** Contextual bar for Route, Via, Pin, Label, Mark Net, or edit-in-place. */
 function RoutingBar() {
   const tool = useLayout((s) => s.tool);
   const mode = useLayout((s) => s.routeMode);
@@ -163,7 +189,7 @@ function RoutingBar() {
   const marked = useLayout((s) => s.marked);
   const eip = useLayout((s) => s.eip);
   const inSub = useApp((s) => s.hierarchyStack.length > 0);
-  if (tool !== "route" && tool !== "pin" && tool !== "label" && marked.length === 0 && !inSub) return null;
+  if (tool !== "route" && tool !== "via" && tool !== "pin" && tool !== "label" && marked.length === 0 && !inSub) return null;
   return (
     <div className="si-routebar" data-layout="routebar">
       {tool === "route" && (
@@ -179,6 +205,7 @@ function RoutingBar() {
       {tool === "route" && mode === "shield" && (
         <label className="small">Shield net <input data-field="shield-net" value={shieldNet} placeholder="the ground net" onChange={(e) => layoutActions.setShieldNet(e.target.value)} /></label>
       )}
+      {tool === "via" && <ViaLayers />}
       {(tool === "pin" || tool === "label") && (
         <label className="small">Pin / Label <input data-field="pin-text" value={pinText} placeholder="the net there" onChange={(e) => layoutActions.setPinText(e.target.value)} /></label>
       )}
@@ -206,6 +233,7 @@ const OVERLAY_OPTS: [OverlayMode, string][] = [
 function StatusBar({ coordsRef }: { coordsRef: RefObject<HTMLSpanElement | null> }) {
   const snap = useLayout((s) => s.snap);
   const drd = useLayout((s) => s.drd);
+  const consoleOpen = useLayout((s) => s.consoleOpen);
   const overlayMode = usePexTools((s) => s.overlay);
   const activeSnaps = SNAPS.filter(([id]) => snap[id]);
   const snapSummary = activeSnaps.length === 0
@@ -240,6 +268,7 @@ function StatusBar({ coordsRef }: { coordsRef: RefObject<HTMLSpanElement | null>
         )}
       </Dropdown>
       <button className={`ghost small${drd ? " on" : ""}`} data-layout="drd" title="Design-rule-driven spacing halos and corner snap" onClick={() => layoutActions.setDrd(!drd)}>DRD</button>
+      <button className={`ghost small${consoleOpen ? " on" : ""}`} data-layout="console-toggle" title={consoleOpen ? "Hide the Tcl console" : "Tcl console: Magic's layout commands on this cell"} onClick={() => layoutActions.setConsoleOpen(!consoleOpen)}>Console</button>
       <span className="spacer" />
       <span className="si-sep" aria-hidden />
       <label className="si-status-overlay">
@@ -301,6 +330,13 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
   };
   const dragLeft = useDrag("x", () => leftW, setLeft);
   const dragRight = useDrag("x", () => rightW, setRight, true);
+  const consoleOpen = useLayout((s) => s.consoleOpen);
+  const [consoleH, setConsoleH] = useState(() => readPanelW("siConsole", 220, 120, 600));
+  const setConsole = (v: number) => {
+    setConsoleH(v);
+    writePanelW("siConsole", v);
+  };
+  const dragConsole = useDrag("y", () => consoleH, (v) => setConsole(clamp(v, 120, 600)), true);
 
   const orientation = useMemo(() => selectedOrientationNote(pdkForRing, layout, selectedInst, selectedRef), [pdkForRing, layout, selectedInst, selectedRef]);
   const ratsnestCount = useLayout((s) => liveAnalysis(s)?.ratsnest.length ?? 0);
@@ -390,6 +426,7 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
       else if (low === "p") layoutActions.setTool("path");
       else if (low === "b") layoutActions.setTool("rect");
       else if (low === "o") layoutActions.setTool("via");
+      else if (low === "t" && !e.shiftKey) layoutActions.setTool("tap");
       else if (low === "s") layoutActions.setTool("stretch");
       else if (low === "c" && e.shiftKey) layoutActions.setTool("chop");
       else if (low === "m" && e.shiftKey) layoutActions.mergeSelection();
@@ -506,6 +543,14 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
               <PanelBoundary panel="layout-canvas" label="layout canvas" className="si-canvas">
                 {peek && layout.refs?.some((r) => r.id === peek.ref) ? <LayoutCanvas layout={peek.layout} readOnly coordsRef={coordsRef} /> : <LayoutCanvas layout={layout} activeRoute={activeRoute} setActiveRoute={setActiveRoute} coordsRef={coordsRef} />}
               </PanelBoundary>
+              {!peek && !compact && consoleOpen && (
+                <>
+                  <div className="splitter splitter-y" role="separator" aria-orientation="horizontal" aria-label="Resize console" {...dragConsole} onDoubleClick={() => setConsole(220)} />
+                  <div className="si-console" style={{ height: consoleH }}>
+                    <PanelBoundary panel="layout-console" label="Tcl console"><TclConsoleBody docked /></PanelBoundary>
+                  </div>
+                </>
+              )}
               {!peek && <StatusBar coordsRef={coordsRef} />}
               {arrayOpen && <PanelBoundary panel="layout-array" label="array dialog"><ArrayDialog /></PanelBoundary>}
               {placeOpen && <PanelBoundary panel="layout-place" label="Place cell dialog"><PlaceCellDialog /></PanelBoundary>}

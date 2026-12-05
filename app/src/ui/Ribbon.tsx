@@ -123,7 +123,7 @@ const LAYOUT_TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
       { label: "Generate", items: ["lay-generate", "lay-eco", { special: "layout-options" }] },
       { label: "Tools", items: ["lay-select", "lay-move", "lay-route", "lay-route-mode", "lay-ruler"] },
       { label: "Draw", items: ["lay-rect", "lay-path", "lay-via", { special: "layout-shapes" }] },
-      { label: "Insert", items: [{ special: "layout-insert" }] },
+      { label: "Insert", items: ["lay-tap", { special: "layout-insert" }] },
       { label: "Arrange", items: ["lay-rotate", "lay-flip"] },
       { label: "View", items: ["lay-fit", "lay-zoombox", "lay-ratsnest", "lay-marknet", { special: "layout-clear" }] },
     ],
@@ -135,6 +135,7 @@ const LAYOUT_TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
       { label: "Modify", items: ["lay-stretch", "lay-chop", "lay-merge", "lay-delete"] },
       { label: "Copy", items: ["lay-copy", "lay-paste", "lay-duplicate", "lay-array"] },
       { label: "Align", items: [{ special: "layout-align" }] },
+      { label: "Script", items: ["lay-script"] },
     ],
   },
   {
@@ -523,12 +524,24 @@ function LayoutOptions() {
           <p className="menu-title">Generate</p>
           <button role="menuitemcheckbox" aria-checked={gen.addDummies} onClick={() => layoutActions.setGen({ addDummies: !gen.addDummies })}>{check(gen.addDummies)}Dummy fingers</button>
           <button role="menuitemcheckbox" aria-checked={gen.guardRings} onClick={() => layoutActions.setGen({ guardRings: !gen.guardRings })}>{check(gen.guardRings)}Guard rings</button>
-          <button role="menuitemcheckbox" aria-checked={gen.route} onClick={() => layoutActions.setGen({ route: !gen.route })}>{check(gen.route)}Auto-route</button>
+          <button role="menuitemcheckbox" aria-checked={gen.bodyTies !== false} onClick={() => layoutActions.setGen({ bodyTies: gen.bodyTies === false })}>{check(gen.bodyTies !== false)}Body ties</button>
+          <hr />
+          <p className="menu-title">Routing</p>
+          {([["full", "Full", "Every net routed in the metal-3 channel"], ["no-channel", "Channel off", "Each device's metal-2 risers to the access edge; the nets stay on the ratsnest"], ["devices-only", "Devices only", "The devices placed with their terminal pads, nothing wired between them; every net stays on the ratsnest"]] as const).map(([v, label, tip]) => {
+            const on = (gen.wiring ?? (gen.route ? "full" : "no-channel")) === v;
+            return <button key={v} role="menuitemradio" aria-checked={on} title={tip} onClick={() => layoutActions.setGen({ wiring: v, route: v === "full" })}>{check(on)}{label}</button>;
+          })}
+          <hr />
+          <p className="menu-title">Diffusion</p>
+          {([["shared", "Shared (abutted)", "A device's fingers, and a matched pair's common source, share their diffusion"], ["per-device", "One island per transistor", "No transistor shares diffusion with another"], ["per-finger", "One island per finger", "Every finger on its own contacted island at the diffusion spacing"]] as const).map(([v, label, tip]) => (
+            <button key={v} role="menuitemradio" aria-checked={(gen.diffusion ?? "shared") === v} title={tip} onClick={() => layoutActions.setGen({ diffusion: v })}>{check((gen.diffusion ?? "shared") === v)}{label}</button>
+          ))}
           <hr />
           <p className="menu-title">Floorplan</p>
           {([["row", "One row"], ["2d-rows", "PMOS over NMOS"], ["symmetric", "Symmetric (pairs mirrored)"]] as const).map(([v, label]) => (
             <button key={v} role="menuitemradio" aria-checked={(gen.floorplan ?? "row") === v} onClick={() => layoutActions.setGen({ floorplan: v })}>{check((gen.floorplan ?? "row") === v)}{label}</button>
           ))}
+          <button role="menuitemcheckbox" aria-checked={gen.placement !== "schematic"} title="Order and mirror the devices for the fewest channel tracks and the shortest wires; off keeps the schematic's order" onClick={() => layoutActions.setGen({ placement: gen.placement === "schematic" ? "optimized" : "schematic" })}>{check(gen.placement !== "schematic")}Optimise placement</button>
           <hr />
           <p className="menu-title">Matched pairs</p>
           {([[false, "None"], ["common-centroid", "Common centroid"], ["interdigitated", "Interdigitated"]] as const).map(([v, label]) => (
@@ -578,11 +591,16 @@ function LayoutShapes() {
 /** Hierarchy and Chip & RF insertion menu. */
 function LayoutInsert() {
   return (
-    <Dropdown className="rb-btn" title="Place sub-cells, descend/return, pad ring, RF passives and probe frames" button={<><Icon name="block" size={22} /><span>Insert <Icon name="down" size={10} /></span></>}>
+    <Dropdown className="rb-btn" title="Place sub-cells, descend/return, taps, pad ring, RF passives and probe frames" button={<><Icon name="block" size={22} /><span>Insert <Icon name="down" size={10} /></span></>}>
       {(close) => (
         <div className="menu-scroll">
           <p className="menu-title">Hierarchy</p>
           {(["lay-place-cell", "lay-descend", "lay-return", "lay-update-placed"] as const).map((id) => (
+            <CommandMenuItem key={id} id={id} close={close} />
+          ))}
+          <hr />
+          <p className="menu-title">Taps</p>
+          {(["lay-tap", "lay-body-taps", "lay-route-open"] as const).map((id) => (
             <CommandMenuItem key={id} id={id} close={close} />
           ))}
           <hr />

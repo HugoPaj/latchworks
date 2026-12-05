@@ -14,7 +14,7 @@ import { actions, derived, pdkOf, useApp, type Tool } from "./store.ts";
 import { keepVersionNow } from "./versions.ts";
 import { opActions } from "./opstate.ts";
 import { runAll as runSpecs, useSpecs } from "./specs-run.ts";
-import { layoutActions, layoutPointer, useLayout } from "./model/layout-store.ts";
+import { currentLayout, layoutActions, layoutPointer, useLayout } from "./model/layout-store.ts";
 import { layoutXlActions } from "./model/layout-xl-store.ts";
 import { pexTools } from "./model/pex-tools.ts";
 import { toggleSplitLayout } from "./model/crossprobe.ts";
@@ -496,6 +496,9 @@ export const commands: Command[] = [
   { id: "lay-polygon", group: "Layout", label: "Draw polygon", short: "Polygon", icon: "polygon", keys: "Shift+P", hint: "Click corners, Enter or double-click to close", run: () => inLayout(() => layoutActions.setTool("polygon")) },
   { id: "lay-path", group: "Layout", label: "Draw path", short: "Path", icon: "path", keys: "P", hint: "Click points, Enter or double-click to finish", run: () => inLayout(() => layoutActions.setTool("path")) },
   { id: "lay-via", group: "Layout", label: "Place via stack", short: "Via", icon: "via", keys: "O", hint: "Place a via stack between the layers set in Via & Path", run: () => inLayout(() => layoutActions.setTool("via")) },
+  { id: "lay-tap", group: "Layout", label: "Place substrate or well tap", short: "Tap", icon: "tap", keys: "T", hint: "Click for one tap, drag for a row; substrate outside an N-well, well tap inside one", run: () => inLayout(() => layoutActions.setTool("tap")) },
+  { id: "lay-body-taps", group: "Layout", label: "Add body taps", short: "Body taps", icon: "tap", hint: "Place a tap beside every transistor with no tie in reach, on its bulk net", run: () => inLayout(() => layoutActions.addBodyTaps()) },
+  { id: "lay-route-open", group: "Layout", label: "Route open nets", short: "Route open", icon: "ratsnest", hint: "Route every open ratsnest connection with the assisted router", run: () => inLayout(() => layoutActions.routeOpen()) },
   { id: "lay-stretch", group: "Layout", label: "Stretch edge", short: "Stretch", icon: "stretch", keys: "S", hint: "Drag an edge of the selected shapes", run: () => inLayout(() => layoutActions.setTool("stretch")) },
   { id: "lay-align-left", group: "Layout", label: "Align left", short: "Left", icon: "alignLeft", run: () => inLayout(() => layoutActions.align("left")) },
   { id: "lay-align-hcenter", group: "Layout", label: "Align center (horizontal)", short: "Centre", icon: "alignHCenter", run: () => inLayout(() => layoutActions.align("hcenter")) },
@@ -539,6 +542,7 @@ export const commands: Command[] = [
   { id: "lay-rank-nets", group: "Layout", label: "Rank parasitic nets", short: "Rank nets", icon: "table", run: () => inLayout(() => (pexTools.setPexTab("impact"), layoutActions.openDrawer("pex"), void layoutActions.rankPexNets())) },
   { id: "lay-panel", group: "Layout", label: "Toggle checks panel", short: "Checks panel", icon: "panelBottom", run: () => inLayout(() => layoutActions.toggleDrawer()) },
   { id: "lay-gds", group: "Layout", label: "Export GDSII", short: "GDSII", icon: "export", run: () => inLayout(() => void layoutActions.downloadGds()) },
+  { id: "lay-script", group: "Layout", label: "Tcl script console", short: "Script", icon: "netlist", hint: "Run Tcl with Magic's layout commands (box, paint, label, port, def read, gds write, lef write) on this cell", run: () => inLayout(() => (currentLayout() ? layoutActions.setConsoleOpen(!useLayout.getState().consoleOpen) : useApp.setState({ modal: "tcl-console" }))) },
   { id: "lay-import-gds", group: "Layout", label: "Import GDSII or OASIS", short: "Import GDS", icon: "folderOpen", keys: "Ctrl+Shift+G", hint: "Import a GDSII or OASIS cell onto PDK layers", match: ctrl("g", true), run: () => inLayout(() => pickGdsFile()) },
   { id: "lay-oasis", group: "Layout", label: "Export OASIS", short: "OASIS", icon: "export", run: () => inLayout(() => void layoutActions.downloadOasis()) },
   { id: "lay-split", group: "Layout", label: "Split view (schematic & layout)", short: "Split view", icon: "split", run: () => (toggleSplitLayout(true), actions.setWorkspace("schematic")) },

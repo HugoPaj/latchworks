@@ -15,10 +15,11 @@
 //   node tools/cli.ts diff-layout <projectBefore> <projectAfter> [--cell name] [--include-fill] [--svg out.svg] [--json]
 //   node tools/cli.ts addons  [list|status|install <id>|remove <id>] [--archive file.tar.gz] [--json]
 //   node tools/cli.ts em      <projectDir> [--cell name] [--solver openems|palace|fasthenry|rlc] [--fstart GHz] [--fstop GHz] [--points n] [--out dir] [--export-only] [--no-substrate-c] [--json]
+//   node tools/cli.ts script  <file.tcl> [--project dir] [--cell name] [--pdk id] [--save] [--json]
 //
 // Exit codes: 0 success, 1 a check, spec or simulation failed, 2 bad usage or setup.
 
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { ADDONS, ADDONS_RELEASE, formatAddonStatus, formatBytes } from "../core/addons.ts";
@@ -50,6 +51,8 @@ import { buildEmJob, EM_SOLVERS, type EmSolver } from "../core/em-extract.ts";
 import { extractRfParasitics } from "../core/pex-rf.ts";
 import { chipFinishing, generatePadRing, PAD_SIDES, removePadRing, suggestPads, chipCore, type PadRequest, type PadSide } from "../core/pad-ring.ts";
 import { harnessCore, harnessesOf, harnessNote, placeInHarness, suggestHarnessConnections } from "../core/harness.ts";
+import { emptyCell, runMagicScript } from "../core/tcl-magic.ts";
+import { TclError, type TclFs } from "../core/tcl.ts";
 import type { PlotData } from "../app/src/bridge.ts";
 import { runChecks, type Issue } from "../core/model/checks.ts";
 import { toCircuit } from "../core/model/circuit.ts";
@@ -256,7 +259,7 @@ interface Args {
   flags: Record<string, string | true>;
 }
 
-const VALUE_FLAGS = new Set(["archive", "svg", "cell", "corner", "engine", "format", "out", "to", "testbench", "check", "shuttle", "pdk", "map", "die", "pads", "supply", "ground", "child", "at", "id", "rot", "nets", "array", "pitch", "delete", "names"]);
+const VALUE_FLAGS = new Set(["project", "archive", "svg", "cell", "corner", "engine", "format", "out", "to", "testbench", "check", "shuttle", "pdk", "map", "die", "pads", "supply", "ground", "child", "at", "id", "rot", "nets", "array", "pitch", "delete", "names"]);
 const BOOL_FLAGS = new Set(["include-fill", "json", "no-scale-voltages", "keep-widths", "help", "post-layout", "fill", "no-seal", "save", "remove", "export-only", "no-substrate-c", "mirror", "unpack"]);
 
 function parseArgs(argv: string[]): Args {
@@ -311,6 +314,9 @@ const USAGE = `Latchworks CLI
           openEMS runs here too when installed (the openEMS add-on, PATH or LATCHWORKS_OPENEMS): S-parameters, L, Q, the model.
   addons  [list|status|install <id>|remove <id>] [--archive file.tar.gz] [--json]
           On-demand programs (openEMS, Xyce): pinned archives checked by SHA-256 before anything is unpacked.
+  script  <file.tcl> [--project dir] [--cell name] [--pdk id] [--save] [--json]
+          runs a Tcl script with Magic's layout commands (def read, box, paint, label, port, save, gds write,
+          lef write, ...) on the cell's layout, or on an empty cell; relative paths start from the current folder
 `;
 
 interface Io {
@@ -1395,6 +1401,79 @@ async function cmdAddons(a: Args, io: Io): Promise<number> {
   throw new UsageError(`addons takes list, status, install <id> or remove <id>, not "${sub}".`);
 }
 
+/** The script's files, from `cwd` (Magic's rule: relative paths start from the folder it runs in). */
+export function nodeTclFs(cwd: string): TclFs {
+  const at = (p: string) => resolve(cwd, p);
+  return {
+    cwd,
+    readText: (p) => {
+      if (!existsSync(at(p))) throw new TclError(`couldn't read file "${p}": no such file or directory (looked in ${cwd})`);
+      return readFileSync(at(p), "utf8");
+    },
+    readBytes: (p) => {
+      if (!existsSync(at(p))) throw new TclError(`couldn't read file "${p}": no such file or directory (looked in ${cwd})`);
+      return new Uint8Array(readFileSync(at(p)));
+    },
+    write: (p, data) => {
+      if (!existsSync(dirname(at(p)))) throw new TclError(`couldn't open "${p}": no such folder. Make it first (file mkdir ${dirname(p)}), then run the script again.`);
+      writeFileSync(at(p), data);
+    },
+    mkdir: (p) => void mkdirSync(at(p), { recursive: true }),
+    exists: (p) => existsSync(at(p)),
+    isDirectory: (p) => existsSync(at(p)) && statSync(at(p)).isDirectory(),
+  };
+}
+
+/**
+ * Runs a Tcl script with Magic's layout commands (`core/tcl-magic.ts`): on a project cell's
+ * layout (--project, --cell; empty when it has none) or on an empty cell of --pdk. Files the
+ * script names are read and written from the current folder, as Magic does. --save keeps the
+ * cell the script ends on as the project cell's layout. Exit 1 when the script fails.
+ */
+function cmdScript(a: Args, io: Io): number {
+  const file = resolve(a.dir);
+  if (!existsSync(file)) throw new UsageError(`There is no file ${file}. Give the path of a .tcl script.`);
+  let pdk: LoadedPdk;
+  let project: Project | null = null;
+  let cell: Cell | undefined;
+  if (typeof a.flags.project === "string") {
+    ({ project, pdk } = load(a.flags.project));
+    [cell] = pickCells(project, typeof a.flags.cell === "string" ? a.flags.cell : project.cells[0]?.name);
+    if (!cell) throw new UsageError("The project has no cells. Add one in the app first, or run the script with --pdk instead of --project.");
+  } else {
+    if (a.flags.save) throw new UsageError("--save keeps the result as a project cell's layout: add --project <dir>.");
+    if (typeof a.flags.pdk !== "string") throw new UsageError(`Say which PDK the script is for: --pdk ${listPdkIds().join("|")} (or --project <dir> to work on a project cell).`);
+    if (!listPdkIds().includes(a.flags.pdk)) throw new UsageError(`No PDK "${a.flags.pdk}". Installed: ${listPdkIds().join(", ")}.`);
+    pdk = loadPdk(a.flags.pdk);
+  }
+  const layouts = new Map((project?.cells ?? []).filter((c) => c.layout).map((c) => [c.layout!.name, c.layout!] as const));
+  for (const c of project?.cells ?? []) if (c.layout && !layouts.has(c.name)) layouts.set(c.name, c.layout);
+  const start = cell ? (cell.layout ? { ...cell.layout } : undefined) : undefined;
+  const run = runMagicScript(readFileSync(file, "utf8"), {
+    pdk,
+    ...(start ? { cell: start } : cell ? { cell: emptyCell(cell.name, pdk) } : {}),
+    loadCell: (name) => layouts.get(name) ?? null,
+    fs: nodeTclFs(process.cwd()),
+    file: relative(process.cwd(), file) || file,
+  });
+  const name = relative(process.cwd(), file) || file;
+  if (a.flags.save && project && cell && run.ok) writeProjectDir(resolve(a.flags.project as string), { ...project, cells: project.cells.map((c) => (c === cell ? { ...c, layout: run.cell } : c)) });
+  const c = run.cell;
+  if (a.flags.json) {
+    io.out.push(JSON.stringify({ ok: run.ok, cell: c.name, shapes: c.shapes.length, pins: c.pins.map((p) => p.name), bboxUm: [c.bbox.x1, c.bbox.y1, c.bbox.x2, c.bbox.y2].map((v) => v / 1000), output: run.output.map((o) => o.text), written: run.written, ...(run.error ? { error: run.error } : {}), saved: !!(a.flags.save && run.ok) }, null, 2));
+  } else {
+    for (const o of run.output) (o.stream === "stderr" ? io.err : io.out).push(o.text);
+    if (run.error) {
+      io.err.push(`${name}${run.error.line !== undefined ? `:${run.error.line}` : ""}: ${run.error.message}`);
+      io.err.push(run.error.errorInfo.split("\n").slice(1).join("\n"));
+      io.err.push(`Fix ${run.error.line !== undefined ? `line ${run.error.line} of ` : ""}${name}, then run it again.${/^invalid command name/.test(run.error.message) ? " Type info commands in a script to list the commands Latchworks knows." : ""}`);
+    }
+    io.out.push(`${c.name}: ${c.shapes.length} shape${c.shapes.length === 1 ? "" : "s"}, ${c.pins.length} pin${c.pins.length === 1 ? "" : "s"}, ${(c.bbox.x2 - c.bbox.x1) / 1000} × ${(c.bbox.y2 - c.bbox.y1) / 1000} µm`);
+    if (project) io.out.push(a.flags.save ? (run.ok ? `  saved as the layout of ${cell!.name}` : "  not saved: the script failed") : `  not saved; add --save to keep it as the layout of ${cell!.name}`);
+  }
+  return run.ok ? 0 : 1;
+}
+
 /** Runs the CLI with the given arguments (without "node tools/cli.ts"). Never exits the process. */
 export async function runCli(argv: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
   const io: Io = { out: [], err: [] };
@@ -1406,7 +1485,7 @@ export async function runCli(argv: string[]): Promise<{ code: number; stdout: st
       code = a.cmd ? 0 : 2;
     } else {
       if (a.cmd === "addons") code = await cmdAddons(a, io);
-      else if (!a.dir) throw new UsageError(`"${a.cmd}" needs ${a.cmd === "import-gds" ? "a .gds or .oas file" : "a project folder"}.\n\n${USAGE}`);
+      else if (!a.dir) throw new UsageError(`"${a.cmd}" needs ${a.cmd === "import-gds" ? "a .gds or .oas file" : a.cmd === "script" ? "a .tcl file" : "a project folder"}.\n\n${USAGE}`);
       else if (a.cmd === "check") code = cmdCheck(a, io);
       else if (a.cmd === "sim") code = await cmdSim(a, io);
       else if (a.cmd === "verify") code = await cmdVerify(a, io);
@@ -1421,6 +1500,7 @@ export async function runCli(argv: string[]): Promise<{ code: number; stdout: st
       else if (a.cmd === "route") code = cmdRoute(a, io);
       else if (a.cmd === "diff-layout") code = cmdDiffLayout(a, io);
       else if (a.cmd === "em") code = await cmdEm(a, io);
+      else if (a.cmd === "script") code = cmdScript(a, io);
       else throw new UsageError(`Unknown command "${a.cmd}".\n\n${USAGE}`);
     }
   } catch (e) {

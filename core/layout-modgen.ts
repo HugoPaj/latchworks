@@ -7,7 +7,7 @@ import type { DrcRules, LayoutDevice, LayoutRect, ModgenPattern } from "./layout
 import { LAYER } from "./layout-types.ts";
 import { bboxOf, ceil5, grow, snap } from "./layout-spatial.ts";
 import { Builder, type Column, type Unit } from "./layout-pcell.ts";
-import { guardRing, mosStrip, type MosSpec } from "./layout-mos.ts";
+import { guardRing, mosStrip, type DiffusionSplit, type MosSpec } from "./layout-mos.ts";
 
 /**
  * Hands out `chunk` units at a time to the device furthest behind its share, so the devices
@@ -108,12 +108,12 @@ function modgenDevices(unit: Unit, specs: MosSpec[], opts: { dummies: boolean; g
  * columns, so a lower row's risers hop over the rows above on metal 3 and land on the top row's
  * risers; one well (PMOS) and, when asked, one guard ring hold them all.
  */
-export function mosRows(rules: DrcRules, specs: MosSpec[], rowOrders: number[][], opts: { dummies: boolean; guard: boolean; group?: string }): Unit {
+export function mosRows(rules: DrcRules, specs: MosSpec[], rowOrders: number[][], opts: { dummies: boolean; guard: boolean; tie?: boolean; group?: string; split?: DiffusionSplit }): Unit {
   const lam = rules.lambda;
   const gateOrder = [...new Set(specs.map((s) => s.g))];
   const multi = rowOrders.length > 1;
   // In several rows one guard ring holds them all and stands for every row's body tie.
-  const strips = rowOrders.map((o) => mosStrip(rules, specs, o, { dummies: opts.dummies, guard: !multi && opts.guard, gateOrder, tie: !(multi && opts.guard) }));
+  const strips = rowOrders.map((o) => mosStrip(rules, specs, o, { dummies: opts.dummies, guard: !multi && opts.guard, gateOrder, tie: opts.tie !== false && !(multi && opts.guard), ...(opts.split ? { split: opts.split } : {}) }));
   if (strips.length === 1) {
     const u = strips[0];
     u.devices = modgenDevices(u, specs, opts);
@@ -165,7 +165,7 @@ export function mosRows(rules: DrcRules, specs: MosSpec[], rowOrders: number[][]
 }
 
 /** A matched group of MOS devices as one modgen unit, in the pattern asked for. */
-export function mosModgen(rules: DrcRules, specs: MosSpec[], pattern: ModgenPattern, opts: { dummies: boolean; guard: boolean; group?: string; minFingerW?: number }): Unit {
+export function mosModgen(rules: DrcRules, specs: MosSpec[], pattern: ModgenPattern, opts: { dummies: boolean; guard: boolean; tie?: boolean; group?: string; minFingerW?: number; split?: DiffusionSplit }): Unit {
   const problem = mosModgenProblem(specs);
   if (problem) throw new Error(problem);
   let effective = specs;
@@ -184,7 +184,7 @@ export function mosModgen(rules: DrcRules, specs: MosSpec[], pattern: ModgenPatt
 }
 
 /** One MOS device folded into `rows` rows (its fingers split evenly; the finger count stays). */
-export function mosFolded(rules: DrcRules, spec: MosSpec, rows: number, opts: { dummies: boolean; guard: boolean }): Unit {
+export function mosFolded(rules: DrcRules, spec: MosSpec, rows: number, opts: { dummies: boolean; guard: boolean; tie?: boolean; split?: DiffusionSplit }): Unit {
   const k = Math.max(1, Math.round(rows));
   if (spec.nf % k) throw new Error(`${spec.id} has ${spec.nf} fingers, which do not split evenly into ${k} rows. Pick a fold count that divides the finger count (nf × m).`);
   return mosRows(rules, [spec], Array.from({ length: k }, () => Array(spec.nf / k).fill(0)), opts);

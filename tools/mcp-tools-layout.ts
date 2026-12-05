@@ -44,6 +44,11 @@ const PIN_EDGES: PinEdge[] = ["N", "S", "E", "W"];
  * dummies, the floorplan and pin edges, with the cell's own layout constraints (matched groups,
  * symmetry, per-device overrides) always honoured.
  */
+function oneOf<T extends string>(v: unknown, allowed: readonly T[], name: string): T {
+  if (!allowed.includes(v as T)) throw new ToolError(`${name} must be one of ${allowed.join(", ")}.`);
+  return v as T;
+}
+
 export function generateOptionsFromArgs(circuit: Circuit, cell: Cell, a: Record<string, any>, project?: Project): GenerateOptions {
   const ports: string[] = a.ports?.length ? a.ports : layoutPorts(circuit, cell);
   const matchPairs = a.matchPairs === undefined || a.matchPairs === "none" || a.matchPairs === false ? undefined : a.matchPairs === "true" || a.matchPairs === true ? true : a.matchPairs;
@@ -63,6 +68,11 @@ export function generateOptionsFromArgs(circuit: Circuit, cell: Cell, a: Record<
     ...(matchPairs !== undefined ? { matchPairs } : {}),
     ...(a.guardRings !== undefined ? { guardRings: !!a.guardRings } : {}),
     ...(a.addDummies !== undefined ? { addDummies: !!a.addDummies } : {}),
+    ...(a.bodyTies !== undefined ? { bodyTies: !!a.bodyTies } : {}),
+    ...(a.placement === "optimized" || a.placement === "schematic" ? { placement: a.placement } : {}),
+    ...(a.route !== undefined ? { route: !!a.route } : {}),
+    ...(a.wiring !== undefined ? { wiring: oneOf(a.wiring, ["full", "no-channel", "devices-only"] as const, "wiring") } : {}),
+    ...(a.diffusion !== undefined ? { diffusion: oneOf(a.diffusion, ["shared", "per-device", "per-finger"] as const, "diffusion") } : {}),
     ...(a.floorplan && a.floorplan !== "row" ? { floorplan: a.floorplan as Floorplan } : {}),
     ...(pinEdges && Object.keys(pinEdges).length ? { pinEdges } : {}),
     ...(cell.layoutConstraints?.length ? { layoutConstraints: cell.layoutConstraints } : {}),

@@ -383,3 +383,45 @@ for (const pdk of PDKS) {
     await server.close();
   });
 }
+
+for (const pdk of PDKS) {
+  test(`[${pdk.id}] MCP patch_layout: add_body_taps and route_open tie a bare inverter clean; add_tap places a tap or a row`, async () => {
+    const cell = inverterCell(pdk);
+    const project: Project = { format: "latchworks.project/0", name: "taps", pdk: { id: pdk.id, version: pdk.version }, corner: pdk.simulator.ngspice.defaultCorner, cells: [cell] };
+    const server = await createMcpServer({ project, log: () => {} });
+    const gen = (await call(server, "generate_and_verify_layout", { cell: cell.name, bodyTies: false })).structuredContent;
+    assert.equal(gen.lvs.clean, false, "bare, the bulks are open");
+    const live = () => server.runtime.get(`live:${cell.name}`)!.layout!;
+    const L0 = live();
+    const lam = L0.lambda;
+    const spot = { x: (L0.bbox.x2 + 40 * lam) / 1000, y: (L0.bbox.y2 + 40 * lam) / 1000 };
+
+    // add_tap: a single tap and a row out in the open; kind and net follow from where they are.
+    const taps = (await call(server, "patch_layout", { cell: cell.name, allowLvsRegression: true, allowDrcIncrease: true, ops: [{ op: "add_tap", at: spot }, { op: "add_tap", at: { x: spot.x, y: spot.y + 5 }, toUm: { x: spot.x + 6, y: spot.y + 5 }, kind: "well" }] })).structuredContent;
+    assert.equal(taps.ok, true, JSON.stringify(taps));
+    assert.equal(taps.ops[0].kind, "substrate");
+    assert.equal(taps.ops[0].net, "0");
+    assert.equal(taps.ops[1].kind, "well");
+    assert.equal(taps.ops[1].wellAdded, true);
+    // Errors roll back and say what to do.
+    const well = L0.shapes.find((s) => s.layer === "NWELL")!;
+    const bad = (await call(server, "patch_layout", { cell: cell.name, ops: [{ op: "add_tap", at: { x: (well.x1 + well.x2) / 2000, y: (well.y1 + well.y2) / 2000 }, kind: "substrate" }] })).structuredContent;
+    assert.equal(bad.rolledBack, true);
+    assert.match(bad.error, /add_tap: .*Place it outside the well/);
+    const noAt = (await call(server, "patch_layout", { cell: cell.name, ops: [{ op: "add_tap" }] })).structuredContent;
+    assert.match(noAt.error, /add_tap needs at/);
+    const noDev = (await call(server, "patch_layout", { cell: cell.name, ops: [{ op: "add_body_taps", devices: ["M9"] }] })).structuredContent;
+    assert.match(noDev.error, /"M9" is not a device/);
+
+    // Back to the bare layout: add_body_taps then route_open, DRC and LVS clean.
+    await call(server, "generate_and_verify_layout", { cell: cell.name, bodyTies: false });
+    const fixed = (await call(server, "patch_layout", { cell: cell.name, ops: [{ op: "add_body_taps" }, { op: "route_open" }] })).structuredContent;
+    assert.equal(fixed.committed, true, JSON.stringify(fixed));
+    assert.deepEqual(fixed.ops[0].placed.map((p: { device: string }) => p.device).sort(), ["M1", "M2"]);
+    assert.equal(fixed.after.drc, 0, JSON.stringify(fixed.drc));
+    assert.equal(fixed.after.lvsClean, true);
+    const again = (await call(server, "patch_layout", { cell: cell.name, ops: [{ op: "add_body_taps" }] })).structuredContent;
+    assert.match(again.error, /already has a tie/);
+    await server.close();
+  });
+}

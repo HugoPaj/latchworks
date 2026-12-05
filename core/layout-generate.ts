@@ -33,15 +33,22 @@ import {
 } from "./layout-types.ts";
 import { bboxOf, ceil5, ceilGrid, flattenLayout, grow, refBoxOf, snap, snapGrid } from "./layout-spatial.ts";
 import { Builder, type Column, type Unit } from "./layout-pcell.ts";
-import { findPairs, mosSpec, mosStrip, pairOrder, type MosSpec } from "./layout-mos.ts";
+import { findPairs, mosSpec, mosStrip, pairOrder, type DiffusionSplit, type MosSpec } from "./layout-mos.ts";
 import { modgenOrder, mosFolded, mosModgen } from "./layout-modgen.ts";
 import { bipolarUnit, capacitorUnit, diffResistorUnit, diodeUnit, wellResistorUnit, junctionDiodeUnit, mimUnit, mosVaractorUnit, pairVaractorUnit, resistorUnit, schottkyUnit, serpentineResistorUnit, slotResistorUnit } from "./layout-passives.ts";
 import { foundryUnit } from "./layout-foundry-place.ts";
 import { addSupplyPins, devicesNets, supplyNets } from "./layout-supply-pins.ts";
 import { runAntennaCheck } from "./layout-drc.ts";
 import { composeBlockRows } from "./layout-compose.ts";
+import { optimizePlacement } from "./layout-place.ts";
 
 export type Floorplan = "row" | "2d-rows" | "symmetric";
+export type Wiring = "full" | "no-channel" | "devices-only";
+
+/** The wiring `opts` asks for (`route: false` is "no-channel"). */
+export function wiringOf(opts: Pick<GenerateOptions, "route" | "wiring">): Wiring {
+  return opts.wiring ?? (opts.route === false ? "no-channel" : "full");
+}
 export type PinEdge = "N" | "S" | "E" | "W";
 
 export interface GenerateOptions {
@@ -58,8 +65,33 @@ export interface GenerateOptions {
    * ground outside a PMOS's well), to collect minority carriers.
    */
   guardRings?: boolean | "double";
-  /** Route every net in a metal-3 channel above the devices (default true). */
+  /**
+   * The substrate or N-well tie each MOS strip draws beside itself for its bulk (default true).
+   * false: transistors are drawn bare, for full-custom placement with ties and tap rows drawn by
+   * hand (guard rings, when asked, are still drawn and bias the body). Dummy islands keep theirs.
+   */
+  bodyTies?: boolean;
+  /** Route every net in a metal-3 channel above the devices (default true). `wiring` says more; false is `wiring: "no-channel"`. */
   route?: boolean;
+  /**
+   * How much the generator wires (default "full", or "no-channel" when `route` is false):
+   * - "full": every net routed in the metal-3 channel, pins on it.
+   * - "no-channel": each device's metal-2 risers up to the access edge, nets left on the ratsnest.
+   * - "devices-only": the devices placed and nothing between them: no channel and no risers. Each
+   *   device keeps what makes it one device (its fingers' gate bar, source rail and drain bus;
+   *   the shared rail of a matched pair or modgen) and each terminal ends on a contacted metal-1
+   *   pad with a via-1 and metal-2 landing, which carries its terminal, label and pin. Blocks are
+   *   placed as sub-cells generated "no-channel".
+   */
+  wiring?: Wiring;
+  /**
+   * Diffusion sharing between MOS fingers (default "shared": a device's fingers share their
+   * source and drain regions, a matched pair its common source). "per-device": no transistor
+   * shares an island with another (a pair or modgen is drawn with a break between devices).
+   * "per-finger": every finger on its own fully contacted island. Islands sit at the diffusion
+   * spacing; the strip's metal still joins each device's regions.
+   */
+  diffusion?: "shared" | "per-device" | "per-finger";
   /**
    * Nets that become pins; every device net when left out. The supply and ground nets the
    * devices use (`supplyNets`) always become pins too, so a placed cell, LEF and the pad ring
@@ -78,6 +110,11 @@ export interface GenerateOptions {
    * "symmetric": one row with the `symmetry` constraint's pairs mirrored about its axis.
    */
   floorplan?: Floorplan;
+  /**
+   * "optimized" (default): the devices are ordered and mirrored to keep the routing channel low
+   * and its wires short (`core/layout-place.ts`). "schematic": in the schematic's order, PMOS first.
+   */
+  placement?: "optimized" | "schematic";
   /** The cell edge a pin goes on: E and W run the net's track out to that side, N its column up past the channel. */
   pinEdges?: Record<string, PinEdge>;
   /** Matched groups (modgens), symmetry and per-device overrides (`core/layout-constraints.ts`). */
@@ -191,6 +228,7 @@ export function buildUnits(circuit: Circuit, env: LayoutEnv, opts: GenerateOptio
     return u;
   };
 
+  const split = splitOf(opts);
   // Matched groups of transistors: one modgen each.
   for (const grp of groups) {
     const members = grp.devices.map((id) => mos.find((s) => s.id === id));
@@ -211,7 +249,7 @@ export function buildUnits(circuit: Circuit, env: LayoutEnv, opts: GenerateOptio
     try {
       const specs = members as MosSpec[];
       const wMin = findDevice(pdk, specs[0].device).params.w?.min;
-      units.push(oriented(mosModgen(rules, specs, grp.pattern, { dummies: grp.dummies ?? !!opts.addDummies, guard: grp.guardRing ?? !!opts.guardRings, group: grp.id, minFingerW: wMin ? Math.round(wMin * 1000) : undefined }), grp.devices));
+      units.push(oriented(mosModgen(rules, specs, grp.pattern, { dummies: grp.dummies ?? !!opts.addDummies, guard: grp.guardRing ?? !!opts.guardRings, tie: opts.bodyTies !== false, ...(split ? { split } : {}), group: grp.id, minFingerW: wMin ? Math.round(wMin * 1000) : undefined }), grp.devices));
       for (const s of specs) used.add(s.id);
     } catch (e) {
       notes.push(`${grp.id}: ${(e as Error).message} Its devices are drawn one by one.`);
@@ -229,10 +267,11 @@ export function buildUnits(circuit: Circuit, env: LayoutEnv, opts: GenerateOptio
     }
     return { net };
   };
+  const tie = opts.bodyTies !== false;
   const style = opts.matchPairs === "interdigitated" ? "interdigitated" : "common-centroid";
   if (opts.matchPairs) {
     for (const [a, b] of findPairs(mos.filter((s) => !used.has(s.id) && !devC.has(s.id) && !pdk.layout?.devices?.[s.device]?.splitFingers))) {
-      units.push(mosStrip(rules, [a, b], pairOrder(a.nf, style), { dummies: !!opts.addDummies, guard: !!opts.guardRings, outerRing: outerRing(a.kind, [a.id, b.id]) }));
+      units.push(mosStrip(rules, [a, b], pairOrder(a.nf, style), { dummies: !!opts.addDummies, guard: !!opts.guardRings, tie, outerRing: outerRing(a.kind, [a.id, b.id]), ...(split ? { split } : {}) }));
       used.add(a.id);
       used.add(b.id);
     }
@@ -241,7 +280,7 @@ export function buildUnits(circuit: Circuit, env: LayoutEnv, opts: GenerateOptio
   for (const sp of rest) {
     const dc = devC.get(sp.id);
     const guard = dc?.guardRing ?? !!opts.guardRings;
-    const o = { dummies: dc?.dummies ?? !!opts.addDummies, guard, doubleGate: dc?.doubleGateContact ?? !!opts.doubleGateContact, outerRing: guard ? outerRing(sp.kind, [sp.id]) : undefined };
+    const o = { dummies: dc?.dummies ?? !!opts.addDummies, guard, tie, doubleGate: dc?.doubleGateContact ?? !!opts.doubleGateContact, outerRing: guard ? outerRing(sp.kind, [sp.id]) : undefined, ...(split ? { split } : {}) };
     if (o.dummies && o.doubleGate) {
       notes.push(`${sp.id}: dummies are not drawn with gate contacts at both ends (both gate bars run past the strip's ends, where a dummy's gate contact goes). Clear one of the two for this device.`);
       o.dummies = false;
@@ -263,6 +302,10 @@ export function buildUnits(circuit: Circuit, env: LayoutEnv, opts: GenerateOptio
     u ??= mosStrip(rules, [sp], Array(sp.nf).fill(0), o);
     if (dc?.isolatedWell && sp.kind === "nmos") notes.push(`${sp.id}: an isolated well for an NMOS needs a deep N-well (or N-buried layer) around a P-well of its own. Latchworks has no deep N-well layer yet, so it neither draws nor extracts one, and this NMOS is laid out on the common substrate. Clear "isolated well" on ${sp.id}, or isolate it by hand in the foundry's own editor and check it with the foundry decks.`);
     units.push(oriented(u, [sp.id]));
+  }
+  if (!tie && !only) {
+    const bare = mos.filter((s) => !(devC.get(s.id)?.guardRing ?? groups.find((g) => g.devices.includes(s.id))?.guardRing ?? !!opts.guardRings)).map((s) => s.id);
+    if (bare.length) notes.push(`Body ties are off: ${bare.join(", ")} ${bare.length > 1 ? "are" : "is"} drawn without a substrate or N-well tap. Draw the taps (or turn on guard rings) before sign-off; until then DRC flags the tap distance and LVS each bulk left open.`);
   }
 
   // Passives, bipolars and foundry cells: one unit per multiplier copy.
@@ -363,13 +406,43 @@ export function buildUnits(circuit: Circuit, env: LayoutEnv, opts: GenerateOptio
       library[child.name] = child;
     } else {
       const subCircuit: Circuit = { ...circuit, name: sub.name, instances: sub.instances, ports: sub.ports, offChip: [], analyses: [] };
-      child = generateCell(subCircuit, env, { ...opts, name: sub.name, ports: Object.keys(nets), portsOnTop: true, floorplan: "row", pinEdges: undefined, layoutConstraints: undefined, maxWidth: undefined, blockRows: undefined }, [...trail, circuit.name]);
+      child = generateCell(subCircuit, env, { ...opts, ...(wiringOf(opts) === "devices-only" ? { wiring: "no-channel" as const } : {}), name: sub.name, ports: Object.keys(nets), portsOnTop: true, floorplan: "row", pinEdges: undefined, layoutConstraints: undefined, maxWidth: undefined, blockRows: undefined }, [...trail, circuit.name]);
       library[sub.name] = child;
       bySub.set(sub.name, child);
     }
     units.push(blockUnit(child, inst.id, nets));
   }
+  if (wiringOf(opts) === "devices-only") return { units: units.map((u) => (u.ref && !u.library ? u : bareUnit(u, lam))), notes, library, withheld };
   return { units, notes, library, withheld };
+}
+
+const splitOf = (opts: GenerateOptions): DiffusionSplit | undefined => (opts.diffusion === "per-finger" ? "fingers" : opts.diffusion === "per-device" ? "devices" : undefined);
+
+/**
+ * A unit without its risers (devices-only wiring): each column is reached on the metal-2 pad at
+ * its foot (`Column.at`). Where the riser joined two of the unit's own pads on its way up (a tie
+ * row to its end tie, a lower modgen row's hop), the riser stays between them; a column with no
+ * pad keeps a stub of riser.
+ */
+export function bareUnit(u: Unit, lam: number): Unit {
+  const riser = (s: LayoutRect) => s.layer === "MET2" && s.role === "riser" && s.y2 === u.yMax;
+  const shapes = u.shapes.filter((s) => !riser(s));
+  const columns = u.columns.map((c) => {
+    const inCol = (s: LayoutRect) => s.x1 < c.x2 && s.x2 > c.x1 && s.y2 > c.y1 && s.y1 < u.yMax && (s.net === undefined || s.net === c.net);
+    const pads = shapes.filter((s) => s.layer === "MET2" && inCol(s));
+    const cuts = shapes.filter((s) => s.layer === "VIA2" && inCol(s));
+    const foot = pads.reduce<LayoutRect | undefined>((m, s) => (!m || s.y1 < m.y1 ? s : m), undefined);
+    const hi = Math.max(...pads.map((s) => s.y2), ...cuts.map((s) => s.y2 + lam));
+    // The pad must hold the column's pin (its width, 4 lambda high) and reach whatever the riser joined.
+    const lo = foot ? Math.max(foot.y1, c.y1) : c.y1;
+    if (!foot || hi > foot.y2 || foot.x1 > c.x1 || foot.x2 < c.x2 || foot.y2 - lo < 4 * lam) {
+      shapes.push({ id: newShapeId(), layer: "MET2", x1: c.x1, y1: c.y1, x2: c.x2, y2: Math.min(u.yMax, Math.max(foot ? hi : 0, c.y1 + 4 * lam)), net: c.net, role: "strap" });
+      return { ...c, at: snap(c.y1 + 2 * lam) };
+    }
+    return { ...c, at: snap(lo + 2 * lam) };
+  });
+  const top = bboxOf(shapes).y2;
+  return { ...u, shapes, columns, devices: u.devices.map((d) => ({ ...d, bbox: { ...d.bbox, y2: Math.min(d.bbox.y2, top) } })) };
 }
 
 /** A placed sub-cell as a unit: the child's flattened shapes (for spacing), its pins as risers. */
@@ -428,7 +501,7 @@ export function wellGapBetween(rules: DrcRules, a: Unit, b: Unit | undefined): n
 export function putUnit(out: Placement, u: Unit, dx: number, dy: number, flipY = false) {
   const fy = (y: number) => (flipY ? -y : y);
   const mv = (b: Box): Box => ({ x1: b.x1 + dx, x2: b.x2 + dx, y1: Math.min(fy(b.y1), fy(b.y2)) + dy, y2: Math.max(fy(b.y1), fy(b.y2)) + dy });
-  for (const c of u.columns) out.columns.push({ ...c, x1: c.x1 + dx, x2: c.x2 + dx, y1: fy(c.y1) + dy, ay: fy(u.yMax) + dy, ...(flipY ? { down: true } : {}) });
+  for (const c of u.columns) out.columns.push({ ...c, x1: c.x1 + dx, x2: c.x2 + dx, y1: fy(c.y1) + dy, ay: fy(u.yMax) + dy, ...(c.at !== undefined ? { at: fy(c.at) + dy } : {}), ...(flipY ? { down: true } : {}) });
   if (u.ref) out.refs.push({ ...u.ref, x: dx, y: dy });
   if (u.library) out.library[u.library.name] = u.library;
   if (!u.ref || u.library) for (const s of u.shapes) if (s.role !== "keepout") out.shapes.push({ ...s, ...mv(s) });
@@ -651,7 +724,9 @@ function generateCell(circuit: Circuit, env: LayoutEnv, opts: GenerateOptions, t
   const library: Record<string, LayoutCell> = { ...built.library };
   const constraints = opts.layoutConstraints ?? [];
   const devC = deviceConstraintsOf(constraints);
-  const route = opts.route ?? true;
+  const wiring = wiringOf(opts);
+  const route = wiring === "full";
+  const bare = wiring === "devices-only";
 
   // A cell of blocks only, in rows: placed, routed and pinned by the composer.
   if ((opts.maxWidth !== undefined || opts.blockRows?.length) && built.units.length) {
@@ -684,8 +759,30 @@ function generateCell(circuit: Circuit, env: LayoutEnv, opts: GenerateOptions, t
     ({ units, gaps } = symmetricRow(rules, units, sym, notes));
   }
 
+  const isolated = new Set([...devC.values()].filter((c) => c.isolatedWell).map((c) => c.device));
+  if ((opts.placement ?? "optimized") === "optimized" && floorplan !== "symmetric") {
+    const ch = channelGeometry(rules);
+    const r = optimizePlacement(
+      rules,
+      units,
+      {
+        twoRows: floorplan === "2d-rows",
+        fixedOrientation: (u) => u.devices.some((d) => !!devC.get(d.id)?.orientation),
+        pitch: ch.pitch,
+        endGap: ch.endGap,
+        edges: opts.portsOnTop || bare ? {} : opts.pinEdges,
+        wellGap: (a, b) => wellGapBetween(rules, a, b),
+        ownWell: (u) => u.devices.some((d) => isolated.has(d.id) || !!rules.deviceWellSpacing?.[d.device]),
+      },
+      mirrorUnitX,
+    );
+    units = r.units;
+    if (r.skipped) notes.push("Placement: too many devices to reorder; they are in the schematic's order. Split the cell into blocks for an optimised placement.");
+  }
+
   // Channel tracks: one track per multi-column net (and per net with an E or W pin), left-edge packed.
-  const edges = opts.portsOnTop ? {} : { ...(opts.pinEdges ?? {}) };
+  const edges = opts.portsOnTop || bare ? {} : { ...(opts.pinEdges ?? {}) };
+  if (bare && Object.keys(opts.pinEdges ?? {}).length) notes.push("Pin edges: with devices-only wiring each pin stays on its device's terminal pad. Route the net to the edge by hand, or generate with the channel to place it there.");
   if (floorplan === "2d-rows") for (const [net, e] of Object.entries(edges)) if (e === "N") {
     notes.push(`${net}: an N pin is not drawn in two rows (the PMOS row is on top); it stays at its column.`);
     delete edges[net];
@@ -695,7 +792,6 @@ function generateCell(circuit: Circuit, env: LayoutEnv, opts: GenerateOptions, t
     delete edges[net];
   }
   // Placement does not depend on the tracks, so a first pass gives the columns' x positions.
-  const isolated = new Set([...devC.values()].filter((c) => c.isolatedWell).map((c) => c.device));
   const trial = floorplan === "2d-rows" ? placeTwoRows(rules, units, 0, isolated) : placeRow(rules, units, gaps);
   const byNet = new Map<string, PlacedColumn[]>();
   for (const c of trial.columns) {
@@ -743,6 +839,15 @@ function generateCell(circuit: Circuit, env: LayoutEnv, opts: GenerateOptions, t
       trackEnd[t] = sp.x2;
       sp.track = t;
     }
+    // Any order of whole tracks is as valid as the packing's: the tracks whose nets have the most
+    // columns rising from below go lowest (shortest risers), the ones fed from the row above highest.
+    if (trackEnd.length > 1) {
+      const pull = trackEnd.map(() => 0);
+      for (const sp of spans) for (const c of byNet.get(sp.net) ?? []) pull[sp.track] += c.down ? -1 : 1;
+      const rank = pull.map((p, t) => ({ p, t })).sort((a, b) => b.p - a.p || a.t - b.t);
+      const to = new Map(rank.map((r, k) => [r.t, k]));
+      for (const sp of spans) sp.track = to.get(sp.track)!;
+    }
     const { pitch, base, trackW } = ch;
     // Bridged columns land on metal 3 in a band under the first track.
     const band = bridge.size ? landingHeight(rules) + base : 0;
@@ -759,7 +864,7 @@ function generateCell(circuit: Circuit, env: LayoutEnv, opts: GenerateOptions, t
     const lift = floorplan === "2d-rows" ? 0 : Math.max(0, bboxOf(shapes.length ? shapes : [{ x1: 0, y1: 0, x2: 0, y2: 0 }]).y2);
 
     const terminals: LayoutTerminal[] = [];
-    for (const c of columns) for (const p of c.pins) terminals.push({ device: p.device, pin: p.pin, net: c.net, x: (c.x1 + c.x2) / 2, y: c.ay, layer: "MET2" });
+    for (const c of columns) for (const p of c.pins) terminals.push({ device: p.device, pin: p.pin, net: c.net, x: (c.x1 + c.x2) / 2, y: c.at ?? c.ay, layer: "MET2" });
 
     const nets = new Map<string, PlacedColumn[]>();
     for (const c of columns) {
@@ -794,7 +899,7 @@ function generateCell(circuit: Circuit, env: LayoutEnv, opts: GenerateOptions, t
       }
     }
 
-    const labels: LayoutLabel[] = columns.map((c) => ({ text: c.net, layer: "MET2" as LayerName, x: (c.x1 + c.x2) / 2, y: c.down ? c.ay + 2 * lam : c.ay - 2 * lam }));
+    const labels: LayoutLabel[] = columns.map((c) => ({ text: c.net, layer: "MET2" as LayerName, x: (c.x1 + c.x2) / 2, y: c.at ?? (c.down ? c.ay + 2 * lam : c.ay - 2 * lam) }));
     const allNets = [...nets.keys()];
     const supplies = supplyNets(circuit);
     const ports = (opts.ports ? [...new Set([...opts.ports, ...supplies])] : allNets).filter((p) => nets.has(p));
@@ -802,6 +907,7 @@ function generateCell(circuit: Circuit, env: LayoutEnv, opts: GenerateOptions, t
     const columnPin = (net: string): LayoutPin => {
       const cs = nets.get(net)!;
       const c = cs.find((x) => !x.down) ?? cs[0];
+      if (c.at !== undefined) return { name: net, net, layer: "MET2", x1: c.x1, y1: c.at - 2 * lam, x2: c.x2, y2: c.at + 2 * lam };
       return c.down ? { name: net, net, layer: "MET2", x1: c.x1, y1: c.ay, x2: c.x2, y2: c.ay + 4 * lam } : { name: net, net, layer: "MET2", x1: c.x1, y1: c.ay - 4 * lam, x2: c.x2, y2: c.ay };
     };
     if (opts.portsOnTop) {
@@ -810,7 +916,7 @@ function generateCell(circuit: Circuit, env: LayoutEnv, opts: GenerateOptions, t
       const yTop = snap(Math.max(0, bboxOf([...shapes, ...refBoxes]).y2) + gap);
       for (const net of ports) {
         const c = nets.get(net)![0];
-        shapes.push({ id: newShapeId(), layer: "MET2", x1: c.x1, y1: c.ay, x2: c.x2, y2: yTop, net, role: "route" });
+        shapes.push({ id: newShapeId(), layer: "MET2", x1: c.x1, y1: c.at ?? c.ay, x2: c.x2, y2: yTop, net, role: "route" });
         labels.push({ text: net, layer: "MET2", x: (c.x1 + c.x2) / 2, y: yTop - 2 * lam });
         pins.push({ name: net, net, layer: "MET2", x1: c.x1, y1: yTop - 4 * lam, x2: c.x2, y2: yTop });
       }

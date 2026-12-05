@@ -32,12 +32,14 @@ import {
   rotateLayoutInstance,
   runDrc,
   runLvs,
+  routeOpenNets,
   routingStack,
   type Box,
   type DrcViolation,
   type Extraction,
   type Flightline,
   type GenerateOptions,
+  type Wiring,
   type LayerName,
   type LayoutCell,
   type LayoutRef,
@@ -48,6 +50,8 @@ import {
   type Floorplan,
 } from "../../../core/layout.ts";
 import {
+  addBodyTaps as addBodyTapsCore,
+  addTap as addTapCore,
   addPath as addPathCore,
   addPolygon as addPolygonCore,
   addLabel as addLabelCore,
@@ -111,7 +115,7 @@ import type { Cell, CellView, Project } from "../../../core/model/types.ts";
 /** An extraction of one of the cell's layouts (layout-worker-protocol.ts), and which. */
 export type LiveAnalysis = LayoutAnalysis & { cellId: string; layout: LayoutCell };
 
-export type LayoutTool = "select" | "move" | "route" | "ruler" | "rect" | "polygon" | "path" | "via" | "stretch" | "chop" | "pin" | "label" | "marknet" | "zoombox";
+export type LayoutTool = "select" | "move" | "route" | "ruler" | "rect" | "polygon" | "path" | "via" | "tap" | "stretch" | "chop" | "pin" | "label" | "marknet" | "zoombox";
 
 /** How the Route tool draws: by hand, with the A* router, or one of the analog modes. */
 export type RouteMode = "manual" | "assisted" | "diffpair" | "symmetric" | "bus" | "shield";
@@ -163,7 +167,15 @@ export interface LayoutGenOptions {
   addDummies: boolean;
   matchPairs: false | "common-centroid" | "interdigitated";
   guardRings: boolean;
+  /** Each transistor's own substrate or N-well tap; off draws them bare for hand placement. */
+  bodyTies?: boolean;
+  /** "schematic" keeps the schematic's device order; the default orders them for a short channel. */
+  placement?: "optimized" | "schematic";
   route: boolean;
+  /** Routing: "full" (the channel), "no-channel" (risers only) or "devices-only"; when unset, `route` decides. */
+  wiring?: Wiring;
+  /** Diffusion shared between fingers ("shared", default), or an island per transistor or per finger. */
+  diffusion?: "shared" | "per-device" | "per-finger";
   /** How Generate places the devices: one row (default), PMOS over NMOS, or mirrored about a centre line. */
   floorplan?: Floorplan;
 }
@@ -239,6 +251,8 @@ export interface LayoutState {
   prePost: PrePostComparison | null;
   drawer: LayoutDrawer;
   drawerOpen: boolean;
+  /** The Tcl console docked under the canvas. */
+  consoleOpen: boolean;
   /** Side of the die (µm) that Fill and the density estimate treat the cell as; 0: the cell's own area. */
   dieUm: number;
   /** Bumped to ask the canvas to zoom to a box (or fit when absent). */
@@ -326,6 +340,7 @@ const initialLayoutState = (): LayoutState => ({
   prePost: null,
   drawer: "drc",
   drawerOpen: true,
+  consoleOpen: false,
   dieUm: 0,
   zoomRequest: { n: 0 },
   hoverViolation: null,
@@ -734,7 +749,8 @@ export function placedCellId(cell: Cell | null | undefined, ref: LayoutRef): str
 export function generateOptionsFor(cell: Cell, extraPorts: string[] = []): GenerateOptions {
   const g = get().gen;
   const ports = [...new Set([...cellPorts(cell).map((p) => p.name), ...extraPorts])];
-  return { addDummies: g.addDummies, guardRings: g.guardRings, route: g.route, matchPairs: g.matchPairs || false, name: cell.name, ...(ports.length ? { ports } : {}), ...(g.floorplan && g.floorplan !== "row" ? { floorplan: g.floorplan } : {}), ...(cell.layoutConstraints?.length ? { layoutConstraints: cell.layoutConstraints } : {}) };
+  const wiring = g.wiring ?? (g.route ? "full" : "no-channel");
+  return { addDummies: g.addDummies, guardRings: g.guardRings, route: wiring === "full", ...(wiring !== "full" ? { wiring } : {}), ...(g.diffusion && g.diffusion !== "shared" ? { diffusion: g.diffusion } : {}), ...(g.bodyTies === false ? { bodyTies: false } : {}), ...(g.placement === "schematic" ? { placement: "schematic" as const } : {}), matchPairs: g.matchPairs || false, name: cell.name, ...(ports.length ? { ports } : {}), ...(g.floorplan && g.floorplan !== "row" ? { floorplan: g.floorplan } : {}), ...(cell.layoutConstraints?.length ? { layoutConstraints: cell.layoutConstraints } : {}) };
 }
 
 /** The layout of a cell generated from its own schematic (with the workspace's options). */
@@ -843,6 +859,9 @@ export const layoutActions = {
   openDrawer(tab: LayoutDrawer) {
     set({ drawer: tab, drawerOpen: true });
   },
+  setConsoleOpen(open: boolean) {
+    set({ consoleOpen: open });
+  },
   toggleDrawer() {
     set({ drawerOpen: !get().drawerOpen });
   },
@@ -920,6 +939,61 @@ export const layoutActions = {
   placeVia(at: LayoutPt) {
     const { viaFrom, viaTo } = get().draw;
     applyEdit((l) => placeViaCore(l, at, viaFrom, viaTo, { net: netAt(l, at, [viaFrom, viaTo]) }));
+  },
+
+  /**
+   * The Tap tool: a substrate or N-well tap at a point (a row of them to `to`), its kind from
+   * whether the point is in an N-well and its net from the well or the NMOS bulk. One undo step.
+   */
+  placeTap(at: LayoutPt, to?: LayoutPt) {
+    let done: { kind: string; net: string; wellAdded: boolean } | null = null;
+    const ok = applyEdit((l) => {
+      const r = addTapCore(l, { at, ...(to ? { to } : {}) });
+      done = r;
+      return r;
+    });
+    const d = done as { kind: string; net: string; wellAdded: boolean } | null;
+    if (ok && d) actions.toast(`Placed ${to ? "a row of " : "a "}${d.kind === "well" ? "N-well" : "substrate"} tap${to ? "s" : ""} on ${d.net}${d.wellAdded ? " with an N-well around it" : ""}. Route it to ${d.net} (the ratsnest shows where).`);
+  },
+
+  /** Places a tap beside every transistor with no tie in reach (one undo step), and says what it could not place. */
+  addBodyTaps() {
+    let res: ReturnType<typeof addBodyTapsCore> | null = null;
+    const layout = currentLayout();
+    if (layout && !layout.devices.some((d) => d.kind === "nmos" || d.kind === "pmos")) {
+      actions.toast("This layout has no transistors to tie. Generate the layout first, or place taps by hand with the Tap tool (T).");
+      return;
+    }
+    const ok = applyEdit((l) => {
+      res = addBodyTapsCore(l);
+      return res.layout;
+    }, { select: "keep" });
+    const r = res as ReturnType<typeof addBodyTapsCore> | null;
+    if (!r) return;
+    if (!r.placed.length && !r.skipped.length) {
+      actions.toast("Every transistor already has a tie within the tap distance.");
+      return;
+    }
+    const placed = `Placed ${r.placed.length} body tap${r.placed.length === 1 ? "" : "s"}.`;
+    const left = r.skipped.length ? ` ${r.skipped.map((x) => x.why).join(" ")}` : "";
+    actions.toast(`${ok ? placed : "No tap could be placed."}${left}${ok ? " Route them to their nets: Insert → Route open nets, or by hand along the ratsnest." : ""}`);
+  },
+
+  /** Routes every open ratsnest connection with the assisted router (one undo step), and says what stayed open. */
+  routeOpen() {
+    let res: ReturnType<typeof routeOpenNets> | null = null;
+    const ok = applyEdit((l) => {
+      res = routeOpenNets(l);
+      return res.layout;
+    }, { select: "keep" });
+    const r = res as ReturnType<typeof routeOpenNets> | null;
+    if (!r) return;
+    if (!r.routed.length && !r.failed.length) {
+      actions.toast("Nothing is open: every net is connected.");
+      return;
+    }
+    const nets = [...new Set(r.failed.map((f) => f.net))];
+    actions.toast(`${ok ? `Routed ${r.routed.length} open connection${r.routed.length === 1 ? "" : "s"}.` : "No open connection could be routed."}${nets.length ? ` Still open: ${nets.join(", ")}. Move what blocks them, or route them by hand (W).` : ""}`);
   },
 
   setDraw(patch: Partial<LayoutDrawOptions>) {

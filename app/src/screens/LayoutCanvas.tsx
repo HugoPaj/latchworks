@@ -26,7 +26,7 @@ const GL_THRESHOLD = 20000;
 /** Before the first extraction arrives: every shape keeps its own net. */
 const NO_EXTRACTION = { netOfShape: new Map<string, string>() } as unknown as Extraction;
 /** Tools whose clicks snap to the grid, corners, centre lines and pins. */
-const SNAPPING: LayoutTool[] = ["route", "ruler", "rect", "polygon", "path", "via", "chop", "pin", "label"];
+const SNAPPING: LayoutTool[] = ["route", "ruler", "rect", "polygon", "path", "via", "tap", "chop", "pin", "label"];
 
 function cssVar(name: string, fallback: string): string {
   const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -625,6 +625,12 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
       return;
     }
 
+    // Tap tool: a click places one tap, a drag a row
+    if (tool === "tap") {
+      setDragState({ kind: "tap", a: { x, y }, b: { x, y }, sx: e.clientX, sy: e.clientY });
+      return;
+    }
+
     // Stretch tool: grab the edge of a selected shape (or of the shape under the cursor)
     if (tool === "stretch" && layout) {
       const reach = 8 / view.scale;
@@ -813,6 +819,16 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
       scheduleDraw();
       return;
     }
+    if (drag?.kind === "tap") {
+      const t = snapAt(w);
+      snapRef.current = t;
+      // A row runs the longer way from where the drag started.
+      const b = Math.abs(t.x - drag.a.x) >= Math.abs(t.y - drag.a.y) ? { x: t.x, y: drag.a.y } : { x: drag.a.x, y: t.y };
+      dragRef.current = { ...drag, b };
+      syncDomOverlays();
+      scheduleDraw();
+      return;
+    }
     if (drag?.kind === "ruler") {
       const t = snapAt(w);
       snapRef.current = t;
@@ -927,6 +943,11 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
     else if (drag.kind === "moveRef" && drag.moved) layoutActions.moveRef(drag.ref, drag.dx, drag.dy);
     else if ((drag.kind === "moveShapes" || drag.kind === "movePin") && drag.moved) layoutActions.moveSelection(drag.dx, drag.dy);
     else if (drag.kind === "ruler") layoutActions.addRuler(drag.a, drag.b);
+    else if (drag.kind === "tap") {
+      // A few pixels of jitter is still a click.
+      const dragged = Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) > 4 && (drag.a.x !== drag.b.x || drag.a.y !== drag.b.y);
+      layoutActions.placeTap(drag.a, dragged ? drag.b : undefined);
+    }
     else if (drag.kind === "zoombox" && viewRef.current) {
       const box = { x1: Math.min(drag.a.x, drag.b.x), y1: Math.min(drag.a.y, drag.b.y), x2: Math.max(drag.a.x, drag.b.x), y2: Math.max(drag.a.y, drag.b.y) };
       const next = zoomBoxView(box, size.w, size.h, viewRef.current);

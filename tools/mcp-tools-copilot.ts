@@ -49,7 +49,7 @@ import {
   type RouteSegmentOptions,
   type SymmetryConstraint,
 } from "../core/layout.ts";
-import { addLabel, addPin, addRectangle, alignItems, chopShapes, deletePin, distributeItems, gridNm, mergeShapes, placeVia, updatePin, type AlignMode, type LayoutItem } from "../core/layout-edit.ts";
+import { addBodyTaps, addLabel, addPin, addRectangle, addTap, alignItems, chopShapes, deletePin, distributeItems, gridNm, mergeShapes, placeVia, updatePin, type AlignMode, type LayoutItem } from "../core/layout-edit.ts";
 import { arrayRef, defaultRefPitch, editRef, flipRef, moveRef, placeSubcell, removeRef, rotateRef } from "../core/layout-hierarchy.ts";
 import { describeLayoutDigest, digestFocus } from "../core/layout-digest.ts";
 import { renderLayoutSvg } from "../core/agent-svg.ts";
@@ -482,8 +482,31 @@ function applyOp(L: LayoutCell, op: Record<string, any>, ctx: PatchCtx): { layou
       const r = autofixLayoutDrc(L, { circuit: ctx.circuit, env: ctx.env, ...(rules ? { rules } : {}), ...(foundry ? { foundry } : {}), ...(op.regionUm ? { region: boxArg(op.regionUm, "regionUm") } : {}) });
       return ok(r.layout, r.summary, { fixed: r.fixed, remaining: r.remaining, applied: r.applied.slice(0, 20).map((x) => ({ rule: x.rule, layer: x.layer, kind: x.kind, message: x.message, atUm: x.atUm, ...(x.foundry ? { foundry: x.foundry } : {}) })), skipped: r.skipped.slice(0, 20).map((x) => ({ rule: x.rule, layer: x.layer, atUm: x.atUm, reason: x.reason, fix: x.fix })) });
     }
+    case "add_tap": {
+      if (op.at === undefined && op.xUm === undefined) throw new ToolError("add_tap needs at (µm), and toUm for a row of taps.");
+      const at = op.at !== undefined ? ptArg(op.at, "at") : ptArg([op.xUm, op.yUm], "xUm/yUm");
+      const to = op.toUm !== undefined ? ptArg(op.toUm, "toUm") : undefined;
+      if (op.kind !== undefined && op.kind !== "substrate" && op.kind !== "well") throw new ToolError('add_tap: kind must be "substrate" or "well" (or left out to follow from where the tap is).');
+      try {
+        const r = addTap(L, { at, ...(to ? { to } : {}), ...(op.kind ? { kind: op.kind } : {}), ...(op.net ? { net: String(op.net) } : {}) });
+        return ok(r.layout, `Placed ${to ? "a row of" : "a"} ${r.kind === "well" ? "N-well" : "substrate"} tap${to ? "s" : ""} on ${r.net}${r.wellAdded ? " with an N-well around it" : ""}. It is not wired yet: route_open joins it to ${r.net}.`, { kind: r.kind, net: r.net, wellAdded: r.wellAdded, added: r.added });
+      } catch (e) {
+        throw new ToolError(`add_tap: ${(e as Error).message}`);
+      }
+    }
+    case "add_body_taps": {
+      const devices = Array.isArray(op.devices) ? op.devices.map(String) : undefined;
+      for (const d of devices ?? []) if (!L.devices.some((x) => x.id.toLowerCase() === d.toLowerCase())) throw new ToolError(`add_body_taps: "${d}" is not a device. Devices: ${L.devices.map((x) => x.id).join(", ") || "none"}.`);
+      const r = addBodyTaps(L, devices ? { devices } : {});
+      if (!r.placed.length && !r.skipped.length) throw new ToolError("add_body_taps: every transistor already has a tie within the tap distance; nothing to add.");
+      if (!r.placed.length) throw new ToolError(`add_body_taps: no tap could be placed. ${r.skipped.map((x) => x.why).join(" ")}`);
+      return ok(r.layout, `Placed ${r.placed.length} body tap${r.placed.length === 1 ? "" : "s"}${r.skipped.length ? `; ${r.skipped.length} device${r.skipped.length === 1 ? "" : "s"} left without one` : ""}. They are not wired yet: route_open joins them to their nets.`, {
+        placed: r.placed.map((x) => ({ device: x.device, kind: x.kind, net: x.net, atUm: [x.at.x / 1000, x.at.y / 1000], wellAdded: x.wellAdded })),
+        ...(r.skipped.length ? { skipped: r.skipped } : {}),
+      });
+    }
     default:
-      throw new ToolError(`Unknown op "${kind}". Ops: update_from_schematic, regenerate_device, abut, place_cell, remove_placement, set_placement, array_placement, align, distribute, move, rotate, flip, assist_route, route_open, route_diff_pair, route_bus, mirror_route, shield_net, route, delete_net_routes, add_rect, add_via, merge, chop, add_pin, update_pin, delete_pin, add_label, fix_drc.`);
+      throw new ToolError(`Unknown op "${kind}". Ops: update_from_schematic, regenerate_device, abut, place_cell, remove_placement, set_placement, array_placement, align, distribute, move, rotate, flip, assist_route, route_open, route_diff_pair, route_bus, mirror_route, shield_net, route, delete_net_routes, add_rect, add_via, merge, chop, add_pin, update_pin, delete_pin, add_label, fix_drc, add_tap, add_body_taps.`);
   }
 }
 
