@@ -449,6 +449,18 @@ test("the validator explains what is wrong with a broken package", () => {
 
 // ---------- starter templates ----------
 
+test("the Miller op-amp starter names its nets (an agent or a script connects to them by name)", () => {
+  for (const id of ids) {
+    const cell = createTemplateCell("miller_opamp", pdks[id]);
+    const { circuit } = toCircuit(cell, { pdk: pdks[id], project: templateProject("miller_opamp", pdks[id]) });
+    const conn = (name: string) => (circuit.instances.find((i) => i.id === name) as { conn: Record<string, string> }).conn;
+    const nets = new Set(circuit.instances.flatMap((i) => Object.values((i as { conn?: Record<string, string> }).conn ?? {})));
+    for (const n of ["ib", "tail", "x", "o1", "cz", "inp", "fb", "out"]) assert.ok(nets.has(n), `${id}: net ${n}`);
+    assert.ok(![...nets].some((n) => /^n\d+$/.test(n)), `${id}: no generated net names (${[...nets].join(", ")})`);
+    assert.deepEqual([conn("M2").g, conn("M2").d, conn("M1").g, conn("CC").n, conn("I1").n], ["inp", "o1", "fb", "cz", "ib"]);
+  }
+});
+
 test("the starter library has ten templates in four categories", () => {
   assert.deepEqual(STARTER_TEMPLATES.map((t) => t.id), ["miller_opamp", "folded_cascode", "ring_vco", "strongarm", "ldo", "bandgap", "rf_lna", "rf_lc_vco", "rf_mixer", "rf_pa"]);
   assert.deepEqual([...new Set(STARTER_TEMPLATES.map((t) => t.category))].sort(), ["Analog", "Mixed-Signal", "Oscillators", "RF"]);

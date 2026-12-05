@@ -340,14 +340,14 @@ function millerOpamp(pdk: Pdk, name: string): Cell {
   const lp = analogL(p);
   const s = new Sheet(base(name, { tran: false, stop: 1e-6, step: 1e-9, op: true, stb: { on: true, probe: "IP1", scale: "dec", points: 20, start: 10, stop: 10e9 } }), pdk);
   // Bias: reference current into the diode M5.
-  const i1 = s.put(120, 240, { kind: "isource", name: "I1", wave: dcV(20e-6) }, { p: "vdd", n: "nb" });
-  const m5 = mos(s, 120, 350, "M5", n, sized(n, { w: 2, l: ln }), { d: "nb", g: "nb", s: "0", b: "0" }, true);
+  const i1 = s.put(120, 240, { kind: "isource", name: "I1", wave: dcV(20e-6) }, { p: "vdd", n: "ib" });
+  const m5 = mos(s, 120, 350, "M5", n, sized(n, { w: 2, l: ln }), { d: "ib", g: "ib", s: "0", b: "0" }, true);
   s.vdd(i1.at("p"));
   s.wire(i1.at("n"), m5.at("drain"));
   s.wire(pt(170, 350), pt(170, 300), pt(120, 300));
   s.gnd(m5.at("source"));
   // First stage: NMOS pair with a PMOS mirror load and the tail source M6.
-  const m6 = mos(s, 360, 350, "M6", n, sized(n, { w: 2, l: ln, m: 2 }), { d: "tail", g: "nb", s: "0", b: "0" });
+  const m6 = mos(s, 360, 350, "M6", n, sized(n, { w: 2, l: ln, m: 2 }), { d: "tail", g: "ib", s: "0", b: "0" });
   s.wire(m5.at("gate"), m6.at("gate"));
   s.gnd(m6.at("source"));
   const m1 = mos(s, 300, 240, "M1", n, sized(n, { w: 4, l: ln }), { d: "x", g: "fb", s: "tail", b: "0" });
@@ -364,7 +364,7 @@ function millerOpamp(pdk: Pdk, name: string): Cell {
   s.wire(m4.at("drain"), m2.at("drain"));
   // Second stage, Miller compensation with its nulling resistor, and the load.
   const m7 = mos(s, 640, 100, "M7", p, sized(p, { w: 8, l: lp, m: 4 }), { d: "out", g: "o1", s: "vdd", b: "vdd" });
-  const m8 = mos(s, 640, 350, "M8", n, sized(n, { w: 2, l: ln, m: 8 }), { d: "out", g: "nb", s: "0", b: "0" });
+  const m8 = mos(s, 640, 350, "M8", n, sized(n, { w: 2, l: ln, m: 8 }), { d: "out", g: "ib", s: "0", b: "0" });
   s.vdd(m7.at("source"));
   s.gnd(m8.at("source"));
   s.wire(pt(420, 170), pt(590, 170), pt(590, 100), m7.at("gate"));
@@ -378,12 +378,20 @@ function millerOpamp(pdk: Pdk, name: string): Cell {
   s.wire(pt(640, 230), cl.at("p"), pt(800, 230));
   s.gnd(cl.at("n"));
   s.label(pt(800, 230), "out");
+  // Readable names for the inner nets (an agent or a script can connect to them by name).
+  s.label(pt(170, 320), "ib");
+  s.label(pt(390, 290), "tail");
+  s.label(pt(330, 150), "x");
+  s.label(pt(500, 170), "o1");
+  s.label(pt(500, 190), "cz");
   // Unity-gain feedback through the loop-gain probe; the input source drives M2.
   const ip = s.put(780, 290, { kind: "iprobe", name: "IP1" }, { p: "out", n: "fb" }, { rot: 1 });
   s.wire(pt(780, 230), ip.at("p"));
   s.wire(ip.at("n"), pt(780, 470), pt(250, 470), pt(250, 240), m1.at("gate"));
+  s.label(pt(500, 470), "fb");
   const v1 = s.put(490, 320, { kind: "vsource", name: "V1", wave: dcV(r3(vdd / 2)), ac: { mag: 1, phase: 0 } }, { p: "inp", n: "0" });
   s.wire(m2.at("gate"), pt(490, 240), v1.at("p"));
+  s.label(pt(470, 240), "inp");
   s.gnd(v1.at("n"));
   return withSpecs(s.done(), [
     { name: "Loop gain", analysis: "stb", kind: "gain", min: 40 },
