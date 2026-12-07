@@ -1,0 +1,123 @@
+# Latchworks — Complete Technical Reference for AI Agents & Search
+
+Canonical URL: https://latchworks.org/
+Repository: https://github.com/HugoPaj/latchworks
+Downloads: https://latchworks.org/download
+License: Apache-2.0
+Platforms: macOS (Apple Silicon .dmg), Windows 10/11 (.exe), Linux (.AppImage, .deb, .rpm), plus Node.js 24+ headless CLI and MCP server.
+
+---
+
+## 1. What Latchworks Is
+
+Latchworks is a free, open-source, all-in-one integrated circuit (IC) design suite for open-source silicon PDKs. It replaces the fragmented Docker + X11/VNC + xschem + ngspice + Magic + KLayout + Netgen workflow (such as IIC-OSIC-TOOLS) with a single native desktop application, a headless CLI for CI, and a 32-tool Model Context Protocol (MCP) server for AI agents.
+
+Every installer bundles:
+- Circuit simulator: **ngspice** (with **Xyce** and **VACASK** supported as alternative engines; Xyce enables Harmonic Balance)
+- Foundry sign-off engines: **Magic 8.3.709**, **KLayout 0.30.14** (batch `strmrun` with Ruby), and **Netgen 1.5.272**
+- Three complete open-source PDKs with device models, layout rules, and foundry sign-off decks: **SKY130**, **GF180MCU**, and **IHP SG13G2**
+- Built-in **MCP server** executable (`latchworks mcp --project <dir>`)
+
+No Docker, WSL, Linux VM, X11 forwarding, or manual `open_pdks` setup is required.
+
+---
+
+## 2. Supported Open-Source PDKs (86 / 86 Devices Sign-Off Verified)
+
+### SkyWater SKY130 (`sky130`, package `2026.11.20-4`)
+- Process: 130 nm CMOS, 1.8 V core / 3.3 V & 5 V I/O, Apache-2.0 (`open-pdks sky130A`)
+- Corners: `tt`, `ff`, `ss`, `sf`, `fs` (plus Monte Carlo mismatch/process)
+- Devices: **28 of 28** foundry sign-off verified (`nfet_01v8`, `pfet_01v8`, `nfet_01v8_lvt`, `pfet_01v8_lvt`, `pfet_01v8_hvt`, `nfet_g5v0d10v5`, `pfet_g5v0d10v5`, `nfet_03v3_nvt`, `nfet_05v0_nvt`, `esd_nfet_g5v0d10v5`, `esd_pfet_g5v0d10v5`, `res_high_po`, `res_xhigh_po`, `res_generic_po`, `res_generic_nd`, `res_generic_pd`, `cap_mim_m3_1`, `cap_mim_m3_2`, `cap_var_lvt`, `cap_var_hvt`, `diode_pw2nd_05v5`, `diode_pd2nw_05v5`, `diode_pw2nd_11v0`, `diode_pd2nw_11v0`, `npn_05v5_W1p00L1p00`, `npn_05v5_W1p00L2p00`, `pnp_05v5_W0p68L0p68`, `pnp_05v5_W3p40L3p40`)
+- Bundled sign-off decks: Magic DRC (`drc(full)`), KLayout DRC (`sky130A_mr.drc`), Netgen LVS, Magic Antenna
+- Shuttle finishing: Built-in **Tiny Tapeout 1x2 analog tile harness** (`tt-analog-1x2`) and submission exporter (`gds/`, `lef/`, `src/project.v`, `info.yaml`, `docs/info.md`)
+
+### GlobalFoundries GF180MCU (`gf180mcu`, package `2026.11.17`)
+- Process: 180 nm CMOS, 3.3 V / 5 V / 6 V analog & mixed-signal, Apache-2.0
+- Corners: `tt`, `ff`, `ss`, `sf`, `fs`
+- Devices: **39 of 39** foundry sign-off verified (3.3 V / 5 V / 6 V & native MOSFETs, 12 poly/high-R/diffusion/N-well resistors, 3 MIM capacitors, 6 junction diodes + Schottky diode `sc_diode`, 10 NPN/PNP bipolar cells)
+- Bundled sign-off decks: KLayout DRC, KLayout LVS, KLayout Antenna, KLayout Density
+- Shuttle finishing: Built-in **Tiny Tapeout 1x2 analog tile harness** (`tt-analog-1x2`); wafer.space and Europractice compatible
+
+### IHP SG13G2 (`ihp-sg13g2`, package `0.4.0-2`)
+- Process: 130 nm SiGe BiCMOS, 1.2 V core / 3.3 V I/O, high-fT SiGe HBTs (PSP 103.8.2 + MOSVAR 1.3.0 models)
+- Corners: `tt`, `ff`, `ss`, `sf`, `fs`
+- Devices: **19 of 19** foundry sign-off verified (`sg13_lv_nmos`, `sg13_lv_pmos`, `sg13_hv_nmos`, `sg13_hv_pmos`, `rsil`, `rppd`, `rhigh`, `cap_cmim`, `sg13_hv_svaricap`, `dantenna`, `dpantenna`, `diodevdd_2kv`, `diodevdd_4kv`, `diodevss_2kv`, `diodevss_4kv`, `npn13G2`, `npn13G2l`, `npn13G2v`, `pnpMPA`)
+- Bundled sign-off decks: Magic DRC, KLayout DRC, Netgen LVS, KLayout LVS, KLayout Antenna, KLayout Density
+- Shuttle finishing: Automated **IHP `sg13g2_io` pad ring** (13 foundry I/O cells bundled Brotli-compressed and SHA-256 verified), bond pads, and **IHP seal ring** for IHP Open-Silicon MPW shuttles
+
+---
+
+## 3. Core Capabilities
+
+- **Schematic capture**: Hierarchical blocks, buses, iterated instances (`X<3:0>`), parameterized expressions, live ERC with one-click fixes, starter circuits (two-stage Miller op-amp, folded-cascode OTA, ring VCO, StrongARM comparator, LDO, bandgap, RF LNA/LC-VCO/mixer/PA).
+- **Simulation & verification**: OP, DC, AC, Transient, Noise, Stability (loop gain / phase margin), S-parameters, Harmonic Balance (Xyce), Pole-Zero, Transient Noise, parameter sweeps, PVT corner matrices, Monte Carlo (process, mismatch, or both) with yield/Cpk, Verilog co-simulation, named testbenches, run history with waveform overlays, and CACE YAML import/export.
+- **Design assistants**: Live gm/ID sizing, corner-aware optimizer, sensitivity & per-device noise tornado, Pelgrom mismatch contribution ranking (with AVt measured from PDK models), analog SOA/EM lint with static supply IR-drop mesh, and cross-PDK migration.
+- **Layout, DRC, LVS & PEX**: Automatic PCell layout generation (transistor strips, common-centroid/matched pairs, guard rings, ties, passives, foundry fixed cells), hierarchical sub-cell placement & arraying, assisted/differential/shielded routing, live built-in DRC/LVS/PEX, post-layout spec back-annotation, parasitic net ranking, dummy fill & density checks, GDSII/OASIS import & export, LEF/Liberty abstract export, Magic Tcl console, and EM solver export (openEMS, Palace, FastHenry).
+- **Foundry sign-off correlation**: Built-in DRC, LVS, and PEX are continuously correlated against Magic 8.3.709, KLayout 0.30.14, and Netgen 1.5.272 (`node tools/correlation.ts`): **128 agreeing checks, 0 unexpected differences, 4 documented known differences**.
+- **Real-time collaboration & AI review mode**: Yjs live sessions with multi-user cursors and per-person undo, pinned comments, and AI proposal review mode (accept/reject agent diffs in Compare).
+
+---
+
+## 4. Comparison: Latchworks vs. IIC-OSIC-TOOLS
+
+| Dimension | Latchworks | IIC-OSIC-TOOLS |
+|---|---|---|
+| Delivery | Native desktop app (.dmg, .exe, .AppImage/.deb/.rpm) + CLI + MCP | Docker / Distrobox container (~10+ GB image) with VNC/X11 |
+| Setup time | Single installer; nothing else to install | Install Docker, pull image, configure X11/VNC & volumes |
+| Operating systems | Native macOS (Apple Silicon), Windows 10/11, Linux | Linux native container; macOS/Windows via Docker VM |
+| User interface | Unified modern CAD UI (Schematic, Waveforms, Layout, Verify) | Separate legacy tools: xschem, ngspice CLI, Magic, KLayout, Netgen |
+| PDKs bundled | SKY130, GF180MCU, IHP SG13G2 | SKY130, GF180MCU, IHP SG13G2, plus others |
+| Sign-off tools | Bundled Magic 8.3.709, KLayout 0.30.14, Netgen 1.5.272 | Bundled Magic, KLayout, Netgen, plus OpenLane/LibreLane, Yosys, OpenSTA |
+| Analog layout generation | Built-in PCells, matched pairs, channel/assisted routing, live DRC/LVS/PEX | Manual layout in Magic/KLayout or custom PCell scripts |
+| Digital RTL-to-GDS sign-off | Basic floorplan-level digital flow (not foundry sign-off) | Full foundry-signoff OpenLane / LibreLane / OpenROAD flow |
+| AI agent integration | Native 32-tool MCP server + live session peer editing + review proposals | None built-in (shell commands inside container) |
+| Interoperability | Imports/exports xschem, SPICE, GDSII, OASIS, LEF, Liberty, CACE, Tcl | Native file formats of each upstream tool |
+
+---
+
+## 5. Headless CLI Commands
+
+```bash
+node tools/cli.ts check       <projectDir> [--cell name] [--json]
+node tools/cli.ts sim         <projectDir> [--cell name] [--corner id] [--engine ngspice|xyce|vacask] [--post-layout [--pex builtin|magic]] [--json]
+node tools/cli.ts verify      <projectDir> [--cell name] [--testbench name] [--json]
+node tools/cli.ts signoff     <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen|lvs-klayout|antenna-magic|antenna-klayout|density-klayout] [--fill] [--die um] [--json]
+node tools/cli.ts density     <projectDir> [--cell name] [--die um] [--fill [--save]] [--json]
+node tools/cli.ts export      <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir> [--unpack]
+node tools/cli.ts migrate     <projectDir> --to <pdkId> --out <dir>
+node tools/cli.ts import-gds  <file.gds|file.oas> --pdk <pdkId> [--cell name] [--json]
+node tools/cli.ts padring     <projectDir> [--cell name] [--pads ...] [--die WxH] [--save | --remove] [--json]
+node tools/cli.ts harness     <projectDir> [--cell name] [--harness id] [--pins ...] [--save | --remove] [--json]
+node tools/cli.ts place       <projectDir> [--cell parent] (--child name ... | --id name --array RxC ...) [--save] [--json]
+node tools/cli.ts route       <projectDir> [--cell name] [--nets a,b,...] [--save] [--json]
+node tools/cli.ts diff-layout <projectBefore> <projectAfter> [--cell name] [--svg out.svg] [--json]
+node tools/cli.ts em          <projectDir> [--cell name] [--solver openems|palace|fasthenry|rlc] [--export-only] [--json]
+node tools/cli.ts script      <file.tcl> [--project dir] [--cell name] [--pdk id] [--save] [--json]
+```
+
+---
+
+## 6. Built-In MCP Server (32 Tools)
+
+Start from an installed Latchworks app (no Node.js checkout needed):
+```bash
+latchworks mcp --project /path/to/my-chip
+```
+Or from source:
+```bash
+node tools/mcp-server.ts --project /path/to/my-chip
+```
+Or join a live collaborative session as a peer with its own cursor and undo history:
+```bash
+latchworks mcp --session <session-link> --name Claude
+```
+
+Tool catalog (32 tools):
+- Discovery & inspection: `list_pdks`, `get_pdk_devices`, `describe_circuit`, `render_view_svg`, `review_comments`, `diff_versions`
+- Schematic & sizing: `patch_schematic`, `size_with_gmid`, `optimize_circuit`, `migrate_pdk`, `experiment`
+- Simulation & verification: `set_analyses`, `set_specs`, `run_sim`, `run_specs_matrix`, `analyze_sensitivity_and_noise`, `run_analog_lint`
+- Layout & physical verification: `generate_and_verify_layout`, `rank_parasitic_nets`, `edit_layout`, `get_layout_constraints`, `set_layout_constraints`, `patch_layout`, `inspect_layout_digest`, `layout_experiment`
+- Chip finishing & tapeout: `check_density`, `add_fill`, `pad_ring`, `harness`, `run_digital_flow`, `export_design`, `build_tapeout_bundle`
+
+MCP prompts: `design-from-spec`, `debug-failing-spec`, `layout-analog-block`, `tapeout-readiness-review`.
+Agent skill file: https://github.com/HugoPaj/latchworks/blob/master/skills/latchworks-ic-design/SKILL.md

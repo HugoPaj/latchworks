@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Latchworks vs. IIC-OSIC-TOOLS · Native Open-Source Analog IC Design</title>
+  <meta name="description" content="Compare Latchworks and IIC-OSIC-TOOLS for open-source analog IC design on SKY130, GF180MCU, and IHP SG13G2: native desktop app vs. Docker container, xschem/Magic/KLayout sign-off, and MCP AI agents.">
+  <meta name="theme-color" content="#ffffff">
+  <link rel="icon" type="image/svg+xml" href="/assets/icon.svg">
+  <link rel="canonical" href="https://latchworks.org/vs/iic-osic-tools">
+
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Latchworks">
+  <meta property="og:title" content="Latchworks vs. IIC-OSIC-TOOLS · Open-Source Analog IC Design Compared">
+  <meta property="og:description" content="A direct technical comparison between Latchworks (native desktop app + CLI + MCP) and IIC-OSIC-TOOLS (Docker container with xschem, ngspice, Magic, KLayout, and OpenLane).">
+  <meta property="og:url" content="https://latchworks.org/vs/iic-osic-tools">
+  <meta property="og:image" content="https://latchworks.org/assets/og.png">
+  <meta property="og:image:width" content="2400">
+  <meta property="og:image:height" content="1260">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Latchworks vs. IIC-OSIC-TOOLS">
+  <meta name="twitter:description" content="Native desktop EDA vs. Docker container for SKY130, GF180MCU, and IHP SG13G2.">
+  <meta name="twitter:image" content="https://latchworks.org/assets/og.png">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    "headline": "Latchworks vs. IIC-OSIC-TOOLS: Native Open-Source Analog IC Design vs. Docker Container",
+    "description": "Technical comparison of Latchworks and IIC-OSIC-TOOLS (and standalone xschem, ngspice, Magic, KLayout, Netgen) for SKY130, GF180MCU, and IHP SG13G2 IC design.",
+    "url": "https://latchworks.org/vs/iic-osic-tools",
+    "dateModified": "2026-12-07",
+    "author": { "@id": "https://latchworks.org/#organization" },
+    "about": [
+      { "@id": "https://latchworks.org/#software" },
+      { "@type": "SoftwareApplication", "name": "IIC-OSIC-TOOLS" }
+    ]
+  }
+  </script>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400..700&family=JetBrains+Mono:wght@400;500&display=swap">
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/releases.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <symbol id="i-star" viewBox="0 0 24 24"><path fill="currentColor" d="M12 2.5l2.9 6.1 6.6.8-4.9 4.6 1.3 6.5L12 17.3l-5.9 3.2 1.3-6.5-4.9-4.6 6.6-.8z"/></symbol>
+    </defs>
+  </svg>
+
+  <nav class="nav" aria-label="Primary">
+    <div class="nav-inner">
+      <a class="nav-brand" href="/" aria-label="Latchworks home">
+        <img src="/assets/icon.svg" alt="" width="20" height="20">
+        <span class="wm"><b>Latch</b>works</span>
+      </a>
+      <div class="nav-right">
+        <a class="nav-link hide-sm" href="/vs/iic-osic-tools" aria-current="page">Compare</a>
+        <a class="nav-link hide-sm" href="/ai">AI &amp; MCP</a>
+        <a class="nav-link hide-sm" href="/benchmarks/correlation">Benchmarks</a>
+        <a class="nav-link" href="/download">Download</a>
+        <a class="nav-stars" href="https://github.com/HugoPaj/latchworks" aria-label="Latchworks on GitHub">
+          <svg aria-hidden="true"><use href="#i-star"/></svg>
+          <span data-stars-label>GitHub</span>
+        </a>
+      </div>
+    </div>
+  </nav>
+
+  <main id="main" class="doc">
+    <div class="doc-crumb">
+      <a href="/">Latchworks</a> <span>/</span> <span>Compare</span> <span>/</span> <span>vs. IIC-OSIC-TOOLS</span>
+    </div>
+
+    <header class="doc-head">
+      <span class="doc-eyebrow">Comparison</span>
+      <h1>Latchworks vs. IIC-OSIC-TOOLS</h1>
+      <p class="doc-lead">Both let you design open-source chips on SKY130, GF180MCU, and IHP SG13G2 using real foundry decks. IIC-OSIC-TOOLS packages the classic Linux EDA tools inside a Docker container. Latchworks replaces the container and legacy UIs with one native desktop app, a headless CLI, and a 32-tool MCP server for AI agents.</p>
+      <div class="doc-actions">
+        <a class="btn btn-primary" href="/download">Download Latchworks</a>
+        <a class="btn btn-ghost" href="/benchmarks/correlation">See sign-off correlation</a>
+      </div>
+    </header>
+
+    <section class="doc-section">
+      <h2>Side-by-side comparison</h2>
+      <div class="table-wrap">
+        <table class="doc-table">
+          <thead>
+            <tr>
+              <th>Category</th>
+              <th>Latchworks</th>
+              <th>IIC-OSIC-TOOLS (JKU)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Installation</td>
+              <td>Native installer (<code>.dmg</code>, <code>.exe</code>, <code>.AppImage</code>/<code>.deb</code>/<code>.rpm</code>). No Docker, WSL, or X11.</td>
+              <td>Docker / Distrobox container image (~10+ GB) with VNC or X11 display forwarding.</td>
+            </tr>
+            <tr>
+              <td>Operating systems</td>
+              <td>Native macOS (Apple Silicon), Windows 10/11, and Linux.</td>
+              <td>Native Linux container; runs inside a Linux VM on macOS and Windows.</td>
+            </tr>
+            <tr>
+              <td>Schematic &amp; waveforms</td>
+              <td>Unified modern CAD editor with live ERC, inline OP annotations, PVT corner tables, Cpk/Monte Carlo, gm/ID sizing, and optimizer.</td>
+              <td>Separate tools: <code>xschem</code> for capture, <code>ngspice</code> CLI or external viewers for plots, <code>CACE</code> scripts for corners.</td>
+            </tr>
+            <tr>
+              <td>Analog layout &amp; PEX</td>
+              <td>Built-in PCells (matched pairs, guard rings, ties), assisted/diff-pair routing, schematic &harr; layout cross-probing, live DRC/LVS/PEX, and post-layout spec deltas.</td>
+              <td>Manual layout in Magic or KLayout, manual PCell scripting, separate extraction and netlist re-simulation steps.</td>
+            </tr>
+            <tr>
+              <td>Foundry sign-off decks</td>
+              <td>Ships bundled <strong>Magic 8.3.709</strong>, <strong>KLayout 0.30.14</strong>, and <strong>Netgen 1.5.272</strong> invoked straight from the ribbon, CLI, or MCP.</td>
+              <td>Ships full interactive Magic, KLayout, Netgen, and upstream PDK scripts inside the container.</td>
+            </tr>
+            <tr>
+              <td>Open-source PDKs</td>
+              <td><a class="u" href="/pdks/sky130">SKY130</a> (28/28 devices), <a class="u" href="/pdks/gf180mcu">GF180MCU</a> (39/39), <a class="u" href="/pdks/ihp-sg13g2">IHP SG13G2</a> (19/19)—all bundled and sign-off verified.</td>
+              <td>SKY130, GF180MCU, IHP SG13G2, plus additional academic PDKs (e.g. ASAP7, FreePDK45).</td>
+            </tr>
+            <tr>
+              <td>Simulators</td>
+              <td>Bundled <strong>ngspice</strong>; optional <strong>Xyce</strong> (including Harmonic Balance) and <strong>VACASK</strong>.</td>
+              <td>Bundled ngspice, Xyce, Verilator, Icarus Verilog, Qucs-S, and more.</td>
+            </tr>
+            <tr>
+              <td>Shuttle tapeout</td>
+              <td>Built-in <a class="u" href="/guides/tiny-tapeout-analog">Tiny Tapeout 1&times;2 analog harness</a> (SKY130, GF180MCU), IHP <code>sg13g2_io</code> pad ring &amp; seal ring, dummy fill, and ZIP/repo export.</td>
+              <td>Manual harness integration via Magic/KLayout Tcl or Python scripts and Tiny Tapeout templates.</td>
+            </tr>
+            <tr>
+              <td>Digital RTL-to-GDSII</td>
+              <td>Floorplan-level digital workspace for small Verilog blocks (not foundry sign-off).</td>
+              <td>Full foundry-signoff OpenLane / LibreLane / OpenROAD / Yosys / OpenSTA digital PnR flow.</td>
+            </tr>
+            <tr>
+              <td>AI agent workflow</td>
+              <td>Built-in <a class="u" href="/ai">32-tool MCP server</a> (Claude Code, Codex, Cursor, Antigravity), live co-editing with cursors, and proposal review mode.</td>
+              <td>No native MCP server; agents drive shell commands inside the container.</td>
+            </tr>
+            <tr>
+              <td>Collaboration</td>
+              <td>Built-in real-time multi-user editing (Yjs) with per-user undo and pinned comments.</td>
+              <td>File-based (Git).</td>
+            </tr>
+            <tr>
+              <td>License</td>
+              <td>Apache-2.0 (free and open source).</td>
+              <td>Apache-2.0 container scripts bundling GPL/BSD/Apache upstream EDA tools.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="doc-section">
+      <h2>When to choose which</h2>
+      <div class="doc-grid">
+        <div class="doc-card">
+          <h3>Choose Latchworks when&hellip;</h3>
+          <ul class="doc-list">
+            <li>You want to design analog or mixed-signal ICs on <strong>macOS, Windows, or Linux</strong> without installing Docker or X11.</li>
+            <li>You want an integrated Cadence Virtuoso-like loop: schematic, PVT corners, Monte Carlo, gm/ID sizing, layout generation, post-layout PEX, and foundry sign-off in one app.</li>
+            <li>You are targeting a <strong>Tiny Tapeout analog tile</strong> (SKY130 / GF180MCU) or an <strong>IHP SG13G2 MPW shuttle</strong> with pad rings and seal rings.</li>
+            <li>You want an AI coding agent (Claude Code, Codex, Cursor) to design, simulate, lay out, and verify circuits via MCP while you watch and review live.</li>
+          </ul>
+        </div>
+        <div class="doc-card">
+          <h3>Choose IIC-OSIC-TOOLS when&hellip;</h3>
+          <ul class="doc-list">
+            <li>You are doing full-chip <strong>digital RTL-to-GDSII sign-off</strong> with OpenLane / LibreLane / OpenROAD and OpenSTA.</li>
+            <li>You rely on interactive KLayout Ruby/Python macro development, custom C++ plugins, or additional academic PDKs outside SKY130, GF180MCU, and IHP SG13G2.</li>
+            <li>Your university lab or CI pipeline is already standardized on JKU's Docker container image.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section class="doc-section">
+      <h2>Full interoperability—not lock-in</h2>
+      <p>Latchworks stores projects as plain readable JSON folders and speaks the standard open-source EDA formats so you can move freely between Latchworks and IIC-OSIC-TOOLS at any stage:</p>
+      <ul class="doc-list">
+        <li><strong>Schematics &amp; netlists:</strong> Import and export <code>xschem</code> (<code>.sch</code>/<code>.sym</code>), SPICE netlists, and <code>CACE</code> YAML verification templates.</li>
+        <li><strong>Layout &amp; abstracts:</strong> Import and export <code>GDSII</code> and <code>OASIS</code> (verified read-back in KLayout), export <code>LEF</code> and <code>Liberty (.lib)</code> abstracts, and run Magic Tcl scripts (including Tiny Tapeout's <code>tt_analog_init.tcl</code>) in the built-in Tcl console.</li>
+        <li><strong>Same foundry sign-off engines:</strong> Latchworks runs the exact same upstream Magic 8.3.709, KLayout 0.30.14, and Netgen 1.5.272 decks used in IIC-OSIC-TOOLS—and continuously verifies its built-in checkers against them (<a class="u" href="/benchmarks/correlation">128/128 agreeing checks, 0 unexpected differences</a>).</li>
+      </ul>
+    </section>
+
+    <div class="doc-cta">
+      <div>
+        <h2>Try Latchworks without touching Docker</h2>
+        <p>Install the native app for macOS, Windows, or Linux—SKY130, GF180MCU, IHP SG13G2, ngspice, Magic, KLayout, and Netgen are already inside.</p>
+      </div>
+      <a class="btn btn-primary" href="/download">Download Latchworks</a>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <div class="footer-inner">
+      <span class="footer-brand"><img src="/assets/icon.svg" alt="" width="18" height="18"><span>© <span data-year>2026</span> Latchworks · Apache-2.0 licensed</span></span>
+      <nav class="footer-links" aria-label="Footer">
+        <a href="/">Home</a>
+        <a href="/download">Download</a>
+        <a href="/vs/iic-osic-tools">vs. IIC-OSIC-TOOLS</a>
+        <a href="/ai">AI &amp; MCP</a>
+        <a href="/pdks/sky130">SKY130</a>
+        <a href="/pdks/gf180mcu">GF180MCU</a>
+        <a href="/pdks/ihp-sg13g2">IHP SG13G2</a>
+        <a href="/benchmarks/correlation">Benchmarks</a>
+        <a href="/guides/tiny-tapeout-analog">Tiny Tapeout</a>
+        <a href="https://github.com/HugoPaj/latchworks">GitHub</a>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>

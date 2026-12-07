@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://latchworks-eda.vercel.app/">Website</a> ·
+  <a href="https://latchworks.org/">Website</a> ·
   <a href="https://github.com/HugoPaj/latchworks/releases/latest">Download</a> ·
   <a href="docs/building.md">Build from source</a> ·
   <a href="AGENTS.md">Developer and AI-agent guide</a>
@@ -356,7 +356,7 @@ relay/     self-hostable relay for live sessions
 tools/     CLI, MCP server, setup (pinned downloads, plug-in builds), bundling, CI checks
 test/      unit tests and simulator tests
 skills/    agent skill for designing with Latchworks
-website/   project website and download page (hosted on Vercel at https://latchworks-eda.vercel.app/)
+website/   project website and download page (hosted on Vercel at https://latchworks.org/)
 docs/      reports, plans, build guide, screenshots
 ```
 

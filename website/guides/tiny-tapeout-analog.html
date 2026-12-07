@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tiny Tapeout Analog Guide &amp; SKY130 Test Chip · Latchworks</title>
+  <meta name="description" content="Design, simulate, lay out, and pass Tiny Tapeout's own precheck (19/19 items) for a SKY130 1x2 analog tile in Latchworks without Docker—complete with built-in harness, post-layout PEX, and Magic/KLayout/Netgen sign-off.">
+  <meta name="theme-color" content="#ffffff">
+  <link rel="icon" type="image/svg+xml" href="/assets/icon.svg">
+  <link rel="canonical" href="https://latchworks.org/guides/tiny-tapeout-analog">
+
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Latchworks">
+  <meta property="og:title" content="Tiny Tapeout Analog Design Without Docker · Latchworks SKY130 Test Chip">
+  <meta property="og:description" content="A 76-transistor SKY130 analog test chip built entirely with Latchworks: ring oscillator ÷16, two-stage Miller op-amp buffer, and DUT MOSFETs passing 19/19 Tiny Tapeout precheck items.">
+  <meta property="og:url" content="https://latchworks.org/guides/tiny-tapeout-analog">
+  <meta property="og:image" content="https://latchworks.org/assets/og.png">
+  <meta property="og:image:width" content="2400">
+  <meta property="og:image:height" content="1260">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Tiny Tapeout Analog Guide · Latchworks">
+  <meta name="twitter:description" content="End-to-end SKY130 1x2 analog tile flow passing 19/19 Tiny Tapeout precheck items and independent Magic/KLayout/Netgen verification.">
+  <meta name="twitter:image" content="https://latchworks.org/assets/og.png">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    "headline": "Tiny Tapeout Analog IC Design Without Docker: SKY130 Test Chip Case Study",
+    "description": "How to build, verify, harness, and export a Tiny Tapeout 1x2 analog tile on SKY130 or GF180MCU with Latchworks, verified against Tiny Tapeout's official precheck and independent Magic/Netgen/KLayout decks.",
+    "url": "https://latchworks.org/guides/tiny-tapeout-analog",
+    "dateModified": "2026-12-07",
+    "author": { "@id": "https://latchworks.org/#organization" },
+    "about": { "@id": "https://latchworks.org/#software" }
+  }
+  </script>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400..700&family=JetBrains+Mono:wght@400;500&display=swap">
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/releases.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <symbol id="i-star" viewBox="0 0 24 24"><path fill="currentColor" d="M12 2.5l2.9 6.1 6.6.8-4.9 4.6 1.3 6.5L12 17.3l-5.9 3.2 1.3-6.5-4.9-4.6 6.6-.8z"/></symbol>
+    </defs>
+  </svg>
+
+  <nav class="nav" aria-label="Primary">
+    <div class="nav-inner">
+      <a class="nav-brand" href="/" aria-label="Latchworks home">
+        <img src="/assets/icon.svg" alt="" width="20" height="20">
+        <span class="wm"><b>Latch</b>works</span>
+      </a>
+      <div class="nav-right">
+        <a class="nav-link hide-sm" href="/vs/iic-osic-tools">Compare</a>
+        <a class="nav-link hide-sm" href="/ai">AI &amp; MCP</a>
+        <a class="nav-link hide-sm" href="/benchmarks/correlation">Benchmarks</a>
+        <a class="nav-link" href="/download">Download</a>
+        <a class="nav-stars" href="https://github.com/HugoPaj/latchworks" aria-label="Latchworks on GitHub">
+          <svg aria-hidden="true"><use href="#i-star"/></svg>
+          <span data-stars-label>GitHub</span>
+        </a>
+      </div>
+    </div>
+  </nav>
+
+  <main id="main" class="doc">
+    <div class="doc-crumb">
+      <a href="/">Latchworks</a> <span>/</span> <span>Guides</span> <span>/</span> <span>Tiny Tapeout Analog</span>
+    </div>
+
+    <header class="doc-head">
+      <span class="doc-eyebrow">Tapeout Guide &amp; Reference Chip</span>
+      <h1>Tiny Tapeout analog tiles, from schematic to precheck.</h1>
+      <p class="doc-lead">Latchworks includes a built-in Tiny Tapeout 1&times;2 analog tile harness for <a class="u" href="/pdks/sky130">SKY130</a> and <a class="u" href="/pdks/gf180mcu">GF180MCU</a>. Below is the complete reference test chip built with Latchworks alone—no hand edits in Magic or KLayout—passing 19 of 19 Tiny Tapeout precheck items.</p>
+      <div class="doc-actions">
+        <a class="btn btn-primary" href="/download">Download Latchworks</a>
+        <a class="btn btn-ghost" href="https://github.com/HugoPaj/latchworks/tree/master/examples/tt-analog-testchip">Inspect test chip on GitHub</a>
+      </div>
+    </header>
+
+    <div class="doc-stats">
+      <div class="doc-stat"><strong>19 / 19 pass</strong><span>Tiny Tapeout official precheck</span></div>
+      <div class="doc-stat"><strong>76 transistors</strong><span>118.0 &times; 78.3 &micro;m core in 1&times;2 tile</span></div>
+      <div class="doc-stat"><strong>0 findings</strong><span>256 KLayout rules + Magic DRC + Netgen LVS</span></div>
+      <div class="doc-stat"><strong>1.1% PEX match</strong><span>Built-in vs. Magic post-layout freq</span></div>
+    </div>
+
+    <section class="doc-section">
+      <h2>What is on the reference SKY130 test chip</h2>
+      <p>Built deterministically by one script (<a class="u" href="https://github.com/HugoPaj/latchworks/blob/master/examples/tt-analog-testchip/README.md"><code>examples/tt-analog-testchip</code></a>) using Latchworks' MCP tools, hierarchical layout generator, built-in harness, and tapeout exporter. <strong>Note:</strong> the chip has not yet been fabricated on silicon; all electrical figures are simulated across corners and mismatch.</p>
+      <div class="table-wrap">
+        <table class="doc-table">
+          <thead>
+            <tr>
+              <th>Pin</th>
+              <th>Block</th>
+              <th>Simulated post-layout (tt, 27 &deg;C, 1.8 V)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td><code>ua[0]</code></td><td>7-stage ring oscillator (L = 1 &micro;m) &divide; 16 (four TSPC dividers) + driver</td><td>2.81 MHz built-in PEX / 2.78 MHz Magic PEX (1.80 V swing, 51.5 &micro;A mean)</td></tr>
+            <tr><td><code>ua[1]</code>, <code>ua[2]</code>, <code>ua[3]</code></td><td>Two-stage Miller op-amp configured as unity-gain buffer (20 &micro;A bias)</td><td>66.4 dB loop gain, 22.8 MHz UGF, 71.8&deg; PM, 26.3 MHz &minus;3 dB BW, &sigma;<sub>os</sub> = 5.78 mV (200 MC runs)</td></tr>
+            <tr><td><code>ua[4]</code></td><td>Diode-connected NMOS (W/L = 2/0.5 &micro;m)</td><td>33.0 &micro;A built-in PEX / 36.9 &micro;A schematic at 0.9 V</td></tr>
+            <tr><td><code>ua[5]</code></td><td>Diode-connected PMOS (W/L = 2/0.5 &micro;m)</td><td>12.7 &micro;A built-in PEX / 9.44 &micro;A schematic at 0.6 V (|V<sub>GS</sub>| = 1.2 V)</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="doc-section">
+      <h2>Verification checks passed on the final GDS</h2>
+      <div class="table-wrap">
+        <table class="doc-table">
+          <thead>
+            <tr>
+              <th>Check</th>
+              <th>Tool &amp; rule deck</th>
+              <th>Result</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td>Built-in DRC &amp; LVS</td><td>Latchworks</td><td><span class="badge-ok">Clean</span> (76 devices, 49 nets match)</td></tr>
+            <tr><td>Foundry DRC (Magic)</td><td>Magic 8.3.709, <code>drc(full)</code></td><td><span class="badge-ok">Clean</span> (0 errors)</td></tr>
+            <tr><td>Foundry DRC (KLayout)</td><td>KLayout 0.30.14, <code>sky130A_mr.drc</code> (256 rules)</td><td><span class="badge-ok">Clean</span> (0 findings)</td></tr>
+            <tr><td>Foundry LVS</td><td>Magic 8.3.709 extraction + Netgen 1.5.272</td><td><span class="badge-ok">Match</span> (circuits match uniquely)</td></tr>
+            <tr><td>Antenna</td><td>Magic 8.3.709</td><td><span class="badge-ok">Clean</span></td></tr>
+            <tr><td>Tiny Tapeout precheck</td><td><code>tt-support-tools</code> (commit <code>53ac72e</code>) + stock <code>open_pdks</code></td><td><span class="badge-ok">19 / 19 pass</span></td></tr>
+            <tr><td>Independent crosscheck</td><td><code>crosscheck.sh</code> driven directly with stock <code>sky130A</code> files (no Latchworks wrapper)</td><td><span class="badge-ok">0 DRC, unique LVS match</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="doc-section">
+      <h2>How to build your own Tiny Tapeout analog tile</h2>
+      <p>In the desktop app, click <strong>Layout &rarr; Chip &rarr; Harness</strong>, pick the <code>tt-analog-1x2</code> tile, map your core pins to <code>ua[0..5]</code>, and export via <strong>Export &rarr; Tapeout bundle</strong>. Latchworks places your core inside Tiny Tapeout's official frame, routes the analog pins, adds the required <code>VPWR</code> and <code>VGND</code> stripes, ties unused digital outputs to ground, and writes <code>gds/</code>, <code>lef/</code>, <code>src/project.v</code>, <code>info.yaml</code>, and <code>docs/info.md</code>.</p>
+      <p>Or run the exact same flow headless from the terminal (or via <a class="u" href="/ai">MCP</a>):</p>
+      <pre class="doc-pre"># Build and export the reference test chip
+node examples/tt-analog-testchip/build.ts ./my-tt-project
+node examples/tt-analog-testchip/build.ts ./my-tt-project export ./tt-submission
+
+# Run foundry sign-off + Tiny Tapeout's official precheck
+node tools/cli.ts signoff ./my-tt-project --cell chip
+node tools/tt-precheck.ts run ./tt-submission --pdk sky130</pre>
+    </section>
+
+    <div class="doc-cta">
+      <div>
+        <h2>Ready for your next Tiny Tapeout shuttle?</h2>
+        <p>Download Latchworks and go from schematic to a precheck-clean Tiny Tapeout analog submission without leaving one app.</p>
+      </div>
+      <a class="btn btn-primary" href="/download">Download Latchworks</a>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <div class="footer-inner">
+      <span class="footer-brand"><img src="/assets/icon.svg" alt="" width="18" height="18"><span>© <span data-year>2026</span> Latchworks · Apache-2.0 licensed</span></span>
+      <nav class="footer-links" aria-label="Footer">
+        <a href="/">Home</a>
+        <a href="/download">Download</a>
+        <a href="/vs/iic-osic-tools">vs. IIC-OSIC-TOOLS</a>
+        <a href="/ai">AI &amp; MCP</a>
+        <a href="/pdks/sky130">SKY130</a>
+        <a href="/pdks/gf180mcu">GF180MCU</a>
+        <a href="/pdks/ihp-sg13g2">IHP SG13G2</a>
+        <a href="/benchmarks/correlation">Benchmarks</a>
+        <a href="/guides/tiny-tapeout-analog">Tiny Tapeout</a>
+        <a href="https://github.com/HugoPaj/latchworks">GitHub</a>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>

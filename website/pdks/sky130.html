@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SKY130 PDK in Latchworks · Open-Source 130 nm CMOS Design Without Docker</title>
+  <meta name="description" content="Design, simulate, lay out, and tape out SkyWater SKY130 (130 nm CMOS) chips natively on macOS, Windows, and Linux. 28/28 devices sign-off verified with bundled ngspice, Magic, KLayout, Netgen, and Tiny Tapeout analog harness.">
+  <meta name="theme-color" content="#ffffff">
+  <link rel="icon" type="image/svg+xml" href="/assets/icon.svg">
+  <link rel="canonical" href="https://latchworks.org/pdks/sky130">
+
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Latchworks">
+  <meta property="og:title" content="SkyWater SKY130 in Latchworks · Zero-Docker Analog IC Design">
+  <meta property="og:description" content="All 28 SKY130 devices sign-off verified with bundled Magic DRC, KLayout DRC, Netgen LVS, Magic Antenna, and Tiny Tapeout 1x2 analog tile harness.">
+  <meta property="og:url" content="https://latchworks.org/pdks/sky130">
+  <meta property="og:image" content="https://latchworks.org/assets/og.png">
+  <meta property="og:image:width" content="2400">
+  <meta property="og:image:height" content="1260">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="SKY130 PDK in Latchworks">
+  <meta name="twitter:description" content="Native SkyWater 130 nm CMOS schematic, ngspice simulation, layout, and Magic/KLayout/Netgen sign-off.">
+  <meta name="twitter:image" content="https://latchworks.org/assets/og.png">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    "headline": "SkyWater SKY130 Open-Source PDK in Latchworks",
+    "description": "Complete SKY130 (130 nm CMOS) analog and mixed-signal IC design flow on macOS, Windows, and Linux with 28/28 sign-off verified devices and Tiny Tapeout support.",
+    "url": "https://latchworks.org/pdks/sky130",
+    "dateModified": "2026-12-07",
+    "author": { "@id": "https://latchworks.org/#organization" },
+    "about": { "@id": "https://latchworks.org/#software" }
+  }
+  </script>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400..700&family=JetBrains+Mono:wght@400;500&display=swap">
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/releases.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <symbol id="i-star" viewBox="0 0 24 24"><path fill="currentColor" d="M12 2.5l2.9 6.1 6.6.8-4.9 4.6 1.3 6.5L12 17.3l-5.9 3.2 1.3-6.5-4.9-4.6 6.6-.8z"/></symbol>
+    </defs>
+  </svg>
+
+  <nav class="nav" aria-label="Primary">
+    <div class="nav-inner">
+      <a class="nav-brand" href="/" aria-label="Latchworks home">
+        <img src="/assets/icon.svg" alt="" width="20" height="20">
+        <span class="wm"><b>Latch</b>works</span>
+      </a>
+      <div class="nav-right">
+        <a class="nav-link hide-sm" href="/vs/iic-osic-tools">Compare</a>
+        <a class="nav-link hide-sm" href="/ai">AI &amp; MCP</a>
+        <a class="nav-link hide-sm" href="/benchmarks/correlation">Benchmarks</a>
+        <a class="nav-link" href="/download">Download</a>
+        <a class="nav-stars" href="https://github.com/HugoPaj/latchworks" aria-label="Latchworks on GitHub">
+          <svg aria-hidden="true"><use href="#i-star"/></svg>
+          <span data-stars-label>GitHub</span>
+        </a>
+      </div>
+    </div>
+  </nav>
+
+  <main id="main" class="doc">
+    <div class="doc-crumb">
+      <a href="/">Latchworks</a> <span>/</span> <span>PDKs</span> <span>/</span> <span>SKY130</span>
+    </div>
+
+    <header class="doc-head">
+      <span class="doc-eyebrow">SkyWater Technology · 130 nm CMOS</span>
+      <h1>SKY130, ready out of the box.</h1>
+      <p class="doc-lead">Design, simulate, lay out, verify, and tape out SkyWater SKY130 chips natively on macOS, Windows, and Linux—no Docker, no <code>open_pdks</code> build, and no manual deck paths. Everything comes inside the Latchworks installer.</p>
+      <div class="doc-actions">
+        <a class="btn btn-primary" href="/download">Download Latchworks</a>
+        <a class="btn btn-ghost" href="/guides/tiny-tapeout-analog">SKY130 Tiny Tapeout guide</a>
+      </div>
+    </header>
+
+    <div class="doc-stats">
+      <div class="doc-stat"><strong>28 / 28</strong><span>Devices sign-off verified</span></div>
+      <div class="doc-stat"><strong>1.8 V / 5 V</strong><span>Core &amp; I/O supplies</span></div>
+      <div class="doc-stat"><strong>5 corners + MC</strong><span>tt, ff, ss, sf, fs &amp; mismatch</span></div>
+      <div class="doc-stat"><strong>Tiny Tapeout</strong><span>Built-in 1&times;2 analog harness</span></div>
+    </div>
+
+    <section class="doc-section">
+      <h2>Process &amp; bundled sign-off decks</h2>
+      <div class="table-wrap">
+        <table class="doc-table">
+          <tbody>
+            <tr><td>Foundry &amp; node</td><td>SkyWater Technology · 130 nm CMOS (<code>sky130A</code>, package <code>2026.11.20-4</code>, Apache-2.0)</td></tr>
+            <tr><td>Supplies</td><td>1.8 V core (max 1.95 V) · 3.3 V / 5 V I/O (max 5.5 V)</td></tr>
+            <tr><td>Bundled sign-off checks</td><td>Magic 8.3.709 DRC (<code>drc(full)</code>), KLayout 0.30.14 DRC (<code>sky130A_mr.drc</code>), Magic + Netgen 1.5.272 LVS, Magic Antenna</td></tr>
+            <tr><td>Built-in verification</td><td>Live DRC, LVS, parasitic extraction (correlated within 0.52&ndash;1.53&times; of Magic across all 12 starter circuits—<a class="u" href="/benchmarks/correlation">see benchmark</a>)</td></tr>
+            <tr><td>Shuttle targets</td><td><a class="u" href="/guides/tiny-tapeout-analog">Tiny Tapeout (SKY130 analog 1&times;2 tile)</a> and ChipFoundry chipIgnite</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="doc-section">
+      <h2>Sign-off verified devices (28 of 28)</h2>
+      <p>Every device below generates DRC- and LVS-clean layout checked against Magic, KLayout, and Netgen in CI (alone, in parallel, and beside other devices):</p>
+      <div class="doc-pills">
+        <span class="doc-pill">nfet_01v8</span>
+        <span class="doc-pill">pfet_01v8</span>
+        <span class="doc-pill">nfet_01v8_lvt</span>
+        <span class="doc-pill">pfet_01v8_lvt</span>
+        <span class="doc-pill">pfet_01v8_hvt</span>
+        <span class="doc-pill">nfet_g5v0d10v5</span>
+        <span class="doc-pill">pfet_g5v0d10v5</span>
+        <span class="doc-pill">nfet_03v3_nvt</span>
+        <span class="doc-pill">nfet_05v0_nvt</span>
+        <span class="doc-pill">esd_nfet_g5v0d10v5</span>
+        <span class="doc-pill">esd_pfet_g5v0d10v5</span>
+        <span class="doc-pill">res_high_po</span>
+        <span class="doc-pill">res_xhigh_po</span>
+        <span class="doc-pill">res_generic_po</span>
+        <span class="doc-pill">res_generic_nd</span>
+        <span class="doc-pill">res_generic_pd</span>
+        <span class="doc-pill">cap_mim_m3_1</span>
+        <span class="doc-pill">cap_mim_m3_2</span>
+        <span class="doc-pill">cap_var_lvt</span>
+        <span class="doc-pill">cap_var_hvt</span>
+        <span class="doc-pill">diode_pw2nd_05v5</span>
+        <span class="doc-pill">diode_pd2nw_05v5</span>
+        <span class="doc-pill">diode_pw2nd_11v0</span>
+        <span class="doc-pill">diode_pd2nw_11v0</span>
+        <span class="doc-pill">npn_05v5_W1p00L1p00</span>
+        <span class="doc-pill">npn_05v5_W1p00L2p00</span>
+        <span class="doc-pill">pnp_05v5_W0p68L0p68</span>
+        <span class="doc-pill">pnp_05v5_W3p40L3p40</span>
+      </div>
+      <p>Width/length bins and foundry restrictions are enforced automatically in the schematic properties panel, checks, and MCP tools (for example, <code>res_high_po</code> defaults to 1.41 &micro;m to avoid Magic's <code>rpm.1</code> rule, and <code>esd_nfet_g5v0d10v5</code> enforces latch-up-safe widths).</p>
+    </section>
+
+    <section class="doc-section">
+      <h2>Headless SKY130 verification</h2>
+      <pre class="doc-pre">node tools/cli.ts sim     ./my-sky130-chip --corner tt --post-layout --pex magic
+node tools/cli.ts signoff ./my-sky130-chip --check drc-magic
+node tools/cli.ts signoff ./my-sky130-chip --check lvs-netgen
+node tools/cli.ts harness ./my-sky130-chip --harness tt-analog-1x2 --pins ua[0]=out --save
+node tools/cli.ts export  ./my-sky130-chip --format tapeout --unpack --out ./tt-repo</pre>
+      <p>Also bundled in Latchworks: <a class="u" href="/pdks/gf180mcu">GF180MCU (180 nm CMOS)</a> and <a class="u" href="/pdks/ihp-sg13g2">IHP SG13G2 (130 nm SiGe BiCMOS)</a>, with built-in cross-PDK migration.</p>
+    </section>
+
+    <div class="doc-cta">
+      <div>
+        <h2>Start a SKY130 design in seconds</h2>
+        <p>Pick SKY130 from the start screen—starter circuits for an op-amp, OTA, ring VCO, comparator, LDO, and bandgap are pre-sized and ready to simulate.</p>
+      </div>
+      <a class="btn btn-primary" href="/download">Download Latchworks</a>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <div class="footer-inner">
+      <span class="footer-brand"><img src="/assets/icon.svg" alt="" width="18" height="18"><span>© <span data-year>2026</span> Latchworks · Apache-2.0 licensed</span></span>
+      <nav class="footer-links" aria-label="Footer">
+        <a href="/">Home</a>
+        <a href="/download">Download</a>
+        <a href="/vs/iic-osic-tools">vs. IIC-OSIC-TOOLS</a>
+        <a href="/ai">AI &amp; MCP</a>
+        <a href="/pdks/sky130">SKY130</a>
+        <a href="/pdks/gf180mcu">GF180MCU</a>
+        <a href="/pdks/ihp-sg13g2">IHP SG13G2</a>
+        <a href="/benchmarks/correlation">Benchmarks</a>
+        <a href="/guides/tiny-tapeout-analog">Tiny Tapeout</a>
+        <a href="https://github.com/HugoPaj/latchworks">GitHub</a>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>

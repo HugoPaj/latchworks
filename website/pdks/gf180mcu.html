@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GF180MCU PDK in Latchworks · Open-Source 180 nm Analog &amp; 5 V IC Design</title>
+  <meta name="description" content="Design, simulate, lay out, and verify GlobalFoundries GF180MCU (180 nm CMOS, 3.3 V / 5 V / 6 V) circuits natively on macOS, Windows, and Linux. 39/39 devices sign-off verified with bundled KLayout DRC, LVS, Antenna, and Density.">
+  <meta name="theme-color" content="#ffffff">
+  <link rel="icon" type="image/svg+xml" href="/assets/icon.svg">
+  <link rel="canonical" href="https://latchworks.org/pdks/gf180mcu">
+
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Latchworks">
+  <meta property="og:title" content="GlobalFoundries GF180MCU in Latchworks · Zero-Docker 180 nm EDA">
+  <meta property="og:description" content="All 39 GF180MCU devices sign-off verified with bundled KLayout DRC, LVS, Antenna, Density, dummy fill, and Tiny Tapeout 1x2 analog harness.">
+  <meta property="og:url" content="https://latchworks.org/pdks/gf180mcu">
+  <meta property="og:image" content="https://latchworks.org/assets/og.png">
+  <meta property="og:image:width" content="2400">
+  <meta property="og:image:height" content="1260">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="GF180MCU PDK in Latchworks">
+  <meta name="twitter:description" content="Native GlobalFoundries 180 nm CMOS design with 39/39 verified devices and bundled KLayout DRC/LVS.">
+  <meta name="twitter:image" content="https://latchworks.org/assets/og.png">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    "headline": "GlobalFoundries GF180MCU Open-Source PDK in Latchworks",
+    "description": "Complete GF180MCU (180 nm CMOS, 3.3 V and 5 V/6 V) analog and mixed-signal IC design flow with 39/39 sign-off verified devices and bundled KLayout DRC, LVS, Antenna, and Density decks.",
+    "url": "https://latchworks.org/pdks/gf180mcu",
+    "dateModified": "2026-12-07",
+    "author": { "@id": "https://latchworks.org/#organization" },
+    "about": { "@id": "https://latchworks.org/#software" }
+  }
+  </script>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400..700&family=JetBrains+Mono:wght@400;500&display=swap">
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/releases.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <symbol id="i-star" viewBox="0 0 24 24"><path fill="currentColor" d="M12 2.5l2.9 6.1 6.6.8-4.9 4.6 1.3 6.5L12 17.3l-5.9 3.2 1.3-6.5-4.9-4.6 6.6-.8z"/></symbol>
+    </defs>
+  </svg>
+
+  <nav class="nav" aria-label="Primary">
+    <div class="nav-inner">
+      <a class="nav-brand" href="/" aria-label="Latchworks home">
+        <img src="/assets/icon.svg" alt="" width="20" height="20">
+        <span class="wm"><b>Latch</b>works</span>
+      </a>
+      <div class="nav-right">
+        <a class="nav-link hide-sm" href="/vs/iic-osic-tools">Compare</a>
+        <a class="nav-link hide-sm" href="/ai">AI &amp; MCP</a>
+        <a class="nav-link hide-sm" href="/benchmarks/correlation">Benchmarks</a>
+        <a class="nav-link" href="/download">Download</a>
+        <a class="nav-stars" href="https://github.com/HugoPaj/latchworks" aria-label="Latchworks on GitHub">
+          <svg aria-hidden="true"><use href="#i-star"/></svg>
+          <span data-stars-label>GitHub</span>
+        </a>
+      </div>
+    </div>
+  </nav>
+
+  <main id="main" class="doc">
+    <div class="doc-crumb">
+      <a href="/">Latchworks</a> <span>/</span> <span>PDKs</span> <span>/</span> <span>GF180MCU</span>
+    </div>
+
+    <header class="doc-head">
+      <span class="doc-eyebrow">GlobalFoundries · 180 nm CMOS</span>
+      <h1>GF180MCU for 3.3 V &amp; 5 V analog design.</h1>
+      <p class="doc-lead">A forgiving 180 nm process with 3.3 V, 5 V, and 6 V devices, high-resistance poly resistors, MIM capacitors, Schottky and junction diodes, and bipolar cells—bundled with KLayout DRC, LVS, Antenna, and Density decks in one native installer.</p>
+      <div class="doc-actions">
+        <a class="btn btn-primary" href="/download">Download Latchworks</a>
+        <a class="btn btn-ghost" href="/benchmarks/correlation">See sign-off correlation</a>
+      </div>
+    </header>
+
+    <div class="doc-stats">
+      <div class="doc-stat"><strong>39 / 39</strong><span>Devices sign-off verified</span></div>
+      <div class="doc-stat"><strong>3.3 V / 5 V</strong><span>Core &amp; high-voltage supplies</span></div>
+      <div class="doc-stat"><strong>KLayout DRC + LVS</strong><span>Plus Antenna &amp; Density decks</span></div>
+      <div class="doc-stat"><strong>wafer.space &amp; TT</strong><span>Built-in Tiny Tapeout harness</span></div>
+    </div>
+
+    <section class="doc-section">
+      <h2>Process &amp; bundled sign-off decks</h2>
+      <div class="table-wrap">
+        <table class="doc-table">
+          <tbody>
+            <tr><td>Foundry &amp; node</td><td>GlobalFoundries · 180 nm CMOS (<code>gf180mcu_fd_pr</code>, package <code>2026.11.17</code>, Apache-2.0)</td></tr>
+            <tr><td>Supplies</td><td>3.3 V core (max 3.63 V) · 5 V / 6 V HV (max 5.5 V nominal HV)</td></tr>
+            <tr><td>Bundled sign-off checks</td><td>KLayout 0.30.14 DRC, KLayout LVS, KLayout Antenna, and KLayout Density (with built-in dummy fill generation)</td></tr>
+            <tr><td>Shuttle targets</td><td>wafer.space, Tiny Tapeout (GF180 runs with built-in <code>tt-analog-1x2</code> harness), and Europractice</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="doc-section">
+      <h2>Sign-off verified devices (39 of 39)</h2>
+      <p>Every device in Latchworks' GF180MCU package passes KLayout DRC and KLayout LVS in CI, including the native 6 V NMOS, high-sheet-resistance poly resistors, all three MIM capacitor densities, the deep-N-well Schottky diode, and all ten NPN/PNP bipolar cells:</p>
+      <div class="doc-pills">
+        <span class="doc-pill">nfet_03v3</span>
+        <span class="doc-pill">pfet_03v3</span>
+        <span class="doc-pill">nfet_05v0</span>
+        <span class="doc-pill">pfet_05v0</span>
+        <span class="doc-pill">nfet_06v0</span>
+        <span class="doc-pill">pfet_06v0</span>
+        <span class="doc-pill">nfet_06v0_nvt</span>
+        <span class="doc-pill">npolyf_u</span>
+        <span class="doc-pill">ppolyf_u</span>
+        <span class="doc-pill">ppolyf_u_1k</span>
+        <span class="doc-pill">ppolyf_u_2k</span>
+        <span class="doc-pill">ppolyf_u_3k</span>
+        <span class="doc-pill">npolyf_s</span>
+        <span class="doc-pill">ppolyf_s</span>
+        <span class="doc-pill">nplus_u</span>
+        <span class="doc-pill">pplus_u</span>
+        <span class="doc-pill">nplus_s</span>
+        <span class="doc-pill">pplus_s</span>
+        <span class="doc-pill">nwell</span>
+        <span class="doc-pill">cap_mim_2f0_m4m5_noshield</span>
+        <span class="doc-pill">cap_mim_1f5_m4m5_noshield</span>
+        <span class="doc-pill">cap_mim_1f0_m4m5_noshield</span>
+        <span class="doc-pill">diode_nd2ps_03v3</span>
+        <span class="doc-pill">diode_pd2nw_03v3</span>
+        <span class="doc-pill">diode_nd2ps_06v0</span>
+        <span class="doc-pill">diode_pd2nw_06v0</span>
+        <span class="doc-pill">diode_nw2ps_03v3</span>
+        <span class="doc-pill">diode_nw2ps_06v0</span>
+        <span class="doc-pill">sc_diode</span>
+        <span class="doc-pill">npn_10p00x10p00</span>
+        <span class="doc-pill">npn_05p00x05p00</span>
+        <span class="doc-pill">npn_00p54x16p00</span>
+        <span class="doc-pill">npn_00p54x08p00</span>
+        <span class="doc-pill">npn_00p54x04p00</span>
+        <span class="doc-pill">npn_00p54x02p00</span>
+        <span class="doc-pill">pnp_10p00x10p00</span>
+        <span class="doc-pill">pnp_05p00x05p00</span>
+        <span class="doc-pill">pnp_10p00x00p42</span>
+        <span class="doc-pill">pnp_05p00x00p42</span>
+      </div>
+    </section>
+
+    <section class="doc-section">
+      <h2>Density, fill &amp; headless CLI</h2>
+      <p>Latchworks measures layer density live over stepped windows against GF180MCU's foundry limits, generates dummy fill on foundry fill layers (keeping clear of bipolar cells), and verifies the filled die with KLayout's DRC, antenna, and density decks.</p>
+      <pre class="doc-pre">node tools/cli.ts signoff ./my-gf180-chip --check drc-klayout
+node tools/cli.ts signoff ./my-gf180-chip --check lvs-klayout
+node tools/cli.ts density ./my-gf180-chip --die 120 --fill --save
+node tools/cli.ts signoff ./my-gf180-chip --check density-klayout --die 120</pre>
+      <p>Also bundled in Latchworks: <a class="u" href="/pdks/sky130">SKY130 (130 nm CMOS)</a> and <a class="u" href="/pdks/ihp-sg13g2">IHP SG13G2 (130 nm SiGe BiCMOS)</a>.</p>
+    </section>
+
+    <div class="doc-cta">
+      <div>
+        <h2>Design GF180MCU chips natively</h2>
+        <p>Install Latchworks once to get ngspice, KLayout 0.30.14, and the complete GF180MCU PDK on macOS, Windows, or Linux.</p>
+      </div>
+      <a class="btn btn-primary" href="/download">Download Latchworks</a>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <div class="footer-inner">
+      <span class="footer-brand"><img src="/assets/icon.svg" alt="" width="18" height="18"><span>© <span data-year>2026</span> Latchworks · Apache-2.0 licensed</span></span>
+      <nav class="footer-links" aria-label="Footer">
+        <a href="/">Home</a>
+        <a href="/download">Download</a>
+        <a href="/vs/iic-osic-tools">vs. IIC-OSIC-TOOLS</a>
+        <a href="/ai">AI &amp; MCP</a>
+        <a href="/pdks/sky130">SKY130</a>
+        <a href="/pdks/gf180mcu">GF180MCU</a>
+        <a href="/pdks/ihp-sg13g2">IHP SG13G2</a>
+        <a href="/benchmarks/correlation">Benchmarks</a>
+        <a href="/guides/tiny-tapeout-analog">Tiny Tapeout</a>
+        <a href="https://github.com/HugoPaj/latchworks">GitHub</a>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>
