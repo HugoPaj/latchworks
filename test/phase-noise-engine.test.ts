@@ -160,17 +160,20 @@ for (const id of ids) {
     const { f, psd } = welchPsd(uniform(t.plots[0], "i(vvs)", dt), 1 / dt, 16);
     const model = mosNoise(nmos.noise as Extract<NonNullable<PdkDevice["noise"]>, { kind: "mos" }>, 2, 0.5, 1, idc);
     const lines: string[] = [];
-    const errs: [number, number][] = [];
+    // [transient − model, model − ngspice, allowed transient scatter]: at 300 kHz only a few Welch
+    // bins fall in the band and the 1/f source dominates, so one run scatters as the trnoise
+    // calibration test above allows (1.8 dB); a factor-of-2 error (3 dB) still fails.
+    const errs: [number, number, number][] = [];
     for (const at of [3e5, 1e6, 1e7, 1e8]) {
       const tr = db(around(f, psd, at, 0.25));
       const sp = db(spice(at));
       const md = db(model.thermal + model.flicker1Hz / at ** model.ef);
       lines.push(`${at} Hz: transient ${tr.toFixed(1)}, model ${md.toFixed(1)}, ngspice .noise ${sp.toFixed(1)} dB(A²/Hz)`);
-      errs.push([tr - md, md - sp]);
+      errs.push([tr - md, md - sp, at < 1e6 ? 1.8 : 1.5]);
     }
     tc.diagnostic(lines.join("; "));
     // The injection draws its model's density, and the model is the device's own noise.
-    assert.ok(errs.every(([a]) => Math.abs(a) < 1.5), lines.join("; "));
+    assert.ok(errs.every(([a, , tol]) => Math.abs(a) < tol), lines.join("; "));
     assert.ok(errs.every(([, b]) => Math.abs(b) < 1), lines.join("; "));
   });
 }
