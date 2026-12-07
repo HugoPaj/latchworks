@@ -428,6 +428,7 @@ button.app-mark:hover { background: var(--hover); }
 .menu button.on { background: var(--press); }
 .menu button[aria-checked="true"]::after { content: ""; margin-left: auto; width: 9px; height: 5px; border: solid currentColor; border-width: 0 0 1.5px 1.5px; transform: translateY(-2px) rotate(-45deg); }
 .menu button .ico { color: var(--ink-dim); flex: none; }
+.menu [role="menuitem"] > kbd { margin-left: auto; }
 .menu button:hover .ico { color: var(--ink); }
 .menu hr { border: 0; border-top: 1px solid var(--line); margin: 5px -5px; }
 .menu-title { padding: 7px 9px 4px; font-size: 11.5px; font-weight: 500; color: var(--ink-faint); }
