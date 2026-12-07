@@ -21,27 +21,30 @@ export function NumberField(props: {
   action?: ReactNode;
   /** What the field means, as its tooltip. */
   title?: string;
+  /** The selected parts hold different values: the box starts empty, reading "Mixed", and an empty commit changes nothing. */
+  mixed?: boolean;
 }) {
   const show = (v: number) => (props.mode === "eng" ? eng(v, props.unit, 6) : String(v));
-  const [text, setText] = useState(show(props.value));
+  const [text, setText] = useState(props.mixed ? "" : show(props.value));
   const [bad, setBad] = useState<string | null>(null);
   useEffect(() => {
-    setText(show(props.value));
+    setText(props.mixed ? "" : show(props.value));
     setBad(null);
-  }, [props.value, props.unit]);
+  }, [props.value, props.unit, props.mixed]);
 
   const commit = () => {
+    if (props.mixed && !text.trim()) return setBad(null);
     let v = parseEng(text);
     if (v === null) return setBad("Not a number");
     if (props.integer) v = Math.round(v);
     if (props.min !== undefined && v < props.min) return setBad(`Minimum is ${show(props.min)}`);
     if (props.max !== undefined && v > props.max) return setBad(`Maximum is ${show(props.max)}`);
     setBad(null);
-    if (v !== props.value) props.onChange(v);
+    if (props.mixed || v !== props.value) props.onChange(v);
     else setText(show(v));
   };
   const nudge = (dir: number) => {
-    if (!props.step) return;
+    if (!props.step || props.mixed) return;
     const v = Number((props.value + dir * props.step).toPrecision(10));
     if ((props.min === undefined || v >= props.min) && (props.max === undefined || v <= props.max)) props.onChange(v);
   };
@@ -52,6 +55,7 @@ export function NumberField(props: {
       <span className="field-input">
         <input
           value={text}
+          placeholder={props.mixed ? "Mixed" : undefined}
           disabled={props.disabled}
           onChange={(e) => setText(e.target.value)}
           onBlur={commit}

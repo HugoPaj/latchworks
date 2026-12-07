@@ -10,6 +10,7 @@ import { opView } from "../opstate.ts";
 import { useSpecs } from "../specs-run.ts";
 import { actions, derived, useApp } from "../store.ts";
 import { Icon } from "./Icon.tsx";
+import { takeAgentModalRequest, type AgentTab } from "./agent-modal.ts";
 import { Select } from "./Select.tsx";
 import {
   BRIEF_TASKS,
@@ -24,7 +25,7 @@ import {
   type McpClient,
 } from "./agent-brief.ts";
 
-export type AgentTab = "connect" | "peers" | "brief";
+export { openAgentModal, type AgentTab } from "./agent-modal.ts";
 
 const stored = (key: string, fallback: string) => {
   try {
@@ -40,17 +41,6 @@ const keep = (key: string, value: string) => {
     /* private window */
   }
 };
-
-/** The tab the agent dialog opens on next; set by the quick "Ask AI" buttons. */
-let nextTab: AgentTab | null = null;
-let nextTask: BriefTask | null = null;
-
-/** Open the agent dialog, optionally on a tab and task. */
-export function openAgentModal(tab: AgentTab = "connect", task?: BriefTask) {
-  nextTab = tab;
-  nextTask = task ?? null;
-  useApp.setState({ modal: "agent" });
-}
 
 export async function copyText(text: string, done: string): Promise<boolean> {
   try {
@@ -422,16 +412,10 @@ function BriefTab({ initialTask }: { initialTask: BriefTask }) {
 }
 
 export function AgentConnectBody(props: { initialTab?: AgentTab; onClose?: () => void } = {}) {
-  const [tab, setTab] = useState<AgentTab>(() => {
-    const t = nextTab ?? props.initialTab ?? "connect";
-    nextTab = null;
-    return t;
-  });
-  const [task] = useState<BriefTask>(() => {
-    const t = nextTask ?? "general";
-    nextTask = null;
-    return t;
-  });
+  // Read once, as the dialog opens: the tab and task its opener asked for.
+  const [asked] = useState(takeAgentModalRequest);
+  const [tab, setTab] = useState<AgentTab>(asked.tab ?? props.initialTab ?? "connect");
+  const [task] = useState<BriefTask>(asked.task ?? "general");
   const peers = useCollab((s) => s.peers.length);
   return (
     <div className="agent-connect">

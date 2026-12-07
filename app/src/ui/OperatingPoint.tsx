@@ -59,8 +59,8 @@ export function AnnotateMenu() {
     <Dropdown
       className={`rb-btn${mode !== "off" ? " on" : ""}`}
       tutId="rb-annotate"
-      title={"Operating point: write each device's region, currents and voltages beside it\nComputed at the selected corner and the schematic's temperature"}
-      button={<><Icon name="opPoint" /><span>{mode === "off" ? "Operating Point" : `OP: ${current.label}`} <Icon name="down" size={10} /></span></>}
+      tip={{ title: "Operating point annotations", hint: "Write each device's DC region, currents, and voltages beside it at the selected corner and temperature", keys: "F6" }}
+      button={<><Icon name="opPoint" size={20} /><span>{mode === "off" ? "Operating Point" : `OP: ${current.label}`} <Icon name="down" size={10} /></span></>}
     >
       {(close) => (
         <>

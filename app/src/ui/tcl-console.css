@@ -38,3 +38,8 @@
 .tcl-console .tcl-file-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
 .tcl-console .tcl-file-act { color: var(--ink-dim); font-size: 12px; }
 .tcl-console .tcl-file.input { padding: 6px 10px; font-size: 13px; color: var(--ink-dim); cursor: default; }
+/* A script running: a spinner, its first line and Cancel, at the end of the transcript. */
+.tcl-console .tcl-row.busy { color: var(--ink-dim); align-items: center; }
+.tcl-console .tcl-spinner { flex: none; width: 10px; height: 10px; border: 1.5px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: tcl-spin 0.8s linear infinite; }
+@keyframes tcl-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .tcl-console .tcl-spinner { animation-duration: 2.4s; } }

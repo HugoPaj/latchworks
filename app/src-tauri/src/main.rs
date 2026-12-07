@@ -519,7 +519,7 @@ fn mcp(args: &[String]) -> i32 {
     let server = root.join("mcp").join(MCP_SERVER);
     if !server.is_file() {
         eprintln!(
-            "[latchworks] The MCP server is missing from this installation (expected {}). Reinstall Latchworks from https://latchworks-eda.vercel.app/download, or set LATCHWORKS_RESOURCES to the app's resources folder.",
+            "[latchworks] The MCP server is missing from this installation (expected {}). Reinstall Latchworks from https://latchworks.org/download, or set LATCHWORKS_RESOURCES to the app's resources folder.",
             server.display()
         );
         return 2;
@@ -531,7 +531,7 @@ fn mcp(args: &[String]) -> i32 {
     match run_server(cmd) {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("[latchworks] Could not start the MCP server {}: {e}. Reinstall Latchworks from https://latchworks-eda.vercel.app/download.", server.display());
+            eprintln!("[latchworks] Could not start the MCP server {}: {e}. Reinstall Latchworks from https://latchworks.org/download.", server.display());
             2
         }
     }
@@ -656,12 +656,201 @@ fn use_parent_console() {
 #[cfg(not(windows))]
 fn use_parent_console() {}
 
+// ---------- the project given on the command line ----------
+
+/// The project folder in `latchworks <folder>` (or `latchworks <folder>/project.json`), made
+/// absolute against `cwd`. Flags (`--x`, macOS's `-psn_…`) are skipped; `mcp` and the other
+/// subcommands never reach the window, so they are not projects either.
+fn launch_project_arg(args: &[String], cwd: &Path) -> Option<String> {
+    let arg = args.iter().skip(1).find(|a| !a.starts_with('-'))?;
+    if matches!(arg.as_str(), "mcp" | "help") || arg.trim().is_empty() {
+        return None;
+    }
+    let mut path = PathBuf::from(arg);
+    if path.is_relative() {
+        path = cwd.join(path);
+    }
+    if path.file_name().is_some_and(|n| n.eq_ignore_ascii_case("project.json")) {
+        path = path.parent()?.to_path_buf();
+    }
+    // Tidy `.` and `..` without touching the disk (the folder may be a link or not exist).
+    let mut clean = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                clean.pop();
+            }
+            other => clean.push(other),
+        }
+    }
+    Some(clean.to_string_lossy().into_owned())
+}
+
+/// The launch project, handed to the window once.
+struct LaunchProject(std::sync::Mutex<Option<String>>);
+
+#[tauri::command]
+fn take_launch_project(state: tauri::State<'_, LaunchProject>) -> Option<String> {
+    state.0.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
+/// Files a drop on the window may hand to the UI: layouts and xschem schematics.
+const DROPPABLE: &[&str] = &["gds", "gds2", "gdsii", "oas", "oasis", "sch", "sym"];
+const MAX_DROPPED_BYTES: u64 = 1 << 30;
+
+fn droppable(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| DROPPABLE.iter().any(|d| d.eq_ignore_ascii_case(e)))
+}
+
+/// The bytes of a GDS/OASIS or xschem file the user dropped on the window.
+#[tauri::command]
+async fn read_dropped_file(path: String) -> Result<tauri::ipc::Response, String> {
+    let p = PathBuf::from(&path);
+    if !droppable(&p) {
+        return Err(format!("{path} is not a GDS, OASIS or xschem file. Drop a .gds, .oas, .sch or .sym file."));
+    }
+    let meta = fs::metadata(&p).map_err(|e| format!("Could not read {path}: {e}"))?;
+    if !meta.is_file() {
+        return Err(format!("{path} is not a file."));
+    }
+    if meta.len() > MAX_DROPPED_BYTES {
+        return Err(format!("{path} is larger than 1 GB. Import it with the CLI: node tools/cli.ts import-gds."));
+    }
+    let bytes = fs::read(&p).map_err(|e| format!("Could not read {path}: {e}"))?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+// ---------- the window's size and place ----------
+
+/// The main window's place and size in logical pixels, kept in `<app config>/window-state.json`.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
+struct WindowBounds {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    #[serde(default)]
+    maximized: bool,
+}
+
+const MIN_WIDTH: f64 = 980.0;
+const MIN_HEIGHT: f64 = 640.0;
+/// Beyond this a saved value is corrupt, not a real screen.
+const MAX_EXTENT: f64 = 100_000.0;
+
+/// Saved bounds made usable: sizes at least the window's minimum, or None when a value is not a
+/// number or absurd.
+fn sane_bounds(b: WindowBounds) -> Option<WindowBounds> {
+    let all = [b.x, b.y, b.width, b.height];
+    if all.iter().any(|v| !v.is_finite() || v.abs() > MAX_EXTENT) || b.width <= 0.0 || b.height <= 0.0 {
+        return None;
+    }
+    Some(WindowBounds { width: b.width.max(MIN_WIDTH), height: b.height.max(MIN_HEIGHT), ..b })
+}
+
+fn parse_bounds(text: &str) -> Option<WindowBounds> {
+    sane_bounds(serde_json::from_str(text).ok()?)
+}
+
+/// Whether at least a 100 × 60 corner of the window's title area lies on one of the monitors
+/// (logical x, y, width, height), so a window saved on a screen that is gone is not restored there.
+fn reachable(b: &WindowBounds, monitors: &[(f64, f64, f64, f64)]) -> bool {
+    monitors.iter().any(|&(mx, my, mw, mh)| {
+        let w = (b.x + b.width).min(mx + mw) - b.x.max(mx);
+        let h = (b.y + 60.0).min(my + mh) - b.y.max(my);
+        w >= 100.0 && h >= 30.0
+    })
+}
+
+fn window_state_file(app: &tauri::AppHandle) -> Option<PathBuf> {
+    app.path().app_config_dir().ok().map(|d| d.join("window-state.json"))
+}
+
+/// The last normal (not maximized, not minimized) bounds and whether the window is maximized.
+static WINDOW_BOUNDS: std::sync::Mutex<Option<WindowBounds>> = std::sync::Mutex::new(None);
+
+fn current_bounds(w: &tauri::Window) -> Option<WindowBounds> {
+    let sf = w.scale_factor().ok()?;
+    let pos = w.outer_position().ok()?.to_logical::<f64>(sf);
+    let size = w.inner_size().ok()?.to_logical::<f64>(sf);
+    Some(WindowBounds { x: pos.x, y: pos.y, width: size.width, height: size.height, maximized: false })
+}
+
+/// Follows the main window as it moves and resizes; writes the bounds when it closes.
+fn track_window(w: &tauri::Window, event: &tauri::WindowEvent) {
+    if w.label() != "main" {
+        return;
+    }
+    match event {
+        tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
+            if w.is_minimized().unwrap_or(false) {
+                return;
+            }
+            let maximized = w.is_maximized().unwrap_or(false);
+            let mut saved = WINDOW_BOUNDS.lock().unwrap_or_else(|e| e.into_inner());
+            match (maximized, current_bounds(w)) {
+                // Maximized: keep the size to restore to, note the state.
+                (true, _) => {
+                    if let Some(b) = saved.as_mut() {
+                        b.maximized = true;
+                    }
+                }
+                (false, Some(b)) => *saved = sane_bounds(b),
+                (false, None) => {}
+            }
+        }
+        tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed => {
+            let saved = *WINDOW_BOUNDS.lock().unwrap_or_else(|e| e.into_inner());
+            if let (Some(b), Some(file)) = (saved, window_state_file(w.app_handle())) {
+                if let Some(dir) = file.parent() {
+                    let _ = fs::create_dir_all(dir);
+                }
+                if let Ok(text) = serde_json::to_string_pretty(&b) {
+                    let _ = atomic_write_bytes(&file, text.as_bytes());
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Puts the main window back where it was last closed, when that place is still on a screen.
+fn restore_window(app: &tauri::App) {
+    let Some(w) = app.get_webview_window("main") else { return };
+    let Some(b) = window_state_file(app.handle()).and_then(|f| fs::read_to_string(f).ok()).and_then(|t| parse_bounds(&t)) else {
+        return;
+    };
+    let monitors: Vec<(f64, f64, f64, f64)> = w
+        .available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .map(|m| {
+            let sf = m.scale_factor();
+            let p = m.position().to_logical::<f64>(sf);
+            let s = m.size().to_logical::<f64>(sf);
+            (p.x, p.y, s.width, s.height)
+        })
+        .collect();
+    let _ = w.set_size(tauri::LogicalSize::new(b.width, b.height));
+    if monitors.is_empty() || reachable(&b, &monitors) {
+        let _ = w.set_position(tauri::LogicalPosition::new(b.x, b.y));
+    } else {
+        let _ = w.center();
+    }
+    *WINDOW_BOUNDS.lock().unwrap_or_else(|e| e.into_inner()) = Some(b);
+    if b.maximized {
+        let _ = w.maximize();
+    }
+}
+
 fn help() -> String {
     format!(
         "Latchworks {}: analog and mixed-signal IC design on open PDKs.
 
 Usage:
   latchworks                         Open the app.
+  latchworks <project folder>        Open the app with that project (or its project.json).
   latchworks mcp [options]           Run the MCP server that lets an AI agent (Claude Code, Codex,
                                      Cursor, ...) work on your design. Your agent starts it; see
                                      `latchworks mcp --help`, or Connect AI agent in the app.
@@ -705,12 +894,16 @@ fn main() {
             std::process::exit(3);
         });
     }
+    let launch = std::env::current_dir().ok().and_then(|cwd| launch_project_arg(&args, &cwd));
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .manage(LaunchProject(std::sync::Mutex::new(launch)))
         .setup(|app| {
             app.manage(agent_link::start(app.handle()));
+            restore_window(app);
             Ok(())
         })
+        .on_window_event(track_window)
         .invoke_handler(tauri::generate_handler![
             list_pdks,
             save_custom_pdk,
@@ -754,7 +947,9 @@ fn main() {
             agent_link::agent_link_send,
             agent_link::agent_link_close,
             agent_link::agent_link_project,
-            host_relay
+            host_relay,
+            take_launch_project,
+            read_dropped_file
         ])
         .build(tauri::generate_context!())
         .expect("error while running Latchworks")
@@ -778,6 +973,58 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn args(list: &[&str]) -> Vec<String> {
+        std::iter::once("latchworks").chain(list.iter().copied()).map(String::from).collect()
+    }
+
+    #[test]
+    fn launch_project_comes_from_the_first_positional_argument() {
+        let cwd = Path::new("/home/me");
+        assert_eq!(launch_project_arg(&args(&[]), cwd), None);
+        assert_eq!(launch_project_arg(&args(&["--verbose"]), cwd), None);
+        assert_eq!(launch_project_arg(&args(&["mcp", "--project", "/x"]), cwd), None);
+        assert_eq!(launch_project_arg(&args(&["-psn_0_12345", "/work/amp"]), cwd).as_deref(), Some("/work/amp"));
+        assert_eq!(launch_project_arg(&args(&["designs/amp"]), cwd).as_deref(), Some("/home/me/designs/amp"));
+        assert_eq!(launch_project_arg(&args(&["./amp/../lna/"]), cwd).as_deref(), Some("/home/me/lna"));
+        assert_eq!(launch_project_arg(&args(&["/work/amp/project.json"]), cwd).as_deref(), Some("/work/amp"));
+        assert_eq!(launch_project_arg(&args(&["/work/amp/PROJECT.JSON"]), cwd).as_deref(), Some("/work/amp"));
+    }
+
+    #[test]
+    fn only_layout_and_xschem_files_may_be_read_from_a_drop() {
+        assert!(droppable(Path::new("/x/top.gds")));
+        assert!(droppable(Path::new("/x/top.OAS")));
+        assert!(droppable(Path::new("/x/inv.sch")));
+        assert!(!droppable(Path::new("/home/me/.ssh/id_ed25519")));
+        assert!(!droppable(Path::new("/x/project.json")));
+    }
+
+    #[test]
+    fn window_bounds_are_checked_and_round_trip() {
+        let b = WindowBounds { x: 120.0, y: 80.0, width: 1400.0, height: 900.0, maximized: true };
+        let text = serde_json::to_string(&b).unwrap();
+        assert_eq!(parse_bounds(&text), Some(b));
+        // Too small: grown to the window's minimum.
+        let small = parse_bounds(r#"{"x":0,"y":0,"width":300,"height":200}"#).unwrap();
+        assert_eq!((small.width, small.height, small.maximized), (MIN_WIDTH, MIN_HEIGHT, false));
+        assert_eq!(parse_bounds(r#"{"x":0,"y":0,"width":0,"height":700}"#), None);
+        assert_eq!(parse_bounds(r#"{"x":1e9,"y":0,"width":1200,"height":700}"#), None);
+        assert_eq!(parse_bounds("not json"), None);
+        assert_eq!(sane_bounds(WindowBounds { x: f64::NAN, y: 0.0, width: 1200.0, height: 800.0, maximized: false }), None);
+    }
+
+    #[test]
+    fn a_window_on_a_screen_that_is_gone_is_not_restored_there() {
+        let screens = [(0.0, 0.0, 1920.0, 1080.0), (1920.0, 0.0, 2560.0, 1440.0)];
+        let at = |x: f64, y: f64| WindowBounds { x, y, width: 1200.0, height: 800.0, maximized: false };
+        assert!(reachable(&at(100.0, 100.0), &screens));
+        assert!(reachable(&at(3000.0, 200.0), &screens));
+        assert!(!reachable(&at(5000.0, 100.0), &screens));
+        assert!(!reachable(&at(100.0, 1075.0), &screens));
+        assert!(reachable(&at(-1100.0, 10.0), &screens));
+        assert!(!reachable(&at(-1150.0, 10.0), &screens));
+    }
 
     #[test]
     fn write_file_validates_target_paths() {

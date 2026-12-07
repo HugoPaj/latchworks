@@ -124,7 +124,7 @@ export function layerFill(g: CanvasRenderingContext2D, def: LayerDef): CanvasPat
 /** Draws one frame of the layout onto `c`. */
 export function drawLayout(c: HTMLCanvasElement, frame: LayoutFrame) {
   const { size, palette, theme, layout, view, readOnly, cp, highlightedNet, highlightedDevice, selected, selectedInstance, selectedRef, drag, cursor, visible, shapesByLayer, shapeIndexByLayer, netOfShape, ratsnest, foundry, drc, hoverViolation, activeRoute, rulers, draft, tool, activeLayer, pathScale, snapW } = frame;
-  const dpr = window.devicePixelRatio || 1;
+  const dpr = c.ownerDocument?.defaultView?.devicePixelRatio || window.devicePixelRatio || 1;
   const targetW = Math.round(size.w * dpr);
   const targetH = Math.round(size.h * dpr);
   if (c.width !== targetW || c.height !== targetH) {

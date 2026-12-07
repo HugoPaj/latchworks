@@ -56,6 +56,16 @@ function cellJson(view: Cell): string {
   ].join("\n");
 }
 
+/** The digital settings worth saving, or undefined when none is set. */
+function digitalJson(d: Project["digital"] | undefined): Project["digital"] | undefined {
+  if (!d || typeof d !== "object") return undefined;
+  const out: NonNullable<Project["digital"]> = {};
+  if (typeof d.templateId === "string" && d.templateId) out.templateId = d.templateId;
+  if (typeof d.source === "string") out.source = d.source;
+  if (typeof d.clockMHz === "number" && Number.isFinite(d.clockMHz) && d.clockMHz > 0) out.clockMHz = d.clockMHz;
+  return Object.keys(out).length ? out : undefined;
+}
+
 export function toFiles(project: Project): Record<string, string> {
   const files: Record<string, string> = {};
   const index = {
@@ -69,6 +79,8 @@ export function toFiles(project: Project): Record<string, string> {
     cells: project.cells.map((c) => ({ id: c.id, name: c.name, file: fileName(c) })),
     // Review comments (model/comments.ts); left out when there are none, so older projects save unchanged.
     ...(project.comments?.length ? { comments: project.comments } : {}),
+    // The digital workspace's RTL and settings; left out until it is used.
+    ...(digitalJson(project.digital) ? { digital: digitalJson(project.digital) } : {}),
   };
   files["project.json"] = JSON.stringify(index, null, 2) + "\n";
   for (const cell of project.cells) files[fileName(cell)] = cellJson(cell);
@@ -115,5 +127,6 @@ export function fromFiles(files: Record<string, string>): Project {
     ...(index.libraries ? { libraries: index.libraries } : {}),
     cells,
     ...comments,
+    ...(digitalJson(index.digital) ? { digital: digitalJson(index.digital) } : {}),
   };
 }

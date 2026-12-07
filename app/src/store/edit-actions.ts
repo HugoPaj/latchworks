@@ -5,11 +5,18 @@
 import type { LayoutCell } from "../../../core/layout.ts";
 import * as ops from "../../../core/model/edit.ts";
 import { defaultSim, uid, type Cell, type CellView, type CustomSymbol, type ExternalSubckt, type Part, type Project } from "../../../core/model/types.ts";
-import { get, set, type Tool } from "./state.ts";
+import { get, openWaveKey, set, type State, type Tool } from "./state.ts";
+import { tracesOnSwitch, waveViewKey } from "../model/wave-view-store.ts";
 import { currentCell } from "./derived.ts";
 import { afterChange, designChanged, runtime, scheduleSave } from "./persistence.ts";
 import { actions } from "../store.ts";
 import { hierarchicalNetName, requestPlotSignal } from "../model/crossprobe.ts";
+
+/** The traces to show on opening `cellId`: what it (and its testbench) showed last (model/wave-view-store.ts). */
+function tracesFor(s: State, cellId: string): string[] {
+  const cell = s.project?.cells.find((c) => c.id === cellId);
+  return cell ? tracesOnSwitch(openWaveKey(s), waveViewKey(cell), s.traces) : s.traces;
+}
 
 export const editActions = {
   /** Replace the whole project (undoable). `merge` coalesces rapid edits of the same kind. */
@@ -180,7 +187,7 @@ export const editActions = {
 
   openCell(id: string) {
     if (get().project?.cells.some((c) => c.id === id)) {
-      set((s) => ({ cellId: id, hierarchyStack: [], selection: { parts: [], wires: [] }, tool: { type: "select" }, viewRequest: { n: s.viewRequest.n + 1 } }));
+      set((s) => ({ cellId: id, traces: tracesFor(s, id), hierarchyStack: [], selection: { parts: [], wires: [] }, tool: { type: "select" }, viewRequest: { n: s.viewRequest.n + 1 } }));
     }
   },
 
@@ -189,6 +196,7 @@ export const editActions = {
     if (!s.project?.cells.some((c) => c.id === targetCellId)) return;
     set({
       cellId: targetCellId,
+      traces: tracesFor(s, targetCellId),
       hierarchyStack: [...s.hierarchyStack, { cellId: s.cellId, instanceName }],
       selection: { parts: [], wires: [] },
       tool: s.tool.type === "probe" ? s.tool : { type: "select" },
@@ -203,6 +211,7 @@ export const editActions = {
     const target = s.hierarchyStack[idx];
     set({
       cellId: target.cellId,
+      traces: tracesFor(s, target.cellId),
       hierarchyStack: s.hierarchyStack.slice(0, idx),
       selection: { parts: [], wires: [] },
       viewRequest: { n: s.viewRequest.n + 1 },

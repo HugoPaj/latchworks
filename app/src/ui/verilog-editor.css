@@ -1,0 +1,63 @@
+/* The Verilog editor (VerilogEditor.tsx): a transparent-ink textarea over a highlighted copy of
+   its text, with a line-number gutter. The textarea and the copy share every metric (monospace font,
+   size, line height, padding, tab size, no wrapping), so column-aligned HDL lines up cleanly and
+   the caret sits on the highlighted glyphs. */
+
+.vle {
+  --vle-lh: 19px;
+  display: flex; position: relative; min-width: 0; min-height: 0;
+  background: var(--sheet); color: var(--ink);
+  border: 1px solid var(--line); border-radius: 9px; overflow: hidden;
+  font-family: var(--mono); font-size: 12px; line-height: var(--vle-lh);
+  transition: border-color 0.12s, box-shadow 0.12s;
+}
+.vle:hover { border-color: var(--line-strong); }
+.vle:focus-within { border-color: var(--accent); box-shadow: var(--ring); }
+/* Inside Properties: a field-sized editor that grows with its text between two heights. */
+.vle.compact {
+  flex: 1; border-radius: 8px; background: var(--field); box-shadow: var(--shadow-xs);
+  height: clamp(160px, calc(var(--vle-rows) * var(--vle-lh) + 18px), 340px);
+}
+.vle.compact:focus-within { box-shadow: var(--ring); }
+
+.vle-gutter {
+  flex: none; position: relative; overflow: hidden; user-select: none; pointer-events: none;
+  width: calc(var(--vle-digits) * 0.65em + 26px);
+  background: var(--shell); border-right: 1px solid var(--line);
+  color: var(--ink-faint); text-align: right; font-variant-numeric: tabular-nums;
+}
+.vle.compact .vle-gutter { background: color-mix(in srgb, var(--shell) 70%, transparent); }
+.vle-gutter-lines { padding: 8px 8px 8px 0; will-change: transform; }
+.vle-ln { position: relative; height: var(--vle-lh); padding-left: 14px; }
+.vle-ln.caret { color: var(--ink-dim); }
+.vle-ln.error { color: var(--error); font-weight: 600; }
+.vle-err-dot { position: absolute; left: 5px; top: 6.5px; width: 6px; height: 6px; border-radius: 999px; background: var(--error); }
+
+.vle-body { position: relative; flex: 1; min-width: 0; overflow: hidden; }
+
+/* The two layers' shared metrics. */
+.vle-code, .vle-input {
+  margin: 0; font-family: var(--mono); font-size: 12px; font-weight: 400; line-height: var(--vle-lh);
+  letter-spacing: 0; word-spacing: 0; tab-size: 2; white-space: pre;
+  font-variant-numeric: tabular-nums; font-variant-ligatures: none; font-kerning: none; font-feature-settings: "calt" 0;
+}
+.vle-code { position: absolute; left: 0; top: 0; min-width: 100%; width: max-content; padding: 8px 0; pointer-events: none; will-change: transform; }
+.vle-line { height: var(--vle-lh); padding: 0 10px; }
+.vle-line.caret { background: var(--hover); }
+.vle-line.error { background: var(--error-soft); }
+
+.vle-input {
+  position: absolute; inset: 0; width: 100%; height: 100%; padding: 8px 10px;
+  border: 0; border-radius: 0; outline: none; box-shadow: none; resize: none; overflow: auto;
+  background: transparent; color: transparent; -webkit-text-fill-color: transparent; caret-color: var(--ink);
+}
+.vle-input:hover, .vle-input:focus { border: 0; box-shadow: none; }
+.vle-input::selection { background: color-mix(in srgb, var(--accent) 20%, transparent); color: transparent; -webkit-text-fill-color: transparent; }
+
+/* Highlighting: tokens only, no hex. */
+.vt-keyword { color: var(--ink); font-weight: 600; }
+.vt-comment { color: var(--ink-faint); font-style: italic; }
+.vt-number { color: var(--wire); }
+.vt-directive, .vt-system { color: var(--pin); }
+.vt-string { color: var(--op-ink); }
+.vt-operator, .vt-punctuation { color: var(--ink-dim); }

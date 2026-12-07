@@ -5,6 +5,8 @@ export interface CrossProbeState {
   highlightedDevices: Set<string>;
   highlightedNets: Set<string>;
   splitLayout: boolean;
+  /** The pane of the split view the user last worked in: Undo and Redo act on it. */
+  activePane: "schematic" | "layout";
 }
 
 type Listener = () => void;
@@ -14,6 +16,7 @@ let state: CrossProbeState = {
   highlightedDevices: new Set(),
   highlightedNets: new Set(),
   splitLayout: false,
+  activePane: "schematic",
 };
 
 const listeners = new Set<Listener>();
@@ -82,6 +85,13 @@ export function toggleSplitLayout(on?: boolean): boolean {
   state = { ...state, splitLayout: next };
   emit();
   return next;
+}
+
+/** Records which pane of the split view the user works in (a click or focus there). */
+export function setActivePane(pane: "schematic" | "layout"): void {
+  if (state.activePane === pane) return;
+  state = { ...state, activePane: pane };
+  emit();
 }
 
 /**

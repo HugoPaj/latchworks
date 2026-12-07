@@ -663,3 +663,24 @@ export async function bundledMcpServer(): Promise<string | null> {
     return null;
   }
 }
+
+/**
+ * The project folder the desktop app was started with (`latchworks <folder>`, or a project.json
+ * opened with it), handed out once. Null in a browser or when none was given.
+ */
+export async function takeLaunchProject(): Promise<string | null> {
+  if (!isTauri) return null;
+  const { invoke } = await import("@tauri-apps/api/core");
+  return (await invoke<string | null>("take_launch_project")) ?? null;
+}
+
+/**
+ * The bytes of a file dropped on the desktop window (a GDS/OASIS or xschem file); null in a
+ * browser, where drops come as File objects instead.
+ */
+export async function readDroppedFile(path: string): Promise<Uint8Array | null> {
+  if (!isTauri) return null;
+  const { invoke } = await import("@tauri-apps/api/core");
+  const data = await invoke<ArrayBuffer | number[]>("read_dropped_file", { path });
+  return data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data);
+}

@@ -2,22 +2,24 @@
 // redo, one closable tab per open schematic, and on the right only sharing and Simulate.
 
 import { useEffect, useState } from "react";
-import { command } from "../shortcuts.ts";
+import { command, formatShortcut } from "../shortcuts.ts";
 import { actions, pdkOf, useApp } from "../store.ts";
 import { canRedo, canUndo, layoutActions, useLayout } from "../model/layout-store.ts";
 import { useDigitalFlow } from "./digital-bridge.ts";
 import { Dropdown } from "./Dropdown.tsx";
 import { Logo } from "./Logo.tsx";
 import { Icon } from "./Icon.tsx";
+import { Tooltip } from "./Tooltip.tsx";
 import { elapsedText, runReadout } from "./RunStatus.tsx";
 import { People } from "../collab/Share.tsx";
+import { useCrossProbe } from "../model/use-crossprobe.ts";
 
 function MenuItem({ id, close, label }: { id: string; close: () => void; label?: string }) {
   const c = command(id);
   return (
     <button role="menuitem" onClick={() => (close(), c.run())}>
       <span className="menu-grow">{label ?? c.label}</span>
-      {c.keys && <kbd>{c.keys}</kbd>}
+      {c.keys && <kbd>{formatShortcut(c.keys)}</kbd>}
     </button>
   );
 }
@@ -53,10 +55,15 @@ export function TitleBar() {
   const canSchRedo = useApp((s) => (s.sharedUndo ? s.sharedUndo.redo : s.future.length > 0));
   const canLayUndo = useLayout(canUndo);
   const canLayRedo = useLayout(canRedo);
-  const undoEnabled = workspace === "layout" ? canLayUndo : workspace === "schematic" ? canSchUndo : false;
-  const redoEnabled = workspace === "layout" ? canLayRedo : workspace === "schematic" ? canSchRedo : false;
+  // Undo and Redo act on the layout in its workspace, and in the split view when the layout pane
+  // was the last one clicked or focused; on the schematic otherwise.
+  const cp = useCrossProbe();
+  const history: "layout" | "schematic" | null = workspace === "layout" || (workspace === "schematic" && cp.splitLayout && cp.activePane === "layout") ? "layout" : workspace === "schematic" ? "schematic" : null;
+  const undoEnabled = history === "layout" ? canLayUndo : history === "schematic" ? canSchUndo : false;
+  const redoEnabled = history === "layout" ? canLayRedo : history === "schematic" ? canSchRedo : false;
   const digBusy = useDigitalFlow((d) => d.busy);
   const digRun = useDigitalFlow((d) => d.run);
+  const digCancel = useDigitalFlow((d) => d.cancel);
   const key = closedKey(dir, project.name);
   const [closed, setClosedState] = useState<string[]>(() => readClosed(key));
   useEffect(() => setClosedState(readClosed(key)), [key]);
@@ -86,10 +93,12 @@ export function TitleBar() {
 
   return (
     <header className="titlebar">
-      <button className="app-mark" title="Home: recent projects, new project, preferences" aria-label="Home" onClick={() => actions.showBackstage("start")}>
-        <Logo size={20} />
-      </button>
-      <Dropdown className="tb-menu" button="File" title={pdk ? `${project.name} · ${pdk.manifest.name} ${project.pdk.version}, ${pdk.manifest.node}` : project.name}>
+      <Tooltip title="Home" hint="Recent projects, starter circuits, and preferences">
+        <button className="app-mark" aria-label="Home" onClick={() => actions.showBackstage("start")}>
+          <Logo size={20} />
+        </button>
+      </Tooltip>
+      <Dropdown className="tb-menu" button="File" tip={{ title: "File menu", hint: pdk ? `${project.name} · ${pdk.manifest.name} ${project.pdk.version}, ${pdk.manifest.node}` : project.name }}>
         {(close) => (
           <>
             <p className="menu-title" data-tb="project">{project.name}{pdk ? ` · ${pdk.manifest.name}` : ""}</p>
@@ -120,24 +129,26 @@ export function TitleBar() {
           </>
         )}
       </Dropdown>
-      <button
-        className="icon small"
-        title="Undo (Ctrl+Z)"
-        aria-label="Undo"
-        disabled={!undoEnabled}
-        onClick={() => (workspace === "layout" ? layoutActions.undo() : workspace === "schematic" ? actions.undo() : undefined)}
-      >
-        <Icon name="undo" size={14} />
-      </button>
-      <button
-        className="icon small"
-        title="Redo (Ctrl+Shift+Z)"
-        aria-label="Redo"
-        disabled={!redoEnabled}
-        onClick={() => (workspace === "layout" ? layoutActions.redo() : workspace === "schematic" ? actions.redo() : undefined)}
-      >
-        <Icon name="redo" size={14} />
-      </button>
+      <Tooltip title="Undo" keys="Ctrl+Z" hint={`Undo the last ${history === "layout" ? "layout" : "schematic"} edit`} note={!undoEnabled ? "Nothing to undo" : undefined}>
+        <button
+          className="icon small"
+          aria-label="Undo"
+          disabled={!undoEnabled}
+          onClick={() => (history === "layout" ? layoutActions.undo() : history === "schematic" ? actions.undo() : undefined)}
+        >
+          <Icon name="undo" size={14} />
+        </button>
+      </Tooltip>
+      <Tooltip title="Redo" keys="Ctrl+Shift+Z" hint={`Re-apply the last undone ${history === "layout" ? "layout" : "schematic"} edit`} note={!redoEnabled ? "Nothing to redo" : undefined}>
+        <button
+          className="icon small"
+          aria-label="Redo"
+          disabled={!redoEnabled}
+          onClick={() => (history === "layout" ? layoutActions.redo() : history === "schematic" ? actions.redo() : undefined)}
+        >
+          <Icon name="redo" size={14} />
+        </button>
+      </Tooltip>
       <span className="tb-sep" />
       <nav className="tabs" aria-label="Schematics">
         {open.map((c) =>
@@ -163,7 +174,7 @@ export function TitleBar() {
         )}
       </nav>
       {hidden.length ? (
-        <Dropdown className="icon small" title="New schematic, or open a closed one" tutId="new-cell" button={<Icon name="plus" size={13} />}>
+        <Dropdown className="icon small" tip={{ title: "New or closed schematics", hint: "Create a new cell or reopen a hidden schematic tab" }} tutId="new-cell" button={<Icon name="plus" size={13} />}>
           {(close) => (
             <>
               <MenuItem id="new-cell" close={close} label="New schematic…" />
@@ -174,19 +185,31 @@ export function TitleBar() {
           )}
         </Dropdown>
       ) : (
-        <button className="icon small" title="New schematic" aria-label="New schematic" data-tut-id="new-cell" onClick={command("new-cell").run}><Icon name="plus" size={13} /></button>
+        <Tooltip title="New schematic" hint="Add a new cell schematic to this project">
+          <button className="icon small" aria-label="New schematic" data-tut-id="new-cell" onClick={command("new-cell").run}><Icon name="plus" size={13} /></button>
+        </Tooltip>
       )}
       <span className="spacer" />
       {saveState !== "saved" || !hasFolder ? <span className={`save ${saveState}`} title="Latchworks saves every change into the project folder.">{saveText}</span> : null}
       <People />
-      {workspace === "digital" ? (
-        <button className="tb-run" disabled={digBusy || !digRun} title="Run RTL to GDS flow (F5)" onClick={() => digRun?.()}>
-          <Icon name="play" size={11} /> {digBusy ? "Running…" : "Run flow"}
-        </button>
+      {workspace === "digital" && digBusy ? (
+        <Tooltip title="Stop the flow" hint="Cancel the RTL to GDS run in progress; the last result stays">
+          <button className="tb-run stop" data-digital="stop" onClick={() => digCancel?.()}><Icon name="stop" size={11} /> Stop</button>
+        </Tooltip>
+      ) : workspace === "digital" ? (
+        <Tooltip title="Run RTL to GDS flow" keys="F5" hint="Synthesize Verilog RTL, place & route standard cells, and write GDSII">
+          <button className="tb-run" disabled={!digRun} onClick={() => digRun?.()}>
+            <Icon name="play" size={11} /> Run flow
+          </button>
+        </Tooltip>
       ) : running ? (
-        <button className="tb-run stop" disabled={stopping} title={`Stop the simulation · ${runText}`} onClick={() => actions.stopSimulation()}><Icon name="stop" size={11} /> {stopping ? "Stopping…" : "Stop"}<span className="tb-run-time">{runTime}</span></button>
+        <Tooltip title="Stop simulation" hint={runText || "Stop the active simulation run"}>
+          <button className="tb-run stop" disabled={stopping} onClick={() => actions.stopSimulation()}><Icon name="stop" size={11} /> {stopping ? "Stopping…" : "Stop"}<span className="tb-run-time">{runTime}</span></button>
+        </Tooltip>
       ) : (
-        <button className="tb-run" title="Simulate (F5)" onClick={() => void actions.simulate()}><Icon name="play" size={11} /> Simulate</button>
+        <Tooltip title={workspace === "layout" ? "Simulate schematic" : "Simulate"} keys="F5" hint={workspace === "layout" ? "Run the open cell's schematic simulation analyses" : "Run the configured SPICE analyses and plot waveforms"}>
+          <button className="tb-run" onClick={() => void actions.simulate()}><Icon name="play" size={11} /> {workspace === "layout" ? "Simulate schematic" : "Simulate"}</button>
+        </Tooltip>
       )}
     </header>
   );

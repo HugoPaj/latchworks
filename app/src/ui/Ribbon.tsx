@@ -1,4 +1,5 @@
-// The ribbon: every function of the editor, grouped by task, with names under the icons.
+// The ribbon: every function of the editor, grouped into clean task cards with Fusion-style
+// interactive group footers that double as secondary tool menus, plus fast warm-up hover cards.
 // Buttons are views of the command list in shortcuts.ts, so the ribbon, the keyboard and
 // the command search always agree.
 
@@ -8,33 +9,37 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { canUseAsBlock } from "../../../core/model/edit.ts";
 import { cellPorts } from "../../../core/model/symbols.ts";
 import type { DeviceKind } from "../../../core/pdk.ts";
-import { command, deviceProto, startPlacing } from "../shortcuts.ts";
+import { command, deviceProto, formatShortcut, startPlacing } from "../shortcuts.ts";
 import { actions, derived, pdkOf, useApp, type RibbonTab } from "../store.ts";
 import { Dropdown } from "./Dropdown.tsx";
 import { Icon, type IconName } from "./Icon.tsx";
 import { AnnotateMenu } from "./OperatingPoint.tsx";
+import { Tooltip } from "./Tooltip.tsx";
 import { layoutActions, useLayout } from "../model/layout-store.ts";
-import { LAYOUT_NO_LAYOUT_OK, layoutButtonMask } from "./ribbon-state.ts";
+import { LAYOUT_NO_LAYOUT_OK, layoutButtonMask, layoutDisabledReason } from "./ribbon-state.ts";
 import { useDigitalFlow } from "./digital-bridge.ts";
-import { LAYER, layerTitle, type LayerName } from "../../../core/layout.ts";
-import { VIA_LAYERS } from "../../../core/layout-edit.ts";
 import { useCollab } from "../collab/session.ts";
 import { sourceDiff, useLayoutXl } from "../model/layout-xl-store.ts";
 
 type Special =
-  | "devices"
-  | "sources"
   | "analog"
-  | "blocks"
   | "corner"
   | "annotate"
-  | "more-analyses"
   | "sim-tools"
+  | "layout-align"
+  | "digital-shuttle"
+  | "digital-clock";
+
+type FooterMenu =
+  | "devices"
+  | "sources"
+  | "blocks"
+  | "more-analyses"
   | "layout-options"
   | "layout-shapes"
   | "layout-insert"
-  | "layout-clear"
-  | "layout-align";
+  | "layout-inspect"
+  | "layout-chip";
 
 /** Icon and menu heading for each kind of PDK device. */
 export const DEVICE_ICON: Record<DeviceKind, IconName> = { nmos: "nmos", pmos: "pmos", resistor: "res", capacitor: "cap", diode: "diode", npn: "npn", pnp: "pnp" };
@@ -45,27 +50,35 @@ const DEVICE_GROUPS: { title: string; kinds: DeviceKind[] }[] = [
   { title: "Capacitors", kinds: ["capacitor"] },
   { title: "Diodes", kinds: ["diode"] },
 ];
+
 interface Group {
   label: string;
   items: (string | { special: Special })[];
+  /** Interactive dropdown menu attached to this group's bottom footer strip. */
+  footer?: FooterMenu;
 }
 
-const HELP_TAB: { id: RibbonTab; label: string; groups: Group[] } = { id: "help", label: "Help", groups: [{ label: "Learn", items: ["tutorial", "shortcuts"] }, { label: "Latchworks", items: ["addons", "about"] }] };
+const HELP_TAB: { id: RibbonTab; label: string; groups: Group[] } = {
+  id: "help",
+  label: "Help",
+  groups: [
+    { label: "Learn", items: ["tutorial", "shortcuts"] },
+    { label: "Latchworks", items: ["addons", "about"] },
+  ],
+};
 
 const TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
   {
     id: "draw",
     label: "Draw",
     groups: [
-      { label: "Transistors", items: ["nmos", "pmos", { special: "devices" }] },
+      { label: "Devices", items: ["nmos", "pmos"], footer: "devices" },
       { label: "Passives", items: ["res", "cap", "ind"] },
-      // Current sources and the piecewise-linear source are in the All Sources menu, so the tab fits one row.
-      { label: "Sources", items: ["pulse", "dc", "sine", { special: "sources" }] },
+      { label: "Sources", items: ["pulse", "dc"], footer: "sources" },
       { label: "Analog", items: [{ special: "analog" }] },
       { label: "Power", items: ["vdd", "gnd"] },
-      // No-connect, the symbol editor and templates are in the Insert block menu, so the tab fits one row.
       { label: "Connect", items: ["wire", "label", "in", "out"] },
-      { label: "Hierarchy", items: [{ special: "blocks" }, "new-cell"] },
+      { label: "Blocks", items: ["new-cell"], footer: "blocks" },
     ],
   },
   {
@@ -85,7 +98,7 @@ const TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
     label: "Simulate",
     groups: [
       { label: "Run", items: ["simulate", "autorun", "jobs"] },
-      { label: "Setup", items: ["sim-setup", "sim-vars", { special: "corner" }, { special: "more-analyses" }] },
+      { label: "Setup", items: ["sim-setup", "sim-vars", { special: "corner" }], footer: "more-analyses" },
       { label: "Results", items: ["probe", "waves", "checks", "run-history"] },
       { label: "Specs", items: ["specs-run", "specs"] },
       { label: "Tools", items: [{ special: "sim-tools" }] },
@@ -96,7 +109,6 @@ const TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
     label: "View",
     groups: [
       { label: "Zoom", items: ["fit", "zoom-box", "zoom-in", "zoom-out", "grid"] },
-      // One menu for everything about the operating point, so the tab stays one row.
       { label: "Annotate", items: [{ special: "annotate" }] },
       { label: "Appearance", items: ["theme"] },
     ],
@@ -120,12 +132,12 @@ const LAYOUT_TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
     id: "layout",
     label: "Layout",
     groups: [
-      { label: "Generate", items: ["lay-generate", "lay-eco", { special: "layout-options" }] },
-      { label: "Tools", items: ["lay-select", "lay-move", "lay-route", "lay-route-mode", "lay-ruler"] },
-      { label: "Draw", items: ["lay-rect", "lay-path", "lay-via", { special: "layout-shapes" }] },
-      { label: "Insert", items: ["lay-tap", { special: "layout-insert" }] },
+      { label: "Schematic", items: ["lay-generate"], footer: "layout-options" },
+      { label: "Tools", items: ["lay-select", "lay-move", "lay-route", "lay-ruler"] },
+      { label: "Draw", items: ["lay-rect", "lay-path", "lay-via"], footer: "layout-shapes" },
+      { label: "Insert", items: ["lay-tap"], footer: "layout-insert" },
       { label: "Arrange", items: ["lay-rotate", "lay-flip"] },
-      { label: "View", items: ["lay-fit", "lay-zoombox", "lay-ratsnest", "lay-marknet", { special: "layout-clear" }] },
+      { label: "View", items: ["lay-fit", "lay-ratsnest"], footer: "layout-inspect" },
     ],
   },
   {
@@ -142,9 +154,9 @@ const LAYOUT_TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
     id: "verify",
     label: "Verify",
     groups: [
-      { label: "Verify", items: ["lay-drc", "lay-lvs", "lay-density", "lay-signoff", "comments"] },
-      { label: "PEX", items: ["lay-pex", "lay-heatmaps", "lay-post-specs"] },
-      { label: "Chip", items: ["lay-padring", "lay-harness", "lay-padring-remove", "lay-fill", "lay-unfill"] },
+      { label: "Check", items: ["lay-drc", "lay-lvs", "lay-density", "lay-signoff"] },
+      { label: "Parasitics", items: ["lay-pex", "lay-heatmaps", "lay-post-specs"] },
+      { label: "Chip", items: ["lay-padring", "lay-fill"], footer: "layout-chip" },
     ],
   },
   {
@@ -165,6 +177,7 @@ const DIGITAL_TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
     label: "Flow",
     groups: [
       { label: "Run", items: ["dig-run"] },
+      { label: "Target", items: [{ special: "digital-shuttle" }, { special: "digital-clock" }] },
       { label: "Output", items: ["dig-gds", "dig-netlist"] },
       { label: "Schematic", items: ["to-schematic"] },
     ],
@@ -216,20 +229,43 @@ function appButtonMask(s: AppState, id: string): number {
   return (active ? 1 : 0) | (disabled ? 2 : 0) | (stop ? 4 : 0);
 }
 
-function ButtonView({ id, active, disabled, stop, busy, badge }: { id: string; active: boolean; disabled: boolean; stop?: boolean; busy?: boolean; badge?: string }) {
+function appDisabledReason(s: AppState, id: string): string | undefined {
+  const placing = s.tool.type === "place" ? s.tool.proto : null;
+  switch (id) {
+    case "undo": return !(s.sharedUndo ? s.sharedUndo.undo : s.past.length > 0) ? "Nothing to undo" : undefined;
+    case "redo": return !(s.sharedUndo ? s.sharedUndo.redo : s.future.length > 0) ? "Nothing to redo" : undefined;
+    case "paste": return !s.clip ? "Copy something first" : undefined;
+    case "copy":
+    case "duplicate":
+    case "delete": return s.selection.parts.length + s.selection.wires.length === 0 ? "Select a part or wire first" : undefined;
+    case "rotate":
+    case "flip": return s.selection.parts.length + s.selection.wires.length === 0 && !placing ? "Select or start placing a part first" : undefined;
+  }
+  return undefined;
+}
+
+function ButtonView({ id, active, disabled, disabledNote, stop, onStop, busy, badge }: { id: string; active: boolean; disabled: boolean; disabledNote?: string; stop?: boolean; onStop?: () => void; busy?: boolean; badge?: string }) {
   const c = command(id);
   return (
-    <button
-      className={`rb-btn${active ? " on" : ""}${id === "simulate" ? " run" : ""}${stop ? " stop" : ""}`}
-      data-tut-id={`rb-${id}`}
-      disabled={disabled}
-      aria-pressed={active || undefined}
-      title={stop ? "Stop the simulation" : `${c.label}${c.keys ? `  (${c.keys})` : ""}${c.hint ? `\n${c.hint}` : ""}${badge ? `\n${badge}` : ""}`}
-      onClick={stop ? () => actions.stopSimulation() : c.run}
+    <Tooltip
+      title={stop ? (id === "dig-run" ? "Stop flow" : "Stop simulation") : c.label}
+      keys={stop ? undefined : c.keys}
+      hint={stop ? (id === "dig-run" ? "Stop the synthesis and place-and-route run" : "Stop the running simulation and keep any results already produced") : c.hint}
+      note={disabled ? disabledNote : badge}
+      noteTone={badge && !disabled ? "warn" : "muted"}
     >
-      <Icon name={stop ? "halt" : (c.icon ?? "about")} size={22} />
-      <span>{stop ? "Stop" : busy ? "Running…" : c.short}{badge ? <i className="si-eco-badge" aria-label={badge} /> : null}</span>
-    </button>
+      <button
+        className={`rb-btn${active ? " on" : ""}${id === "simulate" || id === "dig-run" ? " run" : ""}${stop ? " stop" : ""}`}
+        data-tut-id={`rb-${id}`}
+        data-digital={id === "dig-run" ? (stop ? "cancel" : "run") : undefined}
+        disabled={disabled}
+        aria-pressed={active || undefined}
+        onClick={stop ? (onStop ?? (() => actions.stopSimulation())) : c.run}
+      >
+        <Icon name={stop ? "halt" : (c.icon ?? "about")} size={20} />
+        <span>{stop ? "Stop" : busy ? "Running…" : c.short}{badge ? <i className="si-eco-badge" aria-label={badge} /> : null}</span>
+      </button>
+    </Tooltip>
   );
 }
 
@@ -237,32 +273,36 @@ function LayoutButton({ id }: { id: string }) {
   const cellId = useApp((s) => (LAYOUT_NO_LAYOUT_OK.has(id) ? "" : s.cellId));
   const descended = useApp((s) => (id === "lay-return" ? s.hierarchyStack.length > 0 : false));
   const mask = useLayout((l) => layoutButtonMask(l, id, cellId, descended));
-  return <ButtonView id={id} active={(mask & 1) !== 0} disabled={(mask & 2) !== 0} />;
-}
-
-/** Update from schematic: enabled, with a badge, while the layout and its schematic differ. */
-function EcoButton() {
-  const cell = useApp((s) => s.project?.cells.find((c) => c.id === s.cellId) ?? null);
-  const layout = useLayout((l) => (cell ? l.layouts[cell.id] ?? null : null));
-  const diff = layout && cell ? sourceDiff(layout, cell) : null;
-  const out = !!diff && !diff.inSync;
-  return <ButtonView id="lay-eco" active={false} disabled={!out} badge={out ? `Out of sync: ${diff!.summary}` : undefined} />;
+  const disabledNote = useLayout((l) => ((mask & 2) !== 0 ? layoutDisabledReason(l, id, cellId, descended) : undefined));
+  return <ButtonView id={id} active={(mask & 1) !== 0} disabled={(mask & 2) !== 0} disabledNote={disabledNote} />;
 }
 
 function InspectorButton() {
   const cellId = useApp((s) => s.cellId);
   const open = useLayoutXl((s) => s.inspectorOpen);
   const has = useLayout((l) => !!l.layouts[cellId]);
-  return <ButtonView id="lay-inspector" active={open} disabled={!has} />;
+  return <ButtonView id="lay-inspector" active={open} disabled={!has} disabledNote="Generate a layout first" />;
 }
 
 function DigitalButton({ id }: { id: string }) {
+  const cancel = useDigitalFlow((d) => d.cancel);
   const mask = useDigitalFlow((d) => {
     const busy = id === "dig-run" && d.busy;
-    const disabled = id === "dig-run" ? d.busy || !d.run : !d.hasResult;
-    return (busy ? 1 : 0) | (disabled ? 2 : 0);
+    const stop = busy && !!d.cancel;
+    const disabled = id === "dig-run" ? (!stop && (d.busy || !d.run)) : !d.hasResult;
+    return (busy ? 1 : 0) | (disabled ? 2 : 0) | (stop ? 4 : 0);
   });
-  return <ButtonView id={id} active={false} disabled={(mask & 2) !== 0} busy={(mask & 1) !== 0} />;
+  return (
+    <ButtonView
+      id={id}
+      active={false}
+      disabled={(mask & 2) !== 0}
+      disabledNote={id === "dig-run" ? "Open the Digital workspace first" : "Run the digital flow first"}
+      busy={(mask & 1) !== 0}
+      stop={(mask & 4) !== 0}
+      onStop={() => cancel?.()}
+    />
+  );
 }
 
 function ReviewModeButton() {
@@ -272,82 +312,16 @@ function ReviewModeButton() {
 
 function AppButton({ id }: { id: string }) {
   const mask = useApp((s) => appButtonMask(s, id));
-  return <ButtonView id={id} active={(mask & 1) !== 0} disabled={(mask & 2) !== 0} stop={(mask & 4) !== 0} />;
+  const disabledNote = useApp((s) => ((mask & 2) !== 0 ? appDisabledReason(s, id) : undefined));
+  return <ButtonView id={id} active={(mask & 1) !== 0} disabled={(mask & 2) !== 0} disabledNote={disabledNote} stop={(mask & 4) !== 0} />;
 }
 
 function Button({ id }: { id: string }) {
-  if (id === "lay-eco") return <EcoButton />;
   if (id === "lay-inspector") return <InspectorButton />;
   if (id.startsWith("lay-")) return <LayoutButton id={id} />;
   if (id.startsWith("dig-")) return <DigitalButton id={id} />;
   if (id === "review-mode") return <ReviewModeButton />;
   return <AppButton id={id} />;
-}
-
-function Devices() {
-  const pdk = useApp((s) => pdkOf(s.project, s.pdks));
-  if (!pdk) return null;
-  return (
-    <Dropdown className="rb-btn" title={`Every device in ${pdk.manifest.name}: transistors, resistors, capacitors, diodes`} button={<><Icon name="chip" size={22} /><span>All devices <Icon name="down" size={10} /></span></>}>
-      {(close) => {
-        const tool = useApp.getState().tool;
-        const placing = tool.type === "place" ? tool.proto.device : undefined;
-        return (
-          <div className="menu-scroll">
-            {DEVICE_GROUPS.map((group) => {
-              const devices = pdk.devices.filter((dev) => group.kinds.includes(dev.kind));
-              if (devices.length === 0) return null;
-              return (
-                <div key={group.title}>
-                  <p className="menu-title">{group.title} · {pdk.manifest.name}</p>
-                  {devices.map((dev) => {
-                    // A device the package does not sign off carries a visible mark, with the reason on hover and in the line below.
-                    const so = deviceSignoff(pdk, dev.id);
-                    return (
-                      <button key={dev.id} role="menuitem" data-device={dev.id} data-signoff={so.ready ? "ready" : "not-ready"} title={so.note ? `${dev.description}\n\n${so.ready ? "" : "Not sign-off ready: "}${so.note}` : dev.description} className={placing === dev.id ? "on" : ""} onClick={() => (startPlacing(deviceProto(dev)), close())}>
-                        <Icon name={DEVICE_ICON[dev.kind]} size={18} />
-                        <span className="menu-two">
-                          <b>{dev.label}{!so.ready && <span className="signoff-mark" data-signoff-mark>not sign-off ready</span>}</b>
-                          <small>{dev.description}</small>
-                          {!so.ready && so.note && <small className="signoff-why" data-signoff-why>{so.note}</small>}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              );
-            })}
-          </div>
-        );
-      }}
-    </Dropdown>
-  );
-}
-
-function Sources() {
-  const items: [string, string[]][] = [["Voltage sources", ["dc", "pulse", "sine", "pwl"]], ["Current sources", ["idc", "ipulse", "isine", "ipwl"]]];
-  return (
-    <Dropdown className="rb-btn" title="Every kind of voltage and current source" button={<><Icon name="pwl" size={22} /><span>All sources <Icon name="down" size={10} /></span></>}>
-      {(close) => (
-        <>
-          {items.map(([title, ids]) => (
-            <div key={title}>
-              <p className="menu-title">{title}</p>
-              {ids.map((id) => {
-                const c = command(id);
-                return (
-                  <button key={id} role="menuitem" onClick={() => (c.run(), close())}>
-                    <Icon name={c.icon ?? "dc"} size={18} />
-                    <span className="menu-two"><b>{c.label}</b><small>{c.hint}</small></span>
-                  </button>
-                );
-              })}
-            </div>
-          ))}
-        </>
-      )}
-    </Dropdown>
-  );
 }
 
 function AnalogRf() {
@@ -357,7 +331,11 @@ function AnalogRf() {
     ["Behavioral & Mixed-Signal", ["bsource", "vswitch", "opamp", "verilog"]],
   ];
   return (
-    <Dropdown className="rb-btn" title="Controlled sources, behavioral blocks, stability & RF primitives, Verilog co-sim" button={<><Icon name="opamp" size={22} /><span>Analog / RF <Icon name="down" size={10} /></span></>}>
+    <Dropdown
+      className="rb-btn"
+      tip={{ title: "Analog, RF & Behavioral", hint: "Controlled sources, loop probes, 50 Ω RF ports, behavioral blocks, and Verilog RTL" }}
+      button={<><Icon name="opamp" size={20} /><span>Analog / RF <Icon name="down" size={10} /></span></>}
+    >
       {(close) => (
         <div className="menu-scroll">
           {groups.map(([title, ids]) => (
@@ -380,11 +358,258 @@ function AnalogRf() {
   );
 }
 
-function Blocks() {
-  const ready = useApp((s) => !!s.project && !!pdkOf(s.project, s.pdks));
-  if (!ready) return null;
+function CommandMenuItem({ id, close, compact }: { id: string; close: () => void; compact?: boolean }) {
+  const c = command(id);
+  const cellId = useApp((s) => (id === "lay-return" || LAYOUT_NO_LAYOUT_OK.has(id) ? "" : s.cellId));
+  const descended = useApp((s) => (id === "lay-return" ? s.hierarchyStack.length > 0 : false));
+  const mask = useLayout((l) => (id.startsWith("lay-") ? layoutButtonMask(l, id, cellId, descended) : 0));
+  const disabled = (mask & 2) !== 0;
   return (
-    <Dropdown className="rb-btn" title="Place another schematic or imported SPICE .subckt as a block" button={<><Icon name="block" size={22} /><span>Insert block <Icon name="down" size={10} /></span></>}>
+    <button key={id} role="menuitem" data-tut-id={`rb-${id}`} disabled={disabled} onClick={() => (c.run(), close())}>
+      <Icon name={c.icon ?? "about"} size={18} />
+      {compact ? (
+        <span className="menu-grow">{c.short}</span>
+      ) : (
+        <span className="menu-two"><b>{c.label}</b>{c.hint && <small>{c.hint}</small>}</span>
+      )}
+      {c.keys && <kbd>{formatShortcut(c.keys)}</kbd>}
+    </button>
+  );
+}
+
+function SimTools() {
+  return (
+    <Dropdown
+      className="rb-btn"
+      tutId="rb-sim-tools"
+      tip={{ title: "Design & inspection tools", hint: "gm/ID and RF sizing assistants, impedance matching, optimizer, SOA lint, and SPICE netlist" }}
+      button={<><Icon name="tools" size={20} /><span>Design tools <Icon name="down" size={10} /></span></>}
+    >
+      {(close) => (
+        <>
+          <p className="menu-title">Design &amp; Inspect</p>
+          {(["gmid", "rf-sizing", "rf-match", "verification", "netlist"] as const).map((id) => (
+            <CommandMenuItem key={id} id={id} close={close} />
+          ))}
+        </>
+      )}
+    </Dropdown>
+  );
+}
+
+function Corner() {
+  const corner = useApp((s) => s.project?.corner);
+  const pdk = useApp((s) => pdkOf(s.project, s.pdks));
+  if (!corner || !pdk) return null;
+  const corners = pdk.simulator.ngspice.corners;
+  return (
+    <Dropdown
+      className="rb-btn"
+      tip={{ title: "Process corner", hint: "Choose how fast or slow manufactured transistors behave (TT, FF, SS, SF, FS)" }}
+      button={<><Icon name="corner" size={20} /><span>{corners[corner]?.label ?? "Corner"} <Icon name="down" size={10} /></span></>}
+    >
+      {(close) => (
+        <>
+          <p className="menu-title">Process corner</p>
+          {Object.entries(corners).map(([k, c]) => (
+            <button key={k} role="menuitem" className={k === corner ? "on" : ""} onClick={() => (actions.setCorner(k), close())}>
+              <span className="menu-check">{k === corner && <Icon name="check" size={12} />}</span>
+              {c.label}
+            </button>
+          ))}
+        </>
+      )}
+    </Dropdown>
+  );
+}
+
+/** Shuttle target picker for the Digital workspace, styled like Corner. */
+function DigitalShuttle() {
+  const templateId = useDigitalFlow((d) => d.templateId);
+  const templateName = useDigitalFlow((d) => d.templateName);
+  const dieText = useDigitalFlow((d) => d.dieText);
+  const templates = useDigitalFlow((d) => d.templates);
+  const pick = useDigitalFlow((d) => d.pickTemplate);
+  return (
+    <Dropdown
+      className="rb-btn"
+      tip={{ title: `Shuttle: ${templateName}`, hint: dieText || "Choose the target shuttle die and pinout" }}
+      button={<><Icon name="chip" size={20} /><span>{templateName} <Icon name="down" size={10} /></span></>}
+    >
+      {(close) => (
+        <>
+          <p className="menu-title">Target shuttle{dieText ? ` · ${dieText}` : ""}</p>
+          {templates.map((t) => (
+            <button
+              key={t.id}
+              role="menuitem"
+              data-digital-template={t.id}
+              className={t.id === templateId ? "on" : ""}
+              title={t.notes}
+              onClick={() => (pick?.(t.id), close())}
+            >
+              <span className="menu-check">{t.id === templateId && <Icon name="check" size={12} />}</span>
+              <span className="menu-two menu-grow"><b>{t.name}{t.offered ? " ★" : ""}</b><small>{t.die}</small></span>
+            </button>
+          ))}
+        </>
+      )}
+    </Dropdown>
+  );
+}
+
+const DIGITAL_CLOCKS = [10, 25, 50, 100, 200];
+
+/** Clock frequency picker for the Digital workspace. */
+function DigitalClock() {
+  const clockMHz = useDigitalFlow((d) => d.clockMHz);
+  const setClock = useDigitalFlow((d) => d.setClockMHz);
+  return (
+    <Dropdown
+      className="rb-btn"
+      tip={{ title: "Target clock", hint: `Timing and dynamic power target (${clockMHz} MHz)` }}
+      button={<><Icon name="pulse" size={20} /><span>{clockMHz} MHz <Icon name="down" size={10} /></span></>}
+    >
+      {(close) => (
+        <>
+          <p className="menu-title">Clock frequency</p>
+          {DIGITAL_CLOCKS.map((mhz) => (
+            <button key={mhz} role="menuitem" className={clockMHz === mhz ? "on" : ""} onClick={() => (setClock?.(mhz), close())}>
+              <span className="menu-check">{clockMHz === mhz && <Icon name="check" size={12} />}</span>
+              <span>{mhz} MHz</span>
+            </button>
+          ))}
+          <hr />
+          <label className="rb-menu-field" onClick={(e) => e.stopPropagation()}>
+            <span>Custom (MHz)</span>
+            <input
+              type="number"
+              min={1}
+              max={2000}
+              value={clockMHz}
+              onChange={(e) => setClock?.(Math.max(1, Number(e.target.value) || 1))}
+              onKeyDown={(e) => e.key === "Enter" && close()}
+            />
+          </label>
+        </>
+      )}
+    </Dropdown>
+  );
+}
+
+/** Align and distribute menu. */
+function LayoutAlign() {
+  return (
+    <Dropdown
+      className="rb-btn"
+      tutId="rb-layout-align"
+      tip={{ title: "Align & distribute", hint: "Line up edges or evenly space selected shapes and cells" }}
+      button={<><Icon name="alignLeft" size={20} /><span>Align <Icon name="down" size={10} /></span></>}
+    >
+      {(close) => (
+        <div className="menu-scroll">
+          <p className="menu-title">Align</p>
+          {(["lay-align-left", "lay-align-hcenter", "lay-align-right", "lay-align-top", "lay-align-vcenter", "lay-align-bottom"] as const).map((id) => (
+            <CommandMenuItem key={id} id={id} close={close} compact />
+          ))}
+          <hr />
+          <p className="menu-title">Distribute</p>
+          {(["lay-distribute-x", "lay-distribute-y"] as const).map((id) => (
+            <CommandMenuItem key={id} id={id} close={close} compact />
+          ))}
+        </div>
+      )}
+    </Dropdown>
+  );
+}
+
+/* ---------- Fusion-style interactive group footers ---------- */
+
+function DevicesFooter({ label }: { label: string }) {
+  const pdk = useApp((s) => pdkOf(s.project, s.pdks));
+  if (!pdk) return <div className="rb-foot-static">{label}</div>;
+  return (
+    <Dropdown
+      className="rb-foot-btn"
+      ariaLabel="All devices"
+      tip={{ title: `All ${pdk.manifest.name} devices`, hint: "Browse all process transistors, bipolars, resistors, capacitors, and diodes" }}
+      button={<><span>{label}</span><Icon name="down" size={9} /></>}
+    >
+      {(close) => {
+        const tool = useApp.getState().tool;
+        const placing = tool.type === "place" ? tool.proto.device : undefined;
+        return (
+          <div className="menu-scroll">
+            {DEVICE_GROUPS.map((group) => {
+              const devices = pdk.devices.filter((dev) => group.kinds.includes(dev.kind));
+              if (devices.length === 0) return null;
+              return (
+                <div key={group.title}>
+                  <p className="menu-title">{group.title} · {pdk.manifest.name}</p>
+                  {devices.map((dev) => {
+                    const so = deviceSignoff(pdk, dev.id);
+                    return (
+                      <button key={dev.id} role="menuitem" data-device={dev.id} data-signoff={so.ready ? "ready" : "not-ready"} title={so.note ? `${dev.description}\n\n${so.ready ? "" : "Not sign-off ready: "}${so.note}` : dev.description} className={placing === dev.id ? "on" : ""} onClick={() => (startPlacing(deviceProto(dev)), close())}>
+                        <Icon name={DEVICE_ICON[dev.kind]} size={18} />
+                        <span className="menu-two">
+                          <b>{dev.label}{!so.ready && <span className="signoff-mark" data-signoff-mark>not sign-off ready</span>}</b>
+                          <small>{dev.description}</small>
+                          {!so.ready && so.note && <small className="signoff-why" data-signoff-why>{so.note}</small>}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              );
+            })}
+          </div>
+        );
+      }}
+    </Dropdown>
+  );
+}
+
+function SourcesFooter({ label }: { label: string }) {
+  const items: [string, string[]][] = [["Voltage sources", ["dc", "pulse", "sine", "pwl"]], ["Current sources", ["idc", "ipulse", "isine", "ipwl"]]];
+  return (
+    <Dropdown
+      className="rb-foot-btn"
+      ariaLabel="All sources"
+      tip={{ title: "All voltage & current sources", hint: "Place DC, pulse, sine, or piecewise-linear voltage and current sources" }}
+      button={<><span>{label}</span><Icon name="down" size={9} /></>}
+    >
+      {(close) => (
+        <>
+          {items.map(([title, ids]) => (
+            <div key={title}>
+              <p className="menu-title">{title}</p>
+              {ids.map((id) => {
+                const c = command(id);
+                return (
+                  <button key={id} role="menuitem" onClick={() => (c.run(), close())}>
+                    <Icon name={c.icon ?? "dc"} size={18} />
+                    <span className="menu-two"><b>{c.label}</b><small>{c.hint}</small></span>
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+        </>
+      )}
+    </Dropdown>
+  );
+}
+
+function BlocksFooter({ label }: { label: string }) {
+  const ready = useApp((s) => !!s.project && !!pdkOf(s.project, s.pdks));
+  if (!ready) return <div className="rb-foot-static">{label}</div>;
+  return (
+    <Dropdown
+      className="rb-foot-btn"
+      ariaLabel="Insert block"
+      tip={{ title: "Insert block, special pins & templates", hint: "Place another schematic, imported SPICE .subckt, power/ground pin, symbol editor, or starter template" }}
+      button={<><span>{label}</span><Icon name="down" size={9} /></>}
+    >
       {(close) => {
         const project = useApp.getState().project;
         const d = derived();
@@ -439,32 +664,20 @@ function Blocks() {
   );
 }
 
-function CommandMenuItem({ id, close, compact }: { id: string; close: () => void; compact?: boolean }) {
-  const c = command(id);
-  const cellId = useApp((s) => (id === "lay-return" || LAYOUT_NO_LAYOUT_OK.has(id) ? "" : s.cellId));
-  const descended = useApp((s) => (id === "lay-return" ? s.hierarchyStack.length > 0 : false));
-  const mask = useLayout((l) => (id.startsWith("lay-") ? layoutButtonMask(l, id, cellId, descended) : 0));
-  const disabled = (mask & 2) !== 0;
+function AnalysesFooter({ label }: { label: string }) {
+  const ids = ["sim-dc", "sim-ac", "sim-noise", "sim-sweep", "sim-stb", "sim-sp", "sim-hb", "sim-pz", "sim-mc", "sim-options"] as const;
   return (
-    <button key={id} role="menuitem" data-tut-id={`rb-${id}`} disabled={disabled} onClick={() => (c.run(), close())}>
-      <Icon name={c.icon ?? "about"} size={18} />
-      {compact ? (
-        <span className="menu-grow">{c.short}</span>
-      ) : (
-        <span className="menu-two"><b>{c.label}</b>{c.hint && <small>{c.hint}</small>}</span>
-      )}
-      {c.keys && <kbd>{c.keys}</kbd>}
-    </button>
-  );
-}
-
-function MoreAnalyses() {
-  return (
-    <Dropdown className="rb-btn" tutId="rb-more-analyses" title="DC, AC, noise, sweep, stability, S-parameters, harmonic balance, pole-zero and Monte Carlo" button={<><Icon name="simMc" size={22} /><span>Analyses <Icon name="down" size={10} /></span></>}>
+    <Dropdown
+      className="rb-foot-btn"
+      tutId="rb-more-analyses"
+      footerItems={[...ids]}
+      tip={{ title: "Jump to an analysis", hint: "Open DC, AC, noise, sweep, stability, S-parameters, harmonic balance, pole-zero, or Monte Carlo directly" }}
+      button={<><span>{label}</span><Icon name="down" size={9} /></>}
+    >
       {(close) => (
         <div className="menu-scroll">
-          <p className="menu-title">Analyses</p>
-          {(["sim-dc", "sim-ac", "sim-noise", "sim-sweep", "sim-stb", "sim-sp", "sim-hb", "sim-pz", "sim-mc", "sim-options"] as const).map((id) => (
+          <p className="menu-title">Jump to analysis</p>
+          {ids.map((id) => (
             <CommandMenuItem key={id} id={id} close={close} />
           ))}
         </div>
@@ -473,111 +686,59 @@ function MoreAnalyses() {
   );
 }
 
-function SimTools() {
-  return (
-    <Dropdown className="rb-btn" tutId="rb-sim-tools" title="Sizing, impedance matching, optimizer, lint and SPICE netlist" button={<><Icon name="opPoint" size={22} /><span>Tools <Icon name="down" size={10} /></span></>}>
-      {(close) => (
-        <>
-          <p className="menu-title">Design &amp; Inspect</p>
-          {(["gmid", "rf-sizing", "rf-match", "verification", "netlist"] as const).map((id) => (
-            <CommandMenuItem key={id} id={id} close={close} />
-          ))}
-        </>
-      )}
-    </Dropdown>
-  );
-}
-
-function Corner() {
-  const corner = useApp((s) => s.project?.corner);
-  const pdk = useApp((s) => pdkOf(s.project, s.pdks));
-  if (!corner || !pdk) return null;
-  const corners = pdk.simulator.ngspice.corners;
-  return (
-    <Dropdown className="rb-btn" title="Process corner: how fast or slow the manufactured transistors turn out" button={<><Icon name="corner" size={22} /><span>{corners[corner]?.label ?? "Corner"} <Icon name="down" size={10} /></span></>}>
-      {(close) => (
-        <>
-          <p className="menu-title">Process corner</p>
-          {Object.entries(corners).map(([k, c]) => (
-            <button key={k} role="menuitem" className={k === corner ? "on" : ""} onClick={() => (actions.setCorner(k), close())}>
-              <span className="menu-check">{k === corner && <Icon name="check" size={12} />}</span>
-              {c.label}
-            </button>
-          ))}
-        </>
-      )}
-    </Dropdown>
-  );
-}
-
-/** How Generate lays out the schematic. Toggles keep the menu open so several can be set. */
-function LayoutOptions() {
+function LayoutOptionsFooter({ label }: { label: string }) {
   const gen = useLayout((s) => s.gen);
+  const cell = useApp((s) => s.project?.cells.find((c) => c.id === s.cellId) ?? null);
+  const layout = useLayout((l) => (cell ? l.layouts[cell.id] ?? null : null));
+  const diff = layout && cell ? sourceDiff(layout, cell) : null;
+  const out = !!diff && !diff.inSync;
   const check = (on: boolean) => <span className="menu-check">{on && <Icon name="check" size={12} />}</span>;
   return (
-    <Dropdown className="rb-btn" title="How Generate lays out the schematic" button={<><Icon name="setup" size={22} /><span>Options <Icon name="down" size={10} /></span></>}>
-      {() => (
-        <>
-          <p className="menu-title">Generate</p>
+    <Dropdown
+      className={`rb-foot-btn${out ? " attention" : ""}`}
+      tutId="rb-layout-options"
+      footerItems={["lay-eco"]}
+      tip={{
+        title: "Generator options & ECO",
+        hint: "Configure dummies, guard rings, routing, diffusion sharing, floorplan, and matched pairs",
+        note: out ? `Out of sync: ${diff!.summary}` : undefined,
+      }}
+      button={<><span>{label}</span>{out && <i className="si-eco-badge" aria-label={`Out of sync: ${diff!.summary}`} />}<Icon name="down" size={9} /></>}
+    >
+      {(close) => (
+        <div className="menu-scroll">
+          {out && (
+            <>
+              <p className="menu-title">Schematic changed</p>
+              <CommandMenuItem id="lay-eco" close={close} />
+              <hr />
+            </>
+          )}
+          <p className="menu-title">Generate options</p>
           <button role="menuitemcheckbox" aria-checked={gen.addDummies} onClick={() => layoutActions.setGen({ addDummies: !gen.addDummies })}>{check(gen.addDummies)}Dummy fingers</button>
           <button role="menuitemcheckbox" aria-checked={gen.guardRings} onClick={() => layoutActions.setGen({ guardRings: !gen.guardRings })}>{check(gen.guardRings)}Guard rings</button>
           <button role="menuitemcheckbox" aria-checked={gen.bodyTies !== false} onClick={() => layoutActions.setGen({ bodyTies: gen.bodyTies === false })}>{check(gen.bodyTies !== false)}Body ties</button>
           <hr />
           <p className="menu-title">Routing</p>
-          {([["full", "Full", "Every net routed in the metal-3 channel"], ["no-channel", "Channel off", "Each device's metal-2 risers to the access edge; the nets stay on the ratsnest"], ["devices-only", "Devices only", "The devices placed with their terminal pads, nothing wired between them; every net stays on the ratsnest"]] as const).map(([v, label, tip]) => {
+          {([["full", "Full", "Every net routed in the metal-3 channel"], ["no-channel", "Channel off", "Each device's metal-2 risers to the access edge; the nets stay on the ratsnest"], ["devices-only", "Devices only", "The devices placed with their terminal pads, nothing wired between them; every net stays on the ratsnest"]] as const).map(([v, text, tip]) => {
             const on = (gen.wiring ?? (gen.route ? "full" : "no-channel")) === v;
-            return <button key={v} role="menuitemradio" aria-checked={on} title={tip} onClick={() => layoutActions.setGen({ wiring: v, route: v === "full" })}>{check(on)}{label}</button>;
+            return <button key={v} role="menuitemradio" aria-checked={on} title={tip} onClick={() => layoutActions.setGen({ wiring: v, route: v === "full" })}>{check(on)}{text}</button>;
           })}
           <hr />
           <p className="menu-title">Diffusion</p>
-          {([["shared", "Shared (abutted)", "A device's fingers, and a matched pair's common source, share their diffusion"], ["per-device", "One island per transistor", "No transistor shares diffusion with another"], ["per-finger", "One island per finger", "Every finger on its own contacted island at the diffusion spacing"]] as const).map(([v, label, tip]) => (
-            <button key={v} role="menuitemradio" aria-checked={(gen.diffusion ?? "shared") === v} title={tip} onClick={() => layoutActions.setGen({ diffusion: v })}>{check((gen.diffusion ?? "shared") === v)}{label}</button>
+          {([["shared", "Shared (abutted)", "A device's fingers, and a matched pair's common source, share their diffusion"], ["per-device", "One island per transistor", "No transistor shares diffusion with another"], ["per-finger", "One island per finger", "Every finger on its own contacted island at the diffusion spacing"]] as const).map(([v, text, tip]) => (
+            <button key={v} role="menuitemradio" aria-checked={(gen.diffusion ?? "shared") === v} title={tip} onClick={() => layoutActions.setGen({ diffusion: v })}>{check((gen.diffusion ?? "shared") === v)}{text}</button>
           ))}
           <hr />
           <p className="menu-title">Floorplan</p>
-          {([["row", "One row"], ["2d-rows", "PMOS over NMOS"], ["symmetric", "Symmetric (pairs mirrored)"]] as const).map(([v, label]) => (
-            <button key={v} role="menuitemradio" aria-checked={(gen.floorplan ?? "row") === v} onClick={() => layoutActions.setGen({ floorplan: v })}>{check((gen.floorplan ?? "row") === v)}{label}</button>
+          {([["row", "One row"], ["2d-rows", "PMOS over NMOS"], ["symmetric", "Symmetric (pairs mirrored)"]] as const).map(([v, text]) => (
+            <button key={v} role="menuitemradio" aria-checked={(gen.floorplan ?? "row") === v} onClick={() => layoutActions.setGen({ floorplan: v })}>{check((gen.floorplan ?? "row") === v)}{text}</button>
           ))}
           <button role="menuitemcheckbox" aria-checked={gen.placement !== "schematic"} title="Order and mirror the devices for the fewest channel tracks and the shortest wires; off keeps the schematic's order" onClick={() => layoutActions.setGen({ placement: gen.placement === "schematic" ? "optimized" : "schematic" })}>{check(gen.placement !== "schematic")}Optimise placement</button>
           <hr />
           <p className="menu-title">Matched pairs</p>
-          {([[false, "None"], ["common-centroid", "Common centroid"], ["interdigitated", "Interdigitated"]] as const).map(([v, label]) => (
-            <button key={label} role="menuitemradio" aria-checked={gen.matchPairs === v} onClick={() => layoutActions.setGen({ matchPairs: v })}>{check(gen.matchPairs === v)}{label}</button>
-          ))}
-        </>
-      )}
-    </Dropdown>
-  );
-}
-
-/** Polygon, Pin, Label, and Via & Path options. */
-function LayoutShapes() {
-  const draw = useLayout((s) => s.draw);
-  const pdk = derived()?.env.pdk;
-  const check = (on: boolean) => <span className="menu-check">{on && <Icon name="check" size={12} />}</span>;
-  const name = (l: LayerName) => (pdk ? layerTitle(pdk, l) : LAYER[l].label);
-  return (
-    <Dropdown className="rb-btn" title="Polygon, Pin, Label, and Via & Path options" button={<><Icon name="polygon" size={22} /><span>More <Icon name="down" size={10} /></span></>}>
-      {(close) => (
-        <div className="menu-scroll" data-layout="draw-options">
-          <p className="menu-title">Shapes &amp; Pins</p>
-          {(["lay-polygon", "lay-pin", "lay-label"] as const).map((id) => (
-            <CommandMenuItem key={id} id={id} close={close} />
-          ))}
-          <hr />
-          <p className="menu-title">Via from</p>
-          {VIA_LAYERS.slice(0, -1).map((l) => (
-            <button key={`f${l}`} role="menuitemradio" aria-checked={draw.viaFrom === l} onClick={() => layoutActions.setDraw({ viaFrom: l, ...(VIA_LAYERS.indexOf(draw.viaTo) <= VIA_LAYERS.indexOf(l) ? { viaTo: VIA_LAYERS[VIA_LAYERS.indexOf(l) + 1] === "POLY" ? "MET1" : VIA_LAYERS[VIA_LAYERS.indexOf(l) + 1] } : {}) })}>{check(draw.viaFrom === l)}{name(l)}</button>
-          ))}
-          <hr />
-          <p className="menu-title">Via to</p>
-          {VIA_LAYERS.slice(2).map((l) => (
-            <button key={`t${l}`} role="menuitemradio" aria-checked={draw.viaTo === l} disabled={VIA_LAYERS.indexOf(l) <= VIA_LAYERS.indexOf(draw.viaFrom)} onClick={() => layoutActions.setDraw({ viaTo: l })}>{check(draw.viaTo === l)}{name(l)}</button>
-          ))}
-          <hr />
-          <p className="menu-title">Path width</p>
-          {[1, 2, 3, 5].map((k) => (
-            <button key={k} role="menuitemradio" aria-checked={draw.pathScale === k} onClick={() => layoutActions.setDraw({ pathScale: k })}>{check(draw.pathScale === k)}{k === 1 ? "Minimum width of the layer" : `${k} x the minimum width`}</button>
+          {([[false, "None"], ["common-centroid", "Common centroid"], ["interdigitated", "Interdigitated"]] as const).map(([v, text]) => (
+            <button key={text} role="menuitemradio" aria-checked={gen.matchPairs === v} onClick={() => layoutActions.setGen({ matchPairs: v })}>{check(gen.matchPairs === v)}{text}</button>
           ))}
         </div>
       )}
@@ -585,10 +746,39 @@ function LayoutShapes() {
   );
 }
 
-/** Hierarchy and Chip & RF insertion menu. */
-function LayoutInsert() {
+function LayoutShapesFooter({ label }: { label: string }) {
+  const tool = useLayout((s) => s.tool);
+  const active = tool === "polygon" || tool === "pin" || tool === "label";
+  const ids = ["lay-polygon", "lay-pin", "lay-label"] as const;
   return (
-    <Dropdown className="rb-btn" title="Place sub-cells, descend/return, taps, pad ring, RF passives and probe frames" button={<><Icon name="block" size={22} /><span>Insert <Icon name="down" size={10} /></span></>}>
+    <Dropdown
+      className={`rb-foot-btn${active ? " on" : ""}`}
+      footerItems={[...ids]}
+      tip={{ title: "More drawing tools", hint: "Draw custom polygons, metal port pins, or net name labels" }}
+      button={<><span>{label}</span><Icon name="down" size={9} /></>}
+    >
+      {(close) => (
+        <div className="menu-scroll" data-layout="draw-options">
+          <p className="menu-title">Shapes &amp; Pins</p>
+          {ids.map((id) => (
+            <CommandMenuItem key={id} id={id} close={close} />
+          ))}
+        </div>
+      )}
+    </Dropdown>
+  );
+}
+
+function LayoutInsertFooter({ label }: { label: string }) {
+  const ids = ["lay-place-cell", "lay-descend", "lay-return", "lay-update-placed", "lay-body-taps", "lay-route-open", "lay-rf-device", "lay-rf-probe"] as const;
+  return (
+    <Dropdown
+      className="rb-foot-btn"
+      tutId="rb-layout-insert"
+      footerItems={[...ids]}
+      tip={{ title: "Insert sub-cells, taps & RF", hint: "Place hierarchical sub-cells, add body taps, auto-route open nets, or insert RF passives" }}
+      button={<><span>{label}</span><Icon name="down" size={9} /></>}
+    >
       {(close) => (
         <div className="menu-scroll">
           <p className="menu-title">Hierarchy</p>
@@ -596,13 +786,13 @@ function LayoutInsert() {
             <CommandMenuItem key={id} id={id} close={close} />
           ))}
           <hr />
-          <p className="menu-title">Taps</p>
-          {(["lay-tap", "lay-body-taps", "lay-route-open"] as const).map((id) => (
+          <p className="menu-title">Auto-assist</p>
+          {(["lay-body-taps", "lay-route-open"] as const).map((id) => (
             <CommandMenuItem key={id} id={id} close={close} />
           ))}
           <hr />
-          <p className="menu-title">Chip &amp; RF</p>
-          {(["lay-padring", "lay-harness", "lay-rf-device", "lay-rf-probe"] as const).map((id) => (
+          <p className="menu-title">RF Passives</p>
+          {(["lay-rf-device", "lay-rf-probe"] as const).map((id) => (
             <CommandMenuItem key={id} id={id} close={close} />
           ))}
         </div>
@@ -611,13 +801,25 @@ function LayoutInsert() {
   );
 }
 
-/** Clear marked nets and rulers. */
-function LayoutClear() {
+function LayoutInspectFooter({ label }: { label: string }) {
+  const tool = useLayout((s) => s.tool);
+  const active = tool === "zoombox" || tool === "marknet";
+  const ids = ["lay-zoombox", "lay-marknet", "lay-clear-marks", "lay-clear-rulers"] as const;
   return (
-    <Dropdown className="rb-btn" title="Clear marked nets or rulers" button={<><Icon name="trash" size={22} /><span>Clear <Icon name="down" size={10} /></span></>}>
+    <Dropdown
+      className={`rb-foot-btn${active ? " on" : ""}`}
+      footerItems={[...ids]}
+      tip={{ title: "Zoom, mark & clear", hint: "Drag-zoom to a box, trace a net across vias and sub-cells, or clear marks and rulers" }}
+      button={<><span>{label}</span><Icon name="down" size={9} /></>}
+    >
       {(close) => (
         <>
-          <p className="menu-title">Clear</p>
+          <p className="menu-title">Inspect</p>
+          {(["lay-zoombox", "lay-marknet"] as const).map((id) => (
+            <CommandMenuItem key={id} id={id} close={close} />
+          ))}
+          <hr />
+          <p className="menu-title">Clear overlays</p>
           {(["lay-clear-marks", "lay-clear-rulers"] as const).map((id) => (
             <CommandMenuItem key={id} id={id} close={close} compact />
           ))}
@@ -627,25 +829,41 @@ function LayoutClear() {
   );
 }
 
-/** Align and distribute menu. */
-function LayoutAlign() {
+function LayoutChipFooter({ label }: { label: string }) {
+  const ids = ["lay-harness", "lay-padring-remove", "lay-unfill"] as const;
   return (
-    <Dropdown className="rb-btn" tutId="rb-layout-align" title="Align or distribute selected items" button={<><Icon name="alignLeft" size={22} /><span>Align <Icon name="down" size={10} /></span></>}>
+    <Dropdown
+      className="rb-foot-btn"
+      footerItems={[...ids]}
+      tip={{ title: "Chip frame & fill options", hint: "Place in a shuttle harness, remove a pad ring, or clear dummy fill" }}
+      button={<><span>{label}</span><Icon name="down" size={9} /></>}
+    >
       {(close) => (
-        <div className="menu-scroll">
-          <p className="menu-title">Align</p>
-          {(["lay-align-left", "lay-align-hcenter", "lay-align-right", "lay-align-top", "lay-align-vcenter", "lay-align-bottom"] as const).map((id) => (
-            <CommandMenuItem key={id} id={id} close={close} compact />
-          ))}
+        <>
+          <p className="menu-title">Shuttle &amp; Cleanup</p>
+          <CommandMenuItem id="lay-harness" close={close} />
           <hr />
-          <p className="menu-title">Distribute</p>
-          {(["lay-distribute-x", "lay-distribute-y"] as const).map((id) => (
-            <CommandMenuItem key={id} id={id} close={close} compact />
-          ))}
-        </div>
+          <CommandMenuItem id="lay-padring-remove" close={close} />
+          <CommandMenuItem id="lay-unfill" close={close} />
+        </>
       )}
     </Dropdown>
   );
+}
+
+function GroupFooter({ group }: { group: Group }) {
+  if (!group.footer) return <div className="rb-foot-static" aria-hidden="true">{group.label}</div>;
+  switch (group.footer) {
+    case "devices": return <DevicesFooter label={group.label} />;
+    case "sources": return <SourcesFooter label={group.label} />;
+    case "blocks": return <BlocksFooter label={group.label} />;
+    case "more-analyses": return <AnalysesFooter label={group.label} />;
+    case "layout-options": return <LayoutOptionsFooter label={group.label} />;
+    case "layout-shapes": return <LayoutShapesFooter label={group.label} />;
+    case "layout-insert": return <LayoutInsertFooter label={group.label} />;
+    case "layout-inspect": return <LayoutInspectFooter label={group.label} />;
+    case "layout-chip": return <LayoutChipFooter label={group.label} />;
+  }
 }
 
 /**
@@ -662,8 +880,6 @@ function useRibbonFit(tab: RibbonTab, sizes: number[]) {
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    // Every button and drop-down stays in the DOM; classes hide what is folded, so each
-    // arrangement can be measured directly in one pass, with no chain of re-renders.
     const measure = () => {
       const cs = getComputedStyle(el);
       const room = el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) + 1;
@@ -671,8 +887,6 @@ function useRibbonFit(tab: RibbonTab, sizes: number[]) {
       const slots = groups.map((g) => [...g.querySelectorAll<HTMLElement>(":scope > .rb-items > .rb-slot")]);
       const n = slots.map((x) => x.length);
       const folds = n.map(() => 0);
-      // A fold is worth having only if it leaves more than one button showing (or none),
-      // and moves at least one plain command (a lone drop-down in a drop-down helps nobody).
       const valid = (i: number, f: number) => f === 0 || (n[i] - f !== 1 && slots[i].slice(n[i] - f).some((x) => !x.dataset.menu));
       const step = (i: number, f: number, dir: 1 | -1) => {
         for (let k = f + dir; k >= 0 && k <= n[i]; k += dir) if (valid(i, k)) return k;
@@ -694,7 +908,6 @@ function useRibbonFit(tab: RibbonTab, sizes: number[]) {
       el.classList.add("tight");
       if (width() <= room) return done(true, 0);
       const settle = () => {
-        // A fold can free more than needed; give back what still fits, leftmost groups first.
         for (let again = true; again; ) {
           again = false;
           for (let i = 0; i < n.length; i++) {
@@ -709,7 +922,6 @@ function useRibbonFit(tab: RibbonTab, sizes: number[]) {
         }
       };
       for (;;) {
-        // The group showing the most buttons gives one up; the rightmost wins a tie.
         let pick = -1, next = -1;
         for (let i = 0; i < n.length; i++) {
           const k = step(i, folds[i], 1);
@@ -731,7 +943,6 @@ function useRibbonFit(tab: RibbonTab, sizes: number[]) {
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el.parentElement ?? el);
-    // Labels change width when the bundled font replaces the fallback.
     void document.fonts?.ready.then(measure);
     return () => ro.disconnect();
   }, [tab, key]);
@@ -740,19 +951,13 @@ function useRibbonFit(tab: RibbonTab, sizes: number[]) {
 
 type Item = Group["items"][number];
 const SPECIAL_ICON: Record<Special, IconName> = {
-  devices: "chip",
-  sources: "pwl",
   analog: "opamp",
-  blocks: "block",
   corner: "corner",
   annotate: "opPoint",
-  "more-analyses": "simMc",
-  "sim-tools": "opPoint",
-  "layout-options": "setup",
-  "layout-shapes": "polygon",
-  "layout-insert": "block",
-  "layout-clear": "trash",
+  "sim-tools": "tools",
   "layout-align": "alignLeft",
+  "digital-shuttle": "chip",
+  "digital-clock": "pulse",
 };
 const itemIcon = (it: Item): IconName => (typeof it === "string" ? command(it).icon ?? "about" : SPECIAL_ICON[it.special]);
 const itemKey = (it: Item) => (typeof it === "string" ? it : it.special);
@@ -760,18 +965,12 @@ const itemKey = (it: Item) => (typeof it === "string" ? it : it.special);
 function RibbonItem({ it }: { it: Item }) {
   if (typeof it === "string") return <Button id={it} />;
   switch (it.special) {
-    case "devices": return <Devices />;
-    case "sources": return <Sources />;
     case "analog": return <AnalogRf />;
-    case "blocks": return <Blocks />;
     case "annotate": return <AnnotateMenu />;
-    case "more-analyses": return <MoreAnalyses />;
     case "sim-tools": return <SimTools />;
-    case "layout-options": return <LayoutOptions />;
-    case "layout-shapes": return <LayoutShapes />;
-    case "layout-insert": return <LayoutInsert />;
-    case "layout-clear": return <LayoutClear />;
     case "layout-align": return <LayoutAlign />;
+    case "digital-shuttle": return <DigitalShuttle />;
+    case "digital-clock": return <DigitalClock />;
     default: return <Corner />;
   }
 }
@@ -781,12 +980,14 @@ function FoldMenu({ group, folded }: { group: Group; folded: number }) {
   const items = group.items.slice(group.items.length - folded);
   return (
     <span className="rb-fold">
-      <Dropdown className="rb-btn" title={`${group.label}: ${items.map((it) => (typeof it === "string" ? command(it).label : itemKey(it))).join(", ")}`}
-        button={<><Icon name={itemIcon(items[0] ?? group.items[0])} size={22} /><span><span className="rb-fold-name">{group.label}</span> <Icon name="down" size={10} /></span></>}>
+      <Dropdown
+        className="rb-btn"
+        tip={{ title: group.label, hint: items.map((it) => (typeof it === "string" ? command(it).label : itemKey(it))).join(", ") }}
+        button={<><Icon name={itemIcon(items[0] ?? group.items[0])} size={20} /><span><span className="rb-fold-name">{group.label}</span> <Icon name="down" size={10} /></span></>}
+      >
         {(close) => (
           <div className="rb-fold-menu" onClick={(e) => {
             const t = e.target as HTMLElement;
-            // Close once a command runs; opening a nested menu keeps this one open.
             if (t.closest("[role=menuitem]") && !t.closest("[aria-haspopup]")) close();
           }}>
             <p className="menu-title">{group.label}</p>
@@ -797,7 +998,7 @@ function FoldMenu({ group, folded }: { group: Group; folded: number }) {
                 <button key={it} role="menuitem" data-command={it} onClick={() => c.run()}>
                   <Icon name={c.icon ?? "about"} size={16} />
                   <span className="menu-grow">{c.label}</span>
-                  {c.keys && <kbd>{c.keys}</kbd>}
+                  {c.keys && <kbd>{formatShortcut(c.keys)}</kbd>}
                 </button>
               );
             })}
@@ -817,6 +1018,9 @@ function GroupView({ group, folded = 0, className = "", measured = false }: { gr
         ))}
         {measured && <FoldMenu group={group} folded={folded} />}
       </div>
+      <div className="rb-foot">
+        <GroupFooter group={group} />
+      </div>
     </div>
   );
 }
@@ -825,7 +1029,6 @@ export function Ribbon() {
   const tab = useApp((s) => s.ribbonTab);
   const workspace = useApp((s) => s.workspace);
   const tabs = TABS_BY_WORKSPACE[workspace];
-  // Each workspace has its own tabs; a tab from another workspace falls back to the first one here.
   const current = tabs.find((t) => t.id === tab) ?? tabs[0];
   const density = useRibbonFit(current.id, current.groups.map((g) => g.items.length));
   const firstHidden = current.groups.length - density.hidden;
@@ -838,7 +1041,11 @@ export function Ribbon() {
     <div className="ribbon">
       <div className="rb-main">
         <div className="rb-tabs" role="tablist">
-          <Dropdown className="workspace" title="Switch workspace (Schematic / Layout / Digital flow)" button={<><Icon name={wsMeta.icon} size={15} /><b>{wsMeta.label}</b><Icon name="down" size={10} /></>}>
+          <Dropdown
+            className="workspace"
+            tip={{ title: "Switch workspace", hint: "Move between Schematic & simulation, Layout, and Digital RTL-to-GDS", keys: "Ctrl+1–3" }}
+            button={<><Icon name={wsMeta.icon} size={15} /><b>{wsMeta.label}</b><Icon name="down" size={10} /></>}
+          >
             {(close) => (
               <>
                 <p className="menu-title">Workspace</p>
@@ -850,7 +1057,7 @@ export function Ribbon() {
                 <button key={id} role="menuitem" className={workspace === id ? "on" : ""} onClick={() => (actions.setWorkspace(id), close())}>
                   <Icon name={icon} size={16} />
                   <span className="menu-two menu-grow"><b>{name}</b><small>{note}</small></span>
-                  <kbd>{keys}</kbd>
+                  <kbd>{formatShortcut(keys)}</kbd>
                   <span className="menu-check">{workspace === id && <Icon name="check" size={12} />}</span>
                 </button>
               ))}
@@ -863,18 +1070,30 @@ export function Ribbon() {
           ))}
           <span className="spacer" />
           <PanelToggles />
-          <button className="rb-search" title="Search commands (Ctrl+K)" onClick={() => useApp.setState({ modal: "commands" })}>
-            <Icon name="search" size={13} /><span className="rb-search-text">Search commands</span><kbd>Ctrl K</kbd>
-          </button>
+          <Tooltip title="Search every command" keys="Ctrl+K" hint="Find and run any schematic, simulation, layout, or export command by name">
+            <button className="rb-search" onClick={() => useApp.setState({ modal: "commands" })}>
+              <Icon name="search" size={13} /><span className="rb-search-text">Search commands</span><kbd>Ctrl K</kbd>
+            </button>
+          </Tooltip>
         </div>
         <div ref={density.ref} className={`rb-groups${density.tight ? " tight" : ""}`} role="tabpanel">
           {current.groups.map((g, i) => (
             <GroupView key={g.label} group={g} folded={density.folds[i] ?? 0} measured
               className={`${i >= firstHidden ? " rb-off" : ""}${density.hidden > 0 && i === firstHidden - 1 ? " rb-end" : ""}`} />
           ))}
+          {density.hidden === 0 && (
+            <div className="rb-tail" aria-hidden="true">
+              <div className="rb-tail-top" />
+              <div className="rb-tail-foot" />
+            </div>
+          )}
           {density.hidden > 0 && (
-            <Dropdown className="rb-btn rb-more-btn" align="right" title={`More: ${current.groups.slice(firstHidden).map((g) => g.label).join(", ")}`}
-              button={<><Icon name="more" size={22} /><span>More</span></>}>
+            <Dropdown
+              className="rb-btn rb-more-btn"
+              align="right"
+              tip={{ title: "More tools", hint: current.groups.slice(firstHidden).map((g) => g.label).join(", ") }}
+              button={<><Icon name="more" size={20} /><span>More</span></>}
+            >
               {() => (
                 <div className="rb-groups rb-flyout">
                   {current.groups.slice(firstHidden).map((g) => <GroupView key={g.label} group={g} />)}

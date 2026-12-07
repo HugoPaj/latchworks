@@ -19,6 +19,7 @@ import { LayoutGl, type GlLayer } from "./layout-webgl.ts";
 import { emOverlay, heatGradient, impactOverlay, irOverlay, overlayHit, type Overlay } from "./layout-overlay.ts";
 import { pexTools, usePexTools, type OverlayMode } from "../model/pex-tools.ts";
 import { previewWarnings } from "../model/pex-budget-store.ts";
+import { layoutViewKey, layoutViews, layoutZoomHandled, restoreLayoutView } from "../model/wave-view-store.ts";
 import { ALL_LAYERS_VISIBLE, fitView, zoomBoxView, fmtUm, freshFindings, hudLines, manhattanPts, pickRouteTargetAt, pickShapeAt, routeSegmentsOf, snapPoint, stippleFor, toWorld, TOOL_HINT, type ActiveRoute, type DragState, type SnapTarget, type View } from "./layout-view.ts";
 
 /** Above this many shapes the mask shapes are drawn with WebGL2 (when the browser has it). */
@@ -43,6 +44,8 @@ export interface LayoutCanvasProps {
   /** Optional status-bar coordinate span updated directly on pointer move. */
   coordsRef?: RefObject<HTMLSpanElement | null>;
 }
+
+export { resetLayoutViews } from "../model/wave-view-store.ts";
 
 /** Canvas2D view of a layout: pan / zoom, GDS layers, ratsnest, rulers, DRC markers, interactive editing. */
 export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiveRoute: setExtRoute, coordsRef }: LayoutCanvasProps) {
@@ -223,9 +226,14 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
     error: cssVar("--error", "#d1343f"),
   }), [theme]);
 
+  // The window the canvas is in: a popped-out layout draws on its own window's frames, so it keeps
+  // drawing while the main window is minimised.
+  const ownWin = useCallback((): Window => wrap.current?.ownerDocument.defaultView ?? window, []);
+  const rafWin = useRef<Window>(window);
   const scheduleDraw = useCallback(() => {
     if (rafRef.current) return;
-    rafRef.current = requestAnimationFrame(() => {
+    rafWin.current = ownWin();
+    rafRef.current = rafWin.current.requestAnimationFrame(() => {
       rafRef.current = 0;
       drawRef.current();
     });
@@ -234,7 +242,7 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
   useEffect(() => () => {
     // Clear the id too: StrictMode runs this cleanup and mounts again, and a stale id would make
     // scheduleDraw think a frame is pending forever (the canvas would never draw).
-    if (rafRef.current) cancelAnimationFrame(rafRef.current);
+    if (rafRef.current) rafWin.current.cancelAnimationFrame(rafRef.current);
     rafRef.current = 0;
   }, []);
 
@@ -287,12 +295,37 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
     return () => ro.disconnect();
   }, []);
 
-  // fit on new layout / zoom requests
+  // fit on new layout / zoom requests; a layout shown before gets its view back (pan and zoom are
+  // kept per cell and layout while the app is open, so switching workspaces or the split keeps them).
   const lastLayoutName = useRef<string | null>(null);
   const autoView = useRef<View | null>(null);
+  const viewKey = layout ? layoutViewKey(shownCell, layout.name, !!readOnly) : null;
+  const lastViewKey = useRef<string | null>(null);
+  // The bounding box of the layout last shown (cleanups run before this commit's effects, so it is the old one there).
+  const shownBbox = useRef<LayoutCell["bbox"] | null>(null);
+  useEffect(() => {
+    shownBbox.current = layout?.bbox ?? null;
+  }, [layout]);
+  useEffect(() => {
+    if (!viewKey) return;
+    return () => {
+      const v = viewRef.current;
+      const bbox = shownBbox.current;
+      if (v && bbox && useApp.getState().project) layoutViews.set(viewKey, { view: v, auto: v === autoView.current, bbox });
+    };
+  }, [viewKey]);
   useEffect(() => {
     if (!layout) return;
-    if (!readOnly && zoomBox) {
+    const keyChanged = viewKey !== lastViewKey.current;
+    const mode = readOnly ? "ro" : "rw";
+    const zoomAsked = zoomN !== layoutZoomHandled[mode];
+    lastViewKey.current = viewKey;
+    layoutZoomHandled[mode] = zoomN;
+    const saved = keyChanged && !zoomAsked && viewKey ? restoreLayoutView(layoutViews.get(viewKey), layout.bbox) : null;
+    if (saved) {
+      viewRef.current = saved.view;
+      autoView.current = saved.auto ? saved.view : null;
+    } else if (!readOnly && zoomBox && zoomAsked) {
       const b = zoomBox;
       const pad = Math.max(b.x2 - b.x1, b.y2 - b.y1, 20 * layout.lambda);
       viewRef.current = fitView({ x1: b.x1 - pad, y1: b.y1 - pad, x2: b.x2 + pad, y2: b.y2 + pad }, size.w, size.h);
@@ -304,7 +337,7 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
     lastLayoutName.current = layout.name;
     scheduleDraw();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [zoomN, readOnly ? layout : null]);
+  }, [zoomN, readOnly ? layout : null, viewKey]);
 
   // The view last set by fitting; while the user hasn't panned or zoomed, resizes refit it.
   useEffect(() => {
@@ -402,7 +435,7 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
       if (glRef.current) {
         try {
           glRef.current.upload(glLayers, glLayers, { x: layout.bbox.x1, y: layout.bbox.y1 });
-          glRef.current.draw(viewRef.current, size, window.devicePixelRatio || 1, palette.sheet, glLayers, (l) => !!visible[l]);
+          glRef.current.draw(viewRef.current, size, glCanvas.current.ownerDocument?.defaultView?.devicePixelRatio || window.devicePixelRatio || 1, palette.sheet, glLayers, (l) => !!visible[l]);
           gl = true;
         } catch {
           glRef.current.dispose();
@@ -994,13 +1027,14 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
     const onWinKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") setCtxMenu(null);
     };
-    window.addEventListener("mousedown", onWinDown);
-    window.addEventListener("keydown", onWinKey);
+    const win = ownWin();
+    win.addEventListener("mousedown", onWinDown);
+    win.addEventListener("keydown", onWinKey);
     return () => {
-      window.removeEventListener("mousedown", onWinDown);
-      window.removeEventListener("keydown", onWinKey);
+      win.removeEventListener("mousedown", onWinDown);
+      win.removeEventListener("keydown", onWinKey);
     };
-  }, [ctxMenu]);
+  }, [ctxMenu, ownWin]);
 
   const drawOpts = useMemo<LayoutDrawOptions>(() => ({ viaFrom, viaTo, pathScale, arrayOpen: false, rows: 1, cols: 2, pitchX: 0, pitchY: 0 }), [viaFrom, viaTo, pathScale]);
 

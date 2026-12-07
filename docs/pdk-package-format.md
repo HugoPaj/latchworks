@@ -957,7 +957,7 @@ The desktop app's bundle (`tools/bundle.ts`) ships every file of a package's `te
 larger than 1 MB as `<file>.br` (Brotli, quality 11, 16 MB window; the pad library becomes
 about 2.0 MB). The readers unpack it on the fly: `readTechFile` in `core/pdk-node.ts` (CLI,
 MCP server and its executable, dev backend) and `read_pdk_cell_file` in
-`app/src-tauri/src/sim.rs` (desktop app, whose window then checks the pinned SHA-256). A
+`app/src-tauri/src/sim/pdk.rs` (desktop app, whose window then checks the pinned SHA-256). A
 package needs nothing extra for this; an uncompressed file next to a `.br` wins.
 
 ### xschem export

@@ -7,6 +7,8 @@ import { describeEdit, mergeProjects } from "../collab/agent-link.ts";
 import { samePath } from "../collab/paths.ts";
 import { fromFiles, toFiles } from "../model/files.ts";
 import { hydrateLayouts, resetLayoutStore, syncLayoutsFromProject } from "../model/layout-store.ts";
+import { resetLayoutViews, resetWaveViewStore } from "../model/wave-view-store.ts";
+import { resetDigitalState } from "../ui/digital-bridge.ts";
 import { keepActiveTestbenches } from "../model/testbenches.ts";
 import { createTemplateCell } from "../../../core/model/templates.ts";
 import { defaultSim, uid, type Cell, type Project } from "../../../core/model/types.ts";
@@ -14,6 +16,7 @@ import { emptySim, get, set, type BackstagePage, type WorkspaceId } from "./stat
 import { clearDerivedCache, pdkOf } from "./derived.ts";
 import { remember, runtime, sameFiles, saveNow } from "./persistence.ts";
 import { actions } from "../store.ts";
+import { consoleProjectKey, resetTclConsole, setTclConsoleProject, tclConsole } from "../desktop-lifecycle.ts";
 
 export const projectActions = {
   async boot() {
@@ -62,7 +65,9 @@ export const projectActions = {
     remember(dir, project);
     runtime.onDisk = { dir, project };
     hydrateLayouts(project);
+    resetWaveViewStore();
     set({ project, dir, cellId: cell.id, past: [], future: [], selection: { parts: [], wires: [] }, sim: emptySim, traces: [], tool: { type: "select" }, modal: null, tutorial, saveState: "saved", bottomTab: "checks" });
+    setTclConsoleProject(consoleProjectKey(dir, project.name));
     if (opts.template && !tutorial) set((s) => ({ viewRequest: { n: s.viewRequest.n + 1 } }));
   },
 
@@ -84,7 +89,9 @@ export const projectActions = {
     remember(dir, project);
     runtime.onDisk = { dir, project };
     hydrateLayouts(project);
+    resetWaveViewStore();
     set({ project, dir, cellId: project.cells[0].id, past: [], future: [], selection: { parts: [], wires: [] }, sim: emptySim, traces: [], tool: { type: "select" }, modal: null, tutorial: false, saveState: "saved" });
+    setTclConsoleProject(consoleProjectKey(dir, project.name));
     set((s) => ({ viewRequest: { n: s.viewRequest.n + 1 } }));
   },
 
@@ -93,7 +100,9 @@ export const projectActions = {
     if (!pdkOf(project)) throw new Error(`This session uses the PDK "${project.pdk.id}", which is not installed here.`);
     await actions.closeProject();
     hydrateLayouts(project);
+    resetWaveViewStore();
     set({ project, dir: null, cellId: project.cells[0].id, past: [], future: [], selection: { parts: [], wires: [] }, sim: emptySim, traces: [], tool: { type: "select" }, modal: null, tutorial: false, saveState: "saved" });
+    setTclConsoleProject(consoleProjectKey(null, project.name));
     set((s) => ({ viewRequest: { n: s.viewRequest.n + 1 } }));
   },
 
@@ -107,6 +116,8 @@ export const projectActions = {
     remember(dir, project);
     runtime.onDisk = { dir, project };
     set({ dir, saveState: "saved" });
+    // The console keeps its transcript and files under the project's new folder.
+    tclConsole.moveTo(consoleProjectKey(dir, project.name));
   },
 
   /** Write the open project to its folder now; says in plain words what happened. */
@@ -158,6 +169,9 @@ export const projectActions = {
     clearDerivedCache();
     runtime.loading.clear();
     resetLayoutStore();
+    resetWaveViewStore();
+    resetLayoutViews();
+    resetDigitalState();
     set({
       project: null,
       dir: null,
@@ -175,6 +189,7 @@ export const projectActions = {
       backstage: null,
       saveState: "saved",
     });
+    resetTclConsole();
   },
 
   /**

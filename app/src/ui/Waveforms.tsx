@@ -19,6 +19,7 @@ import { OverlayMenu } from "./RunHistory.tsx";
 import { Dropdown } from "./Dropdown.tsx";
 import { Icon } from "./Icon.tsx";
 import { Select } from "./Select.tsx";
+import { Tooltip } from "./Tooltip.tsx";
 import { saveFromViewer, takeMarks, wantedView } from "../specs-run.ts";
 import { valueAt } from "../../../core/measure.ts";
 import type { WindowKind } from "../../../core/wavemath.ts";
@@ -34,12 +35,24 @@ import { LoadPullView } from "./LoadPullView.tsx";
 import { PanelBoundary } from "./ErrorBoundary.tsx";
 import { LOAD_PULL_TARGET } from "../../../core/rf-loadpull.ts";
 import { phaseNoiseAt } from "../../../core/harmonic-balance.ts";
+import { resetWaveZoom, setWaveViewField, useWaveField, useWaveViews, waveViewKey } from "../model/wave-view-store.ts";
+import type { PlotData } from "../bridge.ts";
 import "./analyses.css";
 
 /** Measurements shown before any are added. Analyses not listed here show all of theirs. */
 const DEFAULT_MEAS: Partial<Record<ResultKind, string[]>> = { tran: ["Pk-Pk", "Period", "Rise", "Fall"] };
 /** Curves listed in the signal table before "Show all". */
 const MAX_ROWS = 200;
+
+/** The runs whose Specs marks were already applied, per analysis, so a remount does not apply them again. */
+const marksApplied = new WeakMap<PlotData[], Set<string>>();
+function firstTime(plots: PlotData[], what: string): boolean {
+  const seen = marksApplied.get(plots) ?? new Set<string>();
+  marksApplied.set(plots, seen);
+  if (seen.has(what)) return false;
+  seen.add(what);
+  return true;
+}
 
 /** The measurements chosen per view, kept while the app is open. */
 let savedMeas: Record<string, string[] | "all"> = {};
@@ -55,27 +68,31 @@ export function Waveforms() {
   const cellName = useApp((s) => s.project?.cells.find((c) => c.id === s.cellId)?.name ?? "waves");
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const overlayRef = useRef<HTMLCanvasElement>(null);
-  const [stacked, setStacked] = useState(true);
-  const [points, setPoints] = useState(false);
-  const [view, setView] = useState<ResultKind | null>(null);
+  // The view state lives per cell and testbench in model/wave-view-store.ts, so it survives switching
+  // the Results tabs, the workspace or the cell.
+  const slot = useApp((s) => waveViewKey(s.project?.cells.find((c) => c.id === s.cellId)));
+  const [stacked, setStacked] = useWaveField(slot, "stacked");
+  const [points, setPoints] = useWaveField(slot, "points");
+  const [view, setView] = useWaveField(slot, "view");
   const [meas, setMeasState] = useState(savedMeas);
-  const [plotMode, setPlotMode] = useState<PlotMode>("default");
-  const [fftWin, setFftWin] = useState<WindowKind>("hann");
-  const [eyePeriod, setEyePeriod] = useState("10n");
-  const [eyeUi, setEyeUi] = useState(2);
-  const [xyVar, setXyVar] = useState("");
-  const [calcExpr, setCalcExpr] = useState("");
+  const [plotMode, setPlotMode] = useWaveField(slot, "plotMode");
+  const [fftWin, setFftWin] = useWaveField(slot, "fftWin");
+  const [eyePeriod, setEyePeriod] = useWaveField(slot, "eyePeriod");
+  const [eyeUi, setEyeUi] = useWaveField(slot, "eyeUi");
+  const [xyVar, setXyVar] = useWaveField(slot, "xyVar");
+  const [calcExpr, setCalcExpr] = useWaveField(slot, "calcExpr");
   const [calcErr, setCalcErr] = useState<string | null>(null);
-  const [calcOpen, setCalcOpen] = useState(false);
-  const [range, setRange] = useState<[number, number] | null>(null);
+  const [calcOpen, setCalcOpen] = useWaveField(slot, "calcOpen");
+  const [range, setRange] = useWaveField(slot, "range");
   // Manual value ranges, per lane (`laneKey`); a lane without one follows what is visible.
-  const [yZoom, setYZoom] = useState<Record<string, YRange>>({});
+  const [yZoom, setYZoom] = useWaveField(slot, "yZoom");
   const [allRows, setAllRows] = useState(false);
-  const [cursors, setCursors] = useState<{ a: number | null; b: number | null }>({ a: null, b: null });
+  const [cursors, setCursors] = useWaveField(slot, "cursors");
   const hoverRef = useRef<Hover | null>(null);
   const bandRef = useRef<[number, number] | null>(null);
   const smithPtrRef = useRef<{ x: number; y: number } | null>(null);
   const overlayRafRef = useRef<number>(0);
+  const overlayWinRef = useRef<Window>(window);
   const drawOverlayRef = useRef<() => void>(() => {});
   const plotMetaRef = useRef<PlotMeta | null>(null);
   const [details, setDetails] = useState(false);
@@ -83,11 +100,11 @@ export function Waveforms() {
   const pinnedTraceRef = useRef<string | null>(null);
   // RF: reference impedance (the RF ports' Z0 unless set here), S-parameter view, HB unit, Smith overlays.
   const portZ0 = useApp((s) => s.project?.cells.find((c) => c.id === s.cellId)?.parts.find((p) => p.kind === "port")?.z0 ?? 50);
-  const [z0Set, setZ0Set] = useState<number | null>(null);
+  const [z0Set, setZ0Set] = useWaveField(slot, "z0Set");
   const z0 = z0Set ?? portZ0;
-  const [spView, setSpView] = useState<SpView>("s");
-  const [hbUnit, setHbUnit] = useState<"dBV" | "dBm">("dBV");
-  const [smithOpts, setSmithOpts] = useState<Omit<SmithOptions, "z0">>({ yGrid: false, stability: false, noise: false, marker: null });
+  const [spView, setSpView] = useWaveField(slot, "spView");
+  const [hbUnit, setHbUnit] = useWaveField(slot, "hbUnit");
+  const [smithOpts, setSmithOpts] = useWaveField(slot, "smithOpts");
   const rf = useMemo(() => ({ z0, hbUnit, spView }), [z0, hbUnit, spView]);
 
   const palette = useMemo(() => {
@@ -111,19 +128,16 @@ export function Waveforms() {
     return { ...smithOpts, marker, z0 };
   }, [smithOpts, z0, rawSet]);
 
-  // Keep zoom and cursors across re-simulations of the same cell/analysis/mode; reset only when
-  // switching cell, analysis kind, plot mode, or x-axis, or when the old view no longer overlaps.
+  // Keep zoom and cursors across re-simulations of the same cell/analysis/mode and across remounts
+  // (the slot remembers what they were set on); reset only when switching the run's cell, analysis
+  // kind, plot mode, or x-axis, or when the old view no longer overlaps.
   const viewKey = set ? `${sim.cellId ?? ""}|${set.kind}|${mode}|${xAxisName}|${xLog ? 1 : 0}` : null;
-  const lastViewKeyRef = useRef<string | null>(null);
+  const storedViewKey = useWaveViews((s) => s.views[slot]?.viewKey ?? null);
   useEffect(() => {
-    if (!viewKey) return;
-    if (lastViewKeyRef.current !== null && lastViewKeyRef.current !== viewKey) {
-      setRange(null);
-      setYZoom({});
-      setCursors({ a: null, b: null });
-    }
-    lastViewKeyRef.current = viewKey;
-  }, [viewKey]);
+    if (!viewKey || storedViewKey === viewKey) return;
+    if (storedViewKey !== null) resetWaveZoom(slot, viewKey);
+    else setWaveViewField(slot, "viewKey", viewKey);
+  }, [viewKey, storedViewKey, slot]);
   const fullMin = full[0];
   const fullMax = full[1];
   const hasSet = set !== null;
@@ -140,11 +154,12 @@ export function Waveforms() {
   useStopOnEscape(runningNow);
 
   // A run opened from the Specs tab: show the analysis it was measured in, cursors on the measured points.
+  // Each run's marks are applied once, so coming back to the viewer keeps what was chosen since.
   useEffect(() => {
     const want = wantedView(sim.plots);
-    if (want && want !== set?.kind && view !== want && sets.some((s) => s.kind === want)) return setView(want);
+    if (want && want !== set?.kind && view !== want && sets.some((s) => s.kind === want) && firstTime(sim.plots, "view")) return setView(want);
     const at = takeMarks(set?.kind, sim.plots)?.map((v) => (xLog ? Math.log10(Math.max(v, 1e-300)) : v));
-    if (at?.length) setCursors({ a: at[0], b: at[1] ?? null });
+    if (at?.length && firstTime(sim.plots, `marks:${set?.kind}`)) setCursors({ a: at[0], b: at[1] ?? null });
   }, [set?.kind, sim.plots]);
 
   useProbedSignals(set, sim.plots);
@@ -159,7 +174,10 @@ export function Waveforms() {
 
   const scheduleOverlay = useCallback(() => {
     if (overlayRafRef.current) return;
-    overlayRafRef.current = requestAnimationFrame(() => {
+    // The overlay's own window: a popped-out viewer keeps drawing while the main window is minimised.
+    const win = overlayRef.current?.ownerDocument.defaultView ?? window;
+    overlayWinRef.current = win;
+    overlayRafRef.current = win.requestAnimationFrame(() => {
       overlayRafRef.current = 0;
       drawOverlayRef.current();
     });
@@ -167,7 +185,7 @@ export function Waveforms() {
 
   useEffect(() => () => {
     // Clear the id too: StrictMode runs this cleanup and mounts again; a stale id would block every later frame.
-    if (overlayRafRef.current) cancelAnimationFrame(overlayRafRef.current);
+    if (overlayRafRef.current) overlayWinRef.current.cancelAnimationFrame(overlayRafRef.current);
     overlayRafRef.current = 0;
   }, []);
 
@@ -489,7 +507,9 @@ export function Waveforms() {
               </Dropdown>
             )}
             {set.kind !== "noise" && set.kind !== "stb" && (
-              <button className={`ghost wave-fx${calcOpen ? " on" : ""}`} aria-pressed={calcOpen} title="Plot a calculated signal, such as outp - outn" onClick={() => setCalcOpen(!calcOpen)}>fx</button>
+              <Tooltip title="Calculated signal" hint="Plot a math expression such as outp - outn or deriv(out)">
+                <button className={`ghost wave-fx${calcOpen ? " on" : ""}`} aria-pressed={calcOpen} onClick={() => setCalcOpen(!calcOpen)}>fx Expr</button>
+              </Tooltip>
             )}
           </div>
         )}

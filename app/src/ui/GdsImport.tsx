@@ -36,21 +36,7 @@ export function openGdsFile(name: string, bytes: Uint8Array) {
   }
 }
 
-/** Opens the file picker for a .gds / .oas file. */
-export function pickGdsFile() {
-  if (!derived()) {
-    actions.toast("Open a schematic cell first: the imported layout becomes its layout.");
-    return;
-  }
-  const input = document.createElement("input");
-  input.type = "file";
-  input.accept = ".gds,.gds2,.gdsii,.oas,.oasis";
-  input.onchange = async () => {
-    const f = input.files?.[0];
-    if (f) openGdsFile(f.name, new Uint8Array(await f.arrayBuffer()));
-  };
-  input.click();
-}
+export { pickGdsFile } from "./gds-import-pick.ts";
 
 export function GdsImportBody() {
   const { name, bytes, lib, cell, map } = useGdsImport();

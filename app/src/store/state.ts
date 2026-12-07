@@ -8,6 +8,7 @@ import type { Friendly } from "../model/errors.ts";
 import type { SweepInfo } from "../model/run.ts";
 import type * as ops from "../../../core/model/edit.ts";
 import type { Part, Project, SimSettings } from "../../../core/model/types.ts";
+import { saveTraces, tracesOnSwitch, waveViewKey } from "../model/wave-view-store.ts";
 
 export type Tool =
   | { type: "select" }
@@ -175,3 +176,33 @@ export const useApp = create<State>(() => ({
 
 export const get = useApp.getState;
 export const set = useApp.setState;
+
+/** The result-viewer slot of the open cell and its testbench (model/wave-view-store.ts), or null without a project. */
+export function openWaveKey(s: Pick<State, "project" | "cellId">): string | null {
+  const cell = s.project?.cells.find((c) => c.id === s.cellId);
+  return cell ? waveViewKey(cell) : null;
+}
+
+// `traces` always holds the open cell's and testbench's signals: every change is recorded under
+// its slot, and opening another cell or testbench (from any action, undo or a peer) brings back
+// what that one showed.
+let tracesKey: string | null = null;
+let tracesSeen: string[] | null = null;
+useApp.subscribe((s) => {
+  const key = openWaveKey(s);
+  if (key === tracesKey) {
+    if (key && s.traces !== tracesSeen) saveTraces(key, s.traces);
+    tracesSeen = s.traces;
+    return;
+  }
+  const from = tracesKey;
+  tracesKey = key;
+  tracesSeen = s.traces;
+  if (!key) return;
+  const next = tracesOnSwitch(from, key, s.traces);
+  saveTraces(key, next);
+  if (next !== s.traces) {
+    tracesSeen = next;
+    set({ traces: next });
+  }
+});

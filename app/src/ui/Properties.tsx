@@ -14,6 +14,7 @@ import { panelActions, usePanels } from "./panels.ts";
 import { NumberField, SelectField, TextField } from "./Fields.tsx";
 import { Icon } from "./Icon.tsx";
 import { Switch } from "./Switch.tsx";
+import { VerilogEditor } from "./VerilogEditor.tsx";
 
 function Note(props: { tone: "warn" | "bad"; children: ReactNode }) {
   return <div className={`note ${props.tone}`}><Icon name="help" size={14} /><span className="note-text">{props.children}</span></div>;
@@ -22,6 +23,7 @@ import { eng, parseEng } from "../../../core/format.ts";
 import { OpSection } from "./OperatingPoint.tsx";
 import { formatParasitic, netParasitics } from "../../../core/pex.ts";
 import { layoutActions, useLayout } from "../model/layout-store.ts";
+import { MIXED, patchParts, selectionTitle, sharedChoices, sharedLimits, sharedParamKeys, sharedValue, supportsOffChip, withParam } from "../model/palette-search.ts";
 
 /** A Touchstone S-parameter block: load or paste a .sNp file, see what it holds and how well it fits. */
 function SparamProps({ part, patch }: { part: Part; patch: (p: Partial<Part>, merge?: boolean) => void }) {
@@ -485,7 +487,7 @@ function PartProps({ part, pdk }: { part: Part; pdk: Pdk }) {
         <label className="field" title="Supports assign logic and always @(posedge/negedge clk) flip-flops. The pins follow the module's ports.">
           <span className="field-label">Verilog module</span>
           <span className="field-input">
-            <textarea className="points" rows={10} value={part.verilog ?? DEFAULT_VERILOG} spellCheck={false} onChange={(e) => patch({ verilog: e.target.value })} />
+            <VerilogEditor compact ariaLabel="Verilog module" value={part.verilog ?? DEFAULT_VERILOG} onChange={(verilog) => patch({ verilog })} />
           </span>
         </label>
       </>
@@ -623,6 +625,116 @@ function OffChipField({ part }: { part: Part }) {
   );
 }
 
+/**
+ * Fields shared by every selected part: a device's model and parameters, an ideal passive's
+ * value, and "off chip". A field whose parts differ reads "Mixed"; each change is one undo step.
+ */
+function BatchProps({ parts, pdk }: { parts: Part[]; pdk: Pdk }) {
+  const ids = parts.map((p) => p.id);
+  const apply = (patch: (p: Part) => Partial<Part> | null) => actions.edit((c) => patchParts(c, ids, patch));
+  const fields: ReactNode[] = [];
+
+  if (parts.every((p) => p.kind === "device")) {
+    const devs = parts.map((p) => pdk.devices.find((x) => x.id === p.device));
+    if (devs.every((x) => !!x)) {
+      const all = devs as NonNullable<(typeof devs)[number]>[];
+      const first = all[0];
+      // A model change keeps every pin where it is: only when all share one symbol.
+      if (all.every((x) => x.kind === first.kind && x.pins.length === first.pins.length)) {
+        const alike = pdk.devices.filter((x) => x.kind === first.kind && x.pins.length === first.pins.length);
+        const model = sharedValue(all.map((x) => x.id));
+        fields.push(
+          <SelectField
+            key="model"
+            label="Type"
+            value={model === MIXED ? "__mixed__" : model}
+            options={[...(model === MIXED ? [{ value: "__mixed__", label: "Mixed" }] : []), ...alike.map((x) => ({ value: x.id, label: x.label }))]}
+            onChange={(device) => device !== "__mixed__" && apply((p) => (p.device === device ? null : { device, params: undefined, paramExprs: undefined }))}
+          />,
+        );
+      }
+      const distinct = [...new Set(all.map((x) => x.id))];
+      for (const key of sharedParamKeys(all.map((x) => x.params))) {
+        const defs = all.map((x) => x.params[key]);
+        const def = defs[0];
+        const values = parts.map((p, i) => p.params?.[key] ?? all[i].params[key].default);
+        const exprs = parts.map((p) => p.paramExprs?.[key] ?? "");
+        const shared = sharedValue(values, (a, b) => Math.abs(a - b) < 1e-12);
+        const mixed = shared === MIXED || sharedValue(exprs) === MIXED || exprs[0] !== "";
+        const lists = distinct.map((id) => paramChoices(pdk, id, key));
+        const unit = def.unit ? ` ${def.unit === "um" ? "µm" : def.unit}` : "";
+        if (lists.some((l) => l)) {
+          // Only the values every selected model offers; a W/L pair the models lack moves the other size.
+          if (!lists.every((l) => l)) continue;
+          const choices = sharedChoices(lists as number[][]);
+          if (choices.length < 2) continue;
+          const current = mixed ? "__mixed__" : String(shared);
+          const offered = !mixed && choices.some((v) => Math.abs(v - (shared as number)) < 1e-9);
+          fields.push(
+            <div key={key} data-param={key}>
+              <SelectField
+                label={def.label}
+                value={current}
+                options={[
+                  ...(mixed ? [{ value: "__mixed__", label: "Mixed" }] : []),
+                  ...(!mixed && !offered ? [{ value: current, label: `${current}${unit} (not offered)`, missing: true }] : []),
+                  ...choices.map((v) => ({ value: String(v), label: `${v}${unit}` })),
+                ]}
+                onChange={(v) => v !== "__mixed__" && apply((p) => {
+                  const params = fitSizePair(pdk, p.device!, { ...(p.params ?? {}), [key]: Number(v) }, key);
+                  return { ...withParam(p, key, Number(v)), params };
+                })}
+              />
+            </div>,
+          );
+        } else {
+          const lim = sharedLimits(defs);
+          fields.push(
+            <div key={key} data-param={key}>
+              <NumberField
+                label={def.label}
+                unit={def.unit}
+                value={mixed ? def.default : (shared as number)}
+                mixed={mixed}
+                {...lim}
+                onChange={(v) => apply((p) => withParam(p, key, v))}
+              />
+            </div>,
+          );
+        }
+      }
+    }
+  }
+
+  const kind = sharedValue(parts.map((p) => p.kind));
+  if (kind === "res" || kind === "cap" || kind === "ind") {
+    const info = { res: { label: "Resistance", unit: "Ω" }, cap: { label: "Capacitance", unit: "F" }, ind: { label: "Inductance", unit: "H" } }[kind];
+    const values = parts.map((p) => p.value ?? PASSIVE_DEFAULT[kind]);
+    const shared = sharedValue(values);
+    const mixed = shared === MIXED || parts.some((p) => p.valueExpr);
+    fields.push(
+      <NumberField key="value" label={info.label} mode="eng" unit={info.unit} value={mixed ? PASSIVE_DEFAULT[kind] : (shared as number)} mixed={mixed} min={1e-18} onChange={(value) => apply(() => ({ value, valueExpr: undefined }))} />,
+    );
+  }
+
+  if (parts.every((p) => supportsOffChip(p, isElectrical))) {
+    const off = sharedValue(parts.map((p) => !!p.offChip));
+    fields.push(
+      <Switch
+        key="off-chip"
+        label={off === MIXED ? "Off chip (testbench only): mixed" : "Off chip (testbench only)"}
+        title="Layout, LVS and tapeout do not ask for parts off chip."
+        data-prop="off-chip"
+        checked={off === true}
+        aria-checked={off === MIXED ? "mixed" : off}
+        onChange={(on) => apply(() => ({ offChip: on || undefined }))}
+      />,
+    );
+  }
+
+  return fields.length ? <div data-props="batch">{fields}</div> : null;
+}
+
 export function Properties() {
   const selection = useApp((s) => s.selection);
   const project = useApp((s) => s.project);
@@ -636,9 +748,11 @@ export function Properties() {
   let body;
 
   if (count > 1) {
+    const parts = selection.parts.map((id) => d.cell.parts.find((p) => p.id === id)).filter((p): p is Part => !!p);
     body = (
       <>
-        <h3 title="Drag to move them together. Wires stay attached.">{count} items selected</h3>
+        <h3 title="Drag to move them together. Wires stay attached.">{selectionTitle(parts, selection.wires.length, (id) => pdk.devices.find((x) => x.id === id)?.label)}</h3>
+        {parts.length > 1 && <BatchProps parts={parts} pdk={pdk} />}
         <div className="row">
           <button className="ghost" onClick={() => actions.transform("rotate")}>Rotate</button>
           <button className="ghost" onClick={() => actions.transform("flip")}>Mirror</button>

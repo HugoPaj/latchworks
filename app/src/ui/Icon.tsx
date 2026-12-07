@@ -147,6 +147,15 @@ const TOOL = {
   density: "M3 20h18M5 20v-7M9.5 20V6M14 20v-9M18.5 20V9M3 9h18",
   antenna: "M12 21V10M12 10L6 3M12 10l6-7M12 10V3M8 21h8",
   tap: "M3 8h18v8H3zM6.5 10.5h3v3h-3zM14.5 10.5h3v3h-3zM12 16v5M8 21h8",
+  variables: "M8 4c-1.8 0-2.5 1-2.5 2.5v3c0 1.2-.7 2.5-2 2.5 1.3 0 2 1.3 2 2.5v3c0 1.5.7 2.5 2.5 2.5M16 4c1.8 0 2.5 1 2.5 2.5v3c0 1.2.7 2.5 2 2.5-1.3 0-2 1.3-2 2.5v3c0 1.5-.7 2.5-2.5 2.5M10 10l4 4M14 10l-4 4",
+  chop: "M4 6h12v12H4zM13 13h7v7h-7zM11 4v4M20 11h-4",
+  merge: "M4 5h10v9H4zM10 10h10v9H10z",
+  signoff: "M12 3l8 3v6c0 5-3.6 8-8 9-4.4-1-8-4-8-9V6zM8 11.5l2 2 4-4M10.5 15l1.5 1.5 4-4",
+  padring: "M3 3h18v18H3zM8 8h8v8H8zM6 3v2M12 3v2M18 3v2M6 19v2M12 19v2M18 19v2M3 6h2M3 12h2M3 18h2M19 6h2M19 12h2M19 18h2",
+  harness: "M4 4h16v16H4zM8 4v3M12 4v3M16 4v3M8 17v3M12 17v3M16 17v3M9 9h6v6H9z",
+  clear: "M5 6h10M5 11h7M5 16h5M15 13l5 5M20 13l-5 5",
+  heatmap: "M4 18c2-5 4-11 6-11s3 7 5 7 3-4 5-8M4 20h16M7 14h.01M13 10h.01M17 14h.01",
+  tools: "M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17l3 3 5.3-5.3a4 4 0 0 0 5.4-5.4l-2.3 2.3-2.5-.5-.5-2.5z",
 } as const;
 
 export type IconName = keyof typeof SMALL | keyof typeof TOOL;

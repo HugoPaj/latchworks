@@ -13,5 +13,21 @@ export default defineConfig({
   define: { __APP_VERSION__: JSON.stringify(version) },
   clearScreen: false,
   server: { port: uiPort, strictPort: true, fs: { allow: [".."] }, proxy: { "/api": `http://127.0.0.1:${apiPort}` } },
-  build: { target: "es2022", outDir: "dist" },
+  build: {
+    target: "es2022",
+    outDir: "dist",
+    rollupOptions: {
+      output: {
+        // Libraries in chunks of their own: they change less often than the app, so an update
+        // re-downloads less, and the entry chunk is only the app. Workspaces and dialogs are split
+        // by React.lazy (screens/Editor.tsx, ui/Modals.tsx).
+        manualChunks(id: string) {
+          if (!id.includes("/node_modules/")) return undefined;
+          if (/\/node_modules\/(react|react-dom|scheduler|zustand|use-sync-external-store)\//.test(id)) return "vendor-react";
+          if (/\/node_modules\/(yjs|y-protocols|lib0)\//.test(id)) return "vendor-yjs";
+          return undefined;
+        },
+      },
+    },
+  },
 });

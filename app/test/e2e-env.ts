@@ -99,6 +99,12 @@ export async function chooseOption(select: Locator, value: string): Promise<void
 export async function clickRibbon(page: Page, tab: string, id: string): Promise<void> {
   await page.locator(".rb-tab", { hasText: new RegExp(`^${tab}$`) }).click();
   const panel = page.locator('.rb-groups[role="tabpanel"]');
+  // Commands tucked inside an interactive group footer declare their ids on data-footer-items.
+  const foot = panel.locator(`:scope > .rb-group .rb-foot-btn[data-footer-items*="${id}"]`).first();
+  if (await foot.count()) {
+    await foot.click();
+    return page.locator(`.menu [data-tut-id="rb-${id}"]`).click();
+  }
   const button = panel.locator(`:scope > .rb-group [data-tut-id="rb-${id}"]`).first();
   await button.waitFor({ state: "attached" });
   // The ribbon measures its width after the tab is drawn, so let it settle before looking.

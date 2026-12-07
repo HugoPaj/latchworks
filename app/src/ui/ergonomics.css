@@ -1,0 +1,23 @@
+/* The Design Navigator (Ctrl+K): a kind badge, the name with its detail on one line, the shortcut. */
+.palette-dialog .cmd-list button { grid-template-columns: 78px minmax(0, 1fr) auto; }
+.cmd-badge { justify-self: start; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--ink-dim); }
+.cmd-badge.cell,
+.cmd-badge.part,
+.cmd-badge.net,
+.cmd-badge.testbench,
+.cmd-badge.recent { padding: 1px 6px; border-radius: 4px; background: var(--accent-soft); color: var(--ink); }
+.cmd-main { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.cmd-label { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cmd-detail { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--ink-faint); }
+
+/* A file dragged over the window (a project folder, GDS, OASIS or xschem file). */
+.lw-drop-target::after {
+  content: "";
+  position: fixed;
+  inset: 6px;
+  z-index: 9000;
+  pointer-events: none;
+  border: 2px dashed var(--accent);
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+}

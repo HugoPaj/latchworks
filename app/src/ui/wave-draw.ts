@@ -58,7 +58,7 @@ export function drawPlot(
     alpha: number;
   },
 ): PlotMeta | null {
-  const dpr = window.devicePixelRatio || 1;
+  const dpr = canvas.ownerDocument?.defaultView?.devicePixelRatio || window.devicePixelRatio || 1;
   const w = canvas.clientWidth;
   const h = canvas.clientHeight;
   const targetW = Math.round(w * dpr);
@@ -325,7 +325,7 @@ export function drawOverlay(
     colour: (c: Curve) => string;
   },
 ) {
-  const dpr = window.devicePixelRatio || 1;
+  const dpr = overlay.ownerDocument?.defaultView?.devicePixelRatio || window.devicePixelRatio || 1;
   const w = overlay.clientWidth;
   const h = overlay.clientHeight;
   const targetW = Math.round(w * dpr);

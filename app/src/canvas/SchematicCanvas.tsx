@@ -14,6 +14,7 @@ import {
   isNetHighlighted,
   requestPlotSignal,
   subscribeCrossProbe,
+  setActivePane,
 } from "../model/crossprobe.ts";
 import { useCrossProbe } from "../model/use-crossprobe.ts";
 import { addWires, moveSelection } from "../../../core/model/edit.ts";
@@ -1348,7 +1349,7 @@ export function SchematicCanvas() {
 
   return (
     <>
-      <canvas ref={ref} className="sheet" tabIndex={0} aria-label="Schematic" />
+      <canvas ref={ref} className="sheet" tabIndex={0} aria-label="Schematic" onPointerDownCapture={() => setActivePane("schematic")} onFocus={() => setActivePane("schematic")} />
       {menu && (
         <div ref={menuRef} className="ctx-menu" role="menu" style={{ left: menu.x, top: menu.y }}>
           {menu.kind === "part" && (

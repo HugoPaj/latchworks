@@ -8,7 +8,8 @@ import { fetchColumns, traceVariable, unfetched } from "../model/results.ts";
 import { planRuns, runControl, runPlan, type Plan } from "../model/run.ts";
 import { friendlyError } from "../model/errors.ts";
 import { finishJob, patchJob, startJob } from "../jobs-store.ts";
-import { emptySim, get, set } from "./state.ts";
+import { emptySim, get, openWaveKey, set } from "./state.ts";
+import { saveTraces, storedTraces, waveViewKey } from "../model/wave-view-store.ts";
 import { derived } from "./derived.ts";
 import { runtime } from "./persistence.ts";
 import { actions } from "../store.ts";
@@ -94,7 +95,10 @@ export const simActions = {
       }
       // First run: show the pins, which is what a beginner wants to see.
       const names = new Set(out.plots.flatMap((p) => p.vars.map((v) => v.name)));
-      let traces = get().traces.filter((t) => (t.startsWith("=") ? waveExprDeps(t.slice(1)).every((dep) => names.has(dep)) : names.has(traceVariable(t))));
+      // The traces belong to the cell and testbench that ran; when another one is open now, its own stay on screen.
+      const runKey = waveViewKey(d.cell);
+      const here = openWaveKey(get()) === runKey;
+      let traces = (here ? get().traces : storedTraces(runKey) ?? []).filter((t) => (t.startsWith("=") ? waveExprDeps(t.slice(1)).every((dep) => names.has(dep)) : names.has(traceVariable(t))));
       if (traces.length === 0) {
         traces = d.cell.parts.filter((p) => p.kind === "pin" && p.name && names.has(`v(${p.name})`)).sort((a, b) => (a.dir === b.dir ? a.y - b.y : a.dir === "in" ? -1 : 1)).map((p) => p.name);
         if (traces.length === 0 && names.has("loop_gain")) traces = ["loop_gain"];
@@ -104,7 +108,8 @@ export const simActions = {
         }
         traces = [...new Set(traces)];
       }
-      set({ sim: { status: "done", cellId: d.cell.id, plots: out.plots, error: null, netlist, log: out.log, seconds: out.seconds, stale, sweep: out.sweep, ran, progress: null, ...(out.partial ? { partial: true } : {}) }, traces, bottomTab: "waves", bottomOpen: true });
+      if (!here) saveTraces(runKey, traces);
+      set({ sim: { status: "done", cellId: d.cell.id, plots: out.plots, error: null, netlist, log: out.log, seconds: out.seconds, stale, sweep: out.sweep, ran, progress: null, ...(out.partial ? { partial: true } : {}) }, ...(here ? { traces } : {}), bottomTab: "waves", bottomOpen: true });
     } catch (e) {
       finishJob(job, "failed", { log: String(e), message: `The simulator could not be run: ${String(e)}. Check the engine in Simulate → Analyses, then simulate again.` });
       if (runtime.projectEpoch !== epoch) return;

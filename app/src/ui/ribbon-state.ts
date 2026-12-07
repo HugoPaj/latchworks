@@ -28,6 +28,24 @@ export const LAYOUT_NO_LAYOUT_OK = new Set([
   "lay-return",
 ]);
 
+export function layoutDisabledReason(l: LayoutState, id: string, cellId: string, descended: boolean): string | undefined {
+  const hasLayout = !!l.layouts[cellId];
+  if (!LAYOUT_NO_LAYOUT_OK.has(id) && !hasLayout) return "Generate a layout first";
+  if (id === "lay-rotate" || id === "lay-flip") {
+    if (!l.selectedInstance && !l.selectedRef) return "Select a device or placed cell first";
+  } else if (id.startsWith("lay-align-") || id.startsWith("lay-distribute-")) {
+    if (l.selected.length === 0 && !l.selectedInstance && !l.selectedRef) return "Select two or more items first";
+  } else if (id === "lay-array" || id === "lay-delete") {
+    if (l.selected.length === 0 && !l.selectedRef) return "Select shapes or a placed cell first";
+  } else if (id === "lay-undo" && (l.past[cellId]?.length ?? 0) === 0) return "Nothing to undo";
+  else if (id === "lay-redo" && (l.future[cellId]?.length ?? 0) === 0) return "Nothing to redo";
+  else if (id === "lay-clear-rulers" && l.rulers.length === 0) return "No rulers on the canvas";
+  else if (id === "lay-descend" && !l.selectedRef) return "Select a placed sub-cell first";
+  else if (id === "lay-return" && !descended && !l.foundryPeek) return "Not inside a sub-cell";
+  else if (id === "lay-update-placed" && !l.layouts[cellId]?.refs?.length) return "No placed sub-cells in this layout";
+  return undefined;
+}
+
 export function layoutButtonMask(l: LayoutState, id: string, cellId: string, descended: boolean): number {
   const active =
     (LAYOUT_TOOLS.has(id.slice(4)) && l.tool === id.slice(4)) ||

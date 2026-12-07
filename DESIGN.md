@@ -124,10 +124,7 @@ These have one fixed meaning each. Don't reuse them for anything else.
 
 ## 3. Typography
 
-Inter (variable, bundled) is the only typeface, canvas text included. The app has no monospace
-font: netlists, SPICE, logs, expressions, file paths, hashes and keyboard keys are all set in
-Inter. Use `font-variant-numeric: tabular-nums` wherever figures should line up: columns of
-numbers, logs and netlists, readouts.
+Inter (variable, bundled) is the UI typeface, canvas text included. Use `font-variant-numeric: tabular-nums` wherever figures should line up: columns of numbers, logs and netlists, readouts. Code editors (Verilog RTL) use `--mono` (`ui-monospace`, Cascadia Code, SF Mono, Menlo, Consolas, monospace) so column-aligned HDL lines up cleanly.
 
 ### Size scale
 

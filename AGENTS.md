@@ -7,6 +7,8 @@ app/       desktop app: React UI (app/src), Rust/Tauri backend (app/src-tauri)
   src/model/    runs, results, specs, testbenches, layout store, files, symbol drawing
   src/collab/   live sessions (Yjs document, presence, relay connection)
   src/store.ts  app state entry: composes src/store/ (state, derived, persistence, actions)
+  src/model/layout-store.ts  layout state entry: composes src/model/layout-store/ (state,
+                project and worker sync, helpers, view/edit/route/signoff-pex/hierarchy/chip actions)
   src/ui/       ribbon, panels, dialogs; the result viewer is Waveforms.tsx with wave-*.ts
   src/screens/  editor, layout workspace (LayoutWorkspace.tsx, LayoutCanvas.tsx,
                 LayoutPanels.tsx, layout-draw.ts, layout-view.ts), digital workspace
@@ -135,7 +137,7 @@ do). The
 decks are installed by `npm run setup` into `<pdk data>/tech` and bundled into
 `resources/pdk-data/<id>/tech` (foundry cell files over 1 MB, such as the IHP pad library,
 as Brotli `<file>.br`, unpacked by `readTechFile` in `core/pdk-node.ts` and by
-`read_pdk_cell_file` in `app/src-tauri/src/sim.rs`, and checked against the package's pinned
+`read_pdk_cell_file` in `app/src-tauri/src/sim/pdk.rs`, and checked against the package's pinned
 `subset[].sha256`; `test/packed-cells.test.ts`). The programs ship with the app on every OS
 (`resources/signoff/<tool>/`, each with a `tool.json`: program, leading arguments, variables,
 `argStyle: "strmrun"` to turn KLayout's `-b -r -rd` into strmrun's `-v ... <script>`, and
@@ -745,7 +747,7 @@ come from `circuit.cir.HB.FD.prn` / `.HB.TD.prn` (`xyceTextPlots`, read with par
 a real Xyce (RC corner, a clipper's THD, a cubic's IM3/OIP3 against the closed form, an LC
 oscillator, `.HBNOISE` refused); skipped without Xyce unless `LATCHWORKS_XYCE_REQUIRED=1`, which
 `.github/workflows/xyce-verify.yml` sets after building serial Xyce (`tools/addons/build-xyce.sh`).
-The desktop backend (`app/src-tauri/src/main.rs`, `sim.rs`, `signoff.rs`) matches the dev
+The desktop backend (`app/src-tauri/src/main.rs`, `sim/`, `signoff.rs`) matches the dev
 backend and CLI across commands: `save_custom_pdk`, `delete_custom_pdk`,
 `characterize_gmid`, `find_xyce`, `find_vacask`, `list_simulators`, `simulate` (ngspice,
 Xyce via `LATCHWORKS_XYCE` or its add-on, and user's VACASK via `LATCHWORKS_VACASK`, passing HB

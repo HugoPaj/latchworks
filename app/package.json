@@ -9,7 +9,7 @@
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "tauri": "tauri",
-    "test": "node --test test/shared.test.ts test/agent-link.test.ts test/panel-error.test.ts test/recovery.test.ts test/e2e-env.test.ts test/comments-live.test.ts test/review.test.ts test/testbenches-live.test.ts test/collab-e2ee-session.test.ts test/edit-actions.test.ts test/desktop-ux-fixes.test.ts"
+    "test": "node --test test/shared.test.ts test/agent-link.test.ts test/panel-error.test.ts test/recovery.test.ts test/e2e-env.test.ts test/comments-live.test.ts test/review.test.ts test/testbenches-live.test.ts test/collab-e2ee-session.test.ts test/edit-actions.test.ts test/desktop-ux-fixes.test.ts test/context-persistence.test.ts test/ergonomics-desktop.test.ts test/perf-memory.test.ts test/verilog-editor.test.ts"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.0",

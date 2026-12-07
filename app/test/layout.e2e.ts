@@ -388,7 +388,7 @@ await page.waitForFunction(`window.latchworks.useLayout.getState().layouts[windo
 assert.ok((await drcList()).some((m) => /tap/.test(m)), "bare transistors break the tap distance");
 const insertMenu = async (id: string) => {
   await page.locator(".rb-tab", { hasText: /^Layout$/ }).click();
-  await page.locator('.rb-btn', { hasText: /^Insert/ }).first().click();
+  await page.locator('[data-tut-id="rb-layout-insert"]').click();
   await page.locator(`[data-tut-id="rb-${id}"]`).click();
 };
 steps = await history();

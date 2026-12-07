@@ -482,6 +482,15 @@ export interface Project {
   cells: Cell[];
   /** Review comments pinned to a device, a net or a place in a layout (model/comments.ts). */
   comments?: Comment[];
+  /** The digital workspace's RTL and settings; left out until it is used. */
+  digital?: DigitalSettings;
+}
+
+/** What the digital workspace keeps in the project: the template it started from, the RTL and the clock. */
+export interface DigitalSettings {
+  templateId?: string;
+  source?: string;
+  clockMHz?: number;
 }
 
 /** Where a review comment is pinned. Layout coordinates are in nanometres, as in core/layout.ts. */

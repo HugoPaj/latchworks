@@ -1,30 +1,36 @@
 // Dialogs: shortcut sheet, command palette, new cell, about.
 
-import { useMemo, useState } from "react";
-import { commands } from "../shortcuts.ts";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { commands, formatShortcut } from "../shortcuts.ts";
 import { buildNetlist } from "../../../core/netlist.ts";
 import { parseSpiceSubckts } from "../../../core/subckt.ts";
 import { toCircuit } from "../../../core/model/circuit.ts";
 import { uid, type ExternalSubckt } from "../../../core/model/types.ts";
 import { importXschem } from "../../../core/model/xschem.ts";
 import { STARTER_TEMPLATES } from "../../../core/model/templates.ts";
-import { actions, derived, useApp } from "../store.ts";
-import { ShareDialog } from "../collab/Share.tsx";
+import { actions, derived, recents, useApp } from "../store.ts";
+import { buildPaletteEntries, describePart, searchPalette, type PaletteEntry } from "../model/palette-search.ts";
+import { activeTestbench, listTestbenches, switchTestbench } from "../model/testbenches.ts";
+import { highlightNet } from "../model/crossprobe.ts";
+import "./ergonomics.css";
 import { Dialog } from "./Dialog.tsx";
-import { GmidAssistantBody } from "./GmidAssistant.tsx";
-import { RfAssistantBody } from "./RfAssistant.tsx";
-import { RfMatchBody } from "./RfMatchPanel.tsx";
-import { PdkToolsBody } from "./PdkToolsModal.tsx";
-import { SimSetupBody } from "./SimSetup.tsx";
-import { SymbolEditorBody } from "./SymbolEditor.tsx";
-import { TapeoutModalBody } from "./TapeoutModal.tsx";
 import { NewCellDialog } from "./NewCell.tsx";
-import { VerificationToolsBody } from "./VerificationToolsModal.tsx";
-import { AgentConnectBody } from "./AgentConnectModal.tsx";
-import { RunHistoryBody } from "./RunHistory.tsx";
-import { GdsImportBody } from "./GdsImport.tsx";
-import { AddonsBody } from "./Addons.tsx";
-import { PanelBoundary } from "./ErrorBoundary.tsx";
+import { Lazy, lazyNamed } from "./Lazy.tsx";
+
+// The heavier dialogs load when first opened, each in a chunk of its own.
+const ShareDialog = lazyNamed(() => import("../collab/ShareDialog.tsx"), "ShareDialog");
+const GmidAssistantBody = lazyNamed(() => import("./GmidAssistant.tsx"), "GmidAssistantBody");
+const RfAssistantBody = lazyNamed(() => import("./RfAssistant.tsx"), "RfAssistantBody");
+const RfMatchBody = lazyNamed(() => import("./RfMatchPanel.tsx"), "RfMatchBody");
+const PdkToolsBody = lazyNamed(() => import("./PdkToolsModal.tsx"), "PdkToolsBody");
+const SimSetupBody = lazyNamed(() => import("./SimSetup.tsx"), "SimSetupBody");
+const SymbolEditorBody = lazyNamed(() => import("./SymbolEditor.tsx"), "SymbolEditorBody");
+const TapeoutModalBody = lazyNamed(() => import("./TapeoutModal.tsx"), "TapeoutModalBody");
+const VerificationToolsBody = lazyNamed(() => import("./VerificationToolsModal.tsx"), "VerificationToolsBody");
+const AgentConnectBody = lazyNamed(() => import("./AgentConnectModal.tsx"), "AgentConnectBody");
+const RunHistoryBody = lazyNamed(() => import("./RunHistoryDialog.tsx"), "RunHistoryBody");
+const GdsImportBody = lazyNamed(() => import("./GdsImport.tsx"), "GdsImportBody");
+const AddonsBody = lazyNamed(() => import("./Addons.tsx"), "AddonsBody");
 
 function Shell(props: { title: string; children: React.ReactNode; wide?: boolean; className?: string; floating?: boolean; windowName?: string }) {
   return (
@@ -56,7 +62,7 @@ function Shortcuts() {
           <section key={g}>
             <h4>{g}</h4>
             {commands.filter((c) => c.group === g && c.keys).map((c) => (
-              <div className="shortcut" key={c.id}><span>{c.label}</span><kbd>{c.keys}</kbd></div>
+              <div className="shortcut" key={c.id}><span>{c.label}</span><kbd>{formatShortcut(c.keys!)}</kbd></div>
             ))}
           </section>
         ))}
@@ -76,43 +82,126 @@ function Shortcuts() {
   );
 }
 
+/** What Enter (or Shift+Enter, on a net: plot it) does with a palette entry. */
+function runEntry(entry: PaletteEntry, shift: boolean) {
+  const s = useApp.getState();
+  useApp.setState({ modal: null });
+  const toSchematic = () => s.workspace !== "schematic" && actions.setWorkspace("schematic");
+  switch (entry.kind) {
+    case "command":
+      commands.find((c) => c.id === entry.ref)?.run();
+      return;
+    case "cell":
+      toSchematic();
+      actions.openCell(entry.ref);
+      return;
+    case "part": {
+      const part = derived()?.cell.parts.find((p) => p.id === entry.ref);
+      if (!part) return;
+      toSchematic();
+      actions.setTool({ type: "select" });
+      actions.select([part.id]);
+      actions.zoomTo({ x: part.x, y: part.y });
+      return;
+    }
+    case "net": {
+      if (shift) return actions.toggleTrace(entry.ref);
+      const net = derived()?.conn.byName.get(entry.ref);
+      if (!net) return;
+      toSchematic();
+      actions.setTool({ type: "select" });
+      actions.select([], net.wires);
+      highlightNet(net.name);
+      const at = net.pins[0] ?? null;
+      const wire = derived()?.cell.wires.find((w) => w.id === net.wires[0]);
+      if (at) actions.zoomTo({ x: at.x, y: at.y });
+      else if (wire) actions.zoomTo({ x: (wire.x1 + wire.x2) / 2, y: (wire.y1 + wire.y2) / 2 });
+      return;
+    }
+    case "testbench":
+      try {
+        actions.edit((c) => switchTestbench(c, entry.ref));
+      } catch (e) {
+        actions.toast((e as Error).message);
+      }
+      return;
+    case "recent":
+      void actions.openProject(entry.ref).catch((e: Error) => actions.toast(`${e.message} Pick it again with Open project.`));
+      return;
+  }
+}
+
+/** Ctrl+K: commands, cells, parts, nets, testbenches and recent projects in one ranked list. */
 function CommandPalette() {
   const [q, setQ] = useState("");
   const [index, setIndex] = useState(0);
-  const list = useMemo(() => {
-    const words = q.toLowerCase().split(/\s+/).filter(Boolean);
-    return commands.filter((c) => c.id !== "commands" && c.id !== "escape" && words.every((w) => `${c.group} ${c.label} ${c.hint ?? ""}`.toLowerCase().includes(w)));
-  }, [q]);
-  const run = (i: number) => {
-    const cmd = list[i];
-    if (!cmd) return;
-    useApp.setState({ modal: null });
-    cmd.run();
+  const project = useApp((s) => s.project);
+  const cellId = useApp((s) => s.cellId);
+  const dir = useApp((s) => s.dir);
+  const traces = useApp((s) => s.traces);
+  const listRef = useRef<HTMLDivElement>(null);
+  const entries = useMemo(() => {
+    const d = derived();
+    const pdk = d?.env.pdk;
+    return buildPaletteEntries({
+      commands,
+      cells: project?.cells ?? [],
+      openCellId: cellId,
+      parts: (d?.cell.parts ?? []).filter((p) => p.name && p.kind !== "label" && p.kind !== "noconn" && p.kind !== "gnd").map((p) => ({ id: p.id, name: p.name, summary: describePart(p, p.kind === "device" ? pdk?.devices.find((x) => x.id === p.device) : undefined) })),
+      nets: (d?.conn.nets ?? []).filter((n) => !n.isGround).map((n) => ({ name: n.name, plotted: traces.includes(n.name) })),
+      testbenches: d ? listTestbenches(d.cell).map((t) => ({ name: t.name, active: t.name === activeTestbench(d.cell) })) : [],
+      recents: recents(),
+      currentDir: dir,
+    });
+  }, [project, cellId, dir, traces]);
+  const list = useMemo(() => searchPalette(entries, q), [entries, q]);
+  useEffect(() => {
+    listRef.current?.querySelector(".on")?.scrollIntoView({ block: "nearest" });
+  }, [index, list]);
+  const run = (i: number, shift = false) => {
+    const entry = list[i];
+    if (entry) runEntry(entry, shift);
   };
   return (
     <Dialog ariaLabel="Commands" scrimClassName="top" className="palette-dialog" onClose={() => useApp.setState({ modal: null })}>
       <input
         autoFocus
-        placeholder="Type what you want to do…"
+        placeholder="Search commands, cells, parts, nets…"
         value={q}
+        aria-controls="lw-palette-list"
+        aria-activedescendant={list[index] ? `lw-palette-${index}` : undefined}
         onChange={(e) => (setQ(e.target.value), setIndex(0))}
         onKeyDown={(e) => {
           if (e.key === "ArrowDown") (e.preventDefault(), setIndex(Math.min(list.length - 1, index + 1)));
           if (e.key === "ArrowUp") (e.preventDefault(), setIndex(Math.max(0, index - 1)));
+          if (e.key === "PageDown") (e.preventDefault(), setIndex(Math.min(list.length - 1, index + 8)));
+          if (e.key === "PageUp") (e.preventDefault(), setIndex(Math.max(0, index - 8)));
           // Without preventDefault the rest of this key press lands on whatever the command
           // focuses next: a dialog it opens would get Enter on its Close button and shut at once.
-          if (e.key === "Enter") (e.preventDefault(), run(index));
+          if (e.key === "Enter") (e.preventDefault(), run(index, e.shiftKey));
         }}
       />
-      <div className="cmd-list">
+      <div className="cmd-list" id="lw-palette-list" role="listbox" ref={listRef}>
         {list.map((c, i) => (
-          <button key={c.id} className={i === index ? "on" : ""} onMouseEnter={() => setIndex(i)} onClick={() => run(i)}>
-            <span className="muted">{c.group}</span>
-            <span>{c.label}</span>
-            {c.keys && <kbd>{c.keys}</kbd>}
+          <button
+            key={c.key}
+            id={`lw-palette-${i}`}
+            role="option"
+            aria-selected={i === index}
+            className={i === index ? "on" : ""}
+            data-palette-kind={c.kind}
+            onMouseEnter={() => setIndex(i)}
+            onClick={(e) => run(i, e.shiftKey)}
+          >
+            <span className={`cmd-badge ${c.kind}`}>{c.badge}</span>
+            <span className="cmd-main">
+              <span className="cmd-label">{c.label}</span>
+              {c.detail && <span className="cmd-detail">{c.detail}</span>}
+            </span>
+            {c.keys ? <kbd>{formatShortcut(c.keys)}</kbd> : <span />}
           </button>
         ))}
-        {list.length === 0 && <p className="muted pad">Nothing matches “{q}”.</p>}
+        {list.length === 0 && <p className="muted pad">Nothing matches “{q}”. Try a command, a cell, a part name (M1) or a net (out).</p>}
       </div>
     </Dialog>
   );
@@ -124,7 +213,7 @@ function SimSetup() {
   if (!d) return null;
   return (
     <Shell title="Simulation settings" className="sim-dialog" floating windowName="lw-sim-setup">
-      <SimSetupBody />
+      <Lazy><SimSetupBody /></Lazy>
     </Shell>
   );
 }
@@ -186,7 +275,7 @@ function SymbolEditorModal() {
   if (!d) return null;
   return (
     <Shell title={`Symbol for “${d.cell.name}”`} wide floating windowName="lw-symbol">
-      <SymbolEditorBody />
+      <Lazy><SymbolEditorBody /></Lazy>
     </Shell>
   );
 }
@@ -309,20 +398,20 @@ export function Modals() {
   if (modal === "about") return <About />;
   if (modal === "sim-setup") return <SimSetup />;
   if (modal === "netlist") return <Netlist />;
-  if (modal === "share") return <ShareDialog />;
+  if (modal === "share") return <Suspense fallback={null}><ShareDialog /></Suspense>;
   if (modal === "symbol") return <SymbolEditorModal />;
   if (modal === "import-xschem") return <ImportXschemModal />;
   if (modal === "import-subckt") return <ImportSubcktModal />;
-  if (modal === "gmid") return <Shell title="gm/ID sizing" wide floating windowName="lw-gmid"><GmidAssistantBody /></Shell>;
-  if (modal === "rf-sizing") return <Shell title="RF transistor sizing" wide floating windowName="lw-rf-sizing"><RfAssistantBody /></Shell>;
-  if (modal === "rf-match") return <Shell title="Impedance matching" wide floating windowName="lw-rf-match"><RfMatchBody /></Shell>;
-  if (modal === "pdk-tools") return <Shell title="PDKs" wide floating windowName="lw-pdk-tools"><PdkToolsBody /></Shell>;
+  if (modal === "gmid") return <Shell title="gm/ID sizing" wide floating windowName="lw-gmid"><Lazy><GmidAssistantBody /></Lazy></Shell>;
+  if (modal === "rf-sizing") return <Shell title="RF transistor sizing" wide floating windowName="lw-rf-sizing"><Lazy><RfAssistantBody /></Lazy></Shell>;
+  if (modal === "rf-match") return <Shell title="Impedance matching" wide floating windowName="lw-rf-match"><Lazy><RfMatchBody /></Lazy></Shell>;
+  if (modal === "pdk-tools") return <Shell title="PDKs" wide floating windowName="lw-pdk-tools"><Lazy><PdkToolsBody /></Lazy></Shell>;
   if (modal === "templates") return <NewCellDialog template={STARTER_TEMPLATES[0].id} />;
-  if (modal === "verification") return <Shell title="Analog verification" wide floating windowName="lw-verification"><VerificationToolsBody /></Shell>;
-  if (modal === "tapeout") return <Shell title="Tapeout" wide floating windowName="lw-tapeout"><TapeoutModalBody /></Shell>;
-  if (modal === "agent") return <Shell title="Connect an AI agent" wide><AgentConnectBody /></Shell>;
-  if (modal === "runs") return <Shell title="Run history" wide floating windowName="lw-runs"><RunHistoryBody /></Shell>;
-  if (modal === "gds-import") return <Shell title="Import GDS or OASIS" wide><GdsImportBody /></Shell>;
-  if (modal === "addons") return <Shell title="Add-ons" wide><AddonsBody /></Shell>;
+  if (modal === "verification") return <Shell title="Analog verification" wide floating windowName="lw-verification"><Lazy><VerificationToolsBody /></Lazy></Shell>;
+  if (modal === "tapeout") return <Shell title="Tapeout" wide floating windowName="lw-tapeout"><Lazy><TapeoutModalBody /></Lazy></Shell>;
+  if (modal === "agent") return <Shell title="Connect an AI agent" wide><Lazy><AgentConnectBody /></Lazy></Shell>;
+  if (modal === "runs") return <Shell title="Run history" wide floating windowName="lw-runs"><Lazy><RunHistoryBody /></Lazy></Shell>;
+  if (modal === "gds-import") return <Shell title="Import GDS or OASIS" wide><Lazy><GdsImportBody /></Lazy></Shell>;
+  if (modal === "addons") return <Shell title="Add-ons" wide><Lazy><AddonsBody /></Lazy></Shell>;
   return null;
 }

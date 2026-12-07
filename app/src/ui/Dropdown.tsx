@@ -1,8 +1,20 @@
 // A button that opens a small menu below it. Closes on outside click, Escape or choosing.
 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Tooltip } from "./Tooltip.tsx";
 
-export function Dropdown(props: { button: ReactNode; className?: string; title?: string; align?: "left" | "right"; tutId?: string; disabled?: boolean; children: (close: () => void) => ReactNode }) {
+export function Dropdown(props: {
+  button: ReactNode;
+  className?: string;
+  title?: string;
+  ariaLabel?: string;
+  footerItems?: string[];
+  tip?: { title: string; hint?: string; keys?: string; note?: string; side?: "bottom" | "top" | "left" };
+  align?: "left" | "right";
+  tutId?: string;
+  disabled?: boolean;
+  children: (close: () => void) => ReactNode;
+}) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLSpanElement>(null);
   useEffect(() => {
@@ -43,11 +55,24 @@ export function Dropdown(props: { button: ReactNode; className?: string; title?:
     win.addEventListener("resize", fit);
     return () => win.removeEventListener("resize", fit);
   }, [open]);
+  const btn = (
+    <button
+      className={`${props.className ?? ""}${open ? " open" : ""}`}
+      title={props.tip ? undefined : props.title}
+      aria-label={props.ariaLabel}
+      data-tut-id={props.tutId}
+      data-footer-items={props.footerItems?.join(",")}
+      aria-haspopup="menu"
+      aria-expanded={open}
+      disabled={props.disabled}
+      onClick={() => setOpen(!open)}
+    >
+      {props.button}
+    </button>
+  );
   return (
     <span className="menu-wrap" ref={ref}>
-      <button className={`${props.className ?? ""}${open ? " open" : ""}`} title={props.title} data-tut-id={props.tutId} aria-haspopup="menu" aria-expanded={open} disabled={props.disabled} onClick={() => setOpen(!open)}>
-        {props.button}
-      </button>
+      {props.tip ? <Tooltip {...props.tip} disabled={open}>{btn}</Tooltip> : btn}
       {open && <div ref={menu} className={`menu${props.align === "right" ? " right" : ""}`} role="menu">{props.children(() => setOpen(false))}</div>}
     </span>
   );

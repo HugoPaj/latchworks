@@ -6,36 +6,22 @@
 // Each file a run writes is a transcript row with Save; the Files menu lists the whole folder.
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { emptyCell, memoryFs, runMagicScript, type MagicRun } from "../../../core/tcl-magic.ts";
+import { tclConsole } from "../desktop-lifecycle.ts";
 import { backend } from "../bridge.ts";
-import { applyEdit, currentLayout, layoutActions } from "../model/layout-store.ts";
-import { actions, derived, useApp } from "../store.ts";
+import { layoutActions } from "../model/layout-store.ts";
+import { actions, useApp } from "../store.ts";
+import { addToFolder, cancelConsoleRun, pickFiles, runConsoleScript, runScriptFromFile, setConsoleFocus, tclRunning } from "./tcl-console-run.ts";
 import { Dropdown } from "./Dropdown.tsx";
 import { Icon } from "./Icon.tsx";
 import "./tcl-console.css";
 
-type Line = { text: string; kind: "in" | "out" | "err"; file?: string };
-
-// One console per window: its folder, history and transcript stay while it is hidden.
-const fs = memoryFs();
-const inputs = new Set<string>();
-const history: string[] = [];
-let lines: Line[] = [];
-let rev = 0;
-const listeners = new Set<() => void>();
-const emit = () => {
-  rev++;
-  for (const l of listeners) l();
-};
-const subscribe = (l: () => void) => (listeners.add(l), () => listeners.delete(l));
-const MAX_LINES = 2000;
-/** Set by the console while it is mounted: focuses its command line. */
-let focusInput: (() => void) | null = null;
-
-function push(...more: Line[]) {
-  lines = [...lines, ...more].slice(-MAX_LINES);
-  emit();
-}
+// The console's folder, history and transcript belong to the open project (desktop-lifecycle.ts
+// keeps one set per project, switched by the project actions); they stay while it is hidden.
+// Running a script is ui/tcl-console-run.ts (in a worker, one run at a time).
+export { resetTclConsole, setTclConsoleProject } from "../desktop-lifecycle.ts";
+export { runConsoleScript, runScriptFromFile } from "./tcl-console-run.ts";
+const session = () => tclConsole.current();
+const emit = () => tclConsole.emit();
 
 /** Whether braces, brackets and quotes balance, so Enter runs the command rather than continuing it. */
 export function tclComplete(src: string): boolean {
@@ -53,95 +39,33 @@ export function tclComplete(src: string): boolean {
   return brace <= 0 && bracket <= 0 && !quote;
 }
 
-/** Runs Tcl on the open cell's layout; a run that changed it is applied as one undo step. */
-export function runConsoleScript(src: string): MagicRun | null {
-  const body = src.trim().split("\n").filter((l) => l.trim() && !l.trim().startsWith("#"));
-  const first = (body[0] ?? src.trim().split("\n")[0] ?? "").trim();
-  push({ text: body.length <= 1 ? first : `${first}  … ${body.length} lines`, kind: "in" });
-  const d = derived();
-  const pdk = d?.env.pdk;
-  if (!d || !pdk) {
-    push({ text: "Open a cell first: the console works on its layout.", kind: "err" });
-    return null;
-  }
-  const start = currentLayout();
-  const run = runMagicScript(src, { pdk, cell: start ?? emptyCell(d.cell.name, pdk), fs, maxSteps: 2_000_000 });
-  const written = new Set(run.written.map((w) => w.path.replace(/^\/+/, "")));
-  for (const o of run.output) {
-    const file = /^Wrote (\S+)/.exec(o.text)?.[1]?.replace(/^\/+/, "");
-    push({ text: o.text, kind: o.stream === "stderr" ? "err" : "out", ...(file && written.has(file) ? { file } : {}) });
-  }
-  if (run.result) push({ text: run.result, kind: "out" });
-  if (run.error) {
-    const at = run.error.line !== undefined ? `line ${run.error.line}` : "the script";
-    push({ text: `${run.error.line !== undefined ? `Line ${run.error.line}: ` : ""}${run.error.message}`, kind: "err" });
-    push({ text: `Fix ${at}, then run it again.${run.changed ? " What ran before it is applied; Ctrl+Z undoes it." : ""}`, kind: "err" });
-  }
-  if (run.changed) {
-    if (start) applyEdit(() => run.cell, { select: "keep", onError: "toast" });
-    else layoutActions.importLayout(run.cell);
-  }
-  return run;
-}
-
 async function saveFile(path: string) {
-  const data = fs.files.get(path.replace(/^\/+/, ""));
+  const data = session().fs.files.get(path.replace(/^\/+/, ""));
   if (data === undefined) return;
   const name = path.split("/").pop() || path;
   if (await (await backend()).saveFile(name, data, useApp.getState().dir ?? undefined)) actions.toast(`Saved ${name}.`);
 }
 
-function pickFiles(accept: string, then: (files: File[]) => void) {
-  const input = document.createElement("input");
-  input.type = "file";
-  input.accept = accept;
-  input.multiple = true;
-  input.onchange = () => then([...(input.files ?? [])]);
-  input.click();
-}
-
-async function addToFolder(files: File[]) {
-  await Promise.all(files.map(async (f) => {
-    fs.files.set(f.name, /\.(gds|gds2|oas)$/i.test(f.name) ? new Uint8Array(await f.arrayBuffer()) : await f.text());
-    inputs.add(f.name);
-  }));
-  emit();
-}
-
-/** Picks a .tcl script with its input files (a DEF, ...), puts them in the folder and sources the script. */
-export function runScriptFromFile() {
-  layoutActions.setConsoleOpen(true);
-  pickFiles("", (files) => {
-    if (!files.length) return;
-    void addToFolder(files).then(() => {
-      const script = files.find((f) => /\.(tcl|magic)$/i.test(f.name));
-      if (!script) {
-        push({ text: `None of ${files.map((f) => f.name).join(", ")} is a .tcl script. Pick the script with its input files.`, kind: "err" });
-        return;
-      }
-      const cmd = `source ${/\s/.test(script.name) ? `{${script.name}}` : script.name}`;
-      if (history[history.length - 1] !== cmd) history.push(cmd);
-      runConsoleScript(cmd);
-      focusInput?.();
-    });
-  });
-}
-
 export function TclConsole() {
-  useSyncExternalStore(subscribe, () => rev);
+  useSyncExternalStore(tclConsole.subscribe, tclConsole.rev);
+  const { fs, inputs, history, lines, key } = session();
   const [text, setText] = useState("");
   const [at, setAt] = useState<number | null>(null);
   const logRef = useRef<HTMLDivElement>(null);
   const inRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
-    focusInput = () => inRef.current?.focus();
+    setConsoleFocus(() => inRef.current?.focus());
     inRef.current?.focus();
-    return () => { focusInput = null; };
+    return () => setConsoleFocus(null);
   }, []);
   // Follow the transcript to its end after each run.
   useEffect(() => {
     logRef.current?.scrollTo({ top: logRef.current.scrollHeight });
-  }, [rev]);
+  }, [lines]);
+  // Another project's console: its history position starts over.
+  useEffect(() => {
+    setAt(null);
+  }, [key]);
   // The command line grows with its text, up to about eight lines.
   useEffect(() => {
     const el = inRef.current;
@@ -150,13 +74,15 @@ export function TclConsole() {
     el.style.height = `${Math.min(el.scrollHeight, 150)}px`;
   }, [text]);
 
+  const busy = tclRunning();
   const run = () => {
     const src = text;
-    if (!src.trim()) return;
-    if (history[history.length - 1] !== src) history.push(src);
+    // One run at a time: the command stays in the line until the running one ends.
+    if (!src.trim() || busy) return;
+    tclConsole.remember(src);
     setText("");
     setAt(null);
-    runConsoleScript(src);
+    void runConsoleScript(src);
   };
   const recall = (step: -1 | 1) => {
     if (!history.length) return;
@@ -180,6 +106,13 @@ export function TclConsole() {
             {l.file && <button className="link" title={`Save ${l.file} to a folder`} onClick={() => void saveFile(l.file!)}>Save</button>}
           </div>
         ))}
+        {busy && (
+          <div className="tcl-row busy" data-tcl="busy" role="status">
+            <span className="tcl-spinner" aria-hidden />
+            <span className="tcl-text">Running…</span>
+            <button className="link" data-tcl="cancel" title="Stop the script; the layout and the folder stay as they were" onClick={cancelConsoleRun}>Cancel</button>
+          </div>
+        )}
       </div>
       <div className="tcl-cmd">
         <i className="tcl-prompt">%</i>
@@ -234,8 +167,8 @@ export function TclConsole() {
             )}
           </Dropdown>
         )}
-        <button className="icon small" data-tcl="run-script" title="Run a .tcl script: pick it with its input files" onClick={runScriptFromFile}><Icon name="folderOpen" size={15} /></button>
-        <button className="icon small" disabled={!lines.length} title={lines.length ? "Clear the output" : "Nothing to clear"} onClick={() => { lines = []; emit(); }}><Icon name="trash" size={15} /></button>
+        <button className="icon small" data-tcl="run-script" disabled={!!busy} title={busy ? "A script is running" : "Run a .tcl script: pick it with its input files"} onClick={runScriptFromFile}><Icon name="folderOpen" size={15} /></button>
+        <button className="icon small" disabled={!lines.length} title={lines.length ? "Clear the output" : "Nothing to clear"} onClick={() => { session().lines = []; emit(); }}><Icon name="trash" size={15} /></button>
         <button className="x" title="Hide the console" aria-label="Hide the console" onClick={() => layoutActions.setConsoleOpen(false)}>×</button>
       </div>
     </div>

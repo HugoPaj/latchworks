@@ -118,8 +118,6 @@
 
 .si-details summary { cursor: pointer; color: var(--ink-dim); font-size: 12px; margin: 4px 0; }
 .si-pre { max-height: 280px; overflow: auto; background: var(--sheet); border: 1px solid var(--line); border-radius: 9px; padding: 9px 10px; font-size: 11.5px; line-height: 1.5; font-variant-numeric: tabular-nums; white-space: pre; }
-.si-code { flex: 1; min-height: 220px; resize: none; width: 100%; font-size: 12px; line-height: 1.5; font-variant-numeric: tabular-nums; background: var(--sheet); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius); padding: 8px; tab-size: 2; }
-.si-code:focus { outline: none; box-shadow: var(--ring); border-color: var(--accent); }
 
 .si-checklist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .si-checklist li { display: flex; gap: 8px; align-items: flex-start; padding: 7px 9px; border-radius: 8px; border: 1px solid var(--line); }
@@ -376,14 +374,17 @@
 .si-meter-track { flex: 1; min-width: 24px; height: 4px; border-radius: 999px; background: color-mix(in srgb, var(--ink) 8%, transparent); overflow: hidden; }
 .si-meter-track i { display: block; height: 100%; border-radius: 999px; background: var(--accent); opacity: 0.75; }
 .si-meter .num { min-width: 58px; text-align: right; font-variant-numeric: tabular-nums; }
+.si-meter-compact .num { min-width: 24px; }
+.si-table.static tbody tr { cursor: default; }
 .si-pane .si-table tfoot td { background: var(--sheet); border-top: 1px solid var(--line); border-bottom: 0; padding: 6px 10px; font-weight: 600; }
 .si-pane .si-table td.si-dim { color: var(--ink-faint); font-weight: 400; }
 
 /* The layout workspace's panels are the schematic's cards (styles.css .card): each on the work
    area's background with an 8 px gutter, a header on the card's shell and the body inset on the
    panel surface. Layers left, the canvas (with its toolbar) and the Tcl console in the middle,
-   Inspect/Verify/PEX/Export right. The split view (.compact) and the digital workspace keep the
-   single frame. */
+   Inspect/Verify/PEX/Export right. The digital workspace (.si-digital) is built the same way:
+   the Verilog RTL left, the layout with the flow's toolbar in the middle, the results right. The
+   split view (.compact) keeps the single frame. */
 .work > .silicon.si-cards { border: 0; border-radius: 0; box-shadow: none; overflow: visible; background: none; }
 .si-cards > .si-body { gap: 0; }
 .si-cards .si-left, .si-cards .si-right { background: var(--shell); border: 1px solid var(--line); overflow: hidden; display: flex; flex-direction: column; min-height: 0; }
@@ -401,3 +402,29 @@
 .si-cards .si-stage { margin: 0 3px 3px; background: var(--sheet); border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
 .si-cards .si-console { border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--shadow-sm); background: var(--shell); padding: 3px; }
 .si-cards .si-console .tcl-console { background: var(--panel); border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
+
+/* Digital workspace: the RTL editor fills its card's inset (VerilogEditor.tsx, verilog-editor.css);
+   a parse error sits under it. The center canvas has no inner toolbar, so it sits flush in one
+   clean card like the schematic sheet (no double border). */
+.si-digital .si-left > .si-inset.si-rtl { overflow: hidden; }
+.si-digital .si-main { background: var(--sheet); overflow: hidden; }
+.si-digital .si-stage { margin: 0; border: 0; border-radius: 0; }
+.si-rtl-editor { flex: 1; border: 0; border-radius: 0; }
+.si-rtl-editor:hover { border-color: transparent; }
+.si-rtl-editor:focus-within { box-shadow: inset 0 0 0 1px var(--accent); }
+.si-rtl-error { flex: none; margin: 6px; max-height: 30%; overflow-y: auto; }
+.si-digital-busy { display: inline-flex; align-items: center; gap: 6px; margin-left: 6px; font-size: 12px; color: var(--ink-dim); white-space: nowrap; }
+
+/* Digital summary: compact 2x2 metric tiles + structured disclosure list. */
+.si-kpis { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.si-kpi { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--sheet); min-width: 0; }
+.si-kpi.bad { border-color: color-mix(in srgb, var(--error) 45%, var(--line)); background: var(--error-soft); }
+.si-kpi-label { font-size: 11.5px; font-weight: 500; color: var(--ink-dim); }
+.si-kpi-val { font-size: 15px; font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; line-height: 1.25; }
+.si-kpi.bad .si-kpi-val { color: var(--error); }
+.si-kpi-sub { font-size: 11.5px; color: var(--ink-faint); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.si-disc-body { padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
+.si-path-code { font-family: var(--mono); font-size: 11.5px; color: var(--ink); word-break: break-word; line-height: 1.45; }
+.si-warn-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 5px; }
+.si-warn-list li { font-size: 11.5px; color: var(--ink-dim); line-height: 1.4; padding-left: 10px; position: relative; }
+.si-warn-list li::before { content: ""; position: absolute; left: 0; top: 6px; width: 4px; height: 4px; border-radius: 999px; background: var(--warn); }

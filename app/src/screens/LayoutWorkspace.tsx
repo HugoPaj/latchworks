@@ -9,7 +9,7 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { LAYER, layerTitle, lvsVerdictText, routingStack, type LayerName } from "../../../core/layout.ts";
 import { VIA_LAYERS } from "../../../core/layout-edit.ts";
-import { clearHighlight, toggleSplitLayout } from "../model/crossprobe.ts";
+import { clearHighlight, setActivePane, toggleSplitLayout } from "../model/crossprobe.ts";
 import { useCrossProbe } from "../model/use-crossprobe.ts";
 import { currentLayout, layoutActions, layoutPointer, liveAnalysis, ROUTE_MODES, useLayout, type LayoutTool, type SnapMode } from "../model/layout-store.ts";
 import { useApp } from "../store.ts";
@@ -20,6 +20,7 @@ import { PadRingDialog, useDialogDrag } from "../ui/PadRing.tsx";
 import { RfLayoutDialog } from "../ui/RfLayoutDialog.tsx";
 import { runScriptFromFile, TclConsole } from "../ui/TclConsole.tsx";
 import { Select } from "../ui/Select.tsx";
+import { Tooltip } from "../ui/Tooltip.tsx";
 import { selectedOrientationNote, type ActiveRoute } from "./layout-view.ts";
 import { commitRouteInMode, LayoutCanvas } from "./LayoutCanvas.tsx";
 import { LayoutInspector } from "./LayoutInspector.tsx";
@@ -180,23 +181,26 @@ function ViaLayers() {
   );
 }
 
-/** Contextual bar for Route, Via, Pin, Label, Mark Net, or edit-in-place. */
+/** Contextual bar for Route, Path, Via, Pin, Label, Mark Net, or edit-in-place. */
 function RoutingBar() {
   const tool = useLayout((s) => s.tool);
   const mode = useLayout((s) => s.routeMode);
+  const pathScale = useLayout((s) => s.draw.pathScale);
   const busNets = useLayout((s) => s.busNets);
   const shieldNet = useLayout((s) => s.shieldNet);
   const pinText = useLayout((s) => s.pinText);
   const marked = useLayout((s) => s.marked);
   const eip = useLayout((s) => s.eip);
   const inSub = useApp((s) => s.hierarchyStack.length > 0);
-  if (tool !== "route" && tool !== "via" && tool !== "pin" && tool !== "label" && marked.length === 0 && !inSub) return null;
+  if (tool !== "route" && tool !== "path" && tool !== "via" && tool !== "pin" && tool !== "label" && marked.length === 0 && !inSub) return null;
   return (
     <div className="si-routebar" data-layout="routebar">
       {tool === "route" && (
         <div className="seg" role="group" aria-label="Routing mode" data-layout="route-mode">
           {ROUTE_MODES.map(([id, label, title]) => (
-            <button key={id} data-mode={id} className={mode === id ? "on" : ""} title={title} onClick={() => layoutActions.setRouteMode(id)}>{label}</button>
+            <Tooltip key={id} title={`Route: ${label}`} hint={title}>
+              <button data-mode={id} className={mode === id ? "on" : ""} onClick={() => layoutActions.setRouteMode(id)}>{label}</button>
+            </Tooltip>
           ))}
         </div>
       )}
@@ -205,6 +209,16 @@ function RoutingBar() {
       )}
       {tool === "route" && mode === "shield" && (
         <label className="small">Shield net <input data-field="shield-net" value={shieldNet} placeholder="the ground net" onChange={(e) => layoutActions.setShieldNet(e.target.value)} /></label>
+      )}
+      {tool === "path" && (
+        <span className="si-routebar-group" data-layout="path-width">
+          <span className="small muted">Path width</span>
+          <div className="seg" role="group" aria-label="Path width">
+            {[1, 2, 3, 5].map((k) => (
+              <button key={k} className={pathScale === k ? "on" : ""} title={k === 1 ? "Minimum width of the active layer" : `${k}× the active layer's minimum width`} onClick={() => layoutActions.setDraw({ pathScale: k })}>{k}× min</button>
+            ))}
+          </div>
+        </span>
       )}
       {tool === "via" && <ViaLayers />}
       {(tool === "pin" || tool === "label") && (
@@ -226,8 +240,8 @@ function RoutingBar() {
 const OVERLAY_OPTS: [OverlayMode, string][] = [
   ["none", "None"],
   ["ir", "IR drop"],
-  ["em", "EM"],
-  ["impact", "Impact"],
+  ["em", "Electromigration (EM)"],
+  ["impact", "Spec impact"],
 ];
 
 /** Slim 28px status bar below the canvas: cursor coordinates, Snap dropdown, DRD, and heatmap overlay. */
@@ -278,7 +292,7 @@ function StatusBar({ coordsRef }: { coordsRef: RefObject<HTMLSpanElement | null>
     <div className="si-statusbar" data-layout="statusbar">
       <Dropdown
         className={`ghost small si-snap-btn${activeSnaps.length ? " on" : ""}`}
-        title="Snap targets"
+        tip={{ title: "Snap targets", hint: "Choose which geometry points the cursor snaps to while drawing and routing", side: "top" }}
         button={<><span>{snapSummary}</span><span className="si-caret" aria-hidden>▾</span></>}
       >
         {() => (
@@ -298,17 +312,21 @@ function StatusBar({ coordsRef }: { coordsRef: RefObject<HTMLSpanElement | null>
           </>
         )}
       </Dropdown>
-      <button className={`ghost small${drd ? " on" : ""}`} data-layout="drd" title="Design-rule-driven spacing halos and corner snap" onClick={() => layoutActions.setDrd(!drd)}>DRD</button>
+      <Tooltip title="Design-rule snap (DRD)" hint="Show minimum-spacing halos around nearby shapes and snap corners cleanly to DRC limits" side="top">
+        <button className={`ghost small${drd ? " on" : ""}`} data-layout="drd" onClick={() => layoutActions.setDrd(!drd)}>Rule snap</button>
+      </Tooltip>
       <span className="spacer" />
       {/* The cursor's position, written by the canvas while the pointer is over it; empty otherwise. */}
       <span ref={coordsRef} className="si-status-coords" title="Cursor position" />
       <span className="si-sep" aria-hidden />
-      <label className="si-status-overlay">
-        <span className="muted">Overlay</span>
-        <Select aria-label="Heatmap overlay" value={overlayMode} data-layout="overlay-mode" onChange={(e) => pexTools.setOverlay(e.target.value as OverlayMode)}>
-          {OVERLAY_OPTS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-        </Select>
-      </label>
+      <Tooltip title="Heatmap overlay" hint="Color wires by supply IR drop, electromigration current density, or parasitic spec impact" side="top">
+        <label className="si-status-overlay">
+          <span className="muted">Overlay</span>
+          <Select aria-label="Heatmap overlay" value={overlayMode} data-layout="overlay-mode" onChange={(e) => pexTools.setOverlay(e.target.value as OverlayMode)}>
+            {OVERLAY_OPTS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+          </Select>
+        </label>
+      </Tooltip>
     </div>
   );
 }
@@ -405,10 +423,11 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
 
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
+      const win = rootRef.current?.ownerDocument.defaultView ?? window;
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
       // In split/compact mode only capture shortcuts when focus is inside the layout pane.
-      if (compact && rootRef.current && !rootRef.current.contains(document.activeElement)) return;
+      if (compact && rootRef.current && !rootRef.current.contains(win.document.activeElement)) return;
       const low = e.key.toLowerCase();
       if ((e.ctrlKey || e.metaKey) && low === "z") {
         e.preventDefault();
@@ -492,8 +511,9 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
       else if (low === "x") layoutActions.descend();
       else if (low === "q") layoutXlActions.toggleInspector();
     };
-    window.addEventListener("keydown", key);
-    return () => window.removeEventListener("keydown", key);
+    const win = rootRef.current?.ownerDocument.defaultView ?? window;
+    win.addEventListener("keydown", key);
+    return () => win.removeEventListener("keydown", key);
   }, [activeRoute, compact, quick]);
 
   const probeDevices = [...cp.highlightedDevices];
@@ -502,7 +522,7 @@ export function LayoutWorkspace({ onBack, compact }: { onBack?: () => void; comp
   const probeNetLabel = probeNets[0] ?? hiNet;
 
   return (
-    <div className={`silicon${compact ? " compact" : " si-cards"}`} ref={rootRef} tabIndex={0} data-layout="workspace">
+    <div className={`silicon${compact ? " compact" : " si-cards"}`} ref={rootRef} tabIndex={0} data-layout="workspace" onPointerDownCapture={() => setActivePane("layout")} onFocusCapture={() => setActivePane("layout")}>
       <div className="si-body">
         {!compact && leftOpen && (
           <>
