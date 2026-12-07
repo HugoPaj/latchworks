@@ -280,13 +280,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn xyce_runs_from_latchworks_xyce_and_its_table_reaches_the_ui() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("latchworks-xyce-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let fake = dir.join("Xyce");
-        fs::write(&fake, "#!/bin/sh\nif [ \"$1\" = \"-v\" ]; then echo 'Xyce Release 7.9'; exit 0; fi\nif [ \"$1\" = \"-r\" ] && grep -qi '^.hb' circuit.cir; then echo '-r and -a outputs are not supported for .HB'; exit 1; fi\ngrep -q FAIL circuit.cir && { echo 'bad model card'; exit 3; }\necho 'Index FREQ VR(OUT) VI(OUT)' > circuit.cir.HB.FD.prn\necho '0 0 0.5 0' >> circuit.cir.HB.FD.prn\necho 'Index TIME V(OUT)' > circuit.cir.HB.TD.prn\necho 'Xyce done'\n").unwrap();
-        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::write_stand_in(&fake, "#!/bin/sh\nif [ \"$1\" = \"-v\" ]; then echo 'Xyce Release 7.9'; exit 0; fi\nif [ \"$1\" = \"-r\" ] && grep -qi '^.hb' circuit.cir; then echo '-r and -a outputs are not supported for .HB'; exit 1; fi\ngrep -q FAIL circuit.cir && { echo 'bad model card'; exit 3; }\necho 'Index FREQ VR(OUT) VI(OUT)' > circuit.cir.HB.FD.prn\necho '0 0 0.5 0' >> circuit.cir.HB.FD.prn\necho 'Index TIME V(OUT)' > circuit.cir.HB.TD.prn\necho 'Xyce done'\n");
         std::env::set_var("LATCHWORKS_XYCE", &fake);
         assert_eq!(find_xyce().as_deref(), Some(fake.as_path()));
         let info = xyce_info();
@@ -323,17 +321,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn vacask_runs_from_latchworks_vacask_and_parses_version() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("latchworks-vacask-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let fake = dir.join("vacask");
-        fs::write(
-            &fake,
-            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'VACASK 0.2.0'; exit 0; fi\necho 'VACASK failed' >&2; exit 2\n",
-        )
-        .unwrap();
-        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::write_stand_in(&fake, "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'VACASK 0.2.0'; exit 0; fi\necho 'VACASK failed' >&2; exit 2\n");
         std::env::set_var("LATCHWORKS_VACASK", &fake);
         assert_eq!(find_vacask().as_deref(), Some(fake.as_path()));
         let info = vacask_info();

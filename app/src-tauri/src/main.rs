@@ -970,6 +970,27 @@ fn main() {
         });
 }
 
+/// Writes a `/bin/sh` stand-in program for a test and waits until it can be run. Tests run in
+/// parallel, and a child another test forks while the file is still open for writing keeps a copy
+/// of that handle until it execs, so running the new file can fail with ETXTBSY ("Text file
+/// busy"); the probe line lets the script be run once harmlessly until the kernel accepts it.
+#[cfg(all(test, unix))]
+pub(crate) fn write_stand_in(path: &Path, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let body = script.strip_prefix("#!/bin/sh\n").expect("a stand-in is a /bin/sh script");
+    fs::write(path, format!("#!/bin/sh\n[ -n \"$LATCHWORKS_STAND_IN_PROBE\" ] && exit 0\n{body}")).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    const ETXTBSY: i32 = 26;
+    for _ in 0..500 {
+        match std::process::Command::new(path).env("LATCHWORKS_STAND_IN_PROBE", "1").status() {
+            Ok(_) => return,
+            Err(e) if e.raw_os_error() == Some(ETXTBSY) => std::thread::sleep(std::time::Duration::from_millis(10)),
+            Err(e) => panic!("the stand-in {} does not run: {e}", path.display()),
+        }
+    }
+    panic!("the stand-in {} stayed busy for 5 s", path.display());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

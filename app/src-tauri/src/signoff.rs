@@ -1071,7 +1071,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn magic_reads_a_spaced_tech_folder_through_the_link() {
-        use std::os::unix::fs::PermissionsExt;
         let _turn = MAGIC_JOBS.lock().unwrap_or_else(|e| e.into_inner());
         let root = std::env::temp_dir().join(format!("latchworks-spaced root {}", std::process::id()));
         let tech = root.join("pdk-data").join("demo").join("tech");
@@ -1079,8 +1078,7 @@ mod tests {
         fs::write(tech.join("demo.magicrc"), "the rc file").unwrap();
         let tool = root.join("signoff").join("magic");
         fs::create_dir_all(&tool).unwrap();
-        fs::write(tool.join("magic"), "#!/bin/sh\necho \"$@\" > args.txt\necho \"$PDK_ROOT\" >> args.txt\ncat \"$4\" > rc.txt\n").unwrap();
-        fs::set_permissions(tool.join("magic"), fs::Permissions::from_mode(0o755)).unwrap();
+        crate::write_stand_in(&tool.join("magic"), "#!/bin/sh\necho \"$@\" > args.txt\necho \"$PDK_ROOT\" >> args.txt\ncat \"$4\" > rc.txt\n");
         fs::write(tool.join("tool.json"), r#"{ "tool": "magic", "version": "8.3.709", "program": "magic" }"#).unwrap();
         let job: Job = serde_json::from_value(json!({
             "check": "drc-magic", "pdkId": "demo", "title": "t", "files": [],
@@ -1109,17 +1107,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn run_physical_tool_executes_yosys_and_collects_artifacts() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("latchworks-phys-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let fake = dir.join("yosys");
-        fs::write(
-            &fake,
-            "#!/bin/sh\necho 'Warning: unused wire'\necho '{}' > top_netlist.json\necho 'module top(); endmodule' > top_synth.v\nexit 0\n",
-        )
-        .unwrap();
-        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::write_stand_in(&fake, "#!/bin/sh\necho 'Warning: unused wire'\necho '{}' > top_netlist.json\necho 'module top(); endmodule' > top_synth.v\nexit 0\n");
         std::env::set_var("LATCHWORKS_YOSYS", &fake);
 
         let req: PhysicalToolReq = serde_json::from_value(json!({
@@ -1191,7 +1183,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_full_chip_sized_job_reaches_the_tool_whole() {
-        use std::os::unix::fs::PermissionsExt;
         let root = std::env::temp_dir().join(format!("latchworks-signoff-big-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("pdk-data").join("p").join("tech")).unwrap();
@@ -1199,8 +1190,7 @@ mod tests {
         let expected = root.join("expected.gds");
         fs::write(&expected, &bytes).unwrap();
         let fake = root.join("fake-netgen");
-        fs::write(&fake, format!("#!/bin/sh\ncmp chip.gds '{}' && echo same > same.txt\n", expected.display())).unwrap();
-        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::write_stand_in(&fake, &format!("#!/bin/sh\ncmp chip.gds '{}' && echo same > same.txt\n", expected.display()));
         std::env::set_var("LATCHWORKS_NETGEN", &fake);
         let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
         assert!(b64.len() > 40_000_000);
@@ -1231,14 +1221,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn signoff_cancel_kills_active_child_and_cleans_dir() {
-        use std::os::unix::fs::PermissionsExt;
         let _turn = MAGIC_JOBS.lock().unwrap_or_else(|e| e.into_inner());
         let root = std::env::temp_dir().join(format!("latchworks-signoff-cancel-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("pdk-data").join("p").join("tech")).unwrap();
         let fake = root.join("fake-magic");
-        fs::write(&fake, "#!/bin/sh\nsleep 30\n").unwrap();
-        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::write_stand_in(&fake, "#!/bin/sh\nsleep 30\n");
         std::env::set_var("LATCHWORKS_MAGIC", &fake);
 
         let root_c = root.clone();

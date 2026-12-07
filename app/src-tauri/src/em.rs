@@ -212,14 +212,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_job_runs_and_its_output_comes_back() {
-        use std::os::unix::fs::PermissionsExt;
         let _turn = ENV.lock().unwrap_or_else(|e| e.into_inner());
         let root = std::env::temp_dir().join(format!("latchworks-em-run-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         let fake = root.join("fake-fasthenry");
-        fs::write(&fake, "#!/bin/sh\ntest -f \"$1\" || exit 3\nprintf 'Row 1:  n1  to  n2, port name: p1\\nImpedance matrix for frequency = 1e+09 1 x 1\\n      0.893296      +7.04676j \\n' > Zc.mat\necho done\n").unwrap();
-        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::write_stand_in(&fake, "#!/bin/sh\ntest -f \"$1\" || exit 3\nprintf 'Row 1:  n1  to  n2, port name: p1\\nImpedance matrix for frequency = 1e+09 1 x 1\\n      0.893296      +7.04676j \\n' > Zc.mat\necho done\n");
         std::env::set_var("LATCHWORKS_FASTHENRY", &fake);
         let j = job(json!({
             "solver": "fasthenry", "files": [{ "name": "w.inp", "content": ".end\n" }],
@@ -256,14 +254,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_named_job_is_cancelled_with_the_sign_off_jobs() {
-        use std::os::unix::fs::PermissionsExt;
         let _turn = ENV.lock().unwrap_or_else(|e| e.into_inner());
         let root = std::env::temp_dir().join(format!("latchworks-em-cancel-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         let fake = root.join("slow-fasthenry");
-        fs::write(&fake, "#!/bin/sh\nsleep 30\n").unwrap();
-        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::write_stand_in(&fake, "#!/bin/sh\nsleep 30\n");
         std::env::set_var("LATCHWORKS_FASTHENRY", &fake);
         let handle = std::thread::spawn(|| run(None, &job(json!({ "solver": "fasthenry", "job": "em-cancel-job", "files": [], "steps": [{ "tool": "fasthenry", "args": [] }], "outputs": ["Zc.mat"] }))));
         std::thread::sleep(Duration::from_millis(150));
