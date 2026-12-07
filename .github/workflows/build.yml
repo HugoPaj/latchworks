@@ -65,12 +65,26 @@ jobs:
         with:
           path: ~/signoff
           key: signoff-ubuntu-24.04-magic-${{ env.MAGIC_VERSION }}-netgen-${{ env.NETGEN_VERSION }}
+      - name: Cache the KLayout package
+        uses: actions/cache@v4
+        with:
+          path: ~/klayout-deb
+          key: klayout-deb-ubuntu-24-${{ env.KLAYOUT_VERSION }}
       - name: Build prerequisites and KLayout ${{ env.KLAYOUT_VERSION }}
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential m4 csh tcl-dev tk-dev libx11-dev libcairo2-dev
-          curl -fsSL --retry 4 --retry-delay 5 --retry-all-errors -o /tmp/klayout.deb "https://www.klayout.org/downloads/Ubuntu-24/klayout_${KLAYOUT_VERSION}-1_amd64.deb"
-          sudo apt-get install -y /tmp/klayout.deb
+          deb="$HOME/klayout-deb/klayout_${KLAYOUT_VERSION}-1_amd64.deb"
+          if [ ! -s "$deb" ]; then
+            mkdir -p "$HOME/klayout-deb"
+            # klayout.org is at times unreachable from the runners; the ci-mirror release keeps a copy.
+            curl -fsSL --connect-timeout 20 --retry 2 --retry-delay 5 --retry-all-errors -o "$deb" "https://www.klayout.org/downloads/Ubuntu-24/klayout_${KLAYOUT_VERSION}-1_amd64.deb" \
+              || gh release download ci-mirror --repo "$GITHUB_REPOSITORY" --pattern "klayout_${KLAYOUT_VERSION}-1_amd64.deb" --dir "$HOME/klayout-deb" --clobber
+          fi
+          echo "7a9ce3a5001894dc6a4bd61057b7cf8f95e76152e0e754d2c4cf7fa8bcc4ddf0  $deb" | sha256sum -c
+          sudo apt-get install -y "$deb"
           klayout -b -v
       - name: Build Magic ${{ env.MAGIC_VERSION }} and Netgen ${{ env.NETGEN_VERSION }}
         if: steps.signoff-cache.outputs.cache-hit != 'true'

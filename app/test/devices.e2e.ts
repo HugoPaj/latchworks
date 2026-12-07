@@ -7,7 +7,7 @@
 
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { launchBrowser, shotsDir, tempDir } from "./e2e-env.ts";
+import { clickRibbon, launchBrowser, shotsDir, tempDir } from "./e2e-env.ts";
 
 const shots = shotsDir();
 const browser = await launchBrowser();
@@ -37,7 +37,7 @@ async function click(x: number, y: number) {
 }
 /** Clicks a ribbon button, then the sheet, then leaves the placing tool. */
 async function placeFromRibbon(id: string, x: number, y: number) {
-  await page.locator(`[data-tut-id="rb-${id}"]`).click();
+  await clickRibbon(page, "Draw", id);
   await click(x, y);
   await page.keyboard.press("Escape");
 }

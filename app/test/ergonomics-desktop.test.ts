@@ -78,6 +78,13 @@ test("the navigator ranks exact and prefix matches of design names first", () =>
   assert.deepEqual(searchPalette(entries, "pmos").map((e) => e.key), ["part:p2"]);
   assert.deepEqual(searchPalette(entries, "layout design rules").map((e) => e.key), ["command:lay-drc"]);
   assert.deepEqual(searchPalette(entries, "zzz"), []);
+  // A command's short name typed exactly beats shorter labels that only contain the word.
+  const netlists = buildPaletteEntries({ commands: [
+    { id: "export-spice", group: "File", label: "Export SPICE netlist", short: "SPICE" },
+    { id: "netlist", group: "Simulate", label: "View the SPICE netlist and simulator log", short: "Netlist" },
+  ] });
+  assert.equal(searchPalette(netlists, "netlist")[0].key, "command:netlist");
+  assert.equal(searchPalette(netlists, "spice")[0].key, "command:export-spice");
   assert.equal(searchPalette(entries, "", 2).length, 2);
 });
 

@@ -21,12 +21,14 @@ export interface PaletteEntry {
   detail?: string;
   /** A shortcut shown at the right. */
   keys?: string;
+  /** A command's short name (the ribbon's): typing exactly it ranks the command first. */
+  short?: string;
   /** Lower-case text the query words are matched against. */
   text: string;
 }
 
 export interface PaletteSources {
-  commands: readonly { id: string; group: string; label: string; hint?: string; keys?: string }[];
+  commands: readonly { id: string; group: string; label: string; short?: string; hint?: string; keys?: string }[];
   cells?: readonly { id: string; name: string }[];
   openCellId?: string;
   parts?: readonly { id: string; name: string; summary: string }[];
@@ -57,7 +59,7 @@ export function buildPaletteEntries(src: PaletteSources): PaletteEntry[] {
   const out: PaletteEntry[] = [];
   for (const c of src.commands) {
     if (HIDDEN_COMMANDS.has(c.id)) continue;
-    out.push({ kind: "command", key: `command:${c.id}`, ref: c.id, label: c.label, badge: c.group, ...(c.keys ? { keys: c.keys } : {}), text: `${c.group} ${c.label} ${c.hint ?? ""}`.toLowerCase() });
+    out.push({ kind: "command", key: `command:${c.id}`, ref: c.id, label: c.label, badge: c.group, ...(c.keys ? { keys: c.keys } : {}), ...(c.short ? { short: c.short.toLowerCase() } : {}), text: `${c.group} ${c.label} ${c.short ?? ""} ${c.hint ?? ""}`.toLowerCase() });
   }
   for (const c of src.cells ?? []) {
     const open = c.id === src.openCellId;
@@ -88,7 +90,7 @@ export function paletteScore(entry: PaletteEntry, words: readonly string[]): num
   const label = entry.label.toLowerCase();
   const q = words.join(" ");
   let score = 10;
-  if (label === q) score += 100;
+  if (label === q || entry.short === q) score += 100;
   else if (label.startsWith(q)) score += 70;
   else if (new RegExp(`(^|[^a-z0-9])${q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`).test(label)) score += 50;
   else if (label.includes(q)) score += 35;

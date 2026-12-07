@@ -61,7 +61,7 @@ export function Dropdown(props: {
       title={props.tip ? undefined : props.title}
       aria-label={props.ariaLabel}
       data-tut-id={props.tutId}
-      data-footer-items={props.footerItems?.join(",")}
+      data-footer-items={props.footerItems?.join(" ")}
       aria-haspopup="menu"
       aria-expanded={open}
       disabled={props.disabled}

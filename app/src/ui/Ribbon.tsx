@@ -575,6 +575,7 @@ function SourcesFooter({ label }: { label: string }) {
     <Dropdown
       className="rb-foot-btn"
       ariaLabel="All sources"
+      footerItems={items.flatMap(([, ids]) => ids)}
       tip={{ title: "All voltage & current sources", hint: "Place DC, pulse, sine, or piecewise-linear voltage and current sources" }}
       button={<><span>{label}</span><Icon name="down" size={9} /></>}
     >
@@ -583,15 +584,7 @@ function SourcesFooter({ label }: { label: string }) {
           {items.map(([title, ids]) => (
             <div key={title}>
               <p className="menu-title">{title}</p>
-              {ids.map((id) => {
-                const c = command(id);
-                return (
-                  <button key={id} role="menuitem" onClick={() => (c.run(), close())}>
-                    <Icon name={c.icon ?? "dc"} size={18} />
-                    <span className="menu-two"><b>{c.label}</b><small>{c.hint}</small></span>
-                  </button>
-                );
-              })}
+              {ids.map((id) => <CommandMenuItem key={id} id={id} close={close} />)}
             </div>
           ))}
         </>
@@ -607,6 +600,7 @@ function BlocksFooter({ label }: { label: string }) {
     <Dropdown
       className="rb-foot-btn"
       ariaLabel="Insert block"
+      footerItems={["inout", "pwrpin", "gndpin", "noconn", "edit-symbol", "templates"]}
       tip={{ title: "Insert block, special pins & templates", hint: "Place another schematic, imported SPICE .subckt, power/ground pin, symbol editor, or starter template" }}
       button={<><span>{label}</span><Icon name="down" size={9} /></>}
     >
@@ -638,25 +632,9 @@ function BlocksFooter({ label }: { label: string }) {
               </>
             )}
             <p className="menu-title">Special pins</p>
-            {(["inout", "pwrpin", "gndpin", "noconn"] as const).map((id) => {
-              const c = command(id);
-              return (
-                <button key={id} role="menuitem" onClick={() => (c.run(), close())}>
-                  <Icon name={c.icon ?? "pinIn"} size={18} />
-                  <span className="menu-two"><b>{c.label}</b><small>{c.hint}</small></span>
-                </button>
-              );
-            })}
+            {(["inout", "pwrpin", "gndpin", "noconn"] as const).map((id) => <CommandMenuItem key={id} id={id} close={close} />)}
             <p className="menu-title">This cell</p>
-            {(["edit-symbol", "templates"] as const).map((id) => {
-              const c = command(id);
-              return (
-                <button key={id} role="menuitem" onClick={() => (c.run(), close())}>
-                  <Icon name={c.icon ?? "block"} size={18} />
-                  <span className="menu-two"><b>{c.label}</b><small>{c.hint}</small></span>
-                </button>
-              );
-            })}
+            {(["edit-symbol", "templates"] as const).map((id) => <CommandMenuItem key={id} id={id} close={close} />)}
           </div>
         );
       }}

@@ -978,17 +978,22 @@ mod tests {
         std::iter::once("latchworks").chain(list.iter().copied()).map(String::from).collect()
     }
 
+    /// A path as the platform writes it ("/work/amp" is `\work\amp` on Windows).
+    fn native(p: &str) -> Option<String> {
+        Some(Path::new(p).components().collect::<PathBuf>().to_string_lossy().into_owned())
+    }
+
     #[test]
     fn launch_project_comes_from_the_first_positional_argument() {
         let cwd = Path::new("/home/me");
         assert_eq!(launch_project_arg(&args(&[]), cwd), None);
         assert_eq!(launch_project_arg(&args(&["--verbose"]), cwd), None);
         assert_eq!(launch_project_arg(&args(&["mcp", "--project", "/x"]), cwd), None);
-        assert_eq!(launch_project_arg(&args(&["-psn_0_12345", "/work/amp"]), cwd).as_deref(), Some("/work/amp"));
-        assert_eq!(launch_project_arg(&args(&["designs/amp"]), cwd).as_deref(), Some("/home/me/designs/amp"));
-        assert_eq!(launch_project_arg(&args(&["./amp/../lna/"]), cwd).as_deref(), Some("/home/me/lna"));
-        assert_eq!(launch_project_arg(&args(&["/work/amp/project.json"]), cwd).as_deref(), Some("/work/amp"));
-        assert_eq!(launch_project_arg(&args(&["/work/amp/PROJECT.JSON"]), cwd).as_deref(), Some("/work/amp"));
+        assert_eq!(launch_project_arg(&args(&["-psn_0_12345", "/work/amp"]), cwd), native("/work/amp"));
+        assert_eq!(launch_project_arg(&args(&["designs/amp"]), cwd), native("/home/me/designs/amp"));
+        assert_eq!(launch_project_arg(&args(&["./amp/../lna/"]), cwd), native("/home/me/lna"));
+        assert_eq!(launch_project_arg(&args(&["/work/amp/project.json"]), cwd), native("/work/amp"));
+        assert_eq!(launch_project_arg(&args(&["/work/amp/PROJECT.JSON"]), cwd), native("/work/amp"));
     }
 
     #[test]

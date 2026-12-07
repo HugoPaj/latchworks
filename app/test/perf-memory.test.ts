@@ -216,6 +216,18 @@ test("jobs: an answer that does not clone, or a worker that dies, falls back to 
 });
 
 const sky = loadPdk("sky130");
+
+/** A GDSII stream with its BGNLIB and BGNSTR dates blanked: two runs a second apart differ only there. */
+function withoutDates(gds: Uint8Array): Uint8Array {
+  const out = gds.slice();
+  for (let at = 0; at + 4 <= out.length; ) {
+    const len = (out[at] << 8) | out[at + 1];
+    if (len < 4) break;
+    if (out[at + 2] === 0x01 || out[at + 2] === 0x05) out.fill(0, at + 4, at + len);
+    at += len;
+  }
+  return out;
+}
 const tt = SHUTTLE_TEMPLATES.find((t) => t.id === "tinytapeout")!;
 
 test("digital flow: runs without a Worker, and its result crosses a worker intact", async () => {
@@ -234,7 +246,7 @@ test("digital flow: runs without a Worker, and its result crosses a worker intac
   assert.equal(remote.where, "worker");
   const out = await remote.promise;
   assert.ok(out.result.gds instanceof Uint8Array);
-  assert.deepEqual(out.result.gds, local.result.gds, "the same GDSII either way");
+  assert.deepEqual(withoutDates(out.result.gds), withoutDates(local.result.gds), "the same GDSII either way");
   assert.equal(out.precheck.pass, local.precheck.pass);
 
   // A Verilog error comes back as the job's error.
