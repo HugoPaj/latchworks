@@ -8,7 +8,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { chromiumShm, freeMb, pickShm } from "./e2e-env.ts";
+import { chromiumShm, chromiumTemp, freeMb, pickShm } from "./e2e-env.ts";
+
+test("Chromium gets a temporary folder short enough for its singleton socket", () => {
+  const fallback = tmpdir();
+  assert.equal(chromiumTemp("/tmp", fallback), "/tmp");
+  // The folder an agent session was given when Chromium aborted with "Socket path too long".
+  const deep = "/home/someone/.t3/userdata/antigravity-tmp/ac0a3dfd6ddd/run-xzB9P4";
+  assert.equal(chromiumTemp(deep, fallback), fallback);
+  assert.equal(chromiumTemp(deep, join(fallback, "no-such-folder-latchworks")), deep, "kept when there is nothing shorter");
+});
 
 test("Chromium's shared memory goes where there is room, or the test says what to do", () => {
   assert.equal(pickShm(400, 2000, 8000), "tmp", "the temporary folder when it has room");

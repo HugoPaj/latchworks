@@ -73,12 +73,28 @@ export function chromiumShm(need = CHROMIUM_SHM_MB, temp = tmpdir(), shm = "/dev
   return pickShm(need, freeMb(temp), existsSync(shm) ? freeMb(shm) : null, temp, shm);
 }
 
+/** The longest path a Unix socket may have on Linux (sun_path is 108 bytes with its NUL). */
+const SOCKET_PATH_MAX = 107;
+
+/**
+ * The temporary folder to give Chromium. It makes its singleton socket at
+ * `<temp>/org.chromium.Chromium.XXXXXX/SingletonSocket` and aborts at start-up ("Socket path too
+ * long") when that is over the socket limit, as under an agent whose TMPDIR is a deep folder. Such
+ * a folder is swapped for `fallback`.
+ */
+export function chromiumTemp(temp = tmpdir(), fallback = "/tmp"): string {
+  const socket = join(temp, "org.chromium.Chromium.XXXXXX", "SingletonSocket");
+  return socket.length <= SOCKET_PATH_MAX || !existsSync(fallback) ? temp : fallback;
+}
+
 /** Headless Chromium for the browser tests (CHROMIUM picks the program). */
 export async function launchBrowser(): Promise<Browser> {
   const executablePath = process.env.CHROMIUM ?? ["/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome"].find(existsSync);
+  const temp = chromiumTemp();
   // Without this switch Chromium keeps its shared memory in /dev/shm.
-  const ignoreDefaultArgs = chromiumShm() === "dev-shm" ? ["--disable-dev-shm-usage"] : undefined;
-  return chromium.launch({ executablePath, headless: true, ignoreDefaultArgs });
+  const ignoreDefaultArgs = chromiumShm(CHROMIUM_SHM_MB, temp) === "dev-shm" ? ["--disable-dev-shm-usage"] : undefined;
+  const env = temp === tmpdir() ? undefined : { ...process.env, TMPDIR: temp };
+  return chromium.launch({ executablePath, headless: true, ignoreDefaultArgs, env });
 }
 
 /** The value of the app's own drop-down (`<Select>` in src/ui/Select.tsx): its button carries it. */
