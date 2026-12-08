@@ -32,7 +32,7 @@ import {
   type SymmetryConstraint,
 } from "./layout-types.ts";
 import { bboxOf, ceil5, ceilGrid, flattenLayout, grow, refBoxOf, snap, snapGrid } from "./layout-spatial.ts";
-import { Builder, type Column, type Unit } from "./layout-pcell.ts";
+import { type Column, type Unit } from "./layout-pcell.ts";
 import { findPairs, mosSpec, mosStrip, pairOrder, type DiffusionSplit, type MosSpec } from "./layout-mos.ts";
 import { modgenOrder, mosFolded, mosModgen } from "./layout-modgen.ts";
 import { bipolarUnit, capacitorUnit, diffResistorUnit, diodeUnit, wellResistorUnit, junctionDiodeUnit, mimUnit, mosVaractorUnit, pairVaractorUnit, resistorUnit, schottkyUnit, serpentineResistorUnit, slotResistorUnit } from "./layout-passives.ts";

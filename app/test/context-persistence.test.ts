@@ -134,12 +134,30 @@ test("the digital run is kept while the workspace is closed, until reset", async
   const d = await import("../src/ui/digital-bridge.ts");
   d.resetDigitalState();
   assert.equal(d.useDigitalRun.getState().result, null);
-  d.useDigitalRun.setState({ error: "syntax error", rightTab: "precheck" });
+  d.useDigitalRun.setState({ error: "syntax error", dockTab: "precheck" });
   // The workspace unmounts and mounts again: the store is the same.
   assert.equal(d.useDigitalRun.getState().error, "syntax error");
-  assert.equal(d.useDigitalRun.getState().rightTab, "precheck");
+  assert.equal(d.useDigitalRun.getState().dockTab, "precheck");
   d.resetDigitalState();
-  assert.deepEqual(d.useDigitalRun.getState(), { result: null, precheck: null, error: null, rightTab: "summary", nativeResult: null });
+  assert.deepEqual(d.useDigitalRun.getState(), { result: null, precheck: null, error: null, dockTab: "summary", macro: null, localMacros: null, macrosRev: 0, macroBusy: null, hardenJob: null, macroProblem: null, macroLayout: null, macroGds: null, macroLayoutCell: null, macroLayoutLoading: null, macroLayoutProblem: null, macroAutoLoaded: false, canvasView: "preview" });
+});
+
+test("the digital workspace's three panels toggle like the schematic's, and stay as left", async () => {
+  const { panelName, togglePanel } = await import("../src/ui/panel-toggle.ts");
+  const { useDigitalFlow } = await import("../src/ui/digital-bridge.ts");
+  const { useApp } = await import("../src/store.ts");
+  assert.deepEqual([panelName("digital", "left"), panelName("digital", "bottom"), panelName("digital", "right")], ["Files", "Results", "Layout"]);
+  const was = useApp.getState().workspace;
+  useApp.setState({ workspace: "digital" });
+  useDigitalFlow.setState({ leftOpen: true, bottomOpen: true, rightOpen: true });
+  togglePanel("bottom");
+  togglePanel("right");
+  assert.deepEqual([useDigitalFlow.getState().leftOpen, useDigitalFlow.getState().bottomOpen, useDigitalFlow.getState().rightOpen], [true, false, false]);
+  togglePanel("left");
+  togglePanel("bottom");
+  assert.deepEqual([useDigitalFlow.getState().leftOpen, useDigitalFlow.getState().bottomOpen], [false, true]);
+  useDigitalFlow.setState({ leftOpen: true, bottomOpen: true, rightOpen: true });
+  useApp.setState({ workspace: was });
 });
 
 test("layout views are kept per cell and layout, refit when the layout changed a lot", async () => {

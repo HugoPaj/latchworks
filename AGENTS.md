@@ -35,7 +35,7 @@ Node 24 or later runs the TypeScript directly; there is no build step for `core/
 | What | Command |
 |---|---|
 | Unit tests (fast, no simulator) | `npm test` |
-| Install ngspice, PDK models, sign-off decks, plug-ins; measure each transistor's AVt | `npm run setup` |
+| Install ngspice, PDK models, sign-off decks, plug-ins, Yosys (WebAssembly); measure each transistor's AVt | `npm run setup` |
 | Re-measure AVt from the models (`--write` updates `pdks/*/pdk.json`) | `node tools/measure-avt.ts [pdk-id] [--write]` |
 | Re-measure device noise for phase noise (`--write` updates `pdks/*/pdk.json`) | `node tools/measure-noise.ts [pdk-id] [--write]` |
 | Simulator tests on every PDK | `npm run test:engine` |
@@ -67,7 +67,97 @@ node tools/cli.ts diff-layout <projectBefore> <projectAfter> [--cell name] [--in
 node tools/cli.ts em      <projectDir> [--cell name] [--solver openems|palace|fasthenry|rlc] [--fstart GHz] [--fstop GHz] [--points n] [--export-only] [--no-substrate-c] [--out dir] [--json]
 node tools/cli.ts addons  [list|status|install <id>|remove <id>] [--archive file.tar.gz] [--json]
 node tools/cli.ts script  <file.tcl> [--project dir] [--cell name] [--pdk id] [--save] [--json]
+node tools/cli.ts import-macro <projectDir> --dir <macroDir> [--cell name] [--ground net] [--save] [--json]
+node tools/cli.ts harden  <projectDir> [--verilog file.v] [--top name] [--sdc file.sdc] [--clock MHz] [--util 0.55] [--max-layer MET4] [--no-eco] [--isolate-ground [--dnwell-tie net] [--ground net]] [--xspice] [--sdf] [--out dir] [--save] [--json]
 ```
+
+`import-macro` checks a macro hardened elsewhere (`<cell>.gds`, `.lef`, powered `.cdl`, `.lib`,
+optional `.v`) against the project's PDK (`importMacroFolder` in `core/digital-harden-node.ts`,
+over `importHardenedMacro`): exit 1 when refused (a second ground, `--ground` other than the
+macro's, an unpowered CDL, a master the package's CDL lacks), warnings for unqualified cells and
+behavioural-simulation eligibility; `--save` writes `macros/<cell>/` (`writeMacroDir`). `harden`
+runs RTL (`--verilog`, else the Digital workspace's files: `projectHardenInput`, every source in
+`rtl/` with its headers' includes inlined, the `.sdc` files and the top) through `hardenRtl`: `runYosysSynth`
+(`core/yosys-wasm-node.ts` `findYosys`: LATCHWORKS_YOSYS, else the `yosys` WebAssembly add-on, else
+the bundled WebAssembly Yosys, else PATH; the script
+is `buildYosysSynthScript` in `core/yosys-wasm.ts`), `hardenDigitalBlock` and `runYosysEquiv`
+(`buildYosysEquivScript` through the same runner); `--save` writes `macros/<top>/`, `--out` the
+files, SPEF and a report. `--isolate-ground` (with `--dnwell-tie`, `--ground`) puts the macro's
+ground in the package's deep N-well, `--xspice` adds `<top>.xspice.cir`, `--sdf` writes `<top>.sdf`
+into `--out`. It exits 2, saying what to do, when the PDK declares no `layout.stdCells` (SKY130 declares
+`sky130_fd_sc_hd`, IHP SG13G2 `sg13g2_stdcell`, GF180MCU `gf180mcu_fd_sc_mcu7t5v0`), no `layout.stdCells.isolation` for
+`--isolate-ground`, or Yosys is missing. MCP:
+`import_hardened_macro` and `harden_digital_block` (`isolateGround`, `dnwellTie`, `parentGround`,
+`xspice`, `sdf`, `outDir`). The add-on runs Yosys with `-q -l <log>` (YoWASP's linked ABC throws when
+Yosys echoes its log to stdout) and silences the loader's download progress. Tests:
+`test/digital-cli-mcp.test.ts` (a stand-in Yosys; the synthetic library installed as custom packages,
+`installSynthPdks` in `test/digital-fixture.ts`) and `test/digital-yosys-engine.test.ts` (in
+`npm run test:engine`: real Yosys synthesis with and without `maxFanout`, the equivalence proof and a
+mutant, `hardenRtl` and the CLI on it, the hardened GDS read by KLayout and Magic; skipped without
+Yosys unless `LATCHWORKS_YOSYS_REQUIRED=1`). `test/digital-sky130-engine.test.ts` (in `npm run test:engine`)
+runs SKY130's real `sky130_fd_sc_hd`: the Phase 0 row qualification layout of the 66 qualified cells
+clean under Magic DRC, KLayout DRC and Magic + Netgen LVS (`schematicNetlist`: the library's SPICE and
+`layoutStdCellCdl`), a broken copy and a shorted schematic failing, and a hardened counter clean on
+SS/TT/FF STA (setup, hold, recovery, removal) and the three decks, also with its ground isolated; skipped
+without the cells or the tools unless `LATCHWORKS_SIGNOFF_REQUIRED=1`. `test/digital-ihp-engine.test.ts` (in
+`npm run test:engine`) does the same for IHP SG13G2's real `sg13g2_stdcell` on all four of its decks (Magic
+DRC, KLayout DRC, Magic + Netgen LVS, KLayout LVS in the deck's deep mode, `hierarchicalVariables`): the 53
+qualified cells (self-tapped rows; the straps' via stacks over fillers, since the rails are on Metal1 below
+the first routing layer), a broken copy and a miswired schematic failing both DRCs and both LVS decks, a
+hardened counter clean on SS/TT/FF STA and the four decks, and the reset's recovery and removal timed (met
+at a 0.5 ns input delay, refused at 0). `test/digital-gf180-engine.test.ts` (in `npm run test:engine`) does
+the same for GF180MCU's real `gf180mcu_fd_sc_mcu7t5v0` on its two KLayout decks (DRC; LVS in deep mode with
+the antenna cell compared flat, `flatLvsCells`): the 61 qualified cells in rows of end caps with tie fillers
+(`tapCell` under `endcap_and_filltie`, every `tapPitchNm`, also in `buildPowerGrid`), a broken copy and a
+miswired schematic failing, a hardened counter and shift register clean on 3.3 V SS/TT/FF STA and both
+decks, and the reset's recovery and removal (met at a 3 ns input delay, refused at 0); no isolated
+ground (the deck flags a deep N-well around the macro). The built-in DRC measures width on the merged
+metal (a foundry pin stub shorter than the rule, standing on its rail, is part of the rail). The built-in DRC's wide-metal spacing takes a `runLength`
+(`rules.wideSpacing`, IHP's M1.e/Mn.e: only past 1 µm of parallel run). The post-route ECO counts
+recovery, removal and clock-gating violations too: a block that fails them does not harden, and the
+fix names the reset's `set_false_path` or input delay.
+
+A project's macros: `listMacroDirs` / `readMacroViews` / `writeMacroDir` (core/digital-macro-node.ts)
+behind the dev backend's `listMacros`, `readMacro`, `writeMacro`, `importMacro` and `hardenDigital`
+(`macroHandlers` in `tools/dev-backend.ts`, every path through `assertSafeDir` and `macroDir`), and
+`app/src-tauri/src/macros.rs` (`list_macros`, `read_macro`, `write_macro`, `read_macro_source`,
+`harden_digital`; the same canonical hash, checked against `core/digital-macro.ts` in its tests). The
+desktop app imports in the window (`importMacroFromSource` in `app/src/model/macros.ts`) and hardens
+with its bundled MCP executable: `harden_digital` starts `<resources>/mcp/latchworks-mcp --harden`
+(`LATCHWORKS_MCP_EXE` overrides it; `LATCHWORKS_RESOURCES` passed), writes the request
+(`HardenDigitalRequest` with `projectDir`) to its stdin and reads one JSON reply from its stdout
+(`runHardenCommand` / `hardenRequest` in `tools/harden-request.ts`: `hardenRtl`, `macros/<top>/` with
+`save`, everything else on stderr, exit 0 or 1). The dev backend's `hardenDigital` runs
+`node tools/mcp-server.ts --harden` the same way (`runHardenChild`). Both register the run under the
+request's `job` (`signoff::register_run`; `emJobs`), so Cancel in the Foundry tab (`cancelHarden`,
+`cancel([job])`) kills it and the reply says `cancelled`. The Foundry tab names the Yosys that would
+run (`yosysStatusView`: Bundled, Add-on, Custom (`LATCHWORKS_YOSYS`), PATH, or Missing with the fix).
+`readMacro` / `read_macro` take `includeGds` (off by default) to also return `<cell>.gds` as
+`gdsBase64`; opening a macro (its row in the Files panel or the Foundry tab, a finished Harden or
+Import, or a Ready macro when the workspace opens) reads it onto the layout layers
+(`macroLayoutFromGds` in `app/src/model/macros.ts`, over `importGds`) and the Layout panel shows it
+read-only as Foundry, with a Foundry | Preview toggle beside the Instant Preview (`canvasView` in
+`ui/digital-bridge.ts`); GDSII downloads whichever is shown. On a PDK with `layout.stdCells`,
+Harden is the title bar's and the Flow tab's main action and Preview the quick estimate.
+The Digital workspace (`app/src/screens/DigitalWorkspace.tsx`) is laid out like the schematic:
+Files and Macros left (Ctrl+B), the open file in a wide code editor over the results dock (Ctrl+J:
+Summary, Precheck, Foundry, Macro, each tab's sections side by side, `.dg-cols`), the silicon right
+(Ctrl+Shift+B; `leftOpen`, `bottomOpen`, `rightOpen` in `useDigitalFlow`). Its RTL is
+`Project.digital.files` (`app/src/model/digital-files.ts`: safe flat names `.v`, `.sv`, `.vh`,
+`.svh`, `.sdc`; `normalizeDigitalFiles` shows a legacy one-file `source` as one file until it is
+edited; the top module is chosen or detected), saved as `<project>/rtl/<name>` (`toFiles`; project.json
+keeps only `activeFile` and `top`) and read back from there by every backend (`read_project` /
+`rtl_files` in main.rs, `rtlFolderFiles` in `tools/rtl-folder.ts` for the dev backend and the CLI),
+so edits in another editor load (the folder signature includes `rtl/`); a whole-project save removes
+stale ones (`prune_stale_rtl`, `pruneStaleRtl`). The shared document keeps each file its own entry
+(`digital.files`). A harden request takes `verilogFiles` (else `verilog`), `sdc` and `top`;
+the Instant Preview maps one module (`previewSource`). Tests: `app/test/digital-files.test.ts`.
+`Project.macros` holds each
+macro's manifest and placement abstract only (`ProjectMacroRecord`; saved in project.json, a nested
+map in the shared document), and the Foundry tab lists it beside the folder with
+`macroSyncRows` / `evaluateMacroSyncState` (Harden, Import macro, Add to project). Tests:
+`test/dev-backend-macros.test.ts` (including cancelling a harden), `app/test/macros-live.test.ts`,
+`cargo test` (`macros::tests`: a stand-in `--harden` program's JSON round trip, and cancelling a slow one).
 
 Exit codes: 0 success, 1 a check, spec or simulation failed, 2 bad usage or setup.
 
@@ -486,8 +576,8 @@ and density and every foundry deck on one list; the ribbon's DRC, LVS and Densit
 `LayoutInspector.tsx` the Inspect tab. Each right-hand tab is a pane with its actions in a pinned
 footer (DESIGN.md, Panels). The panels are the schematic's cards (`.card`, a `card-head` and the
 body inset as `.si-inset`; `.si-cards` in `silicon.css`): Layers, the canvas with its toolbar, the
-Tcl console and the right-hand panel, each its own card; the split view and the digital workspace
-keep one frame.
+Tcl console and the right-hand panel, each its own card (the digital workspace's Files, code
+editor, results dock and Layout too); the split view keeps one frame.
 
 Interactive routing and editing (pure, in `core/`): `pushViaStack` and `addRouteSegment` put an
 N x M array of cuts under a wide wire (`cutsAcross`, `cutBetween`). `core/layout-router.ts`
@@ -661,9 +751,10 @@ the RLCK model in ngspice when installed; the CLI).
 
 Panel toggles: `app/src/ui/PanelToggles.tsx` is the one global way to show and hide the open
 workspace's left, bottom and right panels: three icons beside the ribbon's command search (the
-pane filled while shown; none in the digital workspace; hidden below 700 px) and Ctrl+B, Ctrl+J
-and Ctrl+Shift+B (schematic: Browser, Results, Properties; layout: Layers, Tcl console, the
-Inspect/Verify/PEX/Export panel; `leftOpen`, `consoleOpen`, `drawerOpen` in `layout-store.ts`).
+pane filled while shown; hidden below 700 px) and Ctrl+B, Ctrl+J and Ctrl+Shift+B (schematic:
+Browser, Results, Properties; layout: Layers, Tcl console, the Inspect/Verify/PEX/Export panel;
+`leftOpen`, `consoleOpen`, `drawerOpen` in `layout-store.ts`; digital: Files, Results, Layout). The
+logic is `app/src/ui/panel-toggle.ts`.
 Each panel keeps only its own close control (×, the results chevron); Q still opens Properties
 and Inspect. Command search also matches a command's `hint`.
 
@@ -755,10 +846,111 @@ tables in the result header's `files`), and `run_physical_tool` (`klayout`, `mag
 `netgen`, `yosys`, `openroad`). `test/harmonic-balance.test.ts` and `cargo test` use
 Xyce's own tables and stand-in binaries; nothing on this machine has run a real Xyce or VACASK.
 
-## On-demand add-ons (openEMS, Xyce)
+## On-demand add-ons (openEMS, Xyce, Yosys WebAssembly)
 
 `core/addons.json` is the catalog (release `addons-v1`; per add-on its version, capabilities,
-licence and one `.tar.gz` per platform pinned by `sha256` and `size`; `null` = not published),
+licence and one `.tar.gz` per platform pinned by `sha256` and `size`; `null` = not published;
+an `any` archive is offered on every computer and looked at before the platform's,
+`addonArchiveFor` / `archive_for`). A `kind: "wasm"` add-on (Yosys, packed by
+`tools/addons/pack-yosys-wasm.sh` from YoWASP's npm release) names a `.wasm` module and a
+JavaScript `entry` in its `tool.json` instead of a program; Node finds them with `wasmAddonInfo` /
+`addonAssetPath` (`core/addons-node.ts`), Rust with `wasm_addon_in`, and the desktop CSP allows
+`'wasm-unsafe-eval'`. Yosys also ships with the app: `npm run setup` fetches `@yowasp/yosys` from npm
+(pinned in `tools/engines.lock.json` and by npm's integrity hash) into `<cache>/engines/yosys-wasm-<version>`
+in the add-on's layout, and `tools/bundle.ts` copies it to `resources/yosys` (its licence to
+`resources/licenses/yosys-license.txt`; LATCHWORKS_REQUIRE_SIGNOFF_TOOLS=1 makes it required) and
+runs `latchworks-mcp --selftest-yosys` on it; `tools/ci-check.ts` runs `latchworks mcp
+--selftest-yosys` on every installed app (no add-on, no LATCHWORKS_YOSYS, the cache moved) and fails
+unless it synthesises from `source: "bundled"`. Lookup order: LATCHWORKS_YOSYS, the add-on, the
+bundled copy, PATH. `bundledWasmAddon` / `bundledYosysInfo` (Node) and
+`BundledRoots` / `bundled_wasm_addon` (Rust, `addons_status` with `source: "bundled"`) find it
+after an installed add-on: `<resources>/yosys`, then `<cache>/engines/yosys-wasm-<version>`, then
+`engines/yosys-wasm`. A WebAssembly add-on's `tool.json` carries `contentSha256`: the SHA-256 of
+sha256sum's lines over every file but tool.json, MANIFEST and LICENSE, sorted by path
+(`wasmContentDigestText`, `wasmContentSha256`, `wasm_content_sha256`, the pack script), so one
+release has one value as an add-on, bundled or cached. A hardened macro's
+`toolchain.yosysAddonSha256` is that hash measured from the files (`yosysToolchainStamp` in
+`core/digital-harden-node.ts`), `native:<version>` for a native Yosys; `sameToolchain` and
+`inferLocalToolchain` (`core/digital-macro.ts`) never match a Yosys that is not a content hash
+(`isPinnedYosys`), so a peer fetches such a macro instead of regenerating it. The MCP
+executable's ESM SEA refuses `import()` of a file (ERR_UNKNOWN_BUILTIN_MODULE), so
+`loadWasmLoader` loads YoWASP's loader there with `createRequire` (no top-level await in it), and
+the executable stamps the app's version (`LATCHWORKS_APP_VERSION`, set by `tools/build-mcp.ts`).
+`test/mcp-executable.test.ts` (Node 26, after setup) builds the executable and hardens a SKY130
+counter through it with the bundled Yosys. The foundry digital flow it serves is planned in
+[docs/digital-foundry-flow.md](docs/digital-foundry-flow.md). Its standard cells: a package's `layout.stdCells`
+(`PdkStdCellConfig`) and `core/digital-stdcell.ts` (pure): `buildStdCellLibrary` over the LEF's
+macros (`parseLefMacros`), `generatePinAccessTable` (up to three mutually legal access patterns
+per cell and orientation, min-area landings, unreachable cells dropped with why, a hash),
+`selectRowPinPatterns` (row DP over abutting cells) and `buildRowQualificationLayout` (Phase 0:
+every cell in every orientation between neighbours, with the tap policy, for the built-in DRC and
+hierarchical `buildSignoffJob`); `test/digital-stdcell.test.ts`.
+Place and route on it: `core/digital-pnr.ts` (pure; no Node, no PDK names, seeded and sorted so the
+same inputs give byte-identical DEF; the entry re-exports `digital-pnr-types.ts` (the design model,
+shared step helpers), `-floorplan.ts`, `-place.ts`, `-cts.ts`, `-timing.ts`, `-repair.ts`, `-io.ts` and
+`-equiv.ts`; the digital modules share `cmp`, `r6`/`r9`, `metalIndex`, `cutsBetween`, `enclosure` and
+`detLn` from `core/digital-util.ts`): `parseYosysJsonNetlist` (Yosys `write_json` to a `StaNetlist`,
+one tie cell per constant), `planFloorplan` (fixed outline or utilisation, pins on tracks clear of
+the straps, nothing above `maxRouteLayer`), `buildPowerGrid` (rails, straps, via stacks, taps or end
+caps by the tap policy), `placeStandardCells` (barycentre attraction with bin-capped recursive
+spreading, `maxBinDensity` 0.75, Abacus legalisation, `selectRowPinPatterns` per row with a flip or a
+one-site spacer on a clash), `synthesizeClockTree` (balanced median-bisection buffer tree, `FIXED`
+trunks within `maxRouteLayer`, each L on the nearest tracks clear of the power grid, the I/O pins, cell
+metal and the tree's other trunks, so the router drops none), `estimateNetRcs` (MST RC from `layout.parasitics`), `repairPreRoute`
+(fanout/cap/slew buffering, then delay cells only where hold slack across SS/TT/FF is under skew
+bound + `holdMargin`, reverted if setup breaks), `insertFillersAndDecaps` / `removeFillersAndDecaps`,
+`emitDef`, `parseDefRoutes`, `emitPoweredCdl`, `checkStructuralEquivalence` (buffers folded,
+physical cells ignored) and `buildYosysEquivScript` (`read_liberty`, `equiv_induct`,
+`equiv_status -assert`); `ecoInsertCells` adds delay chains and antenna diodes to a placed design;
+`test/digital-pnr.test.ts`. Routing: `core/digital-router.ts` (pure; the entry re-exports
+`digital-router-types.ts` (buffers, layers, results, the typed heap, `routerStack`), `-kernel.ts`
+(over `-kernel-grid.ts`, the state and claims, and `-kernel-runs.ts`, the run repairs), `-global.ts`
+and `-design.ts`):
+- `runDetailedRouteKernel` routes on flat typed buffers: a typed-array heap, multi-source A* in
+  each net's corridor and PathFinder until no node is shared.
+- `globalRouteCorridors` computes GCell capacities and the corridors.
+- `routeDesign` routes to `maxRouteLayer`, landing on the chosen access points. It keeps FIXED
+  trunks, straps and rails, patches minimum area, and its `onlyNets` leaves every other net
+  byte-identical.
+- Antenna walls force a hop on another metal; `routeAntennaViolations` lists what is left.
+Hardening: `core/digital-harden.ts` (pure):
+- `extractRoutedNetRcs`;
+- `insertPortAntennaDiodes` (`antennaDiodeCell`);
+- `runBoundedEcoLoop`: at most 3 strictly improving passes of STA at SS/TT/FF plus the antenna
+  check, each rerouting only the touched nets;
+- `assembleHardenedMacro`: GDS, LEF, CDL, Liberty, SPEF and the manifest;
+- `hardenDigitalBlock`, which runs the whole chain.
+Tests: `test/digital-router.test.ts`, with the shared library in `test/digital-fixture.ts`.
+Static timing: `core/digital-sta.ts` (pure; the entry re-exports `digital-sta-types.ts`,
+`digital-sdc.ts` (the SDC reader), `digital-sta-engine.ts` (envelope, graph, generated clocks,
+`runSta`, `insertBuffer`) over `digital-sta-corner.ts` (one corner's propagation, checks, power) and
+`digital-timing-io.ts` (`emitSpef`, `emitSdf`); `test/digital-sta.test.ts`).
+Pro timing: `create_generated_clock` (`-divide_by`, `-multiply_by`, `-invert`,
+`-duty_cycle`; `-edges` refused) with the master's latency up to the target (a divider flop's
+clock-to-Q included, a pin `-source`'s master found by the timer), integrated clock-gating cells
+(Liberty `clock_gating_integrated_cell`, `clock_gate_*_pin`; checks `clock_gating_setup` /
+`clock_gating_hold` on the enable), `clockDerate` with CRPR (`crpr`, `crprNode` on each path) and
+`emitSdf` (SDF 3.0, FF:TT:SS triplets; `HardenResult.sdf`). `sizeGatesForSetup` in
+`core/digital-pnr.ts` upsizes the worst setup path within `driveStrengthFamilies` (run by
+`repairPreRoute` before hold; `sizeForSetup: false` turns it off), and
+`checkStructuralEquivalence` accepts such a resize when given the Liberty.
+Tests: `test/digital-pro-timing.test.ts`.
+Isolated ground and co-simulation: a package's `layout.stdCells.isolation` (`PdkIsolationConfig`:
+the deep N-well's and isolated P-well's GDS layers, enclosure, N-well ring width and overlap, tie net,
+an optional substrate ring) lets `hardenDigitalBlock` / `buildHardenedLayout` take `isolateGround`
+(`resolveIsolation`, refused with what to do on a package without it): the deep N-well and P-well
+are `LayoutCell.extraGds` (boxes on a GDS layer the layout model has no name for; `cellToGds`
+writes them, `flattenLayout` carries them up), the N-well ring with its N+ tap ring is joined to the
+supply strap, the outline, LEF, CDL, Liberty and halo grow with the rings, and the manifest records
+`isolatedGround`, which `macroGroundDomainProblem` / `importHardenedMacro` accept as the one way a
+macro's ground may differ from the parent's. `core/digital-cosim.ts` (pure) compiles a mapped
+`StaNetlist` with its Liberty into one ngspice XSPICE `.subckt` (`emitXspiceDigitalSubckt`: `adc_bridge`
+/ `dac_bridge` on the ports, ratiometric with `supplyPorts`; native gates or `d_lut` from each
+cell's `function` through `parseLibertyBool` / `evalLibertyBool` / `libertyTruthTable`; `d_dff` and
+`d_dlatch` from `ff` / `latch`, clock gates as a latch and a gate, tie cells as pull-ups; physical
+cells left out, anything else refused); `hardenDigitalBlock` with `xspice` writes it as
+`files.xspice` / `xspiceModelFile` (`checkMacroXspiceModel`; not in the content hash). Tests:
+`test/digital-cosim-isolation.test.ts` (the ngspice runs skip without ngspice).
 read by `core/addons.ts` (pure: `addonSource`, `checkAddonArchive`, `safeEntryPath`,
 `safeLinkTarget`, `AddonStatus`), `core/addons-node.ts` (`listAddons`, `installAddon`,
 `removeAddon`, `addonLaunch`, `untarSafe`) and `app/src-tauri/src/addons.rs` (`include_str!`;
@@ -780,7 +972,7 @@ release, never over the old one. Tests: `test/addons.test.ts` (stand-in fetch, n
 
 ## MCP server
 
-`tools/mcp-server.ts` (stdio) exposes 32 tools to MCP clients, with strict single-type JSON
+`tools/mcp-server.ts` (stdio) exposes 34 tools to MCP clients, with strict single-type JSON
 Schemas and metadata defined in `tools/mcp-schemas.ts` (and `outDir` path containment
 enforced by `resolveOutDir` in `tools/mcp-core.ts` / `safeExportPath`). `mcp-server.ts`
 creates the server and runs the command line, and re-exports the public API; the rest is split

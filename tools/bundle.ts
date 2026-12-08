@@ -1,17 +1,18 @@
 // Assembles everything the desktop app ships with into app/src-tauri/resources:
 // the simulator, every PDK package with its model files and compiled plug-ins, the sign-off
 // programs (KLayout, Magic, Netgen: signoff/, and FastHenry beside them when the setup cache has
-// it), the self-test circuits, sign-off jobs and EM jobs, the licence notices and the MCP server
+// it), Yosys as WebAssembly (yosys/, from the setup cache's engines/yosys-wasm-<version>), the self-test circuits, sign-off jobs and EM jobs, the licence notices and the MCP server
 // as one executable (tools/build-mcp.ts).
 // Run `npm run setup` and `cd app && npm ci` first.
 //
-// LATCHWORKS_REQUIRE_SIGNOFF_TOOLS=1 makes a missing sign-off tool an error (CI); on macOS
+// LATCHWORKS_REQUIRE_SIGNOFF_TOOLS=1 makes a missing sign-off tool or Yosys an error (CI); on macOS
 // APPLE_SIGNING_IDENTITY (default "-", ad hoc) signs every bundled program and library.
 //
 //   node tools/bundle.ts
 
 import { spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { buildNetlist, type Circuit } from "../core/netlist.ts";
 import { checkInstalled, findNgspice } from "../core/ngspice.ts";
@@ -25,6 +26,7 @@ import { toCircuit } from "../core/model/circuit.ts";
 import type { Project } from "../core/model/types.ts";
 import { inverterCell } from "../app/src/model/examples.ts";
 import { buildMcpExecutable } from "./build-mcp.ts";
+import { bundledWasmAddon, wasmContentSha256 } from "../core/addons-node.ts";
 
 // Read engines and PDK data from the setup cache, never from a previous bundle.
 delete process.env.LATCHWORKS_RESOURCES;
@@ -120,6 +122,27 @@ if (signoffSrc && missingTools.length < BUNDLED_TOOLS.length) {
   }
 }
 
+// ---------- Yosys (WebAssembly) ----------
+
+// The foundry digital flow synthesises with it in the app's window, the CLI and the MCP server's
+// executable (core/yosys-wasm-node.ts finds it as <resources>/yosys after an installed add-on).
+const yosysSrc = bundledWasmAddon("yosys", { resources: null });
+if (!yosysSrc) {
+  const msg = `Yosys (WebAssembly) is not in the setup cache (${join(cacheRoot(), "engines", "yosys-wasm-<version>")}): run \`npm run setup\`. This build will harden Verilog only with the Yosys add-on or a Yosys the user installs.`;
+  if (process.env.LATCHWORKS_REQUIRE_SIGNOFF_TOOLS) throw new Error(msg);
+  console.warn(msg);
+} else {
+  const content = wasmContentSha256(yosysSrc.dir);
+  if (yosysSrc.contentSha256 !== content) throw new Error(`The cached Yosys in ${yosysSrc.dir} has content SHA-256 ${content}, but its tool.json says ${yosysSrc.contentSha256}: its files changed. Delete the folder and run \`npm run setup\` again.`);
+  const yosysOut = join(out, "yosys");
+  cpSync(yosysSrc.dir, yosysOut, { recursive: true });
+  mkdirSync(join(out, "licenses"), { recursive: true });
+  cpSync(join(yosysSrc.dir, "LICENSE"), join(out, "licenses", "yosys-license.txt"));
+  const copied = wasmContentSha256(yosysOut);
+  if (copied !== content) throw new Error(`The bundled Yosys's content SHA-256 is ${copied}, not ${content}.`);
+  console.log(`yosys: ${yosysSrc.version} (WebAssembly, content SHA-256 ${content})`);
+}
+
 // ---------- PDK packages ----------
 
 const nand2 = JSON.parse(readFileSync(join(root, "examples", "nand2.circuit.json"), "utf8")) as Circuit;
@@ -174,7 +197,28 @@ cpSync(join(root, "LICENSE"), join(out, "licenses", "LICENSE"));
 
 // ---------- MCP server ----------
 
-await buildMcpExecutable(join(out, "mcp", process.platform === "win32" ? "latchworks-mcp.exe" : "latchworks-mcp"));
+const mcpExe = await buildMcpExecutable(join(out, "mcp", process.platform === "win32" ? "latchworks-mcp.exe" : "latchworks-mcp"));
+
+// The bundled Yosys runs from inside the executable (its loader comes from resources/yosys, not
+// the executable's own bundle), found before any add-on or Yosys of this computer.
+if (yosysSrc) {
+  const noAddons = mkdtempSync(join(tmpdir(), "latchworks-no-addons-"));
+  try {
+    const env: NodeJS.ProcessEnv = { ...process.env, LATCHWORKS_RESOURCES: out, LATCHWORKS_ADDONS: noAddons };
+    delete env.LATCHWORKS_YOSYS;
+    const r = spawnSync(mcpExe, ["--selftest-yosys"], { encoding: "utf8", env, timeout: 300_000 });
+    let got: { ok?: boolean; source?: string; dir?: string; contentSha256?: string; engine?: string; error?: string } = {};
+    try {
+      got = JSON.parse(r.stdout);
+    } catch {
+      // reported below
+    }
+    if (r.status !== 0 || !got.ok || got.source !== "bundled" || resolve(got.dir ?? "") !== resolve(out, "yosys")) throw new Error(`The MCP server executable could not synthesise with the bundled Yosys (exit ${r.status}): ${got.error ?? (r.stderr || r.stdout || r.error?.message)}`);
+    console.log(`mcp: ${got.engine} synthesises from inside the executable (content SHA-256 ${got.contentSha256})`);
+  } finally {
+    rmSync(noAddons, { recursive: true, force: true });
+  }
+}
 
 function size(dir: string): number {
   let n = 0;

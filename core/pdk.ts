@@ -1,6 +1,8 @@
 // PDK package: types and loader. See docs/pdk-package-format.md.
 // Nothing outside a package may name a specific PDK, device or model file.
 
+import type { LayerName } from "./layout-types.ts";
+
 export interface PdkParam {
   label: string;
   unit: string;
@@ -280,11 +282,15 @@ export interface PdkLayerSpacingRule {
   note: string;
 }
 
-/** A larger spacing next to a wide wire: to any shape of `layer` from one wider than `width` in both directions (nm). */
+/**
+ * A larger spacing next to a wide wire: to any shape of `layer` from one wider than `width` in both
+ * directions (nm); with `runLength`, only where the two run side by side for more than that (nm).
+ */
 export interface PdkWideSpacingRule {
   layer: string;
   width: number;
   value: number;
+  runLength?: number;
   note: string;
 }
 
@@ -763,6 +769,13 @@ export interface PdkSignoffTool {
    * schematic tie of the same class has its area within 1 %, whatever the ring's arrangement.
    */
   mergedTies?: string[];
+  /**
+   * KLayout: variables that replace those of `variables` when the layout keeps standard cells or
+   * hardened macros whole for transistor-level LVS (`hierarchicalLvsStructures`): a deck's
+   * hierarchical run mode, so the foundry cells' own pin labels stay in their cells instead of
+   * naming the top cell's nets (which a strict port check then flags).
+   */
+  hierarchicalVariables?: Record<string, string>;
 }
 
 export interface PdkLayout {
@@ -875,6 +888,114 @@ export interface PdkLayout {
    * layer into them (`core/density.ts`, `core/fill.ts`). Fractions 0..1, distances nm.
    */
   density?: Record<string, PdkDensityRule>;
+  /**
+   * The foundry's standard-cell library for the digital flow (`core/digital-stdcell.ts`): its
+   * site, the pin-access and routing stack, the power grid, the tap/fill/tie cells and the files.
+   * Absent: the package offers no foundry digital flow.
+   */
+  stdCells?: PdkStdCellConfig;
+}
+
+/** One routing layer of the standard-cell flow: preferred direction and track grid, nm. */
+export interface PdkStdCellRouteLayer {
+  layer: LayerName;
+  direction: "H" | "V";
+  pitch: number;
+  width: number;
+  /** First track's distance from the die origin (default half a pitch). */
+  offset?: number;
+}
+
+/** A package's standard-cell library (`layout.stdCells`). Lengths in nm; files below the installed `tech` folder. */
+export interface PdkStdCellConfig {
+  libraryName: string;
+  /** The placement site (LEF SITE): every cell is a whole number of sites wide and one site high. */
+  site: { name: string; width: number; height: number };
+  /** The bottom metal the cells' signal pins are drawn on (local interconnect or the lowest metal). */
+  pinAccessLayer: LayerName;
+  /** The cut from the pin-access layer up to the first routing layer. */
+  accessViaLayer: LayerName;
+  /** The first layer the detailed router sees. */
+  firstRouteLayer: LayerName;
+  routeLayers: PdkStdCellRouteLayer[];
+  /** The highest layer a macro routes on unless asked otherwise. */
+  defaultMaxRouteLayer: LayerName;
+  powerGrid: {
+    railLayer: LayerName;
+    railWidth: number;
+    strapLayers: LayerName[];
+    strapWidth: number;
+    strapPitch: number;
+    vddName: string;
+    vssName: string;
+    /** The cells' bulk pins, tied to the supply and ground in Phase 1 (one ground domain). */
+    bulkVddName?: string;
+    bulkVssName?: string;
+  };
+  /** How rows are tied to the wells: tap cells every `tapPitchNm`, end caps with tie fillers, or cells that tie themselves. */
+  tapPolicy: "periodic" | "endcap_and_filltie" | "self_tapped";
+  /** The tap cell (`periodic`), or the tie filler placed between an end-capped row's ends (`endcap_and_filltie`). */
+  tapCell?: string;
+  /** The largest distance between two taps (or tie fillers, an end cap counting as one) along a row. */
+  tapPitchNm?: number;
+  endcapLeft?: string;
+  endcapRight?: string;
+  fillCells: string[];
+  decapCells: string[];
+  tieHiCell?: string;
+  tieLoCell?: string;
+  /** The tie cells' output pins, when a cell has more than one (one cell with both a high and a low output). */
+  tieHiPort?: string;
+  tieLoPort?: string;
+  antennaDiodeCell?: string;
+  delayCells: string[];
+  clockBufferCells: string[];
+  bufferCells: string[];
+  /** How far another macro's N-well keeps from the macro's outline. */
+  nwellHaloNm: number;
+  /** Liberty file per timing corner. */
+  corners: { ss: string; tt: string; ff: string };
+  lef: { tech: string; cells: string };
+  /** The cells' GDS, subset to the library's cells. */
+  gds: string;
+  /** The whole library's CDL (transistor-level subcircuits, for hierarchical LVS). */
+  cdl: string;
+  /** Cells qualified in row context with the foundry decks (Phase 0); the rest warn. */
+  qualifiedCells: string[];
+  /**
+   * Cells LVS compares flat, opened into the cell that places them instead of kept whole: cells
+   * whose only devices are well diodes (an antenna diode on the N-well and P-well), which a
+   * hierarchical KLayout extraction puts where the wells' nets are formed, in the parent.
+   */
+  flatLvsCells?: string[];
+  /** The `PinAccessTable.hash` the package's qualification produced. */
+  pinAccessTableHash?: string;
+  /**
+   * Deep-N-well isolation of a macro's ground (`hardenDigitalBlock` with `isolateGround`): the
+   * macro's P-well sits in a pocket over deep N-well sealed by an N-well ring, so its ground may
+   * differ from the parent's. Absent: the package offers no isolated digital ground.
+   */
+  isolation?: PdkIsolationConfig;
+}
+
+/** How a package isolates a digital macro's P-well from the substrate (lengths nm). */
+export interface PdkIsolationConfig {
+  /** The deep N-well's GDS layer and datatype. */
+  dnwellGds: [number, number];
+  /** An isolated P-well marker (LVPWELL, PWELL in DNW), when the process draws one. */
+  pwellGds?: [number, number];
+  /** How far the deep N-well reaches past the macro's core outline. */
+  dnwellEnclosureNm: number;
+  /** Width of the N-well ring that seals the deep N-well's edge (grown to fit its tap ring when narrower). */
+  nwellRingWidthNm: number;
+  /** How far the N-well ring reaches inside the deep N-well's edge. */
+  nwellRingOverlapNm: number;
+  /** The net the N-well ring is tied to (default: the macro's supply). */
+  tieNet?: string;
+  /** Width of an optional substrate (P+) guard ring outside the N-well ring, tied to the parent's ground. */
+  outerSubRingWidthNm?: number;
+  /** The deep N-well's spacing to another block's N-well: the macro's N-well halo is grown to keep it. */
+  dnwellSpacingNm?: number;
 }
 
 /** One layer's density window rule and the fill the foundry allows on it. */

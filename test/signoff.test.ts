@@ -15,7 +15,7 @@ import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
 import type { Pdk } from "../core/pdk.ts";
 import { extractParasiticSubckt } from "../core/pex.ts";
 import { runSignoffJob } from "../core/physical-tools.ts";
-import { buildSignoffJob, klayoutLvsSchematicNetlist, parseKlayoutLvsReport, parseKlayoutReport, parseNetgenReport, readSignoffRun, signoffChecks, signoffCoverageNote, unprovenDevices, type SignoffJob, type SignoffRun } from "../core/signoff.ts";
+import { buildSignoffJob, flatLvsStructures, inlineSubcktInstances, klayoutLvsSchematicNetlist, parseKlayoutLvsReport, parseKlayoutReport, parseNetgenReport, readSignoffRun, signoffChecks, signoffCoverageNote, unprovenDevices, type SignoffJob, type SignoffRun } from "../core/signoff.ts";
 import { inverterCell } from "../app/src/model/examples.ts";
 import { toCircuit } from "../core/model/circuit.ts";
 import type { Project } from "../core/model/types.ts";
@@ -230,6 +230,14 @@ test("KLayout LVS database: a match, and a resized device named in plain words",
   assert.deepEqual(parseKlayoutLvsReport("#%lvsdb-klayout\nJ(\n)\n").done, false, "a database without a comparison is not a result");
 });
 
+test("KLayout LVS database in deep mode (captured from IHP's deck on a hardened block): placed-cell pairs are not circuit results; a miswired cell is named", () => {
+  const good = parseKlayoutLvsReport(fixture("klayout-lvs-deep-match.lvsdb"));
+  assert.deepEqual([good.done, good.clean, good.findings.length], [true, true, 0]);
+  const bad = parseKlayoutLvsReport(fixture("klayout-lvs-deep-miswired.lvsdb"));
+  assert.deepEqual([bad.done, bad.clean], [true, false]);
+  assert.ok(bad.findings.some((f) => /^1 placed cell is wired differently from the schematic's\.$/.test(f.message)), bad.findings.map((f) => f.message).join(" | "));
+});
+
 test("KLayout LVS: transistors are written as the elements the deck reads, everything else is unchanged", () => {
   const pdk = loadPdk("gf180mcu");
   const { circuit, layout } = inverter(pdk);
@@ -362,4 +370,39 @@ test("the layout engine and the sign-off core name no PDK, tool deck or layer of
     const text = readFileSync(new URL(`../${f}`, import.meta.url), "utf8");
     assert.ok(!/sky130|gf180|sg13g2|ihp-|licon|mcon\b|GatPoly|nsdm|psdm/i.test(text), `${f} is PDK-agnostic`);
   }
+});
+
+test("a cell compared flat: its calls are opened up into its elements and its definition goes, so the deck flattens its layout cell too", () => {
+  const text = [
+    ".SUBCKT ant I VDD VNW VPW VSS",
+    "* the diodes",
+    "D0 VPW I np_5p0 area=1p",
+    "+ pj=4u",
+    "D1 I VNW pn_5p0 area=1p pj=4u",
+    ".ENDS",
+    ".SUBCKT inv I ZN VDD VSS",
+    "X0 ZN I VSS VSS nfet_05v0 w=1u l=0.6u",
+    ".ENDS",
+    "XA1 a VDD VDD 0 0 ant",
+    "XU1 a y VDD 0 inv",
+  ].join("\n");
+  const out = inlineSubcktInstances(text, ["ANT"]);
+  assert.doesNotMatch(out, /\.SUBCKT ant/i, "the definition goes");
+  assert.match(out, /^D0_XA1 0 a np_5p0 area=1p pj=4u$/m, "pins mapped to the call's nets; the continuation joined");
+  assert.match(out, /^D1_XA1 a VDD pn_5p0 area=1p pj=4u$/m);
+  assert.doesNotMatch(out, /^XA1 /m);
+  // other cells and their calls are untouched; an M/X line maps only its nets, internal nets take the call's name
+  assert.match(out, /^\.SUBCKT inv I ZN VDD VSS$/m);
+  assert.match(out, /^XU1 a y VDD 0 inv$/m);
+  const mos = inlineSubcktInstances(text, ["inv"]);
+  assert.match(mos, /^X0_XU1 y a 0 0 nfet_05v0 w=1u l=0\.6u$/m);
+  const internal = inlineSubcktInstances(".SUBCKT buf A Z\nX0 n A 0 0 nfet\nX1 Z n 0 0 nfet\n.ENDS\nXB in out buf", ["buf"]);
+  assert.match(internal, /^X0_XB XB_n in 0 0 nfet$/m);
+  assert.match(internal, /^X1_XB out XB_n 0 0 nfet$/m, "ground stays the one ground");
+  assert.match(inlineSubcktInstances(".GLOBAL vdd!\n.SUBCKT t A\nR0 A vdd! 1k\n.ENDS\nXT a t", ["t"]), /^R0_XT a vdd! 1k$/m, "a .global net keeps its name");
+  assert.equal(inlineSubcktInstances(text, ["missing"]), text, "nothing named: unchanged");
+  // which cells a layout compares flat: foundry structures marked so, not drawn ones
+  const cell = (name: string, foundry: Record<string, unknown>) => ({ name, shapes: [], foundry: { structure: name, ...foundry } });
+  const layout = { name: "top", shapes: [], refs: [], library: { a: cell("ant", { hierarchicalLvs: false }), b: cell("inv", { hierarchicalLvs: true }), c: cell("seal", { hierarchicalLvs: false, drawn: true }) } } as unknown as LayoutCell;
+  assert.deepEqual(flatLvsStructures(layout), ["ant"]);
 });

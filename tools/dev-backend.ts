@@ -1,7 +1,7 @@
 // Development stand-in for the Rust backend, so the UI can run in a plain browser.
 // Same operations as app/src-tauri, implemented with the Node engine code.
 
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -16,6 +16,7 @@ import { deleteCustomPdk, isBundledPdk, listPdkIds, loadPdk, saveCustomPdk, tech
 import {
   detectPhysicalTools,
   detectTool,
+  OPENROAD_NOT_CONFIGURED,
   PHYSICAL_TOOLS,
   detectEmTools,
   runEmJob,
@@ -28,6 +29,11 @@ import { columnsFrame, failureFrame, resultFrame } from "../core/results-node.ts
 import { listSimulators, runOnEngine, SIMULATOR_ENGINES, type Plot, type SimulatorEngine } from "../core/simulators.ts";
 import { EAGER_BYTES, encodeFrame, type FrameColumn, type ResultHeader } from "../core/wire.ts";
 import { agentHandlers, changedBehindOurBack, hostRelay, seen, subscribe } from "./dev-agent-link.ts";
+import { importMacroFolder } from "../core/digital-harden-node.ts";
+import { listMacroDirs, macroDir, readMacroViews, writeMacroDir } from "../core/digital-macro-node.ts";
+import { macroManifestProblem, projectMacroEntry, type MacroFiles, type MacroManifest } from "../core/digital-macro.ts";
+import { pruneStaleRtl, rtlFolderFiles } from "./rtl-folder.ts";
+import { RTL_DIR } from "../app/src/model/digital-files.ts";
 
 // LATCHWORKS_API_PORT lets several checkouts run their own servers side by side.
 const port = Number(process.env.LATCHWORKS_API_PORT ?? 5174);
@@ -154,6 +160,8 @@ function executePhysicalTool(args: {
     throw new Error(`Unknown physical tool action "${String(args.action)}". Choose one of: drc, lvs, pex, synth.`);
   }
   const info = detectTool(tool);
+  // There is no OpenROAD flow behind this action yet: say so rather than report a check that never ran.
+  if (tool === "openroad") return { ok: false, tool, available: info.available, findings: [], log: OPENROAD_NOT_CONFIGURED };
   if (!info.available) {
     return {
       ok: false,
@@ -164,7 +172,6 @@ function executePhysicalTool(args: {
     };
   }
   const safeCell = String(args.cellName || "cell").replace(/[^A-Za-z0-9_.-]/g, "_").replace(/^-+/, "_") || "cell";
-  const safePdk = String(args.pdkId || "unknown").replace(/[^A-Za-z0-9_.-]/g, "_") || "unknown";
   const dir = mkdtempSync(join(tmpdir(), `latchworks-${tool}-${action}-`));
   try {
     const gdsFile = join(dir, `${safeCell}.gds`);
@@ -234,9 +241,6 @@ function executePhysicalTool(args: {
       cliArgs = ["-s", "synth.ys"];
       artifactFiles["netlist.json"] = join(dir, `${safeCell}_netlist.json`);
       artifactFiles["synth.v"] = join(dir, `${safeCell}_synth.v`);
-    } else if (tool === "openroad" && action === "synth") {
-      writeFileSync(join(dir, "run.tcl"), `puts {OpenROAD check for ${safeCell} (${safePdk})}\nexit 0\n`, "utf8");
-      cliArgs = ["-exit", "run.tcl"];
     } else {
       return {
         ok: false,
@@ -540,6 +544,139 @@ function runHandlers(): Record<string, Handler> {
 }
 
 /** Where crash-recovery snapshots are kept; LATCHWORKS_RECOVERY_DIR moves it (tests). */
+// ---------- hardened macros: macros/<cell>/ of a project (core/digital-macro-node.ts) ----------
+// Mirrors app/src-tauri/src/macros.rs; importing and hardening run the Node flow
+// (core/digital-harden-node.ts), which the desktop app does not run in-process.
+
+const MACRO_FILE = /^[A-Za-z0-9_$][A-Za-z0-9_.$-]*$/;
+
+/** A macro's files from `{ name: { text } | { base64 } }`, each name plain (no folder, no "..") and the manifest's own. */
+function macroFilesFrom(cellName: string, raw: unknown): { manifest: MacroManifest; files: MacroFiles; spef?: string; sdf?: string } {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Give the macro's files as { name: { text } or { base64 } }.");
+  const get = new Map<string, { text?: string; base64?: string }>();
+  for (const [name, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!MACRO_FILE.test(name) || name.includes("..")) throw new Error(`Refusing macro file name "${name}": give plain file names inside macros/${cellName}/.`);
+    get.set(name, (v ?? {}) as { text?: string; base64?: string });
+  }
+  const text = (name: string, required: boolean) => {
+    const f = get.get(name);
+    if (!f) {
+      if (required) throw new Error(`The macro ${cellName} has no ${name}. Give its GDS, LEF, CDL, Liberty and macro.json.`);
+      return undefined;
+    }
+    if (typeof f.text === "string") return f.text;
+    if (typeof f.base64 === "string") return Buffer.from(f.base64, "base64").toString("utf8");
+    throw new Error(`${name} has neither text nor base64.`);
+  };
+  const gdsFile = get.get(`${cellName}.gds`);
+  if (!gdsFile || typeof gdsFile.base64 !== "string") throw new Error(`The macro ${cellName} has no ${cellName}.gds (as base64). Give its GDS.`);
+  let manifest: MacroManifest;
+  try {
+    manifest = JSON.parse(text("macro.json", true)!);
+  } catch (e) {
+    throw new Error(`macro.json is not valid JSON (${(e as Error).message}). Import or harden the macro again.`);
+  }
+  const problem = macroManifestProblem(manifest);
+  if (problem) throw new Error(problem);
+  if (manifest.cellName !== cellName) throw new Error(`macro.json describes ${manifest.cellName}, not ${cellName}. Save it under macros/${manifest.cellName}/.`);
+  const files: MacroFiles = { gds: new Uint8Array(Buffer.from(gdsFile.base64, "base64")), lef: text(`${cellName}.lef`, true)!, cdl: text(`${cellName}.cdl`, true)!, lib: text(`${cellName}.lib`, true)! };
+  if (manifest.behavioralVerilogFile) files.verilog = text(manifest.behavioralVerilogFile, false);
+  if (manifest.xspiceModelFile) files.xspice = text(manifest.xspiceModelFile, false);
+  return { manifest, files, spef: text(`${cellName}.spef`, false), sdf: text(`${cellName}.sdf`, false) };
+}
+
+const cellNameArg = (cellName: unknown): string => {
+  if (typeof cellName !== "string") throw new Error("Give the macro's cell name.");
+  return cellName;
+};
+
+export const HARDEN_CANCELLED = { ok: false, cancelled: true, step: "cancelled", error: "Hardening was cancelled.", fix: "Harden again when you are ready." } as const;
+
+/** Runs `node tools/mcp-server.ts --harden` on one request; the signal kills it. */
+export function runHardenChild(request: Record<string, unknown>, signal?: AbortSignal): Promise<Record<string, unknown>> {
+  return new Promise((done) => {
+    if (signal?.aborted) return done({ ...HARDEN_CANCELLED });
+    const child = spawn(process.execPath, [join(import.meta.dirname, "mcp-server.ts"), "--harden"], { stdio: ["pipe", "pipe", "pipe"] });
+    let out = "", err = "", stopped = false;
+    const onAbort = () => {
+      stopped = true;
+      child.kill();
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    child.stdout.on("data", (d) => (out += d));
+    child.stderr.on("data", (d) => (err = (err + d).slice(-20_000)));
+    child.stdin.on("error", () => {});
+    child.on("error", (e) => done({ ok: false, step: "backend", error: `Could not start the hardening run: ${e.message}`, fix: "Check Node can run tools/mcp-server.ts, then harden again." }));
+    child.on("close", (code) => {
+      signal?.removeEventListener("abort", onAbort);
+      if (stopped) return done({ ...HARDEN_CANCELLED });
+      try {
+        done(JSON.parse(out.trim().split("\n").pop() ?? ""));
+      } catch {
+        done({ ok: false, step: "backend", error: `The hardening run stopped (exit ${code}) without a result.`, fix: "Harden again; if it keeps failing, run node tools/cli.ts harden <project> to see why.", logTail: err.split("\n").slice(-20).join("\n") });
+      }
+    });
+    child.stdin.end(JSON.stringify(request));
+  });
+}
+
+export function macroHandlers(): Record<string, Handler> {
+  return {
+    listMacros: ({ dir }) => listMacroDirs(assertSafeDir(dir)),
+    readMacro: ({ dir, cellName, includeGds }) => {
+      const root = assertSafeDir(dir);
+      return readMacroViews(root, cellNameArg(cellName), { includeGds: includeGds === true });
+    },
+    writeMacro: ({ dir, cellName, files }) => {
+      const root = assertSafeDir(dir);
+      const name = cellNameArg(cellName);
+      macroDir(root, name);
+      const f = macroFilesFrom(name, files);
+      return { dir: writeMacroDir(root, f.manifest, f.files, { ...(f.spef !== undefined ? { spef: f.spef } : {}), ...(f.sdf !== undefined ? { sdf: f.sdf } : {}) }) };
+    },
+    /** Reads a macro hardened elsewhere from `source`, checks it against the package, and (with `save`) writes macros/<cell>/. */
+    importMacro: ({ dir, source, pdkId, cell, parentGroundNet, save }) => {
+      const root = assertSafeDir(dir);
+      const from = assertSafeDir(source);
+      if (cell !== undefined && cell !== null && cell !== "") macroDir(root, String(cell));
+      let pdk: LoadedPdk;
+      try {
+        pdk = loadPdk(String(pdkId ?? ""));
+      } catch (e) {
+        return { ok: false, error: (e as Error).message, fix: "Open the project with a PDK this computer has installed, then import again." };
+      }
+      let r: ReturnType<typeof importMacroFolder>;
+      try {
+        r = importMacroFolder(from, pdk, { ...(cell ? { cell: String(cell) } : {}), ...(parentGroundNet ? { parentGroundNet: String(parentGroundNet) } : {}) });
+      } catch (e) {
+        return { ok: false, error: (e as Error).message, fix: "Pick the folder holding the macro's GDS, LEF, CDL and Liberty, then import again." };
+      }
+      if (!r.ok) return { ok: false, error: r.error, fix: r.fix };
+      macroDir(root, r.manifest.cellName);
+      const saved = save === false ? null : writeMacroDir(root, r.manifest, r.files);
+      return { ok: true, manifest: r.manifest, entry: projectMacroEntry(r.manifest, r.lef), warnings: r.warnings, notes: r.notes, saved };
+    },
+    /**
+     * RTL to a hardened macro on the package's own standard cells, in a child `mcp-server.ts --harden`
+     * (tools/harden-request.ts, as the desktop app runs its bundled executable), so `cancel` with the
+     * request's `job` kills it; with `save` (the default), macros/<top>/ with its SPEF.
+     */
+    hardenDigital: async (req) => {
+      const { job, dir, ...rest } = (req ?? {}) as Record<string, unknown>;
+      const root = assertSafeDir(dir);
+      const name = typeof job === "string" && job ? job : null;
+      const stop = new AbortController();
+      if (name && stoppedEarly.delete(name)) stop.abort();
+      if (name) emJobs.set(name, stop);
+      try {
+        return await runHardenChild({ ...rest, projectDir: root }, stop.signal);
+      } finally {
+        if (name && emJobs.get(name) === stop) emJobs.delete(name);
+      }
+    },
+  };
+}
+
 const recoveryDir = () => process.env.LATCHWORKS_RECOVERY_DIR || join(homedir(), ".latchworks", "recovery");
 
 function recoveryFile(key: unknown): string {
@@ -763,6 +900,8 @@ export const handlers: Record<string, Handler> = {
     const files: Record<string, string> = { "project.json": readFileSync(join(root, "project.json"), "utf8") };
     const cells = join(root, "cells");
     if (existsSync(cells)) for (const f of readdirSync(cells)) if (f.endsWith(".json")) files[`cells/${f}`] = readFileSync(join(cells, f), "utf8");
+    // The digital workspace's RTL and constraints, editable in any editor.
+    for (const [name, path] of rtlFolderFiles(root)) files[`${RTL_DIR}/${name}`] = readFileSync(path, "utf8");
     // Saved spec results, kept next to the drawings.
     const results = join(root, "results");
     if (existsSync(results)) for (const f of readdirSync(results)) if (f.endsWith(".json")) files[`results/${f}`] = readFileSync(join(results, f), "utf8");
@@ -780,6 +919,7 @@ export const handlers: Record<string, Handler> = {
       atomicWriteFile(out, text);
     }
     pruneStaleCells(root, files as Record<string, string>);
+    pruneStaleRtl(root, files as Record<string, string>);
     seen(root);
     return null;
   },
@@ -811,6 +951,7 @@ export const handlers: Record<string, Handler> = {
   hostRelay: () => hostRelay(),
   ...versionHandlers(),
   ...runHandlers(),
+  ...macroHandlers(),
 };
 
 const LOCAL_HOST_RE = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i;

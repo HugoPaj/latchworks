@@ -10,5 +10,6 @@
   "https://github.com/HugoPaj/latchworks/releases/download/signoff-tools-v1/klayout-win32-x64.tar.zst": "0cc2ab5850729f0a72a4846243314569b092d6eb80db76f26afdad8dd026a7a7",
   "https://github.com/HugoPaj/latchworks/releases/download/signoff-tools-v1/magic-netgen-darwin-arm64.tar.zst": "16583788dc7d458f76d90342daa41632405e5956123e18253e67347455a32413",
   "https://github.com/HugoPaj/latchworks/releases/download/signoff-tools-v1/magic-netgen-linux-x64.tar.zst": "4a4993bc3d3d3d711a76b38a64be3e7d4aaa32ba32e28b7b813f69500082215c",
-  "https://github.com/HugoPaj/latchworks/releases/download/signoff-tools-v1/magic-netgen-win32-x64.tar.zst": "6797e0611792db2fa8200e24d060016f0b48ffe262d39e4975dffcd7c0133075"
+  "https://github.com/HugoPaj/latchworks/releases/download/signoff-tools-v1/magic-netgen-win32-x64.tar.zst": "6797e0611792db2fa8200e24d060016f0b48ffe262d39e4975dffcd7c0133075",
+  "https://registry.npmjs.org/@yowasp/yosys/-/yosys-0.71.1284.tgz": "a17bbff549fc6453785106eb60d6ba9d29f3820bb4e40bcf3486fbf8ca1fd20f"
 }

@@ -20,6 +20,9 @@ import { pathToFileURL } from "node:url";
 const root = resolve(import.meta.dirname, "..");
 const appDir = join(root, "app");
 
+/** The app's version (app/package.json), built into the executable. */
+const APP_VERSION = String(JSON.parse(readFileSync(join(appDir, "package.json"), "utf8")).version);
+
 export const MCP_EXECUTABLE = process.platform === "win32" ? "latchworks-mcp.exe" : "latchworks-mcp";
 
 /** Where tools/bundle.ts puts the executable inside the app's resources. */
@@ -37,10 +40,22 @@ const ENTRY = `
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { main } from "./tools/mcp-server.ts";
+import { describeYosys, findYosys, runYosysScript } from "./core/yosys-wasm-node.ts";
 const args = process.argv.slice(2);
+// The version a hardened macro's toolchain records (core/digital-harden-node.ts appVersion): the
+// app's, as the desktop window stamps it, not "dev" (the executable has no app/package.json to read).
+process.env.LATCHWORKS_APP_VERSION ||= ${JSON.stringify(APP_VERSION)};
 const resources = resolve(dirname(process.execPath), "..");
 process.env.LATCHWORKS_RESOURCES ||= resources;
 process.env.LATCHWORKS_MCP_EXECUTABLE ??= process.execPath;
+if (args[0] === "--selftest-yosys") {
+  // tools/bundle.ts: the Yosys this executable finds (resources/yosys) synthesises from inside it.
+  const engine = findYosys();
+  const r = await runYosysScript({ engine, script: "read_verilog top.v; synth -top top; write_json out.json", files: { "top.v": "module top(input a, b, output y); assign y = a & b; endmodule\\n" }, outputs: ["out.json"] });
+  const cells = r.ok ? Object.keys(JSON.parse(r.files["out.json"]).modules?.top?.cells ?? {}).length : 0;
+  process.stdout.write(JSON.stringify({ ok: r.ok && cells > 0, engine: engine ? describeYosys(engine) : null, source: engine?.kind === "wasm" ? engine.info.source : engine?.launch.source ?? null, dir: engine?.kind === "wasm" ? engine.info.dir : null, contentSha256: engine?.kind === "wasm" ? engine.info.contentSha256 : null, cells, ...(r.ok ? {} : { error: r.error, fix: r.fix }) }) + "\\n");
+  process.exit(r.ok && cells > 0 ? 0 : 1);
+}
 if (!existsSync(join(process.env.LATCHWORKS_RESOURCES, "pdks")) && !args.includes("--help") && !args.includes("-h")) {
   process.stderr.write("[latchworks-mcp] No PDKs found in " + process.env.LATCHWORKS_RESOURCES + ". Start the copy installed with Latchworks (in its resources/mcp folder), or set LATCHWORKS_RESOURCES to the app's resources folder.\\n");
   process.exit(2);

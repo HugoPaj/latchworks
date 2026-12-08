@@ -2,6 +2,8 @@
 // people at once merge instead of overwriting each other.
 //
 //   project   Y.Map   every field of the project except its cells and comments
+//                     macros: cell name -> { manifest, abstract } (never a macro's files)
+//                     digital: Y.Map { settings, files: Y.Map file name -> text }
 //   comments  Y.Map   comment id -> Y.Map { one entry per field }, like parts
 //   cells     Y.Map   cell id -> Y.Map { the cell's own fields, parts: Y.Map, wires: Y.Map }
 //                     parts and wires: id -> Y.Map { one entry per field }
@@ -27,7 +29,8 @@ const ORDER = "~o";
 /** The field names in the order they were written, so saved files keep their key order. */
 const KEYS = "~k";
 
-const PROJECT_CHILDREN = new Set(["cells", "params", "libraries", "comments"]);
+const PROJECT_CHILDREN = new Set(["cells", "params", "libraries", "comments", "macros", "digital"]);
+const DIGITAL_CHILDREN = new Set(["files"]);
 const CELL_CHILDREN = new Set(["parts", "wires", "sim", "params", "symbol", "views", "specs", "testbenches", "layout"]);
 const LAYOUT_CHILDREN = new Set(["shapes", "devices", "refs"]);
 const SPECS_CHILDREN = new Set(["measurements", "matrix"]);
@@ -250,6 +253,14 @@ function writeLayout(parent: Y.Map<Json>, prev: unknown, next: unknown) {
   }
 }
 
+/** The digital settings with each RTL file its own entry, so two people editing different files both keep theirs. */
+function writeDigital(parent: Y.Map<Json>, prev: unknown, next: unknown) {
+  const prevRec = isPlainObject(prev) ? prev : null;
+  const nextRec = isPlainObject(next) ? next : null;
+  const sub = writeNestedRecord(parent, "digital", prev, next, DIGITAL_CHILDREN);
+  if (sub && nextRec) writeNestedRecord(sub, "files", prevRec?.files, nextRec.files);
+}
+
 const benchCache = new WeakMap<Testbench[], Item[]>();
 /** Testbenches as items keyed by name, so two people changing different testbenches both keep their change. */
 function benchItems(cell: SavedCell | null | undefined): Item[] | undefined {
@@ -266,6 +277,10 @@ export function writeProject(doc: Y.Doc, prev: Project | null, next: Project) {
   writeRecord(projMap, prev as unknown as Rec | null, next as unknown as Rec, PROJECT_CHILDREN);
   writeNestedRecord(projMap, "params", prev?.params, next.params);
   writeNestedItems(projMap, "libraries", prev?.libraries, next.libraries);
+  // Macros by cell name, so two people hardening or importing different macros both keep theirs.
+  // Only the manifest and placement abstract travel: a peer fetches the files by contentHash.
+  writeNestedRecord(projMap, "macros", prev?.macros, next.macros);
+  writeDigital(projMap, prev?.digital, next.digital);
   // Comments by id in a top-level map (never replaced, unlike a nested one created by two
   // people at once), so two people adding or answering comments at once both keep theirs.
   writeItems(doc.getMap<Y.Map<Json>>("comments"), prev?.comments, next.comments ?? [], writeLeaf);
@@ -384,6 +399,14 @@ export class SharedProject {
     });
   }
 
+  private nestedDigital(val: unknown): Rec | undefined {
+    if (!(val instanceof Y.Map)) return undefined;
+    return this.memo(val, () => {
+      const m = val as Y.Map<Json>;
+      return readRecord(m, (k) => (k === "files" ? this.nestedRecord(m.get("files")) : undefined));
+    });
+  }
+
   private nestedLayout(val: unknown): Rec | undefined {
     if (!(val instanceof Y.Map)) return undefined;
     return this.memo(val, () => {
@@ -427,6 +450,8 @@ export class SharedProject {
       if (k === "cells") return cells;
       if (k === "params") return this.nestedRecord(projMap.get("params"));
       if (k === "libraries") return this.nestedItems(projMap.get("libraries"));
+      if (k === "macros") return this.nestedRecord(projMap.get("macros"));
+      if (k === "digital") return this.nestedDigital(projMap.get("digital"));
       if (k === "comments") return comments.length ? comments : undefined;
       return undefined;
     });

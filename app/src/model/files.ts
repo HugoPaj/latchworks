@@ -3,6 +3,8 @@
 import { readComments } from "./comments.ts";
 import { readTestbenches, savedCell } from "./testbenches.ts";
 import { defaultSim, type Cell, type Project } from "../../../core/model/types.ts";
+import { readProjectMacros } from "../../../core/digital-macro.ts";
+import { isSafeRtlFileName, readRtlFiles, RTL_DIR, rtlFilesFromFolder } from "./digital-files.ts";
 
 const fileName = (cell: Cell) => `cells/${cell.name.replace(/[^A-Za-z0-9_-]+/g, "_")}.cell.json`;
 
@@ -56,14 +58,40 @@ function cellJson(view: Cell): string {
   ].join("\n");
 }
 
-/** The digital settings worth saving, or undefined when none is set. */
+/**
+ * The digital settings project.json keeps, or undefined when none is set. The RTL files themselves
+ * are saved as rtl/<name> (`rtlFiles`), so project.json carries only the open file and the top;
+ * a legacy one-file `source` stays in project.json until the RTL is saved as files.
+ */
 function digitalJson(d: Project["digital"] | undefined): Project["digital"] | undefined {
   if (!d || typeof d !== "object") return undefined;
   const out: NonNullable<Project["digital"]> = {};
+  const files = readRtlFiles(d.files);
   if (typeof d.templateId === "string" && d.templateId) out.templateId = d.templateId;
-  if (typeof d.source === "string") out.source = d.source;
+  if (typeof d.source === "string" && !files) out.source = d.source;
   if (typeof d.clockMHz === "number" && Number.isFinite(d.clockMHz) && d.clockMHz > 0) out.clockMHz = d.clockMHz;
+  if (isSafeRtlFileName(d.activeFile)) out.activeFile = d.activeFile;
+  if (typeof d.top === "string" && /^[A-Za-z_][A-Za-z0-9_$]*$/.test(d.top)) out.top = d.top;
   return Object.keys(out).length ? out : undefined;
+}
+
+/** The project's RTL files as they go into its folder: rtl/<name>. */
+function rtlFiles(d: Project["digital"] | undefined): Record<string, string> {
+  const files = readRtlFiles(d?.files);
+  return files ? Object.fromEntries(Object.entries(files).map(([n, t]) => [`${RTL_DIR}/${n}`, t])) : {};
+}
+
+/** project.json's digital settings with the folder's rtl/ files (which win over any listed in project.json). */
+function readDigital(saved: unknown, files: Record<string, string>): Project["digital"] | undefined {
+  const base = digitalJson(saved as Project["digital"]);
+  const inline = readRtlFiles((saved as Project["digital"] | undefined)?.files);
+  const onDisk = rtlFilesFromFolder(files);
+  const rtl = onDisk || inline ? { ...inline, ...onDisk } : null;
+  if (!rtl) return base;
+  const { source: _legacy, ...rest } = base ?? {};
+  const out: NonNullable<Project["digital"]> = { ...rest, files: rtl };
+  if (out.activeFile && !(out.activeFile in rtl)) delete out.activeFile;
+  return out;
 }
 
 export function toFiles(project: Project): Record<string, string> {
@@ -81,9 +109,14 @@ export function toFiles(project: Project): Record<string, string> {
     ...(project.comments?.length ? { comments: project.comments } : {}),
     // The digital workspace's RTL and settings; left out until it is used.
     ...(digitalJson(project.digital) ? { digital: digitalJson(project.digital) } : {}),
+    // The macros' manifests and placement abstracts (never their files, which stay in macros/<cell>/).
+    ...(readProjectMacros(project.macros) ? { macros: readProjectMacros(project.macros) } : {}),
   };
   files["project.json"] = JSON.stringify(index, null, 2) + "\n";
   for (const cell of project.cells) files[fileName(cell)] = cellJson(cell);
+  // The RTL and constraints as real files, so any editor can open them; a whole-project save
+  // removes the rtl/ files no longer in the project (prune_stale_rtl in main.rs).
+  Object.assign(files, rtlFiles(project.digital));
   return files;
 }
 
@@ -127,6 +160,7 @@ export function fromFiles(files: Record<string, string>): Project {
     ...(index.libraries ? { libraries: index.libraries } : {}),
     cells,
     ...comments,
-    ...(digitalJson(index.digital) ? { digital: digitalJson(index.digital) } : {}),
+    ...(readDigital(index.digital, files) ? { digital: readDigital(index.digital, files) } : {}),
+    ...(readProjectMacros(index.macros) ? { macros: readProjectMacros(index.macros) } : {}),
   };
 }

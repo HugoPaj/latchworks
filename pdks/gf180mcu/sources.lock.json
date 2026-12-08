@@ -87,5 +87,6 @@
   "https://raw.githubusercontent.com/fossi-foundation/globalfoundries-pdk-libs-gf180mcu_fd_pr/ad8d90a375cc3d2d55e3d7b78f42e96964654e75/cells/klayout/pymacros/cells/bjt/pnp_05p00x05p00.gds": "59e36ad406b03027054754627051686ea5a605f045d1a8f164e877a4da3008a9",
   "https://raw.githubusercontent.com/fossi-foundation/globalfoundries-pdk-libs-gf180mcu_fd_pr/ad8d90a375cc3d2d55e3d7b78f42e96964654e75/cells/klayout/pymacros/cells/bjt/pnp_10p00x00p42.gds": "971738acb17a5d63795c825a75e17d64dd61842e01e673b64198bf1ff7f31a09",
   "https://raw.githubusercontent.com/fossi-foundation/globalfoundries-pdk-libs-gf180mcu_fd_pr/ad8d90a375cc3d2d55e3d7b78f42e96964654e75/cells/klayout/pymacros/cells/bjt/pnp_05p00x00p42.gds": "0d14324ee79eae6cac43a56b815c737621bd0461e1dcd13895da6b1001619c4e",
-  "https://raw.githubusercontent.com/TinyTapeout/tt-support-tools/53ac72e47ea11d042505263ca35e0a7683d12a86/tech/gf180mcuD/def/analog/tt_analog_1x2.def": "482a4daa330ae746487a5b43fd40bec12284885fd3039410308f6aa87e03756e"
+  "https://raw.githubusercontent.com/TinyTapeout/tt-support-tools/53ac72e47ea11d042505263ca35e0a7683d12a86/tech/gf180mcuD/def/analog/tt_analog_1x2.def": "482a4daa330ae746487a5b43fd40bec12284885fd3039410308f6aa87e03756e",
+  "https://github.com/fossi-foundation/ciel-releases/releases/download/gf180mcu-2fdf40d5736413bb321c31418462aefc17b919b8/gf180mcu_fd_sc_mcu7t5v0.tar.zst": "f97251409e2ec3e8b2ab09fc032573582f1ba4690ea8eda062b4d7f67e987d29"
 }

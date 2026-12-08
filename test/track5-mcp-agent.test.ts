@@ -299,7 +299,7 @@ test("MCP in-process: initialize, tools, resources, prompts and errors", async (
   const tools = (await rpc(server, "tools/list")).result.tools as { name: string; description: string; inputSchema: Record<string, unknown> }[];
   const names = tools.map((t) => t.name);
   for (const n of ["list_pdks", "get_pdk_devices", "describe_circuit", "render_view_svg", "patch_schematic", "set_analyses", "set_specs", "run_sim", "run_specs_matrix", "size_with_gmid", "optimize_circuit", "analyze_sensitivity_and_noise", "run_analog_lint", "generate_and_verify_layout", "rank_parasitic_nets", "edit_layout", "check_density", "add_fill", "run_digital_flow", "build_tapeout_bundle", "export_design", "migrate_pdk", "experiment", "diff_versions", "review_comments", "pad_ring", "harness", "get_layout_constraints", "set_layout_constraints", "patch_layout", "inspect_layout_digest", "layout_experiment"]) assert.ok(names.includes(n), n);
-  assert.equal(names.length, 32);
+  assert.equal(names.length, 34);
   assert.deepEqual(TOOL_NAMES, names);
   const checkStrictSchema = (node: Record<string, unknown>, path: string) => {
     assert.equal(typeof node.type, "string", `${path} must have a single string type`);
@@ -447,7 +447,7 @@ test("MCP stdio transport: newline-delimited and Content-Length framing", async 
   const body2Start = Buffer.byteLength(out.slice(0, start));
   const framed = JSON.parse(Buffer.from(out).subarray(body2Start, body2Start + Number(m[1])).toString());
   assert.equal(framed.id, 2);
-  assert.equal(framed.result.tools.length, 32);
+  assert.equal(framed.result.tools.length, 34);
   const afterFramed = Buffer.from(out).subarray(body2Start + Number(m[1])).toString();
   const m2 = /Content-Length: (\d+)\r\n\r\n/.exec(afterFramed)!;
   assert.ok(m2, afterFramed);

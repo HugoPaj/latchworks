@@ -266,8 +266,17 @@ export function generateLef(layout: LayoutCell, opts: LefOptions = {}): string {
   return formatLef([layoutToLefMacro(layout, opts)]);
 }
 
-/** Reads the macros of a LEF file (size, class, symmetry, pins with their shapes, OBS). */
+/** Reads the macros of a LEF file (size, class, symmetry, pins with their shapes, OBS). Same as `parseLefMacros`. */
 export function parseLef(text: string): LefMacro[] {
+  return parseLefMacros(text);
+}
+
+/**
+ * Reads every MACRO of a LEF file, such as a foundry's standard-cell library: CLASS, FOREIGN,
+ * ORIGIN, SIZE, SYMMETRY, SITE, each PIN (DIRECTION, USE, SHAPE, PORT rects) and the OBS rects.
+ * Technology blocks (UNITS, SITE, LAYER, VIA, VIARULE, ...) are skipped. Pure.
+ */
+export function parseLefMacros(text: string): LefMacro[] {
   const clean = text.replace(/#[^\n]*/g, "");
   // Statements end with ";", block keywords (MACRO x, PIN x, PORT, OBS, END x) do not.
   const tokens = clean.match(/"[^"]*"|;|[^\s;]+/g) ?? [];
@@ -399,19 +408,49 @@ export interface LibertyTable {
   values: number[][];
 }
 
+/**
+ * A `lu_table_template` / `power_lut_template`. Tables read through `parseLiberty` are put in a
+ * canonical axis order whatever the template's order: delay, transition and power tables
+ * index1 = input transition, index2 = output load; constraint tables index1 = constrained pin
+ * transition, index2 = related pin transition. A one-axis table keeps the other index empty.
+ */
+export interface LibertyTemplate {
+  name: string;
+  kind: "lu_table_template" | "power_lut_template";
+  variable1?: string;
+  variable2?: string;
+  index1: number[];
+  index2: number[];
+}
+
+/** Liberty `timing_type`s the reader knows (others are kept as written). */
+export type LibertyTimingType =
+  | "combinational" | "combinational_rise" | "combinational_fall"
+  | "rising_edge" | "falling_edge" | "clear" | "preset"
+  | "setup_rising" | "setup_falling" | "hold_rising" | "hold_falling"
+  | "recovery_rising" | "recovery_falling" | "removal_rising" | "removal_falling"
+  | "three_state_enable" | "three_state_disable" | "min_pulse_width" | "minimum_period"
+  | "clock_gating_setup" | "clock_gating_hold";
+
 export interface LibertyTiming {
   relatedPin: string;
   timingSense: "positive_unate" | "negative_unate" | "non_unate";
-  timingType?: string;
+  timingType?: LibertyTimingType | (string & {});
+  /** State condition (`when`), as written. */
+  when?: string;
   /** ns */
   cellRise: LibertyTable;
   cellFall: LibertyTable;
   riseTransition: LibertyTable;
   fallTransition: LibertyTable;
+  /** Setup / hold / recovery / removal tables (constrained pin rising / falling). */
+  riseConstraint?: LibertyTable;
+  fallConstraint?: LibertyTable;
 }
 
 export interface LibertyInternalPower {
   relatedPin?: string;
+  when?: string;
   /** pJ per output rising / falling transition (internal energy, load energy excluded). */
   risePower: LibertyTable;
   fallPower: LibertyTable;
@@ -427,8 +466,41 @@ export interface LibertyPin {
   function?: string;
   /** "primary_power" / "primary_ground" for pg_pins. */
   pgType?: string;
+  /** `clock : true` */
+  clock?: boolean;
+  /** `is_pad : true` */
+  isPad?: boolean;
+  /** `max_fanout` */
+  maxFanout?: number;
+  /** `clock_gate_clock_pin : true` (an integrated clock-gating cell's clock input). */
+  clockGateClockPin?: boolean;
+  /** `clock_gate_enable_pin : true` (the gating enable, checked against the clock pin). */
+  clockGateEnablePin?: boolean;
+  /** `clock_gate_out_pin : true` (the gated clock output). */
+  clockGateOutPin?: boolean;
+  /** `clock_gate_test_pin : true` */
+  clockGateTestPin?: boolean;
   timing: LibertyTiming[];
   internalPower: LibertyInternalPower[];
+}
+
+/** An edge-triggered state element (`ff (IQ, IQN) { ... }`). */
+export interface LibertyFf {
+  /** Internal state variables (IQ, IQN). */
+  vars: string[];
+  clockedOn: string;
+  nextState: string;
+  clear?: string;
+  preset?: string;
+}
+
+/** A level-sensitive state element (`latch (IQ, IQN) { ... }`). */
+export interface LibertyLatch {
+  vars: string[];
+  enable: string;
+  dataIn: string;
+  clear?: string;
+  preset?: string;
 }
 
 export interface LibertyCell {
@@ -440,6 +512,12 @@ export interface LibertyCell {
   pins: LibertyPin[];
   /** Power / ground pins (pg_pin groups). */
   pgPins?: { name: string; pgType: "primary_power" | "primary_ground"; voltageName: string }[];
+  ff?: LibertyFf;
+  latch?: LibertyLatch;
+  /** `dont_use : true` */
+  dontUse?: boolean;
+  /** `clock_gating_integrated_cell`, as written (e.g. "latch_posedge"): an integrated clock-gating cell. */
+  clockGatingIntegratedCell?: string;
 }
 
 export interface LibertyLibrary {
@@ -461,6 +539,14 @@ export interface LibertyLibrary {
   thresholds: { inputRise: number; inputFall: number; outputRise: number; outputFall: number; slewLowerRise: number; slewUpperRise: number; slewLowerFall: number; slewUpperFall: number };
   templateName: string;
   powerTemplateName: string;
+  /** Every `lu_table_template` / `power_lut_template` by name (reader only). */
+  templates?: Record<string, LibertyTemplate>;
+  /** `default_max_transition` (time units), when given. */
+  defaultMaxTransition?: number;
+  /** `default_max_capacitance` (capacitance units), when given. */
+  defaultMaxCapacitance?: number;
+  /** `default_max_fanout`, when given. */
+  defaultMaxFanout?: number;
   cells: LibertyCell[];
   comment?: string;
 }
@@ -630,76 +716,240 @@ function parseGroups(tokens: string[]): LGroup[] {
 }
 
 const numList = (s: string) => s.split(/[\s,]+/).filter(Boolean).map(Number);
+const listOf = (g: LGroup, k: string): number[] | undefined => (g.complex.get(k)?.[0] ? numList(g.complex.get(k)![0].join(",")) : undefined);
 
-function readTable(g: LGroup | undefined, fallback1: number[], fallback2: number[]): LibertyTable {
-  if (!g) return { index1: [], index2: [], values: [] };
-  const index1 = g.complex.get("index_1")?.[0] ? numList(g.complex.get("index_1")![0].join(",")) : fallback1;
-  const index2 = g.complex.get("index_2")?.[0] ? numList(g.complex.get("index_2")![0].join(",")) : fallback2;
-  const rows = g.complex.get("values")?.[0] ?? [];
-  const values = rows.map((r) => numList(r));
-  return { index1, index2, values };
+type TableKind = "delay" | "constraint";
+/** The variable each canonical axis stands for, by table kind. */
+const CANONICAL_SECOND: Record<TableKind, RegExp> = {
+  delay: /^total_output_net_capacitance$|^output_net_(wire_)?cap|^equal_or_opposite_output_net_capacitance$/,
+  constraint: /^related_pin_transition$/,
+};
+const CANONICAL_FIRST: Record<TableKind, RegExp> = {
+  delay: /^input_(net_)?transition(_time)?$/,
+  constraint: /^constrained_pin_transition$/,
+};
+
+function readTemplates(lib: LGroup): Record<string, LibertyTemplate> {
+  const out: Record<string, LibertyTemplate> = {};
+  for (const g of lib.groups) {
+    if (g.type !== "lu_table_template" && g.type !== "power_lut_template") continue;
+    const name = g.args[0];
+    if (!name) continue;
+    out[name] = {
+      name,
+      kind: g.type,
+      ...(g.attrs.has("variable_1") ? { variable1: g.attrs.get("variable_1") } : {}),
+      ...(g.attrs.has("variable_2") ? { variable2: g.attrs.get("variable_2") } : {}),
+      index1: listOf(g, "index_1") ?? [],
+      index2: listOf(g, "index_2") ?? [],
+    };
+  }
+  return out;
 }
 
-/** Reads a Liberty library (units, templates, cells, pins, timing and internal power tables). */
+/**
+ * Reads one table group against the template it names (its own `index_*` win), and puts the axes
+ * in the canonical order for its kind: a template whose variable_1 is the canonical second axis is
+ * transposed, and a one-axis table over the second axis becomes one row.
+ */
+function readTable(g: LGroup | undefined, templates: Record<string, LibertyTemplate>, kind: TableKind = "delay"): LibertyTable {
+  if (!g) return { index1: [], index2: [], values: [] };
+  const tmpl = templates[g.args[0] ?? ""];
+  const i1 = listOf(g, "index_1") ?? tmpl?.index1 ?? [];
+  const i2 = listOf(g, "index_2") ?? tmpl?.index2 ?? [];
+  const rows = (g.complex.get("values")?.[0] ?? []).map((r) => numList(r));
+  const v1 = tmpl?.variable1 ?? "", v2 = tmpl?.variable2 ?? "";
+  if (i2.length === 0 && i1.length > 0) {
+    // One axis: the row of values lies along index_1.
+    const flat = rows.flat();
+    if (CANONICAL_SECOND[kind].test(v1)) return { index1: [], index2: i1, values: [flat] };
+    return { index1: i1, index2: [], values: flat.map((v) => [v]) };
+  }
+  if (CANONICAL_SECOND[kind].test(v1) && (v2 === "" || CANONICAL_FIRST[kind].test(v2))) {
+    const values = i2.map((_, j) => i1.map((__, i) => rows[i]?.[j] ?? 0));
+    return { index1: i2, index2: i1, values };
+  }
+  return { index1: i1, index2: i2, values: rows };
+}
+
+const boolAttr = (g: LGroup, k: string) => (g.attrs.has(k) ? /^true$/i.test(g.attrs.get(k)!) : undefined);
+
+/**
+ * A Liberty library cut down to some of its cells: every library-level `cell (name) { … }` group
+ * whose name is not in `keep` is left out, the rest of the text (header, templates, the kept cells)
+ * byte for byte. Strings and comments are skipped while matching braces. Synthesis given the cut
+ * file maps only onto the cells a package qualified, and timing reads it faster.
+ */
+export function subsetLiberty(text: string, keep: Iterable<string>): { text: string; kept: string[]; dropped: number } {
+  const want = new Set(keep);
+  const out: string[] = [];
+  const kept: string[] = [];
+  let dropped = 0;
+  let depth = 0, from = 0, i = 0;
+  const n = text.length;
+  const isId = (c: string) => /[A-Za-z0-9_]/.test(c);
+  while (i < n) {
+    const c = text[i];
+    if (c === '"') {
+      for (i++; i < n && text[i] !== '"'; i++) if (text[i] === "\\") i++;
+      i++;
+      continue;
+    }
+    if (c === "/" && text[i + 1] === "*") {
+      const e = text.indexOf("*/", i + 2);
+      i = e < 0 ? n : e + 2;
+      continue;
+    }
+    if (c === "{") depth++;
+    else if (c === "}") depth--;
+    else if (depth === 1 && c === "c" && text.startsWith("cell", i) && !isId(text[i - 1] ?? " ")) {
+      const m = /^cell\s*\(\s*"?([^")\s]+)"?\s*\)\s*\{/.exec(text.slice(i, i + 400));
+      if (m) {
+        // the group's end: its matching brace
+        let d = 0, j = i + m[0].length - 1;
+        for (; j < n; j++) {
+          const ch = text[j];
+          if (ch === '"') {
+            for (j++; j < n && text[j] !== '"'; j++) if (text[j] === "\\") j++;
+            continue;
+          }
+          if (ch === "/" && text[j + 1] === "*") {
+            const e = text.indexOf("*/", j + 2);
+            j = (e < 0 ? n : e + 2) - 1;
+            continue;
+          }
+          if (ch === "{") d++;
+          else if (ch === "}" && --d === 0) break;
+        }
+        const end = Math.min(n, j + 1);
+        if (want.has(m[1])) kept.push(m[1]);
+        else {
+          // drop the group with the indentation before it and the line break after it
+          let s0 = i;
+          while (s0 > from && (text[s0 - 1] === " " || text[s0 - 1] === "\t")) s0--;
+          out.push(text.slice(from, s0));
+          let e1 = end;
+          if (text[e1] === "\r") e1++;
+          if (text[e1] === "\n") e1++;
+          from = e1;
+          dropped++;
+        }
+        i = end;
+        continue;
+      }
+    }
+    i++;
+  }
+  out.push(text.slice(from));
+  return { text: out.join(""), kept, dropped };
+}
+
+/** Reads a Liberty library (units, every template, cells, pins, sequential groups, timing, constraint and internal power tables). */
 export function parseLiberty(text: string): LibertyLibrary {
   const groups = parseGroups(libertyTokens(text));
   const lib = groups.find((g) => g.type === "library");
-  if (!lib) throw new Error("Not a Liberty file: no library group");
+  if (!lib) throw new Error("Not a Liberty file: no library group. Give the foundry's .lib (a text file starting with library (name) {).");
   const a = (k: string, d = "") => lib.attrs.get(k) ?? d;
   const n = (k: string, d = 0) => (lib.attrs.has(k) ? Number(lib.attrs.get(k)) : d);
+  const templates = readTemplates(lib);
   const tmpl = lib.groups.find((g) => g.type === "lu_table_template");
   const ptmpl = lib.groups.find((g) => g.type === "power_lut_template");
-  const t1 = tmpl?.complex.get("index_1")?.[0] ? numList(tmpl.complex.get("index_1")![0].join(",")) : [];
-  const t2 = tmpl?.complex.get("index_2")?.[0] ? numList(tmpl.complex.get("index_2")![0].join(",")) : [];
   const clu = lib.complex.get("capacitive_load_unit")?.[0] ?? ["1", "pf"];
-  const cells: LibertyCell[] = lib.groups
-    .filter((g) => g.type === "cell")
-    .map((c) => ({
-      name: c.args[0],
-      area: Number(c.attrs.get("area") ?? 0),
-      leakagePower: Number(c.attrs.get("cell_leakage_power") ?? 0),
-      ...(c.groups.some((g) => g.type === "pg_pin")
-        ? {
-            pgPins: c.groups
-              .filter((g) => g.type === "pg_pin")
-              .map((g) => ({ name: g.args[0], pgType: (g.attrs.get("pg_type") ?? "primary_power") as "primary_power" | "primary_ground", voltageName: g.attrs.get("voltage_name") ?? "" })),
-          }
-        : {}),
-      pins: c.groups
-        .filter((g) => g.type === "pin")
-        .map((p): LibertyPin => {
-          const opt = (k: string) => (p.attrs.has(k) ? Number(p.attrs.get(k)) : undefined);
+  const readPin = (p: LGroup, name: string): LibertyPin => {
+    const opt = (k: string) => (p.attrs.has(k) ? Number(p.attrs.get(k)) : undefined);
+    const clock = boolAttr(p, "clock"), isPad = boolAttr(p, "is_pad");
+    const cgClk = boolAttr(p, "clock_gate_clock_pin"), cgEn = boolAttr(p, "clock_gate_enable_pin");
+    const cgOut = boolAttr(p, "clock_gate_out_pin"), cgTest = boolAttr(p, "clock_gate_test_pin");
+    return {
+      name,
+      direction: (p.attrs.get("direction") ?? "input") as LibertyPin["direction"],
+      ...(opt("capacitance") !== undefined ? { capacitance: opt("capacitance") } : {}),
+      ...(opt("max_capacitance") !== undefined ? { maxCapacitance: opt("max_capacitance") } : {}),
+      ...(opt("max_transition") !== undefined ? { maxTransition: opt("max_transition") } : {}),
+      ...(opt("max_fanout") !== undefined ? { maxFanout: opt("max_fanout") } : {}),
+      ...(p.attrs.has("function") ? { function: p.attrs.get("function") } : {}),
+      ...(clock !== undefined ? { clock } : {}),
+      ...(isPad !== undefined ? { isPad } : {}),
+      ...(cgClk !== undefined ? { clockGateClockPin: cgClk } : {}),
+      ...(cgEn !== undefined ? { clockGateEnablePin: cgEn } : {}),
+      ...(cgOut !== undefined ? { clockGateOutPin: cgOut } : {}),
+      ...(cgTest !== undefined ? { clockGateTestPin: cgTest } : {}),
+      timing: p.groups
+        .filter((g) => g.type === "timing")
+        .map((t): LibertyTiming => {
+          const sub = (k: string) => t.groups.find((g) => g.type === k);
+          const rc = sub("rise_constraint"), fc = sub("fall_constraint");
           return {
-            name: p.args[0],
-            direction: (p.attrs.get("direction") ?? "input") as LibertyPin["direction"],
-            ...(opt("capacitance") !== undefined ? { capacitance: opt("capacitance") } : {}),
-            ...(opt("max_capacitance") !== undefined ? { maxCapacitance: opt("max_capacitance") } : {}),
-            ...(opt("max_transition") !== undefined ? { maxTransition: opt("max_transition") } : {}),
-            ...(p.attrs.has("function") ? { function: p.attrs.get("function") } : {}),
-            timing: p.groups
-              .filter((g) => g.type === "timing")
-              .map((t) => {
-                const sub = (k: string) => t.groups.find((g) => g.type === k);
-                return {
-                  relatedPin: t.attrs.get("related_pin") ?? "",
-                  timingSense: (t.attrs.get("timing_sense") ?? "non_unate") as LibertyTiming["timingSense"],
-                  ...(t.attrs.has("timing_type") ? { timingType: t.attrs.get("timing_type") } : {}),
-                  cellRise: readTable(sub("cell_rise"), t1, t2),
-                  cellFall: readTable(sub("cell_fall"), t1, t2),
-                  riseTransition: readTable(sub("rise_transition"), t1, t2),
-                  fallTransition: readTable(sub("fall_transition"), t1, t2),
-                };
-              }),
-            internalPower: p.groups
-              .filter((g) => g.type === "internal_power")
-              .map((ip) => ({
-                ...(ip.attrs.has("related_pin") ? { relatedPin: ip.attrs.get("related_pin") } : {}),
-                risePower: readTable(ip.groups.find((g) => g.type === "rise_power"), t1, t2),
-                fallPower: readTable(ip.groups.find((g) => g.type === "fall_power"), t1, t2),
-              })),
+            relatedPin: t.attrs.get("related_pin") ?? "",
+            timingSense: (t.attrs.get("timing_sense") ?? "non_unate") as LibertyTiming["timingSense"],
+            ...(t.attrs.has("timing_type") ? { timingType: t.attrs.get("timing_type") } : {}),
+            ...(t.attrs.has("when") ? { when: t.attrs.get("when") } : {}),
+            cellRise: readTable(sub("cell_rise"), templates),
+            cellFall: readTable(sub("cell_fall"), templates),
+            riseTransition: readTable(sub("rise_transition"), templates),
+            fallTransition: readTable(sub("fall_transition"), templates),
+            ...(rc ? { riseConstraint: readTable(rc, templates, "constraint") } : {}),
+            ...(fc ? { fallConstraint: readTable(fc, templates, "constraint") } : {}),
           };
         }),
-    }));
+      internalPower: p.groups
+        .filter((g) => g.type === "internal_power")
+        .map((ip) => ({
+          ...(ip.attrs.has("related_pin") ? { relatedPin: ip.attrs.get("related_pin") } : {}),
+          ...(ip.attrs.has("when") ? { when: ip.attrs.get("when") } : {}),
+          risePower: readTable(ip.groups.find((g) => g.type === "rise_power") ?? ip.groups.find((g) => g.type === "power"), templates),
+          fallPower: readTable(ip.groups.find((g) => g.type === "fall_power") ?? ip.groups.find((g) => g.type === "power"), templates),
+        })),
+    };
+  };
+  const cells: LibertyCell[] = lib.groups
+    .filter((g) => g.type === "cell")
+    .map((c) => {
+      const ffg = c.groups.find((g) => g.type === "ff");
+      const lg = c.groups.find((g) => g.type === "latch");
+      const dontUse = boolAttr(c, "dont_use");
+      const leakGroups = c.groups.filter((g) => g.type === "leakage_power" && g.attrs.has("value"));
+      const leakage = c.attrs.has("cell_leakage_power")
+        ? Number(c.attrs.get("cell_leakage_power"))
+        : leakGroups.length
+          ? leakGroups.reduce((s, g) => s + Number(g.attrs.get("value")), 0) / leakGroups.length
+          : 0;
+      const cell: LibertyCell = {
+        name: c.args[0],
+        area: Number(c.attrs.get("area") ?? 0),
+        leakagePower: leakage,
+        ...(c.groups.some((g) => g.type === "pg_pin")
+          ? {
+              pgPins: c.groups
+                .filter((g) => g.type === "pg_pin")
+                .map((g) => ({ name: g.args[0], pgType: (g.attrs.get("pg_type") ?? "primary_power") as "primary_power" | "primary_ground", voltageName: g.attrs.get("voltage_name") ?? "" })),
+            }
+          : {}),
+        // An internal node (`direction : internal`, a clock gate's latch output) is no pin of an instance.
+        pins: c.groups.filter((g) => g.type === "pin" && g.attrs.get("direction") !== "internal").flatMap((p) => p.args.map((name) => readPin(p, name))),
+      };
+      if (ffg) {
+        cell.ff = {
+          vars: ffg.args,
+          clockedOn: ffg.attrs.get("clocked_on") ?? "",
+          nextState: ffg.attrs.get("next_state") ?? "",
+          ...(ffg.attrs.has("clear") ? { clear: ffg.attrs.get("clear") } : {}),
+          ...(ffg.attrs.has("preset") ? { preset: ffg.attrs.get("preset") } : {}),
+        };
+      }
+      if (lg) {
+        cell.latch = {
+          vars: lg.args,
+          enable: lg.attrs.get("enable") ?? "",
+          dataIn: lg.attrs.get("data_in") ?? "",
+          ...(lg.attrs.has("clear") ? { clear: lg.attrs.get("clear") } : {}),
+          ...(lg.attrs.has("preset") ? { preset: lg.attrs.get("preset") } : {}),
+        };
+      }
+      if (dontUse !== undefined) cell.dontUse = dontUse;
+      if (c.attrs.has("clock_gating_integrated_cell")) cell.clockGatingIntegratedCell = c.attrs.get("clock_gating_integrated_cell");
+      return cell;
+    });
   return {
     name: lib.args[0],
     ...(lib.complex.get("technology")?.[0]?.[0] ? { technology: lib.complex.get("technology")![0][0] } : {}),
@@ -724,22 +974,59 @@ export function parseLiberty(text: string): LibertyLibrary {
     },
     templateName: tmpl?.args[0] ?? "delay_template",
     powerTemplateName: ptmpl?.args[0] ?? "energy_template",
+    templates,
+    ...(lib.attrs.has("default_max_transition") ? { defaultMaxTransition: n("default_max_transition") } : {}),
+    ...(lib.attrs.has("default_max_capacitance") ? { defaultMaxCapacitance: n("default_max_capacitance") } : {}),
+    ...(lib.attrs.has("default_max_fanout") ? { defaultMaxFanout: n("default_max_fanout") } : {}),
     cells,
   };
 }
 
-/** Bilinear lookup in an NLDM table (clamped extrapolation). Slew in ns, load in pF. */
-export function lookupTable(t: LibertyTable, slew: number, load: number): number {
-  const seg = (xs: number[], x: number) => {
-    if (xs.length < 2) return { i: 0, f: 0 };
-    let i = 0;
-    while (i < xs.length - 2 && x > xs[i + 1]) i++;
-    return { i, f: (x - xs[i]) / (xs[i + 1] - xs[i]) };
-  };
-  const a = seg(t.index1, slew), b = seg(t.index2, load);
-  const v = (i: number, j: number) => t.values[Math.min(i, t.values.length - 1)]?.[Math.min(j, (t.values[0]?.length ?? 1) - 1)] ?? 0;
+/** A table lookup with where the query fell against the table's characterised range. */
+export interface BoundedLookup {
+  value: number;
+  /** An input lay below the first index and was clamped to it (the table's own edge: safe). */
+  clampedLow: boolean;
+  /** An input lay above the last index: the value is the edge value, not an extrapolation, and is not trustworthy for sign-off. */
+  outOfRangeHigh: boolean;
+  xOutOfRange: boolean;
+  yOutOfRange: boolean;
+}
+
+function axisPosition(xs: number[], x: number): { i: number; f: number; low: boolean; high: boolean } {
+  if (xs.length < 2) return { i: 0, f: 0, low: xs.length === 1 && x < xs[0], high: xs.length === 1 && x > xs[0] };
+  const lo = xs[0], hi = xs[xs.length - 1];
+  if (x <= lo) return { i: 0, f: 0, low: x < lo, high: false };
+  if (x >= hi) return { i: xs.length - 2, f: 1, low: false, high: x > hi };
+  let i = 0;
+  while (i < xs.length - 2 && x > xs[i + 1]) i++;
+  const span = xs[i + 1] - xs[i];
+  return { i, f: span > 0 ? (x - xs[i]) / span : 0, low: false, high: false };
+}
+
+/**
+ * Bilinear lookup that never extrapolates: an input outside an axis is clamped to that axis's
+ * edge, and the result says which way it fell (`outOfRangeHigh` for a value past the last index,
+ * which the static timing refuses at sign-off). x is index1's quantity, y index2's.
+ */
+export function lookupTableBounded(t: LibertyTable, x: number, y: number): BoundedLookup {
+  const a = axisPosition(t.index1, x), b = axisPosition(t.index2, y);
+  const rows = t.values.length, cols = t.values[0]?.length ?? 0;
+  const v = (i: number, j: number) => t.values[Math.min(i, rows - 1)]?.[Math.min(j, cols - 1)] ?? 0;
   const v00 = v(a.i, b.i), v01 = v(a.i, b.i + 1), v10 = v(a.i + 1, b.i), v11 = v(a.i + 1, b.i + 1);
-  return v00 * (1 - a.f) * (1 - b.f) + v01 * (1 - a.f) * b.f + v10 * a.f * (1 - b.f) + v11 * a.f * b.f;
+  const value = v00 * (1 - a.f) * (1 - b.f) + v01 * (1 - a.f) * b.f + v10 * a.f * (1 - b.f) + v11 * a.f * b.f;
+  return {
+    value,
+    clampedLow: a.low || b.low,
+    outOfRangeHigh: a.high || b.high,
+    xOutOfRange: a.low || a.high,
+    yOutOfRange: b.low || b.high,
+  };
+}
+
+/** Bilinear lookup in an NLDM table, clamped to the table's range (never extrapolated). Slew in ns, load in pF. */
+export function lookupTable(t: LibertyTable, slew: number, load: number): number {
+  return lookupTableBounded(t, slew, load).value;
 }
 
 // ---------- shared characterization setup ----------

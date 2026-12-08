@@ -32,6 +32,21 @@
         "linux-x64": { "file": "xyce-linux-x64.tar.gz", "sha256": null, "size": null },
         "darwin-arm64": { "file": "xyce-darwin-arm64.tar.gz", "sha256": null, "size": null }
       }
+    },
+    {
+      "id": "yosys",
+      "name": "Yosys",
+      "description": "Yosys RTL synthesis compiled to WebAssembly (@yowasp/yosys, mirrored from YoWASP). One archive runs on every computer, in the app and in the CLI: synthesis of Verilog onto a foundry standard-cell library and equivalence checks of the result, with no native install.",
+      "version": "0.71.1284",
+      "kind": "wasm",
+      "capabilities": ["synthesis", "equiv"],
+      "license": "ISC",
+      "homepage": "https://codeberg.org/YoWASP/yosys",
+      "program": "yosys",
+      "env": "LATCHWORKS_YOSYS",
+      "archives": {
+        "any": { "file": "yosys-wasm-any.tar.gz", "sha256": null, "size": null }
+      }
     }
   ]
 }

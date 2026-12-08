@@ -77,7 +77,7 @@
 
 .si-tabs-row { display: flex; align-items: center; gap: 6px; margin: 8px 10px 0; flex: none; min-width: 0; overflow: hidden; }
 .si-tabs-row .si-tabs { margin: 0; flex: 1; min-width: 0; }
-.si-tabs-row .x { flex: none; }
+.si-tabs-row .x { flex: none; flex-shrink: 0; }
 .si-tabs { margin: 8px 10px 0; flex: none; }
 .si-tabs button { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .si-subtabs { display: flex; gap: 2px; padding: 0 10px; border-bottom: 1px solid var(--line); background: var(--panel); flex: none; }
@@ -216,12 +216,16 @@
    Each tab is a pane: its content scrolls, and its one main action sits in a footer pinned to the
    bottom. Sections are divided by hairlines, not boxed in cards. */
 .si-tab-n { font-size: 10.5px; font-weight: 600; padding: 0 5px; border-radius: 5px; background: var(--error-soft); color: var(--error); line-height: 16px; font-variant-numeric: tabular-nums; }
-.si-tabs button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; }
+.si-tabs button { display: inline-flex; align-items: center; justify-content: center; gap: 4px; white-space: nowrap; }
+/* Four tabs and the close button fit the results card without clipping: tighter segments, a 1px gap. */
+.si-tabs-row .si-tabs { gap: 1px; }
+.si-tabs-row .si-tabs button { padding: 3px 7px; flex: 1 1 auto; }
+.si-tabs-row .si-tab-n { padding: 0 4px; }
 .si-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; margin-top: 8px; border-top: 1px solid var(--line); }
 .si-scroll { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; }
 .si-foot { flex: none; display: flex; align-items: center; gap: 6px; padding: 9px 10px; border-top: 1px solid var(--line); background: var(--shell); }
 .si-foot .spacer { flex: 1; }
-.si-foot button { display: inline-flex; align-items: center; gap: 5px; }
+.si-foot button { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; flex: none; }
 /* The older section components (Foundry PEX, view config, budgets, IR drop) sit in a pane as plain sections. */
 .si-scroll > .si-card { border: 0; border-radius: 0; background: none; padding: 12px; }
 .si-scroll > * + .si-card, .si-scroll > .si-card + * { border-top: 1px solid var(--line); }
@@ -382,8 +386,8 @@
 /* The layout workspace's panels are the schematic's cards (styles.css .card): each on the work
    area's background with an 8 px gutter, a header on the card's shell and the body inset on the
    panel surface. Layers left, the canvas (with its toolbar) and the Tcl console in the middle,
-   Inspect/Verify/PEX/Export right. The digital workspace (.si-digital) is built the same way:
-   the Verilog RTL left, the layout with the flow's toolbar in the middle, the results right. The
+   Inspect/Verify/PEX/Export right. The digital workspace (.si-digital) uses the same cards:
+   files left, the code editor over the results dock in the middle, the silicon right. The
    split view (.compact) keeps the single frame. */
 .work > .silicon.si-cards { border: 0; border-radius: 0; box-shadow: none; overflow: visible; background: none; }
 .si-cards > .si-body { gap: 0; }
@@ -403,12 +407,61 @@
 .si-cards .si-console { border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--shadow-sm); background: var(--shell); padding: 3px; }
 .si-cards .si-console .tcl-console { background: var(--panel); border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
 
-/* Digital workspace: the RTL editor fills its card's inset (VerilogEditor.tsx, verilog-editor.css);
-   a parse error sits under it. The center canvas has no inner toolbar, so it sits flush in one
-   clean card like the schematic sheet (no double border). */
-.si-digital .si-left > .si-inset.si-rtl { overflow: hidden; }
-.si-digital .si-main { background: var(--sheet); overflow: hidden; }
-.si-digital .si-stage { margin: 0; border: 0; border-radius: 0; }
+/* Digital workspace, laid out like the schematic: Files and Macros left, the code editor in the
+   middle over the results dock (styles.css .bottom / .bottom-tabs / .btab), the silicon right.
+   The editor fills its card's inset (VerilogEditor.tsx, verilog-editor.css); a parse error sits
+   under it. */
+.si-digital .si-main.dg-code { display: flex; flex-direction: column; overflow: hidden; }
+.si-digital .si-main.dg-code > .si-inset.si-rtl { overflow: hidden; }
+.si-digital .si-left, .si-digital .si-right { border-radius: var(--radius-lg); }
+.dg-center { gap: 0; }
+.dg-center > .dg-code + .bottom { margin-top: 8px; }
+.dg-code-head { gap: 8px; justify-content: flex-start; min-width: 0; }
+.dg-file-title { font-family: var(--mono); font-size: 12.5px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Files and Macros (left — Vivado-style Sources tree in Schematic Browser chrome). */
+.dg-files-panel, .dg-layout-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.dg-mod-sep { color: var(--ink-faint); }
+.dg-top-pill { flex: none; background: var(--accent-soft); color: var(--accent); padding: 1px 6px; }
+.dg-new-wrap { padding: 2px 0; }
+.dg-new-input { width: 100%; height: 27px; padding: 0 7px; border: 1px solid var(--accent); border-radius: 7px; background: var(--field); color: var(--ink); font: inherit; font-size: 12px; outline: none; box-shadow: var(--ring); }
+.dg-new-input[aria-invalid="true"] { border-color: var(--error); }
+.dg-note { margin: 4px 2px; }
+.dg-macro-dot { flex: none; width: 22px; height: 27px; display: grid; place-items: center; border-radius: 6px; margin-right: 2px; }
+.dg-macro-dot::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--ink-faint); }
+.dg-macro-dot.good::before { background: var(--good); }
+.dg-macro-dot.warn::before { background: var(--warn); }
+.dg-macro-dot.bad::before { background: var(--error); }
+.dg-macro-dot:hover:not(:disabled) { background: var(--hover); }
+.dg-ctx-menu { position: fixed; z-index: 90; }
+
+/* The silicon (right). */
+.si-digital .dg-layout .card-head-end { gap: 6px; }
+.si-digital .dg-stage { flex: 1; margin: 0 3px 3px; background: var(--sheet); border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
+
+/* The results dock: each tab lays its sections out side by side, each column scrolling alone. */
+.dg-dock-body { container-type: inline-size; }
+.dg-dock-body > * { flex: 1; min-width: 0; min-height: 0; display: flex; }
+.si-cards .dg-dock .si-pane, .dg-pane { flex: 1; min-width: 0; min-height: 0; margin: 0; border-top: 0; }
+.dg-dock .si-foot { background: var(--shell); border-radius: 0 0 8px 8px; }
+.dg-cols { flex: 1; min-height: 0; display: grid; gap: 14px; padding: 10px 12px; }
+.dg-cols-2 { grid-template-columns: minmax(200px, 1fr) minmax(0, 1.4fr); }
+.dg-cols-3 { grid-template-columns: minmax(190px, 1fr) minmax(0, 1.1fr) minmax(0, 1.1fr); }
+.dg-cols-side { grid-template-columns: minmax(190px, 0.75fr) minmax(0, 2.25fr); }
+.dg-cols-summary { grid-template-columns: minmax(240px, 1.35fr) minmax(0, 1fr) minmax(0, 1fr); }
+.dg-col { min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: 8px; font-size: 12px; }
+.dg-col > * { flex: none; }
+.dg-col + .dg-col { border-left: 1px solid var(--line); padding-left: 14px; }
+.dg-checklist { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 6px; }
+.dg-macro-table { width: 100%; }
+.dg-macro-table .dg-cell-end { text-align: right; }
+.dg-macro-open { font-weight: 550; }
+.dg-empty { flex: 1; display: flex; align-items: center; gap: 12px; padding: 12px 14px; align-self: flex-start; }
+@container (max-width: 600px) {
+  .dg-cols { display: flex; flex-direction: column; overflow-y: auto; }
+  .dg-col { flex: none; height: auto; overflow: visible; }
+  .dg-col + .dg-col { border-left: 0; padding-left: 0; border-top: 1px solid var(--line); padding-top: 10px; }
+}
 .si-rtl-editor { flex: 1; border: 0; border-radius: 0; }
 .si-rtl-editor:hover { border-color: transparent; }
 .si-rtl-editor:focus-within { box-shadow: inset 0 0 0 1px var(--accent); }
@@ -428,3 +481,17 @@
 .si-warn-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 5px; }
 .si-warn-list li { font-size: 11.5px; color: var(--ink-dim); line-height: 1.4; padding-left: 10px; position: relative; }
 .si-warn-list li::before { content: ""; position: absolute; left: 0; top: 6px; width: 4px; height: 4px; border-radius: 999px; background: var(--warn); }
+
+/* Digital workspace: the Instant Preview's badge over its canvas, and the foundry / macro panes. */
+.si-stage-badge { position: absolute; top: 8px; left: 8px; z-index: 1; pointer-events: auto; display: flex; align-items: center; gap: 8px; max-width: calc(100% - 16px); }
+.si-stage-badge > .tag { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.si-view-seg { flex: none; box-shadow: var(--shadow-sm); }
+.si-empty-actions { display: flex; align-items: center; gap: 8px; }
+.si-hash { font-family: var(--mono); font-size: 11.5px; color: var(--ink-dim); white-space: nowrap; }
+.si-macro-link { width: 100%; text-align: left; cursor: pointer; font: inherit; color: inherit; }
+.si-macro-link:hover { background: var(--hover); }
+.si-macro-link:disabled { cursor: default; }
+.si-macro-list { display: flex; flex-direction: column; gap: 6px; }
+.si-macro-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.si-macro-row .si-macro-link { flex: 1; min-width: 0; }
+.si-macro-row > .ghost { flex: none; }

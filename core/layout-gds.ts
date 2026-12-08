@@ -36,6 +36,9 @@ import {
   overlaps,
   pathBoxesFromPoints,
   refBoxOf,
+  refNet,
+  refPoint,
+  composePlacement,
 } from "./layout-spatial.ts";
 
 export interface GdsExportOptions {
@@ -61,6 +64,15 @@ export interface GdsExportOptions {
    * the foundry's LEF first). The references to them are kept.
    */
   abstracts?: string[];
+  /**
+   * With `flatten`: placed cells (by layout cell name, GDS structure name or foundry structure)
+   * kept whole as structures of their own, with every shape inside them and the cells they place,
+   * each placement an SREF from the flattened top. Hierarchical transistor-level LVS compares a
+   * standard cell or a hardened macro this way: its internal metal stays in the file (so a route
+   * shorted to it is caught), and the extraction keeps one subcircuit per instance instead of
+   * flattening thousands of cells into one transistor list. Wins over `abstracts`.
+   */
+  preserveStructures?: string[];
 }
 
 const isTieRole = (role: LayoutRect["role"]) => role === "tap" || role === "guard";
@@ -197,11 +209,13 @@ export const gdsCellName = (layout: Pick<LayoutCell, "name">) => layout.name.rep
  * each placement an SREF (with its mirror and rotation); `flatten` writes one structure instead.
  */
 export function layoutToGds(layout: LayoutCell, opts: GdsExportOptions = {}): GdsLibrary {
-  const top = opts.flatten ? flattenLayout(layout, { internalLabels: false }) : layout;
+  const preserve = new Set(opts.flatten ? (opts.preserveStructures ?? []) : []);
+  const kept = preserve.size ? keptPlacements(layout, preserve) : null;
+  const top = opts.flatten ? flattenLayout(kept ? kept.stripped : layout, { internalLabels: false }) : layout;
   const pdkId = opts.pdk?.id ?? layout.pdk;
   // A fixed foundry cell is written as the foundry's own structures, byte for byte.
   const foundry = new Map<string, GdsCell>();
-  const abstract = new Set(opts.abstracts ?? []);
+  const abstract = new Set((opts.abstracts ?? []).filter((s) => !preserve.has(s)));
   const addFoundry = (f: NonNullable<LayoutCell["foundry"]>) => {
     if (abstract.has(f.structure)) {
       if (!foundry.has(f.structure)) foundry.set(f.structure, { name: f.structure, boxes: [], texts: [] });
@@ -219,6 +233,38 @@ export function layoutToGds(layout: LayoutCell, opts: GdsExportOptions = {}): Gd
       addFoundry(o.foundry);
       ours[ours.length - 1].refs = [...(ours[ours.length - 1].refs ?? []), { cell: o.foundry.structure, x: o.x, y: o.y, ...(o.rot ? { angle: o.rot } : {}), ...(o.mirror ? { reflect: true } : {}) }];
     }
+  if (kept) {
+    // The preserved cells: whole, each with the cells it places (children first), not flattened.
+    const written = new Set(ours.map((c) => c.name));
+    const topCell = ours[ours.length - 1];
+    const own: GdsCell[] = [];
+    for (const def of kept.defs)
+      for (const l of [...layoutLibrary(def), def]) {
+        if (l.foundry) addFoundry(l.foundry);
+        else if (!written.has(gdsCellName(l))) {
+          written.add(gdsCellName(l));
+          own.push(cellToGds(l, opts));
+        }
+      }
+    ours.splice(ours.length - 1, 0, ...own);
+    const topTexts = (topCell.texts ??= []);
+    const pinLabel = new Set(topTexts.map((t) => `${t.layer}/${t.texttype}:${t.x},${t.y}:${t.text}`));
+    for (const p of kept.places) {
+      topCell.refs = [...(topCell.refs ?? []), { cell: p.def.foundry ? p.def.foundry.structure : gdsCellName(p.def), x: p.x, y: p.y, ...(p.rot ? { angle: p.rot } : {}), ...(p.mirror ? { reflect: true } : {}) }];
+      // The parent's net on each pin of the placement, as `flattenLayout` labels a placed cell's pins.
+      for (const pin of p.def.pins) {
+        const net = p.net(pin.net);
+        const m = maskLayer(opts.pdk, pin.layer);
+        const lab = m?.label ?? m?.gds;
+        if (!net || net.includes("/") || !lab || top.pins.some((q) => q.net === net)) continue;
+        const c = refPoint(p, (pin.x1 + pin.x2) / 2, (pin.y1 + pin.y2) / 2);
+        const key = `${lab[0]}/${lab[1]}:${Math.round(c.x)},${Math.round(c.y)}:${net}`;
+        if (pinLabel.has(key)) continue;
+        pinLabel.add(key);
+        topTexts.push({ layer: lab[0], texttype: lab[1], x: Math.round(c.x), y: Math.round(c.y), text: net });
+      }
+    }
+  }
   const cells = [...foundry.values(), ...ours];
   const names = new Set<string>();
   for (const c of cells) {
@@ -226,6 +272,56 @@ export function layoutToGds(layout: LayoutCell, opts: GdsExportOptions = {}): Gd
     names.add(c.name);
   }
   return { name: opts.libName ?? `${cells[cells.length - 1].name}_lib`, userUnit: 0.001, dbUnit: 1e-9, cells };
+}
+
+/** A placement of a preserved cell, composed up to the top cell, with the map from its nets to the top's. */
+interface KeptPlace {
+  def: LayoutCell;
+  x: number;
+  y: number;
+  rot: RefRotation;
+  mirror?: boolean;
+  net: (n: string) => string | null;
+}
+
+/**
+ * The layout with every placement of a preserved cell taken out (at any depth, the cells between
+ * copied so the originals stay as they are), the placements themselves composed up to the top,
+ * and the preserved cells once each by name.
+ */
+function keptPlacements(layout: LayoutCell, preserve: Set<string>): { stripped: LayoutCell; places: KeptPlace[]; defs: LayoutCell[] } {
+  const isKept = (def: LayoutCell) => preserve.has(def.name) || preserve.has(gdsCellName(def)) || (!!def.foundry && preserve.has(def.foundry.structure));
+  const places: KeptPlace[] = [];
+  const defs = new Map<string, LayoutCell>();
+  const identity = { x: 0, y: 0, rot: 0 as RefRotation };
+  const strip = (l: LayoutCell, outer: Pick<LayoutRef, "x" | "y" | "rot" | "mirror">, up: (n: string) => string | null, trail: string[]): LayoutCell => {
+    if (!l.refs?.length) return l;
+    if (trail.includes(l.name) || trail.length > 32) throw new Error(`Cell ${l.name} places itself (${[...trail, l.name].join(" > ")}). Delete that placement.`);
+    const refs: LayoutRef[] = [];
+    const library: Record<string, LayoutCell> = { ...(l.library ?? {}) };
+    for (const r of l.refs) {
+      const def = l.library?.[r.cell];
+      if (!def) {
+        refs.push(r);
+        continue;
+      }
+      const place = composePlacement(outer, r);
+      const net = (n: string) => {
+        const mine = refNet(def, r, n);
+        return mine === null ? null : up(mine);
+      };
+      if (isKept(def)) {
+        places.push({ def, ...place, net });
+        if (!defs.has(def.name)) defs.set(def.name, def);
+        continue;
+      }
+      library[r.cell] = strip(def, place, net, [...trail, l.name]);
+      refs.push(r);
+    }
+    return { ...l, refs, library };
+  };
+  const stripped = strip(layout, identity, (n) => n, []);
+  return { stripped, places, defs: [...defs.values()] };
 }
 
 function cellToGds(layout: LayoutCell, opts: GdsExportOptions): GdsCell {
@@ -254,6 +350,7 @@ function cellToGds(layout: LayoutCell, opts: GdsExportOptions): GdsCell {
     else boxes.push({ layer: m.layer, datatype: m.datatype, x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2 });
   }
   if (pl) for (const d of derivedMaskShapes(layout, pl)) boxes.push({ layer: d.layer, datatype: d.datatype, ...d.box });
+  for (const e of layout.extraGds ?? []) boxes.push({ layer: e.gds[0], datatype: e.gds[1], x1: e.x1, y1: e.y1, x2: e.x2, y2: e.y2 });
   for (const p of layout.pins) {
     const m = map(p.layer);
     if (m?.pin) boxes.push({ layer: m.pin[0], datatype: m.pin[1], x1: p.x1, y1: p.y1, x2: p.x2, y2: p.y2 });

@@ -54,7 +54,7 @@ pub(crate) static RUN: AtomicU64 = AtomicU64::new(0);
 pub(crate) struct ActiveRun {
     pub(crate) stop: AtomicBool,
     dir: PathBuf,
-    child: Mutex<Option<Child>>,
+    pub(crate) child: Mutex<Option<Child>>,
 }
 
 #[derive(Default)]
@@ -318,8 +318,6 @@ pub struct PhysicalToolReq {
     tool: String,
     action: String,
     #[serde(default)]
-    pdk_id: String,
-    #[serde(default)]
     cell_name: String,
     gds_base64: Option<String>,
     spice: Option<String>,
@@ -343,16 +341,6 @@ fn sanitize_cell_name(raw: &str) -> String {
         "cell".to_string()
     } else {
         trimmed.to_string()
-    }
-}
-
-fn sanitize_pdk_label(raw: &str) -> String {
-    if plain_name(raw) {
-        raw.to_string()
-    } else if raw.is_empty() {
-        "unknown".to_string()
-    } else {
-        sanitize_cell_name(raw)
     }
 }
 
@@ -822,6 +810,9 @@ fn parse_log_findings(tool: &str, action: &str, log: &str) -> Vec<Value> {
     findings
 }
 
+/// Why `openroad` runs nothing (the same text as `OPENROAD_NOT_CONFIGURED` in `core/physical-tools.ts`).
+pub(crate) const OPENROAD_NOT_CONFIGURED: &str = "OpenROAD place and route needs a configured foundry standard-cell flow (the PDK's Liberty timing, cell and technology LEF, a floorplan and a place-and-route script), and Latchworks has none set up for OpenROAD, so nothing was run and nothing was checked. Harden the design with the foundry standard-cell library in the digital flow (or import a hardened foundry macro), then run DRC and LVS on the result in the layout workspace.";
+
 /// Runs one native physical-design tool (`klayout`, `magic`, `netgen`, `yosys`, `openroad`)
 /// in an isolated temp folder with injection-safe inputs. Mirrors `executePhysicalTool` in `tools/dev-backend.ts`.
 pub fn run_physical_tool(root: Option<&Path>, req: PhysicalToolReq) -> Result<Value, String> {
@@ -832,6 +823,17 @@ pub fn run_physical_tool(root: Option<&Path>, req: PhysicalToolReq) -> Result<Va
     }
     if !matches!(action, "drc" | "lvs" | "pex" | "synth") {
         return Err(format!("Unknown physical tool action \"{}\". Choose one of: drc, lvs, pex, synth.", req.action));
+    }
+    if tool == "openroad" {
+        // There is no OpenROAD flow behind this action yet: say so rather than report a check
+        // that never ran.
+        return Ok(json!({
+            "ok": false,
+            "tool": tool,
+            "available": tool_launch(root, tool).is_some(),
+            "findings": [],
+            "log": OPENROAD_NOT_CONFIGURED,
+        }));
     }
     let Some(launch) = tool_launch(root, tool) else {
         return Ok(json!({
@@ -844,7 +846,6 @@ pub fn run_physical_tool(root: Option<&Path>, req: PhysicalToolReq) -> Result<Va
     };
 
     let safe_cell = sanitize_cell_name(&req.cell_name);
-    let safe_pdk = sanitize_pdk_label(&req.pdk_id);
     let dir = std::env::temp_dir().join(format!("latchworks-{tool}-{action}-{}-{}", std::process::id(), RUN.fetch_add(1, Ordering::Relaxed)));
     fs::create_dir_all(&dir).map_err(|e| format!("Could not create a working folder: {e}"))?;
     let (active, _guard) = register_run(None, dir.clone());
@@ -910,11 +911,6 @@ pub fn run_physical_tool(root: Option<&Path>, req: PhysicalToolReq) -> Result<Va
             artifact_files.insert("netlist.json", dir.join(format!("{safe_cell}_netlist.json")));
             artifact_files.insert("synth.v", dir.join(format!("{safe_cell}_synth.v")));
             vec!["-s".into(), "synth.ys".into()]
-        }
-        ("openroad", "synth") => {
-            let tcl = format!("puts \"OpenROAD check for {safe_cell} ({safe_pdk})\"\nexit 0\n");
-            fs::write(dir.join("run.tcl"), tcl).map_err(|e| e.to_string())?;
-            vec!["-exit".into(), "run.tcl".into()]
         }
         _ => {
             return Ok(json!({
@@ -1112,6 +1108,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let fake = dir.join("yosys");
         crate::write_stand_in(&fake, "#!/bin/sh\necho 'Warning: unused wire'\necho '{}' > top_netlist.json\necho 'module top(); endmodule' > top_synth.v\nexit 0\n");
+        let _env = crate::TEST_YOSYS_ENV.lock().unwrap_or_else(|e| e.into_inner());
         std::env::set_var("LATCHWORKS_YOSYS", &fake);
 
         let req: PhysicalToolReq = serde_json::from_value(json!({
@@ -1131,6 +1128,28 @@ mod tests {
         assert_eq!(res["artifacts"]["netlist.json"], "{}\n");
         assert_eq!(res["artifacts"]["synth.v"], "module top(); endmodule\n");
         assert_eq!(res["findings"][0]["severity"], "warning");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn openroad_refuses_instead_of_reporting_a_check_that_never_ran() {
+        let dir = std::env::temp_dir().join(format!("latchworks-openroad-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("openroad");
+        let marker = dir.join("ran");
+        crate::write_stand_in(&fake, &format!("#!/bin/sh\n[ \"$1\" = -version ] && exit 0\ntouch '{}'\nexit 0\n", marker.display()));
+        std::env::set_var("LATCHWORKS_OPENROAD", &fake);
+        let req: PhysicalToolReq = serde_json::from_value(json!({ "tool": "openroad", "action": "synth", "pdkId": "demo_pdk", "cellName": "top", "verilog": "module top(); endmodule\n" })).unwrap();
+        let res = run_physical_tool(None, req).unwrap();
+        std::env::remove_var("LATCHWORKS_OPENROAD");
+        let ran = marker.exists();
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(res["ok"], false);
+        assert_eq!(res["available"], true);
+        assert!(!ran, "OpenROAD is not started");
+        let log = res["log"].as_str().unwrap();
+        assert!(log.contains("nothing was checked") && log.contains("foundry standard-cell library"), "{log}");
     }
 
     #[test]

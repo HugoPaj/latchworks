@@ -1,5 +1,5 @@
 // Installs, finds and removes the on-demand add-ons of core/addons.ts (Node: CLI, dev backend,
-// MCP server, tests). The desktop app does the same in app/src-tauri/src/addons.rs.
+// MCP server, tests), and says where a WebAssembly add-on's module is (`wasmAddonInfo`). The desktop app does the same in app/src-tauri/src/addons.rs.
 //
 // Install: the pinned archive (.tar.gz) is downloaded into a staging folder beside the add-ons
 // while its SHA-256 is computed, refused unless hash and size match the pin, unpacked with every
@@ -8,11 +8,11 @@
 // fails. Nothing half-installed is ever left where Latchworks looks.
 
 import { createHash, randomBytes } from "node:crypto";
-import { chmodSync, createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
-import { addonById, addonPlatform, addonSource, addonToolSpecProblem, ADDONS, checkAddonArchive, safeEntryPath, safeLinkTarget, type Addon, type AddonCatalog, type AddonPlatform, type AddonResult, type AddonsReport, type AddonStatus, type AddonToolSpec, ADDON_CATALOG } from "./addons.ts";
+import { addonArchiveFor, addonById, addonKind, addonPlatform, addonSource, addonToolSpecProblem, ADDONS, wasmContentDigestText, checkAddonArchive, safeEntryPath, safeLinkTarget, type Addon, type AddonCatalog, type AddonPlatform, type AddonResult, type AddonsReport, type AddonStatus, type AddonToolSpec, ADDON_CATALOG } from "./addons.ts";
 
 /** Where add-ons live: LATCHWORKS_ADDONS, else `<cache>/addons` (LATCHWORKS_CACHE, else ~/.cache/latchworks). */
 export function addonsDir(): string {
@@ -40,14 +40,127 @@ function readSpec(dir: string): AddonToolSpec | null {
   }
 }
 
-/** How to start an installed add-on's program; null when it is not installed (or broken). */
+/** A WebAssembly add-on's files (installed, or shipped with the app): folder, module and loader, which the caller loads itself. */
+export interface WasmAddonInfo {
+  id: string;
+  dir: string;
+  /** The `.wasm` module (absolute). */
+  wasm: string;
+  /** The JavaScript loader (absolute), when the add-on ships one. */
+  entry: string | null;
+  version: string | null;
+  /** The installed add-on, or the copy the app ships (`<resources>/<id>`) or setup cached (`<cache>/engines/<id>-wasm-<version>`). */
+  source: "addon" | "bundled";
+  /** The content hash its tool.json states (`AddonToolSpec.contentSha256`); null when it states none. `wasmContentSha256` measures it. */
+  contentSha256: string | null;
+}
+
+const isFile = (f: string) => {
+  try {
+    return statSync(f).isFile();
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Where an installed WebAssembly add-on's files are, for the CLI, the MCP server (its single
+ * executable reads the module from the add-on's folder, not from its own bundle) and tests;
+ * null when it is not installed, broken or not a WebAssembly add-on.
+ */
+export function wasmAddonInfo(id: string, root = addonsDir(), catalog: AddonCatalog = ADDON_CATALOG): WasmAddonInfo | null {
+  return wasmAddonAt(join(root, id), id, "addon", catalog);
+}
+
+/** The WebAssembly add-on `id` laid out in `dir` (tool.json, module, loader), or null. */
+export function wasmAddonAt(dir: string, id: string, source: "addon" | "bundled", catalog: AddonCatalog = ADDON_CATALOG): WasmAddonInfo | null {
+  const addon = catalog.addons.find((a) => a.id === id);
+  if (!addon || addonKind(addon) !== "wasm") return null;
+  const spec = readSpec(dir);
+  if (!spec || addonToolSpecProblem(addon, spec)) return null;
+  const wasm = resolve(dir, spec.wasm!);
+  if (!isFile(wasm)) return null;
+  const entry = spec.entry ? resolve(dir, spec.entry) : null;
+  if (entry && !isFile(entry)) return null;
+  return { id, dir: resolve(dir), wasm, entry, version: spec.version ?? null, source, contentSha256: spec.contentSha256 ?? null };
+}
+
+/**
+ * Where a copy of a WebAssembly add-on that ships with Latchworks may be, in order: the app's
+ * resources (`<LATCHWORKS_RESOURCES>/<id>`, what tools/bundle.ts writes) and the setup cache
+ * (`<cache>/engines/<id>-wasm-<version>`, then `<cache>/engines/<id>-wasm`, what `npm run setup` writes).
+ */
+export function bundledWasmAddonDirs(id: string, opts: { resources?: string | null; cache?: string } = {}, catalog: AddonCatalog = ADDON_CATALOG): string[] {
+  const addon = catalog.addons.find((a) => a.id === id);
+  const resources = opts.resources === undefined ? (process.env.LATCHWORKS_RESOURCES ? resolve(process.env.LATCHWORKS_RESOURCES) : null) : opts.resources;
+  const cache = opts.cache ?? resolve(process.env.LATCHWORKS_CACHE ?? join(homedir(), ".cache", "latchworks"));
+  return [...(resources ? [join(resources, id)] : []), ...(addon ? [join(cache, "engines", `${id}-wasm-${addon.version}`)] : []), join(cache, "engines", `${id}-wasm`)];
+}
+
+/** The copy of a WebAssembly add-on that ships with Latchworks (`bundledWasmAddonDirs`), or null. */
+export function bundledWasmAddon(id: string, opts: { resources?: string | null; cache?: string; catalog?: AddonCatalog } = {}): WasmAddonInfo | null {
+  for (const dir of bundledWasmAddonDirs(id, opts, opts.catalog)) {
+    const info = wasmAddonAt(dir, id, "bundled", opts.catalog);
+    if (info) return info;
+  }
+  return null;
+}
+
+/** The Yosys WebAssembly that ships with Latchworks (the app's resources or the setup cache), or null. */
+export const bundledYosysInfo = (opts: { resources?: string | null; cache?: string } = {}) => bundledWasmAddon("yosys", opts);
+
+/** The add-on as Latchworks would load it: the installed add-on, else the bundled copy. */
+export function wasmAddonInUse(id: string, opts: { root?: string; resources?: string | null; cache?: string; catalog?: AddonCatalog } = {}): WasmAddonInfo | null {
+  return wasmAddonInfo(id, opts.root ?? addonsDir(), opts.catalog) ?? bundledWasmAddon(id, opts);
+}
+
+function listFiles(dir: string, rel = ""): string[] {
+  const out: string[] = [];
+  for (const e of readdirSync(join(dir, rel), { withFileTypes: true })) {
+    const r = rel ? `${rel}/${e.name}` : e.name;
+    if (e.isDirectory()) out.push(...listFiles(dir, r));
+    else if (e.isFile()) out.push(r);
+  }
+  return out;
+}
+
+const contentMemo = new Map<string, { stamp: string; sha256: string }>();
+
+/**
+ * Measures a WebAssembly add-on folder's content hash (`wasmContentDigestText`): every file but
+ * tool.json, MANIFEST and LICENSE, so the same release has the same hash wherever it was unpacked
+ * from. Remembered per folder until a file's size or time changes.
+ */
+export function wasmContentSha256(dir: string): string {
+  const files = listFiles(dir);
+  const stamp = files.map((f) => {
+    const st = statSync(join(dir, f));
+    return `${f}:${st.size}:${st.mtimeMs}`;
+  }).join("|");
+  const memo = contentMemo.get(resolve(dir));
+  if (memo && memo.stamp === stamp) return memo.sha256;
+  const text = wasmContentDigestText(files.map((path) => ({ path, sha256: createHash("sha256").update(readFileSync(join(dir, path))).digest("hex") })));
+  const sha256 = createHash("sha256").update(text).digest("hex");
+  contentMemo.set(resolve(dir), { stamp, sha256 });
+  return sha256;
+}
+
+/** A file of an installed add-on (a WebAssembly module's resources), or null when it is not there. */
+export function addonAssetPath(id: string, rel: string, root = addonsDir()): string | null {
+  const safe = safeEntryPath(rel);
+  if (!addonById(id) || safe === null) return null;
+  const f = join(root, id, ...safe.split("/"));
+  return isFile(f) ? f : null;
+}
+
+/** How to start an installed add-on's program; null when it is not installed (or broken, or WebAssembly). */
 export function addonLaunch(id: string, root = addonsDir()): AddonLaunch | null {
   const addon = addonById(id);
-  if (!addon) return null;
+  if (!addon || addonKind(addon) !== "executable") return null;
   const dir = join(root, id);
   const spec = readSpec(dir);
   if (!spec || addonToolSpecProblem(addon, spec)) return null;
-  const program = resolve(dir, spec.program);
+  const program = resolve(dir, spec.program!);
   if (!existsSync(program)) return null;
   const fill = (s: string) => s.replaceAll("{dir}", dir.replace(/\\/g, "/"));
   return { program, version: spec.version ?? null, source: "addon", prefixArgs: (spec.args ?? []).map(fill), env: Object.fromEntries(Object.entries(spec.env ?? {}).map(([k, v]) => [k, fill(v)])), paths: "native" };
@@ -75,7 +188,7 @@ function ownProgram(addon: Addon, path = process.env.PATH ?? ""): { program: str
 }
 
 /** Every add-on's state here. */
-export function listAddons(opts: { root?: string; platform?: AddonPlatform | null; catalog?: AddonCatalog } = {}): AddonStatus[] {
+export function listAddons(opts: { root?: string; platform?: AddonPlatform | null; catalog?: AddonCatalog; resources?: string | null; cache?: string } = {}): AddonStatus[] {
   const root = opts.root ?? addonsDir();
   const platform = opts.platform === undefined ? thisPlatform() : opts.platform;
   const catalog = opts.catalog ?? ADDON_CATALOG;
@@ -83,15 +196,21 @@ export function listAddons(opts: { root?: string; platform?: AddonPlatform | nul
     const src = addonSource(addon.id, platform, catalog);
     const dir = join(root, addon.id);
     const spec = readSpec(dir);
-    const launch = addonLaunch(addon.id, root);
+    const kind = addonKind(addon);
+    const launch = kind === "wasm" ? null : addonLaunch(addon.id, root);
+    const wasm = kind === "wasm" ? wasmAddonInfo(addon.id, root, catalog) : null;
+    const bundled = kind === "wasm" && !wasm ? bundledWasmAddon(addon.id, { ...(opts.resources !== undefined ? { resources: opts.resources } : {}), ...(opts.cache ? { cache: opts.cache } : {}), catalog }) : null;
+    const installed = launch?.program ?? wasm?.wasm ?? null;
     const env = process.env[addon.env];
     const own = ownProgram(addon);
-    const using = own?.source === "env" ? own : launch ? { program: launch.program, source: "addon" as const } : own;
+    const using = own?.source === "env" ? own : installed ? { program: installed, source: "addon" as const } : bundled ? { program: bundled.wasm, source: "bundled" as const } : own;
+    const inUse = using?.source === "addon" ? wasm : using?.source === "bundled" ? bundled : null;
     return {
-      id: addon.id, name: addon.name, description: addon.description, version: addon.version, license: addon.license, homepage: addon.homepage, capabilities: addon.capabilities,
+      id: addon.id, name: addon.name, description: addon.description, version: addon.version, license: addon.license, homepage: addon.homepage, capabilities: addon.capabilities, kind,
       platform, available: src.ok, size: src.ok ? src.size : null,
-      installed: !!launch, installedVersion: launch ? (spec?.version ?? null) : null, path: dir,
+      installed: !!installed, installedVersion: installed ? (spec?.version ?? null) : null, path: dir,
       program: using?.program ?? null, source: using?.source ?? null,
+      ...(kind === "wasm" ? { contentSha256: inUse ? (inUse.contentSha256 ?? wasmContentSha256(inUse.dir)) : null } : {}),
       ...(src.ok ? {} : { problem: src.reason, fix: src.fix }),
       ...(env && own?.source !== "env" ? { problem: `${addon.env} is set to "${env}", which is not a file.`, fix: `Point ${addon.env} at the ${addon.name} program or unset it.` } : {}),
     };
@@ -122,7 +241,7 @@ export async function installAddon(
   if (!addon) return { ok: false, message: (src as { reason: string }).reason, fix: (src as { fix: string }).fix };
   // A local archive (a build of tools/addons/build-*.sh) may stand in while this platform's pin
   // is still unpublished; a pinned archive must match its pin wherever it comes from.
-  const unpublished = !!platform && addon.archives[platform]?.sha256 === null;
+  const unpublished = addonArchiveFor(addon, platform)?.archive.sha256 === null;
   const local = !!opts.archive && (opts.trustLocal || unpublished);
   if (!src.ok && !local) return { ok: false, message: src.reason, fix: src.fix };
   mkdirSync(root, { recursive: true });
@@ -155,9 +274,16 @@ export async function installAddon(
     const spec = readSpec(top);
     const problem = addonToolSpecProblem(addon, spec);
     if (problem) return { ok: false, message: problem, fix: "Nothing was installed. The archive is not a Latchworks add-on: update Latchworks or report it." };
-    const program = resolve(top, spec!.program);
-    if (!existsSync(program) || !statSync(program).isFile()) return { ok: false, message: `The ${addon.name} add-on has no program at ${spec!.program}.`, fix: "Nothing was installed. The archive is incomplete: update Latchworks or report it." };
-    if (process.platform !== "win32" && !(statSync(program).mode & 0o111)) chmodSync(program, 0o755);
+    if (addonKind(addon) === "wasm") {
+      // A module and its loader are data: present and regular files, never made executable.
+      for (const rel of [spec!.wasm!, ...(spec!.entry ? [spec!.entry] : [])]) {
+        if (!isFile(resolve(top, rel))) return { ok: false, message: `The ${addon.name} add-on has no file at ${rel}.`, fix: "Nothing was installed. The archive is incomplete: update Latchworks or report it." };
+      }
+    } else {
+      const program = resolve(top, spec!.program!);
+      if (!existsSync(program) || !statSync(program).isFile()) return { ok: false, message: `The ${addon.name} add-on has no program at ${spec!.program}.`, fix: "Nothing was installed. The archive is incomplete: update Latchworks or report it." };
+      if (process.platform !== "win32" && !(statSync(program).mode & 0o111)) chmodSync(program, 0o755);
+    }
     // Into place: the old copy aside, the new one in, the old one removed (or put back).
     const dest = join(root, id);
     const old = existsSync(dest) ? join(staging, "previous") : null;

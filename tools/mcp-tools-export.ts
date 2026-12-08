@@ -1,6 +1,7 @@
 // MCP tools that produce files: the digital flow, the tapeout bundle, design export (SPICE, Xschem,
 // CACE, GDS, OASIS, LEF, Liberty) and migrating a project to another PDK.
 
+import { projectHardenInput } from "../app/src/model/digital-files.ts";
 import { writeFileSync } from "node:fs";
 import { runDigitalFlow, runTapeoutPrecheck, SHUTTLE_TEMPLATES } from "../core/digital-flow.ts";
 import { exportGds, exportOasis, generateLayoutFromCell, runDrc, runLvs } from "../core/layout.ts";
@@ -13,7 +14,10 @@ import { toCircuit } from "../core/model/circuit.ts";
 import { caceTemplateName, toCaceYaml } from "../app/src/model/specs.ts";
 import { cellPerTestbench } from "../app/src/model/testbenches.ts";
 import { exportXschem } from "../core/model/xschem.ts";
-import { defaultShuttleForPdk, safeExportPath } from "./cli.ts";
+import { defaultShuttleForPdk, hardenExtras, macroSummary, safeExportPath, writeMacroOut } from "./cli.ts";
+import { isAbsolute, resolve } from "node:path";
+import { hardenRtl, importMacroFolder } from "../core/digital-harden-node.ts";
+import { writeMacroDir } from "../core/digital-macro-node.ts";
 import { type ToolDef, defTool, ToolError, pdkOf, num, target, cellArg, runtimeOf, outDirOf, resolveOutDir } from "./mcp-core.ts";
 import { layoutPorts } from "./mcp-tools-layout.ts";
 
@@ -35,6 +39,58 @@ export const exportTools: ToolDef[] = [
       writeFileSync(gdsPath, res.gds);
     }
     return { json: { module: res.module, shuttle: shuttle.id, stats: res.stats, drc: res.drc.length, connectivity: { clean: res.connectivity.clean, opens: res.connectivity.opens.slice(0, 5), shorts: res.connectivity.shorts.slice(0, 5) }, precheck: { pass: pre.pass, summary: pre.summary, items: pre.items.map((i) => `${i.status} ${i.label}: ${i.detail}`) }, gdsBytes: res.gds.length, ...(gdsPath ? { gdsPath } : {}), warnings: res.warnings.slice(0, 10) } };
+  }),
+  defTool("import_hardened_macro", (server, a) => {
+    if (typeof a.dir !== "string" || !a.dir) throw new ToolError("Say where the macro is: dir, the folder holding <cell>.gds, .lef, .cdl and .lib.");
+    if (a.save && !server.opts.projectDir) throw new ToolError("save writes macros/<cell>/ into a project folder: start the server with --project <dir>, or import without save.");
+    const project = server.store.read();
+    const pdk = pdkOf(project.pdk.id);
+    const dir = isAbsolute(a.dir) ? a.dir : resolve(server.opts.projectDir ?? process.cwd(), a.dir);
+    let r: ReturnType<typeof importMacroFolder>;
+    try {
+      r = importMacroFolder(dir, pdk, { ...(a.cell ? { cell: String(a.cell) } : {}), ...(a.parentGround ? { parentGroundNet: String(a.parentGround) } : {}) });
+    } catch (e) {
+      throw new ToolError((e as Error).message);
+    }
+    if (!r.ok) return { json: { ok: false, error: r.error, fix: r.fix, notes: r.notes } };
+    const saved = a.save ? writeMacroDir(server.opts.projectDir!, r.manifest, r.files) : null;
+    return { json: { ok: true, ...macroSummary(r.manifest), warnings: r.warnings, notes: r.notes, behavioralSim: r.behavioral.ok ? { ok: true } : { ok: false, reason: r.behavioral.reason, fix: r.behavioral.fix }, saved } };
+  }),
+  defTool("harden_digital_block", async (server, a) => {
+    if (a.save && !server.opts.projectDir) throw new ToolError("save writes macros/<top>/ into a project folder: start the server with --project <dir>, or harden without save.");
+    if (!a.isolateGround && (a.dnwellTie || a.parentGround)) throw new ToolError("dnwellTie and parentGround set up an isolated ground: add isolateGround=true.");
+    if (a.sdf && !a.outDir) throw new ToolError("sdf writes <top>.sdf beside <top>.spef in a folder: give outDir.");
+    const project = server.store.read();
+    const pdk = pdkOf(project.pdk.id);
+    // The given RTL, else the project's: every file in rtl/ (headers inlined), its SDC and its top.
+    const given = typeof a.verilog === "string" && a.verilog.trim() ? a.verilog : null;
+    const fromProject = given ? null : projectHardenInput(project.digital);
+    if (!given && !fromProject) throw new ToolError("Give the RTL as verilog, or write it in the Digital workspace first.");
+    const outDir = a.outDir ? resolveOutDir(server, a.outDir) : null;
+    const isolation = a.dnwellTie || a.parentGround ? { ...(a.dnwellTie ? { dnwellTieNet: String(a.dnwellTie) } : {}), ...(a.parentGround ? { parentGroundNet: String(a.parentGround) } : {}) } : true;
+    const r = await hardenRtl({
+      pdk,
+      verilog: given ? { "rtl.v": given } : fromProject!.verilog,
+      ...(a.top ? { top: String(a.top) } : fromProject?.top ? { top: fromProject.top } : {}),
+      ...(a.sdc ? { sdc: String(a.sdc) } : fromProject?.sdc ? { sdc: fromProject.sdc } : {}),
+      ...(a.clockMHz !== undefined ? { clockMHz: num(a.clockMHz, "clockMHz") } : project.digital?.clockMHz ? { clockMHz: project.digital.clockMHz } : {}),
+      ...(a.utilization !== undefined ? { utilization: num(a.utilization, "utilization") } : {}),
+      ...(a.maxLayer ? { maxRouteLayer: String(a.maxLayer).toUpperCase() as import("../core/layout-types.ts").LayerName } : {}),
+      ...(a.eco === false ? { eco: false } : {}),
+      ...(a.isolateGround ? { isolateGround: isolation } : {}),
+      ...(a.xspice ? { xspice: true } : {}),
+    });
+    if (!r.ok) return { json: { ok: false, step: r.step, error: r.error, fix: r.fix, ...(r.stat ? { synthesis: r.stat } : {}), ...(r.log ? { logTail: r.log.split("\n").slice(-20).join("\n") } : {}) } };
+    const m = r.harden.macro;
+    if (a.sdf && r.harden.sdf === undefined) return { json: { ok: false, step: "sdf", error: r.warnings.find((w) => w.startsWith("The SDF")) ?? "The SDF was not written.", fix: "Fix the constraints it names, or harden without sdf." } };
+    const worstSlack = Object.fromEntries(r.harden.sta.corners.map((c) => [c.corner, { setup: c.checks.setup.wns, hold: c.checks.hold.wns }]));
+    const equivalence = r.equivalence.ran ? (r.equivalence.equivalent ? "proven" : "failed") : "structural";
+    const extras = hardenExtras(m.manifest, r);
+    const written = outDir
+      ? writeMacroOut(outDir, m.manifest, m.files, { [`${m.manifest.cellName}.spef`]: m.spef, ...(a.sdf ? { [`${m.manifest.cellName}.sdf`]: r.harden.sdf! } : {}), "report.json": JSON.stringify({ steps: r.harden.steps, worstSlack, synthesis: r.stat, equivalence, ...extras, warnings: r.warnings }, null, 2) + "\n" })
+      : [];
+    const saved = a.save ? writeMacroDir(server.opts.projectDir!, m.manifest, m.files) : null;
+    return { json: { ok: true, engine: r.engine, ...macroSummary(m.manifest), synthesis: r.stat, steps: r.harden.steps, worstSlack, equivalence, ...extras, warnings: r.warnings.slice(0, 20), ...(written.length ? { written } : {}), saved } };
   }),
   defTool("build_tapeout_bundle", (server, a) => {
     const t = target(server, a);

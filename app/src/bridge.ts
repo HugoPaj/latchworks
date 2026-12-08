@@ -9,6 +9,25 @@ import type { EmJob, EmRun, EmTool, EmToolInfo } from "../../core/em-job.ts";
 import type { AddonResult, AddonsReport } from "../../core/addons.ts";
 import { adaptForVacask, adaptForXyce, ENGINE_CAPABILITIES, SIMULATOR_META, xyceTextPlots, type SimulatorEngine, type SimulatorInfo } from "../../core/simulators.ts";
 import { decodeFrame, type FrameColumn, type ResultHeader } from "../../core/wire.ts";
+import type { LocalMacroInfo, MacroManifest } from "../../core/digital-macro.ts";
+import {
+  importMacroFromSource,
+  type HardenDigitalReply,
+  type HardenDigitalRequest,
+  type ImportMacroRequest,
+  type MacroFileData,
+  type MacroImportReply,
+} from "./model/macros.ts";
+
+export type { HardenDigitalReply, HardenDigitalRequest, ImportMacroRequest, MacroFileData, MacroImportReply };
+
+/** A macro's manifest and the text views its folder has (`read_macro` / `readMacro`). */
+export interface MacroViews {
+  manifest: MacroManifest;
+  views: Partial<Record<"lef" | "cdl" | "lib" | "spef" | "sdf" | "xspice" | "verilog", string>>;
+  /** `<cell>.gds` as base64, only when read with `includeGds`. */
+  gdsBase64?: string;
+}
 
 export type { SimulatorEngine, SimulatorInfo };
 export type SimulatorId = SimulatorEngine;
@@ -256,6 +275,21 @@ export interface Backend {
   /** Every stored snapshot's text. */
   listRecovery(): Promise<string[]>;
   clearRecovery(key: string): Promise<void>;
+  /** The project's `macros/<cell>/` folders with their manifests and the hash of their files as they are. */
+  listMacros(dir: string): Promise<LocalMacroInfo[]>;
+  /** A macro's manifest and text views; null when the project has no such macro. */
+  /** A macro's manifest and text views; `includeGds` also returns its GDS (off by default, so metadata reads stay fast). */
+  readMacro(dir: string, cellName: string, opts?: { includeGds?: boolean }): Promise<MacroViews | null>;
+  /** Writes `macros/<cell>/` atomically; refused unless the files hash to the manifest's contentHash. Resolves to the folder. */
+  writeMacro(dir: string, cellName: string, files: Record<string, MacroFileData>): Promise<string>;
+  /** Imports a macro hardened elsewhere from a folder into `macros/<cell>/`. Never rejects. */
+  importMacro(req: ImportMacroRequest): Promise<MacroImportReply>;
+  /**
+   * Hardens RTL onto the package's standard cells into `macros/<top>/` (the desktop app runs its
+   * bundled `latchworks-mcp --harden`, the dev backend `node tools/mcp-server.ts --harden`).
+   * `cancel([req.job])` stops it; the reply then has `cancelled`. Never rejects.
+   */
+  hardenDigital(req: HardenDigitalRequest): Promise<HardenDigitalReply>;
   /** AI agents on this computer (collab/agent-link.ts); absent where the backend cannot host them. */
   agentLink?(): AgentLinkBackend | null;
 }
@@ -490,6 +524,30 @@ async function tauriBackend(): Promise<Backend> {
       if (!bytes) return invoke("remove_run_file", { dir, name });
       await invoke("write_run_file", bytes, { headers: { "x-dir": encodeURIComponent(dir), "x-name": name } });
     },
+    listMacros: (dir) => invoke<LocalMacroInfo[]>("list_macros", { projectDir: dir }),
+    readMacro: (dir, cellName, opts) => invoke<MacroViews | null>("read_macro", { projectDir: dir, cellName, includeGds: opts?.includeGds === true }),
+    writeMacro: (dir, cellName, files) => invoke<string>("write_macro", { projectDir: dir, cellName, files }),
+    // The Node flow does not run in the window: the folder is read by Rust, checked by
+    // core/digital-macro.ts here, and written by write_macro.
+    importMacro: async (req) => {
+      try {
+        const pdk = ((await invoke<PdkInfo[]>("list_pdks")) ?? []).find((p) => p.pdk.id === req.pdkId)?.pdk ?? null;
+        const source = await invoke<Record<string, MacroFileData>>("read_macro_source", { dir: req.source });
+        const { reply, write } = importMacroFromSource(source, pdk, { pdkId: req.pdkId, ...(req.cell ? { cell: req.cell } : {}), ...(req.parentGroundNet ? { parentGroundNet: req.parentGroundNet } : {}) });
+        if (!reply.ok || !write) return reply;
+        return { ...reply, saved: await invoke<string>("write_macro", { projectDir: req.dir, cellName: reply.manifest.cellName, files: write }) };
+      } catch (e) {
+        return { ok: false, error: String((e as Error)?.message ?? e), fix: "Pick the folder holding the macro's GDS, LEF, CDL and Liberty, then import again." };
+      }
+    },
+    // The bundled MCP server executable hardens (`latchworks-mcp --harden`, macros.rs); `cancel([req.job])` kills it.
+    hardenDigital: async ({ dir, job, ...rest }) => {
+      try {
+        return await invoke<HardenDigitalReply>("harden_digital", { req: { ...rest, projectDir: dir }, job: job ?? null });
+      } catch (e) {
+        return { ok: false, step: "backend", error: String((e as Error)?.message ?? e), fix: "Harden again; if it keeps failing, reinstall Latchworks." };
+      }
+    },
     pickTextFile: async (title, startAt) => {
       const path = await dialog.open({ multiple: false, title, defaultPath: startAt, filters: [{ name: "Latchworks schematic", extensions: ["json"] }] });
       if (typeof path !== "string") return null;
@@ -596,6 +654,23 @@ function httpBackend(): Backend {
     },
     writeRunFile: async (dir, name, bytes) => {
       await call("writeRunFile", { dir, name, data: bytes ? toBase64(bytes) : null });
+    },
+    listMacros: (dir) => call("listMacros", { dir }) as Promise<LocalMacroInfo[]>,
+    readMacro: (dir, cellName, opts) => call("readMacro", { dir, cellName, includeGds: opts?.includeGds === true }) as Promise<MacroViews | null>,
+    writeMacro: async (dir, cellName, files) => ((await call("writeMacro", { dir, cellName, files })) as { dir: string }).dir,
+    importMacro: async (req) => {
+      try {
+        return (await call("importMacro", req)) as MacroImportReply;
+      } catch (e) {
+        return { ok: false, error: String((e as Error)?.message ?? e), fix: "Pick the folder holding the macro's GDS, LEF, CDL and Liberty, then import again." };
+      }
+    },
+    hardenDigital: async (req) => {
+      try {
+        return (await call("hardenDigital", req)) as HardenDigitalReply;
+      } catch (e) {
+        return { ok: false, step: "backend", error: String((e as Error)?.message ?? e), fix: "Start the dev backend (cd app && npm run backend), then harden again." };
+      }
     },
     pickTextFile: () =>
       new Promise((resolve) => {

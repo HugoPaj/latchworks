@@ -168,6 +168,9 @@ export function runDrc(layout: LayoutCell, rules: DrcRules = layout.rules, opts:
       // a narrow sliver fully inside wider same-layer shapes is not a violation
       const others = idx(layer).query(s).filter((o) => o !== s && Math.min(o.x2 - o.x1, o.y2 - o.y1) >= min);
       if (covered(s, others)) continue;
+      // nor is a piece of a wider polygon (a LEF pin's stub cut where it meets its rail): the metal
+      // around it holds a box `min` across its narrow side, so the merged shape is wide enough there
+      if (wideThrough(s, min, idx(layer).query(grow(s, min)).filter((o) => o !== s))) continue;
       push({
         rule: "width",
         layer,
@@ -489,6 +492,9 @@ export function runDrc(layout: LayoutCell, rules: DrcRules = layout.rules, opts:
         const foreignPin = isPin(s) && owner(s) !== owner(k);
         if ((isPin(s) && !foreignPin) || s.role === "keepout" || s.role === "fill" || !overlaps(s, k)) continue;
         if (pins.some((p) => s.x1 >= p.x1 && s.x2 <= p.x2 && s.y1 >= p.y1 && s.y2 <= p.y2)) continue;
+        // A wire of the pin's own net reaching a pin drawn on the routing metal: what lies inside the keep-out is on the pin.
+        const ix = { x1: Math.max(s.x1, k.x1), y1: Math.max(s.y1, k.y1), x2: Math.min(s.x2, k.x2), y2: Math.min(s.y2, k.y2) };
+        if (s.net !== undefined && pins.some((p) => p.net === s.net && ix.x1 >= p.x1 && ix.x2 <= p.x2 && ix.y1 >= p.y1 && ix.y2 <= p.y2)) continue;
         push({
           rule: "keepout",
           layer: k.layer,
@@ -602,6 +608,11 @@ export function runDrc(layout: LayoutCell, rules: DrcRules = layout.rules, opts:
         if (b === a || !real(b) || overlaps(a, b) || touches(a, b) || isle(a) === isle(b)) continue;
         const d = dist(a, b);
         if (d >= rule.value) continue;
+        // The length the two run side by side (none corner to corner), against the rule's run length.
+        if (rule.runLength) {
+          const runX = Math.min(a.x2, b.x2) - Math.max(a.x1, b.x1), runY = Math.min(a.y2, b.y2) - Math.max(a.y1, b.y1);
+          if (Math.max(runX, runY) <= rule.runLength) continue;
+        }
         push({
           rule: "wide-spacing",
           layer: rule.layer,
@@ -829,4 +840,23 @@ function uncovered(box: Box, cover: Box[]): Box[] {
     if (!rest.length) break;
   }
   return rest.filter((r) => r.x2 > r.x1 && r.y2 > r.y1);
+}
+
+/**
+ * Whether the metal around `s` (it and the same-layer shapes `near`) holds, across each side of
+ * `s` narrower than `min`, a box `min` long spanning `s`: the merged polygon is at least `min` wide
+ * there, so `s` is a piece of a wider shape rather than a narrow one.
+ */
+function wideThrough(s: Box, min: number, near: Box[]): boolean {
+  const cover = [s, ...near];
+  const axis = (lo: number, hi: number, edges: number[], box: (a: number) => Box) => {
+    if (hi - lo >= min) return true;
+    const from = hi - min, to = lo;
+    const starts = [...new Set([from, to, ...edges.flatMap((e) => [e, e - min])])].filter((a) => a >= from && a <= to);
+    return starts.some((a) => covered(box(a), cover));
+  };
+  return (
+    axis(s.y1, s.y2, near.flatMap((o) => [o.y1, o.y2]), (a) => ({ x1: s.x1, x2: s.x2, y1: a, y2: a + min })) &&
+    axis(s.x1, s.x2, near.flatMap((o) => [o.x1, o.x2]), (a) => ({ y1: s.y1, y2: s.y2, x1: a, x2: a + min }))
+  );
 }

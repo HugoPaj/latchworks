@@ -16,6 +16,9 @@
 //   node tools/cli.ts addons  [list|status|install <id>|remove <id>] [--archive file.tar.gz] [--json]
 //   node tools/cli.ts em      <projectDir> [--cell name] [--solver openems|palace|fasthenry|rlc] [--fstart GHz] [--fstop GHz] [--points n] [--out dir] [--export-only] [--no-substrate-c] [--json]
 //   node tools/cli.ts script  <file.tcl> [--project dir] [--cell name] [--pdk id] [--save] [--json]
+//   node tools/cli.ts import-macro <projectDir> --dir <macroDir> [--cell name] [--ground net] [--save] [--json]
+//   node tools/cli.ts harden  <projectDir> [--verilog file.v] [--top name] [--sdc file.sdc] [--clock MHz] [--util 0.55] [--max-layer MET4] [--no-eco]
+//                             [--isolate-ground [--dnwell-tie net] [--ground net]] [--xspice] [--sdf] [--out dir] [--save] [--json]
 //
 // Exit codes: 0 success, 1 a check, spec or simulation failed, 2 bad usage or setup.
 
@@ -52,11 +55,16 @@ import { extractRfParasitics } from "../core/pex-rf.ts";
 import { chipFinishing, generatePadRing, PAD_SIDES, removePadRing, suggestPads, chipCore, type PadRequest, type PadSide } from "../core/pad-ring.ts";
 import { harnessCore, harnessesOf, harnessNote, placeInHarness, suggestHarnessConnections } from "../core/harness.ts";
 import { emptyCell, runMagicScript } from "../core/tcl-magic.ts";
+import { hardenRtl, importMacroFolder, stdCellsMissing } from "../core/digital-harden-node.ts";
+import { writeMacroDir } from "../core/digital-macro-node.ts";
+import type { MacroFiles, MacroManifest } from "../core/digital-macro.ts";
 import { TclError, type TclFs } from "../core/tcl.ts";
 import type { PlotData } from "../app/src/bridge.ts";
 import { runChecks, type Issue } from "../core/model/checks.ts";
 import { toCircuit } from "../core/model/circuit.ts";
 import { fromFiles, toFiles } from "../app/src/model/files.ts";
+import { projectHardenInput, RTL_DIR } from "../app/src/model/digital-files.ts";
+import { pruneStaleRtl, rtlFolderFiles } from "./rtl-folder.ts";
 import { plotKind } from "../app/src/model/results.ts";
 import { phaseNoiseOfRun, planRuns, type PlannedRun } from "../app/src/model/run.ts";
 import { loadPullOfPlots, loadPullSummary, phaseNoiseSummary } from "../app/src/model/rf-results.ts";
@@ -95,6 +103,8 @@ export function readProjectDir(dir: string): Project {
       files[c.file] = readFileSync(f, "utf8");
     }
   }
+  // The digital workspace's RTL and constraints (rtl/<name>, app/src/model/digital-files.ts).
+  for (const [name, path] of rtlFolderFiles(root)) files[`${RTL_DIR}/${name}`] = readFileSync(path, "utf8");
   return fromFiles(files);
 }
 
@@ -107,6 +117,8 @@ export function writeProjectDir(dir: string, project: Project): string[] {
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, text);
   }
+  // A deleted or renamed RTL file goes from rtl/, as the app's save does.
+  pruneStaleRtl(dir, files);
   return Object.keys(files);
 }
 
@@ -259,8 +271,8 @@ interface Args {
   flags: Record<string, string | true>;
 }
 
-const VALUE_FLAGS = new Set(["project", "archive", "svg", "cell", "corner", "engine", "format", "out", "to", "testbench", "check", "shuttle", "pdk", "map", "die", "pads", "supply", "ground", "child", "at", "id", "rot", "nets", "array", "pitch", "delete", "names"]);
-const BOOL_FLAGS = new Set(["include-fill", "json", "no-scale-voltages", "keep-widths", "help", "post-layout", "fill", "no-seal", "save", "remove", "export-only", "no-substrate-c", "mirror", "unpack"]);
+const VALUE_FLAGS = new Set(["project", "archive", "svg", "cell", "corner", "engine", "format", "out", "to", "testbench", "check", "shuttle", "pdk", "map", "die", "pads", "supply", "ground", "child", "at", "id", "rot", "nets", "array", "pitch", "delete", "names", "dir", "verilog", "top", "sdc", "clock", "util", "max-layer", "dnwell-tie"]);
+const BOOL_FLAGS = new Set(["include-fill", "json", "no-scale-voltages", "keep-widths", "help", "post-layout", "fill", "no-seal", "save", "remove", "export-only", "no-substrate-c", "mirror", "unpack", "no-eco", "isolate-ground", "xspice", "sdf"]);
 
 function parseArgs(argv: string[]): Args {
   const pos: string[] = [];
@@ -317,6 +329,15 @@ const USAGE = `Latchworks CLI
   script  <file.tcl> [--project dir] [--cell name] [--pdk id] [--save] [--json]
           runs a Tcl script with Magic's layout commands (def read, box, paint, label, port, save, gds write,
           lef write, ...) on the cell's layout, or on an empty cell; relative paths start from the current folder
+  import-macro <projectDir> --dir <macroDir> [--cell name] [--ground net] [--save] [--json]
+          checks a macro hardened elsewhere (<cell>.gds, .lef, .cdl, .lib, optional .v) against the project's PDK;
+          --save writes it to macros/<cell>/ with its manifest and content hash; --ground is the parent layout's ground
+  harden  <projectDir> [--verilog file.v] [--top name] [--sdc file.sdc] [--clock MHz] [--util 0.55] [--max-layer MET4]
+          [--no-eco] [--isolate-ground [--dnwell-tie net] [--ground net]] [--xspice] [--sdf] [--out dir] [--save] [--json]
+          RTL to a foundry macro on the PDK's standard cells (Yosys add-on, place, clock tree, route, sign-off timing,
+          equivalence); the RTL defaults to the Digital workspace's. --save writes macros/<top>/, --out the files and reports.
+          --isolate-ground puts the macro's ground in a deep N-well (ring on --dnwell-tie, default the supply; --ground
+          is the parent layout's ground), --xspice adds <top>.xspice.cir, --sdf writes <top>.sdf beside <top>.spef in --out
 `;
 
 interface Io {
@@ -1474,6 +1495,148 @@ function cmdScript(a: Args, io: Io): number {
   return run.ok ? 0 : 1;
 }
 
+/** A short form of a macro's manifest for the CLI and the MCP server. */
+export function macroSummary(m: MacroManifest) {
+  const cells = Object.values(m.cellCounts).reduce((a, n) => a + n, 0);
+  return { cell: m.cellName, pdk: m.pdkId, origin: m.origin, contentHash: m.contentHash, sizeUm: [m.bboxUm[2] - m.bboxUm[0], m.bboxUm[3] - m.bboxUm[1]], power: m.powerNet, ground: m.groundNet, ports: m.ports.length, cells, cellTypes: Object.keys(m.cellCounts).length, unqualifiedCells: m.unqualifiedCells, behavioral: !!m.behavioralVerilogFile, signoff: m.signoff };
+}
+
+/** What a hardened macro carries beyond the summary: its isolated ground and XSPICE model. */
+export function hardenExtras(m: MacroManifest, r: { harden: { sdf?: string } }) {
+  return { isolatedGround: m.isolatedGround ?? null, xspiceModel: m.xspiceModelFile ?? null, sdf: r.harden.sdf !== undefined };
+}
+
+/** Writes a macro's files flat into `dir` (`--out`): the folder's files and manifest, plus any extra reports. */
+export function writeMacroOut(dir: string, manifest: MacroManifest, files: MacroFiles, extra: Record<string, string> = {}): string[] {
+  mkdirSync(dir, { recursive: true });
+  const c = manifest.cellName;
+  const out: [string, string | Uint8Array][] = [[`${c}.gds`, files.gds], [`${c}.lef`, files.lef], [`${c}.cdl`, files.cdl], [`${c}.lib`, files.lib], ["macro.json", JSON.stringify(manifest, null, 2) + "\n"], ...Object.entries(extra)];
+  if (files.verilog !== undefined && manifest.behavioralVerilogFile) out.push([manifest.behavioralVerilogFile, files.verilog]);
+  if (files.xspice !== undefined && manifest.xspiceModelFile) out.push([manifest.xspiceModelFile, files.xspice]);
+  for (const [name, data] of out) writeFileSync(safeExportPath(dir, name), data);
+  return out.map(([n]) => join(dir, n));
+}
+
+/**
+ * `import-macro`: a macro hardened elsewhere (its GDS, LEF, powered CDL, Liberty and optional
+ * Verilog in one folder) checked against the project's PDK (`importHardenedMacro`); --save writes
+ * `macros/<cell>/`. Exit 1 when the import is refused.
+ */
+function cmdImportMacro(a: Args, io: Io): number {
+  const { pdk } = load(a.dir);
+  if (typeof a.flags.dir !== "string") throw new UsageError("Say where the macro is: --dir <folder holding <cell>.gds, .lef, .cdl and .lib>.");
+  let r: ReturnType<typeof importMacroFolder>;
+  try {
+    r = importMacroFolder(a.flags.dir, pdk, { ...(typeof a.flags.cell === "string" ? { cell: a.flags.cell } : {}), ...(typeof a.flags.ground === "string" ? { parentGroundNet: a.flags.ground } : {}) });
+  } catch (e) {
+    throw new UsageError((e as Error).message);
+  }
+  if (!r.ok) {
+    if (a.flags.json) io.out.push(JSON.stringify({ ok: false, error: r.error, fix: r.fix, notes: r.notes }, null, 2));
+    else io.err.push(`Import refused: ${r.error}`, `  ${r.fix}`);
+    return 1;
+  }
+  const saved = a.flags.save ? writeMacroDir(resolve(a.dir), r.manifest, r.files) : null;
+  const behavioral = r.behavioral.ok ? { ok: true } : { ok: false, reason: r.behavioral.reason, fix: r.behavioral.fix };
+  if (a.flags.json) io.out.push(JSON.stringify({ ok: true, ...macroSummary(r.manifest), warnings: r.warnings, notes: r.notes, behavioralSim: behavioral, saved }, null, 2));
+  else {
+    const s = macroSummary(r.manifest);
+    io.out.push(`${s.cell}: ${s.sizeUm[0]} × ${s.sizeUm[1]} µm, ${s.ports} pins, ${s.cells} cells of ${s.cellTypes} types, ${s.power}/${s.ground}`);
+    io.out.push(`  content hash ${s.contentHash}`);
+    io.out.push(`  behavioural simulation: ${r.behavioral.ok ? "yes" : `no. ${r.behavioral.reason} ${r.behavioral.fix}`}`);
+    io.out.push(`  sign-off records per cell: ${r.usePerCellSignoffRecords ? "yes" : "no (unqualified cells)"}`);
+    for (const w of r.warnings) io.out.push(`  warning: ${w}`);
+    for (const n of r.notes) io.out.push(`  note: ${n}`);
+    io.out.push(saved ? `  saved to ${saved}` : `  not saved; add --save to write macros/${s.cell}/ into the project`);
+  }
+  return 0;
+}
+
+/**
+ * `harden`: the project's RTL (or --verilog) to a foundry macro on the PDK's standard cells:
+ * Yosys synthesis (add-on or native), `hardenDigitalBlock` and Yosys' equivalence proof. Exit 2
+ * when the PDK declares no standard cells or Yosys is missing, 1 when a step fails.
+ */
+async function cmdHarden(a: Args, io: Io): Promise<number> {
+  const { project, pdk } = load(a.dir);
+  const isolate = !!a.flags["isolate-ground"];
+  const dnwellTie = typeof a.flags["dnwell-tie"] === "string" ? a.flags["dnwell-tie"] : undefined;
+  const parentGround = typeof a.flags.ground === "string" ? a.flags.ground : undefined;
+  if (!isolate && (dnwellTie || parentGround)) throw new UsageError("--dnwell-tie and --ground set up an isolated ground: add --isolate-ground.");
+  if (a.flags.sdf && typeof a.flags.out !== "string") throw new UsageError("--sdf writes <top>.sdf beside <top>.spef in the output folder: add --out <dir>.");
+  const missing = stdCellsMissing(pdk);
+  if (missing) throw new UsageError(`${missing.error}\n  ${missing.fix}`);
+  let verilog: Record<string, string>;
+  // The project's own RTL: every file in rtl/ (headers inlined), its SDC and its top, unless given here.
+  let fromProject: ReturnType<typeof projectHardenInput> = null;
+  if (typeof a.flags.verilog === "string") {
+    const f = resolve(a.flags.verilog);
+    if (!existsSync(f)) throw new UsageError(`There is no file ${f}. Give the RTL with --verilog <file.v>.`);
+    verilog = { [f.split(/[\\/]/).pop()!.replace(/[^A-Za-z0-9_.-]/g, "_")]: readFileSync(f, "utf8") };
+  } else if ((fromProject = projectHardenInput(project.digital))) verilog = fromProject.verilog;
+  else throw new UsageError("The project has no RTL in its Digital workspace. Give the Verilog with --verilog <file.v>.");
+  const num = (k: string) => {
+    const v = a.flags[k];
+    if (v === undefined) return undefined;
+    const n = Number(v);
+    if (typeof v !== "string" || !Number.isFinite(n) || n <= 0) throw new UsageError(`--${k} takes a positive number (got ${String(v)}).`);
+    return n;
+  };
+  const util = num("util");
+  if (util !== undefined && util >= 1) throw new UsageError(`--util is a share of the core area, below 1 (got ${util}).`);
+  const clock = num("clock") ?? project.digital?.clockMHz;
+  const maxLayer = typeof a.flags["max-layer"] === "string" ? (a.flags["max-layer"].toUpperCase() as LayerName) : undefined;
+  let sdc: string | undefined = fromProject?.sdc;
+  if (typeof a.flags.sdc === "string") {
+    if (!existsSync(resolve(a.flags.sdc))) throw new UsageError(`There is no file ${resolve(a.flags.sdc)}. Give the constraints with --sdc <file.sdc>.`);
+    sdc = readFileSync(resolve(a.flags.sdc), "utf8");
+  }
+  const r = await hardenRtl({
+    pdk,
+    verilog,
+    ...(typeof a.flags.top === "string" ? { top: a.flags.top } : fromProject?.top ? { top: fromProject.top } : {}),
+    ...(sdc ? { sdc } : {}),
+    ...(clock ? { clockMHz: clock } : {}),
+    ...(util ? { utilization: util } : {}),
+    ...(maxLayer ? { maxRouteLayer: maxLayer } : {}),
+    ...(a.flags["no-eco"] ? { eco: false } : {}),
+    ...(isolate ? { isolateGround: dnwellTie || parentGround ? { ...(dnwellTie ? { dnwellTieNet: dnwellTie } : {}), ...(parentGround ? { parentGroundNet: parentGround } : {}) } : true } : {}),
+    ...(a.flags.xspice ? { xspice: true } : {}),
+  });
+  if (!r.ok) {
+    const setup = r.step === "library" || (r.step === "synthesis" && /not installed/.test(r.error)) || (r.step === "isolation" && /declares no deep-N-well/.test(r.error));
+    if (a.flags.json) io.out.push(JSON.stringify({ ok: false, step: r.step, error: r.error, fix: r.fix, ...(r.stat ? { synthesis: r.stat } : {}) }, null, 2));
+    else {
+      io.err.push(`${r.step}: ${r.error}`, `  ${r.fix}`);
+      if (r.log) io.err.push(r.log.split("\n").slice(-20).join("\n"));
+    }
+    return setup ? 2 : 1;
+  }
+  const m = r.harden.macro;
+  const worst = Object.fromEntries(r.harden.sta.corners.map((c) => [c.corner, { setup: c.checks.setup.wns, hold: c.checks.hold.wns }]));
+  const written: string[] = [];
+  const extras = hardenExtras(m.manifest, r);
+  if (a.flags.sdf && r.harden.sdf === undefined) {
+    io.err.push(`sdf: ${r.warnings.find((w) => w.startsWith("The SDF")) ?? "The SDF was not written."}`, "  Fix the constraints it names, or run again without --sdf.");
+    return 1;
+  }
+  if (typeof a.flags.out === "string") written.push(...writeMacroOut(resolve(a.flags.out), m.manifest, m.files, { [`${m.manifest.cellName}.spef`]: m.spef, ...(a.flags.sdf ? { [`${m.manifest.cellName}.sdf`]: r.harden.sdf! } : {}), [`${m.manifest.cellName}.synth.json`]: r.synthJson, "report.json": JSON.stringify({ steps: r.harden.steps, worstSlack: worst, synthesis: r.stat, equivalence: { ran: r.equivalence.ran, equivalent: r.equivalence.equivalent }, ...extras, warnings: r.warnings }, null, 2) + "\n" }));
+  const saved = a.flags.save ? writeMacroDir(resolve(a.dir), m.manifest, m.files) : null;
+  if (a.flags.json) io.out.push(JSON.stringify({ ok: true, engine: r.engine, ...macroSummary(m.manifest), synthesis: r.stat, steps: r.harden.steps, worstSlack: worst, equivalence: { ran: r.equivalence.ran, equivalent: r.equivalence.equivalent }, ...extras, warnings: r.warnings, written, saved }, null, 2));
+  else {
+    const s = macroSummary(m.manifest);
+    io.out.push(`${s.cell}: hardened on ${pdk.manifest.name} with ${r.engine}: ${s.sizeUm[0]} × ${s.sizeUm[1]} µm, ${s.cells} cells`);
+    for (const st of r.harden.steps) io.out.push(`  ${st.step.padEnd(12)} ${st.detail}`);
+    for (const [c, w] of Object.entries(worst)) io.out.push(`  ${c.padEnd(12)} worst setup slack ${w.setup ?? "–"} ns, hold ${w.hold ?? "–"} ns`);
+    io.out.push(`  equivalence  ${r.equivalence.ran ? (r.equivalence.equivalent ? "proven by Yosys" : "failed") : "structural only"}`);
+    io.out.push(`  content hash ${s.contentHash}`);
+    for (const w of r.warnings) io.out.push(`  warning: ${w}`);
+    if (written.length) io.out.push(`  wrote ${written.length} files to ${resolve(a.flags.out as string)}`);
+    io.out.push(saved ? `  saved to ${saved}` : "  not saved; add --save to write macros/<top>/ into the project");
+  }
+  return 0;
+}
+
 /** Runs the CLI with the given arguments (without "node tools/cli.ts"). Never exits the process. */
 export async function runCli(argv: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
   const io: Io = { out: [], err: [] };
@@ -1501,6 +1664,8 @@ export async function runCli(argv: string[]): Promise<{ code: number; stdout: st
       else if (a.cmd === "diff-layout") code = cmdDiffLayout(a, io);
       else if (a.cmd === "em") code = await cmdEm(a, io);
       else if (a.cmd === "script") code = cmdScript(a, io);
+      else if (a.cmd === "import-macro") code = cmdImportMacro(a, io);
+      else if (a.cmd === "harden") code = await cmdHarden(a, io);
       else throw new UsageError(`Unknown command "${a.cmd}".\n\n${USAGE}`);
     }
   } catch (e) {

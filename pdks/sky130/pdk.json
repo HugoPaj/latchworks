@@ -3687,6 +3687,188 @@
       "fringeHalo": 8,
       "junctionCap": 1040
     },
+    "stdCells": {
+      "libraryName": "sky130_fd_sc_hd",
+      "site": {
+        "name": "unithd",
+        "width": 460,
+        "height": 2720
+      },
+      "pinAccessLayer": "MET1",
+      "accessViaLayer": "VIA1",
+      "firstRouteLayer": "MET2",
+      "routeLayers": [
+        {
+          "layer": "MET2",
+          "direction": "H",
+          "pitch": 340,
+          "width": 140,
+          "offset": 170
+        },
+        {
+          "layer": "MET3",
+          "direction": "V",
+          "pitch": 460,
+          "width": 140,
+          "offset": 230
+        },
+        {
+          "layer": "MET4",
+          "direction": "H",
+          "pitch": 680,
+          "width": 300,
+          "offset": 340
+        },
+        {
+          "layer": "MET5",
+          "direction": "V",
+          "pitch": 920,
+          "width": 300,
+          "offset": 460
+        }
+      ],
+      "defaultMaxRouteLayer": "MET5",
+      "powerGrid": {
+        "railLayer": "MET2",
+        "railWidth": 480,
+        "strapLayers": [
+          "MET5"
+        ],
+        "strapWidth": 1600,
+        "strapPitch": 30000,
+        "vddName": "VPWR",
+        "vssName": "VGND",
+        "bulkVddName": "VPB",
+        "bulkVssName": "VNB"
+      },
+      "tapPolicy": "periodic",
+      "tapCell": "sky130_fd_sc_hd__tapvpwrvgnd_1",
+      "tapPitchNm": 14000,
+      "fillCells": [
+        "sky130_fd_sc_hd__fill_1",
+        "sky130_fd_sc_hd__fill_2",
+        "sky130_fd_sc_hd__fill_4",
+        "sky130_fd_sc_hd__fill_8"
+      ],
+      "decapCells": [
+        "sky130_fd_sc_hd__decap_3",
+        "sky130_fd_sc_hd__decap_4",
+        "sky130_fd_sc_hd__decap_6",
+        "sky130_fd_sc_hd__decap_8"
+      ],
+      "tieHiCell": "sky130_fd_sc_hd__conb_1",
+      "tieHiPort": "HI",
+      "tieLoCell": "sky130_fd_sc_hd__conb_1",
+      "tieLoPort": "LO",
+      "antennaDiodeCell": "sky130_fd_sc_hd__diode_2",
+      "delayCells": [
+        "sky130_fd_sc_hd__dlygate4sd1_1",
+        "sky130_fd_sc_hd__dlygate4sd3_1"
+      ],
+      "clockBufferCells": [
+        "sky130_fd_sc_hd__clkbuf_1",
+        "sky130_fd_sc_hd__clkbuf_2",
+        "sky130_fd_sc_hd__clkbuf_4"
+      ],
+      "bufferCells": [
+        "sky130_fd_sc_hd__buf_1",
+        "sky130_fd_sc_hd__buf_2",
+        "sky130_fd_sc_hd__buf_4",
+        "sky130_fd_sc_hd__buf_8"
+      ],
+      "nwellHaloNm": 1300,
+      "corners": {
+        "ss": "cells/sky130_fd_sc_hd/sky130A/libs.ref/sky130_fd_sc_hd/lib/sky130_fd_sc_hd__ss_100C_1v60.lib",
+        "tt": "cells/sky130_fd_sc_hd/sky130A/libs.ref/sky130_fd_sc_hd/lib/sky130_fd_sc_hd__tt_025C_1v80.lib",
+        "ff": "cells/sky130_fd_sc_hd/sky130A/libs.ref/sky130_fd_sc_hd/lib/sky130_fd_sc_hd__ff_n40C_1v95.lib"
+      },
+      "lef": {
+        "tech": "cells/sky130_fd_sc_hd/sky130A/libs.ref/sky130_fd_sc_hd/techlef/sky130_fd_sc_hd__nom.tlef",
+        "cells": "cells/sky130_fd_sc_hd/sky130A/libs.ref/sky130_fd_sc_hd/lef/sky130_fd_sc_hd.lef"
+      },
+      "gds": "cells/sky130_fd_sc_hd/sky130_fd_sc_hd.gds",
+      "cdl": "cells/sky130_fd_sc_hd/sky130A/libs.ref/sky130_fd_sc_hd/spice/sky130_fd_sc_hd.spice",
+      "qualifiedCells": [
+        "sky130_fd_sc_hd__a211oi_1",
+        "sky130_fd_sc_hd__a21o_1",
+        "sky130_fd_sc_hd__a21oi_1",
+        "sky130_fd_sc_hd__a22o_1",
+        "sky130_fd_sc_hd__a22oi_1",
+        "sky130_fd_sc_hd__a31oi_1",
+        "sky130_fd_sc_hd__and2_1",
+        "sky130_fd_sc_hd__and2b_1",
+        "sky130_fd_sc_hd__and3_1",
+        "sky130_fd_sc_hd__and4_1",
+        "sky130_fd_sc_hd__buf_1",
+        "sky130_fd_sc_hd__buf_2",
+        "sky130_fd_sc_hd__buf_4",
+        "sky130_fd_sc_hd__buf_8",
+        "sky130_fd_sc_hd__clkbuf_1",
+        "sky130_fd_sc_hd__clkbuf_2",
+        "sky130_fd_sc_hd__clkbuf_4",
+        "sky130_fd_sc_hd__clkinv_1",
+        "sky130_fd_sc_hd__conb_1",
+        "sky130_fd_sc_hd__decap_3",
+        "sky130_fd_sc_hd__decap_4",
+        "sky130_fd_sc_hd__decap_6",
+        "sky130_fd_sc_hd__decap_8",
+        "sky130_fd_sc_hd__dfrbp_1",
+        "sky130_fd_sc_hd__dfrtp_1",
+        "sky130_fd_sc_hd__dfstp_1",
+        "sky130_fd_sc_hd__dfxtp_1",
+        "sky130_fd_sc_hd__dfxtp_2",
+        "sky130_fd_sc_hd__diode_2",
+        "sky130_fd_sc_hd__dlclkp_1",
+        "sky130_fd_sc_hd__dlxtp_1",
+        "sky130_fd_sc_hd__dlygate4sd1_1",
+        "sky130_fd_sc_hd__dlygate4sd3_1",
+        "sky130_fd_sc_hd__fa_1",
+        "sky130_fd_sc_hd__fill_1",
+        "sky130_fd_sc_hd__fill_2",
+        "sky130_fd_sc_hd__fill_4",
+        "sky130_fd_sc_hd__fill_8",
+        "sky130_fd_sc_hd__ha_1",
+        "sky130_fd_sc_hd__inv_1",
+        "sky130_fd_sc_hd__inv_2",
+        "sky130_fd_sc_hd__inv_4",
+        "sky130_fd_sc_hd__maj3_1",
+        "sky130_fd_sc_hd__mux2_1",
+        "sky130_fd_sc_hd__mux2i_1",
+        "sky130_fd_sc_hd__nand2_1",
+        "sky130_fd_sc_hd__nand2_2",
+        "sky130_fd_sc_hd__nand2b_1",
+        "sky130_fd_sc_hd__nand3_1",
+        "sky130_fd_sc_hd__nand4_1",
+        "sky130_fd_sc_hd__nor2_1",
+        "sky130_fd_sc_hd__nor2_2",
+        "sky130_fd_sc_hd__nor2b_1",
+        "sky130_fd_sc_hd__nor3_1",
+        "sky130_fd_sc_hd__nor4_1",
+        "sky130_fd_sc_hd__o21a_1",
+        "sky130_fd_sc_hd__o21ai_1",
+        "sky130_fd_sc_hd__o22ai_1",
+        "sky130_fd_sc_hd__o31ai_1",
+        "sky130_fd_sc_hd__or2_1",
+        "sky130_fd_sc_hd__or2b_1",
+        "sky130_fd_sc_hd__or3_1",
+        "sky130_fd_sc_hd__or4_1",
+        "sky130_fd_sc_hd__tapvpwrvgnd_1",
+        "sky130_fd_sc_hd__xnor2_1",
+        "sky130_fd_sc_hd__xor2_1"
+      ],
+      "pinAccessTableHash": "da3d70b7ccd1b5edcce1cd5f6aecf5907e8ce3d1abd380db244351c1e7f678cc",
+      "isolation": {
+        "dnwellGds": [
+          64,
+          18
+        ],
+        "dnwellEnclosureNm": 3000,
+        "nwellRingWidthNm": 3000,
+        "nwellRingOverlapNm": 1500,
+        "tieNet": "VPWR",
+        "dnwellSpacingNm": 4500
+      }
+    },
     "signoff": {
       "magic": {
         "file": "sky130A/libs.tech/magic/sky130A.magicrc",
@@ -3983,6 +4165,95 @@
             "sky130_fd_pr__rf_npn_05v5_W1p00L2p00",
             "sky130_fd_pr__rf_pnp_05v5_W0p68L0p68",
             "sky130_fd_pr__rf_pnp_05v5_W3p40L3p40"
+          ]
+        }
+      ]
+    },
+    {
+      "type": "tar.zst",
+      "url": "https://github.com/fossi-foundation/ciel-releases/releases/download/sky130-2fdf40d5736413bb321c31418462aefc17b919b8/sky130_fd_sc_hd.tar.zst",
+      "include": [
+        "sky130A/libs.ref/sky130_fd_sc_hd/lef/sky130_fd_sc_hd.lef",
+        "sky130A/libs.ref/sky130_fd_sc_hd/techlef/sky130_fd_sc_hd__nom.tlef",
+        "sky130A/libs.ref/sky130_fd_sc_hd/spice/sky130_fd_sc_hd.spice",
+        "sky130A/libs.ref/sky130_fd_sc_hd/lib/sky130_fd_sc_hd__ss_100C_1v60.lib",
+        "sky130A/libs.ref/sky130_fd_sc_hd/lib/sky130_fd_sc_hd__tt_025C_1v80.lib",
+        "sky130A/libs.ref/sky130_fd_sc_hd/lib/sky130_fd_sc_hd__ff_n40C_1v95.lib",
+        "sky130A/libs.ref/sky130_fd_sc_hd/gds/sky130_fd_sc_hd.gds"
+      ],
+      "dest": "tech/cells/sky130_fd_sc_hd",
+      "subset": [
+        {
+          "from": "sky130A/libs.ref/sky130_fd_sc_hd/gds/sky130_fd_sc_hd.gds",
+          "to": "sky130_fd_sc_hd.gds",
+          "sha256": "7683d8590e78bf724b98024e1749a320a23f3fa1ba5e3e1e8c8e8ba1f3027a04",
+          "structures": [
+            "sky130_fd_sc_hd__a211oi_1",
+            "sky130_fd_sc_hd__a21o_1",
+            "sky130_fd_sc_hd__a21oi_1",
+            "sky130_fd_sc_hd__a22o_1",
+            "sky130_fd_sc_hd__a22oi_1",
+            "sky130_fd_sc_hd__a31oi_1",
+            "sky130_fd_sc_hd__and2_1",
+            "sky130_fd_sc_hd__and2b_1",
+            "sky130_fd_sc_hd__and3_1",
+            "sky130_fd_sc_hd__and4_1",
+            "sky130_fd_sc_hd__buf_1",
+            "sky130_fd_sc_hd__buf_2",
+            "sky130_fd_sc_hd__buf_4",
+            "sky130_fd_sc_hd__buf_8",
+            "sky130_fd_sc_hd__clkbuf_1",
+            "sky130_fd_sc_hd__clkbuf_2",
+            "sky130_fd_sc_hd__clkbuf_4",
+            "sky130_fd_sc_hd__clkinv_1",
+            "sky130_fd_sc_hd__conb_1",
+            "sky130_fd_sc_hd__decap_3",
+            "sky130_fd_sc_hd__decap_4",
+            "sky130_fd_sc_hd__decap_6",
+            "sky130_fd_sc_hd__decap_8",
+            "sky130_fd_sc_hd__dfrbp_1",
+            "sky130_fd_sc_hd__dfrtp_1",
+            "sky130_fd_sc_hd__dfstp_1",
+            "sky130_fd_sc_hd__dfxtp_1",
+            "sky130_fd_sc_hd__dfxtp_2",
+            "sky130_fd_sc_hd__diode_2",
+            "sky130_fd_sc_hd__dlclkp_1",
+            "sky130_fd_sc_hd__dlxtp_1",
+            "sky130_fd_sc_hd__dlygate4sd1_1",
+            "sky130_fd_sc_hd__dlygate4sd3_1",
+            "sky130_fd_sc_hd__fa_1",
+            "sky130_fd_sc_hd__fill_1",
+            "sky130_fd_sc_hd__fill_2",
+            "sky130_fd_sc_hd__fill_4",
+            "sky130_fd_sc_hd__fill_8",
+            "sky130_fd_sc_hd__ha_1",
+            "sky130_fd_sc_hd__inv_1",
+            "sky130_fd_sc_hd__inv_2",
+            "sky130_fd_sc_hd__inv_4",
+            "sky130_fd_sc_hd__maj3_1",
+            "sky130_fd_sc_hd__mux2_1",
+            "sky130_fd_sc_hd__mux2i_1",
+            "sky130_fd_sc_hd__nand2_1",
+            "sky130_fd_sc_hd__nand2_2",
+            "sky130_fd_sc_hd__nand2b_1",
+            "sky130_fd_sc_hd__nand3_1",
+            "sky130_fd_sc_hd__nand4_1",
+            "sky130_fd_sc_hd__nor2_1",
+            "sky130_fd_sc_hd__nor2_2",
+            "sky130_fd_sc_hd__nor2b_1",
+            "sky130_fd_sc_hd__nor3_1",
+            "sky130_fd_sc_hd__nor4_1",
+            "sky130_fd_sc_hd__o21a_1",
+            "sky130_fd_sc_hd__o21ai_1",
+            "sky130_fd_sc_hd__o22ai_1",
+            "sky130_fd_sc_hd__o31ai_1",
+            "sky130_fd_sc_hd__or2_1",
+            "sky130_fd_sc_hd__or2b_1",
+            "sky130_fd_sc_hd__or3_1",
+            "sky130_fd_sc_hd__or4_1",
+            "sky130_fd_sc_hd__tapvpwrvgnd_1",
+            "sky130_fd_sc_hd__xnor2_1",
+            "sky130_fd_sc_hd__xor2_1"
           ]
         }
       ]

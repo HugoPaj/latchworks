@@ -161,6 +161,19 @@ test("DRC: a pin is exempt only as a foundry cell's metal under its keep-out", (
   assert.ok(v2.some((x) => x.rule === "keepout"), "inside the keep-out: the keep-out check reports it");
 });
 
+test("DRC: width is the merged metal's: a short stub on a wide rail is part of it, a narrow wire alone is not", () => {
+  const pdk = pdkOf("gf180mcu");
+  const min = deriveRules(pdk).minWidth.MET1!;
+  // a standard cell's pin stub (0.34 x 0.175 µm, as in a foundry LEF), shorter than the rule, standing on the 600 nm rail it abuts
+  const rail = R("MET1", 0, -300, 5000, 300, { net: "VSS" });
+  const stub = R("MET1", 1000, 300, 1340, 475, { net: "VSS" });
+  assert.deepEqual(runDrc(cellOf(pdk, [rail, stub])).filter((v) => v.rule === "width").map((v) => v.message), []);
+  // the same stub alone, and a narrow wire running off the rail, are too narrow
+  assert.ok(runDrc(cellOf(pdk, [stub])).some((v) => v.rule === "width" && v.shapes.includes(stub.id)));
+  const wire = R("MET1", 2000, 300, 2000 + min - 40, 3000, { net: "VSS" });
+  assert.ok(runDrc(cellOf(pdk, [rail, wire])).some((v) => v.rule === "width" && v.shapes.includes(wire.id)), "a long narrow wire off a rail");
+});
+
 test("DRC: a notch inside one piece of metal and same-net shapes corner to corner are flagged", () => {
   const pdk = pdkOf("sky130");
   const rules = deriveRules(pdk);
@@ -199,16 +212,22 @@ for (const pdk of PDKS) {
       const nd = R("DIFF", 14000 + nw.value - 20, 0, 14000 + nw.value - 20 + 1000, 1000);
       assert.ok(runDrc(cellOf(pdk, [well, nd])).some((x) => x.rule === "layer-spacing" && x.message.startsWith(nw.note)));
     }
-    // Each rule: a wire wider than its threshold both ways needs its spacing; one under it (and the
-    // piece beside it, kept under every threshold) keeps the normal spacing.
+    // Each rule: a wire wider than its threshold both ways needs its spacing (where the two run side
+    // by side longer than the rule's run length, when it has one); one under it (and the piece
+    // beside it, kept under every threshold) keeps the normal spacing.
     for (const wide of rules.wideSpacing!) {
-      const big = R(wide.layer, 0, 10000, wide.width + 1000, 10000 + wide.width + 1000);
-      const h = Math.min(1000, wide.width);
-      const small = R(wide.layer, wide.width + 1000 + wide.value - 20, 10000, wide.width + 1000 + wide.value - 20 + 1000, 10000 + h);
+      const run = wide.runLength ? wide.runLength + 200 : Math.min(1000, wide.width);
+      const big = R(wide.layer, 0, 10000, wide.width + 1000, 10000 + Math.max(wide.width + 1000, run + 200));
+      const w = Math.min(1000, wide.width);
+      const small = R(wide.layer, wide.width + 1000 + wide.value - 20, 10000, wide.width + 1000 + wide.value - 20 + w, 10000 + run);
       const wv = runDrc(cellOf(pdk, [big, small]));
       assert.ok(wv.some((x) => x.rule === "wide-spacing" && x.message.startsWith(wide.note)), `${wide.note}: ${wv.map((x) => x.message).join(" | ")}`);
+      if (wide.runLength) {
+        const short = runDrc(cellOf(pdk, [big, { ...small, y2: small.y1 + wide.runLength }]));
+        assert.ok(!short.some((x) => x.rule === "wide-spacing" && x.message.startsWith(wide.note)), `${wide.note}: a run of ${wide.runLength} nm or less keeps the normal spacing`);
+      }
       const narrow = { ...big, x2: big.x1 + wide.width - 100 };
-      const near = runDrc(cellOf(pdk, [narrow, { ...small, x1: narrow.x2 + wide.value - 20, x2: narrow.x2 + wide.value + 980 }]));
+      const near = runDrc(cellOf(pdk, [narrow, { ...small, x1: narrow.x2 + wide.value - 20, x2: narrow.x2 + wide.value - 20 + w }]));
       assert.ok(!near.some((x) => x.rule === "wide-spacing" && x.message.startsWith(wide.note)), `${wide.note}: a narrow wire keeps the normal spacing`);
     }
   });

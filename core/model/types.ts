@@ -2,6 +2,7 @@
 
 import type { LayoutCell, LayoutConstraint } from "../layout.ts";
 import type { MonteCarloMode } from "../pdk.ts";
+import type { ProjectMacroRecord } from "../digital-macro.ts";
 
 /** A voltage: a number, or "the PDK's supply" (so a circuit survives a PDK change). */
 export type Volt = number | { supply: string };
@@ -484,13 +485,33 @@ export interface Project {
   comments?: Comment[];
   /** The digital workspace's RTL and settings; left out until it is used. */
   digital?: DigitalSettings;
+  /**
+   * The project's hardened or imported macros by cell name: each one's manifest (content hash,
+   * toolchain, ports, size, sign-off) and its placement abstract. Only this lightweight record is
+   * saved in project.json and carried by a live session; the files (GDS, LEF, CDL, Liberty) stay
+   * in `macros/<cell>/` and are matched to it by hash (core/digital-macro.ts `evaluateMacroSyncState`).
+   */
+  macros?: Record<string, ProjectMacroEntry>;
 }
+
+/** A macro as the project and the shared document hold it (manifest and placement abstract): never its GDS or its routing. */
+export type ProjectMacroEntry = ProjectMacroRecord;
 
 /** What the digital workspace keeps in the project: the template it started from, the RTL and the clock. */
 export interface DigitalSettings {
   templateId?: string;
+  /** The RTL of a project saved before `files` (one Verilog text, in project.json). */
   source?: string;
   clockMHz?: number;
+  /**
+   * The RTL and constraints as files, plain name → text ("ctr.v", "defs.vh", "constraints.sdc"),
+   * saved as <project>/rtl/<name> rather than in project.json. Wins over `source` when set.
+   */
+  files?: Record<string, string>;
+  /** The file open in the editor. */
+  activeFile?: string;
+  /** The top module; detected from the files when left out. */
+  top?: string;
 }
 
 /** Where a review comment is pinned. Layout coordinates are in nanometres, as in core/layout.ts. */

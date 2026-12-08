@@ -3,13 +3,16 @@
 //   - the sign-off programs (KLayout, Magic, Netgen) for this OS, from the signoff-tools
 //     prerelease built by .github/workflows/signoff-tools.yml, and the EM solver FastHenry when
 //     the release has it (signoff-tools-v2 on; tools/engines.lock.json pins it)
+//   - Yosys as WebAssembly (@yowasp/yosys from npm, pinned in tools/engines.lock.json and by the
+//     registry's integrity hash) into <cache>/engines/yosys-wasm-<version>, which the foundry
+//     digital flow runs and tools/bundle.ts ships as resources/yosys
 //   - each PDK package's model files
 //   - each PDK package's simulator plug-ins (OSDI), compiled with OpenVAF
 //
 //   - each PDK package's mismatch AVt, measured from its models (tools/measure-avt.ts)
 //
 // Usage: node tools/setup.ts [pdk-id ...] [--update-lock] [--skip-engine] [--skip-avt]
-//          [--skip-signoff-tools] [--signoff-tools-from <folder of .tar.zst archives>]
+//          [--skip-signoff-tools] [--skip-yosys] [--signoff-tools-from <folder of .tar.zst archives>]
 // This is the developer/CI stand-in for the app's one-click PDK installer.
 
 import { spawnSync } from "node:child_process";
@@ -24,12 +27,16 @@ import { gdsSubset } from "../core/gds.ts";
 import { harnessFrameProblems } from "../core/harness.ts";
 import { cacheRoot, loadPdk, pdksDir, platformKey, pluginPath, type LoadedPdk } from "../core/pdk-node.ts";
 import { measurePdk, printReport, writeAvt } from "./measure-avt.ts";
+import { addonById } from "../core/addons.ts";
+import { bundledWasmAddon, wasmContentSha256 } from "../core/addons-node.ts";
+import { pathToFileURL } from "node:url";
 
 const args = process.argv.slice(2);
 const updateLock = args.includes("--update-lock");
 const skipEngine = args.includes("--skip-engine");
 const skipAvt = args.includes("--skip-avt");
 const skipSignoffTools = args.includes("--skip-signoff-tools");
+const skipYosys = args.includes("--skip-yosys");
 const fromIndex = args.indexOf("--signoff-tools-from");
 const signoffToolsFrom = fromIndex >= 0 ? args[fromIndex + 1] : null;
 const wanted = args.filter((a, i) => !a.startsWith("--") && !(fromIndex >= 0 && i === fromIndex + 1));
@@ -274,6 +281,63 @@ async function installSignoffTools(): Promise<void> {
   console.log(`sign-off tools: installed to ${dir}${OPTIONAL_BUNDLED_TOOLS.filter((t) => existsSync(join(dir, t, "tool.json"))).map((t) => ` (with ${t})`).join("")}`);
 }
 
+// ---------- Yosys (WebAssembly) ----------
+
+/** The @yowasp/yosys release the `yosys` add-on and the bundled copy are (core/addons.json), and npm's integrity hash of it. */
+const YOSYS_WASM = { version: addonById("yosys")!.version, integrity: "sha512-sEqbe2F1XgBk/pkykD8YBAF1/3BvyT6DgeJjzZEubo+piXAkFq/ih9WmXuplrpXtTQ6iHkQg6BbBxBgZYFfHWg==" };
+
+/** Synthesises a two-input AND with the loader in `dir`; throws when Yosys does not run. */
+async function smokeYosysWasm(entry: string): Promise<string> {
+  const m = (await import(pathToFileURL(entry).href)) as { version: string; runYosys: (a: string[], f: Record<string, string>, o: Record<string, unknown>) => Promise<Record<string, unknown>> };
+  const sink = () => {};
+  const files = await m.runYosys(["-q", "-p", "read_verilog top.v; synth -top top; write_json out.json"], { "top.v": "module top(input a, b, output y); assign y = a & b; endmodule\n" }, { stdout: sink, stderr: sink, fetchProgress: () => {} });
+  const raw = files["out.json"];
+  const json = JSON.parse(typeof raw === "string" ? raw : new TextDecoder().decode(raw as Uint8Array));
+  if (!json.modules?.top) throw new Error("Yosys ran but wrote no module top");
+  return `Yosys ${m.version}: synthesised top with ${Object.keys(json.modules.top.cells).length} cell(s)`;
+}
+
+/**
+ * Yosys as WebAssembly, laid out as the `yosys` add-on is (tools/addons/pack-yosys-wasm.sh):
+ * gen/ (loader, modules, share/ resources), lib/api.d.ts, package.json, tool.json with its
+ * `contentSha256`, MANIFEST and LICENSE. Pure JavaScript and WebAssembly: the same on every OS.
+ */
+async function installYosysWasm(): Promise<void> {
+  const { version, integrity } = YOSYS_WASM;
+  const dir = join(enginesDir, `yosys-wasm-${version}`);
+  const have = bundledWasmAddon("yosys", { resources: null });
+  if (have && have.dir === resolve(dir) && have.contentSha256 && have.contentSha256 === wasmContentSha256(dir)) return console.log(`Yosys ${version} (WebAssembly): already installed (content SHA-256 ${have.contentSha256})`);
+  const url = `https://registry.npmjs.org/@yowasp/yosys/-/yosys-${version}.tgz`;
+  const buf = await download(url, enginesLock);
+  const got = `sha512-${createHash("sha512").update(buf).digest("base64")}`;
+  if (got !== integrity) throw new Error(`@yowasp/yosys ${version} does not match npm's integrity hash (${got}, expected ${integrity}). Nothing was installed.`);
+  const tmp = `${dir}.partial`;
+  const unpacked = `${dir}.npm`;
+  rmSync(tmp, { recursive: true, force: true });
+  rmSync(unpacked, { recursive: true, force: true });
+  untar(gunzipSync(buf), unpacked, () => true);
+  const pkg = join(unpacked, "package");
+  const pkgVersion = JSON.parse(readFileSync(join(pkg, "package.json"), "utf8")).version;
+  if (pkgVersion !== version) throw new Error(`The @yowasp/yosys package is version ${pkgVersion}, not ${version}.`);
+  const gen = readdirSync(join(pkg, "gen")).filter((f) => f === "bundle.js" || f.endsWith(".wasm") || /-resources.*\.tar$/.test(f));
+  if (!gen.includes("bundle.js") || !gen.includes("yosys.core.wasm")) throw new Error("The @yowasp/yosys package has no gen/bundle.js or gen/yosys.core.wasm: its layout changed; update tools/setup.ts and tools/addons/pack-yosys-wasm.sh.");
+  mkdirSync(join(tmp, "gen"), { recursive: true });
+  mkdirSync(join(tmp, "lib"), { recursive: true });
+  for (const f of gen) writeFileSync(join(tmp, "gen", f), readFileSync(join(pkg, "gen", f)));
+  writeFileSync(join(tmp, "lib", "api.d.ts"), readFileSync(join(pkg, "lib", "api.d.ts")));
+  writeFileSync(join(tmp, "package.json"), readFileSync(join(pkg, "package.json")));
+  writeFileSync(join(tmp, "LICENSE"), readFileSync(join(root, "tools", "addons", "yosys-LICENSE.txt")));
+  const content = wasmContentSha256(tmp);
+  writeFileSync(join(tmp, "tool.json"), JSON.stringify({ tool: "yosys", kind: "wasm", version, wasm: "gen/yosys.core.wasm", entry: "gen/bundle.js", capabilities: ["synthesis", "equiv"], contentSha256: content }) + "\n");
+  const files = [...gen.map((f) => `gen/${f}`), "lib/api.d.ts", "package.json", "LICENSE", "tool.json"].sort();
+  writeFileSync(join(tmp, "MANIFEST"), [`Yosys (WebAssembly) for Latchworks, from npm by tools/setup.ts`, `@yowasp/yosys@${version} ${integrity} (https://codeberg.org/YoWASP/yosys)`, `content SHA-256 ${content}`, "", ...files.map((f) => `${sha256(readFileSync(join(tmp, f)))}  ./${f}`), ""].join("\n"));
+  console.log(await smokeYosysWasm(join(tmp, "gen", "bundle.js")));
+  rmSync(dir, { recursive: true, force: true });
+  renameSync(tmp, dir);
+  rmSync(unpacked, { recursive: true, force: true });
+  console.log(`Yosys ${version} (WebAssembly): installed to ${dir} (content SHA-256 ${content})`);
+}
+
 // ---------- PDK packages ----------
 
 const sha256 = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
@@ -388,6 +452,7 @@ const ids = wanted.length ? wanted : readdirSync(pdksDir()).filter((d) => exists
 mkdirSync(enginesDir, { recursive: true });
 if (!skipEngine) await installNgspice();
 if (!skipSignoffTools) await installSignoffTools();
+if (!skipYosys) await installYosysWasm();
 let failed = false;
 for (const id of ids) {
   try {

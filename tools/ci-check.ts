@@ -7,7 +7,9 @@
 //      sees the edit, undoes it and saves both;
 //   4. `--selftest-signoff`: the bundled KLayout, Magic and Netgen run an inverter through every
 //      PDK's DRC and LVS decks, and each result, read as the app reads it, is clean; when the
-//      build bundles FastHenry, it solves each PDK's spiral and the result is a passive network.
+//      build bundles FastHenry, it solves each PDK's spiral and the result is a passive network;
+//   5. `mcp --selftest-yosys`: the MCP server executable synthesises with the Yosys bundled in
+//      resources/yosys (no add-on, no LATCHWORKS_YOSYS), so a broken Yosys package fails here.
 //
 //   node tools/ci-check.ts <path to the latchworks program> [output folder]
 
@@ -51,7 +53,32 @@ const smoke = join(out, `window-${process.platform}.json`);
 check("window self-check", [], { ...base, LATCHWORKS_UI_SMOKE: smoke }, smoke);
 await agentCheck();
 signoffCheck();
+yosysCheck();
 process.exit(failed ? 1 : 0);
+
+/** The bundled Yosys synthesises from inside the installed MCP server executable (`latchworks mcp --selftest-yosys`). */
+function yosysCheck() {
+  const started = Date.now();
+  const noAddons = join(out, "no-addons");
+  mkdirSync(noAddons, { recursive: true });
+  const env: NodeJS.ProcessEnv = { ...base, LATCHWORKS_ADDONS: noAddons };
+  delete env.LATCHWORKS_YOSYS;
+  delete env.LATCHWORKS_RESOURCES;
+  const res = spawnSync(exe, ["mcp", "--selftest-yosys"], { env, encoding: "utf8", timeout: 600_000 });
+  let got: { ok?: boolean; source?: string; engine?: string; dir?: string; contentSha256?: string; cells?: number; error?: string; fix?: string } = {};
+  try {
+    got = JSON.parse((res.stdout ?? "").trim().split("\n").pop() ?? "");
+  } catch {}
+  const ok = res.status === 0 && got.ok === true && got.source === "bundled";
+  console.log(`--- bundled Yosys: ${ok ? "PASS" : "FAIL"} (exit ${res.status ?? res.signal}, ${((Date.now() - started) / 1000).toFixed(1)} s)`);
+  console.log(`${got.engine ?? "no engine"} (${got.source ?? "not found"}) ${got.dir ?? ""} content SHA-256 ${got.contentSha256 ?? "?"}, ${got.cells ?? 0} cell(s)`);
+  if (!ok) {
+    if (got.error) console.log(`${got.error} ${got.fix ?? ""}`);
+    if (got.source && got.source !== "bundled") console.log(`Yosys came from ${got.source}, not resources/yosys: the build does not ship it. Run tools/bundle.ts with LATCHWORKS_REQUIRE_SIGNOFF_TOOLS=1.`);
+    console.log(((res.stdout ?? "") + (res.stderr ?? "")).slice(-4000));
+    failed = true;
+  }
+}
 
 function signoffCheck() {
   const started = Date.now();

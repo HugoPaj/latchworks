@@ -6,6 +6,8 @@ name: Add-ons
 #   openems-<platform>.tar.gz   openEMS, the full-wave FDTD solver of the layout's EM jobs, headless
 #                               (no Python, no GUI): tools/addons/build-openems.sh
 #   xyce-<platform>.tar.gz      Xyce, serial, for harmonic balance and .LIN: tools/addons/build-xyce.sh
+#   yosys-wasm-any.tar.gz       Yosys compiled to WebAssembly (YoWASP's @yowasp/yosys at a pinned
+#                               release), one archive for every computer: tools/addons/pack-yosys-wasm.sh
 # Each archive holds `<id>/tool.json` (how to start it), the program and its libraries, MANIFEST
 # (sources, commits, each file's SHA-256) and LICENSE. Each build runs its smoke deck, then the
 # packed copy is installed through the app's own installer (core/addons-node.ts, a local
@@ -21,7 +23,7 @@ on:
       parts:
         description: Which add-ons to build
         type: choice
-        options: [all, openems, xyce]
+        options: [all, openems, xyce, yosys]
         default: all
       publish:
         description: Upload the archives to the prerelease (only when it has none yet)
@@ -133,10 +135,40 @@ jobs:
           path: xyce-*.tar.gz
           if-no-files-found: error
 
+  yosys:
+    name: Yosys (WebAssembly, every platform)
+    if: inputs.parts == 'all' || inputs.parts == 'yosys'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      # Fetches the pinned npm release (checked against the registry's integrity hash), runs it
+      # once and repacks it reproducibly; prints the archive's SHA-256 and size.
+      - name: Pack
+        run: bash tools/addons/pack-yosys-wasm.sh "$RUNNER_TEMP/yosys-work" pack
+      - name: Archive
+        run: |
+          cp pack/yosys-wasm-any.tar.gz .
+          ls -l yosys-wasm-any.tar.gz
+      # The app's installer on the archive, then real synthesis, the equivalence proof and hardening from it.
+      - name: Install with the app's installer and run from it
+        run: |
+          addons=$(mktemp -d)
+          LATCHWORKS_ADDONS="$addons" node tools/cli.ts addons install yosys --archive yosys-wasm-any.tar.gz
+          LATCHWORKS_ADDONS="$addons" node tools/cli.ts addons status yosys
+          LATCHWORKS_ADDONS="$addons" LATCHWORKS_YOSYS_REQUIRED=1 node --test test/digital-yosys-engine.test.ts test/addons.test.ts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yosys-wasm-any
+          path: yosys-wasm-any.tar.gz
+          if-no-files-found: error
+
   publish:
     name: Publish to the prerelease
     if: ${{ !cancelled() && inputs.publish && inputs.parts == 'all' }}
-    needs: [openems, xyce]
+    needs: [openems, xyce, yosys]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -155,9 +187,10 @@ jobs:
             echo "$ADDONS_RELEASE exists already: publish a new build as the next release." >&2
             exit 1
           fi
+          ls dist/yosys-wasm-any.tar.gz dist/openems-*.tar.gz dist/xyce-*.tar.gz
           gh release create "$ADDONS_RELEASE" dist/*.tar.gz --prerelease --target "$GITHUB_SHA" \
-            --title "Latchworks add-ons (openEMS ${OPENEMS_COMMIT:0:7}, Xyce $XYCE_VERSION)" \
-            --notes "On-demand programs the Latchworks app installs when asked, built by .github/workflows/addons.yml at $GITHUB_SHA: openEMS (GPL-3.0-or-later, https://github.com/thliebig/openEMS/tree/$OPENEMS_COMMIT, with CSXCAD $CSXCAD_COMMIT and fparser $FPARSER_COMMIT, LGPL-3.0-or-later) and Xyce $XYCE_VERSION serial (GPL-3.0-or-later, https://github.com/Xyce/Xyce/tree/Release-$XYCE_VERSION). Each archive's MANIFEST lists its sources. Not an app release."
+            --title "Latchworks add-ons (openEMS ${OPENEMS_COMMIT:0:7}, Xyce $XYCE_VERSION, Yosys WebAssembly)" \
+            --notes "On-demand programs the Latchworks app installs when asked, built by .github/workflows/addons.yml at $GITHUB_SHA: openEMS (GPL-3.0-or-later, https://github.com/thliebig/openEMS/tree/$OPENEMS_COMMIT, with CSXCAD $CSXCAD_COMMIT and fparser $FPARSER_COMMIT, LGPL-3.0-or-later), Xyce $XYCE_VERSION serial (GPL-3.0-or-later, https://github.com/Xyce/Xyce/tree/Release-$XYCE_VERSION) and Yosys compiled to WebAssembly (ISC, YoWASP's @yowasp/yosys, https://codeberg.org/YoWASP/yosys). Each archive's MANIFEST lists its sources. Not an app release."
       - name: The pins for core/addons.json
         run: |
           for f in dist/*.tar.gz; do

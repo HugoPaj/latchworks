@@ -3996,6 +3996,173 @@
       "fringeHalo": 8,
       "junctionCap": 955
     },
+    "stdCells": {
+      "libraryName": "gf180mcu_fd_sc_mcu7t5v0",
+      "site": {
+        "name": "GF018hv5v_mcu_sc7",
+        "width": 560,
+        "height": 3920
+      },
+      "pinAccessLayer": "MET1",
+      "accessViaLayer": "VIA1",
+      "firstRouteLayer": "MET2",
+      "routeLayers": [
+        {
+          "layer": "MET2",
+          "direction": "V",
+          "pitch": 560,
+          "width": 280,
+          "offset": 280
+        },
+        {
+          "layer": "MET3",
+          "direction": "H",
+          "pitch": 560,
+          "width": 280,
+          "offset": 280
+        },
+        {
+          "layer": "MET4",
+          "direction": "V",
+          "pitch": 560,
+          "width": 280,
+          "offset": 280
+        },
+        {
+          "layer": "MET5",
+          "direction": "H",
+          "pitch": 900,
+          "width": 440,
+          "offset": 450
+        }
+      ],
+      "defaultMaxRouteLayer": "MET4",
+      "powerGrid": {
+        "railLayer": "MET1",
+        "railWidth": 600,
+        "strapLayers": [
+          "MET4"
+        ],
+        "strapWidth": 2000,
+        "strapPitch": 40000,
+        "vddName": "VDD",
+        "vssName": "VSS",
+        "bulkVddName": "VNW",
+        "bulkVssName": "VPW"
+      },
+      "tapPolicy": "endcap_and_filltie",
+      "endcapLeft": "gf180mcu_fd_sc_mcu7t5v0__endcap",
+      "endcapRight": "gf180mcu_fd_sc_mcu7t5v0__endcap",
+      "tapCell": "gf180mcu_fd_sc_mcu7t5v0__filltie",
+      "tapPitchNm": 28000,
+      "fillCells": [
+        "gf180mcu_fd_sc_mcu7t5v0__fill_1",
+        "gf180mcu_fd_sc_mcu7t5v0__fill_2",
+        "gf180mcu_fd_sc_mcu7t5v0__fill_4",
+        "gf180mcu_fd_sc_mcu7t5v0__fill_8"
+      ],
+      "decapCells": [
+        "gf180mcu_fd_sc_mcu7t5v0__fillcap_4",
+        "gf180mcu_fd_sc_mcu7t5v0__fillcap_8"
+      ],
+      "tieHiCell": "gf180mcu_fd_sc_mcu7t5v0__tieh",
+      "tieLoCell": "gf180mcu_fd_sc_mcu7t5v0__tiel",
+      "antennaDiodeCell": "gf180mcu_fd_sc_mcu7t5v0__antenna",
+      "delayCells": [
+        "gf180mcu_fd_sc_mcu7t5v0__dlya_1",
+        "gf180mcu_fd_sc_mcu7t5v0__dlyb_1"
+      ],
+      "clockBufferCells": [
+        "gf180mcu_fd_sc_mcu7t5v0__clkbuf_2",
+        "gf180mcu_fd_sc_mcu7t5v0__clkbuf_4",
+        "gf180mcu_fd_sc_mcu7t5v0__clkbuf_8"
+      ],
+      "bufferCells": [
+        "gf180mcu_fd_sc_mcu7t5v0__buf_1",
+        "gf180mcu_fd_sc_mcu7t5v0__buf_2",
+        "gf180mcu_fd_sc_mcu7t5v0__buf_4",
+        "gf180mcu_fd_sc_mcu7t5v0__buf_8"
+      ],
+      "nwellHaloNm": 2100,
+      "corners": {
+        "ss": "cells/gf180mcu_fd_sc_mcu7t5v0/gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu7t5v0/lib/gf180mcu_fd_sc_mcu7t5v0__ss_125C_3v00.lib",
+        "tt": "cells/gf180mcu_fd_sc_mcu7t5v0/gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu7t5v0/lib/gf180mcu_fd_sc_mcu7t5v0__tt_025C_3v30.lib",
+        "ff": "cells/gf180mcu_fd_sc_mcu7t5v0/gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu7t5v0/lib/gf180mcu_fd_sc_mcu7t5v0__ff_n40C_3v60.lib"
+      },
+      "lef": {
+        "tech": "cells/gf180mcu_fd_sc_mcu7t5v0/gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu7t5v0/techlef/gf180mcu_fd_sc_mcu7t5v0__nom.tlef",
+        "cells": "cells/gf180mcu_fd_sc_mcu7t5v0/gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu7t5v0/lef/gf180mcu_fd_sc_mcu7t5v0.lef"
+      },
+      "gds": "cells/gf180mcu_fd_sc_mcu7t5v0/gf180mcu_fd_sc_mcu7t5v0.gds",
+      "cdl": "cells/gf180mcu_fd_sc_mcu7t5v0/gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu7t5v0/spice/gf180mcu_fd_sc_mcu7t5v0.spice",
+      "flatLvsCells": [
+        "gf180mcu_fd_sc_mcu7t5v0__antenna"
+      ],
+      "qualifiedCells": [
+        "gf180mcu_fd_sc_mcu7t5v0__addf_1",
+        "gf180mcu_fd_sc_mcu7t5v0__addh_1",
+        "gf180mcu_fd_sc_mcu7t5v0__and2_1",
+        "gf180mcu_fd_sc_mcu7t5v0__and2_2",
+        "gf180mcu_fd_sc_mcu7t5v0__and3_1",
+        "gf180mcu_fd_sc_mcu7t5v0__and4_1",
+        "gf180mcu_fd_sc_mcu7t5v0__antenna",
+        "gf180mcu_fd_sc_mcu7t5v0__aoi211_1",
+        "gf180mcu_fd_sc_mcu7t5v0__aoi21_1",
+        "gf180mcu_fd_sc_mcu7t5v0__aoi221_1",
+        "gf180mcu_fd_sc_mcu7t5v0__aoi22_1",
+        "gf180mcu_fd_sc_mcu7t5v0__buf_1",
+        "gf180mcu_fd_sc_mcu7t5v0__buf_2",
+        "gf180mcu_fd_sc_mcu7t5v0__buf_4",
+        "gf180mcu_fd_sc_mcu7t5v0__buf_8",
+        "gf180mcu_fd_sc_mcu7t5v0__clkbuf_2",
+        "gf180mcu_fd_sc_mcu7t5v0__clkbuf_4",
+        "gf180mcu_fd_sc_mcu7t5v0__clkbuf_8",
+        "gf180mcu_fd_sc_mcu7t5v0__clkinv_1",
+        "gf180mcu_fd_sc_mcu7t5v0__dffq_1",
+        "gf180mcu_fd_sc_mcu7t5v0__dffrnq_1",
+        "gf180mcu_fd_sc_mcu7t5v0__dffrsnq_1",
+        "gf180mcu_fd_sc_mcu7t5v0__dffsnq_1",
+        "gf180mcu_fd_sc_mcu7t5v0__dlya_1",
+        "gf180mcu_fd_sc_mcu7t5v0__dlyb_1",
+        "gf180mcu_fd_sc_mcu7t5v0__endcap",
+        "gf180mcu_fd_sc_mcu7t5v0__fill_1",
+        "gf180mcu_fd_sc_mcu7t5v0__fill_2",
+        "gf180mcu_fd_sc_mcu7t5v0__fill_4",
+        "gf180mcu_fd_sc_mcu7t5v0__fill_8",
+        "gf180mcu_fd_sc_mcu7t5v0__fillcap_4",
+        "gf180mcu_fd_sc_mcu7t5v0__fillcap_8",
+        "gf180mcu_fd_sc_mcu7t5v0__filltie",
+        "gf180mcu_fd_sc_mcu7t5v0__icgtp_1",
+        "gf180mcu_fd_sc_mcu7t5v0__inv_1",
+        "gf180mcu_fd_sc_mcu7t5v0__inv_2",
+        "gf180mcu_fd_sc_mcu7t5v0__inv_4",
+        "gf180mcu_fd_sc_mcu7t5v0__inv_8",
+        "gf180mcu_fd_sc_mcu7t5v0__latq_1",
+        "gf180mcu_fd_sc_mcu7t5v0__mux2_1",
+        "gf180mcu_fd_sc_mcu7t5v0__mux2_2",
+        "gf180mcu_fd_sc_mcu7t5v0__mux4_1",
+        "gf180mcu_fd_sc_mcu7t5v0__nand2_1",
+        "gf180mcu_fd_sc_mcu7t5v0__nand2_2",
+        "gf180mcu_fd_sc_mcu7t5v0__nand3_1",
+        "gf180mcu_fd_sc_mcu7t5v0__nand4_1",
+        "gf180mcu_fd_sc_mcu7t5v0__nor2_1",
+        "gf180mcu_fd_sc_mcu7t5v0__nor2_2",
+        "gf180mcu_fd_sc_mcu7t5v0__nor3_1",
+        "gf180mcu_fd_sc_mcu7t5v0__nor4_1",
+        "gf180mcu_fd_sc_mcu7t5v0__oai211_1",
+        "gf180mcu_fd_sc_mcu7t5v0__oai21_1",
+        "gf180mcu_fd_sc_mcu7t5v0__oai22_1",
+        "gf180mcu_fd_sc_mcu7t5v0__or2_1",
+        "gf180mcu_fd_sc_mcu7t5v0__or2_2",
+        "gf180mcu_fd_sc_mcu7t5v0__or3_1",
+        "gf180mcu_fd_sc_mcu7t5v0__or4_1",
+        "gf180mcu_fd_sc_mcu7t5v0__tieh",
+        "gf180mcu_fd_sc_mcu7t5v0__tiel",
+        "gf180mcu_fd_sc_mcu7t5v0__xnor2_1",
+        "gf180mcu_fd_sc_mcu7t5v0__xor2_1"
+      ],
+      "pinAccessTableHash": "3deb92dcdafdbcad8789ae83ad0f046f651bf6066f18c6f21c465ee96ad3cb22"
+    },
     "signoff": {
       "klayout": {
         "file": "klayout/drc/gf180mcu.drc",
@@ -4183,6 +4350,90 @@
         "pnp_05p00x00p42.gds"
       ],
       "dest": "tech/cells/bjt"
+    },
+    {
+      "type": "tar.zst",
+      "url": "https://github.com/fossi-foundation/ciel-releases/releases/download/gf180mcu-2fdf40d5736413bb321c31418462aefc17b919b8/gf180mcu_fd_sc_mcu7t5v0.tar.zst",
+      "include": [
+        "gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu7t5v0/lef/gf180mcu_fd_sc_mcu7t5v0.lef",
+        "gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu7t5v0/techlef/gf180mcu_fd_sc_mcu7t5v0__nom.tlef",
+        "gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu7t5v0/spice/gf180mcu_fd_sc_mcu7t5v0.spice",
+        "gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu7t5v0/lib/gf180mcu_fd_sc_mcu7t5v0__ss_125C_3v00.lib",
+        "gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu7t5v0/lib/gf180mcu_fd_sc_mcu7t5v0__tt_025C_3v30.lib",
+        "gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu7t5v0/lib/gf180mcu_fd_sc_mcu7t5v0__ff_n40C_3v60.lib",
+        "gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu7t5v0/gds/gf180mcu_fd_sc_mcu7t5v0.gds"
+      ],
+      "dest": "tech/cells/gf180mcu_fd_sc_mcu7t5v0",
+      "subset": [
+        {
+          "from": "gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu7t5v0/gds/gf180mcu_fd_sc_mcu7t5v0.gds",
+          "to": "gf180mcu_fd_sc_mcu7t5v0.gds",
+      "sha256": "54ec2f974026d23f60ed33a62c2f67722b331c4c11b0ded4cedac1fa2c88dc04",
+          "structures": [
+            "gf180mcu_fd_sc_mcu7t5v0__addf_1",
+            "gf180mcu_fd_sc_mcu7t5v0__addh_1",
+            "gf180mcu_fd_sc_mcu7t5v0__and2_1",
+            "gf180mcu_fd_sc_mcu7t5v0__and2_2",
+            "gf180mcu_fd_sc_mcu7t5v0__and3_1",
+            "gf180mcu_fd_sc_mcu7t5v0__and4_1",
+            "gf180mcu_fd_sc_mcu7t5v0__antenna",
+            "gf180mcu_fd_sc_mcu7t5v0__aoi211_1",
+            "gf180mcu_fd_sc_mcu7t5v0__aoi21_1",
+            "gf180mcu_fd_sc_mcu7t5v0__aoi221_1",
+            "gf180mcu_fd_sc_mcu7t5v0__aoi22_1",
+            "gf180mcu_fd_sc_mcu7t5v0__buf_1",
+            "gf180mcu_fd_sc_mcu7t5v0__buf_2",
+            "gf180mcu_fd_sc_mcu7t5v0__buf_4",
+            "gf180mcu_fd_sc_mcu7t5v0__buf_8",
+            "gf180mcu_fd_sc_mcu7t5v0__clkbuf_2",
+            "gf180mcu_fd_sc_mcu7t5v0__clkbuf_4",
+            "gf180mcu_fd_sc_mcu7t5v0__clkbuf_8",
+            "gf180mcu_fd_sc_mcu7t5v0__clkinv_1",
+            "gf180mcu_fd_sc_mcu7t5v0__dffq_1",
+            "gf180mcu_fd_sc_mcu7t5v0__dffrnq_1",
+            "gf180mcu_fd_sc_mcu7t5v0__dffrsnq_1",
+            "gf180mcu_fd_sc_mcu7t5v0__dffsnq_1",
+            "gf180mcu_fd_sc_mcu7t5v0__dlya_1",
+            "gf180mcu_fd_sc_mcu7t5v0__dlyb_1",
+            "gf180mcu_fd_sc_mcu7t5v0__endcap",
+            "gf180mcu_fd_sc_mcu7t5v0__fill_1",
+            "gf180mcu_fd_sc_mcu7t5v0__fill_2",
+            "gf180mcu_fd_sc_mcu7t5v0__fill_4",
+            "gf180mcu_fd_sc_mcu7t5v0__fill_8",
+            "gf180mcu_fd_sc_mcu7t5v0__fillcap_4",
+            "gf180mcu_fd_sc_mcu7t5v0__fillcap_8",
+            "gf180mcu_fd_sc_mcu7t5v0__filltie",
+            "gf180mcu_fd_sc_mcu7t5v0__icgtp_1",
+            "gf180mcu_fd_sc_mcu7t5v0__inv_1",
+            "gf180mcu_fd_sc_mcu7t5v0__inv_2",
+            "gf180mcu_fd_sc_mcu7t5v0__inv_4",
+            "gf180mcu_fd_sc_mcu7t5v0__inv_8",
+            "gf180mcu_fd_sc_mcu7t5v0__latq_1",
+            "gf180mcu_fd_sc_mcu7t5v0__mux2_1",
+            "gf180mcu_fd_sc_mcu7t5v0__mux2_2",
+            "gf180mcu_fd_sc_mcu7t5v0__mux4_1",
+            "gf180mcu_fd_sc_mcu7t5v0__nand2_1",
+            "gf180mcu_fd_sc_mcu7t5v0__nand2_2",
+            "gf180mcu_fd_sc_mcu7t5v0__nand3_1",
+            "gf180mcu_fd_sc_mcu7t5v0__nand4_1",
+            "gf180mcu_fd_sc_mcu7t5v0__nor2_1",
+            "gf180mcu_fd_sc_mcu7t5v0__nor2_2",
+            "gf180mcu_fd_sc_mcu7t5v0__nor3_1",
+            "gf180mcu_fd_sc_mcu7t5v0__nor4_1",
+            "gf180mcu_fd_sc_mcu7t5v0__oai211_1",
+            "gf180mcu_fd_sc_mcu7t5v0__oai21_1",
+            "gf180mcu_fd_sc_mcu7t5v0__oai22_1",
+            "gf180mcu_fd_sc_mcu7t5v0__or2_1",
+            "gf180mcu_fd_sc_mcu7t5v0__or2_2",
+            "gf180mcu_fd_sc_mcu7t5v0__or3_1",
+            "gf180mcu_fd_sc_mcu7t5v0__or4_1",
+            "gf180mcu_fd_sc_mcu7t5v0__tieh",
+            "gf180mcu_fd_sc_mcu7t5v0__tiel",
+            "gf180mcu_fd_sc_mcu7t5v0__xnor2_1",
+            "gf180mcu_fd_sc_mcu7t5v0__xor2_1"
+          ]
+        }
+      ]
     }
   ],
   "xschem": {

@@ -25,7 +25,19 @@ import {
   type MatchedGroupConstraint,
 } from "./layout-types.ts";
 import { bboxOf, ceil5, contains, grow, overlaps, refBounds, SpatialIndex, touches } from "./layout-spatial.ts";
-import { blockNets, blockUnit, buildUnits, wiringOf, downColumnShapes, landingHeight, putUnit, trackOverhang, wellGapBetween, type GenerateOptions, type Placement, type PlacedColumn } from "./layout-generate.ts";
+import {
+  blockNets,
+  blockUnit,
+  buildUnits,
+  wiringOf,
+  downColumnShapes,
+  landingHeight,
+  putUnit,
+  trackOverhang,
+  type GenerateOptions,
+  type Placement,
+  type PlacedColumn,
+} from "./layout-generate.ts";
 import type { Unit } from "./layout-pcell.ts";
 import { instanceGroup, moveLayoutInstance, withUpdatedBounds } from "./layout-instance.ts";
 import { runDrc } from "./layout-drc.ts";

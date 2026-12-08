@@ -1,9 +1,11 @@
 // The MCP server shipped inside the desktop app as one executable: the client configs that
-// start it through the app (`latchworks mcp ...`), and how core/ finds ngspice and the PDKs in the app's resources folder.
+// start it through the app (`latchworks mcp ...`), how core/ finds ngspice and the PDKs in the app's
+// resources folder, and (Node 26, after `npm run setup`) the built executable synthesising with the
+// bundled Yosys in resources/yosys.
 
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, test } from "node:test";
@@ -11,6 +13,9 @@ import { findNgspice } from "../core/ngspice.ts";
 import { listPdkIds, loadPdk, pdksDir, pluginPath, resourcesRoot } from "../core/pdk-node.ts";
 import { buildMcpConfigs, claudeCodeSetup, mcpServerArgs, mcpServerCommand, MCP_CLIENTS, plainLauncherPath, shellQuote, STARTER_PROMPT, trimTrailingSeparators, windowsQuote, windowsShellNote } from "../app/src/ui/agent-brief.ts";
 import { agentNameOf } from "../tools/mcp-server.ts";
+import { bundledYosysInfo } from "../core/addons-node.ts";
+import { writeProjectDir } from "../tools/cli.ts";
+import { newProject } from "../tools/mcp-core.ts";
 
 const DIR = "/home/me/My Designs/ota";
 const LINK = "wss://relay.example.com#abcdefgh12.0123456789abcdefXYZ";
@@ -274,4 +279,73 @@ test("resources mode: PDKs, model data, plug-ins and ngspice come from the app's
   delete process.env.LATCHWORKS_NGSPICE;
   assert.equal(pdksDir(), repoPdks, "a checkout is unaffected once the variable is gone");
   assert.notEqual(loadPdk("ihp-sg13g2").dataDir, join(fake, "pdk-data", "ihp-sg13g2"));
+});
+
+// ---------- the bundled Yosys inside the executable (tools/build-mcp.ts, tools/bundle.ts) ----------
+
+// Node's single executable refuses import() of a file, which YoWASP's loader is: the executable
+// must load it from resources/yosys anyway, and harden_digital_block must synthesise with it.
+const seaSkip = (() => {
+  if (Number(process.versions.node.split(".")[0]) < 26) return "building the executable needs Node 26";
+  if (!existsSync(join(import.meta.dirname, "..", "app", "node_modules", "esbuild"))) return "esbuild is not installed (cd app && npm ci)";
+  if (!bundledYosysInfo({ resources: null })) return "no bundled Yosys in the setup cache (npm run setup)";
+  return false;
+})();
+
+test("the MCP executable synthesises with the Yosys in its resources folder, and harden_digital_block stamps its content hash", { skip: seaSkip, timeout: 600_000 }, async () => {
+  const { buildMcpExecutable } = await import("../tools/build-mcp.ts");
+  const res = mkdtempSync(join(tmpdir(), "latchworks-sea-"));
+  try {
+    const exe = await buildMcpExecutable(join(res, "mcp", process.platform === "win32" ? "latchworks-mcp.exe" : "latchworks-mcp"));
+    const yosys = bundledYosysInfo({ resources: null })!;
+    symlinkSync(yosys.dir, join(res, "yosys"), "junction");
+    const env: NodeJS.ProcessEnv = { ...process.env, LATCHWORKS_RESOURCES: res, LATCHWORKS_ADDONS: join(res, "no-addons"), LATCHWORKS_CACHE: join(res, "no-cache") };
+    delete env.LATCHWORKS_YOSYS;
+    const self = spawnSync(exe, ["--selftest-yosys"], { env, encoding: "utf8", timeout: 300_000 });
+    assert.equal(self.status, 0, self.stderr + self.stdout);
+    const got = JSON.parse(self.stdout);
+    assert.deepEqual([got.ok, got.source, got.dir, got.contentSha256, got.cells], [true, "bundled", join(res, "yosys"), yosys.contentSha256, 1]);
+
+    // harden_digital_block over stdio, on SKY130's real cells when they are installed
+    const sky = loadPdk("sky130");
+    const cfg = sky.layout?.stdCells;
+    if (!cfg || !existsSync(join(sky.dataDir, "tech", cfg.lef.cells))) return;
+    mkdirSync(join(res, "pdks", "sky130"), { recursive: true });
+    writeFileSync(join(res, "pdks", "sky130", "pdk.json"), readFileSync(join(sky.packageDir, "pdk.json")));
+    mkdirSync(join(res, "pdk-data"), { recursive: true });
+    symlinkSync(sky.dataDir, join(res, "pdk-data", "sky130"), "junction");
+    const proj = join(res, "proj");
+    mkdirSync(proj, { recursive: true });
+    writeProjectDir(proj, newProject("sky130"));
+    const verilog = "module ctr (input clk, input rst, input en, output reg [3:0] q);\n  always @(posedge clk) if (rst) q <= 4'd0; else if (en) q <= q + 4'd1;\nendmodule\n";
+    const lines = [
+      { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } } },
+      { jsonrpc: "2.0", method: "notifications/initialized" },
+      { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "harden_digital_block", arguments: { verilog, top: "ctr", clockMHz: 50, utilization: 0.3, outDir: join(proj, "out") } } },
+    ];
+    const reply = await new Promise<{ result?: { content?: { text: string }[] } }>((ok, fail) => {
+      const child = spawn(exe, ["--project", proj, "--no-app"], { env, stdio: ["pipe", "pipe", "pipe"] });
+      let out = "", err = "";
+      child.stderr.on("data", (d) => (err += d));
+      child.stdout.on("data", (d) => {
+        out += d;
+        const m = out.split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l)).find((m) => m.id === 2);
+        if (m) {
+          child.kill();
+          ok(m);
+        }
+      });
+      child.on("exit", (code) => fail(new Error(`the server stopped (${code}) before answering: ${err}`)));
+      for (const l of lines) child.stdin.write(JSON.stringify(l) + "\n");
+    });
+    const r = JSON.parse(reply.result!.content![0].text);
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.engine, "Yosys 0.71.1284 (WebAssembly, bundled)");
+    assert.equal(r.equivalence, "proven");
+    const manifest = JSON.parse(readFileSync(join(proj, "out", "macro.json"), "utf8"));
+    assert.equal(manifest.toolchain.yosysAddonSha256, yosys.contentSha256, "the bundled copy's content hash");
+    assert.equal(manifest.toolchain.appVersion, JSON.parse(readFileSync(join(import.meta.dirname, "..", "app", "package.json"), "utf8")).version, "the app's version, as the desktop window stamps it");
+  } finally {
+    rmSync(res, { recursive: true, force: true });
+  }
 });

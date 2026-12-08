@@ -136,6 +136,11 @@ export interface SignoffJob {
    * on another net shows as a difference).
    */
   dummyDevices?: number;
+  /**
+   * LVS: the standard cells and hardened macros kept whole as structures in the GDS the deck
+   * reads (hierarchical, transistor-level comparison; `hierarchicalLvsStructures`).
+   */
+  hierarchical?: string[];
 }
 
 /** A foundry cell the layout places, and where (nm, the top cell's coordinates). */

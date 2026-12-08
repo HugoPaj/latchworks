@@ -2318,16 +2318,16 @@
         {"a": "NWELL", "b": "DIFF", "bType": "p", "bOutside": "NWELL", "value": 240, "note": "NWell to P+Activ outside it (NW.f)"}
       ],
       "wideSpacing": [
-        {"layer": "MET1", "width": 300, "value": 220, "note": "Space to Metal1 wider than 0.3 µm (M1.e)"},
-        {"layer": "MET2", "width": 390, "value": 240, "note": "Space to Metal2 wider than 0.39 µm (Mn.e)"},
-        {"layer": "MET3", "width": 390, "value": 240, "note": "Space to Metal3 wider than 0.39 µm (Mn.e)"},
-        {"layer": "MET4", "width": 390, "value": 240, "note": "Space to Metal4 wider than 0.39 µm (Mn.e)"},
-        {"layer": "MET5", "width": 390, "value": 240, "note": "Space to Metal5 wider than 0.39 µm (Mn.e)"},
-        {"layer": "MET1", "width": 10000, "value": 600, "note": "Space to Metal1 wider than 10 µm (M1.f)"},
-        {"layer": "MET2", "width": 10000, "value": 600, "note": "Space to Metal2 wider than 10 µm (Mn.f)"},
-        {"layer": "MET3", "width": 10000, "value": 600, "note": "Space to Metal3 wider than 10 µm (Mn.f)"},
-        {"layer": "MET4", "width": 10000, "value": 600, "note": "Space to Metal4 wider than 10 µm (Mn.f)"},
-        {"layer": "MET5", "width": 10000, "value": 600, "note": "Space to Metal5 wider than 10 µm (Mn.f)"}
+        {"layer": "MET1", "width": 300, "value": 220, "runLength": 1000, "note": "Space to Metal1 wider than 0.3 µm (M1.e)"},
+        {"layer": "MET2", "width": 390, "value": 240, "runLength": 1000, "note": "Space to Metal2 wider than 0.39 µm (Mn.e)"},
+        {"layer": "MET3", "width": 390, "value": 240, "runLength": 1000, "note": "Space to Metal3 wider than 0.39 µm (Mn.e)"},
+        {"layer": "MET4", "width": 390, "value": 240, "runLength": 1000, "note": "Space to Metal4 wider than 0.39 µm (Mn.e)"},
+        {"layer": "MET5", "width": 390, "value": 240, "runLength": 1000, "note": "Space to Metal5 wider than 0.39 µm (Mn.e)"},
+        {"layer": "MET1", "width": 10000, "value": 600, "runLength": 10000, "note": "Space to Metal1 wider than 10 µm (M1.f)"},
+        {"layer": "MET2", "width": 10000, "value": 600, "runLength": 10000, "note": "Space to Metal2 wider than 10 µm (Mn.f)"},
+        {"layer": "MET3", "width": 10000, "value": 600, "runLength": 10000, "note": "Space to Metal3 wider than 10 µm (Mn.f)"},
+        {"layer": "MET4", "width": 10000, "value": 600, "runLength": 10000, "note": "Space to Metal4 wider than 10 µm (Mn.f)"},
+        {"layer": "MET5", "width": 10000, "value": 600, "runLength": 10000, "note": "Space to Metal5 wider than 10 µm (Mn.f)"}
       ],
       "antenna": [
         {"layer": "POLY", "ratio": 200, "mode": "area", "note": "GatPoly over field to gate area (Ant.a)"},
@@ -3099,6 +3099,153 @@
         4
       ]
     },
+    "stdCells": {
+      "libraryName": "sg13g2_stdcell",
+      "site": {
+        "name": "CoreSite",
+        "width": 480,
+        "height": 3780
+      },
+      "pinAccessLayer": "MET1",
+      "accessViaLayer": "VIA1",
+      "firstRouteLayer": "MET2",
+      "routeLayers": [
+        {
+          "layer": "MET2",
+          "direction": "V",
+          "pitch": 480,
+          "width": 200,
+          "offset": 0
+        },
+        {
+          "layer": "MET3",
+          "direction": "H",
+          "pitch": 420,
+          "width": 200,
+          "offset": 0
+        },
+        {
+          "layer": "MET4",
+          "direction": "V",
+          "pitch": 480,
+          "width": 200,
+          "offset": 0
+        },
+        {
+          "layer": "MET5",
+          "direction": "H",
+          "pitch": 420,
+          "width": 200,
+          "offset": 0
+        }
+      ],
+      "defaultMaxRouteLayer": "MET4",
+      "powerGrid": {
+        "railLayer": "MET1",
+        "railWidth": 440,
+        "strapLayers": [
+          "MET4"
+        ],
+        "strapWidth": 2000,
+        "strapPitch": 40000,
+        "vddName": "VDD",
+        "vssName": "VSS"
+      },
+      "tapPolicy": "self_tapped",
+      "fillCells": [
+        "sg13g2_fill_1",
+        "sg13g2_fill_2",
+        "sg13g2_fill_4",
+        "sg13g2_fill_8"
+      ],
+      "decapCells": [
+        "sg13g2_decap_4",
+        "sg13g2_decap_8"
+      ],
+      "tieHiCell": "sg13g2_tiehi",
+      "tieLoCell": "sg13g2_tielo",
+      "antennaDiodeCell": "sg13g2_antennanp",
+      "delayCells": [
+        "sg13g2_dlygate4sd1_1",
+        "sg13g2_dlygate4sd3_1"
+      ],
+      "clockBufferCells": [
+        "sg13g2_buf_4",
+        "sg13g2_buf_8"
+      ],
+      "bufferCells": [
+        "sg13g2_buf_1",
+        "sg13g2_buf_2"
+      ],
+      "nwellHaloNm": 1800,
+      "corners": {
+        "ss": "cells/sg13g2_stdcell/lib/sg13g2_stdcell_slow_1p08V_125C.lib",
+        "tt": "cells/sg13g2_stdcell/lib/sg13g2_stdcell_typ_1p20V_25C.lib",
+        "ff": "cells/sg13g2_stdcell/lib/sg13g2_stdcell_fast_1p32V_m40C.lib"
+      },
+      "lef": {
+        "tech": "cells/sg13g2_stdcell/lef/sg13g2_tech.lef",
+        "cells": "cells/sg13g2_stdcell/lef/sg13g2_stdcell.lef"
+      },
+      "gds": "cells/sg13g2_stdcell/sg13g2_stdcell.gds",
+      "cdl": "cells/sg13g2_stdcell/cdl/sg13g2_stdcell.cdl",
+      "qualifiedCells": [
+        "sg13g2_a21o_1",
+        "sg13g2_a21oi_1",
+        "sg13g2_a221oi_1",
+        "sg13g2_a22oi_1",
+        "sg13g2_and2_1",
+        "sg13g2_and2_2",
+        "sg13g2_and3_1",
+        "sg13g2_and4_1",
+        "sg13g2_antennanp",
+        "sg13g2_buf_1",
+        "sg13g2_buf_2",
+        "sg13g2_buf_4",
+        "sg13g2_buf_8",
+        "sg13g2_decap_4",
+        "sg13g2_decap_8",
+        "sg13g2_dfrbp_1",
+        "sg13g2_dfrbpq_1",
+        "sg13g2_dlhq_1",
+        "sg13g2_dlygate4sd1_1",
+        "sg13g2_dlygate4sd2_1",
+        "sg13g2_dlygate4sd3_1",
+        "sg13g2_fill_1",
+        "sg13g2_fill_2",
+        "sg13g2_fill_4",
+        "sg13g2_fill_8",
+        "sg13g2_inv_1",
+        "sg13g2_inv_2",
+        "sg13g2_inv_4",
+        "sg13g2_inv_8",
+        "sg13g2_lgcp_1",
+        "sg13g2_mux2_1",
+        "sg13g2_mux2_2",
+        "sg13g2_mux4_1",
+        "sg13g2_nand2_1",
+        "sg13g2_nand2_2",
+        "sg13g2_nand2b_1",
+        "sg13g2_nand3_1",
+        "sg13g2_nand3b_1",
+        "sg13g2_nor2_1",
+        "sg13g2_nor2_2",
+        "sg13g2_nor2b_1",
+        "sg13g2_nor3_1",
+        "sg13g2_nor4_1",
+        "sg13g2_o21ai_1",
+        "sg13g2_or2_1",
+        "sg13g2_or2_2",
+        "sg13g2_or3_1",
+        "sg13g2_or4_1",
+        "sg13g2_sdfbbp_1",
+        "sg13g2_tiehi",
+        "sg13g2_tielo",
+        "sg13g2_xnor2_1",
+        "sg13g2_xor2_1"
+      ],
+      "pinAccessTableHash": "18d1f14fae0a476f4e60ab85781aa5538388386df5d85bcb3ed5fbc3def64a0d"
+    },
     "signoff": {
       "magic": {
         "file": "magic/ihp-sg13g2.magicrc",
@@ -3166,7 +3313,8 @@
           "ptap1": "R",
           "ntap1": "R"
         },
-        "mergedTies": ["ptap1", "ntap1"]
+        "mergedTies": ["ptap1", "ntap1"],
+        "hierarchicalVariables": { "run_mode": "deep" }
       }
     }
   },
@@ -3444,6 +3592,82 @@
             "diodevdd_4kv",
             "diodevss_2kv",
             "diodevss_4kv"
+          ]
+        }
+      ]
+    },
+    {
+      "type": "files",
+      "baseUrl": "https://raw.githubusercontent.com/IHP-GmbH/IHP-Open-PDK/266cbed6138836b16a0e19f3728d1f515007870a/ihp-sg13g2/libs.ref/sg13g2_stdcell/",
+      "files": [
+        "lef/sg13g2_tech.lef",
+        "lef/sg13g2_stdcell.lef",
+        "cdl/sg13g2_stdcell.cdl",
+        "lib/sg13g2_stdcell_slow_1p08V_125C.lib",
+        "lib/sg13g2_stdcell_typ_1p20V_25C.lib",
+        "lib/sg13g2_stdcell_fast_1p32V_m40C.lib",
+        "gds/sg13g2_stdcell.gds"
+      ],
+      "dest": "tech/cells/sg13g2_stdcell",
+      "subset": [
+        {
+          "from": "gds/sg13g2_stdcell.gds",
+          "to": "sg13g2_stdcell.gds",
+          "sha256": "fa402c1061734d90f93710f89bf06ffbe130085d7df62893a36f1a052c233d87",
+          "structures": [
+            "sg13g2_a21o_1",
+            "sg13g2_a21oi_1",
+            "sg13g2_a221oi_1",
+            "sg13g2_a22oi_1",
+            "sg13g2_and2_1",
+            "sg13g2_and2_2",
+            "sg13g2_and3_1",
+            "sg13g2_and4_1",
+            "sg13g2_antennanp",
+            "sg13g2_buf_1",
+            "sg13g2_buf_2",
+            "sg13g2_buf_4",
+            "sg13g2_buf_8",
+            "sg13g2_decap_4",
+            "sg13g2_decap_8",
+            "sg13g2_dfrbp_1",
+            "sg13g2_dfrbpq_1",
+            "sg13g2_dlhq_1",
+            "sg13g2_dlygate4sd1_1",
+            "sg13g2_dlygate4sd2_1",
+            "sg13g2_dlygate4sd3_1",
+            "sg13g2_fill_1",
+            "sg13g2_fill_2",
+            "sg13g2_fill_4",
+            "sg13g2_fill_8",
+            "sg13g2_inv_1",
+            "sg13g2_inv_2",
+            "sg13g2_inv_4",
+            "sg13g2_inv_8",
+            "sg13g2_lgcp_1",
+            "sg13g2_mux2_1",
+            "sg13g2_mux2_2",
+            "sg13g2_mux4_1",
+            "sg13g2_nand2_1",
+            "sg13g2_nand2_2",
+            "sg13g2_nand2b_1",
+            "sg13g2_nand3_1",
+            "sg13g2_nand3b_1",
+            "sg13g2_nor2_1",
+            "sg13g2_nor2_2",
+            "sg13g2_nor2b_1",
+            "sg13g2_nor3_1",
+            "sg13g2_nor4_1",
+            "sg13g2_o21ai_1",
+            "sg13g2_or2_1",
+            "sg13g2_or2_2",
+            "sg13g2_or3_1",
+            "sg13g2_or4_1",
+            "sg13g2_sdfbbp_1",
+            "sg13g2_tiehi",
+            "sg13g2_tielo",
+            "sg13g2_xnor2_1",
+            "sg13g2_xor2_1"
           ]
         }
       ]

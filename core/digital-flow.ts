@@ -12,6 +12,7 @@ import { bboxOf, cutBox, deriveRules, exportGds, extractLayout, layoutToGds, new
 import { unprovenDeviceReasons, type SignoffReport } from "./signoff.ts";
 import { checkChipRing, checkHarnessWiring } from "./chip-ring.ts";
 import { harnessSubmissionProblems } from "./harness-submission.ts";
+import { macroGroundDomainProblem, type MacroPrecheck } from "./digital-macro.ts";
 
 // ---------- standard cells ----------
 
@@ -844,6 +845,8 @@ export function runDigitalFlow(verilog: string, pdk: Pdk, opts: DigitalFlowOptio
 export interface ShuttleTemplate {
   id: string;
   name: string;
+  /** Compact label for narrow toolbar buttons (falls back to `name`). */
+  shortName?: string;
   /** Usable design area in µm. */
   dieWidth: number;
   dieHeight: number;
@@ -921,6 +924,7 @@ export const SHUTTLE_TEMPLATES: ShuttleTemplate[] = [
   {
     id: "caravel",
     name: "Caravel User Project",
+    shortName: "Caravel",
     dieWidth: 2920,
     dieHeight: 3520,
     requiredPins: [],
@@ -947,6 +951,7 @@ export const SHUTTLE_TEMPLATES: ShuttleTemplate[] = [
   {
     id: "ihp-mpw",
     name: "IHP SG13G2 Open MPW",
+    shortName: "IHP MPW",
     dieWidth: 1000,
     dieHeight: 1000,
     requiredPins: [],
@@ -981,7 +986,7 @@ function expandPins(list: string[]): string[] {
 export type CheckStatus = "pass" | "fail" | "warn" | "skip";
 
 export interface PrecheckItem {
-  id: "area" | "drc" | "lvs" | "pins" | "power" | "gds" | "devices" | "name" | "padring" | "sealring" | "harness" | "abstract" | "signoff";
+  id: "area" | "drc" | "lvs" | "pins" | "power" | "gds" | "devices" | "name" | "padring" | "sealring" | "harness" | "abstract" | "signoff" | "macros";
   label: string;
   status: CheckStatus;
   detail: string;
@@ -1010,6 +1015,12 @@ export interface PrecheckOptions {
    * them the precheck rests on the built-in checks alone and says so.
    */
   signoff?: Pick<SignoffReport, "check" | "status" | "clean" | "summary">[];
+  /**
+   * The hardened macros the layout places (`core/digital-macro.ts`): each one's live-session sync
+   * state (`evaluateMacroSyncState`) and its ground against the parent's. A macro missing here,
+   * stale or on a second ground domain fails the precheck.
+   */
+  macroChecks?: MacroPrecheck[];
 }
 
 /** The pad ring and seal ring items of the precheck: what the shuttle expects against what the layout has. */
@@ -1082,7 +1093,7 @@ export function runTapeoutPrecheck(opts: PrecheckOptions): PrecheckResult {
     items.push({ id: "area", label: "Die area within the shuttle budget", status: fits ? "pass" : "fail", detail: `${w.toFixed(1)} × ${h.toFixed(1)} µm (${((100 * w * h) / (template.dieWidth * template.dieHeight)).toFixed(1)} % of ${template.dieWidth} × ${template.dieHeight} µm)` });
   }
   // Geometry that stands in for the foundry's (abstract standard cells) is never ready.
-  if (L.abstract) items.push({ id: "abstract", label: "Foundry geometry, not abstract cells", status: "fail", detail: `${L.abstract} Place the foundry's standard-cell library (Digital flow → Tools → OpenROAD) and check the result again.` });
+  if (L.abstract) items.push({ id: "abstract", label: "Foundry geometry, not abstract cells", status: "fail", detail: `${L.abstract} Harden the block with the foundry's standard-cell library (or import a hardened foundry macro in its place) and check the result again.` });
   const drc = opts.drc ?? runDrc(L);
   items.push({ id: "drc", label: "DRC clean (built-in rules)", status: drc.length ? "fail" : "pass", detail: drc.length ? `${drc.length} violation${drc.length > 1 ? "s" : ""}, first: ${drc[0].message}` : "No violations" });
   if (!opts.lvs) {
@@ -1143,6 +1154,7 @@ export function runTapeoutPrecheck(opts: PrecheckOptions): PrecheckResult {
   }
   items.push(...finishingItems(template, L, opts.pdk));
   items.push(signoffItem(opts.signoff));
+  if (opts.macroChecks?.length) items.push(macroItem(opts.macroChecks));
   const gds = opts.gds ?? exportGds(L, opts.pdk ? { pdk: opts.pdk } : {});
   const v = validateGds(gds);
   items.push({ id: "gds", label: "GDSII stream valid", status: v.ok ? "pass" : "fail", detail: v.ok ? `${v.cells} cell${v.cells > 1 ? "s" : ""}, ${v.shapes} shapes, ${v.texts} labels, ${(gds.length / 1024).toFixed(1)} KiB` : v.error ?? "Invalid" });
@@ -1163,6 +1175,17 @@ export function runTapeoutPrecheck(opts: PrecheckOptions): PrecheckResult {
         : `Passes the built-in checks for ${template.name}; run the foundry's DRC and LVS decks before submitting.`
       : `${failed.length} check${failed.length > 1 ? "s" : ""} failed: ${failed.map((f) => f.label).join(", ")}.`,
   };
+}
+
+/** The hardened macros item: every placed macro here with the shared hash, on the parent's one ground. */
+function macroItem(macros: MacroPrecheck[]): PrecheckItem {
+  const label = "Hardened macros present and current";
+  const problems = macros.flatMap((m) => {
+    const ground = m.groundNet ? macroGroundDomainProblem(m.cellName, m.groundNet, m.parentGroundNet, m.isolatedGround ? { isolatedGround: m.isolatedGround } : {}) : null;
+    return [...(m.blocksSignoff ? [`${m.message} ${m.fix}`] : []), ...(ground ? [`${ground.error} ${ground.fix}`] : [])];
+  });
+  if (problems.length) return { id: "macros", label, status: "fail", detail: problems.join(" ") };
+  return { id: "macros", label, status: "pass", detail: `${macros.map((m) => m.cellName).join(", ")}: matching the shared hash, ${macros.some((m) => m.isolatedGround && m.groundNet !== m.parentGroundNet) ? "isolated grounds in deep N-well" : "one ground domain"}` };
 }
 
 /** The foundry sign-off item: the decks' results when given, else a warning that only the built-in checks ran. */

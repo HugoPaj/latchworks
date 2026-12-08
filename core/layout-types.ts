@@ -191,6 +191,16 @@ export interface LayoutFoundry {
    * seal ring): its geometry, on the foundry's mask layers. `file` is then empty.
    */
   drawn?: GdsCell;
+  /** A foundry standard cell or hardened macro the LVS decks compare hierarchically, at transistor level (kept whole, never boxed). */
+  hierarchicalLvs?: boolean;
+}
+
+/** One box on a GDS layer the layout model does not draw (see `LayoutCell.extraGds`). */
+export interface ExtraGdsShape extends Box {
+  /** What it is ("DNWELL"), for the messages. */
+  name: string;
+  gds: [number, number];
+  net?: string;
 }
 
 /** One pad of a pad ring, as placed (`core/pad-ring.ts`). */
@@ -421,6 +431,17 @@ export interface LayoutCell {
    * cells): what it is. The tapeout precheck never passes such a layout.
    */
   abstract?: string;
+  /**
+   * Set on a standard cell or a hardened digital macro: the foundry LVS decks compare it
+   * hierarchically at transistor level, its structure kept whole in their GDS (never flattened
+   * into the parent, never a black box; `hierarchicalLvsStructures` in `core/signoff-job.ts`).
+   */
+  hierarchicalLvs?: boolean;
+  /**
+   * Mask shapes on layers the layout model has no name for, written as they are on their GDS layer
+   * and datatype (a digital macro's deep N-well and isolated P-well marker); flattening carries them up.
+   */
+  extraGds?: ExtraGdsShape[];
 }
 
 /** One pad of an RF probe frame. */
@@ -533,6 +554,8 @@ export interface WideSpacingRule {
   layer: LayerName;
   width: number;
   value: number;
+  /** The rule applies only where the two shapes run side by side for more than this (nm). */
+  runLength?: number;
   note: string;
 }
 
@@ -643,7 +666,7 @@ export function deriveRules(pdk: Pdk): DrcRules {
               .map((r) => ({ a: r.a as LayerName, b: r.b as LayerName, value: r.value, ...(r.aOn ? { aOn: r.aOn as LayerName } : {}), ...(r.bType ? { bType: r.bType } : {}), ...(r.bOutside ? { bOutside: r.bOutside as LayerName } : {}), note: r.note })),
           }
         : {}),
-      ...(pl.rules.wideSpacing?.length ? { wideSpacing: pl.rules.wideSpacing.filter((r) => isLayer(r.layer)).map((r) => ({ layer: r.layer as LayerName, width: r.width, value: r.value, note: r.note })) } : {}),
+      ...(pl.rules.wideSpacing?.length ? { wideSpacing: pl.rules.wideSpacing.filter((r) => isLayer(r.layer)).map((r) => ({ layer: r.layer as LayerName, width: r.width, value: r.value, ...(r.runLength ? { runLength: r.runLength } : {}), note: r.note })) } : {}),
       ...(pl.rules.antenna?.length
         ? {
             antenna: pl.rules.antenna

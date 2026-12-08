@@ -52,6 +52,15 @@ Netgen and Tcl are built under **Cygwin** and ship with its runtime `cygwin1.dll
 source: https://cygwin.com/git/newlib-cygwin.git) and Cygwin's Tcl and zlib DLLs (source:
 https://cygwin.com/packages/).
 
+## Synthesis
+
+**Yosys 0.71 as WebAssembly (`@yowasp/yosys` 0.71.1284)** — ISC — Copyright Claire Xenia Wolf
+and the Yosys authors (https://github.com/YosysHQ/yosys); the WebAssembly build and its
+JavaScript loader by Catherine and the YoWASP authors (ISC, https://codeberg.org/YoWASP/yosys).
+Shipped unmodified in `resources/yosys/` as npm publishes it (checked against the registry's
+integrity hash by `tools/setup.ts`); the licence text is `resources/licenses/yosys-license.txt`.
+It includes ABC (Berkeley, MIT-style licence) linked into the module.
+
 ## Process design kits (transistor models)
 
 **SkyWater SKY130** — Apache-2.0 — Copyright 2020 SkyWater PDK Authors.

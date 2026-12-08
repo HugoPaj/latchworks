@@ -182,7 +182,9 @@ export function parseKlayoutLvsReport(text: string, check: SignoffCheck = "lvs-k
   if (at < 0) return { clean: false, done: false, findings };
   const xref = text.slice(at);
   const add = (message: string, fix: string) => findings.push({ id: `klayout-lvs${findings.length + 1}`, check, tool: "klayout", rule: "lvs", message, fix });
-  const statuses = [...xref.matchAll(/^\s*X\((\S+)\s+(\S+)\s+(\S+)\s*$/gm)].map((m) => ({ layout: m[1], schematic: m[2], status: m[3] }));
+  // A circuit's line ("X(cell CELL 1", its body below); a subcircuit pair inside one ("X(23 1 1)", a
+  // deep-mode run's placed cells) closes on its line and is not a circuit's status.
+  const statuses = [...xref.matchAll(/^\s*X\(([^\s()]+)\s+([^\s()]+)\s+([^\s()]+)\s*$/gm)].map((m) => ({ layout: m[1], schematic: m[2], status: m[3] }));
   const matched = statuses.length > 0 && statuses.every((x) => x.status === "1");
   const errors = [...xref.matchAll(/M\(E\s+B\('((?:[^'\\]|\\.)*)'\)\)/g)].map((m) => m[1].replace(/\\(.)/g, "$1"));
   for (const e of errors) {
@@ -202,6 +204,12 @@ export function parseKlayoutLvsReport(text: string, check: SignoffCheck = "lvs-k
     const resized = [...xref.matchAll(/^\s*D\((\d+)\s+(\d+)\s+([WX])\)/gm)].length;
     if (resized) add(`${resized} device${resized === 1 ? " is" : "s are"} connected as in the schematic but of another size (W, L or value).`, "Make the sizes the same on both sides: regenerate the layout from the schematic, or change the schematic value, then run LVS again.");
     if (d.layoutOnly || d.schematicOnly) add(`${d.layoutOnly} layout device${d.layoutOnly === 1 ? "" : "s"} and ${d.schematicOnly} schematic device${d.schematicOnly === 1 ? "" : "s"} have no partner.`, "Find the device that is missing, extra or of another size (the layout's extracted netlist lists them), draw or change it and run LVS again.");
+    // A deep-mode run pairs the placed cells too ("X(23 1 0)": layout and schematic instance, status).
+    const cells = [...xref.matchAll(/^\s*X\(([^\s()]+|\(\))\s+([^\s()]+|\(\))\s+([^\s()]+)\)/gm)];
+    const rewired = cells.filter((m) => m[1] !== "()" && m[2] !== "()" && m[3] !== "1").length;
+    const lone = cells.filter((m) => m[1] === "()" || m[2] === "()").length;
+    if (rewired) add(`${rewired} placed cell${rewired === 1 ? " is" : "s are"} wired differently from the schematic's.`, "Compare the nets on those cells' pins in the layout with the schematic's (a route to the wrong pin, an open or a short), fix it and run LVS again.");
+    if (lone) add(`${lone} placed cell${lone === 1 ? " has" : "s have"} no partner on the other side.`, "Place the missing cell or remove the extra one so the layout has the schematic's cells, then run LVS again.");
     if (n.layoutOnly || n.schematicOnly) add(`${n.layoutOnly} layout net${n.layoutOnly === 1 ? "" : "s"} and ${n.schematicOnly} schematic net${n.schematicOnly === 1 ? "" : "s"} have no partner.`, "Look for a short (two nets joined) or an open (one net in pieces) in the layout, fix it and run LVS again.");
     if (!findings.length) add("The netlists do not match.", "Open the tool output to see which devices and nets differ, fix the layout there and run LVS again.");
   }

@@ -15,6 +15,7 @@ import { connect, type Socket } from "node:net";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { normalizePath } from "../app/src/collab/paths.ts";
+import { isSafeRtlFileName, RTL_DIR } from "../app/src/model/digital-files.ts";
 
 export interface AppInstance {
   pid: number;
@@ -87,7 +88,7 @@ export const MAX_FRAME = 256 * 1024 * 1024;
 /** Cap for the unauthenticated hello frame before the shared key is checked. */
 export const PRE_AUTH_MAX_FRAME = 64 * 1024;
 
-/** Names, sizes and modification times of a project's JSON files (`project.json`, `cells/*.json`, `results/*.json`). */
+/** Names, sizes and modification times of a project's files (`project.json`, `cells/*.json`, `results/*.json`, the RTL in `rtl/`). */
 export function projectSignature(dir: string): string {
   const rows: string[] = [];
   const add = (rel: string) => {
@@ -102,6 +103,10 @@ export function projectSignature(dir: string): string {
       for (const n of readdirSync(join(dir, sub)).filter((n) => n.endsWith(".json")).sort()) add(`${sub}/${n}`);
     } catch {}
   }
+  // The RTL files, which another editor may change (as agent_link.rs `signature`).
+  try {
+    for (const n of readdirSync(join(dir, RTL_DIR)).filter((n) => isSafeRtlFileName(n)).sort()) add(`${RTL_DIR}/${n}`);
+  } catch {}
   return rows.join("|");
 }
 

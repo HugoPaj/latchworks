@@ -10,40 +10,9 @@ import { actions, derived, useApp } from "../store.ts";
 import { MaxButton } from "./MaxButton.tsx";
 import { panelActions } from "./panels.ts";
 import { Icon, type IconName } from "./Icon.tsx";
+import { TREE_FILTER_ROWS, TreeFilter, TreeNote, TreeRow, TreeSection } from "./Tree.tsx";
 import { DEVICE_ICON } from "./Ribbon.tsx";
 import { RegionTag, useOpView } from "./OperatingPoint.tsx";
-
-/** Rows shown in a folder before "Show all": a sheet can hold thousands of parts and nets. */
-const FOLDER_ROWS = 200;
-
-function Folder(props: { label: string; icon?: IconName; count?: number; open?: boolean; forceOpen?: boolean; children: ReactNode }) {
-  const [open, setOpen] = useState(props.open ?? false);
-  const [all, setAll] = useState(false);
-  const expanded = props.forceOpen ?? open;
-  const rows = Array.isArray(props.children) ? props.children : null;
-  const hidden = rows && !all && rows.length > FOLDER_ROWS ? rows.length - FOLDER_ROWS : 0;
-  return (
-    <>
-      <button className="tree-row folder" aria-expanded={expanded} onClick={() => setOpen(!expanded)}>
-        <Icon name={expanded ? "down" : "right"} size={11} />
-        <Icon name={props.icon ?? "folder"} size={15} />
-        <span className="tree-name">{props.label}</span>
-        {props.count !== undefined && <span className="tree-count">{props.count}</span>}
-      </button>
-      {expanded && (
-        <div className="tree-kids">
-          {hidden ? rows!.slice(0, FOLDER_ROWS) : props.children}
-          {hidden > 0 && (
-            <button className="tree-row" onClick={() => setAll(true)}>
-              <span className="tree-indent" />
-              <span className="tree-detail">Show all {rows!.length} ({hidden} more)</span>
-            </button>
-          )}
-        </div>
-      )}
-    </>
-  );
-}
 
 export function Browser() {
   const project = useApp((s) => s.project);
@@ -68,13 +37,7 @@ export function Browser() {
     actions.zoomTo({ x: p.x, y: p.y });
   };
   const row = (id: string, icon: IconName, name: string, detail?: string, tag?: ReactNode) => (
-    <button key={id} className={`tree-row${selected.has(id) ? " on" : ""}`} onClick={() => pick(id)}>
-      <span className="tree-indent" />
-      <Icon name={icon} size={15} />
-      <span className="tree-name">{name}</span>
-      {detail && <span className="tree-detail">{detail}</span>}
-      {tag}
-    </button>
+    <TreeRow key={id} icon={icon} name={name} detail={detail} tag={tag} selected={selected.has(id)} onClick={() => pick(id)} />
   );
   const kindOf = (id?: string) => pdk.devices.find((x) => x.id === id);
   const isTransistor = (id?: string) => ["nmos", "pmos", "npn", "pnp"].includes(kindOf(id)?.kind ?? "nmos");
@@ -111,124 +74,107 @@ export function Browser() {
       <div className="card-head" onDoubleClick={(e) => !(e.target as HTMLElement).closest("button") && panelActions.toggleMax("browser")}>
         <b>Browser</b>
         <span className="card-head-end">
-          <span className="muted small">{parts.length} {parts.length === 1 ? "part" : "parts"}</span>
           <MaxButton id="browser" label="browser" small />
         </span>
       </div>
-      <div className="browser-search">
-        <Icon name="search" size={13} />
-        <input
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={(e) => e.key === "Escape" && query && setQuery("")}
-          placeholder="Filter…"
-          aria-label="Filter browser"
-          spellCheck={false}
-        />
-        {query && (
-          <button className="browser-search-clear" title="Clear filter" aria-label="Clear filter" onClick={() => setQuery("")}>×</button>
-        )}
-      </div>
+      {(query || parts.length + nets.length + project.cells.length > TREE_FILTER_ROWS) && <TreeFilter value={query} onChange={setQuery} label="Filter browser" />}
       <div className="tree">
-        <div className="tree-row root"><Icon name="folderOpen" size={15} /><span className="tree-name">{project.name}</span></div>
         {!needle && (
-          <Folder label="Process" icon="chip">
+          <TreeSection label="Process" open={false}>
             <div className="tree-kv"><span>PDK</span><b>{pdk.manifest.name}</b></div>
             <div className="tree-kv"><span>Node</span><b>{pdk.manifest.node}</b></div>
             <div className="tree-kv"><span>Supply</span><b>{pdk.supplies[pdk.defaultSupply].nominal} V</b></div>
             <div className="tree-kv"><span>Version</span><b>{project.pdk.version}</b></div>
-          </Folder>
+          </TreeSection>
         )}
-        {(!needle || cells.length > 0) && (
-          <Folder label="Schematics" count={cells.length} open forceOpen={needle ? true : undefined}>
+        {cells.length > 0 && (
+          <TreeSection label="Schematics" open forceOpen={needle ? true : undefined}>
             {cells.map((c) => (
-              <button key={c.id} className={`tree-row${c.id === cellId ? " current" : ""}`} onClick={() => actions.openCell(c.id)}>
-                <span className="tree-indent" />
-                <Icon name="schematic" size={15} />
-                <span className="tree-name">{c.name}</span>
-                {c.id === cellId && <span className="tree-detail">open</span>}
-              </button>
+              <TreeRow key={c.id} icon="schematic" name={c.name} strong={c.id === cellId} onClick={() => actions.openCell(c.id)} />
             ))}
-          </Folder>
+          </TreeSection>
         )}
-        {(!needle || devices.length > 0) && (
-          <Folder label="Transistors" count={devices.length} open forceOpen={needle ? true : undefined}>
+        {devices.length > 0 && (
+          <TreeSection label="Transistors" open forceOpen={needle ? true : undefined}>
             {devices.map(deviceRow)}
-          </Folder>
+          </TreeSection>
         )}
         {passives.length > 0 && (
-          <Folder label="Passives and diodes" count={passives.length} open={smallCircuit} forceOpen={needle ? true : undefined}>
+          <TreeSection label="Passives and diodes" open={smallCircuit} forceOpen={needle ? true : undefined}>
             {passives.map((p) =>
               p.kind === "device" ? deviceRow(p) : row(p.id, p.kind as "res" | "cap" | "ind", p.name, passiveDetail(p)),
             )}
-          </Folder>
+          </TreeSection>
         )}
-        {(!needle || sources.length > 0) && (
-          <Folder label="Sources" count={sources.length} open={smallCircuit} forceOpen={needle ? true : undefined}>
+        {sources.length > 0 && (
+          <TreeSection label="Sources" open={smallCircuit} forceOpen={needle ? true : undefined}>
             {sources.map((p) =>
               p.kind === "port"
                 ? row(p.id, "port", p.name, sourceDetail(p))
                 : row(p.id, sourceIcon(p), p.name, sourceDetail(p)),
             )}
-          </Folder>
+          </TreeSection>
         )}
         {analogExtras.length > 0 && (
-          <Folder label="Analog / RF / RTL" count={analogExtras.length} open={smallCircuit} forceOpen={needle ? true : undefined}>
+          <TreeSection label="Analog / RF / RTL" open={smallCircuit} forceOpen={needle ? true : undefined}>
             {analogExtras.map((p) =>
               row(p.id, isControlled(p.kind) ? "controlled" : (p.kind as IconName), p.name, p.kind.toUpperCase()),
             )}
-          </Folder>
+          </TreeSection>
         )}
         {blocks.length > 0 && (
-          <Folder label="Blocks" count={blocks.length} open forceOpen={needle ? true : undefined}>
+          <TreeSection label="Blocks" open forceOpen={needle ? true : undefined}>
             {blocks.map((p) => row(p.id, "block", p.name, project.cells.find((c) => c.id === p.cell)?.name))}
-          </Folder>
+          </TreeSection>
         )}
         {libraries.length > 0 && (
-          <Folder label="SPICE Libraries" count={libraries.length} open={smallCircuit} forceOpen={needle ? true : undefined}>
+          <TreeSection label="SPICE Libraries" open={smallCircuit} forceOpen={needle ? true : undefined}>
             {libraries.map((lib) => (
-              <button
+              <TreeRow
                 key={lib.id}
-                className="tree-row"
+                icon="block"
+                name={lib.name}
+                detail={`${lib.ports.length}p`}
                 title={`Click to place ${lib.name} (${lib.ports.join(", ")})`}
                 onClick={() => startPlacing({ kind: "extsubckt", subcktId: lib.id, rot: 0, flip: false })}
-              >
-                <span className="tree-indent" />
-                <Icon name="block" size={15} />
-                <span className="tree-name">{lib.name}</span>
-                <span className="tree-detail">{lib.ports.length}p</span>
-              </button>
+              />
             ))}
-          </Folder>
+          </TreeSection>
         )}
-        {(!needle || pins.length > 0) && (
-          <Folder label="Pins" count={pins.length} open={smallCircuit} forceOpen={needle ? true : undefined}>
+        {pins.length > 0 && (
+          <TreeSection label="Pins" open={smallCircuit} forceOpen={needle ? true : undefined}>
             {pins.map((p) => row(p.id, p.dir === "out" || p.dir === "inout" ? "pinOut" : p.dir === "power" ? "vdd" : p.dir === "ground" ? "gnd" : "pinIn", p.name || "unnamed", p.dir ?? "in"))}
-          </Folder>
+          </TreeSection>
         )}
-        {(!needle || nets.length > 0) && (
-          <Folder label="Nets" count={nets.length} open forceOpen={needle ? true : undefined}>
+        {nets.length > 0 && (
+          <TreeSection label="Nets" open forceOpen={needle ? true : undefined}>
             {nets.map((n) => {
               const plotted = traces.includes(n.name);
               return (
-                <div key={n.name} className={`tree-row split${n.wires.length > 0 && n.wires.every((w) => wireSel.has(w)) ? " on" : ""}`}>
-                  <button
-                    className="tree-eye"
-                    disabled={n.isGround}
-                    title={n.isGround ? "Ground is always 0 V" : plotted ? "Remove from the plot" : "Plot this net"}
-                    aria-label={plotted ? `Remove ${n.name} from the plot` : `Plot ${n.name}`}
-                    onClick={() => actions.toggleTrace(n.name)}
-                  >
-                    <Icon name={plotted ? "eye" : "eyeOff"} size={15} />
-                  </button>
-                  <button className="tree-main" onClick={() => (actions.setTool({ type: "select" }), actions.select([], n.wires))}>
-                    <span className="tree-name">{n.isGround ? "ground" : n.name.toUpperCase()}</span>
-                    <span className="tree-detail">{n.pins.length} {n.pins.length === 1 ? "pin" : "pins"}</span>
-                  </button>
-                </div>
+                <TreeRow
+                  key={n.name}
+                  name={n.isGround ? "ground" : n.name.toUpperCase()}
+                  detail={`${n.pins.length} ${n.pins.length === 1 ? "pin" : "pins"}`}
+                  selected={n.wires.length > 0 && n.wires.every((w) => wireSel.has(w))}
+                  onClick={() => (actions.setTool({ type: "select" }), actions.select([], n.wires))}
+                  before={
+                    <button
+                      className="tree-eye"
+                      disabled={n.isGround}
+                      title={n.isGround ? "Ground is always 0 V" : plotted ? "Remove from the plot" : "Plot this net"}
+                      aria-label={plotted ? `Remove ${n.name} from the plot` : `Plot ${n.name}`}
+                      onClick={() => actions.toggleTrace(n.name)}
+                    >
+                      <Icon name={plotted ? "eye" : "eyeOff"} size={15} />
+                    </button>
+                  }
+                />
               );
             })}
-          </Folder>
+          </TreeSection>
+        )}
+        {needle && !cells.length && !devices.length && !passives.length && !sources.length && !analogExtras.length && !blocks.length && !libraries.length && !pins.length && !nets.length && (
+          <TreeNote>Nothing matches “{query.trim()}”</TreeNote>
         )}
       </div>
     </aside>

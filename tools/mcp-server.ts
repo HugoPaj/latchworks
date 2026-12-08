@@ -130,6 +130,7 @@ Usage:
   --out <dir>       Where tapeout bundles and GDS files go.
   --relay [--host 0.0.0.0] [--port 5245]
                     Host a relay for live sessions on this computer instead.
+  --harden          Harden one block for the app: a JSON request on stdin, a JSON reply on stdout.
   --help            Show this help.
 
 Claude Code:  claude mcp add latchworks -- ${launchCommand()} --project ./my-chip --name Claude
@@ -165,6 +166,8 @@ async function hostRelay(o: Argv): Promise<never> {
 
 /** Runs the server on stdio with command-line arguments (without the program name). */
 export async function main(argv: string[]): Promise<never> {
+  // The app's Harden button (app/src-tauri/src/macros.rs, tools/dev-backend.ts): one request on stdin, one JSON reply on stdout.
+  if (argv[0] === "--harden") return (await import("./harden-request.ts")).runHardenCommand();
   const o = parseArgv(argv);
   if (o.help) {
     process.stdout.write(usage());

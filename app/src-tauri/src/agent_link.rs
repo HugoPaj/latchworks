@@ -132,6 +132,10 @@ pub fn signature(dir: &Path) -> String {
             add(format!("cells/{n}"), dir.join("cells").join(&n));
         }
     }
+    // The RTL files, which another editor may change.
+    for (n, path) in crate::rtl_files(dir) {
+        add(format!("rtl/{n}"), path);
+    }
     rows.join("|")
 }
 

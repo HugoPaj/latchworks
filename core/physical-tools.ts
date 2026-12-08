@@ -36,6 +36,14 @@ const TOOLS: Record<PhysicalTool, { args: string[]; role: string; env: string }>
 
 export const PHYSICAL_TOOLS = Object.keys(TOOLS) as PhysicalTool[];
 
+/**
+ * Why `openroad` runs nothing when asked to (dev backend; `OPENROAD_NOT_CONFIGURED` in
+ * app/src-tauri/src/signoff.rs says the same): there is no OpenROAD flow behind it, and a
+ * placeholder script that exits 0 would read as a passed check.
+ */
+export const OPENROAD_NOT_CONFIGURED =
+  "OpenROAD place and route needs a configured foundry standard-cell flow (the PDK's Liberty timing, cell and technology LEF, a floorplan and a place-and-route script), and Latchworks has none set up for OpenROAD, so nothing was run and nothing was checked. Harden the design with the foundry standard-cell library in the digital flow (or import a hardened foundry macro), then run DRC and LVS on the result in the layout workspace.";
+
 /** Finds an executable on PATH (with Windows extensions). */
 export function which(name: string, path = process.env.PATH ?? ""): string | null {
   const exts = process.platform === "win32" ? (process.env.PATHEXT ?? ".EXE;.CMD;.BAT").split(";") : [""];

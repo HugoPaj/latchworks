@@ -1,7 +1,7 @@
 // Layout geometry utilities, spatial indexing, rectilinear polygon/path helpers, and hierarchy flattening.
 // Pure: PDK-agnostic.
 
-import type { Box, LayoutCell, LayoutMarker, LayoutRect, LayoutRef, OpaqueInstance, RefRotation } from "./layout-types.ts";
+import type { Box, ExtraGdsShape, LayoutCell, LayoutMarker, LayoutRect, LayoutRef, OpaqueInstance, RefRotation } from "./layout-types.ts";
 
 export interface Pt {
   x: number;
@@ -550,6 +550,7 @@ export function flattenLayout(layout: LayoutCell, opts: FlattenOptions = {}, tra
   const devices = [...layout.devices];
   const terminals = [...layout.terminals];
   const markers: LayoutMarker[] = [...(layout.markers ?? [])];
+  const extraGds: ExtraGdsShape[] = [...(layout.extraGds ?? [])];
   const opaque: OpaqueInstance[] = [...(layout.opaque ?? [])];
   const notes = [...layout.notes];
   const boxes: Box[] = [layout.bbox];
@@ -593,6 +594,11 @@ export function flattenLayout(layout: LayoutCell, opts: FlattenOptions = {}, tra
     }
     for (const t of child.terminals) terminals.push({ ...t, device: pre(t.device), net: net(t.net) ?? "", ...tp(t.x, t.y) });
     for (const m of child.markers ?? []) markers.push({ ...m, ...tb(m) });
+    for (const e of child.extraGds ?? []) {
+      const { net: en, ...erest } = e;
+      const mapped = en !== undefined ? net(en) : null;
+      extraGds.push({ ...erest, ...tb(e), ...(mapped !== null ? { net: mapped } : {}) });
+    }
     if (def.foundry)
       opaque.push({
         id: ref.id,
@@ -607,7 +613,7 @@ export function flattenLayout(layout: LayoutCell, opts: FlattenOptions = {}, tra
     boxes.push(tb(child.bbox));
   }
   const { refs: _r, library: _l, ...rest } = layout;
-  const flat: LayoutCell = { ...rest, shapes, labels, devices, terminals, ...(markers.length ? { markers } : {}), ...(opaque.length ? { opaque } : {}), notes, bbox: bboxOf(boxes) };
+  const flat: LayoutCell = { ...rest, shapes, labels, devices, terminals, ...(markers.length ? { markers } : {}), ...(extraGds.length ? { extraGds } : {}), ...(opaque.length ? { opaque } : {}), notes, bbox: bboxOf(boxes) };
   cache.set(layout, flat);
   return flat;
 }

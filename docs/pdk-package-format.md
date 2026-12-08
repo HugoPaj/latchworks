@@ -560,7 +560,7 @@ All lengths are in nanometres and areas in nm².
 | `rules.enclosure` | `outer` must surround `inner` by `value`. `ends` is a larger value needed on two opposite sides. `where` limits the rule to cuts that land on that layer; `only` limits it to PMOS diffusion (`"pmos"`) or to ties (`"tap"`). `bareIn` (a marker layer) exempts an inner shape inside that marker that none of the `outer` layers touch at all, the foundry's own exception for an unimplanted Schottky anode (GF180MCU's DF.12 exempts COMP under the Schottky marker); one partly covered is still checked. `note` is the sentence the violation shows, so write it for a person and include the foundry's rule name. |
 | `rules.tapDistance` | Latch-up: how far (`value`, nm) any point of transistor diffusion may be from a tie. `tie` is `"well"` (P-diffusion to an N-well tie in the same well) or `"substrate"` (N-diffusion to a substrate tie). `devices` limits a rule to those device ids (thick-oxide transistors often have a shorter limit); the rule without `devices` covers the rest. The generator places ties along long devices to meet it and the built-in DRC checks it. `note` names the foundry rule. |
 | `rules.layerSpacing` | Spacing (`value`, nm) between two layout layers `a` and `b`, measured as the true (corner-to-corner) distance between shapes that neither touch nor overlap: field poly to diffusion, a poly contact to diffusion (`aOn: "POLY"`: only `a` shapes on poly), an N-well to diffusion outside it (`bOutside: "NWELL"`, `bType: "n"` for N+ or `"p"` for P+ diffusion). An `a` shape whose same-layer piece touches the `b` shape (a transistor's own gate) is not measured against it. The built-in DRC checks it; `note` names the foundry rule. |
-| `rules.wideSpacing` | Spacing (`value`) to a wire of `layer` wider than `width` in both directions (the foundry's wide-metal rule). |
+| `rules.wideSpacing` | Spacing (`value`) to a wire of `layer` wider than `width` in both directions (the foundry's wide-metal rule); with `runLength`, only where the two run side by side for more than that (IHP's M1.e: 1 µm). |
 | `rules.antenna` | Process antenna limits per layer: `ratio` of the conductor that reaches a gate before any diffusion joins it to the gate's area. `mode` `"area"` (drawn area; poly counts only off the gate) or `"sidewall"` (outline length times `thicknessUm`, else the stackup's thickness). `cumulative` sums metal 1 up to the layer over the whole net, as decks that measure the finished net do. The built-in DRC walks the layers bottom up; without the key it assumes an area ratio of 400 on every metal. A pin of a foundry cell (a pad's ESD) counts as protection. |
 | `em` | Electromigration limits per layout layer: `layers.<layer>.jmax` (mA per µm of wire width) and `cutMax` (mA per contact or via cut), at `temperature` °C (default 110), with `activationEv` (default 0.9) and `currentExponent` (default 2) for Black's-equation derating to another temperature. Layers left out get generic limits: 2.5 mA/µm² times the stackup's thickness for a metal (so a 0.1 µm local interconnect gets 0.25 mA/µm), fixed conservative values per cut. Used by the IR-drop EM check and the analog lint; both work on the DC operating point's currents. |
 | `derived` | Mask layers the foundry wants but nobody draws: `grow` nm around every `from` shape (only those over `over`), merging shapes closer than `merge`. |
@@ -598,7 +598,7 @@ All lengths are in nanometres and areas in nm².
 | `signoff.netgen` | Netgen's setup file. LVS needs both `magic` and `netgen`. |
 | `signoff.magicAntenna` | Runs Magic's `antennacheck` with the `magic` start-up file (`{}` is enough); the deck's antenna rules come from the tech file. |
 | `signoff.klayoutAntenna`, `signoff.klayoutDensity` | KLayout antenna and density decks with their `-rd` variables (as `klayout`). They may be the main DRC deck with other switches (GF180MCU's `gf180mcu.drc` with `antenna` or `density`) or decks of their own (IHP's `rule_decks/antenna.drc` and `density.drc`). |
-| `signoff.klayoutLvs` | A KLayout LVS deck and its `-rd` variables (`{gds}`, `{report}`, `{cell}`, `{schematic}`, `{netlist}` and `{tech}` are filled in). `elements` names the SPICE element the deck's reader expects per device kind in place of the simulation netlist's subcircuit call (`{ "nmos": "M", "pmos": "M" }`). Ideal R, C and L get a model name of their own (`ideal_r`, ...) and behavioural parts become stand-ins the layout cannot match, so the deck reads every schematic and never reports a false match. |
+| `signoff.klayoutLvs` | A KLayout LVS deck and its `-rd` variables (`{gds}`, `{report}`, `{cell}`, `{schematic}`, `{netlist}` and `{tech}` are filled in). `elements` names the SPICE element the deck's reader expects per device kind in place of the simulation netlist's subcircuit call (`{ "nmos": "M", "pmos": "M" }`). Ideal R, C and L get a model name of their own (`ideal_r`, ...) and behavioural parts become stand-ins the layout cannot match, so the deck reads every schematic and never reports a false match. `hierarchicalVariables` replace `variables` when the layout keeps standard cells or macros whole (IHP: `{ "run_mode": "deep" }`, so the cells' own pin labels stay inside them). A ready schematic netlist (`schematicNetlist`, a foundry CDL) goes to KLayout with the package's devices as elements and to Netgen as the package's subcircuit calls, keeping only the parameters the package's own line writes (`subcircuitDeviceNetlist`). |
 
 Paths under `signoff` are relative to the package's installed `tech` folder, which a
 `sources` entry with `"dest": "tech"` (or `tech/...`) fills. `{tech}` stands for that
@@ -914,6 +914,93 @@ the top cell's name, the stripes, the analog pins wired, forbidden layers, float
 names, shapes outside the area). `cli export --format tapeout --unpack` (MCP
 `build_tapeout_bundle`) writes the `submission` files, and `node tools/tt-precheck.ts run <folder>
 --pdk <id>` runs Tiny Tapeout's own precheck on them.
+
+#### Standard-cell library (`stdCells`)
+
+Optional; it offers the foundry digital flow (docs/digital-foundry-flow.md). Lengths in nm, files
+below the installed `tech` folder, layers are layout layer names:
+
+```json
+"stdCells": {
+  "libraryName": "...", "site": { "name": "...", "width": 460, "height": 2720 },
+  "pinAccessLayer": "MET1", "accessViaLayer": "VIA1", "firstRouteLayer": "MET2",
+  "routeLayers": [{ "layer": "MET2", "direction": "H", "pitch": 340, "width": 140, "offset": 170 }],
+  "defaultMaxRouteLayer": "MET4",
+  "powerGrid": { "railLayer": "MET2", "railWidth": 480, "strapLayers": ["MET4"], "strapWidth": 1600, "strapPitch": 50000, "vddName": "...", "vssName": "...", "bulkVddName": "...", "bulkVssName": "..." },
+  "tapPolicy": "periodic", "tapCell": "...", "tapPitchNm": 8000,
+  "fillCells": [], "decapCells": [], "delayCells": [], "clockBufferCells": [], "bufferCells": [],
+  "nwellHaloNm": 1000, "corners": { "ss": "...", "tt": "...", "ff": "..." },
+  "lef": { "tech": "...", "cells": "..." }, "gds": "...", "cdl": "...",
+  "qualifiedCells": [], "pinAccessTableHash": "..."
+}
+```
+
+`tapPolicy` is `periodic` (tap cells at most `tapPitchNm` apart), `endcap_and_filltie`
+(`endcapLeft`/`endcapRight` at each row end; with `tapCell`, that tie filler at most `tapPitchNm`
+from the last tie, the end cap counting as one, in Phase 0 and in `buildPowerGrid` (staggered by
+half a pitch on odd rows); without it, the narrowest fill between groups) or `self_tapped`. Give a
+pitch above the widest cell, or a row segment between two ties cannot hold it. `flatLvsCells`
+(optional) names cells the LVS compares flat instead of whole: their calls in the schematic are
+opened up (`inlineSubcktInstances`) and their definitions dropped, so the deck flattens the
+layout's cell of that name too (a cell whose devices KLayout's deep mode hoists to the parent,
+such as an antenna diode cell whose only devices are well diodes). Also
+`tieHiCell`, `tieLoCell`, `antennaDiodeCell`; `tieHiPort` / `tieLoPort` name the output to use when
+one tie cell has both (SKY130's `conb_1`: `HI` and `LO`; without them, the only output, else the
+output named like hi/lo, `tieCellPort`). The LEF's layer names are resolved through
+`layers[*].name`. `core/digital-stdcell.ts` reads the library, builds the pin-access table and the
+Phase 0 row qualification layout from it (every candidate cell, decaps and fillers included, in
+every orientation between neighbours, with the tap policy, one supply and one ground strap on
+`strapLayers[0]` joined to every rail of its net, so the decks see one supply). A pin drawn only on
+`firstRouteLayer` (a flop's reset on metal 1) is reached on its own metal with no cut
+(`PinAccessPoint.direct`).
+
+Once `qualifiedCells` lists cells, the flow places only those and the role cells
+(`usableStdCells`): the library is built from them and the Liberty of each corner cut to them
+(`subsetLiberty` in `core/macro-char.ts`), so synthesis maps onto nothing else. Qualify a cell by
+running Phase 0 on the real decks: `buildRowQualificationLayout`, then `buildSignoffJob` for each
+DRC deck and for LVS with `schematicNetlist` (the library's CDL followed by `layoutStdCellCdl` of the
+layout), every one clean. `pinAccessTableHash` is the table's `hash` over the qualified cells.
+
+SKY130 declares `sky130_fd_sc_hd` (the ciel release's tech and cell LEF, SPICE, the
+`ss_100C_1v60`, `tt_025C_1v80` and `ff_n40C_1v95` Liberty files, and a GDS subset of the 66
+qualified cells), qualified on Magic 8.3.709 DRC, KLayout DRC and Magic + Netgen 1.5.272 LVS by
+`test/digital-sky130-engine.test.ts`. IHP SG13G2 declares `sg13g2_stdcell` (from the pinned
+IHP-Open-PDK commit: `sg13g2_tech.lef` and `sg13g2_stdcell.lef`, the CDL, the `slow_1p08V_125C`,
+`typ_1p20V_25C` and `fast_1p32V_m40C` Liberty files, and a GDS subset of the 53 qualified cells;
+`CoreSite` 480 x 3780 nm, pins and rails on Metal1, Metal2 to Metal4 routing, self-tapped), qualified
+on Magic DRC, KLayout DRC, Magic + Netgen LVS and KLayout LVS by `test/digital-ihp-engine.test.ts`;
+`nand4_1` is left out (no Via1 with its Metal1 end-cap enclosure fits its pin A), and so is an
+isolated ground (Magic's tech flags the flops' N-well against diffusion in a P-well over nBuLay,
+`nmosi.c`). GF180MCU declares `gf180mcu_fd_sc_mcu7t5v0` (from the ciel release of the pinned
+commit: the 5LM/11K (`gf180mcuD`) tech LEF and the cell LEF, the SPICE netlist, the `ss_125C_3v00`,
+`tt_025C_3v30` and `ff_n40C_3v60` Liberty files, and a GDS subset of the 61 qualified cells;
+`GF018hv5v_mcu_sc7` 560 x 3920 nm, pins and rails on Metal1, Metal2 to Metal4 routing, the bulk pins
+`VNW` and `VPW`; `endcap_and_filltie` with `endcap` at the row ends and `filltie` every 28 µm, since
+the other cells carry no taps and the deck's DF.13_MV/DF.14_MV want a tap within 15 µm of every
+5 V diffusion; `antenna` compared flat), qualified on KLayout DRC and KLayout LVS (the package's two
+decks) by `test/digital-gf180-engine.test.ts`. It has no `isolation`: a deep N-well around a
+hardened macro fails the KLayout DRC (NW.5_LV/MV, DF.4b_MV, DF.18, DV.1) and LVS, and the
+library's cells would need a DNWELL-aware ring the package does not describe.
+
+`isolation` (optional) offers a deep-N-well isolated ground for hardened macros
+(`hardenDigitalBlock` with `isolateGround`), so a macro's ground may differ from its parent's:
+
+```json
+"isolation": {
+  "dnwellGds": [64, 18], "pwellGds": [122, 16],
+  "dnwellEnclosureNm": 3000, "nwellRingWidthNm": 2000, "nwellRingOverlapNm": 400,
+  "tieNet": "VPWR", "outerSubRingWidthNm": 600, "dnwellSpacingNm": 6300
+}
+```
+
+The deep N-well is the core outline grown by `dnwellEnclosureNm`, written on `dnwellGds` (and the
+isolated P-well marker inside the ring on `pwellGds`). An N-well ring `nwellRingWidthNm` wide
+(grown to hold its N+ tap ring when narrower) reaches `nwellRingOverlapNm` inside the deep N-well's
+edge and is tied to `tieNet` (default the macro's supply, joined to its strap). With
+`outerSubRingWidthNm` and the parent's ground given, a P+ substrate ring goes around it on that
+ground. `dnwellSpacingNm` (the deep N-well's spacing to another block's N-well) grows the macro's
+N-well halo. The values here are an example, not any foundry's rules. SKY130 has no isolated
+P-well layer (the P-well inside the deep N-well is implicit), so it gives `dnwellGds` only.
 
 ### Sources
 

@@ -540,34 +540,60 @@ body.resizing-x canvas, body.resizing-y canvas { pointer-events: none; }
 .browser-search input::placeholder { color: var(--ink-faint); }
 .browser-search-clear { width: 18px; height: 18px; display: grid; place-items: center; border-radius: 5px; color: var(--ink-faint); font-size: 15px; line-height: 1; flex: none; }
 .browser-search-clear:hover { background: var(--hover); color: var(--ink); }
-.tree {
-  overflow-y: auto; padding: 5px 5px 8px; flex: 1; margin: 0 3px 3px;
-  background: var(--panel); border: 1px solid var(--line); border-radius: 9px;
-}
-.tree-row { display: flex; align-items: center; gap: 7px; width: 100%; height: 27px; padding: 0 7px; border-radius: 7px; text-align: left; color: var(--ink); }
+/* Trees (ui/Tree.tsx: the schematic Browser, the Digital Files panel): rows straight on the card under
+   plain section labels. Every row has a 20 px chevron slot, so icons line up at every level. */
+.tree { overflow-y: auto; padding: 0 6px 8px; flex: 1; }
+.tree-sec { display: flex; align-items: center; gap: 4px; width: 100%; padding: 10px 7px 3px; font-size: 11.5px; font-weight: 550; color: var(--ink-dim); text-align: left; }
+.tree > .tree-sec:first-child { padding-top: 4px; }
+.tree-sec:hover { color: var(--ink); }
+/* A section's chevron shows on hover, and always while the section is closed. */
+.tree-sec .ico { color: var(--ink-faint); opacity: 0; transition: opacity 0.12s ease; }
+.tree-sec:hover .ico, .tree-sec[aria-expanded="false"] .ico, .tree-sec:focus-visible .ico { opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .tree-sec .ico { transition: none; } }
+
+.tree-row { position: relative; isolation: isolate; display: flex; align-items: center; width: 100%; height: 27px; color: var(--ink); }
 .tree-row .ico { color: var(--ink-dim); flex: none; }
+.tree-chev { flex: none; width: 18px; height: 27px; margin-left: 2px; display: grid; place-items: center; border-radius: 5px; color: var(--ink-dim); }
+button.tree-chev:hover { background: var(--hover); color: var(--ink); }
+.tree-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; height: 27px; padding: 0 7px 0 2px; text-align: left; color: inherit; }
 /* Name, size and region tag differ in size: line them up on one baseline, icons centred. */
-.tree-row { align-items: baseline; line-height: 27px; }
-.tree-row > .ico, .tree-row > .tree-indent, .tree-row > i { align-self: center; }
-.tree-row.split { align-items: center; }
-button.tree-row:hover, .tree-row.split:hover { background: var(--hover); }
-.tree-row.root { font-weight: 600; }
-.tree-row.folder { font-weight: 550; }
-.tree-row.on { background: var(--accent-soft); }
-.tree-row.on .ico, .tree-row.current .ico { color: var(--accent); }
-.tree-row.current .tree-name { font-weight: 600; }
-.tree-kids { margin-left: 10px; padding-left: 6px; border-left: 1px solid var(--line); }
-.tree-indent { width: 5px; flex: none; }
+.tree-main { align-items: baseline; line-height: 27px; }
+.tree-main > .ico, .tree-main > i, .tree-main > .to-st { align-self: center; }
 .tree-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tree-detail, .tree-count { font-size: 11.5px; color: var(--ink-faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.tree-row.split { padding: 0; gap: 0; }
-.tree-eye { width: 28px; height: 27px; display: grid; place-items: center; border-radius: 7px; flex: none; }
+.tree-row.strong .tree-name { font-weight: 600; }
+.tree-row.on .ico { color: var(--accent); }
+.tree-detail { font-size: 11.5px; color: var(--ink-faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tree-main > .to-st { flex: none; }
+/* Hover and selection are a box inset 1px top and bottom, so two lit rows never touch. */
+.tree-row:not(.tree-confirm)::before { content: ""; position: absolute; top: 1px; bottom: 1px; left: 0; right: 0; border-radius: 7px; z-index: -1; pointer-events: none; }
+.tree-row:not(.tree-confirm, .tree-note):hover::before { background: var(--hover); }
+.tree-row.on:not(.tree-confirm)::before { background: var(--accent-soft); }
+.tree-row.leaf:not(.tree-confirm)::before { left: 14px; }
+.tree-actions { display: none; flex: none; margin-right: 2px; }
+.tree-row:hover > .tree-actions, .tree-row:has(:focus-visible) > .tree-actions { display: flex; }
+.tree-confirm { gap: 4px; padding: 0 3px 0 7px; border-radius: 7px; background: var(--error-soft); }
+.tree-note { pointer-events: none; }
+.tree-note .tree-detail { padding-left: 2px; }
+.tree-eye { width: 19px; height: 27px; display: grid; place-items: center start; flex: none; }
 .tree-eye:hover:not(:disabled) .ico { color: var(--ink); }
 .tree-eye .ico { color: var(--ink-faint); }
 .tree-eye[aria-label^="Remove"] .ico { color: var(--accent); }
-.tree-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 7px; height: 27px; padding-right: 7px; text-align: left; }
-.tree-kv { display: flex; justify-content: space-between; gap: 8px; padding: 3px 7px 3px 12px; font-size: 12px; }
+.tree-kv { display: flex; justify-content: space-between; gap: 8px; padding: 3px 7px 3px 22px; font-size: 12px; }
 .tree-kv span { color: var(--ink-dim); }
+
+/* Nested rows: a trunk under the parent's chevron (x = 11) and a rounded branch into each child; a
+   nested row's highlight starts where its branch ends (at its chevron; a leaf's starts at its icon anyway). */
+.tree-branch { display: flex; flex-direction: column; }
+.tree-kids { margin-left: 16px; }
+.tree-kids > .tree-branch { position: relative; }
+.tree-kids > .tree-branch:not(:last-child)::after,
+.tree-kids > .tree-branch > .tree-row::after {
+  content: ""; position: absolute; left: -5px; pointer-events: none; border: 0 solid var(--line-strong);
+}
+.tree-kids > .tree-branch:not(:last-child)::after { top: 0; bottom: 0; border-left-width: 1px; z-index: 1; }
+.tree-kids > .tree-branch > .tree-row::after { top: 0; height: 50%; width: 6px; border-left-width: 1px; border-bottom-width: 1px; border-bottom-left-radius: 6px; }
+.tree-kids > .tree-leaf > .tree-row::after { width: 17px; }
+.tree-kids > .tree-branch > .tree-row:not(.leaf, .tree-confirm)::before { left: 3px; }
 
 .center { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 .sheet-wrap { flex: 1; position: relative; min-height: 0; overflow: hidden; background: var(--sheet); }
@@ -918,8 +944,6 @@ p.stale { color: var(--warn); font-size: 12px; font-weight: 550; margin-top: 6px
 .start-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
 .start-actions { display: flex; gap: 8px; }
 .start-actions button { display: inline-flex; align-items: center; gap: 7px; padding: 7px 14px; }
-/* Icons beside a label line up with the letters' optical centre, which sits a pixel above the line box's. */
-.start-actions .ico, .tb-share .ico, .tb-run .ico { position: relative; top: -1px; }
 
 /* Nested table: header on the shell, rows in an inset white card. */
 .recent-table { border: 1px solid var(--line); border-radius: 12px; background: var(--shell); padding: 0 3px 3px; }
@@ -1405,7 +1429,7 @@ button.primary.sim { display: inline-flex; align-items: center; gap: 6px; }
 .si-warn { color: var(--warn); }
 
 /* A status word in a table (precheck): the status colour on its soft tint. */
-.to-st { display: inline-block; font-size: 10.5px; font-weight: 600; padding: 1px 7px; border-radius: 5px; background: var(--shell); color: var(--ink-dim); }
+.to-st { display: inline-block; font-size: 10.5px; line-height: 1.45; font-weight: 600; padding: 1px 7px; border-radius: 5px; background: var(--shell); color: var(--ink-dim); }
 .to-st.good { background: var(--good-soft); color: var(--good); }
 .to-st.bad { background: var(--error-soft); color: var(--error); }
 .to-st.warn { background: var(--warn-soft); color: var(--warn); }

@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { command, formatShortcut } from "../shortcuts.ts";
 import { actions, pdkOf, useApp } from "../store.ts";
 import { canRedo, canUndo, layoutActions, useLayout } from "../model/layout-store.ts";
-import { useDigitalFlow } from "./digital-bridge.ts";
+import { useDigitalFlow, useDigitalRun } from "./digital-bridge.ts";
 import { Dropdown } from "./Dropdown.tsx";
 import { Logo } from "./Logo.tsx";
 import { Icon } from "./Icon.tsx";
@@ -64,6 +64,12 @@ export function TitleBar() {
   const digBusy = useDigitalFlow((d) => d.busy);
   const digRun = useDigitalFlow((d) => d.run);
   const digCancel = useDigitalFlow((d) => d.cancel);
+  const digHarden = useDigitalFlow((d) => d.harden);
+  const digCancelHarden = useDigitalFlow((d) => d.cancelHarden);
+  // With the PDK's own standard cells, Harden is the digital workspace's main action; Preview stays in the ribbon.
+  const digCanHarden = useDigitalFlow((d) => d.canHarden);
+  const hardening = useDigitalRun((r) => r.macroBusy === "harden");
+  const macroBusy = useDigitalRun((r) => r.macroBusy !== null);
   const key = closedKey(dir, project.name);
   const [closed, setClosedState] = useState<string[]>(() => readClosed(key));
   useEffect(() => setClosedState(readClosed(key)), [key]);
@@ -192,14 +198,24 @@ export function TitleBar() {
       <span className="spacer" />
       {saveState !== "saved" || !hasFolder ? <span className={`save ${saveState}`} title="Latchworks saves every change into the project folder.">{saveText}</span> : null}
       <People />
-      {workspace === "digital" && digBusy ? (
+      {workspace === "digital" && digCanHarden && hardening ? (
+        <Tooltip title="Cancel hardening" hint="Stop the harden run; nothing is written to macros/">
+          <button className="tb-run stop" data-digital="stop-harden" onClick={() => digCancelHarden?.()}><Icon name="stop" size={11} /> Cancel</button>
+        </Tooltip>
+      ) : workspace === "digital" && digCanHarden ? (
+        <Tooltip title="Harden onto foundry cells" hint="Synthesize, place and route the RTL on the PDK's own standard cells into macros/<top>/, and show the real foundry layout">
+          <button className="tb-run" data-digital="tb-harden" disabled={!digHarden || macroBusy} onClick={() => digHarden?.()}>
+            <Icon name="play" size={11} /> Harden
+          </button>
+        </Tooltip>
+      ) : workspace === "digital" && digBusy ? (
         <Tooltip title="Stop the flow" hint="Cancel the RTL to GDS run in progress; the last result stays">
           <button className="tb-run stop" data-digital="stop" onClick={() => digCancel?.()}><Icon name="stop" size={11} /> Stop</button>
         </Tooltip>
       ) : workspace === "digital" ? (
-        <Tooltip title="Run RTL to GDS flow" keys="F5" hint="Synthesize Verilog RTL, place & route standard cells, and write GDSII">
+        <Tooltip title="Run Instant Preview (estimate only)" keys="F5" hint="Synthesize the RTL onto generic cells, place and route it, and estimate area, timing and power; not foundry silicon">
           <button className="tb-run" disabled={!digRun} onClick={() => digRun?.()}>
-            <Icon name="play" size={11} /> Run flow
+            <Icon name="play" size={11} /> Preview
           </button>
         </Tooltip>
       ) : running ? (

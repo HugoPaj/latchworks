@@ -17,7 +17,7 @@ import { AnnotateMenu } from "./OperatingPoint.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { layoutActions, useLayout } from "../model/layout-store.ts";
 import { LAYOUT_NO_LAYOUT_OK, layoutButtonMask, layoutDisabledReason } from "./ribbon-state.ts";
-import { useDigitalFlow } from "./digital-bridge.ts";
+import { useDigitalFlow, useDigitalRun } from "./digital-bridge.ts";
 import { useCollab } from "../collab/session.ts";
 import { sourceDiff, useLayoutXl } from "../model/layout-xl-store.ts";
 
@@ -176,9 +176,11 @@ const DIGITAL_TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
     id: "flow",
     label: "Flow",
     groups: [
-      { label: "Run", items: ["dig-run"] },
+      // Harden (shown only when the PDK declares its standard cells) leads; Preview is the quick estimate.
+      { label: "Run", items: ["dig-harden", "dig-run"] },
       { label: "Target", items: [{ special: "digital-shuttle" }, { special: "digital-clock" }] },
       { label: "Output", items: ["dig-gds", "dig-netlist"] },
+      { label: "Foundry", items: ["dig-foundry", "dig-import-macro", "dig-macro"] },
       { label: "Schematic", items: ["to-schematic"] },
     ],
   },
@@ -244,26 +246,32 @@ function appDisabledReason(s: AppState, id: string): string | undefined {
   return undefined;
 }
 
-function ButtonView({ id, active, disabled, disabledNote, stop, onStop, busy, badge }: { id: string; active: boolean; disabled: boolean; disabledNote?: string; stop?: boolean; onStop?: () => void; busy?: boolean; badge?: string }) {
+const STOP_TEXT: Record<string, [string, string]> = {
+  "dig-run": ["Stop flow", "Stop the synthesis and place-and-route run"],
+  "dig-harden": ["Cancel hardening", "Stop the harden run; nothing is written to macros/"],
+};
+
+function ButtonView({ id, active, disabled, disabledNote, stop, onStop, busy, badge, run }: { id: string; active: boolean; disabled: boolean; disabledNote?: string; stop?: boolean; onStop?: () => void; busy?: boolean; badge?: string; run?: boolean }) {
   const c = command(id);
+  const stopText = STOP_TEXT[id] ?? ["Stop simulation", "Stop the running simulation and keep any results already produced"];
   return (
     <Tooltip
-      title={stop ? (id === "dig-run" ? "Stop flow" : "Stop simulation") : c.label}
+      title={stop ? stopText[0] : c.label}
       keys={stop ? undefined : c.keys}
-      hint={stop ? (id === "dig-run" ? "Stop the synthesis and place-and-route run" : "Stop the running simulation and keep any results already produced") : c.hint}
+      hint={stop ? stopText[1] : c.hint}
       note={disabled ? disabledNote : badge}
       noteTone={badge && !disabled ? "warn" : "muted"}
     >
       <button
-        className={`rb-btn${active ? " on" : ""}${id === "simulate" || id === "dig-run" ? " run" : ""}${stop ? " stop" : ""}`}
+        className={`rb-btn${active ? " on" : ""}${(run ?? (id === "simulate" || id === "dig-run")) ? " run" : ""}${stop ? " stop" : ""}`}
         data-tut-id={`rb-${id}`}
-        data-digital={id === "dig-run" ? (stop ? "cancel" : "run") : undefined}
+        data-digital={id === "dig-run" ? (stop ? "cancel" : "run") : id === "dig-harden" ? (stop ? "cancel-harden-rb" : "harden-rb") : undefined}
         disabled={disabled}
         aria-pressed={active || undefined}
         onClick={stop ? (onStop ?? (() => actions.stopSimulation())) : c.run}
       >
         <Icon name={stop ? "halt" : (c.icon ?? "about")} size={20} />
-        <span>{stop ? "Stop" : busy ? "Running…" : c.short}{badge ? <i className="si-eco-badge" aria-label={badge} /> : null}</span>
+        <span>{stop ? (id === "dig-harden" ? "Cancel" : "Stop") : busy ? "Running…" : c.short}{badge ? <i className="si-eco-badge" aria-label={badge} /> : null}</span>
       </button>
     </Tooltip>
   );
@@ -285,22 +293,35 @@ function InspectorButton() {
 }
 
 function DigitalButton({ id }: { id: string }) {
-  const cancel = useDigitalFlow((d) => d.cancel);
+  const cancel = useDigitalFlow((d) => (id === "dig-harden" ? d.cancelHarden : d.cancel));
+  const canHarden = useDigitalFlow((d) => d.canHarden);
+  const hardening = useDigitalRun((r) => r.macroBusy === "harden");
+  const macroBusy = useDigitalRun((r) => r.macroBusy !== null);
   const mask = useDigitalFlow((d) => {
-    const busy = id === "dig-run" && d.busy;
-    const stop = busy && !!d.cancel;
-    const disabled = id === "dig-run" ? (!stop && (d.busy || !d.run)) : !d.hasResult;
+    const busy = id === "dig-run" ? d.busy : id === "dig-harden" && hardening;
+    const stop = busy && (id === "dig-harden" ? !!d.cancelHarden : !!d.cancel);
+    const disabled =
+      id === "dig-run" ? (!stop && (d.busy || !d.run))
+      : id === "dig-harden" ? (!stop && (!d.harden || macroBusy))
+      : id === "dig-foundry" || id === "dig-macro" ? !d.showFoundry
+      : id === "dig-import-macro" ? !d.importMacro
+      : id === "dig-gds" ? !d.hasGds
+      : !d.hasResult;
     return (busy ? 1 : 0) | (disabled ? 2 : 0) | (stop ? 4 : 0);
   });
+  // Harden exists only on a PDK with standard cells, where it is the main action and Preview the quick estimate.
+  if (id === "dig-harden" && !canHarden) return null;
+  const opensWorkspace = id === "dig-run" || id === "dig-foundry" || id === "dig-macro" || id === "dig-harden" || id === "dig-import-macro";
   return (
     <ButtonView
       id={id}
       active={false}
       disabled={(mask & 2) !== 0}
-      disabledNote={id === "dig-run" ? "Open the Digital workspace first" : "Run the digital flow first"}
+      disabledNote={opensWorkspace ? (id === "dig-harden" && macroBusy ? "A harden or import is running" : "Open the Digital workspace first") : id === "dig-gds" ? "Run the Instant Preview or open a hardened macro first" : "Run the Instant Preview first"}
       busy={(mask & 1) !== 0}
       stop={(mask & 4) !== 0}
       onStop={() => cancel?.()}
+      run={id === "dig-harden" || (id === "dig-run" && !canHarden)}
     />
   );
 }
@@ -427,6 +448,7 @@ function Corner() {
 function DigitalShuttle() {
   const templateId = useDigitalFlow((d) => d.templateId);
   const templateName = useDigitalFlow((d) => d.templateName);
+  const templateShortName = useDigitalFlow((d) => d.templateShortName);
   const dieText = useDigitalFlow((d) => d.dieText);
   const templates = useDigitalFlow((d) => d.templates);
   const pick = useDigitalFlow((d) => d.pickTemplate);
@@ -434,7 +456,7 @@ function DigitalShuttle() {
     <Dropdown
       className="rb-btn"
       tip={{ title: `Shuttle: ${templateName}`, hint: dieText || "Choose the target shuttle die and pinout" }}
-      button={<><Icon name="chip" size={20} /><span>{templateName} <Icon name="down" size={10} /></span></>}
+      button={<><Icon name="chip" size={20} /><span>{templateShortName} <Icon name="down" size={10} /></span></>}
     >
       {(close) => (
         <>

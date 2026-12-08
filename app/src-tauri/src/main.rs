@@ -8,6 +8,7 @@ mod agent_link;
 #[cfg(test)]
 mod datapath_bench;
 mod em;
+mod macros;
 mod raw;
 mod recovery;
 mod runs;
@@ -86,10 +87,12 @@ async fn find_vacask() -> Value {
     tauri::async_runtime::spawn_blocking(sim::vacask_info).await.unwrap_or_else(|_| json!({ "available": false }))
 }
 
-/// The on-demand add-ons (openEMS, Xyce): catalog, what is installed here, and what would run.
+/// The on-demand add-ons (openEMS, Xyce, Yosys): catalog, what is installed here, what ships with
+/// the app (Yosys in resources/yosys) and what would run.
 #[tauri::command]
-async fn addons_status() -> Value {
-    tauri::async_runtime::spawn_blocking(addons::status).await.unwrap_or_else(|e| json!({ "addons": [], "error": e.to_string() }))
+async fn addons_status(app: tauri::AppHandle) -> Value {
+    let resources = resources_root(&app).ok();
+    tauri::async_runtime::spawn_blocking(move || addons::status(resources.as_deref())).await.unwrap_or_else(|e| json!({ "addons": [], "error": e.to_string() }))
 }
 
 /// Downloads, checks (pinned SHA-256 and size) and installs an add-on; `archive` installs a local build while the pin is unpublished.
@@ -247,6 +250,12 @@ fn read_project(link: Link<'_>, dir: String) -> Result<Option<BTreeMap<String, S
             }
         }
     }
+    // The digital workspace's RTL and constraints (model/digital-files.ts), editable in any editor.
+    for (name, path) in rtl_files(&dir) {
+        if let Ok(text) = fs::read_to_string(&path) {
+            files.insert(format!("rtl/{name}"), text);
+        }
+    }
     // Saved spec results, kept next to the drawings.
     if let Ok(entries) = fs::read_dir(dir.join("results")) {
         for entry in entries.flatten() {
@@ -292,6 +301,7 @@ fn write_project(link: Link<'_>, dir: String, files: BTreeMap<String, String>) -
         atomic_write_bytes(&out, text.as_bytes())?;
     }
     prune_stale_cells(&root, &files)?;
+    prune_stale_rtl(&root, &files)?;
     if let Some(link) = link.inner() {
         link.seen(&root, agent_link::signature(&root));
     }
@@ -322,6 +332,58 @@ fn prune_stale_cells(root: &Path, files: &BTreeMap<String, String>) -> Result<()
             continue;
         }
         fs::remove_file(entry.path()).map_err(|e| format!("Could not remove the old cell file {}: {e}", entry.path().display()))?;
+    }
+    Ok(())
+}
+
+/// The largest RTL file read from rtl/ (as `MAX_RTL_FILE_BYTES` in app/src/model/digital-files.ts).
+const MAX_RTL_FILE_BYTES: u64 = 8 * 1024 * 1024;
+
+/// A plain RTL file name (app/src/model/digital-files.ts `isSafeRtlFileName`): letters, digits,
+/// `_`, `-` and `.`, no dotfiles, no `..`, ending in .v, .sv, .vh, .svh or .sdc.
+pub fn is_safe_rtl_file_name(name: &str) -> bool {
+    if name.len() < 3 || name.len() > 96 || name.contains("..") {
+        return false;
+    }
+    let mut chars = name.chars();
+    let first_ok = chars.next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !first_ok || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')) {
+        return false;
+    }
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    matches!(ext.as_str(), "v" | "sv" | "vh" | "svh" | "sdc")
+}
+
+/// The regular files directly inside a real `rtl` folder with an RTL name (no links, no folders,
+/// none over the size limit), sorted by name.
+pub fn rtl_files(root: &Path) -> Vec<(String, PathBuf)> {
+    let rtl = root.join("rtl");
+    match fs::symlink_metadata(&rtl) {
+        Ok(meta) if meta.file_type().is_dir() => {}
+        _ => return Vec::new(),
+    }
+    let Ok(entries) = fs::read_dir(&rtl) else { return Vec::new() };
+    let mut out: Vec<(String, PathBuf)> = entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter(|e| e.metadata().is_ok_and(|m| m.len() <= MAX_RTL_FILE_BYTES))
+        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
+        .filter(|(n, _)| is_safe_rtl_file_name(n))
+        .collect();
+    out.sort();
+    out
+}
+
+/// A whole-project save removes the rtl/ files no longer in the project (a deleted or renamed
+/// RTL file), as `prune_stale_cells` does for cells. Only RTL-named regular files go.
+fn prune_stale_rtl(root: &Path, files: &BTreeMap<String, String>) -> Result<(), String> {
+    if !files.contains_key("project.json") {
+        return Ok(());
+    }
+    for (name, path) in rtl_files(root) {
+        if !files.contains_key(&format!("rtl/{name}")) {
+            fs::remove_file(&path).map_err(|e| format!("Could not remove the old RTL file {}: {e}", path.display()))?;
+        }
     }
     Ok(())
 }
@@ -941,6 +1003,11 @@ fn main() {
             runs::read_run_file,
             runs::write_run_file,
             runs::remove_run_file,
+            macros::list_macros,
+            macros::read_macro,
+            macros::write_macro,
+            macros::read_macro_source,
+            macros::harden_digital,
             recovery::write_recovery,
             recovery::list_recovery,
             recovery::clear_recovery,
@@ -974,6 +1041,10 @@ fn main() {
 /// parallel, and a child another test forks while the file is still open for writing keeps a copy
 /// of that handle until it execs, so running the new file can fail with ETXTBSY ("Text file
 /// busy"); the probe line lets the script be run once harmlessly until the kernel accepts it.
+/// Held by tests that set or depend on LATCHWORKS_YOSYS, which the tests of one binary share.
+#[cfg(test)]
+pub(crate) static TEST_YOSYS_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(all(test, unix))]
 pub(crate) fn write_stand_in(path: &Path, script: &str) {
     use std::os::unix::fs::PermissionsExt;
@@ -1067,6 +1138,31 @@ mod tests {
         assert!(write_file("/etc/latchworks-denied".into(), b"x".to_vec()).is_err());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn whole_project_save_removes_stale_rtl_files() {
+        let dir = std::env::temp_dir().join(format!("lw-rtl-prune-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let rtl = dir.join("rtl");
+        fs::create_dir_all(&rtl).unwrap();
+        for n in ["ctr.v", "old.sv", "constraints.sdc", "notes.txt", ".hidden.v"] {
+            fs::write(rtl.join(n), "x").unwrap();
+        }
+        let names: Vec<String> = rtl_files(&dir).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(names, ["constraints.sdc", "ctr.v", "old.sv"], "only RTL names are read");
+        let mut partial = BTreeMap::new();
+        partial.insert("rtl/ctr.v".to_string(), "x".to_string());
+        prune_stale_rtl(&dir, &partial).unwrap();
+        assert!(rtl.join("old.sv").exists(), "a save of a few files prunes nothing");
+        partial.insert("project.json".to_string(), "{}".to_string());
+        partial.insert("rtl/constraints.sdc".to_string(), "x".to_string());
+        prune_stale_rtl(&dir, &partial).unwrap();
+        assert!(rtl.join("ctr.v").exists() && rtl.join("constraints.sdc").exists());
+        assert!(!rtl.join("old.sv").exists(), "a deleted RTL file is removed");
+        assert!(rtl.join("notes.txt").exists() && rtl.join(".hidden.v").exists(), "other files stay");
+        assert!(!is_safe_rtl_file_name("../x.v") && !is_safe_rtl_file_name("a/b.v") && !is_safe_rtl_file_name("x.txt"));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

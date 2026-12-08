@@ -84,7 +84,7 @@ test("MCP over real stdio: closed-loop sky130 design → optimize → lint → l
     try {
       await initialize(c);
       const tools = (await c.request("tools/list")).result.tools;
-      assert.equal(tools.length, 32);
+      assert.equal(tools.length, 34);
 
       // 1. Look at the (empty) design.
       const d0 = await c.call("describe_circuit", { cell: "amp" });
