@@ -183,8 +183,9 @@ test("hardenDigital runs as a child process that cancel stops, and says it was c
 test("the macro handlers keep to the project's macros folder", async (t) => {
   const dir = project(t);
   const source = sourceFolder(t);
+  const protectedDir = process.platform === "win32" ? "C:\\Windows" : "/etc";
   // Project folders with traversal, protected folders.
-  for (const bad of [`${dir}/../x`, join(homedir(), ".ssh"), "/etc", ""]) {
+  for (const bad of [`${dir}/../x`, join(homedir(), ".ssh"), protectedDir, ""]) {
     await assert.rejects(async () => call("listMacros", { dir: bad }), `listMacros should refuse ${bad}`);
     await assert.rejects(async () => call("readMacro", { dir: bad, cellName: CELL }), `readMacro should refuse ${bad}`);
     await assert.rejects(async () => call("importMacro", { dir: bad, source, pdkId: "gf180mcu" }), `importMacro should refuse ${bad}`);
@@ -196,7 +197,7 @@ test("the macro handlers keep to the project's macros folder", async (t) => {
     if (name) await assert.rejects(async () => call("importMacro", { dir, source, pdkId: "gf180mcu", cell: name }), `importMacro should refuse cell ${name}`);
   }
   // Source folders with traversal or protected.
-  for (const bad of [`${source}/../x`, join(homedir(), ".ssh"), "/etc"]) await assert.rejects(async () => call("importMacro", { dir, source: bad, pdkId: "gf180mcu" }), `importMacro should refuse source ${bad}`);
+  for (const bad of [`${source}/../x`, join(homedir(), ".ssh"), protectedDir]) await assert.rejects(async () => call("importMacro", { dir, source: bad, pdkId: "gf180mcu" }), `importMacro should refuse source ${bad}`);
   // File names inside the folder.
   await assert.rejects(async () => call("writeMacro", { dir, cellName: CELL, files: writeFiles({ "../evil.v": { text: "x" } }).files }), /Refusing macro file name/);
   assert.equal(existsSync(join(dir, "evil.v")), false);

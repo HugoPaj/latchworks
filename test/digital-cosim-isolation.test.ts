@@ -347,7 +347,7 @@ test("emitXspiceDigitalSubckt scales: 1 000 and 5 000 gates in well under a seco
   assert.ok(big.counts.models < 20, "models shared by their parameters");
   // pure: type-only imports (and the shared pure helpers), no Node, no package names
   const src = readFileSync(new URL("../core/digital-cosim.ts", import.meta.url), "utf8");
-  const imports = src.split("\n").filter((l) => /^import\b/.test(l));
+  const imports = src.split(/\r?\n/).filter((l) => /^import\b/.test(l));
   assert.ok(imports.length > 0 && imports.every((l) => (/^import type /.test(l) || /from "\.\/digital-util\.ts";$/.test(l)) && !/node:/.test(l)), imports.join("\n"));
   assert.doesNotMatch(src, /\b(process|require|Date|globalThis|window|document)\b|node:/);
   assert.doesNotMatch(src, /sky130|gf180|sg13|ihp/i);

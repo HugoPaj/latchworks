@@ -520,6 +520,6 @@ for (const [k, file] of STA_MODULES.entries())
 
 test("core/digital-sta.ts holds no code of its own: it re-exports its submodules", () => {
   const src = readFileSync(join(root, "core/digital-sta.ts"), "utf8");
-  const code = src.split("\n").filter((l) => !l.startsWith("//") && l.trim() !== "");
+  const code = src.split(/\r?\n/).filter((l) => !l.startsWith("//") && l.trim() !== "");
   for (const l of code) assert.match(l, /^(export \{|\s+(type )?\w+,?$|\} from "\.\/digital-[a-z-]+\.ts";)/, l);
 });
