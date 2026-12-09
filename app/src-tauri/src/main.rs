@@ -839,8 +839,20 @@ fn current_bounds(w: &tauri::Window) -> Option<WindowBounds> {
     Some(WindowBounds { x: pos.x, y: pos.y, width: size.width, height: size.height, maximized: false })
 }
 
-/// Follows the main window as it moves and resizes; writes the bounds when it closes.
+/// Follows the main window as it moves and resizes and writes its bounds when it closes (only
+/// the main window's place is remembered; a project window opens where its tab was dropped).
+/// When any window goes, the pop-out panels it opened go with it, and only those: closing one
+/// project window leaves the others and their pop-outs open.
 fn track_window(w: &tauri::Window, event: &tauri::WindowEvent) {
+    if matches!(event, tauri::WindowEvent::Destroyed) {
+        let label = w.label().to_string();
+        let owned = popouts_of(&mut POPOUT_PARENTS.lock().unwrap_or_else(|e| e.into_inner()), &label);
+        for popout in owned {
+            if let Some(win) = w.app_handle().get_webview_window(&popout) {
+                let _ = win.close();
+            }
+        }
+    }
     if w.label() != "main" {
         return;
     }
@@ -872,13 +884,6 @@ fn track_window(w: &tauri::Window, event: &tauri::WindowEvent) {
                     let _ = atomic_write_bytes(&file, text.as_bytes());
                 }
             }
-            if matches!(event, tauri::WindowEvent::Destroyed) {
-                for (label, win) in w.app_handle().webview_windows() {
-                    if label.starts_with("popout-") {
-                        let _ = win.close();
-                    }
-                }
-            }
         }
         _ => {}
     }
@@ -889,8 +894,53 @@ fn allow_popout_url(url: &tauri::Url) -> bool {
     url.as_str() == "about:blank"
 }
 
-/// Builds the main window from `tauri.conf.json` with a `window.open` handler so pop-out panels
-/// (layout, results, review dock, floating tools) open in real OS windows across all platforms.
+/// Which window opened each pop-out panel (pop-out label → parent label).
+static POPOUT_PARENTS: std::sync::Mutex<BTreeMap<String, String>> = std::sync::Mutex::new(BTreeMap::new());
+
+/// Takes the pop-outs `parent` opened out of the map (and forgets the parent's own entry, when it
+/// was a pop-out itself): the windows to close with it.
+fn popouts_of(map: &mut BTreeMap<String, String>, parent: &str) -> Vec<String> {
+    map.remove(parent);
+    let owned: Vec<String> = map.iter().filter(|(_, p)| p.as_str() == parent).map(|(c, _)| c.clone()).collect();
+    for c in &owned {
+        map.remove(c);
+    }
+    owned
+}
+
+/// The `window.open` handler of an app window: pop-out panels (layout, results, review dock,
+/// floating tools) open as real OS windows, owned by the window that opened them.
+fn popout_handler(
+    handle: tauri::AppHandle,
+    parent: String,
+) -> impl Fn(tauri::Url, tauri::webview::NewWindowFeatures) -> tauri::webview::NewWindowResponse<tauri::Wry> + Send + Sync + 'static {
+    move |url, features| {
+        if !allow_popout_url(&url) {
+            return tauri::webview::NewWindowResponse::Deny;
+        }
+        static NEXT_POPOUT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let label = format!("popout-{}", NEXT_POPOUT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        let Ok(blank) = "about:blank".parse() else {
+            return tauri::webview::NewWindowResponse::Deny;
+        };
+        let builder = tauri::WebviewWindowBuilder::new(&handle, label.clone(), tauri::WebviewUrl::External(blank))
+            .title("Latchworks")
+            .inner_size(1100.0, 760.0)
+            .window_features(features)
+            .on_document_title_changed(|window, title| {
+                let _ = window.set_title(&title);
+            });
+        match builder.build() {
+            Ok(window) => {
+                POPOUT_PARENTS.lock().unwrap_or_else(|e| e.into_inner()).insert(label, parent.clone());
+                tauri::webview::NewWindowResponse::Create { window }
+            }
+            Err(_) => tauri::webview::NewWindowResponse::Deny,
+        }
+    }
+}
+
+/// Builds the main window from `tauri.conf.json` with the pop-out handler.
 fn create_main_window(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let config = app
         .config()
@@ -899,39 +949,122 @@ fn create_main_window(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>
         .first()
         .cloned()
         .ok_or("missing main window config")?;
-    let handle = app.handle().clone();
+    let label = config.label.clone();
     tauri::WebviewWindowBuilder::from_config(app, &config)?
-        .on_new_window(move |url, features| {
-            if !allow_popout_url(&url) {
-                return tauri::webview::NewWindowResponse::Deny;
-            }
-            static NEXT_POPOUT: std::sync::atomic::AtomicU64 =
-                std::sync::atomic::AtomicU64::new(1);
-            let label = format!(
-                "popout-{}",
-                NEXT_POPOUT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            );
-            let Ok(blank) = "about:blank".parse() else {
-                return tauri::webview::NewWindowResponse::Deny;
-            };
-            let builder = tauri::WebviewWindowBuilder::new(
-                &handle,
-                label,
-                tauri::WebviewUrl::External(blank),
-            )
-            .title("Latchworks")
-            .inner_size(1100.0, 760.0)
-            .window_features(features)
-            .on_document_title_changed(|window, title| {
-                let _ = window.set_title(&title);
-            });
-            match builder.build() {
-                Ok(window) => tauri::webview::NewWindowResponse::Create { window },
-                Err(_) => tauri::webview::NewWindowResponse::Deny,
-            }
-        })
+        .on_new_window(popout_handler(app.handle().clone(), label))
         .build()?;
     Ok(())
+}
+
+/// A query value with everything but RFC 3986's unreserved characters percent-encoded (UTF-8).
+fn percent_encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// The app page a project window loads: `index.html?project=<folder>` (read by `projectFromUrl`).
+fn project_window_url(dir: &str) -> String {
+    format!("index.html?project={}", percent_encode(dir))
+}
+
+const PROJECT_WINDOW_PREFIX: &str = "project-";
+
+/// A project window's size, at least the app's minimum and at most a sane screen.
+fn project_window_size(width: Option<f64>, height: Option<f64>) -> (f64, f64) {
+    let fit = |v: Option<f64>, min: f64, default: f64| match v {
+        Some(v) if v.is_finite() && v > 0.0 => v.clamp(min, MAX_EXTENT),
+        _ => default.max(min),
+    };
+    (fit(width, MIN_WIDTH, 1360.0), fit(height, MIN_HEIGHT, 860.0))
+}
+
+/// Opens a project in a new app window, a peer of the others (a tab torn off its strip, or Open
+/// in new window): its title bar near (x, y) when that is on a screen, else centred.
+#[tauri::command]
+async fn open_project_window(
+    app: tauri::AppHandle,
+    dir: String,
+    title: Option<String>,
+    x: Option<f64>,
+    y: Option<f64>,
+    width: Option<f64>,
+    height: Option<f64>,
+) -> Result<String, String> {
+    if dir.trim().is_empty() {
+        return Err("No project folder was given: open the project in this window first, then move its tab.".into());
+    }
+    static NEXT_PROJECT_WINDOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let label = loop {
+        let n = NEXT_PROJECT_WINDOW.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let label = format!("{PROJECT_WINDOW_PREFIX}{n}");
+        if app.get_webview_window(&label).is_none() {
+            break label;
+        }
+    };
+    let (w, h) = project_window_size(width, height);
+    let name = title.filter(|t| !t.trim().is_empty()).map(|t| format!("{t} · Latchworks")).unwrap_or_else(|| "Latchworks".into());
+    let mut builder = tauri::WebviewWindowBuilder::new(&app, label.clone(), tauri::WebviewUrl::App(project_window_url(&dir).into()))
+        .title(name)
+        .inner_size(w, h)
+        .min_inner_size(MIN_WIDTH, MIN_HEIGHT)
+        .on_new_window(popout_handler(app.clone(), label.clone()))
+        .on_document_title_changed(|window, title| {
+            let _ = window.set_title(&title);
+        });
+    let placed = match (x, y) {
+        (Some(x), Some(y)) if x.is_finite() && y.is_finite() => {
+            let b = WindowBounds { x, y, width: w, height: h, maximized: false };
+            let monitors: Vec<(f64, f64, f64, f64)> = app
+                .available_monitors()
+                .unwrap_or_default()
+                .iter()
+                .map(|m| {
+                    let sf = m.scale_factor();
+                    let p = m.position().to_logical::<f64>(sf);
+                    let s = m.size().to_logical::<f64>(sf);
+                    (p.x, p.y, s.width, s.height)
+                })
+                .collect();
+            (monitors.is_empty() || reachable(&b, &monitors)).then_some((x, y))
+        }
+        _ => None,
+    };
+    builder = match placed {
+        Some((x, y)) => builder.position(x, y),
+        None => builder.center(),
+    };
+    builder.build().map_err(|e| format!("Could not open a new window: {e}. Open the project from this window's start screen instead."))?;
+    Ok(label)
+}
+
+/// The app windows that show projects (the main window and the project windows), not pop-outs.
+#[tauri::command]
+fn list_project_windows(app: tauri::AppHandle) -> Vec<String> {
+    let mut labels: Vec<String> = app.webview_windows().into_keys().filter(|l| is_project_window(l)).collect();
+    labels.sort();
+    labels
+}
+
+fn is_project_window(label: &str) -> bool {
+    label == "main" || label.starts_with(PROJECT_WINDOW_PREFIX)
+}
+
+/// Brings an app window to the front (another window already showing the project asked for).
+#[tauri::command]
+fn focus_project_window(app: tauri::AppHandle, label: String) -> Result<(), String> {
+    if !is_project_window(&label) {
+        return Err(format!("{label} is not a project window."));
+    }
+    let w = app.get_webview_window(&label).ok_or_else(|| "That window has closed. Open the project again from the start screen.".to_string())?;
+    let _ = w.unminimize();
+    w.set_focus().map_err(|e| e.to_string())
 }
 
 /// Puts the main window back where it was last closed, when that place is still on a screen.
@@ -1025,6 +1158,9 @@ fn main() {
         })
         .on_window_event(track_window)
         .invoke_handler(tauri::generate_handler![
+            open_project_window,
+            list_project_windows,
+            focus_project_window,
             list_pdks,
             save_custom_pdk,
             delete_custom_pdk,
@@ -1278,6 +1414,50 @@ mod tests {
         assert_eq!(entries, vec!["project.json".to_string()]);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn project_window_url_encodes_the_folder() {
+        assert_eq!(project_window_url("/home/me/My Chip"), "index.html?project=%2Fhome%2Fme%2FMy%20Chip");
+        assert_eq!(project_window_url(r"C:\Users\Jo Ann\amp&co#1"), "index.html?project=C%3A%5CUsers%5CJo%20Ann%5Camp%26co%231");
+        assert_eq!(project_window_url("/tmp/é"), "index.html?project=%2Ftmp%2F%C3%A9");
+        assert_eq!(percent_encode("a-b_c.d~e+f?"), "a-b_c.d~e%2Bf%3F");
+        // It joins onto the app's URL as a query, so the page reads the folder back unchanged.
+        let url = "tauri://localhost/".parse::<tauri::Url>().unwrap().join(&project_window_url("/a b/c?d")).unwrap();
+        let dir = url.query_pairs().find(|(k, _)| k == "project").map(|(_, v)| v.into_owned());
+        assert_eq!(url.path(), "/index.html");
+        assert_eq!(dir.as_deref(), Some("/a b/c?d"));
+    }
+
+    #[test]
+    fn project_window_size_is_clamped() {
+        assert_eq!(project_window_size(Some(400.0), Some(300.0)), (MIN_WIDTH, MIN_HEIGHT));
+        assert_eq!(project_window_size(Some(1500.0), Some(900.0)), (1500.0, 900.0));
+        assert_eq!(project_window_size(None, Some(f64::NAN)), (1360.0, 860.0));
+        assert_eq!(project_window_size(Some(1e9), Some(-5.0)), (MAX_EXTENT, 860.0));
+        assert!(is_project_window("main") && is_project_window("project-3"));
+        assert!(!is_project_window("popout-1"));
+    }
+
+    #[test]
+    fn a_window_closes_only_its_own_popouts() {
+        let mut map: BTreeMap<String, String> = [
+            ("popout-1", "main"),
+            ("popout-2", "project-1"),
+            ("popout-3", "main"),
+            ("popout-4", "project-2"),
+        ]
+        .into_iter()
+        .map(|(c, p)| (c.to_string(), p.to_string()))
+        .collect();
+        assert_eq!(popouts_of(&mut map, "project-1"), vec!["popout-2".to_string()]);
+        assert_eq!(map.len(), 3);
+        // A pop-out closed by hand is forgotten, and its siblings stay with their window.
+        assert!(popouts_of(&mut map, "popout-1").is_empty());
+        assert_eq!(map.len(), 2);
+        assert_eq!(popouts_of(&mut map, "main"), vec!["popout-3".to_string()]);
+        assert_eq!(map.keys().cloned().collect::<Vec<_>>(), vec!["popout-4".to_string()]);
+        assert!(popouts_of(&mut map, "project-9").is_empty());
     }
 
     #[test]

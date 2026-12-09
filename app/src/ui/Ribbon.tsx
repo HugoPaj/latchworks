@@ -110,6 +110,7 @@ const TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
     groups: [
       { label: "Zoom", items: ["fit", "zoom-box", "zoom-in", "zoom-out", "grid"] },
       { label: "Annotate", items: [{ special: "annotate" }] },
+      { label: "Panels", items: ["panel-left", "panel-bottom", "panel-right", "reset-layout"] },
       { label: "Appearance", items: ["theme"] },
     ],
   },

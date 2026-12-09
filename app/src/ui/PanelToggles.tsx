@@ -10,6 +10,7 @@ import { Icon, type IconName } from "./Icon.tsx";
 import { isOpen, NAMES, panelName, togglePanel, unavailable, type PanelSide } from "./panel-toggle.ts";
 import { usePanels } from "./panels.ts";
 import { Tooltip } from "./Tooltip.tsx";
+import { resetDockLayout } from "./dock/dock-commands.ts";
 
 export { panelName, togglePanel, type PanelSide };
 
@@ -56,6 +57,11 @@ export function PanelToggles() {
           </Tooltip>
         );
       })}
+      <Tooltip title="Reset layout" hint="Put this workspace's panels back where they started and dock every popped-out panel. Drag a panel's tab to move it, or out of the window to pop it out.">
+        <button className="icon small" data-panel-reset="" aria-label="Reset layout" onClick={resetDockLayout}>
+          <Icon name="restore" size={15} />
+        </button>
+      </Tooltip>
     </span>
   );
 }

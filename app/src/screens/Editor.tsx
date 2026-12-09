@@ -1,7 +1,8 @@
-// Main screen: title row, ribbon, browser, the sheet with its floating panels, and the
-// results dock (checks and waveforms).
+// Main screen: the project tabs, title row and ribbon over the open workspace. The schematic
+// workspace is a dock (ui/dock/): Browser, the sheet, the Results panels and Properties, each of
+// which can be moved, grouped, resized or popped out into a window of its own.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SchematicCanvas } from "../canvas/SchematicCanvas.tsx";
 import { command, installShortcuts } from "../shortcuts.ts";
 import { actions, useApp } from "../store.ts";
@@ -19,14 +20,18 @@ import { Ribbon } from "../ui/Ribbon.tsx";
 import { TitleBar } from "../ui/TitleBar.tsx";
 import { Tutorial } from "../ui/Tutorial.tsx";
 import { ProposalBanner, ReviewDock } from "../ui/ReviewDock.tsx";
-import { Specs, SpecsTab } from "../ui/Specs.tsx";
+import { Specs, SpecsBadge } from "../ui/Specs.tsx";
 import { Waveforms } from "../ui/Waveforms.tsx";
-import { panelActions, useDrag, usePanels } from "../ui/panels.ts";
+import { panelActions, usePanels } from "../ui/panels.ts";
 import { MaxButton } from "../ui/MaxButton.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { PanelBoundary } from "../ui/ErrorBoundary.tsx";
 import { closePopoutWindow, openPopoutWindow, PopoutPortal } from "../ui/PopoutWindow.tsx";
 import { Lazy, lazyNamed } from "../ui/Lazy.tsx";
+import { DockLayout, DockPopouts, type DockPanelDefs } from "../ui/dock/DockLayout.tsx";
+import { dockActions } from "../ui/dock/dock-store.ts";
+import { isResultPanel, RESULT_PANELS } from "../ui/dock/dock-panels.ts";
+import { CellTabs } from "../ui/CellTabs.tsx";
 
 // The layout and digital workspaces and Compare load when first shown, each in a chunk of its own,
 // so opening a project and drawing a schematic never waits for them.
@@ -45,8 +50,6 @@ const TOOL_HINT: Record<string, string> = {
   probe: "Probe: click a wire or pin to add it to the plot. Esc to stop.",
   place: "Click on the sheet to place. R rotates, M mirrors, Shift-click places several. Esc to cancel.",
 };
-
-const RESULT_TAB_LABEL: Record<string, string> = { waves: "waveforms", checks: "checks", op: "operating point", specs: "specs" };
 
 /**
  * A panel that can be moved into a separate OS window (a second monitor) and docked back: the
@@ -68,44 +71,32 @@ function usePopout(opts: { name: string; title: string; width: number; height: n
   return { win, popOut, dock, closed };
 }
 
-/** The Results tabs: Waveforms, Checks, Operating point and Specs. */
-function ResultTabs({ shown }: { shown: boolean }) {
-  const bottomTab = useApp((s) => s.bottomTab);
-  const simStatus = useApp((s) => s.sim.status);
+/** The Checks tab's counts: errors, warnings, or a tick when there is nothing to fix. */
+function ChecksBadge() {
   const issues = useIssues();
   const errors = issues.filter((i) => i.severity === "error").length;
   const warnings = issues.length - errors;
-  const on = (t: string) => bottomTab === t && shown;
   return (
-    <div className="bottom-tabs" role="tablist" aria-label="Results">
-      <button role="tab" aria-selected={on("waves")} className={`btab${on("waves") ? " on" : ""}`} title="Waveforms" onClick={() => useApp.setState({ bottomTab: "waves", bottomOpen: true })}>
-        <Icon name="waves" size={15} /><span className="btab-label">Waveforms</span>
-        {simStatus === "error" && <span className="count error">!</span>}
-      </button>
-      <button role="tab" aria-selected={on("checks")} className={`btab${on("checks") ? " on" : ""}`} title="Checks" onClick={() => useApp.setState({ bottomTab: "checks", bottomOpen: true })}>
-        <Icon name="checks" size={15} /><span className="btab-label">Checks</span>
-        {errors > 0 && <span className="count error">{errors}</span>}
-        {warnings > 0 && <span className="count warn">{warnings}</span>}
-        {issues.length === 0 && <span className="count ok"><Icon name="check" size={11} /></span>}
-      </button>
-      <button role="tab" aria-selected={on("op")} className={`btab${on("op") ? " on" : ""}`} title="Operating point" onClick={() => useApp.setState({ bottomTab: "op", bottomOpen: true })}>
-        <Icon name="opPoint" size={15} /><span className="btab-label">Operating point</span><span className="btab-short">Op point</span>
-      </button>
-      <SpecsTab on={on("specs")} />
-    </div>
+    <>
+      {errors > 0 && <span className="count error">{errors}</span>}
+      {warnings > 0 && <span className="count warn">{warnings}</span>}
+      {issues.length === 0 && <span className="count ok"><Icon name="check" size={11} /></span>}
+    </>
   );
 }
 
-/** The open Results tab's content. */
-function ResultsBody() {
-  const bottomTab = useApp((s) => s.bottomTab);
-  return (
-    <div className="bottom-body">
-      <PanelBoundary key={bottomTab} panel={bottomTab} label={RESULT_TAB_LABEL[bottomTab] ?? "results"}>
-        {bottomTab === "checks" ? <Checks /> : bottomTab === "op" ? <OpTable /> : bottomTab === "specs" ? <Specs /> : <Waveforms />}
-      </PanelBoundary>
-    </div>
-  );
+/** The Waveforms tab's mark when the last run failed. */
+function WavesBadge() {
+  const failed = useApp((s) => s.sim.status === "error");
+  return failed ? <span className="count error">!</span> : null;
+}
+
+const RESULTS = new Set<string>(RESULT_PANELS);
+const NONE = new Set<string>();
+
+/** Whether Waveforms is on screen now (docked and shown, or in its own window), so it takes probes itself. */
+function wavesOnScreen(): boolean {
+  return dockActions.isPopped("schematic", "waves") || !!document.querySelector('.dock-host[data-dock-panel="waves"]');
 }
 
 /** Shown where a panel was while it is in its own window. */
@@ -160,33 +151,70 @@ function ViewBar({ layoutPopped, onPopLayout }: { layoutPopped: boolean; onPopLa
   );
 }
 
-export function Editor() {
-  const bottomOpen = useApp((s) => s.bottomOpen);
-  const browserOpen = useApp((s) => s.browserOpen);
+/** The sheet: the schematic canvas (with the layout beside it in the split view) and what floats over it. */
+function SheetArea({ layoutPopped, onPopLayout, onDockLayout }: { layoutPopped: boolean; onPopLayout: () => void; onDockLayout: () => void }) {
   const tutorial = useApp((s) => s.tutorial);
   const tool = useApp((s) => s.tool);
   const hierarchyStack = useApp((s) => s.hierarchyStack);
+  const project = useApp((s) => s.project);
+  const cellId = useApp((s) => s.cellId);
+  const hints = usePanels((s) => s.hints);
+  const splitLayout = useCrossProbe().splitLayout;
+  return (
+    <main className="center dock-sheet">
+      <CellTabs />
+      <div className={splitLayout ? "split-panes sheet-stage" : "sheet-wrap sheet-stage"} style={splitLayout ? undefined : { flex: 1 }}>
+        <div className={splitLayout ? "sheet-wrap card split-pane" : "sheet-wrap"} style={splitLayout ? undefined : { position: "absolute", inset: 0 }}>
+          <PanelBoundary panel="schematic" label="schematic drawing" className="sheet"><SchematicCanvas /></PanelBoundary>
+          {hierarchyStack.length > 0 && project && (
+            <div className="hier-bar" role="navigation" aria-label="Hierarchy">
+              {hierarchyStack.map((frame, i) => {
+                const c = project.cells.find((x) => x.id === frame.cellId);
+                return (
+                  <span key={`${frame.cellId}-${i}`} className="hier-seg">
+                    <button className="ghost small" onClick={() => actions.ascendHierarchy(i)}>{c?.name ?? "cell"}</button>
+                    <span className="muted">› {frame.instanceName} ›</span>
+                  </span>
+                );
+              })}
+              <b>{project.cells.find((x) => x.id === cellId)?.name ?? ""}</b>
+              <button className="ghost small" onClick={() => actions.ascendHierarchy()}>↑ Ascend</button>
+            </div>
+          )}
+          {(hints || tutorial) && TOOL_HINT[tool.type] && <div className="tool-hint">{TOOL_HINT[tool.type]}</div>}
+          {tutorial && <PanelBoundary panel="tutorial" label="tutorial" className="panel-crash-float"><Tutorial /></PanelBoundary>}
+          <PanelBoundary panel="op-legend" label="operating-point legend" className="panel-crash-float"><OpLegend /></PanelBoundary>
+          <PanelBoundary panel="viewbar" label="view bar" className="panel-crash-float"><ViewBar layoutPopped={layoutPopped} onPopLayout={layoutPopped ? onDockLayout : onPopLayout} /></PanelBoundary>
+        </div>
+        {splitLayout && (
+          <div className="card split-pane" data-layout="split-pane">
+            {layoutPopped ? <PoppedOut what="Layout" onDock={onDockLayout} /> : <PanelBoundary panel="layout-split" label="split layout"><Lazy center><LayoutWorkspace compact /></Lazy></PanelBoundary>}
+          </div>
+        )}
+      </div>
+    </main>
+  );
+}
+
+/** One Results panel's content, framed as the Results dock frames it. */
+function ResultBody({ id }: { id: string }) {
+  return <div className="bottom-body">{id === "checks" ? <Checks /> : id === "op" ? <OpTable /> : id === "specs" ? <Specs /> : <Waveforms />}</div>;
+}
+
+export function Editor() {
+  const bottomOpen = useApp((s) => s.bottomOpen);
+  const browserOpen = useApp((s) => s.browserOpen);
+  const bottomTab = useApp((s) => s.bottomTab);
   const workspace = useApp((s) => s.workspace);
   const project = useApp((s) => s.project);
   const cellId = useApp((s) => s.cellId);
   const splitLayout = useCrossProbe().splitLayout;
   const cellName = project?.cells.find((c) => c.id === cellId)?.name ?? "";
-  const results = usePopout({ name: "lw-results", title: "Results", width: 960, height: 560 });
   const layoutTitle = cellName ? `Layout · ${cellName}` : "Layout";
   const layoutPop = usePopout({ name: "lw-layout", title: layoutTitle, width: 1100, height: 760 });
-  const resultsPopped = !!results.win;
   const layoutPopped = !!layoutPop.win;
-  const poppedRef = useRef(resultsPopped);
-  poppedRef.current = resultsPopped;
-  const height = usePanels((s) => s.resultsHeight);
-  const browserWidth = usePanels((s) => s.browserWidth);
-  const inspectorWidth = usePanels((s) => s.inspectorWidth);
   const propsOpen = usePanels((s) => s.props);
   const max = usePanels((s) => s.max);
-  const hints = usePanels((s) => s.hints);
-  const dragResults = useDrag("y", () => usePanels.getState().resultsHeight, panelActions.setResultsHeight, true);
-  const dragBrowser = useDrag("x", () => usePanels.getState().browserWidth, panelActions.setBrowserWidth);
-  const dragInspector = useDrag("x", () => usePanels.getState().inspectorWidth, panelActions.setInspectorWidth, true);
   useEffect(() => installShortcuts(), []);
   useEffect(() => {
     if (workspace === "layout" || splitLayout || layoutPopped) layoutActions.syncFromSchematic();
@@ -194,8 +222,9 @@ export function Editor() {
   useEffect(() => {
     return onProbeSignal((rawSignal) => {
       const s = useApp.getState();
-      // When Waveforms is already mounted and open, let Waveforms handle it directly.
-      if (s.bottomTab === "waves" && (poppedRef.current || (s.workspace === "schematic" && s.bottomOpen))) return;
+      // When Waveforms is on screen it takes the probe itself.
+      if (s.bottomTab === "waves" && s.bottomOpen && wavesOnScreen()) return;
+      if (dockActions.isPopped("schematic", "waves")) return;
       const target = rawSignal.trim();
       if (!target) return;
       const low = target.toLowerCase();
@@ -219,6 +248,31 @@ export function Editor() {
     });
   }, []);
 
+  // Browser, Properties and the Results panels show and hide with their toggles (Ctrl+B, Q,
+  // Ctrl+J) and keep their place in the dock while hidden. Hidden Results stay as a tab bar.
+  const hidden = useMemo(() => {
+    const h = new Set<string>();
+    if (!browserOpen) h.add("browser");
+    if (!propsOpen) h.add("properties");
+    if (!bottomOpen) for (const r of RESULT_PANELS) h.add(r);
+    return h;
+  }, [browserOpen, propsOpen, bottomOpen]);
+  // Sync programmatic bottomTab changes (e.g. Simulate, probe, shortcuts) into the dock's active tab,
+  // while still letting non-result panels (like Browser or Properties) share that tab group and be active.
+  useEffect(() => {
+    if (bottomOpen) dockActions.activate("schematic", bottomTab);
+  }, [bottomTab, bottomOpen]);
+  const dockMax = max === "sheet" ? "schematic" : max === "results" ? bottomTab : max === "browser" ? "browser" : null;
+  const panels: DockPanelDefs = {
+    browser: { render: () => <Browser />, className: "browser", popout: { width: 380, height: 680 } },
+    schematic: { render: () => <SheetArea layoutPopped={layoutPopped} onPopLayout={layoutPop.popOut} onDockLayout={layoutPop.dock} /> },
+    waves: { render: () => <ResultBody id="waves" />, tabClass: "btab", badge: <WavesBadge />, popout: { width: 1000, height: 600 } },
+    checks: { render: () => <ResultBody id="checks" />, tabClass: "btab", badge: <ChecksBadge />, popout: { width: 720, height: 520 } },
+    op: { render: () => <ResultBody id="op" />, tabClass: "btab", popout: { width: 820, height: 560 } },
+    specs: { render: () => <ResultBody id="specs" />, tabClass: "btab", badge: <SpecsBadge />, tabData: { specs: "tab" }, popout: { width: 960, height: 600 } },
+    properties: { render: () => <Properties />, className: "inspector", popout: { width: 380, height: 680 } },
+  };
+
   return (
     <div className="editor">
       <PanelBoundary panel="titlebar" label="title bar"><TitleBar /></PanelBoundary>
@@ -236,77 +290,40 @@ export function Editor() {
           <PanelBoundary panel="digital" label="digital workspace" className="center"><Lazy center><DigitalWorkspace onBack={() => actions.setWorkspace("schematic")} /></Lazy></PanelBoundary>
         </div>
       ) : (
-      <div className={`work${max ? ` max-${max}` : ""}`} style={{ ["--browser-w" as string]: `${browserWidth}px`, ["--inspector-w" as string]: `${inspectorWidth}px` }}>
-        {browserOpen && <PanelBoundary panel="browser" label="browser" className="browser"><Browser /></PanelBoundary>}
-        {browserOpen && !max && <div className="splitter splitter-x" role="separator" aria-orientation="vertical" aria-label="Resize the browser" {...dragBrowser} onDoubleClick={() => panelActions.setBrowserWidth(248)} />}
-        <main className="center">
-          <div className={splitLayout ? "split-panes" : "sheet-wrap card"} style={splitLayout ? undefined : { flex: 1 }}>
-            <div className={splitLayout ? "sheet-wrap card split-pane" : "sheet-wrap"} style={splitLayout ? undefined : { position: "absolute", inset: 0 }}>
-              <PanelBoundary panel="schematic" label="schematic drawing" className="sheet"><SchematicCanvas /></PanelBoundary>
-              {hierarchyStack.length > 0 && project && (
-                <div className="hier-bar" role="navigation" aria-label="Hierarchy">
-                  {hierarchyStack.map((frame, i) => {
-                    const c = project.cells.find((x) => x.id === frame.cellId);
-                    return (
-                      <span key={`${frame.cellId}-${i}`} className="hier-seg">
-                        <button className="ghost small" onClick={() => actions.ascendHierarchy(i)}>{c?.name ?? "cell"}</button>
-                        <span className="muted">› {frame.instanceName} ›</span>
-                      </span>
-                    );
-                  })}
-                  <b>{project.cells.find((x) => x.id === cellId)?.name ?? ""}</b>
-                  <button className="ghost small" onClick={() => actions.ascendHierarchy()}>↑ Ascend</button>
-                </div>
-              )}
-              {(hints || tutorial) && TOOL_HINT[tool.type] && <div className="tool-hint">{TOOL_HINT[tool.type]}</div>}
-              {tutorial && <PanelBoundary panel="tutorial" label="tutorial" className="panel-crash-float"><Tutorial /></PanelBoundary>}
-              <PanelBoundary panel="op-legend" label="operating-point legend" className="panel-crash-float"><OpLegend /></PanelBoundary>
-              <PanelBoundary panel="viewbar" label="view bar" className="panel-crash-float"><ViewBar layoutPopped={layoutPopped} onPopLayout={layoutPopped ? layoutPop.dock : layoutPop.popOut} /></PanelBoundary>
-            </div>
-            {splitLayout && (
-              <div className="card split-pane" data-layout="split-pane">
-                {layoutPopped ? <PoppedOut what="Layout" onDock={layoutPop.dock} /> : <PanelBoundary panel="layout-split" label="split layout"><Lazy center><LayoutWorkspace compact /></Lazy></PanelBoundary>}
-              </div>
-            )}
-          </div>
-          {bottomOpen && !max && !resultsPopped && <div className="splitter splitter-y" role="separator" aria-orientation="horizontal" aria-label="Resize the results" {...dragResults} onDoubleClick={() => panelActions.setResultsHeight(270)} />}
-          {resultsPopped ? (
-            <div className="bottom card" style={{ height: 40 }}>
-              <div className="bottom-bar"><PoppedOut what="Results" onDock={results.dock} /></div>
-            </div>
-          ) : (
-          <div className="bottom card" style={{ height: max === "results" ? undefined : bottomOpen ? height : 40 }}>
-            <div
-              className="bottom-bar"
-              {...(max ? {} : dragResults)}
-              onDoubleClick={(e) => !(e.target as HTMLElement).closest("button") && (useApp.setState({ bottomOpen: true }), panelActions.toggleMax("results"))}
-            >
-              <ResultTabs shown={bottomOpen} />
-              <span className="spacer" />
-              {!max && (
-                <Tooltip title="Pop out results" hint="Show the results in a separate window (for a second monitor)">
-                  <button className="icon small" aria-label="Pop out results" data-popout="results" onClick={() => (useApp.setState({ bottomOpen: true }), results.popOut())}><Icon name="popout" size={13} /></button>
-                </Tooltip>
-              )}
-              {bottomOpen && <MaxButton id="results" label="results" small />}
-              {max !== "results" && <button className="icon small" title={bottomOpen ? "Hide results (Ctrl+J)" : "Show results (Ctrl+J)"} onClick={() => useApp.setState({ bottomOpen: !bottomOpen })}><Icon name={bottomOpen ? "down" : "up"} size={13} /></button>}
-            </div>
-            {bottomOpen && <ResultsBody />}
-          </div>
-          )}
-        </main>
-        {propsOpen && !max && <div className="splitter splitter-x" role="separator" aria-orientation="vertical" aria-label="Resize the properties inspector" {...dragInspector} onDoubleClick={() => panelActions.setInspectorWidth(292)} />}
-        {propsOpen && !max && <PanelBoundary panel="properties" label="properties" className="inspector"><Properties /></PanelBoundary>}
-      </div>
+        <div className={`work${max ? ` max-${max}` : ""}`}>
+          <DockLayout
+            ws="schematic"
+            label="Schematic workspace"
+            panels={panels}
+            hidden={hidden}
+            collapsed={bottomOpen ? NONE : RESULTS}
+            max={dockMax}
+            popouts={false}
+            onActivate={(id) => isResultPanel(id) && useApp.setState({ bottomTab: id, bottomOpen: true })}
+            onHeaderDoubleClick={({ tabs }) => {
+              if (tabs.some(isResultPanel)) {
+                useApp.setState({ bottomOpen: true });
+                panelActions.toggleMax("results");
+              } else if (tabs.includes("browser")) panelActions.toggleMax("browser");
+            }}
+            headerExtra={({ tabs, collapsed }) =>
+              tabs.some(isResultPanel) ? (
+                <>
+                  {max !== "results" && (
+                    <button className="icon small" title={bottomOpen ? "Hide results (Ctrl+J)" : "Show results (Ctrl+J)"} aria-label={bottomOpen ? "Hide results" : "Show results"} onClick={() => useApp.setState({ bottomOpen: !bottomOpen })}>
+                      <Icon name={bottomOpen ? "down" : "up"} size={13} />
+                    </button>
+                  )}
+                  {!collapsed && tabs.includes(bottomTab) && <MaxButton id="results" label="results" small />}
+                </>
+              ) : tabs.includes("browser") && !collapsed ? (
+                <MaxButton id="browser" label="browser" small />
+              ) : null
+            }
+          />
+        </div>
       )}
-      {results.win && (
-        <PopoutPortal win={results.win} title="Results" onDock={results.dock} onClose={results.closed}>
-          <div className="popout-fill popout-results">
-            <div className="bottom-bar"><ResultTabs shown /></div>
-            <ResultsBody />
-          </div>
-        </PopoutPortal>
-      )}
+      <DockPopouts ws="schematic" panels={panels} />
       {layoutPop.win && (
         <PopoutPortal win={layoutPop.win} title={layoutTitle} onDock={layoutPop.dock} onClose={layoutPop.closed}>
           <div className="popout-fill popout-layout">

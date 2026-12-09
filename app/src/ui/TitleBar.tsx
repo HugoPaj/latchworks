@@ -1,7 +1,7 @@
 // Title row: the mark (home), the File menu (headed by the project and its process), undo and
-// redo, one closable tab per open schematic, and on the right only sharing and Simulate.
+// redo, the open projects as draggable/tear-off pill tabs, and on the right sharing and Simulate.
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { command, formatShortcut } from "../shortcuts.ts";
 import { actions, pdkOf, useApp } from "../store.ts";
 import { canRedo, canUndo, layoutActions, useLayout } from "../model/layout-store.ts";
@@ -9,6 +9,8 @@ import { useDigitalFlow, useDigitalRun } from "./digital-bridge.ts";
 import { Dropdown } from "./Dropdown.tsx";
 import { Logo } from "./Logo.tsx";
 import { Icon } from "./Icon.tsx";
+import { NamePrompt } from "./NamePrompt.tsx";
+import { ProjectTabBar } from "./ProjectTabBar.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { elapsedText, runReadout } from "./RunStatus.tsx";
 import { People } from "../collab/Share.tsx";
@@ -24,31 +26,19 @@ function MenuItem({ id, close, label }: { id: string; close: () => void; label?:
   );
 }
 
-// Closed tabs only hide a schematic from the row (nothing is deleted); remembered per project on this computer.
-const closedKey = (dir: string | null, name: string) => `latchworks.closedTabs:${dir ?? name}`;
-function readClosed(key: string): string[] {
-  try {
-    const v = JSON.parse(localStorage.getItem(key) ?? "[]");
-    return Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
-  } catch {
-    return [];
-  }
-}
-
 export function TitleBar() {
   const project = useApp((s) => s.project)!;
   const cellId = useApp((s) => s.cellId);
   const hasFolder = useApp((s) => !!s.dir);
   const saveState = useApp((s) => s.saveState);
   const pdks = useApp((s) => s.pdks);
-  const [renaming, setRenaming] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
   const pdk = pdkOf(project, pdks);
   const cell = project.cells.find((c) => c.id === cellId);
   const running = useApp((s) => s.sim.status === "running");
   const stopping = useApp((s) => !!s.sim.stopping);
   const runTime = useApp((s) => (s.sim.status === "running" ? elapsedText(s.sim.live?.seconds ?? 0) : ""));
   const runText = useApp((s) => (s.sim.status === "running" ? runReadout(s.sim).detail : ""));
-  const dir = useApp((s) => s.dir);
   const workspace = useApp((s) => s.workspace);
   // In a live session undo lives in the shared document (sharedUndo), not in the local history.
   const canSchUndo = useApp((s) => (s.sharedUndo ? s.sharedUndo.undo : s.past.length > 0));
@@ -70,31 +60,6 @@ export function TitleBar() {
   const digCanHarden = useDigitalFlow((d) => d.canHarden);
   const hardening = useDigitalRun((r) => r.macroBusy === "harden");
   const macroBusy = useDigitalRun((r) => r.macroBusy !== null);
-  const key = closedKey(dir, project.name);
-  const [closed, setClosedState] = useState<string[]>(() => readClosed(key));
-  useEffect(() => setClosedState(readClosed(key)), [key]);
-  const setClosed = (next: string[]) => {
-    setClosedState(next);
-    try {
-      localStorage.setItem(key, JSON.stringify(next));
-    } catch {
-      /* private window: tabs just reopen next time */
-    }
-  };
-  // Opening a closed schematic from anywhere (the browser, descending into a block) brings its tab back.
-  useEffect(() => {
-    if (cellId && closed.includes(cellId)) setClosed(closed.filter((id) => id !== cellId));
-  }, [cellId]);
-  const open = project.cells.filter((c) => !closed.includes(c.id) || c.id === cellId);
-  const hidden = project.cells.filter((c) => !open.includes(c));
-  const closeTab = (id: string) => {
-    if (open.length <= 1) return;
-    if (id === cellId) {
-      const i = open.findIndex((c) => c.id === id);
-      actions.openCell((open[i + 1] ?? open[i - 1]).id);
-    }
-    setClosed([...closed.filter((x) => project.cells.some((c) => c.id === x)), id]);
-  };
   const saveText = !hasFolder ? "Not saved on this computer" : saveState === "saved" ? "All changes saved" : saveState === "error" ? "Could not save" : "Saving…";
 
   return (
@@ -113,7 +78,7 @@ export function TitleBar() {
             <MenuItem id="open-project" close={close} label="Open project…" />
             <hr />
             <MenuItem id="new-cell" close={close} label="New cell…" />
-            {cell && <button role="menuitem" onClick={() => (close(), setRenaming(cell.id))}><span className="menu-grow">Rename “{cell.name}”</span></button>}
+            {cell && <button role="menuitem" onClick={() => (close(), setRenaming({ id: cell.id, name: cell.name }))}><span className="menu-grow">Rename “{cell.name}”</span></button>}
             {cell && project.cells.length > 1 && <button role="menuitem" className="danger" onClick={() => (close(), actions.deleteCell(cell.id))}><span className="menu-grow">Delete “{cell.name}”</span></button>}
             <hr />
             <MenuItem id="compare" close={close} label="Compare with an earlier version…" />
@@ -156,45 +121,7 @@ export function TitleBar() {
         </button>
       </Tooltip>
       <span className="tb-sep" />
-      <nav className="tabs" aria-label="Schematics">
-        {open.map((c) =>
-          renaming === c.id ? (
-            <input
-              key={c.id}
-              className="tab-rename"
-              autoFocus
-              defaultValue={c.name}
-              onBlur={(e) => (actions.renameCell(c.id, e.target.value), setRenaming(null))}
-              onKeyDown={(e) => (e.key === "Enter" || e.key === "Escape") && (e.target as HTMLInputElement).blur()}
-            />
-          ) : (
-            <span key={c.id} className={`tab${open.length > 1 ? " closable" : ""}${c.id === cellId ? " on" : ""}`}>
-              <button className="tab-name" onClick={() => actions.openCell(c.id)} onDoubleClick={() => setRenaming(c.id)} onAuxClick={(e) => e.button === 1 && closeTab(c.id)} title="Double-click to rename">
-                {c.name}
-              </button>
-              {open.length > 1 && (
-                <button className="tab-close" title={`Close ${c.name} (it stays in the project)`} aria-label={`Close ${c.name}`} onClick={() => closeTab(c.id)}><Icon name="close" size={10} /></button>
-              )}
-            </span>
-          ),
-        )}
-      </nav>
-      {hidden.length ? (
-        <Dropdown className="icon small" tip={{ title: "New or closed schematics", hint: "Create a new cell or reopen a hidden schematic tab" }} tutId="new-cell" button={<Icon name="plus" size={13} />}>
-          {(close) => (
-            <>
-              <MenuItem id="new-cell" close={close} label="New schematic…" />
-              <hr />
-              <p className="menu-title">Closed</p>
-              {hidden.map((c) => <button key={c.id} role="menuitem" onClick={() => (close(), actions.openCell(c.id))}>{c.name}</button>)}
-            </>
-          )}
-        </Dropdown>
-      ) : (
-        <Tooltip title="New schematic" hint="Add a new cell schematic to this project">
-          <button className="icon small" aria-label="New schematic" data-tut-id="new-cell" onClick={command("new-cell").run}><Icon name="plus" size={13} /></button>
-        </Tooltip>
-      )}
+      <ProjectTabBar />
       <span className="spacer" />
       {saveState !== "saved" || !hasFolder ? <span className={`save ${saveState}`} title="Latchworks saves every change into the project folder.">{saveText}</span> : null}
       <People />
@@ -226,6 +153,19 @@ export function TitleBar() {
         <Tooltip title={workspace === "layout" ? "Simulate schematic" : "Simulate"} keys="F5" hint={workspace === "layout" ? "Run the open cell's schematic simulation analyses" : "Run the configured SPICE analyses and plot waveforms"}>
           <button className="tb-run" onClick={() => void actions.simulate()}><Icon name="play" size={11} /> {workspace === "layout" ? "Simulate schematic" : "Simulate"}</button>
         </Tooltip>
+      )}
+      {renaming && (
+        <NamePrompt
+          title="Rename cell"
+          label="New name"
+          action="Rename"
+          initial={renaming.name}
+          onClose={() => setRenaming(null)}
+          onSubmit={(next) => {
+            actions.renameCell(renaming.id, next);
+            setRenaming(null);
+          }}
+        />
       )}
     </header>
   );

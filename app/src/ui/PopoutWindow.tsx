@@ -43,16 +43,44 @@ function syncHead(childDoc: Document) {
   }
 }
 
+/** The part of the screen windows may use (logical px). */
+function screenArea(): { left: number; top: number; width: number; height: number } {
+  const sc = window.screen as Screen & { availLeft?: number; availTop?: number };
+  return { left: sc.availLeft ?? 0, top: sc.availTop ?? 0, width: sc.availWidth, height: sc.availHeight };
+}
+
+/**
+ * Where a new window goes: with a drop point (`left`/`top`, screen px), its title bar under the
+ * pointer; else centred over this window. Kept on the screen either way.
+ */
+export function popoutPosition(
+  win: { width: number; height: number; left?: number; top?: number },
+  parent: { screenX: number; screenY: number; outerWidth: number; outerHeight: number },
+  area: { left: number; top: number; width: number; height: number },
+): { left: number; top: number } {
+  const dropped = Number.isFinite(win.left) && Number.isFinite(win.top);
+  let left = dropped ? (win.left as number) - Math.min(140, win.width / 3) : parent.screenX + Math.max(24, (parent.outerWidth - win.width) / 2);
+  let top = dropped ? (win.top as number) - 18 : parent.screenY + Math.max(24, (parent.outerHeight - win.height) / 2);
+  if (area.width > 0 && area.height > 0) {
+    left = Math.max(area.left, Math.min(area.left + area.width - win.width, left));
+    top = Math.max(area.top, Math.min(area.top + area.height - Math.min(win.height, 80), top));
+  }
+  return { left: Math.round(left), top: Math.round(top) };
+}
+
 /**
  * Opens a separate OS-level popup window synchronously inside a user click handler so browsers
  * never block it. Returns null if the browser blocks pop-ups.
  */
-export function openPopoutWindow(opts: { name: string; title: string; width: number; height: number }): Window | null {
+export function openPopoutWindow(opts: { name: string; title: string; width: number; height: number; left?: number; top?: number }): Window | null {
   if (typeof window === "undefined") return null;
   const w = Math.max(360, Math.min(opts.width, window.screen.availWidth - 40));
   const h = Math.max(300, Math.min(opts.height, window.screen.availHeight - 60));
-  const left = Math.round(window.screenX + Math.max(24, (window.outerWidth - w) / 2));
-  const top = Math.round(window.screenY + Math.max(24, (window.outerHeight - h) / 2));
+  const { left, top } = popoutPosition(
+    { width: w, height: h, left: opts.left, top: opts.top },
+    { screenX: window.screenX, screenY: window.screenY, outerWidth: window.outerWidth, outerHeight: window.outerHeight },
+    screenArea(),
+  );
   const features = `popup=yes,resizable=yes,scrollbars=yes,width=${w},height=${h},left=${left},top=${top}`;
   const child = window.open("about:blank", opts.name, features);
   if (!child) return null;

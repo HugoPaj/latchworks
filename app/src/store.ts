@@ -12,10 +12,13 @@ import { useApp, writePref } from "./store/state.ts";
 import { projectActions } from "./store/project-actions.ts";
 import { editActions } from "./store/edit-actions.ts";
 import { simActions } from "./store/sim-actions.ts";
+import { tabResultIds } from "./store/project-tabs-window.ts";
 
 export { useApp, readPref, writePref, type BackstagePage, type HierarchyFrame, type Modal, type RibbonTab, type SimState, type Tool, type WorkspaceId } from "./store/state.ts";
 export { currentCell, derived, pdkOf, simData, simResults } from "./store/derived.ts";
-export { adoptShared, forgetRecent, recents, savedProject, saveProjectNow, setOutsideChangeHandler, setSharedHooks, type Recent, type SharedHooks } from "./store/persistence.ts";
+export { adoptShared, forgetRecent, onProjectTabSwitch, recents, savedProject, saveProjectNow, setOutsideChangeHandler, setSharedHooks, type Recent, type SharedHooks } from "./store/persistence.ts";
+export { projectTabs, tabResultIds } from "./store/project-tabs-window.ts";
+export type { ProjectTabMeta } from "./store/project-tabs.ts";
 
 // ---------- actions ----------
 
@@ -36,7 +39,8 @@ export function setResultHolder(fn: () => Set<number>) {
 // Large results stay with the backend until nothing shows or keeps them any more.
 useApp.subscribe((s, prev) => {
   if (s.sim.plots === prev.sim.plots) return;
-  const kept = new Set([...resultIds(s.sim.plots), ...heldResults()]);
+  // The other project tabs keep theirs too, until they close.
+  const kept = new Set([...resultIds(s.sim.plots), ...heldResults(), ...tabResultIds()]);
   const gone = resultIds(prev.sim.plots).filter((id) => !kept.has(id));
   if (gone.length) void backend().then((api) => api.release(gone)).catch(() => {});
 });

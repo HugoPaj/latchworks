@@ -73,6 +73,22 @@ function useTable() {
 }
 
 /** The tab in the results panel's header. */
+/** The Specs tab's mark: runs done while running, failing specs, all passing, or how many measurements. */
+export function SpecsBadge() {
+  const { runs, summary, state, measurements } = useTable();
+  const done = runs.filter((r) => r.status !== "pending" && r.status !== "running").length;
+  const failing = summary.rows.filter((r) => r.status === "fail").length;
+  return state.status !== "idle" && runs.length > 0 ? (
+    <span className="count warn">{done}/{runs.length}</span>
+  ) : summary.tone === "fail" ? (
+    <span className="count error">{failing || "!"}</span>
+  ) : summary.tone === "pass" ? (
+    <span className="count ok"><Icon name="check" size={11} /></span>
+  ) : measurements.length > 0 ? (
+    <span className="count">{measurements.length}</span>
+  ) : null;
+}
+
 export function SpecsTab({ on }: { on: boolean }) {
   const { runs, summary, state, measurements } = useTable();
   const done = runs.filter((r) => r.status !== "pending" && r.status !== "running").length;

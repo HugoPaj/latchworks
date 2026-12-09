@@ -419,9 +419,8 @@ function Preferences() {
 
 // ---------- Shell ----------
 
-/** Joining a session replaces the open project, so close it first (it is already saved). */
+/** Joining a session opens its project in a new tab; the open project stays in its own. */
 async function joinSession() {
-  if (useApp.getState().project) await actions.closeProject();
   useApp.setState({ modal: "share" });
 }
 

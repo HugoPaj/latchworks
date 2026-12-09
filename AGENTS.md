@@ -758,6 +758,29 @@ logic is `app/src/ui/panel-toggle.ts`.
 Each panel keeps only its own close control (×, the results chevron); Q still opens Properties
 and Inspect. Command search also matches a command's `hint`.
 
+Docking: each workspace's panels (schematic, layout, digital) sit in a tree of splits and tab
+groups (`app/src/ui/dock/`: `dock-model.ts` pure, with `movePanel`, `dockAtRootEdge`,
+`projectDock`, `serializeDock` / `deserializeDock`; `dock-panels.ts` the panels and default
+layouts; `dock-store.ts`; `DockLayout.tsx` the renderer, panels portalled into persistent hosts so
+they keep their state when moved). Drag a tab onto another group's centre or edge, or a workspace
+edge, or out of the window (or its pop-out banner) to pop it out; closing that window re-docks it.
+A hidden panel (the toggles above) keeps its place. The layout is saved per workspace in
+`localStorage` (`latchworks.dock.v1.<workspace>`); View → Panels → Reset layout (`reset-layout`)
+restores the default and re-docks popped-out panels. Tests: `app/test/dock-model.test.ts`.
+
+Project tabs: several projects open in one window (`app/src/store/project-tabs.ts`, the controller
+over an adapter; `project-session.ts` what a session holds, taken out as a snapshot while another
+tab is shown; `project-tabs-window.ts` the window's own). Opening an open folder shows its tab;
+switching ends a live session and stops a running simulation. `ProjectTabBar.tsx` is the strip
+above the title row: drag to reorder, pull a tab down out of the strip (or out of the window) to
+open it in a peer window at the drop point (`openProjectWindow` in `bridge.ts`: the desktop
+`open_project_window`, labels `project-<n>`, `index.html?project=<folder>` read by
+`openLaunchProject`; `window.open` in a browser). Windows announce their projects on
+`window-bus.ts` (BroadcastChannel, Tauri events) for Move to window. Each pop-out belongs to the
+window that opened it (`POPOUT_PARENTS` in `main.rs`) and closes with it alone; only `main`'s
+bounds are saved. Tests: `app/test/project-tabs.test.ts`, `cargo test` (`project_window_url`,
+`popouts_of`).
+
 ## Review tools, run history, testbenches, E2EE live sessions
 
 Pure logic in `app/src/model/` (`run-history.ts`, `comments.ts`, `jobs.ts`, `testbenches.ts`),

@@ -6,17 +6,17 @@ import { backend } from "../bridge.ts";
 import { describeEdit, mergeProjects } from "../collab/agent-link.ts";
 import { samePath } from "../collab/paths.ts";
 import { fromFiles, toFiles } from "../model/files.ts";
-import { hydrateLayouts, resetLayoutStore, syncLayoutsFromProject } from "../model/layout-store.ts";
-import { resetLayoutViews, resetWaveViewStore } from "../model/wave-view-store.ts";
-import { resetDigitalState } from "../ui/digital-bridge.ts";
+import { syncLayoutsFromProject } from "../model/layout-store.ts";
 import { keepActiveTestbenches } from "../model/testbenches.ts";
 import { createTemplateCell } from "../../../core/model/templates.ts";
 import { defaultSim, uid, type Cell, type Project } from "../../../core/model/types.ts";
-import { emptySim, get, set, type BackstagePage, type WorkspaceId } from "./state.ts";
-import { clearDerivedCache, pdkOf } from "./derived.ts";
+import { get, set, type BackstagePage, type WorkspaceId } from "./state.ts";
+import { pdkOf } from "./derived.ts";
 import { remember, runtime, sameFiles, saveNow } from "./persistence.ts";
 import { actions } from "../store.ts";
-import { consoleProjectKey, resetTclConsole, setTclConsoleProject, tclConsole } from "../desktop-lifecycle.ts";
+import { consoleProjectKey, tclConsole } from "../desktop-lifecycle.ts";
+import { flushSession, startSession } from "./project-session.ts";
+import { projectTabs } from "./project-tabs-window.ts";
 
 export const projectActions = {
   async boot() {
@@ -52,7 +52,6 @@ export const projectActions = {
     if (!info) throw new Error("Pick a process (PDK) first.");
     const b = await backend();
     if (await b.readProject(dir)) throw new Error("That folder already contains a project. Choose another folder or open it instead.");
-    await actions.closeProject();
     const cell: Cell = opts.template && !tutorial ? createTemplateCell(opts.template, info.pdk) : { id: uid("c"), name: tutorial ? "inverter" : "main", parts: [], wires: [], sim: defaultSim() };
     const project: Project = {
       format: "latchworks.project/0",
@@ -62,19 +61,24 @@ export const projectActions = {
       cells: [cell],
     };
     await b.writeProject(dir, toFiles(project));
+    // The project shown so far stays open in its tab; the new one gets a tab of its own.
+    if (!(await projectTabs.stashForNew())) return;
     remember(dir, project);
-    runtime.onDisk = { dir, project };
-    hydrateLayouts(project);
-    resetWaveViewStore();
-    set({ project, dir, cellId: cell.id, past: [], future: [], selection: { parts: [], wires: [] }, sim: emptySim, traces: [], tool: { type: "select" }, modal: null, tutorial, saveState: "saved", bottomTab: "checks" });
-    setTclConsoleProject(consoleProjectKey(dir, project.name));
+    startSession(project, dir, { tutorial, bottomTab: "checks" });
     if (opts.template && !tutorial) set((s) => ({ viewRequest: { n: s.viewRequest.n + 1 } }));
   },
 
+  /**
+   * Opens the project in `dir` in a tab of its own (the shown project stays open in its tab). A
+   * project already open in a tab of this window is shown; the shown one is read again from its
+   * folder after its unsaved edits are written.
+   */
   async openProject(dir: string) {
-    // Reopening the same folder must flush unsaved edits before reading from disk.
+    if (await projectTabs.showIfOpen(dir)) return;
     const cur = get();
-    if (cur.project && cur.dir && samePath(cur.dir, dir) && (runtime.saveTimer || cur.saveState !== "saved" || runtime.activeSave)) {
+    const same = !!cur.project && !!cur.dir && samePath(cur.dir, dir);
+    // Reopening the same folder must flush unsaved edits before reading from disk.
+    if (same && (runtime.saveTimer || cur.saveState !== "saved" || runtime.activeSave)) {
       if (runtime.saveTimer) {
         clearTimeout(runtime.saveTimer);
         runtime.saveTimer = null;
@@ -85,25 +89,22 @@ export const projectActions = {
     if (!files) throw new Error("That folder does not contain a Latchworks project (no project.json).");
     const project = fromFiles(files);
     if (!pdkOf(project)) throw new Error(`This project uses the PDK "${project.pdk.id}", which is not installed.`);
-    await actions.closeProject();
+    // Another call may have opened this folder while we were reading it from disk.
+    if (await projectTabs.showIfOpen(dir)) return;
+    const now = get();
+    const nowSame = !!now.project && !!now.dir && samePath(now.dir, dir);
+    if (nowSame) {
+      if (!(await flushSession())) return;
+    } else if (!(await projectTabs.stashForNew())) return;
     remember(dir, project);
-    runtime.onDisk = { dir, project };
-    hydrateLayouts(project);
-    resetWaveViewStore();
-    set({ project, dir, cellId: project.cells[0].id, past: [], future: [], selection: { parts: [], wires: [] }, sim: emptySim, traces: [], tool: { type: "select" }, modal: null, tutorial: false, saveState: "saved" });
-    setTclConsoleProject(consoleProjectKey(dir, project.name));
-    set((s) => ({ viewRequest: { n: s.viewRequest.n + 1 } }));
+    startSession(project, dir);
   },
 
   /** Show a project received from a live session. It has no folder until a copy is saved. */
   async openShared(project: Project) {
     if (!pdkOf(project)) throw new Error(`This session uses the PDK "${project.pdk.id}", which is not installed here.`);
-    await actions.closeProject();
-    hydrateLayouts(project);
-    resetWaveViewStore();
-    set({ project, dir: null, cellId: project.cells[0].id, past: [], future: [], selection: { parts: [], wires: [] }, sim: emptySim, traces: [], tool: { type: "select" }, modal: null, tutorial: false, saveState: "saved" });
-    setTclConsoleProject(consoleProjectKey(null, project.name));
-    set((s) => ({ viewRequest: { n: s.viewRequest.n + 1 } }));
+    if (!(await projectTabs.stashForNew())) return;
+    startSession(project, null);
   },
 
   /** Write the project into a folder of one's own and keep saving there. */
@@ -136,60 +137,12 @@ export const projectActions = {
     set({ backstage: page, modal: null });
   },
 
+  /**
+   * Closes the shown project's tab after writing its unsaved edits: the next tab's project is
+   * shown, or the start screen when it was the last.
+   */
   async closeProject(): Promise<void> {
-    const hadTimer = runtime.saveTimer !== null;
-    if (runtime.saveTimer) {
-      clearTimeout(runtime.saveTimer);
-      runtime.saveTimer = null;
-    }
-    const epoch = runtime.projectEpoch;
-    const closing = get();
-    if (closing.project && closing.dir && (hadTimer || closing.saveState !== "saved" || runtime.activeSave)) {
-      if (hadTimer || closing.saveState !== "saved") {
-        await saveNow();
-      } else if (runtime.activeSave) {
-        await runtime.activeSave;
-      }
-      if (runtime.projectEpoch !== epoch) return;
-    }
-    if (runtime.saveTimer) {
-      clearTimeout(runtime.saveTimer);
-      runtime.saveTimer = null;
-    }
-    if (runtime.runTimer) {
-      clearTimeout(runtime.runTimer);
-      runtime.runTimer = null;
-    }
-    if (runtime.activeRun) {
-      runtime.activeRun.cancel();
-      runtime.activeRun = null;
-    }
-    runtime.projectEpoch++;
-    runtime.onDisk = null;
-    clearDerivedCache();
-    runtime.loading.clear();
-    resetLayoutStore();
-    resetWaveViewStore();
-    resetLayoutViews();
-    resetDigitalState();
-    set({
-      project: null,
-      dir: null,
-      cellId: "",
-      hierarchyStack: [],
-      past: [],
-      future: [],
-      lastMerge: null,
-      selection: { parts: [], wires: [] },
-      tool: { type: "select" },
-      tutorial: false,
-      sim: emptySim,
-      traces: [],
-      modal: null,
-      backstage: null,
-      saveState: "saved",
-    });
-    resetTclConsole();
+    await projectTabs.closeActive();
   },
 
   /**

@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "What the main window may do",
-  "windows": ["main"],
+  "description": "What the main window and the project windows may do",
+  "windows": ["main", "project-*"],
   "permissions": ["core:default", "core:window:allow-close", "core:window:allow-destroy", "dialog:default"]
 }

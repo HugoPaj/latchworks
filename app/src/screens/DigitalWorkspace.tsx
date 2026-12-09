@@ -18,7 +18,7 @@ import { useDigitalFlow, useDigitalRun, type DigitalDockTab, type DigitalRunStat
 import type { DigitalSettings } from "../../../core/model/types.ts";
 import "../ui/silicon.css";
 import { Icon, type IconName } from "../ui/Icon.tsx";
-import { useDrag } from "../ui/panels.ts";
+import { DockLayout, type DockPanelDefs } from "../ui/dock/DockLayout.tsx";
 import { PanelBoundary } from "../ui/ErrorBoundary.tsx";
 import { VerilogEditor } from "../ui/VerilogEditor.tsx";
 import { extractVerilogErrorLine } from "../model/verilog-highlight.ts";
@@ -51,36 +51,6 @@ const STATUS_ICON: Record<string, string> = { pass: "✓", fail: "✗", warn: "!
 /** The icon and short detail a file kind carries in the Browser-style Files tree. */
 const KIND_ICON: Record<string, IconName> = { verilog: "verilog", systemverilog: "verilog", header: "netlist", sdc: "setup" };
 const KIND_DETAIL: Record<string, string> = { verilog: "Verilog", systemverilog: "SV", header: "Header", sdc: "SDC" };
-
-// Panel sizes, kept per machine like the layout workspace's (double-click a splitter resets one).
-const SIZES = {
-  digitalLeft: { def: 248, min: 196, max: 420 },
-  digitalRight: { def: 440, min: 300, max: 900 },
-  digitalBottom: { def: 240, min: 140, max: 640 },
-} as const;
-type SizeKey = keyof typeof SIZES;
-const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, Math.round(v)));
-const readSize = (key: SizeKey) => {
-  const { def, min, max } = SIZES[key];
-  try {
-    const v = Number(localStorage.getItem(`latchworks.panel.${key}`));
-    return Number.isFinite(v) && v > 0 ? clamp(v, min, max) : def;
-  } catch {
-    return def;
-  }
-};
-function usePanelSize(key: SizeKey): [number, (v: number) => void] {
-  const [size, setSize] = useState(() => readSize(key));
-  const set = (v: number) => {
-    const { min, max } = SIZES[key];
-    const next = clamp(v, min, max);
-    setSize(next);
-    try {
-      localStorage.setItem(`latchworks.panel.${key}`, String(next));
-    } catch {}
-  };
-  return [size, set];
-}
 
 const flow = () => useDigitalFlow.getState();
 
@@ -118,12 +88,6 @@ export function DigitalWorkspace(_props: { onBack?: () => void }) {
   const leftOpen = useDigitalFlow((d) => d.leftOpen);
   const rightOpen = useDigitalFlow((d) => d.rightOpen);
   const bottomOpen = useDigitalFlow((d) => d.bottomOpen);
-  const [leftW, setLeftW] = usePanelSize("digitalLeft");
-  const [rightW, setRightW] = usePanelSize("digitalRight");
-  const [bottomH, setBottomH] = usePanelSize("digitalBottom");
-  const dragLeft = useDrag("x", () => leftW, setLeftW);
-  const dragRight = useDrag("x", () => rightW, setRightW, true);
-  const dragBottom = useDrag("y", () => bottomH, setBottomH, true);
 
   const offered = useMemo(() => (pdk ? Object.fromEntries(SHUTTLE_TEMPLATES.map((t) => [t.id, shuttleOffered(t, pdk)])) : {}), [pdk]);
 
@@ -271,76 +235,98 @@ export function DigitalWorkspace(_props: { onBack?: () => void }) {
   if (!pdk) return <div className="silicon"><div className="si-start"><p>Open a project to use the digital flow.</p></div></div>;
   const kind = rtlFileKind(rtl.activeFile);
   const errorLine = kind === "sdc" ? null : extractVerilogErrorLine(error, rtl.activeText);
+  const hidden = new Set<string>();
+  if (!leftOpen) hidden.add("digital-files");
+  if (!bottomOpen) hidden.add("digital-dock");
+  if (!rightOpen) hidden.add("digital-layout");
+  const panels: DockPanelDefs = {
+    "digital-files": {
+      render: () => (
+        <aside className="browser card dg-left" aria-label="Files and macros">
+          <PanelBoundary panel="digital-files" label="files">
+            <FilesPanel rtl={rtl} pdkId={pdk.id} onOpen={openFile} onFiles={setFiles} onTop={(top) => setDigital({ top: top || undefined }, "digital-top")} />
+          </PanelBoundary>
+        </aside>
+      ),
+      boundary: "digital-left",
+      popout: { width: 340, height: 680 },
+    },
+    "digital-editor": {
+      render: () => (
+        <main className="si-main card dg-code" aria-label="RTL editor">
+          <div className="card-head dg-code-head">
+            <b className="dg-file-title" title={`rtl/${rtl.activeFile}`}>{rtl.activeFile}</b>
+            <span className="tag" data-digital="file-kind">{kind ? RTL_KIND_LABEL[kind] : "Text"}</span>
+          </div>
+          <div className="si-inset si-rtl">
+            <VerilogEditor
+              key={rtl.activeFile}
+              className="si-rtl-editor"
+              value={rtl.activeText}
+              onChange={setFileText}
+              errorLine={errorLine}
+              errorText={error}
+              ariaLabel={`${rtl.activeFile} (${kind ? RTL_KIND_LABEL[kind] : "text"})`}
+              textareaProps={{ "data-digital": "source" }}
+            />
+            {error && (
+              <div className="note bad si-rtl-error" role="alert">
+                <Icon name="help" size={14} />
+                <span className="note-text">{errorLine ? `Line ${errorLine}: ` : ""}{error}</span>
+                <button className="icon small" title="Dismiss" aria-label="Dismiss the error" onClick={() => put({ error: null })}>
+                  <Icon name="close" size={12} />
+                </button>
+              </div>
+            )}
+          </div>
+        </main>
+      ),
+      boundary: "digital-code",
+    },
+    "digital-dock": {
+      render: () => (
+        <ResultsDock
+          pdk={pdk}
+          open
+          busy={busy}
+          run={run}
+          harden={harden}
+          importMacro={importMacro}
+          clockMHz={clockMHz}
+          templateName={template.name}
+          hardenIsPrimary={!(rightOpen && !view)}
+        />
+      ),
+      tabClass: "btab",
+      popout: { width: 1000, height: 520 },
+    },
+    "digital-layout": {
+      render: () => (
+        <aside className="si-right card dg-layout" aria-label="Silicon layout">
+          <PanelBoundary panel="digital-layout" label="layout">
+            <LayoutPanel pdk={pdk} view={view} busy={busy} run={run} cancel={cancel} harden={harden} />
+          </PanelBoundary>
+        </aside>
+      ),
+      boundary: "digital-right",
+      popout: { width: 760, height: 680 },
+    },
+  };
   return (
     <div className="silicon si-cards si-digital" data-digital="workspace">
-      <div className="si-body">
-        {leftOpen && (
-          <>
-            <aside className="browser card dg-left" style={{ width: leftW }} aria-label="Files and macros">
-              <PanelBoundary panel="digital-files" label="files">
-                <FilesPanel rtl={rtl} pdkId={pdk.id} onOpen={openFile} onFiles={setFiles} onTop={(top) => setDigital({ top: top || undefined }, "digital-top")} />
-              </PanelBoundary>
-            </aside>
-            <div className="splitter splitter-x" role="separator" aria-orientation="vertical" aria-label="Resize the files panel" {...dragLeft} onDoubleClick={() => setLeftW(SIZES.digitalLeft.def)} />
-          </>
-        )}
-        <div className="si-center dg-center">
-          <main className="si-main card dg-code" aria-label="RTL editor">
-            <div className="card-head dg-code-head">
-              <b className="dg-file-title" title={`rtl/${rtl.activeFile}`}>{rtl.activeFile}</b>
-              <span className="tag" data-digital="file-kind">{kind ? RTL_KIND_LABEL[kind] : "Text"}</span>
-            </div>
-            <div className="si-inset si-rtl">
-              <VerilogEditor
-                key={rtl.activeFile}
-                className="si-rtl-editor"
-                value={rtl.activeText}
-                onChange={setFileText}
-                errorLine={errorLine}
-                errorText={error}
-                ariaLabel={`${rtl.activeFile} (${kind ? RTL_KIND_LABEL[kind] : "text"})`}
-                textareaProps={{ "data-digital": "source" }}
-              />
-              {error && (
-                <div className="note bad si-rtl-error" role="alert">
-                  <Icon name="help" size={14} />
-                  <span className="note-text">{errorLine ? `Line ${errorLine}: ` : ""}{error}</span>
-                  <button className="icon small" title="Dismiss" aria-label="Dismiss the error" onClick={() => put({ error: null })}>
-                    <Icon name="close" size={12} />
-                  </button>
-                </div>
-              )}
-            </div>
-          </main>
-          {bottomOpen && <div className="splitter splitter-y" role="separator" aria-orientation="horizontal" aria-label="Resize the results" {...dragBottom} onDoubleClick={() => setBottomH(SIZES.digitalBottom.def)} />}
-          <ResultsDock
-            pdk={pdk}
-            open={bottomOpen}
-            height={bottomH}
-            drag={dragBottom}
-            busy={busy}
-            run={run}
-            harden={harden}
-            importMacro={importMacro}
-            clockMHz={clockMHz}
-            templateName={template.name}
-            hardenIsPrimary={!(rightOpen && !view)}
-          />
-        </div>
-        {rightOpen && (
-          <>
-            <div className="splitter splitter-x" role="separator" aria-orientation="vertical" aria-label="Resize the layout panel" {...dragRight} onDoubleClick={() => setRightW(SIZES.digitalRight.def)} />
-            <aside className="si-right card dg-layout" style={{ width: rightW }} aria-label="Silicon layout">
-              <PanelBoundary panel="digital-layout" label="layout">
-                <LayoutPanel pdk={pdk} view={view} busy={busy} run={run} cancel={cancel} harden={harden} />
-              </PanelBoundary>
-            </aside>
-          </>
-        )}
-      </div>
+      <DockLayout
+        ws="digital"
+        label="Digital workspace"
+        panels={panels}
+        hidden={hidden}
+        collapsed={bottomOpen ? undefined : COLLAPSED_DOCK}
+        onActivate={(id) => id === "digital-dock" && flow().setBottomOpen?.(true)}
+      />
     </div>
   );
 }
+
+const COLLAPSED_DOCK = new Set(["digital-dock"]);
 
 type SourcesMenuTarget =
   | { kind: "module"; module: string; file: string; isTop: boolean }
@@ -756,8 +742,6 @@ const DOCK_TABS: { id: DigitalDockTab; label: string; icon: IconName }[] = [
 function ResultsDock(props: {
   pdk: Pdk;
   open: boolean;
-  height: number;
-  drag: ReturnType<typeof useDrag>;
   busy: boolean;
   run: () => void;
   harden: () => void;
@@ -766,7 +750,7 @@ function ResultsDock(props: {
   templateName: string;
   hardenIsPrimary: boolean;
 }) {
-  const { pdk, open, height, drag } = props;
+  const { pdk, open } = props;
   const dockTab = useDigitalRun((s) => s.dockTab);
   const macro = useDigitalRun((s) => s.macro);
   const precheck = useDigitalRun((s) => s.precheck);
@@ -779,8 +763,8 @@ function ResultsDock(props: {
     flow().setBottomOpen?.(true);
   };
   return (
-    <div className="bottom card dg-dock" style={{ height: open ? height : 40 }} data-digital="dock">
-      <div className="bottom-bar" {...(open ? drag : {})}>
+    <div className="bottom card dg-dock" data-digital="dock">
+      <div className="bottom-bar">
         <div className="bottom-tabs" role="tablist" aria-label="Digital results">
           {DOCK_TABS.filter((t) => t.id !== "macro" || macro).map((t) => {
             const on = open && tab === t.id;

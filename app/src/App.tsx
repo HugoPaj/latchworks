@@ -4,7 +4,8 @@ import { Welcome } from "./screens/Welcome.tsx";
 import { FolderPicker } from "./ui/FolderPicker.tsx";
 import { PanelBoundary } from "./ui/ErrorBoundary.tsx";
 import { RecoveryPrompt } from "./ui/RecoveryPrompt.tsx";
-import { actions, useApp } from "./store.ts";
+import { actions, projectTabs, useApp } from "./store.ts";
+import { startWindowBus } from "./window-bus.ts";
 import { installDesktopLifecycle, openLaunchProject } from "./desktop-lifecycle.ts";
 import "./ui/ergonomics.css";
 
@@ -21,6 +22,25 @@ export function App() {
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
+  // Other Latchworks windows learn which projects this one shows, and can hand it one.
+  useEffect(() => {
+    let off: (() => void) | null = null;
+    let gone = false;
+    void startWindowBus({
+      describe: () => ({ title: document.title, projects: projectTabs.store.getState().tabs.map((t) => ({ dir: t.dir, name: t.name })) }),
+      subscribe: (fn) => projectTabs.store.subscribe(fn),
+      adopt: (dir) => actions.openProject(dir),
+      focus: () => void focusThisWindow(),
+    }).then((stop) => (gone ? stop() : (off = stop)));
+    return () => {
+      gone = true;
+      off?.();
+    };
+  }, []);
+  // The window's title names the project it shows (the OS window list, Alt+Tab).
+  useEffect(() => {
+    document.title = project ? `${project.name} — Latchworks` : "Latchworks";
+  }, [project?.name]);
   return (
     <>
       {project && <Editor />}
@@ -30,6 +50,20 @@ export function App() {
       {toast && <Toast text={toast} />}
     </>
   );
+}
+
+/** Brings this window to the front (another window handed it a project). */
+async function focusThisWindow() {
+  if ("__TAURI_INTERNALS__" in window) {
+    try {
+      const { getCurrentWindow } = await import("@tauri-apps/api/window");
+      await getCurrentWindow().setFocus();
+      return;
+    } catch {
+      /* fall through */
+    }
+  }
+  window.focus();
 }
 
 // The drawing areas a toast sits on: the layout canvas and the schematic sheet. The toast goes to

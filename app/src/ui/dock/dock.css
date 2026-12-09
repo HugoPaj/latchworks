@@ -1,0 +1,138 @@
+/* The docking workspace (ui/dock/DockLayout.tsx): splits, groups of tabbed panels, the drop
+   zones shown while a tab is dragged, and the ghost that follows the pointer. Colours and radii
+   are the app's tokens, so both themes follow. */
+
+.dock-root { position: relative; flex: 1; display: flex; min-width: 0; min-height: 0; }
+.dock-root > .dock-split, .dock-root > .dock-leaf { flex: 1; }
+.dock-split { display: flex; flex: 1; min-width: 0; min-height: 0; }
+.dock-horizontal { flex-direction: row; }
+.dock-vertical { flex-direction: column; }
+.dock-child { display: flex; min-width: 0; min-height: 0; position: relative; }
+.dock-gap-x { width: 8px; flex: none; }
+.dock-gap-y { height: 8px; flex: none; }
+.dock-empty { margin: auto; color: var(--ink-dim); font-size: 12.5px; text-align: center; max-width: 360px; }
+
+/* A group: a card with its tab bar over the panel. */
+.dock-leaf { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; container: dock-leaf / inline-size; }
+.dock-leaf.collapsed { flex: none; }
+.dock-head { display: flex; align-items: center; gap: 2px; height: 34px; padding: 0 4px 0 4px; flex: none; overflow: hidden; cursor: default; }
+.dock-head.bottom-bar { height: 34px; cursor: default; padding: 0 4px; }
+.dock-tabs { display: flex; align-items: center; gap: 2px; min-width: 0; overflow: hidden; }
+.dock-tab {
+  display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 9px; flex: none; border-radius: 7px;
+  color: var(--ink-dim); font-weight: 550; font-size: 12.5px; white-space: nowrap; border: 1px solid transparent; touch-action: none;
+}
+.dock-tab:hover { color: var(--ink); background: var(--hover); }
+.dock-tab.on { color: var(--ink); background: var(--raised); border-color: var(--line); box-shadow: var(--raised-shadow); }
+.dock-tab.dragging { opacity: 0.45; }
+.dock-tab-ghost {
+  pointer-events: none;
+  border: 1px dashed color-mix(in srgb, var(--ink) 36%, transparent);
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  color: var(--ink);
+}
+.dock-tab .ico { flex: none; }
+.dock-leaf:not(.collapsed) .dock-tabs:has(> .dock-tab:only-child) .dock-tab.on { background: none; border-color: transparent; box-shadow: none; }
+.dock-head-end { display: flex; align-items: center; gap: 2px; flex: none; }
+.dock-pop { opacity: 0.55; transition: opacity 0.12s; }
+.dock-leaf:hover .dock-pop, .dock-pop:focus-visible { opacity: 1; }
+
+.dock-leaf-body {
+  flex: 1; min-height: 0; min-width: 0; display: flex; position: relative; overflow: hidden;
+  margin: 0 3px 3px; background: var(--panel); border: 1px solid var(--line); border-radius: 9px;
+  container-type: inline-size;
+}
+.dock-leaf.headless .dock-leaf-body { margin: 0; border: 0; border-radius: inherit; background: transparent; }
+
+/* The Schematic pane's cell tabs sit directly in its 34px shell header, aligning with Browser/Waveforms. */
+.dock-sheet { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.sheet-head { display: flex; align-items: center; gap: 4px; height: 34px; padding: 0 5px; flex: none; min-width: 0; overflow: hidden; }
+.sheet-cell-tabs { padding: 0; gap: 2px; }
+.sheet-cell-tabs .tab { height: 26px; border-radius: 7px; font-size: 12.5px; }
+.sheet-cell-tabs .tab-name { display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; height: 100%; }
+.sheet-cell-tabs .tab.closable .tab-name { padding-right: 4px; }
+.sheet-cell-tabs .tab-rename { height: 24px; padding: 0 8px; border-radius: 7px; font-size: 12.5px; }
+.sheet-head .icon.small { width: 24px; height: 24px; }
+.dock-leaf.headless .sheet-head + .sheet-stage:not(.split-panes) { margin: 0 3px 3px; border: 1px solid var(--line); border-radius: 9px; }
+.dock-leaf.headless .sheet-head + .sheet-stage.split-panes { padding: 0 3px 3px; }
+.dock-leaf:not(.headless) .sheet-head { border-bottom: 1px solid var(--line); background: var(--shell); }
+
+/* A panel's own element, moved between groups as a whole so its state survives the move. */
+.dock-host { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative; }
+.dock-host > * { flex: 1 1 auto; min-width: 0; min-height: 0; }
+/* The group is the card: panels drawn as cards of their own lose their frame and fixed width. */
+.dock-leaf-body > .dock-host > .card, .dock-leaf-body > .dock-host > .si-main, .dock-leaf-body > .dock-host > .si-console {
+  border: 0; box-shadow: none; border-radius: 0; background: transparent; width: auto !important; height: auto !important; padding: 0;
+}
+.dock-leaf.headless > .dock-leaf-body > .dock-host > .card, .dock-leaf.headless > .dock-leaf-body > .dock-host > .si-main { border-radius: inherit; }
+.dock-host > .browser > .card-head { display: none; }
+.dock-host > .browser > .browser-search { margin: 8px 8px 4px; }
+.dock-host > .si-left > .card-head > b:first-child { display: none; }
+.dock-host > .si-left > .card-head { padding-top: 6px; padding-bottom: 6px; justify-content: flex-end; }
+.dock-host > .si-left > .card-head:empty { display: none; }
+.dock-host > .bottom-body { margin: 0; border: 0; border-radius: 0; }
+.dock-host .wave-empty { padding: 12px 20px; }
+
+/* ---------- dragging ---------- */
+body.dock-dragging, body.dock-dragging * { cursor: grabbing !important; user-select: none; }
+.dock-drop {
+  position: fixed; z-index: 60; pointer-events: none;
+  transition: left 0.09s ease-out, top 0.09s ease-out, width 0.09s ease-out, height 0.09s ease-out;
+}
+/* Whole-card highlight: crisp neutral gray border around the target card (no blur; ghost tab appears in its header). */
+.dock-drop-center {
+  border-radius: var(--radius-lg);
+  border: 1.5px solid color-mix(in srgb, var(--ink) 34%, transparent);
+  background: transparent;
+}
+/* Edge insertion bar: a crisp neutral gray bar along the edge with a soft neutral fade. */
+.dock-drop-edge { border-radius: var(--radius-lg); overflow: hidden; }
+.dock-drop-edge::after {
+  content: ""; position: absolute; border-radius: 999px;
+  background: color-mix(in srgb, var(--ink) 45%, transparent);
+}
+.dock-drop-edge-bottom { background: linear-gradient(to top, color-mix(in srgb, var(--ink) 9%, transparent), transparent); }
+.dock-drop-edge-bottom::after { left: 8px; right: 8px; bottom: 0; height: 4px; }
+.dock-drop-edge-top { background: linear-gradient(to bottom, color-mix(in srgb, var(--ink) 9%, transparent), transparent); }
+.dock-drop-edge-top::after { left: 8px; right: 8px; top: 0; height: 4px; }
+.dock-drop-edge-left { background: linear-gradient(to right, color-mix(in srgb, var(--ink) 9%, transparent), transparent); }
+.dock-drop-edge-left::after { top: 8px; bottom: 8px; left: 0; width: 4px; }
+.dock-drop-edge-right { background: linear-gradient(to left, color-mix(in srgb, var(--ink) 9%, transparent), transparent); }
+.dock-drop-edge-right::after { top: 8px; bottom: 8px; right: 0; width: 4px; }
+.dock-ghost {
+  position: fixed; z-index: 70; pointer-events: none; display: flex; align-items: center; gap: 6px; padding: 5px 10px;
+  border-radius: 8px; background: var(--raised); color: var(--ink); border: 1px solid var(--line-strong);
+  box-shadow: var(--shadow); font-size: 12px; font-weight: 550; white-space: nowrap;
+}
+.dock-ghost-hint { color: var(--ink-dim); font-weight: 450; padding-left: 4px; border-left: 1px solid var(--line); }
+.dock-ghost.popout { background: var(--btn); color: var(--btn-ink); border-color: var(--btn-edge); }
+.dock-ghost.popout .dock-ghost-hint { color: inherit; opacity: 0.85; border-left-color: color-mix(in srgb, currentColor 30%, transparent); }
+
+.dock-popout-fill { display: flex; flex-direction: column; height: 100%; min-height: 0; container-type: inline-size; }
+.dock-popout-fill > * { flex: 1; min-height: 0; }
+.dock-popout-fill > .card { border: 0; box-shadow: none; border-radius: 0; width: auto !important; }
+
+/* ---------- panels in any place ----------
+   A panel can be docked anywhere, so it lays itself out by the width it is given. */
+@container dock-leaf (max-width: 320px) {
+  .dock-tab:not(.on) .dock-tab-label { display: none; }
+  .dock-tab { padding: 0 7px; }
+}
+@container (max-width: 640px) {
+  .dock-host .wave-side { padding: 8px 10px; }
+  .dock-host .wave-bar { flex-wrap: wrap; }
+  .dock-host .wave-toolbar { flex-wrap: wrap; }
+}
+@container (min-width: 640px) {
+  .dock-host > .browser .browser-search { max-width: 320px; }
+  .dock-host > .browser .tree { column-width: 220px; column-gap: 18px; }
+  .dock-host > .browser .tree > * { break-inside: avoid; }
+}
+@container (min-width: 680px) {
+  .dock-host > .inspector .props-body { column-width: 290px; column-gap: 20px; }
+  .dock-host > .inspector .props-body > * { break-inside: avoid; }
+}
+@container (max-width: 420px) {
+  .dock-host .dg-cols { grid-template-columns: minmax(0, 1fr) !important; }
+  .dock-host .si-toolbar { flex-wrap: wrap; row-gap: 4px; }
+}

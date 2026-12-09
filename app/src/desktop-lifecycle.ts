@@ -231,12 +231,20 @@ export const resetTclConsole = () => tclConsole.reset();
 
 const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
-/** Opens the project folder the app was started with (`latchworks <folder>`), once, after boot. */
+let launchStarted = false;
+
+/**
+ * Opens the project the window was started with, once, after boot: the `?project=<folder>` of a
+ * window opened for a project (a tab torn off into a window of its own), else the folder given on
+ * the command line (`latchworks <folder>`).
+ */
 export async function openLaunchProject(): Promise<void> {
-  const [{ takeLaunchProject }, { actions }] = await Promise.all([import("./bridge.ts"), import("./store.ts")]);
-  let dir: string | null = null;
+  if (launchStarted) return;
+  launchStarted = true;
+  const [{ takeLaunchProject, projectFromUrl }, { actions }] = await Promise.all([import("./bridge.ts"), import("./store.ts")]);
+  let dir: string | null = typeof window !== "undefined" ? projectFromUrl(window.location.search) : null;
   try {
-    dir = await takeLaunchProject();
+    dir ??= await takeLaunchProject();
   } catch {
     return;
   }
@@ -248,17 +256,31 @@ export async function openLaunchProject(): Promise<void> {
   }
 }
 
+/**
+ * The shown project's guard input, with the other tabs' projects folded in: one whose last save
+ * failed, or one from a live session without a folder, keeps the window open too.
+ */
+export function guardWithOtherTabs(base: CloseGuardInput, tabs: readonly { dir: string | null; saveState: CloseGuardInput["saveState"]; name: string }[], activeDir: string | null): CloseGuardInput {
+  const others = tabs.filter((t) => !(t.dir && activeDir && t.dir === activeDir));
+  const failed = others.find((t) => t.dir && t.saveState !== "saved");
+  const noDir = others.find((t) => !t.dir);
+  if (!base.hasProject && others.length) base = { ...base, hasProject: true, hasDir: true, saveState: "saved" };
+  if (failed && base.saveState === "saved") base = { ...base, saveState: "error", dir: failed.dir };
+  if (noDir && base.hasDir) base = { ...base, hasDir: false };
+  return base;
+}
+
 async function guardInput(): Promise<CloseGuardInput> {
-  const [{ useApp }, { useJobs }, { isActive }] = await Promise.all([import("./store.ts"), import("./jobs-store.ts"), import("./model/jobs.ts")]);
+  const [{ useApp, projectTabs }, { useJobs }, { isActive }] = await Promise.all([import("./store.ts"), import("./jobs-store.ts"), import("./model/jobs.ts")]);
   const s = useApp.getState();
-  return {
+  return guardWithOtherTabs({
     hasProject: !!s.project,
     hasDir: !!s.dir,
     dir: s.dir,
     saveState: s.saveState,
     activeJobLabels: useJobs.getState().jobs.filter(isActive).map((j) => j.label),
     simRunning: s.sim.status === "running",
-  };
+  }, projectTabs.store.getState().tabs.filter((t) => t.id !== projectTabs.store.getState().activeTabId), s.dir);
 }
 
 /** Writes unsaved changes to the project folder, giving up after a while so closing never hangs. */
@@ -444,12 +466,13 @@ function appSnapshot(): CloseGuardInput | null {
   if (!storeRef) return null;
   const s = storeRef.useApp.getState();
   const jobs = jobsRef?.useJobs.getState().jobs ?? [];
-  return {
+  const tabs = storeRef.projectTabs.store.getState();
+  return guardWithOtherTabs({
     hasProject: !!s.project,
     hasDir: !!s.dir,
     dir: s.dir,
     saveState: s.saveState,
     activeJobLabels: jobs.filter((j) => j.status === "queued" || j.status === "running").map((j) => j.label),
     simRunning: s.sim.status === "running",
-  };
+  }, tabs.tabs.filter((t) => t.id !== tabs.activeTabId), s.dir);
 }

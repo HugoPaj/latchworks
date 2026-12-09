@@ -22,6 +22,8 @@ import { pexTools } from "./model/pex-tools.ts";
 import { toggleSplitLayout } from "./model/crossprobe.ts";
 import { useDigitalFlow } from "./ui/digital-bridge.ts";
 import { panelActions, usePanels } from "./ui/panels.ts";
+import { resetDockLayout } from "./ui/dock/dock-commands.ts";
+import { projectTabs } from "./store.ts";
 import { pickGdsFile } from "./ui/gds-import-pick.ts";
 import { reviewProposal, startComment, toggleDock, useDock } from "./ui/ReviewDock.tsx";
 import { review, useCollab } from "./collab/session.ts";
@@ -441,6 +443,11 @@ export const commands: Command[] = [
   { id: "panel-left", group: "View", label: "Show / hide the left panel", short: "Left panel", icon: "panelLeft", hint: "Browser in the schematic, layers in the layout, files in the digital workspace", keys: "Ctrl+B", match: (e) => (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "b", run: () => togglePanel("left") },
   { id: "panel-bottom", group: "View", label: "Show / hide the bottom panel", short: "Bottom panel", icon: "panelBottom", hint: "Results in the schematic and the digital workspace, the Tcl console in the layout", keys: "Ctrl+J", match: (e) => (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "j", run: () => togglePanel("bottom") },
   { id: "panel-right", group: "View", label: "Show / hide the right panel", short: "Right panel", icon: "panelRight", hint: "Properties in the schematic, Inspect, Verify, PEX and Export in the layout, the silicon layout in the digital workspace", keys: "Ctrl+Shift+B", match: (e) => (e.ctrlKey || e.metaKey) && !e.altKey && e.shiftKey && e.key.toLowerCase() === "b", run: () => togglePanel("right") },
+  { id: "reset-layout", group: "View", label: "Reset layout", short: "Reset layout", icon: "restore", hint: "Put this workspace's panels back where they started and dock every popped-out panel", run: resetDockLayout },
+  { id: "next-project", group: "View", label: "Next project tab", keys: "Ctrl+PageDown", match: (e) => (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key === "PageDown", run: () => void projectTabs.cycle(1) },
+  { id: "prev-project", group: "View", label: "Previous project tab", keys: "Ctrl+PageUp", match: (e) => (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key === "PageUp", run: () => void projectTabs.cycle(-1) },
+  { id: "new-project-tab", group: "File", label: "Open another project in a new tab", run: () => actions.showBackstage("start") },
+  { id: "project-new-window", group: "File", label: "Move this project to a new window", hint: "Open the project in a window of its own (also: drag its tab down out of the tab strip)", run: () => void projectTabs.detachActive() },
   { id: "theme", group: "View", label: "Switch light / dark theme", short: "Theme", icon: "theme", hint: "Toggle between light and dark appearance", run: () => actions.setTheme(useApp.getState().theme === "dark" ? "light" : "dark") },
   { id: "annotate-off", group: "View", label: "Operating point beside devices: off", icon: "opPoint", run: () => opActions.setMode("off") },
   { id: "annotate-region", group: "View", label: "Operating point beside devices: region only", icon: "opPoint", run: () => opActions.setMode("region") },

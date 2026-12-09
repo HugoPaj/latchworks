@@ -759,3 +759,74 @@ export async function readDroppedFile(path: string): Promise<Uint8Array | null> 
   const data = await invoke<ArrayBuffer | number[]>("read_dropped_file", { path });
   return data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data);
 }
+
+// ---------- project windows ----------
+
+export interface ProjectWindowOptions {
+  dir: string;
+  title?: string;
+  /** Where the window goes (screen px, its top-left corner near the drop point). */
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+}
+
+/** The query parameter a window is told which project to open with (`index.html?project=<folder>`). */
+export const PROJECT_PARAM = "project";
+
+/** `base` (a page URL) asking for the project in `dir`; other query parameters and the hash are dropped. */
+export function projectWindowUrl(base: string, dir: string): string {
+  const u = new URL(base);
+  u.search = "";
+  u.hash = "";
+  u.searchParams.set(PROJECT_PARAM, dir);
+  return u.toString();
+}
+
+/** The project folder a window's URL asks for (`?project=`), or null. */
+export function projectFromUrl(search: string): string | null {
+  try {
+    const dir = new URLSearchParams(search).get(PROJECT_PARAM);
+    return dir && dir.trim() ? dir : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Opens a project in a window of its own, a peer of this one: in the desktop app a new app
+ * window (`open_project_window`), in a browser a new browser window on the same page. False when
+ * it could not be opened (a pop-up blocker).
+ */
+export async function openProjectWindow(opts: ProjectWindowOptions): Promise<boolean> {
+  const width = Math.round(opts.width ?? (typeof window !== "undefined" ? Math.max(980, window.outerWidth) : 1360));
+  const height = Math.round(opts.height ?? (typeof window !== "undefined" ? Math.max(640, window.outerHeight) : 860));
+  // The drop point is where the pointer let go: the window's title bar goes under it.
+  const x = Number.isFinite(opts.x) ? Math.round((opts.x as number) - Math.min(200, width / 4)) : undefined;
+  const y = Number.isFinite(opts.y) ? Math.round((opts.y as number) - 16) : undefined;
+  if (isTauri) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("open_project_window", { dir: opts.dir, title: opts.title ?? null, x: x ?? null, y: y ?? null, width, height });
+    return true;
+  }
+  if (typeof window === "undefined") return false;
+  const pos = x !== undefined && y !== undefined ? `,left=${x},top=${y}` : "";
+  const name = `lw-project-${Math.random().toString(36).slice(2, 10)}`;
+  const child = window.open(projectWindowUrl(window.location.href, opts.dir), name, `popup=yes,resizable=yes,width=${width},height=${height}${pos}`);
+  return !!child;
+}
+
+/** The desktop app's windows that show projects (labels), for handing a tab to another window. */
+export async function listProjectWindows(): Promise<string[]> {
+  if (!isTauri) return [];
+  const { invoke } = await import("@tauri-apps/api/core");
+  return (await invoke<string[]>("list_project_windows")) ?? [];
+}
+
+/** Brings one of the desktop app's windows to the front. */
+export async function focusProjectWindow(label: string): Promise<void> {
+  if (!isTauri) return;
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("focus_project_window", { label });
+}

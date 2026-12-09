@@ -10,7 +10,7 @@ import * as Y from "yjs";
 import { create } from "zustand";
 import { backend, type AgentLinkBackend, type AgentLinkEvent } from "../bridge.ts";
 import type { Project } from "../../../core/model/types.ts";
-import { actions, adoptShared, readPref, saveProjectNow, setOutsideChangeHandler, setSharedHooks, useApp, writePref } from "../store.ts";
+import { actions, adoptShared, onProjectTabSwitch, readPref, saveProjectNow, setOutsideChangeHandler, setSharedHooks, useApp, writePref } from "../store.ts";
 import { AgentHub, describeEdit, mergeProjects, samePath } from "./agent-link.ts";
 import { ReviewGate } from "./review.ts";
 import { Connection, type LinkStatus } from "./connection.ts";
@@ -318,6 +318,15 @@ export const collab = {
     live?.awareness.setLocalStateField("name", name || "Guest");
   },
 };
+
+// A live session's hooks act on the project on screen: another project tab ends it first. Agents
+// on this computer reconnect when their project is shown again (the MCP server keeps looking).
+onProjectTabSwitch(() => {
+  if (!live?.shown) return;
+  const shared = !!live.connection;
+  teardown();
+  actions.toast(shared ? "The live session ended because another project tab is shown. Share the project again from its tab to continue." : "AI agents were disconnected from this project while another tab is shown; they reconnect when it is shown again.");
+});
 
 /** Leave the remote relay session. Local AI agent connections stay active; if none exist, tears down the whole session. */
 function leave() {

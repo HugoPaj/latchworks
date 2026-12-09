@@ -42,6 +42,17 @@ export const runtime = {
   shared: null as SharedHooks | null,
 };
 
+/**
+ * Called before the window shows another project tab (or opens a project in a new one) while the
+ * open project stays open in its tab. A live session ends there (collab/session.ts): its hooks
+ * act on whatever project is shown.
+ */
+export const tabSwitchHooks = new Set<() => void>();
+export function onProjectTabSwitch(fn: () => void): () => void {
+  tabSwitchHooks.add(fn);
+  return () => void tabSwitchHooks.delete(fn);
+}
+
 // ---------- recent projects ----------
 
 export interface Recent {
