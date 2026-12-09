@@ -227,6 +227,22 @@ export function buildLanes(set: ResultSet, traces: string[], stacked: boolean, r
   return units.map((unit) => ({ title: unit === "dBc/Hz" ? "Phase noise" : "", unit, log: logFor(unit), curves: curves.filter((c) => c.unit === unit) }));
 }
 
+/**
+ * Overlay view with some signals moved to a lane of their own (the legend row's "Own lane"):
+ * each such signal leaves its shared lane and gets one after it, titled with its name.
+ */
+export function splitOwnLanes(lanes: Lane[], own: (c: Curve) => boolean): Lane[] {
+  const out: Lane[] = [];
+  for (const lane of lanes) {
+    const kept = lane.curves.filter((c) => !own(c));
+    if (kept.length) out.push(kept.length === lane.curves.length ? lane : { ...lane, curves: kept });
+    const bySignal = new Map<number, Curve[]>();
+    for (const c of lane.curves) if (own(c)) bySignal.set(c.signal, [...(bySignal.get(c.signal) ?? []), c]);
+    for (const list of bySignal.values()) out.push({ ...lane, title: list[0].label, curves: list });
+  }
+  return out;
+}
+
 /** Builds FFT spectrum lanes and spectral metrics (THD, SNR, SNDR, SFDR, ENOB) from transient lanes. */
 export function buildFftView(
   lanes: Lane[],

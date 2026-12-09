@@ -72,6 +72,10 @@ export const viewActions = {
   setAllLayersVisible(on: boolean) {
     set({ visible: Object.fromEntries(LAYERS.map((l) => [l.name, on])) as Record<LayerName, boolean> });
   },
+  /** Shows one layer alone (it becomes the drawing layer too). */
+  showOnlyLayer(layer: LayerName) {
+    set({ visible: { ...(Object.fromEntries(LAYERS.map((l) => [l.name, false])) as Record<LayerName, boolean>), [layer]: true } });
+  },
   setShowRatsnest(on: boolean) {
     set({ showRatsnest: on, showFlightlines: on });
   },

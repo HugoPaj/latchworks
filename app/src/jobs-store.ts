@@ -69,6 +69,13 @@ export function cancelAll() {
   for (const j of get().jobs) if (isActive(j)) cancelJob(j.id);
 }
 
+/** Removes one finished job from the list (a running one is cancelled first). */
+export function removeJob(id: string) {
+  const job = get().jobs.find((j) => j.id === id);
+  if (!job || isActive(job)) return;
+  set({ jobs: get().jobs.filter((j) => j.id !== id) });
+}
+
 export function clearDone() {
   set({ jobs: clearFinished(get().jobs) });
 }

@@ -3,6 +3,7 @@
 import type { LayoutCell, LayoutConstraint } from "../layout.ts";
 import type { MonteCarloMode } from "../pdk.ts";
 import type { ProjectMacroRecord } from "../digital-macro.ts";
+import type { DrcWaiver } from "../drc-waivers.ts";
 
 /** A voltage: a number, or "the PDK's supply" (so a circuit survives a PDK change). */
 export type Volt = number | { supply: string };
@@ -460,6 +461,8 @@ export interface Cell {
   layout?: LayoutCell;
   /** Layout intent: matched groups (modgens), symmetry, net and per-device constraints (core/layout-constraints.ts). */
   layoutConstraints?: LayoutConstraint[];
+  /** DRC findings accepted as they are (core/drc-waivers.ts): left out of the counts, listed apart. */
+  drcWaivers?: DrcWaiver[];
 }
 
 /** A named set of analyses and specs of a cell (model/testbenches.ts). */

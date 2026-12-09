@@ -872,9 +872,66 @@ fn track_window(w: &tauri::Window, event: &tauri::WindowEvent) {
                     let _ = atomic_write_bytes(&file, text.as_bytes());
                 }
             }
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                for (label, win) in w.app_handle().webview_windows() {
+                    if label.starts_with("popout-") {
+                        let _ = win.close();
+                    }
+                }
+            }
         }
         _ => {}
     }
+}
+
+/// Only blank pop-out windows created by the UI (`PopoutWindow.tsx`) may open via `window.open`.
+fn allow_popout_url(url: &tauri::Url) -> bool {
+    url.as_str() == "about:blank"
+}
+
+/// Builds the main window from `tauri.conf.json` with a `window.open` handler so pop-out panels
+/// (layout, results, review dock, floating tools) open in real OS windows across all platforms.
+fn create_main_window(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let config = app
+        .config()
+        .app
+        .windows
+        .first()
+        .cloned()
+        .ok_or("missing main window config")?;
+    let handle = app.handle().clone();
+    tauri::WebviewWindowBuilder::from_config(app, &config)?
+        .on_new_window(move |url, features| {
+            if !allow_popout_url(&url) {
+                return tauri::webview::NewWindowResponse::Deny;
+            }
+            static NEXT_POPOUT: std::sync::atomic::AtomicU64 =
+                std::sync::atomic::AtomicU64::new(1);
+            let label = format!(
+                "popout-{}",
+                NEXT_POPOUT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            );
+            let Ok(blank) = "about:blank".parse() else {
+                return tauri::webview::NewWindowResponse::Deny;
+            };
+            let builder = tauri::WebviewWindowBuilder::new(
+                &handle,
+                label,
+                tauri::WebviewUrl::External(blank),
+            )
+            .title("Latchworks")
+            .inner_size(1100.0, 760.0)
+            .window_features(features)
+            .on_document_title_changed(|window, title| {
+                let _ = window.set_title(&title);
+            });
+            match builder.build() {
+                Ok(window) => tauri::webview::NewWindowResponse::Create { window },
+                Err(_) => tauri::webview::NewWindowResponse::Deny,
+            }
+        })
+        .build()?;
+    Ok(())
 }
 
 /// Puts the main window back where it was last closed, when that place is still on a screen.
@@ -962,6 +1019,7 @@ fn main() {
         .manage(LaunchProject(std::sync::Mutex::new(launch)))
         .setup(|app| {
             app.manage(agent_link::start(app.handle()));
+            create_main_window(app)?;
             restore_window(app);
             Ok(())
         })
@@ -1220,5 +1278,13 @@ mod tests {
         assert_eq!(entries, vec!["project.json".to_string()]);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_about_blank_is_allowed_for_popout_windows() {
+        assert!(allow_popout_url(&"about:blank".parse().unwrap()));
+        assert!(!allow_popout_url(&"https://example.com/".parse().unwrap()));
+        assert!(!allow_popout_url(&"file:///etc/passwd".parse().unwrap()));
+        assert!(!allow_popout_url(&"javascript:alert(1)".parse().unwrap()));
     }
 }

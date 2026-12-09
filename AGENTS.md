@@ -981,7 +981,7 @@ by concern: `mcp-core.ts` (types, `defTool`, shared helpers), one file per tool 
 `tools/list` order by `mcp-tools.ts`), `mcp-session.ts` (folder and memory stores, live sessions
 and the app link) and `mcp-rpc.ts` (JSON-RPC dispatch, resources, prompts, stdio). `edit_layout` edits stay in the server's
 in-memory session cache (for `render_view_svg`, `export_design`, and `build_tapeout_bundle`)
-and are not written back to project files.
+unless `save: true` writes the edited layout into the cell's file, as `patch_layout`'s does.
 
 - **Project folder**: `node tools/mcp-server.ts --project <dir>`. When the desktop app on this
   computer has that project open, the server attaches to it and edits it live (no relay, no

@@ -19,6 +19,9 @@ import { LayoutGl, type GlLayer } from "./layout-webgl.ts";
 import { emOverlay, heatGradient, impactOverlay, irOverlay, overlayHit, type Overlay } from "./layout-overlay.ts";
 import { pexTools, usePexTools, type OverlayMode } from "../model/pex-tools.ts";
 import { previewWarnings } from "../model/pex-budget-store.ts";
+import { splitWaived, useDrcWaivers } from "../model/drc-waivers-store.ts";
+import { ContextMenu, isMenuKey } from "../ui/ContextMenu.tsx";
+import { layoutMenuItems, type LayoutMenuTarget } from "./layout-menu.ts";
 import { layoutViewKey, layoutViews, layoutZoomHandled, restoreLayoutView } from "../model/wave-view-store.ts";
 import { ALL_LAYERS_VISIBLE, fitView, zoomBoxView, fmtUm, freshFindings, hudLines, manhattanPts, pickRouteTargetAt, pickShapeAt, routeSegmentsOf, snapPoint, stippleFor, toWorld, TOOL_HINT, type ActiveRoute, type DragState, type SnapTarget, type View } from "./layout-view.ts";
 
@@ -68,9 +71,9 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
   const [localRoute, setLocalRoute] = useState<ActiveRoute | null>(null);
   const activeRoute = extRoute !== undefined ? extRoute : localRoute;
   const setActiveRoute = setExtRoute ?? setLocalRoute;
-  const [ctxMenu, setCtxMenu] = useState<{ sx: number; sy: number; wx: number; wy: number; hasTarget: boolean; isRef: boolean } | null>(null);
+  /** The open context menu: where (viewport coordinates), the point in nm, and what was clicked. */
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; wx: number; wy: number; target: LayoutMenuTarget } | null>(null);
   const hints = usePanels((s) => s.hints);
-  const clipboard = useLayout((s) => s.clipboard);
 
   const storeVisible = useLayout((s) => s.visible);
   const storeTool = useLayout((s) => s.tool);
@@ -109,7 +112,9 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
   const theme = useApp((s) => s.theme);
   const visible = readOnly ? ALL_LAYERS_VISIBLE : storeVisible;
   const tool: LayoutTool = readOnly ? "select" : storeTool;
-  const drc = readOnly ? [] : storeDrc;
+  // Waived findings are listed apart in Verify and not marked on the canvas.
+  const waivers = useDrcWaivers();
+  const drc = useMemo(() => (readOnly ? [] : splitWaived(storeDrc, waivers).active), [readOnly, storeDrc, waivers]);
   const foundry = useMemo(() => (readOnly ? [] : freshFindings(signoff, layout)), [readOnly, signoff, layout]);
   // Heatmap overlay (IR drop, EM, parasitic impact) of the cell shown.
   const overlayMode = usePexTools((s) => s.overlay);
@@ -555,6 +560,88 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
     return drc.find((v) => x >= v.bbox.x1 - pad && x <= v.bbox.x2 + pad && y >= v.bbox.y1 - pad && y <= v.bbox.y2 + pad) ?? null;
   };
 
+  /** What a right-click at `w` (nm) acts on; selects it the way a left click would, unless it is already selected. */
+  const menuTargetAt = (w: { x: number; y: number }, scale: number): LayoutMenuTarget => {
+    if (!layout) return { kind: "empty" };
+    const net = (id: string | null | undefined) => (id ? netOfShape.get(id) ?? null : null);
+    if (readOnly) {
+      const shapeId = hitShape(w.x, w.y);
+      return shapeId ? { kind: "shape", id: shapeId, layer: layout.shapes.find((x) => x.id === shapeId)?.layer ?? "MET1", net: net(shapeId) } : { kind: "empty" };
+    }
+    const v = hitViolation(w.x, w.y);
+    if (v) return { kind: "drc", violation: v };
+    const pin = pinOrLabelAt(layout, w, 6 / scale);
+    if (pin) {
+      layoutActions.selectPin(pin);
+      return { kind: "pin", pin, net: (pin.kind === "pin" ? layout.pins[pin.index]?.net : layout.labels[pin.index]?.text) ?? null };
+    }
+    const shapeId = hitShape(w.x, w.y);
+    const dev = hitDevice(w.x, w.y);
+    const ref = !shapeId && !dev ? refAt(layout, w) : null;
+    const inSelection = (shapeId && selected.includes(shapeId)) || (dev && selectedInstance === dev.id) || (ref && selectedRefs.includes(ref.id));
+    const selCount = selected.length + selectedRefs.length + (selectedInstance && !selected.length ? 1 : 0);
+    if (inSelection && selCount > 1) {
+      const devs = new Set(selectionItems(layout, selected).filter((i) => i.kind === "instance").map((i) => i.id));
+      // Several shapes of one device are that device.
+      if (!(devs.size === 1 && !selectedRefs.length && selected.every((id) => layout.shapes.find((x) => x.id === id)?.device))) return { kind: "multi" };
+    }
+    if (ref) {
+      if (selectedRef !== ref.id) layoutActions.selectRef(ref.id);
+      return { kind: "ref", id: ref.id };
+    }
+    if (shapeId || dev) {
+      if (!inSelection) layoutActions.select(shapeId ? [shapeId] : [], dev?.id ?? undefined);
+      const shape = shapeId ? layout.shapes.find((x) => x.id === shapeId) : undefined;
+      if (dev && (!shape || shape.device === dev.id)) return { kind: "device", id: dev.id, net: net(shapeId) };
+      if (shape) return { kind: "shape", id: shape.id, layer: shape.layer, net: net(shape.id) };
+    }
+    return { kind: "empty" };
+  };
+
+  /** Shift+F10 or the Menu key: the menu of the selection, at the pointer when it is on the canvas. */
+  const openMenuFromKeys = () => {
+    const view = viewRef.current;
+    const c = canvas.current;
+    if (!view || !c || !layout) return;
+    const r = c.getBoundingClientRect();
+    const cur = cursorRef.current;
+    const sx = cur ? cur.x * view.scale + view.ox : r.width / 2;
+    const sy = cur ? view.oy - cur.y * view.scale : r.height / 2;
+    const w = toWorld(view, sx, sy);
+    const selCount = selected.length + selectedRefs.length;
+    const shape = selected.length === 1 ? layout.shapes.find((x) => x.id === selected[0]) : undefined;
+    const target: LayoutMenuTarget = readOnly
+      ? { kind: "empty" }
+      : selCount > 1
+        ? { kind: "multi" }
+        : selectedRef
+          ? { kind: "ref", id: selectedRef }
+          : selectedInstance
+            ? { kind: "device", id: selectedInstance, net: null }
+            : shape
+              ? { kind: "shape", id: shape.id, layer: shape.layer, net: netOfShape.get(shape.id) ?? null }
+              : selectedPin
+                ? { kind: "pin", pin: selectedPin, net: null }
+                : { kind: "empty" };
+    setCtxMenu({ x: r.left + sx, y: r.top + sy, wx: w.x, wy: w.y, target });
+  };
+  const openMenuRef = useRef(openMenuFromKeys);
+  openMenuRef.current = openMenuFromKeys;
+  useEffect(() => {
+    const win = ownWin();
+    const onKey = (e: KeyboardEvent) => {
+      if (!isMenuKey(e) || !wrap.current) return;
+      const active = win.document.activeElement as HTMLElement | null;
+      const typing = !!active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.tagName === "SELECT" || active.isContentEditable);
+      const focusedHere = !!active && (wrap.current.contains(active) || !!wrap.current.closest('[data-layout="workspace"]')?.contains(active));
+      if (typing || !(cursorRef.current || focusedHere)) return;
+      e.preventDefault();
+      openMenuRef.current();
+    };
+    win.addEventListener("keydown", onKey);
+    return () => win.removeEventListener("keydown", onKey);
+  }, [ownWin]);
+
   const commitActiveRoute = (route: ActiveRoute | null) => {
     if (!route || !layout) return;
     commitRouteInMode(route);
@@ -950,21 +1037,11 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
   const onUp = (e: React.MouseEvent) => {
     const drag = dragRef.current;
     if (!drag) return;
-    if (drag.kind === "pan" && drag.right && !drag.moved && !readOnly && layout) {
+    if (drag.kind === "pan" && drag.right && !drag.moved && layout) {
       viewRef.current = drag.ov;
       const { sx, sy } = point(e);
       const w = toWorld(drag.ov, sx, sy);
-      const shapeId = hitShape(w.x, w.y);
-      const dev = hitDevice(w.x, w.y);
-      const ref = !shapeId && !dev ? refAt(layout, w) : null;
-      if (ref) {
-        if (selectedRef !== ref.id) layoutActions.selectRef(ref.id);
-      } else if (shapeId || dev) {
-        if (!(shapeId && selected.includes(shapeId)) && !(dev && selectedInstance === dev.id)) {
-          layoutActions.select(shapeId ? [shapeId] : [], dev?.id ?? undefined);
-        }
-      }
-      setCtxMenu({ sx, sy, wx: w.x, wy: w.y, hasTarget: !!(shapeId || dev || ref), isRef: !!ref });
+      setCtxMenu({ x: e.clientX, y: e.clientY, wx: w.x, wy: w.y, target: menuTargetAt(w, drag.ov.scale) });
     } else if (drag.kind === "rect") layoutActions.addRect({ x1: drag.x, y1: drag.y, x2: drag.cx, y2: drag.cy });
     else if (drag.kind === "chop") {
       if (drag.x !== drag.cx && drag.y !== drag.cy) layoutActions.chop({ x1: drag.x, y1: drag.y, x2: drag.cx, y2: drag.cy });
@@ -1018,24 +1095,6 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
     scheduleDraw();
   };
 
-  useEffect(() => {
-    if (!ctxMenu) return;
-    const onWinDown = (e: MouseEvent) => {
-      if ((e.target as HTMLElement | null)?.closest(".ctx-menu")) return;
-      setCtxMenu(null);
-    };
-    const onWinKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setCtxMenu(null);
-    };
-    const win = ownWin();
-    win.addEventListener("mousedown", onWinDown);
-    win.addEventListener("keydown", onWinKey);
-    return () => {
-      win.removeEventListener("mousedown", onWinDown);
-      win.removeEventListener("keydown", onWinKey);
-    };
-  }, [ctxMenu, ownWin]);
-
   const drawOpts = useMemo<LayoutDrawOptions>(() => ({ viaFrom, viaTo, pathScale, arrayOpen: false, rows: 1, cols: 2, pitchX: 0, pitchY: 0 }), [viaFrom, viaTo, pathScale]);
 
   return (
@@ -1077,40 +1136,16 @@ export function LayoutCanvas({ layout, readOnly, activeRoute: extRoute, setActiv
       {!readOnly && hints && TOOL_HINT[tool] && <div className="si-route-hint" data-layout="tool-hint">{TOOL_HINT[tool]!(activeLayer, drawOpts)}</div>}
       <div ref={hudRef} className="si-hud" style={{ display: "none" }} data-layout="hud" />
       {!readOnly && layout && overlayMode !== "none" && <HeatLegend mode={overlayMode} overlay={overlay} />}
-      {ctxMenu && (
-        <div
-          className="ctx-menu"
-          role="menu"
-          data-layout="ctx-menu"
-          style={{
-            left: Math.max(4, Math.min(ctxMenu.sx, size.w - 190)),
-            top: Math.max(4, Math.min(ctxMenu.sy, size.h - 260)),
-          }}
-          onMouseDown={(e) => e.stopPropagation()}
-        >
-          {ctxMenu.hasTarget ? (
-            <>
-              <button role="menuitem" onClick={() => { setCtxMenu(null); layoutXlActions.toggleInspector(true); }}><span>Inspect</span><kbd>Q</kbd></button>
-              <button role="menuitem" onClick={() => { setCtxMenu(null); layoutActions.rotateInstance(); }}><span>Rotate</span><kbd>R</kbd></button>
-              <button role="menuitem" onClick={() => { setCtxMenu(null); layoutActions.flipInstance(undefined, "x"); }}><span>Flip H</span><kbd>H</kbd></button>
-              <button role="menuitem" onClick={() => { setCtxMenu(null); layoutActions.flipInstance(undefined, "y"); }}><span>Flip V</span><kbd>Shift+H</kbd></button>
-              {ctxMenu.isRef && <button role="menuitem" onClick={() => { setCtxMenu(null); layoutActions.descend(); }}><span>Descend</span><kbd>X</kbd></button>}
-              <button role="menuitem" onClick={() => { setCtxMenu(null); layoutActions.markNetAt({ x: ctxMenu.wx, y: ctxMenu.wy }, false); }}><span>Mark Net</span></button>
-              <hr />
-              <button role="menuitem" onClick={() => { setCtxMenu(null); layoutActions.duplicateSelection(); }}><span>Duplicate</span><kbd>Ctrl+D</kbd></button>
-              <button role="menuitem" className="danger" onClick={() => { setCtxMenu(null); layoutActions.deleteSelected(); }}><span>Delete</span><kbd>Del</kbd></button>
-            </>
-          ) : (
-            <>
-              <button role="menuitem" onClick={() => { setCtxMenu(null); layoutActions.setTool("route"); }}><span>Route</span><kbd>W</kbd></button>
-              <button role="menuitem" onClick={() => { setCtxMenu(null); layoutActions.setTool("select"); }}><span>Select</span><kbd>V</kbd></button>
-              <button role="menuitem" onClick={() => { setCtxMenu(null); layoutActions.zoomTo(); }}><span>Fit</span><kbd>F</kbd></button>
-              {clipboard && <button role="menuitem" onClick={() => { const at = { x: ctxMenu.wx, y: ctxMenu.wy }; setCtxMenu(null); layoutActions.paste(at); }}><span>Paste</span><kbd>Ctrl+V</kbd></button>}
-              <hr />
-              <button role="menuitem" onClick={() => { setCtxMenu(null); layoutActions.setShowRatsnest(!showRatsnest); }}><span>Toggle Ratsnest</span></button>
-            </>
-          )}
-        </div>
+      {ctxMenu && layout && (
+        <ContextMenu
+          x={ctxMenu.x}
+          y={ctxMenu.y}
+          label="Layout"
+          data={{ "data-layout": "ctx-menu", "data-target": ctxMenu.target.kind }}
+          doc={wrap.current?.ownerDocument}
+          items={layoutMenuItems(ctxMenu.target, { layout, at: { x: ctxMenu.wx, y: ctxMenu.wy }, readOnly: !!readOnly })}
+          onClose={() => setCtxMenu(null)}
+        />
       )}
     </div>
   );

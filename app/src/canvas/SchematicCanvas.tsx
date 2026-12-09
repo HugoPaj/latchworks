@@ -1,7 +1,7 @@
 // The schematic sheet: Canvas2D rendering and all pointer interaction.
 // It draws straight from the store, outside React's render cycle, so editing stays smooth.
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { busWidth, isBusName } from "../../../core/bus.ts";
 import type { Net } from "../../../core/model/connectivity.ts";
 import { junctions } from "../../../core/model/connectivity.ts";
@@ -32,6 +32,9 @@ import { boxFromCorners, schematicViewForBox } from "./zoom-box.ts";
 import { annotateMode, annotationLines, opKindLabel, opRows, REGIONS, regionVar, type AnnotateMode } from "../model/oppoint.ts";
 import { opView, useOp, type OpView } from "../opstate.ts";
 import { annotationFont, drawAnnotations, layoutAnnotations, placeLabels, type Annotation, type LabelPlace } from "./annotate.ts";
+import { ContextMenu, isMenuKey } from "../ui/ContextMenu.tsx";
+import { NamePrompt } from "../ui/NamePrompt.tsx";
+import { schematicMenuItems, type SchematicMenuTarget } from "./schematic-menu.ts";
 
 interface View {
   x: number;
@@ -345,45 +348,15 @@ function findBusRippers(cell: Cell, conn: { byWire: Map<string, Net> }): BusRipp
   return rippers;
 }
 
-type CtxMenu =
-  | { x: number; y: number; kind: "part"; part: Part }
-  | { x: number; y: number; kind: "wire"; net: Net | null }
-  | { x: number; y: number; kind: "empty" };
+/** An open context menu: where (viewport coordinates) and for what. */
+type CtxMenu = { x: number; y: number; target: SchematicMenuTarget };
 
 export function SchematicCanvas() {
   const ref = useRef<HTMLCanvasElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState<CtxMenu | null>(null);
-  const traces = useApp((s) => s.traces);
-  const hasClip = useApp((s) => !!s.clip);
+  const [blockPrompt, setBlockPrompt] = useState<{ initial: string; make: (name: string) => string | void } | null>(null);
   // Subscribe React lifecycle to cross-probe state as well as imperative canvas redraws.
   useCrossProbe();
-
-  useLayoutEffect(() => {
-    const el = menuRef.current;
-    const canvas = ref.current;
-    if (!el || !canvas || !menu) return;
-    const left = Math.max(6, Math.min(canvas.clientWidth - el.offsetWidth - 6, menu.x));
-    const top = Math.max(6, Math.min(canvas.clientHeight - el.offsetHeight - 6, menu.y));
-    el.style.left = `${left}px`;
-    el.style.top = `${top}px`;
-  }, [menu]);
-
-  useEffect(() => {
-    if (!menu) return;
-    const onDownOutside = (e: PointerEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenu(null);
-    };
-    const onEsc = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setMenu(null);
-    };
-    window.addEventListener("pointerdown", onDownOutside, true);
-    window.addEventListener("keydown", onEsc, true);
-    return () => {
-      window.removeEventListener("pointerdown", onDownOutside, true);
-      window.removeEventListener("keydown", onEsc, true);
-    };
-  }, [menu]);
 
   useEffect(() => {
     const canvas = ref.current!;
@@ -1238,14 +1211,19 @@ export function SchematicCanvas() {
           const w = toWorld(p.x, p.y);
           const part = hitPart(d.cell, d.env, w.x, w.y);
           const wire = part ? null : hitWire(d.cell, w.x, w.y, 5 / v.zoom);
+          const at = { x: e.clientX, y: e.clientY };
           if (part) {
-            if (!s.selection.parts.includes(part.id)) actions.select([part.id], []);
-            setMenu({ x: p.x, y: p.y, kind: "part", part });
+            // Right-clicking one of several selected parts acts on all of them.
+            if (s.selection.parts.includes(part.id) && s.selection.parts.length > 1) setMenu({ ...at, target: { kind: "multi" } });
+            else {
+              if (!s.selection.parts.includes(part.id)) actions.select([part.id], []);
+              setMenu({ ...at, target: { kind: "part", part } });
+            }
           } else if (wire) {
             if (!s.selection.wires.includes(wire.id)) actions.select([], [wire.id]);
-            setMenu({ x: p.x, y: p.y, kind: "wire", net: d.conn.byWire.get(wire.id) ?? null });
+            setMenu({ ...at, target: { kind: "wire", wire, net: d.conn.byWire.get(wire.id) ?? null, at: w } });
           } else {
-            setMenu({ x: p.x, y: p.y, kind: "empty" });
+            setMenu({ ...at, target: { kind: "empty" } });
           }
         }
       }
@@ -1280,7 +1258,27 @@ export function SchematicCanvas() {
       redraw();
     }
 
+    /** Shift+F10 or the Menu key on the focused sheet: the menu of the selection, at the pointer or the middle. */
+    function openMenuFromKeys() {
+      const d = derived();
+      const s = useApp.getState();
+      if (!d) return;
+      const r = canvas.getBoundingClientRect();
+      const at = mouse.inside ? { x: r.left + mouse.x, y: r.top + mouse.y } : { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      const parts = s.selection.parts.map((id) => d.cell.parts.find((p) => p.id === id)).filter((p): p is Part => !!p);
+      const wire = s.selection.wires.length && !parts.length ? d.cell.wires.find((w) => w.id === s.selection.wires[0]) : undefined;
+      const target: SchematicMenuTarget =
+        parts.length > 1 ? { kind: "multi" } : parts.length === 1 ? { kind: "part", part: parts[0] } : wire ? { kind: "wire", wire, net: d.conn.byWire.get(wire.id) ?? null, at: { x: wire.x1, y: wire.y1 } } : { kind: "empty" };
+      setMenu({ ...at, target });
+    }
+
     function onKey(e: KeyboardEvent) {
+      if (e.type === "keydown" && isMenuKey(e) && document.activeElement === canvas) {
+        e.preventDefault();
+        e.stopPropagation();
+        openMenuFromKeys();
+        return;
+      }
       if (e.code === "Space" && !(e.target instanceof HTMLInputElement)) {
         spaceDown = e.type === "keydown";
         redraw();
@@ -1342,55 +1340,28 @@ export function SchematicCanvas() {
     };
   }, []);
 
-  const run = (fn: () => void) => {
-    setMenu(null);
-    fn();
-  };
-
   return (
     <>
-      <canvas ref={ref} className="sheet" tabIndex={0} aria-label="Schematic" onPointerDownCapture={() => setActivePane("schematic")} onFocus={() => setActivePane("schematic")} />
+      <canvas ref={ref} className="sheet" tabIndex={0} aria-label="Schematic" aria-haspopup="menu" onPointerDownCapture={() => setActivePane("schematic")} onFocus={() => setActivePane("schematic")} />
       {menu && (
-        <div ref={menuRef} className="ctx-menu" role="menu" style={{ left: menu.x, top: menu.y }}>
-          {menu.kind === "part" && (
-            <>
-              <button role="menuitem" onClick={() => run(() => panelActions.showProps(true))}>Properties<kbd>Q</kbd></button>
-              <button role="menuitem" onClick={() => run(() => actions.transform("rotate"))}>Rotate<kbd>R</kbd></button>
-              <button role="menuitem" onClick={() => run(() => actions.transform("flip"))}>Mirror<kbd>M</kbd></button>
-              {menu.part.kind === "block" && menu.part.cell && (
-                <button role="menuitem" onClick={() => run(() => actions.descendBlock(menu.part.cell!, menu.part.name))}>Descend</button>
-              )}
-              <hr />
-              <button role="menuitem" onClick={() => run(() => actions.duplicate())}>Duplicate<kbd>Ctrl+D</kbd></button>
-              <button role="menuitem" className="danger" onClick={() => run(() => actions.deleteSelection())}>Delete<kbd>Del</kbd></button>
-            </>
-          )}
-          {menu.kind === "wire" && (
-            <>
-              <button role="menuitem" onClick={() => run(() => panelActions.showProps(true))}>Properties<kbd>Q</kbd></button>
-              {menu.net && !menu.net.isGround && (
-                <button role="menuitem" onClick={() => run(() => actions.toggleTrace(menu.net!.name))}>
-                  {traces.includes(menu.net.name) ? "Remove from plot" : "Plot net"}
-                </button>
-              )}
-              <hr />
-              <button role="menuitem" className="danger" onClick={() => run(() => actions.deleteSelection())}>Delete<kbd>Del</kbd></button>
-            </>
-          )}
-          {menu.kind === "empty" && (
-            <>
-              <button role="menuitem" onClick={() => run(() => actions.setTool({ type: "wire" }))}>Wire<kbd>W</kbd></button>
-              <button role="menuitem" onClick={() => run(() => actions.setTool({ type: "select" }))}>Select<kbd>Esc</kbd></button>
-              <button role="menuitem" onClick={() => run(() => actions.zoomTo())}>Zoom to fit<kbd>F</kbd></button>
-              {hasClip && (
-                <>
-                  <hr />
-                  <button role="menuitem" onClick={() => run(() => actions.paste())}>Paste<kbd>Ctrl+V</kbd></button>
-                </>
-              )}
-            </>
-          )}
-        </div>
+        <ContextMenu
+          x={menu.x}
+          y={menu.y}
+          label="Schematic"
+          data={{ "data-schematic": "ctx-menu" }}
+          items={schematicMenuItems(menu.target, { askBlockName: (initial, make) => setBlockPrompt({ initial, make }) })}
+          onClose={() => setMenu(null)}
+        />
+      )}
+      {blockPrompt && (
+        <NamePrompt
+          title="Create block from selection"
+          label="Name of the new schematic"
+          action="Create block"
+          initial={blockPrompt.initial}
+          onSubmit={blockPrompt.make}
+          onClose={() => setBlockPrompt(null)}
+        />
       )}
     </>
   );

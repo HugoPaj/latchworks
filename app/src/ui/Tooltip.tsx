@@ -1,15 +1,16 @@
-// Fast, rich hover card for toolbar, ribbon, and status-bar controls.
-// Uses a short initial delay (240 ms) and zero-delay "warm-up" while gliding across adjacent
-// controls so users can scan a toolbar effortlessly without waiting on native OS title tooltips.
+// Rich hover card for toolbar, ribbon, and status-bar controls.
+// It opens only once the pointer has rested on a control for INITIAL_DELAY (moving restarts the
+// wait), so a user who knows where they are going never sees it. Once one is open, gliding to an
+// adjacent control shows its card at once ("warm-up"), so scanning a toolbar stays quick.
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, type FocusEvent, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { formatShortcut } from "../model/palette-search.ts";
 
 let lastClosedAt = 0;
 let activeCloser: (() => void) | null = null;
-const INITIAL_DELAY = 240;
-const WARM_WINDOW = 550;
+const INITIAL_DELAY = 900;
+const WARM_WINDOW = 400;
 
 export interface TooltipProps {
   /** Primary command or control name. */
@@ -64,6 +65,18 @@ export function Tooltip({ title, keys, hint, note, noteTone = "muted", side = "b
     if (warm) openNow();
     else timerRef.current = window.setTimeout(openNow, INITIAL_DELAY);
   }, [clearTimer, disabled, hide]);
+
+  // Restart the wait while the pointer is still moving over the control.
+  const onMove = useCallback(() => {
+    if (open || timerRef.current === null) return;
+    show();
+  }, [open, show]);
+
+  // Keyboard focus shows the card; focus from a click does not.
+  const onFocus = useCallback((e: FocusEvent) => {
+    const el = e.target as HTMLElement;
+    if (typeof el.matches === "function" && el.matches(":focus-visible")) show();
+  }, [show]);
 
   useEffect(() => {
     if (disabled && open) hide(false);
@@ -128,9 +141,10 @@ export function Tooltip({ title, keys, hint, note, noteTone = "muted", side = "b
       ref={wrapRef}
       className="tip-wrap"
       onPointerEnter={show}
+      onPointerMove={onMove}
       onPointerLeave={() => hide(true)}
       onPointerDown={() => hide(false)}
-      onFocus={show}
+      onFocus={onFocus}
       onBlur={() => hide(false)}
     >
       {children}

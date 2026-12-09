@@ -433,7 +433,6 @@
 .dg-macro-dot.warn::before { background: var(--warn); }
 .dg-macro-dot.bad::before { background: var(--error); }
 .dg-macro-dot:hover:not(:disabled) { background: var(--hover); }
-.dg-ctx-menu { position: fixed; z-index: 90; }
 
 /* The silicon (right). */
 .si-digital .dg-layout .card-head-end { gap: 6px; }
@@ -495,3 +494,7 @@
 .si-macro-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .si-macro-row .si-macro-link { flex: 1; min-width: 0; }
 .si-macro-row > .ghost { flex: none; }
+
+/* Waived DRC findings (Verify): listed apart, dimmed. */
+.si-waived { margin-top: 6px; }
+.si-row.waived span:first-child { color: var(--ink-dim); text-decoration: line-through; text-decoration-color: var(--ink-faint); }

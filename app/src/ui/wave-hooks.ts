@@ -7,7 +7,7 @@ import { resultSets, traceVariable, type ResultKind } from "../model/results.ts"
 import { onProbeSignal } from "../model/crossprobe.ts";
 import { actions, useApp, type SimState } from "../store.ts";
 import { traceColor } from "./colors.ts";
-import { buildEyeLanes, buildFftView, buildLanes, buildXyLanes, fmtValue, measure, measureFft, requiredVariables, shownVariables, type Curve, type RfViewOptions } from "./waveview.ts";
+import { buildEyeLanes, buildFftView, buildLanes, buildXyLanes, fmtValue, splitOwnLanes, measure, measureFft, requiredVariables, shownVariables, type Curve, type RfViewOptions } from "./waveview.ts";
 import { deriveSpSet, type SpView } from "./wave-rf.ts";
 import { isOnScreen } from "./RunHistory.tsx";
 import { overlaySets } from "../model/run-history.ts";
@@ -15,10 +15,11 @@ import { loadOverlaySignals, useRuns } from "../run-history-store.ts";
 import { stats } from "../../../core/measure.ts";
 import type { WindowKind } from "../../../core/wavemath.ts";
 import { parseEng } from "../../../core/format.ts";
+import type { TraceOptions } from "../model/wave-view-store.ts";
 import { familyColor, MAX_LEGEND, type PlotMode } from "./wave-axes.ts";
 
 /** Everything the viewer plots and measures, derived from the result and the viewer's settings. */
-export function useWaveView({ sim, mine, traces, view, plotMode, stacked, eyePeriod, eyeUi, fftWin, xyVar, range, cursors, rf = { z0: 50, hbUnit: "dBV", spView: "s" } }: {
+export function useWaveView({ sim, mine, traces, view, plotMode, stacked, eyePeriod, eyeUi, fftWin, xyVar, range, cursors, traceOpts = {}, rf = { z0: 50, hbUnit: "dBV", spView: "s" } }: {
   sim: SimState;
   mine: boolean;
   traces: string[];
@@ -31,6 +32,8 @@ export function useWaveView({ sim, mine, traces, view, plotMode, stacked, eyePer
   xyVar: string;
   range: [number, number] | null;
   cursors: { a: number | null; b: number | null };
+  /** Per-signal colour and lane choices, by variable name. */
+  traceOpts?: Record<string, TraceOptions>;
   /** RF settings: reference impedance, HB spectrum unit, and how S-parameters are viewed. */
   rf?: RfViewOptions & { spView: SpView };
 }) {
@@ -61,8 +64,14 @@ export function useWaveView({ sim, mine, traces, view, plotMode, stacked, eyePer
   const set = useMemo(() => (rawSet && rawSet.kind === "sp" ? deriveSpSet(rawSet, spView, rf.z0) : rawSet), [rawSet, spView, rf.z0]);
   const rfOpts = useMemo<RfViewOptions>(() => ({ z0: rf.z0, hbUnit: rf.hbUnit }), [rf.z0, rf.hbUnit]);
 
-  const baseLanes = useMemo(() => (set ? buildLanes(set, traces, stacked, rfOpts) : []), [set, traces, stacked, rfOpts]);
   const shown = useMemo(() => (set ? shownVariables(set, traces) : []), [set, traces]);
+  const baseLanes = useMemo(() => {
+    if (!set) return [];
+    const lanes = buildLanes(set, traces, stacked, rfOpts);
+    // "Own lane" matters only where signals share a lane.
+    const own = (c: Curve) => traceOpts[shown[c.signal]]?.lane === "own";
+    return !stacked && lanes.some((l) => l.curves.length > 1 && l.curves.some(own)) ? splitOwnLanes(lanes, own) : lanes;
+  }, [set, traces, stacked, rfOpts, traceOpts, shown]);
 
   // Auto-pick default XY x-axis variable and Eye period when entering those modes.
   const effectiveXyVar = xyVar && set?.variables.includes(xyVar) ? xyVar : shown[0] ?? set?.variables[0] ?? "";
@@ -135,7 +144,7 @@ export function useWaveView({ sim, mine, traces, view, plotMode, stacked, eyePer
   const xText = (x: number, digits = 6) => fmtValue(real(x), xUnit, digits);
 
   const families = mode === "eye" ? 1 : set?.families.length ?? 1;
-  const colour = (c: Curve) => (families > 1 && families <= MAX_LEGEND ? familyColor(c.family, families) : traceColor(c.signal));
+  const colour = (c: Curve) => traceOpts[shown[c.signal]]?.color ?? (families > 1 && families <= MAX_LEGEND ? familyColor(c.family, families) : traceColor(c.signal));
   const alpha = mode === "eye" ? 0.45 : families > MAX_LEGEND ? 0.4 : 1;
 
   // Measurements cover the span between the cursors when both are set, otherwise what is visible.

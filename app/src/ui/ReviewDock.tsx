@@ -16,7 +16,32 @@ import { Switch } from "./Switch.tsx";
 import { closePopoutWindow, openPopoutWindow, PopoutPortal } from "./PopoutWindow.tsx";
 import { useProposalView } from "./proposal-view.ts";
 import { jobSeconds, ordered, queueSummary, type Job } from "../model/jobs.ts";
-import { cancelAll, cancelJob, clearDone, useJobs } from "../jobs-store.ts";
+import { cancelAll, cancelJob, clearDone, removeJob, useJobs } from "../jobs-store.ts";
+import { ContextMenu, menuPointFor, type MenuEntry } from "./ContextMenu.tsx";
+import { copyText } from "./show-in.ts";
+import { command } from "../shortcuts.ts";
+import { runAll as runAllSpecs } from "../specs-run.ts";
+
+/** Runs a job of this kind again, on the design as it is now. */
+function rerunJob(job: Job) {
+  if (job.kind === "simulate") command("simulate").run();
+  else if (job.kind === "spec") void runAllSpecs();
+  else if (job.kind === "signoff") void layoutActions.runSignoff("all");
+}
+
+function jobMenu(job: Job, openLog: () => void): MenuEntry[] {
+  const active = job.status === "queued" || job.status === "running";
+  const rerunnable = job.kind === "simulate" || job.kind === "spec" || job.kind === "signoff";
+  return [
+    active && { label: "Cancel", id: "cancel", onClick: () => cancelJob(job.id) },
+    { label: "Rerun", id: "rerun", disabled: active || !rerunnable, disabledReason: active ? "It is still running" : "Start this one again from where it came from", onClick: () => rerunJob(job) },
+    { type: "divider" },
+    { label: "Open log", id: "log", disabled: !job.log && !job.message, disabledReason: "Nothing was written yet", onClick: openLog },
+    { label: "Copy summary", id: "copy", onClick: () => void copyText([`${job.label}: ${STATUS_TEXT[job.status]}`, job.message, job.log ? `\n${job.log}` : ""].filter(Boolean).join("\n"), "Job summary copied") },
+    { type: "divider" },
+    { label: "Remove from list", id: "remove", danger: true, disabled: active, disabledReason: "Cancel it first", onClick: () => removeJob(job.id) },
+  ];
+}
 import "./review.css";
 
 export type DockTab = "comments" | "proposals" | "jobs";
@@ -289,10 +314,19 @@ const STATUS_TEXT: Record<Job["status"], string> = { queued: "waiting", running:
 
 function JobRow({ job, now }: { job: Job; now: number }) {
   const [open, setOpen] = useState(false);
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const secs = jobSeconds(job, now);
   const active = job.status === "queued" || job.status === "running";
   return (
-    <div className={`rv-job ${job.status}`} data-job={job.id} data-job-status={job.status}>
+    <div
+      className={`rv-job ${job.status}`}
+      data-job={job.id}
+      data-job-status={job.status}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        setMenu(e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : menuPointFor(e.currentTarget));
+      }}
+    >
       <div className="rv-job-line">
         <span className={`rv-status ${job.status}`}>{STATUS_TEXT[job.status]}</span>
         <b title={job.label}>{job.label}</b>
@@ -308,6 +342,7 @@ function JobRow({ job, now }: { job: Job; now: number }) {
       )}
       {job.message && <span className={`small${job.status === "failed" ? " form-error" : " muted"}`}>{job.message}</span>}
       {open && <pre data-job="log">{job.log || "The simulator wrote nothing."}</pre>}
+      {menu && <ContextMenu x={menu.x} y={menu.y} label="Job" data={{ "data-jobs": "ctx-menu" }} items={jobMenu(job, () => setOpen(true))} onClose={() => setMenu(null)} />}
     </div>
   );
 }

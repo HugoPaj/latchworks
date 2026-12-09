@@ -16,6 +16,11 @@ import type { YRange } from "../ui/wave-yrange.ts";
 import type { SpView } from "../ui/wave-rf.ts";
 import type { SmithOptions } from "../ui/wave-smith.ts";
 
+export interface TraceOptions {
+  color?: string;
+  lane?: "own";
+}
+
 export interface WaveViewState {
   /** The shown x range, or null for the whole result. */
   range: [number, number] | null;
@@ -36,6 +41,8 @@ export interface WaveViewState {
   hbUnit: "dBV" | "dBm";
   smithOpts: Omit<SmithOptions, "z0">;
   z0Set: number | null;
+  /** Per plotted signal (its variable name): a colour of its own, and a lane of its own in the overlay view. */
+  traceOpts: Record<string, TraceOptions>;
   /** What the zoom and cursors were set on (cell of the run, analysis, mode, x axis); a change resets them. */
   viewKey: string | null;
 }
@@ -59,6 +66,7 @@ export function defaultWaveView(): WaveViewState {
     hbUnit: "dBV",
     smithOpts: { yGrid: false, stability: false, noise: false, marker: null },
     z0Set: null,
+    traceOpts: {},
     viewKey: null,
   };
 }

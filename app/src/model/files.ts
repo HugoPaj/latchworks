@@ -4,6 +4,7 @@ import { readComments } from "./comments.ts";
 import { readTestbenches, savedCell } from "./testbenches.ts";
 import { defaultSim, type Cell, type Project } from "../../../core/model/types.ts";
 import { readProjectMacros } from "../../../core/digital-macro.ts";
+import { readDrcWaivers } from "../../../core/drc-waivers.ts";
 import { isSafeRtlFileName, readRtlFiles, RTL_DIR, rtlFilesFromFolder } from "./digital-files.ts";
 
 const fileName = (cell: Cell) => `cells/${cell.name.replace(/[^A-Za-z0-9_-]+/g, "_")}.cell.json`;
@@ -50,6 +51,7 @@ function cellJson(view: Cell): string {
     // Several testbenches (or one renamed): all of them, in their fixed order, in place of "sim" / "specs".
     ...(cell.testbenches?.length ? [`  "testbenches": [\n${cell.testbenches.map((t) => `    ${JSON.stringify(t)}`).join(",\n")}\n  ],`] : []),
     ...(cell.layoutConstraints?.length ? [`  "layoutConstraints": ${JSON.stringify(cell.layoutConstraints)},`] : []),
+    ...(cell.drcWaivers?.length ? [`  "drcWaivers": [\n${cell.drcWaivers.map((w) => `    ${JSON.stringify(w)}`).join(",\n")}\n  ],`] : []),
     ...(cell.layout ? [`  "layout": ${layoutJson(cell.layout)},`] : []),
     `  "parts": ${rows(cell.parts)},`,
     `  "wires": ${rows(cell.wires)}`,
@@ -143,6 +145,7 @@ export function fromFiles(files: Record<string, string>): Project {
       ...(c.symbol ? { symbol: c.symbol } : {}),
       ...(c.views ? { views: c.views } : {}),
       ...(Array.isArray(c.layoutConstraints) && c.layoutConstraints.length ? { layoutConstraints: c.layoutConstraints } : {}),
+      ...(readDrcWaivers(c.drcWaivers) ? { drcWaivers: readDrcWaivers(c.drcWaivers) } : {}),
       ...(c.layout ? { layout: c.layout } : {}),
       ...testbenchFields(c, entry.name),
     };

@@ -1,7 +1,7 @@
 // The browser: everything in the project as a tree. Click to select and jump to a part,
 // use the eye to plot a net.
 
-import { useState, type ReactNode } from "react";
+import { useState, type MouseEvent, type ReactNode } from "react";
 import { deviceSummary } from "../../../core/pdk.ts";
 import { passiveSummary, PASSIVE_DEFAULT, waveSummary } from "../../../core/model/symbols.ts";
 import { isControlled, isPassive, isSource } from "../../../core/model/types.ts";
@@ -13,6 +13,76 @@ import { Icon, type IconName } from "./Icon.tsx";
 import { TREE_FILTER_ROWS, TreeFilter, TreeNote, TreeRow, TreeSection } from "./Tree.tsx";
 import { DEVICE_ICON } from "./Ribbon.tsx";
 import { RegionTag, useOpView } from "./OperatingPoint.tsx";
+import { ContextMenu, menuPointFor, type MenuEntry } from "./ContextMenu.tsx";
+import { NamePrompt } from "./NamePrompt.tsx";
+import { copyText, showInLayout } from "./show-in.ts";
+import type { Net } from "../../../core/model/connectivity.ts";
+import type { Cell, Part } from "../../../core/model/types.ts";
+
+type Prompt = { title: string; label: string; action: string; initial: string; submit: (name: string) => string | void };
+
+/** Where a context menu opens: at the pointer, or at the row when opened from the keyboard. */
+function menuAt(e: MouseEvent): { x: number; y: number } {
+  e.preventDefault();
+  e.stopPropagation();
+  return e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : menuPointFor(e.currentTarget as Element);
+}
+
+const tryName = (fn: () => void): string | void => {
+  try {
+    fn();
+  } catch (e) {
+    return (e as Error).message;
+  }
+};
+
+function cellMenu(cell: Cell, cells: Cell[], prompt: (p: Prompt) => void): MenuEntry[] {
+  const usedBy = cells.find((c) => c.id !== cell.id && c.parts.some((p) => p.cell === cell.id));
+  return [
+    { label: "Open schematic", id: "open", onClick: () => actions.openCell(cell.id) },
+    { label: "Open layout", id: "open-layout", onClick: () => (actions.openCell(cell.id), actions.setWorkspace("layout")) },
+    { label: "Edit symbol", id: "edit-symbol", onClick: () => (actions.openCell(cell.id), useApp.setState({ modal: "symbol" })) },
+    { type: "divider" },
+    { label: "Rename…", id: "rename", onClick: () => prompt({ title: "Rename schematic", label: "Name", action: "Rename", initial: cell.name, submit: (n) => tryName(() => {
+      if (cells.some((c) => c.id !== cell.id && c.name.toLowerCase() === n.toLowerCase())) throw new Error(`There is already a schematic called "${n}".`);
+      actions.renameCell(cell.id, n);
+    }) }) },
+    { label: "Duplicate…", id: "duplicate", onClick: () => prompt({ title: "Duplicate schematic", label: "Name of the copy", action: "Duplicate", initial: `${cell.name}_copy`, submit: (n) => tryName(() => actions.duplicateCell(cell.id, n)) }) },
+    { label: "New schematic…", id: "new", onClick: () => useApp.setState({ modal: "new-cell" }) },
+    { type: "divider" },
+    {
+      label: "Delete",
+      id: "delete",
+      danger: true,
+      disabled: cells.length < 2 || !!usedBy,
+      disabledReason: cells.length < 2 ? "A project keeps at least one schematic" : `"${usedBy?.name}" places it as a block; remove it there first`,
+      onClick: () => actions.deleteCell(cell.id),
+    },
+  ];
+}
+
+function partMenu(p: Part, pick: (id: string) => void): MenuEntry[] {
+  const drawn = p.kind !== "pin" && p.kind !== "label" && p.kind !== "gnd" && p.kind !== "vdd" && p.kind !== "noconn";
+  return [
+    { label: "Select and zoom", id: "select", onClick: () => pick(p.id) },
+    { label: "Properties", id: "properties", commandId: "properties", onClick: () => (pick(p.id), panelActions.showProps(true)) },
+    { label: "Show in layout", id: "show-in-layout", disabled: !drawn, disabledReason: "Only devices and blocks are drawn in the layout", onClick: () => showInLayout({ device: p.name }) },
+    p.kind === "block" && !!p.cell && { label: "Descend", id: "descend", onClick: () => actions.descendBlock(p.cell!, p.name) },
+    { type: "divider" },
+    { label: "Duplicate", id: "duplicate", commandId: "duplicate", onClick: () => (actions.select([p.id]), actions.duplicate()) },
+    { label: "Delete", id: "delete", commandId: "delete", danger: true, onClick: () => (actions.select([p.id]), actions.deleteSelection()) },
+  ];
+}
+
+function netMenu(n: Net, plotted: boolean): MenuEntry[] {
+  return [
+    { label: plotted ? "Remove from plot" : "Plot", id: "plot", disabled: n.isGround, disabledReason: "Ground is always 0 V", onClick: () => actions.toggleTrace(n.name) },
+    { label: "Select whole net", id: "select-net", disabled: !n.wires.length, disabledReason: "This net has no wires to select", onClick: () => (actions.setTool({ type: "select" }), actions.select([], n.wires)) },
+    { label: "Show in layout", id: "show-in-layout", onClick: () => showInLayout({ net: n.name }) },
+    { type: "divider" },
+    { label: "Copy name", id: "copy-name", onClick: () => void copyText(n.isGround ? "0" : n.name, "Net name copied") },
+  ];
+}
 
 export function Browser() {
   const project = useApp((s) => s.project);
@@ -20,6 +90,8 @@ export function Browser() {
   const selection = useApp((s) => s.selection);
   const traces = useApp((s) => s.traces);
   const [query, setQuery] = useState("");
+  const [menu, setMenu] = useState<{ x: number; y: number; items: MenuEntry[] } | null>(null);
+  const [prompt, setPrompt] = useState<Prompt | null>(null);
   const opv = useOpView();
   const d = derived();
   if (!d || !project) return null;
@@ -37,7 +109,10 @@ export function Browser() {
     actions.zoomTo({ x: p.x, y: p.y });
   };
   const row = (id: string, icon: IconName, name: string, detail?: string, tag?: ReactNode) => (
-    <TreeRow key={id} icon={icon} name={name} detail={detail} tag={tag} selected={selected.has(id)} onClick={() => pick(id)} />
+    <TreeRow key={id} icon={icon} name={name} detail={detail} tag={tag} selected={selected.has(id)} onClick={() => pick(id)} onContextMenu={(e) => {
+      const p = parts.find((x) => x.id === id);
+      if (p) setMenu({ ...menuAt(e), items: partMenu(p, pick) });
+    }} />
   );
   const kindOf = (id?: string) => pdk.devices.find((x) => x.id === id);
   const isTransistor = (id?: string) => ["nmos", "pmos", "npn", "pnp"].includes(kindOf(id)?.kind ?? "nmos");
@@ -90,7 +165,7 @@ export function Browser() {
         {cells.length > 0 && (
           <TreeSection label="Schematics" open forceOpen={needle ? true : undefined}>
             {cells.map((c) => (
-              <TreeRow key={c.id} icon="schematic" name={c.name} strong={c.id === cellId} onClick={() => actions.openCell(c.id)} />
+              <TreeRow key={c.id} icon="schematic" name={c.name} strong={c.id === cellId} onClick={() => actions.openCell(c.id)} onContextMenu={(e) => setMenu({ ...menuAt(e), items: cellMenu(c, project.cells, setPrompt) })} />
             ))}
           </TreeSection>
         )}
@@ -157,6 +232,7 @@ export function Browser() {
                   detail={`${n.pins.length} ${n.pins.length === 1 ? "pin" : "pins"}`}
                   selected={n.wires.length > 0 && n.wires.every((w) => wireSel.has(w))}
                   onClick={() => (actions.setTool({ type: "select" }), actions.select([], n.wires))}
+                  onContextMenu={(e) => setMenu({ ...menuAt(e), items: netMenu(n, plotted) })}
                   before={
                     <button
                       className="tree-eye"
@@ -177,6 +253,8 @@ export function Browser() {
           <TreeNote>Nothing matches “{query.trim()}”</TreeNote>
         )}
       </div>
+      {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} label="Browser" data={{ "data-browser": "ctx-menu" }} onClose={() => setMenu(null)} />}
+      {prompt && <NamePrompt title={prompt.title} label={prompt.label} action={prompt.action} initial={prompt.initial} onSubmit={prompt.submit} onClose={() => setPrompt(null)} />}
     </aside>
   );
 }

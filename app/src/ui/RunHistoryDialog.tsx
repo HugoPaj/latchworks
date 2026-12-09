@@ -9,6 +9,17 @@ import { changedSince, pin, remove, rename, setCompareSpecs, setOverlay, specsOf
 import { useApp } from "../store.ts";
 import { Icon } from "./Icon.tsx";
 import { isOnScreen } from "./RunHistory.tsx";
+import { ContextMenu, menuPointFor, type MenuEntry } from "./ContextMenu.tsx";
+import { NamePrompt } from "./NamePrompt.tsx";
+import { copyText } from "./show-in.ts";
+import { command } from "../shortcuts.ts";
+import { runAll as runSpecs } from "../specs-run.ts";
+import type { MouseEvent } from "react";
+
+const pointOf = (e: MouseEvent) => {
+  e.preventDefault();
+  return e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : menuPointFor(e.currentTarget as Element);
+};
 
 /** The time, with the date for a run from another day (runs are kept in the project folder). */
 const when = (at: number | string) => {
@@ -38,6 +49,29 @@ export function RunHistoryBody() {
   const specs = specsOf(runs, cellId);
   const overlay = runs.overlay[cellId];
   const comparing = runs.compareSpecs[cellId];
+  const [menu, setMenu] = useState<{ x: number; y: number; items: MenuEntry[] } | null>(null);
+  const [renaming, setRenaming] = useState<{ kind: "waves" | "specs"; id: string; name: string } | null>(null);
+  const waveMenu = (w: WaveRun, shown: boolean): MenuEntry[] => [
+    { label: "Show waveforms", id: "open", disabled: !shown, disabledReason: "Only the latest run is on screen; overlay this one instead", onClick: () => useApp.setState({ bottomTab: "waves", bottomOpen: true, modal: null }) },
+    !shown && w.plots.length > 0 && { label: overlay === w.id ? "Stop comparing" : "Compare with current", id: "compare", onClick: () => (setOverlay(cellId, overlay === w.id ? null : w.id), useApp.setState({ bottomTab: "waves", bottomOpen: true })) },
+    { label: "Rerun", id: "rerun", commandId: "simulate", title: "Simulate the schematic as it is now", onClick: () => (useApp.setState({ modal: null }), command("simulate").run()) },
+    { type: "divider" },
+    { label: "Rename…", id: "rename", onClick: () => setRenaming({ kind: "waves", id: w.id, name: w.name }) },
+    { label: w.pinned ? "Unpin" : "Pin", id: "pin", onClick: () => pin("waves", w.id, !w.pinned) },
+    { label: "Copy summary", id: "copy", onClick: () => void copyText(`${w.name} · ${when(w.at)} · ${kinds(w)} · ${changedSince(w.project, cellId)}`, "Run summary copied") },
+    { type: "divider" },
+    { label: "Delete run", id: "delete", danger: true, onClick: () => remove("waves", w.id) },
+  ];
+  const specMenu = (r: (typeof specs)[number], i: number): MenuEntry[] => [
+    i > 0 && { label: comparing === r.id ? "Stop comparing" : "Compare with current", id: "compare", onClick: () => (setCompareSpecs(cellId, comparing === r.id ? null : r.id), useApp.setState({ bottomTab: "specs", bottomOpen: true })) },
+    { label: "Rerun specs", id: "rerun", onClick: () => (useApp.setState({ modal: null, bottomTab: "specs", bottomOpen: true }), void runSpecs()) },
+    { type: "divider" },
+    { label: "Rename…", id: "rename", onClick: () => setRenaming({ kind: "specs", id: r.id, name: r.name }) },
+    { label: r.pinned ? "Unpin" : "Pin", id: "pin", onClick: () => pin("specs", r.id, !r.pinned) },
+    { label: "Copy summary", id: "copy", onClick: () => void copyText(`${r.name} · ${when(r.at)} · ${summarise(r.measurements, r.runs).verdict}`, "Spec table summary copied") },
+    { type: "divider" },
+    { label: "Delete table", id: "delete", danger: true, onClick: () => remove("specs", r.id) },
+  ];
   return (
     <div className="run-history" data-runs="dialog">
       <h4 title={`The last ${HISTORY_LIMITS.waves} simulations and ${HISTORY_LIMITS.specs} spec tables of each schematic are kept in the project folder (.latchworks/runs); pin a run to keep it longer. Overlay an earlier run on the waveforms, or compare a spec table with the current one, to see what a change did.`}>Simulations</h4>
@@ -50,7 +84,7 @@ export function RunHistoryBody() {
             {waves.map((w) => {
               const shown = isOnScreen(w, sim);
               return (
-                <tr key={w.id} data-run={w.id}>
+                <tr key={w.id} data-run={w.id} onContextMenu={(e) => setMenu({ ...pointOf(e), items: waveMenu(w, shown) })}>
                   <td>{w.pinned ? <Icon name="check" size={11} /> : null}</td>
                   <td><Name name={w.name} data="rename" onRename={(n) => rename("waves", w.id, n)} />{shown && <span className="specs-tag">on screen</span>}</td>
                   <td className="muted">{when(w.at)}</td>
@@ -75,7 +109,7 @@ export function RunHistoryBody() {
           <thead><tr><th /><th>Table</th><th>When</th><th>Result</th><th>Changed since</th><th /></tr></thead>
           <tbody>
             {specs.map((r, i) => (
-              <tr key={r.id} data-run={r.id}>
+              <tr key={r.id} data-run={r.id} onContextMenu={(e) => setMenu({ ...pointOf(e), items: specMenu(r, i) })}>
                 <td>{r.pinned ? <Icon name="check" size={11} /> : null}</td>
                 <td><Name name={r.name} data="rename-specs" onRename={(n) => rename("specs", r.id, n)} />{i === 0 && <span className="specs-tag">latest</span>}</td>
                 <td className="muted">{when(r.at)}</td>
@@ -91,6 +125,8 @@ export function RunHistoryBody() {
           </tbody>
         </table>
       )}
+      {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} label="Run" data={{ "data-runs": "ctx-menu" }} onClose={() => setMenu(null)} />}
+      {renaming && <NamePrompt title="Rename run" label="Name" action="Rename" initial={renaming.name} onSubmit={(n) => rename(renaming.kind, renaming.id, n)} onClose={() => setRenaming(null)} />}
     </div>
   );
 }

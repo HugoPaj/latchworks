@@ -451,7 +451,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
   },
   edit_layout: {
     title: "Edit layout",
-    description: "Interactive edits on the cached layout (µm units): move {device, dx, dy} · rotate {device, turns} · flip {device, axis:x|y} · route {net, layer:MET1|MET2|MET3|POLY, points:[{x,y}...], startLayer?, endLayer?} · delete_net_routes {net} · ratsnest (list unrouted connections). Returns DRC and LVS after the edit. Note: edits stay in this server's in-memory session cache (used by render_view_svg, export_design, and build_tapeout_bundle) and are not saved to project files; calling generate_and_verify_layout again regenerates from the schematic and overwrites them.",
+    description: "Interactive edits on the cached layout (µm units): move {device, dx, dy} · rotate {device, turns} · flip {device, axis:x|y} · route {net, layer:MET1|MET2|MET3|POLY, points:[{x,y}...], startLayer?, endLayer?} · delete_net_routes {net} · ratsnest (list unrouted connections). Returns DRC and LVS after the edit. Edits stay in this server's in-memory session cache (used by render_view_svg, export_design, and build_tapeout_bundle) unless save=true, which stores the edited layout as the cell's layout in the project; unsaved edits are overwritten when generate_and_verify_layout regenerates from the schematic.",
     inputSchema: S.obj(
       {
         op: S.str("Layout edit operation.", { enum: ["move", "rotate", "flip", "route", "delete_net_routes", "ratsnest"] }),

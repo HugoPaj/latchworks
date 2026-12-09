@@ -186,6 +186,16 @@ export const editActions = {
     applyEdit((l) => translateItems(l, items, dx, dy), { select: "keep" });
   },
 
+  /** Selects every shape drawn on one layer (dummy fill left out), for the layer palette's menu. */
+  selectLayerShapes(layer: LayerName) {
+    const layout = currentLayout();
+    if (!layout) return;
+    const ids = layout.shapes.filter((x) => x.layer === layer && x.role !== "fill").map((x) => x.id);
+    const inst = selectionItems(layout, ids).find((i) => i.kind === "instance")?.id ?? null;
+    set({ selected: ids, selectedInstance: inst, selectedRef: null, selectedRefs: [], refsWith: ids, selectedPin: null });
+    if (!ids.length) actions.toast(`Nothing is drawn on ${layer} in this cell.`);
+  },
+
   /** Aligns the selected shapes and instances. */
   align(mode: AlignMode) {
     const items = selectedItems();

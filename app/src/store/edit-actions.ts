@@ -4,10 +4,11 @@
 
 import type { LayoutCell } from "../../../core/layout.ts";
 import * as ops from "../../../core/model/edit.ts";
+import { alignParts, createBlockFromSelection, distributeParts, replacePart, type AlignEdge, type ReplaceTarget } from "../../../core/model/edit-arrange.ts";
 import { defaultSim, uid, type Cell, type CellView, type CustomSymbol, type ExternalSubckt, type Part, type Project } from "../../../core/model/types.ts";
 import { get, openWaveKey, set, type State, type Tool } from "./state.ts";
 import { tracesOnSwitch, waveViewKey } from "../model/wave-view-store.ts";
-import { currentCell } from "./derived.ts";
+import { currentCell, derived } from "./derived.ts";
 import { afterChange, designChanged, runtime, scheduleSave } from "./persistence.ts";
 import { actions } from "../store.ts";
 import { hierarchicalNetName, requestPlotSignal } from "../model/crossprobe.ts";
@@ -148,6 +149,61 @@ export const editActions = {
     const cell = currentCell();
     const { parts, wires } = get().selection;
     if (cell && (parts.length || wires.length)) set({ clip: ops.copySelection(cell, parts, wires) });
+  },
+
+  /** Copies the selection to the clipboard and deletes it: one undo step (Ctrl+X). */
+  cut() {
+    const cell = currentCell();
+    const { parts, wires } = get().selection;
+    if (!cell || (!parts.length && !wires.length)) return;
+    set({ clip: ops.copySelection(cell, parts, wires) });
+    actions.edit((c) => ops.removeSelection(c, parts, wires));
+    set({ selection: { parts: [], wires: [] } });
+  },
+
+  /** Swaps a part for another that connects at the same points (core/model/edit-arrange.ts). */
+  replacePart(partId: string, target: ReplaceTarget) {
+    const d = derived();
+    if (!d) return;
+    try {
+      actions.edit((c) => replacePart(c, d.env, partId, target));
+      set({ selection: { parts: [partId], wires: [] } });
+    } catch (e) {
+      actions.toast((e as Error).message);
+    }
+  },
+
+  /** Lines the selected parts up on an edge or centre line (one undo step). */
+  alignSelection(edge: AlignEdge) {
+    const d = derived();
+    const { parts } = get().selection;
+    if (d && parts.length > 1) actions.edit((c) => alignParts(c, d.env, parts, edge));
+  },
+
+  /** Spaces three or more selected parts evenly (one undo step). */
+  distributeSelection(axis: "x" | "y") {
+    const d = derived();
+    const { parts } = get().selection;
+    if (d && parts.length > 2) actions.edit((c) => distributeParts(c, d.env, parts, axis));
+  },
+
+  /**
+   * Makes a new schematic of the selection and puts a block of it in its place, wired to the same
+   * nets (one undo step). Gives the new cell's id, or why it could not.
+   */
+  createBlockFromSelection(name: string): { cellId: string } | { error: string } {
+    const s = get();
+    const d = derived(s);
+    if (!d || !s.project) return { error: "Open a schematic first." };
+    try {
+      const r = createBlockFromSelection(s.project, d.env, s.cellId, s.selection.parts, s.selection.wires, name);
+      actions.editProject(() => r.project);
+      set({ selection: { parts: [r.instanceId], wires: [] } });
+      actions.toast(`Made block "${name.trim()}" with ${r.ports.length} port${r.ports.length === 1 ? "" : "s"}. Double-click it to open it.`);
+      return { cellId: r.cellId };
+    } catch (e) {
+      return { error: (e as Error).message };
+    }
   },
 
   paste(dx = 20, dy = 20) {
@@ -300,6 +356,19 @@ export const editActions = {
   renameCell(id: string, name: string) {
     const clean = name.trim().replace(/[^A-Za-z0-9_-]+/g, "_");
     if (clean) actions.editProject((p) => ({ ...p, cells: p.cells.map((c) => (c.id === id ? { ...c, name: clean } : c)) }));
+  },
+
+  /** Copies a schematic (with its symbol, testbenches, layout and constraints) under a new name, and opens it. */
+  duplicateCell(id: string, name: string) {
+    const clean = name.trim().replace(/[^A-Za-z0-9_-]+/g, "_");
+    const project = get().project;
+    const src = project?.cells.find((c) => c.id === id);
+    if (!project || !src || !clean) return;
+    if (project.cells.some((c) => c.name.toLowerCase() === clean.toLowerCase())) throw new Error(`There is already a schematic called "${clean}".`);
+    const copy: Cell = { ...structuredClone(src), id: uid("c"), name: clean };
+    if (copy.layout) copy.layout = { ...copy.layout, name: clean };
+    actions.editProject((p) => ({ ...p, cells: [...p.cells, copy] }));
+    actions.openCell(copy.id);
   },
 
   deleteCell(id: string) {

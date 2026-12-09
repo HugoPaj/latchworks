@@ -35,6 +35,9 @@ function syncHead(childDoc: Document) {
   existing.forEach((n) => n.remove());
   for (const node of document.head.querySelectorAll('link[rel="stylesheet"], style')) {
     const clone = node.cloneNode(true) as HTMLElement;
+    if (node.tagName === "LINK") {
+      (clone as HTMLLinkElement).href = (node as HTMLLinkElement).href;
+    }
     clone.setAttribute("data-lw-synced", "1");
     childDoc.head.appendChild(clone);
   }
@@ -51,7 +54,7 @@ export function openPopoutWindow(opts: { name: string; title: string; width: num
   const left = Math.round(window.screenX + Math.max(24, (window.outerWidth - w) / 2));
   const top = Math.round(window.screenY + Math.max(24, (window.outerHeight - h) / 2));
   const features = `popup=yes,resizable=yes,scrollbars=yes,width=${w},height=${h},left=${left},top=${top}`;
-  const child = window.open("", opts.name, features);
+  const child = window.open("about:blank", opts.name, features);
   if (!child) return null;
 
   bindMainUnload();
@@ -138,11 +141,18 @@ export function PopoutPortal(props: {
       }
     };
     win.addEventListener("beforeunload", handleUnload);
+    win.addEventListener("pagehide", handleUnload);
     win.addEventListener("keydown", handleKey);
+    // Some native webviews destroy a pop-out window without firing beforeunload; poll win.closed as a fallback.
+    const poll = window.setInterval(() => {
+      if (win.closed) handleUnload();
+    }, 500);
     return () => {
+      window.clearInterval(poll);
       headObs.disconnect();
       themeObs.disconnect();
       win.removeEventListener("beforeunload", handleUnload);
+      win.removeEventListener("pagehide", handleUnload);
       win.removeEventListener("keydown", handleKey);
     };
   }, [win, title, onClose]);

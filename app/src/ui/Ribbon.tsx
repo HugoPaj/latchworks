@@ -86,7 +86,7 @@ const TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
     label: "Edit",
     groups: [
       { label: "Tool", items: ["select"] },
-      { label: "Clipboard", items: ["copy", "paste", "duplicate"] },
+      { label: "Clipboard", items: ["cut", "copy", "paste", "duplicate"] },
       { label: "Arrange", items: ["rotate", "flip"] },
       { label: "Selection", items: ["all", "delete"] },
       { label: "Versions", items: ["compare", "keep-version"] },
@@ -221,6 +221,7 @@ function appButtonMask(s: AppState, id: string): number {
     case "undo": disabled = !(s.sharedUndo ? s.sharedUndo.undo : s.past.length > 0); break;
     case "redo": disabled = !(s.sharedUndo ? s.sharedUndo.redo : s.future.length > 0); break;
     case "paste": disabled = !s.clip; break;
+    case "cut":
     case "copy":
     case "duplicate":
     case "delete": disabled = s.selection.parts.length + s.selection.wires.length === 0; break;
@@ -237,6 +238,7 @@ function appDisabledReason(s: AppState, id: string): string | undefined {
     case "undo": return !(s.sharedUndo ? s.sharedUndo.undo : s.past.length > 0) ? "Nothing to undo" : undefined;
     case "redo": return !(s.sharedUndo ? s.sharedUndo.redo : s.future.length > 0) ? "Nothing to redo" : undefined;
     case "paste": return !s.clip ? "Copy something first" : undefined;
+    case "cut":
     case "copy":
     case "duplicate":
     case "delete": return s.selection.parts.length + s.selection.wires.length === 0 ? "Select a part or wire first" : undefined;

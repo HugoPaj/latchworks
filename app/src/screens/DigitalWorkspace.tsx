@@ -40,6 +40,7 @@ import {
   type DigitalFiles,
 } from "../model/digital-files.ts";
 import { MACRO_SYNC_BADGE } from "../model/macros.ts";
+import { ContextMenu, menuPointFor } from "../ui/ContextMenu.tsx";
 import { TreeAction, TreeBranch, TreeConfirm, TreeFilter, TreeNote, TreeRow, TreeSection } from "../ui/Tree.tsx";
 import { cancelHarden, FoundryPane, hardenMacro, importMacroFolder, MacroInspector, MacroList, openMacro, pickMacroManifest, useAutoLoadMacroLayout, useLocalMacros, useMacroSyncRows } from "./DigitalFoundry.tsx";
 
@@ -374,6 +375,7 @@ function FilesPanel({ rtl, pdkId, onOpen, onFiles, onTop }: { rtl: DigitalFiles;
   const [deleting, setDeleting] = useState<{ file: string; rowKey: string } | null>(null);
   const [menu, setMenu] = useState<SourcesMenu | null>(null);
   const picker = useRef<HTMLInputElement>(null);
+  const addBtn = useRef<HTMLButtonElement>(null);
   const macroRows = useMacroSyncRows(pdkId);
   const sources = rtl.fileList.filter(isRtlSource);
   const hierarchy = useMemo(() => buildDesignHierarchy(rtl.files, rtl.top), [rtl.files, rtl.top]);
@@ -398,32 +400,12 @@ function FilesPanel({ rtl, pdkId, onOpen, onFiles, onTop }: { rtl: DigitalFiles;
   const otherMacros = macroRows.filter((r) => r !== topMacro);
   const showFilter = !!query || rtl.fileList.length + otherMacros.length > 8;
 
-  // Close the right-click context menu on outside click, Escape or scroll.
-  useEffect(() => {
-    if (!menu) return;
-    const onDown = (e: PointerEvent) => {
-      if (!(e.target as HTMLElement | null)?.closest(".dg-ctx-menu")) setMenu(null);
-    };
-    const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key === "Escape") setMenu(null);
-    };
-    const onDismiss = () => setMenu(null);
-    window.addEventListener("pointerdown", onDown, true);
-    window.addEventListener("keydown", onKey);
-    window.addEventListener("resize", onDismiss);
-    return () => {
-      window.removeEventListener("pointerdown", onDown, true);
-      window.removeEventListener("keydown", onKey);
-      window.removeEventListener("resize", onDismiss);
-    };
-  }, [menu]);
-
   const openMenu = (e: MouseEvent, item: SourcesMenuTarget) => {
     e.preventDefault();
     e.stopPropagation();
-    const x = Math.min(e.clientX, Math.max(8, window.innerWidth - 208));
-    const y = Math.min(e.clientY, Math.max(8, window.innerHeight - 150));
-    setMenu({ ...item, x, y });
+    // From the keyboard (Shift+F10, the Menu key) there is no pointer: open at the row.
+    const at = e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : menuPointFor(e.currentTarget as Element);
+    setMenu({ ...item, ...at });
   };
   const startNew = (ext: "v" | "sdc" = "v") => {
     const section = ext === "sdc" ? "constraints" : "design";
@@ -600,6 +582,7 @@ function FilesPanel({ rtl, pdkId, onOpen, onFiles, onTop }: { rtl: DigitalFiles;
         <b>Files</b>
         <span className="card-head-end">
           <button
+            ref={addBtn}
             className="icon small"
             title="New or import a file (.v, .sv, .vh, .svh or .sdc)"
             aria-label="Add a file"
@@ -636,59 +619,47 @@ function FilesPanel({ rtl, pdkId, onOpen, onFiles, onTop }: { rtl: DigitalFiles;
         )}
       </div>
       {menu && (
-        <div className="ctx-menu dg-ctx-menu" role="menu" data-digital="sources-menu" style={{ left: menu.x, top: menu.y }}>
-          {menu.kind === "module" && (
-            <>
-              <button
-                role="menuitem"
-                data-digital="set-as-top"
-                disabled={menu.module === rtl.top && rtl.topChosen}
-                onClick={() => (onTop(menu.module), setMenu(null))}
-              >
-                {menu.module === rtl.top && rtl.topChosen ? "Top module" : "Set as Top"}
-              </button>
-              {rtl.topChosen && (
-                <button role="menuitem" data-digital="auto-top" onClick={() => (onTop(""), setMenu(null))}>
-                  Auto-detect Top
-                </button>
-              )}
-              <hr />
-              <button
-                role="menuitem"
-                className="danger"
-                disabled={menuLastSource}
-                title={menuLastSource ? "Keep at least one Verilog source file" : `Delete ${menu.file}`}
-                onClick={() => (remove(menu.file), setMenu(null))}
-              >
-                Delete {menu.file}
-              </button>
-            </>
-          )}
-          {menu.kind === "file" && (
-            <button
-              role="menuitem"
-              className="danger"
-              disabled={menuLastSource}
-              title={menuLastSource ? "Keep at least one Verilog source file" : `Delete ${menu.file}`}
-              onClick={() => (remove(menu.file), setMenu(null))}
-            >
-              Delete {menu.file}
-            </button>
-          )}
-          {menu.kind === "add" && (
-            <>
-              <button role="menuitem" data-digital="new-file" onClick={() => startNew("v")}>New Verilog file…</button>
-              <button role="menuitem" data-digital="new-constraints" onClick={() => startNew("sdc")}>New constraints…</button>
-              <hr />
-              <button role="menuitem" data-digital="import-files" onClick={() => (setMenu(null), picker.current?.click())}>Import files…</button>
-            </>
-          )}
-          {menu.kind === "folder" && (
-            <button role="menuitem" onClick={() => startNew(menu.ext)}>
-              {menu.ext === "sdc" ? "New constraints (.sdc)…" : "New Verilog file (.v)…"}
-            </button>
-          )}
-        </div>
+        <ContextMenu
+          x={menu.x}
+          y={menu.y}
+          className="dg-ctx-menu"
+          label="Sources"
+          data={{ "data-digital": "sources-menu" }}
+          ignoreOutside={menu.kind === "add" ? addBtn : undefined}
+          onClose={() => setMenu(null)}
+          items={
+            menu.kind === "module"
+              ? [
+                  { label: "Open", id: "open", onClick: () => onOpen(menu.file) },
+                  { type: "divider" },
+                  {
+                    label: menu.module === rtl.top && rtl.topChosen ? "Top module" : "Set as Top",
+                    data: { "data-digital": "set-as-top" },
+                    checked: menu.module === rtl.top && rtl.topChosen ? true : undefined,
+                    disabled: menu.module === rtl.top && rtl.topChosen,
+                    disabledReason: "This is the top module already",
+                    onClick: () => onTop(menu.module),
+                  },
+                  rtl.topChosen && { label: "Auto-detect Top", data: { "data-digital": "auto-top" }, onClick: () => onTop("") },
+                  { type: "divider" },
+                  { label: `Delete ${menu.file}`, danger: true, disabled: menuLastSource, disabledReason: "Keep at least one Verilog source file", onClick: () => remove(menu.file) },
+                ]
+              : menu.kind === "file"
+                ? [
+                    { label: "Open", id: "open", onClick: () => onOpen(menu.file) },
+                    { type: "divider" },
+                    { label: `Delete ${menu.file}`, danger: true, disabled: menuLastSource, disabledReason: "Keep at least one Verilog source file", onClick: () => remove(menu.file) },
+                  ]
+                : menu.kind === "add"
+                  ? [
+                      { label: "New Verilog file…", data: { "data-digital": "new-file" }, onClick: () => startNew("v") },
+                      { label: "New constraints…", data: { "data-digital": "new-constraints" }, onClick: () => startNew("sdc") },
+                      { type: "divider" },
+                      { label: "Import files…", data: { "data-digital": "import-files" }, onClick: () => picker.current?.click() },
+                    ]
+                  : [{ label: menu.ext === "sdc" ? "New constraints (.sdc)…" : "New Verilog file (.v)…", onClick: () => startNew(menu.ext) }]
+          }
+        />
       )}
     </div>
   );

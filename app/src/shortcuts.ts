@@ -26,6 +26,7 @@ import { pickGdsFile } from "./ui/gds-import-pick.ts";
 import { reviewProposal, startComment, toggleDock, useDock } from "./ui/ReviewDock.tsx";
 import { review, useCollab } from "./collab/session.ts";
 export { formatShortcut } from "./model/palette-search.ts";
+import { registerMenuCommands } from "./ui/context-menu-logic.ts";
 
 export interface Command {
   id: string;
@@ -360,6 +361,7 @@ export const commands: Command[] = [
     run: () => panelActions.showProps(!usePanels.getState().props),
   },
   { id: "copy", group: "Edit", label: "Copy", short: "Copy", icon: "copy", hint: "Copy the selected parts and wires to the clipboard", keys: "Ctrl+C", match: ctrl("c"), run: actions.copy },
+  { id: "cut", group: "Edit", label: "Cut", short: "Cut", icon: "copy", hint: "Copy the selected parts and wires to the clipboard and remove them", keys: "Ctrl+X", match: ctrl("x"), run: () => actions.cut() },
   { id: "paste", group: "Edit", label: "Paste", short: "Paste", icon: "paste", hint: "Paste copied parts and wires onto the sheet", keys: "Ctrl+V", match: ctrl("v"), run: () => actions.paste() },
   { id: "duplicate", group: "Edit", label: "Duplicate", short: "Duplicate", icon: "duplicate", hint: "Clone the selected parts and wires in place", keys: "Ctrl+D", match: ctrl("d"), run: actions.duplicate },
   { id: "all", group: "Edit", label: "Select all", short: "Select all", icon: "selectAll", hint: "Select every part and wire on this sheet", keys: "Ctrl+A", match: ctrl("a"), run: actions.selectAll },
@@ -629,3 +631,6 @@ export function installShortcuts(): () => void {
   window.addEventListener("keydown", onKey);
   return () => window.removeEventListener("keydown", onKey);
 }
+
+// Context menus read a command's keys and run it by id (ui/context-menu-logic.ts).
+registerMenuCommands((id) => commands.find((c) => c.id === id));

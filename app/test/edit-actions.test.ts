@@ -75,3 +75,34 @@ test("Shift+click probing plots the hierarchical net inside a descended block, a
     off();
   }
 });
+
+test("Ctrl+X copies the selection and removes it in one undo step", async () => {
+  const { useApp, actions } = await import("../src/store.ts");
+  useApp.setState({ project: sample(), dir: null, cellId: "c1", hierarchyStack: [], clip: null, past: [], future: [] });
+  actions.select(["r1"], []);
+  actions.cut();
+  let s = useApp.getState();
+  assert.ok(s.clip, "the resistor is on the clipboard");
+  assert.equal(s.project!.cells[0].parts.some((p) => p.id === "r1"), false, "and gone from the sheet");
+  assert.deepEqual(s.selection, { parts: [], wires: [] });
+  assert.equal(s.past.length, 1, "one undo step");
+  actions.paste();
+  s = useApp.getState();
+  assert.equal(s.project!.cells[0].parts.filter((p) => p.kind === "res").length, 1, "paste brings it back");
+  actions.undo();
+  actions.undo();
+  assert.ok(useApp.getState().project!.cells[0].parts.some((p) => p.id === "r1"), "undo restores the cut part");
+});
+
+test("Duplicate schematic copies a cell under a free name and refuses a taken one", async () => {
+  const { useApp, actions } = await import("../src/store.ts");
+  useApp.setState({ project: sample(), dir: null, cellId: "c1", hierarchyStack: [], clip: null, past: [], future: [] });
+  actions.duplicateCell("c1", "top copy");
+  const s = useApp.getState();
+  const copy = s.project!.cells.find((c) => c.name === "top_copy");
+  assert.ok(copy, "named with the unsafe characters replaced");
+  assert.notEqual(copy!.id, "c1");
+  assert.equal(copy!.parts.length, 2);
+  assert.equal(s.cellId, copy!.id, "the copy is opened");
+  assert.throws(() => actions.duplicateCell("c1", "AMP"), /already a schematic called "AMP"/);
+});

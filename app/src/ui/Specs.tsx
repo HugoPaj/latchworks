@@ -52,6 +52,7 @@ import "./specs.css";
 import { Select as Picker } from "./Select.tsx";
 import { SpecCompareMenu, SpecDeltas } from "./RunHistory.tsx";
 import { Dropdown } from "./Dropdown.tsx";
+import { ContextMenu, menuPointFor, type MenuEntry } from "./ContextMenu.tsx";
 
 const ANALYSES: ResultKind[] = ["tran", "op", "dc", "ac", "noise", "stb", "sp"];
 const PLAIN_UNITS = new Set(["", "%", "dB", "°", "bits"]);
@@ -147,6 +148,7 @@ export function Specs() {
   const [spreadOf, setSpreadOf] = useState<string | null>(null);
   const [filterOpen, setFilterOpen] = useState(false);
   const [renaming, setRenaming] = useState<string | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; items: MenuEntry[] } | null>(null);
 
   if (!d || !cell) return <div className="wave-empty"><p className="muted">Open a schematic to set up its specs.</p></div>;
   const pdk = d.env.pdk;
@@ -297,7 +299,32 @@ export function Specs() {
               const nominal = runs.find((r) => r.nominal && r.status === "ok")?.key ?? runs.find((r) => r.status === "ok")?.key;
               const cls = (v: number | null) => (hasLimits(m) && v !== null ? (passes(m, v) ? " pass" : " fail") : "");
               return (
-                <tr key={m.id} className={s.status} onDoubleClick={() => useSpecs.setState({ editing: m.id })}>
+                <tr
+                  key={m.id}
+                  className={s.status}
+                  data-spec-row={m.name}
+                  onDoubleClick={() => useSpecs.setState({ editing: m.id })}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    const at = e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : menuPointFor(e.currentTarget);
+                    const worst = s.worst?.key;
+                    setMenu({
+                      ...at,
+                      items: [
+                        { label: running ? "Running…" : "Run all specs", id: "run", commandId: "specs-run", disabled: running, disabledReason: "The specs are running", onClick: () => void runAll() },
+                        { label: "Show in waveform", id: "show-wave", disabled: !nominal, disabledReason: "Run the specs first", onClick: () => open(m, nominal) },
+                        worst && worst !== nominal && { label: "Show worst case", id: "show-worst", onClick: () => open(m, worst) },
+                        { type: "divider" },
+                        { label: "Edit measurement…", id: "edit", onClick: () => useSpecs.setState({ editing: m.id }) },
+                        { label: hasLimits(m) ? "Edit limits…" : "Set limits…", id: "limits", onClick: () => useSpecs.setState({ editing: m.id }) },
+                        { label: "Move up", id: "up", onClick: () => moveMeasurement(m.id, -1) },
+                        { label: "Move down", id: "down", onClick: () => moveMeasurement(m.id, 1) },
+                        { type: "divider" },
+                        { label: "Delete measurement", id: "delete", danger: true, onClick: () => removeMeasurement(m.id) },
+                      ],
+                    });
+                  }}
+                >
                   <td><span className={`specs-dot ${s.status}`} title={s.status === "pass" ? "Passes at every run" : s.status === "fail" ? "Fails at one or more runs" : s.status === "none" ? "No limits set" : "Not run yet"} /></td>
                   <td className="name">{m.name}</td>
                   <td className="muted">{describe(m)}</td>
@@ -322,6 +349,7 @@ export function Specs() {
             {!needle && !failing && <tr className="specs-addrow"><td /><td colSpan={9}><button className="link" data-specs="add-row" onClick={addMeasurement}><Icon name="plus" size={11} /> Add measurement</button></td></tr>}
           </tbody>
         </table>
+        {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} label="Measurement" data={{ "data-specs": "ctx-menu" }} onClose={() => setMenu(null)} />}
       </div>
     );
   } else if (view === "runs") {

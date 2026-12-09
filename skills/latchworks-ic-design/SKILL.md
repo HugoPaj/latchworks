@@ -61,8 +61,9 @@ Make risky changes in an experiment (below), not on the live design.
    specs most before editing routes. Use `edit_layout` (µm) for moves, rotates, flips, and
    routes, then verify again; note that `edit_layout` edits stay in the MCP server's
    in-memory session cache (used by `render_view_svg`, `export_design`, and
-   `build_tapeout_bundle`) and are **not** saved to project files, and calling
-   `generate_and_verify_layout` again regenerates from the schematic and overwrites them.
+   `build_tapeout_bundle`) unless you pass `save: true`, which stores the edited layout in
+   the project; unsaved edits are overwritten when `generate_and_verify_layout` regenerates
+   from the schematic.
    LVS verdict `incomplete` means ideal parts inside the cell have no layout (`lvs.noLayout`,
    each with a fix): replace them with PDK devices, or, if one is testbench (a load), set
    `{offChip:true}` with `patch_schematic`. Before tapeout add `signoff: true`: it runs the

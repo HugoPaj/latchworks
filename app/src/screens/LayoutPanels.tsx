@@ -10,6 +10,7 @@ import type { Pdk } from "../../../core/pdk.ts";
 import { currentLayout, layoutActions, useLayout, type LayerPreset } from "../model/layout-store.ts";
 import { derived, useApp } from "../store.ts";
 import { Icon } from "../ui/Icon.tsx";
+import { ContextMenu, menuPointFor, type MenuEntry } from "../ui/ContextMenu.tsx";
 import { pexTools, usePexTools, type PexTab } from "../model/pex-tools.ts";
 import { RfEmSection } from "./RfEmSection.tsx";
 import { useSignoffClean } from "./LayoutVerify.tsx";
@@ -33,6 +34,7 @@ export function LayerPalette() {
   const active = useLayout((s) => s.activeLayer);
   const layout = useLayout((s) => currentLayout(s));
   const pdk = usePdk();
+  const [menu, setMenu] = useState<{ x: number; y: number; layer: LayerName } | null>(null);
   // The layers the package draws (a mask of its own), and those the layout uses.
   const present = useMemo(() => (pdk?.layout ? LAYERS.map((l) => l.name).filter((n) => maskLayer(pdk, n)) : undefined), [pdk]);
   const used = useMemo(() => new Set<LayerName>(layout ? [...layout.shapes.map((r) => r.layer), ...Object.values(layout.library ?? {}).flatMap((c) => c.shapes.map((r) => r.layer))] : []), [layout]);
@@ -53,7 +55,16 @@ export function LayerPalette() {
       <Switch label="Used layers only" data-layout="used-only" checked={usedOnly} onChange={layoutActions.setUsedOnly} />
       <div className="si-layers" role="list">
         {rows.map((l) => (
-          <div key={l.name} className={`si-layer${active === l.name ? " on" : ""}${visible[l.name] ? "" : " hidden"}`} role="listitem">
+          <div
+            key={l.name}
+            className={`si-layer${active === l.name ? " on" : ""}${visible[l.name] ? "" : " hidden"}`}
+            role="listitem"
+            data-layer-row={l.name}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              setMenu({ ...(e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : menuPointFor(e.currentTarget)), layer: l.name });
+            }}
+          >
             <button className="si-layer-pick" onClick={() => layoutActions.setActiveLayer(l.name)} title={tip(l.name, l.label)}>
               <i style={{ background: l.color }} />
               <span>{pdk ? layerTitle(pdk, l.name) : l.label}</span>
@@ -73,8 +84,23 @@ export function LayerPalette() {
           </div>
         ))}
       </div>
+      {menu && <ContextMenu x={menu.x} y={menu.y} label="Layer" data={{ "data-layout": "layer-menu" }} items={layerMenuItems(menu.layer, visible[menu.layer], selectable[menu.layer] !== false, active === menu.layer)} onClose={() => setMenu(null)} />}
     </div>
   );
+}
+
+/** A layer row's right-click menu. */
+function layerMenuItems(layer: LayerName, shown: boolean, selectable: boolean, active: boolean): MenuEntry[] {
+  return [
+    { label: "Set as drawing layer", id: "set-active", checked: active, disabled: active, disabledReason: "It is the drawing layer already", onClick: () => layoutActions.setActiveLayer(layer) },
+    { type: "divider" },
+    { label: "Show only this layer", id: "show-only", onClick: () => layoutActions.showOnlyLayer(layer) },
+    { label: shown ? "Hide this layer" : "Show this layer", id: "toggle-visible", onClick: () => layoutActions.setLayerVisible(layer, !shown) },
+    { label: "Show all layers", id: "show-all", onClick: () => layoutActions.setAllLayersVisible(true) },
+    { type: "divider" },
+    { label: selectable ? "Lock layer" : "Unlock layer", id: "lock", onClick: () => layoutActions.setLayerSelectable(layer, !selectable) },
+    { label: "Select all shapes on layer", id: "select-layer", disabled: !shown || !selectable, disabledReason: !shown ? "Show the layer first" : "Unlock the layer first", onClick: () => layoutActions.selectLayerShapes(layer) },
+  ];
 }
 
 const PEX_TABS: [PexTab, string][] = [

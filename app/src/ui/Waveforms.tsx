@@ -6,7 +6,7 @@
 // canvases are drawn by wave-draw.ts (axes in wave-axes.ts, Smith chart in wave-smith.ts), and
 // small pieces live in WaveParts.tsx.
 
-import { Fragment, useCallback, useEffect, useRef, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useMemo, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { backend } from "../bridge.ts";
 import { readPoleZero } from "../../../core/pole-zero.ts";
 import { RESULT_LABEL, variableLabel, type ResultKind } from "../model/results.ts";
@@ -37,6 +37,10 @@ import { LOAD_PULL_TARGET } from "../../../core/rf-loadpull.ts";
 import { phaseNoiseAt } from "../../../core/harmonic-balance.ts";
 import { resetWaveZoom, setWaveViewField, useWaveField, useWaveViews, waveViewKey } from "../model/wave-view-store.ts";
 import type { PlotData } from "../bridge.ts";
+import { ContextMenu, type MenuEntry, type MenuItem } from "./ContextMenu.tsx";
+import { QUICK_MEASURES, quickMeasure } from "./wave-measure.ts";
+import { TRACE_COLORS } from "./colors.ts";
+import { copyText } from "./show-in.ts";
 import "./analyses.css";
 
 /** Measurements shown before any are added. Analyses not listed here show all of theirs. */
@@ -88,6 +92,8 @@ export function Waveforms() {
   const [yZoom, setYZoom] = useWaveField(slot, "yZoom");
   const [allRows, setAllRows] = useState(false);
   const [cursors, setCursors] = useWaveField(slot, "cursors");
+  const [traceOpts, setTraceOpts] = useWaveField(slot, "traceOpts");
+  const [menu, setMenu] = useState<{ x: number; y: number; kind: "plot"; at: number | null } | { x: number; y: number; kind: "trace"; curve: Curve; name: string } | null>(null);
   const hoverRef = useRef<Hover | null>(null);
   const bandRef = useRef<[number, number] | null>(null);
   const smithPtrRef = useRef<{ x: number; y: number } | null>(null);
@@ -120,7 +126,7 @@ export function Waveforms() {
     };
   }, [theme]);
 
-  const { sets, set, rawSet, mode, shown, effectiveXyVar, parsedEyePeriod, lanes, curves, xLog, xUnit, xAxisName, full, x0, x1, real, xText, families, colour, alpha, both, m0, m1, table, wanted } = useWaveView({ sim, mine, traces, view, plotMode, stacked, eyePeriod, eyeUi, fftWin, xyVar, range, cursors, rf });
+  const { sets, set, rawSet, mode, shown, effectiveXyVar, parsedEyePeriod, lanes, curves, xLog, xUnit, xAxisName, full, x0, x1, real, xText, families, colour, alpha, both, m0, m1, table, wanted } = useWaveView({ sim, mine, traces, view, plotMode, stacked, eyePeriod, eyeUi, fftWin, xyVar, range, cursors, traceOpts, rf });
   const smith = useMemo<SmithOptions>(() => {
     const n = rawSet?.kind === "sp" ? rawSet.families[0]?.x.length ?? 0 : 0;
     // The overlays need a frequency: the middle of the sweep until one is chosen.
@@ -284,19 +290,23 @@ export function Waveforms() {
     return () => el.removeEventListener("wheel", onWheel);
   });
 
-  async function exportPng() {
+  /** The plot and its overlay (cursors, markers, value labels) as one PNG. */
+  async function plotPng(): Promise<Blob | null> {
     const base = canvasRef.current;
-    if (!base) return;
+    if (!base) return null;
     // The plot and its overlay (cursors, markers, value labels) as one picture.
     const overlay = overlayRef.current;
     const canvas = document.createElement("canvas");
     canvas.width = base.width;
     canvas.height = base.height;
     const ctx = canvas.getContext("2d");
-    if (!ctx) return;
+    if (!ctx) return null;
     ctx.drawImage(base, 0, 0);
     if (overlay && overlay.width && overlay.height) ctx.drawImage(overlay, 0, 0, overlay.width, overlay.height, 0, 0, canvas.width, canvas.height);
-    const blob: Blob | null = await new Promise((r) => canvas.toBlob(r, "image/png"));
+    return new Promise((r) => canvas.toBlob(r, "image/png"));
+  }
+  async function exportPng() {
+    const blob = await plotPng();
     if (blob) await (await backend()).saveFile(`${cellName}-${set?.kind ?? "waveforms"}.png`, new Uint8Array(await blob.arrayBuffer()), dir ?? undefined);
   }
   /** One row per simulator point, in real units; with several families, each row names its family. */
@@ -314,6 +324,88 @@ export function Waveforms() {
       for (let i = 0; i < mineOf[0].rx.length; i++) rows.push([...(many ? [label] : []), mineOf[0].rx[i], ...mineOf.map((c) => c.ry[i])].join(","));
     }
     await (await backend()).saveFile(`${cellName}-${set.kind === "tran" ? "waveforms" : set.kind}.csv`, rows.join("\n") + "\n", dir ?? undefined);
+  }
+
+  async function copyPng() {
+    const blob = await plotPng();
+    try {
+      if (!blob || typeof ClipboardItem === "undefined") throw new Error("no clipboard");
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+      actions.toast("Plot image copied to the clipboard.");
+    } catch {
+      actions.toast("This window cannot put images on the clipboard. Use Export picture (PNG) instead.");
+    }
+  }
+
+  /** The legend row's menu: measure, colour, lane, copy, remove. */
+  function traceMenu(c: Curve, name: string): MenuEntry[] {
+    const both = cursors.a !== null && cursors.b !== null && cursors.a !== cursors.b;
+    const from = both ? real(Math.min(cursors.a!, cursors.b!)) : real(x0);
+    const to = both ? real(Math.max(cursors.a!, cursors.b!)) : real(x1);
+    const isTime = set?.kind === "tran" && mode === "default";
+    const opts = traceOpts[name] ?? {};
+    const setOpt = (patch: Partial<typeof opts>) =>
+      setTraceOpts((all) => {
+        const next = { ...all[name], ...patch };
+        for (const k of Object.keys(next) as (keyof typeof next)[]) if (next[k] === undefined) delete next[k];
+        const { [name]: _, ...rest } = all;
+        return Object.keys(next).length ? { ...rest, [name]: next } : rest;
+      });
+    const measures: MenuItem[] = QUICK_MEASURES.map((m) => ({
+      label: m.label,
+      id: `measure-${m.id}`,
+      disabled: !!m.time && !isTime,
+      disabledReason: "Measured against time only: open a transient result",
+      onClick: () => {
+        const r = quickMeasure(m.id, c.label, c.rx, c.ry, c.unit, from, to, isTime);
+        actions.toast(r.value === null ? r.text : `${r.text} (${both ? "between the cursors" : "over the view"}). Copied.`);
+        if (r.value !== null) void navigator.clipboard?.writeText(r.text).catch(() => {});
+      },
+    }));
+    const colours: MenuItem[] = [
+      ...TRACE_COLORS.map((col, i) => ({ label: `Colour ${i + 1}`, id: `colour-${i}`, swatch: col, checked: opts.color === col, onClick: () => setOpt({ color: col }) })),
+      { type: "divider" as const },
+      { label: "Automatic", id: "colour-auto", checked: !opts.color, onClick: () => setOpt({ color: undefined }) },
+    ];
+    const tracked = removable && !!traces[c.signal];
+    return [
+      { label: "Measure", id: "measure", submenu: measures, disabled: mode === "smith" },
+      { label: "Colour", id: "colour", submenu: colours },
+      {
+        label: "Own lane",
+        id: "own-lane",
+        checked: opts.lane === "own",
+        disabled: stacked,
+        disabledReason: "Every signal already has its own lane; turn on Overlay first",
+        onClick: () => setOpt({ lane: opts.lane === "own" ? undefined : "own" }),
+      },
+      { type: "divider" },
+      { label: "Copy values at cursors", id: "copy-values", disabled: cursors.a === null, disabledReason: "Click the plot to place cursor 1 first", onClick: () => {
+        const a = valueOf(c, cursors.a);
+        const b = valueOf(c, cursors.b);
+        void copyText([`${c.label} @ ${xText(cursors.a!, 6)}: ${fmtValue(a, c.unit, 6)}`, cursors.b !== null ? `${c.label} @ ${xText(cursors.b, 6)}: ${fmtValue(b, c.unit, 6)}` : ""].filter(Boolean).join("\n"), "Values copied");
+      } },
+      { label: "Export CSV…", id: "export-csv", onClick: () => void exportCsv() },
+      { type: "divider" },
+      { label: "Remove from plot", id: "remove", danger: true, disabled: !tracked, disabledReason: "This signal is part of the analysis and is always shown", onClick: () => actions.toggleTrace(traces[c.signal]) },
+    ];
+  }
+
+  /** The plot area's menu: view, cursors, picture, data. */
+  function plotMenu(at: number | null): MenuEntry[] {
+    return [
+      { label: "Zoom to fit", id: "fit", onClick: () => (setRange(null), setYZoom({})) },
+      at !== null && { label: "Place cursor 1 here", id: "cursor-1", onClick: () => setCursors((c) => ({ ...c, a: at })) },
+      at !== null && { label: "Place cursor 2 here", id: "cursor-2", onClick: () => setCursors((c) => ({ ...c, b: at })) },
+      { label: "Clear cursors", id: "clear-cursors", disabled: cursors.a === null && cursors.b === null, disabledReason: "No cursor is placed", onClick: () => setCursors({ a: null, b: null }) },
+      { type: "divider" },
+      canOverlay && { label: "Overlay", id: "overlay", checked: !stacked, onClick: () => setStacked(!stacked) },
+      { label: "Points", id: "points", checked: points, onClick: () => setPoints(!points) },
+      { type: "divider" },
+      { label: "Copy image", id: "copy-image", onClick: () => void copyPng() },
+      { label: "Export picture (PNG)…", id: "export-png", onClick: () => void exportPng() },
+      { label: "Export data (CSV)…", id: "export-csv", disabled: !curves.length, disabledReason: "Nothing is plotted", onClick: () => void exportCsv() },
+    ];
   }
 
   // The ribbon and the File menu export through here.
@@ -539,6 +631,11 @@ export function Waveforms() {
                   };
                   const probe = {
                     title: "Hover or click to highlight this net/device on Schematic and Layout",
+                    "data-trace-row": traceVar,
+                    onContextMenu: (e: ReactMouseEvent) => {
+                      e.preventDefault();
+                      setMenu({ x: e.clientX, y: e.clientY, kind: "trace", curve: c, name: traceVar });
+                    },
                     onMouseEnter: () => probeRow(false),
                     onMouseLeave: () => {
                       if (!pinnedTraceRef.current) clearHighlight();
@@ -789,6 +886,12 @@ export function Waveforms() {
               if (!d.moved) setCursors((c) => (e.shiftKey ? { ...c, b: t } : { ...c, a: t }));
               else if (!d.cursor && t !== d.t) setRange(clampRange(Math.min(d.t, t), Math.max(d.t, t)));
             }}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              if (mode === "smith") return;
+              const f = fracAt(e.clientX);
+              setMenu({ x: e.clientX, y: e.clientY, kind: "plot", at: f >= 0 && f <= 1 && !onAxis(e.clientX) ? xAt(e.clientX) : null });
+            }}
             onPointerLeave={() => {
               hoverRef.current = null;
               smithPtrRef.current = null;
@@ -807,6 +910,17 @@ export function Waveforms() {
           />
         </div>
       </div>
+      {menu && (
+        <ContextMenu
+          x={menu.x}
+          y={menu.y}
+          doc={overlayRef.current?.ownerDocument}
+          label={menu.kind === "trace" ? `${menu.curve.label} menu` : "Plot menu"}
+          data={{ "data-wave": menu.kind === "trace" ? "trace-menu" : "plot-menu" }}
+          items={menu.kind === "trace" ? traceMenu(menu.curve, menu.name) : plotMenu(menu.at)}
+          onClose={() => setMenu(null)}
+        />
+      )}
     </div>
   );
 }

@@ -14,6 +14,10 @@ import { Icon } from "../ui/Icon.tsx";
 import { Switch } from "../ui/Switch.tsx";
 import { freshFindings } from "./layout-view.ts";
 import { usePdk } from "./LayoutPanels.tsx";
+import { drcWaiverActions, drcWaiverKey, splitWaived, useDrcWaivers } from "../model/drc-waivers-store.ts";
+import type { DrcWaiver } from "../../../core/drc-waivers.ts";
+import { ContextMenu, menuPointFor, type MenuEntry } from "../ui/ContextMenu.tsx";
+import { copyText, showInSchematic } from "../ui/show-in.ts";
 
 export type Tone = "good" | "bad" | "warn" | "none" | "run";
 
@@ -54,18 +58,58 @@ function CheckRow(props: {
   );
 }
 
-type Finding = { id: string; message: string; fix: string; bbox?: Box };
+/** The built-in DRC's rule names (core/layout-drc.ts), to tell its waivers from a foundry deck's. */
+const BUILT_IN_RULES = new Set(["width", "spacing", "notch", "enclosure", "area", "tap-distance", "off-grid", "cut-size", "keepout", "layer-spacing", "wide-spacing", "antenna", "pin"]);
 
-/** Findings grouped by rule; each row zooms to its place and lights up on the canvas. */
-function FindingGroups({ groups }: { groups: [string, Finding[]][] }) {
+type Finding = { id: string; rule: string; layer?: string; message: string; fix: string; bbox?: Box; shapes?: string[] };
+
+/** The devices a finding's shapes belong to, for "Show in schematic". */
+function findingDevice(v: Finding, layout: LayoutCell | null): string | null {
+  if (!layout || !v.shapes?.length) return null;
+  for (const id of v.shapes) {
+    const dev = layout.shapes.find((x) => x.id === id)?.device;
+    if (dev) return dev;
+  }
+  return null;
+}
+
+/** A finding's right-click menu: zoom, show, copy, and waive or unwaive (`waived`). */
+export function findingMenu(v: Finding, layout: LayoutCell | null, waived: boolean): MenuEntry[] {
+  const device = findingDevice(v, layout);
+  const placed = !!drcWaiverKey(v);
+  return [
+    { label: "Zoom to", id: "zoom", disabled: !v.bbox, disabledReason: "This finding has no place in the layout", onClick: () => v.bbox && layoutActions.zoomTo(v.bbox) },
+    device && { label: `Show ${device} in schematic`, id: "show-in-schematic", onClick: () => showInSchematic({ device }) },
+    { label: "Copy message", id: "copy", onClick: () => void copyText(`${v.rule}${v.layer ? ` (${v.layer})` : ""}: ${v.message} ${v.fix}`.trim(), "Finding copied") },
+    { type: "divider" },
+    waived
+      ? { label: "Unwaive", id: "unwaive", onClick: () => drcWaiverActions.unwaiveFinding(v) }
+      : { label: "Waive", id: "waive", disabled: !placed, disabledReason: "Only findings with a place in the layout can be waived", onClick: () => drcWaiverActions.waive([v]) },
+  ];
+}
+
+/** Findings grouped by rule; each row zooms to its place and lights up on the canvas, and has a menu. */
+function FindingGroups({ groups, layout, waived = false }: { groups: [string, Finding[]][]; layout: LayoutCell | null; waived?: boolean }) {
   const hover = useLayout((s) => s.hoverViolation);
+  const [menu, setMenu] = useState<{ x: number; y: number; v: Finding } | null>(null);
   return (
     <>
       {groups.map(([rule, list]) => (
         <div key={rule} className="si-group">
           <div className="si-group-head">{rule} <span className="si-n">{list.length}</span></div>
           {list.slice(0, 200).map((v) => (
-            <button key={v.id} className={`si-row${hover === v.id ? " hot" : ""}`} onMouseEnter={() => layoutActions.hoverViolation(v.id)} onMouseLeave={() => layoutActions.hoverViolation(null)} onClick={() => v.bbox && layoutActions.zoomTo(v.bbox)}>
+            <button
+              key={v.id}
+              className={`si-row${hover === v.id ? " hot" : ""}${waived ? " waived" : ""}`}
+              data-finding={v.id}
+              onMouseEnter={() => layoutActions.hoverViolation(v.id)}
+              onMouseLeave={() => layoutActions.hoverViolation(null)}
+              onClick={() => v.bbox && layoutActions.zoomTo(v.bbox)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                setMenu({ ...(e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : menuPointFor(e.currentTarget)), v });
+              }}
+            >
               <span>{v.message}</span>
               <span className="muted small">{v.fix}</span>
             </button>
@@ -73,7 +117,39 @@ function FindingGroups({ groups }: { groups: [string, Finding[]][] }) {
           {list.length > 200 && <div className="muted small">The first 200 of {list.length}. Fix these and run the check again to see the rest.</div>}
         </div>
       ))}
+      {menu && <ContextMenu x={menu.x} y={menu.y} label="Finding" data={{ "data-layout": "finding-menu" }} items={findingMenu(menu.v, layout, waived)} onClose={() => setMenu(null)} />}
     </>
+  );
+}
+
+/** The waived findings of a check, and the waivers whose finding is gone, each with Unwaive. */
+function WaivedList({ findings, stale, layout, label }: { findings: Finding[]; stale: DrcWaiver[]; layout: LayoutCell | null; label: (v: Finding) => string }) {
+  const [open, setOpen] = useState(false);
+  if (!findings.length && !stale.length) return null;
+  return (
+    <div className="si-waived" data-layout="waived">
+      <button className="link small" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {open ? "Hide" : "Show"} {plural(findings.length, "waived finding")}{stale.length ? ` and ${plural(stale.length, "lapsed waiver")}` : ""}
+      </button>
+      {open && (
+        <>
+          <FindingGroups groups={groupBy(findings, label)} layout={layout} waived />
+          {stale.length > 0 && (
+            <div className="si-group">
+              <div className="si-group-head">No longer reported <span className="si-n">{stale.length}</span></div>
+              {stale.map((w) => (
+                <div key={w.key} className="si-line">
+                  {w.rule}: {w.message} <button className="link small" onClick={() => drcWaiverActions.unwaive([w.key])}>Remove</button>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="si-actions">
+            <button className="ghost small" data-layout="unwaive-all" onClick={() => drcWaiverActions.unwaive([...findings.map((f) => drcWaiverKey(f)!).filter(Boolean), ...stale.map((w) => w.key)])}>Unwaive all</button>
+          </div>
+        </>
+      )}
+    </div>
   );
 }
 
@@ -193,7 +269,7 @@ function DensityBody({ layout, report, decks }: { layout: LayoutCell; report: No
 }
 
 /** The state of one foundry deck, in words, and its tone. */
-function deckState(c: SignoffCheckInfo, r: { report: { status: string; clean: boolean; findings: SignoffFinding[] }; layout: LayoutCell } | undefined, layout: LayoutCell, running: boolean): { tone: Tone; text: string } {
+function deckState(c: SignoffCheckInfo, r: { report: { status: string; clean: boolean; findings: SignoffFinding[] }; layout: LayoutCell } | undefined, layout: LayoutCell, running: boolean, waivers: DrcWaiver[] = []): { tone: Tone; text: string } {
   if (running) return { tone: "run", text: "Running…" };
   if (!r) return { tone: "none", text: "Not run" };
   if (r.layout !== layout) return { tone: "none", text: "Out of date" };
@@ -201,10 +277,12 @@ function deckState(c: SignoffCheckInfo, r: { report: { status: string; clean: bo
   if (rep.status === "missing") return { tone: "warn", text: "Not found" };
   if (rep.status === "cancelled") return { tone: "none", text: "Cancelled" };
   if (rep.status !== "ran") return { tone: "warn", text: "Stopped" };
-  const theirs = rep.findings.filter((f) => f.foundryCell).length;
-  if (rep.clean) return { tone: "good", text: theirs ? `Clean · ${theirs} the foundry's own` : "Clean" };
+  const { active: findings, waived } = splitWaived(rep.findings, waivers);
+  const theirs = findings.filter((f) => f.foundryCell).length;
+  const note = waived.length ? ` · ${waived.length} waived` : "";
+  if (rep.clean || (waived.length > 0 && !findings.filter((f) => !f.foundryRecorded).length)) return { tone: "good", text: (theirs ? `Clean · ${theirs} the foundry's own` : "Clean") + note };
   const count = (n: number) => plural(n, c.kind === "lvs" ? "difference" : "violation");
-  return { tone: "bad", text: theirs ? `${rep.findings.length - theirs ? count(rep.findings.length - theirs) : "None"} in layout, ${theirs} foundry` : count(rep.findings.length) };
+  return { tone: "bad", text: (theirs ? `${findings.length - theirs ? count(findings.length - theirs) : "None"} in layout, ${theirs} foundry` : count(findings.length)) + note };
 }
 
 /** One foundry deck: what it reported, its fix, its findings and the tool's output. */
@@ -215,14 +293,18 @@ function DeckBody({ c, layout }: { c: SignoffCheckInfo; layout: LayoutCell }) {
   const mine = r && r.cellId === cellId ? r : undefined;
   const rep = mine?.report;
   const stale = !!mine && mine.layout !== layout;
-  const findings = !stale && rep ? rep.findings : [];
+  const waivers = useDrcWaivers();
+  const all = !stale && rep ? rep.findings : [];
+  const { active: findings, waived } = splitWaived(all, waivers);
+  const deckLabel = (v: SignoffFinding) => `${v.rule} · ${SIGNOFF_TOOL_INFO[v.tool].label}`;
   const groups = groupBy(findings, (v) => `${v.rule} · ${SIGNOFF_TOOL_INFO[v.tool].label}${v.foundryRecorded ? " · inside the foundry's cells, as the package records" : v.foundryCell ? " · inside the foundry's cells" : ""}`);
   return (
     <>
       {stale && <p className="muted">The layout has changed since this ran.</p>}
       {rep?.fix && !stale && <div className="si-note warn"><Icon name="help" size={14} /><span className="si-note-text">{rep.fix}</span></div>}
       {rep?.note && !stale && <p className="muted" data-signoff-note={c.check}>{rep.note}</p>}
-      <FindingGroups groups={groups} />
+      <FindingGroups groups={groups} layout={layout} />
+      <WaivedList findings={waived} stale={[]} layout={layout} label={(v) => deckLabel(v as SignoffFinding)} />
       {rep?.log && (rep.status !== "ran" || !rep.clean) && <details className="si-details"><summary>Tool output</summary><pre className="si-pre">{rep.log.slice(-20000)}</pre></details>}
       <div className="si-actions">
         {busy.includes(c.check) && <button className="ghost small" data-cancel-check={c.check} onClick={() => layoutActions.cancelSignoff(c.check)}>Cancel</button>}
@@ -241,15 +323,25 @@ const BUILT_IN: Record<"drc" | "lvs" | "finish", string> = { drc: "builtin-drc",
 
 /** The number shown on the Verify tab: violations found by the built-in DRC and the foundry decks. */
 export function useVerifyIssues(layout: LayoutCell | null): number {
-  const drc = useLayout((s) => s.drc.length);
+  const drc = useLayout((s) => s.drc);
   const signoff = useLayout((s) => s.signoff);
-  return drc + freshFindings(signoff, layout).filter((v) => !v.foundryRecorded).length;
+  const waivers = useDrcWaivers();
+  return splitWaived(drc, waivers).active.length + splitWaived(freshFindings(signoff, layout).filter((v) => !v.foundryRecorded), waivers).active.length;
 }
 
 export function VerifyPanel({ layout, drawer }: { layout: LayoutCell; drawer: LayoutDrawer }) {
   const pdk = usePdk();
-  const drc = useLayout((s) => s.drc);
+  const allDrc = useLayout((s) => s.drc);
+  const waivers = useDrcWaivers();
+  const { active: drc, waived: drcWaived } = useMemo(() => splitWaived(allDrc, waivers), [allDrc, waivers]);
   const drcBusy = useLayout((s) => s.drcBusy);
+  // Waivers of built-in rules whose finding the DRC no longer reports (fixed, or moved).
+  const lapsed = useMemo(() => {
+    const keys = new Set(allDrc.map((v) => drcWaiverKey(v)));
+    return drcBusy ? [] : waivers.filter((w) => BUILT_IN_RULES.has(w.rule) && !keys.has(w.key));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allDrc, waivers]);
+
   const lvsBusy = useLayout((s) => s.lvsBusy);
   const live = useLayout((s) => s.liveDrc);
   const lvs = useLayout((s) => s.lvs);
@@ -273,14 +365,15 @@ export function VerifyPanel({ layout, drawer }: { layout: LayoutCell; drawer: La
   }
   const toggle = (id: string) => setOpen((o) => { const n = new Set(o); if (n.has(id)) n.delete(id); else n.add(id); return n; });
 
-  const drcState: { tone: Tone; text: string } = drcBusy ? { tone: "run", text: "Checking…" } : drc.length ? { tone: "bad", text: plural(drc.length, "violation") } : { tone: "good", text: "Clean" };
+  const waivedNote = drcWaived.length ? ` · ${drcWaived.length} waived` : "";
+  const drcState: { tone: Tone; text: string } = drcBusy ? { tone: "run", text: "Checking…" } : drc.length ? { tone: "bad", text: plural(drc.length, "violation") + waivedNote } : { tone: "good", text: `Clean${waivedNote}` };
   const lvsText = lvs ? lvsVerdictText(lvs) : null;
   const lvsState: { tone: Tone; text: ReactNode } = lvsBusy ? { tone: "run", text: "Checking…" } : lvsText ? { tone: lvsText.tone, text: <span data-lvs-verdict={lvs!.verdict}>{lvsText.badge}</span> } : { tone: "none", text: "Not run" };
   const densityLimits = !!density && density.layers.length > 0;
   const densityState: { tone: Tone; text: string } = !density || !densityLimits ? { tone: "none", text: "No limits" } : density.findings.length ? { tone: "bad", text: plural(density.findings.length, "density finding") } : { tone: "good", text: "Density within limits" };
   const decks = checks.map((c) => {
     const r = signoff[c.check]?.cellId === cellId ? signoff[c.check] : undefined;
-    return { c, ...deckState(c, r, layout, busy.includes(c.check)) };
+    return { c, ...deckState(c, r, layout, busy.includes(c.check), waivers) };
   });
 
   const tones: Tone[] = [drcState.tone, lvsState.tone, ...(densityLimits ? [densityState.tone] : []), ...decks.map((d) => d.tone)];
@@ -308,9 +401,10 @@ export function VerifyPanel({ layout, drawer }: { layout: LayoutCell; drawer: La
         <div className="si-sec">
           <div className="si-checks">
             <CheckRow title="Built-in DRC" tone={drcState.tone} result={drcState.text} open={open.has("builtin-drc")} onToggle={() => toggle("builtin-drc")} attrs={{ "data-layout": "drc" }}>
-              {drc.length > 0 || !live ? (
+              {drc.length > 0 || drcWaived.length > 0 || lapsed.length > 0 || !live ? (
                 <>
-                  <FindingGroups groups={drcGroups} />
+                  <FindingGroups groups={drcGroups} layout={layout} />
+                  <WaivedList findings={drcWaived} stale={lapsed} layout={layout} label={(v) => `${v.rule} · ${pdk && v.layer ? layerTitle(pdk, v.layer as never) : v.layer ?? ""}`} />
                   {!live && <div className="si-actions"><button className="ghost small" onClick={() => void layoutActions.runDrcNow()}>Run</button></div>}
                 </>
               ) : undefined}
@@ -345,12 +439,20 @@ export function VerifyPanel({ layout, drawer }: { layout: LayoutCell; drawer: La
 /** Whether the layout's sign-off is clean: the built-in DRC and LVS, and every foundry deck run on this layout. */
 export function useSignoffClean(layout: LayoutCell): boolean {
   const pdk = usePdk();
-  const drc = useLayout((s) => s.drc.length);
+  const waivers = useDrcWaivers();
+  const drc = useLayout((s) => s.drc);
   const lvs = useLayout((s) => s.lvs);
   const signoff = useLayout((s) => s.signoff);
   const cellId = useApp((s) => s.cellId);
   const checks = useMemo(() => (pdk ? signoffChecks(pdk).filter((c) => c.kind !== "density") : []), [pdk]);
-  const decksClean = checks.every((c) => signoff[c.check]?.cellId === cellId && signoff[c.check]?.layout === layout && signoff[c.check]?.report.clean);
-  return !drc && !!lvs?.clean && decksClean;
+  const decksClean = checks.every((c) => {
+    const r = signoff[c.check];
+    if (r?.cellId !== cellId || r.layout !== layout) return false;
+    // A deck whose every finding in the layout is waived counts as clean.
+    if (r.report.clean) return true;
+    const { active, waived } = splitWaived(r.report.findings.filter((f) => !f.foundryRecorded), waivers);
+    return r.report.status === "ran" && c.kind !== "lvs" && waived.length > 0 && !active.length;
+  });
+  return !splitWaived(drc, waivers).active.length && !!lvs?.clean && decksClean;
 }
 
