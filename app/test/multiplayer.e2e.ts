@@ -118,7 +118,7 @@ try {
   await ana.keyboard.press("Control+Shift+z");
   assert.deepEqual(await names(ana), ["M1", "M2"]);
 
-  await ana.getByRole("button", { name: "Share" }).click();
+  await ana.getByRole("button", { name: "Share", exact: true }).click();
   await ana.getByLabel("Your name").fill("Ana");
   await ana.getByText("Use another relay").click();
   await ana.getByLabel("Relay address").fill(relayUrl);
@@ -220,7 +220,8 @@ try {
 
   // ----- following: Ana's view goes where Ben goes -----
   await ana.getByRole("button", { name: "Ben", exact: true }).click();
-  await ben.getByRole("button", { name: "New schematic" }).click();
+  // One schematic shows no tab strip; open the New cell dialog the way the title bar menu does.
+  await ben.evaluate("window.latchworks.useApp.setState({ modal: 'new-cell' })");
   await ben.getByPlaceholder("nand2").fill("bias");
   await ben.getByRole("button", { name: "Create", exact: true }).click();
   await until("Ana follows Ben into the new schematic", () => state<boolean>(ana, "(s, cell) => cell.name === 'bias'"));

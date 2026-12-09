@@ -56,7 +56,7 @@ const before = await design();
 // ---- One side panel fails: the rest of the window keeps working ----
 await crash("browser");
 await fallback("browser").waitFor();
-assert.match(await fallback("browser").innerText(), /The browser panel stopped working/);
+assert.match(await fallback("browser").innerText(), /The Browser panel stopped working/);
 assert.match(await fallback("browser").innerText(), /Your design is intact/);
 await page.locator("canvas.sheet").waitFor();
 assert.equal(await page.locator(".rb-tabs").count(), 1, "the ribbon is still there");
@@ -70,7 +70,7 @@ await shot("resilience-panel-failed");
 await fallback("browser").getByRole("button", { name: "Copy error details" }).click();
 await fallback("browser").getByRole("button", { name: "Copied" }).waitFor();
 const copied = (await page.evaluate("navigator.clipboard.readText()")) as string;
-assert.match(copied, /^Panel: browser$/m);
+assert.match(copied, /^Panel: Browser$/m);
 assert.match(copied, /Test failure injected into the browser panel/);
 
 // "Reload this panel" brings it back.
