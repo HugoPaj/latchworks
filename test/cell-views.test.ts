@@ -221,11 +221,15 @@ test("files: viewConfig round-trips, and a cell without one saves exactly as bef
 
 // ---------- runs, specs and the CLI apply it ----------
 
-test("planRuns, planMatrix and cli verify netlist the testbench's configured views", async () => {
+function configuredBench() {
   const { nand, bench, inst } = viewsBench();
   const tbCell: Cell = { ...bench, sim: { ...defaultSim(), op: false, tran: true, stop: 2e-9, step: 1e-11 }, specs: { matrix: { corners: [pdk.simulator.ngspice.defaultCorner] }, measurements: [{ id: "m1", name: "ymax", analysis: "tran", kind: "max", signal: "y" }] }, viewConfig: { [`inst:${inst}`]: "rtl" } };
   const proj = project([nand, tbCell]);
-  const env = { pdk, project: proj };
+  return { inst, tbCell, proj, env: { pdk, project: proj } };
+}
+
+test("planRuns and planMatrix netlist the testbench's configured views", () => {
+  const { inst, tbCell, proj, env } = configuredBench();
   const plan = planRuns(tbCell, env, { corner: proj.corner });
   assert.match(plan.runs[0].netlist, /\.subckt cell_nand2_rtl a b y/, "the app's run uses the behavioural view");
   const drawn = planRuns({ ...tbCell, viewConfig: undefined }, env, { corner: proj.corner });
@@ -235,7 +239,11 @@ test("planRuns, planMatrix and cli verify netlist the testbench's configured vie
   assert.equal(configuredForRun(tbCell, env).cell.parts.find((p) => p.name === inst)!.view, "rtl");
   assert.deepEqual(viewConfigNotes(tbCell, env), [`block views from the testbench's view configuration: ${inst} (nand2): rtl (RTL)`]);
   assert.match(viewConfigNotes({ ...tbCell, viewConfig: { [`inst:${inst}`]: "gone" } }, env)[1], /has no "gone" view in nand2/);
+});
 
+test("cli verify simulates the testbench's configured views, the same netlists as the app's spec run", { skip: process.platform === "win32" ? "the stand-in ngspice is a shell script" : false }, async () => {
+  const { inst, tbCell, proj, env } = configuredBench();
+  const matrix = planMatrix(tbCell, env);
   // cli verify: a stand-in ngspice keeps each netlist it is given (and fails the run).
   const dir = mkdtempSync(join(tmpdir(), "latchworks-views-"));
   temps.push(dir);
