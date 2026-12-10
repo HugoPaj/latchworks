@@ -4,7 +4,7 @@
 // applied by runs, specs and `cli verify` alike, and the symbol's pin arrangements and stale pins.
 
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -244,8 +244,14 @@ test("planRuns, planMatrix and cli verify netlist the testbench's configured vie
   const fake = join(dir, "ngspice");
   writeFileSync(fake, `#!/bin/sh\ncat circuit.cir >> "${capture}"\nexit 1\n`);
   chmodSync(fake, 0o755);
+  // The CLI checks the PDK's model folder before it runs ngspice; give it an empty one, so the
+  // test needs no `npm run setup` (CI's unit job has none).
+  const cache = join(dir, "cache");
+  mkdirSync(join(cache, "pdks", pdk.id, pdk.version, "models"), { recursive: true });
   const was = process.env.LATCHWORKS_NGSPICE;
+  const wasCache = process.env.LATCHWORKS_CACHE;
   process.env.LATCHWORKS_NGSPICE = fake;
+  process.env.LATCHWORKS_CACHE = cache;
   try {
     const res = await runCli(["verify", join(dir, "p"), "--cell", tbCell.name, "--json"]);
     assert.ok(existsSync(capture), `ngspice was run: ${res.stdout}${res.stderr}`);
@@ -258,6 +264,8 @@ test("planRuns, planMatrix and cli verify netlist the testbench's configured vie
   } finally {
     if (was === undefined) delete process.env.LATCHWORKS_NGSPICE;
     else process.env.LATCHWORKS_NGSPICE = was;
+    if (wasCache === undefined) delete process.env.LATCHWORKS_CACHE;
+    else process.env.LATCHWORKS_CACHE = wasCache;
   }
 });
 
