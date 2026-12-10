@@ -100,6 +100,15 @@ test("LVS is incomplete, not clean, when parts inside the cell have no layout", 
   assert.match(lvs.summary, /Replace them with PDK devices, or mark them off-chip/);
   assert.deepEqual(lvsVerdictText(lvs), { badge: "LVS incomplete", status: "LVS: 3 parts without layout", tone: "warn" });
 
+  // The cell holding that layout: its pins (vout, vdd, ...) are not the schematic's ports, so the
+  // parts on those nets stay chip parts rather than "loads on the cell's ports".
+  const cell = createTemplateCell("ldo", pdk);
+  const withLayout = { ...cell, layout: generateLayoutFromCell(ldo, { pdk }) };
+  assert.ok(withLayout.layout.pins?.length, "the generated layout has pins");
+  const project: Project = { format: "latchworks.project/0", name: "t", pdk: { id: pdk.id, version: pdk.version }, corner: pdk.simulator.ngspice.defaultCorner, cells: [withLayout] };
+  const saved = toCircuit(withLayout, { pdk, project }).circuit;
+  assert.deepEqual(runLvs(saved, withLayout.layout, { pdk }).unlaid.chip.map((p) => p.id).sort(), ["R1", "R2", "U1"]);
+
   // Marked off chip, the same parts leave a clean verdict.
   const marked = { ...ldo, offChip: [...(ldo.offChip ?? []), "R1", "R2", "U1"] };
   const again = runLvs(marked, generateLayoutFromCell(marked, { pdk }), { pdk });

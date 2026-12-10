@@ -443,9 +443,14 @@ export function cellCouplings(cell: Cell): InductorCoupling[] {
     .map((p) => ({ id: p.name, l1: (p.l1 ?? "").trim(), l2: (p.l2 ?? "").trim(), k: p.k ?? 0.7 }));
 }
 
-/** The cell's ports and its parts marked off-chip, for telling chip parts from the testbench (core/chip-parts.ts). */
+/**
+ * The cell's ports and its parts marked off-chip, for telling chip parts from the testbench
+ * (core/chip-parts.ts). Only the schematic's own pins count: a pinless schematic's fallback
+ * ports (its layout's pins) would make every part on a pinned net a "load on the cell's ports".
+ */
 function cellScope(cell: Cell): Pick<Circuit, "ports" | "offChip"> {
-  const ports = expandedCellPorts(cell).flatMap((p) => p.spicePorts);
+  const pinNames = new Set(cell.parts.filter((p) => p.kind === "pin" && p.name).map((p) => p.name));
+  const ports = expandedCellPorts(cell).filter((p) => pinNames.has(p.portName)).flatMap((p) => p.spicePorts);
   const offChip = cell.parts.filter((p) => p.offChip && isElectrical(p.kind)).map((p) => p.name);
   return { ...(ports.length ? { ports } : {}), ...(offChip.length ? { offChip } : {}) };
 }
