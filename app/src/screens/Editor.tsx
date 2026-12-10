@@ -24,10 +24,9 @@ import { Specs, SpecsBadge } from "../ui/Specs.tsx";
 import { Waveforms } from "../ui/Waveforms.tsx";
 import { panelActions, usePanels } from "../ui/panels.ts";
 import { MaxButton } from "../ui/MaxButton.tsx";
-import { Tooltip } from "../ui/Tooltip.tsx";
 import { PanelBoundary } from "../ui/ErrorBoundary.tsx";
 import { Lazy, lazyNamed } from "../ui/Lazy.tsx";
-import { DockLayout, DockPopouts, useDockPanelDrag, type DockPanelDefs } from "../ui/dock/DockLayout.tsx";
+import { DockLayout, DockNotch, DockPopouts, type DockPanelDefs } from "../ui/dock/DockLayout.tsx";
 import { dockActions } from "../ui/dock/dock-store.ts";
 import { isResultPanel, RESULT_PANELS } from "../ui/dock/dock-panels.ts";
 
@@ -79,41 +78,6 @@ function wavesOnScreen(): boolean {
   return dockActions.isPopped("schematic", "waves") || !!document.querySelector('.dock-host[data-dock-panel="waves"]');
 }
 
-/**
- * Sculpted top-right gray notch over the full-bleed schematic canvas: exposes the same `--shell`
- * topbar as Browser and Waveforms with a drag grip, Full screen, and Pop out. Grabbing anywhere on
- * the notch drags the Schematic pane in the dock (or past the window edge to pop out).
- */
-function SheetNotch({ dock }: { dock: ReturnType<typeof useDockPanelDrag> }) {
-  if (!dock || !dock.alone) return null;
-  return (
-    <div
-      className="sheet-notch draggable"
-      role="toolbar"
-      aria-label="Schematic controls"
-      title="Drag to move Schematic, or past the window edge to pop out"
-      data-dock-drag="schematic"
-      onPointerDown={dock.onPointerDown}
-    >
-      <svg className="sheet-notch-curve" viewBox="0 0 22 34" preserveAspectRatio="none" aria-hidden="true">
-        <path className="sheet-notch-fill" d="M 0 0 L 22 0 L 22 34 C 11 34, 11 0, 0 0 Z" />
-        <path className="sheet-notch-stroke" d="M 0 0.5 C 11 0.5, 11 33.5, 22 33.5" />
-      </svg>
-      <div className="sheet-notch-bar">
-        <span className="sheet-notch-grip" aria-hidden="true">
-          <Icon name="grip" size={12} />
-        </span>
-        <MaxButton id="sheet" label="drawing" small />
-        <Tooltip title="Pop out schematic" hint="Show the schematic in a separate window (for a second monitor)" side="bottom">
-          <button className="icon small dock-pop" aria-label="Pop out schematic" data-popout="schematic" onClick={dock.popOut}>
-            <Icon name="popout" size={13} />
-          </button>
-        </Tooltip>
-      </div>
-    </div>
-  );
-}
-
 /** The sheet: the schematic canvas (with the layout beside it in the split view) and what floats over it. */
 function SheetArea() {
   const tutorial = useApp((s) => s.tutorial);
@@ -122,14 +86,16 @@ function SheetArea() {
   const project = useApp((s) => s.project);
   const cellId = useApp((s) => s.cellId);
   const hints = usePanels((s) => s.hints);
+  const max = usePanels((s) => s.max);
   const splitLayout = useCrossProbe().splitLayout;
-  const dock = useDockPanelDrag("schematic");
   return (
     <main className="center dock-sheet">
       <div className={splitLayout ? "split-panes sheet-stage" : "sheet-wrap sheet-stage"} style={splitLayout ? undefined : { flex: 1 }}>
         <div className={splitLayout ? "sheet-wrap card split-pane" : "sheet-wrap"} style={splitLayout ? undefined : { position: "absolute", inset: 0 }}>
           <PanelBoundary panel="schematic" label="schematic drawing" className="sheet"><SchematicCanvas /></PanelBoundary>
-          <PanelBoundary panel="viewbar" label="schematic controls" className="panel-crash-float"><SheetNotch dock={dock} /></PanelBoundary>
+          <PanelBoundary panel="viewbar" label="schematic controls" className="panel-crash-float">
+            <DockNotch id="schematic" label="schematic" max={max === "sheet"} onToggleMax={() => panelActions.toggleMax("sheet")} />
+          </PanelBoundary>
           {hierarchyStack.length > 0 && project && (
             <div className="hier-bar" role="navigation" aria-label="Hierarchy">
               {hierarchyStack.map((frame, i) => {

@@ -7,7 +7,7 @@ import { Switch } from "../ui/Switch.tsx";
 import { LAYER, LAYERS, layerTitle, maskLayer, type LayerName, type LayoutCell } from "../../../core/layout.ts";
 import { formatParasitic } from "../../../core/pex.ts";
 import type { Pdk } from "../../../core/pdk.ts";
-import { currentLayout, layoutActions, useLayout, type LayerPreset } from "../model/layout-store.ts";
+import { currentLayout, layoutActions, useLayout } from "../model/layout-store.ts";
 import { derived, useApp } from "../store.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { ContextMenu, menuPointFor, type MenuEntry } from "../ui/ContextMenu.tsx";
@@ -21,11 +21,28 @@ export function usePdk(): Pdk | null {
   return useApp((s) => derived(s)?.env.pdk ?? null);
 }
 
-const PRESETS: [LayerPreset, string, string][] = [
-  ["devices", "Devices", "Wells, diffusion, poly, implants, contacts and metal 1"],
-  ["routing", "M1–M3", "The lower routing metals and their vias"],
-  ["top", "Top", "The upper metals and their vias, MIM and the power grid"],
-];
+/** Single eye toggle button for the Layers header: hides every layer when all are shown, shows every layer otherwise. */
+export function LayersVisibilityButton() {
+  const visible = useLayout((s) => s.visible);
+  const layout = useLayout((s) => currentLayout(s));
+  const pdk = usePdk();
+  const present = useMemo(() => (pdk?.layout ? LAYERS.map((l) => l.name).filter((n) => maskLayer(pdk, n)) : undefined), [pdk]);
+  const used = useMemo(() => new Set<LayerName>(layout ? [...layout.shapes.map((r) => r.layer), ...Object.values(layout.library ?? {}).flatMap((c) => c.shapes.map((r) => r.layer))] : []), [layout]);
+  const rows = LAYERS.filter((l) => l.name !== "BOUNDARY" && (!present || present.includes(l.name) || used.has(l.name)));
+  const allVisible = rows.length > 0 && rows.every((l) => visible[l.name]);
+  return (
+    <button
+      className="icon small"
+      data-layout="layers-all"
+      aria-pressed={allVisible}
+      title={allVisible ? "Hide every layer" : "Show every layer"}
+      aria-label={allVisible ? "Hide every layer" : "Show every layer"}
+      onClick={() => layoutActions.setAllLayersVisible(!allVisible)}
+    >
+      <Icon name={allVisible ? "eye" : "eyeOff"} size={13} />
+    </button>
+  );
+}
 
 export function LayerPalette() {
   const visible = useLayout((s) => s.visible);
@@ -47,11 +64,6 @@ export function LayerPalette() {
   };
   return (
     <div className="si-section">
-      <div className="si-presets" role="group" aria-label="Layer presets" data-layout="layer-presets">
-        {PRESETS.map(([id, label, title]) => (
-          <button key={id} className="ghost small" data-preset={id} title={title} onClick={() => layoutActions.applyLayerPreset(id, present)}>{label}</button>
-        ))}
-      </div>
       <Switch label="Used layers only" data-layout="used-only" checked={usedOnly} onChange={layoutActions.setUsedOnly} />
       <div className="si-layers" role="list">
         {rows.map((l) => (

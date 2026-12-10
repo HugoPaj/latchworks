@@ -37,7 +37,8 @@ import {
   type SplitNode,
 } from "../src/ui/dock/dock-model.ts";
 import { defaultDock, dockStorageKey, DOCK_PANELS, DOCK_WORKSPACES, isResultPanel, panelIds } from "../src/ui/dock/dock-panels.ts";
-import { loadDock } from "../src/ui/dock/dock-store.ts";
+import { dockActions, loadDock } from "../src/ui/dock/dock-store.ts";
+import { closePopoutWindow, openPopoutWindow, setNativePopoutBridge } from "../src/ui/popout-window.ts";
 
 /** A compact picture of a tree: leaves as `[a,b*]` (active starred), splits as `H(...)` / `V(...)`. */
 function shape(n: DockNode | null): string {
@@ -288,4 +289,122 @@ test("loadDock reads the saved layout from storage, and the defaults without one
   assert.ok(sameDock(loadDock("schematic", null), defaultDock("schematic")));
   const broken = { getItem: () => "{not json" };
   assert.ok(sameDock(loadDock("schematic", broken), defaultDock("schematic")));
+});
+
+test("docking a pop-out closes the native OS window in the desktop app, and falls back to window.close() otherwise", async () => {
+  const makeFakeChild = () => {
+    let closed = false;
+    let jsCloseCalls = 0;
+    const head = {
+      querySelectorAll: () => [],
+      appendChild: () => {},
+    };
+    const body = {
+      innerHTML: "",
+      className: "",
+      appendChild: () => {},
+    };
+    const doc = {
+      title: "",
+      documentElement: { dataset: {} as Record<string, string> },
+      head,
+      body,
+      createElement: () => ({ id: "", style: {} }),
+    };
+    const child = {
+      get closed() {
+        return closed;
+      },
+      close() {
+        jsCloseCalls++;
+        closed = true;
+      },
+      focus() {},
+      document: doc,
+    } as unknown as Window;
+    return { child, jsCloseCalls: () => jsCloseCalls };
+  };
+
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const opened: ReturnType<typeof makeFakeChild>[] = [];
+  (globalThis as unknown as { document: unknown }).document = {
+    documentElement: { dataset: {} },
+    head: { querySelectorAll: () => [] },
+  };
+  (globalThis as unknown as { window: unknown }).window = {
+    screen: { availWidth: 1600, availHeight: 1000 },
+    screenX: 0,
+    screenY: 0,
+    outerWidth: 1200,
+    outerHeight: 800,
+    addEventListener: () => {},
+    open: () => {
+      const f = makeFakeChild();
+      opened.push(f);
+      return f.child;
+    },
+  };
+
+  try {
+    // 1. Desktop app: docking via dockActions.dock closes the native Tauri window by label.
+    const nativeClosed: string[] = [];
+    const queue = ["popout-1", "popout-2"];
+    setNativePopoutBridge({
+      isDesktop: () => true,
+      claim: async () => queue.shift() ?? null,
+      close: async (label) => {
+        nativeClosed.push(label);
+      },
+    });
+
+    const w1 = openPopoutWindow({ name: "lw-dock-schematic-browser", title: "Browser", width: 380, height: 680 });
+    assert.ok(w1);
+    dockActions.setPopped("schematic", "browser", w1);
+    dockActions.dock("schematic", "browser");
+    await new Promise((r) => setTimeout(r, 0));
+    assert.deepEqual(nativeClosed, ["popout-1"]);
+    assert.equal(opened[0].jsCloseCalls(), 0, "native close handles the OS window without tearing down only the webview");
+    assert.equal(dockActions.isPopped("schematic", "browser"), false);
+
+    // 2. Desktop app: Reset layout also closes popped-out panels via the native bridge.
+    const w2 = openPopoutWindow({ name: "lw-dock-schematic-properties", title: "Properties", width: 380, height: 680 });
+    assert.ok(w2);
+    dockActions.setPopped("schematic", "properties", w2);
+    dockActions.reset("schematic");
+    await new Promise((r) => setTimeout(r, 0));
+    assert.deepEqual(nativeClosed, ["popout-1", "popout-2"]);
+    assert.equal(opened[1].jsCloseCalls(), 0);
+
+    // 3. Desktop app fallback: if native close fails, fall back to child.close().
+    setNativePopoutBridge({
+      isDesktop: () => true,
+      claim: async () => "popout-3",
+      close: async () => {
+        throw new Error("ipc failed");
+      },
+    });
+    const w3 = openPopoutWindow({ name: "lw-dock-schematic-browser", title: "Browser", width: 380, height: 680 });
+    assert.ok(w3);
+    closePopoutWindow(w3);
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(opened[2].jsCloseCalls(), 1);
+
+    // 4. Plain browser: closes synchronously via child.close().
+    setNativePopoutBridge({
+      isDesktop: () => false,
+      claim: async () => "should-not-be-called",
+      close: async () => {
+        throw new Error("should not call native close in browser");
+      },
+    });
+    const w4 = openPopoutWindow({ name: "lw-dock-schematic-browser", title: "Browser", width: 380, height: 680 });
+    assert.ok(w4);
+    closePopoutWindow(w4);
+    assert.equal(opened[3].jsCloseCalls(), 1);
+  } finally {
+    setNativePopoutBridge(null);
+    (globalThis as unknown as { window: unknown }).window = prevWindow;
+    (globalThis as unknown as { document: unknown }).document = prevDocument;
+  }
 });

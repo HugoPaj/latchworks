@@ -17,6 +17,7 @@ import {
   type DockTree,
   type DockZone,
 } from "./dock-model.ts";
+import { closePopoutWindow } from "../popout-window.ts";
 import { defaultDock, dockStorageKey, DOCK_WORKSPACES, panelIds, type DockWorkspace } from "./dock-panels.ts";
 
 /** Where a dragged panel would land if dropped now. */
@@ -44,6 +45,8 @@ export interface DockDrag {
 
 export interface DockState {
   trees: Record<DockWorkspace, DockTree>;
+  /** Panel shown full-screen in each workspace, if any. */
+  max: Record<DockWorkspace, DockPanelId | null>;
   /** Panels shown in a window of their own, by `<workspace>:<panel>`. */
   popped: Record<string, Window>;
   drag: DockDrag | null;
@@ -79,6 +82,7 @@ export const popKey = (ws: DockWorkspace, id: DockPanelId) => `${ws}:${id}`;
 
 export const useDock = create<DockState>(() => ({
   trees: Object.fromEntries(DOCK_WORKSPACES.map((ws) => [ws, loadDock(ws)])) as Record<DockWorkspace, DockTree>,
+  max: Object.fromEntries(DOCK_WORKSPACES.map((ws) => [ws, null])) as Record<DockWorkspace, DockPanelId | null>,
   popped: {},
   drag: null,
 }));
@@ -89,15 +93,6 @@ function update(ws: DockWorkspace, fn: (t: DockTree) => DockTree) {
   if (next === cur) return;
   useDock.setState((s) => ({ trees: { ...s.trees, [ws]: next } }));
   saveDock(ws, next);
-}
-
-/** Closes a window without throwing (it may be gone already). */
-function closeWindow(w: Window | undefined) {
-  try {
-    if (w && !w.closed) w.close();
-  } catch {
-    /* ignore */
-  }
 }
 
 export const dockActions = {
@@ -127,27 +122,36 @@ export const dockActions = {
     const popped = { ...s.popped };
     for (const key of Object.keys(popped)) {
       if (key.startsWith(`${ws}:`)) {
-        closeWindow(popped[key]);
+        closePopoutWindow(popped[key]);
         delete popped[key];
       }
     }
     const tree = defaultDock(ws);
-    useDock.setState({ trees: { ...s.trees, [ws]: tree }, popped, drag: null });
+    useDock.setState({ trees: { ...s.trees, [ws]: tree }, max: { ...s.max, [ws]: null }, popped, drag: null });
     try {
       storage()?.removeItem(dockStorageKey(ws));
     } catch {}
   },
+  toggleMax(ws: DockWorkspace, id: DockPanelId) {
+    useDock.setState((s) => ({ max: { ...s.max, [ws]: s.max[ws] === id ? null : id } }));
+  },
+  clearMax(ws: DockWorkspace) {
+    if (useDock.getState().max[ws] !== null) useDock.setState((s) => ({ max: { ...s.max, [ws]: null } }));
+  },
   isPopped: (ws: DockWorkspace, id: DockPanelId) => !!useDock.getState().popped[popKey(ws, id)],
   /** Records a panel's window (opened by the caller inside the user's gesture). */
   setPopped(ws: DockWorkspace, id: DockPanelId, win: Window) {
-    useDock.setState((s) => ({ popped: { ...s.popped, [popKey(ws, id)]: win } }));
+    useDock.setState((s) => ({
+      popped: { ...s.popped, [popKey(ws, id)]: win },
+      ...(s.max[ws] === id ? { max: { ...s.max, [ws]: null } } : {}),
+    }));
   },
   /** Docks a popped-out panel back where it was; `close` also closes its window. */
   dock(ws: DockWorkspace, id: DockPanelId, close = true) {
     const key = popKey(ws, id);
     const win = useDock.getState().popped[key];
     if (!win) return;
-    if (close) closeWindow(win);
+    if (close) closePopoutWindow(win);
     useDock.setState((s) => {
       const popped = { ...s.popped };
       delete popped[key];

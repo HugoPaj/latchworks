@@ -44,8 +44,8 @@
 }
 .dock-leaf.headless .dock-leaf-body { margin: 0; border: 0; border-radius: inherit; background: transparent; }
 
-/* Sculpted top-right notch on Schematic: exposes the same `--shell` gray topbar as
-   Browser/Waveforms via a smooth S-curve while keeping the rest of the canvas full-bleed. */
+/* Sculpted top-right notch on full-bleed canvases (Schematic & Layout): exposes the same `--shell`
+   gray topbar as Browser/Waveforms via a smooth S-curve while keeping the canvas full-bleed. */
 .dock-sheet { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .sheet-notch {
   position: absolute; top: 0; right: 0; z-index: 5;
@@ -78,11 +78,21 @@
   border: 0; box-shadow: none; border-radius: 0; background: transparent; width: auto !important; height: auto !important; padding: 0;
 }
 .dock-leaf.headless > .dock-leaf-body > .dock-host > .card, .dock-leaf.headless > .dock-leaf-body > .dock-host > .si-main { border-radius: inherit; }
+/* Layout view inside the dock: full-bleed canvas right to the card edge, matching Schematic. */
+.dock-host > .si-main:not(.dg-code) > .si-stage { margin: 0; border: 0; border-radius: 0; }
+.dock-leaf.headless > .dock-leaf-body > .dock-host > .si-main:not(.dg-code) > .si-routebar {
+  min-height: 34px; padding-right: 100px; border-bottom: 1px solid var(--line); background: var(--shell);
+}
+.dock-leaf.headless > .dock-leaf-body > .dock-host > .si-main:not(.dg-code) .si-heat { top: 42px; }
+.dock-leaf.headless > .dock-leaf-body > .dock-host > .si-main:not(.dg-code) .si-dialog { top: 42px; }
+.dock-host > .si-main.dg-code > .dg-code-head { height: 34px; padding: 0 4px 0 10px; }
+.dock-host > .si-main.dg-code > .dg-code-head.draggable { cursor: grab; touch-action: none; user-select: none; }
+.dock-host > .si-main.dg-code:hover > .dg-code-head .dock-pop { opacity: 1; }
+.dock-leaf:not(.headless) > .dock-leaf-body > .dock-host > .si-main.dg-code > .dg-code-head { border-bottom: 1px solid var(--line); background: var(--shell); }
+.dock-leaf:not(.headless) > .dock-leaf-body > .dock-host > .si-main.dg-code > .si-inset.si-rtl { margin: 0; border: 0; border-radius: 0; }
 .dock-host > .browser > .card-head { display: none; }
 .dock-host > .browser > .browser-search { margin: 8px 8px 4px; }
-.dock-host > .si-left > .card-head > b:first-child { display: none; }
-.dock-host > .si-left > .card-head { padding-top: 6px; padding-bottom: 6px; justify-content: flex-end; }
-.dock-host > .si-left > .card-head:empty { display: none; }
+.dock-host > .si-left > .si-inset { margin: 0; border: 0; border-radius: 0; }
 .dock-host > .bottom-body { margin: 0; border: 0; border-radius: 0; }
 .dock-host .wave-empty { padding: 12px 20px; }
 

@@ -846,6 +846,7 @@ fn current_bounds(w: &tauri::Window) -> Option<WindowBounds> {
 fn track_window(w: &tauri::Window, event: &tauri::WindowEvent) {
     if matches!(event, tauri::WindowEvent::Destroyed) {
         let label = w.label().to_string();
+        PENDING_POPOUTS.lock().unwrap_or_else(|e| e.into_inner()).remove(&label);
         let owned = popouts_of(&mut POPOUT_PARENTS.lock().unwrap_or_else(|e| e.into_inner()), &label);
         for popout in owned {
             if let Some(win) = w.app_handle().get_webview_window(&popout) {
@@ -897,6 +898,59 @@ fn allow_popout_url(url: &tauri::Url) -> bool {
 /// Which window opened each pop-out panel (pop-out label → parent label).
 static POPOUT_PARENTS: std::sync::Mutex<BTreeMap<String, String>> = std::sync::Mutex::new(BTreeMap::new());
 
+/// Newly created pop-out labels waiting for the opener's `claim_popout_window` call (parent → FIFO).
+static PENDING_POPOUTS: std::sync::Mutex<BTreeMap<String, std::collections::VecDeque<String>>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+fn record_popout(
+    parents: &mut BTreeMap<String, String>,
+    pending: &mut BTreeMap<String, std::collections::VecDeque<String>>,
+    label: String,
+    parent: String,
+) {
+    parents.insert(label.clone(), parent.clone());
+    pending.entry(parent).or_default().push_back(label);
+}
+
+fn claim_popout(
+    pending: &mut BTreeMap<String, std::collections::VecDeque<String>>,
+    parent: &str,
+) -> Option<String> {
+    let queue = pending.get_mut(parent)?;
+    let label = queue.pop_front();
+    if queue.is_empty() {
+        pending.remove(parent);
+    }
+    label
+}
+
+fn take_owned_popout(parents: &mut BTreeMap<String, String>, parent: &str, label: &str) -> bool {
+    if parents.get(label).map(String::as_str) != Some(parent) {
+        return false;
+    }
+    parents.remove(label);
+    true
+}
+
+/// Returns the label of the oldest unclaimed pop-out window opened by `window`, so the UI can
+/// close the native window directly when docking (`window.close()` inside wry only tears down the
+/// inner webview on Windows/Linux and is ignored on macOS, leaving a blank window behind).
+#[tauri::command]
+fn claim_popout_window(window: tauri::Window) -> Option<String> {
+    claim_popout(&mut PENDING_POPOUTS.lock().unwrap_or_else(|e| e.into_inner()), window.label())
+}
+
+/// Closes a pop-out window opened by `window`.
+#[tauri::command]
+fn close_popout_window(app: tauri::AppHandle, window: tauri::Window, label: String) {
+    if !take_owned_popout(&mut POPOUT_PARENTS.lock().unwrap_or_else(|e| e.into_inner()), window.label(), &label) {
+        return;
+    }
+    if let Some(win) = app.get_webview_window(&label) {
+        let _ = win.close();
+    }
+}
+
 /// Takes the pop-outs `parent` opened out of the map (and forgets the parent's own entry, when it
 /// was a pop-out itself): the windows to close with it.
 fn popouts_of(map: &mut BTreeMap<String, String>, parent: &str) -> Vec<String> {
@@ -932,7 +986,12 @@ fn popout_handler(
             });
         match builder.build() {
             Ok(window) => {
-                POPOUT_PARENTS.lock().unwrap_or_else(|e| e.into_inner()).insert(label, parent.clone());
+                record_popout(
+                    &mut POPOUT_PARENTS.lock().unwrap_or_else(|e| e.into_inner()),
+                    &mut PENDING_POPOUTS.lock().unwrap_or_else(|e| e.into_inner()),
+                    label,
+                    parent.clone(),
+                );
                 tauri::webview::NewWindowResponse::Create { window }
             }
             Err(_) => tauri::webview::NewWindowResponse::Deny,
@@ -1161,6 +1220,8 @@ fn main() {
             open_project_window,
             list_project_windows,
             focus_project_window,
+            claim_popout_window,
+            close_popout_window,
             list_pdks,
             save_custom_pdk,
             delete_custom_pdk,
@@ -1466,5 +1527,29 @@ mod tests {
         assert!(!allow_popout_url(&"https://example.com/".parse().unwrap()));
         assert!(!allow_popout_url(&"file:///etc/passwd".parse().unwrap()));
         assert!(!allow_popout_url(&"javascript:alert(1)".parse().unwrap()));
+    }
+
+    #[test]
+    fn popout_claim_is_fifo_per_parent_and_close_checks_ownership() {
+        let mut parents = BTreeMap::new();
+        let mut pending = BTreeMap::new();
+        record_popout(&mut parents, &mut pending, "popout-1".into(), "main".into());
+        record_popout(&mut parents, &mut pending, "popout-2".into(), "project-1".into());
+        record_popout(&mut parents, &mut pending, "popout-3".into(), "main".into());
+
+        assert_eq!(claim_popout(&mut pending, "main").as_deref(), Some("popout-1"));
+        assert_eq!(claim_popout(&mut pending, "main").as_deref(), Some("popout-3"));
+        assert_eq!(claim_popout(&mut pending, "main"), None);
+        assert!(!pending.contains_key("main"));
+        assert_eq!(claim_popout(&mut pending, "project-1").as_deref(), Some("popout-2"));
+        assert!(pending.is_empty());
+
+        // A window may only close pop-outs it opened, never another window's or a main/project window.
+        assert!(!take_owned_popout(&mut parents, "project-1", "popout-1"));
+        assert!(!take_owned_popout(&mut parents, "main", "main"));
+        assert!(take_owned_popout(&mut parents, "main", "popout-1"));
+        assert!(!take_owned_popout(&mut parents, "main", "popout-1"));
+        assert!(take_owned_popout(&mut parents, "project-1", "popout-2"));
+        assert_eq!(parents.keys().cloned().collect::<Vec<_>>(), vec!["popout-3".to_string()]);
     }
 }

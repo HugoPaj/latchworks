@@ -830,3 +830,20 @@ export async function focusProjectWindow(label: string): Promise<void> {
   const { invoke } = await import("@tauri-apps/api/core");
   await invoke("focus_project_window", { label });
 }
+
+/** True when running inside the Tauri desktop app rather than a plain browser. */
+export const isDesktopApp = isTauri;
+
+/** Claims the native label of the pop-out window just opened via `window.open` (desktop app only). */
+export async function claimPopoutWindow(): Promise<string | null> {
+  if (!isTauri) return null;
+  const { invoke } = await import("@tauri-apps/api/core");
+  return (await invoke<string | null>("claim_popout_window")) ?? null;
+}
+
+/** Closes a native pop-out window owned by this window (desktop app only). */
+export async function closeNativePopoutWindow(label: string): Promise<void> {
+  if (!isTauri) return;
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("close_popout_window", { label });
+}

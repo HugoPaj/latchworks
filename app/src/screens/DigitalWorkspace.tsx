@@ -18,7 +18,9 @@ import { useDigitalFlow, useDigitalRun, type DigitalDockTab, type DigitalRunStat
 import type { DigitalSettings } from "../../../core/model/types.ts";
 import "../ui/silicon.css";
 import { Icon, type IconName } from "../ui/Icon.tsx";
-import { DockLayout, type DockPanelDefs } from "../ui/dock/DockLayout.tsx";
+import { Tooltip } from "../ui/Tooltip.tsx";
+import { DockLayout, DockMaxButton, useDockPanelDrag, type DockPanelDefs } from "../ui/dock/DockLayout.tsx";
+import { dockActions, useDock } from "../ui/dock/dock-store.ts";
 import { PanelBoundary } from "../ui/ErrorBoundary.tsx";
 import { VerilogEditor } from "../ui/VerilogEditor.tsx";
 import { extractVerilogErrorLine } from "../model/verilog-highlight.ts";
@@ -54,6 +56,37 @@ const KIND_DETAIL: Record<string, string> = { verilog: "Verilog", systemverilog:
 
 const flow = () => useDigitalFlow.getState();
 
+/** Header of the RTL editor card: draggable into any dock slot, with Full screen and Pop out when alone. */
+function DigitalEditorHead({ file, kindLabel }: { file: string; kindLabel: string }) {
+  const dock = useDockPanelDrag("digital-editor");
+  const alone = !!dock?.alone;
+  return (
+    <div
+      className={`card-head dg-code-head${alone ? " draggable" : ""}`}
+      title={alone ? "Drag to move RTL editor, or past the window edge to pop out" : undefined}
+      data-dock-drag={alone ? "digital-editor" : undefined}
+      onPointerDown={alone ? dock.onPointerDown : undefined}
+      onDoubleClick={alone ? (e) => !(e.target as HTMLElement).closest("button") && dockActions.toggleMax("digital", "digital-editor") : undefined}
+    >
+      <b className="dg-file-title" title={`rtl/${file}`}>{file}</b>
+      <span className="tag" data-digital="file-kind">{kindLabel}</span>
+      {alone && (
+        <>
+          <span className="spacer" />
+          <span className="dock-head-end">
+            <DockMaxButton ws="digital" id="digital-editor" label="RTL editor" side="bottom" />
+            <Tooltip title="Pop out RTL editor" hint="Show the RTL editor in a separate window (for a second monitor)" side="bottom">
+              <button className="icon small dock-pop" aria-label="Pop out RTL editor" data-popout="digital-editor" onClick={dock.popOut}>
+                <Icon name="popout" size={13} />
+              </button>
+            </Tooltip>
+          </span>
+        </>
+      )}
+    </div>
+  );
+}
+
 export function DigitalWorkspace(_props: { onBack?: () => void }) {
   const project = useApp((s) => s.project);
   const pdks = useApp((s) => s.pdks);
@@ -88,6 +121,7 @@ export function DigitalWorkspace(_props: { onBack?: () => void }) {
   const leftOpen = useDigitalFlow((d) => d.leftOpen);
   const rightOpen = useDigitalFlow((d) => d.rightOpen);
   const bottomOpen = useDigitalFlow((d) => d.bottomOpen);
+  const digitalMax = useDock((s) => s.max.digital);
 
   const offered = useMemo(() => (pdk ? Object.fromEntries(SHUTTLE_TEMPLATES.map((t) => [t.id, shuttleOffered(t, pdk)])) : {}), [pdk]);
 
@@ -254,10 +288,7 @@ export function DigitalWorkspace(_props: { onBack?: () => void }) {
     "digital-editor": {
       render: () => (
         <main className="si-main card dg-code" aria-label="RTL editor">
-          <div className="card-head dg-code-head">
-            <b className="dg-file-title" title={`rtl/${rtl.activeFile}`}>{rtl.activeFile}</b>
-            <span className="tag" data-digital="file-kind">{kind ? RTL_KIND_LABEL[kind] : "Text"}</span>
-          </div>
+          <DigitalEditorHead file={rtl.activeFile} kindLabel={kind ? RTL_KIND_LABEL[kind] : "Text"} />
           <div className="si-inset si-rtl">
             <VerilogEditor
               key={rtl.activeFile}
@@ -282,6 +313,7 @@ export function DigitalWorkspace(_props: { onBack?: () => void }) {
         </main>
       ),
       boundary: "digital-code",
+      popout: { width: 920, height: 700, title: `RTL · ${rtl.activeFile}` },
     },
     "digital-dock": {
       render: () => (
@@ -320,7 +352,20 @@ export function DigitalWorkspace(_props: { onBack?: () => void }) {
         panels={panels}
         hidden={hidden}
         collapsed={bottomOpen ? undefined : COLLAPSED_DOCK}
+        maximizable
         onActivate={(id) => id === "digital-dock" && flow().setBottomOpen?.(true)}
+        headerExtra={({ tabs }) =>
+          tabs.includes("digital-dock") && digitalMax !== "digital-dock" ? (
+            <button
+              className="icon small"
+              title={bottomOpen ? "Hide results (Ctrl+J)" : "Show results (Ctrl+J)"}
+              aria-label={bottomOpen ? "Hide results" : "Show results"}
+              onClick={() => flow().setBottomOpen?.(!bottomOpen)}
+            >
+              <Icon name={bottomOpen ? "down" : "up"} size={13} />
+            </button>
+          ) : null
+        }
       />
     </div>
   );
@@ -778,10 +823,6 @@ function ResultsDock(props: {
             );
           })}
         </div>
-        <span className="spacer" />
-        <button className="icon small" title={open ? "Hide results (Ctrl+J)" : "Show results (Ctrl+J)"} aria-label={open ? "Hide results" : "Show results"} onClick={() => flow().setBottomOpen?.(!open)}>
-          <Icon name={open ? "down" : "up"} size={13} />
-        </button>
       </div>
       {open && (
         <div className="bottom-body dg-dock-body">

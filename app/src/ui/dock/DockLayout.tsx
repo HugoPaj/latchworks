@@ -54,8 +54,10 @@ export interface DockLayoutProps {
   headerExtra?: (leaf: { tabs: readonly DockPanelId[]; active: DockPanelId; collapsed: boolean }) => ReactNode;
   /** A double-click on a group's tab bar (not on a button). */
   onHeaderDoubleClick?: (leaf: { tabs: readonly DockPanelId[]; active: DockPanelId; collapsed: boolean }) => void;
-  /** A panel shown alone, filling the workspace. */
+  /** A panel shown alone, filling the workspace (defaults to the dock store's `max[ws]`). */
   max?: DockPanelId | null;
+  /** Add a Full screen toggle button (and header double-click) to every dock leaf. */
+  maximizable?: boolean;
   /** Draw the popped-out panels' windows here (off when the caller keeps them elsewhere). */
   popouts?: boolean;
   className?: string;
@@ -154,8 +156,10 @@ export function DockPopouts({ ws, panels }: { ws: DockWorkspace; panels: DockPan
 export function DockLayout(props: DockLayoutProps) {
   const { ws, panels } = props;
   const tree = useDock((s) => s.trees[ws]);
+  const storeMax = useDock((s) => s.max[ws]);
   const popped = useDock((s) => s.popped);
   const drag = useDock((s) => (s.drag?.ws === ws ? s.drag : null));
+  const effectiveMax = props.max !== undefined ? props.max : storeMax;
   const rootRef = useRef<HTMLDivElement>(null);
   const hosts = useRef(new Map<DockPanelId, HTMLDivElement>());
   const dragStart = useRef<DragStart | null>(null);
@@ -184,13 +188,13 @@ export function DockLayout(props: DockLayoutProps) {
   const collapsed = props.collapsed ?? EMPTY;
   const projected = useMemo(() => {
     let p = projectDock(tree.root, hidden, collapsed);
-    const max = props.max;
+    const max = effectiveMax;
     if (max && !hidden.has(max)) {
       const l = findPanelLeaf(tree, max);
       if (l) p = { ...l, tabs: [max], activeTab: max, collapsed: false };
     }
     return p ? applyActive(p, props.activeOf) : null;
-  }, [tree, hidden, collapsed, props.max, props.activeOf]);
+  }, [tree, hidden, collapsed, effectiveMax, props.activeOf]);
 
   const shown = shownPanels(projected);
 
@@ -398,18 +402,72 @@ interface DockCtxValue {
 const DockCtx = createContext<DockCtxValue | null>(null);
 const useDockCtx = () => useContext(DockCtx)!;
 
-/** Drag and pop-out hooks for a frameless panel (e.g. Schematic's notch); null when already popped out. */
-export function useDockPanelDrag(id: DockPanelId): { onPointerDown: (e: React.PointerEvent<HTMLElement>) => void; popOut: () => void; alone: boolean } | null {
+/** Drag and pop-out hooks for a frameless panel (e.g. Schematic/Layout notch, RTL editor bar); null when popped out. */
+export function useDockPanelDrag(id: DockPanelId): { ws: DockWorkspace; onPointerDown: (e: React.PointerEvent<HTMLElement>) => void; popOut: () => void; alone: boolean } | null {
   const ctx = useContext(DockCtx);
   const tree = useDock((s) => (ctx ? s.trees[ctx.ws] : null));
   if (!ctx) return null;
   const leaf = tree ? findPanelLeaf(tree, id) : null;
   const alone = !leaf || leaf.tabs.length <= 1;
   return {
+    ws: ctx.ws,
     onPointerDown: (e) => ctx.startTabDrag(id, e),
     popOut: () => popOutPanel(ctx.ws, id, ctx.panels[id]),
     alone,
   };
+}
+
+/** Full-screen toggle button for any dock panel (defaults to `dockActions.toggleMax(ws, id)`). */
+export function DockMaxButton(props: { ws: DockWorkspace; id: DockPanelId; label: string; on?: boolean; onToggle?: () => void; side?: "bottom" | "top" | "left" }) {
+  const storeOn = useDock((s) => s.max[props.ws] === props.id);
+  const on = props.on !== undefined ? props.on : storeOn;
+  const toggle = props.onToggle ?? (() => dockActions.toggleMax(props.ws, props.id));
+  const title = on ? `Restore ${props.label}` : `Maximise ${props.label}`;
+  return (
+    <Tooltip title={title} hint={on ? "Return all workspace panels to their normal size" : "Expand this pane to fill the workspace"} side={props.side}>
+      <button className="icon small" aria-label={title} aria-pressed={on} onClick={toggle}>
+        <Icon name={on ? "restore" : "maximize"} size={13} />
+      </button>
+    </Tooltip>
+  );
+}
+
+/**
+ * Sculpted top-right gray S-curve notch for full-bleed canvas panels (Schematic and Layout):
+ * exposes the same 34px `--shell` topbar with a drag grip, Full screen, and Pop out. Grabbing
+ * anywhere on the notch drags the panel in the dock (or past the window edge to pop out).
+ */
+export function DockNotch(props: { id: DockPanelId; label: string; max?: boolean; onToggleMax?: () => void }) {
+  const dock = useDockPanelDrag(props.id);
+  if (!dock || !dock.alone) return null;
+  const title = panelTitle(dock.ws, props.id);
+  const low = props.label;
+  return (
+    <div
+      className="sheet-notch draggable"
+      role="toolbar"
+      aria-label={`${title} controls`}
+      title={`Drag to move ${title}, or past the window edge to pop out`}
+      data-dock-drag={props.id}
+      onPointerDown={dock.onPointerDown}
+    >
+      <svg className="sheet-notch-curve" viewBox="0 0 22 34" preserveAspectRatio="none" aria-hidden="true">
+        <path className="sheet-notch-fill" d="M 0 0 L 22 0 L 22 34 C 11 34, 11 0, 0 0 Z" />
+        <path className="sheet-notch-stroke" d="M 0 0.5 C 11 0.5, 11 33.5, 22 33.5" />
+      </svg>
+      <div className="sheet-notch-bar">
+        <span className="sheet-notch-grip" aria-hidden="true">
+          <Icon name="grip" size={12} />
+        </span>
+        <DockMaxButton ws={dock.ws} id={props.id} label={low} on={props.max} onToggle={props.onToggleMax} side="bottom" />
+        <Tooltip title={`Pop out ${low}`} hint={`Show the ${low} in a separate window (for a second monitor)`} side="bottom">
+          <button className="icon small dock-pop" aria-label={`Pop out ${low}`} data-popout={props.id} onClick={dock.popOut}>
+            <Icon name="popout" size={13} />
+          </button>
+        </Tooltip>
+      </div>
+    </div>
+  );
 }
 
 function DockNodeView({ node }: { node: ProjectedNode }) {
@@ -520,10 +578,18 @@ function Leaf({ node }: { node: ProjectedLeaf }) {
   const leafInfo = { tabs: node.tabs, active, collapsed: node.collapsed };
   const canPop = canPopoutPanel(ws, active) && !node.collapsed;
   const names = node.tabs.map((t) => panelTitle(ws, t)).join(", ");
+  const onHeadDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).closest("button, input, select")) return;
+    if (latest.current.onHeaderDoubleClick) latest.current.onHeaderDoubleClick(leafInfo);
+    else if (latest.current.maximizable) {
+      if (node.collapsed) latest.current.onActivate?.(active);
+      dockActions.toggleMax(ws, active);
+    }
+  };
   return (
     <section className={`dock-leaf card${node.collapsed ? " collapsed" : ""}${headless ? " headless" : ""}`} data-dock-leaf={node.id} data-dock-tabs={node.tabs.join(" ")} aria-label={names}>
       {!headless && (
-        <div className={`dock-head${hasResults ? " bottom-bar" : ""}`} data-dock-head="" onDoubleClick={(e) => !(e.target as HTMLElement).closest("button, input, select") && latest.current.onHeaderDoubleClick?.(leafInfo)}>
+        <div className={`dock-head${hasResults ? " bottom-bar" : ""}`} data-dock-head="" onDoubleClick={onHeadDoubleClick}>
           <div className="dock-tabs bottom-tabs" role="tablist" aria-label={names}>
             {node.tabs.map((t) => {
               const def = panels[t];
@@ -557,6 +623,7 @@ function Leaf({ node }: { node: ProjectedLeaf }) {
           <span className="spacer" />
           <span className="dock-head-end" data-dock-nodrag="">
             {latest.current.headerExtra?.(leafInfo)}
+            {latest.current.maximizable && !node.collapsed && <DockMaxButton ws={ws} id={active} label={panelTitle(ws, active).toLowerCase()} />}
             {canPop && (
               <Tooltip title={`Pop out ${panelTitle(ws, active)}`} hint="Show it in a separate window (for a second monitor); or drag its tab out of the window">
                 <button className="icon small dock-pop" aria-label={`Pop out ${panelTitle(ws, active)}`} data-popout={panels[active]?.tabClass?.split(" ").includes("btab") ? "results" : active} onClick={() => popOutPanel(ws, active, panels[active])}>

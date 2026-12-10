@@ -33,13 +33,13 @@ export const DOCK_PANELS: Record<DockWorkspace, DockPanelInfo[]> = {
   ],
   layout: [
     p("layout-layers", "Layers", "layers", 160, 140),
-    p("layout-canvas", "Layout", "generate", 280, 200, true),
+    p("layout-canvas", "Layout", "generate", 280, 200, true, true),
     p("layout-console", "Tcl console", "netlist", 220, 80),
     p("layout-side", "Inspect · Verify · PEX", "checks", 260, 160),
   ],
   digital: [
     p("digital-files", "Sources", "verilog", 196, 140),
-    p("digital-editor", "RTL editor", "netlist", 260, 160, true),
+    p("digital-editor", "RTL editor", "netlist", 260, 160, true, true),
     p("digital-dock", "Results", "checks", 240, 110),
     p("digital-layout", "Silicon", "layers", 280, 160),
   ],

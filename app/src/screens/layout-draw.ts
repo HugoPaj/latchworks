@@ -72,6 +72,53 @@ export interface LayoutFrame {
   selectedPin?: { kind: "pin" | "label"; index: number } | null;
 }
 
+type ScreenBox = { x1: number; y1: number; x2: number; y2: number };
+
+/** Screen-space collision tracker so device badges, pin names and net labels never overlap. */
+export class LabelPlacer {
+  private cells = new Map<number, ScreenBox[]>();
+  private readonly cellW = 64;
+  private readonly cellH = 32;
+
+  private keys(b: ScreenBox): number[] {
+    const cx1 = Math.floor(b.x1 / this.cellW);
+    const cx2 = Math.floor(b.x2 / this.cellW);
+    const cy1 = Math.floor(b.y1 / this.cellH);
+    const cy2 = Math.floor(b.y2 / this.cellH);
+    const out: number[] = [];
+    for (let cy = cy1; cy <= cy2; cy++) {
+      for (let cx = cx1; cx <= cx2; cx++) out.push(cy * 100003 + cx);
+    }
+    return out;
+  }
+
+  collides(b: ScreenBox, padX = 4, padY = 2): boolean {
+    const q: ScreenBox = { x1: b.x1 - padX, y1: b.y1 - padY, x2: b.x2 + padX, y2: b.y2 + padY };
+    for (const k of this.keys(q)) {
+      const list = this.cells.get(k);
+      if (!list) continue;
+      for (const o of list) {
+        if (q.x1 < o.x2 && q.x2 > o.x1 && q.y1 < o.y2 && q.y2 > o.y1) return true;
+      }
+    }
+    return false;
+  }
+
+  reserve(b: ScreenBox): void {
+    for (const k of this.keys(b)) {
+      let list = this.cells.get(k);
+      if (!list) this.cells.set(k, (list = []));
+      list.push(b);
+    }
+  }
+
+  tryPlace(b: ScreenBox, padX = 4, padY = 2): boolean {
+    if (this.collides(b, padX, padY)) return false;
+    this.reserve(b);
+    return true;
+  }
+}
+
 // ---------- stipple patterns ----------
 
 const patterns = new Map<string, CanvasPattern | null>();
@@ -336,6 +383,8 @@ export function drawLayout(c: HTMLCanvasElement, frame: LayoutFrame) {
     g.restore();
   }
 
+  const labelPlacer = new LabelPlacer();
+
   // Highlighted or selected device outlines
   if (!readOnly) {
     for (const d of layout.devices) {
@@ -366,6 +415,7 @@ export function drawLayout(c: HTMLCanvasElement, frame: LayoutFrame) {
       g.textAlign = "left";
       g.textBaseline = "middle";
       g.fillText(tag, a.x + 1, a.y - 11.5);
+      labelPlacer.reserve({ x1: a.x - 3, y1: a.y - 19, x2: a.x - 3 + tw, y2: a.y - 4 });
       g.restore();
     }
   }
@@ -399,24 +449,11 @@ export function drawLayout(c: HTMLCanvasElement, frame: LayoutFrame) {
     const name = `${r.device ?? r.id} (${fixed ? `${fixed.label ?? r.cell}, foundry` : r.cell}${r.rot ? ` R${r.rot}` : ""}${r.mirror ? " M" : ""})`;
     // A name wider than its outline is cut to the instance alone, and left out when even that does not fit.
     const text = g.measureText(name).width + 6 <= w ? name : g.measureText(r.device ?? r.id).width + 6 <= w ? (r.device ?? r.id) : "";
-    if (text) g.fillText(text, a.x + 3, a.y + 3);
-    g.restore();
-  }
-
-  // Labels
-  if (view.scale * layout.lambda > 0.9) {
-    g.font = "11px ui-sans-serif, system-ui, sans-serif";
-    g.textAlign = "center";
-    g.textBaseline = "middle";
-    g.fillStyle = palette.ink;
-    g.globalAlpha = 0.85;
-    for (const t of layout.labels) {
-      if (!visible[t.layer]) continue;
-      const p = toScreen(view, t.x, t.y);
-      if (p.x < -50 || p.x > size.w + 50 || p.y < -20 || p.y > size.h + 20) continue;
-      g.fillText(t.text, p.x, p.y);
+    if (text) {
+      g.fillText(text, a.x + 3, a.y + 3);
+      labelPlacer.reserve({ x1: a.x + 3, y1: a.y + 3, x2: a.x + 3 + g.measureText(text).width, y2: a.y + 15 });
     }
-    g.globalAlpha = 1;
+    g.restore();
   }
 
   // Ratsnest flylines (shifted live when dragging an instance!)
@@ -492,8 +529,10 @@ export function drawLayout(c: HTMLCanvasElement, frame: LayoutFrame) {
     g.font = "600 10px ui-sans-serif, system-ui, sans-serif";
     g.textAlign = "left";
     g.textBaseline = "bottom";
+    g.lineJoin = "round";
     // A pin or label being dragged is drawn where it would land.
     const pinDrag = drag?.kind === "movePin" && drag.moved ? drag : null;
+    const pinTexts: { name: string; on: boolean; ax: number; ay: number; w: number; h: number }[] = [];
     layout.pins.forEach((p0, i) => {
       const off = pinDrag?.pin.kind === "pin" && pinDrag.pin.index === i;
       const p = off ? { ...p0, x1: p0.x1 + pinDrag!.dx, x2: p0.x2 + pinDrag!.dx, y1: p0.y1 + pinDrag!.dy, y2: p0.y2 + pinDrag!.dy } : p0;
@@ -506,9 +545,38 @@ export function drawLayout(c: HTMLCanvasElement, frame: LayoutFrame) {
       g.setLineDash([3, 2]);
       g.strokeRect(a.x, a.y, w, h);
       g.setLineDash([]);
-      g.fillStyle = on ? palette.select : palette.ink;
-      g.fillText(p.name, a.x + 2, a.y - 1);
+      pinTexts.push({ name: p.name, on, ax: a.x, ay: a.y, w, h });
     });
+    // Selected pin claims its label slot first, then remaining pins try local non-overlapping slots.
+    pinTexts.sort((a, b) => (a.on === b.on ? 0 : a.on ? -1 : 1));
+    const pinH = 11;
+    for (const pt of pinTexts) {
+      const tw = g.measureText(pt.name).width;
+      const candidates: { x: number; y: number; box: ScreenBox }[] = [
+        { x: pt.ax + 2, y: pt.ay - 2, box: { x1: pt.ax + 2, y1: pt.ay - 2 - pinH, x2: pt.ax + 2 + tw, y2: pt.ay - 2 } },
+        { x: pt.ax + 2, y: pt.ay + pt.h + pinH + 2, box: { x1: pt.ax + 2, y1: pt.ay + pt.h + 2, x2: pt.ax + 2 + tw, y2: pt.ay + pt.h + pinH + 2 } },
+        { x: pt.ax + pt.w - tw, y: pt.ay - 2, box: { x1: pt.ax + pt.w - tw, y1: pt.ay - 2 - pinH, x2: pt.ax + pt.w, y2: pt.ay - 2 } },
+        { x: pt.ax + 2, y: pt.ay - 2 - (pinH + 4), box: { x1: pt.ax + 2, y1: pt.ay - 2 - 2 * pinH - 4, x2: pt.ax + 2 + tw, y2: pt.ay - 2 - pinH - 4 } },
+      ];
+      let chosen: { x: number; y: number } | null = null;
+      if (pt.on) {
+        chosen = candidates[0];
+        labelPlacer.reserve(candidates[0].box);
+      } else {
+        for (const c of candidates) {
+          if (labelPlacer.tryPlace(c.box, 5, 2)) {
+            chosen = c;
+            break;
+          }
+        }
+      }
+      if (!chosen) continue;
+      g.strokeStyle = palette.sheet;
+      g.lineWidth = 3;
+      g.strokeText(pt.name, chosen.x, chosen.y);
+      g.fillStyle = pt.on ? palette.select : palette.ink;
+      g.fillText(pt.name, chosen.x, chosen.y);
+    }
     const sl = frame.selectedPin?.kind === "label" ? layout.labels[frame.selectedPin.index] : undefined;
     if (sl) {
       const lOff = pinDrag?.pin.kind === "label" && pinDrag.pin.index === frame.selectedPin!.index;
@@ -516,6 +584,45 @@ export function drawLayout(c: HTMLCanvasElement, frame: LayoutFrame) {
       g.strokeStyle = palette.select;
       g.lineWidth = 2;
       g.strokeRect(q.x - 6, q.y - 8, 12, 16);
+    }
+    g.restore();
+  }
+
+  // Labels (placed after device badges and pins; colliding labels stay hidden until zoomed in)
+  if (view.scale * layout.lambda > 0.9) {
+    g.save();
+    g.font = "11px ui-sans-serif, system-ui, sans-serif";
+    g.textAlign = "center";
+    g.textBaseline = "middle";
+    g.lineJoin = "round";
+    const selLabelIdx = !readOnly && frame.selectedPin?.kind === "label" ? frame.selectedPin.index : -1;
+    const pinDrag = drag?.kind === "movePin" && drag.moved ? drag : null;
+    const drawLabel = (idx: number, force: boolean) => {
+      const t = layout.labels[idx];
+      if (!t || !visible[t.layer]) return;
+      const dragged = force && pinDrag?.pin.kind === "label" && pinDrag.pin.index === idx;
+      const p = toScreen(view, t.x + (dragged ? pinDrag!.dx : 0), t.y + (dragged ? pinDrag!.dy : 0));
+      if (p.x < -50 || p.x > size.w + 50 || p.y < -20 || p.y > size.h + 20) return;
+      const tw = g.measureText(t.text).width;
+      const th = 11;
+      const box: ScreenBox = { x1: p.x - tw / 2, y1: p.y - th / 2, x2: p.x + tw / 2, y2: p.y + th / 2 };
+      if (force) labelPlacer.reserve(box);
+      else if (!labelPlacer.tryPlace(box, 6, 3)) return;
+      g.strokeStyle = palette.sheet;
+      g.lineWidth = 3;
+      g.globalAlpha = 0.9;
+      g.strokeText(t.text, p.x, p.y);
+      g.fillStyle = force ? palette.select : palette.ink;
+      g.globalAlpha = force ? 1 : 0.85;
+      g.fillText(t.text, p.x, p.y);
+    };
+    if (selLabelIdx >= 0) drawLabel(selLabelIdx, true);
+    // Highlighted/probed net labels get priority over background labels.
+    for (let i = 0; i < layout.labels.length; i++) {
+      if (i !== selLabelIdx && isLitNet(layout.labels[i].text)) drawLabel(i, false);
+    }
+    for (let i = 0; i < layout.labels.length; i++) {
+      if (i !== selLabelIdx && !isLitNet(layout.labels[i].text)) drawLabel(i, false);
     }
     g.restore();
   }

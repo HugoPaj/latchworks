@@ -1,12 +1,27 @@
 /* Layout (silicon) and digital RTL-to-GDS workspaces. Uses the theme tokens of styles.css. */
 
 .silicon { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--bg); color: var(--ink); outline: none; }
-.silicon.compact { border-radius: 12px; overflow: hidden; }
+.silicon.compact { background: var(--shell); border-radius: inherit; overflow: hidden; }
 .work > .silicon { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--shadow-sm); overflow: hidden; }
 .silicon .spacer { flex: 1; }
 
 .si-toolbar { display: flex; align-items: center; gap: 6px; padding: 6px 10px; background: var(--shell); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
-.silicon.compact .si-toolbar { flex-wrap: nowrap; overflow-x: auto; padding: 4px 8px; }
+.si-compact-head { gap: 8px; padding: 7px 8px 6px 12px; min-width: 0; }
+.si-compact-title { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; overflow: hidden; }
+.si-compact-title .si-title { margin-right: 0; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.si-compact-title .si-hier { margin-left: 0; flex: none; }
+.si-compact-actions { flex: none; gap: 3px; margin-right: 0; }
+.si-compact-actions button { white-space: nowrap; flex: none; }
+.si-compact-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 0 8px 6px; }
+.si-compact-bar .seg { flex: none; }
+.si-compact-bar .seg button { white-space: nowrap; }
+.si-compact-bar .si-status-metal { flex: none; }
+.si-compact-bar .si-status-metal button.select { height: 26px; padding: 2px 22px 2px 7px; font-size: 12px; border-radius: 7px; background-position: right 6px center; display: inline-flex; align-items: center; }
+.si-drc-bad { color: var(--error); border-color: color-mix(in srgb, var(--error) 35%, transparent); background: var(--error-soft); }
+.si-drc-bad:hover { border-color: var(--error); }
+.silicon.compact .si-routebar { background: none; border-bottom: 0; padding: 0 8px 6px; }
+.silicon.compact .si-stage { margin: 0 3px 3px; background: var(--sheet); border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
+.silicon.compact .si-stage > .si-signoff-fix { padding: 5px 10px; border-bottom: 1px solid var(--line); background: var(--panel); }
 .si-toolbar .ghost.on { border-color: color-mix(in srgb, var(--accent) 40%, transparent); color: var(--accent); background: var(--accent-soft); box-shadow: none; }
 .si-metal-seg button { display: inline-flex; align-items: center; gap: 4px; }
 .si-swatch-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; flex: none; }
@@ -29,8 +44,23 @@
 .si-unit.compact input { width: 42px; padding-left: 6px; }
 .si-unit input::-webkit-inner-spin-button, .si-unit input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 .si-unit i { font-style: normal; color: var(--ink-faint); padding-right: 7px; font-size: 11.5px; user-select: none; }
-.si-probe { font-size: 12px; color: var(--ink-dim); background: var(--accent-soft); border-radius: var(--radius); padding: 3px 8px; }
-.si-status { font-size: 12px; color: var(--ink-dim); white-space: nowrap; margin-left: 10px; }
+.si-probe { display: inline-flex; align-items: center; gap: 4px; max-width: 240px; font-size: 12px; color: var(--ink-dim); background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 16%, transparent); border-radius: 7px; padding: 2px 4px 2px 8px; white-space: nowrap; flex: none; }
+.si-probe-text { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.si-probe-text b { color: var(--ink); font-weight: 600; }
+.si-probe-clear { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 5px; font-size: 14px; line-height: 1; color: var(--ink-dim); flex: none; }
+.si-probe-clear:hover { background: var(--hover); color: var(--ink); }
+.si-status { font-size: 11.5px; color: var(--ink-dim); white-space: nowrap; }
+.si-canvas-bar {
+  position: absolute; top: 8px; left: 10px; z-index: 4;
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  max-width: calc(100% - 116px);
+  padding: 3px 8px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--panel) 92%, transparent);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-xs);
+}
+.si-canvas-bar .si-hier { margin-left: 0; }
 
 .si-body { flex: 1; min-height: 0; display: flex; position: relative; }
 .si-left { width: 210px; flex: none; overflow-y: auto; background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; }
@@ -194,12 +224,13 @@
 .si-layer:hover .si-layer-sel, .si-layer-sel.locked, .si-layer-sel:focus-visible { opacity: 1; }
 .si-layer-sel.locked { color: var(--ink-dim); }
 .si-layer-sel:hover { color: var(--ink); background: var(--hover); }
-.si-presets { display: flex; flex-wrap: wrap; gap: 3px; margin: 4px 0; }
 
 /* Slim 28px bottom status bar under the canvas */
 .si-sep { width: 1px; height: 14px; background: var(--line-strong); flex: none; margin: 0 2px; }
-.si-statusbar { height: 28px; flex: none; display: flex; align-items: center; gap: 6px; padding: 0 8px; border-top: 1px solid var(--line); background: var(--panel); font-size: 11.5px; white-space: nowrap; }
+.si-statusbar { height: 28px; flex: none; display: flex; align-items: center; gap: 6px; padding: 0 8px; border-top: 1px solid var(--line); background: var(--panel); font-size: 11.5px; white-space: nowrap; overflow: hidden; }
 .si-status-coords { min-width: 148px; text-align: right; font-variant-numeric: tabular-nums; font-size: 11.5px; color: var(--ink-dim); flex: none; }
+.silicon.compact .si-status-coords { min-width: 0; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; }
+.silicon.compact .si-status-overlay > span.muted { display: none; }
 .si-status-coords:empty + .si-sep { display: none; }
 /* Small buttons along the bottom edge: the status bar's and the Tcl console's command line (Files). */
 .si-statusbar .ghost.small, .tcl-cmd .ghost.small { padding: 1px 6px; font-size: 11.5px; }
