@@ -285,11 +285,13 @@ function exportWaves(kind: "png" | "csv") {
 const rotate = () => {
   const t = useApp.getState().tool;
   if (t.type === "place") actions.setTool({ type: "place", proto: { ...t.proto, rot: ((t.proto.rot + 1) % 4) as Part["rot"] } });
+  else if (t.type === "paste") actions.transformClip("rotate");
   else actions.transform("rotate");
 };
 const mirror = () => {
   const t = useApp.getState().tool;
   if (t.type === "place") actions.setTool({ type: "place", proto: { ...t.proto, flip: !t.proto.flip } });
+  else if (t.type === "paste") actions.transformClip("flip");
   else actions.transform("flip");
 };
 
@@ -346,7 +348,7 @@ export const commands: Command[] = [
   { id: "templates", group: "Place", label: "Starter circuit library", short: "Templates", icon: "schematic", hint: "Insert a ready-to-simulate op-amp, VCO, comparator, LDO, bandgap or LNA", run: () => useApp.setState({ modal: "templates" }) },
   { id: "new-cell", group: "Place", label: "New schematic", short: "New sheet", icon: "sheet", hint: "Add a schematic to this project", run: () => useApp.setState({ modal: "new-cell" }) },
 
-  { id: "select", group: "Edit", label: "Select and move", short: "Select", icon: "select", hint: "Click to select, drag to move, drag on empty space to box-select", run: () => actions.setTool({ type: "select" }) },
+  { id: "select", group: "Edit", label: "Select and move", short: "Select", icon: "select", hint: "Click to select, drag to move; drag right to select inside, left to select touching; Ctrl+click a net, Alt+click to plot", run: () => actions.setTool({ type: "select" }) },
   { id: "undo", group: "Edit", label: "Undo", short: "Undo", icon: "undoBig", hint: "Undo the last change", keys: "Ctrl+Z", match: ctrl("z"), run: actions.undo },
   { id: "redo", group: "Edit", label: "Redo", short: "Redo", icon: "redoBig", hint: "Re-apply the last undone change", keys: "Ctrl+Shift+Z", match: (e) => ctrl("z", true)(e) || ctrl("y")(e), run: actions.redo },
   { id: "rotate", group: "Edit", label: "Rotate", short: "Rotate", icon: "rotate", hint: "Rotate the selection, or the part being placed", keys: "R", match: plain("r"), run: rotate },
@@ -364,7 +366,7 @@ export const commands: Command[] = [
   },
   { id: "copy", group: "Edit", label: "Copy", short: "Copy", icon: "copy", hint: "Copy the selected parts and wires to the clipboard", keys: "Ctrl+C", match: ctrl("c"), run: actions.copy },
   { id: "cut", group: "Edit", label: "Cut", short: "Cut", icon: "copy", hint: "Copy the selected parts and wires to the clipboard and remove them", keys: "Ctrl+X", match: ctrl("x"), run: () => actions.cut() },
-  { id: "paste", group: "Edit", label: "Paste", short: "Paste", icon: "paste", hint: "Paste copied parts and wires onto the sheet", keys: "Ctrl+V", match: ctrl("v"), run: () => actions.paste() },
+  { id: "paste", group: "Edit", label: "Paste", short: "Paste", icon: "paste", hint: "Paste copied parts and wires at the pointer", keys: "Ctrl+V", match: ctrl("v"), run: () => actions.startPaste() },
   { id: "duplicate", group: "Edit", label: "Duplicate", short: "Duplicate", icon: "duplicate", hint: "Clone the selected parts and wires in place", keys: "Ctrl+D", match: ctrl("d"), run: actions.duplicate },
   { id: "all", group: "Edit", label: "Select all", short: "Select all", icon: "selectAll", hint: "Select every part and wire on this sheet", keys: "Ctrl+A", match: ctrl("a"), run: actions.selectAll },
   { id: "comment-add", group: "Edit", label: "Add review comment", short: "Comment", icon: "plus", hint: "Pin a review comment to the selected part, net, or layout shape", keys: "Ctrl+Alt+M", match: (e) => (e.ctrlKey || e.metaKey) && e.altKey && !e.shiftKey && e.key.toLowerCase() === "m", run: startComment },

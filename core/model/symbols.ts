@@ -395,6 +395,15 @@ export function toWorld(part: Part, lx: number, ly: number): { x: number; y: num
   return { x: part.x + x, y: part.y + y };
 }
 
+/** Sheet offset relative to (part.x, part.y) -> symbol coordinates (exact inverse of `toWorld` offset). */
+export function fromWorldOffset(part: Pick<Part, "rot" | "flip">, dx: number, dy: number): [number, number] {
+  let x = dx;
+  let y = dy;
+  for (let i = 0; i < (4 - (part.rot % 4)) % 4; i++) [x, y] = [-y, x];
+  if (part.flip) x = -x;
+  return [x, y];
+}
+
 export function partPins(part: Part, env: Env): Pin[] {
   return localPins(part, env).map((p) => ({ name: p.name, ...toWorld(part, p.x, p.y) }));
 }
@@ -453,28 +462,56 @@ export interface LabelSpots {
 
 /**
  * Name and size or value of the parts that carry them beside the symbol, with the place
- * they are written when nothing is in the way. Null for every other kind of part.
+ * they are written when nothing is in the way. Always reads upright: name above and value
+ * below on horizontal symbols, and name over value on the clear side of vertical symbols.
  */
 export function sideLabels(part: Part, env: Env): { at: LabelSpots; name: string; sub: string } | null {
+  let tx: number;
+  let name: string;
+  let sub: string;
   switch (part.kind) {
     case "device": {
       const dev = env.pdk.devices.find((d) => d.id === part.device);
-      // Clear of the symbol: further out when it has a pin on that side.
-      const tx = dev && isTwoPin(dev.kind) && !hasRole(dev, "substrate") ? 17 : 26;
-      return { at: { name: [tx, -9], sub: [tx, 9] }, name: part.name, sub: dev ? deviceSummary(dev, part.params) : "" };
+      // Clear of the symbol and selection frame: further out when it has a pin on that side.
+      tx = dev && isTwoPin(dev.kind) && !hasRole(dev, "substrate") ? 18 : 26;
+      name = part.name;
+      sub = dev ? deviceSummary(dev, part.params) : "";
+      break;
     }
     case "vsource":
     case "isource":
-      return { at: { name: [20, -7], sub: [20, 8] }, name: part.name, sub: waveSummary(part.wave, env.pdk, part.kind === "isource" ? "A" : "V") };
+      tx = 22;
+      name = part.name;
+      sub = waveSummary(part.wave, env.pdk, part.kind === "isource" ? "A" : "V");
+      break;
     case "res":
     case "cap":
     case "ind":
-      return { at: { name: [17, -8], sub: [17, 8] }, name: part.name, sub: part.valueExpr?.trim() ? part.valueExpr.trim() : passiveSummary(part.kind, part.value ?? PASSIVE_DEFAULT[part.kind]) };
+      tx = 18;
+      name = part.name;
+      sub = part.valueExpr?.trim() ? part.valueExpr.trim() : passiveSummary(part.kind, part.value ?? PASSIVE_DEFAULT[part.kind]);
+      break;
     case "bsource":
-      return { at: { name: [20, -7], sub: [20, 8] }, name: part.name, sub: `${part.behavKind === "current" ? "I" : "V"}=${(part.expr ?? "0").slice(0, 18)}` };
+      tx = 22;
+      name = part.name;
+      sub = `${part.behavKind === "current" ? "I" : "V"}=${(part.expr ?? "0").slice(0, 18)}`;
+      break;
     case "port":
-      return { at: { name: [20, -7], sub: [20, 8] }, name: part.name, sub: portSummary(part) };
+      tx = 22;
+      name = part.name;
+      sub = portSummary(part);
+      break;
     default:
       return null;
   }
+  if (part.rot % 2 === 1) {
+    // Horizontal symbol: name centered cleanly above, value/size centered cleanly below.
+    const b = partBox(part, env);
+    const yTop = b.y1 - part.y - 8;
+    const yBot = b.y2 - part.y + 8;
+    return { at: { name: fromWorldOffset(part, 0, yTop), sub: fromWorldOffset(part, 0, yBot) }, name, sub };
+  }
+  // Vertical symbol (0° or 180°): name over value on the clear side, tight vertical pitch.
+  const side = (part.flip ? -1 : 1) * (part.rot === 2 ? -1 : 1);
+  return { at: { name: fromWorldOffset(part, side * tx, -6), sub: fromWorldOffset(part, side * tx, 6.5) }, name, sub };
 }

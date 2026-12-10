@@ -69,12 +69,28 @@ function Shortcuts() {
         <section>
           <h4>Mouse</h4>
           <div className="shortcut"><span>Start a wire</span><kbd>Click a pin</kbd></div>
+          <div className="shortcut"><span>Draw a wire in one go</span><kbd>Drag from a pin to a pin</kbd></div>
+          <div className="shortcut"><span>Flip a wire's bend</span><kbd>Tab or /</kbd></div>
+          <div className="shortcut"><span>Take back a wire's corner</span><kbd>Backspace</kbd></div>
+          <div className="shortcut"><span>End a wire</span><kbd>Enter or right-click</kbd></div>
+          <div className="shortcut"><span>Cancel a wire</span><kbd>Esc</kbd></div>
           <div className="shortcut"><span>Plot a net</span><kbd>Double-click a wire</kbd></div>
+          <div className="shortcut"><span>Plot a net or pin current</span><kbd>{formatShortcut("Alt+click")} a wire or pin</kbd></div>
+          <div className="shortcut"><span>Move without its wires</span><kbd>{formatShortcut("Alt+drag")}</kbd></div>
+          <div className="shortcut"><span>Slide a wire freely</span><kbd>Shift-drag</kbd></div>
+          <div className="shortcut"><span>Stretch a wire or move a corner</span><kbd>Drag a wire's end</kbd></div>
+          <div className="shortcut"><span>Select a whole net</span><kbd>{formatShortcut("Ctrl+click")} a wire or label</kbd></div>
           <div className="shortcut"><span>Open a block</span><kbd>Double-click it</kbd></div>
+          <div className="shortcut"><span>Rename a label or pin, set a value</span><kbd>Double-click it</kbd></div>
+          <div className="shortcut"><span>Drag a copy</span><kbd>{formatShortcut("Ctrl+drag")} a part</kbd></div>
+          <div className="shortcut"><span>Nudge the selection</span><kbd>Arrow keys (Shift: ×4)</kbd></div>
           <div className="shortcut"><span>Context menu</span><kbd>Right-click</kbd></div>
           <div className="shortcut"><span>Pan</span><kbd>Right-drag or Space-drag</kbd></div>
-          <div className="shortcut"><span>Zoom</span><kbd>Scroll</kbd></div>
+          <div className="shortcut"><span>Zoom</span><kbd>Scroll or pinch</kbd></div>
+          <div className="shortcut"><span>Pan with a trackpad</span><kbd>Two-finger scroll, Shift-scroll</kbd></div>
           <div className="shortcut"><span>Add to selection</span><kbd>Shift-click</kbd></div>
+          <div className="shortcut"><span>Select what is inside</span><kbd>Drag left to right</kbd></div>
+          <div className="shortcut"><span>Select what is touched</span><kbd>Drag right to left</kbd></div>
           <div className="shortcut"><span>Place several</span><kbd>Shift-click to place</kbd></div>
         </section>
       </div>

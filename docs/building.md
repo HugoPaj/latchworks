@@ -43,9 +43,19 @@ What comes out:
 
 | System | Installer | Notes |
 |---|---|---|
-| Windows | `bundle/nsis/Latchworks_<version>_x64-setup.exe` | Installs for the current user, no administrator rights. Not code-signed yet, so Windows SmartScreen shows "Windows protected your PC": choose **More info**, then **Run anyway**. |
+| Windows | `bundle/nsis/Latchworks_<version>_x64-setup.exe` | Installs for the current user, no administrator rights. Release CI signs `latchworks.exe`, `latchworks-mcp.exe` and the setup executable via SignPath Foundation when configured; local/unsigned builds trigger Windows SmartScreen ("More info" → "Run anyway"). |
 | macOS | `bundle/dmg/Latchworks_<version>_aarch64.dmg` | Built for the Mac it is built on (Apple silicon in CI). Not notarised yet: the first time, right-click the app and choose **Open**, or run `xattr -dr com.apple.quarantine /Applications/Latchworks.app`. |
 | Linux | `bundle/deb/*.deb`, `bundle/rpm/*.rpm`, `bundle/appimage/*.AppImage` | Built on Ubuntu 24.04, so they need glibc 2.39 or newer and WebKitGTK 4.1. |
+
+Each GitHub Release also attaches `SHA256SUMS.txt` containing the SHA-256 digests of every installer (`sha256sum -c SHA256SUMS.txt` on Linux/macOS, or `Get-FileHash <installer> -Algorithm SHA256` on Windows).
+
+### Windows code signing (SignPath Foundation)
+
+[`.github/workflows/build.yml`](../.github/workflows/build.yml) signs Windows binaries (`latchworks.exe`, `latchworks-mcp.exe`) and the NSIS installer (`*-setup.exe`) on `v*` tag releases and manual `workflow_dispatch` runs when these repository settings are present:
+
+- Secrets: `SIGNPATH_API_TOKEN` (submitter token) and `SIGNPATH_ORGANIZATION_ID` (also accepted as a repository variable).
+- Optional variables: `SIGNPATH_PROJECT_SLUG` (default `latchworks`), `SIGNPATH_RELEASE_POLICY_SLUG` (default `release-signing`), `SIGNPATH_TEST_POLICY_SLUG` (default `test-signing`), and `SIGNPATH_ARTIFACT_CONFIGURATION_SLUG` (defaults to the project's default artifact configuration).
+- Both signing steps upload a ZIP containing `.exe` files, so a single SignPath artifact configuration matching `<zip-file><pe-file-set><include path="**/*.exe" /><for-each><authenticode-sign /></for-each></pe-file-set></zip-file>` covers both. When the secrets are unset, CI builds unsigned installers as before.
 
 ## Checking a build
 

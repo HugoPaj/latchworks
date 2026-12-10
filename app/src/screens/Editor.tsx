@@ -2,11 +2,11 @@
 // workspace is a dock (ui/dock/): Browser, the sheet, the Results panels and Properties, each of
 // which can be moved, grouped, resized or popped out into a window of its own.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo } from "react";
 import { SchematicCanvas } from "../canvas/SchematicCanvas.tsx";
-import { command, installShortcuts } from "../shortcuts.ts";
+import { installShortcuts } from "../shortcuts.ts";
 import { actions, useApp } from "../store.ts";
-import { onProbeSignal, toggleSplitLayout } from "../model/crossprobe.ts";
+import { onProbeSignal } from "../model/crossprobe.ts";
 import { useCrossProbe } from "../model/use-crossprobe.ts";
 import { traceVariable } from "../model/results.ts";
 import { layoutActions } from "../model/layout-store.ts";
@@ -26,12 +26,10 @@ import { panelActions, usePanels } from "../ui/panels.ts";
 import { MaxButton } from "../ui/MaxButton.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { PanelBoundary } from "../ui/ErrorBoundary.tsx";
-import { closePopoutWindow, openPopoutWindow, PopoutPortal } from "../ui/PopoutWindow.tsx";
 import { Lazy, lazyNamed } from "../ui/Lazy.tsx";
-import { DockLayout, DockPopouts, type DockPanelDefs } from "../ui/dock/DockLayout.tsx";
+import { DockLayout, DockPopouts, useDockPanelDrag, type DockPanelDefs } from "../ui/dock/DockLayout.tsx";
 import { dockActions } from "../ui/dock/dock-store.ts";
 import { isResultPanel, RESULT_PANELS } from "../ui/dock/dock-panels.ts";
-import { CellTabs } from "../ui/CellTabs.tsx";
 
 // The layout and digital workspaces and Compare load when first shown, each in a chunk of its own,
 // so opening a project and drawing a schematic never waits for them.
@@ -46,30 +44,12 @@ function Compare() {
 }
 
 const TOOL_HINT: Record<string, string> = {
-  wire: "Wire: click to start, click to add corners, click a pin or wire to finish. Esc to stop.",
+  wire: "Wire: click or drag from a pin; click to add corners, a pin or wire to finish. Tab or / flips the bend, Backspace undoes a corner, Enter or right-click ends, Esc cancels.",
   probe: "Probe: click a wire or pin to add it to the plot. Esc to stop.",
-  place: "Click on the sheet to place. R rotates, M mirrors, Shift-click places several. Esc to cancel.",
+  place: "Click on the sheet to place; a two-pin part dropped on a wire goes in series. R rotates, M mirrors, Shift-click places several. Esc to cancel.",
+  paste: "Click to place the pasted selection. R rotates, M mirrors, Shift-click pastes several. Esc to cancel.",
+  zoombox: "Zoom: drag a box around what to zoom into. Esc to cancel.",
 };
-
-/**
- * A panel that can be moved into a separate OS window (a second monitor) and docked back: the
- * window is opened inside the click, and closing it docks the panel again.
- */
-function usePopout(opts: { name: string; title: string; width: number; height: number }) {
-  const [win, setWin] = useState<Window | null>(null);
-  const popOut = () => {
-    const w = openPopoutWindow(opts);
-    if (!w) return actions.toast("Allow pop-ups to open this panel in a separate window.");
-    setWin(w);
-  };
-  const dock = useCallback(() => setWin((w) => (closePopoutWindow(w), null)), []);
-  const closed = useCallback(() => setWin(null), []);
-  // The windows close with the editor (a project closing).
-  const latest = useRef(win);
-  latest.current = win;
-  useEffect(() => () => closePopoutWindow(latest.current), []);
-  return { win, popOut, dock, closed };
-}
 
 /** The Checks tab's counts: errors, warnings, or a tick when there is nothing to fix. */
 function ChecksBadge() {
@@ -99,60 +79,43 @@ function wavesOnScreen(): boolean {
   return dockActions.isPopped("schematic", "waves") || !!document.querySelector('.dock-host[data-dock-panel="waves"]');
 }
 
-/** Shown where a panel was while it is in its own window. */
-function PoppedOut({ what, onDock }: { what: string; onDock: () => void }) {
+/**
+ * Sculpted top-right gray notch over the full-bleed schematic canvas: exposes the same `--shell`
+ * topbar as Browser and Waveforms with a drag grip, Full screen, and Pop out. Grabbing anywhere on
+ * the notch drags the Schematic pane in the dock (or past the window edge to pop out).
+ */
+function SheetNotch({ dock }: { dock: ReturnType<typeof useDockPanelDrag> }) {
+  if (!dock || !dock.alone) return null;
   return (
-    <div className="popped-out" data-popped={what.toLowerCase()}>
-      <Icon name="popout" size={14} />
-      <span>{what} is in a separate window</span>
-      <button className="ghost small popout-dock-btn" onClick={onDock}><Icon name="dockIn" size={12} /> Dock back</button>
-    </div>
-  );
-}
-
-/** Small floating bar for canvas viewport & split-view controls (drawing tools live in the ribbon). */
-function ViewBar({ layoutPopped, onPopLayout }: { layoutPopped: boolean; onPopLayout: () => void }) {
-  const grid = useApp((s) => s.grid);
-  const splitLayout = useCrossProbe().splitLayout;
-  const item = (id: string, on = false) => {
-    const c = command(id);
-    return (
-      <Tooltip key={id} title={c.label} keys={c.keys} hint={c.hint} side="left">
-        <button className={`icon${on ? " on" : ""}`} aria-label={c.label} onClick={c.run}>
-          <Icon name={c.icon!} size={17} />
-        </button>
-      </Tooltip>
-    );
-  };
-  return (
-    <div className="viewbar" role="toolbar" aria-label="View">
-      {item("zoom-out")}
-      {item("zoom-in")}
-      {item("fit")}
-      {item("grid", grid)}
-      <span className="tb-sep" />
-      <Tooltip title="Split layout" hint="Show schematic and layout side by side with live cross-probing" side="left">
-        <button
-          className={`icon${splitLayout ? " on" : ""}`}
-          aria-label="Split layout"
-          aria-pressed={splitLayout}
-          onClick={() => toggleSplitLayout()}
-        >
-          <Icon name="split" size={17} />
-        </button>
-      </Tooltip>
-      <Tooltip title={layoutPopped ? "Dock layout" : "Pop out layout"} hint={layoutPopped ? "Bring the layout back into this window" : "Show the layout in a separate window, with live cross-probing (for a second monitor)"} side="left">
-        <button className={`icon${layoutPopped ? " on" : ""}`} aria-label={layoutPopped ? "Dock layout" : "Pop out layout"} aria-pressed={layoutPopped} data-popout="layout" onClick={onPopLayout}>
-          <Icon name={layoutPopped ? "dockIn" : "popout"} size={17} />
-        </button>
-      </Tooltip>
-      <MaxButton id="sheet" label="drawing" size={17} side="left" />
+    <div
+      className="sheet-notch draggable"
+      role="toolbar"
+      aria-label="Schematic controls"
+      title="Drag to move Schematic, or past the window edge to pop out"
+      data-dock-drag="schematic"
+      onPointerDown={dock.onPointerDown}
+    >
+      <svg className="sheet-notch-curve" viewBox="0 0 22 34" preserveAspectRatio="none" aria-hidden="true">
+        <path className="sheet-notch-fill" d="M 0 0 L 22 0 L 22 34 C 11 34, 11 0, 0 0 Z" />
+        <path className="sheet-notch-stroke" d="M 0 0.5 C 11 0.5, 11 33.5, 22 33.5" />
+      </svg>
+      <div className="sheet-notch-bar">
+        <span className="sheet-notch-grip" aria-hidden="true">
+          <Icon name="grip" size={12} />
+        </span>
+        <MaxButton id="sheet" label="drawing" small />
+        <Tooltip title="Pop out schematic" hint="Show the schematic in a separate window (for a second monitor)" side="bottom">
+          <button className="icon small dock-pop" aria-label="Pop out schematic" data-popout="schematic" onClick={dock.popOut}>
+            <Icon name="popout" size={13} />
+          </button>
+        </Tooltip>
+      </div>
     </div>
   );
 }
 
 /** The sheet: the schematic canvas (with the layout beside it in the split view) and what floats over it. */
-function SheetArea({ layoutPopped, onPopLayout, onDockLayout }: { layoutPopped: boolean; onPopLayout: () => void; onDockLayout: () => void }) {
+function SheetArea() {
   const tutorial = useApp((s) => s.tutorial);
   const tool = useApp((s) => s.tool);
   const hierarchyStack = useApp((s) => s.hierarchyStack);
@@ -160,12 +123,13 @@ function SheetArea({ layoutPopped, onPopLayout, onDockLayout }: { layoutPopped: 
   const cellId = useApp((s) => s.cellId);
   const hints = usePanels((s) => s.hints);
   const splitLayout = useCrossProbe().splitLayout;
+  const dock = useDockPanelDrag("schematic");
   return (
     <main className="center dock-sheet">
-      <CellTabs />
       <div className={splitLayout ? "split-panes sheet-stage" : "sheet-wrap sheet-stage"} style={splitLayout ? undefined : { flex: 1 }}>
         <div className={splitLayout ? "sheet-wrap card split-pane" : "sheet-wrap"} style={splitLayout ? undefined : { position: "absolute", inset: 0 }}>
           <PanelBoundary panel="schematic" label="schematic drawing" className="sheet"><SchematicCanvas /></PanelBoundary>
+          <PanelBoundary panel="viewbar" label="schematic controls" className="panel-crash-float"><SheetNotch dock={dock} /></PanelBoundary>
           {hierarchyStack.length > 0 && project && (
             <div className="hier-bar" role="navigation" aria-label="Hierarchy">
               {hierarchyStack.map((frame, i) => {
@@ -184,11 +148,10 @@ function SheetArea({ layoutPopped, onPopLayout, onDockLayout }: { layoutPopped: 
           {(hints || tutorial) && TOOL_HINT[tool.type] && <div className="tool-hint">{TOOL_HINT[tool.type]}</div>}
           {tutorial && <PanelBoundary panel="tutorial" label="tutorial" className="panel-crash-float"><Tutorial /></PanelBoundary>}
           <PanelBoundary panel="op-legend" label="operating-point legend" className="panel-crash-float"><OpLegend /></PanelBoundary>
-          <PanelBoundary panel="viewbar" label="view bar" className="panel-crash-float"><ViewBar layoutPopped={layoutPopped} onPopLayout={layoutPopped ? onDockLayout : onPopLayout} /></PanelBoundary>
         </div>
         {splitLayout && (
           <div className="card split-pane" data-layout="split-pane">
-            {layoutPopped ? <PoppedOut what="Layout" onDock={onDockLayout} /> : <PanelBoundary panel="layout-split" label="split layout"><Lazy center><LayoutWorkspace compact /></Lazy></PanelBoundary>}
+            <PanelBoundary panel="layout-split" label="split layout"><Lazy center><LayoutWorkspace compact /></Lazy></PanelBoundary>
           </div>
         )}
       </div>
@@ -210,15 +173,13 @@ export function Editor() {
   const cellId = useApp((s) => s.cellId);
   const splitLayout = useCrossProbe().splitLayout;
   const cellName = project?.cells.find((c) => c.id === cellId)?.name ?? "";
-  const layoutTitle = cellName ? `Layout · ${cellName}` : "Layout";
-  const layoutPop = usePopout({ name: "lw-layout", title: layoutTitle, width: 1100, height: 760 });
-  const layoutPopped = !!layoutPop.win;
+  const schematicTitle = cellName ? `Schematic · ${cellName}` : "Schematic";
   const propsOpen = usePanels((s) => s.props);
   const max = usePanels((s) => s.max);
   useEffect(() => installShortcuts(), []);
   useEffect(() => {
-    if (workspace === "layout" || splitLayout || layoutPopped) layoutActions.syncFromSchematic();
-  }, [workspace, splitLayout, layoutPopped]);
+    if (workspace === "layout" || splitLayout) layoutActions.syncFromSchematic();
+  }, [workspace, splitLayout]);
   useEffect(() => {
     return onProbeSignal((rawSignal) => {
       const s = useApp.getState();
@@ -265,7 +226,7 @@ export function Editor() {
   const dockMax = max === "sheet" ? "schematic" : max === "results" ? bottomTab : max === "browser" ? "browser" : null;
   const panels: DockPanelDefs = {
     browser: { render: () => <Browser />, className: "browser", popout: { width: 380, height: 680 } },
-    schematic: { render: () => <SheetArea layoutPopped={layoutPopped} onPopLayout={layoutPop.popOut} onDockLayout={layoutPop.dock} /> },
+    schematic: { render: () => <SheetArea />, popout: { width: 1100, height: 760, title: schematicTitle } },
     waves: { render: () => <ResultBody id="waves" />, tabClass: "btab", badge: <WavesBadge />, popout: { width: 1000, height: 600 } },
     checks: { render: () => <ResultBody id="checks" />, tabClass: "btab", badge: <ChecksBadge />, popout: { width: 720, height: 520 } },
     op: { render: () => <ResultBody id="op" />, tabClass: "btab", popout: { width: 820, height: 560 } },
@@ -279,11 +240,7 @@ export function Editor() {
       <PanelBoundary panel="ribbon" label="ribbon"><Ribbon /></PanelBoundary>
       {workspace === "layout" ? (
         <div className="work" style={{ flex: 1, minHeight: 0 }}>
-          {layoutPopped ? (
-            <main className="center"><PoppedOut what="Layout" onDock={layoutPop.dock} /></main>
-          ) : (
-            <PanelBoundary panel="layout" label="layout workspace" className="center"><Lazy center><LayoutWorkspace onBack={() => actions.setWorkspace("schematic")} /></Lazy></PanelBoundary>
-          )}
+          <PanelBoundary panel="layout" label="layout workspace" className="center"><Lazy center><LayoutWorkspace onBack={() => actions.setWorkspace("schematic")} /></Lazy></PanelBoundary>
         </div>
       ) : workspace === "digital" ? (
         <div className="work" style={{ flex: 1, minHeight: 0 }}>
@@ -324,13 +281,6 @@ export function Editor() {
         </div>
       )}
       <DockPopouts ws="schematic" panels={panels} />
-      {layoutPop.win && (
-        <PopoutPortal win={layoutPop.win} title={layoutTitle} onDock={layoutPop.dock} onClose={layoutPop.closed}>
-          <div className="popout-fill popout-layout">
-            <PanelBoundary panel="layout-popout" label="layout window"><Lazy center><LayoutWorkspace /></Lazy></PanelBoundary>
-          </div>
-        </PopoutPortal>
-      )}
       <PanelBoundary panel="dialogs" label="dialog" className="panel-crash-float"><Modals /></PanelBoundary>
       <PanelBoundary panel="compare" label="compare" className="panel-crash-float"><Compare /></PanelBoundary>
       <PanelBoundary panel="review" label="review dock" className="panel-crash-float"><ReviewDock /></PanelBoundary>

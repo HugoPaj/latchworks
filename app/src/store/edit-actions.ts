@@ -11,6 +11,7 @@ import { tracesOnSwitch, waveViewKey } from "../model/wave-view-store.ts";
 import { currentCell, derived } from "./derived.ts";
 import { afterChange, designChanged, runtime, scheduleSave } from "./persistence.ts";
 import { actions } from "../store.ts";
+import { pasteOffset, transformClip } from "../canvas/schematic-paste.ts";
 import { hierarchicalNetName, requestPlotSignal } from "../model/crossprobe.ts";
 
 /** The traces to show on opening `cellId`: what it (and its testbench) showed last (model/wave-view-store.ts). */
@@ -123,12 +124,14 @@ export const editActions = {
     set({ tool });
   },
 
+  /** Adds a part (one undo step). A two-pin part dropped on a straight wire goes in series with it (`splitWireUnderPart`). */
   place(proto: Omit<Part, "id" | "name"> & { name?: string }) {
     let placed: Part | null = null;
+    const env = derived()?.env;
     actions.edit((c) => {
       const r = ops.addPart(c, proto);
       placed = r.part;
-      return r.cell;
+      return env ? ops.splitWireUnderPart(r.cell, env, r.part).cell : r.cell;
     });
     if (placed) set({ selection: { parts: [(placed as Part).id], wires: [] } });
   },
@@ -142,7 +145,8 @@ export const editActions = {
 
   transform(op: "rotate" | "flip") {
     const { parts } = get().selection;
-    if (parts.length) actions.edit((c) => ops.transformSelection(c, parts, op));
+    const env = derived()?.env;
+    if (parts.length) actions.edit((c) => ops.transformSelection(c, parts, op, env));
   },
 
   copy() {
@@ -216,6 +220,26 @@ export const editActions = {
       return r.cell;
     });
     set({ selection: sel });
+  },
+
+  /** Ctrl+V on the sheet: the clipboard floats under the pointer until a click drops it (`pasteAt`). */
+  startPaste() {
+    if (!get().clip) return;
+    set({ tool: { type: "paste" } });
+  },
+
+  /** Drops the clipboard with its middle on the grid point nearest (x, y): one undo step. */
+  pasteAt(x: number, y: number) {
+    const clip = get().clip;
+    if (!clip) return;
+    const { dx, dy } = pasteOffset(clip, { x, y });
+    actions.paste(dx, dy);
+  },
+
+  /** Turns or mirrors what is on the clipboard (R / M while pasting). */
+  transformClip(op: "rotate" | "flip") {
+    const clip = get().clip;
+    if (clip) set({ clip: transformClip(clip, op) });
   },
 
   /** Copies the selection beside itself; the clipboard keeps what was copied (Ctrl+D). */
@@ -334,7 +358,7 @@ export const editActions = {
   },
 
   /**
-   * Plots a net (Shift+click in the schematic, Alt/Shift+click in the layout) without taking it
+   * Plots a net (Alt+click in the schematic, Alt/Shift+click in the layout) without taking it
    * off when it is already shown; inside a descended block it plots the hierarchical net.
    */
   plotNet(netName: string) {

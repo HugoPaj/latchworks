@@ -30,6 +30,7 @@ const SMALL = {
   save: "M3 3h8l2 2v8H3zM5.5 3v3.5h5V3M5.5 13V9.5h5V13",
   popout: "M9.5 3H13v3.5M13 3 7.5 8.5M11.5 9v3.5h-8v-8H7",
   dockIn: "M6.5 13H3V9.5M3 13l5.5-5.5M4.5 7V3.5h8v8H9",
+  grip: "M6 3.5h.01M10 3.5h.01M6 8h.01M10 8h.01M6 12.5h.01M10 12.5h.01",
 } as const;
 
 const TOOL = {

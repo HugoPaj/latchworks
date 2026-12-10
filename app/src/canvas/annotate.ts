@@ -3,7 +3,7 @@
 
 import type { Region } from "../../../core/oppoint.ts";
 import type { AnnotationLine } from "../model/oppoint.ts";
-import { toWorld, type Box, type LabelSpots } from "../../../core/model/symbols.ts";
+import { fromWorldOffset, toWorld, type Box, type LabelSpots } from "../../../core/model/symbols.ts";
 import type { Part, Wire } from "../../../core/model/types.ts";
 
 export const ANNOTATION_FONT = "500 8.5px Inter, system-ui, sans-serif";
@@ -98,17 +98,39 @@ export function placeLabels(items: { part: Part; box: Box; at: LabelSpots; name:
   const placed = new Near<Part>();
   const out = new Map<Part, LabelPlace>();
   for (const it of items) {
-    const [tx] = it.at.name;
     const wn = measure(it.name, false);
     const ws = it.sub ? measure(it.sub, true) : 0;
-    const candidates: LabelSpots[] = [
-      it.at,
-      { name: [tx + 24, it.at.name[1]], sub: [tx + 24, it.at.sub[1]] },
-      { name: [6, -31], sub: [6, -20] },
-      { name: [6, 20], sub: [6, 31] },
-      { name: [-tx, it.at.name[1]], sub: [-tx, it.at.sub[1]] },
-      { name: [tx + 48, it.at.name[1]], sub: [tx + 48, it.at.sub[1]] },
-    ];
+    const b = it.box;
+    const wSpots = (nx: number, ny: number, sx: number, sy: number): LabelSpots => ({
+      name: fromWorldOffset(it.part, nx, ny),
+      sub: fromWorldOffset(it.part, sx, sy),
+    });
+    let candidates: LabelSpots[];
+    if (it.part.rot % 2 === 1) {
+      const yTop = b.y1 - it.part.y - 8;
+      const yBot = b.y2 - it.part.y + 8;
+      candidates = [
+        it.at,
+        wSpots(0, yTop - 12, 0, yTop),
+        wSpots(0, yBot, 0, yBot + 12),
+        wSpots(0, yTop - 16, 0, yBot + 16),
+      ];
+    } else {
+      const wn0 = toWorld(it.part, it.at.name[0], it.at.name[1]);
+      const dx0 = wn0.x - it.part.x;
+      const sign = dx0 >= 0 ? 1 : -1;
+      const tx = Math.abs(dx0) || 18;
+      const yTop = b.y1 - it.part.y - 8;
+      const yBot = b.y2 - it.part.y + 8;
+      candidates = [
+        it.at,
+        wSpots(-sign * tx, -6, -sign * tx, 6.5),
+        wSpots(sign * (tx + 18), -6, sign * (tx + 18), 6.5),
+        wSpots(0, yTop - 12, 0, yTop),
+        wSpots(0, yBot, 0, yBot + 12),
+        wSpots(sign * (tx + 36), -6, sign * (tx + 36), 6.5),
+      ];
+    }
     let best: { at: LabelSpots; boxes: Box[]; cost: number } | null = null;
     for (let i = 0; i < candidates.length; i++) {
       const at = candidates[i];

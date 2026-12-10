@@ -36,7 +36,8 @@ async function place(key: string, x: number, y: number) {
 }
 async function wire(...pts: [number, number][]) {
   for (const [x, y] of pts) await click(x, y);
-  await page.keyboard.press("Escape");
+  // Still drawing: Enter keeps what was placed (Esc would throw it away); else Esc leaves the tool.
+  await page.keyboard.press((await page.evaluate("window.latchworksWiring?.()")) ? "Enter" : "Escape");
 }
 const stepNow = () => page.locator(".tut-steps li.now b").textContent();
 

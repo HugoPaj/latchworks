@@ -20,6 +20,10 @@ export type SchematicMenuTarget =
 export interface SchematicMenuHooks {
   /** Asks for the new block's name (a dialog), then makes it. */
   askBlockName: (initial: string, make: (name: string) => string | void) => void;
+  /** Opens the in-place field to name the net at `at` (sheet coordinates); the label is placed only when the name is confirmed. */
+  nameNet?: (at: { x: number; y: number }, initial: string | undefined) => void;
+  /** Opens the in-place field on a part (a label's name, a passive's value). */
+  editPartInline?: (partId: string) => void;
 }
 
 const D: MenuItem = { type: "divider" };
@@ -101,6 +105,7 @@ export function schematicMenuItems(target: SchematicMenuTarget, hooks: Schematic
         id: "name-net",
         onClick: () => {
           const at = pointOnWire(target.wire, target.at);
+          if (hooks.nameNet) return hooks.nameNet(at, net?.named ? net.name : undefined);
           const name = net?.named ? net.name : net?.name || undefined;
           actions.place({ kind: "label", name, x: at.x, y: at.y, rot: 0, flip: false });
           panelActions.showProps(true);
@@ -159,6 +164,6 @@ export function schematicMenuItems(target: SchematicMenuTarget, hooks: Schematic
     { label: "Select", id: "select", shortcut: "Esc", onClick: () => actions.setTool({ type: "select" }) },
     { label: "Zoom to fit", id: "fit", commandId: "fit", onClick: () => actions.zoomTo() },
     !!s.clip && D,
-    !!s.clip && { label: "Paste", id: "paste", commandId: "paste", onClick: () => actions.paste() },
+    !!s.clip && { label: "Paste", id: "paste", commandId: "paste", onClick: () => actions.startPaste() },
   ];
 }

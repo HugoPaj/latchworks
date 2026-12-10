@@ -169,6 +169,7 @@ const RELEASE = {
     asset("Latchworks_0.1.0_amd64.AppImage"),
     asset("Latchworks_0.1.0_amd64.deb"),
     asset("Latchworks-0.1.0-1.x86_64.rpm"),
+    asset("SHA256SUMS.txt"),
   ],
 };
 

@@ -13,16 +13,18 @@ export interface DockPanelInfo {
   /** Smallest width and height in px the panel is given. */
   minWidth: number;
   minHeight: number;
-  /** The canvas a workspace is built around: it cannot be popped out or hidden. */
+  /** The canvas a workspace is built around: shown frameless when alone and never hidden by toggles. */
   fixed?: boolean;
+  /** Set on a `fixed` panel that can still be popped out into a window of its own. */
+  popout?: boolean;
 }
 
-const p = (id: string, title: string, icon: string, minWidth = 160, minHeight = 96, fixed = false): DockPanelInfo => ({ id, title, icon, minWidth, minHeight, fixed });
+const p = (id: string, title: string, icon: string, minWidth = 160, minHeight = 96, fixed = false, popout = false): DockPanelInfo => ({ id, title, icon, minWidth, minHeight, fixed, ...(popout ? { popout } : {}) });
 
 export const DOCK_PANELS: Record<DockWorkspace, DockPanelInfo[]> = {
   schematic: [
     p("browser", "Browser", "sheet", 170, 120),
-    p("schematic", "Schematic", "wire", 240, 160, true),
+    p("schematic", "Schematic", "wire", 240, 160, true, true),
     p("waves", "Waveforms", "waves", 260, 110),
     p("checks", "Checks", "checks", 200, 96),
     p("op", "Operating point", "opPoint", 200, 96),

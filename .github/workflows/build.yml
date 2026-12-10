@@ -191,9 +191,118 @@ jobs:
           # The installers must carry KLayout, Magic and Netgen (installed by setup from the signoff-tools release).
           LATCHWORKS_REQUIRE_SIGNOFF_TOOLS: "1"
         run: node tools/bundle.ts
+      - name: Check Windows signing configuration
+        id: win-sign
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID || vars.SIGNPATH_ORGANIZATION_ID }}
+        run: |
+          $hasCreds = (-not [string]::IsNullOrWhiteSpace($env:SIGNPATH_API_TOKEN)) -and (-not [string]::IsNullOrWhiteSpace($env:SIGNPATH_ORGANIZATION_ID))
+          $isReleaseTag = "${{ startsWith(github.ref, 'refs/tags/v') }}" -eq "true"
+          $isDispatch = "${{ github.event_name }}" -eq "workflow_dispatch"
+          $enabled = $hasCreds -and ($isReleaseTag -or $isDispatch)
+          "enabled=$($enabled.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "is_release=$($isReleaseTag.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Windows SignPath signing enabled: $enabled (release tag: $isReleaseTag)"
       - name: Build installers
+        if: steps.win-sign.outputs.enabled != 'true'
         working-directory: app
         run: npx tauri build --bundles ${{ matrix.bundles }}
+      - name: Build Windows binaries for signing
+        if: steps.win-sign.outputs.enabled == 'true'
+        working-directory: app
+        run: npx tauri build --no-bundle
+      - name: Stage unsigned Windows binaries
+        if: steps.win-sign.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP "unsigned-win-bins"
+          Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "app/src-tauri/target/release/latchworks.exe" (Join-Path $stage "latchworks.exe") -Force
+          Copy-Item "app/src-tauri/resources/mcp/latchworks-mcp.exe" (Join-Path $stage "latchworks-mcp.exe") -Force
+      - name: Upload unsigned Windows binaries
+        id: upload-unsigned-win-bins
+        if: steps.win-sign.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-windows-binaries-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/unsigned-win-bins/*.exe
+          retention-days: 1
+          if-no-files-found: error
+      - name: Sign Windows binaries with SignPath
+        if: steps.win-sign.outputs.enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID || vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'latchworks' }}
+          signing-policy-slug: ${{ steps.win-sign.outputs.is_release == 'true' && (vars.SIGNPATH_RELEASE_POLICY_SLUG || 'release-signing') || (vars.SIGNPATH_TEST_POLICY_SLUG || 'test-signing') }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG || '' }}
+          github-artifact-id: ${{ steps.upload-unsigned-win-bins.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: ${{ runner.temp }}/signed-win-bins
+      - name: Install signed Windows binaries into build tree
+        if: steps.win-sign.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          $signedDir = Join-Path $env:RUNNER_TEMP "signed-win-bins"
+          $isRelease = "${{ steps.win-sign.outputs.is_release }}" -eq "true"
+          $targets = @(
+            @{ Name = "latchworks.exe"; Dest = "app/src-tauri/target/release/latchworks.exe" },
+            @{ Name = "latchworks-mcp.exe"; Dest = "app/src-tauri/resources/mcp/latchworks-mcp.exe" }
+          )
+          foreach ($t in $targets) {
+            $src = Get-ChildItem -Path $signedDir -Recurse -Filter $t.Name | Select-Object -First 1
+            if (-not $src) { throw "Signed binary $($t.Name) not found in $signedDir" }
+            $sig = Get-AuthenticodeSignature $src.FullName
+            if (-not $sig.SignerCertificate) { throw "$($t.Name) has no Authenticode signer certificate" }
+            if ($isRelease -and $sig.Status -ne "Valid") { throw "$($t.Name) signature is $($sig.Status): $($sig.StatusMessage)" }
+            Copy-Item $src.FullName $t.Dest -Force
+            Write-Host "$($t.Name): signed by $($sig.SignerCertificate.Subject) (status: $($sig.Status))"
+          }
+      - name: Bundle Windows installer
+        if: steps.win-sign.outputs.enabled == 'true'
+        working-directory: app
+        run: npx tauri bundle --bundles ${{ matrix.bundles }} --no-binary-patching
+      - name: Upload unsigned Windows installer
+        id: upload-unsigned-win-installer
+        if: steps.win-sign.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-windows-installer-${{ github.run_id }}-${{ github.run_attempt }}
+          path: app/src-tauri/target/release/bundle/nsis/*.exe
+          retention-days: 1
+          if-no-files-found: error
+      - name: Sign Windows installer with SignPath
+        if: steps.win-sign.outputs.enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID || vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'latchworks' }}
+          signing-policy-slug: ${{ steps.win-sign.outputs.is_release == 'true' && (vars.SIGNPATH_RELEASE_POLICY_SLUG || 'release-signing') || (vars.SIGNPATH_TEST_POLICY_SLUG || 'test-signing') }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG || '' }}
+          github-artifact-id: ${{ steps.upload-unsigned-win-installer.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: ${{ runner.temp }}/signed-win-installer
+      - name: Stage and verify signed Windows installer
+        if: steps.win-sign.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          $signedDir = Join-Path $env:RUNNER_TEMP "signed-win-installer"
+          $isRelease = "${{ steps.win-sign.outputs.is_release }}" -eq "true"
+          $src = Get-ChildItem -Path $signedDir -Recurse -Filter "*-setup.exe" | Select-Object -First 1
+          if (-not $src) { throw "Signed setup installer not found in $signedDir" }
+          $sig = Get-AuthenticodeSignature $src.FullName
+          if (-not $sig.SignerCertificate) { throw "$($src.Name) has no Authenticode signer certificate" }
+          if ($isRelease -and $sig.Status -ne "Valid") { throw "$($src.Name) signature is $($sig.Status): $($sig.StatusMessage)" }
+          $destDir = "app/src-tauri/target/release/bundle/nsis"
+          Remove-Item (Join-Path $destDir "*.exe") -Force
+          Copy-Item $src.FullName (Join-Path $destDir $src.Name) -Force
+          Write-Host "$($src.Name): signed by $($sig.SignerCertificate.Subject) (status: $($sig.Status))"
       - name: Run Rust tests
         working-directory: app/src-tauri
         run: cargo test
@@ -321,6 +430,15 @@ jobs:
           merge-multiple: true
       - name: List installers
         run: find dist -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \) -exec ls -lh {} \;
+      - name: Generate SHA-256 checksums
+        run: |
+          (
+            cd dist
+            find . -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \) \
+              -exec sh -c 'for f in "$@"; do printf "%s  %s\n" "$(sha256sum "$f" | cut -d" " -f1)" "$(basename "$f")"; done' _ {} + \
+              | sort -k2 > SHA256SUMS.txt
+          )
+          cat dist/SHA256SUMS.txt
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
@@ -330,6 +448,7 @@ jobs:
             dist/**/*.deb
             dist/**/*.rpm
             dist/**/*.AppImage
+            dist/SHA256SUMS.txt
           fail_on_unmatched_files: true
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}

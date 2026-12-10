@@ -10,7 +10,7 @@
 .dock-child { display: flex; min-width: 0; min-height: 0; position: relative; }
 .dock-gap-x { width: 8px; flex: none; }
 .dock-gap-y { height: 8px; flex: none; }
-.dock-empty { margin: auto; color: var(--ink-dim); font-size: 12.5px; text-align: center; max-width: 360px; }
+.dock-empty { margin: auto; display: flex; flex-direction: column; align-items: center; gap: 8px; color: var(--ink-dim); font-size: 12.5px; text-align: center; max-width: 360px; }
 
 /* A group: a card with its tab bar over the panel. */
 .dock-leaf { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; container: dock-leaf / inline-size; }
@@ -44,18 +44,31 @@
 }
 .dock-leaf.headless .dock-leaf-body { margin: 0; border: 0; border-radius: inherit; background: transparent; }
 
-/* The Schematic pane's cell tabs sit directly in its 34px shell header, aligning with Browser/Waveforms. */
+/* Sculpted top-right notch on Schematic: exposes the same `--shell` gray topbar as
+   Browser/Waveforms via a smooth S-curve while keeping the rest of the canvas full-bleed. */
 .dock-sheet { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.sheet-head { display: flex; align-items: center; gap: 4px; height: 34px; padding: 0 5px; flex: none; min-width: 0; overflow: hidden; }
-.sheet-cell-tabs { padding: 0; gap: 2px; }
-.sheet-cell-tabs .tab { height: 26px; border-radius: 7px; font-size: 12.5px; }
-.sheet-cell-tabs .tab-name { display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; height: 100%; }
-.sheet-cell-tabs .tab.closable .tab-name { padding-right: 4px; }
-.sheet-cell-tabs .tab-rename { height: 24px; padding: 0 8px; border-radius: 7px; font-size: 12.5px; }
-.sheet-head .icon.small { width: 24px; height: 24px; }
-.dock-leaf.headless .sheet-head + .sheet-stage:not(.split-panes) { margin: 0 3px 3px; border: 1px solid var(--line); border-radius: 9px; }
-.dock-leaf.headless .sheet-head + .sheet-stage.split-panes { padding: 0 3px 3px; }
-.dock-leaf:not(.headless) .sheet-head { border-bottom: 1px solid var(--line); background: var(--shell); }
+.sheet-notch {
+  position: absolute; top: 0; right: 0; z-index: 5;
+  display: flex; align-items: stretch; height: 34px;
+  pointer-events: auto; touch-action: none; user-select: none;
+}
+.sheet-notch.draggable { cursor: grab; }
+.sheet-notch-curve { width: 22px; height: 34px; flex: none; display: block; margin-right: -1px; }
+.sheet-notch-fill { fill: var(--shell); }
+.sheet-notch-stroke { fill: none; stroke: var(--line); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.sheet-notch-bar {
+  display: flex; align-items: center; gap: 2px; height: 34px;
+  padding: 0 4px 0 1px;
+  background: var(--shell);
+  border-bottom: 1px solid var(--line);
+}
+.sheet-notch-grip {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 14px; height: 24px; color: var(--ink-dim); opacity: 0.65; transition: opacity 0.12s;
+}
+.sheet-notch:hover .sheet-notch-grip { opacity: 1; }
+.sheet-notch .dock-pop { opacity: 0.72; }
+.sheet-notch:hover .dock-pop { opacity: 1; }
 
 /* A panel's own element, moved between groups as a whole so its state survives the move. */
 .dock-host { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative; }

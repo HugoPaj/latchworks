@@ -106,3 +106,34 @@ test("Duplicate schematic copies a cell under a free name and refuses a taken on
   assert.equal(s.cellId, copy!.id, "the copy is opened");
   assert.throws(() => actions.duplicateCell("c1", "AMP"), /already a schematic called "AMP"/);
 });
+
+test("placing a two-pin part on a wire puts it in series, and pasting at a point centres the clipboard there", async () => {
+  const { useApp, actions } = await import("../src/store.ts");
+  const { loadPdk } = await import("../../core/pdk-node.ts");
+  const project = sample();
+  project.cells[0].parts = [];
+  project.cells[0].wires = [{ id: "w", x1: 300, y1: -100, x2: 300, y2: 100 }];
+  useApp.setState({ project, pdks: [{ pdk: loadPdk("sky130") } as never], dir: null, cellId: "c1", hierarchyStack: [], clip: null, past: [], future: [] });
+  actions.place({ kind: "res", x: 300, y: 0, rot: 0, flip: false, value: 1000 });
+  let s = useApp.getState();
+  const wires = s.project!.cells[0].wires.map((w) => [w.y1, w.y2].sort((a, b) => a - b).join(":")).sort();
+  assert.deepEqual(wires, ["-100:-30", "30:100"], "the wire is cut between the resistor's pins");
+  assert.equal(s.past.length, 1, "placing and cutting are one undo step");
+  actions.undo();
+  assert.equal(useApp.getState().project!.cells[0].wires.length, 1);
+  assert.equal(useApp.getState().project!.cells[0].parts.length, 0);
+
+  // Paste at a point: the copy's middle lands on the grid point nearest it.
+  actions.place({ kind: "cap", x: 0, y: 0, rot: 0, flip: false, value: 1e-12 });
+  actions.copy();
+  actions.startPaste();
+  assert.equal(useApp.getState().tool.type, "paste");
+  actions.transformClip("rotate");
+  assert.equal(useApp.getState().clip!.parts[0].rot, 1, "R turns the floating copy");
+  actions.pasteAt(203, 98);
+  s = useApp.getState();
+  const caps = s.project!.cells[0].parts.filter((p) => p.kind === "cap");
+  assert.equal(caps.length, 2);
+  assert.deepEqual([caps[1].x, caps[1].y, caps[1].rot], [200, 100, 1]);
+  actions.setTool({ type: "select" });
+});

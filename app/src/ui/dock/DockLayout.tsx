@@ -101,10 +101,14 @@ function shownPanels(node: ProjectedNode | null, out: DockPanelId[] = []): DockP
 }
 
 const panelTitle = (ws: DockWorkspace, id: DockPanelId) => panelInfo(ws, id)?.title ?? id;
+const canPopoutPanel = (ws: DockWorkspace, id: DockPanelId) => {
+  const info = panelInfo(ws, id);
+  return !info?.fixed || !!info?.popout;
+};
 
 /** Opens a docked panel in a window of its own, at the drop point when there is one. */
 export function popOutPanel(ws: DockWorkspace, id: DockPanelId, def: DockPanelDef | undefined, at?: { x: number; y: number }): boolean {
-  if (panelInfo(ws, id)?.fixed) return false;
+  if (!canPopoutPanel(ws, id)) return false;
   if (dockActions.isPopped(ws, id)) return true;
   const title = def?.popout?.title ?? panelTitle(ws, id);
   const win = openPopoutWindow({ name: `lw-dock-${ws}-${id}`, title, width: def?.popout?.width ?? 900, height: def?.popout?.height ?? 560, left: at?.x, top: at?.y });
@@ -197,7 +201,7 @@ export function DockLayout(props: DockLayoutProps) {
       const root = rootRef.current;
       if (!root) return null;
       const view = root.ownerDocument.defaultView ?? window;
-      if (x <= 2 || y <= 2 || x >= view.innerWidth - 2 || y >= view.innerHeight - 2) return panelInfo(ws, id)?.fixed ? null : { kind: "popout" };
+      if (x <= 2 || y <= 2 || x >= view.innerWidth - 2 || y >= view.innerHeight - 2) return canPopoutPanel(ws, id) ? { kind: "popout" } : null;
       const rr = rect(root.getBoundingClientRect());
       const leaves = [...root.querySelectorAll<HTMLElement>("[data-dock-leaf]")].filter((el) => el.closest(".dock-root") === root);
       const leafTarget = (el: HTMLElement, zone: DockZone): DockDropTarget => {
@@ -280,17 +284,24 @@ export function DockLayout(props: DockLayoutProps) {
       }
     };
     const cancel = (e: PointerEvent) => dragStart.current?.pointerId === e.pointerId && endDrag();
+    const click = (e: MouseEvent) => {
+      if (!suppressClick.current) return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
     // The workspace may be drawn in a pop-out window (the layout's): listen to the window it is in.
     const view = rootRef.current?.ownerDocument.defaultView ?? window;
     view.addEventListener("pointermove", move);
     view.addEventListener("pointerup", up);
     view.addEventListener("pointercancel", cancel);
     view.addEventListener("keydown", key, true);
+    view.addEventListener("click", click, true);
     return () => {
       view.removeEventListener("pointermove", move);
       view.removeEventListener("pointerup", up);
       view.removeEventListener("pointercancel", cancel);
       view.removeEventListener("keydown", key, true);
+      view.removeEventListener("click", click, true);
       endDrag();
     };
   }, [ws, hitTest, endDrag]);
@@ -309,6 +320,7 @@ export function DockLayout(props: DockLayoutProps) {
   const target = drag?.target ?? null;
   const ghostLeafId = target?.kind === "leaf" && target.zone === "center" ? target.leafId : null;
   const ctx: DockCtxValue = { ws, panels, hostFor, startTabDrag, clickTab, dragging: drag?.panelId ?? null, ghostLeafId, latest };
+  const hasPopped = Object.keys(popped).some((k) => k.startsWith(`${ws}:`));
   return (
     <div
       ref={rootRef}
@@ -317,18 +329,31 @@ export function DockLayout(props: DockLayoutProps) {
       data-dock-ws={ws}
       aria-label={props.label}
     >
-      {projected ? <DockCtx.Provider value={ctx}><DockNodeView node={projected} /></DockCtx.Provider> : <div className="dock-empty">Every panel is hidden or in its own window. Use View → Reset layout to bring them back.</div>}
-      {shown.map((id) => {
-        const def = panels[id];
-        if (!def) return null;
-        return createPortal(
-          <PanelBoundary panel={def.boundary ?? id} label={panelTitle(ws, id)} className={def.className}>
-            {def.render()}
-          </PanelBoundary>,
-          hostFor(id),
-          id,
-        );
-      })}
+      <DockCtx.Provider value={ctx}>
+        {projected ? (
+          <DockNodeView node={projected} />
+        ) : (
+          <div className="dock-empty">
+            <p>Every panel is hidden or in its own window.</p>
+            {hasPopped && (
+              <button className="ghost small" onClick={() => dockActions.dockAll(ws)}>
+                <Icon name="dockIn" size={12} /> Dock panels back
+              </button>
+            )}
+          </div>
+        )}
+        {shown.map((id) => {
+          const def = panels[id];
+          if (!def) return null;
+          return createPortal(
+            <PanelBoundary panel={def.boundary ?? id} label={panelTitle(ws, id)} className={def.className}>
+              {def.render()}
+            </PanelBoundary>,
+            hostFor(id),
+            id,
+          );
+        })}
+      </DockCtx.Provider>
       {drag && (
         <>
           {target && target.kind !== "popout" &&
@@ -372,6 +397,20 @@ interface DockCtxValue {
 
 const DockCtx = createContext<DockCtxValue | null>(null);
 const useDockCtx = () => useContext(DockCtx)!;
+
+/** Drag and pop-out hooks for a frameless panel (e.g. Schematic's notch); null when already popped out. */
+export function useDockPanelDrag(id: DockPanelId): { onPointerDown: (e: React.PointerEvent<HTMLElement>) => void; popOut: () => void; alone: boolean } | null {
+  const ctx = useContext(DockCtx);
+  const tree = useDock((s) => (ctx ? s.trees[ctx.ws] : null));
+  if (!ctx) return null;
+  const leaf = tree ? findPanelLeaf(tree, id) : null;
+  const alone = !leaf || leaf.tabs.length <= 1;
+  return {
+    onPointerDown: (e) => ctx.startTabDrag(id, e),
+    popOut: () => popOutPanel(ctx.ws, id, ctx.panels[id]),
+    alone,
+  };
+}
 
 function DockNodeView({ node }: { node: ProjectedNode }) {
   return node.type === "leaf" ? <Leaf node={node} /> : <Split node={node} />;
@@ -479,7 +518,7 @@ function Leaf({ node }: { node: ProjectedLeaf }) {
   }, [active, node.collapsed, hostFor]);
   const hasResults = node.tabs.some((t) => panels[t]?.tabClass?.split(" ").includes("btab"));
   const leafInfo = { tabs: node.tabs, active, collapsed: node.collapsed };
-  const canPop = !info?.fixed && !node.collapsed;
+  const canPop = canPopoutPanel(ws, active) && !node.collapsed;
   const names = node.tabs.map((t) => panelTitle(ws, t)).join(", ");
   return (
     <section className={`dock-leaf card${node.collapsed ? " collapsed" : ""}${headless ? " headless" : ""}`} data-dock-leaf={node.id} data-dock-tabs={node.tabs.join(" ")} aria-label={names}>

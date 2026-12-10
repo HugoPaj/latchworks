@@ -17,7 +17,7 @@ import {
   setActivePane,
 } from "../model/crossprobe.ts";
 import { useCrossProbe } from "../model/use-crossprobe.ts";
-import { addWires, moveSelection } from "../../../core/model/edit.ts";
+import { addWires, copySelection, moveSelection, moveWireEndpoint, paste as pasteClip, splitWireUnderPart, updatePart, type Clip } from "../../../core/model/edit.ts";
 import { partBox, partPins, sideLabels, toWorld as partToWorld, type Box, type Env } from "../../../core/model/symbols.ts";
 import { drawPart, type Colors } from "../model/symbols-draw.ts";
 import { isElectrical, snap, type Cell, type Part, type Wire } from "../../../core/model/types.ts";
@@ -35,6 +35,33 @@ import { annotationFont, drawAnnotations, layoutAnnotations, placeLabels, type A
 import { ContextMenu, isMenuKey } from "../ui/ContextMenu.tsx";
 import { NamePrompt } from "../ui/NamePrompt.tsx";
 import { schematicMenuItems, type SchematicMenuTarget } from "./schematic-menu.ts";
+import type { State } from "../store/state.ts";
+import { hitIssueMarker, hoverCursor, isNetOnlyPart, ISSUE_RADIUS, issuePill, netPill, pinPill, placeHoverPill, probeNetAction, probePinAction, type Pill, type ProbeContext } from "./schematic-hover.ts";
+import { ctrlDragDuplicates, marqueeKind, marqueeSelect, netSelection, selectClickIntent, selectStartsWire } from "./schematic-select.ts";
+import { alignmentGuides, nudgeDelta, snapRings, wheelAction, type Guides } from "./schematic-guides.ts";
+import { inlineEditFor, inlinePatch, netNameConfig, type InlineConfig } from "./schematic-inline.ts";
+import { pasteOffset } from "./schematic-paste.ts";
+import { altPress, dragDelta, dragRelease, hitWireEnd, snapWireEnd, type EndSnap } from "./schematic-drag.ts";
+import {
+  draftHead,
+  draftSegments,
+  DRAG_THRESHOLD,
+  endWire,
+  flipElbow,
+  netAtPoint,
+  netShort,
+  popWaypoint,
+  pressReleaseCommits,
+  previewSegments,
+  resolveWireSnap,
+  shortPill,
+  startDraft,
+  wireClick,
+  WIRE_SNAP_RADIUS,
+  type WireClick,
+  type WireDraft,
+  type WireSnap,
+} from "./schematic-wire.ts";
 
 interface View {
   x: number;
@@ -46,12 +73,33 @@ const views = new Map<string, View>();
 
 type Mode =
   | { type: "idle" }
-  | { type: "pan"; sx: number; sy: number; vx: number; vy: number }
+  /** Panning; a wire being drawn when the pan started carries on after it (`resume`). */
+  | { type: "pan"; sx: number; sy: number; vx: number; vy: number; resume?: WireMode }
   | { type: "box"; x0: number; y0: number; x1: number; y1: number; add: boolean; zoom?: boolean }
-  | { type: "drag"; x0: number; y0: number; dx: number; dy: number; moved: boolean }
-  | { type: "wire"; x: number; y: number; vertFirst: boolean; fromSelect: boolean };
+  | {
+      type: "drag";
+      x0: number;
+      y0: number;
+      dx: number;
+      dy: number;
+      moved: boolean;
+      /** Alt+drag: move the selection off its wires. */
+      detach?: boolean;
+      /** Alt+click on a pin or wire: plotted on release when the pointer did not move. */
+      deferredPlot?: () => void;
+      /** What an Alt+drag picks up, selected once the pointer moves. */
+      pending?: { parts: string[]; wires: string[] };
+      /** Ctrl+drag: a copy of this is dragged, the originals stay put. */
+      dup?: Clip;
+    }
+  /** Dragging one end of a wire (or the corner it makes) to `to`. */
+  | { type: "wire-end"; wire: string; end: "start" | "end"; x0: number; y0: number; to: EndSnap; moved: boolean }
+  | WireMode;
 
-function cssColors(): Colors & { grid: string; wire: string; select: string; error: string; warn: string; panel: string; line: string; opText: string; region: Record<Region, string> } {
+/** Drawing a wire: the draft, and the press that started it while the button is still down (screen pixels). */
+type WireMode = { type: "wire"; draft: WireDraft; fromSelect: boolean; press?: { x: number; y: number } };
+
+function cssColors(): Colors & { grid: string; wire: string; select: string; marker: string; error: string; warn: string; panel: string; line: string; lineStrong: string; opText: string; region: Record<Region, string> } {
   const s = getComputedStyle(document.documentElement);
   const v = (n: string) => s.getPropertyValue(n).trim();
   return {
@@ -64,13 +112,32 @@ function cssColors(): Colors & { grid: string; wire: string; select: string; err
     grid: v("--grid"),
     wire: v("--wire"),
     select: v("--sheet-select"),
+    marker: v("--select"),
     error: v("--error"),
     warn: v("--warn"),
     panel: v("--panel"),
     line: v("--line"),
+    lineStrong: v("--line-strong"),
     opText: v("--op-ink"),
     region: Object.fromEntries(REGIONS.map((r) => [r, v(regionVar(r))])) as Record<Region, string>,
   };
+}
+
+/** Cadence-style hollow 45° snap diamond: visually distinct from filled solder junctions and ERC diamonds. */
+function drawSnapDiamond(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, stroke: string, lineWidth: number, fill?: string) {
+  ctx.beginPath();
+  ctx.moveTo(x, y - r);
+  ctx.lineTo(x + r, y);
+  ctx.lineTo(x, y + r);
+  ctx.lineTo(x - r, y);
+  ctx.closePath();
+  if (fill) {
+    ctx.fillStyle = fill;
+    ctx.fill();
+  }
+  ctx.strokeStyle = stroke;
+  ctx.lineWidth = lineWidth;
+  ctx.stroke();
 }
 
 function distToWire(px: number, py: number, w: Wire): number {
@@ -81,15 +148,6 @@ function distToWire(px: number, py: number, w: Wire): number {
   return Math.hypot(px - (w.x1 + t * dx), py - (w.y1 + t * dy));
 }
 
-function route(x0: number, y0: number, x1: number, y1: number, vertFirst: boolean): Omit<Wire, "id">[] {
-  if (x0 === x1 || y0 === y1) return [{ x1: x0, y1: y0, x2: x1, y2: y1 }];
-  const cx = vertFirst ? x0 : x1;
-  const cy = vertFirst ? y1 : y0;
-  return [
-    { x1: x0, y1: y0, x2: cx, y2: cy },
-    { x1: cx, y1: cy, x2: x1, y2: y1 },
-  ];
-}
 
 // ---------- cached geometry ----------
 // Parts, wires and cells are never changed in place, so what is derived from one can be
@@ -109,6 +167,9 @@ function boxOf(part: Part, env: Env): Box {
   boxes.set(part, { pdk: env.pdk, project: env.project, box });
   return box;
 }
+
+/** Pins Select may start a wire from: not a label's, ground's, supply's or no-connect's (a click picks those up). */
+const wireStartPart = (part: Part) => selectStartsWire(part.kind);
 
 const pinLists = new WeakMap<Part, Basis & { pins: ReturnType<typeof partPins> }>();
 /** partPins, remembered per part. */
@@ -348,13 +409,55 @@ function findBusRippers(cell: Cell, conn: { byWire: Map<string, Net> }): BusRipp
   return rippers;
 }
 
+// ---------- probe and hover lookups ----------
+
+/** Every vector name a run saved, remembered per run. */
+const varSets = new WeakMap<object, Set<string>>();
+function savedVars(plots: State["sim"]["plots"]): Set<string> {
+  let set = varSets.get(plots);
+  if (!set) varSets.set(plots, (set = new Set(plots.flatMap((p) => p.vars.map((v) => v.name)))));
+  return set;
+}
+
+/** What a Probe click can plot in this schematic right now. */
+function probeContext(s: State, cell: Cell): ProbeContext {
+  const simDone = s.sim.status === "done" && s.sim.cellId === s.cellId;
+  return { simDone, vars: simDone ? savedVars(s.sim.plots) : new Set(), pinCurrents: !!cell.sim.pinCurrents, traces: s.traces };
+}
+
+/** A PDK device's pin names in netlist order (its pin currents are numbered by them). */
+function devicePinsOf(part: Part, env: Env): string[] | undefined {
+  if (part.kind !== "device") return undefined;
+  return env.pdk.devices.find((x) => x.id === part.device)?.pins.map((p) => p.name);
+}
+
+/** A net's voltage in an operating-point run. */
+function opVolts(op: { vars: { name: string }[]; data: ArrayLike<number>[] }, net: string): number | undefined {
+  const idx = op.vars.findIndex((x) => x.name === `v(${net})`);
+  return idx < 0 ? undefined : op.data[idx][0];
+}
+
 /** An open context menu: where (viewport coordinates) and for what. */
 type CtxMenu = { x: number; y: number; target: SchematicMenuTarget };
+
+/** The in-place field: where (viewport coordinates), what it edits, and the part, or the point a new net label goes. */
+type InlineEdit = { x: number; y: number; centered?: boolean; cfg: InlineConfig; partId?: string; at?: { x: number; y: number }; cellId: string };
+
+/** What placing, pasting or dragging shows: guides, rings where pins connect, and the wire a two-pin part opens. */
+interface Feedback {
+  guides: Guides;
+  rings: { x: number; y: number }[];
+  split: { p1: { x: number; y: number }; p2: { x: number; y: number } } | null;
+}
+let feedbackCache: { cell: Cell; env: Env; key: string; src: unknown; fb: Feedback } | null = null;
 
 export function SchematicCanvas() {
   const ref = useRef<HTMLCanvasElement>(null);
   const [menu, setMenu] = useState<CtxMenu | null>(null);
   const [blockPrompt, setBlockPrompt] = useState<{ initial: string; make: (name: string) => string | void } | null>(null);
+  const [inline, setInline] = useState<InlineEdit | null>(null);
+  /** Sheet-to-viewport mapping and the in-place editor's openers, set by the canvas effect. */
+  const api = useRef<{ openPart: (partId: string) => void; nameNet: (at: { x: number; y: number }, initial: string | undefined) => void } | null>(null);
   // Subscribe React lifecycle to cross-probe state as well as imperative canvas redraws.
   useCrossProbe();
 
@@ -383,9 +486,56 @@ export function SchematicCanvas() {
     const size = () => ({ w: canvas.clientWidth, h: canvas.clientHeight });
     // For automated UI tests: where a sheet coordinate is on screen.
     (window as unknown as { latchworksView?: () => View }).latchworksView = () => ({ ...view() });
+    // For automated UI tests: whether a wire is being drawn (Enter ends it, Esc throws it away).
+    (window as unknown as { latchworksWiring?: () => boolean }).latchworksWiring = () => mode.type === "wire" || (mode.type === "pan" && !!mode.resume);
     const toWorld = (sx: number, sy: number) => {
       const v = view();
       return { x: sx / v.zoom + v.x, y: sy / v.zoom + v.y };
+    };
+    /** A sheet point in viewport coordinates (for fields laid over the canvas). */
+    const toClient = (x: number, y: number) => {
+      const v = view();
+      const r = canvas.getBoundingClientRect();
+      return { x: r.left + (x - v.x) * v.zoom, y: r.top + (y - v.y) * v.zoom };
+    };
+
+    /** Opens the in-place field directly over a label, pin name, or passive's value text. */
+    function openInline(part: Part, env: Env): boolean {
+      const cfg = inlineEditFor(part);
+      if (!cfg) return false;
+      let at: { x: number; y: number };
+      let centered = false;
+      if (cfg.kind === "value") {
+        const sub = labelCache?.places.get(part)?.at.sub ?? sideLabels(part, env)?.at.sub;
+        if (sub) {
+          const wp = partToWorld(part, sub[0], sub[1]);
+          at = toClient(wp.x, wp.y);
+          centered = Math.abs(wp.x - part.x) < 4;
+        } else {
+          const b = boxOf(part, env);
+          at = toClient(b.x2 + 4, (b.y1 + b.y2) / 2);
+        }
+      } else if (part.kind === "label") {
+        at = toClient(part.x, part.y - 8);
+        centered = true;
+      } else {
+        at = toClient(part.x, part.y);
+      }
+      setMenu(null);
+      setInline({ x: at.x, y: at.y, centered, cfg, partId: part.id, cellId: useApp.getState().cellId });
+      return true;
+    }
+    api.current = {
+      openPart: (id) => {
+        const d = derived();
+        const part = d?.cell.parts.find((p) => p.id === id);
+        if (d && part) openInline(part, d.env);
+      },
+      nameNet: (at, initial) => {
+        const c = toClient(at.x, at.y);
+        setMenu(null);
+        setInline({ x: c.x, y: c.y, cfg: netNameConfig(initial), at, cellId: useApp.getState().cellId });
+      },
     };
 
     function fit(v: View, at?: { x: number; y: number }) {
@@ -421,9 +571,11 @@ export function SchematicCanvas() {
 
     // ---------- hit testing ----------
 
-    function hitPin(cell: Cell, env: Env, x: number, y: number, tol: number) {
+    /** The nearest pin within `tol`; `only` keeps the pins of some parts (Select wires only from `selectStartsWire`). */
+    function hitPin(cell: Cell, env: Env, x: number, y: number, tol: number, only?: (part: Part) => boolean) {
       let best: { part: Part; pin: string; x: number; y: number; d: number } | null = null;
       for (const part of cell.parts) {
+        if (only && !only(part)) continue;
         // Pins sit on or near the symbol's box; skip parts that are nowhere near the pointer.
         const b = boxOf(part, env);
         if (x < b.x1 - tol - 40 || x > b.x2 + tol + 40 || y < b.y1 - tol - 40 || y > b.y2 + tol + 40) continue;
@@ -454,6 +606,18 @@ export function SchematicCanvas() {
       return best;
     }
 
+    /** What a wire being drawn snaps to at `w`: the pin there (`pin`, else looked up), a wire, or the grid. */
+    function wireTarget(cell: Cell, env: Env, w: { x: number; y: number }, zoom: number, pin?: { x: number; y: number } | null): WireSnap {
+      const pinTol = Math.min(7 / Math.min(zoom, 1.5), 8);
+      const p = pin !== undefined ? pin : hitPin(cell, env, w.x, w.y, pinTol);
+      return resolveWireSnap(w, p, cell.wires, WIRE_SNAP_RADIUS / zoom, snap);
+    }
+    /** The net at a sheet point: a pin's on it, else a wire's through it. */
+    function netAt(cell: Cell, env: Env, conn: { byPin: Map<string, Net>; byWire: Map<string, Net> }, at: { x: number; y: number }): Net | undefined {
+      const pin = hitPin(cell, env, at.x, at.y, 0.5);
+      return netAtPoint(at, pin ? [{ x: pin.x, y: pin.y, net: conn.byPin.get(`${pin.part.id}.${pin.pin}`) }] : [], cell.wires, conn.byWire);
+    }
+
     /** The cell as it should be drawn right now (including an in-progress drag). */
     function shownCell(): { cell: Cell; env: Env } | null {
       const d = derived();
@@ -461,15 +625,73 @@ export function SchematicCanvas() {
       if (mode.type === "drag" && mode.moved) {
         const sel = useApp.getState().selection;
         // The dragged copy only changes when the pointer crosses a grid line.
-        if (!dragged || dragged.from !== d.cell || dragged.sel !== sel || dragged.dx !== mode.dx || dragged.dy !== mode.dy) {
-          dragged = { from: d.cell, sel, dx: mode.dx, dy: mode.dy, cell: moveSelection(d.cell, d.env, sel.parts, sel.wires, mode.dx, mode.dy) };
+        if (!dragged || dragged.from !== d.cell || dragged.sel !== (mode.dup ?? sel) || dragged.dx !== mode.dx || dragged.dy !== mode.dy) {
+          if (mode.dup) {
+            // Ctrl+drag: the copy moves, the originals stay where they are.
+            const r = pasteClip(d.cell, mode.dup, mode.dx, mode.dy);
+            dragged = { from: d.cell, sel: mode.dup, dx: mode.dx, dy: mode.dy, cell: r.cell, moving: { parts: r.parts, wires: r.wires } };
+          } else dragged = { from: d.cell, sel, dx: mode.dx, dy: mode.dy, cell: moveSelection(d.cell, d.env, sel.parts, sel.wires, mode.dx, mode.dy, { detach: mode.detach }) };
+        }
+        return { cell: dragged.cell, env: d.env };
+      }
+      if (mode.type === "wire-end" && mode.moved) {
+        const m = mode;
+        if (!dragged || dragged.from !== d.cell || dragged.sel !== m.wire || dragged.dx !== m.to.x || dragged.dy !== m.to.y) {
+          dragged = { from: d.cell, sel: m.wire, dx: m.to.x, dy: m.to.y, cell: moveWireEndpoint(d.cell, d.env, m.wire, m.end, m.to.x, m.to.y) };
         }
         return { cell: dragged.cell, env: d.env };
       }
       dragged = null;
       return { cell: d.cell, env: d.env };
     }
-    let dragged: { from: Cell; sel: unknown; dx: number; dy: number; cell: Cell } | null = null;
+    let dragged: { from: Cell; sel: unknown; dx: number; dy: number; cell: Cell; moving?: { parts: string[]; wires: string[] } } | null = null;
+
+    /**
+     * Guides, connection rings and the wire a lone two-pin part would open, for the ghost being
+     * placed, the clipboard being pasted, or the parts being dragged (remembered per drawing and spot).
+     */
+    function placementFeedback(s: State, cell: Cell, env: Env, original: Cell, world: { x: number; y: number }, viewKey: string, inViewBox: (b: Box) => boolean): Feedback | null {
+      let movingParts: Part[] = [];
+      let movingWires = new Set<string>();
+      let key = "";
+      let src: unknown = null;
+      if (s.tool.type === "place" && mouse.inside && mode.type === "idle") {
+        const ghost = { ...s.tool.proto, id: "ghost", name: s.tool.proto.name ?? "", x: snap(world.x), y: snap(world.y) } as Part;
+        movingParts = [ghost];
+        key = `place:${ghost.x},${ghost.y}|${viewKey}`;
+        src = s.tool.proto;
+      } else if (s.tool.type === "paste" && s.clip && mouse.inside && mode.type === "idle") {
+        const { dx, dy } = pasteOffset(s.clip, world);
+        movingParts = s.clip.parts.map((p) => ({ ...p, x: p.x + dx, y: p.y + dy }));
+        key = `paste:${dx},${dy}|${viewKey}`;
+        src = s.clip;
+      } else if (mode.type === "drag" && mode.moved && dragged) {
+        const sel = dragged.moving ?? s.selection;
+        const ids = new Set(sel.parts);
+        movingParts = cell.parts.filter((p) => ids.has(p.id));
+        movingWires = new Set(sel.wires);
+        key = `drag:${mode.dx},${mode.dy}|${viewKey}`;
+        src = sel;
+      } else return null;
+      if (feedbackCache && feedbackCache.cell === cell && feedbackCache.env === env && feedbackCache.key === key && feedbackCache.src === src) return feedbackCache.fb;
+      const movingIds = new Set(movingParts.map((p) => p.id));
+      const moving = movingParts.length <= 24 ? movingParts.flatMap((p) => partPins(p, env)) : [];
+      const stillPins: { x: number; y: number }[] = [];
+      for (const p of cell.parts) if (!movingIds.has(p.id) && inViewBox(boxOf(p, env))) stillPins.push(...pinsOf(p, env));
+      // Wires the drag stretched are not targets; only wires that stay where they were.
+      const unchanged = new Set(original.wires);
+      const stillWires = cell.wires.filter((w) => !movingWires.has(w.id) && (mode.type !== "drag" || unchanged.has(w)));
+      let split: Feedback["split"] = null;
+      // Placing and dragging put a lone two-pin part in series with a stationary wire under it (pasting does not).
+      const lone = !key.startsWith("paste:") && movingParts.length === 1 && movingWires.size === 0 ? movingParts[0] : null;
+      if (lone) {
+        const eligible = mode.type === "drag" && !mode.detach && !mode.dup ? new Set(stillWires.map((w) => w.id)) : undefined;
+        split = splitWireUnderPart(cell, env, lone, eligible).split;
+      }
+      const fb: Feedback = { guides: moving.length ? alignmentGuides(moving, stillPins) : { h: null, v: null }, rings: snapRings(moving, stillPins, stillWires), split };
+      feedbackCache = { cell, env, key, src, fb };
+      return fb;
+    }
 
     // ---------- drawing ----------
 
@@ -525,18 +747,45 @@ export function SchematicCanvas() {
       const shown = shownCell()!;
       const cell = shown.cell;
       const env = shown.env;
-      const dragging = mode.type === "drag" && mode.moved;
+      const dragging = (mode.type === "drag" || mode.type === "wire-end") && mode.moved;
       const conn = d.conn;
-      const selParts = new Set(s.selection.parts);
-      const selWires = new Set(s.selection.wires);
+      // While Ctrl+dragging a copy, the copy is what is shown selected.
+      const shownSel = mode.type === "drag" && mode.moved && dragged?.moving ? dragged.moving : s.selection;
+      const selParts = new Set(shownSel.parts);
+      const selWires = new Set(shownSel.wires);
       const world = toWorld(mouse.x, mouse.y);
 
-      // Net under the pointer (or of the selected wire) is highlighted as a whole.
+      // What is under the pointer: a selected wire's end handle, else a pin, else a part's body, else a wire segment or end.
+      // Seven pixels on screen, but never so far in the drawing that a click on a part's body grabs one of its pins (zoomed far out).
+      const pinTol = Math.min(7 / Math.min(v.zoom, 1.5), 8);
+      const selEndHot = !dragging && mouse.inside && mode.type === "idle" && s.tool.type === "select" && selWires.size > 0
+        ? hitWireEnd(cell.wires.filter((wr) => selWires.has(wr.id)), world, v.zoom)
+        : null;
+      // In Select, a label, ground, supply or no-connect is picked up by its body, so its pin is not offered as a wire start.
+      const pinFilter = s.tool.type === "select" && mode.type === "idle" ? wireStartPart : undefined;
+      const hot = !selEndHot && mouse.inside && mode.type !== "drag" && mode.type !== "wire-end" && mode.type !== "box" && s.tool.type !== "place" && s.tool.type !== "paste" ? hitPin(cell, env, world.x, world.y, pinTol, pinFilter) : null;
+      const hotPinNet = hot && !dragging ? conn.byPin.get(`${hot.part.id}.${hot.pin}`) : undefined;
+      // The part a click would pick is framed with a dashed hairline before it is clicked.
+      const overAny = !selEndHot && !hot && !dragging && mouse.inside && mode.type === "idle" && s.tool.type === "select" ? hitPart(cell, env, world.x, world.y) : null;
+      // Any other wire's end handle, only when no pin or part is under the pointer (matches onDown).
+      const endHot = selEndHot ?? (!dragging && mouse.inside && mode.type === "idle" && s.tool.type === "select" && !hot && !overAny ? hitWireEnd(cell.wires, world, v.zoom) : null);
+      // The issue marker under the pointer, in Select.
+      const hoverIssue = !dragging && mouse.inside && mode.type === "idle" && s.tool.type === "select" ? hitIssueMarker(d.issues, world, ISSUE_RADIUS / v.zoom) : null;
+
+      // The net under the pointer is highlighted as a whole, and the segment itself a little more.
+      // A net label or port names its net, so hovering one lights the net up too; so does a pin.
       let hotNet: Net | null = null;
+      let hotWire: Wire | null = null;
       if (!dragging && mouse.inside && mode.type === "idle" && (s.tool.type === "select" || s.tool.type === "probe")) {
-        const hw = hitWire(cell, world.x, world.y, 5 / v.zoom);
-        if (hw) hotNet = conn.byWire.get(hw.id) ?? null;
+        hotWire = hot || overAny ? null : hitWire(cell, world.x, world.y, 5 / v.zoom);
+        if (hotWire) hotNet = conn.byWire.get(hotWire.id) ?? null;
+        else if (overAny && isNetOnlyPart(overAny.kind)) {
+          const p0 = pinsOf(overAny, env)[0];
+          hotNet = (p0 && conn.byPin.get(`${overAny.id}.${p0.name}`)) || (overAny.name ? conn.byName.get(overAny.name) ?? null : null);
+        } else if (hotPinNet) hotNet = hotPinNet;
       }
+      // Labels and ports on the hot net (connected by name anywhere on the sheet) light up with it.
+      const hotNetParts = hotNet ? new Set(hotNet.pins.map((p) => p.part.id)) : null;
 
       // Wires: one colour and one weight, the same weight as the symbols. A net under the
       // pointer is drawn a little heavier; plotted nets get a probe marker instead of a
@@ -549,11 +798,12 @@ export function SchematicCanvas() {
       const vx1 = v.x - MARGIN, vy1 = v.y - MARGIN, vx2 = v.x + w / v.zoom + MARGIN, vy2 = v.y + h / v.zoom + MARGIN;
       const inView = (x1: number, y1: number, x2: number, y2: number) => x2 >= vx1 && x1 <= vx2 && y2 >= vy1 && y1 <= vy2;
       const wireInView = (wr: Wire) => inView(Math.min(wr.x1, wr.x2), Math.min(wr.y1, wr.y2), Math.max(wr.x1, wr.x2), Math.max(wr.y1, wr.y2));
+      const viewKey = `${Math.round(v.x)},${Math.round(v.y)},${v.zoom.toFixed(2)}`;
+      const feedback = placementFeedback(s, cell, env, d.cell, world, viewKey, (b) => inView(b.x1, b.y1, b.x2, b.y2));
       // Plain wires go to the screen as one path; bus wires (>1 bit), selected and highlighted ones follow.
       const cp = getCrossProbeState();
-      const haloColor = s.theme === "dark" ? "#38bdf8" : "#2563eb";
       const special: Wire[] = [];
-      const cpLitWires: Wire[] = [];
+      const cpLitIds = new Set<string>();
       const busWires: { wr: Wire; width: number }[] = [];
       const visible: Wire[] = [];
       ctx.strokeStyle = colors.wire;
@@ -562,35 +812,24 @@ export function SchematicCanvas() {
       for (const wr of cell.wires) {
         if (!wireInView(wr)) continue;
         visible.push(wr);
-        const net = dragging ? undefined : conn.byWire.get(wr.id);
-        if (net && isNetHighlighted(cp, net.name)) cpLitWires.push(wr);
-        if (selWires.has(wr.id) || (net && net === hotNet)) {
+        // A wire keeps the net it had before the drag, so a bus stays drawn as one while it moves.
+        const before = conn.byWire.get(wr.id);
+        const net = dragging ? undefined : before;
+        const cpLit = !!net && isNetHighlighted(cp, net.name);
+        if (cpLit) cpLitIds.add(wr.id);
+        const isHot = !!net && net === hotNet;
+        // A bus keeps its slash and width tag while it is hovered, selected or dragged.
+        const bus = !!before && before.width > 1;
+        if (bus) busWires.push({ wr, width: before.width });
+        if (selWires.has(wr.id) || isHot || cpLit) {
           special.push(wr);
           continue;
         }
-        if (net && net.width > 1) {
-          busWires.push({ wr, width: net.width });
-          continue;
-        }
+        if (bus) continue;
         ctx.moveTo(wr.x1, wr.y1);
         ctx.lineTo(wr.x2, wr.y2);
       }
       ctx.stroke();
-
-      // A cross-probed net gets a soft band behind it; the wire itself keeps its colour.
-      if (cpLitWires.length) {
-        ctx.save();
-        ctx.strokeStyle = haloColor;
-        ctx.lineWidth = 5.5;
-        ctx.globalAlpha = 0.2;
-        ctx.beginPath();
-        for (const wr of cpLitWires) {
-          ctx.moveTo(wr.x1, wr.y1);
-          ctx.lineTo(wr.x2, wr.y2);
-        }
-        ctx.stroke();
-        ctx.restore();
-      }
 
       if (busWires.length) {
         ctx.strokeStyle = colors.wire;
@@ -653,22 +892,91 @@ export function SchematicCanvas() {
       }
       for (const wr of special) {
         const selected = selWires.has(wr.id);
-        const net = dragging ? undefined : conn.byWire.get(wr.id);
-        ctx.strokeStyle = selected ? colors.select : colors.wire;
-        ctx.lineWidth = (net && net.width > 1 ? 3.4 : selected ? 2.2 : 2.4);
+        const cpLit = cpLitIds.has(wr.id);
+        const net = conn.byWire.get(wr.id);
+        const bus = !!net && net.width > 1;
+        // Uniform wire weight (matching device leads at 1.6) so colour highlights meet pins cleanly with zero bulge.
+        ctx.strokeStyle = selected || cpLit ? colors.select : colors.marker;
+        ctx.lineWidth = bus ? 3.2 : 1.6;
         ctx.beginPath();
         ctx.moveTo(wr.x1, wr.y1);
         ctx.lineTo(wr.x2, wr.y2);
         ctx.stroke();
       }
-      ctx.fillStyle = colors.wire;
       // While dragging, the drawing changes on every grid step: work the dots out from
       // the wires in view only. Otherwise they are remembered for the whole sheet.
+      const selEnds = new Set<string>();
+      for (const wr of visible) {
+        if (!selWires.has(wr.id) && !cpLitIds.has(wr.id)) continue;
+        selEnds.add(`${wr.x1},${wr.y1}`);
+        selEnds.add(`${wr.x2},${wr.y2}`);
+      }
+      const hotEnds = new Set<string>();
+      if (hotNet) {
+        for (const wr of visible) {
+          if (conn.byWire.get(wr.id) !== hotNet) continue;
+          hotEnds.add(`${wr.x1},${wr.y1}`);
+          hotEnds.add(`${wr.x2},${wr.y2}`);
+        }
+      }
       for (const j of dragging ? junctions({ ...cell, wires: visible }) : junctionsOf(cell)) {
         if (!inView(j.x, j.y, j.x, j.y)) continue;
+        const k = `${j.x},${j.y}`;
+        ctx.fillStyle = selEnds.has(k) ? colors.select : hotEnds.has(k) ? colors.marker : colors.wire;
         ctx.beginPath();
-        ctx.arc(j.x, j.y, 2.4, 0, Math.PI * 2);
+        ctx.arc(j.x, j.y, 2.3, 0, Math.PI * 2);
         ctx.fill();
+      }
+
+      // A two-pin part placed or dragged onto a wire opens it: the stretch between its pins is
+      // cleared, so what the drop will do is plain before it happens.
+      if (feedback?.split) {
+        const { p1, p2 } = feedback.split;
+        ctx.save();
+        ctx.strokeStyle = colors.bg;
+        ctx.lineCap = "butt";
+        ctx.lineWidth = 6;
+        ctx.beginPath();
+        const ux = Math.sign(p2.x - p1.x);
+        const uy = Math.sign(p2.y - p1.y);
+        ctx.moveTo(p1.x + ux * 2.5, p1.y + uy * 2.5);
+        ctx.lineTo(p2.x - ux * 2.5, p2.y - uy * 2.5);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Wire ends: crisp vertex squares on selected wires, and a Cadence-style hollow diamond on the
+      // hovered or snapped end so grips never look like solder junctions.
+      if (s.tool.type === "select") {
+        const hs = 2.6 / v.zoom;
+        ctx.lineWidth = 1.2 / v.zoom;
+        ctx.strokeStyle = colors.select;
+        ctx.fillStyle = colors.bg;
+        for (const wr of cell.wires) {
+          if (!selWires.has(wr.id) || !wireInView(wr)) continue;
+          for (const [x, y] of [[wr.x1, wr.y1], [wr.x2, wr.y2]]) {
+            ctx.fillRect(x - hs, y - hs, hs * 2, hs * 2);
+            ctx.strokeRect(x - hs, y - hs, hs * 2, hs * 2);
+          }
+        }
+        if (endHot) {
+          drawSnapDiamond(ctx, endHot.x, endHot.y, 5 / v.zoom, colors.marker, 1.4 / v.zoom, colors.bg);
+        }
+        if (mode.type === "wire-end") {
+          if (mode.to.to !== "grid") {
+            drawSnapDiamond(ctx, mode.to.x, mode.to.y, 5.5 / v.zoom, colors.marker, 1.5 / v.zoom, colors.bg);
+          } else {
+            const cr = 3.5 / v.zoom;
+            ctx.strokeStyle = colors.marker;
+            ctx.lineWidth = 1.2 / v.zoom;
+            ctx.beginPath();
+            ctx.moveTo(mode.to.x - cr, mode.to.y);
+            ctx.lineTo(mode.to.x + cr, mode.to.y);
+            ctx.moveTo(mode.to.x, mode.to.y - cr);
+            ctx.lineTo(mode.to.x, mode.to.y + cr);
+            ctx.stroke();
+          }
+        }
       }
 
       if (!labelCache || labelCache.cell !== cell || labelCache.pdk !== env.pdk || labelCache.project !== env.project) {
@@ -702,14 +1010,15 @@ export function SchematicCanvas() {
         const cpHit = isDeviceHighlighted(cp, part.name) || ((part.kind === "label" || part.kind === "pin") && isNetHighlighted(cp, part.name));
         const selected = selParts.has(part.id);
         if (selected || cpHit) {
-          ctx.strokeStyle = selected ? colors.select : haloColor;
+          ctx.strokeStyle = colors.select;
           ctx.lineWidth = hair;
           // Selected: a solid frame. Picked in another view: the same frame, dashed.
           if (!selected) ctx.setLineDash([4 * hair, 3 * hair]);
           ctx.strokeRect(b.x1 - 3, b.y1 - 3, b.x2 - b.x1 + 6, b.y2 - b.y1 + 6);
           ctx.setLineDash([]);
         }
-        drawPart(ctx, part, env, colors, selected ? colors.select : cpHit ? haloColor : colors.ink, part.kind === "pin" && hasWireAt(cell, partToWorld(part, part.dir === "out" ? 17 : -17, 0)), labelPlaces.get(part)?.at);
+        const netLit = !!hotNetParts && (part.kind === "label" || part.kind === "pin") && hotNetParts.has(part.id);
+        drawPart(ctx, part, env, colors, selected || cpHit ? colors.select : netLit ? colors.marker : colors.ink, part.kind === "pin" && hasWireAt(cell, partToWorld(part, part.dir === "out" ? 17 : -17, 0)), labelPlaces.get(part)?.at);
       }
 
       // Probe markers: a dot in the trace colour on each plotted net.
@@ -723,11 +1032,11 @@ export function SchematicCanvas() {
           const mx = longest.x1 + (longest.x2 - longest.x1) / 3;
           const my = longest.y1 + (longest.y2 - longest.y1) / 3;
           ctx.beginPath();
-          ctx.arc(mx, my, 3, 0, Math.PI * 2);
+          ctx.arc(mx, my, 2.6, 0, Math.PI * 2);
           ctx.fillStyle = traceColor(i);
           ctx.fill();
           ctx.strokeStyle = colors.bg;
-          ctx.lineWidth = 1.5;
+          ctx.lineWidth = 1.2;
           ctx.stroke();
         });
       }
@@ -802,10 +1111,7 @@ export function SchematicCanvas() {
         return boxes;
       };
       const simVolts = op && !dragging && !s.sim.stale;
-      let chips: Box[] = simVolts ? voltageChips((net) => {
-        const idx = op.vars.findIndex((x) => x.name === `v(${net.name})`);
-        return idx < 0 ? undefined : op.data[idx][0];
-      }) : [];
+      let chips: Box[] = simVolts ? voltageChips((net) => opVolts(op, net.name)) : [];
 
       // Operating point of the devices, from the last operating-point run (see opstate.ts):
       // net voltages when the simulation itself has none to show, and each device's values.
@@ -840,75 +1146,153 @@ export function SchematicCanvas() {
       // Tool feedback.
       const sx = snap(world.x);
       const sy = snap(world.y);
+      if (feedback) {
+        const { h: gh, v: gv } = feedback.guides;
+        if (gh || gv) {
+          ctx.save();
+          ctx.strokeStyle = colors.marker;
+          ctx.globalAlpha = 0.55;
+          ctx.lineWidth = 1 / v.zoom;
+          ctx.setLineDash([4 / v.zoom, 3 / v.zoom]);
+          ctx.beginPath();
+          if (gh) ctx.moveTo(gh.x1 - 12, gh.y), ctx.lineTo(gh.x2 + 12, gh.y);
+          if (gv) ctx.moveTo(gv.x, gv.y1 - 12), ctx.lineTo(gv.x, gv.y2 + 12);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
       if (s.tool.type === "place" && mouse.inside) {
-        ctx.globalAlpha = 0.6;
-        drawPart(ctx, { ...s.tool.proto, id: "ghost", name: s.tool.proto.name ?? "", x: sx, y: sy } as Part, env, colors, colors.accent);
+        ctx.globalAlpha = 0.88;
+        drawPart(ctx, { ...s.tool.proto, id: "ghost", name: s.tool.proto.name ?? "", x: sx, y: sy } as Part, env, colors, colors.marker);
         ctx.globalAlpha = 1;
       }
-      // Seven pixels on screen, but never so far in the drawing that a click on a part's body grabs one of its pins (zoomed far out).
-      const pinTol = Math.min(7 / Math.min(v.zoom, 1.5), 8);
-      const hot = mouse.inside && mode.type !== "drag" && mode.type !== "box" && s.tool.type !== "place" ? hitPin(cell, env, world.x, world.y, pinTol) : null;
-      // The part a click would pick is framed with a dashed hairline before it is clicked.
-      const overAny = !hot && !dragging && mouse.inside && mode.type === "idle" && s.tool.type === "select" ? hitPart(cell, env, world.x, world.y) : null;
+      if (s.tool.type === "paste" && s.clip && mouse.inside) {
+        // The clipboard floats under the pointer, centred on it.
+        const { dx, dy } = pasteOffset(s.clip, world);
+        ctx.globalAlpha = 0.85;
+        ctx.strokeStyle = colors.marker;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        for (const wr of s.clip.wires) {
+          ctx.moveTo(wr.x1 + dx, wr.y1 + dy);
+          ctx.lineTo(wr.x2 + dx, wr.y2 + dy);
+        }
+        ctx.stroke();
+        for (const p of s.clip.parts) drawPart(ctx, { ...p, x: p.x + dx, y: p.y + dy }, env, colors, colors.marker);
+        ctx.globalAlpha = 1;
+      }
+      if (feedback) {
+        // Crisp hollow snap diamonds where a moving pin meets a pin or opens a wire in series.
+        const rings = feedback.split ? [...feedback.rings, feedback.split.p1, feedback.split.p2] : feedback.rings;
+        if (rings.length) {
+          const seen = new Set<string>();
+          for (const r of rings) {
+            const k = `${r.x},${r.y}`;
+            if (seen.has(k)) continue;
+            seen.add(k);
+            drawSnapDiamond(ctx, r.x, r.y, 4.8 / v.zoom, colors.good, 1.5 / v.zoom, colors.bg);
+          }
+        }
+      }
       if (overAny && !selParts.has(overAny.id)) {
         const b = boxOf(overAny, env);
-        ctx.strokeStyle = colors.dim;
+        ctx.strokeStyle = colors.marker;
         ctx.lineWidth = 1 / v.zoom;
-        ctx.setLineDash([3 / v.zoom, 3 / v.zoom]);
+        ctx.setLineDash([4 / v.zoom, 3 / v.zoom]);
         ctx.strokeRect(b.x1 - 3, b.y1 - 3, b.x2 - b.x1 + 6, b.y2 - b.y1 + 6);
         ctx.setLineDash([]);
       }
       if (hot) {
-        ctx.fillStyle = colors.accent;
-        ctx.beginPath();
-        ctx.arc(hot.x, hot.y, 4.5, 0, Math.PI * 2);
-        ctx.fill();
+        drawSnapDiamond(ctx, hot.x, hot.y, 4.8 / v.zoom, colors.marker, 1.5 / v.zoom, colors.bg);
       }
+      // A wire being drawn: placed corners solid, live rubber-band leg dashed, Cadence snap diamond on wire targets.
+      let wireTo: WireSnap | null = null;
+      let wireToNet: Net | undefined;
+      let wireShort: { from: string; to: string } | null = null;
       if (mode.type === "wire") {
-        const ex = hot ? hot.x : sx;
-        const ey = hot ? hot.y : sy;
-        ctx.strokeStyle = colors.accent;
-        ctx.lineWidth = 1.8;
-        for (const seg of route(mode.x, mode.y, ex, ey, mode.vertFirst)) {
+        wireTo = resolveWireSnap(world, mouse.inside ? hot : null, cell.wires, WIRE_SNAP_RADIUS / v.zoom, snap);
+        if (wireTo.to !== "grid") {
+          wireToNet = wireTo.to === "pin" && hot ? hotPinNet : netAt(cell, env, conn, wireTo);
+          wireShort = netShort(netAt(cell, env, conn, mode.draft.start), wireToNet);
+        }
+        const tone = wireShort ? colors.error : colors.marker;
+        const committed = draftSegments(mode.draft);
+        const live = previewSegments(mode.draft, wireTo);
+        if (committed.length) {
+          ctx.strokeStyle = tone;
+          ctx.lineWidth = 1.8;
           ctx.beginPath();
-          ctx.moveTo(seg.x1, seg.y1);
-          ctx.lineTo(seg.x2, seg.y2);
+          for (const seg of committed) {
+            ctx.moveTo(seg.x1, seg.y1);
+            ctx.lineTo(seg.x2, seg.y2);
+          }
           ctx.stroke();
         }
+        if (live.length) {
+          ctx.save();
+          ctx.strokeStyle = tone;
+          ctx.lineWidth = 1.6;
+          ctx.setLineDash([5 / v.zoom, 3 / v.zoom]);
+          ctx.beginPath();
+          for (const seg of live) {
+            ctx.moveTo(seg.x1, seg.y1);
+            ctx.lineTo(seg.x2, seg.y2);
+          }
+          ctx.stroke();
+          ctx.restore();
+        }
+        // Subtle corner tick at the last placed corner (what Backspace takes back).
+        if (committed.length) {
+          const head = draftHead(mode.draft);
+          const cs = 2.2 / v.zoom;
+          ctx.fillStyle = colors.bg;
+          ctx.strokeStyle = tone;
+          ctx.lineWidth = 1.2 / v.zoom;
+          ctx.fillRect(head.x - cs, head.y - cs, cs * 2, cs * 2);
+          ctx.strokeRect(head.x - cs, head.y - cs, cs * 2, cs * 2);
+        }
+        if (wireTo.to === "wire") {
+          drawSnapDiamond(ctx, wireTo.x, wireTo.y, 5 / v.zoom, tone, 1.5 / v.zoom, colors.bg);
+        }
       } else if (s.tool.type === "wire" && mouse.inside && !hot) {
-        ctx.strokeStyle = colors.accent;
-        ctx.lineWidth = 1.2;
-        ctx.strokeRect(sx - 3, sy - 3, 6, 6);
+        drawSnapDiamond(ctx, sx, sy, 3.8 / v.zoom, colors.marker, 1.2 / v.zoom);
       }
       if (mode.type === "box") {
-        ctx.fillStyle = colors.select + "14";
-        ctx.strokeStyle = colors.select;
+        // Zoom box: dashed blue. Window (left to right): solid blue. Crossing (right to left): dashed green.
+        const crossing = !mode.zoom && marqueeKind(mode.x0, mode.x1) === "crossing";
+        const tone = crossing ? colors.good : colors.select;
+        ctx.fillStyle = tone + "14";
+        ctx.strokeStyle = tone;
         ctx.lineWidth = 1 / v.zoom;
-        ctx.setLineDash(mode.zoom ? [4 / v.zoom, 3 / v.zoom] : []);
+        ctx.setLineDash(crossing ? [6 / v.zoom, 3 / v.zoom] : mode.zoom ? [4 / v.zoom, 3 / v.zoom] : []);
         const bx = Math.min(mode.x0, mode.x1), by = Math.min(mode.y0, mode.y1);
         ctx.fillRect(bx, by, Math.abs(mode.x1 - mode.x0), Math.abs(mode.y1 - mode.y0));
         ctx.strokeRect(bx, by, Math.abs(mode.x1 - mode.x0), Math.abs(mode.y1 - mode.y0));
         ctx.setLineDash([]);
       }
 
-      // Name of the net under the pointer.
-      if (hotNet && mode.type === "idle") {
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        const label = hotNet.isGround ? "ground" : hotNet.name.toUpperCase();
-        ctx.font = "600 11px Inter, system-ui, sans-serif";
-        const tw = ctx.measureText(label).width + 12;
-        ctx.fillStyle = colors.ink;
-        ctx.beginPath();
-        ctx.roundRect(mouse.x + 12, mouse.y + 12, tw, 20, 5);
-        ctx.fill();
-        ctx.fillStyle = colors.bg;
-        ctx.textAlign = "left";
-        ctx.textBaseline = "middle";
-        ctx.fillText(label, mouse.x + 18, mouse.y + 22);
+      // One pill beside the pointer: an issue, what a Probe click would plot, the pin, or the net.
+      const editingInline = (document.activeElement as HTMLElement | null)?.dataset?.schematic === "inline-edit";
+      let pill: Pill | null = null;
+      if (mouse.inside && !dragging && !editingInline) {
+        if (hoverIssue) pill = issuePill(hoverIssue);
+        else if (mode.type === "wire" && wireShort) pill = shortPill(wireShort);
+        else if (mode.type === "wire" && wireTo?.to === "wire" && wireToNet) pill = netPill(wireToNet, s.traces);
+        else if (s.tool.type === "probe" && mode.type === "idle" && (hot || hotWire)) {
+          const act = hot ? probePinAction(hot.part, hot.pin, hotPinNet, devicePinsOf(hot.part, env), probeContext(s, cell)) : probeNetAction(hotNet ?? undefined, s.traces);
+          if (act.kind !== "none") pill = act.pill;
+        } else if (hot && (s.tool.type === "select" || s.tool.type === "wire") && (mode.type === "idle" || mode.type === "wire")) {
+          pill = pinPill(hot.part, hot.pin, hotPinNet);
+        }
+        if (!pill && hotNet && mode.type === "idle") {
+          const volts = op && !s.sim.stale ? opVolts(op, hotNet.name) : opv?.net(hotNet.name);
+          pill = netPill(hotNet, s.traces, volts);
+        }
       }
+      if (pill) drawPill(pill, w, h, dpr);
 
       // Every value of the device under the pointer.
-      const overPart = opv && !hotNet ? overAny : null;
+      const overPart = opv && !hotNet && !hoverIssue ? overAny : null;
       const overOp = overPart ? opv!.of(overPart) : undefined;
       if (overPart && overOp) {
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -924,15 +1308,11 @@ export function SchematicCanvas() {
         const bx = Math.max(6, Math.min(w - bw - 6, mouse.x + 16));
         const by = Math.max(6, Math.min(h - bh - 6, mouse.y + 16));
         ctx.fillStyle = colors.panel;
-        ctx.strokeStyle = colors.line;
+        ctx.strokeStyle = colors.lineStrong;
         ctx.lineWidth = 1;
-        ctx.shadowColor = "rgba(0, 0, 0, 0.22)";
-        ctx.shadowBlur = 14;
-        ctx.shadowOffsetY = 4;
         ctx.beginPath();
-        ctx.roundRect(bx, by, bw, bh, 7);
+        ctx.roundRect(Math.round(bx) + 0.5, Math.round(by) + 0.5, bw, bh, 3);
         ctx.fill();
-        ctx.shadowColor = "transparent";
         ctx.stroke();
         ctx.textBaseline = "middle";
         ctx.textAlign = "left";
@@ -955,8 +1335,61 @@ export function SchematicCanvas() {
         }
       }
 
-      canvas.style.cursor =
-        mode.type === "pan" ? "grabbing" : spaceDown ? "grab" : s.tool.type === "zoombox" ? "zoom-in" : s.tool.type === "place" || s.tool.type === "wire" || mode.type === "wire" || hot ? "crosshair" : s.tool.type === "probe" ? "cell" : "default";
+      const cursor = hoverCursor({ mode: mode.type === "wire-end" ? "drag" : mode.type, tool: s.tool.type, spaceDown, overPin: !!hot, overPart: !!overAny, overWireEnd: !!endHot, wire: hotWire, at: world, zoom: v.zoom });
+      if (canvas.style.cursor !== cursor) canvas.style.cursor = cursor;
+    }
+
+    /** A compact, flat CAD readout tag beside the pointer: crisp 1px border, no blurry drop shadow. */
+    function drawPill(pill: Pill, w: number, h: number, dpr: number) {
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.font = "550 11px Inter, system-ui, sans-serif";
+      const sep = " · ";
+      const sepW = ctx.measureText(sep).width;
+      let textW = 0;
+      for (let i = 0; i < pill.segments.length; i++) textW += ctx.measureText(pill.segments[i].text).width + (i ? sepW : 0);
+      const dotW = pill.dot ? 10 : 0;
+      const pw = Math.ceil(textW + dotW + 12);
+      const ph = 20;
+      const { x, y } = placeHoverPill(mouse.x, mouse.y, pw, ph, w, h, 14, 6);
+      const rx = Math.round(x) + 0.5;
+      const ry = Math.round(y) + 0.5;
+      ctx.fillStyle = colors.panel;
+      ctx.strokeStyle = colors.lineStrong;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(rx, ry, pw, ph, 3);
+      ctx.fill();
+      ctx.stroke();
+      if (pill.dot) {
+        const dot = pill.dot;
+        ctx.fillStyle = "trace" in dot ? traceColor(dot.trace) : dot.tone === "error" ? colors.error : dot.tone === "warn" ? colors.warn : colors.marker;
+        ctx.beginPath();
+        ctx.arc(rx + 8.5, ry + ph / 2, 2.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      let tx = rx + 6 + dotW;
+      for (let i = 0; i < pill.segments.length; i++) {
+        const seg = pill.segments[i];
+        if (i) {
+          ctx.fillStyle = colors.dim;
+          ctx.fillText(sep, tx, ry + ph / 2 + 0.5);
+          tx += sepW;
+        }
+        ctx.fillStyle =
+          seg.tone === "warn"
+            ? colors.warn
+            : seg.tone === "error"
+              ? colors.error
+              : seg.tone === "good"
+                ? colors.good
+                : seg.tone === "dim"
+                  ? colors.dim
+                  : colors.ink;
+        ctx.fillText(seg.text, tx, ry + ph / 2 + 0.5);
+        tx += ctx.measureText(seg.text).width;
+      }
     }
 
     // Speed tests set window.latchworksFrames = [] and read back how long each draw took.
@@ -978,9 +1411,24 @@ export function SchematicCanvas() {
       return { x: e.clientX - r.left, y: e.clientY - r.top };
     };
 
+    /** When a wire was last written: the double-click that ends one is not also a double-click on it. */
+    let wireWrittenAt = -Infinity;
     function finishWire(fromSelect: boolean) {
       mode = { type: "idle" };
       if (fromSelect) actions.setTool({ type: "select" });
+    }
+    /** Carries out a click (or Enter, a right-click, a release) while drawing: one undo step for the whole wire. */
+    function applyWireClick(r: WireClick, m: WireMode, env: Env) {
+      if (r.kind === "continue") {
+        mode = { ...m, draft: r.draft, press: undefined };
+        return;
+      }
+      if (r.kind === "commit") {
+        const segs = r.segs;
+        actions.edit((c) => addWires(c, segs, env));
+        wireWrittenAt = performance.now();
+      }
+      finishWire(m.fromSelect);
     }
 
     function onDown(e: PointerEvent) {
@@ -995,7 +1443,9 @@ export function SchematicCanvas() {
       const w = toWorld(p.x, p.y);
       if (e.button === 1 || e.button === 2 || spaceDown) {
         if (e.button === 2) rightPan = { sx: p.x, sy: p.y, moved: false };
-        mode = { type: "pan", sx: p.x, sy: p.y, vx: v.x, vy: v.y };
+        // A wire being drawn waits through the pan and carries on after it.
+        const resume = mode.type === "wire" ? { ...mode, press: undefined } : mode.type === "pan" ? mode.resume : undefined;
+        mode = { type: "pan", sx: p.x, sy: p.y, vx: v.x, vy: v.y, resume };
         canvas.setPointerCapture(e.pointerId);
         return redraw();
       }
@@ -1009,8 +1459,6 @@ export function SchematicCanvas() {
       // Seven pixels on screen, but never so far in the drawing that a click on a part's body grabs one of its pins (zoomed far out).
       const pinTol = Math.min(7 / Math.min(v.zoom, 1.5), 8);
       const pin = hitPin(d.cell, d.env, w.x, w.y, pinTol);
-      const sx = pin ? pin.x : snap(w.x);
-      const sy = pin ? pin.y : snap(w.y);
 
       if (s.tool.type === "place") {
         actions.place({ ...s.tool.proto, x: snap(w.x), y: snap(w.y) });
@@ -1018,110 +1466,129 @@ export function SchematicCanvas() {
         return redraw();
       }
 
-      if (mode.type === "wire") {
-        const segs = route(mode.x, mode.y, sx, sy, mode.vertFirst);
-        actions.edit((c) => addWires(c, segs));
-        const onWire = !!hitWire(d.cell, sx, sy, 0.5);
-        const same = sx === mode.x && sy === mode.y;
-        if (pin || onWire || same) finishWire(mode.fromSelect);
-        else mode = { ...mode, x: sx, y: sy, vertFirst: segs.length === 2 ? !mode.vertFirst : mode.vertFirst };
+      if (s.tool.type === "paste") {
+        actions.pasteAt(w.x, w.y);
+        if (!e.shiftKey) actions.setTool({ type: "select" });
         return redraw();
       }
 
-      if (s.tool.type === "wire" || (s.tool.type === "select" && pin && !e.shiftKey)) {
-        // Leave a pin in the direction it points.
-        const vertFirst = pin ? Math.abs(pin.y - pin.part.y) > Math.abs(pin.x - pin.part.x) : false;
-        mode = { type: "wire", x: sx, y: sy, vertFirst, fromSelect: s.tool.type === "select" };
-        actions.select([], []);
+      if (mode.type === "wire") {
+        applyWireClick(wireClick(mode.draft, wireTarget(d.cell, d.env, w, v.zoom, pin)), mode, d.env);
+        return redraw();
+      }
+
+      if (s.tool.type === "wire") {
+        startWire(pin, wireTarget(d.cell, d.env, w, v.zoom, pin), false, e);
         return redraw();
       }
 
       if (s.tool.type === "probe") {
-        // Clicking directly on a device/passive/source pin plots its terminal current when available.
-        if (pin && s.sim.status === "done" && s.sim.cellId === s.cellId) {
-          const vars = new Set(s.sim.plots.flatMap((p) => p.vars.map((v) => v.name)));
-          let curVar: string | null = null;
-          if (pin.part.kind === "vsource" || pin.part.kind === "iprobe" || pin.part.kind === "port") {
-            const v = `i(v${pin.part.name.toLowerCase()})`;
-            if (vars.has(v)) curVar = v;
-          } else if (pin.part.kind === "res" || pin.part.kind === "cap" || pin.part.kind === "ind") {
-            const letter = pin.part.kind === "res" ? "r" : pin.part.kind === "cap" ? "c" : "l";
-            const a = `i(@${letter}${pin.part.name.toLowerCase()}[i])`;
-            const b = `@${letter}${pin.part.name.toLowerCase()}[i]`;
-            if (vars.has(a)) curVar = a;
-            else if (vars.has(b)) curVar = b;
-          } else if (pin.part.kind === "device") {
-            const dev = d.env.pdk.devices.find((x) => x.id === pin.part.device);
-            const idx = dev ? dev.pins.findIndex((p) => p.name === pin.pin) : -1;
-            if (idx >= 0) {
-              const v = `i(x${pin.part.name.toLowerCase()}:${idx + 1})`;
-              if (vars.has(v)) curVar = v;
-            }
-          }
-          if (curVar) {
-            highlightDevice(pin.part.name);
-            requestPlotSignal(curVar);
-            return redraw();
-          }
-          if (e.shiftKey && !d.cell.sim.pinCurrents) {
-            actions.toast("Enable 'Save device pin currents' in Simulate → Options to plot pin currents.");
-            return redraw();
-          }
-        }
-        const wire = hitWire(d.cell, w.x, w.y, 6 / v.zoom);
-        const net = pin ? d.conn.byPin.get(`${pin.part.id}.${pin.pin}`) : wire ? d.conn.byWire.get(wire.id) : undefined;
-        if (net) {
-          highlightNet(net.name);
-          actions.probeNet(net.name);
+        // The same action the hover pill names: a pin's terminal current when the run saved it, else its net's voltage.
+        const wire = pin ? null : hitWire(d.cell, w.x, w.y, 6 / v.zoom);
+        const act = pin
+          ? probePinAction(pin.part, pin.pin, d.conn.byPin.get(`${pin.part.id}.${pin.pin}`), devicePinsOf(pin.part, d.env), probeContext(s, d.cell))
+          : probeNetAction(wire ? d.conn.byWire.get(wire.id) : undefined, s.traces);
+        if (act.kind === "current") {
+          highlightDevice(act.device);
+          requestPlotSignal(act.signal);
+        } else if (pin && e.shiftKey && s.sim.status === "done" && s.sim.cellId === s.cellId && !d.cell.sim.pinCurrents) {
+          actions.toast("Enable 'Save device pin currents' in Simulate → Options to plot pin currents.");
+        } else if (act.kind === "net") {
+          highlightNet(act.net);
+          actions.probeNet(act.net);
         }
         return redraw();
       }
 
-      // Shift+click on a device pin/terminal or wire immediately cross-probes into Waveforms!
-      if (e.shiftKey && s.tool.type === "select") {
-        if (pin) {
-          let sig: string | null = null;
-          if (pin.part.kind === "vsource" || pin.part.kind === "iprobe" || pin.part.kind === "port") {
-            sig = `i(v${pin.part.name.toLowerCase()})`;
-          } else if (pin.part.kind === "device") {
-            const dev = d.env.pdk.devices.find((x) => x.id === pin.part.device);
-            const idx = dev ? dev.pins.findIndex((p) => p.name === pin.pin) : -1;
-            const pinCur = idx >= 0 ? `i(x${pin.part.name.toLowerCase()}:${idx + 1})` : null;
-            const vars = new Set(s.sim.plots.flatMap((p) => p.vars.map((v) => v.name.toLowerCase())));
-            if (pinCur && vars.has(pinCur)) sig = pinCur;
-            else {
-              const net = d.conn.byPin.get(`${pin.part.id}.${pin.pin}`);
-              sig = net && !net.isGround ? `v(${net.name})` : pinCur;
-            }
-          } else {
-            const net = d.conn.byPin.get(`${pin.part.id}.${pin.pin}`);
-            if (net && !net.isGround) sig = `v(${net.name})`;
-          }
-          if (sig) {
-            if (isElectrical(pin.part.kind) && pin.part.name) highlightDevice(pin.part.name);
-            // A net voltage inside a descended block is plotted under its hierarchical name.
-            const netV = /^v\((.+)\)$/.exec(sig)?.[1];
-            if (netV) actions.plotNet(netV);
-            else requestPlotSignal(sig);
-            return redraw();
-          }
-        }
-        const shiftWire = hitWire(d.cell, w.x, w.y, 6 / v.zoom);
-        if (shiftWire && !hitPart(d.cell, d.env, w.x, w.y)) {
-          const net = d.conn.byWire.get(shiftWire.id);
-          if (net && !net.isGround) {
-            highlightNet(net.name);
-            actions.plotNet(net.name);
-            return redraw();
-          }
+      if (s.tool.type !== "select") return redraw();
+
+      const wirePin = pin && selectStartsWire(pin.part.kind) ? pin : hitPin(d.cell, d.env, w.x, w.y, pinTol, wireStartPart);
+      const part = hitPart(d.cell, d.env, w.x, w.y);
+      const wire = part ? null : hitWire(d.cell, w.x, w.y, 5 / v.zoom);
+
+      // A wire's end: a selected wire's handle wins over a pin under it; any other end only where
+      // no pin or part is. Dragging it stretches the wire, or moves the corner it makes.
+      if (!e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+        const selSet = new Set(s.selection.wires);
+        const end = hitWireEnd(d.cell.wires.filter((x) => selSet.has(x.id)), w, v.zoom) ?? (!pin && !part ? hitWireEnd(d.cell.wires, w, v.zoom) : null);
+        if (end) {
+          if (!selSet.has(end.wire)) actions.select([], [end.wire]);
+          mode = { type: "wire-end", wire: end.wire, end: end.end, x0: end.x, y0: end.y, to: { x: end.x, y: end.y, to: "grid" }, moved: false };
+          canvas.setPointerCapture(e.pointerId);
+          return redraw();
         }
       }
 
-      const part = hitPart(d.cell, d.env, w.x, w.y);
-      const wire = part ? null : hitWire(d.cell, w.x, w.y, 5 / v.zoom);
-      if (part || wire) {
+      if (part && ctrlDragDuplicates({ shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey || e.metaKey }, { pin: !!pin, part: part.kind })) {
+        // Ctrl+drag a part: drag a copy of it (of the whole selection when it is in one), one undo step.
+        const inSel = s.selection.parts.includes(part.id);
+        const sel = inSel ? s.selection : { parts: [part.id], wires: [] };
+        if (!inSel) actions.select(sel.parts, sel.wires);
+        if (part.name) highlightDevice(part.name);
+        mode = { type: "drag", x0: w.x, y0: w.y, dx: 0, dy: 0, moved: false, dup: copySelection(d.cell, sel.parts, sel.wires) };
+        canvas.setPointerCapture(e.pointerId);
+        return redraw();
+      }
+
+      const alt = e.altKey && !e.shiftKey ? altPress({ pin: !!pin, wire: !!wire, part: !!part }) : { kind: "none" as const };
+      const intent = selectClickIntent(
+        { shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey || e.metaKey },
+        { pin: !!pin, wirePin: !!wirePin, part: part?.kind ?? null, wire: !!wire },
+      );
+
+      if (intent === "quick-plot") {
+        // Alt+click: plot what a Probe click would, but never take a shown trace off. It happens on
+        // release; if the pointer moves first, Alt+drag rips the pin's part or the wire off instead.
+        const plotWire = pin ? null : wire ?? hitWire(d.cell, w.x, w.y, 6 / v.zoom);
+        const plot = () => {
+          const act = pin
+            ? probePinAction(pin.part, pin.pin, d.conn.byPin.get(`${pin.part.id}.${pin.pin}`), devicePinsOf(pin.part, d.env), probeContext(s, d.cell))
+            : probeNetAction(plotWire ? d.conn.byWire.get(plotWire.id) : undefined, s.traces);
+          if (act.kind === "current") {
+            highlightDevice(act.device);
+            requestPlotSignal(act.signal);
+          } else if (act.kind === "net") {
+            if (pin && isElectrical(pin.part.kind) && pin.part.name) highlightDevice(pin.part.name);
+            else highlightNet(act.net);
+            actions.plotNet(act.net);
+            if (act.hint) actions.toast("Enable 'Save device pin currents' in Simulate → Options to plot pin currents.");
+          }
+        };
+        const pending = pin ? { parts: [pin.part.id], wires: [] } : plotWire ? { parts: [], wires: [plotWire.id] } : undefined;
+        mode = { type: "drag", x0: w.x, y0: w.y, dx: 0, dy: 0, moved: false, detach: true, deferredPlot: plot, pending };
+        canvas.setPointerCapture(e.pointerId);
+        return redraw();
+      }
+
+      if (intent === "select-net") {
+        // Ctrl+click: every wire of the net under the pointer (a wire's, a pin's, or the net a label or port names).
+        let net: Net | undefined;
+        if (wire) net = d.conn.byWire.get(wire.id);
+        else if (pin && (!part || !isNetOnlyPart(part.kind))) net = d.conn.byPin.get(`${pin.part.id}.${pin.pin}`);
+        else if (part) {
+          const p0 = pinsOf(part, d.env)[0];
+          net = (p0 && d.conn.byPin.get(`${part.id}.${p0.name}`)) || (part.name ? d.conn.byName.get(part.name) : undefined);
+        }
+        if (net) {
+          const next = netSelection(s.selection, net.wires, e.shiftKey);
+          actions.select(next.parts, next.wires);
+          highlightNet(net.name, e.shiftKey);
+          if (next.wires.length || next.parts.length) {
+            mode = { type: "drag", x0: w.x, y0: w.y, dx: 0, dy: 0, moved: false };
+            canvas.setPointerCapture(e.pointerId);
+          }
+        }
+        return redraw();
+      }
+
+      if (intent === "start-wire" && wirePin) {
+        startWire(wirePin, wirePin, true, e);
+        return redraw();
+      }
+
+      if (intent === "toggle" || intent === "select") {
         const inSel = part ? s.selection.parts.includes(part.id) : s.selection.wires.includes(wire!.id);
-        if (e.shiftKey) {
+        if (intent === "toggle") {
           const parts = part ? (inSel ? s.selection.parts.filter((x) => x !== part.id) : [...s.selection.parts, part.id]) : s.selection.parts;
           const wires = wire ? (inSel ? s.selection.wires.filter((x) => x !== wire.id) : [...s.selection.wires, wire.id]) : s.selection.wires;
           actions.select(parts, wires);
@@ -1139,7 +1606,8 @@ export function SchematicCanvas() {
           const net = d.conn.byWire.get(wire.id);
           if (net) highlightNet(net.name, e.shiftKey);
         }
-        mode = { type: "drag", x0: w.x, y0: w.y, dx: 0, dy: 0, moved: false };
+        // Alt on a part's body (nothing to plot there) rips it off its wires.
+        mode = { type: "drag", x0: w.x, y0: w.y, dx: 0, dy: 0, moved: false, detach: alt.kind === "detach" };
         canvas.setPointerCapture(e.pointerId);
       } else {
         if (!e.shiftKey) {
@@ -1150,6 +1618,17 @@ export function SchematicCanvas() {
         canvas.setPointerCapture(e.pointerId);
       }
       redraw();
+    }
+
+    /**
+     * Starts a wire at `at`, leaving a pin in the direction it points. The press is remembered, so
+     * letting go on a pin or wire after dragging finishes it there.
+     */
+    function startWire(pin: { part: Part; x: number; y: number } | null, at: { x: number; y: number }, fromSelect: boolean, e: PointerEvent) {
+      const vertFirst = pin ? Math.abs(pin.y - pin.part.y) > Math.abs(pin.x - pin.part.x) : false;
+      mode = { type: "wire", draft: startDraft(at, vertFirst), fromSelect, press: local(e) };
+      canvas.setPointerCapture(e.pointerId);
+      actions.select([], []);
     }
 
     function onMove(e: PointerEvent) {
@@ -1164,9 +1643,26 @@ export function SchematicCanvas() {
         v.x = mode.vx - (p.x - mode.sx) / v.zoom;
         v.y = mode.vy - (p.y - mode.sy) / v.zoom;
       } else if (mode.type === "drag") {
-        const dx = snap(w.x - mode.x0);
-        const dy = snap(w.y - mode.y0);
-        mode = { ...mode, dx, dy, moved: mode.moved || dx !== 0 || dy !== 0 };
+        // A lone straight wire slides across its own line; Shift moves it freely.
+        const s = useApp.getState();
+        const sel = mode.pending ?? (mode.dup ? { parts: mode.dup.parts.map((p) => p.id), wires: mode.dup.wires.map((x) => x.id) } : s.selection);
+        const lone = sel.parts.length === 0 && sel.wires.length === 1 ? derived(s)?.cell.wires.find((x) => x.id === sel.wires[0]) : undefined;
+        const { dx, dy } = dragDelta({ rawDx: w.x - mode.x0, rawDy: w.y - mode.y0, parts: sel.parts.length, wires: lone ? [lone] : [], free: e.shiftKey, detach: !!mode.detach, snap });
+        const moved = mode.moved || dx !== 0 || dy !== 0;
+        if (moved && mode.pending) {
+          // An Alt press became a drag: pick up what it was on.
+          actions.select(mode.pending.parts, mode.pending.wires);
+          mode = { ...mode, pending: undefined };
+        }
+        mode = { ...mode, dx, dy, moved };
+      } else if (mode.type === "wire-end") {
+        const d = derived();
+        if (d) {
+          const pinTol = Math.min(7 / Math.min(v.zoom, 1.5), 8);
+          const pin = hitPin(d.cell, d.env, w.x, w.y, pinTol);
+          const to = snapWireEnd(w, pin ? [pin] : [], d.cell.wires, 6 / v.zoom, snap, mode.wire);
+          mode = { ...mode, to, moved: mode.moved || to.x !== mode.x0 || to.y !== mode.y0 };
+        }
       } else if (mode.type === "box") {
         mode = { ...mode, x1: w.x, y1: w.y };
       }
@@ -1180,7 +1676,34 @@ export function SchematicCanvas() {
       if (mode.type === "drag") {
         const m = mode;
         mode = { type: "idle" };
-        if (m.moved && d) actions.edit((c) => moveSelection(c, d.env, s.selection.parts, s.selection.wires, m.dx, m.dy));
+        const act = dragRelease({ moved: m.moved, deferredPlot: !!m.deferredPlot });
+        if (act === "move" && d && m.dup) {
+          // The copy and its move are one undo step; a lone two-pin copy dropped on a wire goes in series.
+          const clip = m.dup;
+          let made = { parts: [] as string[], wires: [] as string[] };
+          actions.edit((c) => {
+            const r = pasteClip(c, clip, m.dx, m.dy);
+            made = { parts: r.parts, wires: r.wires };
+            const lone = r.parts.length === 1 && r.wires.length === 0 ? r.cell.parts.find((p) => p.id === r.parts[0]) : undefined;
+            return lone ? splitWireUnderPart(r.cell, d.env, lone).cell : r.cell;
+          });
+          actions.select(made.parts, made.wires);
+        } else if (act === "move" && d) {
+          const { parts, wires } = s.selection;
+          actions.edit((c) => {
+            const moved = moveSelection(c, d.env, parts, wires, m.dx, m.dy, { detach: m.detach });
+            // A lone two-pin part dropped on a stationary straight wire goes in series with it, in the same step.
+            const lone = parts.length === 1 && wires.length === 0 ? moved.parts.find((p) => p.id === parts[0]) : undefined;
+            if (!lone) return moved;
+            const origWires = new Set(c.wires);
+            const eligible = !m.detach ? new Set(moved.wires.filter((w) => origWires.has(w)).map((w) => w.id)) : undefined;
+            return splitWireUnderPart(moved, d.env, lone, eligible).cell;
+          });
+        } else if (act === "quick-plot") m.deferredPlot!();
+      } else if (mode.type === "wire-end") {
+        const m = mode;
+        mode = { type: "idle" };
+        if (m.moved && d) actions.edit((c) => moveWireEndpoint(c, d.env, m.wire, m.end, m.to.x, m.to.y));
       } else if (mode.type === "box" && mode.zoom) {
         const v = view();
         const { w: cw, h: ch } = size();
@@ -1193,19 +1716,31 @@ export function SchematicCanvas() {
         const x1 = Math.min(mode.x0, mode.x1), x2 = Math.max(mode.x0, mode.x1);
         const y1 = Math.min(mode.y0, mode.y1), y2 = Math.max(mode.y0, mode.y1);
         if (x2 - x1 > 3 || y2 - y1 > 3) {
-          const parts = d.cell.parts.filter((pt) => {
-            const b = boxOf(pt, d.env);
-            return b.x1 >= x1 && b.x2 <= x2 && b.y1 >= y1 && b.y2 <= y2;
-          }).map((pt) => pt.id);
-          const wires = d.cell.wires.filter((wr) => Math.min(wr.x1, wr.x2) >= x1 && Math.max(wr.x1, wr.x2) <= x2 && Math.min(wr.y1, wr.y2) >= y1 && Math.max(wr.y1, wr.y2) <= y2).map((wr) => wr.id);
+          const { parts, wires } = marqueeSelect(mode.x0, mode.y0, mode.x1, mode.y1, d.cell.parts, (pt) => boxOf(pt, d.env), d.cell.wires);
           actions.select(mode.add ? [...new Set([...s.selection.parts, ...parts])] : parts, mode.add ? [...new Set([...s.selection.wires, ...wires])] : wires);
         }
         mode = { type: "idle" };
+      } else if (mode.type === "wire" && mode.press && e.button === 0) {
+        // The press that started the wire: dragged onto a pin or wire, it finishes there.
+        const m = mode;
+        const press = m.press!;
+        mode = { ...m, press: undefined };
+        if (d) {
+          const p = local(e);
+          const target = wireTarget(d.cell, d.env, toWorld(p.x, p.y), view().zoom);
+          const moved = Math.hypot(p.x - press.x, p.y - press.y) > DRAG_THRESHOLD;
+          if (pressReleaseCommits({ moved, target, start: m.draft.start })) applyWireClick(endWire(m.draft, target), m, d.env);
+        }
       } else if (mode.type === "pan") {
-        mode = { type: "idle" };
+        const resume = mode.resume;
+        mode = resume ?? { type: "idle" };
         const cleanRight = e.button === 2 && rightPan && !rightPan.moved;
         rightPan = null;
-        if (cleanRight && d) {
+        if (cleanRight && resume) {
+          // A right-click while drawing ends the wire, keeping what was placed; no menu.
+          if (d) applyWireClick(endWire(resume.draft), resume, d.env);
+          else finishWire(resume.fromSelect);
+        } else if (cleanRight && d) {
           const p = local(e);
           const v = view();
           const w = toWorld(p.x, p.y);
@@ -1231,14 +1766,19 @@ export function SchematicCanvas() {
       redraw();
     }
 
+    const s0 = () => useApp.getState();
     function onDouble(e: MouseEvent) {
       const d = derived();
       if (!d) return;
       const p = local(e);
       const w = toWorld(p.x, p.y);
-      if (mode.type === "wire") return finishWire(mode.fromSelect), redraw();
+      if (mode.type === "wire") return applyWireClick(endWire(mode.draft), mode, d.env), redraw();
+      // The double-click that just ended a wire is not a double-click on what lies under it.
+      if (performance.now() - wireWrittenAt < 500) return;
       const part = hitPart(d.cell, d.env, w.x, w.y);
       if (part?.kind === "block" && part.cell) return actions.descendBlock(part.cell, part.name);
+      // A label's or pin's name and an ideal passive's value are edited right there on the sheet.
+      if (part && s0().tool.type === "select" && openInline(part, d.env)) return;
       // The first click of the two selected the part; the second asks for its properties.
       if (part) return panelActions.showProps(true);
       const wire = part ? null : hitWire(d.cell, w.x, w.y, 6 / view().zoom);
@@ -1251,10 +1791,20 @@ export function SchematicCanvas() {
       setMenu(null);
       const p = local(e);
       const v = view();
-      const before = toWorld(p.x, p.y);
-      v.zoom = Math.max(0.3, Math.min(5, v.zoom * Math.exp(-e.deltaY * 0.0015)));
-      v.x = before.x - p.x / v.zoom;
-      v.y = before.y - p.y / v.zoom;
+      const act = wheelAction(e, v.zoom);
+      if (act.kind === "pan") {
+        // A two-finger trackpad scroll, or Shift+wheel: move the sheet.
+        v.x += act.dx;
+        v.y += act.dy;
+      } else {
+        const before = toWorld(p.x, p.y);
+        v.zoom = Math.max(0.3, Math.min(5, v.zoom * act.factor));
+        v.x = before.x - p.x / v.zoom;
+        v.y = before.y - p.y / v.zoom;
+      }
+      // An open in-place field would no longer sit over its part: take what was typed.
+      const field = document.activeElement as HTMLElement | null;
+      if (field?.dataset?.schematic === "inline-edit") field.blur();
       redraw();
     }
 
@@ -1279,14 +1829,59 @@ export function SchematicCanvas() {
         openMenuFromKeys();
         return;
       }
-      if (e.code === "Space" && !(e.target instanceof HTMLInputElement)) {
+      if (e.type === "keydown" && !e.ctrlKey && !e.metaKey && !e.altKey && mode.type === "idle") {
+        const step = nudgeDelta(e.key, e.shiftKey);
+        const s = useApp.getState();
+        // Only when the sheet is what has the keys: focused, or nothing else is.
+        const focus = document.activeElement;
+        if (step && s.tool.type === "select" && s.workspace === "schematic" && (focus === canvas || focus === document.body) && canvas.isConnected && (s.selection.parts.length || s.selection.wires.length)) {
+          const d = derived(s);
+          if (d) {
+            e.preventDefault();
+            e.stopPropagation();
+            const { parts, wires } = s.selection;
+            // Rapid taps are one undo step.
+            actions.edit((c) => moveSelection(c, d.env, parts, wires, step.x, step.y), "nudge");
+            return;
+          }
+        }
+      }
+      const targetEl = e.target as HTMLElement | null;
+      const typingEl = !!targetEl && (targetEl.tagName === "INPUT" || targetEl.tagName === "TEXTAREA" || targetEl.tagName === "SELECT" || targetEl.isContentEditable);
+      if (e.code === "Space" && !typingEl) {
         spaceDown = e.type === "keydown";
         redraw();
       }
-      if (e.type === "keydown" && (e.key === "Escape" || e.key === "Enter") && mode.type === "wire") {
-        finishWire(mode.fromSelect);
+      if (e.type === "keydown" && e.key === "Escape" && mode.type === "pan" && mode.resume) {
+        const fromSelect = mode.resume.fromSelect;
+        mode = { ...mode, resume: undefined };
+        if (fromSelect) actions.setTool({ type: "select" });
+        e.preventDefault();
         e.stopPropagation();
         redraw();
+        return;
+      }
+      if (e.type === "keydown" && mode.type === "wire") {
+        const m = mode;
+        let handled = true;
+        if (e.key === "Escape") finishWire(m.fromSelect); // nothing was written: the draft goes
+        else if (typingEl || e.ctrlKey || e.metaKey || e.altKey) handled = false;
+        else if (e.key === "Enter") {
+          const d = derived();
+          if (d) applyWireClick(endWire(m.draft), m, d.env);
+          else finishWire(m.fromSelect);
+        } else if (e.key === "Backspace") {
+          const back = popWaypoint(m.draft);
+          if (back) mode = { ...m, draft: back };
+          else finishWire(m.fromSelect);
+        } else if (e.key === "Tab" || e.key === "/") mode = { ...m, draft: flipElbow(m.draft) };
+        else handled = false;
+        if (handled) {
+          // Not Delete (Backspace), not focus (Tab), not anything else listening.
+          e.preventDefault();
+          e.stopPropagation();
+          redraw();
+        }
       }
     }
 
@@ -1314,7 +1909,10 @@ export function SchematicCanvas() {
     ro.observe(canvas);
     const unsub = useApp.subscribe((s, prev) => {
       if (s.theme !== prev.theme) requestAnimationFrame(onTheme);
-      if (s.tool.type !== "wire" && s.tool.type !== "select" && mode.type === "wire") mode = { type: "idle" };
+      if (s.tool.type !== "wire" && s.tool.type !== "select") {
+        if (mode.type === "wire") mode = { type: "idle" };
+        else if (mode.type === "pan" && mode.resume) mode = { ...mode, resume: undefined };
+      }
       redraw();
     });
     const unsubPeople = useCollab.subscribe(redraw);
@@ -1349,10 +1947,15 @@ export function SchematicCanvas() {
           y={menu.y}
           label="Schematic"
           data={{ "data-schematic": "ctx-menu" }}
-          items={schematicMenuItems(menu.target, { askBlockName: (initial, make) => setBlockPrompt({ initial, make }) })}
+          items={schematicMenuItems(menu.target, {
+            askBlockName: (initial, make) => setBlockPrompt({ initial, make }),
+            nameNet: (at, initial) => api.current?.nameNet(at, initial),
+            editPartInline: (id) => api.current?.openPart(id),
+          })}
           onClose={() => setMenu(null)}
         />
       )}
+      {inline && <InlineField key={`${inline.cellId}:${inline.partId ?? `${inline.at?.x},${inline.at?.y}`}`} edit={inline} onClose={() => { setInline(null); ref.current?.focus(); }} />}
       {blockPrompt && (
         <NamePrompt
           title="Create block from selection"
@@ -1364,5 +1967,81 @@ export function SchematicCanvas() {
         />
       )}
     </>
+  );
+}
+
+/**
+ * The field laid over the sheet to rename a net label or pin, set a passive's value, or name a net
+ * from a wire. Enter or leaving it takes the text (one undo step), Esc drops it; a new net label is
+ * placed only once its name is confirmed, so Esc leaves nothing behind.
+ */
+function InlineField({ edit, onClose }: { edit: InlineEdit; onClose: () => void }) {
+  const [text, setText] = useState(edit.cfg.initial);
+  const [error, setError] = useState<string | null>(null);
+  const done = useRef(false);
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    input.current?.focus();
+    input.current?.select();
+  }, []);
+  /** Takes the text; false (and the field stays open) when it is not valid and `keepOpen`. */
+  const commit = (keepOpen: boolean) => {
+    if (done.current) return;
+    const r = inlinePatch(edit.cfg, text);
+    if ("error" in r) {
+      if (keepOpen) return setError(r.error);
+      done.current = true;
+      return onClose();
+    }
+    done.current = true;
+    if (useApp.getState().cellId === edit.cellId) {
+      if (edit.at) {
+        // Name net…: place the label when Enter confirms a name, or when blur commits a newly typed name.
+        const name = "patch" in r ? r.patch.name : keepOpen ? edit.cfg.initial || undefined : undefined;
+        if (name) actions.place({ kind: "label", name, x: edit.at.x, y: edit.at.y, rot: 0, flip: false });
+      } else if ("patch" in r && edit.partId) {
+        const id = edit.partId;
+        const patch = r.patch;
+        actions.edit((c) => updatePart(c, id, patch));
+      }
+    }
+    onClose();
+  };
+  const winW = typeof window !== "undefined" ? window.innerWidth : 1000;
+  const winH = typeof window !== "undefined" ? window.innerHeight : 800;
+  const left = edit.centered ? Math.max(40, Math.min(winW - 40, edit.x)) : Math.max(6, Math.min(winW - 130, edit.x));
+  const top = Math.max(18, Math.min(winH - 18, edit.y));
+  return (
+    <input
+      ref={input}
+      className={edit.centered ? "sheet-inline centered" : "sheet-inline"}
+      data-schematic="inline-edit"
+      data-kind={edit.cfg.kind}
+      aria-label={edit.cfg.label}
+      aria-invalid={error ? true : undefined}
+      title={error ?? edit.cfg.label}
+      placeholder={edit.cfg.placeholder}
+      spellCheck={false}
+      autoComplete="off"
+      size={Math.max(4, text.length + 1)}
+      value={text}
+      style={{ left, top }}
+      onChange={(e) => {
+        setText(e.target.value);
+        setError(null);
+      }}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.key === "Enter") {
+          e.preventDefault();
+          commit(true);
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          done.current = true;
+          onClose();
+        }
+      }}
+      onBlur={() => commit(false)}
+    />
   );
 }

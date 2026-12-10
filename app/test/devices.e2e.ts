@@ -44,7 +44,8 @@ async function placeFromRibbon(id: string, x: number, y: number) {
 async function wire(...pts: [number, number][]) {
   await page.keyboard.press("w");
   for (const [x, y] of pts) await click(x, y);
-  await page.keyboard.press("Escape");
+  // Still drawing: Enter keeps what was placed (Esc would throw it away); else Esc leaves the tool.
+  await page.keyboard.press((await page.evaluate("window.latchworksWiring?.()")) ? "Enter" : "Escape");
 }
 const names = () => state<string[]>("(s, c) => c.parts.map(p => p.name)");
 

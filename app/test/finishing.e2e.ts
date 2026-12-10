@@ -41,7 +41,8 @@ async function place(key: string, x: number, y: number) {
 }
 async function wire(...pts: [number, number][]) {
   for (const [x, y] of pts) await click(x, y);
-  await page.keyboard.press("Escape");
+  // Still drawing: Enter keeps what was placed (Esc would throw it away); else Esc leaves the tool.
+  await page.keyboard.press((await page.evaluate("window.latchworksWiring?.()")) ? "Enter" : "Escape");
 }
 const ribbon = (tab: string, id: string) => clickRibbon(page, tab, id);
 const S = <T>(fn: string): Promise<T> => page.evaluate(`(() => { const s = window.latchworks.useLayout.getState(); const a = window.latchworks.useApp.getState(); const l = s.layouts[a.cellId]; return (${fn})(s, l, a); })()`) as Promise<T>;
