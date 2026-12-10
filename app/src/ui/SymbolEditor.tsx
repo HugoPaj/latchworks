@@ -1,13 +1,17 @@
 // Interactive Custom Symbol Editor for hierarchical block cells.
-// Lets designers choose a preset (Rectangle, Op-Amp, Buffer, Inverter, MUX, Circle),
-// drag port pins onto any 10 px grid point, and customize symbol dimensions.
+// Lets designers choose a preset (Rectangle, Op-Amp, Buffer, Inverter, MUX, Circle) or a pin
+// arrangement, move a pin to another side, drag pins onto any 10 px grid point, and customize
+// symbol dimensions. The pins always follow the cell's ports (`cellPorts`: its schematic pins,
+// else its layout pins, Verilog module or .subckt); positions of ports the cell no longer has
+// can be removed in one click and are dropped on save. A cell's other views (Verilog, SPICE,
+// extracted) are edited in the view editor (ui/CellViewEditor.tsx).
 
 import { useRef, useState } from "react";
-import { blockLayout, buildSymbolPreset, cellPorts, DEFAULT_VERILOG } from "../../../core/model/symbols.ts";
-import { snap, uid, type CellView, type CustomSymbol, type SymbolPreset } from "../../../core/model/types.ts";
+import { arrangeSymbol, blockLayout, buildSymbolPreset, cellPorts, describePortSync, movePinToSide, pinSideOf, PIN_ARRANGEMENTS, pruneStalePins, symbolPortSync, type PinArrangement, type PinSide } from "../../../core/model/symbols.ts";
+import { snap, type Cell, type CustomSymbol, type SymbolPreset } from "../../../core/model/types.ts";
 import { actions, derived, useApp } from "../store.ts";
 import { Icon } from "./Icon.tsx";
-import { Select } from "./Select.tsx";
+import "./cell-views.css";
 
 const PRESETS: { id: SymbolPreset; label: string }[] = [
   { id: "rect", label: "Rectangle" },
@@ -18,17 +22,24 @@ const PRESETS: { id: SymbolPreset; label: string }[] = [
   { id: "circle", label: "Circle / RF" },
 ];
 
+const SIDES: { id: PinSide; label: string }[] = [
+  { id: "left", label: "Left" },
+  { id: "right", label: "Right" },
+  { id: "top", label: "Top" },
+  { id: "bottom", label: "Bottom" },
+];
+
 export function SymbolEditorBody() {
   useApp((s) => s.project);
   const d = derived();
   if (!d) return null;
-  const ports = cellPorts(d.cell);
-  const initial: CustomSymbol = d.cell.symbol
-    ? JSON.parse(JSON.stringify(d.cell.symbol))
-    : buildSymbolPreset("rect", ports);
-  const [mode, setMode] = useState<"symbol" | "views">("symbol");
-  const [sym, setSym] = useState<CustomSymbol>(initial);
-  const [views, setViews] = useState<CellView[]>(() => JSON.parse(JSON.stringify(d.cell.views ?? [])));
+  return <SymbolEditorFor key={d.cell.id} cell={d.cell} />;
+}
+
+function SymbolEditorFor({ cell }: { cell: Cell }) {
+  const ports = cellPorts(cell);
+  const [sym, setSym] = useState<CustomSymbol>(() => (cell.symbol ? structuredClone(cell.symbol) : buildSymbolPreset("rect", ports)));
+  const [arrangement, setArrangement] = useState<PinArrangement | null>(null);
   const [dragPin, setDragPin] = useState<string | null>(null);
   const svgRef = useRef<SVGSVGElement>(null);
 
@@ -43,119 +54,50 @@ export function SymbolEditorBody() {
   };
 
   const applyPreset = (preset: SymbolPreset) => {
+    setArrangement(null);
     setSym(buildSymbolPreset(preset, ports));
   };
+  const applyArrangement = (a: PinArrangement) => {
+    setArrangement(a);
+    setSym(arrangeSymbol(ports, a));
+  };
 
-  const layout = blockLayout({ ...d.cell, symbol: sym });
+  const layout = blockLayout({ ...cell, symbol: sym }, ports);
+  const sync = symbolPortSync(cell, sym);
+  const sideOf = (name: string) => {
+    const p = layout.pins.find((x) => x.name === name);
+    return p ? pinSideOf(p, sym.halfW, sym.halfH) : "left";
+  };
 
   return (
     <div className="sym-editor">
-      <div className="row-between" style={{ gap: 8, marginBottom: 10 }}>
-        <div className="seg" role="tablist">
-          <button role="tab" aria-selected={mode === "symbol"} className={mode === "symbol" ? "on" : ""} onClick={() => setMode("symbol")}>Symbol</button>
-          <button role="tab" aria-selected={mode === "views"} className={mode === "views" ? "on" : ""} title="Behavioral Verilog or extracted PEX SPICE views; a testbench that places this block can switch views in one click." onClick={() => setMode("views")}>
-            Alternate views ({views.length})
-          </button>
+      <div className="row-between" style={{ gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
+        <div className="seg" role="group" aria-label="Symbol preset">
+          {PRESETS.map((p) => (
+            <button key={p.id} className={!arrangement && sym.preset === p.id ? "on" : ""} onClick={() => applyPreset(p.id)}>
+              {p.label}
+            </button>
+          ))}
         </div>
-        {mode === "symbol" && (
-          <button
-            className="ghost small"
-            onClick={() => {
-              actions.setCellSymbol(undefined);
-              useApp.setState({ modal: null });
-            }}
-          >
-            Use auto box
+        <button
+          className="ghost small"
+          onClick={() => {
+            actions.setCellSymbol(undefined);
+            useApp.setState({ modal: null });
+          }}
+        >
+          Use auto box
+        </button>
+      </div>
+      <div className="seg" role="group" aria-label="Pin arrangement" style={{ marginBottom: 10 }}>
+        {PIN_ARRANGEMENTS.map((a) => (
+          <button key={a.id} className={arrangement === a.id ? "on" : ""} title={a.hint} data-arrangement={a.id} onClick={() => applyArrangement(a.id)}>
+            {a.label}
           </button>
-        )}
+        ))}
       </div>
 
-      {mode === "views" ? (
-        <div>
-          <div className="row" style={{ gap: 6, marginBottom: 10 }}>
-            <button
-              className="ghost small"
-              onClick={() =>
-                setViews((v) => [
-                  ...v,
-                  { id: uid("v"), name: "behavioral", kind: "behavioral", code: DEFAULT_VERILOG },
-                ])
-              }
-            >
-              + Add Verilog behavioral view
-            </button>
-            <button
-              className="ghost small"
-              onClick={() =>
-                setViews((v) => [
-                  ...v,
-                  {
-                    id: uid("v"),
-                    name: "extracted",
-                    kind: "extracted",
-                    code: `.subckt ${d.cell.name}_pex ${ports.map((p) => p.name).join(" ")}\n* Paste post-layout PEX netlist here\n.ends`,
-                  },
-                ])
-              }
-            >
-              + Add PEX / SPICE view
-            </button>
-          </div>
-          {views.map((v, idx) => (
-            <div key={v.id} style={{ border: "1px solid var(--line)", borderRadius: 6, padding: 8, marginBottom: 8 }}>
-              <div className="row-between" style={{ gap: 6, marginBottom: 6 }}>
-                <input
-                  value={v.name}
-                  style={{ width: 150 }}
-                  onChange={(e) => setViews((list) => list.map((x, k) => (k === idx ? { ...x, name: e.target.value } : x)))}
-                />
-                <Select
-                  value={v.kind}
-                  onChange={(e) => setViews((list) => list.map((x, k) => (k === idx ? { ...x, kind: e.target.value as CellView["kind"] } : x)))}
-                >
-                  <option value="behavioral">Behavioral (Verilog)</option>
-                  <option value="extracted">Extracted (PEX SPICE)</option>
-                  <option value="spice">SPICE (.subckt)</option>
-                </Select>
-                <button className="x" title="Remove view" onClick={() => setViews((list) => list.filter((_, k) => k !== idx))}>×</button>
-              </div>
-              <textarea
-                className="points"
-                rows={5}
-                value={v.code}
-                spellCheck={false}
-                onChange={(e) => setViews((list) => list.map((x, k) => (k === idx ? { ...x, code: e.target.value } : x)))}
-              />
-            </div>
-          ))}
-          {views.length === 0 && <p className="muted small">No alternate views yet. This block always uses its transistor-level schematic.</p>}
-          <div className="dialog-foot">
-            <button className="ghost" onClick={() => useApp.setState({ modal: null })}>Cancel</button>
-            <button
-              className="primary"
-              onClick={() => {
-                actions.setCellViews(views);
-                useApp.setState({ modal: null });
-              }}
-            >
-              Save views
-            </button>
-          </div>
-        </div>
-      ) : (
-        <>
-          <div className="row-between" style={{ gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
-            <div className="seg" role="group" aria-label="Symbol preset">
-              {PRESETS.map((p) => (
-                <button key={p.id} className={sym.preset === p.id ? "on" : ""} onClick={() => applyPreset(p.id)}>
-                  {p.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-
-      <div className="sym-canvas-wrap" title={`Drag a pin handle to place it on the 10 px grid. When placed as a block, ${d.cell.name} uses this symbol.`}>
+      <div className="sym-canvas-wrap" title={`Drag a pin handle to place it on the 10 px grid. When placed as a block, ${cell.name} uses this symbol.`}>
         <svg
           ref={svgRef}
           viewBox={`${-viewHalf} ${-viewHalf} ${viewHalf * 2} ${viewHalf * 2}`}
@@ -203,6 +145,7 @@ export function SymbolEditorBody() {
                 e.stopPropagation();
                 (e.currentTarget as unknown as Element).setPointerCapture?.(e.pointerId);
                 setDragPin(p.name);
+                setArrangement(null);
               }}
             >
               <circle cx={p.x} cy={p.y} r={4.5} fill="var(--pin)" stroke="var(--sheet)" strokeWidth={1.2} />
@@ -221,25 +164,41 @@ export function SymbolEditorBody() {
         </svg>
       </div>
 
-      {ports.length === 0 && (
-        <div className="note warn" style={{ marginTop: 8 }}><Icon name="help" size={14} /><span className="note-text">This schematic has no pins yet. Place Input, Output, Inout, Power, or Ground pins first so they appear on the symbol.</span></div>
+      {ports.length > 0 && (
+        <div className="sym-pin-sides" role="group" aria-label="Pin sides">
+          {ports.map((p) => (
+            <label key={p.name} className="sym-pin-side" title={`Move ${p.name} to another side`}>
+              <span>{p.name}</span>
+              <select value={sideOf(p.name)} data-pin-side={p.name} onChange={(e) => (setArrangement(null), setSym(movePinToSide(sym, ports, p.name, e.target.value as PinSide)))}>
+                {SIDES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+              </select>
+            </label>
+          ))}
+        </div>
       )}
+
+      <p className={`sym-sync${sync.stale.length ? " warn" : ""}`} data-symbol-sync={sync.source}>
+        <Icon name={sync.stale.length || !sync.ports ? "help" : "check"} size={13} />
+        <span>{describePortSync(sync)}</span>
+        {sync.stale.length > 0 && (
+          <button className="link small" data-prune-pins onClick={() => setSym(pruneStalePins(sym, ports))}>
+            Remove {sync.stale.length === 1 ? "it" : "them"}
+          </button>
+        )}
+      </p>
 
       <div className="dialog-foot">
         <button className="ghost" onClick={() => useApp.setState({ modal: null })}>Cancel</button>
         <button
           className="primary"
           onClick={() => {
-            actions.setCellSymbol(sym);
-            actions.setCellViews(views);
+            actions.setCellSymbol(pruneStalePins(sym, ports));
             useApp.setState({ modal: null });
           }}
         >
           Save symbol
         </button>
       </div>
-        </>
-      )}
     </div>
   );
 }

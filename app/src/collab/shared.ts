@@ -7,7 +7,8 @@
 //   comments  Y.Map   comment id -> Y.Map { one entry per field }, like parts
 //   cells     Y.Map   cell id -> Y.Map { the cell's own fields, parts: Y.Map, wires: Y.Map }
 //                     parts and wires: id -> Y.Map { one entry per field }
-//                     testbenches (several): name -> Y.Map { name, sim, specs }
+//                     viewConfig (one testbench): Y.Map instance or cell key -> view
+//                     testbenches (several): name -> Y.Map { name, sim, specs, viewConfig }
 //
 // Cells are held as saved (model/testbenches.ts savedCell): which testbench each person works
 // on is their own, so `SharedProject.remember` keeps this side's choice and `read` shows it.
@@ -31,7 +32,7 @@ const KEYS = "~k";
 
 const PROJECT_CHILDREN = new Set(["cells", "params", "libraries", "comments", "macros", "digital"]);
 const DIGITAL_CHILDREN = new Set(["files"]);
-const CELL_CHILDREN = new Set(["parts", "wires", "sim", "params", "symbol", "views", "specs", "testbenches", "layout"]);
+const CELL_CHILDREN = new Set(["parts", "wires", "sim", "params", "symbol", "views", "viewConfig", "specs", "testbenches", "layout"]);
 const LAYOUT_CHILDREN = new Set(["shapes", "devices", "refs"]);
 const SPECS_CHILDREN = new Set(["measurements", "matrix"]);
 const NONE = new Set<string>();
@@ -294,6 +295,8 @@ export function writeProject(doc: Y.Doc, prev: Project | null, next: Project) {
     writeNestedRecord(map, "params", was?.params, cell.params);
     writeNestedRecord(map, "symbol", was?.symbol, cell.symbol);
     writeNestedItems(map, "views", was?.views, cell.views);
+    // One entry per instance or cell, so two people choosing views for different blocks both keep theirs.
+    writeNestedRecord(map, "viewConfig", was?.viewConfig, cell.viewConfig);
     writeSpecs(map, was?.specs, cell.specs);
     writeNestedItems(map, "testbenches", benchItems(was), benchItems(cell));
     writeLayout(map, was?.layout, cell.layout);
@@ -433,6 +436,7 @@ export class SharedProject {
           if (k === "params") return this.nestedRecord(map.get("params"));
           if (k === "symbol") return this.nestedRecord(map.get("symbol"));
           if (k === "views") return this.nestedItems(map.get("views"));
+          if (k === "viewConfig") return this.nestedRecord(map.get("viewConfig"));
           if (k === "specs") return this.nestedSpecs(map.get("specs"));
           if (k === "testbenches") return this.nestedItems(map.get("testbenches"))?.map(({ id: _id, ...t }) => t);
           if (k === "layout") return this.nestedLayout(map.get("layout"));

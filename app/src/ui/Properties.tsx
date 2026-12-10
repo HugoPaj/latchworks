@@ -8,6 +8,7 @@ import { isMos, ratedVoltage, type Pdk } from "../../../core/pdk.ts";
 import { deviceOrientationNote, deviceSignoff, fitSizePair, pairedChoices, paramChoices, paramValueProblem, sizePairProblem } from "../../../core/device-offer.ts";
 import { updatePart } from "../../../core/model/edit.ts";
 import { fmtVolt, DEFAULT_VERILOG, PASSIVE_DEFAULT } from "../../../core/model/symbols.ts";
+import { defaultCellView } from "../../../core/model/cell-views.ts";
 import { isControlled, isElectrical, type Part, type Volt, type Wave } from "../../../core/model/types.ts";
 import { actions, derived, useApp } from "../store.ts";
 import { panelActions, usePanels } from "./panels.ts";
@@ -571,7 +572,7 @@ function PartProps({ part, pdk }: { part: Part; pdk: Pdk }) {
           label="Active view (Config)"
           value={part.view ?? "schematic"}
           options={[
-            { value: "schematic", label: "Schematic (transistor-level)" },
+            { value: "schematic", label: defaultCellView(child) ? `Default (${defaultCellView(child)!.name})` : "Schematic (transistor-level)" },
             ...views.map((v) => ({ value: v.id, label: `${v.name} (${v.kind === "extracted" ? "PEX" : v.kind === "behavioral" ? "Verilog" : "SPICE"})` })),
           ]}
           onChange={(view) => patch({ view: view === "schematic" ? undefined : view }, false)}

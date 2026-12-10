@@ -1,5 +1,6 @@
-// The browser: everything in the project as a tree. Click to select and jump to a part,
-// use the eye to plot a net.
+// The browser: everything in the project as a tree. Cells open to their views (schematic,
+// symbol, layout, and each behavioural, SPICE or extracted view; "Add view…" adds one). Click to
+// select and jump to a part, use the eye to plot a net.
 
 import { useState, type MouseEvent, type ReactNode } from "react";
 import { deviceSummary } from "../../../core/pdk.ts";
@@ -10,7 +11,10 @@ import { actions, derived, useApp } from "../store.ts";
 import { MaxButton } from "./MaxButton.tsx";
 import { panelActions } from "./panels.ts";
 import { Icon, type IconName } from "./Icon.tsx";
-import { TREE_FILTER_ROWS, TreeFilter, TreeNote, TreeRow, TreeSection } from "./Tree.tsx";
+import { TREE_FILTER_ROWS, TreeBranch, TreeFilter, TreeNote, TreeRow, TreeSection } from "./Tree.tsx";
+import { cellViewRows, cellViewTags, showsSchematic, type CellViewRow } from "../model/cell-views-ui.ts";
+import { defaultCellView } from "../../../core/model/cell-views.ts";
+import "./cell-views.css";
 import { DEVICE_ICON } from "./Ribbon.tsx";
 import { RegionTag, useOpView } from "./OperatingPoint.tsx";
 import { ContextMenu, menuPointFor, type MenuEntry } from "./ContextMenu.tsx";
@@ -18,6 +22,7 @@ import { NamePrompt } from "./NamePrompt.tsx";
 import { copyText, showInLayout } from "./show-in.ts";
 import type { Net } from "../../../core/model/connectivity.ts";
 import type { Cell, Part } from "../../../core/model/types.ts";
+import type { MenuItem } from "./ContextMenu.tsx";
 
 type Prompt = { title: string; label: string; action: string; initial: string; submit: (name: string) => string | void };
 
@@ -36,30 +41,61 @@ const tryName = (fn: () => void): string | void => {
   }
 };
 
+/** Opens a cell where it is edited: its schematic, else its layout, else its default view in the view editor. */
+function openCellMain(cell: Cell) {
+  actions.openCell(cell.id);
+  if (showsSchematic(cell)) return actions.setWorkspace("schematic");
+  if (cell.layout) return actions.setWorkspace("layout");
+  const v = defaultCellView(cell) ?? cell.views?.[0];
+  if (v) actions.openCellView(cell.id, v.id);
+}
+
+/** Opens one of a cell's views (a Browser row under the cell). */
+function openViewRow(cell: Cell, row: CellViewRow) {
+  if (row.kind === "schematic") return (actions.openCell(cell.id), actions.setWorkspace("schematic"));
+  if (row.kind === "layout") return (actions.openCell(cell.id), actions.setWorkspace("layout"));
+  if (row.kind === "symbol") return (actions.openCell(cell.id), useApp.setState({ modal: "symbol" }));
+  if (row.viewId) actions.openCellView(cell.id, row.viewId);
+}
+
+/** "Add view…": a layout, a Verilog or SPICE view with the cell's ports, or its symbol. */
+function addViewItems(cell: Cell): MenuItem[] {
+  return [
+    { label: cell.layout ? "Open layout" : "Layout", id: "add-layout", icon: "chip", onClick: () => (actions.openCell(cell.id), actions.setWorkspace("layout")) },
+    { label: "Behavioural (Verilog)", id: "add-behavioral", icon: "verilog", onClick: () => (actions.openCell(cell.id), actions.addCellView("behavioral")) },
+    { label: "SPICE (.subckt)", id: "add-spice", icon: "netlist", onClick: () => (actions.openCell(cell.id), actions.addCellView("spice")) },
+    { label: "Symbol", id: "add-symbol", icon: "block", onClick: () => (actions.openCell(cell.id), useApp.setState({ modal: "symbol" })) },
+  ];
+}
+
 function cellMenu(cell: Cell, cells: Cell[], prompt: (p: Prompt) => void): MenuEntry[] {
   const usedBy = cells.find((c) => c.id !== cell.id && c.parts.some((p) => p.cell === cell.id));
   return [
-    { label: "Open schematic", id: "open", onClick: () => actions.openCell(cell.id) },
+    { label: "Open schematic", id: "open", onClick: () => (actions.openCell(cell.id), actions.setWorkspace("schematic")) },
     { label: "Open layout", id: "open-layout", onClick: () => (actions.openCell(cell.id), actions.setWorkspace("layout")) },
     { label: "Edit symbol", id: "edit-symbol", onClick: () => (actions.openCell(cell.id), useApp.setState({ modal: "symbol" })) },
+    { label: "Edit views…", id: "edit-views", disabled: !cell.views?.length, disabledReason: "This cell has no Verilog, SPICE or extracted view yet", onClick: () => actions.openCellView(cell.id, cell.views![0].id) },
+    { label: "Add view", id: "add-view", submenu: addViewItems(cell) },
     { type: "divider" },
-    { label: "Rename…", id: "rename", onClick: () => prompt({ title: "Rename schematic", label: "Name", action: "Rename", initial: cell.name, submit: (n) => tryName(() => {
-      if (cells.some((c) => c.id !== cell.id && c.name.toLowerCase() === n.toLowerCase())) throw new Error(`There is already a schematic called "${n}".`);
+    { label: "Rename cell…", id: "rename", onClick: () => prompt({ title: "Rename cell", label: "Name", action: "Rename", initial: cell.name, submit: (n) => tryName(() => {
+      if (cells.some((c) => c.id !== cell.id && c.name.toLowerCase() === n.toLowerCase())) throw new Error(`There is already a cell called "${n}".`);
       actions.renameCell(cell.id, n);
     }) }) },
-    { label: "Duplicate…", id: "duplicate", onClick: () => prompt({ title: "Duplicate schematic", label: "Name of the copy", action: "Duplicate", initial: `${cell.name}_copy`, submit: (n) => tryName(() => actions.duplicateCell(cell.id, n)) }) },
-    { label: "New schematic…", id: "new", onClick: () => useApp.setState({ modal: "new-cell" }) },
+    { label: "Duplicate cell…", id: "duplicate", onClick: () => prompt({ title: "Duplicate cell", label: "Name of the copy", action: "Duplicate", initial: `${cell.name}_copy`, submit: (n) => tryName(() => actions.duplicateCell(cell.id, n)) }) },
+    { label: "New cell…", id: "new", onClick: () => useApp.setState({ modal: "new-cell" }) },
     { type: "divider" },
     {
       label: "Delete",
       id: "delete",
       danger: true,
       disabled: cells.length < 2 || !!usedBy,
-      disabledReason: cells.length < 2 ? "A project keeps at least one schematic" : `"${usedBy?.name}" places it as a block; remove it there first`,
+      disabledReason: cells.length < 2 ? "A project keeps at least one cell" : `"${usedBy?.name}" places it as a block; remove it there first`,
       onClick: () => actions.deleteCell(cell.id),
     },
   ];
 }
+
+const VIEW_ROW_ICON: Record<CellViewRow["kind"], IconName> = { schematic: "schematic", symbol: "block", layout: "chip", view: "verilog" };
 
 function partMenu(p: Part, pick: (id: string) => void): MenuEntry[] {
   const drawn = p.kind !== "pin" && p.kind !== "label" && p.kind !== "gnd" && p.kind !== "vdd" && p.kind !== "noconn";
@@ -92,6 +128,11 @@ export function Browser() {
   const [query, setQuery] = useState("");
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuEntry[] } | null>(null);
   const [prompt, setPrompt] = useState<Prompt | null>(null);
+  // Cells opened or closed by hand; the others: the open cell expanded, the rest collapsed.
+  const [openCells, setOpenCells] = useState<Record<string, boolean>>({});
+  const workspace = useApp((s) => s.workspace);
+  const modal = useApp((s) => s.modal);
+  const viewEditor = useApp((s) => s.viewEditor);
   const opv = useOpView();
   const d = derived();
   if (!d || !project) return null;
@@ -125,7 +166,69 @@ export function Browser() {
   const sourceDetail = (p: (typeof parts)[number]) =>
     p.kind === "port" ? `P${p.portNum ?? 1} · ${p.z0 ?? 50} Ω` : waveSummary(p.wave, pdk, p.kind === "isource" ? "A" : "V");
 
-  const cells = project.cells.filter((c) => matches(c.name, c.id === cellId ? "open" : undefined));
+  const cells = project.cells.filter((c) => matches(c.name, c.id === cellId ? "open" : undefined, ...(c.views ?? []).map((v) => v.name)));
+  // The row of the view being edited in the open cell.
+  const activeRow = modal === "cell-view" && viewEditor ? `view:${viewEditor}` : modal === "symbol" ? "symbol" : workspace === "layout" ? "layout" : workspace === "schematic" ? "schematic" : "";
+  const cellBranch = (c: Cell) => {
+    const expanded = openCells[c.id] ?? (c.id === cellId || (!!needle && !!c.views?.some((v) => matches(v.name))));
+    const rows = cellViewRows(c);
+    const tags = cellViewTags(c);
+    const primary = showsSchematic(c) ? "schematic" : c.layout ? "chip" : "verilog";
+    const addView = (e: MouseEvent) => setMenu({ ...menuAt(e), items: addViewItems(c) });
+    return (
+      <TreeBranch
+        key={c.id}
+        expanded={expanded}
+        row={
+          <TreeRow
+            icon={primary}
+            name={c.name}
+            strong={c.id === cellId}
+            tag={!expanded && tags.length > 0 && <span className="cell-tags" aria-label={`Views: ${tags.join(", ")}`}>{tags.map((t) => <span key={t} className="cell-tag">{t}</span>)}</span>}
+            toggle={{ expanded, label: c.name, onToggle: () => setOpenCells((o) => ({ ...o, [c.id]: !expanded })) }}
+            main={{ "data-cell": c.name }}
+            onClick={() => openCellMain(c)}
+            onContextMenu={(e) => setMenu({ ...menuAt(e), items: cellMenu(c, project.cells, setPrompt) })}
+            actions={
+              <button className="icon small" aria-label={`Add a view to ${c.name}`} title="Add view…" data-add-view-menu={c.name} onClick={addView}>
+                <Icon name="plus" size={13} />
+              </button>
+            }
+          />
+        }
+      >
+        {rows.map((r) => (
+          <TreeBranch
+            key={r.key}
+            row={
+              <TreeRow
+                icon={r.kind === "view" ? (r.viewKind === "behavioral" ? "verilog" : "netlist") : VIEW_ROW_ICON[r.kind]}
+                name={r.name}
+                detail={r.detail}
+                tag={r.isDefault && c.parts.length === 0 && r.kind === "view" ? <span className="cell-default" title="A block placing this cell simulates this view">default</span> : undefined}
+                selected={c.id === cellId && activeRow === r.key}
+                main={{ "data-cell-view": `${c.name}/${r.key}` }}
+                onClick={() => openViewRow(c, r)}
+                onContextMenu={(e) =>
+                  setMenu({
+                    ...menuAt(e),
+                    items: [
+                      { label: "Open", id: "open-view", onClick: () => openViewRow(c, r) },
+                      r.kind === "view" && { label: "Delete view", id: "delete-view", danger: true, onClick: () => (actions.openCell(c.id), actions.removeCellView(r.viewId!)) },
+                    ],
+                  })
+                }
+              />
+            }
+          />
+        ))}
+        <TreeBranch
+          key="add"
+          row={<TreeRow icon="plus" name={<span className="tree-detail">Add view…</span>} main={{ "data-add-view": c.name, onClick: addView }} onContextMenu={addView} title="Add a layout, a Verilog or SPICE view, or edit the symbol" />}
+        />
+      </TreeBranch>
+    );
+  };
   const devices = parts.filter((p) => p.kind === "device" && isTransistor(p.device) && matches(p.name, deviceDetail(p), kindOf(p.device)?.label));
   // Resistors, capacitors and diodes: the PDK's own and the ideal ones, together.
   const passives = parts.filter((p) => ((p.kind === "device" && !isTransistor(p.device)) || isPassive(p.kind)) && matches(p.name, passiveDetail(p)));
@@ -163,10 +266,8 @@ export function Browser() {
           </TreeSection>
         )}
         {cells.length > 0 && (
-          <TreeSection label="Schematics" open forceOpen={needle ? true : undefined}>
-            {cells.map((c) => (
-              <TreeRow key={c.id} icon="schematic" name={c.name} strong={c.id === cellId} onClick={() => actions.openCell(c.id)} onContextMenu={(e) => setMenu({ ...menuAt(e), items: cellMenu(c, project.cells, setPrompt) })} />
-            ))}
+          <TreeSection label="Cells" open forceOpen={needle ? true : undefined} data={{ "data-browser": "cells" }}>
+            {cells.map(cellBranch)}
           </TreeSection>
         )}
         {devices.length > 0 && (

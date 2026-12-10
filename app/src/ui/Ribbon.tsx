@@ -659,7 +659,7 @@ function BlocksFooter({ label }: { label: string }) {
             <p className="menu-title">Special pins</p>
             {(["inout", "pwrpin", "gndpin", "noconn"] as const).map((id) => <CommandMenuItem key={id} id={id} close={close} />)}
             <p className="menu-title">This cell</p>
-            {(["edit-symbol", "templates"] as const).map((id) => <CommandMenuItem key={id} id={id} close={close} />)}
+            {(["edit-symbol", "cell-views", "templates"] as const).map((id) => <CommandMenuItem key={id} id={id} close={close} />)}
           </div>
         );
       }}

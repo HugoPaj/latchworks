@@ -9,7 +9,8 @@ import { formatParasitic } from "../../../core/pex.ts";
 import { useMemo, type ReactNode } from "react";
 import { formatVolts } from "../../../core/ir-drop.ts";
 import { magicPexAvailable } from "../../../core/signoff.ts";
-import { blockViewRows, describeViewConfig, VIEW_CHOICE_LABEL, type ViewChoice } from "../../../core/model/view-config.ts";
+import { blockViewRows, describeViewConfig, type ViewChoice } from "../../../core/model/view-config.ts";
+import { activeTestbench } from "../model/testbenches.ts";
 import type { PexResult } from "../../../core/pex.ts";
 import { currentHeat, pexTools, usePexTools, type PexMode } from "../model/pex-tools.ts";
 import { currentLayout, useLayout } from "../model/layout-store.ts";
@@ -193,21 +194,19 @@ export function HeatSection() {
   );
 }
 
-/** Which view each block is simulated with, from one table. */
+/** Which view each block is simulated with, from one table: saved with the active testbench. */
 export function ViewConfigSection() {
-  const config = usePexTools((s) => s.viewConfig);
   const cellId = useApp((s) => s.cellId);
   const project = useApp((s) => s.project);
-  const rows = useMemo(() => {
-    const d = derived();
-    return d && project ? blockViewRows(d.cell, project, config[d.cell.id] ?? {}) : [];
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [config, cellId, project]);
-  if (!rows.length) return null;
-  const mine = cellId ? config[cellId] ?? {} : {};
+  const d = derived();
+  const cell = d?.cell;
+  const config = cell?.viewConfig;
+  const rows = useMemo(() => (cell && project ? blockViewRows(cell, project, config ?? {}) : []), [cell, config, project]);
+  if (!rows.length || !cellId) return null;
+  const set = Object.keys(config ?? {}).length > 0;
   return (
     <div className="si-card" data-layout="view-config">
-      <div className="si-card-head"><span>Block views</span></div>
+      <div className="si-card-head"><span>Block views</span>{cell && <span className="muted small" title="Saved with this testbench; simulations, specs and the command line's verify use it.">{activeTestbench(cell)}</span>}</div>
       <table className="si-table">
         <thead><tr><th>Instance</th><th>Cell</th><th>View</th></tr></thead>
         <tbody>
@@ -217,7 +216,7 @@ export function ViewConfigSection() {
               <td>{r.cellName}</td>
               <td>
                 <Select value={r.choice} data-view-instance={r.instance} onChange={(e) => pexTools.setViewChoice(`inst:${r.instance}`, e.target.value === r.drawn ? null : (e.target.value as ViewChoice))}>
-                  {r.available.map((c) => <option key={c} value={c}>{VIEW_CHOICE_LABEL[c]}{c === r.drawn ? " (schematic's)" : ""}</option>)}
+                  {r.options.map((o) => <option key={o.choice} value={o.choice}>{o.label}{o.choice === r.drawn ? " (schematic's)" : ""}</option>)}
                 </Select>
               </td>
             </tr>
@@ -225,7 +224,7 @@ export function ViewConfigSection() {
         </tbody>
       </table>
       <p className="muted small">{describeViewConfig(rows)}</p>
-      {Object.keys(mine).length > 0 && (
+      {set && (
         <div className="si-bar">
           <button className="ghost small" onClick={() => pexTools.applyViewConfigToSchematic()}>Apply to the schematic</button>
           <button className="link small" onClick={() => pexTools.clearViewConfig()}>Reset</button>

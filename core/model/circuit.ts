@@ -26,6 +26,7 @@ import { toAnalyses } from "./analyses.ts";
 import { connectivity, type Connectivity } from "./connectivity.ts";
 import { dbmToPeakVoltage } from "../rf.ts";
 import { sparamPorts, sparamSubckt } from "./sparam.ts";
+import { resolveBlockView } from "./cell-views.ts";
 import { cellPorts, DEFAULT_VERILOG, PASSIVE_DEFAULT, sparamLayout, supplyNetName, type Env } from "./symbols.ts";
 import { isControlled, isElectrical, isSource, type Cell, type Part, type Volt } from "./types.ts";
 
@@ -53,8 +54,9 @@ export function usedCells(cell: Cell, env: Env, trail: string[] = []): Cell[] {
     if (part.kind !== "block") continue;
     const child = env.project.cells.find((c) => c.id === part.cell);
     if (!child) throw new Error(`${part.name} refers to a block that no longer exists.`);
-    // Alternate views (behavioral / extracted) do not recurse into schematic children.
-    const view = part.view && part.view !== "schematic" ? child.views?.find((v) => v.id === part.view) : undefined;
+    // Alternate views (behavioral / extracted) do not recurse into schematic children; a cell
+    // without a schematic netlists its default view.
+    const view = resolveBlockView(child, part.view);
     if (!view) {
       for (const c of [...usedCells(child, env, [...trail, cell.id]), child]) if (!out.includes(c)) out.push(c);
     } else if (!out.includes(child)) {
@@ -138,8 +140,9 @@ function ensureBlockSubckt(
   const ports = expandedCellPorts(child);
   const defaultSpicePorts = ports.flatMap((p) => p.spicePorts);
 
-  // Alternate view (behavioral Verilog or extracted/SPICE .subckt)
-  const view = viewId && viewId !== "schematic" ? child.views?.find((v) => v.id === viewId) : undefined;
+  // Alternate view (behavioral Verilog or extracted/SPICE .subckt); a cell without a schematic
+  // (behavioural- or SPICE-only) uses its default view rather than an empty subcircuit.
+  const view = resolveBlockView(child, viewId);
   if (view) {
     const key = `view:${child.id}:${view.id}`;
     if (view.kind === "behavioral") {

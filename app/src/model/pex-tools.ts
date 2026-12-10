@@ -13,7 +13,7 @@ import type { Box, LayoutCell } from "../../../core/layout.ts";
 import { backAnnotate, backAnnotatePorts } from "../../../core/pex.ts";
 import { comparePrePostCorners, type MultiCornerPrePost } from "../../../core/pex-corners.ts";
 import { buildMagicPexJob, magicPexUnavailableReason, readMagicPexRun, signoffCellName, SIGNOFF_PEX_VIEW, type SignoffPex, type SignoffReport } from "../../../core/signoff.ts";
-import { applyViewConfig, type ViewChoice, type ViewConfig } from "../../../core/model/view-config.ts";
+import { applyViewConfig, isEmptyViewConfig, type ViewChoice } from "../../../core/model/view-config.ts";
 import { toCircuit } from "../../../core/model/circuit.ts";
 import { cellPorts } from "../../../core/model/symbols.ts";
 import type { Cell, CellView } from "../../../core/model/types.ts";
@@ -44,8 +44,6 @@ export interface PexToolsState {
   /** The last foundry extraction (Magic) and its netlist, when it ran. */
   signoffPex: { cellId: string; layout: LayoutCell; report: SignoffReport; pex: SignoffPex | null } | null;
   signoffPexBusy: boolean;
-  /** View configuration per cell (core/model/view-config.ts). */
-  viewConfig: Record<string, ViewConfig>;
   /** Run the specs with parasitics at every spec corner, not only the project's. */
   allCorners: boolean;
   corners: { cellId: string; result: MultiCornerPrePost; nominal: string } | null;
@@ -62,7 +60,6 @@ export const usePexTools = create<PexToolsState>(() => ({
   heatBusy: false,
   signoffPex: null,
   signoffPexBusy: false,
-  viewConfig: {},
   allCorners: true,
   corners: null,
   cornersBusy: null,
@@ -76,12 +73,11 @@ const pexName = (cell: Cell) => `${cell.name.replace(/[^A-Za-z0-9_]/g, "_")}_pex
 const fail = (e: unknown) => actions.toast(e instanceof Error ? e.message : String(e));
 const clean = (m: Record<string, number | null>) => Object.fromEntries(Object.entries(m).filter(([, v]) => typeof v === "number" && Number.isFinite(v))) as Record<string, number>;
 
-/** The current cell with its view configuration applied, and the environment to netlist it in. */
+/** The current cell with its (active testbench's saved) view configuration applied, and the environment to netlist it in. */
 function configured() {
   const d = derived();
   if (!d) throw new Error("Open a schematic first.");
-  const cfg = get().viewConfig[d.cell.id] ?? {};
-  const applied = applyViewConfig(d.cell, d.env.project, cfg);
+  const applied = applyViewConfig(d.cell, d.env.project, d.cell.viewConfig);
   const env = { ...d.env, project: applied.project };
   return { cell: applied.cell, env, circuit: toCircuit(applied.cell, env).circuit as Circuit, missing: applied.missing };
 }
@@ -220,35 +216,27 @@ export const pexTools = {
     actions.toast(`Stored Magic's extraction as the "${view.name}" view. Pick it per block in the view configuration, or on a block instance (Properties, View).`);
   },
 
-  /** Sets (or clears, with null) one entry of the current cell's view configuration. */
+  /** Sets (or clears, with null) one entry of the current testbench's view configuration (saved with it, one undo step). */
   setViewChoice(key: string, choice: ViewChoice | null) {
-    const id = useApp.getState().cellId;
-    if (!id) return;
-    const cur = { ...(get().viewConfig[id] ?? {}) };
-    if (choice) cur[key] = choice;
-    else delete cur[key];
-    set({ viewConfig: { ...get().viewConfig, [id]: cur } });
+    actions.setViewChoice(key, choice);
   },
 
   clearViewConfig() {
-    const id = useApp.getState().cellId;
-    if (!id) return;
-    const { [id]: _gone, ...rest } = get().viewConfig;
-    set({ viewConfig: rest });
+    actions.setViewConfig(undefined);
   },
 
-  /** Writes the configuration into the schematic (each block part's View), as one undo step. */
+  /** Writes the configuration into the schematic (each block part's View) and clears it, as one undo step. */
   applyViewConfigToSchematic() {
     const d = derived();
     if (!d) return;
-    const cfg = get().viewConfig[d.cell.id];
-    if (!cfg || !Object.keys(cfg).length) {
+    const cfg = d.cell.viewConfig;
+    if (isEmptyViewConfig(cfg)) {
       actions.toast("The view configuration is empty: choose a view for a block first.");
       return;
     }
     const applied = applyViewConfig(d.cell, d.env.project, cfg);
-    actions.editProject(() => applied.project);
-    pexTools.clearViewConfig();
+    const { viewConfig: _done, ...top } = applied.cell;
+    actions.editProject(() => ({ ...applied.project, cells: applied.project.cells.map((c) => (c.id === top.id ? top : c)) }));
     actions.toast(applied.missing.length ? `Applied; ${applied.missing.map((m) => `${m.instance} has no ${m.choice} view`).join(", ")}, so it keeps its own.` : "Applied the view configuration to the schematic's blocks.");
   },
 

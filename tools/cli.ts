@@ -62,6 +62,7 @@ import { TclError, type TclFs } from "../core/tcl.ts";
 import type { PlotData } from "../app/src/bridge.ts";
 import { runChecks, type Issue } from "../core/model/checks.ts";
 import { toCircuit } from "../core/model/circuit.ts";
+import { blockViewRows, configuredForRun, isEmptyViewConfig } from "../core/model/view-config.ts";
 import { fromFiles, toFiles } from "../app/src/model/files.ts";
 import { projectHardenInput, RTL_DIR } from "../app/src/model/digital-files.ts";
 import { pruneStaleRtl, rtlFolderFiles } from "./rtl-folder.ts";
@@ -427,6 +428,18 @@ export function postLayout(cell: Cell, env: Env, opts: { pex?: PexKind; runJob?:
   };
 }
 
+/** What the cell's saved view configuration does to its blocks, for the report: each configured block's view, and any view a cell lacks. */
+export function viewConfigNotes(cell: Cell, env: Env): string[] {
+  if (isEmptyViewConfig(cell.viewConfig)) return [];
+  const { missing } = configuredForRun(cell, env);
+  const rows = blockViewRows(cell, env.project, cell.viewConfig);
+  const set = rows.filter((r) => r.from !== "schematic").map((r) => `${r.instance} (${r.cellName}): ${r.label}`);
+  return [
+    ...(set.length ? [`block views from the testbench's view configuration: ${set.join(", ")}`] : []),
+    ...missing.map((m) => `${m.instance} has no "${m.choice}" view in ${m.cell}, so it keeps its own. Add that view to ${m.cell} or change the view configuration.`),
+  ];
+}
+
 async function cmdSim(a: Args, io: Io): Promise<number> {
   const { project, pdk, env } = load(a.dir);
   const engine = (typeof a.flags.engine === "string" ? a.flags.engine : "ngspice") as SimulatorEngine;
@@ -456,6 +469,8 @@ async function cmdSim(a: Args, io: Io): Promise<number> {
         post = postLayout(cell, env, { pex: pexKind });
         transform = post.transform;
       }
+      // The testbench's saved view configuration is applied by planRuns, as in the app.
+      const views = viewConfigNotes(cell, env);
       const plan = planRuns(cell, env, { corner, engine: cellEngine, ...(transform ? { transform } : {}) });
       const runs: HeadlessRun[] = [];
       for (const planned of plan.runs) runs.push(await runPlannedHeadless(planned, pdk, cellEngine));
@@ -464,7 +479,7 @@ async function cmdSim(a: Args, io: Io): Promise<number> {
       const measurements = ms.length ? measureAll(ms, contextOf(plots, cell.sim, sourcesOf(cell, env))) : undefined;
       const pn = runs[0].phaseNoise;
       const lp = cell.sim.loadPull?.on ? loadPullSummary(await loadPullOfPlots(plots, cell, env)) : undefined;
-      report.push({ cell: cell.name, ok: true, ...(post ? { postLayout: post.summary } : {}), ...(cellEngine !== engine ? { engine: cellEngine } : {}), seconds: runs.reduce((s, r) => s + r.seconds, 0), runs: runs.length, figures: quickFigures(runs[0].plots), ...(measurements ? { measurements } : {}), ...(pn ? { phaseNoise: phaseNoiseSummary(pn) } : {}), ...(lp ? { loadPull: lp } : {}), warnings: [...new Set(runs.flatMap((r) => r.warnings))] });
+      report.push({ cell: cell.name, ok: true, ...(post ? { postLayout: post.summary } : {}), ...(cellEngine !== engine ? { engine: cellEngine } : {}), seconds: runs.reduce((s, r) => s + r.seconds, 0), runs: runs.length, figures: quickFigures(runs[0].plots), ...(measurements ? { measurements } : {}), ...(pn ? { phaseNoise: phaseNoiseSummary(pn) } : {}), ...(lp ? { loadPull: lp } : {}), warnings: [...new Set([...views, ...runs.flatMap((r) => r.warnings)])] });
     } catch (e) {
       failed = true;
       if ((e as { install?: boolean }).install) missingEngine = true;
@@ -647,13 +662,14 @@ async function cmdVerify(a: Args, io: Io): Promise<number> {
   }
   const benches = picked.flatMap((c) => cellPerTestbench(c).filter((t) => (!want || t.name === want) && t.cell.specs?.measurements.length).map((t) => ({ ...t, several: listTestbenches(c).length > 1 })));
   if (!benches.length) throw new UsageError("No cell has measurements to verify. Add specs in the Specs panel first.");
-  const results: { cell: string; testbench: string; engine: SimulatorEngine; verdict: string; tone: string; runs: number; yield: number; rows: unknown[] }[] = [];
+  const results: { cell: string; testbench: string; engine: SimulatorEngine; verdict: string; tone: string; runs: number; yield: number; rows: unknown[]; viewConfig?: Record<string, string>; notes?: string[] }[] = [];
   let failing = false;
   let missingEngine = false;
   for (const { cell, name: tbName, several } of benches) {
     const cellEngine: SimulatorEngine = flagEngine ?? cell.sim.engine ?? "ngspice";
     const effectiveCell = flagEngine ? { ...cell, sim: { ...cell.sim, engine: flagEngine } } : cell;
     const ms = effectiveCell.specs!.measurements;
+    const views = viewConfigNotes(effectiveCell, env);
     const matrix = planMatrix(effectiveCell, env);
     const runs: RunResult[] = [];
     for (const r of matrix) {
@@ -674,9 +690,10 @@ async function cmdVerify(a: Args, io: Io): Promise<number> {
       const m = ms.find((x) => x.id === row.id)!;
       return { id: row.id, name: m.name, unit: unitOf(m), min: row.min, typ: row.typ, max: row.max, limits: { min: m.min, max: m.max }, status: row.status, passed: row.passed, failed: row.failed, worst: row.worst?.label ?? null, cpk: row.cpk };
     });
-    results.push({ cell: cell.name, testbench: tbName, engine: cellEngine, verdict: s.verdict, tone: s.tone, runs: runs.length, yield: yieldPct, rows });
+    results.push({ cell: cell.name, testbench: tbName, engine: cellEngine, verdict: s.verdict, tone: s.tone, runs: runs.length, yield: yieldPct, rows, ...(effectiveCell.viewConfig ? { viewConfig: effectiveCell.viewConfig } : {}), ...(views.length ? { notes: views } : {}) });
     if (!a.flags.json) {
       io.out.push(`${cell.name}${several ? ` [${tbName}]` : ""}: ${s.verdict}`);
+      for (const n of views) io.out.push(`  note: ${n}`);
       io.out.push(`  ${"spec".padEnd(24)} ${"min".padStart(11)} ${"typ".padStart(11)} ${"max".padStart(11)} ${"limits".padStart(18)} ${"Cpk".padStart(6)}  status`);
       for (const r of rows) {
         const f = (v: number | null) => (v === null ? "—" : formatValue(v, r.unit, 3)).padStart(11);

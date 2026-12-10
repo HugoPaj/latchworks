@@ -8,6 +8,7 @@ import { tianLoopGain } from "../../../core/stability.ts";
 import { backend, type PlotData } from "../bridge.ts";
 import { powerSweepPort, secondSweep, simEngine, simProblems, sweepChoices, sweepValues, type SimulatorId } from "../../../core/model/analyses.ts";
 import { toCircuit } from "../../../core/model/circuit.ts";
+import { configuredForRun } from "../../../core/model/view-config.ts";
 import { column, fetchColumns, imagColumn, plotKind, resultIds } from "./results.ts";
 import { LOAD_PULL_TARGET, gammaLabel, loadPullGammas, supplyProbes, withLoadGamma, type SupplyProbe } from "../../../core/rf-loadpull.ts";
 import { phaseNoiseColumns, phaseNoiseFromRun, phaseNoisePlot, type PhaseNoiseSettings, type TransientPhaseNoise } from "../../../core/rf-phase-noise.ts";
@@ -109,7 +110,10 @@ const unitText = (u: string) => (u === "um" ? "µm" : u);
  * The netlists to run for a cell. Throws an Error with a plain-language message when the
  * settings or the drawing cannot be simulated.
  */
-export function planRuns(cell: Cell, env: Env, opts: RunOptions): Plan {
+export function planRuns(drawnCell: Cell, drawnEnv: Env, opts: RunOptions): Plan {
+  // The blocks simulated with the views the testbench's view configuration chooses (the
+  // schematic as drawn when it sets none): the app, the specs and the CLI run the same netlist.
+  const { cell, env } = configuredForRun(drawnCell, drawnEnv);
   const sim = opts.sim ?? cell.sim;
   const engine: SimulatorId = opts.engine ?? simEngine(sim);
   // The settings are checked against the engine that will run them (harmonic balance needs one that has it).

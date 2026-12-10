@@ -5,6 +5,7 @@ import { commands, formatShortcut } from "../shortcuts.ts";
 import { buildNetlist } from "../../../core/netlist.ts";
 import { parseSpiceSubckts } from "../../../core/subckt.ts";
 import { toCircuit } from "../../../core/model/circuit.ts";
+import { configuredForRun } from "../../../core/model/view-config.ts";
 import { uid, type ExternalSubckt } from "../../../core/model/types.ts";
 import { importXschem } from "../../../core/model/xschem.ts";
 import { STARTER_TEMPLATES } from "../../../core/model/templates.ts";
@@ -25,6 +26,7 @@ const RfMatchBody = lazyNamed(() => import("./RfMatchPanel.tsx"), "RfMatchBody")
 const PdkToolsBody = lazyNamed(() => import("./PdkToolsModal.tsx"), "PdkToolsBody");
 const SimSetupBody = lazyNamed(() => import("./SimSetup.tsx"), "SimSetupBody");
 const SymbolEditorBody = lazyNamed(() => import("./SymbolEditor.tsx"), "SymbolEditorBody");
+const CellViewEditorBody = lazyNamed(() => import("./CellViewEditor.tsx"), "CellViewEditorBody");
 const TapeoutModalBody = lazyNamed(() => import("./TapeoutModal.tsx"), "TapeoutModalBody");
 const VerificationToolsBody = lazyNamed(() => import("./VerificationToolsModal.tsx"), "VerificationToolsBody");
 const AgentConnectBody = lazyNamed(() => import("./AgentConnectModal.tsx"), "AgentConnectBody");
@@ -243,7 +245,8 @@ function Netlist() {
   let text = "";
   let problem = "";
   try {
-    text = buildNetlist(toCircuit(d.cell, d.env).circuit, d.env.pdk, { corner: project.corner });
+    const run = configuredForRun(d.cell, d.env);
+    text = buildNetlist(toCircuit(run.cell, run.env).circuit, d.env.pdk, { corner: project.corner });
   } catch (e) {
     problem = (e as Error).message;
   }
@@ -293,6 +296,17 @@ function SymbolEditorModal() {
     <Shell title={`Symbol for “${d.cell.name}”`} wide floating windowName="lw-symbol">
       <Lazy><SymbolEditorBody /></Lazy>
     </Shell>
+  );
+}
+
+function CellViewEditorModal() {
+  useApp((s) => s.project);
+  const d = derived();
+  if (!d) return null;
+  return (
+    <Dialog title={`Views of “${d.cell.name}”`} wide floating windowName="lw-cell-views" onClose={() => useApp.setState({ modal: null, viewEditor: null })}>
+      <Lazy><CellViewEditorBody /></Lazy>
+    </Dialog>
   );
 }
 
@@ -416,6 +430,7 @@ export function Modals() {
   if (modal === "netlist") return <Netlist />;
   if (modal === "share") return <Suspense fallback={null}><ShareDialog /></Suspense>;
   if (modal === "symbol") return <SymbolEditorModal />;
+  if (modal === "cell-view") return <CellViewEditorModal />;
   if (modal === "import-xschem") return <ImportXschemModal />;
   if (modal === "import-subckt") return <ImportSubcktModal />;
   if (modal === "gmid") return <Shell title="gm/ID sizing" wide floating windowName="lw-gmid"><Lazy><GmidAssistantBody /></Lazy></Shell>;

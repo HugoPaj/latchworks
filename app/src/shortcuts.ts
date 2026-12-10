@@ -5,6 +5,7 @@ import { DEFAULT_VERILOG, DEVICE_LETTER } from "../../core/model/symbols.ts";
 import { backend } from "./bridge.ts";
 import { buildNetlist } from "../../core/netlist.ts";
 import { toCircuit } from "../../core/model/circuit.ts";
+import { configuredForRun } from "../../core/model/view-config.ts";
 import { exportXschem, xschemAnalyses, xschemSkipped } from "../../core/model/xschem.ts";
 import { schematicPrintHtml, schematicSvgFile } from "./model/schematic-export.ts";
 import { setupOpen, type SetupTab } from "../../core/model/analyses.ts";
@@ -198,7 +199,8 @@ export async function exportSpice() {
   const d = derived(s);
   if (!d || !s.project) return;
   try {
-    const netlist = buildNetlist(toCircuit(d.cell, d.env).circuit, d.env.pdk, { corner: s.project.corner });
+    const run = configuredForRun(d.cell, d.env);
+    const netlist = buildNetlist(toCircuit(run.cell, run.env).circuit, d.env.pdk, { corner: s.project.corner });
     const note = `* Exported by Latchworks. "{models}" stands for the folder holding the ${d.env.pdk.manifest.name} model files.\n`;
     if (await (await backend()).saveFile(`${d.cell.name}.spice`, note + netlist, s.dir ?? undefined)) actions.toast("SPICE netlist exported.");
   } catch (e) {
@@ -344,9 +346,10 @@ export const commands: Command[] = [
   { id: "pwrpin", group: "Place", label: "Power pin (explicit supply)", short: "Power pin", icon: "vdd", hint: "An explicit supply port for multi-domain blocks (AVDD/DVDD)", run: () => placeKind("pwrpin") },
   { id: "gndpin", group: "Place", label: "Ground pin (explicit return)", short: "Ground pin", icon: "gnd", hint: "An explicit ground port for isolated blocks (AVSS/DVSS)", run: () => placeKind("gndpin") },
   { id: "noconn", group: "Place", label: "No-connect marker (×)", short: "No-Conn", icon: "trash", hint: "Mark an unused pin as intentionally open", run: () => placeKind("noconn") },
-  { id: "edit-symbol", group: "Place", label: "Edit block symbol / views", short: "Symbol", icon: "block", hint: "Customize the schematic symbol and behavioral / PEX views for this cell", run: () => useApp.setState({ modal: "symbol" }) },
+  { id: "edit-symbol", group: "Place", label: "Edit block symbol", short: "Symbol", icon: "block", hint: "Customize the schematic symbol of this cell: preset, pin sides and positions", run: () => useApp.setState({ modal: "symbol" }) },
+  { id: "cell-views", group: "Place", label: "Edit cell views", short: "Views", icon: "verilog", hint: "Behavioural Verilog, SPICE .subckt and extracted PEX views of this cell", run: () => useApp.setState({ modal: "cell-view", viewEditor: null }) },
   { id: "templates", group: "Place", label: "Starter circuit library", short: "Templates", icon: "schematic", hint: "Insert a ready-to-simulate op-amp, VCO, comparator, LDO, bandgap or LNA", run: () => useApp.setState({ modal: "templates" }) },
-  { id: "new-cell", group: "Place", label: "New schematic", short: "New sheet", icon: "sheet", hint: "Add a schematic to this project", run: () => useApp.setState({ modal: "new-cell" }) },
+  { id: "new-cell", group: "Place", label: "New cell", short: "New cell", icon: "sheet", hint: "Add a cell to this project: a schematic, a layout, a Verilog model or a SPICE .subckt", run: () => useApp.setState({ modal: "new-cell" }) },
 
   { id: "select", group: "Edit", label: "Select and move", short: "Select", icon: "select", hint: "Click to select, drag to move; drag right to select inside, left to select touching; Ctrl+click a net, Alt+click to plot", run: () => actions.setTool({ type: "select" }) },
   { id: "undo", group: "Edit", label: "Undo", short: "Undo", icon: "undoBig", hint: "Undo the last change", keys: "Ctrl+Z", match: ctrl("z"), run: actions.undo },

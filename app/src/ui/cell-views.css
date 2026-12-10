@@ -1,0 +1,46 @@
+/* Cells and their views: the Browser's compact view tags and the view editor (ui/CellViewEditor.tsx). */
+
+/* A collapsed cell's views at a glance: small tags after its name. */
+.cell-tags { display: inline-flex; gap: 3px; flex: none; align-self: center; }
+.cell-tag { font-size: 9.5px; font-weight: 600; letter-spacing: 0.02em; line-height: 15px; padding: 0 4px; border-radius: 4px; color: var(--ink-dim); background: var(--shell); border: 1px solid var(--line); }
+.tree-row.on .cell-tag { color: var(--ink); }
+.cell-default { font-size: 10px; color: var(--ink-faint); }
+
+/* "Add view…" row under a cell: keep the plus icon subtle light grey to match the label. */
+.tree-row .tree-main[data-add-view] .ico { color: var(--ink-faint); opacity: 0.8; }
+.tree-row:hover .tree-main[data-add-view] .ico,
+.tree-row:hover .tree-main[data-add-view] .tree-detail { color: var(--ink-dim); opacity: 1; }
+
+/* The view editor: views listed left, the open one right. */
+.cv-editor { display: grid; grid-template-columns: 180px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; gap: 12px; min-height: 420px; }
+.cv-list { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.cv-item { display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 8px; border-radius: 7px; text-align: left; color: var(--ink); }
+.cv-item .ico { color: var(--ink-dim); flex: none; }
+.cv-item:hover { background: var(--hover); }
+.cv-item.on { background: var(--accent-soft); }
+.cv-item-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cv-tag { font-size: 9.5px; font-weight: 600; color: var(--ink-faint); }
+.cv-add { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.cv-main { display: flex; flex-direction: column; gap: 8px; min-width: 0; min-height: 0; }
+.cv-head { display: flex; align-items: center; gap: 8px; }
+.cv-name { width: 180px; height: 28px; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--field); color: var(--ink); font-weight: 550; }
+.cv-name:focus { border-color: var(--accent); outline: none; }
+.cv-kind { font-size: 12px; color: var(--ink-dim); white-space: nowrap; }
+.cv-head-end { margin-left: auto; display: flex; align-items: center; gap: 4px; }
+.cv-sync, .cv-note { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 12px; }
+.cv-sync.ok { color: var(--good); }
+.cv-sync.warn { color: var(--warn); }
+.cv-note { color: var(--ink-dim); }
+.cv-code { flex: 1; min-height: 300px; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--sheet); }
+.cv-code > * { flex: 1; min-height: 0; }
+.cv-spice { width: 100%; resize: none; border: 0; padding: 10px 12px; background: transparent; color: var(--ink); font-family: var(--mono); font-size: 12px; line-height: 1.55; tab-size: 4; white-space: pre; outline: none; }
+.cv-spice[readonly] { color: var(--ink-dim); }
+.cv-empty { display: grid; place-content: center; gap: 10px; flex: 1; text-align: center; color: var(--ink-dim); }
+.cv-foot { grid-column: 1 / -1; }
+
+/* Symbol editor: arrangements and the port line. */
+.sym-sync { display: flex; align-items: center; gap: 6px; margin: 8px 0 0; font-size: 12px; color: var(--ink-dim); }
+.sym-sync.warn { color: var(--warn); }
+.sym-pin-sides { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 8px; font-size: 12px; }
+.sym-pin-side { display: inline-flex; align-items: center; gap: 4px; }
+.sym-pin-side select { height: 24px; font-size: 12px; }

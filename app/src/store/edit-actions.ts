@@ -5,6 +5,10 @@
 import type { LayoutCell } from "../../../core/layout.ts";
 import * as ops from "../../../core/model/edit.ts";
 import { alignParts, createBlockFromSelection, distributeParts, replacePart, type AlignEdge, type ReplaceTarget } from "../../../core/model/edit-arrange.ts";
+import { emptyCell } from "../../../core/tcl-magic.ts";
+import { freeViewId, starterSpice, starterVerilog } from "../../../core/model/cell-views.ts";
+import { cellPorts } from "../../../core/model/symbols.ts";
+import { choiceOf, type ViewChoice, type ViewConfig } from "../../../core/model/view-config.ts";
 import { defaultSim, uid, type Cell, type CellView, type CustomSymbol, type ExternalSubckt, type Part, type Project } from "../../../core/model/types.ts";
 import { get, openWaveKey, set, type State, type Tool } from "./state.ts";
 import { tracesOnSwitch, waveViewKey } from "../model/wave-view-store.ts";
@@ -316,6 +320,104 @@ export const editActions = {
     actions.edit((c) => ({ ...c, views: views.length ? views : undefined }), "cell-views");
   },
 
+  /** Adds or replaces (by id) one view of the open cell. */
+  saveCellView(view: CellView) {
+    actions.edit((c) => {
+      const list = c.views ?? [];
+      return { ...c, views: list.some((v) => v.id === view.id) ? list.map((v) => (v.id === view.id ? view : v)) : [...list, view] };
+    }, `cell-view:${view.id}`);
+  },
+
+  /** Removes one view of the open cell; blocks set to it go back to the cell's default, and view configurations that chose it forget it. */
+  removeCellView(viewId: string) {
+    const id = get().cellId;
+    let nextEditorView: string | null = null;
+    actions.editProject((p) => {
+      const target = p.cells.find((c) => c.id === id);
+      const removed = target?.views?.find((v) => v.id === viewId);
+      const remaining = (target?.views ?? []).filter((v) => v.id !== viewId);
+      nextEditorView = remaining[0]?.id ?? null;
+      // Match the view's own id, its named choice (e.g. "extracted-builtin" for "extracted"), and
+      // legacy "behavioral" when the last behavioural view on this cell is removed.
+      const dropChoices = new Set<string>([viewId]);
+      if (removed) dropChoices.add(choiceOf(removed));
+      if (removed?.kind === "behavioral" && !remaining.some((v) => v.kind === "behavioral")) dropChoices.add("behavioral");
+      const cleanCfg = (cell: Cell, cfg: ViewConfig | undefined): ViewConfig | undefined => {
+        if (!cfg) return undefined;
+        let changed = false;
+        const kept: ViewConfig = {};
+        for (const [k, v] of Object.entries(cfg)) {
+          const targetsRemoved =
+            k === `cell:${id}` ||
+            (k.startsWith("inst:") && cell.parts.some((q) => q.kind === "block" && q.cell === id && q.name === k.slice(5)));
+          if (targetsRemoved && dropChoices.has(v)) changed = true;
+          else kept[k] = v;
+        }
+        return changed ? (Object.keys(kept).length ? kept : undefined) : cfg;
+      };
+      return {
+        ...p,
+        cells: p.cells.map((c) => {
+          let next = c;
+          if (c.id === id) {
+            next = { ...c, views: remaining.length ? remaining : undefined };
+          }
+          if (next.parts.some((q) => q.kind === "block" && q.cell === id && q.view === viewId)) {
+            next = { ...next, parts: next.parts.map((q) => (q.kind === "block" && q.cell === id && q.view === viewId ? (({ view: _v, ...rest }) => rest)(q) : q)) };
+          }
+          const cleaned = cleanCfg(next, next.viewConfig);
+          if (cleaned !== next.viewConfig) next = withViewConfig(next, cleaned);
+          if (next.testbenches?.length) {
+            let tbChanged = false;
+            const tbs = next.testbenches.map((tb) => {
+              const ctb = cleanCfg(next, tb.viewConfig);
+              if (ctb === tb.viewConfig) return tb;
+              tbChanged = true;
+              const { viewConfig: _old, ...rest } = tb;
+              return ctb ? { ...rest, viewConfig: ctb } : rest;
+            });
+            if (tbChanged) next = { ...next, testbenches: tbs };
+          }
+          return next;
+        }),
+      };
+    });
+    if (get().viewEditor === viewId) set({ viewEditor: nextEditorView });
+  },
+
+  /** Opens a cell's view in the view editor (opening the cell first). */
+  openCellView(cellId: string, viewId: string) {
+    if (get().cellId !== cellId) actions.openCell(cellId);
+    set({ viewEditor: viewId, modal: "cell-view" });
+  },
+
+  /** Adds a behavioural or SPICE view to the open cell with its ports filled in, and opens it in the view editor. */
+  addCellView(kind: "behavioral" | "spice"): string | null {
+    const cell = currentCell();
+    if (!cell) return null;
+    const ports = cellPorts(cell);
+    const id = freeViewId(cell, kind === "behavioral" ? "behavioral" : "spice");
+    const view: CellView = kind === "behavioral" ? { id, name: id === "behavioral" ? "Behavioural" : id, kind, code: starterVerilog(cell.name, ports) } : { id, name: id === "spice" ? "SPICE" : id, kind, code: starterSpice(cell.name, ports) };
+    actions.saveCellView(view);
+    set({ viewEditor: id, modal: "cell-view" });
+    return id;
+  },
+
+  /** The open cell's (active testbench's) view configuration; an empty one is removed. */
+  setViewConfig(config: ViewConfig | undefined) {
+    actions.edit((c) => withViewConfig(c, config));
+  },
+
+  /** Sets (or clears, with null) one entry of the open cell's view configuration. */
+  setViewChoice(key: string, choice: ViewChoice | null) {
+    const cell = currentCell();
+    if (!cell) return;
+    const next: ViewConfig = { ...(cell.viewConfig ?? {}) };
+    if (choice) next[key] = choice;
+    else delete next[key];
+    actions.setViewConfig(next);
+  },
+
   importLibraries(libs: ExternalSubckt[]) {
     if (!libs.length) return;
     actions.editProject((p) => {
@@ -367,14 +469,29 @@ export const editActions = {
     requestPlotSignal(vec ?? `v(${hierarchicalNetName([], netName)})`);
   },
 
-  addCell(name: string) {
+  /**
+   * Adds a cell and opens it: a blank schematic, or a cell that starts from another view (an
+   * empty layout, a Verilog model or a SPICE .subckt), opened where that view is edited.
+   */
+  addCell(name: string, start: CellStart = "schematic") {
     const clean = name.trim().replace(/[^A-Za-z0-9_-]+/g, "_");
     const project = get().project;
     if (!project || !clean) return;
-    if (project.cells.some((c) => c.name.toLowerCase() === clean.toLowerCase())) throw new Error(`There is already a schematic called "${clean}".`);
-    const cell: Cell = { id: uid("c"), name: clean, parts: [], wires: [], sim: defaultSim() };
+    if (project.cells.some((c) => c.name.toLowerCase() === clean.toLowerCase())) throw new Error(`There is already a cell called "${clean}".`);
+    let cell: Cell = { id: uid("c"), name: clean, parts: [], wires: [], sim: defaultSim() };
+    if (start === "layout") {
+      const pdk = derived()?.env.pdk;
+      if (!pdk) throw new Error("Open a project with a PDK first, then add a layout cell.");
+      cell = { ...cell, layout: emptyCell(clean, pdk) };
+    } else if (start === "behavioral") {
+      cell = { ...cell, views: [{ id: "behavioral", name: "Behavioural", kind: "behavioral", code: starterVerilog(clean, []) }] };
+    } else if (start === "spice") {
+      cell = { ...cell, views: [{ id: "spice", name: "SPICE", kind: "spice", code: starterSpice(clean, []) }] };
+    }
     actions.editProject((p) => ({ ...p, cells: [...p.cells, cell] }));
     actions.openCell(cell.id);
+    if (start === "layout") actions.setWorkspace("layout");
+    else if (start !== "schematic") actions.openCellView(cell.id, cell.views![0].id);
   },
 
   renameCell(id: string, name: string) {
@@ -388,7 +505,7 @@ export const editActions = {
     const project = get().project;
     const src = project?.cells.find((c) => c.id === id);
     if (!project || !src || !clean) return;
-    if (project.cells.some((c) => c.name.toLowerCase() === clean.toLowerCase())) throw new Error(`There is already a schematic called "${clean}".`);
+    if (project.cells.some((c) => c.name.toLowerCase() === clean.toLowerCase())) throw new Error(`There is already a cell called "${clean}".`);
     const copy: Cell = { ...structuredClone(src), id: uid("c"), name: clean };
     if (copy.layout) copy.layout = { ...copy.layout, name: clean };
     actions.editProject((p) => ({ ...p, cells: [...p.cells, copy] }));
@@ -399,7 +516,7 @@ export const editActions = {
     const project = get().project;
     if (!project || project.cells.length < 2) return;
     const used = project.cells.find((c) => c.id !== id && c.parts.some((p) => p.cell === id));
-    if (used) return actions.toast(`"${used.name}" uses this schematic as a block. Remove it there first.`);
+    if (used) return actions.toast(`"${used.name}" uses this cell as a block. Remove it there first.`);
     actions.editProject((p) => ({ ...p, cells: p.cells.filter((c) => c.id !== id) }));
     if (get().cellId === id) actions.openCell(get().project!.cells[0].id);
   },
@@ -447,4 +564,13 @@ function registerHierProbe(netName: string): string | null {
   );
   actions.toast(`Probing hierarchical net ${hierNet.toUpperCase()} (re-simulate top cell if not yet saved).`);
   return `v(${hierNet})`;
+}
+
+/** What a new cell starts from. */
+export type CellStart = "schematic" | "layout" | "behavioral" | "spice";
+
+/** The cell with `config` as its view configuration; an empty one is left out. */
+function withViewConfig(cell: Cell, config: ViewConfig | undefined): Cell {
+  const { viewConfig: _old, ...rest } = cell;
+  return config && Object.keys(config).length ? { ...rest, viewConfig: config } : rest;
 }

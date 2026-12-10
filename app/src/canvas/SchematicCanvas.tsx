@@ -19,7 +19,7 @@ import {
 import { useCrossProbe } from "../model/use-crossprobe.ts";
 import { addWires, copySelection, moveSelection, moveWireEndpoint, paste as pasteClip, splitWireUnderPart, updatePart, type Clip } from "../../../core/model/edit.ts";
 import { partBox, partPins, sideLabels, toWorld as partToWorld, type Box, type Env } from "../../../core/model/symbols.ts";
-import { drawPart, type Colors } from "../model/symbols-draw.ts";
+import { drawPart, type Colors, type DrawEnv } from "../model/symbols-draw.ts";
 import { isElectrical, snap, type Cell, type Part, type Wire } from "../../../core/model/types.ts";
 import { actions, derived, simData, useApp } from "../store.ts";
 import { traceColor } from "../ui/colors.ts";
@@ -1004,6 +1004,8 @@ export function SchematicCanvas() {
       // Parts. A selected one is drawn in the selection colour inside a hairline frame; one
       // picked in another view (layout, waveforms) gets the same frame in the probe colour.
       const hair = 1 / v.zoom;
+      // Blocks show the view the open testbench's view configuration gives them.
+      const drawEnv: DrawEnv = cell.viewConfig ? { ...env, viewConfig: cell.viewConfig } : env;
       for (const part of cell.parts) {
         const b = boxOf(part, env);
         if (!inView(b.x1, b.y1, b.x2, b.y2)) continue;
@@ -1018,7 +1020,7 @@ export function SchematicCanvas() {
           ctx.setLineDash([]);
         }
         const netLit = !!hotNetParts && (part.kind === "label" || part.kind === "pin") && hotNetParts.has(part.id);
-        drawPart(ctx, part, env, colors, selected || cpHit ? colors.select : netLit ? colors.marker : colors.ink, part.kind === "pin" && hasWireAt(cell, partToWorld(part, part.dir === "out" ? 17 : -17, 0)), labelPlaces.get(part)?.at);
+        drawPart(ctx, part, drawEnv, colors, selected || cpHit ? colors.select : netLit ? colors.marker : colors.ink, part.kind === "pin" && hasWireAt(cell, partToWorld(part, part.dir === "out" ? 17 : -17, 0)), labelPlaces.get(part)?.at);
       }
 
       // Probe markers: a dot in the trace colour on each plotted net.

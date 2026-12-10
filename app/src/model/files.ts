@@ -45,6 +45,8 @@ function cellJson(view: Cell): string {
     `  "name": ${JSON.stringify(cell.name)},`,
     ...(cell.sim ? [`  "sim": ${JSON.stringify(cell.sim)},`] : []),
     ...(cell.specs ? [`  "specs": ${JSON.stringify(cell.specs)},`] : []),
+    // The one testbench's view configuration (several testbenches keep theirs in "testbenches"); left out when empty.
+    ...(cell.viewConfig && Object.keys(cell.viewConfig).length ? [`  "viewConfig": ${JSON.stringify(cell.viewConfig)},`] : []),
     ...(cell.params && Object.keys(cell.params).length ? [`  "params": ${JSON.stringify(cell.params)},`] : []),
     ...(cell.symbol ? [`  "symbol": ${JSON.stringify(cell.symbol)},`] : []),
     ...(cell.views?.length ? [`  "views": ${JSON.stringify(cell.views)},`] : []),

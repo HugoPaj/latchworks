@@ -4,6 +4,8 @@
 import { eng } from "../../../core/format.ts";
 import { BLOCK_HALF_W, blockLayout, extSubcktLayout, hasRole, sideLabels, SPARAM_PIN_X, sparamLayout, supplyNetName, toWorld, verilogLayout, type Env, type LabelSpots } from "../../../core/model/symbols.ts";
 import type { Part } from "../../../core/model/types.ts";
+import { VIEW_KIND_TAG } from "../../../core/model/cell-views.ts";
+import { effectiveBlockView, type ViewConfig } from "../../../core/model/view-config.ts";
 
 export interface Colors {
   ink: string;
@@ -51,6 +53,24 @@ function text(c: C2D, part: Part, lx: number, ly: number, s: string, color: stri
  * `nameAbove` draws a pin as its name alone, above the wire, like a wire name; the canvas
  * asks for that when a wire runs through the place where the flag and name would be.
  */
+/** The environment a schematic is drawn in: with the open testbench's view configuration, block badges show the configured view. */
+export type DrawEnv = Env & { viewConfig?: ViewConfig };
+
+/** A small filled tag centred on a point ("RTL", "PEX", "SPICE"), upright. */
+function badge(c: C2D, at: { x: number; y: number }, label: string, col: Colors) {
+  c.font = "700 7.5px Inter, system-ui, sans-serif";
+  const w = Math.ceil(c.measureText(label).width) + 8;
+  const h = 11;
+  c.beginPath();
+  c.roundRect(at.x - w / 2, at.y - h / 2, w, h, 3);
+  c.fillStyle = col.accent;
+  c.fill();
+  c.fillStyle = col.bg;
+  c.textAlign = "center";
+  c.textBaseline = "middle";
+  c.fillText(label, at.x, at.y + 0.5);
+}
+
 export function drawPart(c: C2D, part: Part, env: Env, col: Colors, ink = col.ink, nameAbove = false, labels?: LabelSpots) {
   c.save();
   c.translate(part.x, part.y);
@@ -658,9 +678,10 @@ export function drawPart(c: C2D, part: Part, env: Env, col: Colors, ink = col.in
     case "block": {
       const cell = env.project.cells.find((x) => x.id === part.cell);
       const { pins, halfW, halfH, custom } = blockLayout(cell);
-      const view = part.view && part.view !== "schematic" ? cell?.views?.find((v) => v.id === part.view) : undefined;
-      const tag = view ? ` [${view.kind === "extracted" ? "PEX" : view.kind === "behavioral" ? "RTL" : view.name}]` : "";
-      text(c, part, 0, -halfH - 9, `${part.name}  ${cell?.name ?? "missing block"}${tag}`, ink, 10, "500");
+      text(c, part, 0, -halfH - 9, `${part.name}  ${cell?.name ?? "missing block"}`, ink, 10, "500");
+      // The view it is simulated with, when not its schematic (its own View, or the testbench's view configuration).
+      const view = cell ? effectiveBlockView(part, cell, (env as DrawEnv).viewConfig) : null;
+      if (view) badge(c, toWorld(part, halfW, -halfH), VIEW_KIND_TAG[view.kind], col);
       if (!custom) {
         for (const p of pins) {
           if (Math.abs(p.y) > halfH) {

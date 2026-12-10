@@ -94,7 +94,7 @@ test("Ctrl+X copies the selection and removes it in one undo step", async () => 
   assert.ok(useApp.getState().project!.cells[0].parts.some((p) => p.id === "r1"), "undo restores the cut part");
 });
 
-test("Duplicate schematic copies a cell under a free name and refuses a taken one", async () => {
+test("Duplicate cell copies a cell under a free name and refuses a taken one", async () => {
   const { useApp, actions } = await import("../src/store.ts");
   useApp.setState({ project: sample(), dir: null, cellId: "c1", hierarchyStack: [], clip: null, past: [], future: [] });
   actions.duplicateCell("c1", "top copy");
@@ -104,7 +104,7 @@ test("Duplicate schematic copies a cell under a free name and refuses a taken on
   assert.notEqual(copy!.id, "c1");
   assert.equal(copy!.parts.length, 2);
   assert.equal(s.cellId, copy!.id, "the copy is opened");
-  assert.throws(() => actions.duplicateCell("c1", "AMP"), /already a schematic called "AMP"/);
+  assert.throws(() => actions.duplicateCell("c1", "AMP"), /already a cell called "AMP"/);
 });
 
 test("placing a two-pin part on a wire puts it in series, and pasting at a point centres the clipboard there", async () => {

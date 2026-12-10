@@ -176,6 +176,7 @@ const cellDesignSame = (a: Cell, b: Cell): boolean =>
     a.params === b.params &&
     a.symbol === b.symbol &&
     a.views === b.views &&
+    a.viewConfig === b.viewConfig &&
     a.testbenches === b.testbenches);
 
 /** False when only what a simulation does not read changed (review comments, layout): no re-run, results stay fresh. */

@@ -6,14 +6,19 @@
 // one is refreshed from `sim` / `specs` whenever it is read). Which one is active is the
 // user's own view state: it is not saved and not shared.
 //
+// Each testbench also keeps its view configuration (`viewConfig`: which view each block is
+// simulated with), projected onto `cell.viewConfig` for the active one like `sim` / `specs`;
+// it is left out wherever it sets nothing, so cells without one save exactly as before.
+//
 // Saved (files and the live-session document, `savedCell`): a cell with one testbench called
-// "default" is exactly as before testbenches existed (`sim`, `specs`); otherwise every
+// "default" is exactly as before testbenches existed (`sim`, `specs`, `viewConfig`); otherwise every
 // testbench is in `testbenches`, in a fixed order, and there is no top-level `sim` / `specs`.
 // A cell from before testbenches has one, called "default".
 //
 // Pure: used by the editor, the files layer, the shared document, the CLI and the MCP server.
 
 import type { Cell, Measurement, Project, SimSettings, SpecSettings, Testbench } from "../../../core/model/types.ts";
+import { isEmptyViewConfig, sanitizeViewConfig } from "../../../core/model/view-config.ts";
 
 export type { Testbench };
 
@@ -25,7 +30,7 @@ export const activeTestbench = (cell: Pick<Cell, "testbench">) => cell.testbench
 /** Every testbench of the cell in its fixed order, the active one with its current settings. */
 export function listTestbenches(cell: Cell): Testbench[] {
   const active = activeTestbench(cell);
-  const current: Testbench = { name: active, sim: cell.sim, ...(cell.specs ? { specs: cell.specs } : {}) };
+  const current: Testbench = { name: active, sim: cell.sim, ...(cell.specs ? { specs: cell.specs } : {}), ...(isEmptyViewConfig(cell.viewConfig) ? {} : { viewConfig: cell.viewConfig }) };
   const list = cell.testbenches ?? [];
   // A list without the active one (as kept before the order was fixed): the active one first.
   if (!list.some((t) => t.name === active)) return [current, ...list];
@@ -34,26 +39,26 @@ export function listTestbenches(cell: Cell): Testbench[] {
 
 /** The cell viewed with `active` (or the first) as the testbench being worked on. */
 function viewOf<C extends Omit<Cell, "sim">>(cell: C, list: Testbench[], active?: string): Cell {
-  const { testbench: _a, testbenches: _l, specs: _s, sim: _m, ...rest } = cell as C & { sim?: SimSettings };
+  const { testbench: _a, testbenches: _l, specs: _s, sim: _m, viewConfig: _v, ...rest } = cell as C & { sim?: SimSettings; viewConfig?: Cell["viewConfig"] };
   const tb = list.find((t) => t.name === active) ?? list[0];
-  const out = { ...rest, sim: tb.sim, ...(tb.specs ? { specs: tb.specs } : {}) } as Cell;
+  const out = { ...rest, sim: tb.sim, ...(tb.specs ? { specs: tb.specs } : {}), ...(isEmptyViewConfig(tb.viewConfig) ? {} : { viewConfig: tb.viewConfig }) } as Cell;
   if (list.length === 1 && tb.name === DEFAULT_TESTBENCH) return out;
   return { ...out, testbench: tb.name, testbenches: list };
 }
 
 /** A cell as files and the shared document hold it: no active testbench (see the top of this file). */
-export type SavedCell = Omit<Cell, "sim" | "specs" | "testbench"> & { sim?: SimSettings; specs?: SpecSettings };
+export type SavedCell = Omit<Cell, "sim" | "specs" | "testbench" | "viewConfig"> & { sim?: SimSettings; specs?: SpecSettings; viewConfig?: Cell["viewConfig"] };
 
 const saved = new WeakMap<Cell, SavedCell>();
 
 /** The cell as it is saved and shared (the same object for the same cell). */
 export function savedCell(cell: Cell): SavedCell {
-  if (cell.testbench === undefined && cell.testbenches === undefined) return cell;
+  if (cell.testbench === undefined && cell.testbenches === undefined && (cell.viewConfig === undefined || !isEmptyViewConfig(cell.viewConfig))) return cell;
   let out = saved.get(cell);
   if (!out) {
     const all = listTestbenches(cell);
-    const { testbench: _a, testbenches: _l, sim, specs, ...rest } = cell;
-    out = all.length === 1 && all[0].name === DEFAULT_TESTBENCH ? { ...rest, sim, ...(specs ? { specs } : {}) } : { ...rest, testbenches: all };
+    const { testbench: _a, testbenches: _l, sim, specs, viewConfig, ...rest } = cell;
+    out = all.length === 1 && all[0].name === DEFAULT_TESTBENCH ? { ...rest, sim, ...(specs ? { specs } : {}), ...(isEmptyViewConfig(viewConfig) ? {} : { viewConfig }) } : { ...rest, testbenches: all };
     saved.set(cell, out);
   }
   return out;
@@ -100,11 +105,12 @@ export function switchTestbench(cell: Cell, name: string): Cell {
   return viewOf(cell, all, name);
 }
 
-/** Adds a testbench at the end (a copy of the active one's analyses and conditions, without its specs unless `copySpecs`) and makes it active. */
+/** Adds a testbench at the end (a copy of the active one's analyses, conditions and view configuration, without its specs unless `copySpecs`) and makes it active. */
 export function addTestbench(cell: Cell, name: string, opts: { copySpecs?: boolean } = {}): Cell {
   const n = checkName(cell, name);
   const specs: SpecSettings | undefined = cell.specs ? { matrix: structuredClone(cell.specs.matrix), measurements: opts.copySpecs ? structuredClone(cell.specs.measurements) : [] } : undefined;
-  return viewOf(cell, [...listTestbenches(cell), { name: n, sim: structuredClone(cell.sim), ...(specs ? { specs } : {}) }], n);
+  const viewConfig = isEmptyViewConfig(cell.viewConfig) ? {} : { viewConfig: { ...cell.viewConfig } };
+  return viewOf(cell, [...listTestbenches(cell), { name: n, sim: structuredClone(cell.sim), ...(specs ? { specs } : {}), ...viewConfig }], n);
 }
 
 export function renameTestbench(cell: Cell, from: string, to: string): Cell {
@@ -135,6 +141,7 @@ export function cellPerTestbench(cell: Cell): { name: string; cell: Cell }[] {
 export interface ReadTestbenches {
   sim: SimSettings;
   specs?: SpecSettings;
+  viewConfig?: Cell["viewConfig"];
   testbench?: string;
   testbenches?: Testbench[];
   /** Entries that could not be used, with what to do. */
@@ -148,21 +155,22 @@ export interface ReadTestbenches {
  * testbench in `sim` / `specs` named by `testbench`, the others in `testbenches`), which
  * becomes the list with that one first.
  */
-export function readTestbenches(saved: { sim?: unknown; specs?: unknown; testbench?: unknown; testbenches?: unknown }, defaults: () => SimSettings): ReadTestbenches {
+export function readTestbenches(saved: { sim?: unknown; specs?: unknown; viewConfig?: unknown; testbench?: unknown; testbenches?: unknown }, defaults: () => SimSettings): ReadTestbenches {
   const warnings: string[] = [];
   const list: Testbench[] = [];
   const seen = new Set<string>();
-  const take = (name: unknown, sim: unknown, specs: unknown) => {
+  const take = (name: unknown, sim: unknown, specs: unknown, viewConfig: unknown) => {
     if (typeof name !== "string" || !name || seen.has(name.toLowerCase())) {
       warnings.push(`its file lists a testbench without a name of its own (${JSON.stringify(name ?? null)}). Give it a unique name in the cell file, or remove that entry.`);
       return;
     }
     seen.add(name.toLowerCase());
-    list.push({ name, sim: { ...defaults(), ...((sim as object) ?? {}) }, ...(specs ? { specs: specs as SpecSettings } : {}) });
+    const config = sanitizeViewConfig(viewConfig);
+    list.push({ name, sim: { ...defaults(), ...((sim as object) ?? {}) }, ...(specs ? { specs: specs as SpecSettings } : {}), ...(config ? { viewConfig: config } : {}) });
   };
-  const listed = Array.isArray(saved.testbenches) ? (saved.testbenches as ({ name?: unknown; sim?: unknown; specs?: unknown } | null)[]) : [];
-  if (saved.sim !== undefined || !listed.length) take(typeof saved.testbench === "string" && saved.testbench ? saved.testbench : DEFAULT_TESTBENCH, saved.sim, saved.specs);
-  for (const t of listed) take(t?.name, t?.sim, t?.specs);
+  const listed = Array.isArray(saved.testbenches) ? (saved.testbenches as ({ name?: unknown; sim?: unknown; specs?: unknown; viewConfig?: unknown } | null)[]) : [];
+  if (saved.sim !== undefined || !listed.length) take(typeof saved.testbench === "string" && saved.testbench ? saved.testbench : DEFAULT_TESTBENCH, saved.sim, saved.specs, saved.viewConfig);
+  for (const t of listed) take(t?.name, t?.sim, t?.specs, t?.viewConfig);
   const { id: _i, name: _n, parts: _p, wires: _w, ...view } = viewOf({ id: "", name: "", parts: [], wires: [] }, list);
   return { ...(view as Omit<ReadTestbenches, "warnings">), warnings };
 }

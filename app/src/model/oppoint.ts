@@ -7,6 +7,7 @@ import { opLabel, opPlan, opUnit, readOp, type OpKind, type OpValues, type Regio
 import type { PlotData } from "../bridge.ts";
 import { eng } from "../../../core/format.ts";
 import { toCircuit } from "../../../core/model/circuit.ts";
+import { configuredForRun } from "../../../core/model/view-config.ts";
 import { plotKind, plotLookup } from "./results.ts";
 import type { Env } from "../../../core/model/symbols.ts";
 import type { Cell, Part, Project } from "../../../core/model/types.ts";
@@ -55,7 +56,8 @@ export const netKey = (scope: string, net: string) => `${scope}\n${net}`;
 export function opSnapshot(cell: Cell, env: Env, plots: PlotData[]): OpSnapshot | null {
   const plot = plots.find((p) => plotKind(p) === "op");
   if (!plot) return null;
-  const plan = opPlan(toCircuit(cell, env).circuit, env.pdk);
+  const run = configuredForRun(cell, env);
+  const plan = opPlan(toCircuit(run.cell, run.env).circuit, env.pdk);
   const lookup = plotLookup(plot);
   const devices = new Map(readOp(plan.entries, lookup).map((o) => [o.path, o]));
   // A device read only through net voltages is not evidence that the run kept device values.

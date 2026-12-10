@@ -57,6 +57,7 @@ export type Modal =
   | "compare"
   | "share"
   | "symbol"
+  | "cell-view"
   | "import-xschem"
   | "import-subckt"
   | "gmid"
@@ -115,6 +116,8 @@ export interface State {
   ribbonTab: RibbonTab;
   grid: boolean;
   browserOpen: boolean;
+  /** The view of the open cell shown in the view editor (modal "cell-view"); null for none. */
+  viewEditor: string | null;
 }
 
 export type BackstagePage = "start" | "new" | "prefs";
@@ -174,6 +177,7 @@ export const useApp = create<State>(() => ({
   ribbonTab: "draw",
   grid: true,
   browserOpen: true,
+  viewEditor: null,
 }));
 
 export const get = useApp.getState;

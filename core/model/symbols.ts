@@ -5,6 +5,7 @@ import { deviceSummary, type DeviceKind, type Pdk, type PdkDevice, type PinRole 
 import { parseVerilog } from "../verilog.ts";
 import { eng } from "../format.ts";
 import { sparamPorts } from "./sparam.ts";
+import { fallbackPorts, orderPorts, portSourceOf, PORT_SOURCE_LABEL, type PortSource } from "./cell-views.ts";
 import type { Cell, CustomSymbol, Part, PinDir, Project, SymbolPreset, SymbolShape, Wave } from "./types.ts";
 
 /** Value of an ideal resistor (ohm), capacitor (farad) or inductor (henry) that has none set yet. */
@@ -41,16 +42,118 @@ export interface Port {
   dir: PinDir;
 }
 
-/** Pins of a cell when used as a block: inputs, outputs, inouts, power, then ground. */
+/**
+ * Pins of a cell when used as a block: inputs, outputs, inouts, power, then ground. They come
+ * from the schematic's pin parts; a cell without any (layout-only, behavioural-only or
+ * SPICE-only) takes them from its layout's pins, else its Verilog module, else its `.subckt`
+ * (core/model/cell-views.ts `portSourceOf`).
+ */
 export function cellPorts(cell: Cell): Port[] {
   const seen = new Set<string>();
   const pins = cell.parts
     .filter((p) => p.kind === "pin" && p.name)
     .sort((a, b) => a.y - b.y || a.x - b.x)
     .filter((p) => (seen.has(p.name) ? false : (seen.add(p.name), true)));
-  const ports: Port[] = pins.map((p) => ({ name: p.name, dir: p.dir ?? "in" }));
-  const order: PinDir[] = ["in", "out", "inout", "power", "ground"];
-  return order.flatMap((d) => ports.filter((p) => p.dir === d));
+  if (!pins.length) return orderPorts(fallbackPorts(cell));
+  return orderPorts(pins.map((p) => ({ name: p.name, dir: p.dir ?? "in" })));
+}
+
+/** Where each side of a symbol takes its ports from. */
+export type PinSide = "left" | "right" | "top" | "bottom";
+
+/** Ready-made pin arrangements for a symbol. */
+export type PinArrangement = "standard" | "left-right" | "top-bottom";
+
+export const PIN_ARRANGEMENTS: { id: PinArrangement; label: string; hint: string }[] = [
+  { id: "standard", label: "Standard", hint: "Inputs left, outputs right, power top, ground bottom" },
+  { id: "left-right", label: "All left / right", hint: "Inputs, power and ground left; outputs and inouts right" },
+  { id: "top-bottom", label: "Inputs top / outputs bottom", hint: "Inputs and power on top; outputs, inouts and ground at the bottom" },
+];
+
+/** The side a port goes on in an arrangement. */
+export function arrangementSide(arrangement: PinArrangement, dir: PinDir): PinSide {
+  if (arrangement === "left-right") return dir === "out" || dir === "inout" ? "right" : "left";
+  if (arrangement === "top-bottom") return dir === "in" || dir === "power" ? "top" : "bottom";
+  return dir === "in" ? "left" : dir === "out" || dir === "inout" ? "right" : dir === "power" ? "top" : "bottom";
+}
+
+/** The side a pin sits on, from where it is against the body. */
+export function pinSideOf(pin: { x: number; y: number }, halfW: number, halfH: number): PinSide {
+  if (pin.x < -halfW) return "left";
+  if (pin.x > halfW) return "right";
+  return pin.y < 0 ? "top" : "bottom";
+}
+
+const spread = (n: number, pitch = 20) => Array.from({ length: n }, (_, i) => Math.round(((i - (n - 1) / 2) * pitch) / 10) * 10 || 0);
+
+/**
+ * Places every port of `ports` on the side `sideOf` gives it, evenly along that side, on a box
+ * sized to hold them (a preset's outline assumes the standard sides, so it becomes a box).
+ */
+export function arrangeSymbolPins(ports: Port[], sideOf: (p: Port) => PinSide): CustomSymbol {
+  const sides: Record<PinSide, Port[]> = { left: [], right: [], top: [], bottom: [] };
+  for (const p of ports) sides[sideOf(p)].push(p);
+  const rows = Math.max(sides.left.length, sides.right.length, 1);
+  const cols = Math.max(sides.top.length, sides.bottom.length, 0);
+  const halfH = rows * 10 + 10;
+  const halfW = Math.max(BLOCK_HALF_W, Math.ceil((cols * 20) / 2 / 10) * 10 + 10);
+  const pins = [
+    ...sides.left.map((p, i) => ({ name: p.name, x: -halfW - 20, y: spread(sides.left.length)[i] })),
+    ...sides.right.map((p, i) => ({ name: p.name, x: halfW + 20, y: spread(sides.right.length)[i] })),
+    ...sides.top.map((p, i) => ({ name: p.name, x: spread(sides.top.length)[i], y: -halfH - 20 })),
+    ...sides.bottom.map((p, i) => ({ name: p.name, x: spread(sides.bottom.length)[i], y: halfH + 20 })),
+  ];
+  return { preset: "rect", halfW, halfH, pins, shapes: [{ type: "rect", x: -halfW, y: -halfH, w: halfW * 2, h: halfH * 2 }] };
+}
+
+/** A symbol with its pins arranged by a ready-made arrangement. */
+export const arrangeSymbol = (ports: Port[], arrangement: PinArrangement): CustomSymbol => arrangeSymbolPins(ports, (p) => arrangementSide(arrangement, p.dir));
+
+/** Moves one pin to another side, keeping the other pins where their side is now. */
+export function movePinToSide(sym: CustomSymbol, ports: Port[], name: string, side: PinSide): CustomSymbol {
+  const layout = blockLayout({ id: "", name: "", parts: [], wires: [], sim: {} as Cell["sim"], symbol: sym, views: [] } as Cell, ports);
+  const current = new Map(layout.pins.map((p) => [p.name, pinSideOf(p, sym.halfW, sym.halfH)]));
+  return arrangeSymbolPins(ports, (p) => (p.name === name ? side : current.get(p.name) ?? arrangementSide("standard", p.dir)));
+}
+
+/** Pin overrides of a symbol whose port no longer exists in the cell. */
+export function stalePinOverrides(sym: CustomSymbol | undefined, ports: Port[]): string[] {
+  if (!sym) return [];
+  const names = new Set(ports.map((p) => p.name));
+  return sym.pins.filter((p) => !names.has(p.name)).map((p) => p.name);
+}
+
+/** The symbol without pin overrides for ports the cell no longer has (the same object when there are none). */
+export function pruneStalePins(sym: CustomSymbol, ports: Port[]): CustomSymbol {
+  const names = new Set(ports.map((p) => p.name));
+  return sym.pins.every((p) => names.has(p.name)) ? sym : { ...sym, pins: sym.pins.filter((p) => names.has(p.name)) };
+}
+
+/** How a symbol's pins line up with the cell's ports. */
+export interface SymbolPortSync {
+  ports: number;
+  source: PortSource;
+  /** Ports placed where the symbol says. */
+  placed: number;
+  /** Ports at their automatic place (no override). */
+  auto: number;
+  stale: string[];
+}
+
+export function symbolPortSync(cell: Cell, sym: CustomSymbol | undefined = cell.symbol): SymbolPortSync {
+  const ports = cellPorts(cell);
+  const overridden = new Set(sym?.pins.map((p) => p.name) ?? []);
+  const placed = ports.filter((p) => overridden.has(p.name)).length;
+  return { ports: ports.length, source: portSourceOf(cell), placed, auto: ports.length - placed, stale: stalePinOverrides(sym, ports) };
+}
+
+/** One line on where the ports come from and how the symbol matches them. */
+export function describePortSync(s: SymbolPortSync): string {
+  if (!s.ports) return "No ports yet: place pins in the schematic, add pins to the layout, or add a Verilog or SPICE view.";
+  const from = `${s.ports} port${s.ports === 1 ? "" : "s"} from the ${PORT_SOURCE_LABEL[s.source]}`;
+  const auto = s.auto ? `, ${s.auto} placed automatically` : "";
+  const stale = s.stale.length ? `; ${s.stale.length} pin${s.stale.length === 1 ? "" : "s"} no longer in the cell (${s.stale.join(", ")})` : "";
+  return `${from}${auto}${stale}.`;
 }
 
 export const BLOCK_HALF_W = 40;
@@ -133,8 +236,8 @@ export function buildSymbolPreset(preset: SymbolPreset, ports: Port[]): CustomSy
   };
 }
 
-export function blockLayout(cell: Cell | undefined) {
-  const ports = cell ? cellPorts(cell) : [];
+export function blockLayout(cell: Cell | undefined, known?: Port[]) {
+  const ports = known ?? (cell ? cellPorts(cell) : []);
   const ins = ports.filter((p) => p.dir === "in");
   const outs = ports.filter((p) => p.dir === "out" || p.dir === "inout");
   const pwrs = ports.filter((p) => p.dir === "power");

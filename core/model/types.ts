@@ -457,6 +457,8 @@ export interface Cell {
   testbench?: string;
   /** Every testbench of the cell in its fixed order (the active one's entry is refreshed from `sim` / `specs`); left out for a cell with one called "default". */
   testbenches?: Testbench[];
+  /** The active testbench's view configuration (core/model/view-config.ts): which view each block is simulated with. */
+  viewConfig?: Record<string, string>;
   /** Physical layout of this cell (when generated, drawn, or imported). */
   layout?: LayoutCell;
   /** Layout intent: matched groups (modgens), symmetry, net and per-device constraints (core/layout-constraints.ts). */
@@ -470,6 +472,8 @@ export interface Testbench {
   name: string;
   sim: SimSettings;
   specs?: SpecSettings;
+  /** Which view each block is simulated with (core/model/view-config.ts); left out when it sets nothing. */
+  viewConfig?: Record<string, string>;
 }
 
 export interface Project {
