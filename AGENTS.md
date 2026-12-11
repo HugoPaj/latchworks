@@ -758,6 +758,14 @@ logic is `app/src/ui/panel-toggle.ts`.
 Each panel keeps only its own close control (×, the results chevron); Q still opens Properties
 and Inspect. Command search also matches a command's `hint`.
 
+Placing a cell by dragging: a cell's row in the Browser drags onto the schematic sheet and drops
+as a block where it is let go (`app/src/canvas/schematic-drop.ts`: `pressCellRow` follows the pointer
+itself, since the desktop window's file drop handler takes HTML drag and drop on Windows; the canvas
+registers with `registerCellDropTarget` and shows the place tool's ghost; `cellDropProblem` refuses a
+cell with no pins or one that contains the open schematic, with a toast; Escape cancels). Its
+right-click menu also has Place in the open schematic and Place in a new schematic. Test:
+`app/test/cell-drag.e2e.ts`.
+
 Docking: each workspace's panels (schematic, layout, digital) sit in a tree of splits and tab
 groups (`app/src/ui/dock/`: `dock-model.ts` pure, with `movePanel`, `dockAtRootEdge`,
 `projectDock`, `serializeDock` / `deserializeDock`; `dock-panels.ts` the panels and default

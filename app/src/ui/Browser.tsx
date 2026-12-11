@@ -15,6 +15,7 @@ import { TREE_FILTER_ROWS, TreeBranch, TreeFilter, TreeNote, TreeRow, TreeSectio
 import { cellViewRows, cellViewTags, showsSchematic, type CellViewRow } from "../model/cell-views-ui.ts";
 import { defaultCellView } from "../../../core/model/cell-views.ts";
 import { canUseAsBlock } from "../../../core/model/edit.ts";
+import { pressCellRow } from "../canvas/schematic-drop.ts";
 import { cellPorts } from "../../../core/model/symbols.ts";
 import "./cell-views.css";
 import { DEVICE_ICON } from "./Ribbon.tsx";
@@ -216,7 +217,11 @@ export function Browser() {
             strong={c.id === cellId}
             tag={!expanded && tags.length > 0 && <span className="cell-tags" aria-label={`Views: ${tags.join(", ")}`}>{tags.map((t) => <span key={t} className="cell-tag">{t}</span>)}</span>}
             toggle={{ expanded, label: c.name, onToggle: () => setOpenCells((o) => ({ ...o, [c.id]: !expanded })) }}
-            main={{ "data-cell": c.name }}
+            main={{
+              "data-cell": c.name,
+              title: "Drag onto the schematic to place it",
+              onPointerDown: (e) => pressCellRow(e, c.id, actions.toast),
+            }}
             onClick={() => openCellMain(c)}
             onContextMenu={(e) => setMenu({ ...menuAt(e), items: cellMenu(c, project.cells, setPrompt) })}
             actions={

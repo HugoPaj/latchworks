@@ -41,6 +41,7 @@ import { ctrlDragDuplicates, marqueeKind, marqueeSelect, netSelection, selectCli
 import { alignmentGuides, nudgeDelta, snapRings, wheelAction, type Guides } from "./schematic-guides.ts";
 import { inlineEditFor, inlinePatch, netNameConfig, type InlineConfig } from "./schematic-inline.ts";
 import { pasteOffset } from "./schematic-paste.ts";
+import { cellBlockProto, cellDropProblem, registerCellDropTarget } from "./schematic-drop.ts";
 import { altPress, dragDelta, dragRelease, hitWireEnd, snapWireEnd, type EndSnap } from "./schematic-drag.ts";
 import {
   draftHead,
@@ -1892,6 +1893,67 @@ export function SchematicCanvas() {
       reportPointer(null);
       redraw();
     };
+    // ---------- a cell dragged in from the browser ----------
+    // While it is over the sheet the block floats under the pointer as the place tool's ghost.
+    let dropGhost: string | null = null;
+    const clearDropGhost = () => {
+      if (!dropGhost) return;
+      dropGhost = null;
+      if (useApp.getState().tool.type === "place") actions.setTool({ type: "select" });
+    };
+    const sheetPoint = (clientX: number, clientY: number) => {
+      const r = canvas.getBoundingClientRect();
+      const inside = canvas.isConnected && r.width > 0 && clientX >= r.left && clientX < r.right && clientY >= r.top && clientY < r.bottom
+        && document.elementFromPoint(clientX, clientY) === canvas;
+      return { x: clientX - r.left, y: clientY - r.top, inside };
+    };
+    const unregisterDrop = registerCellDropTarget({
+      over(id, clientX, clientY) {
+        const p = sheetPoint(clientX, clientY);
+        const d = derived();
+        const cell = useApp.getState().project?.cells.find((c) => c.id === id);
+        if (!p.inside || !d || !cell) {
+          clearDropGhost();
+          if (mouse.inside) leave();
+          return { inside: false, problem: null };
+        }
+        const problem = cellDropProblem(d.cell, cell, d.env);
+        if (problem) {
+          clearDropGhost();
+          return { inside: true, problem };
+        }
+        mouse = { x: p.x, y: p.y, inside: true };
+        if (dropGhost !== id) {
+          dropGhost = id;
+          actions.setTool({ type: "place", proto: cellBlockProto(id) });
+        }
+        redraw();
+        return { inside: true, problem: null };
+      },
+      leave() {
+        clearDropGhost();
+        leave();
+      },
+      drop(id, clientX, clientY) {
+        const p = sheetPoint(clientX, clientY);
+        const d = derived();
+        const cell = useApp.getState().project?.cells.find((c) => c.id === id);
+        if (!p.inside || !d || !cell || cellDropProblem(d.cell, cell, d.env)) {
+          clearDropGhost();
+          leave();
+          return;
+        }
+        const t = useApp.getState().tool;
+        const proto = t.type === "place" && t.proto.kind === "block" && t.proto.cell === id ? t.proto : cellBlockProto(id);
+        const w = toWorld(p.x, p.y);
+        actions.place({ ...proto, x: snap(w.x), y: snap(w.y) });
+        dropGhost = null;
+        actions.setTool({ type: "select" });
+        setActivePane("schematic");
+        canvas.focus();
+        redraw();
+      },
+    });
     const noMenu = (e: Event) => e.preventDefault();
     const onTheme = () => {
       colors = cssColors();
@@ -1934,6 +1996,8 @@ export function SchematicCanvas() {
       canvas.removeEventListener("dblclick", onDouble);
       canvas.removeEventListener("wheel", onWheel);
       canvas.removeEventListener("contextmenu", noMenu);
+      clearDropGhost();
+      unregisterDrop();
       window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("keyup", onKey, true);
       if (frame) cancelAnimationFrame(frame);

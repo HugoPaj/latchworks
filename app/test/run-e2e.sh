@@ -50,5 +50,7 @@ done
 for card in "IHP SG13G2" "SKY130"; do
   PDK_CARD="$card" node test/pad-ring.e2e.ts "$out/${card// /_}"
 done
+# Dragging a cell from the browser onto the schematic does not depend on the package.
+PDK_CARD="SKY130" node test/cell-drag.e2e.ts "$out/SKY130"
 node test/resilience.e2e.ts "$out"
 node test/review.e2e.ts "$out"
