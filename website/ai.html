@@ -74,9 +74,8 @@
     </div>
 
     <header class="doc-head">
-      <span class="doc-eyebrow">Model Context Protocol (MCP)</span>
       <h1>The MCP server for real analog IC design.</h1>
-      <p class="doc-lead">Latchworks ships a standalone 32-tool MCP server inside the desktop app—no Node.js, Docker, or PDK setup required. Connect Claude Code, Codex, Cursor, or Antigravity to design, size, simulate across PVT corners, lay out, and sign off circuits on SKY130, GF180MCU, and IHP SG13G2.</p>
+      <p class="doc-lead">A 32-tool MCP server ships inside the app. Connect Claude Code, Codex or Cursor, and it designs, simulates, lays out and signs off with you.</p>
       <div class="doc-actions">
         <a class="btn btn-primary" href="/download" data-dl-primary><span data-dl-label>Download Latchworks</span></a>
         <a class="btn btn-ghost" href="https://github.com/HugoPaj/latchworks/blob/master/skills/latchworks-ic-design/SKILL.md">Read SKILL.md</a>
@@ -84,96 +83,82 @@
     </header>
 
     <div class="doc-stats">
-      <div class="doc-stat"><strong>32 MCP tools</strong><span>Schematic, sim, layout, sign-off &amp; tapeout</span></div>
-      <div class="doc-stat"><strong>3 bundled PDKs</strong><span>86/86 foundry-verified devices</span></div>
-      <div class="doc-stat"><strong>Live co-editing</strong><span>Agent cursor + review proposals + Ctrl+Z</span></div>
-      <div class="doc-stat"><strong>Zero setup</strong><span>Ships inside the desktop installer</span></div>
+      <div class="doc-stat"><strong>32</strong><span>MCP tools</span></div>
+      <div class="doc-stat"><strong>3</strong><span>Processes</span></div>
+      <div class="doc-stat"><strong>Live, undoable</strong><span>Agent edits</span></div>
+      <div class="doc-stat"><strong>None</strong><span>Setup</span></div>
     </div>
 
     <section class="doc-section">
       <h2>How it works</h2>
-      <p>Every tool executes Latchworks' actual netlister, ngspice/Xyce simulator, PCell layout generator, and bundled Magic/KLayout/Netgen sign-off decks. Numbers always come from real simulation and verification—never guesses.</p>
+      <p>Every tool runs the real simulator, layout generator and sign-off decks. No guessed numbers.</p>
       <div class="doc-grid">
         <div class="doc-card">
-          <h3>Project folder mode</h3>
-          <p>Run <code>latchworks mcp --project ./my-chip</code>. When the project is open in the desktop app, edits appear live in your window with single-step undo. With <strong>Review AI</strong> enabled (<code>Ctrl+Alt+R</code>), agent edits queue as inspectable proposals until you accept or reject them.</p>
+          <h3>In your project</h3>
+          <p>Edits show up in your open window. Ctrl+Z undoes them, or review them first as proposals.</p>
         </div>
         <div class="doc-card">
-          <h3>Live session peer mode</h3>
-          <p>Run <code>latchworks mcp --session &lt;link&gt; --name Claude</code> to have an agent join a collaborative Yjs session over a relay with its own cursor, selection highlight, and per-participant undo history.</p>
+          <h3>In a live session</h3>
+          <p>The agent joins a shared session with its own cursor and undo history.</p>
         </div>
         <div class="doc-card">
-          <h3>Sandboxed experiments</h3>
-          <p>Agents fork the live circuit with <code>experiment</code> or <code>layout_experiment</code>, optimize corners or try floorplans without touching your main design, compare metric deltas, and promote only winning changes.</p>
+          <h3>In a sandbox</h3>
+          <p>It tries changes on a copy and keeps only the ones that win.</p>
         </div>
       </div>
     </section>
 
     <section class="doc-section">
       <h2>Quick setup</h2>
-      <p>In the Latchworks desktop app, open a project and click <strong>Export &rarr; Together &rarr; AI Agent</strong> to copy the exact config for Claude Code, Codex, Cursor, or any MCP client. Or configure manually:</p>
+      <p>In the app, <strong>Export &rarr; Together &rarr; AI Agent</strong> copies the config for your agent. Or run:</p>
       <div class="cmds">
         <button type="button" class="cmd" data-copy-text="latchworks mcp --project /path/to/my-chip"><code>latchworks mcp --project /path/to/my-chip</code><span class="copied">Copied</span></button>
-        <button type="button" class="cmd" data-copy-text="node tools/mcp-server.ts --project /path/to/my-chip"><code>node tools/mcp-server.ts --project /path/to/my-chip</code><span class="copied">Copied</span></button>
       </div>
       <div class="doc-callout">
-        <p><strong>Agent Skill included:</strong> Point your agent at <a class="u" href="https://github.com/HugoPaj/latchworks/blob/master/skills/latchworks-ic-design/SKILL.md"><code>skills/latchworks-ic-design/SKILL.md</code></a> for the full closed-loop design methodology (gm/ID sizing &rarr; atomic schematic patches &rarr; PVT matrix &rarr; SOA lint &rarr; constraint-driven layout &rarr; foundry DRC/LVS sign-off).</p>
+        <p>Point your agent at <a class="u" href="https://github.com/HugoPaj/latchworks/blob/master/skills/latchworks-ic-design/SKILL.md"><code>SKILL.md</code></a> for the full design workflow.</p>
       </div>
     </section>
 
     <section class="doc-section">
-      <h2>All 32 MCP tools</h2>
+      <h2>The tools</h2>
       <div class="table-wrap">
         <table class="doc-table">
           <thead>
             <tr>
               <th>Stage</th>
               <th>Tools</th>
-              <th>What the agent can do</th>
             </tr>
           </thead>
           <tbody>
             <tr>
-              <td>Discovery &amp; review</td>
+              <td>Review</td>
               <td><code>list_pdks</code>, <code>get_pdk_devices</code>, <code>describe_circuit</code>, <code>render_view_svg</code>, <code>review_comments</code>, <code>diff_versions</code></td>
-              <td>Inspect token-efficient circuit digests, detected analog motifs, pinned review comments, PDK device limits, and SVG renders.</td>
             </tr>
             <tr>
-              <td>Schematic &amp; sizing</td>
+              <td>Schematic</td>
               <td><code>patch_schematic</code>, <code>size_with_gmid</code>, <code>optimize_circuit</code>, <code>migrate_pdk</code>, <code>experiment</code></td>
-              <td>Add/wire devices by pin&rarr;net map (atomic rollback on ERC errors), compute exact W/L from live gm/ID sweeps, optimize worst-case corners, and port across PDKs.</td>
             </tr>
             <tr>
-              <td>Simulation &amp; specs</td>
+              <td>Simulation</td>
               <td><code>set_analyses</code>, <code>set_specs</code>, <code>run_sim</code>, <code>run_specs_matrix</code>, <code>analyze_sensitivity_and_noise</code>, <code>run_analog_lint</code></td>
-              <td>Run OP, DC, AC, transient, noise, stability, S-parameters, harmonic balance, PVT corners, Monte Carlo mismatch (yield/Cpk), noise/sensitivity rankings, and SOA/IR-drop lint.</td>
             </tr>
             <tr>
-              <td>Layout &amp; verification</td>
+              <td>Layout</td>
               <td><code>generate_and_verify_layout</code>, <code>rank_parasitic_nets</code>, <code>edit_layout</code>, <code>get_layout_constraints</code>, <code>set_layout_constraints</code>, <code>patch_layout</code>, <code>inspect_layout_digest</code>, <code>layout_experiment</code></td>
-              <td>Set common-centroid/symmetry/shielding constraints, generate and route hierarchical blocks, run built-in + foundry DRC/LVS/PEX, rank parasitic nets, and auto-fix DRC deterministically.</td>
             </tr>
             <tr>
-              <td>Chip finishing &amp; tapeout</td>
+              <td>Tapeout</td>
               <td><code>check_density</code>, <code>add_fill</code>, <code>pad_ring</code>, <code>harness</code>, <code>run_digital_flow</code>, <code>export_design</code>, <code>build_tapeout_bundle</code></td>
-              <td>Check layer density &amp; antenna decks, insert dummy fill, generate IHP pad/seal rings or Tiny Tapeout analog harnesses, and export GDSII, OASIS, LEF, Liberty, SPICE, xschem, CACE, or tapeout ZIP bundles.</td>
             </tr>
           </tbody>
         </table>
       </div>
-      <p>The server also exposes built-in MCP prompts (<code>design-from-spec</code>, <code>debug-failing-spec</code>, <code>layout-analog-block</code>, <code>tapeout-readiness-review</code>) and resources (<code>latchworks://project/digest</code>, <code>latchworks://pdks</code>, <code>latchworks://templates</code>).</p>
-    </section>
-
-    <section class="doc-section">
-      <h2>Proven end to end</h2>
-      <p>Latchworks' <a class="u" href="/guides/tiny-tapeout-analog">Tiny Tapeout SKY130 analog test chip</a>—a 76-transistor chip containing a divided ring oscillator, a unity-gain two-stage Miller op-amp buffer, and characterization MOSFETs—was built entirely through these MCP tools and Latchworks' layout generator, passing <strong>19/19 Tiny Tapeout precheck items</strong> plus independent Magic, Netgen, and KLayout sign-off.</p>
+      <p>Our <a class="u" href="/guides/tiny-tapeout-analog">Tiny Tapeout test chip</a> was built entirely through these tools.</p>
     </section>
 
     <div class="doc-cta">
-      <div>
-        <h2>Give your coding agent real silicon tools</h2>
-        <p>Download Latchworks to get the desktop editor, three PDKs, sign-off decks, and bundled MCP server in one install.</p>
-      </div>
+      <h2>Give your agent real silicon tools.</h2>
+      <p>The editor, three processes and the MCP server in one install.</p>
       <a class="btn btn-primary" href="/download">Download Latchworks</a>
     </div>
   </main>

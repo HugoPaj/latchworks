@@ -74,40 +74,39 @@
     </div>
 
     <header class="doc-head">
-      <span class="doc-eyebrow">IHP Microelectronics · 130 nm SiGe BiCMOS</span>
-      <h1>IHP SG13G2 with HBTs, RF &amp; pad rings built in.</h1>
-      <p class="doc-lead">Design high-speed analog and RF circuits on IHP's open 130 nm SiGe BiCMOS process natively on macOS, Windows, and Linux—complete with PSP 103.8.2 OSDI models, foundry HBT cells, automated <code>sg13g2_io</code> pad rings, seal rings, and bundled Magic, KLayout, and Netgen sign-off.</p>
+      <h1>IHP SG13G2, with HBTs and pad rings.</h1>
+      <p class="doc-lead">IHP's open 130 nm SiGe BiCMOS process for analog and RF, with pad rings, seal rings and sign-off built in.</p>
       <div class="doc-actions">
         <a class="btn btn-primary" href="/download">Download Latchworks</a>
-        <a class="btn btn-ghost" href="/benchmarks/correlation">See sign-off correlation</a>
+        <a class="btn btn-ghost" href="/benchmarks/correlation">Sign-off correlation</a>
       </div>
     </header>
 
     <div class="doc-stats">
-      <div class="doc-stat"><strong>19 / 19</strong><span>Devices sign-off verified</span></div>
-      <div class="doc-stat"><strong>1.2 V / 3.3 V</strong><span>Core &amp; I/O + SiGe HBTs</span></div>
-      <div class="doc-stat"><strong>6 sign-off decks</strong><span>Magic, KLayout &amp; Netgen</span></div>
-      <div class="doc-stat"><strong>Pad + Seal Ring</strong><span>13 foundry I/O cells bundled</span></div>
+      <div class="doc-stat"><strong>19 / 19</strong><span>Verified devices</span></div>
+      <div class="doc-stat"><strong>1.2 V / 3.3 V</strong><span>Supplies</span></div>
+      <div class="doc-stat"><strong>6</strong><span>Sign-off decks</span></div>
+      <div class="doc-stat"><strong>13 cells</strong><span>Pad ring</span></div>
     </div>
 
     <section class="doc-section">
-      <h2>Process &amp; bundled sign-off decks</h2>
+      <h2>The process</h2>
       <div class="table-wrap">
         <table class="doc-table">
           <tbody>
-            <tr><td>Foundry &amp; node</td><td>IHP Microelectronics · 130 nm SiGe BiCMOS (<code>IHP-Open-PDK v0.4.0</code>, package <code>0.4.0-2</code>)</td></tr>
-            <tr><td>Supplies &amp; stack</td><td>1.2 V core (max 1.32 V) · 3.3 V I/O (max 3.6 V) · 5 thin metals + 2 thick top metals (<code>TopMetal1</code>, <code>TopMetal2</code>)</td></tr>
-            <tr><td>Device models</td><td>PSP 103.8.2 (with JUNCAP 200.6.2) and MOSVAR 1.3.0 compiled for bundled ngspice; S-parameters, Harmonic Balance (via Xyce), and EM export (openEMS, Palace, FastHenry)</td></tr>
-            <tr><td>Bundled sign-off checks</td><td>Magic 8.3.709 DRC, KLayout 0.30.14 DRC, Netgen 1.5.272 LVS, KLayout LVS, KLayout Antenna, and KLayout Density</td></tr>
-            <tr><td>Shuttle finishing</td><td>Automated <code>sg13g2_io</code> pad ring (13 foundry pad/corner/filler cells shipped Brotli-compressed and SHA-256 verified), bond pads, seal ring, and dummy fill for IHP Open-Silicon MPW shuttles</td></tr>
+            <tr><td>Node</td><td>IHP 130 nm SiGe BiCMOS (<code>IHP-Open-PDK v0.4.0</code>)</td></tr>
+            <tr><td>Supplies</td><td>1.2 V core, 3.3 V I/O, two thick top metals</td></tr>
+            <tr><td>Models</td><td>PSP 103.8 and MOSVAR; harmonic balance with Xyce; EM export</td></tr>
+            <tr><td>Sign-off</td><td>Magic and KLayout DRC, Netgen and KLayout LVS, antenna, density</td></tr>
+            <tr><td>Chip finishing</td><td><code>sg13g2_io</code> pad ring, seal ring, dummy fill</td></tr>
           </tbody>
         </table>
       </div>
     </section>
 
     <section class="doc-section">
-      <h2>Sign-off verified devices (19 of 19)</h2>
-      <p>All 19 IHP SG13G2 devices—including the foundry HBT cells (<code>npn13G2</code>, <code>npn13G2l</code>, <code>npn13G2v</code>, <code>pnpMPA</code>), ESD diodes, MIM capacitor, and interleaved MOS varactor (<code>sg13_hv_svaricap</code>)—are drawn and sign-off verified in CI:</p>
+      <h2>19 verified devices</h2>
+      <p>HBTs and ESD diodes are placed from the foundry's own GDS.</p>
       <div class="doc-pills">
         <span class="doc-pill">sg13_lv_nmos</span>
         <span class="doc-pill">sg13_lv_pmos</span>
@@ -129,24 +128,18 @@
         <span class="doc-pill">npn13G2v</span>
         <span class="doc-pill">pnpMPA</span>
       </div>
-      <p>Fixed foundry cells (HBTs and ESD diodes) carry the foundry's GDS geometry byte-for-byte, enforce IHP's upright orientation requirement automatically, and match both KLayout whole-cell LVS and Netgen black-box checks.</p>
     </section>
 
     <section class="doc-section">
-      <h2>Automated pad ring, seal ring &amp; EM export</h2>
-      <pre class="doc-pre">node tools/cli.ts padring ./my-ihp-chip --pads S:analog:in,N:analog:out,E:vdd,W:gnd --save
-node tools/cli.ts density ./my-ihp-chip --fill --save
-node tools/cli.ts signoff ./my-ihp-chip --check drc-klayout
-node tools/cli.ts signoff ./my-ihp-chip --check lvs-klayout
-node tools/cli.ts em      ./my-ihp-chip --solver openems --fstart 1 --fstop 20 --points 41</pre>
-      <p>Also bundled in Latchworks: <a class="u" href="/pdks/sky130">SKY130 (130 nm CMOS)</a> and <a class="u" href="/pdks/gf180mcu">GF180MCU (180 nm CMOS)</a>.</p>
+      <h2>Pad ring in one command</h2>
+      <pre class="doc-pre">node tools/cli.ts padring ./my-chip --pads S:analog:in,N:analog:out,E:vdd,W:gnd --save
+node tools/cli.ts signoff ./my-chip --check lvs-klayout</pre>
+      <p>Also included: <a class="u" href="/pdks/sky130">SKY130</a> and <a class="u" href="/pdks/gf180mcu">GF180MCU</a>.</p>
     </section>
 
     <div class="doc-cta">
-      <div>
-        <h2>Build an IHP SG13G2 chip without Docker</h2>
-        <p>Install Latchworks once for native macOS, Windows, or Linux—PSP models, HBTs, pad cells, Magic, KLayout, and Netgen are ready on first launch.</p>
-      </div>
+      <h2>Build an IHP chip without Docker.</h2>
+      <p>Models, HBTs, pad cells and sign-off, ready on first launch.</p>
       <a class="btn btn-primary" href="/download">Download Latchworks</a>
     </div>
   </main>

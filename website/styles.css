@@ -1229,12 +1229,20 @@ code {
   .btn { transition: none; }
 }
 
-/* ---------- editorial, comparison & guide pages ---------- */
+/* ---------- editorial, comparison & guide pages ----------
+   The homepage's language: a centred display headline, white cards and
+   pills on one soft gradient tile, black and white pill buttons, a centred
+   closing call to action. */
 
 .doc {
-  max-width: 920px;
+  max-width: 880px;
   margin: 0 auto;
-  padding: 56px 32px 96px;
+  padding: 40px 32px 0;
+}
+
+.doc-head {
+  text-align: center;
+  padding: 24px 0 48px;
 }
 
 .doc-crumb {
@@ -1243,102 +1251,121 @@ code {
   gap: 8px;
   font-size: 13px;
   color: var(--fg-dim);
-  margin-bottom: 18px;
+  margin-bottom: 28px;
 }
 
 .doc-crumb a:hover {
   color: var(--fg);
 }
 
-.doc-head {
-  padding-bottom: 32px;
-  border-bottom: 1px solid var(--border);
-  margin-bottom: 40px;
-}
-
-.doc-eyebrow {
-  display: inline-block;
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--accent-text);
-  margin-bottom: 12px;
+.doc > .doc-crumb {
+  display: flex;
+  justify-content: center;
 }
 
 .doc-head h1 {
-  font-size: clamp(32px, 5vw, 48px);
-  font-weight: 700;
-  letter-spacing: -0.035em;
-  line-height: 1.08;
-  margin-bottom: 16px;
+  font-size: clamp(36px, 5.2vw, 64px);
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  line-height: 1.05;
+  text-wrap: balance;
+  max-width: 20ch;
+  margin: 0 auto 22px;
 }
 
 .doc-lead {
-  font-size: 18px;
-  line-height: 1.6;
+  font-size: clamp(16px, 1.4vw, 19px);
+  line-height: 1.55;
+  letter-spacing: -0.005em;
   color: var(--fg-muted);
-  max-width: 68ch;
+  max-width: 660px;
+  margin: 0 auto;
+  text-wrap: balance;
 }
 
 .doc-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 12px;
-  margin-top: 24px;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 32px;
 }
 
+/* The figures sit as white rows on one soft tile, like the homepage's
+   list of operating conditions. */
 .doc-stats {
+  position: relative;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
-  gap: 14px;
-  margin: 28px 0 40px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  padding: 40px;
+  margin: 0 0 64px;
+  border-radius: 24px;
+  overflow: hidden;
+  background:
+    radial-gradient(120% 80% at 80% 0%, #faf8f5 0%, transparent 60%),
+    linear-gradient(180deg, #efebe5 0%, #e0d9cf 60%, #d3cbbf 100%);
 }
 
 .doc-stat {
-  padding: 16px 18px;
-  background: var(--bg-elev);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-}
-
-.doc-stat strong {
-  display: block;
-  font-size: 22px;
-  font-weight: 700;
-  letter-spacing: -0.025em;
-  color: var(--fg);
+  position: relative;
+  display: flex;
+  align-items: baseline;
+  gap: 16px;
+  padding: 14px 18px;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.45), 0 18px 40px -22px rgba(60, 48, 30, 0.4);
 }
 
 .doc-stat span {
-  display: block;
-  font-size: 13px;
+  order: -1;
+  min-width: 0;
+  font-size: 14px;
   color: var(--fg-muted);
-  margin-top: 4px;
+}
+
+.doc-stat strong {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
 }
 
 .doc-section {
-  margin-bottom: 48px;
+  padding: 56px 0;
+  border-top: 1px solid var(--border);
+}
+
+.doc-stats + .doc-section,
+.doc-head + .doc-section {
+  border-top: 0;
+  padding-top: 0;
 }
 
 .doc-section h2 {
-  font-size: 24px;
-  font-weight: 700;
-  letter-spacing: -0.025em;
-  line-height: 1.2;
-  margin-bottom: 14px;
+  font-size: clamp(26px, 3vw, 34px);
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  line-height: 1.1;
+  text-wrap: balance;
+  margin-bottom: 16px;
 }
 
 .doc-section h3 {
   font-size: 17px;
   font-weight: 600;
   letter-spacing: -0.015em;
-  margin: 22px 0 8px;
+  margin: 24px 0 8px;
 }
 
 .doc-section p {
   color: var(--fg-muted);
-  line-height: 1.68;
+  font-size: 17px;
+  line-height: 1.65;
   margin-bottom: 14px;
 }
 
@@ -1348,13 +1375,31 @@ code {
 }
 
 .doc-list {
-  list-style: disc;
-  padding-left: 20px;
+  list-style: none;
   color: var(--fg-muted);
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin-bottom: 16px;
+  gap: 10px;
+  margin: 18px 0;
+}
+
+.doc-list li {
+  position: relative;
+  padding-left: 24px;
+  line-height: 1.55;
+}
+
+/* the homepage's green tick */
+.doc-list li::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0.38em;
+  width: 14px;
+  height: 14px;
+  background: var(--ok);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 8.5l3.2 3L13 4.5'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 8.5l3.2 3L13 4.5'/%3E%3C/svg%3E") center / contain no-repeat;
 }
 
 .doc-list strong {
@@ -1365,11 +1410,10 @@ code {
 .doc-list code,
 .doc-section p code,
 .doc-table code {
-  font-size: 0.88em;
+  font-size: 0.86em;
   padding: 1px 6px;
-  border-radius: 5px;
+  border-radius: 6px;
   background: var(--bg-elev);
-  border: 1px solid var(--border);
   color: var(--fg);
 }
 
@@ -1377,14 +1421,14 @@ code {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
   gap: 16px;
-  margin: 20px 0;
+  margin: 24px 0;
 }
 
 .doc-card {
-  padding: 20px;
+  padding: 22px;
   background: var(--bg-card);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: 16px;
+  box-shadow: 0 0 0 1px var(--border), 0 18px 40px -24px rgba(0, 0, 0, 0.22);
 }
 
 .doc-card h3 {
@@ -1392,18 +1436,25 @@ code {
   margin-bottom: 8px;
 }
 
+.doc-card p {
+  font-size: 15px;
+}
+
 .doc-card p:last-child,
 .doc-card ul:last-child {
   margin-bottom: 0;
 }
 
+/* a quiet note: a pill-shaped panel, no coloured rule */
 .doc-callout {
-  padding: 18px 20px;
+  padding: 18px 22px;
   background: var(--bg-elev);
-  border: 1px solid var(--border);
-  border-left: 3px solid var(--accent);
-  border-radius: var(--radius-sm);
-  margin: 20px 0;
+  border-radius: var(--radius);
+  margin: 24px 0;
+}
+
+.doc-callout p {
+  font-size: 15px;
 }
 
 .doc-callout p:last-child {
@@ -1413,9 +1464,10 @@ code {
 .table-wrap {
   width: 100%;
   overflow-x: auto;
-  margin: 18px 0 24px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
+  margin: 24px 0 8px;
+  border-radius: 16px;
+  background: var(--bg-card);
+  box-shadow: 0 0 0 1px var(--border), 0 18px 40px -24px rgba(0, 0, 0, 0.22);
 }
 
 .doc-table {
@@ -1427,7 +1479,7 @@ code {
 
 .doc-table th,
 .doc-table td {
-  padding: 11px 14px;
+  padding: 13px 18px;
   border-bottom: 1px solid var(--border);
   vertical-align: top;
 }
@@ -1437,14 +1489,15 @@ code {
 }
 
 .doc-table th {
-  background: var(--bg-elev);
-  font-weight: 600;
-  color: var(--fg);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--fg-dim);
   white-space: nowrap;
 }
 
 .doc-table td {
   color: var(--fg-muted);
+  line-height: 1.5;
 }
 
 .doc-table td:first-child {
@@ -1453,79 +1506,107 @@ code {
 }
 
 .doc-pre {
-  padding: 16px 18px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-elev);
-  border: 1px solid var(--border);
+  padding: 18px 20px;
+  border-radius: var(--radius);
+  background: #0a0a0a;
   overflow-x: auto;
   font-family: var(--font-mono);
   font-size: 13px;
-  line-height: 1.6;
-  color: var(--fg);
-  margin: 14px 0 20px;
+  line-height: 1.7;
+  color: #e5e5e5;
+  margin: 18px 0 8px;
 }
 
-.badge-ok {
-  display: inline-block;
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 600;
-  background: rgba(22, 163, 74, 0.12);
-  color: #15803d;
-}
-
+.badge-ok,
 .badge-note {
-  display: inline-block;
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 600;
-  background: rgba(183, 121, 31, 0.12);
-  color: #92400e;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.badge-ok { color: var(--ok); }
+.badge-note { color: var(--warn); }
+
+.badge-ok::before,
+.badge-note::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
 }
 
 .doc-pills {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin: 14px 0 20px;
+  margin: 18px 0 8px;
 }
 
 .doc-pill {
   font-family: var(--font-mono);
   font-size: 12.5px;
-  padding: 4px 10px;
+  padding: 5px 12px;
   border-radius: 999px;
-  background: var(--bg-elev);
+  background: var(--bg-card);
   border: 1px solid var(--border);
+  box-shadow: 0 6px 16px -12px rgba(0, 0, 0, 0.2);
   color: var(--fg);
 }
 
+/* the homepage's closing section */
 .doc-cta {
-  margin-top: 48px;
-  padding: 32px;
-  border-radius: var(--radius);
-  background: var(--bg-elev);
-  border: 1px solid var(--border);
+  padding: 96px 0;
+  border-top: 1px solid var(--border);
+  text-align: center;
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
   align-items: center;
-  justify-content: space-between;
-  gap: 20px;
 }
 
 .doc-cta h2 {
-  font-size: 22px;
-  margin-bottom: 6px;
+  font-size: clamp(34px, 5vw, 56px);
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  line-height: 1.05;
+  max-width: 16ch;
+  text-wrap: balance;
 }
 
 .doc-cta p {
-  margin-bottom: 0;
-  max-width: 52ch;
+  max-width: 520px;
+  margin: 18px auto 32px;
+  font-size: 18px;
+  line-height: 1.55;
+  color: var(--fg-muted);
+  text-wrap: balance;
+}
+
+/* copyable commands: white pills, like the homepage's buttons */
+.doc .cmd {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 10px 18px;
+  background: var(--bg-card);
+  box-shadow: 0 6px 16px -10px rgba(0, 0, 0, 0.2);
+}
+
+.doc .cmd:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-card);
+}
+
+.table-wrap + p {
+  margin-top: 20px;
 }
 
 @media (max-width: 820px) {
-  .doc { padding: 36px 20px 64px; }
-  .doc-cta { padding: 24px 20px; }
+  .doc { padding: 24px 20px 0; }
+  .doc-stats { grid-template-columns: 1fr; padding: 20px 16px; margin-bottom: 40px; }
+  .doc-section { padding: 40px 0; }
+  .doc-cta { padding: 72px 0; }
+  .doc-cta .btn { width: 100%; }
 }

@@ -74,39 +74,38 @@
     </div>
 
     <header class="doc-head">
-      <span class="doc-eyebrow">GlobalFoundries · 180 nm CMOS</span>
-      <h1>GF180MCU for 3.3 V &amp; 5 V analog design.</h1>
-      <p class="doc-lead">A forgiving 180 nm process with 3.3 V, 5 V, and 6 V devices, high-resistance poly resistors, MIM capacitors, Schottky and junction diodes, and bipolar cells—bundled with KLayout DRC, LVS, Antenna, and Density decks in one native installer.</p>
+      <h1>GF180MCU for 3.3 V and 5 V analog.</h1>
+      <p class="doc-lead">GlobalFoundries' 180 nm process and its KLayout sign-off decks, in one native app.</p>
       <div class="doc-actions">
         <a class="btn btn-primary" href="/download">Download Latchworks</a>
-        <a class="btn btn-ghost" href="/benchmarks/correlation">See sign-off correlation</a>
+        <a class="btn btn-ghost" href="/benchmarks/correlation">Sign-off correlation</a>
       </div>
     </header>
 
     <div class="doc-stats">
-      <div class="doc-stat"><strong>39 / 39</strong><span>Devices sign-off verified</span></div>
-      <div class="doc-stat"><strong>3.3 V / 5 V</strong><span>Core &amp; high-voltage supplies</span></div>
-      <div class="doc-stat"><strong>KLayout DRC + LVS</strong><span>Plus Antenna &amp; Density decks</span></div>
-      <div class="doc-stat"><strong>wafer.space &amp; TT</strong><span>Built-in Tiny Tapeout harness</span></div>
+      <div class="doc-stat"><strong>39 / 39</strong><span>Verified devices</span></div>
+      <div class="doc-stat"><strong>3.3 V / 5 V</strong><span>Supplies</span></div>
+      <div class="doc-stat"><strong>KLayout</strong><span>DRC and LVS</span></div>
+      <div class="doc-stat"><strong>wafer.space, TT</strong><span>Shuttles</span></div>
     </div>
 
     <section class="doc-section">
-      <h2>Process &amp; bundled sign-off decks</h2>
+      <h2>The process</h2>
       <div class="table-wrap">
         <table class="doc-table">
           <tbody>
-            <tr><td>Foundry &amp; node</td><td>GlobalFoundries · 180 nm CMOS (<code>gf180mcu_fd_pr</code>, package <code>2026.11.17</code>, Apache-2.0)</td></tr>
-            <tr><td>Supplies</td><td>3.3 V core (max 3.63 V) · 5 V / 6 V HV (max 5.5 V nominal HV)</td></tr>
-            <tr><td>Bundled sign-off checks</td><td>KLayout 0.30.14 DRC, KLayout LVS, KLayout Antenna, and KLayout Density (with built-in dummy fill generation)</td></tr>
-            <tr><td>Shuttle targets</td><td>wafer.space, Tiny Tapeout (GF180 runs with built-in <code>tt-analog-1x2</code> harness), and Europractice</td></tr>
+            <tr><td>Node</td><td>GlobalFoundries 180 nm CMOS (<code>gf180mcu_fd_pr</code>)</td></tr>
+            <tr><td>Supplies</td><td>3.3 V core, 5 V and 6 V high-voltage</td></tr>
+            <tr><td>Sign-off</td><td>KLayout DRC, LVS, antenna, density</td></tr>
+            <tr><td>Shuttles</td><td>wafer.space, Tiny Tapeout, Europractice</td></tr>
           </tbody>
         </table>
       </div>
     </section>
 
     <section class="doc-section">
-      <h2>Sign-off verified devices (39 of 39)</h2>
-      <p>Every device in Latchworks' GF180MCU package passes KLayout DRC and KLayout LVS in CI, including the native 6 V NMOS, high-sheet-resistance poly resistors, all three MIM capacitor densities, the deep-N-well Schottky diode, and all ten NPN/PNP bipolar cells:</p>
+      <h2>39 verified devices</h2>
+      <p>Each one passes KLayout DRC and LVS, checked in CI.</p>
       <div class="doc-pills">
         <span class="doc-pill">nfet_03v3</span>
         <span class="doc-pill">pfet_03v3</span>
@@ -151,20 +150,16 @@
     </section>
 
     <section class="doc-section">
-      <h2>Density, fill &amp; headless CLI</h2>
-      <p>Latchworks measures layer density live over stepped windows against GF180MCU's foundry limits, generates dummy fill on foundry fill layers (keeping clear of bipolar cells), and verifies the filled die with KLayout's DRC, antenna, and density decks.</p>
-      <pre class="doc-pre">node tools/cli.ts signoff ./my-gf180-chip --check drc-klayout
-node tools/cli.ts signoff ./my-gf180-chip --check lvs-klayout
-node tools/cli.ts density ./my-gf180-chip --die 120 --fill --save
-node tools/cli.ts signoff ./my-gf180-chip --check density-klayout --die 120</pre>
-      <p>Also bundled in Latchworks: <a class="u" href="/pdks/sky130">SKY130 (130 nm CMOS)</a> and <a class="u" href="/pdks/ihp-sg13g2">IHP SG13G2 (130 nm SiGe BiCMOS)</a>.</p>
+      <h2>Density and fill</h2>
+      <p>Latchworks measures density as you draw, adds dummy fill and checks the die with the foundry's decks.</p>
+      <pre class="doc-pre">node tools/cli.ts density ./my-chip --die 120 --fill --save
+node tools/cli.ts signoff ./my-chip --check density-klayout --die 120</pre>
+      <p>Also included: <a class="u" href="/pdks/sky130">SKY130</a> and <a class="u" href="/pdks/ihp-sg13g2">IHP SG13G2</a>.</p>
     </section>
 
     <div class="doc-cta">
-      <div>
-        <h2>Design GF180MCU chips natively</h2>
-        <p>Install Latchworks once to get ngspice, KLayout 0.30.14, and the complete GF180MCU PDK on macOS, Windows, or Linux.</p>
-      </div>
+      <h2>Design GF180MCU chips natively.</h2>
+      <p>ngspice, KLayout and the full PDK in one install.</p>
       <a class="btn btn-primary" href="/download">Download Latchworks</a>
     </div>
   </main>

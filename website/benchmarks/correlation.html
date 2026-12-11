@@ -74,120 +74,95 @@
     </div>
 
     <header class="doc-head">
-      <span class="doc-eyebrow">Empirical Verification · CI-Checked</span>
-      <h1>Built-in DRC, LVS &amp; PEX vs. Magic, KLayout &amp; Netgen</h1>
-      <p class="doc-lead">Latchworks gives instant feedback while you draw—and ships the foundry's own decks for sign-off. Every starter circuit and deliberately injected fault across SKY130, GF180MCU, and IHP SG13G2 is checked by both engines in CI via <code>node tools/correlation.ts</code>.</p>
+      <h1>Built-in checks vs. Magic, KLayout and Netgen.</h1>
+      <p class="doc-lead">Every starter circuit and injected fault, on every process, is checked by both in CI.</p>
       <div class="doc-actions">
-        <a class="btn btn-primary" href="https://github.com/HugoPaj/latchworks/blob/master/docs/correlation.md">Read full raw table on GitHub</a>
+        <a class="btn btn-primary" href="https://github.com/HugoPaj/latchworks/blob/master/docs/correlation.md">Full data on GitHub</a>
         <a class="btn btn-ghost" href="/vs/iic-osic-tools">Compare with IIC-OSIC-TOOLS</a>
       </div>
     </header>
 
     <div class="doc-stats">
-      <div class="doc-stat"><strong>128 agree</strong><span>DRC, LVS &amp; PEX verdicts</span></div>
-      <div class="doc-stat"><strong>0 differ</strong><span>Zero unexpected discrepancies</span></div>
-      <div class="doc-stat"><strong>4 documented</strong><span>Known Magic IHP gate-overlap diffs</span></div>
-      <div class="doc-stat"><strong>86 / 86 devices</strong><span>Foundry sign-off verified</span></div>
+      <div class="doc-stat"><strong>128</strong><span>Verdicts that agree</span></div>
+      <div class="doc-stat"><strong>0</strong><span>Unexpected differences</span></div>
+      <div class="doc-stat"><strong>4</strong><span>Known differences</span></div>
+      <div class="doc-stat"><strong>86 / 86</strong><span>Verified devices</span></div>
     </div>
 
     <section class="doc-section">
-      <h2>Reference versions &amp; methodology</h2>
-      <p>Run on <strong>2026-12-05</strong> with <code>sky130 2026.11.20-4</code>, <code>gf180mcu 2026.11.17</code>, and <code>ihp-sg13g2 0.4.0-2</code> against <strong>Magic 8.3.709</strong>, <strong>KLayout 0.30.14</strong>, and <strong>Netgen 1.5.272</strong>. CI exits non-zero if any verdict differs or any capacitance ratio leaves the 0.5&ndash;2&times; tolerance without being documented.</p>
+      <h2>What we test</h2>
+      <p>Run on 2026-12-05 against Magic 8.3.709, KLayout 0.30.14 and Netgen 1.5.272.</p>
       <ul class="doc-list">
-        <li><strong>12 starter circuits per PDK:</strong> inverter, nand2, two-stage Miller op-amp, folded-cascode OTA, ring VCO, StrongARM comparator, LDO, bandgap, RF LNA, RF LC-VCO, RF mixer, and RF PA.</li>
-        <li><strong>Injected DRC faults:</strong> spacing, width, and enclosure violations on inverter and nand2—both built-in and foundry checkers must flag the exact fault box.</li>
-        <li><strong>Injected LVS faults:</strong> missing device, shorted net, and resized device—both built-in and Netgen/KLayout must report a mismatch.</li>
-        <li><strong>PEX correlation:</strong> per-net total wiring capacitance and pairwise coupling (&ge;0.5 fF) compared against Magic's <code>extract all; ext2spice cthresh 0</code>.</li>
+        <li>12 starter circuits per process, from an inverter to an RF PA</li>
+        <li>Injected DRC and LVS faults that both sides must catch</li>
+        <li>Wiring capacitance per net, compared with Magic</li>
       </ul>
     </section>
 
     <section class="doc-section">
-      <h2>DRC &amp; LVS correlation summary</h2>
+      <h2>DRC and LVS</h2>
       <div class="table-wrap">
         <table class="doc-table">
           <thead>
             <tr>
-              <th>PDK</th>
-              <th>Circuits &amp; fault variants</th>
-              <th>DRC reference decks</th>
-              <th>LVS reference decks</th>
-              <th>Outcome</th>
+              <th>Process</th>
+              <th>Reference</th>
+              <th>Result</th>
             </tr>
           </thead>
           <tbody>
-            <tr>
-              <td><a class="u" href="/pdks/sky130">SKY130</a></td>
-              <td>12 starter circuits + 6 DRC faults + 6 LVS faults</td>
-              <td>Magic DRC + KLayout DRC (18/18 agree)</td>
-              <td>Netgen LVS (18/18 agree)</td>
-              <td><span class="badge-ok">100% agree</span></td>
-            </tr>
-            <tr>
-              <td><a class="u" href="/pdks/gf180mcu">GF180MCU</a></td>
-              <td>12 starter circuits + 6 DRC faults + 6 LVS faults</td>
-              <td>KLayout DRC (18/18 agree)</td>
-              <td>KLayout LVS (18/18 agree)</td>
-              <td><span class="badge-ok">100% agree</span></td>
-            </tr>
-            <tr>
-              <td><a class="u" href="/pdks/ihp-sg13g2">IHP SG13G2</a></td>
-              <td>12 starter circuits + 6 DRC faults + 6 LVS faults</td>
-              <td>Magic DRC + KLayout DRC (18/18 agree)</td>
-              <td>Netgen LVS + KLayout LVS (18/18 agree)</td>
-              <td><span class="badge-ok">100% agree</span></td>
-            </tr>
+            <tr><td><a class="u" href="/pdks/sky130">SKY130</a></td><td>Magic, KLayout, Netgen</td><td><span class="badge-ok">18 / 18 agree</span></td></tr>
+            <tr><td><a class="u" href="/pdks/gf180mcu">GF180MCU</a></td><td>KLayout DRC and LVS</td><td><span class="badge-ok">18 / 18 agree</span></td></tr>
+            <tr><td><a class="u" href="/pdks/ihp-sg13g2">IHP SG13G2</a></td><td>Magic, KLayout, Netgen</td><td><span class="badge-ok">18 / 18 agree</span></td></tr>
           </tbody>
         </table>
       </div>
     </section>
 
     <section class="doc-section">
-      <h2>Parasitic extraction (PEX) ratio vs. Magic</h2>
-      <p>Ratio of Latchworks built-in wiring capacitance to Magic extraction (<code>built-in / Magic</code>, min&ndash;max across all nets in each circuit; GF180MCU ships no Magic tech file):</p>
+      <h2>Parasitics vs. Magic</h2>
+      <p>Built-in capacitance divided by Magic's, across each circuit's nets.</p>
       <div class="table-wrap">
         <table class="doc-table">
           <thead>
             <tr>
               <th>Circuit</th>
-              <th>SKY130 (total C ratio)</th>
-              <th>IHP SG13G2 (total C ratio)</th>
+              <th>SKY130</th>
+              <th>IHP SG13G2</th>
               <th>Status</th>
             </tr>
           </thead>
           <tbody>
-            <tr><td>inverter</td><td>0.74&ndash;1.15 (7.4 fF)</td><td>1.26&ndash;1.38 (10.0 fF)</td><td><span class="badge-ok">Agree</span></td></tr>
-            <tr><td>nand2</td><td>0.75&ndash;1.15 (19.1 fF)</td><td>1.24&ndash;1.39 (28.3 fF)</td><td><span class="badge-ok">Agree</span></td></tr>
-            <tr><td>miller_opamp</td><td>0.56&ndash;1.36 (66.0 fF)</td><td>0.83&ndash;1.38 (98.1 fF)</td><td><span class="badge-ok">Agree</span></td></tr>
-            <tr><td>folded_cascode</td><td>0.62&ndash;1.36 (151.3 fF)</td><td>0.82&ndash;1.37 (252.6 fF)</td><td><span class="badge-ok">Agree</span></td></tr>
-            <tr><td>ring_vco</td><td>0.76&ndash;1.09 (60.0 fF)</td><td>1.24&ndash;1.40 (103.3 fF)</td><td><span class="badge-ok">Agree</span></td></tr>
-            <tr><td>strongarm</td><td>0.76&ndash;1.45 (72.2 fF)</td><td>1.15&ndash;1.40 (120.2 fF)</td><td><span class="badge-ok">Agree</span></td></tr>
-            <tr><td>bandgap</td><td>0.61&ndash;1.30 (38.7 fF)</td><td>0.97&ndash;1.42 (55.8 fF)</td><td><span class="badge-ok">Agree</span></td></tr>
-            <tr><td>rf_mixer</td><td>1.16&ndash;1.53 (10.7 fF)</td><td>0.94&ndash;1.41 (15.1 fF)</td><td><span class="badge-ok">Agree</span></td></tr>
-            <tr><td>ldo</td><td>0.52&ndash;1.46 (92.9 fF)</td><td>0.46&ndash;1.29 (147.7 fF)</td><td><span class="badge-note">Known diff (IHP)</span></td></tr>
-            <tr><td>rf_lna</td><td>1.16&ndash;1.21 (28.0 fF)</td><td>0.77&ndash;1.29 (41.8 fF)</td><td><span class="badge-note">Known diff (IHP)</span></td></tr>
-            <tr><td>rf_lc_vco</td><td>1.18&ndash;1.22 (28.8 fF)</td><td>0.48&ndash;1.30 (155.3 fF)</td><td><span class="badge-note">Known diff (IHP)</span></td></tr>
-            <tr><td>rf_pa</td><td>1.18&ndash;1.45 (34.6 fF)</td><td>0.52&ndash;1.29 (51.5 fF)</td><td><span class="badge-note">Known diff (IHP)</span></td></tr>
+            <tr><td>inverter</td><td>0.74&ndash;1.15</td><td>1.26&ndash;1.38</td><td><span class="badge-ok">Agree</span></td></tr>
+            <tr><td>nand2</td><td>0.75&ndash;1.15</td><td>1.24&ndash;1.39</td><td><span class="badge-ok">Agree</span></td></tr>
+            <tr><td>miller_opamp</td><td>0.56&ndash;1.36</td><td>0.83&ndash;1.38</td><td><span class="badge-ok">Agree</span></td></tr>
+            <tr><td>folded_cascode</td><td>0.62&ndash;1.36</td><td>0.82&ndash;1.37</td><td><span class="badge-ok">Agree</span></td></tr>
+            <tr><td>ring_vco</td><td>0.76&ndash;1.09</td><td>1.24&ndash;1.40</td><td><span class="badge-ok">Agree</span></td></tr>
+            <tr><td>strongarm</td><td>0.76&ndash;1.45</td><td>1.15&ndash;1.40</td><td><span class="badge-ok">Agree</span></td></tr>
+            <tr><td>bandgap</td><td>0.61&ndash;1.30</td><td>0.97&ndash;1.42</td><td><span class="badge-ok">Agree</span></td></tr>
+            <tr><td>rf_mixer</td><td>1.16&ndash;1.53</td><td>0.94&ndash;1.41</td><td><span class="badge-ok">Agree</span></td></tr>
+            <tr><td>ldo</td><td>0.52&ndash;1.46</td><td>0.46&ndash;1.29</td><td><span class="badge-note">Known (IHP)</span></td></tr>
+            <tr><td>rf_lna</td><td>1.16&ndash;1.21</td><td>0.77&ndash;1.29</td><td><span class="badge-note">Known (IHP)</span></td></tr>
+            <tr><td>rf_lc_vco</td><td>1.18&ndash;1.22</td><td>0.48&ndash;1.30</td><td><span class="badge-note">Known (IHP)</span></td></tr>
+            <tr><td>rf_pa</td><td>1.18&ndash;1.45</td><td>0.52&ndash;1.29</td><td><span class="badge-note">Known (IHP)</span></td></tr>
           </tbody>
         </table>
       </div>
       <div class="doc-callout">
-        <p><strong>Why the 4 IHP circuits show a documented difference:</strong> Magic's IHP tech file includes FET and varactor gate types in <code>allpoly</code>, so Magic double-counts gate-to-source/drain and varactor poly-to-N-well overlap capacitance that the PSP/MOSVAR transistor models already include. Latchworks leaves intrinsic gate overlap to the device model; every other net and coupling pair agrees within tolerance. On the <a class="u" href="/guides/tiny-tapeout-analog">Tiny Tapeout SKY130 test chip</a>, Latchworks' built-in PEX and Magic PEX agree within <strong>1.1%</strong> on output oscillator frequency (2.81 vs. 2.78 MHz).</p>
+        <p>Magic's IHP tech counts gate overlap capacitance that the transistor models already include. Every other net agrees.</p>
       </div>
     </section>
 
     <section class="doc-section">
-      <h2>Reproduce it yourself</h2>
+      <h2>Run it yourself</h2>
       <pre class="doc-pre">git clone https://github.com/HugoPaj/latchworks
 cd latchworks &amp;&amp; npm run setup
 node tools/correlation.ts</pre>
-      <p>The full per-net and per-coupling-pair dataset is committed in <a class="u" href="https://github.com/HugoPaj/latchworks/blob/master/docs/correlation.md"><code>docs/correlation.md</code></a> and updated in CI.</p>
     </section>
 
     <div class="doc-cta">
-      <div>
-        <h2>Fast built-in checks + real foundry sign-off</h2>
-        <p>Get instant DRC, LVS, and PEX while you edit, then run bundled Magic, KLayout, and Netgen decks before tapeout.</p>
-      </div>
+      <h2>Fast checks, real sign-off.</h2>
+      <p>Instant DRC, LVS and PEX while you edit, foundry decks before tapeout.</p>
       <a class="btn btn-primary" href="/download">Download Latchworks</a>
     </div>
   </main>

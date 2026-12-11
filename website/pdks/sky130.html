@@ -74,40 +74,39 @@
     </div>
 
     <header class="doc-head">
-      <span class="doc-eyebrow">SkyWater Technology · 130 nm CMOS</span>
       <h1>SKY130, ready out of the box.</h1>
-      <p class="doc-lead">Design, simulate, lay out, verify, and tape out SkyWater SKY130 chips natively on macOS, Windows, and Linux—no Docker, no <code>open_pdks</code> build, and no manual deck paths. Everything comes inside the Latchworks installer.</p>
+      <p class="doc-lead">Design, simulate, lay out and tape out SkyWater 130 nm chips on macOS, Windows and Linux. No Docker, no setup.</p>
       <div class="doc-actions">
         <a class="btn btn-primary" href="/download">Download Latchworks</a>
-        <a class="btn btn-ghost" href="/guides/tiny-tapeout-analog">SKY130 Tiny Tapeout guide</a>
+        <a class="btn btn-ghost" href="/guides/tiny-tapeout-analog">Tiny Tapeout guide</a>
       </div>
     </header>
 
     <div class="doc-stats">
-      <div class="doc-stat"><strong>28 / 28</strong><span>Devices sign-off verified</span></div>
-      <div class="doc-stat"><strong>1.8 V / 5 V</strong><span>Core &amp; I/O supplies</span></div>
-      <div class="doc-stat"><strong>5 corners + MC</strong><span>tt, ff, ss, sf, fs &amp; mismatch</span></div>
-      <div class="doc-stat"><strong>Tiny Tapeout</strong><span>Built-in 1&times;2 analog harness</span></div>
+      <div class="doc-stat"><strong>28 / 28</strong><span>Verified devices</span></div>
+      <div class="doc-stat"><strong>1.8 V / 5 V</strong><span>Supplies</span></div>
+      <div class="doc-stat"><strong>5 + Monte Carlo</strong><span>Corners</span></div>
+      <div class="doc-stat"><strong>Tiny Tapeout</strong><span>Shuttle</span></div>
     </div>
 
     <section class="doc-section">
-      <h2>Process &amp; bundled sign-off decks</h2>
+      <h2>The process</h2>
       <div class="table-wrap">
         <table class="doc-table">
           <tbody>
-            <tr><td>Foundry &amp; node</td><td>SkyWater Technology · 130 nm CMOS (<code>sky130A</code>, package <code>2026.11.20-4</code>, Apache-2.0)</td></tr>
-            <tr><td>Supplies</td><td>1.8 V core (max 1.95 V) · 3.3 V / 5 V I/O (max 5.5 V)</td></tr>
-            <tr><td>Bundled sign-off checks</td><td>Magic 8.3.709 DRC (<code>drc(full)</code>), KLayout 0.30.14 DRC (<code>sky130A_mr.drc</code>), Magic + Netgen 1.5.272 LVS, Magic Antenna</td></tr>
-            <tr><td>Built-in verification</td><td>Live DRC, LVS, parasitic extraction (correlated within 0.52&ndash;1.53&times; of Magic across all 12 starter circuits—<a class="u" href="/benchmarks/correlation">see benchmark</a>)</td></tr>
-            <tr><td>Shuttle targets</td><td><a class="u" href="/guides/tiny-tapeout-analog">Tiny Tapeout (SKY130 analog 1&times;2 tile)</a> and ChipFoundry chipIgnite</td></tr>
+            <tr><td>Node</td><td>SkyWater 130 nm CMOS (<code>sky130A</code>)</td></tr>
+            <tr><td>Supplies</td><td>1.8 V core, 3.3 V and 5 V I/O</td></tr>
+            <tr><td>Sign-off</td><td>Magic DRC, KLayout DRC, Netgen LVS, antenna</td></tr>
+            <tr><td>Built-in checks</td><td>Live DRC, LVS and PEX, <a class="u" href="/benchmarks/correlation">matched against Magic</a></td></tr>
+            <tr><td>Shuttles</td><td><a class="u" href="/guides/tiny-tapeout-analog">Tiny Tapeout</a>, chipIgnite</td></tr>
           </tbody>
         </table>
       </div>
     </section>
 
     <section class="doc-section">
-      <h2>Sign-off verified devices (28 of 28)</h2>
-      <p>Every device below generates DRC- and LVS-clean layout checked against Magic, KLayout, and Netgen in CI (alone, in parallel, and beside other devices):</p>
+      <h2>28 verified devices</h2>
+      <p>Each one is DRC- and LVS-clean under Magic, KLayout and Netgen, checked in CI.</p>
       <div class="doc-pills">
         <span class="doc-pill">nfet_01v8</span>
         <span class="doc-pill">pfet_01v8</span>
@@ -138,24 +137,19 @@
         <span class="doc-pill">pnp_05v5_W0p68L0p68</span>
         <span class="doc-pill">pnp_05v5_W3p40L3p40</span>
       </div>
-      <p>Width/length bins and foundry restrictions are enforced automatically in the schematic properties panel, checks, and MCP tools (for example, <code>res_high_po</code> defaults to 1.41 &micro;m to avoid Magic's <code>rpm.1</code> rule, and <code>esd_nfet_g5v0d10v5</code> enforces latch-up-safe widths).</p>
     </section>
 
     <section class="doc-section">
-      <h2>Headless SKY130 verification</h2>
-      <pre class="doc-pre">node tools/cli.ts sim     ./my-sky130-chip --corner tt --post-layout --pex magic
-node tools/cli.ts signoff ./my-sky130-chip --check drc-magic
-node tools/cli.ts signoff ./my-sky130-chip --check lvs-netgen
-node tools/cli.ts harness ./my-sky130-chip --harness tt-analog-1x2 --pins ua[0]=out --save
-node tools/cli.ts export  ./my-sky130-chip --format tapeout --unpack --out ./tt-repo</pre>
-      <p>Also bundled in Latchworks: <a class="u" href="/pdks/gf180mcu">GF180MCU (180 nm CMOS)</a> and <a class="u" href="/pdks/ihp-sg13g2">IHP SG13G2 (130 nm SiGe BiCMOS)</a>, with built-in cross-PDK migration.</p>
+      <h2>From the terminal</h2>
+      <pre class="doc-pre">node tools/cli.ts sim     ./my-chip --corner tt --post-layout
+node tools/cli.ts signoff ./my-chip --check lvs-netgen
+node tools/cli.ts export  ./my-chip --format tapeout --out ./tt-repo</pre>
+      <p>Also included: <a class="u" href="/pdks/gf180mcu">GF180MCU</a> and <a class="u" href="/pdks/ihp-sg13g2">IHP SG13G2</a>.</p>
     </section>
 
     <div class="doc-cta">
-      <div>
-        <h2>Start a SKY130 design in seconds</h2>
-        <p>Pick SKY130 from the start screen—starter circuits for an op-amp, OTA, ring VCO, comparator, LDO, and bandgap are pre-sized and ready to simulate.</p>
-      </div>
+      <h2>Start a SKY130 design.</h2>
+      <p>Pre-sized starter circuits, ready to simulate.</p>
       <a class="btn btn-primary" href="/download">Download Latchworks</a>
     </div>
   </main>
