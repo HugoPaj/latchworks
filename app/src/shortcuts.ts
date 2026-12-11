@@ -181,6 +181,22 @@ export function startPlacing(proto: Proto) {
   actions.setTool({ type: "place", proto });
 }
 
+/**
+ * Makes a new schematic (`<cell>_tb`, numbered if taken), opens it and starts placing the cell
+ * there as a block: the way to use a cell's symbol when no other schematic can hold it.
+ */
+export function placeInNewSchematic(cellId: string) {
+  const project = useApp.getState().project;
+  const cell = project?.cells.find((c) => c.id === cellId);
+  if (!project || !cell) return;
+  const taken = new Set(project.cells.map((c) => c.name.toLowerCase()));
+  let name = `${cell.name}_tb`;
+  for (let k = 2; taken.has(name.toLowerCase()); k++) name = `${cell.name}_tb${k}`;
+  actions.addCell(name);
+  actions.setWorkspace("schematic");
+  startPlacing({ kind: "block", cell: cellId, rot: 0, flip: false });
+}
+
 function placeKind(kind: Parameters<typeof protoFor>[0]) {
   const pdk = pdkOf(useApp.getState().project);
   if (pdk) startPlacing(protoFor(kind, pdk));

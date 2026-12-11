@@ -66,8 +66,8 @@ export type PinArrangement = "standard" | "left-right" | "top-bottom";
 
 export const PIN_ARRANGEMENTS: { id: PinArrangement; label: string; hint: string }[] = [
   { id: "standard", label: "Standard", hint: "Inputs left, outputs right, power top, ground bottom" },
-  { id: "left-right", label: "All left / right", hint: "Inputs, power and ground left; outputs and inouts right" },
-  { id: "top-bottom", label: "Inputs top / outputs bottom", hint: "Inputs and power on top; outputs, inouts and ground at the bottom" },
+  { id: "left-right", label: "All left / right", hint: "Inputs, power and ground left; outputs right" },
+  { id: "top-bottom", label: "Inputs top / outputs bottom", hint: "Inputs and power on top; outputs and ground at the bottom" },
 ];
 
 /** The side a port goes on in an arrangement. */
@@ -107,7 +107,12 @@ export function arrangeSymbolPins(ports: Port[], sideOf: (p: Port) => PinSide): 
 }
 
 /** A symbol with its pins arranged by a ready-made arrangement. */
-export const arrangeSymbol = (ports: Port[], arrangement: PinArrangement): CustomSymbol => arrangeSymbolPins(ports, (p) => arrangementSide(arrangement, p.dir));
+export function arrangeSymbol(ports: Port[], arrangement: PinArrangement): CustomSymbol {
+  // An inout goes where its name puts it, as on the presets (`presetSides`).
+  const { left } = presetSides(ports);
+  const dirOf = (p: Port): PinDir => (p.dir !== "inout" ? p.dir : left.includes(p) ? "in" : "out");
+  return arrangeSymbolPins(ports, (p) => arrangementSide(arrangement, dirOf(p)));
+}
 
 /** Moves one pin to another side, keeping the other pins where their side is now. */
 export function movePinToSide(sym: CustomSymbol, ports: Port[], name: string, side: PinSide): CustomSymbol {
@@ -160,40 +165,96 @@ export const BLOCK_HALF_W = 40;
 const BLOCK_PIN_X = 60;
 
 /** Builds a ready-made CustomSymbol from a preset shape and the cell's current ports. */
+/** Signal names that read as inputs (left side) or outputs (right side) when a port has no direction of its own. */
+const INPUT_NAME = /^(in|inp|inn|in[_-]?[a-z0-9]+|v?i[pnm]|vin\w*|\w*[_-]in|[abcd]\d*|clk\w*|en\w*|rst\w*|reset\w*|sel\w*|s\d+|[iv]bias\w*|[iv]ref\w*)$/i;
+const OUTPUT_NAME = /^(out\w*|vout\w*|o[pn]|\w*[_-]out|y\d*|z\d*|q|qb|qn)$/i;
+/** A multiplexer's select lines, which a MUX symbol takes along its bottom edge. */
+const SELECT_NAME = /^(s\d*|sel\w*)$/i;
+
+/**
+ * The left (input) and right (output) side of a preset. An inout port (a layout pin or a
+ * bidirectional schematic pin has no direction) goes by its name: in-like names left, out-like
+ * names right, and the rest split so the two sides come out even, in their listing order.
+ */
+export function presetSides(ports: Port[]): { left: Port[]; right: Port[] } {
+  const base = (p: Port) => p.name.replace(/\[.*$/, "");
+  const left = ports.filter((p) => p.dir === "in" || (p.dir === "inout" && INPUT_NAME.test(base(p))));
+  const right = ports.filter((p) => p.dir === "out" || (p.dir === "inout" && !INPUT_NAME.test(base(p)) && OUTPUT_NAME.test(base(p))));
+  const loose = ports.filter((p) => p.dir === "inout" && !left.includes(p) && !right.includes(p));
+  const k = Math.max(0, Math.min(loose.length, Math.ceil((right.length + loose.length - left.length) / 2)));
+  const onLeft = new Set([...left, ...loose.slice(0, k)]);
+  // Each side in the ports' listing order.
+  return { left: ports.filter((p) => onLeft.has(p)), right: ports.filter((p) => (p.dir === "out" || p.dir === "inout") && !onLeft.has(p)) };
+}
+
 export function buildSymbolPreset(preset: SymbolPreset, ports: Port[]): CustomSymbol {
-  const ins = ports.filter((p) => p.dir === "in");
-  const outs = ports.filter((p) => p.dir === "out" || p.dir === "inout");
+  const sides = presetSides(ports);
+  // A MUX takes its select lines on the bottom edge, when it has data inputs besides them.
+  const selects = preset === "mux" ? sides.left.filter((p) => SELECT_NAME.test(p.name)) : [];
+  const ins = selects.length < sides.left.length ? sides.left.filter((p) => !selects.includes(p)) : sides.left;
+  const outs = sides.right;
   const pwrs = ports.filter((p) => p.dir === "power");
   const gnds = ports.filter((p) => p.dir === "ground");
   const ys = (n: number) => Array.from({ length: n }, (_, i) => Math.round(((i - (n - 1) / 2) * 20) / 10) * 10);
   const xs = (n: number) => Array.from({ length: n }, (_, i) => Math.round(((i - (n - 1) / 2) * 20) / 10) * 10);
 
+  // Pins sit 20 apart along a side, so a side of n pins spans (n - 1) * 20.
+  const rows = Math.max(ins.length, outs.length, 1);
+  const span = (rows - 1) * 10;
+
   if (preset === "opamp" || preset === "buffer" || preset === "inverter") {
-    const halfW = 30;
-    const halfH = Math.max(30, Math.ceil((Math.max(ins.length, 2) * 20) / 20) * 10);
+    // Tall enough that every side pin meets the triangle, not only the ones near its middle.
+    const halfH = Math.max(30, span + 20);
+    const outYs = ys(outs.length);
+    // How far out the right-hand pins reach above (sign -1) or below (+1) the apex.
+    const reachOf = (sign: number) => Math.max(0, ...outYs.filter((y) => sign * y > 0).map(Math.abs));
+    // The supply pins stand on the sloped edges behind every right-hand lead, so no lead crosses
+    // another: from the back corner to 10 short of where the outermost right lead meets the edge.
+    const room = (halfW: number, sign: number) => {
+      const edge = halfW * (1 - (2 * reachOf(sign)) / halfH);
+      return { lo: -halfW + 10, hi: Math.floor((edge - 10) / 10) * 10 };
+    };
+    let halfW = 30;
+    const fits = (n: number, sign: number) => !n || room(halfW, sign).hi - room(halfW, sign).lo >= (n - 1) * 20;
+    while (!(fits(pwrs.length, -1) && fits(gnds.length, 1))) halfW += 10;
+    const supplyXs = (n: number, sign: number) => {
+      const { lo, hi } = room(halfW, sign);
+      const centre = Math.max(lo + (n - 1) * 10, Math.min(hi - (n - 1) * 10, 0));
+      return xs(n).map((x) => x + Math.round(centre / 10) * 10);
+    };
     const shapes: SymbolShape[] = [
       { type: "polygon", points: [[-halfW, -halfH], [halfW, 0], [-halfW, halfH]] },
     ];
     if (preset === "opamp") {
-      shapes.push({ type: "text", x: -halfW + 9, y: -10, text: "+" }, { type: "text", x: -halfW + 9, y: 10, text: "−" });
+      // "+" and "−" beside the inputs they name: the pair whose names say so (inp/inn, vplus/vminus),
+      // else the two inputs of a two-input cell; none when no input reads as either.
+      const inYs = ys(ins.length);
+      let plus = ins.findIndex((p) => /(p|plus|pos|\+)$/i.test(p.name));
+      let minus = ins.findIndex((p, i) => i !== plus && /(n|minus|neg|-)$/i.test(p.name));
+      if ((plus < 0 || minus < 0) && ins.length === 2) [plus, minus] = [0, 1];
+      if (plus >= 0 && minus >= 0) {
+        shapes.push({ type: "text", x: -halfW + 9, y: inYs[plus], text: "+" }, { type: "text", x: -halfW + 9, y: inYs[minus], text: "−" });
+      }
     }
-    if (preset === "inverter") {
+    // The bubble sits on the output at the apex; with none there, it would float unconnected.
+    if (preset === "inverter" && ys(outs.length).includes(0)) {
       shapes.push({ type: "circle", cx: halfW + 5, cy: 0, r: 5 });
     }
     const pinOutX = preset === "inverter" ? halfW + 20 : halfW + 20;
     const pins: { name: string; x: number; y: number }[] = [
       ...ins.map((p, i) => ({ name: p.name, x: -halfW - 20, y: ys(ins.length)[i] })),
       ...outs.map((p, i) => ({ name: p.name, x: pinOutX, y: ys(outs.length)[i] })),
-      ...pwrs.map((p, i) => ({ name: p.name, x: xs(pwrs.length)[i], y: -halfH - 10 })),
-      ...gnds.map((p, i) => ({ name: p.name, x: xs(gnds.length)[i], y: halfH + 10 })),
+      ...pwrs.map((p, i) => ({ name: p.name, x: supplyXs(pwrs.length, -1)[i], y: -halfH - 10 })),
+      ...gnds.map((p, i) => ({ name: p.name, x: supplyXs(gnds.length, 1)[i], y: halfH + 10 })),
     ];
     return { preset, halfW, halfH, pins, shapes };
   }
 
   if (preset === "mux") {
-    const rows = Math.max(ins.length, outs.length, 2);
-    const halfW = 30;
-    const halfH = rows * 10 + 10;
+    const bottom = [...(ins === sides.left ? [] : selects), ...gnds];
+    // Wide enough that the bottom (and top) pins stand on its slanted edges.
+    const halfW = Math.max(30, Math.max(bottom.length, pwrs.length) * 10 + 10);
+    const halfH = Math.max(rows, 2) * 10 + 10;
     const shapes: SymbolShape[] = [
       { type: "polygon", points: [[-halfW, -halfH], [halfW, -halfH + 12], [halfW, halfH - 12], [-halfW, halfH]] },
     ];
@@ -201,13 +262,13 @@ export function buildSymbolPreset(preset: SymbolPreset, ports: Port[]): CustomSy
       ...ins.map((p, i) => ({ name: p.name, x: -halfW - 20, y: ys(ins.length)[i] })),
       ...outs.map((p, i) => ({ name: p.name, x: halfW + 20, y: ys(outs.length)[i] })),
       ...pwrs.map((p, i) => ({ name: p.name, x: xs(pwrs.length)[i], y: -halfH - 20 })),
-      ...gnds.map((p, i) => ({ name: p.name, x: xs(gnds.length)[i], y: halfH + 20 })),
+      ...bottom.map((p, i) => ({ name: p.name, x: xs(bottom.length)[i], y: halfH + 20 })),
     ];
     return { preset, halfW, halfH, pins, shapes };
   }
 
   if (preset === "circle") {
-    const r = 30;
+    const r = Math.max(30, span + 10, Math.max(pwrs.length, gnds.length) * 10);
     const shapes: SymbolShape[] = [{ type: "circle", cx: 0, cy: 0, r }];
     const pins = [
       ...ins.map((p, i) => ({ name: p.name, x: -r - 20, y: ys(ins.length)[i] })),
@@ -219,7 +280,6 @@ export function buildSymbolPreset(preset: SymbolPreset, ports: Port[]): CustomSy
   }
 
   // Default rectangle preset
-  const rows = Math.max(ins.length, outs.length, 1);
   const halfH = rows * 10 + 10;
   const pins = [
     ...ins.map((p, i) => ({ name: p.name, x: -BLOCK_PIN_X, y: ys(ins.length)[i] })),
@@ -234,6 +294,47 @@ export function buildSymbolPreset(preset: SymbolPreset, ports: Port[]): CustomSy
     pins,
     shapes: [{ type: "rect", x: -BLOCK_HALF_W, y: -halfH, w: BLOCK_HALF_W * 2, h: halfH * 2 }],
   };
+}
+
+/**
+ * Where a pin's lead meets the symbol's outline: straight in from the pin (horizontal from a left
+ * or right pin, vertical from a top or bottom one) to the first rectangle, polygon or circle edge
+ * it reaches, so a lead never runs diagonally to a corner of the bounding box. Without an outline
+ * on that line, the nearest point of the bounding box.
+ */
+export function pinLeadEnd(pin: { x: number; y: number }, halfW: number, halfH: number, shapes: SymbolShape[] | null | undefined): { x: number; y: number } {
+  const side = pinSideOf(pin, halfW, halfH);
+  const across = side === "left" || side === "right";
+  const at = across ? pin.y : pin.x; // the line the lead runs along
+  const from = across ? pin.x : pin.y;
+  const hits: number[] = [];
+  for (const s of shapes ?? []) {
+    if (s.type === "rect") {
+      const [lo, hi] = across ? [s.y, s.y + s.h] : [s.x, s.x + s.w];
+      if (at >= lo && at <= hi) hits.push(...(across ? [s.x, s.x + s.w] : [s.y, s.y + s.h]));
+    } else if (s.type === "circle") {
+      const d = at - (across ? s.cy : s.cx);
+      if (Math.abs(d) <= s.r) {
+        const half = Math.sqrt(s.r * s.r - d * d);
+        const c = across ? s.cx : s.cy;
+        hits.push(c - half, c + half);
+      }
+    } else if (s.type === "polygon") {
+      for (let i = 0; i < s.points.length; i++) {
+        const [ax, ay] = s.points[i];
+        const [bx, by] = s.points[(i + 1) % s.points.length];
+        const [a0, a1, b0, b1] = across ? [ay, ax, by, bx] : [ax, ay, bx, by];
+        if (a0 === b0 || at < Math.min(a0, b0) || at > Math.max(a0, b0)) continue;
+        hits.push(a1 + ((at - a0) / (b0 - a0)) * (b1 - a1));
+      }
+    }
+  }
+  const toward = side === "right" || side === "bottom" ? hits.filter((h) => h <= from) : hits.filter((h) => h >= from);
+  if (toward.length) {
+    const end = side === "right" || side === "bottom" ? Math.max(...toward) : Math.min(...toward);
+    return across ? { x: end, y: pin.y } : { x: pin.x, y: end };
+  }
+  return { x: Math.max(-halfW, Math.min(halfW, pin.x)), y: Math.max(-halfH, Math.min(halfH, pin.y)) };
 }
 
 export function blockLayout(cell: Cell | undefined, known?: Port[]) {

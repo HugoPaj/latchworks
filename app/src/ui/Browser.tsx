@@ -6,7 +6,7 @@ import { useState, type MouseEvent, type ReactNode } from "react";
 import { deviceSummary } from "../../../core/pdk.ts";
 import { passiveSummary, PASSIVE_DEFAULT, waveSummary } from "../../../core/model/symbols.ts";
 import { isControlled, isPassive, isSource } from "../../../core/model/types.ts";
-import { startPlacing } from "../shortcuts.ts";
+import { placeInNewSchematic, startPlacing } from "../shortcuts.ts";
 import { actions, derived, useApp } from "../store.ts";
 import { MaxButton } from "./MaxButton.tsx";
 import { panelActions } from "./panels.ts";
@@ -14,6 +14,8 @@ import { Icon, type IconName } from "./Icon.tsx";
 import { TREE_FILTER_ROWS, TreeBranch, TreeFilter, TreeNote, TreeRow, TreeSection } from "./Tree.tsx";
 import { cellViewRows, cellViewTags, showsSchematic, type CellViewRow } from "../model/cell-views-ui.ts";
 import { defaultCellView } from "../../../core/model/cell-views.ts";
+import { canUseAsBlock } from "../../../core/model/edit.ts";
+import { cellPorts } from "../../../core/model/symbols.ts";
 import "./cell-views.css";
 import { DEVICE_ICON } from "./Ribbon.tsx";
 import { RegionTag, useOpView } from "./OperatingPoint.tsx";
@@ -68,6 +70,32 @@ function addViewItems(cell: Cell): MenuItem[] {
   ];
 }
 
+/** Placing the cell as a block: in the schematic open now, when it can hold it, or in a new one. */
+function placeItems(cell: Cell): MenuEntry[] {
+  const d = derived();
+  if (!d) return [];
+  const ports = cellPorts(cell).length > 0;
+  const here = d.cell.id !== cell.id && canUseAsBlock(d.cell, cell, d.env);
+  return [
+    ...(d.cell.id !== cell.id
+      ? [{
+          label: `Place in ${d.cell.name}`,
+          id: "place-here",
+          disabled: !here,
+          disabledReason: ports ? `${cell.name} already contains ${d.cell.name}` : "Add pins to its schematic, layout or a view first",
+          onClick: () => (actions.setWorkspace("schematic"), startPlacing({ kind: "block", cell: cell.id, rot: 0, flip: false })),
+        } as MenuEntry]
+      : []),
+    {
+      label: "Place in a new schematic",
+      id: "place-new",
+      disabled: !ports,
+      disabledReason: "Add pins to its schematic, layout or a view first",
+      onClick: () => placeInNewSchematic(cell.id),
+    },
+  ];
+}
+
 function cellMenu(cell: Cell, cells: Cell[], prompt: (p: Prompt) => void): MenuEntry[] {
   const usedBy = cells.find((c) => c.id !== cell.id && c.parts.some((p) => p.cell === cell.id));
   return [
@@ -76,6 +104,8 @@ function cellMenu(cell: Cell, cells: Cell[], prompt: (p: Prompt) => void): MenuE
     { label: "Edit symbol", id: "edit-symbol", onClick: () => (actions.openCell(cell.id), useApp.setState({ modal: "symbol" })) },
     { label: "Edit views…", id: "edit-views", disabled: !cell.views?.length, disabledReason: "This cell has no Verilog, SPICE or extracted view yet", onClick: () => actions.openCellView(cell.id, cell.views![0].id) },
     { label: "Add view", id: "add-view", submenu: addViewItems(cell) },
+    { type: "divider" },
+    ...placeItems(cell),
     { type: "divider" },
     { label: "Rename cell…", id: "rename", onClick: () => prompt({ title: "Rename cell", label: "Name", action: "Rename", initial: cell.name, submit: (n) => tryName(() => {
       if (cells.some((c) => c.id !== cell.id && c.name.toLowerCase() === n.toLowerCase())) throw new Error(`There is already a cell called "${n}".`);

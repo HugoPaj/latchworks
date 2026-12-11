@@ -7,10 +7,11 @@
 // extracted) are edited in the view editor (ui/CellViewEditor.tsx).
 
 import { useRef, useState } from "react";
-import { arrangeSymbol, blockLayout, buildSymbolPreset, cellPorts, describePortSync, movePinToSide, pinSideOf, PIN_ARRANGEMENTS, pruneStalePins, symbolPortSync, type PinArrangement, type PinSide } from "../../../core/model/symbols.ts";
+import { arrangeSymbol, blockLayout, buildSymbolPreset, cellPorts, describePortSync, movePinToSide, pinLeadEnd, pinSideOf, PIN_ARRANGEMENTS, pruneStalePins, symbolPortSync, type PinArrangement, type PinSide } from "../../../core/model/symbols.ts";
 import { snap, type Cell, type CustomSymbol, type SymbolPreset } from "../../../core/model/types.ts";
 import { actions, derived, useApp } from "../store.ts";
 import { Icon } from "./Icon.tsx";
+import { Select } from "./Select.tsx";
 import "./cell-views.css";
 
 const PRESETS: { id: SymbolPreset; label: string }[] = [
@@ -42,15 +43,22 @@ function SymbolEditorFor({ cell }: { cell: Cell }) {
   const [arrangement, setArrangement] = useState<PinArrangement | null>(null);
   const [dragPin, setDragPin] = useState<string | null>(null);
   const svgRef = useRef<SVGSVGElement>(null);
+  // The view held still while a pin is dragged, so it does not grow under the pointer.
+  const dragHalf = useRef<number | null>(null);
 
-  const viewHalf = 110;
+  const layout = blockLayout({ ...cell, symbol: sym }, ports);
+  // Room for the body, every pin and its name.
+  const extent = Math.max(sym.halfW, sym.halfH, ...layout.pins.map((p) => Math.max(Math.abs(p.x), Math.abs(p.y))));
+  const viewHalf = dragHalf.current ?? Math.max(110, Math.ceil((extent + 40) / 10) * 10);
+  const reach = viewHalf - 10;
+  const dots = Math.floor(viewHalf / 10);
   const toLocal = (clientX: number, clientY: number) => {
     const el = svgRef.current;
     if (!el) return { x: 0, y: 0 };
     const r = el.getBoundingClientRect();
     const x = ((clientX - r.left) / r.width) * (viewHalf * 2) - viewHalf;
     const y = ((clientY - r.top) / r.height) * (viewHalf * 2) - viewHalf;
-    return { x: Math.max(-100, Math.min(100, snap(x))), y: Math.max(-100, Math.min(100, snap(y))) };
+    return { x: Math.max(-reach, Math.min(reach, snap(x))), y: Math.max(-reach, Math.min(reach, snap(y))) };
   };
 
   const applyPreset = (preset: SymbolPreset) => {
@@ -62,7 +70,6 @@ function SymbolEditorFor({ cell }: { cell: Cell }) {
     setSym(arrangeSymbol(ports, a));
   };
 
-  const layout = blockLayout({ ...cell, symbol: sym }, ports);
   const sync = symbolPortSync(cell, sym);
   const sideOf = (name: string) => {
     const p = layout.pins.find((x) => x.name === name);
@@ -112,20 +119,19 @@ function SymbolEditorFor({ cell }: { cell: Cell }) {
                 : [...prev.pins, { name: dragPin, x: pt.x, y: pt.y }],
             }));
           }}
-          onPointerUp={() => setDragPin(null)}
-          onPointerLeave={() => setDragPin(null)}
+          onPointerUp={() => ((dragHalf.current = null), setDragPin(null))}
+          onPointerLeave={() => ((dragHalf.current = null), setDragPin(null))}
         >
           {/* 10 px grid dots */}
-          {Array.from({ length: 21 }, (_, ix) =>
-            Array.from({ length: 21 }, (_, iy) => (
-              <circle key={`${ix}-${iy}`} cx={(ix - 10) * 10} cy={(iy - 10) * 10} r={0.9} fill="var(--grid)" />
+          {Array.from({ length: dots * 2 + 1 }, (_, ix) =>
+            Array.from({ length: dots * 2 + 1 }, (_, iy) => (
+              <circle key={`${ix}-${iy}`} cx={(ix - dots) * 10} cy={(iy - dots) * 10} r={0.9} fill="var(--grid)" />
             )),
           )}
           {/* Pin leads */}
           {layout.pins.map((p) => {
-            const bx = Math.max(-sym.halfW, Math.min(sym.halfW, p.x));
-            const by = Math.max(-sym.halfH, Math.min(sym.halfH, p.y));
-            return <line key={`lead-${p.name}`} x1={p.x} y1={p.y} x2={bx} y2={by} stroke="var(--ink)" strokeWidth={1.6} />;
+            const end = pinLeadEnd(p, sym.halfW, sym.halfH, sym.shapes);
+            return <line key={`lead-${p.name}`} x1={p.x} y1={p.y} x2={end.x} y2={end.y} stroke="var(--ink)" strokeWidth={1.6} />;
           })}
           {/* Symbol shapes */}
           {sym.shapes.map((s, i) => {
@@ -137,22 +143,27 @@ function SymbolEditorFor({ cell }: { cell: Cell }) {
             return null;
           })}
           {/* Draggable pins */}
-          {layout.pins.map((p) => (
+          {layout.pins.map((p) => {
+            // The name beyond the pin, on the side it stands on.
+            const side = pinSideOf(p, sym.halfW, sym.halfH);
+            const across = side === "left" || side === "right";
+            return (
             <g
               key={p.name}
               style={{ cursor: "grab" }}
               onPointerDown={(e) => {
                 e.stopPropagation();
                 (e.currentTarget as unknown as Element).setPointerCapture?.(e.pointerId);
+                dragHalf.current = viewHalf;
                 setDragPin(p.name);
                 setArrangement(null);
               }}
             >
               <circle cx={p.x} cy={p.y} r={4.5} fill="var(--pin)" stroke="var(--sheet)" strokeWidth={1.2} />
               <text
-                x={p.x + (p.x < 0 ? -7 : p.x > 0 ? 7 : 0)}
-                y={p.y + (p.x === 0 ? (p.y < 0 ? -8 : 10) : 0)}
-                textAnchor={p.x < 0 ? "end" : p.x > 0 ? "start" : "middle"}
+                x={p.x + (across ? (side === "left" ? -7 : 7) : 0)}
+                y={p.y + (across ? 0 : side === "top" ? -8 : 10)}
+                textAnchor={across ? (side === "left" ? "end" : "start") : "middle"}
                 dominantBaseline="central"
                 fontSize={8.5}
                 fill="var(--ink)"
@@ -160,7 +171,8 @@ function SymbolEditorFor({ cell }: { cell: Cell }) {
                 {p.name}
               </text>
             </g>
-          ))}
+            );
+          })}
         </svg>
       </div>
 
@@ -169,9 +181,9 @@ function SymbolEditorFor({ cell }: { cell: Cell }) {
           {ports.map((p) => (
             <label key={p.name} className="sym-pin-side" title={`Move ${p.name} to another side`}>
               <span>{p.name}</span>
-              <select value={sideOf(p.name)} data-pin-side={p.name} onChange={(e) => (setArrangement(null), setSym(movePinToSide(sym, ports, p.name, e.target.value as PinSide)))}>
+              <Select value={sideOf(p.name)} data-pin-side={p.name} aria-label={`${p.name} side`} onChange={(e) => (setArrangement(null), setSym(movePinToSide(sym, ports, p.name, e.target.value as PinSide)))}>
                 {SIDES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
-              </select>
+              </Select>
             </label>
           ))}
         </div>

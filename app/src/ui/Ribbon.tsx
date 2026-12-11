@@ -9,7 +9,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { canUseAsBlock } from "../../../core/model/edit.ts";
 import { cellPorts } from "../../../core/model/symbols.ts";
 import type { DeviceKind } from "../../../core/pdk.ts";
-import { command, deviceProto, formatShortcut, startPlacing } from "../shortcuts.ts";
+import { command, deviceProto, formatShortcut, placeInNewSchematic, startPlacing } from "../shortcuts.ts";
 import { actions, derived, pdkOf, useApp, type RibbonTab } from "../store.ts";
 import { Dropdown } from "./Dropdown.tsx";
 import { Icon, type IconName } from "./Icon.tsx";
@@ -645,6 +645,12 @@ function BlocksFooter({ label }: { label: string }) {
               </button>
             ))}
             {blocks.length === 0 && <p className="menu-note">Any other schematic with pins appears here.</p>}
+            {cellPorts(d.cell).length > 0 && (
+              <button role="menuitem" data-place-new={d.cell.name} onClick={() => (placeInNewSchematic(d.cell.id), close())}>
+                <Icon name="plus" size={18} />
+                <span>Place {d.cell.name} in a new schematic</span>
+              </button>
+            )}
             {libs.length > 0 && (
               <>
                 <p className="menu-title">Imported SPICE .subckt libraries</p>

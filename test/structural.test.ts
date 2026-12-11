@@ -13,7 +13,7 @@ import { runChecks } from "../core/model/checks.ts";
 import { toCircuit } from "../core/model/circuit.ts";
 import { inverterCell, nand2BenchCell, nand2Cell } from "../app/src/model/examples.ts";
 import { fromFiles, toFiles } from "../app/src/model/files.ts";
-import { blockLayout, buildSymbolPreset, cellPorts } from "../core/model/symbols.ts";
+import { arrangeSymbol, blockLayout, buildSymbolPreset, cellPorts, pinLeadEnd, pinSideOf, presetSides, type PinSide, type Port } from "../core/model/symbols.ts";
 import { defaultSim, type Cell, type Project } from "../core/model/types.ts";
 import { exportXschem, importXschem } from "../core/model/xschem.ts";
 
@@ -183,4 +183,73 @@ C {devices/code_shown.sym} 0 0 0 0 {name=S1 value=".param wn=0.5 wp=1.0\\n.tran 
   assert.deepEqual(hc.params, { wn: "0.5", wp: "1.0" });
   assert.equal(hc.sim.op, true);
   assert.equal(hc.sim.stop, 5e-9);
+});
+
+test("preset symbols grow with their pins, and every lead runs straight to the outline without crossing another", () => {
+  // A cell whose ports come from layout pins: seven inouts on the right, a supply and a ground.
+  const ports: Port[] = [
+    ...["n1", "n2", "n4", "n5", "n6", "n7", "out"].map((name) => ({ name, dir: "inout" as const })),
+    { name: "vdd", dir: "power" },
+    { name: "0", dir: "ground" },
+  ];
+  for (const preset of ["rect", "opamp", "buffer", "inverter", "mux", "circle"] as const) {
+    const sym = buildSymbolPreset(preset, ports);
+    const leads = sym.pins.map((p) => ({ p, side: pinSideOf(p, sym.halfW, sym.halfH) as PinSide, end: pinLeadEnd(p, sym.halfW, sym.halfH, sym.shapes) }));
+    for (const { p, side, end } of leads) {
+      // Straight: a side pin's lead is horizontal, a top or bottom pin's vertical.
+      if (side === "left" || side === "right") assert.equal(end.y, p.y, `${preset} ${p.name}`);
+      else assert.equal(end.x, p.x, `${preset} ${p.name}`);
+      // It meets the drawn outline, not a corner of the bounding box out in the open.
+      assert.ok(Math.abs(end.x) <= sym.halfW + 15 && Math.abs(end.y) <= sym.halfH, `${preset} ${p.name} ends at ${end.x},${end.y}`);
+    }
+    // No vertical lead crosses a horizontal one.
+    for (const v of leads.filter((l) => l.side === "top" || l.side === "bottom")) {
+      for (const h of leads.filter((l) => l.side === "left" || l.side === "right")) {
+        const [x0, x1] = [Math.min(h.p.x, h.end.x), Math.max(h.p.x, h.end.x)];
+        const [y0, y1] = [Math.min(v.p.y, v.end.y), Math.max(v.p.y, v.end.y)];
+        assert.ok(!(v.p.x >= x0 && v.p.x <= x1 && h.p.y >= y0 && h.p.y <= y1), `${preset}: ${v.p.name} crosses ${h.p.name}`);
+      }
+    }
+  }
+  // A plain op-amp keeps its supply pins centred.
+  const op = buildSymbolPreset("opamp", [{ name: "inp", dir: "in" }, { name: "inn", dir: "in" }, { name: "out", dir: "out" }, { name: "vdd", dir: "power" }, { name: "vss", dir: "ground" }]);
+  assert.deepEqual(op.pins.filter((p) => p.name === "vdd" || p.name === "vss").map((p) => p.x), [0, 0]);
+  // "+" and "−" mark inp and inn, even beside a third input, and nothing marks inputs that are not a pair.
+  const marks = (ports: Port[]) => buildSymbolPreset("opamp", ports).shapes.flatMap((sh) => (sh.type === "text" ? [`${sh.text}@${sh.y}`] : []));
+  const withBias = buildSymbolPreset("opamp", [{ name: "inp", dir: "in" }, { name: "inn", dir: "in" }, { name: "ibias", dir: "in" }]);
+  const y = (name: string) => withBias.pins.find((p) => p.name === name)!.y;
+  assert.deepEqual(marks([{ name: "inp", dir: "in" }, { name: "inn", dir: "in" }, { name: "ibias", dir: "in" }]), [`+@${y("inp")}`, `−@${y("inn")}`]);
+  assert.deepEqual(marks(["d0", "d1", "d2", "d3"].map((name) => ({ name, dir: "in" as const }))), []);
+  assert.deepEqual(marks(ports), []);
+  // An inverter's bubble only where an output meets the apex.
+  const bubble = (outs: number) => buildSymbolPreset("inverter", [{ name: "a", dir: "in" }, ...Array.from({ length: outs }, (_, i) => ({ name: `y${i}`, dir: "out" as const }))]).shapes.some((sh) => sh.type === "circle");
+  assert.equal(bubble(1), true);
+  assert.equal(bubble(2), false);
+});
+
+test("ports without a direction take a side by name, the rest split evenly, and a MUX takes its selects on the bottom", () => {
+  const io = (...names: string[]): Port[] => names.map((name) => ({ name, dir: "inout" }));
+  const names = (ps: Port[]) => ps.map((p) => p.name);
+  // Layout pins carry no direction: inp/inn read as inputs and out as an output.
+  assert.deepEqual(names(presetSides(io("inp", "inn", "out")).left), ["inp", "inn"]);
+  assert.deepEqual(names(presetSides(io("inp", "inn", "out")).right), ["out"]);
+  // Nameless nets split so both sides come out even, each side in listing order.
+  const miller = presetSides(io("n1", "n2", "n5", "n6", "n7", "out"));
+  assert.deepEqual([names(miller.left), names(miller.right)], [["n1", "n2", "n5"], ["n6", "n7", "out"]]);
+  // A port with a direction of its own keeps it, whatever its name.
+  assert.deepEqual(names(presetSides([{ name: "out_ref", dir: "in" }, { name: "y", dir: "out" }]).left), ["out_ref"]);
+  // The arrangements follow the same sides.
+  const std = arrangeSymbol([...io("n1", "n2", "n5", "n6", "n7", "out"), { name: "vdd", dir: "power" }], "standard");
+  assert.deepEqual(std.pins.filter((p) => p.x < 0).map((p) => p.name), ["n1", "n2", "n5"]);
+
+  const mux = buildSymbolPreset("mux", [
+    ...["d0", "d1", "d2", "d3", "s0", "s1"].map((name) => ({ name, dir: "in" as const })),
+    { name: "y", dir: "out" },
+    { name: "vss", dir: "ground" },
+  ]);
+  const side = (name: string) => pinSideOf(mux.pins.find((p) => p.name === name)!, mux.halfW, mux.halfH);
+  assert.deepEqual(["d0", "d3", "s0", "s1", "vss", "y"].map(side), ["left", "left", "bottom", "bottom", "bottom", "right"]);
+  // Selects alone (no data inputs besides them) stay on the left.
+  const onlySel = buildSymbolPreset("mux", [{ name: "s0", dir: "in" }, { name: "y", dir: "out" }]);
+  assert.equal(pinSideOf(onlySel.pins[0], onlySel.halfW, onlySel.halfH), "left");
 });

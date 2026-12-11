@@ -2,7 +2,7 @@
 // is the pure core/model/symbols.ts, shared with the CLI, the MCP server and the tests.
 
 import { eng } from "../../../core/format.ts";
-import { BLOCK_HALF_W, blockLayout, extSubcktLayout, hasRole, sideLabels, SPARAM_PIN_X, sparamLayout, supplyNetName, toWorld, verilogLayout, type Env, type LabelSpots } from "../../../core/model/symbols.ts";
+import { BLOCK_HALF_W, blockLayout, extSubcktLayout, hasRole, pinLeadEnd, pinSideOf, sideLabels, SPARAM_PIN_X, sparamLayout, supplyNetName, toWorld, verilogLayout, type Env, type LabelSpots } from "../../../core/model/symbols.ts";
 import type { Part } from "../../../core/model/types.ts";
 import { VIEW_KIND_TAG } from "../../../core/model/cell-views.ts";
 import { effectiveBlockView, type ViewConfig } from "../../../core/model/view-config.ts";
@@ -543,9 +543,8 @@ export function drawPart(c: C2D, part: Part, env: Env, col: Colors, ink = col.in
       const { pins, halfW, halfH, shapes } = blockLayout(cell);
       // Draw leads from each pin toward the symbol body edge.
       for (const p of pins) {
-        const bx = Math.max(-halfW, Math.min(halfW, p.x));
-        const by = Math.max(-halfH, Math.min(halfH, p.y));
-        leads(p.x, p.y, bx, by);
+        const end = pinLeadEnd(p, halfW, halfH, shapes);
+        leads(p.x, p.y, end.x, end.y);
       }
       if (shapes && shapes.length) {
         for (const s of shapes) {
@@ -677,12 +676,22 @@ export function drawPart(c: C2D, part: Part, env: Env, col: Colors, ink = col.in
     }
     case "block": {
       const cell = env.project.cells.find((x) => x.id === part.cell);
-      const { pins, halfW, halfH, custom } = blockLayout(cell);
-      text(c, part, 0, -halfH - 9, `${part.name}  ${cell?.name ?? "missing block"}`, ink, 10, "500");
+      const { pins, halfW, halfH, custom, shapes } = blockLayout(cell);
+      // A drawn symbol's title clears its top pins, whose leads run up through where it would be.
+      const top = custom ? Math.min(-halfH, ...pins.map((p) => p.y)) : -halfH;
+      text(c, part, 0, top - 9, `${part.name}  ${cell?.name ?? "missing block"}`, ink, 10, "500");
       // The view it is simulated with, when not its schematic (its own View, or the testbench's view configuration).
       const view = cell ? effectiveBlockView(part, cell, (env as DrawEnv).viewConfig) : null;
       if (view) badge(c, toWorld(part, halfW, -halfH), VIEW_KIND_TAG[view.kind], col);
-      if (!custom) {
+      if (custom) {
+        // Each pin's name just inside where its lead meets the outline.
+        for (const p of pins) {
+          const end = pinLeadEnd(p, halfW, halfH, shapes);
+          const side = pinSideOf(p, halfW, halfH);
+          if (side === "left" || side === "right") text(c, part, end.x + (side === "left" ? 4 : -4), end.y, p.name, col.dim, 8.5, "500", "inward");
+          else text(c, part, end.x, end.y + (side === "top" ? 8 : -8), p.name, col.dim, 8.5, "500", "center");
+        }
+      } else {
         for (const p of pins) {
           if (Math.abs(p.y) > halfH) {
             text(c, part, p.x, p.y < 0 ? -halfH + 8 : halfH - 8, p.name, col.dim, 8.5, "500", "center");

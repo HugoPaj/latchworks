@@ -43,4 +43,3 @@
 .sym-sync.warn { color: var(--warn); }
 .sym-pin-sides { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 8px; font-size: 12px; }
 .sym-pin-side { display: inline-flex; align-items: center; gap: 4px; }
-.sym-pin-side select { height: 24px; font-size: 12px; }
