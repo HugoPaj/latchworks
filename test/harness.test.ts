@@ -15,6 +15,7 @@ import { generateLayoutFromCell, runDrc, runLvs, type LayoutCell } from "../core
 import { addRectangle } from "../core/layout-edit.ts";
 import { checkHarnessWiring } from "../core/chip-ring.ts";
 import { harnessCircuit, harnessCore, harnessesOf, harnessFrameProblems, harnessNote, parseDefPins, placeInHarness, suggestHarnessConnections } from "../core/harness.ts";
+import { harnessSubmissionProblems } from "../core/harness-submission.ts";
 import { chipFinishing } from "../core/pad-ring.ts";
 import { runTapeoutPrecheck } from "../core/digital-flow.ts";
 import { loadPdk } from "../core/pdk-node.ts";
@@ -27,7 +28,8 @@ import type { Project } from "../core/model/types.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const withHarness = ["sky130", "gf180mcu"].map((id) => loadPdk(id));
-const fixture = (pdk: Pdk) => readFileSync(join(ROOT, "test/fixtures/harness", `${pdk.id}-tt_analog_1x2.def`), "utf8");
+/** The copy of a harness's template: `<pdk>-<the template's file name>` (the first harness's when none is named). */
+const fixture = (pdk: Pdk, id = Object.keys(pdk.layout!.harnesses!)[0]) => readFileSync(join(ROOT, "test/fixtures/harness", `${pdk.id}-${pdk.layout!.harnesses![id].source.file.split("/").pop()}`), "utf8");
 
 function project(pdk: Pdk): Project {
   const p: Project = { format: "latchworks.project/0", name: "t", pdk: { id: pdk.id, version: pdk.version }, corner: pdk.simulator.ngspice.defaultCorner, cells: [] };
@@ -47,7 +49,13 @@ test("the fixtures are the files the packages pin, and each declared frame match
     const h = Object.values(pdk.layout!.harnesses!)[0];
     assert.ok(JSON.stringify(lock).includes(createHash("sha256").update(text).digest("hex")), `${pdk.id}: the fixture's hash is pinned in sources.lock.json`);
     assert.ok(JSON.stringify(lock).includes(h.source.file.split("/").pop()!) || JSON.stringify(pdk).includes(h.source.url), pdk.id);
-    for (const [id] of Object.entries(pdk.layout!.harnesses!)) assert.deepEqual(harnessFrameProblems(pdk, id, text), [], pdk.id);
+    for (const [id, each] of Object.entries(pdk.layout!.harnesses!)) {
+      const own = fixture(pdk, id);
+      assert.ok(JSON.stringify(lock).includes(createHash("sha256").update(own).digest("hex")), `${pdk.id} ${id}: the fixture's hash is pinned in sources.lock.json`);
+      assert.ok(Object.keys(lock as object).includes(each.source.url), `${pdk.id} ${id}: the template's URL is the pinned one`);
+      assert.ok(pdk.sources.some((src) => src.type === "files" && (src.files ?? []).some((f) => src.baseUrl + f === each.source.url && `${src.dest}/${f}` === `tech/${each.source.file}`)), `${pdk.id} ${id}: a "files" source installs the template where the harness names it`);
+      assert.deepEqual(harnessFrameProblems(pdk, id, own), [], `${pdk.id} ${id}`);
+    }
     // A pin moved by one database unit, a pin renamed, and the outline changed are all reported.
     const def = parseDefPins(text, pdk);
     const pin = def.pins[0];
@@ -188,9 +196,12 @@ test("a package without a harness says what to do, and the pad ring's refusal po
   for (const pdk of withHarness) {
     assert.equal(harnessNote(pdk), null);
     const f = chipFinishing(pdk);
-    assert.equal(f.padRing, false);
-    assert.match(f.padRingNote!, /harness/i);
+    // A package with a pad library of its own offers both; one without points at its harness.
+    assert.equal(f.padRing, !!pdk.layout?.padRing, pdk.id);
+    if (f.padRing) assert.equal(f.padRingNote, undefined);
+    else assert.match(f.padRingNote!, /harness/i);
   }
+  assert.ok(withHarness.some((p) => !p.layout?.padRing), "a package with a harness and no pad library");
 });
 
 test("cli harness: places, checks, saves and removes; bad pins exit 2 with what to do", async () => {
@@ -280,4 +291,174 @@ test("cli sim --post-layout extracts the cell's saved layout (the core of one pl
   assert.deepEqual(inHarness.layout, harnessCore(placed));
   assert.notDeepEqual(inHarness.layout, placed, "the core, not the tile");
   assert.ok(capOn(spiceOf(inHarness)) > capOn(spiceOf(generated)) + 10e-15, "the core's extra wire is in the extraction");
+});
+
+// ---------- Caravel's analog user project area (SKY130) ----------
+// Its template differs from Tiny Tapeout's in four ways the frame handles: pins drawn at several
+// places under one name, supplies handed over on pins of the frame (no special nets, no stripes),
+// pins that reach 4 µm past the outline, and coordinates up to 1 nm off the 10 nm grid.
+
+const CARAVEL = "caravel-analog";
+
+test("sky130: the Caravel analog area is listed with its supplies, and its frame is the template's, place for place", () => {
+  const pdk = withHarness[0];
+  const info = harnessesOf(pdk).find((h) => h.id === CARAVEL)!;
+  assert.deepEqual(harnessesOf(pdk).map((h) => h.id), ["tt-analog-1x2", CARAVEL], "Tiny Tapeout's tile stays the first");
+  assert.deepEqual(info.shuttles, ["caravel"]);
+  assert.deepEqual(info.die, { x1: 0, y1: 0, x2: 2_920_000, y2: 3_520_000 });
+  assert.deepEqual(info.analogPins, Array.from({ length: 18 }, (_, i) => `gpio_analog[${i}]`), "in the bus's order, each once");
+  assert.deepEqual(info.power.map((p) => `${p.net}:${p.use}`), ["vccd1:power", "vssd1:ground", "vdda1:power", "vssa1:ground", "vccd2:power", "vssd2:ground", "vdda2:power", "vssa2:ground"]);
+  assert.equal(new Set(info.otherPins).size, info.otherPins.length, "a pin drawn at several places is listed once");
+  assert.ok(info.otherPins.includes("io_analog[4]") && info.otherPins.includes("la_data_in[127]") && !info.otherPins.includes("vccd1"), "the supplies are listed as supplies, not as pins");
+  const h = pdk.layout!.harnesses![CARAVEL];
+  assert.equal(h.pins.length, 678);
+  assert.equal(h.pins.filter((p) => p.name === "vdda1").length, 4);
+  assert.equal(h.pins.filter((p) => p.name === "io_analog[4]").length, 2);
+  for (const p of h.pins) for (const v of p.box) assert.ok(Number.isInteger(v / pdk.layout!.grid!), `${p.name} is on the grid`);
+  assert.ok(h.pins.some((p) => p.box[0] < h.die[0]) && h.pins.some((p) => p.box[2] > h.die[2]), "the template's thin pins reach past the outline");
+
+  const text = fixture(pdk, CARAVEL);
+  assert.deepEqual(harnessFrameProblems(pdk, CARAVEL, text), []);
+  assert.deepEqual(parseDefPins(text, pdk).specialNets, [], "the template names no special nets: its supplies are pins");
+  // The template's own numbers are off the grid by a rounding step: without the declared snap they differ.
+  const raw: Pdk = { ...pdk, layout: { ...pdk.layout!, harnesses: { [CARAVEL]: { ...h, source: { file: h.source.file, url: h.source.url } } } } };
+  const off = harnessFrameProblems(raw, CARAVEL, text);
+  assert.ok(off.length > 100 && off.every((p) => / at \(.*in the template$/.test(p)), off.slice(0, 2).join("\n"));
+  // One place of a pin drawn at several moved by 10 nm is reported as that place, and only it.
+  const moved = text.replace("+ FIXED ( 2915850 2764810 ) N ;", "+ FIXED ( 2915850 2764820 ) N ;");
+  assert.notEqual(moved, text);
+  const mp = harnessFrameProblems(pdk, CARAVEL, moved);
+  assert.equal(mp.length, 1, mp.join("\n"));
+  assert.match(mp[0], /^vdda1: at \(2911\.7 µm, 2752\.81 µm\).*2752\.82 µm.*in the template$/);
+  // A place dropped from the template, and a supply that is neither a special net nor a pin.
+  const first = text.indexOf("    - vdda1 + NET vdda1"), next = text.indexOf("    - vdda1 + NET vdda1", first + 1);
+  assert.deepEqual(harnessFrameProblems(pdk, CARAVEL, text.slice(0, first) + text.slice(next)), ["vdda1: in the package, not in the template"]);
+  const extra: Pdk = { ...pdk, layout: { ...pdk.layout!, harnesses: { [CARAVEL]: { ...h, power: [...h.power, { net: "vddx", use: "power" }] } } } };
+  assert.deepEqual(harnessFrameProblems(extra, CARAVEL, text), ["supply vddx (power): in the package, not among the template's special nets or the frame's pins"]);
+});
+
+test("sky130: a core placed in the Caravel analog area is wired to the frame's signal and supply pins, clean, and comes back out", () => {
+  const pdk = withHarness[0];
+  const { circuit, core } = inverter(pdk);
+  const h = pdk.layout!.harnesses![CARAVEL];
+  const s = suggestHarnessConnections(core, pdk, CARAVEL);
+  assert.deepEqual(s, { connections: { "gpio_analog[0]": "in", "gpio_analog[1]": "out" }, power: { vccd1: "vdd", vssd1: "0" } }, "the 1.8 V supply and its ground first");
+  // Beside the input's pin: the wire to the bare gate stays short.
+  const pin = h.pins.find((p) => p.name === "gpio_analog[0]")!;
+  const at = { x: h.die[2] - 30_000 - (core.bbox.x2 - core.bbox.x1), y: Math.round((pin.box[1] + pin.box[3]) / 2 - (core.bbox.y2 - core.bbox.y1) / 2) };
+  const placed = placeInHarness(core, pdk, { harness: CARAVEL, ...s, at });
+  const L = placed.layout;
+  assert.equal(L.name, "user_analog_project_wrapper", "the name the shuttle places the area by");
+  assert.deepEqual(L.bbox, { x1: h.die[0], y1: h.die[1], x2: h.die[2], y2: h.die[3] });
+  assert.equal(L.pins.length, h.pins.length, "every place of every pin is drawn, and nothing else is a pin");
+  for (const d of h.pins) assert.ok(L.pins.some((p) => p.name === d.name && p.layer === d.layer && p.x1 === d.box[0] && p.y1 === d.box[1] && p.x2 === d.box[2] && p.y2 === d.box[3]), `${d.name} where the template puts it`);
+  assert.deepEqual(L.harness!.connections, s.connections);
+  assert.deepEqual(L.harness!.power, s.power);
+  assert.equal(L.harness!.stripes, undefined);
+  assert.equal(L.harness!.tied, undefined);
+  assert.deepEqual(runDrc(L).map((v) => `${v.rule}: ${v.message}`), []);
+  const lvs = runLvs(circuit, L, { pdk });
+  assert.ok(lvs.clean, lvs.summary);
+  assert.deepEqual(checkHarnessWiring(L), []);
+  assert.deepEqual(harnessSubmissionProblems(L, pdk), [], "the frame's own pins past the outline are not shapes outside the area");
+  assert.ok(placed.notes.some((n) => n.includes(h.source.url)));
+  assert.ok(placed.notes.some((n) => /vdd is wired to the frame's vccd1 pin.*0 is wired to the frame's vssd1 pin.*Widen or strap those wires/.test(n)), placed.notes.join("\n"));
+  assert.ok(placed.notes.some((n) => n.includes("io_analog goes straight to a bare pad with no ESD protection")), "the shuttle's own rules are in the notes");
+  assert.equal(harnessCore(L), core);
+  // The decks compare the top cell under the frame's names, supplies included.
+  const named = harnessCircuit(circuit, L);
+  const nets = new Set(named.instances.flatMap((i) => Object.values(i.conn)));
+  for (const n of ["gpio_analog[0]", "gpio_analog[1]", "vccd1", "vssd1"]) assert.ok(nets.has(n), n);
+  const job = buildSignoffJob("lvs-netgen", { pdk, layout: L, circuit });
+  const text = job.files.map((f) => (typeof f.text === "string" ? f.text : "")).join("\n");
+  for (const n of ["gpio_analog[0]", "vccd1", "vssd1"]) assert.ok(text.includes(n), `the schematic Netgen compares names ${n}`);
+
+  // A supply wire cut is an open; the other place of the same pin, never wired, is not one.
+  const cut: LayoutCell = { ...L, shapes: L.shapes.filter((x) => !(x.net === "vssd1" && x.layer === "MET5")) };
+  const opens = checkHarnessWiring(cut);
+  assert.deepEqual(opens.map((o) => `${o.kind} ${o.nets.join()}`), ["open vssd1"]);
+  assert.equal(runLvs(circuit, cut, { pdk }).clean, false);
+
+  // Of a supply drawn at several places, the one nearest the wired signal pins is used; any analog pins may be wired.
+  const other = placeInHarness(core, pdk, { harness: CARAVEL, connections: { "gpio_analog[5]": "in", "io_analog[4]": "out" }, power: { vdda1: "vdd", vssa1: "0" } });
+  assert.match(other.notes.join("\n"), /vdd is wired to the frame's vdda1 pin near \(2911\.7 µm, 27\d\d\.81 µm\)/);
+  assert.deepEqual(checkHarnessWiring(other.layout), []);
+  assert.ok(runLvs(circuit, other.layout, { pdk }).clean);
+  assert.deepEqual(harnessSubmissionProblems(other.layout, pdk), [], "no order is asked of the analog pins here");
+  // With the core where the pins' middle puts it, the only built-in findings are the antenna's on a long wire to a bare gate.
+  const far = placeInHarness(core, pdk, { harness: CARAVEL, ...s }).layout;
+  assert.ok(runDrc(far).every((v) => v.rule === "antenna"), runDrc(far).map((v) => v.message).join("\n"));
+  assert.ok(runLvs(circuit, far, { pdk }).clean);
+  // No supply wired: the notes say which pins to wire them to.
+  const bare = placeInHarness(core, pdk, { harness: CARAVEL, connections: s.connections, at });
+  assert.ok(bare.notes.some((n) => /No supply is wired\. The frame hands the supplies over on its own pins \(vccd1, vssd1,.*the power option/.test(n)), bare.notes.join("\n"));
+
+  assert.throws(() => placeInHarness(core, pdk, { harness: CARAVEL, connections: { "ua[0]": "in" } }), /Caravel analog user project area has no pin "ua\[0\]".*place the core again/);
+  assert.throws(() => placeInHarness(core, pdk, { harness: CARAVEL, connections: {}, power: { VPWR: "vdd" } }), /names no supply "VPWR"\. Use one of: vccd1, vssd1/);
+  assert.throws(() => placeInHarness(core, pdk, { harness: CARAVEL, connections: { "gpio_analog[0]": "in" }, power: { vccd1: "in" } }), /wired to the pin gpio_analog\[0\] and brought out as vccd1/);
+  assert.throws(() => placeInHarness(core, pdk, { harness: CARAVEL, ...s, at: { x: 0, y: 0 } }), /too little room.*then place it again/);
+});
+
+test("sky130: the precheck holds a core in the Caravel area to Caravel, to its outline and to its top cell's name", () => {
+  const pdk = withHarness[0];
+  const { circuit, core } = inverter(pdk);
+  const h = pdk.layout!.harnesses![CARAVEL];
+  const pin = h.pins.find((p) => p.name === "gpio_analog[0]")!;
+  const at = { x: h.die[2] - 30_000 - (core.bbox.x2 - core.bbox.x1), y: Math.round((pin.box[1] + pin.box[3]) / 2 - (core.bbox.y2 - core.bbox.y1) / 2) };
+  const L = placeInHarness(core, pdk, { harness: CARAVEL, ...suggestHarnessConnections(core, pdk, CARAVEL), at }).layout;
+  const lvs = runLvs(circuit, L, { pdk });
+  const item = (r: ReturnType<typeof runTapeoutPrecheck>, id: string) => r.items.find((i) => i.id === id);
+  const ok = runTapeoutPrecheck({ template: "caravel", layout: L, pdk, lvs });
+  for (const id of ["harness", "area", "drc", "lvs", "power", "padring", "sealring"]) assert.equal(item(ok, id)?.status, "pass", `${id}: ${item(ok, id)?.detail}`);
+  assert.match(item(ok, "area")!.detail, /2920\.00 × 3520\.00 µm, the area's own outline/);
+  // The other shuttle's area is not this one's, either way round.
+  const wrong = item(runTapeoutPrecheck({ template: "tinytapeout", layout: L, pdk, lvs }), "harness")!;
+  assert.equal(wrong.status, "fail");
+  assert.match(wrong.detail, /not Tiny Tapeout's user area \(Tiny Tapeout analog tile.*place it in the right one/);
+  const bare = item(runTapeoutPrecheck({ template: "caravel", layout: core, pdk, lvs: runLvs(circuit, core, { pdk }) }), "harness")!;
+  assert.equal(bare.status, "warn");
+  assert.match(bare.label, /Caravel analog user project area/);
+  // A top cell under another name is what the shuttle would not place.
+  const renamed: LayoutCell = { ...L, name: "my_chip" };
+  const problems = harnessSubmissionProblems(renamed, pdk);
+  assert.deepEqual(problems.map((p) => p.id), ["name"]);
+  assert.match(problems[0].message, /"my_chip"; the shuttle places the area by the name user_analog_project_wrapper\. Place the core in the harness again/);
+  assert.equal(item(runTapeoutPrecheck({ template: "caravel", layout: renamed, pdk, lvs }), "harness")?.status, "fail");
+  // A shape past the frame's own pins is outside the area.
+  const out = addRectangle(L, "MET4", { x1: h.die[2] + 4000, y1: 100_000, x2: h.die[2] + 6000, y2: 101_000 }).layout;
+  assert.deepEqual(harnessSubmissionProblems({ ...out, bbox: L.bbox }, pdk).map((p) => p.id), ["outline"]);
+});
+
+test("cli harness --harness caravel-analog: places with the frame's supplies, saves and removes", async () => {
+  const pdk = withHarness[0];
+  const dir = mkdtempSync(join(tmpdir(), "lw-harness-caravel-"));
+  try {
+    writeProjectDir(dir, project(pdk));
+    const run = async (args: string[]) => { const r = await runCli(args); return { code: r.code, out: r.stdout, err: r.stderr }; };
+    const placed = await run(["harness", dir, "--harness", CARAVEL, "--pins", "gpio_analog[1]=out", "--power", "vccd1=vdd,vssd1=0", "--save", "--json"]);
+    assert.equal(placed.code, 0, placed.out + placed.err);
+    const j = JSON.parse(placed.out);
+    assert.equal(j.ok, true);
+    assert.deepEqual(j.connections, { "gpio_analog[1]": "out" });
+    assert.equal(j.builtin.drc, 0);
+    assert.equal(j.builtin.lvs, true);
+    const saved = readProjectDir(dir).cells[0].layout!;
+    assert.equal(saved.harness?.id, CARAVEL);
+    assert.deepEqual(saved.harness?.power, { vccd1: "vdd", vssd1: "0" });
+    assert.equal(saved.name, "user_analog_project_wrapper");
+    const bad = await run(["harness", dir, "--harness", "caravel"]);
+    assert.equal(bad.code, 2);
+    assert.match(bad.out + bad.err, /caravel-analog/, "an unknown harness lists the package's");
+    const removed = await run(["harness", dir, "--remove"]);
+    assert.equal(removed.code, 0, removed.out);
+    assert.equal(readProjectDir(dir).cells[0].layout?.harness, undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("gf180mcu declares no Caravel area: only Tiny Tapeout's tile", () => {
+  // Upstream has only the digital user_project_wrapper for GF180MCU (no analog wrapper), with power
+  // rings as multi-layer pins, and the package lists no Caravel shuttle.
+  assert.deepEqual(harnessesOf(withHarness[1]).map((h) => h.id), ["tt-analog-1x2"]);
 });

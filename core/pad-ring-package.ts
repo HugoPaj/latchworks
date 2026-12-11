@@ -51,3 +51,29 @@ export function cellWidth(pdk: Pdk, id: string): number {
   if (!c) throw new Error(`The ${pdk.manifest.name} pad library names cell "${id}", which layout.cells does not declare. Fix the package's pdk.json.`);
   return Math.abs(c.bbox[2] - c.bbox[0]);
 }
+
+/** A ring cell's declared outline: its width along the side and its height from bond edge to core edge. */
+export function cellSize(pdk: Pdk, id: string): { w: number; h: number } {
+  const c = pdk.layout?.cells?.[id];
+  if (!c) throw new Error(`The ${pdk.manifest.name} pad library names cell "${id}", which layout.cells does not declare. Fix the package's pdk.json.`);
+  return { w: Math.abs(c.bbox[2] - c.bbox[0]), h: Math.abs(c.bbox[3] - c.bbox[1]) };
+}
+
+/**
+ * Where a ring cell as the foundry drew it sits in the frame the generator places cells in (the
+ * cell on the south side: its bond edge at y = 0, its core edge up): as drawn, or turned half
+ * about its outline when the library draws its cells core edge down (`coreEdge: "bottom"`).
+ */
+export function drawnPlace(pdk: Pdk, pr: PdkPadRing, id: string): { x: number; y: number; rot: 0 | 180 } {
+  if (pr.coreEdge !== "bottom") return { x: 0, y: 0, rot: 0 };
+  const b = pdk.layout!.cells![id].bbox;
+  return { x: b[0] + b[2], y: b[1] + b[3], rot: 180 };
+}
+
+/** How far a box reaches in from the die edge of `side`: its edge nearest the edge, and its edge nearest the core. */
+export function depthOf(b: { x1: number; y1: number; x2: number; y2: number }, side: PadSide, die: { x1: number; y1: number; x2: number; y2: number }): { outer: number; inner: number } {
+  if (side === "S") return { outer: b.y1 - die.y1, inner: b.y2 - die.y1 };
+  if (side === "N") return { outer: die.y2 - b.y2, inner: die.y2 - b.y1 };
+  if (side === "W") return { outer: b.x1 - die.x1, inner: b.x2 - die.x1 };
+  return { outer: die.x2 - b.x2, inner: die.x2 - b.x1 };
+}

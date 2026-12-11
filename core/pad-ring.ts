@@ -3,8 +3,8 @@
 // `generatePadRing` places the package's pad cells (`layout.padRing`, each a fixed foundry cell
 // of `layout.cells`) around a core layout: pads where the caller asks, corner cells, filler
 // cells that close every gap so the ring's supply rails join by abutment, a bond pad on each
-// pad drawn from the package's rules, and the seal ring (`layout.sealRing`) at the die edge. The
-// core's nets are wired to the pads' core-side pins and its supply and ground to the ring's
+// pad drawn from the package's rules (or the pad cell's own, when the library's cells carry
+// one), and the seal ring (`layout.sealRing`) at the die edge. The core's nets are wired to the pads' core-side pins and its supply and ground to the ring's
 // core rails. The result is one layout cell, the chip, whose `chip` field holds the die and the
 // pads: density, fill, LVS and the tapeout bundle read it.
 //
@@ -19,14 +19,14 @@ import type { Pdk, PdkPadKind, PdkPadRing } from "./pdk.ts";
 import { foundryCellLayout } from "./foundry-cells.ts";
 import { bboxOf, composePlacement, refBoxOf } from "./layout-spatial.ts";
 import { LAYER, deriveRules, isLayer, newShapeId, type Box, type ChipPad, type ChipRing, type LayerName, type LayoutCell, type LayoutLabel, type LayoutPin, type LayoutRect, type LayoutRef } from "./layout-types.ts";
-import { PAD_SIDES, PAD_SIDE_NAMES, cellWidth, chipFinishing, padRingOf, um, type PadSide } from "./pad-ring-package.ts";
+import { PAD_SIDES, PAD_SIDE_NAMES, cellSize, cellWidth, chipFinishing, depthOf, drawnPlace, padRingOf, um, type PadSide } from "./pad-ring-package.ts";
 import { bondpadCell, sealRingCell, sealRingDepth } from "./pad-ring-drawn.ts";
 import { checkRouteWires, isVertical, pinApproaches, routeHookups, type Hookup } from "./pad-ring-route.ts";
 
 export { PAD_SIDES, PAD_SIDE_NAMES, chipFinishing, type ChipFinishingInfo, type PadSide } from "./pad-ring-package.ts";
 export { bondpadCell, sealRingCell, sealRingDepth, sealRingGds } from "./pad-ring-drawn.ts";
 export { pinApproaches } from "./pad-ring-route.ts";
-export { padNetlistFile, padRingCircuit, readSubckts } from "./pad-ring-lvs.ts";
+export { padNetlistFile, padNetlistFiles, padRingCircuit, readSubckts } from "./pad-ring-lvs.ts";
 export { generateRfProbeFrame, removeRfProbeFrame, type RfProbeFrameOptions, type RfProbeFrameResult } from "./pad-ring-rf.ts";
 
 /** One pad the caller asks for. Pads of a side are placed in the order given: left to right on the south and north sides, bottom to top on the east and west. */
@@ -148,6 +148,11 @@ export function suggestPads(core: LayoutCell, pdk: Pdk, opts: { supply?: string;
     const side = [...PAD_SIDES].sort((p, q) => count(p) - count(q))[0];
     pads.push({ kind, side });
   }
+  // Every pad kind the ring needs one of.
+  for (const kind of pr.required ?? []) {
+    if (!pr.kinds[kind] || pads.some((p) => p.kind === kind)) continue;
+    pads.push({ kind, side: [...PAD_SIDES].sort((p, q) => count(p) - count(q))[0] });
+  }
   return pads;
 }
 
@@ -160,9 +165,13 @@ interface Placed {
   side?: PadSide;
 }
 
-/** The placement of a ring cell whose bond edge lies on `side`, starting `s` along the side, `w` wide. */
-function sidePlacement(side: PadSide, s: number, w: number, die: Box, edge: number, depth: number): Pick<LayoutRef, "x" | "y" | "rot"> {
-  const L = die.x1 + edge + depth, B = die.y1 + edge + depth;
+/**
+ * The placement of a ring cell whose bond edge lies on `side`, starting `s` along the side, `w`
+ * wide. `lo` is where each side starts: past the corner at its low end (the corner's width on
+ * the south and east sides, its height on the north and west).
+ */
+function sidePlacement(side: PadSide, s: number, w: number, die: Box, edge: number, lo: Record<PadSide, number>): Pick<LayoutRef, "x" | "y" | "rot"> {
+  const L = die.x1 + edge + lo[side], B = die.y1 + edge + lo[side];
   if (side === "S") return { x: L + s, y: die.y1 + edge, rot: 0 };
   if (side === "E") return { x: die.x2 - edge, y: B + s, rot: 90 };
   if (side === "N") return { x: L + s + w, y: die.y2 - edge, rot: 180 };
@@ -185,9 +194,115 @@ function fillerRun(pdk: Pdk, pr: PdkPadRing, gap: number): string[] {
   return out;
 }
 
-/** A ring cell's pin of that name nearest its core edge (a pad's bond pin and its core pin may share a name). */
-function innerPin(decl: { pins: { name: string; layer: string; box: [number, number, number, number] }[] }, name: string) {
-  return decl.pins.filter((q) => q.name === name).sort((a, b) => b.box[3] - a.box[3])[0];
+type DeclPin = { name: string; layer: string; box: [number, number, number, number] };
+const pinBox = (ref: LayoutRef, p: DeclPin): Box => refBoxOf(ref, { x1: p.box[0], y1: p.box[1], x2: p.box[2], y2: p.box[3] });
+
+/** A placed ring cell's pin of that name nearest the core (a pad's bond pin and its core pin may share a name). */
+function innerPin(decl: { pins: DeclPin[] }, name: string, ref: LayoutRef, side: PadSide, die: Box) {
+  return decl.pins.filter((q) => q.name === name).sort((a, b) => depthOf(pinBox(ref, b), side, die).inner - depthOf(pinBox(ref, a), side, die).inner)[0];
+}
+
+/** A placed ring cell's pin of that name nearest the die edge: the bond pad. */
+function outerPin(decl: { pins: DeclPin[] }, name: string, ref: LayoutRef, side: PadSide, die: Box) {
+  return decl.pins.filter((q) => q.name === name).sort((a, b) => depthOf(pinBox(ref, a), side, die).outer - depthOf(pinBox(ref, b), side, die).outer)[0];
+}
+
+/** The sizes a pad plan fixes before anything is placed: what each side needs and the smallest die. */
+export interface PadRingSizing {
+  /** The smallest die (nm) that holds the core, its wiring channel and the pads. */
+  minDie: { width: number; height: number };
+  /** What a die side is longer than its run of cells by: both corners and both edges. */
+  frame: number;
+  /** Ring cells start on multiples of this along a side. */
+  site: number;
+  /** Filler kept on both sides of every pad and link cell. */
+  gap: number;
+  /** Each pad's width along its side, in the order of the pads. */
+  padW: number[];
+  /** The length each side's cells need (pads, link cells and the filler beside them). */
+  need: Record<PadSide, number>;
+  /** Where each side starts past the corner at its low end. */
+  lo: Record<PadSide, number>;
+  /** Cells every ring gets one of, and the side they go on. */
+  links: string[];
+  linkSide: PadSide | null;
+  /** The ring wiring's track width and pitch. */
+  trackW: number;
+  pitch: number;
+}
+
+/**
+ * The sizes of a pad plan around `core`: each side's need and the smallest die. `pads` name
+ * kinds of the package (a supply pad of a further domain already as its domain pad). Throws
+ * when the package's ring cells are not declared or its corner is deeper than the ring.
+ */
+export function padRingSizing(core: LayoutCell, pdk: Pdk, pads: PadRequest[]): PadRingSizing {
+  const pr = padRingOf(pdk);
+  const rules = deriveRules(pdk);
+  const grid = pdk.layout?.grid && pdk.layout.grid > 0 ? pdk.layout.grid : 5;
+  const H = pr.route.horizontal as LayerName, V = pr.route.vertical as LayerName;
+  const depth = pr.depth, edge = pr.edge, site = pr.site;
+  const padW = pads.map((p) => cellWidth(pdk, pr.kinds[p.kind].cell));
+  // The corner: its width lies along the side that starts at it, its height along the side that ends at it.
+  const corner = cellSize(pdk, pr.corner);
+  const lo: Record<PadSide, number> = { S: corner.w, E: corner.w, N: corner.h, W: corner.h };
+  const corners = corner.w + corner.h;
+  if (corner.w > depth || corner.h > depth) throw new Error(`The ${pr.library} corner cell (${um(corner.w)} × ${um(corner.h)}) is deeper than the ring (${um(depth)}). Fix layout.padRing.depth in the package: it is the height of the deepest ring cell.`);
+  // Cells every ring gets one of (they join rails inside themselves) go on the side with the fewest pads.
+  const links = pr.links ?? [];
+  const linkW = links.reduce((a, id) => a + cellWidth(pdk, id), 0);
+  const perSide = (s: PadSide) => pads.map((p, i) => ({ p, i })).filter((x) => x.p.side === s);
+  // Connections, for the channel between ring and core: every core pin of a pad, and a supply pad's tie.
+  const trackW = Math.max(pr.route.width, rules.minWidth[H] ?? 0, rules.minWidth[V] ?? 0);
+  const pitch = Math.ceil((trackW + Math.max(pr.route.spacing, rules.minSpacing[H] ?? 0, rules.minSpacing[V] ?? 0) + trackW) / grid) * grid;
+  const totalHooks = pads.reduce((a, p) => {
+    const k = pr.kinds[p.kind];
+    return a + new Set(k.core ?? []).size + (k.tie && (k.role === "core-supply" || k.role === "core-ground") ? 1 : 0);
+  }, 0);
+  const cb = core.bbox;
+  const coreW = cb.x2 - cb.x1, coreH = cb.y2 - cb.y1;
+  // Every connection may use the band below or above the core and the band beside it.
+  const channel = pr.route.margin * 2 + (totalHooks + 1) * pitch;
+  const padNeed = (s: PadSide) => perSide(s).reduce((a, x) => a + padW[x.i], 0);
+  const linkSide: PadSide | null = links.length ? [...PAD_SIDES].sort((p, q) => padNeed(p) - padNeed(q))[0] : null;
+  // Filler the library wants on both sides of every pad and link (a pad may reach over its outline into its neighbour).
+  const gap = Math.ceil(Math.max(0, pr.padGap ?? 0) / site) * site;
+  const cellsOn = (s: PadSide) => perSide(s).length + (s === linkSide ? links.length : 0);
+  const sideNeed = (s: PadSide) => padNeed(s) + (s === linkSide ? linkW : 0) + (cellsOn(s) ? (cellsOn(s) + 1) * gap : 0);
+  const roundUp = (v: number) => Math.ceil(v / site) * site;
+  // A side runs between two corners; the core and its channel lie inside the ring's depth.
+  const frame = 2 * edge + corners, inside = 2 * depth - corners;
+  const need = { S: sideNeed("S"), E: sideNeed("E"), N: sideNeed("N"), W: sideNeed("W") };
+  const width = roundUp(Math.max(coreW + 2 * channel + inside, need.S, need.N)) + frame;
+  const height = roundUp(Math.max(coreH + 2 * channel + inside, need.E, need.W)) + frame;
+  return { minDie: { width, height }, frame, site, gap, padW, need, lo, links, linkSide, trackW, pitch };
+}
+
+/** Why a chosen die (nm) cannot hold this pad plan, with what to do; null when it can. */
+export function padRingDieProblem(pdk: Pdk, sizing: PadRingSizing, die: { width: number; height: number }): string | null {
+  const pr = padRingOf(pdk);
+  const { frame, site, minDie } = sizing;
+  const w = Math.round(die.width), h = Math.round(die.height);
+  const roundUp = (v: number) => Math.ceil(v / site) * site;
+  if (w < minDie.width || h < minDie.height) return `A ${um(w)} × ${um(h)} die is too small for this core and these pads: it needs at least ${um(minDie.width)} × ${um(minDie.height)}. Make the die larger or move pads to the emptier sides, then generate again.`;
+  if ((w - frame) % site || (h - frame) % site) return `The ${pr.library} ring is built of ${um(site)} sites: make the die width and height ${um(frame)} plus a multiple of ${um(site)} (for example ${um(roundUp(w - frame) + frame)} × ${um(roundUp(h - frame) + frame)}).`;
+  return null;
+}
+
+/** Where each cell of a side starts: spread evenly along the side's length `L`, on the site grid, `gap` apart and from the corners. */
+export function spreadOnSide(L: number, widths: number[], gap: number, site: number): number[] {
+  const starts: number[] = [];
+  let prevEnd = gap;
+  widths.forEach((w, j) => {
+    const centre = (L * (j + 0.5)) / widths.length;
+    let s = Math.round((centre - w / 2) / site) * site;
+    s = Math.max(s, prevEnd);
+    const after = widths.slice(j + 1).reduce((a, y) => a + y + gap, 0) + gap;
+    s = Math.min(s, L - after - w);
+    starts.push(s);
+    prevEnd = s + w + gap;
+  });
+  return starts;
 }
 
 /**
@@ -271,30 +386,16 @@ export function generatePadRing(core: LayoutCell, pdk: Pdk, opts: PadRingOptions
 
   // Sizes.
   const depth = pr.depth, edge = pr.edge, site = pr.site;
-  const padW = opts.pads.map((p) => cellWidth(pdk, pr.kinds[p.kind].cell));
+  const sizing = padRingSizing(core, pdk, opts.pads);
+  const { padW, lo, links, linkSide, gap, frame, trackW, pitch } = sizing;
   const perSide = (s: PadSide) => opts.pads.map((p, i) => ({ p, i })).filter((x) => x.p.side === s);
-  // Connections per band, for the channel between ring and core.
-  const hookCount: Record<PadSide, number> = { S: 0, E: 0, N: 0, W: 0 };
-  const trackW = Math.max(pr.route.width, rules.minWidth[H] ?? 0, rules.minWidth[V] ?? 0);
-  const pitch = Math.ceil((trackW + Math.max(pr.route.spacing, rules.minSpacing[H] ?? 0, rules.minSpacing[V] ?? 0) + trackW) / grid) * grid;
-  for (const [i, p] of opts.pads.entries()) {
-    const n = Object.keys(padNets[i]).length + (kinds[i].tie && (kinds[i].role === "core-supply" || kinds[i].role === "core-ground") ? 1 : 0);
-    hookCount[p.side] += n;
-  }
   const cb = core.bbox;
   const coreW = cb.x2 - cb.x1, coreH = cb.y2 - cb.y1;
-  // Every connection may use the band below or above the core and the band beside it.
-  const totalHooks = Object.values(hookCount).reduce((a, b) => a + b, 0);
-  const channel = pr.route.margin * 2 + (totalHooks + 1) * pitch;
-  const ringInner = (len: number) => len - 2 * (edge + depth);
-  const sideNeed = (s: PadSide) => perSide(s).reduce((a, x) => a + padW[x.i], 0);
-  const roundUp = (v: number) => Math.ceil(v / site) * site;
-  let dieW = roundUp(Math.max(coreW + 2 * channel, sideNeed("S"), sideNeed("N"))) + 2 * (edge + depth);
-  let dieH = roundUp(Math.max(coreH + 2 * channel, sideNeed("E"), sideNeed("W"))) + 2 * (edge + depth);
+  let dieW = sizing.minDie.width, dieH = sizing.minDie.height;
   if (opts.die) {
     const w = Math.round(opts.die.width), h = Math.round(opts.die.height);
-    if (w < dieW || h < dieH) throw new Error(`A ${um(w)} × ${um(h)} die is too small for this core and these pads: it needs at least ${um(dieW)} × ${um(dieH)}. Make the die larger or move pads to the emptier sides, then generate again.`);
-    if ((w - 2 * (edge + depth)) % site || (h - 2 * (edge + depth)) % site) throw new Error(`The ${pr.library} ring is built of ${um(site)} sites: make the die width and height ${um(2 * (edge + depth))} plus a multiple of ${um(site)} (for example ${um(roundUp(w - 2 * (edge + depth)) + 2 * (edge + depth))} × ${um(roundUp(h - 2 * (edge + depth)) + 2 * (edge + depth))}).`);
+    const problem = padRingDieProblem(pdk, sizing, { width: w, height: h });
+    if (problem) throw new Error(problem);
     dieW = w;
     dieH = h;
   }
@@ -313,6 +414,10 @@ export function generatePadRing(core: LayoutCell, pdk: Pdk, opts: PadRingOptions
     if (!library[decl.structure]) library[decl.structure] = foundryCellLayout(pdk, id);
     return decl.structure;
   };
+  // A ring cell where the generator's frame puts it (the library may draw its cells the other way up).
+  const ringRef = (id: string, cell: string, at: Pick<LayoutRef, "x" | "y" | "rot">): LayoutRef => ({ id, cell: cellOf(cell), ...composePlacement(at, drawnPlace(pdk, pr, cell)) });
+  // Each terminal once: several pads of one supply share its name; any other name twice gets a number.
+  const terminals = new Map<string, number>();
   const chipPads: ChipPad[] = [];
   const hookups: Hookup[] = [];
   const bond = withSeal || pr.bondpad ? (pr.bondpad ? bondpadCell(pdk) : null) : null;
@@ -327,39 +432,34 @@ export function generatePadRing(core: LayoutCell, pdk: Pdk, opts: PadRingOptions
     return r.net ?? rail;
   };
   for (const side of PAD_SIDES) {
-    const L = (isVertical(side) ? dieW : dieH) - 2 * (edge + depth);
-    const list = perSide(side);
-    const total = list.reduce((a, x) => a + padW[x.i], 0);
-    if (total > L) throw new Error(`The ${PAD_SIDE_NAMES[side]} side is ${um(L)} long and its pads need ${um(total)}. Move pads to another side or make the die larger.`);
-    // Spread the pads evenly along the side, each on the site grid.
-    const starts: number[] = [];
-    let prevEnd = 0;
-    list.forEach((x, j) => {
-      const centre = (L * (j + 0.5)) / list.length;
-      let s = Math.round((centre - padW[x.i] / 2) / site) * site;
-      s = Math.max(s, prevEnd);
-      const after = list.slice(j + 1).reduce((a, y) => a + padW[y.i], 0);
-      s = Math.min(s, L - after - padW[x.i]);
-      starts.push(s);
-      prevEnd = s + padW[x.i];
-    });
+    const L = (isVertical(side) ? dieW : dieH) - frame;
+    // The side's pads in order, then the cells every ring gets one of.
+    const list: { i: number; w: number; link?: string }[] = [...perSide(side).map((x) => ({ i: x.i, w: padW[x.i] })), ...(side === linkSide ? links.map((id) => ({ i: -1, w: cellWidth(pdk, id), link: id })) : [])];
+    const total = list.reduce((a, x) => a + x.w, 0) + (list.length ? (list.length + 1) * gap : 0);
+    if (total > L) throw new Error(`The ${PAD_SIDE_NAMES[side]} side is ${um(L)} long and its pads need ${um(total)}${gap ? ` (with ${um(gap)} of filler beside each)` : ""}. Move pads to another side or make the die larger.`);
+    const starts = spreadOnSide(L, list.map((x) => x.w), gap, site);
     // Corner at the start of the side (the south side starts at the lower-left corner, and so on round).
-    refs.push({ id: `CORNER_${side}`, cell: cellOf(pr.corner), ...cornerPlacement(side, die, edge) });
+    refs.push(ringRef(`CORNER_${side}`, pr.corner, cornerPlacement(side, die, edge)));
     let at = 0;
     const fill = (to: number) => {
       for (const f of fillerRun(pdk, pr, to - at)) {
         const w = cellWidth(pdk, f);
-        refs.push({ id: `FILL_${side}${refs.length}`, cell: cellOf(f), ...sidePlacement(side, at, w, die, edge, depth) });
+        refs.push(ringRef(`FILL_${side}${refs.length}`, f, sidePlacement(side, at, w, die, edge, lo)));
         at += w;
       }
     };
     list.forEach((x, j) => {
       const s = starts[j];
       fill(s);
+      if (x.link) {
+        // The rails' nets come from the ring (`chip.rails`); the cell joins some of them inside itself.
+        refs.push(ringRef(`LINK_${side}${refs.length}`, x.link, sidePlacement(side, s, x.w, die, edge, lo)));
+        at = s + x.w;
+        return;
+      }
       const k = kinds[x.i];
       const id = `PAD_${side}${j + 1}`;
-      const pl = sidePlacement(side, s, padW[x.i], die, edge, depth);
-      const ref: LayoutRef = { id, cell: cellOf(k.cell), ...pl };
+      const ref = ringRef(id, k.cell, sidePlacement(side, s, padW[x.i], die, edge, lo));
       const decl = pdk.layout!.cells![k.cell];
       // The pad's nets: rails, core pins and the bond pad.
       const nets: Record<string, string> = {};
@@ -367,28 +467,37 @@ export function generatePadRing(core: LayoutCell, pdk: Pdk, opts: PadRingOptions
         if (pr.rails[port]) nets[port] = ioNet(port);
         else if (padNets[x.i][port]) nets[port] = padNets[x.i][port];
       }
-      const bondNet = nets[k.bond] ?? `${padNets[x.i][k.core?.[0] ?? ""] ?? id}_pad`;
+      // The terminal: the bond pin's own net when it is a rail or core pin of the cell. A bond pin
+      // of its own is a net of its own, joined to the rail or the core pin only inside the cell:
+      // named after the rail a supply pad feeds, else after the core net, with "_pad".
+      let bondNet: string | undefined = nets[k.bond];
+      if (!bondNet) {
+        const base = `${k.rail && pr.rails[k.rail] ? k.rail.toLowerCase() : padNets[x.i][k.core?.[0] ?? ""] ?? id}_pad`;
+        const n = (terminals.get(base) ?? 0) + 1;
+        terminals.set(base, n);
+        bondNet = n > 1 ? `${base}${n}` : base;
+      }
       nets[k.bond] = bondNet;
       for (const port of k.ports) if (!nets[port]) nets[port] = `${id}/${port}`;
       ref.nets = Object.fromEntries(decl.pins.map((p) => [p.name, nets[p.name] ?? `${id}/${p.name}`]));
       refs.push(ref);
       placed.push({ id, cell: k.cell, ref, side });
-      chipPads.push({ id, kind: x.p.kind, side, nets, bond: bondNet });
+      chipPads.push({ id, kind: opts.pads[x.i].kind, side, nets, bond: bondNet });
       // Core connections.
       for (const [pin, net] of Object.entries(padNets[x.i])) {
-        const dp = innerPin(decl, pin);
+        const dp = innerPin(decl, pin, ref, side, die);
         if (!dp || !isLayer(dp.layer)) throw new Error(`The ${pr.library} cell ${decl.structure} declares no pin "${pin}" on a layout layer. Fix its pins in the package.`);
         const cp = core.pins.find((q) => q.net === net);
         if (!cp) throw new Error(`The core has no pin for its net ${net}. Give ${net} a pin in the core's layout, then generate again.`);
-        hookups.push({ net, side, pin: refBoxOf(ref, { x1: dp.box[0], y1: dp.box[1], x2: dp.box[2], y2: dp.box[3] }), layer: dp.layer as LayerName, what: `${id} ${pin}`, core: { ...cp, ...refBoxOf(coreRef, cp) }, band: side });
+        hookups.push({ net, side, pin: pinBox(ref, dp), layer: dp.layer as LayerName, what: `${id} ${pin}`, core: { ...cp, ...refBoxOf(coreRef, cp) }, band: side });
       }
       if (k.tie && (k.role === "core-supply" || k.role === "core-ground")) {
         const net = coreRail(k.role)!;
-        const dp = innerPin(decl, k.tie);
+        const dp = innerPin(decl, k.tie, ref, side, die);
         if (!dp || !isLayer(dp.layer)) throw new Error(`The ${pr.library} cell ${decl.structure} declares no tie pin "${k.tie}". Fix its pins in the package.`);
         const cp = core.pins.find((q) => q.net === net);
         if (!cp) notes.push(`The core has no pin for ${net}, so ${id} is not tied to it. Give ${net} a pin in the core and generate again.`);
-        else hookups.push({ net, side, pin: refBoxOf(ref, { x1: dp.box[0], y1: dp.box[1], x2: dp.box[2], y2: dp.box[3] }), layer: dp.layer as LayerName, what: `${id} ${k.tie} (tie)`, core: { ...cp, ...refBoxOf(coreRef, cp) }, band: side });
+        else hookups.push({ net, side, pin: pinBox(ref, dp), layer: dp.layer as LayerName, what: `${id} ${k.tie} (tie)`, core: { ...cp, ...refBoxOf(coreRef, cp) }, band: side });
       }
       // The bond pad, on the pad's bond edge, carrying the chip's terminal.
       if (bond && pr.bondpad) {
@@ -398,8 +507,16 @@ export function generatePadRing(core: LayoutCell, pdk: Pdk, opts: PadRingOptions
         const layer = pr.bondpad.conductor as LayerName;
         pins.push({ name: bondNet, net: bondNet, layer, ...b });
         labels.push({ text: bondNet, layer, x: snap((b.x1 + b.x2) / 2), y: snap((b.y1 + b.y2) / 2) });
+      } else if (!pr.bondpad) {
+        // The pad cell carries its own bond pad: its bond pin is the chip's terminal.
+        const bp = outerPin(decl, k.bond, ref, side, die);
+        if (!bp || !isLayer(bp.layer)) throw new Error(`The ${pr.library} cell ${decl.structure} declares no bond pin "${k.bond}" on a layout layer, and the library declares no bond pad to draw. Give the cell's ${k.bond} pin its rectangle under layout.cells.${k.cell}.pins, or add layout.padRing.bondpad to the package.`);
+        const b = pinBox(ref, bp);
+        const layer = bp.layer as LayerName;
+        pins.push({ name: bondNet, net: bondNet, layer, ...b });
+        labels.push({ text: bondNet, layer, x: snap((b.x1 + b.x2) / 2), y: snap((b.y1 + b.y2) / 2) });
       }
-      at = s + padW[x.i];
+      at = s + x.w;
     });
     fill(L);
   }
@@ -464,6 +581,7 @@ export function generatePadRing(core: LayoutCell, pdk: Pdk, opts: PadRingOptions
     chip,
   };
   if (!withSeal && pdk.layout?.sealRing) notes.push("No seal ring: draw one before tapeout unless the shuttle adds it.");
+  if (!pdk.layout?.sealRing) notes.push(`No seal ring. ${chipFinishing(pdk).sealRingNote}`);
   return { layout, die, notes };
 }
 
@@ -481,7 +599,8 @@ export function chipCore(layout: LayoutCell): LayoutCell {
 /** The pad plan a chip was generated from (to edit it and generate again), in its order along each side. */
 export function chipPadRequests(layout: LayoutCell, pdk: Pdk): PadRequest[] {
   const kinds = pdk.layout?.padRing?.kinds ?? {};
-  return (layout.chip?.pads ?? []).map((p) => ({ kind: p.kind, side: p.side, ...(kinds[p.kind]?.role === "signal" ? { net: p.bond } : {}) }));
+  // A signal pad's net is the one on its first core pin (its terminal may carry another name).
+  return (layout.chip?.pads ?? []).map((p) => ({ kind: p.kind, side: p.side, ...(kinds[p.kind]?.role === "signal" ? { net: p.nets[kinds[p.kind].core?.[0] ?? ""] ?? p.bond } : {}) }));
 }
 
 /** Removes the pad ring and seal ring: the core layout the chip was made around. */

@@ -6,10 +6,13 @@
 // check included) and the foundry LVS with Magic and Netgen (pad cells as closed boxes; when
 // Magic and Netgen are not installed, that it says what to install), undoes and redoes it, exports the GDS with the foundry's pad structures and
 // the seal ring, saves the chip as the cell's layout, and removes the ring from the ribbon. On
-// SKY130 (no pad library in the package) the dialog says what to do instead. Needs `npm run dev`
-// and `npm run backend` (LATCHWORKS_UI_PORT, default 5173).
+// SKY130 the same with its own library (pads that carry their bond pad, no seal ring: the switch
+// is off and the GDS has none). On GF180MCU (no pad library in the package) the dialog opens
+// on the shuttle harness, and its I/O Pad Ring tab says what to do instead. The ring preview, the
+// problems listed before Generate and the harness's pin search are checked on the way. Needs `npm run dev` and `npm run backend`
+// (LATCHWORKS_UI_PORT, default 5173).
 //
-//   PDK_CARD="IHP SG13G2" node test/pad-ring.e2e.ts [screenshot-dir]
+//   PDK_CARD="IHP SG13G2" node test/pad-ring.e2e.ts [screenshot-dir]     (or SKY130, GF180MCU)
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -68,15 +71,31 @@ const dialog = page.locator('[data-layout="padring-dialog"]');
 await dialog.waitFor();
 
 if (!info.padRing) {
-  // No pad library: the dialog says why and what to do, and nothing changes.
+  // No pad library. With a shuttle harness declared the dialog opens on it; the I/O Pad Ring tab
+  // says why there is no ring and what to do, and nothing changes.
+  const harnessed = harnessesOf(pdk).length > 0;
+  if (harnessed) {
+    await page.locator('[data-layout="padring-dialog"][data-harness="form"]').waitFor();
+    assert.match(await dialog.locator('[data-padring="title"]').innerText(), /^Chip finishing/);
+    await dialog.locator('[data-padring-mode="io"]').click();
+  }
   assert.match(await dialog.locator('[data-padring="no-pads"]').innerText(), /declares no pad library.*shuttle that supplies the pad ring/s);
   await shot(`${pdkId}-none`);
   assert.equal(await S<number>("(s, l) => l.shapes.length"), coreShapes, "the layout is unchanged");
-  const harnessed = harnessesOf(pdk).length > 0;
   if (harnessed) {
-    // The package declares a shuttle harness: the refusal offers it, and Place puts the core in it.
+    // The refusal offers the harness, and Place puts the core in it.
     await dialog.locator('[data-padring="to-harness"]').click();
     await page.locator('[data-layout="padring-dialog"][data-harness="form"]').waitFor();
+    // The pin list: the analog pins first, the others under All, found by name.
+    const h0 = harnessesOf(pdk)[0];
+    assert.equal(await dialog.locator("[data-harness-pin]").count(), h0.analogPins.length, "opens on the analog pins");
+    assert.equal(await dialog.locator('[data-harness-count="all"]').innerText(), String(h0.analogPins.length + h0.otherPins.length));
+    await dialog.locator('[data-harness-view="all"]').click();
+    await dialog.locator('[data-harness="search"]').fill("clk");
+    assert.ok(await dialog.locator('[data-harness-pin="clk"]').count(), "a digital pin found by name");
+    assert.equal(await dialog.locator('[data-harness-pin="ua[0]"]').count(), 0, "the others filtered out");
+    await dialog.locator('[data-harness="search"]').fill("");
+    await dialog.locator('[data-harness-view="analog"]').click();
     assert.equal(await selectValue(dialog.locator('[data-harness-pin="ua[0]"] [data-field="net"]')), "out", "the core's output on the first analog pin");
     assert.equal(await selectValue(dialog.locator('[data-harness-power="VPWR"]')), "vdd");
     assert.equal(await selectValue(dialog.locator('[data-harness-power="VGND"]')), "0");
@@ -117,31 +136,50 @@ const suggested = await rows.count();
 const plan = await rows.evaluateAll((els) => els.map((e) => [...e.querySelectorAll(".select")].map((x) => x.getAttribute("data-value") ?? "").join(":")));
 const nets = await dialog.locator('[data-field="net"]').evaluateAll((els) => els.map((e) => e.getAttribute("data-value") ?? ""));
 assert.deepEqual([...nets].sort(), ports.filter((p) => p !== supply && p !== ground).sort(), `a signal pad per core port: ${plan.join(", ")}`);
-assert.equal(suggested, nets.length + 4, `plus the core and I/O supply pads: ${plan.join(", ")}`);
+assert.equal(suggested, nets.length + info.required.length, `plus the core and I/O supply pads: ${plan.join(", ")}`);
 const coreShapes2 = await S<number>("(s, l) => l.shapes.length");
+// The preview draws every pad of the plan on its side, and the plan has nothing to fix.
+assert.match(await dialog.locator('[data-padring="title"]').innerText(), /^Chip finishing/);
+assert.equal(await dialog.locator("[data-preview-pad]").count(), suggested, "a pad in the preview per row");
+assert.equal(await dialog.locator('[data-padring="issues"]').count(), 0, "nothing to fix on the suggested plan");
+assert.match(await dialog.locator('[data-padring="die"]').innerText(), /µm \(smallest\)/);
+const side0 = await selectValue(rows.nth(0).locator('[data-field="side"]'));
+assert.equal(await dialog.locator('[data-preview-pad="0"]').getAttribute("data-side"), side0);
 await shot(`${pdkId}-dialog`);
 
 // Without the core supply pad the generator refuses and says what to add.
-const vddRow = await dialog.locator('[data-field="kind"]').evaluateAll((els) => els.findIndex((e) => e.getAttribute("data-value") === "vdd"));
+const coreSupply = info.kinds.find((k) => k.role === "core-supply")!.id;
+const vddRow = await dialog.locator('[data-field="kind"]').evaluateAll((els, kind) => els.findIndex((e) => e.getAttribute("data-value") === kind), coreSupply);
 assert.ok(vddRow >= 0, "a core supply pad is suggested");
 await dialog.locator(`[data-pad-remove="${vddRow}"]`).click();
+// The dialog says so before Generate (and still lets it run).
+assert.match(await dialog.locator(`[data-padring-issue="required:${coreSupply}"]`).innerText(), /needs at least one .* pad\. Add one on any side/);
+assert.equal(await dialog.locator("[data-preview-pad]").count(), suggested - 1, "the preview follows the plan");
 await dialog.locator('[data-padring="generate"]').click();
 assert.match(await dialog.locator('[data-padring="error"]').innerText(), /needs at least one Core supply.*Add one on any side/);
 assert.equal(await S<boolean>("(s, l) => !!l.chip"), false, "nothing generated");
 await dialog.locator('[data-padring="suggest"]').click();
 assert.equal(await rows.count(), suggested, "Suggest restores the plan");
+// A die too small for the plan is said inline, as is the fix from the list (Add).
+await dialog.locator('[data-field="die-width"]').fill("50");
+assert.match(await dialog.locator('[data-padring-issue^="side:"], [data-padring-issue="die"]').first().innerText(), /too small|for pads/);
+await dialog.locator(`[data-pad-remove="${vddRow}"]`).click();
+await dialog.locator(`[data-padring-add="${coreSupply}"]`).click();
+assert.equal(await rows.count(), suggested, "Add from the list puts the missing pad back");
+assert.equal(await dialog.locator(`[data-padring-issue="required:${coreSupply}"]`).count(), 0);
+await dialog.locator('[data-padring="suggest"]').click();
 
-// Generate on a 1000 × 900 µm die with the seal ring.
+// Generate on a 1000 × 900 µm die, with the seal ring when the package describes one.
 await dialog.locator('[data-field="die-width"]').fill("1000");
 await dialog.locator('[data-field="die-height"]').fill("900");
-assert.equal(await dialog.locator('[data-field="seal-ring"]').isChecked(), true);
+assert.equal(await dialog.locator('[data-field="seal-ring"]').isChecked(), info.sealRing);
 const undoBefore = await S<number>("(s, l, a) => (s.past[a.cellId] ?? []).length");
 await dialog.locator('[data-padring="generate"]').click();
 await dialog.waitFor({ state: "detached" });
 type Chip = { die: { x1: number; y1: number; x2: number; y2: number }; sealRing: boolean; pads: { kind: string; bond: string }[] };
 const chip = await S<Chip>("(s, l) => l.chip");
 assert.deepEqual([chip.die.x2 - chip.die.x1, chip.die.y2 - chip.die.y1], [1_000_000, 900_000]);
-assert.equal(chip.sealRing, true);
+assert.equal(chip.sealRing, info.sealRing);
 assert.equal(chip.pads.length, suggested);
 assert.equal(await S<number>("(s, l, a) => (s.past[a.cellId] ?? []).length"), undoBefore + 1, "the ring is one undo step");
 await page.evaluate(`window.latchworks.layoutActions.runDrcNow()`);
@@ -196,7 +234,7 @@ for (const kind of new Set(chip.pads.map((p) => p.kind))) {
   const structure = pdk.layout!.cells![pdk.layout!.padRing!.kinds[kind].cell].structure;
   assert.ok(names.includes(structure), `${structure} in the GDS`);
 }
-assert.ok(names.some((n) => /sealring/i.test(n)), `a seal ring structure in ${names.join(", ")}`);
+assert.equal(names.some((n) => /sealring/i.test(n)), info.sealRing, `a seal ring structure only when the package draws one: ${names.join(", ")}`);
 
 // Remove from the ribbon: the core is the cell's layout again.
 await ribbon("Verify", "lay-padring-remove");
@@ -210,4 +248,4 @@ assert.deepEqual((await S<string[]>("(s, l) => l.ports")).sort(), ["0", "out", "
 
 assert.deepEqual(errors, [], "no errors in the browser console");
 await browser.close();
-console.log(`${card}: pad ring and seal ring from the Verify ribbon OK (${chip.pads.length} pads, ${bytes.length} byte GDS)`);
+console.log(`${card}: pad ring${info.sealRing ? " and seal ring" : ""} from the Verify ribbon OK (${chip.pads.length} pads, ${bytes.length} byte GDS)`);

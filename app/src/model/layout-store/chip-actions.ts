@@ -8,6 +8,7 @@ import { dieAround } from "../../../../core/density.ts";
 import { addFill as addFillCore, removeFill as removeFillCore } from "../../../../core/fill.ts";
 import { harnessCore, placeInHarness as placeInHarnessCore, type HarnessOptions } from "../../../../core/harness.ts";
 import { chipCore, generatePadRing as generatePadRingCore, removePadRing as removePadRingCore, generateRfProbeFrame as generateRfProbeFrameCore, removeRfProbeFrame as removeRfProbeFrameCore, type PadRingOptions, type RfProbeFrameOptions } from "../../../../core/pad-ring.ts";
+import { defaultChipMode } from "../../ui/pad-ring-view.ts";
 import { buildRfCell, type RfCellRequest } from "../rf-layout.ts";
 import { actions, currentCell } from "../../store.ts";
 import { get, set } from "./state.ts";
@@ -58,8 +59,18 @@ export const chipActions = {
       actions.toast("Generate or draw this cell's layout first (Layout, Generate), then put the pad ring around it.");
       return;
     }
-    const l = currentLayout();
-    set({ padRingOpen: open, ...(open ? { padRingMode: mode ?? (l?.rfProbe ? "rf" : l?.harness ? "harness" : "io") } : {}) });
+    if (!open) {
+      set({ padRingOpen: false });
+      return;
+    }
+    // No form asked for: the one the layout already is, else what the package offers.
+    let pdk: ReturnType<typeof schematicCircuit>["env"]["pdk"] | null = null;
+    try {
+      pdk = schematicCircuit().env.pdk;
+    } catch {
+      pdk = null;
+    }
+    set({ padRingOpen: true, padRingMode: mode ?? defaultChipMode(currentLayout(), pdk) });
   },
 
   /**

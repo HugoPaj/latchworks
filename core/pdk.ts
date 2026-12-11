@@ -214,7 +214,7 @@ export interface PdkSource {
    * (the cut is deterministic): setup checks it, and every reader checks the file against it,
    * also after unpacking the compressed copy the desktop app ships.
    */
-  subset?: { from: string; to: string; structures: string[]; sha256?: string }[];
+  subset?: { from: string; to: string; structures: string[]; sha256?: string; also?: string[] }[];
 }
 
 /** One mask layer of the PDK: its own name and its GDS numbers. */
@@ -536,13 +536,22 @@ export interface PdkHarness {
   label: string;
   /** Precheck template ids (`SHUTTLE_TEMPLATES` in core/digital-flow.ts) this area is for. */
   shuttles: string[];
-  /** The template file the frame is copied from: below the installed tech folder, and where it came from (pinned in sources.lock.json). */
-  source: { file: string; url: string };
+  /**
+   * The template file the frame is copied from: below the installed tech folder, and where it came
+   * from (pinned in sources.lock.json). `snap` (nm) rounds the template's coordinates to that grid
+   * before the frame is compared with it, for a template whose numbers are a rounding step off
+   * the shuttle's own layout.
+   */
+  source: { file: string; url: string; snap?: number };
   /** The area's outline: [x1, y1, x2, y2]. */
   die: [number, number, number, number];
-  /** Every pin of the template: name, layout layer, rectangle and direction. */
+  /** Every pin of the template: name, layout layer, rectangle and direction. A name may repeat (one pin at several places); a pin may reach past the outline. */
   pins: { name: string; layer: string; box: [number, number, number, number]; direction: "input" | "output" | "inout" }[];
-  /** Supply and ground nets the template names without geometry (DEF SPECIALNETS). */
+  /**
+   * The supply and ground nets: those the template names without geometry (DEF SPECIALNETS), or
+   * names of frame pins (a shuttle that hands the supplies over on pins of the frame; the core's
+   * supply is then wired to that pin).
+   */
   power: { net: string; use: "power" | "ground" }[];
   /** Pins meant for analog signals (a prefix: "ua["); the rest are the digital interface. */
   analogPrefix?: string;
@@ -559,10 +568,12 @@ export interface PdkHarness {
   stripes?: { layer: string; width: number; minWidth: number; inset: number; reach: number; spacing: number; source: string };
   /** Frame pins the shuttle wants tied to a supply when the design leaves them unwired (name prefixes), and that supply. */
   tie?: { net: string; pins: string[]; source: string };
-  /** How many analog pins, from the first, a design may wire. */
+  /** How many analog pins a design may wire: the first ones, in order and without gaps. Left out, any may be wired. */
   analogUsable?: number;
   /** Layout layers a design in the area may not draw on (the shuttle's own power grid uses them). */
   forbiddenLayers?: string[];
+  /** The top cell's name when the shuttle fixes it (it places the area by that name). */
+  top?: string;
   /** What the shuttle's project repository takes, written by `harnessSubmission` (`core/harness-submission.ts`). */
   submission?: PdkHarnessSubmission;
 }
@@ -591,30 +602,59 @@ export interface PdkHarnessSubmission {
 /**
  * The foundry's I/O pad library, placed as a ring of fixed cells around a core
  * (`core/pad-ring.ts`). Every cell named here is a key of `layout.cells`, drawn the way it sits
- * on the bottom edge of the die: its bond edge at y = 0, its core edge at y = `depth`. The other
- * sides are the same cell turned (east 90°, north 180°, west 270°). Distances are nm.
+ * on the bottom edge of the die: its bond edge at y = 0, its core edge up (or, with
+ * `coreEdge: "bottom"`, the way it sits on the top edge: its core edge at y = 0, its bond edge
+ * up). The other sides are the same cell turned (east 90°, north 180°, west 270°). Cells of
+ * different heights are lined up at their bond edge. Distances are nm.
  * See docs/pdk-package-format.md.
  */
 export interface PdkPadRing {
   /** The library's name ("sg13g2_io"), for messages and the netlist. */
   library: string;
   label?: string;
-  /** Height of every ring cell from its bond edge to its core edge; the corner cells are `depth` square. */
+  /**
+   * How far the ring reaches in from its bond edge: the height of its deepest cell (and of
+   * anything a cell draws past its core edge). The core and its wiring stay inside that.
+   */
   depth: number;
+  /**
+   * Which edge of the cells as drawn faces the core: "top" (the default; the bond edge is at
+   * y = 0) or "bottom" (the core edge is at y = 0 and the bond edge at the top, and the corner
+   * is drawn for the upper-right corner of the die).
+   */
+  coreEdge?: "top" | "bottom";
   /** Ring cells start on multiples of this along a side (the library's site); every side is a multiple of it. */
   site: number;
-  /** The corner cell, as drawn for the lower-left corner (its bond edges at x = 0 and y = 0). */
+  /**
+   * The corner cell, as drawn for the lower-left corner (its bond edges at x = 0 and y = 0; the
+   * upper-right corner with `coreEdge: "bottom"`). It need not be square: its width lies along
+   * the side that starts at it, its height along the side that ends at it.
+   */
   corner: string;
   /** Filler cells that close the gaps between pads (by abutment of the ring's supply rails), any order. */
   fillers: string[];
+  /**
+   * Ring cells every ring gets one of, placed among the fillers: cells that join rails inside
+   * themselves (a slice that ties one rail to another), without a bond pad or a terminal.
+   */
+  links?: string[];
+  /**
+   * Filler (nm, rounded up to the site) the generator keeps on both sides of every pad and link
+   * cell: between two of them and between one and a corner. For a library whose pads draw past
+   * their own outline into the cell beside them (a strap onto the neighbour's rails), which is
+   * only clean over a filler. Absent: pads may abut.
+   */
+  padGap?: number;
   /** The pad kinds the library offers, by id ("analog", "input", "vdd", ...). */
   kinds: Record<string, PdkPadKind>;
   /**
    * The supply rails every ring cell carries and joins by abutment, by pin name, with what each is:
    * "core-supply" and "core-ground" are the core's own supply and ground; "io-supply" and
-   * "io-ground" are the pad ring's own (`net` names them in the chip).
+   * "io-ground" are the pad ring's own (`net` names them in the chip); "bus" is any other net
+   * the ring carries round (an analog test bus, a quiet supply the pads make themselves). Two
+   * rails with one net are one net in the chip (a `links` cell joins them).
    */
-  rails: Record<string, { role: "core-supply" | "core-ground" | "io-supply" | "io-ground"; net?: string }>;
+  rails: Record<string, { role: "core-supply" | "core-ground" | "io-supply" | "io-ground" | "bus"; net?: string }>;
   /** Pad kinds a chip must have at least one of (the ring's supplies). */
   required?: string[];
   /**
@@ -628,6 +668,8 @@ export interface PdkPadRing {
    * written into the schematic netlist the decks compare, as the foundry's flow does.
    */
   netlist?: string;
+  /** More netlist files read with `netlist` (a library that keeps its cells' subcircuits in several). */
+  netlists?: string[];
   /**
    * The netlist's substrate net (a name its subcircuits use without a port, like "sub!"): it is
    * made a port of every subcircuit that needs it and tied to the core's ground, which the
@@ -644,6 +686,8 @@ export interface PdkPadRing {
    * `layers` entry (GDS layer and datatype; `box` a part of it in the bond pad's own coordinates,
    * `grow` nm outward, negative inward: the pad opening); `conductor` is the layout layer of its
    * metal, `pin` the pad's pin it lands on, and `label` the GDS text layer of the chip's terminal.
+   * Left out, the pad cells carry their own bond pad: the chip's terminal is then the cell's
+   * `bond` pin (its rectangle in `layout.cells.<id>.pins`).
    */
   bondpad?: { width: number; height: number; x: number; y: number; layers: { gds: [number, number]; box?: [number, number, number, number]; grow?: number }[]; pin: string; label?: [number, number]; conductor: string };
   /**
@@ -669,6 +713,11 @@ export interface PdkPadKind {
   core?: string[];
   /** A pin the generator ties the core's supply or ground to (a landing on the rail at the core edge). */
   tie?: string;
+  /**
+   * A supply or ground pad whose bond pad is a pin of its own (not the rail's): the rail it
+   * feeds inside the cell. The chip's terminal then carries that rail's net.
+   */
+  rail?: string;
 }
 
 /**
@@ -819,7 +868,20 @@ export interface PdkLayout {
    * the pins the package declares for the cell (`cells.<id>.pins`), and on the schematic side a
    * device laid out as such a cell becomes an instance of the same-named box on those pins.
    */
-  lvsBlackBox?: { lef?: string; cells: string[]; fromPins?: string[] };
+  lvsBlackBox?: {
+    lef?: string;
+    cells: string[];
+    fromPins?: string[];
+    /**
+     * Why Magic does not look inside the `cells`: for a library Magic's rules do not describe
+     * from the inside (its own flow never opens those cells). Magic DRC then reads the ones it
+     * finds in a layout as the LEF's abstract views (pins, nothing inside), and the Magic antenna
+     * check, which needs their diodes and so reads them in full, leaves out what it reports
+     * inside them. Each report says so with this sentence. Another DRC deck of the package checks
+     * their geometry.
+     */
+    magicOpaque?: string;
+  };
   /** The foundry's I/O pad library, for a pad ring around a core (`core/pad-ring.ts`). */
   padRing?: PdkPadRing;
   /**

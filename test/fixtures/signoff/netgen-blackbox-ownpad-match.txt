@@ -1,0 +1,291 @@
+
+
+Subcircuit pins:
+Circuit 1: sky130_ef_io__vssio_hvc_clamped |Circuit 2: sky130_ef_io__vssio_hvc_clamped 
+-------------------------------------------|-------------------------------------------
+AMUXBUS_A                                  |AMUXBUS_A                                  
+AMUXBUS_B                                  |AMUXBUS_B                                  
+VSSIO_PAD                                  |VSSIO_PAD                                  
+VSSA                                       |VSSA                                       
+VDDA                                       |VDDA                                       
+VSWITCH                                    |VSWITCH                                    
+VDDIO_Q                                    |VDDIO_Q                                    
+VCCHIB                                     |VCCHIB                                     
+VDDIO                                      |VDDIO                                      
+VCCD                                       |VCCD                                       
+VSSIO                                      |VSSIO                                      
+VSSD                                       |VSSD                                       
+VSSIO_Q                                    |VSSIO_Q                                    
+---------------------------------------------------------------------------------------
+Cell pin lists are equivalent.
+Device classes sky130_ef_io__vssio_hvc_clamped_pad and sky130_ef_io__vssio_hvc_clamped_pad are equivalent.
+
+
+Subcircuit pins:
+Circuit 1: sky130_ef_io__com_bus_slice_20u |Circuit 2: sky130_ef_io__com_bus_slice_20u 
+-------------------------------------------|-------------------------------------------
+AMUXBUS_A                                  |AMUXBUS_A                                  
+AMUXBUS_B                                  |AMUXBUS_B                                  
+VSSA                                       |VSSA                                       
+VDDA                                       |VDDA                                       
+VSWITCH                                    |VSWITCH                                    
+VDDIO_Q                                    |VDDIO_Q                                    
+VCCHIB                                     |VCCHIB                                     
+VDDIO                                      |VDDIO                                      
+VCCD                                       |VCCD                                       
+VSSIO                                      |VSSIO                                      
+VSSD                                       |VSSD                                       
+VSSIO_Q                                    |VSSIO_Q                                    
+---------------------------------------------------------------------------------------
+Cell pin lists are equivalent.
+Device classes sky130_ef_io__com_bus_slice_20um and sky130_ef_io__com_bus_slice_20um are equivalent.
+
+
+Subcircuit pins:
+Circuit 1: sky130_ef_io__corner_pad        |Circuit 2: sky130_ef_io__corner_pad        
+-------------------------------------------|-------------------------------------------
+AMUXBUS_A                                  |AMUXBUS_A                                  
+AMUXBUS_B                                  |AMUXBUS_B                                  
+VSSA                                       |VSSA                                       
+VDDA                                       |VDDA                                       
+VSWITCH                                    |VSWITCH                                    
+VDDIO_Q                                    |VDDIO_Q                                    
+VCCHIB                                     |VCCHIB                                     
+VDDIO                                      |VDDIO                                      
+VCCD                                       |VCCD                                       
+VSSIO                                      |VSSIO                                      
+VSSD                                       |VSSD                                       
+VSSIO_Q                                    |VSSIO_Q                                    
+---------------------------------------------------------------------------------------
+Cell pin lists are equivalent.
+Device classes sky130_ef_io__corner_pad and sky130_ef_io__corner_pad are equivalent.
+
+
+Subcircuit pins:
+Circuit 1: sky130_ef_io__com_bus_slice_5um |Circuit 2: sky130_ef_io__com_bus_slice_5um 
+-------------------------------------------|-------------------------------------------
+AMUXBUS_A                                  |AMUXBUS_A                                  
+AMUXBUS_B                                  |AMUXBUS_B                                  
+VSSA                                       |VSSA                                       
+VDDA                                       |VDDA                                       
+VSWITCH                                    |VSWITCH                                    
+VDDIO_Q                                    |VDDIO_Q                                    
+VCCHIB                                     |VCCHIB                                     
+VDDIO                                      |VDDIO                                      
+VCCD                                       |VCCD                                       
+VSSIO                                      |VSSIO                                      
+VSSD                                       |VSSD                                       
+VSSIO_Q                                    |VSSIO_Q                                    
+---------------------------------------------------------------------------------------
+Cell pin lists are equivalent.
+Device classes sky130_ef_io__com_bus_slice_5um and sky130_ef_io__com_bus_slice_5um are equivalent.
+
+
+Subcircuit pins:
+Circuit 1: sky130_ef_io__vssd_lvc_clamped_ |Circuit 2: sky130_ef_io__vssd_lvc_clamped_ 
+-------------------------------------------|-------------------------------------------
+AMUXBUS_A                                  |AMUXBUS_A                                  
+AMUXBUS_B                                  |AMUXBUS_B                                  
+VSSD_PAD                                   |VSSD_PAD                                   
+VSSA                                       |VSSA                                       
+VDDA                                       |VDDA                                       
+VSWITCH                                    |VSWITCH                                    
+VDDIO_Q                                    |VDDIO_Q                                    
+VCCHIB                                     |VCCHIB                                     
+VDDIO                                      |VDDIO                                      
+VCCD                                       |VCCD                                       
+VSSIO                                      |VSSIO                                      
+VSSD                                       |VSSD                                       
+VSSIO_Q                                    |VSSIO_Q                                    
+---------------------------------------------------------------------------------------
+Cell pin lists are equivalent.
+Device classes sky130_ef_io__vssd_lvc_clamped_pad and sky130_ef_io__vssd_lvc_clamped_pad are equivalent.
+
+
+Subcircuit pins:
+Circuit 1: sky130_ef_io__com_bus_slice_10u |Circuit 2: sky130_ef_io__com_bus_slice_10u 
+-------------------------------------------|-------------------------------------------
+AMUXBUS_A                                  |AMUXBUS_A                                  
+AMUXBUS_B                                  |AMUXBUS_B                                  
+VSSA                                       |VSSA                                       
+VDDA                                       |VDDA                                       
+VSWITCH                                    |VSWITCH                                    
+VDDIO_Q                                    |VDDIO_Q                                    
+VCCHIB                                     |VCCHIB                                     
+VDDIO                                      |VDDIO                                      
+VCCD                                       |VCCD                                       
+VSSIO                                      |VSSIO                                      
+VSSD                                       |VSSD                                       
+VSSIO_Q                                    |VSSIO_Q                                    
+---------------------------------------------------------------------------------------
+Cell pin lists are equivalent.
+Device classes sky130_ef_io__com_bus_slice_10um and sky130_ef_io__com_bus_slice_10um are equivalent.
+
+
+Subcircuit pins:
+Circuit 1: sky130_ef_io__com_bus_slice_1um |Circuit 2: sky130_ef_io__com_bus_slice_1um 
+-------------------------------------------|-------------------------------------------
+AMUXBUS_A                                  |AMUXBUS_A                                  
+AMUXBUS_B                                  |AMUXBUS_B                                  
+VSSA                                       |VSSA                                       
+VDDA                                       |VDDA                                       
+VSWITCH                                    |VSWITCH                                    
+VDDIO_Q                                    |VDDIO_Q                                    
+VCCHIB                                     |VCCHIB                                     
+VDDIO                                      |VDDIO                                      
+VCCD                                       |VCCD                                       
+VSSIO                                      |VSSIO                                      
+VSSD                                       |VSSD                                       
+VSSIO_Q                                    |VSSIO_Q                                    
+---------------------------------------------------------------------------------------
+Cell pin lists are equivalent.
+Device classes sky130_ef_io__com_bus_slice_1um and sky130_ef_io__com_bus_slice_1um are equivalent.
+
+
+Subcircuit pins:
+Circuit 1: sky130_ef_io__connect_vcchib_vc |Circuit 2: sky130_ef_io__connect_vcchib_vc 
+-------------------------------------------|-------------------------------------------
+AMUXBUS_A                                  |AMUXBUS_A                                  
+AMUXBUS_B                                  |AMUXBUS_B                                  
+VSSA                                       |VSSA                                       
+VDDA                                       |VDDA                                       
+VSWITCH                                    |VSWITCH                                    
+VDDIO_Q                                    |VDDIO_Q                                    
+VCCHIB                                     |VCCHIB                                     
+VDDIO                                      |VDDIO                                      
+VCCD                                       |VCCD                                       
+VSSIO                                      |VSSIO                                      
+VSSD                                       |VSSD                                       
+VSSIO_Q                                    |VSSIO_Q                                    
+---------------------------------------------------------------------------------------
+Cell pin lists are equivalent.
+Device classes sky130_ef_io__connect_vcchib_vccd_and_vswitch_vddio_slice_20um and sky130_ef_io__connect_vcchib_vccd_and_vswitch_vddio_slice_20um are equivalent.
+
+
+Subcircuit pins:
+Circuit 1: sky130_ef_io__vccd_lvc_clamped_ |Circuit 2: sky130_ef_io__vccd_lvc_clamped_ 
+-------------------------------------------|-------------------------------------------
+AMUXBUS_A                                  |AMUXBUS_A                                  
+AMUXBUS_B                                  |AMUXBUS_B                                  
+VCCD_PAD                                   |VCCD_PAD                                   
+VSSA                                       |VSSA                                       
+VDDA                                       |VDDA                                       
+VSWITCH                                    |VSWITCH                                    
+VDDIO_Q                                    |VDDIO_Q                                    
+VCCHIB                                     |VCCHIB                                     
+VDDIO                                      |VDDIO                                      
+VCCD                                       |VCCD                                       
+VSSIO                                      |VSSIO                                      
+VSSD                                       |VSSD                                       
+VSSIO_Q                                    |VSSIO_Q                                    
+---------------------------------------------------------------------------------------
+Cell pin lists are equivalent.
+Device classes sky130_ef_io__vccd_lvc_clamped_pad and sky130_ef_io__vccd_lvc_clamped_pad are equivalent.
+
+
+Subcircuit pins:
+Circuit 1: sky130_ef_io__vddio_hvc_clamped |Circuit 2: sky130_ef_io__vddio_hvc_clamped 
+-------------------------------------------|-------------------------------------------
+AMUXBUS_A                                  |AMUXBUS_A                                  
+AMUXBUS_B                                  |AMUXBUS_B                                  
+VDDIO_PAD                                  |VDDIO_PAD                                  
+VSSA                                       |VSSA                                       
+VDDA                                       |VDDA                                       
+VSWITCH                                    |VSWITCH                                    
+VDDIO_Q                                    |VDDIO_Q                                    
+VCCHIB                                     |VCCHIB                                     
+VDDIO                                      |VDDIO                                      
+VCCD                                       |VCCD                                       
+VSSIO                                      |VSSIO                                      
+VSSD                                       |VSSD                                       
+VSSIO_Q                                    |VSSIO_Q                                    
+---------------------------------------------------------------------------------------
+Cell pin lists are equivalent.
+Device classes sky130_ef_io__vddio_hvc_clamped_pad and sky130_ef_io__vddio_hvc_clamped_pad are equivalent.
+
+
+Subcircuit pins:
+Circuit 1: sky130_ef_io__analog_esd_pad    |Circuit 2: sky130_ef_io__analog_esd_pad    
+-------------------------------------------|-------------------------------------------
+P_CORE                                     |P_CORE                                     
+VSSA                                       |VSSA                                       
+VSSD                                       |VSSD                                       
+AMUXBUS_B                                  |AMUXBUS_B                                  
+AMUXBUS_A                                  |AMUXBUS_A                                  
+VDDIO_Q                                    |VDDIO_Q                                    
+VDDIO                                      |VDDIO                                      
+VSWITCH                                    |VSWITCH                                    
+VSSIO                                      |VSSIO                                      
+VDDA                                       |VDDA                                       
+VCCD                                       |VCCD                                       
+VCCHIB                                     |VCCHIB                                     
+VSSIO_Q                                    |VSSIO_Q                                    
+P_PAD                                      |P_PAD                                      
+---------------------------------------------------------------------------------------
+Cell pin lists are equivalent.
+Device classes sky130_ef_io__analog_esd_pad and sky130_ef_io__analog_esd_pad are equivalent.
+
+Circuit 1 cell sky130_fd_pr__pfet_01v8 and Circuit 2 cell sky130_fd_pr__pfet_01v8 are black boxes.
+
+Subcircuit pins:
+Circuit 1: sky130_fd_pr__pfet_01v8         |Circuit 2: sky130_fd_pr__pfet_01v8         
+-------------------------------------------|-------------------------------------------
+1                                          |1                                          
+2                                          |2                                          
+3                                          |3                                          
+4                                          |4                                          
+---------------------------------------------------------------------------------------
+Cell pin lists are equivalent.
+Device classes sky130_fd_pr__pfet_01v8 and sky130_fd_pr__pfet_01v8 are equivalent.
+
+Circuit 1 cell sky130_fd_pr__nfet_01v8 and Circuit 2 cell sky130_fd_pr__nfet_01v8 are black boxes.
+
+Subcircuit pins:
+Circuit 1: sky130_fd_pr__nfet_01v8         |Circuit 2: sky130_fd_pr__nfet_01v8         
+-------------------------------------------|-------------------------------------------
+1                                          |1                                          
+2                                          |2                                          
+3                                          |3                                          
+4                                          |4                                          
+---------------------------------------------------------------------------------------
+Cell pin lists are equivalent.
+Device classes sky130_fd_pr__nfet_01v8 and sky130_fd_pr__nfet_01v8 are equivalent.
+
+Subcircuit summary:
+Circuit 1: inverter_chip                   |Circuit 2: inverter_chip                   
+-------------------------------------------|-------------------------------------------
+sky130_ef_io__vssio_hvc_clamped_pad (1)    |sky130_ef_io__vssio_hvc_clamped_pad (1)    
+sky130_ef_io__com_bus_slice_20um (18)      |sky130_ef_io__com_bus_slice_20um (18)      
+sky130_ef_io__corner_pad (4)               |sky130_ef_io__corner_pad (4)               
+sky130_ef_io__com_bus_slice_5um (4)        |sky130_ef_io__com_bus_slice_5um (4)        
+sky130_ef_io__vssd_lvc_clamped_pad (1)     |sky130_ef_io__vssd_lvc_clamped_pad (1)     
+sky130_ef_io__com_bus_slice_10um (7)       |sky130_ef_io__com_bus_slice_10um (7)       
+sky130_ef_io__com_bus_slice_1um (20)       |sky130_ef_io__com_bus_slice_1um (20)       
+sky130_ef_io__connect_vcchib_vccd_and_vswi |sky130_ef_io__connect_vcchib_vccd_and_vswi 
+sky130_ef_io__vccd_lvc_clamped_pad (1)     |sky130_ef_io__vccd_lvc_clamped_pad (1)     
+sky130_ef_io__vddio_hvc_clamped_pad (1)    |sky130_ef_io__vddio_hvc_clamped_pad (1)    
+sky130_ef_io__analog_esd_pad (2)           |sky130_ef_io__analog_esd_pad (2)           
+sky130_fd_pr__pfet_01v8 (1)                |sky130_fd_pr__pfet_01v8 (1)                
+sky130_fd_pr__nfet_01v8 (1)                |sky130_fd_pr__nfet_01v8 (1)                
+Number of devices: 62                      |Number of devices: 62                      
+Number of nets: 18                         |Number of nets: 18                         
+---------------------------------------------------------------------------------------
+Resolving symmetries by property value.
+Resolving symmetries by pin name.
+Netlists match with 5 symmetries.
+
+Subcircuit pins:
+Circuit 1: inverter_chip                   |Circuit 2: inverter_chip                   
+-------------------------------------------|-------------------------------------------
+vddio_pad                                  |vddio_pad                                  
+vssio_pad                                  |vssio_pad                                  
+out_pad                                    |out_pad                                    
+in_pad                                     |in_pad                                     
+vccd_pad                                   |vccd_pad                                   
+vssd_pad                                   |vssd_pad                                   
+---------------------------------------------------------------------------------------
+Cell pin lists are equivalent.
+Device classes inverter_chip and inverter_chip are equivalent.
+
+Final result: Circuits match uniquely.
+.

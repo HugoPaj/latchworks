@@ -57,6 +57,8 @@ function inverter(pdk: Pdk) {
   return { circuit, core: generateLayoutFromCell(circuit, { pdk }) };
 }
 const { circuit, core } = inverter(ihp);
+/** The packages with no pad library: the refusal path. */
+const withoutPads = listPdkIds().map((id) => loadPdk(id)).filter((p) => !p.layout?.padRing);
 const area = (b: Box) => (b.x2 - b.x1) * (b.y2 - b.y1);
 const strictly = (a: Box, b: Box) => a.x1 < b.x2 && b.x1 < a.x2 && a.y1 < b.y2 && b.y1 < a.y2;
 
@@ -67,8 +69,9 @@ test("each package says whether it can draw a pad ring and a seal ring, and what
   assert.equal(info.library, "sg13g2_io");
   assert.deepEqual(info.required, ["vdd", "vss", "iovdd", "iovss"]);
   assert.ok(info.kinds.some((k) => k.role === "signal" && k.core.length));
-  for (const id of listPdkIds().filter((id) => id !== "ihp-sg13g2")) {
-    const pdk = loadPdk(id);
+  assert.deepEqual(withoutPads.map((p) => p.id), ["gf180mcu"]);
+  for (const pdk of withoutPads) {
+    const id = pdk.id;
     const f = chipFinishing(pdk);
     assert.equal(f.padRing, false, id);
     assert.ok(f.padRingNote && f.padRingNote.length > 60 && /shuttle|layout\.padRing/.test(f.padRingNote), `${id}: ${f.padRingNote}`);
@@ -378,7 +381,7 @@ test("cli padring: plans, checks and saves the chip, export uses it, --remove pu
     const removed = await runCli(["padring", dir, "--remove"]);
     assert.equal(removed.code, 0, removed.stderr);
     assert.equal(readProjectDir(dir).cells[0].layout?.chip, undefined);
-    const sky = loadPdk("sky130");
+    const sky = withoutPads[0];
     writeProjectDir(dir, { ...project, pdk: { id: sky.id, version: sky.version }, corner: sky.simulator.ngspice.defaultCorner, cells: [inverterCell(sky)] });
     const none = await runCli(["padring", dir]);
     assert.equal(none.code, 2);
@@ -399,7 +402,7 @@ test("Netgen LVS of a chip compares the pad, corner and filler cells as closed b
   const boxed = lvsBlackBoxes(ihp, chip);
   for (const s of ["sg13g2_Corner", "sg13g2_Filler4000", "sg13g2_IOPadAnalog", "sg13g2_IOPadVdd", "sg13g2_IOPadVss", "sg13g2_IOPadIOVdd", "sg13g2_IOPadIOVss"]) assert.ok(boxed.includes(s), s);
   assert.deepEqual(lvsBlackBoxes(ihp, core), [], "a core alone has no box");
-  for (const id of listPdkIds().filter((id) => id !== "ihp-sg13g2")) assert.equal(loadPdk(id).layout?.lvsBlackBox, undefined, `${id} declares no black boxes`);
+  for (const p of withoutPads) assert.equal(p.layout?.lvsBlackBox, undefined, `${p.id} declares no black boxes`);
   // A pad the plan asks for but the layout lacks is still a box: the comparison counts it missing.
   const lacking = { ...chip, refs: chip.refs!.filter((r) => r.id !== chip.chip!.pads.find((p) => p.kind === "iovss")!.id) };
   assert.ok(lvsBlackBoxes(ihp, lacking).includes("sg13g2_IOPadIOVss"));

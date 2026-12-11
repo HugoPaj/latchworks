@@ -14,6 +14,12 @@ export function padNetlistFile(pdk: Pdk, layout: LayoutCell): string | null {
   return layout.chip?.pads.length && pdk.layout?.padRing?.netlist ? pdk.layout.padRing.netlist : null;
 }
 
+/** Every package file holding subcircuits of the pad cells (`netlist`, then `netlists`), when the chip has pads. */
+export function padNetlistFiles(pdk: Pdk, layout: LayoutCell): string[] {
+  const pr = pdk.layout?.padRing;
+  return layout.chip?.pads.length && pr?.netlist ? [pr.netlist, ...(pr.netlists ?? [])] : [];
+}
+
 /** Reads the `.subckt` definitions a netlist text holds, by (lower-case) name, continuation lines joined. */
 export function readSubckts(text: string): Map<string, { name: string; ports: string[]; text: string }> {
   const lines: string[] = [];
@@ -74,9 +80,13 @@ export function padRingCircuit(circuit: Circuit, layout: LayoutCell, pdk: Pdk, o
   const pr = padRingOf(pdk);
   const file = pr.netlist;
   if (!file) throw new Error(`The ${pr.library} pad library has no netlist in the package, so the decks cannot compare its pads. Add layout.padRing.netlist (the foundry's CDL) to the package.`);
-  const bytes = foundryGdsBytes(pdk.id, file);
-  if (!bytes) throw new Error(`The ${pr.library} netlist (${file}) of the ${pdk.id} package is not installed. Run \`npm run setup ${pdk.id}\` (or reinstall the PDK in the app), then run LVS again.`);
-  const all = readSubckts(new TextDecoder().decode(bytes));
+  // A subcircuit is taken from the first file that defines it.
+  const all = new Map<string, { name: string; ports: string[]; text: string }>();
+  for (const f of [file, ...(pr.netlists ?? [])]) {
+    const bytes = foundryGdsBytes(pdk.id, f);
+    if (!bytes) throw new Error(`The ${pr.library} netlist (${f}) of the ${pdk.id} package is not installed. Run \`npm run setup ${pdk.id}\` (or reinstall the PDK in the app), then run LVS again.`);
+    for (const [k, v] of readSubckts(new TextDecoder().decode(bytes))) if (!all.has(k)) all.set(k, v);
+  }
   const used = new Set<string>();
   const pads: BlockInstance[] = chip.pads.map((p) => {
     const k = pr.kinds[p.kind];
@@ -88,21 +98,27 @@ export function padRingCircuit(circuit: Circuit, layout: LayoutCell, pdk: Pdk, o
   });
   // The corners and fillers are in the netlist too: they hold the ring's rails and their own taps and clamps.
   const padIds = new Set(chip.pads.map((p) => p.id));
+  const boxed = new Set((opts.blackBox ?? []).map((n) => n.toLowerCase()));
+  // A boxed cell's pins are its abstract view's: rails its netlist leaves out because the cell
+  // joins them to another inside itself are pins of the box all the same (the package's `pins`).
+  const boxPorts = new Map<string, string[]>();
   for (const ref of layout.refs ?? []) {
-    const f = layout.library?.[ref.cell]?.foundry;
-    if (padIds.has(ref.id) || !f || f.drawn || f.device) continue;
+    const def = layout.library?.[ref.cell];
+    const f = def?.foundry;
+    if (padIds.has(ref.id) || !def || !f || f.drawn || f.device) continue;
     const sub = all.get(f.structure.toLowerCase());
     if (!sub) continue;
     used.add(sub.name);
-    pads.push({ id: ref.id, block: sub.name, nets: sub.ports.map((port) => chip.rails?.[port] ?? `${ref.id}_${port}`) });
+    const extra = boxed.has(sub.name.toLowerCase()) ? [...new Set(def.pins.map((p) => p.name))].filter((n) => chip.rails?.[n] && !sub.ports.includes(n)) : [];
+    if (extra.length) boxPorts.set(sub.name.toLowerCase(), [...sub.ports, ...extra]);
+    pads.push({ id: ref.id, block: sub.name, nets: [...sub.ports, ...extra].map((port) => chip.rails?.[port] ?? `${ref.id}_${port}`) });
   }
   // Cells compared as closed boxes (`layout.lvsBlackBox`): their subcircuit is only its pins,
   // as the layout's abstract view is; nothing inside them, so no substrate is threaded through.
-  const boxed = new Set((opts.blackBox ?? []).map((n) => n.toLowerCase()));
   if (boxed.size) {
     const texts = [...used].map((n) => {
       const s = all.get(n.toLowerCase())!;
-      return boxed.has(n.toLowerCase()) ? `.subckt ${s.name} ${s.ports.join(" ")}\n.ends ${s.name}` : null;
+      return boxed.has(n.toLowerCase()) ? `.subckt ${s.name} ${(boxPorts.get(n.toLowerCase()) ?? s.ports).join(" ")}\n.ends ${s.name}` : null;
     });
     const open = [...used].filter((n) => !boxed.has(n.toLowerCase()));
     return { ...circuit, instances: [...circuit.instances, ...pads], rawSubckts: [...(circuit.rawSubckts ?? []), ...texts.filter((t): t is string => !!t), ...subcktClosure(all, open)] };

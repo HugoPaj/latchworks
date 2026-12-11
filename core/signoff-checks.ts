@@ -118,6 +118,10 @@ export interface SignoffJob {
   outputs: string[];
   /** LVS: the foundry cells (structures) compared as closed boxes, when the layout places any (`lvsBlackBoxes`). */
   blackBoxes?: string[];
+  /** Magic DRC: the foundry cells (structures) read as abstract views, pins only, and the package's reason (`lvsBlackBox.magicOpaque`). */
+  abstractCells?: { structures: string[]; why: string };
+  /** Magic antenna: the foundry cells (structures) whose inside Magic's rules do not describe; findings inside them are left out, with the package's reason. */
+  opaqueCells?: { structures: string[]; why: string };
   /** LVS: devices of the layout this check cannot compare (`layout.devices.<id>.uncompared`), left out of its schematic, with why. */
   uncompared?: { device: string; label: string; why: string }[];
   /** Those of `blackBoxes` that are device cells (bipolars, ESD diodes) boxed from the package's declared pins (`lvsBlackBox.fromPins`). */
@@ -200,6 +204,8 @@ export interface SignoffFinding {
   message: string;
   /** Where, in nm; absent for findings without a place (LVS). */
   bbox?: Box;
+  /** The deck reported it inside this structure, with `bbox` in that structure's own coordinates (a hierarchical deck), until the reader places it. */
+  inCell?: string;
   fix: string;
   /** The finding lies inside a foundry cell the layout places as the foundry delivers it (its structure name), not in the user's own shapes. */
   foundryCell?: string;

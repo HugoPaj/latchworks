@@ -7,7 +7,7 @@
 import { chipCircuit } from "./chip-parts.ts";
 import { harnessSubmission, harnessSubmissionProblems } from "./harness-submission.ts";
 import { harnessCircuit } from "./harness.ts";
-import { chipCore, padRingCircuit } from "./pad-ring.ts";
+import { chipCore, padNetlistFiles, padRingCircuit } from "./pad-ring.ts";
 import { klayoutElementNetlist, klayoutLvsSchematicNetlist, layoutDummyDevices } from "./signoff-job.ts";
 import { runTapeoutPrecheck, shuttleOffered, SHUTTLE_TEMPLATES, type PrecheckOptions, type PrecheckResult, type ShuttleTemplate } from "./digital-flow.ts";
 import { layoutArea, layoutToGds, runDrc, type DrcViolation, type GdsExportOptions, type LayoutCell, type LvsReport } from "./layout.ts";
@@ -329,7 +329,7 @@ export function padRingChipSpice(circuit: Circuit, layout: LayoutCell, pdk: Pdk,
   const net = (n: string) => (n === circuit.ground ? "0" : n);
   const lines = [
     `* ${safe(name)}: schematic netlist of the chip with its pad ring (Latchworks) | PDK ${pdk.id} ${pdk.version}`,
-    `* Device models: include the ${pdk.manifest.name} model library before this file. The ring cells' subcircuits are the foundry's (${pdk.layout?.padRing?.netlist ?? "pad netlist"}).`,
+    `* Device models: include the ${pdk.manifest.name} model library before this file. The ring cells' subcircuits are the foundry's (${padNetlistFiles(pdk, layout).join(", ") || "pad netlist"}).`,
     ...coreText.filter((l) => l.trim()),
     ...(ring.rawSubckts ?? []),
     `.subckt ${safe(name)} ${ports.map(net).join(" ")}`,

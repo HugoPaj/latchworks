@@ -69,6 +69,9 @@ export function harnessSubmissionProblems(layout: LayoutCell, pdk: Pdk, top = la
   if (!h) return [];
   const out: SubmissionProblem[] = [];
   const sub = h.submission;
+  if (h.top && top !== h.top) {
+    out.push({ id: "name", message: `The top cell is called "${top}"; the shuttle places the area by the name ${h.top}. Place the core in the harness again (it names the top cell), or export with --top ${h.top}.` });
+  }
   if (sub && (!top.startsWith(sub.topPrefix) || !TOP_CHARS.test(top) || top === sub.topPrefix)) {
     out.push({ id: "name", message: `The top cell is called "${top}"; the shuttle takes a name that starts with ${sub.topPrefix} and holds only letters, digits and "_". Give it one (export with --top ${sub.topPrefix}<name>, or rename the layout), then export again.` });
   }
@@ -88,10 +91,11 @@ export function harnessSubmissionProblems(layout: LayoutCell, pdk: Pdk, top = la
   }
   const wired = wiredAnalog(layout, h);
   const usable = h.analogUsable;
-  if (wired.length) {
+  // Only a shuttle that pads the first few analog pins asks for them in order; any other takes any of them.
+  if (wired.length && usable !== undefined) {
     const gaps = wired.some((k, i) => k !== i);
     if (gaps) out.push({ id: "analog", message: `The analog pins wired are ${wired.map((k) => `${h.analogPrefix}${k}]`).join(", ")}; the shuttle connects them from ${h.analogPrefix}0] up, without gaps. Wire them in order, then place the core in the harness again.` });
-    if (usable !== undefined && wired[wired.length - 1] >= usable) out.push({ id: "analog", message: `${h.analogPrefix}${wired[wired.length - 1]}] is wired, but the shuttle connects only the first ${usable} analog pins to pads. Use ${h.analogPrefix}0] to ${h.analogPrefix}${usable - 1}], then place the core in the harness again.` });
+    if (wired[wired.length - 1] >= usable) out.push({ id: "analog", message: `${h.analogPrefix}${wired[wired.length - 1]}] is wired, but the shuttle connects only the first ${usable} analog pins to pads. Use ${h.analogPrefix}0] to ${h.analogPrefix}${usable - 1}], then place the core in the harness again.` });
   }
   const flat = flattenLayout(layout);
   if (h.forbiddenLayers?.length) {
@@ -107,7 +111,8 @@ export function harnessSubmissionProblems(layout: LayoutCell, pdk: Pdk, top = la
   const badNames = names.filter((n) => !CELL_CHARS.test(n));
   if (badNames.length) out.push({ id: "cells", message: `Cell name${badNames.length > 1 ? "s" : ""} ${badNames.join(", ")} hold characters the foundry does not take (only letters, digits, "_", "$" and "-"). Rename ${badNames.length > 1 ? "them" : "it"}, then export again.` });
   const d = h.die;
-  const area: Box = { x1: d[0], y1: d[1], x2: d[2], y2: d[3] };
+  // The area, with the frame's own pins where the template draws them past the outline.
+  const area: Box = bboxOf([{ x1: d[0], y1: d[1], x2: d[2], y2: d[3] }, ...h.pins.map((p) => ({ x1: p.box[0], y1: p.box[1], x2: p.box[2], y2: p.box[3] }))]);
   const drawn: Box[] = [...flat.shapes.filter((x) => x.layer !== "BOUNDARY"), ...flat.pins];
   const fb = drawn.length ? bboxOf(drawn) : flat.bbox;
   if (fb.x1 < area.x1 || fb.y1 < area.y1 || fb.x2 > area.x2 || fb.y2 > area.y2) out.push({ id: "outline", message: `Shapes reach outside the ${h.label} (${(fb.x1 / 1000).toFixed(2)}, ${(fb.y1 / 1000).toFixed(2)})–(${(fb.x2 / 1000).toFixed(2)}, ${(fb.y2 / 1000).toFixed(2)}) µm. Place the core in the harness again, then export again.` });

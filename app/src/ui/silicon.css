@@ -194,13 +194,64 @@
 .si-hier { display: inline-flex; align-items: center; gap: 6px; margin-left: 10px; font-size: 12px; }
 .si-list { display: flex; flex-direction: column; gap: 4px; max-height: 240px; overflow: auto; margin: 6px 0; }
 .si-list button { justify-content: flex-start; text-align: left; }
-.si-dialog.si-padring { width: 440px; max-height: calc(100% - 60px); overflow: auto; }
+.si-dialog.si-padring { width: 460px; max-height: calc(100% - 60px); overflow: auto; }
 .si-padring-table select, .si-padring-table button.select { max-width: 150px; font-size: 12px; }
 .si-padring-table tbody tr { cursor: default; }
 .si-padring-row-actions { white-space: nowrap; }
 .si-padring-row-actions button { padding: 0 5px; }
 .si-padring-warn { border: 1px solid var(--line); background: var(--warn-soft); border-radius: var(--radius); padding: 6px 8px; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
 .si-padring-warn p { margin: 0; }
+/* Chip finishing: the title's subject, the ring preview, the plan's problems, a harness's pin list */
+.si-padring { --pad-signal: var(--match-a); --pad-core-supply: var(--match-b); --pad-core-ground: var(--wire); --pad-io-supply: var(--region-subthreshold); --pad-io-ground: var(--region-cutoff); }
+.si-padring-head { display: flex; align-items: baseline; gap: 8px; }
+.si-padring-sub { font-weight: 500; color: var(--ink-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.si-padring-preview { display: flex; flex-direction: column; gap: 4px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--sheet); padding: 4px 6px 6px; }
+.si-padring-svg { display: block; width: 100%; height: auto; }
+.si-padring-svg .die { fill: var(--panel); stroke: var(--line-strong); }
+.si-padring-svg .corner { fill: var(--hover); stroke: var(--line-strong); stroke-width: 0.75; }
+.si-padring-svg .core { fill: var(--accent-soft); stroke: var(--ink-dim); stroke-width: 0.75; }
+.si-padring-svg text { font-size: 9.5px; text-anchor: middle; fill: var(--ink-dim); user-select: none; }
+.si-padring-svg .side { font-weight: 600; }
+.si-padring-svg .side.bad { fill: var(--error); }
+.si-padring-svg .pad { stroke: var(--panel); stroke-width: 0.75; }
+.si-padring-svg .pad.link { fill: var(--line-strong); }
+.si-padring-svg .pad-g { cursor: pointer; }
+.si-padring-svg .pad-g .pad-label { font-size: 8.5px; font-weight: 600; fill: #fff; pointer-events: none; }
+.si-padring-svg .pad-g .pad.warn { stroke: var(--warn); stroke-width: 1.5; }
+.si-padring-svg .pad-g .pad.error { stroke: var(--error); stroke-width: 1.5; }
+.si-padring-svg .pad-g.hot .pad { stroke: var(--ink); stroke-width: 1.5; }
+.si-padring-svg .way { stroke-width: 0.75; opacity: 0.4; }
+.si-padring-svg .way.hot { stroke-width: 1.25; opacity: 1; }
+.si-padring-svg .way.bad { stroke: var(--error); stroke-dasharray: 3 2; opacity: 0.9; }
+.si-padring-svg [data-role="signal"] .pad, .si-padring-key[data-role="signal"] i, .si-padring-n[data-role="signal"] { fill: var(--pad-signal); background: var(--pad-signal); }
+.si-padring-svg [data-role="core-supply"] .pad, .si-padring-key[data-role="core-supply"] i, .si-padring-n[data-role="core-supply"] { fill: var(--pad-core-supply); background: var(--pad-core-supply); }
+.si-padring-svg [data-role="core-ground"] .pad, .si-padring-key[data-role="core-ground"] i, .si-padring-n[data-role="core-ground"] { fill: var(--pad-core-ground); background: var(--pad-core-ground); }
+.si-padring-svg [data-role="io-supply"] .pad, .si-padring-key[data-role="io-supply"] i, .si-padring-n[data-role="io-supply"] { fill: var(--pad-io-supply); background: var(--pad-io-supply); }
+.si-padring-svg [data-role="io-ground"] .pad, .si-padring-key[data-role="io-ground"] i, .si-padring-n[data-role="io-ground"] { fill: var(--pad-io-ground); background: var(--pad-io-ground); }
+.si-padring-svg .way[data-role="signal"] { stroke: var(--pad-signal); }
+.si-padring-svg .way[data-role="core-supply"] { stroke: var(--pad-core-supply); }
+.si-padring-svg .way[data-role="core-ground"] { stroke: var(--pad-core-ground); }
+.si-padring-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; color: var(--ink-dim); }
+.si-padring-key { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.si-padring-key i { width: 8px; height: 8px; border-radius: 2px; }
+.si-padring-die { margin-left: auto; color: var(--ink); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.si-padring-warn ul { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; align-self: stretch; max-height: 112px; overflow-y: auto; }
+.si-padring-warn li { display: flex; align-items: flex-start; gap: 8px; }
+.si-padring-warn li > span { flex: 1; }
+.si-padring-warn li.error > span::before, .si-padring-warn li.warn > span::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; background: var(--warn); }
+.si-padring-warn li.error > span::before { background: var(--error); }
+.si-padring-warn li button { flex: none; padding: 0 8px; }
+.si-padring-table th.num, .si-padring-table td.num { width: 26px; padding-right: 2px; }
+.si-padring-table td > .muted { white-space: nowrap; }
+.si-padring-table tbody tr.hot td { background: var(--hover); }
+.si-padring-n { display: inline-block; min-width: 18px; padding: 0 4px; border-radius: 5px; color: #fff; font-size: 10.5px; font-weight: 600; text-align: center; line-height: 16px; }
+.si-padring-n.warn { box-shadow: 0 0 0 1.5px var(--panel), 0 0 0 3px var(--warn); }
+.si-padring-n.error { box-shadow: 0 0 0 1.5px var(--panel), 0 0 0 3px var(--error); }
+.si-padring-pinbar { display: flex; align-items: center; gap: 6px; }
+.si-padring-pinbar input { flex: 1; min-width: 0; }
+.si-padring-pinbar .seg { flex: none; }
+.si-padring-pinbar .seg button { white-space: nowrap; padding: 2px 8px; }
+.si-padring-count { color: var(--ink-faint); font-variant-numeric: tabular-nums; font-weight: 500; }
 
 /* Layout inspector (Q) */
 .si-inspector { display: flex; flex-direction: column; min-height: 0; }

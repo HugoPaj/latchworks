@@ -510,17 +510,30 @@ export function readGds(bytes: Uint8Array): GdsLibrary {
 /**
  * The structure `top` of a GDS file and every structure it places (directly or further down),
  * children first, each with its parsed view and its original bytes (`raw`), and the file's
- * database unit. Throws when the file has no such structure or places one it does not hold.
+ * database unit. Given several files (a library whose cells place those of another), a structure
+ * is taken from the first file that holds it; the files must share one database unit. Throws when
+ * no file has such a structure or one places a structure none of them holds.
  */
-export function gdsStructureTree(bytes: Uint8Array, top: string): { cells: GdsCell[]; dbUnit: number; userUnit: number } {
-  const ix = structureIndex(bytes);
+export function gdsStructureTree(bytes: Uint8Array | Uint8Array[], top: string): { cells: GdsCell[]; dbUnit: number; userUnit: number } {
+  const ixs = (Array.isArray(bytes) ? bytes : [bytes]).map(structureIndex);
+  if (!ixs.length) throw new GdsError("No GDS file given");
+  const ix = ixs[0];
+  for (const o of ixs) if (Math.abs(o.dbUnit - ix.dbUnit) > ix.dbUnit * 1e-9) throw new GdsError(`The GDS files have different database units (${ix.dbUnit} m and ${o.dbUnit} m)`);
+  const find = (n: string) => {
+    for (const o of ixs) {
+      const c = o.cell(n);
+      if (c) return c;
+    }
+    return undefined;
+  };
+  const several = ixs.length > 1;
   const out: GdsCell[] = [];
   const done = new Set<string>();
   const visit = (n: string, trail: string[]) => {
     if (done.has(n)) return;
     if (trail.includes(n)) throw new GdsError(`GDS structure ${n} places itself`);
-    const c = ix.cell(n);
-    if (!c) throw new GdsError(trail.length ? `GDS structure ${trail[trail.length - 1]} places ${n}, which the file does not hold` : `The GDS file has no structure ${n}`);
+    const c = find(n);
+    if (!c) throw new GdsError(trail.length ? `GDS structure ${trail[trail.length - 1]} places ${n}, which ${several ? "none of the files holds" : "the file does not hold"}` : several ? `None of the GDS files has a structure ${n}` : `The GDS file has no structure ${n}`);
     for (const r of c.refs ?? []) visit(r.cell, [...trail, n]);
     done.add(n);
     out.push(c);
@@ -596,9 +609,10 @@ function structureIndex(bytes: Uint8Array): StructureIndex {
  * places), copied byte for byte. Setup uses it to keep just the foundry cells a package needs.
  * The library and structure dates are fixed, so the same input always gives the same bytes and
  * a package can pin the result's SHA-256 (`subset[].sha256`). Cutting a subset again from its
- * own output gives the same bytes.
+ * own output gives the same bytes. Several files are searched in order for each structure
+ * (`gdsStructureTree`).
  */
-export function gdsSubset(bytes: Uint8Array, structures: string[], libName = "foundry_cells"): Uint8Array {
+export function gdsSubset(bytes: Uint8Array | Uint8Array[], structures: string[], libName = "foundry_cells"): Uint8Array {
   const cells = new Map<string, GdsCell>();
   let units = { dbUnit: 1e-9, userUnit: 0.001 };
   for (const name of structures) {

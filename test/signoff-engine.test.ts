@@ -564,15 +564,15 @@ for (const id of ids) {
   const circuit = toCircuit(cell, { pdk, project }).circuit;
   const core = generateLayoutFromCell(circuit, { pdk });
   const chip = generatePadRing(core, pdk, { pads: suggestPads(core, pdk) }).layout;
-  const notInstalled = missingFoundryFiles(pdk.id, chip, [pdk.layout.padRing.netlist ?? "", pdk.layout.lvsBlackBox?.lef ?? ""].filter(Boolean));
-  // Where the ring cells (pads, corners, fillers) sit: the foundry's own geometry.
-  const ringCells = (chip.refs ?? []).filter((r) => /^(PAD|CORNER|FILL)_/.test(r.id)).map((r) => refBoxOf(r, chip.library![r.cell].bbox));
+  const notInstalled = missingFoundryFiles(pdk.id, chip, [pdk.layout.padRing.netlist ?? "", ...(pdk.layout.padRing.netlists ?? []), pdk.layout.lvsBlackBox?.lef ?? ""].filter(Boolean));
+  // Where the ring cells (pads, corners, fillers, links) sit: the foundry's own geometry.
+  const ringCells = (chip.refs ?? []).filter((r) => /^(PAD|CORNER|FILL|LINK)_/.test(r.id)).map((r) => refBoxOf(r, chip.library![r.cell].bbox));
   const inside = (b: { x1: number; y1: number; x2: number; y2: number }) => ringCells.some((c) => b.x1 >= c.x1 && b.x2 <= c.x2 && b.y1 >= c.y1 && b.y2 <= c.y2);
   for (const c of signoffChecks(pdk).filter((c) => c.kind === "drc" || c.kind === "lvs")) {
     const absent = c.tools.filter((t) => !toolPath(t));
     const skip = notInstalled.length ? (required ? false : `${notInstalled.join(", ")} not installed (npm run setup ${id})`) : absent.length && !required ? `${absent.join(", ")} not installed` : false;
     const known = KNOWN_PAD_RING[`${id}/${c.check}`];
-    test(`[${id}] ${c.title}: the inverter with its pad ring and seal ring${known ? ` (known: ${known})` : " is clean"}`, { skip, timeout: 3_600_000 }, () => {
+    test(`[${id}] ${c.title}: the inverter with its pad ring${chip.chip!.sealRing ? " and seal ring" : ""}${known ? ` (known: ${known})` : " is clean"}`, { skip, timeout: 3_600_000 }, () => {
       assert.deepEqual(runDrc(chip), [], "built-in DRC");
       assert.equal(runLvs(circuit, chip, { pdk }).clean, true, "built-in LVS");
       const job = buildSignoffJob(c.check, { pdk, layout: chip, circuit });
@@ -591,8 +591,68 @@ for (const id of ids) {
         assert.match(rep.summary, /the core and the ring's wiring match the schematic \(pad cells compared as closed boxes\)/, rep.summary);
         assert.match(rep.note ?? "", /compared as closed boxes: each must be present, of the right kind and wired to the right nets/);
       }
+      // Magic DRC of a library Magic's rules do not describe from the inside: the ring cells as abstract views, and said.
+      if (c.check === "drc-magic" && pdk.layout!.lvsBlackBox?.magicOpaque) {
+        assert.ok(job.abstractCells?.structures.length, "the ring cells as abstract views");
+        assert.match(rep.summary, /\(foundry ring cells as abstract views\)/);
+        assert.match(rep.note ?? "", /read as abstract views, their pins only/);
+      } else assert.equal(job.abstractCells, undefined);
       assert.deepEqual(rep.findings.map((f) => `${f.rule}: ${f.message}`), [], rep.summary);
       assert.equal(rep.clean, true);
+    });
+  }
+
+  // A library Magic reads as abstract views (`lvsBlackBox.magicOpaque`): Magic DRC must still see
+  // the user's own wiring, and Magic's antenna check, which reads the pads in full for their
+  // diodes, passes with what it reports inside them left out and said.
+  if (pdk.layout.lvsBlackBox?.magicOpaque) {
+    const pr = pdk.layout.padRing;
+    const skipMagic = notInstalled.length ? (required ? false : `${notInstalled.join(", ")} not installed (npm run setup ${id})`) : !toolPath("magic") && !required ? "magic not installed" : false;
+    test(`[${id}] DRC with Magic, ring cells as abstract views: a wire of ours that is too narrow still fails`, { skip: skipMagic, timeout: 900_000 }, () => {
+      // A sliver on the ring's routing metal in the empty corner between the ring and the core.
+      const d = chip.chip!.die, at = d.x1 + pr.edge + pr.depth + 3000;
+      const sliver = { id: "narrow", layer: pr.route.vertical as LayoutCell["shapes"][number]["layer"], x1: at, y1: at, x2: at + 400, y2: at + 6000, role: "route" as const };
+      const bad: LayoutCell = { ...chip, shapes: [...chip.shapes, sliver] };
+      assert.ok(runDrc(bad).length > 0, "the built-in DRC flags it too");
+      const job = buildSignoffJob("drc-magic", { pdk, layout: bad, circuit });
+      const rep = readSignoffRun(job, runSignoffJob(job, { techDir: techDir(pdk), timeoutMs: 600_000 }));
+      assert.equal(rep.status, "ran", `${rep.summary} ${rep.fix ?? ""}\n${rep.log.slice(-3000)}`);
+      assert.equal(rep.clean, false, rep.summary);
+      assert.ok(rep.findings.some((f) => !f.foundryCell && f.bbox && f.bbox.x1 < sliver.x2 + 1000 && f.bbox.x2 > sliver.x1 - 1000 && f.bbox.y1 < sliver.y2 + 1000 && f.bbox.y2 > sliver.y1 - 1000), JSON.stringify(rep.findings.slice(0, 4)));
+    });
+    const antenna = signoffChecks(pdk).find((c) => c.check === "antenna-magic");
+    if (antenna) {
+      test(`[${id}] ${antenna.title}: the inverter with its pad ring passes, what Magic reports inside the ring cells left out`, { skip: skipMagic, timeout: 3_600_000 }, () => {
+        const job = buildSignoffJob("antenna-magic", { pdk, layout: chip, circuit });
+        assert.ok(job.opaqueCells?.structures.length);
+        const rep = readSignoffRun(job, runSignoffJob(job, { techDir: techDir(pdk), timeoutMs: 3_600_000 }));
+        assert.equal(rep.status, "ran", `${rep.summary} ${rep.fix ?? ""}\n${rep.log.slice(-3000)}`);
+        assert.deepEqual(rep.findings.map((f) => `${f.rule}: ${f.message}`), [], rep.summary);
+        assert.equal(rep.clean, true);
+        assert.match(rep.note ?? "", /left out: this run checked your own wiring, with the pads' own diodes counted/);
+      });
+    }
+  }
+
+  // A library that wants filler beside every pad (`padGap`): without it the pads' own geometry
+  // overlaps, which the deck that reads the cells in full must flag, inside the foundry's cells.
+  if (pdk.layout.padRing.padGap) {
+    const full = signoffChecks(pdk).find((c) => c.check === "drc-klayout");
+    const skipFull = !full || (notInstalled.length ? (required ? false : `${notInstalled.join(", ")} not installed (npm run setup ${id})`) : !toolPath("klayout") && !required ? "klayout not installed" : false);
+    test(`[${id}] DRC with KLayout: pads abutting without the filler the library wants beside them fail, inside the foundry's cells`, { skip: skipFull, timeout: 1_800_000 }, () => {
+      const tight = { ...pdk, layout: { ...pdk.layout!, padRing: { ...pdk.layout!.padRing!, padGap: 0 } } };
+      // On the smallest die the pads of the fullest side abut.
+      const abutting = generatePadRing(core, tight, { pads: suggestPads(core, tight) }).layout;
+      const boxes = abutting.chip!.pads.map((p) => refBoxOf(abutting.refs!.find((r) => r.id === p.id)!, abutting.library![abutting.refs!.find((r) => r.id === p.id)!.cell].bbox));
+      assert.ok(boxes.some((a, i) => boxes.some((b, j) => i !== j && a.y1 === b.y1 && a.y2 === b.y2 && a.x2 === b.x1)), "two pads abut");
+      // The built-in DRC says so too: a pad's keep-out covers what it draws past its outline, and its neighbour's pin lies in it.
+      const own = runDrc(abutting);
+      assert.ok(own.length > 0 && own.every((v) => v.rule === "keepout"), JSON.stringify(own.map((v) => v.message)));
+      const job = buildSignoffJob("drc-klayout", { pdk: tight, layout: abutting, circuit });
+      const rep = readSignoffRun(job, runSignoffJob(job, { techDir: techDir(pdk), timeoutMs: 1_800_000 }));
+      assert.equal(rep.status, "ran", `${rep.summary} ${rep.fix ?? ""}\n${rep.log.slice(-3000)}`);
+      assert.equal(rep.clean, false, rep.summary);
+      assert.ok(rep.findings.some((f) => f.foundryCell), "findings inside the foundry's cells");
     });
   }
 
@@ -617,6 +677,8 @@ for (const id of ids) {
           rects++;
           const [x1, y1, x2, y2] = r.slice(1).map((v) => Math.round(Number(v) * 1000));
           const ours = layerOf.get(layer);
+          // A layer the layout model does not draw (a pad's own well) cannot hold a wire of ours; a metal or cut must be known.
+          if (!ours && !/^(met|li|via|mcon|top|cap|rdl)/i.test(layer)) continue;
           assert.ok(ours, `${c.structure}: the LEF's ${layer} is a mask layer of the package`);
           const k = c.keepout[ours];
           assert.ok(k !== undefined, `${c.structure}: ${ours} has a keep-out`);
@@ -635,9 +697,10 @@ for (const id of ids) {
     const absent = boxCheck.tools.filter((t) => !toolPath(t));
     const skip = notInstalled.length ? (required ? false : `${notInstalled.join(", ")} not installed (npm run setup ${id})`) : absent.length && !required ? `${absent.join(", ")} not installed` : false;
     const structureOf = (refId: string) => chip.library![chip.refs!.find((r) => r.id === refId)!.cell].foundry!.structure;
-    const inPad = chip.chip!.pads.find((p) => p.bond === "in")!;
-    const vdd = chip.chip!.pads.find((p) => p.kind === "vdd")!, vss = chip.chip!.pads.find((p) => p.kind === "vss")!;
-    const missing = chip.chip!.pads.find((p) => p.kind === "iovss") ?? vss;
+    const kindOf = (p: { kind: string }) => pdk.layout!.padRing!.kinds[p.kind];
+    const inPad = chip.chip!.pads.find((p) => kindOf(p).role === "signal" && p.nets[kindOf(p).core?.[0] ?? ""] === "in")!;
+    const vdd = chip.chip!.pads.find((p) => kindOf(p).role === "core-supply")!, vss = chip.chip!.pads.find((p) => kindOf(p).role === "core-ground")!;
+    const missing = chip.chip!.pads.find((p) => kindOf(p).role === "io-ground") ?? vss;
     // Never the reason: a device of another size (the core is untouched), or, where the ring's nets stay whole, a net in pieces or the pins.
     const sizes = /: [wl] is /, split = /_uq\d|pins do not match/;
     const cases: { what: string; layout: LayoutCell; expect: RegExp[]; forbid: RegExp[] }[] = [

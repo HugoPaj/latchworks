@@ -42,8 +42,12 @@ function toBase64(bytes: Uint8Array): string {
 
 // ---------- Magic DRC ----------
 
-function magicDrcScript(cell: string, style: string | undefined): string {
+const LVS_ABSTRACTS = "abstracts.lef";
+
+function magicDrcScript(cell: string, style: string | undefined, abstracts = false): string {
   return [
+    // Foundry cells read as abstract views: the same-named (empty) structures of the GDS are not read over them.
+    ...(abstracts ? [`lef read ${LVS_ABSTRACTS}`, "gds noduplicates true"] : []),
     `gds read ${cell}.gds`,
     `load ${cell}`,
     "select top cell",
@@ -296,6 +300,24 @@ export function lvsBlackBoxLef(pdk: Pdk, layout: LayoutCell): string | null {
   return lvsBlackBoxes(pdk, layout).some((s) => !decls.get(s)?.fromPins) ? (pdk.layout?.lvsBlackBox?.lef ?? null) : null;
 }
 
+/**
+ * The foundry cells of a layout that Magic DRC reads as the LEF's abstract views
+ * (`lvsBlackBox.magicOpaque`): those of `lvsBlackBox.cells` the layout places. Empty when
+ * the package does not ask for it.
+ */
+export function magicDrcAbstracts(pdk: Pdk, layout: LayoutCell): string[] {
+  const bb = pdk.layout?.lvsBlackBox;
+  if (!bb?.magicOpaque || !bb.lef) return [];
+  const decls = lvsBlackBoxDecls(pdk);
+  return lvsBlackBoxes(pdk, layout).filter((s) => !decls.get(s)?.fromPins);
+}
+
+/** The foundry LEF the given checks of this layout need: black-box LVS, and Magic DRC of cells it reads as abstract views. */
+export function signoffAbstractLef(pdk: Pdk, layout: LayoutCell, checks: SignoffCheck[]): string | null {
+  if (checks.includes("lvs-netgen") && lvsBlackBoxLef(pdk, layout)) return lvsBlackBoxLef(pdk, layout);
+  return checks.includes("drc-magic") && magicDrcAbstracts(pdk, layout).length ? (pdk.layout?.lvsBlackBox?.lef ?? null) : null;
+}
+
 const lefNumber = (nm: number) => (nm / 1000).toFixed(3);
 
 /**
@@ -409,7 +431,7 @@ export function abstractLef(text: string): string {
   return out.join("\n");
 }
 
-const LVS_ABSTRACTS = "abstracts.lef";
+
 
 /** Extraction with the black-box cells as the LEF's abstract views (their GDS structures ignored), written as empty subcircuits. */
 function magicBlackBoxExtractScript(cell: string, rename: string[] = []): string {
@@ -633,18 +655,34 @@ export function buildSignoffJob(check: SignoffCheck, input: SignoffInput): Signo
   // Black-box LVS takes the boxed cells from the LEF: their structures go in empty (only the references to them).
   // Standard cells and hardened macros stay whole for LVS (hierarchical, transistor level); a black box is only what the package declares.
   const kept = check === "lvs-netgen" || check === "lvs-klayout" ? hierarchicalLvsStructures(pdk, layout, input.hierarchicalStdCells) : [];
-  const boxed = check === "lvs-netgen" ? lvsBlackBoxes(pdk, layout).filter((s) => !kept.includes(s)) : [];
+  // Magic DRC reads a library its rules do not describe from the inside as abstract views too (the package says so).
+  const drcBoxed = check === "drc-magic" ? magicDrcAbstracts(pdk, layout) : [];
+  const boxed = check === "lvs-netgen" ? lvsBlackBoxes(pdk, layout).filter((s) => !kept.includes(s)) : drcBoxed;
   const keep = kept.length ? { preserveStructures: kept } : {};
   const gds: SignoffFile = { name: `${cell}.gds`, base64: toBase64(exportGds(layout, { pdk, flatten: true, ...keep, ...(boxed.length ? { abstracts: boxed } : {}) })) };
   const cells = signoffFoundryCells(layout, { pdk, check });
   const base = { check, pdkId: pdk.id, title: info.title, ...(cells.length ? { foundryCells: cells } : {}), ...(kept.length ? { hierarchical: kept } : {}) };
   if (check === "drc-magic") {
     const t = so.magic!;
+    if (drcBoxed.length) {
+      const lefFile = pdk.layout!.lvsBlackBox!.lef!;
+      const lef = foundryGdsBytes(pdk.id, lefFile);
+      if (!lef) throw new Error(`The foundry cells' LEF (${lefFile}) of the ${pdk.id} package is not installed, and Magic DRC reads the pad, corner and filler cells from it. Run \`npm run setup ${pdk.id}\` (or reinstall the PDK in the app), then run the check again.`);
+      return {
+        ...base,
+        abstractCells: { structures: drcBoxed, why: pdk.layout!.lvsBlackBox!.magicOpaque! },
+        files: [gds, { name: LVS_ABSTRACTS, text: abstractLef(new TextDecoder().decode(lef)) }, { name: "drc.tcl", text: magicDrcScript(cell, t.style, true) }],
+        steps: [{ tool: "magic", args: magicArgs(t, "drc.tcl"), env: toolEnv(t) }],
+        outputs: [MAGIC_DRC_OUT],
+      };
+    }
     return { ...base, files: [gds, { name: "drc.tcl", text: magicDrcScript(cell, t.style) }], steps: [{ tool: "magic", args: magicArgs(t, "drc.tcl"), env: toolEnv(t) }], outputs: [MAGIC_DRC_OUT] };
   }
   if (check === "antenna-magic") {
     const t = so.magic!;
-    return { ...base, files: [gds, { name: "antenna.tcl", text: magicAntennaScript(cell) }], steps: [{ tool: "magic", args: magicArgs(t, "antenna.tcl"), env: { ...toolEnv(t), ...(so.magicAntenna?.env ?? {}) } }], outputs: [MAGIC_ANTENNA_OUT] };
+    // Cells Magic's rules do not describe from the inside stay in full here (the check needs their diodes); what it reports inside them is left out.
+    const opaque = magicDrcAbstracts(pdk, layout);
+    return { ...base, ...(opaque.length ? { opaqueCells: { structures: opaque, why: pdk.layout!.lvsBlackBox!.magicOpaque! } } : {}), files: [gds, { name: "antenna.tcl", text: magicAntennaScript(cell) }], steps: [{ tool: "magic", args: magicArgs(t, "antenna.tcl"), env: { ...toolEnv(t), ...(so.magicAntenna?.env ?? {}) } }], outputs: [MAGIC_ANTENNA_OUT] };
   }
   if (check === "drc-klayout" || check === "antenna-klayout" || check === "density-klayout") {
     const t = check === "drc-klayout" ? so.klayout! : check === "antenna-klayout" ? so.klayoutAntenna! : so.klayoutDensity!;

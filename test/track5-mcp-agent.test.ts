@@ -535,10 +535,24 @@ test("an agent is told its edits are proposals while the app reviews them", () =
 });
 
 test("MCP pad_ring: plan, generate (session and saved), tapeout uses the chip, remove; a PDK without pads says what to do", async () => {
-  const sky = await createMcpServer({ project: inverterProject(), log: () => {} });
-  const refused = await callTool(sky, "pad_ring", { op: "plan" });
+  const gf = loadPdk("gf180mcu");
+  const none = patchProject({ format: "latchworks.project/0", name: "t5", pdk: { id: gf.id, version: gf.version }, corner: gf.simulator.ngspice.defaultCorner, cells: [] }, "inv", INVERTER.map((o) => (o.op === "add_device" ? { ...o, params: { w: o.params!.w, l: 0.6 } } : o)), gf);
+  assert.equal(none.ok, true, none.errors.join("; "));
+  const refused = await callTool(await createMcpServer({ project: none.project, log: () => {} }), "pad_ring", { op: "plan" });
   assert.equal(refused.isError, true);
   assert.match(refused.content[0].text!, /declares no pad library.*shuttle that supplies the pad ring/s);
+
+  // A library whose pads carry their own bond pad, with no seal ring in the package (SKY130).
+  const sky = await createMcpServer({ project: inverterProject(), log: () => {} });
+  const skyPlan = (await callTool(sky, "pad_ring", { op: "plan" })).structuredContent;
+  assert.equal(skyPlan.library, pdk.layout!.padRing!.library);
+  for (const k of pdk.layout!.padRing!.required!) assert.ok(skyPlan.suggested.some((p: { kind: string }) => p.kind === k), k);
+  const skyGen = (await callTool(sky, "pad_ring", { op: "generate" })).structuredContent;
+  assert.equal(skyGen.drc.violations, 0, JSON.stringify(skyGen.drc));
+  assert.equal(skyGen.lvs.clean, true, skyGen.lvs.summary);
+  assert.equal(skyGen.sealRing, false);
+  assert.ok(skyGen.notes.some((n: string) => /^No seal ring/.test(n)), skyGen.notes.join("\n"));
+  assert.ok(skyGen.pads.some((p: { net: string }) => p.net === "out_pad"), JSON.stringify(skyGen.pads));
 
   const ihp = loadPdk("ihp-sg13g2");
   const base: Project = { format: "latchworks.project/0", name: "t5", pdk: { id: ihp.id, version: ihp.version }, corner: ihp.simulator.ngspice.defaultCorner, cells: [] };
@@ -573,8 +587,21 @@ test("MCP pad_ring: plan, generate (session and saved), tapeout uses the chip, r
 test("MCP harness: plan, place (session and saved), bad pins refused, remove; a package without one says what to do", async () => {
   const server = await createMcpServer({ project: inverterProject(), log: () => {} });
   const plan = (await callTool(server, "harness", { op: "plan" })).structuredContent;
-  assert.equal(plan.harnesses.length, 1);
+  assert.deepEqual(plan.harnesses.map((h: { id: string }) => h.id), ["tt-analog-1x2", "caravel-analog"]);
   assert.ok(plan.harnesses[0].shuttles.includes("tinytapeout"));
+  assert.equal(plan.suggested.harness, "tt-analog-1x2", "the first harness unless one is named");
+  // Caravel's analog area: its supplies are pins of the frame, suggested and wired like the signals.
+  const caravel = (await callTool(server, "harness", { op: "plan", harness: "caravel-analog" })).structuredContent;
+  assert.equal(caravel.suggested.harness, "caravel-analog");
+  assert.deepEqual(Object.keys(caravel.suggested.pins), ["gpio_analog[0]", "gpio_analog[1]"]);
+  assert.deepEqual(Object.values(caravel.suggested.pins).sort(), ["in", "out"]);
+  assert.deepEqual(caravel.suggested.power, { vccd1: "vdd", vssd1: "0" });
+  const inArea = (await callTool(server, "harness", { op: "place", harness: "caravel-analog", pins: { "gpio_analog[1]": "out" } })).structuredContent;
+  assert.equal(inArea.layout, "user_analog_project_wrapper");
+  assert.deepEqual(inArea.power, { vccd1: "vdd", vssd1: "0" });
+  assert.equal(inArea.drc.violations, 0, JSON.stringify(inArea.drc));
+  assert.equal(inArea.lvs.clean, true, inArea.lvs.summary);
+  assert.ok(inArea.notes.some((n: string) => /wired to the frame's vccd1 pin/.test(n)));
   assert.deepEqual(Object.values(plan.suggested.pins).sort(), ["in", "out"]);
   const placed = (await callTool(server, "harness", { op: "place" })).structuredContent;
   assert.equal(placed.drc.violations, 0, JSON.stringify(placed.drc));

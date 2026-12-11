@@ -379,25 +379,64 @@ first and says where the chip's differences lie; DRC findings inside a foundry c
 cells the foundry ships no LEF of (`layout.lvsBlackBox.fromPins`, IHP's HBTs and ESD diodes):
 `pinAbstractLef` writes their abstract from the package's declared pins, `boxedDeviceCircuit`
 makes each schematic device (one per multiplier copy) an instance of the same-named empty box,
-and `job.blackBoxDevices` names them for the report. Only IHP SG13G2 declares
-a pad library and seal ring; SKY130 and GF180MCU refuse with what to do (`chipFinishing`).
+and `job.blackBoxDevices` names them for the report. IHP SG13G2 declares a pad library and a
+seal ring, SKY130 a pad library alone (`sky130_ef_io`, the wrappers over `sky130_fd_io`: analog
+pads, core, I/O and analog supply pads; its seal ring has 45° corners, so `chipNotes.sealRing`
+says where it comes from and every chip carries the note); GF180MCU refuses with what to do
+(`chipFinishing`). What a library drawn the other way from IHP's declares, all in the package:
+- `coreEdge: "bottom"`: cells drawn core edge down (`drawnPlace` turns each half about its
+  outline); the corner need not be square (`cellSize`: its width starts one side, its height ends
+  the other), and `depth` is the deepest cell's height.
+- No `bondpad`: the pad cells carry their own, and each pad's declared `bond` pin nearest the die
+  edge (`outerPin`) is the chip's pin and label. A bond pin that is a port of its own is a net of
+  its own (`vccd_pad` after the kind's `rail`, `in_pad` after the core net, numbered on repeats):
+  a closed box joins it to the rail only inside itself.
+- `rails` with role `bus`, `links` (cells every ring gets one of, `LINK_<side><n>`; the box of one
+  has the rails its CDL leaves out, `boxPorts` in `padRingCircuit`), `padGap` (filler beside every
+  pad: SKY130's low-voltage clamp pads strap 11 µm onto their neighbour), `netlists`
+  (`padNetlistFiles`), and a source's `subset.also` (`gdsSubset` over several files).
+- `lvsBlackBox.magicOpaque` (Magic's rules do not describe the cells from the inside): Magic DRC
+  reads the ring cells as the LEF's abstract views (`magicDrcAbstracts`, `signoffAbstractLef`,
+  `SignoffJob.abstractCells`) and Magic's antenna check, which reads them in full for their
+  diodes, leaves out what it reports inside them (`opaqueCells`); both reports say so.
+A hierarchical KLayout deck reports a finding in the cell it lies in, in that cell's coordinates:
+`parseKlayoutReport` keeps the cell (`SignoffFinding.inCell`) and `inFoundryCells` places it
+(`cellTopBox`); one in a structure inside the foundry's cells always fails the run.
 UI: `app/src/ui/PadRing.tsx` (Verify → Chip finishing → Pad Ring, and Layout → Chip), store
-actions `generatePadRing`/`removePadRing` (one undo step each). Every generated layout
+actions `generatePadRing`/`removePadRing` (one undo step each). What the dialog shows is pure, in
+`app/src/ui/pad-ring-view.ts`: the form it opens on (`defaultChipMode`: the one the layout already
+is, else the harness on a package with harnesses and no pad library), the plan's problems before
+Generate (`padPlan`: each of the generator's refusals with what to do, per pad and per side, never
+blocking Generate), the ring preview drawn to scale (`RingPreview`, from the generator's own
+`padRingSizing`, `padRingDieProblem` and `spreadOnSide` in `core/pad-ring.ts`, so a pad is drawn
+where it will be placed) and a harness's pin list (`harnessPinList`: Analog / Connected / All with
+counts and a search over pin names and wired nets; 60 rows at a time). Tests:
+`app/test/pad-ring-view.test.ts`. Every generated layout
 brings the supply and ground nets its devices use (`supplyNets`: the circuit's globals and
 ground) out as pins, whatever `ports` the caller names; a layout saved without them gets pins
 on its own rails from `addSupplyPins` (nothing redrawn) when the app loads it
 (`withSupplyPins` in `layout-store.ts`) and when `cli padring` / MCP `pad_ring` use it as the
 core (`test/supply-pins.test.ts`).
-Tests: `test/pad-ring.test.ts` (stand-in GDS, CDL and LEF; the black-box reports captured
-from Magic and Netgen and KLayout's chip result in `test/fixtures/signoff`), the MCP `pad_ring`
-test in `test/track5-mcp-agent.test.ts`, the "pad ring" tests in `test/signoff-engine.test.ts`
-(real decks, IHP: the chip through every deck, and a pad on the wrong net, a pad missing and a
-pad of the wrong kind that black-box LVS must fail), and `app/test/pad-ring.e2e.ts` (IHP and SKY130).
+Tests: `test/pad-ring.test.ts` (IHP; stand-in GDS, CDL and LEF; the black-box reports captured
+from Magic and Netgen and KLayout's chip result in `test/fixtures/signoff`; GF180MCU's refusal),
+`test/pad-ring-own-bondpad.test.ts` (SKY130's library the same way: the ring closed from corner
+to corner, the terminals, the filler beside each pad, the black-box schematic, the Magic DRC and
+antenna jobs and reports, cell-local KLayout findings, a subset from several files, the CLI), the
+MCP `pad_ring` test in `test/track5-mcp-agent.test.ts`, the "pad ring" tests in
+`test/signoff-engine.test.ts` (real decks, IHP and SKY130: the chip through every DRC and LVS
+deck, and a pad on the wrong net, a pad missing and a pad of the wrong kind that black-box LVS
+must fail; on SKY130 also a too-narrow wire of ours failing Magic DRC beside the abstract views,
+Magic's antenna check, and pads abutting without their filler failing KLayout DRC), and
+`app/test/pad-ring.e2e.ts` (IHP and SKY130; GF180MCU for the refusal and the harness).
 
 Shuttle harness: `core/harness.ts` (pure) places a core in a shuttle's user area the package
 declares (`layout.harnesses`: outline, every pin of the template's frame with its layer and
 direction, the supply names, routing layers, the shuttle's own requirements; SKY130 and GF180MCU
-declare Tiny Tapeout's analog tile, `tt_analog_1x2.def`). `parseDefPins` reads the template DEF
+declare Tiny Tapeout's analog tile, `tt_analog_1x2.def`, and SKY130 also Caravel's analog user
+project area, `caravel-analog` from `user_analog_project_wrapper.def`: a pin drawn at several
+places is declared once per place, its supplies are pins of the frame that the core's supplies are
+wired to, pins may reach past the outline, `source.snap` rounds the template's coordinates, and
+`top` fixes the top cell's name). `parseDefPins` reads the template DEF
 (pins placed with their orientation, layer names mapped through `layout.layers[*].name`),
 `harnessFrameProblems` compares it with the declared frame (setup downloads the file, pinned in
 `sources.lock.json`, and fails on any difference; `test/fixtures/harness` holds copies),

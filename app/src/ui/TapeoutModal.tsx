@@ -8,6 +8,7 @@ import { runLvs, type LayoutCell } from "../../../core/layout.ts";
 import { characterizeLibertyAnalytical, generateLef, generateLiberty, guessPin, type LefDirection } from "../../../core/macro-char.ts";
 import type { Circuit } from "../../../core/netlist.ts";
 import type { Pdk } from "../../../core/pdk.ts";
+import { padNetlistFiles } from "../../../core/pad-ring.ts";
 import { buildTapeoutBundle, type Deliverable, type SpecSummaryRow, type TapeoutBundleResult } from "../../../core/tapeout.ts";
 import {
   parseTouchstone,
@@ -170,7 +171,7 @@ function BundleTab() {
     try {
       const lay = ensureLayout();
       if (!lay) throw new Error(useLayout.getState().error ?? "Generate a layout of this cell first (Layout workspace).");
-      await loadFoundryCells(lay, pdk.id);
+      await loadFoundryCells(lay, pdk.id, padNetlistFiles(pdk, lay));
       const cc = cellCircuit();
       const hints = pinHints(cc?.cell ?? cell);
       let lvs;

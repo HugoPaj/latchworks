@@ -396,12 +396,20 @@ async function installPdk(pdk: LoadedPdk): Promise<void> {
       for (const sub of src.subset ?? []) {
         const from = join(dest, sub.from);
         if (!existsSync(from)) continue;
-        const bytes = gdsSubset(new Uint8Array(readFileSync(from)), sub.structures, sub.to.replace(/\.gds$/i, ""));
+        // A library whose cells place those of other files (`also`) is cut from all of them together.
+        const more = (sub.also ?? []).map((f) => join(dest, f));
+        const lacking = more.find((f) => !existsSync(f));
+        if (lacking) throw new Error(`${pdk.id}: ${sub.to} is cut from ${sub.from} and ${(sub.also ?? []).join(", ")}, but ${lacking} was not installed. List it in the source's files in pdks/${pdk.id}/pdk.json.`);
+        const inputs = [from, ...more].map((f) => new Uint8Array(readFileSync(f)));
+        const bytes = gdsSubset(inputs.length > 1 ? inputs : inputs[0], sub.structures, sub.to.replace(/\.gds$/i, ""));
         checkSubset(pdk, sub, bytes);
         writeFileSync(join(dest, sub.to), bytes);
-        rmSync(from);
-        // Drop the folders the large file came in, when nothing else is left in them.
-        for (let dir = dirname(from); resolve(dir).startsWith(resolve(dest)) && resolve(dir) !== resolve(dest) && !readdirSync(dir).length; dir = dirname(dir)) rmSync(dir, { recursive: true });
+        for (const f of [from, ...more]) {
+          if (resolve(f) === resolve(join(dest, sub.to))) continue;
+          rmSync(f);
+          // Drop the folders the large file came in, when nothing else is left in them.
+          for (let dir = dirname(f); resolve(dir).startsWith(resolve(dest)) && resolve(dir) !== resolve(dest) && !readdirSync(dir).length; dir = dirname(dir)) rmSync(dir, { recursive: true });
+        }
         console.log(`${pdk.id}: ${sub.structures.length} foundry cells into ${sub.to} (${bytes.length} bytes)`);
       }
     }

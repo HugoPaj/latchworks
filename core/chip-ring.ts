@@ -45,17 +45,19 @@ export function checkChipRing(layout: LayoutCell): ChipRingProblem[] {
       problems.push({ kind: "missing", nets: [pad.bond], message: `Pad ${pad.id} is missing from the ring. Generate the pad ring again.` });
       continue;
     }
-    const pins = cell.pins;
-    // The bond pin sits on the bond (outer) edge; the pins the ring wires are the innermost ones of
-    // each name, in the core-side half of the cell (the pad cell is drawn with its core side up).
-    const mid = (cell.bbox.y1 + cell.bbox.y2) / 2;
+    // The bond pin sits toward the die edge; the pins the ring wires are the innermost ones of each
+    // name, in the core-side half of the placed cell (whichever way up the library draws it).
+    const reach = (bx: Box) => (pad.side === "S" ? { lo: bx.y1, hi: bx.y2 } : pad.side === "N" ? { lo: -bx.y2, hi: -bx.y1 } : pad.side === "W" ? { lo: bx.x1, hi: bx.x2 } : { lo: -bx.x2, hi: -bx.x1 });
+    const pins = cell.pins.map((p) => ({ p, box: refBoxOf(ref, p), at: reach(refBoxOf(ref, p)) }));
+    const whole = reach(refBoxOf(ref, cell.bbox));
+    const mid = (whole.lo + whole.hi) / 2;
     const innermost = new Map<string, number>();
-    for (const p of pins) innermost.set(p.name, Math.max(innermost.get(p.name) ?? -Infinity, p.y2));
-    for (const p of pins) {
-      if (p.y2 < innermost.get(p.name)! - (p.y2 - p.y1) || (p.y1 + p.y2) / 2 < mid) continue;
-      const net = ref.nets?.[p.name];
+    for (const q of pins) innermost.set(q.p.name, Math.max(innermost.get(q.p.name) ?? -Infinity, q.at.hi));
+    for (const q of pins) {
+      if (q.at.hi < innermost.get(q.p.name)! - (q.at.hi - q.at.lo) || (q.at.lo + q.at.hi) / 2 < mid) continue;
+      const net = ref.nets?.[q.p.name];
       if (!net || net.startsWith(`${pad.id}/`)) continue;
-      pieces.push({ ...refBoxOf(ref, p), layer: p.layer, net, what: `${pad.id} ${p.name}` });
+      pieces.push({ ...q.box, layer: q.p.layer, net, what: `${pad.id} ${q.p.name}` });
     }
   }
   // Join touching pieces of one layer, and a cut with the metals it overlaps.
@@ -123,8 +125,12 @@ export function checkHarnessWiring(layout: LayoutCell): ChipRingProblem[] {
   // The wired pins, the supply stripes (which must reach the core's supply pins) and the frame pins tied to a supply.
   const striped = new Set((hp.stripes ?? []).map((s) => s.net));
   const tied = new Set(hp.tied ?? []);
-  const wired = new Set([...Object.keys(hp.connections), ...striped, ...layout.pins.filter((p) => tied.has(p.name)).map((p) => p.net)]);
-  for (const p of layout.pins) if (hp.connections[p.name] || striped.has(p.name) || tied.has(p.name)) pieces.push({ x1: p.x1, y1: p.y1, x2: p.x2, y2: p.y2, layer: p.layer, net: p.net, what: striped.has(p.name) ? `the ${p.name} stripe` : `pin ${p.name}` });
+  // A supply wired to a pin of the frame (no stripe; the pin is not one of the core's own, brought out under the supply's name).
+  const corePinAt = (p: Box) => core.pins.some((c) => { const b = refBoxOf(coreRef, c); return b.x1 === p.x1 && b.y1 === p.y1 && b.x2 === p.x2 && b.y2 === p.y2; });
+  const framed = new Set(layout.pins.filter((p) => hp.power[p.name] && !striped.has(p.name) && !corePinAt(p)).map((p) => p.name));
+  const wired = new Set([...Object.keys(hp.connections), ...striped, ...framed, ...layout.pins.filter((p) => tied.has(p.name)).map((p) => p.net)]);
+  const pinNames: string[] = [];
+  for (const p of layout.pins) if (hp.connections[p.name] || striped.has(p.name) || framed.has(p.name) || tied.has(p.name)) pinNames.push(p.name), pieces.push({ x1: p.x1, y1: p.y1, x2: p.x2, y2: p.y2, layer: p.layer, net: p.net, what: striped.has(p.name) ? `the ${p.name} stripe` : `pin ${p.name}` });
   const parent = pieces.map((_, i) => i);
   const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])));
   const cut = (l: LayerName) => LAYER[l].kind === "cut";
@@ -152,8 +158,18 @@ export function checkHarnessWiring(layout: LayoutCell): ChipRingProblem[] {
     const nets = [...m.keys()];
     problems.push({ kind: "short", nets, message: `The harness wiring joins ${nets.join(" and ")} (${[...m.values()].join(", ")}). Place the core in the harness again, or move the wire that joins them.` });
   }
+  // A pin the frame draws at several places is one pin: the shuttle joins the places, so one that reaches the core is enough.
+  const reached = new Set<string>();
   for (let i = firstPin; i < pieces.length; i++) {
     const p = pieces[i];
+    if (pieces.slice(firstCore, firstPin).some((c, k) => c.net === p.net && find(firstCore + k) === find(i))) reached.add(pinNames[i - firstPin]);
+  }
+  const reported = new Set<string>();
+  for (let i = firstPin; i < pieces.length; i++) {
+    const p = pieces[i];
+    const name = pinNames[i - firstPin];
+    if (reached.has(name) || reported.has(name)) continue;
+    reported.add(name);
     const corePins = pieces.slice(firstCore, firstPin).map((c, k) => ({ c, k: firstCore + k })).filter((x) => x.c.net === p.net);
     if (!corePins.length) {
       problems.push({ kind: "missing", nets: [p.net!], message: `${p.what} is wired to a core net the core has no pin for. Place the core in the harness again.` });

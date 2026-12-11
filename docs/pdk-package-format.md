@@ -705,7 +705,8 @@ backend, so nothing about a design leaves the computer.
 
 A package that declares its foundry's I/O library as `cells` can describe how they make a ring,
 and its seal ring as rules; `core/pad-ring.ts` then puts them around a core (Layout, **Verify →
-Pad Ring**, `node tools/cli.ts padring`, MCP `pad_ring`). IHP SG13G2 declares both:
+Pad Ring**, `node tools/cli.ts padring`, MCP `pad_ring`). IHP SG13G2 declares both; SKY130
+declares a pad ring of `sky130_ef_io` (below) and no seal ring. IHP's:
 
 ```json
 "padRing": {
@@ -727,17 +728,21 @@ Pad Ring**, `node tools/cli.ts padring`, MCP `pad_ring`). IHP SG13G2 declares bo
 | Field | Meaning |
 |---|---|
 | `library`, `label` | The I/O library's name, for messages and the netlist. |
-| `depth` | Every ring cell's height from its bond edge to its core edge; the corner is `depth` square. Each ring cell is declared under `cells` as drawn for the south side (bond edge at y = 0, core edge at y = `depth`); the generator turns it for the other sides. |
+| `depth` | How far the ring reaches in from its bond edge: the height of its deepest cell (cells may differ: SKY130's pads are 197.965 and 200 µm, its corner 204). The core and its wiring stay inside it. Each ring cell is declared under `cells` as the foundry draws it; the generator turns it for each side, its bond edge on the ring's outer edge. |
+| `coreEdge` | Which way up the library draws its cells: `"top"` (the default: bond edge at y = 0, core edge up, as IHP's) or `"bottom"` (core edge at y = 0, bond pad up, as SKY130's). The corner is drawn for the die corner where two such cells meet (lower left for `"top"`, upper right for `"bottom"`) and need not be square: its width lies along the side that starts at it, its height along the side that ends at it. |
 | `site` | Ring cells start on multiples of it; the die is sized so every side is a multiple, and `fillers` (any widths, widest used first) close every gap by abutment. |
 | `edge` | Distance from the die edge to the ring's bond edge, which holds the bond pads and the seal ring. |
-| `kinds` | The pads offered: `cell` (a key of `cells`), `role` (`signal`, `core-supply`, `core-ground`, `io-supply`, `io-ground`), `ports` (the subcircuit's pins in netlist order), `bond` (the pin on the bond pad: the chip's terminal), `core` (the core-side pins the core's nets reach, the pad's own net first) and `tie` (the rail pin a supply pad ties the core's supply to). |
-| `rails` | The rails every ring cell carries and joins by abutment: the core's supply and ground, and the ring's own I/O supplies (with the chip's net name). |
+| `kinds` | The pads offered: `cell` (a key of `cells`), `role` (`signal`, `core-supply`, `core-ground`, `io-supply`, `io-ground`), `ports` (the subcircuit's pins in netlist order), `bond` (the pin on the bond pad: the chip's terminal), `core` (the core-side pins the core's nets reach, the pad's own net first), `tie` (the rail pin a supply pad ties the core's supply to) and `rail` (the rail a supply pad feeds, when its `bond` pin is a port of its own). A `bond` pin that is also a rail or a core pin is on that net (IHP's `vdd` pad: the terminal is `vdd`). A `bond` pin of its own is a net of its own, joined to the rail or the core pin only inside the cell, so black-box LVS sees two nets: the terminal is named after the `rail` (`vccd_pad`) or the core net (`in_pad`), with a number on a second pad of the same (`vccd_pad2`). |
+| `rails` | The rails every ring cell carries and joins by abutment: the core's supply and ground (`core-supply`, `core-ground`: on the core's nets), the ring's own I/O supplies (`io-supply`, `io-ground`, with the chip's net name), and `bus` for any other the cells carry (SKY130's analog buses and its `_Q` supplies), on its `net` or, without one, its own name. Two rails with the same `net` are one net (SKY130's `VSWITCH` and `VDDIO`, which its link cell joins). |
+| `links` | Optional: cells every ring gets one of because they join rails inside themselves (SKY130's `connect_vcchib_vccd_and_vswitch_vddio` slice). The generator places them on the side with the least pad width. Declare the pins of the rails such a cell's netlist leaves out (it joins them, so its CDL has no port for them, while its LEF does): the black-box schematic gives the box those ports too. |
+| `padGap` | Optional: filler (nm, rounded up to `site`) kept on both sides of every pad and link cell, between two of them and between one and a corner. For a library whose pads draw past their own outline onto the cell beside them: SKY130's low-voltage clamp pads strap 11 µm onto their neighbour's rails, which is clean over a bus filler and a few hundred via findings over another pad (`test/signoff-engine.test.ts` holds KLayout DRC to flagging pads that abut). |
 | `domainPad` | Optional: the `signal` kind (with a `core` pin) that brings a further supply or ground domain of the core in on its own pad. The core rails join every ring cell by abutment, so they carry one supply and one ground; a core with more domains (`vdda` and `vddd`) gets a core-supply or core-ground pad naming the other net, which the generator turns into this kind wired to that net's core pin (`ChipRing.domains` lists each domain with its pads). Left out, the library's analog signal pad is used. |
 | `required` | Kinds a ring needs at least one of; the generator refuses a plan without them and says which to add. |
 | `netlist` | The foundry's CDL of the pad cells (below the installed `tech` folder). For LVS, every pad, corner and filler becomes an instance of its subcircuit, and the subcircuits it calls are written into the schematic netlist the decks compare. Missing, it stops the check and says to run `npm run setup`. |
+| `netlists` | Optional: further netlists read after `netlist`, for a library that keeps its cells in several files (SKY130's analog pads and the `sky130_fd_io` cells the wrappers call). A subcircuit is taken from the first file that defines it. |
 | `substrate` | The CDL's substrate net (`sub!`): made a port of every subcircuit that uses it and tied to the core's ground. |
 | `lvsVariables` | KLayout LVS `-rd` variables used instead of the package's own for a chip with a pad ring (IHP's pads need tap extraction). |
-| `bondpad` | The bond pad drawn on each pad's bond edge from the package's rules (the foundry's library has none in its cells): a `width` × `height` rectangle at `x`, `y` in the pad cell's coordinates, on every `layers` entry (`box` draws a smaller part, `grow` shrinks or grows it), landing on the pad's `pin`; `label` is the text layer of the chip's terminal and `conductor` the layout layer it is. |
+| `bondpad` | Optional: left out when the pad cells carry their own bond pad (SKY130's), and then each pad's declared `bond` pin, where it lies nearest the die edge, is the chip's terminal (its pin and label), and nothing is drawn. Otherwise the bond pad drawn on each pad's bond edge from the package's rules (the foundry's library has none in its cells): a `width` × `height` rectangle at `x`, `y` in the pad cell's coordinates, on every `layers` entry (`box` draws a smaller part, `grow` shrinks or grows it), landing on the pad's `pin`; `label` is the text layer of the chip's terminal and `conductor` the layout layer it is. |
 | `route` | The wiring from pad to core: wires along x on `horizontal`, along y on `vertical`, at `width` and `spacing`, with tracks starting `margin` outside the core. Nothing of the ring is drawn above the core except the last piece into each pin, which enters from outside the core on the pin's own layer. A pin that no straight run on its own layer can reach from the core's edge is refused with what to change. |
 
 `sealRing` describes the seal ring as the foundry's own generator draws it (IHP's
@@ -749,7 +754,37 @@ layer `cutInset` inside it, and `boundary` over the whole die. It is a drawn cel
 built-in checks.
 
 `chipNotes.padRing` and `chipNotes.sealRing` replace the generic message a package without a
-pad library or seal ring rules gives (what to do instead).
+pad library or seal ring rules gives (what to do instead). A package with a pad ring and no seal
+ring (SKY130) keeps `edge` free at the die edge and every generated chip carries the note.
+
+SKY130's pad ring, the library whose pads carry their own bond pad:
+
+```json
+"padRing": {
+  "library": "sky130_ef_io", "depth": 210000, "coreEdge": "bottom", "site": 1000, "edge": 6000,
+  "corner": "io_corner", "fillers": ["io_fill1", "io_fill5", "io_fill10", "io_fill20"], "links": ["io_connect"], "padGap": 12000,
+  "netlist": "cells/sky130_fd_io/.../cdl/sky130_ef_io.cdl", "netlists": [".../spice/sky130_ef_io__analog.spice", ".../spice/sky130_fd_io.spice"],
+  "rails": { "VCCD": { "role": "core-supply" }, "VCCHIB": { "role": "core-supply" }, "VSSD": { "role": "core-ground" },
+             "VDDIO": { "role": "io-supply", "net": "vddio" }, "VSWITCH": { "role": "io-supply", "net": "vddio" }, "VSSIO": { "role": "io-ground", "net": "vssio" },
+             "VDDA": { "role": "io-supply", "net": "vdda" }, "VSSA": { "role": "io-ground", "net": "vssa" }, "AMUXBUS_A": { "role": "bus" }, "...": {} },
+  "kinds": {
+    "analog": { "cell": "io_analog_esd", "label": "Analog, ESD diodes", "role": "signal", "ports": ["P_CORE", "VSSA", "...", "P_PAD"], "bond": "P_PAD", "core": ["P_CORE"] },
+    "vccd": { "cell": "io_vccd", "label": "Core supply 1.8 V (vccd)", "role": "core-supply", "ports": ["AMUXBUS_A", "AMUXBUS_B", "VCCD_PAD", "...", "VCCD", "..."], "bond": "VCCD_PAD", "rail": "VCCD", "tie": "VCCD" }
+  },
+  "required": ["vccd", "vssd", "vddio", "vssio"], "domainPad": "analog",
+  "route": { "horizontal": "MET5", "vertical": "TOPMETAL1", "width": 1600, "spacing": 1600, "margin": 10000 }
+}
+```
+
+It offers the efabless wrappers of `sky130_fd_io`: analog pads with and without ESD diodes, the
+clamped core supply and ground (`vccd`, `vssd`), I/O supply and ground (`vddio`, `vssio`) and
+analog supply and ground (`vdda`, `vssa`), the corner, four bus fillers and the slice that joins
+`VCCHIB` to `VCCD` and `VSWITCH` to `VDDIO`. Not offered: the digital GPIO (`gpiov2`), whose
+many control pins a core would have to drive, and the second domain's pads (`vccd1`, `vdda1`),
+which share these cells. A chip of the inverter is 776 × 526 µm; Magic DRC (ring cells as
+abstract views), KLayout DRC (`sky130A_mr.drc`, the cells in full), Netgen LVS (closed boxes)
+and Magic's antenna check pass on it. SKY130 has no KLayout LVS deck, so nothing here compares
+the inside of the pad cells with their netlist.
 
 #### Ring cells as closed boxes for Netgen LVS (`lvsBlackBox`)
 
@@ -769,6 +804,26 @@ then checks each copy is there, of the right kind and on the right nets, and the
 the wrong kind both fail (`test/signoff-engine.test.ts`). Magic DRC and both KLayout decks still
 get the whole foundry cell. The foundry's Netgen setup file is used unchanged. `lef` is needed
 only when a boxed cell of `cells` is placed.
+
+`magicOpaque` (optional) is a sentence saying why Magic does not look inside the `cells`, for a
+library Magic's rules do not describe from the inside (SKY130's I/O cells, which open_pdks
+itself gives Magic as abstract views: on their full geometry Magic DRC reports tens of thousands
+of findings, 30 622 on one `vddio` pad alone). With it, Magic DRC of a layout that places such
+cells reads them as the LEF's abstract views (`magicDrcAbstracts`: the same `lef read`,
+`gds noduplicates true` and empty structures as black-box LVS, `SignoffJob.abstractCells`), so
+it checks the user's own wiring and the core against the cells' pins, and the report says
+"(foundry ring cells as abstract views)" with the sentence. Magic's antenna check needs the
+pads' diodes, so it still reads the cells in full (about five minutes for a small ring) and
+leaves out what it reports inside them (`SignoffJob.opaqueCells`; 2 073 findings on the
+inverter's ring), saying how many. The package's other DRC deck (KLayout) reads the cells in
+full. A wire of the user's that is too narrow still fails Magic DRC, and pads that abut without
+their filler fail KLayout DRC (`test/signoff-engine.test.ts`).
+
+A hierarchical KLayout deck (SKY130's) reports a finding in the cell it lies in, in that cell's
+own coordinates. `parseKlayoutReport` keeps the cell (`inCell`) and `readSignoffRun` places it:
+a finding inside a foundry cell the layout places is shown in its first placement
+(`cellTopBox`) and held to the package's record like any other; one inside a structure the
+foundry's cells place has no place in the chip and always fails the run.
 
 `lef` is the foundry's LEF of its I/O cells (below the installed `tech` folder, installed by
 setup with a pinned hash, bundled with the other cell files) and `cells` the keys of `cells`
@@ -856,7 +911,8 @@ its findings must be reviewed before they are recorded.
 
 #### Shuttle harnesses (`harnesses`)
 
-When the shuttle provides the pads (Tiny Tapeout on SKY130 and GF180MCU), the core is placed
+When the shuttle provides the pads (Tiny Tapeout on SKY130 and GF180MCU, Caravel's analog user
+project area on SKY130), the core is placed
 in the shuttle's user area instead of a pad ring (`core/harness.ts`; Layout → Chip → Harness,
 `node tools/cli.ts harness`, MCP `harness`). The package declares the area as the shuttle's own
 template file does, and names that file:
@@ -891,15 +947,16 @@ template file does, and names that file:
 | Field | Meaning |
 |---|---|
 | `label`, `shuttles` | What the app calls it, and the precheck templates (`SHUTTLE_TEMPLATES`) it is the user area of. |
-| `source` | The template file below the installed `tech` folder and its pinned URL. A `files` source installs it with its hash in `sources.lock.json`, and setup then compares the declared frame with it (`harnessFrameProblems`: the outline, each pin's layer, rectangle and direction, the special nets) and fails on any difference. |
-| `die`, `pins` | The area's outline and every pin of the template (DEF `PINS`, placed with their orientation, nm), on the layout layer the template's layer name maps to through `layout.layers[*].name` (SKY130's `met4` is `MET5`, `li1` being `MET1`). |
-| `power` | The supply and ground nets the template names without geometry (DEF `SPECIALNETS`). The core's supply and ground are brought out under these names: as stripes when `stripes` is given, else as pins on the core's own rails. |
+| `source` | The template file below the installed `tech` folder and its pinned URL. A `files` source installs it with its hash in `sources.lock.json`, and setup then compares the declared frame with it (`harnessFrameProblems`: the outline, each pin's layer, rectangle and direction, the supplies) and fails on any difference. `snap` (nm, optional) rounds the template's coordinates to that grid first, for a template whose numbers are a rounding step off the shuttle's own layout (Caravel's DEF is up to 1 nm off the 10 nm grid its LEF and Magic layout are on). |
+| `die`, `pins` | The area's outline and every pin of the template (DEF `PINS`, placed with their orientation, nm), on the layout layer the template's layer name maps to through `layout.layers[*].name` (SKY130's `met4` is `MET5`, `li1` being `MET1`). A pin the template draws at several places is declared once per place under the same name (the shuttle joins them; a connection is wired to the first, a supply to the place nearest the wired signal pins, and one place that reaches the core is enough for the wiring check). A pin may reach past the outline, as the template draws it. |
+| `top` | The top cell's name when the shuttle fixes it (Caravel places `user_analog_project_wrapper`); placing names the top cell so, and any other name is a `name` problem. |
+| `power` | The supply and ground nets: those the template names without geometry (DEF `SPECIALNETS`), or names of pins of the frame when the shuttle hands the supplies over there. The core's supply and ground are brought out under these names: wired to the frame's pin of that name (like a signal, at `route.width`), as stripes when `stripes` is given, else as pins on the core's own rails. The first power and the first ground are the ones suggested. |
 | `analogPrefix` | Pins meant for analog signals; the suggestion wires the core's signal ports to them first. |
 | `route` | The wiring from pin to core, as for a pad ring: tracks on `horizontal` and `vertical` at `width` and `spacing`, starting `margin` outside the core. |
 | `requirements` | The shuttle's own rules a person checks (the analog path's limits, running the shuttle's precheck); shown in the notes. |
 | `stripes` | The supply stripes the shuttle takes power from: one per `power` net, vertical on `layer`, `width` wide (the shuttle accepts `minWidth`), from `inset` above the bottom edge to `inset` below the top (the shuttle asks for within `reach` of each), `spacing` from other wiring. They are drawn beside the core, clear of the wired pins, joined to the core's supply pins on the route layers, and are the only supply pins. |
 | `tie` | Frame pins (names starting with one of `pins`) the shuttle wants tied to `net` when unused: each is wired to a bus joined to that net's stripe. The tied pins keep their pin shapes but carry no label, so the decks do not see one port under many names. |
-| `analogUsable` | How many analog pins (from the first) the shuttle connects to pads. |
+| `analogUsable` | How many analog pins the shuttle connects to pads: the first ones, wired in order without gaps. Left out, any of them may be wired. |
 | `forbiddenLayers` | Layers the shuttle keeps for itself (its power grid). |
 | `submission` | What the shuttle's project repository takes (`core/harness-submission.ts`): the top cell's required name prefix, the paths of the GDS, LEF, Verilog black box, project description and documentation (`{top}` stands for the top cell), the supplies' direction in the black box, and the description's and documentation's templates (`{top}`, `{title}`, `{author}`, `{description}`, `{analogPins}`, `{pinTable}`, `{howToTest}`, `{externalHardware}`, `{pin:a|b}`: what the design uses the first wired of those pins for). |
 
@@ -914,6 +971,19 @@ the top cell's name, the stripes, the analog pins wired, forbidden layers, float
 names, shapes outside the area). `cli export --format tapeout --unpack` (MCP
 `build_tapeout_bundle`) writes the `submission` files, and `node tools/tt-precheck.ts run <folder>
 --pdk <id>` runs Tiny Tapeout's own precheck on them.
+
+SKY130 also declares `caravel-analog`, the Caravel harness's analog user project area
+(2920 × 3520 µm, 678 pin places, from `def/user_analog_project_wrapper.def` of
+github.com/efabless/caravel at a pinned commit): `gpio_analog[17:0]` are the pins suggested for
+signals (they reach a GPIO pad; `io_analog[10:0]` go to bare pads with no ESD protection), the
+supplies `vccd1`/`vssd1` (1.8 V), `vdda1`/`vssa1` (3.3 V) and the second pairs are pins of the
+frame, and the top cell is `user_analog_project_wrapper`. It declares no `stripes`, `tie` or
+`submission`: export the GDS (`export --format gds`) into the shuttle's project repository and run
+its precheck there. A long wire from a pin to a bare gate is an antenna finding of the built-in
+DRC; place the core beside that pin (`at`) or give the net a diode. GF180MCU declares no Caravel
+area: upstream has only the digital `user_project_wrapper` for it (no analog wrapper), whose
+supplies are multi-layer power rings a pin frame cannot hold, and the package lists no Caravel
+shuttle.
 
 #### Standard-cell library (`stdCells`)
 
@@ -1033,7 +1103,11 @@ GF180MCU uses one: its LVS deck's log lines call the Linux-only `pmap`.
 `subset` (optional, per source) keeps only some structures of a large GDS library, byte for
 byte, after the checksum is verified: `{ "from": "<file in dest>", "to": "<new file>",
 "structures": [...], "sha256": "<hex>" }`. The structures they place come along and `from` is
-deleted. SKY130 uses it to keep the four bipolars (83 kB) of `sky130_fd_pr.gds`, IHP SG13G2
+deleted. `also` (optional) names further GDS files of the source the structures place cells
+from (a wrapper library over a base library): a structure is taken from the first file that
+holds it, the files must share a database unit, and they are deleted too. SKY130 uses it to
+keep the four bipolars (83 kB) of `sky130_fd_pr.gds` and, with `also`, the 14 ring cells of
+`sky130_ef_io.gds` with what they place from `sky130_fd_io.gds` (23.8 MB of 116 MB), IHP SG13G2
 the 13 pad cells (41.7 MB) of `sg13g2_io.gds`. The cut is deterministic (the new library's
 date is fixed), so `sha256` pins it: setup fails when the cut does not match (and cuts an
 older install again from itself, which gives the same bytes), and every reader checks the file
@@ -1088,9 +1162,9 @@ is left out of the export, and the app says which.
 | Sign-off decks | Magic DRC, KLayout DRC, Netgen LVS, Magic antenna | KLayout DRC, KLayout LVS, KLayout antenna and density | Magic DRC, KLayout DRC, Netgen LVS, KLayout LVS, KLayout antenna and density |
 | Density limits and fill | none (no density deck among the installed ones) | COMP, Poly2, Metal1–5 | Activ, GatPoly, Metal1–5, TopMetal1–2 |
 | Foundry-proven devices | 28 of 28; `res_high_po` and `res_xhigh_po` withhold w = 0.35 and 0.69 µm (`withheld`: Magic DRC flags rpm.1) | 39 of 39 | 19 of 19; Netgen LVS does not compare `sg13_hv_svaricap` (`uncompared`), KLayout LVS does |
-| Foundry cells (`cells`) | the four bipolars, cut from `sky130_fd_pr.gds` (83 kB) | the ten bipolars, one GDS each from `gf180mcu_fd_pr` (209 kB) | the 13 cells of an `sg13g2_io` ring (corner, five fillers, analog, input, 4 mA output, core and I/O supply pads), cut from `sg13g2_io.gds` (41.7 MB), and their CDL (38.8 kB) |
-| Pad ring and seal ring | none: `harnesses` (Tiny Tapeout's analog tile, `tt_analog_1x2.def`) | none: `harnesses` (Tiny Tapeout's analog tile, `tt_analog_1x2.def`) | `padRing` (`sg13g2_io`) and `sealRing` (IHP's seal ring generator), with the supply pads' recorded findings |
-| Installed size | 28.2 MB (five corners; 9.8 MB before the full device set) | 0.8 MB | 0.4 MB + 1.0 MB of plug-ins, + 41.8 MB of I/O cells and 0.4 MB of device cells (`sg13g2_pr`: the HBTs, `pnpMPA` and the ESD diodes) |
+| Foundry cells (`cells`) | the four bipolars, cut from `sky130_fd_pr.gds` (83 kB), and the 14 cells of a `sky130_ef_io` ring (corner, four bus fillers, the rail-joining slice, two analog pads, core, I/O and analog supply and ground pads), cut from `sky130_ef_io.gds` and `sky130_fd_io.gds` (23.8 MB), with their LEF, CDL and SPICE (1.2 MB) | the ten bipolars, one GDS each from `gf180mcu_fd_pr` (209 kB) | the 13 cells of an `sg13g2_io` ring (corner, five fillers, analog, input, 4 mA output, core and I/O supply pads), cut from `sg13g2_io.gds` (41.7 MB), and their CDL (38.8 kB) |
+| Pad ring and seal ring | `padRing` (`sky130_ef_io`: pads with their own bond pad), no seal ring (open_pdks' generator draws it with 45° corners; the ring keeps 6 µm for it); and `harnesses` (Tiny Tapeout's analog tile, `tt_analog_1x2.def`; Caravel's analog user project area, `user_analog_project_wrapper.def`) | none: `harnesses` (Tiny Tapeout's analog tile, `tt_analog_1x2.def`) | `padRing` (`sg13g2_io`) and `sealRing` (IHP's seal ring generator), with the supply pads' recorded findings |
+| Installed size | 28.2 MB (five corners; 9.8 MB before the full device set), + 25.0 MB of I/O cells | 0.8 MB | 0.4 MB + 1.0 MB of plug-ins, + 41.8 MB of I/O cells and 0.4 MB of device cells (`sg13g2_pr`: the HBTs, `pnpMPA` and the ESD diodes) |
 
 ## Not in the format yet
 
@@ -1106,11 +1180,15 @@ is left out of the export, and the app says which.
 - The junction diodes' area: GF180MCU's KLayout LVS deck does not compare a diode's area or
   perimeter (a 2 × 2 µm layout diode matches a 2 × 3 µm schematic one), so its LVS proves the
   diode's kind and nets only; the built-in LVS compares the size.
-- Pad rings for SKY130 and GF180MCU: their I/O libraries (`sky130_fd_io`, `gf180mcu_fd_io`)
-  are not declared, so the generator refuses with what to do (place the core in a shuttle's
-  harness, which provides the pads). Only Tiny Tapeout's analog tile is declared as a harness;
-  Caravel's user project area and wafer.space's are not. Seal rings for SKY130 and
-  GF180MCU: no rules declared (the shuttles add them).
+- A pad ring for GF180MCU: its I/O library (`gf180mcu_fd_io`) is not declared, so the generator
+  refuses with what to do (place the core in a shuttle's harness, which provides the pads).
+  SKY130's ring offers the analog and supply pads of `sky130_ef_io`, not the digital GPIO
+  (`gpiov2`). Tiny Tapeout's analog tile is declared as a harness on SKY130 and GF180MCU, and
+  Caravel's analog user project area on SKY130; Caravel's digital `user_project_wrapper` and
+  wafer.space's area are not. Seal rings for SKY130 and GF180MCU: no rules declared (SKY130's has
+  45° corners, which `sealRing`'s staircase does not draw; the shuttles add them).
+- The inside of SKY130's pad cells against their netlist: Netgen compares them as closed boxes
+  and the package has no KLayout LVS deck, so no check here opens them.
 - Symbols and pin geometry: the editor draws one generic symbol per `kind`.
 - Devices the packages leave out. SKY130: the 16 V and 20 V extended-drain transistors,
   RF transistors, SRAM and flash cells, the metal-finger (vpp) capacitors, metal

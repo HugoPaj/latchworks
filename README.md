@@ -134,7 +134,7 @@ It follows the pattern of current CAD tools:
   GF180MCU and IHP SG13G2) and **density** decks (GF180MCU, IHP SG13G2). The filled 120 µm
   test die is clean in every deck. Also `cli density --fill` and the MCP tools
   `check_density` and `add_fill`.
-- **Pad ring and seal ring** (IHP SG13G2): Verify → Pad Ring puts the foundry's `sg13g2_io`
+- **Pad ring and seal ring** (IHP SG13G2, SKY130): Verify → Pad Ring puts the foundry's `sg13g2_io`
   pads, corners and fillers around the cell (one pad per core port suggested, on the side its
   pin faces, plus the supply pads; change side, kind, net and order, or the die size), wires
   each core pin to its pad, ties the supply pads to the core's supplies, draws the bond pads and
@@ -142,8 +142,11 @@ It follows the pattern of current CAD tools:
   The built-in DRC and LVS check it (LVS checks the ring's wiring too), the tapeout precheck
   checks the pads and seal ring against the shuttle (a shuttle that needs them drawn, such as
   IHP's MPW, fails a chip without them and says how to add them), and export writes the foundry's own cells.
-  Also `cli padring` and the MCP tool `pad_ring`. SKY130 and GF180MCU declare no pad library
-  (their shuttles provide the pads) and say so.
+  Also `cli padring` and the MCP tool `pad_ring`. On SKY130 the ring is built of `sky130_ef_io`
+  (analog pads and the core, I/O and analog supply pads, whose cells carry their own bond pads)
+  and has no seal ring: SkyWater's has 45° corners, so the chip says to get it from the shuttle
+  or from open_pdks' generator. GF180MCU declares no pad library (its shuttles provide the pads)
+  and says so.
 - **Shuttle harness** (SKY130, GF180MCU): Layout → Chip → Harness (or the Shuttle Harness tab of
   the Pad Ring dialog) places the core in Tiny Tapeout's analog tile: the tile's outline and every
   pin of its frame where Tiny Tapeout's own template file puts them, the analog pins you choose
@@ -248,9 +251,15 @@ Netgen 1.5.272 (headless, on their own Tcl 8.6; on Windows built under Cygwin an
 runtime), built by `.github/workflows/signoff-tools.yml`; `LATCHWORKS_MAGIC`,
 `LATCHWORKS_KLAYOUT` and `LATCHWORKS_NETGEN` still choose another copy, and a build without them
 runs the ones on your PATH.
-The pad ring and seal ring are IHP SG13G2 only (SKY130 and GF180MCU declare no pad library or
-seal ring; Tiny Tapeout's analog tile, declared as a harness, stands in for them there, and
-Caravel's and wafer.space's user areas are not declared). On IHP, the inverter with its ring is
+The pad ring is IHP SG13G2's and SKY130's, the seal ring IHP's only (GF180MCU declares no pad
+library, and neither it nor SKY130 a seal ring; Tiny Tapeout's analog tile and, on SKY130,
+Caravel's analog user project area are declared as harnesses; Caravel's digital and
+wafer.space's user areas are not). On SKY130, the inverter with its ring is clean in KLayout DRC
+(the pad cells in full) and in Magic DRC, which reads the pad cells as abstract views (Magic's
+rules do not describe SkyWater's I/O cells from the inside, and say so in the report), passes
+LVS with Magic and Netgen with the ring cells as closed boxes, and passes Magic's antenna check
+with what it reports inside the pad cells left out; nothing compares the inside of SKY130's pad
+cells with their netlist (the package has no KLayout LVS deck). On IHP, the inverter with its ring is
 clean in KLayout DRC and passes LVS with Magic and Netgen, which compares IHP's pad, corner and
 filler cells as closed boxes (present, of the right kind, on the right nets; their insides are
 taken from the foundry as delivered; a wire of yours through a pad's inside is left to the

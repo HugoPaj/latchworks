@@ -47,6 +47,8 @@ export {
   lvsBlackBoxDecls,
   lvsBlackBoxes,
   lvsBlackBoxLef,
+  magicDrcAbstracts,
+  signoffAbstractLef,
   lvsSchematicNetlist,
   pinAbstractLef,
   signoffFoundryCells,
@@ -54,6 +56,7 @@ export {
 } from "./signoff-job.ts";
 export {
   cellLocalBox,
+  cellTopBox,
   foundryRecord,
   klayoutLvsDeviceDifferences,
   klayoutLvsDifferencesInFoundryCells,

@@ -84,6 +84,8 @@ export function parseKlayoutReport(xml: string, check: SignoffCheck = "drc-klayo
   for (const m of xml.matchAll(/<category>\s*<name>([\s\S]*?)<\/name>\s*<description>([\s\S]*?)<\/description>/g)) describe.set(unxml(m[1]).trim(), unxml(m[2]).trim());
   const findings: SignoffFinding[] = [];
   const items = /<items>([\s\S]*)<\/items>/.exec(xml)?.[1] ?? "";
+  // A hierarchical deck reports a finding in the cell it lies in, in that cell's own coordinates.
+  const top = unxml(/<top-cell>([\s\S]*?)<\/top-cell>/.exec(xml)?.[1] ?? "").trim();
   for (const m of items.matchAll(/<item>([\s\S]*?)<\/item>/g)) {
     const rule = unxml(/<category>([\s\S]*?)<\/category>/.exec(m[1])?.[1] ?? "").trim().replace(/^'|'$/g, "");
     const xs: number[] = [], ys: number[] = [];
@@ -93,6 +95,7 @@ export function parseKlayoutReport(xml: string, check: SignoffCheck = "drc-klayo
         ys.push(Number(p[2]));
       }
     }
+    const inCell = unxml(/<cell>([\s\S]*?)<\/cell>/.exec(m[1])?.[1] ?? "").trim().replace(/:.*$/, "");
     const text = describe.get(rule) ?? rule;
     const message = text.replace(new RegExp(`^${rule.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*:\\s*`), "");
     findings.push({
@@ -102,6 +105,7 @@ export function parseKlayoutReport(xml: string, check: SignoffCheck = "drc-klayo
       rule,
       message: message ? `${message} (${rule})` : rule,
       ...(xs.length ? { bbox: { x1: um(Math.min(...xs)), y1: um(Math.min(...ys)), x2: um(Math.max(...xs)), y2: um(Math.max(...ys)) } } : {}),
+      ...(top && inCell && inCell !== top ? { inCell } : {}),
       fix: fixFor(rule, text),
     });
   }
@@ -140,7 +144,8 @@ export function parseNetgenReport(text: string, check: SignoffCheck = "lvs-netge
     const kinds = new Map<string, string>();
     for (const l of lines) {
       // Netgen writes a count it merged parallel copies in as "(2->1)": the count before merging is the number of copies.
-      const k = /^(\S+) \((\d+)(?:->\d+)?\)(?: \*\*Mismatch\*\*)?\s*\|(?:(\S+) \((\d+)(?:->\d+)?\) \*\*Mismatch\*\*|\(no matching element\))/.exec(l) ?? /^\(no matching element\)\s*\|(\S+) \((\d+)(?:->\d+)?\)/.exec(l);
+      // Netgen cuts each column at 43 characters, so a long name leaves only part of the marker ("**M").
+      const k = /^(\S+) \((\d+)(?:->\d+)?\)(?: \*+\w*\**)?\s*\|(?:(\S+) \((\d+)(?:->\d+)?\) \*+\w*\**|\(no matching element\))/.exec(l) ?? /^\(no matching element\)\s*\|(\S+) \((\d+)(?:->\d+)?\)/.exec(l);
       if (!k) continue;
       if (k.length === 3) kinds.set(k[1], `${k[1]}: none in the layout, ${k[2]} in the schematic.`);
       else kinds.set(k[1], `${k[1]}: ${k[2]} in the layout, ${k[4] ?? "none"} in the schematic.`);
@@ -284,6 +289,10 @@ export function readSignoffRun(job: SignoffJob, run: SignoffRun): SignoffReport 
     const theirs = placed.filter((f) => f.foundryCell), ours = placed.length - theirs.length;
     const n = (k: number) => `${k} violation${k === 1 ? "" : "s"}`;
     const record = foundryRecord(placed, job.foundryCells ?? []);
+    // Findings in a structure inside the foundry's cells (no placement of the layout's own): never recorded.
+    const loose = new Map<string, SignoffFinding[]>();
+    for (const f of theirs) if (!f.foundryPlacement) loose.set(f.foundryCell!, [...(loose.get(f.foundryCell!) ?? []), f]);
+    for (const [structure, fs] of loose) record.differences.push(`${structure} (a structure inside the foundry's cells): the package records none, the run found ${fs.length} finding${fs.length === 1 ? "" : "s"} (${[...new Set(fs.map((f) => `"${f.rule}"`))].sort().join(", ")})`);
     if (!theirs.length && !record.differences.length) return { ...base, status: "ran", clean: !placed.length, findings: placed, summary: placed.length ? `${job.title}: ${n(placed.length)}.` : `${job.title}: clean.` };
     const kinds = [...new Set(theirs.map((f) => f.foundryCell!))].join(", ");
     const inside = `${theirs.length} finding${theirs.length === 1 ? "" : "s"} inside the foundry's cells`;
@@ -318,12 +327,24 @@ export function readSignoffRun(job: SignoffJob, run: SignoffRun): SignoffReport 
   if (job.check === "drc-magic") {
     const { findings, done } = parseMagicDrc(run.outputs[MAGIC_DRC_OUT] ?? "", job.check);
     if (!done) return failedStep("stopped before the check finished");
-    return drcReport(findings);
+    const report = drcReport(findings);
+    if (!job.abstractCells?.structures.length || report.status !== "ran") return report;
+    // The foundry's ring cells were read as abstract views: say what that covers.
+    const said = `The foundry's ring cells (${job.abstractCells.structures.join(", ")}) were read as abstract views, their pins only, so this run checked your own wiring and the core against the cells' pins. ${job.abstractCells.why}`;
+    return { ...report, summary: `${report.summary.replace(/\.$/, "")} (foundry ring cells as abstract views).`, note: report.note ? `${report.note} ${said}` : said };
   }
   if (job.check === "antenna-magic") {
     const { findings, done } = parseMagicAntenna(run.outputs[MAGIC_ANTENNA_OUT] ?? "", job.check);
     if (!done) return failedStep("stopped before the check finished");
-    return drcReport(findings);
+    const opaque = new Set(job.opaqueCells?.structures ?? []);
+    if (!opaque.size) return drcReport(findings);
+    // What Magic reports inside cells its rules do not describe is left out; your own wiring is checked with the cells' diodes counted.
+    const where = inFoundryCells(findings, job.foundryCells);
+    const kept = findings.filter((_, i) => !opaque.has(where[i].foundryCell ?? ""));
+    const report = drcReport(kept);
+    const left = findings.length - kept.length;
+    const said = `${left ? `${left} finding${left === 1 ? "" : "s"} inside the foundry's ring cells (${[...new Set(where.map((f) => f.foundryCell).filter((s): s is string => !!s && opaque.has(s)))].join(", ")}) ${left === 1 ? "was" : "were"} left out` : "Nothing was reported inside the foundry's ring cells, which would have been left out"}: this run checked your own wiring, with the pads' own diodes counted. ${job.opaqueCells!.why}`;
+    return { ...report, summary: left ? `${report.summary.replace(/\.$/, "")} (${left} inside the foundry's ring cells left out).` : report.summary, note: report.note ? `${report.note} ${said}` : said };
   }
   if (job.check === "drc-klayout" || job.check === "antenna-klayout" || job.check === "density-klayout") {
     const xml = run.outputs[KLAYOUT_REPORT];
@@ -459,6 +480,17 @@ export function cellLocalBox(place: NonNullable<SignoffFoundryCell["place"]>, b:
   return { x1: Math.min(a.x, c.x), y1: Math.min(a.y, c.y), x2: Math.max(a.x, c.x), y2: Math.max(a.y, c.y) };
 }
 
+/** A box in a placed foundry cell's own coordinates, in the top cell's (the inverse of `cellLocalBox`). */
+export function cellTopBox(place: NonNullable<SignoffFoundryCell["place"]>, b: { x1: number; y1: number; x2: number; y2: number }) {
+  const fwd = (x: number, y: number) => {
+    const my = place.mirror ? -y : y;
+    const [ux, uy] = place.rot === 90 ? [-my, x] : place.rot === 180 ? [-x, -my] : place.rot === 270 ? [my, -x] : [x, my];
+    return { x: ux + place.x, y: uy + place.y };
+  };
+  const a = fwd(b.x1, b.y1), c = fwd(b.x2, b.y2);
+  return { x1: Math.min(a.x, c.x), y1: Math.min(a.y, c.y), x2: Math.max(a.x, c.x), y2: Math.max(a.y, c.y) };
+}
+
 const boxWords = (b: { x1: number; y1: number; x2: number; y2: number }) => `(${[b.x1, b.y1, b.x2, b.y2].map((v) => (v / 1000).toFixed(3).replace(/\.?0+$/, "")).join(", ")}) µm`;
 
 /**
@@ -509,8 +541,28 @@ export function foundryRecord(findings: SignoffFinding[], cells: SignoffFoundryC
 
 /** Marks the findings that lie wholly inside a foundry cell the layout places. */
 function inFoundryCells(findings: SignoffFinding[], cells: SignoffFoundryCell[] | undefined): SignoffFinding[] {
-  if (!cells?.length) return findings;
-  return findings.map((f) => {
+  if (!cells?.length) return findings.map(({ inCell: _c, ...f }) => f);
+  return findings.map(({ inCell, ...f }) => {
+    // Reported inside a structure (a hierarchical deck), in its own coordinates: a foundry cell
+    // the layout places is shown at its first placement; a structure inside one has no place here.
+    if (inCell) {
+      const of = cells.filter((c) => c.structure === inCell);
+      const at = of.find((c) => c.place);
+      const where = f.bbox ? ` at ${boxWords(f.bbox)} in the cell's own coordinates` : "";
+      const fix = `This is in the foundry's own cell as it delivers it, or where two of its cells overlap. If none of your shapes reach into the cell there, leave it unchanged and confirm with the foundry (or its other DRC deck) that this is expected; if yours do, move them out of the cell and run the check again.`;
+      if (!at) {
+        const { bbox: _b, ...rest } = f;
+        return { ...rest, foundryCell: inCell, message: `Inside the foundry's structure ${inCell}${where}: ${f.message}`, fix };
+      }
+      return {
+        ...f,
+        ...(f.bbox ? { bbox: cellTopBox(at.place!, f.bbox) } : {}),
+        foundryCell: inCell,
+        foundryPlacement: at.id,
+        message: `Inside the foundry's cell ${inCell} (${of.length > 1 ? `each of its ${of.length} placements; shown in ${at.id}` : at.id}): ${f.message}`,
+        fix,
+      };
+    }
     const b = f.bbox;
     const c = b && cells.find((c) => b.x1 >= c.box.x1 && b.x2 <= c.box.x2 && b.y1 >= c.box.y1 && b.y2 <= c.box.y2);
     if (!c) return f;

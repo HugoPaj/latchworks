@@ -31,8 +31,11 @@ const boxOf = (b: [number, number, number, number]): Box => ({ x1: b[0], y1: b[1
 /** The harnesses a package declares, for the panels, the CLI and the MCP server. */
 export function harnessesOf(pdk: Pdk): HarnessInfo[] {
   return Object.entries(pdk.layout?.harnesses ?? {}).map(([id, h]) => {
-    const analog = h.analogPrefix ? h.pins.filter((p) => p.name.startsWith(h.analogPrefix!)).map((p) => p.name) : [];
-    return { id, label: h.label, shuttles: [...h.shuttles], die: boxOf(h.die), analogPins: analog, otherPins: h.pins.map((p) => p.name).filter((n) => !analog.includes(n)), power: h.power.map((p) => ({ ...p })), requirements: [...h.requirements], source: { ...h.source } };
+    // A pin drawn at several places is one pin; a supply the frame has pins for is listed with the supplies.
+    const names = [...new Set(h.pins.map((p) => p.name))];
+    const analog = h.analogPrefix ? names.filter((n) => n.startsWith(h.analogPrefix!)) : [];
+    const supplies = new Set(h.power.map((p) => p.net));
+    return { id, label: h.label, shuttles: [...h.shuttles], die: boxOf(h.die), analogPins: analog, otherPins: names.filter((n) => !analog.includes(n) && !supplies.has(n)), power: h.power.map((p) => ({ ...p })), requirements: [...h.requirements], source: { ...h.source } };
   });
 }
 
@@ -106,8 +109,11 @@ export function parseDefPins(text: string, pdk?: Pdk): { die: Box; pins: DefPin[
 
 /**
  * How the package's declared frame differs from the shuttle's template file: the outline, each
- * pin's layer, rectangle and direction, pins on one side only, and the special nets. Empty when
- * they agree exactly. Setup runs this after downloading the file; the tests run it on a copy.
+ * pin's layer, rectangle and direction, pins on one side only, and the supplies (every special net
+ * of the template is one, and each is a special net or a pin of the frame). A pin the template
+ * draws at several places is declared once per place. Empty when they agree exactly (with the
+ * template's coordinates rounded to `source.snap` when the package gives one). Setup runs this
+ * after downloading the file; the tests run it on a copy.
  */
 export function harnessFrameProblems(pdk: Pdk, id: string, defText: string): string[] {
   const h = harnessOf(pdk, id);
@@ -116,21 +122,36 @@ export function harnessFrameProblems(pdk: Pdk, id: string, defText: string): str
   const same = (a: Box, b: Box) => a.x1 === b.x1 && a.y1 === b.y1 && a.x2 === b.x2 && a.y2 === b.y2;
   const words = (b: Box) => `(${um(b.x1)}, ${um(b.y1)})–(${um(b.x2)}, ${um(b.y2)})`;
   if (!same(def.die, boxOf(h.die))) out.push(`outline: the package declares ${words(boxOf(h.die))}, the template ${words(def.die)}`);
-  const byName = new Map(def.pins.map((p) => [p.name, p]));
-  for (const p of h.pins) {
-    const d = byName.get(p.name);
+  const g = h.source.snap;
+  const snapped = (b: Box): Box => (g && g > 0 ? { x1: Math.round(b.x1 / g) * g, y1: Math.round(b.y1 / g) * g, x2: Math.round(b.x2 / g) * g, y2: Math.round(b.y2 / g) * g } : b);
+  const byName = new Map<string, DefPin[]>();
+  for (const p of def.pins) byName.set(p.name, [...(byName.get(p.name) ?? []), { ...p, box: snapped(p.box) }]);
+  const left = (name: string) => byName.get(name) ?? [];
+  // A pin drawn at several places: the places are matched by rectangle first, so one moved place is reported as that.
+  const exact = new Set<number>();
+  h.pins.forEach((p, i) => {
+    const k = left(p.name).findIndex((d) => same(d.box, boxOf(p.box)));
+    if (k < 0) return;
+    exact.add(i);
+    const d = left(p.name).splice(k, 1)[0];
+    if (d.layer !== p.layer) out.push(`${p.name}: on ${p.layer} in the package, on ${d.defLayer} (${d.layer ?? "no layout layer"}) in the template`);
+    if (d.direction !== p.direction) out.push(`${p.name}: ${p.direction} in the package, ${d.direction} in the template`);
+  });
+  for (const [i, p] of h.pins.entries()) {
+    if (exact.has(i)) continue;
+    const d = left(p.name).shift();
     if (!d) {
       out.push(`${p.name}: in the package, not in the template`);
       continue;
     }
-    byName.delete(p.name);
     if (d.layer !== p.layer) out.push(`${p.name}: on ${p.layer} in the package, on ${d.defLayer} (${d.layer ?? "no layout layer"}) in the template`);
     if (!same(d.box, boxOf(p.box))) out.push(`${p.name}: at ${words(boxOf(p.box))} in the package, ${words(d.box)} in the template`);
     if (d.direction !== p.direction) out.push(`${p.name}: ${p.direction} in the package, ${d.direction} in the template`);
   }
-  for (const name of byName.keys()) out.push(`${name}: in the template, not in the package`);
+  for (const [name, rest] of byName) rest.forEach(() => out.push(`${name}: in the template, not in the package`));
   const pw = new Set(h.power.map((p) => `${p.net}/${p.use}`)), dw = new Set(def.specialNets.map((p) => `${p.name}/${p.use}`));
-  for (const k of pw) if (!dw.has(k)) out.push(`supply ${k.replace("/", " (")}): in the package, not among the template's special nets`);
+  const framePin = new Set(h.pins.map((p) => p.name));
+  for (const k of pw) if (!dw.has(k) && !framePin.has(k.split("/")[0])) out.push(`supply ${k.replace("/", " (")}): in the package, not among the template's special nets or the frame's pins`);
   for (const k of dw) if (!pw.has(k)) out.push(`supply ${k.replace("/", " (")}): among the template's special nets, not in the package`);
   return out;
 }
@@ -142,11 +163,11 @@ export interface HarnessOptions {
   harness: string;
   /** Harness pin -> core net (a port of the core) to wire to it. */
   connections: Record<string, string>;
-  /** Harness supply or ground net -> the core net brought out under that name (the template gives them no geometry). */
+  /** Harness supply or ground net -> the core net brought out under that name: wired to the frame's pin of that name when it has one, else as a stripe or on the core's own rail pins. */
   power?: Record<string, string>;
   /** Where the core's lower left corner goes, nm in the area's coordinates; the middle of the area when left out. */
   at?: { x: number; y: number };
-  /** Name of the top cell (default: the package's `submission.topPrefix` and the core's name, else `<core>_<harness>`). */
+  /** Name of the top cell (default: the name the shuttle fixes, `top`; else the package's `submission.topPrefix` and the core's name; else `<core>_<harness>`). */
   name?: string;
   /** Tie the frame pins the package's `tie` names to their supply when they are left unwired (default true). */
   tie?: boolean;
@@ -182,8 +203,10 @@ export function suggestHarnessConnections(core: LayoutCell, pdk: Pdk, id: string
  * Places a core in a shuttle's user area: the area's outline, every pin of its frame drawn where
  * the template puts it (metal, pin shape and label), the pins in `connections` wired to the core
  * pins of their nets (the pad ring's router: a landing on the pin's own layer, tracks around the
- * core, a stub into the core pin), and the core's supply and ground pins brought out under the
- * template's supply names. The core's nets take the harness names in the top cell. Throws with
+ * core, a stub into the core pin), and the core's supply and ground brought out under the
+ * template's supply names: wired to the frame's supply pins where it has them (of a pin drawn at
+ * several places, the place nearest the wired signal pins), else as the shuttle's stripes or on the
+ * core's own rail pins. The core's nets take the harness names in the top cell. Throws with
  * what to do when a pin or a net is wrong or a wire cannot be drawn.
  */
 export function placeInHarness(core: LayoutCell, pdk: Pdk, opts: HarnessOptions): HarnessResult {
@@ -197,7 +220,8 @@ export function placeInHarness(core: LayoutCell, pdk: Pdk, opts: HarnessOptions)
   const H = h.route.horizontal, V = h.route.vertical;
   if (!isLayer(H) || !isLayer(V)) throw new Error(`The harness's routing layers (${H}, ${V}) are not layout layers. Fix layout.harnesses.${opts.harness}.route in the package.`);
   const notes: string[] = [];
-  const pinDecl = new Map(h.pins.map((p) => [p.name, p]));
+  // A pin drawn at several places is wired at the first.
+  const pinDecl = new Map([...h.pins].reverse().map((p) => [p.name, p]));
   const ports = new Set(core.ports);
   const used = new Map<string, string>();
   for (const [pin, net] of Object.entries(opts.connections)) {
@@ -222,6 +246,19 @@ export function placeInHarness(core: LayoutCell, pdk: Pdk, opts: HarnessOptions)
   const trackW = Math.max(h.route.width, rules.minWidth[H] ?? 0, rules.minWidth[V] ?? 0);
   const pitch = Math.ceil((trackW + Math.max(h.route.spacing, rules.minSpacing[H] ?? 0, rules.minSpacing[V] ?? 0) + trackW) / grid) * grid;
   const usedPins = Object.keys(opts.connections).map((p) => pinDecl.get(p)!);
+  // Supplies the frame hands over on pins of its own: each is wired like a signal, at the place
+  // nearest the wired signal pins (the first place when none is wired).
+  const centre = (p: { box: [number, number, number, number] }) => ({ x: (p.box[0] + p.box[2]) / 2, y: (p.box[1] + p.box[3]) / 2 });
+  const middle = usedPins.length ? { x: usedPins.reduce((a, p) => a + centre(p).x, 0) / usedPins.length, y: usedPins.reduce((a, p) => a + centre(p).y, 0) / usedPins.length } : null;
+  const framed = h.stripes ? [] : Object.entries(power).filter(([name]) => pinDecl.has(name)).map(([name, net]) => {
+    const places = h.pins.filter((p) => p.name === name);
+    const pin = middle ? places.reduce((a, b) => (Math.hypot(centre(b).x - middle.x, centre(b).y - middle.y) < Math.hypot(centre(a).x - middle.x, centre(a).y - middle.y) ? b : a)) : places[0];
+    if (!isLayer(pin.layer)) throw new Error(`The ${h.label}'s pin ${name} is on "${pin.layer}", which is not a layout layer. Fix the pin in the package.`);
+    return { name, net, pin };
+  });
+  const framedNames = new Set(framed.map((f) => f.name));
+  /** Frame pin -> the core net wired to it: the signals, and the supplies wired to pins of the frame. */
+  const wiredTo: Record<string, string> = { ...opts.connections, ...Object.fromEntries(framed.map((f) => [f.name, f.net])) };
   const depth = Math.max(0, ...h.pins.map((p) => {
     const b = boxOf(p.box);
     const s = sideOf(b, die);
@@ -236,18 +273,20 @@ export function placeInHarness(core: LayoutCell, pdk: Pdk, opts: HarnessOptions)
   const tieNet = h.tie && opts.tie !== false && striped.some(([n]) => n === h.tie!.net) ? h.tie.net : undefined;
   const tied = tieNet ? h.pins.filter((p) => h.tie!.pins.some((pre) => p.name.startsWith(pre)) && !opts.connections[p.name] && isLayer(p.layer)) : [];
   for (const p of tied) if (!["S", "N"].includes(sideOf(boxOf(p.box), die) ?? "")) throw new Error(`The ${h.label}'s pin ${p.name} is to be tied to ${tieNet} but is not on the area's north or south edge. Fix layout.harnesses.${opts.harness}.tie in the package.`);
-  const channel = h.route.margin + (usedPins.length + striped.length + 1) * pitch;
+  const channel = h.route.margin + (usedPins.length + framed.length + striped.length + 1) * pitch;
   // Unless placed, the core sits as near its pins as the routing allows (short wires keep the
   // antenna ratio of a gate wired to a pin low): beside the edge most of them are on, centred on them.
   const cw = cb.x2 - cb.x1, ch = cb.y2 - cb.y1;
   const room0 = depth + channel;
   const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
-  const sides = usedPins.map((p) => sideOf(boxOf(p.box), die));
+  // The signal pins decide where (a supply's wire may be long); the frame's supply pins when no signal is wired.
+  const anchors = usedPins.length ? usedPins : framed.map((f) => f.pin);
+  const sides = anchors.map((p) => sideOf(boxOf(p.box), die));
   const count = (k: PadSide) => sides.filter((x) => x === k).length;
   const near = (["S", "N", "W", "E"] as PadSide[]).sort((a, b) => count(b) - count(a))[0];
-  const mid = (axis: "x" | "y") => (usedPins.length ? usedPins.reduce((a, p) => a + (axis === "x" ? p.box[0] + p.box[2] : p.box[1] + p.box[3]) / 2, 0) / usedPins.length : axis === "x" ? (die.x1 + die.x2) / 2 : (die.y1 + die.y2) / 2);
+  const mid = (axis: "x" | "y") => (anchors.length ? anchors.reduce((a, p) => a + (axis === "x" ? p.box[0] + p.box[2] : p.box[1] + p.box[3]) / 2, 0) / anchors.length : axis === "x" ? (die.x1 + die.x2) / 2 : (die.y1 + die.y2) / 2);
   let ax = (die.x1 + die.x2 - cw) / 2, ay = (die.y1 + die.y2 - ch) / 2;
-  if (usedPins.length && count(near)) {
+  if (anchors.length && count(near)) {
     if (near === "S" || near === "N") {
       ax = clamp(mid("x") - cw / 2, die.x1 + room0, die.x2 - room0 - cw);
       ay = near === "S" ? die.y1 + room0 : die.y2 - room0 - ch;
@@ -279,10 +318,17 @@ export function placeInHarness(core: LayoutCell, pdk: Pdk, opts: HarnessOptions)
     const cp = core.pins.find((q) => q.net === net)!;
     hookups.push({ net: pin, side, pin: b, layer: d.layer as LayerName, what: `pin ${pin}`, core: { ...cp, ...refBoxOf(coreRef, cp), net: pin }, band: side });
   }
+  for (const f of framed) {
+    const b = boxOf(f.pin.box);
+    const side = sideOf(b, die);
+    if (!side) throw new Error(`The ${h.label}'s supply pin ${f.name} is not on the area's edge, so the router cannot reach it. Wire it by hand.`);
+    const cp = core.pins.find((q) => q.net === f.net)!;
+    hookups.push({ net: f.name, side, pin: b, layer: f.pin.layer as LayerName, what: `supply pin ${f.name}`, core: { ...cp, ...refBoxOf(coreRef, cp), net: f.name }, band: side });
+  }
   const approaches = pinApproaches(core, trackW);
   const opposite: Record<PadSide, PadSide> = { S: "N", N: "S", E: "W", W: "E" };
   for (const k of hookups) {
-    const net = opts.connections[k.net];
+    const net = wiredTo[k.net];
     const sides = approaches.get(net) ?? [];
     const side = sides.find((s) => s !== opposite[k.side]);
     if (!side) {
@@ -378,7 +424,7 @@ export function placeInHarness(core: LayoutCell, pdk: Pdk, opts: HarnessOptions)
   // The frame's pins are metal of their own nets (a tied pin's is its supply's): the wiring keeps its spacing from the others.
   const tiedSet = new Set(tied.map((p) => p.name));
   const pinWires: (Wire & { name: string })[] = h.pins.filter((p) => isLayer(p.layer)).map((p) => ({ layer: p.layer as LayerName, box: boxOf(p.box), net: tiedSet.has(p.name) ? tieNet! : p.name, name: p.name }));
-  checkRouteWires([...wires, ...tieWires, ...stripeWires, ...pinWires.filter((p) => !opts.connections[p.name])], core, coreRef, coreBox, rules, `the ${h.label}'s pin`);
+  checkRouteWires([...wires, ...tieWires, ...stripeWires, ...pinWires.filter((p) => !wiredTo[p.name])], core, coreRef, coreBox, rules, `the ${h.label}'s pin`);
 
   // The top cell.
   const shapes: LayoutRect[] = [
@@ -397,27 +443,31 @@ export function placeInHarness(core: LayoutCell, pdk: Pdk, opts: HarnessOptions)
       labels.push({ text: r.net, layer: r.layer, x: snap((r.box.x1 + r.box.x2) / 2), y: snap((r.box.y1 + r.box.y2) / 2) });
     }
   } else {
-    // Supplies: the core's own supply pins, under the template's names.
-    for (const [name, net] of powerOut) {
+    // Supplies the frame has no pin for: the core's own supply pins, under the template's names.
+    for (const [name, net] of powerOut.filter(([n]) => !framedNames.has(n))) {
       for (const p of core.pins.filter((q) => q.net === net)) {
         const b = refBoxOf(coreRef, p);
         pins.push({ name, net: name, layer: p.layer, ...b });
       }
     }
   }
-  const unwired = h.pins.filter((p) => !opts.connections[p.name] && !tiedSet.has(p.name)).map((p) => p.name);
+  const unwired = [...new Set(h.pins.filter((p) => !wiredTo[p.name] && !tiedSet.has(p.name)).map((p) => p.name))];
   notes.push(`Pin frame and outline from ${h.source.file} (${h.source.url}); setup downloads that file with its hash pinned and checks this frame against it.`);
   if (tied.length) notes.push(`${tied.length} unwired pin${tied.length === 1 ? " is" : "s are"} tied to ${tieNet} as the shuttle asks (${h.tie!.pins.join(", ")}...; ${h.tie!.source}).`);
   if (unwired.length) notes.push(`${unwired.length} pin${unwired.length === 1 ? " is" : "s are"} drawn but not wired (${unwired.slice(0, 8).join(", ")}${unwired.length > 8 ? ", ..." : ""}); the shuttle leaves them unconnected.`);
   if (stripeRecs.length) {
     notes.push(`${stripeRecs.map((r) => `${r.net}: a ${um(r.box.x2 - r.box.x1)} stripe on ${LAYER[r.layer].label} at x = ${um(r.box.x1)}–${um(r.box.x2)}, y = ${um(r.box.y1)}–${um(r.box.y2)}, wired to the core's ${power[r.net]} pin`).join("; ")} (${st!.source}).`);
   } else if (h.power.length) {
-    notes.push(powerOut.length ? `${powerOut.map(([n, c]) => `${c} is brought out as ${n}`).join("; ")}, on the core's own rail pins. The package declares no supply stripes for this area: draw the ones the shuttle asks for (layer, width, place) before submitting.` : `The template names ${h.power.map((p) => p.net).join(" and ")} with no geometry: bring the core's supply and ground out under those names (the power option)${st ? " and the stripes are drawn" : " and draw the stripes the shuttle asks for"}.`);
+    const loose = powerOut.filter(([n]) => !framedNames.has(n));
+    const onFrame = h.power.filter((p) => pinDecl.has(p.net)).map((p) => p.net);
+    if (framed.length) notes.push(`${framed.map((f) => `${f.net} is wired to the frame's ${f.name} pin near (${um(f.pin.box[0])}, ${um(f.pin.box[1])})`).join("; ")}, on a ${um(trackW)} wire like a signal's. Widen or strap ${framed.length === 1 ? "that wire" : "those wires"} for the current the design draws before submitting.`);
+    if (loose.length) notes.push(`${loose.map(([n, c]) => `${c} is brought out as ${n}`).join("; ")}, on the core's own rail pins. The package declares no supply stripes for this area: draw the ones the shuttle asks for (layer, width, place) before submitting.`);
+    else if (!framed.length) notes.push(onFrame.length ? `No supply is wired. The frame hands the supplies over on its own pins (${onFrame.join(", ")}): wire the core's supply and ground to them (the power option), then place it again.` : `The template names ${h.power.map((p) => p.net).join(" and ")} with no geometry: bring the core's supply and ground out under those names (the power option)${st ? " and the stripes are drawn" : " and draw the stripes the shuttle asks for"}.`);
   }
   for (const r of h.requirements) notes.push(r);
-  // The shuttle's own form of the top cell's name when the package declares one (`tt_um_<core>`).
+  // The name the shuttle fixes, else its own form of the top cell's name when the package declares one (`tt_um_<core>`).
   const prefix = h.submission?.topPrefix;
-  const name = (opts.name ?? (prefix ? `${prefix}${core.name.startsWith(prefix) ? core.name.slice(prefix.length) : core.name}` : `${core.name}_${opts.harness}`)).replace(/[^A-Za-z0-9_$]/g, "_");
+  const name = (opts.name ?? h.top ?? (prefix ? `${prefix}${core.name.startsWith(prefix) ? core.name.slice(prefix.length) : core.name}` : `${core.name}_${opts.harness}`)).replace(/[^A-Za-z0-9_$]/g, "_");
   const layout: LayoutCell = {
     name,
     pdk: pdk.id,

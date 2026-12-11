@@ -214,7 +214,8 @@ test("IHP's HBTs and ESD diodes are boxed from their declared pins: the package 
   const bb = ihp.layout!.lvsBlackBox!;
   assert.deepEqual(bb.fromPins, ["npn13G2", "npn13G2L", "npn13G2V", "diodevdd_2kv", "diodevdd_4kv", "diodevss_2kv", "diodevss_4kv"]);
   for (const id of bb.fromPins!) assert.ok(ihp.layout!.cells![id].device, `${id} is a device cell`);
-  for (const id of ["sky130", "gf180mcu"]) assert.equal(loadPdk(id).layout?.lvsBlackBox, undefined);
+  assert.equal(loadPdk("gf180mcu").layout?.lvsBlackBox, undefined);
+  assert.equal(loadPdk("sky130").layout?.lvsBlackBox?.fromPins, undefined, "SKY130 boxes its pad library only");
   const lef = pinAbstractLef(ihp, ["npn13G2", "diodevdd_2kv"]);
   assert.match(lef, /^VERSION 5\.7 ;/);
   assert.match(lef, /MACRO npn13G2\n {4}CLASS BLOCK ;\n {4}ORIGIN 0\.000 0\.000 ;\n {4}FOREIGN npn13G2 0\.000 0\.000 ;\n {4}SIZE 6\.700 BY 7\.110 ;/);

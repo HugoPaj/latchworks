@@ -6,10 +6,10 @@ import { exportGds, exportOasis, runLvs, type LvsReport } from "../../../../core
 import { hasLayoutWorker, NoWorker, runInWorker } from "../layout-worker.ts";
 import { finishJob, patchJob, queueJobs, cancelJob, wasCancelled } from "../../jobs-store.ts";
 import { uid } from "../../../../core/model/types.ts";
-import { buildSignoffJob, lvsBlackBoxLef, readSignoffRun, signoffChecks, type SignoffCheck } from "../../../../core/signoff.ts";
+import { buildSignoffJob, readSignoffRun, signoffAbstractLef, signoffChecks, type SignoffCheck } from "../../../../core/signoff.ts";
 import { backAnnotate, comparePrePost, parsePexStats, rankParasiticNets } from "../../../../core/pex.ts";
 import { backend } from "../../bridge.ts";
-import { padNetlistFile } from "../../../../core/pad-ring.ts";
+import { padNetlistFiles } from "../../../../core/pad-ring.ts";
 import { actions, derived, useApp } from "../../store.ts";
 import { cellPorts } from "../../../../core/model/symbols.ts";
 import type { CellView } from "../../../../core/model/types.ts";
@@ -102,9 +102,10 @@ export const signoffPexActions = {
       // A chip's foundry LVS also needs the pad cells' netlist from the package.
       // and Netgen's black-box LVS the pad library's abstract views (LEF).
       const lvs = checks.some((c) => c.kind === "lvs");
-      const netlist = lvs ? padNetlistFile(job.pdk, layout) : null;
-      const lef = lvs ? lvsBlackBoxLef(job.pdk, layout) : null;
-      await loadFoundryCells(layout, job.pdk.id, [netlist, lef].filter((f): f is string => !!f));
+      const netlists = lvs ? padNetlistFiles(job.pdk, layout) : [];
+      // Magic DRC of a library it reads as abstract views needs the LEF too.
+      const lef = lvs || checks.some((c) => c.check === "drc-magic") ? signoffAbstractLef(job.pdk, layout, checks.map((c) => c.check)) : null;
+      await loadFoundryCells(layout, job.pdk.id, [...netlists, lef].filter((f): f is string => !!f));
     } catch (e) {
       fail(e);
       return;
