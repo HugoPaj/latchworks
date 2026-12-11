@@ -1,6 +1,6 @@
 [package]
 name = "latchworks"
-version = "0.3.9"
+version = "0.3.10"
 description = "Beginner-friendly IC design for open-source PDKs"
 license = "Apache-2.0"
 edition = "2021"
