@@ -5,6 +5,7 @@ import type { Analysis, SimOptions } from "../netlist.ts";
 import { MONTE_CARLO_MODE_LABELS, defaultMonteCarloMode, monteCarloMode, monteCarloModes, type Pdk } from "../pdk.ts";
 import { ENGINE_CAPABILITIES, type SimulatorEngine } from "../simulators.ts";
 import type { Cell, SimSettings, SweepAxis } from "./types.ts";
+import { supplyNetName } from "./symbols.ts";
 import { loadPullProblems } from "../rf-loadpull.ts";
 
 export type SimulatorId = SimulatorEngine;
@@ -145,6 +146,23 @@ export function sourceChoices(cell: Cell, pdk: Pdk): Choice[] {
 }
 
 /**
+ * The choice a source name means: its value, its label ("CORE supply"), or a supply by its key
+ * ("core") or net ("vdd"); null when none matches.
+ */
+export function resolveSourceChoice(choices: Choice[], pdk: Pdk, raw: string): string | null {
+  const name = raw.trim().toLowerCase();
+  if (!name) return null;
+  const exact = choices.find((c) => c.value.toLowerCase() === name || c.label.toLowerCase() === name);
+  if (exact) return exact.value;
+  const supply = choices.find((c) => {
+    if (!c.value.startsWith("supply_")) return false;
+    const key = c.value.slice("supply_".length);
+    return name === key.toLowerCase() || name === supplyNetName(key, pdk).toLowerCase();
+  });
+  return supply?.value ?? null;
+}
+
+/**
  * Sources an AC or noise analysis can take as its input: those of `sourceChoices`, then the RF
  * ports (a port is a voltage source behind its Z0, so it can carry the small-signal stimulus).
  */
@@ -229,7 +247,7 @@ export function simProblems(cell: Cell, pdk: Pdk, projectParams?: Record<string,
   const inputs = new Set(inputChoices(cell, pdk).map((s) => s.value));
   const source = (tab: AnalysisId, name: string, what: string, among = sources) => {
     if (!name) out.push({ tab, message: `${what}: choose a source.` });
-    else if (!among.has(name)) out.push({ tab, message: `${what}: source ${name} is no longer in the drawing. Choose another.` });
+    else if (!among.has(name)) out.push({ tab, message: `${what}: source ${name} is not in the drawing. Choose one of ${[...among].slice(0, 8).join(", ") || "the sources (add one first)"}.` });
   };
   const frequency = (tab: AnalysisId, f: { start: number; stop: number; points: number }, what: string) => {
     if (!(f.start > 0)) out.push({ tab, message: `${what}: the start frequency must be above zero.` });

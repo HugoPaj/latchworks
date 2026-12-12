@@ -93,11 +93,14 @@ test("realize in series segments does not report the new parts' pins as moved", 
   assert.ok(!r.warnings.some((w) => /moved from net/.test(w)), r.warnings.join("; "));
 });
 
-test("realize on a package device says how to size it to a new value", () => {
+test("realize on a package device sizes it again to the value given, and with nothing given says what to give", () => {
   const { project } = cellOf("r", [{ op: "add_device", name: "R1", device: "rhigh", value: "100k", connections: { p: "a", n: "0" } }]);
   const r = patchProject(project, "r", [{ op: "realize", name: "R1", value: "200k" }], pdk);
-  assert.equal(r.ok, false);
-  assert.match(r.errors[0], /set_params \{name: "R1", params: \{value: "\.\.\."\}\}/);
+  assert.equal(r.ok, true, r.errors.join("; "));
+  assert.ok(Math.abs(r.sized[0].achieved / 200e3 - 1) < 0.02, `${r.sized[0].achieved}`);
+  const none = patchProject(project, "r", [{ op: "realize", name: "R1" }], pdk);
+  assert.equal(none.ok, false);
+  assert.match(none.errors[0], /give value, device or sizing.*maxL/);
 });
 
 test("a current spec takes a supply as the results name it, or by its net", () => {

@@ -720,6 +720,14 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
         }
         for (const ak of ["ad", "as", "pd", "ps"]) if (inst?.params?.[ak] !== undefined) params[ak] = round(inst.params[ak] / k);
       }
+      // Fingers in alike separate diffusions (a matched modgen's): one copy per diffusion, so the
+      // model sees each copy's own SA, SB and SD instead of one shared diffusion's.
+      const isl = opts.includeLde !== false ? ldeOf.get(d.id)?.islands : undefined;
+      if (isl && fk && "m" in dev.params && params.m === 1 && d.fingers % isl === 0) {
+        params.w = round(d.w / isl);
+        params[fk] = d.fingers / isl;
+        params.m = isl;
+      }
     } else if (d.kind === "resistor" || d.kind === "capacitor" || d.kind === "diode") {
       if ("w" in dev.params) params.w = round(d.w);
       if ("l" in dev.params) params.l = round(d.l);

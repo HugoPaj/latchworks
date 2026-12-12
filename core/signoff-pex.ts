@@ -16,6 +16,9 @@ import { readSignoffRun } from "./signoff-read.ts";
 
 export { MAGIC_PEX_OUT };
 
+/** The capacitance-only netlist the job writes first, kept for when the resistance pass fails. */
+export const MAGIC_PEX_CAP_OUT = "pex-c.spice";
+
 /** The view id an adopted foundry extraction is stored under (`CellView.id`). */
 export const SIGNOFF_PEX_VIEW = "extracted-signoff";
 
@@ -48,10 +51,12 @@ export function magicPexUnextracted(pdk: Pdk, layout: LayoutCell): string[] {
 
 /**
  * Magic's script: read the GDS, extract with the tech file's parasitics, and write SPICE with every
- * R and C. Foundry device cells (`rename`) get another name first, so the subcircuit Magic writes
- * for one does not take the name of the device model inside it.
+ * R and C (`resistance: false`: the capacitances only, into `out`). Foundry device cells (`rename`)
+ * get another name first, so the subcircuit Magic writes for one does not take the name of the
+ * device model inside it.
  */
-export function magicPexScript(cell: string, rename: string[] = []): string {
+export function magicPexScript(cell: string, rename: string[] = [], opts: { resistance?: boolean; out?: string } = {}): string {
+  const resistance = opts.resistance !== false;
   return [
     `gds read ${cell}.gds`,
     ...rename.map((s) => `cellname rename ${s} ${s}_foundry`),
@@ -61,20 +66,25 @@ export function magicPexScript(cell: string, rename: string[] = []): string {
     "extract do local",
     "extract do capacitance",
     "extract do coupling",
-    "extract do resistance",
+    resistance ? "extract do resistance" : "extract no resistance",
     "extract do adjust",
     "extract all",
     "ext2spice lvs",
     "ext2spice format ngspice",
     "ext2spice cthresh 0",
     "ext2spice rthresh 0",
-    `ext2spice -o ${MAGIC_PEX_OUT}`,
+    `ext2spice -o ${opts.out ?? MAGIC_PEX_OUT}`,
     "quit -noprompt",
     "",
   ].join("\n");
 }
 
-/** The job that runs the package's Magic extraction on a layout. Throws with what to do when it has none. */
+/**
+ * The job that runs the package's Magic extraction on a layout. Throws with what to do when it has
+ * none. It runs Magic twice: the capacitances alone first, then with the resistance network, since
+ * Magic 8.3's resistance extraction crashes on some layouts (one with a foundry bipolar cell beside
+ * resistors and a MIM capacitor), and the first netlist is then still a result.
+ */
 export function buildMagicPexJob(input: { pdk: Pdk; layout: LayoutCell }): SignoffJob {
   const { pdk, layout } = input;
   const why = magicPexUnavailableReason(pdk);
@@ -91,9 +101,13 @@ export function buildMagicPexJob(input: { pdk: Pdk; layout: LayoutCell }): Signo
     pdkId: pdk.id,
     title: "PEX with Magic",
     ...(cells.length ? { foundryCells: cells } : {}),
-    files: [{ name: `${cell}.gds`, base64: toBase64(exportGds(layout, { pdk, flatten: true })) }, { name: "pex.tcl", text: magicPexScript(cell, rename) }],
-    steps: [{ tool: "magic", args: ["-dnull", "-noconsole", "-rcfile", `{tech}/${t.file}`, "pex.tcl"], env: { ...(t.env ?? {}) } }],
-    outputs: [MAGIC_PEX_OUT],
+    files: [
+      { name: `${cell}.gds`, base64: toBase64(exportGds(layout, { pdk, flatten: true })) },
+      { name: "pex-c.tcl", text: magicPexScript(cell, rename, { resistance: false, out: MAGIC_PEX_CAP_OUT }) },
+      { name: "pex.tcl", text: magicPexScript(cell, rename) },
+    ],
+    steps: ["pex-c.tcl", "pex.tcl"].map((script) => ({ tool: "magic" as const, args: ["-dnull", "-noconsole", "-rcfile", `{tech}/${t.file}`, script], env: { ...(t.env ?? {}) } })),
+    outputs: [MAGIC_PEX_OUT, MAGIC_PEX_CAP_OUT],
   };
 }
 
@@ -151,7 +165,24 @@ export function readMagicPexNetlist(text: string, cell: string, pdk: Pdk): Signo
 /** A finished Magic extraction: the report for the panel and, when it ran, the netlist to adopt. */
 export function readMagicPexRun(job: SignoffJob, run: SignoffRun, pdk: Pdk, cell: string): { report: SignoffReport; pex: SignoffPex | null } {
   const report = readSignoffRun(job, run);
-  if (report.status !== "ran") return { report, pex: null };
+  if (report.status !== "ran") {
+    // The resistance pass stopped with an error after the capacitance pass finished: that netlist, said so.
+    const [capPass, fullPass] = run.steps;
+    const crashed = job.steps.length > 1 && !run.cancelled && capPass?.code === 0 && !!fullPass && fullPass.code !== 0 && fullPass.timedOutMin === undefined && !fullPass.missing;
+    const pex = crashed ? readMagicPexNetlist(run.outputs[MAGIC_PEX_CAP_OUT] ?? "", cell, pdk) : null;
+    if (!pex) return { report, pex: null };
+    const { fix: _fix, ...rest } = report;
+    return {
+      report: {
+        ...rest,
+        status: "ran",
+        clean: true,
+        summary: `${job.title}: ${pex.stats.devices} devices, ${pex.stats.capacitors} capacitors (${pex.stats.couplingCaps} coupling); no wire resistance.`,
+        note: `Magic's resistance extraction ${fullPass.code === null ? "crashed on this layout (a fault in Magic, not in the layout)" : `stopped with exit code ${fullPass.code} (its output, given with this result, says why)`}, so this netlist has the wiring capacitance only. Use the built-in extraction (--pex builtin) for the wire resistance, or adopt this one as the cell's "Extracted (sign-off)" view.`,
+      },
+      pex,
+    };
+  }
   const pex = readMagicPexNetlist(run.outputs[MAGIC_PEX_OUT] ?? "", cell, pdk);
   if (!pex) return { report: { ...report, status: "failed", clean: false, summary: `${job.title}: Magic's netlist has no subcircuit for ${cell}.`, fix: "Magic's output, given with this result, says why it extracted nothing; check that the layout's top cell is the one you meant, then run the extraction again." }, pex: null };
   return { report: { ...report, note: `Adopt it as the cell's "Extracted (sign-off)" view to simulate with the foundry's parasitics (${pex.stats.resistors} R, ${pex.stats.capacitors} C).` }, pex };

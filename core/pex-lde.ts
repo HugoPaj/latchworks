@@ -23,6 +23,12 @@ export interface LdeDevice {
   fingers: number;
   /** Fingers in one unbroken diffusion (the BSIM4 multi-finger convention holds). */
   sharedDiffusion: boolean;
+  /**
+   * Separate diffusions the fingers stand in, when each holds the same number of them laid out
+   * alike (a matched modgen's single or paired fingers): the device is then written as that many
+   * parallel copies, each with its own SA, SB and SD. Absent otherwise (one diffusion, or unequal ones).
+   */
+  islands?: number;
   /** Distance from the first finger's gate edge to the diffusion edge on its outer side (µm). */
   sa: number;
   /** From the last finger's gate edge to the diffusion edge on its outer side (µm). */
@@ -192,9 +198,10 @@ function deviceLde(d: ExtractedDevice, active: Box[], polys: (Box & { id: string
       const horizontal = !vertical && p.x1 <= a.x1 && p.x2 >= a.x2 && overlapLen(p.y1, p.y2, a.y1, a.y2) > 0;
       if (!vertical && !horizontal) continue;
       const g: Box = vertical ? { x1: Math.max(p.x1, a.x1), y1: a.y1, x2: Math.min(p.x2, a.x2), y2: a.y2 } : { x1: a.x1, y1: Math.max(p.y1, a.y1), x2: a.x2, y2: Math.min(p.y2, a.y2) };
-      // Inside the device's gate area.
+      // Inside the device's gate area: one of its own fingers (a modgen interleaves others' on the same gate net).
       const gx = (g.x1 + g.x2) / 2, gy = (g.y1 + g.y2) / 2;
       if (gx < d.bbox.x1 || gx > d.bbox.x2 || gy < d.bbox.y1 || gy > d.bbox.y2) continue;
+      if (d.gates && !d.gates.some((b) => gx >= b.x1 && gx <= b.x2 && gy >= b.y1 && gy <= b.y2)) continue;
       // The unbroken diffusion along the current: every active shape across the gate's band, merged.
       const band = active
         .filter((o) => (vertical ? overlapLen(o.y1, o.y2, g.y1, g.y2) > 0 : overlapLen(o.x1, o.x2, g.x1, g.x2) > 0))
@@ -212,6 +219,15 @@ function deviceLde(d: ExtractedDevice, active: Box[], polys: (Box & { id: string
   const sas = fs.map((f) => um(lo(f.g) - f.od[0]));
   const sbs = fs.map((f) => um(f.od[1] - hi(f.g)));
   const shared = fs.every((f) => f.od[0] === fs[0].od[0] && f.od[1] === fs[0].od[1]);
+  // Fingers grouped by their diffusion; alike when every group has the same fingers at the same offsets.
+  const groups: Finger[][] = [];
+  for (const f of fs) {
+    const g = groups.find((x) => x[0].od[0] === f.od[0] && x[0].od[1] === f.od[1]);
+    if (g) g.push(f);
+    else groups.push([f]);
+  }
+  const shape = (g: Finger[]) => g.map((f) => `${lo(f.g) - f.od[0]}:${f.od[1] - hi(f.g)}`).join("|");
+  const alike = groups.length > 1 && groups.every((g) => shape(g) === shape(groups[0]));
   const gaps: number[] = [];
   for (let i = 1; i < fs.length; i++) if (fs[i].od[0] === fs[i - 1].od[0]) gaps.push(um(lo(fs[i].g) - hi(fs[i - 1].g)));
   const sd = gaps.length ? gaps.reduce((a, b) => a + b, 0) / gaps.length : 0;
@@ -230,6 +246,7 @@ function deviceLde(d: ExtractedDevice, active: Box[], polys: (Box & { id: string
     kind: d.kind as "nmos" | "pmos",
     fingers: fs.length,
     sharedDiffusion: shared,
+    ...(alike ? { islands: groups.length } : {}),
     sa: r(sas[0]),
     sb: r(sbs[sbs.length - 1]),
     sd: r(sd),
@@ -335,7 +352,8 @@ function solveSa(target: number, sd: number, l: number, nf: number): number {
  */
 export function ldeValues(dev: Pick<PdkDevice, "spice">, lde: LdeDevice, nf: number = lde.fingers, copies = 1): Record<string, number> {
   const out: Record<string, number> = {};
-  const raw = lde.sharedDiffusion && Math.round(nf) === lde.fingers;
+  // One diffusion with every finger, or copies that are each one of the device's alike diffusions.
+  const raw = lde.sharedDiffusion ? Math.round(nf) === lde.fingers : !!lde.islands && copies === lde.islands && Math.round(nf) * copies === lde.fingers;
   const fit = (eff: number) => Number(solveSa(1 / (eff + 0.5 * lde.l), 0, lde.l, nf).toPrecision(6));
   for (const k of ldeParamsOf(dev)) {
     // The drawn diffusion is the whole device's; an instance split into parallel copies has its share.

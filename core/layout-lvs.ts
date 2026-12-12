@@ -526,7 +526,7 @@ export function runLvs(circuit: Circuit, layout: LayoutCell, env: LayoutEnv): Lv
     }
     if (!closeEnough(s.w, l.w)) diffs.push({ param: "w", a: s.w, b: l.w });
     if (!closeEnough(s.l, l.l)) diffs.push({ param: "l", a: s.l, b: l.l });
-    const splitModgen = SD_KINDS.has(s.kind) && closeEnough(s.w, l.w) && l.fingers === 2 * s.fingers && layout.devices.some((d) => d.id === s.id && d.modgen);
+    const splitModgen = SD_KINDS.has(s.kind) && closeEnough(s.w, l.w) && l.fingers > s.fingers && l.fingers % s.fingers === 0 && layout.devices.some((d) => d.id === s.id && d.modgen);
     if (SD_KINDS.has(s.kind) ? s.fingers !== l.fingers && !splitModgen : s.m !== l.m) diffs.push(SD_KINDS.has(s.kind) ? { param: "fingers", a: s.fingers, b: l.fingers } : { param: "m", a: s.m, b: l.m });
     if (s.kind === "capacitor" && s.fingers !== l.fingers) diffs.push({ param: "fingers", a: s.fingers, b: l.fingers });
     return diffs;

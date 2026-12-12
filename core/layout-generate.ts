@@ -42,6 +42,7 @@ import { findPairs, mosSpec, mosStrip, pairOrder, type DiffusionSplit, type MosS
 import { modgenOrder, mosFolded, mosModgen } from "./layout-modgen.ts";
 import { capArrayOrder, capArrayProblem, capArrayShape, mimArrayUnits } from "./layout-cap-array.ts";
 import { bipolarUnit, capacitorUnit, diffResistorUnit, diodeUnit, wellResistorUnit, junctionDiodeUnit, mimUnit, mosVaractorUnit, pairVaractorUnit, resistorUnit, schottkyUnit, serpentineResistorUnit, slotResistorUnit } from "./layout-passives.ts";
+
 import { foundryUnit } from "./layout-foundry-place.ts";
 import { inductorUnit } from "./layout-inductor.ts";
 import { addSupplyPins, devicesNets, supplyNets } from "./layout-supply-pins.ts";
@@ -51,6 +52,9 @@ import { macroBlockNets, rawSubcktPorts } from "./layout-macro.ts";
 import { optimizePlacement } from "./layout-place.ts";
 import { cutsAcross } from "./layout-via-stack.ts";
 import { netWidthRules } from "./layout-constraints.ts";
+
+/** A slot-contact resistor at least this long (nm) is drawn upright (body along y). */
+const SLOT_UPRIGHT_NM = 20000;
 
 export type Floorplan = "row" | "2d-rows" | "symmetric";
 export type Wiring = "full" | "no-channel" | "devices-only";
@@ -381,7 +385,7 @@ export function buildUnits(circuit: Circuit, env: LayoutEnv, opts: GenerateOptio
     const slot = pdk.layout?.devices?.[dev.id]?.contactSlot;
     const diffBody = pdk.layout?.devices?.[dev.id]?.diffusionBody;
     if (legs && (slot || diffBody)) {
-      notes.push(`${inst.id}: ${dev.label ?? dev.id} is drawn straight: ${slot ? "its heads hold the foundry's slot contacts" : "its body is diffusion"}, and the generator folds poly bodies only. Clear its folds, or split it into resistors in series.`);
+      notes.push(`${inst.id}: ${dev.label ?? dev.id} is drawn straight: ${slot ? "its heads hold the foundry's slot contacts" : "its body is diffusion"}, and the generator folds poly bodies only. Clear its folds, or split it into segments in series (realize with sizing.maxL), which stand side by side.`);
       legs = 0;
     }
     if (legs && lNm / legs <= wNm) {
@@ -395,7 +399,8 @@ export function buildUnits(circuit: Circuit, env: LayoutEnv, opts: GenerateOptio
       if (cellId) list.push(foundryUnit(pdk, rules, k ? `${inst.id}_${k + 1}` : inst.id, inst.id, dev, nets, cellId, m));
       else if (dev.kind === "resistor" && diffBody?.layer === "NWELL") list.push(wellResistorUnit(rules, unitId, dev, nets, wNm, lNm, p, diffBody, devLayout?.tieGap ?? 0));
       else if (dev.kind === "resistor" && diffBody) list.push(diffResistorUnit(rules, unitId, dev, nets, wNm, lNm, p, diffBody, devLayout?.contactGap ?? 0, devLayout?.tieGap ?? 0));
-      else if (dev.kind === "resistor" && slot) list.push(slotResistorUnit(rules, unitId, dev, nets, wNm, lNm, p, slot, devLayout?.tieGap ?? 0));
+      // A long one stands upright, so a resistor split into segments in series packs side by side.
+      else if (dev.kind === "resistor" && slot) list.push(slotResistorUnit(rules, unitId, dev, nets, wNm, lNm, p, slot, devLayout?.tieGap ?? 0, lNm >= SLOT_UPRIGHT_NM));
       else if (dev.kind === "resistor" && legs) list.push(serpentineResistorUnit(rules, unitId, dev, nets, wNm, lNm, p, legs, devLayout?.contactGap ?? 0, devLayout?.tieGap ?? 0));
       else if (dev.kind === "resistor") list.push(resistorUnit(rules, unitId, dev, nets, wNm, lNm, p, devLayout?.contactGap ?? 0, devLayout?.tieGap ?? 0));
       else if (dev.kind === "capacitor") {
@@ -445,7 +450,10 @@ export function buildUnits(circuit: Circuit, env: LayoutEnv, opts: GenerateOptio
       const devs = lists.map((l) => l[0].devices[0]);
       const pdev = pdk.devices.find((d) => d.id === devs[0].device);
       const rec = pdk.layout?.devices?.[devs[0].device]?.mim;
-      const why = pdev ? capArrayProblem(devs, !!rec, pinOfRole(pdev, "plus") ?? "plus") : "the device is not in the package";
+      const kind = devs[0].kind;
+      const why = kind !== "capacitor"
+        ? `a 2D common-centroid array is drawn for MOS transistors (a modgen) and MIM capacitors only, not for ${kind === "npn" || kind === "pnp" ? "bipolar transistors (foundry cells)" : `${kind}s`}`
+        : pdev ? capArrayProblem(devs, !!rec, pinOfRole(pdev, "plus") ?? "plus") : "the device is not in the package";
       if (!why && pdev && rec) {
         const counts = lists.map((l) => l.length);
         const shape = capArrayShape(counts.reduce((a, b) => a + b, 0));
@@ -459,7 +467,7 @@ export function buildUnits(circuit: Circuit, env: LayoutEnv, opts: GenerateOptio
         for (const id of grp.devices.slice(1)) passive.set(id, []);
         continue;
       }
-      notes.push(`${grp.id}: ${why}; it is matched in one row (1D common centroid) instead.`);
+      notes.push(`${grp.id}: ${why}; it is matched in one row (1D common centroid) instead.${kind === "npn" || kind === "pnp" ? " For the 3 × 3 array of a bandgap, move the units into place after generating and route them from the ratsnest." : ""}`);
     }
     const order = modgenOrder(lists.map((l) => l.length), grp.pattern === "interdigitated" ? "interdigitated" : "common-centroid", false);
     const next = lists.map(() => 0);

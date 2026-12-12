@@ -341,7 +341,7 @@ export function evalWaveExpr(
     if (t.kind === "id") {
       const lower = t.text.toLowerCase();
       if (peek()?.kind === "lp") {
-        if (!WAVE_FUNCS.has(lower)) throw new Error(`Unknown function "${t.text}"`);
+        if (!WAVE_FUNCS.has(lower)) throw new Error(`Unknown function "${t.text}". Functions: ${[...WAVE_FUNCS].join(", ")}.`);
         i++;
         const args: Val[] = [];
         if (peek()?.kind !== "rp") {

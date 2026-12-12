@@ -45,7 +45,9 @@ Make risky changes in an experiment (below), not on the live design.
    `mismatch` (matching, at the selected corner) or `process`; `list_pdks` lists the modes a
    PDK offers (`monteCarloModes`). Check the OP table. Every amplifying device should be `sat`, and nothing
    should sit in `triode` or `off` by accident. Pass `testbench` to `run_sim` when a cell
-   defines multiple testbenches. Ask for `signals` to get numbers back, and use custom
+   defines multiple testbenches; `set_analyses` and `set_specs` with a new `testbench` name
+   add one (a copy of the analyses, no specs) and edit it without changing which one later
+   calls use. A source is named as drawn: `"vdd"` or `"core"` for the supply. Ask for `signals` to get numbers back, and use custom
    `measures` (`"tran: tr = rise(out, 0.1, 0.9)"`) for one-off questions. A sweep or
    Monte Carlo run gives each spec's worst value with its `run`, and `perRun` the values
    of every run; `op` comes from the first run (`opRun`).
@@ -164,6 +166,11 @@ Make risky changes in an experiment (below), not on the live design.
   `add_device` with `value` (`"device":"resistor"`/`"capacitor"` picks the package's fit, or
   name one), or `realize` an ideal `res`/`cap` once the design works. The result's `sized`
   gives the params and the achieved value; `get_pdk_devices` shows each one's `density`.
+  `realize` on a package resistor or capacitor sizes it again (`value`, `device`, or
+  `sizing: {maxL: 50}` to split a long resistor into segments in series, which the layout
+  stands side by side). `M` is milli, as in SPICE: write `2Meg` for 2 MΩ.
+- `set_params` with `device` swaps a device for another of the same kind and pins (a low-Vt
+  for a standard PMOS), keeping its nets and the sizes the new one takes.
 - `set_view` adds a view to the patched cell (a SPICE, extracted or Verilog text, or with
   `macro` a hardened macro's XSPICE model); a cell with no schematic netlists its view.
   `remove_view` drops one. A pin's direction is `set_params` with `dir`.

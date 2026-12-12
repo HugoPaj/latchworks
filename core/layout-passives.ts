@@ -74,8 +74,10 @@ export function resistorUnit(rules: DrcRules, id: string, dev: PdkDevice, nets: 
  * body along x, each head the body's width and one slot (plus its enclosure) long, the slots
  * running from the body's end outward. Metal 1 covers each head and reaches `enclosure` over the
  * body; a grid of vias 1 on it carries the head up to metal 2, where the riser starts.
+ * `upright` turns the body along y (a long one, so segments in series stand side by side): the
+ * plus head at the bottom, its riser beside the body on metal 2.
  */
-export function slotResistorUnit(rules: DrcRules, id: string, dev: PdkDevice, nets: Record<string, string>, wNm: number, lNm: number, p: Record<string, number>, rec: NonNullable<PdkDeviceLayout["contactSlot"]>, tieGap = 0): Unit {
+export function slotResistorUnit(rules: DrcRules, id: string, dev: PdkDevice, nets: Record<string, string>, wNm: number, lNm: number, p: Record<string, number>, rec: NonNullable<PdkDeviceLayout["contactSlot"]>, tieGap = 0, upright = false): Unit {
   const g = new Builder(rules, id);
   const lam = rules.lambda;
   const grid = rules.grid && rules.grid > 0 ? rules.grid : 5;
@@ -101,6 +103,7 @@ export function slotResistorUnit(rules: DrcRules, id: string, dev: PdkDevice, ne
     const start = snapGrid((lo + hi - (k - 1) * v1Pitch - v1) / 2, grid);
     return Array.from({ length: k }, (_, i) => start + i * v1Pitch);
   };
+  const heads: { net: string; pin: string; strap: LayoutRect }[] = [];
   for (const [x1, x2, net, pin] of [[0, hl, nets[plus], plus], [hl + L, 2 * hl + L, nets[minus], minus]] as const) {
     // Slot cuts are pushed as drawn: the builder would cut them to the square contact size.
     const sx = x1 === 0 ? hl - rec.length : hl + L;
@@ -108,10 +111,23 @@ export function slotResistorUnit(rules: DrcRules, id: string, dev: PdkDevice, ne
     g.r("MET1", x1 === 0 ? 0 : x1 - enc, 0, x1 === 0 ? x2 + enc : x2, w, net, "strap");
     const vx = fit(x1, x2, m2End), vy = fit(0, w, m2End);
     for (const x of vx) for (const y of vy) g.r("VIA1", x, y, x + v1, y + v1, net, "via");
-    const strap = g.r("MET2", vx[0] - m2End, vy[0] - m2End, vx[vx.length - 1] + v1 + m2End, vy[vy.length - 1] + v1 + m2End, net, "via");
-    g.column(net, snapGrid((strap.x1 + strap.x2) / 2 - 2 * lam, grid), strap.y1, [{ device: id, pin }]);
+    heads.push({ net, pin, strap: g.r("MET2", vx[0] - m2End, vy[0] - m2End, vx[vx.length - 1] + v1 + m2End, vy[vy.length - 1] + v1 + m2End, net, "via") });
   }
-  if (sub) substrateTap(g, 2 * hl + L + Math.max(6 * lam, ceil5(tieGap)), snap(w / 2) - 2 * lam, nets[sub], id, sub);
+  const colAt = (b: LayoutRect) => snapGrid((b.x1 + b.x2) / 2 - 2 * lam, grid);
+  if (!upright) {
+    for (const h of heads) g.column(h.net, colAt(h.strap), h.strap.y1, [{ device: id, pin: h.pin }]);
+    if (sub) substrateTap(g, 2 * hl + L + Math.max(6 * lam, ceil5(tieGap)), snap(w / 2) - 2 * lam, nets[sub], id, sub);
+  } else {
+    // Everything drawn so far, turned about the diagonal (x <-> y): the body runs up.
+    for (const sh of g.shapes) [sh.x1, sh.y1, sh.x2, sh.y2] = [sh.y1, sh.x1, sh.y2, sh.x2];
+    const [bot, top] = heads;
+    g.column(top.net, colAt(top.strap), top.strap.y1, [{ device: id, pin: top.pin }]);
+    // The bottom head's riser runs up beside the body, a metal-2 spacing clear of the top head's strap.
+    const cx = ceilGrid(Math.max(w, top.strap.x2) + Math.max(3 * lam, rules.minSpacing.MET2 ?? 0), grid);
+    g.r("MET2", bot.strap.x1, bot.strap.y1, cx + 4 * lam, bot.strap.y2, bot.net, "via");
+    g.column(bot.net, cx, bot.strap.y1, [{ device: id, pin: bot.pin }]);
+    if (sub) substrateTap(g, cx + 4 * lam + Math.max(6 * lam, ceil5(tieGap)), bot.strap.y1, nets[sub], id, sub);
+  }
   const u = g.finish([]);
   u.devices = [{ id, kind: "resistor", device: dev.id, w: w / 1000, l: L / 1000, fingers: 1, m: p.m ?? 1, nets, bbox: bboxOf(u.shapes) }];
   return u;
@@ -340,7 +356,9 @@ export function mimUnit(rules: DrcRules, id: string, dev: PdkDevice, nets: Recor
   // The bottom plate's way down, from its tab on the left.
   stack(bx, sy, B, nets[minus]);
   g.column(nets[minus], bx - 2 * lam, sy - 2 * lam, [{ device: id, pin: minus }]);
-  const u = g.finish([]);
+  // The access edge keeps the device's clearance above the plates: the channel's tracks and
+  // bridges on the bottom plate's metal stay that far from it (a foundry rule on unrelated metal).
+  const u = g.finish([], Math.max(4 * lam, ceilGrid(rec.clearance, grid)));
   u.devices = [{ id, kind: "capacitor", device: dev.id, w: W / 1000, l: H / 1000, fingers: 1, m: p.m ?? 1, nets, bbox: bboxOf(u.shapes) }];
   return u;
 }

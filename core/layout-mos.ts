@@ -214,7 +214,7 @@ export function mosStrip(rules: DrcRules, specs: MosSpec[], order: number[], opt
   const source = first.s;
   const drains: string[] = [];
   for (const sp of specs) if (sp.d !== sp.s && !drains.includes(sp.d)) drains.push(sp.d);
-  if (gates.length > 2 || drains.length > 2) throw new Error("A MOS strip holds at most two gate nets and two drain nets");
+  if (gates.length > 2) throw new Error("A MOS strip holds at most two gate nets");
   // RF: a gate bar with contacts at both ends of the fingers, tied by a metal-2 strap on the
   // left (one gate net and one drain net: the bottom side is free for it).
   const dbl = !!opts.doubleGate && gates.length === 1 && drains.length <= 1;
@@ -227,11 +227,17 @@ export function mosStrip(rules: DrcRules, specs: MosSpec[], order: number[], opt
   type Island = { regions: string[]; fingers: number[]; dummy?: boolean };
   const islands: Island[] = [];
   let cur: Island | null = null;
+  // A matched group of several devices: every island holds the same number of fingers (two when
+  // every run of one device's fingers is even, else one), so each device's fingers stand at the
+  // same distances from a diffusion edge (the same stress, SA/SB) and none is offset by it.
+  const runs: number[] = [];
+  order.forEach((i, k) => (k > 0 && order[k - 1] === i ? runs[runs.length - 1]++ : runs.push(1)));
+  const perIsland = opts.gateOrder && !opts.split && specs.length > 1 ? (runs.every((r) => r % 2 === 0) ? 2 : 1) : Infinity;
   order.forEach((i, k) => {
     const sp = specs[i];
     const last = cur?.regions[cur.regions.length - 1];
     const sameDev = k > 0 && order[k - 1] === i;
-    if (!cur || opts.split === "fingers" || (opts.gateOrder || opts.split === "devices" ? !sameDev : last !== sp.s && last !== sp.d)) {
+    if (!cur || opts.split === "fingers" || cur.fingers.length >= perIsland || (opts.gateOrder || opts.split === "devices" ? !sameDev : last !== sp.s && last !== sp.d)) {
       // Look ahead: start the island on the terminal the next finger cannot share, so they share
       // the other. A matched group (a modgen, `gateOrder`) only shares diffusion within runs of
       // the same device, keeping diffusion breaks symmetric around the center; `split` breaks it
@@ -248,12 +254,13 @@ export function mosStrip(rules: DrcRules, specs: MosSpec[], order: number[], opt
   // Dummy fingers (-1) at both ends: on the end region's diffusion when it is the bulk, else on an island of their own.
   if (dummies) {
     const a = islands[0];
-    if (a.regions[0] === bulk && !opts.split) {
+    // Not in a matched group's alike islands: a dummy sharing the end one would set it apart.
+    if (a.regions[0] === bulk && !opts.split && perIsland === Infinity) {
       a.regions.unshift(bulk);
       a.fingers.unshift(-1);
     } else islands.unshift({ regions: [bulk, bulk], fingers: [-1], dummy: true });
     const b = islands[islands.length - 1];
-    if (!b.dummy && !opts.split && b.regions[b.regions.length - 1] === bulk) {
+    if (!b.dummy && !opts.split && perIsland === Infinity && b.regions[b.regions.length - 1] === bulk) {
       b.regions.push(bulk);
       b.fingers.push(-1);
     } else islands.push({ regions: [bulk, bulk], fingers: [-1], dummy: true });
@@ -298,10 +305,12 @@ export function mosStrip(rules: DrcRules, specs: MosSpec[], order: number[], opt
   const gapTop = dummies ? Math.max(gap, 7 * lam + polySpace) : gap;
   const bar0 = { y1: yTop + gapTop, y2: yTop + gapTop + 4 * lam };
   const bar1 = { y1: yBot - gap - 4 * lam, y2: yBot - gap };
-  // Drain buses: one drain runs across the diffusion; two run above and below it, so the
-  // diffusion keeps its drawn width (no widened source/drain beside a gate).
-  const busY = drains.length > 1 ? [yTop + 3 * lam, yBot - 3 * lam] : [snap((yBot + yTop) / 2)];
-  const railY2 = Math.min((gates.length > 1 || dbl ? bar1.y1 : yBot) - 3 * lam, drains.length > 1 ? busY[1] - 5 * lam : Infinity);
+  // Drain buses: one drain runs across the diffusion; more run above and below it in turn (even
+  // ones above, odd ones below, each further out by a metal-2 pitch), so the diffusion keeps its
+  // drawn width (no widened source/drain beside a gate). A mirror with four outputs has four.
+  const busPitch = ceil5(4 * lam + Math.max(3 * lam, rules.minSpacing.MET2 ?? 0));
+  const busY = drains.length > 1 ? drains.map((_, k) => (k % 2 === 0 ? yTop + 3 * lam + (k / 2) * busPitch : yBot - 3 * lam - ((k - 1) / 2) * busPitch)) : [snap((yBot + yTop) / 2)];
+  const railY2 = Math.min((gates.length > 1 || dbl ? bar1.y1 : yBot) - 3 * lam, drains.length > 1 ? Math.min(...busY) - 5 * lam : Infinity);
   const railY1 = railY2 - 4 * lam;
 
   // S/D regions: pads, contacts, straps, bus vias
@@ -335,7 +344,8 @@ export function mosStrip(rules: DrcRules, specs: MosSpec[], order: number[], opt
     }
     const k = r.dummy ? -1 : drains.indexOf(r.net);
     const two = !isSource && drains.length > 1;
-    g.r("MET1", mid - 2 * lam, isSource ? railY1 : two && k === 1 ? busY[1] - 2 * lam : yBot, mid + 2 * lam, two && k === 0 ? busY[0] + 2 * lam : yTop, r.net, "strap", dev);
+    const above = two && k >= 0 && k % 2 === 0, below = two && k % 2 === 1;
+    g.r("MET1", mid - 2 * lam, isSource ? railY1 : below ? busY[k] - 2 * lam : yBot, mid + 2 * lam, above ? busY[k] + 2 * lam : yTop, r.net, "strap", dev);
     if (!isSource && k >= 0) {
       g.r("VIA1", mid - lam, busY[k] - lam, mid + lam, busY[k] + lam, r.net, "via", dev);
     }
@@ -376,12 +386,13 @@ export function mosStrip(rules: DrcRules, specs: MosSpec[], order: number[], opt
   }
   g.column(gates[0], g0x, bar0.y1, pinsFor(gates[0], "g"));
   let lx = g0x;
-  // drain 1 (second drain net) leaves on the left
-  if (drains.length > 1) {
+  // The drains below the diffusion (odd ones) leave on the left, the lowest bus furthest out, so
+  // no bus crosses another's riser (each riser starts at its bus and runs up).
+  for (let k = 1; k < drains.length; k += 2) {
     lx -= 8 * lam;
-    const straps = real.filter((r) => r.net === drains[1]);
-    g.r("MET2", lx, busY[1] - 2 * lam, Math.max(...straps.map((r) => (r.x1 + r.x2) / 2 + 2 * lam)), busY[1] + 2 * lam, drains[1], "bus");
-    g.column(drains[1], lx, busY[1] - 2 * lam, pinsFor(drains[1], "d"));
+    const straps = real.filter((r) => r.net === drains[k]);
+    g.r("MET2", lx, busY[k] - 2 * lam, Math.max(...straps.map((r) => (r.x1 + r.x2) / 2 + 2 * lam)), busY[k] + 2 * lam, drains[k], "bus");
+    g.column(drains[k], lx, busY[k] - 2 * lam, pinsFor(drains[k], "d"));
   }
   // source: metal-1 rail below, riser on the far left
   lx -= 8 * lam;
@@ -413,10 +424,12 @@ export function mosStrip(rules: DrcRules, specs: MosSpec[], order: number[], opt
 
   // right side
   let rx = right;
-  if (drains.length > 0) {
-    const straps = real.filter((r) => r.net === drains[0]);
-    g.r("MET2", Math.min(...straps.map((r) => (r.x1 + r.x2) / 2 - 2 * lam)), busY[0] - 2 * lam, rx + 4 * lam, busY[0] + 2 * lam, drains[0], "bus");
-    g.column(drains[0], rx, busY[0] - 2 * lam, pinsFor(drains[0], "d"));
+  // The drains above (even ones) leave on the right, the highest bus innermost, so a lower bus's
+  // riser stands clear of the shorter buses above it.
+  for (let k = drains.length ? (drains.length - 1) & ~1 : -1; k >= 0; k -= 2) {
+    const straps = real.filter((r) => r.net === drains[k]);
+    g.r("MET2", Math.min(...straps.map((r) => (r.x1 + r.x2) / 2 - 2 * lam)), busY[k] - 2 * lam, rx + 4 * lam, busY[k] + 2 * lam, drains[k], "bus");
+    g.column(drains[k], rx, busY[k] - 2 * lam, pinsFor(drains[k], "d"));
     rx += 8 * lam;
   }
   if (gates.length > 1) {

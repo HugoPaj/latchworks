@@ -71,6 +71,7 @@ export {
   readSignoffRun,
 } from "./signoff-read.ts";
 export {
+  MAGIC_PEX_CAP_OUT,
   MAGIC_PEX_OUT,
   SIGNOFF_PEX_VIEW,
   buildMagicPexJob,

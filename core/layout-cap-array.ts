@@ -215,7 +215,8 @@ export function mimArrayUnits(rules: DrcRules, dev: PdkDevice, rec: NonNullable<
     pushViaStack(added, sx, ys0, T, "MET2", top, rules, gridNm);
     for (const s of added) g.shapes.push({ ...s, device: first });
     g.column(top, sx - 2 * lam, ys0 - 2 * lam, rowsUsed.map(({ i }) => ({ device: byMember.get(i)!.id, pin: plus })));
-    out.push(g.finish(devices));
+    // The access edge keeps the device's clearance above the plates (see mimUnit).
+    out.push(g.finish(devices, Math.max(4 * lam, ceilGrid(rec.clearance, gridNm))));
   }
   return out;
 }

@@ -10,10 +10,20 @@ import { computeRatsnest, runDrc } from "../core/layout.ts";
 import { isBundledPdk, listPdkIds } from "../core/pdk-node.ts";
 import { MONTE_CARLO_MODES, monteCarloMode, monteCarloModes, type MonteCarloMode } from "../core/pdk.ts";
 import { SIMULATOR_ENGINES } from "../core/simulators.ts";
-import { defaultAc, defaultDc, defaultHb, defaultMc, defaultNoise, defaultPz, defaultSp, defaultStb, defaultTranNoise, defaultPnoise, defaultLoadPull, enabledAnalyses } from "../core/model/analyses.ts";
+import { defaultAc, defaultDc, defaultHb, defaultMc, defaultNoise, defaultPz, defaultSp, defaultStb, defaultTranNoise, defaultPnoise, defaultLoadPull, enabledAnalyses, inputChoices, resolveSourceChoice, sourceChoices } from "../core/model/analyses.ts";
 import { STARTER_TEMPLATES } from "../core/model/templates.ts";
-import { uid, type Measurement, type SimSettings, type SpecMatrix } from "../core/model/types.ts";
-import { type ToolDef, defTool, ToolError, pdkOf, num, optNum, target, cellArg, runtimeOf, replaceCell, presence } from "./mcp-core.ts";
+import { uid, type Cell, type Measurement, type SimSettings, type SpecMatrix } from "../core/model/types.ts";
+import { activeTestbench, listTestbenches, switchTestbench } from "../app/src/model/testbenches.ts";
+import { type ToolDef, defTool, ToolError, pdkOf, num, optNum, target, cellArg, cellOnTestbench, runtimeOf, replaceCell, presence } from "./mcp-core.ts";
+
+/** `edited` back on the testbench `base` was working on: editing a named testbench does not change which one later calls use. */
+const keepActive = (edited: Cell, base: Cell) => (activeTestbench(edited) === activeTestbench(base) ? edited : switchTestbench(edited, activeTestbench(base)));
+
+/** The testbench a reply is about, when the cell has more than one. */
+const testbenchInfo = (cell: Cell) => {
+  const all = listTestbenches(cell);
+  return all.length > 1 ? { testbench: activeTestbench(cell), testbenches: all.map((x) => x.name) } : {};
+};
 
 export const schematicTools: ToolDef[] = [
   defTool("list_pdks", () => {
@@ -161,7 +171,8 @@ export const schematicTools: ToolDef[] = [
   }),
   defTool("set_analyses", (server, a) => {
     const t = target(server, a);
-    const cell = cellArg(t.project, a.cell);
+    const base = cellArg(t.project, a.cell);
+    const cell = cellOnTestbench(base, a.testbench, true);
     const sim: SimSettings = structuredClone(cell.sim);
     const vdd = t.pdk.supplies[t.pdk.defaultSupply].nominal;
     const firstSource = cell.parts.find((p) => p.kind === "vsource")?.name ?? "V1";
@@ -230,17 +241,28 @@ export const schematicTools: ToolDef[] = [
       sim.engine = a.engine;
     }
     if (a.temp !== undefined) sim.temperature = num(a.temp, "temp");
-    let project = replaceCell(t.project, { ...cell, sim });
+    // A source named as the drawing shows it: the supply by its net ("vdd") or label ("CORE supply").
+    const named = (choices: ReturnType<typeof sourceChoices>, raw: string | undefined) => (raw && raw !== "temp" ? (resolveSourceChoice(choices, t.pdk, raw) ?? raw) : raw);
+    const sources = sourceChoices(cell, t.pdk), inputs = inputChoices(cell, t.pdk);
+    if (sim.dc) {
+      sim.dc.source = named(sources, sim.dc.source)!;
+      if (sim.dc.second) sim.dc.second.source = named(sources, sim.dc.second.source)!;
+    }
+    if (sim.ac) sim.ac.input = named(inputs, sim.ac.input)!;
+    if (sim.noise) sim.noise.input = named(inputs, sim.noise.input)!;
+    if (sim.tranNoise) sim.tranNoise.source = named(sources, sim.tranNoise.source)!;
+    let project = replaceCell(t.project, keepActive({ ...cell, sim }, base));
     if (a.corner !== undefined) {
       if (!t.pdk.simulator.ngspice.corners[a.corner]) throw new ToolError(`No corner "${a.corner}". Corners: ${Object.keys(t.pdk.simulator.ngspice.corners).join(", ")}.`);
       project = { ...project, corner: a.corner };
     }
     t.save(project);
-    return { json: { cell: cell.name, enabled: enabledAnalyses(sim), corner: project.corner, engine: sim.engine ?? "ngspice", sim } };
+    return { json: { cell: cell.name, ...testbenchInfo(cell), enabled: enabledAnalyses(sim), corner: project.corner, engine: sim.engine ?? "ngspice", sim } };
   }),
   defTool("set_specs", (server, a) => {
     const t = target(server, a);
-    const cell = cellArg(t.project, a.cell);
+    const base = cellArg(t.project, a.cell);
+    const cell = cellOnTestbench(base, a.testbench, true);
     const specs = structuredClone(cell.specs ?? { measurements: [], matrix: {} });
     const lower = (s: string) => s.trim().toLowerCase();
     for (const name of (a.remove ?? []) as string[]) specs.measurements = specs.measurements.filter((m) => lower(m.name) !== lower(name));
@@ -263,7 +285,7 @@ export const schematicTools: ToolDef[] = [
       }
     }
     if (a.matrix && typeof a.matrix === "object") specs.matrix = { ...specs.matrix, ...(a.matrix as SpecMatrix) };
-    t.save(replaceCell(t.project, { ...cell, specs }));
-    return { json: { cell: cell.name, specs: specs.measurements.map((m) => ({ name: m.name, analysis: m.analysis, kind: m.kind, ...(m.signal ? { signal: m.signal } : {}), ...(m.reference ? { reference: m.reference } : {}), ...(m.at !== undefined ? { at: m.at } : {}), ...(m.from !== undefined ? { from: m.from } : {}), ...(m.to !== undefined ? { to: m.to } : {}), ...(m.expr ? { expr: m.expr } : {}), ...(m.min !== undefined ? { min: m.min } : {}), ...(m.max !== undefined ? { max: m.max } : {}) })), matrix: specs.matrix } };
+    t.save(replaceCell(t.project, keepActive({ ...cell, specs }, base)));
+    return { json: { cell: cell.name, ...testbenchInfo(cell), specs: specs.measurements.map((m) => ({ name: m.name, analysis: m.analysis, kind: m.kind, ...(m.signal ? { signal: m.signal } : {}), ...(m.reference ? { reference: m.reference } : {}), ...(m.at !== undefined ? { at: m.at } : {}), ...(m.from !== undefined ? { from: m.from } : {}), ...(m.to !== undefined ? { to: m.to } : {}), ...(m.expr ? { expr: m.expr } : {}), ...(m.min !== undefined ? { min: m.min } : {}), ...(m.max !== undefined ? { max: m.max } : {}) })), matrix: specs.matrix } };
   }),
 ];

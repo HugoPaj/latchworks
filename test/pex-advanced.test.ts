@@ -18,7 +18,7 @@ import { edgeFringe, overlapCapacitance, overlapDensity, overWells, sidewallCoup
 import { computeFastNetParasitics, couplingKey, updateFastNetParasitics } from "../core/pex-budget.ts";
 import { comparePrePostCorners } from "../core/pex-corners.ts";
 import { foundryCellLayout } from "../core/foundry-cells.ts";
-import { buildMagicPexJob, magicPexAvailable, magicPexUnextracted, MAGIC_PEX_OUT, readMagicPexNetlist, readMagicPexRun, readSignoffRun, SIGNOFF_PEX_VIEW, signoffChecks } from "../core/signoff.ts";
+import { buildMagicPexJob, magicPexAvailable, magicPexUnextracted, MAGIC_PEX_CAP_OUT, MAGIC_PEX_OUT, readMagicPexNetlist, readMagicPexRun, readSignoffRun, SIGNOFF_PEX_VIEW, signoffChecks } from "../core/signoff.ts";
 import { toCircuit } from "../core/model/circuit.ts";
 import { provideStandIns } from "./fixtures/foundry-standin.ts";
 import { applyViewConfig, blockViewRows, describeViewConfig, SIGNOFF_PEX_VIEW_ID } from "../core/model/view-config.ts";
@@ -573,8 +573,9 @@ test("the Magic extraction job runs the package's start-up file and keeps every 
     }
     const job = buildMagicPexJob({ pdk, layout });
     assert.equal(job.check, "pex-magic");
-    assert.deepEqual(job.outputs, [MAGIC_PEX_OUT]);
-    assert.deepEqual(job.steps.map((s) => s.tool), ["magic"]);
+    assert.deepEqual(job.outputs, [MAGIC_PEX_OUT, MAGIC_PEX_CAP_OUT]);
+    // Capacitance first, then with wire resistance (Magic's resistance pass can crash on its own).
+    assert.deepEqual(job.steps.map((s) => s.tool), ["magic", "magic"]);
     assert.deepEqual(job.steps[0].args.slice(0, 4), ["-dnull", "-noconsole", "-rcfile", `{tech}/${pdk.layout!.signoff!.magic!.file}`]);
     const script = job.files.find((f) => f.name === "pex.tcl")!.text!;
     for (const line of ["extract all", "ext2spice lvs", "ext2spice cthresh 0", "ext2spice rthresh 0", `ext2spice -o ${MAGIC_PEX_OUT}`]) assert.ok(script.includes(line), line);
@@ -619,7 +620,8 @@ test("Magic's netlist is read back as a subcircuit to simulate, renamed, with it
   // Read through the run: ran, a summary with the counts, and the view to adopt.
   const { layout } = inverter(pdk);
   const job = buildMagicPexJob({ pdk, layout });
-  const ok = readMagicPexRun(job, { steps: [{ tool: "magic", code: 0, stdout: "", stderr: "" }], outputs: { [MAGIC_PEX_OUT]: MAGIC_NETLIST } }, pdk, "inverter");
+  const ran = { tool: "magic", code: 0, stdout: "", stderr: "" };
+  const ok = readMagicPexRun(job, { steps: [ran, ran], outputs: { [MAGIC_PEX_OUT]: MAGIC_NETLIST, [MAGIC_PEX_CAP_OUT]: MAGIC_NETLIST } }, pdk, "inverter");
   assert.equal(ok.report.status, "ran");
   assert.match(ok.report.summary, /2 devices, 1 resistors, 4 capacitors \(2 coupling\)/);
   assert.match(ok.report.note!, /Extracted \(sign-off\)/);
@@ -630,7 +632,7 @@ test("Magic's netlist is read back as a subcircuit to simulate, renamed, with it
   assert.equal(missing.report.status, "missing");
   assert.equal(missing.pex, null);
   assert.ok(missing.report.fix);
-  const empty = readSignoffRun(job, { steps: [{ tool: "magic", code: 0, stdout: "", stderr: "" }], outputs: { [MAGIC_PEX_OUT]: "" } });
+  const empty = readSignoffRun(job, { steps: [ran, ran], outputs: { [MAGIC_PEX_OUT]: "" } });
   assert.equal(empty.status, "failed");
   assert.match(empty.summary, /wrote no extracted netlist/);
 });

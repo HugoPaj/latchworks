@@ -454,13 +454,19 @@ export function postLayout(cell: Cell, env: Env, opts: { pex?: PexKind; runJob?:
   const where = from === "generated" ? "a generated layout (the cell has none saved)" : from === "saved" ? "the saved layout" : "the core of the saved layout (in its harness)";
   if (opts.pex === "magic") {
     const job = buildMagicPexJob({ pdk, layout });
-    const { report, pex } = readMagicPexRun(job, (opts.runJob ?? runSignoffJob)(job, { techDir: techDir(pdk) }), pdk, signoffCellName(layout));
-    if (!pex) throw Object.assign(new Error(`${report.summary} ${report.fix ?? ""}`.trim()), report.status === "missing" ? { install: true } : {});
+    const run = (opts.runJob ?? runSignoffJob)(job, { techDir: techDir(pdk) });
+    const { report, pex } = readMagicPexRun(job, run, pdk, signoffCellName(layout));
+    if (!pex) {
+      // The fix points at the tool's output: give its last lines with the message.
+      const step = run.steps.find((x) => x.code !== 0) ?? run.steps[run.steps.length - 1];
+      const tail = step ? `${step.stdout}\n${step.stderr}`.trim().split("\n").slice(-8).join("\n") : "";
+      throw Object.assign(new Error(`${report.summary} ${report.fix ?? ""}`.trim() + (tail && report.status !== "missing" ? `\nMagic's last output:\n${tail}` : "")), report.status === "missing" ? { install: true } : {});
+    }
     const stb = circuit.analyses.some((x) => x.type === "stb");
     return {
       layout,
       transform: (c) => backAnnotate(c, pex),
-      summary: { layout: from, extraction: "magic", loopBreaks: [], text: `Magic's extraction of ${where} (${pex.stats.resistors} R, ${pex.stats.capacitors} C)${stb ? "; Magic's netlist has a loop probe's two nets as one wire, so the loop-gain analysis is left out (run it with --pex builtin)" : ""}` },
+      summary: { layout: from, extraction: "magic", loopBreaks: [], text: `Magic's extraction of ${where} (${pex.stats.resistors} R, ${pex.stats.capacitors} C)${report.note?.startsWith("Magic's resistance extraction crashed") ? "; Magic's resistance extraction crashed on this layout, so it has the wiring capacitance only" : ""}${stb ? "; Magic's netlist has a loop probe's two nets as one wire, so the loop-gain analysis is left out (run it with --pex builtin)" : ""}` },
     };
   }
   const pex = extractParasiticSubckt(circuit, layout, { pdk }, { ports: backAnnotatePorts(circuit) });

@@ -515,7 +515,8 @@ Verilog black box, info.yaml and docs from the package's templates) and lists, b
 what the shuttle's precheck would reject (`harnessSubmissionProblems`, which the precheck's
 `harness` item and `buildTapeoutBundle` use). `cli export --format tapeout --unpack` and MCP
 `build_tapeout_bundle` write those files; a harnessed layout goes to its harness's shuttle by
-default. `tools/tt-precheck.ts` installs Tiny Tapeout's own precheck at a pinned commit with its
+default, and the bundle's LEF takes each pin's direction and the supplies from the frame (Caravel's
+`gpio_analog` pins are INOUT). `tools/tt-precheck.ts` installs Tiny Tapeout's own precheck at a pinned commit with its
 pinned PDKs (`setup`, into `<cache>/tt-precheck`, `LATCHWORKS_TT_PRECHECK` moves it) and runs it
 on a submission folder as Tiny Tapeout's action stages it (`run <folder> --pdk <id>`; Magic and
 KLayout from PATH, `LATCHWORKS_TT_PRECHECK_PATH` prepends a folder); a failed run keeps the
@@ -582,12 +583,16 @@ other device on its lowest metal inside each copy it was merged from (`deviceAnc
 `ExtractedDevice.parts`), and poly no terminal lands on (a resistor's head) is left to the device. Each extracted transistor gets its drawn layout-dependent values
 (`core/pex-lde.ts`): SA/SB/SD, the well proximity, and AD/AS/PD/PS from the drawn diffusion (a
 region shared with another transistor counts half to each), written only where the device's
-template passes them;
+template passes them; a device whose fingers stand in several alike diffusion islands (a modgen's)
+is written as that many copies (`m`) with the islands' own SA/SB (`LdeDevice.islands`);
 `test/back-annotation-engine.test.ts` shows the delay growing through ngspice,
 `test/post-layout-engine.test.ts` runs `cli sim --post-layout` (`postLayout` in `tools/cli.ts`: the
 cell's saved layout, the core of one in a harness, else a generated one; `--pex magic` simulates the
 package's Magic extraction, `core/signoff-pex.ts`, which refuses a layout with a device cell Magic
-leaves a terminal of open, `magicPexUnextracted`) with the Miller op-amp's loop gain after layout, and
+leaves a terminal of open, `magicPexUnextracted`; the job extracts capacitance only first
+(`MAGIC_PEX_CAP_OUT`), then with wire resistance, and `readMagicPexRun` adopts the first netlist,
+saying it has no wire resistance, when Magic's resistance pass crashes, as Magic 8.3.709 does on a
+layout with a foundry bipolar beside resistors and a MIM capacitor) with the Miller op-amp's loop gain after layout, and
 `app/test/parasitics.e2e.ts` drives it, the wire properties, the IR-drop table and the OASIS
 export in the UI.
 
@@ -613,7 +618,11 @@ body taps / Route open nets; MCP `patch_layout` ops `add_tap` and `add_body_taps
 
 MOS strips (`mosStrip` in `core/layout-mos.ts`): a finger starts its island on the terminal the
 next finger cannot share (a series stack shares its middle diffusion), except in a modgen
-(`gateOrder`), where sharing one side only would move a centroid. `split` (the generator's
+(`gateOrder`), where sharing one side only would move a centroid; there every island of a group
+of several devices holds the same number of fingers (two when every run is even, else one), so
+each device's fingers see the same stress, and the dummies stand on islands of their own. A strip
+takes any number of drain nets: one bus across the diffusion, or buses above and below it in turn,
+the odd ones leaving left and the even ones right (a mirror with four outputs). `split` (the generator's
 `diffusion: "per-device" | "per-finger"`) breaks the diffusion between devices or between every
 finger, dummies then on islands of their own. The generator's `wiring` (`route: false` is
 "no-channel") "devices-only" draws no channel and no risers (`bareUnit` in `layout-generate.ts`):
@@ -633,7 +642,9 @@ copy their neighbour's poly (`dummyResistor`), and the metal-3 channel's tracks 
 rule (`runAntennaCheck` on the drawn cell, up to three passes) is drawn as a bridge instead: a
 short riser to a metal-3 landing in a band under the channel, then metal 4 up to its track, so
 the long run joins the gate only after a diffusion has. The built-in DRC also checks notches inside one piece of metal,
-corner-to-corner spacing, `rules.layerSpacing`, `rules.wideSpacing` and the process antenna
+corner-to-corner spacing, `rules.layerSpacing` (on a metal, the metal joined to what the shape
+touches is its own: a MIM capacitor's plate and its via pads, which SKY130's capm.11 clearance
+leaves out), `rules.wideSpacing` and the process antenna
 (`rules.antenna`, layer by layer bottom up; `cumulative` over the whole net), and exempts a
 `pin` only where its foundry cell's keep-out covers it. Rule `pin`: every pin, the cell's own and
 those of the cells it places (not foundry cells), lies on drawn metal of its layer (a polygon covers
@@ -641,9 +652,13 @@ its outline), since the decks' flattened GDS turns placed cells' pins into label
 exported GDS keeps them as pin shapes. `test/physical-blind-spots.test.ts`.
 
 Layout XL: `core/layout-modgen.ts` (pure) draws matched MOS groups as one modgen (1D and 2D
-common centroid, interdigitated, ratioed mirrors) and folds a transistor into rows;
+common centroid, interdigitated, ratioed mirrors; widths in whole ratios, a 4 µm and an 8 µm,
+drawn as more fingers of the narrowest, which the built-in LVS accepts) and folds a transistor
+into rows;
 `serpentineResistorUnit` in `core/layout-passives.ts` draws a resistor as legs (extraction joins
-them back into one body). A matched group of MIM capacitors with the pattern `common-centroid-2d`
+them back into one body); `slotResistorUnit` stands a resistor 20 µm or longer upright
+(`SLOT_UPRIGHT_NM` in `layout-generate.ts`), its far head bridged down on metal 2, so a resistor
+split into segments in series (`realize` with `sizing.maxL`) stands side by side in the row. A matched group of MIM capacitors with the pattern `common-centroid-2d`
 is drawn as a 2D array (`core/layout-cap-array.ts`, pure: `capArrayShape`, the weighted order
 `capArrayOrder` with every capacitor's units centred, `mimArrayUnits` one unit per column for the
 row placer, each bottom plate down to metal 2 on a riser of its own, the top plates joined along a

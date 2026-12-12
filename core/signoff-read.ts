@@ -305,6 +305,9 @@ function readRun(job: SignoffJob, run: SignoffRun): SignoffReport {
   const failedStep = (why: string): SignoffReport => {
     const s = run.steps.find((x) => x.code !== 0) ?? run.steps[run.steps.length - 1];
     const t = s ? SIGNOFF_TOOL_INFO[s.tool].label : "The tool";
+    // Killed by a signal (no exit code, not the time limit): the program crashed.
+    if (s && s.code === null && s.timedOutMin === undefined && !s.missing)
+      return { ...base, status: "failed", clean: false, summary: `${job.title}: ${t} crashed.`, fix: "The program crashed on this layout (a fault in the tool, not a finding); its output, given with this result, shows how far it got. Run the check again, and if it crashes again, report it with the layout's GDS." };
     return { ...base, status: "failed", clean: false, summary: `${job.title}: ${t} ${why}.`, fix: "The tool's output, given with this result, says why; a version too old for the PDK's deck is the usual cause, so update the tool and run the check again." };
   };
   // Stopped at the time limit: a big layout, not a broken tool.

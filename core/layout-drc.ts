@@ -682,12 +682,18 @@ export function runDrc(layout: LayoutCell, rules: DrcRules = layout.rules, opts:
       }
       return true;
     };
+    // On a metal, "unrelated" means not connected: the metal joined to what the a-island touches
+    // (a MIM capacitor's bottom plate and the via pads on it) is its own too.
+    const bIsle = LAYER[rule.b].kind === "metal" ? islandOf(rule.b) : undefined;
+    const ownIsles = new Map<number, Set<number>>();
+    if (bIsle) for (const [k, set] of touching) ownIsles.set(k, new Set([...set].map(bIsle)));
     for (const a of byLayer.get(rule.a) ?? []) {
       if (!inRegion(a) || !real(a)) continue;
       if (rule.aOn && !idx(rule.aOn).query(a).some((o) => overlaps(o, a))) continue;
       const own = touching.get(isle(a));
+      const ownB = ownIsles.get(isle(a));
       for (const b of idx(rule.b).query(grow(a, rule.value))) {
-        if (overlaps(a, b) || touches(a, b) || own?.has(b) || !bOk(b)) continue;
+        if (overlaps(a, b) || touches(a, b) || own?.has(b) || (bIsle && ownB?.has(bIsle(b))) || !bOk(b)) continue;
         const d = dist(a, b);
         if (d >= rule.value) continue;
         push({

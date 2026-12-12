@@ -256,6 +256,20 @@ export function sizePassive(pdk: Pdk, deviceRef: string, target: number, opts: P
   });
   const best = cands[0];
   const e = err(best);
+  // Off by more than half: not a coarse size but a value out of reach (w or m held, or a slip of unit).
+  if (best.value > target * 1.5 || best.value < target / 1.5) {
+    const u = dev.kind === "resistor" ? "Ω" : "F";
+    const low = best.value > target;
+    const fix =
+      dev.kind === "resistor"
+        ? low
+          ? "Give a wider w or a larger m (copies in parallel), or use a resistor of lower sheet resistance."
+          : "Allow more segments in series (maxSegments) or a longer maxL, or use a resistor of higher sheet resistance."
+        : low
+          ? "Give a smaller w, or use a smaller capacitor (or an ideal one for a testbench)."
+          : "Give a larger w or m, or use a denser capacitor.";
+    throw new PassiveSizeError(`${dev.label} cannot reach ${eng(target, u)}${opts.w !== undefined ? ` at w ${um(wFixed!)}` : ""}${opts.m !== undefined ? ` with m ${opts.m}` : ""}${opts.maxL !== undefined ? ` within l ${um(opts.maxL)}` : ""}: the closest is ${eng(best.value, u)}. ${fix}`);
+  }
   if (e > tol) notes.push(`The closest ${dev.label} on offer is ${e.toFixed(2)} % off (the sizes it comes in are too coarse for ${tol} %).`);
   if ((best.params.m ?? 1) > 1) notes.push(dev.kind === "resistor" ? `m ${best.params.m} in parallel: one instance at the minimum length is already above the value.` : `m ${best.params.m}: one plate within the size limits holds less.`);
   if (best.segments > 1) notes.push(`${best.segments} in series: one instance would be longer than ${um(L.hi)}.`);
@@ -263,7 +277,7 @@ export function sizePassive(pdk: Pdk, deviceRef: string, target: number, opts: P
     dev.kind === "resistor"
       ? (() => {
           const r = (dev.noise as Extract<NonNullable<PdkDevice["noise"]>, { kind: "resistor" }>).resistance;
-          return `R = (${r.rsh} Ω/sq · l + ${r.rc} Ω·µm) / (w − ${r.dw} µm) / m${best.segments > 1 ? ` × ${best.segments} in series` : ""}`;
+          return `R = (${r.rsh} Ω/sq · l + ${r.rc} Ω·µm) / (w ${r.dw < 0 ? `+ ${-r.dw}` : `− ${r.dw}`} µm) / m${best.segments > 1 ? ` × ${best.segments} in series` : ""}`;
         })()
       : `C = (${dev.capacitance!.areaFfPerUm2} fF/µm² · w·l + ${dev.capacitance!.perimFfPerUm} fF/µm · 2(w + l)${dev.capacitance!.fixedFf ? ` + ${dev.capacitance!.fixedFf} fF` : ""})${dev.capacitance!.multiplier === false ? "" : " · m"}`;
   return {

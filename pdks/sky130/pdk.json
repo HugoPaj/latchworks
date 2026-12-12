@@ -3980,7 +3980,8 @@
       "layerSpacing": [
         {"a": "POLY", "b": "DIFF", "value": 75, "note": "Field poly to diffusion (poly.4)"},
         {"a": "CONT", "aOn": "POLY", "b": "DIFF", "value": 190, "note": "Poly contact to diffusion (licon.14)"},
-        {"a": "NWELL", "b": "DIFF", "bType": "n", "bOutside": "NWELL", "value": 340, "note": "N-diffusion to N-well (diff/tap.9)"}
+        {"a": "NWELL", "b": "DIFF", "bType": "n", "bOutside": "NWELL", "value": 340, "note": "N-diffusion to N-well (diff/tap.9)"},
+        {"a": "MIM", "b": "MET4", "value": 1340, "aOn": "MET4", "note": "MIM capacitor on metal 3 to unrelated metal 3 (capm.11)"}
       ],
       "wideSpacing": [
         {"layer": "MET2", "width": 3005, "value": 280, "note": "Metal 1 wider than 3 µm (met1.3b)"},

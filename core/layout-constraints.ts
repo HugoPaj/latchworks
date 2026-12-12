@@ -240,11 +240,21 @@ export function checkLayoutConstraints(layout: LayoutCell, constraints: LayoutCo
       // A group whose widths per finger or lengths differ cannot be one modgen: say which size to change, not "regenerate".
       const ds = c.devices.map((id) => dev(id)!);
       const wf = (d: LayoutDevice) => d.w / Math.max(1, d.fingers);
+      const wholeRatio = (a: number, b: number) => { const r = Math.max(a, b) / Math.min(a, b); return Math.abs(r - Math.round(r)) < 1e-6; };
       const odd = ds.find((d) => Math.abs(wf(d) - wf(ds[0])) > 1e-6 || Math.abs(d.l - ds[0].l) > 1e-6);
       const sizeFix = odd
         ? Math.abs(odd.l - ds[0].l) > 1e-6
           ? ` ${ds[0].id} and ${odd.id} have different lengths (${ds[0].l} and ${odd.l} µm): give them the same L, then regenerate.`
-          : ` ${ds[0].id} and ${odd.id} have different widths per finger (${fmtNum(wf(ds[0]))} and ${fmtNum(wf(odd))} µm): set W / nf equal (put a ratio in the finger count), then regenerate.`
+          : wholeRatio(wf(ds[0]), wf(odd))
+            ? (() => {
+                // Drawn as fingers of the narrowest width; a 2D array needs every device's count even.
+                const narrow = Math.min(...ds.map(wf));
+                const counts = ds.map((d) => Math.round(d.fingers * (wf(d) / narrow)));
+                return c.pattern === "common-centroid-2d" && counts.some((n) => n % 2)
+                  ? ` ${ds[0].id} and ${odd.id} are at different widths per finger (${fmtNum(wf(ds[0]))} and ${fmtNum(wf(odd))} µm), a whole ratio, but as fingers of ${fmtNum(narrow)} µm the counts (${counts.join(":")}) are not all even, as a 2D array needs: double each device's nf (and W), or use the 1D common-centroid pattern.`
+                  : ` ${ds[0].id} and ${odd.id} are drawn at different widths per finger (${fmtNum(wf(ds[0]))} and ${fmtNum(wf(odd))} µm), a whole ratio: regenerate, and the wider one is drawn as more fingers of the narrower width.`;
+              })()
+            : ` ${ds[0].id} and ${odd.id} have different widths per finger (${fmtNum(wf(ds[0]))} and ${fmtNum(wf(odd))} µm): set W / nf equal (put a ratio in the finger count), then regenerate.`
         : "";
       const cents = c.devices.map((id) => deviceCentroid(layout, id)!);
       const tol = Math.max(2 * lam, 4 * grid);
@@ -275,7 +285,7 @@ export function checkLayoutConstraints(layout: LayoutCell, constraints: LayoutCo
       } else {
         const spans = c.devices.map((id) => bboxOf(coreShapes(layout, id).length ? coreShapes(layout, id) : [dev(id)!.bbox]));
         const apart = spans.some((a, i) => spans.some((b, j) => i < j && (a.x2 <= b.x1 || b.x2 <= a.x1)));
-        if (apart) out.push({ constraint: c.id, severity: "error", message: `${c.id}: the devices are side by side, not interdigitated.`, fix: sizeFix ? sizeFix.trim() : "Regenerate the layout so the group's fingers or units interleave.", devices: c.devices });
+        if (apart) out.push({ constraint: c.id, severity: "error", message: `${c.id}: the devices are side by side, not interdigitated.`, fix: sizeFix ? sizeFix.trim() : ds.every((d) => (d.kind === "nmos" || d.kind === "pmos") && d.fingers < 2) ? "One finger each cannot interleave, and these are too narrow to split: give each device two or more fingers (nf), or use the 1D common-centroid pattern." : "Regenerate the layout so the group's fingers or units interleave.", devices: c.devices });
       }
       const span = bboxOf(c.devices.map((id) => dev(id)!.bbox));
       const near = { x1: span.x1 - 20 * lam, y1: span.y1 - 20 * lam, x2: span.x2 + 20 * lam, y2: span.y2 + 20 * lam };

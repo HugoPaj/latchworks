@@ -37,6 +37,7 @@ const S = {
 const CELL = S.str("Cell name (default: the first cell).");
 const EXPERIMENT = S.str("Work on this experiment branch instead of the live project (see the experiment tool).");
 const TESTBENCH = S.str("Named testbench of the cell (default: the active testbench).");
+const TESTBENCH_EDIT = S.str("Named testbench to edit (default: the active one). A new name adds a testbench with a copy of the current analyses and no specs, so one cell can keep, say, a temperature sweep, a start-up transient and a PSRR run apart.");
 const FREQ_SCALE = S.str("Frequency scale.", { enum: ["dec", "oct", "lin"] });
 
 const MATRIX_SCHEMA = S.obj(
@@ -189,7 +190,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
     title: "Patch schematic",
     description: [
       "Semantic, netlist-first schematic editing: never give coordinates. Ops run in order; parts are auto-placed on free grid spots, wired with stubs + net labels (nets named 0/gnd become ground, vdd/vdd_<supply> become supply symbols), beautified and design-checked. Atomic by default: if the patch adds new check errors nothing changes.",
-      'Ops: {op:"add_device", name?, device:"nmos"|"pmos"|<pdk id>, params:{w,l,nf,m} (µm), connections:{d:"out",g:"in",s:"0",b:"0"}} · {op:"add_device", device:"resistor"|"capacitor"|<pdk id>, value:"2k"|"1.5p", sizing?:{w,aspect,maxL,m,maxSegments,tolerancePct}, connections:{p:"a",n:"b"}} (a package resistor or capacitor sized to the value from its measured sheet resistance or density: L solved at the default W, a square plate, m or series segments when one instance cannot reach it; the result\'s sized lists the params and achieved value; a substrate pin left out goes to ground) · {op:"realize", name:"R1", device?, value?, sizing?, connections?} (replaces an ideal res or cap with a package device sized to its value, on the same nets and at its place; device defaults to the package\'s best fit for the value) · {op:"add_part", kind:"res|cap|ind|vsource|isource|vdd|gnd|pin|label|iprobe|port|opamp|tline|balun|sparam|mutual|verilog|block", name?, props:{value:"10k"|dc:1.8|"vdd"|ac:1|pulse:{v1,v2,period,...}|sine:{...}|dir:"in|out|inout|power|ground"|cell:"child"|port: powerDbm,freq,power2Dbm,freq2,z0|sparam: touchstone (file text),touchstoneName,ports (pins p1..pN)|mutual: l1,l2 (inductor names),k}, connections:{p:"out",n:"0"}} · {op:"remove_part", name} · {op:"set_params", name, params:{w:2,l:0.5}|{value:"2p"}|{dc:0.9,ac:1}|{offChip:true}|{dir:"power"} (offChip: a testbench part, such as a load, that the chip does not need; dir: the direction of a pin)} · {op:"set_vars", vars:{wn:"2"}, scope:"cell"|"project"} · {op:"connect", net:"out", pins:["M1.d","M2.d"]} (moves those pins onto the net) · {op:"rename_net", from, to} (also names a net shown by an automatic name such as n3; wire to such a net only after naming it) · {op:"insert_template", templateId, cellName?, mode:"new_cell"|"replace"} (into a cell that does not exist yet, the template becomes that cell) · {op:"set_view", kind:"spice"|"extracted"|"behavioral", code, id?, name?, subckt?} | {op:"set_view", macro:true|"<macro>"} (adds or replaces a view of the patched cell: a .subckt, a post-layout netlist or a Verilog module, checked before it is kept; macro takes the XSPICE model of a hardened macro from macros/<cell>/<cell>.xspice.cir as view "xspice". A cell with no schematic netlists its view, so a view-only cell placed as a block simulates through it) · {op:"remove_view", id}. The view a block netlists: add_part block props.view, or set_params {view:"xspice"|"schematic"}.',
+      'Ops: {op:"add_device", name?, device:"nmos"|"pmos"|<pdk id>, params:{w,l,nf,m} (µm), connections:{d:"out",g:"in",s:"0",b:"0"}} · {op:"add_device", device:"resistor"|"capacitor"|<pdk id>, value:"2k"|"1.5p", sizing?:{w,aspect,maxL,m,maxSegments,tolerancePct}, connections:{p:"a",n:"b"}} (a package resistor or capacitor sized to the value from its measured sheet resistance or density: L solved at the default W, a square plate, m or series segments when one instance cannot reach it; the result\'s sized lists the params and achieved value; a substrate pin left out goes to ground) · {op:"realize", name:"R1", device?, value?, sizing?, connections?} (replaces an ideal res or cap with a package device sized to its value, on the same nets and at its place; device defaults to the package\'s best fit for the value. On a package resistor or capacitor it sizes it again, keeping its value unless given: sizing {maxL: 50} splits a long resistor into segments in series, which the layout generator draws as separate bodies) · {op:"add_part", kind:"res|cap|ind|vsource|isource|vdd|gnd|pin|label|iprobe|port|opamp|tline|balun|sparam|mutual|verilog|block", name?, props:{value:"10k"|dc:1.8|"vdd"|ac:1|pulse:{v1,v2,period,...}|sine:{...}|dir:"in|out|inout|power|ground"|cell:"child"|port: powerDbm,freq,power2Dbm,freq2,z0|sparam: touchstone (file text),touchstoneName,ports (pins p1..pN)|mutual: l1,l2 (inductor names),k}, connections:{p:"out",n:"0"}} · {op:"remove_part", name} · {op:"set_params", name, params:{w:2,l:0.5}|{value:"2p"}|{device:"pfet_01v8_lvt"}|{dc:0.9,ac:1}|{offChip:true}|{dir:"power"} (device: another package device of the same kind, keeping the nets; offChip: a testbench part, such as a load, that the chip does not need; dir: the direction of a pin)} · {op:"set_vars", vars:{wn:"2"}, scope:"cell"|"project"} · {op:"connect", net:"out", pins:["M1.d","M2.d"]} (moves those pins onto the net) · {op:"rename_net", from, to} (also names a net shown by an automatic name such as n3; wire to such a net only after naming it) · {op:"insert_template", templateId, cellName?, mode:"new_cell"|"replace"} (into a cell that does not exist yet, the template becomes that cell) · {op:"set_view", kind:"spice"|"extracted"|"behavioral", code, id?, name?, subckt?} | {op:"set_view", macro:true|"<macro>"} (adds or replaces a view of the patched cell: a .subckt, a post-layout netlist or a Verilog module, checked before it is kept; macro takes the XSPICE model of a hardened macro from macros/<cell>/<cell>.xspice.cir as view "xspice". A cell with no schematic netlists its view, so a view-only cell placed as a block simulates through it) · {op:"remove_view", id}. The view a block netlists: add_part block props.view, or set_params {view:"xspice"|"schematic"}.',
       `Templates: ${STARTER_TEMPLATES.map((x) => x.id).join(", ")}. Pin names: d/g/s/b (MOS), p/n (two-terminal, also +/-), inp/inn/out (opamp).`,
     ].join("\n"),
     inputSchema: S.obj(
@@ -202,8 +203,8 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
               op: S.str("Operation kind.", {
                 enum: ["add_device", "add_part", "realize", "remove_part", "set_params", "set_vars", "connect", "rename_net", "insert_template", "set_view", "remove_view"],
               }),
-              name: S.str("Part name (e.g. M1, R1, VIN); realize: the ideal res or cap to replace."),
-              device: S.str("add_device: role (nmos, pmos, resistor, capacitor, ...) or PDK device id. realize: the PDK device (default: the package's best fit)."),
+              name: S.str("Part name (e.g. M1, R1, VIN); realize: the res or cap to size (ideal or a package device)."),
+              device: S.str("add_device: role (nmos, pmos, resistor, capacitor, ...) or PDK device id. realize: the PDK device (default: the package's best fit, or a package part's own device)."),
               value: S.str("add_device (resistor or capacitor) and realize: the value to size the device to, e.g. '2k', '1.5p', '10meg'."),
               sizing: S.obj(
                 {
@@ -278,6 +279,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
     inputSchema: S.obj({
       cell: CELL,
       experiment: EXPERIMENT,
+      testbench: TESTBENCH_EDIT,
       tran: S.obj({ on: S.bool("Set false to disable (default true)."), stop: S.num("Stop time (s)."), step: S.num("Time step (s)."), uic: S.bool("Use initial conditions (.ic)."), maxStep: S.num("Max time step (s).") }, [], "Transient analysis settings."),
       op: S.bool("Operating point."),
       dc: S.obj({ on: S.bool("Set false to disable (default true)."), source: S.str("Source name or 'temp'."), start: S.num("Start value."), stop: S.num("Stop value."), step: S.num("Step size.") }, [], "DC sweep settings."),
@@ -303,6 +305,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
     inputSchema: S.obj({
       cell: CELL,
       experiment: EXPERIMENT,
+      testbench: TESTBENCH_EDIT,
       upsert: S.arr(
         S.obj(
           {

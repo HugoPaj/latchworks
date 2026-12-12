@@ -2,6 +2,7 @@
 // (options, stores, live link, tools), defining a tool, the argument and project helpers every
 // tool family uses, running a simulation for a tool, and where tools may write files.
 
+import { addTestbench, listTestbenches, switchTestbench } from "../app/src/model/testbenches.ts";
 import type { SignoffCheck, SignoffReport } from "../core/signoff.ts";
 import { withEvaluatedLiterals } from "../core/model/expr-literals.ts";
 import { describeSimFailure, simFailureText } from "./sim-failure.ts";
@@ -170,6 +171,20 @@ export function cellArg(project: Project, name?: string): Cell {
   const c = findCell(project, name);
   if (!c) throw new ToolError(name ? `No cell called "${name}". Cells: ${project.cells.map((x) => x.name).join(", ") || "(none)"}.` : "The project has no cells yet; create one with patch_schematic (cell: \"name\").");
   return c;
+}
+
+/** The cell with the named testbench being worked on; `create` adds a missing one (a copy of the current analyses, without specs). */
+export function cellOnTestbench(cell: Cell, name: unknown, create = false): Cell {
+  if (name === undefined || name === null || name === "") return cell;
+  const tb = String(name);
+  const found = listTestbenches(cell).find((x) => x.name.toLowerCase() === tb.toLowerCase());
+  try {
+    if (found) return switchTestbench(cell, found.name);
+    if (create) return addTestbench(cell, tb);
+  } catch (e) {
+    throw new ToolError((e as Error).message);
+  }
+  throw new ToolError(`No testbench "${tb}" on ${cell.name}. Available: ${listTestbenches(cell).map((x) => x.name).join(", ")}. set_analyses or set_specs with a new name adds one.`);
 }
 
 export function runtimeOf(server: McpServer, key: string): Runtime {

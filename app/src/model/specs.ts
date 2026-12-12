@@ -796,6 +796,8 @@ function measureExpr(m: Measurement, ctx: EvalContext, others: Record<string, nu
     const unknown = /Unknown name "([^"]+)"/.exec((e as Error).message);
     if (unknown && unknown[1] in others) return none(`"${unknown[1]}" has no value in this run.`);
     if (unknown) return none(`"${unknown[1]}" is not a measurement of this schematic.`);
+    const fn = /Unknown function "([^"]+)"/.exec((e as Error).message);
+    if (fn) return none(`${fn[1]}() is not a function here. Use ${Object.keys(SIGNAL_FUNCS).join(", ")} on a signal, or a spec kind (set_specs) such as gain_at.`);
     return none((e as Error).message.replace(/ in expression:.*$/, "").replace(/^Cannot parse expression.*$/, "The expression could not be read.").replace(/^Expression is not finite.*$/, "The result is not a finite number.") + (/\.$/.test((e as Error).message) ? "" : "."));
   }
 }

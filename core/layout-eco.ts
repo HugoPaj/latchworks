@@ -127,7 +127,11 @@ export function diffLayoutAgainstSource(circuit: Circuit, layout: LayoutCell, en
     }
     const params: EcoParamChange[] = [];
     if (have.device !== want.device) params.push({ param: "device", layout: have.device, schematic: want.device });
-    for (const k of ["w", "l", "fingers", "m"] as const) if (k === "w" || k === "l" ? !near(have[k], want[k]) : !close(have[k], want[k])) params.push({ param: k, layout: have[k], schematic: want[k] });
+    // A modgen draws a device as more fingers of a narrower width (halved, or a whole ratio to its
+    // group's narrowest), as the built-in LVS accepts: the same total W is not a change.
+    const splitModgen = !!have.modgen && near(have.w, want.w) && have.fingers > want.fingers && have.fingers % want.fingers === 0;
+    for (const k of ["w", "l", "fingers", "m"] as const) if (k === "fingers" && splitModgen) continue;
+    else if (k === "w" || k === "l" ? !near(have[k], want[k]) : !close(have[k], want[k])) params.push({ param: k, layout: have[k], schematic: want[k] });
     if (params.length) diff.changed.push({ id, params });
     const pins: EcoNetChange[] = [];
     for (const [pin, net] of Object.entries(want.nets)) if ((have.nets[pin] ?? "") !== net) pins.push({ pin, layout: have.nets[pin] ?? "", schematic: net });

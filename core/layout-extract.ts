@@ -57,6 +57,8 @@ export interface ExtractedDevice {
    * apart: each copy's terminals are reached at its own place, not at the middle of `bbox`.
    */
   parts?: Box[];
+  /** A transistor's own gate fingers (channel boxes): in a modgen its outline holds other devices' too. */
+  gates?: Box[];
   /** Schematic device id(s) the shapes were generated for, when known. */
   tag?: string;
   /** PDK device id recorded on the layout instance (when present). */
@@ -456,6 +458,7 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
       m: 1,
       terms: { gate: f.g, source: f.s, drain: f.d, bulk: f.b },
       bbox: bboxOf(fs.map((x) => x.box)),
+      gates: fs.map((x) => x.box),
       ...(f.tag ? { tag: f.tag } : {}),
       ...(f.device ? { device: f.device } : {}),
       ...(f.flavors.length ? { flavors: f.flavors } : {}),

@@ -524,10 +524,18 @@ export function buildTapeoutBundle(input: TapeoutBundleInput): TapeoutBundleResu
   const precheck = runTapeoutPrecheck({ template, pdk, layout, gds, drc, ...(input.lvs ? { lvs: input.lvs } : {}), ...(input.designPorts ? { designPorts: input.designPorts } : {}), ...(input.signoff ? { signoff: input.signoff } : {}), ...(input.macroChecks ? { macroChecks: input.macroChecks } : {}) });
 
   const [pwr, gnd] = template.powerNets;
+  // A core in a shuttle harness: the frame's pins carry the template's directions and supplies,
+  // not ones guessed from their names (Caravel's gpio_analog pins are inout).
+  const frame = layout.harness ? pdk.layout?.harnesses?.[layout.harness.id] : undefined;
+  const frameDirs: Record<string, LefDirection> = {};
+  for (const p of frame?.pins ?? []) frameDirs[p.name] = p.direction === "input" ? "INPUT" : p.direction === "output" ? "OUTPUT" : "INOUT";
+  for (const p of frame?.power ?? []) frameDirs[p.net] = "INOUT";
+  const framePower = (use: "power" | "ground") => (frame?.power ?? []).filter((p) => p.use === use).map((p) => p.net);
   const lefOpts: LefOptions = {
     ...input.lefOptions,
-    powerNets: input.lefOptions?.powerNets ?? [...new Set([pwr, ...layout.pins.map((p) => p.name).filter((n) => guessPin(n).use === "POWER")])],
-    groundNets: input.lefOptions?.groundNets ?? [...new Set([gnd, ...layout.pins.map((p) => p.name).filter((n) => guessPin(n).use === "GROUND")])],
+    ...(frame ? { pinDirections: { ...frameDirs, ...input.lefOptions?.pinDirections } } : {}),
+    powerNets: input.lefOptions?.powerNets ?? [...new Set([pwr, ...framePower("power"), ...layout.pins.map((p) => p.name).filter((n) => guessPin(n).use === "POWER")])],
+    groundNets: input.lefOptions?.groundNets ?? [...new Set([gnd, ...framePower("ground"), ...layout.pins.map((p) => p.name).filter((n) => guessPin(n).use === "GROUND")])],
   };
   // A core in a shuttle harness whose package declares the shuttle's repository: its files, at its paths.
   const sub = layout.harness && pdk.layout?.harnesses?.[layout.harness.id]?.submission && !harnessSubmissionProblems(layout, pdk).length
