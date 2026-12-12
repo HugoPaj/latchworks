@@ -238,7 +238,7 @@ test("settings mistakes are caught with plain messages", () => {
   const messages = (sim: SimSettings) => simProblems({ ...cell, sim }, env.pdk).map((p) => p.message);
   assert.deepEqual(messages(off), ["Turn on at least one analysis."]);
   assert.match(messages({ ...off, ac: { ...defaultAc(""), on: true } }).join(), /AC: choose a source/);
-  assert.match(messages({ ...off, ac: defaultAc("V7") }).join(), /source V7 is no longer in the drawing/);
+  assert.match(messages({ ...off, ac: defaultAc("V7") }).join(), /source V7 is not in the drawing\. Choose one of /);
   assert.match(messages({ ...off, noise: defaultNoise("", "V1") }).join(), /choose the output net/);
   assert.match(messages({ ...off, dc: { ...defaultDc("V1", vdd), step: 0 } }).join(), /step must be larger than zero/);
   assert.match(messages({ ...off, dc: { on: true, source: "temp", start: -200, stop: 100, step: 10 } }).join(), /characterised from -40 °C to 125 °C/);
