@@ -12,7 +12,7 @@ import { STARTER_TEMPLATES } from "../core/model/templates.ts";
 import { SERVER_NAME, SERVER_VERSION, PROTOCOLS, type Store, type McpServer, type ToolOutput, ToolError, pdkOf, cellArg } from "./mcp-core.ts";
 import { ensureAppLink, agentNameOf } from "./mcp-session.ts";
 import { TOOLS } from "./mcp-tools.ts";
-import { TOOL_SCHEMAS, unknownArgKeys } from "./mcp-schemas.ts";
+import { badEnumArgs, TOOL_SCHEMAS, unknownArgKeys } from "./mcp-schemas.ts";
 
 // ---------- resources and prompts ----------
 
@@ -200,6 +200,8 @@ async function dispatch(server: McpServer, method: string, params: any, signal?:
         if (signal?.aborted) throw new ToolError("Request cancelled.");
         const unknown = unknownArgKeys(TOOL_SCHEMAS[tool.name]?.inputSchema, params.arguments ?? {});
         if (unknown.length) throw new ToolError(`${tool.name} does not take ${unknown.length === 1 ? "the argument" : "the arguments"} ${unknown.join(", ")}. Nothing was changed: call it again with the arguments its input schema lists (tools/list).`);
+        const bad = badEnumArgs(TOOL_SCHEMAS[tool.name]?.inputSchema, params.arguments ?? {});
+        if (bad.length) throw new ToolError(`${tool.name}: ${bad.join("; ")}. Nothing was changed: call it again with one of the values listed.`);
         const out = await tool.run(server, (params.arguments ?? {}) as Record<string, any>, signal);
         const result = toolResult(out);
         // The app reviews agents' edits: say that this change waits for the user.

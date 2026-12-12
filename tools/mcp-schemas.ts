@@ -341,6 +341,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
       corner: S.str("Process corner (default: the project's)."),
       engine: S.str("Simulator engine.", { enum: [...SIMULATOR_ENGINES] }),
       temperature: S.num("°C."),
+      supply: S.str("Every supply at this end of its range, as run_specs_matrix runs it (default nom).", { enum: ["min", "nom", "max"] }),
       measures: S.arr(S.str("Extra measurement expression such as '=vmax(out)-vmin(out)' or 'tran: tr = rise(out)'."), "Extra measurements for this run only."),
       signals: S.arr(S.str("Signal name."), "Signals to summarize (nets such as out, or vectors such as i(vsupply_core))."),
       op: S.bool("Also compute the DC operating point (default true)."),
@@ -378,7 +379,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
   },
   optimize_circuit: {
     title: "Optimize circuit",
-    description: "Closed-loop optimizer (Nelder–Mead / Powell / hybrid LHS + local) with live simulation of the cell: tunes device parameters ('M1.w', 'RL.value', 'V1.dc') or design variables ('var:ibias') within bounds to satisfy spec limits (defaults to every spec with limits), optionally across corners (worst case). Applies the best point unless apply=false.",
+    description: "Closed-loop optimizer (Nelder–Mead / Powell / hybrid LHS + local) with live simulation of the cell: tunes device parameters ('M1.w', 'RL.value', 'V1.dc', 'XA/CC.w' inside block XA) or design variables ('var:ibias') within bounds to satisfy spec limits (defaults to every spec with limits), optionally across corners (worst case). Applies the best point unless apply=false.",
     inputSchema: S.obj(
       {
         cell: CELL,
@@ -386,7 +387,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
         params: S.arr(
           S.obj(
             {
-              target: S.str("M1.w, R1.value, V1.dc or var:name"),
+              target: S.str("M1.w, R1.value, V1.dc, var:name, or a part inside a block as XA/CC.w (changes that cell everywhere it is used)"),
               min: S.num("Lower bound"),
               max: S.num("Upper bound"),
               initial: S.num("Start (default: current)"),
@@ -893,4 +894,24 @@ export function unknownArgKeys(schema: Record<string, unknown> | undefined, valu
     } else if (typeof schema.additionalProperties === "object") out.push(...unknownArgKeys(schema.additionalProperties as Record<string, unknown>, v, at));
   }
   return out;
+}
+
+/**
+ * Arguments whose value is not one the schema's enum offers, each with where it is and the
+ * values it may take: "matrix.supplies[0] = 3 (one of min, nom, max)". A value the tool would
+ * otherwise drop silently is refused instead.
+ */
+export function badEnumArgs(schema: Record<string, unknown> | undefined, value: unknown, path = ""): string[] {
+  if (!schema || value === null || value === undefined) return [];
+  if (Array.isArray(schema.enum)) {
+    const ok = (schema.enum as unknown[]).some((e) => e === value || (typeof e === "string" && typeof value === "string" && e.toLowerCase() === value.toLowerCase()));
+    return ok ? [] : [`${path || "value"} = ${JSON.stringify(value)} (one of ${(schema.enum as unknown[]).join(", ")})`];
+  }
+  if (Array.isArray(value)) {
+    const items = schema.items as Record<string, unknown> | undefined;
+    return items ? value.flatMap((v, i) => badEnumArgs(items, v, `${path}[${i}]`)) : [];
+  }
+  if (typeof value !== "object" || schema.type !== "object") return [];
+  const props = (schema.properties ?? {}) as Record<string, Record<string, unknown>>;
+  return Object.entries(value as Record<string, unknown>).flatMap(([k, v]) => (props[k] ? badEnumArgs(props[k], v, path ? `${path}.${k}` : k) : []));
 }

@@ -23,6 +23,7 @@ import {
   loadResults,
   matrixSize,
   measureAll,
+  noiseCurve,
   passes,
   pendingRun,
   planMatrix,
@@ -244,7 +245,13 @@ test("a measurement that cannot be read says why, in plain words", () => {
   assert.match(why(m("tran", "delay", { signal: "y" })), /Choose the signal the delay starts from/);
   assert.match(why(m("tran", "freq", { signal: "vdd" })), /no two rising edges/);
   assert.match(why(m("ac", "rise", { signal: "a" })), /cannot be read from/);
-  for (const k of KINDS) for (const an of k.analyses) assert.ok(typeof measureAll([m(an, k.id)], ctx)[`m${next - 1}`].why === "string", `${k.id} without inputs explains itself`);
+  // A noise measurement with no signal reads the output noise; every other kind without inputs says what is missing.
+  for (const k of KINDS) for (const an of k.analyses) if (k.signal !== "noise") assert.ok(typeof measureAll([m(an, k.id)], ctx)[`m${next - 1}`].why === "string", `${k.id} without inputs explains itself`);
+});
+
+test("a noise measurement takes the output net or the words for its curves", () => {
+  for (const s of [undefined, "", "out", "OUT", "output", "onoise", "onoise_spectrum"]) assert.equal(noiseCurve(s), "onoise_spectrum", String(s));
+  for (const s of ["input", "inoise", "inoise_spectrum"]) assert.equal(noiseCurve(s), "inoise_spectrum", s);
 });
 
 test("units, descriptions and names", () => {

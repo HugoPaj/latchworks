@@ -288,8 +288,11 @@ export function sizePassive(pdk: Pdk, deviceRef: string, target: number, opts: P
  * ends and the width bias stay small), else the lowest one. A capacitor: the densest. Ties (2 %)
  * go to the one listed first. Null when the package has none.
  */
-export function defaultPassiveDevice(pdk: Pdk, kind: "resistor" | "capacitor", target: number): PdkDevice | null {
-  const ok = pdk.devices.filter((d) => d.kind === kind && !passiveSizeProblem(pdk, d.id) && !(kind === "capacitor" && (d.capacitance?.tuning || d.capacitance?.multiplier === false)));
+export function defaultPassiveDevice(pdk: Pdk, kind: "resistor" | "capacitor", target: number, opts: { fits?: (device: string) => boolean } = {}): PdkDevice | null {
+  const all = pdk.devices.filter((d) => d.kind === kind && !passiveSizeProblem(pdk, d.id) && !(kind === "capacitor" && (d.capacitance?.tuning || d.capacitance?.multiplier === false)));
+  // Devices that fit what the design already uses (one process option throughout), when any do.
+  const fitting = opts.fits ? all.filter((d) => opts.fits!(d.id)) : all;
+  const ok = fitting.length ? fitting : all;
   if (!ok.length) return null;
   const score = (d: PdkDevice) => (kind === "resistor" ? (d.noise as Extract<NonNullable<PdkDevice["noise"]>, { kind: "resistor" }>).resistance.rsh : d.capacitance!.areaFfPerUm2);
   const pickTop = (list: PdkDevice[], higher: boolean) => list.reduce((a, d) => ((higher ? score(d) > score(a) * 1.02 : score(d) < score(a) / 1.02) ? d : a));
