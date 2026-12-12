@@ -144,10 +144,10 @@ export function markerExemptAreas(pdk: Pdk, layout: LayoutCell, check: string): 
   const kind = new Map(flat.devices.map((d) => [d.id, d.device]));
   const out: NonNullable<SignoffJob["exemptAreas"]> = [];
   for (const s of flat.shapes) {
-    if (s.layer !== "IND" || s.role === "keepout" || !s.device) continue;
+    if (s.role === "keepout" || !s.device) continue;
     const device = kind.get(s.device);
     const ex = device ? pl[device]?.markerExempt?.[check] : undefined;
-    if (ex) out.push({ device: s.device, box: { x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2 }, rules: [...ex.rules], why: ex.why });
+    if (ex && s.layer === (ex.layer ?? "IND")) out.push({ device: s.device, box: { x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2 }, rules: [...ex.rules], why: ex.why });
   }
   return out;
 }
@@ -555,7 +555,14 @@ export function layoutDummyDevices(circuit: Circuit, layout: LayoutCell, pdk: Pd
     const conn: Record<string, string> = {};
     for (const p of dev.pins) if (p.role === "gate" || p.role === "source" || p.role === "drain" || p.role === "bulk") conn[p.name] = net;
     const fk = fingerKey(dev);
-    out.push({ id: `LWDUMMY${out.length + 1}`, device: id, conn, params: { w: Number(d.w.toFixed(4)), l: Number(d.l.toFixed(4)), ...(fk ? { [fk]: d.fingers } : {}) } });
+    // Dummies merged into one wider than the device allows (two end fingers of a wide unit) are
+    // written as equal copies in parallel, which the decks add back up.
+    const fingers = Math.max(1, Math.round(d.fingers ?? 1));
+    const wMax = dev.params.w?.max;
+    let copies = 1;
+    if (wMax !== undefined && d.w > wMax + 1e-9) copies = Array.from({ length: fingers }, (_, k) => k + 1).find((k) => fingers % k === 0 && d.w / k <= wMax + 1e-9) ?? Math.ceil(d.w / wMax);
+    const each = fingers % copies === 0 ? fingers / copies : 1;
+    for (let k = 0; k < copies; k++) out.push({ id: `LWDUMMY${out.length + 1}`, device: id, conn, params: { w: Number((d.w / copies).toFixed(4)), l: Number(d.l.toFixed(4)), ...(fk ? { [fk]: each } : {}) } });
   }
   return out;
 }

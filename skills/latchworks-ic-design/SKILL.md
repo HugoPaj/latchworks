@@ -35,7 +35,9 @@ Make risky changes in an experiment (below), not on the live design.
 3. **`patch_schematic`.** Add devices by pin→net map. You never place coordinates; the
    tool wires stubs and labels for you. Patches are atomic: if an op fails or adds a check
    error, nothing changes and you get the reason. Fix the op and retry rather than passing
-   `allowErrors`.
+   `allowErrors`. To wire to a net `describe_circuit` shows by an automatic name (`n3`),
+   name it first with `rename_net` (a patch that wires to `n3` is refused). `connect` on a pin
+   already on another named net moves the pin (its wire to the old net is cut) and says so.
 4. **`set_analyses` / `set_specs`, then `run_sim`.** Configure standard analyses (`tran`,
    `op`, `dc`, `ac`, `noise`, `stb`, `sp`, `sweep`, `mc`) plus `hb` (harmonic balance on
    Xyce), `pz` (pole-zero on ngspice), and `tranNoise` (transient noise on a DC source in
@@ -44,7 +46,9 @@ Make risky changes in an experiment (below), not on the live design.
    PDK offers (`monteCarloModes`). Check the OP table. Every amplifying device should be `sat`, and nothing
    should sit in `triode` or `off` by accident. Pass `testbench` to `run_sim` when a cell
    defines multiple testbenches. Ask for `signals` to get numbers back, and use custom
-   `measures` (`"tran: tr = rise(out, 0.1, 0.9)"`) for one-off questions.
+   `measures` (`"tran: tr = rise(out, 0.1, 0.9)"`) for one-off questions. A sweep or
+   Monte Carlo run gives each spec's worst value with its `run`, and `perRun` the values
+   of every run; `op` comes from the first run (`opRun`).
 5. **`optimize_circuit`.** Only after the topology is right. Bound each knob with the PDK
    limits (`MP.w`, `R1.value`, `V1.dc`, `var:ibias`), list `corners` to optimize the worst
    case, and run it in an experiment.

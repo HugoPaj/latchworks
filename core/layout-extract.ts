@@ -434,12 +434,20 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
     const key = `${f.kind}|${f.g}|${sd.join(",")}|${f.b}|${f.L}|${f.tag ?? ""}|${f.device ?? ""}|${f.flavors.join(",")}`;
     pushMap(groups, key, f);
   }
+  // Fingers no schematic device names (dummies, hand-drawn transistors) are numbered M1, M2, ...
+  // past the names the tagged ones carry, so no two devices share an id.
+  const tagged = new Set(fings.flatMap((f) => (f.tag ? [f.tag] : [])));
   let mi = 0;
+  const freshId = () => {
+    do mi++;
+    while (tagged.has(`M${mi}`));
+    return `M${mi}`;
+  };
   for (const fs of groups.values()) {
     const f = fs[0];
     const dummy = f.g === f.s && f.s === f.d && f.d === f.b && f.g !== "?";
     devices.push({
-      id: f.tag ?? `M${++mi}`,
+      id: f.tag ?? freshId(),
       ...(dummy ? { dummy: true } : {}),
       kind: f.kind,
       w: fs.reduce((a, x) => a + x.W, 0) / 1000,

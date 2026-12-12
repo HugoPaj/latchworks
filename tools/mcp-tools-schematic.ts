@@ -264,6 +264,6 @@ export const schematicTools: ToolDef[] = [
     }
     if (a.matrix && typeof a.matrix === "object") specs.matrix = { ...specs.matrix, ...(a.matrix as SpecMatrix) };
     t.save(replaceCell(t.project, { ...cell, specs }));
-    return { json: { cell: cell.name, specs: specs.measurements.map((m) => ({ name: m.name, analysis: m.analysis, kind: m.kind, ...(m.signal ? { signal: m.signal } : {}), ...(m.expr ? { expr: m.expr } : {}), ...(m.min !== undefined ? { min: m.min } : {}), ...(m.max !== undefined ? { max: m.max } : {}) })), matrix: specs.matrix } };
+    return { json: { cell: cell.name, specs: specs.measurements.map((m) => ({ name: m.name, analysis: m.analysis, kind: m.kind, ...(m.signal ? { signal: m.signal } : {}), ...(m.reference ? { reference: m.reference } : {}), ...(m.at !== undefined ? { at: m.at } : {}), ...(m.from !== undefined ? { from: m.from } : {}), ...(m.to !== undefined ? { to: m.to } : {}), ...(m.expr ? { expr: m.expr } : {}), ...(m.min !== undefined ? { min: m.min } : {}), ...(m.max !== undefined ? { max: m.max } : {}) })), matrix: specs.matrix } };
   }),
 ];

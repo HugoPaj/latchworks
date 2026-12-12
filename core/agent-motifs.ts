@@ -47,7 +47,7 @@ export interface CircuitDigest {
   nets: { count: number; named: string[] };
   motifs: AnalogMotif[];
   analyses: { enabled: string[]; engine: string; temperature?: number; details: Record<string, unknown> };
-  specs: { name: string; kind: string; analysis: string; signal?: string; min?: number; max?: number; expr?: string }[];
+  specs: { name: string; kind: string; analysis: string; signal?: string; reference?: string; at?: number; from?: number; to?: number; edge?: string; min?: number; max?: number; expr?: string }[];
   checks: { errors: number; warnings: number; issues: DigestCompactIssue[] };
   op?: { device: string; region?: string; values: Record<string, number> }[];
   lint?: { errors: number; warnings: number; findings: { severity: string; rule: string; device?: string; message: string }[] };
@@ -340,7 +340,20 @@ export function describeCircuit(project: Project, cell: Cell, env: Env, opts: Di
     nets: { count: conn.nets.length, named: conn.nets.filter((n) => n.named).map((n) => n.name) },
     motifs,
     analyses: { enabled: enabledAnalyses(cell.sim), engine: cell.sim.engine ?? "ngspice", ...(cell.sim.temperature !== undefined ? { temperature: cell.sim.temperature } : {}), details: ANALYSIS_DETAIL(cell.sim) },
-    specs: (cell.specs?.measurements ?? []).map((m) => ({ name: m.name, kind: m.kind, analysis: m.analysis, ...(m.signal ? { signal: m.signal } : {}), ...(m.min !== undefined ? { min: m.min } : {}), ...(m.max !== undefined ? { max: m.max } : {}), ...(m.expr ? { expr: m.expr } : {}) })),
+    specs: (cell.specs?.measurements ?? []).map((m) => ({
+      name: m.name,
+      kind: m.kind,
+      analysis: m.analysis,
+      ...(m.signal ? { signal: m.signal } : {}),
+      ...(m.reference ? { reference: m.reference } : {}),
+      ...(m.at !== undefined ? { at: m.at } : {}),
+      ...(m.from !== undefined ? { from: m.from } : {}),
+      ...(m.to !== undefined ? { to: m.to } : {}),
+      ...(m.edge ? { edge: m.edge } : {}),
+      ...(m.min !== undefined ? { min: m.min } : {}),
+      ...(m.max !== undefined ? { max: m.max } : {}),
+      ...(m.expr ? { expr: m.expr } : {}),
+    })),
     checks: { errors: issues.filter((i) => i.severity === "error").length, warnings: issues.filter((i) => i.severity === "warning").length, issues: issues.slice(0, max).map((i) => compactIssueDigest(i, cell)) },
     otherCells: project.cells.filter((c) => c.id !== cell.id).map((c) => c.name),
   };
@@ -385,7 +398,10 @@ export function formatDigestText(d: CircuitDigest): string {
   for (const [k, v] of Object.entries(d.analyses.details)) L.push(`- ${k}: ${Object.entries(v as Record<string, unknown>).map(([a, b]) => `${a}=${typeof b === "number" ? engNum(b) : b}`).join(" ")}`);
   if (d.specs.length) {
     L.push(`## Specs`);
-    for (const s of d.specs) L.push(`- ${s.name}: ${s.kind}${s.signal ? `(${s.signal})` : ""}${s.expr ? ` = ${s.expr}` : ""} [${s.analysis}]${s.min !== undefined ? ` ≥ ${engNum(s.min)}` : ""}${s.max !== undefined ? ` ≤ ${engNum(s.max)}` : ""}`);
+    for (const s of d.specs) {
+      const where = [s.reference ? `vs ${s.reference}` : "", s.at !== undefined ? `at ${engNum(s.at)}` : "", s.from !== undefined || s.to !== undefined ? `from ${s.from !== undefined ? engNum(s.from) : "start"} to ${s.to !== undefined ? engNum(s.to) : "end"}` : "", s.edge ? `${s.edge} edge` : ""].filter(Boolean).join(", ");
+      L.push(`- ${s.name}: ${s.kind}${s.signal ? `(${s.signal})` : ""}${s.expr ? ` = ${s.expr}` : ""}${where ? ` ${where}` : ""} [${s.analysis}]${s.min !== undefined ? ` ≥ ${engNum(s.min)}` : ""}${s.max !== undefined ? ` ≤ ${engNum(s.max)}` : ""}`);
+    }
   }
   L.push(`## Checks: ${d.checks.errors} errors, ${d.checks.warnings} warnings`);
   for (const i of d.checks.issues) L.push(`- ${i.severity === "error" ? "ERROR" : "warn"} ${i.title}${i.parts ? ` (${i.parts.join(", ")})` : ""} — ${i.fix}`);

@@ -7,7 +7,7 @@ import { hasLayoutWorker, NoWorker, runInWorker } from "../layout-worker.ts";
 import { finishJob, patchJob, queueJobs, cancelJob, wasCancelled } from "../../jobs-store.ts";
 import { uid } from "../../../../core/model/types.ts";
 import { buildSignoffJob, readSignoffRun, signoffAbstractLef, signoffChecks, type SignoffCheck } from "../../../../core/signoff.ts";
-import { backAnnotate, comparePrePost, parsePexStats, rankParasiticNets, specDirections } from "../../../../core/pex.ts";
+import { backAnnotate, comparePrePost, parsePexStats, rankParasiticNets, specDirections, specLimits } from "../../../../core/pex.ts";
 import { backend } from "../../bridge.ts";
 import { padNetlistFiles } from "../../../../core/pad-ring.ts";
 import { actions, currentCell, derived, useApp } from "../../store.ts";
@@ -239,11 +239,11 @@ export const signoffPexActions = {
     }
     set(which === "pre" ? { preMetrics: m } : { postMetrics: m });
     const s = get();
-    if (s.preMetrics && s.postMetrics) set({ prePost: comparePrePost(s.preMetrics, s.postMetrics, { higherIsBetter: specDirections(currentCell()?.specs?.measurements) }) });
+    if (s.preMetrics && s.postMetrics) set({ prePost: comparePrePost(s.preMetrics, s.postMetrics, { higherIsBetter: specDirections(currentCell()?.specs?.measurements), limits: specLimits(currentCell()?.specs?.measurements) }) });
   },
 
   setMetrics(pre: Record<string, number> | null, post: Record<string, number> | null) {
-    set({ preMetrics: pre, postMetrics: post, prePost: pre && post ? comparePrePost(pre, post, { higherIsBetter: specDirections(currentCell()?.specs?.measurements) }) : null });
+    set({ preMetrics: pre, postMetrics: post, prePost: pre && post ? comparePrePost(pre, post, { higherIsBetter: specDirections(currentCell()?.specs?.measurements), limits: specLimits(currentCell()?.specs?.measurements) }) : null });
   },
 
   exportGdsBytes(): Uint8Array | null {

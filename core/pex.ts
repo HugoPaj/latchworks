@@ -692,7 +692,8 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
   for (const d of ex.devices) {
     const schId = byLayoutId.get(d.id);
     const inst = schId ? schInst.get(schId) : undefined;
-    const dev = inst ? findDevice(pdk, inst.device) : (pdk.devices.find((x) => x.id === pdk.defaultDevices[d.kind]) ?? pdk.devices.find((x) => x.kind === d.kind));
+    // A device no schematic one matches (a dummy finger) keeps the model it was drawn with.
+    const dev = inst ? findDevice(pdk, inst.device) : (pdk.devices.find((x) => x.id === d.device && x.kind === d.kind) ?? pdk.devices.find((x) => x.id === pdk.defaultDevices[d.kind]) ?? pdk.devices.find((x) => x.kind === d.kind));
     if (!dev) continue;
     const params: Record<string, number> = { ...Object.fromEntries(Object.entries(dev.params).map(([k, p]) => [k, p.default])), ...(inst?.params ?? {}) };
     const fk = ["nf", "ng", "fingers", "nfing"].find((k) => k in dev.params);
@@ -1149,16 +1150,16 @@ type Metrics = Record<string, number | { value: number; unit?: string; higherIsB
 const HIGHER_KINDS = new Set(["gain", "gain_at", "bandwidth", "ugf", "pm", "gm", "sp_k", "hb_fund", "hb_power", "hb_oip3", "hb_iip3", "hb_iip3_v", "hb_conv", "snr", "sndr", "sfdr", "enob", "slew"]);
 const LOWER_KINDS = new Set(["sp_nf", "sp_nfmin", "sp_nf50", "sp_rn", "noise", "noise_at", "thd", "hb_thd", "hb_imd3", "power", "current", "delay", "rise", "fall", "settle", "overshoot", "peaking"]);
 
-/**
- * Which way each spec is better, by name, for `comparePrePost`: a spec with only a lower limit
- * is better higher, one with only an upper limit better lower; otherwise its kind decides (gain,
- * S21, K and IIP3 up; noise figure, distortion, power and delay down). Specs neither tells are left out.
- */
 /** Each spec's limits by name, for `comparePrePost`. */
 export function specLimits(specs: readonly { name: string; min?: number; max?: number }[] | undefined): Record<string, { min?: number; max?: number }> {
   return Object.fromEntries((specs ?? []).filter((s) => (s.min ?? null) !== null || (s.max ?? null) !== null).map((s) => [s.name, { ...(s.min !== undefined && s.min !== null ? { min: s.min } : {}), ...(s.max !== undefined && s.max !== null ? { max: s.max } : {}) }]));
 }
 
+/**
+ * Which way each spec is better, by name, for `comparePrePost`: a spec with only a lower limit
+ * is better higher, one with only an upper limit better lower; otherwise its kind decides (gain,
+ * S21, K and IIP3 up; noise figure, distortion, power and delay down). Specs neither tells are left out.
+ */
 export function specDirections(specs: readonly { name: string; kind: string; min?: number; max?: number }[] | undefined): Record<string, boolean> {
   const out: Record<string, boolean> = {};
   for (const s of specs ?? []) {
@@ -1187,8 +1188,11 @@ export function comparePrePost(pre: Metrics, post: Metrics, opts: { higherIsBett
     const meets = (v: number) => (lo === undefined || lo === null || v >= lo) && (hi === undefined || hi === null || v <= hi);
     const twoSided = lo !== undefined && lo !== null && hi !== undefined && hi !== null;
     const higher = opts.higherIsBetter?.[name] ?? meta.higherIsBetter ?? HIGHER_BETTER.test(name);
+    // With the specs' directions and limits given, one that has neither (a value read out for
+    // information) is not judged.
+    const unjudged = !!opts.higherIsBetter && !!opts.limits && !(name in opts.higherIsBetter) && meta.higherIsBetter === undefined && !lim;
     // A window (offset within ±x) is worse farther from its middle; a spec that stops passing is worse whichever way it moved.
-    let worse = twoSided ? Math.abs(b - (lo! + hi!) / 2) > Math.abs(a - (lo! + hi!) / 2) : higher ? delta < 0 : delta > 0;
+    let worse = unjudged ? false : twoSided ? Math.abs(b - (lo! + hi!) / 2) > Math.abs(a - (lo! + hi!) / 2) : higher ? delta < 0 : delta > 0;
     const passPre = lim ? meets(a) : undefined, passPost = lim ? meets(b) : undefined;
     if (passPre && passPost === false) worse = true;
     rows.push({ name, pre: a, post: b, delta, pct, worse, ...(meta.unit ? { unit: meta.unit } : {}), ...(lim ? { passPre, passPost } : {}) });

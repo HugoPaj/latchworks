@@ -12,10 +12,49 @@ import type { PdkParam } from "../core/pdk.ts";
 import { atSupply, supplyVolts, contextOf, finishRun, measureAll, passes, pendingRun, planMatrix, summarise, unitOf, type RunResult } from "../app/src/model/specs.ts";
 import { cellPorts, type Env } from "../core/model/symbols.ts";
 import { activeTestbench, listTestbenches, switchTestbench } from "../app/src/model/testbenches.ts";
-import type { Cell, Part, Project, SupplyLevel } from "../core/model/types.ts";
+import type { Cell, Measurement, Part, Project, SupplyLevel } from "../core/model/types.ts";
+import type { PlotData } from "../app/src/bridge.ts";
 import { runPlannedHeadless } from "./cli.ts";
 import { loadPullOfPlots, loadPullSummary, phaseNoiseSummary } from "../app/src/model/rf-results.ts";
 import { type ToolDef, defTool, ToolError, sig, num, optNum, target, cellArg, runtimeOf, replaceCell, presence, simulateCell, withDeviceOp, measureByName, quickFigures, signalStats, opTable, customMeasure } from "./mcp-core.ts";
+
+/** Spec kinds read over every run of a power sweep at once, not run by run. */
+const SWEEP_WIDE = new Set(["rf_ip1db", "rf_op1db", "rf_pae"]);
+/** At most this many runs are listed one by one in run_sim's reply. */
+const PER_RUN_MAX = 25;
+
+/** The plots of each run of a sweep or Monte Carlo, in order, with the run's label. */
+export function runGroups(plots: PlotData[]): { label: string; plots: PlotData[] }[] {
+  const groups = new Map<number, { label: string; plots: PlotData[] }>();
+  for (const p of plots) {
+    // A run's label already names both values of a two-level sweep.
+    const run = (p as PlotData & { run?: { index: number; label: string } }).run;
+    const i = run?.index ?? -1;
+    if (!groups.has(i)) groups.set(i, { label: run?.label ?? "", plots: [] });
+    groups.get(i)!.plots.push(p);
+  }
+  return [...groups.values()];
+}
+
+/** Each measurement's worst value over the runs (furthest outside, or least inside, its limits) and the run it came from. A measurement without limits has no worst: it keeps the first run's value (`perRun` has the others). */
+export function worstOfRuns(ms: Measurement[], runs: { label: string; meas: ReturnType<typeof measureByName> }[]) {
+  const values: Record<string, number | null> = {};
+  const why: Record<string, string> = {};
+  const worstRun: Record<string, string> = {};
+  const score = (m: Measurement, v: number) => (m.min === undefined && m.max === undefined ? 0 : Math.max(m.min === undefined ? -Infinity : m.min - v, m.max === undefined ? -Infinity : v - m.max));
+  for (const m of ms) {
+    let best: { v: number | null; label: string; s: number } | null = null;
+    for (const r of runs) {
+      const v = r.meas.values[m.name] ?? null;
+      const s = v === null ? Infinity : score(m, v);
+      if (!best || s > best.s) best = { v, label: r.label, s };
+      if (v === null && r.meas.why[m.name] && !why[m.name]) why[m.name] = `${r.label}: ${r.meas.why[m.name]}`;
+    }
+    values[m.name] = best?.v ?? null;
+    if (best && (m.min !== undefined || m.max !== undefined || best.v === null)) worstRun[m.name] = best.label;
+  }
+  return { values, why, worstRun };
+}
 
 function specRows(cell: Cell, runs: RunResult[]) {
   const ms = cell.specs!.measurements;
@@ -139,14 +178,37 @@ export const simTools: ToolDef[] = [
     const r = await simulateCell(cell, t.env, { corner: a.corner, engine: a.engine, temperature: optNum(a.temperature, "temperature"), sim });
     if (signal?.aborted) throw new ToolError("Cancelled.");
     const extra = ((a.measures ?? []) as unknown[]).map((m, i) => customMeasure(m, i, { ...cell, sim }));
-    const meas = measureByName(cell, t.env, r.plots, extra, sim);
-    const withOp = wantOp ? await withDeviceOp(cell, t.env, r.plots, { corner: a.corner, temperature: optNum(a.temperature, "temperature"), sim }) : { plots: r.plots, snap: null };
+    const ms = [...(cell.specs?.measurements ?? []), ...extra];
+    // A sweep or Monte Carlo makes several runs: each is measured on its own plots, the spec
+    // values given are the worst run's (named), and the operating point is the first run's.
+    // A power-sweep spec (P1dB, PAE) reads every run at once, so it is measured on all the plots.
+    const byRun = runGroups(r.plots);
+    const whole = byRun.length > 1 && ms.some((m) => SWEEP_WIDE.has(m.kind)) ? measureByName(cell, t.env, r.plots, extra, sim) : null;
+    const perRun = byRun.map((g) => ({ label: g.label, meas: measureByName(cell, t.env, g.plots, extra, sim), figures: quickFigures(g.plots) }));
+    const meas = byRun.length > 1 ? worstOfRuns(ms, perRun) : measureByName(cell, t.env, r.plots, extra, sim);
+    if (whole && "worstRun" in meas)
+      for (const m of ms.filter((x) => SWEEP_WIDE.has(x.kind))) {
+        meas.values[m.name] = whole.values[m.name] ?? null;
+        if (whole.why[m.name]) meas.why[m.name] = whole.why[m.name];
+        else delete meas.why[m.name];
+        delete meas.worstRun[m.name];
+      }
+    const passOf = (m: Measurement) => (byRun.length > 1 && !SWEEP_WIDE.has(m.kind) ? perRun.every((x) => passes(m, x.meas.values[m.name] ?? null)) : passes(m, meas.values[m.name] ?? null));
+    const firstPlots = byRun.length > 1 ? byRun[0].plots : r.plots;
+    const withOp = wantOp ? await withDeviceOp(cell, t.env, firstPlots, { corner: a.corner, temperature: optNum(a.temperature, "temperature"), sim }) : { plots: firstPlots, snap: null };
     const snap = withOp.snap;
     const rt = runtimeOf(server, t.key(cell.name));
-    rt.plots = withOp.plots;
+    // Every run's plots stay for render_view_svg; the operating point is the first run's.
+    rt.plots = byRun.length > 1 ? [...withOp.plots, ...r.plots.filter((p) => !firstPlots.includes(p))] : withOp.plots;
     rt.op = snap;
-    const ms = [...(cell.specs?.measurements ?? []), ...extra];
-    const results = ms.map((m) => ({ name: m.name, value: sig(meas.values[m.name]), unit: unitOf(m), ...(m.min !== undefined || m.max !== undefined ? { limits: { min: m.min, max: m.max }, pass: passes(m, meas.values[m.name] ?? null) } : {}), ...(meas.why[m.name] ? { why: meas.why[m.name] } : {}) }));
+    const results = ms.map((m) => ({
+      name: m.name,
+      value: sig(meas.values[m.name]),
+      unit: unitOf(m),
+      ...(m.min !== undefined || m.max !== undefined ? { limits: { min: m.min, max: m.max }, pass: passOf(m) } : {}),
+      ...("worstRun" in meas && meas.worstRun[m.name] ? { run: meas.worstRun[m.name] } : {}),
+      ...(meas.why[m.name] ? { why: meas.why[m.name] } : {}),
+    }));
     presence(server, cell, [], "probe");
     const lp = sim.loadPull?.on ? loadPullSummary(await loadPullOfPlots(r.plots, cell, t.env, sim)) : null;
     return {
@@ -161,7 +223,10 @@ export const simTools: ToolDef[] = [
         seconds: sig(r.seconds, 3),
         plots: [...new Set(r.plots.map((p) => p.name))],
         ...(results.length ? { measurements: results } : {}),
-        figures: quickFigures(r.plots),
+        figures: quickFigures(firstPlots),
+        ...(byRun.length > 1
+          ? { opRun: byRun[0].label, perRun: perRun.slice(0, PER_RUN_MAX).map((x) => ({ run: x.label, ...Object.fromEntries(ms.filter((m) => !SWEEP_WIDE.has(m.kind)).map((m) => [m.name, sig(x.meas.values[m.name])])), ...x.figures })), ...(perRun.length > PER_RUN_MAX ? { perRunNote: `The first ${PER_RUN_MAX} of ${perRun.length} runs; run_specs_matrix gives the spread of many runs.` } : {}) }
+          : {}),
         ...(r.phaseNoise ? { phaseNoise: phaseNoiseSummary(r.phaseNoise) } : {}),
         ...(lp ? { loadPull: lp } : {}),
         ...(a.signals?.length ? { signals: signalStats(r.plots, a.signals) } : {}),

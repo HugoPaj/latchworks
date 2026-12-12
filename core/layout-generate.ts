@@ -1303,11 +1303,11 @@ function generateCell(circuit0: Circuit, env: LayoutEnv, opts0: GenerateOptions,
   const edges = opts.portsOnTop || bare ? {} : { ...(opts.pinEdges ?? {}) };
   if (bare && Object.keys(opts.pinEdges ?? {}).length) notes.push("Pin edges: with devices-only wiring each pin stays on its device's terminal pad. Route the net to the edge by hand, or generate with the channel to place it there.");
   if (floorplan === "2d-rows") for (const [net, e] of Object.entries(edges)) if (e === "N") {
-    notes.push(`${net}: an N pin is not drawn in two rows (the PMOS row is on top); it stays at its column.`);
+    notes.push(`${net}: an N pin is not drawn in two rows (the PMOS row is on top); it stays at its column. Ask for E or W to bring it to the cell's edge.`);
     delete edges[net];
   }
   for (const [net, e] of Object.entries(edges)) if (e === "S") {
-    notes.push(`${net}: the devices fill the cell's south side, so its pin stays at its column on the channel's edge.`);
+    notes.push(`${net}: the devices fill the cell's south side, so its pin stays at its column on the channel's edge. Ask for E or W to bring it to the cell's edge.`);
     delete edges[net];
   }
   // Placement does not depend on the tracks, so a first pass gives the columns' x positions.
@@ -1350,8 +1350,11 @@ function generateCell(circuit0: Circuit, env: LayoutEnv, opts0: GenerateOptions,
         if (cs.length < 2 && e !== "E" && e !== "W") continue;
         // A via 3 at a track's end needs the track to reach past it by its end enclosure.
         const over = cs.some((c) => c.down || bridge.has(colKey(c))) ? trackOverhang(rules) : 0;
-        const x1 = e === "W" ? xmin : cs.reduce((m, c) => Math.min(m, bx(c).x1), Infinity) - over;
-        const x2 = e === "E" ? xmax : cs.reduce((m, c) => Math.max(m, bx(c).x2), -Infinity) + over;
+        // An edge pin's track runs to the cell's edge, or past it to a column widened beyond it.
+        const lo = cs.reduce((m, c) => Math.min(m, bx(c).x1), Infinity) - over;
+        const hi = cs.reduce((m, c) => Math.max(m, bx(c).x2), -Infinity) + over;
+        const x1 = e === "W" ? Math.min(xmin, lo) : lo;
+        const x2 = e === "E" ? Math.max(xmax, hi) : hi;
         const w = Math.max(ch.trackW, wide.get(net) ?? 0);
         if (w === ch.trackW) {
           spans.push({ net, x1, x2, track: -1, w, rows: 1, below: 0, space: ch.endGap, ...(e ? { edge: e } : {}) });

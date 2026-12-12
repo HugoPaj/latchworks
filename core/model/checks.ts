@@ -209,7 +209,9 @@ export function runChecks(drawn: Cell, env: Env, conn: Connectivity = connectivi
       }
       if (rule) {
         const hasPowerPin = net.pins.some((p) => p.part.kind === "pin" && p.part.dir === (wantGround ? "ground" : "power"));
-        const ok = wantGround ? net.isGround || hasPowerPin : net.supply !== null || hasPowerPin;
+        // A rail a DC voltage source drives against ground (a testbench's own supply) is a supply too.
+        const drivenRail = net.pins.some((p) => p.part.kind === "vsource" && (p.part.wave?.type ?? "dc") === "dc" && partPins(p.part, env).some((q) => q.name !== p.pin && conn.byPin.get(`${p.part.id}.${q.name}`)?.isGround));
+        const ok = wantGround ? net.isGround || hasPowerPin : net.supply !== null || hasPowerPin || drivenRail;
         if (!ok) {
           // A bulk on its own source is a well on a rail of the block's own (a reference or a
           // second supply): a power pin on that net says so, and the check then accepts it.

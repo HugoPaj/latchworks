@@ -501,11 +501,12 @@ export interface PdkDeviceLayout {
    */
   spiral?: { topology: "symmetric" | "single"; markerMargin: number; lead: number; portReach: number; ports?: Record<string, string>; modelGhz?: number; portsInside?: boolean };
   /**
-   * By check ("drc-magic"): rules whose findings inside the device's marker (an inductor's `IND`)
-   * do not count, with why: the foundry's own deck exempts the marked area from them, and a deck
-   * that cannot see the marker (Magic's) still reports them there. They are listed apart.
+   * By check ("drc-magic"): rules whose findings inside the device's marker (`layer`, by default
+   * an inductor's `IND`; a MIM capacitor's `MIM`) do not count, with why: the foundry's own deck
+   * exempts the marked area from them, and a deck that does not (Magic's) still reports them
+   * there. They are listed apart.
    */
-  markerExempt?: Record<string, { rules: string[]; why: string }>;
+  markerExempt?: Record<string, { rules: string[]; why: string; layer?: string }>;
   /**
    * Lay the device out as this fixed foundry cell (a key of `layout.cells`) instead of
    * generating it. Each of its multiplier copies is one placement of the cell.

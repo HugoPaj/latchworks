@@ -283,10 +283,30 @@ function column(set: ResultSet, name: string): { x: Num; re: Num; im?: Num } | n
 
 const zeros = (n: number) => new Float64Array(n);
 
+/** The sources a measurement can name, for a message. */
+const sourceHint = (sources: EvalContext["sources"]) => {
+  const ids = Object.keys(sources);
+  return ids.length ? ` Choose one of ${ids.slice(0, 6).map((id) => src(id)).join(", ")}.` : "";
+};
+
+/**
+ * The source a measurement names: its id, or a supply as the results show it ("core supply",
+ * "supply_core") or by its net ("vdd").
+ */
+export function sourceId(sources: EvalContext["sources"], raw: string): string | null {
+  const name = raw.trim().toLowerCase();
+  if (sources[name]) return name;
+  const word = /^(?:i\()?\s*(\w+)\s+supply\s*\)?$/.exec(name)?.[1];
+  if (word && sources[`supply_${word}`]) return `supply_${word}`;
+  const byNet = Object.keys(sources).filter((k) => k.startsWith("supply_") && sources[k].p === name && sources[k].n === "0");
+  return byNet.length === 1 ? byNet[0] : null;
+}
+
 /** v(p) − v(n) of a source over an analysis, and the current through it. */
-function sourceCurves(set: ResultSet, ctx: EvalContext, name: string): { x: Num; v: Num; i: Num } | string {
+function sourceCurves(set: ResultSet, ctx: EvalContext, raw: string): { x: Num; v: Num; i: Num } | string {
+  const name = sourceId(ctx.sources, raw) ?? raw;
   const s = ctx.sources[name.toLowerCase()];
-  if (!s) return `Source ${src(name)} is not in the drawing.`;
+  if (!s) return `Source ${src(raw)} is not in the drawing.${sourceHint(ctx.sources)}`;
   const i = column(set, `i(v${name.toLowerCase()})`);
   if (!i) return `The current of ${src(name)} was not recorded.`;
   const node = (n: string) => (n === "0" ? zeros(i.x.length) : column(set, `v(${n})`)?.re ?? null);
@@ -502,9 +522,10 @@ function measureOne(m: Measurement, ctx: EvalContext): Measured {
       const v = get(traceVariable(m.signal));
       return v === undefined ? none(`${sig(m.signal)} is not in the results.`) : { value: v };
     }
-    const s = ctx.sources[(m.signal ?? "").toLowerCase()];
-    if (!s) return none(m.signal ? `Source ${src(m.signal)} is not in the drawing.` : "Choose a source.");
-    const i = ctx.op.get(`i(v${m.signal!.toLowerCase()})`);
+    const id = m.signal ? (sourceId(ctx.sources, m.signal) ?? m.signal.toLowerCase()) : "";
+    const s = ctx.sources[id];
+    if (!s) return none(m.signal ? `Source ${src(m.signal)} is not in the drawing.${sourceHint(ctx.sources)}` : "Choose a source.");
+    const i = ctx.op.get(`i(v${id})`);
     const vp = get(s.p === "0" ? "0" : `v(${s.p})`);
     const vn = get(s.n === "0" ? "0" : `v(${s.n})`);
     if (i === undefined || vp === undefined || vn === undefined) return none(`The current of ${src(m.signal)} was not recorded.`);

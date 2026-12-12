@@ -197,6 +197,29 @@ export function pinAccess(layout: LayoutCell, net: string, minWidthNm: number): 
 }
 
 /**
+ * A wire's width as drawn metal: its own across its length, grown by the same net's shapes on
+ * its layer that overlap it along its whole length (two overlapping strips are one wider wire).
+ */
+function mergedWidth(layout: LayoutCell, s: LayoutRect): number {
+  const vertical = s.y2 - s.y1 >= s.x2 - s.x1;
+  const spans = layout.shapes
+    .filter((o) => o !== s && o.net === s.net && o.layer === s.layer && (vertical ? o.y1 <= s.y1 && o.y2 >= s.y2 : o.x1 <= s.x1 && o.x2 >= s.x2))
+    .map((o) => (vertical ? [o.x1, o.x2] : [o.y1, o.y2]));
+  let [lo, hi] = vertical ? [s.x1, s.x2] : [s.y1, s.y2];
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const [a, b] of spans) {
+      if (a <= hi && b >= lo && (a < lo || b > hi)) {
+        lo = Math.min(lo, a);
+        hi = Math.max(hi, b);
+        grew = true;
+      }
+    }
+  }
+  return hi - lo;
+}
+
+/**
  * Checks a layout against its constraints (the given ones, else the layout's own): matched
  * groups share one centroid (common centroid) or interleave (interdigitated) and carry the
  * dummies and guard ring asked for; symmetric pairs mirror about one axis; nets keep their
@@ -291,8 +314,8 @@ export function checkLayoutConstraints(layout: LayoutCell, constraints: LayoutCo
       const wires = layout.shapes.filter((s) => s.net === c.net && !s.device && (s.role === "route" || s.role === "user") && LAYER[s.layer].kind === "metal");
       if (c.minWidthNm) {
         const access = pinAccess(layout, c.net, c.minWidthNm);
-        const thin = wires.filter((s) => Math.min(s.x2 - s.x1, s.y2 - s.y1) < c.minWidthNm! && !access(s));
-        if (thin.length) out.push({ constraint: c.id, severity: "error", message: `${c.net}: ${thin.length} wire${thin.length > 1 ? "s are" : " is"} narrower than ${fmtUm(c.minWidthNm)} (narrowest ${fmtUm(Math.min(...thin.map((s) => Math.min(s.x2 - s.x1, s.y2 - s.y1))))}).`, fix: "Widen them (Stretch, or the Inspector's coordinates) or route the net again at that width.", nets: [c.net] });
+        const thin = wires.filter((s) => mergedWidth(layout, s) < c.minWidthNm! && !access(s));
+        if (thin.length) out.push({ constraint: c.id, severity: "error", message: `${c.net}: ${thin.length} wire${thin.length > 1 ? "s are" : " is"} narrower than ${fmtUm(c.minWidthNm)} (narrowest ${fmtUm(Math.min(...thin.map((s) => mergedWidth(layout, s))))}).`, fix: "Widen them (Stretch, or the Inspector's coordinates) or route the net again at that width.", nets: [c.net] });
       }
       if (c.role === "shielded" && c.shieldNet) {
         const reach = 8 * lam + Math.max(...Object.values(layout.rules.minSpacing).map((v) => v ?? 0), 0);

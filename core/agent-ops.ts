@@ -19,7 +19,7 @@ import { fitsLvsOptions, offParamStep, paramChoices, paramValueProblem, sizePair
 import { findCell } from "./agent-experiments.ts";
 import { defaultPassiveDevice, PassiveSizeError, passiveText, sizePassive, type PassiveSizeOptions, type PassiveSizing } from "./passive-size.ts";
 import { runChecks, type Issue } from "./model/checks.ts";
-import { connectivity } from "./model/connectivity.ts";
+import { connectivity, type Net } from "./model/connectivity.ts";
 import { addPart, addWires } from "./model/edit.ts";
 import { STARTER_TEMPLATES, createTemplateCell, freeCellName } from "./model/templates.ts";
 import { freeViewId, spicePorts, verilogPorts, viewPortSync } from "./model/cell-views.ts";
@@ -336,9 +336,56 @@ interface Draft {
   projectParams?: Record<string, string>;
   createdCells: Cell[];
   sized: SizedPassive[];
+  /** The parts the cell had before the patch: a pin moved off a net is reported for these only. */
+  startParts: Set<string>;
 }
 
 const envWith = (d: Draft): Env => ({ ...d.env, project: { ...d.env.project, ...(d.projectParams ? { params: d.projectParams } : {}), cells: d.env.project.cells.map((c) => (c.id === d.cell.id ? d.cell : c)) } });
+
+/**
+ * Takes a pin off the named net it is wired to when it is to go on another one: the wires that
+ * end on it and a tag on it go, the wiring left hanging is cut back, and any part of the old net
+ * that the cut left without its name gets it back, so only this pin moves. A pin on a wire's
+ * middle, or touching another part's pin, cannot be cut free and is refused.
+ */
+function detachFromOtherNet(d: Draft, part: Part, pin: { name: string; x: number; y: number }, target: string) {
+  const env = envWith(d);
+  const conn = connectivity(d.cell, env);
+  const cur = conn.byPin.get(`${part.id}.${pin.name}`);
+  if (!cur || !cur.named) return;
+  const supply = supplyKeyOf(d.env.pdk, target);
+  if (target === "0" ? cur.isGround : cur.name.toLowerCase() === target.toLowerCase() || (supply !== null && cur.supply === supply)) return;
+  const isTag = (p: Part) => p.kind === "label" || p.kind === "gnd" || p.kind === "vdd";
+  const atPin = (w: Wire) => (w.x1 === pin.x && w.y1 === pin.y) || (w.x2 === pin.x && w.y2 === pin.y);
+  if (d.cell.wires.some((w) => !atPin(w) && onWire(w, pin.x, pin.y))) throw new PatchError(`${part.name}.${pin.name} sits on a wire of net ${cur.name}; move the part or redraw that wire before connecting it to ${target}.`);
+  const touching = d.cell.parts.filter((p) => p.id !== part.id && !isTag(p) && partPins(p, env).some((q) => q.x === pin.x && q.y === pin.y));
+  if (touching.length) throw new PatchError(`${part.name}.${pin.name} touches ${touching[0].name} on net ${cur.name}; move one of them before connecting it to ${target}.`);
+  const rest = cur.pins.filter((p) => !isTag(p.part) && !(p.part.id === part.id && p.pin === pin.name));
+  const before = d.cell;
+  const cut = d.cell.wires.filter(atPin);
+  const wires = d.cell.wires.filter((w) => !atPin(w));
+  // A tag left at the far end of a cut wire, touching nothing else, goes too.
+  const orphan = (p: Part) =>
+    isTag(p) &&
+    partPins(p, env).every(
+      (q) =>
+        (q.x === pin.x && q.y === pin.y) ||
+        (cut.some((w) => (w.x1 === q.x && w.y1 === q.y) || (w.x2 === q.x && w.y2 === q.y)) &&
+          !wires.some((w) => onWire(w, q.x, q.y)) &&
+          !d.cell.parts.some((o) => o.id !== p.id && partPins(o, env).some((r) => r.x === q.x && r.y === q.y))),
+    );
+  d.cell = { ...d.cell, wires, parts: d.cell.parts.filter((p) => !orphan(p)) };
+  d.cell = pruneNewDanglingWires(before, d.cell, env);
+  const after = connectivity(d.cell, envWith(d));
+  const renamed = new Set<Net>();
+  for (const r of rest) {
+    const n = after.byPin.get(`${r.part.id}.${r.pin}`);
+    if (!n || n.named || renamed.has(n)) continue;
+    renamed.add(n);
+    attachPin(d, r.part.id, r.pin, cur.isGround ? "0" : cur.name);
+  }
+  if (d.startParts.has(part.id)) d.warnings.push(`${part.name}.${pin.name} moved from net ${cur.name} to ${target}.`);
+}
 
 /** Wires a free pin of `part` to `net` with a short stub ending in a label, ground or supply symbol. */
 function attachPin(d: Draft, partId: string, pinName: string, net: string) {
@@ -349,6 +396,7 @@ function attachPin(d: Draft, partId: string, pinName: string, net: string) {
   const cleaned = isGroundNet(d.cell, net) ? "0" : cleanNetName(net);
   if (!cleaned) throw new PatchError(`"${net}" is not a usable net name.`);
   d.touchedNets.add(cleaned === "0" ? "0" : cleaned);
+  detachFromOtherNet(d, part, pin, cleaned);
 
   // A stub this tool drew earlier (pin -> wire -> lone tag): retarget the tag.
   const atPin = (w: { x1: number; y1: number; x2: number; y2: number }) => (w.x1 === pin.x && w.y1 === pin.y) || (w.x2 === pin.x && w.y2 === pin.y);
@@ -866,7 +914,15 @@ function renameNet(d: Draft, fromRaw: string, toRaw: string) {
   if (!from || !to) throw new PatchError("rename_net needs two net names.");
   if (isGroundNet(d.cell, from) || supplyKeyOf(d.env.pdk, from)) throw new PatchError(`"${fromRaw}" is ground or a supply; it cannot be renamed.`);
   const conn = connectivity(d.cell, envWith(d));
-  if (!conn.byName.has(from)) throw new PatchError(`No net called "${fromRaw}". Nets: ${conn.nets.map((n) => n.name).slice(0, 40).join(", ")}.`);
+  const net = conn.byName.get(from);
+  if (!net) throw new PatchError(`No net called "${fromRaw}". Nets: ${conn.nets.map((n) => n.name).slice(0, 40).join(", ")}.`);
+  if (!net.named) {
+    // An automatic name: a label at one of the net's wire ends or pins names it in place.
+    const w = net.wires.map((id) => d.cell.wires.find((x) => x.id === id)).find((x) => x);
+    const at = w ? { x: w.x1, y: w.y1 } : net.pins[0] ? { x: net.pins[0].x, y: net.pins[0].y } : null;
+    if (!at) throw new PatchError(`Net "${fromRaw}" has no wire or pin to label. Name it with connect.`);
+    d.cell = addPart(d.cell, { kind: "label", name: from, x: at.x, y: at.y, rot: 0, flip: false }).cell;
+  }
   let count = 0;
   const parts: Part[] = [];
   for (const p of d.cell.parts) {
@@ -995,6 +1051,7 @@ function placeSized(d: Draft, dev: PdkDevice, s: PassiveSizing, name: string | u
       let placed: Part | null = null;
       for (const [dx, dy] of offsets) {
         const snapshot = d.cell;
+        const warned = d.warnings.length;
         try {
           const part = placeNew(d, proto, at.x + dx, at.y + dy);
           wire(part.id);
@@ -1011,6 +1068,7 @@ function placeSized(d: Draft, dev: PdkDevice, s: PassiveSizing, name: string | u
           if (!(e instanceof PatchError)) throw e;
         }
         d.cell = snapshot;
+        d.warnings.length = warned;
       }
       if (!placed) {
         placed = placeNew(d, { ...proto, rot: 0, flip: false });
@@ -1036,7 +1094,7 @@ const sizeText = (s: PassiveSizing) =>
 /** realize: an ideal res/cap replaced by a sized package device on the same nets, at its place. */
 function realizePart(d: Draft, op: Extract<PatchOp, { op: "realize" }>) {
   const old = findPart(d.cell, op.name);
-  if (old.kind !== "res" && old.kind !== "cap") throw new PatchError(`${old.name} is ${old.kind === "device" ? "already a package device" : `a ${old.kind}`}: realize replaces an ideal resistor (res) or capacitor (cap) with a package device.`);
+  if (old.kind !== "res" && old.kind !== "cap") throw new PatchError(`${old.name} is ${old.kind === "device" ? "already a package device" : `a ${old.kind}`}: realize replaces an ideal resistor (res) or capacitor (cap) with a package device.${old.kind === "device" ? ` To size it to a new value, use set_params {name: "${old.name}", params: {value: "..."}}.` : ""}`);
   const kind = old.kind === "res" ? "resistor" : "capacitor";
   const given = op.value !== undefined ? parseQuantity(op.value) : null;
   if (op.value !== undefined && given === null) throw new PatchError(`"${String(op.value)}" is not a value: write it as a number with an SI suffix, for example "2k" or "1.5p".`);
@@ -1285,6 +1343,25 @@ export function beautifyChanged(before: Cell, next: Cell, touchedParts: Set<stri
 }
 
 /**
+ * A net shown by an automatic name (n3) is renumbered by any edit, and agents pick names like n1
+ * for nets of their own, so a patch that wires to an automatic name is refused with how to name
+ * the net first (rename_net labels it in place).
+ */
+function refuseAutomaticNames(d: Draft, op: PatchOp) {
+  const o = op as { op?: string; connections?: Record<string, unknown>; net?: unknown };
+  const names = [...Object.values(o.connections ?? {}), ...(o.op === "connect" ? [o.net] : [])].filter((n): n is string => typeof n === "string" && !!cleanNetName(n)).map(cleanNetName);
+  // Automatic names are n1, n2, ... (core/model/connectivity.ts).
+  if (!names.some((n) => /^n\d+$/.test(n))) return;
+  const conn = connectivity(d.cell, envWith(d));
+  for (const name of names) {
+    const net = conn.byName.get(name);
+    if (!net || net.named || isGroundNet(d.cell, name) || supplyKeyOf(d.env.pdk, name)) continue;
+    const on = net.pins.slice(0, 3).map((p) => `${p.part.name}.${p.pin}`).join(", ");
+    throw new PatchError(`${name} is the automatic name of the net on ${on || "a wire"}; it changes with any edit. To wire to that net, name it first: {op: "rename_net", from: "${name}", to: "<name>"}. For a new net, use another name.`);
+  }
+}
+
+/**
  * Applies semantic operations to a cell. Ops run in order on a draft; the draft is
  * beautified (only when that keeps every pin on its net) and checked. With `atomic`
  * (default) a patch that adds check errors — or whose operations fail — leaves the cell as it was.
@@ -1294,11 +1371,12 @@ export function patchSchematic(cell: Cell, ops: PatchOp[], env: Env, options: Pa
   const allowErrors = options.allowErrors ?? false;
   const before = checksOf(cell, env);
   const beforeKeys = new Set(before.filter((i) => i.severity === "error").map((i) => issueKey(i, cell)));
-  const d: Draft = { cell: structuredClone(cell), env, applied: [], warnings: [], touchedParts: new Set(), touchedNets: new Set(), createdCells: [], sized: [] };
+  const d: Draft = { cell: structuredClone(cell), env, applied: [], warnings: [], touchedParts: new Set(), touchedNets: new Set(), createdCells: [], sized: [], startParts: new Set(cell.parts.map((p) => p.id)) };
   d.cell.sim ??= defaultSim();
   const errors: string[] = [];
   for (const [i, op] of (ops ?? []).entries()) {
     try {
+      refuseAutomaticNames(d, op);
       applyOp(d, op);
     } catch (e) {
       errors.push(`op ${i + 1} (${(op as { op?: string })?.op ?? "?"}): ${(e as Error).message}`);

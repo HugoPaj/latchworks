@@ -2478,7 +2478,8 @@
         {"a": "POLY", "b": "DIFF", "value": 70, "note": "GatPoly to Activ (Gat.d)"},
         {"a": "CONT", "aOn": "POLY", "b": "DIFF", "value": 110, "note": "Cont on GatPoly to Activ (Cnt.f)"},
         {"a": "NWELL", "b": "DIFF", "bType": "n", "bOutside": "NWELL", "value": 310, "note": "NWell to N+Activ outside it (NW.d)"},
-        {"a": "NWELL", "b": "DIFF", "bType": "p", "bOutside": "NWELL", "value": 240, "note": "NWell to P+Activ outside it (NW.f)"}
+        {"a": "NWELL", "b": "DIFF", "bType": "p", "bOutside": "NWELL", "value": 240, "note": "NWell to P+Activ outside it (NW.f)"},
+        {"a": "MIM", "b": "VIA4", "value": 810, "note": "Via4 to MIM, so no Via4 contacts the MIM's bottom plate under it (MIM.i in Magic's IHP rules)"}
       ],
       "wideSpacing": [
         {"layer": "MET1", "width": 300, "value": 220, "runLength": 1000, "note": "Space to Metal1 wider than 0.3 µm (M1.e)"},
@@ -2572,6 +2573,7 @@
       },
       "cap_cmim": {
         "mim": { "bottom": "MET5", "top": "TOPMETAL1", "via": "TOPVIA1", "bottomEnclosure": 600, "viaEnclosure": 360, "clearance": 600, "minSide": 2000 },
+        "markerExempt": { "drc-magic": { "layer": "MIM", "rules": ["Slt.c"], "why": "Slt.c (metal wider than 30 µm needs slits) does not apply on a MIM capacitor: IHP's rule Slt.e1 says no slits are required on MIM, and IHP's KLayout deck checks it so. Magic's IHP tech leaves the bottom plate's Metal5 out of the rule but not the top plate's TopMetal1, so it flags a plate over 30 µm. Every other rule is checked inside the MIM as usual." } },
         "signoff": true
       },
       "rsil": {

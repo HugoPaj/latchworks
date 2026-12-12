@@ -121,10 +121,16 @@ export function suggestPads(core: LayoutCell, pdk: Pdk, opts: { supply?: string;
   const b = core.bbox, mx = (b.x1 + b.x2) / 2, my = (b.y1 + b.y2) / 2;
   const out: (PadRequest & { at: number })[] = [];
   const approaches = pinApproaches(core, pr.route.width);
+  // The side a port's pin leaves the core by; a pin with no clear way out still gets the side
+  // nearest to it, so generating the ring says what to change instead of leaving the port
+  // without a pad.
   const edgeOf = (net: string | undefined) => {
     const pin = net ? core.pins.find((p) => p.net === net) : undefined;
-    const side = pin ? approaches.get(pin.net)?.[0] : undefined;
-    return pin && side ? { side, at: isVertical(side) ? (pin.x1 + pin.x2) / 2 - mx : (pin.y1 + pin.y2) / 2 - my } : null;
+    if (!pin) return null;
+    const px = (pin.x1 + pin.x2) / 2, py = (pin.y1 + pin.y2) / 2;
+    const nearest = (["S", "E", "N", "W"] as PadSide[]).map((sd) => ({ sd, d: sd === "S" ? py - b.y1 : sd === "N" ? b.y2 - py : sd === "W" ? px - b.x1 : b.x2 - px })).sort((p, q) => p.d - q.d)[0].sd;
+    const side = approaches.get(pin.net)?.[0] ?? nearest;
+    return { side, at: isVertical(side) ? px - mx : py - my };
   };
   for (const net of core.ports) {
     if (net === supply || net === ground || !signal) continue;

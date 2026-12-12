@@ -47,7 +47,7 @@ export interface MultiCornerPrePost {
 }
 
 /** Pre vs post per corner, and each measurement's worst change across the corners. */
-export function comparePrePostCorners(runs: CornerPrePostInput[], opts: { higherIsBetter?: Record<string, boolean> } = {}): MultiCornerPrePost {
+export function comparePrePostCorners(runs: CornerPrePostInput[], opts: { higherIsBetter?: Record<string, boolean>; limits?: Record<string, { min?: number; max?: number }> } = {}): MultiCornerPrePost {
   const corners = runs.map((r) => ({ corner: r.corner, label: r.label ?? r.corner, comparison: comparePrePost(r.pre, r.post, opts) }));
   const byName = new Map<string, MeasurementAcrossCorners>();
   for (const c of corners)

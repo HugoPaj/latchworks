@@ -624,7 +624,8 @@ transistors with gate, source, drain and bulk on the strip's bulk (own island an
 end diffusion is another net); extraction marks such a transistor `dummy`, the built-in LVS
 leaves shorted transistors out on both sides (`LvsReport.dummies`), and `buildSignoffJob` adds
 the layout's dummies to the schematic the foundry decks compare (`job.dummyDevices`: Netgen and
-both KLayout decks count a shorted transistor as a device). Guard rings take their width,
+both KLayout decks count a shorted transistor as a device; one wider than the device's `w`
+limit is written as equal copies within it). Guard rings take their width,
 contact pitch and clearance from the rules; `guardRings: "double"` adds the opposite ring (an
 N-well ring on the supply around NMOS, a substrate ring on ground around PMOS). Dummy resistors
 copy their neighbour's poly (`dummyResistor`), and the metal-3 channel's tracks come from
@@ -1029,7 +1030,8 @@ centre-tapped `inductor3`, both from IHP's 2 µm wire):
   (`uncompared`); its GDS has the coil cut (`exportGds` `cutCoils`, `job.coilsCut`), since Magic
   reads a coil as a wire joining LA and LB. Magic DRC's TM2.bR inside the marker is exempt
   (`markerExempt`, `job.exemptAreas`, findings marked `exempt`): IHP's KLayout deck checks it
-  outside IND only. IHP's TopVia2 spacing is 1.06 µm (TV2.b). The deck orders `inductor3`'s
+  outside IND only (a device names another marker with `layer`: IHP's MIM capacitor exempts
+  Magic's Slt.c inside `MIM`, as IHP's rule Slt.e1 does). IHP's TopVia2 spacing is 1.06 µm (TV2.b). The deck orders `inductor3`'s
   terminals by port x (LA, LC, LB), so its `lvs` line writes `{pin.la} {pin.lc} {pin.lb} {pin.sub}`.
 Tests: `test/inductor-device.test.ts`, `test/inductor-engine.test.ts` (every IHP deck on one to
 four turns, at 2 µm, centre-tapped and beside a transistor; other turns or diameter, or a centre

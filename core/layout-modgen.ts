@@ -10,28 +10,20 @@ import { Builder, type Column, type Unit } from "./layout-pcell.ts";
 import { guardRing, mosStrip, type DiffusionSplit, type MosSpec } from "./layout-mos.ts";
 
 /**
- * Hands out `chunk` units at a time to the device furthest behind its share, so the devices
- * stay spread evenly along the sequence (ties to the lower index).
+ * Spreads each device's units evenly along the sequence, `chunk` at a time: a device with n
+ * chunks puts them at (k + ½) / n of the way along, and the sequence takes them in that order
+ * (ties to the lower index). A 1:4 mirror becomes B B A B B rather than A B B B B, so even a
+ * device of one unit sits among the others.
  */
 function interleave(counts: number[], chunk: number): number[] {
-  const left = [...counts];
-  const total = counts.reduce((a, b) => a + b, 0);
-  const out: number[] = [];
-  while (out.length < total) {
-    let best = -1, score = Infinity;
-    left.forEach((n, i) => {
-      if (n <= 0) return;
-      const done = (counts[i] - n) / counts[i];
-      if (done < score - 1e-9) {
-        score = done;
-        best = i;
-      }
-    });
-    const take = Math.min(chunk, left[best]);
-    for (let k = 0; k < take; k++) out.push(best);
-    left[best] -= take;
-  }
-  return out;
+  const items: { pos: number; dev: number; n: number }[] = [];
+  counts.forEach((c, i) => {
+    if (c <= 0) return;
+    const chunks = Math.ceil(c / chunk);
+    for (let k = 0; k < chunks; k++) items.push({ pos: (k + 0.5) / chunks, dev: i, n: Math.min(chunk, c - k * chunk) });
+  });
+  items.sort((a, b) => (Math.abs(a.pos - b.pos) > 1e-9 ? a.pos - b.pos : a.dev - b.dev));
+  return items.flatMap((it) => Array.from({ length: it.n }, () => it.dev));
 }
 
 /**

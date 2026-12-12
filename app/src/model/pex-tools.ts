@@ -10,7 +10,7 @@ import { lintInputFromPlots } from "../../../core/analog-lint.ts";
 import { emCheck, opDeviceCurrents, type EmReport } from "../../../core/em-check.ts";
 import type { IrDropReport } from "../../../core/ir-drop.ts";
 import type { Box, LayoutCell } from "../../../core/layout.ts";
-import { backAnnotate, backAnnotatePorts, specDirections } from "../../../core/pex.ts";
+import { backAnnotate, backAnnotatePorts, specDirections, specLimits } from "../../../core/pex.ts";
 import { comparePrePostCorners, type MultiCornerPrePost } from "../../../core/pex-corners.ts";
 import { buildMagicPexJob, magicPexUnavailableReason, readMagicPexRun, signoffCellName, SIGNOFF_PEX_VIEW, type SignoffPex, type SignoffReport } from "../../../core/signoff.ts";
 import { applyViewConfig, isEmptyViewConfig, type ViewChoice } from "../../../core/model/view-config.ts";
@@ -303,7 +303,7 @@ export const pexTools = {
           set({ waves: { cellId: cell.id, corner, label: label(corner), pre: a.out, post: b.out } });
         }
       }
-      const result = comparePrePostCorners(runs, { higherIsBetter: specDirections(ms) });
+      const result = comparePrePostCorners(runs, { higherIsBetter: specDirections(ms), limits: specLimits(ms) });
       set({ corners: { cellId: cell.id, result, nominal } });
       useLayout.setState({ drawer: "pex", drawerOpen: true });
       actions.toast(result.summary);

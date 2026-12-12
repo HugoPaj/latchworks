@@ -552,15 +552,9 @@ export function renderLayoutSvg(top: LayoutCell, opts: LayoutSvgOptions = {}): s
   const vw = spanX + 2 * pad;
   const vh = spanY + 2 * pad;
   const width = opts.width ?? 800;
-  const height = opts.height ?? Math.max(200, Math.min(1400, Math.round((width * vh) / vw)));
   // Layout y grows upwards: mirror it, everything is written in nm with a flipped group.
   const fy = (y: number) => vy + vh - (y - vy);
   const u = vw / width; // nm per pixel, for stroke widths and text sizes
-  const out: string[] = [];
-  out.push(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="${vx} ${vy} ${vw} ${vh}" width="${width}" height="${height}" font-family="Inter, ui-sans-serif, system-ui, sans-serif">`);
-  out.push(`<title>${esc(layout.name)} layout</title>`);
-  out.push(`<rect x="${vx}" y="${vy}" width="${vw}" height="${vh}" fill="${T.bg}"/>`);
-  if (crop) out.push(`<clipPath id="lw-crop"><rect x="${vx}" y="${vy}" width="${vw}" height="${vh}"/></clipPath><g clip-path="url(#lw-crop)">`);
   const order = new Map(LAYERS.map((l, i) => [l.name, i]));
   const byLayer = new Map<LayerName, typeof layout.shapes>();
   for (const s of layout.shapes) {
@@ -573,6 +567,16 @@ export function renderLayoutSvg(top: LayoutCell, opts: LayoutSvgOptions = {}): s
     list.push(s);
   }
   const layers = [...byLayer.keys()].sort((a, b) => (order.get(a) ?? 99) - (order.get(b) ?? 99));
+  // The legend gets a band of its own above the drawing, so it never covers a shape.
+  const legendRows = Math.ceil(layers.length / 6);
+  const band = legendRows ? (legendRows * 14 + 8) * u : 0;
+  const viewTop = vy - band;
+  const height = opts.height ?? Math.max(200, Math.min(1400, Math.round((width * (vh + band)) / vw)));
+  const out: string[] = [];
+  out.push(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="${vx} ${viewTop} ${vw} ${vh + band}" width="${width}" height="${height}" font-family="Inter, ui-sans-serif, system-ui, sans-serif">`);
+  out.push(`<title>${esc(layout.name)} layout</title>`);
+  out.push(`<rect x="${vx}" y="${viewTop}" width="${vw}" height="${vh + band}" fill="${T.bg}"/>`);
+  if (crop) out.push(`<clipPath id="lw-crop"><rect x="${vx}" y="${vy}" width="${vw}" height="${vh}"/></clipPath><g clip-path="url(#lw-crop)">`);
   for (const name of layers) {
     const def = LAYERS.find((l) => l.name === name);
     const color = def?.color ?? "#888";
@@ -622,7 +626,7 @@ export function renderLayoutSvg(top: LayoutCell, opts: LayoutSvgOptions = {}): s
   if (crop) out.push(`</g>`);
   // Legend of layers in use, in screen pixels.
   const lg = layers.map((n) => `<g><rect width="${r1(u * 10)}" height="${r1(u * 10)}" fill="${LAYERS.find((l) => l.name === n)?.color}"/><text x="${r1(u * 13)}" y="${r1(u * 9)}" font-size="${r1(u * 10)}" fill="${T.ink}">${n}</text></g>`);
-  lg.forEach((g, i) => out.push(`<g transform="translate(${r1(vx + u * 8 + (i % 6) * u * 72)},${r1(vy + u * 6 + Math.floor(i / 6) * u * 14)})">${g}</g>`));
+  lg.forEach((g, i) => out.push(`<g transform="translate(${r1(vx + u * 8 + (i % 6) * u * 72)},${r1(viewTop + u * 6 + Math.floor(i / 6) * u * 14)})">${g}</g>`));
   const wUm = (spanX / 1000).toFixed(2);
   const hUm = (spanY / 1000).toFixed(2);
   out.push(`<text x="${vx + vw - u * 8}" y="${vy + vh - u * 8}" text-anchor="end" font-size="${r1(u * 11)}" fill="${T.dim}">${esc(layout.name)} · ${crop ? `window ${(bb.x1 / 1000).toFixed(2)},${(bb.y1 / 1000).toFixed(2)} – ${(bb.x2 / 1000).toFixed(2)},${(bb.y2 / 1000).toFixed(2)} µm` : `${wUm} × ${hUm} µm`} · ${layout.devices.length} devices${opts.drc ? ` · ${opts.drc.length} DRC` : ""}</text>`);

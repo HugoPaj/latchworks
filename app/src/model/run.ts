@@ -14,6 +14,7 @@ import { LOAD_PULL_TARGET, gammaLabel, loadPullGammas, supplyProbes, withLoadGam
 import { phaseNoiseColumns, phaseNoiseFromRun, phaseNoisePlot, type PhaseNoiseSettings, type TransientPhaseNoise } from "../../../core/rf-phase-noise.ts";
 import { injectPhaseNoise, type PhaseNoiseInjection } from "../../../core/device-noise.ts";
 import { spiceNetName } from "../../../core/bus.ts";
+import { eng } from "../../../core/format.ts";
 import type { Env } from "../../../core/model/symbols.ts";
 import type { Cell, SimSettings } from "../../../core/model/types.ts";
 
@@ -168,7 +169,9 @@ export function planRuns(drawnCell: Cell, drawnEnv: Env, opts: RunOptions): Plan
     const values = sweepValues(sim.sweep);
     const second = secondSweep(sim.sweep);
     const outer = second ? { ...axisOf(second.target), values: sweepValues(second) } : null;
-    const valueLabel = (target: string, unit: string, value: number) => (powerSweepPort(subject, target) ? `${Number(value.toPrecision(6))} dBm` : `${Number(value.toPrecision(6))}${unit ? ` ${unit}` : ""}`);
+    // An SI unit takes a prefix (50 µA, 2.2 pF); µm, °C and bare numbers are written as they are.
+    const valueLabel = (target: string, unit: string, value: number) =>
+      powerSweepPort(subject, target) ? `${Number(value.toPrecision(6))} dBm` : /^(V|A|Ω|F|H|Hz|s|W)$/.test(unit) ? eng(value, unit, 4) : `${Number(value.toPrecision(6))}${unit ? ` ${unit}` : ""}`;
     // One run's netlist with each swept quantity set: the drawing's own changes (an RF port's
     // power, a design variable) first, then the device and source values, then the temperature.
     const stepped = (steps: [string, number][]) => {
