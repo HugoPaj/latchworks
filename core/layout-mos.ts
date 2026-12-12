@@ -101,7 +101,7 @@ export function ringOf(g: Builder, inner: Box, w: number, imp: LayerName, net: s
  * With `outer`, a second ring of the other type around it: an N-well ring (well tie) around an
  * NMOS's ring, or a substrate ring outside a PMOS's well, on `outer.net`.
  */
-export function guardRing(g: Builder, kind: "nmos" | "pmos", net: string, devices: string[], outer?: OuterRing): Box {
+export function guardRing(g: Builder, kind: "nmos" | "pmos", net: string, devices: string[], outer?: OuterRing, diffClear = 0): Box {
   const lam = g.lam;
   const rules = g.rules;
   const grid = rules.grid && rules.grid > 0 ? rules.grid : 5;
@@ -112,7 +112,12 @@ export function guardRing(g: Builder, kind: "nmos" | "pmos", net: string, device
   // An implant of the ring's own type inside (a dummy's or a tie's) keeps that implant's spacing from the ring's.
   const sameImp = g.shapes.some((s) => s.layer === imp) ? rules.minSpacing[imp] ?? 0 : 0;
   const clear = ceilGrid(Math.max(4 * lam, ie + sameImp, rules.minSpacing.MET1 ?? 0, rules.minSpacing.DIFF ?? 0), grid);
-  const inner = grow(bboxOf(g.shapes.filter((s) => s.layer !== "NWELL")), clear);
+  let inner = grow(bboxOf(g.shapes.filter((s) => s.layer !== "NWELL")), clear);
+  // `diffClear`: the ring's diffusion stays at least this far from the devices' own diffusion.
+  if (diffClear > 0) {
+    const d = grow(bboxOf(g.shapes.filter((s) => s.layer === "DIFF")), ceilGrid(diffClear, grid));
+    inner = { x1: Math.min(inner.x1, d.x1), y1: Math.min(inner.y1, d.y1), x2: Math.max(inner.x2, d.x2), y2: Math.max(inner.y2, d.y2) };
+  }
   ringOf(g, inner, w, imp, net);
   let box = grow(inner, w);
   g.r("GUARD", box.x1, box.y1, box.x2, box.y2, net, "marker");
@@ -194,7 +199,7 @@ export const wellDiffusion = (g: Builder, bulk: string) => bboxOf(g.shapes.filte
  * sits on an island of its own at the diffusion spacing, with a tie beside it. Each dummy gate
  * is contacted above the diffusion and joined to its diffusion by a metal-1 plate.
  */
-export function mosStrip(rules: DrcRules, specs: MosSpec[], order: number[], opts: { dummies: boolean; guard: boolean; gateOrder?: string[]; tie?: boolean; doubleGate?: boolean; outerRing?: OuterRing; split?: DiffusionSplit }): Unit {
+export function mosStrip(rules: DrcRules, specs: MosSpec[], order: number[], opts: { dummies: boolean; guard: boolean; gateOrder?: string[]; tie?: boolean; doubleGate?: boolean; outerRing?: OuterRing; split?: DiffusionSplit; ringClear?: number }): Unit {
   const first = specs[0];
   const lam = rules.lambda;
   const grid = rules.grid && rules.grid > 0 ? rules.grid : 5;
@@ -305,9 +310,22 @@ export function mosStrip(rules: DrcRules, specs: MosSpec[], order: number[], opt
     const owners = new Set(fingers.filter((f) => f.spec >= 0 && (f.x2 === r.x1 || f.x1 === r.x2)).map((f) => specs[f.spec].id));
     return owners.size === 1 ? [...owners][0] : undefined;
   };
+  // A pad wider than the channel keeps the field poly spacing from each gate beside it (a foundry
+  // field-poly rule): the channel's own width runs up to the gate, the pad steps out short of it.
+  const fieldPolyToDiff = Math.max(0, ...(rules.layerSpacing ?? []).filter((r) => r.a === "POLY" && r.b === "DIFF" && !r.aOn).map((r) => r.value));
+  const padInset = (r: Region) => {
+    // One contact column (2 lambda) in the middle, enclosed by the diffusion.
+    const room = Math.floor(((r.x2 - r.x1) / 2 - lam - g.enc("CONT", "DIFF", 0)) / grid) * grid;
+    return Math.max(0, Math.min(Math.ceil(fieldPolyToDiff / grid) * grid, room));
+  };
   for (const r of regions) {
     const dev = r.dummy ? first.id : regionDevice(r);
-    if (ov > 0) g.r("DIFF", r.x1, yBot, r.x2, yTop, r.net, r.dummy ? "dummy" : "sd", dev);
+    if (ov > 0) {
+      const inset = padInset(r);
+      const left = fingers.some((f) => f.x2 === r.x1) ? inset : 0;
+      const right = fingers.some((f) => f.x1 === r.x2) ? inset : 0;
+      g.r("DIFF", r.x1 + left, yBot, r.x2 - right, yTop, r.net, r.dummy ? "dummy" : "sd", dev);
+    }
     const mid = (r.x1 + r.x2) / 2;
     g.cuts("CONT", { x1: mid - 2 * lam, y1: yBot, x2: mid + 2 * lam, y2: yTop }, r.net);
     const isSource = r.net === source;
@@ -413,9 +431,11 @@ export function mosStrip(rules: DrcRules, specs: MosSpec[], order: number[], opt
   g.r(imp, Xl - ie, yBot - ie, Xr + ie, yTop + ie, undefined, "implant");
 
   const wellEnc = kind === "pmos" ? pmosWellEnclosure(g, first.device) : 0;
-  if (opts.guard) guardRing(g, kind, bulk, specs.map((s) => s.id), opts.outerRing ? { ...opts.outerRing, wellEnclosure: wellEnc } : undefined);
+  if (opts.guard) guardRing(g, kind, bulk, specs.map((s) => s.id), opts.outerRing ? { ...opts.outerRing, wellEnclosure: wellEnc } : undefined, opts.ringClear);
   else if (opts.tie !== false) {
-    const tx = rx + 2 * lam;
+    // The tie's implant stays outside the strip's (a strip with no drain bus, such as a MOS
+    // capacitor, would otherwise put it closer to the strip's diffusion than the implant's spacing).
+    const tx = Math.max(rx, snap(Xr + ie + te)) + 2 * lam;
     g.tap(tx, ty, tieImp, bulk);
     let colY = ty - 2 * lam;
     // Latch-up: a long strip whose far end is out of the end tie's reach gets a row of ties

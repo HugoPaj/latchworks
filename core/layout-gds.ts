@@ -165,7 +165,7 @@ export function derivedMaskShapes(layout: LayoutCell, pl: PdkLayout): { name: st
     const units = bodies.map((b) => bboxOf([b, ...poly.filter((s) => overlaps(grow(b, 1), s))]));
     const heads = poly.filter((s) => s.role === "head");
     for (const l of extra) {
-      const boxes = l.around === "gate" ? gates : l.around === "well" ? wells : l.around === "marker" ? markers : l.around === "cell" ? [cell] : l.around === "body" ? bodies : l.around === "unit" ? units : l.around === "heads" ? heads : mos ? [bb] : active;
+      const boxes = l.around === "island" ? mergeClose(active.map((a) => ({ x1: a.x1, y1: a.y1, x2: a.x2, y2: a.y2 })), 1) : l.around === "gate" ? gates : l.around === "well" ? wells : l.around === "marker" ? markers : l.around === "cell" ? [cell] : l.around === "body" ? bodies : l.around === "unit" ? units : l.around === "heads" ? heads : mos ? [bb] : active;
       for (const b of boxes) {
         let box = grow(b, l.grow);
         // A head's layer stops where the body begins (a high-resistance poly's implant ends at the body).

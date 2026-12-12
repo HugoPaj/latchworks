@@ -3520,7 +3520,7 @@
         "signoff": true
       },
       "nfet_06v0_nvt": {
-        "layers": [{ "name": "Dualgate", "gds": [55, 0], "grow": 2000, "merge": 440, "around": "cell" }, { "name": "NAT", "gds": [5, 0], "grow": 2000 }],
+        "layers": [{ "name": "Dualgate", "gds": [55, 0], "grow": 2000, "merge": 440, "around": "cell" }, { "name": "NAT", "gds": [5, 0], "grow": 2000, "around": "island", "clear": 300 }],
         "splitFingers": true,
         "signoff": true
       },

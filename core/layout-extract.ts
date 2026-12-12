@@ -721,6 +721,9 @@ export interface RatsnestLine {
   net: string;
   from: { x: number; y: number };
   to: { x: number; y: number };
+  /** The layer of the terminal, pin or shape each end stands on, when it is a conductor. */
+  fromLayer?: LayerName;
+  toLayer?: LayerName;
 }
 
 type PieceEntry = Extraction["pieces"][number] & Box;
@@ -729,7 +732,7 @@ function buildNetMst(
   layout: LayoutCell,
   extraction: Extraction,
   includePinsAndShapes: boolean,
-): { net: string; ax: number; ay: number; bx: number; by: number }[] {
+): { net: string; ax: number; ay: number; bx: number; by: number; al?: LayerName; bl?: LayerName }[] {
   layout = flattenLayout(layout);
   const routingSet = new Set<LayerName>(ROUTING);
   const idxByLayer = new Map<LayerName, SpatialIndex<PieceEntry>>();
@@ -746,45 +749,46 @@ function buildNetMst(
     );
   };
 
-  const byNet = new Map<string, { x: number; y: number; part: string }[]>();
-  const addAnchor = (net: string, x: number, y: number, part: string) => {
+  const byNet = new Map<string, { x: number; y: number; part: string; layer?: LayerName }[]>();
+  const addAnchor = (net: string, x: number, y: number, part: string, layer?: LayerName) => {
     if (!net) return;
-    pushMap(byNet, net, { x, y, part });
+    pushMap(byNet, net, { x, y, part, ...(layer && routingSet.has(layer) ? { layer } : {}) });
   };
 
   for (const t of layout.terminals) {
     const part = pieceAt(t.layer, t.x, t.y)?.net ?? (includePinsAndShapes ? `term:${t.device}.${t.pin}` : `${t.device}.${t.pin}`);
-    addAnchor(t.net, t.x, t.y, part);
+    addAnchor(t.net, t.x, t.y, part, t.layer);
   }
   if (includePinsAndShapes) {
     for (const pin of layout.pins) {
       const px = cx(pin), py = cy(pin);
       const part = pieceAt(pin.layer, px, py)?.net ?? `pin:${pin.name}:${px},${py}`;
-      addAnchor(pin.net, px, py, part);
+      addAnchor(pin.net, px, py, part, pin.layer);
     }
     const terminalNets = new Set(layout.terminals.map((t) => t.net));
     for (const s of layout.shapes) {
       // A hand-placed tap (no device of its own) is an anchor of its net even on a net devices
       // reach: it has to be wired to the rest, which the ratsnest and `routeOpenNets` then do.
       if (s.net && s.layer === "DIFF" && s.role === "tap" && !s.device) {
-        addAnchor(s.net, cx(s), cy(s), extraction.netOfShape.get(s.id) ?? `shape:${s.id}`);
+        // A route reaches it on the metal-1 pad over its contact.
+        addAnchor(s.net, cx(s), cy(s), extraction.netOfShape.get(s.id) ?? `shape:${s.id}`, pieceAt("MET1", cx(s), cy(s)) ? "MET1" : undefined);
         continue;
       }
       if (!s.net || !routingSet.has(s.layer) || terminalNets.has(s.net)) continue;
       const part = extraction.netOfShape.get(s.id) ?? `shape:${s.id}`;
-      addAnchor(s.net, cx(s), cy(s), part);
+      addAnchor(s.net, cx(s), cy(s), part, s.layer);
     }
   }
 
-  const out: { net: string; ax: number; ay: number; bx: number; by: number }[] = [];
+  const out: { net: string; ax: number; ay: number; bx: number; by: number; al?: LayerName; bl?: LayerName }[] = [];
   for (const [net, pts] of byNet) {
-    const parts = new Map<string, { x: number; y: number }[]>();
-    for (const p of pts) pushMap(parts, p.part, { x: p.x, y: p.y });
+    const parts = new Map<string, { x: number; y: number; layer?: LayerName }[]>();
+    for (const p of pts) pushMap(parts, p.part, { x: p.x, y: p.y, ...(p.layer ? { layer: p.layer } : {}) });
     if (parts.size < 2) continue;
     const groups = [...parts.values()];
     const inTree = new Set([0]);
     while (inTree.size < groups.length) {
-      let best: { d: number; a: { x: number; y: number }; b: { x: number; y: number }; k: number } | null = null;
+      let best: { d: number; a: { x: number; y: number; layer?: LayerName }; b: { x: number; y: number; layer?: LayerName }; k: number } | null = null;
       for (const i of inTree) {
         for (let k = 0; k < groups.length; k++) {
           if (inTree.has(k)) continue;
@@ -798,7 +802,7 @@ function buildNetMst(
       }
       if (!best) break;
       inTree.add(best.k);
-      out.push({ net, ax: best.a.x, ay: best.a.y, bx: best.b.x, by: best.b.y });
+      out.push({ net, ax: best.a.x, ay: best.a.y, bx: best.b.x, by: best.b.y, ...(best.a.layer ? { al: best.a.layer } : {}), ...(best.b.layer ? { bl: best.b.layer } : {}) });
     }
   }
   return out;
@@ -814,7 +818,7 @@ export function computeFlightlines(layout: LayoutCell, extraction: Extraction = 
  * Uses extracted geometric connected components and a minimum spanning tree per net.
  */
 export function computeRatsnest(layout: LayoutCell, extraction: Extraction = extractLayout(layout)): RatsnestLine[] {
-  return buildNetMst(layout, extraction, true).map(({ net, ax, ay, bx, by }) => ({ net, from: { x: ax, y: ay }, to: { x: bx, y: by } }));
+  return buildNetMst(layout, extraction, true).map(({ net, ax, ay, bx, by, al, bl }) => ({ net, from: { x: ax, y: ay }, to: { x: bx, y: by }, ...(al ? { fromLayer: al } : {}), ...(bl ? { toLayer: bl } : {}) }));
 }
 
 // ---------- mark net ----------

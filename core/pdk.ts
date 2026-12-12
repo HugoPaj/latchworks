@@ -385,8 +385,11 @@ export interface PdkDeviceLayout {
    * that about its centre (a mask with a least width larger than the device, such as a poly resistor's implant).
    * `merge` (nm): boxes of this mask (from any device) closer than that are joined across the gap
    * where they face each other (the mask's own spacing rule, a thick-oxide marker's say).
+   * "island": one box per island of the device's diffusion (a native marker that may hold one
+   * potential only). `clear` (nm): other diffusion keeps this far outside the box (the mask's
+   * spacing to unrelated diffusion), so the generator draws the device's tie as a guard ring that far out.
    */
-  layers?: { name: string; gds: [number, number]; grow: number; around?: "active" | "cell" | "body" | "unit" | "heads" | "gate" | "well" | "marker"; across?: number; min?: number; merge?: number }[];
+  layers?: { name: string; gds: [number, number]; grow: number; around?: "active" | "island" | "cell" | "body" | "unit" | "heads" | "gate" | "well" | "marker"; across?: number; min?: number; merge?: number; clear?: number }[];
   /** N-well enclosure of this device's diffusion in nm, when it needs more than the rule for ordinary devices. */
   well?: number;
   /** Spacing from this device's N-well to any other N-well in nm, when it needs more than the rule (a high-voltage well). */

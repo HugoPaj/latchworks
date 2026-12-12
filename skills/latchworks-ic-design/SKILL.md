@@ -50,7 +50,10 @@ Make risky changes in an experiment (below), not on the live design.
    case, and run it in an experiment.
 6. **`run_specs_matrix`.** Run corners × temperature × supply (passing `testbench` if
    targeting a non-default testbench) before you call a spec met. Report the worst corner
-   and Cpk, not just the typical value.
+   and Cpk, not just the typical value. To see why a run fails, repeat it with `run_sim`
+   (`corner`, `temperature`, `supply: "min"|"max"`) and look at its waveform with
+   `render_view_svg`: a small-signal margin says nothing about a large step (a MOS
+   capacitor whose bias collapses at one end of the swing oscillates there).
 7. **`analyze_sensitivity_and_noise`.** Find which device dominates each spec and the
    noise, and fix that device, not its neighbours.
 8. **`run_analog_lint`.** Checks the real OP and waveforms for SOA overstress, devices out

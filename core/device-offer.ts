@@ -246,3 +246,33 @@ export function passiveDensity(pdk: Pdk, deviceRef: string): PassiveDensity | nu
   }
   return null;
 }
+
+/** Two devices that ask the KLayout LVS deck for different values of one process option. */
+export interface LvsOptionClash {
+  /** The deck's variable, such as `poly_res`. */
+  option: string;
+  a: { name: string; device: string; value: string };
+  b: { name: string; device: string; value: string };
+}
+
+/**
+ * The first pair of devices (each `{name, device}`) whose package entries ask for different values
+ * of one KLayout LVS variable (`layout.devices.<id>.lvsVariables`): the deck extracts one value of
+ * such a process option per run, so the two cannot be checked in one layout. Null when none clash.
+ */
+export function lvsOptionClash(pdk: Pdk, devices: { name: string; device: string }[]): LvsOptionClash | null {
+  const first = new Map<string, { name: string; device: string; value: string }>();
+  for (const d of devices) {
+    for (const [option, value] of Object.entries(pdk.layout?.devices?.[d.device]?.lvsVariables ?? {})) {
+      const seen = first.get(option);
+      if (!seen) first.set(option, { name: d.name, device: d.device, value });
+      else if (seen.value !== value) return { option, a: seen, b: { name: d.name, device: d.device, value } };
+    }
+  }
+  return null;
+}
+
+/** Whether `device` asks for no LVS option value other than the ones `taken` already holds. */
+export function fitsLvsOptions(pdk: Pdk, device: string, taken: Record<string, string>): boolean {
+  return Object.entries(pdk.layout?.devices?.[device]?.lvsVariables ?? {}).every(([k, v]) => taken[k] === undefined || taken[k] === v);
+}

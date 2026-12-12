@@ -10,7 +10,7 @@ import { harnessCircuit } from "./harness.ts";
 import { chipCore, padNetlistFiles, padRingCircuit } from "./pad-ring.ts";
 import { klayoutElementNetlist, klayoutLvsSchematicNetlist, layoutDummyDevices } from "./signoff-job.ts";
 import { runTapeoutPrecheck, shuttleOffered, SHUTTLE_TEMPLATES, type PrecheckOptions, type PrecheckResult, type ShuttleTemplate } from "./digital-flow.ts";
-import { layoutArea, layoutToGds, runDrc, type DrcViolation, type GdsExportOptions, type LayoutCell, type LvsReport } from "./layout.ts";
+import { layoutArea, layoutLibrary, layoutToGds, runDrc, type DrcViolation, type GdsExportOptions, type LayoutCell, type LvsReport } from "./layout.ts";
 import { writeGds } from "./gds.ts";
 import { generateLef, generateLiberty, guessPin, characterizeLibertyAnalytical, type LefDirection, type LefOptions, type LibertyLibrary } from "./macro-char.ts";
 import { cellPorts } from "./model/symbols.ts";
@@ -505,6 +505,9 @@ export function cellPinDirections(cell: Cell): Record<string, LefDirection> {
 export function buildTapeoutBundle(input: TapeoutBundleInput): TapeoutBundleResult {
   const template0 = resolveShuttle(input.shuttle, input.pdk);
   const template: ShuttleTemplate = input.powerNets ? { ...template0, powerNets: input.powerNets } : template0;
+  if (input.top && input.top !== input.layout.name && layoutLibrary(input.layout).some((c) => c.name === input.top)) {
+    throw new Error(`The top cell cannot be called ${input.top}: the layout places a cell of that name. Choose another top name.`);
+  }
   const layout = input.top ? { ...input.layout, name: input.top } : input.layout;
   const pdk = input.pdk;
   const name = safe(layout.name);

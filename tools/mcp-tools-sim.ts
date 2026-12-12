@@ -9,14 +9,13 @@ import { analyzeDeviceNoise, buildTornadoRows, runSensitivity } from "../core/se
 import { enabledAnalyses } from "../core/model/analyses.ts";
 import { designVarReferences, toCircuit } from "../core/model/circuit.ts";
 import type { PdkParam } from "../core/pdk.ts";
-import { opSnapshot } from "../app/src/model/oppoint.ts";
-import { contextOf, finishRun, measureAll, passes, pendingRun, planMatrix, summarise, unitOf, type RunResult } from "../app/src/model/specs.ts";
+import { atSupply, supplyVolts, contextOf, finishRun, measureAll, passes, pendingRun, planMatrix, summarise, unitOf, type RunResult } from "../app/src/model/specs.ts";
 import { cellPorts, type Env } from "../core/model/symbols.ts";
 import { activeTestbench, listTestbenches, switchTestbench } from "../app/src/model/testbenches.ts";
-import type { Cell, Project } from "../core/model/types.ts";
+import type { Cell, Part, Project, SupplyLevel } from "../core/model/types.ts";
 import { runPlannedHeadless } from "./cli.ts";
 import { loadPullOfPlots, loadPullSummary, phaseNoiseSummary } from "../app/src/model/rf-results.ts";
-import { type ToolDef, defTool, ToolError, sig, num, optNum, target, cellArg, runtimeOf, replaceCell, presence, simulateCell, measureByName, quickFigures, signalStats, opTable, customMeasure } from "./mcp-core.ts";
+import { type ToolDef, defTool, ToolError, sig, num, optNum, target, cellArg, runtimeOf, replaceCell, presence, simulateCell, withDeviceOp, measureByName, quickFigures, signalStats, opTable, customMeasure } from "./mcp-core.ts";
 
 function specRows(cell: Cell, runs: RunResult[]) {
   const ms = cell.specs!.measurements;
@@ -30,9 +29,30 @@ function specRows(cell: Cell, runs: RunResult[]) {
   return { verdict: s.verdict, tone: s.tone, yieldPct: runs.length ? sig((100 * ok) / runs.length, 4) : 0, rows };
 }
 
+/**
+ * The part a target names and the cell that holds it: "M1.w" in the cell itself, "XA/CC.w" in the
+ * cell its block XA places (and so in every use of that cell), at any depth. A string says why not.
+ */
+function partOfTarget(project: Project, cell: Cell, targetName: string): { owner: Cell; part: Part; key: string } | string {
+  const dot = targetName.lastIndexOf(".");
+  const path = targetName.slice(0, dot).split("/");
+  let owner = cell;
+  for (const step of path.slice(0, -1)) {
+    const block = owner.parts.find((x) => x.kind === "block" && x.name.toLowerCase() === step.toLowerCase());
+    const child = block?.kind === "block" ? project.cells.find((c) => c.id === block.cell) : undefined;
+    if (!child) return `${owner.name} has no block "${step}"${owner.parts.some((x) => x.kind === "block") ? ` (it has ${owner.parts.filter((x) => x.kind === "block").map((x) => x.name).join(", ")})` : ""}.`;
+    owner = child;
+  }
+  const name = path[path.length - 1];
+  const part = owner.parts.find((x) => x.name.toLowerCase() === name.toLowerCase());
+  if (!part) return `${owner.name} has no part "${name}" (it has ${owner.parts.filter((x) => x.kind === "device" || x.kind === "res" || x.kind === "cap" || x.kind === "vsource" || x.kind === "isource" || x.kind === "block").map((x) => x.name).join(", ")}).`;
+  return { owner, part, key: targetName.slice(dot + 1) };
+}
+
 function deviceParamTargets(cell: Cell, env: Env, values: Record<string, number>, params: { name: string; target: string }[]): { cell: Cell; project: Project } {
-  let next: Cell = cell;
-  let project = env.project;
+  let project = env.project.cells.some((c) => c.id === cell.id) ? env.project : { ...env.project, cells: [...env.project.cells, cell] };
+  project = { ...project, cells: project.cells.map((c) => (c.id === cell.id ? cell : c)) };
+  const root = () => project.cells.find((c) => c.id === cell.id)!;
   for (const p of params) {
     const v = values[p.name];
     if (v === undefined) continue;
@@ -40,17 +60,17 @@ function deviceParamTargets(cell: Cell, env: Env, values: Record<string, number>
     const dot = t.indexOf(".");
     if (t.startsWith("var:") || dot < 0) {
       const key = t.replace(/^var:/, "");
+      const next = root();
       if (project.params && key in project.params && !(next.params && key in next.params)) project = { ...project, params: { ...project.params, [key]: String(v) } };
-      else next = { ...next, params: { ...(next.params ?? {}), [key]: String(v) } };
+      else project = { ...project, cells: project.cells.map((c) => (c.id === next.id ? { ...next, params: { ...(next.params ?? {}), [key]: String(v) } } : c)) };
     } else {
-      const part = t.slice(0, dot);
-      const key = t.slice(dot + 1);
-      const found = next.parts.find((x) => x.name.toLowerCase() === part.toLowerCase());
-      if (!found) throw new ToolError(`No part "${part}" for parameter ${t}.`);
-      next = {
-        ...next,
-        parts: next.parts.map((x) => {
-          if (x !== found) return x;
+      const found = partOfTarget(project, root(), t);
+      if (typeof found === "string") throw new ToolError(`${t}: ${found}`);
+      const { owner, part, key } = found;
+      const changed: Cell = {
+        ...owner,
+        parts: owner.parts.map((x) => {
+          if (x.id !== part.id) return x;
           if (x.kind === "device") {
             const exprs = { ...(x.paramExprs ?? {}) };
             delete exprs[key];
@@ -65,9 +85,10 @@ function deviceParamTargets(cell: Cell, env: Env, values: Record<string, number>
           return { ...x, [key]: v };
         }),
       };
+      project = { ...project, cells: project.cells.map((c) => (c.id === owner.id ? changed : c)) };
     }
   }
-  return { cell: next, project: { ...project, cells: project.cells.map((c) => (c.id === next.id ? next : c)) } };
+  return { cell: root(), project };
 }
 
 /** The package parameter a target sets: a device's own ("M1.w"), or for a variable the one parameter it is written to directly ({w: "win"}). */
@@ -79,8 +100,9 @@ function pdkParamDefOf(cell: Cell, env: Env, targetName: string): PdkParam | und
     const steps = new Set(defs.map((d) => d.step));
     return defs.length && steps.size === 1 ? defs[0] : undefined;
   }
-  const part = cell.parts.find((x) => x.name.toLowerCase() === targetName.slice(0, dot).toLowerCase());
-  return part?.kind === "device" ? env.pdk.devices.find((d) => d.id === part.device)?.params[targetName.slice(dot + 1)] : undefined;
+  const found = partOfTarget(env.project, cell, targetName);
+  if (typeof found === "string") return undefined;
+  return found.part.kind === "device" ? env.pdk.devices.find((d) => d.id === (found.part as Extract<Part, { kind: "device" }>).device)?.params[found.key] : undefined;
 }
 
 function currentValue(cell: Cell, env: Env, targetName: string): number | undefined {
@@ -90,9 +112,9 @@ function currentValue(cell: Cell, env: Env, targetName: string): number | undefi
     const raw = cell.params?.[k] ?? env.project.params?.[k];
     return raw === undefined ? undefined : parseQuantity(raw) ?? undefined;
   }
-  const part = cell.parts.find((x) => x.name.toLowerCase() === targetName.slice(0, dot).toLowerCase());
-  const key = targetName.slice(dot + 1);
-  if (!part) return undefined;
+  const found = partOfTarget(env.project, cell, targetName);
+  if (typeof found === "string") return undefined;
+  const { part, key } = found;
   if (part.kind === "device") return part.params?.[key] ?? env.pdk.devices.find((d) => d.id === part.device)?.params[key]?.default;
   if (key === "value") return part.value;
   if (key === "dc" && part.wave?.type === "dc" && typeof part.wave.v === "number") return part.wave.v;
@@ -112,19 +134,16 @@ export const simTools: ToolDef[] = [
     }
     const wantOp = a.op ?? true;
     const sim = wantOp && !cell.sim.op ? { ...cell.sim, op: true } : cell.sim;
+    const supply = (a.supply ?? "nom") as SupplyLevel;
+    if (supply !== "nom") t.env = { ...t.env, pdk: atSupply(t.env.pdk, supply) as typeof t.env.pdk };
     const r = await simulateCell(cell, t.env, { corner: a.corner, engine: a.engine, temperature: optNum(a.temperature, "temperature"), sim });
     if (signal?.aborted) throw new ToolError("Cancelled.");
     const extra = ((a.measures ?? []) as unknown[]).map((m, i) => customMeasure(m, i, { ...cell, sim }));
     const meas = measureByName(cell, t.env, r.plots, extra, sim);
-    const snap = (() => {
-      try {
-        return opSnapshot(cell, t.env, r.plots);
-      } catch {
-        return null;
-      }
-    })();
+    const withOp = wantOp ? await withDeviceOp(cell, t.env, r.plots, { corner: a.corner, temperature: optNum(a.temperature, "temperature"), sim }) : { plots: r.plots, snap: null };
+    const snap = withOp.snap;
     const rt = runtimeOf(server, t.key(cell.name));
-    rt.plots = r.plots;
+    rt.plots = withOp.plots;
     rt.op = snap;
     const ms = [...(cell.specs?.measurements ?? []), ...extra];
     const results = ms.map((m) => ({ name: m.name, value: sig(meas.values[m.name]), unit: unitOf(m), ...(m.min !== undefined || m.max !== undefined ? { limits: { min: m.min, max: m.max }, pass: passes(m, meas.values[m.name] ?? null) } : {}), ...(meas.why[m.name] ? { why: meas.why[m.name] } : {}) }));
@@ -135,6 +154,7 @@ export const simTools: ToolDef[] = [
         cell: cell.name,
         ...(a.testbench ? { testbench: activeTestbench(cell) } : {}),
         corner: a.corner ?? t.project.corner,
+        ...(supply !== "nom" ? { supply, supplyVolts: supplyVolts(t.env.pdk, t.env.pdk.defaultSupply, "nom") } : {}),
         engine: a.engine ?? cell.sim.engine ?? "ngspice",
         analyses: enabledAnalyses(sim),
         runs: r.runs,
@@ -229,8 +249,8 @@ export const simTools: ToolDef[] = [
         if (!Object.keys(known).some((k) => k.toLowerCase() === key.toLowerCase())) throw new ToolError(`${target_}: ${cell.name} has no design variable "${key}"${Object.keys(known).length ? ` (it has ${Object.keys(known).join(", ")})` : ""}. Tune a variable it has, or a device parameter as "M1.w".`);
         if (!designVarReferences(cell, t.env, key).length) throw new ToolError(`${target_}: no device, value or setting of ${cell.name} uses the variable "${key}", so tuning it changes nothing. Set a parameter to it first (patch_schematic set_params M1 {w: "${key}"}) or tune the device parameter itself ("M1.w").`);
       } else {
-        const part = cell.parts.find((x) => x.name.toLowerCase() === target_.slice(0, dot).toLowerCase());
-        if (!part) throw new ToolError(`${target_}: ${cell.name} has no part "${target_.slice(0, dot)}" (it has ${cell.parts.filter((x) => x.kind === "device" || x.kind === "res" || x.kind === "cap" || x.kind === "vsource" || x.kind === "isource").map((x) => x.name).join(", ")}).`);
+        const found = partOfTarget(t.project, cell, target_);
+        if (typeof found === "string") throw new ToolError(`${target_}: ${found}`);
       }
       // Sizes land on the package's step (its manufacturing grid), as the layout draws them.
       const def = pdkParamDefOf(cell, t.env, target_);
@@ -242,7 +262,7 @@ export const simTools: ToolDef[] = [
       }
       const cur = currentValue(cell, t.env, target_);
       const initial = p.initial !== undefined ? num(p.initial, `${target_}.initial`) : Math.min(max, Math.max(min, cur ?? (min + max) / 2));
-      return { name: target_, target: target_, min, max, initial, ...(step ? { step } : {}), scale: p.scale === "log" || (p.scale === undefined && min > 0 && max / min >= 20) ? "log" : "linear", ...(!isVar ? { kind: "deviceParam" as const, partRef: target_.slice(0, dot), paramKey: target_.slice(dot + 1) } : { kind: "var" as const }) };
+      return { name: target_, target: target_, min, max, initial, ...(step ? { step } : {}), scale: p.scale === "log" || (p.scale === undefined && min > 0 && max / min >= 20) ? "log" : "linear", ...(!isVar ? { kind: "deviceParam" as const, partRef: target_.slice(0, target_.lastIndexOf(".")), paramKey: target_.slice(target_.lastIndexOf(".") + 1) } : { kind: "var" as const }) };
     });
     const constraints: OptSpecConstraint[] = a.constraints?.length
       ? (a.constraints as Record<string, unknown>[]).map((c) => ({ name: String(c.name), ...(c.min !== undefined ? { min: num(c.min, "min") } : {}), ...(c.max !== undefined ? { max: num(c.max, "max") } : {}), ...(c.weight !== undefined ? { weight: num(c.weight, "weight") } : {}) }))
@@ -281,7 +301,10 @@ export const simTools: ToolDef[] = [
       return side ? [`${p.name} = ${sig(v)} is at its ${side} (${side === "min" ? p.min : p.max}): the best value may lie beyond it; widen ${side} and run again${res.best.feasible ? "" : " (the specs are not met yet)"}.`] : [];
     });
     const fmtPoint = (p: typeof res.best) => ({ values: Object.fromEntries(Object.entries(p.values).map(([k, v]) => [k, sig(v)])), metrics: Object.fromEntries(Object.entries(p.metrics).map(([k, v]) => [k, sig(v)])), feasible: p.feasible, worstMargin: sig(p.worstMargin, 3) });
-    return { json: { cell: cell.name, message: res.message, evaluations: res.evaluations, converged: res.converged, method: res.method, initial: fmtPoint(res.initial), best: fmtPoint(res.best), applied, corners, ...(atBound.length ? { atBound } : {}) } };
+    // A part inside a block lives in that block's cell: every use of the cell changes with it.
+    const shared = [...new Set(params.filter((p) => p.target.slice(0, p.target.lastIndexOf(".")).includes("/")).map((p) => { const f = partOfTarget(t.project, cell, p.target); return typeof f === "string" ? "" : f.owner.name; }).filter(Boolean))];
+    const notes = shared.map((n) => `Tuned inside cell ${n}: every use of ${n} changes with it.`);
+    return { json: { cell: cell.name, message: res.message, evaluations: res.evaluations, converged: res.converged, method: res.method, initial: fmtPoint(res.initial), best: fmtPoint(res.best), applied, corners, ...(atBound.length ? { atBound } : {}), ...(notes.length ? { notes } : {}) } };
   }),
   defTool("analyze_sensitivity_and_noise", async (server, a, signal) => {
     const t = target(server, a);
@@ -352,11 +375,11 @@ export const simTools: ToolDef[] = [
     const cell = cellArg(t.project, a.cell);
     const rt = runtimeOf(server, t.key(cell.name));
     if (!rt.plots || a.rerun) {
-      const r = await simulateCell(cell, t.env, { sim: { ...cell.sim, op: true } });
-      rt.plots = r.plots;
-      try {
-        rt.op = opSnapshot(cell, t.env, r.plots);
-      } catch {}
+      const sim = { ...cell.sim, op: true };
+      const r = await simulateCell(cell, t.env, { sim });
+      const withOp = await withDeviceOp(cell, t.env, r.plots, { sim });
+      rt.plots = withOp.plots;
+      rt.op = withOp.snap;
     }
     const circuit = toCircuit(cell, t.env).circuit;
     const input = lintInputFromPlots(circuit, t.pdk, rt.plots);

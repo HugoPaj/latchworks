@@ -2,7 +2,7 @@
 // SVG text. No browser, canvas or DOM: everything is computed from the model and written
 // as a string, so a multimodal agent can look at any view of a design.
 
-import { LAYERS, type Box as LBox, type DrcViolation, type LayerName, type LayoutCell, type RatsnestLine } from "./layout.ts";
+import { LAYERS, flattenLayout, type Box as LBox, type DrcViolation, type LayerName, type LayoutCell, type RatsnestLine } from "./layout.ts";
 import type { AnalogLintReport } from "./analog-lint.ts";
 import type { OpValues } from "./oppoint.ts";
 import { connectivity } from "./model/connectivity.ts";
@@ -534,7 +534,9 @@ export function layoutSvgWindow(layout: LayoutCell, opts: Pick<LayoutSvgOptions,
 const LAYER_ALPHA: Partial<Record<string, number>> = { well: 0.18, implant: 0.12, diff: 0.55, poly: 0.6, metal: 0.45, cut: 0.9, marker: 0.15 };
 
 /** Multi-layer SVG of a layout: rectangles in PDK layer order, labels, pins, DRC markers and ratsnest. */
-export function renderLayoutSvg(layout: LayoutCell, opts: LayoutSvgOptions = {}): string {
+export function renderLayoutSvg(top: LayoutCell, opts: LayoutSvgOptions = {}): string {
+  // A cell that places others is drawn with their shapes and devices in place; the pins and labels stay the top cell's.
+  const layout: LayoutCell = top.refs?.length ? { ...flattenLayout(top), name: top.name, pins: top.pins, labels: top.labels } : top;
   const T = THEMES[opts.theme ?? "dark"];
   const hide = new Set(opts.hide ?? []);
   const crop = layoutSvgWindow(layout, opts);

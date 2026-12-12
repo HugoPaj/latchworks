@@ -52,6 +52,7 @@ const lengthOf = (r: RatsnestLine) => Math.abs(r.to.x - r.from.x) + Math.abs(r.t
 export function routeOpenNets(layout: LayoutCell, opts: RouteOpenOptions = {}): RouteOpenResult {
   const layers = opts.layers?.length ? opts.layers : blockRoutingLayers(layout);
   const start = layers[0];
+  const stack = routingStack(layout);
   const want = opts.nets?.length ? new Set(opts.nets.map((n) => n.toLowerCase())) : null;
   const routed: RouteOpenResult["routed"] = [];
   const failed: RouteOpenResult["failed"] = [];
@@ -76,7 +77,9 @@ export function routeOpenNets(layout: LayoutCell, opts: RouteOpenOptions = {}): 
     const r = open[0];
     tried.add(key(r));
     const width = widths.get(r.net);
-    const res = assistRoute(layout, { net: r.net, from: r.from, to: r.to, startLayer: start, endLayer: start, allowedLayers: layers, ...(width ? { width, taper: true } : {}) });
+    // An end on a metal below the routing layers (a block's metal-1 rail or pin) is reached with a via stack down to it.
+    const below = (l?: LayerName) => (l && stack.indexOf(l) >= 0 && stack.indexOf(l) < stack.indexOf(start) ? l : start);
+    const res = assistRoute(layout, { net: r.net, from: r.from, to: r.to, startLayer: below(r.fromLayer), endLayer: below(r.toLayer), allowedLayers: layers, ...(width ? { width, taper: true } : {}) });
     if (!res.ok) {
       failed.push({ net: r.net, from: r.from, to: r.to, why: `${res.message} Move the blocks apart or route ${r.net} by hand, then run the router again.` });
       continue;
@@ -84,9 +87,14 @@ export function routeOpenNets(layout: LayoutCell, opts: RouteOpenOptions = {}): 
     layout = applyRouteSegments(layout, res.segments);
     routed.push({ net: r.net, lengthNm: res.lengthNm, vias: res.vias, ...(width ? { widthNm: width } : {}), ...(res.tapers?.length ? { tapers: res.tapers } : {}) });
   }
-  // Connections that a later route made unnecessary are not failures.
-  const still = new Set(computeRatsnest(layout).map((r) => r.net));
-  return { layout, routed, failed: failed.filter((f) => still.has(f.net)) };
+  // Connections that a later route made unnecessary are not failures; one still open that no
+  // route failed on (a wire that did not join the two parts) is one.
+  const open = computeRatsnest(layout).filter((r) => !want || want.has(r.net.toLowerCase()));
+  const still = new Set(open.map((r) => r.net));
+  const out = failed.filter((f) => still.has(f.net));
+  for (const r of open)
+    if (!out.some((f) => f.net === r.net)) out.push({ net: r.net, from: r.from, to: r.to, why: `The router's wire did not join ${r.net}'s two parts. Route ${r.net} by hand, then run the router again.` });
+  return { layout, routed, failed: out };
 }
 
 /**

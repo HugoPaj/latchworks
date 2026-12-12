@@ -3,14 +3,14 @@
 //   node tools/cli.ts check   <projectDir> [--cell name] [--json]
 //   node tools/cli.ts sim     <projectDir> [--cell name] [--corner id] [--engine ngspice|xyce|vacask] [--post-layout [--pex builtin|magic]] [--json]
 //   node tools/cli.ts verify  <projectDir> [--cell name] [--testbench name] [--engine ngspice|xyce|vacask] [--json]
-//   node tools/cli.ts signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen|lvs-klayout|antenna-magic|antenna-klayout|density-klayout] [--fill] [--die µm] [--timeout minutes] [--json]
+//   node tools/cli.ts signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen|lvs-klayout|antenna-magic|antenna-klayout|density-klayout,...] [--fill] [--die µm] [--timeout minutes] [--json]
 //   node tools/cli.ts signoff <projectDir> --macro name [--check id,...] [--timeout minutes] [--json]
 //   node tools/cli.ts density <projectDir> [--cell name] [--die µm] [--fill [--save]] [--out dir] [--json]
 //   node tools/cli.ts export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir> [--cell name] [--shuttle id] [--unpack] [--top name] [--title t] [--author a] [--description d] [--uses pin=what,...]
 //   node tools/cli.ts migrate <projectDir> --to <pdkId> --out <dir> [--no-scale-voltages] [--keep-widths]
 //   node tools/cli.ts import-gds <file.gds|file.oas> --pdk <pdkId> [--cell name] [--map 81/4=MET2,...] [--json]
-//   node tools/cli.ts padring <projectDir> [--cell name] [--pads S:analog:in,E:vdd,...] [--die WxH] [--no-seal] [--check id] [--out dir] [--save | --remove] [--json]
-//   node tools/cli.ts harness <projectDir> [--cell name] [--harness id] [--pins ua[0]=in,...] [--power VPWR=vdd,VGND=0] [--check id] [--out dir] [--save | --remove] [--json]
+//   node tools/cli.ts padring <projectDir> [--cell name] [--pads S:analog:in,E:vdd,...] [--die WxH] [--no-seal] [--check id,...] [--out dir] [--save | --remove] [--json]
+//   node tools/cli.ts harness <projectDir> [--cell name] [--harness id] [--pins ua[0]=in,...] [--power VPWR=vdd,VGND=0] [--check id,...] [--out dir] [--save | --remove] [--json]
 //   node tools/cli.ts route   <projectDir> [--cell name] [--nets a,b,...] [--layers MET2,MET3,...] [--save] [--json]
 //   node tools/cli.ts place   <projectDir> [--cell parent] (--child name [--at x,y] [--id name] [--rot 0|90|180|270] [--mirror] [--nets a=b,...] | --id name --array RxC [--pitch x,y] [--nets a=b{i},...] [--names pattern] | --delete name) [--save] [--json]
 //   node tools/cli.ts diff-layout <projectBefore> <projectAfter> [--cell name] [--include-fill] [--svg out.svg] [--json]
@@ -61,6 +61,7 @@ import { buildEmJob, EM_SOLVERS, parseFastHenryImpedance, type EmCellModel, type
 import { extractRfParasitics, type RfParasitics } from "../core/pex-rf.ts";
 import { chipFinishing, generatePadRing, PAD_SIDES, removePadRing, suggestPads, chipCore, type PadRequest, type PadSide } from "../core/pad-ring.ts";
 import { harnessCore, harnessesOf, harnessNote, placeInHarness, suggestHarnessConnections } from "../core/harness.ts";
+import { harnessSubmissionProblems } from "../core/harness-submission.ts";
 import { emptyCell, runMagicScript } from "../core/tcl-magic.ts";
 import { hardenRtl, importMacroFolder, stdCellsMissing } from "../core/digital-harden-node.ts";
 import { macroModelView, projectMacroCells, projectMacroPrechecks, provideMacroFiles, writeMacroDir } from "../core/digital-macro-node.ts";
@@ -316,7 +317,7 @@ const USAGE = `Latchworks CLI
   check   <projectDir> [--cell name] [--json]
   sim     <projectDir> [--cell name] [--corner id] [--engine ${SIMULATOR_ENGINES.join("|")}] [--post-layout [--pex builtin|magic]] [--json]
   verify  <projectDir> [--cell name] [--testbench name] [--engine ${SIMULATOR_ENGINES.join("|")}] [--json]
-  signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen|lvs-klayout|antenna-magic|antenna-klayout|density-klayout] [--fill] [--die µm] [--timeout minutes] [--json]
+  signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen|lvs-klayout|antenna-magic|antenna-klayout|density-klayout,...] [--fill] [--die µm] [--timeout minutes] [--json]
   signoff <projectDir> --macro name [--check id,...] [--timeout minutes] [--json]
           a saved hardened macro alone (macros/<name>/, its GDS as saved) through the package's DRC and LVS decks (or
           --check), LVS against the standard cells' netlist and the macro's CDL; the result is kept in macros/<name>/signoff.json
@@ -325,9 +326,9 @@ const USAGE = `Latchworks CLI
   migrate <projectDir> --to <pdkId> --out <dir> [--no-scale-voltages] [--keep-widths]
   import-gds <file.gds|file.oas> --pdk <pdkId> [--cell name] [--map 81/4=MET2,...] [--json]
   padring <projectDir> [--cell name] [--pads S:analog:in,E:vdd,...] [--die WxH µm] [--supply net] [--ground net] [--no-seal]
-          [--check drc-klayout|drc-magic|lvs-klayout|...] [--out dir] [--save | --remove] [--json]
+          [--check drc-klayout,lvs-klayout,...] [--out dir] [--save | --remove] [--json]
   harness <projectDir> [--cell name] [--harness id] [--pins ua[0]=in,...] [--power VPWR=vdd,VGND=0]
-          [--check drc-klayout|drc-magic|lvs-klayout|...] [--out dir] [--save | --remove] [--json]
+          [--check drc-klayout,lvs-klayout,...] [--out dir] [--save | --remove] [--json]
   place <projectDir> [--cell parent] --child name [--at x,y µm] [--id name] [--rot 0|90|180|270] [--mirror] [--nets a=b,...]
         | --id name --array RxC [--pitch x,y µm] [--nets a=b{i},...] [--names pattern]  | --delete name    [--save] [--json]
   route   <projectDir> [--cell name] [--nets a,b,...] [--layers MET2,MET3,...] [--save] [--json]
@@ -376,6 +377,31 @@ function pickCells(project: Project, name: string | true | undefined): Cell[] {
   const cell = project.cells.find((c) => c.name.toLowerCase() === name.toLowerCase());
   if (!cell) throw new UsageError(`No cell called "${name}". Cells: ${project.cells.map((c) => c.name).join(", ")}.`);
   return [cell];
+}
+
+/**
+ * The cell a tapeout bundle is of when none is named: the one in a pad ring or a shuttle harness,
+ * else the one laid-out cell no other cell places. Refused, naming the cells, when that is not one.
+ */
+/** The sign-off checks `--check` names (one, or several separated by commas), each one the package has; empty without the flag. */
+function wantedChecks(a: Args, pdk: LoadedPdk): string[] {
+  if (a.flags.check === undefined) return [];
+  if (typeof a.flags.check !== "string") throw new UsageError("--check needs a check id, like --check drc-klayout (several separated by commas).");
+  const all = signoffChecks(pdk);
+  const want = a.flags.check.split(",").map((c) => c.trim()).filter(Boolean);
+  const bad = want.filter((w) => !all.some((c) => c.check === w));
+  if (bad.length) throw new UsageError(`The ${pdk.manifest.name} package has no ${bad.map((b) => `"${b}"`).join(", ")} check. Its sign-off checks: ${all.map((c) => c.check).join(", ") || "none (add a layout.signoff section to its pdk.json)"}.`);
+  return want;
+}
+
+function tapeoutTopCell(project: Project): Cell {
+  if (project.cells.length === 1) return project.cells[0];
+  const finished = project.cells.filter((c) => c.layout?.harness || c.layout?.chip);
+  if (finished.length === 1) return finished[0];
+  const placed = new Set(project.cells.flatMap((c) => c.parts.flatMap((p) => (p.kind === "block" ? [p.cell] : []))));
+  const roots = (finished.length ? finished : project.cells).filter((c) => !placed.has(c.id) && (finished.length || c.layout));
+  if (roots.length === 1) return roots[0];
+  throw new UsageError(`A tapeout bundle is of one top cell, and ${roots.length ? roots.map((c) => c.name).join(", ") : "no cell"} could be it. Name it with --cell.`);
 }
 
 function cmdCheck(a: Args, io: Io): number {
@@ -557,8 +583,7 @@ function cmdSignoff(a: Args, io: Io): number {
   const minutes = a.flags.timeout === undefined ? 60 : Number(a.flags.timeout);
   if (!Number.isFinite(minutes) || minutes <= 0) throw new UsageError(`--timeout takes the minutes each deck may run, like --timeout 120 (got "${String(a.flags.timeout)}").`);
   if (typeof a.flags.macro === "string") return signoffMacroCmd(a, io, pdk, minutes);
-  const want = typeof a.flags.check === "string" ? a.flags.check : null;
-  if (want && !all.some((c) => c.check === want)) throw new UsageError(`The ${pdk.manifest.name} package has no "${want}" check. Its sign-off checks: ${all.map((c) => c.check).join(", ") || "none (add a layout.signoff section to its pdk.json)"}.`);
+  const want = wantedChecks(a, pdk);
   const cells = pickCells(project, a.flags.cell);
   const out: { cell: string; devices: number; builtin: { drc: number; lvs: boolean; lvsVerdict: string; lvsSummary: string; noLayout: { id: string; what: string; fix: string }[] }; note: string | null; reports: SignoffReport[] }[] = [];
   let failing = false, missing = false;
@@ -573,7 +598,7 @@ function cmdSignoff(a: Args, io: Io): number {
     // Density limits are the whole chip's: a cell alone would always fail them, so they are checked
     // on a die (--die), on fill (--fill, or fill saved with the layout) and on a chip with its pad ring.
     const wholeChip = a.flags.die !== undefined || !!a.flags.fill || !!layout.chip || layout.shapes.some((s) => s.role === "fill");
-    const checks = all.filter((c) => (want ? c.check === want : c.kind !== "density" || wholeChip));
+    const checks = all.filter((c) => (want.length ? want.includes(c.check) : c.kind !== "density" || wholeChip));
     const reports = checks.map((c) => {
       const job = buildSignoffJob(c.check, { pdk, layout, circuit });
       return readSignoffRun(job, runSignoffJob(job, { techDir: techDir(pdk), timeoutMs: minutes * 60_000 }));
@@ -795,7 +820,7 @@ function cmdExport(a: Args, io: Io): number {
   if (typeof out !== "string") throw new UsageError("--out <dir> is required.");
   const outRoot = resolve(out);
   mkdirSync(outRoot, { recursive: true });
-  const cells = pickCells(project, a.flags.cell);
+  const cells = format === "tapeout" && typeof a.flags.cell !== "string" ? [tapeoutTopCell(project)] : pickCells(project, a.flags.cell);
   const written: string[] = [];
   const safe = (n: string) => n.replace(/[^A-Za-z0-9_-]+/g, "_") || "cell";
   for (const cell of cells) {
@@ -1019,13 +1044,10 @@ function cmdPadring(a: Args, io: Io): number {
   const chip = ring.layout;
   const drc = runDrc(chip);
   const lvs = runLvs(circuit, chip, { pdk });
-  const want = typeof a.flags.check === "string" ? a.flags.check : null;
-  const all = signoffChecks(pdk);
-  if (want && !all.some((c) => c.check === want)) throw new UsageError(`The ${pdk.manifest.name} package has no "${want}" check. Its sign-off checks: ${all.map((c) => c.check).join(", ") || "none"}.`);
-  const reports = want ? [want].map((c) => {
+  const reports = wantedChecks(a, pdk).map((c) => {
     const job = buildSignoffJob(c as Parameters<typeof buildSignoffJob>[0], { pdk, layout: chip, circuit });
     return readSignoffRun(job, runSignoffJob(job, { techDir: techDir(pdk), timeoutMs: 3_600_000 }));
-  }) : [];
+  });
   let file: string | undefined;
   if (a.flags.out !== undefined) {
     if (typeof a.flags.out !== "string") throw new UsageError("--out <dir> needs a folder.");
@@ -1236,13 +1258,10 @@ function cmdHarness(a: Args, io: Io): number {
   const top = placed.layout;
   const drc = runDrc(top);
   const lvs = runLvs(circuit, top, { pdk });
-  const want = typeof a.flags.check === "string" ? a.flags.check : null;
-  const all = signoffChecks(pdk);
-  if (want && !all.some((c) => c.check === want)) throw new UsageError(`The ${pdk.manifest.name} package has no "${want}" check. Its sign-off checks: ${all.map((c) => c.check).join(", ") || "none"}.`);
-  const reports = want ? [want].map((c) => {
+  const reports = wantedChecks(a, pdk).map((c) => {
     const job = buildSignoffJob(c as Parameters<typeof buildSignoffJob>[0], { pdk, layout: top, circuit });
     return readSignoffRun(job, runSignoffJob(job, { techDir: techDir(pdk), timeoutMs: 3_600_000 }));
-  }) : [];
+  });
   let file: string | undefined;
   if (a.flags.out !== undefined) {
     if (typeof a.flags.out !== "string") throw new UsageError("--out <dir> needs a folder.");
@@ -1252,12 +1271,14 @@ function cmdHarness(a: Args, io: Io): number {
     writeFileSync(file, exportGds(top, { pdk }));
   }
   if (a.flags.save) writeProjectDir(resolve(a.dir), { ...project, cells: project.cells.map((c) => (c === cell ? { ...c, layout: top } : c)) });
-  const failing = drc.length > 0 || !lvs.clean || reports.some((r) => r.status === "failed" || (r.status === "ran" && !r.clean));
+  // What the shuttle's own precheck would reject, said now rather than at export.
+  const shuttle = harnessSubmissionProblems(top, pdk).map((p) => p.message);
+  const failing = drc.length > 0 || !lvs.clean || shuttle.length > 0 || reports.some((r) => r.status === "failed" || (r.status === "ran" && !r.clean));
   const missing = reports.some((r) => r.status === "missing");
   const hp = top.harness!;
   const w = (hp.die.x2 - hp.die.x1) / 1000, h = (hp.die.y2 - hp.die.y1) / 1000;
   if (a.flags.json) {
-    io.out.push(JSON.stringify({ ok: !failing && !missing, cell: cell.name, layout: top.name, harness: id, label: hp.label, die: { width: w, height: h }, connections: hp.connections, power: hp.power, notes: placed.notes, builtin: { drc: drc.length, lvs: lvs.clean, lvsSummary: lvs.summary }, reports: reports.map(({ log: _log, ...r }) => r), ...(file ? { file } : {}), saved: !!a.flags.save }, null, 2));
+    io.out.push(JSON.stringify({ ok: !failing && !missing, cell: cell.name, layout: top.name, harness: id, label: hp.label, die: { width: w, height: h }, connections: hp.connections, power: hp.power, notes: placed.notes, builtin: { drc: drc.length, lvs: lvs.clean, lvsSummary: lvs.summary }, shuttle, reports: reports.map(({ log: _log, ...r }) => r), ...(file ? { file } : {}), saved: !!a.flags.save }, null, 2));
   } else {
     io.out.push(`${top.name}: ${cell.name} in the ${hp.label} (${w} × ${h} µm)`);
     for (const [pin, net] of Object.entries(hp.connections)) io.out.push(`  ${pin.padEnd(12)} ${net}`);
@@ -1266,6 +1287,8 @@ function cmdHarness(a: Args, io: Io): number {
     io.out.push(`  Built-in DRC: ${drc.length ? `${drc.length} violation${drc.length > 1 ? "s" : ""}` : "clean"}`);
     for (const v of drc.slice(0, 10)) io.out.push(`    ${v.message} ${v.fix}`);
     io.out.push(`  Built-in LVS: ${lvs.summary}`);
+    io.out.push(`  Shuttle precheck: ${shuttle.length ? `would reject it (${shuttle.length} problem${shuttle.length > 1 ? "s" : ""})` : "nothing it would reject"}`);
+    for (const m of shuttle) io.out.push(`    ${m}`);
     for (const r of reports) {
       io.out.push(`  ${r.summary}${r.fix ? ` ${r.fix}` : ""}`);
       if (r.note) io.out.push(`    ${r.note}`);

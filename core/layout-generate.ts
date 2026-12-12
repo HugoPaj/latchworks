@@ -330,8 +330,10 @@ export function buildUnits(circuit: Circuit, env: LayoutEnv, opts: GenerateOptio
   const rest = mos.filter((s) => !used.has(s.id)).sort((a, b) => (a.kind === b.kind ? 0 : a.kind === "pmos" ? -1 : 1));
   for (const sp of rest) {
     const dc = devC.get(sp.id);
-    const guard = dc?.guardRing ?? !!opts.guardRings;
-    const o = { dummies: dc?.dummies ?? !!opts.addDummies, guard, tie, doubleGate: dc?.doubleGateContact ?? !!opts.doubleGateContact, outerRing: guard ? outerRing(sp.kind, [sp.id]) : undefined, ...(split ? { split } : {}) };
+    // A device whose marker keeps other diffusion away (a native transistor) gets its tie as a ring that far out.
+    const ringClear = rules.deviceRingClear?.[sp.device];
+    const guard = (dc?.guardRing ?? !!opts.guardRings) || (!!ringClear && tie);
+    const o = { dummies: dc?.dummies ?? !!opts.addDummies, guard, tie, doubleGate: dc?.doubleGateContact ?? !!opts.doubleGateContact, outerRing: guard ? outerRing(sp.kind, [sp.id]) : undefined, ...(ringClear ? { ringClear } : {}), ...(split ? { split } : {}) };
     if (o.dummies && o.doubleGate) {
       notes.push(`${sp.id}: dummies are not drawn with gate contacts at both ends (both gate bars run past the strip's ends, where a dummy's gate contact goes). Clear one of the two for this device.`);
       o.dummies = false;
@@ -590,11 +592,22 @@ export interface Placement {
   library: Record<string, LayoutCell>;
 }
 
-/** The well gap two neighbouring units need (0 when not both have a well). */
+/**
+ * The gap two neighbouring units need: the well spacing when both have a well, and past a marker
+ * layer the exporter draws around one unit's devices but not the other's (a thick-oxide or native
+ * marker), its grow plus its spacing, so the neighbour stays outside it. 0 when neither applies.
+ */
 export function wellGapBetween(rules: DrcRules, a: Unit, b: Unit | undefined): number {
   if (!b) return 0;
   const wells = a.shapes.some((s) => s.layer === "NWELL") && b.shapes.some((s) => s.layer === "NWELL");
-  return wells ? Math.max(rules.minSpacing.NWELL ?? 0, ...[...a.devices, ...b.devices].map((d) => rules.deviceWellSpacing?.[d.device] ?? 0)) : 0;
+  const wellGap = wells ? Math.max(rules.minSpacing.NWELL ?? 0, ...[...a.devices, ...b.devices].map((d) => rules.deviceWellSpacing?.[d.device] ?? 0)) : 0;
+  // A marker with a `clear` stays inside the device's own guard ring, which the unit holds.
+  const markers = (u: Unit) => u.devices.flatMap((d) => (rules.deviceMarkers?.[d.device] ?? []).filter((m) => !m.inside));
+  const ma = markers(a), mb = markers(b);
+  const has = (ms: typeof ma, layer: string) => ms.some((m) => m.layer === layer);
+  // A marker both units draw joins across the gap; one only one draws must end before the other.
+  const markerGap = Math.max(0, ...[...ma.filter((m) => !has(mb, m.layer)), ...mb.filter((m) => !has(ma, m.layer))].map((m) => m.grow + m.spacing));
+  return Math.max(wellGap, markerGap);
 }
 
 /** Puts a unit's shapes, columns, devices and placement into `out`, moved by (dx, dy) and, for a row above the channel, mirrored top to bottom. */

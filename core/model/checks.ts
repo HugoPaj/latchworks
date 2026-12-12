@@ -5,7 +5,7 @@ import { evalExpr } from "../expr.ts";
 import { chipScope } from "../chip-parts.ts";
 import { resolveValue, type Instance } from "../netlist.ts";
 import { isMos, ratedVoltage, type PdkDevice } from "../pdk.ts";
-import { offParamStep, paramValueProblem, sizePairProblem, withheldValueWarning } from "../device-offer.ts";
+import { lvsOptionClash, offParamStep, paramValueProblem, sizePairProblem, withheldValueWarning } from "../device-offer.ts";
 import { evalParamExpr } from "../subckt.ts";
 import { parseVerilog } from "../verilog.ts";
 import { eng } from "../format.ts";
@@ -635,6 +635,24 @@ export function runChecks(drawn: Cell, env: Env, conn: Connectivity = connectivi
     usedCells(cell, env);
   } catch (e) {
     push({ id: "blocks", severity: "error", title: (e as Error).message, fix: "Delete the block and place it again.", parts: cell.parts.filter((p) => p.kind === "block").map((p) => p.id) });
+  }
+
+  // Options of one process step that the KLayout LVS deck compares one per run (one package's poly
+  // resistors, its MIM capacitors), anywhere in the cell or the blocks it places.
+  try {
+    const devicesOf = (c: Cell, prefix: string) => c.parts.flatMap((p) => (p.kind === "device" && p.device ? [{ name: `${prefix}${p.name}`, device: p.device, id: p.id }] : []));
+    const all = [...devicesOf(cell, ""), ...usedCells(cell, env).flatMap((c) => devicesOf(c, `${c.name}/`))];
+    const clash = lvsOptionClash(pdk, all);
+    if (clash)
+      push({
+        id: "lvs-option",
+        severity: "warning",
+        title: `${clash.a.name} (${clash.a.device}) and ${clash.b.name} (${clash.b.device}) cannot be checked in one LVS run`,
+        fix: `Use one ${clash.option} option throughout, for example ${clash.a.device}.`,
+        parts: all.filter((d) => (d.name === clash.a.name || d.name === clash.b.name) && cell.parts.some((p) => p.id === d.id)).map((d) => d.id),
+      });
+  } catch {
+    // A missing or looping block is reported above.
   }
 
   // Ideal parts inside a cell that also has PDK devices: the layout will not hold them.

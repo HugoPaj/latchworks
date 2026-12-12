@@ -55,15 +55,15 @@ New unit suites must be added to the `test` script in `package.json`; CI runs ex
 node tools/cli.ts check   <projectDir> [--cell name] [--json]
 node tools/cli.ts sim     <projectDir> [--cell name] [--corner id] [--engine ngspice|xyce|vacask] [--post-layout [--pex builtin|magic]] [--json]
 node tools/cli.ts verify  <projectDir> [--cell name] [--testbench name] [--json]
-node tools/cli.ts signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen|lvs-klayout|antenna-magic|antenna-klayout|density-klayout] [--fill] [--die µm] [--timeout minutes] [--json]
+node tools/cli.ts signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen|lvs-klayout|antenna-magic|antenna-klayout|density-klayout,...] [--fill] [--die µm] [--timeout minutes] [--json]
 node tools/cli.ts signoff <projectDir> --macro name [--check id,...] [--timeout minutes] [--json]
 node tools/cli.ts view    <projectDir> --cell name [--add spice|extracted|behavioral --from file [--id id] [--name n] [--subckt s] | --macro name | --delete id] [--json]
 node tools/cli.ts density <projectDir> [--cell name] [--die µm] [--fill [--save]] [--out dir] [--json]
 node tools/cli.ts export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir> [--unpack] [--top name] [--title t] [--author a] [--description d] [--uses pin=what,...]
 node tools/cli.ts migrate <projectDir> --to <pdkId> --out <dir>
 node tools/cli.ts import-gds <file.gds|file.oas> --pdk <pdkId> [--cell name] [--map 81/4=MET2,...] [--json]
-node tools/cli.ts padring <projectDir> [--cell name] [--pads S:analog:in,E:vdd,...] [--die WxH] [--supply net] [--ground net] [--no-seal] [--check id] [--out dir] [--save | --remove] [--json]
-node tools/cli.ts harness <projectDir> [--cell name] [--harness id] [--pins ua[0]=in,...] [--power VPWR=vdd,VGND=0] [--check id] [--out dir] [--save | --remove] [--json]
+node tools/cli.ts padring <projectDir> [--cell name] [--pads S:analog:in,E:vdd,...] [--die WxH] [--supply net] [--ground net] [--no-seal] [--check id,...] [--out dir] [--save | --remove] [--json]
+node tools/cli.ts harness <projectDir> [--cell name] [--harness id] [--pins ua[0]=in,...] [--power VPWR=vdd,VGND=0] [--check id,...] [--out dir] [--save | --remove] [--json]
 node tools/cli.ts place   <projectDir> [--cell parent] (--child name [--at x,y] [--id name] [--rot 0|90|180|270] [--mirror] [--nets a=b,...] | --id name --array RxC [--pitch x,y] [--nets a=b{i},...] [--names pattern] | --delete name) [--save] [--json]
 node tools/cli.ts route   <projectDir> [--cell name] [--nets a,b,...] [--layers MET2,MET3,...] [--save] [--json]
 node tools/cli.ts diff-layout <projectBefore> <projectAfter> [--cell name] [--include-fill] [--svg out.svg] [--json]
@@ -518,7 +518,8 @@ what the shuttle's precheck would reject (`harnessSubmissionProblems`, which the
 default. `tools/tt-precheck.ts` installs Tiny Tapeout's own precheck at a pinned commit with its
 pinned PDKs (`setup`, into `<cache>/tt-precheck`, `LATCHWORKS_TT_PRECHECK` moves it) and runs it
 on a submission folder as Tiny Tapeout's action stages it (`run <folder> --pdk <id>`; Magic and
-KLayout from PATH, `LATCHWORKS_TT_PRECHECK_PATH` prepends a folder). CLI `harness`, MCP
+KLayout from PATH, `LATCHWORKS_TT_PRECHECK_PATH` prepends a folder); a failed run keeps the
+precheck's reports in `<folder>-precheck` and lists the DRC findings by rule (`parseLyrdb`). CLI `harness`, MCP
 `harness`, and in the app the Shuttle Harness tab of the Pad Ring dialog (`HarnessForm` in
 `app/src/ui/PadRing.tsx`; Layout → Chip → Harness; store actions `placeInHarness` /
 `removeHarness`, one undo step each). Tests: `test/harness.test.ts` (frame against the fixtures,
