@@ -5,6 +5,7 @@ import type { Pdk, PdkLayout, PdkMaskLayer } from "./pdk.ts";
 import { boxPoints, readGds, writeGds, type GdsCell, type GdsLibrary } from "./gds.ts";
 import { isOasis, readOasis, writeOasis } from "./oasis.ts";
 import { foundryStructures } from "./foundry-cells.ts";
+import { inductorMaskShapes, withoutCoilMetal } from "./layout-inductor.ts";
 import {
   LAYERS,
   LAYER,
@@ -35,6 +36,7 @@ import {
   layoutLibrary,
   overlaps,
   pathBoxesFromPoints,
+  rectilinearView,
   refBoxOf,
   refNet,
   refPoint,
@@ -73,6 +75,12 @@ export interface GdsExportOptions {
    * flattening thousands of cells into one transistor list. Wins over `abstracts`.
    */
   preserveStructures?: string[];
+  /**
+   * Leave out each inductor's coil metal inside its marker (`IND`) and its recognition texts: for
+   * a check that cannot compare an inductor (Magic's extraction reads a coil as a wire joining its
+   * ports). The leads outside the marker stay.
+   */
+  cutCoils?: boolean;
 }
 
 const isTieRole = (role: LayoutRect["role"]) => role === "tap" || role === "guard";
@@ -249,6 +257,27 @@ export function layoutToGds(layout: LayoutCell, opts: GdsExportOptions = {}): Gd
     ours.splice(ours.length - 1, 0, ...own);
     const topTexts = (topCell.texts ??= []);
     const pinLabel = new Set(topTexts.map((t) => `${t.layer}/${t.texttype}:${t.x},${t.y}:${t.text}`));
+    // An inner net's label only names it for the extraction (LVS compares inner nets by how they
+    // connect), so a synthesis name Magic would misread (`$0\mask[4:0][3]`: a subscript range, then
+    // a second subscript) is written as a plain identifier, kept distinct from every other net.
+    const plain = /^[A-Za-z_][A-Za-z0-9_]*(\[\d+\])?$/;
+    const safeName = new Map<string, string>();
+    const used = new Set<string>();
+    const labelOf = (net: string) => {
+      if (plain.test(net)) return net;
+      let v = safeName.get(net);
+      if (v) return v;
+      const base = `n_${net.replace(/[^A-Za-z0-9_]+/g, "_").replace(/^_+|_+$/g, "")}`;
+      v = base;
+      for (let k = 1; used.has(v) || plain.test(v) === false; k++) v = `${base}_${k}`;
+      used.add(v);
+      safeName.set(net, v);
+      return v;
+    };
+    for (const p of kept.places) for (const pin of p.def.pins) {
+      const net = p.net(pin.net);
+      if (net && plain.test(net)) used.add(net);
+    }
     for (const p of kept.places) {
       topCell.refs = [...(topCell.refs ?? []), { cell: p.def.foundry ? p.def.foundry.structure : gdsCellName(p.def), x: p.x, y: p.y, ...(p.rot ? { angle: p.rot } : {}), ...(p.mirror ? { reflect: true } : {}) }];
       // The parent's net on each pin of the placement, as `flattenLayout` labels a placed cell's pins.
@@ -258,10 +287,11 @@ export function layoutToGds(layout: LayoutCell, opts: GdsExportOptions = {}): Gd
         const lab = m?.label ?? m?.gds;
         if (!net || net.includes("/") || !lab || top.pins.some((q) => q.net === net)) continue;
         const c = refPoint(p, (pin.x1 + pin.x2) / 2, (pin.y1 + pin.y2) / 2);
-        const key = `${lab[0]}/${lab[1]}:${Math.round(c.x)},${Math.round(c.y)}:${net}`;
+        const text = labelOf(net);
+        const key = `${lab[0]}/${lab[1]}:${Math.round(c.x)},${Math.round(c.y)}:${text}`;
         if (pinLabel.has(key)) continue;
         pinLabel.add(key);
-        topTexts.push({ layer: lab[0], texttype: lab[1], x: Math.round(c.x), y: Math.round(c.y), text: net });
+        topTexts.push({ layer: lab[0], texttype: lab[1], x: Math.round(c.x), y: Math.round(c.y), text });
       }
     }
   }
@@ -340,7 +370,9 @@ function cellToGds(layout: LayoutCell, opts: GdsExportOptions): GdsCell {
     const plate = pl?.devices?.[d.device]?.mim?.plate;
     if (plate) plateOf.set(d.id, plate.gds);
   }
-  for (const s of layout.shapes) {
+  const markers = opts.cutCoils ? layout.shapes.filter((s) => s.layer === "IND") : [];
+  // Cut on the coil's true outline: its 45° pieces as the slabs the checks see them as.
+  for (const s of markers.length ? withoutCoilMetal(rectilinearView(layout).shapes, markers, opts.pdk) : layout.shapes) {
     if ((opts.dropBoundary && s.layer === "BOUNDARY") || isOpaqueShape(s)) continue;
     const plate = s.layer === "MIM" && s.device !== undefined ? plateOf.get(s.device) : undefined;
     const m = plate ? { layer: plate[0], datatype: plate[1] } : map(s.layer, s.role);
@@ -372,10 +404,17 @@ function cellToGds(layout: LayoutCell, opts: GdsExportOptions): GdsCell {
   // of its largest diffusion's left edge, where it marks the diffusion but names none of its nets.
   for (const d of layout.devices) {
     const tx = pl?.devices?.[d.device]?.text;
-    if (!tx) continue;
+    if (!tx || pl?.devices?.[d.device]?.spiral) continue;
     const diff = layout.shapes.filter((s) => s.layer === "DIFF" && s.device === d.id).sort((a, b) => (b.x2 - b.x1) * (b.y2 - b.y1) - (a.x2 - a.x1) * (a.y2 - a.y1))[0];
     if (diff) texts.push({ layer: tx.gds[0], texttype: tx.gds[1], x: diff.x1, y: Math.round((diff.y1 + diff.y2) / 2), text: tx.text });
   }
+  // An inductor (`layout.devices.<id>.spiral`): its port boxes and names on the marker's pin and
+  // text layers, and its recognition text in the middle of the marker.
+  const ind = opts.cutCoils ? { pins: [], portTexts: [], texts: [] } : inductorMaskShapes(layout, opts.pdk);
+  const im = ind.pins.length || ind.portTexts.length ? map("IND") : null;
+  for (const b of ind.pins) if (im?.pin) boxes.push({ layer: im.pin[0], datatype: im.pin[1], x1: b.x1, y1: b.y1, x2: b.x2, y2: b.y2 });
+  for (const t of ind.portTexts) if (im?.label) texts.push({ layer: im.label[0], texttype: im.label[1], x: t.x, y: t.y, text: t.text });
+  for (const t of ind.texts) texts.push({ layer: t.gds[0], texttype: t.gds[1], x: t.x, y: t.y, text: t.text });
   const refs: GdsCell["refs"] = (layout.refs ?? []).map((r) => {
     const def = layout.library?.[r.cell];
     if (!def) throw new Error(`${r.id} places cell ${r.cell}, which is not in the layout's library. Delete ${r.id} and place the cell again.`);

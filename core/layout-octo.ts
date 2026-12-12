@@ -65,8 +65,13 @@ function meet(l1: Line, l2: Line): OctPoint | null {
   return [(l1.c * l2.b - l2.c * l1.b) / det, (l1.a * l2.c - l2.a * l1.c) / det];
 }
 
-/** The constant shift of a line `a·x + b·y = c` moved `h` nm along its unit normal, on the grid. */
-const shift = (a: number, b: number, h: number, g: number) => (a && b ? snapG(h * Math.SQRT2, g) : snapG(h, g));
+/**
+ * The constant shift of a line `a·x + b·y = c` moved `h` nm along its unit normal, on the grid. A
+ * 45° line's shift is rounded away from the centreline, so a 45° wire is never narrower than drawn
+ * (to the nearest grid step it could lose a few nm, and fail a width rule at the least width).
+ */
+export const octShift = (a: number, b: number, h: number, g: number) => (a && b ? Math.sign(h) * Math.ceil((Math.abs(h) * Math.SQRT2) / g - 1e-9) * g || 0 : snapG(h, g));
+const shift = octShift;
 
 export interface OctOutlineOptions {
   grid?: number;

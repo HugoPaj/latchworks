@@ -17,6 +17,12 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { readMacroSignoff, writeMacroDir } from "../core/digital-macro-node.ts";
+import { placeMacroInParent } from "./macro-parent-fixture.ts";
+import { signoffMacro } from "../tools/macro-signoff.ts";
 import { loadPdk, readTechFile, techDir } from "../core/pdk-node.ts";
 import { loadStdCellAssets, type StdCellAssets } from "../core/digital-harden-node.ts";
 import { hardenDigitalBlock } from "../core/digital-harden.ts";
@@ -130,6 +136,28 @@ for (const isolate of [false, true]) {
       const r = deck(check, layout, h.macro.files.cdl);
       console.log(`# ${layout.name} ${check}: ${r.summary}`);
       assert.equal(r.clean, true, `${check}: ${r.summary}\n${r.findings.slice(0, 5).map((f) => f.rule + " " + f.message).join("\n")}`);
+    }
+    // Saved, the macro signs off from its folder alone (its GDS as saved: cli signoff --macro, MCP
+    // signoff_macro), and the run is recorded; a CDL edited afterwards fails LVS and is not recorded.
+    const proj = mkdtempSync(join(tmpdir(), "lw-macro-signoff-"));
+    try {
+      writeMacroDir(proj, h.macro.manifest, h.macro.files);
+      const saved = signoffMacro(proj, layout.name, pdk);
+      assert.deepEqual(saved.reports.map((r) => [r.check, r.clean]), DECKS.map((d) => [d, true]), saved.reports.map((r) => r.summary).join("\n"));
+      assert.equal(saved.clean, true);
+      assert.deepEqual(readMacroSignoff(proj, layout.name)?.checks.map((c) => c.clean), DECKS.map(() => true));
+      if (!isolate) placeMacroInParent(pdk, proj, layout.name, DECKS);
+      const cdlFile = join(proj, "macros", layout.name, `${layout.name}.cdl`);
+      const cdl = readFileSync(cdlFile, "utf8");
+      const lines = cdl.split("\n");
+      const x = lines.findIndex((l) => /^X/i.test(l) && / q\[?0/.test(l));
+      assert.ok(x >= 0, "a cell driving q[0]");
+      lines[x] = lines[x].replace(/ q(\[?)0(\]?) /, " q$11$2 ");
+      writeFileSync(cdlFile, lines.join("\n"));
+      const broken = signoffMacro(proj, layout.name, pdk, { checks: ["lvs-netgen"] });
+      assert.deepEqual([broken.stale, broken.clean, broken.recorded], [true, false, null]);
+    } finally {
+      rmSync(proj, { recursive: true, force: true });
     }
   });
 }

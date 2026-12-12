@@ -14,11 +14,16 @@
 
 import { useEffect, useMemo, useState } from "react";
 import type { AddonStatus } from "../../../core/addons.ts";
-import { inferLocalToolchain, macroManifestProblem, macroSyncRows, projectMacroEntry, type MacroManifest, type MacroSyncRow } from "../../../core/digital-macro.ts";
+import { inferLocalToolchain, macroManifestProblem, macroSignoffStatus, macroSyncRows, projectMacroEntry, type LocalMacroInfo, type MacroManifest, type MacroSignoffRecord, type MacroSyncRow } from "../../../core/digital-macro.ts";
+import { macroLvsChecks, macroSignoffChecks, macroSignoffJobInput, macroSignoffRecordOf, mergeMacroSignoff } from "../../../core/macro-signoff.ts";
+import { buildSignoffJob, readSignoffRun, signoffChecks, type SignoffCheck, type SignoffInput, type SignoffReport } from "../../../core/signoff.ts";
+import { cancelJob, finishJob, patchJob, queueJobs, wasCancelled } from "../jobs-store.ts";
 import type { Pdk } from "../../../core/pdk.ts";
 import { backend } from "../bridge.ts";
-import { hardenJobName, MACRO_SYNC_BADGE, macroLayoutFromGds, withProjectMacro, yosysStatusView } from "../model/macros.ts";
+import { base64Bytes, hardenJobName, localMacroSignoff, MACRO_SIGNOFF_BADGE, MACRO_SYNC_BADGE, macroLayoutFromGds, macroPlaceTargets, withProjectMacro, yosysStatusView, type MacroPlaceTarget } from "../model/macros.ts";
+import { layoutActions, useLayout } from "../model/layout-store.ts";
 import { actions, pdkOf, useApp } from "../store.ts";
+import { Dropdown } from "../ui/Dropdown.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import { useAddonsRevision } from "../ui/Addons.tsx";
 import { TreeNote, TreeRow } from "../ui/Tree.tsx";
@@ -173,6 +178,82 @@ export async function importMacroFolder(): Promise<void> {
   }
 }
 
+/**
+ * Signs a macro off on its own with the package's DRC and LVS decks, one job per deck in the Jobs
+ * tab: its GDS exactly as saved in macros/<cell>/, LVS against the package's standard-cell netlist
+ * and the macro's powered CDL (`macroSignoffJobInput`, as `latchworks signoff --macro` does). The
+ * decks that ran are recorded in macros/<cell>/signoff.json (merged with the old record), which
+ * the tapeout precheck reads.
+ */
+export async function signOffMacro(cellName: string): Promise<void> {
+  const s = useApp.getState();
+  const pdk = pdkOf(s.project, s.pdks);
+  if (!pdk || useDigitalRun.getState().macroBusy) return;
+  if (!s.dir) return void useDigitalRun.setState({ macroProblem: NO_FOLDER });
+  // Busy from the click on, so a second click while the macro is read does not start another run.
+  useDigitalRun.setState({ macroBusy: "signoff", macroProblem: null });
+  const stop = (error: string, fix: string) => void useDigitalRun.setState({ macroBusy: null, macroProblem: { error, fix } });
+  let b: Awaited<ReturnType<typeof backend>>;
+  let prepared: { input: SignoffInput; schematicNetlist: string; checks: SignoffCheck[]; hash: string; old: MacroSignoffRecord | null };
+  try {
+    b = await backend();
+    const info = (await b.listMacros(s.dir)).find((m) => m.cellName === cellName);
+    if (!info?.manifest) return stop(`macros/${cellName}/ is missing.`, "Harden or import it.");
+    if (!info.hashOk) return stop(`macros/${cellName}/ was edited by hand.`, "Harden or import it again.");
+    if (info.manifest.pdkId !== pdk.id) return stop(`${cellName} is for ${info.manifest.pdkId}, not ${pdk.manifest.name}.`, "Harden it again for this PDK.");
+    const views = await b.readMacro(s.dir, cellName, { includeGds: true });
+    if (!views?.gdsBase64 || views.views.cdl == null) return stop(`macros/${cellName}/ has no GDS or CDL.`, "Harden or import it again.");
+    const cfg = pdk.layout?.stdCells;
+    const lib = cfg ? await b.readPdkCellFile(pdk.id, cfg.cdl).catch(() => null) : null;
+    const { input, schematicNetlist } = macroSignoffJobInput(pdk, cellName, base64Bytes(views.gdsBase64), views.views.cdl, lib);
+    prepared = { input, schematicNetlist, checks: macroSignoffChecks(pdk), hash: info.manifest.contentHash, old: info.signoff ?? null };
+  } catch (e) {
+    return stop((e as Error).message, "");
+  }
+  const lvs = macroLvsChecks(pdk);
+  const runs = prepared.checks.map((check) => ({ check, title: signoffChecks(pdk).find((c) => c.check === check)?.title ?? check, name: hardenJobName().replace("harden", "signoff") }));
+  const jobIds = queueJobs(runs.map((r) => ({ kind: "signoff" as const, label: `${r.title} ${cellName} (macro)`, cellId: s.cellId, cancel: () => void b.cancel([r.name]) })));
+  useDigitalRun.setState({ signoffRun: { cellName, jobs: jobIds } });
+  const reports: SignoffReport[] = [];
+  try {
+    // Once a deck is cancelled the run stops: the decks after it are cancelled without starting.
+    let stopped = false;
+    for (const [i, r] of runs.entries()) {
+      const jobId = jobIds[i];
+      if (wasCancelled(jobId)) continue;
+      if (stopped) {
+        finishJob(jobId, "cancelled", { message: "Cancelled before it ran." });
+        continue;
+      }
+      patchJob(jobId, { status: "running" });
+      try {
+        const job = { ...buildSignoffJob(r.check, { ...prepared.input, ...(lvs.has(r.check) ? { schematicNetlist: prepared.schematicNetlist } : {}) }), job: r.name };
+        const report = readSignoffRun(job, await b.runSignoff(job));
+        reports.push(report);
+        finishJob(jobId, report.status === "cancelled" ? "cancelled" : report.status === "ran" ? "done" : "failed", { log: report.log, message: report.fix ? `${report.summary} ${report.fix}` : report.summary });
+        if (report.status === "cancelled") stopped = true;
+      } catch (e) {
+        finishJob(jobId, "failed", { message: (e as Error).message });
+      }
+    }
+    const record = macroSignoffRecordOf(prepared.hash, pdk.id, reports);
+    if (record) await b.writeMacroSignoff(s.dir, cellName, mergeMacroSignoff(prepared.old, record));
+    relist();
+    const st = record ? macroSignoffStatus(cellName, prepared.hash, mergeMacroSignoff(prepared.old, record), prepared.checks) : null;
+    actions.toast(st ? (st.fix ? `${st.message} ${st.fix}` : st.message) : `No deck ran on ${cellName}. See the Jobs tab.`);
+  } catch (e) {
+    stop(`Could not save ${cellName}'s sign-off: ${(e as Error).message}`, "Sign it off again.");
+  } finally {
+    useDigitalRun.setState({ macroBusy: null, signoffRun: null });
+  }
+}
+
+/** Stops the macro sign-off in flight: the deck running is killed, the ones waiting are cancelled without starting. */
+export function cancelMacroSignoff(): void {
+  const run = useDigitalRun.getState().signoffRun;
+  if (run) for (const id of run.jobs) cancelJob(id);
+}
+
 /** Records a macro found in the folder (hardened by the CLI or an agent) in the project, with its abstract from its LEF. */
 async function addLocalToProject(cellName: string) {
   const s = useApp.getState();
@@ -221,6 +302,18 @@ function SyncBadge({ row }: { row: MacroSyncRow }) {
   const b = MACRO_SYNC_BADGE[row.status.state];
   return (
     <span className={`to-st ${b.tone}`} data-macro-sync={row.status.state} title={row.status.fix ? `${row.status.message} ${row.status.fix}` : row.status.message}>
+      {b.label}
+    </span>
+  );
+}
+
+/** Where this computer's copy of a macro stands on its own sign-off with the package's decks (`signoff.json`). */
+function SignoffBadge({ local, pdk }: { local: LocalMacroInfo | null | undefined; pdk: Pdk | null }) {
+  const st = pdk ? localMacroSignoff(local, pdk) : null;
+  if (!st) return <span className="si-dim">–</span>;
+  const b = MACRO_SIGNOFF_BADGE[st.state];
+  return (
+    <span className={`to-st ${b.tone}`} data-macro-signoff={st.state} title={st.fix ? `${st.message} ${st.fix}` : st.message}>
       {b.label}
     </span>
   );
@@ -361,7 +454,7 @@ export function FoundryPane({ pdk, onHarden, onImport, primary = true }: { pdk: 
             </div>
           ) : (
             <table className="si-table static dg-macro-table" data-digital="macros">
-              <thead><tr><th>Macro</th><th>Origin</th><th>This computer</th><th /></tr></thead>
+              <thead><tr><th>Macro</th><th>Origin</th><th>This computer</th><th>Sign-off</th><th /></tr></thead>
               <tbody>
                 {rows.map((row) => {
                   const m = row.shared?.manifest ?? row.local?.manifest;
@@ -374,6 +467,7 @@ export function FoundryPane({ pdk, onHarden, onImport, primary = true }: { pdk: 
                       </td>
                       <td className="si-dim">{m ? (m.origin === "hardened" ? "Hardened" : "Imported") : "–"}</td>
                       <td><SyncBadge row={row} /></td>
+                      <td><SignoffBadge local={row.local} pdk={pdk} /></td>
                       <td className="dg-cell-end">
                         {!row.inProject && row.local?.manifest && (
                           <button className="ghost small" data-digital="add-macro" title={`Record ${row.cellName}'s manifest in the project, so a live session shares it`} onClick={() => void addLocalToProject(row.cellName)}>
@@ -454,6 +548,77 @@ function MacroSyncSection({ macro }: { macro: MacroManifest }) {
   );
 }
 
+/** The macro's own sign-off with the package's foundry decks, as recorded beside it. */
+function MacroDecksRow({ macro }: { macro: MacroManifest }) {
+  const local = useDigitalRun((s) => s.localMacros?.find((m) => m.cellName === macro.cellName) ?? null);
+  const pdk = useApp((s) => pdkOf(s.project, s.pdks));
+  return (
+    <div className="si-kv" data-digital="macro-decks">
+      <span>Foundry decks</span>
+      <SignoffBadge local={local} pdk={pdk} />
+    </div>
+  );
+}
+
+/** Signs the macro off with the package's DRC and LVS decks (a job per deck), or stops the run. */
+function SignOffButton({ macro }: { macro: MacroManifest }) {
+  const busy = useDigitalRun((s) => s.macroBusy);
+  const run = useDigitalRun((s) => s.signoffRun);
+  const local = useDigitalRun((s) => s.localMacros?.find((m) => m.cellName === macro.cellName) ?? null);
+  const pdk = useApp((s) => pdkOf(s.project, s.pdks));
+  if (run?.cellName === macro.cellName)
+    return (
+      <>
+        <span className="si-res" role="status" data-digital="signing-off">Signing off…</span>
+        <button className="ghost small" data-digital="cancel-signoff" title="Stop the deck running; the ones waiting are not started" onClick={() => cancelMacroSignoff()}>Cancel</button>
+      </>
+    );
+  const st = pdk ? localMacroSignoff(local, pdk) : null;
+  const why = !local?.manifest ? `macros/${macro.cellName}/ is not on this computer: fetch or import it first` : !local.hashOk ? `macros/${macro.cellName}/ does not match its macro.json: harden or import it again` : !st ? "The package declares no DRC or LVS deck" : null;
+  return (
+    <button className={st && st.state !== "signed-off" ? "primary small" : "ghost small"} data-digital="signoff-macro" disabled={!!busy || !!why} title={why ?? `Run the package's DRC and LVS decks on ${macro.cellName}'s GDS as saved, and record the result beside it for the tapeout precheck`} onClick={() => void signOffMacro(macro.cellName)}>
+      {st?.state === "signed-off" ? "Sign off again" : "Sign off"}
+    </button>
+  );
+}
+
+/** Opens the target cell's layout and places the macro there, generates the layout (which places it), or shows the placement. */
+function placeMacroIn(t: MacroPlaceTarget, cellName: string) {
+  actions.openCell(t.cellId);
+  actions.setWorkspace("layout");
+  if (t.action === "place") layoutActions.placeMacro(cellName);
+  else if (t.action === "generate") layoutActions.generateFromSchematic();
+  else {
+    const ref = useLayout.getState().layouts[t.cellId]?.refs?.find((r) => r.cell.toLowerCase() === cellName.toLowerCase());
+    useLayout.setState((s) => ({ selectedRef: ref?.id ?? null, selected: [], selectedInstance: null, zoomRequest: { n: s.zoomRequest.n + 1 } }));
+  }
+}
+
+const PLACE_WORD: Record<MacroPlaceTarget["action"], string> = { place: "Place in", generate: "Generate", show: "Show in" };
+
+/** Places the macro in the layout of the cell that uses it (a menu when several do). */
+function PlaceInLayoutButton({ macro }: { macro: MacroManifest }) {
+  const project = useApp((s) => s.project);
+  const cellId = useApp((s) => s.cellId);
+  const layouts = useLayout((s) => s.layouts);
+  const busy = useDigitalRun((s) => !!s.macroBusy);
+  const { targets, problem } = useMemo(() => macroPlaceTargets(project, macro.cellName, cellId, (id) => layouts[id]), [project, macro.cellName, cellId, layouts]);
+  if (targets.length > 1)
+    return (
+      <Dropdown className="ghost small" title={`Place ${macro.cellName} in a layout`} align="right" disabled={busy} button={<>Place in layout <Icon name="down" size={12} /></>}>
+        {(close) => targets.map((t) => <button key={t.cellId} role="menuitem" data-place-target={t.cellId} onClick={() => (close(), placeMacroIn(t, macro.cellName))}>{PLACE_WORD[t.action]} {t.cellName}</button>)}
+      </Dropdown>
+    );
+  const t = targets[0];
+  const label = t?.action === "generate" ? "Generate layout" : t?.action === "show" ? "Show in layout" : "Place in layout";
+  const title = problem ?? (t.action === "generate" ? `Generate ${t.cellName}'s layout, with ${macro.cellName} placed` : t.action === "show" ? `Show ${macro.cellName} in ${t.cellName}'s layout` : `Place ${macro.cellName} in ${t.cellName}'s layout`);
+  return (
+    <button className="ghost small" data-digital="place-macro" disabled={busy || !t} title={title} onClick={() => t && placeMacroIn(t, macro.cellName)}>
+      {label}
+    </button>
+  );
+}
+
 /** Whether the macro's foundry GDS is on the canvas, with a way to show it, or why it could not be read. */
 function MacroLayoutSection({ macro }: { macro: MacroManifest }) {
   const shown = useDigitalRun((s) => s.macroLayout !== null && s.macroLayoutCell === macro.cellName);
@@ -531,6 +696,7 @@ export function MacroInspector({ macro }: { macro: MacroManifest }) {
           <div className="si-sec-h"><span>Sign-off</span></div>
           <div className="si-kv"><span>DRC</span>{status(macro.signoff.drc)}</div>
           <div className="si-kv"><span>LVS</span>{status(macro.signoff.lvs)}</div>
+          <MacroDecksRow macro={macro} />
           <div className="si-kv">
             <span>Equivalence</span>
             {macro.equivalence === "yosys" ? <span className="to-st good" title="Yosys proved the routed netlist equal to the RTL">Proven</span> : macro.equivalence === "structural" ? <span className="to-st good" title="The routed netlist matches the synthesised one cell for cell">Structural</span> : <span className="to-st">Not checked</span>}
@@ -624,6 +790,8 @@ export function MacroInspector({ macro }: { macro: MacroManifest }) {
         <button className="ghost small" onClick={() => useDigitalRun.setState({ macro: null, dockTab: "foundry" })}>Close macro</button>
         <span className="spacer" />
         <button className="ghost small" onClick={() => void pickMacroManifest()}>Inspect macro.json…</button>
+        <PlaceInLayoutButton macro={macro} />
+        <SignOffButton macro={macro} />
       </div>
     </>
   );

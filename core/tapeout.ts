@@ -241,6 +241,8 @@ export interface TapeoutBundleInput {
   lvs?: LvsReport | { clean: boolean; opens: string[]; shorts: string[][] };
   /** Results of the foundry's own decks on the layout, for the precheck (`PrecheckOptions.signoff`). */
   signoff?: PrecheckOptions["signoff"];
+  /** The placed macros' files and own sign-off, for the precheck (`PrecheckOptions.macroChecks`). */
+  macroChecks?: PrecheckOptions["macroChecks"];
   designPorts?: string[];
   /** Power and ground net names of this design (the shuttle's when left out). */
   powerNets?: [string, string];
@@ -516,7 +518,7 @@ export function buildTapeoutBundle(input: TapeoutBundleInput): TapeoutBundleResu
 
   const gds = writeGds(layoutToGds(layout, { pdk: input.pdk, ...input.gdsOptions }));
   const drc = input.drc ?? runDrc(layout);
-  const precheck = runTapeoutPrecheck({ template, pdk, layout, gds, drc, ...(input.lvs ? { lvs: input.lvs } : {}), ...(input.designPorts ? { designPorts: input.designPorts } : {}), ...(input.signoff ? { signoff: input.signoff } : {}) });
+  const precheck = runTapeoutPrecheck({ template, pdk, layout, gds, drc, ...(input.lvs ? { lvs: input.lvs } : {}), ...(input.designPorts ? { designPorts: input.designPorts } : {}), ...(input.signoff ? { signoff: input.signoff } : {}), ...(input.macroChecks ? { macroChecks: input.macroChecks } : {}) });
 
   const [pwr, gnd] = template.powerNets;
   const lefOpts: LefOptions = {

@@ -32,7 +32,10 @@ export const projectTools: ToolDef[] = [
       case "compare": {
         if (!a.name) throw new ToolError("compare needs a name.");
         const live = server.store.read();
-        const cell = findCell(em.get(a.name).project, a.cell) ?? findCell(live, a.cell);
+        // No cell named: the one the experiment changed (the first that differs), else the first.
+        const branchProject = em.get(a.name).project;
+        const changed = a.cell === undefined ? branchProject.cells.find((c) => JSON.stringify(c) !== JSON.stringify(findCell(live, c.name)))?.name : undefined;
+        const cell = findCell(branchProject, a.cell ?? changed) ?? findCell(live, a.cell ?? changed);
         const hasSpecs = !!cell?.specs?.measurements.length;
         let ma: Record<string, number | null> | undefined;
         let mb: Record<string, number | null> | undefined;
@@ -42,7 +45,12 @@ export const projectTools: ToolDef[] = [
           em.setMetrics(a.name, mb);
         }
         const c = em.compare(live, a.name, cell?.name, ma, mb);
-        return { json: { ...c, metrics: c.metrics.map((m) => ({ ...m, a: sig(m.a), b: sig(m.b), delta: sig(m.delta), pct: sig(m.pct, 3) })) } };
+        // Design variables (project and cell) that differ: a tuned variable moves no part, so the part diff alone misses it.
+        const branch = em.get(a.name).project;
+        const varsOf = (p: Project) => ({ ...(p.params ?? {}), ...(findCell(p, cell?.name)?.params ?? {}) });
+        const va = varsOf(live), vb = varsOf(branch);
+        const variables = [...new Set([...Object.keys(va), ...Object.keys(vb)])].filter((k) => va[k] !== vb[k]).map((k) => ({ name: k, a: va[k] ?? null, b: vb[k] ?? null }));
+        return { json: { ...c, ...(variables.length ? { variables } : {}), metrics: c.metrics.map((m) => ({ ...m, a: sig(m.a), b: sig(m.b), delta: sig(m.delta), pct: sig(m.pct, 3) })) } };
       }
       case "promote": {
         if (!a.name) throw new ToolError("promote needs a name.");

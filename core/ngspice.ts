@@ -4,8 +4,8 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { buildInit, buildNetlist, type Circuit, type NetlistOptions } from "./netlist.ts";
+import { dirname, join } from "node:path";
+import { buildInit, buildNetlist, xspiceCodeModels, type Circuit, type NetlistOptions } from "./netlist.ts";
 import { cacheRoot, modelsDir, platformKey, pluginPath, resourcesRoot, type LoadedPdk } from "./pdk-node.ts";
 import { parseRaw, type Plot } from "./rawfile.ts";
 
@@ -26,6 +26,21 @@ export function findNgspice(): string {
   const found = candidates.find(existsSync);
   if (found) return found;
   throw new Error(`ngspice ${NGSPICE_VERSION} is not installed in ${dir}. Run: npm run setup`);
+}
+
+/**
+ * Paths of the XSPICE code model libraries `netlist` needs, beside the ngspice in use
+ * (`<bin>/../lib/ngspice`, as ngspice installs them and the app bundles `digital.cm`). Throws
+ * a SimulationError naming the missing file and what to do when one is not there.
+ */
+export function codeModelPaths(netlist: string, exe = findNgspice()): string[] {
+  const dir = join(dirname(exe), "..", "lib", "ngspice");
+  return xspiceCodeModels(netlist).map((name) => {
+    const file = join(dir, name);
+    if (existsSync(file)) return file;
+    const fix = process.env.LATCHWORKS_NGSPICE ? "Point LATCHWORKS_NGSPICE at an ngspice installed with its code models" : resourcesRoot() ? "Reinstall Latchworks to restore it" : "Run: npm run setup (after removing the ngspice folder from the engines cache)";
+    throw new SimulationError(`The circuit uses XSPICE digital models (a hardened macro's XSPICE view) and ngspice's ${name} is not in ${dir}. ${fix}.`, "", netlist);
+  });
 }
 
 export interface SimResult {
@@ -69,7 +84,7 @@ export function runNetlist(source: string, pdk: LoadedPdk, opts: { keepDir?: boo
   const dir = mkdtempSync(join(tmpdir(), "latchworks-run-"));
   try {
     writeFileSync(join(dir, "circuit.cir"), netlist);
-    writeFileSync(join(dir, ".spiceinit"), buildInit(pdk, pdk.simulator.ngspice.plugins.map((p) => pluginPath(pdk, p))));
+    writeFileSync(join(dir, ".spiceinit"), buildInit(pdk, pdk.simulator.ngspice.plugins.map((p) => pluginPath(pdk, p)), codeModelPaths(netlist)));
     // Our own empty system init file: the stock one loads code models we do not ship.
     writeFileSync(join(dir, "spinit"), "* latchworks\n");
     const started = performance.now();
@@ -113,9 +128,10 @@ export interface Run {
 export function startRun(source: string, pdk: LoadedPdk): Run {
   checkInstalled(pdk);
   const netlist = source.replaceAll("{models}", modelsDir(pdk));
+  const codeModels = codeModelPaths(netlist);
   const dir = mkdtempSync(join(tmpdir(), "latchworks-run-"));
   writeFileSync(join(dir, "circuit.cir"), netlist);
-  writeFileSync(join(dir, ".spiceinit"), buildInit(pdk, pdk.simulator.ngspice.plugins.map((p) => pluginPath(pdk, p))));
+  writeFileSync(join(dir, ".spiceinit"), buildInit(pdk, pdk.simulator.ngspice.plugins.map((p) => pluginPath(pdk, p)), codeModels));
   writeFileSync(join(dir, "spinit"), "* latchworks\n");
   const started = performance.now();
   let cancelled = false;

@@ -7,7 +7,8 @@ import { sizeFromGmidNgspice, inversionRegion } from "../core/gmid.ts";
 import { optimizeCircuit, worstCaseMetrics, type OptObjective, type OptParam, type OptSpecConstraint } from "../core/optimizer.ts";
 import { analyzeDeviceNoise, buildTornadoRows, runSensitivity } from "../core/sensitivity.ts";
 import { enabledAnalyses } from "../core/model/analyses.ts";
-import { toCircuit } from "../core/model/circuit.ts";
+import { designVarReferences, toCircuit } from "../core/model/circuit.ts";
+import type { PdkParam } from "../core/pdk.ts";
 import { opSnapshot } from "../app/src/model/oppoint.ts";
 import { contextOf, finishRun, measureAll, passes, pendingRun, planMatrix, summarise, unitOf, type RunResult } from "../app/src/model/specs.ts";
 import { cellPorts, type Env } from "../core/model/symbols.ts";
@@ -24,7 +25,7 @@ function specRows(cell: Cell, runs: RunResult[]) {
   const ok = runs.filter((r) => r.status === "ok" && limited.every((m) => passes(m, r.values[m.id] ?? null))).length;
   const rows = s.rows.map((row) => {
     const m = ms.find((x) => x.id === row.id)!;
-    return { name: m.name, unit: unitOf(m), min: sig(row.min), typ: sig(row.typ), max: sig(row.max), limits: { min: m.min, max: m.max }, status: row.status, passed: row.passed, failed: row.failed, worst: row.worst ? `${row.worst.label} (${sig(row.worst.value)})` : null, cpk: sig(row.cpk, 3) };
+    return { name: m.name, unit: unitOf(m), min: sig(row.min), typ: sig(row.typ), max: sig(row.max), limits: { min: m.min, max: m.max }, status: row.status, passed: row.passed, failed: row.failed, worst: row.worst ? (row.worst.value === null ? `${row.worst.label} (no value: ${row.worst.why ?? "the measurement could not be read from this run"})` : `${row.worst.label} (${sig(row.worst.value)})`) : null, cpk: sig(row.cpk, 3) };
   });
   return { verdict: s.verdict, tone: s.tone, yieldPct: runs.length ? sig((100 * ok) / runs.length, 4) : 0, rows };
 }
@@ -56,13 +57,30 @@ function deviceParamTargets(cell: Cell, env: Env, values: Record<string, number>
             return { ...x, params: { ...(x.params ?? {}), [key]: v }, paramExprs: Object.keys(exprs).length ? exprs : undefined };
           }
           if (key === "value") return { ...x, value: v, valueExpr: undefined };
-          if (key === "dc") return { ...x, wave: { type: "dc", v } };
+          if (key === "dc") {
+            // The optimizer's number replaces a DC expression ("vcm"); tune the variable (var:vcm) to keep it.
+            const { dcExpr: _e, ...rest } = x;
+            return { ...rest, wave: { type: "dc", v } };
+          }
           return { ...x, [key]: v };
         }),
       };
     }
   }
   return { cell: next, project: { ...project, cells: project.cells.map((c) => (c.id === next.id ? next : c)) } };
+}
+
+/** The package parameter a target sets: a device's own ("M1.w"), or for a variable the one parameter it is written to directly ({w: "win"}). */
+function pdkParamDefOf(cell: Cell, env: Env, targetName: string): PdkParam | undefined {
+  const dot = targetName.indexOf(".");
+  if (targetName.startsWith("var:") || dot < 0) {
+    const key = targetName.replace(/^var:/, "").toLowerCase();
+    const defs = cell.parts.flatMap((p) => (p.kind === "device" ? Object.entries(p.paramExprs ?? {}).filter(([, e]) => e.trim().toLowerCase() === key).map(([k]) => env.pdk.devices.find((d) => d.id === p.device)?.params[k]) : [])).filter((d): d is PdkParam => !!d);
+    const steps = new Set(defs.map((d) => d.step));
+    return defs.length && steps.size === 1 ? defs[0] : undefined;
+  }
+  const part = cell.parts.find((x) => x.name.toLowerCase() === targetName.slice(0, dot).toLowerCase());
+  return part?.kind === "device" ? env.pdk.devices.find((d) => d.id === part.device)?.params[targetName.slice(dot + 1)] : undefined;
 }
 
 function currentValue(cell: Cell, env: Env, targetName: string): number | undefined {
@@ -200,12 +218,31 @@ export const simTools: ToolDef[] = [
     if (!targets.length) throw new ToolError("Give at least one parameter to tune.");
     const params: (OptParam & { target: string })[] = targets.map((p) => {
       const target_ = String(p.target ?? p.name);
-      const min = num(p.min, `${target_}.min`);
-      const max = num(p.max, `${target_}.max`);
+      let min = num(p.min, `${target_}.min`);
+      let max = num(p.max, `${target_}.max`);
+      const dot = target_.indexOf(".");
+      const isVar = target_.startsWith("var:") || dot < 0;
+      if (isVar) {
+        // A variable nothing reads would be tuned for nothing (and the run would claim success).
+        const key = target_.replace(/^var:/, "");
+        const known = { ...(t.project.params ?? {}), ...(cell.params ?? {}) };
+        if (!Object.keys(known).some((k) => k.toLowerCase() === key.toLowerCase())) throw new ToolError(`${target_}: ${cell.name} has no design variable "${key}"${Object.keys(known).length ? ` (it has ${Object.keys(known).join(", ")})` : ""}. Tune a variable it has, or a device parameter as "M1.w".`);
+        if (!designVarReferences(cell, t.env, key).length) throw new ToolError(`${target_}: no device, value or setting of ${cell.name} uses the variable "${key}", so tuning it changes nothing. Set a parameter to it first (patch_schematic set_params M1 {w: "${key}"}) or tune the device parameter itself ("M1.w").`);
+      } else {
+        const part = cell.parts.find((x) => x.name.toLowerCase() === target_.slice(0, dot).toLowerCase());
+        if (!part) throw new ToolError(`${target_}: ${cell.name} has no part "${target_.slice(0, dot)}" (it has ${cell.parts.filter((x) => x.kind === "device" || x.kind === "res" || x.kind === "cap" || x.kind === "vsource" || x.kind === "isource").map((x) => x.name).join(", ")}).`);
+      }
+      // Sizes land on the package's step (its manufacturing grid), as the layout draws them.
+      const def = pdkParamDefOf(cell, t.env, target_);
+      const step = p.step !== undefined ? num(p.step, "step") : def?.step && !def.integer && !def.choices?.length ? def.step : undefined;
+      if (step && p.step === undefined) {
+        const r = (v: number) => Number(v.toPrecision(12));
+        min = r(Math.ceil(min / step - 1e-9) * step);
+        max = r(Math.max(min, Math.floor(max / step + 1e-9) * step));
+      }
       const cur = currentValue(cell, t.env, target_);
       const initial = p.initial !== undefined ? num(p.initial, `${target_}.initial`) : Math.min(max, Math.max(min, cur ?? (min + max) / 2));
-      const dot = target_.indexOf(".");
-      return { name: target_, target: target_, min, max, initial, ...(p.step !== undefined ? { step: num(p.step, "step") } : {}), scale: p.scale === "log" || (p.scale === undefined && min > 0 && max / min >= 20) ? "log" : "linear", ...(dot > 0 && !target_.startsWith("var:") ? { kind: "deviceParam" as const, partRef: target_.slice(0, dot), paramKey: target_.slice(dot + 1) } : { kind: "var" as const }) };
+      return { name: target_, target: target_, min, max, initial, ...(step ? { step } : {}), scale: p.scale === "log" || (p.scale === undefined && min > 0 && max / min >= 20) ? "log" : "linear", ...(!isVar ? { kind: "deviceParam" as const, partRef: target_.slice(0, dot), paramKey: target_.slice(dot + 1) } : { kind: "var" as const }) };
     });
     const constraints: OptSpecConstraint[] = a.constraints?.length
       ? (a.constraints as Record<string, unknown>[]).map((c) => ({ name: String(c.name), ...(c.min !== undefined ? { min: num(c.min, "min") } : {}), ...(c.max !== undefined ? { max: num(c.max, "max") } : {}), ...(c.weight !== undefined ? { weight: num(c.weight, "weight") } : {}) }))
@@ -235,8 +272,16 @@ export const simTools: ToolDef[] = [
       applied = true;
       presence(server, best.cell, best.cell.parts.filter((p) => params.some((q) => q.partRef?.toLowerCase() === p.name.toLowerCase())).map((p) => p.id), "place");
     }
+    // A value on its bound: the optimum may lie beyond it.
+    const atBound = params.flatMap((p) => {
+      const v = res.best.values[p.name];
+      if (v === undefined || p.max <= p.min) return [];
+      const tol = Math.max(p.step ?? 0, 1e-6 * (p.max - p.min));
+      const side = v <= p.min + tol / 2 ? "min" : v >= p.max - tol / 2 ? "max" : null;
+      return side ? [`${p.name} = ${sig(v)} is at its ${side} (${side === "min" ? p.min : p.max}): the best value may lie beyond it; widen ${side} and run again${res.best.feasible ? "" : " (the specs are not met yet)"}.`] : [];
+    });
     const fmtPoint = (p: typeof res.best) => ({ values: Object.fromEntries(Object.entries(p.values).map(([k, v]) => [k, sig(v)])), metrics: Object.fromEntries(Object.entries(p.metrics).map(([k, v]) => [k, sig(v)])), feasible: p.feasible, worstMargin: sig(p.worstMargin, 3) });
-    return { json: { cell: cell.name, message: res.message, evaluations: res.evaluations, converged: res.converged, method: res.method, initial: fmtPoint(res.initial), best: fmtPoint(res.best), applied, corners } };
+    return { json: { cell: cell.name, message: res.message, evaluations: res.evaluations, converged: res.converged, method: res.method, initial: fmtPoint(res.initial), best: fmtPoint(res.best), applied, corners, ...(atBound.length ? { atBound } : {}) } };
   }),
   defTool("analyze_sensitivity_and_noise", async (server, a, signal) => {
     const t = target(server, a);

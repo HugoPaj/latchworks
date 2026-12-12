@@ -74,6 +74,20 @@ if (process.platform === "win32") {
 }
 mkdirSync(join(out, "ngspice", "scripts"), { recursive: true });
 writeFileSync(join(out, "ngspice", "scripts", "spinit"), "* latchworks: nothing to load\n");
+// XSPICE's digital code models, which a hardened macro's XSPICE view needs (`codeModelPaths` in
+// core/ngspice.ts, `xspice_code_models` in the desktop backend load it by path, beside ngspice).
+{
+  const src = join(dirname(exe), "..", "lib", "ngspice", "digital.cm");
+  if (!existsSync(src)) throw new Error(`ngspice's digital.cm is missing from ${dirname(src)}. Remove the ngspice folder from the engines cache and run npm run setup.`);
+  const cmOut = join(out, "ngspice", "lib", "ngspice");
+  mkdirSync(cmOut, { recursive: true });
+  cpSync(src, join(cmOut, "digital.cm"));
+  if (process.platform === "darwin") {
+    const identity = process.env.APPLE_SIGNING_IDENTITY || "-";
+    const r = spawnSync("codesign", ["--force", "--sign", identity, ...(identity === "-" ? [] : ["--timestamp", "--options", "runtime"]), join(cmOut, "digital.cm")], { encoding: "utf8" });
+    if (r.status !== 0) throw new Error(`codesign failed on digital.cm: ${r.stderr}`);
+  }
+}
 
 // ---------- sign-off programs ----------
 

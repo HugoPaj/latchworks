@@ -337,6 +337,28 @@ test("parseYosysJsonNetlist refuses unmapped cells, unknown pins and missing tie
   assert.throws(() => parseYosysJsonNetlist("{not json", lib), /not JSON/);
 });
 
+test("parseYosysJsonNetlist gives every output port a driver of its own: a tie copy for a shared constant, a buffer for a shared net", () => {
+  const { lib } = setup();
+  const j = adderJson();
+  const ports = j.modules.adder.ports;
+  ports.zero2 = { direction: "output", bits: ["0"] };
+  ports.q2 = { direction: "output", bits: ports.q.bits };
+  ports.thru = { direction: "output", bits: ports.din.bits };
+  const n = parseYosysJsonNetlist(j, lib);
+  const nets = n.ports.filter((p) => p.direction === "output").map((p) => p.net ?? p.name);
+  assert.equal(new Set(nets).size, nets.length, "no two output ports on one net");
+  const inputs = new Set(n.ports.filter((p) => p.direction === "input").map((p) => p.net ?? p.name));
+  assert.ok(nets.every((x) => !inputs.has(x)), "no output on an input's net");
+  const ties = n.instances.filter((i) => i.cell === "syn_tielo");
+  assert.equal(ties.length, 2, "the second constant port has its own tie cell");
+  assert.ok(ties.some((t) => t.pins.LO === "zero2"));
+  const q = n.ports.find((p) => p.name === "q")!.net ?? "q";
+  assert.deepEqual(n.instances.find((i) => i.name === "PORTBUF_q2")!.pins, { A: q, X: "q2" });
+  assert.deepEqual(n.instances.find((i) => i.name === "PORTBUF_thru")!.pins, { A: "din", X: "thru" });
+  const noBuf = buildStdCellLibrary(libraryLef(setup().pdk), { ...CFG, bufferCells: [] }, setup().pdk);
+  assert.throws(() => parseYosysJsonNetlist(j, noBuf), /Port q2 shares net .* Add a buffer cell/);
+});
+
 // ---------- floorplan and power grid ----------
 
 test("planFloorplan: a fixed outline on whole sites and rows, pins on tracks clear of the straps, the strap layer held under maxRouteLayer", () => {
@@ -452,6 +474,16 @@ test("placeStandardCells: a 500-cell benchmark is legal, capped, pin-accessible 
   const b = run();
   assert.equal(emitDef(b.design, ctx), emitDef(a.design, ctx), "byte-identical DEF");
   assert.ok(elapsed < 60000, `placement took ${elapsed} ms`);
+});
+
+test("placeStandardCells fits wide cells into short tap-cut segments: widest first when x order leaves no room", () => {
+  const { ctx } = setup();
+  // x order fills the segments between taps with small gates and leaves no 10-site gap for a flop
+  const d = buildPowerGrid(planFloorplan(randomDesign(8, 8, 1), ctx, { utilization: 0.7 }), ctx);
+  const p = placeStandardCells(d, ctx, { maxBinDensity: 0.75 });
+  assert.equal(p.design.instances.filter((i) => i.source === "logic" && i.placed).length, 16);
+  assert.deepEqual(checkPlacementLegal(p.design, ctx), []);
+  assert.ok(p.pinAccessOk, p.problems.join("\n"));
 });
 
 test("placeStandardCells opens a one-site spacer where two abutting cells' pin access clashes", () => {
@@ -685,6 +717,10 @@ test("buildYosysEquivScript reads the cells from Liberty, never from UDP Verilog
   assert.ok(!/udp|primitive|-lib\b|_blackbox|\.v\s*$/m.test(lines.filter((l) => l.startsWith("read_liberty")).join("\n")));
   assert.ok(!/primitive|udp/i.test(script));
   assert.ok(lines.indexOf("equiv_make gold gate equiv") < lines.indexOf("equiv_status -assert"));
+  // Induction first: pairs equiv_simple proves first leave equiv_induct's assumptions, so a
+  // register that only holds by induction on them (a SAR's mask) would stay unproven.
+  const proof = lines.filter((l) => /^(async2sync|equiv_simple|equiv_induct|equiv_status)/.test(l));
+  assert.deepEqual(proof, ["async2sync", "equiv_induct -seq 4", "equiv_simple -seq 4", "equiv_induct -seq 4", "equiv_status -assert"]);
   const rtl = buildYosysEquivScript({ top: "adder", gold: { files: ["rtl/adder.v"], kind: "rtl" }, gate: { files: ["out.v"] }, liberty: ["a.lib"] });
   assert.ok(rtl.includes("read_verilog -sv rtl/adder.v\nhierarchy -check -top adder\nproc"));
   assert.throws(() => buildYosysEquivScript({ top: "t", gold: { files: [] }, gate: { files: [] }, liberty: [] }), /read_liberty/);

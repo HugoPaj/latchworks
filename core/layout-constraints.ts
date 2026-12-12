@@ -167,6 +167,35 @@ function boxOf(layout: LayoutCell, id: string): Box | null {
   return { x1: Math.min(pts[0].x, pts[1].x), y1: Math.min(pts[0].y, pts[1].y), x2: Math.max(pts[0].x, pts[1].x), y2: Math.max(pts[0].y, pts[1].y) };
 }
 
+const fmtNum = (v: number) => String(Number(v.toPrecision(4)));
+
+/** The width each net with a `minWidthNm` net rule must be routed at (nm, rounded up to `grid`). */
+export function netWidthRules(constraints: LayoutConstraint[] | undefined, rules: { grid?: number }): Map<string, number> {
+  const g = rules.grid && rules.grid > 0 ? rules.grid : 5;
+  const out = new Map<string, number>();
+  for (const c of constraints ?? []) if (c.kind === "net" && c.minWidthNm && c.minWidthNm > 0) out.set(c.net, Math.max(out.get(c.net) ?? 0, Math.ceil(c.minWidthNm / g) * g));
+  return out;
+}
+
+const DEVICE_METAL = new Set<LayoutRect["role"]>(["riser", "strap", "sd", "rail", "bus", "head", "plate", "pin"]);
+
+/**
+ * A narrower wire a net width rule allows (`NetConstraint.minWidthNm`): the taper where the net
+ * leaves a device terminal narrower than the rule, no longer than twice the rule's width (at least
+ * 2 µm), touching the terminal, the device's own metal of the net on its layer, or a via stack
+ * standing on either.
+ */
+export function pinAccess(layout: LayoutCell, net: string, minWidthNm: number): (s: LayoutRect) => boolean {
+  const longest = Math.max(2 * minWidthNm, 2000);
+  const touches = (a: Box, b: Box) => a.x1 <= b.x2 && b.x1 <= a.x2 && a.y1 <= b.y2 && b.y1 <= a.y2;
+  const metal = (s: LayoutRect) => s.net === net && LAYER[s.layer].kind === "metal";
+  const own = layout.shapes.filter((s) => metal(s) && (!!s.device || DEVICE_METAL.has(s.role)));
+  const terms = layout.terminals.filter((t) => t.net === net);
+  const atDevice = (b: Box) => terms.some((t) => t.x >= b.x1 && t.x <= b.x2 && t.y >= b.y1 && t.y <= b.y2) || own.some((d) => touches(d, b));
+  const pads = layout.shapes.filter((s) => metal(s) && s.role === "via" && !s.device && atDevice(s));
+  return (s) => Math.max(s.x2 - s.x1, s.y2 - s.y1) <= longest && (terms.some((t) => t.x >= s.x1 && t.x <= s.x2 && t.y >= s.y1 && t.y <= s.y2) || [...own, ...pads].some((d) => d.layer === s.layer && touches(d, s)));
+}
+
 /**
  * Checks a layout against its constraints (the given ones, else the layout's own): matched
  * groups share one centroid (common centroid) or interleave (interdigitated) and carry the
@@ -185,20 +214,45 @@ export function checkLayoutConstraints(layout: LayoutCell, constraints: LayoutCo
         out.push({ constraint: c.id, severity: "error", message: `${c.id}: ${missing.join(", ")} ${missing.length > 1 ? "are" : "is"} not in the layout.`, fix: "Update the layout from the schematic (ECO) or regenerate it.", devices: missing });
         continue;
       }
+      // A group whose widths per finger or lengths differ cannot be one modgen: say which size to change, not "regenerate".
+      const ds = c.devices.map((id) => dev(id)!);
+      const wf = (d: LayoutDevice) => d.w / Math.max(1, d.fingers);
+      const odd = ds.find((d) => Math.abs(wf(d) - wf(ds[0])) > 1e-6 || Math.abs(d.l - ds[0].l) > 1e-6);
+      const sizeFix = odd
+        ? Math.abs(odd.l - ds[0].l) > 1e-6
+          ? ` ${ds[0].id} and ${odd.id} have different lengths (${ds[0].l} and ${odd.l} µm): give them the same L, then regenerate.`
+          : ` ${ds[0].id} and ${odd.id} have different widths per finger (${fmtNum(wf(ds[0]))} and ${fmtNum(wf(odd))} µm): set W / nf equal (put a ratio in the finger count), then regenerate.`
+        : "";
       const cents = c.devices.map((id) => deviceCentroid(layout, id)!);
       const tol = Math.max(2 * lam, 4 * grid);
       if (c.pattern !== "interdigitated") {
         const cx = cents.reduce((a, p) => a + p.x, 0) / cents.length, cy = cents.reduce((a, p) => a + p.y, 0) / cents.length;
         const worst = Math.max(...cents.map((p) => Math.hypot(p.x - cx, p.y - cy)));
-        if (worst > tol) out.push({ constraint: c.id, severity: "error", message: `${c.id}: the devices' centroids are up to ${fmtUm(worst)} apart; a common centroid needs them on one point.`, fix: `Regenerate with the group's pattern (${PATTERN_LABEL[c.pattern]}), or give the devices even finger or unit counts.`, devices: c.devices });
+        // Passives with an odd unit count (a DAC's LSB and its dummy) cannot all share the middle:
+        // when the others do and the odd ones stand point-symmetric about it, that is the best there is.
+        const oddIdx = ds.flatMap((d, i) => ((d.kind === "capacitor" || d.kind === "resistor") && Math.round(d.m ?? 1) % 2 ? [i] : []));
+        const evenIdx = cents.map((_, i) => i).filter((i) => !oddIdx.includes(i));
+        let oddApart = false;
+        if (worst > tol && oddIdx.length >= 2 && evenIdx.length) {
+          const ex = evenIdx.reduce((a, i) => a + cents[i].x, 0) / evenIdx.length, ey = evenIdx.reduce((a, i) => a + cents[i].y, 0) / evenIdx.length;
+          const evenOn = evenIdx.every((i) => Math.hypot(cents[i].x - ex, cents[i].y - ey) <= tol);
+          const ox = oddIdx.reduce((a, i) => a + cents[i].x, 0) / oddIdx.length, oy = oddIdx.reduce((a, i) => a + cents[i].y, 0) / oddIdx.length;
+          if (evenOn && Math.hypot(ox - ex, oy - ey) <= tol) {
+            const off = Math.max(...oddIdx.map((i) => Math.hypot(cents[i].x - ex, cents[i].y - ey)));
+            const names = oddIdx.map((i) => c.devices[i]);
+            out.push({ constraint: c.id, severity: "warning", message: `${c.id}: ${names.join(", ")} have an odd number of units, so they stand symmetric about the common centroid, up to ${fmtUm(off)} off it; the others are on it.`, fix: `Give ${names.join(", ")} even unit counts (double the unit size of every device and halve its multiplier) to put them on it too, or accept the offset (a DAC's LSB and its dummy).`, devices: names });
+            oddApart = true;
+          }
+        }
+        if (worst > tol && !oddApart) out.push({ constraint: c.id, severity: "error", message: `${c.id}: the devices' centroids are up to ${fmtUm(worst)} apart; a common centroid needs them on one point.`, fix: sizeFix ? sizeFix.trim() : `Regenerate with the group's pattern (${PATTERN_LABEL[c.pattern]}), or give the devices even finger or unit counts.`, devices: c.devices });
         if (c.pattern === "common-centroid-2d") {
           const rows = new Set(c.devices.flatMap((id) => coreShapes(layout, id).map((s) => Math.round((s.y1 + s.y2) / 2))));
-          if (rows.size < 2) out.push({ constraint: c.id, severity: "warning", message: `${c.id}: the group is laid out in one row; a 2D common centroid uses two.`, fix: "Regenerate the layout so the modgen is drawn in two rows.", devices: c.devices });
+          if (rows.size < 2) out.push({ constraint: c.id, severity: "warning", message: `${c.id}: the group is laid out in one row; a 2D common centroid uses two.`, fix: sizeFix ? sizeFix.trim() : "Regenerate the layout so the modgen is drawn in two rows.", devices: c.devices });
         }
       } else {
         const spans = c.devices.map((id) => bboxOf(coreShapes(layout, id).length ? coreShapes(layout, id) : [dev(id)!.bbox]));
         const apart = spans.some((a, i) => spans.some((b, j) => i < j && (a.x2 <= b.x1 || b.x2 <= a.x1)));
-        if (apart) out.push({ constraint: c.id, severity: "error", message: `${c.id}: the devices are side by side, not interdigitated.`, fix: "Regenerate the layout so the group's fingers or units interleave.", devices: c.devices });
+        if (apart) out.push({ constraint: c.id, severity: "error", message: `${c.id}: the devices are side by side, not interdigitated.`, fix: sizeFix ? sizeFix.trim() : "Regenerate the layout so the group's fingers or units interleave.", devices: c.devices });
       }
       const span = bboxOf(c.devices.map((id) => dev(id)!.bbox));
       const near = { x1: span.x1 - 20 * lam, y1: span.y1 - 20 * lam, x2: span.x2 + 20 * lam, y2: span.y2 + 20 * lam };
@@ -236,7 +290,8 @@ export function checkLayoutConstraints(layout: LayoutCell, constraints: LayoutCo
     } else if (c.kind === "net") {
       const wires = layout.shapes.filter((s) => s.net === c.net && !s.device && (s.role === "route" || s.role === "user") && LAYER[s.layer].kind === "metal");
       if (c.minWidthNm) {
-        const thin = wires.filter((s) => Math.min(s.x2 - s.x1, s.y2 - s.y1) < c.minWidthNm!);
+        const access = pinAccess(layout, c.net, c.minWidthNm);
+        const thin = wires.filter((s) => Math.min(s.x2 - s.x1, s.y2 - s.y1) < c.minWidthNm! && !access(s));
         if (thin.length) out.push({ constraint: c.id, severity: "error", message: `${c.net}: ${thin.length} wire${thin.length > 1 ? "s are" : " is"} narrower than ${fmtUm(c.minWidthNm)} (narrowest ${fmtUm(Math.min(...thin.map((s) => Math.min(s.x2 - s.x1, s.y2 - s.y1))))}).`, fix: "Widen them (Stretch, or the Inspector's coordinates) or route the net again at that width.", nets: [c.net] });
       }
       if (c.role === "shielded" && c.shieldNet) {

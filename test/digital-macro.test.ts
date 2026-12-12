@@ -295,6 +295,27 @@ test("preserveStructures keeps a cell whole under a flattened top, by SREF, at a
   assert.deepEqual(readGds(exportGds(top, { pdk, preserveStructures: ["std_inv"] })).cells.map((c) => c.name), readGds(exportGds(top, { pdk })).cells.map((c) => c.name));
 });
 
+test("a kept cell's pin on a synthesis net Magic would misread is labelled with a plain name, distinct from every other", () => {
+  const pdk = loadPdk("sky130");
+  const { layout } = inverter(pdk);
+  const std = stdCell(pdk, "std_inv");
+  // Yosys names: a bit of a vector (kept as written) and a register's next state ($0\mask[4:0][3]:
+  // a subscript range, then a second subscript, which made Magic's extraction fail).
+  const refs = [
+    { id: "U1", cell: "std_inv", x: 0, y: 0, rot: 0 as const, nets: { A: "$0\\mask[4:0][3]" } },
+    { id: "U2", cell: "std_inv", x: 1000, y: 0, rot: 0 as const, nets: { A: "$0\\mask[4:0][4]" } },
+    { id: "U3", cell: "std_inv", x: 2000, y: 0, rot: 0 as const, nets: { A: "q[2]" } },
+  ];
+  const top: LayoutCell = { ...layout, refs, library: { std_inv: std } };
+  const lib = readGds(exportGds(top, { pdk, flatten: true, preserveStructures: ["std_inv"] }));
+  const texts = lib.cells.find((c) => c.name === top.name)!.texts!.map((t) => t.text);
+  assert.ok(texts.includes("q[2]"), "a plain bit name stays as it is");
+  const odd = texts.filter((t) => t.startsWith("n_"));
+  assert.equal(new Set(odd).size, 2, `two distinct labels for two nets: ${odd.join(", ")}`);
+  for (const t of odd) assert.match(t, /^[A-Za-z_][A-Za-z0-9_]*$/);
+  assert.ok(!texts.some((t) => t.includes("$") || t.includes("\\")));
+});
+
 test("LVS jobs keep marked standard cells whole; other checks and unmarked layouts stay flat", () => {
   for (const [id, check] of [["sky130", "lvs-netgen"], ["gf180mcu", "lvs-klayout"]] as const) {
   const pdk = loadPdk(id);

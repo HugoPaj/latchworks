@@ -4,6 +4,7 @@
 //   node tools/cli.ts sim     <projectDir> [--cell name] [--corner id] [--engine ngspice|xyce|vacask] [--post-layout [--pex builtin|magic]] [--json]
 //   node tools/cli.ts verify  <projectDir> [--cell name] [--testbench name] [--engine ngspice|xyce|vacask] [--json]
 //   node tools/cli.ts signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen|lvs-klayout|antenna-magic|antenna-klayout|density-klayout] [--fill] [--die µm] [--timeout minutes] [--json]
+//   node tools/cli.ts signoff <projectDir> --macro name [--check id,...] [--timeout minutes] [--json]
 //   node tools/cli.ts density <projectDir> [--cell name] [--die µm] [--fill [--save]] [--out dir] [--json]
 //   node tools/cli.ts export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir> [--cell name] [--shuttle id] [--unpack] [--top name] [--title t] [--author a] [--description d] [--uses pin=what,...]
 //   node tools/cli.ts migrate <projectDir> --to <pdkId> --out <dir> [--no-scale-voltages] [--keep-widths]
@@ -14,14 +15,17 @@
 //   node tools/cli.ts place   <projectDir> [--cell parent] (--child name [--at x,y] [--id name] [--rot 0|90|180|270] [--mirror] [--nets a=b,...] | --id name --array RxC [--pitch x,y] [--nets a=b{i},...] [--names pattern] | --delete name) [--save] [--json]
 //   node tools/cli.ts diff-layout <projectBefore> <projectAfter> [--cell name] [--include-fill] [--svg out.svg] [--json]
 //   node tools/cli.ts addons  [list|status|install <id>|remove <id>] [--archive file.tar.gz] [--json]
-//   node tools/cli.ts em      <projectDir> [--cell name] [--solver openems|palace|fasthenry|rlc] [--fstart GHz] [--fstop GHz] [--points n] [--out dir] [--export-only] [--no-substrate-c] [--json]
+//   node tools/cli.ts em      <projectDir> [--cell name] [--solver openems|palace|fasthenry|rlc] [--fstart GHz] [--fstop GHz] [--points n] [--out dir] [--export-only] [--no-substrate-c] [--insert cell [--model physical|sparam] [--connect pin=net,...]] [--json]
+//   node tools/cli.ts rf      <projectDir> [--cell name] [--kind inductor|transformer|line|momcap] [--turns n] [--inner µm] [--width µm] [--spacing µm] [--topology t] [--pgs] [--guard-ring] [--line cpw|microstrip] [--length µm] [--gap µm] [--fingers n] [--freq GHz] | --probe-frame [--signals-w a,b] [--signals-e c] [--save] [--json]
 //   node tools/cli.ts script  <file.tcl> [--project dir] [--cell name] [--pdk id] [--save] [--json]
 //   node tools/cli.ts import-macro <projectDir> --dir <macroDir> [--cell name] [--ground net] [--save] [--json]
 //   node tools/cli.ts harden  <projectDir> [--verilog file.v] [--top name] [--sdc file.sdc] [--clock MHz] [--util 0.55] [--max-layer MET4] [--no-eco]
 //                             [--isolate-ground [--dnwell-tie net] [--ground net]] [--xspice] [--sdf] [--out dir] [--save] [--json]
+//   node tools/cli.ts view    <projectDir> --cell name [--add spice|extracted|behavioral --from file [--id id] [--name n] [--subckt s] | --macro name | --delete id] [--json]
 //
 // Exit codes: 0 success, 1 a check, spec or simulation failed, 2 bad usage or setup.
 
+import { describeSimFailure, simLogExcerpt } from "./sim-failure.ts";
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -29,7 +33,7 @@ import { ADDONS, ADDONS_RELEASE, formatAddonStatus, formatBytes } from "../core/
 import { addonsDir, installAddon, listAddons, removeAddon } from "../core/addons-node.ts";
 import { SHUTTLE_TEMPLATES, shuttleOffered } from "../core/digital-flow.ts";
 import { hbAmplitude, hbThd } from "../core/harmonic-balance.ts";
-import { arrayRef, defaultRefPitch, placeSubcell, removeRef } from "../core/layout-hierarchy.ts";
+import { arrayRef, defaultRefPitch, placeMacro, placementBeside, placeSubcell, removeRef } from "../core/layout-hierarchy.ts";
 import { addSupplyPins, routeOpenNets, diffLayouts, exportGds, exportOasis, flattenLayout, formatCapDelta, formatResDelta, generateLayoutFromCell, layoutDiffJson, renderLayoutDiffSvg, runDrc, runLvs, supplyNets, type LayerName, type LayoutCell } from "../core/layout.ts";
 import { importGds, type GdsImport } from "../core/gds-import.ts";
 import { densityReport, dieAround } from "../core/density.ts";
@@ -42,7 +46,10 @@ import { runNetlist } from "../core/ngspice.ts";
 import { migrateProjectPdk } from "../core/pdk-migrate.ts";
 import { listPdkIds, loadPdk, techDir, type LoadedPdk } from "../core/pdk-node.ts";
 import { emToolLaunch, runEmJob, runSignoffJob } from "../core/physical-tools.ts";
-import { EM_TOOL_INFO, emReportJson, readEmRun } from "../core/em-job.ts";
+import { calibrateRfToFastHenry, EM_TOOL_INFO, emReportJson, readEmRun } from "../core/em-job.ts";
+import { buildRfCell, emModelIntoCell, rfModelIntoProject, rfRequestFromArgs } from "../core/rf-cell.ts";
+import { parseQuantity, patchProject, type PatchOp } from "../core/agent-ops.ts";
+import { generateRfProbeFrame } from "../core/pad-ring-rf.ts";
 import { readPoleZero } from "../core/pole-zero.ts";
 import { buildMagicPexJob, buildSignoffJob, magicPexUnavailableReason, readMagicPexRun, readSignoffRun, signoffCellName, signoffChecks, signoffCoverageNote, type SignoffReport } from "../core/signoff.ts";
 import type { Plot } from "../core/rawfile.ts";
@@ -50,13 +57,15 @@ import { runOnEngine, SIMULATOR_ENGINES, type SimulatorEngine } from "../core/si
 import type { Circuit, StabilityNetlists } from "../core/netlist.ts";
 import { tianLoopGain } from "../core/stability.ts";
 import { buildTapeoutBundle, cellPinDirections } from "../core/tapeout.ts";
-import { buildEmJob, EM_SOLVERS, type EmSolver } from "../core/em-extract.ts";
-import { extractRfParasitics } from "../core/pex-rf.ts";
+import { buildEmJob, EM_SOLVERS, parseFastHenryImpedance, type EmCellModel, type EmSolver } from "../core/em-extract.ts";
+import { extractRfParasitics, type RfParasitics } from "../core/pex-rf.ts";
 import { chipFinishing, generatePadRing, PAD_SIDES, removePadRing, suggestPads, chipCore, type PadRequest, type PadSide } from "../core/pad-ring.ts";
 import { harnessCore, harnessesOf, harnessNote, placeInHarness, suggestHarnessConnections } from "../core/harness.ts";
 import { emptyCell, runMagicScript } from "../core/tcl-magic.ts";
 import { hardenRtl, importMacroFolder, stdCellsMissing } from "../core/digital-harden-node.ts";
-import { writeMacroDir } from "../core/digital-macro-node.ts";
+import { macroModelView, projectMacroCells, projectMacroPrechecks, provideMacroFiles, writeMacroDir } from "../core/digital-macro-node.ts";
+import { signoffMacro } from "./macro-signoff.ts";
+import { VIEW_KIND_LABEL, defaultCellView, spicePorts, verilogPorts } from "../core/model/cell-views.ts";
 import type { MacroFiles, MacroManifest } from "../core/digital-macro.ts";
 import { TclError, type TclFs } from "../core/tcl.ts";
 import type { PlotData } from "../app/src/bridge.ts";
@@ -272,8 +281,8 @@ interface Args {
   flags: Record<string, string | true>;
 }
 
-const VALUE_FLAGS = new Set(["project", "archive", "svg", "cell", "corner", "engine", "format", "out", "to", "testbench", "check", "shuttle", "pdk", "map", "die", "pads", "supply", "ground", "child", "at", "id", "rot", "nets", "array", "pitch", "delete", "names", "dir", "verilog", "top", "sdc", "clock", "util", "max-layer", "dnwell-tie"]);
-const BOOL_FLAGS = new Set(["include-fill", "json", "no-scale-voltages", "keep-widths", "help", "post-layout", "fill", "no-seal", "save", "remove", "export-only", "no-substrate-c", "mirror", "unpack", "no-eco", "isolate-ground", "xspice", "sdf"]);
+const VALUE_FLAGS = new Set(["project", "archive", "svg", "cell", "corner", "engine", "format", "out", "to", "testbench", "check", "shuttle", "pdk", "map", "die", "pads", "supply", "ground", "child", "at", "id", "rot", "nets", "array", "pitch", "delete", "names", "dir", "verilog", "top", "sdc", "clock", "util", "max-layer", "dnwell-tie", "kind", "turns", "inner", "width", "spacing", "topology", "length", "gap", "fingers", "line", "signals-w", "signals-e", "insert", "model", "connect", "freq", "add", "from", "macro", "subckt", "name"]);
+const BOOL_FLAGS = new Set(["include-fill", "json", "no-scale-voltages", "keep-widths", "help", "post-layout", "fill", "no-seal", "save", "remove", "export-only", "no-substrate-c", "mirror", "unpack", "no-eco", "isolate-ground", "xspice", "sdf", "pgs", "guard-ring", "probe-frame", "via-fence", "bend"]);
 
 function parseArgs(argv: string[]): Args {
   const pos: string[] = [];
@@ -308,6 +317,9 @@ const USAGE = `Latchworks CLI
   sim     <projectDir> [--cell name] [--corner id] [--engine ${SIMULATOR_ENGINES.join("|")}] [--post-layout [--pex builtin|magic]] [--json]
   verify  <projectDir> [--cell name] [--testbench name] [--engine ${SIMULATOR_ENGINES.join("|")}] [--json]
   signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen|lvs-klayout|antenna-magic|antenna-klayout|density-klayout] [--fill] [--die µm] [--timeout minutes] [--json]
+  signoff <projectDir> --macro name [--check id,...] [--timeout minutes] [--json]
+          a saved hardened macro alone (macros/<name>/, its GDS as saved) through the package's DRC and LVS decks (or
+          --check), LVS against the standard cells' netlist and the macro's CDL; the result is kept in macros/<name>/signoff.json
   density <projectDir> [--cell name] [--die µm] [--fill [--save]] [--out dir] [--json]
   export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir> [--cell name] [--shuttle id] [--unpack] [--top name] [--title t] [--author a] [--description d] [--uses pin=what,...]
   migrate <projectDir> --to <pdkId> --out <dir> [--no-scale-voltages] [--keep-widths]
@@ -321,7 +333,8 @@ const USAGE = `Latchworks CLI
   route   <projectDir> [--cell name] [--nets a,b,...] [--layers MET2,MET3,...] [--save] [--json]
           routes the layout's open connections (placed blocks after place) with the assisted router
   diff-layout <projectBefore> <projectAfter> [--cell name] [--include-fill] [--svg out.svg] [--json]
-  em      <projectDir> [--cell name] [--solver openems|palace|fasthenry|rlc] [--fstart GHz] [--fstop GHz] [--points n] [--out dir] [--export-only] [--no-substrate-c] [--json]
+  em      <projectDir> [--cell name] [--solver openems|palace|fasthenry|rlc] [--fstart GHz] [--fstop GHz] [--points n] [--out dir] [--export-only] [--no-substrate-c] [--insert cell [--model physical|sparam] [--connect pin=net,...]] [--json]
+  rf      <projectDir> [--cell name] [--kind inductor|transformer|line|momcap] [--turns n] [--inner µm] [--width µm] [--spacing µm] [--topology t] [--pgs] [--guard-ring] [--line cpw|microstrip] [--length µm] [--gap µm] [--fingers n] [--freq GHz] | --probe-frame [--signals-w a,b] [--signals-e c] [--save] [--json]
           FastHenry runs here when it is installed (bundled, on PATH or LATCHWORKS_FASTHENRY): L(f), R(f), Q(f), SRF,
           and with --out the Touchstone network, the SPICE model and a summary JSON. --export-only writes the deck only.
           openEMS runs here too when installed (the openEMS add-on, PATH or LATCHWORKS_OPENEMS): S-parameters, L, Q, the model.
@@ -338,7 +351,12 @@ const USAGE = `Latchworks CLI
           RTL to a foundry macro on the PDK's standard cells (Yosys add-on, place, clock tree, route, sign-off timing,
           equivalence); the RTL defaults to the Digital workspace's. --save writes macros/<top>/, --out the files and reports.
           --isolate-ground puts the macro's ground in a deep N-well (ring on --dnwell-tie, default the supply; --ground
-          is the parent layout's ground), --xspice adds <top>.xspice.cir, --sdf writes <top>.sdf beside <top>.spef in --out
+          is the parent layout's ground), --xspice adds <top>.xspice.cir (with --save also the view "xspice" of the cell
+          <top>, so a block of it simulates through the model), --sdf writes <top>.sdf beside <top>.spef in --out
+  view    <projectDir> --cell name [--add spice|extracted|behavioral --from file [--id id] [--name n] [--subckt s] | --macro name | --delete id] [--json]
+          lists a cell's views, or adds one (replacing the one of that id): a .subckt, a post-layout netlist or a Verilog
+          module from a file, or with --macro the hardened macro's XSPICE model (view "xspice"); a cell with no schematic
+          netlists its view, so a block of it simulates through it. The cell is created when it does not exist.
 `;
 
 interface Io {
@@ -454,7 +472,7 @@ async function cmdSim(a: Args, io: Io): Promise<number> {
   }
   if (!pdk.simulator.ngspice.corners[corner]) throw new UsageError(`${pdk.manifest.name} has no corner "${corner}". Corners: ${Object.keys(pdk.simulator.ngspice.corners).join(", ")}.`);
   const cells = typeof a.flags.cell === "string" ? pickCells(project, a.flags.cell) : [project.cells[0]];
-  const report: { cell: string; ok: boolean; postLayout?: PostLayout["summary"]; engine?: SimulatorEngine; seconds?: number; runs?: number; figures?: Record<string, number>; measurements?: Record<string, Measured>; message?: string; warnings?: string[]; phaseNoise?: ReturnType<typeof phaseNoiseSummary>; loadPull?: ReturnType<typeof loadPullSummary> }[] = [];
+  const report: { cell: string; ok: boolean; postLayout?: PostLayout["summary"]; engine?: SimulatorEngine; seconds?: number; runs?: number; figures?: Record<string, number>; measurements?: Record<string, Measured>; message?: string; reason?: string; fix?: string; log?: string[]; warnings?: string[]; phaseNoise?: ReturnType<typeof phaseNoiseSummary>; loadPull?: ReturnType<typeof loadPullSummary> }[] = [];
   let failed = false;
   let missingEngine = false;
   for (const cell of cells) {
@@ -483,14 +501,17 @@ async function cmdSim(a: Args, io: Io): Promise<number> {
     } catch (e) {
       failed = true;
       if ((e as { install?: boolean }).install) missingEngine = true;
-      report.push({ cell: cell.name, ok: false, message: (e as Error).message });
+      const f = describeSimFailure(e);
+      report.push({ cell: cell.name, ok: false, message: (e as Error).message, ...(f ? { reason: f.reason, fix: f.fix, log: f.log } : {}) });
     }
   }
   if (a.flags.json) io.out.push(JSON.stringify({ ok: !failed, engine, corner, pdk: pdk.id, cells: report }, null, 2));
   else {
     for (const r of report) {
       if (!r.ok) {
-        io.out.push(`${r.cell}: FAILED — ${r.message}`);
+        io.out.push(`${r.cell}: FAILED — ${r.message}${r.reason ? `: ${r.reason}` : ""}`);
+        if (r.fix) io.out.push(`  fix: ${r.fix}`);
+        for (const l of r.log ?? []) io.out.push(`  | ${l}`);
         continue;
       }
       io.out.push(`${r.cell}: ${r.runs} ${r.runs === 1 ? "run" : "runs"} on ${r.engine ?? engine} (${pdk.manifest.name}, corner ${corner}) in ${r.seconds!.toFixed(2)} s`);
@@ -532,17 +553,18 @@ async function cmdSim(a: Args, io: Io): Promise<number> {
 function cmdSignoff(a: Args, io: Io): number {
   const { project, pdk, env } = load(a.dir);
   const all = signoffChecks(pdk);
-  const want = typeof a.flags.check === "string" ? a.flags.check : null;
-  if (want && !all.some((c) => c.check === want)) throw new UsageError(`The ${pdk.manifest.name} package has no "${want}" check. Its sign-off checks: ${all.map((c) => c.check).join(", ") || "none (add a layout.signoff section to its pdk.json)"}.`);
   // --timeout minutes per deck step: a whole chip with fill takes Magic far longer than a block.
   const minutes = a.flags.timeout === undefined ? 60 : Number(a.flags.timeout);
   if (!Number.isFinite(minutes) || minutes <= 0) throw new UsageError(`--timeout takes the minutes each deck may run, like --timeout 120 (got "${String(a.flags.timeout)}").`);
+  if (typeof a.flags.macro === "string") return signoffMacroCmd(a, io, pdk, minutes);
+  const want = typeof a.flags.check === "string" ? a.flags.check : null;
+  if (want && !all.some((c) => c.check === want)) throw new UsageError(`The ${pdk.manifest.name} package has no "${want}" check. Its sign-off checks: ${all.map((c) => c.check).join(", ") || "none (add a layout.signoff section to its pdk.json)"}.`);
   const cells = pickCells(project, a.flags.cell);
   const out: { cell: string; devices: number; builtin: { drc: number; lvs: boolean; lvsVerdict: string; lvsSummary: string; noLayout: { id: string; what: string; fix: string }[] }; note: string | null; reports: SignoffReport[] }[] = [];
   let failing = false, missing = false;
   for (const cell of cells) {
     const { circuit } = toCircuit(cell, env);
-    const layout = finishLayout(cellLayout(cell, circuit, pdk), pdk, a);
+    const layout = finishLayout(cellLayout(cell, circuit, pdk, a.dir), pdk, a);
     // Devices in placed sub-cells count: a cell of blocks has none of its own.
     const devices = flattenLayout(layout).devices.length;
     if (!devices && !layout.chip && !layout.harness) continue;
@@ -569,6 +591,8 @@ function cmdSignoff(a: Args, io: Io): number {
       for (const r of reports) {
         io.out.push(`  ${r.summary}${r.fix ? ` ${r.fix}` : ""}`);
         if (r.note) io.out.push(`    ${r.note}`);
+        // A run that failed: the tool's own words (the fix points at them).
+        if (r.status === "failed" && r.log) for (const l of simLogExcerpt(r.log, 15)) io.out.push(`    | ${l}`);
         for (const v of r.findings.slice(0, 10)) io.out.push(`    ${v.rule}: ${v.message}${v.bbox ? ` at (${(v.bbox.x1 / 1000).toFixed(3)}, ${(v.bbox.y1 / 1000).toFixed(3)}) µm` : ""}. ${v.fix}`);
         if (r.findings.length > 10) io.out.push(`    and ${r.findings.length - 10} more; use --json for all of them`);
       }
@@ -577,7 +601,34 @@ function cmdSignoff(a: Args, io: Io): number {
   }
   if (!out.length) throw new UsageError("No cell has devices to lay out. Draw a schematic with transistors first.");
   if (!all.length && !a.flags.json) io.out.push(`The ${pdk.manifest.name} package declares no sign-off decks, so only the built-in checks ran.`);
-  if (a.flags.json) io.out.push(JSON.stringify({ ok: !failing && !missing, pdk: pdk.id, cells: out.map((c) => ({ ...c, reports: c.reports.map(({ log: _log, ...r }) => r) })) }, null, 2));
+  if (a.flags.json) io.out.push(JSON.stringify({ ok: !failing && !missing, pdk: pdk.id, cells: out.map((c) => ({ ...c, reports: c.reports.map(({ log, ...r }) => (r.status === "failed" && log ? { ...r, log: simLogExcerpt(log, 15) } : r)) })) }, null, 2));
+  return failing ? 1 : missing ? 2 : 0;
+}
+
+/** `signoff --macro`: a saved hardened macro alone, its GDS as saved, through the package's DRC and LVS decks (or --check). */
+function signoffMacroCmd(a: Args, io: Io, pdk: LoadedPdk, minutes: number): number {
+  const name = a.flags.macro as string;
+  let r: ReturnType<typeof signoffMacro>;
+  try {
+    r = signoffMacro(resolve(a.dir), name, pdk, { ...(typeof a.flags.check === "string" ? { checks: a.flags.check.split(",").map((c) => c.trim()).filter(Boolean) } : {}), timeoutMs: minutes * 60_000 });
+  } catch (e) {
+    throw new UsageError((e as Error).message);
+  }
+  const failing = r.reports.some((x) => x.status === "failed" || (x.status === "ran" && !x.clean));
+  const missing = r.reports.some((x) => x.status === "missing");
+  if (a.flags.json) io.out.push(JSON.stringify({ ok: r.clean, pdk: pdk.id, macro: r.cell, stale: r.stale, recorded: r.recorded, reports: r.reports.map(({ log, ...x }) => (x.status === "failed" && log ? { ...x, log: simLogExcerpt(log, 15) } : x)) }, null, 2));
+  else {
+    io.out.push(`macros/${r.cell}: ${r.clean ? "clean" : failing ? "fails sign-off" : "not every deck ran"}`);
+    if (r.stale) io.out.push(`  The files were changed after the macro was saved (its hash no longer matches), so the result is not recorded. Harden or import it again.`);
+    for (const x of r.reports) {
+      io.out.push(`  ${x.summary}${x.fix ? ` ${x.fix}` : ""}`);
+      if (x.note) io.out.push(`    ${x.note}`);
+      if (x.status === "failed" && x.log) for (const l of simLogExcerpt(x.log, 15)) io.out.push(`    | ${l}`);
+      for (const v of x.findings.slice(0, 10)) io.out.push(`    ${v.rule}: ${v.message}${v.bbox ? ` at (${(v.bbox.x1 / 1000).toFixed(3)}, ${(v.bbox.y1 / 1000).toFixed(3)}) µm` : ""}. ${v.fix}`);
+      if (x.findings.length > 10) io.out.push(`    and ${x.findings.length - 10} more; use --json for all of them`);
+    }
+    if (r.recorded) io.out.push(`  recorded in ${relative(resolve(a.dir), r.recorded)}`);
+  }
   return failing ? 1 : missing ? 2 : 0;
 }
 
@@ -613,7 +664,7 @@ function cmdDensity(a: Args, io: Io): number {
   let failing = false;
   for (const cell of cells) {
     const { circuit } = toCircuit(cell, env);
-    const drawn = cellLayout(cell, circuit, pdk);
+    const drawn = cellLayout(cell, circuit, pdk, a.dir);
     if (!drawn.devices.length && !drawn.refs?.length) continue;
     const area = dieOf(a, drawn);
     const filled = a.flags.fill ? addFill(drawn, pdk, area ? { area } : {}) : null;
@@ -760,12 +811,12 @@ function cmdExport(a: Args, io: Io): number {
         written.push(f);
       }
     } else if (format === "gds" || format === "oasis") {
-      const layout = cellLayout(cell, toCircuit(cell, env).circuit, pdk);
+      const layout = cellLayout(cell, toCircuit(cell, env).circuit, pdk, a.dir);
       const f = safeExportPath(outRoot, `${safe(cell.name)}.${format === "gds" ? "gds" : "oas"}`);
       writeFileSync(f, format === "gds" ? exportGds(layout, { pdk }) : exportOasis(layout, { pdk }));
       written.push(f);
     } else if (format === "lef") {
-      const layout = cellLayout(cell, toCircuit(cell, env).circuit, pdk);
+      const layout = cellLayout(cell, toCircuit(cell, env).circuit, pdk, a.dir);
       const f = safeExportPath(outRoot, `${safe(cell.name)}.lef`);
       writeFileSync(f, generateLef(layout, { pdk, pinDirections: cellPinDirections(cell) }));
       written.push(f);
@@ -777,7 +828,7 @@ function cmdExport(a: Args, io: Io): number {
       written.push(f);
     } else if (format === "tapeout") {
       const circuit = toCircuit(cell, env).circuit;
-      const layout = cellLayout(cell, circuit, pdk);
+      const layout = cellLayout(cell, circuit, pdk, a.dir);
       const shuttle = typeof a.flags.shuttle === "string" ? a.flags.shuttle : defaultShuttleForPdk(pdk, layout);
       const str = (k: string) => (typeof a.flags[k] === "string" ? (a.flags[k] as string) : undefined);
       const uses = str("uses") ? Object.fromEntries(str("uses")!.split(",").map((kv) => kv.split("=")).map(([k, ...v]) => [k.trim(), v.join("=").trim()])) : undefined;
@@ -787,6 +838,7 @@ function cmdExport(a: Args, io: Io): number {
         layout,
         circuit,
         lvs: runLvs(circuit, layout, { pdk }),
+        macroChecks: projectMacroPrechecks(a.dir, layout, pdk, circuit.ground ?? "0"),
         lefOptions: { pinDirections: cellPinDirections(cell) },
         ...(cell.specs?.measurements.length ? { caceYaml: toCaceYaml(cell, pdk) } : {}),
         ...(str("top") ? { top: str("top") } : {}),
@@ -897,8 +949,16 @@ function storedChip(cell: Cell): LayoutCell | null {
  * The layout sign-off, density and export work on: the cell's saved one (a chip, a core in a
  * harness, blocks composed in rows, hand edits, dummy fill), else one generated from its schematic.
  */
-function cellLayout(cell: Cell, circuit: Circuit, pdk: LoadedPdk): LayoutCell {
-  return cell.layout ?? generateLayoutFromCell(circuit, { pdk });
+/**
+ * The cell's saved layout, else a generated one (a block that is a hardened macro of the project
+ * placed as the macro). With the project folder, the files of every macro it places are handed to
+ * the exporter and the decks.
+ */
+function cellLayout(cell: Cell, circuit: Circuit, pdk: LoadedPdk, dir?: string): LayoutCell {
+  const macros = dir ? projectMacroCells(dir, pdk).cells : {};
+  const layout = cell.layout ?? generateLayoutFromCell(circuit, { pdk }, Object.keys(macros).length ? { blockLayouts: macros } : {});
+  if (dir) provideMacroFiles(dir, layout, pdk);
+  return layout;
 }
 
 /** `--pads S:analog:in,S:vdd,E:output:out:c2p_en=en`: side, pad kind, the core net and other core pins. */
@@ -1074,16 +1134,20 @@ function cmdPlace(a: Args, io: Io): number {
   let added: string[] = [];
   try {
     if (str("child") !== undefined) {
-      const [child] = pickCells(project, str("child"));
+      // A hardened macro of the project (macros/<name>/) is placed as its abstract, with access stubs to its pins.
+      const macro = projectMacroCells(a.dir, pdk).cells[str("child")!];
+      const [child] = macro ? [project.cells.find((c) => c.name === str("child"))] : pickCells(project, str("child"));
       if (child === cell) throw new UsageError(`${cell.name} cannot be placed inside itself. Pick another cell with --child.`);
       const rot = Number(str("rot") ?? 0);
       if (![0, 90, 180, 270].includes(rot)) throw new UsageError("--rot must be 0, 90, 180 or 270.");
-      const def = layoutOf(child);
-      const at = pair("at") ?? { x: start.bbox.x2 + (start.devices.length || start.refs?.length ? 10 * start.lambda : 0), y: start.bbox.y1 };
-      const r = placeSubcell(start, def, at, { ...(str("id") ? { id: str("id")! } : {}), ...(nets() ? { nets: nets()! } : {}), rot: rot as 0 | 90 | 180 | 270, mirror: !!a.flags.mirror, source: child.id });
+      const def = macro ?? layoutOf(child!);
+      const at = pair("at") ?? null;
+      // A macro's pins take the nets of the schematic's block of it (by port name), unless --nets says otherwise.
+      const place = { ...(str("id") ? { id: str("id")! } : {}), ...(nets() ? { nets: nets()! } : {}), rot: rot as 0 | 90 | 180 | 270, mirror: !!a.flags.mirror, ...(child ? { source: child.id } : {}) };
+      const r = macro ? placeMacro(start, macro, at, toCircuit(cell, env).circuit, place) : placeSubcell(start, def, at ?? { x: start.bbox.x2 + (start.devices.length || start.refs?.length ? 10 * start.lambda : 0), y: start.bbox.y1 }, place);
       next = r.layout;
       added = [r.id];
-      what = `placed ${child.name} as ${r.id}`;
+      what = `placed ${macro ? "the hardened macro " : ""}${def.name} as ${r.id}${macro ? " with access stubs to its pins (route them with cli route)" : ""}`;
     } else if (str("array") !== undefined) {
       const id = str("id");
       if (!id) throw new UsageError(`--array needs --id <placement>. Placed cells: ${start.refs?.map((r) => r.id).join(", ") || "none"}.`);
@@ -1318,6 +1382,43 @@ async function cmdEm(a: Args, io: Io): Promise<number> {
   if (!layout.shapes.length && !layout.refs?.length) throw new UsageError(`${cell.name} has no layout. Draw or insert one (Layout → RF), then extract again.`);
   const root = typeof a.flags.out === "string" ? resolve(a.flags.out) : undefined;
   const base = cell.name.replace(/[^A-Za-z0-9_-]+/g, "_") || "cell";
+  const insertCell = typeof a.flags.insert === "string" ? pickCells(project, a.flags.insert)[0] : null;
+  const wantModel = typeof a.flags.model === "string" ? a.flags.model : solver === "openems" || solver === "palace" ? "sparam" : "physical";
+  if (wantModel !== "physical" && wantModel !== "sparam") throw new UsageError(`--model takes physical or sparam (got "${wantModel}").`);
+  if (!insertCell && (a.flags.model !== undefined || a.flags.connect !== undefined)) throw new UsageError("--model and --connect go with --insert <cell>.");
+  // Puts the model into --insert's schematic and saves the project (exit 1 when it cannot).
+  const insert = (physical: RfParasitics | null, sparam: EmCellModel | null): string | null => {
+    if (!insertCell) return null;
+    let next: Project, block: string;
+    if (wantModel === "physical") {
+      if (!physical)
+        throw new UsageError(
+          solver === "fasthenry"
+            ? "FastHenry's run gave no impedance matrix to fit a physical model to: use --model sparam, or --solver rlc."
+            : `--solver ${solver} gives no physical model here: use --model sparam, or --solver fasthenry or rlc.`,
+        );
+      const r = rfModelIntoProject(project, insertCell.id, physical, solver === "rlc" ? "Latchworks RLCK extraction" : "Latchworks RLCK extraction fitted to FastHenry");
+      next = r.project;
+      block = r.name;
+    } else {
+      if (!sparam) throw new UsageError(`--solver ${solver} gives no S-parameter model here: use --model physical.`);
+      const r = emModelIntoCell(insertCell, sparam);
+      next = { ...project, cells: project.cells.map((c) => (c.id === insertCell.id ? r.cell : c)) };
+      block = r.name;
+    }
+    if (typeof a.flags.connect === "string") {
+      const ops: PatchOp[] = a.flags.connect.split(",").filter(Boolean).map((kv) => {
+        const [pin, net] = kv.split("=");
+        if (!pin || !net) throw new UsageError(`--connect takes pin=net pairs separated by commas (got "${kv}").`);
+        return { op: "connect", net: net.trim(), pins: [`${block}.${pin.trim()}`] };
+      });
+      const r = patchProject(next, insertCell.name, ops, pdk, { allowErrors: true });
+      if (r.errors.length) throw new UsageError(`Could not wire ${block}: ${r.errors.join("; ")}`);
+      next = r.project;
+    }
+    writeProjectDir(resolve(a.dir), next);
+    return `${insertCell.name}/${block} (${wantModel === "physical" ? "physical R, L, C, K model: its resistors make thermal noise" : "S-parameter block: noiseless"})`;
+  };
   if (solver === "rlc") {
     // The skin effect at the sweep's geometric centre.
     const fGhz = Number(Math.sqrt(fStartGhz * fStopGhz).toPrecision(3));
@@ -1328,13 +1429,15 @@ async function cmdEm(a: Args, io: Io): Promise<number> {
       file = safeExportPath(root, `${base}_rlck.sp`);
       writeFileSync(file, x.subckt);
     }
-    if (a.flags.json) io.out.push(JSON.stringify({ ok: x.branches.length > 0, pdk: pdk.id, cell: cell.name, solver, fGhz, ports: x.ports, branches: x.branches, couplings: x.couplings, subcktName: x.subcktName, subckt: x.subckt, notes: x.notes, summary: x.summary, ...(file ? { file } : {}) }, null, 2));
+    const inserted = x.branches.length ? insert(x, null) : null;
+    if (a.flags.json) io.out.push(JSON.stringify({ ok: x.branches.length > 0, pdk: pdk.id, cell: cell.name, solver, fGhz, ports: x.ports, branches: x.branches, couplings: x.couplings, subcktName: x.subcktName, subckt: x.subckt, notes: x.notes, summary: x.summary, ...(file ? { file } : {}), ...(inserted ? { inserted } : {}) }, null, 2));
     else {
       io.out.push(x.summary);
       for (const b of x.branches) io.out.push(`  ${b.name} ${b.from}→${b.to}: L ${b.lNh.toFixed(4)} nH, R ${b.rOhm.toFixed(4)} Ω (DC ${b.rDcOhm.toFixed(4)} Ω), C ${b.cFf.toFixed(2)} fF, Q ${b.q.toFixed(2)}, ${b.lengthUm.toFixed(1)} µm`);
       for (const c of x.couplings) io.out.push(`  k(${c.a}, ${c.b}) = ${c.k.toFixed(4)} (M ${c.mNh.toFixed(4)} nH)`);
       for (const n of x.notes) io.out.push(`  note: ${n}`);
       io.out.push(file ? `  wrote ${file}` : "  (add --out <dir> to write the subcircuit)");
+      if (inserted) io.out.push(`  inserted ${inserted}`);
     }
     return x.branches.length ? 0 : 1;
   }
@@ -1344,6 +1447,10 @@ async function cmdEm(a: Args, io: Io): Promise<number> {
   if (launch) {
     const run = await runEmJob(job);
     const r = readEmRun(job, run, { substrateC: !a.flags["no-substrate-c"] });
+    // FastHenry: the physical model fitted to the run (noise, DC and passivity by construction).
+    let physical: (RfParasitics & { calibration: ReturnType<typeof calibrateRfToFastHenry>["calibration"] }) | null = null;
+    if (r.ok && solver === "fasthenry" && r.raw) physical = calibrateRfToFastHenry(layout, pdk, parseFastHenryImpedance(r.raw), job, { subcktName: `${base}_rlck` });
+    const inserted = r.ok ? insert(physical, r.model ?? null) : null;
     const files: string[] = [];
     if (root) {
       mkdirSync(root, { recursive: true });
@@ -1356,9 +1463,12 @@ async function cmdEm(a: Args, io: Io): Promise<number> {
       if (r.raw) put("Zc.mat", r.raw);
       if (r.touchstoneText && r.touchstoneName) put(r.touchstoneName, r.touchstoneText);
       if (r.model) put(`${r.model.subcktName}.sp`, r.model.subckt);
+      // The data the model was fitted to (with its 0 Hz point): what an sparam part should load.
+      if (r.model && r.model.touchstoneName !== r.touchstoneName) put(r.model.touchstoneName, r.model.touchstone);
+      if (physical) put(`${physical.subcktName}.sp`, physical.subckt);
       put(`${base}_em.json`, JSON.stringify({ pdk: pdk.id, ...emReportJson(r, 1000) }, null, 2) + "\n");
     }
-    if (a.flags.json) io.out.push(JSON.stringify({ pdk: pdk.id, ran: true, program: launch.program, ...emReportJson(r), ...(files.length ? { files } : {}) }, null, 2));
+    if (a.flags.json) io.out.push(JSON.stringify({ pdk: pdk.id, ran: true, program: launch.program, ...emReportJson(r), ...(physical ? { physicalModel: { subcktName: physical.subcktName, calibration: physical.calibration, note: physical.notes[0] } } : {}), ...(inserted ? { inserted } : {}), ...(files.length ? { files } : {}) }, null, 2));
     else {
       io.out.push(r.summary);
       if (r.fix) io.out.push(`  ${r.fix}`);
@@ -1371,6 +1481,8 @@ async function cmdEm(a: Args, io: Io): Promise<number> {
         }
       }
       if (r.model) io.out.push(`  model ${r.model.subcktName}: ${r.model.ports} ports, fit error ${(r.model.maxError * 100).toFixed(2)} % at ${r.model.part.sparamFitOrder} poles per decade, ${r.model.passive ? "passive" : "NOT passive"}`);
+      if (physical) io.out.push(`  physical model ${physical.subcktName}: ${physical.notes[0]}`);
+      if (inserted) io.out.push(`  inserted ${inserted}`);
       if (!r.ok && r.log) io.out.push(r.log.split("\n").map((l) => `  | ${l}`).join("\n"));
       io.out.push(files.length ? `  wrote ${files.length} files to ${root}` : "  (add --out <dir> to write the Touchstone network, the SPICE model and the deck)");
     }
@@ -1401,6 +1513,66 @@ async function cmdEm(a: Args, io: Io): Promise<number> {
     else io.out.push("  (add --out <dir> to write the deck)");
   }
   return 0;
+}
+
+/** `rf`: an RF device (core/rf-cell.ts) as a cell's layout or beside it, or a GSG probe frame around the layout. */
+function cmdRf(a: Args, io: Io): number {
+  const { project, pdk } = load(a.dir);
+  const str = (k: string) => (typeof a.flags[k] === "string" ? (a.flags[k] as string) : undefined);
+  const list = (k: string) => str(k)?.split(",").map((x) => x.trim()).filter(Boolean);
+  const name = str("cell");
+  let proj = project;
+  // A cell named that does not exist yet is made: an RF device is often a cell of its own.
+  if (name && !proj.cells.some((c) => c.name.toLowerCase() === name.toLowerCase())) proj = patchProject(proj, name, [], pdk, { allowErrors: true, createIfMissing: true }).project;
+  const [cell] = pickCells(proj, name ?? proj.cells[0]?.name);
+  if (!cell) throw new UsageError("The project has no cells. Name one with --cell.");
+  const here = cell.layout;
+  let layout: LayoutCell;
+  let what: string;
+  let readout: string | undefined;
+  let notes: string[];
+  if (a.flags["probe-frame"]) {
+    if (!here || (!here.shapes.length && !here.refs?.length)) throw new UsageError(`${cell.name} has no layout to frame. Draw one first (rf --kind ...).`);
+    const sw = list("signals-w"), se = list("signals-e");
+    const r = generateRfProbeFrame(here, pdk, { ...(sw || se ? { signals: { ...(sw ? { W: sw } : {}), ...(se ? { E: se } : {}) } } : {}), ...(str("ground") ? { ground: str("ground") } : {}) });
+    layout = { ...r.layout, name: cell.name };
+    what = "probe frame";
+    notes = r.notes;
+  } else {
+    const num = (v: unknown, k: string) => {
+      if (v === undefined) return undefined;
+      const x = parseQuantity(v);
+      if (x === null) throw new UsageError(`--${k} takes a number (got "${String(v)}").`);
+      return x;
+    };
+    let built;
+    try {
+      built = buildRfCell(pdk, rfRequestFromArgs({
+        kind: str("kind"), turns: a.flags.turns, innerDiameterUm: a.flags.inner, widthUm: a.flags.width, spacingUm: a.flags.spacing, topology: str("topology"),
+        pgs: a.flags.pgs, guardRing: a.flags["guard-ring"], lineKind: str("line"), lengthUm: a.flags.length, gapUm: a.flags.gap, viaFence: a.flags["via-fence"], bend: a.flags.bend,
+        fingers: a.flags.fingers, freqGhz: a.flags.freq, turnsPrimary: a.flags.turns, turnsSecondary: a.flags.turns,
+      }, num));
+    } catch (e) {
+      if (e instanceof UsageError) throw e;
+      throw new UsageError((e as Error).message);
+    }
+    if (!here || (!here.shapes.length && !here.refs?.length && !here.devices.length)) layout = { ...built.layout, name: cell.name };
+    else layout = placeSubcell(here, built.layout, placementBeside(here, built.layout, 20 * here.lambda)).layout;
+    what = built.title;
+    readout = built.readout;
+    notes = built.notes;
+  }
+  const drc = runDrc(layout);
+  if (a.flags.save) writeProjectDir(resolve(a.dir), { ...proj, cells: proj.cells.map((c) => (c.id === cell.id ? { ...c, layout } : c)) });
+  const size = [(layout.bbox.x2 - layout.bbox.x1) / 1000, (layout.bbox.y2 - layout.bbox.y1) / 1000];
+  if (a.flags.json) io.out.push(JSON.stringify({ ok: true, pdk: pdk.id, cell: cell.name, what, ...(readout ? { readout } : {}), ports: layout.ports, sizeUm: size, drc: drc.length, notes, saved: !!a.flags.save }, null, 2));
+  else {
+    io.out.push(`${cell.name}: ${what}${readout ? `: ${readout}` : ""}`);
+    io.out.push(`  ${size[0].toFixed(1)} × ${size[1].toFixed(1)} µm, pins ${layout.ports.join(", ")}, built-in DRC ${drc.length ? `${drc.length} violation${drc.length === 1 ? "" : "s"}` : "clean"}`);
+    for (const n of notes) io.out.push(`  note: ${n}`);
+    io.out.push(a.flags.save ? "  saved as the cell's layout; extract it with `em --solver fasthenry`" : "  (add --save to store it as the cell's layout)");
+  }
+  return drc.length ? 1 : 0;
 }
 
 /** `addons [list|status|install <id>|remove <id>]`: the on-demand add-ons (core/addons.ts). */
@@ -1639,7 +1811,16 @@ async function cmdHarden(a: Args, io: Io): Promise<number> {
   }
   if (typeof a.flags.out === "string") written.push(...writeMacroOut(resolve(a.flags.out), m.manifest, m.files, { [`${m.manifest.cellName}.spef`]: m.spef, ...(a.flags.sdf ? { [`${m.manifest.cellName}.sdf`]: r.harden.sdf! } : {}), [`${m.manifest.cellName}.synth.json`]: r.synthJson, "report.json": JSON.stringify({ steps: r.harden.steps, worstSlack: worst, synthesis: r.stat, equivalence: { ran: r.equivalence.ran, equivalent: r.equivalence.equivalent }, ...extras, warnings: r.warnings }, null, 2) + "\n" }));
   const saved = a.flags.save ? writeMacroDir(resolve(a.dir), m.manifest, m.files) : null;
-  if (a.flags.json) io.out.push(JSON.stringify({ ok: true, engine: r.engine, ...macroSummary(m.manifest), synthesis: r.stat, steps: r.harden.steps, worstSlack: worst, equivalence: { ran: r.equivalence.ran, equivalent: r.equivalence.equivalent }, ...extras, warnings: r.warnings, written, saved }, null, 2));
+  // The model on the cell of the macro's name, so a block of it simulates through it.
+  let modelView: string | null = null;
+  if (saved && m.files.xspice !== undefined) {
+    const res = patchProject(project, m.manifest.cellName, [{ op: "set_view", ...macroModelView(resolve(a.dir), m.manifest.cellName) }], pdk, { allowErrors: true });
+    if (res.ok) {
+      writeProjectDir(resolve(a.dir), res.project);
+      modelView = `${m.manifest.cellName}/xspice`;
+    } else r.warnings.push(`The XSPICE model was not set as ${m.manifest.cellName}'s view: ${res.errors.join("; ")}`);
+  }
+  if (a.flags.json) io.out.push(JSON.stringify({ ok: true, engine: r.engine, ...macroSummary(m.manifest), synthesis: r.stat, steps: r.harden.steps, worstSlack: worst, equivalence: { ran: r.equivalence.ran, equivalent: r.equivalence.equivalent }, ...extras, warnings: r.warnings, written, saved, ...(modelView ? { modelView } : {}) }, null, 2));
   else {
     const s = macroSummary(m.manifest);
     io.out.push(`${s.cell}: hardened on ${pdk.manifest.name} with ${r.engine}: ${s.sizeUm[0]} × ${s.sizeUm[1]} µm, ${s.cells} cells`);
@@ -1650,6 +1831,60 @@ async function cmdHarden(a: Args, io: Io): Promise<number> {
     for (const w of r.warnings) io.out.push(`  warning: ${w}`);
     if (written.length) io.out.push(`  wrote ${written.length} files to ${resolve(a.flags.out as string)}`);
     io.out.push(saved ? `  saved to ${saved}` : "  not saved; add --save to write macros/<top>/ into the project");
+    if (modelView) io.out.push(`  view ${modelView}: a block of ${m.manifest.cellName} simulates through the XSPICE model`);
+  }
+  return 0;
+}
+
+/** `view`: lists a cell's views, or adds, replaces or deletes one (`set_view` / `remove_view`). */
+function cmdView(a: Args, io: Io): number {
+  const { project, pdk } = load(a.dir);
+  if (typeof a.flags.cell !== "string") throw new UsageError("Say which cell: --cell <name>.");
+  const name = a.flags.cell;
+  let op: PatchOp | null = null;
+  if (typeof a.flags.macro === "string") {
+    try {
+      op = { op: "set_view", ...macroModelView(resolve(a.dir), a.flags.macro) };
+    } catch (e) {
+      throw new UsageError((e as Error).message);
+    }
+  } else if (typeof a.flags.add === "string") {
+    if (!["spice", "extracted", "behavioral"].includes(a.flags.add)) throw new UsageError(`--add takes spice, extracted or behavioral (got ${a.flags.add}).`);
+    if (typeof a.flags.from !== "string") throw new UsageError("Give the view's text with --from <file> (a .subckt … .ends, or a Verilog module).");
+    const f = resolve(a.flags.from);
+    if (!existsSync(f)) throw new UsageError(`There is no file ${f}.`);
+    op = { op: "set_view", kind: a.flags.add as "spice", code: readFileSync(f, "utf8"), ...(typeof a.flags.id === "string" ? { id: a.flags.id } : {}), ...(typeof a.flags.name === "string" ? { name: a.flags.name } : {}), ...(typeof a.flags.subckt === "string" ? { subckt: a.flags.subckt } : {}) };
+  } else if (typeof a.flags.delete === "string") op = { op: "remove_view", id: a.flags.delete };
+  let next = project;
+  const out: { applied?: string[]; warnings?: string[] } = {};
+  if (op) {
+    const res = patchProject(project, name, [op], pdk, { allowErrors: true });
+    if (!res.ok) {
+      if (a.flags.json) io.out.push(JSON.stringify({ ok: false, errors: res.errors }, null, 2));
+      else io.err.push(...res.errors);
+      return 1;
+    }
+    writeProjectDir(resolve(a.dir), res.project);
+    next = res.project;
+    out.applied = res.applied;
+    out.warnings = res.warnings;
+  }
+  const cell = next.cells.find((c) => c.name.toLowerCase() === name.toLowerCase());
+  if (!cell) throw new UsageError(`No cell called "${name}". Cells: ${next.cells.map((c) => c.name).join(", ")}.`);
+  const def = defaultCellView(cell);
+  const rows = (cell.views ?? []).map((v) => {
+    let ports: number | null = null;
+    try {
+      ports = (v.kind === "behavioral" ? verilogPorts(v.code) : spicePorts(v.code, v.subckt)).length;
+    } catch {}
+    return { id: v.id, name: v.name, kind: v.kind, ...(v.subckt ? { subckt: v.subckt } : {}), ports, default: def?.id === v.id };
+  });
+  if (a.flags.json) io.out.push(JSON.stringify({ ok: true, cell: cell.name, schematic: cell.parts.length > 0 || cell.wires.length > 0, views: rows, ...out }, null, 2));
+  else {
+    for (const l of out.applied ?? []) io.out.push(l);
+    for (const w of out.warnings ?? []) io.out.push(`warning: ${w}`);
+    io.out.push(`${cell.name}: ${cell.parts.length || cell.wires.length ? "schematic" : "no schematic"}${rows.length ? "" : ", no other views"}`);
+    for (const v of rows) io.out.push(`  ${v.id.padEnd(12)} ${VIEW_KIND_LABEL[v.kind]}${v.subckt ? ` .subckt ${v.subckt}` : ""}, ${v.ports ?? "?"} ports${v.default ? " (what a block of it netlists)" : ""}`);
   }
   return 0;
 }
@@ -1680,9 +1915,11 @@ export async function runCli(argv: string[]): Promise<{ code: number; stdout: st
       else if (a.cmd === "route") code = cmdRoute(a, io);
       else if (a.cmd === "diff-layout") code = cmdDiffLayout(a, io);
       else if (a.cmd === "em") code = await cmdEm(a, io);
+      else if (a.cmd === "rf") code = cmdRf(a, io);
       else if (a.cmd === "script") code = cmdScript(a, io);
       else if (a.cmd === "import-macro") code = cmdImportMacro(a, io);
       else if (a.cmd === "harden") code = await cmdHarden(a, io);
+      else if (a.cmd === "view") code = cmdView(a, io);
       else throw new UsageError(`Unknown command "${a.cmd}".\n\n${USAGE}`);
     }
   } catch (e) {

@@ -1498,6 +1498,7 @@
     {
       "id": "cap_mim_2f0_m4m5_noshield",
       "kind": "capacitor",
+      "capacitance": {"areaFfPerUm2":1.99,"perimFfPerUm":0.2383,"celsius":27,"measured":"ngspice 47 AC at 1 MHz of the GF180MCU 2026.11.17 models at 27 °C, other pins on ground; C within 0.0 % at W/L 5/5, 10/10, 40/40, 10/40, 40/10 µm (54.52, 208.5, 3222, 819.9, 819.9 fF); within 0.0 % from -3.3 to 3.3 V"},
       "label": "MIM capacitor 2 fF/um2",
       "description": "Metal-insulator-metal capacitor between metal 4 and metal 5, 2 fF per square micron.",
       "supply": "core",
@@ -1556,6 +1557,7 @@
     {
       "id": "cap_mim_1f5_m4m5_noshield",
       "kind": "capacitor",
+      "capacitance": {"areaFfPerUm2":1.47,"perimFfPerUm":0.379,"celsius":27,"measured":"ngspice 47 AC at 1 MHz of the GF180MCU 2026.11.17 models at 27 °C, other pins on ground; C within 0.0 % at W/L 5/5, 10/10, 40/40, 10/40, 40/10 µm (44.33, 162.2, 2413, 626, 626 fF); within 0.0 % from -3.3 to 3.3 V"},
       "label": "MIM capacitor 1.5 fF/um2",
       "description": "Metal-insulator-metal capacitor between metal 4 and metal 5, 1.5 fF per square micron.",
       "supply": "core",
@@ -1614,6 +1616,7 @@
     {
       "id": "cap_mim_1f0_m4m5_noshield",
       "kind": "capacitor",
+      "capacitance": {"areaFfPerUm2":0.987,"perimFfPerUm":0.33,"celsius":27,"measured":"ngspice 47 AC at 1 MHz of the GF180MCU 2026.11.17 models at 27 °C, other pins on ground; C within 0.0 % at W/L 5/5, 10/10, 40/40, 10/40, 40/10 µm (31.28, 111.9, 1632, 427.8, 427.8 fF); within 0.0 % from -3.3 to 3.3 V"},
       "label": "MIM capacitor 1 fF/um2",
       "description": "Metal-insulator-metal capacitor between metal 4 and metal 5, 1 fF per square micron.",
       "supply": "core",
@@ -4161,7 +4164,7 @@
         "gf180mcu_fd_sc_mcu7t5v0__xnor2_1",
         "gf180mcu_fd_sc_mcu7t5v0__xor2_1"
       ],
-      "pinAccessTableHash": "3deb92dcdafdbcad8789ae83ad0f046f651bf6066f18c6f21c465ee96ad3cb22"
+      "pinAccessTableHash": "738a8a102693a12e947629e5bf97208051df3106eb7ee0cc9994e1e7d2c907af"
     },
     "signoff": {
       "klayout": {

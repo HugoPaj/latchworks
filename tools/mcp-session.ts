@@ -394,6 +394,7 @@ export async function ensureAppLink(server: McpServer): Promise<void> {
     const { store, live } = await connectApp(app, o.projectDir, o.name ?? DEFAULT_NAME, log);
     server.store = store;
     server.live = live;
+    server.appProject = app.project;
     server.runtime.clear();
     live.onClosed = () => {
       if (server.live !== live) return;

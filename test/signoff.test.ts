@@ -274,6 +274,12 @@ test("KLayout LVS on IHP SG13G2: DRC and LVS both run with KLayout alone, every 
   const p = klayoutLvsSchematicNetlist(passives, pdk, "p", ["a", "b", "0"]);
   assert.match(p, /^RR1 a b 0 rsil /m, "a poly resistor is an R line with its substrate pin");
   assert.match(p, /^DD1 0 b dantenna /m, "a diode is a D line");
+  // A varactor netlisted as parallel copies (its model ignores m) is one element with m for the
+  // deck, which reads m but does not combine parallel varactors after flattening their wrappers.
+  const varactors = { ...passives, instances: [{ id: "CV1", device: "sg13_hv_svaricap", conn: { g1: "a", w: "b", g2: "0", bn: "0" }, params: { m: 3 } }] } as Circuit;
+  const v = klayoutLvsSchematicNetlist(varactors, pdk, "p", ["a", "b", "0"]);
+  assert.equal(v.match(/sg13_hv_svaricap w=/g)?.length, 1, v);
+  assert.match(v, /^CCV1 t1 t2 t3 t4 sg13_hv_svaricap .* m=3$/m, v);
   const job = buildSignoffJob("lvs-klayout", { pdk, layout, circuit });
   const args = job.steps[0].args;
   assert.ok(args.includes("{tech}/klayout/lvs/sg13g2.lvs"));

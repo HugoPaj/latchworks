@@ -5,7 +5,9 @@ import { dbmToPeakVoltage } from "../../../core/rf.ts";
 import { parseTouchstone, portsFromFileName } from "../../../core/touchstone.ts";
 import { sparamModel, sparamSubckt } from "../../../core/model/sparam.ts";
 import { isMos, ratedVoltage, type Pdk } from "../../../core/pdk.ts";
-import { deviceOrientationNote, deviceSignoff, fitSizePair, pairedChoices, paramChoices, paramValueProblem, sizePairProblem } from "../../../core/device-offer.ts";
+import { deviceOrientationNote, deviceSignoff, fitSizePair, pairedChoices, paramChoices, paramValueProblem, passiveDensity, sizePairProblem } from "../../../core/device-offer.ts";
+import { passiveText, passiveValue } from "../../../core/passive-size.ts";
+import { inductorOffer } from "../../../core/layout-inductor.ts";
 import { updatePart } from "../../../core/model/edit.ts";
 import { fmtVolt, DEFAULT_VERILOG, PASSIVE_DEFAULT } from "../../../core/model/symbols.ts";
 import { defaultCellView } from "../../../core/model/cell-views.ts";
@@ -89,12 +91,12 @@ function SparamProps({ part, patch }: { part: Part; patch: (p: Partial<Part>, me
   );
 }
 
-function VoltField(props: { label: string; value: Volt; pdk: Pdk; onChange: (v: Volt) => void }) {
+function VoltField(props: { label: string; value: Volt; pdk: Pdk; onChange: (v: Volt) => void; action?: ReactNode }) {
   const linked = typeof props.value !== "number";
   const nominal = props.pdk.supplies[props.pdk.defaultSupply].nominal;
   return (
     <div className="volt">
-      <NumberField label={props.label} value={linked ? nominal : (props.value as number)} unit="V" disabled={linked} step={0.1} onChange={props.onChange} />
+      <NumberField label={props.label} value={linked ? nominal : (props.value as number)} unit="V" disabled={linked} step={0.1} onChange={props.onChange} action={props.action} />
       <Switch label={`Follow the supply (${fmtVolt({ supply: "default" }, props.pdk)})`} checked={linked} onChange={(on) => props.onChange(on ? { supply: "default" } : nominal)} />
     </div>
   );
@@ -232,6 +234,43 @@ function PartProps({ part, pdk }: { part: Part; pdk: Pdk }) {
           );
         })}
         {rated > 0 && <div className="kv" title={isMos(dev) ? undefined : "Between any two pins"}><span>Rated voltage</span><b>{rated} V</b></div>}
+        {(() => {
+          // A package inductor's L and Q at this size, from its drawn coil.
+          const ind = dev.kind === "inductor" ? inductorOffer(pdk, dev.id, part.params ?? {}) : null;
+          if (!ind) return null;
+          return (
+            <>
+              <div className="kv" title={ind.text} data-inductor-value={dev.id}>
+                <span>Inductance</span>
+                <b>{eng(ind.lNh * 1e-9, "H")}</b>
+              </div>
+              <div className="kv" title={`At ${ind.fGhz} GHz; peak ${ind.qPeak} at ${ind.qPeakGhz} GHz, self-resonance ${ind.srfGhz} GHz`}>
+                <span>Q</span>
+                <b>{ind.q}</b>
+              </div>
+            </>
+          );
+        })()}
+        {(() => {
+          // A package resistor's sheet resistance or capacitor's density, and the value of this size, as the package measured them.
+          const density = passiveDensity(pdk, dev.id);
+          if (!density) return null;
+          const value = passiveValue(pdk, dev.id, part.params ?? {});
+          return (
+            <>
+              <div className="kv" title={density.text} data-passive-density={dev.id}>
+                <span>{density.kind === "resistor" ? "Sheet resistance" : "Density"}</span>
+                <b>{density.kind === "resistor" ? `${density.sheetOhmPerSq} Ω/sq` : `${density.areaFfPerUm2} fF/µm²`}</b>
+              </div>
+              {value !== null && (
+                <div className="kv" title={density.kind === "capacitor" && density.tuning ? "At 0 V; it depends on the bias" : "From the package's measured model of this size"} data-passive-value={dev.id}>
+                  <span>Value</span>
+                  <b>{passiveText(density.kind, value)}</b>
+                </div>
+              )}
+            </>
+          );
+        })()}
       </>
     );
   }
@@ -243,8 +282,8 @@ function PartProps({ part, pdk }: { part: Part; pdk: Pdk }) {
     const setWave = (wave: Wave) => patch({ wave });
     const num = (v: Volt) => (typeof v === "number" ? v : pdk.supplies[pdk.defaultSupply].nominal);
     // A level: volts may follow the supply; amperes are plain numbers.
-    const level = (label: string, value: Volt, onChange: (v: Volt) => void) =>
-      current ? <NumberField label={label} mode="eng" unit="A" value={num(value)} onChange={onChange} /> : <VoltField label={label} value={value} pdk={pdk} onChange={onChange} />;
+    const level = (label: string, value: Volt, onChange: (v: Volt) => void, action?: ReactNode) =>
+      current ? <NumberField label={label} mode="eng" unit="A" value={num(value)} onChange={onChange} action={action} /> : <VoltField label={label} value={value} pdk={pdk} onChange={onChange} action={action} />;
     const plain = (label: string, value: number, onChange: (v: number) => void) =>
       current ? <NumberField label={label} mode="eng" unit="A" value={value} onChange={onChange} /> : <NumberField label={label} unit="V" value={value} step={0.1} onChange={onChange} />;
     const time = (label: string, key: "delay" | "rise" | "fall" | "width" | "period", min: number) =>
@@ -272,9 +311,16 @@ function PartProps({ part, pdk }: { part: Part; pdk: Pdk }) {
           label="Shape"
           value={w.type}
           options={[{ value: "dc", label: "Constant (DC)" }, { value: "pulse", label: "Pulse (square wave)" }, { value: "sine", label: "Sine wave" }, { value: "pwl", label: "Piecewise linear (points)" }]}
-          onChange={(type) => setWave(shape(type))}
+          onChange={(type) => patch({ wave: shape(type), dcExpr: undefined })}
         />
-        {w.type === "dc" && level(current ? "Current" : "Voltage", w.v, (v) => setWave({ ...w, v }))}
+        {w.type === "dc" &&
+          (part.dcExpr ? (
+            <TextField label={`${current ? "Current" : "Voltage"} (fx)`} value={part.dcExpr} onChange={(dcExpr) => patch({ dcExpr: dcExpr.trim() || undefined })}
+              action={<button type="button" className="ghost small field-action" title="Switch back to a number" onClick={(e) => (e.preventDefault(), patch({ dcExpr: undefined }))}>123</button>} />
+          ) : (
+            level(current ? "Current" : "Voltage", w.v, (v) => setWave({ ...w, v }),
+              <button type="button" className="ghost small field-action" title="Use a variable expression (e.g. vcm)" onClick={(e) => (e.preventDefault(), patch({ dcExpr: String(num(w.v)) }))}>fx</button>)
+          ))}
         {w.type === "pulse" && (
           <>
             {plain("Low level", num(w.v1), (v) => setWave({ ...w, v1: v }))}

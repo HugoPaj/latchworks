@@ -50,8 +50,10 @@ export function Dropdown(props: {
       }
     };
     fit();
-    // Inside a scrolling panel the menu may open below the fold: bring it into view.
-    el.scrollIntoView({ block: "nearest" });
+    // Inside a scrolling panel the menu may open below the fold: bring it into view. Only a
+    // container the user can scroll moves (scrollIntoView would also shift an overflow-hidden
+    // one, such as a dock pane, and leave a gap under its content).
+    revealInScroller(el, win);
     win.addEventListener("resize", fit);
     return () => win.removeEventListener("resize", fit);
   }, [open]);
@@ -76,4 +78,16 @@ export function Dropdown(props: {
       {open && <div ref={menu} className={`menu${props.align === "right" ? " right" : ""}`} role="menu">{props.children(() => setOpen(false))}</div>}
     </span>
   );
+}
+
+/** Scrolls the nearest scrollable ancestor (overflow auto or scroll) just enough to show `el`. */
+function revealInScroller(el: HTMLElement, win: Window) {
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    const oy = win.getComputedStyle(p).overflowY;
+    if ((oy !== "auto" && oy !== "scroll") || p.scrollHeight <= p.clientHeight) continue;
+    const r = el.getBoundingClientRect(), c = p.getBoundingClientRect();
+    if (r.bottom > c.bottom) p.scrollTop += Math.min(r.bottom - c.bottom, r.top - c.top);
+    else if (r.top < c.top) p.scrollTop -= c.top - r.top;
+    return;
+  }
 }

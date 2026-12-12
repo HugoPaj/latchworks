@@ -4,6 +4,7 @@
 import { defaultCellView, hasSchematic, portSourceOf, PORT_SOURCE_LABEL, VIEW_KIND_TAG, viewPortSync } from "../../../core/model/cell-views.ts";
 import { cellPorts } from "../../../core/model/symbols.ts";
 import type { Cell, CellView } from "../../../core/model/types.ts";
+import type { LayoutCell } from "../../../core/layout-types.ts";
 
 export type CellViewRowKind = "schematic" | "symbol" | "layout" | "view";
 
@@ -25,6 +26,20 @@ export function showsSchematic(cell: Cell): boolean {
   return hasSchematic(cell) || (!cell.layout && !cell.views?.length);
 }
 
+/**
+ * The devices a layout draws, down through the cells it places (a harness or pad ring places
+ * the core as one cell): a placed cell with no devices of its own counts as one block.
+ */
+export function layoutDeviceCount(layout: LayoutCell, library: Record<string, LayoutCell> = layout.library ?? {}, depth = 0): number {
+  let n = layout.devices.length;
+  for (const ref of layout.refs ?? []) {
+    const child = library[ref.cell] ?? layout.library?.[ref.cell];
+    const inner = child && depth < 16 ? layoutDeviceCount(child, { ...library, ...(child.library ?? {}) }, depth + 1) : 0;
+    n += inner || 1;
+  }
+  return n;
+}
+
 /** The rows under a cell in the Browser: Schematic, Symbol, Layout, then each view. */
 export function cellViewRows(cell: Cell): CellViewRow[] {
   const rows: CellViewRow[] = [];
@@ -35,7 +50,7 @@ export function cellViewRows(cell: Cell): CellViewRow[] {
   }
   rows.push({ key: "symbol", kind: "symbol", name: "Symbol", detail: cell.symbol ? (cell.symbol.preset ?? "custom") : "auto" });
   if (cell.layout) {
-    const d = cell.layout.devices.length + (cell.layout.refs?.length ?? 0);
+    const d = layoutDeviceCount(cell.layout);
     rows.push({ key: "layout", kind: "layout", name: "Layout", detail: d ? `${d} device${d === 1 ? "" : "s"}` : `${cell.layout.shapes.length} shapes` });
   }
   for (const v of cell.views ?? []) rows.push({ key: `view:${v.id}`, kind: "view", name: v.name || v.id, detail: VIEW_KIND_TAG[v.kind], viewId: v.id, viewKind: v.kind, isDefault: fallback?.id === v.id });

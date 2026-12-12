@@ -9,6 +9,43 @@ import { Builder, substrateTap, tieRow, type Unit } from "./layout-pcell.ts";
 import { pushViaStack } from "./layout-via-stack.ts";
 import { guardRingWidth, ringOf } from "./layout-mos.ts";
 
+/**
+ * A poly head's contacts: a row of them across the head (the foundry PCells' convention), at the
+ * contact pitch, `enc` in from the head's sides (`lo`, `hi` across it), centred; one contact at
+ * `centre` when no more fit. `along` is the head's other coordinate (where the row stands);
+ * `vertical`: the row runs along y. Metal 1 covers them as the single contact's pad would, one
+ * strap over the whole row, so the head reaches its via 1 through every contact in parallel.
+ * The via 1 at `centre` stands on the strap when there is one, else on its own pad.
+ */
+function headContacts(g: Builder, along: number, lo: number, hi: number, centre: number, vertical: boolean, net: string): void {
+  const rules = g.rules, lam = g.lam;
+  const grid = rules.grid && rules.grid > 0 ? rules.grid : 5;
+  const cut = rules.cutSize?.CONT ?? 2 * lam;
+  const pitch = ceilGrid(cut + (rules.minSpacing.CONT ?? 2 * lam), grid);
+  const e = g.enc("CONT", "POLY", 0);
+  // The lowest and highest centre a contact may have, on the grid that keeps its edges on it.
+  const first = ceilGrid(lo + e + cut / 2, grid), last = Math.floor((hi - e - cut / 2) / grid) * grid;
+  const n = last >= first ? Math.floor((last - first) / pitch) + 1 : 1;
+  const [vx, vy] = vertical ? [along, centre] : [centre, along];
+  if (n < 2) {
+    g.contactPad(vx, vy, net);
+    g.via1(vx, vy, net);
+    return;
+  }
+  const at = first + Math.floor((last - first - (n - 1) * pitch) / 2 / grid) * grid;
+  for (let i = 0; i < n; i++) {
+    const c = at + i * pitch;
+    if (vertical) g.r("CONT", along - lam, c - lam, along + lam, c + lam, net, "contact");
+    else g.r("CONT", c - lam, along - lam, c + lam, along + lam, net, "contact");
+  }
+  const a1 = Math.min(at, centre) - 2 * lam, a2 = Math.max(at + (n - 1) * pitch, centre) + 2 * lam;
+  if (vertical) g.r("MET1", along - 2 * lam, a1, along + 2 * lam, a2, net, "strap");
+  else g.r("MET1", a1, along - 2 * lam, a2, along + 2 * lam, net, "strap");
+  // The via 1 on the strap (it covers the via's own pad): its cut and the metal-2 landing.
+  g.r("VIA1", vx - lam, vy - lam, vx + lam, vy + lam, net, "via");
+  g.r("MET2", vx - 2 * lam, vy - 2 * lam, vx + 2 * lam, vy + 2 * lam, net, "via");
+}
+
 export function resistorUnit(rules: DrcRules, id: string, dev: PdkDevice, nets: Record<string, string>, wNm: number, lNm: number, p: Record<string, number>, contactGap = 0, tieGap = 0): Unit {
   const g = new Builder(rules, id);
   const lam = rules.lambda;
@@ -21,10 +58,9 @@ export function resistorUnit(rules: DrcRules, id: string, dev: PdkDevice, nets: 
   g.r("POLY", hw, by1, hw + lNm, by2, undefined, "body");
   g.r("POLY", hw + lNm, 0, 2 * hw + lNm, hh, nets[minus], "head");
   g.r("RES", hw, by1, hw + lNm, by2, undefined, "marker");
-  // Contacts sit 2 lambda in from the outer edge of each head.
+  // Contacts sit 2 lambda in from the outer edge of each head, a row of them across it.
   for (const [x0, net, pin] of [[0, nets[plus], plus], [hw + lNm + hw - 4 * lam, nets[minus], minus]] as const) {
-    g.contactPad(x0 + 2 * lam, snap(hh / 2), net);
-    g.via1(x0 + 2 * lam, snap(hh / 2), net);
+    headContacts(g, x0 + 2 * lam, 0, hh, snap(hh / 2), true, net);
     g.column(net, x0, snap(hh / 2) - 2 * lam, [{ device: id, pin }]);
   }
   if (sub) substrateTap(g, 2 * hw + lNm + Math.max(6 * lam, ceil5(tieGap)), snap(hh / 2) - 2 * lam, nets[sub], id, sub);
@@ -217,8 +253,7 @@ export function serpentineResistorUnit(rules: DrcRules, id: string, dev: PdkDevi
     const y1 = top ? leg : -hw, y2 = top ? leg + hw : 0;
     g.r("POLY", x - over, y1, x + w + over, y2, net, "head");
     const cy = top ? y2 - 2 * lam : y1 + 2 * lam;
-    g.contactPad(cxm, cy, net);
-    g.via1(cxm, cy, net);
+    headContacts(g, cy, x - over, x + w + over, cxm, false, net);
     g.column(net, cxm - 2 * lam, cy - 2 * lam, [{ device: id, pin }]);
   }
   if (sub) substrateTap(g, xs[k - 1] + w + over + Math.max(6 * lam, ceil5(tieGap)), snap(leg / 2) - 2 * lam, nets[sub], id, sub);

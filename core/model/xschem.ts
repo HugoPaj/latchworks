@@ -22,6 +22,7 @@ const XS_ROLE: Record<PdkDevice["kind"], Record<string, [number, number]>> = {
   pmos: { drain: [20, 30], gate: [-20, 0], source: [20, -30], bulk: [20, 0] },
   resistor: { plus: [0, -30], minus: [0, 30] },
   capacitor: { plus: [0, -30], minus: [0, 30] },
+  inductor: { plus: [0, -30], minus: [0, 30], substrate: [20, 0], centretap: [-20, 0] },
   diode: { anode: [0, -30], cathode: [0, 30] },
   npn: { collector: [20, -30], base: [-20, 0], emitter: [20, 30], substrate: [20, 0] },
   pnp: { collector: [20, 30], base: [-20, 0], emitter: [20, -30] },

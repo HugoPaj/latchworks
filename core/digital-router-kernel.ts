@@ -165,6 +165,8 @@ function kernelTreeBuilder(s: KernelState, g: KernelGeometry, claims: KernelClai
       if (hit < 0) {
         store();
         for (let gr = g0 + 1; gr < g1; gr++) if (!connected[gr - g0]) problemNode[net] = inp.groupNodes[inp.nodeStart[gr]];
+        // Nothing joined the first terminal: it is the one walled in, not the last one tried.
+        if (left === g1 - g0 - 1) problemNode[net] = inp.groupNodes[inp.nodeStart[g0]];
         return false;
       }
       // the path back to the tree

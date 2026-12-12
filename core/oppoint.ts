@@ -177,6 +177,30 @@ export function opPlan(circuit: Circuit, pdk: Pdk): OpPlan {
         const dev = findDevice(pdk, devInst.device);
         const m = typeof devInst.params?.m === "number" ? devInst.params.m : 1;
         if (dev.op) made = entryFor(path, dev.kind, dev.id, dev.op, dev.spice, inst.id, xpath, pinNode, top, m);
+        // Netlisted as m copies (`X<id>`, `X<id>__2`, …): the quantities in `perCopy` are summed
+        // over every copy, each read from its own element, so a Monte Carlo run's per-copy
+        // spread is kept; the others are the first copy's.
+        if (made && dev.op && dev.multiplierCopies && m > 1 && dev.op.perCopy?.length) {
+          const per = new Set(dev.op.perCopy);
+          const copies = Math.round(m);
+          const extra = Array.from({ length: copies - 1 }, (_, i) => entryFor(path, dev.kind, dev.id, dev.op!, dev.spice, `${inst.id}__${i + 2}`, xpath, pinNode, top, m));
+          const renamed = (expr: string, k: number) => expressionNames(expr).reduce((e, n) => e.replace(new RegExp(`\\b${n}\\b`, "g"), `${n}__c${k}`), expr);
+          for (const [i, x] of extra.entries()) {
+            const k = i + 2;
+            for (const [n, v] of Object.entries(x.entry.vars)) made.entry.vars[`${n}__c${k}`] = v;
+            if (x.probe && x.probe !== made.probe) probe.push(x.probe);
+          }
+          made.entry.values = made.entry.values.map(([key, e]) => {
+            if (!per.has(key)) return [key, e];
+            const terms = [`(${e})`, ...extra.map((x, i) => {
+              const ek = x.entry.values.find(([k2]) => k2 === key)?.[1];
+              return ek === undefined ? null : `(${renamed(ek, i + 2)})`;
+            })];
+            return terms.includes(null) ? [key, `(${e}) * ${copies}`] : [key, terms.join(" + ")];
+          });
+          const used = new Set(made.entry.values.flatMap(([, e]) => expressionNames(e)));
+          for (const k of Object.keys(made.entry.vars)) if (!used.has(k)) delete made.entry.vars[k];
+        }
       } else if ("passive" in inst) {
         const ideal = IDEAL[(inst as PassiveInstance).passive];
         made = entryFor(path, ideal.kind, undefined, ideal.op, ideal.letter, inst.id, xpath, pinNode, top);

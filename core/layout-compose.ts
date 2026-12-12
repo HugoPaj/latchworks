@@ -8,10 +8,12 @@
 import { newShapeId, type LayerName, type LayoutCell, type LayoutRef } from "./layout-types.ts";
 import { refBoxOf, snapGrid } from "./layout-spatial.ts";
 import { computeRatsnest, type RatsnestLine } from "./layout-extract.ts";
-import { applyRouteSegments, assistRoute, routingStack } from "./layout-router.ts";
+import { applyRouteSegments, assistRoute, routingStack, type RouteTaper } from "./layout-router.ts";
 import { placeSubcell } from "./layout-hierarchy.ts";
 import { addPin } from "./layout-edit.ts";
 import { withUpdatedBounds } from "./layout-instance.ts";
+import { netWidthRules } from "./layout-constraints.ts";
+import { hookUpMacros } from "./layout-macro.ts";
 
 export interface RouteOpenOptions {
   /** Only these nets (every open net when left out). */
@@ -20,11 +22,16 @@ export interface RouteOpenOptions {
   layers?: LayerName[];
   /** At most this many connections (default 500). */
   limit?: number;
+  /**
+   * Wire width per net (nm): routed at that width, tapering to the routing width where it leaves
+   * a narrower terminal. Default: the layout's net rules (`minWidthNm` of its constraints).
+   */
+  widths?: Record<string, number>;
 }
 
 export interface RouteOpenResult {
   layout: LayoutCell;
-  routed: { net: string; lengthNm: number; vias: number }[];
+  routed: { net: string; lengthNm: number; vias: number; widthNm?: number; tapers?: RouteTaper[] }[];
   /** Connections left open, each with why and what to do. */
   failed: { net: string; from: { x: number; y: number }; to: { x: number; y: number }; why: string }[];
 }
@@ -50,24 +57,67 @@ export function routeOpenNets(layout: LayoutCell, opts: RouteOpenOptions = {}): 
   const failed: RouteOpenResult["failed"] = [];
   const tried = new Set<string>();
   const key = (r: RatsnestLine) => `${r.net}|${r.from.x},${r.from.y}|${r.to.x},${r.to.y}`;
+  const widths = new Map(Object.entries(opts.widths ?? Object.fromEntries(netWidthRules(layout.layoutConstraints, layout.rules))));
+  // A connection that failed gets one more try once others are in (what blocked it may have moved).
+  let retried = false;
   for (let k = 0; k < (opts.limit ?? 500); k++) {
-    const open = computeRatsnest(layout)
+    let open = computeRatsnest(layout)
       .filter((r) => (!want || want.has(r.net.toLowerCase())) && !tried.has(key(r)))
       .sort((a, b) => lengthOf(a) - lengthOf(b));
+    if (!open.length && failed.length && routed.length && !retried) {
+      retried = true;
+      tried.clear();
+      failed.length = 0;
+      open = computeRatsnest(layout)
+        .filter((r) => !want || want.has(r.net.toLowerCase()))
+        .sort((a, b) => lengthOf(a) - lengthOf(b));
+    }
     if (!open.length) break;
     const r = open[0];
     tried.add(key(r));
-    const res = assistRoute(layout, { net: r.net, from: r.from, to: r.to, startLayer: start, endLayer: start, allowedLayers: layers });
+    const width = widths.get(r.net);
+    const res = assistRoute(layout, { net: r.net, from: r.from, to: r.to, startLayer: start, endLayer: start, allowedLayers: layers, ...(width ? { width, taper: true } : {}) });
     if (!res.ok) {
       failed.push({ net: r.net, from: r.from, to: r.to, why: `${res.message} Move the blocks apart or route ${r.net} by hand, then run the router again.` });
       continue;
     }
     layout = applyRouteSegments(layout, res.segments);
-    routed.push({ net: r.net, lengthNm: res.lengthNm, vias: res.vias });
+    routed.push({ net: r.net, lengthNm: res.lengthNm, vias: res.vias, ...(width ? { widthNm: width } : {}), ...(res.tapers?.length ? { tapers: res.tapers } : {}) });
   }
   // Connections that a later route made unnecessary are not failures.
   const still = new Set(computeRatsnest(layout).map((r) => r.net));
   return { layout, routed, failed: failed.filter((f) => still.has(f.net)) };
+}
+
+/**
+ * Turns each placed macro left for right where more of its edge pins face away from the blocks
+ * they connect to than toward them (a macro's pins are on its west and east edges, and the routes
+ * to the blocks beside it are then short), keeping its place.
+ */
+export function faceMacros(layout: LayoutCell): LayoutCell {
+  const refs = layout.refs ?? [];
+  const placed = new Map(refs.map((r) => [r.id, refBoxOf(r, layout.library?.[r.cell]?.bbox ?? { x1: 0, y1: 0, x2: 0, y2: 0 })]));
+  const next = refs.map((ref) => {
+    const child = layout.library?.[ref.cell];
+    if (!child?.foundry?.macro || ref.rot !== 0 || ref.mirror) return ref;
+    const me = placed.get(ref.id)!;
+    const mid = (me.x1 + me.x2) / 2;
+    let pull = 0;
+    for (const p of child.pins) {
+      const side = p.x1 <= child.bbox.x1 ? -1 : p.x2 >= child.bbox.x2 ? 1 : 0;
+      const net = ref.nets?.[p.net];
+      if (!side || net === undefined) continue;
+      for (const o of refs) {
+        if (o.id === ref.id || !Object.values(o.nets ?? {}).includes(net)) continue;
+        const b = placed.get(o.id)!;
+        const d = (b.x1 + b.x2) / 2 - mid;
+        if (d) pull += side * Math.sign(d);
+      }
+    }
+    // Left for right in place: x → (x1 + x2) − x of the outline, y unchanged.
+    return pull < 0 ? { ...ref, rot: 180 as const, mirror: true, x: ref.x + child.bbox.x1 + child.bbox.x2 } : ref;
+  });
+  return next.some((r, i) => r !== refs[i]) ? { ...layout, refs: next } : layout;
 }
 
 export interface BlockPlacement {
@@ -142,7 +192,12 @@ export function composeBlockRows(template: LayoutCell, blocks: BlockPlacement[],
   }
   const widest = Math.max(...rows.map((r) => r.reduce((a, b) => a + b.child.bbox.x2 - b.child.bbox.x1, 0) + gap * (r.length - 1)));
   if (opts.maxWidth !== undefined && widest > opts.maxWidth) notes.push(`Rows: a block is wider than ${opts.maxWidth / 1000} µm on its own, so a row runs to ${widest / 1000} µm.`);
+  L = faceMacros(L);
   const layers = opts.layers?.length ? opts.layers : blockRoutingLayers(L);
+  // A hardened macro is reached from outside its keep-out: a stub or strap from each pin to a terminal on the routing metal.
+  const hook = hookUpMacros(L, { layer: layers[0] });
+  L = hook.layout;
+  notes.push(...hook.notes);
   const r = routeOpenNets(L, { layers });
   L = r.layout;
   for (const f of r.failed) notes.push(`Routing ${f.net}: ${f.why}`);
@@ -161,9 +216,12 @@ export function composeBlockRows(template: LayoutCell, blocks: BlockPlacement[],
       edge = "N";
     }
     const childNet = Object.entries(ref.nets!).find(([, n]) => n === net)![0];
-    const cp = L.library![ref.cell].pins.find((q) => q.net === childNet);
-    if (!cp) continue;
-    const b = refBoxOf(ref as LayoutRef, cp);
+    const found = L.library![ref.cell].pins.find((q) => q.net === childNet);
+    if (!found) continue;
+    // A macro's pin is reached at its access point, outside the macro's keep-out.
+    const t = L.terminals.find((q) => q.device === ref.id && q.pin === found.name);
+    const cp = t ? { ...found, layer: t.layer, x1: t.x, x2: t.x, y1: t.y, y2: t.y } : found;
+    const b = t ? { x1: t.x, x2: t.x, y1: t.y, y2: t.y } : refBoxOf(ref as LayoutRef, cp);
     const x0 = snapGrid((b.x1 + b.x2) / 2, g * 2);
     const edgeY = edge === "N" ? box.y2 + 2000 : box.y1 - 2000;
     // Straight out first; when another port's wire is in the way, the pin moves along the edge.

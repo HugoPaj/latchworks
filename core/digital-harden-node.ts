@@ -18,7 +18,7 @@ import { hardenDigitalBlock, type HardenResult, type IsolateGroundOption } from 
 import { parseLiberty, subsetLiberty, type LibertyLibrary } from "./macro-char.ts";
 import type { StaCorner } from "./digital-sta.ts";
 import { importHardenedMacro, parseCdlSubckts, pickMacroFolderFiles, type MacroImportResult } from "./digital-macro.ts";
-import { defaultSdc, firstVerilogModule } from "./yosys-wasm.ts";
+import { asyncResetPorts, defaultSdc, firstVerilogModule } from "./yosys-wasm.ts";
 import { describeYosys, findYosys, runYosysEquiv, runYosysSynth, YOSYS_MISSING, type YosysEngine } from "./yosys-wasm-node.ts";
 import type { YosysStat } from "./yosys-wasm.ts";
 
@@ -177,7 +177,7 @@ export async function hardenRtl(o: HardenRtlOptions): Promise<HardenRtlResult> {
   let sdc = o.sdc;
   if (!sdc) {
     const port = o.clockPort ?? (/\binput\b[^;]*\b(clk|clock|CLK)\b/.exec(allRtl)?.[1] ?? "clk");
-    sdc = defaultSdc(port, o.clockMHz ?? 50);
+    sdc = defaultSdc(port, o.clockMHz ?? 50, asyncResetPorts(allRtl, port));
   }
   const timing: PnrTiming = { corners: assets.corners, sdc };
   const maxLayer = o.maxRouteLayer ?? cfg.defaultMaxRouteLayer;

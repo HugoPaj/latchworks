@@ -151,6 +151,18 @@ export function drawPart(c: C2D, part: Part, env: Env, col: Colors, ink = col.in
         }
         break;
       }
+      if (kind === "inductor") {
+        // The ideal inductor's coil, with the substrate under it as a third terminal.
+        leads(0, -30, 0, -16);
+        leads(0, 16, 0, 30);
+        c.beginPath();
+        for (let i = 0; i < 4; i++) c.arc(0, -12 + i * 8, 4, -Math.PI / 2, Math.PI / 2);
+        c.stroke();
+        if (hasRole(dev, "substrate")) under();
+        // A centre-tapped coil: the tap off the middle, on the left.
+        if (hasRole(dev, "centretap")) leads(-20, 0, 0, 0);
+        break;
+      }
       if (kind === "diode") {
         // Anode on top, so the arrow points down to the cathode bar.
         leads(0, -30, 0, -6);

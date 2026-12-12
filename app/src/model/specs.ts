@@ -21,7 +21,7 @@ import type { Env } from "../../../core/model/symbols.ts";
 import type { Cell, Measurement, SimSettings, SpecMatrix, SpecSettings, SupplyLevel } from "../../../core/model/types.ts";
 import { uid } from "../../../core/model/types.ts";
 import { activeTestbench, listTestbenches } from "./testbenches.ts";
-import { eng } from "../../../core/format.ts";
+import { eng, parseEng } from "../../../core/format.ts";
 
 type Num = ArrayLike<number>;
 
@@ -608,8 +608,8 @@ function measureOne(m: Measurement, ctx: EvalContext): Measured {
       return { value: db[k] - a.lowGain, marks: [x[k]] };
     }
     if (m.kind === "bandwidth") return a.bandwidth === null ? none("The gain never falls 3 dB within the simulated range.") : { value: a.bandwidth, marks: [a.bandwidth] };
-    if (m.kind === "ugf") return a.unityFreq === null ? none("The gain never falls through 0 dB within the simulated range.") : { value: a.unityFreq, marks: [a.unityFreq] };
-    if (m.kind === "pm") return a.phaseMargin === null ? none("The gain never falls through 0 dB, so there is no phase margin to read.") : { value: a.phaseMargin, marks: [a.unityFreq!] };
+    if (m.kind === "ugf") return a.unityFreq === null ? none("No unity-gain crossing: the gain never falls through 0 dB within the simulated range. Extend the AC sweep to higher frequencies, or raise the gain.") : { value: a.unityFreq, marks: [a.unityFreq] };
+    if (m.kind === "pm") return a.phaseMargin === null ? none("No unity-gain crossing: the gain never falls through 0 dB, so there is no phase margin to read. Extend the AC sweep, or raise the gain.") : { value: a.phaseMargin, marks: [a.unityFreq!] };
     return a.gainMargin === null ? none("The phase lag never reaches 180° within the simulated range.") : { value: a.gainMargin, marks: [a.phaseCrossFreq!] };
   }
 
@@ -726,14 +726,15 @@ const SIGNAL_FUNCS: Record<string, (x: Num, y: Num, arg?: number) => number | nu
 };
 
 export const EXPRESSION_HELP =
-  "Use other measurements by name (lower case, spaces as _), numbers, + − * / and ( ). Functions: min, max, abs, sqrt, exp, ln, log10, pow, db. On signals: vmin(y), vmax(y), pp(y), avg(y), rms(y), initial(y), final(y), at(y, 5e-9).";
+  "Use other measurements by name (lower case, spaces as _), numbers, + − * / and ( ). Functions: min, max, abs, sqrt, exp, ln, log10, pow, db. On signals: vmin(y), vmax(y), pp(y), avg(y), rms(y), initial(y), final(y), at(y, 5n).";
 
 function measureExpr(m: Measurement, ctx: EvalContext, others: Record<string, number | null>): Measured {
   const text = (m.expr ?? "").trim();
   if (!text) return none("Enter an expression.");
   let failure: string | null = null;
   const set = ctx.sets.find((s) => s.kind === m.analysis);
-  const number = "[-+]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][-+]?\\d+)?";
+  // A plain number or one with an engineering suffix and unit: at(out, 5e-9), at(out, 5n), at(out, 5ns).
+  const number = "[-+]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][-+]?\\d+)?(?:meg|[GgKkMmUuµNnPpFf])?[A-Za-zΩ]*";
   const call = new RegExp(`\\b(${Object.keys(SIGNAL_FUNCS).join("|")})\\(\\s*([A-Za-z_][\\w#.]*|i\\([\\w#.]+\\))\\s*(?:,\\s*(${number})\\s*)?\\)`, "g");
   const reduced = text.replace(call, (_all, fn: string, signal: string, arg?: string) => {
     if (m.analysis === "op") {
@@ -746,7 +747,12 @@ function measureExpr(m: Measurement, ctx: EvalContext, others: Record<string, nu
       failure ??= set ? `${sig(signal)} is not in the ${RESULT_LABEL[m.analysis].toLowerCase()} results.` : `No ${RESULT_LABEL[m.analysis].toLowerCase()} result: turn that analysis on in the simulation settings.`;
       return "(0)";
     }
-    const v = SIGNAL_FUNCS[fn](c.x, c.re, arg === undefined ? undefined : Number(arg));
+    const at = arg === undefined ? undefined : parseEng(arg);
+    if (at === null) {
+      failure ??= `${arg} in ${fn}(${signal}, ${arg}) is not a number: write it as 5e-9 or 5n.`;
+      return "(0)";
+    }
+    const v = SIGNAL_FUNCS[fn](c.x, c.re, at);
     if (v === null || !Number.isFinite(v)) failure ??= `${fn}(${signal}) has no value.`;
     return `(${v ?? 0})`;
   });
@@ -1008,7 +1014,8 @@ export interface Summary {
   /** Value at the typical condition. */
   typ: number | null;
   /** The run furthest outside the limits, or closest to them when all pass. */
-  worst: { key: string; label: string; value: number | null } | null;
+  /** The run furthest from the limits; `why` says why it has no value (no unity-gain crossing...). */
+  worst: { key: string; label: string; value: number | null; why?: string } | null;
   passed: number;
   failed: number;
   status: "pass" | "fail" | "none" | "unknown";
@@ -1030,7 +1037,7 @@ export function summarise(measurements: Measurement[], runs: RunResult[]): { row
     let worst: Summary["worst"] = null;
     if (limited && vals.length) {
       const missing = vals.find((x) => x.v === null);
-      if (missing) worst = { key: missing.r.key, label: missing.r.label, value: null };
+      if (missing) worst = { key: missing.r.key, label: missing.r.label, value: null, ...(missing.r.why?.[m.id] ? { why: missing.r.why[m.id] } : {}) };
       else {
         const w = nums.reduce((a, b) => (excess(m, b.v) > excess(m, a.v) ? b : a));
         worst = { key: w.r.key, label: w.r.label, value: w.v };

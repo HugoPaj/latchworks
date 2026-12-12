@@ -172,7 +172,11 @@ export function evalParamExpr(
   vars: Record<string, number>,
   evalFn: (expr: string, env: Record<string, number>) => number,
 ): number {
-  const expanded = expr.trim().replace(/(?<![A-Za-z0-9_])(\d+(?:\.\d+)?|\.\d+)(meg|t|g|k|m|u|µ|n|p|f|a)(?![A-Za-z0-9_])/gi, (_, num: string, suf: string) => {
+  // SPICE writes an expression in braces ({w*2}) or quotes ('w*2'); the value is the same.
+  let body = expr.trim();
+  const wrapped = /^\{([^{}]*)\}$/.exec(body) ?? /^'([^']*)'$/.exec(body);
+  if (wrapped) body = wrapped[1].trim();
+  const expanded = body.replace(/(?<![A-Za-z0-9_])(\d+(?:\.\d+)?|\.\d+)(meg|t|g|k|m|u|µ|n|p|f|a)(?![A-Za-z0-9_])/gi, (_, num: string, suf: string) => {
     const map: Record<string, string> = {
       t: "e12", g: "e9", meg: "e6", k: "e3", m: "e-3", u: "e-6", "µ": "e-6", n: "e-9", p: "e-12", f: "e-15", a: "e-18",
     };

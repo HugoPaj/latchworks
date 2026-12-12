@@ -105,7 +105,7 @@ function deviceDigest(part: Part, conn: Connectivity, env: Env): DigestDevice {
     const u = part.kind === "isource" ? "A" : "V";
     const lv = (v: Volt) => (typeof v === "number" ? engNum(v, u) : `supply(${v.supply})`);
     const w = part.wave;
-    out.value = !w ? "" : w.type === "dc" ? `dc ${lv(w.v)}` : w.type === "pulse" ? `pulse ${lv(w.v1)}→${lv(w.v2)} per ${engNum(w.period, "s")}` : w.type === "sine" ? `sine ${engNum(w.amplitude, u)} @ ${engNum(w.freq, "Hz")}` : `pwl ${w.points.length} pts`;
+    out.value = !w ? "" : w.type === "dc" ? `dc ${part.dcExpr?.trim() ? `${part.dcExpr.trim()} (${lv(w.v)})` : lv(w.v)}` : w.type === "pulse" ? `pulse ${lv(w.v1)}→${lv(w.v2)} per ${engNum(w.period, "s")}` : w.type === "sine" ? `sine ${engNum(w.amplitude, u)} @ ${engNum(w.freq, "Hz")}` : `pwl ${w.points.length} pts`;
     if (part.ac) out.value += ` ac ${part.ac.mag}`;
   } else if (part.kind === "block") {
     out.device = env.project.cells.find((c) => c.id === part.cell)?.name;
@@ -194,6 +194,8 @@ export function detectAnalogMotifs(devices: DigestDevice[], rails: { ground: str
       if (a === b || a.kind !== b.kind || a.d !== b.s || isRail(a.d)) continue;
       if (b.g === a.d) continue;
       if ((nodeDeviceCount.get(a.d) ?? 0) > 3) continue;
+      // Two devices with their sources on a.d share it as a tail: a differential pair, not two cascodes.
+      if (mos.filter((m) => m.s === a.d && m.kind === a.kind).length > 1) continue;
       motifs.push({ type: "cascode", devices: [a.name, b.name], nets: [a.d, b.d], note: `${a.kind.toUpperCase()} cascode: ${b.name} (gate ${b.g}) stacked on ${a.name} via ${a.d}, output ${b.d}` });
     }
 

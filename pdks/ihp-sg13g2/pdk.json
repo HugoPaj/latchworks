@@ -626,6 +626,7 @@
     {
       "id": "cap_cmim",
       "kind": "capacitor",
+      "capacitance": {"areaFfPerUm2":1.5,"perimFfPerUm":0.04,"celsius":27,"measured":"ngspice 47 AC at 1 MHz of the IHP SG13G2 0.4.0-2 models at 27 °C, other pins on ground; C within 0.0 % at W/L 1.75/1.75, 7/7, 28/28, 7/28, 28/7 µm (4.874, 74.62, 1180, 296.8, 296.8 fF); within 0.0 % from -1.2 to 1.2 V"},
       "label": "MIM capacitor 1.5 fF/um2",
       "description": "Metal-insulator-metal capacitor between metal 5 and top metal 1, 1.5 fF per square micron.",
       "supply": "core",
@@ -683,6 +684,7 @@
     {
       "id": "sg13_hv_svaricap",
       "kind": "capacitor",
+      "capacitance": {"areaFfPerUm2":4.504,"perimFfPerUm":-0.2572,"fixedFf":2.884,"tuning":{"vMin":-3.3,"vMax":3.3,"ratioAtVMin":0.5483,"ratioAtVMax":1.232},"celsius":27,"measured":"ngspice 47 AC at 1 MHz of the IHP SG13G2 0.4.0-2 models at 27 °C, other pins on ground; C within 2.2 % at W/L 3.74/0.3, 3.74/0.6, 9.74/0.8, 3.74/0.8, 9.74/0.6 µm (5.826, 10.81, 31.86, 14.14, 24.27 fF); bias-dependent: 55 % at -3.3 V, 56 % at -1.65 V, 121 % at 1.65 V, 123 % at 3.3 V of C at 0 V"},
       "op": { "values": { "v": "v_g1 - v_g2" } },
       "label": "MOS varactor, 3.3 V (differential)",
       "description": "Accumulation-mode MOS varactor with two gates (G1, G2) over a shared N-well (W, the tuning terminal) in the substrate (BN). The capacitance between each gate and the well falls as the well rises above the gates; for an LC VCO put G1 and G2 on the tank and the tuning voltage on W.",
@@ -742,6 +744,7 @@
         }
       },
       "spice": "X{name} {pin.g1} {pin.w} {pin.g2} {pin.bn} sg13_hv_svaricap w={w}u l={l}u Nx={nx} m={m}",
+      "multiplierCopies": true,
       "ratings": {
         "vMax": 3.6
       },
@@ -749,6 +752,145 @@
         "moshv"
       ],
       "display": "{w}x{l} Nx={nx}"
+    },
+    {
+      "id": "inductor2",
+      "kind": "inductor",
+      "label": "Spiral inductor (inductor2)",
+      "description": "Symmetric octagonal spiral inductor on TopMetal2, its turns crossing on TopMetal1, ports LA and LB side by side; the substrate under it is its third terminal. Simulated with the RF extraction of the drawn coil (inductance, skin-effect resistance, turn and substrate capacitance).",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "la",
+          "role": "plus"
+        },
+        {
+          "name": "lb",
+          "role": "minus"
+        },
+        {
+          "name": "sub",
+          "role": "substrate"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 4,
+          "min": 2,
+          "max": 30,
+          "step": 0.01
+        },
+        "s": {
+          "label": "Spacing",
+          "unit": "um",
+          "default": 2.1,
+          "min": 2.1,
+          "max": 20,
+          "step": 0.01
+        },
+        "d": {
+          "label": "Inner diameter",
+          "unit": "um",
+          "default": 80,
+          "min": 15,
+          "max": 500,
+          "step": 0.01
+        },
+        "nr": {
+          "label": "Turns",
+          "unit": "",
+          "default": 2,
+          "min": 1,
+          "max": 8,
+          "step": 1,
+          "integer": true
+        }
+      },
+      "spice": "X{name} {pin.la} {pin.lb} {pin.sub} {spiral}",
+      "lvs": "X{name} {pin.la} {pin.lb} {pin.sub} inductor w={w}u s={s}u d={d}u nr_r={nr}",
+      "ratings": {
+        "vMax": 3.6
+      },
+      "display": "{nr}T d={d}",
+      "op": {
+        "values": {
+          "v": "v_la - v_lb"
+        }
+      }
+    },
+    {
+      "id": "inductor3",
+      "kind": "inductor",
+      "label": "Centre-tapped spiral inductor (inductor3)",
+      "description": "Symmetric octagonal spiral inductor on TopMetal2 with a centre tap: ports LA and LB leave the innermost turn on TopMetal1, under the outer turns, and the centre tap LC leaves the outermost turn on TopMetal2, all three side by side; the substrate under it is its fourth terminal. An even number of turns. Simulated with the RF extraction of the drawn coil (inductance, skin-effect resistance, turn and substrate capacitance).",
+      "supply": "core",
+      "pins": [
+        {
+          "name": "la",
+          "role": "plus"
+        },
+        {
+          "name": "lb",
+          "role": "minus"
+        },
+        {
+          "name": "lc",
+          "role": "centretap"
+        },
+        {
+          "name": "sub",
+          "role": "substrate"
+        }
+      ],
+      "params": {
+        "w": {
+          "label": "Width",
+          "unit": "um",
+          "default": 4,
+          "min": 2,
+          "max": 30,
+          "step": 0.01
+        },
+        "s": {
+          "label": "Spacing",
+          "unit": "um",
+          "default": 2.1,
+          "min": 2.1,
+          "max": 20,
+          "step": 0.01
+        },
+        "d": {
+          "label": "Inner diameter",
+          "unit": "um",
+          "default": 80,
+          "min": 15,
+          "max": 500,
+          "step": 0.01
+        },
+        "nr": {
+          "label": "Turns",
+          "unit": "",
+          "default": 2,
+          "min": 2,
+          "max": 8,
+          "step": 2,
+          "integer": true,
+          "choices": [2, 4, 6, 8]
+        }
+      },
+      "spice": "X{name} {pin.la} {pin.lb} {pin.lc} {pin.sub} {spiral}",
+      "lvs": "X{name} {pin.la} {pin.lc} {pin.lb} {pin.sub} inductor3 w={w}u s={s}u d={d}u nr_r={nr}",
+      "ratings": {
+        "vMax": 3.6
+      },
+      "display": "{nr}T d={d} CT",
+      "op": {
+        "values": {
+          "v": "v_la - v_lb"
+        }
+      }
     },
     {
       "id": "dantenna",
@@ -1148,6 +1290,7 @@
         }
       },
       "spice": "X{name} {pin.c} {pin.b} {pin.e} {pin.s} npn13G2 Nx={nx} m={m}",
+      "multiplierCopies": true,
       "lvs": "X{name} {pin.c} {pin.b} {pin.e} {pin.s} npn13G2 Nx={nx} le=0.9u we=0.07u m={m}",
       "ratings": {
         "vMax": 1.6
@@ -1158,6 +1301,7 @@
       "display": "Nx={nx}",
       "op": {
         "element": "q.{x}.qnpn13g2",
+        "perCopy": ["ic", "ib", "gm"],
         "values": {
           "ic": "abs(ic)",
           "ib": "abs(ib)",
@@ -1222,6 +1366,7 @@
         }
       },
       "spice": "X{name} {pin.c} {pin.b} {pin.e} {pin.s} npn13G2l Nx={nx} le={le}u m={m}",
+      "multiplierCopies": true,
       "lvs": "X{name} {pin.c} {pin.b} {pin.e} {pin.s} npn13G2l Nx={nx} le={le}u we=0.07u m={m}",
       "ratings": {
         "vMax": 1.6
@@ -1232,6 +1377,7 @@
       "display": "Nx={nx}",
       "op": {
         "element": "q.{x}.qnpn13g2l",
+        "perCopy": ["ic", "ib", "gm"],
         "values": {
           "ic": "abs(ic)",
           "ib": "abs(ib)",
@@ -1296,6 +1442,7 @@
         }
       },
       "spice": "X{name} {pin.c} {pin.b} {pin.e} {pin.s} npn13G2v Nx={nx} le={le}u m={m}",
+      "multiplierCopies": true,
       "lvs": "X{name} {pin.c} {pin.b} {pin.e} {pin.s} npn13g2v Nx={nx} le={le}u we=0.12u m={m}",
       "ratings": {
         "vMax": 2.4
@@ -1306,6 +1453,7 @@
       "display": "Nx={nx}",
       "op": {
         "element": "q.{x}.qnpn13g2v",
+        "perCopy": ["ic", "ib", "gm"],
         "values": {
           "ic": "abs(ic)",
           "ib": "abs(ib)",
@@ -2107,6 +2255,21 @@
           25
         ]
       },
+      "IND": {
+        "name": "IND",
+        "gds": [
+          27,
+          0
+        ],
+        "pin": [
+          27,
+          2
+        ],
+        "label": [
+          27,
+          25
+        ]
+      },
       "BOUNDARY": {
         "name": "prBoundary",
         "gds": [
@@ -2146,7 +2309,7 @@
         "MET5": 210,
         "TOPVIA1": 420,
         "TOPMETAL1": 1640,
-        "TOPVIA2": 900,
+        "TOPVIA2": 1060,
         "TOPMETAL2": 2000
       },
       "cut": {
@@ -2392,6 +2555,20 @@
         "uncompared": { "lvs-netgen": "the foundry's Magic extraction writes it as a Verilog-A device (an N line), which Netgen 1.5 skips (\"Ignoring line starting with token\"), so the deck sees no varactor to compare; KLayout LVS compares it, with its w, l and Nx." },
         "text": { "text": "SVaricap", "gds": [63, 0] },
         "layers": [{ "name": "nBuLay", "gds": [32, 0], "grow": -540, "around": "well" }, { "name": "ThickGateOx", "gds": [44, 0], "grow": 270, "around": "cell" }]
+      },
+      "inductor2": {
+        "signoff": true,
+        "spiral": { "topology": "symmetric", "markerMargin": 2000, "lead": 12000, "portReach": 1000, "ports": { "la": "LA", "lb": "LB" } },
+        "text": { "text": "inductor2", "gds": [63, 0] },
+        "markerExempt": { "drc-magic": { "rules": ["TM2.bR"], "why": "TM2.bR (TopMetal2 wider than 5 µm with a parallel run over 50 µm spaced 5 µm) is a recommended rule that IHP's KLayout deck checks outside the inductor marker only; Magic's IHP tech does not read the IND layer, so it flags the coil's own turns. Every other rule is checked inside the marker as usual." } },
+        "uncompared": { "lvs-netgen": "Magic's IHP tech has no inductor extraction (it does not read the IND layer, so the coil extracts as one wire joining LA and LB); the coil is left out of the layout Netgen compares and the device out of its schematic. KLayout LVS compares it, with its w, s, d and nr_r." }
+      },
+      "inductor3": {
+        "signoff": true,
+        "spiral": { "topology": "symmetric", "markerMargin": 2000, "lead": 12000, "portReach": 1000, "ports": { "la": "LA", "lb": "LB", "lc": "LC" }, "portsInside": true },
+        "text": { "text": "inductor3", "gds": [63, 0] },
+        "markerExempt": { "drc-magic": { "rules": ["TM2.bR"], "why": "TM2.bR (TopMetal2 wider than 5 µm with a parallel run over 50 µm spaced 5 µm) is a recommended rule that IHP's KLayout deck checks outside the inductor marker only; Magic's IHP tech does not read the IND layer, so it flags the coil's own turns. Every other rule is checked inside the marker as usual." } },
+        "uncompared": { "lvs-netgen": "Magic's IHP tech has no inductor extraction (it does not read the IND layer, so the coil extracts as one wire joining LA, LB and LC); the coil is left out of the layout Netgen compares and the device out of its schematic. KLayout LVS compares it, with its centre tap, w, s, d and nr_r." }
       },
       "cap_cmim": {
         "mim": { "bottom": "MET5", "top": "TOPMETAL1", "via": "TOPVIA1", "bottomEnclosure": 600, "viaEnclosure": 360, "clearance": 600, "minSide": 2000 },
@@ -3244,7 +3421,7 @@
         "sg13g2_xnor2_1",
         "sg13g2_xor2_1"
       ],
-      "pinAccessTableHash": "18d1f14fae0a476f4e60ab85781aa5538388386df5d85bcb3ed5fbc3def64a0d"
+      "pinAccessTableHash": "8970bcc19aaa5e48316ee0441650cc8db5b925fbfd20e6f7284598337fbee842"
     },
     "signoff": {
       "magic": {
@@ -3305,6 +3482,7 @@
           "pmos": "M",
           "resistor": "R",
           "capacitor": "C",
+          "inductor": "L",
           "diode": "D",
           "npn": "Q",
           "pnp": "Q"

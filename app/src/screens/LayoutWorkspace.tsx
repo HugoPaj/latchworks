@@ -12,7 +12,8 @@ import { VIA_LAYERS } from "../../../core/layout-edit.ts";
 import { clearHighlight, setActivePane, toggleSplitLayout } from "../model/crossprobe.ts";
 import { useCrossProbe } from "../model/use-crossprobe.ts";
 import { currentLayout, layoutActions, layoutPointer, liveAnalysis, ROUTE_MODES, useLayout, type LayoutTool, type SnapMode } from "../model/layout-store.ts";
-import { actions, useApp } from "../store.ts";
+import { actions, pdkOf, useApp } from "../store.ts";
+import { projectMacroLayouts } from "../model/macros.ts";
 import { Dropdown } from "../ui/Dropdown.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import { PanelBoundary } from "../ui/ErrorBoundary.tsx";
@@ -78,21 +79,30 @@ function ArrayDialog() {
   );
 }
 
-/** Picks another cell of the project to place in this layout as a sub-cell. */
+/** Picks another cell of the project, or one of its hardened macros, to place in this layout as a sub-cell. */
 function PlaceCellDialog() {
   const drag = useDialogDrag();
   const cellId = useApp((s) => s.cellId);
   const cells = useApp((s) => s.project?.cells ?? []);
+  const project = useApp((s) => s.project);
+  const pdk = useApp((s) => pdkOf(s.project, s.pdks));
   const have = useLayout((s) => s.layouts);
-  const others = cells.filter((c) => c.id !== cellId);
+  const macros = useMemo(() => (pdk ? Object.keys(projectMacroLayouts(project, pdk).cells).sort() : []), [project, pdk]);
+  // A cell named after a macro is the macro's schematic stand-in: it is placed as the macro.
+  const others = cells.filter((c) => c.id !== cellId && !macros.includes(c.name));
   return (
     <div className="si-dialog" style={drag.style} data-layout="place-dialog" onKeyDown={(e) => e.key === "Escape" && layoutActions.setPlaceOpen(false)}>
       <div className="si-group-head" {...drag.headProps}>Place a cell</div>
-      {others.length ? (
+      {others.length || macros.length ? (
         <div className="si-list">
           {others.map((c) => (
             <button key={c.id} className="ghost small" data-place-cell={c.name} onClick={() => layoutActions.placeCell(c.id)}>
               {c.name} <span className="muted">{have[c.id] ? "(its layout)" : "(generate from schematic)"}</span>
+            </button>
+          ))}
+          {macros.map((name) => (
+            <button key={`macro-${name}`} className="ghost small" data-place-macro={name} title={`Place the hardened macro ${name} with access to its pins outside its keep-out`} onClick={() => layoutActions.placeMacro(name)}>
+              {name} <span className="muted">(hardened macro)</span>
             </button>
           ))}
         </div>

@@ -643,7 +643,7 @@ function kindOfElement(element: string, circuit?: Circuit, pdk?: Pdk, path?: str
       try {
         const k = findDevice(pdk, (flat.inst as DeviceInstance).device).kind;
         if (k === "npn" || k === "pnp") return "bjt";
-        if (k === "capacitor") return "other";
+        if (k === "capacitor" || k === "inductor") return "other";
         return k;
       } catch {
         // fall through to the element letter

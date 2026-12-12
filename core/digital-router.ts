@@ -31,6 +31,7 @@ export {
   routedNetShapes,
   routerStack,
   fixedRouteGeometry,
+  fixedRoutePieces,
   type RouteGridKernelInput,
   type RouteGridKernelOutput,
   type RouterLayer,

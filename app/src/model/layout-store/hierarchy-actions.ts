@@ -2,7 +2,10 @@
 // returning up, and bringing placed cells up to date.
 // Composed into `layoutActions` in model/layout-store.ts; import them from there, never from this file.
 
-import { placementBeside, moveRef as moveRefCore, placeSubcell } from "../../../../core/layout-hierarchy.ts";
+import { placementBeside, moveRef as moveRefCore, placeMacro as placeMacroCore, placeSubcell, type MacroPlacement } from "../../../../core/layout-hierarchy.ts";
+import type { Circuit } from "../../../../core/netlist.ts";
+import { toCircuit } from "../../../../core/model/circuit.ts";
+import { projectMacroLayouts } from "../macros.ts";
 import { foundryCellView } from "../../../../core/gds-import.ts";
 import { actions, currentCell, derived, useApp } from "../../store.ts";
 import { get, set } from "./state.ts";
@@ -70,6 +73,38 @@ export const hierarchyActions = {
     if (ok) {
       set({ selectedRef: placed, selected: [], selectedInstance: null, placeOpen: false, zoomRequest: { n: get().zoomRequest.n + 1 } });
       actions.toast(`Placed ${child.name} as ${placed}. Its pins join the nets of the same name: route to them, then run LVS.`);
+    }
+  },
+
+  /**
+   * Places one of the project's hardened macros (its outline, keep-out and pins from the project's
+   * record) beside what is there, as one undo step, with a stub or strap from each pin to an access
+   * point outside its keep-out (`placeMacro`). Its pins take the nets of the schematic's block of it.
+   */
+  placeMacro(cellName: string) {
+    const d = derived();
+    const cell = currentCell();
+    if (!d || !cell) return;
+    const macro = projectMacroLayouts(useApp.getState().project, d.env.pdk).cells[cellName];
+    if (!macro) {
+      actions.toast(`${cellName} is not a macro of this project. Harden or import it first.`);
+      return;
+    }
+    let circuit: Circuit | null = null;
+    try {
+      circuit = toCircuit(cell, d.env).circuit;
+    } catch {
+      // A schematic that does not netlist yet: the pins keep their own names.
+    }
+    let placed: MacroPlacement | null = null;
+    const ok = applyEdit((l) => {
+      placed = placeMacroCore(l, macro, null, circuit);
+      return placed.layout;
+    });
+    const r = placed as MacroPlacement | null;
+    if (ok && r) {
+      set({ selectedRef: r.id, selected: [], selectedInstance: null, placeOpen: false, zoomRequest: { n: get().zoomRequest.n + 1 } });
+      actions.toast(`Placed ${cellName} as ${r.id}. Route its ${r.access.length} pin${r.access.length === 1 ? "" : "s"}, then run DRC and LVS.`);
     }
   },
 

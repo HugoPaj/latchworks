@@ -1126,16 +1126,21 @@ export function synthesizeTouchstoneSubckt(ts: TouchstoneData, subcktName: strin
     }
   }
 
+  // Below the data the fit is an extrapolation: at DC (the bias) it may conduct where the network does not.
+  if ((ts.freq[0] ?? 0) > 0) warnings.push(`The data start at ${ts.freq[0].toExponential(2)} Hz: below that, and at DC (bias currents), the model is an extrapolation and may conduct where the network does not. Add a 0 Hz point to the data (an EM job's model has one), or keep it out of bias paths.`);
   const lines: string[] = [];
   lines.push(`* ${name}: ${n}-port S-parameter model synthesized by Latchworks from Touchstone data`);
   lines.push(`* ${ts.freq.length} frequencies, ${(ts.freq[0] ?? 0).toExponential(3)} Hz .. ${(ts.freq[ts.freq.length - 1] ?? 0).toExponential(3)} Hz, z0 = ${z0.join(" ")} ohm`);
   lines.push(`* b_i = sum_j S_ij(s) a_j with real and complex-conjugate poles; passive = ${passive} (max ||S||_2 = ${maxSigma.toFixed(4)})`);
   for (const w of warnings) lines.push(`* WARNING: ${w}`);
+  // Its resistances are conductances (G elements): the realization's own resistors are not the
+  // network's loss, and as resistors every simulator would add their thermal noise to a noise run.
+  lines.push(`* Noiseless: the realization adds no noise of its own (a passive network's thermal noise is not modelled).`);
   lines.push(`.subckt ${name} ${portNames.join(" ")}`);
   for (let j = 0; j < n; j++) {
     // Sense current into port j and form u_j = V(p_j) + z0_j I_j (= 2 sqrt(z0) a_j).
     lines.push(`Vs${j + 1} p${j + 1} q${j + 1} 0`);
-    lines.push(`Ru${j + 1} q${j + 1} n${j + 1} ${sp(z0[j])}`);
+    lines.push(`GRu${j + 1} q${j + 1} n${j + 1} q${j + 1} n${j + 1} ${sp(1 / z0[j])}`);
     lines.push(`Bu${j + 1} u${j + 1} 0 V = V(p${j + 1}) + ${sp(z0[j])} * I(Vs${j + 1})`);
   }
   let worst = 0;
@@ -1159,7 +1164,7 @@ export function synthesizeTouchstoneSubckt(ts: TouchstoneData, subcktName: strin
         // Node x: C = 1/a farad, R = 1 ohm, driven by a current (r/a) u  ->  V(x) = r u / (s + a).
         const x = `x${tag}_${k}`;
         lines.push(`G${tag}_${k} 0 ${x} u${j + 1} 0 ${sp(r / a)}`);
-        lines.push(`R${tag}_${k} ${x} 0 1`);
+        lines.push(`GR${tag}_${k} ${x} 0 ${x} 0 1`);
         lines.push(`C${tag}_${k} ${x} 0 ${sp(1 / a)}`);
         terms.push(`V(${x})`);
       });
@@ -1173,11 +1178,11 @@ export function synthesizeTouchstoneSubckt(ts: TouchstoneData, subcktName: strin
         const x1 = `xc${tag}_${k}_a`;
         const x2 = `xc${tag}_${k}_b`;
         lines.push(`C${tag}_c${k}_1 ${x1} 0 ${sp(cVal)}`);
-        lines.push(`R${tag}_c${k}_1 ${x1} 0 ${sp(rVal)}`);
+        lines.push(`GR${tag}_c${k}_1 ${x1} 0 ${x1} 0 ${sp(1 / rVal)}`);
         lines.push(`G${tag}_c${k}_in 0 ${x1} u${j + 1} 0 ${sp(cVal)}`);
         lines.push(`G${tag}_c${k}_12 0 ${x1} ${x2} 0 ${sp(-cp.omega / wn)}`);
         lines.push(`C${tag}_c${k}_2 ${x2} 0 ${sp(cVal)}`);
-        lines.push(`R${tag}_c${k}_2 ${x2} 0 ${sp(rVal)}`);
+        lines.push(`GR${tag}_c${k}_2 ${x2} 0 ${x2} 0 ${sp(1 / rVal)}`);
         lines.push(`G${tag}_c${k}_21 0 ${x2} ${x1} 0 ${sp(cp.omega / wn)}`);
         if (cp.re !== 0) terms.push(`${sp(2 * cp.re)} * V(${x1})`);
         if (cp.im !== 0) terms.push(`${sp(-2 * cp.im)} * V(${x2})`);

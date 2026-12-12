@@ -17,6 +17,7 @@ import { afterChange, designChanged, runtime, scheduleSave } from "./persistence
 import { actions } from "../store.ts";
 import { pasteOffset, transformClip } from "../canvas/schematic-paste.ts";
 import { hierarchicalNetName, requestPlotSignal } from "../model/crossprobe.ts";
+import { withEvaluatedLiterals } from "../../../core/model/expr-literals.ts";
 
 /** The traces to show on opening `cellId`: what it (and its testbench) showed last (model/wave-view-store.ts). */
 function tracesFor(s: State, cellId: string): string[] {
@@ -29,7 +30,9 @@ export const editActions = {
   editProject(fn: (p: Project) => Project, merge?: string) {
     const s = get();
     if (!s.project) return;
-    const next = fn(s.project);
+    // A changed variable or expression updates the number stored beside each expression, so
+    // everything reading the stored sizes sees what the netlist simulates (core/model/expr-literals.ts).
+    const next = withEvaluatedLiterals(fn(s.project));
     if (next === s.project) return;
     const now = Date.now();
     const coalesce = merge && s.lastMerge?.key === merge && now - s.lastMerge.at < 1500;

@@ -31,12 +31,15 @@ import {
   refBoxOf,
   grow,
   inside,
+  isManhattan,
   overlaps,
   pointInPolygon,
+  sourceShapeId,
   subtract,
   touches,
   unionArea,
 } from "./layout-spatial.ts";
+import { boxOutline, deepInside, outlineDistance, outlineNotchGaps, outlineWidthGaps, type OutlineGap } from "./layout-drc-poly.ts";
 
 export interface DrcViolation {
   id: string;
@@ -109,6 +112,31 @@ export function runDrc(layout: LayoutCell, rules: DrcRules = layout.rules, opts:
   const push = (v: Omit<DrcViolation, "id">) => {
     if (out.length < limit) out.push({ id: `drc${++n}`, ...v });
   };
+  // A slanted polygon (a 45° wire, an octagonal coil) is seen here as the slabs inscribed in it,
+  // ids "<id>~k": narrower than the wire and stepping along its slanted edges. Its width and its
+  // own notches are measured on its outline instead, and its spacing to other shapes between
+  // the outlines (`core/layout-drc-poly.ts`).
+  const outlines = new Map<string, LayoutRect>();
+  for (const s of flat.shapes) if (s.points && s.points.length >= 3 && !isManhattan(s.points) && s.layer !== "BOUNDARY" && s.role !== "keepout") outlines.set(s.id, s);
+  const sourceOf = (s: LayoutRect) => (s.id.includes("~") ? sourceShapeId(s.id) : s.id);
+  const slanted = (s: LayoutRect) => outlines.size > 0 && s.id.includes("~") && outlines.has(sourceShapeId(s.id));
+  const outlineOf = (s: LayoutRect) => (slanted(s) ? outlines.get(sourceShapeId(s.id))!.points! : boxOutline(s));
+  const gapBoxOf = (g: OutlineGap): Box => ({ x1: Math.floor(Math.min(g.p[0], g.q[0])), y1: Math.floor(Math.min(g.p[1], g.q[1])), x2: Math.ceil(Math.max(g.p[0], g.q[0])), y2: Math.ceil(Math.max(g.p[1], g.q[1])) });
+  /**
+   * A point lies deep inside another shape of the layer (not a piece of `src`): the edge it is on
+   * is not an edge of the merged metal there (a via landing's corner inside the wire it ends).
+   */
+  const buried = (layer: LayerName, x: number, y: number, src: string[]) =>
+    idx(layer)
+      .query({ x1: x - 1, y1: y - 1, x2: x + 1, y2: y + 1 })
+      .some((o) => !src.includes(sourceOf(o)) && (slanted(o) ? deepInside(x, y, outlines.get(sourceOf(o))!.points!) : o.x1 < x - 0.5 && o.x2 > x + 0.5 && o.y1 < y - 0.5 && o.y2 > y + 0.5));
+  /** Another shape of the layer (not a piece of `src`) holds the middle of the gap: the merged metal is not narrow, or the gap is filled, there. */
+  const gapFilled = (layer: LayerName, g: OutlineGap, src: string[]) => {
+    const mx = (g.p[0] + g.q[0]) / 2, my = (g.p[1] + g.q[1]) / 2;
+    return idx(layer)
+      .query({ x1: mx - 1, y1: my - 1, x2: mx + 1, y2: my + 1 })
+      .some((o) => !src.includes(sourceOf(o)) && o.x1 < mx && o.x2 > mx && o.y1 < my && o.y2 > my);
+  };
 
   // off-grid check
   const grid = rules.grid && rules.grid > 0 ? rules.grid : 5;
@@ -162,7 +190,7 @@ export function runDrc(layout: LayoutCell, rules: DrcRules = layout.rules, opts:
   for (const [layer, min] of Object.entries(rules.minWidth) as [LayerName, number][]) {
     if (cutSizeLayers.has(layer)) continue;
     for (const s of byLayer.get(layer) ?? []) {
-      if (!inRegion(s) || isPin(s)) continue;
+      if (!inRegion(s) || isPin(s) || slanted(s)) continue;
       const w = Math.min(s.x2 - s.x1, s.y2 - s.y1);
       if (w >= min) continue;
       // a narrow sliver fully inside wider same-layer shapes is not a violation
@@ -181,6 +209,24 @@ export function runDrc(layout: LayoutCell, rules: DrcRules = layout.rules, opts:
         message: `${LAYER[layer].label} is ${um(w)} wide; the minimum is ${um(min)}.`,
         fix: `Widen this ${LAYER[layer].label.toLowerCase()} shape to at least ${um(min)}.`,
       });
+    }
+    // A slanted polygon: its width across its inside, perpendicular to a 45° edge.
+    for (const o of outlines.values()) {
+      if (o.layer !== layer || !inRegion(o)) continue;
+      for (const g of outlineWidthGaps(o.points!, min)) {
+        if (g.d >= min - 0.5 || gapFilled(layer, g, [o.id])) continue;
+        const w = Math.round(g.d);
+        push({
+          rule: "width",
+          layer,
+          bbox: gapBoxOf(g),
+          value: w,
+          required: min,
+          shapes: [o.id],
+          message: `${LAYER[layer].label} is ${um(w)} wide here (measured across the slanted wire); the minimum is ${um(min)}.`,
+          fix: `Widen this ${LAYER[layer].label.toLowerCase()} wire to at least ${um(min)} across.`,
+        });
+      }
     }
   }
 
@@ -223,14 +269,53 @@ export function runDrc(layout: LayoutCell, rules: DrcRules = layout.rules, opts:
       } else {
         for (const s of list) isl.set(s, island.make());
         for (const a of list) for (const b of ix.query(a)) if (a !== b && touches(a, b)) island.union(isl.get(a)!, isl.get(b)!);
+        // The slabs of one slanted polygon are one piece of metal, touching or not.
+        const first = new Map<string, number>();
+        for (const s of list) {
+          if (!slanted(s)) continue;
+          const src = sourceOf(s), at = first.get(src);
+          if (at === undefined) first.set(src, isl.get(s)!);
+          else island.union(at, isl.get(s)!);
+        }
       }
     }
     const queryDist = layer === "NWELL" ? Math.max(min, extraWellReach) : min;
+    // A slab lies inside its polygon by up to a slab's height: look that much further from one.
+    const slabReach = Math.max(2 * rules.lambda, rules.minWidth[layer] ?? 0);
+    const outlinePairs = new Set<string>();
     for (const a of list) {
       if (!inRegion(a)) continue;
       const islA = !cutLayers.has(layer) ? (layer === "NWELL" ? wuf.find(isl.get(a)!) : island.find(isl.get(a)!)) : -1;
-      for (const b of ix.query(grow(a, queryDist))) {
+      for (const b of ix.query(grow(a, queryDist + (slanted(a) ? slabReach : 0)))) {
         if (a === b) continue;
+        if (slanted(a) || slanted(b)) {
+          // Measured between the drawn outlines, once per pair of shapes; a polygon's notches
+          // with itself are checked on its outline below.
+          const sa = sourceOf(a), sb = sourceOf(b);
+          if (sa === sb) continue;
+          const pairKey = sa < sb ? `${sa}|${sb}` : `${sb}|${sa}`;
+          if (outlinePairs.has(pairKey)) continue;
+          outlinePairs.add(pairKey);
+          if (isPin(a) || isPin(b)) continue;
+          const g = outlineDistance(outlineOf(a), outlineOf(b));
+          if (g.d <= 0 || g.d >= min - 0.5 || gapFilled(layer, g, [sa, sb]) || buried(layer, g.p[0], g.p[1], [sa]) || buried(layer, g.q[0], g.q[1], [sb])) continue;
+          const islB = cutLayers.has(layer) ? -2 : layer === "NWELL" ? wuf.find(isl.get(b)!) : island.find(isl.get(b)!);
+          const sameIsland = !cutLayers.has(layer) && islA === islB;
+          const sameNet = !cutLayers.has(layer) && ((a.net !== undefined && a.net === b.net) || sameIsland);
+          const d = Math.round(g.d);
+          const nets = a.net !== undefined && b.net !== undefined && a.net !== b.net ? ` (nets ${a.net} and ${b.net})` : "";
+          push({
+            rule: sameIsland ? "notch" : "spacing",
+            layer,
+            bbox: gapBoxOf(g),
+            value: d,
+            required: min,
+            shapes: [sa, sb],
+            message: sameIsland ? `${LAYER[layer].label} shapes on net ${a.net ?? b.net ?? "?"} have a ${um(d)} notch/gap; the minimum is ${um(min)}.` : `${LAYER[layer].label} shapes${sameNet ? ` on net ${a.net}` : ""} are ${um(d)} apart${nets}; the minimum is ${um(min)}.`,
+            fix: sameIsland ? `Widen the gap to at least ${um(min)}, or fill the notch between them.` : `Move them apart by ${um(Math.ceil(min - g.d))} more${sameNet ? ", or join them with an overlap" : ", or merge them if they are the same net"}.`,
+          });
+          continue;
+        }
         // A foundry pin is checked only against our shapes of another net that stay out of its
         // cell's keep-out (the keep-out check reports the ones inside it).
         if (isPin(a) || isPin(b)) {
@@ -313,6 +398,26 @@ export function runDrc(layout: LayoutCell, rules: DrcRules = layout.rules, opts:
           message: `${LAYER[layer].label} shapes are ${um(Math.round(d))} apart${nets}${extraNote}; the minimum is ${um(req)}.`,
           fix: `Move them apart by ${um(Math.ceil(req - d))} more${cutLayers.has(layer) ? "" : ", or merge them if they are the same net"}.`,
         });
+      }
+    }
+    // A slanted polygon's notches with itself: gaps outside it between two of its own edges.
+    if (!cutLayers.has(layer)) {
+      for (const o of outlines.values()) {
+        if (o.layer !== layer || !inRegion(o)) continue;
+        for (const g of outlineNotchGaps(o.points!, min)) {
+          if (g.d >= min - 0.5 || gapFilled(layer, g, [o.id])) continue;
+          const d = Math.round(g.d);
+          push({
+            rule: "notch",
+            layer,
+            bbox: gapBoxOf(g),
+            value: d,
+            required: min,
+            shapes: [o.id],
+            message: `${LAYER[layer].label} shape on net ${o.net ?? "?"} has a ${um(d)} notch/gap; the minimum is ${um(min)}.`,
+            fix: `Widen the gap to at least ${um(min)}, or fill the notch.`,
+          });
+        }
       }
     }
   }

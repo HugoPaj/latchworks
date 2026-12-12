@@ -19,8 +19,9 @@ import type { Pdk } from "./pdk.ts";
 import { LAYER, clearanceOf, deriveRules, newShapeId, type Box, type DrcRules, type EnclosureRule, type LayerName, type LayoutCell, type LayoutPin, type LayoutRect } from "./layout-types.ts";
 import { bboxOf, boxOfPoints, decomposeRectilinear, grow, isManhattan } from "./layout-spatial.ts";
 import { pushViaStack } from "./layout-via-stack.ts";
-import { OCT_NORMALS, octCorner, octOutline, pathLength, type OctOutlineOptions, type OctPoint } from "./layout-octo.ts";
-import { C0, EPS0, MU0, lateralCapPerM, layerSheetRes, layerSubstrateCap, rfMetalsTopDown, shuntAdmittance, skinFactor, stackLayer, stackupOf, substrateConductivity, substrateUnder, type SubstrateShunt } from "./rf-stackup.ts";
+import { extractRfParasitics, rfNetworkImpedance, type RfNetwork } from "./pex-rf.ts";
+import { OCT_NORMALS, octCorner, octOutline, octShift, pathLength, type OctOutlineOptions, type OctPoint } from "./layout-octo.ts";
+import { C0, EPS0, MU0, lateralCapPerM, layerCutRes, layerSheetRes, layerSubstrateCap, rfMetalsTopDown, shuntAdmittance, skinFactor, stackLayer, stackupOf, substrateConductivity, substrateUnder, type SubstrateShunt } from "./rf-stackup.ts";
 
 // ---------- shared drawing ----------
 
@@ -226,6 +227,17 @@ interface CoilGeometry {
   overlap: number;
   /** A patterned ground shield under the coil: its layer and the fraction of the area it covers. */
   shield?: { layer: LayerName; fill: number };
+  /** The cuts of the via stacks in series from p to n (Ω), at every frequency. */
+  rVia?: number;
+}
+
+/** One via stack's resistance as the generator draws it at width `w`: each cut layer's cuts in parallel, the layers in series. */
+function viaStackRes(pdk: Pdk, c: Ctx, from: LayerName, to: LayerName, w: number): number {
+  const tmp: LayoutRect[] = [];
+  pushViaStack(tmp, 0, 0, from, to, "x", c.rules, c.g, { width: w, height: w });
+  const cuts = new Map<LayerName, number>();
+  for (const s of tmp) if (LAYER[s.layer].kind === "cut") cuts.set(s.layer, (cuts.get(s.layer) ?? 0) + 1);
+  return [...cuts].reduce((r, [l, n]) => r + layerCutRes(pdk, l) / n, 0);
 }
 
 /**
@@ -233,10 +245,10 @@ interface CoilGeometry {
  * capacitance, and at the driven port half of the coil's shunt to ground (oxide in series with the
  * silicon, and the shield capacitance).
  */
-function coilImpedance(f: number, L: number, rDcTop: number, rDcUnder: number, skin: (f: number) => [number, number], cPar: number, shunt: SubstrateShunt, cShield: number): { re: number; im: number } {
+function coilImpedance(f: number, L: number, rDcTop: number, rDcUnder: number, skin: (f: number) => [number, number], cPar: number, shunt: SubstrateShunt, cShield: number, rVia = 0): { re: number; im: number } {
   const w = 2 * Math.PI * f;
   const [kt, ku] = skin(f);
-  const zs = { re: rDcTop * kt + rDcUnder * ku, im: w * L };
+  const zs = { re: rDcTop * kt + rDcUnder * ku + rVia, im: w * L };
   const m = zs.re * zs.re + zs.im * zs.im;
   const ysh = shuntAdmittance({ cOx: shunt.cOx / 2, cSub: shunt.cSub / 2, gSub: shunt.gSub / 2 }, w);
   const y = { re: zs.re / m + ysh.re, im: -zs.im / m + w * cPar + ysh.im + (w * cShield) / 2 };
@@ -272,7 +284,8 @@ function coilEstimate(pdk: Pdk, o: CoilGeometry): InductorEstimate {
   const cOv = (EPS0 * st.oxideEr * (o.overlap * 1e-12)) / (dz * 1e-6);
   const cPar = cLat / (N * N) + (cOv * (4 * N * N - 1)) / (12 * N * N);
   const f = o.fGhz * 1e9;
-  const z = (fh: number) => coilImpedance(fh, L, rTop, rUnder, skin, cPar, shunt, cShield);
+  const rVia = o.rVia ?? 0;
+  const z = (fh: number) => coilImpedance(fh, L, rTop, rUnder, skin, cPar, shunt, cShield, rVia);
   const zf = z(f);
   // Self-resonance: where Im Z turns negative, bracketed on a log grid and bisected.
   const cAll = cPar + shunt.cOx / 2 + cShield / 2;
@@ -298,7 +311,7 @@ function coilEstimate(pdk: Pdk, o: CoilGeometry): InductorEstimate {
   }
   return {
     lNh: fmt(L * 1e9, 3),
-    rDcOhm: fmt(rTop + rUnder, 3),
+    rDcOhm: fmt(rTop + rUnder + rVia, 3),
     qEst: fmt(zf.re > 0 ? zf.im / zf.re : 0, 2),
     qPeak: fmt(qPeak, 2),
     qPeakGhz: fmt(qPeakF / 1e9, 2),
@@ -329,13 +342,35 @@ interface Winding {
 }
 
 /**
+ * The apothem to draw an octagon's 45° sides at, for wires `w` wide whose neighbours lie `p` apart
+ * (whole multiples of `p` from `anchor`). A 45° side's line and each edge of the wire along it are
+ * rounded to the grid (`octOutline`), which can take a few nm off the space `p − w` between the 45°
+ * edges of neighbouring turns: under a rule of exactly that space, a DRC finding. The lines of the
+ * 45° sides step by the least grid multiple that keeps the whole space instead.
+ */
+function diagonalApothem(p: number, w: number, g: number, anchor: number): (a: number) => number {
+  const hl = Math.floor(w / 2 / g) * g;
+  const edges = Math.abs(octShift(1, 1, hl, g)) + Math.abs(octShift(1, 1, -(w - hl), g));
+  const step = Math.ceil((edges + (p - w) * Math.SQRT2) / g - 1e-9) * g;
+  const c0 = snapTo(anchor * Math.SQRT2, g);
+  return (a) => (c0 + Math.ceil(((a - anchor) * step) / p / g - 1e-9) * g) / Math.SQRT2;
+}
+
+/** `octCorner` with the 45° sides drawn at `diag` of their apothem. */
+function octCornerD(kPrev: number, aPrev: number, k: number, a: number, g: number, diag: (a: number) => number): OctPoint {
+  const d = (side: number, ap: number) => (((side % 8) + 8) % 8) % 2 ? diag(ap) : ap;
+  return octCorner(kPrev, d(kPrev, aPrev), k, d(k, a), 0, 0, g);
+}
+
+/**
  * An octagonal spiral of K sides (K/8 turns, K even) shrinking by `pitch` per turn, centred on
  * the origin, starting on the bottom side (going counter-clockwise) with a lead `lead` nm down
  * to its outer port, and ending on side K with an underpass straight out to its inner port.
+ * `diag` places the 45° sides (`diagonalApothem`; by default for neighbours `pitch` apart).
  */
-function winding(K: number, aIn: number, pitch: number, w: number, lead: number, g: number): Winding {
+function winding(K: number, aIn: number, pitch: number, w: number, lead: number, g: number, diag = diagonalApothem(pitch, w, g, aIn), nextOut = { left: aIn + (9 * pitch) / 8, right: aIn + (7 * pitch) / 8 }, space = pitch - w): Winding {
   const A = (i: number) => aIn + (pitch * (K - i)) / 8;
-  const corner = (i: number) => octCorner(i - 1, A(i - 1), i, A(i), 0, 0, g);
+  const corner = (i: number) => octCornerD(i - 1, A(i - 1), i, A(i), g, diag);
   const c0 = snapTo(A(0), g);
   const x8 = corner(8)[0];
   const xs = snapTo(x8 + pitch + w / 2, g);
@@ -346,11 +381,17 @@ function winding(K: number, aIn: number, pitch: number, w: number, lead: number,
   const VK = V[V.length - 1];
   const half = snapTo(0.414 * A(K), g);
   let inner: OctPoint;
-  if (kEnd === 0) inner = [snapTo(xs + 1.5 * pitch + w / 2, g), -cK];
+  // Whole turns: the underpass leaves the last (bottom) side 1.5 pitches right of the outer lead, but
+  // never before that side starts (many turns: the lead lies far out) nor within `space` of the
+  // next conductor out's lower-left 45° side (−(x + y) on its centre line is √2 · its diagonal).
+  if (kEnd === 0) inner = [Math.ceil(Math.max(xs + 1.5 * pitch + w / 2, VK[0] + w, cK + w - Math.SQRT2 * (diag(nextOut.left) - space - w / 2)) / g) * g, -cK];
   else if (kEnd === 4) inner = [VK[0] - half, cK];
   else if (kEnd === 2) inner = [cK, VK[1] + half];
   else inner = [-cK, VK[1] - half];
-  if (kEnd === 0 && inner[0] > 0.4 * A(K)) throw new Error(`The inner diameter is too small for ${K / 8} turns of this width: the underpass would not fit inside the last turn. Make the inner diameter at least ${Math.ceil(((2 * (inner[0] / 0.4 - w / 2)) / 1000) * 1.05)} µm, or narrow the wire.`);
+  // Its via (w square) must keep `space` to the next conductor out on the right too, whose 45° side
+  // turns up past the via (x − y on that side's centre line is √2 · its diagonal).
+  const crowded = kEnd === 0 && diag(nextOut.right) * Math.SQRT2 - (inner[0] + cK + w) < Math.SQRT2 * (space + w / 2);
+  if (kEnd === 0 && (inner[0] > 0.4 * A(K) || crowded)) throw new Error(`The inner diameter is too small for ${K / 8} turns of this width: the underpass would not fit inside the last turn. Make the inner diameter at least ${Math.ceil(((2 * (inner[0] / 0.4 - w / 2)) / 1000) * 1.05)} µm, or narrow the wire.`);
   const [nx, ny] = OCT_NORMALS[kEnd];
   const out = c0 - cK + lead;
   const innerPort: OctPoint = [inner[0] + nx * out, inner[1] + ny * out];
@@ -389,6 +430,19 @@ export interface SpiralInductorOptions {
   spacingUm?: number;
   /** "single": two ports p, n (default); "symmetric": differential p, n with a centre tap ct. */
   topology?: "single" | "symmetric";
+  /** Symmetric: draw the centre tap (default true); without it the coil has the two ports p and n only. */
+  centreTap?: boolean;
+  /**
+   * Symmetric: the ports leave the innermost turn and run out under the outer turns on the metal
+   * the turns cross on, and the centre tap (with an even number of turns, on the ports' side)
+   * leaves the outermost turn on the top metal; two metals only. IHP's three-port inductor is
+   * drawn so (its decks look for the ports on the crossing metal and the tap on the winding).
+   * Default false: the ports leave the outermost turn on the top metal, the tap the innermost one
+   * on the third metal down.
+   */
+  portsInside?: boolean;
+  /** How far the leads run out past the coil to their ports, µm (default two turn pitches; never less). */
+  leadUm?: number;
   /** A patterned ground shield under the coil (default false), on `pgsLayer` (default the lowest metal). */
   pgs?: boolean;
   pgsLayer?: LayerName;
@@ -415,7 +469,8 @@ export interface SpiralInductorResult {
  */
 export function spiralInductorCell(pdk: Pdk, opts: SpiralInductorOptions = {}): SpiralInductorResult {
   const topology = opts.topology ?? "single";
-  const m = metals(pdk, topology === "symmetric" ? 3 : 2, "A spiral inductor");
+  const inside = topology === "symmetric" && !!opts.portsInside;
+  const m = metals(pdk, topology === "symmetric" && opts.centreTap !== false && !inside ? 3 : 2, "A spiral inductor");
   const [T, U, V] = m;
   const c = ctxOf(pdk);
   const { g, rules } = c;
@@ -425,9 +480,9 @@ export function spiralInductorCell(pdk: Pdk, opts: SpiralInductorOptions = {}): 
   const nets = { p: opts.nets?.p || "p", n: opts.nets?.n || "n", ct: opts.nets?.ct || "ct", gnd: opts.nets?.gnd || "gnd" };
   const din = Math.max(0, Math.round(((opts.innerDiameterUm ?? (topology === "symmetric" ? 120 : 80)) * 1000) / (2 * g)) * 2 * g);
   const aIn = snapTo(din / 2 + w / 2, g);
-  const lead = Math.ceil((2 * pitch) / g) * g;
+  const lead = Math.ceil(Math.max(2 * pitch, (opts.leadUm ?? 0) * 1000) / g) * g;
   const fGhz = opts.freqGhz ?? 5;
-  let turns: number, lenTop = 0, lenUnder = 0, aOut: number, overlap = 0;
+  let turns: number, lenTop = 0, lenUnder = 0, aOut: number, overlap = 0, stacks = 0;
 
   if (topology === "single") {
     const K = Math.max(8, Math.min(80, Math.round((opts.turns ?? 3) * 4) * 2));
@@ -437,24 +492,36 @@ export function spiralInductorCell(pdk: Pdk, opts: SpiralInductorOptions = {}): 
     const r = drawWinding(c, wd, T, U, w, nets.p, [nets.p, nets.n]);
     lenTop = r.lenTop;
     lenUnder = r.lenUnder;
+    stacks = 2;
     aOut = wd.aOut;
     overlap = ((wd.aOut - wd.aIn) / 1000 + w / 1000) * (w / 1000);
   } else {
     const N = Math.max(1, Math.min(10, Math.round(opts.turns ?? 3)));
     turns = N;
     if (opts.turns !== undefined && N !== opts.turns) c.notes.push(`A symmetric inductor has whole turns: drawn with ${N}.`);
-    const A = (k: number) => aIn + (N - 1 - k) * pitch;
+    // Ring k: the ports' ring first (the outermost, or with `portsInside` the innermost).
+    const A = (k: number) => aIn + (inside ? k : N - 1 - k) * pitch;
     const C = (k: number) => snapTo(A(k), g);
-    const cross = Math.ceil((1.5 * pitch) / g) * g, hp = pitch / 2, gp = pitch;
-    if (0.414 * A(N - 1) < cross + w) throw new Error(`The inner diameter is too small for the crossings of a symmetric coil of this width: make it at least ${Math.ceil((2 * ((cross + w) / 0.414 - w / 2)) / 1000 + 1)} µm, or narrow the wire.`);
-    const cor = (k: number, a: number, b: number) => octCorner(a, A(k), b, A(k), 0, 0, g);
+    // Towards the next ring: +1 outwards (ports inside), −1 inwards.
+    const dn = inside ? 1 : -1;
+    // The leads leave a pitch either side of the middle; one turn has no crossing to clear, so its
+    // leads are the spacing apart, as the foundry draws a one-turn coil (and its decks measure s there).
+    // Leads run out from the innermost turn beside the crossings on the ports' side (from three turns).
+    const cross = Math.ceil((1.5 * pitch) / g) * g, hp = pitch / 2;
+    const gp = N === 1 ? Math.ceil((w + s0) / 2 / g) * g : inside && N >= 3 ? Math.ceil((cross + w + s0) / g) * g : pitch;
+    const aMin = Math.min(A(0), A(N - 1));
+    if (N > 1 && 0.414 * aMin < cross + w) throw new Error(`The inner diameter is too small for the crossings of a symmetric coil of this width: make it at least ${Math.ceil((2 * ((cross + w) / 0.414 - w / 2)) / 1000 + 1)} µm, or narrow the wire.`);
+    if (inside && 0.414 * A(0) < gp + w) throw new Error(`The inner diameter is too small for the ports to leave the innermost turn of a symmetric coil of this width: make it at least ${Math.ceil((2 * ((gp + w) / 0.414 - w / 2)) / 1000 + 1)} µm, or narrow the wire.`);
+    const diag = diagonalApothem(pitch, w, g, aIn);
+    const cor = (k: number, a: number, b: number) => octCornerD(a, A(k), b, A(k), g, diag);
     const left = (k: number): OctPoint[] => [cor(k, 0, 7), cor(k, 7, 6), cor(k, 6, 5), cor(k, 5, 4)];
     const right = (k: number): OctPoint[] => [cor(k, 0, 1), cor(k, 1, 2), cor(k, 2, 3), cor(k, 3, 4)];
-    const yPort = -C(0) - lead;
-    // p: one continuous top-metal path, crossing at every ring on top metal.
-    const pp: OctPoint[] = [[-gp, yPort], [-gp, -C(0)]];
+    const yPort = -C(inside ? N - 1 : 0) - lead;
+    // p: one continuous top-metal path, crossing at every ring on top metal (with the ports inside,
+    // from the innermost turn; its lead runs out under the outer turns).
+    const pp: OctPoint[] = inside ? [[-gp, -C(0)]] : [[-gp, yPort], [-gp, -C(0)]];
     // n: pieces between underpasses.
-    const nPieces: OctPoint[][] = [[[gp, yPort], [gp, -C(0)]]];
+    const nPieces: OctPoint[][] = [inside ? [[gp, -C(0)]] : [[gp, yPort], [gp, -C(0)]]];
     const unders: OctPoint[][] = [];
     for (let k = 0; k < N; k++) {
       const last = k === N - 1;
@@ -465,7 +532,7 @@ export function spiralInductorCell(pdk: Pdk, opts: SpiralInductorOptions = {}): 
         if (!last) {
           pp.push([-hp, C(k)], [hp, C(k + 1)]);
           cur.push([cross, C(k)]);
-          unders.push([[cross, C(k)], [cross, C(k) - hp], [-cross, C(k) - hp], [-cross, C(k + 1)]]);
+          unders.push([[cross, C(k)], [cross, C(k) + dn * hp], [-cross, C(k) + dn * hp], [-cross, C(k + 1)]]);
           nPieces.push([[-cross, C(k + 1)]]);
         } else {
           pp.push([w / 2, C(k)]);
@@ -477,7 +544,7 @@ export function spiralInductorCell(pdk: Pdk, opts: SpiralInductorOptions = {}): 
         if (!last) {
           pp.push([hp, -C(k)], [-hp, -C(k + 1)]);
           cur.push([-cross, -C(k)]);
-          unders.push([[-cross, -C(k)], [-cross, -C(k) + hp], [cross, -C(k) + hp], [cross, -C(k + 1)]]);
+          unders.push([[-cross, -C(k)], [-cross, -C(k) - dn * hp], [cross, -C(k) - dn * hp], [cross, -C(k + 1)]]);
           nPieces.push([[cross, -C(k + 1)]]);
         } else {
           pp.push([-w / 2, -C(k)]);
@@ -492,21 +559,40 @@ export function spiralInductorCell(pdk: Pdk, opts: SpiralInductorOptions = {}): 
       via(c, u[0], U, T, nets.p, w);
       via(c, u[u.length - 1], U, T, nets.p, w);
     }
-    pin(c, nets.p, T, [-gp, yPort], w);
-    pin(c, nets.n, T, [gp, yPort], w);
-    // Centre tap: from the middle of the innermost ring straight out on the metal under the crossings.
-    const top = (N - 1) % 2 === 0;
-    const J: OctPoint = [0, top ? C(N - 1) : -C(N - 1)];
-    const Jout: OctPoint = [0, top ? C(0) + lead : yPort];
-    stroke(c, V, [J, Jout], w, nets.ct);
-    via(c, J, V, T, nets.ct, w);
-    via(c, Jout, V, T, nets.ct, w);
-    pin(c, nets.ct, T, Jout, w);
-    c.notes.push(`Centre tap ${nets.ct} leaves on ${LAYER[V].label}; the crossings use ${LAYER[U].label}.`);
+    if (inside) {
+      // The leads: from the innermost turn down under the outer turns on the crossing metal.
+      for (const [x, net] of [[-gp, nets.p], [gp, nets.p]] as const) {
+        stroke(c, U, [[x, -C(0)], [x, yPort]], w, net);
+        via(c, [x, -C(0)], U, T, net, w);
+      }
+    }
+    pin(c, nets.p, inside ? U : T, [-gp, yPort], w);
+    pin(c, nets.n, inside ? U : T, [gp, yPort], w);
+    if (inside && opts.centreTap !== false) {
+      // Centre tap: the middle of the outermost turn, on the ports' side with an even number of
+      // turns, straight out on the top metal.
+      const top = (N - 1) % 2 === 0;
+      const J: OctPoint = [0, top ? C(N - 1) : -C(N - 1)];
+      const Jout: OctPoint = [0, top ? C(N - 1) + lead : yPort];
+      stroke(c, T, [J, Jout], w, nets.ct);
+      pin(c, nets.ct, T, Jout, w);
+      c.notes.push(`Centre tap ${nets.ct} leaves the outermost turn on ${LAYER[T].label}; the ports leave the innermost turn on ${LAYER[U].label}.`);
+    } else if (opts.centreTap !== false) {
+      // Centre tap: from the middle of the innermost ring straight out on the metal under the crossings.
+      const top = (N - 1) % 2 === 0;
+      const J: OctPoint = [0, top ? C(N - 1) : -C(N - 1)];
+      const Jout: OctPoint = [0, top ? C(0) + lead : yPort];
+      stroke(c, V, [J, Jout], w, nets.ct);
+      via(c, J, V, T, nets.ct, w);
+      via(c, Jout, V, T, nets.ct, w);
+      pin(c, nets.ct, T, Jout, w);
+      c.notes.push(`Centre tap ${nets.ct} leaves on ${LAYER[V].label}; the crossings use ${LAYER[U].label}.`);
+    }
     lenTop = pathLength(pp) + nPieces.reduce((a, p) => a + pathLength(p), 0);
-    lenUnder = unders.reduce((a, u) => a + pathLength(u), 0);
-    aOut = A(0);
-    overlap = (unders.length * (2 * cross) * w) / 1e6;
+    lenUnder = unders.reduce((a, u) => a + pathLength(u), 0) + (inside ? 2 * (C(N - 1) - C(0) + lead) : 0);
+    stacks = 2 * unders.length + (inside ? 2 : 0);
+    aOut = Math.max(A(0), A(N - 1));
+    overlap = (unders.length * (2 * cross) * w + (inside ? 2 * (N - 1) * w * w : 0)) / 1e6;
   }
   const outer = 2 * (aOut + w / 2);
   const half = Math.ceil((aOut + w / 2 + w) / g) * g;
@@ -534,7 +620,7 @@ export function spiralInductorCell(pdk: Pdk, opts: SpiralInductorOptions = {}): 
     c.notes.push("The guard ring is a closed loop around the coil: its eddy current lowers L and Q (the RF PEX and FastHenry include it). Leave it out, or cut it, where Q matters most.");
   }
   c.notes.push(`The built-in LVS sees the coil as a wire (${nets.p} and ${nets.n} one net); model it from the estimate, the RF PEX or an EM job.`);
-  const estimate = coilEstimate(pdk, { turns, outer, inner: din, top: T, under: U, lenTop, lenUnder, w, space: pitch - w, fGhz, areaTop: (lenTop * w) / 1e6, overlap, ...(shield ? { shield: { layer: pgsLayer, fill: shield.fill } } : {}) });
+  const estimate = coilEstimate(pdk, { turns, outer, inner: din, top: T, under: U, lenTop, lenUnder, w, space: pitch - w, fGhz, areaTop: (lenTop * w) / 1e6, overlap, rVia: stacks * viaStackRes(pdk, c, U, T, w), ...(shield ? { shield: { layer: pgsLayer, fill: shield.fill } } : {}) });
   const name = opts.name ?? `ind_${topology === "symmetric" ? "sym" : "oct"}_${String(turns).replace(".", "p")}t_${Math.round(din / 1000)}u`;
   return { layout: finish(c, name), estimate };
 }
@@ -565,6 +651,34 @@ export interface TransformerEstimate {
   outerDiameterUm: number;
   rpDcOhm: number;
   rsDcOhm: number;
+}
+
+/**
+ * A transformer's windings read from its drawing at 10 MHz: each winding's L and R between its
+ * ports with the other open, and k from the two in series (p2 joined to s1: Lp + Ls ± 2M), as a
+ * magnitude (the sign is only which way the secondary is wound). Null when the extraction does
+ * not see the two windings apart.
+ */
+function transformerFromDrawing(layout: LayoutCell, pdk: Pdk, nets: { p1: string; p2: string; s1: string; s2: string }): { lpNh: number; lsNh: number; k: number; rpOhm: number; rsOhm: number } | null {
+  try {
+    const x = extractRfParasitics(layout, pdk, { fGhz: 0.01 });
+    const f = 1e7, w = 2 * Math.PI * f;
+    const z = (n: RfNetwork, a: string, b: string) => rfNetworkImpedance(n, f, a, b);
+    const zp = z(x.network, nets.p1, nets.p2), zs = z(x.network, nets.s1, nets.s2);
+    const ren = (n: string) => (n === nets.s1 ? nets.p2 : n);
+    const joined: RfNetwork = {
+      ...x.network,
+      inductors: x.network.inductors.map((e) => ({ ...e, a: ren(e.a), b: ren(e.b) })),
+      shunts: x.network.shunts.map((q) => ({ ...q, node: ren(q.node) })),
+      caps: x.network.caps.map((q) => ({ ...q, a: ren(q.a), b: ren(q.b) })),
+    };
+    const lp = zp.im / w, ls = zs.im / w, lser = z(joined, nets.p1, nets.s2).im / w;
+    const k = Math.abs(lser - lp - ls) / 2 / Math.sqrt(lp * ls);
+    if (!(lp > 0 && ls > 0 && k < 1 && Number.isFinite(k))) return null;
+    return { lpNh: lp * 1e9, lsNh: ls * 1e9, k, rpOhm: zp.re, rsOhm: zs.re };
+  } catch {
+    return null;
+  }
 }
 
 /** The middle of a winding by length, moved onto the nearest left or right side (orthogonal, away from the underpasses). */
@@ -604,15 +718,49 @@ export function transformerBalunCell(pdk: Pdk, opts: TransformerOptions = {}): {
   const nets = { p1: opts.nets?.p1 || "p1", p2: opts.nets?.p2 || "p2", s1: opts.nets?.s1 || "s1", s2: opts.nets?.s2 || "s2", ctp: opts.nets?.ctp || "ctp", cts: opts.nets?.cts || "cts" };
   const Np = Math.max(1, Math.min(8, Math.round(opts.turnsPrimary ?? 2)));
   const Ns = Math.max(1, Math.min(8, Math.round(opts.turnsSecondary ?? Np)));
-  const din = Math.round(((opts.innerDiameterUm ?? 80) * 1000) / (2 * g)) * 2 * g;
   const lead = Math.ceil((2 * p) / g) * g;
   // Interleaved: each winding has twice the pitch, the other's turns between its own.
   const pitch = topology === "interleaved" ? 2 * p : p;
-  const aInP = snapTo(din / 2 + w / 2, g);
-  const prim = winding(8 * Np, aInP, pitch, w, lead, g);
-  const aInS = prim.aOut - (pitch * 8 * Ns) / 8;
-  if (aInS < w * 2) throw new Error(`The secondary's ${Ns} turns do not fit inside the primary's outer turn. Give the secondary fewer turns or the primary more, or widen the inner diameter.`);
-  const sec = winding(8 * Ns, aInS, pitch, w, lead + (prim.aOut - (aInS + pitch * Ns)), g);
+  const plan = (din: number) => {
+    const aInP = snapTo(din / 2 + w / 2, g);
+    // Neighbouring conductors (of either winding) lie p apart: one placement of the 45° sides for both.
+    const diag = diagonalApothem(p, w, g, aInP);
+    const aInS = aInP + pitch * (Np - Ns);
+    if (aInS < w * 2) throw new Error(`The secondary's ${Ns} turns do not fit inside the primary's outer turn. Give the secondary fewer turns or the primary more, or widen the inner diameter.`);
+    // The nearest conductors outside a winding's last side, on its 45° sides left and right of the
+    // underpass's via: its own turn before (9/8 and 7/8 of a pitch out), or interleaved, the other
+    // winding's (turned half way round), whose 45° sides there lie 5/8 and 3/8 of a pitch out from its turns.
+    const nextOut = (aIn: number, aOther: number, n: number) => {
+      const near = (own: number, other: number) => {
+        if (topology !== "interleaved") return aIn + own * pitch;
+        const k = Math.max(0, Math.ceil((aIn - aOther) / pitch - other + 1e-9));
+        return k < n ? Math.min(aIn + own * pitch, aOther + pitch * (other + k)) : aIn + own * pitch;
+      };
+      return { left: near(9 / 8, 5 / 8), right: near(7 / 8, 3 / 8) };
+    };
+    const prim = winding(8 * Np, aInP, pitch, w, lead, g, diag, nextOut(aInP, aInS, Ns), s0);
+    const sec = winding(8 * Ns, aInS, pitch, w, lead + (prim.aOut - (aInS + pitch * Ns)), g, diag, nextOut(aInS, aInP, Np), s0);
+    // Stacked: the four ports leave side by side at the bottom.
+    const ports = [prim.outerPort[0], prim.innerPort[0], -sec.outerPort[0], -sec.innerPort[0]].sort((a, b) => a - b);
+    const portsFit = topology !== "stacked" || ports.every((x, i) => i === 0 || x - ports[i - 1] >= w + s0);
+    return { din, prim, aInS, sec, portsFit };
+  };
+  const din0 = Math.round(((opts.innerDiameterUm ?? 80) * 1000) / (2 * g)) * 2 * g;
+  // Without a given inner diameter, the centre opens in 10-grid steps until the windings and
+  // (stacked) the four ports fit; a given one is drawn as asked or refused with what to do.
+  let pl: ReturnType<typeof plan> | null = null;
+  let refusal: unknown = null;
+  for (let d = din0; d <= 4 * din0 && !pl?.portsFit; d += 10 * 2 * g) {
+    try {
+      pl = plan(d);
+    } catch (e) {
+      refusal ??= e;
+    }
+    if (opts.innerDiameterUm !== undefined) break;
+  }
+  if (!pl) throw refusal;
+  const { din, prim, aInS, sec } = pl;
+  if (din !== din0) c.notes.push(`Inner diameter ${fmt(din / 1000, 1)} µm, the smallest at which ${topology === "stacked" ? "the four ports fit side by side" : "the windings fit"}.`);
   let rp: { lenTop: number; lenUnder: number }, rs: { lenTop: number; lenUnder: number };
   let fs: (q: OctPoint) => OctPoint;
   if (topology === "interleaved") {
@@ -621,8 +769,7 @@ export function transformerBalunCell(pdk: Pdk, opts: TransformerOptions = {}): {
     rs = drawWinding(c, sec, T, U, w, nets.s1, [nets.s1, nets.s2], rot180);
   } else {
     fs = mirrorX;
-    const ports = [prim.outerPort[0], prim.innerPort[0], -sec.outerPort[0], -sec.innerPort[0]].sort((a, b) => a - b);
-    for (let i = 1; i < ports.length; i++) if (ports[i] - ports[i - 1] < w + s0) throw new Error(`The four ports of a stacked transformer do not fit side by side at this inner diameter. Make the inner diameter larger (try ${Math.ceil((din / 1000) * 1.5)} µm), or narrow the wire.`);
+    if (!pl.portsFit) throw new Error(`The four ports of a stacked transformer do not fit side by side at this inner diameter. Make the inner diameter larger (try ${Math.ceil((din / 1000) * 1.5)} µm), or narrow the wire.`);
     // The primary reaches its underpass one pitch inside its last turn, clear of the secondary below.
     const inward: OctPoint = [prim.inner[0], prim.inner[1] + p];
     rp = drawWinding(c, prim, T, V, w, nets.p1, [nets.p1, nets.p2], undefined, inward);
@@ -669,15 +816,19 @@ export function transformerBalunCell(pdk: Pdk, opts: TransformerOptions = {}): {
     kEst = Math.max(0.35, Math.min(0.95, (0.76 + 0.22 * rho) * vertFactor * sym));
   }
   const name = opts.name ?? `xfmr_${topology === "stacked" ? "stk" : "il"}_${Np}to${Ns}_${Math.round(din / 1000)}u`;
+  const layout = finish(c, name);
+  // The drawn windings with their leads, underpasses and vias, as the RF extraction sees them
+  // (within 1 % of FastHenry); Mohan's formula and an empirical k if that cannot be read.
+  const drawn = transformerFromDrawing(layout, pdk, nets);
   return {
-    layout: finish(c, name),
+    layout,
     estimate: {
-      lpNh: fmt(lp, 3),
-      lsNh: fmt(ls, 3),
-      kEst: fmt(kEst, 3),
+      lpNh: fmt(drawn?.lpNh ?? lp, 3),
+      lsNh: fmt(drawn?.lsNh ?? ls, 3),
+      kEst: fmt(drawn?.k ?? kEst, 3),
       outerDiameterUm: fmt(outer / 1000, 2),
-      rpDcOhm: fmt((layerSheetRes(pdk, T) * rp.lenTop + layerSheetRes(pdk, topology === "stacked" ? V : U) * rp.lenUnder) / w, 3),
-      rsDcOhm: fmt((layerSheetRes(pdk, topology === "stacked" ? U : T) * rs.lenTop + layerSheetRes(pdk, topology === "stacked" ? V : U) * rs.lenUnder) / w, 3),
+      rpDcOhm: fmt(drawn?.rpOhm ?? (layerSheetRes(pdk, T) * rp.lenTop + layerSheetRes(pdk, topology === "stacked" ? V : U) * rp.lenUnder) / w, 3),
+      rsDcOhm: fmt(drawn?.rsOhm ?? (layerSheetRes(pdk, topology === "stacked" ? U : T) * rs.lenTop + layerSheetRes(pdk, topology === "stacked" ? V : U) * rs.lenUnder) / w, 3),
     },
   };
 }

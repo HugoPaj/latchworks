@@ -30,7 +30,8 @@ import { listSimulators, runOnEngine, SIMULATOR_ENGINES, type Plot, type Simulat
 import { EAGER_BYTES, encodeFrame, type FrameColumn, type ResultHeader } from "../core/wire.ts";
 import { agentHandlers, changedBehindOurBack, hostRelay, seen, subscribe } from "./dev-agent-link.ts";
 import { importMacroFolder } from "../core/digital-harden-node.ts";
-import { listMacroDirs, macroDir, readMacroViews, writeMacroDir } from "../core/digital-macro-node.ts";
+import { listMacroDirs, macroDir, readMacroViews, writeMacroDir, writeMacroSignoff, type MacroSignoffRecord } from "../core/digital-macro-node.ts";
+import { macroSignoffRecordProblem } from "../core/macro-signoff.ts";
 import { macroManifestProblem, projectMacroEntry, type MacroFiles, type MacroManifest } from "../core/digital-macro.ts";
 import { pruneStaleRtl, rtlFolderFiles } from "./rtl-folder.ts";
 import { RTL_DIR } from "../app/src/model/digital-files.ts";
@@ -633,6 +634,18 @@ export function macroHandlers(): Record<string, Handler> {
       macroDir(root, name);
       const f = macroFilesFrom(name, files);
       return { dir: writeMacroDir(root, f.manifest, f.files, { ...(f.spef !== undefined ? { spef: f.spef } : {}), ...(f.sdf !== undefined ? { sdf: f.sdf } : {}) }) };
+    },
+    /** Records a macro's sign-off run beside it (`signoff.json`); refused for a record of other files than the folder's manifest names. */
+    writeMacroSignoff: ({ dir, cellName, record }) => {
+      const root = assertSafeDir(dir);
+      const name = cellNameArg(cellName);
+      const problem = macroSignoffRecordProblem(record);
+      if (problem) throw new Error(problem);
+      const m = readMacroViews(root, name);
+      if (!m) throw new Error(`macros/${name}/ is missing. Harden or import it.`);
+      const r = record as MacroSignoffRecord;
+      if (r.contentHash !== m.manifest.contentHash) throw new Error(`${name} changed during sign-off. Sign it off again.`);
+      return { file: writeMacroSignoff(root, name, r) };
     },
     /** Reads a macro hardened elsewhere from `source`, checks it against the package, and (with `save`) writes macros/<cell>/. */
     importMacro: ({ dir, source, pdkId, cell, parentGroundNet, save }) => {

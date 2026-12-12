@@ -32,6 +32,7 @@ export type LayerName =
   | "GUARD"
   | "DIODE"
   | "BJT"
+  | "IND"
   | "BOUNDARY";
 
 export type LayerKind = "well" | "diff" | "poly" | "implant" | "cut" | "metal" | "marker";
@@ -85,6 +86,7 @@ export const LAYERS: LayerDef[] = [
   { name: "GUARD", label: "Guard ring marker", kind: "marker", gds: { layer: 14, datatype: 0 }, pinDatatype: 2, textType: 5, color: "#9aa0a6" },
   { name: "DIODE", label: "Diode marker", kind: "marker", gds: { layer: 15, datatype: 0 }, pinDatatype: 2, textType: 5, color: "#ff8f40" },
   { name: "BJT", label: "Bipolar marker", kind: "marker", gds: { layer: 16, datatype: 0 }, pinDatatype: 2, textType: 5, color: "#a07850" },
+  { name: "IND", label: "Inductor marker", kind: "marker", gds: { layer: 25, datatype: 0 }, pinDatatype: 2, textType: 5, color: "#c9a0dc" },
   { name: "BOUNDARY", label: "Cell boundary", kind: "marker", gds: { layer: 235, datatype: 0 }, pinDatatype: 2, textType: 5, color: "#777777" },
 ];
 
@@ -147,6 +149,11 @@ export interface LayoutRect extends Box {
   /** The schematic device this shape belongs to. */
   device?: string;
   /**
+   * The placement (`LayoutRef.id`) whose access wiring this is (a hardened macro's pin hookups,
+   * `hookUpMacro`): drawn again when the placement moves, turns or is renamed, removed with it.
+   */
+  owner?: string;
+  /**
    * "keepout": the region of a fixed foundry cell (`LayoutCell.foundry`) on this layer that other
    * shapes stay out of; not a conductor, never exported. "pin": where a foundry cell's terminal
    * can be reached (a piece of the foundry's own metal); a conductor for extraction, never exported.
@@ -193,6 +200,12 @@ export interface LayoutFoundry {
   drawn?: GdsCell;
   /** A foundry standard cell or hardened macro the LVS decks compare hierarchically, at transistor level (kept whole, never boxed). */
   hierarchicalLvs?: boolean;
+  /**
+   * A hardened digital macro of the project (`core/layout-macro.ts`): its content hash (the files
+   * handed to the exporter must match it), the file key of its powered CDL for the LVS decks, and
+   * its one supply and ground.
+   */
+  macro?: { contentHash: string; cdl: string; powerNet: string; groundNet: string };
 }
 
 /** One box on a GDS layer the layout model does not draw (see `LayoutCell.extraGds`). */
@@ -369,7 +382,12 @@ export interface NetConstraint {
   role?: "diff-pair" | "shielded" | "supply" | "clock";
   /** The other net of a differential pair. */
   partnerNet?: string;
-  /** Every routed wire of the net at least this wide (nm). */
+  /**
+   * Every routed wire of the net at least this wide (nm): the generator draws its channel track,
+   * risers and cut arrays at this width, and the assisted router (`route_open`, `assist_route`)
+   * routes it at this width, tapering where it leaves a narrower terminal. The check allows that
+   * taper (`pinAccess`: at most twice this width long, or 2 µm).
+   */
   minWidthNm?: number;
   /** The net its shield wires carry (usually ground). */
   shieldNet?: string;
@@ -625,6 +643,17 @@ function minGateLength(pdk: Pdk): number {
     best = Math.min(best, (p.min ?? p.default) * 1000);
   }
   return Number.isFinite(best) ? best : 180;
+}
+
+/**
+ * A layer as the user knows it: its label with the package's own mask-layer name beside it
+ * when that differs ("Metal 5 (met4)" on SKY130, whose fifth metal is called met4).
+ */
+export function layerLabel(layer: string, pdk?: Pick<Pdk, "layout"> | null): string {
+  const def = (LAYER as Record<string, LayerDef | undefined>)[layer];
+  const own = pdk?.layout?.layers?.[layer as LayerName]?.name;
+  const label = def?.label ?? layer;
+  return own && own.toLowerCase() !== label.toLowerCase() ? `${label} (${own})` : label;
 }
 
 /**

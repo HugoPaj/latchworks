@@ -1,0 +1,352 @@
+// A hardened digital macro placed in an analog layout (core/layout-macro.ts), on every PDK package
+// with a stand-in macro: its library cell (outline, keep-out opened at the edge pins, pins), the
+// access stubs and straps out of its keep-out, the generator placing it for a block netlisted from
+// its model and the composer routing to it (built-in DRC and LVS clean, nothing left open), a
+// swapped connection caught, and the LVS decks' schematic taking the macro's CDL instead of its
+// model. The real decks run on a hardened macro in test/digital-sky130-engine.test.ts.
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { computeRatsnest, deriveRules, generateLayoutFromCell, refBounds, runDrc, runLvs, type LayoutCell } from "../core/layout.ts";
+import { faceMacros } from "../core/layout-compose.ts";
+import { arrayRef, editRef, flipRef, moveRef, placeMacro, placeSubcell, removeRef, rotateRef } from "../core/layout-hierarchy.ts";
+import { macroSignoffChecks, macroSignoffJobInput, macroSignoffRecordProblem } from "../core/macro-signoff.ts";
+import { translateItems } from "../core/layout-edit.ts";
+import { hookUpMacros, macroBlockNets, macroCdlFile, macroGdsFile, macroLayoutCell, macroPortName, placedMacroFileProblem, placedMacroPrechecks, placedMacros, rawSubcktPorts } from "../core/layout-macro.ts";
+import { macroSignoffStatus, type MacroPlacementAbstract, type MacroSignoffRecord } from "../core/digital-macro.ts";
+import { runTapeoutPrecheck } from "../core/digital-flow.ts";
+import { provideFoundryGds } from "../core/foundry-cells.ts";
+import { writeGds } from "../core/gds.ts";
+import { buildSignoffJob, macroLvsSchematic, signoffChecks } from "../core/signoff.ts";
+import type { Circuit } from "../core/netlist.ts";
+import { listPdkIds, loadPdk, readTechFile } from "../core/pdk-node.ts";
+import type { Pdk } from "../core/pdk.ts";
+import { mos } from "./layout-fixtures.ts";
+
+const PDKS = listPdkIds().map((id) => loadPdk(id));
+const um = (v: number) => Math.round(v * 1000);
+
+/** A 30 x 30 µm stand-in macro: inputs a, en on the west edge, outputs y[0], y[1] on the east, supply straps one metal below the obstructions' top. */
+function abstractFor(pdk: Pdk): MacroPlacementAbstract {
+  const name = (l: string) => pdk.layout?.layers?.[l as "MET2"]?.name ?? l;
+  const pinL = name("MET2"), strap = name("MET4");
+  const w = Math.ceil((deriveRules(pdk).minWidth.MET2 ?? 140) / 10) * 10;
+  const pin = (n: string, x1: number, y: number) => ({ name: n, direction: "INPUT" as const, use: "SIGNAL" as const, layer: pinL, box: { x1, y1: um(y), x2: x1 + 600, y2: um(y) + w } });
+  return {
+    cellName: "mac",
+    structure: "mac",
+    contentHash: "ab".repeat(32),
+    bbox: { x1: 0, y1: 0, x2: um(30), y2: um(30) },
+    halo: { x1: -1300, y1: -1300, x2: um(30) + 1300, y2: um(30) + 1300 },
+    powerNet: "VPWR",
+    groundNet: "VGND",
+    pins: [
+      pin("a", 0, 8),
+      pin("en", 0, 20),
+      { ...pin("y[0]", um(30) - 600, 10), direction: "OUTPUT" },
+      { ...pin("y[1]", um(30) - 600, 18), direction: "OUTPUT" },
+      { name: "VPWR", direction: "INOUT", use: "POWER", layer: strap, box: { x1: um(8), y1: um(4), x2: um(9.6), y2: um(26) } },
+      { name: "VGND", direction: "INOUT", use: "GROUND", layer: strap, box: { x1: um(20), y1: um(4), x2: um(21.6), y2: um(26) } },
+    ],
+    obs: ["MET1", "MET2", "MET3", "MET4"].map((l) => ({ layer: name(l), box: { x1: 0, y1: 0, x2: um(30), y2: um(30) } })),
+    hierarchicalLvs: true,
+  };
+}
+
+const MODEL = ".subckt mac a en y_0 y_1 VPWR VGND\n* stand-in model\n.ends mac\n";
+
+/** An inverter block driving the macro's input a, the macro's y[0] on a port; the macro's supplies on vdd and ground. */
+function parent(pdk: Pdk, swap = false): Circuit {
+  const inv = {
+    name: "inv",
+    ports: ["in", "out"],
+    instances: [mos(pdk, "MP", "pmos", { d: "out", g: "in", s: "vdd", b: "vdd" }, 1), mos(pdk, "MN", "nmos", { d: "out", g: "in", s: "0", b: "0" }, 0.5)],
+  };
+  const macNets = swap ? ["en", "a", "y0", "y1", "vdd", "0"] : ["a", "en", "y0", "y1", "vdd", "0"];
+  return {
+    format: "latchworks.circuit/0",
+    name: "top",
+    ground: "0",
+    globals: ["vdd"],
+    ports: ["in", "en", "y0", "y1"],
+    instances: [
+      { id: "XI", block: "inv", nets: ["in", "a"] },
+      { id: "XM", block: "mac", nets: macNets },
+    ],
+    subcircuits: [inv],
+    rawSubckts: [MODEL],
+    analyses: [],
+  } as unknown as Circuit;
+}
+
+/** The same parent with the inverter's transistors in the cell itself, beside the macro block. */
+function flatParent(pdk: Pdk, swap = false): Circuit {
+  const c = parent(pdk, swap);
+  const inv = c.subcircuits![0];
+  const devs = inv.instances.map((d) => {
+    const conn = Object.fromEntries(Object.entries((d as { conn: Record<string, string> }).conn).map(([k, v]) => [k, v === "in" ? "in" : v === "out" ? "a" : v]));
+    return { ...d, conn };
+  });
+  return { ...c, instances: [...devs, c.instances[1]], subcircuits: [] } as unknown as Circuit;
+}
+
+test("macro ports: SPICE names, a raw subcircuit's ports, the block's nets by name", () => {
+  assert.equal(macroPortName("dac[3]"), "dac_3");
+  assert.deepEqual(rawSubcktPorts([".subckt x a b\n+ c params: w=1\n.ends"], "X"), ["a", "b", "c"]);
+  assert.equal(rawSubcktPorts([MODEL], "other"), null);
+  const cell = macroLayoutCell(PDKS[0], abstractFor(PDKS[0]));
+  const m = macroBlockNets(cell, ["a", "en", "y_0", "y_1", "VPWR", "VGND", "extra"], ["n1", "n2", "n3", "n4", "vdd", "0", "n5"]);
+  assert.deepEqual(m.nets, { a: "n1", en: "n2", "y[0]": "n3", "y[1]": "n4", VPWR: "vdd", VGND: "0" });
+  assert.deepEqual(m.missing, ["extra"]);
+});
+
+for (const pdk of PDKS) {
+  test(`[${pdk.id}] a placed macro: keep-out opened at its edge pins, access outside it, DRC clean`, () => {
+    const cell = macroLayoutCell(pdk, abstractFor(pdk));
+    assert.equal(cell.foundry?.macro?.cdl, macroCdlFile("mac"));
+    assert.equal(cell.foundry?.file, macroGdsFile("mac"));
+    assert.ok(cell.shapes.some((s) => s.role === "keepout" && s.layer === "NWELL" && s.x1 === -1300), "the N-well keeps the halo");
+    const L0: LayoutCell = { name: "t", pdk: pdk.id, lambda: cell.lambda, shapes: [], labels: [], pins: [], devices: [], terminals: [], ports: [], refs: [], library: {}, notes: [], bbox: { x1: 0, y1: 0, x2: 0, y2: 0 }, rules: cell.rules };
+    const placed = placeSubcell(L0, cell, { x: 5000, y: 5000 }, { id: "XM", nets: { a: "a", en: "en", "y[0]": "y0", "y[1]": "y1", VPWR: "vdd", VGND: "gnd" } }).layout;
+    const h = hookUpMacros(placed);
+    assert.deepEqual(h.notes, []);
+    assert.deepEqual(h.access.map((x) => x.pin).sort(), ["VGND", "VPWR", "a", "en", "y[0]", "y[1]"]);
+    const box = { x1: 5000, y1: 5000, x2: 5000 + um(30), y2: 5000 + um(30) };
+    for (const x of h.access) assert.ok(x.x < box.x1 || x.x > box.x2 || x.y < box.y1 || x.y > box.y2, `${x.pin} is reached outside the macro`);
+    assert.deepEqual(runDrc(h.layout).map((v) => `${v.rule} ${v.layer}: ${v.message}`), []);
+    assert.equal(hookUpMacros(h.layout).access.length, 0, "a pin already reached is left alone");
+  });
+
+  test(`[${pdk.id}] a hooked-up macro takes its access wiring along when it is moved, turned, mirrored, renamed, rewired, arrayed or removed`, () => {
+    const cell = macroLayoutCell(pdk, abstractFor(pdk));
+    const L0: LayoutCell = { name: "t", pdk: pdk.id, lambda: cell.lambda, shapes: [], labels: [], pins: [], devices: [], terminals: [], ports: [], refs: [], library: {}, notes: [], bbox: { x1: 0, y1: 0, x2: 0, y2: 0 }, rules: cell.rules };
+    const placed = placeSubcell(L0, cell, { x: 5000, y: 5000 }, { id: "XM", nets: { a: "a", en: "en", "y[0]": "y0", "y[1]": "y1", VPWR: "vdd", VGND: "gnd" } }).layout;
+    const L = hookUpMacros(placed).layout;
+    const owned = (x: LayoutCell, id = "XM") => x.shapes.filter((s) => s.owner === id);
+    const terms = (x: LayoutCell, id = "XM") => (x.terminals ?? []).filter((t) => t.device === id);
+    const key = (s: { layer: string; x1: number; y1: number; x2: number; y2: number; net?: string }, dx = 0, dy = 0) => `${s.layer} ${s.x1 + dx} ${s.y1 + dy} ${s.x2 + dx} ${s.y2 + dy} ${s.net}`;
+    const n = owned(L).length;
+    assert.ok(n > 0 && terms(L).length === 6);
+    const clean = (x: LayoutCell, what: string) => {
+      assert.deepEqual(runDrc(x).map((v) => `${v.rule} ${v.layer}: ${v.message}`), [], what);
+      const box = refBounds(x, x.refs!.find((r) => r.cell === "mac")!)!;
+      for (const t of terms(x, x.refs!.find((r) => r.cell === "mac")!.id)) assert.ok(t.x < box.x1 || t.x > box.x2 || t.y < box.y1 || t.y > box.y2, `${what}: ${t.pin} is reached outside the macro`);
+    };
+    // Moved: the same wiring, shifted.
+    const dx = 20_000, dy = -10_000;
+    for (const [what, M] of [["moveRef", moveRef(L, "XM", dx, dy)], ["translateItems", translateItems(L, [{ kind: "ref", id: "XM" }], dx, dy)]] as const) {
+      assert.deepEqual(owned(M).map((s) => key(s)).sort(), owned(L).map((s) => key(s, dx, dy)).sort(), what);
+      assert.deepEqual(terms(M).map((t) => `${t.pin} ${t.x} ${t.y}`).sort(), terms(L).map((t) => `${t.pin} ${t.x + dx} ${t.y + dy}`).sort(), what);
+      clean(M, what);
+    }
+    // Turned and mirrored: drawn again for the new orientation, nothing left behind.
+    for (const [what, M] of [["rotateRef", rotateRef(L, "XM")], ["flipRef", flipRef(L, "XM", "y")], ["rotate twice", rotateRef(rotateRef(L, "XM"), "XM")]] as const) {
+      assert.equal(terms(M).length, 6, what);
+      assert.equal(M.shapes.filter((s) => s.owner).length, owned(M).length, what);
+      clean(M, what);
+    }
+    // Renamed and rewired.
+    const R = editRef(L, "XM", { id: "XMAC", nets: { a: "a2", en: "en", "y[0]": "y0", "y[1]": "y1", VPWR: "vdd", VGND: "gnd" } });
+    assert.equal(owned(R, "XM").length + terms(R, "XM").length, 0);
+    assert.equal(terms(R, "XMAC").length, 6);
+    assert.equal(terms(R, "XMAC").find((t) => t.pin === "a")?.net, "a2");
+    assert.ok(owned(R, "XMAC").some((s) => s.net === "a2") && !owned(R, "XMAC").some((s) => s.net === "a"));
+    // Arrayed: each copy reached on its own.
+    const A = arrayRef(L, "XM", 1, 2, um(60), 0).layout;
+    assert.equal(terms(A, "XM_0_1").length, 6);
+    assert.equal(owned(A, "XM_0_1").length, n);
+    clean(A, "arrayRef");
+    // Removed: its wiring goes with it.
+    const D = removeRef(L, "XM");
+    assert.equal(D.shapes.filter((s) => s.owner).length + (D.terminals ?? []).length, 0);
+    // A placement without access wiring is left as it is.
+    assert.equal(moveRef(placed, "XM", dx, dy).shapes.length, placed.shapes.length);
+  });
+
+  test(`[${pdk.id}] a macro beside the cell's own transistors: they become a block, placed and routed with it, LVS clean`, () => {
+    const cell = macroLayoutCell(pdk, abstractFor(pdk));
+    const layout = generateLayoutFromCell(flatParent(pdk), { pdk }, { blockLayouts: { mac: cell } });
+    assert.deepEqual(layout.refs?.map((r) => r.cell).sort(), ["mac", "top_devices"], layout.notes.join("\n"));
+    assert.ok(layout.notes.some((n) => /MP, MN: laid out as the block XDEV \(top_devices\) beside the hardened macro/.test(n)), layout.notes.join("\n"));
+    assert.ok(!layout.notes.some((n) => /left out/.test(n)), layout.notes.join("\n"));
+    assert.deepEqual(computeRatsnest(layout), [], layout.notes.join("\n"));
+    assert.deepEqual(runDrc(layout).map((v) => `${v.rule} ${v.layer}: ${v.message}`), []);
+    const lvs = runLvs(flatParent(pdk), layout, { pdk });
+    assert.equal(lvs.verdict, "clean", lvs.summary);
+    const swapped = runLvs(flatParent(pdk, true), layout, { pdk });
+    assert.equal(swapped.verdict, "mismatch");
+    assert.deepEqual(swapped.netMismatches.filter((m) => m.device === "XM").map((m) => m.message).sort(), ["XM.a (the macro mac) is on en in the schematic but on a in the layout.", "XM.en (the macro mac) is on a in the schematic but on en in the layout."]);
+  });
+
+  test(`[${pdk.id}] the generator places a macro block, routes to it, and LVS catches a swapped pin`, () => {
+    const cell = macroLayoutCell(pdk, abstractFor(pdk));
+    const layout = generateLayoutFromCell(parent(pdk), { pdk }, { blockLayouts: { mac: cell } });
+    assert.deepEqual(layout.refs?.map((r) => r.cell).sort(), ["inv", "mac"]);
+    assert.deepEqual(computeRatsnest(layout), [], layout.notes.join("\n"));
+    assert.deepEqual(runDrc(layout).map((v) => `${v.rule} ${v.layer}: ${v.message}`), []);
+    const lvs = runLvs(parent(pdk), layout, { pdk });
+    assert.equal(lvs.verdict, "clean", lvs.summary);
+    assert.notEqual(runLvs(parent(pdk), { ...layout, refs: layout.refs!.map((r) => (r.cell === "mac" ? { ...r, nets: { ...r.nets, a: "en", en: "a" } } : r)) }, { pdk }).verdict, "clean");
+    // The schematic wired the other way round at the macro: its pins are checked by name.
+    const swapped = runLvs(parent(pdk, true), layout, { pdk });
+    assert.equal(swapped.verdict, "mismatch");
+    assert.ok(swapped.netMismatches.some((m) => m.device === "XM" && /XM\.a \(the macro mac\) is on en/.test(m.message)), swapped.summary);
+    // Without the macro's layout the block is left out, and LVS says so.
+    const bare = generateLayoutFromCell(parent(pdk), { pdk });
+    assert.equal(runLvs(parent(pdk), bare, { pdk }).verdict, "incomplete");
+  });
+}
+
+test("the tapeout precheck holds each placed macro to its files, its placement's hash and its own sign-off", () => {
+  const pdk = sky;
+  const cell = macroLayoutCell(pdk, abstractFor(pdk));
+  const layout = generateLayoutFromCell(parent(pdk), { pdk }, { blockLayouts: { mac: cell } });
+  const hash = cell.foundry!.macro!.contentHash;
+  provideFoundryGds(pdk.id, macroGdsFile("mac"), writeGds({ name: "lib", userUnit: 0.001, dbUnit: 1e-9, cells: [{ name: "mac", boxes: [{ layer: 68, datatype: 20, x1: 0, y1: 0, x2: 1000, y2: 1000 } as never] }] }));
+  const decks = ["drc-magic", "lvs-netgen"];
+  const rec = (checks: [string, boolean][], contentHash = hash): MacroSignoffRecord => ({ contentHash, pdk: pdk.id, at: "2026-12-12T00:00:00Z", checks: checks.map(([check, clean]) => ({ check, title: check, status: "ran", clean, findings: clean ? 0 : 2, summary: clean ? "clean" : "2 findings" })) });
+  // The record alone.
+  assert.equal(macroSignoffStatus("mac", hash, null, decks).state, "missing");
+  assert.equal(macroSignoffStatus("mac", hash, rec([["drc-magic", true], ["lvs-netgen", true]], "f".repeat(64)), decks).state, "stale");
+  assert.equal(macroSignoffStatus("mac", hash, rec([["drc-magic", true]]), decks).state, "incomplete");
+  assert.match(macroSignoffStatus("mac", hash, rec([["drc-magic", true]]), decks).fix, /--check lvs-netgen/);
+  assert.equal(macroSignoffStatus("mac", hash, rec([["drc-magic", true], ["lvs-netgen", false]]), decks).state, "unclean");
+  assert.equal(macroSignoffStatus("mac", hash, rec([["drc-magic", true], ["lvs-netgen", true]]), decks).state, "signed-off");
+  // Each placed macro against the folder, and the precheck's item.
+  const item = (local: Parameters<typeof placedMacroPrechecks>[1]) => {
+    const macroChecks = placedMacroPrechecks(layout, local, { decks, parentGround: "0" });
+    return runTapeoutPrecheck({ template: "tinytapeout", pdk, layout, macroChecks }).items.find((i) => i.id === "macros")!;
+  };
+  const good = { contentHash: hash, hashOk: true, signoff: rec([["drc-magic", true], ["lvs-netgen", true]]) };
+  assert.equal(item({ mac: good }).status, "pass", item({ mac: good }).detail);
+  assert.match(item({ mac: good }).detail, /signed off/);
+  assert.match(item({}).detail, /macros\/mac\/ is missing/);
+  assert.match(item({ mac: { ...good, hashOk: false } }).detail, /edited by hand/);
+  assert.match(item({ mac: { ...good, contentHash: "e".repeat(64) } }).detail, /Place mac again/);
+  assert.match(item({ mac: { ...good, signoff: null } }).detail, /not signed off.*signoff --macro mac/);
+  assert.match(item({ mac: { ...good, signoff: rec([["drc-magic", true], ["lvs-netgen", false]]) } }).detail, /failed lvs-netgen/);
+  for (const bad of [{}, { mac: { ...good, signoff: null } }]) assert.equal(item(bad).status, "fail");
+  // The macro's ground on another net than the parent's.
+  const moved = { ...layout, refs: layout.refs!.map((r) => (r.cell === "mac" ? { ...r, nets: { ...r.nets, VGND: "gnd2" } } : r)) };
+  const g = runTapeoutPrecheck({ template: "tinytapeout", pdk, layout: moved, macroChecks: placedMacroPrechecks(moved, { mac: good }, { decks, parentGround: "0" }) }).items.find((i) => i.id === "macros")!;
+  assert.match(g.detail, /grounded on gnd2.*grounded on 0/);
+  // The macro one level down: its ground is the net the placements map it to, at every level.
+  const childGround = layout.refs!.find((r) => r.cell === "mac")!.nets!.VGND;
+  const nest = (...grounds: string[]): LayoutCell => ({
+    ...layout, name: `${layout.name}_chip`, shapes: [], labels: [], pins: [], devices: [], terminals: [], ports: [], notes: [], opaque: undefined,
+    refs: grounds.map((gnd, i) => ({ id: `XC${i}`, cell: layout.name, x: i * um(200), y: 0, rot: 0 as const, nets: { [childGround]: gnd } })),
+    library: { [layout.name]: layout },
+  });
+  const nestedItem = (top: LayoutCell) => runTapeoutPrecheck({ template: "tinytapeout", pdk, layout: top, macroChecks: placedMacroPrechecks(top, { mac: good }, { decks, parentGround: "0" }) }).items.find((i) => i.id === "macros")!;
+  assert.equal(nestedItem(nest("0")).status, "pass", nestedItem(nest("0")).detail);
+  // Every placement is checked, not only the first.
+  assert.match(nestedItem(nest("0", "gnd2")).detail, /grounded on gnd2.*grounded on 0/);
+  // Checked without the folder: it fails rather than passing silently.
+  const blind = runTapeoutPrecheck({ template: "tinytapeout", pdk, layout }).items.find((i) => i.id === "macros")!;
+  assert.equal(blind.status, "fail");
+  assert.match(blind.detail, /mac: files not checked/);
+});
+
+for (const pdk of PDKS) {
+  test(`[${pdk.id}] placeMacro (the app's Insert → Cell, the CLI and MCP): the block's nets, its name, its access, beside the drawing`, () => {
+    const cell = macroLayoutCell(pdk, abstractFor(pdk));
+    // The inverter alone, then the macro placed into it by hand from the schematic with two blocks of it.
+    const c = parent(pdk);
+    const two = { ...c, instances: [...c.instances, { id: "XM2", block: "mac", nets: ["y0", "in", "a2", "y3", "vdd", "0"] }] } as unknown as Circuit;
+    const base = generateLayoutFromCell({ ...c, instances: [c.instances[0]] } as unknown as Circuit, { pdk }, {});
+    const first = placeMacro(base, cell, null, two);
+    assert.equal(first.id, "XM");
+    assert.equal(first.block, "XM");
+    const ref = first.layout.refs!.find((r) => r.id === "XM")!;
+    assert.deepEqual(ref.nets, { a: "a", en: "en", "y[0]": "y0", "y[1]": "y1", VPWR: "vdd", VGND: "0" });
+    const right = Math.max(base.bbox.x2, ...base.shapes.map((x) => x.x2));
+    assert.ok(refBounds(first.layout, ref)!.x1 >= right + 5000, "beside the drawing, with room for its stubs");
+    assert.equal(first.access.length, 6);
+    assert.ok(first.layout.shapes.some((s) => s.owner === "XM"), "its access wiring belongs to it");
+    assert.deepEqual(runDrc(first.layout).map((v) => `${v.rule} ${v.layer}: ${v.message}`), []);
+    // The next placement takes the next block of it not placed yet.
+    const second = placeMacro(first.layout, cell, null, two);
+    assert.equal(second.id, "XM2");
+    assert.equal(second.layout.refs!.find((r) => r.id === "XM2")!.nets!.en, "in");
+    // Given nets win over the schematic; with no block, the pins keep their own names.
+    const given = placeMacro(base, cell, { x: base.bbox.x2 + 20000, y: 0 }, two, { id: "XQ", nets: { a: "q" } });
+    assert.equal(given.layout.refs!.find((r) => r.id === "XQ")!.nets!.a, "q");
+    assert.equal(given.block, undefined);
+    const lone = placeMacro(base, cell, null, null);
+    assert.equal(lone.block, undefined);
+    assert.throws(() => placeMacro(base, base, null, two), /not a hardened macro/);
+  });
+}
+
+test("a placed macro's files are handed to export and the decks only when they are the placement's", () => {
+  const f = { cell: "mac", macro: { contentHash: "a".repeat(64), cdl: macroCdlFile("mac"), powerNet: "VPWR", groundNet: "VGND" } };
+  assert.equal(placedMacroFileProblem(f, { contentHash: "a".repeat(64), hashOk: true }), null);
+  assert.match(placedMacroFileProblem(f, null)!, /macros\/mac\/ is missing/);
+  assert.match(placedMacroFileProblem(f, { contentHash: "a".repeat(64), hashOk: false })!, /edited by hand/);
+  assert.match(placedMacroFileProblem(f, { contentHash: "b".repeat(64), hashOk: true })!, /changed since it was placed/);
+});
+
+test("a macro's own sign-off input from its saved bytes: its GDS as saved, its cells kept whole, LVS against the cells' netlist and its CDL", () => {
+  const pdk = sky;
+  const gds = writeGds({ name: "lib", userUnit: 0.001, dbUnit: 1e-9, cells: [
+    { name: "cellA", boxes: [{ layer: 68, datatype: 20, x1: 0, y1: 0, x2: 100, y2: 100 } as never] },
+    { name: "mac", boxes: [], refs: [{ cell: "cellA", x: 0, y: 0 } as never] },
+  ] });
+  const { input, schematicNetlist } = macroSignoffJobInput(pdk, "mac", gds, ".subckt mac a\n.ends\n", ".subckt cellA a\n.ends\n");
+  assert.deepEqual(input.gds?.kept, ["cellA"]);
+  assert.equal(input.layout.name, "mac");
+  assert.match(schematicNetlist, /subckt cellA[\s\S]*subckt mac/);
+  assert.throws(() => macroSignoffJobInput(pdk, "other", gds, "", ""), /no structure other \(it has mac\)/);
+  assert.throws(() => macroSignoffJobInput(pdk, "mac", gds, "", null), /standard-cell netlist is not installed/);
+  assert.deepEqual(macroSignoffChecks(pdk), signoffChecks(pdk).filter((c) => c.kind === "drc" || c.kind === "lvs").map((c) => c.check));
+  assert.throws(() => macroSignoffChecks(pdk, ["drc-nothing"]), /has no "drc-nothing" check/);
+  assert.equal(macroSignoffRecordProblem({ contentHash: "a", pdk: "p", at: "t", checks: [{ check: "drc-magic", status: "ran", clean: true }] }), null);
+  assert.match(macroSignoffRecordProblem([])!, /Bad sign-off record/);
+  assert.match(macroSignoffRecordProblem({ contentHash: "a", pdk: "p", at: "t", checks: [{}] })!, /no checks/);
+});
+
+test("a macro turns to face the blocks its edge pins connect to", () => {
+  const pdk = PDKS[0];
+  const cell = macroLayoutCell(pdk, abstractFor(pdk));
+  const blk: LayoutCell = { ...cell, name: "b", foundry: undefined, shapes: [], pins: [{ name: "o", net: "o", layer: "MET2", x1: 0, y1: 0, x2: 200, y2: 200 }], ports: ["o"], bbox: { x1: 0, y1: 0, x2: 2000, y2: 2000 } };
+  const L0: LayoutCell = { name: "t", pdk: pdk.id, lambda: cell.lambda, shapes: [], labels: [], pins: [], devices: [], terminals: [], ports: [], refs: [], library: {}, notes: [], bbox: { x1: 0, y1: 0, x2: 0, y2: 0 }, rules: cell.rules };
+  // The block is to the macro's west, but the outputs it takes are on the macro's east edge.
+  let L = placeSubcell(L0, blk, { x: 0, y: 0 }, { id: "B", nets: { o: "y0" } }).layout;
+  L = placeSubcell(L, cell, { x: 10_000, y: 0 }, { id: "XM", nets: { "y[0]": "y0", "y[1]": "y0" } }).layout;
+  const turned = faceMacros(L).refs!.find((r) => r.id === "XM")!;
+  assert.deepEqual([turned.rot, turned.mirror, turned.x], [180, true, 10_000 + um(30)], "turned left for right in place");
+});
+
+const sky = PDKS.find((p) => p.id === "sky130")!;
+const libCdl = sky.layout?.stdCells ? readTechFile(sky as never, sky.layout.stdCells.cdl) : null;
+test("the LVS decks compare a placed macro against its powered CDL, not its model", { skip: libCdl ? false : "sky130_fd_sc_hd is not installed (npm run setup sky130)" }, () => {
+  const cell = macroLayoutCell(sky, abstractFor(sky));
+  const layout = generateLayoutFromCell(parent(sky), { pdk: sky }, { blockLayouts: { mac: cell } });
+  assert.deepEqual(placedMacros(layout).map((f) => f.cell), ["mac"]);
+  const cdl = ".SUBCKT mac a en y[0] y[1] VPWR VGND\nX0 a VGND VPWR VPWR VGND y[0] sky130_fd_sc_hd__buf_1\n.ENDS\n";
+  // Without the CDL handed over the job says where to run it from.
+  assert.throws(() => buildSignoffJob("lvs-netgen", { pdk: sky, layout, circuit: parent(sky) }), /run the check from the project|not read from the project|is not installed/i);
+  provideFoundryGds(sky.id, macroCdlFile("mac"), new TextEncoder().encode(cdl));
+  provideFoundryGds(sky.id, macroGdsFile("mac"), writeGds({ name: "lib", userUnit: 0.001, dbUnit: 1e-9, cells: [{ name: "mac", boxes: [{ layer: 68, datatype: 20, x1: 0, y1: 0, x2: 1000, y2: 1000 } as never] }] }));
+  const m = macroLvsSchematic(sky, layout, parent(sky))!;
+  assert.deepEqual(m.cells, ["mac"]);
+  assert.equal(m.circuit.rawSubckts?.length, 0, "the model is left out");
+  const job = buildSignoffJob("lvs-netgen", { pdk: sky, layout, circuit: parent(sky) });
+  assert.deepEqual(job.macros, ["mac"]);
+  assert.ok(job.hierarchical?.includes("mac"), "the macro's structure is kept whole");
+  const sch = job.files.find((f) => f.name === "schematic.spice")!.text!;
+  assert.match(sch, /^\.SUBCKT mac a en y\[0\] y\[1\] VPWR VGND/m);
+  assert.match(sch, /^\.subckt sky130_fd_sc_hd__buf_1\b/im);
+  assert.doesNotMatch(sch, /stand-in model/);
+  assert.match(sch, /^XXM a en y0 y1 vdd 0 mac$/m);
+  assert.ok(sch.indexOf(".SUBCKT mac") < sch.search(/^\.subckt top\b/m), "the macro's netlist comes before the cell's");
+  // A model listing the ports in another order: the decks get the nets in the CDL's order.
+  const turned = (model: string, nets: string[]): Circuit => {
+    const c = parent(sky);
+    return { ...c, rawSubckts: [model], instances: c.instances.map((x) => ((x as { id: string }).id === "XM" ? { ...x, nets } : x)) } as Circuit;
+  };
+  const other = turned(".subckt mac VPWR VGND y_1 y_0 en a\n* stand-in model\n.ends mac\n", ["vdd", "0", "y1", "y0", "en", "a"]);
+  const sch2 = buildSignoffJob("lvs-netgen", { pdk: sky, layout, circuit: other }).files.find((f) => f.name === "schematic.spice")!.text!;
+  assert.match(sch2, /^XXM a en y0 y1 vdd 0 mac$/m);
+  assert.throws(() => macroLvsSchematic(sky, layout, turned(".subckt mac a en y_0 VPWR VGND\n.ends mac\n", ["a", "en", "y0", "vdd", "0"])), /y_1 missing from the block.*set_view/);
+});

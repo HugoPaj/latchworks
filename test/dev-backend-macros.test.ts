@@ -9,7 +9,9 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { importHardenedMacro, type LocalMacroInfo } from "../core/digital-macro.ts";
+import { importHardenedMacro, macroSignoffStatus, type LocalMacroInfo } from "../core/digital-macro.ts";
+import { macroSignoffRecordOf, mergeMacroSignoff } from "../core/macro-signoff.ts";
+import type { SignoffReport } from "../core/signoff.ts";
 import { handlers } from "../tools/dev-backend.ts";
 import { CELL, CDL, LEF, LIB, VERILOG, base } from "./macro-fixture.ts";
 import { installSynthPdks, NO_STDCELLS } from "./digital-fixture.ts";
@@ -99,6 +101,34 @@ test("writeMacro, listMacros and readMacro round-trip with the content hash chec
   const stale = ((await call("listMacros", { dir })) as LocalMacroInfo[])[0];
   assert.equal(stale.hashOk, false);
   assert.notEqual(stale.localContentHash, manifest.contentHash);
+});
+
+test("writeMacroSignoff keeps a sign-off record of the macro's own files beside it, and listMacros gives it back", async (t) => {
+  const dir = project(t);
+  const { manifest, files } = writeFiles();
+  await call("writeMacro", { dir, cellName: CELL, files });
+  assert.equal(((await call("listMacros", { dir })) as LocalMacroInfo[])[0].signoff, null, "no record yet");
+  const report = (check: string, clean: boolean) => ({ check, title: check, status: "ran", clean, findings: clean ? [] : [{}], summary: clean ? "clean" : "1 finding" }) as unknown as SignoffReport;
+  const drc = macroSignoffRecordOf(manifest.contentHash, "p", [report("drc-magic", true)], "2026-01-01T00:00:00Z")!;
+  await call("writeMacroSignoff", { dir, cellName: CELL, record: drc });
+  const lvs = macroSignoffRecordOf(manifest.contentHash, "p", [report("lvs-netgen", true), { ...report("drc-klayout", true), status: "missing" } as SignoffReport], "2026-01-02T00:00:00Z")!;
+  assert.deepEqual(lvs.checks.map((c) => c.check), ["lvs-netgen"], "a deck that did not run is not recorded");
+  // The window merges the new run over the old record before writing; the handler keeps a merged record as it is.
+  await call("writeMacroSignoff", { dir, cellName: CELL, record: mergeMacroSignoff(drc, lvs) });
+  const listed = ((await call("listMacros", { dir })) as LocalMacroInfo[])[0].signoff!;
+  assert.deepEqual(listed.checks.map((c) => c.check), ["drc-magic", "lvs-netgen"]);
+  assert.equal(macroSignoffStatus(CELL, manifest.contentHash, listed, ["drc-magic", "lvs-netgen"]).state, "signed-off");
+  assert.equal(macroSignoffStatus(CELL, manifest.contentHash, listed, ["drc-magic", "drc-klayout", "lvs-netgen"]).state, "incomplete");
+  // A record of other files, a malformed one, or one for a macro the project lacks is refused.
+  await assert.rejects(call("writeMacroSignoff", { dir, cellName: CELL, record: { ...drc, contentHash: "f".repeat(64) } }), /changed during sign-off/);
+  await assert.rejects(call("writeMacroSignoff", { dir, cellName: CELL, record: { contentHash: manifest.contentHash } }), /no pdk or date/);
+  await assert.rejects(call("writeMacroSignoff", { dir, cellName: "other", record: drc }), /macros\/other\/ is missing/);
+  await assert.rejects(async () => call("writeMacroSignoff", { dir, cellName: "../x", record: drc }));
+  // A record of other files than the folder's now (hardened again) reads as stale.
+  assert.equal(macroSignoffStatus(CELL, "0".repeat(64), listed, ["drc-magic"]).state, "stale");
+  // Writing the macro again replaces its folder, and with it the record.
+  await call("writeMacro", { dir, cellName: CELL, files });
+  assert.equal(((await call("listMacros", { dir })) as LocalMacroInfo[])[0].signoff, null);
 });
 
 test("importMacro checks a folder against the package and writes macros/<cell>/", async (t) => {

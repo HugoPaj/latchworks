@@ -6,13 +6,19 @@
 
 import {
   importHardenedMacro,
+  macroSignoffStatus,
   pickMacroFolderFiles,
   projectMacroEntry,
+  type LocalMacroInfo,
   type MacroFiles,
   type MacroManifest,
+  type MacroSignoffState,
+  type MacroSignoffStatus,
   type MacroSyncState,
   type ProjectMacroRecord,
 } from "../../../core/digital-macro.ts";
+import { macroLayoutCell } from "../../../core/layout-macro.ts";
+import { macroSignoffChecks } from "../../../core/macro-signoff.ts";
 import type { AddonStatus } from "../../../core/addons.ts";
 import { importGds } from "../../../core/gds-import.ts";
 import type { LayoutCell } from "../../../core/layout.ts";
@@ -230,4 +236,94 @@ export function macroLayoutFromGds(cellName: string, gdsBase64: string | undefin
   } catch (e) {
     return { ok: false, error: `Could not show the layout of macros/${cellName}/${cellName}.gds: ${(e as Error).message} The macro's other views are unaffected; import or harden it again to replace the GDS.` };
   }
+}
+
+/** The badge of each sign-off state of a macro (`macroSignoffStatus`). */
+export const MACRO_SIGNOFF_BADGE: Record<MacroSignoffState, { label: string; tone: "good" | "warn" | "bad" | "" }> = {
+  "signed-off": { label: "Signed off", tone: "good" },
+  missing: { label: "Not signed off", tone: "" },
+  stale: { label: "Stale", tone: "warn" },
+  incomplete: { label: "Incomplete", tone: "warn" },
+  unclean: { label: "Not clean", tone: "bad" },
+};
+
+/**
+ * Where this computer's copy of a macro stands on its own sign-off (the package's DRC and LVS
+ * decks, the record in `macros/<cell>/signoff.json` against the files' hash now); null when the
+ * copy is missing or broken, or the package has no decks.
+ */
+export function localMacroSignoff(local: LocalMacroInfo | null | undefined, pdk: Pdk): MacroSignoffStatus | null {
+  if (!local?.manifest || !local.localContentHash) return null;
+  let decks: string[];
+  try {
+    decks = macroSignoffChecks(pdk);
+  } catch {
+    return null;
+  }
+  return macroSignoffStatus(local.cellName, local.localContentHash, local.signoff, decks);
+}
+
+const macroCells = new WeakMap<object, { pdk: string; out: { cells: Record<string, LayoutCell>; skipped: string[] } }>();
+
+/**
+ * The project's macros for `pdk` as layout library cells (`macroLayoutCell`, from each record's
+ * placement abstract), by cell name, for Insert → Cell and the generator's `blockLayouts`. A macro
+ * of another package, or one recorded without its abstract, is skipped with why.
+ */
+export function projectMacroLayouts(project: Pick<Project, "macros"> | null | undefined, pdk: Pdk): { cells: Record<string, LayoutCell>; skipped: string[] } {
+  const macros = project?.macros;
+  if (!macros) return { cells: {}, skipped: [] };
+  const hit = macroCells.get(macros);
+  if (hit && hit.pdk === pdk.id) return hit.out;
+  const out = { cells: {} as Record<string, LayoutCell>, skipped: [] as string[] };
+  for (const [name, rec] of Object.entries(macros)) {
+    if (rec.manifest.pdkId !== pdk.id) out.skipped.push(`${name} was hardened for ${rec.manifest.pdkId}, not ${pdk.id}.`);
+    else if (!rec.abstract) out.skipped.push(`${name} is recorded without its outline and pins. Add it to the project again from the Foundry tab.`);
+    else {
+      try {
+        out.cells[name] = macroLayoutCell(pdk, rec.abstract);
+      } catch (e) {
+        out.skipped.push((e as Error).message);
+      }
+    }
+  }
+  macroCells.set(macros, { pdk: pdk.id, out });
+  return out;
+}
+
+/** Where the Foundry tab's "Place in layout" puts a macro, and what it does there. */
+export interface MacroPlaceTarget {
+  cellId: string;
+  cellName: string;
+  /** place: add a placement; generate: the cell has no layout yet, and the generator places the macro's blocks; show: every block is placed already. */
+  action: "place" | "generate" | "show";
+}
+
+/**
+ * The cells a macro can be placed in from the Foundry tab: those whose schematic has a block of it
+ * (by cell name), else the open cell when it has a layout. `problem` says why there is none.
+ */
+export function macroPlaceTargets(
+  project: Pick<Project, "cells" | "macros"> | null | undefined,
+  cellName: string,
+  openCellId: string | null,
+  layoutOf: (cellId: string) => LayoutCell | null | undefined,
+): { targets: MacroPlaceTarget[]; problem: string | null } {
+  if (!project) return { targets: [], problem: "Open a project first." };
+  if (!project.macros?.[cellName]) return { targets: [], problem: `Add ${cellName} to the project first.` };
+  const key = cellName.toLowerCase();
+  const own = new Set(project.cells.filter((c) => c.name.toLowerCase() === key).map((c) => c.id));
+  const placedIn = (l: LayoutCell) => (l.refs ?? []).filter((r) => r.cell.toLowerCase() === key).length;
+  const targets: MacroPlaceTarget[] = [];
+  for (const c of project.cells) {
+    if (own.has(c.id)) continue;
+    const blocks = c.parts.filter((p) => p.kind === "block" && p.cell && own.has(p.cell)).length;
+    if (!blocks) continue;
+    const l = layoutOf(c.id);
+    targets.push({ cellId: c.id, cellName: c.name, action: !l ? "generate" : placedIn(l) >= blocks ? "show" : "place" });
+  }
+  if (targets.length) return { targets: targets.sort((a, b) => (a.cellName < b.cellName ? -1 : a.cellName > b.cellName ? 1 : 0)), problem: null };
+  const open = openCellId ? project.cells.find((c) => c.id === openCellId) : undefined;
+  if (open && !own.has(open.id) && layoutOf(open.id)) return { targets: [{ cellId: open.id, cellName: open.name, action: "place" }], problem: null };
+  return { targets: [], problem: `No schematic uses ${cellName}. Place a block of it first.` };
 }

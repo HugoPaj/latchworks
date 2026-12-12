@@ -8,7 +8,7 @@ import { test } from "node:test";
 import * as Y from "yjs";
 import { SharedProject, writeProject } from "../src/collab/shared.ts";
 import { fromFiles, toFiles } from "../src/model/files.ts";
-import { base64Bytes, importMacroFromSource, macroLayoutFromGds, macroWriteFiles, MACRO_SYNC_BADGE, withProjectMacro, yosysStatusView, hardenJobName, type MacroFileData } from "../src/model/macros.ts";
+import { base64Bytes, importMacroFromSource, localMacroSignoff, macroLayoutFromGds, macroPlaceTargets, macroWriteFiles, MACRO_SIGNOFF_BADGE, MACRO_SYNC_BADGE, projectMacroLayouts, withProjectMacro, yosysStatusView, hardenJobName, type MacroFileData } from "../src/model/macros.ts";
 import { useDigitalRun, resetDigitalState } from "../src/ui/digital-bridge.ts";
 import { loadPdk } from "../../core/pdk-node.ts";
 import { inferLocalToolchain, macroSyncRows, type LocalMacroInfo, type MacroManifest, type MacroToolchain } from "../../core/digital-macro.ts";
@@ -255,4 +255,72 @@ test("the canvas starts on the preview and the foundry state is forgotten with t
   assert.equal(after.macroGds, null);
   assert.equal(after.macroAutoLoaded, false);
   assert.equal(after.canvasView, "preview");
+});
+
+test("a macro's sign-off badge reads its record against the files' hash and the package's DRC and LVS decks", () => {
+  const pdk = loadPdk("sky130");
+  const h = "3".repeat(64);
+  const m = hardened("blk", h);
+  const decks = ["drc-magic", "drc-klayout", "lvs-netgen"];
+  const rec = (checks: string[], contentHash = h, clean = true) => ({ contentHash, pdk: "sky130", at: "2026-12-12T00:00:00Z", checks: checks.map((check) => ({ check, title: check, status: "ran", clean, findings: 0, summary: clean ? "clean" : "1 finding" })) });
+  const state = (over: Partial<LocalMacroInfo>) => localMacroSignoff(local(m, h, over), pdk)?.state ?? null;
+  assert.equal(state({}), "missing");
+  assert.equal(state({ signoff: rec(decks) }), "signed-off");
+  assert.equal(state({ signoff: rec(["drc-magic"]) }), "incomplete");
+  assert.equal(state({ signoff: rec(decks, "4".repeat(64)) }), "stale");
+  assert.equal(state({ signoff: rec(decks, h, false) }), "unclean");
+  assert.equal(localMacroSignoff(local(m, null), pdk), null, "no badge for a copy whose files are missing");
+  assert.equal(localMacroSignoff(null, pdk), null);
+  assert.deepEqual(Object.values(MACRO_SIGNOFF_BADGE).map((b) => b.label), ["Signed off", "Not signed off", "Stale", "Incomplete", "Not clean"]);
+  assert.match(localMacroSignoff(local(m, h), pdk)!.fix, /Foundry tab/);
+});
+
+test("the project's macros become layout cells for Insert → Cell and the generator, those of another package skipped", () => {
+  const pdk = loadPdk("sky130");
+  const { reply } = imported();
+  assert.ok(reply.ok);
+  const p = withProjectMacro(withProjectMacro(project(), CELL, reply.entry), "other", { manifest: { ...reply.manifest, cellName: "other", pdkId: "gf180mcu" } });
+  const out = projectMacroLayouts(p, pdk);
+  assert.deepEqual(Object.keys(out.cells), [CELL]);
+  assert.equal(out.cells[CELL].foundry?.macro?.contentHash, reply.manifest.contentHash);
+  assert.match(out.skipped.join("\n"), /other was hardened for gf180mcu/);
+  assert.equal(projectMacroLayouts(p, pdk), out, "kept while the project's macros are the same");
+  assert.deepEqual(projectMacroLayouts(project(), pdk).cells, {});
+  const noAbstract = withProjectMacro(project(), CELL, { manifest: reply.manifest });
+  assert.match(projectMacroLayouts(noAbstract, pdk).skipped[0], /without its outline and pins/);
+});
+
+test("Place in layout goes to the cells whose schematic uses the macro: place, generate, or show what is placed", () => {
+  const { reply } = imported();
+  assert.ok(reply.ok);
+  const block = (id: string, cell: string) => ({ id, name: id, kind: "block" as const, x: 0, y: 0, rot: 0 as const, cell });
+  const p: Project = withProjectMacro(
+    {
+      ...project(),
+      cells: [
+        { id: "m", name: CELL, parts: [], wires: [] },
+        { id: "a", name: "adc", parts: [block("X1", "m"), block("X2", "m")], wires: [] },
+        { id: "b", name: "bias", parts: [block("X1", "m")], wires: [] },
+        { id: "c", name: "top", parts: [], wires: [] },
+      ],
+    },
+    CELL,
+    reply.entry,
+  );
+  const empty = { name: "x", devices: [], shapes: [], bbox: { x1: 0, y1: 0, x2: 0, y2: 0 } } as never;
+  const withRefs = (n: number) => ({ ...(empty as object), refs: Array.from({ length: n }, (_, k) => ({ id: `I${k}`, cell: CELL })) }) as never;
+  const layouts: Record<string, never> = { a: withRefs(1), b: withRefs(1), c: empty };
+  const r = macroPlaceTargets(p, CELL, "c", (id) => layouts[id]);
+  assert.equal(r.problem, null);
+  assert.deepEqual(r.targets, [
+    { cellId: "a", cellName: "adc", action: "place" },
+    { cellId: "b", cellName: "bias", action: "show" },
+  ]);
+  // No layout yet: generating it places the macro's blocks.
+  assert.deepEqual(macroPlaceTargets(p, CELL, null, (id) => (id === "a" ? undefined : layouts[id])).targets[0], { cellId: "a", cellName: "adc", action: "generate" });
+  // No schematic uses it: the open cell's layout, if it has one, never the macro's own cell.
+  const lone: Project = { ...p, cells: p.cells.filter((c) => c.id === "m" || c.id === "c") };
+  assert.deepEqual(macroPlaceTargets(lone, CELL, "c", (id) => layouts[id]).targets, [{ cellId: "c", cellName: "top", action: "place" }]);
+  assert.match(macroPlaceTargets(lone, CELL, "m", (id) => layouts[id]).problem!, /No schematic uses ctr4/);
+  assert.match(macroPlaceTargets(project(), CELL, "c1", () => empty).problem!, /Add ctr4 to the project first/);
 });

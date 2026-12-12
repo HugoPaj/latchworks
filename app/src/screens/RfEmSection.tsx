@@ -8,9 +8,9 @@
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "../ui/Icon.tsx";
 import { Switch } from "../ui/Switch.tsx";
-import { buildEmJob, EM_SOLVERS, emTouchstoneToCellModel, parseFastHenryZ, type EmCellModel, type EmSolver } from "../../../core/em-extract.ts";
-import { EM_TOOL_INFO, readEmRun, type EmReport, type EmToolInfo } from "../../../core/em-job.ts";
-import { addPart, updatePart } from "../../../core/model/edit.ts";
+import { buildEmJob, EM_SOLVERS, emTouchstoneToCellModel, parseFastHenryImpedance, parseFastHenryZ, type EmCellModel, type EmSolver } from "../../../core/em-extract.ts";
+import { calibrateRfToFastHenry, EM_TOOL_INFO, readEmRun, type EmReport, type EmToolInfo } from "../../../core/em-job.ts";
+import { emModelIntoCell, rfModelIntoProject } from "../../../core/rf-cell.ts";
 import { uid } from "../../../core/model/types.ts";
 import { finishJob, startJob } from "../jobs-store.ts";
 import type { LayoutCell } from "../../../core/layout-types.ts";
@@ -31,19 +31,24 @@ export function placeEmModel(cellId: string, model: EmCellModel): string | null 
   actions.editProject((p) => {
     const cell = p.cells.find((c) => c.id === cellId);
     if (!cell) return p;
-    const fields = { touchstone: model.touchstone, touchstoneName: model.touchstoneName, ports: model.ports, sparamFitOrder: model.part.sparamFitOrder, enforcePassivity: model.part.enforcePassivity };
-    const old = cell.parts.find((q) => q.kind === "sparam" && q.touchstoneName === model.touchstoneName);
-    let next;
-    if (old) {
-      next = updatePart(cell, old.id, fields);
-      placed = old.name;
-    } else {
-      const x = Math.round((Math.max(0, ...cell.parts.map((q) => q.x)) + 200) / 20) * 20;
-      const r = addPart(cell, { kind: "sparam", x, y: 0, rot: 0, flip: false, ...fields });
-      next = r.cell;
-      placed = r.part.name;
-    }
-    return { ...p, cells: p.cells.map((c) => (c.id === cellId ? next : c)) };
+    const r = emModelIntoCell(cell, model);
+    placed = r.name;
+    return { ...p, cells: p.cells.map((c) => (c.id === cellId ? r.cell : c)) };
+  });
+  return placed;
+}
+
+/**
+ * Puts a physical (R, L, C, K) model of the layout into a cell's schematic as an imported
+ * subcircuit block, or refreshes the one there (one undo step). Returns the block's name.
+ */
+export function placeRfModel(cellId: string, x: RfParasitics, source: string): string | null {
+  let placed: string | null = null;
+  actions.editProject((p) => {
+    if (!p.cells.some((c) => c.id === cellId)) return p;
+    const r = rfModelIntoProject(p, cellId, x, source);
+    placed = r.name;
+    return r.project;
   });
   return placed;
 }
@@ -69,6 +74,8 @@ export function RfEmSection({ layout, pdk }: { layout: LayoutCell; pdk: Pdk }) {
   const [problem, setProblem] = useState<string | null>(null);
   const [model, setModel] = useState<EmCellModel | null>(null);
   const [written, setWritten] = useState<string | null>(null);
+  /** The RLCK model fitted to the last FastHenry run: noisy, passive, exact at DC. */
+  const [physical, setPhysical] = useState<RfParasitics | null>(null);
   const stale = rlck && rlck.cell !== layout.name;
   const reportStale = report && report.cell !== layout.name;
   const into = cells.find((c) => c.id === target) ?? cells.find((c) => c.id !== cellId) ?? cells.find((c) => c.id === cellId);
@@ -108,6 +115,15 @@ export function RfEmSection({ layout, pdk }: { layout: LayoutCell; pdk: Pdk }) {
       if (alive.current) {
         setReport(r);
         if (r.model) setModel(r.model);
+        let fitted: RfParasitics | null = null;
+        if (which === "fasthenry" && r.ok && r.raw) {
+          try {
+            fitted = calibrateRfToFastHenry(layout, pdk, parseFastHenryImpedance(r.raw), job, { subcktName: `${layout.name}_rlck` });
+          } catch {
+            fitted = null;
+          }
+        }
+        setPhysical(fitted);
       }
       actions.toast(r.fix && r.status !== "cancelled" ? `${r.summary} ${r.fix}` : r.summary);
     } catch (e) {
@@ -125,6 +141,12 @@ export function RfEmSection({ layout, pdk }: { layout: LayoutCell; pdk: Pdk }) {
     const name = placeEmModel(into.id, m);
     const pins = report && !reportStale && report.model === m ? report.terminals.map((t, i) => `p${i + 1} to ${t}`).join(", ") : `p1..p${m.ports}`;
     if (name) actions.toast(`${name} in ${into.name} holds ${m.touchstoneName}. Wire ${pins}; each port is referred to ground.`);
+  };
+
+  const insertPhysical = (x: RfParasitics, source: string) => {
+    if (!into) return;
+    const name = placeRfModel(into.id, x, source);
+    if (name) actions.toast(`${name} in ${into.name} is the R, L, C, K model of ${layout.name} (pins ${x.ports.join(", ")}): passive, exact at DC, and its resistors make the coil's thermal noise.`);
   };
 
   const extract = () => {
@@ -185,6 +207,7 @@ export function RfEmSection({ layout, pdk }: { layout: LayoutCell; pdk: Pdk }) {
         <div className="si-bar">
           <button className="primary small" data-layout="rf-rlck" onClick={extract}>Extract RLCK</button>
           {rlck && !stale ? <button className="ghost small" onClick={() => void save(`${rlck.subcktName}_rlck.sp`, rlck.subckt)}>Save subcircuit…</button> : null}
+          {rlck && !stale && rlck.branches.length > 0 ? <button className="ghost small" data-layout="rf-rlck-insert" disabled={!into} title="R, L, C and K elements: noisy like the coil, passive, exact at DC" onClick={() => insertPhysical(rlck, "Latchworks RLCK extraction")}>Insert model{into ? ` in ${into.name}` : ""}</button> : null}
         </div>
         {rlck && !stale && rlck.branches.length > 0 && (
           <>
@@ -317,7 +340,10 @@ export function RfEmSection({ layout, pdk }: { layout: LayoutCell; pdk: Pdk }) {
                   {cells.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
                 </Select>
               ) : null}
-              <button className="primary small" data-layout="em-insert" disabled={!into} onClick={() => insert(model)}>Insert S-parameter block{into ? ` in ${into.name}` : ""}</button>
+              {physical && !reportStale ? (
+                <button className="primary small" data-layout="em-insert-physical" disabled={!into} title={physical.notes[0]} onClick={() => insertPhysical(physical, "Latchworks RLCK extraction fitted to FastHenry")}>Insert physical model{into ? ` in ${into.name}` : ""}</button>
+              ) : null}
+              <button className={`${physical && !reportStale ? "ghost" : "primary"} small`} data-layout="em-insert" disabled={!into} title="The S-parameter fit: noiseless, so a noise figure through it leaves out its loss" onClick={() => insert(model)}>Insert S-parameter block{into ? ` in ${into.name}` : ""}</button>
               <button className="ghost small" onClick={() => void save(`${model.subcktName}.sp`, model.subckt)}>Save SPICE model…</button>
               <button className="ghost small" onClick={() => void save(model.touchstoneName, model.touchstone)}>Save Touchstone…</button>
             </div>

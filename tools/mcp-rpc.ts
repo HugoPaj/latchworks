@@ -3,6 +3,7 @@
 // framed, with cancellation).
 
 import { describeCircuit, formatDigestText } from "../core/agent-ops.ts";
+import { withEvaluatedLiterals } from "../core/model/expr-literals.ts";
 import { renderSchematicSvg } from "../core/agent-svg.ts";
 import { buildNetlist } from "../core/netlist.ts";
 import { toCircuit } from "../core/model/circuit.ts";
@@ -11,6 +12,7 @@ import { STARTER_TEMPLATES } from "../core/model/templates.ts";
 import { SERVER_NAME, SERVER_VERSION, PROTOCOLS, type Store, type McpServer, type ToolOutput, ToolError, pdkOf, cellArg } from "./mcp-core.ts";
 import { ensureAppLink, agentNameOf } from "./mcp-session.ts";
 import { TOOLS } from "./mcp-tools.ts";
+import { TOOL_SCHEMAS, unknownArgKeys } from "./mcp-schemas.ts";
 
 // ---------- resources and prompts ----------
 
@@ -189,12 +191,15 @@ async function dispatch(server: McpServer, method: string, params: any, signal?:
         read: () => rawStore.read(),
         write: (next) => {
           wrote = true;
-          rawStore.write(next);
+          // The number beside each design-variable expression follows it (core/model/expr-literals.ts).
+          rawStore.write(withEvaluatedLiterals(next));
         },
       };
       server.store = trackingStore;
       try {
         if (signal?.aborted) throw new ToolError("Request cancelled.");
+        const unknown = unknownArgKeys(TOOL_SCHEMAS[tool.name]?.inputSchema, params.arguments ?? {});
+        if (unknown.length) throw new ToolError(`${tool.name} does not take ${unknown.length === 1 ? "the argument" : "the arguments"} ${unknown.join(", ")}. Nothing was changed: call it again with the arguments its input schema lists (tools/list).`);
         const out = await tool.run(server, (params.arguments ?? {}) as Record<string, any>, signal);
         const result = toolResult(out);
         // The app reviews agents' edits: say that this change waits for the user.

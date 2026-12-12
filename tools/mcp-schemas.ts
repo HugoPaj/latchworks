@@ -22,7 +22,9 @@ const S = {
     properties,
     ...(required.length ? { required } : {}),
     ...(description ? { description } : {}),
-    additionalProperties: true,
+    // Strict: a key the tool does not know is refused (see `unknownArgKeys`), so a typo fails
+    // loudly instead of doing nothing.
+    additionalProperties: false,
     ...extra,
   }),
   map: (valueType: "string" | "number", description: string) => ({
@@ -83,7 +85,7 @@ const LAYOUT_OP = S.obj(
     op: S.str("Operation.", { enum: ["update_from_schematic", "regenerate_device", "abut", "place_cell", "remove_placement", "set_placement", "array_placement", "align", "distribute", "move", "rotate", "flip", "assist_route", "route_open", "route_diff_pair", "route_bus", "mirror_route", "shield_net", "route", "delete_net_routes", "add_rect", "add_via", "merge", "chop", "add_pin", "update_pin", "delete_pin", "add_label", "fix_drc", "add_tap", "add_body_taps"] }),
     device: S.str("move/rotate/flip/regenerate_device: device id (or a placed sub-cell id)."),
     ref: S.str("move/rotate/flip/remove_placement/set_placement/array_placement: placed sub-cell id."),
-    cell: S.str("place_cell: the project cell to place (its saved layout, else a generated one)."),
+    cell: S.str("place_cell: the project cell to place (its saved layout, else a generated one). A hardened macro of the project (macros/<cell>/) is placed as its abstract with access stubs to its pins outside its keep-out, its pins on the nets of the schematic's block of it; then route_open."),
     id: S.str("place_cell: name for the placement (default I1, I2, ...)."),
     rot: S.num("place_cell: rotation in degrees (0, 90, 180, 270)."),
     mirror: S.bool("place_cell: mirror about the x axis before rotating."),
@@ -117,13 +119,16 @@ const LAYOUT_OP = S.obj(
     toUm: PT,
     points: PTS,
     at: PT,
+    xUm: S.num("place_cell / add_via / add_tap: x of `at` given on its own (µm)."),
+    yUm: S.num("place_cell / add_via / add_tap: y of `at` given on its own (µm)."),
     layer: S.str("Layer (MET1, MET2, MET3, ...)."),
     layers: S.arr(S.str("Layer."), "assist_route / route_open: metals it may use (route_open: metal 2 to metal 4 by default)."),
     startLayer: S.str("Layer at the start (a via stack joins it)."),
     endLayer: S.str("Layer at the end."),
     from: S.str("add_via: bottom layer."),
     to: S.str("add_via: top layer."),
-    widthUm: S.num("Wire width (µm)."),
+    widthUm: S.num("Wire width (µm). assist_route: default the net's minWidthNm rule."),
+    taper: S.bool("assist_route: with a width, narrow to the routing width where a terminal is too narrow to leave at full width (default true)."),
     spacingUm: S.num("route_diff_pair / route_bus: spacing between tracks (µm)."),
     atUm: S.num("mirror_route: the axis position (µm); default from the symmetry constraint."),
     bboxUm: BOX_UM,
@@ -136,7 +141,7 @@ const LAYOUT_OP = S.obj(
     text: S.str("add_label: text."),
     rules: S.arr(S.str("Rule.", { enum: ["off-grid", "cut-size", "width", "area", "enclosure", "notch", "spacing", "tap-distance", "antenna"] }), "fix_drc: only these rules."),
     regionUm: BOX_UM,
-    foundry: S.arr(S.obj({ rule: S.str("Deck rule name."), layer: S.str("Layer."), bboxUm: BOX_UM, message: S.str("The deck's message.") }, ["rule", "bboxUm"]), "fix_drc: foundry deck findings to repair too."),
+    foundry: S.arr(S.obj({ rule: S.str("Deck rule name."), layer: S.str("Layer."), bboxUm: BOX_UM, atUm: S.arr(S.num("µm"), "The finding's box as the sign-off results give it (atUm), in place of bboxUm."), net: S.str("The net the finding is on, when the results name it."), message: S.str("The deck's message."), fix: S.str("The deck's fix text (ignored)."), insideFoundryCell: S.str("Set on findings inside a foundry cell (ignored: those are not ours to fix).") }, ["rule"]), "fix_drc: foundry deck findings to repair too, as generate_and_verify_layout's signoff findings give them (bboxUm or atUm)."),
   },
   ["op"],
 );
@@ -149,7 +154,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
   },
   get_pdk_devices: {
     title: "PDK devices",
-    description: "Devices of a PDK with pins, parameter bounds (default/min/max/step/choices: only the values on offer, a fixed foundry cell's one size; withheld values with why), voltage ratings and supply domain, signoff {ready, note}: whether the foundry decks pass on the device and why not (or how a ready one is checked), and orientation: present when the device's foundry cell may not be turned 90° in the layout, with why (mirror it or turn it 180° instead); plus corners, supplies and temperature range. Filter with kind (nmos, pmos, resistor, capacitor, diode, npn, pnp).",
+    description: "Devices of a PDK with pins, parameter bounds (default/min/max/step/choices: only the values on offer, a fixed foundry cell's one size; withheld values with why), voltage ratings and supply domain, signoff {ready, note}: whether the foundry decks pass on the device and why not (or how a ready one is checked), orientation: present when the device's foundry cell may not be turned 90° in the layout, with why (mirror it or turn it 180° instead), and density: a resistor's sheet resistance (Ω/sq, with the end resistance and width bias of R = (rsh·l + rc)/(w − dw)/m) or a capacitor's fF/µm² and fF/µm of perimeter (bias-dependent ones say how much), measured from the models, which patch_schematic add_device value and realize size with; plus corners, supplies and temperature range. Filter with kind (nmos, pmos, resistor, capacitor, diode, npn, pnp).",
     inputSchema: S.obj({ pdk: S.str("PDK id (default: the project's)."), kind: S.str("Only devices of this kind.") }),
   },
   describe_circuit: {
@@ -184,7 +189,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
     title: "Patch schematic",
     description: [
       "Semantic, netlist-first schematic editing: never give coordinates. Ops run in order; parts are auto-placed on free grid spots, wired with stubs + net labels (nets named 0/gnd become ground, vdd/vdd_<supply> become supply symbols), beautified and design-checked. Atomic by default: if the patch adds new check errors nothing changes.",
-      'Ops: {op:"add_device", name?, device:"nmos"|"pmos"|<pdk id>, params:{w,l,nf,m} (µm), connections:{d:"out",g:"in",s:"0",b:"0"}} · {op:"add_part", kind:"res|cap|ind|vsource|isource|vdd|gnd|pin|label|iprobe|port|opamp|tline|balun|sparam|mutual|verilog|block", name?, props:{value:"10k"|dc:1.8|"vdd"|ac:1|pulse:{v1,v2,period,...}|sine:{...}|dir:"in|out|inout|power|ground"|cell:"child"|port: powerDbm,freq,power2Dbm,freq2,z0|sparam: touchstone (file text),touchstoneName,ports (pins p1..pN)|mutual: l1,l2 (inductor names),k}, connections:{p:"out",n:"0"}} · {op:"remove_part", name} · {op:"set_params", name, params:{w:2,l:0.5}|{value:"2p"}|{dc:0.9,ac:1}|{offChip:true} (offChip: a testbench part, such as a load, that the chip does not need)} · {op:"set_vars", vars:{wn:"2"}, scope:"cell"|"project"} · {op:"connect", net:"out", pins:["M1.d","M2.d"]} (moves those pins onto the net) · {op:"rename_net", from, to} · {op:"insert_template", templateId, cellName?, mode:"new_cell"|"replace"}.',
+      'Ops: {op:"add_device", name?, device:"nmos"|"pmos"|<pdk id>, params:{w,l,nf,m} (µm), connections:{d:"out",g:"in",s:"0",b:"0"}} · {op:"add_device", device:"resistor"|"capacitor"|<pdk id>, value:"2k"|"1.5p", sizing?:{w,aspect,maxL,m,maxSegments,tolerancePct}, connections:{p:"a",n:"b"}} (a package resistor or capacitor sized to the value from its measured sheet resistance or density: L solved at the default W, a square plate, m or series segments when one instance cannot reach it; the result\'s sized lists the params and achieved value; a substrate pin left out goes to ground) · {op:"realize", name:"R1", device?, value?, sizing?, connections?} (replaces an ideal res or cap with a package device sized to its value, on the same nets and at its place; device defaults to the package\'s best fit for the value) · {op:"add_part", kind:"res|cap|ind|vsource|isource|vdd|gnd|pin|label|iprobe|port|opamp|tline|balun|sparam|mutual|verilog|block", name?, props:{value:"10k"|dc:1.8|"vdd"|ac:1|pulse:{v1,v2,period,...}|sine:{...}|dir:"in|out|inout|power|ground"|cell:"child"|port: powerDbm,freq,power2Dbm,freq2,z0|sparam: touchstone (file text),touchstoneName,ports (pins p1..pN)|mutual: l1,l2 (inductor names),k}, connections:{p:"out",n:"0"}} · {op:"remove_part", name} · {op:"set_params", name, params:{w:2,l:0.5}|{value:"2p"}|{dc:0.9,ac:1}|{offChip:true}|{dir:"power"} (offChip: a testbench part, such as a load, that the chip does not need; dir: the direction of a pin)} · {op:"set_vars", vars:{wn:"2"}, scope:"cell"|"project"} · {op:"connect", net:"out", pins:["M1.d","M2.d"]} (moves those pins onto the net) · {op:"rename_net", from, to} · {op:"insert_template", templateId, cellName?, mode:"new_cell"|"replace"} (into a cell that does not exist yet, the template becomes that cell) · {op:"set_view", kind:"spice"|"extracted"|"behavioral", code, id?, name?, subckt?} | {op:"set_view", macro:true|"<macro>"} (adds or replaces a view of the patched cell: a .subckt, a post-layout netlist or a Verilog module, checked before it is kept; macro takes the XSPICE model of a hardened macro from macros/<cell>/<cell>.xspice.cir as view "xspice". A cell with no schematic netlists its view, so a view-only cell placed as a block simulates through it) · {op:"remove_view", id}. The view a block netlists: add_part block props.view, or set_params {view:"xspice"|"schematic"}.',
       `Templates: ${STARTER_TEMPLATES.map((x) => x.id).join(", ")}. Pin names: d/g/s/b (MOS), p/n (two-terminal, also +/-), inp/inn/out (opamp).`,
     ].join("\n"),
     inputSchema: S.obj(
@@ -195,11 +200,24 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
           S.obj(
             {
               op: S.str("Operation kind.", {
-                enum: ["add_device", "add_part", "remove_part", "set_params", "set_vars", "connect", "rename_net", "insert_template"],
+                enum: ["add_device", "add_part", "realize", "remove_part", "set_params", "set_vars", "connect", "rename_net", "insert_template", "set_view", "remove_view"],
               }),
-              name: S.str("Part name (e.g. M1, R1, VIN)."),
-              device: S.str("add_device: role (nmos, pmos, ...) or PDK device id."),
-              kind: S.str("add_part: part kind (res, cap, ind, vsource, isource, vdd, gnd, pin, label, iprobe, port, opamp, tline, balun, sparam, mutual, verilog, block)."),
+              name: S.str("Part name (e.g. M1, R1, VIN); realize: the ideal res or cap to replace."),
+              device: S.str("add_device: role (nmos, pmos, resistor, capacitor, ...) or PDK device id. realize: the PDK device (default: the package's best fit)."),
+              value: S.str("add_device (resistor or capacitor) and realize: the value to size the device to, e.g. '2k', '1.5p', '10meg'."),
+              sizing: S.obj(
+                {
+                  w: S.num("Width to use, µm."),
+                  aspect: S.num("Capacitors: W/L of the plate (default 1)."),
+                  maxL: S.num("Longest length of one instance, µm."),
+                  m: S.num("Multiplier to use."),
+                  maxSegments: S.num("Resistors: most instances in series (default 100)."),
+                  tolerancePct: S.num("Error allowed, % (default 1)."),
+                },
+                [],
+                "add_device with value and realize: constraints on the sizing.",
+              ),
+              kind: S.str("add_part: part kind (res, cap, ind, vsource, isource, vdd, gnd, pin, label, iprobe, port, opamp, tline, balun, sparam, mutual, verilog, block). set_view: spice, extracted or behavioral."),
               params: S.obj(
                 {
                   w: S.num("MOS width in µm (SI strings also accepted)."),
@@ -212,7 +230,8 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
                   offChip: S.bool("Testbench-only part not on the chip."),
                 },
                 [],
-                "Device or part parameters.",
+                "Device or part parameters: the ones listed, and any other parameter the PDK device has (get_pdk_devices lists them, e.g. nx, ng, le) or field the part kind takes.",
+                { additionalProperties: true },
               ),
               props: S.obj(
                 {
@@ -221,9 +240,11 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
                   ac: S.num("AC magnitude."),
                   dir: S.str("Pin direction.", { enum: ["in", "out", "inout", "power", "ground"] }),
                   cell: S.str("Block child cell name."),
+                  view: S.str("Block: the child's view to netlist (a view id, or schematic)."),
                 },
                 [],
-                "Properties for add_part.",
+                "Properties for add_part: the ones listed and the part kind's own fields (port portNum, z0, powerDbm, freq; sources pulse, sine, pwl, wave; sparam touchstone; mutual l1, l2, k; opamp gain, gbw; switch ron, roff, vt, vh; bsource expr; ...).",
+                { additionalProperties: true },
               ),
               connections: S.map("string", "Pin-to-net map, e.g. {d:'out',g:'in',s:'0',b:'0'}."),
               vars: S.map("string", "set_vars: variable name -> value or expression."),
@@ -235,6 +256,10 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
               templateId: S.str("insert_template: starter template id."),
               cellName: S.str("insert_template: target cell name."),
               mode: S.str("insert_template mode.", { enum: ["new_cell", "replace"] }),
+              id: S.str("set_view: the view's id (default: from its name or kind; an existing id is replaced). remove_view: the view to remove."),
+              code: S.str("set_view: the view's text, a SPICE .subckt … .ends or a Verilog module."),
+              subckt: S.str("set_view: the .subckt in code that is the cell (default: the one named like the cell, else the last)."),
+              macro: S.str("set_view: name of a hardened macro in macros/ whose XSPICE model becomes the view (\"true\" or empty: the patched cell's name)."),
             },
             ["op"],
           ),
@@ -443,7 +468,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
     inputSchema: S.obj({
       cell: CELL,
       experiment: EXPERIMENT,
-      limit: S.num("Maximum number of highest-capacitance nets to evaluate (default 6)."),
+      limit: S.num("Highest-capacitance nets to evaluate (default 6); the half as many highest-resistance nets are added."),
       matchPairs: S.str("Pair matching style if generating layout.", { enum: ["common-centroid", "interdigitated", "none"] }),
       guardRings: S.bool("Guard rings if generating layout."),
       addDummies: S.bool("Dummy poly fingers if generating layout."),
@@ -495,7 +520,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
   },
   patch_layout: {
     title: "Patch layout (atomic)",
-    description: "An atomic layout transaction (µm units), like patch_schematic for layout: ops in order — update_from_schematic (ECO in place) · regenerate_device {device, dummies?, guardRing?, orientation?, folds?, isolatedWell?} (saved as the device's override) · abut {a, b} · place_cell {cell, at, id?, rot?, mirror?, placementNets?} (another cell of the project as a sub-cell, lower-left corner at `at`) · remove_placement {ref} · set_placement {ref, newName?, placementNets?} · array_placement {ref, rows, cols, pitchUm?, placementNets?, namePattern?} (copies edge to edge by default; LVS counts every copy) · align {items, mode} · distribute {items, axis} (devices, placed sub-cells and shapes) · move {device|ref, dx, dy} · rotate {device|ref, turns} · flip {device|ref, axis} · assist_route {net, fromUm?, toUm?, layers?, widthUm?} (A* around other nets; without endpoints it routes the net's open ratsnest) · route_open {nets?, layers?} (every open connection, shortest first, as for placed sub-cells; one it cannot make stays open and is listed) · route_diff_pair {netA, netB, points, layer} · route_bus {nets, points, layer} · mirror_route {net, points, layer, partnerNet?, atUm?} (the route and its mirror image about the symmetry axis) · shield_net {net, shieldNet, coaxial?} · route {net, layer, points} · delete_net_routes {net} · add_rect {layer, bboxUm, net?} · add_via {at, from, to, net?} · merge/chop {shapes, bboxUm} · add_pin/update_pin/delete_pin · add_label · fix_drc {rules?, regionUm?, foundry?} (deterministic DRC autofix) · add_tap {at, toUm?, kind?, net?} (a substrate or N-well tap at `at`, or a tap row from `at` to `toUm`; the kind follows from whether `at` is in an N-well, a well tap outside every well gets its own; the net defaults to the well's or the NMOS bulk; unwired, so follow with route_open) · add_body_taps {devices?} (a tap beside every MOS whose body has no tie within the tap distance, on its bulk net; unwired: follow with route_open). After all ops it runs DRC, LVS and the layout constraints; with atomic=true (default) a failing op, an LVS regression (unless allowLvsRegression) or more DRC violations (unless allowDrcIncrease) roll the whole patch back, with before/after counts. save=true stores the layout in the project (through review when review mode is on).",
+    description: "An atomic layout transaction (µm units), like patch_schematic for layout: ops in order — update_from_schematic (ECO in place) · regenerate_device {device, dummies?, guardRing?, orientation?, folds?, isolatedWell?} (saved as the device's override) · abut {a, b} · place_cell {cell, at, id?, rot?, mirror?, placementNets?} (another cell of the project as a sub-cell, lower-left corner at `at`) · remove_placement {ref} · set_placement {ref, newName?, placementNets?} · array_placement {ref, rows, cols, pitchUm?, placementNets?, namePattern?} (copies edge to edge by default; LVS counts every copy) · align {items, mode} · distribute {items, axis} (devices, placed sub-cells and shapes) · move {device|ref, dx, dy} · rotate {device|ref, turns} · flip {device|ref, axis} · assist_route {net, fromUm?, toUm?, layers?, widthUm?, taper?} (A* around other nets; without endpoints it routes the net's open ratsnest; widthUm defaults to the net's minWidthNm rule, and a wide wire that cannot leave or reach a narrower terminal at full width tapers from the routing width there, the result listing each taper unless taper=false) · route_open {nets?, layers?} (every open connection, shortest first, as for placed sub-cells; nets with a minWidthNm rule at that width, tapering at narrower terminals; one it cannot make stays open and is listed) · route_diff_pair {netA, netB, points, layer} · route_bus {nets, points, layer} · mirror_route {net, points, layer, partnerNet?, atUm?} (the route and its mirror image about the symmetry axis) · shield_net {net, shieldNet, coaxial?} · route {net, layer, points} · delete_net_routes {net} · add_rect {layer, bboxUm, net?} · add_via {at, from, to, net?} · merge/chop {shapes, bboxUm} · add_pin/update_pin/delete_pin · add_label · fix_drc {rules?, regionUm?, foundry?} (deterministic DRC autofix) · add_tap {at, toUm?, kind?, net?} (a substrate or N-well tap at `at`, or a tap row from `at` to `toUm`; the kind follows from whether `at` is in an N-well, a well tap outside every well gets its own; the net defaults to the well's or the NMOS bulk; unwired, so follow with route_open) · add_body_taps {devices?} (a tap beside every MOS whose body has no tie within the tap distance, on its bulk net; unwired: follow with route_open). After all ops it runs DRC, LVS and the layout constraints; with atomic=true (default) a failing op, an LVS regression (unless allowLvsRegression) or more DRC violations (unless allowDrcIncrease) roll the whole patch back, with before/after counts. save=true stores the layout in the project (through review when review mode is on).",
     inputSchema: S.obj(
       {
         cell: CELL,
@@ -648,7 +673,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
   },
   harden_digital_block: {
     title: "Harden digital block",
-    description: "Verilog RTL to a foundry macro on the PDK's own standard-cell library: Yosys synthesis (the WebAssembly add-on, or LATCHWORKS_YOSYS), floorplan, power grid, placement, clock tree, repair, routing, the bounded post-route ECO at SS/TT/FF, Yosys' equivalence proof, and the macro's GDS, LEF, powered CDL, Liberty and manifest. Refuses, saying what to do, when the PDK declares no standard cells (layout.stdCells) or Yosys is not installed. Uses the Digital workspace's RTL when no verilog is given; save=true writes macros/<top>/ into the project folder. isolateGround puts the macro's ground in a deep N-well sealed by an N-well ring (refused on a package without layout.stdCells.isolation); xspice adds the block's event-driven ngspice XSPICE model (<top>.xspice.cir); outDir writes the macro's files, SPEF, report and, with sdf, the SDF (FF:TT:SS) flat into a folder.",
+    description: "Verilog RTL to a foundry macro on the PDK's own standard-cell library: Yosys synthesis (the WebAssembly add-on, or LATCHWORKS_YOSYS), floorplan, power grid, placement, clock tree, repair, routing, the bounded post-route ECO at SS/TT/FF, Yosys' equivalence proof, and the macro's GDS, LEF, powered CDL, Liberty and manifest. Refuses, saying what to do, when the PDK declares no standard cells (layout.stdCells) or Yosys is not installed. Uses the Digital workspace's RTL when no verilog is given; save=true writes macros/<top>/ into the project folder. isolateGround puts the macro's ground in a deep N-well sealed by an N-well ring (refused on a package without layout.stdCells.isolation); xspice adds the block's event-driven ngspice XSPICE model (<top>.xspice.cir), and with save also sets it as the view xspice of the cell <top> (created when missing), so a block of it simulates through the model; signoff=true then runs the foundry decks on the saved macro (signoff_macro); outDir writes the macro's files, SPEF, report and, with sdf, the SDF (FF:TT:SS) flat into a folder.",
     inputSchema: S.obj({
       verilog: S.str("Verilog RTL (default: the project's Digital workspace RTL)."),
       top: S.str("Top module (default: the first module)."),
@@ -664,7 +689,92 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
       sdf: S.bool("Write <top>.sdf (SDF 3.0, FF:TT:SS) beside <top>.spef; needs outDir."),
       outDir: S.str("Folder for the macro's files, SPEF, report and SDF (must stay inside the project or configured --out folder)."),
       save: S.bool("Write macros/<top>/ (files and macro.json) into the project folder."),
+      signoff: S.bool("Then sign the saved macro off with the package's DRC and LVS decks (as signoff_macro); needs save. ok is false unless every deck is clean."),
     }),
+  },
+  signoff_macro: {
+    title: "Sign off macro",
+    description: "Runs the PDK's foundry decks (Magic, KLayout, Netgen) on a saved hardened macro alone: its GDS in macros/<cell>/ exactly as saved, LVS against the standard cells' netlist and the macro's powered CDL. By default the DRC and LVS decks; checks picks others (antenna). The result is recorded in macros/<cell>/signoff.json while the macro keeps its content hash (a stale macro, changed after it was saved, is checked but not recorded). Returns each deck's summary and its first findings with what to do.",
+    inputSchema: S.obj(
+      {
+        cell: S.str("The macro: the name of its folder in macros/."),
+        checks: S.str("Comma-separated checks, e.g. drc-magic,lvs-netgen (default: every DRC and LVS deck of the package)."),
+        timeoutMinutes: S.num("Minutes each deck may run (default 60)."),
+      },
+      ["cell"],
+    ),
+  },
+  rf_layout: {
+    title: "RF layout",
+    description: "Draws an RF device as layout, or frames a layout with RF probe pads. action=device (default) {kind, ...} draws a spiral inductor (turns, innerDiameterUm, widthUm, spacingUm, topology single|symmetric, pgs, guardRing), a transformer or balun (topology interleaved|stacked, turnsPrimary, turnsSecondary, ctP, ctS), a CPW or microstrip line (lineKind, lengthUm, widthUm, gapUm, groundWidthUm, viaFence, viaPitchUm, bend) or a MOM capacitor (fingers, lengthUm, widthUm, spacingUm, layers) on the package's top metals, with its first-order L, Q, SRF, k, Z0 or C. An empty layout (or place=replace) becomes it; otherwise it is placed beside as a sub-cell. A cell named that does not exist is made. action=probe_frame puts GSG (or GSGSG) probe pads, a ground ring and 45° launches around the cell's layout. The result is this server's session layout; save=true stores it. Then em_extract it.",
+    inputSchema: S.obj(
+      {
+        action: S.str("device (default) or probe_frame.", { enum: ["device", "probe_frame"] }),
+        cell: S.str("Cell name (default: the first cell; made when it does not exist)."),
+        experiment: EXPERIMENT,
+        kind: S.str("device: what to draw (default inductor).", { enum: ["inductor", "transformer", "line", "momcap"] }),
+        place: S.str("device: auto (default: the layout when empty, else beside it), replace or beside.", { enum: ["auto", "replace", "beside"] }),
+        name: S.str("device: the device cell's name."),
+        nets: S.map("string", "device: pin -> net (inductor p, n, ct, gnd; transformer p1, p2, s1, s2, ctp, cts; line in, out, gnd; momcap p, n)."),
+        freqGhz: S.num("device: frequency of the Q / loss estimate, GHz."),
+        keepoutUm: S.num("device: keep-out margin around it, µm."),
+        turns: S.num("inductor: turns (halves allowed)."),
+        innerDiameterUm: S.num("inductor, transformer: inner diameter, µm."),
+        widthUm: S.num("inductor, transformer, line, momcap: conductor width, µm."),
+        spacingUm: S.num("inductor, transformer, momcap: spacing between turns or fingers, µm."),
+        topology: S.str("inductor: single or symmetric (with a centre tap); transformer: interleaved or stacked.", { enum: ["single", "symmetric", "interleaved", "stacked"] }),
+        pgs: S.bool("inductor: patterned ground shield under it."),
+        guardRing: S.bool("inductor: substrate guard ring around it."),
+        turnsPrimary: S.num("transformer: primary turns."),
+        turnsSecondary: S.num("transformer: secondary turns."),
+        ctP: S.bool("transformer: centre tap on the primary."),
+        ctS: S.bool("transformer: centre tap on the secondary."),
+        lineKind: S.str("line: cpw (default) or microstrip.", { enum: ["cpw", "microstrip"] }),
+        lengthUm: S.num("line, momcap: length, µm."),
+        gapUm: S.num("line: signal-to-ground gap, µm; probe_frame: least core-to-pad distance, µm."),
+        groundWidthUm: S.num("line: ground strip width, µm."),
+        viaFence: S.bool("line: via fence along the grounds."),
+        viaPitchUm: S.num("line: via fence pitch, µm."),
+        bend: S.bool("line: a 45° chamfered bend."),
+        fingers: S.num("momcap: finger count."),
+        layers: S.arr(S.str("Layer name."), "momcap: the metals it stacks."),
+        pattern: S.str("probe_frame: GSG (default) or GSGSG.", { enum: ["GSG", "GSGSG"] }),
+        sides: S.arr(S.str("Edge.", { enum: ["W", "E"] }), "probe_frame: the edges with RF probes (default W and E)."),
+        pitchUm: S.num("probe_frame: probe pitch, µm (default 100)."),
+        padSizeUm: S.num("probe_frame: pad size, µm (default 60)."),
+        signalsW: S.arr(S.str("Net."), "probe_frame: core nets on the West signal pads, bottom to top."),
+        signalsE: S.arr(S.str("Net."), "probe_frame: core nets on the East signal pads, bottom to top."),
+        dcN: S.arr(S.str("Net."), "probe_frame: DC pads on the North edge, left to right."),
+        dcS: S.arr(S.str("Net."), "probe_frame: DC pads on the South edge, left to right."),
+        ground: S.str("probe_frame: the core's ground net (default: guessed from its ports)."),
+        traceUm: S.num("probe_frame: signal trace width, µm."),
+        ringUm: S.num("probe_frame: ground ring width, µm."),
+        save: S.bool("Store the layout as the cell's (default false: this server's session layout)."),
+      },
+      [],
+    ),
+  },
+  em_extract: {
+    title: "EM extraction",
+    description: "Extracts a cell's layout (the session layout from rf_layout or patch_layout, else the saved one) for L, R, Q and self-resonance against frequency, and can put the model into a schematic. solver=fasthenry (default; partial-inductance field solution, then a physical R, L, C, K model fitted to it over the sweep: exact DC from the deck, skin and proximity ladder, oxide and substrate shunts, inter-turn C, eddy loops), rlc (closed-form RLCK extraction, no solver needed), openems (full-wave S-parameters) or palace (deck only). A solver that is not installed writes its deck to outDir and says how to install it. insertInto puts the model into that cell's schematic: model=physical (default for fasthenry and rlc) as an imported-subcircuit block whose resistors make thermal noise, or model=sparam as an S-parameter block (noiseless); connections wires the block's pins (the layout's pin names; p1..pN for sparam) to nets. Inserting again refreshes the same block.",
+    inputSchema: S.obj(
+      {
+        cell: CELL,
+        experiment: EXPERIMENT,
+        solver: S.str("fasthenry (default), rlc, openems or palace.", { enum: ["fasthenry", "rlc", "openems", "palace"] }),
+        fStartGhz: S.num("Sweep start, GHz (default 0.1)."),
+        fStopGhz: S.num("Sweep stop, GHz (default 20)."),
+        points: S.num("Frequency points."),
+        fGhz: S.num("rlc: skin-effect frequency, GHz (default the sweep's geometric centre)."),
+        substrateC: S.bool("fasthenry: add the extraction's substrate shunts at the pins (default true)."),
+        exportOnly: S.bool("Write the deck without running the solver."),
+        outDir: S.str("Write the deck, the result (Touchstone, Zc.mat) and the models here (inside the project or the server's output folder)."),
+        insertInto: S.str("Put the model into this cell's schematic."),
+        model: S.str("insertInto: physical (R, L, C, K; noisy like the real coil) or sparam (S-parameter fit; noiseless).", { enum: ["physical", "sparam"] }),
+        connections: S.map("string", "insertInto: block pin -> net."),
+      },
+      [],
+    ),
   },
   build_tapeout_bundle: {
     title: "Tapeout bundle",
@@ -677,6 +787,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
       author: S.str("Author."),
       description: S.str("Design description."),
       top: S.str("Top cell name in the files (default: the layout's name; a shuttle harness may require a form such as tt_um_<name>)."),
+      signoff: S.bool("Run the foundry's DRC and LVS decks on the layout and give their results to the precheck (default: the results of generate_and_verify_layout signoff=true on this same layout, when there are any)."),
     }),
   },
   export_design: {
@@ -709,7 +820,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
   },
   experiment: {
     title: "Experiments",
-    description: "In-memory design branches for safe what-if exploration. action=fork {name, note?, from?} copies the live project (or another experiment); other tools take experiment:<name> to edit/simulate it. list · compare {name, cell?, simulate?} gives the structural diff vs live plus spec metric deltas (simulate=true runs both nominally) and a verdict · promote {name} makes it the live project · drop {name}.",
+    description: "Design branches for safe what-if exploration, kept in the project folder (.latchworks/experiments/, so a later session finds them; in memory without a folder). action=fork {name, note?, from?} copies the live project (or another experiment); other tools take experiment:<name> to edit/simulate it. list · compare {name, cell?, simulate?} gives the structural diff vs live plus spec metric deltas (simulate=true runs both nominally) and a verdict · promote {name} makes it the live project · drop {name}.",
     inputSchema: S.obj(
       {
         action: S.str("Experiment action.", { enum: ["fork", "list", "compare", "promote", "drop"] }),
@@ -751,3 +862,35 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
     ),
   },
 };
+
+const editDistance = (a: string, b: string): number => {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)] as number[]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1].toLowerCase() === b[j - 1].toLowerCase() ? 0 : 1));
+  return d[a.length][b.length];
+};
+
+/**
+ * The argument keys a tool's schema does not declare (where it is strict), each with where it
+ * is and the declared keys it may have meant: "specs (did you mean upsert?)". Empty when every
+ * key is known.
+ */
+export function unknownArgKeys(schema: Record<string, unknown> | undefined, value: unknown, path = ""): string[] {
+  if (!schema || value === null || value === undefined) return [];
+  if (Array.isArray(value)) {
+    const items = schema.items as Record<string, unknown> | undefined;
+    return items ? value.flatMap((v, i) => unknownArgKeys(items, v, `${path}[${i}]`)) : [];
+  }
+  if (typeof value !== "object" || schema.type !== "object") return [];
+  const props = (schema.properties ?? {}) as Record<string, Record<string, unknown>>;
+  const out: string[] = [];
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    const at = path ? `${path}.${k}` : k;
+    if (props[k]) out.push(...unknownArgKeys(props[k], v, at));
+    else if (schema.additionalProperties === false) {
+      const near = Object.keys(props).map((n) => ({ n, d: editDistance(k, n) })).filter((x) => x.d <= Math.max(2, Math.floor(k.length / 3)) || x.n.toLowerCase().includes(k.toLowerCase()) || k.toLowerCase().includes(x.n.toLowerCase())).sort((a, b) => a.d - b.d).slice(0, 2);
+      out.push(`${at}${near.length ? ` (did you mean ${near.map((x) => (path ? `${path}.${x.n}` : x.n)).join(" or ")}?)` : Object.keys(props).length ? ` (known: ${Object.keys(props).join(", ")})` : ""}`);
+    } else if (typeof schema.additionalProperties === "object") out.push(...unknownArgKeys(schema.additionalProperties as Record<string, unknown>, v, at));
+  }
+  return out;
+}

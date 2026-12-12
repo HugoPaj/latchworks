@@ -4,10 +4,12 @@
 
 import type { Circuit, DeviceInstance } from "./netlist.ts";
 import { findDevice, type DeviceKind, type Pdk } from "./pdk.ts";
-import { chipScope, joinProbeNets, listIds, type ChipScope, type ChipScopeOptions } from "./chip-parts.ts";
+import { chipScope, joinProbeNets, listIds, type ChipScope, type ChipScopeOptions, type UnlaidPart } from "./chip-parts.ts";
 import { fingerKey, paramsOf, type LayoutCell, type LayoutEnv } from "./layout-types.ts";
 import { extractLayout, type ExtractedDevice, type Extraction, type TermRole } from "./layout-extract.ts";
 import { checkChipRing, checkHarnessWiring } from "./chip-ring.ts";
+import { flattenLayout } from "./layout-spatial.ts";
+import { macroPortName, placedMacros, rawSubcktPorts } from "./layout-macro.ts";
 
 export interface LvsDevice {
   id: string;
@@ -23,6 +25,8 @@ export interface LvsDevice {
   flavors?: string[];
   /** Schematic side: the package lays this device out as a fixed foundry cell (its size is the cell's). */
   fixed?: boolean;
+  /** Sizes a kind has beyond w and l (an inductor's w, s, d in µm and nr turns). */
+  params?: Record<string, number>;
 }
 
 export interface LvsReport {
@@ -107,6 +111,41 @@ export function flattenBlocks(circuit: Circuit, sep = "/"): Circuit {
   return { ...circuit, instances: out, subcircuits: (circuit.subcircuits ?? []).filter((s) => used.has(s.name)) };
 }
 
+/**
+ * Blocks netlisted from a raw `.subckt` (a cell's SPICE or extracted view, a hardened macro's
+ * model) that nothing in the layout places. The built-in LVS compares PDK devices only, so such a
+ * block is invisible to it: without this the layout of a cell that leaves it out would pass.
+ */
+export function unplacedRawBlocks(circuit: Circuit, layout: LayoutCell): UnlaidPart[] {
+  const raw = new Set((circuit.rawSubckts ?? []).flatMap((t) => [...t.matchAll(/^\s*\.subckt\s+(\S+)/gim)].map((m) => m[1].toLowerCase())));
+  if (!raw.size) return [];
+  const offChip = new Set(circuit.offChip ?? []);
+  const placed = new Set<string>();
+  const walk = (cell: LayoutCell, depth: number) => {
+    for (const r of cell.refs ?? []) {
+      const child = cell.library?.[r.cell] ?? layout.library?.[r.cell];
+      placed.add(r.cell.toLowerCase());
+      if (child) {
+        placed.add(child.name.toLowerCase());
+        if (depth < 32) walk(child, depth + 1);
+      }
+    }
+  };
+  walk(layout, 0);
+  return flattenBlocks(circuit).instances
+    // A cell's view is named after it ("<cell>_<view>" for a behavioural one): placing the cell places the block.
+    .filter((i): i is Extract<Circuit["instances"][number], { block: string }> => "block" in i && i.touchstone === undefined && raw.has(i.block.toLowerCase()) && !offChip.has(i.id.split("/")[0]))
+    .filter((i) => ![...placed].some((p) => i.block.toLowerCase() === p || i.block.toLowerCase().startsWith(`${p}_`)))
+    .map((i) => ({
+      id: i.id,
+      what: `${i.block} block (netlisted from a SPICE view)`,
+      nets: [...new Set(i.nets)],
+      role: "chip" as const,
+      why: `its netlist is a .subckt written as text, so the built-in LVS cannot compare it, and nothing in the layout places ${i.block}`,
+      fix: `Place ${i.block}'s layout (its cell's saved layout, or a hardened macro's GDS) in this cell and check the chip with the foundry LVS deck, or mark ${i.id} off-chip if it stands outside the chip.`,
+    }));
+}
+
 /** The PDK devices of a circuit through its blocks (`X1/M1`), as `flattenBlocks` names them. */
 export function flatDeviceInstances(circuit: Circuit): DeviceInstance[] {
   return flattenBlocks(circuit).instances.filter((i): i is DeviceInstance => "device" in i);
@@ -126,13 +165,17 @@ export function schematicDevices(circuit: Circuit, pdk: Pdk): LvsDevice[] {
   for (const inst of flatDeviceInstances(circuit)) {
     const dev = findDevice(pdk, inst.device);
     const p = paramsOf(dev, inst);
-    const m = Math.max(1, Math.round(p.m ?? 1));
+    // A device without a multiplier (a package inductor) is one device whatever m an instance carries, as it simulates.
+    const m = dev.params.m ? Math.max(1, Math.round(p.m ?? 1)) : 1;
     const terms: Partial<Record<TermRole, string>> = {};
     for (const pin of dev.pins) terms[pin.role] = inst.conn[pin.name] ?? (pin.role === "bulk" || pin.role === "substrate" ? circuit.ground : "");
     const flavors = deviceFlavors(pdk, dev.id, dev.kind);
     if (dev.kind === "nmos" || dev.kind === "pmos") {
       const fk = fingerKey(dev);
       out.push({ id: inst.id, kind: dev.kind, device: dev.id, ...(flavors ? { flavors } : {}), w: (p.w ?? 1) * m, l: p.l ?? 0, fingers: Math.max(1, Math.round(fk ? p[fk] : 1)) * m, m: 1, terms });
+    } else if (dev.kind === "inductor") {
+      const params = { w: p.w ?? 0, s: p.s ?? 0, d: p.d ?? 0, nr: Math.round(p.nr ?? 0) };
+      out.push({ id: inst.id, kind: dev.kind, device: dev.id, w: params.w, l: params.d, fingers: 1, m, terms, params });
     } else if (pdk.layout?.devices?.[dev.id]?.cell) out.push({ id: inst.id, kind: dev.kind, device: dev.id, ...(flavors ? { flavors } : {}), w: 0, l: 0, fingers: 1, m, terms, fixed: true });
     // A capacitor of finger pairs (a differential varactor's `nx`) compares them as fingers.
     else out.push({ id: inst.id, kind: dev.kind, device: dev.id, ...(flavors ? { flavors } : {}), w: p.w ?? (dev.kind === "diode" ? 1 : 0), l: p.l ?? (dev.kind === "diode" ? 1 : 0), fingers: dev.kind === "capacitor" && "nx" in dev.params ? Math.max(1, Math.round(p.nx ?? 1)) : 1, m, terms });
@@ -156,6 +199,8 @@ function flavorsMatch(s: Pick<LvsDevice, "kind" | "device" | "flavors" | "fixed"
   if (SD_KINDS.has(s.kind) && s.device && l.device && s.device !== l.device) return false;
   // A bipolar's model is its size (the foundry draws one cell per emitter): another one is another device.
   if ((s.kind === "npn" || s.kind === "pnp") && s.device && l.device && s.device !== l.device) return false;
+  // So is an inductor's (a centre-tapped coil is not a two-port one).
+  if (s.kind === "inductor" && s.device && l.device && s.device !== l.device) return false;
   // So is a fixed foundry cell's (an ESD diode of 2 kV is not one of 4 kV).
   if (s.fixed && s.device && l.device && s.device !== l.device) return false;
   return true;
@@ -175,7 +220,7 @@ function termsMatch(s: LvsDevice, l: LvsDevice | ExtractedDevice): { equal: numb
     pairUnordered("source", "drain");
     done.add("source");
     done.add("drain");
-  } else if (s.kind === "resistor") {
+  } else if (s.kind === "resistor" || s.kind === "inductor") {
     pairUnordered("plus", "minus");
     done.add("plus");
     done.add("minus");
@@ -228,7 +273,7 @@ function impliedUnknownBindings(s: LvsDevice, l: LvsDevice): Map<string, string>
   };
   if (SD_KINDS.has(s.kind)) {
     if (!checkUnordered("source", "drain")) return null;
-  } else if (s.kind === "resistor") {
+  } else if (s.kind === "resistor" || s.kind === "inductor") {
     if (!checkUnordered("plus", "minus")) return null;
   }
   for (const r of roles) {
@@ -252,7 +297,7 @@ function netSignature(net: string, devices: LvsDevice[], maskUnknown: boolean): 
       if (val !== net) continue;
       const group = SD_KINDS.has(d.kind) && (role === "source" || role === "drain")
         ? "sd"
-        : d.kind === "resistor" && (role === "plus" || role === "minus")
+        : (d.kind === "resistor" || d.kind === "inductor") && (role === "plus" || role === "minus")
           ? "pm"
           : role;
       const others = roleTerms
@@ -267,6 +312,54 @@ function netSignature(net: string, devices: LvsDevice[], maskUnknown: boolean): 
 }
 
 const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
+
+/**
+ * A placed hardened macro is a closed box to the built-in LVS (the foundry decks compare its
+ * inside): each of its pins must sit on the net the schematic gives the block's port of that name.
+ * The layout's net at a pin is its label, or the schematic net the device matching bound it to; an
+ * unlabeled net nothing bound (only macro pins on it) may stand for a schematic net no labelled
+ * layout net has, the same one wherever it appears.
+ */
+function macroPinMismatches(circuit: Circuit, layout: LayoutCell, ex: Extraction, bound: Map<string, string>, used: Set<string>): LvsReport["netMismatches"] {
+  if (!placedMacros(layout).length) return [];
+  const flat = flattenLayout(layout);
+  const sch = new Map(flattenBlocks(joinProbeNets(circuit)).instances.filter((i): i is Extract<Circuit["instances"][number], { block: string }> => "block" in i).map((i) => [i.id.toLowerCase(), i]));
+  const free = new Map<string, string>();
+  const out: LvsReport["netMismatches"] = [];
+  for (const op of flat.opaque ?? []) {
+    if (!op.foundry.macro) continue;
+    const inst = sch.get(op.id.toLowerCase());
+    if (!inst) {
+      out.push({ kind: "missing", nets: [], device: op.id, message: `The layout places the macro ${op.foundry.cell} as ${op.id}, which the schematic has no block of. Rename the placement after its block, or delete it.` });
+      continue;
+    }
+    const ports = rawSubcktPorts(circuit.rawSubckts ?? [], inst.block) ?? [];
+    const want = new Map(ports.map((p, k) => [macroPortName(p).toLowerCase(), inst.nets[k]]));
+    const seen = new Set<string>();
+    for (const p of op.pins) {
+      const key = macroPortName(p.name).toLowerCase();
+      if (seen.has(key)) continue;
+      const w = want.get(key);
+      if (w === undefined) continue;
+      const cxp = (p.box.x1 + p.box.x2) / 2, cyp = (p.box.y1 + p.box.y2) / 2;
+      const piece = ex.pieces.find((q) => q.layer === p.layer && q.box.x1 <= cxp && cxp <= q.box.x2 && q.box.y1 <= cyp && cyp <= q.box.y2);
+      if (!piece) continue;
+      seen.add(key);
+      let got = bound.get(piece.net) ?? piece.net;
+      if (isUnknownNet(got)) {
+        const prev = free.get(got);
+        if (prev === undefined && !used.has(w)) {
+          free.set(got, w);
+          continue;
+        }
+        if (prev === w) continue;
+        got = prev ?? `an unconnected net`;
+      }
+      if (got !== w) out.push({ kind: "terminal", nets: [w, got], device: op.id, message: `${op.id}.${p.name} (the macro ${op.foundry.cell}) is on ${w} in the schematic but on ${got} in the layout.` });
+    }
+  }
+  return out;
+}
 
 /**
  * Layout versus schematic: extracts devices and nets from the layout geometry and compares
@@ -317,6 +410,7 @@ export function runLvs(circuit: Circuit, layout: LayoutCell, env: LayoutEnv): Lv
     terms: { ...d.terms },
     ...(d.device ? { device: d.device } : {}),
     ...(d.flavors?.length ? { flavors: d.flavors } : {}),
+    ...(d.params ? { params: { ...d.params } } : {}),
   }));
 
   // Resolve unlabeled layout nets iteratively via known-neighbor device matches (including S/D)
@@ -324,9 +418,12 @@ export function runLvs(circuit: Circuit, layout: LayoutCell, env: LayoutEnv): Lv
   const usedLayNets = new Set<string>();
   for (const d of lay) for (const n of Object.values(d.terms)) if (n && !isUnknownNet(n)) usedLayNets.add(n);
   for (const net of ex.nets) for (const lbl of net.labels) usedLayNets.add(lbl);
+  // Unlabeled layout nets bound to schematic nets (for the macro pins, below).
+  const bound = new Map<string, string>();
   const rename = (from: string, to: string) => {
     for (const d of lay) for (const k of Object.keys(d.terms) as TermRole[]) if (d.terms[k] === from) d.terms[k] = to;
     usedLayNets.add(to);
+    bound.set(from, to);
   };
 
   for (let pass = 0; pass < 8; pass++) {
@@ -416,6 +513,17 @@ export function runLvs(circuit: Circuit, layout: LayoutCell, env: LayoutEnv): Lv
       if (s.m !== l.m) diffs.push({ param: "m", a: s.m, b: l.m });
       return diffs;
     }
+    // An inductor: its wire width, spacing and inner diameter within 5 % (the foundry decks' tolerance; the
+    // drawn coil rounds its pitch to the grid), and its turns exactly.
+    if (s.kind === "inductor") {
+      const sp = s.params ?? {}, lp = l.params ?? {};
+      for (const k of ["w", "s", "d"]) {
+        const a = sp[k] ?? 0, b = lp[k] ?? 0;
+        if (Math.abs(a - b) > Math.max(0.006, 0.05 * Math.max(Math.abs(a), Math.abs(b)))) diffs.push({ param: k, a, b });
+      }
+      if ((sp.nr ?? 0) !== (lp.nr ?? 0)) diffs.push({ param: "nr", a: sp.nr ?? 0, b: lp.nr ?? 0 });
+      return diffs;
+    }
     if (!closeEnough(s.w, l.w)) diffs.push({ param: "w", a: s.w, b: l.w });
     if (!closeEnough(s.l, l.l)) diffs.push({ param: "l", a: s.l, b: l.l });
     const splitModgen = SD_KINDS.has(s.kind) && closeEnough(s.w, l.w) && l.fingers === 2 * s.fingers && layout.devices.some((d) => d.id === s.id && d.modgen);
@@ -496,7 +604,7 @@ export function runLvs(circuit: Circuit, layout: LayoutCell, env: LayoutEnv): Lv
       }
     };
     if (SD_KINDS.has(s.kind)) reportPair("source", "drain");
-    else if (s.kind === "resistor") reportPair("plus", "minus");
+    else if (s.kind === "resistor" || s.kind === "inductor") reportPair("plus", "minus");
     for (const role of Object.keys(s.terms) as TermRole[]) {
       if (doneRoles.has(role)) continue;
       const want = s.terms[role], got = best.l.terms[role];
@@ -504,6 +612,7 @@ export function runLvs(circuit: Circuit, layout: LayoutCell, env: LayoutEnv): Lv
     }
     for (const d of paramDiff(s, best.l)) params.push({ schematic: s.id, layout: best.l.id, param: d.param, schematicValue: d.a, layoutValue: d.b });
   }
+  netMis.push(...macroPinMismatches(circuit, layout, ex, bound, usedLayNets));
   for (const sh of ex.shorts) netMis.push({ kind: "short", nets: sh.labels, message: `Nets ${sh.labels.join(" and ")} are shorted together in the layout.` });
   for (const op of ex.opens) netMis.push({ kind: "open", nets: op.parts, message: `Net ${op.label} is split into ${op.parts.length} unconnected pieces in the layout.` });
   const schNets = new Set(sch.flatMap((d) => Object.values(d.terms).filter((x): x is string => !!x)));
@@ -522,7 +631,9 @@ export function runLvs(circuit: Circuit, layout: LayoutCell, env: LayoutEnv): Lv
     }
   }
   const devicesMatch = !missing.length && !extra.length && !params.length && !netMis.length;
-  const unlaid = chipScope(circuit, { replacements: replacementDevices(env.pdk) });
+  const scope = chipScope(circuit, { replacements: replacementDevices(env.pdk) });
+  const rawBlocks = unplacedRawBlocks(circuit, layout);
+  const unlaid: ChipScope = rawBlocks.length ? { ...scope, chip: [...scope.chip, ...rawBlocks] } : scope;
   const verdict = !devicesMatch ? "mismatch" : unlaid.chip.length ? "incomplete" : "clean";
   const clean = verdict === "clean";
   const parts: string[] = [];
@@ -539,7 +650,9 @@ export function runLvs(circuit: Circuit, layout: LayoutCell, env: LayoutEnv): Lv
     (verdict === "clean"
       ? `LVS clean: ${count(sch.length, "device")} and ${count(schNets.size, "net")} match.`
       : verdict === "incomplete"
-        ? `Laid-out devices match (${count(sch.length, "device")}, ${count(schNets.size, "net")}), but ${n} schematic part${n > 1 ? "s" : ""} inside the cell ${n > 1 ? "have" : "has"} no layout: ${listIds(unlaid.chip)}. Replace ${n > 1 ? "them" : "it"} with PDK devices, or mark ${n > 1 ? "them" : "it"} off-chip if ${n > 1 ? "they are" : "it is"} part of the testbench.`
+        ? `Laid-out devices match (${count(sch.length, "device")}, ${count(schNets.size, "net")}), but ${n} schematic part${n > 1 ? "s" : ""} inside the cell ${n > 1 ? "have" : "has"} no layout: ${listIds(unlaid.chip)}. ${
+            rawBlocks.length === n ? rawBlocks[0].fix : `Replace ${n > 1 ? "them" : "it"} with PDK devices${rawBlocks.length ? ` (${listIds(rawBlocks)}: ${rawBlocks[0].fix})` : ""}, or mark ${n > 1 ? "them" : "it"} off-chip if ${n > 1 ? "they are" : "it is"} part of the testbench.`
+          }`
         : parts.join("; ") + ".") + dummyNote;
   return {
     clean,

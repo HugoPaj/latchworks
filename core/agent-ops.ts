@@ -13,16 +13,20 @@
 // rolled back and the original cell is returned untouched.
 
 import { isMos, type Pdk, type PdkDevice } from "./pdk.ts";
+import { withEvaluatedLiterals } from "./model/expr-literals.ts";
 import { parseTouchstone, portsFromFileName } from "./touchstone.ts";
-import { paramChoices, paramValueProblem, sizePairProblem } from "./device-offer.ts";
+import { offParamStep, paramChoices, paramValueProblem, sizePairProblem } from "./device-offer.ts";
 import { findCell } from "./agent-experiments.ts";
+import { defaultPassiveDevice, PassiveSizeError, passiveText, sizePassive, type PassiveSizeOptions, type PassiveSizing } from "./passive-size.ts";
 import { runChecks, type Issue } from "./model/checks.ts";
 import { connectivity } from "./model/connectivity.ts";
 import { addPart, addWires } from "./model/edit.ts";
 import { STARTER_TEMPLATES, createTemplateCell, freeCellName } from "./model/templates.ts";
+import { freeViewId, spicePorts, verilogPorts, viewPortSync } from "./model/cell-views.ts";
+import { parseSpiceSubckts } from "./subckt.ts";
 import { cellPorts, localPins, partBox, partPins, supplyNetName, type Box, type Env } from "./model/symbols.ts";
 import { beautifySchematic } from "./model/xschem.ts";
-import { cleanNetName, defaultSim, uid, type Cell, type Part, type PartKind, type Project, type Volt, type Wave, type Wire } from "./model/types.ts";
+import { cleanNetName, defaultSim, uid, type Cell, type CellView, type Part, type PartKind, type PinDir, type Project, type Volt, type Wave, type Wire } from "./model/types.ts";
 
 export type { Issue };
 export {
@@ -73,7 +77,31 @@ export function parseQuantity(v: unknown): number | null {
 export type PinNetMap = Record<string, string>;
 
 export type PatchOp =
-  | { op: "add_device"; name?: string; device: string; params?: Record<string, number | string>; connections: PinNetMap; x?: number; y?: number }
+  | {
+      op: "add_device";
+      name?: string;
+      device: string;
+      params?: Record<string, number | string>;
+      /** A resistor's or capacitor's value ("2k", "1.5p"): the device is sized to it (core/passive-size.ts). */
+      value?: string | number;
+      /** Constraints on that sizing (w, aspect, maxL, m, maxSegments, tolerancePct). */
+      sizing?: PassiveSizeOptions;
+      connections: PinNetMap;
+      x?: number;
+      y?: number;
+    }
+  | {
+      /** Replaces an ideal res or cap part with a package device sized to its value, on the same nets, at its place. */
+      op: "realize";
+      name: string;
+      /** The package device (id, or "resistor"/"capacitor"); default: the one `defaultPassiveDevice` picks. */
+      device?: string;
+      /** A value other than the part's own. */
+      value?: string | number;
+      sizing?: PassiveSizeOptions;
+      /** Nets of the device's other pins (a substrate pin defaults to ground). */
+      connections?: PinNetMap;
+    }
   | {
       op: "add_part";
       kind: "res" | "cap" | "ind" | "vsource" | "isource" | "vdd" | "gnd" | "pin" | "label" | "iprobe" | "port" | "opamp" | "tline" | "balun" | "sparam" | "mutual" | "verilog" | "block";
@@ -88,7 +116,17 @@ export type PatchOp =
   | { op: "set_vars"; vars: Record<string, string | number>; scope?: "cell" | "project" }
   | { op: "connect"; net: string; pins: string[] }
   | { op: "rename_net"; from: string; to: string }
-  | { op: "insert_template"; templateId: string; cellName?: string; mode?: "new_cell" | "replace" };
+  | { op: "insert_template"; templateId: string; cellName?: string; mode?: "new_cell" | "replace" }
+  | {
+      /** Adds a view to the cell, or replaces the one with this id: a SPICE .subckt, an extracted netlist or a Verilog module. */
+      op: "set_view";
+      id?: string;
+      name?: string;
+      kind: CellView["kind"];
+      code: string;
+      subckt?: string;
+    }
+  | { op: "remove_view"; id: string };
 
 export interface PatchOptions {
   /** Roll back the whole patch when it introduces new check errors (default true). */
@@ -130,6 +168,22 @@ export interface PatchResult {
   projectParams?: Record<string, string>;
   /** Cells created by `insert_template` (mode "new_cell"). */
   createdCells?: Cell[];
+  /** Resistors and capacitors sized to a value (add_device with value, realize). */
+  sized?: SizedPassive[];
+}
+
+/** A package resistor or capacitor an operation sized to a value: what was asked, what the size gives. */
+export interface SizedPassive {
+  /** The instances (more than one for segments in series). */
+  parts: string[];
+  device: string;
+  target: number;
+  achieved: number;
+  errorPct: number;
+  params: Record<string, number>;
+  segments: number;
+  model: string;
+  notes: string[];
 }
 
 const GROUND_NAMES = new Set(["0", "gnd", "ground", "agnd"]);
@@ -242,10 +296,22 @@ export function freeSlot(cell: Cell, env: Env, half = { w: 100, h: 90 }): { x: n
   return { x: 200, y: 200 + 200 * SLOT };
 }
 
-const stubDir = (part: Part, pin: { x: number; y: number }): [number, number] => {
+/**
+ * The way a stub leaves a pin: out of the side of the symbol the pin is on. A pin in the
+ * outermost column of several pins (a block's inputs or outputs) leaves sideways and one in the
+ * outermost row of several (its supplies) up or down, however far from the centre it lies (on a
+ * tall block the end pins are further from it vertically than sideways). Any other pin leaves
+ * along its larger offset from the part's origin.
+ */
+const stubDir = (part: Part, pin: { x: number; y: number }, pins: { x: number; y: number }[]): [number, number] => {
   const dx = pin.x - part.x;
   const dy = pin.y - part.y;
   if (dx === 0 && dy === 0) return [0, 0];
+  const xs = pins.map((p) => p.x), ys = pins.map((p) => p.y);
+  const outer = (v: number, vs: number[]) => Math.min(...vs) !== Math.max(...vs) && (v === Math.min(...vs) || v === Math.max(...vs)) && vs.filter((u) => u === v).length > 1;
+  const inColumn = outer(pin.x, xs) && dx !== 0, inRow = outer(pin.y, ys) && dy !== 0;
+  if (inColumn && !inRow) return [Math.sign(dx), 0];
+  if (inRow && !inColumn) return [0, Math.sign(dy)];
   return Math.abs(dx) >= Math.abs(dy) ? [Math.sign(dx), 0] : [0, Math.sign(dy)];
 };
 
@@ -269,6 +335,7 @@ interface Draft {
   touchedNets: Set<string>;
   projectParams?: Record<string, string>;
   createdCells: Cell[];
+  sized: SizedPassive[];
 }
 
 const envWith = (d: Draft): Env => ({ ...d.env, project: { ...d.env.project, ...(d.projectParams ? { params: d.projectParams } : {}), cells: d.env.project.cells.map((c) => (c.id === d.cell.id ? d.cell : c)) } });
@@ -308,7 +375,7 @@ function attachPin(d: Draft, partId: string, pinName: string, net: string) {
   // A tag sitting right on the pin.
   const onPin = d.cell.parts.filter((p) => p.id !== part.id && singlePin(p) && p.x === pin.x && p.y === pin.y);
   if (onPin.length === 1 && stubs.length === 0) {
-    retag(onPin[0], pin, stubDir(part, pin));
+    retag(onPin[0], pin, stubDir(part, pin, partPins(part, env)));
     return;
   }
   // Something else is already wired to the pin: name its net right at the pin.
@@ -316,11 +383,11 @@ function attachPin(d: Draft, partId: string, pinName: string, net: string) {
   if (stubs.length || others.length) {
     const r = addPart(d.cell, { kind: "label", name: cleaned === "0" ? "gnd" : cleaned, x: pin.x, y: pin.y, rot: 0, flip: false });
     if (cleaned === "0") {
-      d.cell = addPart(d.cell, { kind: "gnd", x: pin.x, y: pin.y, rot: GND_ROT(stubDir(part, pin)), flip: false }).cell;
+      d.cell = addPart(d.cell, { kind: "gnd", x: pin.x, y: pin.y, rot: GND_ROT(stubDir(part, pin, partPins(part, env))), flip: false }).cell;
     } else d.cell = r.cell;
     return;
   }
-  const dir = stubDir(part, pin);
+  const dir = stubDir(part, pin, partPins(part, env));
   const end = dir[0] === 0 && dir[1] === 0 ? { x: pin.x, y: pin.y } : { x: pin.x + dir[0] * STUB, y: pin.y + dir[1] * STUB };
   if (end.x !== pin.x || end.y !== pin.y) d.cell = addWires(d.cell, [{ x1: pin.x, y1: pin.y, x2: end.x, y2: end.y }]);
   const r = addPart(d.cell, netTag(d.cell, env, net, end, dir));
@@ -338,6 +405,20 @@ function connectAll(d: Draft, partId: string, connections: PinNetMap | undefined
     seen.add(pin);
     attachPin(d, partId, pin, String(net));
   }
+  // Each pin must end on the net it was asked for: a stub that runs into another pin or tag
+  // would join two nets the patch keeps apart, which the checks only warn about.
+  const conn = connectivity(d.cell, envWith(d));
+  const placed = d.cell.parts.find((p) => p.id === partId)!;
+  for (const [token, net] of Object.entries(connections)) {
+    const pin = resolvePinName(placed, token, env);
+    const got = conn.byPin.get(`${partId}.${pin}`);
+    if (!got) continue;
+    const want = isGroundNet(d.cell, String(net)) ? "0" : cleanNetName(String(net));
+    // A supply's other names (avdd, vcc) become its supply symbol, whose net takes the supply's name.
+    const supply = supplyKeyOf(d.env.pdk, String(net));
+    const ok = want === "0" ? got.isGround : got.name.toLowerCase() === want.toLowerCase() || (supply !== null && got.supply === supply);
+    if (!ok) throw new PatchError(`${placed.name}.${pin} ended on net ${got.name}, not ${want}: its stub touches another pin or wire there. Place the part elsewhere or connect that pin with a connect op.`);
+  }
 }
 
 const voltOf = (v: unknown, pdk: Pdk): Volt => {
@@ -345,16 +426,39 @@ const voltOf = (v: unknown, pdk: Pdk): Volt => {
   if (typeof v === "string" && pdk.supplies[v.trim()]) return { supply: v.trim() };
   if (v && typeof v === "object" && "supply" in (v as Record<string, unknown>)) return { supply: String((v as { supply: unknown }).supply) };
   const n = parseQuantity(v);
-  if (n === null) throw new PatchError(`"${String(v)}" is not a voltage or current.`);
+  if (n === null) throw new PatchError(`"${String(v)}" is not a voltage or current: a source level is a number (SI suffixes such as 900m are fine), a supply name (${Object.keys(pdk.supplies).join(", ")}) or, for dc, an expression of design variables such as "vcm" (define it with set_vars first).`);
   return n;
 };
+
+/**
+ * A source's DC level written as a design-variable expression, or null for a number or a supply
+ * name. An expression names at least one variable ("vcm", "vdd_nom/2", "{vcm}"); a word that is
+ * neither a number nor a supply nor an expression stays an error (voltOf says why).
+ */
+function dcExpression(v: unknown, pdk: Pdk): string | null {
+  if (typeof v !== "string") return null;
+  const t = v.trim();
+  if (!t || parseQuantity(t) !== null || pdk.supplies[t] || /^(vdd|supply|default)$/i.test(t)) return null;
+  const body = (/^\{([^{}]*)\}$/.exec(t) ?? /^'([^']*)'$/.exec(t))?.[1]?.trim() ?? t;
+  if (!/[A-Za-z_]/.test(body) || !/^[A-Za-z0-9_.+\-*/()\s,^]+$/.test(body)) return null;
+  return t;
+}
 
 /** Source stimulus fields (dc / ac / pulse / sine / pwl / wave) as Part fields. */
 function sourceFields(props: Record<string, unknown>, pdk: Pdk, prev?: Part): Partial<Part> {
   const out: Partial<Part> = {};
   const num = (v: unknown, fallback: number) => parseQuantity(v) ?? fallback;
   if (props.wave && typeof props.wave === "object") out.wave = props.wave as Wave;
-  if (props.dc !== undefined) out.wave = { type: "dc", v: voltOf(props.dc, pdk) };
+  if (props.dc !== undefined) {
+    const expr = dcExpression(props.dc, pdk);
+    if (expr) {
+      // A design-variable expression ("vcm", "{vdd_nom/2}"): the netlist evaluates it, and the wave
+      // keeps the number it gives (expr-literals.ts brings that up to date on every edit and save).
+      const was = prev?.wave?.type === "dc" && typeof prev.wave.v === "number" ? prev.wave.v : 0;
+      out.wave = { type: "dc", v: was };
+      out.dcExpr = expr;
+    } else out.wave = { type: "dc", v: voltOf(props.dc, pdk) };
+  }
   if (props.pulse && typeof props.pulse === "object") {
     const p = props.pulse as Record<string, unknown>;
     const was = prev?.wave?.type === "pulse" ? prev.wave : undefined;
@@ -380,6 +484,8 @@ function sourceFields(props: Record<string, unknown>, pdk: Pdk, prev?: Part): Pa
     else if (typeof props.ac === "object") out.ac = { mag: num((props.ac as Record<string, unknown>).mag, 1), phase: num((props.ac as Record<string, unknown>).phase, 0) };
     else out.ac = { mag: num(props.ac, 1), phase: 0 };
   }
+  // A number, a supply or another waveform replaces the expression.
+  if (out.wave && !out.dcExpr && prev?.dcExpr) out.dcExpr = undefined;
   return out;
 }
 
@@ -475,6 +581,7 @@ function partProto(d: Draft, op: Extract<PatchOp, { op: "add_part" }>): Omit<Par
       if (child.id === d.cell.id) throw new PatchError("A cell cannot contain itself.");
       if (!cellPorts(child).length) throw new PatchError(`Cell "${child.name}" has no pins, so it cannot be used as a block.`);
       proto.cell = child.id;
+      if (props.view !== undefined) proto.view = blockViewId(child, String(props.view));
       if (props.params && typeof props.params === "object") proto.blockParams = Object.fromEntries(Object.entries(props.params as Record<string, unknown>).map(([k, v]) => [k, String(v)]));
       break;
     }
@@ -509,29 +616,121 @@ function placeNew(d: Draft, proto: Omit<Part, "id" | "name"> & { name?: string }
   return r.part;
 }
 
+/** The view id a block of `child` is to netlist, by id or name; "schematic" is the drawing. Throws listing the views when it has none of that name. */
+function blockViewId(child: Cell, want: string): string | undefined {
+  if (want.toLowerCase() === "schematic") {
+    if (!child.parts.length && !child.wires.length) throw new PatchError(`${child.name} has no schematic. Its views: ${(child.views ?? []).map((v) => v.id).join(", ") || "none"}.`);
+    return undefined;
+  }
+  const v = child.views?.find((x) => x.id === want) ?? child.views?.find((x) => x.name.toLowerCase() === want.toLowerCase());
+  if (!v) throw new PatchError(`${child.name} has no view "${want}". Its views: ${["schematic", ...(child.views ?? []).map((x) => x.id)].join(", ")}. Add one with set_view on ${child.name}.`);
+  return v.id;
+}
+
+/** Adds or replaces a view of the cell after reading its code: a SPICE view must hold the .subckt it names, a behavioural one a Verilog module. */
+function setView(d: Draft, op: Extract<PatchOp, { op: "set_view" }>) {
+  const kinds: CellView["kind"][] = ["spice", "extracted", "behavioral"];
+  if (!kinds.includes(op.kind)) throw new PatchError(`set_view: kind "${op.kind}" is not a view kind. Use spice (a .subckt), extracted (a post-layout netlist) or behavioral (Verilog).`);
+  const code = String(op.code ?? "");
+  if (!code.trim()) throw new PatchError("set_view needs code: the .subckt text or the Verilog module.");
+  let subckt = op.subckt;
+  if (op.kind === "behavioral") {
+    try {
+      if (!verilogPorts(code).length) throw new Error("it declares no ports");
+    } catch (e) {
+      throw new PatchError(`set_view: the Verilog does not read as a module with ports (${(e as Error).message}).`);
+    }
+  } else {
+    const subs = parseSpiceSubckts(code);
+    if (!subs.length) throw new PatchError("set_view: the code holds no complete .subckt … .ends. Give the subcircuit's text.");
+    const chosen = subckt ? subs.find((x) => x.name.toLowerCase() === subckt!.toLowerCase()) : (subs.find((x) => x.name.toLowerCase() === d.cell.name.toLowerCase()) ?? subs[subs.length - 1]);
+    if (!chosen) throw new PatchError(`set_view: no .subckt ${subckt} in the code. It defines ${subs.map((x) => x.name).join(", ")}.`);
+    // The cell's subcircuit is the one named, else the cell's own, else the last (a model's helpers come first).
+    subckt = chosen.name;
+    if (!spicePorts(code, subckt).length) throw new PatchError(`set_view: .subckt ${subckt} has no ports.`);
+  }
+  const views = d.cell.views ?? [];
+  const id = op.id ?? (op.name ? views.find((v) => v.name.toLowerCase() === op.name!.toLowerCase())?.id : undefined) ?? freeViewId(d.cell, op.name ?? op.kind);
+  const had = views.some((v) => v.id === id);
+  const view: CellView = { id, name: op.name ?? views.find((v) => v.id === id)?.name ?? id, kind: op.kind, code, ...(subckt ? { subckt } : {}) };
+  d.cell = { ...d.cell, views: had ? views.map((v) => (v.id === id ? view : v)) : [...views, view] };
+  // Ports the cell's pins have and the view lacks (or adds): a block would netlist them wrong.
+  const pins = d.cell.parts.filter((p) => p.kind === "pin" && p.name).map((p) => p.name);
+  if (pins.length) {
+    const sync = viewPortSync(view, pins);
+    if (sync.missing.length || sync.extra.length) d.warnings.push(`${d.cell.name}: view ${id} ${[sync.missing.length ? `lacks the cell's pins ${sync.missing.join(", ")}` : "", sync.extra.length ? `has ports the cell has no pin for: ${sync.extra.join(", ")}` : ""].filter(Boolean).join(" and ")}. A block netlists the view's ports in the cell's pin order, so make them agree.`);
+  }
+  d.applied.push(`${had ? "replaced" : "added"} view ${id} (${op.kind}${subckt ? `, .subckt ${subckt}` : ""}, ${spiceOrVerilogPortCount(view)} ports) on ${d.cell.name}`);
+}
+
+const spiceOrVerilogPortCount = (v: CellView) => (v.kind === "behavioral" ? verilogPorts(v.code) : spicePorts(v.code, v.subckt)).length;
+
+function removeView(d: Draft, id: string) {
+  const views = d.cell.views ?? [];
+  const v = views.find((x) => x.id === id) ?? views.find((x) => x.name.toLowerCase() === String(id).toLowerCase());
+  if (!v) throw new PatchError(`${d.cell.name} has no view "${id}". Its views: ${views.map((x) => x.id).join(", ") || "none"}.`);
+  d.cell = { ...d.cell, views: views.filter((x) => x !== v) };
+  const users = d.env.project.cells.flatMap((c) => c.parts.filter((p) => p.kind === "block" && p.cell === d.cell.id && p.view === v.id).map((p) => `${c.name}/${p.name}`));
+  if (users.length) d.warnings.push(`${users.join(", ")} named view ${v.id}; they now netlist ${d.cell.name}'s ${d.cell.parts.length ? "schematic" : "default view"}. Pick another with set_params {view}.`);
+  d.applied.push(`removed view ${v.id} from ${d.cell.name}`);
+}
+
+const onWire = (w: Wire, x: number, y: number) =>
+  (x - w.x1) * (w.y2 - w.y1) === (y - w.y1) * (w.x2 - w.x1) && x >= Math.min(w.x1, w.x2) && x <= Math.max(w.x1, w.x2) && y >= Math.min(w.y1, w.y2) && y <= Math.max(w.y1, w.y2);
+
+/**
+ * Removes the wiring a deleted part leaves hanging: a wire with an end that touches nothing now
+ * (and touched something before) is cut back to the nearest wire end or pin on it, or goes when
+ * there is none, and so on back to the first junction, with any label or supply tag left alone at
+ * its far end. A wire end that was already open stays, so a stub the user is still drawing is
+ * never taken.
+ */
+function pruneNewDanglingWires(before: Cell, cell: Cell, env: Env): Cell {
+  const openBefore = new Set(connectivity(before, env).dangling.map((o) => `${o.x},${o.y}`));
+  const isTag = (p: Part) => p.kind === "label" || p.kind === "gnd" || p.kind === "vdd";
+  for (let pass = 0; pass < 200; pass++) {
+    const open = connectivity(cell, env).dangling.filter((o) => !openBefore.has(`${o.x},${o.y}`));
+    const pins = cell.parts.flatMap((p) => partPins(p, env).map((q) => ({ part: p, x: q.x, y: q.y })));
+    const drop = new Set<string>();
+    const trimmed = new Map<string, Wire>();
+    for (const o of open) {
+      const w = cell.wires.find((x) => x.id === o.wire)!;
+      const far = w.x1 === o.x && w.y1 === o.y ? { x: w.x2, y: w.y2 } : { x: w.x1, y: w.y1 };
+      // Where anything else lands on it: a wire end or a pin. None: it goes; else it is cut back
+      // to the landing nearest its open end.
+      const lands = [...cell.wires.filter((x) => x.id !== w.id).flatMap((x) => [{ x: x.x1, y: x.y1 }, { x: x.x2, y: x.y2 }]), ...pins]
+        .filter((q) => onWire(w, q.x, q.y) && !(q.x === o.x && q.y === o.y));
+      if (!lands.length) {
+        drop.add(w.id);
+        continue;
+      }
+      const near = lands.reduce((a, b) => (Math.hypot(b.x - o.x, b.y - o.y) < Math.hypot(a.x - o.x, a.y - o.y) ? b : a));
+      if (near.x === far.x && near.y === far.y) drop.add(w.id);
+      else trimmed.set(w.id, { ...w, x1: near.x, y1: near.y, x2: far.x, y2: far.y });
+    }
+    if (!drop.size && !trimmed.size) return cell;
+    const wires = cell.wires.filter((w) => !drop.has(w.id)).map((w) => trimmed.get(w.id) ?? w);
+    const ends = new Set(wires.flatMap((w) => [`${w.x1},${w.y1}`, `${w.x2},${w.y2}`]));
+    const removed = cell.wires.filter((w) => drop.has(w.id));
+    // A tag that sat on a removed wire's end and now touches no wire, and no other part's pin, goes with it.
+    const orphan = (p: Part) =>
+      isTag(p) &&
+      partPins(p, env).every((q) => removed.some((w) => onWire(w, q.x, q.y)) && !ends.has(`${q.x},${q.y}`) && !wires.some((w) => onWire(w, q.x, q.y)) && !pins.some((o) => o.part.id !== p.id && o.x === q.x && o.y === q.y));
+    cell = { ...cell, wires, parts: cell.parts.filter((p) => !orphan(p)) };
+  }
+  return cell;
+}
+
 function removePart(d: Draft, name: string) {
   const env = envWith(d);
   const part = findPart(d.cell, name);
   const pins = partPins(part, env);
   const dropParts = new Set([part.id]);
-  const dropWires = new Set<string>();
-  for (const pin of pins) {
-    for (const w of d.cell.wires) {
-      const a = w.x1 === pin.x && w.y1 === pin.y;
-      const b = w.x2 === pin.x && w.y2 === pin.y;
-      if (!a && !b) continue;
-      const far = a ? { x: w.x2, y: w.y2 } : { x: w.x1, y: w.y1 };
-      const wiresAtFar = d.cell.wires.filter((o) => o.id !== w.id && ((o.x1 === far.x && o.y1 === far.y) || (o.x2 === far.x && o.y2 === far.y)));
-      const partsAtFar = d.cell.parts.filter((p) => p.id !== part.id && partPins(p, env).some((q) => q.x === far.x && q.y === far.y));
-      if (wiresAtFar.length === 0 && partsAtFar.every((p) => p.kind === "label" || p.kind === "gnd" || p.kind === "vdd")) {
-        dropWires.add(w.id);
-        for (const p of partsAtFar) dropParts.add(p.id);
-      }
-    }
-    // Tags sitting directly on the pin go too.
-    for (const p of d.cell.parts) if (p.id !== part.id && (p.kind === "label" || p.kind === "gnd" || p.kind === "vdd") && p.x === pin.x && p.y === pin.y && !d.cell.wires.some((w) => (w.x1 === p.x && w.y1 === p.y) || (w.x2 === p.x && w.y2 === p.y))) dropParts.add(p.id);
-  }
-  d.cell = { ...d.cell, parts: d.cell.parts.filter((p) => !dropParts.has(p.id)), wires: d.cell.wires.filter((w) => !dropWires.has(w.id)) };
+  // Tags sitting directly on a pin go with it; the wiring it leaves hanging is cut back below.
+  for (const pin of pins) for (const p of d.cell.parts) if (p.id !== part.id && (p.kind === "label" || p.kind === "gnd" || p.kind === "vdd") && p.x === pin.x && p.y === pin.y && !d.cell.wires.some((w) => (w.x1 === p.x && w.y1 === p.y) || (w.x2 === p.x && w.y2 === p.y))) dropParts.add(p.id);
+  const before = d.cell;
+  d.cell = { ...d.cell, parts: d.cell.parts.filter((p) => !dropParts.has(p.id)) };
+  d.cell = pruneNewDanglingWires(before, d.cell, env);
   // Settings that refer to the part (an AC input, a stability probe) would now be dangling.
   const lower = part.name.toLowerCase();
   const sim = { ...d.cell.sim };
@@ -570,7 +769,9 @@ function setParams(d: Draft, name: string, params: Record<string, unknown>) {
       if (!def) d.warnings.push(`${part.name}: ${dev?.label ?? part.device} has no parameter "${k}" (it has ${Object.keys(dev?.params ?? {}).join(", ")}).`);
       const n = typeof v === "number" ? v : typeof v === "string" && /^\s*[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?\s*$/i.test(v) ? Number(v) : null;
       if (n !== null) {
-        nums[k] = n;
+        const snapped = offParamStep(def, n);
+        if (snapped !== null) d.warnings.push(`${part.name}.${k} = ${n} is off the ${def!.step} ${def!.unit} step of ${dev?.label ?? part.device}; set to ${snapped}.`);
+        nums[k] = snapped ?? n;
         delete exprs[k];
         if (def && ((def.min !== undefined && n < def.min) || (def.max !== undefined && n > def.max))) d.warnings.push(`${part.name}.${k} = ${n} is outside ${def.min ?? "-∞"}…${def.max ?? "∞"} ${def.unit}.`);
         // Only the values the package offers (the models' choices, a fixed foundry cell's one size): another one is refused with the list and why.
@@ -594,9 +795,21 @@ function setParams(d: Draft, name: string, params: Record<string, unknown>) {
     Object.assign(patch, sourceFields(params, pdk, part));
     for (const f of NUMERIC_FIELDS) if (params[f] !== undefined) (patch as Record<string, unknown>)[f] = parseQuantity(params[f]);
   } else if (part.kind === "block" || part.kind === "extsubckt") {
-    patch.blockParams = { ...(part.blockParams ?? {}), ...Object.fromEntries(Object.entries(params).map(([k, v]) => [k, String(v)])) };
+    if (part.kind === "block" && "view" in params) {
+      const child = d.env.project.cells.find((c) => c.id === part.cell) ?? d.createdCells.find((c) => c.id === part.cell);
+      if (child) patch.view = params.view === "schematic" || params.view === "" || params.view === null ? undefined : blockViewId(child, String(params.view));
+      params = Object.fromEntries(Object.entries(params).filter(([k]) => k !== "view"));
+    }
+    if (Object.keys(params).length) patch.blockParams = { ...(part.blockParams ?? {}), ...Object.fromEntries(Object.entries(params).map(([k, v]) => [k, String(v)])) };
   } else if (part.kind === "vdd") {
     if (typeof params.supply === "string") patch.supply = params.supply;
+  } else if (part.kind === "pin") {
+    const dirs = ["in", "out", "inout", "power", "ground"] as const;
+    for (const [k, v] of Object.entries(params)) {
+      if (k !== "dir") d.warnings.push(`${part.name}: ignored "${k}" (a pin has only "dir").`);
+      else if (!dirs.includes(v as PinDir)) throw new PatchError(`${part.name}: "${v}" is not a pin direction. Use ${dirs.join(", ")}.`);
+      else patch.dir = v as PinDir;
+    }
   } else {
     for (const [k, v] of Object.entries(params)) {
       if ((NUMERIC_FIELDS as readonly string[]).includes(k)) (patch as Record<string, unknown>)[k] = parseQuantity(v);
@@ -680,9 +893,199 @@ function connectOp(d: Draft, net: string, pins: string[]) {
   d.touchedNets.add(cleanNetName(net));
 }
 
+// ---------- package resistors and capacitors sized to a value ----------
+
+const PASSIVE_WORDS: Record<string, "resistor" | "capacitor"> = { resistor: "resistor", res: "resistor", r: "resistor", capacitor: "capacitor", cap: "capacitor", c: "capacitor" };
+
+/** The device to size to a value: the one named, or for a kind word ("resistor", "cap") the package's choice for that value. */
+function passiveDeviceFor(pdk: Pdk, ref: string | undefined, kind: "resistor" | "capacitor" | undefined, value: number): PdkDevice {
+  const word = ref ? PASSIVE_WORDS[ref.trim().toLowerCase()] : kind;
+  if (word && (!ref || !pdk.devices.some((x) => x.id === ref.trim()))) {
+    const dev = defaultPassiveDevice(pdk, word, value);
+    if (!dev) throw new PatchError(`${pdk.manifest.name} has no ${word} with a measured ${word === "resistor" ? "sheet resistance" : "capacitance"} to size to a value. Name one with device and give w and l (get_pdk_devices kind ${word}).`);
+    return dev;
+  }
+  return resolveDevice(pdk, ref ?? kind ?? "");
+}
+
+function sizeOrRefuse(pdk: Pdk, dev: PdkDevice, value: number, sizing: PassiveSizeOptions | undefined, who: string): PassiveSizing {
+  try {
+    return sizePassive(pdk, dev.id, value, sizing ?? {});
+  } catch (e) {
+    if (e instanceof PassiveSizeError) throw new PatchError(`${who}: ${e.message}`);
+    throw e;
+  }
+}
+
+/** A net name not in the cell yet, from `base`. */
+function freshNet(d: Draft, base: string): string {
+  const taken = new Set(connectivity(d.cell, envWith(d)).nets.map((n) => n.name.toLowerCase()));
+  const b = cleanNetName(base) || "n";
+  if (!taken.has(b.toLowerCase())) return b;
+  for (let k = 2; ; k++) if (!taken.has(`${b}_${k}`.toLowerCase())) return `${b}_${k}`;
+}
+
+/**
+ * Draws a sized resistor or capacitor: one instance, or `segments` in series with nets of their
+ * own between them. `pinNets` gives the net of each device pin (by pin name) as if it were one
+ * instance; a substrate pin left out goes to ground (with a warning), any other pin left out is
+ * refused. `at` places the first instance there (else on a free spot). Returns the part names.
+ */
+function placeSized(d: Draft, dev: PdkDevice, s: PassiveSizing, name: string | undefined, pinNets: Record<string, string>, at?: { x: number; y: number; rot: Part["rot"]; flip: boolean }): string[] {
+  const plus = dev.pins.find((p) => p.role === "plus")?.name;
+  const minus = dev.pins.find((p) => p.role === "minus")?.name;
+  const nets = { ...pinNets };
+  for (const pin of dev.pins) {
+    if (nets[pin.name] !== undefined) continue;
+    if (pin.role === "substrate") {
+      nets[pin.name] = "0";
+      d.warnings.push(`${name ?? dev.label}: ${pin.name} (substrate) tied to ground (give connections.${pin.name} to choose).`);
+    } else if (pin.role !== "plus" && pin.role !== "minus") throw new PatchError(`${dev.label} has a ${pin.role} pin "${pin.name}": give its net in connections.${pin.name}.`);
+  }
+  const letters = dev.kind === "resistor" ? "R" : "C";
+  const base = name ?? undefined;
+  const between = Array.from({ length: s.segments - 1 }, (_, k) => freshNet(d, `${(base ?? letters).toLowerCase()}_s${k + 1}`));
+  const names: string[] = [];
+  for (let k = 0; k < s.segments; k++) {
+    const segNets = { ...nets };
+    if (plus && k > 0) segNets[plus] = between[k - 1];
+    if (minus && k < s.segments - 1) segNets[minus] = between[k];
+    const partName = base ? (k ? `${base}_${k + 1}` : base) : `${letters}?`;
+    const proto = { kind: "device" as const, device: dev.id, params: { ...s.params }, rot: (k === 0 && at ? at.rot : 0) as Part["rot"], flip: k === 0 && at ? at.flip : false, x: 0, y: 0, name: partName };
+    const wire = (partId: string) => {
+      for (const [pin, net] of Object.entries(segNets)) if (net !== undefined && net !== "") attachPin(d, partId, pin, net);
+    };
+    if (k === 0 && at) {
+      // At the old part's place when the pins land clear (each on its own net), else a step aside, else a free spot.
+      const offsets = [[0, 0], [80, 0], [-80, 0], [0, 80], [0, -80], [160, 0], [-160, 0]];
+      let placed: Part | null = null;
+      for (const [dx, dy] of offsets) {
+        const snapshot = d.cell;
+        try {
+          const part = placeNew(d, proto, at.x + dx, at.y + dy);
+          wire(part.id);
+          const conn = connectivity(d.cell, envWith(d));
+          const clean = Object.entries(segNets).every(([pin, net]) => {
+            const got = conn.byPin.get(`${part.id}.${pin}`);
+            return !!got && !got.clashes.length && (net === "0" ? got.isGround : got.name.toLowerCase() === cleanNetName(net).toLowerCase() || (!!got.supply && supplyKeyOf(d.env.pdk, net) === got.supply));
+          });
+          if (clean) {
+            placed = part;
+            break;
+          }
+        } catch (e) {
+          if (!(e instanceof PatchError)) throw e;
+        }
+        d.cell = snapshot;
+      }
+      if (!placed) {
+        placed = placeNew(d, { ...proto, rot: 0, flip: false });
+        wire(placed.id);
+        d.warnings.push(`${placed.name}: placed on a free spot, since its pins would have touched other nets at the old place.`);
+      }
+      names.push(placed.name);
+    } else {
+      const part = placeNew(d, proto);
+      wire(part.id);
+      names.push(part.name);
+    }
+  }
+  const sized: SizedPassive = { parts: names, device: dev.id, target: s.target, achieved: s.achieved, errorPct: s.errorPct, params: s.params, segments: s.segments, model: s.model, notes: s.notes };
+  d.sized.push(sized);
+  for (const n of s.notes) d.warnings.push(`${names[0]}: ${n}`);
+  return names;
+}
+
+const sizeText = (s: PassiveSizing) =>
+  `${Object.entries(s.params).map(([k, v]) => `${k}=${v}`).join(" ")}${s.segments > 1 ? ` ×${s.segments} in series` : ""}: ${passiveText(s.kind, s.achieved)} (target ${passiveText(s.kind, s.target)}, ${s.errorPct >= 0 ? "+" : ""}${s.errorPct.toFixed(2)} %)`;
+
+/** realize: an ideal res/cap replaced by a sized package device on the same nets, at its place. */
+function realizePart(d: Draft, op: Extract<PatchOp, { op: "realize" }>) {
+  const old = findPart(d.cell, op.name);
+  if (old.kind !== "res" && old.kind !== "cap") throw new PatchError(`${old.name} is ${old.kind === "device" ? "already a package device" : `a ${old.kind}`}: realize replaces an ideal resistor (res) or capacitor (cap) with a package device.`);
+  const kind = old.kind === "res" ? "resistor" : "capacitor";
+  const given = op.value !== undefined ? parseQuantity(op.value) : null;
+  if (op.value !== undefined && given === null) throw new PatchError(`"${String(op.value)}" is not a value: write it as a number with an SI suffix, for example "2k" or "1.5p".`);
+  const value = given ?? old.value;
+  if (value === undefined || value === null) throw new PatchError(`${old.name} has no value${old.valueExpr ? ` (it is the expression "${old.valueExpr}")` : ""}: give value, for example ${kind === "resistor" ? '"2k"' : '"1.5p"'}.`);
+  if (old.valueExpr && given === null) d.warnings.push(`${old.name}: its value is the expression "${old.valueExpr}"; the device is sized to its present value ${passiveText(kind, value)} and will not follow the expression.`);
+  const pdk = d.env.pdk;
+  const dev = passiveDeviceFor(pdk, op.device, kind, value);
+  if (dev.kind !== kind) throw new PatchError(`${dev.label} is a ${dev.kind}, and ${old.name} is a ${kind}. Name a ${kind} (get_pdk_devices kind ${kind}).`);
+  const sizing = sizeOrRefuse(pdk, dev, value, op.sizing, old.name);
+  // The nets of the old part's two pins: named ones keep their names, unnamed ones get one.
+  const env = envWith(d);
+  const conn = connectivity(d.cell, env);
+  const oldPins = partPins(old, env);
+  const netOf: Record<string, string> = {};
+  for (const pin of oldPins) {
+    const net = conn.byPin.get(`${old.id}.${pin.name}`);
+    netOf[pin.name] = !net ? freshNet(d, `${old.name}_${pin.name}`) : net.isGround ? "0" : net.supply ? supplyNetName(net.supply, pdk) : net.named ? net.name : freshNet(d, `${old.name}_${pin.name}`);
+  }
+  // Only the part goes: every wire stays (removing its stubs could cut a wire that tees off them).
+  d.cell = { ...d.cell, parts: d.cell.parts.filter((p) => p.id !== old.id) };
+  // Name what is left at each old pin (a wire, another part's pin), so it stays on its net.
+  for (const pin of oldPins) {
+    const env2 = envWith(d);
+    const wireHere = d.cell.wires.some((w) => (w.x1 === pin.x && w.y1 === pin.y) || (w.x2 === pin.x && w.y2 === pin.y));
+    const partHere = d.cell.parts.some((p) => partPins(p, env2).some((q) => q.x === pin.x && q.y === pin.y));
+    if (!wireHere && !partHere) continue;
+    const dir: [number, number] = [Math.sign(pin.x - old.x), Math.sign(pin.y - old.y)];
+    const r = addPart(d.cell, netTag(d.cell, env2, netOf[pin.name], { x: pin.x, y: pin.y }, dir));
+    d.cell = r.cell;
+    d.touchedParts.add(r.part.id);
+  }
+  // The new device's pins: plus and minus on the old p and n, the rest as given.
+  const plus = dev.pins.find((p) => p.role === "plus")!.name;
+  const minus = dev.pins.find((p) => p.role === "minus")!.name;
+  const pinNets: Record<string, string> = { [plus]: netOf.p ?? Object.values(netOf)[0], [minus]: netOf.n ?? Object.values(netOf)[1] };
+  if (op.connections) {
+    const probe = { kind: "device", device: dev.id, id: "probe", name: old.name, x: 0, y: 0, rot: 0, flip: false } as Part;
+    for (const [token, net] of Object.entries(op.connections)) pinNets[resolvePinName(probe, token, envWith(d))] = String(net);
+  }
+  const names = placeSized(d, dev, sizing, old.name, pinNets, { x: old.x, y: old.y, rot: old.rot, flip: old.flip });
+  // One tag per net and point (the old pin's tag and the new pin's can land together).
+  const seen = new Set<string>();
+  d.cell = {
+    ...d.cell,
+    parts: d.cell.parts.filter((p) => {
+      if (p.kind !== "label" && p.kind !== "gnd" && p.kind !== "vdd") return true;
+      const key = `${p.kind}|${p.name}|${p.supply ?? ""}|${p.x},${p.y}`;
+      return seen.has(key) ? false : (seen.add(key), true);
+    }),
+  };
+  for (const n of Object.values(pinNets)) d.touchedNets.add(n === "0" ? "0" : cleanNetName(n));
+  d.applied.push(`realized ${old.name} (ideal ${passiveText(kind, value)}) as ${names.join(", ")} (${dev.id}) ${sizeText(sizing)}`);
+}
+
 function applyOp(d: Draft, op: PatchOp) {
   switch (op.op) {
     case "add_device": {
+      // A resistor or capacitor asked for by value ("2k", "1.5p"): sized to it, and the size reported.
+      const valueRaw = op.value ?? (op.params as Record<string, unknown> | undefined)?.value;
+      if (valueRaw !== undefined && valueRaw !== null && valueRaw !== "") {
+        const value = parseQuantity(valueRaw);
+        if (value === null) throw new PatchError(`"${String(valueRaw)}" is not a value: write it as a number with an SI suffix, for example "2k" or "1.5p".`);
+        const dev = passiveDeviceFor(d.env.pdk, op.device, undefined, value);
+        if (dev.kind !== "resistor" && dev.kind !== "capacitor") throw new PatchError(`${dev.label} is a ${dev.kind}: only resistors and capacitors take a value. Give its parameters instead.`);
+        const params = Object.fromEntries(Object.entries(op.params ?? {}).filter(([k]) => k !== "value"));
+        if (params.l !== undefined) throw new PatchError(`${op.name ?? dev.label}: give value or l, not both (the length is what sizing solves for; set w, m or sizing.maxL instead).`);
+        const num = (k: string) => (params[k] === undefined ? undefined : (parseQuantity(params[k]) ?? undefined));
+        const sizing: PassiveSizeOptions = { ...(num("w") !== undefined ? { w: num("w") } : {}), ...(num("m") !== undefined ? { m: num("m") } : {}), ...(op.sizing ?? {}) };
+        for (const k of Object.keys(params)) if (k !== "w" && k !== "m") d.warnings.push(`${op.name ?? dev.label}: ignored "${k}" (sized to the value; only w and m are taken as constraints).`);
+        const s = sizeOrRefuse(d.env.pdk, dev, value, sizing, op.name ?? dev.label);
+        const probe = { kind: "device", device: dev.id, id: "probe", name: op.name ?? "X", x: 0, y: 0, rot: 0, flip: false } as Part;
+        const pinNets: Record<string, string> = {};
+        for (const [token, net] of Object.entries(op.connections ?? {})) {
+          const pin = resolvePinName(probe, token, envWith(d));
+          if (pinNets[pin] !== undefined) throw new PatchError(`${op.name ?? dev.label}.${pin} is connected twice in one operation.`);
+          pinNets[pin] = String(net);
+        }
+        if (typeof op.x === "number" && typeof op.y === "number") d.warnings.push(`${op.name ?? dev.label}: x and y are ignored when sizing to a value; it is placed on a free spot.`);
+        const names = placeSized(d, dev, s, op.name, pinNets);
+        d.applied.push(`added ${names.join(", ")} (${dev.id}) ${sizeText(s)} ${Object.entries(op.connections ?? {}).map(([k, v]) => `${k}=${v}`).join(" ")}`.trim());
+        return;
+      }
       const dev = resolveDevice(d.env.pdk, op.device);
       const nums: Record<string, number> = {};
       const exprs: Record<string, string> = {};
@@ -695,7 +1098,7 @@ function applyOp(d: Draft, op: PatchOp) {
         } else exprs[k] = String(v).trim();
       }
       for (const [k, def] of Object.entries(dev.params)) if (nums[k] === undefined && exprs[k] === undefined) nums[k] = def.default;
-      const letters = dev.kind === "nmos" || dev.kind === "pmos" ? "M" : dev.kind === "resistor" ? "R" : dev.kind === "capacitor" ? "C" : dev.kind === "diode" ? "D" : "Q";
+      const letters = dev.kind === "nmos" || dev.kind === "pmos" ? "M" : dev.kind === "resistor" ? "R" : dev.kind === "capacitor" ? "C" : dev.kind === "inductor" ? "L" : dev.kind === "diode" ? "D" : "Q";
       const part = placeNew(d, { kind: "device", device: dev.id, params: nums, ...(Object.keys(exprs).length ? { paramExprs: exprs } : {}), rot: 0, flip: false, x: 0, y: 0, name: op.name ?? `${letters}?` }, op.x, op.y);
       connectAll(d, part.id, op.connections);
       if (isMos(dev)) {
@@ -719,6 +1122,10 @@ function applyOp(d: Draft, op: PatchOp) {
       if (part.kind === "pin" || part.kind === "label") d.touchedNets.add(part.name);
       return;
     }
+    case "realize":
+      if (!op.name) throw new PatchError("realize needs name: the ideal res or cap part to replace.");
+      realizePart(d, op);
+      return;
     case "remove_part":
       removePart(d, op.name);
       d.applied.push(`removed ${op.name}`);
@@ -751,9 +1158,10 @@ function applyOp(d: Draft, op: PatchOp) {
       if (!STARTER_TEMPLATES.some((t) => t.id === op.templateId)) throw new PatchError(`No template "${op.templateId}". Templates: ${STARTER_TEMPLATES.map((t) => t.id).join(", ")}.`);
       if (op.mode === "replace") {
         const t = createTemplateCell(op.templateId, d.env.pdk, d.cell.name);
+        const wasEmpty = !d.cell.parts.length && !d.cell.wires.length;
         d.cell = { ...t, id: d.cell.id, name: d.cell.name };
         for (const p of d.cell.parts) d.touchedParts.add(p.id);
-        d.applied.push(`replaced ${d.cell.name} with template ${op.templateId}`);
+        d.applied.push(wasEmpty ? `created cell ${d.cell.name} from template ${op.templateId}` : `replaced ${d.cell.name} with template ${op.templateId}`);
       } else {
         const project = { ...d.env.project, cells: [...d.env.project.cells, ...d.createdCells] };
         const name = freeCellName(project, op.cellName ?? op.templateId);
@@ -763,8 +1171,14 @@ function applyOp(d: Draft, op: PatchOp) {
       }
       return;
     }
+    case "set_view":
+      setView(d, op);
+      return;
+    case "remove_view":
+      removeView(d, op.id);
+      return;
     default:
-      throw new PatchError(`Unknown operation "${(op as { op?: string }).op}". Use add_device, add_part, remove_part, set_params, set_vars, connect, rename_net or insert_template.`);
+      throw new PatchError(`Unknown operation "${(op as { op?: string }).op}". Use add_device, add_part, realize, remove_part, set_params, set_vars, connect, rename_net, insert_template, set_view or remove_view.`);
   }
 }
 
@@ -840,7 +1254,7 @@ export function patchSchematic(cell: Cell, ops: PatchOp[], env: Env, options: Pa
   const allowErrors = options.allowErrors ?? false;
   const before = checksOf(cell, env);
   const beforeKeys = new Set(before.filter((i) => i.severity === "error").map((i) => issueKey(i, cell)));
-  const d: Draft = { cell: structuredClone(cell), env, applied: [], warnings: [], touchedParts: new Set(), touchedNets: new Set(), createdCells: [] };
+  const d: Draft = { cell: structuredClone(cell), env, applied: [], warnings: [], touchedParts: new Set(), touchedNets: new Set(), createdCells: [], sized: [] };
   d.cell.sim ??= defaultSim();
   const errors: string[] = [];
   for (const [i, op] of (ops ?? []).entries()) {
@@ -891,6 +1305,7 @@ export function patchSchematic(cell: Cell, ops: PatchOp[], env: Env, options: Pa
     touched: { parts: [...d.touchedParts].filter((id) => next.parts.some((p) => p.id === id)), nets: [...d.touchedNets] },
     ...(d.projectParams ? { projectParams: d.projectParams } : {}),
     ...(d.createdCells.length ? { createdCells: d.createdCells } : {}),
+    ...(d.sized.length ? { sized: d.sized } : {}),
   };
 }
 
@@ -905,10 +1320,17 @@ export function patchProject(project: Project, cellName: string | undefined, ops
     if (!(options.createIfMissing ?? true) || !cellName) throw new Error(`No cell called "${cellName}". Cells: ${proj.cells.map((c) => c.name).join(", ") || "(none)"}.`);
     cell = { id: uid("c"), name: cellName, parts: [], wires: [], sim: defaultSim() };
     proj = { ...proj, cells: [...proj.cells, cell] };
+    // A template asked into a cell that does not exist yet is that cell, not an empty one beside
+    // a copy under another name.
+    const first = ops?.[0];
+    if (first?.op === "insert_template" && first.mode !== "replace" && (!first.cellName || first.cellName.toLowerCase() === cellName.toLowerCase())) {
+      ops = [{ ...first, mode: "replace" }, ...ops.slice(1)];
+    }
   }
   const res = patchSchematic(cell, ops, { pdk, project: proj }, options);
   if (!res.ok && res.cell === cell && res.applied.length === 0) return { ...res, project };
   const cells = proj.cells.map((c) => (c.id === cell!.id ? res.cell : c));
-  return { ...res, project: { ...proj, ...(res.projectParams ? { params: res.projectParams } : {}), cells: [...cells, ...(res.createdCells ?? [])] } };
+  // The number beside each design-variable expression follows it (model/expr-literals.ts).
+  return { ...res, project: withEvaluatedLiterals({ ...proj, ...(res.projectParams ? { params: res.projectParams } : {}), cells: [...cells, ...(res.createdCells ?? [])] }) };
 }
 

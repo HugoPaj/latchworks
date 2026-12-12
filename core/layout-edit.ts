@@ -29,6 +29,7 @@ import { runDrc } from "./layout-drc.ts";
 import { clearanceOf } from "./layout-types.ts";
 import { boxOfPoints, isManhattan, manhattanize, decomposeRectilinear, overlaps, polygonSignedArea, subtract, touches, UnionFind, withMappedPoints, type PolyPoints, type Pt } from "./layout-spatial.ts";
 import { octOutline } from "./layout-octo.ts";
+import { rehookPlacement } from "./layout-macro.ts";
 
 export type { Pt };
 
@@ -300,7 +301,10 @@ export function translateItems(layout: LayoutCell, items: LayoutItem[], dx: numb
   for (const it of items) if (it.kind === "instance") next = moveLayoutInstance(next, it.id, sdx, sdy, { gridUm: g / 1000, skip: shapeIds });
   const refIds = new Set(items.filter((i) => i.kind === "ref").map((i) => i.id));
   if (refIds.size && next.refs?.some((r) => refIds.has(r.id))) {
+    const before = next;
     next = withUpdatedBounds({ ...next, refs: next.refs.map((r) => (refIds.has(r.id) ? { ...r, x: r.x + sdx, y: r.y + sdy } : r)) }, next.shapes);
+    // A macro's access wiring is drawn again where it now is.
+    for (const id of refIds) next = rehookPlacement(before, next, id);
   }
   return next;
 }

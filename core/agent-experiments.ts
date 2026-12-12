@@ -1,5 +1,7 @@
-// In-memory experiment branches for AI-assisted design exploration: fork -> edit -> compare -> promote.
-// Pure: uses core/model/diff.ts without DOM or UI dependencies.
+// Experiment branches for AI-assisted design exploration: fork -> edit -> compare -> promote.
+// Pure: uses core/model/diff.ts without DOM or UI dependencies. Held in memory; an
+// `ExperimentPersistence` (the MCP server's is `<project>/.latchworks/experiments/`) keeps them
+// across server processes.
 
 import type { Pdk } from "./pdk.ts";
 import { diffCells, type CellDiff } from "./model/diff.ts";
@@ -48,13 +50,46 @@ export interface ExperimentComparison {
 
 const passOf = (v: number | null | undefined, min?: number, max?: number): boolean | null => (v === null || v === undefined ? null : (min === undefined || v >= min) && (max === undefined || v <= max));
 
-/** Named in-memory project branches an agent can try ideas on before promoting the winner. */
-export class ExperimentManager {
-  private items = new Map<string, Experiment>();
-  private pdkFor: (id: string) => Pdk;
+/** Where experiments outlive the process: read once on first use, written on every change. */
+export interface ExperimentPersistence {
+  load(): Experiment[];
+  save(e: Experiment): void;
+  remove(name: string): void;
+}
 
-  constructor(pdkFor: (id: string) => Pdk) {
+/** Named project branches an agent can try ideas on before promoting the winner. */
+export class ExperimentManager {
+  private loaded = new Map<string, Experiment>();
+  private pdkFor: (id: string) => Pdk;
+  private persist: (() => ExperimentPersistence | null) | null;
+  private loadedFrom: ExperimentPersistence | null | undefined = undefined;
+
+  /** `persist` is asked on every use, so a server that moves to another folder follows it. */
+  constructor(pdkFor: (id: string) => Pdk, persist?: () => ExperimentPersistence | null) {
     this.pdkFor = pdkFor;
+    this.persist = persist ?? null;
+  }
+
+  private get items(): Map<string, Experiment> {
+    const p = this.persist?.() ?? null;
+    if (p !== this.loadedFrom) {
+      this.loadedFrom = p;
+      if (p) {
+        // Ones made in memory before the folder was known are kept (and written there).
+        const mem = [...this.loaded.values()];
+        this.loaded = new Map(p.load().map((e) => [e.name, e]));
+        for (const e of mem) if (!this.loaded.has(e.name)) {
+          this.loaded.set(e.name, e);
+          p.save(e);
+        }
+      }
+    }
+    return this.loaded;
+  }
+
+  private saved(e: Experiment): Experiment {
+    this.persist?.()?.save(e);
+    return e;
   }
 
   fork(name: string, project: Project, note?: string, parent = "live"): Experiment {
@@ -63,7 +98,7 @@ export class ExperimentManager {
     if (this.items.has(key)) throw new Error(`Experiment "${key}" already exists; drop it first or choose another name.`);
     const e: Experiment = { name: key, ...(note ? { note } : {}), created: new Date().toISOString(), parent, project: structuredClone(project) };
     this.items.set(key, e);
-    return e;
+    return this.saved(e);
   }
 
   get(name: string): Experiment {
@@ -79,11 +114,11 @@ export class ExperimentManager {
   update(name: string, project: Project): Experiment {
     const e = this.get(name);
     e.project = project;
-    return e;
+    return this.saved(e);
   }
 
   setMetrics(name: string, metrics: Record<string, number | null>) {
-    this.get(name).metrics = metrics;
+    this.saved(Object.assign(this.get(name), { metrics }));
   }
 
   list(): { name: string; note?: string; created: string; parent: string; cells: string[]; pdk: string; metrics?: Record<string, number | null> }[] {
@@ -91,7 +126,9 @@ export class ExperimentManager {
   }
 
   drop(name: string): boolean {
-    return this.items.delete(name.trim());
+    const gone = this.items.delete(name.trim());
+    if (gone) this.persist?.()?.remove(name.trim());
+    return gone;
   }
 
   /** Structural diff of one cell (base -> experiment) plus metric deltas (A = base, B = experiment). */

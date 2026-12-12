@@ -402,6 +402,12 @@ export function transientPhaseNoise(time: ArrayLike<number>, wave: ArrayLike<num
     const v = dbAt(bins.f, dbcHz, o);
     if (v !== null) at.push({ offset: o, dbcHz: v });
   }
+  // Only offsets the caller asked for: the defaults outside the range are not worth a warning.
+  const outside = (opts.offsets ?? []).filter((o) => !at.some((a) => a.offset === o));
+  if (outside.length) {
+    const low = outside.filter((o) => o < range.min);
+    warnings.push(`No L at ${outside.map((o) => o.toPrecision(3)).join(", ")} Hz: the result spans ${range.min.toPrecision(3)} to ${range.max.toPrecision(3)} Hz.${low.length ? ` For ${Math.min(...low).toPrecision(3)} Hz simulate about ${Math.ceil((range.min / Math.min(...low)) * 10) / 10}× longer after settling.` : ""}`);
+  }
   const inj = opts.injection;
   if (inj) {
     if (inj.fmaxHz < 2 * fOsc) warnings.push(`The noise bandwidth (${inj.fmaxHz.toPrecision(3)} Hz) is below twice the oscillation frequency: the noise around f0 and its harmonics, which sets the 1/Δf² phase noise, is left out. Raise the bandwidth or leave it empty.`);

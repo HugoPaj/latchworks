@@ -25,6 +25,12 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { writeMacroDir } from "../core/digital-macro-node.ts";
+import { signoffMacro } from "../tools/macro-signoff.ts";
+import { placeMacroInParent } from "./macro-parent-fixture.ts";
 import { loadPdk, readTechFile, techDir } from "../core/pdk-node.ts";
 import { loadStdCellAssets, type StdCellAssets } from "../core/digital-harden-node.ts";
 import { hardenDigitalBlock } from "../core/digital-harden.ts";
@@ -184,6 +190,17 @@ test("GF180 hardened counter: end caps and tie fillers, clean SS/TT/FF STA, KLay
     const r = deck(check, layout, h.macro.files.cdl);
     console.log(`# ${layout.name} ${check}: ${r.summary}`);
     assert.equal(r.clean, true, `${check}: ${detail(r)}`);
+  }
+  // Saved, it signs off from its folder alone: its GDS as saved (cli signoff --macro, MCP signoff_macro).
+  const proj = mkdtempSync(join(tmpdir(), "lw-macro-signoff-"));
+  try {
+    writeMacroDir(proj, h.macro.manifest, h.macro.files);
+    const saved = signoffMacro(proj, layout.name, pdk, { checks: DECKS });
+    assert.deepEqual(saved.reports.map((r) => [r.check, r.clean]), DECKS.map((d) => [d, true]), saved.reports.map((r) => `${r.summary} ${r.findings.slice(0, 3).map((f) => f.message).join("; ")}`).join("\n"));
+    assert.ok(saved.recorded);
+    placeMacroInParent(pdk, proj, layout.name, DECKS);
+  } finally {
+    rmSync(proj, { recursive: true, force: true });
   }
 });
 

@@ -472,7 +472,9 @@ test("IHP's MOS varactor simulates through the MOSVAR plug-in and tunes the LC V
   assert.ok(cv, "the VCO tank uses the package's varactor");
   assert.ok(cell.parts.some((p) => p.kind === "vsource" && p.name === "VTUNE"), "with a tuning source");
   const net = buildNetlist(toCircuit(cell, envOf(project, ihp)).circuit, ihp, { corner: ihp.simulator.ngspice.defaultCorner, analyses: toAnalyses(cell.sim).analyses });
-  assert.match(net, /sg13_hv_svaricap w=9\.74u l=0\.8u Nx=10 m=2/);
+  // The model ignores m, so m = 2 is two copies (multiplierCopies).
+  assert.match(net, /^XCV1 .* sg13_hv_svaricap w=9\.74u l=0\.8u Nx=10 m=1$/m);
+  assert.match(net, /^XCV1__2 .* sg13_hv_svaricap w=9\.74u l=0\.8u Nx=10 m=1$/m);
   assert.match(net, /cornerMOShv\.lib/);
   const issues = runChecks(cell, envOf(project, ihp));
   assert.ok(!issues.some((i) => /nosim/.test(i.id ?? "")), issues.map((i) => i.title).join("; "));

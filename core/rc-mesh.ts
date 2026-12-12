@@ -163,11 +163,13 @@ export function buildRcMesh(pieces: MeshPiece[], cuts: MeshCut[], tech: Parasiti
       if (inBox(item.seg.box, px, py) || overlapsOpen(item.seg.box, c.box)) uppers.push(item.seg);
     }
     if (!uppers.length) return;
-    const r = Math.max(1e-6, cutResOf(tech, c.layer)) * lowers.length * uppers.length;
-    for (const lower of lowers) {
-      const nl = nodeIn(lower, px, py);
-      for (const upper of uppers) edges.push({ a: nl, b: nodeIn(upper, px, py), r, kind: "cut", layer: c.layer, cut: ci });
-    }
+    // Shapes of one layer overlapping at the cut are one piece of metal there: join them, and
+    // run the cut once between the two layers (one edge per pair would count it several times
+    // over wherever the overlapping shapes are not otherwise joined).
+    const nl = nodeIn(lowers[0], px, py), nu = nodeIn(uppers[0], px, py);
+    for (const lower of lowers.slice(1)) edges.push({ a: nl, b: nodeIn(lower, px, py), r: 1e-6, kind: "join", layer: lower.layer });
+    for (const upper of uppers.slice(1)) edges.push({ a: nu, b: nodeIn(upper, px, py), r: 1e-6, kind: "join", layer: upper.layer });
+    edges.push({ a: nl, b: nu, r: Math.max(1e-6, cutResOf(tech, c.layer)), kind: "cut", layer: c.layer, cut: ci });
   });
   return { segs, nodes, x, y, shape, layer, edges, cuts, nodeIn };
 }

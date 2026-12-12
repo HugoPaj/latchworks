@@ -179,7 +179,10 @@ const yq = (p: string) => (/^[A-Za-z0-9_./+-]+$/.test(p) ? p : `"${p.replace(/([
 /**
  * The Yosys script that proves the placed netlist equals the reference: both are read with the
  * library's cells from `read_liberty` (their Liberty functions; no UDP Verilog), flattened, paired
- * by `equiv_make`, proven with `equiv_simple` and `equiv_induct`, and `equiv_status -assert` fails
+ * by `equiv_make`, proven with `equiv_induct` first (over every pair at once: a pair `equiv_simple`
+ * proves leaves the induction's assumptions, so a register it proved, such as an internal state
+ * vector, would no longer be assumed equal and everything depending on it would fail), then
+ * `equiv_simple` and `equiv_induct` again for what is left, and `equiv_status -assert` fails
  * the run on any unproven pair.
  */
 export function buildYosysEquivScript(opts: YosysEquivOptions): string {
@@ -200,7 +203,7 @@ export function buildYosysEquivScript(opts: YosysEquivOptions): string {
   o.push("# gate", ...libs);
   for (const f of opts.gate.files) o.push(`read_verilog ${yq(f)}`);
   o.push(`hierarchy -check -top ${opts.top}`, "flatten", `rename ${opts.top} gate`, "design -stash gate");
-  o.push("# prove", "design -copy-from gold -as gold gold", "design -copy-from gate -as gate gate", "equiv_make gold gate equiv", "hierarchy -top equiv", "async2sync", `equiv_simple -seq ${seq}`, `equiv_induct -seq ${seq}`, "equiv_status -assert", "");
+  o.push("# prove", "design -copy-from gold -as gold gold", "design -copy-from gate -as gate gate", "equiv_make gold gate equiv", "hierarchy -top equiv", "async2sync", `equiv_induct -seq ${seq}`, `equiv_simple -seq ${seq}`, `equiv_induct -seq ${seq}`, "equiv_status -assert", "");
   return o.join("\n");
 }
 

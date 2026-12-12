@@ -25,6 +25,7 @@ import {
   type LayoutCell,
   type LayoutConstraint,
 } from "../core/layout.ts";
+import { capArrayCentroids, capArrayOrder, capArrayShape } from "../core/layout-cap-array.ts";
 import type { Circuit } from "../core/netlist.ts";
 import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
 import type { Pdk } from "../core/pdk.ts";
@@ -59,8 +60,46 @@ test("modgen orders: common centroid mirrors, interdigitation spreads, 2D rows m
   assert.throws(() => modgenRows([1, 2], "common-centroid-2d"), /even/);
 });
 
+test("capacitor arrays: the shape fills exactly, every unit is placed, centroids sit on the middle", () => {
+  assert.deepEqual(capArrayShape(32), { rows: 4, cols: 8 });
+  assert.deepEqual(capArrayShape(16), { rows: 4, cols: 4 });
+  assert.deepEqual(capArrayShape(9), { rows: 3, cols: 3 });
+  assert.ok(capArrayShape(64).rows <= 8, "at most eight rows");
+  // A binary-weighted 5-bit DAC: 16, 8, 4, 2, 1 and the dummy LSB.
+  const counts = [16, 8, 4, 2, 1, 1];
+  const g = capArrayOrder(counts, 4, 8);
+  const placed = counts.map((_, i) => g.cells.flat().filter((k) => k === i).length);
+  assert.deepEqual(placed, counts, "every unit placed once");
+  const cen = capArrayCentroids(g, counts.length);
+  for (const i of [0, 1, 2, 3]) assert.deepEqual([Math.abs(cen[i].x), Math.abs(cen[i].y)], [0, 0], `C${i} on the middle`);
+  // The two odd units stand point-symmetric about the middle.
+  assert.deepEqual([cen[4].x, cen[4].y], [-cen[5].x, -cen[5].y]);
+  // An odd total puts the odd unit in the middle place.
+  const g3 = capArrayOrder([4, 4, 1], 3, 3);
+  assert.equal(g3.cells[1][1], 2);
+  for (const c of capArrayCentroids(g3, 3)) assert.deepEqual([Math.abs(c.x), Math.abs(c.y)], [0, 0]);
+  assert.throws(() => capArrayOrder([8, 8], 3, 3), /do not fit/);
+  assert.throws(() => capArrayOrder([0, 2], 2, 2), /at least one unit/);
+});
+
 for (const pdk of PDKS) {
   const { res, cap } = passives(pdk);
+
+  if (cap && pdk.layout?.devices?.[cap.id]?.mim)
+    test(`[${pdk.id}] a binary-weighted MIM DAC as a 2D common-centroid array`, () => {
+      const ms = [16, 8, 4, 2, 1, 1];
+      const ids = ms.map((_, i) => `C${i}`);
+      const c = circuitOf(pdk, "cdac", ms.map((m, i) => twoTerminal(cap, ids[i], "top", `b${i}`, "0", 5, 5, m)), ["top", ...ms.map((_, i) => `b${i}`)]);
+      const layout = clean(pdk, c, { layoutConstraints: [group("MG1", ids, "common-centroid-2d")] }, "2D MIM array");
+      assert.ok((layout.notes ?? []).some((n) => /MG1: .* in a 4 × 8 common-centroid array of 32 units/.test(n)), (layout.notes ?? []).join("\n"));
+      const problems = checkLayoutConstraints(layout);
+      assert.deepEqual(problems.map((p) => p.severity), ["warning"], JSON.stringify(problems));
+      assert.match(problems[0].message, /C4, C5 have an odd number of units/);
+      // Capacitors of two top nets fall back to one row, with the reason.
+      const split = circuitOf(pdk, "cc", [twoTerminal(cap, "C1", "a", "c", "0", 5, 5, 2), twoTerminal(cap, "C2", "b", "d", "0", 5, 5, 2)]);
+      const one = clean(pdk, split, { layoutConstraints: [group("MG1", ["C1", "C2"], "common-centroid-2d")] }, "MIM pair on two top nets");
+      assert.ok((one.notes ?? []).some((n) => /top plates are on .*1D common centroid/.test(n)), (one.notes ?? []).join("\n"));
+    });
 
   test(`[${pdk.id}] 2D common-centroid modgens of a diff pair and of a guarded PMOS mirror with dummies`, () => {
     const cons = [group("MG1", ["M1", "M2"], "common-centroid-2d"), group("MG2", ["M3", "M4"], "common-centroid-2d", { guardRing: true, dummies: true })];
@@ -183,7 +222,7 @@ test("net constraints: minimum width, shields and pair lengths are checked", () 
 });
 
 test("the modgen, constraint and ECO modules name no PDK", () => {
-  for (const f of ["layout-modgen.ts", "layout-constraints.ts", "layout-eco.ts", "layout-generate.ts"]) {
+  for (const f of ["layout-modgen.ts", "layout-constraints.ts", "layout-eco.ts", "layout-generate.ts", "layout-cap-array.ts"]) {
     const src = readFileSync(new URL(`../core/${f}`, import.meta.url), "utf8").toLowerCase();
     for (const id of PDKS.map((p) => p.id.toLowerCase())) assert.ok(!src.includes(id), `${f} mentions ${id}`);
     for (const word of ["sky130", "gf180", "sg13", "nfet_", "pfet_"]) assert.ok(!src.includes(word), `${f} mentions ${word}`);

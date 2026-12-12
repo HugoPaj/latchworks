@@ -10,6 +10,9 @@ import { buildNetlist } from "../core/netlist.ts";
 import { migrateProjectPdk } from "../core/pdk-migrate.ts";
 import { extractParasiticSubckt } from "../core/pex.ts";
 import { buildTapeoutBundle, cellPinDirections, sha256Hex, unpackZip } from "../core/tapeout.ts";
+import { buildSignoffJob, readSignoffRun, signoffChecks } from "../core/signoff.ts";
+import { runSignoffJob } from "../core/physical-tools.ts";
+import { techDir } from "../core/pdk-node.ts";
 import { toCircuit } from "../core/model/circuit.ts";
 import { caceTemplateName, toCaceYaml } from "../app/src/model/specs.ts";
 import { cellPerTestbench } from "../app/src/model/testbenches.ts";
@@ -17,8 +20,10 @@ import { exportXschem } from "../core/model/xschem.ts";
 import { defaultShuttleForPdk, hardenExtras, macroSummary, safeExportPath, writeMacroOut } from "./cli.ts";
 import { isAbsolute, resolve } from "node:path";
 import { hardenRtl, importMacroFolder } from "../core/digital-harden-node.ts";
-import { writeMacroDir } from "../core/digital-macro-node.ts";
-import { type ToolDef, defTool, ToolError, pdkOf, num, target, cellArg, runtimeOf, outDirOf, resolveOutDir } from "./mcp-core.ts";
+import { macroModelView, projectMacroPrechecks, writeMacroDir } from "../core/digital-macro-node.ts";
+import { patchProject } from "../core/agent-ops.ts";
+import { signoffMacro, type MacroSignoffResult } from "./macro-signoff.ts";
+import { type ToolDef, defTool, ToolError, pdkOf, num, target, cellArg, runtimeOf, outDirOf, resolveOutDir, withMacroFiles, projectFolderOf } from "./mcp-core.ts";
 import { layoutPorts } from "./mcp-tools-layout.ts";
 
 export const exportTools: ToolDef[] = [
@@ -58,6 +63,7 @@ export const exportTools: ToolDef[] = [
   }),
   defTool("harden_digital_block", async (server, a) => {
     if (a.save && !server.opts.projectDir) throw new ToolError("save writes macros/<top>/ into a project folder: start the server with --project <dir>, or harden without save.");
+    if (a.signoff && !a.save) throw new ToolError("signoff checks the saved macro: add save=true.");
     if (!a.isolateGround && (a.dnwellTie || a.parentGround)) throw new ToolError("dnwellTie and parentGround set up an isolated ground: add isolateGround=true.");
     if (a.sdf && !a.outDir) throw new ToolError("sdf writes <top>.sdf beside <top>.spef in a folder: give outDir.");
     const project = server.store.read();
@@ -90,7 +96,33 @@ export const exportTools: ToolDef[] = [
       ? writeMacroOut(outDir, m.manifest, m.files, { [`${m.manifest.cellName}.spef`]: m.spef, ...(a.sdf ? { [`${m.manifest.cellName}.sdf`]: r.harden.sdf! } : {}), "report.json": JSON.stringify({ steps: r.harden.steps, worstSlack, synthesis: r.stat, equivalence, ...extras, warnings: r.warnings }, null, 2) + "\n" })
       : [];
     const saved = a.save ? writeMacroDir(server.opts.projectDir!, m.manifest, m.files) : null;
-    return { json: { ok: true, engine: r.engine, ...macroSummary(m.manifest), synthesis: r.stat, steps: r.harden.steps, worstSlack, equivalence, ...extras, warnings: r.warnings.slice(0, 20), ...(written.length ? { written } : {}), saved } };
+    // The model on the cell of the macro's name, so a block of it simulates through it.
+    let modelView: string | undefined;
+    if (saved && m.files.xspice !== undefined) {
+      const t = target(server, {});
+      const res = patchProject(t.project, m.manifest.cellName, [{ op: "set_view", ...macroModelView(server.opts.projectDir!, m.manifest.cellName) }], t.pdk, { allowErrors: true });
+      if (res.ok) {
+        t.save(res.project);
+        modelView = `${m.manifest.cellName}/xspice`;
+      } else r.warnings.unshift(`The XSPICE model was not set as the view of ${m.manifest.cellName}: ${res.errors.join("; ")}`);
+    }
+    // signoff: the saved macro through the package's DRC and LVS decks at once.
+    const signoff = saved && a.signoff ? macroSignoffJson(signoffMacro(server.opts.projectDir!, m.manifest.cellName, pdk)) : undefined;
+    return { json: { ok: signoff ? signoff.clean : true, engine: r.engine, ...macroSummary(m.manifest), synthesis: r.stat, steps: r.harden.steps, worstSlack, equivalence, ...extras, warnings: r.warnings.slice(0, 20), ...(written.length ? { written } : {}), saved, ...(modelView ? { modelView } : {}), ...(signoff ? { signoff } : {}) } };
+  }),
+  defTool("signoff_macro", (server, a) => {
+    if (!server.opts.projectDir && !server.appProject) throw new ToolError("signoff_macro reads macros/<cell>/ from the project folder: start the server with --project <dir>.");
+    if (typeof a.cell !== "string" || !a.cell) throw new ToolError("Say which macro: cell, the name of a folder in macros/.");
+    const project = server.store.read();
+    const pdk = pdkOf(project.pdk.id);
+    const minutes = a.timeoutMinutes === undefined ? 60 : num(a.timeoutMinutes, "timeoutMinutes");
+    let r: MacroSignoffResult;
+    try {
+      r = signoffMacro((server.opts.projectDir ?? server.appProject)!, a.cell, pdk, { ...(typeof a.checks === "string" && a.checks ? { checks: a.checks.split(",").map((c: string) => c.trim()).filter(Boolean) } : {}), timeoutMs: minutes * 60_000 });
+    } catch (e) {
+      throw new ToolError((e as Error).message);
+    }
+    return { json: macroSignoffJson(r) };
   }),
   defTool("build_tapeout_bundle", (server, a) => {
     const t = target(server, a);
@@ -99,12 +131,29 @@ export const exportTools: ToolDef[] = [
     const rt = runtimeOf(server, t.key(cell.name));
     const layout = rt.layout ?? (cell.layout?.chip || cell.layout?.harness ? cell.layout : undefined) ?? generateLayoutFromCell(circuit, { pdk: t.pdk }, { ports: layoutPorts(circuit, cell), name: cell.name.replace(/[^A-Za-z0-9_]/g, "_") });
     rt.layout = layout;
+    withMacroFiles(server, layout, t.pdk);
     const drc = runDrc(layout);
     const lvs = runLvs(circuit, layout, { pdk: t.pdk });
     let pexSpice: string | undefined;
     try {
       pexSpice = extractParasiticSubckt(circuit, layout, { pdk: t.pdk }, { ports: layout.ports.filter((p) => p !== "0") }).spice;
     } catch {}
+    // The foundry decks for the precheck: run now (signoff=true), else the ones already run on this layout.
+    let signoff = rt.signoff?.layout === layout ? rt.signoff.runs.filter((r) => /^(drc|lvs)-/.test(r.check)) : undefined;
+    if (a.signoff) {
+      let dir = "";
+      try {
+        dir = techDir(t.pdk);
+      } catch {}
+      signoff = signoffChecks(t.pdk)
+        .filter((c) => c.kind === "drc" || c.kind === "lvs")
+        .map((c) => {
+          const job = buildSignoffJob(c.check, { pdk: t.pdk, layout, circuit });
+          const r = readSignoffRun(job, runSignoffJob(job, { techDir: dir }));
+          return { check: r.check, status: r.status, clean: r.clean, summary: r.summary };
+        });
+      rt.signoff = { layout, runs: signoff };
+    }
     const shuttle = a.shuttle ?? defaultShuttleForPdk(t.pdk, layout);
     const supplies = (circuit.globals ?? [])[0];
     const bundle = buildTapeoutBundle({
@@ -123,6 +172,8 @@ export const exportTools: ToolDef[] = [
       ...(a.top ? { top: String(a.top) } : {}),
       ...(a.author ? { author: a.author } : {}),
       ...(a.description ? { description: a.description } : {}),
+      ...(signoff?.length ? { signoff } : {}),
+      ...(projectFolderOf(server) ? { macroChecks: projectMacroPrechecks(projectFolderOf(server)!, layout, t.pdk, circuit.ground ?? "0") } : {}),
     });
     const dir = resolveOutDir(server, a.outDir);
     const path = safeExportPath(dir, bundle.zipName);
@@ -160,6 +211,7 @@ export const exportTools: ToolDef[] = [
     } else {
       const layout = rt.layout ?? (cell.layout?.chip || cell.layout?.harness ? cell.layout : undefined) ?? generateLayoutFromCell(circuit, { pdk: t.pdk }, { ports: layoutPorts(circuit, cell), name: cell.name.replace(/[^A-Za-z0-9_]/g, "_") });
       rt.layout = layout;
+      if (format === "gds" || format === "oasis") withMacroFiles(server, layout, t.pdk);
       if (format === "gds") binaryFiles[`${safe}.gds`] = exportGds(layout, { pdk: t.pdk });
       else if (format === "oasis") binaryFiles[`${safe}.oas`] = exportOasis(layout, { pdk: t.pdk });
       else if (format === "lef") textFiles[`${safe}.lef`] = generateLef(layout, { pdk: t.pdk, pinDirections: cellPinDirections(cell) });
@@ -212,3 +264,14 @@ export const exportTools: ToolDef[] = [
     return { json: { from: from.id, to: to.id, result: where, changes: res.report.slice(0, 40).map((e) => `${e.severity} ${e.cell}/${e.part} ${e.kind}: ${e.from} → ${e.to}${e.changes.length ? ` (${e.changes.join("; ")})` : ""}`), warnings: res.warnings } };
   }),
 ];
+
+/** A macro sign-off for the JSON result: each deck's summary and its first findings with their fix. */
+function macroSignoffJson(r: MacroSignoffResult) {
+  return {
+    macro: r.cell,
+    clean: r.clean,
+    ...(r.stale ? { stale: "The files were changed after the macro was saved, so the result is not recorded. Harden or import it again." } : {}),
+    recorded: r.recorded,
+    reports: r.reports.map((x) => ({ check: x.check, status: x.status, clean: x.clean, summary: x.summary, ...(x.fix ? { fix: x.fix } : {}), ...(x.note ? { note: x.note } : {}), findings: x.findings.length, first: x.findings.slice(0, 8).map((f) => ({ rule: f.rule, message: f.message, fix: f.fix })) })),
+  };
+}

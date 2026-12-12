@@ -139,7 +139,7 @@ test("the digital run is kept while the workspace is closed, until reset", async
   assert.equal(d.useDigitalRun.getState().error, "syntax error");
   assert.equal(d.useDigitalRun.getState().dockTab, "precheck");
   d.resetDigitalState();
-  assert.deepEqual(d.useDigitalRun.getState(), { result: null, precheck: null, error: null, dockTab: "summary", macro: null, localMacros: null, macrosRev: 0, macroBusy: null, hardenJob: null, macroProblem: null, macroLayout: null, macroGds: null, macroLayoutCell: null, macroLayoutLoading: null, macroLayoutProblem: null, macroAutoLoaded: false, canvasView: "preview" });
+  assert.deepEqual(d.useDigitalRun.getState(), { result: null, precheck: null, error: null, dockTab: "summary", macro: null, localMacros: null, macrosRev: 0, macroBusy: null, signoffRun: null, hardenJob: null, macroProblem: null, macroLayout: null, macroGds: null, macroLayoutCell: null, macroLayoutLoading: null, macroLayoutProblem: null, macroAutoLoaded: false, canvasView: "preview" });
 });
 
 test("the digital workspace's three panels toggle like the schematic's, and stay as left", async () => {

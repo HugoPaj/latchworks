@@ -4,7 +4,7 @@
 
 import { useState, type MouseEvent, type ReactNode } from "react";
 import { deviceSummary } from "../../../core/pdk.ts";
-import { passiveSummary, PASSIVE_DEFAULT, waveSummary } from "../../../core/model/symbols.ts";
+import { passiveSummary, PASSIVE_DEFAULT, resolvedPartParams, sourceSummary } from "../../../core/model/symbols.ts";
 import { isControlled, isPassive, isSource } from "../../../core/model/types.ts";
 import { placeInNewSchematic, startPlacing } from "../shortcuts.ts";
 import { actions, derived, useApp } from "../store.ts";
@@ -190,12 +190,12 @@ export function Browser() {
   const isTransistor = (id?: string) => ["nmos", "pmos", "npn", "pnp"].includes(kindOf(id)?.kind ?? "nmos");
   const deviceDetail = (p: (typeof parts)[number]) => {
     const dev = kindOf(p.device);
-    return dev ? deviceSummary(dev, p.params) : "missing";
+    return dev ? deviceSummary(dev, resolvedPartParams(p, d.env)) : "missing";
   };
   const passiveDetail = (p: (typeof parts)[number]) =>
     p.kind === "device" ? deviceDetail(p) : passiveSummary(p.kind as "res" | "cap" | "ind", p.value ?? PASSIVE_DEFAULT[p.kind as "res" | "cap" | "ind"]);
   const sourceDetail = (p: (typeof parts)[number]) =>
-    p.kind === "port" ? `P${p.portNum ?? 1} · ${p.z0 ?? 50} Ω` : waveSummary(p.wave, pdk, p.kind === "isource" ? "A" : "V");
+    p.kind === "port" ? `P${p.portNum ?? 1} · ${p.z0 ?? 50} Ω` : sourceSummary(p, pdk);
 
   const cells = project.cells.filter((c) => matches(c.name, c.id === cellId ? "open" : undefined, ...(c.views ?? []).map((v) => v.name)));
   // The row of the view being edited in the open cell.

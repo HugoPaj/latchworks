@@ -15,7 +15,7 @@ import { orientBox, type StdCellMaster } from "./digital-stdcell.ts";
 import type { PnrContext, PnrDesign, PnrRouteSegment } from "./digital-pnr.ts";
 import { cmp, metalIndex } from "./digital-util.ts";
 import {
-  BIG, fixedRouteGeometry, gapOf, lowerBound, padBox, routedNetShapes, routerStack, type Obstacle,
+  BIG, fixedRouteGeometry, fixedRoutePieces, gapOf, lowerBound, padBox, routedNetShapes, routerStack, type Obstacle,
   type RouteGridKernelInput, type RouteGridKernelOutput, type RouteOptions, type RouteProblem,
   type RouteResult, type RoutedNetGeometry, type RoutedPin, type RouterCut, type RouterLayer, type RouterVia,
   type Terminal,
@@ -420,18 +420,24 @@ function terminalGroups(st: RouteSetup, lat: Lattice, routable: string[], toRout
     const gs: number[][] = [];
     const fixed = fixedByNet.get(net);
     if (fixed) {
-      const nodes: number[] = [];
-      for (const s of fixed.segments) {
-        const li = layerIx.get(s.layer);
-        if (li === undefined) continue;
+      // Each connected piece of the fixed wiring is a group of its own (`fixedRoutePieces`).
+      const segs = fixed.segments.filter((s) => layerIx.has(s.layer));
+      const piece = fixedRoutePieces(segs, fixed.vias);
+      const byPiece = new Map<number, number[]>();
+      segs.forEach((s, i) => {
+        const li = layerIx.get(s.layer)!;
+        const list = byPiece.get(piece[i]) ?? byPiece.set(piece[i], []).get(piece[i])!;
         const x1 = Math.min(s.x1, s.x2), x2 = Math.max(s.x1, s.x2), y1 = Math.min(s.y1, s.y2), y2 = Math.max(s.y1, s.y2);
         for (let iy = lowerBound(ys, y1); iy < ny && ys[iy] <= y2; iy++)
           for (let ix = lowerBound(xs, x1); ix < nx && xs[ix] <= x2; ix++) {
             const n = li * plane + iy * nx + ix;
-            if (valid[n]) nodes.push(n);
+            if (valid[n]) list.push(n);
           }
+      });
+      for (const k of [...byPiece.keys()].sort((a, b) => a - b)) {
+        const nodes = byPiece.get(k)!;
+        if (nodes.length) gs.push([...new Set(nodes)].sort((a, b) => a - b));
       }
-      if (nodes.length) gs.push([...new Set(nodes)].sort((a, b) => a - b));
     }
     const pins: RoutedPin[] = [];
     for (const t of termsOf.get(net) ?? []) {

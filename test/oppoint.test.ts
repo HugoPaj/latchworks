@@ -234,6 +234,7 @@ test("every device of every PDK package says how its operating point is read", (
       if (dev.kind === "resistor") assert.deepEqual(keys, ["v", "i", "p", "r"], `${id}/${dev.id}`);
       if (dev.kind === "diode") for (const k of ["v", "i", "p"]) assert.ok(keys.includes(k), `${id}/${dev.id} reports ${k}`);
       if (dev.kind === "capacitor") assert.deepEqual(keys, ["v"], `${id}/${dev.id}`);
+      if (dev.kind === "inductor") assert.deepEqual(keys, ["v"], `${id}/${dev.id}`);
     }
   }
 });

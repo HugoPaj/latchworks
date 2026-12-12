@@ -130,6 +130,17 @@ export interface PexResult {
   loopBreaks?: LoopBreak[];
 }
 
+/**
+ * Where a device's terminals meet the wiring: the middle of each of its copies (`parts`), else
+ * the middle of its outline (a device merged from copies drawn apart has nothing at its middle).
+ * A transistor's gate is its poly, so its anchors land on the nearest wire of any layer; any other
+ * device is reached on metal (a resistor's head, a fixed cell's pin), the lowest inside it.
+ */
+export function deviceAnchors(d: Pick<ExtractedDevice, "kind" | "bbox" | "parts">): { x: number; y: number; metal?: true; box?: Box }[] {
+  const mos = d.kind === "nmos" || d.kind === "pmos";
+  return (d.parts?.length ? d.parts : [d.bbox]).map((b) => ({ x: (b.x1 + b.x2) / 2, y: (b.y1 + b.y2) / 2, ...(mos ? {} : { metal: true as const, box: b }) }));
+}
+
 const sanitize = (n: string) => (n === "0" ? "0" : n.replace(/[^A-Za-z0-9_]/g, "_"));
 
 /**
@@ -139,7 +150,7 @@ const sanitize = (n: string) => (n === "0" ? "0" : n.replace(/[^A-Za-z0-9_]/g, "
 export function effectiveNetResistance(
   pieces: MeshPiece[],
   cuts: MeshCut[],
-  anchors: { x: number; y: number; layer?: LayerName }[],
+  anchors: { x: number; y: number; layer?: LayerName; metal?: boolean; box?: Box }[],
   tech: ParasiticTech | undefined,
 ): number {
   if (!pieces.length && !cuts.length) return 0;
@@ -180,10 +191,26 @@ export function effectiveNetResistance(
     pickedAnchors = [...set];
   }
 
-  const nearestSuper = (pt: { x: number; y: number; layer?: LayerName }) => {
+  // A device terminal meets the net on metal (a contact on its head, gate or diffusion, or a
+  // fixed cell's pin): the lowest metal of the net inside the device, else the nearest metal.
+  const hasMetal = mesh.layer.some((l) => l !== "POLY" && l !== "DIFF");
+  const level = (l: LayerName) => ROUTING.indexOf(l);
+  const nearestSuper = (pt: { x: number; y: number; layer?: LayerName; metal?: boolean; box?: Box }) => {
+    if (pt.metal && pt.box && hasMetal) {
+      let pick = -1, pickLevel = Infinity, pickD = Infinity;
+      for (let i = 0; i < mesh.nodes; i++) {
+        const l = mesh.layer[i];
+        if (l === "POLY" || l === "DIFF" || mesh.x[i] < pt.box.x1 || mesh.x[i] > pt.box.x2 || mesh.y[i] < pt.box.y1 || mesh.y[i] > pt.box.y2) continue;
+        const lv = level(l), d = Math.hypot(mesh.x[i] - pt.x, mesh.y[i] - pt.y);
+        if (lv < pickLevel || (lv === pickLevel && d < pickD)) { pick = i; pickLevel = lv; pickD = d; }
+      }
+      if (pick >= 0) return find(pick);
+    }
     let bestLayer = -1, bestLayerD = Infinity;
     let best = 0, bestD = Infinity;
+    const metalOnly = pt.metal && hasMetal;
     for (let i = 0; i < mesh.nodes; i++) {
+      if (metalOnly && (mesh.layer[i] === "POLY" || mesh.layer[i] === "DIFF")) continue;
       const d = Math.hypot(mesh.x[i] - pt.x, mesh.y[i] - pt.y);
       if (pt.layer && mesh.layer[i] === pt.layer && d < bestLayerD) { bestLayerD = d; bestLayer = i; }
       if (d < bestD) { bestD = d; best = i; }
@@ -200,8 +227,15 @@ export function effectiveNetResistance(
     else byComp.set(c, [e]);
   }
 
+  // A piece of poly reached only through contacts that no terminal lands on is a device's own
+  // (a resistor's head, a gate's contacted end): its model carries that resistance, and no
+  // current runs along it between the net's terminals.
+  const anchoredComps = new Set(anchorSuper.map((n) => cfind(n)));
+  const deviceOwnPoly = (edges: typeof posEdges) => anchoredComps.size > 0 && edges.every((e) => mesh.layer[e.a] === "POLY" && mesh.layer[e.b] === "POLY");
+
   let totalR = 0;
-  for (const edges of byComp.values()) {
+  for (const [comp, edges] of byComp) {
+    if (!anchoredComps.has(comp) && deviceOwnPoly(edges)) continue;
     const nodes = [...new Set(edges.flatMap((e) => [find(e.a), find(e.b)]))];
     if (nodes.length < 2) continue;
     const idxOf = new Map(nodes.map((n, i) => [n, i]));
@@ -306,7 +340,7 @@ function layerTech(tech: ParasiticTech | undefined, layer: LayerName) {
 const WIRES: LayerName[] = ROUTING;
 const ovl = (a: Box, b: Box) => Math.max(0, Math.min(a.x2, b.x2) - Math.max(a.x1, b.x1)) * Math.max(0, Math.min(a.y2, b.y2) - Math.max(a.y1, b.y1));
 
-const ROLE_KEYS: PinRole[] = ["drain", "gate", "source", "bulk", "plus", "minus", "anode", "cathode", "collector", "base", "emitter", "substrate"];
+const ROLE_KEYS: PinRole[] = ["drain", "gate", "source", "bulk", "plus", "minus", "anode", "cathode", "collector", "base", "emitter", "substrate", "centretap"];
 
 /**
  * Extracts a post-layout netlist from the layout geometry: the devices (with their drawn
@@ -384,7 +418,7 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
       continue;
     }
     const anchors = [
-      ...(termsOn.get(net) ?? []).map((t) => ({ x: (t.dev.bbox.x1 + t.dev.bbox.x2) / 2, y: (t.dev.bbox.y1 + t.dev.bbox.y2) / 2 })),
+      ...(termsOn.get(net) ?? []).flatMap((t) => deviceAnchors(t.dev)),
       ...(pinsByNetLc.get(lc(net)) ?? []),
       ...(labelsByNetLc.get(lc(net)) ?? []),
     ];
@@ -689,6 +723,9 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
       if ("w" in dev.params) params.w = round(d.w);
       if ("l" in dev.params) params.l = round(d.l);
       if ("m" in dev.params) params.m = d.m;
+    } else if (d.kind === "inductor") {
+      // The coil as drawn: its width, space, inner diameter and turns measured under its marker (the model is of that coil).
+      for (const k of ["w", "s", "d", "nr"]) if (d.params?.[k] !== undefined && k in dev.params) params[k] = d.params[k];
     } else if ("m" in dev.params) params.m = d.m;
     const conn: Record<string, string> = {};
     for (const pin of dev.pins) {
@@ -938,11 +975,17 @@ export async function rankParasiticNets(opts: {
   concurrency?: number;
   cancelled?: () => boolean;
   onProgress?: (done: number, total: number) => void;
+  /** Which way each measurement is better (`specDirections`): a change the better way does not rank a net. */
+  higherIsBetter?: Record<string, boolean>;
 }): Promise<{ pre: Record<string, number>; rows: NetImpactRow[] }> {
   const clean = (m: Record<string, number | null>) => Object.fromEntries(Object.entries(m).filter(([, v]) => typeof v === "number" && Number.isFinite(v))) as Record<string, number>;
   const per = netParasitics(opts.pex);
-  // Largest capacitance first; nets with only resistance (ground) after them.
-  const candidates = [...per.values()].sort((a, b) => b.c + b.cc - (a.c + a.cc) || b.r - a.r).slice(0, opts.limit ?? 6);
+  // The nets with the most capacitance, and those with the most resistance: a few ohms in an
+  // emitter or source (degeneration) or a supply move specs as much as femtofarads elsewhere.
+  const limit = opts.limit ?? 6;
+  const byC = [...per.values()].sort((a, b) => b.c + b.cc - (a.c + a.cc) || b.r - a.r).slice(0, limit);
+  const byR = [...per.values()].sort((a, b) => b.r - a.r).slice(0, Math.ceil(limit / 2));
+  const candidates = [...byC, ...byR.filter((n) => !byC.includes(n))];
   const total = candidates.length + 1;
   const pre = clean(await opts.measure(opts.circuit));
   opts.onProgress?.(1, total);
@@ -961,6 +1004,8 @@ export async function rankParasiticNets(opts: {
       for (const [name, v] of Object.entries(values)) {
         const p = pre[name];
         if (p === undefined) continue;
+        const up = opts.higherIsBetter?.[name];
+        if (up !== undefined && (up ? v >= p : v <= p)) continue;
         const d = Math.abs(v - p) / Math.max(Math.abs(p), 1e-30);
         if (d > worstPct) {
           worstPct = d;
@@ -1097,6 +1142,26 @@ export interface PrePostComparison {
 const HIGHER_BETTER = /gain|bandwidth|\bbw\b|gbw|ugf|unity|phase.?margin|\bpm\b|swing|fmax|freq|slew|psrr|cmrr|snr|enob|margin/i;
 
 type Metrics = Record<string, number | { value: number; unit?: string; higherIsBetter?: boolean }>;
+
+const HIGHER_KINDS = new Set(["gain", "gain_at", "bandwidth", "ugf", "pm", "gm", "sp_k", "hb_fund", "hb_power", "hb_oip3", "hb_iip3", "hb_iip3_v", "hb_conv", "snr", "sndr", "sfdr", "enob", "slew"]);
+const LOWER_KINDS = new Set(["sp_nf", "sp_nfmin", "sp_nf50", "sp_rn", "noise", "noise_at", "thd", "hb_thd", "hb_imd3", "power", "current", "delay", "rise", "fall", "settle", "overshoot", "peaking"]);
+
+/**
+ * Which way each spec is better, by name, for `comparePrePost`: a spec with only a lower limit
+ * is better higher, one with only an upper limit better lower; otherwise its kind decides (gain,
+ * S21, K and IIP3 up; noise figure, distortion, power and delay down). Specs neither tells are left out.
+ */
+export function specDirections(specs: readonly { name: string; kind: string; min?: number; max?: number }[] | undefined): Record<string, boolean> {
+  const out: Record<string, boolean> = {};
+  for (const s of specs ?? []) {
+    const hasMin = s.min !== undefined && s.min !== null;
+    const hasMax = s.max !== undefined && s.max !== null;
+    if (hasMin !== hasMax) out[s.name] = hasMin;
+    else if (HIGHER_KINDS.has(s.kind)) out[s.name] = true;
+    else if (LOWER_KINDS.has(s.kind)) out[s.name] = false;
+  }
+  return out;
+}
 
 /** Exact deltas and % degradation between pre-layout and post-layout measurements. */
 export function comparePrePost(pre: Metrics, post: Metrics, opts: { higherIsBetter?: Record<string, boolean> } = {}): PrePostComparison {

@@ -337,7 +337,7 @@ const rectViewCache = new WeakMap<LayoutCell, LayoutCell>();
 
 /**
  * The layout with every polygon shape (`points`) replaced by the rectangles inscribed in it
- * (`polygonSlabs`, slabs as tall as the layer's minimum width), ids `<id>~<k>`. DRC, extraction
+ * (`polygonSlabs`, slabs half as tall as the layer's minimum width), ids `<id>~<k>`. DRC, extraction
  * and parasitic extraction run on this view; a layout without polygons is returned as it is.
  */
 export function rectilinearView(layout: LayoutCell): LayoutCell {
@@ -352,7 +352,9 @@ export function rectilinearView(layout: LayoutCell): LayoutCell {
       continue;
     }
     const { points, ...rest } = s;
-    const step = Math.max(2 * layout.lambda, Math.ceil((layout.rules.minWidth[s.layer] ?? 3 * layout.lambda) / g) * g);
+    // Half the layer's least width: the slabs of a 45° wire that narrow still overlap their
+    // neighbours (a slab is w·√2 − step across), so the wire stays one piece of metal.
+    const step = Math.max(g, Math.floor((layout.rules.minWidth[s.layer] ?? 3 * layout.lambda) / (2 * g)) * g);
     polygonSlabs(points, step, g).forEach((b, k) => shapes.push({ ...rest, ...b, id: `${s.id}~${k}` }));
   }
   const out = { ...layout, shapes };

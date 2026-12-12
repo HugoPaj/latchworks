@@ -413,10 +413,25 @@ export function emitStructuralVerilog(netlist: StaNetlist): string {
     d.range = [Math.max(d.range![0], idx), Math.min(d.range![1], idx)];
     bitRef.set(p.name, `${vlogId(base)}[${idx}]`);
   }
+  // Internal bits of an RTL vector (a register `mask[0]`, `mask[1]`, …) as one vector wire too:
+  // `equiv_make` pairs state by name, so a register written as scalars `\mask[0]` would never
+  // meet the RTL's `mask` and the induction could not prove anything that depends on it.
+  const wires = new Map<string, [number, number]>();
+  const taken = new Set([...nets, ...decls.map((d) => d.name)]);
+  for (const n of nets) {
+    if (portNames.has(n) || bitRef.has(n)) continue;
+    const m = /^([A-Za-z_][A-Za-z0-9_$]*)\[(\d+)\]$/.exec(n);
+    if (!m || taken.has(m[1])) continue;
+    const idx = Number(m[2]);
+    const r = wires.get(m[1]);
+    wires.set(m[1], r ? [Math.max(r[0], idx), Math.min(r[1], idx)] : [idx, idx]);
+    bitRef.set(n, `${m[1]}[${idx}]`);
+  }
   const ref = (n: string) => bitRef.get(n) ?? vlogId(n);
   const o: string[] = [`module ${vlogId(netlist.name)} (${decls.map((d) => vlogId(d.name)).join(", ")});`];
   for (const d of decls) o.push(`  ${d.direction}${d.range ? ` [${d.range[0]}:${d.range[1]}]` : ""} ${vlogId(d.name)};`);
-  for (const n of [...nets].sort(cmp)) if (!portNames.has(n)) o.push(`  wire ${vlogId(n)};`);
+  for (const [w, [hi, lo]] of [...wires].sort((a, b) => cmp(a[0], b[0]))) o.push(`  wire [${hi}:${lo}] ${w};`);
+  for (const n of [...nets].sort(cmp)) if (!portNames.has(n) && !bitRef.has(n)) o.push(`  wire ${vlogId(n)};`);
   for (const p of ports) if (p.net && p.net !== p.name) o.push(p.direction === "output" ? `  assign ${ref(p.name)} = ${ref(p.net)};` : `  assign ${ref(p.net)} = ${ref(p.name)};`);
   for (const i of [...netlist.instances].sort((a, b) => cmp(a.name, b.name)))
     o.push(`  ${vlogId(i.cell)} ${vlogId(i.name)} (${Object.keys(i.pins).sort(cmp).map((p) => `.${p}(${ref(i.pins[p])})`).join(", ")});`);

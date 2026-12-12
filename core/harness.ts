@@ -7,7 +7,7 @@
 
 import { refBoxOf } from "./layout-spatial.ts";
 import type { Circuit } from "./netlist.ts";
-import { LAYER, deriveRules, isLayer, newShapeId, type Box, type HarnessPlacement, type LayerName, type LayoutCell, type LayoutLabel, type LayoutPin, type LayoutRect, type LayoutRef } from "./layout-types.ts";
+import { deriveRules, layerLabel, isLayer, newShapeId, type Box, type HarnessPlacement, type LayerName, type LayoutCell, type LayoutLabel, type LayoutPin, type LayoutRect, type LayoutRef } from "./layout-types.ts";
 import { pushViaStack } from "./layout-via-stack.ts";
 import type { Pdk, PdkHarness } from "./pdk.ts";
 import { PAD_SIDE_NAMES, um, type PadSide } from "./pad-ring-package.ts";
@@ -333,8 +333,8 @@ export function placeInHarness(core: LayoutCell, pdk: Pdk, opts: HarnessOptions)
     const side = sides.find((s) => s !== opposite[k.side]);
     if (!side) {
       throw new Error(sides.length
-        ? `${k.what} is on the ${PAD_SIDE_NAMES[k.side]} edge, and the core's ${net} pin can only be reached from the ${PAD_SIDE_NAMES[sides[0]]} side. Wire ${net} to a pin on another edge, or move the core's pin, then place it again.`
-        : `The core's ${net} pin cannot be reached from outside the core: every straight way out on its ${LAYER[k.core.layer].label} crosses other nets. Move the pin to the core's edge, then place it again.`);
+        ? `${k.what} is on the ${PAD_SIDE_NAMES[k.side]} edge, and the core's ${net} pin can only be reached from the ${PAD_SIDE_NAMES[sides[0]]} side. Wire ${net} to a pin on another edge, or ${pinEdgeFix(net, k.side)}, then place it again.`
+        : `The core's ${net} pin cannot be reached from outside the core: every straight way out on its ${layerLabel(k.core.layer, pdk)} crosses other nets. Move the pin to the core's edge: ${pinEdgeFix(net, k.side)}, then place it again.`);
     }
     k.band = side;
   }
@@ -365,7 +365,7 @@ export function placeInHarness(core: LayoutCell, pdk: Pdk, opts: HarnessOptions)
       const cps = core.pins.filter((q) => q.net === net);
       const cp = cps.find((q) => (approaches.get(net) ?? []).length) ?? cps[0];
       const band = (approaches.get(net) ?? [])[0];
-      if (!band) throw new Error(`The core's ${net} pin cannot be reached from outside the core to join the ${name} stripe: every straight way out crosses other nets. Move the pin to the core's edge, then place it again.`);
+      if (!band) throw new Error(`The core's ${net} pin cannot be reached from outside the core to join the ${name} stripe: every straight way out crosses other nets. Move the pin to the core's edge (${pinEdgeFix(net, "N")}), then place it again.`);
       const side: PadSide = band === "N" ? "N" : "S";
       const x1 = xs[i], x2 = x1 + st.width;
       const foot = side === "S" ? { x1, x2, y1: die.y1, y2: die.y1 + 1 } : { x1, x2, y1: die.y2 - 1, y2: die.y2 };
@@ -456,7 +456,7 @@ export function placeInHarness(core: LayoutCell, pdk: Pdk, opts: HarnessOptions)
   if (tied.length) notes.push(`${tied.length} unwired pin${tied.length === 1 ? " is" : "s are"} tied to ${tieNet} as the shuttle asks (${h.tie!.pins.join(", ")}...; ${h.tie!.source}).`);
   if (unwired.length) notes.push(`${unwired.length} pin${unwired.length === 1 ? " is" : "s are"} drawn but not wired (${unwired.slice(0, 8).join(", ")}${unwired.length > 8 ? ", ..." : ""}); the shuttle leaves them unconnected.`);
   if (stripeRecs.length) {
-    notes.push(`${stripeRecs.map((r) => `${r.net}: a ${um(r.box.x2 - r.box.x1)} stripe on ${LAYER[r.layer].label} at x = ${um(r.box.x1)}–${um(r.box.x2)}, y = ${um(r.box.y1)}–${um(r.box.y2)}, wired to the core's ${power[r.net]} pin`).join("; ")} (${st!.source}).`);
+    notes.push(`${stripeRecs.map((r) => `${r.net}: a ${um(r.box.x2 - r.box.x1)} stripe on ${layerLabel(r.layer, pdk)} at x = ${um(r.box.x1)}–${um(r.box.x2)}, y = ${um(r.box.y1)}–${um(r.box.y2)}, wired to the core's ${power[r.net]} pin`).join("; ")} (${st!.source}).`);
   } else if (h.power.length) {
     const loose = powerOut.filter(([n]) => !framedNames.has(n));
     const onFrame = h.power.filter((p) => pinDecl.has(p.net)).map((p) => p.net);
@@ -495,6 +495,22 @@ export function harnessCore(layout: LayoutCell): LayoutCell {
   const def = ref ? layout.library?.[ref.cell] : undefined;
   if (!def) throw new Error(`${layout.name} has lost its core placement. Place the core's layout in the harness again.`);
   return def;
+}
+
+/** How to bring a core pin to an edge: the generator's pin edges, named for each way in. */
+function pinEdgeFix(net: string, side: string): string {
+  return `regenerate the core with ${net} on its ${side} edge (pinEdges {"${net}": "${side}"} in generate_and_verify_layout)`;
+}
+
+/**
+ * The name the harnessed top cell gives the circuit's ground (the harness supply it is brought
+ * out as, such as VGND); the circuit's own ground name without a harness or when none maps it.
+ */
+export function harnessGroundName(circuit: Circuit, layout: LayoutCell): string {
+  const hp = layout.harness;
+  if (!hp) return circuit.ground;
+  const hit = Object.entries(hp.power).find(([, net]) => net === circuit.ground) ?? Object.entries(hp.power).find(([, net]) => net === "0");
+  return hit ? hit[0] : circuit.ground;
 }
 
 /**

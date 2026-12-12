@@ -3,6 +3,11 @@
 // layout and undo state. Import from model/layout-store.ts, never from this file.
 
 import { addSupplyPins, type LayoutCell, supplyNets } from "../../../../core/layout.ts";
+import { placedMacroFileProblem, placedMacroPrechecks, placedMacros, type PlacedMacroLocal } from "../../../../core/layout-macro.ts";
+import type { MacroPrecheck } from "../../../../core/digital-macro.ts";
+import { macroSignoffChecks } from "../../../../core/macro-signoff.ts";
+import type { Pdk } from "../../../../core/pdk.ts";
+import { base64Bytes } from "../macros.ts";
 import { backend } from "../../bridge.ts";
 import { foundryFileMismatch, missingFoundryFiles, pinnedTechFileSha256, provideFoundryGds } from "../../../../core/foundry-cells.ts";
 import { derived, pdkOf, useApp } from "../../store.ts";
@@ -68,13 +73,20 @@ export function syncLayoutsFromProject(project: Project) {
 
 /**
  * Fetches the foundry GDS files (bipolars, pads) a layout places from the installed PDK, so
- * export, sign-off and tapeout can write the foundry's own structures.
+ * export, sign-off and tapeout can write the foundry's own structures; and, when it places
+ * hardened macros, each one's GDS and CDL from the project's `macros/<cell>/` (`loadPlacedMacros`)
+ * with the package's standard-cell netlist the decks compare their cells against.
  */
 export async function loadFoundryCells(layout: LayoutCell, pdkId = layout.pdk, extra: string[] = []): Promise<void> {
+  const pdk = derived()?.env.pdk;
+  if (placedMacros(layout).length) {
+    await loadPlacedMacros(layout, pdkId);
+    const cdl = pdk?.id === pdkId ? pdk.layout?.stdCells?.cdl : undefined;
+    if (cdl) extra = [...extra, cdl];
+  }
   const missing = missingFoundryFiles(pdkId, layout, extra);
   if (!missing.length) return;
   const api = await backend();
-  const pdk = derived()?.env.pdk;
   for (const f of missing) {
     const bytes = await api.readPdkCellFile(pdkId, f);
     // The backend unpacks a compressed copy; check what arrived against the package's pin.
@@ -85,6 +97,59 @@ export async function loadFoundryCells(layout: LayoutCell, pdkId = layout.pdk, e
     }
     provideFoundryGds(pdkId, f, bytes);
   }
+}
+
+/**
+ * Reads each hardened macro the layout places from the project folder's `macros/<cell>/` (its GDS
+ * and powered CDL) and hands them to export and the decks, as the CLI's `provideMacroFiles` does.
+ * Always read again, since a macro may have been hardened again since. Throws, saying what to do,
+ * when the project is not in a folder, a macro is missing, its files fail their hash, or they are
+ * of other files than the placement was made from (`placedMacroFileProblem`).
+ */
+export async function loadPlacedMacros(layout: LayoutCell, pdkId = layout.pdk): Promise<string[]> {
+  const placed = placedMacros(layout);
+  if (!placed.length) return [];
+  const dir = useApp.getState().dir;
+  if (!dir) throw new Error(`Save the project to a folder first: ${placed[0].cell}'s files live in macros/.`);
+  const api = await backend();
+  const local = new Map((await api.listMacros(dir)).map((m) => [m.cellName, m]));
+  const out: string[] = [];
+  for (const f of placed) {
+    const info = local.get(f.cell);
+    const problem = placedMacroFileProblem(f, info?.localContentHash ? { contentHash: info.localContentHash, hashOk: info.hashOk } : null);
+    if (problem) throw new Error(problem);
+    const views = await api.readMacro(dir, f.cell, { includeGds: true });
+    if (!views?.gdsBase64 || views.views.cdl == null) throw new Error(`macros/${f.cell}/ has no GDS or CDL. Harden or import it again.`);
+    provideFoundryGds(pdkId, f.file, base64Bytes(views.gdsBase64));
+    provideFoundryGds(pdkId, f.macro!.cdl, new TextEncoder().encode(views.views.cdl));
+    out.push(f.cell);
+  }
+  return out;
+}
+
+/**
+ * The tapeout precheck's checks of the hardened macros a layout places (`placedMacroPrechecks`),
+ * from the project folder's copies: each one's files, its hash against the placement, its own
+ * sign-off record (`signoff.json`) on the package's DRC and LVS decks, and its ground. Empty when
+ * the layout places none; without a folder every macro is reported missing.
+ */
+export async function placedMacroPrechecksOf(layout: LayoutCell, pdk: Pdk, parentGround?: string): Promise<MacroPrecheck[]> {
+  const placed = placedMacros(layout);
+  if (!placed.length) return [];
+  const dir = useApp.getState().dir;
+  const list = dir ? await (await backend()).listMacros(dir) : [];
+  const local: Record<string, PlacedMacroLocal | null> = {};
+  for (const f of placed) {
+    const m = list.find((x) => x.cellName === f.cell);
+    local[f.cell] = m?.manifest && m.localContentHash ? { contentHash: m.localContentHash, hashOk: m.hashOk, signoff: m.signoff ?? null, ...(m.manifest.isolatedGround ? { isolatedGround: m.manifest.isolatedGround } : {}) } : null;
+  }
+  let decks: string[] = [];
+  try {
+    decks = macroSignoffChecks(pdk);
+  } catch {
+    decks = [];
+  }
+  return placedMacroPrechecks(layout, local, { decks, ...(parentGround ? { parentGround } : {}) });
 }
 
 /** The layout of the cell open in the schematic editor. */

@@ -73,6 +73,8 @@
 /* A panel's own element, moved between groups as a whole so its state survives the move. */
 .dock-host { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative; }
 .dock-host > * { flex: 1 1 auto; min-width: 0; min-height: 0; }
+/* A results dock (`.bottom`, `flex: none` outside the dock) fills its group, so its pane scrolls and its footer stays pinned. */
+.dock-host > .bottom { flex: 1 1 0%; }
 /* The group is the card: panels drawn as cards of their own lose their frame and fixed width. */
 .dock-leaf-body > .dock-host > .card, .dock-leaf-body > .dock-host > .si-main, .dock-leaf-body > .dock-host > .si-console {
   border: 0; box-shadow: none; border-radius: 0; background: transparent; width: auto !important; height: auto !important; padding: 0;

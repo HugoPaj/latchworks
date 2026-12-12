@@ -40,6 +40,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn xspice_digital_models_need_the_digital_code_models() {
+        let deck = ".subckt sar5 clk q VPWR VGND\n.model m_inv d_inverter(rise_delay=1e-10)\n.model m_in adc_bridge (in_low=0.3)\n.ends\n";
+        assert_eq!(xspice_code_models(deck), vec!["digital.cm"]);
+        assert_eq!(xspice_code_models(".MODEL M_DAC DAC_BRIDGE(out_high=1)"), vec!["digital.cm"]);
+        // Transistor models, a model named d_something of another type, and comments need none.
+        assert!(xspice_code_models(".model nch nmos (level=1)\n.model d_fast d (is=1e-14)\n* .model x d_and(\n").is_empty());
+    }
+
+    #[test]
     fn foundry_cell_files_stay_in_the_cells_folder() {
         let dir = std::env::temp_dir().join(format!("latchworks-cells-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);

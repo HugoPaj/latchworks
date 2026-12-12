@@ -7,6 +7,7 @@
 
 import { expandBusExpr, parseIteratedName, sliceBusForInstance, spiceNetName } from "../bus.ts";
 import { evalExpr } from "../expr.ts";
+import { snapToParamStep } from "../device-offer.ts";
 import { trnoiseFromDensity } from "../pole-zero.ts";
 import type {
   BlockInstance,
@@ -44,6 +45,51 @@ export function cellDesignVars(
     ...(overrides ?? {}),
   };
   return resolveDesignVars(merged, evalExpr);
+}
+
+/**
+ * Where a design variable is read in `cell` and the cells it places: device parameter and value
+ * expressions, block parameters, other variables' expressions, source fields and the analysis
+ * and spec settings ("M1.w", "var lp", "sim"). Empty when nothing reads it, so tuning it would
+ * change nothing.
+ */
+export function designVarReferences(cell: Cell, env: Env, name: string): string[] {
+  const re = new RegExp(`(^|[^A-Za-z0-9_.])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^A-Za-z0-9_]|$)`, "i");
+  const hits: string[] = [];
+  let cells: Cell[];
+  try {
+    cells = [cell, ...usedCells(cell, env)];
+  } catch {
+    cells = [cell];
+  }
+  const vars = { ...(env.project.params ?? {}), ...Object.assign({}, ...cells.map((c) => c.params ?? {})) } as Record<string, string>;
+  for (const [k, v] of Object.entries(vars)) if (k.toLowerCase() !== name.toLowerCase() && re.test(String(v))) hits.push(`var ${k}`);
+  const skip = new Set(["id", "name", "kind", "device", "net", "label", "text", "file", "supply", "dir", "x", "y", "rot", "mirror"]);
+  const scan = (o: unknown, where: string, key = ""): boolean => {
+    if (typeof o === "string") return !skip.has(key) && re.test(o);
+    if (Array.isArray(o)) return o.some((x) => scan(x, where, key));
+    if (o && typeof o === "object") return Object.entries(o).some(([k, v]) => scan(v, where, k));
+    return false;
+  };
+  for (const c of cells) {
+    for (const p of c.parts) {
+      for (const [k, e] of Object.entries(p.paramExprs ?? {})) if (re.test(e)) hits.push(`${p.name}.${k}`);
+      if (p.valueExpr && re.test(p.valueExpr)) hits.push(`${p.name}.value`);
+      if (p.dcExpr && re.test(p.dcExpr)) hits.push(`${p.name}.dc`);
+      for (const [k, e] of Object.entries(p.blockParams ?? {})) if (re.test(String(e))) hits.push(`${p.name}.${k}`);
+      const { paramExprs: _a, valueExpr: _b, blockParams: _c, params: _d, dcExpr: _e, ...rest } = p as Part & Record<string, unknown>;
+      if (scan(rest, p.name)) hits.push(p.name);
+    }
+    if (c === cell && (scan(c.sim, "sim") || scan(c.specs, "specs"))) hits.push(scan(c.sim, "sim") ? "sim" : "specs");
+  }
+  return [...new Set(hits)];
+}
+
+/** The cell's own voltage source between `net` and ground, if it has one (its instance id). */
+function ownSupplySource(instances: readonly Circuit["instances"][number][], net: string): string | undefined {
+  const n = net.toLowerCase();
+  const hit = instances.find((i) => "source" in i && i.source === "voltage" && !i.id.startsWith("supply_") && ((i.conn.p?.toLowerCase() === n && i.conn.n === "0") || (i.conn.n?.toLowerCase() === n && i.conn.p === "0")));
+  return hit?.id;
 }
 
 /** Cells used (directly or indirectly) by `cell`, deepest first. Throws on a loop. */
@@ -89,9 +135,20 @@ interface BuildCtx {
 
 /** Resolves a part's device params by applying paramExprs over the active design variable table. */
 function resolveDeviceParams(part: Part, vars: Record<string, number>, env: Env): Record<string, number> | undefined {
-  const exprs = part.paramExprs;
-  if (!exprs || Object.keys(exprs).length === 0) return part.params;
   const dev = env.pdk.devices.find((d) => d.id === part.device);
+  // Sizes go to the simulator on the package's step (the manufacturing grid the layout is drawn
+  // on), so the netlist, the tapeout netlist and the drawn layout agree.
+  const onStep = (o: Record<string, number> | undefined) => {
+    if (!o || !dev) return o;
+    let out: Record<string, number> | undefined;
+    for (const [k, v] of Object.entries(o)) {
+      const s = snapToParamStep(dev.params[k], v);
+      if (s !== v) (out ??= { ...o })[k] = s;
+    }
+    return out ?? o;
+  };
+  const exprs = part.paramExprs;
+  if (!exprs || Object.keys(exprs).length === 0) return onStep(part.params);
   const out: Record<string, number> = { ...(part.params ?? {}) };
   for (const [k, expr] of Object.entries(exprs)) {
     const trimmed = expr.trim();
@@ -111,7 +168,7 @@ function resolveDeviceParams(part: Part, vars: Record<string, number>, env: Env)
       void def;
     }
   }
-  return out;
+  return onStep(out);
 }
 
 /** Registers global supplies used inside a cell, skipping supplies overridden by explicit power pins or localSupply. */
@@ -246,11 +303,20 @@ function buildInstances(
       }
     } else if (isSource(part.kind) && withSources) {
       const w = part.wave ?? { type: "dc", v: 0 };
+      // A DC level written as a design-variable expression ("vcm"): evaluated like a passive's value.
+      let dcLevel: Value | undefined;
+      if (w.type === "dc" && part.dcExpr?.trim()) {
+        try {
+          dcLevel = evalParamExpr(part.dcExpr, vars, evalExpr);
+        } catch (e) {
+          throw new Error(`${part.name} DC expression "${part.dcExpr}": ${(e as Error).message}`);
+        }
+      }
       const pNets = sliceBusForInstance(rawNetOf(part.id, "p"), iter.count, 1, `${part.name}.p`).map(spiceNetName);
       const nNets = sliceBusForInstance(rawNetOf(part.id, "n"), iter.count, 1, `${part.name}.n`).map(spiceNetName);
       for (let k = 0; k < iter.count; k++) {
         const inst: SourceInstance = { id: instId(k), source: part.kind === "isource" ? "current" : "voltage", conn: { p: pNets[k], n: nNets[k] } };
-        if (w.type === "dc") inst.dc = value(w.v);
+        if (w.type === "dc") inst.dc = dcLevel ?? value(w.v);
         else if (w.type === "pulse") inst.pulse = { v1: value(w.v1), v2: value(w.v2), delay: w.delay, rise: w.rise, fall: w.fall, width: w.width, period: w.period };
         else if (w.type === "sine") inst.sine = { offset: value(w.offset), amplitude: w.amplitude, freq: w.freq, delay: w.delay, damping: w.damping, phase: w.phase };
         else inst.pwl = w.points;
@@ -472,8 +538,11 @@ export function toCircuit(cell: Cell, env: Env): { circuit: Circuit; conn: Conne
   collectCellSupplies(cell, env, ctx.supplies);
   const top = buildInstances(cell, conn, topVars, true, ctx, [cell.id]);
 
-  // Every global supply used at any depth gets one automatic DC source.
+  // Every global supply used at any depth gets one automatic DC source, unless the cell already
+  // drives that net from ground with its own voltage source (two would be a loop ngspice cannot
+  // solve; the checks say which one is used).
   for (const key of ctx.supplies) {
+    if (ownSupplySource(top, supplyNetName(key, env.pdk))) continue;
     top.push({ id: `supply_${key}`, source: "voltage", conn: { p: supplyNetName(key, env.pdk), n: "0" }, dc: { supply: key } });
   }
 

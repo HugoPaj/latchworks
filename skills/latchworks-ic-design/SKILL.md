@@ -40,8 +40,8 @@ Make risky changes in an experiment (below), not on the live design.
    `op`, `dc`, `ac`, `noise`, `stb`, `sp`, `sweep`, `mc`) plus `hb` (harmonic balance on
    Xyce), `pz` (pole-zero on ngspice), and `tranNoise` (transient noise on a DC source in
    ngspice). `mc.mode` picks what Monte Carlo varies: `both` (process and mismatch),
-   `mismatch` (matching, at the selected corner) or `process`; `get_pdk` lists the modes a
-   PDK offers. Check the OP table. Every amplifying device should be `sat`, and nothing
+   `mismatch` (matching, at the selected corner) or `process`; `list_pdks` lists the modes a
+   PDK offers (`monteCarloModes`). Check the OP table. Every amplifying device should be `sat`, and nothing
    should sit in `triode` or `off` by accident. Pass `testbench` to `run_sim` when a cell
    defines multiple testbenches. Ask for `signals` to get numbers back, and use custom
    `measures` (`"tran: tr = rise(out, 0.1, 0.9)"`) for one-off questions.
@@ -86,6 +86,23 @@ Make risky changes in an experiment (below), not on the live design.
    area, enclosure, notch, spacing and tap-distance findings deterministically and lists what
    it could not fix; feed foundry deck findings to it with `foundry`. Use `save: true` to
    keep the result in the project (`generate_and_verify_layout` regenerates from scratch).
+   **RF passives and EM.** Draw a spiral, transformer, line or MOM capacitor with `rf_layout`
+   (a new cell of its own; `save: true`), extract it with `em_extract` (`solver: "fasthenry"`
+   when installed, else `"rlc"`), and put it back into the circuit with `insertInto` and
+   `connections`. Keep `model: "physical"` for anything whose noise matters (an LNA's input
+   match): the S-parameter block is noiseless, and the checks say so. Route low-resistance RF
+   nets wide (a `minWidthNm` net rule) before trusting post-layout gain.
+   **Capacitor DACs.** Give a binary-weighted MIM array one `common-centroid-2d` matched group
+   (same device and unit size, each bit's weight as its `m`, top plates on one net): it is drawn
+   as a 2D common-centroid array. A note saying it fell back to one row names what to change.
+   **Digital macros in an analog chip.** Harden the logic with `harden_digital_block`
+   (`save: true`, `xspice: true`, `signoff: true`); the cell of the same name then simulates
+   through its XSPICE view, and the macro is signed off alone. Place it as a block (the cell's own
+   devices may sit beside it: they are laid out as a block of their own) and run
+   `generate_and_verify_layout` with `useSavedBlocks`: the macro goes in as an opaque cell, its
+   pins brought out and routed, and `signoff: true` compares its inside against its CDL. By hand,
+   `patch_layout`'s `place_cell` takes the macro's name; its access wiring moves with it. The
+   tapeout precheck fails a macro that is not signed off for its current files.
 10. **`export_design` and `build_tapeout_bundle`.** Use `export_design` to export a single
     format (`spice`, `xschem`, `cace`, `gds`, `oasis`, `lef`, or `lib`; outputs must stay
     inside the project or `--out` root). Use `build_tapeout_bundle` to write a ZIP with
@@ -96,6 +113,8 @@ Make risky changes in an experiment (below), not on the live design.
 
 - Use `experiment {action:"fork", name:"opt"}` and then pass `experiment:"opt"` to any
   tool. The live design stays as it was.
+- Experiments are kept in the project folder (`.latchworks/experiments/`), so a later
+  session can still compare and promote them.
 - Use `experiment {action:"compare"}` to see the parameter diff and the metric deltas,
   with a verdict.
 - Use `promote` only when the comparison says it is better and the human agrees, and
@@ -111,6 +130,8 @@ Make risky changes in an experiment (below), not on the live design.
 [
   {"op":"add_device","name":"M1","device":"nmos","params":{"w":2,"l":0.5},"connections":{"d":"x","g":"inp","s":"tail"}},
   {"op":"add_part","kind":"res","name":"R1","props":{"value":"10k"},"connections":{"p":"out","n":"x"}},
+  {"op":"add_device","name":"R2","device":"resistor","value":"2k","connections":{"p":"x","n":"0"}},
+  {"op":"realize","name":"R1"},
   {"op":"add_part","kind":"vsource","name":"VB","props":{"dc":0.9},"connections":{"p":"vb","n":"0"}},
   {"op":"add_part","kind":"pin","name":"out","props":{"dir":"out"}},
   {"op":"set_params","name":"M1","params":{"w":"4","nf":2}},
@@ -118,7 +139,10 @@ Make risky changes in an experiment (below), not on the live design.
   {"op":"connect","net":"x","pins":["M2.g","M3.g"]},
   {"op":"rename_net","from":"x","to":"n1"},
   {"op":"remove_part","name":"R1"},
-  {"op":"insert_template","templateId":"miller_opamp","mode":"new_cell","cellName":"ota"}
+  {"op":"insert_template","templateId":"miller_opamp","mode":"new_cell","cellName":"ota"},
+  {"op":"set_params","name":"vref","params":{"dir":"power"}},
+  {"op":"set_view","kind":"spice","code":".subckt cmp inp inn out vdd 0 ...\n.ends cmp"},
+  {"op":"set_view","macro":true}
 ]
 ```
 
@@ -129,6 +153,14 @@ Make risky changes in an experiment (below), not on the live design.
 - Ground is `0` (also `gnd`, `vss`). Use `vdd` for the default supply. An unconnected bulk
   is tied to its rail automatically, with a warning.
 - Quantities accept SI suffixes: `10k`, `2.2u`, `1meg`, `20f`. W and L are in µm.
+- For a package resistor or capacitor of a given value, do not work out W and L: use
+  `add_device` with `value` (`"device":"resistor"`/`"capacitor"` picks the package's fit, or
+  name one), or `realize` an ideal `res`/`cap` once the design works. The result's `sized`
+  gives the params and the achieved value; `get_pdk_devices` shows each one's `density`.
+- `set_view` adds a view to the patched cell (a SPICE, extracted or Verilog text, or with
+  `macro` a hardened macro's XSPICE model); a cell with no schematic netlists its view.
+  `remove_view` drops one. A pin's direction is `set_params` with `dir`.
+- Measures read SI suffixes too: `at(v(out), 5n)`.
 
 ## PDK quick reference
 

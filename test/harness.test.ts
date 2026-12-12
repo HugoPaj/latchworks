@@ -17,10 +17,11 @@ import { checkHarnessWiring } from "../core/chip-ring.ts";
 import { harnessCircuit, harnessCore, harnessesOf, harnessFrameProblems, harnessNote, parseDefPins, placeInHarness, suggestHarnessConnections } from "../core/harness.ts";
 import { harnessSubmissionProblems } from "../core/harness-submission.ts";
 import { chipFinishing } from "../core/pad-ring.ts";
-import { runTapeoutPrecheck } from "../core/digital-flow.ts";
+import { runTapeoutPrecheck, SHUTTLE_TEMPLATES } from "../core/digital-flow.ts";
 import { loadPdk } from "../core/pdk-node.ts";
 import type { Pdk } from "../core/pdk.ts";
 import { buildSignoffJob } from "../core/signoff.ts";
+import { layoutDummyDevices } from "../core/signoff-job.ts";
 import { postLayout, readProjectDir, runCli, writeProjectDir } from "../tools/cli.ts";
 import { toCircuit } from "../core/model/circuit.ts";
 import { inverterCell } from "../app/src/model/examples.ts";
@@ -181,6 +182,12 @@ for (const pdk of withHarness) {
     const placed = runTapeoutPrecheck({ template: "tinytapeout", layout: L, pdk, lvs });
     assert.equal(item(placed, "harness")?.status, "pass");
     assert.equal(item(placed, "area")?.status, "pass", item(placed, "area")?.detail);
+    assert.equal(item(placed, "power")?.status, "pass", item(placed, "power")?.detail);
+    // The bundle passes the core's own supply names (vdd, 0): the harness's rails still count.
+    const tt = SHUTTLE_TEMPLATES.find((t) => t.id === "tinytapeout")!;
+    const coreNamed = runTapeoutPrecheck({ template: { ...tt, powerNets: ["vdd", "0"] }, layout: L, pdk, lvs });
+    assert.equal(item(coreNamed, "power")?.status, "pass", item(coreNamed, "power")?.detail);
+    assert.match(item(coreNamed, "power")!.detail, /VGND|VPWR/);
     const bare = runTapeoutPrecheck({ template: "tinytapeout", layout: core, pdk, lvs: runLvs(circuit, core, { pdk }) });
     assert.equal(item(bare, "harness")?.status, "warn");
     assert.match(item(bare, "harness")!.detail, /place it there/);
@@ -188,6 +195,24 @@ for (const pdk of withHarness) {
     assert.equal(item(runTapeoutPrecheck({ template: "tinytapeout", layout: cut, pdk, lvs }), "harness")?.status, "fail");
   });
 }
+
+test("sky130: NMOS dummies in a harnessed layout sit on the harness's ground in the schematic the decks compare", () => {
+  const pdk = withHarness[0];
+  const p = project(pdk);
+  const circuit = toCircuit(p.cells[0], { pdk, project: p }).circuit;
+  const core = generateLayoutFromCell(circuit, { pdk }, { addDummies: true });
+  const [info] = harnessesOf(pdk);
+  const L = placeInHarness(core, pdk, { harness: info.id, ...suggestHarnessConnections(core, pdk, info.id) }).layout;
+  const ground = Object.entries(L.harness!.power).find(([, n]) => n === circuit.ground)![0];
+  const dummies = layoutDummyDevices(harnessCircuit(circuit, L), L, pdk);
+  const nmos = dummies.filter((d) => pdk.devices.find((x) => x.id === d.device)?.kind === "nmos");
+  assert.ok(nmos.length > 0, "the layout has NMOS dummies");
+  for (const d of nmos) for (const net of Object.values(d.conn)) assert.equal(net, ground, `${d.id} on ${ground}, not node ${circuit.ground}`);
+  const job = buildSignoffJob("lvs-netgen", { pdk, layout: L, circuit });
+  const text = job.files.map((f) => f.text ?? "").join("\n");
+  assert.match(text, new RegExp(`XLWDUMMY\\d+ ${ground} ${ground}`));
+  assert.doesNotMatch(text, /XLWDUMMY\d+ 0 0/);
+});
 
 test("a package without a harness says what to do, and the pad ring's refusal points at the harness", () => {
   const ihp = loadPdk("ihp-sg13g2");

@@ -4,6 +4,8 @@
 import { deviceSummary, type DeviceKind, type Pdk, type PdkDevice, type PinRole } from "../pdk.ts";
 import { parseVerilog } from "../verilog.ts";
 import { eng } from "../format.ts";
+import { evalExpr } from "../expr.ts";
+import { evalParamExpr, resolveDesignVars } from "../subckt.ts";
 import { sparamPorts } from "./sparam.ts";
 import { fallbackPorts, orderPorts, portSourceOf, PORT_SOURCE_LABEL, type PortSource } from "./cell-views.ts";
 import type { Cell, CustomSymbol, Part, PinDir, Project, SymbolPreset, SymbolShape, Wave } from "./types.ts";
@@ -393,6 +395,8 @@ const ROLE_AT: Record<DeviceKind, Partial<Record<PinRole, [number, number]>>> = 
   resistor: { plus: [0, -30], minus: [0, 30], substrate: [20, 0] },
   // A varactor's tuning terminal (its well) is the "bulk", on the left.
   capacitor: { plus: [0, -30], minus: [0, 30], substrate: [20, 0], bulk: [-20, 0] },
+  // A centre-tapped coil's tap on the left, off the middle of the coil.
+  inductor: { plus: [0, -30], minus: [0, 30], substrate: [20, 0], centretap: [-20, 0] },
   diode: { anode: [0, -30], cathode: [0, 30], substrate: [20, 0] },
   npn: { base: [-30, 0], collector: [0, -30], emitter: [0, 30], substrate: [20, 0] },
   pnp: { base: [-30, 0], emitter: [0, -30], collector: [0, 30], substrate: [20, 0] },
@@ -408,10 +412,10 @@ function devicePins(dev: PdkDevice): Pin[] {
 }
 
 export const hasRole = (dev: PdkDevice | undefined, role: PinRole) => !!dev?.pins.some((p) => p.role === role);
-const isTwoPin = (kind: DeviceKind) => kind === "resistor" || kind === "capacitor" || kind === "diode";
+const isTwoPin = (kind: DeviceKind) => kind === "resistor" || kind === "capacitor" || kind === "inductor" || kind === "diode";
 
-/** Reference-name letter for each kind of device: M1, R1, C1, D1, Q1. */
-export const DEVICE_LETTER: Record<DeviceKind, string> = { nmos: "M", pmos: "M", resistor: "R", capacitor: "C", diode: "D", npn: "Q", pnp: "Q" };
+/** Reference-name letter for each kind of device: M1, R1, C1, L1, D1, Q1. */
+export const DEVICE_LETTER: Record<DeviceKind, string> = { nmos: "M", pmos: "M", resistor: "R", capacitor: "C", inductor: "L", diode: "D", npn: "Q", pnp: "Q" };
 
 export function verilogLayout(code: string | undefined) {
   let ports: { name: string; dir: "in" | "out" }[] = [];
@@ -626,6 +630,12 @@ export function fmtVolt(v: number | { supply: string }, pdk: Pdk): string {
 }
 
 /** Short text for a source's value, shown beside its symbol and in the browser. */
+/** A source's stimulus as its label shows it: a DC expression as written ("vcm"), like a passive's value expression. */
+export function sourceSummary(part: Pick<Part, "wave" | "dcExpr" | "kind">, pdk: Pdk): string {
+  if (part.dcExpr?.trim() && part.wave?.type === "dc") return part.dcExpr.trim();
+  return waveSummary(part.wave, pdk, part.kind === "isource" ? "A" : "V");
+}
+
 export function waveSummary(w: Wave | undefined, pdk: Pdk, unit: "V" | "A" = "V"): string {
   const level = (v: number | { supply: string }) => (unit === "V" ? fmtVolt(v, pdk) : eng(typeof v === "number" ? v : 0, "A"));
   if (!w) return "";
@@ -664,6 +674,35 @@ export interface LabelSpots {
   sub: [number, number];
 }
 
+const shownParams = new WeakMap<Project, WeakMap<Part, Record<string, number> | undefined>>();
+
+/**
+ * A device's parameters as the netlist uses them: each `paramExprs` entry evaluated over the
+ * project's and its cell's design variables (a stale literal in `params` is not what simulates).
+ * An expression that does not evaluate keeps the literal.
+ */
+export function resolvedPartParams(part: Part, env: Env): Record<string, number> | undefined {
+  const exprs = part.paramExprs;
+  if (!exprs || !Object.keys(exprs).length) return part.params;
+  let byPart = shownParams.get(env.project);
+  if (!byPart) shownParams.set(env.project, (byPart = new WeakMap()));
+  if (byPart.has(part)) return byPart.get(part);
+  const cell = env.project.cells.find((c) => c.parts.includes(part)) ?? env.project.cells.find((c) => c.parts.some((x) => x.id === part.id));
+  const vars = resolveDesignVars({ ...(env.project.params ?? {}), ...(cell?.params ?? {}) }, evalExpr).values;
+  const out: Record<string, number> = { ...(part.params ?? {}) };
+  for (const [k, e] of Object.entries(exprs)) {
+    if (!e.trim()) continue;
+    try {
+      const v = evalParamExpr(e.trim(), vars, evalExpr);
+      if (Number.isFinite(v)) out[k] = Number(v.toPrecision(6));
+    } catch {
+      // Left as drawn; the checks report the expression.
+    }
+  }
+  byPart.set(part, out);
+  return out;
+}
+
 /**
  * Name and size or value of the parts that carry them beside the symbol, with the place
  * they are written when nothing is in the way. Always reads upright: name above and value
@@ -679,14 +718,14 @@ export function sideLabels(part: Part, env: Env): { at: LabelSpots; name: string
       // Clear of the symbol and selection frame: further out when it has a pin on that side.
       tx = dev && isTwoPin(dev.kind) && !hasRole(dev, "substrate") ? 18 : 26;
       name = part.name;
-      sub = dev ? deviceSummary(dev, part.params) : "";
+      sub = dev ? deviceSummary(dev, resolvedPartParams(part, env)) : "";
       break;
     }
     case "vsource":
     case "isource":
       tx = 22;
       name = part.name;
-      sub = waveSummary(part.wave, env.pdk, part.kind === "isource" ? "A" : "V");
+      sub = sourceSummary(part, env.pdk);
       break;
     case "res":
     case "cap":

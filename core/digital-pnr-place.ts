@@ -373,8 +373,11 @@ export function placeStandardCells(design: PnrDesign, context: PnrContext, opts:
   for (const s of segs) byRow[s.row].push(s);
   const rowOk = (m: StdCellMaster, r: PnrRow) => allowedOrientations(m).includes(r.orientation);
   const order = Array.from({ length: n }, (_, k) => k).sort((a, b) => ax[a] - widths[a] / 2 - (ax[b] - widths[b] / 2) || a - b);
-  const overflow: string[] = [];
-  for (const k of order) {
+  let overflow: string[] = [];
+  // The nearest segment with room for cell k, under the bin cap if any has room (null when none).
+  // `trial` prices a segment by the Abacus trial (cells come in x order); otherwise by the cell's
+  // target clamped into the segment.
+  const nearestSeg = (k: number, trial: boolean): Seg | null => {
     const m = master(ctx, movable[k].inst.cell);
     const w = widths[k];
     const xt = ax[k] - w / 2, yt = ay[k] - rowH / 2;
@@ -388,7 +391,7 @@ export function placeStandardCells(design: PnrDesign, context: PnrContext, opts:
         if (s.used + w > s.x2 - s.x1 || (relax === 0 && binUsed[s.bin] + w > binCap[s.bin])) continue;
         const lower = Math.max(0, s.x1 - xt - w, xt - s.x2);
         if (dy + lower >= bestCost) continue;
-        const x = trialX(s, xt, w, siteW);
+        const x = trial ? trialX(s, xt, w, siteW) : Math.min(Math.max(xt, s.x1), s.x2 - w);
         const cost = Math.abs(x - xt) + dy;
         if (cost < bestCost) {
           bestCost = cost;
@@ -396,10 +399,52 @@ export function placeStandardCells(design: PnrDesign, context: PnrContext, opts:
         }
       }
     }
-    if (!best) throw new Error(`No row has room for ${movable[k].inst.name} (${m.name}, ${w / siteW} sites). Enlarge the outline or lower the utilization.`);
-    if (binUsed[best.bin] + w > binCap[best.bin]) overflow.push(movable[k].inst.name);
-    binUsed[best.bin] += w;
-    commitCell(best, k, xt, w, siteW);
+    return best;
+  };
+  const take = (s: Seg, k: number) => {
+    if (binUsed[s.bin] + widths[k] > binCap[s.bin]) overflow.push(movable[k].inst.name);
+    binUsed[s.bin] += widths[k];
+  };
+  const reset = () => {
+    for (const s of segs) {
+      s.used = 0;
+      s.cells = [];
+      s.clusters = [];
+    }
+    binUsed.fill(0);
+    overflow = [];
+  };
+  // Abacus in x order. Taps cut rows into short segments, and small cells taken early can leave
+  // no segment a wide cell (a flip-flop) fits in: then every cell is given a segment widest first
+  // and each segment is legalised in x order.
+  let stuck = -1;
+  for (const k of order) {
+    const best = nearestSeg(k, true);
+    if (!best) {
+      stuck = k;
+      break;
+    }
+    take(best, k);
+    commitCell(best, k, ax[k] - widths[k] / 2, widths[k], siteW);
+  }
+  if (stuck >= 0) {
+    reset();
+    const segOf: (Seg | null)[] = new Array(n).fill(null);
+    const rank = new Array<number>(n);
+    order.forEach((k, i) => (rank[k] = i));
+    const wideFirst = [...order].sort((a, b) => widths[b] - widths[a] || rank[a] - rank[b]);
+    for (const k of wideFirst) {
+      const best = nearestSeg(k, false);
+      if (!best) {
+        const m = master(ctx, movable[k].inst.cell);
+        throw new Error(`No row has room for ${movable[k].inst.name} (${m.name}, ${widths[k] / siteW} sites). Enlarge the outline or lower the utilization.`);
+      }
+      take(best, k);
+      best.used += widths[k];
+      segOf[k] = best;
+    }
+    for (const s of segs) s.used = 0;
+    for (const k of order) commitCell(segOf[k]!, k, ax[k] - widths[k] / 2, widths[k], siteW);
   }
   for (const s of segs) {
     let i = 0;

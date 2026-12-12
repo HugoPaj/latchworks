@@ -262,6 +262,133 @@ test("RLCK extraction: inductance near the Mohan estimate, a transformer's coupl
   }
 });
 
+/**
+ * The least space between parallel 45° edges of a layer's polygons with no metal between them,
+ * nm. The built-in DRC leaves out two runs of one polygon (a spiral's neighbouring turns), which a
+ * foundry deck checks.
+ */
+function min45Space(l: LayoutCell, layer: string): number {
+  const shapes = l.shapes.filter((s) => s.layer === layer);
+  const metal = (p: [number, number]) => shapes.some((s) => (s.points ? pointInPolygon(p[0], p[1], s.points) : p[0] > s.x1 && p[0] < s.x2 && p[1] > s.y1 && p[1] < s.y2));
+  const edges: [[number, number], [number, number]][] = [];
+  for (const s of shapes) {
+    const q = s.points;
+    if (!q) continue;
+    for (let i = 0; i < q.length; i++) {
+      const a = q[i], b = q[(i + 1) % q.length];
+      if (a[0] !== b[0] && Math.abs(b[0] - a[0]) === Math.abs(b[1] - a[1])) edges.push([a, b]);
+    }
+  }
+  let min = Infinity;
+  for (let i = 0; i < edges.length; i++) {
+    const [a, b] = edges[i];
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]), tx = (b[0] - a[0]) / len, ty = (b[1] - a[1]) / len;
+    for (let j = i + 1; j < edges.length; j++) {
+      const [c, d] = edges[j];
+      if (Math.abs(tx * (d[1] - c[1]) - ty * (d[0] - c[0])) > 1e-6) continue;
+      const t = (p: [number, number]) => (p[0] - a[0]) * tx + (p[1] - a[1]) * ty;
+      const lo = Math.max(0, Math.min(t(c), t(d))), hi = Math.min(len, Math.max(t(c), t(d)));
+      const off = (c[0] - a[0]) * -ty + (c[1] - a[1]) * tx;
+      if (hi - lo < 10 || Math.abs(off) < 1) continue;
+      const m = (lo + hi) / 2;
+      if (!metal([a[0] + tx * m - (ty * off) / 2, a[1] + ty * m + (tx * off) / 2])) min = Math.min(min, Math.abs(off));
+    }
+  }
+  return min;
+}
+
+/** The coil's ports as the extraction's branches join them (a junction `x_j` counts as its pin x). */
+const branchPins = (b: { from: string; to: string }) => [b.from, b.to].map((n) => n.replace(/_j$/, ""));
+
+for (const id of PDKS) {
+  test(`symmetric spiral on ${id}: the extraction follows the winding from p to n, the centre tap off its middle; DRC clean`, () => {
+    const pdk = loadPdk(id);
+    for (const turns of [3, 4]) {
+      const sp = spiralInductorCell(pdk, { turns, topology: "symmetric" });
+      const what = `${id} ${turns} turns`;
+      const drc = runDrc(sp.layout);
+      assert.equal(drc.length, 0, `${what}: ${drc.slice(0, 3).map((v) => v.message).join("; ")}`);
+      for (const layer of new Set(sp.layout.shapes.filter((s) => s.points).map((s) => s.layer))) {
+        assert.ok(min45Space(sp.layout, layer) >= (sp.layout.rules.minSpacing[layer] ?? 0), `${what}: 45° space on ${layer} ${min45Space(sp.layout, layer)} nm`);
+      }
+      const x = extractRfParasitics(sp.layout, pdk, { fGhz: 1 });
+      // Two halves of the coil meet at a junction on it, and a short stub runs out to ct.
+      const halves = x.branches.filter((b) => !branchPins(b).every((n) => n === "ct"));
+      const stub = x.branches.filter((b) => branchPins(b).every((n) => n === "ct"));
+      assert.equal(halves.length, 2, `${what}: ${x.branches.map((b) => `${b.from}-${b.to}`).join(", ")}`);
+      assert.equal(stub.length, 1, `${what}: one stub to the centre tap`);
+      assert.deepEqual(halves.flatMap(branchPins).sort(), ["ct", "ct", "n", "p"]);
+      const coil = halves.reduce((a, b) => a + b.lengthUm, 0);
+      // The estimate's length is the top metal's centerline; the path adds the short crossings under it.
+      assert.ok(Math.abs(coil / sp.estimate.lengthUm - 1) < 0.1, `${what}: path ${coil.toFixed(0)} µm, winding ${sp.estimate.lengthUm} µm`);
+      for (const h of halves) assert.ok(h.lengthUm > 0.4 * coil, `${what}: ${h.from}-${h.to} is ${h.lengthUm.toFixed(0)} µm of ${coil.toFixed(0)} µm`);
+      assert.ok(stub[0].lengthUm < 0.1 * coil, `${what}: the tap's stub is ${stub[0].lengthUm} µm`);
+      // The halves are wound together: strongly, positively coupled.
+      const c = x.couplings.find((q) => halves.some((h) => h.name === q.a) && halves.some((h) => h.name === q.b));
+      assert.ok(c && c.k > 0.5, `${what}: k between the halves ${c?.k}`);
+      // p to n: the estimate's L, and its R with the via cuts (one stack per crossing's end).
+      const pn = rfImpedanceSweep(x.network, [1e8], "p", "n").points[0];
+      assert.ok(Math.abs(pn.lNh / sp.estimate.lNh - 1) < 0.15, `${what}: L ${pn.lNh.toFixed(3)} nH, estimate ${sp.estimate.lNh} nH`);
+      const via = halves.reduce((a, b) => a + b.viaOhm, 0);
+      const rDc = halves.reduce((a, b) => a + b.rDcOhm, 0);
+      assert.ok(Math.abs(rDc / sp.estimate.rDcOhm - 1) < 0.05, `${what}: R ${rDc.toFixed(3)} Ω, estimate ${sp.estimate.rDcOhm} Ω`);
+      assert.ok(via < 0.25 * rDc, `${what}: vias ${via.toFixed(3)} Ω of ${rDc.toFixed(3)} Ω`);
+      assert.ok(Math.abs(pn.rOhm / rDc - 1) < 0.03, `${what}: R(p, n) ${pn.rOhm.toFixed(3)} Ω at 100 MHz, branches ${rDc.toFixed(3)} Ω`);
+    }
+  });
+
+  test(`transformer windings on ${id}: each extracted along its whole winding, taps on their own winding; DRC clean`, () => {
+    const pdk = loadPdk(id);
+    const cells = {
+      interleaved: transformerBalunCell(pdk, {}),
+      tapped: transformerBalunCell(pdk, { ctP: true, ctS: true }),
+      stacked: transformerBalunCell(pdk, { topology: "stacked", innerDiameterUm: 120 }),
+      // Defaults that once did not fit: the centre opens until the ports (stacked) or the windings (one turn) do.
+      stackedDefault: transformerBalunCell(pdk, { topology: "stacked" }),
+      oneTurn: transformerBalunCell(pdk, { turnsPrimary: 1 }),
+    };
+    assert.ok(cells.stackedDefault.estimate.outerDiameterUm > 0 && cells.stackedDefault.layout.notes?.some((n) => /Inner diameter .* the four ports fit/.test(n)), `${id}: ${cells.stackedDefault.layout.notes?.join(" ")}`);
+    assert.throws(() => transformerBalunCell(pdk, { turnsPrimary: 1, innerDiameterUm: 40 }), /Make the in/, "a given inner diameter is drawn as asked or refused");
+    for (const [what, r] of Object.entries(cells)) {
+      const drc = runDrc(r.layout);
+      assert.equal(drc.length, 0, `${id} ${what}: ${drc.slice(0, 3).map((v) => v.message).join("; ")}`);
+      for (const layer of new Set(r.layout.shapes.filter((s) => s.points).map((s) => s.layer))) {
+        assert.ok(min45Space(r.layout, layer) >= (r.layout.rules.minSpacing[layer] ?? 0), `${id} ${what}: 45° space on ${layer} ${min45Space(r.layout, layer)} nm`);
+      }
+    }
+    for (const what of ["interleaved", "stacked", "stackedDefault", "oneTurn"] as const) {
+      const r = cells[what];
+      // At 10 MHz, the frequency the readout is extracted at (its skin ladder then carries no current crowding).
+      const x = extractRfParasitics(r.layout, pdk, { fGhz: 0.01 });
+      assert.equal(x.branches.length, 2, `${id} ${what}`);
+      const [bp, bs] = ["p1", "s1"].map((p) => x.branches.find((b) => b.from === p || b.to === p)!);
+      assert.deepEqual(branchPins(bp).sort(), ["p1", "p2"]);
+      assert.deepEqual(branchPins(bs).sort(), ["s1", "s2"]);
+      for (const [b, est] of [[bp, r.estimate.rpDcOhm], [bs, r.estimate.rsDcOhm]] as const) {
+        assert.ok(Math.abs(b.rDcOhm / est - 1) < 0.01, `${id} ${what} ${b.from}-${b.to}: R ${b.rDcOhm.toFixed(3)} Ω with its vias, estimate ${est} Ω`);
+      }
+      // The readout is the drawn windings': each L with the other winding open, and |k| from the two in series.
+      const lp = rfImpedanceSweep(x.network, [1e7], "p1", "p2").points[0].lNh, ls = rfImpedanceSweep(x.network, [1e7], "s1", "s2").points[0].lNh;
+      assert.ok(Math.abs(r.estimate.lpNh / lp - 1) < 0.01 && Math.abs(r.estimate.lsNh / ls - 1) < 0.01, `${id} ${what}: L ${r.estimate.lpNh}/${r.estimate.lsNh} nH, drawn ${lp.toFixed(3)}/${ls.toFixed(3)} nH`);
+      const kb = Math.abs(x.couplings.find((q) => [q.a, q.b].includes(bp.name) && [q.a, q.b].includes(bs.name))!.k);
+      assert.ok(Math.abs(r.estimate.kEst - kb) < 0.05, `${id} ${what}: k ${r.estimate.kEst}, branches' ${kb.toFixed(3)}`);
+    }
+    // Centre taps: a stub off each winding's middle, never a path from one winding to the other.
+    const plain = extractRfParasitics(cells.interleaved.layout, pdk);
+    const xt = extractRfParasitics(cells.tapped.layout, pdk);
+    const winding = (n: string) => (["p1", "p2", "ctp"].includes(n) ? "p" : "s");
+    for (const b of xt.branches) {
+      const [a, c] = branchPins(b);
+      assert.equal(winding(a), winding(c), `${id}: branch ${b.from}-${b.to} joins the two windings`);
+    }
+    assert.equal(xt.branches.length, 6, xt.branches.map((b) => `${b.from}-${b.to}`).join(", "));
+    for (const [p, n] of [["p1", "p2"], ["s1", "s2"]]) {
+      const a = rfImpedanceSweep(plain.network, [1e8], p, n).points[0], b = rfImpedanceSweep(xt.network, [1e8], p, n).points[0];
+      assert.ok(Math.abs(b.lNh / a.lNh - 1) < 0.03 && Math.abs(b.rOhm / a.rOhm - 1) < 0.03, `${id} ${p}-${n}: tapped ${b.lNh.toFixed(3)} nH ${b.rOhm.toFixed(3)} Ω, plain ${a.lNh.toFixed(3)} nH ${a.rOhm.toFixed(3)} Ω`);
+    }
+  });
+}
+
 const ngspice = (() => {
   try {
     const exe = findNgspice();

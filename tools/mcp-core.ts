@@ -2,6 +2,9 @@
 // (options, stores, live link, tools), defining a tool, the argument and project helpers every
 // tool family uses, running a simulation for a tool, and where tools may write files.
 
+import type { SignoffCheck, SignoffReport } from "../core/signoff.ts";
+import { withEvaluatedLiterals } from "../core/model/expr-literals.ts";
+import { describeSimFailure, simFailureText } from "./sim-failure.ts";
 import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -23,6 +26,8 @@ import { contextOf, measureAll, sourcesOf } from "../app/src/model/specs.ts";
 import type { Env } from "../core/model/symbols.ts";
 import { defaultSim, uid, type Cell, type Measurement, type Project, type SimSettings } from "../core/model/types.ts";
 import { runPlannedHeadless } from "./cli.ts";
+import { projectMacroCells, provideMacroFiles } from "../core/digital-macro-node.ts";
+import type { Pdk } from "../core/pdk.ts";
 import type { TransientPhaseNoise } from "../core/rf-phase-noise.ts";
 import { TOOL_SCHEMAS } from "./mcp-schemas.ts";
 import type { SocketLike } from "./mcp-session.ts";
@@ -69,6 +74,8 @@ export interface Runtime {
   lint?: AnalogLintReport;
   layout?: LayoutCell;
   specs?: SpecSummaryRow[];
+  /** The foundry decks' results on `layout` (generate_and_verify_layout signoff=true), for the tapeout precheck. */
+  signoff?: { layout: LayoutCell; runs: { check: SignoffCheck; status: SignoffReport["status"]; clean: boolean; summary: string }[] };
 }
 
 export interface Live {
@@ -86,6 +93,8 @@ export interface McpServer {
   opts: McpServerOptions;
   store: Store;
   experiments: ExperimentManager;
+  /** The project folder of the app window this server attached to, when it did. */
+  appProject?: string | null;
   runtime: Map<string, Runtime>;
   live: Live | null;
   /** True once the client sent `initialize`. */
@@ -149,7 +158,11 @@ export function target(server: McpServer, args: Record<string, any>) {
   const exp = typeof args.experiment === "string" && args.experiment ? args.experiment : null;
   const project = exp ? server.experiments.get(exp).project : server.store.read();
   const pdk = pdkOf(project.pdk.id);
-  const save = (next: Project) => (exp ? server.experiments.update(exp, next) : server.store.write(next));
+  const save = (drawn: Project) => {
+    // The number beside each design-variable expression follows it (core/model/expr-literals.ts).
+    const next = withEvaluatedLiterals(drawn);
+    return exp ? server.experiments.update(exp, next) : server.store.write(next);
+  };
   return { project, pdk, env: { pdk, project } as Env, save, label: exp ?? "live", key: (cell: string) => `${exp ?? "live"}:${cell}` };
 }
 
@@ -200,7 +213,13 @@ export async function simulateCell(cell: Cell, env: Env, o: { corner?: string; e
   let phaseNoise: TransientPhaseNoise | undefined;
   for (const planned of plan.runs) {
     if (o.signal?.aborted) throw new ToolError("Request cancelled.");
-    const r = await runPlannedHeadless(planned, env.pdk as LoadedPdk, engine);
+    let r;
+    try {
+      r = await runPlannedHeadless(planned, env.pdk as LoadedPdk, engine);
+    } catch (e) {
+      const f = describeSimFailure(e);
+      throw f ? new ToolError(`${cell.name}: ${simFailureText(f)}`) : e;
+    }
     plots.push(...r.plots.map((p) => (planned.run ? { ...p, run: planned.run } : p)));
     seconds += r.seconds;
     warnings.push(...r.warnings);
@@ -332,6 +351,30 @@ export function customMeasure(spec: unknown, i: number, cell: Cell): Measurement
   const on = enabledAnalyses(cell.sim);
   analysis ??= (["tran", "dc", "ac", "noise", "stb", "op", "sp", "hb"] as const).find((a) => on.includes(a)) ?? "op";
   return { id: `custom_${i}`, name, kind: "expr", analysis, expr };
+}
+
+/** The project folder this server works on: --project, else the one the attached app has open. */
+export function projectFolderOf(server: McpServer): string | undefined {
+  return server.opts.projectDir ?? server.appProject ?? undefined;
+}
+
+/** The project's hardened macros as layout library cells, by cell name (none without a folder). */
+export function macroCellsOf(server: McpServer, pdk: Pdk): Record<string, LayoutCell> {
+  const dir = projectFolderOf(server);
+  return dir ? projectMacroCells(dir, pdk).cells : {};
+}
+
+/** Hands the GDS and netlist of each macro the layout places to the exporter and the decks; says what to do when it cannot. */
+export function withMacroFiles(server: McpServer, layout: LayoutCell, pdk: Pdk): void {
+  const dir = projectFolderOf(server);
+  const hasMacro = (c: LayoutCell, d = 0): boolean => !!c.foundry?.macro || (d < 32 && Object.values(c.library ?? {}).some((x) => hasMacro(x, d + 1)));
+  if (!hasMacro(layout)) return;
+  if (!dir) throw new ToolError("The layout places a hardened macro, whose files are in the project folder. Start the server with --project <dir> (or open the project in the app).");
+  try {
+    provideMacroFiles(dir, layout, pdk);
+  } catch (e) {
+    throw new ToolError((e as Error).message);
+  }
 }
 
 export function outDirOf(server: McpServer): string {

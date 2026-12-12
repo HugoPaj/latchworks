@@ -50,6 +50,7 @@ export {
   magicDrcAbstracts,
   signoffAbstractLef,
   lvsSchematicNetlist,
+  macroLvsSchematic,
   pinAbstractLef,
   signoffFoundryCells,
   type SignoffInput,

@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as Y from "yjs";
 import { defaultSim, type Cell, type Project } from "../../core/model/types.ts";
-import { cellViewRows, cellViewTags, showsSchematic, viewPortLine } from "../src/model/cell-views-ui.ts";
+import { cellViewRows, cellViewTags, layoutDeviceCount, showsSchematic, viewPortLine } from "../src/model/cell-views-ui.ts";
 import { SharedProject, writeProject } from "../src/collab/shared.ts";
 import { addTestbench, switchTestbench } from "../src/model/testbenches.ts";
 
@@ -68,6 +68,16 @@ test("Browser rows: a cell's schematic, symbol, layout and each view; compact ta
   assert.deepEqual(cellViewTags(lay), ["LAY"]);
   // An empty new cell still shows its (empty) schematic.
   assert.deepEqual(cellViewRows({ id: "e", name: "e", parts: [], wires: [], sim: defaultSim() }).map((r) => [r.kind, r.detail]), [["schematic", "empty"], ["symbol", "auto"]]);
+});
+
+test("Browser Layout row: devices counted through placed cells, as a harnessed core places them", () => {
+  const dev = { id: "M1" } as never;
+  const core = { devices: [dev, dev, dev, dev, dev, dev], shapes: [], pins: [] } as never;
+  const harnessed: Cell = { id: "h", name: "top", parts: [], wires: [], sim: defaultSim(), layout: { devices: [], shapes: [], pins: [], refs: [{ id: "CORE", cell: "core", x: 0, y: 0, rot: 0 }], library: { core } } as never };
+  assert.equal(layoutDeviceCount(harnessed.layout!), 6);
+  assert.deepEqual(cellViewRows(harnessed).find((r) => r.kind === "layout")!.detail, "6 devices");
+  // A placed cell whose layout is not at hand still counts once.
+  assert.equal(layoutDeviceCount({ devices: [dev], shapes: [], pins: [], refs: [{ id: "X", cell: "gone", x: 0, y: 0, rot: 0 }] } as never), 2);
 });
 
 test("the view editor's port line: in sync, differing, unreadable", () => {

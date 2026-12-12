@@ -5,6 +5,7 @@ import { readTestbenches, savedCell } from "./testbenches.ts";
 import { defaultSim, type Cell, type Project } from "../../../core/model/types.ts";
 import { readProjectMacros } from "../../../core/digital-macro.ts";
 import { readDrcWaivers } from "../../../core/drc-waivers.ts";
+import { withEvaluatedLiterals } from "../../../core/model/expr-literals.ts";
 import { isSafeRtlFileName, readRtlFiles, RTL_DIR, rtlFilesFromFolder } from "./digital-files.ts";
 
 const fileName = (cell: Cell) => `cells/${cell.name.replace(/[^A-Za-z0-9_-]+/g, "_")}.cell.json`;
@@ -98,7 +99,10 @@ function readDigital(saved: unknown, files: Record<string, string>): Project["di
   return out;
 }
 
-export function toFiles(project: Project): Record<string, string> {
+export function toFiles(drawn: Project): Record<string, string> {
+  // The number beside each design-variable expression is saved as the expression gives it, so
+  // the file never carries a stale size (core/model/expr-literals.ts).
+  const project = withEvaluatedLiterals(drawn);
   const files: Record<string, string> = {};
   const index = {
     format: project.format,
@@ -155,7 +159,8 @@ export function fromFiles(files: Record<string, string>): Project {
   const read = readComments(index.comments);
   const comments = read.comments.length ? { comments: read.comments } : {};
   const annotate = ["region", "key", "all"].includes(index.annotate) ? { annotate: index.annotate as Project["annotate"] } : {};
-  return {
+  // A file saved before the numbers were kept up to date may carry stale ones beside its expressions.
+  return withEvaluatedLiterals({
     format: index.format,
     name: index.name,
     pdk: index.pdk,
@@ -167,5 +172,5 @@ export function fromFiles(files: Record<string, string>): Project {
     ...comments,
     ...(readDigital(index.digital, files) ? { digital: readDigital(index.digital, files) } : {}),
     ...(readProjectMacros(index.macros) ? { macros: readProjectMacros(index.macros) } : {}),
-  };
+  });
 }

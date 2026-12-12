@@ -278,3 +278,14 @@ Place and route, engine-agnostic (`core/digital-pnr.ts`, pure; `test/digital-pnr
 | **M1a** | Floorplan, placer, CTS, slew/cap and hold repair, TS STA at SS/TT/FF correlated to OpenSTA | Legal placement; timing within tolerance of OpenSTA; byte-identical results across OSes |
 | **M1b** | Two-level router on the typed-buffer kernel; GDS/LEF/macro output; hierarchical LVS; foundry DRC/LVS clean on reference designs | Every reference design DRC- and LVS-clean with the foundry decks on every package; Gate 1a decided |
 | **M2** | Macros in projects and live sessions (`macros/<cell>/`, canonical hash, Yjs contract), placed in analog layouts and through the tapeout precheck | A mixed-signal test chip with a hardened macro passes the precheck and the decks |
+
+M2 so far: a saved macro signs off on its own (`cli signoff --macro`, MCP `signoff_macro`, recorded
+in `macros/<cell>/signoff.json`), simulates as a block through its XSPICE view, and is placed in an
+analog layout as an opaque cell with its pins brought out (`core/layout-macro.ts`; the generator,
+`place_cell`, `cli place`), its GDS copied into the export and its CDL compared by the decks. Each
+package's hardened counter placed beside an inverter is clean on every deck, and wrong wiring at the
+macro fails LVS, also with the inverter's transistors in the cell itself (laid out as a block of their
+own beside the macro). The app places a macro from Insert → Cell (its access wiring follows the
+placement when it is moved, turned or rewired), signs one off from the Macro tab, and reads placed
+macros' files for its decks and export; the tapeout precheck holds each placed macro to its own
+current sign-off. Left: the mixed-signal test chip through the shuttle's precheck.

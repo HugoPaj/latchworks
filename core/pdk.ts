@@ -22,13 +22,15 @@ export interface PdkParam {
 }
 
 /** What a device is. It decides the symbol and which checks apply, never the models. */
-export type DeviceKind = "nmos" | "pmos" | "resistor" | "capacitor" | "diode" | "npn" | "pnp";
+export type DeviceKind = "nmos" | "pmos" | "resistor" | "capacitor" | "inductor" | "diode" | "npn" | "pnp";
 
 export type PinRole =
   | "drain" | "gate" | "source" | "bulk"
   | "plus" | "minus"
   | "anode" | "cathode"
-  | "collector" | "base" | "emitter" | "substrate";
+  | "collector" | "base" | "emitter" | "substrate"
+  /** An inductor's centre tap (a three-port, centre-tapped coil). */
+  | "centretap";
 
 /**
  * How a device's operating point is read after a run. See docs/pdk-package-format.md.
@@ -49,6 +51,11 @@ export interface PdkOp {
   terminals?: Record<string, string>;
   /** Hierarchical fallback when `terminals` cannot be probed inside a subcircuit. */
   hierCurrent?: { param?: string; sign?: number; perM?: boolean };
+  /**
+   * Quantities read from one copy of a device netlisted as `multiplierCopies`, which the
+   * readout multiplies by m to give the device's total (currents, conductances).
+   */
+  perCopy?: string[];
   /**
    * Quantity -> expression, in display order. Names are parameters of `element` (or
    * "<alias>_<parameter>" with `elements`), "v_<pin>" (voltage on a pin) or "i_<pin>"
@@ -78,12 +85,22 @@ export interface PdkDevice {
   /** SPICE line template. {name}, {pin.<pin>}, or {<expression over params>}. */
   spice: string;
   /**
+   * The models ignore `m` on the device's subcircuit (IHP's HBTs fix their transistor's m=1
+   * and read `m` only to scale mismatch), so the netlist writes m parallel copies with m=1:
+   * `X<name>`, `X<name>__2`, ... The operating point reads the first and scales `op.perCopy`.
+   */
+  multiplierCopies?: boolean;
+  /**
    * The line for LVS netlists, when the PDK's extraction names or sizes the device otherwise
    * than the simulation line does (same placeholders as `spice`).
    */
   lvs?: string;
-  /** Voltage limits. Transistors give vgsMax and vdsMax; other devices give vMax. */
-  ratings: { vgsMax?: number; vdsMax?: number; vMax?: number };
+  /**
+   * Voltage limits. Transistors give vgsMax and vdsMax; other devices give vMax. A bipolar with a
+   * substrate pin may give vSubMax, its isolation junction's reverse rating (collector, or base,
+   * to substrate); it defaults to the package's highest supply maximum.
+   */
+  ratings: { vgsMax?: number; vdsMax?: number; vMax?: number; vSubMax?: number };
   /**
    * Transistors: Pelgrom threshold mismatch AVt in mV·µm, measured from the foundry's mismatch
    * models by `node tools/measure-avt.ts` (core/mismatch-avt.ts), which says how in `measured`.
@@ -96,6 +113,12 @@ export interface PdkDevice {
    * how in `measured`. Left out, a transistor gets a generic long-channel estimate and says so.
    */
   noise?: PdkDeviceNoise;
+  /**
+   * Capacitors: capacitance against size, measured from the package's own models with an
+   * ngspice AC analysis by `node tools/measure-capacitance.ts`, which says how in `measured`.
+   * Sizing a capacitor to a value (core/passive-size.ts) needs it.
+   */
+  capacitance?: PdkCapacitance;
   /** Model sets (keys of simulator.ngspice.modelSets) a netlist needs when it uses this device. */
   models?: string[];
   /** Text shown beside the symbol, with {param} placeholders, e.g. "{w}/{l}". */
@@ -107,6 +130,29 @@ export interface PdkDevice {
    * it does not compile): why, and what to do. The design checks report it before a run.
    */
   simNote?: string;
+}
+
+/**
+ * A capacitor's capacitance against its size (`PdkDevice.capacitance`), measured from its models
+ * at zero bias (`node tools/measure-capacitance.ts`): C = (areaFfPerUm2·w·l +
+ * perimFfPerUm·2(w + l) + fixedFf)·m fF, w and l in µm, the other parameters at their defaults.
+ */
+export interface PdkCapacitance {
+  /** fF per µm² of w·l. */
+  areaFfPerUm2: number;
+  /** fF per µm of the perimeter 2(w + l) (fringe). */
+  perimFfPerUm: number;
+  /** fF per instance whatever its size (terminals, edges the fit cannot split); left out when zero. */
+  fixedFf?: number;
+  /** False when the models do not multiply the capacitance by m (sizing then keeps m = 1). */
+  multiplier?: false;
+  /**
+   * Set when the capacitance depends on the bias (a MOS varactor): C at the ends of a sweep
+   * of the plus pin against the minus pin, relative to C at zero bias.
+   */
+  tuning?: { vMin: number; vMax: number; ratioAtVMin: number; ratioAtVMax: number };
+  celsius: number;
+  measured: string;
 }
 
 /** The combinations two device parameters are modelled at (`PdkDevice.sizePairs`). */
@@ -392,7 +438,11 @@ export interface PdkDeviceLayout {
    * and the device is compared by the other LVS checks.
    */
   uncompared?: Record<string, string>;
-  /** A text the foundry's decks recognise the device by (a varactor's recognition text), written on this mask on the middle of its diffusion's left edge (marking the diffusion without naming a net). */
+  /**
+   * A text the foundry's decks recognise the device by (a varactor's recognition text), written on
+   * this mask on the middle of its diffusion's left edge (marking the diffusion without naming a
+   * net); an inductor's (`spiral`) goes on the middle of its marker.
+   */
   text?: { text: string; gds: [number, number] };
   /** Resistors: the least distance from the body's end to a contact in the head, nm (when the foundry asks for more than the contact rules give). */
   contactGap?: number;
@@ -428,6 +478,31 @@ export interface PdkDeviceLayout {
    * between higher metals). Without it a capacitor is drawn as a placeholder.
    */
   mim?: { bottom: string; top: string; via: string; bottomEnclosure: number; viaEnclosure: number; clearance: number; viaPitch?: number; minSide?: number; plate?: { name: string; gds: [number, number] } };
+  /**
+   * An inductor drawn as the foundry's spiral (`core/layout-inductor.ts`): an octagonal coil on
+   * the package's two top metals (`spiralInductorCell`; "symmetric": a differential coil whose
+   * turns cross on the metal below, its two ports side by side; "single": a spiral with an
+   * underpass), its params `w` (wire width), `s` (space between turns), `d` (inner diameter
+   * across the flats) and `nr` (turns), all µm but `nr`. The coil lies under the `IND` marker
+   * layer, drawn `markerMargin` nm past the coil; its leads run `lead` nm past the coil and
+   * cross the marker's edge, so the metal outside it carries the ports. Extraction, the
+   * built-in LVS and the foundry decks recognise the device by that marker; inside it the coil's
+   * metal is not a wire. `ports` names each pin's port (written on the marker's text layer
+   * where its lead crosses the marker's edge, under a box on the marker's pin layer reaching
+   * `portReach` nm to each side of the edge): IHP's "LA" and "LB". The simulation model is the
+   * RF extraction of the drawn coil with its skin effect fitted about `modelGhz` (default 5);
+   * the device's `spice` line calls it as `{spiral}`. A device with a `centretap` pin is drawn
+   * with the coil's centre tap as a third port; `portsInside` draws the ports from the innermost
+   * turn on the crossing metal and the tap from the outermost turn on the winding metal (IHP's
+   * "inductor3": its decks look for "LA" and "LB" on the crossing metal and "LC" on the winding).
+   */
+  spiral?: { topology: "symmetric" | "single"; markerMargin: number; lead: number; portReach: number; ports?: Record<string, string>; modelGhz?: number; portsInside?: boolean };
+  /**
+   * By check ("drc-magic"): rules whose findings inside the device's marker (an inductor's `IND`)
+   * do not count, with why: the foundry's own deck exempts the marked area from them, and a deck
+   * that cannot see the marker (Magic's) still reports them there. They are listed apart.
+   */
+  markerExempt?: Record<string, { rules: string[]; why: string }>;
   /**
    * Lay the device out as this fixed foundry cell (a key of `layout.cells`) instead of
    * generating it. Each of its multiplier copies is one placement of the cell.

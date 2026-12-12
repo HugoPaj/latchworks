@@ -133,7 +133,17 @@ for; spec runs use `min`, `nominal` and `max` as the low, nominal and high suppl
   `max`, `floor`, `ceil`, `abs`; no other access). Unit conventions live here too:
   SKY130 takes bare microns, GF180MCU and IHP take `{w}u`. `{w|p2}` writes a value with two
   decimals and the point as `p` (0.35 becomes `0p35`), for a model named by its size (SKY130's
-  `lvs` line for `res_high_po`: `sky130_fd_pr__res_high_po_{w|p2}`).
+  `lvs` line for `res_high_po`: `sky130_fd_pr__res_high_po_{w|p2}`). `{spiral}` (an inductor
+  with `layout.devices.<id>.spiral`) is the name of the model of its drawn coil at the
+  instance's size: the netlist writes that subcircuit (`<name> p n sub`, the RF extraction of
+  the coil, `core/layout-inductor.ts` `inductorModel`) once per size.
+- `multiplierCopies: true` for a device whose models ignore `m` (IHP's HBTs hard-code `m=1` in
+  their subcircuit; its `sg13_hv_svaricap` has no `m`): the netlist writes `m` copies
+  (`X<name>`, `X<name>__2`, …) at `m=1` instead of one line. The `op` entry's `perCopy` lists
+  the quantities to sum over the copies (`ic`, `ib`, `gm`), each read from its own copy's
+  element, so a Monte Carlo run's per-copy spread shows; the rest are the first copy's. A device
+  whose subcircuit scales by a parameter of its own passes `m` only there (SKY130's varactors:
+  `vm={m}`, not also `m={m}`, which would count it twice).
 - A BSIM4 transistor's diffusion terms describe the whole instance. With `nf` fingers of
   `w/nf` and stripes of length `L` from gate to contact (0.29 µm in SKY130, 0.18 µm in
   GF180MCU), there are `int((nf+1)/2)` drain and `int((nf+2)/2)` source stripes, so
@@ -155,7 +165,7 @@ for; spec runs use `min`, `nominal` and `max` as the low, nominal and high suppl
 
 #### Kinds of device
 
-`kind` is one of `nmos`, `pmos`, `resistor`, `capacitor`, `diode`, `npn`, `pnp`. It picks
+`kind` is one of `nmos`, `pmos`, `resistor`, `capacitor`, `inductor`, `diode`, `npn`, `pnp`. It picks
 the symbol and the checks that apply; it says nothing about the models. Each pin has a
 `role`, and the role (not the pin's name) decides where the pin sits on the symbol:
 
@@ -163,6 +173,7 @@ the symbol and the checks that apply; it says nothing about the models. Each pin
 |---|---|---|
 | `nmos`, `pmos` | `drain`, `gate`, `source`, `bulk` | |
 | `resistor`, `capacitor` | `plus`, `minus` | `substrate` (the well or substrate under it) |
+| `inductor` | `plus`, `minus` | `substrate` (the substrate under the coil, where its shunts end), `centretap` (a centre-tapped coil's tap) |
 | `diode` | `anode`, `cathode` | `substrate` (the third terminal of an ESD diode pair: its far rail) |
 | `npn`, `pnp` | `collector`, `base`, `emitter` | `substrate` |
 
@@ -205,7 +216,12 @@ Further fields, all optional except where noted:
   an agent edit to one comes back with a warning listing the pairs, and the properties panel moves
   the other size to the nearest pair when one is changed (`fitSizePair`).
 - `ratings`: transistors give `vgsMax` and `vdsMax`; every other device gives `vMax`, the
-  highest voltage between any two of its pins. The over-voltage check uses the largest.
+  highest voltage between any two of its pins (a bipolar's substrate pin aside: its isolation
+  junction is rated far above BVceo). The over-voltage check uses the largest. A bipolar with a
+  `substrate` pin may give `vSubMax`, the isolation junction's reverse rating (an NPN's collector,
+  a PNP's base, to the substrate; default: the package's highest supply `max`); the analog lint
+  checks it (`soa-dc-vsub`, `soa-tran-vsub`) and flags that junction forward-biased
+  (`soa-dc-sub-fwd`).
 - `mismatch` (optional, transistors): `{ "avt": <mV·µm>, "measured": "<how>" }`, the
   Pelgrom threshold-mismatch coefficient measured from the package's own mismatch models.
   Do not type it in: `node tools/measure-avt.ts <id> --write` (run by `npm run setup`)
@@ -234,7 +250,22 @@ Further fields, all optional except where noted:
     models have none.
   - Resistor: `{ "kind": "resistor", "resistance": { "rsh", "rc", "dw" }, "celsius", "measured" }`,
     so R·(w − dw) = rsh·l + rc gives each instance's 4kT/R. A resistor without it is listed as
-    left out.
+    left out. Sizing a resistor to a value (`core/passive-size.ts`: MCP `add_device` with `value`,
+    `realize`) uses the same numbers.
+- `capacitance` (optional, capacitors): the capacitance against size, measured with an ngspice
+  AC analysis at 1 MHz from the package's own models. Do not type it in:
+  `node tools/measure-capacitance.ts [pdk-id] --write` writes it on one line after `kind`
+  (`--json` prints it; it exits 1 when a stored value is stale).
+  `{ "areaFfPerUm2", "perimFfPerUm", "fixedFf", "multiplier", "tuning", "celsius", "measured" }`:
+  C = (areaFfPerUm2·w·l + perimFfPerUm·2(w + l) + fixedFf)·m fF (w, l in µm, other parameters at
+  their defaults, plus pin against every other pin on ground, 0 V bias), fitted at five sizes
+  (`fixedFf` only when the constant earns its place). `multiplier: false` when m = 2 is not twice
+  m = 1 in the models (sizing then keeps m = 1); `tuning` when the plus pin's DC bias, swept over
+  ± the device's supply within its rating, moves C by more than 5 %: `{ "vMin", "vMax",
+  "ratioAtVMin", "ratioAtVMax" }`, C at the ends relative to 0 V (a varactor; it is sized at 0 V
+  and never picked by default). A capacitor whose sizes do not fit within 3 % gets none. Sizing a
+  capacitor to a value needs it; `get_pdk_devices` and the properties panel show it
+  (`passiveDensity` in `core/device-offer.ts`).
 - `models`: the model sets (see Simulator setup) a netlist needs when it uses this
   device. Without it, the device must be covered by the corner's own lines.
 - `display`: the text drawn beside the symbol, with `{param}` placeholders. Without it
@@ -580,7 +611,9 @@ All lengths are in nanometres and areas in nm².
 | `devices.<id>.mosVaractor` | Draws a MOS varactor (a `capacitor` with `plus`, `minus` and `substrate` pins) as one gate (the plus pin) across n+ diffusion drawn as the tie of its own N-well (the minus pin), contacted `contactGap` nm from the gate on both sides, the gate contacted on a head above the diffusion, the N-well `wellPastPoly` nm past all of the gate's poly, and a substrate tie beside the well (`tieGap`): SKY130's `cap_var_lvt` and `cap_var_hvt`. w is the gate's width along the diffusion, l its length. |
 | `devices.<id>.varactorPair` | Draws a differential MOS varactor (a `capacitor` with `plus`, `minus`, `bulk` and `substrate` pins; the `nx` parameter counts finger pairs) as two interleaved poly combs, so each plate is one piece of poly: the plus fingers rise from a contacted bar below an n+ diffusion (the N-well's tie, the bulk pin), the minus fingers hang from one above it, `fingerSpacing` nm apart. The varactor's core ends `coreInset` nm inside the diffusion (write it with a `layers` entry around `"well"` grown -(`wellEnclosure` + `coreInset`): IHP's `nBuLay`); each finger runs w into the core and stops `endGap` nm (or a contact and its `contactGap`s, if more) short of its far edge, where well contacts stand between the other plate's fingers. Well contacts also stand in a column on each side `contactGap` from the outer fingers; the N-well reaches `wellEnclosure` past the diffusion, a substrate tie `tieGap` beyond it. Extraction measures w inside the core: IHP's `sg13_hv_svaricap`. |
 | `devices.<id>.schottky` | Draws a Schottky diode: the cathode an n+ diffusion of w × l (the area the deck measures), the anode an unimplanted diffusion of the same size at least `anodeGap` nm beside it, both contacted, under one diode marker; write the foundry's Schottky marker and the deep N-well (`wellEnclosure` past the marker) with `layers` entries around `"marker"`. A substrate-tie ring on the circuit's ground stands `ringGap` nm outside the deep well (GF180MCU's DN.3, DF.18, DF.19 and NW.3): GF180MCU's `sc_diode`. Give the package's implant enclosure rule `bareIn` so the built-in DRC takes the bare anode as the foundry does. |
-| `devices.<id>.text` | A text the foundry's decks recognise the device by (`{ "text": "SVaricap", "gds": [63, 0] }`), written on the middle of the device's diffusion's left edge. |
+| `devices.<id>.text` | A text the foundry's decks recognise the device by (`{ "text": "SVaricap", "gds": [63, 0] }`), written on the middle of the device's diffusion's left edge (an inductor's: the middle of its marker). |
+| `devices.<id>.spiral` | Draws an `inductor` (params `w`, `s`, `d` in µm: wire width, space between turns, inner diameter across the flats; `nr` turns) as an octagonal coil on the package's top metal, crossing on the metal below (`topology`: `"symmetric"`, ports side by side; `"single"`), under the `IND` marker layer drawn `markerMargin` nm past it; the leads run `lead` nm past the coil, across the marker's edge, to via stacks down to metal 2. `ports` names each pin's port text (`{ "la": "LA", "lb": "LB" }`), written on `IND`'s text layer where its lead crosses the marker's edge, under a box on `IND`'s pin layer reaching `portReach` nm each side of it. Extraction finds the device by its marker and measures w, s, d and nr from the coil (one turn: s is the gap between the leads, as the foundry draws it); inside the marker the coil is not a wire; the built-in LVS compares w, s, d within 5 % and nr exactly. The model is the RF extraction of the coil (`modelGhz`, default 5: where the skin ladder is fitted). Dummy fill keeps out of the marker. A device with a `centretap` pin is drawn with a centre tap (its model `.subckt <name> p n ct sub`) and its port text named too (`{ "la": "LA", "lb": "LB", "lc": "LC" }`); `portsInside: true` draws it as IHP's PCell does: even turns, the ports leaving the innermost turn on the metal below, the tap leaving the outermost on the top metal. IHP's `inductor2` and `inductor3`. |
+| `devices.<id>.markerExempt` | By check, rules whose findings inside the device's marker do not count, with why: `{ "drc-magic": { "rules": ["TM2.bR"], "why": "..." } }`. For a rule the foundry's own deck exempts inside the marker while a deck that cannot see the marker still reports it there (IHP's KLayout deck checks TM2.bR outside `IND` only; Magic's tech does not read `IND`). The report lists them apart (`exempt`). |
 | `devices.<id>.uncompared` | Sign-off checks that cannot compare this device, by check, each with why: `{ "lvs-netgen": "..." }`. The check leaves the device out of the schematic it compares and its result says so with the reason (`job.uncompared`); everything else is still compared. Use it only where the foundry's own setup cannot compare the device (IHP's Magic writes `sg13_hv_svaricap` as a Verilog-A device that Netgen 1.5 skips) and another LVS check of the package does. |
 | `devices.<id>.signoffExcept` | Values of a parameter at which a `signoff` device is drawn as the foundry draws it but a deck still fails, with which deck and what it flags: `{ "w": { "values": [0.5], "note": "..." } }`. An instance at one of them is unproven (the sign-off coverage note and the tapeout precheck name it with the note); every other value is signed off. |
 | `devices.<id>.signoffNote` | Why the device is not `signoff`: which deck fails, and on what (or what the generator cannot draw yet). Every device without `signoff` carries one. The app shows it where the device is met: a "not sign-off ready" mark with the reason in the device menu, the properties panel, the sign-off coverage note and the tapeout precheck; the MCP server's `get_pdk_devices` gives `signoff: { ready, note }` (`deviceSignoff` in `core/device-offer.ts`). |
@@ -1161,13 +1194,17 @@ is left out of the export, and the app says which.
 | N+ implant mask | `nsdm` | `Nplus` | none (N is the default) |
 | Sign-off decks | Magic DRC, KLayout DRC, Netgen LVS, Magic antenna | KLayout DRC, KLayout LVS, KLayout antenna and density | Magic DRC, KLayout DRC, Netgen LVS, KLayout LVS, KLayout antenna and density |
 | Density limits and fill | none (no density deck among the installed ones) | COMP, Poly2, Metal1–5 | Activ, GatPoly, Metal1–5, TopMetal1–2 |
-| Foundry-proven devices | 28 of 28; `res_high_po` and `res_xhigh_po` withhold w = 0.35 and 0.69 µm (`withheld`: Magic DRC flags rpm.1) | 39 of 39 | 19 of 19; Netgen LVS does not compare `sg13_hv_svaricap` (`uncompared`), KLayout LVS does |
+| Foundry-proven devices | 28 of 28; `res_high_po` and `res_xhigh_po` withhold w = 0.35 and 0.69 µm (`withheld`: Magic DRC flags rpm.1) | 39 of 39 | 21 of 21; Netgen LVS does not compare `sg13_hv_svaricap`, `inductor2` and `inductor3` (`uncompared`), KLayout LVS does |
 | Foundry cells (`cells`) | the four bipolars, cut from `sky130_fd_pr.gds` (83 kB), and the 14 cells of a `sky130_ef_io` ring (corner, four bus fillers, the rail-joining slice, two analog pads, core, I/O and analog supply and ground pads), cut from `sky130_ef_io.gds` and `sky130_fd_io.gds` (23.8 MB), with their LEF, CDL and SPICE (1.2 MB) | the ten bipolars, one GDS each from `gf180mcu_fd_pr` (209 kB) | the 13 cells of an `sg13g2_io` ring (corner, five fillers, analog, input, 4 mA output, core and I/O supply pads), cut from `sg13g2_io.gds` (41.7 MB), and their CDL (38.8 kB) |
 | Pad ring and seal ring | `padRing` (`sky130_ef_io`: pads with their own bond pad), no seal ring (open_pdks' generator draws it with 45° corners; the ring keeps 6 µm for it); and `harnesses` (Tiny Tapeout's analog tile, `tt_analog_1x2.def`; Caravel's analog user project area, `user_analog_project_wrapper.def`) | none: `harnesses` (Tiny Tapeout's analog tile, `tt_analog_1x2.def`) | `padRing` (`sg13g2_io`) and `sealRing` (IHP's seal ring generator), with the supply pads' recorded findings |
 | Installed size | 28.2 MB (five corners; 9.8 MB before the full device set), + 25.0 MB of I/O cells | 0.8 MB | 0.4 MB + 1.0 MB of plug-ins, + 41.8 MB of I/O cells and 0.4 MB of device cells (`sg13g2_pr`: the HBTs, `pnpMPA` and the ESD diodes) |
 
 ## Not in the format yet
 
+- IHP's `inductor2` and `inductor3` are offered from the PCell's w = 2 µm, but a coil whose inner
+  diameter is too small for its crossings is not drawn (the generator says how large to make it);
+  `inductor3`'s two halves are not equal in the model (the underpasses' vias lie on one side, as
+  drawn).
 - Every device of the three packages is marked `signoff` (a package device without it is drawn
   as a placeholder, and its `signoffNote` says which deck fails and on what). IHP's Netgen LVS
   does not compare `sg13_hv_svaricap` (`uncompared`: Magic extracts it as a Verilog-A device that

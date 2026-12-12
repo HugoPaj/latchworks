@@ -7,6 +7,14 @@ export interface Friendly {
 
 const RULES: { test: RegExp; make: (m: RegExpExecArray) => Friendly }[] = [
   {
+    // Before the model rule: an XSPICE model whose code models did not load also ends in "unable to find definition of model".
+    test: /unknown model type (d_\w+|adc_bridge|dac_bridge)/i,
+    make: () => ({
+      title: "This ngspice did not load XSPICE's digital code models",
+      hint: "A block is simulated with a hardened macro's XSPICE view, which needs ngspice's digital.cm. Reinstall Latchworks (in a source checkout, remove the ngspice folder from the engines cache and run npm run setup), or point LATCHWORKS_NGSPICE at an ngspice installed with its code models.",
+    }),
+  },
+  {
     test: /could not find a valid modelname|no model.*found for|Unable to find definition of model/i,
     make: () => ({
       title: "A transistor has a size the PDK has no model for",

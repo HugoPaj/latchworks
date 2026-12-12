@@ -10,7 +10,7 @@
 
 import { LAYER, type LayerName, type LayoutCell, type LayoutRect } from "./layout.ts";
 import { resolveValue, type Circuit, type DeviceInstance, type SourceInstance } from "./netlist.ts";
-import { opPlan, readOp, type OpValues } from "./oppoint.ts";
+import { mosRegion, opPlan, readOp, type OpValues } from "./oppoint.ts";
 import { findDevice, type Pdk, type PdkDevice } from "./pdk.ts";
 import { flattenCircuit, type FlatDevice } from "./sensitivity.ts";
 import type { PlotLike } from "./optimizer.ts";
@@ -80,6 +80,8 @@ export interface AnalogLintOptions {
   maxMirrorRatio?: number;
   /** Allowed static IR drop on a supply net, as a fraction of the supply (default 0.05). */
   irDropFraction?: number;
+  /** Least |VDS| − VDSAT of a transistor in saturation before it is reported, V (default 0.05). */
+  headroomMin?: number;
 }
 
 export interface AnalogLintInput {
@@ -273,6 +275,8 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
   // ---------- SOA: DC operating point ----------
   const level = (v: number, lim: number): LintSeverity | null => (v > errF * lim ? "error" : v > warnF * lim ? "warning" : null);
   const domainMax = (dev: PdkDevice) => pdk.supplies[dev.supply]?.max ?? pdk.supplies[pdk.defaultSupply]?.max ?? Infinity;
+  // The isolation junctions of a process stand at least its highest supply.
+  const highestRating = Math.max(...Object.values(pdk.supplies).map((x) => x.max ?? x.nominal));
   let dcChecked = false;
   for (const t of mos) {
     const vgsLim = t.dev.ratings.vgsMax ?? domainMax(t.dev);
@@ -332,7 +336,7 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
   }
   for (const x of others) {
     const lim = x.dev.ratings.vMax ?? domainMax(x.dev);
-    const nets = x.dev.pins.map((p) => x.flat.nets[p.name]).filter(Boolean) as string[];
+    const nets = ratedNets(x.dev, x.flat.nets);
     let worst = 0;
     for (let i = 0; i < nets.length; i++) {
       for (let j = i + 1; j < nets.length; j++) {
@@ -347,6 +351,64 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
     const sev = level(worst, lim);
     if (sev) {
       add({ severity: sev, category: "soa", rule: "soa-dc-vmax", device: x.flat.path, value: worst, limit: lim, unit: "V", message: `${x.flat.path} (${x.dev.label}) sees ${fmtV(worst)} across its terminals; it is rated for ${fmtV(lim)}.`, fix: `Pick a ${x.dev.kind} with a higher voltage rating or split the voltage across series devices.` });
+    }
+    // A bipolar's isolation junction (collector to p-substrate): reverse-biased up to its own
+    // rating, never forward (that injects into the substrate and every neighbour).
+    const iso = isolationJunction(x.dev, x.flat.nets);
+    if (iso) {
+      const vn = vOf(iso.n), vs = vOf(iso.sub);
+      if (vn !== undefined && vs !== undefined) {
+        dcChecked = true;
+        const subLim = x.dev.ratings.vSubMax ?? highestRating;
+        const rev = vn - vs;
+        const sevR = level(rev, subLim);
+        if (sevR) add({ severity: sevR, category: "soa", rule: "soa-dc-vsub", device: x.flat.path, value: rev, limit: subLim, unit: "V", message: `${x.flat.path} (${x.dev.label}): its ${iso.pin} sits ${fmtV(rev)} above the substrate; the isolation junction is rated for ${fmtV(subLim)}.`, fix: `Keep ${iso.n} within ${fmtV(subLim)} of the substrate (${iso.sub}), or use a device whose isolation is rated higher.` });
+        const fwd = vs - vn;
+        const sevF: LintSeverity | null = fwd > 0.6 ? "error" : fwd > 0.4 ? "warning" : null;
+        if (sevF) add({ severity: sevF, category: "soa", rule: "soa-dc-sub-fwd", device: x.flat.path, value: fwd, limit: 0.4, unit: "V", message: `${x.flat.path} (${x.dev.label}): the substrate is ${fmtV(fwd)} above its ${iso.pin} (${iso.n}), forward-biasing the isolation junction: substrate current and latchup risk.`, fix: `Tie ${x.flat.path}'s substrate pin to the lowest potential (ground) and keep its ${iso.pin} above it.` });
+      }
+    }
+  }
+
+  // ---------- bias: region of operation and headroom ----------
+  // An analog transistor out of saturation (a tail or mirror in triode) loses its output
+  // resistance and gain; one barely in it has no room for the signal or the corners.
+  const headroomMin = o.headroomMin ?? 0.05;
+  for (const t of mos) {
+    const op = opBy.get(lc(t.path));
+    if (!op || op.vds === undefined || op.vdsat === undefined || op.vgs === undefined || op.vth === undefined) continue;
+    const region = mosRegion(op);
+    const vds = Math.abs(op.vds), vdsat = Math.abs(op.vdsat);
+    const name = t.path;
+    const role = t.g === t.d ? "diode-connected " : "";
+    if (region === "triode") {
+      // A gate held fully on (an NMOS at the top rail, a PMOS at the bottom one) in triode is a
+      // switch or a MOS resistor: worth a note, not a warning. A bias voltage is not "fully on".
+      const vg = vOf(t.g);
+      const sw = vg !== undefined && Math.abs(vg - (t.kind === "nmos" ? highest : lowest)) < 1e-3 && !isRail(t.d);
+      add({
+        severity: sw ? "info" : "warning",
+        category: "bias",
+        rule: "saturation",
+        device: name,
+        value: vds,
+        limit: vdsat,
+        unit: "V",
+        message: `${name} is in triode: |VDS| = ${formatVolts(vds)} is below its VDSAT = ${formatVolts(vdsat)}${sw ? " (its gate is fully on: fine for a switch or a resistor)" : ", so it no longer acts as a current source or gain device"}.`,
+        fix: `Give ${name} more VDS (move the voltage at ${t.d} away from ${t.s} or lower the VGS of the devices above it), or lower its VDSAT: a larger W/L, or less current through it. Check the other corners too.`,
+      });
+    } else if (region === "saturation" && !role && vds - vdsat < headroomMin) {
+      add({
+        severity: "info",
+        category: "bias",
+        rule: "headroom",
+        device: name,
+        value: vds - vdsat,
+        limit: headroomMin,
+        unit: "V",
+        message: `${name} is only ${formatVolts(vds - vdsat)} into saturation (|VDS| ${formatVolts(vds)}, VDSAT ${formatVolts(vdsat)}): the signal swing or a slow corner can push it into triode.`,
+        fix: `Leave at least ${formatVolts(headroomMin)} of headroom: a lower VDSAT for ${name} (a larger W/L) or more VDS across it; run the corners to confirm.`,
+      });
     }
   }
 
@@ -439,7 +501,7 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
     }
     for (const x of others) {
       const lim = x.dev.ratings.vMax ?? domainMax(x.dev);
-      const nets = x.dev.pins.map((p) => x.flat.nets[p.name]).filter(Boolean) as string[];
+      const nets = ratedNets(x.dev, x.flat.nets);
       for (let i = 0; i < nets.length; i++) {
         for (let j = i + 1; j < nets.length; j++) {
           const pk = peak(nets[i], nets[j]);
@@ -448,6 +510,14 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
           const sev = level(pk.v, lim);
           if (sev) add({ severity: sev, category: "soa", rule: "soa-tran-vmax", device: x.flat.path, value: pk.v, limit: lim, unit: "V", message: `${x.flat.path} (${x.dev.label}) peaks at ${fmtV(pk.v)} during the transient; rated ${fmtV(lim)}.`, fix: "Reduce the swing across this device or choose a higher-voltage device." });
         }
+      }
+      const iso = isolationJunction(x.dev, x.flat.nets);
+      const pk = iso && peak(iso.n, iso.sub);
+      if (iso && pk) {
+        tranChecked = true;
+        const subLim = x.dev.ratings.vSubMax ?? highestRating;
+        const sev = level(pk.v, subLim);
+        if (sev) add({ severity: sev, category: "soa", rule: "soa-tran-vsub", device: x.flat.path, value: pk.v, limit: subLim, unit: "V", message: `${x.flat.path} (${x.dev.label}): its ${iso.pin} peaks ${fmtV(pk.v)} from the substrate during the transient; the isolation is rated ${fmtV(subLim)}.`, fix: `Reduce the swing on ${iso.n} or use a device whose isolation is rated higher.` });
       }
     }
   }
@@ -1010,4 +1080,25 @@ export function lintInputFromPlots(circuit: Circuit, pdk: Pdk, plots: PlotLike[]
     if (s11 && s12 && s21 && s22) sp = { freq: spPlot.data[0], s11, s12, s21, s22 };
   }
   return { op, netVoltages, transient, sp };
+}
+
+/**
+ * The nets a device's `vMax` is measured between. A bipolar's substrate pin is left out: its
+ * collector-substrate (or well) junction is the isolation, rated far above BVceo.
+ */
+function ratedNets(dev: PdkDevice, nets: Record<string, string | undefined>): string[] {
+  const bipolar = dev.kind === "npn" || dev.kind === "pnp";
+  return dev.pins.filter((p) => !(bipolar && p.role === "substrate")).map((p) => nets[p.name]).filter(Boolean) as string[];
+}
+
+/**
+ * The isolation junction of a bipolar with a substrate pin: the n region (an NPN's collector,
+ * else its base) against the p-substrate, or null when it has none.
+ */
+function isolationJunction(dev: PdkDevice, nets: Record<string, string | undefined>): { pin: string; n: string; sub: string } | null {
+  if (dev.kind !== "npn" && dev.kind !== "pnp") return null;
+  const sub = dev.pins.find((p) => p.role === "substrate");
+  const n = dev.pins.find((p) => p.role === (dev.kind === "npn" ? "collector" : "base"));
+  const subNet = sub && nets[sub.name], nNet = n && nets[n.name];
+  return subNet && nNet ? { pin: dev.kind === "npn" ? "collector" : "base", n: nNet, sub: subNet } : null;
 }

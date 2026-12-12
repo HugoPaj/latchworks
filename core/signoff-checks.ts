@@ -122,8 +122,29 @@ export interface SignoffJob {
   abstractCells?: { structures: string[]; why: string };
   /** Magic antenna: the foundry cells (structures) whose inside Magic's rules do not describe; findings inside them are left out, with the package's reason. */
   opaqueCells?: { structures: string[]; why: string };
+  /**
+   * LVS: schematic blocks netlisted from a raw `.subckt` (a SPICE view, a hardened macro's
+   * behavioural model) that nothing in the layout places (`unplacedRawBlocks`). The decks cannot
+   * read such a netlist (Netgen drops a cell of behavioural lines as empty), so a run of a layout
+   * that leaves one out would match; `readSignoffRun` fails it with each one and what to do.
+   */
+  unplacedBlocks?: { id: string; block: string; fix: string }[];
   /** LVS: devices of the layout this check cannot compare (`layout.devices.<id>.uncompared`), left out of its schematic, with why. */
   uncompared?: { device: string; label: string; why: string }[];
+  /**
+   * LVS with Magic and Netgen: the inductors' coil metal (inside each `IND` marker) was left out
+   * of the GDS, since Magic reads a coil as a wire joining its ports; the inductors are among
+   * `uncompared`, and the extraction holds nothing of them.
+   */
+  coilsCut?: boolean;
+  /** DRC: the devices' marked areas where the package exempts rules (`layout.devices.<id>.markerExempt`), in the top cell's coordinates. */
+  exemptAreas?: { device: string; box: { x1: number; y1: number; x2: number; y2: number }; rules: string[]; why: string }[];
+  /**
+   * KLayout LVS: the texts the package's devices are recognised by that also name the nets they
+   * lie on (an inductor's port texts, `layout.devices.<id>.spiral.ports`). A top-level port whose
+   * layout net carries such a name besides the schematic's own is not a port mismatch.
+   */
+  portTexts?: string[];
   /** Those of `blackBoxes` that are device cells (bipolars, ESD diodes) boxed from the package's declared pins (`lvsBlackBox.fromPins`). */
   blackBoxDevices?: string[];
   /** Where the layout places the foundry's own cells (pads, corners, fillers, bipolars), so findings inside them are told apart from the user's. */
@@ -145,6 +166,8 @@ export interface SignoffJob {
    * reads (hierarchical, transistor-level comparison; `hierarchicalLvsStructures`).
    */
   hierarchical?: string[];
+  /** Hardened macros the layout places, compared at transistor level against their powered CDL (`macroLvsSchematic`). */
+  macros?: string[];
 }
 
 /** A foundry cell the layout places, and where (nm, the top cell's coordinates). */
@@ -211,6 +234,8 @@ export interface SignoffFinding {
   foundryCell?: string;
   /** The placement it lies in ("X1", "PAD_S1"), with `foundryCell`. */
   foundryPlacement?: string;
+  /** It lies inside a device's marker where the package exempts its rule (`layout.devices.<id>.markerExempt`), and why; it does not count. */
+  exempt?: string;
   /** It is one of the findings the package records inside that cell, and the run matched the record exactly (the check passed). */
   foundryRecorded?: boolean;
 }

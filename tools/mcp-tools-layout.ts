@@ -3,23 +3,24 @@
 // the pad ring.
 
 import { harnessCore, harnessesOf, harnessNote, placeInHarness, suggestHarnessConnections } from "../core/harness.ts";
-import { addRouteSegment, addSupplyPins, checkLayoutConstraints, computeRatsnest, deleteNetRoutes, flipLayoutInstance, generateLayoutFromCell, moveLayoutInstance, rotateLayoutInstance, runDrc, runLvs, supplyNets, type Floorplan, type GenerateOptions, type LayerName, type PinEdge } from "../core/layout.ts";
+import { addRouteSegment, addSupplyPins, flattenLayout, layerLabel, type LayoutCell, checkLayoutConstraints, computeRatsnest, deleteNetRoutes, flipLayoutInstance, generateLayoutFromCell, moveLayoutInstance, rotateLayoutInstance, runDrc, runLvs, supplyNets, type Floorplan, type GenerateOptions, type LayerName, type PinEdge } from "../core/layout.ts";
 import { emCheck, opDeviceCurrents } from "../core/em-check.ts";
 import type { Circuit } from "../core/netlist.ts";
 import { techDir } from "../core/pdk-node.ts";
+import type { Pdk } from "../core/pdk.ts";
 import { runSignoffJob } from "../core/physical-tools.ts";
-import { buildSignoffJob, readSignoffRun, signoffChecks, signoffCoverageNote, signoffRemarks } from "../core/signoff.ts";
+import { buildSignoffJob, readSignoffRun, signoffChecks, signoffCoverageNote, signoffRemarks, type SignoffCheck, type SignoffReport } from "../core/signoff.ts";
 import { densityReport, dieAround, type DensityReport } from "../core/density.ts";
 import { addFill, removeFill } from "../core/fill.ts";
 import { chipCore, chipFinishing, generatePadRing, PAD_SIDES, removePadRing, suggestPads, type PadRequest, type PadSide } from "../core/pad-ring.ts";
-import { backAnnotate, comparePrePost, extractParasiticSubckt, rankParasiticNets } from "../core/pex.ts";
+import { backAnnotate, comparePrePost, extractParasiticSubckt, rankParasiticNets, specDirections } from "../core/pex.ts";
 import type { PlotData } from "../app/src/bridge.ts";
 import { baseSubcktName, toCircuit } from "../core/model/circuit.ts";
 import { planRuns } from "../app/src/model/run.ts";
 import { cellPorts } from "../core/model/symbols.ts";
 import type { Cell, Project } from "../core/model/types.ts";
 import { runPlannedHeadless } from "./cli.ts";
-import { type ToolDef, defTool, ToolError, sig, num, optNum, target, cellArg, runtimeOf, replaceCell, presence, simulateCell, measureByName } from "./mcp-core.ts";
+import { type ToolDef, defTool, ToolError, sig, num, optNum, target, cellArg, runtimeOf, replaceCell, presence, simulateCell, measureByName, macroCellsOf, withMacroFiles } from "./mcp-core.ts";
 
 export function layoutPorts(circuit: Circuit, cell: Cell): string[] {
   const names = new Set<string>();
@@ -109,12 +110,26 @@ function densityJson(r: DensityReport) {
   };
 }
 
+/**
+ * The layer and net a sign-off finding lies on, read from the layout under its box (an antenna
+ * finding: the gate's poly and its net), so fix_drc and an agent know what to shorten.
+ */
+function findingPlace(layout: LayoutCell, rule: string, box: { x1: number; y1: number; x2: number; y2: number }, pdk: Pdk): { layer?: string; net?: string } {
+  const flat = flattenLayout(layout);
+  const under = flat.shapes.filter((s) => s.net && s.x1 < box.x2 && s.x2 > box.x1 && s.y1 < box.y2 && s.y2 > box.y1 && s.role !== "fill");
+  const pick = /antenna/i.test(rule) ? under.find((s) => s.layer === "POLY") ?? under[0] : under.length === 1 ? under[0] : undefined;
+  return pick ? { layer: layerLabel(pick.layer, pdk), net: pick.net! } : {};
+}
+
 export const layoutTools: ToolDef[] = [
   defTool("generate_and_verify_layout", async (server, a, signal) => {
     const t = target(server, a);
     const cell = cellArg(t.project, a.cell);
     const circuit = toCircuit(cell, t.env).circuit;
     const gen = generateOptionsFromArgs(circuit, cell, a, t.project);
+    // A block whose cell is a hardened macro of the project is placed as the macro.
+    const macros = macroCellsOf(server, t.pdk);
+    if (Object.keys(macros).length) gen.blockLayouts = { ...macros, ...(gen.blockLayouts ?? {}) };
     const layout = generateLayoutFromCell(circuit, { pdk: t.pdk }, gen);
     const rt = runtimeOf(server, t.key(cell.name));
     rt.layout = layout;
@@ -158,7 +173,7 @@ export const layoutTools: ToolDef[] = [
           }
           const postM = measureByName(cell, t.env, postPlots).values;
           const clean = (m: Record<string, number | null>) => Object.fromEntries(Object.entries(m).filter(([, v]) => v !== null)) as Record<string, number>;
-          const cmp = comparePrePost(clean(preM), clean(postM));
+          const cmp = comparePrePost(clean(preM), clean(postM), { higherIsBetter: specDirections(cell.specs?.measurements) });
           out.prePost = { summary: cmp.summary, worst: cmp.worst, rows: cmp.rows.map((r) => ({ name: r.name, pre: sig(r.pre), post: sig(r.post), pct: sig(r.pct, 3), worse: r.worse })) };
         } catch (e) {
           out.prePost = { error: (e as Error).message };
@@ -171,12 +186,15 @@ export const layoutTools: ToolDef[] = [
       try {
         dir = techDir(t.pdk);
       } catch {}
+      withMacroFiles(server, layout, t.pdk);
       // Density is the whole chip's (check_density with decks=true runs it on a die, after add_fill).
       out.signoff = signoffChecks(t.pdk).filter((c) => c.kind !== "density").map((c) => {
         const job = buildSignoffJob(c.check, { pdk: t.pdk, layout, circuit });
         const r = readSignoffRun(job, runSignoffJob(job, { techDir: dir }));
-        return { check: c.check, status: r.status, clean: r.clean, summary: r.summary, ...(r.fix ? { fix: r.fix } : {}), ...(r.note ? { note: r.note } : {}), findings: r.findings.slice(0, 12).map((v) => ({ rule: v.rule, message: v.message, ...(v.bbox ? { atUm: [v.bbox.x1 / 1000, v.bbox.y1 / 1000, v.bbox.x2 / 1000, v.bbox.y2 / 1000] } : {}), ...(v.foundryCell ? { insideFoundryCell: v.foundryCell } : {}), fix: v.fix })), ...(r.findings.length > 12 ? { more: r.findings.length - 12 } : {}) };
+        return { check: c.check, status: r.status, clean: r.clean, summary: r.summary, ...(r.fix ? { fix: r.fix } : {}), ...(r.note ? { note: r.note } : {}), findings: r.findings.slice(0, 12).map((v) => ({ rule: v.rule, message: v.message, ...(v.bbox ? { atUm: [v.bbox.x1 / 1000, v.bbox.y1 / 1000, v.bbox.x2 / 1000, v.bbox.y2 / 1000], ...findingPlace(layout, v.rule, v.bbox, t.pdk) } : {}), ...(v.foundryCell ? { insideFoundryCell: v.foundryCell } : {}), fix: v.fix })), ...(r.findings.length > 12 ? { more: r.findings.length - 12 } : {}) };
       });
+      // Kept for build_tapeout_bundle's precheck while this layout stays the session's.
+      runtimeOf(server, t.key(cell.name)).signoff = { layout, runs: (out.signoff as { check: SignoffCheck; status: SignoffReport["status"]; clean: boolean; summary: string }[]).map((r) => ({ check: r.check, status: r.status, clean: r.clean, summary: r.summary })) };
       const note = signoffCoverageNote(t.pdk, layout);
       if (note) out.signoffNote = note;
       // Devices that are ready but checked in a particular way (the foundry's closed cells): how, and the findings inside them.
@@ -223,6 +241,7 @@ export const layoutTools: ToolDef[] = [
       pex,
       pdk: t.pdk,
       limit: optNum(a.limit, "limit"),
+      higherIsBetter: specDirections(cell.specs.measurements),
       cancelled: () => !!signal?.aborted,
       measure: async (c) => {
         const plan = planRuns(cell, t.env, { corner: t.project.corner, engine, transform: () => c });
@@ -326,6 +345,7 @@ export const layoutTools: ToolDef[] = [
         dir = techDir(t.pdk);
       } catch {}
       const checked = area ? { ...layout, shapes: [...layout.shapes.filter((x) => x.layer !== "BOUNDARY"), { id: "die", layer: "BOUNDARY" as const, ...area, role: "cell" as const }] } : layout;
+      withMacroFiles(server, checked, t.pdk);
       out.decks = signoffChecks(t.pdk).filter((c) => c.kind === "antenna" || c.kind === "density").map((c) => {
         const job = buildSignoffJob(c.check, { pdk: t.pdk, layout: checked, circuit });
         const r = readSignoffRun(job, runSignoffJob(job, { techDir: dir }));

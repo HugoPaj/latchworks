@@ -5,7 +5,7 @@ import { evalExpr } from "../expr.ts";
 import { chipScope } from "../chip-parts.ts";
 import { resolveValue, type Instance } from "../netlist.ts";
 import { isMos, ratedVoltage, type PdkDevice } from "../pdk.ts";
-import { paramValueProblem, sizePairProblem, withheldValueWarning } from "../device-offer.ts";
+import { offParamStep, paramValueProblem, sizePairProblem, withheldValueWarning } from "../device-offer.ts";
 import { evalParamExpr } from "../subckt.ts";
 import { parseVerilog } from "../verilog.ts";
 import { eng } from "../format.ts";
@@ -14,6 +14,7 @@ import { connectivity, type Connectivity, type Net } from "./connectivity.ts";
 import { cellDesignVars, usedCells } from "./circuit.ts";
 import { cellPorts, DEFAULT_VERILOG, partPins, supplyNetName, type Env } from "./symbols.ts";
 import { isControlled, isElectrical, isPassive, isSource, type Cell, type Part, type Wave } from "./types.ts";
+import { cellWithEvaluatedLiterals } from "./expr-literals.ts";
 
 export interface Issue {
   id: string;
@@ -96,7 +97,10 @@ function idealChipParts(cell: Cell, conn: Connectivity): Part[] {
   return electrical.filter((p) => ids.has(p.name));
 }
 
-export function runChecks(cell: Cell, env: Env, conn: Connectivity = connectivity(cell, env)): Issue[] {
+export function runChecks(drawn: Cell, env: Env, conn: Connectivity = connectivity(drawn, env)): Issue[] {
+  // Checks read the numbers stored beside expressions (a DC level, a size): bring them up to date
+  // first, so a draft edited by variables is checked at the values it simulates with.
+  const cell = cellWithEvaluatedLiterals(drawn, env.project.params);
   const { pdk } = env;
   const issues: Issue[] = [];
   const push = (i: Omit<Issue, "wires" | "at"> & Partial<Pick<Issue, "wires" | "at">>) => {
@@ -110,7 +114,10 @@ export function runChecks(cell: Cell, env: Env, conn: Connectivity = connectivit
 
   // Missing ground (unless the cell declares an explicit ground pin as a subcircuit port).
   const hasGroundPin = cell.parts.some((p) => p.kind === "pin" && p.dir === "ground");
-  if (electrical.length > 0 && !conn.nets.some((n) => n.isGround) && !hasGroundPin) {
+  // A block with pins and nothing that drives it (an inductor or a filter between two pins) takes
+  // its reference from the cell that places it.
+  const passiveBlock = cell.parts.some((p) => p.kind === "pin") && !cell.parts.some((p) => p.kind === "vsource" || p.kind === "isource" || p.kind === "port" || p.kind === "vdd");
+  if (electrical.length > 0 && !conn.nets.some((n) => n.isGround) && !hasGroundPin && !passiveBlock) {
     push({
       id: "no-ground",
       severity: "error",
@@ -204,11 +211,18 @@ export function runChecks(cell: Cell, env: Env, conn: Connectivity = connectivit
         const hasPowerPin = net.pins.some((p) => p.part.kind === "pin" && p.part.dir === (wantGround ? "ground" : "power"));
         const ok = wantGround ? net.isGround || hasPowerPin : net.supply !== null || hasPowerPin;
         if (!ok) {
+          // A bulk on its own source is a well on a rail of the block's own (a reference or a
+          // second supply): a power pin on that net says so, and the check then accepts it.
+          const sourcePin = dev?.pins.find((p) => p.role === "source")?.name;
+          const onSource = !wantGround && !!sourcePin && conn.byPin.get(`${part.id}.${sourcePin}`) === net;
+          const pinned = net.pins.some((p) => p.part.kind === "pin");
           push({
             id: `bulk-${part.id}`,
             severity: "warning",
             title: `The bulk of ${part.name} is on ${net.isGround ? "ground" : net.name.toUpperCase()}, not on ${wantGround ? "ground" : "the supply"}`,
-            fix: rule.fix,
+            fix: onSource && pinned
+              ? `If ${net.name.toUpperCase()} is a supply rail of this block, make its pin a power pin (dir "power"). Otherwise: ${rule.fix}`
+              : rule.fix,
             parts: [part.id],
             at: { x: pin.x, y: pin.y },
           });
@@ -263,7 +277,7 @@ export function runChecks(cell: Cell, env: Env, conn: Connectivity = connectivit
   const seen = new Map<string, Part>();
   for (const pin of pins) {
     if (!pin.name) {
-      push({ id: `unnamed-${pin.id}`, severity: "warning", title: "A pin has no name", fix: "Select it and type a name in the panel on the right.", parts: [pin.id] });
+      push({ id: `unnamed-${pin.id}`, severity: "warning", title: "A pin has no name", fix: "Give it a name in its properties.", parts: [pin.id] });
       continue;
     }
     const other = seen.get(pin.name);
@@ -298,6 +312,19 @@ export function runChecks(cell: Cell, env: Env, conn: Connectivity = connectivit
     if (p === n) {
       push({ id: `vshort-${part.id}`, severity: "error", title: `Both ends of ${part.name} are on the same net`, fix: "Connect its minus end to ground and its plus end to the net you want to drive.", parts: [part.id] });
       continue;
+    }
+    // A source of the cell's own on a supply net: the netlister then leaves out its automatic
+    // source for that supply (two would be a loop of voltage sources the simulator cannot solve).
+    const sup = p.supply && n.isGround ? p : n.supply && p.isGround ? n : null;
+    if (sup?.supply) {
+      const net = supplyNetName(sup.supply, pdk);
+      push({
+        id: `vsupply-${part.id}`,
+        severity: "warning",
+        title: `${part.name} drives the ${net} supply net itself`,
+        fix: `The netlist uses ${part.name} for ${net} instead of the automatic ${pdk.supplies[sup.supply]?.nominal ?? ""} V supply, so supply sweeps and corners do not step it. Delete ${part.name} to let the supply symbols drive ${net}, or keep it to set ${net} by hand.`,
+        parts: [part.id],
+      });
     }
     const w = part.wave;
     if (!w || !n.isGround) continue;
@@ -372,6 +399,36 @@ export function runChecks(cell: Cell, env: Env, conn: Connectivity = connectivit
     }
     if (part.sparamFitOrder !== undefined && !(part.sparamFitOrder >= 1 && part.sparamFitOrder <= 12)) {
       push({ id: `sparam-fit-${part.id}`, severity: "error", title: `${part.name}: fit order ${part.sparamFitOrder} is out of range`, fix: "Use 1 to 12 poles per decade (3 suits most data).", parts: [part.id] });
+    }
+  }
+
+  // An S-parameter block is a fit of its data with no noise of its own: a noise analysis
+  // through it leaves out its loss (a lossy coil's thermal noise in an LNA's NF).
+  const noiseOn = !!cell.sim?.noise?.on || !!(cell.sim?.sp?.on && cell.sim.sp.doNoise !== false) || !!cell.specs?.measurements.some((m) => /nf|noise/i.test(m.kind));
+  if (noiseOn) {
+    const seen = new Set<string>();
+    const blocks: string[] = [];
+    const walk = (c: Cell, path: string) => {
+      if (seen.has(c.id)) return;
+      seen.add(c.id);
+      for (const q of c.parts) {
+        if (q.kind === "sparam" && !q.offChip) blocks.push(path + q.name);
+        else if (q.kind === "block") {
+          const child = env.project.cells.find((x) => x.id === q.cell);
+          if (child) walk(child, `${path}${q.name}/`);
+        }
+      }
+    };
+    walk(cell, "");
+    if (blocks.length) {
+      const own = cell.parts.filter((q) => q.kind === "sparam").map((q) => q.id);
+      push({
+        id: "sparam-noiseless",
+        severity: "warning",
+        title: `${blocks.join(", ")} ${blocks.length === 1 ? "is an S-parameter block" : "are S-parameter blocks"}: noiseless, so the noise result leaves out ${blocks.length === 1 ? "its" : "their"} loss`,
+        fix: "For an extracted coil or line, insert the physical model instead (MCP em_extract model=physical, or the CLI em --insert): its resistors make the thermal noise. Otherwise read the noise figure as a lower bound.",
+        parts: own,
+      });
     }
   }
 
@@ -475,6 +532,15 @@ export function runChecks(cell: Cell, env: Env, conn: Connectivity = connectivit
       }
       vals[name] = v;
       if (def.choices && !def.choices.includes(v)) offList = true;
+      const snapped = offParamStep(def, v);
+      if (snapped !== null)
+        push({
+          id: `step-${part.id}-${name}`,
+          severity: "warning",
+          title: `${def.label} of ${part.name} is ${v} ${def.unit}, off the ${def.step} ${def.unit} step`,
+          fix: `The netlist and the layout use ${snapped} ${def.unit}. Set ${part.name}.${name}${expr ? ` (or the variables in "${expr}")` : ""} to ${snapped} so the schematic says what is drawn.`,
+          parts: [part.id],
+        });
       const withheld = withheldValueWarning(pdk, dev!.id, name, v);
       if (withheld) {
         // A value the package withholds: the models have it, so it simulates; the layout cannot draw it, and the check says why.
@@ -530,6 +596,14 @@ export function runChecks(cell: Cell, env: Env, conn: Connectivity = connectivit
       push({ id: `valexpr-${part.id}`, severity: "error", title: `${part.name} expression "${part.valueExpr}": ${(e as Error).message}`, fix: "Fix the expression or define the variable.", parts: [part.id] });
     }
   }
+  for (const part of cell.parts.filter((p) => isSource(p.kind) && p.dcExpr?.trim() && p.wave?.type === "dc")) {
+    try {
+      const v = evalParamExpr(part.dcExpr!, designVars, evalExpr);
+      if (!Number.isFinite(v)) throw new Error("the result is not a finite number");
+    } catch (e) {
+      push({ id: `dcexpr-${part.id}`, severity: "error", title: `${part.name} DC expression "${part.dcExpr}": ${(e as Error).message}`, fix: "Fix the expression, or define the variable it uses (Simulate → Variables; set_vars for an agent).", parts: [part.id] });
+    }
+  }
 
   // External subcircuit references & iterated instance bus width checks.
   for (const part of electrical) {
@@ -571,7 +645,7 @@ export function runChecks(cell: Cell, env: Env, conn: Connectivity = connectivit
       id: "no-layout",
       severity: "warning",
       title: `${n} ideal part${n > 1 ? "s" : ""} inside the cell will have no layout: ${noLayout.map((p) => p.name).slice(0, 5).join(", ")}${n > 5 ? ` and ${n - 5} more` : ""}`,
-      fix: "Before layout, replace them with PDK devices (resistor, capacitor) or with a circuit of transistors. If one is part of the testbench (a load, an external part), select it and tick Off chip in the panel on the right.",
+      fix: "Before layout, replace them with PDK devices (resistor, capacitor) or with a circuit of transistors. If one is part of the testbench (a load, an external part), mark it off-chip (Off chip in its properties; patch_schematic set_params {offChip: true} for an agent).",
       parts: noLayout.map((p) => p.id),
     });
   }
@@ -580,7 +654,7 @@ export function runChecks(cell: Cell, env: Env, conn: Connectivity = connectivit
   const names = new Map<string, Part>();
   for (const part of electrical) {
     const other = names.get(part.name.toLowerCase());
-    if (other) push({ id: `dupname-${part.id}`, severity: "error", title: `Two parts are named ${part.name}`, fix: "Rename one of them in the panel on the right.", parts: [part.id, other.id] });
+    if (other) push({ id: `dupname-${part.id}`, severity: "error", title: `Two parts are named ${part.name}`, fix: "Rename one of them in its properties.", parts: [part.id, other.id] });
     else names.set(part.name.toLowerCase(), part);
   }
 
@@ -629,7 +703,7 @@ export function dcIslands(cell: Cell, conn: Connectivity, env: Env): { nets: Net
       }
       if (k !== "device") continue;
       const dev = deviceOf(p.part);
-      if (!dev || dev.kind === "capacitor" || dev.kind === "resistor") continue;
+      if (!dev || dev.kind === "capacitor" || dev.kind === "resistor" || dev.kind === "inductor") continue;
       const role = dev.pins.find((x) => x.name === p.pin)?.role;
       if (role !== undefined && role !== "gate" && role !== "bulk" && role !== "substrate") anchored.add(net);
     }

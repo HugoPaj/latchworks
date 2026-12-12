@@ -73,8 +73,9 @@ export function addFill(layout: LayoutCell, pdk: Pdk, opts: FillOptions = {}): F
     if (f.deviceCellKeepout !== undefined) for (const o of devices) keep.push(grow(o.bbox, f.deviceCellKeepout));
     for (const s of flat) {
       // An RF keep-out (an inductor's, a transformer's, a line's) on a marker layer (GUARD,
-      // BOUNDARY): no fill of any layer inside it. On a mask layer it blocks that layer's fill.
-      if (s.role === "keepout" && LAYER[s.layer].kind === "marker") {
+      // BOUNDARY), or a package inductor's IND marker: no fill of any layer inside it. On a mask
+      // layer it blocks that layer's fill.
+      if ((s.role === "keepout" || s.layer === "IND") && LAYER[s.layer].kind === "marker") {
         keep.push(grow(s, f.spacing));
         continue;
       }

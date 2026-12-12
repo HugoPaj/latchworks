@@ -10,11 +10,16 @@ import { findDevice, type PdkDevice } from "./pdk.ts";
 import { foundryCellMismatch } from "./foundry-cells.ts";
 import { paramValueProblem, signoffExceptionAt } from "./device-offer.ts";
 import {
+  CUT_LINKS,
+  METAL_STACK,
+  clearanceOf,
   cutBox,
   deriveRules,
+  spacingBetween,
   wideWireThreshold,
   newShapeId,
   paramsOf,
+  pinOfRole,
   type Box,
   type DeviceConstraint,
   type DrcRules,
@@ -31,16 +36,21 @@ import {
   type MatchedGroupConstraint,
   type SymmetryConstraint,
 } from "./layout-types.ts";
-import { bboxOf, ceil5, ceilGrid, flattenLayout, grow, refBoxOf, snap, snapGrid } from "./layout-spatial.ts";
+import { bboxOf, ceil5, ceilGrid, flattenLayout, grow, refBoxOf, snap, snapGrid, withMappedPoints } from "./layout-spatial.ts";
 import { type Column, type Unit } from "./layout-pcell.ts";
 import { findPairs, mosSpec, mosStrip, pairOrder, type DiffusionSplit, type MosSpec } from "./layout-mos.ts";
 import { modgenOrder, mosFolded, mosModgen } from "./layout-modgen.ts";
+import { capArrayOrder, capArrayProblem, capArrayShape, mimArrayUnits } from "./layout-cap-array.ts";
 import { bipolarUnit, capacitorUnit, diffResistorUnit, diodeUnit, wellResistorUnit, junctionDiodeUnit, mimUnit, mosVaractorUnit, pairVaractorUnit, resistorUnit, schottkyUnit, serpentineResistorUnit, slotResistorUnit } from "./layout-passives.ts";
 import { foundryUnit } from "./layout-foundry-place.ts";
+import { inductorUnit } from "./layout-inductor.ts";
 import { addSupplyPins, devicesNets, supplyNets } from "./layout-supply-pins.ts";
-import { runAntennaCheck } from "./layout-drc.ts";
+import { runAntennaCheck, runDrc, type DrcViolation } from "./layout-drc.ts";
 import { composeBlockRows } from "./layout-compose.ts";
+import { macroBlockNets, rawSubcktPorts } from "./layout-macro.ts";
 import { optimizePlacement } from "./layout-place.ts";
+import { cutsAcross } from "./layout-via-stack.ts";
+import { netWidthRules } from "./layout-constraints.ts";
 
 export type Floorplan = "row" | "2d-rows" | "symmetric";
 export type Wiring = "full" | "no-channel" | "devices-only";
@@ -145,6 +155,46 @@ export function generateLayoutFromCell(circuit: Circuit, env: LayoutEnv, opts: G
   return generateCell(joinProbeNets(circuit), env, opts, []);
 }
 
+/**
+ * A cell that places a hardened macro (`blockLayouts`) and has devices of its own: the devices
+ * moved into a block `<cell>_devices` (its ports the nets they share with the rest of the cell and
+ * the cell's own ports), whose layout is generated here with the cell's options and constraints and
+ * handed over in `blockLayouts`. Null when the cell has no macro or no devices of its own.
+ */
+function devicesBesideMacros(circuit: Circuit, env: LayoutEnv, opts: GenerateOptions, trail: string[]): { circuit: Circuit; opts: GenerateOptions; note: string } | null {
+  const offChip = new Set(circuit.offChip ?? []);
+  const subs = new Set((circuit.subcircuits ?? []).map((sc) => sc.name));
+  const isMacro = (i: Circuit["instances"][number]) => "block" in i && !subs.has(i.block) && !offChip.has(i.id) && !!opts.blockLayouts?.[i.block]?.foundry?.macro;
+  if (!circuit.instances.some(isMacro)) return null;
+  const devices = circuit.instances.filter((i) => "device" in i && !offChip.has(i.id));
+  if (!devices.length) return null;
+  const rest = circuit.instances.filter((i) => !devices.includes(i));
+  const inside = devicesNets(circuit, devices);
+  const outside = new Set<string>([...devicesNetsAll(rest), ...(circuit.ports ?? [])]);
+  const globals = new Set([...(circuit.globals ?? []), "0", circuit.ground]);
+  const ports = [...inside].filter((n) => outside.has(n) && !globals.has(n)).sort();
+  let name = `${circuit.name}_devices`;
+  while (subs.has(name) || opts.blockLayouts?.[name]) name += "_";
+  const taken = new Set(circuit.instances.map((i) => i.id.toLowerCase()));
+  let id = "XDEV";
+  for (let k = 1; taken.has(id.toLowerCase()); k++) id = `XDEV${k}`;
+  const sub = { name, ports, instances: devices as NonNullable<Circuit["subcircuits"]>[number]["instances"] };
+  const inst = { id, block: name, nets: ports };
+  const nets = blockNets(circuit, sub, inst);
+  const subCircuit: Circuit = { ...circuit, name, instances: devices, ports, offChip: [], analyses: [] };
+  const child = generateCell(subCircuit, env, { ...opts, name, ports: Object.keys(nets), portsOnTop: true, pinEdges: undefined, maxWidth: undefined, blockRows: undefined }, [...trail, circuit.name]);
+  return {
+    circuit: { ...circuit, instances: [...rest, inst], subcircuits: [...(circuit.subcircuits ?? []), sub] },
+    opts: { ...opts, blockLayouts: { ...opts.blockLayouts, [name]: child } },
+    note: `${devices.map((d) => d.id).join(", ")}: laid out as the block ${id} (${name}) beside the hardened macro${circuit.instances.filter(isMacro).length > 1 ? "s" : ""}, so the cell is made of blocks; LVS compares them as the cell's own devices.`,
+  };
+}
+
+/** The nets any instance connects to (devices' terminals, blocks' and other parts' nets). */
+function devicesNetsAll(instances: Circuit["instances"]): string[] {
+  return instances.flatMap((i) => ("conn" in i && i.conn ? Object.values(i.conn as Record<string, string>) : "nets" in i && Array.isArray(i.nets) ? (i.nets as string[]) : []));
+}
+
 /** The nets a block's sub-cell brings out: its ports, then the ground and global nets it uses. */
 export function blockNets(circuit: Circuit, sub: NonNullable<Circuit["subcircuits"]>[number], inst: { nets: string[] }): Record<string, string> {
   const nets: Record<string, string> = {};
@@ -164,7 +214,8 @@ export function mirrorUnitX(u: Unit): Unit {
   const m = <T extends Box>(b: T): T => ({ ...b, x1: -b.x2, x2: -b.x1 });
   return {
     ...u,
-    shapes: u.shapes.map(m),
+    // A 45° shape (an inductor's coil) keeps its outline.
+    shapes: u.shapes.map((s) => withMappedPoints(s, m(s), (x, y) => ({ x: -x, y }))),
     columns: u.columns.map((c) => ({ ...c, x1: -c.x2, x2: -c.x1 })),
     devices: u.devices.map((d) => ({ ...d, bbox: m(d.bbox), orientation: "MY" as const })),
   };
@@ -313,7 +364,8 @@ export function buildUnits(circuit: Circuit, env: LayoutEnv, opts: GenerateOptio
   for (const { inst, dev } of others) {
     const p = paramsOf(dev, inst);
     const nets = Object.fromEntries(dev.pins.map((pin) => [pin.name, inst.conn[pin.name] ?? (pin.role === "substrate" ? circuit.ground : "")]));
-    const m = Math.max(1, Math.round(p.m ?? 1));
+    // A device without a multiplier (a package inductor) is one copy whatever m an instance carries, as it simulates.
+    const m = dev.params.m ? Math.max(1, Math.round(p.m ?? 1)) : 1;
     const wNm = Math.max(snap((p.w ?? 1) * 1000), 2 * lam), lNm = Math.max(snap((p.l ?? 1) * 1000), 2 * lam);
     let cellId = pdk.layout?.devices?.[dev.id]?.cell;
     // A foundry cell has one size: another size is drawn as a placeholder, and said so.
@@ -348,6 +400,17 @@ export function buildUnits(circuit: Circuit, env: LayoutEnv, opts: GenerateOptio
         const rec = devLayout?.mim;
         const vrec = devLayout?.mosVaractor, prec = devLayout?.varactorPair;
         list.push(rec ? mimUnit(rules, unitId, dev, nets, wNm, lNm, p, rec) : vrec ? mosVaractorUnit(rules, unitId, dev, nets, wNm, lNm, p, vrec) : prec ? pairVaractorUnit(rules, unitId, dev, nets, wNm, lNm, p, prec) : capacitorUnit(rules, unitId, dev, nets, wNm, lNm, p));
+      } else if (dev.kind === "inductor") {
+        const rec = devLayout?.spiral;
+        if (!rec) {
+          if (!k) notes.push(`${inst.id}: the ${pdk.manifest?.name ?? pdk.id} package does not say how to draw ${dev.label ?? dev.id} (layout.devices.${dev.id}.spiral), so it has no layout. Add it to the package, or lay the coil out by hand (Layout → RF → RF Device).`);
+          continue;
+        }
+        try {
+          list.push(inductorUnit(pdk, rules, unitId, dev, nets, p, rec));
+        } catch (e) {
+          if (!k) notes.push(`${inst.id}: ${(e as Error).message}`);
+        }
       } else if (dev.kind === "diode") {
         const rec = devLayout?.junction, sch = devLayout?.schottky;
         list.push(sch ? schottkyUnit(rules, unitId, dev, nets, wNm, lNm, p, sch, circuit.ground) : rec ? junctionDiodeUnit(rules, unitId, dev, nets, wNm, lNm, p, rec, devLayout?.tieGap ?? 0) : diodeUnit(rules, unitId, dev, nets, wNm, lNm, p));
@@ -375,7 +438,27 @@ export function buildUnits(circuit: Circuit, env: LayoutEnv, opts: GenerateOptio
       notes.push(`${grp.id}: resistors and capacitors cannot be matched together. Split the group.`);
       continue;
     }
-    if (grp.pattern === "common-centroid-2d") notes.push(`${grp.id}: passives are matched in one row (1D common centroid); a 2D arrangement is for transistors.`);
+    // MIM capacitors alike: a 2D array, its columns side by side (layout-cap-array.ts).
+    if (grp.pattern === "common-centroid-2d") {
+      const devs = lists.map((l) => l[0].devices[0]);
+      const pdev = pdk.devices.find((d) => d.id === devs[0].device);
+      const rec = pdk.layout?.devices?.[devs[0].device]?.mim;
+      const why = pdev ? capArrayProblem(devs, !!rec, pinOfRole(pdev, "plus") ?? "plus") : "the device is not in the package";
+      if (!why && pdev && rec) {
+        const counts = lists.map((l) => l.length);
+        const shape = capArrayShape(counts.reduce((a, b) => a + b, 0));
+        const grid = capArrayOrder(counts, shape.rows, shape.cols);
+        const members = grp.devices.map((id, i) => ({ id, nets: devs[i].nets, m: devs[i].m, units: counts[i] }));
+        const cols = mimArrayUnits(rules, pdev, rec, devs[0].w * 1000, devs[0].l * 1000, members, grid, grp.id);
+        if (grp.dummies) notes.push(`${grp.id}: a capacitor array is drawn without dummy units; ring it with dummies by hand if the foundry asks for them.`);
+        if (grp.guardRing) notes.push(`${grp.id}: a guard ring is drawn around transistors only; tie the passives' substrate with taps.`);
+        notes.push(`${grp.id}: ${grp.devices.join(", ")} in a ${grid.rows} × ${grid.cols} common-centroid array of ${counts.reduce((a, b) => a + b, 0)} units.`);
+        passive.set(grp.devices[0], cols);
+        for (const id of grp.devices.slice(1)) passive.set(id, []);
+        continue;
+      }
+      notes.push(`${grp.id}: ${why}; it is matched in one row (1D common centroid) instead.`);
+    }
     const order = modgenOrder(lists.map((l) => l.length), grp.pattern === "interdigitated" ? "interdigitated" : "common-centroid", false);
     const next = lists.map(() => 0);
     const seq = order.map((i) => lists[i][next[i]++]);
@@ -397,7 +480,24 @@ export function buildUnits(circuit: Circuit, env: LayoutEnv, opts: GenerateOptio
   for (const inst of circuit.instances) {
     if (!("block" in inst) || (only && !only.has(inst.id))) continue;
     const sub = subs.get(inst.block);
-    if (!sub) continue;
+    if (!sub) {
+      // A hardened macro given as the block's layout (`blockLayouts`, its placement abstract from
+      // core/layout-macro.ts) is placed as it is, its pins joined to the nets of the block's ports.
+      const macro = opts.blockLayouts?.[inst.block];
+      if (macro?.foundry?.macro && !(circuit.offChip ?? []).includes(inst.id)) {
+        const ports = rawSubcktPorts(circuit.rawSubckts ?? [], inst.block);
+        const m = macroBlockNets(macro, ports ?? [], inst.nets);
+        if (!ports) notes.push(`${inst.id}: no .subckt ${inst.block} among the cell's SPICE views, so its pins cannot be matched to the schematic's nets. Give the block the macro's model view (cli view --macro, MCP patch_schematic set_view with macro).`);
+        else if (m.missing.length) notes.push(`${inst.id}: the macro ${macro.name} has no pin for port${m.missing.length > 1 ? "s" : ""} ${m.missing.join(", ")} of ${inst.block}, so ${m.missing.length > 1 ? "they stay" : "it stays"} open. Harden the macro again from the RTL the block's view was made from.`);
+        library[macro.name] = macro;
+        units.push(blockUnit(macro, inst.id, m.nets));
+        continue;
+      }
+      // A block netlisted from a SPICE view (a hardened macro's model, an extracted view) has no
+      // schematic to generate from: it is left out, and LVS reports it (`unplacedRawBlocks`).
+      if (!only && inst.touchstone === undefined && !(circuit.offChip ?? []).includes(inst.id)) notes.push(`${inst.id}: ${inst.block} is netlisted from a SPICE view, so there is nothing to generate it from; it is left out of this layout. Place its layout (a hardened macro's GDS, the cell's saved layout) by hand, or mark ${inst.id} off-chip.`);
+      continue;
+    }
     if (trail.includes(sub.name) || trail.length > 16) throw new Error(`Block ${inst.id} (${sub.name}) contains itself. Remove that block from its own schematic.`);
     const nets = blockNets(circuit, sub, inst);
     let child = bySub.get(sub.name) ?? opts.blockLayouts?.[sub.name];
@@ -504,7 +604,7 @@ export function putUnit(out: Placement, u: Unit, dx: number, dy: number, flipY =
   for (const c of u.columns) out.columns.push({ ...c, x1: c.x1 + dx, x2: c.x2 + dx, y1: fy(c.y1) + dy, ay: fy(u.yMax) + dy, ...(c.at !== undefined ? { at: fy(c.at) + dy } : {}), ...(flipY ? { down: true } : {}) });
   if (u.ref) out.refs.push({ ...u.ref, x: dx, y: dy });
   if (u.library) out.library[u.library.name] = u.library;
-  if (!u.ref || u.library) for (const s of u.shapes) if (s.role !== "keepout") out.shapes.push({ ...s, ...mv(s) });
+  if (!u.ref || u.library) for (const s of u.shapes) if (s.role !== "keepout") out.shapes.push(withMappedPoints(s, mv(s), (x, y) => ({ x: x + dx, y: fy(y) + dy })));
   for (const d of u.ref && !u.library ? [] : u.devices) {
     const existing = out.devices.find((e) => e.id === d.id);
     if (existing) {
@@ -680,6 +780,353 @@ function pushAll<T>(into: T[], items: readonly T[]): void {
 }
 
 /**
+ * Cuts on `cut` filling `box`, the overlap of the two metals it joins (`lower`, `upper`), each cut
+ * kept the larger enclosure of either metal from the box's edges: an N x M array at the cut
+ * spacing, centred on the grid (one cut when no more fit).
+ */
+export function cutArrayIn(rules: DrcRules, cut: LayerName, lower: LayerName, upper: LayerName, box: Box, net: string): LayoutRect[] {
+  const g = rules.grid && rules.grid > 0 ? rules.grid : 5;
+  const cw = rules.cutSize?.[cut] ?? 2 * rules.lambda;
+  const enc = ceilGrid(Math.max(encOf(rules, cut, lower), encOf(rules, cut, upper)), g);
+  const pitch = cw + ceilGrid(rules.minSpacing[cut] ?? cw, g);
+  const along = (lo: number, hi: number): number[] => {
+    const n = cutsAcross(hi - lo, cw, pitch, enc);
+    const span = (n - 1) * pitch + cw;
+    const slack = hi - lo - 2 * enc - span;
+    const at = slack >= 0 ? lo + enc + Math.floor(slack / 2 / g) * g : Math.round(((lo + hi) / 2 - cw / 2) / g) * g;
+    return Array.from({ length: n }, (_, k) => at + k * pitch);
+  };
+  const out: LayoutRect[] = [];
+  for (const x of along(box.x1, box.x2)) for (const y of along(box.y1, box.y2)) out.push({ id: newShapeId(), layer: cut, x1: x, y1: y, x2: x + cw, y2: y + cw, net, role: "via" });
+  return out;
+}
+
+/**
+ * Where each column of a wide net (`wide`: net to width) runs: as wide as its rule where the
+ * neighbours leave room, else as wide as they allow (never narrower than the column). `riser`:
+ * from the access edge on. Up columns keep clear of the other nets' up columns (their risers run
+ * the whole way up) and of the row's metal near the access edge; a column bridged for the antenna
+ * (`bridge`) or hanging down also keeps clear of the columns going the other way, whose metal 4
+ * crosses the same channel. `foot`: the unit's own metal-2 riser below the access edge widened
+ * the same way, clear of the device's other metal 2 and of the other columns' risers. Keyed by
+ * `key`; computed on the trial placement (`trial`), whose columns sit where the cell's do.
+ * `rowShapesAbove`: in one row, a unit's metal may stand above the access edge (a block's pins).
+ */
+function widenColumns(rules: DrcRules, trial: Placement, wide: Map<string, number>, bridge: Set<string>, key: (c: PlacedColumn) => string, rowShapesAbove: boolean): { riser: Map<string, { x1: number; x2: number }>; foot: Map<string, { x1: number; x2: number }> } {
+  const riser = new Map<string, { x1: number; x2: number }>();
+  const foot = new Map<string, { x1: number; x2: number }>();
+  if (!wide.size) return { riser, foot };
+  const g = rules.grid && rules.grid > 0 ? rules.grid : 5;
+  const tall = 1e9;
+  const cols = trial.columns.filter((c) => { const W = wide.get(c.net); return W !== undefined && c.x2 - c.x1 < W; });
+  // The widest box up to W around the column within (lo, hi), centred where the room allows.
+  const fit = (c: PlacedColumn, W: number, lo: number, hi: number): { x1: number; x2: number } | null => {
+    const room = Math.floor(hi / g) * g - Math.ceil(lo / g) * g;
+    const w = Math.min(W, Number.isFinite(room) ? room : W);
+    if (w <= c.x2 - c.x1) return null;
+    let x1 = Math.round(((c.x1 + c.x2) / 2 - w / 2) / g) * g;
+    x1 = Math.min(x1, c.x1, Math.floor(hi / g) * g - w);
+    x1 = Math.max(x1, Math.ceil(lo / g) * g, c.x2 - w);
+    return { x1, x2: x1 + w };
+  };
+  const pass = (which: "riser" | "foot") => {
+    for (const c of cols) {
+      const W = wide.get(c.net)!;
+      const bridged = !c.down && bridge.has(key(c));
+      const layers: LayerName[] = which === "riser" && (bridged || c.down) ? ["MET2", "MET3", "MET4"] : ["MET2"];
+      // The metal as it will be: W wide and at least as tall, so a wide-wire spacing applies when W is over the threshold.
+      const probe = { x1: 0, y1: 0, x2: W, y2: W };
+      const reach = (o: Box, only?: LayerName) => Math.max(...(only ? [only] : layers).map((l) => spacingBetween(rules, l, probe, o)));
+      let lo = -Infinity, hi = Infinity, stuck = false;
+      const block = (o: Box, sp: number) => {
+        if (o.x2 + sp <= c.x1) lo = Math.max(lo, o.x2 + sp);
+        else if (o.x1 - sp >= c.x2) hi = Math.min(hi, o.x1 - sp);
+        else stuck = true;
+      };
+      // The net's own columns going the same way run over the same span above the access edge:
+      // their risers may merge, but must not end up closer than the spacing (a notch).
+      const mates: { x1: number; x2: number }[] = [];
+      for (const o of trial.columns) {
+        if (o === c) continue;
+        if (which === "riser" && o.net === c.net && !!o.down === !!c.down) {
+          mates.push(riser.get(key(o)) ?? o);
+          continue;
+        }
+        const crosses = !!o.down === !!c.down || (which === "riser" && (c.down ? !o.down && bridge.has(key(o)) : bridged && !!o.down));
+        if (!crosses) continue;
+        for (const ob of [o, riser.get(key(o)), foot.get(key(o))]) {
+          if (!ob) continue;
+          const box = { x1: ob.x1, x2: ob.x2, y1: -tall, y2: tall };
+          block(box, reach(box));
+        }
+      }
+      const S = Math.max(...layers.map((l) => clearanceOf(rules, l, [probe])));
+      // The y span the metal covers: the access edge on (riser), or the column's own riser (foot).
+      const yLo = which === "foot" && !c.down ? Math.min(c.y1, c.ay) : c.ay;
+      const yHi = which === "foot" && c.down ? Math.max(c.y1, c.ay) : c.ay;
+      for (const s of trial.shapes) {
+        // The column's own metal (its riser, its pads) is joined to it, not in its way.
+        if (!layers.includes(s.layer) || (s.net === c.net && s.x1 < c.x2 && s.x2 > c.x1)) continue;
+        const near = c.down ? s.y2 > yLo && s.y1 < yHi + S : s.y2 > yLo - S && (s.y1 < yHi || rowShapesAbove);
+        if (near) block(s, reach(s, s.layer));
+      }
+      if (stuck) continue;
+      let b = fit(c, W, lo, hi);
+      const sp = rules.minSpacing.MET2 ?? 0;
+      for (const m of mates) {
+        if (!b) break;
+        const gap = Math.max(m.x1 - b.x2, b.x1 - m.x2);
+        if (gap <= 0 || gap >= sp) continue;
+        // Close the gap when the room allows, else step back to the spacing.
+        const joined = m.x2 <= b.x1 ? { x1: m.x2, x2: b.x2 } : { x1: b.x1, x2: m.x1 };
+        const apart = m.x2 <= b.x1 ? { x1: Math.max(b.x1, m.x2 + sp), x2: b.x2 } : { x1: b.x1, x2: Math.min(b.x2, m.x1 - sp) };
+        b = joined.x1 >= lo && joined.x2 <= hi ? joined : apart.x1 <= c.x1 && apart.x2 >= c.x2 && apart.x2 - apart.x1 > c.x2 - c.x1 ? apart : null;
+      }
+      if (b) (which === "riser" ? riser : foot).set(key(c), b);
+    }
+  };
+  pass("riser");
+  pass("foot");
+  return { riser, foot };
+}
+
+/** Euclidean gap between two boxes (0 when they touch or overlap). */
+const gapOf = (a: Box, b: Box) => Math.hypot(Math.max(0, Math.max(a.x1, b.x1) - Math.min(a.x2, b.x2)), Math.max(0, Math.max(a.y1, b.y1) - Math.min(a.y2, b.y2)));
+
+const CUT_METALS: Partial<Record<LayerName, [LayerName, LayerName]>> = { VIA2: ["MET2", "MET3"], VIA3: ["MET3", "MET4"] };
+
+/**
+ * The generator's single cuts on a wide net (`wide`) made into arrays: each cut's metal-2/3 or
+ * metal-3/4 overlap (the routed shapes from index `from` on) filled with as many cuts as fit, so a
+ * low-resistance net does not go through one cut where its wires meet.
+ */
+function arrayWideCuts(rules: DrcRules, shapes: LayoutRect[], from: number, wide: Map<string, number>): LayoutRect[] {
+  if (!wide.size) return shapes;
+  const fresh = shapes.slice(from);
+  const drop = new Set<string>();
+  const add: LayoutRect[] = [];
+  const holds = (layer: LayerName, net: string, v: Box) => fresh.filter((s) => s.layer === layer && s.net === net && s.role === "route" && s.x1 <= v.x1 && s.x2 >= v.x2 && s.y1 <= v.y1 && s.y2 >= v.y2);
+  for (const v of fresh) {
+    const metals = CUT_METALS[v.layer];
+    if (v.role !== "via" || !v.net || !wide.has(v.net) || !metals || drop.has(v.id)) continue;
+    let best: Box | null = null, area = 0;
+    for (const a of holds(metals[0], v.net, v))
+      for (const b of holds(metals[1], v.net, v)) {
+        const o = { x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1), x2: Math.min(a.x2, b.x2), y2: Math.min(a.y2, b.y2) };
+        const ar = (o.x2 - o.x1) * (o.y2 - o.y1);
+        if (ar > area) (best = o), (area = ar);
+      }
+    if (!best) continue;
+    const region = best;
+    const arr = cutArrayIn(rules, v.layer, metals[0], metals[1], region, v.net);
+    if (arr.length < 2) continue;
+    // This net's single cuts in the same overlap go; the array keeps the cut spacing from every
+    // cut that stays (another net's, one outside the overlap, an array already placed).
+    const space = rules.minSpacing[v.layer] ?? 0;
+    const inside = (k: Box) => k.x1 >= region.x1 && k.x2 <= region.x2 && k.y1 >= region.y1 && k.y2 <= region.y2;
+    const redundant = fresh.filter((k) => k.layer === v.layer && k.net === v.net && k.role === "via" && !drop.has(k.id) && inside(k));
+    const gone = new Set(redundant.map((k) => k.id));
+    const reach = grow(bboxOf(arr), space);
+    const hit = (k: Box) => k.x1 < reach.x2 && k.x2 > reach.x1 && k.y1 < reach.y2 && k.y2 > reach.y1;
+    const stay = [...shapes.filter((k) => k.layer === v.layer && !gone.has(k.id) && !drop.has(k.id) && hit(k)), ...add.filter((k) => k.layer === v.layer && hit(k))];
+    const clear = arr.filter((k) => stay.every((o) => gapOf(k, o) >= space));
+    if (clear.length < 2) continue;
+    for (const k of redundant) drop.add(k.id);
+    pushAll(add, clear);
+  }
+  if (!drop.size) return shapes;
+  const out = shapes.filter((s) => !drop.has(s.id));
+  pushAll(out, add);
+  return out;
+}
+
+/** The two metals each via layer joins (lower, upper). */
+const VIA_METALS = new Map<LayerName, [LayerName, LayerName]>(
+  CUT_LINKS.filter(([c, ls]) => c !== "CONT" && ls.length === 2 && ls.every((l) => METAL_STACK.includes(l))).map(([c, ls]) => [c, [ls[0], ls[1]]]),
+);
+
+/**
+ * The largest box from `seed` towards `target` (the seed always kept) that keeps every obstacle
+ * on `layer` at its spacing (a wide wire's, measured on the box as it stands): each obstacle in
+ * the way cuts the box on the side that loses the least. The net's own metal touching the seed is
+ * joined to it, not in its way. Null when an obstacle already sits within spacing of the seed.
+ */
+function growClear(rules: DrcRules, layer: LayerName, seed: Box, target: Box, net: string, obstacles: readonly LayoutRect[]): Box | null {
+  const g = rules.grid && rules.grid > 0 ? rules.grid : 5;
+  let b: Box = { x1: Math.min(seed.x1, Math.ceil(target.x1 / g) * g), y1: Math.min(seed.y1, Math.ceil(target.y1 / g) * g), x2: Math.max(seed.x2, Math.floor(target.x2 / g) * g), y2: Math.max(seed.y2, Math.floor(target.y2 / g) * g) };
+  const joined = (o: Box) => o.x1 <= seed.x2 && o.x2 >= seed.x1 && o.y1 <= seed.y2 && o.y2 >= seed.y1;
+  const keeps = (c: Box) => c.x1 <= seed.x1 && c.x2 >= seed.x2 && c.y1 <= seed.y1 && c.y2 >= seed.y2;
+  // The obstacles reaching deepest into the box first, so a near one does not cut it on the wrong side.
+  const most = Math.max(rules.minSpacing[layer] ?? 0, ...(rules.wideSpacing ?? []).filter((r) => r.layer === layer).map((r) => r.value));
+  const depth = (o: Box) => {
+    const r = grow(o, most);
+    return Math.max(0, Math.min(r.x2, b.x2) - Math.max(r.x1, b.x1)) * Math.max(0, Math.min(r.y2, b.y2) - Math.max(r.y1, b.y1));
+  };
+  const inWay = obstacles.filter((o) => o.layer === layer && !(o.net === net && o.role !== "keepout" && joined(o)) && depth(o) > 0);
+  for (const o of inWay.map((o) => ({ o, d: depth(o) })).sort((p, q) => q.d - p.d).map((x) => x.o)) {
+    const sp = spacingBetween(rules, layer, b, o);
+    if (gapOf(b, o) >= sp) continue;
+    const cuts = [
+      { ...b, x2: Math.floor((o.x1 - sp) / g) * g },
+      { ...b, x1: Math.ceil((o.x2 + sp) / g) * g },
+      { ...b, y2: Math.floor((o.y1 - sp) / g) * g },
+      { ...b, y1: Math.ceil((o.y2 + sp) / g) * g },
+    ].filter(keeps);
+    if (!cuts.length) return null;
+    b = cuts.reduce((m, c) => ((c.x2 - c.x1) * (c.y2 - c.y1) > (m.x2 - m.x1) * (m.y2 - m.y1) ? c : m));
+  }
+  return b;
+}
+
+/** An up column drawn as a metal-2 riser (`riser`) with a via 2 (`via`) on its metal-3 track, whose top is `top`. */
+interface StraightJoin {
+  c: PlacedColumn;
+  riser: LayoutRect;
+  via: LayoutRect;
+  top: number;
+}
+
+/**
+ * Up columns whose device already rises on the channel's metal (a foundry cell's metal-3 riser
+ * above its keep-out, which comes down to metal 2 for the column) joined to their metal-3 track
+ * straight: the device's riser runs on up into the track, and the channel's metal-2 riser and
+ * its via 2 go, so the net does not drop to metal 2 and climb back through two via junctions.
+ * Only for terminals on a diffusion (a bipolar's, a diode's: no antenna to bridge), and only
+ * where no other net's metal 3 (another track, a bridged column's landing, a placed cell's) lies
+ * within spacing of the run and the built-in DRC around it finds nothing new. The unit's own
+ * metal-2 column (the terminal, its label and pin) stays, joined to the riser at its foot.
+ * Returns the shapes and the metal-2 risers removed.
+ */
+function straightRisers(rules: DrcRules, cell: LayoutCell, joins: StraightJoin[]): { shapes: LayoutRect[]; dropped: string[] } {
+  let shapes = cell.shapes;
+  const dropped: string[] = [];
+  const kindOf = new Map(cell.devices.map((d) => [d.id, d.kind]));
+  const placed = cell.refs?.length ? flattenLayout({ ...cell, shapes: [] }).shapes.filter((s) => s.layer === "MET3") : [];
+  const key = (v: DrcViolation) => `${v.rule}|${v.layer}|${v.bbox.x1},${v.bbox.y1},${v.bbox.x2},${v.bbox.y2}`;
+  const findings = (list: LayoutRect[], region: Box) => runDrc({ ...cell, shapes: list }, rules, { region }).map(key);
+  const most = Math.max(rules.minSpacing.MET3 ?? 0, ...(rules.wideSpacing ?? []).filter((r) => r.layer === "MET3").map((r) => r.value), 2 * rules.lambda);
+  for (const { c, riser, via, top } of joins) {
+    if (!c.pins.length || !c.pins.every((p) => { const k = kindOf.get(p.device); return k !== undefined && onDiffusion(k, p.pin); })) continue;
+    const owners = new Set(c.pins.map((p) => p.device));
+    const dev = shapes.find((s) => s.role === "riser" && s.layer === "MET3" && s.net === c.net && !!s.device && owners.has(s.device) && !s.points && s.x1 < c.x2 && s.x2 > c.x1 && s.y1 < c.y1 && s.y2 >= c.y1);
+    if (!dev || dev.y2 >= top) continue;
+    const box: Box = { x1: dev.x1, y1: dev.y1, x2: dev.x2, y2: top };
+    const run: Box = { x1: box.x1, y1: dev.y2, x2: box.x2, y2: top };
+    const blocked = [...shapes, ...placed].some((o) => o.layer === "MET3" && (o.net !== c.net || o.role === "keepout") && gapOf(run, o) < spacingBetween(rules, "MET3", box, o));
+    if (blocked) continue;
+    const next = shapes.filter((s) => s !== riser && s !== via).map((s) => (s === dev ? { ...s, y2: top } : s));
+    const region = grow(bboxOf([box, riser, via]), 2 * most);
+    const was = new Set(findings(shapes, region));
+    if (findings(next, region).some((k) => !was.has(k))) continue;
+    shapes = next;
+    dropped.push(riser.id);
+  }
+  return { shapes, dropped };
+}
+
+/**
+ * A wide net's (`wide`: net to width) wiring inside its devices' units, below the access edge,
+ * made to carry it: a device's riser on a metal other than metal 2 (a foundry cell's, above its
+ * keep-out; metal 2's is `widenColumns`' foot) widened towards the rule's width, each via landing
+ * of the device (the cut on a foundry pin, the riser-to-riser cut, a resistor head's via 1) grown
+ * on both metals towards the other's metal (within the rule's width around the cut), and the
+ * overlap filled with a cut array. Everything keeps every other shape, the placed cells' (a
+ * foundry cell's pins and keep-out) included, at its spacing; device geometry is never edited.
+ */
+function widenDeviceWiring(rules: DrcRules, cell: LayoutCell, wide: Map<string, number>): LayoutRect[] {
+  const own = cell.shapes;
+  const isDev = (s: LayoutRect) => !!s.device && !!s.net && wide.has(s.net);
+  if (!own.some((s) => isDev(s) && ((s.role === "via" && VIA_METALS.has(s.layer)) || (s.role === "riser" && s.layer !== "MET2")))) return own;
+  const g = rules.grid && rules.grid > 0 ? rules.grid : 5;
+  // The placed cells' shapes (a foundry cell's pins and keep-out) stay as they are: obstacles, and a pin a landing's lower metal.
+  const placed = flattenLayout({ ...cell, shapes: own }).shapes.slice(own.length);
+  let shapes = own.slice();
+  const all = () => [...shapes, ...placed];
+  const replace = (s: LayoutRect, b: Box) => {
+    const next = { ...s, ...b };
+    shapes[shapes.indexOf(s)] = next;
+    return next;
+  };
+  // Each edit is kept only when the built-in DRC around it finds nothing it did not find before
+  // (a grown pad joined to a rail can make a wide piece whose wider spacing the rail then lacks).
+  const key = (v: DrcViolation) => `${v.rule}|${v.layer}|${v.bbox.x1},${v.bbox.y1},${v.bbox.x2},${v.bbox.y2}`;
+  const findings = (list: LayoutRect[], region: Box) => runDrc({ ...cell, shapes: list }, rules, { region }).map(key);
+  const attempt = (edit: () => Box | null) => {
+    const before = shapes.slice();
+    const region = edit();
+    if (!region) {
+      shapes = before;
+      return;
+    }
+    const was = new Set(findings(before, region));
+    if (findings(shapes, region).some((k) => !was.has(k))) shapes = before;
+  };
+  const growable = (s: LayoutRect) => isDev(s) && (s.role === "via" || s.role === "strap" || s.role === "riser") && !s.points;
+  // Risers on metal 3 and up: as wide as the rule where the neighbours allow.
+  for (const s of own) {
+    if (!isDev(s) || s.role !== "riser" || s.layer === "MET2" || s.points) continue;
+    const W = wide.get(s.net!)!;
+    const upright = s.y2 - s.y1 >= s.x2 - s.x1;
+    if ((upright ? s.x2 - s.x1 : s.y2 - s.y1) >= W) continue;
+    const mid = snapGrid(upright ? (s.x1 + s.x2) / 2 : (s.y1 + s.y2) / 2, g);
+    const target = upright ? { x1: mid - W / 2, x2: mid + W / 2, y1: s.y1, y2: s.y2 } : { x1: s.x1, x2: s.x2, y1: mid - W / 2, y2: mid + W / 2 };
+    attempt(() => {
+      const b = growClear(rules, s.layer, s, target, s.net!, all());
+      return b && replace(s, b);
+    });
+  }
+  // Via landings: both metals grown towards each other, the overlap a cut array.
+  const area = (b: Box) => Math.max(0, b.x2 - b.x1) * Math.max(0, b.y2 - b.y1);
+  const meet = (a: Box, b: Box): Box => ({ x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1), x2: Math.min(a.x2, b.x2), y2: Math.min(a.y2, b.y2) });
+  const holds = (layer: LayerName, net: string, v: Box) => all().filter((s) => s.layer === layer && s.net === net && s.role !== "keepout" && !s.points && s.x1 <= v.x1 && s.x2 >= v.x2 && s.y1 <= v.y1 && s.y2 >= v.y2);
+  for (const v of own) {
+    const metals = VIA_METALS.get(v.layer);
+    if (!metals || v.role !== "via" || !isDev(v) || !shapes.includes(v)) continue;
+    const net = v.net!;
+    const W = wide.get(net)!;
+    const cx = snapGrid((v.x1 + v.x2) / 2, g), cy = snapGrid((v.y1 + v.y2) / 2, g);
+    const near = { x1: cx - W / 2, y1: cy - W / 2, x2: cx + W / 2, y2: cy + W / 2 };
+    attempt(() => {
+      const changed: Box[] = [];
+      // Twice: each metal grows towards the other's as the other has grown.
+      for (const [k, layer] of [...metals.entries(), ...metals.entries()]) {
+        const others = holds(metals[1 - k], net, v);
+        // The landing pad itself (the smallest of the device's metal there): a riser through it stays as wide as it is.
+        const seed = holds(layer, net, v).filter((s) => shapes.includes(s) && growable(s)).reduce<LayoutRect | undefined>((m, s) => (!m || area(s) < area(m) ? s : m), undefined);
+        if (!others.length || !seed) continue;
+        const target = meet(bboxOf(others), near);
+        if (area(target) <= 0) continue;
+        const b = growClear(rules, layer, seed, target, net, all());
+        if (b && area(b) > area(seed)) changed.push(replace(seed, b));
+      }
+      let box: Box | null = null;
+      for (const a of holds(metals[0], net, v))
+        for (const b of holds(metals[1], net, v)) {
+          const o = meet(a, b);
+          if (!box || area(o) > area(box)) box = o;
+        }
+      const region = box;
+      const arr = region ? cutArrayIn(rules, v.layer, metals[0], metals[1], region, net) : [];
+      if (!region || arr.length < 2) return changed.length ? bboxOf(changed) : null;
+      // The net's single cuts in the overlap go; the array keeps the cut spacing from every cut that stays.
+      const space = rules.minSpacing[v.layer] ?? 0;
+      const inside = (k: Box) => k.x1 >= region.x1 && k.x2 <= region.x2 && k.y1 >= region.y1 && k.y2 <= region.y2;
+      const gone = new Set(shapes.filter((k) => k.layer === v.layer && k.net === net && k.role === "via" && inside(k)));
+      const reach = grow(bboxOf(arr), space);
+      const hit = (k: Box) => k.x1 < reach.x2 && k.x2 > reach.x1 && k.y1 < reach.y2 && k.y2 > reach.y1;
+      const stay = all().filter((k) => k.layer === v.layer && !gone.has(k) && hit(k));
+      const clear = arr.filter((k) => stay.every((o) => gapOf(k, o) >= space));
+      if (clear.length < 2) return changed.length ? bboxOf(changed) : null;
+      // The array's cuts belong to the device, like the cut they replace.
+      shapes = shapes.filter((k) => !gone.has(k));
+      for (const k of clear) shapes.push({ ...k, device: v.device });
+      return bboxOf([...changed, ...clear]);
+    });
+  }
+  return shapes;
+}
+
+/**
  * Two rows with the channel between: NMOS (and passives, blocks) below with risers up to
  * y = 0, PMOS above mirrored top to bottom so their risers hang down to y = `top`. Neighbouring
  * PMOS wells on one net are merged (the gap filled with well) where neither needs its own.
@@ -715,11 +1162,59 @@ function placeTwoRows(rules: DrcRules, units: Unit[], top: number, isolated: Set
   return out;
 }
 
-function generateCell(circuit: Circuit, env: LayoutEnv, opts: GenerateOptions, trail: string[]): LayoutCell {
+/**
+ * The order of a row of blocks with the shortest total span of the nets between them (each net from
+ * its leftmost to its rightmost block, by the blocks' centres), supplies left out; every order is
+ * tried for up to seven blocks, ties kept in the given order.
+ */
+export function shortestBlockOrder<T extends { id: string; child: LayoutCell; nets: Record<string, string> }>(blocks: T[], skip: Set<string>): T[] {
+  if (blocks.length < 3 || blocks.length > 7) return blocks;
+  const netsOf = blocks.map((b) => new Set(Object.values(b.nets).filter((n) => !skip.has(n))));
+  const cost = (order: number[]) => {
+    let x = 0;
+    const at: number[] = [];
+    for (const i of order) {
+      const w = blocks[i].child.bbox.x2 - blocks[i].child.bbox.x1;
+      at[i] = x + w / 2;
+      x += w;
+    }
+    const span = new Map<string, [number, number]>();
+    order.forEach((i) => {
+      for (const n of netsOf[i]) {
+        const s = span.get(n);
+        span.set(n, s ? [Math.min(s[0], at[i]), Math.max(s[1], at[i])] : [at[i], at[i]]);
+      }
+    });
+    let c = 0;
+    for (const [a, b] of span.values()) c += b - a;
+    return c;
+  };
+  let best = blocks.map((_, i) => i);
+  let bestCost = cost(best);
+  const perm = (rest: number[], done: number[]) => {
+    if (!rest.length) {
+      const c = cost(done);
+      if (c < bestCost - 1e-6) (best = [...done]), (bestCost = c);
+      return;
+    }
+    rest.forEach((i, k) => perm([...rest.slice(0, k), ...rest.slice(k + 1)], [...done, i]));
+  };
+  perm(best, []);
+  return best.map((i) => blocks[i]);
+}
+
+function generateCell(circuit0: Circuit, env: LayoutEnv, opts0: GenerateOptions, trail: string[]): LayoutCell {
   const pdk = env.pdk;
   const rules = deriveRules(pdk);
   const lam = rules.lambda;
+  // A hardened macro beside devices of the cell's own: the devices become a block of their own
+  // (generated here, with the cell's layout constraints), so the cell is made of blocks only and
+  // the composer places and routes it with the macro. LVS flattens the block back into the cell.
+  const wrapped = devicesBesideMacros(circuit0, env, opts0, trail);
+  const circuit = wrapped?.circuit ?? circuit0;
+  const opts = wrapped?.opts ?? opts0;
   const built = buildUnits(circuit, env, opts, trail);
+  if (wrapped) built.notes.unshift(wrapped.note);
   const { notes, withheld } = built;
   const library: Record<string, LayoutCell> = { ...built.library };
   const constraints = opts.layoutConstraints ?? [];
@@ -728,15 +1223,26 @@ function generateCell(circuit: Circuit, env: LayoutEnv, opts: GenerateOptions, t
   const route = wiring === "full";
   const bare = wiring === "devices-only";
 
+  // A hardened macro has no risers for the channel router: it is placed only in a cell of blocks, by the composer.
+  const isMacro = (u: Unit) => !!u.ref && !!library[u.ref.cell]?.foundry?.macro;
+  const macros = built.units.filter(isMacro);
+  if (macros.length && !built.units.every((u) => u.ref)) {
+    const ids = macros.map((u) => u.ref!.id).join(", ");
+    notes.push(`${ids}: a hardened macro is placed only in a cell made of blocks, and this cell has devices of its own, so ${ids} ${macros.length > 1 ? "are" : "is"} left out. Put the analog devices in a block of their own, or place the macro by hand (MCP patch_layout place_cell with macro) and route it (route_open).`);
+    built.units = built.units.filter((u) => !isMacro(u));
+  }
   // A cell of blocks only, in rows: placed, routed and pinned by the composer.
-  if ((opts.maxWidth !== undefined || opts.blockRows?.length) && built.units.length) {
+  if ((opts.maxWidth !== undefined || opts.blockRows?.length || macros.length) && built.units.length) {
     if (built.units.every((u) => u.ref)) {
       const supplies = supplyNets(circuit);
       // The cell's own pins (every net the blocks share when it names none), and its supplies.
       const own = opts.ports ?? (circuit.ports?.length ? circuit.ports : [...new Set(built.units.flatMap((u) => Object.values(u.ref!.nets ?? {})))]);
       const ports = [...new Set([...own, ...supplies])];
       const template: LayoutCell = { name: opts.name ?? circuit.name, pdk: pdk.id, lambda: lam, shapes: [], labels: [], pins: [], devices: [], terminals: [], ports: [], bbox: { x1: 0, y1: 0, x2: 0, y2: 0 }, rules, notes: [] };
-      const blocks = built.units.map((u) => ({ id: u.ref!.id, child: library[u.ref!.cell], nets: u.ref!.nets ?? {} }));
+      let blocks = built.units.map((u) => ({ id: u.ref!.id, child: library[u.ref!.cell], nets: u.ref!.nets ?? {} }));
+      // With a macro and no rows given, the blocks go in the order that keeps connected ones close
+      // (a macro's pins are on its edges, and a long run to them trips the process antenna).
+      if (macros.length && !opts.blockRows?.length) blocks = shortestBlockOrder(blocks, new Set(supplies));
       const edges = Object.fromEntries(ports.map((p) => [p, opts.pinEdges?.[p] ?? (supplies.includes(p) ? "N" : "S")])) as Record<string, PinEdge>;
       const r = composeBlockRows(template, blocks, { ...(opts.maxWidth !== undefined ? { maxWidth: opts.maxWidth } : {}), ...(opts.blockRows?.length ? { rows: opts.blockRows } : {}), ...(opts.blockGap !== undefined ? { gap: opts.blockGap } : {}), ports, pinEdges: edges });
       return { ...r.layout, notes: [...notes, ...r.notes], ...(constraints.length ? { layoutConstraints: constraints } : {}) };
@@ -813,9 +1319,17 @@ function generateCell(circuit: Circuit, env: LayoutEnv, opts: GenerateOptions, t
   // A column joined to its track: a metal-2 riser, or (`bridge`, for a gate the riser would
   // give an antenna) a short riser, a metal-3 landing under the channel and metal 4 up to the track.
   const colKey = (c: PlacedColumn) => `${c.net}|${c.x1}|${c.down ? "d" : "u"}`;
+  // Net rules: a net with a minimum width gets its track, risers and cuts at that width (`wideCols`).
+  const wide = route ? netWidthRules(constraints, rules) : new Map<string, number>();
+  const ch = channelGeometry(rules);
+  const wideCols = (bridge: Set<string>) => widenColumns(rules, trial, wide, bridge, colKey, floorplan === "row");
   const draw = (bridge: Set<string>): { cell: LayoutCell; risers: Map<string, { key: string; net: string }> } => {
     const risers = new Map<string, { key: string; net: string }>();
-    type Span = { net: string; x1: number; x2: number; track: number; edge?: PinEdge };
+    const colBox = wideCols(bridge);
+    const bx = (c: PlacedColumn): { x1: number; x2: number } => colBox.riser.get(colKey(c)) ?? c;
+    // A track takes `rows` track rows when it is wider than one, `below` above the lowest so the
+    // track under it keeps `space`, the spacing it needs (a wide wire's, when it is one).
+    type Span = { net: string; x1: number; x2: number; track: number; w: number; rows: number; below: number; space: number; edge?: PinEdge };
     const spans: Span[] = [];
     if (route)
       for (const [net, cs] of byNet) {
@@ -823,25 +1337,32 @@ function generateCell(circuit: Circuit, env: LayoutEnv, opts: GenerateOptions, t
         if (cs.length < 2 && e !== "E" && e !== "W") continue;
         // A via 3 at a track's end needs the track to reach past it by its end enclosure.
         const over = cs.some((c) => c.down || bridge.has(colKey(c))) ? trackOverhang(rules) : 0;
-        const x1 = e === "W" ? xmin : cs.reduce((m, c) => Math.min(m, c.x1), Infinity) - over;
-        const x2 = e === "E" ? xmax : cs.reduce((m, c) => Math.max(m, c.x2), -Infinity) + over;
-        spans.push({ net, x1, x2, track: -1, ...(e ? { edge: e } : {}) });
+        const x1 = e === "W" ? xmin : cs.reduce((m, c) => Math.min(m, bx(c).x1), Infinity) - over;
+        const x2 = e === "E" ? xmax : cs.reduce((m, c) => Math.max(m, bx(c).x2), -Infinity) + over;
+        const w = Math.max(ch.trackW, wide.get(net) ?? 0);
+        if (w === ch.trackW) {
+          spans.push({ net, x1, x2, track: -1, w, rows: 1, below: 0, space: ch.endGap, ...(e ? { edge: e } : {}) });
+          continue;
+        }
+        const space = Math.max(ch.endGap, clearanceOf(rules, "MET3", [{ x1, y1: 0, x2, y2: w }]));
+        const below = Math.max(0, space - ch.trackGap);
+        spans.push({ net, x1, x2, track: -1, w, rows: Math.ceil((below + w + space) / ch.pitch), below, space, ...(e ? { edge: e } : {}) });
       }
-    spans.sort((a, b) => a.x1 - b.x1);
-    const ch = channelGeometry(rules);
-    const trackEnd: number[] = [];
-    for (const sp of spans) {
-      let t = trackEnd.findIndex((end) => end + ch.endGap <= sp.x1);
-      if (t < 0) {
-        t = trackEnd.length;
-        trackEnd.push(0);
-      }
-      trackEnd[t] = sp.x2;
+    // Left-edge packing, the wide tracks first (lowest: their risers are the shortest).
+    const order = [...spans].sort((a, b) => b.rows - a.rows || a.x1 - b.x1);
+    const rowsUsed: { x1: number; x2: number; space: number }[][] = [];
+    const free = (t: number, sp: Span) => (rowsUsed[t] ?? []).every((o) => o.x2 + Math.max(o.space, sp.space) <= sp.x1 || sp.x2 + Math.max(o.space, sp.space) <= o.x1);
+    for (const sp of order) {
+      let t = 0;
+      while (!Array.from({ length: sp.rows }, (_, k) => free(t + k, sp)).every(Boolean)) t++;
+      for (let k = 0; k < sp.rows; k++) (rowsUsed[t + k] ??= []).push({ x1: sp.x1, x2: sp.x2, space: sp.space });
       sp.track = t;
     }
+    const trackEnd = rowsUsed;
     // Any order of whole tracks is as valid as the packing's: the tracks whose nets have the most
     // columns rising from below go lowest (shortest risers), the ones fed from the row above highest.
-    if (trackEnd.length > 1) {
+    // (Not with a track over several rows: those stay lowest, as packed.)
+    if (trackEnd.length > 1 && spans.every((sp) => sp.rows === 1)) {
       const pull = trackEnd.map(() => 0);
       for (const sp of spans) for (const c of byNet.get(sp.net) ?? []) pull[sp.track] += c.down ? -1 : 1;
       const rank = pull.map((p, t) => ({ p, t })).sort((a, b) => b.p - a.p || a.t - b.t);
@@ -856,7 +1377,7 @@ function generateCell(circuit: Circuit, env: LayoutEnv, opts: GenerateOptions, t
     const channelTop = y3lo + landingHeight(rules);
     const placed = floorplan === "2d-rows" ? placeTwoRows(rules, units, channelTop, isolated) : trial;
     for (const [k, v] of Object.entries(placed.library)) library[k] = v;
-    const shapes = [...placed.shapes];
+    let shapes = [...placed.shapes];
     const columns = placed.columns;
     const devices = placed.devices;
     const refs = placed.refs;
@@ -873,29 +1394,44 @@ function generateCell(circuit: Circuit, env: LayoutEnv, opts: GenerateOptions, t
       else nets.set(c.net, [c]);
     }
     const pins: LayoutPin[] = [];
+    // A wide net's column widened down its unit's own riser too, where the device's metal 2 leaves room.
+    for (const c of columns) {
+      const f = colBox.foot.get(colKey(c));
+      if (!f || c.at !== undefined) continue;
+      const owners = [...new Set(c.pins.map((p) => p.device))];
+      shapes.push({ id: newShapeId(), layer: "MET2", x1: f.x1, y1: Math.min(c.y1, c.ay), x2: f.x2, y2: Math.max(c.y1, c.ay), net: c.net, role: "strap", ...(owners.length === 1 ? { device: owners[0] } : {}) });
+    }
+    const routedFrom = shapes.length;
+    // Up columns whose device rises on the track's metal (a foundry cell's riser above its keep-out):
+    // tried straight into the track once every track is drawn (`straightRisers`).
+    const straight: StraightJoin[] = [];
     for (const sp of spans) {
-      const ty = lift + band + base + sp.track * pitch;
-      shapes.push({ id: newShapeId(), layer: "MET3", x1: sp.x1, y1: ty, x2: sp.x2, y2: ty + trackW, net: sp.net, role: "route" });
-      const tc = snap(ty + trackW / 2);
+      const ty = lift + band + base + sp.track * pitch + sp.below;
+      const tw = sp.w;
+      shapes.push({ id: newShapeId(), layer: "MET3", x1: sp.x1, y1: ty, x2: sp.x2, y2: ty + tw, net: sp.net, role: "route" });
+      const tc = snap(ty + tw / 2);
       for (const c of nets.get(sp.net) ?? []) {
-        const mid = (c.x1 + c.x2) / 2;
+        const b = { ...bx(c), net: c.net };
+        const mid = (b.x1 + b.x2) / 2;
         if (!c.down && bridge.has(colKey(c))) {
-          pushAll(shapes, upColumnShapes(rules, c, c.ay, lift + base, ty, trackW));
+          pushAll(shapes, upColumnShapes(rules, b, c.ay, lift + base, ty, tw));
           continue;
         }
         if (!c.down) {
-          const riser: LayoutRect = { id: newShapeId(), layer: "MET2", x1: c.x1, y1: c.ay, x2: c.x2, y2: ty + trackW, net: sp.net, role: "route" };
+          const riser: LayoutRect = { id: newShapeId(), layer: "MET2", x1: b.x1, y1: c.ay, x2: b.x2, y2: ty + tw, net: sp.net, role: "route" };
           risers.set(riser.id, { key: colKey(c), net: c.net });
           shapes.push(riser);
-          shapes.push({ id: newShapeId(), layer: "VIA2", ...cutBox(rules, "VIA2", { x1: mid - lam, y1: tc - lam, x2: mid + lam, y2: tc + lam }), net: sp.net, role: "via" });
+          const via: LayoutRect = { id: newShapeId(), layer: "VIA2", ...cutBox(rules, "VIA2", { x1: mid - lam, y1: tc - lam, x2: mid + lam, y2: tc + lam }), net: sp.net, role: "via" };
+          shapes.push(via);
+          straight.push({ c, riser, via, top: ty + tw });
           continue;
         }
         // Hanging down from the row above: metal 2, via 2, a metal-3 landing, via 3, metal 4 down to the track.
-        pushAll(shapes, downColumnShapes(rules, c, c.ay, ty, trackW));
+        pushAll(shapes, downColumnShapes(rules, b, c.ay, ty, tw));
       }
       if (sp.edge === "E" || sp.edge === "W") {
-        const x1 = sp.edge === "W" ? sp.x1 : sp.x2 - trackW;
-        pins.push({ name: sp.net, net: sp.net, layer: "MET3", x1, y1: ty, x2: x1 + trackW, y2: ty + trackW });
+        const x1 = sp.edge === "W" ? sp.x1 : sp.x2 - tw;
+        pins.push({ name: sp.net, net: sp.net, layer: "MET3", x1, y1: ty, x2: x1 + tw, y2: ty + tw });
       }
     }
 
@@ -926,7 +1462,7 @@ function generateCell(circuit: Circuit, env: LayoutEnv, opts: GenerateOptions, t
         if (pins.some((p) => p.net === net)) continue;
         if (edges[net] === "N") {
           const c = nets.get(net)!.find((x) => !x.down)!;
-          shapes.push({ id: newShapeId(), layer: "MET2", x1: c.x1, y1: c.ay, x2: c.x2, y2: yTop, net, role: "route" });
+          shapes.push({ id: newShapeId(), layer: "MET2", ...bx(c), y1: c.ay, y2: yTop, net, role: "route" });
           labels.push({ text: net, layer: "MET2", x: (c.x1 + c.x2) / 2, y: yTop - 2 * lam });
           pins.push({ name: net, net, layer: "MET2", x1: c.x1, y1: yTop - 4 * lam, x2: c.x2, y2: yTop });
           continue;
@@ -934,6 +1470,13 @@ function generateCell(circuit: Circuit, env: LayoutEnv, opts: GenerateOptions, t
         pins.push(columnPin(net));
       }
     }
+    if (straight.length) {
+      const joined = straightRisers(rules, { name: opts.name ?? circuit.name, pdk: pdk.id, lambda: lam, shapes, labels: [], pins: [], devices, terminals: [], ports: [], bbox: bboxOf(shapes), rules, notes: [], ...(refs.length ? { refs, library } : {}) }, straight);
+      shapes = joined.shapes;
+      for (const id of joined.dropped) risers.delete(id);
+    }
+    shapes = arrayWideCuts(rules, shapes, routedFrom, wide);
+    if (wide.size) shapes = widenDeviceWiring(rules, { name: opts.name ?? circuit.name, pdk: pdk.id, lambda: lam, shapes, labels: [], pins: [], devices, terminals: [], ports: [], bbox: bboxOf(shapes), rules, notes: [], ...(refs.length ? { refs, library } : {}) }, wide);
     const bb = grow(bboxOf([...shapes, ...refBoxes]), 2 * lam);
     const bbox = { x1: snap(bb.x1), y1: snap(bb.y1), x2: snap(bb.x2), y2: snap(bb.y2) };
     shapes.push({ id: newShapeId(), layer: "BOUNDARY", ...bbox, role: "cell" });
@@ -972,7 +1515,7 @@ function generateCell(circuit: Circuit, env: LayoutEnv, opts: GenerateOptions, t
 }
 
 /** Device terminals that land on a diffusion (they discharge the net while the chip is built). */
-const onDiffusion = (kind: LayoutDevice["kind"], pin: string) => (kind === "nmos" || kind === "pmos" ? pin !== "g" : kind !== "resistor" && kind !== "capacitor");
+const onDiffusion = (kind: LayoutDevice["kind"], pin: string) => (kind === "nmos" || kind === "pmos" ? pin !== "g" : kind !== "resistor" && kind !== "capacitor" && kind !== "inductor");
 
 /**
  * The up-going columns to draw bridged (`draw`'s `bridge`): the ones in an antenna finding of the

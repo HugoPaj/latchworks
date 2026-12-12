@@ -9,7 +9,7 @@
 
 import { parseLefMacros, type LefDirection, type LefMacro, type LefUse } from "./macro-char.ts";
 import type { Pdk, PdkStdCellConfig, PdkStdCellRouteLayer } from "./pdk.ts";
-import { deriveRules, isLayer, METAL_STACK, spacingBetween, type Box, type DrcRules, type LayerName, type LayoutCell, type LayoutPin, type LayoutRect, type LayoutRef } from "./layout-types.ts";
+import { CUT_LINKS, deriveRules, isLayer, METAL_STACK, spacingBetween, type Box, type DrcRules, type LayerName, type LayoutCell, type LayoutPin, type LayoutRect, type LayoutRef } from "./layout-types.ts";
 import { sha256HexText } from "./sha256.ts";
 import { pushViaStack } from "./layout-via-stack.ts";
 import { cmp } from "./digital-util.ts";
@@ -375,6 +375,12 @@ interface AccessContext {
   route: PdkStdCellRouteLayer;
   trackOffset: number;
   cross?: { pitch: number; offset: number };
+  /**
+   * The router's landing on the first routing layer at a via to the layer above (as
+   * `routerStack` draws it: the larger of both cuts' sizes and end enclosures, at least a wire):
+   * a landing whose cut is off the cross tracks must hold one of these on a cross track.
+   */
+  upPad?: { along: number; across: number };
   cut: number;
   encPin: Enclosure;
   encRoute: Enclosure;
@@ -393,7 +399,22 @@ function accessContext(lib: StdCellLibrary, pdk: Pdk, rules = deriveRules(pdk)):
   const cut = rules.cutSize?.[cutL] ?? rules.minWidth[cutL];
   if (!cut) throw new Error(`The package gives no cut size for ${layerLabel(pdk, cutL)} (${cutL}), the via from the pins to ${routeL}. Add layout.rules.cut.${cutL} to its pdk.json.`);
   const crossLayer = cfg.routeLayers.find((l) => l.layer !== routeL && l.direction !== route.direction);
+  const upCut = CUT_LINKS.find(([, ls]) => ls[0] === routeL)?.[0];
+  let upPad: AccessContext["upPad"];
+  if (upCut) {
+    const width = Math.max(route.width, rules.minWidth[routeL] ?? 0);
+    let along = width, across = width;
+    for (const c of [cutL, upCut]) {
+      const size = rules.cutSize?.[c] ?? rules.minWidth[c];
+      if (!size) continue;
+      const e = enclosureOf(rules, c, routeL);
+      along = Math.max(along, size + 2 * e.ends);
+      across = Math.max(across, size + 2 * e.value);
+    }
+    upPad = { along: Math.ceil(along / 2 / g) * g * 2, across: Math.ceil(across / 2 / g) * g * 2 };
+  }
   return {
+    ...(upPad ? { upPad } : {}),
     rules, g, cfg, pinL, cutL, routeL, route,
     trackOffset: route.offset ?? route.pitch / 2,
     ...(crossLayer ? { cross: { pitch: crossLayer.pitch, offset: crossLayer.offset ?? crossLayer.pitch / 2 } } : {}),
@@ -485,7 +506,18 @@ function pinCandidates(cell: StdCellMaster, o: RowOrientation, pin: StdCellPin, 
               { ext: "center", lo: aLo - Math.floor(extra / 2 / g) * g, hi: aHi + (extra - Math.floor(extra / 2 / g) * g) },
             ];
       for (const opt of options) {
-        const pad = mk(opt.lo, opt.hi, cLo, cHi);
+        let pad = mk(opt.lo, opt.hi, cLo, cHi);
+        // The way up: the via to the layer above lands on a cross track; the landing grows to hold
+        // the nearest one's pad, so the checks below (and between pins) see the metal the router draws.
+        if (ctx.cross && ctx.upPad) {
+          const centre = horizontal ? c.x : c.y, track = horizontal ? c.y : c.x;
+          const k = Math.round((centre - ctx.cross.offset) / ctx.cross.pitch);
+          const span = horizontal ? W : H, half = ctx.upPad.along / 2;
+          const tracks = [k - 2, k - 1, k, k + 1, k + 2].map((i) => ctx.cross!.offset + i * ctx.cross!.pitch).sort((a, b) => Math.abs(a - centre) - Math.abs(b - centre) || a - b);
+          const near = tracks.find((t) => t - half >= 0 && t + half <= span) ?? tracks[0];
+          const up = mk(near - ctx.upPad.along / 2, near + ctx.upPad.along / 2, track - ctx.upPad.across / 2, track + ctx.upPad.across / 2);
+          pad = { x1: Math.min(pad.x1, up.x1), y1: Math.min(pad.y1, up.y1), x2: Math.max(pad.x2, up.x2), y2: Math.max(pad.y2, up.y2) };
+        }
         if (pad.x1 < 0 || pad.y1 < 0 || pad.x2 > W || pad.y2 > H) continue;
         let margin = MARGIN_CAP;
         let ok = true;

@@ -6,6 +6,8 @@
 // Pure: no DOM, no Node. Nothing here names a specific PDK.
 
 import type { Circuit } from "./netlist.ts";
+import type { Pdk } from "./pdk.ts";
+import { detectAnalogMotifs, type DigestDevice } from "./agent-motifs.ts";
 import { LAYER, type Box, type LayoutCell, type LayoutConstraint, type LayoutEnv } from "./layout-types.ts";
 import { bboxOf, grow, overlaps, touches } from "./layout-spatial.ts";
 import { runDrc, type DrcViolation } from "./layout-drc.ts";
@@ -145,6 +147,35 @@ export function clusterDrc(drc: DrcViolation[], netOfShape?: (id: string) => str
 }
 
 /**
+ * Differential pairs and current mirrors of the circuit's top level that no matched-group
+ * constraint covers, with the pattern that suits each (a pair: 1D common centroid; a mirror:
+ * interdigitated).
+ */
+export function unmatchedMotifs(circuit: Circuit, pdk: Pdk, constraints: readonly LayoutConstraint[]): { what: string; devices: string[]; pattern: string }[] {
+  const devices: DigestDevice[] = [];
+  for (const i of circuit.instances) {
+    if (!("device" in i) || !i.device) continue;
+    const dev = pdk.devices.find((d) => d.id === i.device);
+    if (!dev || (dev.kind !== "nmos" && dev.kind !== "pmos")) continue;
+    const pins: Record<string, string> = {};
+    for (const p of dev.pins) {
+      const k = p.role === "drain" ? "d" : p.role === "gate" ? "g" : p.role === "source" ? "s" : p.role === "bulk" ? "b" : null;
+      if (k && i.conn[p.name]) pins[k] = i.conn[p.name];
+    }
+    devices.push({ name: i.id, kind: dev.kind, pins, params: i.params as Record<string, number> | undefined });
+  }
+  const supplies = (circuit.globals ?? []).filter((g) => g !== circuit.ground);
+  const covered = new Set(constraints.filter((c) => c.kind === "matched-group").flatMap((c) => (c as { devices: string[] }).devices.map((d) => d.toLowerCase())));
+  const out: { what: string; devices: string[]; pattern: string }[] = [];
+  for (const m of detectAnalogMotifs(devices, { ground: [circuit.ground, "0"], supplies: supplies.length ? supplies : ["vdd"] })) {
+    const ds = m.type === "diff_pair" ? m.devices.slice(0, 2) : m.type === "current_mirror" ? m.devices : [];
+    if (ds.length < 2 || ds.some((d) => covered.has(d.toLowerCase()))) continue;
+    out.push({ what: m.type === "diff_pair" ? "The differential pair" : "The current mirror", devices: ds, pattern: m.type === "diff_pair" ? "common-centroid-1d" : "interdigitated" });
+  }
+  return out;
+}
+
+/**
  * The digest of a layout an agent reads instead of its shapes (see the file comment). Runs DRC,
  * extraction and LVS unless they are given; the parasitics and EM/IR only when asked for.
  */
@@ -267,6 +298,8 @@ export function describeLayoutDigest(circuit: Circuit, layout: LayoutCell, env: 
   if (lvs.missingInLayout.length || lvs.extraInLayout.length || lvs.paramMismatches.length) next.push("Bring the layout up to date with the schematic: patch_layout op update_from_schematic.");
   if (ex.shorts.length) next.push(`Remove the short${ex.shorts.length > 1 ? "s" : ""} first (${ex.shorts.slice(0, 3).map((s) => s.labels.join("/")).join(", ")}): delete_net_routes on one of the nets and route it again with assist_route.`);
   if (rats.length) next.push(`Route the ${rats.length} open connection${rats.length > 1 ? "s" : ""} (${Object.keys(byNet).slice(0, 6).join(", ")}) with patch_layout assist_route (fromUm/toUm from the ratsnest), route_diff_pair for diff-pair nets.`);
+  // Diff pairs and mirrors laid out with no matching constraint: the layout gives away their matching.
+  for (const m of unmatchedMotifs(circuit, env.pdk, constraints)) next.push(`${m.what} ${m.devices.join(", ")} are not matched in the layout: set_layout_constraints add a matched-group {devices: [${m.devices.map((d) => `"${d}"`).join(", ")}], pattern: "${m.pattern}", dummies: true}, then regenerate (generate_and_verify_layout).`);
   if (failing.size) next.push(`Fix the failing constraint${failing.size > 1 ? "s" : ""} ${[...failing].join(", ")} (see constraints.findings).`);
   const fixable = drc.filter((v) => ["off-grid", "cut-size", "width", "area", "enclosure", "notch", "spacing", "tap-distance"].includes(v.rule)).length;
   if (fixable) next.push(`Run patch_layout op fix_drc: ${fixable} of ${drc.length} DRC findings are of kinds the deterministic autofixer repairs.`);

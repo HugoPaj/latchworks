@@ -49,6 +49,12 @@ export interface RfSegment {
   w: number;
   /** The source shape's role (guard ring, shield, route). */
   role?: LayoutRect["role"];
+  /**
+   * The drawn outline of this piece (a convex quadrilateral: the rectangle, or the polygon's strip
+   * between two centerline points). Connectivity, pins and cuts are tested against it, not against
+   * the centerline widened by w/2, which would reach w/2 past a wire's end.
+   */
+  outline?: [number, number][];
 }
 
 export interface RfBranch {
@@ -101,6 +107,17 @@ export interface SkinLadder {
 }
 
 /** Synthesizes a passive 2-stage Foster RL ladder for skin effect when R(f0) exceeds R_dc. */
+/** A skin ladder's impedance at ω: rDc + jωL_main + Σ (R_k ∥ jωL_k). */
+export function skinLadderImpedance(sk: SkinLadder, w: number): Complex {
+  let re = sk.rDc, im = w * sk.lMain;
+  for (const sec of sk.sections) {
+    const wl = w * sec.l, den = sec.r * sec.r + wl * wl;
+    re += (sec.r * wl * wl) / den;
+    im += (wl * sec.r * sec.r) / den;
+  }
+  return { re, im };
+}
+
 export function buildSkinLadder(rDcOhm: number, rAtFOhm: number, lTotH: number, fHz: number): SkinLadder {
   const rDc = Math.max(rDcOhm, 1e-6);
   const dR = rAtFOhm - rDc;
@@ -215,6 +232,12 @@ export interface RfParasiticsOptions {
   pins?: string[];
   /** Drop couplings weaker than this |k| (default 0.001). */
   minK?: number;
+  /**
+   * A branch's series values set from a field solver instead of the formulas (by its two pins,
+   * `${from}\u0000${to}` in either order): L, DC R and R at `fGhz`. The skin ladder, the shunts
+   * and the couplings' k are kept (`calibrateRfToFastHenry`).
+   */
+  branchValues?: Record<string, { lNh?: number; rDcOhm?: number; rOhm?: number; ladder?: SkinLadder }>;
 }
 
 export interface RfParasitics {
@@ -253,12 +276,12 @@ const sign = (v: number) => (v > 0 ? 1 : v < 0 ? -1 : 0);
  * The centerline of a strip outline drawn along a path (each edge of one side parallel to the
  * matching edge of the other): points and the width of each step. Null when the polygon is not one.
  */
-export function polygonCenterline(points: PolyPoints): { pts: [number, number][]; widths: number[] } | null {
+export function polygonCenterline(points: PolyPoints): { pts: [number, number][]; widths: number[]; outlines: [number, number][][] } | null {
   let p = points;
   if (p.length < 4 || p.length % 2) return null;
   if (polygonSignedArea(p) < 0) p = [...p].reverse();
   const n = p.length, m = n / 2;
-  let best: { pts: [number, number][]; widths: number[]; score: number } | null = null;
+  let best: { pts: [number, number][]; widths: number[]; outlines: [number, number][][]; score: number } | null = null;
   for (let k = 0; k < n; k++) {
     const a = (i: number) => p[(k + i) % n];
     const b = (i: number) => p[(((k - 1 - i) % n) + n) % n];
@@ -266,6 +289,7 @@ export function polygonCenterline(points: PolyPoints): { pts: [number, number][]
     let score = 0;
     const pts: [number, number][] = [];
     const widths: number[] = [];
+    const outlines: [number, number][][] = [];
     for (let i = 0; i < m && ok; i++) {
       const ai = a(i), bi = b(i);
       score += Math.hypot(ai[0] - bi[0], ai[1] - bi[1]);
@@ -278,12 +302,13 @@ export function polygonCenterline(points: PolyPoints): { pts: [number, number][]
           const len = Math.hypot(an[0] - ai[0], an[1] - ai[1]);
           const ux = (an[0] - ai[0]) / len, uy = (an[1] - ai[1]) / len;
           widths.push(Math.abs(ux * (bi[1] - ai[1]) - uy * (bi[0] - ai[0])));
+          outlines.push([[ai[0], ai[1]], [an[0], an[1]], [bn[0], bn[1]], [bi[0], bi[1]]]);
         }
       }
     }
-    if (ok && (!best || score < best.score)) best = { pts, widths, score };
+    if (ok && (!best || score < best.score)) best = { pts, widths, outlines, score };
   }
-  return best && { pts: best.pts, widths: best.widths };
+  return best && { pts: best.pts, widths: best.widths, outlines: best.outlines };
 }
 
 /** Centerline segments of every metal shape (fill, keep-outs and markers left out). */
@@ -304,14 +329,15 @@ export function rfSegments(layout: LayoutCell): { segments: RfSegment[]; cuts: L
       for (let i = 0; i + 1 < cl.pts.length; i++) {
         const [ax, ay] = cl.pts[i], [bx, by] = cl.pts[i + 1];
         if (ax === bx && ay === by) continue;
-        segments.push({ shape: s.id, layer: s.layer, net: s.net, ax, ay, bx, by, w: cl.widths[i], ...(s.role ? { role: s.role } : {}) });
+        segments.push({ shape: s.id, layer: s.layer, net: s.net, ax, ay, bx, by, w: cl.widths[i], ...(s.role ? { role: s.role } : {}), outline: cl.outlines[i] });
       }
       continue;
     }
     const w = s.x2 - s.x1, h = s.y2 - s.y1;
     const role = s.role ? { role: s.role } : {};
-    if (w >= h) segments.push({ shape: s.id, layer: s.layer, net: s.net, ax: s.x1, ay: (s.y1 + s.y2) / 2, bx: s.x2, by: (s.y1 + s.y2) / 2, w: h, ...role });
-    else segments.push({ shape: s.id, layer: s.layer, net: s.net, ax: (s.x1 + s.x2) / 2, ay: s.y1, bx: (s.x1 + s.x2) / 2, by: s.y2, w, ...role });
+    const outline: [number, number][] = [[s.x1, s.y1], [s.x2, s.y1], [s.x2, s.y2], [s.x1, s.y2]];
+    if (w >= h) segments.push({ shape: s.id, layer: s.layer, net: s.net, ax: s.x1, ay: (s.y1 + s.y2) / 2, bx: s.x2, by: (s.y1 + s.y2) / 2, w: h, ...role, outline });
+    else segments.push({ shape: s.id, layer: s.layer, net: s.net, ax: (s.x1 + s.x2) / 2, ay: s.y1, bx: (s.x1 + s.x2) / 2, by: s.y2, w, ...role, outline });
   }
   return { segments, cuts };
 }
@@ -338,6 +364,30 @@ function segDist(a: RfSegment, b: RfSegment): number {
 
 const segLen = (s: RfSegment) => Math.hypot(s.bx - s.ax, s.by - s.ay);
 
+/** Distance from a point to a segment's drawn outline (0 inside it); the widened centerline without one. */
+function pointToPiece(px: number, py: number, s: RfSegment): number {
+  const o = s.outline;
+  if (!o) return Math.max(0, pointSeg(px, py, s) - s.w / 2);
+  if (pointInPoly([px, py], o)) return 0;
+  let d = Infinity;
+  for (let i = 0; i < o.length; i++) {
+    const [ax, ay] = o[i], [bx, by] = o[(i + 1) % o.length];
+    d = Math.min(d, pointSeg(px, py, { shape: "", layer: s.layer, ax, ay, bx, by, w: 0 }));
+  }
+  return d;
+}
+
+/** Distance between two pieces' drawn outlines (0 where they overlap or touch). */
+function pieceDist(a: RfSegment, b: RfSegment): number {
+  const oa = a.outline, ob = b.outline;
+  if (!oa || !ob) return Math.max(0, segDist(a, b) - (a.w + b.w) / 2);
+  const edges = (o: [number, number][]) => o.map(([ax, ay], i): RfSegment => ({ shape: "", layer: a.layer, ax, ay, bx: o[(i + 1) % o.length][0], by: o[(i + 1) % o.length][1], w: 0 }));
+  if (oa.some((p) => pointInPoly(p, ob)) || ob.some((p) => pointInPoly(p, oa))) return 0;
+  let d = Infinity;
+  for (const ea of edges(oa)) for (const eb of edges(ob)) d = Math.min(d, segDist(ea, eb));
+  return d;
+}
+
 /** Grover's partial self inductance of a bar (H); lengths in m. */
 export function barSelfInductance(l: number, w: number, t: number): number {
   if (l <= 0) return 0;
@@ -349,6 +399,34 @@ export function barSelfInductance(l: number, w: number, t: number): number {
 export function parallelMutual(a1: number, a2: number, b1: number, b2: number, d: number): number {
   const G = (x: number) => x * Math.asinh(x / d) - Math.sqrt(x * x + d * d);
   return (MU0 / (4 * Math.PI)) * (G(a2 - b1) - G(a2 - b2) - G(a1 - b1) + G(a1 - b2));
+}
+
+/**
+ * ∬ ln √(u² + h²) du du (u's second antiderivative), for the mean log distance of two strips:
+ * ½(u² − h²)·ln √(u² + h²) − ¾u² + h·u·atan(u/h).
+ */
+function lnDist2(u: number, h: number): number {
+  const r2 = u * u + h * h;
+  return (r2 > 0 ? 0.25 * (u * u - h * h) * Math.log(r2) : 0) - 0.75 * u * u + (h > 0 ? h * u * Math.atan(u / h) : 0);
+}
+
+const GAUSS3: [number, number][] = [[-0.7745966692414834, 5 / 9], [0, 8 / 9], [0.7745966692414834, 5 / 9]];
+
+/**
+ * Geometric mean distance of two parallel rectangular cross-sections (widths `w1`, `w2` side by side,
+ * thicknesses `t1`, `t2`), their centres `dx` apart across and `dz` apart in height (nm): exact across
+ * the widths, Gauss–Legendre through the thicknesses. Two wires stacked face to face are much further
+ * apart than their centres (5 µm strips 1.3 µm apart: 2.1 µm), which the coupling of a stacked
+ * transformer needs.
+ */
+export function rectangleGmd(w1: number, t1: number, w2: number, t2: number, dx: number, dz: number): number {
+  let lnSum = 0;
+  for (const [ga, wa] of GAUSS3) for (const [gb, wb] of GAUSS3) {
+    const h = Math.abs(dz + (gb * t2) / 2 - (ga * t1) / 2);
+    const I = lnDist2(w1 / 2 - dx + w2 / 2, h) - lnDist2(-w1 / 2 - dx + w2 / 2, h) - lnDist2(w1 / 2 - dx - w2 / 2, h) + lnDist2(-w1 / 2 - dx - w2 / 2, h);
+    lnSum += ((wa * wb) / 4) * (I / (w1 * w2));
+  }
+  return Math.exp(lnSum);
 }
 
 interface Oriented {
@@ -368,7 +446,7 @@ const GAUSS4: [number, number][] = [[-0.8611363115940526, 0.3478548451374538], [
 
 /**
  * Signed mutual inductance of two oriented segments (H). Parallel ones: Grover's closed form for
- * filaments at their distance (at least the geometric mean distance of the cross-section). At an
+ * filaments at the geometric mean distance of their two cross-sections (`rectangleGmd`). At an
  * angle (45° turns against straight ones): Neumann's integral μ0/4π · cos θ ∬ dl dl′/r, by
  * composite Gauss–Legendre with pieces no longer than the segments' distance, r floored at the same
  * mean distance. Perpendicular segments do not couple.
@@ -385,7 +463,9 @@ function mutual(a: Oriented, b: Oriented): number {
     let b1 = pa(b.sx, b.sy), b2 = pa(ex, ey);
     const mx = (b.sx + ex) / 2, my = (b.sy + ey) / 2;
     const perp = Math.abs((mx - a.sx) * a.uy - (my - a.sy) * a.ux);
-    const d = Math.max(Math.hypot(perp, dz), gmd) * 1e-9;
+    // Close by (within a few widths), the cross-sections' own mean distance; further out, the centres'.
+    const near = Math.hypot(perp, dz) < 4 * Math.max(a.seg.w, b.seg.w, a.t, b.t);
+    const d = (near ? rectangleGmd(a.seg.w, a.t, b.seg.w, b.t, perp, dz) : Math.max(Math.hypot(perp, dz), gmd)) * 1e-9;
     if (b1 > b2) [b1, b2] = [b2, b1];
     return sign(cos) * parallelMutual(0, a.len * 1e-9, b1 * 1e-9, b2 * 1e-9, d);
   }
@@ -443,7 +523,7 @@ export function extractRfParasitics(layout: LayoutCell, pdk: Pdk, opts: RfParasi
       const b = segments[j], bb = boxes[j];
       if (ba.x2 < bb.x1 || bb.x2 < ba.x1 || ba.y2 < bb.y1 || bb.y2 < ba.y1) continue;
       if (a.layer === b.layer) {
-        if (segDist(a, b) <= (a.w + b.w) / 2 + 1) {
+        if (pieceDist(a, b) <= 1) {
           adj[i].push(j);
           adj[j].push(i);
         }
@@ -454,7 +534,7 @@ export function extractRfParasitics(layout: LayoutCell, pdk: Pdk, opts: RfParasi
       let k = 0;
       for (const c of cutsBy.get(cut) ?? []) {
         const cx = (c.x1 + c.x2) / 2, cy = (c.y1 + c.y2) / 2;
-        if (pointSeg(cx, cy, a) <= a.w / 2 + 1 && pointSeg(cx, cy, b) <= b.w / 2 + 1) k++;
+        if (pointToPiece(cx, cy, a) <= 1 && pointToPiece(cx, cy, b) <= 1) k++;
       }
       if (k) {
         adj[i].push(j);
@@ -464,6 +544,24 @@ export function extractRfParasitics(layout: LayoutCell, pdk: Pdk, opts: RfParasi
       }
     }
   }
+  // A via array under a landing pad lies across several pieces of each metal (the wire, the pad,
+  // the pieces of a polygon): every cut of the array under the pieces that touch either side's
+  // piece carries the current in parallel, not only those under the two pieces the path takes.
+  for (const [key, k0] of [...viaCount]) {
+    const [i, j] = key.split(":").map(Number);
+    if (i > j) continue;
+    const near = (s: number) => [s, ...adj[s].filter((t) => segments[t].layer === segments[s].layer)].map((t) => segments[t]);
+    const ai = near(i), bj = near(j);
+    let k = 0;
+    for (const c of cutsBy.get(cutBetween(segments[i].layer, segments[j].layer)!) ?? []) {
+      const cx = (c.x1 + c.x2) / 2, cy = (c.y1 + c.y2) / 2;
+      if (ai.some((a) => pointToPiece(cx, cy, a) <= 1) && bj.some((b) => pointToPiece(cx, cy, b) <= 1)) k++;
+    }
+    if (k > k0) {
+      viaCount.set(`${i}:${j}`, k);
+      viaCount.set(`${j}:${i}`, k);
+    }
+  }
   // Pins on segments.
   const pinList = layout.pins.filter((p) => !opts.pins || opts.pins.includes(p.name));
   const segOfPin = (p: LayoutPin): number => {
@@ -471,7 +569,7 @@ export function extractRfParasitics(layout: LayoutCell, pdk: Pdk, opts: RfParasi
     let best = -1, bd = Infinity;
     segments.forEach((s, i) => {
       if (s.layer !== p.layer) return;
-      const d = pointSeg(cx, cy, s) - s.w / 2;
+      const d = pointToPiece(cx, cy, s);
       if (d <= 1 && d < bd) {
         bd = d;
         best = i;
@@ -825,9 +923,24 @@ export function extractRfParasitics(layout: LayoutCell, pdk: Pdk, opts: RfParasi
   if (pdCheck.shrunk) {
     notes.push(`Mutual-inductance matrix had λ_min = ${pdCheck.minEigenvalue.toFixed(4)} <= 0; couplings were uniformly scaled to keep L/M strictly positive-definite for SPICE.`);
   }
+  for (const b of branches) {
+    const set = opts.branchValues?.[`${b.from}\u0000${b.to}`] ?? opts.branchValues?.[`${b.to}\u0000${b.from}`];
+    if (!set) continue;
+    if (set.lNh !== undefined && set.lNh > 0) b.lNh = b.lEffNh = set.lNh;
+    if (set.rDcOhm !== undefined && set.rDcOhm > 0) b.rDcOhm = set.rDcOhm;
+    if (set.rOhm !== undefined && set.rOhm > 0) b.rOhm = b.rEffOhm = Math.max(set.rOhm, b.rDcOhm);
+    if (set.ladder) {
+      const z = skinLadderImpedance(set.ladder, 2 * Math.PI * f);
+      b.rDcOhm = set.ladder.rDc;
+      b.rOhm = b.rEffOhm = z.re;
+      b.lNh = b.lEffNh = (z.im / (2 * Math.PI * f)) * 1e9;
+    }
+    b.q = b.qEff = b.rOhm > 0 ? (2 * Math.PI * f * b.lNh * 1e-9) / b.rOhm : Infinity;
+  }
   // The circuit.
   const network: RfNetwork = { inductors: [], mutuals: [], shunts: [], caps: [] };
-  const branchSkins = branches.map((b) => buildSkinLadder(b.rDcOhm, b.rOhm, b.lNh * 1e-9, f));
+  const setOf = (b: RfBranch) => opts.branchValues?.[`${b.from}\u0000${b.to}`] ?? opts.branchValues?.[`${b.to}\u0000${b.from}`];
+  const branchSkins = branches.map((b) => setOf(b)?.ladder ?? buildSkinLadder(b.rDcOhm, b.rOhm, b.lNh * 1e-9, f));
   branches.forEach((b, i) => network.inductors.push({ name: b.name, a: b.from, b: b.to, rOhm: Math.max(b.rOhm, 1e-6), lH: b.lNh * 1e-9, skin: branchSkins[i] }));
   for (const g of loops) network.inductors.push({ name: g.name, a: "0", b: "0", rOhm: Math.max(g.rOhm, 1e-6), lH: g.lNh * 1e-9 });
   for (const c of pdCouplings) network.mutuals.push({ a: c.a, b: c.b, mH: c.mNh * 1e-9 });

@@ -9,7 +9,7 @@ import type { EmJob, EmRun, EmTool, EmToolInfo } from "../../core/em-job.ts";
 import type { AddonResult, AddonsReport } from "../../core/addons.ts";
 import { adaptForVacask, adaptForXyce, ENGINE_CAPABILITIES, SIMULATOR_META, xyceTextPlots, type SimulatorEngine, type SimulatorInfo } from "../../core/simulators.ts";
 import { decodeFrame, type FrameColumn, type ResultHeader } from "../../core/wire.ts";
-import type { LocalMacroInfo, MacroManifest } from "../../core/digital-macro.ts";
+import type { LocalMacroInfo, MacroManifest, MacroSignoffRecord } from "../../core/digital-macro.ts";
 import {
   importMacroFromSource,
   type HardenDigitalReply,
@@ -282,6 +282,8 @@ export interface Backend {
   readMacro(dir: string, cellName: string, opts?: { includeGds?: boolean }): Promise<MacroViews | null>;
   /** Writes `macros/<cell>/` atomically; refused unless the files hash to the manifest's contentHash. Resolves to the folder. */
   writeMacro(dir: string, cellName: string, files: Record<string, MacroFileData>): Promise<string>;
+  /** Writes a macro's sign-off record, `macros/<cell>/signoff.json` (merged with the old one by the caller, `mergeMacroSignoff`); refused unless it is of the folder's files. */
+  writeMacroSignoff(dir: string, cellName: string, record: MacroSignoffRecord): Promise<void>;
   /** Imports a macro hardened elsewhere from a folder into `macros/<cell>/`. Never rejects. */
   importMacro(req: ImportMacroRequest): Promise<MacroImportReply>;
   /**
@@ -527,6 +529,7 @@ async function tauriBackend(): Promise<Backend> {
     listMacros: (dir) => invoke<LocalMacroInfo[]>("list_macros", { projectDir: dir }),
     readMacro: (dir, cellName, opts) => invoke<MacroViews | null>("read_macro", { projectDir: dir, cellName, includeGds: opts?.includeGds === true }),
     writeMacro: (dir, cellName, files) => invoke<string>("write_macro", { projectDir: dir, cellName, files }),
+    writeMacroSignoff: async (dir, cellName, record) => void (await invoke<string>("write_macro_signoff", { projectDir: dir, cellName, record })),
     // The Node flow does not run in the window: the folder is read by Rust, checked by
     // core/digital-macro.ts here, and written by write_macro.
     importMacro: async (req) => {
@@ -658,6 +661,7 @@ function httpBackend(): Backend {
     listMacros: (dir) => call("listMacros", { dir }) as Promise<LocalMacroInfo[]>,
     readMacro: (dir, cellName, opts) => call("readMacro", { dir, cellName, includeGds: opts?.includeGds === true }) as Promise<MacroViews | null>,
     writeMacro: async (dir, cellName, files) => ((await call("writeMacro", { dir, cellName, files })) as { dir: string }).dir,
+    writeMacroSignoff: async (dir, cellName, record) => void (await call("writeMacroSignoff", { dir, cellName, record })),
     importMacro: async (req) => {
       try {
         return (await call("importMacro", req)) as MacroImportReply;

@@ -71,6 +71,11 @@ export interface Part {
   paramExprs?: Record<string, string>;
   /** vsource, isource, port (for a current source the levels are amperes) */
   wave?: Wave;
+  /**
+   * vsource, isource with a DC wave: the level as an expression of design variables, e.g. "vcm"
+   * or "vdd_nom/2". The wave's `v` keeps the number it evaluates to (expr-literals.ts).
+   */
+  dcExpr?: string;
   /** vsource, isource, port: small-signal stimulus for AC analysis; phase in degrees. */
   ac?: { mag: number; phase: number };
   /** res (ohm), cap (farad), ind (henry) */

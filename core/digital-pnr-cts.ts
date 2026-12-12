@@ -77,6 +77,8 @@ function nearestTrack(v: number, layer: PdkStdCellRouteLayer): number {
 
 interface ClockShape extends Box {
   layer: LayerName;
+  /** A pin's way in: wire of its own net must touch it or keep the spacing (a closer gap is a notch). */
+  access?: boolean;
   /** The net, or null: blocks every net (a cell obstruction). */
   net: string | null;
 }
@@ -146,13 +148,53 @@ function clockWiring(design: PnrDesign, ctx: Ctx, hL: PdkStdCellRouteLayer, vL: 
     for (const s of m.obs) if (layers.has(s.layer)) add({ layer: s.layer, ...place(s), net: null });
     for (const p of m.pins) for (const s of p.shapes) if (layers.has(s.layer)) add({ layer: s.layer, ...place(s), net: pinsOf.get(inst.name)?.[p.name] ?? inst.pins?.[p.name] ?? `${inst.name}/${p.name}` });
   }
+  // The signal pins' ways in: each access landing on the first routing layer and the via up from
+  // it on every cross track over it (the router's only ways onto the pin). A trunk over the only
+  // one walls the pin in, and the router cannot move a fixed trunk.
+  const chosen = new Map<string, { points: { pin: string; pad: Box }[]; y0: number }[]>();
+  const rowY = new Map(fp.rows.map((r) => [r.index, r.y]));
+  (design.pinAccess ?? []).forEach((row, ri) => {
+    for (const ch of row ?? []) chosen.set(ch.instName, [{ points: ch.points, y0: rowY.get(ri) ?? 0 }]);
+  });
+  const reserve = (net: string, pad: Box) => {
+    if (layers.has(cfg.firstRouteLayer)) add({ layer: cfg.firstRouteLayer, ...pad, net, access: true });
+    const cross = [hL, vL].find((l) => l.layer !== cfg.firstRouteLayer && metalIndex(l.layer) === metalIndex(cfg.firstRouteLayer) + 1);
+    if (!cross) return;
+    const h = padOf(cross.layer) / 2;
+    const horizontal = cross.direction === "H";
+    const [lo, hi] = horizontal ? [pad.y1, pad.y2] : [pad.x1, pad.x2];
+    const mid = horizontal ? (pad.x1 + pad.x2) / 2 : (pad.y1 + pad.y2) / 2;
+    for (let t = nearestTrack(lo, cross); t <= hi; t += cross.pitch) {
+      if (t < lo) continue;
+      add(horizontal ? { layer: cross.layer, x1: mid - h, y1: t - h, x2: mid + h, y2: t + h, net, access: true } : { layer: cross.layer, x1: t - h, y1: mid - h, x2: t + h, y2: mid + h, net, access: true });
+    }
+  };
+  for (const inst of design.instances) {
+    if (!inst.placed) continue;
+    const pins = pinsOf.get(inst.name) ?? inst.pins;
+    if (!pins) continue;
+    let sets = chosen.get(inst.name);
+    if (!sets) {
+      const entry = ctx.pinAccess?.entries.find((e) => e.cell === inst.cell && e.orientation === inst.orientation);
+      sets = entry ? entry.patterns.map((p) => ({ points: p.points.map((q) => ({ pin: q.pin, pad: { x1: q.pad.x1 + inst.x, y1: q.pad.y1, x2: q.pad.x2 + inst.x, y2: q.pad.y2 } })), y0: inst.y })) : [];
+    }
+    for (const set of sets)
+      for (const pt of set.points) {
+        const net = pins[pt.pin];
+        if (net) reserve(net, { x1: pt.pad.x1, y1: pt.pad.y1 + set.y0, x2: pt.pad.x2, y2: pt.pad.y2 + set.y0 });
+      }
+  }
   const clear = (shapes: ClockShape[]) => {
     for (const s of shapes)
       for (let bx = Math.floor((s.x1 - reach) / binW); bx <= Math.floor((s.x2 + reach) / binW); bx++)
         for (let by = Math.floor((s.y1 - reach) / binW); by <= Math.floor((s.y2 + reach) / binW); by++)
           for (const o of bins.get(`${bx},${by}`) ?? []) {
-            if (o.layer !== s.layer || (o.net !== null && o.net === s.net)) continue;
+            if (o.layer !== s.layer) continue;
             const dx = Math.max(0, o.x1 - s.x2, s.x1 - o.x2), dy = Math.max(0, o.y1 - s.y2, s.y1 - o.y2);
+            if (o.net !== null && o.net === s.net) {
+              if (o.access && !(dx === 0 && dy === 0) && Math.sqrt(dx * dx + dy * dy) < spacingOf(s.layer, s, o)) return false;
+              continue;
+            }
             if ((dx === 0 && dy === 0) || Math.sqrt(dx * dx + dy * dy) < spacingOf(s.layer, s, o)) return false;
           }
     return true;

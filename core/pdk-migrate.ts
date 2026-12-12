@@ -346,6 +346,15 @@ function migrateCell(cell: Cell, from: Pdk, to: Pdk, opts: Required<MigrateOptio
     if ((part.kind === "vsource" || part.kind === "isource" || part.kind === "port") && part.wave) {
       // Currents are not voltages: only voltage sources and ports are scaled.
       const s = part.kind === "isource" ? 1 : scale;
+      // A DC level written as an expression ("vcm") keeps it: its variables set the level, not the drawn number.
+      if (part.dcExpr?.trim() && part.wave.type === "dc") {
+        if (s !== 1) {
+          const note = `the DC expression "${part.dcExpr}" was kept; scale its variables for ${to.manifest.name} (levels × ${Number(s.toPrecision(4))})`;
+          report.push({ cell: cell.name, part: part.name, kind: "source", from: part.dcExpr, to: part.dcExpr, changes: [note], severity: "warning" });
+          warnings.push(`${cell.name}/${part.name}: ${note}`);
+        }
+        return part;
+      }
       const wave = migrateWave(part.wave, from, to, s);
       if (!sameWave(wave, part.wave)) {
         report.push({ cell: cell.name, part: part.name, kind: "source", from: JSON.stringify(part.wave), to: JSON.stringify(wave), changes: [`levels × ${Number(s.toPrecision(4))}`], severity: "info" });
@@ -442,13 +451,14 @@ export function migrateProjectPdk(project: Project, fromPdk: Pdk, toPdk: Pdk, op
 
 // ---------- validating a custom PDK package ----------
 
-const KINDS: DeviceKind[] = ["nmos", "pmos", "resistor", "capacitor", "diode", "npn", "pnp"];
-const ROLES: PinRole[] = ["drain", "gate", "source", "bulk", "plus", "minus", "anode", "cathode", "collector", "base", "emitter", "substrate"];
+const KINDS: DeviceKind[] = ["nmos", "pmos", "resistor", "capacitor", "inductor", "diode", "npn", "pnp"];
+const ROLES: PinRole[] = ["drain", "gate", "source", "bulk", "plus", "minus", "anode", "cathode", "collector", "base", "emitter", "substrate", "centretap"];
 const REQUIRED_ROLES: Record<DeviceKind, PinRole[]> = {
   nmos: ["drain", "gate", "source", "bulk"],
   pmos: ["drain", "gate", "source", "bulk"],
   resistor: ["plus", "minus"],
   capacitor: ["plus", "minus"],
+  inductor: ["plus", "minus"],
   diode: ["anode", "cathode"],
   npn: ["collector", "base", "emitter"],
   pnp: ["collector", "base", "emitter"],

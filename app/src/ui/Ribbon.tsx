@@ -42,12 +42,13 @@ type FooterMenu =
   | "layout-chip";
 
 /** Icon and menu heading for each kind of PDK device. */
-export const DEVICE_ICON: Record<DeviceKind, IconName> = { nmos: "nmos", pmos: "pmos", resistor: "res", capacitor: "cap", diode: "diode", npn: "npn", pnp: "pnp" };
+export const DEVICE_ICON: Record<DeviceKind, IconName> = { nmos: "nmos", pmos: "pmos", resistor: "res", capacitor: "cap", inductor: "ind", diode: "diode", npn: "npn", pnp: "pnp" };
 const DEVICE_GROUPS: { title: string; kinds: DeviceKind[] }[] = [
   { title: "Transistors (MOS)", kinds: ["nmos", "pmos"] },
   { title: "Bipolar transistors", kinds: ["npn", "pnp"] },
   { title: "Resistors", kinds: ["resistor"] },
   { title: "Capacitors", kinds: ["capacitor"] },
+  { title: "Inductors", kinds: ["inductor"] },
   { title: "Diodes", kinds: ["diode"] },
 ];
 

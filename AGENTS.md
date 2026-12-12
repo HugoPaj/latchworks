@@ -38,6 +38,7 @@ Node 24 or later runs the TypeScript directly; there is no build step for `core/
 | Install ngspice, PDK models, sign-off decks, plug-ins, Yosys (WebAssembly); measure each transistor's AVt | `npm run setup` |
 | Re-measure AVt from the models (`--write` updates `pdks/*/pdk.json`) | `node tools/measure-avt.ts [pdk-id] [--write]` |
 | Re-measure device noise for phase noise (`--write` updates `pdks/*/pdk.json`) | `node tools/measure-noise.ts [pdk-id] [--write]` |
+| Re-measure capacitors' capacitance against size (`--write` updates `pdks/*/pdk.json`) | `node tools/measure-capacitance.ts [pdk-id] [--write]` |
 | Simulator tests on every PDK | `npm run test:engine` |
 | Built-in DRC/LVS/PEX vs Magic, KLayout, Netgen (writes `docs/correlation.md`) | `node tools/correlation.ts` |
 | App type-check / tests / web build | `cd app && npm ci && npm run typecheck && npm test && npm run build` |
@@ -55,6 +56,8 @@ node tools/cli.ts check   <projectDir> [--cell name] [--json]
 node tools/cli.ts sim     <projectDir> [--cell name] [--corner id] [--engine ngspice|xyce|vacask] [--post-layout [--pex builtin|magic]] [--json]
 node tools/cli.ts verify  <projectDir> [--cell name] [--testbench name] [--json]
 node tools/cli.ts signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen|lvs-klayout|antenna-magic|antenna-klayout|density-klayout] [--fill] [--die µm] [--timeout minutes] [--json]
+node tools/cli.ts signoff <projectDir> --macro name [--check id,...] [--timeout minutes] [--json]
+node tools/cli.ts view    <projectDir> --cell name [--add spice|extracted|behavioral --from file [--id id] [--name n] [--subckt s] | --macro name | --delete id] [--json]
 node tools/cli.ts density <projectDir> [--cell name] [--die µm] [--fill [--save]] [--out dir] [--json]
 node tools/cli.ts export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir> [--unpack] [--top name] [--title t] [--author a] [--description d] [--uses pin=what,...]
 node tools/cli.ts migrate <projectDir> --to <pdkId> --out <dir>
@@ -64,7 +67,8 @@ node tools/cli.ts harness <projectDir> [--cell name] [--harness id] [--pins ua[0
 node tools/cli.ts place   <projectDir> [--cell parent] (--child name [--at x,y] [--id name] [--rot 0|90|180|270] [--mirror] [--nets a=b,...] | --id name --array RxC [--pitch x,y] [--nets a=b{i},...] [--names pattern] | --delete name) [--save] [--json]
 node tools/cli.ts route   <projectDir> [--cell name] [--nets a,b,...] [--layers MET2,MET3,...] [--save] [--json]
 node tools/cli.ts diff-layout <projectBefore> <projectAfter> [--cell name] [--include-fill] [--svg out.svg] [--json]
-node tools/cli.ts em      <projectDir> [--cell name] [--solver openems|palace|fasthenry|rlc] [--fstart GHz] [--fstop GHz] [--points n] [--export-only] [--no-substrate-c] [--out dir] [--json]
+node tools/cli.ts em      <projectDir> [--cell name] [--solver openems|palace|fasthenry|rlc] [--fstart GHz] [--fstop GHz] [--points n] [--export-only] [--no-substrate-c] [--out dir] [--insert cell [--model physical|sparam] [--connect pin=net,...]] [--json]
+node tools/cli.ts rf      <projectDir> [--cell name] [--kind inductor|transformer|line|momcap] [--turns n] [--inner µm] [--width µm] [--spacing µm] [--topology t] [--pgs] [--guard-ring] [--line cpw|microstrip] [--length µm] [--gap µm] [--fingers n] [--freq GHz] | --probe-frame [--signals-w a,b] [--signals-e c] [--save] [--json]
 node tools/cli.ts addons  [list|status|install <id>|remove <id>] [--archive file.tar.gz] [--json]
 node tools/cli.ts script  <file.tcl> [--project dir] [--cell name] [--pdk id] [--save] [--json]
 node tools/cli.ts import-macro <projectDir> --dir <macroDir> [--cell name] [--ground net] [--save] [--json]
@@ -82,7 +86,8 @@ runs RTL (`--verilog`, else the Digital workspace's files: `projectHardenInput`,
 the bundled WebAssembly Yosys, else PATH; the script
 is `buildYosysSynthScript` in `core/yosys-wasm.ts`), `hardenDigitalBlock` and `runYosysEquiv`
 (`buildYosysEquivScript` through the same runner); `--save` writes `macros/<top>/`, `--out` the
-files, SPEF and a report. `--isolate-ground` (with `--dnwell-tie`, `--ground`) puts the macro's
+files, SPEF and a report. Without an SDC the constraints are `defaultSdc`, with a false path from each
+asynchronous reset input (`asyncResetPorts`). `--isolate-ground` (with `--dnwell-tie`, `--ground`) puts the macro's
 ground in the package's deep N-well, `--xspice` adds `<top>.xspice.cir`, `--sdf` writes `<top>.sdf`
 into `--out`. It exits 2, saying what to do, when the PDK declares no `layout.stdCells` (SKY130 declares
 `sky130_fd_sc_hd`, IHP SG13G2 `sg13g2_stdcell`, GF180MCU `gf180mcu_fd_sc_mcu7t5v0`), no `layout.stdCells.isolation` for
@@ -158,6 +163,59 @@ map in the shared document), and the Foundry tab lists it beside the folder with
 `macroSyncRows` / `evaluateMacroSyncState` (Harden, Import macro, Add to project). Tests:
 `test/dev-backend-macros.test.ts` (including cancelling a harden), `app/test/macros-live.test.ts`,
 `cargo test` (`macros::tests`: a stand-in `--harden` program's JSON round trip, and cancelling a slow one).
+
+A saved macro signs off on its own (`tools/macro-signoff.ts`, behind `cli signoff --macro`, MCP
+`signoff_macro` and `harden_digital_block` with `signoff`): its GDS exactly as saved through the
+package's DRC and LVS decks, LVS against the standard cells' netlist and its powered CDL
+(`macroSignoffJobInput` in `core/macro-signoff.ts`, pure, over the macro's bytes; `macroSignoffInput`
+reads them in Node), the result recorded as `macros/<cell>/signoff.json` (`macroSignoffRecordOf`,
+`mergeMacroSignoff`; `writeMacroSignoff`, valid while the macro keeps its content hash). The app signs
+off from the Macro tab (`signOffMacro` in `app/src/screens/DigitalFoundry.tsx`: a job per deck,
+the record written with the backends' `writeMacroSignoff` / `write_macro_signoff`); `listMacros` /
+`list_macros` return each macro's record (`LocalMacroInfo.signoff`), and the Foundry and Macro tabs
+show its state (`macroSignoffStatus`, `localMacroSignoff`: Signed off, Not signed off, Stale,
+Incomplete, Not clean). The tapeout precheck's `macros` item holds each placed macro to its files,
+its placement's hash and that record (`placedMacroPrechecks`; `projectMacroPrechecks` for the CLI and
+MCP, `placedMacroPrechecksOf` in the app's tapeout dialog) and fails a layout that places a macro
+when it was not given them. Its XSPICE model becomes a cell view with
+`patch_schematic`'s `set_view` op (`{macro: true}`, view `xspice`) or `cli view --macro`; the same op
+and command add a SPICE, extracted or Verilog view from text, checked before it is kept, and
+`remove_view` / `--delete` drop one. ngspice loads XSPICE's code models through `.spiceinit`
+(`buildInit`'s `codeModelPaths`). A saved macro is placed in an analog layout as an opaque cell
+(`core/layout-macro.ts`, pure): `macroLayoutCell` turns its placement abstract into a stand-in
+library cell like a foundry cell's (pins as conductors on the LEF's layers through `lefLayerMap`,
+obstructions as keep-outs with a ring of the layer's clearance, opened at edge pins, the halo as a
+well keep-out, refused when it reaches the top metal), `foundry.macro` holding its content hash,
+CDL and supplies, and `hierarchicalLvs` so the decks keep it whole; `hookUpMacro` brings each pin out
+past the keep-out (a stub on the pin's own layer from an edge pin, a strap one metal up from an inner
+one, via stacks down to the route layer) and adds an access terminal there for the ratsnest and the
+router. Its shapes carry `owner` (the placement), so moving, turning, mirroring, renaming,
+rewiring, arraying or removing the placement (`rehookPlacement` in `layout-hierarchy.ts` and
+`translateItems`) strips and redraws them. The generator places a raw block whose cell has a saved
+macro (`blockLayouts`, from `projectMacroCells` in `core/digital-macro-node.ts`, or in the app
+`projectMacroLayouts` over `Project.macros`; the block's nets matched to the macro's pins by
+`macroBlockNets`, `dac[3]` as `dac_3`) in a cell made of blocks only, orders up to seven blocks for
+the shortest nets (`shortestBlockOrder`); a cell that also has devices of its own gets them as a
+block of their own, `<cell>_devices` (`devicesBesideMacros`), so it is made of blocks; it turns a macro so its pins face their blocks (`faceMacros`)
+and routes from the access points; `routeOpenNets` retries a failed connection once after the
+others. `placeMacro` (`layout-hierarchy.ts`) places one by hand, its nets from the schematic's
+first unplaced block of it, then the hookups: the app's Insert → Cell (`layoutActions.placeMacro`, one
+undo step) and the Macro tab's Place in layout (`macroPlaceTargets` in `app/src/model/macros.ts`: the
+cells whose schematic has a block of it, placed, generated or shown; else the open cell's layout), MCP `patch_layout`'s `place_cell` and `cli place --child`. For sign-off, export and the
+tapeout bundle, `provideMacroFiles` (in the app, `loadPlacedMacros` inside `loadFoundryCells`, through
+`listMacros` / `readMacro`) hands each placed macro's GDS and CDL over (refused when it is missing, its
+files fail their hash or its hash differs from the placement's: `placedMacroFileProblem`) and `macroLvsSchematic` in
+`core/signoff-job.ts` swaps the block's model for the macro's CDL with the standard cells' netlist
+(`job.macros`). The built-in LVS compares the macro's pins and nets (`macroPinMismatches`: each pin's
+net against the schematic block's, by port name); the decks compare its inside.
+Tests: `test/layout-macro.test.ts` (stand-in abstracts on every PDK: hookups DRC-clean, generated,
+routed and built-in LVS-clean, a swap failing), the views and `signoff_macro` in
+`test/dogfood-sar-adc.test.ts` and `test/digital-cli-mcp.test.ts`, and each
+package's standard-cell engine test, which places its hardened counter beside an inverter and runs
+every deck on the parent and on a parent with the inverter's transistors in the cell itself, with two
+inputs swapped failing LVS (`test/macro-parent-fixture.ts`); `test/dev-backend-macros.test.ts` and
+`cargo test` (`macros::tests`) for the record, `app/test/macros-live.test.ts` for the badges and
+`app/test/macro-place.e2e.ts` for Insert → Cell, undo, a turn, the Foundry tab's sign-off and Place in layout.
 
 Exit codes: 0 success, 1 a check, spec or simulation failed, 2 bad usage or setup.
 
@@ -517,7 +575,10 @@ layout, so its two nets are one and a probe left on one net is dropped, except a
 that a loop-gain analysis uses, kept as a break (`loopBreaks`): the extraction moves the device pins
 the schematic has on its other side to a port of their own, so the probe and its analysis run after
 layout), `pexOnlyNets` keeps one net's parasitics, and `rankParasiticNets` ranks nets by how far
-they alone move the specs. Each extracted transistor gets its drawn layout-dependent values
+they alone move the specs. A net's lumped R is the largest between its terminals
+(`effectiveNetResistance`): a transistor is reached at its middle (its gate poly counts), any
+other device on its lowest metal inside each copy it was merged from (`deviceAnchors`,
+`ExtractedDevice.parts`), and poly no terminal lands on (a resistor's head) is left to the device. Each extracted transistor gets its drawn layout-dependent values
 (`core/pex-lde.ts`): SA/SB/SD, the well proximity, and AD/AS/PD/PS from the drawn diffusion (a
 region shared with another transistor counts half to each), written only where the device's
 template passes them;
@@ -580,7 +641,13 @@ exported GDS keeps them as pin shapes. `test/physical-blind-spots.test.ts`.
 Layout XL: `core/layout-modgen.ts` (pure) draws matched MOS groups as one modgen (1D and 2D
 common centroid, interdigitated, ratioed mirrors) and folds a transistor into rows;
 `serpentineResistorUnit` in `core/layout-passives.ts` draws a resistor as legs (extraction joins
-them back into one body). `core/layout-constraints.ts` (pure) holds a cell's layout intent
+them back into one body). A matched group of MIM capacitors with the pattern `common-centroid-2d`
+is drawn as a 2D array (`core/layout-cap-array.ts`, pure: `capArrayShape`, the weighted order
+`capArrayOrder` with every capacitor's units centred, `mimArrayUnits` one unit per column for the
+row placer, each bottom plate down to metal 2 on a riser of its own, the top plates joined along a
+spine); capacitors of one device and unit size whose top plates share a net (a binary-weighted DAC)
+qualify, anything else is matched in one row with a note (`capArrayProblem`).
+`core/layout-constraints.ts` (pure) holds a cell's layout intent
 (`Cell.layoutConstraints`, saved in its file: matched groups, symmetry, net rules, per-device
 overrides), edits and validates the list, and checks a layout against it
 (`checkLayoutConstraints`). `generateLayoutFromCell` takes `layoutConstraints`, `floorplan`
@@ -593,6 +660,32 @@ one device with its overrides) and abuts two transistors (`abutInstances`). In t
 inspector (Q), and the toolbar and ribbon show "Update from schematic" with a badge while the
 two differ. Tests: `test/layout-modgen-constraints.test.ts` and `test/layout-eco.test.ts`
 (DRC- and LVS-clean on every PDK), `app/test/layout-xl.e2e.ts` in the UI.
+
+Net width rules (RF-aware routing): a net constraint's `minWidthNm` (`netWidthRules` in
+`core/layout-constraints.ts`) is drawn by the generator: the net's channel track at that width
+over as many track rows as it needs (packed first, lowest, at the wide-wire spacing), its
+risers and its units' own metal-2 risers widened as far as the neighbours allow
+(`widenColumns`), and cut arrays where its metals overlap (`arrayWideCuts`, `cutArrayIn`), all in
+`core/layout-generate.ts`. Inside the units, `widenDeviceWiring` widens a device's riser on metal 3
+and up (a foundry cell's) and grows each device via landing (the cut on a foundry pin, the
+riser-to-riser cut, a resistor head's via 1) on both metals into a cut array, each edit kept only
+when the built-in DRC around it finds nothing new (an IHP HBT's emitter: 48 Ω to 3.5 Ω at 2 µm).
+On every net, a device that already rises on the channel's metal 3 (a foundry cell's riser above its
+keep-out) runs straight up into its metal-3 track (`straightRisers`: diffusion terminals only, where
+no other net's metal 3 is within spacing and the built-in DRC around it finds nothing new), so the
+column does not drop to metal 2 and climb back through two via junctions; the unit's metal-2 column
+stays as the terminal. A poly resistor's head holds a row of contacts across it under one metal-1
+strap (`headContacts` in `core/layout-passives.ts`, `resistorUnit` and `serpentineResistorUnit`), as
+the foundries' PCells draw it; the body, and so the extracted w and l, is unchanged.
+`assistRoute` with `taper: true` routes a `width` it cannot leave or reach a terminal at by
+starting and ending at the routing width and widening once clear (a
+phase in its A* state; `RouteTaper` lists where); `routeOpenNets` (MCP `route_open`, CLI `route`)
+routes nets with a rule at its width with tapers, and MCP `assist_route` takes the rule's width
+by default and reports `tapers`. `checkLayoutConstraints` allows such a taper (`pinAccess`: a
+narrower wire touching the net's terminal or device metal, at most twice the width or 2 µm long).
+Tests: `test/rf-routing.test.ts` (every PDK; the routing's R against no rule; each package's
+foundry bipolar and resistor head on cut arrays, the head's contact row, the riser joined straight
+to its track; IHP's HBT emitter through MCP).
 
 The layout's heavy work runs in one worker (`app/src/model/drc.worker.ts`, reached only through
 `layout-worker.ts`'s `runInWorker`; the messages are in `layout-worker-protocol.ts`): the live DRC,
@@ -719,12 +812,21 @@ RF layout (pure, in `core/`):
   box). `core/layout-octo.ts` makes wire outlines on the grid (`octOutline`); `addPolygonShape` and
   `addOctagonalPath` in `layout-edit.ts` draw them. Flatten, instance and placement transforms,
   copy/paste, GDS/OASIS export and import keep the points. The built-in DRC, extraction, PEX and
-  density see a polygon through `rectilinearView` (inscribed slabs, ids `<id>~k`). The canvas
-  draws polygons with Canvas2D even when WebGL draws the rectangles.
+  density see a polygon through `rectilinearView` (inscribed slabs half the layer's least width
+  tall, ids `<id>~k`, so a 45° wire's slabs overlap); the built-in DRC measures a slanted polygon's
+  width and notches on its outline (perpendicular to a 45° edge) and its spacing between outlines
+  (`core/layout-drc-poly.ts`; a gap whose end lies inside another shape of the layer, or whose middle
+  one fills, is not a gap), so a 45° wire at the least width is clean (`test/layout-drc-slanted.test.ts`).
+  `octOutline` rounds a 45° edge's offset outward (`octShift`), so the wire is never narrower than
+  drawn. The canvas draws polygons with Canvas2D even when WebGL draws the rectangles.
 - PCells in `core/layout-rf.ts` (re-exported by `layout.ts`): `spiralInductorCell` (single or
   symmetric with a centre tap, PGS tied to the guard ring when both are on, a Mohan estimate whose
   Q and SRF include the substrate, the shield and the inter-turn and underpass C), `transformerBalunCell`
-  (interleaved or stacked), `cpwLineCell` (CPW with a via fence, or microstrip; ε_eff of the oxide over
+  (interleaved or stacked; its readout, Lp, Ls, |k| and each winding's R, is the drawn windings'
+  own `extractRfParasitics` at 10 MHz, `transformerFromDrawing`; without a given inner diameter the
+  centre opens until the windings and, stacked, the four ports fit, with a note; each underpass's
+  via keeps the spacing to the 45° sides beside it, its own turns' or the other winding's, and lands
+  on the last side even with many turns), `cpwLineCell` (CPW with a via fence, or microstrip; ε_eff of the oxide over
   the silicon and the silicon's loss), `momCapCell`. Each
   carries a GUARD keep-out (`role: "keepout"`), which blocks fill on every layer. RF transistors can
   have their gate contacted at both ends (`doubleGateContact`: a layout constraint, a generator option).
@@ -734,7 +836,8 @@ RF layout (pure, in `core/`):
   conductivities), read by `core/rf-stackup.ts` (also the skin effect of a rectangular conductor,
   solved on its cross-section's filaments as FastHenry does, and the C_ox + (R_sub ∥ C_sub) shunt).
 - `core/pex-rf.ts` `extractRfParasitics`: Grover self and mutual inductance along each pin-to-pin
-  path (Neumann's integral for segments at an angle), K couplings, skin effect, each wire's shunt
+  path (parallel segments at the geometric mean distance of their two cross-sections,
+  `rectangleGmd`, which a stacked transformer's coupling needs; Neumann's integral for segments at an angle), K couplings, skin effect, each wire's shunt
   as C_ox in series with R_sub ∥ C_sub (C_ox alone when the stackup gives no resistivity), a
   shield's C, inter-turn and underpass C lumped by energy, and closed grounded loops (guard rings)
   as shorted turns coupled to the coil, written as an RLCK subcircuit; `network`,
@@ -780,8 +883,23 @@ RF layout (pure, in `core/`):
   `node tools/setup.ts --update-lock`). Tests: `test/em-job.test.ts` (Zc.mat captured from real
   FastHenry in `test/fixtures/em`, a stand-in program, the CLI) and
   `test/em-correlation-engine.test.ts` (every PDK's spiral against Grover: L ±8 %, DC R ±3 %, R at
-  5 GHz ±15 %, passive, the model in ngspice; skipped without FastHenry unless
+  5 GHz ±15 %, passive, the model in ngspice; each PDK's interleaved and stacked transformer readout
+  against FastHenry's impedance matrix: L and R ±5 %, k ±0.04; skipped without FastHenry unless
   `LATCHWORKS_EM_REQUIRED=1`).
+
+- Physical EM models: `calibrateRfToFastHenry` (core/em-job.ts) fits each branch of the RLCK
+  extraction to a FastHenry run (`branchValues` on `extractRfParasitics`: an RL ladder from
+  `fitSkinLadder`, non-negative least squares over the sweep, with the eddy loops in place; DC R
+  from the deck's own segments, `fastHenryDeckDc`), keeping the shunts and the inter-turn C. Made of
+  R, L, C and K, it is passive, exact at DC and noisy like the coil; the S-parameter fit is
+  noiseless (its port realisation uses noiseless self-controlled G elements), so the checks warn
+  (`sparam-noiseless`) when a noise analysis runs through an `sparam` block. `rfModelIntoProject`
+  (core/rf-cell.ts) puts a physical model into a schematic as an imported subcircuit
+  (`Project.libraries`) and an `extsubckt` block; `emModelIntoCell` the S-parameter block.
+- Agents and scripts: `buildRfCell` and `rfRequestFromArgs` (core/rf-cell.ts) behind MCP `rf_layout`
+  (device or probe_frame, into the session layout or saved) and `em_extract` (rlc, fasthenry,
+  openems, palace; `insertInto`, `model`, `connections`) in `tools/mcp-tools-rf.ts`, and the CLI's
+  `rf` and `em --insert`. Tests: `test/rf-dogfood.test.ts`, `test/rf-dogfood-engine.test.ts`.
 
 UI: `app/src/ui/RfLayoutDialog.tsx` (Layout → RF → RF Device, with a live L/Q/k/Z0/C readout;
 `insertRfCell` in `layout-store.ts`, one undo step), the RF Probe Frame form in `PadRing.tsx`, and
@@ -859,6 +977,62 @@ and label pins recovered, DRC); `app/src/ui/GdsImport.tsx` is the dialog,
 Chromium aborts page loads with `ERR_NETWORK_CHANGED` while network interfaces come and go
 (for example Docker containers starting); run a browser test in its own network namespace
 then: `unshare -rn sh -c 'ip link set lo up && node test/review.e2e.ts'`.
+
+## Resistors and capacitors sized to a value
+
+`core/passive-size.ts` (pure): `sizePassive(pdk, device, value, {w, aspect, maxL, m, maxSegments,
+tolerancePct})` sizes a package resistor from its measured `noise.resistance` (R = (rsh·l + rc) /
+(w − dw) / m, `pdkResistance`) or a capacitor from its measured `capacitance` (C = (a·w·l +
+p·2(w + l) + c0)·m), keeping to `paramChoices`, `sizePairs`, withheld values and limits
+(`core/device-offer.ts`), with m in parallel or segments in series when one instance cannot reach
+the value; `defaultPassiveDevice` picks one when none is named (a resistor: the highest sheet
+resistance that still takes 3 squares; a capacitor: the densest that holds still with bias).
+`capacitance` is measured by `core/capacitance-measure.ts` (ngspice AC at 1 MHz, five sizes, m = 2,
+a bias sweep; `node tools/measure-capacitance.ts --write`). Agent edits: `add_device` with `value`
+(and `sizing`) and the `realize` op (an ideal `res`/`cap` replaced on the same nets at its place),
+both reporting `sized`; `passiveDensity` feeds the properties panel and MCP `get_pdk_devices`.
+Tests: `test/passive-sizing.test.ts`, `test/passive-sizing-engine.test.ts` (ngspice within 2 %,
+the stored capacitance against a fresh run).
+
+## Package inductors (spiral coils as devices)
+
+A device of `kind: "inductor"` (pins `plus`, `minus`, `substrate`, optionally `centretap`; params
+`w`, `s`, `d` µm and `nr`) with `layout.devices.<id>.spiral` is drawn, extracted, compared and
+simulated as its coil (`core/layout-inductor.ts`, pure; IHP SG13G2's `inductor2` and the
+centre-tapped `inductor3`, both from IHP's 2 µm wire):
+- Layout: `inductorUnit` (the generator's passive branch) draws `spiralInductorCell` (symmetric,
+  `centreTap: false`; one turn: leads `s` apart) leads up, under the `IND` marker, with a via stack
+  to metal 2 at each lead and a substrate tie on `sub`. GDS export adds the marker's port boxes and
+  texts (`inductorMaskShapes`: IHP's LA/LB on 27/2 and 27/25) and the device text (`inductor2` on
+  TEXT) in the marker. Fill keeps out of `IND` (`core/fill.ts`). A device with a `centretap` pin
+  (`isTapped`) is drawn with `centreTap` and, with the spiral's `portsInside`, as IHP's PCell draws
+  `inductor3` (`spiralInductorCell` `portsInside`: even turns, the ports leaving the innermost turn on
+  TopMetal1 under the others, the tap leaving the outermost on TopMetal2; port texts LA, LC, LB).
+- Extraction: `findInductors` finds each marker, measures w, s, d, nr from the coil (`measureCoil`)
+  and its ports where the leads cross the marker's edge (`inductorPortRoles`: three ports give a
+  tapped device, the tap the port on the odd layer out); `withoutCoilMetal` cuts the coil out of the
+  wiring (`extractLayout`), so the device stands between its leads. `ExtractedDevice.params`; the
+  built-in LVS compares w, s, d within 5 % and nr exactly (`paramDiff`), plus/minus unordered, the
+  centre tap by its net, and never pairs `inductor2` with `inductor3`.
+  `extractParasiticSubckt` back-annotates the measured size.
+- Model: `{spiral}` in the device's `spice` line is `inductorModel`: `extractRfParasitics` of the
+  drawn coil (Grover L and K, skin ladder, inter-turn and underpass C, C_ox + R_sub ∥ C_sub to the
+  `sub` pin), one `.subckt <name> p n sub` (`p n ct sub` with a tap) per size written by
+  `buildNetlist` (`extraSubckts`).
+  Passive, R, L, C and K only. `inductorOffer` (L, R, Q, self-resonance) feeds the properties
+  panel and MCP `get_pdk_devices` (`inductor`).
+- Decks: KLayout LVS reads it as an `L` element (`klayoutLvs.elements.inductor`; a line with a
+  numeric net such as `0` is wrapped, as for capacitors) and compares w, s, d (its own 5 %); its
+  port texts name the port nets too, so `job.portTexts` lets `parseKlayoutLvsReport` accept a
+  "Port mismatch 'LA,a' vs. 'A'" whose only extra name is such a text. Netgen does not compare it
+  (`uncompared`); its GDS has the coil cut (`exportGds` `cutCoils`, `job.coilsCut`), since Magic
+  reads a coil as a wire joining LA and LB. Magic DRC's TM2.bR inside the marker is exempt
+  (`markerExempt`, `job.exemptAreas`, findings marked `exempt`): IHP's KLayout deck checks it
+  outside IND only. IHP's TopVia2 spacing is 1.06 µm (TV2.b). The deck orders `inductor3`'s
+  terminals by port x (LA, LC, LB), so its `lvs` line writes `{pin.la} {pin.lc} {pin.lb} {pin.sub}`.
+Tests: `test/inductor-device.test.ts`, `test/inductor-engine.test.ts` (every IHP deck on one to
+four turns, at 2 µm, centre-tapped and beside a transistor; other turns or diameter, or a centre
+tap on the wrong net, failing KLayout LVS).
 
 ## Load-pull and oscillator phase noise on any engine
 
@@ -960,10 +1134,12 @@ same inputs give byte-identical DEF; the entry re-exports `digital-pnr-types.ts`
 shared step helpers), `-floorplan.ts`, `-place.ts`, `-cts.ts`, `-timing.ts`, `-repair.ts`, `-io.ts` and
 `-equiv.ts`; the digital modules share `cmp`, `r6`/`r9`, `metalIndex`, `cutsBetween`, `enclosure` and
 `detLn` from `core/digital-util.ts`): `parseYosysJsonNetlist` (Yosys `write_json` to a `StaNetlist`,
-one tie cell per constant), `planFloorplan` (fixed outline or utilisation, pins on tracks clear of
+one tie cell per constant; an output port sharing a net with another port or an input gets its own
+tie copy or `PORTBUF_<port>` buffer), `planFloorplan` (fixed outline or utilisation, pins on tracks clear of
 the straps, nothing above `maxRouteLayer`), `buildPowerGrid` (rails, straps, via stacks, taps or end
 caps by the tap policy), `placeStandardCells` (barycentre attraction with bin-capped recursive
-spreading, `maxBinDensity` 0.75, Abacus legalisation, `selectRowPinPatterns` per row with a flip or a
+spreading, `maxBinDensity` 0.75, Abacus legalisation in x order, or widest first into segments when the taps leave
+a wide cell no room, `selectRowPinPatterns` per row with a flip or a
 one-site spacer on a clash), `synthesizeClockTree` (balanced median-bisection buffer tree, `FIXED`
 trunks within `maxRouteLayer`, each L on the nearest tracks clear of the power grid, the I/O pins, cell
 metal and the tree's other trunks, so the router drops none), `estimateNetRcs` (MST RC from `layout.parasitics`), `repairPreRoute`
@@ -1042,16 +1218,20 @@ release, never over the old one. Tests: `test/addons.test.ts` (stand-in fetch, n
 
 ## MCP server
 
-`tools/mcp-server.ts` (stdio) exposes 34 tools to MCP clients, with strict single-type JSON
+`tools/mcp-server.ts` (stdio) exposes 37 tools to MCP clients, with strict single-type JSON
 Schemas and metadata defined in `tools/mcp-schemas.ts` (and `outDir` path containment
 enforced by `resolveOutDir` in `tools/mcp-core.ts` / `safeExportPath`). `mcp-server.ts`
 creates the server and runs the command line, and re-exports the public API; the rest is split
 by concern: `mcp-core.ts` (types, `defTool`, shared helpers), one file per tool family
-(`mcp-tools-schematic.ts`, `-sim.ts`, `-layout.ts`, `-copilot.ts`, `-export.ts`, `-project.ts`, listed in
+(`mcp-tools-schematic.ts`, `-sim.ts`, `-layout.ts`, `-copilot.ts`, `-rf.ts`, `-export.ts`, `-project.ts`, listed in
 `tools/list` order by `mcp-tools.ts`), `mcp-session.ts` (folder and memory stores, live sessions
 and the app link) and `mcp-rpc.ts` (JSON-RPC dispatch, resources, prompts, stdio). `edit_layout` edits stay in the server's
 in-memory session cache (for `render_view_svg`, `export_design`, and `build_tapeout_bundle`)
-unless `save: true` writes the edited layout into the cell's file, as `patch_layout`'s does.
+unless `save: true` writes the edited layout into the cell's file, as `patch_layout`'s does. Experiment
+branches (`experiment`, `layout_experiment`; `ExperimentManager` in `core/agent-experiments.ts`)
+are kept in `<project>/.latchworks/experiments/<name>.json` (`folderExperiments` in
+`tools/experiment-store.ts`: the folder named, else the one the attached app has open; in memory
+without a folder), so the next server process can compare and promote them.
 
 - **Project folder**: `node tools/mcp-server.ts --project <dir>`. When the desktop app on this
   computer has that project open, the server attaches to it and edits it live (no relay, no

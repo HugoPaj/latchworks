@@ -103,8 +103,10 @@ export interface DigitalRunState {
   localMacros: LocalMacroInfo[] | null;
   /** Bumped to list the folder again. */
   macrosRev: number;
-  /** Hardening or importing in flight. */
-  macroBusy: "harden" | "import" | null;
+  /** Hardening, importing or signing a macro off in flight. */
+  macroBusy: "harden" | "import" | "signoff" | null;
+  /** The macro being signed off and its decks' ids in the Jobs tab (Cancel stops them). */
+  signoffRun: { cellName: string; jobs: string[] } | null;
   /** The running harden's job name, which Cancel stops. */
   hardenJob: string | null;
   /** Why the last harden or import did not finish, and what to do. */
@@ -125,7 +127,7 @@ export interface DigitalRunState {
   canvasView: DigitalCanvasView;
 }
 
-const emptyRun = (): DigitalRunState => ({ result: null, precheck: null, error: null, dockTab: "summary", macro: null, localMacros: null, macrosRev: 0, macroBusy: null, hardenJob: null, macroProblem: null, macroLayout: null, macroGds: null, macroLayoutCell: null, macroLayoutLoading: null, macroLayoutProblem: null, macroAutoLoaded: false, canvasView: "preview" });
+const emptyRun = (): DigitalRunState => ({ result: null, precheck: null, error: null, dockTab: "summary", macro: null, localMacros: null, macrosRev: 0, macroBusy: null, signoffRun: null, hardenJob: null, macroProblem: null, macroLayout: null, macroGds: null, macroLayoutCell: null, macroLayoutLoading: null, macroLayoutProblem: null, macroAutoLoaded: false, canvasView: "preview" });
 
 export const useDigitalRun = create<DigitalRunState>(emptyRun);
 

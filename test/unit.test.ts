@@ -201,7 +201,7 @@ test("a size the models do not cover is refused with the sizes that exist", () =
 });
 
 test("every device of every PDK package is complete and netlists with its defaults", () => {
-  const kinds = { nmos: ["drain", "gate", "source", "bulk"], pmos: ["drain", "gate", "source", "bulk"], resistor: ["plus", "minus"], capacitor: ["plus", "minus"], diode: ["anode", "cathode"], npn: ["collector", "base", "emitter"], pnp: ["collector", "base", "emitter"] };
+  const kinds = { nmos: ["drain", "gate", "source", "bulk"], pmos: ["drain", "gate", "source", "bulk"], resistor: ["plus", "minus"], capacitor: ["plus", "minus"], inductor: ["plus", "minus"], diode: ["anode", "cathode"], npn: ["collector", "base", "emitter"], pnp: ["collector", "base", "emitter"] };
   const seen: Record<string, Set<string>> = {};
   for (const id of ["sky130", "gf180mcu", "ihp-sg13g2"]) {
     const pdk = loadPdk(id);

@@ -34,6 +34,7 @@ import { type McpServerOptions, type Store, type Live, type McpServer, pdkOf, ne
 import { TOOLS } from "./mcp-tools.ts";
 import { connectSession, DEFAULT_NAME, dirStore, ensureAppLink, lazyStore, memoryStore, parseSessionLink } from "./mcp-session.ts";
 import { serveStdio } from "./mcp-rpc.ts";
+import { folderExperiments } from "./experiment-store.ts";
 
 export { SERVER_NAME, SERVER_VERSION, type McpServer, type McpServerOptions } from "./mcp-core.ts";
 export { TOOL_NAMES } from "./mcp-tools.ts";
@@ -60,7 +61,12 @@ export async function createMcpServer(opts: McpServerOptions = {}): Promise<McpS
   const server: McpServer = {
     opts: o,
     store,
-    experiments: new ExperimentManager(pdkOf),
+    // Kept in the project folder (the one named, else the one the app has open), so a later
+    // server process finds them; in memory when there is no folder.
+    experiments: new ExperimentManager(pdkOf, () => {
+      const dir = opts.session ? null : (opts.projectDir ?? server.appProject ?? null);
+      return dir ? folderExperiments(dir) : null;
+    }),
     runtime: new Map(),
     live,
     initialized: false,

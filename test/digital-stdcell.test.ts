@@ -26,6 +26,7 @@ import {
   type StdCellLibrary,
 } from "../core/digital-stdcell.ts";
 import { deriveRules, runDrc, type Box } from "../core/layout.ts";
+import { routerStack } from "../core/digital-router.ts";
 import { buildSignoffJob } from "../core/signoff.ts";
 import { provideFoundryGds } from "../core/foundry-cells.ts";
 import { readGds, writeGds } from "../core/gds.ts";
@@ -265,10 +266,21 @@ for (const key of Object.keys(STACKS) as (keyof typeof STACKS)[]) {
     assert.ok(pts.every((p) => p.extension !== "none"));
     assert.ok(pts.every((p) => p.onTrack), "every point is on a track");
     const horizontal = s.cfg.routeLayers[0].direction === "H";
+    // the router's via up from the landing: on a cross track, its landing as wide as routerStack draws it
+    const { layers: rls } = routerStack(pdk, s.cfg.routeLayers[s.cfg.routeLayers.length - 1].layer);
+    const cross = s.cfg.routeLayers.find((l) => l.direction !== s.cfg.routeLayers[0].direction)!;
+    const upHalf = rls[0].padAlong / 2;
     for (const p of pts) {
       const across = horizontal ? p.pad.y2 - p.pad.y1 : p.pad.x2 - p.pad.x1;
       const along = horizontal ? p.pad.x2 - p.pad.x1 : p.pad.y2 - p.pad.y1;
-      assert.ok(along * across >= minArea && (along - 5) * across < minArea, "extended exactly to the minimum area (on the grid)");
+      const [lo, hi] = horizontal ? [p.pad.x1, p.pad.x2] : [p.pad.y1, p.pad.y2];
+      const off = cross.offset ?? cross.pitch / 2;
+      const ups: number[] = [];
+      for (let t = off + Math.ceil((lo - off) / cross.pitch) * cross.pitch; t <= hi; t += cross.pitch) if (t - upHalf >= lo && t + upHalf <= hi) ups.push(t);
+      assert.ok(ups.length > 0, "the landing holds the via up on a cross track");
+      const minimal = Math.ceil(minArea / across / 5) * 5;
+      assert.ok(along * across >= minArea, "the landing has the minimum area");
+      assert.ok(along === minimal || along < minimal + 2 * upHalf + 10, "extended exactly to the minimum area (on the grid), or just enough more to hold the via up");
       const t = horizontal ? p.y : p.x;
       assert.equal((t - table.track.offset) % table.track.pitch, 0, "the cut sits on a track");
     }

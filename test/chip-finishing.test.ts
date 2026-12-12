@@ -223,7 +223,7 @@ test("antenna and density sign-off: offered per package, jobs on the foundry's o
   assert.equal(readSignoffRun(antenna, ran({ "drc.lyrdb": fixture("klayout-clean.lyrdb") })).clean, true);
   const sky = loadPdk("sky130");
   const magic = buildSignoffJob("antenna-magic", { pdk: sky, layout: inverter(sky).layout });
-  assert.ok(magic.files.some((f) => f.name === "antenna.tcl" && /antennacheck/.test(f.text ?? "")));
+  assert.ok(magic.files.some((f) => f.name === "antenna.tcl" && /feedback clear\nantennacheck/.test(f.text ?? "")), "extraction feedback is cleared before the antenna check, so only its marks are read");
   const m = readSignoffRun(magic, ran({ "antenna.txt": fixture("magic-antenna.txt") }, "magic"));
   assert.equal(m.clean, false);
   assert.ok(m.findings.length > 0 && m.findings.every((f) => f.bbox && /antenna ratio/.test(f.message)));

@@ -1,8 +1,10 @@
 // MCP tools for the PDK and the schematic: listing PDKs and their devices, describing and
 // drawing a circuit, patching the schematic, and setting its analyses and specs.
 
-import { deviceOrientationNote, deviceSignoff, paramChoices } from "../core/device-offer.ts";
+import { deviceOrientationNote, deviceSignoff, paramChoices, passiveDensity } from "../core/device-offer.ts";
+import { inductorOffer } from "../core/layout-inductor.ts";
 import { describeCircuit, formatDigestText, patchProject, type PatchOp } from "../core/agent-ops.ts";
+import { macroModelView } from "../core/digital-macro-node.ts";
 import { renderLayoutSvg, renderPlotSvg, renderSchematicSvg } from "../core/agent-svg.ts";
 import { computeRatsnest, runDrc } from "../core/layout.ts";
 import { isBundledPdk, listPdkIds } from "../core/pdk-node.ts";
@@ -64,6 +66,10 @@ export const schematicTools: ToolDef[] = [
         signoff: deviceSignoff(pdk, d.id),
         // A foundry cell a deck reads by orientation: it may not be turned 90° in the layout (mirror or turn 180° instead).
         ...(deviceOrientationNote(pdk, d.id) ? { orientation: deviceOrientationNote(pdk, d.id) } : {}),
+        // A resistor's sheet resistance or a capacitor's density, measured from the models: add_device and realize size to a value with it.
+        ...(passiveDensity(pdk, d.id) ? { density: passiveDensity(pdk, d.id) } : {}),
+        // An inductor's L, R, Q and self-resonance at its default size, from its drawn coil.
+        ...(inductorOffer(pdk, d.id) ? { inductor: inductorOffer(pdk, d.id) } : {}),
         ...(pdk.defaultDevices.nmos === d.id || pdk.defaultDevices.pmos === d.id ? { default: true } : {}),
       }));
     return {
@@ -111,7 +117,23 @@ export const schematicTools: ToolDef[] = [
   defTool("patch_schematic", (server, a) => {
     const t = target(server, a);
     if (!Array.isArray(a.ops)) throw new ToolError("ops must be a list of operations.");
-    const res = patchProject(t.project, a.cell ?? (t.project.cells[0]?.name || "top"), a.ops as PatchOp[], t.pdk, { atomic: a.atomic, allowErrors: a.allowErrors, beautify: a.beautifyAll === true ? "all" : true, createIfMissing: true });
+    const cellName = a.cell ?? (t.project.cells[0]?.name || "top");
+    // set_view with macro: the hardened macro's XSPICE model, read from macros/<cell>/.
+    const ops = (a.ops as (PatchOp & { macro?: unknown })[]).map((op) => {
+      if (op.op !== "set_view" || op.macro === undefined || op.macro === false) return op;
+      const dir = server.opts.projectDir ?? server.appProject;
+      if (!dir) throw new ToolError("set_view with macro reads macros/<cell>/ from the project folder: start the server with --project <dir>, or give code.");
+      const name = typeof op.macro === "string" && op.macro && op.macro !== "true" ? op.macro : cellName;
+      let v: ReturnType<typeof macroModelView>;
+      try {
+        v = macroModelView(dir, name);
+      } catch (e) {
+        throw new ToolError((e as Error).message);
+      }
+      const { macro: _m, ...rest } = op;
+      return { ...v, ...rest, kind: rest.kind ?? v.kind, code: v.code, subckt: rest.subckt ?? v.subckt } as PatchOp;
+    });
+    const res = patchProject(t.project, cellName, ops, t.pdk, { atomic: a.atomic, allowErrors: a.allowErrors, beautify: a.beautifyAll === true ? "all" : true, createIfMissing: true });
     const changed = res.project !== t.project;
     if (changed) {
       t.save(res.project);
@@ -130,6 +152,8 @@ export const schematicTools: ToolDef[] = [
         ...(res.newIssues.length ? { newIssues: res.newIssues } : {}),
         checks: { errors: res.issues.filter((i) => i.severity === "error").length, warnings: res.issues.filter((i) => i.severity === "warning").length, issues: res.issues.slice(0, 8) },
         ...(res.createdCells?.length ? { createdCells: res.createdCells.map((c) => c.name) } : {}),
+        // Package resistors and capacitors sized to a value: the size and what it gives.
+        ...(res.sized?.length ? { sized: res.sized } : {}),
         devices,
         touchedNets: res.touched.nets,
       },

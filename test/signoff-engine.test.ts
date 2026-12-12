@@ -36,6 +36,8 @@ import { generatePadRing, suggestPads } from "../core/pad-ring.ts";
 import { foundryGdsBytes, missingFoundryFiles } from "../core/foundry-cells.ts";
 import { refBoxOf } from "../core/layout-spatial.ts";
 import { placeInHarness, suggestHarnessConnections } from "../core/harness.ts";
+import { deviceSignoff } from "../core/device-offer.ts";
+import { circuitOf, twoTerminal } from "./layout-fixtures.ts";
 
 /**
  * Pad-ring results that are not clean for a reason outside Latchworks, by "<pdk>/<check>" (none
@@ -257,6 +259,30 @@ for (const id of ids) {
         // A device the check cannot compare (`uncompared`) is left out of its schematic, and the report says so.
         if (job.uncompared?.length) assert.match(rep.summary, /not compared by this check\)\.$/, what);
       }
+    });
+  }
+}
+
+// A binary-weighted MIM DAC drawn as one 2D common-centroid array (layout-cap-array.ts): its
+// plates stand closer to each other than in a row of separate devices, so the foundries' MIM
+// rules (bottom-plate spacing, MIM to unrelated metal) must hold on every DRC deck.
+for (const id of ids) {
+  const pdk = loadPdk(id);
+  const cap = pdk.devices.find((d) => d.kind === "capacitor" && pdk.layout?.devices?.[d.id]?.mim && deviceSignoff(pdk, d.id).ready);
+  if (!cap) continue;
+  const ms = [16, 8, 4, 2, 1, 1];
+  const ids6 = ms.map((_, i) => `C${i}`);
+  const circuit = circuitOf(pdk, "cdac", ms.map((m, i) => twoTerminal(cap, ids6[i], "top", `b${i}`, "0", 5, 5, m)), ["top", ...ms.map((_, i) => `b${i}`)]);
+  for (const c of signoffChecks(pdk).filter((c) => c.kind === "drc" || c.kind === "lvs")) {
+    const absent = c.tools.filter((t) => !toolPath(t));
+    test(`[${id}] ${c.title}: a 2D common-centroid MIM DAC array is clean`, { skip: absent.length && !required ? `${absent.join(", ")} not installed` : false, timeout: 1_800_000 }, () => {
+      const layout = generateLayoutFromCell(circuit, { pdk }, { layoutConstraints: [{ id: "MG1", kind: "matched-group", devices: ids6, pattern: "common-centroid-2d" }] });
+      assert.ok((layout.notes ?? []).some((n) => /common-centroid array of 32 units/.test(n)), "drawn as a 2D array");
+      assert.deepEqual(runDrc(layout), [], "built-in DRC");
+      const job = buildSignoffJob(c.check, { pdk, layout, circuit });
+      const rep = readSignoffRun(job, runSignoffJob(job, { techDir: techDir(pdk) }));
+      assert.equal(rep.status, "ran", `${rep.summary} ${rep.fix ?? ""}\n${rep.log.slice(-3000)}`);
+      assertSignedOff(pdk, layout, c.check, rep, "2D MIM array");
     });
   }
 }
@@ -537,10 +563,16 @@ for (const id of ids) {
       const pad = layout.shapes.find((s) => s.layer === "MET1" && s.x1 <= gateCut.x1 && s.x2 >= gateCut.x2 && s.y1 <= gateCut.y1 && s.y2 >= gateCut.y2)!;
       const wire = { id: "antenna-wire", layer: "MET1" as const, x1: pad.x1, y1: pad.y1, x2: pad.x1 + 400_000, y2: pad.y1 + Math.max(2000, pad.y2 - pad.y1), net: pad.net };
       const long = { ...layout, shapes: [...layout.shapes, wire], bbox: { ...layout.bbox, x2: Math.max(layout.bbox.x2, wire.x2) } };
+      // Dummy fingers (gate, source and drain on one net) are no antenna: Magic's extraction
+      // warns that such a device misses a terminal, which is not the antenna check's to report.
+      const dummies = generateLayoutFromCell(circuit, { pdk }, { addDummies: true });
+      assert.ok(dummies.shapes.some((s) => s.role === "dummy" && s.layer === "POLY"), "the layout has dummy gates");
       for (const c of antenna) {
         const ok = run(c, layout);
         assert.equal(ok.status, "ran", `${ok.summary}\n${ok.log.slice(-3000)}`);
         assert.deepEqual(ok.findings.map((f) => `${f.rule}: ${f.message}`), [], ok.summary);
+        const withDummies = run(c, dummies);
+        assert.deepEqual(withDummies.findings.map((f) => `${f.rule}: ${f.message} at ${JSON.stringify(f.bbox)}`), [], `${c.title} with dummy fingers: ${withDummies.summary}`);
         const bad = run(c, long);
         assert.equal(bad.status, "ran", bad.summary);
         assert.equal(bad.clean, false, `${c.title} sees the antenna`);

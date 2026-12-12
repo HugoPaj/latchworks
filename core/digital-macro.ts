@@ -593,11 +593,49 @@ export function macroAbstractToFoundry(manifest: MacroManifest, lefMacro: LefMac
   };
 }
 
-/** A placed macro as the tapeout precheck sees it: its sync state, and its ground against the parent's. */
+/** A placed macro as the tapeout precheck sees it: its sync state, its ground against the parent's, and its own sign-off. */
 export interface MacroPrecheck extends MacroSyncStatus {
   groundNet?: string;
   parentGroundNet?: string;
   isolatedGround?: MacroIsolatedGround;
+  /** The macro's own foundry sign-off (`macros/<cell>/signoff.json`); not checked when left out. */
+  signoff?: MacroSignoffStatus;
+}
+
+// ---------- the macro's own sign-off ----------
+
+/** A macro's sign-off record, `macros/<cell>/signoff.json`: valid while the macro keeps `contentHash`. */
+export interface MacroSignoffRecord {
+  contentHash: string;
+  pdk: string;
+  at: string;
+  checks: { check: string; title: string; status: string; clean: boolean; findings: number; summary: string }[];
+}
+
+export type MacroSignoffState = "signed-off" | "missing" | "stale" | "incomplete" | "unclean";
+
+export interface MacroSignoffStatus {
+  state: MacroSignoffState;
+  /** The decks the record shows clean for this hash. */
+  clean: string[];
+  message: string;
+  fix: string;
+}
+
+/**
+ * Whether a macro is signed off as it is now: a record for `contentHash` with every one of `decks`
+ * (the package's DRC and LVS decks) run and clean. A record of other files is stale.
+ */
+export function macroSignoffStatus(cellName: string, contentHash: string, record: MacroSignoffRecord | null | undefined, decks: string[]): MacroSignoffStatus {
+  const run = `Sign it off (Foundry tab, or \`latchworks signoff --macro ${cellName}\`).`;
+  if (!record) return { state: "missing", clean: [], message: `${cellName} is not signed off.`, fix: run };
+  if (record.contentHash !== contentHash) return { state: "stale", clean: [], message: `${cellName} changed since its sign-off.`, fix: run };
+  const clean = record.checks.filter((c) => c.status === "ran" && c.clean).map((c) => c.check);
+  const bad = record.checks.filter((c) => decks.includes(c.check) && !(c.status === "ran" && c.clean));
+  if (bad.length) return { state: "unclean", clean, message: `${cellName} failed ${bad.map((c) => c.check).join(", ")}.`, fix: `Fix the macro, then ${run[0].toLowerCase()}${run.slice(1)}` };
+  const lacking = decks.filter((d) => !clean.includes(d));
+  if (lacking.length) return { state: "incomplete", clean, message: `${cellName} has not run ${lacking.join(", ")}.`, fix: `Run \`latchworks signoff --macro ${cellName} --check ${lacking.join(",")}\`.` };
+  return { state: "signed-off", clean, message: `${cellName} is signed off.`, fix: "" };
 }
 
 // ---------- the project's record of its macros ----------
@@ -646,6 +684,8 @@ export interface LocalMacroInfo {
   hashOk: boolean;
   /** The hash of the files as they are on disk; null when a file is missing. */
   localContentHash: string | null;
+  /** Its sign-off record (`signoff.json`), null when it has none or it does not read; left out by older backends. */
+  signoff?: MacroSignoffRecord | null;
   problem?: string;
 }
 

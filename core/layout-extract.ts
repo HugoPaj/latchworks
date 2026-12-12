@@ -32,6 +32,7 @@ import {
   touches,
   unionArea,
 } from "./layout-spatial.ts";
+import { drawnInductorFor, findInductors, inductorPortRoles, withoutCoilMetal } from "./layout-inductor.ts";
 
 export interface ExtractedNet {
   name: string;
@@ -51,12 +52,19 @@ export interface ExtractedDevice {
   m: number;
   terms: Partial<Record<TermRole, string>>;
   bbox: Box;
+  /**
+   * The outlines of the parallel copies merged into this device (`m` > 1), when they were drawn
+   * apart: each copy's terminals are reached at its own place, not at the middle of `bbox`.
+   */
+  parts?: Box[];
   /** Schematic device id(s) the shapes were generated for, when known. */
   tag?: string;
   /** PDK device id recorded on the layout instance (when present). */
   device?: string;
   /** Sorted device-flavor marker layer names (e.g. lvtn, hvtp, hvi, Dualgate, ThickGateOx) enclosing this device. */
   flavors?: string[];
+  /** Measured sizes a kind has beyond w and l (an inductor's w, s, d in µm and nr turns). */
+  params?: Record<string, number>;
   /**
    * A dummy transistor: gate, source, drain and bulk all on one net, so it carries no current and
    * has no electrical effect. LVS leaves such devices out of the comparison on both sides.
@@ -91,19 +99,24 @@ function pushMap<K, V>(map: Map<K, V[]>, key: K, val: V) {
 }
 
 function sameTerms(a: ExtractedDevice, b: ExtractedDevice): boolean {
-  const unordered = (x: ExtractedDevice) => (x.kind === "resistor" ? [[x.terms.plus, x.terms.minus].sort().join(","), x.terms.substrate] : Object.entries(x.terms).sort().map(([k, v]) => `${k}=${v}`));
+  const unordered = (x: ExtractedDevice) => (x.kind === "resistor" || x.kind === "inductor" ? [[x.terms.plus, x.terms.minus].sort().join(","), x.terms.substrate, x.terms.centretap ?? ""] : Object.entries(x.terms).sort().map(([k, v]) => `${k}=${v}`));
   return JSON.stringify(unordered(a)) === JSON.stringify(unordered(b));
 }
 
 /** Extracts nets (by geometric connectivity through contacts and vias), devices, and flavor markers. */
 export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): Extraction {
+  const pdk = envOrPdk ? ("pdk" in envOrPdk ? envOrPdk.pdk : envOrPdk) : undefined;
+  // Inductors are found on the true polygons of their coils (core/layout-inductor.ts); inside a
+  // marker the coil is the device, not a wire, so its metal is cut away.
+  const flat = flattenLayout(layout);
+  const inductors = findInductors(flat, pdk);
   // 45° polygons are seen as the rectangles inscribed in them.
-  layout = rectilinearView(flattenLayout(layout));
+  layout = rectilinearView(flat);
+  if (inductors.length) layout = { ...layout, shapes: withoutCoilMetal(layout.shapes, inductors.map((f) => f.marker), pdk) };
   // Dummy fill is floating metal with no net: it takes no part in connectivity.
   if (layout.shapes.some((s) => s.role === "fill")) layout = { ...layout, shapes: layout.shapes.filter((s) => s.role !== "fill") };
   // A foundry cell's keep-out is not geometry: the cell is a black box reached through its pins.
   if (layout.shapes.some((s) => s.role === "keepout")) layout = { ...layout, shapes: layout.shapes.filter((s) => s.role !== "keepout") };
-  const pdk = envOrPdk ? ("pdk" in envOrPdk ? envOrPdk.pdk : envOrPdk) : undefined;
   const shapes = layout.shapes;
   const shapesByLayer = new Map<LayerName, LayoutRect[]>();
   for (const s of shapes) pushMap(shapesByLayer, s.layer, s);
@@ -616,6 +629,36 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
     });
   }
 
+  // Inductors: the nets on the leads where they leave the marker (a centre-tapped one's tap too),
+  // the substrate under it, and the coil's size as measured (one per marker; untagged, the
+  // package's drawn inductor with as many ports).
+  let li = 0;
+  for (const f of inductors) {
+    const ld = f.marker.device ? devById.get(f.marker.device) : undefined;
+    const at = (p?: (typeof f.ports)[number]) => {
+      if (!p) return "?";
+      const hit = byLayer.get(p.layer)?.query(p.probe).find((q) => overlaps(q, p.probe));
+      return hit ? netOf(hit) : "?";
+    };
+    const size = f.size ?? { w: 0, s: 0, d: 0, nr: 0 };
+    const device = ld?.device ?? drawnInductorFor(pdk, f.ports.length);
+    const roles = inductorPortRoles(f, ld, pdk?.devices.find((d) => d.id === device));
+    const portOf = (r: string) => f.ports[roles.indexOf(r as (typeof roles)[number])];
+    devices.push({
+      id: f.marker.device ?? `L${++li}`,
+      kind: "inductor",
+      w: size.w,
+      l: size.d,
+      fingers: 1,
+      m: 1,
+      params: { w: size.w, s: size.s, d: size.d, nr: size.nr },
+      terms: { plus: at(portOf("plus")), minus: at(portOf("minus")), ...(roles.includes("centretap") ? { centretap: at(portOf("centretap")) } : {}), substrate: bodyOf(f.marker) },
+      bbox: { x1: f.marker.x1, y1: f.marker.y1, x2: f.marker.x2, y2: f.marker.y2 },
+      ...(f.marker.device ? { tag: f.marker.device } : {}),
+      ...(device ? { device } : {}),
+    });
+  }
+
   // Fixed foundry cells: one device of the declared model each, its terminals on the nets that
   // reach its pins (a terminal without a pin, such as the substrate, is the substrate).
   for (const op of layout.opaque ?? []) {
@@ -644,6 +687,7 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
     const twin = merged.find((o) => o.kind === d.kind && o.tag === d.tag && Math.abs(o.w - d.w) < 1e-6 && Math.abs(o.l - d.l) < 1e-6 && sameTerms(o, d));
     if (twin) {
       twin.m += 1;
+      twin.parts = [...(twin.parts ?? [twin.bbox]), d.bbox];
       twin.bbox = bboxOf([twin.bbox, d.bbox]);
     } else merged.push(d);
   }

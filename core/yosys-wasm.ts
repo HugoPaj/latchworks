@@ -133,12 +133,32 @@ export function firstVerilogModule(source: string): string | null {
 }
 
 /** A simple SDC for one clock: the period from MHz, and input and output delays of a tenth of it. */
-export function defaultSdc(clockPort: string, clockMHz: number): string {
+export function defaultSdc(clockPort: string, clockMHz: number, asyncResets: string[] = []): string {
   if (!(clockMHz > 0)) throw new Error(`The clock must be above 0 MHz (got ${clockMHz}).`);
   const period = Number((1000 / clockMHz).toPrecision(6));
   const io = Number((period / 10).toPrecision(4));
   return `create_clock -name ${clockPort} -period ${period} [get_ports ${clockPort}]
 set_input_delay ${io} -clock ${clockPort} [all_inputs -no_clocks]
 set_output_delay ${io} -clock ${clockPort} [all_outputs]
-`;
+${asyncResets.map((r) => `set_false_path -from [get_ports ${r}]\n`).join("")}`;
+}
+
+/**
+ * The input ports the RTL uses as asynchronous set or reset: the signals of an edge-triggered
+ * `always @(posedge clk or negedge rst_n)` other than the clock. The default constraints leave
+ * their release untimed (an external reset is asynchronous to the clock).
+ */
+export function asyncResetPorts(rtl: string, clockPort: string): string[] {
+  const text = rtl.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, "");
+  // Input names: each `input [type] [range] a, b` up to the next direction, `;` or `)`.
+  const inputs = new Set<string>();
+  for (const d of text.matchAll(/\binput\b((?:\s+(?:wire|reg|logic|signed))*\s*(?:\[[^\]]*\])?)([^;()]*?)(?=\b(?:input|output|inout)\b|[;)])/g))
+    for (const n of d[2].split(",")) if (/^\s*[A-Za-z_][A-Za-z0-9_$]*\s*$/.test(n)) inputs.add(n.trim());
+  const out = new Set<string>();
+  for (const m of text.matchAll(/always(?:_ff)?\s*@\s*\(([^)]*)\)/g)) {
+    const edges = [...m[1].matchAll(/\b(?:posedge|negedge)\s+([A-Za-z_][A-Za-z0-9_$]*)/g)].map((e) => e[1]);
+    if (edges.length < 2) continue;
+    for (const n of edges) if (n !== clockPort && inputs.has(n)) out.add(n);
+  }
+  return [...out].sort();
 }

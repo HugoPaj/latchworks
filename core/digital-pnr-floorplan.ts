@@ -13,6 +13,7 @@ import {
   master,
   layerLabel,
   signalPins,
+  bufferPins,
   sourceOfRole,
   cloneDesign,
   routeLayersUpTo,
@@ -212,6 +213,46 @@ export function parseYosysJsonNetlist(json: string | YosysJson, lib: StdCellLibr
     for (const i of instances) for (const [p, n] of Object.entries(i.pins)) if (n === `\u0000const${v}`) i.pins[p] = net;
     for (const c of constPorts) if (c.value === v) ports.find((p) => p.name === c.port)!.net = net;
     instances.push({ name: inst, cell: m.name, pins: { [out.name]: net } });
+  }
+  // ---- each output port on a net of its own ----
+  // Two output ports on one net (`assign a = b; assign c = b;`, constants shared by Yosys or by the
+  // tie above), or an output on an input's net, would be shorted in the powered netlist: every port
+  // after the first gets its own driver, a copy of the net's tie cell or a buffer.
+  const tieCells = new Set([lib.config.tieHiCell, lib.config.tieLoCell].filter((c): c is string => !!c));
+  const bufCell = lib.config.bufferCells.find((c) => masters.has(c));
+  const inputNets = new Set(ports.filter((p) => p.direction === "input").map((p) => p.net ?? p.name));
+  const claimed = new Set<string>();
+  const freeInst = (base: string) => {
+    let n = base;
+    for (let k = 1; takenInst.has(n); k++) n = `${base}_${k}`;
+    takenInst.add(n);
+    return n;
+  };
+  const isOutputPin = (cell: string, pin: string) => masters.get(cell)?.pins.some((q) => q.name === pin && q.direction === "OUTPUT") ?? false;
+  for (const p of ports) {
+    if (p.direction !== "output") continue;
+    const net = p.net ?? p.name;
+    if (!inputNets.has(net) && !claimed.has(net)) {
+      claimed.add(net);
+      continue;
+    }
+    let own = p.name;
+    for (let k = 1; used.has(own); k++) own = `${p.name}_${k}`;
+    const tie = instances.find((i) => tieCells.has(i.cell) && Object.entries(i.pins).some(([pin, n]) => n === net && isOutputPin(i.cell, pin)));
+    if (tie) {
+      const outPin = Object.entries(tie.pins).find(([pin, n]) => n === net && isOutputPin(tie.cell, pin))![0];
+      instances.push({ name: freeInst(tie.name), cell: tie.cell, pins: { [outPin]: own } });
+    } else if (bufCell) {
+      const bp = bufferPins(masters.get(bufCell)!);
+      instances.push({ name: freeInst(`PORTBUF_${p.name.replace(/[^A-Za-z0-9_]/g, "_")}`), cell: bufCell, pins: { [bp.input]: net, [bp.output]: own } });
+    } else {
+      problems.push(`Port ${p.name} shares net ${net} with another port. Add a buffer cell to layout.stdCells.bufferCells.`);
+      continue;
+    }
+    used.add(own);
+    claimed.add(own);
+    if (own === p.name) delete p.net;
+    else p.net = own;
   }
   if (problems.length) throw new Error(problems.join("\n"));
   return { name: clean(top), ports, instances };

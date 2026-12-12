@@ -151,12 +151,78 @@ pub struct LocalMacro {
     files_present: bool,
     hash_ok: bool,
     local_content_hash: Option<String>,
+    /// Its sign-off record (`signoff.json`, core/macro-signoff.ts), null when it has none or it does not read.
+    signoff: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     problem: Option<String>,
 }
 
+/// The sign-off record kept beside a macro (`MACRO_SIGNOFF_FILE`).
+const SIGNOFF_FILE: &str = "signoff.json";
+
+/// Why a value is not a sign-off record (`macroSignoffRecordProblem`), or None when it is one.
+fn signoff_problem(r: &Value) -> Option<&'static str> {
+    let text = |k: &str| r.get(k).and_then(Value::as_str).is_some_and(|s| !s.is_empty());
+    if !r.is_object() {
+        return Some("Bad sign-off record.");
+    }
+    if !text("contentHash") || !text("pdk") || !text("at") {
+        return Some("Bad sign-off record: no contentHash, pdk or date.");
+    }
+    let ok = r.get("checks").and_then(Value::as_array).is_some_and(|cs| {
+        cs.iter().all(|c| c.get("check").and_then(Value::as_str).is_some() && c.get("status").and_then(Value::as_str).is_some() && c.get("clean").and_then(Value::as_bool).is_some())
+    });
+    if !ok {
+        return Some("Bad sign-off record: no checks.");
+    }
+    None
+}
+
+fn read_signoff(dir: &Path) -> Option<Value> {
+    let path = dir.join(SIGNOFF_FILE);
+    if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+        return None;
+    }
+    let v: Value = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
+    signoff_problem(&v).is_none().then_some(v)
+}
+
+/// Writes `macros/<cell>/signoff.json` (the window merges it with the old record first,
+/// `mergeMacroSignoff`). Refuses a record of other files than the macro's manifest names.
+pub fn write_signoff_in(project_dir: &str, cell: &str, record: &Value) -> Result<PathBuf, String> {
+    let dir = macro_dir(project_dir, cell)?;
+    if !dir.join("macro.json").is_file() {
+        return Err(format!("macros/{cell}/ is missing. Harden or import it."));
+    }
+    if let Some(p) = signoff_problem(record) {
+        return Err(p.to_string());
+    }
+    let manifest = read_manifest(&dir, cell)?;
+    if record.get("contentHash") != manifest.get("contentHash") {
+        return Err(format!("{cell} changed during sign-off. Sign it off again."));
+    }
+    let path = dir.join(SIGNOFF_FILE);
+    // One staging file per write: two writes at once (worker threads of one process) never share it.
+    static STAGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = STAGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let stage = dir.join(format!(".{SIGNOFF_FILE}.tmp-{}-{n}", std::process::id()));
+    let text = serde_json::to_string_pretty(record).map_err(|e| e.to_string())? + "\n";
+    fs::write(&stage, text).map_err(|e| format!("Could not write macros/{cell}/{SIGNOFF_FILE}: {e}"))?;
+    fs::rename(&stage, &path).map_err(|e| {
+        let _ = fs::remove_file(&stage);
+        format!("Could not save macros/{cell}/{SIGNOFF_FILE}: {e}")
+    })?;
+    Ok(path)
+}
+
+/// Records a macro's sign-off run beside it, `macros/<cell>/signoff.json`.
+#[tauri::command]
+pub async fn write_macro_signoff(project_dir: String, cell_name: String, record: Value) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || write_signoff_in(&project_dir, &cell_name, &record).map(|p| p.display().to_string())).await.map_err(|e| e.to_string())?
+}
+
 fn one_macro(dir: &Path, cell: &str) -> LocalMacro {
-    let mut out = LocalMacro { cell_name: cell.into(), dir: dir.display().to_string(), manifest: None, files_present: false, hash_ok: false, local_content_hash: None, problem: None };
+    let mut out = LocalMacro { cell_name: cell.into(), dir: dir.display().to_string(), manifest: None, files_present: false, hash_ok: false, local_content_hash: None, signoff: None, problem: None };
     let manifest = match read_manifest(dir, cell) {
         Ok(m) => m,
         Err(e) => {
@@ -178,6 +244,7 @@ fn one_macro(dir: &Path, cell: &str) -> LocalMacro {
     } else {
         out.problem = Some(format!("macros/{cell}/ is missing one of {cell}.gds, .lef, .cdl, .lib. Fetch the macro from the host or import it again."));
     }
+    out.signoff = read_signoff(dir);
     out.manifest = Some(manifest);
     out
 }
@@ -675,6 +742,16 @@ mod tests {
         assert_eq!(listed.len(), 1);
         assert!(listed[0].files_present && listed[0].hash_ok);
         assert_eq!(listed[0].local_content_hash.as_deref(), Some(TS_HASH));
+        assert!(listed[0].signoff.is_none());
+        // A sign-off record of these files is kept beside them and listed; one of other files is refused.
+        let record = json!({"contentHash": TS_HASH, "pdk": "p", "at": "2026-01-01T00:00:00Z", "checks": [{"check": "drc-magic", "title": "DRC", "status": "ran", "clean": true, "findings": 0, "summary": "clean"}]});
+        write_signoff_in(project, "TOP", &record).unwrap();
+        assert_eq!(list_in(project).unwrap()[0].signoff.as_ref(), Some(&record));
+        let other = json!({"contentHash": "0000", "pdk": "p", "at": "x", "checks": []});
+        assert!(write_signoff_in(project, "TOP", &other).unwrap_err().contains("changed during sign-off"));
+        assert!(write_signoff_in(project, "TOP", &json!({"contentHash": TS_HASH})).unwrap_err().contains("no contentHash, pdk or date"));
+        assert!(write_signoff_in(project, "OTHER", &record).unwrap_err().contains("macros/OTHER/ is missing"));
+        assert!(write_signoff_in(project, "../x", &record).is_err());
         let read = read_in(project, "TOP", false).unwrap().unwrap();
         assert_eq!(read.manifest["cellName"], "TOP");
         assert!(read.gds_base64.is_none(), "metadata reads leave the GDS out");

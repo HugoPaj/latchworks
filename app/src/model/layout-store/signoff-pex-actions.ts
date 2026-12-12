@@ -7,10 +7,10 @@ import { hasLayoutWorker, NoWorker, runInWorker } from "../layout-worker.ts";
 import { finishJob, patchJob, queueJobs, cancelJob, wasCancelled } from "../../jobs-store.ts";
 import { uid } from "../../../../core/model/types.ts";
 import { buildSignoffJob, readSignoffRun, signoffAbstractLef, signoffChecks, type SignoffCheck } from "../../../../core/signoff.ts";
-import { backAnnotate, comparePrePost, parsePexStats, rankParasiticNets } from "../../../../core/pex.ts";
+import { backAnnotate, comparePrePost, parsePexStats, rankParasiticNets, specDirections } from "../../../../core/pex.ts";
 import { backend } from "../../bridge.ts";
 import { padNetlistFiles } from "../../../../core/pad-ring.ts";
-import { actions, derived, useApp } from "../../store.ts";
+import { actions, currentCell, derived, useApp } from "../../store.ts";
 import { cellPorts } from "../../../../core/model/symbols.ts";
 import type { CellView } from "../../../../core/model/types.ts";
 import { get, set } from "./state.ts";
@@ -205,6 +205,7 @@ export const signoffPexActions = {
         pex: prep.pex,
         pdk: prep.env.pdk,
         limit,
+        higherIsBetter: specDirections(prep.cell.specs?.measurements),
         measure: (c) => prep.measure(c),
         cancelled: () => get().pexRank?.cellId !== cellId || !get().pexRank?.running,
         onProgress: (done, total) => set((s) => ({ pexRank: s.pexRank && s.pexRank.cellId === cellId ? { ...s.pexRank, done, total } : s.pexRank })),
@@ -238,11 +239,11 @@ export const signoffPexActions = {
     }
     set(which === "pre" ? { preMetrics: m } : { postMetrics: m });
     const s = get();
-    if (s.preMetrics && s.postMetrics) set({ prePost: comparePrePost(s.preMetrics, s.postMetrics) });
+    if (s.preMetrics && s.postMetrics) set({ prePost: comparePrePost(s.preMetrics, s.postMetrics, { higherIsBetter: specDirections(currentCell()?.specs?.measurements) }) });
   },
 
   setMetrics(pre: Record<string, number> | null, post: Record<string, number> | null) {
-    set({ preMetrics: pre, postMetrics: post, prePost: pre && post ? comparePrePost(pre, post) : null });
+    set({ preMetrics: pre, postMetrics: post, prePost: pre && post ? comparePrePost(pre, post, { higherIsBetter: specDirections(currentCell()?.specs?.measurements) }) : null });
   },
 
   exportGdsBytes(): Uint8Array | null {

@@ -4,13 +4,14 @@
 // it is the backend's part. Pure; nothing here names a PDK.
 
 import { chipCircuit } from "./chip-parts.ts";
-import { exportGds, extractLayout, flattenBlocks, gdsCellName, isShortedMos, schematicDevices, type LayoutCell } from "./layout.ts";
+import { exportGds, extractLayout, flattenBlocks, gdsCellName, isShortedMos, schematicDevices, unplacedRawBlocks, type LayoutCell } from "./layout.ts";
 import { buildNetlist, type Circuit, type DeviceInstance, type Subcircuit } from "./netlist.ts";
 import { fingerKey, findDevice, lvsNaming } from "./pdk.ts";
 import { chipCore, padRingCircuit } from "./pad-ring.ts";
-import { harnessCircuit } from "./harness.ts";
+import { harnessCircuit, harnessGroundName } from "./harness.ts";
 import { flattenLayout, layoutLibrary } from "./layout-spatial.ts";
-import { foundryCellsOf, foundryGdsBytes } from "./foundry-cells.ts";
+import { foundryCellsOf, foundryGdsBytes, foundryStructures } from "./foundry-cells.ts";
+import { macroPortName, placedMacros, rawSubcktPorts } from "./layout-macro.ts";
 import type { Pdk, PdkSignoffTool } from "./pdk.ts";
 import {
   KLAYOUT_CORE_REPORT,
@@ -85,6 +86,9 @@ function magicAntennaScript(cell: string): string {
     "select top cell",
     "extract do local",
     "extract all",
+    // Extraction leaves its own feedback (a dummy transistor whose source and drain are one
+    // node is "missing 1 terminal"): cleared, so only the antenna check's marks are read.
+    "feedback clear",
     "antennacheck",
     "set oscale [cif scale out]",
     `set f [open ${MAGIC_ANTENNA_OUT} w]`,
@@ -132,6 +136,28 @@ export function lvsSchematicNetlist(circuit: Circuit, pdk: Pdk, cell: string, po
   return [`* ${cell}: schematic netlist for LVS (Latchworks, ${pdk.id} ${pdk.version})`, ...before, head, ...body, `.ends ${cell}`, ""].join("\n");
 }
 
+/** The marked areas of the layout's devices where the package exempts rules of this check (`layout.devices.<id>.markerExempt`). */
+export function markerExemptAreas(pdk: Pdk, layout: LayoutCell, check: string): NonNullable<SignoffJob["exemptAreas"]> {
+  const pl = pdk.layout?.devices;
+  if (!pl || !Object.values(pl).some((d) => d.markerExempt?.[check])) return [];
+  const flat = flattenLayout(layout);
+  const kind = new Map(flat.devices.map((d) => [d.id, d.device]));
+  const out: NonNullable<SignoffJob["exemptAreas"]> = [];
+  for (const s of flat.shapes) {
+    if (s.layer !== "IND" || s.role === "keepout" || !s.device) continue;
+    const device = kind.get(s.device);
+    const ex = device ? pl[device]?.markerExempt?.[check] : undefined;
+    if (ex) out.push({ device: s.device, box: { x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2 }, rules: [...ex.rules], why: ex.why });
+  }
+  return out;
+}
+
+/** The port texts of the layout's inductors (`layout.devices.<id>.spiral.ports`), which name the nets they lie on in a KLayout LVS run. */
+export function devicePortTexts(pdk: Pdk, layout: LayoutCell): string[] {
+  const devices = [layout, ...Object.values(layout.library ?? {})].flatMap((c) => c.devices);
+  return [...new Set(devices.flatMap((d) => Object.values(pdk.layout?.devices?.[d.device]?.spiral?.ports ?? {})))].sort();
+}
+
 /** The devices of a layout a check cannot compare (`layout.devices.<id>.uncompared`), with why. */
 export function uncomparedDevices(pdk: Pdk, layout: LayoutCell, check: string): { device: string; label: string; why: string }[] {
   const used = new Set(flattenLayout(layout).devices.map((d) => d.device));
@@ -174,14 +200,16 @@ export function klayoutElementNetlist(text: string, pdk: Pdk, before?: string): 
     }
   }
   for (const [model, e] of Object.entries(pdk.layout?.signoff?.klayoutLvs?.models ?? {})) letter.set(model.toLowerCase(), e);
-  // KLayout's reader takes at most three nets of an R, C or L element before its value, so a
-  // fourth net named like a number ("0") is read as the value: such a device (a capacitor with
-  // a bulk and a substrate terminal) is written inside a subcircuit of its own whose nets have
-  // names, which the deck's alignment flattens away again.
+  // KLayout's reader takes at most three nets of an R, C or L element before its value (an L,
+  // two), so a further net named like a number ("0") is read as the value: such a device (a
+  // capacitor with a bulk and a substrate terminal, an inductor with a substrate terminal) is
+  // written inside a subcircuit of its own whose nets have names, which the deck's alignment
+  // flattens away again.
   const wrappers = new Map<string, string>();
   const wrap = (e: string, words: string[], modelAt: number): string | null => {
     const nets = words.slice(1, modelAt);
-    if (e.toUpperCase() !== "C" || nets.length < 4 || !nets.some((n) => /^[-+.\d]/.test(n))) return null;
+    const most = { C: 3, L: 2 }[e.toUpperCase()];
+    if (!most || nets.length <= most || !nets.some((n) => /^[-+.\d]/.test(n))) return null;
     const body = `${words[0]} ${nets.map((_, i) => `t${i + 1}`).join(" ")} ${words.slice(modelAt).join(" ")}`;
     let name = wrappers.get(body);
     if (!name) {
@@ -190,8 +218,31 @@ export function klayoutElementNetlist(text: string, pdk: Pdk, before?: string): 
     }
     return `X${words[0]} ${nets.join(" ")} ${name}`;
   };
-  const lines = text
-    .split("\n")
+  // A device netlisted as parallel copies (`multiplierCopies`: "XC1 …" and "XC1__2 …", each m=1)
+  // goes back to one element with m: the deck does not combine parallel varactors after flattening
+  // the wrappers below, but reads m. Bipolars stay copies (the deck combines those).
+  const modelOf = (words: string[]) => {
+    const k = words.findIndex((w) => w.includes("="));
+    return (k < 0 ? words[words.length - 1] : words[k - 1])?.toLowerCase();
+  };
+  const source = text.split("\n");
+  const copies = new Map<string, { at: number; n: number }>();
+  const kept: string[] = [];
+  for (const line of source) {
+    const words = line.trim().split(/\s+/);
+    const e = /^x/i.test(line) ? letter.get(modelOf(words) ?? "") : undefined;
+    const copy = e && e.toUpperCase() !== "Q" ? /^(.+)__(\d+)$/.exec(words[0]) : null;
+    const key = (name: string) => [name, ...words.slice(1)].join(" ");
+    const first = copy ? copies.get(key(copy[1])) : undefined;
+    if (first) {
+      first.n++;
+      continue;
+    }
+    if (e && e.toUpperCase() !== "Q" && words.some((w) => /^m=1$/i.test(w))) copies.set(key(words[0]), { at: kept.length, n: 1 });
+    kept.push(line);
+  }
+  for (const { at, n } of copies.values()) if (n > 1) kept[at] = kept[at].replace(/(^|\s)m=1(?=\s|$)/i, `$1m=${n}`);
+  const lines = kept
     .map((line) => {
       // An ideal R, C or L ("R1 a b 2k") gets a model name of its own, so a reader that keys
       // device classes by model does not put a resistor and a capacitor in one class.
@@ -489,12 +540,15 @@ export function layoutDummyDevices(circuit: Circuit, layout: LayoutCell, pdk: Pd
   const ex = extractLayout(layout.chip ? chipCore(layout) : layout, pdk);
   if (!ex.devices.some((d) => d.dummy)) return [];
   const drawn = new Set(schematicDevices(circuit, pdk).filter(isShortedMos).map((d) => `${d.device}|${d.terms.gate}`));
+  // In a harness the ground is the harness's own (VGND, ...): `harnessCircuit` renames the
+  // ground's wires and keeps `circuit.ground` as the simulator's node 0 only for the netlister.
+  const ground = harnessGroundName(circuit, layout);
   const out: DeviceInstance[] = [];
   for (const d of ex.devices) {
     if (!d.dummy || (d.kind !== "nmos" && d.kind !== "pmos")) continue;
     const raw = d.terms.gate!;
     if (raw !== ex.substrate && /^net\d+$/.test(raw)) continue;
-    const net = raw === ex.substrate && d.kind === "nmos" ? circuit.ground : raw.replace(/\//g, "_");
+    const net = raw === ex.substrate && d.kind === "nmos" ? ground : raw.replace(/\//g, "_");
     const id = d.device && pdk.devices.some((x) => x.id === d.device) ? d.device : pdk.defaultDevices[d.kind];
     if (!id || drawn.has(`${id}|${net}`)) continue;
     const dev = findDevice(pdk, id);
@@ -507,6 +561,65 @@ export function layoutDummyDevices(circuit: Circuit, layout: LayoutCell, pdk: Pd
 }
 
 const withDummies = (circuit: Circuit, dummies: DeviceInstance[]): Circuit => (dummies.length ? { ...circuit, instances: [...circuit.instances, ...dummies] } : circuit);
+
+// ---------- hardened macros in a layout ----------
+
+/**
+ * The schematic side of the hardened macros a layout places (`core/layout-macro.ts`): the circuit
+ * without the macros' models (an XSPICE subcircuit of the same name, for simulation), and the text
+ * the LVS decks compare them with instead: the package's standard-cell netlist and each macro's
+ * powered CDL, whose subcircuit has the model's ports in the model's order. `flat` are the standard
+ * cells the package compares flat (`flatLvsCells`), opened up in the schematic. Null without macros.
+ */
+export function macroLvsSchematic(pdk: Pdk, layout: LayoutCell, circuit: Circuit): { circuit: Circuit; text: string; flat: string[]; cells: string[] } | null {
+  const macros = placedMacros(layout);
+  if (!macros.length) return null;
+  const names = new Set(macros.map((f) => f.structure.toLowerCase()));
+  const rawSubckts = (circuit.rawSubckts ?? []).filter((t) => {
+    const m = /^\s*\.subckt\s+(\S+)/im.exec(t);
+    return !(m && names.has(m[1].toLowerCase()));
+  });
+  const cfg = pdk.layout?.stdCells;
+  const lib = cfg ? foundryGdsBytes(pdk.id, cfg.cdl) : null;
+  if (!lib) throw new Error(`The layout places a hardened macro, and LVS compares its standard cells with the ${pdk.manifest.name} package's standard-cell netlist${cfg ? ` (${cfg.cdl})` : ""}, which is not installed. Run \`npm run setup ${pdk.id}\`, then run LVS again.`);
+  const dec = new TextDecoder();
+  const cdls = macros.map((f) => {
+    const b = foundryGdsBytes(pdk.id, f.macro!.cdl);
+    if (!b) throw new Error(`The layout places the macro ${f.cell}, whose netlist was not read from the project. Run the check from the project (the app, CLI signoff, MCP), which reads macros/${f.cell}/.`);
+    return dec.decode(b);
+  });
+  // The block's model may list its ports in another order than the macro's CDL: each instance's
+  // nets are put in the CDL's order, matched by name (`dac[3]` in the CDL is `dac_3` in the model).
+  const order = new Map<string, number[]>();
+  macros.forEach((f, i) => {
+    const model = rawSubcktPorts(circuit.rawSubckts ?? [], f.structure);
+    const cdl = rawSubcktPorts([cdls[i]], f.structure);
+    if (!model || !cdl) return;
+    const at = new Map(model.map((p, k) => [macroPortName(p).toLowerCase(), k]));
+    const idx = cdl.map((p) => at.get(macroPortName(p).toLowerCase()) ?? -1);
+    const missing = cdl.filter((_, k) => idx[k] < 0);
+    if (missing.length || model.length !== cdl.length) throw new Error(`The block ${f.structure} lists the ports ${model.join(" ")}, and the macro's netlist ${cdl.join(" ")}${missing.length ? ` (${missing.map(macroPortName).join(", ")} missing from the block)` : ""}. Give the cell's view the macro's ports (\`set_view\` with \`macro\` takes its XSPICE model), then run LVS again.`);
+    if (idx.some((k, j) => k !== j)) order.set(f.structure.toLowerCase(), idx);
+  });
+  const reorder = <T extends { block?: string; nets?: string[] }>(inst: T): T => {
+    const idx = inst.block ? order.get(inst.block.toLowerCase()) : undefined;
+    return idx && inst.nets ? { ...inst, nets: idx.map((k) => inst.nets![k]) } : inst;
+  };
+  const instances = order.size ? circuit.instances.map((x) => reorder(x as { block?: string; nets?: string[] }) as typeof x) : circuit.instances;
+  const subcircuits = order.size ? circuit.subcircuits?.map((sc) => ({ ...sc, instances: sc.instances.map((x) => reorder(x as { block?: string; nets?: string[] }) as typeof x) })) : circuit.subcircuits;
+  const flatNames = new Set(cfg?.flatLvsCells ?? []);
+  const flat = [...new Set(macros.flatMap((f) => foundryStructures(pdk.id, f).map((c) => c.name)).filter((n) => flatNames.has(n)))];
+  return { circuit: { ...circuit, instances, subcircuits, rawSubckts }, text: [dec.decode(lib), ...cdls].join("\n"), flat, cells: macros.map((f) => f.cell) };
+}
+
+/** A schematic netlist with the macros' netlists (in the deck's form) before the cell's own subcircuit, the flat cells opened up. */
+function withMacroNetlists(schematic: string, macro: NonNullable<ReturnType<typeof macroLvsSchematic>>, pdk: Pdk, cell: string, deck: "netgen" | "klayout"): string {
+  const conv = deck === "klayout" ? klayoutElementNetlist(macro.text, pdk) : subcircuitDeviceNetlist(macro.text, pdk);
+  const lines = schematic.split("\n");
+  const at = lines.findIndex((l) => new RegExp(`^\\.subckt\\s+${cell.replace(/[$]/g, "\\$")}(\\s|$)`, "i").test(l));
+  const out = [...lines.slice(0, Math.max(0, at)), `* hardened macros (${macro.cells.join(", ")}): the standard-cell netlist and each macro's powered CDL`, conv, ...lines.slice(Math.max(0, at))].join("\n");
+  return macro.flat.length ? inlineSubcktInstances(out, macro.flat) : out;
+}
 
 // ---------- jobs ----------
 
@@ -528,6 +641,13 @@ export interface SignoffInput {
    * block's powered CDL after the standard-cell library's own netlist). Not with a pad ring.
    */
   schematicNetlist?: string;
+  /**
+   * A GDS written elsewhere, checked exactly as it is instead of exporting `layout` (which then
+   * only names the top cell): a saved hardened macro (`macroSignoffInput` in
+   * core/digital-macro-node.ts). `kept` are the structures LVS compares hierarchically (its
+   * standard cells), `flat` those of them it compares flat (a package's `flatLvsCells`).
+   */
+  gds?: { bytes: Uint8Array; kept: string[]; flat?: string[] };
 }
 
 /**
@@ -644,6 +764,13 @@ export function inlineSubcktInstances(text: string, names: string[]): string {
 
 /** The job for one check. Throws with a plain message when the PDK has no deck for it. */
 export function buildSignoffJob(check: SignoffCheck, input: SignoffInput): SignoffJob {
+  const job = buildJob(check, input);
+  const lvs = signoffChecks(input.pdk).find((c) => c.check === check)?.kind === "lvs";
+  const unplaced = lvs && input.circuit ? unplacedRawBlocks(input.circuit, input.layout) : [];
+  return unplaced.length ? { ...job, unplacedBlocks: unplaced.map((u) => ({ id: u.id, block: u.what.replace(/ block .*$/, ""), fix: u.fix })) } : job;
+}
+
+function buildJob(check: SignoffCheck, input: SignoffInput): SignoffJob {
   // A core in a shuttle harness: the decks compare the top cell, whose nets take the harness's pin names.
   if (input.layout.harness && input.circuit) input = { ...input, circuit: harnessCircuit(input.circuit, input.layout) };
   const { pdk, layout } = input;
@@ -654,14 +781,18 @@ export function buildSignoffJob(check: SignoffCheck, input: SignoffInput): Signo
   // Placed sub-cells are flattened into the one cell the decks check and compare.
   // Black-box LVS takes the boxed cells from the LEF: their structures go in empty (only the references to them).
   // Standard cells and hardened macros stay whole for LVS (hierarchical, transistor level); a black box is only what the package declares.
-  const kept = check === "lvs-netgen" || check === "lvs-klayout" ? hierarchicalLvsStructures(pdk, layout, input.hierarchicalStdCells) : [];
+  const kept = check === "lvs-netgen" || check === "lvs-klayout" ? (input.gds ? input.gds.kept : hierarchicalLvsStructures(pdk, layout, input.hierarchicalStdCells)) : [];
   // Magic DRC reads a library its rules do not describe from the inside as abstract views too (the package says so).
   const drcBoxed = check === "drc-magic" ? magicDrcAbstracts(pdk, layout) : [];
   const boxed = check === "lvs-netgen" ? lvsBlackBoxes(pdk, layout).filter((s) => !kept.includes(s)) : drcBoxed;
   const keep = kept.length ? { preserveStructures: kept } : {};
-  const gds: SignoffFile = { name: `${cell}.gds`, base64: toBase64(exportGds(layout, { pdk, flatten: true, ...keep, ...(boxed.length ? { abstracts: boxed } : {}) })) };
+  // An inductor this check cannot compare goes without its coil (Magic reads one as a wire joining its ports).
+  const cutCoils = check === "lvs-netgen" && uncomparedDevices(pdk, layout, check).some((u) => pdk.layout?.devices?.[u.device]?.spiral);
+  const gds: SignoffFile = { name: `${cell}.gds`, base64: toBase64(input.gds ? input.gds.bytes : exportGds(layout, { pdk, flatten: true, ...keep, ...(boxed.length ? { abstracts: boxed } : {}), ...(cutCoils ? { cutCoils } : {}) })) };
   const cells = signoffFoundryCells(layout, { pdk, check });
-  const base = { check, pdkId: pdk.id, title: info.title, ...(cells.length ? { foundryCells: cells } : {}), ...(kept.length ? { hierarchical: kept } : {}) };
+  const texts = check === "lvs-klayout" ? devicePortTexts(pdk, layout) : [];
+  const exempt = markerExemptAreas(pdk, layout, check);
+  const base = { check, pdkId: pdk.id, title: info.title, ...(cells.length ? { foundryCells: cells } : {}), ...(kept.length ? { hierarchical: kept } : {}), ...(cutCoils ? { coilsCut: true } : {}), ...(texts.length ? { portTexts: texts } : {}), ...(exempt.length ? { exemptAreas: exempt } : {}) };
   if (check === "drc-magic") {
     const t = so.magic!;
     if (drcBoxed.length) {
@@ -695,7 +826,7 @@ export function buildSignoffJob(check: SignoffCheck, input: SignoffInput): Signo
     const given = input.schematicNetlist;
     if (!new RegExp(`^\\s*\\.subckt\\s+${cell.replace(/[$]/g, "\\$")}(\\s|$)`, "im").test(given)) throw new Error(`The schematic netlist has no .subckt ${cell}, the layout's top cell. Name the schematic's top subcircuit as the layout's cell.`);
     // Cells compared flat (a package's `flatLvsCells`) are opened up in the schematic too.
-    const flat = flatLvsStructures(layout);
+    const flat = input.gds?.flat ?? flatLvsStructures(layout);
     const opened = flat.length ? inlineSubcktInstances(given, flat) : given;
     // Each deck gets the devices in the form it compares: elements for KLayout, subcircuit calls for Netgen.
     const text = check === "lvs-klayout" ? klayoutElementNetlist(opened, pdk, cell) : subcircuitDeviceNetlist(opened, pdk);
@@ -718,17 +849,22 @@ export function buildSignoffJob(check: SignoffCheck, input: SignoffInput): Signo
     };
   }
   if (!input.circuit) throw new Error("LVS needs the schematic. Open the cell's schematic and run the check again.");
+  // A hardened macro is compared at transistor level: its powered CDL replaces its model.
+  const macro = macroLvsSchematic(pdk, layout, input.circuit);
+  const schematic: Circuit = macro ? macro.circuit : input.circuit;
+  const mac = (text: string, c: string, deck: "netgen" | "klayout") => (macro ? withMacroNetlists(text, macro, pdk, c, deck) : text);
+  const macroInfo = macro ? { macros: macro.cells } : {};
   // The layout's dummy transistors go into the schematic the deck compares (see `layoutDummyDevices`).
-  const dummies = layoutDummyDevices(input.circuit, layout, pdk);
+  const dummies = layoutDummyDevices(schematic, layout, pdk);
   const dummyInfo = dummies.length ? { dummyDevices: dummies.length } : {};
   // A chip with a pad ring is compared with its pads: each one an instance of the foundry's own pad subcircuit.
-  const circuit = withDummies(padRingCircuit(input.circuit, layout, pdk), dummies);
+  const circuit = withDummies(padRingCircuit(schematic, layout, pdk), dummies);
   if (check === "lvs-klayout") {
     const t = so.klayoutLvs!;
     const vars = { gds: `${cell}.gds`, report: KLAYOUT_LVS_REPORT, cell, schematic: LVS_SCHEMATIC, netlist: KLAYOUT_LVS_LAYOUT };
     const chipVars = layout.chip?.pads.length ? pdk.layout?.padRing?.lvsVariables : undefined;
     const rd = Object.entries({ ...(t.variables ?? {}), ...(kept.length ? (t.hierarchicalVariables ?? {}) : {}), ...deviceLvsVariables(pdk, layout), ...(chipVars ?? {}) }).flatMap(([k, v]) => ["-rd", `${k}=${fill(v, vars)}`]);
-    const chip = { ...base, ...dummyInfo, files: [gds, { name: LVS_SCHEMATIC, text: klayoutLvsSchematicNetlist(circuit, pdk, cell, layout.ports) }], outputs: [KLAYOUT_LVS_REPORT, KLAYOUT_LVS_LAYOUT] };
+    const chip = { ...base, ...dummyInfo, ...macroInfo, files: [gds, { name: LVS_SCHEMATIC, text: mac(klayoutLvsSchematicNetlist(circuit, pdk, cell, layout.ports), cell, "klayout") }], outputs: [KLAYOUT_LVS_REPORT, KLAYOUT_LVS_LAYOUT] };
     const step: SignoffStep = { tool: "klayout", args: ["-b", "-r", `{tech}/${t.file}`, ...rd], env: toolEnv(t) };
     if (!layout.chip?.pads.length) return { ...chip, steps: [step] };
     // A chip: its core alone first, with the deck's own settings, so the report can tell the
@@ -741,7 +877,7 @@ export function buildSignoffJob(check: SignoffCheck, input: SignoffInput): Signo
       ...chip,
       coreReport: KLAYOUT_CORE_REPORT,
       ...(t.mergedTies?.length ? { mergedTies: [...t.mergedTies] } : {}),
-      files: [...chip.files, { name: coreVars.gds, base64: toBase64(exportGds(core, { pdk, flatten: true, ...keep })) }, { name: coreVars.schematic, text: klayoutLvsSchematicNetlist(withDummies(input.circuit, dummies), pdk, coreCell, core.ports) }],
+      files: [...chip.files, { name: coreVars.gds, base64: toBase64(exportGds(core, { pdk, flatten: true, ...keep })) }, { name: coreVars.schematic, text: mac(klayoutLvsSchematicNetlist(withDummies(schematic, dummies), pdk, coreCell, core.ports), coreCell, "klayout") }],
       steps: [{ tool: "klayout", args: ["-b", "-r", `{tech}/${t.file}`, ...coreRd], env: toolEnv(t) }, step],
       outputs: [...chip.outputs, KLAYOUT_CORE_REPORT],
     };
@@ -760,14 +896,15 @@ export function buildSignoffJob(check: SignoffCheck, input: SignoffInput): Signo
     if (lefFile && !lef) throw new Error(`The foundry cells' LEF (${lefFile}) of the ${pdk.id} package is not installed, and LVS needs it to compare the pad, corner and filler cells. Run \`npm run setup ${pdk.id}\` (or reinstall the PDK in the app), then run LVS again.`);
     const fromPins = boxed.filter((s) => decls.get(s)?.fromPins).map((s) => decls.get(s)!.id);
     const abstracts = [lef ? abstractLef(new TextDecoder().decode(lef)) : "", fromPins.length ? pinAbstractLef(pdk, fromPins) : ""].filter(Boolean).join("\n");
-    const boxedCircuit = boxedDeviceCircuit(withDummies(padRingCircuit(input.circuit, layout, pdk, { blackBox: boxed }), dummies), pdk);
+    const boxedCircuit = boxedDeviceCircuit(withDummies(padRingCircuit(schematic, layout, pdk, { blackBox: boxed }), dummies), pdk);
     return {
       ...base,
       ...dummyInfo,
       blackBoxes: boxed,
       ...(fromPins.length ? { blackBoxDevices: boxed.filter((s) => decls.get(s)?.fromPins) } : {}),
       ...unc,
-      files: [gds, { name: LVS_ABSTRACTS, text: abstracts }, { name: "extract.tcl", text: magicBlackBoxExtractScript(cell, rename) }, { name: LVS_SCHEMATIC, text: lvsSchematicNetlist(boxedCircuit, pdk, cell, layout.ports, omit) }],
+      ...macroInfo,
+      files: [gds, { name: LVS_ABSTRACTS, text: abstracts }, { name: "extract.tcl", text: magicBlackBoxExtractScript(cell, rename) }, { name: LVS_SCHEMATIC, text: mac(lvsSchematicNetlist(boxedCircuit, pdk, cell, layout.ports, omit), cell, "netgen") }],
       steps: [
         { tool: "magic", args: magicArgs(m, "extract.tcl"), env: toolEnv(m) },
         // -blackbox: an empty subcircuit is a closed box, compared by its pins.
@@ -780,7 +917,8 @@ export function buildSignoffJob(check: SignoffCheck, input: SignoffInput): Signo
     ...base,
     ...dummyInfo,
     ...unc,
-    files: [gds, { name: "extract.tcl", text: magicExtractScript(cell, rename) }, { name: LVS_SCHEMATIC, text: lvsSchematicNetlist(circuit, pdk, cell, layout.ports, omit) }],
+    ...macroInfo,
+    files: [gds, { name: "extract.tcl", text: magicExtractScript(cell, rename) }, { name: LVS_SCHEMATIC, text: mac(lvsSchematicNetlist(circuit, pdk, cell, layout.ports, omit), cell, "netgen") }],
     steps: [
       { tool: "magic", args: magicArgs(m, "extract.tcl"), env: toolEnv(m) },
       { tool: "netgen", args: ["-batch", "lvs", `${LVS_LAYOUT} ${cell}`, `${LVS_SCHEMATIC} ${cell}`, `{tech}/${n.file}`, LVS_REPORT], env: toolEnv(n) },

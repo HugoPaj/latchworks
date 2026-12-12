@@ -224,6 +224,10 @@ test("expressions use other measurements, signal functions and the calculator", 
   close(out[tpd.id].value, 0.5);
   close(out[twice.id].value, 1);
   close(out[swing.id].value, 0 + 0.25 + 1 - 0 + 0.5 + 2 - 0);
+  // A time with an engineering suffix and unit reads as the number ("at(q, 35n)" read nothing before).
+  const suffixed = m("tran", "expr", { name: "suffixed", expr: "at(a, 1250m) - at(a, 1.25s)" });
+  const s2 = measureAll([suffixed], ctx);
+  close(s2[suffixed.id].value, 0);
   assert.match(out[bad.id].why!, /"nothing" is not a measurement/);
   assert.match(out[uses.id].why!, /"never" has no value in this run/);
   assert.equal(exprName(" Gain (dB) "), "gain_db");
@@ -307,7 +311,7 @@ test("a run that failed or a value that is missing is reported, not hidden", () 
   ];
   const s = summarise([delay, gain], runs);
   assert.equal(s.rows[0].status, "fail", "a spec with no value at a run fails there");
-  assert.deepEqual(s.rows[0].worst, { key: "ss", label: "Slow, 125 °C", value: null });
+  assert.deepEqual(s.rows[0].worst, { key: "ss", label: "Slow, 125 °C", value: null, why: "OUT never crosses." }, "the worst run says why it has no value");
   assert.equal(s.verdict, "1 of 2 specs pass; Delay fails at Slow, 125 °C; 1 run failed to simulate");
   assert.equal(summarise([delay], []).verdict, "Not run yet");
   assert.equal(summarise([], []).verdict, "No measurements yet");

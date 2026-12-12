@@ -90,6 +90,7 @@ function symbolBody(part: Part, env: Env, ink: string): string {
       }
       if (kind === "resistor") return `${L(0, -30, 0, -18)}<path d="M0,-18 l6,3 l-12,6 l12,6 l-12,6 l12,6 l-6,3" fill="none"/>${L(0, 18, 0, 30)}`;
       if (kind === "capacitor") return `${L(0, -30, 0, -4)}${L(-10, -4, 10, -4)}${L(-10, 4, 10, 4)}${L(0, 4, 0, 30)}`;
+      if (kind === "inductor") return `${L(0, -30, 0, -16)}<path d="M0,-16 a5,4 0 0 1 0,8 a5,4 0 0 1 0,8 a5,4 0 0 1 0,8 a5,4 0 0 1 0,8" fill="none"/>${L(0, 16, 0, 30)}${L(6, 0, 20, 0)}${dev?.pins.some((q) => q.role === "centretap") ? L(-20, 0, 0, 0) : ""}`;
       if (kind === "diode") return `${L(0, -30, 0, -8)}<path d="M-8,-8 h16 l-8,12 z" fill="none"/>${L(-8, 6, 8, 6)}${L(0, 6, 0, 30)}`;
       // Bipolar.
       return `${L(-30, 0, -10, 0)}${L(-10, -14, -10, 14)}${L(-10, -6, 0, -18)}${L(0, -18, 0, -30)}${L(-10, 6, 0, 18)}${L(0, 18, 0, 30)}`;
@@ -159,7 +160,7 @@ function partValue(part: Part, env: Env): string {
     const u = part.kind === "isource" ? "A" : "V";
     const lv = (v: number | { supply: string }) => (typeof v === "number" ? eng(v, u) : `${env.pdk.supplies[v.supply === "default" ? env.pdk.defaultSupply : v.supply]?.nominal ?? "VDD"} V`);
     const w = part.wave;
-    const base = !w ? "" : w.type === "dc" ? lv(w.v) : w.type === "pulse" ? `pulse ${lv(w.v2)}` : w.type === "sine" ? `sin ${eng(w.freq, "Hz")}` : "pwl";
+    const base = !w ? "" : w.type === "dc" ? (part.dcExpr?.trim() || lv(w.v)) : w.type === "pulse" ? `pulse ${lv(w.v2)}` : w.type === "sine" ? `sin ${eng(w.freq, "Hz")}` : "pwl";
     return `${base}${part.ac ? " ac" : ""}`;
   }
   if (part.kind === "block") return env.project.cells.find((c) => c.id === part.cell)?.name ?? "block";

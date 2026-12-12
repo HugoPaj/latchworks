@@ -33,6 +33,14 @@ pub fn simulate(root: &Path, pdk_id: &str, netlist: &str, job: Option<&str>) -> 
         init.push_str(line);
         init.push('\n');
     }
+    // XSPICE code models the netlist uses (a hardened macro's XSPICE view), bundled beside ngspice.
+    for name in xspice_code_models(&netlist) {
+        let file = root.join("ngspice").join("lib").join("ngspice").join(name);
+        if !file.is_file() {
+            return fail(format!("The circuit uses XSPICE digital models (a hardened macro's XSPICE view) and ngspice's {name} is not in {}. Reinstall Latchworks to restore it.", file.parent().unwrap_or(root).display()), "");
+        }
+        init.push_str(&format!("codemodel '{}'\n", slashes(&file)));
+    }
     for plugin in plugin_paths(root, &pdk, pdk_id) {
         init.push_str(&format!("osdi '{}'\n", slashes(&plugin)));
     }
@@ -43,6 +51,24 @@ pub fn simulate(root: &Path, pdk_id: &str, netlist: &str, job: Option<&str>) -> 
     };
     let (result, keep) = run_in(&dir, &exe, root, &netlist, &init, &state);
     finish(active_id, job, &dir, result, keep)
+}
+
+/// The XSPICE code model libraries a netlist needs: `digital.cm` when a `.model` is one of its
+/// event-driven types (`d_*`, `adc_bridge`, `dac_bridge`). The run starts ngspice without its
+/// stock init file, so each one is loaded by name. Mirrors `xspiceCodeModels` in core/netlist.ts.
+pub fn xspice_code_models(netlist: &str) -> Vec<&'static str> {
+    let digital = netlist.lines().any(|line| {
+        let l = line.trim_start().to_ascii_lowercase();
+        let Some(rest) = l.strip_prefix(".model") else { return false };
+        if !rest.starts_with(char::is_whitespace) {
+            return false;
+        }
+        let after = rest.trim_start().splitn(2, char::is_whitespace).nth(1).unwrap_or("").trim_start();
+        let ty: String = after.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+        let open = after[ty.len()..].trim_start().starts_with('(');
+        open && (ty.starts_with("d_") || ty == "adc_bridge" || ty == "dac_bridge")
+    });
+    if digital { vec!["digital.cm"] } else { Vec::new() }
 }
 
 pub(super) fn run_in(dir: &Path, exe: &Path, root: &Path, netlist: &str, init: &str, job: &Job) -> (Vec<u8>, bool) {

@@ -23,7 +23,7 @@ import {
 } from "../../../core/touchstone.ts";
 import { backend } from "../bridge.ts";
 import { toCircuit } from "../../../core/model/circuit.ts";
-import { currentLayout, layoutActions, loadFoundryCells, useLayout } from "../model/layout-store.ts";
+import { currentLayout, layoutActions, loadFoundryCells, placedMacroPrechecksOf, useLayout } from "../model/layout-store.ts";
 import { summarise, toCaceYaml } from "../model/specs.ts";
 import { cellPorts } from "../../../core/model/symbols.ts";
 import type { Cell } from "../../../core/model/types.ts";
@@ -173,6 +173,7 @@ function BundleTab() {
       if (!lay) throw new Error(useLayout.getState().error ?? "Generate a layout of this cell first (Layout workspace).");
       await loadFoundryCells(lay, pdk.id, padNetlistFiles(pdk, lay));
       const cc = cellCircuit();
+      const macroChecks = await placedMacroPrechecksOf(lay, pdk, cc?.circuit.ground ?? "0");
       const hints = pinHints(cc?.cell ?? cell);
       let lvs;
       if (cc) {
@@ -201,6 +202,7 @@ function BundleTab() {
         lefOptions: { pinDirections: hints.pinDirections },
         project: project.name,
         include,
+        ...(macroChecks.length ? { macroChecks } : {}),
       });
       setResult(res);
     } catch (e) {

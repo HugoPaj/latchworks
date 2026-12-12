@@ -1261,6 +1261,7 @@ fn main() {
             macros::list_macros,
             macros::read_macro,
             macros::write_macro,
+            macros::write_macro_signoff,
             macros::read_macro_source,
             macros::harden_digital,
             recovery::write_recovery,

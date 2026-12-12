@@ -36,6 +36,26 @@ export function paramChoices(pdk: Pdk, deviceRef: string, name: string): number[
 }
 
 /**
+ * A size on the parameter's own step (`PdkParam.step`, the manufacturing grid of a width or
+ * length): the nearest multiple of it, kept inside the parameter's limits. Parameters with a
+ * list of values or integer ones are left as they are.
+ */
+export function snapToParamStep(def: PdkParam | undefined, value: number): number {
+  if (!def?.step || def.step <= 0 || def.integer || def.choices?.length || !Number.isFinite(value)) return value;
+  const decimals = Math.max(0, Math.ceil(-Math.log10(def.step) + 1e-9) + 2);
+  let v = Number((Math.round(value / def.step) * def.step).toFixed(decimals));
+  if (def.min !== undefined && v < def.min - 1e-12) v = Number((Math.ceil(def.min / def.step - 1e-9) * def.step).toFixed(decimals));
+  if (def.max !== undefined && v > def.max + 1e-12) v = Number((Math.floor(def.max / def.step + 1e-9) * def.step).toFixed(decimals));
+  return v;
+}
+
+/** The on-step value when `value` is off the parameter's step (see `snapToParamStep`), else null. */
+export function offParamStep(def: PdkParam | undefined, value: number): number | null {
+  const v = snapToParamStep(def, value);
+  return same(v, value) ? null : v;
+}
+
+/**
  * Why a value of a device parameter is not offered, in a sentence that lists the values it may
  * take (and, for a withheld value or a fixed cell, why); null when the value is offered.
  * `fixedCell: false` leaves out a fixed foundry cell's size (the models take any value; only
@@ -198,6 +218,31 @@ export function signoffExceptionAt(pdk: Pdk, deviceRef: string, params: Record<s
   for (const e of signoffExceptions(pdk, deviceRef)) {
     const v = params[e.param];
     if (v !== undefined && e.values.some((x) => same(x, v))) return `${e.what}: ${e.note}`;
+  }
+  return null;
+}
+
+/** What a package resistor's or capacitor's value comes from, as measured into the package (`passiveDensity`). */
+export type PassiveDensity =
+  | { kind: "resistor"; sheetOhmPerSq: number; endOhmUm: number; dwUm: number; text: string }
+  | { kind: "capacitor"; areaFfPerUm2: number; perimFfPerUm: number; fixedFf?: number; multiplier?: false; tuning?: { vMin: number; vMax: number; ratioAtVMin: number; ratioAtVMax: number }; text: string };
+
+/**
+ * A resistor's sheet resistance or a capacitor's density, from the values the package measured
+ * from its models (`noise.resistance`, `capacitance`), with a line of text for the properties
+ * panel and the device lists; null for any other device, or one without the data.
+ */
+export function passiveDensity(pdk: Pdk, deviceRef: string): PassiveDensity | null {
+  const dev = deviceOf(pdk, deviceRef);
+  if (dev?.kind === "resistor" && dev.noise?.kind === "resistor") {
+    const r = dev.noise.resistance;
+    return { kind: "resistor", sheetOhmPerSq: r.rsh, endOhmUm: r.rc, dwUm: r.dw, text: `${r.rsh} Ω/sq; R = (${r.rsh}·l + ${r.rc}) / (w − ${r.dw}) / m Ω (w, l in µm)` };
+  }
+  if (dev?.kind === "capacitor" && dev.capacitance) {
+    const c = dev.capacitance;
+    const tune = c.tuning ? `; bias-dependent: ${Math.round(c.tuning.ratioAtVMin * 100)} % of it at ${c.tuning.vMin} V, ${Math.round(c.tuning.ratioAtVMax * 100)} % at ${c.tuning.vMax} V` : "";
+    const text = `${c.areaFfPerUm2} fF/µm² + ${c.perimFfPerUm} fF/µm of perimeter${c.fixedFf ? ` + ${c.fixedFf} fF` : ""} at 0 V${tune}${c.multiplier === false ? "; the models do not multiply it by m" : ""}`;
+    return { kind: "capacitor", areaFfPerUm2: c.areaFfPerUm2, perimFfPerUm: c.perimFfPerUm, ...(c.fixedFf ? { fixedFf: c.fixedFf } : {}), ...(c.multiplier === false ? { multiplier: false as const } : {}), ...(c.tuning ? { tuning: c.tuning } : {}), text };
   }
   return null;
 }

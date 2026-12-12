@@ -26,6 +26,9 @@ import { shuntAdmittance } from "./rf-stackup.ts";
 import type { Complex } from "./rf.ts";
 import { checkTouchstonePassivity, formatTouchstone, type TouchstoneData } from "./touchstone.ts";
 import { linearFrequencies, openEmsSParameters, probeName } from "./em-openems.ts";
+import type { LayoutCell } from "./layout-types.ts";
+import type { Pdk } from "./pdk.ts";
+import { extractRfParasitics, rfNetworkImpedance, skinLadderImpedance, type RfParasitics, type SkinLadder } from "./pex-rf.ts";
 
 export { buildEmJob, EM_SOLVERS, type EmJob, type EmJobOptions, type EmPort, type EmShunt, type EmSolver, type EmStep, type EmTool } from "./em-extract.ts";
 
@@ -217,6 +220,307 @@ export function fastHenryNetwork(fh: FastHenryImpedance, job: Pick<EmJob, "ports
 }
 
 /**
+ * The network at 0 Hz: each port's conductor as its DC resistance, solved from the deck's own
+ * segments (`fastHenryDeckDc`: length over σ·w·h, the via links included) when the job carries
+ * the deck, else the lowest frequency's resistance (a little above DC by the skin effect); and no
+ * shunt (the oxide blocks DC). As S referred to the job's z0.
+ */
+export function fastHenryDc(fh: FastHenryImpedance, job: Pick<EmJob, "ports" | "terminals" | "z0"> & { files?: EmJob["files"] }): Complex[][] {
+  const deck = job.files?.find((f) => f.name.endsWith(".inp"));
+  const exact = deck ? fastHenryDeckDc(deck.content) : null;
+  const r = exact && exact.ports.length === fh.z[0].length ? exact.r.map((row) => row.map((v) => c(v, 0))) : fh.z[0].map((row) => row.map((v) => c(v.re, 0)));
+  return admittanceToS(terminalAdmittance(r, job.ports, job.terminals, 0), job.z0);
+}
+
+/**
+ * The DC resistance matrix between a FastHenry deck's `.external` ports, by nodal analysis of its
+ * segments (R = length / (σ·w·h); `.units`, `.default` and `.equiv` honoured; conductors with
+ * no port, such as a guard ring's shorted mesh, carry no DC current). R[i][j] is the voltage at
+ * port i for a unit current into port j, with every other port open. Null when the deck cannot be
+ * read or a port's two nodes are not joined.
+ */
+export function fastHenryDeckDc(inp: string): { ports: string[]; r: number[][] } | null {
+  const scale: Record<string, number> = { km: 1e3, m: 1, cm: 1e-2, mm: 1e-3, um: 1e-6, in: 0.0254, mils: 2.54e-5 };
+  let unit = 1;
+  const def: Record<string, number> = {};
+  const nodes = new Map<string, [number, number, number]>();
+  const parent = new Map<string, string>();
+  const find = (n: string): string => {
+    let r = n;
+    while (parent.has(r) && parent.get(r) !== r) r = parent.get(r)!;
+    return r;
+  };
+  const segs: { a: string; b: string; g: number }[] = [];
+  const ports: { name: string; a: string; b: string }[] = [];
+  // Continuation lines start with "+".
+  const lines: string[] = [];
+  for (const raw of inp.split(/\r?\n/)) {
+    const l = raw.replace(/\s+$/, "");
+    if (/^\s*\+/.test(l) && lines.length) lines[lines.length - 1] += " " + l.replace(/^\s*\+/, "");
+    else lines.push(l);
+  }
+  const kv = (words: string[]) => Object.fromEntries(words.filter((w) => w.includes("=")).map((w) => { const [k, v] = w.split("="); return [k.toLowerCase(), Number(v)]; }));
+  for (const line of lines) {
+    const t = line.trim();
+    if (!t || t.startsWith("*")) continue;
+    const words = t.split(/\s+/);
+    const head = words[0].toLowerCase();
+    if (head === ".units") unit = scale[(words[1] ?? "m").toLowerCase()] ?? 1;
+    else if (head === ".default") Object.assign(def, kv(words.slice(1)));
+    else if (head === ".equiv") for (const n of words.slice(2)) parent.set(find(n.toLowerCase()), find(words[1].toLowerCase()));
+    else if (head === ".external") ports.push({ name: words[3] ?? `port${ports.length + 1}`, a: words[1].toLowerCase(), b: words[2].toLowerCase() });
+    else if (head === ".end" || head.startsWith(".")) continue;
+    else if (head.startsWith("n")) {
+      const p = { ...def, ...kv(words.slice(1)) };
+      nodes.set(head, [(p.x ?? 0) * unit, (p.y ?? 0) * unit, (p.z ?? 0) * unit]);
+    } else if (head.startsWith("e")) {
+      const p = { ...def, ...kv(words.slice(3)) };
+      const a = nodes.get(words[1].toLowerCase()), b = nodes.get(words[2].toLowerCase());
+      // σ is per the deck's length unit: S/unit.
+      const sigma = (p.sigma ?? (p.rho ? 1 / p.rho : NaN)) / unit;
+      const w = (p.w ?? NaN) * unit, h = (p.h ?? NaN) * unit;
+      if (!a || !b || !(sigma > 0 && w > 0 && h > 0)) return null;
+      const len = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+      segs.push({ a: words[1].toLowerCase(), b: words[2].toLowerCase(), g: len > 0 ? (sigma * w * h) / len : 1e12 });
+    }
+  }
+  if (!ports.length) return null;
+  // Nodes merged by .equiv, then numbered; one node of each conductor held at 0 V.
+  const id = new Map<string, number>();
+  const at = (n: string) => {
+    const r = find(n);
+    if (!id.has(r)) id.set(r, id.size);
+    return id.get(r)!;
+  };
+  for (const s0 of segs) (at(s0.a), at(s0.b));
+  for (const p of ports) (at(p.a), at(p.b));
+  const n = id.size;
+  const comp = Array.from({ length: n }, (_, i) => i);
+  const root = (i: number): number => (comp[i] === i ? i : (comp[i] = root(comp[i])));
+  for (const s0 of segs) comp[root(at(s0.a))] = root(at(s0.b));
+  for (const p of ports) if (root(at(p.a)) !== root(at(p.b))) return null;
+  const G = Array.from({ length: n }, () => new Float64Array(n));
+  for (const s0 of segs) {
+    const i = at(s0.a), j = at(s0.b);
+    if (i === j) continue;
+    G[i][i] += s0.g;
+    G[j][j] += s0.g;
+    G[i][j] -= s0.g;
+    G[j][i] -= s0.g;
+  }
+  const fixed = new Set<number>();
+  for (let i = 0; i < n; i++) if (root(i) === i) fixed.add(i);
+  const free = [...Array(n).keys()].filter((i) => !fixed.has(i));
+  const idx = new Map(free.map((k, i) => [k, i]));
+  const m = free.length;
+  // Dense LU of the reduced conductance matrix (decks are a few thousand nodes at most).
+  const A = free.map((r) => Float64Array.from(free, (col) => G[r][col]));
+  const perm = [...Array(m).keys()];
+  for (let k = 0; k < m; k++) {
+    let p = k;
+    for (let i = k + 1; i < m; i++) if (Math.abs(A[i][k]) > Math.abs(A[p][k])) p = i;
+    if (Math.abs(A[p][k]) < 1e-300) return null;
+    [A[k], A[p]] = [A[p], A[k]];
+    [perm[k], perm[p]] = [perm[p], perm[k]];
+    for (let i = k + 1; i < m; i++) {
+      const f = (A[i][k] /= A[k][k]);
+      if (f) for (let j = k + 1; j < m; j++) A[i][j] -= f * A[k][j];
+    }
+  }
+  const solve = (b: Float64Array) => {
+    const x = Float64Array.from(perm, (pi) => b[pi]);
+    for (let i = 0; i < m; i++) for (let j = 0; j < i; j++) x[i] -= A[i][j] * x[j];
+    for (let i = m - 1; i >= 0; i--) {
+      for (let j = i + 1; j < m; j++) x[i] -= A[i][j] * x[j];
+      x[i] /= A[i][i];
+    }
+    return x;
+  };
+  const v = (x: Float64Array, node: number) => (idx.has(node) ? x[idx.get(node)!] : 0);
+  const r = ports.map(() => new Array<number>(ports.length).fill(0));
+  ports.forEach((pj, j) => {
+    const b = new Float64Array(m);
+    const a = at(pj.a), bb = at(pj.b);
+    if (idx.has(a)) b[idx.get(a)!] += 1;
+    if (idx.has(bb)) b[idx.get(bb)!] -= 1;
+    const x = solve(b);
+    ports.forEach((pi, i) => (r[i][j] = v(x, at(pi.a)) - v(x, at(pi.b))));
+  });
+  return { ports: ports.map((p) => p.name), r };
+}
+
+/** How a FastHenry-calibrated RLCK model matches the run, per port. */
+export interface RfCalibration {
+  fGhz: number;
+  ports: { port: string; plus: string; minus: string; branch: string | null; rDcOhm: number | null; lNh: number; rOhm: number; modelLNh: number; modelROhm: number }[];
+  /** Largest |error| of the model's series L and R against FastHenry over the whole sweep, as a fraction. */
+  maxLError: number;
+  maxRError: number;
+}
+
+/**
+ * A physical model of an inductor or line from a FastHenry run: the RLCK extraction
+ * (core/pex-rf.ts) with each branch's L, DC R (the deck's own, `fastHenryDeckDc`) and R at the
+ * sweep's centre set to what FastHenry solved, so its series impedance follows the field
+ * solution, while the skin-effect ladder, the oxide and substrate shunts, the inter-turn
+ * capacitance and the eddy loops stay. Unlike the S-parameter fit it is made of real R, L, C and
+ * K elements: its resistors make thermal noise (an LNA's NF sees the coil's loss), it is passive
+ * by construction and exact at DC. A FastHenry port whose two pins are not one branch's (a
+ * centre-tapped coil driven p to n) is left as extracted, with a note.
+ */
+export function calibrateRfToFastHenry(layout: LayoutCell, pdk: Pdk, fh: FastHenryImpedance, job: Pick<EmJob, "ports" | "files">, opts: { fGhz?: number; subcktName?: string; sections?: number } = {}): RfParasitics & { calibration: RfCalibration } {
+  const freqs = fh.freq;
+  const want = (opts.fGhz ?? Math.sqrt(freqs[0] * freqs[freqs.length - 1]) / 1e9) * 1e9;
+  const fi = freqs.reduce((best, f, i) => (Math.abs(Math.log(f / want)) < Math.abs(Math.log(freqs[best] / want)) ? i : best), 0);
+  const f0 = freqs[fi], w0 = 2 * Math.PI * f0;
+  const deck = job.files?.find((f) => f.name.endsWith(".inp"));
+  const dc = deck ? fastHenryDeckDc(deck.content) : null;
+  const rowOf = (name: string, k: number) => {
+    const i = fh.ports.findIndex((p) => p.name.toLowerCase() === name.toLowerCase());
+    return i >= 0 ? i : k;
+  };
+  const base = { fGhz: f0 / 1e9, ...(opts.subcktName ? { subcktName: opts.subcktName } : {}) };
+  let x = extractRfParasitics(layout, pdk, base);
+  const branchOf = (xx: RfParasitics, a: string, b: string) => xx.branches.find((q) => (q.from === a && q.to === b) || (q.from === b && q.to === a));
+  const targets = job.ports.map((p, k) => {
+    const row = rowOf(p.name, k);
+    const dcRow = dc ? dc.ports.findIndex((n) => n.toLowerCase() === p.name.toLowerCase()) : -1;
+    return { p, row, rDc: dcRow >= 0 ? dc!.r[dcRow][dcRow] : fh.z[0][row][row].re };
+  });
+  const series = (xx: RfParasitics) => ({ ...xx.network, shunts: [], caps: [] });
+  const values: Record<string, { ladder: SkinLadder }> = {};
+  // The port sees the branch plus what the eddy loops and couplings add (Δ). Fit the branch's
+  // RL ladder to FastHenry minus Δ over the whole sweep, then again with the new branch in place.
+  for (let it = 0; it < 3; it++) {
+    let changed = false;
+    for (const t of targets) {
+      const b = branchOf(x, t.p.plus, t.p.minus);
+      const e = b && x.network.inductors.find((q) => q.name === b.name);
+      if (!b || !e?.skin) continue;
+      const target = freqs.map((f, i) => {
+        const w = 2 * Math.PI * f;
+        const zn = rfNetworkImpedance(series(x), f, t.p.plus, t.p.minus), zb = skinLadderImpedance(e.skin!, w);
+        const zf = fh.z[i][t.row][t.row];
+        return { re: zf.re - (zn.re - zb.re), im: zf.im - (zn.im - zb.im) };
+      });
+      values[`${b.from}\u0000${b.to}`] = { ladder: fitSkinLadder(freqs, target, t.rDc, opts.sections ?? 4) };
+      changed = true;
+    }
+    if (!changed) break;
+    x = extractRfParasitics(layout, pdk, { ...base, branchValues: values });
+  }
+  let maxL = 0, maxR = 0;
+  const ports = targets.map((t) => {
+    const b = branchOf(x, t.p.plus, t.p.minus);
+    if (b) for (const [i, f] of freqs.entries()) {
+      const zf = fh.z[i][t.row][t.row], zm = rfNetworkImpedance(series(x), f, t.p.plus, t.p.minus);
+      maxL = Math.max(maxL, Math.abs(zm.im / zf.im - 1));
+      maxR = Math.max(maxR, Math.abs(zm.re / zf.re - 1));
+    }
+    const zf = fh.z[fi][t.row][t.row], zm = rfNetworkImpedance(series(x), f0, t.p.plus, t.p.minus);
+    return { port: t.p.name, plus: t.p.plus, minus: t.p.minus, branch: b?.name ?? null, rDcOhm: b ? t.rDc : null, lNh: (zf.im / w0) * 1e9, rOhm: zf.re, modelLNh: (zm.im / w0) * 1e9, modelROhm: zm.re };
+  });
+  const loose = ports.filter((p) => !p.branch);
+  const fit = ports.length > loose.length;
+  const notes = [
+    ...(fit ? [`Fitted to FastHenry: each branch an RL ladder (DC R from the deck's own segments, ${opts.sections ?? 4} skin and proximity sections) with the eddy loops in place; the series L is within ${(maxL * 100).toFixed(1)} % and R within ${(maxR * 100).toFixed(1)} % of FastHenry over ${(freqs[0] / 1e9).toPrecision(3)}–${(freqs[freqs.length - 1] / 1e9).toPrecision(3)} GHz. The shunts and the inter-turn C are the extraction's.`] : []),
+    ...(loose.length ? [`${loose.map((p) => `${p.port} (${p.plus}–${p.minus})`).join(", ")} spans more than one branch, so it is left as extracted; compare its curve with FastHenry's before trusting it.`] : []),
+    ...x.notes,
+  ];
+  return { ...x, notes, calibration: { fGhz: f0 / 1e9, ports, maxLError: maxL, maxRError: maxR } };
+}
+
+/**
+ * An RL ladder rDc + jωL_main + Σ (R_k ∥ jωL_k) through `z` (one complex impedance per
+ * frequency, Hz), with rDc fixed: the corners 1/τ_k are spread log-evenly over the sweep and
+ * L_main and each R_k (≥ 0, so the ladder is passive) come from non-negative least squares on
+ * the relative error of R and X.
+ */
+export function fitSkinLadder(freqs: number[], z: Complex[], rDc: number, sections = 4): SkinLadder {
+  const lo = freqs[0] > 0 ? freqs[0] : freqs[1] ?? 1e8, hi = freqs[freqs.length - 1];
+  const corners = Array.from({ length: sections }, (_, k) => 2 * Math.PI * lo * Math.pow((hi * 2) / lo, (k + 0.5) / sections));
+  // Unknowns: L_main, then R_k (L_k = R_k / ω_k). Rows: Re and Im at each frequency, each over its own size.
+  const A: number[][] = [], b: number[] = [];
+  freqs.forEach((f, i) => {
+    if (!(f > 0)) return;
+    const w = 2 * Math.PI * f;
+    const sr = Math.max(Math.abs(z[i].re), 1e-9), sx = Math.max(Math.abs(z[i].im), 1e-9);
+    A.push([0, ...corners.map((wk) => (w * w) / (w * w + wk * wk) / sr)]);
+    b.push((z[i].re - rDc) / sr);
+    A.push([w / sx, ...corners.map((wk) => (w * wk) / (w * w + wk * wk) / sx)]);
+    b.push(z[i].im / sx);
+  });
+  const x = nnls(A, b);
+  return { rDc, lMain: x[0], sections: corners.map((wk, k) => ({ r: x[k + 1], l: x[k + 1] / wk })).filter((s) => s.r > 1e-9) };
+}
+
+/** Lawson–Hanson non-negative least squares: min |Ax − b| with x ≥ 0 (small dense problems). */
+function nnls(A: number[][], b: number[]): number[] {
+  const n = A[0]?.length ?? 0;
+  const x = new Array<number>(n).fill(0);
+  const passive = new Set<number>();
+  const lsq = (cols: number[]) => {
+    // Normal equations on the chosen columns.
+    const m = cols.length;
+    const M = cols.map((i) => cols.map((j) => A.reduce((s, r) => s + r[i] * r[j], 0)));
+    const v = cols.map((i) => A.reduce((s, r, k) => s + r[i] * b[k], 0));
+    for (let k = 0; k < m; k++) {
+      let p = k;
+      for (let i = k + 1; i < m; i++) if (Math.abs(M[i][k]) > Math.abs(M[p][k])) p = i;
+      [M[k], M[p]] = [M[p], M[k]];
+      [v[k], v[p]] = [v[p], v[k]];
+      if (Math.abs(M[k][k]) < 1e-300) continue;
+      for (let i = k + 1; i < m; i++) {
+        const f = M[i][k] / M[k][k];
+        for (let j = k; j < m; j++) M[i][j] -= f * M[k][j];
+        v[i] -= f * v[k];
+      }
+    }
+    const out = new Array<number>(m).fill(0);
+    for (let i = m - 1; i >= 0; i--) {
+      let s = v[i];
+      for (let j = i + 1; j < m; j++) s -= M[i][j] * out[j];
+      out[i] = Math.abs(M[i][i]) < 1e-300 ? 0 : s / M[i][i];
+    }
+    return out;
+  };
+  for (let outer = 0; outer < 3 * n; outer++) {
+    const r = b.map((bk, k) => bk - A[k].reduce((s, a, j) => s + a * x[j], 0));
+    const wv = Array.from({ length: n }, (_, j) => A.reduce((s, row, k) => s + row[j] * r[k], 0));
+    let t = -1;
+    for (let j = 0; j < n; j++) if (!passive.has(j) && wv[j] > 1e-12 && (t < 0 || wv[j] > wv[t])) t = j;
+    if (t < 0) break;
+    passive.add(t);
+    for (let inner = 0; inner < 3 * n; inner++) {
+      const cols = [...passive].sort((p, q) => p - q);
+      const z = lsq(cols);
+      if (z.every((v) => v > 0)) {
+        for (const j of cols) x[j] = z[cols.indexOf(j)];
+        break;
+      }
+      let alpha = 1;
+      cols.forEach((j, k) => {
+        if (z[k] <= 0) alpha = Math.min(alpha, x[j] / Math.max(x[j] - z[k], 1e-300));
+      });
+      cols.forEach((j, k) => {
+        x[j] += alpha * (z[k] - x[j]);
+        if (x[j] <= 1e-15) {
+          x[j] = 0;
+          passive.delete(j);
+        }
+      });
+    }
+  }
+  return x;
+}
+
+/** The Touchstone data with a point at 0 Hz in front (unless it starts there). */
+export function withDcPoint(ts: TouchstoneData, sDc: Complex[][]): TouchstoneData {
+  if (ts.freq[0] === 0) return ts;
+  return { ...ts, freq: [0, ...ts.freq], matrix: [sDc, ...ts.matrix], comments: [...(ts.comments ?? []), "0 Hz: each branch's resistance, no shunt (added for the model fit)"] };
+}
+
+/**
  * The impedance at pin `i` with pin `j` grounded and every other pin open: Z of the network
  * left when `j`'s row and column leave Y. Falls back to 1/Y_ii (the others grounded too) when
  * an open pin floats with nothing to ground.
@@ -323,8 +627,12 @@ export function readEmRun(job: EmJob, run: EmRun, opts: ReadEmOptions = {}): EmR
     if (opts.model ?? true) {
       try {
         // The fewest poles per decade that fit within 2 % (a coil's S has resonances a sparse fit misses).
+        // The model is fitted with the network at DC too (each branch its resistance, no shunt
+        // through the oxide), so it carries a bias current the way the coil does: fitted from the
+        // sweep alone it is free below it, and may leak to ground.
+        const fitTs = withDcPoint(touchstone, fastHenryDc(fh, job));
         for (const ppd of opts.polesPerDecade ? [opts.polesPerDecade] : [3, 4, 5, 6, 8]) {
-          const m = emTouchstoneToCellModel(touchstone, job.cell, { polesPerDecade: ppd });
+          const m = emTouchstoneToCellModel(fitTs, job.cell, { polesPerDecade: ppd });
           if (!model || m.maxError < model.maxError) model = m;
           if (m.maxError <= 0.02) break;
         }
@@ -336,7 +644,9 @@ export function readEmRun(job: EmJob, run: EmRun, opts: ReadEmOptions = {}): EmR
     const lines = ports.map((p) => {
       const se = p.singleEnded;
       const srf = se?.srfGhz ? `, SRF ${se.srfGhz.toFixed(2)} GHz${se.srfFrom === "estimate" ? " (estimated, above the sweep)" : ""}` : "";
-      return `${p.plus}→${p.minus}: L ${p.lNh.toFixed(3)} nH, R ${p.rOhm.toFixed(3)} Ω at ${fmtGhz(p.points[0].fGhz)}, Q peak ${p.peakQ.toFixed(1)} at ${fmtGhz(p.peakQGhz)}${se ? ` (single-ended ${se.peakQ.toFixed(1)} at ${fmtGhz(se.peakQGhz)})` : ""}${srf}`;
+      const top = p.points[p.points.length - 1].fGhz;
+      const q = (v: number, at: number) => (at >= top ? `Q ${v.toFixed(1)} rising at the sweep's end (${fmtGhz(at)}; sweep higher for its peak)` : `Q peak ${v.toFixed(1)} at ${fmtGhz(at)}`);
+      return `${p.plus}→${p.minus}: L ${p.lNh.toFixed(3)} nH, R ${p.rOhm.toFixed(3)} Ω at ${fmtGhz(p.points[0].fGhz)}, ${q(p.peakQ, p.peakQGhz)}${se ? ` (single-ended ${q(se.peakQ, se.peakQGhz)})` : ""}${srf}`;
     });
     const summary = `FastHenry solved ${job.cell}: ${lines.join("; ")}. ${touchstone.ports}-port network (${job.terminals.map(pin).join(", ")}), ${pass.passive ? "passive" : `NOT passive (|S| up to ${pass.maxSigma.toFixed(4)})`}.`;
     return {
@@ -410,7 +720,7 @@ function readOpenEmsRun(job: EmJob, run: EmRun, base: Omit<EmReport, "ok" | "sta
       }
     }
     const mag = (v: Complex) => Math.hypot(v.re, v.im);
-    const lines = portResults.map((p, k) => `${p.name} (${p.plus}): |S${k + 1}${k + 1}| ${mag(touchstone.matrix[0][k][k]).toFixed(3)} at ${fmtGhz(freqs[0])}, L ${p.lNh.toFixed(3)} nH, Q peak ${Number.isFinite(p.peakQ) ? p.peakQ.toFixed(1) : "∞"} at ${fmtGhz(p.peakQGhz)}${p.singleEnded?.srfGhz ? `, SRF ${p.singleEnded.srfGhz.toFixed(2)} GHz` : ""}`);
+    const lines = portResults.map((p, k) => `${p.name} (${p.plus}): |S${k + 1}${k + 1}| ${mag(touchstone.matrix[0][k][k]).toFixed(3)} at ${fmtGhz(freqs[0])}, L ${p.lNh.toFixed(3)} nH, ${p.peakQGhz >= freqs[freqs.length - 1] ? "Q rising at the sweep's end:" : "Q peak"} ${Number.isFinite(p.peakQ) ? p.peakQ.toFixed(1) : "∞"} at ${fmtGhz(p.peakQGhz)}${p.singleEnded?.srfGhz ? `, SRF ${p.singleEnded.srfGhz.toFixed(2)} GHz` : ""}`);
     const summary = `openEMS solved ${job.cell}: ${lines.join("; ")}. ${touchstone.ports}-port network, ${pass.passive ? "passive" : `NOT passive (|S| up to ${pass.maxSigma.toFixed(4)})`}.`;
     return {
       ...base, ok: pass.passive, status: pass.passive ? "ok" : "failed", summary, ports: portResults, substrateCFf: {}, touchstone, touchstoneText, touchstoneName: name, maxSigma: pass.maxSigma, passive: pass.passive,

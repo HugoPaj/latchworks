@@ -463,3 +463,30 @@ export const gapOf = (a: Box, b: Box) => {
   const dx = Math.max(0, b.x1 - a.x2, a.x1 - b.x2), dy = Math.max(0, b.y1 - a.y2, a.y1 - b.y2);
   return { touch: dx === 0 && dy === 0, d: Math.sqrt(dx * dx + dy * dy) };
 };
+
+/**
+ * The connected pieces of a net's fixed wiring, as a piece number per segment (the lowest index
+ * in the piece): segments on one layer whose drawn boxes touch, and segments a via joins. The
+ * clock tree draws one L per edge, and two edges leaving a driver on different layers (or from
+ * neighbouring tracks) do not touch, so the router joins the pieces like any other terminals.
+ */
+export function fixedRoutePieces(segs: PnrRouteSegment[], vias: { lower: LayerName; upper: LayerName; x: number; y: number }[]): number[] {
+  const parent = segs.map((_, i) => i);
+  const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+  const union = (a: number, b: number) => {
+    const ra = find(a), rb = find(b);
+    if (ra !== rb) parent[Math.max(ra, rb)] = Math.min(ra, rb);
+  };
+  const boxes = segs.map((s) => {
+    const h = (s.width ?? 0) / 2;
+    return { x1: Math.min(s.x1, s.x2) - h, y1: Math.min(s.y1, s.y2) - h, x2: Math.max(s.x1, s.x2) + h, y2: Math.max(s.y1, s.y2) + h };
+  });
+  const touch = (a: Box, b: Box) => a.x1 <= b.x2 && b.x1 <= a.x2 && a.y1 <= b.y2 && b.y1 <= a.y2;
+  for (let i = 0; i < segs.length; i++) for (let j = i + 1; j < segs.length; j++) if (segs[i].layer === segs[j].layer && touch(boxes[i], boxes[j])) union(i, j);
+  for (const v of vias) {
+    const at = { x1: v.x, y1: v.y, x2: v.x, y2: v.y };
+    const on = segs.map((s, i) => ((s.layer === v.lower || s.layer === v.upper) && touch(boxes[i], at) ? i : -1)).filter((i) => i >= 0);
+    for (const i of on.slice(1)) union(on[0], i);
+  }
+  return segs.map((_, i) => find(i));
+}

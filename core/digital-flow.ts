@@ -13,6 +13,7 @@ import { unprovenDeviceReasons, type SignoffReport } from "./signoff.ts";
 import { checkChipRing, checkHarnessWiring } from "./chip-ring.ts";
 import { harnessSubmissionProblems } from "./harness-submission.ts";
 import { macroGroundDomainProblem, type MacroPrecheck } from "./digital-macro.ts";
+import { placedMacros } from "./layout-macro.ts";
 
 // ---------- standard cells ----------
 
@@ -1147,14 +1148,22 @@ export function runTapeoutPrecheck(opts: PrecheckOptions): PrecheckResult {
       detail: !want.length ? "The chip names no core supply or ground; generate the pad ring again from a core with supply and ground pins" : pMissing.length ? `No pad brings in ${pMissing.join(" / ")}; add a supply or ground pad for it in the Pad Ring dialog` : `${want.join(" and ")} come in through their pads`,
     });
   } else {
-    const [pwr, gnd] = template.powerNets;
-    const hasNet = (n: string) => L.pins.some((p) => p.net === n) || L.shapes.some((s) => s.net === n && (s.role === "rail" || s.layer.startsWith("MET")));
-    const pMissing = [pwr, gnd].filter((n) => !hasNet(n));
-    items.push({ id: "power", label: "Power rails present", status: pMissing.length ? "fail" : "pass", detail: pMissing.length ? `No ${pMissing.join(" / ")} rail or pin` : `${pwr} and ${gnd} rails found` });
+    // In a harness the supplies are the harness's (VPWR, VGND, ...), not the core's own names.
+    const harnessed = L.harness ? Object.keys(L.harness.power) : [];
+    const want = harnessed.length ? harnessed : template.powerNets.slice(0, 2);
+    const hasNet = (n: string) => L.pins.some((p) => p.net === n || p.name === n) || L.shapes.some((s) => s.net === n && (s.role === "rail" || s.layer.startsWith("MET")));
+    const pMissing = want.filter((n) => !hasNet(n));
+    const fix = L.harness ? `: wire the core's supply and ground to the ${L.harness.label}'s ${pMissing.join(" and ")} (Layout → Chip → Harness, the power option), then run the precheck again` : `: bring ${pMissing.join(" and ")} out as a rail or pin of the top cell, then run the precheck again`;
+    items.push({ id: "power", label: "Power rails present", status: pMissing.length ? "fail" : "pass", detail: pMissing.length ? `No ${pMissing.join(" / ")} rail or pin${fix}` : `${want.join(" and ")} rails found` });
   }
   items.push(...finishingItems(template, L, opts.pdk));
   items.push(signoffItem(opts.signoff));
   if (opts.macroChecks?.length) items.push(macroItem(opts.macroChecks));
+  else {
+    // A layout that places macros, checked without their files: say so rather than pass silently.
+    const placed = placedMacros(L).map((f) => f.cell);
+    if (placed.length) items.push({ id: "macros", label: "Hardened macros present and current", status: "fail", detail: `${placed.join(", ")}: files not checked. Run the precheck from the project folder.` });
+  }
   const gds = opts.gds ?? exportGds(L, opts.pdk ? { pdk: opts.pdk } : {});
   const v = validateGds(gds);
   items.push({ id: "gds", label: "GDSII stream valid", status: v.ok ? "pass" : "fail", detail: v.ok ? `${v.cells} cell${v.cells > 1 ? "s" : ""}, ${v.shapes} shapes, ${v.texts} labels, ${(gds.length / 1024).toFixed(1)} KiB` : v.error ?? "Invalid" });
@@ -1177,21 +1186,23 @@ export function runTapeoutPrecheck(opts: PrecheckOptions): PrecheckResult {
   };
 }
 
-/** The hardened macros item: every placed macro here with the shared hash, on the parent's one ground. */
+/** The hardened macros item: every placed macro here with the shared hash, signed off on its own, on the parent's one ground. */
 function macroItem(macros: MacroPrecheck[]): PrecheckItem {
   const label = "Hardened macros present and current";
   const problems = macros.flatMap((m) => {
     const ground = m.groundNet ? macroGroundDomainProblem(m.cellName, m.groundNet, m.parentGroundNet, m.isolatedGround ? { isolatedGround: m.isolatedGround } : {}) : null;
-    return [...(m.blocksSignoff ? [`${m.message} ${m.fix}`] : []), ...(ground ? [`${ground.error} ${ground.fix}`] : [])];
+    const signoff = m.signoff && m.signoff.state !== "signed-off" ? [`${m.signoff.message} ${m.signoff.fix}`] : [];
+    return [...(m.blocksSignoff ? [`${m.message} ${m.fix}`] : []), ...signoff, ...(ground ? [`${ground.error} ${ground.fix}`] : [])];
   });
   if (problems.length) return { id: "macros", label, status: "fail", detail: problems.join(" ") };
-  return { id: "macros", label, status: "pass", detail: `${macros.map((m) => m.cellName).join(", ")}: matching the shared hash, ${macros.some((m) => m.isolatedGround && m.groundNet !== m.parentGroundNet) ? "isolated grounds in deep N-well" : "one ground domain"}` };
+  const signed = macros.every((m) => m.signoff?.state === "signed-off");
+  return { id: "macros", label, status: "pass", detail: `${macros.map((m) => m.cellName).join(", ")}: current${signed ? ", signed off" : ""}, ${macros.some((m) => m.isolatedGround && m.groundNet !== m.parentGroundNet) ? "isolated grounds in deep N-well" : "one ground domain"}` };
 }
 
 /** The foundry sign-off item: the decks' results when given, else a warning that only the built-in checks ran. */
 function signoffItem(runs: PrecheckOptions["signoff"]): PrecheckItem {
   const label = "Foundry DRC and LVS decks";
-  if (!runs?.length) return { id: "signoff", label, status: "warn", detail: "Only the built-in checks ran. Run the foundry's decks (Layout → Verify, or `cli signoff`) and give their results to the precheck." };
+  if (!runs?.length) return { id: "signoff", label, status: "warn", detail: "Only the built-in checks ran. Run the foundry's decks and give their results to the precheck: Layout → Verify in the app, `latchworks signoff` on the command line, or build_tapeout_bundle with signoff=true (or generate_and_verify_layout with signoff=true first) over MCP." };
   const bad = runs.filter((r) => r.status !== "ran" || !r.clean);
   const kinds = new Set(runs.map((r) => (r.check.startsWith("lvs") ? "lvs" : r.check.startsWith("drc") ? "drc" : "other")));
   const lacking = (["drc", "lvs"] as const).filter((k) => !kinds.has(k));

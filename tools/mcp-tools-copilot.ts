@@ -22,6 +22,7 @@ import {
   generateLayoutFromCell,
   isLayer,
   LAYER,
+  netWidthRules,
   mirrorRouteSegments,
   moveLayoutInstance,
   partnerNetOf,
@@ -50,7 +51,7 @@ import {
   type SymmetryConstraint,
 } from "../core/layout.ts";
 import { addBodyTaps, addLabel, addPin, addRectangle, addTap, alignItems, chopShapes, deletePin, distributeItems, gridNm, mergeShapes, placeVia, updatePin, type AlignMode, type LayoutItem } from "../core/layout-edit.ts";
-import { arrayRef, defaultRefPitch, editRef, flipRef, moveRef, placeSubcell, removeRef, rotateRef } from "../core/layout-hierarchy.ts";
+import { arrayRef, defaultRefPitch, editRef, flipRef, moveRef, placeMacro, placeSubcell, removeRef, rotateRef } from "../core/layout-hierarchy.ts";
 import { describeLayoutDigest, digestFocus } from "../core/layout-digest.ts";
 import { renderLayoutSvg } from "../core/agent-svg.ts";
 import { rankLayoutVariants, type LayoutVariantMetrics } from "../core/agent-experiments.ts";
@@ -61,7 +62,7 @@ import { toCircuit } from "../core/model/circuit.ts";
 import type { Cell, Project } from "../core/model/types.ts";
 import type { Env } from "../core/model/symbols.ts";
 import { deviceCurrentsOf, generateOptionsFromArgs } from "./mcp-tools-layout.ts";
-import { type McpServer, type ToolDef, defTool, ToolError, sig, num, target, cellArg, runtimeOf, replaceCell, presence, pdkOf, measureByName } from "./mcp-core.ts";
+import { type McpServer, type ToolDef, defTool, ToolError, sig, num, target, cellArg, runtimeOf, replaceCell, presence, pdkOf, measureByName, macroCellsOf } from "./mcp-core.ts";
 import { backAnnotate } from "../core/pex.ts";
 import { planRuns } from "../app/src/model/run.ts";
 import { runPlannedHeadless } from "./cli.ts";
@@ -275,7 +276,17 @@ function applyOp(L: LayoutCell, op: Record<string, any>, ctx: PatchCtx): { layou
       const rot = Number(op.rot ?? 0);
       if (![0, 90, 180, 270].includes(rot)) throw new ToolError("place_cell: rot must be 0, 90, 180 or 270.");
       try {
-        const r = placeSubcell(L, child, ptArg(op.at ?? [op.xUm, op.yUm], "at"), { ...(op.id ? { id: String(op.id) } : {}), ...(op.placementNets ? { nets: strMap(op.placementNets, "placementNets") } : {}), rot: rot as 0 | 90 | 180 | 270, mirror: !!op.mirror, source });
+        const nets = op.placementNets ? strMap(op.placementNets, "placementNets") : undefined;
+        const id = op.id ? String(op.id) : undefined;
+        const place = { ...(id ? { id } : {}), ...(nets ? { nets } : {}), rot: rot as 0 | 90 | 180 | 270, mirror: !!op.mirror, source };
+        const at = ptArg(op.at ?? [op.xUm, op.yUm], "at");
+        if (child.foundry?.macro) {
+          // A macro's pins take the nets of the schematic's block of it (by port name), unless given, and
+          // it is reached from outside its keep-out: a stub or strap from each pin to a terminal route_open joins.
+          const h = placeMacro(L, child, at, ctx.circuit, place);
+          return ok(h.layout, `Placed the hardened macro ${child.name} as ${h.id}, with access to ${h.access.length} pin${h.access.length === 1 ? "" : "s"} outside its keep-out (${h.access.map((x) => `${x.pin}→${x.net}`).join(", ")}). Run route_open, then check DRC and LVS.${h.notes.length ? " " + h.notes.join(" ") : ""}`, { id: h.id, access: h.access.map((x) => ({ pin: x.pin, net: x.net, atUm: [x.x / 1000, x.y / 1000], layer: x.layer })) });
+        }
+        const r = placeSubcell(L, child, at, place);
         const ref = r.layout.refs!.find((x) => x.id === r.id)!;
         return ok(r.layout, `Placed ${child.name} as ${r.id}. Its pins join the nets ${Object.entries(ref.nets ?? {}).map(([k, v]) => `${k}→${v}`).join(", ") || "of the same name"}: route to them, then check LVS.`, { id: r.id });
       } catch (e) {
@@ -351,15 +362,20 @@ function applyOp(L: LayoutCell, op: Record<string, any>, ctx: PatchCtx): { layou
       if (!op.net) throw new ToolError("assist_route needs net.");
       const net = String(op.net);
       const allowed = Array.isArray(op.layers) ? op.layers.map((l: unknown, i: number) => layerArg(L, l, `layers[${i}]`)) : undefined;
-      const width = widthOf();
+      // Without widthUm, the net's own width rule (a net constraint's minWidthNm).
+      const width = widthOf() ?? netWidthRules(ctx.constraints ?? L.layoutConstraints, L.rules).get(net);
+      const tapers: { atUm: [number, number]; layer: string; end: string; fromWidthUm: number; toWidthUm: number }[] = [];
       const one = (cur: LayoutCell, from: { x: number; y: number }, to: { x: number; y: number }) => {
-        const r = assistRoute(cur, { net, from, to, startLayer: op.startLayer ? layerArg(cur, op.startLayer, "startLayer") : layerAt(cur, from, "MET1"), endLayer: op.endLayer ? layerArg(cur, op.endLayer, "endLayer") : layerAt(cur, to, "MET1"), ...(width ? { width } : {}), ...(allowed ? { allowedLayers: allowed } : {}) });
+        // A wide wire tapers to the routing width where it cannot leave (or reach) a narrower terminal at full width.
+        const r = assistRoute(cur, { net, from, to, startLayer: op.startLayer ? layerArg(cur, op.startLayer, "startLayer") : layerAt(cur, from, "MET1"), endLayer: op.endLayer ? layerArg(cur, op.endLayer, "endLayer") : layerAt(cur, to, "MET1"), ...(width ? { width, taper: op.taper !== false } : {}), ...(allowed ? { allowedLayers: allowed } : {}) });
         if (!r.ok) throw new ToolError(`assist_route ${net}: ${r.message}`);
+        for (const t of r.tapers ?? []) tapers.push({ atUm: [t.at.x / 1000, t.at.y / 1000], layer: t.layer, end: t.end, fromWidthUm: t.fromWidthNm / 1000, toWidthUm: t.toWidthNm / 1000 });
         return { layout: applyRouteSegments(cur, r.segments), r };
       };
+      const wide = width ? { widthUm: width / 1000, tapers } : {};
       if (op.fromUm !== undefined || op.toUm !== undefined) {
         const { layout, r } = one(L, ptArg(op.fromUm, "fromUm"), ptArg(op.toUm, "toUm"));
-        return ok(layout, r.message, { lengthUm: r.lengthNm / 1000, vias: r.vias, layers: r.layers });
+        return ok(layout, r.message, { lengthUm: r.lengthNm / 1000, vias: r.vias, layers: r.layers, ...wide });
       }
       // No endpoints: route the net's open ratsnest connections, shortest first.
       let cur = L;
@@ -373,15 +389,19 @@ function applyOp(L: LayoutCell, op: Record<string, any>, ctx: PatchCtx): { layou
         length += r.lengthNm;
       }
       if (!routed) throw new ToolError(`assist_route: ${net} has no open connections; give fromUm and toUm to route a new path.`);
-      return ok(cur, `Routed ${routed} open connection${routed > 1 ? "s" : ""} of ${net} (${length / 1000} µm).`, { connections: routed, lengthUm: length / 1000 });
+      const tapered = tapers.length ? ` Tapered at ${tapers.map((t) => `(${t.atUm[0]}, ${t.atUm[1]}) µm (${t.fromWidthUm} to ${t.toWidthUm} µm)`).join(", ")}.` : "";
+      return ok(cur, `Routed ${routed} open connection${routed > 1 ? "s" : ""} of ${net} (${length / 1000} µm)${width ? ` at ${width / 1000} µm` : ""}.${tapered}`, { connections: routed, lengthUm: length / 1000, ...wide });
     }
     case "route_open": {
       const allowed = Array.isArray(op.layers) ? op.layers.map((l: unknown, i: number) => layerArg(L, l, `layers[${i}]`)) : undefined;
       const nets = Array.isArray(op.nets) ? op.nets.map(String) : undefined;
-      const r = routeOpenNets(L, { ...(nets ? { nets } : {}), ...(allowed ? { layers: allowed } : {}) });
+      // Nets with a width rule are routed at that width, tapering at narrower terminals.
+      const widths = Object.fromEntries(netWidthRules(ctx.constraints ?? L.layoutConstraints, L.rules));
+      const r = routeOpenNets(L, { ...(nets ? { nets } : {}), ...(allowed ? { layers: allowed } : {}), widths });
       if (!r.routed.length && !r.failed.length) throw new ToolError(`route_open: ${nets ? nets.join(", ") + " has" : "the layout has"} no open connections.`);
       const length = r.routed.reduce((a, x) => a + x.lengthNm, 0);
-      return ok(r.layout, `Routed ${r.routed.length} open connection${r.routed.length === 1 ? "" : "s"} (${length / 1000} µm)${r.failed.length ? `; ${r.failed.length} left open` : ""}.`, { connections: r.routed.length, lengthUm: length / 1000, ...(r.failed.length ? { open: r.failed.map((f) => ({ net: f.net, fromUm: [f.from.x / 1000, f.from.y / 1000], toUm: [f.to.x / 1000, f.to.y / 1000], why: f.why })) } : {}) });
+      const wideRoutes = r.routed.filter((x) => x.widthNm).map((x) => ({ net: x.net, widthUm: x.widthNm! / 1000, tapers: (x.tapers ?? []).map((t) => ({ atUm: [t.at.x / 1000, t.at.y / 1000], layer: t.layer, end: t.end, fromWidthUm: t.fromWidthNm / 1000, toWidthUm: t.toWidthNm / 1000 })) }));
+      return ok(r.layout, `Routed ${r.routed.length} open connection${r.routed.length === 1 ? "" : "s"} (${length / 1000} µm)${wideRoutes.length ? `, ${wideRoutes.length} at a net's rule width` : ""}${r.failed.length ? `; ${r.failed.length} left open` : ""}.`, { connections: r.routed.length, lengthUm: length / 1000, ...(wideRoutes.length ? { wide: wideRoutes } : {}), ...(r.failed.length ? { open: r.failed.map((f) => ({ net: f.net, fromUm: [f.from.x / 1000, f.from.y / 1000], toUm: [f.to.x / 1000, f.to.y / 1000], why: f.why })) } : {}) });
     }
     case "route_diff_pair": {
       if (!op.netA || !op.netB) throw new ToolError("route_diff_pair needs netA, netB, points and layer.");
@@ -478,7 +498,7 @@ function applyOp(L: LayoutCell, op: Record<string, any>, ctx: PatchCtx): { layou
     case "fix_drc": {
       const rules = Array.isArray(op.rules) ? (op.rules.map(String) as AutofixRule[]) : undefined;
       if (rules) for (const r of rules) if (!AUTOFIX_RULES.includes(r)) throw new ToolError(`fix_drc rules must be among ${AUTOFIX_RULES.join(", ")}.`);
-      const foundry = Array.isArray(op.foundry) ? op.foundry.map((f: Record<string, any>, i: number) => ({ rule: String(f.rule ?? "?"), ...(f.layer ? { layer: String(f.layer).toUpperCase() } : {}), bbox: boxArg(f.bboxUm ?? f.atUm, `foundry[${i}].bboxUm`), ...(f.message ? { message: String(f.message) } : {}) })) : undefined;
+      const foundry = Array.isArray(op.foundry) ? op.foundry.map((f: Record<string, any>, i: number) => ({ rule: String(f.rule ?? "?"), ...(f.layer ? { layer: String(f.layer).toUpperCase() } : {}), bbox: boxArg(f.bboxUm ?? f.atUm, `foundry[${i}].bboxUm (or atUm)`), ...(f.message ? { message: String(f.message) } : {}) })) : undefined;
       const r = autofixLayoutDrc(L, { circuit: ctx.circuit, env: ctx.env, ...(rules ? { rules } : {}), ...(foundry ? { foundry } : {}), ...(op.regionUm ? { region: boxArg(op.regionUm, "regionUm") } : {}) });
       return ok(r.layout, r.summary, { fixed: r.fixed, remaining: r.remaining, applied: r.applied.slice(0, 20).map((x) => ({ rule: x.rule, layer: x.layer, kind: x.kind, message: x.message, atUm: x.atUm, ...(x.foundry ? { foundry: x.foundry } : {}) })), skipped: r.skipped.slice(0, 20).map((x) => ({ rule: x.rule, layer: x.layer, atUm: x.atUm, reason: x.reason, fix: x.fix })) });
     }
@@ -632,6 +652,9 @@ export const copilotTools: ToolDef[] = [
     const start = workingLayout(server, t, cell);
     const atomic = a.atomic ?? true;
     const childLayout = (name: string): { layout: LayoutCell; source: string } => {
+      // A hardened macro of the project (macros/<name>/) is placed as its abstract: outline, keep-out, pins.
+      const macro = macroCellsOf(server, t.pdk)[name];
+      if (macro) return { layout: macro, source: t.project.cells.find((c) => c.name === name)?.id ?? name };
       const child = cellArg(t.project, name);
       if (child === cell) throw new ToolError(`place_cell: ${cell.name} cannot be placed inside itself. Pick another cell.`);
       const known = runtimeOf(server, t.key(child.name)).layout ?? child.layout;

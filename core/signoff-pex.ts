@@ -153,6 +153,6 @@ export function readMagicPexRun(job: SignoffJob, run: SignoffRun, pdk: Pdk, cell
   const report = readSignoffRun(job, run);
   if (report.status !== "ran") return { report, pex: null };
   const pex = readMagicPexNetlist(run.outputs[MAGIC_PEX_OUT] ?? "", cell, pdk);
-  if (!pex) return { report: { ...report, status: "failed", clean: false, summary: `${job.title}: Magic's netlist has no subcircuit for ${cell}.`, fix: "Open the tool output below to see why Magic extracted nothing; check that the layout's top cell is the one you meant, then run the extraction again." }, pex: null };
+  if (!pex) return { report: { ...report, status: "failed", clean: false, summary: `${job.title}: Magic's netlist has no subcircuit for ${cell}.`, fix: "Magic's output, given with this result, says why it extracted nothing; check that the layout's top cell is the one you meant, then run the extraction again." }, pex: null };
   return { report: { ...report, note: `Adopt it as the cell's "Extracted (sign-off)" view to simulate with the foundry's parasitics (${pex.stats.resistors} R, ${pex.stats.capacitors} C).` }, pex };
 }

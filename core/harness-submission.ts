@@ -7,7 +7,7 @@
 
 import { bboxOf, flattenLayout } from "./layout-spatial.ts";
 import { exportGds } from "./layout-gds.ts";
-import { LAYER, type Box, type LayoutCell } from "./layout-types.ts";
+import { layerLabel, type Box, type LayoutCell } from "./layout-types.ts";
 import { generateLef, type LefDirection } from "./macro-char.ts";
 import type { Pdk, PdkHarness } from "./pdk.ts";
 
@@ -82,11 +82,11 @@ export function harnessSubmissionProblems(layout: LayoutCell, pdk: Pdk, top = la
       const own = layout.pins.filter((q) => q.name === p.net);
       const good = own.filter((q) => q.layer === st.layer && q.x2 - q.x1 >= st.minWidth && q.y1 - die.y1 <= st.reach && die.y2 - q.y2 <= st.reach && q.x1 >= die.x1 && q.x2 <= die.x2 && q.y1 >= die.y1 && q.y2 <= die.y2);
       if (!good.length) {
-        const why = !own.length ? "has no pin" : own.some((q) => q.layer !== st.layer) ? `has pins on ${LAYER[own[0].layer].label}, not on ${LAYER[st.layer as keyof typeof LAYER]?.label ?? st.layer}` : "has no pin wide and long enough";
-        out.push({ id: "stripes", message: `${p.net} ${why}: the shuttle takes power from vertical stripes on ${LAYER[st.layer as keyof typeof LAYER]?.label ?? st.layer} at least ${st.minWidth / 1000} µm wide, from within ${st.reach / 1000} µm of the bottom edge to within ${st.reach / 1000} µm of the top. Place the core in the harness again (it draws them), then export again.` });
+        const why = !own.length ? "has no pin" : own.some((q) => q.layer !== st.layer) ? `has pins on ${layerLabel(own[0].layer, pdk)}, not on ${layerLabel(st.layer, pdk)}` : "has no pin wide and long enough";
+        out.push({ id: "stripes", message: `${p.net} ${why}: the shuttle takes power from vertical stripes on ${layerLabel(st.layer, pdk)} at least ${st.minWidth / 1000} µm wide, from within ${st.reach / 1000} µm of the bottom edge to within ${st.reach / 1000} µm of the top. Place the core in the harness again (it draws them), then export again.` });
       }
       const bad = own.filter((q) => !good.includes(q));
-      if (good.length && bad.length) out.push({ id: "stripes", message: `${p.net} also has ${bad.length} pin${bad.length > 1 ? "s" : ""} that ${bad.length > 1 ? "are" : "is"} not a stripe the shuttle accepts (on ${LAYER[bad[0].layer].label} near ${(bad[0].x1 / 1000).toFixed(2)}, ${(bad[0].y1 / 1000).toFixed(2)} µm). Remove ${bad.length > 1 ? "them" : "it"}, then export again.` });
+      if (good.length && bad.length) out.push({ id: "stripes", message: `${p.net} also has ${bad.length} pin${bad.length > 1 ? "s" : ""} that ${bad.length > 1 ? "are" : "is"} not a stripe the shuttle accepts (on ${layerLabel(bad[0].layer, pdk)} near ${(bad[0].x1 / 1000).toFixed(2)}, ${(bad[0].y1 / 1000).toFixed(2)} µm). Remove ${bad.length > 1 ? "them" : "it"}, then export again.` });
     }
   }
   const wired = wiredAnalog(layout, h);
@@ -100,7 +100,7 @@ export function harnessSubmissionProblems(layout: LayoutCell, pdk: Pdk, top = la
   const flat = flattenLayout(layout);
   if (h.forbiddenLayers?.length) {
     const used = new Set([...flat.shapes.map((s) => s.layer), ...flat.pins.map((p) => p.layer)]);
-    for (const l of h.forbiddenLayers) if (used.has(l as never)) out.push({ id: "layers", message: `The layout draws on ${LAYER[l as keyof typeof LAYER]?.label ?? l}, which the shuttle keeps for its own power grid. Route that wiring on a lower layer (or generate the core with fewer metal layers), then place it again.` });
+    for (const l of h.forbiddenLayers) if (used.has(l as never)) out.push({ id: "layers", message: `The layout draws on ${layerLabel(l, pdk)}, which the shuttle keeps for its own power grid. Route that wiring on a lower layer (or generate the core with fewer metal layers), then place it again.` });
   }
   if (h.tie) {
     const tied = new Set(layout.harness.tied ?? []);

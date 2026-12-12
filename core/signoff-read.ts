@@ -181,7 +181,7 @@ export function parseNetgenReport(text: string, check: SignoffCheck = "lvs-netge
  * message was written. Unpaired devices and nets, and paired devices whose sizes differ
  * (status W or X), are counted.
  */
-export function parseKlayoutLvsReport(text: string, check: SignoffCheck = "lvs-klayout"): { clean: boolean; done: boolean; findings: SignoffFinding[] } {
+export function parseKlayoutLvsReport(text: string, check: SignoffCheck = "lvs-klayout", portTexts: string[] = []): { clean: boolean; done: boolean; findings: SignoffFinding[]; portsNamedByDevices?: string[] } {
   const at = text.search(/^Z\(/m);
   const findings: SignoffFinding[] = [];
   if (at < 0) return { clean: false, done: false, findings };
@@ -191,7 +191,21 @@ export function parseKlayoutLvsReport(text: string, check: SignoffCheck = "lvs-k
   // deep-mode run's placed cells) closes on its line and is not a circuit's status.
   const statuses = [...xref.matchAll(/^\s*X\(([^\s()]+)\s+([^\s()]+)\s+([^\s()]+)\s*$/gm)].map((m) => ({ layout: m[1], schematic: m[2], status: m[3] }));
   const matched = statuses.length > 0 && statuses.every((x) => x.status === "1");
-  const errors = [...xref.matchAll(/M\(E\s+B\('((?:[^'\\]|\\.)*)'\)\)/g)].map((m) => m[1].replace(/\\(.)/g, "$1"));
+  const all = [...xref.matchAll(/M\(E\s+B\('((?:[^'\\]|\\.)*)'\)\)/g)].map((m) => m[1].replace(/\\(.)/g, "$1"));
+  // A top-level port whose layout net is named by the schematic's name and by a device's port text
+  // (an inductor's LA, which the deck connects to the net it lies on) was paired by the comparison:
+  // only the names differ, by that text.
+  const aliases = new Set(portTexts.map((t) => t.toLowerCase()));
+  const named: string[] = [];
+  const errors = all.filter((e) => {
+    const m = /^Port mismatch '([^']*)' vs\. '([^']*)'$/.exec(e);
+    if (!m || !aliases.size) return true;
+    const names = m[1].split(",").map((n) => n.trim().toLowerCase());
+    const own = m[2].trim().toLowerCase();
+    if (!names.includes(own) || !names.every((n) => n === own || aliases.has(n))) return true;
+    named.push(m[2]);
+    return false;
+  });
   for (const e of errors) {
     const net = /^Net (\S+) is not matching/.exec(e);
     add(net ? `Net ${net[1]} of the layout matches no net of the schematic.` : e, net ? `Check what is connected to ${net[1]} in the layout against the schematic (a missing or extra device, an open or a short), fix it and run LVS again.` : "Open the tool output to see which devices and nets differ, fix the layout there and run LVS again.");
@@ -218,7 +232,7 @@ export function parseKlayoutLvsReport(text: string, check: SignoffCheck = "lvs-k
     if (n.layoutOnly || n.schematicOnly) add(`${n.layoutOnly} layout net${n.layoutOnly === 1 ? "" : "s"} and ${n.schematicOnly} schematic net${n.schematicOnly === 1 ? "" : "s"} have no partner.`, "Look for a short (two nets joined) or an open (one net in pieces) in the layout, fix it and run LVS again.");
     if (!findings.length) add("The netlists do not match.", "Open the tool output to see which devices and nets differ, fix the layout there and run LVS again.");
   }
-  return { clean: matched && !errors.length, done: true, findings };
+  return { clean: matched && !errors.length, done: true, findings, ...(named.length ? { portsNamedByDevices: named } : {}) };
 }
 
 /**
@@ -246,6 +260,24 @@ export function magicLoadProblem(job: SignoffJob, run: SignoffRun): string | nul
 
 /** Turns a finished run into a report: findings with a place and a fix, or why the check could not run. */
 export function readSignoffRun(job: SignoffJob, run: SignoffRun): SignoffReport {
+  const res = readRun(job, run);
+  const u = job.unplacedBlocks ?? [];
+  if (!u.length || res.status !== "ran") return res;
+  // The schematic holds blocks the decks cannot read and the layout does not place: whatever
+  // the deck says, the layout lacks them.
+  const tool = job.steps[job.steps.length - 1]?.tool ?? "netgen";
+  const findings: SignoffFinding[] = u.map((b) => ({ id: `unplaced-${b.id}`, check: job.check, tool, rule: "lvs", message: `${b.id} (${b.block}) is in the schematic but not in the layout; its netlist is a SPICE view the deck cannot read, so the deck did not compare it.`, fix: b.fix }));
+  const ids = u.map((b) => b.id).join(", ");
+  return {
+    ...res,
+    clean: false,
+    findings: [...findings, ...res.findings],
+    summary: `${job.title}: ${ids} ${u.length > 1 ? "are" : "is"} missing from the layout (${res.clean ? "the rest matches" : res.summary.replace(/\.$/, "")}).`,
+    fix: u[0].fix,
+  };
+}
+
+function readRun(job: SignoffJob, run: SignoffRun): SignoffReport {
   const log = run.steps.map((s) => [`$ ${s.tool}`, s.stdout.trim(), s.stderr.trim()].filter(Boolean).join("\n")).join("\n\n");
   const base = { check: job.check, title: job.title, findings: [] as SignoffFinding[], log };
   if (run.cancelled) {
@@ -273,7 +305,7 @@ export function readSignoffRun(job: SignoffJob, run: SignoffRun): SignoffReport 
   const failedStep = (why: string): SignoffReport => {
     const s = run.steps.find((x) => x.code !== 0) ?? run.steps[run.steps.length - 1];
     const t = s ? SIGNOFF_TOOL_INFO[s.tool].label : "The tool";
-    return { ...base, status: "failed", clean: false, summary: `${job.title}: ${t} ${why}.`, fix: "Open the tool output below to see why; a version too old for the PDK's deck is the usual cause, so update the tool and run the check again." };
+    return { ...base, status: "failed", clean: false, summary: `${job.title}: ${t} ${why}.`, fix: "The tool's output, given with this result, says why; a version too old for the PDK's deck is the usual cause, so update the tool and run the check again." };
   };
   // Stopped at the time limit: a big layout, not a broken tool.
   const late = run.steps.find((s) => s.timedOutMin !== undefined);
@@ -284,7 +316,22 @@ export function readSignoffRun(job: SignoffJob, run: SignoffRun): SignoffReport 
   }
   // A deck that stopped part-way can leave a report behind; it is not a result.
   if (run.steps.length < job.steps.length || run.steps.some((s) => s.code !== 0)) return failedStep("stopped with an error");
-  const drcReport = (findings: SignoffFinding[]): SignoffReport => {
+  // Findings inside a device's marker of a rule the package exempts there (`markerExempt`) are
+  // listed apart and do not count.
+  const drcReport = (all: SignoffFinding[]): SignoffReport => {
+    const areas = job.exemptAreas ?? [];
+    const exemptOf = (f: SignoffFinding) => (f.bbox ? areas.find((a) => a.rules.includes(f.rule) && f.bbox!.x1 >= a.box.x1 && f.bbox!.x2 <= a.box.x2 && f.bbox!.y1 >= a.box.y1 && f.bbox!.y2 <= a.box.y2) : undefined);
+    const exempt = all.flatMap((f) => {
+      const a = exemptOf(f);
+      return a ? [{ ...f, exempt: a.why, fix: `Nothing to do: ${a.why}` }] : [];
+    });
+    if (!exempt.length) return drcCounted(all);
+    const r = drcCounted(all.filter((f) => !exemptOf(f)));
+    const k = exempt.length, rules = [...new Set(exempt.map((f) => f.rule))].join(", ");
+    const said = `${k} finding${k === 1 ? "" : "s"} of ${rules} inside ${[...new Set(exempt.map((f) => areas.find((a) => a.why === f.exempt)?.device))].join(", ")}'s marker${k === 1 ? "" : "s"} ${k === 1 ? "is" : "are"} not counted: ${exempt[0].exempt}`;
+    return { ...r, findings: [...r.findings, ...exempt], summary: `${r.summary.replace(/\.$/, "")} (${k} exempt inside device markers).`, note: r.note ? `${r.note} ${said}` : said };
+  };
+  const drcCounted = (findings: SignoffFinding[]): SignoffReport => {
     const placed = inFoundryCells(findings, job.foundryCells);
     const theirs = placed.filter((f) => f.foundryCell), ours = placed.length - theirs.length;
     const n = (k: number) => `${k} violation${k === 1 ? "" : "s"}`;
@@ -355,11 +402,12 @@ export function readSignoffRun(job: SignoffJob, run: SignoffRun): SignoffReport 
   }
   if (job.check === "lvs-klayout") {
     const text = run.outputs[KLAYOUT_LVS_REPORT] ?? "";
-    const r = parseKlayoutLvsReport(text, job.check);
+    const r = parseKlayoutLvsReport(text, job.check, job.portTexts);
     if (!r.done) return failedStep("stopped before the comparison finished");
     const differences = `${r.findings.length} difference${r.findings.length > 1 ? "s" : ""}`;
-    if (!job.coreReport) return { ...base, status: "ran", clean: r.clean, findings: r.findings, summary: r.clean ? `${job.title}: the layout matches the schematic.` : `${job.title}: ${differences}.` };
-    const core = parseKlayoutLvsReport(run.outputs[job.coreReport] ?? "", job.check);
+    const aliased = r.portsNamedByDevices?.length ? { note: `The deck names the net on each inductor port after the port's text (${(job.portTexts ?? []).join(", ")}) as well as your label, so it reported ${r.portsNamedByDevices.join(", ")} as port mismatches; the comparison paired those ports, and only the extra name differs, so they are not counted.` } : {};
+    if (!job.coreReport) return { ...base, status: "ran", clean: r.clean, findings: r.findings, summary: r.clean ? `${job.title}: the layout matches the schematic.` : `${job.title}: ${differences}.`, ...aliased };
+    const core = parseKlayoutLvsReport(run.outputs[job.coreReport] ?? "", job.check, job.portTexts);
     const coreWords = !core.done ? "The core alone could not be compared (see the tool output)" : core.clean ? "The core alone matches its schematic" : `The core alone does not match its schematic (${core.findings.length} difference${core.findings.length > 1 ? "s" : ""}: ${core.findings.map((f) => f.message).join(" ")})`;
     const ring = "The ring's wiring (each pad, corner and filler present, of the right kind and on the right nets) is compared by LVS with Magic and Netgen, which checks those cells as closed boxes.";
     if (r.clean) return { ...base, status: "ran", clean: true, findings: r.findings, summary: `${job.title}: the chip matches the schematic.`, note: `${coreWords}, and so does the full chip, the foundry's pad cells included.` };
@@ -442,7 +490,8 @@ function withUncompared(job: SignoffJob, res: SignoffReport, run?: SignoffRun): 
   if (!res.clean && res.findings.length > 0 && res.findings.every((f) => /no elements and\/or nodes/.test(f.message))) {
     const laySpice = run?.outputs[LVS_LAYOUT] ?? "";
     const schSpice = job.files.find((f) => f.name.endsWith(".spice") || f.name.endsWith(".cdl"))?.text ?? "";
-    const hasUncompared = /^\s*N\S+/im.test(laySpice);
+    // A cut coil (`coilsCut`) leaves nothing of the inductor in the extraction.
+    const hasUncompared = /^\s*N\S+/im.test(laySpice) || !!job.coilsCut;
     const hasOther = /^\s*[MQRCDLX]\S+/im.test(laySpice.replace(/^\s*\..*$/gm, ""));
     const layPorts = /^\s*\.subckt\s+\S+(.*)$/im.exec(laySpice)?.[1]?.trim().split(/\s+/).filter(Boolean) ?? [];
     const schPorts = /^\s*\.subckt\s+\S+(.*)$/im.exec(schSpice)?.[1]?.trim().split(/\s+/).filter(Boolean) ?? [];

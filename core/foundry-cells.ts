@@ -84,12 +84,14 @@ export function missingFoundryFiles(pdkId: string, layout: LayoutCell, extra: st
  * The foundry's structure (and every structure it places, children first), each with its
  * original bytes. Throws, saying what to do, when the GDS file is not installed.
  */
-export function foundryStructures(pdkId: string, f: Pick<LayoutFoundry, "file" | "structure" | "drawn">): GdsCell[] {
+export function foundryStructures(pdkId: string, f: Pick<LayoutFoundry, "file" | "structure" | "drawn"> & Partial<Pick<LayoutFoundry, "cell" | "macro">>): GdsCell[] {
   if (f.drawn) return [f.drawn];
   const k = `${key(pdkId, f.file)}\n${f.structure}`;
   const hit = trees.get(k);
   if (hit) return hit.cells;
   const bytes = foundryGdsBytes(pdkId, f.file);
+  if (!bytes && f.macro)
+    throw new Error(`${f.cell}'s GDS was not loaded. Export from the project folder.`);
   if (!bytes)
     throw new Error(`The foundry cell ${f.structure} needs ${f.file} from the ${pdkId} package, which is not installed. Run \`npm run setup ${pdkId}\` (or reinstall the PDK in the app), then export again.`);
   const tree = gdsStructureTree(bytes, f.structure);

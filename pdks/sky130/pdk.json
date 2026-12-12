@@ -1388,6 +1388,7 @@
     {
       "id": "cap_mim_m3_1",
       "kind": "capacitor",
+      "capacitance": {"areaFfPerUm2":2,"perimFfPerUm":0.163,"celsius":27,"measured":"ngspice 47 AC at 1 MHz of the SKY130 2026.11.20-4 models at 27 °C, other pins on ground; C within 0.0 % at W/L 2.5/2.5, 10/10, 40/40, 10/40, 40/10 µm (14.13, 206.6, 3226, 816.5, 816.5 fF); within 0.0 % from -1.8 to 1.8 V"},
       "label": "MIM capacitor (metal 3 to 4)",
       "description": "Metal-insulator-metal capacitor between metal 3 and metal 4, about 2 fF per square micron.",
       "supply": "core",
@@ -1445,6 +1446,7 @@
     {
       "id": "cap_mim_m3_2",
       "kind": "capacitor",
+      "capacitance": {"areaFfPerUm2":2,"perimFfPerUm":0.163,"celsius":27,"measured":"ngspice 47 AC at 1 MHz of the SKY130 2026.11.20-4 models at 27 °C, other pins on ground; C within 0.0 % at W/L 2.5/2.5, 10/10, 40/40, 10/40, 40/10 µm (14.13, 206.6, 3226, 816.5, 816.5 fF); within 0.0 % from -1.8 to 1.8 V"},
       "label": "MIM capacitor (metal 4 to 5)",
       "description": "Metal-insulator-metal capacitor between metal 4 and metal 5, about 2 fF per square micron.",
       "supply": "core",
@@ -1502,6 +1504,7 @@
     {
       "id": "cap_var_lvt",
       "kind": "capacitor",
+      "capacitance": {"areaFfPerUm2":0.925,"perimFfPerUm":0.1632,"fixedFf":0.7405,"tuning":{"vMin":-1.8,"vMax":1.8,"ratioAtVMin":0.8745,"ratioAtVMax":4.552},"celsius":27,"measured":"ngspice 47 AC at 1 MHz of the SKY130 2026.11.20-4 models at 27 °C, other pins on ground; C within 0.9 % at W/L 1.25/0.18, 5/0.5, 20/2, 5/2, 20/0.5 µm (1.413, 4.869, 44.55, 12.39, 16.62 fF); bias-dependent: 87 % at -1.8 V, 87 % at -0.9 V, 454 % at 0.9 V, 455 % at 1.8 V of C at 0 V"},
       "label": "Varactor (low-Vt)",
       "description": "Voltage-controlled MOS capacitor in an n-well. P is the gate, N the n-well, B the substrate.",
       "supply": "core",
@@ -1546,7 +1549,7 @@
           "integer": true
         }
       },
-      "spice": "X{name} {pin.p} {pin.n} {pin.b} sky130_fd_pr__cap_var_lvt w={w} l={l} vm={m} m={m}",
+      "spice": "X{name} {pin.p} {pin.n} {pin.b} sky130_fd_pr__cap_var_lvt w={w} l={l} vm={m}",
       "lvs": "X{name} {pin.p} {pin.n} {pin.b} sky130_fd_pr__cap_var_lvt w={w} l={l} m={m}",
       "ratings": {
         "vMax": 1.95
@@ -1564,6 +1567,7 @@
     {
       "id": "cap_var_hvt",
       "kind": "capacitor",
+      "capacitance": {"areaFfPerUm2":2.206,"perimFfPerUm":0.1218,"fixedFf":0.787,"tuning":{"vMin":-1.8,"vMax":1.8,"ratioAtVMin":0.7371,"ratioAtVMax":2.897},"celsius":27,"measured":"ngspice 47 AC at 1 MHz of the SKY130 2026.11.20-4 models at 27 °C, other pins on ground; C within 0.7 % at W/L 1.25/0.18, 5/0.5, 20/2, 5/2, 20/0.5 µm (1.63, 7.673, 93.79, 24.72, 27.75 fF); bias-dependent: 74 % at -1.8 V, 79 % at -0.9 V, 286 % at 0.9 V, 290 % at 1.8 V of C at 0 V"},
       "label": "Varactor (high-Vt)",
       "description": "Voltage-controlled MOS capacitor in an n-well, high-threshold version. P is the gate, N the n-well, B the substrate.",
       "supply": "core",
@@ -1608,7 +1612,7 @@
           "integer": true
         }
       },
-      "spice": "X{name} {pin.p} {pin.n} {pin.b} sky130_fd_pr__cap_var_hvt w={w} l={l} vm={m} m={m}",
+      "spice": "X{name} {pin.p} {pin.n} {pin.b} sky130_fd_pr__cap_var_hvt w={w} l={l} vm={m}",
       "lvs": "X{name} {pin.p} {pin.n} {pin.b} sky130_fd_pr__cap_var_hvt w={w} l={l} m={m}",
       "ratings": {
         "vMax": 1.95
@@ -4750,7 +4754,7 @@
         "sky130_fd_sc_hd__xnor2_1",
         "sky130_fd_sc_hd__xor2_1"
       ],
-      "pinAccessTableHash": "da3d70b7ccd1b5edcce1cd5f6aecf5907e8ce3d1abd380db244351c1e7f678cc",
+      "pinAccessTableHash": "958e910fd2f0a8efe89a4dbd44c373804ff7da3933989099b9136b19a0db84ab",
       "isolation": {
         "dnwellGds": [
           64,

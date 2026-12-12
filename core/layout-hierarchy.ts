@@ -10,6 +10,8 @@
 
 import { flattenLayout, layoutLibrary, refBounds, refBoxOf, withMappedPoints, withUpdatedBounds, type Box, type LayoutCell, type LayoutRect, type LayoutRef, type RefRotation } from "./layout.ts";
 import { refuseQuarterTurn } from "./layout-instance.ts";
+import { hasHookups, hookUpMacro, macroBlockNets, rawSubcktPorts, rehookPlacement, type MacroHookup } from "./layout-macro.ts";
+import type { Circuit } from "./netlist.ts";
 import { clearanceOf } from "./layout-types.ts";
 
 const gridOf = (layout: LayoutCell) => (layout.rules.grid && layout.rules.grid > 0 ? layout.rules.grid : 5);
@@ -84,7 +86,7 @@ export function moveRef(layout: LayoutCell, id: string, dx: number, dy: number):
   const sdx = snapTo(dx, g), sdy = snapTo(dy, g);
   findRef(layout, id);
   if (!sdx && !sdy) return layout;
-  return withRefs(layout, layout.refs!.map((r) => (r.id === id ? { ...r, x: r.x + sdx, y: r.y + sdy } : r)));
+  return rehookPlacement(layout, withRefs(layout, layout.refs!.map((r) => (r.id === id ? { ...r, x: r.x + sdx, y: r.y + sdy } : r))), id);
 }
 
 // A placement's transform as a matrix [a b; c d] (mirror first, then rotation) and back.
@@ -123,7 +125,7 @@ function transformAboutCentre(layout: LayoutCell, id: string, t: M): LayoutCell 
   const nb = refBounds(layout, next)!;
   next.x += cx - half(nb.x2 - nb.x1) - nb.x1;
   next.y += cy - half(nb.y2 - nb.y1) - nb.y1;
-  return withRefs(layout, layout.refs!.map((q) => (q.id === id ? next : q)));
+  return rehookPlacement(layout, withRefs(layout, layout.refs!.map((q) => (q.id === id ? next : q))), id);
 }
 
 /** Rotates a placement 90° counter-clockwise about its centre. */
@@ -161,6 +163,46 @@ function drawingGap(layout: LayoutCell, drawings: { shapes: LayoutRect[]; device
   const wells = drawings.flatMap((d) => d.devices).map((d) => rules.deviceWellSpacing?.[d.device] ?? 0);
   return Math.max(0, ...same, ...cross, ...wells);
 }
+
+/** What `placeMacro` did: the placement, the access it drew to each pin, and the schematic block it stands for. */
+export interface MacroPlacement extends MacroHookup {
+  id: string;
+  /** The schematic's block of the macro whose nets the pins took (none when no block matched). */
+  block?: string;
+}
+
+/**
+ * Places a saved hardened macro (`macroLayoutCell`, its stand-in library cell) and draws its access
+ * (`hookUpMacro`). Its pins take the nets of the schematic's block of it, matched by port name
+ * (`macroBlockNets`: the first block of the macro not placed yet, or the one `opts.id` names),
+ * unless `opts.nets` gives them; the placement takes the block's name. Left without `at`, it goes
+ * beside everything the layout draws, its access stubs clear. Shared by the app (Insert → Cell,
+ * the Foundry tab), the CLI's `place` and MCP `patch_layout` `place_cell`.
+ */
+export function placeMacro(layout: LayoutCell, macro: LayoutCell, at: { x: number; y: number } | null, circuit: Pick<Circuit, "instances" | "rawSubckts"> | null, opts: PlaceOptions = {}): MacroPlacement {
+  if (!macro.foundry?.macro) throw new Error(`${macro.name} is not a hardened macro. Place it as a cell (Insert → Cell).`);
+  let nets = opts.nets;
+  let id = opts.id;
+  let block: string | undefined;
+  if (!nets && circuit) {
+    const placed = new Set((layout.refs ?? []).map((r) => r.id.toLowerCase()));
+    const blocks = circuit.instances.filter((i): i is Extract<typeof i, { block: string }> => "block" in i && i.block.toLowerCase() === macro.name.toLowerCase());
+    const inst = id ? blocks.find((i) => i.id === id) : (blocks.find((i) => !placed.has(i.id.toLowerCase())) ?? null);
+    const ports = inst ? rawSubcktPorts(circuit.rawSubckts ?? [], inst.block) : null;
+    if (inst && ports) {
+      nets = macroBlockNets(macro, ports, inst.nets).nets;
+      id ??= inst.id;
+      block = inst.id;
+    }
+  }
+  const where = at ?? placementBeside(layout, macro, MACRO_ACCESS_GAP);
+  const r = placeSubcell(layout, macro, where, { ...opts, ...(id ? { id } : {}), ...(nets ? { nets } : {}) });
+  const h = hookUpMacro(r.layout, r.id);
+  return { ...h, id: r.id, ...(block ? { block } : {}) };
+}
+
+/** How far `placeMacro` keeps a macro from the drawing it is put beside: room for its access stubs (nm). */
+const MACRO_ACCESS_GAP = 5000;
 
 /**
  * Where `placeSubcell` should put `child` (unturned) to land to the right of everything the
@@ -233,13 +275,20 @@ export function arrayRef(layout: LayoutCell, id: string, rows: number, cols: num
       const { device: _device, ...copy } = src;
       copies.push({ ...copy, id: name, x: src.x + c * px, y: src.y + r * py, ...(nets ? { nets } : {}) });
     }
-  return { layout: withRefs(layout, [...layout.refs!.map((q) => (q === src ? first : q)), ...copies]), added: copies.map((q) => q.id) };
+  let out = withRefs(layout, [...layout.refs!.map((q) => (q === src ? first : q)), ...copies]);
+  // A hooked-up macro's copies get their own access wiring (and the original's follows new nets).
+  if (hasHookups(layout, id)) {
+    if (first !== src) out = rehookPlacement(layout, out, id);
+    const layer = (layout.terminals ?? []).find((t) => t.device === id)?.layer;
+    for (const q of copies) out = hookUpMacro(out, q.id, layer ? { layer } : {}).layout;
+  }
+  return { layout: out, added: copies.map((q) => q.id) };
 }
 
 /** Removes a placement (and its library cell when nothing else places it). */
 export function removeRef(layout: LayoutCell, id: string): LayoutCell {
   findRef(layout, id);
-  return withRefs(layout, layout.refs!.filter((r) => r.id !== id));
+  return rehookPlacement(layout, withRefs(layout, layout.refs!.filter((r) => r.id !== id)), id);
 }
 
 /** Renames a placement and changes which parent nets its cell's nets join. */
@@ -250,7 +299,7 @@ export function editRef(layout: LayoutCell, id: string, patch: { id?: string; ne
     if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(name)) throw new Error(`"${name}" cannot name a placed cell: start with a letter and use letters, digits and _.`);
     if ((layout.refs ?? []).some((q) => q !== r && q.id.toLowerCase() === name.toLowerCase()) || layout.devices.some((d) => d.id.toLowerCase() === name.toLowerCase())) throw new Error(`${layout.name} already has an instance called ${name}. Choose another name.`);
   }
-  return withRefs(layout, layout.refs!.map((q) => (q === r ? { ...q, id: name, ...(patch.nets ? { nets: patch.nets } : {}) } : q)));
+  return rehookPlacement(layout, withRefs(layout, layout.refs!.map((q) => (q === r ? { ...q, id: name, ...(patch.nets ? { nets: patch.nets } : {}) } : q))), r.id, name);
 }
 
 /**
@@ -261,7 +310,9 @@ export function updateSubcell(layout: LayoutCell, child: LayoutCell): LayoutCell
   if (!layout.library?.[child.name]) return layout;
   if (layout.library[child.name] === child) return layout;
   if (layoutLibrary(child).some((c) => c.name === layout.name)) throw new Error(`${child.name} now contains ${layout.name}, which would put ${layout.name} inside itself. Remove that placement from ${child.name}.`);
-  return withRefs(layout, layout.refs!, { ...layout.library, [child.name]: child });
+  const next = withRefs(layout, layout.refs!, { ...layout.library, [child.name]: child });
+  // A newer macro may have its pins elsewhere: its placements' access is drawn again.
+  return layout.refs!.filter((r) => r.cell === child.name).reduce((cur, r) => rehookPlacement(layout, cur, r.id), next);
 }
 
 /** The placement under a point (the last placed on top), or null. */

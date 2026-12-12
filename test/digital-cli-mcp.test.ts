@@ -8,7 +8,7 @@ import { after, test } from "node:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
-import { buildYosysSynthScript, defaultSdc, firstVerilogModule, parseYosysStat } from "../core/yosys-wasm.ts";
+import { asyncResetPorts, buildYosysSynthScript, defaultSdc, firstVerilogModule, parseYosysStat } from "../core/yosys-wasm.ts";
 import { runYosysScript, YOSYS_MISSING } from "../core/yosys-wasm-node.ts";
 import { hardenRtl, stdCellsMissing, type StdCellAssets } from "../core/digital-harden-node.ts";
 import { readMacroDir, writeMacroDir } from "../core/digital-macro-node.ts";
@@ -119,6 +119,17 @@ test("parseYosysStat reads the older and the newer stat report, the last module"
   assert.equal(parseYosysStat("no report here"), null);
   assert.equal(firstVerilogModule("// module fake\nmodule top(input a); endmodule\nmodule other; endmodule"), "top");
   assert.match(defaultSdc("clk", 50), /create_clock -name clk -period 20 \[get_ports clk\]/);
+  // an asynchronous reset's release is left untimed
+  const rtl = `module m (input clk, input rst_n, input [3:0] d, input en, output reg q);
+  // always @(posedge clk or negedge en) is a comment
+  reg r;
+  always @(posedge clk or negedge rst_n) if (!rst_n) q <= 0; else q <= d[0];
+  always @(posedge clk) r <= en;
+  always @(posedge clk or posedge r) q <= 1;
+endmodule`;
+  assert.deepEqual(asyncResetPorts(rtl, "clk"), ["rst_n"], "inputs only: not the internal r, not a synchronous en");
+  assert.match(defaultSdc("clk", 50, ["rst_n"]), /set_false_path -from \[get_ports rst_n\]\n$/);
+  assert.doesNotMatch(defaultSdc("clk", 50), /set_false_path/);
 });
 
 // ---------- the runner ----------
@@ -336,6 +347,17 @@ test("emitStructuralVerilog writes vector ports back as vectors, connected by bi
   assert.match(v, /^ {2}output \[3:0\] s;$/m);
   assert.match(v, /\.A\(a\[0\]\)/);
   assert.doesNotMatch(v, /\\a\[0\] /, "no bit-blasted escaped port names");
+  // An internal register vector (a SAR's mask) comes back as a vector wire too: written as
+  // scalars, Yosys's equivalence proof could not pair it with the reference's bits.
+  const n = parseYosysJsonNetlist(adderJson(), setup().lib);
+  const ports = new Set(n.ports.map((p) => p.name));
+  const inner = [...new Set(n.instances.flatMap((i) => Object.values(i.pins)))].filter((x) => !ports.has(x) && !/\[/.test(x)).slice(0, 2);
+  assert.equal(inner.length, 2);
+  const renamed = { ...n, instances: n.instances.map((i) => ({ ...i, pins: Object.fromEntries(Object.entries(i.pins).map(([k, x]) => [k, x === inner[0] ? "mask[0]" : x === inner[1] ? "mask[1]" : x])) })) };
+  const w = emitStructuralVerilog(renamed);
+  assert.match(w, /^ {2}wire \[1:0\] mask;$/m);
+  assert.match(w, /\(mask\[0\]\)/);
+  assert.doesNotMatch(w, /\\mask/, "no escaped scalar for a bit of the vector");
 });
 
 test("CLI harden --isolate-ground --ground --xspice --sdf --out --save: the deep N-well macro, its XSPICE model and SDF", { skip: process.platform === "win32" }, async (t) => {
@@ -364,6 +386,20 @@ test("CLI harden --isolate-ground --ground --xspice --sdf --out --save: the deep
   assert.ok(back?.hashOk, "macros/adder/ reads back with its hash");
   assert.equal(back?.manifest.isolatedGround?.dnwellTieNet, "VPWR");
   assert.equal(back?.files.xspice !== undefined, true, "the XSPICE model is saved beside the macro");
+  // ... and is the view of the cell of that name, so a block of it simulates through it.
+  assert.equal(j.modelView, "adder/xspice");
+  const listed = await runCli(["view", proj, "--cell", "adder", "--json"]);
+  assert.equal(listed.code, 0, listed.stderr);
+  const lv = JSON.parse(listed.stdout);
+  assert.deepEqual(lv.views.map((v: { id: string; subckt: string; default: boolean }) => [v.id, v.subckt, v.default]), [["xspice", "adder", true]]);
+  assert.equal(lv.schematic, false);
+  // cli view --macro gives another cell the same model.
+  const again = await runCli(["view", proj, "--cell", "adder_model", "--macro", "adder"]);
+  assert.equal(again.code, 0, again.stderr);
+  assert.match(again.stdout, /added view xspice \(spice, \.subckt adder, \d+ ports\) on adder_model/);
+  const none = await runCli(["view", proj, "--cell", "x", "--macro", "nosuch"]);
+  assert.equal(none.code, 2);
+  assert.match(none.stderr, /no macro nosuch .*Harden it with save/);
 
   // without --sdf, --out writes no SDF; the text report names the isolation step
   const out2 = join(root, "out2");
@@ -422,6 +458,35 @@ test("MCP harden_digital_block: isolateGround, xspice, sdf and outDir, with thei
     assert.ok(w.startsWith(proj), "inside the project");
   }
   assert.ok(readMacroDir(proj, "adder")?.hashOk);
+  assert.equal(o.modelView, "adder/xspice");
+  assert.equal(server.store.read().cells.find((c) => c.name === "adder")?.views?.[0]?.id, "xspice");
+  // patch_schematic set_view macro: the same model on another cell, and a block of it netlists it.
+  const pv = await callTool(server, "patch_schematic", { cell: "adder_model", ops: [{ op: "set_view", macro: "adder" }] });
+  const pvo = pv.structuredContent ?? JSON.parse(pv.content[0].text!);
+  assert.equal(pvo.ok, true, JSON.stringify(pvo));
+  assert.match(pvo.applied[0], /added view xspice \(spice, \.subckt adder/);
+  const missing = await callTool(server, "patch_schematic", { cell: "other", ops: [{ op: "set_view", macro: "true" }] });
+  assert.equal(missing.isError, true);
+  assert.match(missing.content[0].text!, /no macro other/);
+
+  // signoff_macro: the saved macro's decks (not installed here: each says so with what to do, and
+  // nothing is recorded); a macro the project lacks, and signoff without save, are refused.
+  const so = await callTool(server, "signoff_macro", { cell: "adder", checks: "drc-magic,lvs-netgen" });
+  const soo = so.structuredContent ?? JSON.parse(so.content[0].text!);
+  assert.deepEqual(soo.reports.map((r: { check: string; status: string }) => [r.check, r.status]), [["drc-magic", "missing"], ["lvs-netgen", "missing"]]);
+  assert.deepEqual([soo.clean, soo.recorded], [false, null]);
+  assert.match(soo.reports[0].fix, /npm run setup|LATCHWORKS_MAGIC/);
+  for (const [args, why] of [
+    [{ cell: "nosuch" }, /no macro nosuch/],
+    [{ cell: "adder", checks: "drc-nope" }, /has no "drc-nope" check/],
+  ] as [Record<string, unknown>, RegExp][]) {
+    const bad = await callTool(server, "signoff_macro", args);
+    assert.equal(bad.isError, true);
+    assert.match(bad.content[0].text!, why);
+  }
+  const noSave = await callTool(server, "harden_digital_block", { verilog, signoff: true });
+  assert.equal(noSave.isError, true);
+  assert.match(noSave.content[0].text!, /add save=true/);
 
   const noOut = await callTool(server, "harden_digital_block", { verilog, sdf: true });
   assert.equal(noOut.isError, true);

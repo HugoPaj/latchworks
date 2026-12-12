@@ -20,6 +20,7 @@ import {
   type PnrDesign,
 } from "../core/digital-pnr.ts";
 import {
+  fixedRoutePieces,
   globalRouteCorridors,
   routeAntennaViolations,
   routeDesign,
@@ -524,6 +525,21 @@ test("hardenDigitalBlock: m1aMode stops before routing, and a failed step says w
   assert.equal(late.ok, false);
   assert.equal(late.error!.step, "eco");
   assert.match(late.error!.fix, /enableEco/);
+});
+
+test("fixed wiring splits into the pieces that touch: two clock edges leaving a driver on different layers are two terminals", () => {
+  const h = (x1: number, x2: number, y: number, layer: "MET2" | "MET3") => ({ net: "clk", layer, x1, y1: y, x2, y2: y, width: 140 });
+  const v = (x: number, y1: number, y2: number, layer: "MET2" | "MET3") => ({ net: "clk", layer, x1: x, y1, x2: x, y2, width: 140 });
+  // both edges leave the driver at (1000, -3000): A on MET3 up to a via at its corner, B on MET2 with no via under the start
+  const segs = [v(1000, -3000, 5000, "MET3"), h(1000, 9000, 5000, "MET2"), h(1000, 6000, -3000, "MET2"), h(0, 400, 9000, "MET2"), h(300, 900, 9000, "MET2")];
+  const corner = { lower: "MET2" as const, upper: "MET3" as const, x: 1000, y: 5000 };
+  const p = fixedRoutePieces(segs, [corner]);
+  assert.equal(p[0], p[1], "the via at the corner joins edge A");
+  assert.notEqual(p[2], p[0], "edge B shares the start point on another layer, without a via");
+  assert.equal(p[3], p[4], "overlapping MET2 on one layer is one piece");
+  assert.equal(new Set(p).size, 3);
+  // a via under edge B's start joins it too
+  assert.equal(new Set(fixedRoutePieces(segs.slice(0, 3), [corner, { lower: "MET2", upper: "MET3", x: 1000, y: -3000 }])).size, 1);
 });
 
 // ---------- purity ----------
