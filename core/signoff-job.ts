@@ -154,7 +154,7 @@ export function markerExemptAreas(pdk: Pdk, layout: LayoutCell, check: string): 
 
 /** The port texts of the layout's inductors (`layout.devices.<id>.spiral.ports`), which name the nets they lie on in a KLayout LVS run. */
 export function devicePortTexts(pdk: Pdk, layout: LayoutCell): string[] {
-  const devices = [layout, ...layoutLibrary(layout)].flatMap((c) => c.devices);
+  const devices = [layout, ...Object.values(layout.library ?? {})].flatMap((c) => c.devices);
   return [...new Set(devices.flatMap((d) => Object.values(pdk.layout?.devices?.[d.device]?.spiral?.ports ?? {})))].sort();
 }
 
@@ -681,7 +681,7 @@ export function hierarchicalLvsStructures(pdk: Pdk, layout: LayoutCell, opt?: bo
 export function deviceLvsVariables(pdk: Pdk, layout: LayoutCell): Record<string, string> {
   const out: Record<string, string> = {};
   const by: Record<string, string> = {};
-  const devices = [layout, ...layoutLibrary(layout)].flatMap((c) => c.devices);
+  const devices = [layout, ...Object.values(layout.library ?? {})].flatMap((c) => c.devices);
   for (const d of devices) {
     for (const [k, v] of Object.entries(pdk.layout?.devices?.[d.device]?.lvsVariables ?? {})) {
       if (out[k] !== undefined && out[k] !== v) {

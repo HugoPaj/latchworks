@@ -548,12 +548,6 @@ export interface DrcRules {
   deviceWell?: Record<string, number>;
   /** PDK device id -> spacing from its N-well to any other N-well, for devices that need more than the rule (nm). */
   deviceWellSpacing?: Record<string, number>;
-  /**
-   * PDK device id -> the mask layers the exporter draws around it (a thick-oxide or native
-   * marker): how far each grows past the device and its own spacing (nm). A neighbour without
-   * the layer must stay outside it.
-   */
-  deviceMarkers?: Record<string, { layer: string; grow: number; spacing: number }[]>;
   /** Latch-up: the farthest transistor diffusion may be from a tie (see PdkTapDistanceRule). */
   tapDistance?: TapDistanceRule[];
   /** Spacing between two layers (see PdkLayerSpacingRule). */
@@ -693,11 +687,6 @@ export function deriveRules(pdk: Pdk): DrcRules {
         : {}),
       deviceWell: Object.fromEntries(Object.entries(pl.devices ?? {}).filter(([, d]) => d.well !== undefined).map(([id, d]) => [id, d.well!])),
       deviceWellSpacing: Object.fromEntries(Object.entries(pl.devices ?? {}).filter(([, d]) => d.wellSpacing !== undefined).map(([id, d]) => [id, d.wellSpacing!])),
-      deviceMarkers: Object.fromEntries(
-        Object.entries(pl.devices ?? {})
-          .map(([id, d]) => [id, (d.layers ?? []).filter((l) => l.grow > 0).map((l) => ({ layer: l.name, grow: l.grow, spacing: l.merge ?? 0 }))] as const)
-          .filter(([, ls]) => ls.length),
-      ),
       ...(pl.rules.tapDistance?.length ? { tapDistance: pl.rules.tapDistance.map((r) => ({ tie: r.tie, value: r.value, ...(r.devices ? { devices: [...r.devices] } : {}), note: r.note })) } : {}),
       ...(pl.rules.layerSpacing?.length
         ? {

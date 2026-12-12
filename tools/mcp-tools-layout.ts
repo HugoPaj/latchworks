@@ -3,7 +3,6 @@
 // the pad ring.
 
 import { harnessCore, harnessesOf, harnessNote, placeInHarness, suggestHarnessConnections } from "../core/harness.ts";
-import { harnessSubmissionProblems } from "../core/harness-submission.ts";
 import { addRouteSegment, addSupplyPins, flattenLayout, layerLabel, type LayoutCell, checkLayoutConstraints, computeRatsnest, deleteNetRoutes, flipLayoutInstance, generateLayoutFromCell, moveLayoutInstance, rotateLayoutInstance, runDrc, runLvs, supplyNets, type Floorplan, type GenerateOptions, type LayerName, type PinEdge } from "../core/layout.ts";
 import { emCheck, opDeviceCurrents } from "../core/em-check.ts";
 import type { Circuit } from "../core/netlist.ts";
@@ -14,19 +13,16 @@ import { buildSignoffJob, readSignoffRun, signoffChecks, signoffCoverageNote, si
 import { densityReport, dieAround, type DensityReport } from "../core/density.ts";
 import { addFill, removeFill } from "../core/fill.ts";
 import { chipCore, chipFinishing, generatePadRing, PAD_SIDES, removePadRing, suggestPads, type PadRequest, type PadSide } from "../core/pad-ring.ts";
-import { backAnnotate, backAnnotatePorts, comparePrePost, extractParasiticSubckt, rankParasiticNets, specDirections, specLimits } from "../core/pex.ts";
+import { backAnnotate, comparePrePost, extractParasiticSubckt, rankParasiticNets, specDirections } from "../core/pex.ts";
 import type { PlotData } from "../app/src/bridge.ts";
 import { baseSubcktName, toCircuit } from "../core/model/circuit.ts";
 import { planRuns } from "../app/src/model/run.ts";
 import { cellPorts } from "../core/model/symbols.ts";
-import { joinProbeNets } from "../core/chip-parts.ts";
 import type { Cell, Project } from "../core/model/types.ts";
 import { runPlannedHeadless } from "./cli.ts";
 import { type ToolDef, defTool, ToolError, sig, num, optNum, target, cellArg, runtimeOf, replaceCell, presence, simulateCell, measureByName, macroCellsOf, withMacroFiles } from "./mcp-core.ts";
 
 export function layoutPorts(circuit: Circuit, cell: Cell): string[] {
-  // A loop probe is a wire on the chip: its two nets are one, under the name the layout keeps.
-  circuit = joinProbeNets(circuit);
   const names = new Set<string>();
   for (const p of cellPorts(cell)) names.add(p.name);
   for (const g of circuit.globals ?? []) names.add(g);
@@ -125,16 +121,6 @@ function findingPlace(layout: LayoutCell, rule: string, box: { x1: number; y1: n
   return pick ? { layer: layerLabel(pick.layer, pdk), net: pick.net! } : {};
 }
 
-/**
- * The nets an extraction brings out: the layout's pins and every net back-annotation needs (the
- * far side of a loop probe a stability analysis breaks the loop at, so its loop gain runs after layout).
- */
-export function pexPortsOf(circuit: Circuit, layout: Pick<LayoutCell, "ports">): string[] {
-  const out = layout.ports.filter((p) => p !== "0");
-  for (const n of backAnnotatePorts(circuit)) if (!out.some((p) => p.toLowerCase() === n.toLowerCase())) out.push(n);
-  return out;
-}
-
 export const layoutTools: ToolDef[] = [
   defTool("generate_and_verify_layout", async (server, a, signal) => {
     const t = target(server, a);
@@ -169,7 +155,7 @@ export const layoutTools: ToolDef[] = [
       },
     };
     if (a.pex ?? true) {
-      const pexPorts = pexPortsOf(circuit, layout);
+      const pexPorts = layout.ports.filter((p) => p !== "0");
       if (a.pexMode !== undefined && a.pexMode !== "lumped" && a.pexMode !== "distributed") throw new ToolError('pexMode must be "lumped" or "distributed".');
       const pex = extractParasiticSubckt(circuit, layout, { pdk: t.pdk }, { ports: pexPorts, ...(a.pexMode ? { mode: a.pexMode } : {}), ...(a.includeLde !== undefined ? { includeLde: !!a.includeLde } : {}) });
       out.pex = { subckt: pex.name, mode: pex.mode ?? "lumped", totalCap_F: sig(pex.stats.totalC), totalRes_ohm: sig(pex.stats.totalR), couplingCap_F: sig(pex.stats.totalCouplingC), nets: pex.nets.sort((x, y) => y.c - x.c).slice(0, 8).map((n) => ({ net: n.net, r_ohm: sig(n.r, 3), c_F: sig(n.c, 3) })), coupling: pex.coupling.length, ...(pex.network ? { network: pex.network.slice(0, 8) } : {}), ...(pex.lde?.length ? { lde: pex.lde.slice(0, 8).map((d) => ({ device: d.schematic ?? d.device, sa: sig(d.sa, 3), sb: sig(d.sb, 3), sd: sig(d.sd, 3), ...(d.wellEdge !== undefined ? { wellEdgeUm: sig(d.wellEdge, 3) } : {}) })) } : {}) };
@@ -185,19 +171,10 @@ export const layoutTools: ToolDef[] = [
             const r = await runPlannedHeadless(planned, t.pdk, engine);
             postPlots.push(...r.plots.map((p) => (planned.run ? { ...p, run: planned.run } : p)));
           }
-          const postR = measureByName(cell, t.env, postPlots);
-          const postM = postR.values;
+          const postM = measureByName(cell, t.env, postPlots).values;
           const clean = (m: Record<string, number | null>) => Object.fromEntries(Object.entries(m).filter(([, v]) => v !== null)) as Record<string, number>;
-          const cmp = comparePrePost(clean(preM), clean(postM), { higherIsBetter: specDirections(cell.specs?.measurements), limits: specLimits(cell.specs?.measurements) });
-          // A measurement that only one side could read (an analysis the extracted circuit did not run).
-          const lost = Object.keys(clean(preM)).filter((k) => !(k in clean(postM)));
-          out.prePost = {
-            summary: cmp.summary,
-            worst: cmp.worst,
-            ...(!lvs.clean ? { warning: "LVS is not clean: these post-layout numbers are of a circuit that differs from the schematic. Fix LVS first." } : {}),
-            rows: cmp.rows.map((r) => ({ name: r.name, pre: sig(r.pre), post: sig(r.post), pct: sig(r.pct, 3), worse: r.worse, ...(r.passPost !== undefined ? { passPost: r.passPost } : {}) })),
-            ...(lost.length ? { notMeasuredAfterLayout: lost.map((k) => ({ name: k, why: postR.why[k] ?? "The post-layout run gave no value." })) } : {}),
-          };
+          const cmp = comparePrePost(clean(preM), clean(postM), { higherIsBetter: specDirections(cell.specs?.measurements) });
+          out.prePost = { summary: cmp.summary, worst: cmp.worst, rows: cmp.rows.map((r) => ({ name: r.name, pre: sig(r.pre), post: sig(r.post), pct: sig(r.pct, 3), worse: r.worse })) };
         } catch (e) {
           out.prePost = { error: (e as Error).message };
         }
@@ -212,13 +189,7 @@ export const layoutTools: ToolDef[] = [
       withMacroFiles(server, layout, t.pdk);
       // Density is the whole chip's (check_density with decks=true runs it on a die, after add_fill).
       out.signoff = signoffChecks(t.pdk).filter((c) => c.kind !== "density").map((c) => {
-        let job;
-        try {
-          job = buildSignoffJob(c.check, { pdk: t.pdk, layout, circuit });
-        } catch (e) {
-          // A deck that cannot take this layout (two options of one process step) fails alone; the rest still run.
-          return { check: c.check, status: "failed" as const, clean: false, summary: `${c.title}: not run. ${(e as Error).message}`, findings: [] };
-        }
+        const job = buildSignoffJob(c.check, { pdk: t.pdk, layout, circuit });
         const r = readSignoffRun(job, runSignoffJob(job, { techDir: dir }));
         return { check: c.check, status: r.status, clean: r.clean, summary: r.summary, ...(r.fix ? { fix: r.fix } : {}), ...(r.note ? { note: r.note } : {}), findings: r.findings.slice(0, 12).map((v) => ({ rule: v.rule, message: v.message, ...(v.bbox ? { atUm: [v.bbox.x1 / 1000, v.bbox.y1 / 1000, v.bbox.x2 / 1000, v.bbox.y2 / 1000], ...findingPlace(layout, v.rule, v.bbox, t.pdk) } : {}), ...(v.foundryCell ? { insideFoundryCell: v.foundryCell } : {}), fix: v.fix })), ...(r.findings.length > 12 ? { more: r.findings.length - 12 } : {}) };
       });
@@ -263,7 +234,7 @@ export const layoutTools: ToolDef[] = [
     const rt = runtimeOf(server, t.key(cell.name));
     const layout = rt.layout ?? cell.layout ?? generateLayoutFromCell(circuit, { pdk: t.pdk }, generateOptionsFromArgs(circuit, cell, a));
     rt.layout = layout;
-    const pex = extractParasiticSubckt(circuit, layout, { pdk: t.pdk }, { ports: pexPortsOf(circuit, layout) });
+    const pex = extractParasiticSubckt(circuit, layout, { pdk: t.pdk }, { ports: layout.ports.filter((p) => p !== "0") });
     const engine = cell.sim.engine ?? "ngspice";
     const res = await rankParasiticNets({
       circuit,
@@ -505,8 +476,6 @@ export const layoutTools: ToolDef[] = [
       deck = { check: r.check, status: r.status, clean: r.clean, summary: r.summary, ...(r.fix ? { fix: r.fix } : {}), ...(r.note ? { note: r.note } : {}), findings: r.findings.slice(0, 20).map((f) => `${f.rule}: ${f.message}. ${f.fix}`) };
     }
     const hp = placed.layout.harness!;
-    // What the shuttle's own precheck would reject, said now rather than at export.
-    const shuttle = harnessSubmissionProblems(placed.layout, t.pdk).map((p) => p.message);
-    return { json: { cell: cell.name, layout: placed.layout.name, harness: id, label: hp.label, dieUm: [(hp.die.x2 - hp.die.x1) / 1000, (hp.die.y2 - hp.die.y1) / 1000], pins: hp.connections, power: hp.power, notes: placed.notes, drc: { violations: drc.length, first: drc.slice(0, 5).map((v) => `${v.message} ${v.fix}`) }, lvs: { clean: lvs.clean, summary: lvs.summary }, shuttlePrecheck: shuttle.length ? { pass: false, problems: shuttle } : { pass: true }, ...(deck ? { deck } : {}), saved: !!a.save, note: a.save ? "Stored as the cell's layout." : "The result is this server's session layout; pass save=true to store it in the project." } };
+    return { json: { cell: cell.name, layout: placed.layout.name, harness: id, label: hp.label, dieUm: [(hp.die.x2 - hp.die.x1) / 1000, (hp.die.y2 - hp.die.y1) / 1000], pins: hp.connections, power: hp.power, notes: placed.notes, drc: { violations: drc.length, first: drc.slice(0, 5).map((v) => `${v.message} ${v.fix}`) }, lvs: { clean: lvs.clean, summary: lvs.summary }, ...(deck ? { deck } : {}), saved: !!a.save, note: a.save ? "Stored as the cell's layout." : "The result is this server's session layout; pass save=true to store it in the project." } };
   }),
 ];

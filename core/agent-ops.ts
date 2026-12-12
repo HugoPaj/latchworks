@@ -15,7 +15,7 @@
 import { isMos, type Pdk, type PdkDevice } from "./pdk.ts";
 import { withEvaluatedLiterals } from "./model/expr-literals.ts";
 import { parseTouchstone, portsFromFileName } from "./touchstone.ts";
-import { fitsLvsOptions, offParamStep, paramChoices, paramValueProblem, sizePairProblem } from "./device-offer.ts";
+import { offParamStep, paramChoices, paramValueProblem, sizePairProblem } from "./device-offer.ts";
 import { findCell } from "./agent-experiments.ts";
 import { defaultPassiveDevice, PassiveSizeError, passiveText, sizePassive, type PassiveSizeOptions, type PassiveSizing } from "./passive-size.ts";
 import { runChecks, type Issue } from "./model/checks.ts";
@@ -112,7 +112,7 @@ export type PatchOp =
       y?: number;
     }
   | { op: "remove_part"; name: string }
-  | { op: "set_params"; name: string; params?: Record<string, number | string | Record<string, unknown>>; /** A package resistor's or capacitor's value: resized to it in place. */ value?: number | string }
+  | { op: "set_params"; name: string; params: Record<string, number | string | Record<string, unknown>> }
   | { op: "set_vars"; vars: Record<string, string | number>; scope?: "cell" | "project" }
   | { op: "connect"; net: string; pins: string[] }
   | { op: "rename_net"; from: string; to: string }
@@ -745,32 +745,7 @@ function refuseUnoffered(pdk: Pdk, deviceId: string, partName: string, name: str
   throw new Error(`${partName}.${name}: ${paramValueProblem(pdk, deviceId, name, value) ?? `choose one of ${choices.join(", ")}.`}`);
 }
 
-/**
- * set_params with a value on a package resistor or capacitor: the device resized to it in place
- * (its w and m kept as constraints unless given), the size reported as add_device's is.
- */
-function resizePassive(d: Draft, part: Part, params: Record<string, unknown>): string {
-  const pdk = d.env.pdk;
-  const dev = pdk.devices.find((x) => x.id === part.device);
-  if (!dev || (dev.kind !== "resistor" && dev.kind !== "capacitor")) throw new PatchError(`${part.name}: only resistors and capacitors take a value. Give its parameters instead.`);
-  const value = parseQuantity(params.value);
-  if (value === null) throw new PatchError(`"${String(params.value)}" is not a value: write it as a number with an SI suffix, for example "2k" or "1.5p".`);
-  if (params.l !== undefined) throw new PatchError(`${part.name}: give value or l, not both.`);
-  const num = (k: string) => (params[k] === undefined ? undefined : (parseQuantity(params[k]) ?? undefined));
-  const w = num("w") ?? part.params?.w;
-  const m = num("m") ?? part.params?.m;
-  const s = sizeOrRefuse(pdk, dev, value, { ...(w !== undefined ? { w } : {}), ...(m !== undefined ? { m } : {}) }, part.name);
-  if (s.segments > 1) throw new PatchError(`${part.name}: ${passiveText(s.kind, value)} needs ${s.segments} ${dev.label}s in series. Remove it and add_device with value.`);
-  for (const k of Object.keys(params)) if (k !== "value" && k !== "w" && k !== "m") d.warnings.push(`${part.name}: ignored "${k}" (sized to the value; only w and m are taken as constraints).`);
-  const params2 = { ...(part.params ?? {}), ...s.params };
-  const paramExprs = part.paramExprs ? Object.fromEntries(Object.entries(part.paramExprs).filter(([k]) => !(k in s.params))) : undefined;
-  d.cell = { ...d.cell, parts: d.cell.parts.map((p) => (p.id === part.id ? { ...p, params: params2, paramExprs: paramExprs && Object.keys(paramExprs).length ? paramExprs : undefined } : p)) };
-  d.sized.push({ parts: [part.name], device: dev.id, target: s.target, achieved: s.achieved, errorPct: s.errorPct, params: s.params, segments: 1, model: s.model, notes: s.notes });
-  for (const n of s.notes) d.warnings.push(`${part.name}: ${n}`);
-  return `resized ${part.name} (${dev.id}) ${sizeText({ ...s, segments: 1 })}`;
-}
-
-function setParams(d: Draft, name: string, params: Record<string, unknown>): string | undefined {
+function setParams(d: Draft, name: string, params: Record<string, unknown>) {
   const part = findPart(d.cell, name);
   const patch: Partial<Part> = {};
   const pdk = d.env.pdk;
@@ -779,9 +754,6 @@ function setParams(d: Draft, name: string, params: Record<string, unknown>): str
     if (part.kind === "device" || part.kind === "block") d.warnings.push(`${part.name}: only parts with no layout (ideal R, C, L, sources, op-amps) can be off-chip; ${part.name} is laid out.`);
     else patch.offChip = params.offChip === true || params.offChip === "true" ? true : undefined;
     params = Object.fromEntries(Object.entries(params).filter(([k]) => k !== "offChip"));
-  }
-  if (part.kind === "device" && params.value !== undefined && params.value !== null && params.value !== "") {
-    return resizePassive(d, part, params);
   }
   if (part.kind === "device") {
     const dev = pdk.devices.find((x) => x.id === part.device);
@@ -926,16 +898,10 @@ function connectOp(d: Draft, net: string, pins: string[]) {
 const PASSIVE_WORDS: Record<string, "resistor" | "capacitor"> = { resistor: "resistor", res: "resistor", r: "resistor", capacitor: "capacitor", cap: "capacitor", c: "capacitor" };
 
 /** The device to size to a value: the one named, or for a kind word ("resistor", "cap") the package's choice for that value. */
-function passiveDeviceFor(d: Draft, ref: string | undefined, kind: "resistor" | "capacitor" | undefined, value: number): PdkDevice {
-  const pdk = d.env.pdk;
+function passiveDeviceFor(pdk: Pdk, ref: string | undefined, kind: "resistor" | "capacitor" | undefined, value: number): PdkDevice {
   const word = ref ? PASSIVE_WORDS[ref.trim().toLowerCase()] : kind;
   if (word && (!ref || !pdk.devices.some((x) => x.id === ref.trim()))) {
-    // The process options (a poly resistor's sheet, a MIM capacitor's) the project already uses: the
-    // KLayout LVS deck compares one of each per run, so a new part keeps to them when it can.
-    const taken: Record<string, string> = {};
-    const cells = [d.cell, ...d.createdCells, ...d.env.project.cells.filter((c) => c.id !== d.cell.id)];
-    for (const c of cells) for (const p of c.parts) if (p.kind === "device") for (const [k, v] of Object.entries(pdk.layout?.devices?.[p.device]?.lvsVariables ?? {})) taken[k] ??= v;
-    const dev = defaultPassiveDevice(pdk, word, value, { fits: (id) => fitsLvsOptions(pdk, id, taken) });
+    const dev = defaultPassiveDevice(pdk, word, value);
     if (!dev) throw new PatchError(`${pdk.manifest.name} has no ${word} with a measured ${word === "resistor" ? "sheet resistance" : "capacitance"} to size to a value. Name one with device and give w and l (get_pdk_devices kind ${word}).`);
     return dev;
   }
@@ -1044,7 +1010,7 @@ function realizePart(d: Draft, op: Extract<PatchOp, { op: "realize" }>) {
   if (value === undefined || value === null) throw new PatchError(`${old.name} has no value${old.valueExpr ? ` (it is the expression "${old.valueExpr}")` : ""}: give value, for example ${kind === "resistor" ? '"2k"' : '"1.5p"'}.`);
   if (old.valueExpr && given === null) d.warnings.push(`${old.name}: its value is the expression "${old.valueExpr}"; the device is sized to its present value ${passiveText(kind, value)} and will not follow the expression.`);
   const pdk = d.env.pdk;
-  const dev = passiveDeviceFor(d, op.device, kind, value);
+  const dev = passiveDeviceFor(pdk, op.device, kind, value);
   if (dev.kind !== kind) throw new PatchError(`${dev.label} is a ${dev.kind}, and ${old.name} is a ${kind}. Name a ${kind} (get_pdk_devices kind ${kind}).`);
   const sizing = sizeOrRefuse(pdk, dev, value, op.sizing, old.name);
   // The nets of the old part's two pins: named ones keep their names, unnamed ones get one.
@@ -1100,7 +1066,7 @@ function applyOp(d: Draft, op: PatchOp) {
       if (valueRaw !== undefined && valueRaw !== null && valueRaw !== "") {
         const value = parseQuantity(valueRaw);
         if (value === null) throw new PatchError(`"${String(valueRaw)}" is not a value: write it as a number with an SI suffix, for example "2k" or "1.5p".`);
-        const dev = passiveDeviceFor(d, op.device, undefined, value);
+        const dev = passiveDeviceFor(d.env.pdk, op.device, undefined, value);
         if (dev.kind !== "resistor" && dev.kind !== "capacitor") throw new PatchError(`${dev.label} is a ${dev.kind}: only resistors and capacitors take a value. Give its parameters instead.`);
         const params = Object.fromEntries(Object.entries(op.params ?? {}).filter(([k]) => k !== "value"));
         if (params.l !== undefined) throw new PatchError(`${op.name ?? dev.label}: give value or l, not both (the length is what sizing solves for; set w, m or sizing.maxL instead).`);
@@ -1164,16 +1130,10 @@ function applyOp(d: Draft, op: PatchOp) {
       removePart(d, op.name);
       d.applied.push(`removed ${op.name}`);
       return;
-    case "set_params": {
-      // A value given beside params (as add_device takes it) is the value parameter.
-      const value = (op as { value?: unknown }).value;
-      const params = { ...((op.params ?? {}) as Record<string, unknown>), ...(value !== undefined ? { value } : {}) };
-      if (!op.name) throw new PatchError("set_params needs name: the part to change.");
-      if (!Object.keys(params).length) throw new PatchError(`set_params on ${op.name} has nothing to set. Give params, for example {"w": 2}.`);
-      const resized = setParams(d, op.name, params);
-      d.applied.push(resized ?? `set ${op.name}: ${Object.entries(params).map(([k, v]) => `${k}=${typeof v === "object" ? JSON.stringify(v) : v}`).join(", ")}`);
+    case "set_params":
+      setParams(d, op.name, op.params as Record<string, unknown>);
+      d.applied.push(`set ${op.name}: ${Object.entries(op.params).map(([k, v]) => `${k}=${typeof v === "object" ? JSON.stringify(v) : v}`).join(", ")}`);
       return;
-    }
     case "set_vars": {
       const vars = Object.fromEntries(Object.entries(op.vars).map(([k, v]) => [k.trim(), String(v)]));
       if (op.scope === "project") d.projectParams = { ...(d.projectParams ?? d.env.project.params ?? {}), ...vars };

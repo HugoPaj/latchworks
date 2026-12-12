@@ -119,16 +119,6 @@ export const kindOf = (id: string): KindDef | undefined => KINDS.find((k) => k.i
 const X_UNIT: Record<ResultKind, string> = { tran: "s", dc: "V", ac: "Hz", noise: "Hz", op: "", stb: "Hz", sp: "Hz", hb: "Hz" };
 
 /** Unit a measurement's value is in. */
-/**
- * The noise curve a noise measurement reads: input-referred for "inoise", "input" or the curve's
- * own name, else the output noise (the curve's name, "onoise", "output", the noise output net or
- * nothing at all).
- */
-export function noiseCurve(signal: string | undefined): string {
-  const s = (signal ?? "").trim().toLowerCase();
-  return s === "inoise_spectrum" || s === "inoise" || s === "input" ? "inoise_spectrum" : "onoise_spectrum";
-}
-
 export function unitOf(m: Measurement): string {
   const k = kindOf(m.kind);
   if (!k) return "";
@@ -172,7 +162,7 @@ export function describe(m: Measurement): string {
   if (!k) return `Unknown measurement · ${where}`;
   if (m.kind === "expr") return `${m.expr || "(empty expression)"} · ${where}`;
   if (m.kind === "delay") return `Delay ${sig(m.reference)}${arrow(m.refEdge)} → ${sig(m.signal)}${arrow(m.edge)} · ${where}`;
-  const of = k.signal === "source" ? src(m.signal) : k.signal === "noise" ? (noiseCurve(m.signal) === "inoise_spectrum" ? "input-referred" : "output") : sig(m.signal);
+  const of = k.signal === "source" ? src(m.signal) : k.signal === "noise" ? (m.signal === "inoise_spectrum" ? "input-referred" : "output") : sig(m.signal);
   let extra = "";
   if (k.at && m.kind !== "settle" && !(k.at.optional && m.at === undefined)) extra = ` ${m.kind === "cross" ? "through" : "at"} ${formatValue(m.at ?? 0, atUnit(m))}`;
   if (k.refSource) return `${k.label} of ${of} from ${src(m.reference)}${extra} · ${where}`.replace(/\s+/g, " ");
@@ -590,7 +580,7 @@ function measureOne(m: Measurement, ctx: EvalContext): Measured {
     return g === null ? none(`The result has no tone at ${formatValue(fOut, "Hz")}. Enter a mixing product that ran (e.g. |f2 − f1|).`) : { value: g, marks: [fOut] };
   }
 
-  const wantSignal = m.analysis === "stb" ? m.signal || "loop_gain" : k.signal === "noise" ? noiseCurve(m.signal) : m.signal;
+  const wantSignal = m.analysis === "stb" ? m.signal || "loop_gain" : m.signal;
   if (!wantSignal) return none("Choose a signal.");
   const name = k.signal === "noise" ? wantSignal : traceVariable(wantSignal);
   if (k.signal === "net" && isExpressionSignal(name)) {
@@ -855,7 +845,7 @@ export function supplyVolts(pdk: Pdk, key: string, level: SupplyLevel): number {
 }
 
 /** The PDK with every supply at the given end of its range. */
-export function atSupply(pdk: Pdk, level: SupplyLevel): Pdk {
+function atSupply(pdk: Pdk, level: SupplyLevel): Pdk {
   if (level === "nom") return pdk;
   const supplies = Object.fromEntries(Object.keys(pdk.supplies).map((k) => [k, { ...pdk.supplies[k], nominal: supplyVolts(pdk, k, level) }]));
   return { ...pdk, supplies };

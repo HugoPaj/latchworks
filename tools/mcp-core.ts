@@ -229,34 +229,6 @@ export async function simulateCell(cell: Cell, env: Env, o: { corner?: string; e
   return { plots, seconds, warnings: [...new Set(warnings)], runs: plan.runs.length, netlist, ...(phaseNoise ? { phaseNoise } : {}) };
 }
 
-/**
- * The run's plots with an operating point that holds every device's values, and its snapshot.
- * A run with a transient saves only the nets, so the operating point is then run again alone
- * (the cell's temperature and options kept) and its plot replaces the run's.
- */
-export async function withDeviceOp(cell: Cell, env: Env, plots: PlotData[], o: { corner?: string; temperature?: number; sim?: SimSettings } = {}): Promise<{ plots: PlotData[]; snap: ReturnType<typeof opSnapshot> }> {
-  const snapOf = (ps: PlotData[]) => {
-    try {
-      return opSnapshot(cell, env, ps);
-    } catch {
-      return null;
-    }
-  };
-  const snap = snapOf(plots);
-  const sim = o.sim ?? cell.sim;
-  if (snap || !sim.op || (cell.sim.engine ?? "ngspice") !== "ngspice") return { plots, snap };
-  const alone: SimSettings = { ...defaultSim(), stop: sim.stop, step: sim.step, tran: false, op: true, ...(sim.temperature !== undefined ? { temperature: sim.temperature } : {}), ...(sim.options ? { options: sim.options } : {}) };
-  try {
-    const r = await simulateCell({ ...cell, sim: alone }, env, { corner: o.corner, temperature: o.temperature, sim: alone });
-    const op = r.plots.filter((p) => plotKind(p) === "op");
-    if (!op.length) return { plots, snap };
-    const merged = [...plots.filter((p) => plotKind(p) !== "op"), ...op];
-    return { plots: merged, snap: snapOf(merged) };
-  } catch {
-    return { plots, snap };
-  }
-}
-
 /** Spec (and extra) measurements of one run, keyed by measurement name. */
 export function measureByName(cell: Cell, env: Env, plots: PlotData[], extra: Measurement[] = [], sim: SimSettings = cell.sim) {
   const ms = [...(cell.specs?.measurements ?? []), ...extra];

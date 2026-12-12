@@ -13,9 +13,9 @@
 // Each run copies the precheck into a temporary folder, so runs never share its reports.
 
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, delimiter, dirname, join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { cacheRoot } from "../core/pdk-node.ts";
 
@@ -43,33 +43,8 @@ export interface TtPrecheckResult {
   top?: string;
   /** What is missing and how to install it, when status is "missing". */
   note?: string;
-  /** A failed run's findings by report and rule, read from the KLayout report databases it wrote. */
-  findings?: TtPrecheckFinding[];
-  /** Where a failed run's reports were kept (beside the submission folder). */
-  reports?: string;
   log: string;
 }
-
-export interface TtPrecheckFinding {
-  report: string;
-  rule: string;
-  count: number;
-  description: string;
-}
-
-/** Counts a KLayout report database's items by rule (category), with each rule's description. */
-export function parseLyrdb(text: string, report: string): TtPrecheckFinding[] {
-  const desc = new Map<string, string>();
-  for (const m of text.matchAll(/<category>\s*<name>([^<]+)<\/name>\s*<description>([^<]*)<\/description>/g)) desc.set(m[1].trim(), m[2].trim());
-  const counts = new Map<string, number>();
-  const items = text.split("<items>")[1] ?? "";
-  for (const m of items.matchAll(/<item>\s*(?:<tags>[^<]*<\/tags>\s*)?<category>'?([^<']+)'?<\/category>/g)) counts.set(m[1].trim(), (counts.get(m[1].trim()) ?? 0) + 1);
-  const unescape = (t: string) => t.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
-  return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([rule, count]) => ({ report, rule, count, description: unescape(desc.get(rule) ?? "") }));
-}
-
-const lyrdbFiles = (dir: string): string[] =>
-  existsSync(dir) ? readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? lyrdbFiles(join(dir, e.name)) : /\.(lyrdb|xml)$/.test(e.name) ? [join(dir, e.name)] : [])) : [];
 
 const onPath = (prog: string, path: string) => path.split(delimiter).some((d) => d && existsSync(join(d, prog)));
 
@@ -137,15 +112,7 @@ export function runTtPrecheck(folder: string, pdkId: string, opts: { home?: stri
     const md = join(run, "tools", "precheck", "reports", "results.md");
     const items = existsSync(md) ? parseResultsMd(readFileSync(md, "utf8")) : [];
     if (!items.length) items.push({ name: "Precheck", pass: false, message: `The precheck stopped before its report (exit ${r.status ?? r.signal}): ${log.trim().split("\n").slice(-3).join(" ")}` });
-    const pass = r.status === 0 && items.every((i) => i.pass);
-    if (pass) return { status: "ran", pass, items, tech: t.tech, top, log };
-    // A failed run keeps its reports beside the submission (`<folder>-precheck`) and says what the DRC found.
-    const reportsDir = join(run, "tools", "precheck", "reports");
-    const findings = lyrdbFiles(reportsDir).flatMap((f) => parseLyrdb(readFileSync(f, "utf8"), f.slice(reportsDir.length + 1)));
-    const kept = join(dirname(folder), `${basename(folder)}-precheck`);
-    rmSync(kept, { recursive: true, force: true });
-    cpSync(reportsDir, kept, { recursive: true });
-    return { status: "ran", pass, items, tech: t.tech, top, log, findings, reports: kept };
+    return { status: "ran", pass: r.status === 0 && items.every((i) => i.pass), items, tech: t.tech, top, log };
   } finally {
     rmSync(run, { recursive: true, force: true });
   }
@@ -207,8 +174,6 @@ function main(argv: string[]): number {
       else {
         console.log(`Tiny Tapeout precheck (tt-support-tools ${TT_TOOLS.commit.slice(0, 7)}, ${r.tech}) on ${r.top}:`);
         for (const i of r.items) console.log(`  ${i.pass ? "pass" : "FAIL"}  ${i.name}${i.message ? `: ${i.message}` : ""}`);
-        for (const f of r.findings ?? []) console.log(`        ${f.rule} × ${f.count}${f.description ? `: ${f.description.split("\n")[0].slice(0, 140)}` : ""} (${f.report})`);
-        if (r.reports) console.log(`  Reports: ${r.reports}`);
         console.log(r.pass ? "Passed." : "Failed: fix the items above in Latchworks, export again and run again.");
       }
       return r.status === "missing" ? 2 : r.pass ? 0 : 1;

@@ -558,7 +558,7 @@ function routeOnLattice(layout: LayoutCell, opts: AssistRouteOptions, taper: boo
     folded.push(r);
   }
   const collinear = (pts: Pt[]) => pts.filter((p, i) => i === 0 || i === pts.length - 1 || !((pts[i - 1].x === p.x && p.x === pts[i + 1].x) || (pts[i - 1].y === p.y && p.y === pts[i + 1].y)));
-  let segments: RouteSegmentOptions[] = folded.map((r, i) => {
+  const segments: RouteSegmentOptions[] = folded.map((r, i) => {
     const startLayer = i === 0 ? (opts.startLayer !== r.layer ? opts.startLayer : undefined) : r.startLayer;
     const endLayer = i === folded.length - 1 && opts.endLayer !== r.layer ? opts.endLayer : undefined;
     return {
@@ -574,16 +574,7 @@ function routeOnLattice(layout: LayoutCell, opts: AssistRouteOptions, taper: boo
   let lengthNm = 0;
   for (let i = 1; i < path.length; i++) lengthNm += Math.abs(path[i].x - path[i - 1].x) + Math.abs(path[i].y - path[i - 1].y);
   const viaCount = segments.reduce((a, s) => a + (s.startLayer ? Math.abs(layerIndexInStack(s.layer) - layerIndexInStack(s.startLayer)) : 0) + (s.endLayer ? Math.abs(layerIndexInStack(s.endLayer) - layerIndexInStack(s.layer)) : 0), 0);
-  let problems = newViolations(layout, segments);
-  // A route that stops just short of its own net's metal leaves a notch: fill the gap, as one would by hand.
-  const bridges = sameNetBridges(layout, segments, problems, opts.net, g);
-  if (bridges.length) {
-    const again = newViolations(layout, [...segments, ...bridges]);
-    if (!again.length) {
-      segments = [...segments, ...bridges];
-      problems = [];
-    }
-  }
+  const problems = newViolations(layout, segments);
   const used = [...new Set(segments.map((s) => s.layer))];
   // Where the width changes along the route.
   const tapers: RouteTaper[] = [];
@@ -609,33 +600,6 @@ function routeOnLattice(layout: LayoutCell, opts: AssistRouteOptions, taper: boo
     pitch,
     ...(taper ? { tapers } : {}),
   };
-}
-
-/**
- * Segments that fill the notches a route leaves against metal of its own net (each notch's gap,
- * across its width, made at least the layer's least width). Empty unless every problem is such a notch.
- */
-function sameNetBridges(layout: LayoutCell, segments: RouteSegmentOptions[], problems: DrcViolation[], net: string, grid: number): RouteSegmentOptions[] {
-  if (!problems.length || !net || problems.some((p) => p.rule !== "notch" || !p.layer || !p.bbox)) return [];
-  const flat = flattenLayout(applyRouteSegments(layout, segments));
-  const netOf = new Map(flat.shapes.map((s) => [s.id, s.net]));
-  if (problems.some((p) => p.shapes.some((id) => netOf.has(id) && netOf.get(id) !== net))) return [];
-  return problems.map((p) => {
-    const b = p.bbox!;
-    const minW = layout.rules.minWidth[p.layer!] ?? 0;
-    const horizontalGap = b.x2 - b.x1 <= b.y2 - b.y1; // the gap runs across x: shapes left and right of it
-    const across = horizontalGap ? b.x2 - b.x1 : b.y2 - b.y1;
-    const grow = Math.ceil(Math.max(0, minW - across) / 2 / grid) * grid;
-    const r = horizontalGap ? { x1: b.x1 - grow, x2: b.x2 + grow, y1: b.y1, y2: b.y2 } : { x1: b.x1, x2: b.x2, y1: b.y1 - grow, y2: b.y2 + grow };
-    // One straight segment whose drawn rectangle is exactly r (addRouteSegment adds half the width at each end).
-    const w = horizontalGap ? r.y2 - r.y1 : r.x2 - r.x1;
-    const lo = Math.floor(w / 2 / grid) * grid, hi = w - lo;
-    const points = horizontalGap
-      ? [{ x: r.x1 + lo, y: r.y1 + lo }, { x: r.x2 - hi, y: r.y1 + lo }]
-      : [{ x: r.x1 + lo, y: r.y1 + lo }, { x: r.x1 + lo, y: r.y2 - hi }];
-    if (points[0].x === points[1].x && points[0].y === points[1].y) points[1] = { ...points[1], ...(horizontalGap ? { x: points[1].x + grid } : { y: points[1].y + grid }) };
-    return { net, layer: p.layer!, points, width: w, gridUm: grid / 1000 };
-  });
 }
 
 /** Draws route segments into a layout (one `addRouteSegment` each). */

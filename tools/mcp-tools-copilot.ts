@@ -61,7 +61,7 @@ import type { Circuit } from "../core/netlist.ts";
 import { toCircuit } from "../core/model/circuit.ts";
 import type { Cell, Project } from "../core/model/types.ts";
 import type { Env } from "../core/model/symbols.ts";
-import { deviceCurrentsOf, generateOptionsFromArgs, pexPortsOf } from "./mcp-tools-layout.ts";
+import { deviceCurrentsOf, generateOptionsFromArgs } from "./mcp-tools-layout.ts";
 import { type McpServer, type ToolDef, defTool, ToolError, sig, num, target, cellArg, runtimeOf, replaceCell, presence, pdkOf, measureByName, macroCellsOf } from "./mcp-core.ts";
 import { backAnnotate } from "../core/pex.ts";
 import { planRuns } from "../app/src/model/run.ts";
@@ -552,7 +552,7 @@ async function variantMetrics(name: string, project: Project, cellName: string, 
   };
   let pex;
   if (a.pex ?? true) {
-    pex = extractParasiticSubckt(circuit, layout, { pdk }, { ports: pexPortsOf(circuit, layout), ...(a.pexMode ? { mode: a.pexMode } : {}) });
+    pex = extractParasiticSubckt(circuit, layout, { pdk }, { ports: layout.ports.filter((p) => p !== "0"), ...(a.pexMode ? { mode: a.pexMode } : {}) });
     m.totalC_F = sig(pex.stats.totalC) as number;
     m.totalR_ohm = sig(pex.stats.totalR) as number;
     m.couplingC_F = sig(pex.stats.totalCouplingC) as number;

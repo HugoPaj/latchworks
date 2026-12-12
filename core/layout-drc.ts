@@ -704,47 +704,6 @@ export function runDrc(layout: LayoutCell, rules: DrcRules = layout.rules, opts:
     }
   }
 
-  // Field poly beside its own transistor's bare diffusion: a source/drain pad flared out next to
-  // the gate (the island test above skips diffusion the poly touches). Field poly is the poly off
-  // the diffusion, bare diffusion the diffusion off the poly; they must keep the rule's spacing
-  // where they face each other (corner to corner is not facing).
-  for (const rule of (rules.layerSpacing ?? []).filter((r) => r.a === "POLY" && r.b === "DIFF" && !r.aOn && !r.bOutside && !r.bType)) {
-    const seen = new Set<string>();
-    for (const a of byLayer.get("POLY") ?? []) {
-      if (!inRegion(a) || !real(a)) continue;
-      // Diffusion apart from the poly is measured above; here only what it touches or crosses.
-      const near = idx("DIFF").query(grow(a, rule.value)).filter((b) => real(b) && (overlaps(a, b) || touches(a, b)));
-      if (!near.some((b) => overlaps(a, b))) continue;
-      let field: Box[] = [a];
-      for (const b of near) if (overlaps(a, b)) field = field.flatMap((f) => subtract(f, b));
-      for (const b of near) {
-        let bare: Box[] = [b];
-        for (const p of idx("POLY").query(b)) if (overlaps(p, b)) bare = bare.flatMap((x) => subtract(x, p));
-        for (const f of field) {
-          for (const d of bare) {
-            const runX = Math.min(f.x2, d.x2) - Math.max(f.x1, d.x1), runY = Math.min(f.y2, d.y2) - Math.max(f.y1, d.y1);
-            const gap = runX > 0 ? Math.max(f.y1 - d.y2, d.y1 - f.y2) : runY > 0 ? Math.max(f.x1 - d.x2, d.x1 - f.x2) : -1;
-            if (gap < 0 || gap >= rule.value) continue;
-            const bbox = gapOf(f, d);
-            const key = `${bbox.x1},${bbox.y1},${bbox.x2},${bbox.y2}`;
-            if (seen.has(key)) continue;
-            seen.add(key);
-            push({
-              rule: "layer-spacing",
-              layer: "POLY",
-              bbox,
-              value: Math.round(gap),
-              required: rule.value,
-              shapes: [a.id, b.id],
-              message: `${rule.note}: field ${LAYER.POLY.label.toLowerCase()} is ${um(Math.round(gap))} from the ${LAYER.DIFF.label.toLowerCase()} beside its gate; the minimum is ${um(rule.value)}.`,
-              fix: `Pull the ${LAYER.DIFF.label.toLowerCase()} ${um(Math.ceil(rule.value - gap))} back from the gate, keeping the channel's width up to it.`,
-            });
-          }
-        }
-      }
-    }
-  }
-
   // spacing to wide wires
   for (const rule of rules.wideSpacing ?? []) {
     const isle = islandOf(rule.layer);

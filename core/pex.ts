@@ -1128,9 +1128,6 @@ export interface PrePostRow {
   /** True when the change makes the circuit worse. */
   worse: boolean;
   unit?: string;
-  /** With limits given: whether the value meets them before and after layout. */
-  passPre?: boolean;
-  passPost?: boolean;
 }
 
 export interface PrePostComparison {
@@ -1154,11 +1151,6 @@ const LOWER_KINDS = new Set(["sp_nf", "sp_nfmin", "sp_nf50", "sp_rn", "noise", "
  * is better higher, one with only an upper limit better lower; otherwise its kind decides (gain,
  * S21, K and IIP3 up; noise figure, distortion, power and delay down). Specs neither tells are left out.
  */
-/** Each spec's limits by name, for `comparePrePost`. */
-export function specLimits(specs: readonly { name: string; min?: number; max?: number }[] | undefined): Record<string, { min?: number; max?: number }> {
-  return Object.fromEntries((specs ?? []).filter((s) => (s.min ?? null) !== null || (s.max ?? null) !== null).map((s) => [s.name, { ...(s.min !== undefined && s.min !== null ? { min: s.min } : {}), ...(s.max !== undefined && s.max !== null ? { max: s.max } : {}) }]));
-}
-
 export function specDirections(specs: readonly { name: string; kind: string; min?: number; max?: number }[] | undefined): Record<string, boolean> {
   const out: Record<string, boolean> = {};
   for (const s of specs ?? []) {
@@ -1172,7 +1164,7 @@ export function specDirections(specs: readonly { name: string; kind: string; min
 }
 
 /** Exact deltas and % degradation between pre-layout and post-layout measurements. */
-export function comparePrePost(pre: Metrics, post: Metrics, opts: { higherIsBetter?: Record<string, boolean>; limits?: Record<string, { min?: number; max?: number }> } = {}): PrePostComparison {
+export function comparePrePost(pre: Metrics, post: Metrics, opts: { higherIsBetter?: Record<string, boolean> } = {}): PrePostComparison {
   const rows: PrePostRow[] = [];
   const val = (m: Metrics[string]) => (typeof m === "number" ? m : m.value);
   for (const name of Object.keys(pre)) {
@@ -1182,16 +1174,8 @@ export function comparePrePost(pre: Metrics, post: Metrics, opts: { higherIsBett
     const meta = typeof pre[name] === "object" ? (pre[name] as { unit?: string; higherIsBetter?: boolean }) : {};
     const delta = b - a;
     const pct = a === 0 ? (b === 0 ? 0 : Infinity) : (delta / Math.abs(a)) * 100;
-    const lim = opts.limits?.[name];
-    const lo = lim?.min ?? undefined, hi = lim?.max ?? undefined;
-    const meets = (v: number) => (lo === undefined || lo === null || v >= lo) && (hi === undefined || hi === null || v <= hi);
-    const twoSided = lo !== undefined && lo !== null && hi !== undefined && hi !== null;
     const higher = opts.higherIsBetter?.[name] ?? meta.higherIsBetter ?? HIGHER_BETTER.test(name);
-    // A window (offset within ±x) is worse farther from its middle; a spec that stops passing is worse whichever way it moved.
-    let worse = twoSided ? Math.abs(b - (lo! + hi!) / 2) > Math.abs(a - (lo! + hi!) / 2) : higher ? delta < 0 : delta > 0;
-    const passPre = lim ? meets(a) : undefined, passPost = lim ? meets(b) : undefined;
-    if (passPre && passPost === false) worse = true;
-    rows.push({ name, pre: a, post: b, delta, pct, worse, ...(meta.unit ? { unit: meta.unit } : {}), ...(lim ? { passPre, passPost } : {}) });
+    rows.push({ name, pre: a, post: b, delta, pct, worse: higher ? delta < 0 : delta > 0, ...(meta.unit ? { unit: meta.unit } : {}) });
   }
   let worstPct = 0, worst: string | null = null;
   for (const r of rows)
@@ -1199,9 +1183,7 @@ export function comparePrePost(pre: Metrics, post: Metrics, opts: { higherIsBett
       worstPct = Math.abs(r.pct);
       worst = r.name;
     }
-  const broken = rows.filter((r) => r.passPre && r.passPost === false).map((r) => r.name);
-  const fails = broken.length ? ` ${broken.length === 1 ? `${broken[0]} fails` : `${broken.length} specs fail`} after layout${broken.length > 1 ? ` (${broken.slice(0, 3).join(", ")}${broken.length > 3 ? ", ..." : ""})` : ""}.` : "";
-  const summary = rows.length ? (worst ? `${rows.filter((r) => r.worse).length} of ${rows.length} measurements degrade after layout; worst is ${worst} (${worstPct.toFixed(1)} %).${fails}` : `No measurement degrades after layout (${rows.length} compared).`) : "Nothing to compare.";
+  const summary = rows.length ? (worst ? `${rows.filter((r) => r.worse).length} of ${rows.length} measurements degrade after layout; worst is ${worst} (${worstPct.toFixed(1)} %).` : `No measurement degrades after layout (${rows.length} compared).`) : "Nothing to compare.";
   return { rows, worstPct, worst, summary };
 }
 

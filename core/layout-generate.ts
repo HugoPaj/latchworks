@@ -590,21 +590,11 @@ export interface Placement {
   library: Record<string, LayoutCell>;
 }
 
-/**
- * The gap two neighbouring units need: the well spacing when both have a well, and past a marker
- * layer the exporter draws around one unit's devices but not the other's (a thick-oxide or native
- * marker), its grow plus its spacing, so the neighbour stays outside it. 0 when neither applies.
- */
+/** The well gap two neighbouring units need (0 when not both have a well). */
 export function wellGapBetween(rules: DrcRules, a: Unit, b: Unit | undefined): number {
   if (!b) return 0;
   const wells = a.shapes.some((s) => s.layer === "NWELL") && b.shapes.some((s) => s.layer === "NWELL");
-  const wellGap = wells ? Math.max(rules.minSpacing.NWELL ?? 0, ...[...a.devices, ...b.devices].map((d) => rules.deviceWellSpacing?.[d.device] ?? 0)) : 0;
-  const markers = (u: Unit) => u.devices.flatMap((d) => rules.deviceMarkers?.[d.device] ?? []);
-  const ma = markers(a), mb = markers(b);
-  const has = (ms: typeof ma, layer: string) => ms.some((m) => m.layer === layer);
-  // A marker both units draw joins across the gap; one only one draws must end before the other.
-  const markerGap = Math.max(0, ...[...ma.filter((m) => !has(mb, m.layer)), ...mb.filter((m) => !has(ma, m.layer))].map((m) => m.grow + m.spacing));
-  return Math.max(wellGap, markerGap);
+  return wells ? Math.max(rules.minSpacing.NWELL ?? 0, ...[...a.devices, ...b.devices].map((d) => rules.deviceWellSpacing?.[d.device] ?? 0)) : 0;
 }
 
 /** Puts a unit's shapes, columns, devices and placement into `out`, moved by (dx, dy) and, for a row above the channel, mirrored top to bottom. */

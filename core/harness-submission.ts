@@ -100,18 +100,7 @@ export function harnessSubmissionProblems(layout: LayoutCell, pdk: Pdk, top = la
   const flat = flattenLayout(layout);
   if (h.forbiddenLayers?.length) {
     const used = new Set([...flat.shapes.map((s) => s.layer), ...flat.pins.map((p) => p.layer)]);
-    for (const l of h.forbiddenLayers) {
-      if (!used.has(l as never)) continue;
-      // A device drawn on the layer (a MIM capacitor's top plate) cannot be rerouted: name it.
-      const kinds = [...new Set(flat.shapes.filter((s) => s.layer === l && s.device).map((s) => flat.devices.find((d) => d.id === s.device)?.device).filter((x): x is string => !!x))];
-      const devs = [...new Set(flat.shapes.filter((s) => s.layer === l && s.device).map((s) => s.device!))];
-      out.push({
-        id: "layers",
-        message: devs.length
-          ? `${devs.slice(0, 3).join(", ")}${devs.length > 3 ? ` and ${devs.length - 3} more` : ""} (${kinds.join(", ")}) ${devs.length > 1 ? "are" : "is"} drawn on ${layerLabel(l, pdk)}, which the shuttle keeps for its own power grid. Use a device without it, then place the core again.`
-          : `The layout draws on ${layerLabel(l, pdk)}, which the shuttle keeps for its own power grid. Route that wiring on a lower layer (or generate the core with fewer metal layers), then place it again.`,
-      });
-    }
+    for (const l of h.forbiddenLayers) if (used.has(l as never)) out.push({ id: "layers", message: `The layout draws on ${layerLabel(l, pdk)}, which the shuttle keeps for its own power grid. Route that wiring on a lower layer (or generate the core with fewer metal layers), then place it again.` });
   }
   if (h.tie) {
     const tied = new Set(layout.harness.tied ?? []);

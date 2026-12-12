@@ -32,7 +32,7 @@ export interface DigestDevice {
 }
 
 export interface AnalogMotif {
-  type: "current_mirror" | "diff_pair" | "cascode" | "cmos_inverter" | "feedback" | "diode_connected" | "cross_coupled" | "mos_capacitor";
+  type: "current_mirror" | "diff_pair" | "cascode" | "cmos_inverter" | "feedback" | "diode_connected" | "cross_coupled";
   devices: string[];
   nets: string[];
   note: string;
@@ -136,19 +136,11 @@ export function detectAnalogMotifs(devices: DigestDevice[], rails: { ground: str
   const gndSet = new Set(rails.ground.map((x) => x.toLowerCase()));
   const supSet = new Set(rails.supplies.map((x) => x.toLowerCase()));
   const mos: MosView[] = [];
-  const caps: MosView[] = [];
   for (const dv of devices) {
     if (dv.kind !== "nmos" && dv.kind !== "pmos") continue;
     const p = dv.pins;
     const pick = (...ks: string[]) => ks.map((k) => p[k]).find((x) => x !== undefined) ?? "?";
-    const view: MosView = { name: dv.name, kind: dv.kind, d: pick("d", "drain", "D"), g: pick("g", "gate", "G"), s: pick("s", "source", "S"), w: typeof dv.params?.w === "number" ? dv.params.w : undefined, l: typeof dv.params?.l === "number" ? dv.params.l : undefined };
-    // Drain and source on one net: a MOS capacitor (gate against the channel), not a stage.
-    if (view.d === view.s && view.d !== "?") {
-      caps.push(view);
-      motifs.push({ type: "mos_capacitor", devices: [view.name], nets: [view.g, view.d], note: `${view.name} is a MOS capacitor: gate ${view.g} against the channel on ${view.d}` });
-      continue;
-    }
-    mos.push(view);
+    mos.push({ name: dv.name, kind: dv.kind, d: pick("d", "drain", "D"), g: pick("g", "gate", "G"), s: pick("s", "source", "S"), w: typeof dv.params?.w === "number" ? dv.params.w : undefined, l: typeof dv.params?.l === "number" ? dv.params.l : undefined });
   }
 
   // Diode-connected devices and current mirrors (O(N) grouping without spread copies).
@@ -285,12 +277,9 @@ export function detectAnalogMotifs(devices: DigestDevice[], rails: { ground: str
     }
   }
   // Passive feedback: a resistor or capacitor from a stage output back to its input.
-  const passives = [
-    ...devices.filter((dv) => ["res", "cap", "ind", "resistor", "capacitor"].includes(dv.kind)).map((dv) => ({ name: dv.name, kind: dv.kind, ends: Object.values(dv.pins) })),
-    ...caps.map((c) => ({ name: c.name, kind: "capacitor", ends: [c.g, c.d] })),
-  ];
-  for (const dv of passives) {
-    const ends = dv.ends;
+  for (const dv of devices) {
+    if (!["res", "cap", "ind", "resistor", "capacitor"].includes(dv.kind)) continue;
+    const ends = Object.values(dv.pins);
     if (ends.length < 2) continue;
     const [a, b] = ends;
     if (isRail(a) || isRail(b) || a === b) continue;
