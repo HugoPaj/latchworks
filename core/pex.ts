@@ -133,14 +133,22 @@ export interface PexResult {
 /**
  * Where a device's terminals meet the wiring: the middle of each of its copies (`parts`), else
  * the middle of its outline (a device merged from copies drawn apart has nothing at its middle).
- * A transistor's gate (`role` "gate") is its poly, reached on the nearest poly of the net, so a gate bar
+ * A transistor's gate (`role` "gate") is its poly, reached on each of its own fingers (`gates`, one `group`), so a gate bar
  * shared by fingers counts for every gate net alike (on the nearest wire of any layer, a gate net
  * that is also a drain nearby would land on that drain's metal and leave its bar out); its other
  * terminals land on the nearest wire of any layer. Any other device is reached on metal (a
  * resistor's head, a fixed cell's pin), the lowest inside it.
  */
-export function deviceAnchors(d: Pick<ExtractedDevice, "kind" | "bbox" | "parts">, role?: string): { x: number; y: number; layer?: LayerName; metal?: true; box?: Box }[] {
+export function deviceAnchors(d: Pick<ExtractedDevice, "id" | "kind" | "bbox" | "parts" | "gates" | "dummy">, role?: string): { x: number; y: number; layer?: LayerName; metal?: true; box?: Box; group?: string }[] {
   const mos = d.kind === "nmos" || d.kind === "pmos";
+  // A dummy carries no current: it is no terminal of the nets it is tied to.
+  if (mos && d.dummy) return [];
+  // A gate on each of its own fingers, as one terminal (`group`: its R is the mean over them):
+  // in a modgen the outline's middle may lie on the partner's fingers, at one end of this gate's bar.
+  if (mos && role === "gate" && d.gates?.length) {
+    const group = `${d.id}|gate`;
+    return d.gates.map((b) => ({ x: (b.x1 + b.x2) / 2, y: (b.y1 + b.y2) / 2, layer: "POLY" as LayerName, group }));
+  }
   return (d.parts?.length ? d.parts : [d.bbox]).map((b) => ({ x: (b.x1 + b.x2) / 2, y: (b.y1 + b.y2) / 2, ...(mos ? (role === "gate" ? { layer: "POLY" as LayerName } : {}) : { metal: true as const, box: b }) }));
 }
 
@@ -148,14 +156,20 @@ const sanitize = (n: string) => (n === "0" ? "0" : n.replace(/[^A-Za-z0-9_]/g, "
 
 /**
  * Computes effective end-to-end resistance (Ohm) of a net from its RC mesh conductance matrix,
- * combining parallel metal paths and redundant via clusters in parallel.
+ * combining parallel metal paths and redundant via clusters in parallel: the largest between two
+ * of its terminals. Anchors sharing a `group` are one terminal (a gate's fingers), reached at the
+ * mean of the resistances to its anchors, as a bar feeding fingers along its length is.
  */
 export function effectiveNetResistance(
   pieces: MeshPiece[],
   cuts: MeshCut[],
-  anchors: { x: number; y: number; layer?: LayerName; metal?: boolean; box?: Box }[],
+  anchors: { x: number; y: number; layer?: LayerName; metal?: boolean; box?: Box; group?: string }[],
   tech: ParasiticTech | undefined,
 ): number {
+  // A contact counts where it lands on the net's poly (a gate's or a resistor head's); on a
+  // diffusion, which is not in the mesh, it would only hang a stub its terminal could snap onto.
+  const poly = pieces.filter((p) => p.layer === "POLY");
+  cuts = cuts.filter((c) => c.layer !== "CONT" || poly.some((p) => p.box.x1 < c.box.x2 && p.box.x2 > c.box.x1 && p.box.y1 < c.box.y2 && p.box.y2 > c.box.y1));
   if (!pieces.length && !cuts.length) return 0;
   if (pieces.length === 1 && !cuts.length) {
     const p = pieces[0];
@@ -166,14 +180,17 @@ export function effectiveNetResistance(
   const maxSeg = pieces.length > 24 ? 1 : 6;
   const mesh = buildRcMesh(pieces, cuts, tech, { maxSegments: maxSeg });
   if (mesh.nodes < 2 || !mesh.edges.length) return 0;
-  // Contract zero-resistance edges (e.g. touching same-layer joins) first.
+  // Contract zero-resistance edges first: touching same-layer joins and a cut's landings, which the
+  // mesh floors at 1 µΩ. Solving through them leaves a matrix so ill-conditioned that the answer
+  // would follow the order the edges were listed in.
+  const ZERO_R = 1e-6;
   const parent = Array.from({ length: mesh.nodes }, (_, i) => i);
   const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])));
-  for (const e of mesh.edges) if (e.r <= 1e-9) parent[find(e.b)] = find(e.a);
+  for (const e of mesh.edges) if (e.r <= ZERO_R) parent[find(e.b)] = find(e.a);
   // Group positive-resistance edges into connected components of supernodes.
   const compUf = Array.from({ length: mesh.nodes }, (_, i) => find(i));
   const cfind = (i: number): number => (compUf[i] === i ? i : (compUf[i] = cfind(compUf[i])));
-  const posEdges = mesh.edges.filter((e) => e.r > 1e-9 && find(e.a) !== find(e.b));
+  const posEdges = mesh.edges.filter((e) => e.r > ZERO_R && find(e.a) !== find(e.b));
   if (!posEdges.length) return 0;
   for (const e of posEdges) compUf[cfind(find(e.b))] = cfind(find(e.a));
 
@@ -220,7 +237,11 @@ export function effectiveNetResistance(
     }
     return find(bestLayer >= 0 ? bestLayer : best);
   };
-  const anchorSuper = [...new Set(pickedAnchors.map(nearestSuper))];
+  const anchorNodes = pickedAnchors.map((a) => {
+    const node = nearestSuper(a);
+    return { node, group: a.group ?? `@${node}` };
+  });
+  const anchorSuper = [...new Set(anchorNodes.map((a) => a.node))];
 
   const byComp = new Map<number, typeof posEdges>();
   for (const e of posEdges) {
@@ -243,7 +264,21 @@ export function effectiveNetResistance(
     if (nodes.length < 2) continue;
     const idxOf = new Map(nodes.map((n, i) => [n, i]));
     let compAnchors = anchorSuper.filter((n) => idxOf.has(n)).map((n) => idxOf.get(n)!);
-    if (compAnchors.length < 2) compAnchors = [0, nodes.length - 1];
+    // Fewer than two terminals in this piece of the net: from its terminal (or any end) to the
+    // node farthest from it, so the value follows the geometry, not the order it was drawn in
+    // (a mirrored copy measures the same).
+    if (compAnchors.length < 2) {
+      const far = (from: number) => {
+        let best = from, bestD = -1;
+        for (let i = 0; i < nodes.length; i++) {
+          const d = Math.hypot(mesh.x[nodes[i]] - mesh.x[nodes[from]], mesh.y[nodes[i]] - mesh.y[nodes[from]]);
+          if (d > bestD + 1e-6) { bestD = d; best = i; }
+        }
+        return best;
+      };
+      const start = compAnchors.length ? compAnchors[0] : far(0);
+      compAnchors = [start, far(start)];
+    }
     const N = nodes.length;
     if (N <= 48 && compAnchors.length <= 16) {
       // Exact nodal conductance solve for small/medium nets.
@@ -265,15 +300,32 @@ export function effectiveNetResistance(
         return b;
       });
       const sol = solveLinearMulti(A, rhs);
-      let maxR = 0;
+      // Resistance between the k-th and l-th anchors of this piece (0 is the reference).
+      const K = compAnchors.length;
+      const R = Array.from({ length: K }, () => new Float64Array(K));
       for (let i = 0; i < targets.length; i++) {
-        const r0i = sol[i][targets[i]];
-        if (r0i > maxR) maxR = r0i;
-        for (let j = i + 1; j < targets.length; j++) {
-          const rij = sol[i][targets[i]] + sol[j][targets[j]] - 2 * sol[i][targets[j]];
-          if (rij > maxR) maxR = rij;
-        }
+        R[0][i + 1] = R[i + 1][0] = sol[i][targets[i]];
+        for (let j = i + 1; j < targets.length; j++) R[i + 1][j + 1] = R[j + 1][i + 1] = sol[i][targets[i]] + sol[j][targets[j]] - 2 * sol[i][targets[j]];
       }
+      const at = new Map(compAnchors.map((a, k) => [nodes[a], k]));
+      const groups = new Map<string, number[]>();
+      for (const a of anchorNodes) {
+        const k = at.get(a.node);
+        if (k === undefined) continue;
+        const list = groups.get(a.group);
+        if (!list) groups.set(a.group, [k]);
+        else if (!list.includes(k)) list.push(k);
+      }
+      let maxR = 0;
+      const terms = [...groups.values()];
+      if (terms.length >= 2) {
+        for (let g = 0; g < terms.length; g++)
+          for (let h = g + 1; h < terms.length; h++) {
+            let sum = 0;
+            for (const a of terms[g]) for (const b of terms[h]) sum += R[a][b];
+            maxR = Math.max(maxR, sum / (terms[g].length * terms[h].length));
+          }
+      } else for (let a = 0; a < K; a++) for (let b = a + 1; b < K; b++) maxR = Math.max(maxR, R[a][b]);
       totalR += maxR;
     } else {
       // Sparse Jacobi-PCG solve (O(E * iters)) for large meshes (e.g. chip-wide power rails).
@@ -294,7 +346,7 @@ export function effectiveNetResistance(
       for (const [a, b] of pairs) {
         const load = new Float64Array(N);
         load[b] = 1;
-        const sol = solveMesh(N, localEdges, load, new Set([a]), Math.min(2000, 4 * N + 100));
+        const sol = solveMesh(N, localEdges, load, new Set([a]), Math.min(2000, 20 * N + 100));
         if (sol.x[b] > maxR) maxR = sol.x[b];
       }
       totalR += maxR;
@@ -389,8 +441,9 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
     list.push({ shape: p.shape, layer: p.layer, box: p.box });
   }
   const cutsByNet = new Map<string, MeshCut[]>();
+  // Contacts too: a gate's poly reaches its metal through one (`effectiveNetResistance` keeps those
+  // on the net's poly).
   for (const c of ex.cuts) {
-    if (c.layer === "CONT") continue;
     let list = cutsByNet.get(c.net);
     if (!list) cutsByNet.set(c.net, (list = []));
     list.push({ layer: c.layer, box: c.box, shape: c.shape });

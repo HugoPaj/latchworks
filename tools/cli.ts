@@ -6,7 +6,7 @@
 //   node tools/cli.ts signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen|lvs-klayout|antenna-magic|antenna-klayout|density-klayout,...] [--fill] [--die µm] [--timeout minutes] [--json]
 //   node tools/cli.ts signoff <projectDir> --macro name [--check id,...] [--timeout minutes] [--json]
 //   node tools/cli.ts density <projectDir> [--cell name] [--die µm] [--fill [--save]] [--out dir] [--json]
-//   node tools/cli.ts export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir> [--cell name] [--shuttle id] [--unpack] [--signoff [--timeout minutes]] [--top name] [--title t] [--author a] [--description d] [--uses pin=what,...]
+//   node tools/cli.ts export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir> [--cell name] [--shuttle id] [--unpack] [--signoff [--timeout minutes]] [--top name] [--title t] [--author a] [--description d] [--uses pin=what,...] [--clock MHz]
 //   node tools/cli.ts migrate <projectDir> --to <pdkId> --out <dir> [--no-scale-voltages] [--keep-widths]
 //   node tools/cli.ts import-gds <file.gds|file.oas> --pdk <pdkId> [--cell name] [--map 81/4=MET2,...] [--json]
 //   node tools/cli.ts padring <projectDir> [--cell name] [--pads S:analog:in,E:vdd,...] [--die WxH] [--no-seal] [--check id,...] [--out dir] [--save | --remove] [--json]
@@ -322,7 +322,7 @@ const USAGE = `Latchworks CLI
           a saved hardened macro alone (macros/<name>/, its GDS as saved) through the package's DRC and LVS decks (or
           --check), LVS against the standard cells' netlist and the macro's CDL; the result is kept in macros/<name>/signoff.json
   density <projectDir> [--cell name] [--die µm] [--fill [--save]] [--out dir] [--json]
-  export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir> [--cell name] [--shuttle id] [--unpack] [--signoff [--timeout minutes]] [--top name] [--title t] [--author a] [--description d] [--uses pin=what,...]
+  export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir> [--cell name] [--shuttle id] [--unpack] [--signoff [--timeout minutes]] [--top name] [--title t] [--author a] [--description d] [--uses pin=what,...] [--clock MHz]
   migrate <projectDir> --to <pdkId> --out <dir> [--no-scale-voltages] [--keep-widths]
   import-gds <file.gds|file.oas> --pdk <pdkId> [--cell name] [--map 81/4=MET2,...] [--json]
   padring <projectDir> [--cell name] [--pads S:analog:in,E:vdd,...] [--die WxH µm] [--supply net] [--ground net] [--no-seal]
@@ -872,6 +872,8 @@ function cmdExport(a: Args, io: Io): number {
       const shuttle = typeof a.flags.shuttle === "string" ? a.flags.shuttle : defaultShuttleForPdk(pdk, layout);
       const str = (k: string) => (typeof a.flags[k] === "string" ? (a.flags[k] as string) : undefined);
       const uses = str("uses") ? Object.fromEntries(str("uses")!.split(",").map((kv) => kv.split("=")).map(([k, ...v]) => [k.trim(), v.join("=").trim()])) : undefined;
+      const clockMHz = str("clock") !== undefined ? Number(str("clock")) : undefined;
+      if (clockMHz !== undefined && !(clockMHz > 0)) throw new UsageError("--clock takes the clock's frequency in MHz, a number above 0 (for example --clock 50).");
       // --signoff: the package's DRC and LVS decks on this layout, for the precheck.
       const signoff = a.flags.signoff
         ? signoffChecks(pdk)
@@ -898,6 +900,7 @@ function cmdExport(a: Args, io: Io): number {
         ...(str("author") ? { author: str("author") } : {}),
         ...(str("description") ? { description: str("description") } : {}),
         ...(uses ? { pinUses: uses } : {}),
+        ...(clockMHz !== undefined ? { clockHz: clockMHz * 1e6 } : {}),
         ...(signoff?.length ? { signoff } : {}),
       });
       if (a.flags.unpack) {

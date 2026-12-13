@@ -88,7 +88,11 @@ Make risky changes in an experiment (below), not on the live design.
    pairs, diff-pair / shielded / supply nets, per-device overrides; saved on the cell) and
    check it with `get_layout_constraints`. Generate with `floorplan` (`row`, `2d-rows`,
    `symmetric`) and `pinEdges`, or try several with `layout_experiment` fork → compare →
-   promote. Read the layout with `inspect_layout_digest` (ratsnest, constraint status, DRC
+   promote. For a differential circuit whose offset matters (a comparator, a latch, an OTA's
+   input stage), give each half-circuit's devices as symmetry pairs and generate with
+   `symmetric`: the pairs and their channel tracks are mirrored, so both sides' parasitics
+   match. A plain row with modgens matches the devices but not their wiring (a StrongARM's
+   offset after layout was tens of mV in a row and under 1 mV mirrored). Read the layout with `inspect_layout_digest` (ratsnest, constraint status, DRC
    clusters, LVS, top parasitics, `next` steps; `violationIndex`, `net` or `device` crops the
    SVG). Edit with one atomic `patch_layout` (`route_diff_pair`, `mirror_route`, `route_bus`,
    `assist_route`, `shield_net`, `abut`, `regenerate_device`, `update_from_schematic`,

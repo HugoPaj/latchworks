@@ -277,3 +277,12 @@ test("layers are named the way the package names them too", () => {
   assert.equal(layerLabel("MET5", pdk), `${LAYER.MET5.label} (met4)`);
   assert.equal(layerLabel("MET5"), LAYER.MET5.label);
 });
+
+test("a block's net is shown by its instance path, not the netlister's name", async () => {
+  const { variableLabel } = await import("../app/src/model/results.ts");
+  assert.equal(variableLabel("v(xx1.n1)"), "X1/N1", "not XX1.N1");
+  assert.equal(variableLabel("v(xx1.xm2.mid)"), "X1/M2/MID");
+  assert.equal(variableLabel("v(out)"), "OUT");
+  assert.equal(variableLabel("v(xin)"), "XIN", "a top-level net starting with x stays");
+  assert.equal(variableLabel("i(vv1)"), "I(V1)");
+});

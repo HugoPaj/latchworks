@@ -260,6 +260,8 @@ export interface TapeoutBundleInput {
   top?: string;
   /** For a core in a shuttle harness: frame pin -> what the design uses it for, written to the shuttle's project description. */
   pinUses?: Record<string, string>;
+  /** For a core in a shuttle harness that wires the frame's clock pin: its frequency (Hz); else `circuit`'s source on that net gives it. */
+  clockHz?: number;
 }
 
 export interface ManifestFile {
@@ -541,7 +543,7 @@ export function buildTapeoutBundle(input: TapeoutBundleInput): TapeoutBundleResu
   };
   // A core in a shuttle harness whose package declares the shuttle's repository: its files, at its paths.
   const sub = layout.harness && pdk.layout?.harnesses?.[layout.harness.id]?.submission && !harnessSubmissionProblems(layout, pdk).length
-    ? harnessSubmission(layout, pdk, { top: layout.name, title: input.project ?? layout.name, ...(input.author ? { author: input.author } : {}), ...(input.description ? { description: input.description } : {}), ...(input.pinUses ? { pins: input.pinUses } : {}) })
+    ? harnessSubmission(layout, pdk, { top: layout.name, title: input.project ?? layout.name, ...(input.author ? { author: input.author } : {}), ...(input.description ? { description: input.description } : {}), ...(input.pinUses ? { pins: input.pinUses } : {}), ...(input.clockHz !== undefined ? { clockHz: input.clockHz } : {}), ...(input.circuit ? { circuit: input.circuit } : {}) })
     : null;
   if (sub) {
     for (const [path, content] of Object.entries(sub.files)) {

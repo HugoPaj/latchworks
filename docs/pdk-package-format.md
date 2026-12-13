@@ -969,6 +969,7 @@ template file does, and names that file:
       "topPrefix": "tt_um_",
       "files": { "gds": "gds/{top}.gds", "lef": "lef/{top}.lef", "verilog": "src/project.v", "info": "info.yaml", "doc": "docs/info.md" },
       "supplyDirection": "input",
+      "clockPin": "clk",
       "info": ["yaml_version: 6", "project:", "  top_module: \"{top}\"", "..."],
       "doc": ["## How it works", "{description}", "..."],
       "source": "..."
@@ -991,7 +992,7 @@ template file does, and names that file:
 | `tie` | Frame pins (names starting with one of `pins`) the shuttle wants tied to `net` when unused: each is wired to a bus joined to that net's stripe. The tied pins keep their pin shapes but carry no label, so the decks do not see one port under many names. |
 | `analogUsable` | How many analog pins the shuttle connects to pads: the first ones, wired in order without gaps. Left out, any of them may be wired. |
 | `forbiddenLayers` | Layers the shuttle keeps for itself (its power grid). |
-| `submission` | What the shuttle's project repository takes (`core/harness-submission.ts`): the top cell's required name prefix, the paths of the GDS, LEF, Verilog black box, project description and documentation (`{top}` stands for the top cell), the supplies' direction in the black box, and the description's and documentation's templates (`{top}`, `{title}`, `{author}`, `{description}`, `{analogPins}`, `{pinTable}`, `{howToTest}`, `{externalHardware}`, `{pin:a|b}`: what the design uses the first wired of those pins for). |
+| `submission` | What the shuttle's project repository takes (`core/harness-submission.ts`): the top cell's required name prefix, the paths of the GDS, LEF, Verilog black box, project description and documentation (`{top}` stands for the top cell), the supplies' direction in the black box, the frame's clock pin (`clockPin`), and the description's and documentation's templates (`{top}`, `{title}`, `{author}`, `{description}`, `{analogPins}`, `{clockHz}`: the clock's frequency when the design wires `clockPin` (given, else the periodic source the cell's test bench drives that net with), else 0, `{pinTable}`, `{howToTest}`, `{externalHardware}`, `{pin:a|b}`: what the design uses the first wired of those pins for). |
 
 Placing draws the outline, every pin of the frame where the template puts it, the wiring of the
 chosen pins to the core and the core's supply pins under the template's names, and keeps the

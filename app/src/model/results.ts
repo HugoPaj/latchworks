@@ -162,7 +162,10 @@ export function variableUnit(name: string): string {
   return "V";
 }
 
-/** How a variable is shown: "v(out)" -> "OUT", "i(vv1)" -> "I(V1)", "s_2_1" -> "S21", "loop_gain" -> "Loop gain". */
+/**
+ * How a variable is shown: "v(out)" -> "OUT", a block's net "v(xx1.n1)" -> "X1/N1" (its instance
+ * path without the netlister's "x"), "i(vv1)" -> "I(V1)", "s_2_1" -> "S21", "loop_gain" -> "Loop gain".
+ */
 export function variableLabel(name: string): string {
   if (name.startsWith("=")) return name.slice(1).trim();
   if (name === "onoise_spectrum") return "Output noise";
@@ -183,6 +186,8 @@ export function variableLabel(name: string): string {
   if (name === "rf_q") return "Q";
   if (name === "rf_zin_re") return "Re Zin";
   if (name === "rf_zin_im") return "Im Zin";
+  const h = /^v\(((?:x[^.()]+\.)+)([^.()]+)\)$/.exec(name);
+  if (h) return [...h[1].slice(0, -1).split(".").map((x) => x.slice(1)), h[2]].join("/").toUpperCase();
   const v = /^v\((.*)\)$/.exec(name);
   if (v) return v[1].toUpperCase();
   const xi = /^i\(x([^:)]+):(\d+)\)$/.exec(name);

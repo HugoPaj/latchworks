@@ -59,7 +59,7 @@ export interface FastPexState {
   /** Drawn active diffusion (not taps or guard rings): poly over it is a gate. */
   active: Box[];
   /** Device terminal, pin and label anchors per net for effective resistance. */
-  anchors?: Record<string, { x: number; y: number; layer?: LayerName; metal?: boolean; box?: Box }[]>;
+  anchors?: Record<string, { x: number; y: number; layer?: LayerName; metal?: boolean; box?: Box; group?: string }[]>;
   /** Minimum spacings side-by-side coupling reaches (the package's `couplingHalo`, or 3, when left out). */
   couplingRange?: number;
   overlapLevels: number;
@@ -143,7 +143,7 @@ interface ScopeResult {
  * between them shields) within `couplingRange`
  * minimum spacings, and overlap coupling between layers.
  */
-function computeScope(pieces: FastPiece[], cuts: FastCut[], active: Box[], layout: Pick<LayoutCell, "rules" | "lambda">, tech: ParasiticTech | undefined, st: Pick<FastPexState, "couplingRange" | "overlapLevels">, scope: Set<string> | null, anchorsByNet?: Map<string, { x: number; y: number; layer?: LayerName; metal?: boolean; box?: Box }[]>, rScope?: Set<string> | null): ScopeResult {
+function computeScope(pieces: FastPiece[], cuts: FastCut[], active: Box[], layout: Pick<LayoutCell, "rules" | "lambda">, tech: ParasiticTech | undefined, st: Pick<FastPexState, "couplingRange" | "overlapLevels">, scope: Set<string> | null, anchorsByNet?: Map<string, { x: number; y: number; layer?: LayerName; metal?: boolean; box?: Box; group?: string }[]>, rScope?: Set<string> | null): ScopeResult {
   const inScope = (n: string) => !scope || scope.has(n);
   const lam = layout.lambda;
   const r = new Map<string, number>();
@@ -161,7 +161,7 @@ function computeScope(pieces: FastPiece[], cuts: FastCut[], active: Box[], layou
   }
   const cutsByNet = new Map<string, FastCut[]>();
   for (const k of cuts) {
-    if (!inScope(k.net) || k.layer === "CONT") continue;
+    if (!inScope(k.net)) continue;
     const list = cutsByNet.get(k.net);
     if (list) list.push(k);
     else cutsByNet.set(k.net, [k]);
@@ -340,8 +340,8 @@ export function computeFastNetParasitics(layout: LayoutCell, tech?: ParasiticTec
   const cuts: FastCut[] = ex.cuts.map((k) => ({ shape: k.shape, layer: k.layer, box: boxOf(k.box), net: k.net }));
   const active = activeOf(flat);
   const st = { couplingRange: opts.couplingRange, overlapLevels: opts.overlap === false ? 0 : typeof opts.overlap === "number" ? opts.overlap : ROUTING.length, minCap: opts.minCap ?? 1e-18 };
-  const anchorsByNet = new Map<string, { x: number; y: number; layer?: LayerName; metal?: boolean; box?: Box }[]>();
-  const addAnchor = (net: string, pt: { x: number; y: number; layer?: LayerName; metal?: boolean; box?: Box }) => {
+  const anchorsByNet = new Map<string, { x: number; y: number; layer?: LayerName; metal?: boolean; box?: Box; group?: string }[]>();
+  const addAnchor = (net: string, pt: { x: number; y: number; layer?: LayerName; metal?: boolean; box?: Box; group?: string }) => {
     const list = anchorsByNet.get(net);
     if (list) list.push(pt);
     else anchorsByNet.set(net, [pt]);

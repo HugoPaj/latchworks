@@ -2710,6 +2710,7 @@
           "topPrefix": "tt_um_",
           "files": {"gds": "gds/{top}.gds", "lef": "lef/{top}.lef", "verilog": "src/project.v", "info": "info.yaml", "doc": "docs/info.md"},
           "supplyDirection": "input",
+          "clockPin": "clk",
           "info": [
             "# Tiny Tapeout project information (written by Latchworks)",
             "project:",
@@ -2718,7 +2719,7 @@
             "  discord:      \"\"",
             "  description:  \"{description}\"",
             "  language:     \"Analog\"",
-            "  clock_hz:     0",
+            "  clock_hz:     {clockHz}",
             "",
             "  # How many tiles your design occupies",
             "  tiles: \"1x2\"",

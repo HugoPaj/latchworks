@@ -59,7 +59,7 @@ node tools/cli.ts signoff <projectDir> [--cell name] [--check drc-magic|drc-klay
 node tools/cli.ts signoff <projectDir> --macro name [--check id,...] [--timeout minutes] [--json]
 node tools/cli.ts view    <projectDir> --cell name [--add spice|extracted|behavioral --from file [--id id] [--name n] [--subckt s] | --macro name | --delete id] [--json]
 node tools/cli.ts density <projectDir> [--cell name] [--die µm] [--fill [--save]] [--out dir] [--json]
-node tools/cli.ts export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir> [--unpack] [--signoff [--timeout minutes]] [--top name] [--title t] [--author a] [--description d] [--uses pin=what,...]
+node tools/cli.ts export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir> [--unpack] [--signoff [--timeout minutes]] [--top name] [--title t] [--author a] [--description d] [--uses pin=what,...] [--clock MHz]
 node tools/cli.ts migrate <projectDir> --to <pdkId> --out <dir>
 node tools/cli.ts import-gds <file.gds|file.oas> --pdk <pdkId> [--cell name] [--map 81/4=MET2,...] [--json]
 node tools/cli.ts padring <projectDir> [--cell name] [--pads S:analog:in,E:vdd,...] [--die WxH] [--supply net] [--ground net] [--no-seal] [--check id,...] [--out dir] [--save | --remove] [--json]
@@ -515,7 +515,9 @@ only supply pins) and the unused outputs the shuttle wants tied from `tie` (a bu
 net's stripe; the tied pins carry no label). A harnessed layout keeps the area's outline through
 edits (`withUpdatedBounds`). `core/harness-submission.ts` (pure) writes what the shuttle's
 repository takes (`submission`: GDS with the top cell renamed, LEF with the frame's directions,
-Verilog black box, info.yaml and docs from the package's templates) and lists, before writing,
+Verilog black box, info.yaml and docs from the package's templates; `{clockHz}` is the frequency of
+the frame's `clockPin` when the design wires it: `clockHz` (`cli export --clock MHz`), else the
+pulse or sine the cell's test bench drives that net with, `clockFrequencyOf`) and lists, before writing,
 what the shuttle's precheck would reject (`harnessSubmissionProblems`, which the precheck's
 `harness` item and `buildTapeoutBundle` use). `cli export --format tapeout --unpack` and MCP
 `build_tapeout_bundle` write those files; a harnessed layout goes to its harness's shuttle by
@@ -584,11 +586,16 @@ layout; a laid-out block's ideal R, C and L on its ports and rails, in no layout
 parent's nets, so a block is loaded after layout as before), `pexOnlyNets` keeps one net's parasitics, and `rankParasiticNets` ranks nets by how far
 they alone move the specs (a two-sided spec's move against half its window, `specScales`; so does
 `comparePrePost`'s %, so an offset near zero does not read as thousands of per cent). A net's lumped R is the largest between its terminals
-(`effectiveNetResistance`): a transistor's gate is reached on the nearest poly of the net, so a gate
-bar shared by fingers counts for each gate net alike (a latch's output, also a drain nearby, is not
-cut short on that drain's metal), its other terminals at its middle, any
+(`effectiveNetResistance`): a transistor's gate is reached on the poly of each of its own fingers
+(`ExtractedDevice.gates`; a modgen's outline holds its partner's fingers too) through the contacts
+onto its bar, the fingers one terminal (`group`) at the mean of their resistances, as a bar feeding
+fingers along its length is, so a gate bar shared by fingers counts for each gate net alike (a
+latch's output, also a drain nearby, is not cut short on that drain's metal); a dummy transistor is
+no terminal; its other terminals at its middle, any
 other device on its lowest metal inside each copy it was merged from (`deviceAnchors` with the
 terminal's role, `ExtractedDevice.parts`), and poly no terminal lands on (a resistor's head) is left to the device.
+A piece of a net with fewer than two terminals is measured from one end to the node farthest from
+it, and the mesh's 1 µΩ joins are merged before the solve, so a mirrored copy measures the same.
 `comparePrePost` leaves a measurement with neither limits nor a direction unjudged (`unjudged`) but
 names one that moved by more than half its value in the summary. An extracted view records the
 layout it was taken from (`CellView.layoutHash`, `layoutGeometryHash` in `core/model/cell-views.ts`:
@@ -695,6 +702,17 @@ qualify, anything else is matched in one row with a note (`capArrayProblem`).
 overrides), edits and validates the list, and checks a layout against it
 (`checkLayoutConstraints`). `generateLayoutFromCell` takes `layoutConstraints`, `floorplan`
 (`row`, `2d-rows`: PMOS over NMOS with the channel between, `symmetric`) and `pinEdges`.
+`symmetric` mirrors the first vertical symmetry constraint's pairs about its axis and draws the
+channel mirrored too (`mirrorNets`, `symmetricTracks`): two nets whose columns mirror share a track
+when apart, cross over at the axis on two tracks when they overlap (one on a metal-3 jog, the other
+on a metal-4 jumper, `twistShapes`, alternating along the lower and upper track when stacked; a
+pair whose crossover comes within spacing of another net's metal 3, metal 4 or via 3, or that the
+built-in DRC flags on it, is drawn side by side instead, with a note: `twistConflicts`), and a net
+that is its own mirror gets a track of its own, so each net of a
+pair sees the same wiring around it (a StrongARM's offset after layout: 0.6 mV against 74 mV,
+`test/layout-modgen-constraints.test.ts`). A net width rule over several track rows, or an edge pin
+on a mirrored net, leaves those tracks unmirrored with a note; any other floorplan with a vertical
+symmetry constraint says in a note that the pairs are not mirrored.
 `core/layout-eco.ts` (pure) diffs a layout against its schematic (`diffLayoutAgainstSource`)
 and updates it in place (`updateLayoutFromSource`: devices and blocks added, removed, resized
 and rewired, with the rest of the layout and its hand edits kept; `regenerateDevice` redraws

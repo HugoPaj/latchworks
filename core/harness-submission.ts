@@ -9,6 +9,7 @@ import { bboxOf, flattenLayout } from "./layout-spatial.ts";
 import { exportGds } from "./layout-gds.ts";
 import { layerLabel, type Box, type LayoutCell } from "./layout-types.ts";
 import { generateLef, type LefDirection } from "./macro-char.ts";
+import type { Circuit } from "./netlist.ts";
 import type { Pdk, PdkHarness } from "./pdk.ts";
 
 export interface SubmissionOptions {
@@ -21,6 +22,22 @@ export interface SubmissionOptions {
   pins?: Record<string, string>;
   howToTest?: string;
   externalHardware?: string;
+  /**
+   * The clock's frequency (Hz) for `{clockHz}` when the design wires the frame's clock pin; else
+   * the periodic source `circuit` (the cell's, with its test bench) drives the wired net with.
+   */
+  clockHz?: number;
+  circuit?: Pick<Circuit, "instances">;
+}
+
+/** The frequency (Hz) of the periodic source driving `net` in `circuit` (a pulse's 1 / period, a sine's), else undefined. */
+export function clockFrequencyOf(circuit: Pick<Circuit, "instances">, net: string): number | undefined {
+  for (const inst of circuit.instances) {
+    if (!("source" in inst) || inst.source !== "voltage" || (inst.conn.p !== net && inst.conn.n !== net)) continue;
+    if (inst.pulse && inst.pulse.period > 0) return 1 / inst.pulse.period;
+    if (inst.sine && inst.sine.freq > 0) return inst.sine.freq;
+  }
+  return undefined;
 }
 
 export interface HarnessSubmission {
@@ -174,6 +191,13 @@ export function harnessVerilogStub(h: PdkHarness, top: string): string {
   ].join("\n");
 }
 
+/** The clock's frequency when the design wires the frame's clock pin: the one given, else its net's source's. */
+function clockHzOf(layout: LayoutCell, pin: string | undefined, opts: SubmissionOptions): number | undefined {
+  const net = pin ? layout.harness!.connections[pin] : undefined;
+  if (!net) return undefined;
+  return opts.clockHz ?? (opts.circuit ? clockFrequencyOf(opts.circuit, net) : undefined);
+}
+
 /** The pins a design wires and what for: frame pin -> description. */
 function pinUses(layout: LayoutCell, opts: SubmissionOptions): Record<string, string> {
   const out: Record<string, string> = {};
@@ -224,6 +248,7 @@ export function harnessSubmission(layout: LayoutCell, pdk: Pdk, opts: Submission
     author: yamlText(opts.author ?? ""),
     description: yamlText(opts.description ?? `${layout.harness!.label}: ${top}`),
     analogPins: String(analog.length ? analog[analog.length - 1] + 1 : 0),
+    clockHz: String(Math.round(clockHzOf(layout, sub.clockPin, opts) ?? 0)),
     pinTable,
     howToTest: opts.howToTest ?? "Power the tile, then measure the analog pins listed above.",
     externalHardware: opts.externalHardware ?? "None beyond the measurement instruments.",

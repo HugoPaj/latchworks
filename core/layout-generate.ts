@@ -712,6 +712,198 @@ function symmetricRow(rules: DrcRules, units: Unit[], sym: SymmetryConstraint | 
   return { units: order, gaps };
 }
 
+/**
+ * A net's metal-3 track in the channel: `rows` track rows when it is wider than one, `below` above
+ * the lowest so the track under it keeps `space`, the spacing it needs (a wide wire's, when it is
+ * one). A twisted net's span is one of its two halves (`cols`: the columns it takes, by their middle).
+ */
+interface TrackSpan { net: string; x1: number; x2: number; track: number; w: number; rows: number; below: number; space: number; edge?: PinEdge; cols?: [number, number] }
+
+/**
+ * A mirrored pair crossing over at the axis on tracks `track` and `track + 1`: `p` runs left on
+ * the lower and right on the upper, joined by a metal-4 jumper between via 3s at `cx1` and `cx2`
+ * (along the upper track, or with `low` along the lower, so two twists stacked one over the other
+ * keep their jumpers apart); `q` runs left on the upper and right on the lower, joined by a
+ * metal-3 jog from `xa` to `xb`.
+ */
+interface Twist { p: string; q: string; xa: number; xb: number; cx1: number; cx2: number; track: number; low?: boolean }
+
+/**
+ * The symmetric floorplan's nets that mirror each other about its axis: each net whose every
+ * column's pins belong to devices of the symmetry constraint (`pairs`, `selfSymmetric`) whose
+ * partners' same pins are all on one net, with that net's columns at the mirrored places. A net
+ * that is its own mirror (a tail's, a supply) maps to itself. Undefined when no pair is found.
+ */
+function mirrorNets(columns: PlacedColumn[], sym: SymmetryConstraint, rules: DrcRules): { axis: number; partner: Map<string, string> } | undefined {
+  const g = rules.grid && rules.grid > 0 ? rules.grid : 5;
+  const partnerDev = new Map<string, string>();
+  for (const [a, b] of sym.pairs) {
+    partnerDev.set(a, b);
+    partnerDev.set(b, a);
+  }
+  for (const d of sym.selfSymmetric ?? []) if (!partnerDev.has(d)) partnerDev.set(d, d);
+  const mid = (c: { x1: number; x2: number }) => (c.x1 + c.x2) / 2;
+  const mean = (cs: PlacedColumn[]) => cs.reduce((a, c) => a + mid(c), 0) / cs.length;
+  // The axis: halfway between a pair drawn apart (mirror images, so their columns' means are too),
+  // else the middle of the symmetry's columns (a pair in one modgen, centred). Any net that does
+  // not mirror about it is left out below.
+  const own = columns.filter((c) => c.pins.some((p) => partnerDev.has(p.device)));
+  if (!own.length) return undefined;
+  let axis = mean(own);
+  for (const [a, b] of sym.pairs) {
+    const ca = columns.filter((c) => c.pins.some((p) => p.device === a)), cb = columns.filter((c) => c.pins.some((p) => p.device === b));
+    if (a !== b && ca.length && ca.length === cb.length && !ca.some((c) => cb.includes(c))) {
+      axis = (mean(ca) + mean(cb)) / 2;
+      break;
+    }
+  }
+  const netOfPin = new Map<string, string>();
+  const byNet = new Map<string, PlacedColumn[]>();
+  for (const c of columns) {
+    for (const p of c.pins) netOfPin.set(`${p.device}|${p.pin}`, c.net);
+    const list = byNet.get(c.net);
+    if (list) list.push(c);
+    else byNet.set(c.net, [c]);
+  }
+  const mirrorOf = (cs: PlacedColumn[]): string | undefined => {
+    let m: string | undefined;
+    for (const c of cs) {
+      if (c.down || !c.pins.length) return undefined;
+      for (const p of c.pins) {
+        const pd = partnerDev.get(p.device);
+        const n = pd === undefined ? undefined : netOfPin.get(`${pd}|${p.pin}`);
+        if (n === undefined || (m !== undefined && n !== m)) return undefined;
+        m = n;
+      }
+    }
+    return m;
+  };
+  const partner = new Map<string, string>();
+  for (const [net, cs] of byNet) {
+    const m = mirrorOf(cs);
+    const ms = m === undefined ? undefined : byNet.get(m);
+    if (!ms || ms.length !== cs.length) continue;
+    if (cs.every((c) => ms.some((o) => Math.abs(mid(o) - (2 * axis - mid(c))) <= 2 * g))) partner.set(net, m!);
+  }
+  for (const [a, b] of partner) if (partner.get(b) !== a) partner.delete(a);
+  return partner.size ? { axis, partner } : undefined;
+}
+
+/**
+ * The channel's tracks for the symmetric floorplan, as items to pack (each `rows` rows high, over
+ * `segs`, its spans' `track` relative to the item's lowest row): a mirrored pair whose spans lie
+ * apart shares one track, a pair whose spans overlap crosses over at the axis on two (`twist`,
+ * unless `noTwist` holds it, `p|q`, or a column of the pair stands in the crossing), a net that is its own mirror
+ * has a track of its own, and every other net is packed as usual. The mirrored items go first,
+ * so they take the same tracks on both sides.
+ */
+function symmetricTracks(
+  rules: DrcRules,
+  spans: TrackSpan[],
+  mirror: { axis: number; partner: Map<string, string> },
+  byNet: Map<string, PlacedColumn[]>,
+  ch: { trackW: number; trackGap: number },
+  noTwist: Set<string>,
+  note: (text: string) => void,
+): { items: { spans: TrackSpan[]; rows: number; segs: { x1: number; x2: number; space: number }[]; twist?: Omit<Twist, "track"> }[] } {
+  const lam = rules.lambda;
+  const g = rules.grid && rules.grid > 0 ? rules.grid : 5;
+  const A = mirror.axis;
+  const tol = 2 * g;
+  const of = new Map(spans.map((sp) => [sp.net, sp]));
+  const mirrored: ReturnType<typeof symmetricTracks>["items"] = [];
+  const rest: ReturnType<typeof symmetricTracks>["items"] = [];
+  const done = new Set<string>();
+  const h3 = ceilGrid(Math.max(2 * lam, (rules.cutSize?.VIA3 ?? 2 * lam) / 2 + encOf(rules, "VIA3", "MET3")), g);
+  const mid = (c: { x1: number; x2: number }) => (c.x1 + c.x2) / 2;
+  for (const sp of spans) sp.track = 0;
+  for (const sp of spans) {
+    if (done.has(sp.net)) continue;
+    done.add(sp.net);
+    const m = mirror.partner.get(sp.net);
+    const o = m === undefined ? undefined : of.get(m);
+    const one = { spans: [sp], rows: 1, segs: [sp] };
+    if (o && (sp.edge || o.edge)) note(`Symmetry: ${sp.net === o.net ? sp.net : `${sp.net} and ${o.net}`} ${sp.net === o.net ? "has" : "have"} a pin on an edge, so ${sp.net === o.net ? "its track is" : "their tracks are"} not mirrored. Put mirrored pins on mirrored edges (W and E), or none.`);
+    if (!o || sp.edge || o.edge || Math.abs(sp.x1 + o.x2 - 2 * A) > tol || Math.abs(sp.x2 + o.x1 - 2 * A) > tol) {
+      rest.push(one);
+      continue;
+    }
+    if (o === sp) {
+      mirrored.push(one);
+      continue;
+    }
+    done.add(o.net);
+    const [l, r] = sp.x1 <= o.x1 ? [sp, o] : [o, sp];
+    if (l.x2 + Math.max(l.space, r.space) <= r.x1) {
+      mirrored.push({ spans: [l, r], rows: 1, segs: [l, r] });
+      continue;
+    }
+    const [P, Q] = sp.net < o.net ? [sp, o] : [o, sp];
+    const xa = snapGrid(A - ch.trackW / 2, g), xb = xa + ch.trackW;
+    const e1 = xa - ch.trackGap, e2 = xb + ch.trackGap;
+    const cx1 = e1 - h3, cx2 = e2 + h3;
+    const pc = byNet.get(P.net) ?? [], qc = byNet.get(Q.net) ?? [];
+    const clear = pc.every((c) => (mid(c) < A ? c.x2 <= cx1 - h3 : c.x1 >= cx2 + h3)) && qc.every((c) => (mid(c) < A ? c.x2 <= xa : c.x1 >= xb));
+    if (noTwist.has(`${P.net}|${Q.net}`) || !clear) {
+      if (!clear) note(`Symmetry: a column of ${P.net} or ${Q.net} stands where the pair would cross over at the axis, so they run on tracks side by side. Check their parasitics after extraction.`);
+      rest.push(one, { spans: [o], rows: 1, segs: [o] });
+      continue;
+    }
+    const half = (net: TrackSpan, x1: number, x2: number, track: number, left: boolean): TrackSpan => ({ ...net, x1, x2, track, cols: left ? [-Infinity, A] : [A, Infinity] });
+    const parts = [
+      half(P, Math.min(P.x1, cx1 - h3), e1, 0, true),
+      half(P, e2, Math.max(P.x2, cx2 + h3), 1, false),
+      half(Q, Math.min(Q.x1, xa), xb, 1, true),
+      half(Q, xa, Math.max(Q.x2, xb), 0, false),
+    ];
+    const lo = Math.min(...parts.map((x) => x.x1)), hi = Math.max(...parts.map((x) => x.x2));
+    mirrored.push({ spans: parts, rows: 2, segs: [{ x1: lo, x2: hi, space: Math.max(P.space, Q.space) }], twist: { p: P.net, q: Q.net, xa, xb, cx1, cx2 } });
+  }
+  const order = (a: { segs: { x1: number }[] }, b: { segs: { x1: number }[] }) => Math.min(...a.segs.map((x) => x.x1)) - Math.min(...b.segs.map((x) => x.x1));
+  return { items: [...mirrored.sort((a, b) => b.rows - a.rows || order(a, b)), ...rest.sort(order)] };
+}
+
+/** A twist's crossover (`ty`: a track's bottom): `q`'s metal-3 jog, and `p`'s via 3s and metal-4 jumper. */
+function twistShapes(rules: DrcRules, tw: Twist, ty: (track: number) => number, trackW: number): LayoutRect[] {
+  const lam = rules.lambda;
+  const g = rules.grid && rules.grid > 0 ? rules.grid : 5;
+  const lo = snapGrid(ty(tw.track) + trackW / 2, g), hi = snapGrid(ty(tw.track + 1) + trackW / 2, g);
+  const a4 = ceilGrid(Math.max(2 * lam, (rules.cutSize?.VIA3 ?? 2 * lam) / 2 + encOf(rules, "VIA3", "MET4"), (rules.minWidth.MET4 ?? 0) / 2), g);
+  const cut = (x: number, y: number): LayoutRect => ({ id: newShapeId(), layer: "VIA3", ...cutBox(rules, "VIA3", { x1: x - lam, y1: y - lam, x2: x + lam, y2: y + lam }), net: tw.p, role: "via" });
+  // The jumper: up at `cx1` and along the upper track, or (`low`) along the lower track and up at `cx2`.
+  const along = tw.low ? lo : hi, upAt = tw.low ? tw.cx2 : tw.cx1;
+  return [
+    { id: newShapeId(), layer: "MET3", x1: tw.xa, y1: ty(tw.track), x2: tw.xb, y2: ty(tw.track + 1) + trackW, net: tw.q, role: "route" },
+    cut(tw.cx1, lo),
+    { id: newShapeId(), layer: "MET4", x1: upAt - a4, y1: lo - a4, x2: upAt + a4, y2: hi + a4, net: tw.p, role: "route" },
+    { id: newShapeId(), layer: "MET4", x1: tw.cx1 - a4, y1: along - a4, x2: tw.cx2 + a4, y2: along + a4, net: tw.p, role: "route" },
+    cut(tw.cx2, hi),
+  ];
+}
+
+/**
+ * The twists (`p|q`) whose crossover clashes with something: another net's metal 3, metal 4 or
+ * via 3 (or a keep-out) within spacing of one of its shapes, which the built-in DRC does not flag
+ * when they touch (it takes touching shapes of two nets for one), or a DRC finding on its shapes.
+ */
+function twistConflicts(rules: DrcRules, cell: LayoutCell, crossings: { key: string; shapes: LayoutRect[] }[]): string[] {
+  if (!crossings.length) return [];
+  const all = cell.refs?.length ? flattenLayout(cell).shapes : cell.shapes;
+  const out: string[] = [];
+  for (const c of crossings) {
+    const own = new Set(c.shapes.map((s) => s.id));
+    const box = bboxOf(c.shapes);
+    const near = grow(box, 4 * rules.lambda + Math.max(rules.minSpacing.MET3 ?? 0, rules.minSpacing.MET4 ?? 0, rules.minSpacing.VIA3 ?? 0));
+    const clash = all.some((o) => {
+      if (own.has(o.id) || (o.layer !== "MET3" && o.layer !== "MET4" && o.layer !== "VIA3") || gapOf(o, near) > 0) return false;
+      return c.shapes.some((s) => s.layer === o.layer && (o.net !== s.net || o.role === "keepout") && gapOf(s, o) < spacingBetween(rules, s.layer, s, o));
+    });
+    const region = grow(box, 2 * rules.lambda);
+    if (clash || runDrc(cell, rules, { region, skipAntenna: true }).some((v) => v.shapes.some((id) => own.has(id)))) out.push(c.key);
+  }
+  return out;
+}
+
 /** One row: every unit's access edge on y = 0, spaced by 10 lambda (or the well spacing). */
 function placeRow(rules: DrcRules, units: Unit[], gaps?: number[]): Placement {
   const lam = rules.lambda;
@@ -1312,12 +1504,16 @@ function generateCell(circuit0: Circuit, env: LayoutEnv, opts0: GenerateOptions,
   }
   let units = built.units;
   let gaps: number[] | undefined;
+  let sym: SymmetryConstraint | undefined;
   if (floorplan === "symmetric") {
     const syms = constraints.filter((c): c is SymmetryConstraint => c.kind === "symmetry");
-    const sym = syms.find((s) => s.axis === "vertical");
+    sym = syms.find((s) => s.axis === "vertical");
     if (!sym) notes.push(syms.length ? "Floorplan: the symmetric floorplan mirrors about a vertical axis; this cell's symmetry is horizontal, so it is laid out in one row." : "Floorplan: symmetric, but the cell has no symmetry constraint. Add one (Constraints, Symmetry) and regenerate.");
     if (syms.length > 1) notes.push("Floorplan: only the first vertical symmetry constraint shapes the placement.");
     ({ units, gaps } = symmetricRow(rules, units, sym, notes));
+  } else {
+    const s = constraints.find((c): c is SymmetryConstraint => c.kind === "symmetry" && c.axis === "vertical");
+    if (s) notes.push(`${s.id}: this floorplan does not mirror the symmetry's pairs, so their nets' wiring and parasitics differ (a comparator's offset after layout). Choose the symmetric floorplan to mirror them.`);
   }
 
   const isolated = new Set([...devC.values()].filter((c) => c.isolatedWell).map((c) => c.device));
@@ -1360,6 +1556,8 @@ function generateCell(circuit0: Circuit, env: LayoutEnv, opts0: GenerateOptions,
     if (list) list.push(c);
     else byNet.set(c.net, [c]);
   }
+  // The symmetric floorplan's nets in mirror pairs about its axis: their tracks are drawn mirrored too.
+  const mirror = route && sym ? mirrorNets(trial.columns, sym, rules) : undefined;
   // Loops, not Math.min(...shapes): spreading every shape overflows the call stack on a large cell.
   let xmin = 0, xmax = 0;
   for (const s of trial.shapes) {
@@ -1378,13 +1576,17 @@ function generateCell(circuit0: Circuit, env: LayoutEnv, opts0: GenerateOptions,
   const wide = route ? netWidthRules(constraints, rules) : new Map<string, number>();
   const ch = channelGeometry(rules);
   const wideCols = (bridge: Set<string>) => widenColumns(rules, trial, wide, bridge, colKey, floorplan === "row");
-  const draw = (bridge: Set<string>): { cell: LayoutCell; risers: Map<string, { key: string; net: string }> } => {
+  const noteOnce = (text: string) => {
+    if (!notes.includes(text)) notes.push(text);
+  };
+  type Crossing = { key: string; shapes: LayoutRect[] };
+  const draw = (bridge: Set<string>, noTwist: Set<string>): { cell: LayoutCell; risers: Map<string, { key: string; net: string }>; crossings: Crossing[] } => {
     const risers = new Map<string, { key: string; net: string }>();
     const colBox = wideCols(bridge);
     const bx = (c: PlacedColumn): { x1: number; x2: number } => colBox.riser.get(colKey(c)) ?? c;
     // A track takes `rows` track rows when it is wider than one, `below` above the lowest so the
     // track under it keeps `space`, the spacing it needs (a wide wire's, when it is one).
-    type Span = { net: string; x1: number; x2: number; track: number; w: number; rows: number; below: number; space: number; edge?: PinEdge };
+    type Span = TrackSpan;
     const spans: Span[] = [];
     if (route)
       for (const [net, cs] of byNet) {
@@ -1406,21 +1608,45 @@ function generateCell(circuit0: Circuit, env: LayoutEnv, opts0: GenerateOptions,
         const below = Math.max(0, space - ch.trackGap);
         spans.push({ net, x1, x2, track: -1, w, rows: Math.ceil((below + w + space) / ch.pitch), below, space, ...(e ? { edge: e } : {}) });
       }
-    // Left-edge packing, the wide tracks first (lowest: their risers are the shortest).
-    const order = [...spans].sort((a, b) => b.rows - a.rows || a.x1 - b.x1);
     const rowsUsed: { x1: number; x2: number; space: number }[][] = [];
-    const free = (t: number, sp: Span) => (rowsUsed[t] ?? []).every((o) => o.x2 + Math.max(o.space, sp.space) <= sp.x1 || sp.x2 + Math.max(o.space, sp.space) <= o.x1);
-    for (const sp of order) {
-      let t = 0;
-      while (!Array.from({ length: sp.rows }, (_, k) => free(t + k, sp)).every(Boolean)) t++;
-      for (let k = 0; k < sp.rows; k++) (rowsUsed[t + k] ??= []).push({ x1: sp.x1, x2: sp.x2, space: sp.space });
-      sp.track = t;
+    const free = (t: number, sp: { x1: number; x2: number; space: number }) => (rowsUsed[t] ?? []).every((o) => o.x2 + Math.max(o.space, sp.space) <= sp.x1 || sp.x2 + Math.max(o.space, sp.space) <= o.x1);
+    // The symmetric floorplan's mirrored nets (`mirror`) on mirrored tracks: a pair apart shares one
+    // track, a pair across the axis twists there over two (each net half on each), and a net that is
+    // its own mirror has a track of its own; so each net of a pair sees the same wiring around it.
+    const crossings: Twist[] = [];
+    const symmetric = !!mirror && spans.every((sp) => sp.rows === 1);
+    if (mirror && !symmetric) noteOnce("Symmetry: a net width rule takes several track rows, so the channel's tracks are packed as in a row, not mirrored. Check the mirrored nets' parasitics after extraction.");
+    if (symmetric) {
+      const plan = symmetricTracks(rules, spans, mirror!, byNet, ch, noTwist, noteOnce);
+      spans.length = 0;
+      for (const it of plan.items) {
+        let t = 0;
+        while (!Array.from({ length: it.rows }, (_, k) => it.segs.every((sg) => free(t + k, sg))).every(Boolean)) t++;
+        for (let k = 0; k < it.rows; k++) for (const sg of it.segs) (rowsUsed[t + k] ??= []).push(sg);
+        for (const sp of it.spans) {
+          sp.track += t;
+          spans.push(sp);
+        }
+        if (it.twist) crossings.push({ ...it.twist, track: t });
+      }
+      // Twists one over the other alternate their jumpers (along the lower track, then the upper).
+      crossings.sort((a, b) => a.track - b.track).forEach((tw, k) => (tw.low = k % 2 === 0));
+    } else {
+      // Left-edge packing, the wide tracks first (lowest: their risers are the shortest).
+      const order = [...spans].sort((a, b) => b.rows - a.rows || a.x1 - b.x1);
+      for (const sp of order) {
+        let t = 0;
+        while (!Array.from({ length: sp.rows }, (_, k) => free(t + k, sp)).every(Boolean)) t++;
+        for (let k = 0; k < sp.rows; k++) (rowsUsed[t + k] ??= []).push({ x1: sp.x1, x2: sp.x2, space: sp.space });
+        sp.track = t;
+      }
     }
     const trackEnd = rowsUsed;
     // Any order of whole tracks is as valid as the packing's: the tracks whose nets have the most
     // columns rising from below go lowest (shortest risers), the ones fed from the row above highest.
-    // (Not with a track over several rows: those stay lowest, as packed.)
-    if (trackEnd.length > 1 && spans.every((sp) => sp.rows === 1)) {
+    // (Not with a track over several rows: those stay lowest, as packed; nor with mirrored tracks,
+    // whose twists need their two tracks side by side.)
+    if (!symmetric && trackEnd.length > 1 && spans.every((sp) => sp.rows === 1)) {
       const pull = trackEnd.map(() => 0);
       for (const sp of spans) for (const c of byNet.get(sp.net) ?? []) pull[sp.track] += c.down ? -1 : 1;
       const rank = pull.map((p, t) => ({ p, t })).sort((a, b) => b.p - a.p || a.t - b.t);
@@ -1469,6 +1695,7 @@ function generateCell(circuit0: Circuit, env: LayoutEnv, opts0: GenerateOptions,
       shapes.push({ id: newShapeId(), layer: "MET3", x1: sp.x1, y1: ty, x2: sp.x2, y2: ty + tw, net: sp.net, role: "route" });
       const tc = snap(ty + tw / 2);
       for (const c of nets.get(sp.net) ?? []) {
+        if (sp.cols && ((c.x1 + c.x2) / 2 < sp.cols[0] || (c.x1 + c.x2) / 2 > sp.cols[1])) continue;
         const b = { ...bx(c), net: c.net };
         const mid = (b.x1 + b.x2) / 2;
         if (!c.down && bridge.has(colKey(c))) {
@@ -1491,6 +1718,13 @@ function generateCell(circuit0: Circuit, env: LayoutEnv, opts0: GenerateOptions,
         const x1 = sp.edge === "W" ? sp.x1 : sp.x2 - tw;
         pins.push({ name: sp.net, net: sp.net, layer: "MET3", x1, y1: ty, x2: x1 + tw, y2: ty + tw });
       }
+    }
+
+    const crossed: Crossing[] = [];
+    for (const tw of crossings) {
+      const made = twistShapes(rules, tw, (t) => lift + band + base + t * pitch, trackW);
+      pushAll(shapes, made);
+      crossed.push({ key: `${tw.p}|${tw.q}`, shapes: made });
     }
 
     const labels: LayoutLabel[] = columns.map((c) => ({ text: c.net, layer: "MET2" as LayerName, x: (c.x1 + c.x2) / 2, y: c.at ?? (c.down ? c.ay + 2 * lam : c.ay - 2 * lam) }));
@@ -1556,18 +1790,35 @@ function generateCell(circuit0: Circuit, env: LayoutEnv, opts0: GenerateOptions,
       ...(constraints.length ? { layoutConstraints: constraints } : {}),
     };
     // A supply that reaches no routed column (only taps and rails): its rail is the pin.
-    return { cell: addSupplyPins(cell, supplies).layout, risers };
+    return { cell: addSupplyPins(cell, supplies).layout, risers, crossings: crossed };
   };
-  let drawn = draw(new Set());
+  // A twist whose crossover comes within spacing of another net's metal 3, metal 4 or via 3 (a
+  // bridged column's riser, another twist), or that the built-in DRC flags, is drawn untwisted
+  // instead: that pair on two tracks side by side.
+  const bridge = new Set<string>();
+  const noTwist = new Set<string>();
+  let drawn!: ReturnType<typeof draw>;
+  const redraw = () => {
+    for (;;) {
+      drawn = draw(bridge, noTwist);
+      const bad = twistConflicts(rules, drawn.cell, drawn.crossings);
+      if (!bad.length) return;
+      for (const key of bad) {
+        noTwist.add(key);
+        const [p, q] = key.split("|");
+        noteOnce(`Symmetry: ${p} and ${q} could not cross over at the axis, so they run on tracks side by side. Check their parasitics after extraction.`);
+      }
+    }
+  };
+  redraw();
   if (!route) return drawn.cell;
   // The band under the channel lengthens every other riser a little, which can tip one more
   // over the limit: bridge those too (the band does not grow again, so this settles at once).
-  const bridge = new Set<string>();
   for (let pass = 0; pass < 3; pass++) {
     const more = [...antennaBridges(drawn.cell, drawn.risers, trial.columns)].filter((k) => !bridge.has(k));
     if (!more.length) break;
     for (const k of more) bridge.add(k);
-    drawn = draw(bridge);
+    redraw();
   }
   return drawn.cell;
 }

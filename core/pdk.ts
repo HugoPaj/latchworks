@@ -660,8 +660,9 @@ export interface PdkHarness {
 /**
  * The files a shuttle's project repository takes for a harnessed design. Paths and texts may use
  * `{top}` (the top cell's name), `{title}`, `{author}`, `{description}`, `{analogPins}` (how many
- * analog pins are wired) and `{pin:<frame pin>|<another>}` (what the design uses the first of those
- * pins it wires for, "" when none); values are escaped for a double-quoted YAML string.
+ * analog pins are wired), `{clockHz}` (the clock's frequency in Hz when `clockPin` is wired, else 0)
+ * and `{pin:<frame pin>|<another>}` (what the design uses the first of those pins it wires for, ""
+ * when none); values are escaped for a double-quoted YAML string.
  */
 export interface PdkHarnessSubmission {
   /** The top cell's name starts with this, and holds only letters, digits and "_". */
@@ -670,6 +671,8 @@ export interface PdkHarnessSubmission {
   files: { gds: string; lef: string; verilog: string; info?: string; doc?: string };
   /** Direction of the supply ports in the Verilog black box. */
   supplyDirection: "input" | "inout";
+  /** The frame's clock pin, whose frequency `{clockHz}` gives when the design wires it. */
+  clockPin?: string;
   /** The project description file's lines (`files.info`), with the placeholders above. */
   info?: string[];
   /** The documentation file's lines (`files.doc`): also `{pinTable}` (the wired pins), `{howToTest}` and `{externalHardware}`. */

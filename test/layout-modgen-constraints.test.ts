@@ -27,8 +27,11 @@ import {
 } from "../core/layout.ts";
 import { capArrayCentroids, capArrayOrder, capArrayShape } from "../core/layout-cap-array.ts";
 import type { Circuit } from "../core/netlist.ts";
+import { toCircuit } from "../core/model/circuit.ts";
+import { templateProject } from "../core/model/templates.ts";
 import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
 import type { Pdk } from "../core/pdk.ts";
+import { extractParasiticSubckt, netParasitics } from "../core/pex.ts";
 import { circuitOf, mos, ota, passives, twoTerminal } from "./layout-fixtures.ts";
 
 const PDKS = listPdkIds().map((id) => loadPdk(id));
@@ -187,6 +190,53 @@ for (const pdk of PDKS) {
     assert.ok(pin("out").y2 >= Math.max(...edged.pins.filter((p) => p.net !== "out").map((p) => p.y2)), "out on the north edge");
   });
 }
+
+test("symmetric floorplan: a StrongARM's mirrored nets get mirrored tracks, so each pair's parasitics match", () => {
+  // In one row the clock's track ran beside one output only (3.5 fF against 0.7 fF on SKY130),
+  // which alone gave the comparator a 90 mV offset after layout. Mirrored nets now share a track
+  // or cross over at the axis, so each net of a pair sees the same wiring around it.
+  const sym: LayoutConstraint = { id: "S1", kind: "symmetry", axis: "vertical", pairs: [["M1", "M2"], ["M3", "M4"], ["M5", "M6"], ["M7", "M8"], ["M9", "M10"]], selfSymmetric: ["M0"] };
+  for (const pdk of PDKS) {
+    const project = templateProject("strongarm", pdk);
+    const cell = project.cells[0];
+    const { circuit } = toCircuit(cell, { pdk, project });
+    const layout = clean(pdk, circuit, { name: cell.name, floorplan: "symmetric", layoutConstraints: [sym] }, `${pdk.id} StrongARM symmetric`);
+    assert.ok(layout.shapes.some((s) => s.layer === "MET4" && (s.net === "outp" || s.net === "outn")), `${pdk.id}: the outputs cross over at the axis`);
+    const P = netParasitics(extractParasiticSubckt(circuit, layout, { pdk }));
+    const near = (a: number, b: number, rel: number, abs: number) => Math.abs(a - b) <= abs + rel * Math.max(a, b);
+    for (const [a, b] of [["inp", "inn"], ["outp", "outn"], ["n1", "n2"]]) {
+      const x = P.get(a)!, y = P.get(b)!;
+      assert.ok(near(x.r, y.r, 0.02, 1), `${pdk.id} ${a}/${b}: R ${x.r} vs ${y.r} Ω`);
+      assert.ok(near(x.c + x.cc, y.c + y.cc, 0.03, 0), `${pdk.id} ${a}/${b}: C ${x.c + x.cc} vs ${y.c + y.cc} F`);
+      for (const n of ["clk", "vdd", "0", "n3"]) {
+        const cx = x.couplings.find((k) => k.net === n)?.c ?? 0, cy = y.couplings.find((k) => k.net === n)?.c ?? 0;
+        assert.ok(near(cx, cy, 0.1, 0.05e-15), `${pdk.id} ${a}/${b} to ${n}: ${cx} vs ${cy} F`);
+      }
+    }
+    assert.ok(!layout.notes.some((n) => n.startsWith("Symmetry:")), `${pdk.id}: ${layout.notes.filter((n) => n.startsWith("Symmetry:")).join(" ")}`);
+    // The same constraint on the plain row is not drawn mirrored, and the generator says so.
+    const row = generateLayoutFromCell(circuit, { pdk }, { name: cell.name, layoutConstraints: [sym] });
+    assert.ok(row.notes.some((n) => n.startsWith("S1: this floorplan does not mirror")), `${pdk.id}: the row says to choose the symmetric floorplan`);
+  }
+});
+
+test("symmetric floorplan: two crossing pairs stacked in the channel both cross over, their jumpers kept apart", () => {
+  for (const pdk of PDKS) {
+    const circuit = circuitOf(pdk, "xx2", [
+      mos(pdk, "M1", "nmos", { d: "a", g: "b", s: "0", b: "0" }, 2, undefined, 2),
+      mos(pdk, "M2", "nmos", { d: "b", g: "a", s: "0", b: "0" }, 2, undefined, 2),
+      mos(pdk, "M3", "nmos", { d: "c", g: "e", s: "a", b: "0" }, 2, undefined, 2),
+      mos(pdk, "M4", "nmos", { d: "e", g: "c", s: "b", b: "0" }, 2, undefined, 2),
+      mos(pdk, "M5", "nmos", { d: "c", g: "a", s: "0", b: "0" }, 2, undefined, 2),
+      mos(pdk, "M6", "nmos", { d: "e", g: "b", s: "0", b: "0" }, 2, undefined, 2),
+      mos(pdk, "M7", "nmos", { d: "t", g: "clk", s: "0", b: "0" }, 2, undefined, 2),
+    ], ["a", "b", "c", "e", "clk", "0"]);
+    const sym: LayoutConstraint = { id: "S1", kind: "symmetry", axis: "vertical", pairs: [["M1", "M2"], ["M3", "M4"], ["M5", "M6"]], selfSymmetric: ["M7"] };
+    const layout = clean(pdk, circuit, { name: "xx2", floorplan: "symmetric", layoutConstraints: [sym] }, `${pdk.id} two crossing pairs`);
+    const jumpers = new Set(layout.shapes.filter((s) => s.layer === "MET4").map((s) => s.net));
+    assert.equal(jumpers.size, 2, `${pdk.id}: both pairs cross over (${[...jumpers]}; ${layout.notes.filter((n) => n.startsWith("Symmetry:")).join(" ")})`);
+  }
+});
 
 test("constraint list editing and validation", () => {
   const pdk = PDKS[0];

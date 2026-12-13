@@ -131,6 +131,16 @@ for (const pdk of withHarness) {
     assert.match(info, /Input/);
     assert.match(String(sub.files[sub.paths.doc!]), /Inverts/);
     assert.throws(() => harnessSubmission(L, pdk, { top: "inverter" }), /starts with tt_um_/);
+    // clock_hz: 0 while the frame's clock pin is free; with it wired, the frequency of the source
+    // the cell's test bench drives that net with, or the one given.
+    assert.match(info, /clock_hz:\s+0\n/);
+    const net = Object.values(L.harness!.connections)[0];
+    const clocked: LayoutCell = { ...L, harness: { ...L.harness!, connections: { ...L.harness!.connections, [h.submission!.clockPin!]: net } } };
+    const tb = { instances: [{ id: "VCLK", source: "voltage" as const, conn: { p: net, n: "0" }, pulse: { v1: 0, v2: 1.8, delay: 0, rise: 1e-10, fall: 1e-10, width: 1e-8, period: 2e-8 } }] };
+    const infoOf = (o: Parameters<typeof harnessSubmission>[2]) => String(harnessSubmission(clocked, pdk, { top: "tt_um_lw_inv", ...o }).files["info.yaml"]);
+    assert.match(infoOf({ circuit: tb }), /clock_hz:\s+50000000\n/);
+    assert.match(infoOf({ circuit: tb, clockHz: 12e6 }), /clock_hz:\s+12000000\n/);
+    assert.match(infoOf({}), /clock_hz:\s+0\n/, "no source and none given");
   });
 
   test(`${pdk.id}: the tapeout bundle carries the shuttle's files, and the precheck's harness item fails with a fix`, () => {
