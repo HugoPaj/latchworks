@@ -264,16 +264,18 @@ clean in KLayout DRC and passes LVS with Magic and Netgen, which compares IHP's 
 filler cells as closed boxes (present, of the right kind, on the right nets; their insides are
 taken from the foundry as delivered; a wire of yours through a pad's inside is left to the
 built-in DRC, which flags it) and the core device for device; a pad on the wrong net, a pad
-missing and a pad of the wrong kind each fail it. Magic DRC flags 4 spots inside IHP's own
-supply pad cells where they meet their neighbours, and IHP's KLayout LVS deck (which has no
-black-box option) finds 3 device differences inside them: it compares the substrate-tie area of
-each abutted supply pad merged with its neighbours' exactly with the per-cell value in IHP's
-CDL. The package records each of those exactly (Magic's by rule and box in the cell, KLayout's
-by device class with the layout's and the schematic's values), so the ringed inverter passes
-both with them marked as the foundry's, and any other finding, a recorded one missing, or a
+missing and a pad of the wrong kind each fail it. Magic DRC reads IHP's pad cells flattened
+into the chip (read hierarchically, Magic misreads the substrate contact ring split between the
+pads and the cells inside them, as IHP's own Magic setup flattens such cells for) and finds
+nothing inside them, also with digital input and output pads; a shape of yours inside a pad
+fails it. IHP's KLayout LVS deck (which has no black-box option) finds 3 device differences
+inside the pads: it compares the substrate-tie area of each abutted supply pad merged with its
+neighbours' exactly with the per-cell value in IHP's CDL. The package records each of those
+exactly (by device class with the layout's and the schematic's values), so the ringed inverter
+passes with them marked as the foundry's, and any other finding, a recorded one missing, or a
 ring that is wrong (the same three cases) fails with expected against found. The records hold
-for the ring the engine test draws (its supply pads on 4 µm fillers); another arrangement whose
-neighbours change them fails, and its findings need reviewing before they are recorded. On
+for the ring the engine test draws; another arrangement whose neighbours change them fails,
+and its findings need reviewing before they are recorded. On
 SKY130 and GF180MCU the inverter placed in Tiny Tapeout's analog tile is clean in every DRC,
 LVS and antenna deck of its package, and pins named the other way round fail LVS; its files pass
 every item of Tiny Tapeout's own precheck (tt-support-tools 53ac72e), and submissions without the

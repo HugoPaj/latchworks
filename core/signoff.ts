@@ -48,6 +48,7 @@ export {
   lvsBlackBoxes,
   lvsBlackBoxLef,
   magicDrcAbstracts,
+  magicDrcFlattened,
   signoffAbstractLef,
   lvsSchematicNetlist,
   macroLvsSchematic,

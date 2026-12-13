@@ -124,6 +124,13 @@ export interface SignoffJob {
    * one of those cells (a ring wire landing on a pad's pin); a finding there is kept.
    */
   abstractCells?: { structures: string[]; why: string; ours?: Box[] };
+  /**
+   * Magic DRC: the foundry cells (structures) flattened into the top cell as Magic reads the GDS,
+   * each with every structure under it (`lvsBlackBox.magicFlatten`), and the package's reason.
+   * What Magic finds inside them is held to the package's record; `ours`: the boxes of the
+   * layout's own shapes that reach into one of them, where a finding is the user's.
+   */
+  flattenedCells?: { structures: string[]; why: string; ours?: Box[] };
   /** Magic antenna: the foundry cells (structures) whose inside Magic's rules do not describe; findings inside them are left out, with the package's reason. */
   opaqueCells?: { structures: string[]; why: string };
   /**

@@ -852,6 +852,24 @@ inverter's ring), saying how many. The package's other DRC deck (KLayout) reads 
 full. A wire of the user's that is too narrow still fails Magic DRC, and pads that abut without
 their filler fail KLayout DRC (`test/signoff-engine.test.ts`).
 
+`magicFlatten` (optional) is a sentence saying why Magic DRC reads the `cells` flattened into the
+top cell instead: for a library whose geometry Magic's rules describe but whose hierarchy it
+misreads. IHP's sg13g2_io pads carry a substrate contact ring across every pad, split between
+the pad, the cells inside it (clamps, diodes) and its neighbour; read hierarchically, Magic's
+`exact_overlap` rule on contacts reports each piece ("This layer can't abut or partially overlap
+between subcells", over a hundred per seam where an input, output or I/O ground pad meets its
+neighbour) and "Can't overlap those layers" where a cell inside a supply pad reaches past its
+edge, though the geometry is whole and IHP's KLayout deck finds nothing. With it, the Magic DRC
+script flattens each ring cell the layout places, and every structure under it, as it reads the
+GDS (`gds flatglob <structure>` before `gds read`, as IHP's own `read_sram_gds.tcl` does for
+cells Magic misreads; `magicDrcFlattened`, `SignoffJob.flattenedCells`). Magic then reports
+nothing inside IHP's pads (the inverter's ring and one with digital input and output pads, in
+about five minutes against nine read hierarchically), so the package records nothing there: a
+finding inside a pad fails the run, and one that touches a shape of the user's there is the
+user's. The report says "(foundry ring cells read flat)" with the sentence. A Metal2 sliver of
+the user's inside an input pad fails (`test/signoff-engine.test.ts`). `magicOpaque` wins when
+both are given.
+
 A hierarchical KLayout deck (SKY130's) reports a finding in the cell it lies in, in that cell's
 own coordinates. `parseKlayoutReport` keeps the cell (`inCell`) and `readSignoffRun` places it:
 a finding inside a foundry cell the layout places is shown in its first placement
@@ -916,10 +934,10 @@ seal ring; the foundry decks get the GDS flattened with the pads as the foundry'
 
 #### Recorded findings inside foundry cells (`cells.<id>.foundryFindings`)
 
-Some findings of a deck inside a foundry cell are the foundry's own: IHP's Magic DRC flags
-its I/O supply cells where their layers meet a neighbour's, and its KLayout LVS extracts the
-core ground pad's antenna diode at an area its CDL rounds. A package records those per cell and
-per check, exactly (merged substrate ties are matched by area instead: `mergedTies` above):
+Some findings of a deck inside a foundry cell are the foundry's own: IHP's KLayout LVS extracts
+the core ground pad's antenna diode at an area its CDL rounds. A package records those per cell
+and per check, exactly (merged substrate ties are matched by area instead: `mergedTies` above);
+the `drc-magic` record below shows the form, by rule and box:
 
 ```json
 "io_vdd": { "...": "...",
@@ -939,8 +957,9 @@ a chip whose core compares clean and whose every device difference is one of tho
 clean, the net differences KLayout lists alongside following from them, and the report says
 so. Any other difference, a record not found, or a count that differs fails with expected
 against found. The records hold for the arrangement the note names (IHP: the inverter test
-ring with its supply pads on 4 µm fillers); another arrangement that changes them fails, and
-its findings must be reviewed before they are recorded.
+ring); another arrangement that changes them fails, and its findings must be reviewed before
+they are recorded. A finding that comes from how a tool reads the cells' hierarchy rather than
+from their geometry is better avoided than recorded (`lvsBlackBox.magicFlatten` above).
 
 #### Shuttle harnesses (`harnesses`)
 
@@ -1197,7 +1216,7 @@ is left out of the export, and the app says which.
 | Density limits and fill | none (no density deck among the installed ones) | COMP, Poly2, Metal1–5 | Activ, GatPoly, Metal1–5, TopMetal1–2 |
 | Foundry-proven devices | 28 of 28; `res_high_po` and `res_xhigh_po` withhold w = 0.35 and 0.69 µm (`withheld`: Magic DRC flags rpm.1) | 39 of 39 | 21 of 21; Netgen LVS does not compare `sg13_hv_svaricap`, `inductor2` and `inductor3` (`uncompared`), KLayout LVS does |
 | Foundry cells (`cells`) | the four bipolars, cut from `sky130_fd_pr.gds` (83 kB), and the 14 cells of a `sky130_ef_io` ring (corner, four bus fillers, the rail-joining slice, two analog pads, core, I/O and analog supply and ground pads), cut from `sky130_ef_io.gds` and `sky130_fd_io.gds` (23.8 MB), with their LEF, CDL and SPICE (1.2 MB) | the ten bipolars, one GDS each from `gf180mcu_fd_pr` (209 kB) | the 13 cells of an `sg13g2_io` ring (corner, five fillers, analog, input, 4 mA output, core and I/O supply pads), cut from `sg13g2_io.gds` (41.7 MB), and their CDL (38.8 kB) |
-| Pad ring and seal ring | `padRing` (`sky130_ef_io`: pads with their own bond pad), no seal ring (open_pdks' generator draws it with 45° corners; the ring keeps 6 µm for it); and `harnesses` (Tiny Tapeout's analog tile, `tt_analog_1x2.def`; Caravel's analog user project area, `user_analog_project_wrapper.def`) | none: `harnesses` (Tiny Tapeout's analog tile, `tt_analog_1x2.def`) | `padRing` (`sg13g2_io`) and `sealRing` (IHP's seal ring generator), with the supply pads' recorded findings |
+| Pad ring and seal ring | `padRing` (`sky130_ef_io`: pads with their own bond pad), no seal ring (open_pdks' generator draws it with 45° corners; the ring keeps 6 µm for it); and `harnesses` (Tiny Tapeout's analog tile, `tt_analog_1x2.def`; Caravel's analog user project area, `user_analog_project_wrapper.def`) | none: `harnesses` (Tiny Tapeout's analog tile, `tt_analog_1x2.def`) | `padRing` (`sg13g2_io`, read flat by Magic DRC: `lvsBlackBox.magicFlatten`) and `sealRing` (IHP's seal ring generator), with the core ground pad's recorded KLayout LVS diode |
 | Installed size | 28.2 MB (five corners; 9.8 MB before the full device set), + 25.0 MB of I/O cells | 0.8 MB | 0.4 MB + 1.0 MB of plug-ins, + 41.8 MB of I/O cells and 0.4 MB of device cells (`sg13g2_pr`: the HBTs, `pnpMPA` and the ESD diodes) |
 
 ## Not in the format yet
